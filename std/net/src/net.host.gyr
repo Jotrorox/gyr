@@ -87,7 +87,6 @@ static var MAC: [u8; 6] = [0; 6]
 static var ADDR: u32 = 0x7F00_0001
 static var MASK: u32 = 0xFF00_0000
 static var GATEWAY: u32 = 0
-static var DNS: u32 = 0
 
 // The station address: kept, for mac(); the OS's interfaces have their own.
 pub fn init(mac: [u8; 6]) { MAC = mac }
@@ -108,7 +107,8 @@ pub fn mask() -> u32 { MASK }
 
 pub fn gateway() -> u32 { GATEWAY }
 
-pub fn dns() -> u32 { DNS }
+// No single DHCP server address on hosts. The OS chooses how to resolve names.
+pub fn dns() -> u32 { 0 }
 
 pub fn mac() -> [u8; 6] { MAC }
 

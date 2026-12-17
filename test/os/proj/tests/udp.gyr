@@ -18,7 +18,7 @@ fn a_datagram_each_way() {
     var buf: [u8; 16] = [0; 16]
     let r = udp.recv_from(&mut b, &mut buf).block().unwrap()
     assert(str.eq(&buf[0..r.len], "over") && r.peer.port == pa)
-    assert(r.peer.ip[0] == 127 && r.peer.ip[3] == 1)
+    assert(match r.peer.ip { socket.IpAddr.V4(b4) => b4[0] == 127 && b4[3] == 1, _ => false })
     udp.send_to(&mut b, "back", r.peer).block().unwrap()
     let s = udp.recv_from(&mut a, &mut buf).block().unwrap()
     assert(str.eq(&buf[0..s.len], "back"))
@@ -37,4 +37,20 @@ fn a_datagram_cut_to_the_buffer() {
     assert(r.len == 4 && str.eq(&buf, "a lo"))
     udp.close(a)
     udp.close(b)
+}
+
+#[test]
+fn ipv6_loopback() {
+    var ips: [socket.IpAddr; 8] = [socket.IpAddr.V4([0; 4]); 8]
+    assert(socket.resolve("localhost", &mut ips).unwrap() > 0)
+    assert(socket.resolve("bad\0name", &mut ips).is_err())
+    assert(socket.resolve("::1", &mut ips).unwrap() == 1)
+    var a = udp.bind(socket.localhost6(0)).unwrap()
+    let addr = udp.local_addr(&a).unwrap()
+    udp.send_to(&mut a, "six", socket.SocketAddr { ip: ips[0], port: addr.port }).block().unwrap()
+    var buf: [u8; 3] = [0; 3]
+    let r = udp.recv_from(&mut a, &mut buf).block().unwrap()
+    assert(r.peer.port == addr.port && str.eq(&buf, "six"))
+    assert(match r.peer.ip { socket.IpAddr.V6(v) => v[15] == 1, _ => false })
+    udp.close(a)
 }

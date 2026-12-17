@@ -1,0 +1,78 @@
+// Fetch / from a DNS name using the host trust store. Keep only the head
+// and one block of the response in memory, even for a chunked download.
+use fmt
+use net
+use os
+use os.env
+use os.stdio
+use std.http
+use tls
+
+static var ROOTS: [u8; 524288] = [0; 524288]
+
+async fn fetch(c: &mut tls.Conn<net.TcpStream>, name: &[u8]) -> Result<usize, http.Error> {
+    (await http.request_head(c, http.Get, name, "/", "", "Connection: close\r\n", Some(0)))?
+    var r = http.reader()
+    var buf: [u8; 8192] = [0; 8192]
+    let response = (await http.read_response_head(c, &mut r, &mut buf))?
+    fmt.println("HTTP {}", response.status)
+    var total: usize = 0
+    loop {
+        let n = (await http.read_body(c, &mut r, &mut buf))?
+        if n == 0 { return Ok(total) }
+        total += n
+    }
+}
+
+fn valid_name(s: &[u8]) -> bool {
+    if s.len() == 0 || s.len() > 253 { return false }
+    for i in 0..s.len() {
+        let c = s[i]
+        if !(c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 46) {
+            return false
+        }
+    }
+    true
+}
+
+async fn main() {
+    var arg: [u8; 254] = [0; 254]
+    let n = env.arg(1, &mut arg).unwrap_or(0)
+    let name = &arg[0..n]
+    if !valid_name(name) {
+        stdio.out("Usage: https_client example.com\n")
+        os.exit(2)
+    }
+    let size = match tls.system_roots(&mut ROOTS) {
+        Ok(n) => n,
+        Err(e) => {
+            fmt.println("Loading roots failed: {:?}", e)
+            os.exit(1)
+        }
+    }
+    let cfg = tls.ClientConfig { host: name, anchors: &ROOTS[0..size], verify: true }
+    let raw = match await net.connect_host(name, 443) {
+        Ok(s) => s,
+        Err(e) => {
+            fmt.println("Connection failed: {:?}", e)
+            os.exit(1)
+        }
+    }
+    var c = match await tls.connect(raw, &cfg, "http/1.1") {
+        Ok(s) => s,
+        Err(e) => {
+            fmt.println("TLS failed: {:?}", e)
+            os.exit(1)
+        }
+    }
+    let result = await fetch(&mut c, name)
+    await c.shutdown()
+    c.close()
+    match result {
+        Ok(bytes) => fmt.println("{} body bytes", bytes),
+        Err(e) => {
+            fmt.println("HTTP failed: {:?}", e)
+            os.exit(1)
+        }
+    }
+}

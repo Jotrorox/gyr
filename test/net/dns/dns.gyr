@@ -1,0 +1,43 @@
+// gyr: check
+// Two queries share the only free UDP slot, then a timeout releases it.
+use fmt
+use hal.{timer, uart}
+use net
+use std.test.loopback
+
+async fn answer(var u: net.Udp) {
+    for k in 0..2 {
+        var b: [u8; 128] = [0; 128]
+        let q = (await u.recv_from(&mut b)).unwrap()
+        let n = q.len
+        assert(n == 26 && b[n - 3] == (if k == 0 { 1 } else { 28 }))
+        b[2] = 0x81
+        b[7] = 1
+        b[n] = 0xc0
+        b[n + 1] = 12
+        b[n + 3] = b[n - 3]
+        b[n + 5] = 1
+        b[n + 11] = if k == 0 { 4 } else { 16 }
+        let end = n + 12 + b[n + 11] as usize
+        b[end - 1] = 42
+        (await u.send_addr(q.peer, &b[0..end])).unwrap()
+    }
+}
+
+async fn main() {
+    var log = fmt.logger(uart.tx(GPIO0, baud = 115200))
+    net.init([2, 0, 0, 0, 0, 1])
+    net.set_addr(net.ip(10, 0, 0, 1), net.ip(255, 255, 255, 0), 0)
+    net.set_dns(net.addr())
+    let _ = spawn net.run(loopback.loopback<4096>())
+    let _ = spawn answer(net.udp(53).unwrap())
+    var out: [net.IpAddr; 2] = [net.IpAddr.V4([0; 4]); 2]
+    assert((await net.resolve("gyr.test", &mut out)).unwrap() == 1)
+    assert(match out[0] { net.IpAddr.V4(b) => b[3] == 42, _ => false })
+    assert((await net.lookup("gyr.test", true, &mut out)).unwrap() == 1)
+    assert(match out[0] { net.IpAddr.V6(b) => b[15] == 42, _ => false })
+    assert((await net.resolve("gyr.test", &mut out)) == Err(net.Error.Timeout))
+    net.unbind(net.udp(0).unwrap())
+    log.info("DNS A, AAAA and timeout")
+    loop { await timer.after(10.s()) }
+}

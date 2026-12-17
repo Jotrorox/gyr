@@ -36,4 +36,12 @@ async fn main() {
     stdio.out(&line[0..k])
     a.unbind()
     b.unbind()
+
+    var ips: [net.IpAddr; 2] = [net.IpAddr.V4([0; 4]); 2]
+    assert((await net.lookup("::1", true, &mut ips)).unwrap() == 1)
+    var six = net.udp_addr(net.SocketAddr { ip: ips[0], port: 0 }).unwrap()
+    (await six.send_addr(net.SocketAddr { ip: ips[0], port: six.port() }, "x")).unwrap()
+    let received = (await six.recv_from(&mut buf)).unwrap()
+    assert(received.peer.port == six.port() && received.len == 1 && buf[0] == 120)
+    six.unbind()
 }

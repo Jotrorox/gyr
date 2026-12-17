@@ -1,0 +1,70 @@
+// GCM for TLS records (96-bit nonce, 128-bit tag). The two halves of
+// each GHASH field element are in big-endian order (SP 800-38D §6).
+use std.crypto.aes128
+
+fn ghash(y: &mut [u64; 2], h: &[u64; 2], data: &[u8]) {
+    var pos: usize = 0
+    while pos < data.len() {
+        var x: [u64; 2] = y
+        for i in 0..16 {
+            if pos == data.len() { break }
+            x[i / 8] = x[i / 8] ^ ((data[pos] as u64) << ((7 - i % 8) * 8) as u64)
+            pos += 1
+        }
+        var hi = h[0]
+        var lo = h[1]
+        y[0] = 0
+        y[1] = 0
+        for j in 0..2 {
+            for _ in 0..64 {
+                let mask: u64 = 0 -% (x[j] >> 63)
+                y[0] = y[0] ^ (hi & mask)
+                y[1] = y[1] ^ (lo & mask)
+                x[j] = x[j] << 1
+                let reduce: u64 = 0 -% (lo & 1)
+                lo = (lo >> 1) | (hi << 63)
+                hi = (hi >> 1) ^ (reduce & 0xe100_0000_0000_0000)
+            }
+        }
+    }
+}
+
+fn gcm_tag(s: &aes128.Soft, j: &[u8; 16], aad: &[u8], data: &[u8]) -> [u8; 16] {
+    var block: [u8; 16] = [0; 16]
+    aes128.encrypt_block(s, &mut block)
+    var h: [u64; 2] = [0; 2]
+    var lengths: [u8; 16] = [0; 16]
+    for i in 0..8 {
+        h[0] = (h[0] << 8) | block[i] as u64
+        h[1] = (h[1] << 8) | block[8 + i] as u64
+        lengths[7 - i] = (aad.len() as u64 * 8 >> (i * 8) as u64) as u8
+        lengths[15 - i] = (data.len() as u64 * 8 >> (i * 8) as u64) as u8
+    }
+    var y: [u64; 2] = [0; 2]
+    ghash(&mut y, &h, aad)
+    ghash(&mut y, &h, data)
+    ghash(&mut y, &h, &lengths)
+    var tag: [u8; 16] = j
+    aes128.encrypt_block(s, &mut tag)
+    for i in 0..16 { tag[i] = tag[i] ^ (y[i / 8] >> ((7 - i % 8) * 8) as u64) as u8 }
+    tag
+}
+
+// Opening authenticates the ciphertext before touching the plaintext.
+fn gcm(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &mut [u8; 16], opening: bool) -> bool {
+    var k: [u8; 16] = [0; 16]
+    for i in 0..16 { k[i] = key[i] }
+    let s = aes128.new(&k)
+    var j: [u8; 16] = [0; 16]
+    for i in 0..12 { j[i] = nonce[i] }
+    j[15] = 1
+    if opening && !ct_eq(&gcm_tag(&s, &j, aad, data), tag) { return false }
+    var counter = j
+    counter[15] = 2
+    aes128.ctr_xor(&s, &mut counter, data)
+    if !opening {
+        let t = gcm_tag(&s, &j, aad, data)
+        for i in 0..16 { tag[i] = t[i] }
+    }
+    true
+}

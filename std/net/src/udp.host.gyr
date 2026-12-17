@@ -5,6 +5,7 @@
 
 use hal.host.{fd_from_raw, fd_into_raw}
 use os.sys
+use os.socket
 use os.wake
 
 pub struct Udp {
@@ -14,7 +15,8 @@ pub struct Udp {
 
 // Where a datagram came from, and the bytes of it copied out.
 pub struct From {
-    pub addr: u32,
+    pub addr: u32, // legacy IPv4 word, zero for IPv6
+    pub peer: SocketAddr,
     pub port: u16,
     pub len: usize,
 }
@@ -22,22 +24,29 @@ pub struct From {
 // A socket on `port`, on every address of the machine; 0 lets the OS pick
 // a free one (port() says which).
 pub fn udp(port: u16) -> Result<Udp, Error> {
-    let fd = match sys.udp_socket() {
+    udp_addr(socket.any(port))
+}
+
+pub fn udp_addr(addr: SocketAddr) -> Result<Udp, Error> {
+    var sa: [u8; 28] = [0; 28]
+    let len = socket.encode(addr, &mut sa)
+    let fd = match sys.udp_socket(len == 28) {
         Ok(f) => f,
         Err(e) => return Err(error_of(e.code)),
     }
-    var sa: [u8; 16] = [0; 16]
-    sys.sockaddr_in([0, 0, 0, 0], port, &mut sa)
-    match sys.bind(&fd, &sa) {
+    match sys.bind(&fd, &sa[0..len]) {
         Ok(_) => {}
         Err(e) => {
             let _ = sys.close(fd)
             return Err(error_of(e.code))
         }
     }
-    var got: [u8; 16] = [0; 16]
-    let _ = sys.local_addr(&fd, &mut got)
-    Ok(Udp { fd: fd_into_raw(fd), port: sys.sockaddr_port(&got) })
+    var got: [u8; 28] = [0; 28]
+    if let Err(e) = sys.local_addr(&fd, &mut got) {
+        let _ = sys.close(fd)
+        return Err(error_of(e.code))
+    }
+    Ok(Udp { fd: fd_into_raw(fd), port: socket.decode(&got).port })
 }
 
 // The socket's port.
@@ -53,10 +62,14 @@ pub fn unbind(u: Udp) {
 // Hands a datagram of data to the OS for addr:port, or says why not:
 // Again when the socket's buffer is full.
 pub fn try_send_to(u: &mut Udp, addr: u32, port: u16, data: &[u8]) -> Result<(), Error> {
-    var sa: [u8; 16] = [0; 16]
-    sys.sockaddr_in(ip_bytes(addr), port, &mut sa)
+    try_send_addr(u, SocketAddr { ip: IpAddr.V4(ip_bytes(addr)), port: port }, data)
+}
+
+pub fn try_send_addr(u: &mut Udp, addr: SocketAddr, data: &[u8]) -> Result<(), Error> {
+    var sa: [u8; 28] = [0; 28]
+    let len = socket.encode(addr, &mut sa)
     let f = fd_from_raw(u.fd)
-    let r = sys.send_to(&f, data, &sa)
+    let r = sys.send_to(&f, data, &sa[0..len])
     let _ = fd_into_raw(f)
     match r {
         Ok(_) => Ok(()),
@@ -66,8 +79,12 @@ pub fn try_send_to(u: &mut Udp, addr: u32, port: u16, data: &[u8]) -> Result<(),
 
 // Sends a datagram, waiting while the socket's buffer is full.
 pub async fn send_to(u: &mut Udp, addr: u32, port: u16, data: &[u8]) -> Result<(), Error> {
+    await send_addr(u, SocketAddr { ip: IpAddr.V4(ip_bytes(addr)), port: port }, data)
+}
+
+pub async fn send_addr(u: &mut Udp, addr: SocketAddr, data: &[u8]) -> Result<(), Error> {
     loop {
-        match try_send_to(u, addr, port, data) {
+        match try_send_addr(u, addr, data) {
             Err(Error.Again) => {}
             r => return r,
         }
@@ -83,12 +100,16 @@ pub async fn send_to(u: &mut Udp, addr: u32, port: u16, data: &[u8]) -> Result<(
 // The next datagram queued for the socket, its bytes copied into buf (cut
 // to it): Err(Again) when none is.
 pub fn try_recv_from(u: &mut Udp, buf: &mut [u8]) -> Result<From, Error> {
-    var sa: [u8; 16] = [0; 16]
+    var sa: [u8; 28] = [0; 28]
     let f = fd_from_raw(u.fd)
     let r = sys.recv_from(&f, buf, &mut sa)
     let _ = fd_into_raw(f)
     match r {
-        Ok(n) => Ok(From { addr: ip_word(sys.sockaddr_ip(&sa)), port: sys.sockaddr_port(&sa), len: n }),
+        Ok(n) => {
+            let peer = socket.decode(&sa)
+            let word = match peer.ip { IpAddr.V4(b) => ip_word(b), _ => 0 }
+            Ok(From { addr: word, peer: peer, port: peer.port, len: n })
+        }
         Err(e) => Err(if e.code == sys.EINTR { Error.Again } else { error_of(e.code) }),
     }
 }

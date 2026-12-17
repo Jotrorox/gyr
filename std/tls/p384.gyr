@@ -1,0 +1,93 @@
+// NIST P-384 (SEC 2 secp384r1), for verification only. The arithmetic
+// and complete point addition are shared with P-256. R = 2^384.
+// Generator, b and 1 are in Montgomery form.
+const P384: [u32; 12] = [
+    0xffffffff, 0x00000000, 0x00000000, 0xffffffff, 0xfffffffe, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
+]
+const N384: [u32; 12] = [
+    0xccc52973, 0xecec196a, 0x48b0a77a, 0x581a0db2, 0xf4372ddf, 0xc7634d81, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
+]
+const PN2: [u32; 12] = [
+    0xfffffffd, 0x00000000, 0x00000000, 0xffffffff, 0xfffffffe, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
+]
+const NN2: [u32; 12] = [
+    0xccc52971, 0xecec196a, 0x48b0a77a, 0x581a0db2, 0xf4372ddf, 0xc7634d81, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
+]
+const RR384: [u32; 12] = [
+    0x00000001, 0xfffffffe, 0x00000000, 0x00000002, 0x00000000, 0xfffffffe, 0x00000000, 0x00000002, 0x00000001, 0x00000000, 0x00000000, 0x00000000,
+]
+const RN384: [u32; 12] = [
+    0x19b409a9, 0x2d319b24, 0xdf1aa419, 0xff3d81e5, 0xfcb82947, 0xbc3e483a, 0x4aab1cc5, 0xd40d4917, 0x28266895, 0x3fb05b7a, 0x2b39bf21, 0x0c84ee01,
+]
+const ONE384: [u32; 12] = [
+    0x00000001, 0xffffffff, 0xffffffff, 0x00000000, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+]
+const B384: [u32; 12] = [
+    0x9d412dcc, 0x08118871, 0x7a4c32ec, 0xf729add8, 0x1920022e, 0x77f2209b, 0x94938ae2, 0xe3374bee, 0x1f022094, 0xb62b21f4, 0x604fbff9, 0xcd08114b,
+]
+const GX384: [u32; 12] = [
+    0x49c0b528, 0x3dd07566, 0xa0d6ce38, 0x20e378e2, 0x541b4d6e, 0x879c3afc, 0x59a30eff, 0x64548684, 0x614ede2b, 0x812ff723, 0x299e1513, 0x4d3aadc2,
+]
+const GY384: [u32; 12] = [
+    0x4b03a4fe, 0x23043dad, 0x7bb4a9ac, 0xa1bfa8bf, 0x2e83b050, 0x8bade756, 0x68f4ffd9, 0xc6c35219, 0x3969a840, 0xdd800226, 0x5a15c5e9, 0x2b78abc2,
+]
+const N384_INV: u32 = 0xe88fdc45
+
+fn sha384_of(msg: &[u8]) -> [u8; 48] {
+    var s = s512_new()
+    s.h = [
+        0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
+        0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
+    ]
+    s512_update(&mut s, msg)
+    let digest = s512_finish(&mut s)
+    var out: [u8; 48] = [0; 48]
+    for i in 0..48 { out[i] = digest[i] }
+    out
+}
+
+fn f384(a: &[u32; 12], b: &[u32; 12]) -> [u32; 12] { mont_mul(a, b, &P384, 1) }
+
+pub fn p384_verify_der(public: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+    if public.len() != 97 || public[0] != 4 { return false }
+    let seq = match der_expect(sig, 0, sig.len(), 48) { Some(t) => t, None => return false }
+    if seq.end != sig.len() { return false }
+    let rt = match der_expect(sig, seq.start, seq.end, 2) { Some(t) => t, None => return false }
+    let st = match der_expect(sig, rt.end, seq.end, 2) { Some(t) => t, None => return false }
+    var r: [u32; 12] = [0; 12]
+    var s: [u32; 12] = [0; 12]
+    if st.end != seq.end || !der_scalar(sig, &rt, &mut r) || !der_scalar(sig, &st, &mut s) ||
+        is_zero(&r) || is_zero(&s) || !less_than(&r, &N384) || !less_than(&s, &N384) { return false }
+    let x = limbs_be<12>(&public[1..49])
+    let y = limbs_be<12>(&public[49..97])
+    if !less_than(&x, &P384) || !less_than(&y, &P384) { return false }
+    let a = f384(&x, &RR384)
+    let b = f384(&y, &RR384)
+    let triple = mod_add(&mod_add(&a, &a, &P384), &a, &P384)
+    let rhs = mod_add(&mod_sub(&f384(&f384(&a, &a), &a), &triple, &P384), &B384, &P384)
+    if !is_zero(&mod_sub(&f384(&b, &b), &rhs, &P384)) { return false }
+    let q: EcPoint<12> = EcPoint { x: a, y: b, z: ONE384 }
+    let g: EcPoint<12> = EcPoint { x: GX384, y: GY384, z: ONE384 }
+    let one: [u32; 12] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let sm = mont_mul(&s, &RN384, &N384, N384_INV)
+    let unit = mont_mul(&one, &RN384, &N384, N384_INV)
+    let w = mont_pow(&sm, &NN2, &N384, N384_INV, &unit)
+    let digest = sha384_of(msg)
+    let e = reduce_once(&limbs_be<12>(&digest), &N384)
+    let u = mont_mul(&e, &w, &N384, N384_INV)
+    let v = mont_mul(&r, &w, &N384, N384_INV)
+    // Only public scalars are used in this double-and-add loop.
+    var p: EcPoint<12> = EcPoint { x: [0; 12], y: ONE384, z: [0; 12] }
+    var i: usize = 384
+    while i != 0 {
+        i -= 1
+        p = ec_add(&p, &p, &P384, &B384)
+        let bit: u32 = 1 << (i % 32) as u32
+        if u[i / 32] & bit != 0 { p = ec_add(&p, &g, &P384, &B384) }
+        if v[i / 32] & bit != 0 { p = ec_add(&p, &q, &P384, &B384) }
+    }
+    if is_zero(&p.z) { return false }
+    let z = mont_pow(&p.z, &PN2, &P384, 1, &ONE384)
+    let value = f384(&f384(&p.x, &z), &one)
+    is_zero(&mod_sub(&reduce_once(&value, &N384), &r, &N384))
+}

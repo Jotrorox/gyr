@@ -368,10 +368,10 @@ pub async fn accept(fd: &Fd) -> Result<Fd, Errno> {
     if r < 0 { Err(Errno { code: -r }) } else { Ok(fd_from_raw(r)) }
 }
 
-// A connection to the IPv4 address sa (a struct sockaddr_in): Ok once
+// A connection to the address sa: Ok once
 // made.
-pub async fn connect(fd: &Fd, sa: &[u8; 16]) -> Result<(), Errno> {
-    let r = await io(Io { op: IO_CONNECT, fd: fd_raw(fd), addr: host.addr_of(sa), len: 0, off: 16, flags: 0 })
+pub async fn connect(fd: &Fd, sa: &[u8]) -> Result<(), Errno> {
+    let r = await io(Io { op: IO_CONNECT, fd: fd_raw(fd), addr: host.addr(sa), len: 0, off: sa.len() as u64, flags: 0 })
     let _ = held(sa)
     if r < 0 { Err(Errno { code: -r }) } else { Ok(()) }
 }

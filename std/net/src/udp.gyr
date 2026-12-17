@@ -39,6 +39,7 @@ pub struct Udp {
 // Where a datagram came from, and the bytes of it copied out.
 pub struct From {
     pub addr: u32,
+    pub peer: SocketAddr,
     pub port: u16,
     pub len: usize,
 }
@@ -133,7 +134,7 @@ pub fn try_recv_from(u: &mut Udp, buf: &mut [u8]) -> Result<From, Error> {
     }
     let q = &mut UQ[u.i as usize * mem.UDP..(u.i as usize + 1) * mem.UDP]
     let n = get16(q, 6) as usize
-    let d = From { addr: get32(q, 0), port: get16(q, 4), len: if n < buf.len() { n } else { buf.len() } }
+    let d = From { peer: SocketAddr { ip: IpAddr.V4([q[0], q[1], q[2], q[3]]), port: get16(q, 4) }, addr: get32(q, 0), port: get16(q, 4), len: if n < buf.len() { n } else { buf.len() } }
     var i: usize = 0
     while i < d.len {
         buf[i] = q[8 + i]
@@ -251,7 +252,7 @@ fn udp_output(now: u32, out: &mut [u8; ..1514]) -> usize {
         return 0
     }
     var mac: [u8; 6] = [0; 6]
-    let r = resolve(UTX_DST, now, &mut mac)
+    let r = arp_resolve(UTX_DST, now, &mut mac)
     if r == R_WAIT {
         return 0
     }

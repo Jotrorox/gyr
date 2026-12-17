@@ -1,4 +1,4 @@
-test      ./tests (linux-aarch64, 55 tests, 118944 bytes of image)
+test      ./tests (linux-aarch64, 57 tests, 124160 bytes of image)
 ok        the_monotonic_clock_never_goes_back
 ok        a_sleep_takes_its_time
 ok        the_wall_clock_is_past_2024
@@ -52,7 +52,9 @@ ok        a_signal_ends_a_child
 ok        no_such_process_is_esrch
 ok        bytes_each_way_over_loopback
 ok        a_connection_refused
+ok        ipv6_tcp_by_name
 ok        a_datagram_each_way
 ok        a_datagram_cut_to_the_buffer
-result    55 passed, 0 failed
+ok        ipv6_loopback
+result    57 passed, 0 failed
 --- exit 0

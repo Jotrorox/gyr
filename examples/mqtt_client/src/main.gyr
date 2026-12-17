@@ -898,7 +898,7 @@ async fn run_shell(cli: &mut client.Client, stream: &mut tcp.TcpStream) -> i32 {
 
 async fn main() {
     parse_args()
-    let addr = socket.SocketAddr { ip: OPTS.host_ip, port: OPTS.port }
+    let addr = socket.SocketAddr { ip: socket.IpAddr.V4(OPTS.host_ip), port: OPTS.port }
     var stream = match await client.tcp_connect(addr) {
         Ok(s) => s,
         Err(_) => {

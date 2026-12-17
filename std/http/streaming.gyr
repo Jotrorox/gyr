@@ -1,0 +1,217 @@
+// One reader per connection. The scratch buffer keeps bytes read ahead
+// across messages, independently of the caller's head and body storage.
+use fmt
+use std.stream.Stream
+
+pub struct Reader {
+    buf: [u8; 512],
+    at: usize,
+    end: usize,
+    left: usize,
+    chunked: bool,
+    separator: bool,
+    to_close: bool,
+}
+
+pub fn reader() -> Reader {
+    Reader { buf: [0; 512], at: 0, end: 0, left: 0, chunked: false, separator: false, to_close: false }
+}
+
+pub struct MessageHead {
+    pub method: Method,
+    pub status: u16,
+    pub path: &[u8],
+    pub query: &[u8],
+    pub headers: Headers,
+    pub content_length: Option<usize>,
+    pub chunked: bool,
+    pub keep_alive: bool,
+    pub minor: u8,
+}
+
+// Raw bytes after an upgrade, including anything buffered with the 101.
+pub async fn read_raw<T: Stream>(conn: &mut T, r: &mut Reader, out: &mut [u8]) -> Result<usize, Error> {
+    if r.at == r.end {
+        return match await conn.read(out) { Ok(k) => Ok(k), Err(_) => Err(Error.Closed) }
+    }
+    let n = if out.len() < r.end - r.at { out.len() } else { r.end - r.at }
+    for i in 0..n { out[i] = r.buf[r.at + i] }
+    r.at += n
+    Ok(n)
+}
+
+async fn next_byte<T: Stream>(conn: &mut T, r: &mut Reader) -> Result<u8, Error> {
+    if r.at == r.end {
+        r.at = 0
+        r.end = match await conn.read(&mut r.buf) {
+            Ok(0) => return Err(Error.Syntax),
+            Ok(n) => n,
+            Err(_) => return Err(Error.Closed),
+        }
+    }
+    let b = r.buf[r.at]
+    r.at += 1
+    Ok(b)
+}
+
+pub async fn read_request_head<T: Stream>(conn: &mut T, r: &mut Reader, buf: &mut [u8]) -> Result<MessageHead, Error> {
+    await read_head(conn, r, buf, false, false)
+}
+
+pub async fn read_response_head<T: Stream>(conn: &mut T, r: &mut Reader, buf: &mut [u8], for_head: bool = false) -> Result<MessageHead, Error> {
+    await read_head(conn, r, buf, true, for_head)
+}
+
+async fn read_head<T: Stream>(conn: &mut T, r: &mut Reader, buf: &mut [u8], response: bool, for_head: bool) -> Result<MessageHead, Error> {
+    if r.left != 0 || r.chunked || r.to_close { return Err(Error.Syntax) }
+    var n: usize = 0
+    loop {
+        if n == buf.len() { return Err(Error.HeadTooLarge) }
+        let c = match await next_byte(conn, r) {
+            Ok(c) => c,
+            Err(e) => return Err(if n == 0 { Error.Closed } else { e }),
+        }
+        buf[n] = c
+        n += 1
+        if n == 2 && buf[0] == 13 && c == 10 {
+            n = 0
+            continue
+        }
+        if (head_end(&buf[0..n], n - 1))? == 0 { continue }
+        let h = parse_head(&buf[0..n], 0, n, response, true)
+        if !good(h.error) { return Err(h.error) }
+        if response && h.status < 200 && h.status != 101 {
+            n = 0
+            continue
+        }
+        let empty = response && (for_head || h.status < 200 || h.status == 204 || h.status == 304)
+        r.left = if empty { 0 } else { h.length }
+        r.chunked = !empty && h.chunked
+        r.to_close = response && !empty && !h.has_length && !h.chunked
+        return Ok(MessageHead {
+            method: h.method, status: h.status, path: &buf[h.path..h.path_end], query: &buf[h.query..h.query_end],
+            headers: Headers { lines: &buf[h.lines..h.lines_end] },
+            content_length: if h.has_length { Some(h.length) } else { None },
+            chunked: h.chunked, minor: h.minor,
+            keep_alive: !r.to_close && !h.close && (h.minor == 1 || h.keep) && h.status != 101,
+        })
+    }
+}
+
+// Read a strict CRLF line, keeping framing storage bounded.
+async fn framing_line<T: Stream>(conn: &mut T, r: &mut Reader, line: &mut [u8]) -> Result<usize, Error> {
+    var n: usize = 0
+    loop {
+        let c = (await next_byte(conn, r))?
+        if c == 13 {
+            if (await next_byte(conn, r))? != 10 { return Err(Error.Syntax) }
+            return Ok(n)
+        }
+        if c == 10 || n == line.len() { return Err(Error.Syntax) }
+        line[n] = c
+        n += 1
+    }
+}
+
+async fn next_chunk<T: Stream>(conn: &mut T, r: &mut Reader) -> Result<usize, Error> {
+    var line: [u8; 512] = [0; 512]
+    if r.separator && (await framing_line(conn, r, &mut line))? != 0 { return Err(Error.Syntax) }
+    let n = (await framing_line(conn, r, &mut line))?
+    var size: usize = 0
+    var i: usize = 0
+    while i < n && hex(line[i]) < 16 {
+        if size > max_size() / 16 { return Err(Error.BodyTooLarge) }
+        size = size * 16 + hex(line[i])
+        i += 1
+    }
+    if i == 0 || (i < n && line[i] != 59) { return Err(Error.Syntax) }
+    if size != 0 { return Ok(size) }
+    loop {
+        let k = (await framing_line(conn, r, &mut line))?
+        if k == 0 { return Ok(0) }
+        var trailer = no_head(Error.None)
+        header_line(&line[0..k], &mut trailer)
+        if !good(trailer.error) || trailer.chunked || trailer.has_length { return Err(Error.Syntax) }
+    }
+}
+
+// Supply a nonempty destination. Ok(0) ends this body, including trailers.
+pub async fn read_body<T: Stream>(conn: &mut T, r: &mut Reader, out: &mut [u8]) -> Result<usize, Error> {
+    if out.len() == 0 { return Err(Error.BodyTooLarge) }
+    if r.to_close { return await read_raw(conn, r, out) }
+    if r.left == 0 && r.chunked {
+        r.left = (await next_chunk(conn, r))?
+        r.chunked = r.left != 0
+        r.separator = r.chunked
+    }
+    if r.left == 0 { return Ok(0) }
+    let limit = if out.len() < r.left { out.len() } else { r.left }
+    let n = (await read_raw(conn, r, &mut out[0..limit]))?
+    if n == 0 { return Err(Error.Syntax) }
+    r.left -= n
+    Ok(n)
+}
+
+// Append to a data stack with an explicit caller limit on the bytes added.
+pub async fn collect_body<T: Stream>(conn: &mut T, r: &mut Reader, out: &mut [u8; >..], limit: usize) -> Result<usize, Error> {
+    var buf: [u8; 1024] = [0; 1024]
+    var total: usize = 0
+    loop {
+        let n = (await read_body(conn, r, &mut buf))?
+        if n == 0 { return Ok(total) }
+        if n > limit - total { return Err(Error.BodyTooLarge) }
+        out.extend(&buf[0..n])
+        total += n
+    }
+}
+
+// Start an upload. None selects chunked framing, followed by chunk and end_chunked.
+pub async fn request_head<T: Stream>(conn: &mut T, method: Method, host: &[u8], path: &[u8], ctype: &[u8], lines: &[u8], size: Option<usize>) -> Result<(), Error> {
+    if !valid_lines(lines) { return Err(Error.Syntax) }
+    if (await conn.write(method_name(method))).is_err() || (await conn.write(" ")).is_err() ||
+        (await conn.write(path)).is_err() || (await conn.write(" HTTP/1.1\r\nHost: ")).is_err() ||
+        (await conn.write(host)).is_err() || (await conn.write("\r\n")).is_err() { return Err(Error.Closed) }
+    if ctype.len() > 0 {
+        if (await conn.write("Content-Type: ")).is_err() || (await conn.write(ctype)).is_err() ||
+            (await conn.write("\r\n")).is_err() { return Err(Error.Closed) }
+    }
+    match size {
+        Some(n) => {
+            var h: [u8; 48] = [0; 48]
+            let len = fmt.write(&mut h, "Content-Length: {}\r\n", n).unwrap()
+            if (await conn.write(&h[0..len])).is_err() { return Err(Error.Closed) }
+        }
+        None => if (await conn.write("Transfer-Encoding: chunked\r\n")).is_err() { return Err(Error.Closed) },
+    }
+    if lines.len() > 0 && (await conn.write(lines)).is_err() { return Err(Error.Closed) }
+    if (await conn.write("\r\n")).is_err() { return Err(Error.Closed) }
+    Ok(())
+}
+
+// Caller fields must be complete header lines. Framing and Host belong
+// to the writer, so two sources cannot disagree about message boundaries.
+fn valid_lines(lines: &[u8]) -> bool {
+    var pos: usize = 0
+    var fields = no_head(Error.None)
+    while pos < lines.len() {
+        let end = find(lines, pos, 13)
+        if end + 1 >= lines.len() || lines[end + 1] != 10 { return false }
+        header_line(&lines[pos..end], &mut fields)
+        if !good(fields.error) || fields.has_length || fields.chunked || fields.hosts != 0 { return false }
+        pos = end + 2
+    }
+    true
+}
+
+// Streaming response writer. Custom fields are sent directly so their
+// aggregate size is independent of HEAD_MAX. None selects chunked coding.
+pub async fn response_head<T: Stream>(conn: &mut T, status: u16, ctype: &[u8], lines: &[u8], size: Option<usize>) -> Result<(), Error> {
+    if !valid_lines(lines) { return Err(Error.Syntax) }
+    var buf: [u8; HEAD_MAX] = [0; HEAD_MAX]
+    let n = head(&mut buf, status, ctype, size.is_none(), "", size.unwrap_or(0))
+    if n == 0 { return Err(Error.HeadTooLarge) }
+    if (await conn.write(&buf[0..n - 2])).is_err() { return Err(Error.Closed) }
+    if lines.len() > 0 && (await conn.write(lines)).is_err() { return Err(Error.Closed) }
+    if (await conn.write("\r\n")).is_err() { return Err(Error.Closed) }
+    Ok(())
+}

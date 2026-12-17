@@ -25,13 +25,14 @@ pub const TX_PLAIN: usize = 2048
 pub const TX: usize = TX_PLAIN + 22
 
 // One direction's protection: the traffic secret it came from (for a
-// KeyUpdate), its ChaCha20-Poly1305 key, its IV and the sequence number
+// KeyUpdate), its AEAD key, its IV and the sequence number
 // of its next record (RFC 8446 §5.3).
 pub struct Cipher {
     pub secret: [u8; 32],
     pub key: [u8; 32],
     pub iv: [u8; 12],
     pub seq: u64,
+    pub aes: bool,
     pub on: bool,           // false: records go in the clear (before ServerHello)
 }
 
@@ -47,6 +48,7 @@ pub struct Hash {
 // A connection's state beside its buffers.
 pub struct State {
     pub used: bool,
+    pub negotiated: bool,
     pub rd: Cipher,
     pub wr: Cipher,
     pub transcript: Hash,            // the handshake so far (RFC 8446 §4.4.1)
@@ -62,8 +64,9 @@ pub struct State {
 
 pub static var STATE: [State; CONNECTIONS] = [State {
     used: false,
-    rd: Cipher { secret: [0; 32], key: [0; 32], iv: [0; 12], seq: 0, on: false },
-    wr: Cipher { secret: [0; 32], key: [0; 32], iv: [0; 12], seq: 0, on: false },
+    negotiated: false,
+    rd: Cipher { secret: [0; 32], key: [0; 32], iv: [0; 12], seq: 0, aes: false, on: false },
+    wr: Cipher { secret: [0; 32], key: [0; 32], iv: [0; 12], seq: 0, aes: false, on: false },
     transcript: Hash { h: [0; 8], buf: [0; 64], fill: 0, len: 0 },
     ctype: 0,
     at: 0,

@@ -1,10 +1,10 @@
 // std.tls's key schedule against RFC 8448 §3, the simple 1-RTT handshake
 // (docs/tls.md §9.2). The trace's cipher suite is TLS_AES_128_GCM_SHA256,
 // with SHA-256 as ours, so every secret, transcript hash and Finished of
-// it is ours to check; its traffic keys are AES-128's, 16 bytes, so they
-// are checked as HKDF-Expand-Label(secret, "key", "", 16) (ours asks for
-// 32 bytes with the same label) and the IVs as they are; the records'
-// bytes (AES-GCM) are not checked. The X25519 shared secret of the
+// it is ours to check. Check the 16-byte AES traffic keys with
+// HKDF-Expand-Label(secret, "key", "", 16) and the IVs as they are.
+// The separate AES-GCM record vector is in gcm.gyr.
+// The X25519 shared secret of the
 // trace's two key pairs is test/tls/vectors/x25519.gyr's (X25519 is slow
 // in the simulator); here ECDHE is the trace's value. Checked, in order:
 // the early secret, the handshake secret, the transcript hash of

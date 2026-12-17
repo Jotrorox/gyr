@@ -1,0 +1,39 @@
+use hal.host
+
+extern "C" {
+    fn SecTrustCopyAnchorCertificates(anchors: &mut usize) -> i32
+    fn SecCertificateCopyData(cert: usize) -> usize
+    fn CFArrayGetCount(array: usize) -> usize
+    fn CFArrayGetValueAtIndex(array: usize, index: usize) -> usize
+    fn CFDataGetLength(data: usize) -> usize
+    fn CFDataGetBytePtr(data: usize) -> usize
+    fn CFRelease(obj: usize)
+}
+
+pub fn system_roots(out: &mut [u8]) -> Result<usize, Error> {
+    var anchors: usize = 0
+    if SecTrustCopyAnchorCertificates(&mut anchors) != 0 || anchors == 0 { return Err(Error.Unavailable) }
+    let result = copy_roots(anchors, out)
+    CFRelease(anchors)
+    result
+}
+
+fn copy_roots(anchors: usize, out: &mut [u8]) -> Result<usize, Error> {
+    var used: usize = 0
+    let count = CFArrayGetCount(anchors)
+    for i in 0..count {
+        let data = SecCertificateCopyData(CFArrayGetValueAtIndex(anchors, i))
+        if data == 0 { return Err(Error.Unavailable) }
+        let size = CFDataGetLength(data)
+        if size > out.len() - used {
+            CFRelease(data)
+            return Err(Error.TooSmall)
+        }
+        let ptr = CFDataGetBytePtr(data)
+        for j in 0..size { out[used + j] = host.mem_u8(ptr + j) }
+        used += size
+        CFRelease(data)
+    }
+    if used == 0 { return Err(Error.Unavailable) }
+    Ok(used)
+}

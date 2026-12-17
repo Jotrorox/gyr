@@ -388,7 +388,7 @@ async fn main() {
         ui += 1
     }
 
-    let addr = socket.SocketAddr { ip: bind_ip, port: port }
+    let addr = socket.SocketAddr { ip: socket.IpAddr.V4(bind_ip), port: port }
     let listener = match socket.listen(addr) {
         Ok(l) => l,
         Err(e) => {
@@ -399,7 +399,7 @@ async fn main() {
     let bound = socket.local_addr(&listener).unwrap()
     fmt.println(
         "mqtt_server listening on {}.{}.{}.{}:{} (MQTT 3.1 / 3.1.1 / 5.0, max_qos={}, auth={})",
-        bound.ip[0], bound.ip[1], bound.ip[2], bound.ip[3], bound.port,
+        bind_ip[0], bind_ip[1], bind_ip[2], bind_ip[3], bound.port,
         wire.qos_to_u8(cfg.max_qos),
         if cfg.allow_anonymous { "anonymous" } else { "required" },
     )

@@ -22,8 +22,8 @@
 // the path, the query, the header lines and the body are slices of buf,
 // and nothing is copied or allocated. The buffer is the reader's from the
 // first call on: it fills the array to its capacity and keeps its own
-// state in the last STATE bytes, so a request (head and body) may take
-// N - STATE bytes.
+// state in the last trailer(N) bytes. Use read_request_head and read_body
+// for a body larger than the available RAM.
 use fmt
 use std.str
 use std.stream.Stream
@@ -85,12 +85,14 @@ pub struct Request {
 
 // The bytes at the end of the buffer where the reader keeps, between two
 // calls, how long the last message was and how many bytes were read (two
-// u16, little-endian): what is beyond the message is the start of the
+// u16, plus two high words in large buffers). The rest is the start of the
 // next one, which a client may send before it has the response.
 pub const STATE: usize = 4
 
-// The largest buffer the state's u16 can describe.
-const CAP_MAX: usize = 65535
+// Retain the compact trailer on small devices. Larger buffers use u32 offsets.
+pub fn trailer(n: usize) -> usize { if n > 65535 { 8 } else { STATE } }
+
+fn max_size() -> usize { 0 -% 1 }
 
 // What the head of a message says, as offsets into the buffer.
 struct Parsed {
@@ -331,14 +333,15 @@ fn status_line(l: &[u8], h: &mut Parsed) {
     if h.status >= 100 { h.error = Error.None }
 }
 
-// A Content-Length: digits and nothing else. A number beyond any buffer
-// stays beyond it (it is not counted on once it is past CAP_MAX).
+// A Content-Length must fit the native stream counter.
 fn length(v: &[u8]) -> Option<usize> {
     if v.len() == 0 { return None }
     var n: usize = 0
     for c in v {
         if !digit(c) { return None }
-        if n <= CAP_MAX { n = n * 10 + (c - 48) as usize }
+        let d = (c - 48) as usize
+        if n > (max_size() - d) / 10 { return None }
+        n = n * 10 + d
     }
     Some(n)
 }
@@ -389,13 +392,13 @@ fn header_line(l: &[u8], h: &mut Parsed) {
         if lists(v, "close") { h.close = true }
         if lists(v, "keep-alive") { h.keep = true }
     } else if is_word(name, "host") {
-        h.hosts += 1
+        if h.hosts < 2 { h.hosts += 1 }
     }
 }
 
 // The head b[at..end] (end: past its blank line) of a request, or of a
 // response.
-fn parse_head(b: &[u8], at: usize, end: usize, response: bool) -> Parsed {
+fn parse_head(b: &[u8], at: usize, end: usize, response: bool, streaming: bool = false) -> Parsed {
     var h = no_head(Error.None)
     let eol = find(&b[0..end], at, 13)
     if response { status_line(&b[at..eol], &mut h) } else { request_line(&b[at..eol], at, &mut h) }
@@ -417,7 +420,7 @@ fn parse_head(b: &[u8], at: usize, end: usize, response: bool) -> Parsed {
     }
     if h.chunked && h.has_length {
         h.error = Error.Syntax   // RFC 9112 §6.3: a message with both is refused
-    } else if response {} else if h.chunked {
+    } else if response {} else if h.chunked && !streaming {
         h.error = Error.Encoding   // a request's body comes with its length
     } else if h.hosts > 1 || (h.hosts == 0 && h.minor == 1) {
         h.error = Error.Syntax   // RFC 9112 §3.2: one Host in a 1.1 request
@@ -434,12 +437,14 @@ fn good(e: Error) -> bool {
 
 // The reader's state at the end of b: the bytes read beyond the last
 // message, moved to the front. Returns how many.
-fn carry(b: &mut [u8]) -> usize {
-    let n = b.len()
-    let used = b[n - 4] as usize | (b[n - 3] as usize) << 8
-    let total = b[n - 2] as usize | (b[n - 1] as usize) << 8
-    keep(b, 0, 0)
-    if total < used || total > n - STATE { return 0 }
+fn carry<n: usize>(b: &mut [u8; ..n]) -> usize {
+    var used = b[n - 4] as usize | (b[n - 3] as usize) << 8
+    var total = b[n - 2] as usize | (b[n - 1] as usize) << 8
+    if n > 65535 {
+        used = used | (b[n - 8] as usize) << 16 | (b[n - 7] as usize) << 24
+        total = total | (b[n - 6] as usize) << 16 | (b[n - 5] as usize) << 24
+    }
+    if total < used || total > n - trailer(n) { return 0 }
     var i: usize = 0
     while used + i < total {
         b[i] = b[used + i]
@@ -448,8 +453,13 @@ fn carry(b: &mut [u8]) -> usize {
     i
 }
 
-fn keep(b: &mut [u8], used: usize, total: usize) {
-    let n = b.len()
+fn keep<n: usize>(b: &mut [u8; ..n], used: usize, total: usize) {
+    if n > 65535 {
+        b[n - 8] = (used >> 16) as u8
+        b[n - 7] = (used >> 24) as u8
+        b[n - 6] = (total >> 16) as u8
+        b[n - 5] = (total >> 24) as u8
+    }
     b[n - 4] = used as u8
     b[n - 3] = (used >> 8) as u8
     b[n - 2] = total as u8
@@ -472,9 +482,9 @@ pub async fn read_request<T: Stream, N: usize>(conn: &mut T, buf: &mut [u8; ..N]
     var have: usize = 0
     var at: usize = 0
     var end: usize = 0
-    if N >= 16 && N <= CAP_MAX {
-        let cap = N - STATE
-        have = carry(&mut buf[0..N])
+    if N >= 16 {
+        let cap = N - trailer(N)
+        have = carry(buf)
         var scan: usize = 0
         h.error = Error.None
         loop {
@@ -487,7 +497,7 @@ pub async fn read_request<T: Stream, N: usize>(conn: &mut T, buf: &mut [u8; ..N]
                     Ok(e) => {
                         end = e
                         h = parse_head(&buf[0..e], at, e, false)
-                        if e + h.length > cap && good(h.error) { h.error = Error.BodyTooLarge }
+                        if h.length > cap - e && good(h.error) { h.error = Error.BodyTooLarge }
                     }
                     Err(e) => { h.error = e }
                 }
@@ -513,7 +523,7 @@ pub async fn read_request<T: Stream, N: usize>(conn: &mut T, buf: &mut [u8; ..N]
             have = 0
         }
     }
-    if N >= STATE { keep(&mut buf[0..N], end + h.length, have) }
+    if N >= STATE { keep(buf, end + h.length, have) }
     Request {
         method: h.method,
         path: &buf[h.path..h.path_end],
@@ -643,8 +653,8 @@ async fn send<T: Stream>(conn: &mut T, status: u16, ctype: &[u8], chunked: bool,
 // A response: the status line, Content-Type (none for an empty ctype),
 // Content-Length and the body. A failed write is not reported: the next
 // read_request finds the stream closed.
-pub async fn respond<T: Stream>(conn: &mut T, status: u16, ctype: &[u8], body: &[u8]) {
-    await send(conn, status, ctype, false, "",
+pub async fn respond<T: Stream>(conn: &mut T, status: u16, ctype: &[u8], body: &[u8], lines: &[u8] = "") {
+    await send(conn, status, ctype, false, lines,
         body)
 }
 
@@ -688,8 +698,8 @@ pub async fn refuse<T: Stream>(conn: &mut T, e: Error) {
 // A response whose length is not known when it starts (HTTP/1.1 only):
 // the head with Transfer-Encoding: chunked, then chunk() as often as
 // there is data, then end_chunked().
-pub async fn begin_chunked<T: Stream>(conn: &mut T, status: u16, ctype: &[u8]) {
-    await send(conn, status, ctype, true, "",
+pub async fn begin_chunked<T: Stream>(conn: &mut T, status: u16, ctype: &[u8], lines: &[u8] = "") {
+    await send(conn, status, ctype, true, lines,
         "")
 }
 
@@ -757,7 +767,13 @@ pub fn method_name(m: Method) -> &flash [u8] {
 //
 //     await http.request(&mut conn, Get, "example.org", "/temp", "", "")
 pub async fn request<T: Stream>(conn: &mut T, method: Method, host: &[u8], path: &[u8],
-    ctype: &[u8], body: &[u8]) {
+    ctype: &[u8], body: &[u8], lines: &[u8] = "") {
+    if lines.len() != 0 {
+        if (await request_head(conn, method, host, path, ctype, lines, Some(body.len()))).is_ok() && body.len() > 0 {
+            _ = await conn.write(body)
+        }
+        return
+    }
     // the first line and Host go out on their own when they are long (a
     // path with a long query); what follows is short
     var h: [u8; HEAD_MAX] = [0; HEAD_MAX]
@@ -849,7 +865,7 @@ fn dechunk(b: &mut [u8], have: usize, c: &mut Chunks) -> usize {
         var size: usize = 0
         var i = c.r
         while i < eol && hex(b[i]) < 16 {
-            if size > CAP_MAX {
+            if size > b.len() || size > max_size() / 16 {
                 c.error = Error.BodyTooLarge
                 return have
             }
@@ -875,10 +891,10 @@ fn dechunk(b: &mut [u8], have: usize, c: &mut Chunks) -> usize {
             }
             break
         }
-        if eol + 1 + size + 2 > have {
+        if size > b.len() || size > have - eol - 1 || have - eol - 1 - size < 2 {
             // not all there; once the rest is moved down behind the data,
             // the chunk as coded must fit what is left of the buffer
-            if c.w + (eol + 1 - c.r) + size + 2 > b.len() {
+            if size > b.len() - c.w || b.len() - c.w - size < eol + 1 - c.r + 2 {
                 c.error = Error.BodyTooLarge
                 return have
             }
@@ -918,8 +934,8 @@ pub async fn read_response<T: Stream, N: usize>(conn: &mut T, buf: &mut [u8; ..N
     var end: usize = 0
     var body_end: usize = 0
     var to_close = false
-    if N >= 16 && N <= CAP_MAX {
-        let cap = N - STATE
+    if N >= 16 {
+        let cap = N - trailer(N)
         var scan: usize = 0
         h.error = Error.None
         loop {
@@ -1002,8 +1018,7 @@ pub async fn read_response<T: Stream, N: usize>(conn: &mut T, buf: &mut [u8; ..N
             }
             body_end = c.w
         } else if end > 0 && !bodiless && h.has_length {
-            body_end = end + h.length
-            if body_end > cap { h.error = Error.BodyTooLarge }
+            if h.length > cap - end { h.error = Error.BodyTooLarge } else { body_end = end + h.length }
             loop {
                 match h.error {
                     Error.None => {}

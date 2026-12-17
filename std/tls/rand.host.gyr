@@ -1,6 +1,11 @@
 // std.tls's random bytes on a host (docs/tls.md §8): the operating
 // system's generator, through os.sys (arc4random_buf on macOS, getrandom
 // on Linux).
+use os.clock
 use os.sys
 
 async fn random(out: &mut [u8]) { sys.random(out) }
+
+fn wall_time() -> Option<i64> { Some(clock.timestamp().secs) }
+
+pub use os.roots.{system_roots, load_pem}

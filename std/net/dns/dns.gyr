@@ -1,0 +1,116 @@
+// One recursive IN question. Return zero on malformed input or insufficient space.
+use ipaddr.IpAddr
+
+pub fn query(name: &[u8], v6: bool, id: u16, out: &mut [u8]) -> usize {
+    var end = name.len()
+    if end > 0 && name[end - 1] == 46 { end -= 1 }
+    if end == 0 || end > 253 || out.len() < end + 18 { return 0 }
+    for i in 0..12 { out[i] = 0 }
+    out[0] = (id >> 8) as u8
+    out[1] = id as u8
+    out[2] = 1
+    out[5] = 1
+    var label: usize = 12
+    for i in 0..end {
+        let c = name[i]
+        if c == 0 { return 0 }
+        if c == 46 {
+            if label == 12 + i || 12 + i - label > 63 { return 0 }
+            out[label] = (12 + i - label) as u8
+            label = 13 + i
+        } else { out[13 + i] = c }
+    }
+    if label == 12 + end || 12 + end - label > 63 { return 0 }
+    out[label] = (12 + end - label) as u8
+    out[13 + end] = 0
+    out[14 + end] = 0
+    out[15 + end] = if v6 { 28 } else { 1 }
+    out[16 + end] = 0
+    out[17 + end] = 1
+    end + 18
+}
+
+fn word(b: &[u8], i: usize) -> usize { (b[i] as usize) << 8 | b[i + 1] as usize }
+
+// Expand a compressed name, with a hop bound even for cyclic packets.
+fn expand(b: &[u8], start: usize, out: &mut [u8; 255]) -> usize {
+    var pos = start
+    var next: usize = 0
+    var n: usize = 0
+    for _ in 0..128 {
+        if pos >= b.len() { return 0 }
+        let k = b[pos] as usize
+        if k >= 192 {
+            if pos + 1 >= b.len() { return 0 }
+            if next == 0 { next = pos + 2 }
+            let ptr = word(b, pos) & 16383
+            if ptr < 12 || ptr >= pos { return 0 }
+            pos = ptr
+        } else {
+            if k > 63 || pos + k >= b.len() || n + k >= 255 { return 0 }
+            out[n] = k as u8
+            for i in 0..k {
+                let c = b[pos + 1 + i]
+                out[n + 1 + i] = if c >= 65 && c <= 90 { c + 32 } else { c }
+            }
+            pos += 1 + k
+            n += 1 + k
+            if k == 0 { return if next == 0 { pos } else { next } }
+        }
+    }
+    0
+}
+
+fn equal(a: &[u8; 255], b: &[u8; 255]) -> bool {
+    // Only a zero label length ends the name. A zero inside a label
+    // must not hide a different suffix in a CNAME target.
+    var pos: usize = 0
+    while pos < 255 {
+        let n = a[pos] as usize
+        if n != b[pos] as usize { return false }
+        if n == 0 { return true }
+        for i in 0..n {
+            if a[pos + 1 + i] != b[pos + 1 + i] { return false }
+        }
+        pos += n + 1
+    }
+    false
+}
+
+// Only records for the question or its CNAME chain, in the answer section.
+pub fn answers(q: &[u8], b: &[u8], out: &mut [IpAddr]) -> usize {
+    if q.len() < 18 || b.len() < q.len() || word(q, 0) != word(b, 0) || b[2] & 0xfa != 0x80 || b[3] & 15 != 0 || word(b, 4) != 1 { return 0 }
+    var wanted: [u8; 255] = [0; 255]
+    var owner: [u8; 255] = [0; 255]
+    let end = expand(q, 12, &mut wanted)
+    var pos = expand(b, 12, &mut owner)
+    if end == 0 || end + 4 != q.len() || pos == 0 || pos + 4 > b.len() || !equal(&wanted, &owner) || word(b, pos) != word(q, end) || word(b, pos + 2) != 1 { return 0 }
+    pos += 4
+    var n: usize = 0
+    for _ in 0..word(b, 6) {
+        pos = expand(b, pos, &mut owner)
+        if pos == 0 || pos + 10 > b.len() { return 0 }
+        let kind = word(b, pos)
+        let class = word(b, pos + 2)
+        let len = word(b, pos + 8)
+        pos += 10
+        if len > b.len() - pos { return 0 }
+        if class == 1 && equal(&owner, &wanted) {
+            if kind == 5 {
+                if expand(b, pos, &mut wanted) != pos + len { return 0 }
+            } else if kind == word(q, end) && n < out.len() {
+                if kind == 1 && len == 4 {
+                    out[n] = IpAddr.V4([b[pos], b[pos + 1], b[pos + 2], b[pos + 3]])
+                    n += 1
+                } else if kind == 28 && len == 16 {
+                    var v: [u8; 16] = [0; 16]
+                    for i in 0..16 { v[i] = b[pos + i] }
+                    out[n] = IpAddr.V6(v)
+                    n += 1
+                } else { return 0 }
+            }
+        }
+        pos += len
+    }
+    n
+}

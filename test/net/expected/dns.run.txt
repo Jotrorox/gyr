@@ -1,0 +1,2 @@
+log info  DNS A, AAAA and timeout
+--- exit 0

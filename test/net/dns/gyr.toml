@@ -1,0 +1,8 @@
+[project]
+name = "dns"
+
+[target]
+device = "rp2350"
+
+[memory]
+net = { sockets = 2, udp = "1 KB" }

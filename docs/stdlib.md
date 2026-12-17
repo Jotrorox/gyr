@@ -89,9 +89,11 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 
 ## Networking, HTTP, TLS, and Wi-Fi
 
-- `std.net` implements a Gyr TCP/IP stack (ARP, IPv4, ICMP, UDP, TCP state machine and retransmit timers, and DHCP) for Tier 2 microcontrollers. With 16 active TCP connections, `std.net` stays under 30 KB of RAM. On Tier 3 hosts, `std.net` exposes the same `TcpListener`, `TcpStream`, and `Udp` handles over operating system sockets.
-- `std.http` provides an HTTP/1.1 request parser returning zero-copy views into a caller buffer, response writers, and keep-alive server loops. A request's `path` and `query` are as sent; `std.encoding.url` decodes them (`url.decode`, `url.find(req.query, "key")`).
-- `std.tls` adds TLS 1.3 behind `[std] features = { net = ["tls"] }`, implementing ChaCha20-Poly1305, X25519, Ed25519, P-256, HKDF, HMAC, and SHA-512.
+See [Networking and HTTPS](networking.md) for a runnable client, migration notes and platform limits.
+
+- `std.net` provides hostname resolution, TCP and UDP. Tier 2 uses the Gyr IPv4 stack with ARP, ICMP, DHCP and asynchronous A and AAAA queries. Tier 3 uses OS sockets with IPv4, IPv6 and the system resolver.
+- `std.http` provides HTTP/1.1 request and response views, streaming bodies, custom headers, chunked transfers and keep-alive. A request's `path` and `query` are as sent. Use `std.encoding.url` to decode them.
+- `std.tls` adds TLS 1.3 behind `[std] features = { net = ["tls"] }`, with X25519, ChaCha20-Poly1305, AES-128-GCM, ALPN and certificate verification. Hosts can load system roots or a PEM bundle.
 - `std.wpa` implements WPA2-PSK key exchange for ESP32-C3 Wi-Fi connections.
 - `std.stream` defines the async `Stream` trait (`read`, `write`, `close`) used across pipes, sockets and TLS, and its halves `Source` and `Sink`. `stream.read_exact(&mut s, &mut buf)` fills a buffer (`Err(Closed)` if the peer stops first) and `stream.copy(&mut a, &mut b, &mut chunk)` pumps one stream into another. `Reader<T, n>` (`stream.reader(&mut conn)`) reads through an n-byte buffer: `read_line` (cutting `\n` or `\r\n`), `read_until`, `read_byte`, `read`, `fill`, `buffered` and `consume`, each line a view into the buffer, `Err(TooLong)` when one does not fit. `Writer<T, n>` (`stream.writer(&mut conn)`) gathers small writes until the buffer fills or `flush`. A `Reader` is a `Source` and a `Writer` a `Sink`, so the helpers take either.
 

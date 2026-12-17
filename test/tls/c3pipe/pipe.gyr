@@ -36,7 +36,7 @@ async fn server(w: Wire, cred: &tls.Credentials, got: &mut [u8; 64]) -> Result<u
 }
 
 async fn client(w: Wire, cfg: &tls.ClientConfig, got: &mut [u8; 64]) -> Result<usize, tls.Error> {
-    var c = (await tls.connect(w, cfg))?
+    var c = (await tls.connect_at(w, cfg, 1800000000))?
     let _ = await c.write("ping")
     var n: usize = 0
     loop {

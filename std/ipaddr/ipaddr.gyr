@@ -1,0 +1,23 @@
+use fmt
+
+// Address bytes are always in network order.
+pub enum IpAddr {
+    V4([u8; 4]),
+    V6([u8; 16]),
+}
+
+pub struct SocketAddr {
+    pub ip: IpAddr,
+    pub port: u16,
+}
+
+pub fn display_socket_addr(a: &SocketAddr) -> fmt.Text<47> {
+    match a.ip {
+        IpAddr.V4(b) => fmt.text(n = 47, "{}.{}.{}.{}:{}", b[0], b[1], b[2], b[3], a.port),
+        IpAddr.V6(b) => {
+            var w: [u16; 8] = [0; 8]
+            for i in 0..8 { w[i] = (b[i * 2] as u16) << 8 | b[i * 2 + 1] as u16 }
+            fmt.text(n = 47, "[{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}]:{}", w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], a.port)
+        }
+    }
+}

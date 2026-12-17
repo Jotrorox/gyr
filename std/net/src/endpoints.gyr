@@ -1,0 +1,14 @@
+pub use ipaddr.{IpAddr, SocketAddr}
+
+pub async fn connect_host(name: &[u8], port: u16) -> Result<TcpStream, Error> {
+    var ips: [IpAddr; 16] = [IpAddr.V4([0; 4]); 16]
+    let n = (await resolve(name, &mut ips))?
+    var last = Error.NoRoute
+    for i in 0..n {
+        match await connect_addr(SocketAddr { ip: ips[i], port: port }) {
+            Ok(s) => return Ok(s),
+            Err(e) => { last = e }
+        }
+    }
+    Err(last)
+}

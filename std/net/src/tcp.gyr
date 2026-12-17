@@ -323,7 +323,7 @@ fn tcp_output(i: usize, now: u32, out: &mut [u8; ..1514]) -> usize {
     var mac: [u8; 6] = [0; 6]
     if has(t, F_RST) {
         // an abort: the reset, if the peer's station is known, and the slot
-        let r = resolve(t.raddr, now, &mut mac)
+        let r = arp_resolve(t.raddr, now, &mut mac)
         var n: usize = 0
         if r == R_OK {
             STATS.resets +%= 1
@@ -380,7 +380,7 @@ fn tcp_output(i: usize, now: u32, out: &mut [u8; ..1514]) -> usize {
         if len > 0 && len == avail { fl = fl | T_PSH }
     }
     let takes = len > 0 || fin || fl & T_SYN != 0
-    if resolve(t.raddr, now, &mut mac) != R_OK {
+    if arp_resolve(t.raddr, now, &mut mac) != R_OK {
         // the peer's station is being asked for: the timer runs meanwhile,
         // so a peer that is not there ends the connection
         if takes && !has(t, F_TIMER) {

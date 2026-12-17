@@ -1,4 +1,4 @@
-// os.socket.tcp: an IPv4 TCP connection (docs/os.md §5), a std.stream
+// os.socket.tcp: an IPv4 or IPv6 TCP connection (docs/os.md §5), a std.stream
 // Stream (read, write, close), so std.http's server and client run over
 // it. Its descriptor is affine and non-blocking. On io_uring each write
 // and connect is one submitted call whose completion wakes the task
@@ -27,12 +27,12 @@ pub fn of_fd(fd: Fd) -> TcpStream { TcpStream { fd: fd } }
 
 // A connection to addr, waiting until it is made or refused.
 pub async fn connect(addr: socket.SocketAddr) -> Result<TcpStream, Errno> {
-    let fd = sys.tcp_socket()?
-    var sa: [u8; 16] = [0; 16]
-    sys.sockaddr_in(addr.ip, addr.port, &mut sa)
+    var sa: [u8; 28] = [0; 28]
+    let len = socket.encode(addr, &mut sa)
+    let fd = sys.tcp_socket(len == 28)?
     if host.wake_ring() {
         if event.executor() {
-            return match await wake.connect(&fd, &sa) {
+            return match await wake.connect(&fd, &sa[0..len]) {
                 Ok(_) => Ok(TcpStream { fd: fd }),
                 Err(e) => {
                     let _ = sys.close(fd)
@@ -41,7 +41,7 @@ pub async fn connect(addr: socket.SocketAddr) -> Result<TcpStream, Errno> {
             }
         }
     }
-    match sys.connect(&fd, &sa) {
+    match sys.connect(&fd, &sa[0..len]) {
         Err(e) => {
             if e.code != sys.EINPROGRESS && e.code != sys.EINTR {
                 let _ = sys.close(fd)
@@ -133,4 +133,18 @@ pub fn close(s: TcpStream) {
     let TcpStream { fd } = s
     wake.disarm(&fd)
     let _ = sys.close(fd)
+}
+
+// Try each of the first 16 OS results in resolver order.
+pub async fn connect_host(name: &[u8], port: u16) -> Result<TcpStream, Errno> {
+    var ips: [socket.IpAddr; 16] = [socket.IpAddr.V4([0; 4]); 16]
+    let n = socket.resolve(name, &mut ips)?
+    var last = Errno { code: sys.EINVAL }
+    for i in 0..n {
+        match await connect(socket.SocketAddr { ip: ips[i], port: port }) {
+            Ok(s) => return Ok(s),
+            Err(e) => { last = e }
+        }
+    }
+    Err(last)
 }

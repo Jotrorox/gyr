@@ -199,7 +199,7 @@ fn dhcp_output(now: u32, out: &mut [u8; ..1514]) -> usize {
     if d.state == D_RENEWING {
         // to the server that gave the lease, once its station has
         // answered; if it does not within DHCP_HOLD, to every station
-        let r = resolve(d.server, now, &mut mac)
+        let r = arp_resolve(d.server, now, &mut mac)
         if r == R_WAIT {
             if !d.holding {
                 d.holding = true

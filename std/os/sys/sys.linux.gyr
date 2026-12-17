@@ -616,10 +616,10 @@ pub fn sockaddr_port(b: &[u8; 16]) -> u16 { (b[2] as u16) << 8 | b[3] as u16 }
 pub fn sockaddr_ip(b: &[u8; 16]) -> [u8; 4] { [b[4], b[5], b[6], b[7]] }
 
 // A TCP socket, close-on-exec and non-blocking.
-pub fn tcp_socket() -> Result<Fd, Errno> { sys_socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) }
+pub fn tcp_socket(v6: bool = false) -> Result<Fd, Errno> { sys_socket(if v6 { AF_INET6 } else { AF_INET }, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) }
 
 // A UDP socket, close-on-exec and non-blocking.
-pub fn udp_socket() -> Result<Fd, Errno> { sys_socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) }
+pub fn udp_socket(v6: bool = false) -> Result<Fd, Errno> { sys_socket(if v6 { AF_INET6 } else { AF_INET }, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) }
 
 pub fn reuse_addr(fd: &Fd) -> Result<(), Errno> {
     let one: i32 = 1
@@ -627,7 +627,7 @@ pub fn reuse_addr(fd: &Fd) -> Result<(), Errno> {
     Ok(())
 }
 
-pub fn bind(fd: &Fd, addr: &[u8; 16]) -> Result<(), Errno> {
+pub fn bind(fd: &Fd, addr: &[u8]) -> Result<(), Errno> {
     sys_bind(fd, addr)?
     Ok(())
 }
@@ -641,7 +641,7 @@ pub fn listen(fd: &Fd, backlog: i32) -> Result<(), Errno> {
 pub fn accept(fd: &Fd) -> Result<Fd, Errno> { sys_accept4(fd, 0, 0, SOCK_NONBLOCK | SOCK_CLOEXEC) }
 
 // Starts connecting: Ok, or Err(EINPROGRESS) on a non-blocking socket.
-pub fn connect(fd: &Fd, addr: &[u8; 16]) -> Result<(), Errno> {
+pub fn connect(fd: &Fd, addr: &[u8]) -> Result<(), Errno> {
     sys_connect(fd, addr)?
     Ok(())
 }
@@ -657,9 +657,9 @@ pub fn socket_error(fd: &Fd) -> i32 {
     }
 }
 
-pub fn local_addr(fd: &Fd, out: &mut [u8; 16]) -> Result<(), Errno> {
-    var len: u32 = 16
-    sys_getsockname(fd, out, &mut len)?
+pub fn local_addr(fd: &Fd, out: &mut [u8]) -> Result<(), Errno> {
+    var len: u32 = out.len() as u32
+    sys_getsockname(fd, host.addr(out), &mut len)?
     Ok(())
 }
 
@@ -672,14 +672,14 @@ pub fn shutdown_write(fd: &Fd) -> Result<(), Errno> {
 pub fn send(fd: &Fd, data: &[u8]) -> Result<usize, Errno> { sys_sendto(fd, data, MSG_NOSIGNAL, 0, 0) }
 
 // A datagram to addr (a struct sockaddr_in).
-pub fn send_to(fd: &Fd, data: &[u8], addr: &[u8; 16]) -> Result<usize, Errno> {
-    sys_sendto(fd, data, MSG_NOSIGNAL, host.addr_of(addr), 16)
+pub fn send_to(fd: &Fd, data: &[u8], addr: &[u8]) -> Result<usize, Errno> {
+    sys_sendto(fd, data, MSG_NOSIGNAL, host.addr(addr), addr.len() as u32)
 }
 
 // A datagram into buf, its sender into peer: the bytes it held (cut to buf).
-pub fn recv_from(fd: &Fd, buf: &mut [u8], peer: &mut [u8; 16]) -> Result<usize, Errno> {
-    var len: u32 = 16
-    sys_recvfrom(fd, buf, 0, host.addr_of(peer), host.addr_of(&len))
+pub fn recv_from(fd: &Fd, buf: &mut [u8], peer: &mut [u8]) -> Result<usize, Errno> {
+    var len: u32 = peer.len() as u32
+    sys_recvfrom(fd, buf, 0, host.addr(peer), host.addr_of(&len))
 }
 
 // ---- processes ----------------------------------------------------------------
@@ -930,3 +930,14 @@ pub fn resident_kb() -> u64 {
     }
     0
 }
+
+extern "C" {
+    pub fn getaddrinfo(name: &u8, service: usize, hints: usize, result: &mut usize) -> i32
+    pub fn freeaddrinfo(list: usize)
+}
+
+pub const AF_INET6: i32 = 10
+pub const DARWIN_SA: bool = false
+pub const AI_ADDR: usize = 24
+
+pub fn resolver_init() -> Result<(), Errno> { Ok(()) }

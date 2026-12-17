@@ -254,7 +254,7 @@ pub fn epoll_data(e: &EpollEvent) -> u64 {
 #[intrinsic] pub fn sys_bind(fd: &Fd, addr: &[u8]) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_connect(fd: &Fd, addr: &[u8]) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_accept4(fd: &Fd, addr: usize, addrlen: usize, flags: i32) -> Result<Fd, Errno>
-#[intrinsic] pub fn sys_getsockname(fd: &Fd, addr: &mut [u8; 16], addrlen: &mut u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_getsockname(fd: &Fd, addr: usize, addrlen: &mut u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_getsockopt(fd: &Fd, level: i32, name: i32, val: &mut i32, len: &mut u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_setsockopt(fd: &Fd, level: i32, name: i32, val: &i32, len: u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_sendto(fd: &Fd, buf: &[u8], flags: i32, addr: usize, addrlen: u32) -> Result<usize, Errno>

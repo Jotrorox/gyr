@@ -1,0 +1,67 @@
+use exec.full.with_timeout
+use net.dns as resolver
+
+pub fn set_dns(server: u32) { DNS = server }
+
+// The device stack transports DNS over IPv4, including AAAA queries.
+pub async fn resolve(name: &[u8], out: &mut [IpAddr]) -> Result<usize, Error> {
+    await lookup(name, false, out)
+}
+
+pub async fn lookup(name: &[u8], v6: bool, out: &mut [IpAddr]) -> Result<usize, Error> {
+    if DNS == 0 || out.len() == 0 { return Err(Error.NoRoute) }
+    var q: [u8; 272] = [0; 272]
+    let n = resolver.query(name, v6, random() as u16, &mut q)
+    if n == 0 { return Err(Error.NoRoute) }
+    var u = udp(0)?
+    let result = await with_timeout(5.s(), exchange(&mut u, DNS, &q[0..n], out))
+    unbind(u)
+    match result {
+        Ok(r) => r,
+        Err(_) => Err(Error.Timeout),
+    }
+}
+
+async fn exchange(u: &mut Udp, server: u32, q: &[u8], out: &mut [IpAddr]) -> Result<usize, Error> {
+    (await send_to(u, server, 53, q))?
+    var b: [u8; 512] = [0; 512]
+    loop {
+        let r = (await recv_from(u, &mut b))?
+        if r.addr == server && r.port == 53 && r.len >= 2 && b[0] == q[0] && b[1] == q[1] {
+            let n = resolver.answers(q, &b[0..r.len], out)
+            if n == 0 { return Err(Error.NoRoute) }
+            return Ok(n)
+        }
+    }
+}
+
+pub async fn connect_addr(addr: SocketAddr) -> Result<TcpStream, Error> {
+    await connect(device_address(addr.ip)?, addr.port)
+}
+
+fn device_address(a: IpAddr) -> Result<u32, Error> {
+    match a {
+        IpAddr.V4(b) => Ok(ip(b[0], b[1], b[2], b[3])),
+        IpAddr.V6(_) => Err(Error.NoRoute),
+    }
+}
+
+pub fn listen_addr(a: SocketAddr, limit: u8) -> Result<TcpListener, Error> {
+    let v = device_address(a.ip)?
+    if v != 0 && v != ADDR { return Err(Error.NoRoute) }
+    listen(a.port, limit)
+}
+
+pub fn udp_addr(a: SocketAddr) -> Result<Udp, Error> {
+    let v = device_address(a.ip)?
+    if v != 0 && v != ADDR { return Err(Error.NoRoute) }
+    udp(a.port)
+}
+
+pub fn try_send_addr(u: &mut Udp, a: SocketAddr, data: &[u8]) -> Result<(), Error> {
+    try_send_to(u, device_address(a.ip)?, a.port, data)
+}
+
+pub async fn send_addr(u: &mut Udp, a: SocketAddr, data: &[u8]) -> Result<(), Error> {
+    await send_to(u, device_address(a.ip)?, a.port, data)
+}

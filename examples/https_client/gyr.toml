@@ -1,0 +1,11 @@
+[project]
+name = "https_client"
+
+[target]
+host = "native"
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 60000

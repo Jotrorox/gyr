@@ -1,35 +1,103 @@
-// os.socket: IPv4 TCP listeners (docs/os.md §5); the connections are
+// os.socket: IPv4 and IPv6 TCP listeners (docs/os.md §5); the connections are
 // os.socket.tcp's TcpStream. A TcpListener owns its descriptor (affine,
 // closed once); its descriptor is non-blocking, and accept waits for a
 // connection in the executor's wake source (os.wake): an idle server is
 // asleep.
 
 use exec.event
-use fmt
 use hal.host
 use hal.host.{Errno, Fd}
 use os.socket.tcp
 use os.sys
 use os.wake
 
-// An IPv4 address and port.
-pub struct SocketAddr {
-    pub ip: [u8; 4],
-    pub port: u16,
+pub use ipaddr.{IpAddr, SocketAddr, display_socket_addr}
+
+pub enum Family { Any, V4, V6 }
+
+pub fn localhost6(port: u16) -> SocketAddr {
+    var b: [u8; 16] = [0; 16]
+    b[15] = 1
+    SocketAddr { ip: IpAddr.V6(b), port: port }
 }
 
-// {} of a SocketAddr in a format call (docs/stdlib.md, std.fmt):
-// "127.0.0.1:8080".
-pub fn display_socket_addr(a: &SocketAddr) -> fmt.Text<21> {
-    fmt.text(n = 21, "{}.{}.{}.{}:{}", a.ip[0], a.ip[1], a.ip[2], a.ip[3], a.port)
+pub fn any6(port: u16) -> SocketAddr { SocketAddr { ip: IpAddr.V6([0; 16]), port: port } }
+
+// sockaddr_in and sockaddr_in6 have the same first four bytes.
+pub fn encode(a: SocketAddr, sa: &mut [u8; 28]) -> usize {
+    for i in 0..28 { sa[i] = 0 }
+    sa[2] = (a.port >> 8) as u8
+    sa[3] = a.port as u8
+    var size: usize = 16
+    var family: u8 = 2
+    match a.ip {
+        IpAddr.V4(b) => { for i in 0..4 { sa[4 + i] = b[i] } }
+        IpAddr.V6(b) => {
+            size = 28
+            family = sys.AF_INET6 as u8
+            for i in 0..16 { sa[8 + i] = b[i] }
+        }
+    }
+    if sys.DARWIN_SA {
+        sa[0] = size as u8
+        sa[1] = family
+    } else { sa[0] = family }
+    size
+}
+
+pub fn decode(sa: &[u8; 28]) -> SocketAddr {
+    let port = (sa[2] as u16) << 8 | sa[3] as u16
+    if sa[if sys.DARWIN_SA { 1 } else { 0 }] == sys.AF_INET6 as u8 {
+        var b: [u8; 16] = [0; 16]
+        for i in 0..16 { b[i] = sa[8 + i] }
+        return SocketAddr { ip: IpAddr.V6(b), port: port }
+    }
+    SocketAddr { ip: IpAddr.V4([sa[4], sa[5], sa[6], sa[7]]), port: port }
+}
+
+// Blocking OS lookup. Copy out before releasing the addrinfo list.
+// On all four 64-bit ABIs ai_family is at 4 and ai_next at 40.
+pub fn resolve(name: &[u8], out: &mut [IpAddr], family: Family = Family.Any) -> Result<usize, Errno> {
+    if name.len() == 0 || name.len() > 253 || out.len() == 0 { return Err(Errno { code: sys.EINVAL }) }
+    var z: [u8; 254] = [0; 254]
+    for i in 0..name.len() {
+        if name[i] == 0 { return Err(Errno { code: sys.EINVAL }) }
+        z[i] = name[i]
+    }
+    sys.resolver_init()?
+    var list: usize = 0
+    // Zeroed addrinfo with ai_socktype=SOCK_STREAM avoids duplicate
+    // addresses for different socket types. AF_UNSPEC requests both families.
+    var hints: [usize; 6] = [0; 6]
+    let af: usize = match family { Family.Any => 0, Family.V4 => 2, Family.V6 => sys.AF_INET6 as usize }
+    hints[0] = af << 32
+    hints[1] = 1
+    let rc = sys.getaddrinfo(&z[0], 0, host.addr_of(&hints), &mut list)
+    if rc != 0 { return Err(Errno { code: rc }) }
+    var p = list
+    var n: usize = 0
+    while p != 0 && n < out.len() {
+        let kind = host.mem_u32(p + 4)
+        let addr = host.mem_word(p + sys.AI_ADDR)
+        if kind == 2 || kind == sys.AF_INET6 as u32 {
+            var sa: [u8; 28] = [0; 28]
+            let len: usize = if kind == 2 { 16 } else { 28 }
+            for i in 0..len { sa[i] = host.mem_u8(addr + i) }
+            out[n] = decode(&sa).ip
+            n += 1
+        }
+        p = host.mem_word(p + 40)
+    }
+    sys.freeaddrinfo(list)
+    Ok(n)
 }
 
 // 127.0.0.1:port. Port 0 asks the OS for a free one (local_addr says
 // which).
-pub fn localhost(port: u16) -> SocketAddr { SocketAddr { ip: [127, 0, 0, 1], port: port } }
+pub fn localhost(port: u16) -> SocketAddr { SocketAddr { ip: IpAddr.V4([127, 0, 0, 1]), port: port } }
 
 // 0.0.0.0:port: every address of the machine.
-pub fn any(port: u16) -> SocketAddr { SocketAddr { ip: [0, 0, 0, 0], port: port } }
+pub fn any(port: u16) -> SocketAddr { SocketAddr { ip: IpAddr.V4([0, 0, 0, 0]), port: port } }
 
 pub affine struct TcpListener {
     fd: Fd,
@@ -44,10 +112,10 @@ pub const BACKLOG: i32 = 4096
 // A listener bound to addr (with SO_REUSEADDR, so a server restarts at
 // once on its port).
 pub fn listen(addr: SocketAddr) -> Result<TcpListener, Errno> {
-    let fd = sys.tcp_socket()?
-    var sa: [u8; 16] = [0; 16]
-    sys.sockaddr_in(addr.ip, addr.port, &mut sa)
-    let r = bind_listen(&fd, &sa)
+    var sa: [u8; 28] = [0; 28]
+    let len = encode(addr, &mut sa)
+    let fd = sys.tcp_socket(len == 28)?
+    let r = bind_listen(&fd, &sa[0..len])
     match r {
         Ok(_) => Ok(TcpListener { fd: fd }),
         Err(e) => {
@@ -57,7 +125,7 @@ pub fn listen(addr: SocketAddr) -> Result<TcpListener, Errno> {
     }
 }
 
-fn bind_listen(fd: &Fd, sa: &[u8; 16]) -> Result<(), Errno> {
+fn bind_listen(fd: &Fd, sa: &[u8]) -> Result<(), Errno> {
     sys.reuse_addr(fd)?
     sys.bind(fd, sa)?
     sys.listen(fd, BACKLOG)
@@ -65,9 +133,9 @@ fn bind_listen(fd: &Fd, sa: &[u8; 16]) -> Result<(), Errno> {
 
 // The address the listener is bound to (its port, when listen asked for 0).
 pub fn local_addr(l: &TcpListener) -> Result<SocketAddr, Errno> {
-    var sa: [u8; 16] = [0; 16]
+    var sa: [u8; 28] = [0; 28]
     sys.local_addr(&l.fd, &mut sa)?
-    Ok(SocketAddr { ip: sys.sockaddr_ip(&sa), port: sys.sockaddr_port(&sa) })
+    Ok(decode(&sa))
 }
 
 // The next connection: one already waiting is taken at once (a server

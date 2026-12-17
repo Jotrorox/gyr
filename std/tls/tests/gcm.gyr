@@ -1,0 +1,24 @@
+// Independent AES-128-GCM vector from OpenSSL (zero key and nonce,
+// record header as AAD, plaintext "gyr" and content type 23).
+use tls
+use tls.mem.Cipher
+use std.str
+
+#[test]
+fn aes_record() {
+    var c = Cipher { secret: [0; 32], key: [0; 32], iv: [0; 12], seq: 0, aes: true, on: true }
+    let want: [u8; 20] = [100, 241, 168, 217, 140, 88, 23, 201, 16, 116, 233, 2, 227, 68, 246, 125, 191, 156, 65, 198]
+    var buf: [u8; 25] = [0; 25]
+    buf[5] = 103
+    buf[6] = 121
+    buf[7] = 114
+    assert(tls.seal(&mut c, &mut buf, 3, 23) == 25)
+    assert(str.eq(&buf[5..25], &want))
+    c.seq = 0
+    buf[24] = buf[24] ^ 1
+    assert(tls.open(&mut c, &mut buf, 20).is_none())
+    assert(c.seq == 0 && buf[5] == want[0])
+    buf[24] = buf[24] ^ 1
+    let (n, kind) = tls.open(&mut c, &mut buf, 20).unwrap()
+    assert(n == 3 && kind == 23 && str.eq(&buf[5..8], "gyr"))
+}

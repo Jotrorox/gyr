@@ -44,3 +44,17 @@ fn a_connection_refused() {
         Err(e) => assert(e.code == sys.ECONNREFUSED),
     }
 }
+
+#[test]
+fn ipv6_tcp_by_name() {
+    var l = socket.listen(socket.localhost6(0)).unwrap()
+    let port = socket.local_addr(&l).unwrap().port
+    var c = tcp.connect_host("::1", port).block().unwrap()
+    var s = socket.accept(&mut l).block().unwrap()
+    c.write("x").block().unwrap()
+    var b: [u8; 1] = [0; 1]
+    assert(s.read(&mut b).block().unwrap() == 1 && b[0] == 120)
+    tcp.close(s)
+    tcp.close(c)
+    socket.close(l)
+}

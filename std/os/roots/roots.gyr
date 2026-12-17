@@ -1,0 +1,61 @@
+// Convert a system PEM bundle into concatenated DER in caller storage.
+// No partial result on an I/O, decoding or capacity error.
+use os.file
+use std.encoding.base64
+use std.str
+
+pub enum Error { Unavailable, Invalid, TooSmall }
+
+pub fn load_pem(path: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    var f = match file.open(path) { Ok(f) => f, Err(_) => return Err(Error.Unavailable) }
+    let result = read_bundle(&mut f, out)
+    let _ = file.close(f)
+    result
+}
+
+fn read_bundle(f: &mut file.File, out: &mut [u8]) -> Result<usize, Error> {
+    var buf: [u8; 4096] = [0; 4096]
+    var line: [u8; 1024] = [0; 1024]
+    var n: usize = 0
+    var inside = false
+    var used: usize = 0
+    var start: usize = 0
+    loop {
+        let count = match file.read(f, &mut buf) { Ok(k) => k, Err(_) => return Err(Error.Unavailable) }
+        if count == 0 { buf[0] = 10 }
+        let limit = if count == 0 { 1 } else { count }
+        for i in 0..limit {
+            let c = buf[i]
+            if c == 13 { continue }
+            if c != 10 {
+                if n < line.len() {
+                    line[n] = c
+                    n += 1
+                } else if inside { return Err(Error.Invalid) }
+                continue
+            }
+            let bytes = &line[0..n]
+            if !inside {
+                if str.eq(bytes, "-----BEGIN CERTIFICATE-----") {
+                    inside = true
+                    start = used
+                }
+            } else if str.eq(bytes, "-----END CERTIFICATE-----") {
+                if used == start { return Err(Error.Invalid) }
+                match base64.decode_in_place(&mut out[start..used]) {
+                    Ok(k) => { used = start + k }
+                    Err(_) => return Err(Error.Invalid),
+                }
+                inside = false
+            } else {
+                if n > out.len() - used { return Err(Error.TooSmall) }
+                for j in 0..n { out[used + j] = line[j] }
+                used += n
+            }
+            n = 0
+        }
+        if count == 0 { break }
+    }
+    if inside || used == 0 { return Err(Error.Invalid) }
+    Ok(used)
+}

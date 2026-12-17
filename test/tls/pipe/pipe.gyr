@@ -21,7 +21,8 @@ const CA_CERT: [u8] = comptime io.read_bytes("../certs/ca.der")
 // The server: the handshake, then a line in and its answer out, then
 // close_notify. What it read, its length.
 async fn server(w: Wire, cred: &tls.Credentials, got: &mut [u8; 64]) -> Result<usize, tls.Error> {
-    var s = (await tls.accept(w, cred))?
+    var s = (await tls.accept(w, cred, "http/1.1"))?
+    assert(tls.negotiated(&s))
     var n: usize = 0
     match await s.read(&mut got[0..64]) {
         Ok(k) => { n = k }
@@ -37,7 +38,8 @@ async fn server(w: Wire, cred: &tls.Credentials, got: &mut [u8; 64]) -> Result<u
 }
 
 async fn client(w: Wire, cfg: &tls.ClientConfig, got: &mut [u8; 64]) -> Result<usize, tls.Error> {
-    var c = (await tls.connect(w, cfg))?
+    var c = (await tls.connect(w, cfg, "http/1.1"))?
+    assert(tls.negotiated(&c))
     let _ = await c.write("ping")
     var n: usize = 0
     loop {
@@ -124,4 +126,38 @@ fn refusals() {
     // not checking the chain, the client goes on
     let trusting = tls.ClientConfig { host: "example.org", anchors: &CA_CERT, verify: false }
     assert(exchange(&cred, &trusting))
+}
+
+#[test]
+fn validity_boundaries() {
+    let cert = tls.x509_parse(&P256_CERT).unwrap()
+    let a = tls.x509_time(cert.not_before).unwrap()
+    let b = tls.x509_time(cert.not_after).unwrap()
+    assert(!tls.x509_valid_at(&cert, a - 1) && tls.x509_valid_at(&cert, a))
+    assert(tls.x509_valid_at(&cert, b) && !tls.x509_valid_at(&cert, b + 1))
+    assert(tls.x509_time("700101000000Z").unwrap() == 0)
+    assert(tls.x509_time("500101000000Z").unwrap() < 0)
+    assert(tls.x509_time("490101000000Z").unwrap() > 0)
+    assert(tls.x509_time("20250229000000Z").is_none())
+    assert(tls.x509_time("700101000000+").is_none())
+}
+
+async fn expired(w: Wire, cfg: &tls.ClientConfig) -> Result<(), tls.Error> {
+    let c = (await tls.connect_at(w, cfg, 5000000000, "http/1.1"))?
+    c.close()
+    Ok(())
+}
+
+#[test]
+fn rejects_expired_leaf() {
+    let cred = tls.credentials(&P256_KEY, &P256_CERT).unwrap()
+    let cfg = tls.ClientConfig { host: "localhost", anchors: &P256_CERT, verify: true }
+    assert(expired_pair(&cred, &cfg).block())
+}
+
+async fn expired_pair(cred: &tls.Credentials, cfg: &tls.ClientConfig) -> bool {
+    let (a, b) = wire.wire()
+    var buf: [u8; 64] = [0; 64]
+    let (_, result) = await join(server(a, cred, &mut buf), expired(b, cfg))
+    match result { Err(tls.Error.Certificate) => true, _ => false }
 }

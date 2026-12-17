@@ -152,7 +152,7 @@ pub struct Rusage c {
 #[intrinsic] pub fn sys_bind(fd: &Fd, addr: &[u8]) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_connect(fd: &Fd, addr: &[u8]) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_accept(fd: &Fd, addr: usize, addrlen: usize) -> Result<Fd, Errno>
-#[intrinsic] pub fn sys_getsockname(fd: &Fd, addr: &mut [u8; 16], addrlen: &mut u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_getsockname(fd: &Fd, addr: usize, addrlen: &mut u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_getsockopt(fd: &Fd, level: i32, name: i32, val: &mut i32, len: &mut u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_setsockopt(fd: &Fd, level: i32, name: i32, val: &i32, len: u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_clock_gettime(clock: i32, ts: &mut Timespec) -> Result<u32, Errno>

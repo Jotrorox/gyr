@@ -1062,9 +1062,9 @@ pub fn sockaddr_port(b: &[u8; 16]) -> u16 { (b[2] as u16) << 8 | b[3] as u16 }
 pub fn sockaddr_ip(b: &[u8; 16]) -> [u8; 4] { [b[4], b[5], b[6], b[7]] }
 
 // A socket, not inherited, non-blocking.
-fn socket_of(kind: i32, proto: i32) -> Result<Fd, Errno> {
+fn socket_of(v6: bool, kind: i32, proto: i32) -> Result<Fd, Errno> {
     wsa()?
-    let s = sys_WSASocketW(AF_INET, kind, proto, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT)
+    let s = sys_WSASocketW(if v6 { AF_INET6 } else { AF_INET }, kind, proto, 0, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT)
     if s == -1 {
         return Err(wsa_errno())
     }
@@ -1078,9 +1078,9 @@ fn socket_of(kind: i32, proto: i32) -> Result<Fd, Errno> {
     Ok(fd)
 }
 
-pub fn tcp_socket() -> Result<Fd, Errno> { socket_of(SOCK_STREAM, IPPROTO_TCP) }
+pub fn tcp_socket(v6: bool = false) -> Result<Fd, Errno> { socket_of(v6, SOCK_STREAM, IPPROTO_TCP) }
 
-pub fn udp_socket() -> Result<Fd, Errno> { socket_of(SOCK_DGRAM, IPPROTO_UDP) }
+pub fn udp_socket(v6: bool = false) -> Result<Fd, Errno> { socket_of(v6, SOCK_DGRAM, IPPROTO_UDP) }
 
 // What SO_REUSEADDR does on the other hosts (a port bound again while its
 // old connections wait out TIME_WAIT) Windows does without it; its own
@@ -1088,8 +1088,8 @@ pub fn udp_socket() -> Result<Fd, Errno> { socket_of(SOCK_DGRAM, IPPROTO_UDP) }
 // wants.
 pub fn reuse_addr(fd: &Fd) -> Result<(), Errno> { Ok(()) }
 
-pub fn bind(fd: &Fd, addr: &[u8; 16]) -> Result<(), Errno> {
-    if sys_bind(fd, addr, 16) != 0 {
+pub fn bind(fd: &Fd, addr: &[u8]) -> Result<(), Errno> {
+    if sys_bind(fd, host.addr(addr), addr.len() as i32) != 0 {
         return Err(wsa_errno())
     }
     Ok(())
@@ -1117,8 +1117,8 @@ pub fn accept(fd: &Fd) -> Result<Fd, Errno> {
 
 // Starts connecting: Ok, or Err(EINPROGRESS) on a non-blocking socket
 // (Winsock's WSAEWOULDBLOCK).
-pub fn connect(fd: &Fd, addr: &[u8; 16]) -> Result<(), Errno> {
-    if sys_connect(fd, addr, 16) != 0 {
+pub fn connect(fd: &Fd, addr: &[u8]) -> Result<(), Errno> {
+    if sys_connect(fd, host.addr(addr), addr.len() as i32) != 0 {
         let e = sys_WSAGetLastError()
         if e == WSAEWOULDBLOCK {
             return Err(Errno { code: EINPROGRESS })
@@ -1138,9 +1138,9 @@ pub fn socket_error(fd: &Fd) -> i32 {
     errno_of(v as u32).code
 }
 
-pub fn local_addr(fd: &Fd, out: &mut [u8; 16]) -> Result<(), Errno> {
-    var len: i32 = 16
-    if sys_getsockname(fd, out, &mut len) != 0 {
+pub fn local_addr(fd: &Fd, out: &mut [u8]) -> Result<(), Errno> {
+    var len: i32 = out.len() as i32
+    if sys_getsockname(fd, host.addr(out), &mut len) != 0 {
         return Err(wsa_errno())
     }
     Ok(())
@@ -1163,8 +1163,8 @@ pub fn send(fd: &Fd, data: &[u8]) -> Result<usize, Errno> {
 }
 
 // A datagram to addr (a struct sockaddr_in).
-pub fn send_to(fd: &Fd, data: &[u8], addr: &[u8; 16]) -> Result<usize, Errno> {
-    let n = sys_sendto(fd, data, 0, host.addr_of(addr), 16)
+pub fn send_to(fd: &Fd, data: &[u8], addr: &[u8]) -> Result<usize, Errno> {
+    let n = sys_sendto(fd, data, 0, host.addr(addr), addr.len() as i32)
     if n < 0 {
         return Err(wsa_errno())
     }
@@ -1173,9 +1173,9 @@ pub fn send_to(fd: &Fd, data: &[u8], addr: &[u8; 16]) -> Result<usize, Errno> {
 
 // A datagram into buf, its sender into peer: the bytes it held, cut to
 // buf (Winsock gives WSAEMSGSIZE for a cut one, with the buffer filled).
-pub fn recv_from(fd: &Fd, buf: &mut [u8], peer: &mut [u8; 16]) -> Result<usize, Errno> {
-    var len: i32 = 16
-    let n = sys_recvfrom(fd, buf, 0, host.addr_of(peer), host.addr_of(&len))
+pub fn recv_from(fd: &Fd, buf: &mut [u8], peer: &mut [u8]) -> Result<usize, Errno> {
+    var len: i32 = peer.len() as i32
+    let n = sys_recvfrom(fd, buf, 0, host.addr(peer), host.addr_of(&len))
     if n < 0 {
         let e = sys_WSAGetLastError()
         if e == WSAEMSGSIZE {
@@ -1639,7 +1639,7 @@ pub fn socket_pair(fds: &mut [i32; 2]) -> Result<(), Errno> {
         return Err(e)
     }
     let wf = fd_from_raw(w as i32)
-    if sys_connect(&wf, &sa, 16) != 0 {
+    if sys_connect(&wf, host.addr(&sa), 16) != 0 {
         let e = wsa_errno()
         let _ = close(wf)
         let _ = close(l)
@@ -1672,3 +1672,15 @@ fn pair_listen(l: &Fd, sa: &mut [u8; 16]) -> Result<(), Errno> {
     listen(l, 1)?
     local_addr(l, sa)
 }
+
+#[link("ws2_32")]
+extern "C" {
+    pub fn getaddrinfo(name: &u8, service: usize, hints: usize, result: &mut usize) -> i32
+    pub fn freeaddrinfo(list: usize)
+}
+
+pub const AF_INET6: i32 = 23
+pub const DARWIN_SA: bool = false
+pub const AI_ADDR: usize = 32
+
+pub fn resolver_init() -> Result<(), Errno> { wsa() }

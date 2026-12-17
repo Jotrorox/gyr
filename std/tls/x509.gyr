@@ -3,8 +3,21 @@
 // what TLS needs and walks past the rest: the signed part, the
 // algorithms, issuer and subject as their DER, the validity's two times
 // as written, the public key, basicConstraints' cA and subjectAltName's
-// names. Keys and signatures it knows: ECDSA P-256 with SHA-256 and
-// Ed25519; any other is ALG_OTHER, which no check accepts.
+// names. Verification supports ECDSA P-256/SHA-256 and P-384/SHA-384,
+// Ed25519 and RSA/SHA-256. Unsupported algorithms map to ALG_OTHER.
+
+use std.time
+
+pub const ALG_P384: u8 = 4
+const OID_P384: [u8; 5] = [0x2b, 0x81, 0x04, 0, 0x22]
+const OID_ECDSA_SHA384: [u8; 8] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 3]
+pub const ALG_RSA: u8 = 3
+const RSA_KEY: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1]
+const RSA_SHA256: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 11]
+
+fn rsa_params(d: &[u8], at: usize, end: usize) -> bool {
+    at == end || (at + 2 == end && d[at] == 5 && d[at + 1] == 0)
+}
 
 pub const ALG_OTHER: u8 = 0
 pub const ALG_P256: u8 = 1        // id-ecPublicKey on prime256v1; ecdsa-with-SHA256
@@ -21,7 +34,11 @@ pub struct Cert {
     pub not_before: &[u8],    // the validity's times, as written (UTCTime or GeneralizedTime contents)
     pub not_after: &[u8],
     pub key_alg: u8,          // subjectPublicKeyInfo's algorithm
-    pub key: &[u8],           // its key: 65 bytes for P-256 (uncompressed), 32 for Ed25519
+    pub key: &[u8],           // uncompressed EC point, Ed25519 bytes or DER RSAPublicKey
+    pub sign: bool,           // keyUsage permits digitalSignature
+    pub issue: bool,          // keyUsage permits keyCertSign
+    pub server: bool,         // extendedKeyUsage permits TLS server authentication
+    pub path_limit: usize,    // maximum number of subordinate CAs
     pub ca: bool,             // basicConstraints' cA
     pub names: &[u8],         // subjectAltName's GeneralNames contents; empty without one
 }
@@ -30,6 +47,10 @@ const OID_ECDSA_SHA256: [u8; 8] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x0
 const OID_ED25519: [u8; 3] = [0x2b, 0x65, 0x70]
 const OID_EC_PUBLIC_KEY: [u8; 7] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]
 const OID_P256: [u8; 8] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]
+const OID_USAGE: [u8; 3] = [0x55, 0x1d, 15]
+const OID_EKU: [u8; 3] = [0x55, 0x1d, 37]
+const OID_SERVER: [u8; 8] = [0x2b, 6, 1, 5, 5, 7, 3, 1]
+const OID_ANY: [u8; 4] = [0x55, 0x1d, 37, 0]
 const OID_SAN: [u8; 3] = [0x55, 0x1d, 0x11]
 const OID_BASIC: [u8; 3] = [0x55, 0x1d, 0x13]
 
@@ -60,8 +81,12 @@ fn sig_algorithm(d: &[u8], at: usize, end: usize) -> Option<(u8, usize)> {
     var alg = ALG_OTHER
     if same(d, &oid, &OID_ECDSA_SHA256) && oid.end == a.end {
         alg = ALG_P256
+    } else if same(d, &oid, &OID_ECDSA_SHA384) && oid.end == a.end {
+        alg = ALG_P384
     } else if same(d, &oid, &OID_ED25519) && oid.end == a.end {
         alg = ALG_ED25519
+    } else if same(d, &oid, &RSA_SHA256) && rsa_params(d, oid.end, a.end) {
+        alg = ALG_RSA
     }
     Some((alg, a.end))
 }
@@ -79,6 +104,10 @@ pub fn x509_parse(der: &[u8]) -> Option<Cert> {
         not_after: &der[0..0],
         key_alg: ALG_OTHER,
         key: &der[0..0],
+        sign: true,
+        issue: true,
+        server: true,
+        path_limit: 65535,
         ca: false,
         names: &der[0..0],
     }
@@ -143,7 +172,7 @@ pub fn x509_parse(der: &[u8]) -> Option<Cert> {
         Some(t) => t,
         None => return None,
     }
-    if (nb.tag != 0x17 && nb.tag != 0x18) || (na.tag != 0x17 && na.tag != 0x18) || na.end != validity.end {
+    if !time_tag(&nb) || !time_tag(&na) || na.end != validity.end {
         return None
     }
     c.not_before = &der[nb.start..nb.end]
@@ -178,11 +207,15 @@ pub fn x509_parse(der: &[u8]) -> Option<Cert> {
         match der_expect(der, koid.end, ka.end, 0x06) {
             Some(curve) => if same(der, &curve, &OID_P256) && key.len() == 65 {
                 c.key_alg = ALG_P256
+            } else if same(der, &curve, &OID_P384) && key.len() == 97 {
+                c.key_alg = ALG_P384
             },
             None => {}
         }
     } else if same(der, &koid, &OID_ED25519) && koid.end == ka.end && key.len() == 32 {
         c.key_alg = ALG_ED25519
+    } else if same(der, &koid, &RSA_KEY) && rsa_params(der, koid.end, ka.end) && key.len() <= 550 {
+        c.key_alg = ALG_RSA
     }
     c.key = key
     // the optional [1], [2] and [3]: extensions are in [3]
@@ -210,9 +243,14 @@ pub fn x509_parse(der: &[u8]) -> Option<Cert> {
                     Some(x) => x,
                     None => return None,
                 }
+                var critical = false
                 var v = id.end
                 match der_read(der, v) {
-                    Some(b) => if b.tag == 0x01 { v = b.end },
+                    Some(b) => if b.tag == 0x01 {
+                        if b.len != 1 || b.end > ext.end { return None }
+                        critical = der[b.start] != 0
+                        v = b.end
+                    },
                     None => return None,
                 }
                 let val = match der_expect(der, v, ext.end, 0x04) {
@@ -225,15 +263,33 @@ pub fn x509_parse(der: &[u8]) -> Option<Cert> {
                         None => return None,
                     }
                 } else if same(der, &id, &OID_BASIC) {
-                    match der_expect(der, val.start, val.end, 0x30) {
-                        Some(bc) => match der_read(der, bc.start) {
-                            Some(f) => if f.tag == 0x01 && f.end <= bc.end && f.len == 1 && der[f.start] != 0 {
-                                c.ca = true
-                            },
-                            None => {}
-                        },
-                        None => return None,
+                    let bc = match der_expect(der, val.start, val.end, 0x30) { Some(t) => t, None => return None }
+                    if bc.start < bc.end {
+                        let ca = match der_expect(der, bc.start, bc.end, 1) { Some(t) => t, None => return None }
+                        if ca.len != 1 { return None }
+                        c.ca = der[ca.start] == 255
+                        if ca.end < bc.end {
+                            let path = match der_expect(der, ca.end, bc.end, 2) { Some(t) => t, None => return None }
+                            if !c.ca || path.end != bc.end || path.len != 1 || der[path.start] >= 128 { return None }
+                            c.path_limit = der[path.start] as usize
+                        }
                     }
+                } else if same(der, &id, &OID_USAGE) {
+                    let usage = match der_expect(der, val.start, val.end, 3) { Some(t) => t, None => return None }
+                    if usage.len < 2 || usage.end != val.end || der[usage.start] > 7 { return None }
+                    c.sign = der[usage.start + 1] & 128 != 0
+                    c.issue = der[usage.start + 1] & 4 != 0
+                } else if same(der, &id, &OID_EKU) {
+                    let seq = match der_expect(der, val.start, val.end, 0x30) { Some(t) => t, None => return None }
+                    c.server = false
+                    var pos = seq.start
+                    while pos < seq.end {
+                        let purpose = match der_expect(der, pos, seq.end, 6) { Some(t) => t, None => return None }
+                        if same(der, &purpose, &OID_SERVER) || same(der, &purpose, &OID_ANY) { c.server = true }
+                        pos = purpose.end
+                    }
+                } else if critical {
+                    return None
                 }
                 e = ext.end
             }
@@ -248,6 +304,8 @@ pub fn x509_signed_by(cert: &Cert, alg: u8, key: &[u8]) -> bool {
     if cert.sig_alg != alg {
         return false
     }
+    if alg == ALG_P384 { return p384_verify_der(key, cert.tbs, cert.sig) }
+    if alg == ALG_RSA { return rsa_verify(key, cert.tbs, cert.sig, false) }
     if alg == ALG_P256 {
         return p256_verify_der(key, &sha256_of(cert.tbs), cert.sig)
     }
@@ -325,14 +383,41 @@ fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
-// The largest trust anchor, in bytes.
-pub const ANCHOR_MAX: usize = 2048
+fn time_tag(t: &DerTlv) -> bool {
+    (t.tag == 0x17 && t.len == 13) || (t.tag == 0x18 && t.len == 15)
+}
+
+// RFC 5280 §4.1.2.5. UTC, mandatory seconds and no fractions.
+pub fn x509_time(s: &[u8]) -> Option<i64> {
+    if (s.len() != 13 && s.len() != 15) || s[s.len() - 1] != 90 { return None }
+    var v: [u8; 7] = [0; 7]
+    let base: usize = if s.len() == 13 { 1 } else { 0 }
+    for i in base..7 {
+        let k = (i - base) * 2
+        if s[k] < 48 || s[k] > 57 || s[k + 1] < 48 || s[k + 1] > 57 { return None }
+        v[i] = (s[k] - 48) * 10 + (s[k + 1] - 48)
+    }
+    if base == 1 { v[0] = if v[1] >= 50 { 19 } else { 20 } }
+    let year = v[0] as i32 * 100 + v[1] as i32
+    match time.utc(year, v[2], v[3], v[4], v[5], v[6]) {
+        Some(dt) => time.to_unix(dt),
+        None => None,
+    }
+}
+
+pub fn x509_valid_at(cert: &Cert, now: i64) -> bool {
+    let first = match x509_time(cert.not_before) { Some(t) => t, None => return false }
+    let last = match x509_time(cert.not_after) { Some(t) => t, None => return false }
+    first <= now && now <= last
+}
 
 // Whether a certificate is vouched for by a trust anchor of `anchors`
 // (DER certificates one after another): it is one of them, byte for
 // byte, or one of them is its issuer by name and its signature verifies
 // under that one's key.
-pub fn x509_anchored(cert: &Cert, anchors: &flash [u8]) -> bool {
+pub fn x509_anchored(cert: &Cert, anchors: &[u8]) -> bool { anchored(cert, anchors, None, 0) }
+
+fn anchored(cert: &Cert, anchors: &[u8], now: Option<i64>, depth: usize) -> bool {
     var at: usize = 0
     while at < anchors.len() {
         let t = match der_read(anchors, at) {
@@ -343,17 +428,10 @@ pub fn x509_anchored(cert: &Cert, anchors: &flash [u8]) -> bool {
         if bytes_eq(der, cert.der) {
             return true
         }
-        // parsed from a copy: the views of a Cert are of RAM
-        if der.len() > ANCHOR_MAX {
-            return false
-        }
-        var copy: [u8; ANCHOR_MAX] = [0; ANCHOR_MAX]
-        for i in 0..der.len() {
-            copy[i] = der[i]
-        }
-        match x509_parse(&copy[0..der.len()]) {
-            Some(a) => if bytes_eq(a.subject, cert.issuer) && x509_signed_by(cert, a.key_alg, a.key) {
-                return true
+        match x509_parse(der) {
+            Some(a) => if a.ca && a.issue && a.server && depth <= a.path_limit && bytes_eq(a.subject, cert.issuer) {
+                let valid = match now { Some(t) => x509_valid_at(&a, t), None => true }
+                if valid && x509_signed_by(cert, a.key_alg, a.key) { return true }
             },
             None => {}
         }

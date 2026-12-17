@@ -1,0 +1,16 @@
+use os.socket
+
+pub async fn resolve(name: &[u8], out: &mut [IpAddr]) -> Result<usize, Error> {
+    match socket.resolve(name, out) {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Error.NoRoute),
+    }
+}
+
+pub async fn lookup(name: &[u8], v6: bool, out: &mut [IpAddr]) -> Result<usize, Error> {
+    let family = if v6 { socket.Family.V6 } else { socket.Family.V4 }
+    match socket.resolve(name, out, family) {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Error.NoRoute),
+    }
+}

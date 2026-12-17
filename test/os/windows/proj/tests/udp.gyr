@@ -18,7 +18,7 @@ fn a_datagram_each_way() {
     var buf: [u8; 16] = [0; 16]
     let r = udp.recv_from(&mut b, &mut buf).block().unwrap()
     assert(str.eq(&buf[0..r.len], "over") && r.peer.port == pa)
-    assert(r.peer.ip[0] == 127 && r.peer.ip[3] == 1)
+    assert(match r.peer.ip { socket.IpAddr.V4(b4) => b4[0] == 127 && b4[3] == 1, _ => false })
     udp.send_to(&mut b, "back", r.peer).block().unwrap()
     let s = udp.recv_from(&mut a, &mut buf).block().unwrap()
     assert(str.eq(&buf[0..s.len], "back"))

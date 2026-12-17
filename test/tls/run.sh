@@ -157,19 +157,40 @@ else
 	(cd "$here/client" && bounded 300 "$gyr" build --host "$native" client.gyr -o "$tmp/client") >"$tmp/out" 2>&1 ||
 		{ bad "test/tls/client does not build"; grep -v 'warning: the instance\|^ \|^$' "$tmp/out" | head; }
 	c=$here/certs
+	"$openssl" req -x509 -newkey rsa:2048 -nodes -subj /CN=Issuer -days 2 -sha256 \
+		-addext basicConstraints=critical,CA:TRUE -keyout "$tmp/ca.key" -out "$tmp/ca.pem" >"$tmp/keylog" 2>&1 &&
+	# Same issuer name, different signing key. The signature must fail.
+	"$openssl" req -x509 -newkey rsa:2048 -nodes -subj /CN=Issuer -days 2 -sha256 \
+		-addext basicConstraints=critical,CA:TRUE -keyout "$tmp/other.key" -out "$tmp/other.pem" >>"$tmp/keylog" 2>&1 &&
+	"$openssl" req -new -newkey rsa:2048 -nodes -subj /CN=localhost -keyout "$tmp/rsa.key" -out "$tmp/leaf.csr" >>"$tmp/keylog" 2>&1 &&
+	printf 'subjectAltName=DNS:localhost\n' >"$tmp/ext" &&
+	"$openssl" x509 -req -in "$tmp/leaf.csr" -CA "$tmp/ca.pem" -CAkey "$tmp/ca.key" -set_serial 2 -days 1 -sha256 \
+		-extfile "$tmp/ext" -outform DER -out "$tmp/rsa.der" 2>>"$tmp/keylog" &&
+	"$openssl" pkey -in "$tmp/rsa.key" -outform DER -out "$tmp/rsa.key.der" || bad "creating temporary RSA chain"
+	"$openssl" req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes -subj /CN=localhost -days 2 -sha384 \
+		-addext subjectAltName=DNS:localhost -keyout "$tmp/ec.key" -out "$tmp/p384.pem" >>"$tmp/keylog" 2>&1 &&
+	"$openssl" x509 -in "$tmp/p384.pem" -outform DER -out "$tmp/p384.der" &&
+	"$openssl" pkey -in "$tmp/ec.key" -outform DER -out "$tmp/p384.key.der" || bad "creating temporary P-384 certificate"
 	k=0
-	for run in "p256 p256 - ok" "ed25519 ed25519 - ok" "leaf ca ca.pem ok" "leaf p256 - refused"; do
+	for run in "p256 p256 - ok" "ed25519 ed25519 - ok" "leaf ca ca.pem ok" "leaf p256 - refused" "rsa rsa - ok" "rsa rsa other.pem refused" "p384 p384 - ok"; do
 		set -- $run
 		k=$((k + 1))
 		port=$((20000 + ($$ % 20000) + k))
 		chain=
 		[ "$3" = - ] || chain="-cert_chain $c/$3"
+		root_file=$tmp/ca.pem
+		if [ "$1" = rsa ] || [ "$1" = p384 ]; then
+			[ "$1" = p384 ] && root_file=$tmp/p384.pem
+			[ "$3" = other.pem ] && root_file=$tmp/other.pem
+			c=$tmp
+			chain="-ciphersuites TLS_AES_128_GCM_SHA256 -alpn http/1.1"
+		fi
 		# shellcheck disable=SC2086
 		"$openssl" s_server -accept "$port" -cert "$c/$1.der" -certform DER -key "$c/$1.key.der" -keyform DER \
 			$chain -tls1_3 -www -naccept 1 -quiet >"$tmp/ss" 2>&1 &
 		server=$!
 		sleep 0.5
-		bounded 60 "$tmp/client" "$port" "$2" >"$tmp/cl" 2>&1
+		bounded 60 "$tmp/client" "$port" "$2" "$root_file" >"$tmp/cl" 2>&1
 		rc=$?
 		[ "$4" = refused ] && kill "$server" 2>/dev/null
 		reap "$server" 10 >/dev/null 2>&1
@@ -184,7 +205,7 @@ else
 			cat "$tmp/cl" | head
 		fi
 	done
-	echo "tls: the client against $("$openssl" version | cut -d' ' -f1-2) s_server: P-256, Ed25519 and a CA's chain accepted, a stranger refused"
+	echo "tls: the client against $("$openssl" version | cut -d' ' -f1-2) s_server: P-256, Ed25519, P-384 and RSA with AES-GCM and ALPN accepted, a stranger refused"
 fi
 
 # ---- 5. the record layer's fuzz

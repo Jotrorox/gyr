@@ -1,6 +1,6 @@
 // ARP (RFC 826) for IPv4 over Ethernet, with a small cache (docs/net.md
 // §5). Nothing waits in the cache: whoever has a packet for an address
-// asks resolve() each time it tries to send, and goes on holding its
+// asks arp_resolve() each time it tries to send, and goes on holding its
 // packet (a connection its segment, a socket its datagram) until the
 // answer is there or its own timer gives up.
 
@@ -27,7 +27,7 @@ struct ArpEntry {
 
 static var ARP: [ArpEntry; ARP_ENTRIES] = [ArpEntry { ip: 0, mac: [0; 6], state: 0, tries: 0, at: 0 }; ARP_ENTRIES]
 
-// What resolve() found.
+// What arp_resolve() found.
 const R_OK: u8 = 0       // mac is the station to send to
 const R_WAIT: u8 = 1     // asked; try again later
 const R_NONE: u8 = 2     // no route to dst
@@ -69,7 +69,7 @@ fn arp_slot(now: u32) -> usize {
 
 // The station a packet for dst goes to, into mac: dst's own on the local
 // network, the gateway's beyond it, every station for a broadcast.
-fn resolve(dst: u32, now: u32, mac: &mut [u8; 6]) -> u8 {
+fn arp_resolve(dst: u32, now: u32, mac: &mut [u8; 6]) -> u8 {
     if dst == 0xFFFF_FFFF || (ADDR != 0 && dst == (ADDR | (MASK ^ 0xFFFF_FFFF))) {
         mac = BROADCAST
         return R_OK

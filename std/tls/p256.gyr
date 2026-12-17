@@ -13,10 +13,12 @@
 // without a case of its own. A scalar multiplication is a 4-bit fixed
 // window over a table read whole for each digit.
 
-pub struct P256Point {
-    x: [u32; 8],
-    y: [u32; 8],
-    z: [u32; 8],
+pub type P256Point = EcPoint<8>
+
+pub struct EcPoint<L: usize> {
+    x: [u32; L],
+    y: [u32; L],
+    z: [u32; L],
 }
 
 // The prime p = 2^256 - 2^224 + 2^192 + 2^96 - 1 and the order n.
@@ -43,81 +45,81 @@ const N_2: [u32; 8] = [0xfc63254f, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xfffffff
 // a·b·R^-1 mod m, for a, b < m. CIOS: a row of a·b, then the multiple of
 // m that clears the low word, shifted out; t < 2m at the end, and the
 // subtraction of m is kept or not by a mask.
-fn mont_mul(a: &[u32; 8], b: &[u32; 8], m: &[u32; 8], m0: u32) -> [u32; 8] {
-    var t: [u32; 10] = [0; 10]
-    for i in 0..8 {
+fn mont_mul<L: usize>(a: &[u32; L], b: &[u32; L], m: &[u32; L], m0: u32) -> [u32; L] {
+    var t: [u32; L + 2] = [0; L + 2]
+    for i in 0..L {
         var c: u64 = 0
         let ai = a[i] as u64
-        for j in 0..8 {
+        for j in 0..L {
             let s = ai *% (b[j] as u64) +% (t[j] as u64) +% c
             t[j] = s as u32
             c = s >> 32
         }
-        let s8 = (t[8] as u64) +% c
-        t[8] = s8 as u32
-        t[9] = (s8 >> 32) as u32
+        let s8 = (t[L] as u64) +% c
+        t[L] = s8 as u32
+        t[L + 1] = (s8 >> 32) as u32
         let q = (t[0] *% m0) as u64
         var s = q *% (m[0] as u64) +% (t[0] as u64)
         c = s >> 32
-        for j in 1..8 {
+        for j in 1..L {
             s = q *% (m[j] as u64) +% (t[j] as u64) +% c
             t[j - 1] = s as u32
             c = s >> 32
         }
-        s = (t[8] as u64) +% c
-        t[7] = s as u32
-        t[8] = t[9] +% (s >> 32) as u32
+        s = (t[L] as u64) +% c
+        t[L - 1] = s as u32
+        t[L] = t[L + 1] +% (s >> 32) as u32
     }
-    var r: [u32; 8] = [0; 8]
+    var r: [u32; L] = [0; L]
     var borrow: u64 = 0
-    for j in 0..8 {
+    for j in 0..L {
         let d = (t[j] as u64) -% (m[j] as u64) -% borrow
         r[j] = d as u32
         borrow = (d >> 32) & 1
     }
-    // t - m is negative only when the borrow is not paid by t's ninth word
-    let keep = 0 -% ((borrow as u32) & (t[8] ^ 1))
-    for j in 0..8 {
+    // t - m is negative only when the borrow is not paid by the high word
+    let keep = 0 -% ((borrow as u32) & (t[L] ^ 1))
+    for j in 0..L {
         r[j] = (t[j] & keep) | (r[j] & ~keep)
     }
     r
 }
 
 // a + b mod m, for a, b < m.
-fn mod_add(a: &[u32; 8], b: &[u32; 8], m: &[u32; 8]) -> [u32; 8] {
-    var s: [u32; 8] = [0; 8]
+fn mod_add<L: usize>(a: &[u32; L], b: &[u32; L], m: &[u32; L]) -> [u32; L] {
+    var s: [u32; L] = [0; L]
     var c: u64 = 0
-    for j in 0..8 {
+    for j in 0..L {
         let v = (a[j] as u64) +% (b[j] as u64) +% c
         s[j] = v as u32
         c = v >> 32
     }
-    var r: [u32; 8] = [0; 8]
+    var r: [u32; L] = [0; L]
     var borrow: u64 = 0
-    for j in 0..8 {
+    for j in 0..L {
         let d = (s[j] as u64) -% (m[j] as u64) -% borrow
         r[j] = d as u32
         borrow = (d >> 32) & 1
     }
     let keep = 0 -% ((borrow as u32) & ((c as u32) ^ 1))
-    for j in 0..8 {
+    for j in 0..L {
         r[j] = (s[j] & keep) | (r[j] & ~keep)
     }
     r
 }
 
 // a - b mod m, for a, b < m.
-fn mod_sub(a: &[u32; 8], b: &[u32; 8], m: &[u32; 8]) -> [u32; 8] {
-    var r: [u32; 8] = [0; 8]
+fn mod_sub<L: usize>(a: &[u32; L], b: &[u32; L], m: &[u32; L]) -> [u32; L] {
+    var r: [u32; L] = [0; L]
     var borrow: u64 = 0
-    for j in 0..8 {
+    for j in 0..L {
         let d = (a[j] as u64) -% (b[j] as u64) -% borrow
         r[j] = d as u32
         borrow = (d >> 32) & 1
     }
     let add = 0 -% (borrow as u32)
     var c: u64 = 0
-    for j in 0..8 {
+    for j in 0..L {
         let v = (r[j] as u64) +% ((m[j] & add) as u64) +% c
         r[j] = v as u32
         c = v >> 32
@@ -125,44 +127,44 @@ fn mod_sub(a: &[u32; 8], b: &[u32; 8], m: &[u32; 8]) -> [u32; 8] {
     r
 }
 
-// a mod m for any a below 2^256 and m above 2^255: at most one m off.
-fn reduce_once(a: &[u32; 8], m: &[u32; 8]) -> [u32; 8] {
-    var r: [u32; 8] = [0; 8]
+// a mod m for a full-width modulus: at most one m off.
+fn reduce_once<L: usize>(a: &[u32; L], m: &[u32; L]) -> [u32; L] {
+    var r: [u32; L] = [0; L]
     var borrow: u64 = 0
-    for j in 0..8 {
+    for j in 0..L {
         let d = (a[j] as u64) -% (m[j] as u64) -% borrow
         r[j] = d as u32
         borrow = (d >> 32) & 1
     }
     let keep = 0 -% (borrow as u32)
-    for j in 0..8 {
+    for j in 0..L {
         r[j] = (a[j] & keep) | (r[j] & ~keep)
     }
     r
 }
 
 // a < m, in time that does not depend on a.
-fn less_than(a: &[u32; 8], m: &[u32; 8]) -> bool {
+fn less_than<L: usize>(a: &[u32; L], m: &[u32; L]) -> bool {
     var borrow: u64 = 0
-    for j in 0..8 {
+    for j in 0..L {
         let d = (a[j] as u64) -% (m[j] as u64) -% borrow
         borrow = (d >> 32) & 1
     }
     borrow == 1
 }
 
-fn is_zero(a: &[u32; 8]) -> bool {
+fn is_zero<L: usize>(a: &[u32; L]) -> bool {
     var acc: u32 = 0
-    for j in 0..8 {
+    for j in 0..L {
         acc = acc | a[j]
     }
     acc == 0
 }
 
 // a^e·R^(1-e) in Montgomery form, e public: Fermat's inverse with e = m - 2.
-fn mont_pow(a: &[u32; 8], e: &[u32; 8], m: &[u32; 8], m0: u32, one: &[u32; 8]) -> [u32; 8] {
-    var r: [u32; 8] = one
-    var i: usize = 256
+fn mont_pow<L: usize>(a: &[u32; L], e: &[u32; L], m: &[u32; L], m0: u32, one: &[u32; L]) -> [u32; L] {
+    var r: [u32; L] = one
+    var i: usize = L * 32
     while i > 0 {
         i -= 1
         r = mont_mul(&r, &r, m, m0)
@@ -173,14 +175,16 @@ fn mont_pow(a: &[u32; 8], e: &[u32; 8], m: &[u32; 8], m0: u32, one: &[u32; 8]) -
     r
 }
 
-fn from_be(b: &[u8]) -> [u32; 8] {
-    var r: [u32; 8] = [0; 8]
-    for i in 0..8 {
-        let o = (7 - i) * 4
+fn limbs_be<L: usize>(b: &[u8]) -> [u32; L] {
+    var r: [u32; L] = [0; L]
+    for i in 0..L {
+        let o = (L - 1 - i) * 4
         r[i] = (b[o] as u32) << 24 | (b[o + 1] as u32) << 16 | (b[o + 2] as u32) << 8 | b[o + 3] as u32
     }
     r
 }
+
+fn from_be(b: &[u8]) -> [u32; 8] { limbs_be<8>(b) }
 
 fn to_be(a: &[u32; 8], out: &mut [u8]) {
     for i in 0..8 {
@@ -210,64 +214,68 @@ fn nmul(a: &[u32; 8], b: &[u32; 8]) -> [u32; 8] {
 
 // a^-1 mod n of a plain number below n.
 fn ninv(a: &[u32; 8]) -> [u32; 8] {
+    let unit: [u32; 8] = [1, 0, 0, 0, 0, 0, 0, 0]
     let am = mont_mul(a, &RR_N, &N, N0)
-    let one = mont_mul(&[1, 0, 0, 0, 0, 0, 0, 0], &RR_N, &N, N0)
+    let one = mont_mul(&unit, &RR_N, &N, N0)
     let r = mont_pow(&am, &N_2, &N, N0, &one)
-    mont_mul(&r, &[1, 0, 0, 0, 0, 0, 0, 0], &N, N0)
+    mont_mul(&r, &unit, &N, N0)
 }
 
 // ---- points ---------------------------------------------------------------------
 
-fn identity() -> P256Point { P256Point { x: [0; 8], y: ONE_M, z: [0; 8] } }
+fn identity() -> P256Point { EcPoint { x: [0; 8], y: ONE_M, z: [0; 8] } }
 
-fn generator() -> P256Point { P256Point { x: GX_M, y: GY_M, z: ONE_M } }
+fn generator() -> P256Point { EcPoint { x: GX_M, y: GY_M, z: ONE_M } }
 
 // P + Q, complete (Renes, Costello, Batina 2016, Algorithm 4, a = -3).
-fn padd(p: &P256Point, q: &P256Point) -> P256Point {
-    var t0 = fmul(&p.x, &q.x)
-    var t1 = fmul(&p.y, &q.y)
-    var t2 = fmul(&p.z, &q.z)
-    var t3 = fadd(&p.x, &p.y)
-    var t4 = fadd(&q.x, &q.y)
-    t3 = fmul(&t3, &t4)
-    t4 = fadd(&t0, &t1)
-    t3 = fsub(&t3, &t4)
-    t4 = fadd(&p.y, &p.z)
-    var x3 = fadd(&q.y, &q.z)
-    t4 = fmul(&t4, &x3)
-    x3 = fadd(&t1, &t2)
-    t4 = fsub(&t4, &x3)
-    x3 = fadd(&p.x, &p.z)
-    var y3 = fadd(&q.x, &q.z)
-    x3 = fmul(&x3, &y3)
-    y3 = fadd(&t0, &t2)
-    y3 = fsub(&x3, &y3)
-    var z3 = fmul(&B_M, &t2)
-    x3 = fsub(&y3, &z3)
-    z3 = fadd(&x3, &x3)
-    x3 = fadd(&x3, &z3)
-    z3 = fsub(&t1, &x3)
-    x3 = fadd(&t1, &x3)
-    y3 = fmul(&B_M, &y3)
-    t1 = fadd(&t2, &t2)
-    t2 = fadd(&t1, &t2)
-    y3 = fsub(&y3, &t2)
-    y3 = fsub(&y3, &t0)
-    t1 = fadd(&y3, &y3)
-    y3 = fadd(&t1, &y3)
-    t1 = fadd(&t0, &t0)
-    t0 = fadd(&t1, &t0)
-    t0 = fsub(&t0, &t2)
-    t1 = fmul(&t4, &y3)
-    t2 = fmul(&t0, &y3)
-    y3 = fmul(&x3, &z3)
-    y3 = fadd(&y3, &t2)
-    x3 = fmul(&t3, &x3)
-    x3 = fsub(&x3, &t1)
-    z3 = fmul(&t4, &z3)
-    t1 = fmul(&t3, &t0)
-    z3 = fadd(&z3, &t1)
-    P256Point { x: x3, y: y3, z: z3 }
+fn padd(p: &P256Point, q: &P256Point) -> P256Point { ec_add(p, q, &P, &B_M) }
+
+// Both primes end in 0xffffffff, so -p^-1 mod 2^32 is 1.
+fn ec_add<L: usize>(p: &EcPoint<L>, q: &EcPoint<L>, prime: &[u32; L], beta: &[u32; L]) -> EcPoint<L> {
+    var t0 = mont_mul(&p.x, &q.x, prime, 1)
+    var t1 = mont_mul(&p.y, &q.y, prime, 1)
+    var t2 = mont_mul(&p.z, &q.z, prime, 1)
+    var t3 = mod_add(&p.x, &p.y, prime)
+    var t4 = mod_add(&q.x, &q.y, prime)
+    t3 = mont_mul(&t3, &t4, prime, 1)
+    t4 = mod_add(&t0, &t1, prime)
+    t3 = mod_sub(&t3, &t4, prime)
+    t4 = mod_add(&p.y, &p.z, prime)
+    var x3 = mod_add(&q.y, &q.z, prime)
+    t4 = mont_mul(&t4, &x3, prime, 1)
+    x3 = mod_add(&t1, &t2, prime)
+    t4 = mod_sub(&t4, &x3, prime)
+    x3 = mod_add(&p.x, &p.z, prime)
+    var y3 = mod_add(&q.x, &q.z, prime)
+    x3 = mont_mul(&x3, &y3, prime, 1)
+    y3 = mod_add(&t0, &t2, prime)
+    y3 = mod_sub(&x3, &y3, prime)
+    var z3 = mont_mul(beta, &t2, prime, 1)
+    x3 = mod_sub(&y3, &z3, prime)
+    z3 = mod_add(&x3, &x3, prime)
+    x3 = mod_add(&x3, &z3, prime)
+    z3 = mod_sub(&t1, &x3, prime)
+    x3 = mod_add(&t1, &x3, prime)
+    y3 = mont_mul(beta, &y3, prime, 1)
+    t1 = mod_add(&t2, &t2, prime)
+    t2 = mod_add(&t1, &t2, prime)
+    y3 = mod_sub(&y3, &t2, prime)
+    y3 = mod_sub(&y3, &t0, prime)
+    t1 = mod_add(&y3, &y3, prime)
+    y3 = mod_add(&t1, &y3, prime)
+    t1 = mod_add(&t0, &t0, prime)
+    t0 = mod_add(&t1, &t0, prime)
+    t0 = mod_sub(&t0, &t2, prime)
+    t1 = mont_mul(&t4, &y3, prime, 1)
+    t2 = mont_mul(&t0, &y3, prime, 1)
+    y3 = mont_mul(&x3, &z3, prime, 1)
+    y3 = mod_add(&y3, &t2, prime)
+    x3 = mont_mul(&t3, &x3, prime, 1)
+    x3 = mod_sub(&x3, &t1, prime)
+    z3 = mont_mul(&t4, &z3, prime, 1)
+    t1 = mont_mul(&t3, &t0, prime, 1)
+    z3 = mod_add(&z3, &t1, prime)
+    EcPoint { x: x3, y: y3, z: z3 }
 }
 
 // table[d] when d is the digit, every entry read: the index is a secret.
@@ -338,7 +346,7 @@ fn decode_point(key: &[u8]) -> Option<P256Point> {
     if !is_zero(&d) {
         return None
     }
-    Some(P256Point { x: xm, y: ym, z: ONE_M })
+    Some(EcPoint { x: xm, y: ym, z: ONE_M })
 }
 
 // ---- keys and signatures --------------------------------------------------------
@@ -429,21 +437,21 @@ pub fn p256_verify_der(public: &[u8], digest: &[u8; 32], sig: &[u8]) -> bool {
         Some(t) => t,
         None => return false,
     }
-    if rt.end > seq.end || !der_uint256(sig, &rt, &mut r) {
+    if rt.end > seq.end || !der_scalar(sig, &rt, &mut r) {
         return false
     }
     let st = match der_read(sig, rt.end) {
         Some(t) => t,
         None => return false,
     }
-    if st.end != seq.end || !der_uint256(sig, &st, &mut s) {
+    if st.end != seq.end || !der_scalar(sig, &st, &mut s) {
         return false
     }
     p256_verify_rs(public, digest, &r, &s)
 }
 
-// A DER INTEGER that is positive, minimal and below 2^256, into out.
-fn der_uint256(d: &[u8], t: &DerTlv, out: &mut [u32; 8]) -> bool {
+// A DER INTEGER that is positive, minimal and fitting the output limbs.
+fn der_scalar<L: usize>(d: &[u8], t: &DerTlv, out: &mut [u32; L]) -> bool {
     if t.tag != 0x02 || t.len == 0 {
         return false
     }
@@ -458,14 +466,14 @@ fn der_uint256(d: &[u8], t: &DerTlv, out: &mut [u32; 8]) -> bool {
         a += 1
     }
     let n = t.end - a
-    if n > 32 {
+    if n > L * 4 {
         return false
     }
-    var buf: [u8; 32] = [0; 32]
+    var buf: [u8; L * 4] = [0; L * 4]
     for i in 0..n {
-        buf[32 - n + i] = d[a + i]
+        buf[L * 4 - n + i] = d[a + i]
     }
-    out = from_be(&buf)
+    out = limbs_be<L>(&buf)
     true
 }
 

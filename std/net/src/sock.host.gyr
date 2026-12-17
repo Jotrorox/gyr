@@ -8,6 +8,7 @@
 use hal.timer
 use hal.host.{Fd, fd_from_raw, fd_into_raw}
 use os.sys
+use os.socket
 use os.wake
 
 // A port accepting connections.
@@ -30,14 +31,19 @@ pub fn listen(port: u16, limit: u8) -> Result<TcpListener, Error> {
     if port == 0 {
         return Err(Error.InUse)
     }
-    let fd = match sys.tcp_socket() {
+    listen_addr(socket.any(port), limit)
+}
+
+pub fn listen_addr(addr: SocketAddr, limit: u8) -> Result<TcpListener, Error> {
+    let port = addr.port
+    var sa: [u8; 28] = [0; 28]
+    let len = socket.encode(addr, &mut sa)
+    let fd = match sys.tcp_socket(len == 28) {
         Ok(f) => f,
         Err(e) => return Err(error_of(e.code)),
     }
-    var sa: [u8; 16] = [0; 16]
-    sys.sockaddr_in([0, 0, 0, 0], port, &mut sa)
     let _ = sys.reuse_addr(&fd)
-    var r = sys.bind(&fd, &sa)
+    var r = sys.bind(&fd, &sa[0..len])
     if r.is_ok() {
         r = sys.listen(&fd, if limit == 0 { 1 } else { limit as i32 })
     }
@@ -97,13 +103,17 @@ pub fn stop(l: TcpListener) {
 // Opens a connection to addr:port: waits until it is established, or
 // says why it is not (Refused, Timeout, NoSlots, NoRoute).
 pub async fn connect(addr: u32, port: u16) -> Result<TcpStream, Error> {
-    let fd = match sys.tcp_socket() {
+    await connect_addr(SocketAddr { ip: IpAddr.V4(ip_bytes(addr)), port: port })
+}
+
+pub async fn connect_addr(addr: SocketAddr) -> Result<TcpStream, Error> {
+    var sa: [u8; 28] = [0; 28]
+    let len = socket.encode(addr, &mut sa)
+    let fd = match sys.tcp_socket(len == 28) {
         Ok(f) => f,
         Err(e) => return Err(error_of(e.code)),
     }
-    var sa: [u8; 16] = [0; 16]
-    sys.sockaddr_in(ip_bytes(addr), port, &mut sa)
-    match sys.connect(&fd, &sa) {
+    match sys.connect(&fd, &sa[0..len]) {
         Err(e) => {
             if e.code != sys.EINPROGRESS && e.code != sys.EINTR {
                 let _ = sys.close(fd)
@@ -129,9 +139,9 @@ pub async fn connect(addr: u32, port: u16) -> Result<TcpStream, Error> {
 
 // The local port of the connection.
 pub fn local_port(s: &TcpStream) -> u16 {
-    var sa: [u8; 16] = [0; 16]
+    var sa: [u8; 28] = [0; 28]
     match sys.local_addr(&s.fd, &mut sa) {
-        Ok(_) => sys.sockaddr_port(&sa),
+        Ok(_) => socket.decode(&sa).port,
         Err(_) => 0,
     }
 }

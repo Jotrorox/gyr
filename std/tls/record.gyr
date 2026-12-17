@@ -1,6 +1,6 @@
 // std.tls: the key schedule (RFC 8446 §7.1-§7.3), the transcript hash
 // (§4.4.1) and the protection of one record (§5.2-§5.3) with
-// TLS_CHACHA20_POLY1305_SHA256. Plain functions over byte arrays: no
+// ChaCha20-Poly1305 or AES-128-GCM. Plain functions over byte arrays: no
 // waiting, no state of their own (docs/tls.md §4, §5).
 use std.crypto.sha256
 use tls.mem
@@ -89,7 +89,8 @@ pub fn finished_data(base: &[u8; 32], th: &[u8; 32]) -> [u8; 32] {
 pub fn set_keys(c: &mut Cipher, secret: &[u8; 32]) {
     let empty: [u8; 0] = []
     c.secret = secret
-    let _ = hkdf_expand_label(secret, "key", &empty, &mut c.key)
+    let size: usize = if c.aes { 16 } else { 32 }
+    let _ = hkdf_expand_label(secret, "key", &empty, &mut c.key[0..size])
     let _ = hkdf_expand_label(secret, "iv", &empty, &mut c.iv)
     c.seq = 0
     c.on = true
@@ -132,7 +133,12 @@ pub fn seal(c: &mut Cipher, buf: &mut [u8], n: usize, ctype: u8) -> usize {
     for i in 0..5 {
         hdr[i] = buf[i]
     }
-    let tag = aead_seal_in_place(&c.key, &nn, &hdr, &mut buf[5..5 + n + 1])
+    var tag: [u8; 16] = [0; 16]
+    if c.aes {
+        let _ = gcm(&c.key, &nn, &hdr, &mut buf[5..6 + n], &mut tag, false)
+    } else {
+        tag = aead_seal_in_place(&c.key, &nn, &hdr, &mut buf[5..5 + n + 1])
+    }
     for i in 0..16 {
         buf[5 + n + 1 + i] = tag[i]
     }
@@ -157,7 +163,9 @@ pub fn open(c: &mut Cipher, buf: &mut [u8], len: usize) -> Option<(usize, u8)> {
         tag[i] = buf[5 + len - 16 + i]
     }
     let nn = nonce(c)
-    if !aead_open_in_place(&c.key, &nn, &hdr, &mut buf[5..5 + len - 16], &tag) {
+    if c.aes {
+        if !gcm(&c.key, &nn, &hdr, &mut buf[5..5 + len - 16], &mut tag, true) { return None }
+    } else if !aead_open_in_place(&c.key, &nn, &hdr, &mut buf[5..5 + len - 16], &tag) {
         return None
     }
     c.seq = c.seq +% 1

@@ -97,6 +97,11 @@ fi
 (cd "$root/std/net/examples" && "$gyr" sim echo.gyr echo.run.sim) >"$tmp/echo.run.out" 2>&1
 logs echo.run $?
 
+# The two DNS record types and the timeout case over UDP.
+printf 'until 7s\nexpect stop sleep\n' >"$tmp/dns.sim"
+(cd "$dir/dns" && "$gyr" sim dns.gyr "$tmp/dns.sim") >"$tmp/dns.run.out" 2>&1
+logs dns.run $?
+
 # 4000 bytes over a loopback that loses every seventh frame
 printf 'until 20s\nexpect stop sleep\n' >"$tmp/lossy.sim"
 (cd "$dir/lossy" && "$gyr" sim lossy.gyr "$tmp/lossy.sim") >"$tmp/lossy.run.out" 2>&1

@@ -18,3 +18,6 @@ async fn random(out: &mut [u8]) {
         }
     }
 }
+
+// The device application supplies its trusted UTC clock to connect_at.
+fn wall_time() -> Option<i64> { None }

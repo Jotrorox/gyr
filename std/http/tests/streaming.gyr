@@ -1,0 +1,134 @@
+use std.http
+use std.stream
+use std.str
+use std.test.pipe
+
+#[test]
+fn streaming_pipeline() {
+    var p: pipe.Pipe<1> = pipe.new("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;foo=x\r\nabc\r\n1\r\nd\r\n0\r\nX-End: yes\r\n\r\nHTTP/1.1 101 Switching Protocols\r\n\r\nxyz")
+    var r = http.reader()
+    var h: [u8; 64] = [0; 64]
+    let head = http.read_response_head(&mut p, &mut r, &mut h).block().unwrap()
+    assert(head.status == 200 && head.chunked && head.keep_alive)
+    var data: [u8; >..] = []
+    assert(http.collect_body(&mut p, &mut r, &mut data, 4).block().unwrap() == 4)
+    assert(str.eq(&data[0..4], "abcd"))
+    let next = http.read_response_head(&mut p, &mut r, &mut h).block().unwrap()
+    assert(next.status == 101)
+    assert(http.read_raw(&mut p, &mut r, &mut h).block().unwrap() == 3)
+    assert(str.eq(&h[0..3], "xyz"))
+}
+
+#[test]
+fn streaming_upload() {
+    var p: pipe.Pipe<256> = pipe.new("POST /x HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n", chunk = 1)
+    var r = http.reader()
+    var h: [u8; 128] = [0; 128]
+    let head = http.read_request_head(&mut p, &mut r, &mut h).block().unwrap()
+    assert(head.chunked && str.eq(head.path, "/x"))
+    var data: [u8; >..] = []
+    assert(http.collect_body(&mut p, &mut r, &mut data, 2).block().unwrap() == 2)
+    assert(str.eq(&data[0..2], "ab"))
+    http.request(&mut p, http.Post, "h", "/x", "", "ab", "X-Key: val\r\n").block()
+    assert(str.eq(p.output(), "POST /x HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\nX-Key: val\r\n\r\nab"))
+    p.clear()
+    http.begin_chunked(&mut p, 200, "text/event-stream", "Cache-Control: no-cache\r\n").block()
+    http.chunk(&mut p, "a").block()
+    http.end_chunked(&mut p).block()
+    assert(str.ends_with(p.output(), "Cache-Control: no-cache\r\n\r\n1\r\na\r\n0\r\n\r\n"))
+}
+
+#[test]
+fn streaming_rejects_bad_framing() {
+    var p: pipe.Pipe<1> = pipe.new("HTTP/1.1 200 OK\r\nContent-Length: 700000\r\n\r\nx")
+    var h: [u8; 128] = [0; 128]
+    var r = http.reader()
+    let head = http.read_response_head(&mut p, &mut r, &mut h).block().unwrap()
+    assert(head.content_length.unwrap() == 700000)
+    assert(http.read_body(&mut p, &mut r, &mut h).block().unwrap() == 1)
+    assert(http.read_body(&mut p, &mut r, &mut h).block().is_err())
+    var bad: pipe.Pipe<1> = pipe.new("HTTP/1.1 200 OK\r\nContent-Length: 999999999999999999999999\r\n\r\n")
+    var r2 = http.reader()
+    assert(http.read_response_head(&mut bad, &mut r2, &mut h).block().is_err())
+}
+
+// A body much larger than either scratch buffer.
+const START: [u8] = "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 70000\r\n\r\n"
+const NEXT: [u8] = "GET /next HTTP/1.1\r\nHost: h\r\n\r\n"
+struct Message { pos: usize, prefix: &[u8], suffix: &[u8] }
+const PREFIX: [u8] = "HTTP/1.1 200 OK\r\nContent-Length: 70000\r\n\r\n"
+async fn read(d: &mut Message, out: &mut [u8]) -> Result<usize, stream.Error> {
+    var n: usize = 0
+    let end = d.prefix.len() + 70000
+    while n < out.len() && d.pos < end + d.suffix.len() {
+        out[n] = if d.pos < d.prefix.len() { d.prefix[d.pos] } else if d.pos < end { (d.pos - d.prefix.len()) as u8 } else { d.suffix[d.pos - end] }
+        n += 1
+        d.pos += 1
+    }
+    Ok(n)
+}
+async fn write(d: &mut Message, data: &[u8]) -> Result<(), stream.Error> { Ok(()) }
+fn close(d: Message) {}
+
+#[test]
+fn streaming_large_download() {
+    var d = Message { pos: 0, prefix: &PREFIX, suffix: "" }
+    var r = http.reader()
+    var buf: [u8; 1024] = [0; 1024]
+    let head = http.read_response_head(&mut d, &mut r, &mut buf).block().unwrap()
+    assert(head.status == 200)
+    var total: usize = 0
+    loop {
+        let n = http.read_body(&mut d, &mut r, &mut buf).block().unwrap()
+        if n == 0 { break }
+        for i in 0..n { assert(buf[i] == (total + i) as u8) }
+        total += n
+    }
+    assert(total == 70000)
+}
+
+#[test]
+fn streaming_headers() {
+    var p: pipe.Pipe<512> = pipe.new("")
+    assert(http.request_head(&mut p, http.Post, "h", "/", "", "Content-Length: 1\r\n", None).block().is_err())
+    assert(http.response_head(&mut p, 200, "", "X: a\r\n\r\n", None).block().is_err())
+    assert(p.sent == 0)
+    http.response_head(&mut p, 200, "", "X: 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\r\n", None).block().unwrap()
+    assert(str.starts_with(p.output(), "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX: "))
+    assert(str.ends_with(p.output(), "89\r\n\r\n"))
+}
+
+static var LARGE: [u8; ..70128] = []
+
+#[test]
+fn buffered_large_download() {
+    var d = Message { pos: 0, prefix: &PREFIX, suffix: "" }
+    let response = http.read_response(&mut d, &mut LARGE).block()
+    assert(response.status == 200 && response.body.len() == 70000)
+    assert(response.body[65535] == 255 && response.body[69999] == 111)
+}
+
+#[test]
+fn head_and_close_delimited() {
+    var p: pipe.Pipe<1> = pipe.new("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\nHTTP/1.0 200 OK\r\n\r\nbody")
+    var r = http.reader()
+    var buf: [u8; 128] = [0; 128]
+    let head = http.read_response_head(&mut p, &mut r, &mut buf, true).block().unwrap()
+    assert(head.content_length.unwrap() == 100000)
+    assert(http.read_body(&mut p, &mut r, &mut buf).block().unwrap() == 0)
+    let next = http.read_response_head(&mut p, &mut r, &mut buf).block().unwrap()
+    assert(!next.keep_alive)
+    assert(http.read_body(&mut p, &mut r, &mut buf).block().unwrap() == 4)
+    assert(str.eq(&buf[0..4], "body"))
+    assert(http.read_body(&mut p, &mut r, &mut buf).block().unwrap() == 0)
+}
+
+#[test]
+fn buffered_large_request_carry() {
+    var u = Message { pos: 0, prefix: &START, suffix: &NEXT }
+    LARGE.clear()
+    let req = http.read_request(&mut u, &mut LARGE).block()
+    assert(req.body.len() == 70000 && req.body[69999] == 111)
+    let next = http.read_request(&mut u, &mut LARGE).block()
+    assert(str.eq(next.path, "/next"))
+}

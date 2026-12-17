@@ -265,17 +265,17 @@ pub const IMPORTS: [Import; 125] = [
 #[intrinsic] pub fn sys_WSAGetLastError() -> i32
 #[intrinsic] pub fn sys_WSASocketW(af: i32, kind: i32, proto: i32, info: usize, group: u32, flags: u32) -> i64
 #[intrinsic] pub fn sys_WSAPoll(fds: &mut PollFd, n: u32, ms: i32) -> i32
-#[intrinsic] pub fn sys_bind(s: &Fd, addr: &[u8; 16], len: i32) -> i32
+#[intrinsic] pub fn sys_bind(s: &Fd, addr: usize, len: i32) -> i32
 #[intrinsic] pub fn sys_listen(s: &Fd, backlog: i32) -> i32
 #[intrinsic] pub fn sys_accept(s: &Fd, addr: usize, len: usize) -> i64
-#[intrinsic] pub fn sys_connect(s: &Fd, addr: &[u8; 16], len: i32) -> i32
+#[intrinsic] pub fn sys_connect(s: &Fd, addr: usize, len: i32) -> i32
 #[intrinsic] pub fn sys_send(s: &Fd, data: &[u8], flags: i32) -> i32
 #[intrinsic] pub fn sys_recv(s: &Fd, buf: &mut [u8], flags: i32) -> i32
 #[intrinsic] pub fn sys_sendto(s: &Fd, data: &[u8], flags: i32, to: usize, tolen: i32) -> i32
 #[intrinsic] pub fn sys_recvfrom(s: &Fd, buf: &mut [u8], flags: i32, peer: usize, peerlen: usize) -> i32
 #[intrinsic] pub fn sys_setsockopt(s: &Fd, level: i32, name: i32, value: &i32, len: i32) -> i32
 #[intrinsic] pub fn sys_getsockopt(s: &Fd, level: i32, name: i32, value: &mut i32, len: &mut i32) -> i32
-#[intrinsic] pub fn sys_getsockname(s: &Fd, addr: &mut [u8; 16], len: &mut i32) -> i32
+#[intrinsic] pub fn sys_getsockname(s: &Fd, addr: usize, len: &mut i32) -> i32
 #[intrinsic] pub fn sys_shutdown(s: &Fd, how: i32) -> i32
 #[intrinsic] pub fn sys_closesocket(s: i64) -> i32
 #[intrinsic] pub fn sys_ioctlsocket(s: &Fd, cmd: u32, arg: &mut u32) -> i32

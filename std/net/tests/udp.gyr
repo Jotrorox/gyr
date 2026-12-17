@@ -50,7 +50,7 @@ fn udp_receive() {
     let dev = device()
     start(dev)
     var u = net.udp(5000).unwrap()
-    assert(u.try_recv_from(&mut DATA) == Err(net.Error.Again))
+    assert(u.try_recv_from(&mut DATA).err() == Some(net.Error.Again))
     udp(&MAC, PEER, 7777, US, 5000, "hello")
     assert(same(&B, &HELLO_IN))          // the builder against the literal
     dev.put(&HELLO_IN)
@@ -63,7 +63,7 @@ fn udp_receive() {
         }
         Err(_) => assert(false),
     }
-    assert(u.try_recv_from(&mut DATA) == Err(net.Error.Again))
+    assert(u.try_recv_from(&mut DATA).err() == Some(net.Error.Again))
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn udp_queue_keeps_order_and_bounds() {
         Ok(d) => assert(d.port == 7001 && d.len == 40 && DATA[100] == 50 && DATA[139] == 89),
         Err(_) => assert(false),
     }
-    assert(u.try_recv_from(&mut DATA) == Err(net.Error.Again))
+    assert(u.try_recv_from(&mut DATA).err() == Some(net.Error.Again))
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn udp_checksum() {
     B[46] = 0x70                          // "hellp"
     feed(dev, 1)
     assert(net.stats().drop_sum == 1)
-    assert(u.try_recv_from(&mut DATA) == Err(net.Error.Again))
+    assert(u.try_recv_from(&mut DATA).err() == Some(net.Error.Again))
     // a checksum of zero says the sender made none (RFC 768)
     udp(&MAC, PEER, 7777, US, 5000, "hello")
     B[46] = 0x70
@@ -127,7 +127,7 @@ fn udp_no_socket() {
     feed(dev, 1)
     assert(quiet(dev))              // dropped: the stack sends no ICMP errors
     assert(net.stats().drop_udp == 1)
-    assert(u.try_recv_from(&mut DATA) == Err(net.Error.Again))
+    assert(u.try_recv_from(&mut DATA).err() == Some(net.Error.Again))
 }
 
 #[test]

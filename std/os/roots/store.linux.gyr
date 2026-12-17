@@ -1,0 +1,10 @@
+pub fn system_roots(out: &mut [u8]) -> Result<usize, Error> {
+    match load_pem("/etc/ssl/certs/ca-certificates.crt", out) {
+        Err(Error.Unavailable) => {}
+        r => return r,
+    }
+    match load_pem("/etc/pki/tls/certs/ca-bundle.crt", out) {
+        Err(Error.Unavailable) => load_pem("/etc/ssl/cert.pem", out),
+        r => r,
+    }
+}

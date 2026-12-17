@@ -1,0 +1,250 @@
+// term.pty on Linux: real controlling pseudo-terminal via /dev/ptmx + ioctl.
+use hal.host
+use os.env
+use os.file
+use os.sys
+
+const O_NOCTTY: i32 = 0x100
+const TIOCSPTLCK: u64 = 0x4004_5431
+const TIOCGPTN: u64 = 0x8004_5430
+const TIOCSCTTY: u64 = 0x540E
+const TIOCSWINSZ: u64 = 0x5414
+const WNOHANG: i32 = 1
+
+struct Winsize c {
+    ws_row: u16,
+    ws_col: u16,
+    ws_xpixel: u16,
+    ws_ypixel: u16,
+}
+
+#[link("c")]
+extern "C" {
+    fn fork() -> i32
+    fn setsid() -> i32
+    fn dup2(oldfd: i32, newfd: i32) -> i32
+    fn close(fd: i32) -> i32
+    fn chdir(path: &u8) -> i32
+    fn execve(path: &u8, argv: usize, envp: usize) -> i32
+    fn _exit(status: i32)
+    fn waitpid(pid: i32, status: &mut i32, options: i32) -> i32
+}
+
+pub struct PtyHandle {
+    pub rd: i32,
+    pub wr: i32,
+    pub pid: i32,
+}
+
+pub const EMPTY_PTY: PtyHandle = PtyHandle { rd: -1, wr: -1, pid: 0 }
+
+fn cstr_starts_with(addr: usize, prefix: &[u8]) -> bool {
+    for i in 0..prefix.len() {
+        let b = host.mem_u8(addr + i)
+        if b == 0 || b != prefix[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn pick_shell(out: &mut [u8; 256]) -> usize {
+    var eb: [u8; 255] = [0; 255]
+    if let Some(n) = env.get("SHELL", &mut eb) {
+        if n > 0 && n < 255 && file.is_file(&eb[0..n]) {
+            for i in 0..n {
+                out[i] = eb[i]
+            }
+            out[n] = 0
+            return n
+        }
+    }
+    let fallbacks: [&[u8]; 3] = ["/bin/bash", "/bin/zsh", "/bin/sh"]
+    for sh in fallbacks {
+        if file.is_file(sh) {
+            for i in 0..sh.len() {
+                out[i] = sh[i]
+            }
+            out[sh.len()] = 0
+            return sh.len()
+        }
+    }
+    0
+}
+
+fn format_pts_path(ptn: u32, out: &mut [u8; 32]) {
+    let pref = "/dev/pts/"
+    var k: usize = 0
+    for c in pref {
+        out[k] = c
+        k += 1
+    }
+    var digits: [u8; 12] = [0; 12]
+    var nd: usize = 0
+    var v = ptn
+    if v == 0 {
+        digits[0] = b'0'
+        nd = 1
+    } else {
+        while v > 0 {
+            digits[nd] = b'0' + (v % 10) as u8
+            v /= 10
+            nd += 1
+        }
+    }
+    while nd > 0 {
+        nd -= 1
+        out[k] = digits[nd]
+        k += 1
+    }
+    out[k] = 0
+}
+
+pub fn pty_spawn(cwd: &[u8], cols: u16, rows: u16) -> Option<PtyHandle> {
+    var shell_buf: [u8; 256] = [0; 256]
+    let sh_len = pick_shell(&mut shell_buf)
+    if sh_len == 0 {
+        return None
+    }
+    var ptmx: [u8; 10] = [0; 10]
+    let pstr = "/dev/ptmx"
+    for i in 0..pstr.len() {
+        ptmx[i] = pstr[i]
+    }
+    let mfd = match sys.open(&ptmx[0], sys.O_RDWR | O_NOCTTY, 0) {
+        Ok(f) => f,
+        Err(_) => return None,
+    }
+    var unlock: i32 = 0
+    var ptn: u32 = 0
+    if sys_ioctl(&mfd, TIOCSPTLCK, host.addr_of(&unlock)).is_err() || sys_ioctl(&mfd, TIOCGPTN, host.addr_of(&ptn)).is_err() {
+        let _ = sys.close(mfd)
+        return None
+    }
+    var slave_path: [u8; 32] = [0; 32]
+    format_pts_path(ptn, &mut slave_path)
+    let ws = Winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 }
+    let _ = sys_ioctl(&mfd, TIOCSWINSZ, host.addr_of(&ws))
+    let master = host.fd_into_raw(mfd)
+
+    var cwd_buf: [u8; 1025] = [0; 1025]
+    let has_cwd = cwd.len() > 0 && cwd.len() < 1025 && file.is_dir(cwd)
+    if has_cwd {
+        for i in 0..cwd.len() {
+            cwd_buf[i] = cwd[i]
+        }
+        cwd_buf[cwd.len()] = 0
+    }
+    var arg_i: [u8; 3] = [b'-', b'i', 0]
+    var argv: [usize; 3] = [host.addr_of(&shell_buf), host.addr_of(&arg_i), 0]
+
+    var term_env: [u8; 20] = [0; 20]
+    let tstr = "TERM=xterm-256color"
+    for i in 0..tstr.len() {
+        term_env[i] = tstr[i]
+    }
+    var color_env: [u8; 20] = [0; 20]
+    let cstr = "COLORTERM=truecolor"
+    for i in 0..cstr.len() {
+        color_env[i] = cstr[i]
+    }
+    var env_ptrs: [usize; 512] = [0; 512]
+    var en: usize = 0
+    let base_envp = env.envp()
+    if base_envp != 0 {
+        var idx: usize = 0
+        while en + 3 < 512 {
+            let p = host.mem_word(base_envp + idx * 8)
+            if p == 0 {
+                break
+            }
+            idx += 1
+            if cstr_starts_with(p, "TERM=") || cstr_starts_with(p, "COLORTERM=") {
+                continue
+            }
+            env_ptrs[en] = p
+            en += 1
+        }
+    }
+    env_ptrs[en] = host.addr_of(&term_env)
+    en += 1
+    env_ptrs[en] = host.addr_of(&color_env)
+    en += 1
+    env_ptrs[en] = 0
+
+    let pid = fork()
+    if pid < 0 {
+        let _ = close(master)
+        return None
+    }
+    if pid == 0 {
+        let _ = close(master)
+        let _ = setsid()
+        match sys.open(&slave_path[0], sys.O_RDWR, 0) {
+            Ok(sfd) => {
+                let _ = sys_ioctl(&sfd, TIOCSCTTY, 0)
+                let _ = sys_ioctl(&sfd, TIOCSWINSZ, host.addr_of(&ws))
+                let s = host.fd_into_raw(sfd)
+                let _ = dup2(s, 0)
+                let _ = dup2(s, 1)
+                let _ = dup2(s, 2)
+                if s > 2 {
+                    let _ = close(s)
+                }
+            }
+            Err(_) => _exit(126),
+        }
+        if has_cwd {
+            let _ = chdir(&cwd_buf[0])
+        }
+        let _ = execve(&shell_buf[0], host.addr_of(&argv), host.addr_of(&env_ptrs))
+        _exit(127)
+    }
+    let mfd2 = host.fd_from_raw(master)
+    let _ = sys.set_nonblocking(&mfd2)
+    let _ = host.fd_into_raw(mfd2)
+    Some(PtyHandle { rd: master, wr: master, pid: pid })
+}
+
+pub fn pty_resize(h: &PtyHandle, cols: u16, rows: u16) {
+    if h.rd < 0 {
+        return
+    }
+    let ws = Winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 }
+    let fd = host.fd_from_raw(h.rd)
+    let _ = sys_ioctl(&fd, TIOCSWINSZ, host.addr_of(&ws))
+    let _ = host.fd_into_raw(fd)
+}
+
+pub fn pty_poll_exit(h: &mut PtyHandle) -> Option<i32> {
+    if h.pid <= 0 {
+        return None
+    }
+    var st: i32 = 0
+    let r = waitpid(h.pid, &mut st, WNOHANG)
+    if r == h.pid {
+        h.pid = 0
+        if st & 0x7F == 0 {
+            return Some((st >> 8) & 0xFF)
+        }
+        return Some(-(st & 0x7F))
+    }
+    None
+}
+
+pub fn pty_close(h: &mut PtyHandle) {
+    if h.rd >= 0 {
+        let _ = sys.close(host.fd_from_raw(h.rd))
+        h.rd = -1
+        h.wr = -1
+    }
+    if h.pid > 0 {
+        let _ = sys.kill(h.pid, 1) // SIGHUP
+        var st: i32 = 0
+        if waitpid(h.pid, &mut st, WNOHANG) != h.pid {
+            let _ = sys.kill(h.pid, 9) // SIGKILL
+            let _ = waitpid(h.pid, &mut st, 0)
+        }
+        h.pid = 0
+    }
+}

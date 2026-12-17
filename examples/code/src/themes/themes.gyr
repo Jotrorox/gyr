@@ -39,6 +39,9 @@ pub struct Spec {
     pub error_fg: u32,
     pub warning_fg: u32,
     pub info_fg: u32,
+    pub git_added: u32,
+    pub git_modified: u32,
+    pub git_deleted: u32,
     // syntax kinds 0..8: keyword, type, string, number, comment, call, meta, constant
     pub syntax: [u32; 8],
 }
@@ -71,6 +74,9 @@ const SPECS: [Spec; 7] = [
         error_fg: 0xF97583,
         warning_fg: 0xE2B93D,
         info_fg: 0x79B8FF,
+        git_added: 0x73C991,
+        git_modified: 0xE2C08D,
+        git_deleted: 0xF14C4C,
         syntax: [0xF97583, 0x79B8FF, 0xFFAB70, 0x79B8FF, 0x6B737C, 0xB392F0, 0xB392F0, 0x79B8FF],
     },
     // 1: VS Code Min Light
@@ -100,6 +106,9 @@ const SPECS: [Spec; 7] = [
         error_fg: 0xD32F2F,
         warning_fg: 0xBF8803,
         info_fg: 0x1976D2,
+        git_added: 0x22863A,
+        git_modified: 0xB07219,
+        git_deleted: 0xCB2431,
         syntax: [0xD32F2F, 0x1976D2, 0x22863A, 0x1976D2, 0xA8ACB2, 0x6F42C1, 0x6F42C1, 0x1976D2],
     },
     // 2: Dracula
@@ -129,6 +138,9 @@ const SPECS: [Spec; 7] = [
         error_fg: 0xFF5555,
         warning_fg: 0xFFB86C,
         info_fg: 0x8BE9FD,
+        git_added: 0x50FA7B,
+        git_modified: 0xFFB86C,
+        git_deleted: 0xFF5555,
         syntax: [0xFF79C6, 0x8BE9FD, 0xF1FA8C, 0xBD93F9, 0x6272A4, 0x50FA7B, 0xFFB86C, 0xBD93F9],
     },
     // 3: Nord
@@ -158,6 +170,9 @@ const SPECS: [Spec; 7] = [
         error_fg: 0xBF616A,
         warning_fg: 0xEBCB8B,
         info_fg: 0x88C0D0,
+        git_added: 0xA3BE8C,
+        git_modified: 0xEBCB8B,
+        git_deleted: 0xBF616A,
         syntax: [0x81A1C1, 0x8FBCBB, 0xA3BE8C, 0xB48EAD, 0x616E88, 0x88C0D0, 0xD08770, 0xB48EAD],
     },
     // 4: Solarized Dark
@@ -187,6 +202,9 @@ const SPECS: [Spec; 7] = [
         error_fg: 0xDC322F,
         warning_fg: 0xB58900,
         info_fg: 0x268BD2,
+        git_added: 0x859900,
+        git_modified: 0xB58900,
+        git_deleted: 0xDC322F,
         syntax: [0x859900, 0xB58900, 0x2AA198, 0xD33682, 0x586E75, 0x268BD2, 0xCB4B16, 0x2AA198],
     },
     // 5: Solarized Light
@@ -216,6 +234,9 @@ const SPECS: [Spec; 7] = [
         error_fg: 0xDC322F,
         warning_fg: 0xB58900,
         info_fg: 0x268BD2,
+        git_added: 0x859900,
+        git_modified: 0xB58900,
+        git_deleted: 0xDC322F,
         syntax: [0x859900, 0xB58900, 0x2AA198, 0xD33682, 0x93A1A1, 0x268BD2, 0xCB4B16, 0x2AA198],
     },
     // 6: Gruvbox Dark
@@ -245,6 +266,9 @@ const SPECS: [Spec; 7] = [
         error_fg: 0xFB4934,
         warning_fg: 0xFABD2F,
         info_fg: 0x83A598,
+        git_added: 0xB8BB26,
+        git_modified: 0xFABD2F,
+        git_deleted: 0xFB4934,
         syntax: [0xFB4934, 0xFABD2F, 0xB8BB26, 0xD3869B, 0x928374, 0x8EC07C, 0xFE8019, 0xD3869B],
     },
 ]

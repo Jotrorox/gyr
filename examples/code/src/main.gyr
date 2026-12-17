@@ -53,10 +53,17 @@
 //
 // The server's diagnostics are kept for every file it checks, not only
 // the open one, and a panel under the editor (Cmd-J) lists them, or the
-// last references, or a project-wide search (src/search):
+// last references, or a project-wide search (src/search), or an
+// integrated terminal (src/term + src/pty, Ctrl-`):
 //
 //   Cmd-Shift-M problems   Cmd-Shift-F find in files   Cmd-Shift-H replace in files
 //   F4 / Shift-F4 next/previous result (opening its file in a tab)
+//   Ctrl-` / Cmd-J integrated terminal
+//
+// Inside a git repository (src/git), the file tree shows status colors
+// and badges (modified, added, untracked, conflicted, ignored) with
+// folder aggregation, the status bar shows the current branch, and the
+// editor gutter shows live added, modified and deleted line markers.
 //
 // Search runs over the folder's files (open tabs' text as it is in them);
 // Replace All asks first, edits open tabs through the editor (undo takes
@@ -86,11 +93,14 @@ use gui.{Color, Size, draw, editor, input, layout, state, theme}
 use config
 use files
 use files.Node
+use git
 use lsp
+use pty
 use search
 use syntax
 use tabs
 use tabs.Tab
+use term
 use themes
 
 // A write to a language server that has ended gives EPIPE, not the
@@ -173,6 +183,11 @@ const M_UNFOLD: u32 = 68
 const M_FOLD_ALL: u32 = 69
 const M_UNFOLD_ALL: u32 = 70
 const M_WORD_WRAP: u32 = 71
+// integrated terminal and git
+const M_TERMINAL: u32 = 72
+const M_TERM_CLEAR: u32 = 73
+const M_TERM_RESTART: u32 = 74
+const M_GIT_REFRESH: u32 = 75
 
 // The context menus' ids (gui.context_menu_*).
 const CTX_EDITOR: u32 = 0x7E00_0001
@@ -195,11 +210,12 @@ const BAR_RENAME: u8 = 6
 const BAR_FILE_NAME: u8 = 7
 
 // The panel under the editor: none, the project's problems, the last
-// references, or a project-wide search (and replace).
+// references, a project-wide search (and replace), or the integrated terminal.
 const PANEL_NONE: u8 = 0
 const PANEL_PROBLEMS: u8 = 1
 const PANEL_REFS: u8 = 2
 const PANEL_SEARCH: u8 = 3
+const PANEL_TERMINAL: u8 = 4
 
 // The panel's rows: a hit, or (this bit set) a file's header.
 const PANEL_ROWS_MAX: usize = 64
@@ -224,7 +240,7 @@ const ACT_PROJECT_SEARCH: u8 = 8
 const ACT_PROJECT_REPLACE: u8 = 9
 
 // The commands shown in the Command Palette.
-const COMMANDS_MAX: usize = 61
+const COMMANDS_MAX: usize = 65
 
 // The completion list: the rows it shows at once.
 const COMP_ROWS: usize = 10
@@ -394,11 +410,20 @@ struct App {
     file_op: u8,             // FOP_*: what the name field makes
     file_name: [u8; ..256],  // the name field's text
     refs_name: [u8; ..128],  // the name references were asked for
+    git: &mut git.Repo,      // git repository status and live gutter marks (src/git): main's
+    git_dirty: bool,         // refresh git status and tree colors after the frame
+    term: &mut term.Terminal, // integrated terminal emulator (src/term): main's
+    term_pty: pty.PtyHandle, // platform PTY handle (src/pty)
+    term_id: u32,            // the frame's terminal box id
+    term_view_w: f32,        // last frame's terminal viewport pixels
+    term_view_h: f32,
+    focus_term: bool,        // give the terminal focus in the next frame
+    last_panel: u8,          // last panel tab opened (reopened by Cmd-J)
 }
 
-// The app, borrowing the language server's client and the panel's table:
-// main owns both, so their growing tables each get a data stack.
-fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results) -> App {
+// The app, borrowing the language server's client, panel table, git repo,
+// and terminal: main owns all four, so their growing tables each get a data stack.
+fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results, gr: &mut git.Repo, trm: &mut term.Terminal) -> App {
     App {
         path: [],
         lang: syntax.GYR,
@@ -524,6 +549,15 @@ fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results) -> App {
         file_op: 0,
         file_name: [],
         refs_name: [],
+        git: gr,
+        git_dirty: false,
+        term: trm,
+        term_pty: pty.EMPTY_PTY,
+        term_id: 0,
+        term_view_w: 0.0,
+        term_view_h: 0.0,
+        focus_term: false,
+        last_panel: PANEL_TERMINAL,
     }
 }
 
@@ -669,6 +703,25 @@ fn row_sel_bg(tid: u8) -> Color {
     theme.rgba(s.accent, s.row_sel_a)
 }
 fn row_hover_bg(tid: u8) -> Color { theme.rgb(themes.spec(tid).row_hover_bg) }
+fn git_added_fg(tid: u8) -> Color { theme.rgb(themes.spec(tid).git_added) }
+fn git_modified_fg(tid: u8) -> Color { theme.rgb(themes.spec(tid).git_modified) }
+fn git_deleted_fg(tid: u8) -> Color { theme.rgb(themes.spec(tid).git_deleted) }
+
+fn git_status_color(tid: u8, st: u8) -> Option<Color> {
+    if st == git.IGNORED {
+        return Some(theme.rgb(themes.spec(tid).dim))
+    }
+    if st == git.UNTRACKED || st == git.ADDED {
+        return Some(git_added_fg(tid))
+    }
+    if st == git.MODIFIED {
+        return Some(git_modified_fg(tid))
+    }
+    if st == git.DELETED || st == git.CONFLICT {
+        return Some(git_deleted_fg(tid))
+    }
+    None
+}
 
 fn eq_bytes(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -907,6 +960,7 @@ fn switch_tab(
     save_session_now(app, docs, st)
     // the file may have changed on disk while the tab was in the background
     let _ = check_disk(app, text, st, st2, false)
+    reload_git_base(app, text)
     true
 }
 
@@ -939,6 +993,7 @@ fn new_tab(
     copy_editor_state(&mut docs.st[idx], st)
     copy_editor_state(&mut docs.st2[idx], st2)
     sync_tab_to_active(app, docs, st, st2)
+    reload_git_base(app, text)
     app.focus_editor = true
     say(app, "new tab")
     true
@@ -999,6 +1054,7 @@ fn close_tab(
             sync_tab_to_active(app, docs, st, st2)
             clamp_state(st, text)
             clamp_state(st2, text)
+            reload_git_base(app, text)
             app.focus_editor = true
             save_session_now(app, docs, st)
             true
@@ -1162,6 +1218,7 @@ fn refresh_tree(app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<],
     app.recent.clear()
     app.quick_gen += 1
     sync_cur(app, &mut nodes[0..nodes.len()], &names[0..names.len()])
+    app.git_dirty = true
 }
 
 // The folder in the root that New File and New Folder make in, from the
@@ -1299,6 +1356,7 @@ fn open_folder(app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<], 
     app.quick_gen += 1
     app.title_set = false
     sync_cur(app, &mut nodes[0..nodes.len()], &names[0..names.len()])
+    app.git_dirty = true
     var file_count: usize = 0
     for n in nodes {
         if !n.dir {
@@ -1490,7 +1548,11 @@ fn cmd_id(i: usize) -> u32 {
         57 => M_UNFOLD,
         58 => M_FOLD_ALL,
         59 => M_UNFOLD_ALL,
-        _ => M_WORD_WRAP,
+        60 => M_WORD_WRAP,
+        61 => M_TERMINAL,
+        62 => M_TERM_CLEAR,
+        63 => M_TERM_RESTART,
+        _ => M_GIT_REFRESH,
     }
 }
 
@@ -1556,7 +1618,11 @@ fn cmd_name(i: usize) -> &flash [u8] {
         57 => "View: Unfold",
         58 => "View: Fold All",
         59 => "View: Unfold All",
-        _ => "View: Toggle Word Wrap",
+        60 => "View: Toggle Word Wrap",
+        61 => "View: Toggle Terminal",
+        62 => "Terminal: Clear",
+        63 => "Terminal: Restart Shell",
+        _ => "Git: Refresh Status",
     }
 }
 
@@ -1602,6 +1668,7 @@ fn cmd_shortcut(i: usize) -> &flash [u8] {
         56 => "Cmd-Alt-[",
         57 => "Cmd-Alt-]",
         60 => "Alt-Z",
+        61 => "Ctrl-`",
         _ => "",
     }
 }
@@ -1954,6 +2021,7 @@ fn reload(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut
     }
     app.dirty = false
     note_disk(app)
+    app.git_dirty = true
     say(app, "reloaded {}: it changed on disk", base_name(&app.path[0..app.path.len()]))
 }
 
@@ -1988,6 +2056,7 @@ fn load(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut e
     app.text_gen += 1
     app.title_set = false
     app.focus_editor = true
+    reload_git_base(app, text)
     let lines = editor.count_lines(text)
     say(app, "opened {} lines, {} bytes in {} us", lines, text.len(), clock.monotonic_us() - t0)
     true
@@ -2115,6 +2184,7 @@ fn save(
             app.dirty = false
             note_disk(app)
             app.lsp_saved = true
+            app.git_dirty = true
             if app.active_tab < docs.tabs.len {
                 docs.tabs.items[app.active_tab].welcome = false
             }
@@ -2152,6 +2222,7 @@ fn new_file(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &m
     app.title_set = false
     app.focus_editor = true
     close_popups(app)
+    reload_git_base(app, text)
     say(app, "new file")
 }
 
@@ -2833,6 +2904,590 @@ fn underline_rows(r: &mut gfx.Renderer, g: &editor.Geo, text: &[u8], st: &editor
     }
 }
 
+// ---- git status & gutter change markers ---------------------------------------------
+
+fn apply_git_tree(app: &App, nodes: &mut [Node], names: &[u8]) {
+    for i in 0..nodes.len() {
+        nodes[i].git = git.NONE
+    }
+    if !app.git.is_repo || nodes.len() == 0 {
+        return
+    }
+    for e in app.git.entries {
+        let p = git.entry_path(app.git, &e)
+        if let Some(idx) = files.find_sorted(nodes, names, p, e.dir) {
+            if e.dir && e.status == git.IGNORED {
+                let end = (nodes[idx].end as usize).min(nodes.len())
+                for k in idx..end {
+                    if nodes[k].git == git.NONE {
+                        nodes[k].git = git.IGNORED
+                    }
+                }
+            } else {
+                nodes[idx].git = e.status
+            }
+        }
+    }
+    // Bubble non-ignored statuses up to ancestor folders in one linear pass.
+    var anc: [usize; ..64] = []
+    for i in 0..nodes.len() {
+        while anc.len() > 0 && (nodes[anc[anc.len() - 1]].end as usize) <= i {
+            let _ = anc.pop()
+        }
+        if nodes[i].dir {
+            if anc.len() < 64 {
+                let _ = anc.push(i)
+            }
+        } else if nodes[i].git != git.NONE && nodes[i].git != git.IGNORED {
+            let st = nodes[i].git
+            for a in anc {
+                nodes[a].git = git.bubble(nodes[a].git, st)
+            }
+        }
+    }
+}
+
+fn reload_git_base(app: &mut App, text: &[u8]) {
+    if app.path.len() == 0 {
+        app.git.base.clear()
+        app.git.base_state = git.BASE_NONE
+        app.git.marks.clear()
+        app.git.marks_gen = app.text_gen
+        return
+    }
+    // If no folder is open, probe the active file's parent directory once.
+    if app.root.len() == 0 {
+        var gdir: [u8; ..1024] = []
+        copy_to(&mut gdir, dir_name(&app.path[0..app.path.len()]))
+        if gdir.len() > 0 {
+            if git.probe(app.git, &gdir[0..gdir.len()]) {
+                let _ = git.refresh(app.git)
+            }
+        }
+    }
+    if !app.git.is_repo {
+        app.git.base.clear()
+        app.git.base_state = git.BASE_NONE
+        app.git.marks.clear()
+        app.git.marks_gen = app.text_gen
+        return
+    }
+    var full: [u8; ..1024] = []
+    abs_path(&mut full, &app.path[0..app.path.len()])
+    git.load_active_base(app.git, &full[0..full.len()])
+    git.diff_active(app.git, text, app.text_gen)
+}
+
+fn refresh_git(app: &mut App, nodes: &mut [Node], names: &[u8], text: &[u8]) {
+    app.git_dirty = false
+    var gdir: [u8; ..1024] = []
+    if app.root.len() > 0 {
+        copy_to(&mut gdir, &app.root[0..app.root.len()])
+    } else if app.path.len() > 0 {
+        copy_to(&mut gdir, dir_name(&app.path[0..app.path.len()]))
+    }
+    if gdir.len() == 0 {
+        git.clear(app.git)
+        apply_git_tree(app, nodes, names)
+        return
+    }
+    if git.probe(app.git, &gdir[0..gdir.len()]) {
+        let _ = git.refresh(app.git)
+    }
+    apply_git_tree(app, nodes, names)
+    reload_git_base(app, text)
+}
+
+// Draws added/modified vertical bars and deleted-line triangles in the editor gutter
+// for the rows currently in view.
+fn draw_gutter_marks(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, id: u32, text: &[u8], st: &editor.State) {
+    if app.git.marks.len() == 0 {
+        return
+    }
+    let i = editor.node_of(ui, id)
+    if i >= ui.tree.nodes.len() {
+        return
+    }
+    let n = if st.counted != text.len() as u32 { editor.count_lines(text) } else { st.lines }
+    let g = editor.geo(ui, i, n)
+    if g.gutter <= 0.0 || st.top as usize > text.len() {
+        return
+    }
+    let m = &g.m
+    let scale = ui.tree.scale
+    let bar_w = (3.0 * scale).round().max(2.0)
+    let bar_x = (g.x - bar_w - (2.0 * scale).round().max(1.0)).max(g.gx)
+    let tri_h = (5.0 * scale).round().max(3.0)
+    let tri_w = (5.0 * scale).round().max(4.0)
+    let sp = themes.spec(app.theme_id)
+    let add_c = gfx.rgb(sp.git_added)
+    let mod_c = gfx.rgb(sp.git_modified)
+    let del_c = gfx.rgb(sp.git_deleted)
+
+    gfx.push_clip(r, g.gx, g.y, g.gutter, g.h)
+    let y0 = g.y - (st.scroll_y - editor.top_row_of(&g, st) as f32 * m.line)
+    var y = y0
+    var row = editor.row_at(&g, text, st.top as usize)
+    var line = st.top_line
+    let bottom = g.y + g.h
+    loop {
+        if y >= bottom {
+            break
+        }
+        if (line as usize) < app.git.marks.len() {
+            let mk = app.git.marks[line as usize]
+            let kind = mk & git.MARK_KIND_MASK
+            if kind == git.MARK_ADDED {
+                gfx.rect(r, bar_x, y, bar_w, m.line, add_c)
+            } else if kind == git.MARK_MODIFIED {
+                gfx.rect(r, bar_x, y, bar_w, m.line, mod_c)
+            }
+            if (mk & git.MARK_DEL_TOP) != 0 && row.s == row.ls {
+                gfx.triangle(r, bar_x, y - tri_h * 0.5, bar_x + tri_w, y, bar_x, y + tri_h * 0.5, del_c)
+            }
+            if (mk & git.MARK_DEL_BOT) != 0 && row.e == row.le {
+                let yb = y + m.line
+                gfx.triangle(r, bar_x, yb - tri_h * 0.5, bar_x + tri_w, yb, bar_x, yb + tri_h * 0.5, del_c)
+            }
+        }
+        match editor.row_next(&g, text, st, &row) {
+            Some(q) => {
+                if q.ls != row.ls {
+                    line += editor.newlines(&text[row.le..q.ls])
+                }
+                row = q
+            }
+            None => break,
+        }
+        y += m.line
+    }
+    gfx.pop_clip(r)
+}
+
+// ---- integrated terminal (src/term + src/pty) ---------------------------------------
+
+fn term_font_size(ui: &gui.Ui, app: &App) -> f32 {
+    let base = (ui.theme.font_size * 0.92).max(10.0)
+    (base * (1.0 + app.zoom as f32 * 0.1)).round().max(6.0)
+}
+
+fn term_start(app: &mut App, ui: &gui.Ui) {
+    term_stop(app)
+    let fsz = term_font_size(ui, app)
+    let m = layout.mono_of(&ui.tree, fsz, 8)
+    let pad_x = (8.0 * ui.tree.scale).round()
+    let pad_y = (4.0 * ui.tree.scale).round()
+    var cols: usize = 80
+    var rows: usize = 16
+    if app.term_view_w > pad_x * 2.0 && m.cell > 0.0 {
+        cols = ((app.term_view_w - pad_x * 2.0) / m.cell).floor().max(20.0) as usize
+    }
+    if app.term_view_h > pad_y * 2.0 && m.line > 0.0 {
+        rows = ((app.term_view_h - pad_y * 2.0) / m.line).floor().max(4.0) as usize
+    }
+    var cwd: [u8; ..1024] = []
+    if app.root.len() > 0 {
+        copy_to(&mut cwd, &app.root[0..app.root.len()])
+    } else if app.path.len() > 0 {
+        copy_to(&mut cwd, dir_name(&app.path[0..app.path.len()]))
+    }
+    term.begin_session(app.term, cols, rows)
+    match pty.pty_spawn(&cwd[0..cwd.len()], app.term.cols as u16, app.term.rows as u16) {
+        Some(h) => {
+            app.term_pty = h
+            app.term.running = true
+        }
+        None => {
+            app.term.running = false
+            app.term.exited = true
+            term.feed(app.term, "Could not start shell.\r\n")
+        }
+    }
+}
+
+fn term_stop(app: &mut App) {
+    pty.pty_close(&mut app.term_pty)
+    app.term.running = false
+}
+
+fn term_ensure_started(app: &mut App, ui: &gui.Ui) {
+    if !app.term.running && !app.term.exited {
+        term_start(app, ui)
+    }
+}
+
+fn term_pump_now(app: &mut App) -> bool {
+    if !app.term.running || app.term_pty.rd < 0 {
+        return false
+    }
+    let res = term.pump(app.term, app.term_pty.rd, app.term_pty.wr)
+    if res == 2 {
+        let code = pty.pty_poll_exit(&mut app.term_pty).unwrap_or(0)
+        pty.pty_close(&mut app.term_pty)
+        term.mark_exited(app.term, code)
+        return true
+    }
+    res != 0
+}
+
+fn term_is_word(cp: u32) -> bool {
+    (cp >= b'a' as u32 && cp <= b'z' as u32) || (cp >= b'A' as u32 && cp <= b'Z' as u32) || (cp >= b'0' as u32 && cp <= b'9' as u32) || cp == b'_' as u32 || cp == b'-' as u32 || cp == b'.' as u32 || cp == b'/' as u32
+}
+
+fn term_input(ui: &mut gui.Ui, app: &mut App) {
+    if app.panel != PANEL_TERMINAL || app.term_id == 0 {
+        return
+    }
+    let (bx, by, bw, bh) = gui.rect(ui, app.term_id)
+    if bw <= 0.0 || bh <= 0.0 {
+        return
+    }
+    app.term_view_w = bw
+    app.term_view_h = bh
+    let scale = ui.tree.scale
+    let pad_x = (8.0 * scale).round()
+    let pad_y = (4.0 * scale).round()
+    let fsz = term_font_size(ui, app)
+    let m = layout.mono_of(&ui.tree, fsz, 8)
+    if m.cell > 0.0 && m.line > 0.0 && bw > pad_x * 2.0 && bh > pad_y * 2.0 {
+        let nc = ((bw - pad_x * 2.0) / m.cell).floor().max(20.0) as usize
+        let nr = ((bh - pad_y * 2.0) / m.line).floor().max(4.0) as usize
+        if term.resize(app.term, nc, nr) && app.term.running {
+            pty.pty_resize(&app.term_pty, app.term.cols as u16, app.term.rows as u16)
+        }
+    }
+    let ox = bx + pad_x
+    let oy = by + pad_y
+    let in_box = ui.inp.x >= bx && ui.inp.x < bx + bw && ui.inp.y >= by && ui.inp.y < by + bh
+    let mouse_col = if m.cell > 0.0 { (((ui.inp.x - ox) / m.cell).floor().max(0.0) as usize).min(app.term.cols) } else { 0 }
+    let mouse_row = if m.line > 0.0 { (((ui.inp.y - oy) / m.line).floor().max(0.0) as usize).min(app.term.rows - 1) } else { 0 }
+    let abs_row = term.view_top_abs(app.term) + mouse_row
+
+    if ui.inp.pressed && ui.inp.pressed_id == app.term_id {
+        gui.set_focus(ui, app.term_id)
+        if ui.inp.clicks >= 2 && mouse_col < app.term.cols {
+            var lo = mouse_col
+            var hi = mouse_col + 1
+            if term_is_word(term.abs_cell(app.term, abs_row, mouse_col).ch) {
+                while lo > 0 && term_is_word(term.abs_cell(app.term, abs_row, lo - 1).ch) {
+                    lo -= 1
+                }
+                while hi < app.term.cols && term_is_word(term.abs_cell(app.term, abs_row, hi).ch) {
+                    hi += 1
+                }
+            }
+            app.term.sel_a_row = abs_row
+            app.term.sel_a_col = lo
+            app.term.sel_b_row = abs_row
+            app.term.sel_b_col = hi
+            app.term.sel_active = hi > lo
+            app.term.sel_dragging = false
+        } else {
+            app.term.sel_a_row = abs_row
+            app.term.sel_a_col = mouse_col
+            app.term.sel_b_row = abs_row
+            app.term.sel_b_col = mouse_col
+            app.term.sel_active = false
+            app.term.sel_dragging = true
+        }
+    }
+    if app.term.sel_dragging && ui.inp.down {
+        app.term.sel_b_row = abs_row
+        app.term.sel_b_col = mouse_col
+        app.term.sel_active = app.term.sel_a_row != app.term.sel_b_row || app.term.sel_a_col != app.term.sel_b_col
+    }
+    if ui.inp.released {
+        app.term.sel_dragging = false
+    }
+    if in_box && ui.inp.wheel_y != 0.0 && !ui.inp.wheel_taken {
+        let lines = (ui.inp.wheel_y / m.line.max(1.0)).round() as i32
+        let step = if lines != 0 { lines } else if ui.inp.wheel_y > 0.0 { 1 } else { -1 }
+        term.scroll_by(app.term, step)
+        ui.inp.wheel_taken = true
+    }
+
+    if gui.focus(ui) != app.term_id || app.bar != BAR_NONE || app.popup_menu != MENU_NONE {
+        return
+    }
+    // Consume keyboard input when the terminal has focus.
+    var seq: [u8; ..32] = []
+    var drop_next_text = false
+    for k in 0..ui.inp.ops_len {
+        match ui.inp.ops[k] {
+            input.Op.Key { key, mods, .. } => {
+                drop_next_text = false
+                if mods.cmd {
+                    match key {
+                        Key.C => {
+                            if app.term.sel_active {
+                                var sel: [u8; >..<] = []
+                                term.selected_text(app.term, &mut sel)
+                                if sel.len() > 0 {
+                                    win.clipboard_set(&sel[0..sel.len()])
+                                }
+                                app.term.sel_active = false
+                            } else if win.CTRL_SHORTCUTS && !mods.shift && app.term.running {
+                                // Ctrl+C on Linux/Windows without selection sends SIGINT.
+                                let _ = term.write_fd(app.term_pty.wr, "\x03")
+                                app.term.scroll_off = 0
+                            }
+                            drop_next_text = true
+                        }
+                        Key.V => {
+                            if app.term.running {
+                                var clip: [u8; 65536] = [0; 65536]
+                                let cn = win.clipboard_get(&mut clip)
+                                if cn > 0 {
+                                    if app.term.bracketed_paste {
+                                        let _ = term.write_fd(app.term_pty.wr, "\x1b[200~")
+                                    }
+                                    let _ = term.write_fd(app.term_pty.wr, &clip[0..cn])
+                                    if app.term.bracketed_paste {
+                                        let _ = term.write_fd(app.term_pty.wr, "\x1b[201~")
+                                    }
+                                    app.term.scroll_off = 0
+                                    app.term.sel_active = false
+                                }
+                            }
+                            drop_next_text = true
+                        }
+                        Key.K => {
+                            term.clear_screen(app.term)
+                            if app.term.running {
+                                let _ = term.write_fd(app.term_pty.wr, "\x0c")
+                            }
+                            drop_next_text = true
+                        }
+                        _ => {}
+                    }
+                    continue
+                }
+                if mods.shift && !mods.ctrl && !mods.alt {
+                    match key {
+                        Key.PageUp => {
+                            term.scroll_by(app.term, app.term.rows as i32)
+                            drop_next_text = true
+                            continue
+                        }
+                        Key.PageDown => {
+                            term.scroll_by(app.term, -(app.term.rows as i32))
+                            drop_next_text = true
+                            continue
+                        }
+                        _ => {}
+                    }
+                }
+                if !app.term.running {
+                    match key {
+                        Key.Return | Key.PadEnter => {
+                            term_start(app, ui)
+                            drop_next_text = true
+                            continue
+                        }
+                        _ => {}
+                    }
+                }
+                let n = term.encode_key(key, mods, app.term.app_cursor, &mut seq)
+                if n > 0 {
+                    if app.term.running {
+                        let _ = term.write_fd(app.term_pty.wr, &seq[0..n])
+                        app.term.scroll_off = 0
+                        app.term.sel_active = false
+                    }
+                    drop_next_text = true
+                }
+            }
+            input.Op.Text { at, len } => {
+                if drop_next_text {
+                    drop_next_text = false
+                    continue
+                }
+                if app.term.running && len > 0 {
+                    let s0 = at as usize
+                    let s1 = s0 + len as usize
+                    let s = &ui.inp.texts[s0..s1]
+                    // Skip control characters already encoded via Op.Key.
+                    if s[0] >= 0x20 && s[0] != 0x7F {
+                        let _ = term.write_fd(app.term_pty.wr, s)
+                        app.term.scroll_off = 0
+                        app.term.sel_active = false
+                    }
+                }
+            }
+        }
+    }
+    ui.inp.ops.clear()
+    ui.inp.ops_len = 0
+    ui.inp.key_consumed = true
+}
+
+fn draw_terminal(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App) {
+    if app.panel != PANEL_TERMINAL || app.term_id == 0 {
+        return
+    }
+    let (bx, by, bw, bh) = gui.rect(ui, app.term_id)
+    if bw <= 0.0 || bh <= 0.0 {
+        return
+    }
+    let faces = match layout.mono_faces(&ui.tree) {
+        Some(f) => f,
+        None => return,
+    }
+    let (fa, fb) = faces
+    let scale = ui.tree.scale
+    let pad_x = (8.0 * scale).round()
+    let pad_y = (4.0 * scale).round()
+    let fsz = term_font_size(ui, app)
+    let m = layout.mono_of(&ui.tree, fsz, 8)
+    let ox = bx + pad_x
+    let oy = by + pad_y
+    let sp = themes.spec(app.theme_id)
+    let def_fg = sp.text
+    let def_bg = sp.bg
+    let dark = sp.dark
+    let focused = gui.focus(ui) == app.term_id
+    let ink_w = ui.theme.border_w.max(1.0)
+    let sel_c = gfx.rgba(sp.accent, 0.35)
+    let top_abs = term.view_top_abs(app.term)
+
+    gfx.push_clip(r, bx, by, bw, bh)
+    var run: [u8; ..1024] = []
+    for row in 0..app.term.rows {
+        let y = oy + row as f32 * m.line
+        if y >= by + bh {
+            break
+        }
+        let abs_r = top_abs + row
+        // Pass 1: cell backgrounds and selection highlights
+        var col: usize = 0
+        while col < app.term.cols {
+            let cell = term.view_cell(app.term, row, col)
+            let inv = (cell.attr & term.ATTR_INVERSE) != 0
+            let bg_code = if inv { cell.fg } else { cell.bg }
+            let bg_hex = if inv && cell.fg == term.COLOR_DEFAULT {
+                def_fg
+            } else {
+                term.resolve_color(bg_code, def_bg, dark, false)
+            }
+            if bg_hex != def_bg {
+                var end_c = col + 1
+                while end_c < app.term.cols {
+                    let c2 = term.view_cell(app.term, row, end_c)
+                    let inv2 = (c2.attr & term.ATTR_INVERSE) != 0
+                    let bc2 = if inv2 { c2.fg } else { c2.bg }
+                    let bh2 = if inv2 && c2.fg == term.COLOR_DEFAULT {
+                        def_fg
+                    } else {
+                        term.resolve_color(bc2, def_bg, dark, false)
+                    }
+                    if bh2 != bg_hex {
+                        break
+                    }
+                    end_c += 1
+                }
+                gfx.rect(r, ox + col as f32 * m.cell, y, (end_c - col) as f32 * m.cell, m.line, gfx.rgb(bg_hex))
+                col = end_c
+            } else {
+                col += 1
+            }
+        }
+        if app.term.sel_active {
+            var sc: usize = 0
+            while sc < app.term.cols {
+                if term.is_selected(app.term, abs_r, sc) {
+                    var se = sc + 1
+                    while se < app.term.cols && term.is_selected(app.term, abs_r, se) {
+                        se += 1
+                    }
+                    gfx.rect(r, ox + sc as f32 * m.cell, y, (se - sc) as f32 * m.cell, m.line, sel_c)
+                    sc = se
+                } else {
+                    sc += 1
+                }
+            }
+        }
+        // Pass 2: coalesced foreground text runs and underlines
+        col = 0
+        while col < app.term.cols {
+            let cell = term.view_cell(app.term, row, col)
+            let ul = (cell.attr & term.ATTR_UNDERLINE) != 0
+            if (cell.ch == 0x20 || cell.ch == 0) && !ul {
+                col += 1
+                continue
+            }
+            let inv = (cell.attr & term.ATTR_INVERSE) != 0
+            let bold = (cell.attr & term.ATTR_BOLD) != 0
+            let dim = (cell.attr & term.ATTR_DIM) != 0
+            let fg_code = if inv { cell.bg } else { cell.fg }
+            let fg_hex = if inv && cell.bg == term.COLOR_DEFAULT {
+                def_bg
+            } else {
+                term.resolve_color(fg_code, def_fg, dark, bold && !inv)
+            }
+            let alpha: f32 = if dim { 0.6 } else { 1.0 }
+            let fg_ink = gfx.rgba(fg_hex, alpha)
+            let start_c = col
+            run.clear()
+            while col < app.term.cols {
+                let c2 = term.view_cell(app.term, row, col)
+                let ul2 = (c2.attr & term.ATTR_UNDERLINE) != 0
+                let inv2 = (c2.attr & term.ATTR_INVERSE) != 0
+                let bold2 = (c2.attr & term.ATTR_BOLD) != 0
+                let dim2 = (c2.attr & term.ATTR_DIM) != 0
+                let fc2 = if inv2 { c2.bg } else { c2.fg }
+                let fh2 = if inv2 && c2.bg == term.COLOR_DEFAULT {
+                    def_bg
+                } else {
+                    term.resolve_color(fc2, def_fg, dark, bold2 && !inv2)
+                }
+                if fh2 != fg_hex || dim2 != dim || ul2 != ul {
+                    break
+                }
+                if run.len() + 4 > 1024 {
+                    break
+                }
+                term.push_utf8(&mut run, if c2.ch == 0 { 0x20 } else { c2.ch })
+                col += 1
+            }
+            let rx = ox + start_c as f32 * m.cell
+            if run.len() > 0 {
+                let _ = gfx.mono_line(r, &m, fa, fb, rx, y, &run[0..run.len()], fg_ink)
+            }
+            if ul {
+                gfx.rect(r, rx, y + m.line - ink_w, (col - start_c) as f32 * m.cell, ink_w, fg_ink)
+            }
+        }
+    }
+    // Cursor
+    if app.term.scroll_off == 0 && app.term.cursor_visible && app.term.running {
+        let cur_x = ox + app.term.cx as f32 * m.cell
+        let cur_y = oy + app.term.cy as f32 * m.line
+        if cur_y < by + bh {
+            if focused {
+                gfx.rect(r, cur_x, cur_y, m.cell, m.line, gfx.rgba(sp.text, 0.75))
+                let cc = term.view_cell(app.term, app.term.cy, app.term.cx)
+                if cc.ch > 0x20 {
+                    run.clear()
+                    term.push_utf8(&mut run, cc.ch)
+                    let _ = gfx.mono_line(r, &m, fa, fb, cur_x, cur_y, &run[0..run.len()], gfx.rgb(def_bg))
+                }
+            } else {
+                gfx.border(r, cur_x, cur_y, m.cell, m.line, 0.0, ink_w, gfx.rgba(sp.text, 0.55))
+            }
+        }
+    }
+    // Scrollbar thumb when scrollback exists
+    if !app.term.alt_screen && app.term.sb_len > 0 && bh > 0.0 {
+        let thick = ui.theme.scrollbar_w
+        let total = (app.term.sb_len + app.term.rows) as f32
+        let bar = ((app.term.rows as f32 / total) * bh).max(thick * 3.0).min(bh)
+        let frac = (app.term.sb_len - app.term.scroll_off) as f32 / app.term.sb_len as f32
+        let at = (bh - bar) * frac
+        gfx.round_rect(r, bx + bw - thick - 2.0 * scale, by + at, thick, bar, thick * 0.5, gfx.rgba(sp.scrollbar, sp.scrollbar_a))
+    }
+    gfx.pop_clip(r)
+}
+
 // Intercepts completion keys, Ctrl-Space, and Tab between Find/Replace fields.
 fn take_keys(ui: &mut gui.Ui, app: &mut App, in_editor: bool) -> (i32, bool) {
     let foc = gui.focus(ui)
@@ -3424,6 +4079,9 @@ fn rebuild_rows(app: &mut App) {
 
 fn open_panel(app: &mut App, panel: u8) {
     app.panel = panel
+    if panel != PANEL_NONE {
+        app.last_panel = panel
+    }
     close_popups(app)
 }
 
@@ -3920,6 +4578,9 @@ struct PanelBtns {
     tab_problems: u32,
     tab_refs: u32,
     tab_search: u32,
+    tab_terminal: u32,
+    term_clear: u32,
+    term_restart: u32,
     close: u32,
     case: u32,
     word: u32,
@@ -3929,7 +4590,7 @@ struct PanelBtns {
 }
 
 fn empty_panel_btns() -> PanelBtns {
-    PanelBtns { tab_problems: 0, tab_refs: 0, tab_search: 0, close: 0, case: 0, word: 0, run: 0, replace_all: 0, list: 0 }
+    PanelBtns { tab_problems: 0, tab_refs: 0, tab_search: 0, tab_terminal: 0, term_clear: 0, term_restart: 0, close: 0, case: 0, word: 0, run: 0, replace_all: 0, list: 0 }
 }
 
 // The panel under the editor: its tabs, the search's fields, and the list
@@ -3964,13 +4625,52 @@ fn declare_panel(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, rows: &mut [(usiz
     gui.tooltip(ui, b.tab_refs, "Find References (Shift-F12)")
     b.tab_search = status_button(ui, "SEARCH", small, muted, app.panel == PANEL_SEARCH)
     tip(ui, b.tab_search, "Search in Files (Cmd-Shift-F)")
-    gui.label(ui, &app.res_title[0..app.res_title.len()])
-    gui.with_font_size(ui, small)
-    gui.with_fg(ui, muted)
-    gui.flex(ui)
+    b.tab_terminal = status_button(ui, "TERMINAL", small, muted, app.panel == PANEL_TERMINAL)
+    gui.tooltip(ui, b.tab_terminal, "Integrated Terminal (Ctrl-`)")
+    if app.panel == PANEL_TERMINAL {
+        if app.term.title.len() > 0 {
+            gui.label(ui, &app.term.title[0..app.term.title.len()])
+        } else if app.term.running {
+            gui.label(ui, "shell")
+        } else if app.term.exited {
+            gui.label(ui, "exited (Return to restart)")
+        } else {
+            gui.label(ui, "")
+        }
+        gui.with_font_size(ui, small)
+        gui.with_fg(ui, muted)
+        gui.flex(ui)
+        b.term_clear = status_button(ui, "Clear", small, muted, false)
+        tip(ui, b.term_clear, "Clear Terminal (Cmd-K)")
+        b.term_restart = status_button(ui, "Restart", small, muted, false)
+        gui.tooltip(ui, b.term_restart, "Restart Terminal Shell")
+    } else {
+        gui.label(ui, &app.res_title[0..app.res_title.len()])
+        gui.with_font_size(ui, small)
+        gui.with_fg(ui, muted)
+        gui.flex(ui)
+    }
     b.close = icon_button(ui, "×", btn_h, btn_h, false)
     tip(ui, b.close, "Close Panel (Cmd-J)")
     gui.end_of(ui, hdr)
+
+    if app.panel == PANEL_TERMINAL {
+        app.ps_field = 0
+        app.ps_rep_field = 0
+        gui.separator(ui)
+        var ts = layout.col(0.0).grow()
+        ts.bg = theme.bg(&ui.theme)
+        ts.clip = true
+        let tb = gui.open(ui, &ts)
+        if ui.tree.last_node != layout.NONE {
+            ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT | layout.FOCUS
+        }
+        app.term_id = tb
+        gui.end_of(ui, tb)
+        gui.end_of(ui, panel)
+        return b
+    }
+    app.term_id = 0
 
     if app.panel == PANEL_SEARCH {
         var fs = layout.row((4.0 * scale).round()).grow_w().centered()
@@ -4136,6 +4836,22 @@ fn panel_answers(ui: &mut gui.Ui, app: &mut App, b: &PanelBtns, rows: &[(usize, 
     }
     if b.tab_search != 0 && gui.clicked(ui, b.tab_search) {
         app.pending_cmd = M_SEARCH
+        again = true
+    }
+    if b.tab_terminal != 0 && gui.clicked(ui, b.tab_terminal) {
+        if app.panel != PANEL_TERMINAL {
+            open_panel(app, PANEL_TERMINAL)
+            term_ensure_started(app, ui)
+        }
+        app.focus_term = true
+        again = true
+    }
+    if b.term_clear != 0 && gui.clicked(ui, b.term_clear) {
+        app.pending_cmd = M_TERM_CLEAR
+        again = true
+    }
+    if b.term_restart != 0 && gui.clicked(ui, b.term_restart) {
+        app.pending_cmd = M_TERM_RESTART
         again = true
     }
     if b.case != 0 && gui.clicked(ui, b.case) {
@@ -4908,6 +5624,8 @@ fn declare_sidebar(
         let depth = nodes[ni].depth as f32
         let nm = files.name_of(names, &nodes[ni])
         let is_cur = !is_dir && app.cur == ni as u32
+        let gst = nodes[ni].git
+        let gcol = git_status_color(app.theme_id, gst)
         gui.push_id(ui, ni as u32)
         if is_dir {
             var rs = layout.row(0.0).grow_w().centered()
@@ -4919,12 +5637,15 @@ fn declare_sidebar(
             let (tn_id, _) = gui.tree_node(ui, nm)
             gui.with_size(ui, Size.Grow(1.0), Size.Fixed(row_h))
             gui.with_font_size(ui, side_font)
+            if let Some(gc) = gcol {
+                gui.with_fg(ui, gc)
+            }
             let _ = tree_rows.push((ni, tn_id, true))
             gui.end_of(ui, rbox)
         } else {
             var rs = layout.row(0.0).grow_w().centered()
             rs.h = Size.Fixed(row_h)
-            rs.pad = [pad + depth * indent + ui.theme.check + ui.theme.pad * 0.5, 0.0, pad * 0.5, 0.0]
+            rs.pad = [pad + depth * indent + ui.theme.check + ui.theme.pad * 0.5, 0.0, pad * 0.75, 0.0]
             rs.radius = ui.theme.radius * 0.6
             let rbox = gui.open(ui, &rs)
             if ui.tree.last_node != layout.NONE {
@@ -4937,8 +5658,19 @@ fn declare_sidebar(
             }
             gui.label(ui, nm)
             gui.with_font_size(ui, side_font)
-            if is_cur {
+            if let Some(gc) = gcol {
+                gui.with_fg(ui, gc)
+            } else if is_cur {
                 gui.with_fg(ui, theme.accent(&ui.theme))
+            }
+            let bg_txt = git.badge(gst)
+            if bg_txt.len() > 0 {
+                gui.flex(ui)
+                gui.label(ui, bg_txt)
+                gui.with_font_size(ui, (11.0 * scale).round())
+                if let Some(gc) = gcol {
+                    gui.with_fg(ui, gc)
+                }
             }
             let _ = tree_rows.push((ni, rbox, false))
             gui.end_of(ui, rbox)
@@ -5201,6 +5933,7 @@ fn declare_goto_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App) -> u32 {
 }
 
 struct StatusBtns {
+    btn_git: u32,
     btn_goto: u32,
     btn_tab: u32,
     btn_problems: u32,
@@ -5236,6 +5969,13 @@ fn declare_status_bar(
         copy_to(&mut nb, "untitled")
     }
     let name = &nb[0..nb.len()]
+    var btn_git: u32 = 0
+    if app.git.is_repo && app.git.branch.len() > 0 {
+        var gbuf: [u8; 144] = [0; 144]
+        let gn = fmt.write(&mut gbuf, "git:{}", &app.git.branch[0..app.git.branch.len()]).unwrap_or(0)
+        btn_git = status_button(ui, &gbuf[0..gn], st_size, muted, false)
+        gui.tooltip(ui, btn_git, "Refresh Git Status")
+    }
     gui.labelf(ui, "{}{}", name, if app.dirty { " •" } else { "" })
     gui.with_font_size(ui, st_size)
     let use_pane2 = app.split_view && app.active_pane == 1 && ed2 != 0
@@ -5268,7 +6008,7 @@ fn declare_status_bar(
     gui.with_font_size(ui, st_size)
     gui.with_fg(ui, muted)
     gui.end_of(ui, status)
-    StatusBtns { btn_goto: btn_goto, btn_tab: btn_tab, btn_problems: btn_problems, btn_lang: btn_lang, btn_theme: btn_theme, lo: lo, hi: hi }
+    StatusBtns { btn_git: btn_git, btn_goto: btn_goto, btn_tab: btn_tab, btn_problems: btn_problems, btn_lang: btn_lang, btn_theme: btn_theme, lo: lo, hi: hi }
 }
 
 fn status_menu_answers(
@@ -5282,6 +6022,10 @@ fn status_menu_answers(
     mouse_down: bool,
 ) -> bool {
     var again = false
+    if sbtns.btn_git != 0 && gui.clicked(ui, sbtns.btn_git) {
+        app.pending_cmd = M_GIT_REFRESH
+        again = true
+    }
     if gui.clicked(ui, sbtns.btn_goto) {
         app.popup_menu = MENU_NONE
         app.line_no.clear()
@@ -5542,6 +6286,7 @@ fn declare_center(
     panel_rows: &mut [(usize, u32); ..64],
 ) -> (u32, u32, PanelBtns) {
     if app.panel == PANEL_NONE {
+        app.term_id = 0
         let (e1, e2) = declare_editors(ui, app, text, st, st2)
         return (e1, e2, empty_panel_btns())
     }
@@ -5690,10 +6435,14 @@ fn frame_interact_and_draw(
             app.select_field = false
         }
         app.focus_field = false
+    } else if app.focus_term && app.term_id != 0 {
+        gui.set_focus(ui, app.term_id)
+        app.focus_term = false
     }
 
     gui.arrange(ui)
     gui.interact_begin(ui)
+    term_input(ui, app)
     gui.editor_input(ui, ed, text, st)
     if ed2 != 0 {
         clamp_state(st2, text)
@@ -5714,16 +6463,24 @@ fn frame_interact_and_draw(
         gui.set_focus(ui, target)
         app.focus_editor = false
     }
+    if app.focus_term && app.term_id != 0 {
+        gui.set_focus(ui, app.term_id)
+        app.focus_term = false
+    }
 
+    git.diff_active(app.git, text, app.text_gen)
     draw.render_main(ui, r)
     let pal = palette(app.theme_id)
     let q = if app.bar == BAR_FIND { &app.query[0..app.query.len()] } else { &app.query[0..0] }
     draw_editor_pane(ui, r, app, ed, text, st, &pal, q)
+    draw_gutter_marks(ui, r, app, ed, text, st)
     draw_diagnostics(ui, r, app, ed, text, st)
     if ed2 != 0 {
         draw_editor_pane(ui, r, app, ed2, text, st2, &pal, q)
+        draw_gutter_marks(ui, r, app, ed2, text, st2)
         draw_diagnostics(ui, r, app, ed2, text, st2)
     }
+    draw_terminal(ui, r, app)
     draw.render_overlays(ui, r)
     gfx.end(r)
 }
@@ -6493,11 +7250,46 @@ fn run_command_id(
         step_hit(ui, app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, id == M_NEXT_RESULT)
     } else if id == M_PANEL {
         if app.panel == PANEL_NONE {
-            open_panel(app, PANEL_PROBLEMS)
-            show_problems(app)
+            let target = if app.last_panel != PANEL_NONE { app.last_panel } else { PANEL_TERMINAL }
+            open_panel(app, target)
+            if target == PANEL_PROBLEMS {
+                show_problems(app)
+            } else if target == PANEL_TERMINAL {
+                term_ensure_started(app, ui)
+                app.focus_term = true
+            }
         } else {
             app.panel = PANEL_NONE
             app.focus_editor = true
+        }
+    } else if id == M_TERMINAL {
+        if app.panel == PANEL_TERMINAL && app.term_id != 0 && gui.focus(ui) == app.term_id {
+            app.panel = PANEL_NONE
+            app.focus_editor = true
+        } else {
+            open_panel(app, PANEL_TERMINAL)
+            term_ensure_started(app, ui)
+            app.focus_term = true
+        }
+    } else if id == M_TERM_CLEAR {
+        term.clear_screen(app.term)
+        if app.term.running {
+            let _ = term.write_fd(app.term_pty.wr, "\x0c")
+        }
+        if app.panel == PANEL_TERMINAL {
+            app.focus_term = true
+        }
+    } else if id == M_TERM_RESTART {
+        open_panel(app, PANEL_TERMINAL)
+        term_start(app, ui)
+        app.focus_term = true
+        say(app, "restarted terminal shell")
+    } else if id == M_GIT_REFRESH {
+        refresh_git(app, &mut nodes[0..nodes.len()], &names[0..names.len()], text)
+        if app.git.is_repo {
+            say(app, "git status refreshed ({})", &app.git.branch[0..app.git.branch.len()])
+        } else {
+            say(app, "not a git repository")
         }
     } else if id == M_SUGGEST {
         app.want_suggest = true
@@ -6557,10 +7349,16 @@ fn on_event(
     st2: &mut editor.State,
     e: Event,
 ) {
+    let in_term = app.panel == PANEL_TERMINAL && app.term_id != 0 && gui.focus(ui) == app.term_id && app.bar == BAR_NONE && app.popup_menu == MENU_NONE
     match e {
         Event.Close | Event.Quit => {
             if !may_quit(app, docs) {
                 h.quit = false
+            }
+        }
+        Event.KeyDown { key: Key.Grave, mods, .. } => {
+            if mods.ctrl && !mods.cmd && !mods.alt {
+                run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_TERMINAL)
             }
         }
         Event.KeyDown { key: Key.Slash, mods, .. } => {
@@ -6572,24 +7370,32 @@ fn on_event(
             }
         }
         Event.KeyDown { key: Key.Tab, mods, .. } => {
-            if mods.ctrl && !mods.cmd && !mods.alt {
+            if !in_term && mods.ctrl && !mods.cmd && !mods.alt {
                 let cid = if mods.shift { M_PREV_TAB } else { M_NEXT_TAB }
                 run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cid)
             }
         }
         Event.KeyDown { key: Key.F12, mods, .. } => {
-            let cid = if mods.shift { M_REFERENCES } else { M_DEFINITION }
-            run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cid)
+            if !in_term {
+                let cid = if mods.shift { M_REFERENCES } else { M_DEFINITION }
+                run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cid)
+            }
         }
         Event.KeyDown { key: Key.F2, .. } => {
-            run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_RENAME)
+            if !in_term {
+                run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_RENAME)
+            }
         }
         Event.KeyDown { key: Key.F4, mods, .. } => {
-            let cid = if mods.shift { M_PREV_RESULT } else { M_NEXT_RESULT }
-            run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cid)
+            if !in_term {
+                let cid = if mods.shift { M_PREV_RESULT } else { M_NEXT_RESULT }
+                run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cid)
+            }
         }
         Event.KeyDown { key: Key.F8, .. } => {
-            run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_NEXT_PROBLEM)
+            if !in_term {
+                run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_NEXT_PROBLEM)
+            }
         }
         Event.KeyDown { key: Key.Escape, .. } => {
             if app.popup_menu != MENU_NONE {
@@ -6603,6 +7409,9 @@ fn on_event(
             }
         }
         Event.KeyDown { key: Key.Down, .. } => {
+            if in_term {
+                return
+            }
             let foc = gui.focus(ui)
             if app.panel != PANEL_NONE && foc != 0 && foc == app.ps_field && app.res.hits.len() > 0 {
                 app.res_sel = (app.res_sel + 1) % app.res.hits.len()
@@ -6616,6 +7425,9 @@ fn on_event(
             }
         }
         Event.KeyDown { key: Key.Up, .. } => {
+            if in_term {
+                return
+            }
             let foc = gui.focus(ui)
             if app.panel != PANEL_NONE && foc != 0 && foc == app.ps_field && app.res.hits.len() > 0 {
                 app.res_sel = if app.res_sel == 0 { app.res.hits.len() - 1 } else { app.res_sel - 1 }
@@ -6629,6 +7441,9 @@ fn on_event(
             }
         }
         Event.KeyDown { key: Key.Return, mods, .. } => {
+            if in_term {
+                return
+            }
             let foc = gui.focus(ui)
             // what was typed since the frame was declared
             if app.ps_field != 0 {
@@ -6764,8 +7579,9 @@ fn on_event(
             run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, id)
         }
         Event.Focus(true) => {
-            // back from another program, which may have changed the file
+            // back from another program, which may have changed the file or git state
             let _ = check_disk(app, text, st, st2, false)
+            app.git_dirty = true
         }
         Event.DropFile(d) => {
             var buf: [u8; PATH_MAX] = [0; PATH_MAX]
@@ -6844,6 +7660,8 @@ fn menus() {
     win.menu_add("View", "Fold All", "", win.NO_MODS, M_FOLD_ALL)
     win.menu_add("View", "Unfold All", "", win.NO_MODS, M_UNFOLD_ALL)
     win.menu_add("View", "Toggle Panel", "j", cmd, M_PANEL)
+    win.menu_add("View", "Toggle Terminal (Ctrl-`)", "", win.NO_MODS, M_TERMINAL)
+    win.menu_add("View", "Refresh Git Status", "", win.NO_MODS, M_GIT_REFRESH)
     win.menu_add_separator("View")
     win.menu_add("View", "Previous Tab", "[", cmd_shift, M_PREV_TAB)
     win.menu_add("View", "Next Tab", "]", cmd_shift, M_NEXT_TAB)
@@ -7001,16 +7819,36 @@ fn watch_of(fw: &watch.Watcher, path: &[u8]) -> u32 {
     0
 }
 
-// The open tabs' files watched, and nothing else: a watch no tab names
-// any more removed, a tab's file not watched yet added. A file whose watch
-// went quiet (it was removed) is tried again only when `retry` (after a
-// save, which may have made it again), so that an idle frame makes no
-// system call.
+fn git_watch_path(app: &App, name: &[u8], out: &mut [u8; ..1024]) {
+    out.clear()
+    if app.git.is_repo && app.git.git_dir.len() > 0 {
+        join_path(out, &app.git.git_dir[0..app.git.git_dir.len()], name)
+    }
+}
+
+fn is_git_watch(app: &App, path: &[u8]) -> bool {
+    if !app.git.is_repo || app.git.git_dir.len() == 0 {
+        return false
+    }
+    var gp: [u8; ..1024] = []
+    git_watch_path(app, "HEAD", &mut gp)
+    if eq_bytes(path, &gp[0..gp.len()]) {
+        return true
+    }
+    git_watch_path(app, "index", &mut gp)
+    eq_bytes(path, &gp[0..gp.len()])
+}
+
+// The open tabs' files (and .git/HEAD, .git/index) watched, and nothing else:
+// a watch no tab names any more removed, a tab's file not watched yet added.
+// A file whose watch went quiet (it was removed) is tried again only when
+// `retry` (after a save, which may have made it again), so that an idle frame
+// makes no system call.
 fn sync_watches(fw: &mut watch.Watcher, app: &App, docs: &Docs, retry: bool) {
     for id in 1..(watch.WATCHES_MAX as u32 + 1) {
         var p: [u8; ..1024] = []
         copy_to(&mut p, watch.path(fw, id))
-        if p.len() > 0 && tab_of_path(app, docs, &p[0..p.len()]).is_none() {
+        if p.len() > 0 && tab_of_path(app, docs, &p[0..p.len()]).is_none() && !is_git_watch(app, &p[0..p.len()]) {
             let _ = watch.remove(fw, id)
         }
     }
@@ -7023,6 +7861,19 @@ fn sync_watches(fw: &mut watch.Watcher, app: &App, docs: &Docs, retry: bool) {
         let id = watch_of(fw, &p[0..p.len()])
         if id == 0 || (retry && !watch.active(fw, id)) {
             let _ = watch.add(fw, &p[0..p.len()])
+        }
+    }
+    if app.git.is_repo && app.git.git_dir.len() > 0 {
+        let gfiles: [&[u8]; 2] = ["HEAD", "index"]
+        for gf in gfiles {
+            var gp: [u8; ..1024] = []
+            git_watch_path(app, gf, &mut gp)
+            if gp.len() > 0 && file.is_file(&gp[0..gp.len()]) {
+                let id = watch_of(fw, &gp[0..gp.len()])
+                if id == 0 || (retry && !watch.active(fw, id)) {
+                    let _ = watch.add(fw, &gp[0..gp.len()])
+                }
+            }
         }
     }
 }
@@ -7137,14 +7988,21 @@ fn on_disk(
             continue
         }
         let path = &p[0..p.len()]
+        if is_git_watch(app, path) {
+            app.git_dirty = true
+            redraw = true
+            continue
+        }
         let i = match tab_of_path(app, docs, path) {
             Some(i) => i,
             None => continue,
         }
         if !file.is_file(path) {
             say(app, "{} was removed or renamed on disk", base_name(path))
+            app.git_dirty = true
             redraw = true
         } else if reload_tab(app, docs, tab_store, text, st, st2, i, path) {
+            app.git_dirty = true
             redraw = true
         }
     }
@@ -7194,11 +8052,13 @@ async fn main() -> u8 {
     var h = gui.host(&w)
     let base_theme = theme_of(start_theme)
     var ui = gui.with_theme(theme.scaled(&base_theme, h.scale))
-    // the language server's client and the panel's table, which own
-    // growing tables (src/lsp, src/search): the app borrows them
+    // the language server's client, panel table, git repo and terminal, which own
+    // growing tables (src/lsp, src/search, src/git, src/term): the app borrows them
     var lc = lsp.client()
     var res = search.results()
-    var app = new_app(start_theme, &mut lc, &mut res)
+    var gr = git.repo()
+    var trm = term.terminal()
+    var app = new_app(start_theme, &mut lc, &mut res, &mut gr, &mut trm)
     app.line_numbers = docs.prefs.line_numbers
     app.word_wrap = docs.prefs.word_wrap
     app.tab_width = config.clamp_tab_width(docs.prefs.tab_width)
@@ -7251,7 +8111,8 @@ async fn main() -> u8 {
     var lsp_in: [u8; >..<] = []
     var lsp_nodes: [json.Node; >..<] = []
     lsp_sync(&mut app, &text)
-    // the open tabs' files, watched for changes made outside the editor
+    refresh_git(&mut app, &mut nodes[0..nodes.len()], &names[0..names.len()], &text)
+    // the open tabs' files and .git/HEAD, .git/index, watched for changes made outside the editor
     var fw = match watch.open() {
         Ok(x) => x,
         Err(e) => {
@@ -7266,7 +8127,23 @@ async fn main() -> u8 {
         var alive = true
         var from_lsp = false
         var from_disk = false
-        if lsp.running(app.lsp) {
+        var from_term = false
+        let lsp_on = lsp.running(app.lsp)
+        let term_on = app.term.running && app.term_pty.rd >= 0
+        if lsp_on && term_on {
+            let fd = lsp.read_fd(app.lsp)
+            let tfd = app.term_pty.rd
+            let k: u8 = select {
+                ok = gui.wait(&mut h, &mut ui, &mut w) => if ok { 1 } else { 0 },
+                _ = lsp.readable(fd) => 2,
+                _ = watch.wait(&fw) => 3,
+                _ = term.readable(tfd) => 4,
+            }
+            alive = k != 0
+            from_lsp = k == 2
+            from_disk = k == 3
+            from_term = k == 4
+        } else if lsp_on {
             let fd = lsp.read_fd(app.lsp)
             let k: u8 = select {
                 ok = gui.wait(&mut h, &mut ui, &mut w) => if ok { 1 } else { 0 },
@@ -7276,6 +8153,16 @@ async fn main() -> u8 {
             alive = k != 0
             from_lsp = k == 2
             from_disk = k == 3
+        } else if term_on {
+            let tfd = app.term_pty.rd
+            let k: u8 = select {
+                ok = gui.wait(&mut h, &mut ui, &mut w) => if ok { 1 } else { 0 },
+                _ = watch.wait(&fw) => 3,
+                _ = term.readable(tfd) => 4,
+            }
+            alive = k != 0
+            from_disk = k == 3
+            from_term = k == 4
         } else {
             let k: u8 = select {
                 ok = gui.wait(&mut h, &mut ui, &mut w) => if ok { 1 } else { 0 },
@@ -7284,8 +8171,18 @@ async fn main() -> u8 {
             alive = k != 0
             from_disk = k == 3
         }
+        if from_term {
+            if term_pump_now(&mut app) {
+                gui.redraw(&mut h)
+            }
+            continue
+        }
         if from_disk {
             if on_disk(&mut fw, &mut app, &mut docs, &mut tab_store, &mut text, &mut st, &mut st2) {
+                if app.git_dirty {
+                    refresh_git(&mut app, &mut nodes[0..nodes.len()], &names[0..names.len()], &text)
+                    sync_watches(&mut fw, &app, &docs, true)
+                }
                 gui.redraw(&mut h)
             }
             continue
@@ -7323,12 +8220,20 @@ async fn main() -> u8 {
         }
         let was = app.lsp.state
         lsp_sync(&mut app, &text)
-        sync_watches(&mut fw, &app, &docs, app.lsp_saved)
+        let git_was_dirty = app.git_dirty
+        if app.git_dirty {
+            refresh_git(&mut app, &mut nodes[0..nodes.len()], &names[0..names.len()], &text)
+            gui.redraw(&mut h)
+        }
+        sync_watches(&mut fw, &app, &docs, app.lsp_saved || git_was_dirty)
         if app.lsp_saved {
             lsp.saved(app.lsp)
             app.lsp_saved = false
         }
         if app.lsp.state != was {
+            gui.redraw(&mut h)
+        }
+        if term_pump_now(&mut app) {
             gui.redraw(&mut h)
         }
         if lsp.running(app.lsp) {
@@ -7344,6 +8249,7 @@ async fn main() -> u8 {
     sync_active_to_tab(&app, &mut docs, &st, &st2)
     save_prefs_now(&app, &mut docs)
     save_session_now(&app, &docs, &st)
+    term_stop(&mut app)
     lsp.stop(app.lsp)
     let _ = watch.close(fw)
     gfx.close_all(r, dev, w)

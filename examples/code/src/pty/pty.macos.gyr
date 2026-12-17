@@ -1,0 +1,248 @@
+// term.pty on macOS: real controlling pseudo-terminal via libSystem's forkpty.
+//
+// Everything the child needs (shell path, argv, envp with TERM=xterm-256color
+// and COLORTERM=truecolor, and NUL-terminated cwd) is prepared in stack buffers
+// BEFORE forkpty so the child executes strictly async-signal-safe calls
+// (chdir, execve, _exit) — safe inside a Cocoa/Metal GUI process.
+use hal.host
+use os.env
+use os.file
+use os.sys
+
+const TIOCSWINSZ: u64 = 0x8008_7467
+const WNOHANG: i32 = 1
+
+struct Winsize c {
+    ws_row: u16,
+    ws_col: u16,
+    ws_xpixel: u16,
+    ws_ypixel: u16,
+}
+
+#[link("c")]
+extern "C" {
+    fn forkpty(amaster: &mut i32, name: usize, termp: usize, winp: &Winsize) -> i32
+    fn chdir(path: &u8) -> i32
+    fn execve(path: &u8, argv: usize, envp: usize) -> i32
+    fn _exit(status: i32)
+    fn waitpid(pid: i32, status: &mut i32, options: i32) -> i32
+}
+
+pub struct PtyHandle {
+    pub rd: i32,
+    pub wr: i32,
+    pub pid: i32,
+}
+
+pub const EMPTY_PTY: PtyHandle = PtyHandle { rd: -1, wr: -1, pid: 0 }
+
+fn cstr_starts_with(addr: usize, prefix: &[u8]) -> bool {
+    for i in 0..prefix.len() {
+        let b = host.mem_u8(addr + i)
+        if b == 0 || b != prefix[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn pick_shell(out: &mut [u8; 256]) -> usize {
+    var eb: [u8; 255] = [0; 255]
+    if let Some(n) = env.get("SHELL", &mut eb) {
+        if n > 0 && n < 255 && file.is_file(&eb[0..n]) {
+            for i in 0..n {
+                out[i] = eb[i]
+            }
+            out[n] = 0
+            return n
+        }
+    }
+    let fallbacks: [&[u8]; 3] = ["/bin/zsh", "/bin/bash", "/bin/sh"]
+    for sh in fallbacks {
+        if file.is_file(sh) {
+            for i in 0..sh.len() {
+                out[i] = sh[i]
+            }
+            out[sh.len()] = 0
+            return sh.len()
+        }
+    }
+    0
+}
+
+pub fn pty_spawn(cwd: &[u8], cols: u16, rows: u16) -> Option<PtyHandle> {
+    var shell_buf: [u8; 256] = [0; 256]
+    let sh_len = pick_shell(&mut shell_buf)
+    if sh_len == 0 {
+        return None
+    }
+    var cwd_buf: [u8; 1025] = [0; 1025]
+    let has_cwd = cwd.len() > 0 && cwd.len() < 1025 && file.is_dir(cwd)
+    if has_cwd {
+        for i in 0..cwd.len() {
+            cwd_buf[i] = cwd[i]
+        }
+        cwd_buf[cwd.len()] = 0
+    }
+    var arg_login: [u8; 3] = [b'-', b'l', 0]
+    var argv: [usize; 3] = [host.addr_of(&shell_buf), host.addr_of(&arg_login), 0]
+
+    // Build child envp with TERM=xterm-256color and COLORTERM=truecolor.
+    var term_env: [u8; 20] = [0; 20]
+    let tstr = "TERM=xterm-256color"
+    for i in 0..tstr.len() {
+        term_env[i] = tstr[i]
+    }
+    var color_env: [u8; 20] = [0; 20]
+    let cstr = "COLORTERM=truecolor"
+    for i in 0..cstr.len() {
+        color_env[i] = cstr[i]
+    }
+    var env_ptrs: [usize; 512] = [0; 512]
+    var en: usize = 0
+    let base_envp = env.envp()
+    if base_envp != 0 {
+        var idx: usize = 0
+        while en + 3 < 512 {
+            let p = host.mem_word(base_envp + idx * 8)
+            if p == 0 {
+                break
+            }
+            idx += 1
+            if cstr_starts_with(p, "TERM=") || cstr_starts_with(p, "COLORTERM=") {
+                continue
+            }
+            env_ptrs[en] = p
+            en += 1
+        }
+    }
+    env_ptrs[en] = host.addr_of(&term_env)
+    en += 1
+    env_ptrs[en] = host.addr_of(&color_env)
+    en += 1
+    env_ptrs[en] = 0
+
+    let ws = Winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 }
+    var master: i32 = -1
+    let pid = forkpty(&mut master, 0, 0, &ws)
+    if pid < 0 {
+        return None
+    }
+    if pid == 0 {
+        if has_cwd {
+            let _ = chdir(&cwd_buf[0])
+        }
+        let _ = execve(&shell_buf[0], host.addr_of(&argv), host.addr_of(&env_ptrs))
+        _exit(127)
+    }
+    let mfd = host.fd_from_raw(master)
+    let _ = sys.set_nonblocking(&mfd)
+    let _ = sys_fcntl(&mfd, 2, 1) // F_SETFD FD_CLOEXEC
+    let _ = host.fd_into_raw(mfd)
+    Some(PtyHandle { rd: master, wr: master, pid: pid })
+}
+
+pub fn pty_resize(h: &PtyHandle, cols: u16, rows: u16) {
+    if h.rd < 0 {
+        return
+    }
+    let ws = Winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 }
+    let fd = host.fd_from_raw(h.rd)
+    let _ = sys_ioctl(&fd, TIOCSWINSZ, host.addr_of(&ws))
+    let _ = host.fd_into_raw(fd)
+}
+
+pub fn pty_poll_exit(h: &mut PtyHandle) -> Option<i32> {
+    if h.pid <= 0 {
+        return None
+    }
+    var st: i32 = 0
+    let r = waitpid(h.pid, &mut st, WNOHANG)
+    if r == h.pid {
+        h.pid = 0
+        if st & 0x7F == 0 {
+            return Some((st >> 8) & 0xFF)
+        }
+        return Some(-(st & 0x7F))
+    }
+    None
+}
+
+pub fn pty_close(h: &mut PtyHandle) {
+    if h.rd >= 0 {
+        let _ = sys.close(host.fd_from_raw(h.rd))
+        h.rd = -1
+        h.wr = -1
+    }
+    if h.pid > 0 {
+        let _ = sys.kill(h.pid, 1) // SIGHUP
+        var st: i32 = 0
+        if waitpid(h.pid, &mut st, WNOHANG) != h.pid {
+            let _ = sys.kill(h.pid, 9) // SIGKILL
+            let _ = waitpid(h.pid, &mut st, 0)
+        }
+        h.pid = 0
+    }
+}
+
+fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
+    if needle.len() == 0 {
+        return true
+    }
+    if hay.len() < needle.len() {
+        return false
+    }
+    for i in 0..(hay.len() - needle.len() + 1) {
+        var ok = true
+        for j in 0..needle.len() {
+            if hay[i + j] != needle[j] {
+                ok = false
+                break
+            }
+        }
+        if ok {
+            return true
+        }
+    }
+    false
+}
+
+#[test]
+fn spawn_echo_resize_and_close() {
+    var h = match pty_spawn("/tmp", 80, 24) {
+        Some(x) => x,
+        None => {
+            assert(false)
+            EMPTY_PTY
+        }
+    }
+    assert(h.rd >= 0 && h.pid > 0)
+    pty_resize(&h, 100, 30)
+    let wfd = host.fd_from_raw(h.wr)
+    let _ = sys.write(&wfd, "echo GYR_PTY_OK\r")
+    let _ = host.fd_into_raw(wfd)
+    var out: [u8; ..8192] = []
+    var buf: [u8; 1024] = [0; 1024]
+    var found = false
+    for _ in 0..40 {
+        sys.sleep_ns(50_000_000)
+        let rfd = host.fd_from_raw(h.rd)
+        match sys.read(&rfd, &mut buf) {
+            Ok(n) => {
+                for i in 0..n {
+                    if out.len() < 8192 {
+                        let _ = out.push(buf[i])
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+        let _ = host.fd_into_raw(rfd)
+        if contains_bytes(&out[0..out.len()], "GYR_PTY_OK") {
+            found = true
+            break
+        }
+    }
+    pty_close(&mut h)
+    assert(found)
+}

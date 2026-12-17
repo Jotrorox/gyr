@@ -1,0 +1,90 @@
+// term.pty on Windows: interactive shell over anonymous pipes (cmd.exe).
+use hal.host
+use os.env
+use os.file
+use os.sys
+
+pub struct PtyHandle {
+    pub rd: i32,
+    pub wr: i32,
+    pub pid: i32,
+}
+
+pub const EMPTY_PTY: PtyHandle = PtyHandle { rd: -1, wr: -1, pid: 0 }
+
+fn close_raw(raw: i32) {
+    if raw >= 0 {
+        let _ = sys.close(host.fd_from_raw(raw))
+    }
+}
+
+pub fn pty_spawn(cwd: &[u8], _cols: u16, _rows: u16) -> Option<PtyHandle> {
+    var a: [i32; 2] = [0; 2]
+    var b: [i32; 2] = [0; 2]
+    if sys.pipe(&mut a).is_err() {
+        return None
+    }
+    if sys.pipe(&mut b).is_err() {
+        close_raw(a[0])
+        close_raw(a[1])
+        return None
+    }
+    var sh: [u8; 256] = [0; 256]
+    var sh_len: usize = 0
+    var eb: [u8; 255] = [0; 255]
+    if let Some(n) = env.get("COMSPEC", &mut eb) {
+        if n > 0 && n < 255 && file.is_file(&eb[0..n]) {
+            for i in 0..n {
+                sh[i] = eb[i]
+            }
+            sh_len = n
+        }
+    }
+    if sh_len == 0 {
+        let def = "C:/Windows/System32/cmd.exe"
+        for i in 0..def.len() {
+            sh[i] = def[i]
+        }
+        sh_len = def.len()
+    }
+    sh[sh_len] = 0
+    var argv: [usize; 2] = [host.addr_of(&sh), 0]
+    let started = sys.start_process(&sh[0], host.addr_of(&argv), env.envp(), a[0], b[1], b[1])
+    close_raw(a[0])
+    close_raw(b[1])
+    let pid = match started {
+        Ok(p) => p,
+        Err(_) => {
+            close_raw(a[1])
+            close_raw(b[0])
+            return None
+        }
+    }
+    let rfd = host.fd_from_raw(b[0])
+    let _ = sys.set_nonblocking(&rfd)
+    let _ = host.fd_into_raw(rfd)
+    if cwd.len() > 0 && file.is_dir(cwd) {
+        let wfd = host.fd_from_raw(a[1])
+        let _ = sys.write(&wfd, "cd /d \"")
+        let _ = sys.write(&wfd, cwd)
+        let _ = sys.write(&wfd, "\"\r\n")
+        let _ = host.fd_into_raw(wfd)
+    }
+    Some(PtyHandle { rd: b[0], wr: a[1], pid: pid })
+}
+
+pub fn pty_resize(_h: &PtyHandle, _cols: u16, _rows: u16) {}
+
+pub fn pty_poll_exit(_h: &mut PtyHandle) -> Option<i32> { None }
+
+pub fn pty_close(h: &mut PtyHandle) {
+    close_raw(h.wr)
+    close_raw(h.rd)
+    h.wr = -1
+    h.rd = -1
+    if h.pid > 0 {
+        let _ = sys.kill(h.pid, 15)
+        let _ = sys.waitpid(h.pid)
+        h.pid = 0
+    }
+}

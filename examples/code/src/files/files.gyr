@@ -31,6 +31,7 @@ pub struct Node {
     pub end: u32,     // the index past its subtree (its own + 1 for a file)
     pub dir: bool,
     pub open: bool,   // a folder: its contents are shown in the tree
+    pub git: u8,      // git status (git.NONE..git.CONFLICT)
 }
 
 // Whether c separates the parts of a path: '/', or '\\' on Windows.
@@ -90,6 +91,7 @@ pub fn add(nodes: &mut [Node; >..<], names: &mut [u8; >..<], at: usize, len: usi
         end: 0,
         dir: dir,
         open: false,
+        git: 0,
     })
     true
 }
@@ -98,13 +100,9 @@ fn lower(c: u8) -> u8 {
     if c >= b'A' && c <= b'Z' { c + 32 } else { c }
 }
 
-// Whether the entry a goes before b in the tree: their paths compared a
-// folder at a time; at the first that differs a folder goes before a
-// file, then the names in order without regard to case (and with it,
-// when they differ only in case).
-pub fn before(names: &[u8], a: Node, b: Node) -> bool {
-    let pa = path_of(names, &a)
-    let pb = path_of(names, &b)
+// Compares two relative paths in tree order: < 0 if (pa, da) goes before
+// (pb, db), > 0 if after, 0 if identical.
+pub fn cmp_path(pa: &[u8], da_is_dir: bool, pb: &[u8], db_is_dir: bool) -> i32 {
     var ia: usize = 0
     var ib: usize = 0
     loop {
@@ -128,40 +126,53 @@ pub fn before(names: &[u8], a: Node, b: Node) -> bool {
             }
         }
         if same {
-            // one is the other's folder: the folder first
+            if ea == pa.len() && eb == pb.len() {
+                if da_is_dir == db_is_dir {
+                    return 0
+                }
+                return if da_is_dir { -1 } else { 1 }
+            }
             if ea == pa.len() {
-                return eb != pb.len()
+                return -1
             }
             if eb == pb.len() {
-                return false
+                return 1
             }
             ia = ea + 1
             ib = eb + 1
         } else {
-            let da = ea < pa.len() || a.dir
-            let db = eb < pb.len() || b.dir
+            let da = ea < pa.len() || da_is_dir
+            let db = eb < pb.len() || db_is_dir
             if da != db {
-                return da
+                return if da { -1 } else { 1 }
             }
             let n = ca.len().min(cb.len())
             for i in 0..n {
                 let x = lower(ca[i])
                 let y = lower(cb[i])
                 if x != y {
-                    return x < y
+                    return if x < y { -1 } else { 1 }
                 }
             }
             if ca.len() != cb.len() {
-                return ca.len() < cb.len()
+                return if ca.len() < cb.len() { -1 } else { 1 }
             }
             for i in 0..n {
                 if ca[i] != cb[i] {
-                    return ca[i] < cb[i]
+                    return if ca[i] < cb[i] { -1 } else { 1 }
                 }
             }
-            return false
+            return 0
         }
     }
+}
+
+// Whether the entry a goes before b in the tree: their paths compared a
+// folder at a time; at the first that differs a folder goes before a
+// file, then the names in order without regard to case (and with it,
+// when they differ only in case).
+pub fn before(names: &[u8], a: Node, b: Node) -> bool {
+    cmp_path(path_of(names, &a), a.dir, path_of(names, &b), b.dir) < 0
 }
 
 // The list sorted into the tree's order, each entry's depth and the end
@@ -226,6 +237,24 @@ pub fn reveal(nodes: &mut [Node], k: usize) -> usize {
         row += 1
     }
     row
+}
+
+// The entry whose path is `rel` (O(log N) in an arranged list).
+pub fn find_sorted(nodes: &[Node], names: &[u8], rel: &[u8], dir: bool) -> Option<usize> {
+    var lo: usize = 0
+    var hi = nodes.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let c = cmp_path(path_of(names, &nodes[mid]), nodes[mid].dir, rel, dir)
+        if c == 0 {
+            return Some(mid)
+        } else if c < 0 {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    None
 }
 
 // The entry whose path is `rel`.
@@ -627,6 +656,11 @@ fn find_by_path() {
     sample(&mut nodes, &mut names)
     assert(find(&nodes[0..nodes.len()], &names[0..names.len()], "src/main.gyr") == Some(5))
     assert(find(&nodes[0..nodes.len()], &names[0..names.len()], "src/main") == None)
+    assert(find_sorted(&nodes[0..nodes.len()], &names[0..names.len()], "src/main.gyr", false) == Some(5))
+    assert(find_sorted(&nodes[0..nodes.len()], &names[0..names.len()], "src/syntax", true) == Some(2))
+    assert(find_sorted(&nodes[0..nodes.len()], &names[0..names.len()], "src/syntax", false) == None)
+    assert(find_sorted(&nodes[0..nodes.len()], &names[0..names.len()], "docs", true) == Some(0))
+    assert(find_sorted(&nodes[0..nodes.len()], &names[0..names.len()], "zeta.txt", false) == Some(7))
 }
 
 #[test]

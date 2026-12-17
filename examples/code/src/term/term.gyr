@@ -1,0 +1,1516 @@
+// term: integrated VT100/xterm-256color terminal emulator.
+//
+// Owns its growing cell buffers (screen, alternate screen, scrollback ring)
+// so idle memory stays small and no heap allocator is used. The platform PTY
+// handle (src/pty) provides the raw descriptors (`rd`, `wr`); main waits on
+// `readable(rd)` alongside window events and calls `pump` whenever bytes arrive.
+use fmt
+use hal.host
+use hal.timer
+use os.sys
+use os.wake
+use win.{Key, Mods}
+
+pub const COLS_MAX: usize = 240
+pub const ROWS_MAX: usize = 100
+pub const SCROLLBACK_MAX: usize = 1000
+
+// Cell style bitflags.
+pub const ATTR_BOLD: u8 = 1
+pub const ATTR_DIM: u8 = 2
+pub const ATTR_ITALIC: u8 = 4
+pub const ATTR_UNDERLINE: u8 = 8
+pub const ATTR_INVERSE: u8 = 16
+
+// Color encoding:
+//   0             default theme fg/bg
+//   1..=256       xterm 256-color index (value - 1)
+//   0x01RRGGBB    24-bit truecolor RGB
+pub const COLOR_DEFAULT: u32 = 0
+pub const COLOR_RGB_FLAG: u32 = 0x0100_0000
+
+// Parser states.
+const PS_GROUND: u8 = 0
+const PS_ESC: u8 = 1
+const PS_CSI: u8 = 2
+const PS_OSC: u8 = 3
+const PS_OSC_ESC: u8 = 4
+const PS_SKIP_ONE: u8 = 5
+const PS_DCS: u8 = 6
+const PS_DCS_ESC: u8 = 7
+
+pub struct Cell {
+    pub ch: u32,
+    pub fg: u32,
+    pub bg: u32,
+    pub attr: u8,
+}
+
+pub const BLANK: Cell = Cell { ch: 0x20, fg: 0, bg: 0, attr: 0 }
+
+pub struct Terminal {
+    pub running: bool,
+    pub exited: bool,
+    pub exit_code: i32,
+    pub cols: usize,
+    pub rows: usize,
+    pub cx: usize,
+    pub cy: usize,
+    pending_wrap: bool,
+    saved_cx: usize,
+    saved_cy: usize,
+    saved_fg: u32,
+    saved_bg: u32,
+    saved_attr: u8,
+    alt_cx: usize,
+    alt_cy: usize,
+    alt_fg: u32,
+    alt_bg: u32,
+    alt_attr: u8,
+    fg: u32,
+    bg: u32,
+    attr: u8,
+    scroll_top: usize,
+    scroll_bot: usize,
+    pub cursor_visible: bool,
+    pub app_cursor: bool,
+    pub bracketed_paste: bool,
+    pub alt_screen: bool,
+    pub cells: [Cell; >..<],
+    alt_cells: [Cell; >..<],
+    sb: [Cell; >..<],
+    sb_lens: [u16; 1000],
+    sb_head: usize,
+    pub sb_len: usize,
+    pub scroll_off: usize,
+    pub title: [u8; ..128],
+    // VT parser state
+    pstate: u8,
+    csi_priv: u8,
+    csi_params: [u32; 16],
+    csi_n: usize,
+    csi_has_num: bool,
+    osc_buf: [u8; ..256],
+    utf8_buf: [u8; 4],
+    utf8_len: usize,
+    utf8_need: usize,
+    // Replies queued by DSR/DA queries, flushed to PTY in pump()
+    pub reply: [u8; ..64],
+    // Selection in absolute coordinates (0 .. sb_len + rows)
+    pub sel_active: bool,
+    pub sel_dragging: bool,
+    pub sel_a_row: usize,
+    pub sel_a_col: usize,
+    pub sel_b_row: usize,
+    pub sel_b_col: usize,
+}
+
+pub fn terminal() -> Terminal {
+    Terminal {
+        running: false,
+        exited: false,
+        exit_code: 0,
+        cols: 80,
+        rows: 24,
+        cx: 0,
+        cy: 0,
+        pending_wrap: false,
+        saved_cx: 0,
+        saved_cy: 0,
+        saved_fg: 0,
+        saved_bg: 0,
+        saved_attr: 0,
+        alt_cx: 0,
+        alt_cy: 0,
+        alt_fg: 0,
+        alt_bg: 0,
+        alt_attr: 0,
+        fg: 0,
+        bg: 0,
+        attr: 0,
+        scroll_top: 0,
+        scroll_bot: 23,
+        cursor_visible: true,
+        app_cursor: false,
+        bracketed_paste: false,
+        alt_screen: false,
+        cells: [],
+        alt_cells: [],
+        sb: [],
+        sb_lens: [0; 1000],
+        sb_head: 0,
+        sb_len: 0,
+        scroll_off: 0,
+        title: [],
+        pstate: PS_GROUND,
+        csi_priv: 0,
+        csi_params: [0; 16],
+        csi_n: 0,
+        csi_has_num: false,
+        osc_buf: [],
+        utf8_buf: [0; 4],
+        utf8_len: 0,
+        utf8_need: 0,
+        reply: [],
+        sel_active: false,
+        sel_dragging: false,
+        sel_a_row: 0,
+        sel_a_col: 0,
+        sel_b_row: 0,
+        sel_b_col: 0,
+    }
+}
+
+fn blank_with(fg: u32, bg: u32) -> Cell {
+    Cell { ch: 0x20, fg: fg, bg: bg, attr: 0 }
+}
+
+fn ensure_grid(t: &mut Terminal, cols: usize, rows: usize) {
+    let c = cols.max(10).min(COLS_MAX)
+    let r = rows.max(2).min(ROWS_MAX)
+    t.cols = c
+    t.rows = r
+    t.scroll_top = 0
+    t.scroll_bot = r - 1
+    let need = c * r
+    t.cells.clear()
+    for _ in 0..need {
+        t.cells.push(BLANK)
+    }
+    if t.cx >= c {
+        t.cx = c - 1
+    }
+    if t.cy >= r {
+        t.cy = r - 1
+    }
+    t.pending_wrap = false
+}
+
+// ---- lifecycle, I/O & async readiness ------------------------------------------------
+
+pub fn begin_session(t: &mut Terminal, cols: usize, rows: usize) {
+    let c = cols.max(20).min(COLS_MAX)
+    let r = rows.max(4).min(ROWS_MAX)
+    reset_screen(t, c, r)
+    t.running = true
+    t.exited = false
+    t.exit_code = 0
+    t.title.clear()
+}
+
+pub fn mark_exited(t: &mut Terminal, code: i32) {
+    t.running = false
+    t.exited = true
+    t.exit_code = code
+    var msg: [u8; 64] = [0; 64]
+    let n = fmt.write(&mut msg, "\r\n[process exited with code {}]\r\n", code).unwrap_or(0)
+    feed(t, &msg[0..n])
+}
+
+pub fn clear_screen(t: &mut Terminal) {
+    t.sb_head = 0
+    t.sb_len = 0
+    t.scroll_off = 0
+    t.sel_active = false
+    let fill = blank_with(0, t.bg)
+    for i in 0..t.cells.len() {
+        t.cells[i] = fill
+    }
+    t.cx = 0
+    t.cy = 0
+    t.pending_wrap = false
+}
+
+fn reset_screen(t: &mut Terminal, cols: usize, rows: usize) {
+    t.fg = 0
+    t.bg = 0
+    t.attr = 0
+    t.cx = 0
+    t.cy = 0
+    t.pending_wrap = false
+    t.cursor_visible = true
+    t.app_cursor = false
+    t.bracketed_paste = false
+    t.alt_screen = false
+    t.alt_cells.clear()
+    t.sb_head = 0
+    t.sb_len = 0
+    t.scroll_off = 0
+    t.sel_active = false
+    t.sel_dragging = false
+    t.pstate = PS_GROUND
+    t.utf8_len = 0
+    t.utf8_need = 0
+    t.reply.clear()
+    ensure_grid(t, cols, rows)
+}
+
+// Resizes the screen grid, preserving existing content as much as possible.
+// Returns true when dimensions actually changed (caller should notify PTY).
+pub fn resize(t: &mut Terminal, new_cols: usize, new_rows: usize) -> bool {
+    let nc = new_cols.max(20).min(COLS_MAX)
+    let nr = new_rows.max(4).min(ROWS_MAX)
+    if t.cells.len() == 0 {
+        ensure_grid(t, nc, nr)
+        return true
+    }
+    if nc == t.cols && nr == t.rows {
+        return false
+    }
+    let oc = t.cols
+    let orows = t.rows
+    // Copy current grid into a temporary buffer
+    var old: [Cell; >..<] = []
+    for i in 0..t.cells.len() {
+        old.push(t.cells[i])
+    }
+    // If shrinking vertically and cursor would fall below new bottom, push top rows to scrollback
+    var drop_top: usize = 0
+    if !t.alt_screen && t.cy >= nr {
+        drop_top = t.cy + 1 - nr
+        if drop_top > orows {
+            drop_top = orows
+        }
+        for r in 0..drop_top {
+            push_sb_slice(t, &old[r * oc..(r + 1) * oc], oc)
+        }
+        t.cy -= drop_top
+    }
+    t.cols = nc
+    t.rows = nr
+    t.scroll_top = 0
+    t.scroll_bot = nr - 1
+    t.cells.clear()
+    for _ in 0..(nc * nr) {
+        t.cells.push(BLANK)
+    }
+    let copy_rows = (orows - drop_top).min(nr)
+    let copy_cols = oc.min(nc)
+    for r in 0..copy_rows {
+        let sr = r + drop_top
+        for c in 0..copy_cols {
+            t.cells[r * nc + c] = old[sr * oc + c]
+        }
+    }
+    if t.cx >= nc {
+        t.cx = nc - 1
+    }
+    if t.cy >= nr {
+        t.cy = nr - 1
+    }
+    t.pending_wrap = false
+    t.sel_active = false
+    true
+}
+
+pub fn write_fd(wr: i32, data: &[u8]) -> bool {
+    if wr < 0 || data.len() == 0 {
+        return false
+    }
+    let fd = host.fd_from_raw(wr)
+    var at: usize = 0
+    var ok = true
+    var spins: u32 = 0
+    while at < data.len() {
+        match sys.write(&fd, &data[at..data.len()]) {
+            Ok(k) => {
+                if k == 0 {
+                    ok = false
+                    break
+                }
+                at += k
+                spins = 0
+            }
+            Err(e) => {
+                if e.code == sys.EINTR {
+                    continue
+                }
+                if e.code == sys.EAGAIN && spins < 8 {
+                    spins += 1
+                    continue
+                }
+                ok = false
+                break
+            }
+        }
+    }
+    let _ = host.fd_into_raw(fd)
+    ok
+}
+
+// Lent fd wrapper for async wake readiness (same pattern as lsp.readable).
+affine struct Lent {
+    fd: host.Fd,
+}
+
+fn release(l: Lent) {
+    let Lent { fd } = l
+    let _ = host.fd_into_raw(fd)
+}
+
+pub async fn readable(raw: i32) {
+    let l = Lent { fd: host.fd_from_raw(raw) }
+    let r = await wake.ready(&l.fd, wake.Interest.Read)
+    release(l)
+    if r.is_err() {
+        await timer.after(16.ms())
+    }
+}
+
+// Drains available bytes from `rd`, feeds them into the VT100 emulator, and
+// flushes any DSR/DA replies to `wr`.
+// Returns: 0 = nothing ready, 1 = output processed, 2 = EOF / peer closed.
+pub fn pump(t: &mut Terminal, rd: i32, wr: i32) -> u8 {
+    if !t.running || rd < 0 {
+        return 0
+    }
+    var changed = false
+    var chunk: [u8; 16384] = [0; 16384]
+    var reads: u32 = 0
+    while reads < 8 {
+        reads += 1
+        let fd = host.fd_from_raw(rd)
+        let r = sys.read(&fd, &mut chunk)
+        let _ = host.fd_into_raw(fd)
+        match r {
+            Ok(0) => return 2,
+            Ok(n) => {
+                feed(t, &chunk[0..n])
+                changed = true
+                if n < chunk.len() {
+                    break
+                }
+            }
+            Err(e) => {
+                if e.code == sys.EINTR {
+                    continue
+                }
+                if e.code == sys.EAGAIN {
+                    break
+                }
+                // EIO on PTY master means slave closed (shell exited).
+                return 2
+            }
+        }
+    }
+    if t.reply.len() > 0 {
+        var rbuf: [u8; ..64] = []
+        for c in t.reply {
+            let _ = rbuf.push(c)
+        }
+        t.reply.clear()
+        let _ = write_fd(wr, &rbuf[0..rbuf.len()])
+    }
+    if changed { 1 } else { 0 }
+}
+
+// ---- scrollback & grid helpers -------------------------------------------------------
+
+fn push_sb_slice(t: &mut Terminal, row: &[Cell], width: usize) {
+    let slot = t.sb_head
+    let base = slot * COLS_MAX
+    let need = base + COLS_MAX
+    while t.sb.len() < need {
+        t.sb.push(BLANK)
+    }
+    let w = width.min(COLS_MAX)
+    for c in 0..w {
+        t.sb[base + c] = row[c]
+    }
+    for c in w..COLS_MAX {
+        t.sb[base + c] = BLANK
+    }
+    t.sb_lens[slot] = w as u16
+    t.sb_head = (t.sb_head + 1) % SCROLLBACK_MAX
+    if t.sb_len < SCROLLBACK_MAX {
+        t.sb_len += 1
+    } else if t.sel_active {
+        if t.sel_a_row > 0 { t.sel_a_row -= 1 }
+        if t.sel_b_row > 0 { t.sel_b_row -= 1 }
+    }
+    if t.scroll_off > 0 && t.scroll_off < t.sb_len {
+        t.scroll_off += 1
+    }
+}
+
+fn push_sb_row(t: &mut Terminal, row_idx: usize) {
+    let base_src = row_idx * t.cols
+    let slot = t.sb_head
+    let base = slot * COLS_MAX
+    let need = base + COLS_MAX
+    while t.sb.len() < need {
+        t.sb.push(BLANK)
+    }
+    let w = t.cols.min(COLS_MAX)
+    for c in 0..w {
+        t.sb[base + c] = t.cells[base_src + c]
+    }
+    for c in w..COLS_MAX {
+        t.sb[base + c] = BLANK
+    }
+    t.sb_lens[slot] = w as u16
+    t.sb_head = (t.sb_head + 1) % SCROLLBACK_MAX
+    if t.sb_len < SCROLLBACK_MAX {
+        t.sb_len += 1
+    } else if t.sel_active {
+        if t.sel_a_row > 0 { t.sel_a_row -= 1 }
+        if t.sel_b_row > 0 { t.sel_b_row -= 1 }
+    }
+    if t.scroll_off > 0 && t.scroll_off < t.sb_len {
+        t.scroll_off += 1
+    }
+}
+
+// Cell at absolute row `abs_row` (0 .. sb_len + rows) and column `col`.
+pub fn abs_cell(t: &Terminal, abs_row: usize, col: usize) -> Cell {
+    if t.alt_screen {
+        if abs_row < t.rows && col < t.cols {
+            return t.cells[abs_row * t.cols + col]
+        }
+        return BLANK
+    }
+    if abs_row < t.sb_len {
+        let oldest = (t.sb_head + SCROLLBACK_MAX - t.sb_len) % SCROLLBACK_MAX
+        let slot = (oldest + abs_row) % SCROLLBACK_MAX
+        let w = t.sb_lens[slot] as usize
+        if col < w && slot * COLS_MAX + col < t.sb.len() {
+            return t.sb[slot * COLS_MAX + col]
+        }
+        return BLANK
+    }
+    let r = abs_row - t.sb_len
+    if r < t.rows && col < t.cols {
+        return t.cells[r * t.cols + col]
+    }
+    BLANK
+}
+
+// Cell at visible viewport position (row 0..t.rows, col 0..t.cols) respecting scroll_off.
+pub fn view_cell(t: &Terminal, row: usize, col: usize) -> Cell {
+    if t.alt_screen {
+        if row < t.rows && col < t.cols {
+            return t.cells[row * t.cols + col]
+        }
+        return BLANK
+    }
+    let top_abs = t.sb_len - t.scroll_off.min(t.sb_len)
+    abs_cell(t, top_abs + row, col)
+}
+
+pub fn view_top_abs(t: &Terminal) -> usize {
+    if t.alt_screen { 0 } else { t.sb_len - t.scroll_off.min(t.sb_len) }
+}
+
+pub fn scroll_by(t: &mut Terminal, delta_lines: i32) {
+    if t.alt_screen {
+        return
+    }
+    let cur = t.scroll_off as i32 + delta_lines
+    if cur <= 0 {
+        t.scroll_off = 0
+    } else if cur as usize > t.sb_len {
+        t.scroll_off = t.sb_len
+    } else {
+        t.scroll_off = cur as usize
+    }
+}
+
+fn scroll_up(t: &mut Terminal, top: usize, bot: usize, count: usize) {
+    if top > bot || bot >= t.rows {
+        return
+    }
+    let n = count.min(bot - top + 1)
+    let fill = blank_with(0, t.bg)
+    if !t.alt_screen && top == 0 && bot == t.rows - 1 {
+        for r in 0..n {
+            push_sb_row(t, r)
+        }
+    }
+    var r = top
+    while r + n <= bot {
+        let dst = r * t.cols
+        let src = (r + n) * t.cols
+        for c in 0..t.cols {
+            t.cells[dst + c] = t.cells[src + c]
+        }
+        r += 1
+    }
+    for cr in (bot + 1 - n)..(bot + 1) {
+        let dst = cr * t.cols
+        for c in 0..t.cols {
+            t.cells[dst + c] = fill
+        }
+    }
+}
+
+fn scroll_down(t: &mut Terminal, top: usize, bot: usize, count: usize) {
+    if top > bot || bot >= t.rows {
+        return
+    }
+    let n = count.min(bot - top + 1)
+    let fill = blank_with(0, t.bg)
+    var r = bot
+    while r >= top + n {
+        let dst = r * t.cols
+        let src = (r - n) * t.cols
+        for c in 0..t.cols {
+            t.cells[dst + c] = t.cells[src + c]
+        }
+        if r == 0 {
+            break
+        }
+        r -= 1
+    }
+    for cr in top..(top + n) {
+        let dst = cr * t.cols
+        for c in 0..t.cols {
+            t.cells[dst + c] = fill
+        }
+    }
+}
+
+fn clear_row_range(t: &mut Terminal, row: usize, c0: usize, c1: usize) {
+    if row >= t.rows {
+        return
+    }
+    let fill = blank_with(0, t.bg)
+    let base = row * t.cols
+    let hi = c1.min(t.cols)
+    var c = c0
+    while c < hi {
+        t.cells[base + c] = fill
+        c += 1
+    }
+}
+
+fn enter_alt_screen(t: &mut Terminal) {
+    if t.alt_screen {
+        return
+    }
+    t.alt_cells.clear()
+    for i in 0..t.cells.len() {
+        t.alt_cells.push(t.cells[i])
+    }
+    t.alt_cx = t.cx
+    t.alt_cy = t.cy
+    t.alt_fg = t.fg
+    t.alt_bg = t.bg
+    t.alt_attr = t.attr
+    t.alt_screen = true
+    t.scroll_off = 0
+    t.sel_active = false
+    for i in 0..t.cells.len() {
+        t.cells[i] = BLANK
+    }
+    t.cx = 0
+    t.cy = 0
+    t.pending_wrap = false
+    t.scroll_top = 0
+    t.scroll_bot = t.rows - 1
+}
+
+fn leave_alt_screen(t: &mut Terminal) {
+    if !t.alt_screen {
+        return
+    }
+    t.alt_screen = false
+    let need = t.cols * t.rows
+    for i in 0..need {
+        t.cells[i] = if i < t.alt_cells.len() { t.alt_cells[i] } else { BLANK }
+    }
+    t.alt_cells.clear()
+    t.cx = t.alt_cx.min(t.cols - 1)
+    t.cy = t.alt_cy.min(t.rows - 1)
+    t.fg = t.alt_fg
+    t.bg = t.alt_bg
+    t.attr = t.alt_attr
+    t.pending_wrap = false
+    t.scroll_top = 0
+    t.scroll_bot = t.rows - 1
+    t.sel_active = false
+}
+
+// ---- VT100 / xterm escape sequence parser --------------------------------------------
+
+fn line_feed(t: &mut Terminal) {
+    t.pending_wrap = false
+    if t.cy == t.scroll_bot {
+        scroll_up(t, t.scroll_top, t.scroll_bot, 1)
+    } else if t.cy + 1 < t.rows {
+        t.cy += 1
+    }
+}
+
+fn reverse_index(t: &mut Terminal) {
+    t.pending_wrap = false
+    if t.cy == t.scroll_top {
+        scroll_down(t, t.scroll_top, t.scroll_bot, 1)
+    } else if t.cy > 0 {
+        t.cy -= 1
+    }
+}
+
+fn put_codepoint(t: &mut Terminal, cp: u32) {
+    if t.pending_wrap {
+        t.cx = 0
+        line_feed(t)
+    }
+    let idx = t.cy * t.cols + t.cx
+    if idx < t.cells.len() {
+        t.cells[idx] = Cell { ch: cp, fg: t.fg, bg: t.bg, attr: t.attr }
+    }
+    if t.cx + 1 >= t.cols {
+        t.pending_wrap = true
+    } else {
+        t.cx += 1
+    }
+}
+
+fn csi_param(t: &Terminal, idx: usize, def: u32) -> u32 {
+    if idx < t.csi_n && t.csi_params[idx] > 0 {
+        t.csi_params[idx]
+    } else {
+        def
+    }
+}
+
+fn csi_param_raw(t: &Terminal, idx: usize) -> u32 {
+    if idx < t.csi_n { t.csi_params[idx] } else { 0 }
+}
+
+fn apply_sgr(t: &mut Terminal) {
+    if t.csi_n == 0 {
+        t.fg = 0
+        t.bg = 0
+        t.attr = 0
+        return
+    }
+    var i: usize = 0
+    while i < t.csi_n {
+        let p = t.csi_params[i]
+        if p == 0 {
+            t.fg = 0
+            t.bg = 0
+            t.attr = 0
+        } else if p == 1 {
+            t.attr = t.attr | ATTR_BOLD
+        } else if p == 2 {
+            t.attr = t.attr | ATTR_DIM
+        } else if p == 3 {
+            t.attr = t.attr | ATTR_ITALIC
+        } else if p == 4 {
+            t.attr = t.attr | ATTR_UNDERLINE
+        } else if p == 7 {
+            t.attr = t.attr | ATTR_INVERSE
+        } else if p == 22 {
+            t.attr = t.attr & ~(ATTR_BOLD | ATTR_DIM)
+        } else if p == 23 {
+            t.attr = t.attr & ~ATTR_ITALIC
+        } else if p == 24 {
+            t.attr = t.attr & ~ATTR_UNDERLINE
+        } else if p == 27 {
+            t.attr = t.attr & ~ATTR_INVERSE
+        } else if p >= 30 && p <= 37 {
+            t.fg = (p - 30) + 1
+        } else if p == 39 {
+            t.fg = 0
+        } else if p >= 40 && p <= 47 {
+            t.bg = (p - 40) + 1
+        } else if p == 49 {
+            t.bg = 0
+        } else if p >= 90 && p <= 97 {
+            t.fg = (p - 90) + 9
+        } else if p >= 100 && p <= 107 {
+            t.bg = (p - 100) + 9
+        } else if p == 38 || p == 48 {
+            let is_fg = p == 38
+            if i + 2 < t.csi_n && t.csi_params[i + 1] == 5 {
+                let c = (t.csi_params[i + 2].min(255)) + 1
+                if is_fg { t.fg = c } else { t.bg = c }
+                i += 2
+            } else if i + 4 < t.csi_n && t.csi_params[i + 1] == 2 {
+                let rr = t.csi_params[i + 2].min(255)
+                let gg = t.csi_params[i + 3].min(255)
+                let bb = t.csi_params[i + 4].min(255)
+                let c = COLOR_RGB_FLAG | (rr << 16) | (gg << 8) | bb
+                if is_fg { t.fg = c } else { t.bg = c }
+                i += 4
+            }
+        }
+        i += 1
+    }
+}
+
+fn queue_reply(t: &mut Terminal, s: &[u8]) {
+    for c in s {
+        if t.reply.len() < 64 {
+            let _ = t.reply.push(c)
+        }
+    }
+}
+
+fn dispatch_csi(t: &mut Terminal, cmd: u8) {
+    if t.csi_has_num && t.csi_n < 16 {
+        t.csi_n += 1
+    }
+    if t.csi_priv == b'?' {
+        if cmd == b'h' || cmd == b'l' {
+            let on = cmd == b'h'
+            for i in 0..t.csi_n {
+                let m = t.csi_params[i]
+                if m == 1 {
+                    t.app_cursor = on
+                } else if m == 25 {
+                    t.cursor_visible = on
+                } else if m == 2004 {
+                    t.bracketed_paste = on
+                } else if m == 1049 || m == 1047 || m == 47 {
+                    if on { enter_alt_screen(t) } else { leave_alt_screen(t) }
+                }
+            }
+        }
+        return
+    }
+    if t.csi_priv != 0 {
+        return
+    }
+    if cmd == b'm' {
+        apply_sgr(t)
+    } else if cmd == b'A' {
+        let n = csi_param(t, 0, 1) as usize
+        t.cy = if t.cy > n { t.cy - n } else { 0 }
+        t.pending_wrap = false
+    } else if cmd == b'B' || cmd == b'e' {
+        let n = csi_param(t, 0, 1) as usize
+        t.cy = (t.cy + n).min(t.rows - 1)
+        t.pending_wrap = false
+    } else if cmd == b'C' || cmd == b'a' {
+        let n = csi_param(t, 0, 1) as usize
+        t.cx = (t.cx + n).min(t.cols - 1)
+        t.pending_wrap = false
+    } else if cmd == b'D' {
+        let n = csi_param(t, 0, 1) as usize
+        t.cx = if t.cx > n { t.cx - n } else { 0 }
+        t.pending_wrap = false
+    } else if cmd == b'E' {
+        let n = csi_param(t, 0, 1) as usize
+        t.cy = (t.cy + n).min(t.rows - 1)
+        t.cx = 0
+        t.pending_wrap = false
+    } else if cmd == b'F' {
+        let n = csi_param(t, 0, 1) as usize
+        t.cy = if t.cy > n { t.cy - n } else { 0 }
+        t.cx = 0
+        t.pending_wrap = false
+    } else if cmd == b'G' || cmd == b'`' {
+        let col = (csi_param(t, 0, 1) as usize) - 1
+        t.cx = col.min(t.cols - 1)
+        t.pending_wrap = false
+    } else if cmd == b'd' {
+        let row = (csi_param(t, 0, 1) as usize) - 1
+        t.cy = row.min(t.rows - 1)
+        t.pending_wrap = false
+    } else if cmd == b'H' || cmd == b'f' {
+        let row = (csi_param(t, 0, 1) as usize) - 1
+        let col = (csi_param(t, 1, 1) as usize) - 1
+        t.cy = row.min(t.rows - 1)
+        t.cx = col.min(t.cols - 1)
+        t.pending_wrap = false
+    } else if cmd == b'J' {
+        let mode = csi_param_raw(t, 0)
+        if mode == 0 {
+            clear_row_range(t, t.cy, t.cx, t.cols)
+            for r in (t.cy + 1)..t.rows {
+                clear_row_range(t, r, 0, t.cols)
+            }
+        } else if mode == 1 {
+            for r in 0..t.cy {
+                clear_row_range(t, r, 0, t.cols)
+            }
+            clear_row_range(t, t.cy, 0, t.cx + 1)
+        } else if mode == 2 || mode == 3 {
+            for r in 0..t.rows {
+                clear_row_range(t, r, 0, t.cols)
+            }
+            if mode == 3 {
+                t.sb_head = 0
+                t.sb_len = 0
+                t.scroll_off = 0
+            }
+        }
+    } else if cmd == b'K' {
+        let mode = csi_param_raw(t, 0)
+        if mode == 0 {
+            clear_row_range(t, t.cy, t.cx, t.cols)
+        } else if mode == 1 {
+            clear_row_range(t, t.cy, 0, t.cx + 1)
+        } else if mode == 2 {
+            clear_row_range(t, t.cy, 0, t.cols)
+        }
+    } else if cmd == b'X' {
+        let n = csi_param(t, 0, 1) as usize
+        clear_row_range(t, t.cy, t.cx, (t.cx + n).min(t.cols))
+    } else if cmd == b'L' {
+        if t.cy >= t.scroll_top && t.cy <= t.scroll_bot {
+            scroll_down(t, t.cy, t.scroll_bot, csi_param(t, 0, 1) as usize)
+        }
+    } else if cmd == b'M' {
+        if t.cy >= t.scroll_top && t.cy <= t.scroll_bot {
+            scroll_up(t, t.cy, t.scroll_bot, csi_param(t, 0, 1) as usize)
+        }
+    } else if cmd == b'S' {
+        scroll_up(t, t.scroll_top, t.scroll_bot, csi_param(t, 0, 1) as usize)
+    } else if cmd == b'T' {
+        scroll_down(t, t.scroll_top, t.scroll_bot, csi_param(t, 0, 1) as usize)
+    } else if cmd == b'@' {
+        let n = (csi_param(t, 0, 1) as usize).min(t.cols - t.cx)
+        let base = t.cy * t.cols
+        let fill = blank_with(0, t.bg)
+        var c = t.cols
+        while c > t.cx + n {
+            c -= 1
+            t.cells[base + c] = t.cells[base + c - n]
+        }
+        for k in 0..n {
+            t.cells[base + t.cx + k] = fill
+        }
+    } else if cmd == b'P' {
+        let n = (csi_param(t, 0, 1) as usize).min(t.cols - t.cx)
+        let base = t.cy * t.cols
+        let fill = blank_with(0, t.bg)
+        var c = t.cx
+        while c + n < t.cols {
+            t.cells[base + c] = t.cells[base + c + n]
+            c += 1
+        }
+        while c < t.cols {
+            t.cells[base + c] = fill
+            c += 1
+        }
+    } else if cmd == b'r' {
+        let top = (csi_param(t, 0, 1) as usize) - 1
+        let bot = (csi_param(t, 1, t.rows as u32) as usize) - 1
+        if top < bot && bot < t.rows {
+            t.scroll_top = top
+            t.scroll_bot = bot
+        } else {
+            t.scroll_top = 0
+            t.scroll_bot = t.rows - 1
+        }
+        t.cx = 0
+        t.cy = 0
+        t.pending_wrap = false
+    } else if cmd == b's' {
+        t.saved_cx = t.cx
+        t.saved_cy = t.cy
+        t.saved_fg = t.fg
+        t.saved_bg = t.bg
+        t.saved_attr = t.attr
+    } else if cmd == b'u' {
+        t.cx = t.saved_cx.min(t.cols - 1)
+        t.cy = t.saved_cy.min(t.rows - 1)
+        t.fg = t.saved_fg
+        t.bg = t.saved_bg
+        t.attr = t.saved_attr
+        t.pending_wrap = false
+    } else if cmd == b'n' {
+        let mode = csi_param_raw(t, 0)
+        if mode == 6 {
+            var rb: [u8; 32] = [0; 32]
+            let n = fmt.write(&mut rb, "\x1b[{};{}R", t.cy + 1, t.cx + 1).unwrap_or(0)
+            queue_reply(t, &rb[0..n])
+        } else if mode == 5 {
+            queue_reply(t, "\x1b[0n")
+        }
+    } else if cmd == b'c' {
+        if csi_param_raw(t, 0) == 0 {
+            queue_reply(t, "\x1b[?62;c")
+        }
+    }
+}
+
+fn finish_osc(t: &mut Terminal) {
+    // Parse "0;title" or "2;title"
+    if t.osc_buf.len() >= 2 && (t.osc_buf[0] == b'0' || t.osc_buf[0] == b'2') && t.osc_buf[1] == b';' {
+        t.title.clear()
+        let k = (t.osc_buf.len() - 2).min(128)
+        for i in 0..k {
+            let _ = t.title.push(t.osc_buf[2 + i])
+        }
+    }
+    t.osc_buf.clear()
+}
+
+fn decode_utf8(b: &[u8]) -> u32 {
+    if b.len() == 2 {
+        (((b[0] & 0x1F) as u32) << 6) | (b[1] & 0x3F) as u32
+    } else if b.len() == 3 {
+        (((b[0] & 0x0F) as u32) << 12) | (((b[1] & 0x3F) as u32) << 6) | (b[2] & 0x3F) as u32
+    } else if b.len() == 4 {
+        (((b[0] & 0x07) as u32) << 18) | (((b[1] & 0x3F) as u32) << 12) | (((b[2] & 0x3F) as u32) << 6) | (b[3] & 0x3F) as u32
+    } else {
+        0xFFFD
+    }
+}
+
+fn feed_ground(t: &mut Terminal, c: u8) {
+    if t.utf8_need > 0 {
+        if c & 0xC0 == 0x80 {
+            t.utf8_buf[t.utf8_len] = c
+            t.utf8_len += 1
+            if t.utf8_len == t.utf8_need {
+                let cp = decode_utf8(&t.utf8_buf[0..t.utf8_len])
+                t.utf8_len = 0
+                t.utf8_need = 0
+                put_codepoint(t, cp)
+            }
+            return
+        }
+        // Invalid continuation: emit replacement and reprocess byte c.
+        t.utf8_len = 0
+        t.utf8_need = 0
+    }
+    if c == 0x1B {
+        t.pstate = PS_ESC
+    } else if c == b'\r' {
+        t.cx = 0
+        t.pending_wrap = false
+    } else if c == b'\n' || c == 0x0B || c == 0x0C {
+        line_feed(t)
+    } else if c == 0x08 {
+        if t.pending_wrap {
+            t.pending_wrap = false
+        } else if t.cx > 0 {
+            t.cx -= 1
+        }
+    } else if c == b'\t' {
+        t.pending_wrap = false
+        let next = ((t.cx / 8) + 1) * 8
+        t.cx = next.min(t.cols - 1)
+    } else if c < 0x20 || c == 0x7F {
+        // Ignore NUL, BEL, SO/SI, DEL, etc.
+    } else if c < 0x80 {
+        put_codepoint(t, c as u32)
+    } else if c >= 0xC2 && c < 0xE0 {
+        t.utf8_buf[0] = c
+        t.utf8_len = 1
+        t.utf8_need = 2
+    } else if c >= 0xE0 && c < 0xF0 {
+        t.utf8_buf[0] = c
+        t.utf8_len = 1
+        t.utf8_need = 3
+    } else if c >= 0xF0 && c < 0xF5 {
+        t.utf8_buf[0] = c
+        t.utf8_len = 1
+        t.utf8_need = 4
+    }
+}
+
+pub fn feed(t: &mut Terminal, data: &[u8]) {
+    if t.cells.len() == 0 {
+        ensure_grid(t, t.cols, t.rows)
+    }
+    for c in data {
+        if t.pstate == PS_GROUND {
+            feed_ground(t, c)
+        } else if t.pstate == PS_ESC {
+            if c == b'[' {
+                t.pstate = PS_CSI
+                t.csi_priv = 0
+                t.csi_n = 0
+                t.csi_has_num = false
+                for i in 0..16 {
+                    t.csi_params[i] = 0
+                }
+            } else if c == b']' {
+                t.pstate = PS_OSC
+                t.osc_buf.clear()
+            } else if c == b'P' || c == b'_' || c == b'^' {
+                t.pstate = PS_DCS
+            } else if c == b'(' || c == b')' || c == b'*' || c == b'+' || c == b'#' {
+                t.pstate = PS_SKIP_ONE
+            } else if c == b'D' {
+                line_feed(t)
+                t.pstate = PS_GROUND
+            } else if c == b'M' {
+                reverse_index(t)
+                t.pstate = PS_GROUND
+            } else if c == b'E' {
+                t.cx = 0
+                line_feed(t)
+                t.pstate = PS_GROUND
+            } else if c == b'7' {
+                t.saved_cx = t.cx
+                t.saved_cy = t.cy
+                t.saved_fg = t.fg
+                t.saved_bg = t.bg
+                t.saved_attr = t.attr
+                t.pstate = PS_GROUND
+            } else if c == b'8' {
+                t.cx = t.saved_cx.min(t.cols - 1)
+                t.cy = t.saved_cy.min(t.rows - 1)
+                t.fg = t.saved_fg
+                t.bg = t.saved_bg
+                t.attr = t.saved_attr
+                t.pending_wrap = false
+                t.pstate = PS_GROUND
+            } else if c == b'c' {
+                let cols = t.cols
+                let rows = t.rows
+                reset_screen(t, cols, rows)
+            } else {
+                t.pstate = PS_GROUND
+            }
+        } else if t.pstate == PS_SKIP_ONE {
+            t.pstate = PS_GROUND
+        } else if t.pstate == PS_CSI {
+            if c >= b'0' && c <= b'9' {
+                if t.csi_n < 16 {
+                    t.csi_params[t.csi_n] = (t.csi_params[t.csi_n].min(100_000)) * 10 + (c - b'0') as u32
+                    t.csi_has_num = true
+                }
+            } else if c == b';' || c == b':' {
+                if t.csi_n < 16 {
+                    t.csi_n += 1
+                }
+                t.csi_has_num = true
+            } else if c == b'?' || c == b'>' || c == b'=' || c == b'<' {
+                if t.csi_n == 0 && !t.csi_has_num {
+                    t.csi_priv = c
+                }
+            } else if c >= 0x20 && c <= 0x2F {
+                // Intermediate byte (e.g. ' ' in DECSCUSR); ignore until final byte.
+            } else if c >= 0x40 && c <= 0x7E {
+                dispatch_csi(t, c)
+                t.pstate = PS_GROUND
+            } else if c == 0x1B {
+                t.pstate = PS_ESC
+            } else {
+                // Control char inside CSI (e.g. BS/CR/LF)
+                feed_ground(t, c)
+            }
+        } else if t.pstate == PS_OSC {
+            if c == 0x07 {
+                finish_osc(t)
+                t.pstate = PS_GROUND
+            } else if c == 0x1B {
+                t.pstate = PS_OSC_ESC
+            } else if t.osc_buf.len() < 256 {
+                let _ = t.osc_buf.push(c)
+            }
+        } else if t.pstate == PS_OSC_ESC {
+            if c == b'\\' {
+                finish_osc(t)
+            }
+            t.pstate = PS_GROUND
+        } else if t.pstate == PS_DCS {
+            if c == 0x1B {
+                t.pstate = PS_DCS_ESC
+            } else if c == 0x07 {
+                t.pstate = PS_GROUND
+            }
+        } else if t.pstate == PS_DCS_ESC {
+            t.pstate = PS_GROUND
+        }
+    }
+}
+
+// ---- UTF-8 encoding & selection extraction -------------------------------------------
+
+pub fn push_utf8<n: usize>(out: &mut [u8; ..n], cp: u32) {
+    if cp < 0x80 {
+        if out.len() < n {
+            let _ = out.push(cp as u8)
+        }
+    } else if cp < 0x800 {
+        if out.len() + 2 <= n {
+            let _ = out.push((0xC0 | (cp >> 6)) as u8)
+            let _ = out.push((0x80 | (cp & 0x3F)) as u8)
+        }
+    } else if cp < 0x10000 {
+        if out.len() + 3 <= n {
+            let _ = out.push((0xE0 | (cp >> 12)) as u8)
+            let _ = out.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
+            let _ = out.push((0x80 | (cp & 0x3F)) as u8)
+        }
+    } else if cp <= 0x10_FFFF {
+        if out.len() + 4 <= n {
+            let _ = out.push((0xF0 | (cp >> 18)) as u8)
+            let _ = out.push((0x80 | ((cp >> 12) & 0x3F)) as u8)
+            let _ = out.push((0x80 | ((cp >> 6) & 0x3F)) as u8)
+            let _ = out.push((0x80 | (cp & 0x3F)) as u8)
+        }
+    }
+}
+
+pub fn sel_bounds(t: &Terminal) -> (usize, usize, usize, usize) {
+    if t.sel_a_row < t.sel_b_row || (t.sel_a_row == t.sel_b_row && t.sel_a_col <= t.sel_b_col) {
+        (t.sel_a_row, t.sel_a_col, t.sel_b_row, t.sel_b_col)
+    } else {
+        (t.sel_b_row, t.sel_b_col, t.sel_a_row, t.sel_a_col)
+    }
+}
+
+pub fn is_selected(t: &Terminal, abs_row: usize, col: usize) -> bool {
+    if !t.sel_active {
+        return false
+    }
+    let (r0, c0, r1, c1) = sel_bounds(t)
+    if r0 == r1 && c0 == c1 {
+        return false
+    }
+    if abs_row < r0 || abs_row > r1 {
+        return false
+    }
+    if abs_row == r0 && abs_row == r1 {
+        return col >= c0 && col < c1
+    }
+    if abs_row == r0 {
+        return col >= c0
+    }
+    if abs_row == r1 {
+        return col < c1
+    }
+    true
+}
+
+pub fn selected_text(t: &Terminal, out: &mut [u8; >..<]) {
+    out.clear()
+    if !t.sel_active {
+        return
+    }
+    let (r0, c0, r1, c1) = sel_bounds(t)
+    if r0 == r1 && c0 == c1 {
+        return
+    }
+    var r = r0
+    while r <= r1 {
+        let lo = if r == r0 { c0 } else { 0 }
+        var hi = if r == r1 { c1.min(t.cols) } else { t.cols }
+        // Trim trailing spaces on each line
+        while hi > lo {
+            let cell = abs_cell(t, r, hi - 1)
+            if cell.ch != 0x20 && cell.ch != 0 {
+                break
+            }
+            hi -= 1
+        }
+        var c = lo
+        while c < hi {
+            let cp = abs_cell(t, r, c).ch
+            var tmp: [u8; ..4] = []
+            push_utf8(&mut tmp, if cp == 0 { 0x20 } else { cp })
+            out.extend(&tmp[0..tmp.len()])
+            c += 1
+        }
+        if r < r1 {
+            out.push(b'\n')
+        }
+        r += 1
+    }
+}
+
+// ---- ANSI 16 / xterm 256 / 24-bit RGB color resolution -------------------------------
+
+const ANSI_DARK: [u32; 16] = [
+    0x1E1E1E, 0xF14C4C, 0x23D18B, 0xF5F543, 0x3B8EEA, 0xD670D6, 0x29B8DB, 0xD4D4D4,
+    0x666666, 0xF97583, 0x50FA7B, 0xF5F58C, 0x79B8FF, 0xE695E6, 0x56D8F5, 0xFFFFFF,
+]
+
+const ANSI_LIGHT: [u32; 16] = [
+    0x24292E, 0xCB2431, 0x22863A, 0xB08800, 0x0366D6, 0x6F42C1, 0x1B7C83, 0x586069,
+    0x6A737D, 0xD73A49, 0x28A745, 0xDBAB09, 0x2188FF, 0x8A63D2, 0x3192AA, 0x24292E,
+]
+
+const CUBE_VALS: [u32; 6] = [0x00, 0x5F, 0x87, 0xAF, 0xD7, 0xFF]
+
+pub fn resolve_color(code: u32, default_hex: u32, dark: bool, bright_bold: bool) -> u32 {
+    if code == COLOR_DEFAULT {
+        return default_hex
+    }
+    if code & COLOR_RGB_FLAG != 0 {
+        return code & 0x00FF_FFFF
+    }
+    var idx = (code - 1) as usize
+    if idx < 8 && bright_bold {
+        idx += 8
+    }
+    if idx < 16 {
+        return if dark { ANSI_DARK[idx] } else { ANSI_LIGHT[idx] }
+    }
+    if idx < 232 {
+        let k = idx - 16
+        let r = CUBE_VALS[k / 36]
+        let g = CUBE_VALS[(k / 6) % 6]
+        let b = CUBE_VALS[k % 6]
+        return (r << 16) | (g << 8) | b
+    }
+    if idx < 256 {
+        let v = (8 + (idx - 232) * 10) as u32
+        return (v << 16) | (v << 8) | v
+    }
+    default_hex
+}
+
+// ---- keyboard encoding ---------------------------------------------------------------
+
+fn put_seq(out: &mut [u8; ..32], s: &[u8]) -> usize {
+    out.clear()
+    let k = s.len().min(32)
+    for i in 0..k {
+        let _ = out.push(s[i])
+    }
+    out.len()
+}
+
+fn mod_code(mods: Mods) -> u8 {
+    var m: u8 = 1
+    if mods.shift { m += 1 }
+    if mods.alt { m += 2 }
+    if mods.ctrl { m += 4 }
+    m
+}
+
+fn arrow_seq(letter: u8, mods: Mods, app_cursor: bool, out: &mut [u8; ..32]) -> usize {
+    let mc = mod_code(mods)
+    out.clear()
+    let _ = out.push(0x1B)
+    if mc > 1 {
+        let _ = out.push(b'[')
+        let _ = out.push(b'1')
+        let _ = out.push(b';')
+        let _ = out.push(b'0' + mc)
+        let _ = out.push(letter)
+    } else {
+        let _ = out.push(if app_cursor { b'O' } else { b'[' })
+        let _ = out.push(letter)
+    }
+    out.len()
+}
+
+fn ctrl_letter(key: Key) -> u8 {
+    match key {
+        Key.A => 1, Key.B => 2, Key.C => 3, Key.D => 4, Key.E => 5, Key.F => 6,
+        Key.G => 7, Key.H => 8, Key.I => 9, Key.J => 10, Key.K => 11, Key.L => 12,
+        Key.M => 13, Key.N => 14, Key.O => 15, Key.P => 16, Key.Q => 17, Key.R => 18,
+        Key.S => 19, Key.T => 20, Key.U => 21, Key.V => 22, Key.W => 23, Key.X => 24,
+        Key.Y => 25, Key.Z => 26,
+        Key.LeftBracket => 0x1B,
+        Key.Backslash => 0x1C,
+        Key.RightBracket => 0x1D,
+        Key.Space => 0x00,
+        _ => 0xFF,
+    }
+}
+
+fn alt_ascii(key: Key) -> u8 {
+    match key {
+        Key.A => b'a', Key.B => b'b', Key.C => b'c', Key.D => b'd', Key.E => b'e',
+        Key.F => b'f', Key.G => b'g', Key.H => b'h', Key.I => b'i', Key.J => b'j',
+        Key.K => b'k', Key.L => b'l', Key.M => b'm', Key.N => b'n', Key.O => b'o',
+        Key.P => b'p', Key.Q => b'q', Key.R => b'r', Key.S => b's', Key.T => b't',
+        Key.U => b'u', Key.V => b'v', Key.W => b'w', Key.X => b'x', Key.Y => b'y',
+        Key.Z => b'z',
+        Key.Period => b'.',
+        Key.Backspace => 0x7F,
+        _ => 0,
+    }
+}
+
+// Encodes a key press into PTY bytes. Returns 0 when the key should be
+// handled via committed Op.Text instead (ordinary printable keys).
+pub fn encode_key(key: Key, mods: Mods, app_cursor: bool, out: &mut [u8; ..32]) -> usize {
+    out.clear()
+    if mods.ctrl && !mods.cmd && !mods.alt {
+        let ctl = ctrl_letter(key)
+        if ctl != 0xFF {
+            let _ = out.push(ctl)
+            return 1
+        }
+    }
+    if mods.alt && !mods.cmd && !mods.ctrl {
+        let a = alt_ascii(key)
+        if a != 0 {
+            let _ = out.push(0x1B)
+            let _ = out.push(a)
+            return 2
+        }
+    }
+    match key {
+        Key.Return | Key.PadEnter => put_seq(out, "\r"),
+        Key.Backspace => put_seq(out, if mods.ctrl { "\x08" } else { "\x7f" }),
+        Key.Tab => put_seq(out, if mods.shift { "\x1b[Z" } else { "\t" }),
+        Key.Escape => put_seq(out, "\x1b"),
+        Key.Up => arrow_seq(b'A', mods, app_cursor, out),
+        Key.Down => arrow_seq(b'B', mods, app_cursor, out),
+        Key.Right => arrow_seq(b'C', mods, app_cursor, out),
+        Key.Left => arrow_seq(b'D', mods, app_cursor, out),
+        Key.Home => put_seq(out, if app_cursor { "\x1bOH" } else { "\x1b[H" }),
+        Key.End => put_seq(out, if app_cursor { "\x1bOF" } else { "\x1b[F" }),
+        Key.Delete => put_seq(out, "\x1b[3~"),
+        Key.PageUp => put_seq(out, "\x1b[5~"),
+        Key.PageDown => put_seq(out, "\x1b[6~"),
+        Key.F1 => put_seq(out, "\x1bOP"),
+        Key.F2 => put_seq(out, "\x1bOQ"),
+        Key.F3 => put_seq(out, "\x1bOR"),
+        Key.F4 => put_seq(out, "\x1bOS"),
+        Key.F5 => put_seq(out, "\x1b[15~"),
+        Key.F6 => put_seq(out, "\x1b[17~"),
+        Key.F7 => put_seq(out, "\x1b[18~"),
+        Key.F8 => put_seq(out, "\x1b[19~"),
+        Key.F9 => put_seq(out, "\x1b[20~"),
+        Key.F10 => put_seq(out, "\x1b[21~"),
+        Key.F11 => put_seq(out, "\x1b[23~"),
+        Key.F12 => put_seq(out, "\x1b[24~"),
+        _ => 0,
+    }
+}
+
+// ---- tests ---------------------------------------------------------------------------
+
+fn row_ascii(t: &Terminal, row: usize, out: &mut [u8; ..256]) {
+    out.clear()
+    var end = t.cols
+    while end > 0 && view_cell(t, row, end - 1).ch == 0x20 {
+        end -= 1
+    }
+    for c in 0..end {
+        let cp = view_cell(t, row, c).ch
+        let _ = out.push(if cp < 128 { cp as u8 } else { b'?' })
+    }
+}
+
+fn eq_b(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+#[test]
+fn basic_text_wrap_and_controls() {
+    var t = terminal()
+    let _ = resize(&mut t, 20, 4)
+    feed(&mut t, "hello\r\nworld")
+    var b: [u8; ..256] = []
+    row_ascii(&t, 0, &mut b)
+    assert(eq_b(&b[0..b.len()], "hello"))
+    row_ascii(&t, 1, &mut b)
+    assert(eq_b(&b[0..b.len()], "world"))
+    assert(t.cx == 5 && t.cy == 1)
+
+    // Backspace + overwrite
+    feed(&mut t, "\x08\x08LD")
+    row_ascii(&t, 1, &mut b)
+    assert(eq_b(&b[0..b.len()], "worLD"))
+
+    // Delayed wrap (xenl): exactly 20 chars followed by \r\n should NOT leave a blank row
+    clear_screen(&mut t)
+    feed(&mut t, "01234567890123456789\r\nnext")
+    row_ascii(&t, 0, &mut b)
+    assert(eq_b(&b[0..b.len()], "01234567890123456789"))
+    row_ascii(&t, 1, &mut b)
+    assert(eq_b(&b[0..b.len()], "next"))
+}
+
+#[test]
+fn sgr_colors_and_attributes() {
+    var t = terminal()
+    feed(&mut t, "\x1b[1;31mR\x1b[38;5;196m2\x1b[38;2;10;20;30mT\x1b[0mP")
+    let c0 = view_cell(&t, 0, 0)
+    assert(c0.ch == b'R' as u32 && c0.fg == 2 && (c0.attr & ATTR_BOLD) != 0)
+    let c1 = view_cell(&t, 0, 1)
+    assert(c1.ch == b'2' as u32 && c1.fg == 197)
+    let c2 = view_cell(&t, 0, 2)
+    assert(c2.ch == b'T' as u32 && c2.fg == (COLOR_RGB_FLAG | 0x0A141E))
+    let c3 = view_cell(&t, 0, 3)
+    assert(c3.ch == b'P' as u32 && c3.fg == 0 && c3.attr == 0)
+
+    assert(resolve_color(c2.fg, 0xFFFFFF, true, false) == 0x0A141E)
+    assert(resolve_color(2, 0xFFFFFF, true, false) == ANSI_DARK[1])
+    assert(resolve_color(2, 0xFFFFFF, true, true) == ANSI_DARK[9])
+}
+
+#[test]
+fn csi_cursor_erase_and_scrollback() {
+    var t = terminal()
+    let _ = resize(&mut t, 20, 4)
+    feed(&mut t, "L0\r\nL1\r\nL2\r\nL3\r\nL4\r\nL5")
+    assert(t.sb_len == 2)
+    var b: [u8; ..256] = []
+    row_ascii(&t, 0, &mut b)
+    assert(eq_b(&b[0..b.len()], "L2"))
+    row_ascii(&t, 3, &mut b)
+    assert(eq_b(&b[0..b.len()], "L5"))
+    // Scroll back 2 lines -> top visible row is L0
+    scroll_by(&mut t, 2)
+    assert(t.scroll_off == 2)
+    row_ascii(&t, 0, &mut b)
+    assert(eq_b(&b[0..b.len()], "L0"))
+    scroll_by(&mut t, -2)
+    assert(t.scroll_off == 0)
+
+    // CUP + EL
+    feed(&mut t, "\x1b[2;2H\x1b[K")
+    row_ascii(&t, 1, &mut b)
+    assert(eq_b(&b[0..b.len()], "L"))
+}
+
+#[test]
+fn utf8_osc_dsr_and_alt_screen() {
+    var t = terminal()
+    // Split UTF-8 '❯' (E2 9D AF) across two feed() calls
+    let b1: [u8; 2] = [0xE2, 0x9D]
+    let b2: [u8; 1] = [0xAF]
+    feed(&mut t, &b1)
+    feed(&mut t, &b2)
+    assert(view_cell(&t, 0, 0).ch == 0x276F)
+
+    // OSC title
+    feed(&mut t, "\x1b]0;zsh: gyr\x07")
+    assert(eq_b(&t.title[0..t.title.len()], "zsh: gyr"))
+
+    // DSR cursor position query
+    feed(&mut t, "\x1b[3;5H\x1b[6n")
+    assert(eq_b(&t.reply[0..t.reply.len()], "\x1b[3;5R"))
+
+    // Alternate screen preserves primary screen
+    feed(&mut t, "\x1b[?1049hALT")
+    assert(t.alt_screen)
+    assert(view_cell(&t, 0, 0).ch == b'A' as u32)
+    feed(&mut t, "\x1b[?1049l")
+    assert(!t.alt_screen)
+    assert(view_cell(&t, 0, 0).ch == 0x276F)
+}
+
+#[test]
+fn key_encoding_and_selection() {
+    var out: [u8; ..32] = []
+    let plain = Mods { shift: false, ctrl: false, alt: false, cmd: false, caps: false }
+    let ctrl = Mods { shift: false, ctrl: true, alt: false, cmd: false, caps: false }
+    let n1 = encode_key(Key.C, ctrl, false, &mut out)
+    assert(n1 == 1 && out[0] == 3)
+    let n2 = encode_key(Key.Up, plain, false, &mut out)
+    assert(eq_b(&out[0..n2], "\x1b[A"))
+    let n3 = encode_key(Key.Up, plain, true, &mut out)
+    assert(eq_b(&out[0..n3], "\x1bOA"))
+    let n4 = encode_key(Key.Return, plain, false, &mut out)
+    assert(n4 == 1 && out[0] == b'\r')
+
+    // Selection text extraction
+    var t = terminal()
+    feed(&mut t, "hello world\r\nsecond line")
+    t.sel_active = true
+    t.sel_a_row = 0
+    t.sel_a_col = 6
+    t.sel_b_row = 1
+    t.sel_b_col = 6
+    var sel: [u8; >..<] = []
+    selected_text(&t, &mut sel)
+    assert(eq_b(&sel[0..sel.len()], "world\nsecond"))
+}

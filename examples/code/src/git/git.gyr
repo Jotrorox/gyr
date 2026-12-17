@@ -1,0 +1,1072 @@
+// git: repository status for the file tree and live line diffing for the
+// editor gutter.
+//
+// Repository detection (`probe`) and working-tree status (`refresh`) call
+// the system `git` binary with `-C`, `--porcelain=v1 -b -z -uall
+// --ignored=matching` so paths with spaces or special characters are parsed
+// unambiguously and branch names come along for free.
+//
+// Gutter change markers (`diff_lines`) diff the file's HEAD content (fetched
+// once by `load_base` via `git show HEAD:<path>`) against the live editor
+// buffer in memory using prefix/suffix trimming and Myers O(ND) shortest edit
+// script, so markers update live on every keystroke with zero subprocesses.
+use os.env
+use os.file
+use os.process
+use os.sys
+
+// File/folder git status (stored on files.Node.git).
+pub const NONE: u8 = 0
+pub const IGNORED: u8 = 1
+pub const UNTRACKED: u8 = 2
+pub const ADDED: u8 = 3
+pub const MODIFIED: u8 = 4
+pub const DELETED: u8 = 5
+pub const CONFLICT: u8 = 6
+
+// Gutter change marks per 0-based line of the active buffer.
+// Low 2 bits: line state (0 = unchanged, 1 = added, 2 = modified).
+// Bit 2 (4): deleted line(s) immediately above this line.
+// Bit 3 (8): deleted line(s) immediately below this line.
+pub const MARK_NONE: u8 = 0
+pub const MARK_ADDED: u8 = 1
+pub const MARK_MODIFIED: u8 = 2
+pub const MARK_KIND_MASK: u8 = 3
+pub const MARK_DEL_TOP: u8 = 4
+pub const MARK_DEL_BOT: u8 = 8
+
+// How the active file's diff base was obtained.
+pub const BASE_NONE: u8 = 0   // outside repo or ignored: show no markers
+pub const BASE_HEAD: u8 = 1   // loaded from HEAD: diff base vs current
+pub const BASE_NEW: u8 = 2    // untracked or newly added: all lines added
+
+// Caps for tables and diffing.
+pub const ENTRIES_MAX: usize = 200_000
+pub const PATHS_MAX: usize = 16 << 20
+pub const BASE_MAX: usize = 8 << 20
+const DIFF_D_MAX: usize = 512
+
+// Where git is commonly installed when $PATH does not have it.
+const GIT_PLACES: [&[u8]; 7] = [
+    "/usr/bin/git",
+    "/opt/homebrew/bin/git",
+    "/usr/local/bin/git",
+    "/opt/local/bin/git",
+    "C:/Program Files/Git/cmd/git.exe",
+    "C:/Program Files/Git/bin/git.exe",
+    "C:/Program Files (x86)/Git/cmd/git.exe",
+]
+
+// One entry reported by `git status --porcelain=v1 -z`.
+pub struct Entry {
+    pub off: u32,      // path relative to the opened root (in Repo.paths)
+    pub len: u32,
+    pub status: u8,    // NONE..CONFLICT
+    pub dir: bool,     // true for an ignored directory entry ("build/")
+}
+
+// Repository state owned by main (its growing arrays each get a data stack).
+pub struct Repo {
+    pub exe: [u8; ..1024],      // git executable path, once found
+    pub looked: bool,           // whether find_git ran
+    pub is_repo: bool,          // whether the current root/file is in a git repo
+    pub toplevel: [u8; ..1024], // absolute path to repo root (with '/' separators)
+    pub git_dir: [u8; ..1024],  // absolute path to .git dir (for watching HEAD/index)
+    pub prefix: [u8; ..1024],   // opened folder relative to toplevel ("examples/code/" or "")
+    pub branch: [u8; ..128],    // current branch name ("main", "HEAD", etc.)
+    pub entries: [Entry; >..<], // parsed status entries relative to opened folder
+    pub paths: [u8; >..<],
+    pub base: [u8; >..<],       // active file's HEAD content
+    pub base_state: u8,         // BASE_NONE, BASE_HEAD, or BASE_NEW
+    pub marks: [u8; >..<],      // active file's per-line gutter change marks
+    pub marks_gen: u32,         // App.text_gen the marks were computed for
+    pub gen: u32,               // bumped on every refresh
+}
+
+pub fn repo() -> Repo {
+    Repo {
+        exe: [],
+        looked: false,
+        is_repo: false,
+        toplevel: [],
+        git_dir: [],
+        prefix: [],
+        branch: [],
+        entries: [],
+        paths: [],
+        base: [],
+        base_state: BASE_NONE,
+        marks: [],
+        marks_gen: 0,
+        gen: 0,
+    }
+}
+
+// ---- byte & path helpers -------------------------------------------------------------
+
+fn copy_to<n: usize>(dst: &mut [u8; ..n], s: &[u8]) {
+    dst.clear()
+    let k = s.len().min(n)
+    for i in 0..k {
+        let _ = dst.push(s[i])
+    }
+}
+
+fn eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn starts_with(s: &[u8], p: &[u8]) -> bool { s.len() >= p.len() && eq(&s[0..p.len()], p) }
+
+fn normalize_slashes(p: &mut [u8]) {
+    for i in 0..p.len() {
+        if p[i] == b'\\' {
+            p[i] = b'/'
+        }
+    }
+    if p.len() >= 3 && p[1] == b':' && p[2] == b'/' && p[0] >= b'a' && p[0] <= b'z' {
+        p[0] = p[0] - 32
+    }
+}
+
+fn path_list_sep(p: &[u8]) -> u8 {
+    for c in p {
+        if c == b';' {
+            return b';'
+        }
+    }
+    b':'
+}
+
+fn program_in(dir: &[u8], name: &[u8], out: &mut [u8; ..1024]) -> bool {
+    var cand: [u8; ..1024] = []
+    copy_to(&mut cand, dir)
+    if cand.len() > 0 && cand[cand.len() - 1] != b'/' && cand[cand.len() - 1] != b'\\' {
+        let _ = cand.push(b'/')
+    }
+    for c in name {
+        let _ = cand.push(c)
+    }
+    if file.is_file(&cand[0..cand.len()]) {
+        copy_to(out, &cand[0..cand.len()])
+        return true
+    }
+    for c in ".exe" {
+        let _ = cand.push(c)
+    }
+    if file.is_file(&cand[0..cand.len()]) {
+        copy_to(out, &cand[0..cand.len()])
+        return true
+    }
+    false
+}
+
+pub fn find_git(out: &mut [u8; ..1024]) -> bool {
+    out.clear()
+    var buf: [u8; 4096] = [0; 4096]
+    if let Some(n) = env.get("GIT", &mut buf) {
+        if n > 0 && n <= buf.len() && file.is_file(&buf[0..n]) {
+            copy_to(out, &buf[0..n])
+            return true
+        }
+    }
+    if let Some(n) = env.get("PATH", &mut buf) {
+        let p = &buf[0..n.min(buf.len())]
+        let sep = path_list_sep(p)
+        var at: usize = 0
+        while at <= p.len() {
+            var e = at
+            while e < p.len() && p[e] != sep {
+                e += 1
+            }
+            if e > at && program_in(&p[at..e], "git", out) {
+                return true
+            }
+            at = e + 1
+        }
+    }
+    for place in GIT_PLACES {
+        if file.is_file(place) {
+            copy_to(out, place)
+            return true
+        }
+    }
+    false
+}
+
+fn ensure_git(r: &mut Repo) -> bool {
+    if !r.looked {
+        r.looked = true
+        let _ = find_git(&mut r.exe)
+    }
+    r.exe.len() > 0
+}
+
+fn run_cmd_quiet(cmd: &mut process.Command, out: &mut [u8; >..]) -> bool {
+    match file.open_with("/dev/null", sys.O_WRONLY, 0) {
+        Ok(nf) => {
+            process.stderr(cmd, &nf)
+            let res = process.output(cmd, out)
+            let _ = file.close(nf)
+            match res {
+                Ok(st) => process.success(&st),
+                Err(_) => false,
+            }
+        }
+        Err(_) => match file.open_with("NUL", sys.O_WRONLY, 0) {
+            Ok(nf) => {
+                process.stderr(cmd, &nf)
+                let res = process.output(cmd, out)
+                let _ = file.close(nf)
+                match res {
+                    Ok(st) => process.success(&st),
+                    Err(_) => false,
+                }
+            }
+            Err(_) => match process.output(cmd, out) {
+                Ok(st) => process.success(&st),
+                Err(_) => false,
+            },
+        },
+    }
+}
+
+// Runs `git` with stderr redirected to /dev/null (or NUL) and captures stdout.
+fn run_git(exe: &[u8], dir: &[u8], args: &[&[u8]], out: &mut [u8; >..]) -> bool {
+    var cmd = process.command(exe)
+    if dir.len() > 0 {
+        process.arg(&mut cmd, "-C")
+        process.arg(&mut cmd, dir)
+    }
+    for a in args {
+        process.arg(&mut cmd, a)
+    }
+    run_cmd_quiet(&mut cmd, out)
+}
+
+// ---- status priority & badges --------------------------------------------------------
+
+// Priority for bubbling status up to ancestor directories in the file tree:
+// CONFLICT > DELETED > MODIFIED > ADDED > UNTRACKED > IGNORED > NONE.
+pub fn priority(s: u8) -> u8 {
+    match s {
+        6 => 6,  // CONFLICT
+        5 => 5,  // DELETED
+        4 => 4,  // MODIFIED
+        3 => 3,  // ADDED
+        2 => 2,  // UNTRACKED
+        1 => 1,  // IGNORED
+        _ => 0,
+    }
+}
+
+// Combines a directory's current aggregated status with a child's status.
+// Ignored files do not propagate upward to taint a non-ignored parent folder.
+pub fn bubble(dir_status: u8, child_status: u8) -> u8 {
+    if child_status == NONE || child_status == IGNORED {
+        return dir_status
+    }
+    if dir_status == IGNORED || priority(child_status) > priority(dir_status) {
+        child_status
+    } else {
+        dir_status
+    }
+}
+
+// Single-letter sidebar badge for a file's git status (empty when clean/ignored).
+pub fn badge(s: u8) -> &flash [u8] {
+    match s {
+        2 => "U",
+        3 => "A",
+        4 => "M",
+        5 => "D",
+        6 => "!",
+        _ => "",
+    }
+}
+
+pub fn entry_path(r: &Repo, e: &Entry) -> &[u8] {
+    &r.paths[(e.off as usize)..((e.off + e.len) as usize)]
+}
+
+pub fn clear(r: &mut Repo) {
+    r.is_repo = false
+    r.toplevel.clear()
+    r.git_dir.clear()
+    r.prefix.clear()
+    r.branch.clear()
+    r.entries.clear()
+    r.paths.clear()
+    r.base.clear()
+    r.base_state = BASE_NONE
+    r.marks.clear()
+    r.marks_gen = 0
+    r.gen += 1
+}
+
+// ---- repository probing & status parsing ---------------------------------------------
+
+fn trim_eol(s: &[u8]) -> &[u8] {
+    var n = s.len()
+    while n > 0 && (s[n - 1] == b'\n' || s[n - 1] == b'\r') {
+        n -= 1
+    }
+    &s[0..n]
+}
+
+// Detects whether `dir` is inside a git repository, filling `toplevel`,
+// `prefix` and `git_dir`. Returns true when inside a git repo.
+pub fn probe(r: &mut Repo, dir: &[u8]) -> bool {
+    r.is_repo = false
+    r.toplevel.clear()
+    r.git_dir.clear()
+    r.prefix.clear()
+    r.branch.clear()
+    r.entries.clear()
+    r.paths.clear()
+    if dir.len() == 0 || !ensure_git(r) {
+        return false
+    }
+    var exe: [u8; ..1024] = []
+    copy_to(&mut exe, &r.exe[0..r.exe.len()])
+    var out: [u8; >..] = []
+    let args: [&[u8]; 4] = ["rev-parse", "--show-toplevel", "--show-prefix", "--absolute-git-dir"]
+    if !run_git(&exe[0..exe.len()], dir, &args, &mut out) {
+        return false
+    }
+    // Parse three lines: toplevel, prefix (may be empty line), absolute-git-dir
+    let s = &out[0..out.len()]
+    var at: usize = 0
+    var line_idx: usize = 0
+    while at <= s.len() && line_idx < 3 {
+        var e = at
+        while e < s.len() && s[e] != b'\n' {
+            e += 1
+        }
+        let ln = trim_eol(&s[at..e])
+        if line_idx == 0 {
+            copy_to(&mut r.toplevel, ln)
+            normalize_slashes(&mut r.toplevel[0..r.toplevel.len()])
+            while r.toplevel.len() > 1 && r.toplevel[r.toplevel.len() - 1] == b'/' {
+                let _ = r.toplevel.pop()
+            }
+        } else if line_idx == 1 {
+            copy_to(&mut r.prefix, ln)
+            normalize_slashes(&mut r.prefix[0..r.prefix.len()])
+        } else if line_idx == 2 {
+            copy_to(&mut r.git_dir, ln)
+            normalize_slashes(&mut r.git_dir[0..r.git_dir.len()])
+            while r.git_dir.len() > 1 && r.git_dir[r.git_dir.len() - 1] == b'/' {
+                let _ = r.git_dir.pop()
+            }
+        }
+        line_idx += 1
+        if e >= s.len() {
+            break
+        }
+        at = e + 1
+    }
+    if r.toplevel.len() == 0 {
+        return false
+    }
+    r.is_repo = true
+    true
+}
+
+// Parses the `## ...` branch header from `git status --porcelain=v1 -b -z`.
+pub fn parse_branch(line: &[u8], out: &mut [u8; ..128]) {
+    out.clear()
+    if line.len() < 3 || line[0] != b'#' || line[1] != b'#' || line[2] != b' ' {
+        return
+    }
+    var rest = &line[3..line.len()]
+    let unborn = "No commits yet on "
+    if starts_with(rest, unborn) {
+        rest = &rest[unborn.len()..rest.len()]
+    }
+    let init_prefix = "Initial commit on "
+    if starts_with(rest, init_prefix) {
+        rest = &rest[init_prefix.len()..rest.len()]
+    }
+    // Stop at "..." (upstream tracking) or " (" (e.g. "HEAD (no branch)")
+    var end = rest.len()
+    var i: usize = 0
+    while i < rest.len() {
+        if i + 2 < rest.len() && rest[i] == b'.' && rest[i + 1] == b'.' && rest[i + 2] == b'.' {
+            end = i
+            break
+        }
+        if i + 1 < rest.len() && rest[i] == b' ' && rest[i + 1] == b'(' {
+            end = i
+            break
+        }
+        i += 1
+    }
+    copy_to(out, &rest[0..end])
+}
+
+// Classifies porcelain v1 status pair (X, Y) into NONE..CONFLICT.
+pub fn classify_xy(x: u8, y: u8) -> u8 {
+    if x == b'!' && y == b'!' {
+        return IGNORED
+    }
+    if x == b'?' && y == b'?' {
+        return UNTRACKED
+    }
+    if x == b'U' || y == b'U' || (x == b'A' && y == b'A') || (x == b'D' && y == b'D') {
+        return CONFLICT
+    }
+    if x == b'A' {
+        return if y == b'M' { MODIFIED } else if y == b'D' { DELETED } else { ADDED }
+    }
+    if x == b'D' || y == b'D' {
+        return DELETED
+    }
+    if x == b'M' || y == b'M' || x == b'R' || x == b'C' || x == b'T' || y == b'T' {
+        return MODIFIED
+    }
+    NONE
+}
+
+// Parses `git status --porcelain=v1 -b -z -uall --ignored=matching` output
+// into `r.branch`, `r.entries`, and `r.paths`, stripping `r.prefix` so entry
+// paths are relative to the opened folder.
+pub fn parse_porcelain_z(r: &mut Repo, raw: &[u8]) {
+    r.branch.clear()
+    r.entries.clear()
+    r.paths.clear()
+    var pref: [u8; ..1024] = []
+    copy_to(&mut pref, &r.prefix[0..r.prefix.len()])
+    let pf = &pref[0..pref.len()]
+
+    var at: usize = 0
+    while at < raw.len() {
+        var nul = at
+        while nul < raw.len() && raw[nul] != 0 {
+            nul += 1
+        }
+        let rec = &raw[at..nul]
+        at = if nul < raw.len() { nul + 1 } else { raw.len() }
+        if rec.len() < 3 {
+            continue
+        }
+        if rec[0] == b'#' && rec[1] == b'#' && rec[2] == b' ' {
+            parse_branch(rec, &mut r.branch)
+            continue
+        }
+        let x = rec[0]
+        let y = rec[1]
+        // Rename/copy in index emits a second NUL-terminated original path: skip it.
+        if x == b'R' || x == b'C' {
+            while at < raw.len() && raw[at] != 0 {
+                at += 1
+            }
+            if at < raw.len() {
+                at += 1
+            }
+        }
+        if rec[2] != b' ' || rec.len() < 4 {
+            continue
+        }
+        let st = classify_xy(x, y)
+        if st == NONE {
+            continue
+        }
+        var p = &rec[3..rec.len()]
+        var is_dir = false
+        if p.len() > 0 && p[p.len() - 1] == b'/' {
+            is_dir = true
+            p = &p[0..(p.len() - 1)]
+        }
+        if p.len() == 0 {
+            continue
+        }
+        // Strip opened folder prefix when opened inside a subdirectory of the repo.
+        if pf.len() > 0 {
+            if !starts_with(p, pf) {
+                // Special case: an ignored directory enclosing our prefix (e.g. "build" vs "build/sub/")
+                continue
+            }
+            p = &p[pf.len()..p.len()]
+            if p.len() == 0 {
+                continue
+            }
+        }
+        if r.entries.len() >= ENTRIES_MAX || r.paths.len() + p.len() > PATHS_MAX {
+            continue
+        }
+        let off = r.paths.len() as u32
+        r.paths.extend(p)
+        r.entries.push(Entry { off: off, len: p.len() as u32, status: st, dir: is_dir })
+    }
+    r.gen += 1
+}
+
+// Runs `git status` for the probed repository and updates `r.branch` and `r.entries`.
+pub fn refresh(r: &mut Repo) -> bool {
+    if !r.is_repo || !ensure_git(r) {
+        return false
+    }
+    var exe: [u8; ..1024] = []
+    copy_to(&mut exe, &r.exe[0..r.exe.len()])
+    var top: [u8; ..1024] = []
+    copy_to(&mut top, &r.toplevel[0..r.toplevel.len()])
+    var out: [u8; >..] = []
+    let args: [&[u8]; 6] = ["status", "--porcelain=v1", "-b", "-z", "-uall", "--ignored=matching"]
+    if !run_git(&exe[0..exe.len()], &top[0..top.len()], &args, &mut out) {
+        return false
+    }
+    parse_porcelain_z(r, &out[0..out.len()])
+    true
+}
+
+// Finds the path of `abs_path` relative to `r.toplevel`, writing into `out`.
+pub fn repo_rel(r: &Repo, abs_path: &[u8], out: &mut [u8; ..1024]) -> bool {
+    out.clear()
+    if !r.is_repo || r.toplevel.len() == 0 {
+        return false
+    }
+    var norm: [u8; ..1024] = []
+    copy_to(&mut norm, abs_path)
+    normalize_slashes(&mut norm[0..norm.len()])
+    let top = &r.toplevel[0..r.toplevel.len()]
+    let p = &norm[0..norm.len()]
+    let start = if top[top.len() - 1] == b'/' { top.len() } else { top.len() + 1 }
+    if p.len() <= start || p[start - 1] != b'/' {
+        return false
+    }
+    for i in 0..top.len() {
+        if p[i] != top[i] {
+            return false
+        }
+    }
+    copy_to(out, &p[start..p.len()])
+    true
+}
+
+// Looks up a tree-relative path's status in `r.entries`.
+pub fn status_of_rel(r: &Repo, tree_rel: &[u8]) -> u8 {
+    for e in r.entries {
+        let ep = entry_path(r, &e)
+        if !e.dir && eq(ep, tree_rel) {
+            return e.status
+        }
+        if e.dir && e.status == IGNORED && tree_rel.len() > ep.len() && starts_with(tree_rel, ep) && tree_rel[ep.len()] == b'/' {
+            return IGNORED
+        }
+    }
+    NONE
+}
+
+// Loads the HEAD version of `abs_path` into `base_out`.
+// Returns BASE_HEAD if loaded from HEAD, BASE_NEW if the file is untracked or
+// newly added in the repo, or BASE_NONE if outside the repo or ignored.
+pub fn load_base(r: &mut Repo, abs_path: &[u8], base_out: &mut [u8; >..<]) -> u8 {
+    base_out.clear()
+    if !r.is_repo || abs_path.len() == 0 || !ensure_git(r) {
+        return BASE_NONE
+    }
+    var rel: [u8; ..1024] = []
+    if !repo_rel(r, abs_path, &mut rel) {
+        return BASE_NONE
+    }
+    // Build "HEAD:<repo_rel>"
+    var spec: [u8; ..1040] = []
+    for c in "HEAD:" {
+        let _ = spec.push(c)
+    }
+    for c in rel {
+        if spec.len() < 1040 {
+            let _ = spec.push(c)
+        }
+    }
+    var exe: [u8; ..1024] = []
+    copy_to(&mut exe, &r.exe[0..r.exe.len()])
+    var top: [u8; ..1024] = []
+    copy_to(&mut top, &r.toplevel[0..r.toplevel.len()])
+    var got: [u8; >..] = []
+    let args: [&[u8]; 2] = ["show", &spec[0..spec.len()]]
+    if run_git(&exe[0..exe.len()], &top[0..top.len()], &args, &mut got) {
+        if got.len() <= BASE_MAX {
+            base_out.extend(&got[0..got.len()])
+            return BASE_HEAD
+        }
+        return BASE_NONE
+    }
+    // Not in HEAD: check whether it is untracked/added or ignored.
+    var check_rel: [u8; ..1024] = []
+    let pf = &r.prefix[0..r.prefix.len()]
+    let rp = &rel[0..rel.len()]
+    if pf.len() == 0 {
+        copy_to(&mut check_rel, rp)
+    } else if starts_with(rp, pf) {
+        copy_to(&mut check_rel, &rp[pf.len()..rp.len()])
+    }
+    let st = if check_rel.len() > 0 { status_of_rel(r, &check_rel[0..check_rel.len()]) } else { NONE }
+    if st == IGNORED {
+        return BASE_NONE
+    }
+    if st == UNTRACKED || st == ADDED || st == MODIFIED {
+        return BASE_NEW
+    }
+    // Newly created file not yet in last git status snapshot, check if ignored via git check-ignore
+    var ig_out: [u8; >..] = []
+    let ig_args: [&[u8]; 3] = ["check-ignore", "-q", rp]
+    if run_git(&exe[0..exe.len()], &top[0..top.len()], &ig_args, &mut ig_out) {
+        return BASE_NONE
+    }
+    BASE_NEW
+}
+
+// Loads the HEAD base of `abs_path` into `r.base` / `r.base_state` and
+// invalidates `r.marks_gen` so the next `diff_active` recomputes marks.
+pub fn load_active_base(r: &mut Repo, abs_path: &[u8]) {
+    var tmp: [u8; >..<] = []
+    let st = load_base(r, abs_path, &mut tmp)
+    r.base.clear()
+    r.base.extend(&tmp[0..tmp.len()])
+    r.base_state = st
+    r.marks.clear()
+    r.marks_gen = 0
+}
+
+// Recomputes `r.marks` for `cur` if `r.marks_gen != text_gen`.
+pub fn diff_active(r: &mut Repo, cur: &[u8], text_gen: u32) {
+    if r.marks_gen == text_gen {
+        return
+    }
+    if r.base_state == BASE_NONE {
+        r.marks.clear()
+        r.marks_gen = text_gen
+        return
+    }
+    var tmp: [u8; >..<] = []
+    diff_lines(r.base_state, &r.base[0..r.base.len()], cur, &mut tmp)
+    r.marks.clear()
+    r.marks.extend(&tmp[0..tmp.len()])
+    r.marks_gen = text_gen
+}
+
+// ---- line diffing (prefix/suffix trim + Myers O(ND)) ---------------------------------
+
+struct LineSpan {
+    off: u32,
+    len: u32,
+    hash: u64,
+}
+
+fn split_lines(text: &[u8], out: &mut [LineSpan; >..<]) {
+    out.clear()
+    if text.len() == 0 {
+        return
+    }
+    var start: usize = 0
+    var i: usize = 0
+    while i < text.len() {
+        if text[i] == b'\n' {
+            var end = i
+            if end > start && text[end - 1] == b'\r' {
+                end -= 1
+            }
+            out.push(make_span(text, start, end))
+            start = i + 1
+        }
+        i += 1
+    }
+    // Only add a final line if the file doesn't end with '\n'
+    if start < text.len() {
+        var end = text.len()
+        if end > start && text[end - 1] == b'\r' {
+            end -= 1
+        }
+        out.push(make_span(text, start, end))
+    }
+}
+
+fn make_span(text: &[u8], start: usize, end: usize) -> LineSpan {
+    // 64-bit FNV-1a hash
+    var h: u64 = 0xCBF2_9CE4_8422_2325
+    for i in start..end {
+        h = (h ^ text[i] as u64) *% 0x0000_0100_0000_01B3
+    }
+    LineSpan { off: start as u32, len: (end - start) as u32, hash: h }
+}
+
+fn spans_eq(a: &[u8], sa: LineSpan, b: &[u8], sb: LineSpan) -> bool {
+    if sa.hash != sb.hash || sa.len != sb.len {
+        return false
+    }
+    let oa = sa.off as usize
+    let ob = sb.off as usize
+    let n = sa.len as usize
+    for i in 0..n {
+        if a[oa + i] != b[ob + i] {
+            return false
+        }
+    }
+    true
+}
+
+struct EditOp {
+    del: bool,   // true = delete from A, false = insert from B
+    a: u32,      // 0-based index in trimmed A
+    b: u32,      // 0-based index in trimmed B
+}
+
+fn mark_hunk(marks: &mut [u8; >..<], total_b: usize, b_start: usize, old_cnt: usize, new_cnt: usize) {
+    if old_cnt == 0 && new_cnt > 0 {
+        for j in 0..new_cnt {
+            if b_start + j < marks.len() {
+                marks[b_start + j] = (marks[b_start + j] & ~MARK_KIND_MASK) | MARK_ADDED
+            }
+        }
+    } else if old_cnt > 0 && new_cnt == 0 {
+        if b_start < total_b && b_start < marks.len() {
+            marks[b_start] = marks[b_start] | MARK_DEL_TOP
+        } else if total_b > 0 && total_b - 1 < marks.len() {
+            marks[total_b - 1] = marks[total_b - 1] | MARK_DEL_BOT
+        }
+    } else if old_cnt > 0 && new_cnt > 0 {
+        let mod_cnt = old_cnt.min(new_cnt)
+        for j in 0..mod_cnt {
+            if b_start + j < marks.len() {
+                marks[b_start + j] = (marks[b_start + j] & ~MARK_KIND_MASK) | MARK_MODIFIED
+            }
+        }
+        for j in mod_cnt..new_cnt {
+            if b_start + j < marks.len() {
+                marks[b_start + j] = (marks[b_start + j] & ~MARK_KIND_MASK) | MARK_ADDED
+            }
+        }
+    }
+}
+
+// Computes gutter change marks for every 0-based line of `cur` against `base`
+// according to `base_state` (BASE_NONE, BASE_HEAD, BASE_NEW).
+pub fn diff_lines(base_state: u8, base: &[u8], cur: &[u8], marks: &mut [u8; >..<]) {
+    marks.clear()
+    if base_state == BASE_NONE {
+        return
+    }
+    var blines: [LineSpan; >..<] = []
+    split_lines(cur, &mut blines)
+    let m = blines.len()
+    if base_state == BASE_NEW {
+        for _ in 0..m {
+            marks.push(MARK_ADDED)
+        }
+        return
+    }
+    var alines: [LineSpan; >..<] = []
+    split_lines(base, &mut alines)
+    let n = alines.len()
+
+    // Empty current file with non-empty base: put a delete marker on line 0.
+    if m == 0 {
+        if n > 0 {
+            marks.push(MARK_DEL_TOP)
+        }
+        return
+    }
+    for _ in 0..m {
+        marks.push(MARK_NONE)
+    }
+    if n == 0 {
+        for i in 0..m {
+            marks[i] = MARK_ADDED
+        }
+        return
+    }
+
+    // 1. Trim common prefix and suffix.
+    var p: usize = 0
+    while p < n && p < m && spans_eq(base, alines[p], cur, blines[p]) {
+        p += 1
+    }
+    var s: usize = 0
+    while s < n - p && s < m - p && spans_eq(base, alines[n - 1 - s], cur, blines[m - 1 - s]) {
+        s += 1
+    }
+    let na = n - p - s
+    let nb = m - p - s
+    if na == 0 && nb == 0 {
+        return
+    }
+    if na == 0 || nb == 0 {
+        mark_hunk(marks, m, p, na, nb)
+        return
+    }
+
+    // 2. Myers O(ND) shortest edit script on the untrimmed middle [p..p+na] vs [p..p+nb].
+    let max_d = (na + nb).min(DIFF_D_MAX)
+    let off = DIFF_D_MAX + 1
+    var v: [i32; 1027] = [0; 1027]   // 2 * DIFF_D_MAX + 3
+    var trace: [i32; >..<] = []
+    var found = false
+    var found_d: usize = 0
+
+    // d = 0 snake
+    var x0: usize = 0
+    while x0 < na && x0 < nb && spans_eq(base, alines[p + x0], cur, blines[p + x0]) {
+        x0 += 1
+    }
+    v[off] = x0 as i32
+    trace.push(x0 as i32)
+    if x0 >= na && x0 >= nb {
+        found = true
+        found_d = 0
+    }
+
+    var d: usize = 1
+    while d <= max_d && !found {
+        let di = d as i32
+        var k = -di
+        while k <= di {
+            let idx = (off as i32 + k) as usize
+            var x: i32 = 0
+            if k == -di || (k != di && v[idx - 1] < v[idx + 1]) {
+                x = v[idx + 1]
+            } else {
+                x = v[idx - 1] + 1
+            }
+            var y = x - k
+            while x >= 0 && y >= 0 && (x as usize) < na && (y as usize) < nb && spans_eq(base, alines[p + x as usize], cur, blines[p + y as usize]) {
+                x += 1
+                y += 1
+            }
+            v[idx] = x
+            k += 2
+        }
+        // Snapshot v[off - d ..= off + d] at trace[d*d .. (d+1)*(d+1)].
+        for j in 0..(2 * d + 1) {
+            trace.push(v[off - d + j])
+        }
+        let k_end = na as i32 - nb as i32
+        if k_end >= -di && k_end <= di {
+            let x_end = v[(off as i32 + k_end) as usize]
+            if x_end >= na as i32 && x_end - k_end >= nb as i32 {
+                found = true
+                found_d = d
+            }
+        }
+        d += 1
+    }
+
+    if !found {
+        // Edit distance exceeds DIFF_D_MAX: mark the untrimmed middle cleanly.
+        mark_hunk(marks, m, p, na, nb)
+        return
+    }
+
+    // 3. Backtrack through trace to collect edit operations in reverse order.
+    var ops: [EditOp; >..<] = []
+    var bx = na as i32
+    var by = nb as i32
+    var bd = found_d
+    while bd > 0 {
+        let k = bx - by
+        let di = bd as i32
+        let prev_base = (bd - 1) * (bd - 1)
+        let prev_di = (bd - 1) as i32
+        var prev_k: i32 = 0
+        var is_del = false
+        if k == -di {
+            prev_k = k + 1
+            is_del = false
+        } else if k == di {
+            prev_k = k - 1
+            is_del = true
+        } else {
+            let left = trace[prev_base + (k - 1 + prev_di) as usize]
+            let right = trace[prev_base + (k + 1 + prev_di) as usize]
+            if left < right {
+                prev_k = k + 1
+                is_del = false
+            } else {
+                prev_k = k - 1
+                is_del = true
+            }
+        }
+        let prev_x = trace[prev_base + (prev_k + prev_di) as usize]
+        let prev_y = prev_x - prev_k
+        ops.push(EditOp { del: is_del, a: prev_x as u32, b: prev_y as u32 })
+        bx = prev_x
+        by = prev_y
+        bd -= 1
+    }
+
+    // 4. Group ascending edit ops into contiguous hunks and apply marks.
+    if ops.len() == 0 {
+        return
+    }
+    var oi = ops.len()
+    var has_hunk = false
+    var a0: usize = 0
+    var b0: usize = 0
+    var a_end: usize = 0
+    var b_end: usize = 0
+    while oi > 0 {
+        oi -= 1
+        let op = ops[oi]
+        let oa = op.a as usize
+        let ob = op.b as usize
+        if !has_hunk {
+            has_hunk = true
+            a0 = oa
+            b0 = ob
+            a_end = oa
+            b_end = ob
+        } else if oa != a_end || ob != b_end {
+            mark_hunk(marks, m, p + b0, a_end - a0, b_end - b0)
+            a0 = oa
+            b0 = ob
+            a_end = oa
+            b_end = ob
+        }
+        if op.del {
+            a_end += 1
+        } else {
+            b_end += 1
+        }
+    }
+    if has_hunk {
+        mark_hunk(marks, m, p + b0, a_end - a0, b_end - b0)
+    }
+}
+
+// ---- tests ---------------------------------------------------------------------------
+
+#[test]
+fn parse_branch_headers() {
+    var b: [u8; ..128] = []
+    parse_branch("## main...origin/main [ahead 2]", &mut b)
+    assert(eq(&b[0..b.len()], "main"))
+    parse_branch("## feature/term", &mut b)
+    assert(eq(&b[0..b.len()], "feature/term"))
+    parse_branch("## No commits yet on main", &mut b)
+    assert(eq(&b[0..b.len()], "main"))
+    parse_branch("## HEAD (no branch)", &mut b)
+    assert(eq(&b[0..b.len()], "HEAD"))
+}
+
+#[test]
+fn parse_porcelain_z_entries_and_renames() {
+    var r = repo()
+    // Build a NUL-separated porcelain v1 stream including a rename (2 paths) and ignored dir.
+    var raw: [u8; ..512] = []
+    let parts: [&[u8]; 8] = [
+        "## main...origin/main",
+        " M src/main.gyr",
+        "A  src/git/git.gyr",
+        "?? notes.txt",
+        "R  src/new_name.gyr",
+        "src/old_name.gyr",
+        "UU conflict.gyr",
+        "!! build/",
+    ]
+    for p in parts {
+        for c in p {
+            let _ = raw.push(c)
+        }
+        let _ = raw.push(0)
+    }
+    parse_porcelain_z(&mut r, &raw[0..raw.len()])
+    assert(eq(&r.branch[0..r.branch.len()], "main"))
+    assert(r.entries.len() == 6)
+    assert(eq(entry_path(&r, &r.entries[0]), "src/main.gyr") && r.entries[0].status == MODIFIED && !r.entries[0].dir)
+    assert(eq(entry_path(&r, &r.entries[1]), "src/git/git.gyr") && r.entries[1].status == ADDED)
+    assert(eq(entry_path(&r, &r.entries[2]), "notes.txt") && r.entries[2].status == UNTRACKED)
+    assert(eq(entry_path(&r, &r.entries[3]), "src/new_name.gyr") && r.entries[3].status == MODIFIED)
+    assert(eq(entry_path(&r, &r.entries[4]), "conflict.gyr") && r.entries[4].status == CONFLICT)
+    assert(eq(entry_path(&r, &r.entries[5]), "build") && r.entries[5].status == IGNORED && r.entries[5].dir)
+    assert(status_of_rel(&r, "build/gyr") == IGNORED)
+}
+
+#[test]
+fn parse_porcelain_z_strips_subdir_prefix() {
+    var r = repo()
+    copy_to(&mut r.prefix, "examples/code/")
+    var raw: [u8; ..256] = []
+    let parts: [&[u8]; 4] = [
+        "## main",
+        " M README.md",
+        " M examples/code/src/main.gyr",
+        "?? examples/code/src/term/term.gyr",
+    ]
+    for p in parts {
+        for c in p {
+            let _ = raw.push(c)
+        }
+        let _ = raw.push(0)
+    }
+    parse_porcelain_z(&mut r, &raw[0..raw.len()])
+    assert(r.entries.len() == 2)
+    assert(eq(entry_path(&r, &r.entries[0]), "src/main.gyr") && r.entries[0].status == MODIFIED)
+    assert(eq(entry_path(&r, &r.entries[1]), "src/term/term.gyr") && r.entries[1].status == UNTRACKED)
+}
+
+#[test]
+fn bubble_priority() {
+    assert(bubble(NONE, IGNORED) == NONE)
+    assert(bubble(NONE, UNTRACKED) == UNTRACKED)
+    assert(bubble(UNTRACKED, ADDED) == ADDED)
+    assert(bubble(ADDED, MODIFIED) == MODIFIED)
+    assert(bubble(MODIFIED, UNTRACKED) == MODIFIED)
+    assert(bubble(MODIFIED, CONFLICT) == CONFLICT)
+    assert(bubble(IGNORED, MODIFIED) == MODIFIED)
+}
+
+#[test]
+fn diff_unchanged_and_new() {
+    var marks: [u8; >..<] = []
+    diff_lines(BASE_HEAD, "a\nb\nc\n", "a\nb\nc\n", &mut marks)
+    assert(marks.len() == 3 && marks[0] == MARK_NONE && marks[1] == MARK_NONE && marks[2] == MARK_NONE)
+
+    diff_lines(BASE_NEW, "", "x\ny\n", &mut marks)
+    assert(marks.len() == 2 && marks[0] == MARK_ADDED && marks[1] == MARK_ADDED)
+
+    diff_lines(BASE_NONE, "a\n", "b\n", &mut marks)
+    assert(marks.len() == 0)
+}
+
+#[test]
+fn diff_insert_modify_and_delete() {
+    var marks: [u8; >..<] = []
+    // Pure insertion in the middle
+    diff_lines(BASE_HEAD, "a\nc\n", "a\nb\nc\n", &mut marks)
+    assert(marks.len() == 3 && marks[0] == MARK_NONE && marks[1] == MARK_ADDED && marks[2] == MARK_NONE)
+
+    // Pure insertion at EOF without trailing newline yet
+    diff_lines(BASE_HEAD, "a\nb\n", "a\nb\nc", &mut marks)
+    assert(marks.len() == 3 && marks[0] == MARK_NONE && marks[1] == MARK_NONE && marks[2] == MARK_ADDED)
+
+    // Replacement (1 old -> 2 new: first modified, second added)
+    diff_lines(BASE_HEAD, "a\nb\nc\n", "a\nX\nY\nc\n", &mut marks)
+    assert(marks.len() == 4)
+    assert(marks[0] == MARK_NONE && marks[1] == MARK_MODIFIED && marks[2] == MARK_ADDED && marks[3] == MARK_NONE)
+
+    // Deletion in middle -> DEL_TOP on following line
+    diff_lines(BASE_HEAD, "a\nb\nc\n", "a\nc\n", &mut marks)
+    assert(marks.len() == 2 && marks[0] == MARK_NONE && marks[1] == MARK_DEL_TOP)
+
+    // Deletion at EOF -> DEL_BOT on last remaining line
+    diff_lines(BASE_HEAD, "a\nb\nc\n", "a\nb\n", &mut marks)
+    assert(marks.len() == 2 && marks[0] == MARK_NONE && marks[1] == MARK_DEL_BOT)
+
+    // Multiple separate hunks in one file
+    diff_lines(BASE_HEAD, "1\n2\n3\n4\n5\n", "1\nTWO\n3\n4\nFIVE\nSIX\n", &mut marks)
+    assert(marks.len() == 6)
+    assert(marks[0] == MARK_NONE && marks[1] == MARK_MODIFIED && marks[2] == MARK_NONE && marks[3] == MARK_NONE && marks[4] == MARK_MODIFIED && marks[5] == MARK_ADDED)
+
+    // CRLF vs LF normalized
+    diff_lines(BASE_HEAD, "a\nb\n", "a\r\nb\r\n", &mut marks)
+    assert(marks.len() == 2 && marks[0] == MARK_NONE && marks[1] == MARK_NONE)
+}

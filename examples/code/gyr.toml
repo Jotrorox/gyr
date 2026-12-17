@@ -23,12 +23,19 @@
 # go to definition (F12, Cmd-click) and the next problem (F8).
 # Either server also gives a panel under the editor (src/search, Cmd-J):
 # every file's problems (Cmd-Shift-M), find all references (Shift-F12),
-# and project-wide search and replace (Cmd-Shift-F / Cmd-Shift-H), each
-# result one F4 away; F2 renames a symbol across the project.
+# project-wide search and replace (Cmd-Shift-F / Cmd-Shift-H), and an
+# integrated terminal (src/term, src/pty, Ctrl-`), each result one F4
+# away; F2 renames a symbol across the project.
+# Inside a git repository (src/git), the file tree shows status colors
+# and badges with folder aggregation, the status bar shows the current
+# branch, and the editor gutter shows live added, modified and deleted
+# line change markers.
 # Open files are watched (std.os.watch): one changed on disk by another
 # program is reloaded when its tab has no unsaved changes (Undo takes the
 # reload back), and the status bar says so when it has.
 # `gyr test examples/code/src/files/files.gyr`,
+# `gyr test examples/code/src/git/git.gyr`,
+# `gyr test examples/code/src/term/term.gyr`,
 # `gyr test examples/code/src/syntax/syntax.gyr`,
 # `gyr test examples/code/src/lsp/lsp.gyr`,
 # `gyr test examples/code/src/search/search.gyr`,
@@ -44,3 +51,9 @@ host = "macos-aarch64"
 
 [deps]
 gui = { path = "../../lib/gui" }
+
+[c.macos]
+shared = ["c"]
+
+[c.linux]
+shared = ["c"]

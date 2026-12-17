@@ -1,0 +1,37 @@
+fn least() -> i64 {
+bb0:
+  ret -9223372036854775808
+}
+
+fn spread(%0 x: i64) -> bool {
+bb0:
+  %2: bool = eq %0, -9223372036854775808
+  %1: bool = copy %2
+  cbr %1, bb2, bb1
+bb1:
+  %3: bool = eq %0, -9223372036854775807
+  %1: bool = copy %3
+  br bb2
+bb2:
+  ret %1
+}
+
+fn main() main {
+bb0:
+  %1: i64 = call @least()
+  %2: bool = lt %1, 0
+  %0: bool = copy %2
+  cbr %0, bb1, bb2
+bb1:
+  %3: i64 = call @least()
+  %4: bool = call @spread(%3)
+  %0: bool = copy %4
+  br bb2
+bb2:
+  cbr %0, bb3, bb4
+bb3:
+  ret
+bb4:
+  trap assert @10:5
+}
+--- exit 0

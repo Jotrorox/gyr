@@ -1,0 +1,138 @@
+// Alignment, fill, '+' and a type's own text under `gyr test`
+// (docs/stdlib.md, std.fmt): {:<N}, {:>N}, {:^N} and {:*^N} on every
+// leaf, {:+} and {:+0N} on numbers, and {} of a struct or enum whose
+// module gives a display (or display_<type>) returning a fmt.Text<n> or a
+// byte string.
+use fmt
+use std.str
+
+fn is(b: &[u8], r: Result<usize, fmt.Full>, want: &[u8]) -> bool {
+    match r {
+        Ok(n) => str.eq(&b[0..n], want),
+        Err(_) => false,
+    }
+}
+
+#[test]
+fn integers_aligned() {
+    var b: [u8; 64] = [0; 64]
+    let v: u32 = 42
+    let m: i32 = -7
+    assert(is(&b, fmt.write(&mut b, "[{:<6}]", v), "[42    ]"))
+    assert(is(&b, fmt.write(&mut b, "[{:>6}]", v), "[    42]"))
+    assert(is(&b, fmt.write(&mut b, "[{:^6}]", v), "[  42  ]"))
+    assert(is(&b, fmt.write(&mut b, "[{:^7}]", v), "[  42   ]"))
+    assert(is(&b, fmt.write(&mut b, "[{:*^7}]", v), "[**42***]"))
+    assert(is(&b, fmt.write(&mut b, "[{:0>5}]", v), "[00042]"))
+    assert(is(&b, fmt.write(&mut b, "[{:<5}]", m), "[-7   ]"))
+    assert(is(&b, fmt.write(&mut b, "[{:.^8}]", m), "[...-7...]"))
+    // narrower than the text: as it is
+    assert(is(&b, fmt.write(&mut b, "[{:<2}]", 12345 as u32), "[12345]"))
+    // with a base
+    assert(is(&b, fmt.write(&mut b, "[{:>6x}] [{:#<6X}] [{:_^10b}]", 255 as u8, 255 as u16, 5 as u8),
+        "[    ff] [FF####] [___101____]"))
+    let big: u64 = 18446744073709551615
+    assert(is(&b, fmt.write(&mut b, "{:>22}|", big), "  18446744073709551615|"))
+}
+
+#[test]
+fn signs() {
+    var b: [u8; 64] = [0; 64]
+    let p: i32 = 42
+    let m: i32 = -7
+    let z: i64 = 0
+    assert(is(&b, fmt.write(&mut b, "{:+} {:+} {:+}", p, m, z), "+42 -7 +0"))
+    assert(is(&b, fmt.write(&mut b, "{:+}", 9 as u8), "+9"))
+    assert(is(&b, fmt.write(&mut b, "[{:+6}] [{:+6}]", p, m), "[   +42] [    -7]"))
+    assert(is(&b, fmt.write(&mut b, "[{:<+6}] [{:^+6}]", p, m), "[+42   ] [  -7  ]"))
+    // zeros go after the sign
+    assert(is(&b, fmt.write(&mut b, "[{:+05}] [{:+05}]", p, m), "[+0042] [-0007]"))
+    let lo: i64 = -9223372036854775807 - 1
+    assert(is(&b, fmt.write(&mut b, "{:+}", lo), "-9223372036854775808"))
+}
+
+#[test]
+fn strings_and_bools_aligned() {
+    var b: [u8; 64] = [0; 64]
+    assert(is(&b, fmt.write(&mut b, "[{:<5}] [{:>5}] [{:^6}]", "ab", "ab", "abc"),
+        "[ab   ] [   ab] [ abc  ]"))
+    assert(is(&b, fmt.write(&mut b, "[{:=^9}]", "mid"), "[===mid===]"))
+    assert(is(&b, fmt.write(&mut b, "[{:>7}] [{:^7}]", true, false), "[   true] [ false ]"))
+    // a string longer than any scalar's buffer is padded as it is
+    let long = "0123456789012345678901234567890123456789012345678901234567890123456789012345"
+    var big: [u8; 128] = [0; 128]
+    let n = fmt.write(&mut big, "{:>8}", long).unwrap()
+    assert(n == long.len() && str.eq(&big[0..n], long))
+}
+
+#[test]
+fn aggregates_align_each_leaf() {
+    var b: [u8; 64] = [0; 64]
+    let xs: [u16; 3] = [1, 22, 3]
+    assert(is(&b, fmt.write(&mut b, "{:>3}", xs), "[  1,  22,   3]"))
+    let o: Option<i16> = Some(5)
+    assert(is(&b, fmt.write(&mut b, "{:+}", o), "Some(+5)"))
+}
+
+struct Celsius { tenths: i32 }
+
+// one type in the module named display: its own
+fn display(c: &Celsius) -> fmt.Text<16> {
+    let whole = c.tenths / 10
+    let frac = (if c.tenths < 0 { 0 - c.tenths } else { c.tenths }) % 10
+    fmt.text(n = 16, "{}.{} C", whole, frac)
+}
+
+enum Level { Low, High }
+
+// a second type in the module: display_level, a byte string (no copy)
+fn display_level(l: Level) -> &flash [u8] {
+    match l {
+        Level.Low => "lo",
+        Level.High => "HI",
+    }
+}
+
+fn debug_level(l: Level) -> fmt.Text<12> {
+    match l {
+        Level.Low => fmt.text_of(n = 12, "Level(lo)"),
+        Level.High => fmt.text_of(n = 12, "Level(HI)"),
+    }
+}
+
+struct Reading { at: u32, t: Celsius, level: Level }
+
+#[test]
+fn a_types_own_text() {
+    var b: [u8; 64] = [0; 64]
+    let c = Celsius { tenths: 215 }
+    assert(is(&b, fmt.write(&mut b, "t = {}", c), "t = 21.5 C"))
+    assert(is(&b, fmt.write(&mut b, "[{:>10}] [{:<9}]", c, c), "[    21.5 C] [21.5 C   ]"))
+    let r = &c
+    assert(is(&b, fmt.write(&mut b, "{}", r), "21.5 C"))
+    assert(is(&b, fmt.write(&mut b, "{} {} [{:^4}]", Level.Low, Level.High, Level.Low), "lo HI [ lo ]"))
+    // {:?} takes debug_level; with no debug, Celsius prints as a struct
+    assert(is(&b, fmt.write(&mut b, "{:?}", Level.High), "Level(HI)"))
+    assert(is(&b, fmt.write(&mut b, "{:?}", c), "Celsius { tenths: 215 }"))
+    // inside an aggregate too
+    let rd = Reading { at: 3, t: Celsius { tenths: -25 }, level: Level.High }
+    assert(is(&b, fmt.write(&mut b, "{}", rd), "Reading { at: 3, t: -2.5 C, level: HI }"))
+}
+
+#[test]
+fn text_of_cuts() {
+    let t = fmt.text_of(n = 3, "abcdef")
+    assert(t.full && str.eq(t.bytes(), "abc"))
+    let u = fmt.text_of(n = 8, "ab")
+    assert(!u.full && str.eq(u.bytes(), "ab"))
+}
+
+#[test]
+fn pad_of_says_where() {
+    let p = fmt.pad_of("-5", b'=', 5, false)
+    assert(p.left == 0 && p.sign == 1 && p.mid == 3 && p.right == 0 && !p.plus)
+    let q = fmt.pad_of("5", b'^', 4, true)
+    assert(q.left == 1 && q.plus && q.right == 1)
+    let n = fmt.pad_of("NaN", b'>', 0, true)
+    assert(!n.plus)
+}

@@ -36,6 +36,9 @@ pub fn describe(e: Error) -> &flash [u8] {
     }
 }
 
+// {} of an Error in a format call (docs/stdlib.md, std.fmt): describe's text.
+pub fn display_error(e: Error) -> &flash [u8] { describe(e) }
+
 pub fn format_name(f: Format) -> &flash [u8] {
     match f {
         Format.Qoi => "QOI",

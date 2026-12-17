@@ -6,13 +6,42 @@
 //
 //     use std.stream.Stream
 //     async fn serve<T: Stream>(conn: &mut T) { ... }
+//
+// And what code written against one needs over and over: a set number of
+// bytes, lines out of a buffer, small writes gathered into big ones, and
+// one stream copied into another. Buffers are fixed arrays of a size the
+// caller picks; nothing needs a heap.
+//
+//     use std.stream
+//     await stream.read_exact(&mut conn, &mut header)?     // all 4 bytes, or Err
+//     var r: stream.Reader<TcpStream, 256> = stream.reader(&mut conn)
+//     while let Some(line) = await r.read_line()? { ... }   // "\r\n" or "\n" cut off
+//     var w: stream.Writer<TcpStream, 512> = stream.writer(&mut conn)
+//     await w.write("a")?                                  // gathered...
+//     await w.flush()?                                     // ...and sent
+//     let n = await stream.copy(&mut file, &mut conn, &mut chunk)?
 
 // Why a read or a write failed. After an error the stream is of no more
 // use: close it.
 pub enum Error {
     Reset,      // the peer reset the connection, or the link under it is gone
     Timeout,    // the transport gave up waiting for the peer (a retransmission limit)
+    Closed,     // the peer closed before the bytes asked for came (read_exact; never a read)
+    TooLong,    // a line longer than a Reader's buffer (read_line, read_until)
 }
+
+// What went wrong, in a few words.
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.Reset => "connection reset",
+        Error.Timeout => "timed out",
+        Error.Closed => "closed early",
+        Error.TooLong => "line too long for the buffer",
+    }
+}
+
+// `{}` of an Error: describe's words.
+pub fn display_error(e: Error) -> &flash [u8] { describe(e) }
 
 pub trait Stream {
     // Reads at most buf.len() bytes into the front of buf, waiting until
@@ -26,4 +55,197 @@ pub trait Stream {
     // Closes the stream for good. It is the closer of an affine stream
     // (docs/async.md §7): what a cancelled task's glue calls.
     fn close(self)
+}
+
+// The reading half of a Stream, all that read_exact, copy and a Reader
+// need: every Stream is one, and so is a Reader.
+pub trait Source {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error>
+}
+
+// The writing half of a Stream, all that copy and a Writer need: every
+// Stream is one, and so is a Writer.
+pub trait Sink {
+    async fn write(&mut self, data: &[u8]) -> Result<(), Error>
+}
+
+// ---- helpers on any stream ---------------------------------------------------
+
+// Fills all of buf, reading as often as it takes; Err(Closed) when the peer
+// closes first (what came of buf is then unknown).
+pub async fn read_exact<T: Source>(src: &mut T, buf: &mut [u8]) -> Result<(), Error> {
+    var have: usize = 0
+    while have < buf.len() {
+        let n = await src.read(&mut buf[have..buf.len()])?
+        if n == 0 { return Err(Error.Closed) }
+        have += n
+    }
+    Ok(())
+}
+
+// Copies what src sends to dst until src closes, through buf: Ok(total).
+pub async fn copy<A: Source, B: Sink>(src: &mut A, dst: &mut B, buf: &mut [u8]) -> Result<usize, Error> {
+    var total: usize = 0
+    loop {
+        let n = await src.read(buf)?
+        if n == 0 { return Ok(total) }
+        await dst.write(&buf[0..n])?
+        total += n
+    }
+}
+
+// ---- Reader: reads through a buffer --------------------------------------------
+
+// A source read through a buffer of n bytes: few large reads under many
+// small ones, and lines or other pieces cut out of the buffer without a
+// copy. It is a Source itself (read).
+pub struct Reader<T, n: usize> {
+    src: &mut T,
+    buf: [u8; n],
+    start: usize,    // buf[start..end] came and was not taken yet
+    end: usize,
+    done: bool,      // the source closed
+}
+
+// A Reader of src (the type names n: `var r: stream.Reader<T, 256> =
+// stream.reader(&mut conn)`).
+pub fn reader<T: Source, n: usize>(src: &mut T) -> Reader<T, n> {
+    Reader { src: src, buf: [0; n], start: 0, end: 0, done: false }
+}
+
+// The bytes that came and were not taken yet.
+pub fn buffered<T: Source, n: usize>(r: &Reader<T, n>) -> &[u8] { &r.buf[r.start..r.end] }
+
+// Takes k of the buffered bytes (at most all of them).
+pub fn consume<T: Source, n: usize>(r: &mut Reader<T, n>, k: usize) {
+    r.start = if k < r.end - r.start { r.start + k } else { r.end }
+}
+
+// Waits for more bytes, after the buffered ones: Ok(false) once the source
+// has closed, or when the buffered bytes fill the buffer.
+pub async fn fill<T: Source, n: usize>(r: &mut Reader<T, n>) -> Result<bool, Error> {
+    if r.done { return Ok(false) }
+    if r.start > 0 {
+        let k = r.end - r.start
+        for i in 0..k { r.buf[i] = r.buf[r.start + i] }
+        r.start = 0
+        r.end = k
+    }
+    if r.end == n { return Ok(false) }
+    let got = await r.src.read(&mut r.buf[r.end..n])?
+    if got == 0 {
+        r.done = true
+        return Ok(false)
+    }
+    r.end += got
+    Ok(true)
+}
+
+// Reads at most buf.len() bytes, from the buffer first; a read of at least
+// n bytes with the buffer empty goes to the source directly. Ok(0) once
+// the source has closed and every byte was read.
+pub async fn read<T: Source, n: usize>(r: &mut Reader<T, n>, buf: &mut [u8]) -> Result<usize, Error> {
+    if r.start == r.end {
+        if r.done || buf.len() == 0 { return Ok(0) }
+        if buf.len() >= n {
+            let got = await r.src.read(buf)?
+            if got == 0 { r.done = true }
+            return Ok(got)
+        }
+        if !await fill(r)? { return Ok(0) }
+    }
+    let k = if buf.len() < r.end - r.start { buf.len() } else { r.end - r.start }
+    for i in 0..k { buf[i] = r.buf[r.start + i] }
+    r.start += k
+    Ok(k)
+}
+
+// The next byte, or None once the source has closed.
+pub async fn read_byte<T: Source, n: usize>(r: &mut Reader<T, n>) -> Result<Option<u8>, Error> {
+    if r.start == r.end && !await fill(r)? { return Ok(None) }
+    let b = r.buf[r.start]
+    r.start += 1
+    Ok(Some(b))
+}
+
+// The bytes up to the next byte equal to end, which is taken and not part
+// of them; the last bytes before the source closed when no end follows
+// them; None once nothing is left. They stay valid until the next call.
+// Err(TooLong) when the buffer fills with no end in it (consume or read
+// what is buffered to go on).
+pub async fn read_until<T: Source, n: usize>(r: &mut Reader<T, n>, end: u8) -> Result<Option<&[u8]>, Error> {
+    var seen: usize = 0    // bytes past start already searched
+    loop {
+        var i = r.start + seen
+        while i < r.end {
+            if r.buf[i] == end {
+                let at = r.start
+                r.start = i + 1
+                return Ok(Some(&r.buf[at..i]))
+            }
+            i += 1
+        }
+        seen = r.end - r.start
+        if !await fill(r)? {
+            if !r.done { return Err(Error.TooLong) }
+            if r.start == r.end { return Ok(None) }
+            let at = r.start
+            r.start = r.end
+            return Ok(Some(&r.buf[at..r.end]))
+        }
+    }
+}
+
+// The next line, its "\n" or "\r\n" cut off (read_until's rules).
+pub async fn read_line<T: Source, n: usize>(r: &mut Reader<T, n>) -> Result<Option<&[u8]>, Error> {
+    match await read_until(r, 10)? {
+        Some(l) => {
+            if l.len() > 0 && l[l.len() - 1] == 13 { Ok(Some(&l[0..l.len() - 1])) } else { Ok(Some(l)) }
+        }
+        None => Ok(None),
+    }
+}
+
+// ---- Writer: writes through a buffer -------------------------------------------
+
+// A sink written through a buffer of n bytes: small writes are gathered
+// and go out together when the buffer is full, and on flush. Nothing goes
+// out on its own at the end: flush before closing. It is a Sink itself
+// (write).
+pub struct Writer<T, n: usize> {
+    dst: &mut T,
+    buf: [u8; n],
+    len: usize,
+}
+
+// A Writer to dst (the type names n: `var w: stream.Writer<T, 512> =
+// stream.writer(&mut conn)`).
+pub fn writer<T: Sink, n: usize>(dst: &mut T) -> Writer<T, n> {
+    Writer { dst: dst, buf: [0; n], len: 0 }
+}
+
+// How many bytes wait in the buffer.
+pub fn pending<T: Sink, n: usize>(w: &Writer<T, n>) -> usize { w.len }
+
+// Writes all of data: into the buffer while it fits, sending what is
+// buffered first when it does not; data of n bytes or more goes out
+// directly.
+pub async fn write<T: Sink, n: usize>(w: &mut Writer<T, n>, data: &[u8]) -> Result<(), Error> {
+    if w.len + data.len() > n {
+        await flush(w)?
+    }
+    if data.len() >= n {
+        return await w.dst.write(data)
+    }
+    for i in 0..data.len() { w.buf[w.len + i] = data[i] }
+    w.len += data.len()
+    Ok(())
+}
+
+// Sends what is buffered.
+pub async fn flush<T: Sink, n: usize>(w: &mut Writer<T, n>) -> Result<(), Error> {
+    if w.len == 0 { return Ok(()) }
+    let k = w.len
+    w.len = 0
+    await w.dst.write(&w.buf[0..k])
 }

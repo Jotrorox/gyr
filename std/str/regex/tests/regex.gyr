@@ -1,0 +1,189 @@
+// str.regex under `gyr test` (docs/stdlib.md): the syntax, leftmost-first
+// matches and their groups, repetition, anchors and boundaries, the
+// errors, iteration and replacement, in the simulator and on the hosts.
+use str
+use str.regex
+
+fn span_at(o: Option<regex.Span>, start: usize, end: usize) -> bool {
+    match o {
+        Some(m) => m.start == start && m.end == end,
+        None => false,
+    }
+}
+
+fn re_finds(p: &[u8], text: &[u8], start: usize, end: usize) -> bool {
+    match regex.new(p) {
+        Ok(re) => span_at(re.find(text), start, end),
+        Err(_) => false,
+    }
+}
+
+fn re_misses(p: &[u8], text: &[u8]) -> bool {
+    match regex.new(p) {
+        Ok(re) => !re.is_match(text),
+        Err(_) => false,
+    }
+}
+
+fn cap_text(c: regex.Cap, text: &[u8], want: &[u8]) -> bool {
+    match c {
+        Some(sp) => str.eq(sp.of(text), want),
+        None => false,
+    }
+}
+
+fn re_refuses(p: &[u8], e: regex.Error) -> bool {
+    match regex.new(p) {
+        Ok(_) => false,
+        Err(got) => got == e,
+    }
+}
+
+#[test]
+fn literals_dots_and_classes() {
+    assert(re_finds("abc", "xxabcxx", 2, 5))
+    assert(re_misses("abd", "xxabcxx"))
+    assert(re_finds("a.c", "abc", 0, 3) && re_misses("a.c", "a\nc"))
+    assert(re_finds("[a-c]+", "zzbcabz", 2, 6))
+    assert(re_finds("[^a-c]+", "abxyzc", 2, 5))
+    assert(re_finds("[]a]+", "x]a]y", 1, 4))
+    assert(re_finds("[a\\-z]+", "b-az", 1, 4))
+    assert(re_finds("\\d+", "ab123c", 2, 5) && re_finds("\\D+", "12ab3", 2, 4))
+    assert(re_finds("\\w+", "  foo_1 ", 2, 7) && re_finds("\\s+", "a \t\nb", 1, 4))
+    assert(re_finds("[\\d.]+", "v1.25!", 1, 5) && re_finds("[\\W]+", "ab, c", 2, 4))
+    assert(re_finds("\\x41\\.", "zA.", 1, 3) && re_finds("a\\tb", "a\tb", 0, 3))
+    assert(re_finds("", "abc", 0, 0))
+}
+
+#[test]
+fn alternation_prefers_the_left() {
+    assert(re_finds("a|ab", "xab", 1, 2))
+    assert(re_finds("ab|a", "xab", 1, 3))
+    assert(re_finds("cat|dog|bird", "a bird", 2, 6))
+    assert(re_finds("(?:x|y)z", "ayz", 1, 3))
+    assert(re_finds("a(|b)c", "ac", 0, 2) && re_finds("a(|b)c", "abc", 0, 3))
+}
+
+#[test]
+fn repetition_greedy_and_lazy() {
+    assert(re_finds("a*", "aaab", 0, 3) && re_finds("a*?", "aaab", 0, 0))
+    assert(re_finds("a+", "baaa", 1, 4) && re_finds("a+?", "baaa", 1, 2))
+    assert(re_finds("colou?r", "the colour", 4, 10) && re_finds("colou?r", "the color", 4, 9))
+    assert(re_finds("a{2,3}", "caaaat", 1, 4) && re_finds("a{2,}?", "caaaat", 1, 3))
+    assert(re_finds("a{2}", "caaaat", 1, 3) && re_finds("a{2,}", "caaaat", 1, 5))
+    assert(re_finds("(?:ab){2}", "abababx", 0, 4) && re_finds("x{0}y", "y", 0, 1))
+    assert(re_finds("a{0,2}b", "aaab", 1, 4))
+    assert(re_finds("<.*>", "<a><b>", 0, 6) && re_finds("<.*?>", "<a><b>", 0, 3))
+    // a nested star that can match empty ends
+    assert(re_finds("(a*)*b", "aaab", 0, 4) && re_finds("(a|b*)*c", "abbc", 0, 4))
+}
+
+#[test]
+fn anchors_and_boundaries() {
+    assert(re_finds("^h.*o$", "hello", 0, 5) && re_misses("^ello", "hello"))
+    assert(re_misses("hell$", "hello") && re_finds("$", "ab", 2, 2))
+    assert(re_finds("\\bfoo\\b", "a foobar foo", 9, 12))
+    assert(re_finds("\\Bo", "foo", 1, 2) && re_finds("o\\b", "foo", 2, 3))
+}
+
+#[test]
+fn groups() {
+    let re = regex.new("(\\d+)-(\\d+)").unwrap()
+    assert(re.groups == 2)
+    let text = "pages 12-40 and 7-9"
+    var caps: [regex.Cap; 3] = regex.no_caps()
+    assert(re.captures(text, &mut caps))
+    assert(cap_text(caps[0], text, "12-40") && cap_text(caps[1], text, "12") && cap_text(caps[2], text, "40"))
+    // a group that took no part, and fewer slots than groups
+    let opt = regex.new("(a)|(b)").unwrap()
+    var two: [regex.Cap; 3] = regex.no_caps()
+    assert(opt.captures("b", &mut two))
+    assert(two[1].is_none() && cap_text(two[2], "b", "b"))
+    var one: [regex.Cap; 1] = regex.no_caps()
+    assert(opt.captures("xa", &mut one) && cap_text(one[0], "xa", "a"))
+    // the last iteration
+    let rep = regex.new("(?:(\\w)\\s?)+").unwrap()
+    var last: [regex.Cap; 2] = regex.no_caps()
+    assert(rep.captures("a b c", &mut last) && cap_text(last[1], "a b c", "c"))
+    let ab = regex.new("(a|ab)(c|bcd)").unwrap()
+    var ac: [regex.Cap; 3] = regex.no_caps()
+    assert(ab.captures("abcd", &mut ac) && cap_text(ac[1], "abcd", "a") && cap_text(ac[2], "abcd", "bcd"))
+    // no match: caps unchanged
+    var keep: [regex.Cap; 1] = [Some(regex.Span { start: 7, end: 8 })]
+    assert(!re.captures("none here", &mut keep) && span_at(keep[0], 7, 8))
+}
+
+#[test]
+fn full_matches() {
+    let num = regex.new("\\d+").unwrap()
+    assert(num.full_match("123") && !num.full_match("12a") && !num.full_match(""))
+    let alt = regex.new("a|ab").unwrap()
+    assert(alt.full_match("ab"))     // not just the leftmost-first match
+    let email = regex.new("[\\w.]+@\\w+(?:\\.\\w+)+").unwrap()
+    assert(email.full_match("bob.s@example.co.uk") && !email.full_match("bob@example"))
+}
+
+#[test]
+fn every_match() {
+    let re = regex.new("\\d+").unwrap()
+    var it = re.matches("a1b22c333")
+    assert(span_at(it.next(), 1, 2) && span_at(it.next(), 3, 5) && span_at(it.next(), 6, 9))
+    assert(it.next().is_none() && it.next().is_none())
+    assert(re.count("1 2 3 44") == 4 && re.count("none") == 0)
+    // empty matches step a byte on
+    let star = regex.new("a*").unwrap()
+    var e = star.matches("baa")
+    assert(span_at(e.next(), 0, 0) && span_at(e.next(), 1, 3) && span_at(e.next(), 3, 3) && e.next().is_none())
+    assert(span_at(re.find_at("12 34", 1), 1, 2) && span_at(re.find_at("12 34", 2), 3, 5))
+}
+
+#[test]
+fn replace() {
+    let date = regex.new("(\\d+)/(\\d+)/(\\d+)").unwrap()
+    var out: [u8; >..] = []
+    assert(date.replace(&mut out, "on 12/25/2024 and 1/2/2025.", "$3-$1-$2") == 2)
+    assert(str.eq(&out, "on 2024-12-25 and 2025-1-2."))
+    let x = regex.new("x*").unwrap()
+    var e: [u8; >..] = []
+    assert(x.replace(&mut e, "abc", "-") == 4 && str.eq(&e, "-a-b-c-"))
+    let d = regex.new("\\d").unwrap()
+    var cost: [u8; >..] = []
+    assert(d.replace(&mut cost, "a1", "$$$0") == 1 && str.eq(&cost, "a$1"))
+    var same: [u8; >..] = []
+    assert(d.replace(&mut same, "abc", "!") == 0 && str.eq(&same, "abc"))
+}
+
+#[test]
+fn errors() {
+    assert(re_refuses("(", regex.Error.Unclosed) && re_refuses("[ab", regex.Error.Unclosed))
+    assert(re_refuses("a)", regex.Error.Syntax) && re_refuses("*a", regex.Error.Syntax))
+    assert(re_refuses("a**", regex.Error.Syntax) && re_refuses("a|*", regex.Error.Syntax))
+    assert(re_refuses("\\q", regex.Error.Syntax) && re_refuses("a\\", regex.Error.Syntax))
+    assert(re_refuses("[z-a]", regex.Error.Syntax) && re_refuses("\\x4", regex.Error.Syntax))
+    assert(re_refuses("a{3,2}", regex.Error.Repeat) && re_refuses("a{256}", regex.Error.Repeat))
+    assert(re_refuses("a{x}", regex.Error.Repeat) && re_refuses("a{2", regex.Error.Repeat))
+    assert(re_refuses("a{200}", regex.Error.TooBig))
+    assert(re_refuses("((((((((((((((((((((((((((((((((a))))))))))))))))))))))))))))))))", regex.Error.TooDeep))
+    match regex.compile(n = 4, "abcd") {
+        Ok(_) => assert(false),
+        Err(e) => assert(e == regex.Error.TooBig),
+    }
+    match regex.compile(n = 256, "a{200}") {
+        Ok(re) => {
+            let text: [u8; 201] = [b'a'; 201]
+            assert(re.full_match(&text[0..200]))
+            assert(!re.full_match(&text[0..199]) && !re.full_match(&text))
+        }
+        Err(_) => assert(false),
+    }
+}
+
+#[test]
+fn linear_on_a_pathological_pattern() {
+    // (a?){n}a{n} against a^n takes a backtracker 2^n steps; here one pass
+    let re = regex.compile(n = 128, "(?:a?){30}a{30}").unwrap()
+    let text = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert(re.full_match(text))
+    let evil = regex.new("(a+)+b").unwrap()
+    assert(!evil.is_match("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+}

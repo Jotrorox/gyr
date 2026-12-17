@@ -1167,6 +1167,175 @@ bb40:
   ret
 }
 
+fn fmt.pad_of(%0 ret: &mut ram Pad sret, %1 s: &ram [u8], %2 align: u8, %3 width: u8, %4 plus: bool) -> Pad {
+  var %5 neg: bool
+  var %13 more: bool
+  var %25 len: usize
+  var %29 want: usize
+  var %31 pad: usize
+  slot $0 p: Pad
+bb0:
+  %7: usize = len %1
+  %8: bool = gt %7, 0
+  %6: bool = copy %8
+  cbr %6, bb1, bb2
+bb1:
+  %9: usize = len %1
+  check_lt 0, %9 @420:30
+  %10: &ram u8 = elem %1, 0
+  %11: u8 = load.ram %10
+  %12: bool = eq %11, 45
+  %6: bool = copy %12
+  br bb2
+bb2:
+  %5: bool = copy %6
+  %15: bool = copy %4
+  cbr %15, bb3, bb4
+bb3:
+  %16: bool = not %5
+  %15: bool = copy %16
+  br bb4
+bb4:
+  %14: bool = copy %15
+  cbr %14, bb5, bb8
+bb5:
+  %18: usize = len %1
+  %19: bool = gt %18, 0
+  %17: bool = copy %19
+  cbr %17, bb6, bb7
+bb6:
+  %20: usize = len %1
+  check_lt 0, %20 @421:49
+  %21: &ram u8 = elem %1, 0
+  %22: u8 = load.ram %21
+  %23: bool = eq %22, 78
+  %17: bool = copy %23
+  br bb7
+bb7:
+  %24: bool = not %17
+  %14: bool = copy %24
+  br bb8
+bb8:
+  %13: bool = copy %14
+  %26: usize = len %1
+  cbr %13, bb9, bb10
+bb9:
+  %27: usize = copy 1
+  br bb11
+bb10:
+  %27: usize = copy 0
+  br bb11
+bb11:
+  check_add %26, %27 : usize @422:15
+  %28: usize = add %26, %27
+  %25: usize = copy %28
+  %30: usize = cast %3
+  %29: usize = copy %30
+  %32: bool = lt %25, %29
+  cbr %32, bb12, bb13
+bb12:
+  check_sub %29, %25 : usize @424:31
+  %33: usize = sub %29, %25
+  %31: usize = copy %33
+  br bb14
+bb13:
+  %31: usize = copy 0
+  br bb14
+bb14:
+  %34: &mut ram Pad = addr $0
+  %35: &mut ram usize = field %34, left
+  store.ram %35, 0
+  %36: &mut ram usize = field %34, sign
+  store.ram %36, 0
+  %37: &mut ram bool = field %34, plus
+  store.ram %37, %13
+  %38: &mut ram usize = field %34, mid
+  store.ram %38, 0
+  %39: &mut ram usize = field %34, right
+  store.ram %39, 0
+  %40: bool = eq %2, 60
+  cbr %40, bb15, bb16
+bb15:
+  %41: &mut ram usize = field %34, right
+  store.ram %41, %31
+  br bb24
+bb16:
+  %42: bool = eq %2, 94
+  cbr %42, bb17, bb18
+bb17:
+  %43: &mut ram usize = field %34, left
+  %44: usize = div %31, 2
+  store.ram %43, %44
+  %45: &mut ram usize = field %34, right
+  %46: usize = div %31, 2
+  check_sub %31, %46 : usize @430:19
+  %47: usize = sub %31, %46
+  store.ram %45, %47
+  br bb24
+bb18:
+  %48: bool = eq %2, 61
+  cbr %48, bb19, bb23
+bb19:
+  %49: &mut ram usize = field %34, sign
+  cbr %5, bb20, bb21
+bb20:
+  %50: usize = copy 1
+  br bb22
+bb21:
+  %50: usize = copy 0
+  br bb22
+bb22:
+  store.ram %49, %50
+  %51: &mut ram usize = field %34, mid
+  store.ram %51, %31
+  br bb24
+bb23:
+  %52: &mut ram usize = field %34, left
+  store.ram %52, %31
+  br bb24
+bb24:
+  memcpy.ram %0, %34 : Pad
+  ret
+}
+
+fn fmt.add_padded(%0 w: &mut ram Writer, %1 s: &ram [u8], %2 fill: u8, %3 align: u8, %4 width: u8, %5 plus: bool) {
+  slot $0 p: Pad
+bb0:
+  %6: &mut ram Pad = addr $0
+  call @fmt.pad_of(%1, %3, %4, %5) -> [%6]
+  %7: &mut ram usize = field %6, left
+  %8: usize = load.ram %7
+  call @fmt.put_pad(%0, %2, %8)
+  %9: usize = len %1
+  %10: &mut ram usize = field %6, sign
+  %11: usize = load.ram %10
+  check_le %11, %9 @444:17
+  %12: &ram [u8] = mkslice %1, 0, %11
+  call @fmt.add_str(%0, %12)
+  %13: &mut ram bool = field %6, plus
+  %14: bool = load.ram %13
+  cbr %14, bb1, bb2
+bb1:
+  call @fmt.put(%0, 43)
+  br bb2
+bb2:
+  %15: &mut ram usize = field %6, mid
+  %16: usize = load.ram %15
+  call @fmt.put_pad(%0, %2, %16)
+  %17: &mut ram usize = field %6, sign
+  %18: usize = load.ram %17
+  %19: usize = len %1
+  %20: usize = len %1
+  check_le %18, %20 @447:17
+  check_le %20, %19 @447:17
+  %21: &ram [u8] = mkslice %1, %18, %20
+  call @fmt.add_str(%0, %21)
+  %22: &mut ram usize = field %6, right
+  %23: usize = load.ram %22
+  call @fmt.put_pad(%0, %2, %23)
+  ret
+}
+
 fn hal.traits.bytes_addr(%0 s: &ram [u8]) -> u32 {
 bb0:
   %1: usize = len %0

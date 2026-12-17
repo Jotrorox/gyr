@@ -1517,8 +1517,12 @@ static struct node *arg_for(struct node *x, struct node *fn, uint32_t i)
 	struct node *callee = unparen(x->a), *base = callee;
 	if (base && base->kind == N_INST)
 		base = unparen(base->a);
+	/* x.f(args): the receiver is f's first parameter, `self` or a
+	 * parameter of x's type (re.replace(&mut out, …)), as ir_lower's
+	 * method calls pass it; T.f(args) on a type is no method call */
 	int method = base && base->kind == N_MEMBER && !base->decl && fn->n &&
-		     (fn->list[0]->flags & NF_SELF);
+		     ((fn->list[0]->flags & NF_SELF) ||
+		      (base->a && base->a->ty && base->a->ty != t_type && base->a->ty != t_error));
 	if (method) {
 		if (i == 0)
 			return base->a;

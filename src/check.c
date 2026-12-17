@@ -903,6 +903,22 @@ static const char *format_arg(struct tc *c, struct node **arg, struct type *t,
 	int plain = spec->kind == 'd' && spec->width == 0 && spec->prec < 0;
 	err[0] = 0;
 	*nout = 1;
+	if (spec->plus && (t->kind == TY_BOOL || (s && s->kind == TY_ARRAY && s->a == t_u8))) {
+		snprintf(err, errlen, "'+' requires a numeric argument, found %s", tys(t));
+		return NULL;
+	}
+	if (spec->kind == 'e' || spec->kind == 'E') {   /* scientific: fmt.float's */
+		if (t->kind != TY_FLOAT) {
+			snprintf(err, errlen, "format specifier ':%c' requires a float, found %s",
+				 spec->kind, tys(t));
+			return NULL;
+		}
+		out[0] = *arg;
+		out[1] = synth_u8(c, spec->prec >= 0 ? (uint32_t)spec->prec : 255u);
+		out[2] = synth_bool(c, spec->kind == 'E', (*arg)->sp);
+		*nout = 3;
+		return t->bits == 64 ? "add_f64_exp" : "add_f32_exp";
+	}
 	if (spec->kind != 'd') {
 		if (spec->prec >= 0) {
 			snprintf(err, errlen, "precision '.%d' cannot be combined with ':%c'",
@@ -1119,6 +1135,7 @@ struct fmt_out {
 	span sp;                   /* the argument's span */
 	uint32_t ntemp;            /* temporaries made */
 	int deep;                  /* FMT_SHOW_DEPTH reported */
+	int inner;                 /* the text an add_aligned pads: leaves go plainly */
 };
 
 struct node_list {
@@ -1243,6 +1260,186 @@ static struct node *fmt_member(struct tc *c, const struct node *v, const char *n
 static int fmt_value(struct tc *c, struct fmt_out *o, struct node_list *out, struct node *v,
 		     struct type *t, const struct fmt_spec *spec, int depth);
 
+/* The std module named exactly name (fmt, not fmt.float). */
+static const struct module *std_mod_named(const struct program *p, const char *name)
+{
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		const struct module *md = p->mods[i];
+		if (md->std && md->name && !strcmp(md->name, name))
+			return md;
+	}
+	return NULL;
+}
+
+/* The function name of module md, or NULL. */
+static struct decl *mod_fn(struct tc *c, const struct module *md, const char *name)
+{
+	struct decl *fd = md ? symtab_get(&md->items, iname(c, name)) : NULL;
+	return fd && fd->kind == DK_FN ? fd : NULL;
+}
+
+/* A leaf whose spec has an alignment, a '+' or ':e' (docs/stdlib.md): its
+ * text made on an fmt.Writer over a buffer of the writer's add_aligned
+ * (FMT_ALIGN_MAX bytes, more than any scalar's text), then padded to the
+ * width with the fill, the sign where '=' puts zeros after it:
+ *
+ *     w.add_aligned(fill, align, width, plus) { t => t.add_i32(v) }
+ *
+ * A string is padded as it is, any length: w.add_padded(s, fill, align,
+ * width, false). Returns 1 after an error (reported). */
+static int fmt_aligned(struct tc *c, struct fmt_out *o, struct node_list *out, struct node *v,
+		       struct type *t, int str, int numeric, const struct fmt_spec *spec, int depth)
+{
+	struct fmt_spec in = *spec;
+	in.width = 0;
+	in.zero = 0;
+	in.align = 0;
+	in.plus = 0;
+	in.fill = ' ';
+	char align = spec->align ? spec->align : numeric ? '>' : '<', fill = spec->fill;
+	if (spec->zero) {   /* {:+05}: the zeros after the sign */
+		align = '=';
+		fill = '0';
+	}
+	struct node *args[6];
+	args[0] = synth_u8(c, (uint8_t)fill);
+	args[1] = synth_u8(c, (uint8_t)align);
+	args[2] = synth_u8(c, spec->width);
+	args[3] = synth_bool(c, spec->plus != 0, o->sp);
+	if (str) {
+		struct node *sargs[6], *arg = v;
+		uint32_t na = 1;
+		char aerr[256];
+		if (!format_arg(c, &arg, t, &in, sargs, &na, aerr, sizeof aerr)) {
+			error_at(o->sp, "format argument %u: %s", o->ai, aerr[0] ? aerr : "not a string");
+			return 1;
+		}
+		struct node *pargs[5] = {sargs[0], args[0], args[1], args[2], args[3]};
+		struct node *e = fmt_emit(c, o, "add_padded", pargs, 5);
+		node_push(c, out, e);
+		return !e;
+	}
+	const struct module *fm = std_mod_named(c->p, "fmt");
+	struct decl *wf = mod_fn(c, fm, "writer");
+	struct type *wft = wf ? decl_type(c, wf) : NULL;
+	if (!wft || wft->kind != TY_FN || !wft->a) {
+		error_at(o->sp, "format argument %u: an alignment, '+' or ':e' needs the module fmt "
+			 "(use fmt)", o->ai);
+		return 1;
+	}
+	char nm[32];
+	snprintf(nm, sizeof nm, "__fmt_t%u", o->ntemp++);
+	struct node *prm = synth(c, N_IDENT, o->sp);
+	struct decl *pd = arena_alloc(&c->p->a, sizeof *pd);
+	memset(pd, 0, sizeof *pd);
+	prm->name = iname(c, nm);
+	pd->kind = DK_PARAM;
+	pd->name = prm->name;
+	pd->sp = o->sp;
+	pd->node = prm;
+	pd->mod = c->mod;
+	prm->decl = pd;
+	struct fmt_out io = {1, NULL, wft->a, prm, o->ai, o->top, o->sp, o->ntemp, o->deep, 1};
+	struct node_list body = {0};
+	int bad = fmt_value(c, &io, &body, v, t, &in, depth);
+	o->ntemp = io.ntemp;
+	o->deep = io.deep;
+	if (bad)
+		return 1;
+	struct node *call = fmt_emit(c, o, "add_aligned", args, 4);
+	if (!call)
+		return 1;
+	struct node *tb = synth(c, N_TRAILING, o->sp);
+	tb->a = fmt_block(c, &body, o->sp);
+	tb->list = arena_alloc(&c->p->a, sizeof *tb->list);
+	tb->list[0] = prm;
+	tb->n = 1;
+	call->b = tb;
+	node_push(c, out, call);
+	return 0;
+}
+
+/* {} of a struct or enum whose module has `display` (and {:?}, `debug`),
+ * or display_<type> (display_date_time for DateTime), taking the value or
+ * a reference to it and giving a Text<n> of the module fmt or a byte
+ * string: let d = display(&v); then its bytes, as a string, padded and
+ * aligned as the spec says. 0: no such function (nothing emitted);
+ * 1: emitted; -1: an error (reported). */
+static int fmt_shown(struct tc *c, struct fmt_out *o, struct node_list *out, struct node *v,
+		     struct type *t, struct type *s, const struct fmt_spec *spec, int depth)
+{
+	if (!s->decl || !s->decl->mod || !s->decl->name)
+		return 0;
+	/* display, or display_date_time for DateTime when its module has
+	 * several types to show (a module has one function of a name) */
+	const char *stem = spec->debug ? "debug" : "display";
+	char nm[96];
+	size_t k = (size_t)snprintf(nm, sizeof nm, "%s_", stem);
+	for (const char *q = s->decl->name; *q && k + 2 < sizeof nm; q++) {
+		int up = *q >= 'A' && *q <= 'Z';
+		if (up && q != s->decl->name && ((q[-1] >= 'a' && q[-1] <= 'z') || (q[-1] >= '0' && q[-1] <= '9')))
+			nm[k++] = '_';
+		nm[k++] = up ? (char)(*q - 'A' + 'a') : *q;
+	}
+	nm[k] = 0;
+	struct decl *fd = NULL;
+	struct type *ft = NULL, *pt = NULL;
+	for (int pass = 0; pass < 2 && !fd; pass++) {
+		struct decl *d = mod_fn(c, s->decl->mod, pass ? nm : stem);
+		struct type *dt = d ? decl_type(c, d) : NULL;
+		if (!dt || dt->kind != TY_FN || dt->n != 1)
+			continue;
+		struct type *ps = strip_refs(dt->list[0]);
+		if (!ps || ps->decl != s->decl)
+			continue;
+		fd = d;
+		ft = dt;
+		pt = dt->list[0];
+	}
+	if (!fd)
+		return 0;
+	struct type *rt = ft->a, *rs = rt ? strip_refs(rt) : NULL;
+	int slice = rt && rt->kind == TY_REF && rs && rs->kind == TY_ARRAY && rs->a == t_u8 &&
+		    !is_seq(rs);
+	if (!slice && (!rt || rt->kind != TY_STRUCT || !rt->name || strcmp(rt->name, "Text") ||
+		       !rt->decl || !rt->decl->mod)) {
+		error_at(o->sp, "format argument %u is %s, whose module's '%s' gives %s; {} takes a "
+			 "fmt.Text<n> or a byte string (&[u8]) from it", o->ai, tys(o->top), fd->name,
+			 rt ? tys(rt) : "nothing");
+		note_at(fd->sp, "'%s' is declared here", fd->name);
+		return -1;
+	}
+	struct decl *bd = slice ? NULL : mod_fn(c, rt->decl->mod, "bytes");
+	struct type *bt = bd ? decl_type(c, bd) : NULL;
+	if (!slice && (!bt || bt->kind != TY_FN || !bt->a))
+		return 0;
+	struct node *arg = v;
+	if (pt->kind == TY_REF && t->kind != TY_REF) {
+		struct node *amp = synth(c, N_UNARY, o->sp);
+		amp->op = TOK_AMP;
+		amp->a = v;
+		arg = amp;
+	}
+	struct node *call = synth(c, N_CALL, o->sp), *fn = synth(c, N_IDENT, o->sp);
+	fn->name = fd->name;
+	fn->decl = fd;
+	call->a = fn;
+	call->list = arena_alloc(&c->p->a, sizeof *call->list);
+	call->list[0] = arg;
+	call->n = 1;
+	struct fmt_spec in = *spec;
+	in.debug = 0;
+	if (slice)   /* the bytes it gives, as they are */
+		return fmt_value(c, o, out, call, rt, &in, depth + 1) ? -1 : 1;
+	struct node *tmp = fmt_local(c, o, "d"), *let_s = synth(c, N_BINDING, o->sp);
+	let_s->op = TOK_KW_LET;
+	let_s->a = tmp;
+	let_s->c = call;
+	node_push(c, out, let_s);
+	struct node *bytes = synth_call(c, tmp, "bytes", NULL, 0, o->sp);
+	return fmt_value(c, o, out, bytes, bt->a, &in, depth + 1) ? -1 : 1;
+}
+
 /* x.is_some() and the like, as a condition. */
 static struct node *fmt_test(struct tc *c, const struct node *v, const char *m, span sp)
 {
@@ -1346,6 +1543,29 @@ static int fmt_value(struct tc *c, struct fmt_out *o, struct node_list *out, str
 		struct type *lt = s;
 		if (str && t->kind == TY_REF)
 			lt = t->a->kind == TY_REF ? s : t;   /* a slice: as it is */
+		if (spec->zero && spec->align) {
+			error_at(o->sp, "format argument %u: '0' cannot be combined with an alignment "
+				 "(write {:0N} or {:%cN})", o->ai, spec->align);
+			return 1;
+		}
+		if (str && spec->debug && spec->align) {
+			error_at(o->sp, "format argument %u: an alignment cannot be combined with ':?' on "
+				 "a string", o->ai);
+			return 1;
+		}
+		if (!o->inner && (spec->align || spec->plus || spec->kind == 'e' || spec->kind == 'E')) {
+			if (spec->plus && (str || s->kind == TY_BOOL)) {
+				error_at(o->sp, "format argument %u: '+' requires a numeric argument, found %s",
+					 o->ai, tys(t));
+				return 1;
+			}
+			if ((spec->kind == 'e' || spec->kind == 'E') && s->kind != TY_FLOAT) {
+				error_at(o->sp, "format argument %u: format specifier ':%c' requires a float, "
+					 "found %s", o->ai, spec->kind, tys(s));
+				return 1;
+			}
+			return fmt_aligned(c, o, out, v, lt, str, s->kind != TY_BOOL && !str, spec, depth);
+		}
 		const char *m = format_arg(c, &arg, lt, spec, args, &na, aerr, sizeof aerr);
 		if (!m) {
 			if (aerr[0])
@@ -1379,6 +1599,11 @@ static int fmt_value(struct tc *c, struct fmt_out *o, struct node_list *out, str
 			 "levels to print (a type that holds itself through a reference cannot be "
 			 "printed whole)", o->ai, tys(o->top), FMT_SHOW_DEPTH);
 		return 1;
+	}
+	if (s->kind == TY_STRUCT || s->kind == TY_ENUM) {   /* the type's own text */
+		int r = fmt_shown(c, o, out, v, t, s, spec, depth);
+		if (r)
+			return r < 0;
 	}
 	int agg = s->kind == TY_TUPLE || s->kind == TY_STRUCT || s->kind == TY_ARRAY ||
 		  s->kind == TY_OPTION || s->kind == TY_RESULT || s->kind == TY_ENUM;
@@ -1649,7 +1874,7 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 		if (k == 1) {
 			piece[0] = piece[pn + 1] = '"';
 			arg = synth_text(c, N_STRING, piece, pn + 2);
-			struct fmt_out o = {tail, bmd, st, prm, ai, NULL, x->sp, 0, 0};
+			struct fmt_out o = {tail, bmd, st, prm, ai, NULL, x->sp, 0, 0, 0};
 			struct node *e = fmt_emit(c, &o, "add_str", &arg, 1);
 			if (!e)
 				bad = 1;
@@ -1676,7 +1901,7 @@ static int format_call(struct tc *c, struct node *x, struct decl *fd, int recv)
 				bad = 1;
 				continue;
 			}
-			struct fmt_out o = {tail, bmd, st, prm, ai, t, arg->sp, ntemp, 0};
+			struct fmt_out o = {tail, bmd, st, prm, ai, t, arg->sp, ntemp, 0, 0};
 			struct node_list l = {0};
 			if (fmt_value(c, &o, &l, arg, t, &spec, 0)) {
 				bad = 1;

@@ -51,6 +51,9 @@ pub fn describe(e: Error) -> &flash [u8] {
     }
 }
 
+// {} of an Error in a format call (docs/stdlib.md, std.fmt): describe's text.
+pub fn display_error(e: Error) -> &flash [u8] { describe(e) }
+
 // What a cached glyph is: a face (font.Font's id), a glyph index, a size
 // in 1/64 pixels per em, and a subpixel offset.
 pub struct Key {

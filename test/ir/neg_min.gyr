@@ -1,0 +1,11 @@
+// gyr: ir --after lower --verify
+// The least i64 written as a literal: 9223372036854775808 negated, which
+// the lowering does in unsigned arithmetic (as a signed negation it would
+// overflow in the compiler itself).
+fn least() -> i64 { -9223372036854775808 }
+
+fn spread(x: i64) -> bool { x == -9223372036854775808 || x == -(9223372036854775807) }
+
+fn main() {
+    assert(least() < 0 && spread(least()))
+}

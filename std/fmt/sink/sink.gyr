@@ -227,3 +227,34 @@ pub fn add_f64_fmt<S: Write>(w: &mut Writer<S>, v: f64, prec: u8, width: u8, zer
     let n = fmt.written(&f)
     add_str(w, &t[0..if n > 64 { 64 } else { n }])
 }
+
+// s padded as fmt.pad_of says ({:<N}, {:>N}, {:^N}, {:+}).
+pub fn add_padded<S: Write>(w: &mut Writer<S>, s: &[u8], fill: u8, align: u8, width: u8, plus: bool) {
+    let p = fmt.pad_of(s, align, width, plus)
+    add_fill(w, fill, p.left)
+    add_str(w, &s[0..p.sign])
+    if p.plus { add_str(w, "+") }
+    add_fill(w, fill, p.mid)
+    add_str(w, &s[p.sign..s.len()])
+    add_fill(w, fill, p.right)
+}
+
+fn add_fill<S: Write>(w: &mut Writer<S>, fill: u8, n: usize) {
+    var i: usize = 0
+    while i < n {
+        if w.n == CHUNK { flush(w) }
+        w.buf[w.n] = fill
+        w.n += 1
+        i += 1
+    }
+}
+
+// The text body writes on an fmt.Writer, padded (a scalar with an
+// alignment, a '+' or ':e').
+pub fn add_aligned<S: Write>(w: &mut Writer<S>, fill: u8, align: u8, width: u8, plus: bool, body: fn(&mut fmt.Writer)) {
+    var t: [u8; 72] = [0; 72]
+    var f = fmt.writer(&mut t)
+    body(&mut f)
+    let n = fmt.written(&f)
+    add_padded(w, &t[0..if n > fmt.ALIGN_MAX { fmt.ALIGN_MAX } else { n }], fill, align, width, plus)
+}

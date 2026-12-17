@@ -1,0 +1,20 @@
+// gyr: check
+// S2: '?' returns only the error. Ok's reference into a local stays in the
+// function when the error holds no reference (Err(e) of a plain enum), so
+// taking a view out of a local buffer with '?' is no escape.
+enum Bad { Short }
+
+fn first(b: &[u8]) -> Result<&[u8], Bad> {
+    if b.len() == 0 { return Err(Bad.Short) }
+    Ok(&b[0..1])
+}
+
+fn count() -> Result<usize, Bad> {
+    let local: [u8; 3] = [1, 2, 3]
+    let a = first(&local)?
+    Ok(a.len())
+}
+
+fn main() {
+    assert(count() == Ok(1))
+}

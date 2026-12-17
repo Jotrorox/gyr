@@ -1,0 +1,8 @@
+# gyr: sim cursor.gyr
+# `got` (at 0x0060: its length, then its bytes) holds the packet the
+# Deframer found: its length 10, 0x1234 big-endian, 0xA1B2C3D4 little-
+# endian, -3, and 300 as a varint (0xac 0x02); every check runs (`checks`)
+# and none fails.
+expect stop break
+expect mem 0x0060 10 10 0x12 0x34 0xd4 0xc3 0xb2 0xa1 0xfd 0xac 0x02
+expect mem 0x006d 8 0

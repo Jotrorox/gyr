@@ -1,0 +1,14 @@
+# str.regex's tests on the RP2040: the compiler, the Pike VM, captures,
+# every match and replace; in the simulator, and natively with gyr test
+# --host. A Regex<n> with its thread lists lives on the data stack.
+[project]
+name = "regex_tests"
+
+[target]
+device = "rp2040"
+
+[memory]
+data = "4 KB"
+
+[build]
+mono_budget = 6144

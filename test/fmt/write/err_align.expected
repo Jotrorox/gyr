@@ -1,0 +1,27 @@
+--- stderr
+err_align.gyr:15:41: error: format argument 1: '0' cannot be combined with an alignment (write {:0N} or {:<N})
+  15 |     let _ = fmt.write(&mut b, "{:<05}", v)
+     |                                         ^
+err_align.gyr:17:39: error: format argument 1: '+' requires a numeric argument, found &flash [u8]
+  17 |     let _ = fmt.write(&mut b, "{:+}", "hi")
+     |                                       ^~~~
+err_align.gyr:19:39: error: format argument 1: '+' requires a numeric argument, found bool
+  19 |     let _ = fmt.write(&mut b, "{:+}", true)
+     |                                       ^~~~
+err_align.gyr:21:39: error: format argument 1: format specifier ':e' requires a float, found u16
+  21 |     let _ = fmt.write(&mut b, "{:e}", v)
+     |                                       ^
+err_align.gyr:23:41: error: format argument 1: an alignment cannot be combined with ':?' on a string
+  23 |     let _ = fmt.write(&mut b, "{:>8?}", "hi")
+     |                                         ^~~~
+err_align.gyr:25:37: error: format argument 1 is Q, whose module's 'display' gives u8; {} takes a fmt.Text<n> or a byte string (&[u8]) from it
+  25 |     let _ = fmt.write(&mut b, "{}", Q { v: 1 })
+     |                                     ^~~~~~~~~~
+err_align.gyr:9:4: note: 'display' is declared here
+   9 | fn display(q: &Q) -> u8 { q.v }
+     |    ^~~~~~~
+err_align.gyr:28:31: error: '{' at byte 0 of the format string starts no placeholder: write {}, {:?}, {:x}, {:X}, {:b}, {:e}, {:0N}, {:.N}, {:+}, or an alignment {:<N}, {:>N}, {:^N} (a fill byte before it: {:*^N}), and {{ for a brace
+  28 |     let _ = fmt.write(&mut b, "{:}^5}", v)
+     |                               ^~~~~~~~
+7 errors generated.
+--- exit 1

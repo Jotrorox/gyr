@@ -1,0 +1,40 @@
+// std.time's values in a format call (docs/stdlib.md, std.fmt): {} of a
+// DateTime, Date, Time, Timestamp, SignedDuration, Weekday or Error, as
+// the module's display_* functions give them.
+use fmt
+use str
+use time
+
+fn shows(r: Result<usize, fmt.Full>, b: &[u8], want: &[u8]) -> bool {
+    match r {
+        Ok(n) => str.eq(&b[0..n], want),
+        Err(_) => false,
+    }
+}
+
+#[test]
+fn dates_and_times() {
+    var b: [u8; 64] = [0; 64]
+    let dt = time.from_unix(1700000000)
+    assert(shows(fmt.write(&mut b, "{}", dt), &b, "2023-11-14T22:13:20Z"))
+    assert(shows(fmt.write(&mut b, "{} | {}", time.date_of(dt), time.time_of(dt)), &b,
+        "2023-11-14 | 22:13:20"))
+    let t = time.Time { hour: 9, minute: 5, second: 0, nanos: 250_000_000 }
+    assert(shows(fmt.write(&mut b, "[{:>12}]", t), &b, "[ 09:05:00.25]"))
+    let off = time.DateTime { year: 2024, month: 2, day: 29, hour: 23, minute: 0, second: 1,
+        nanos: 0, offset_minutes: 90 }
+    assert(shows(fmt.write(&mut b, "{}", off), &b, "2024-02-29T23:00:01+01:30"))
+    let bad = time.Date { year: 2023, month: 13, day: 1 }
+    assert(shows(fmt.write(&mut b, "{}", bad), &b, "invalid"))
+    assert(shows(fmt.write(&mut b, "{}", time.from_unix_secs(0)), &b, "1970-01-01T00:00:00Z"))
+}
+
+#[test]
+fn durations_weekdays_and_errors() {
+    var b: [u8; 64] = [0; 64]
+    assert(shows(fmt.write(&mut b, "{} {}", time.signed_millis(-1500), time.signed_secs(150)), &b,
+        "-1.5s 2m30s"))
+    assert(shows(fmt.write(&mut b, "{:<5}|", time.weekday(1970, 1, 1)), &b, "Thu  |"))
+    assert(shows(fmt.write(&mut b, "error: {}", time.Error.Short), &b,
+        "error: output buffer too short"))
+}

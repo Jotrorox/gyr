@@ -10,6 +10,9 @@
 //     var hdr: [u8; time.HTTP_DATE_LEN] = [0; time.HTTP_DATE_LEN]
 //     let m = time.format_http_date(dt, &mut hdr)?       // "Tue, 14 Nov 2023 22:13:20 GMT"
 //     let d = time.parse_duration("2m30s")?              // 150.s()
+//     fmt.println("now {}, {}", dt, time.weekday(2023, 11, 14))   // a format call's {}
+
+use fmt
 
 pub const NANOS_PER_MICRO: u64 = 1_000
 pub const NANOS_PER_MILLI: u64 = 1_000_000
@@ -1093,4 +1096,57 @@ pub fn parse_duration(s: &[u8]) -> Result<Duration, Error> {
         }
     }
     Ok(total_ns.ns())
+}
+
+// ---- {} in a format call (docs/stdlib.md, std.fmt) ------------------------------
+//
+// fmt.println("{} {}", dt, e) prints a DateTime as RFC 3339 and an Error as
+// describe says; a Date, Time or Timestamp likewise. A value outside what
+// RFC 3339 can write (a year past 9999, a 13th month) prints as "invalid".
+
+fn shown<n: usize>(r: Result<usize, Error>, b: &[u8]) -> fmt.Text<n> {
+    match r {
+        Ok(k) => fmt.text_of(&b[0..k]),
+        Err(_) => fmt.text_of("invalid"),
+    }
+}
+
+pub fn display_error(e: Error) -> &flash [u8] { describe(e) }
+
+pub fn display_weekday(w: Weekday) -> &flash [u8] { weekday_name(w) }
+
+// 2023-11-14
+pub fn display_date(d: Date) -> fmt.Text<10> {
+    var b: [u8; 10] = [0; 10]
+    shown(n = 10, format_date(d, &mut b), &b)
+}
+
+// 22:13:20, or 22:13:20.5 with its fraction as short as it can be
+pub fn display_time(t: Time) -> fmt.Text<18> {
+    var b: [u8; 18] = [0; 18]
+    shown(n = 18, format_time(t, &mut b), &b)
+}
+
+// 2023-11-14T22:13:20Z, or 2023-11-14T23:13:20.25+01:00
+pub fn display_date_time(dt: DateTime) -> fmt.Text<35> {
+    var b: [u8; 35] = [0; 35]
+    shown(n = 35, format_rfc3339(dt, &mut b), &b)
+}
+
+// the UTC date and time it is, as a DateTime prints
+pub fn display_timestamp(ts: Timestamp) -> fmt.Text<35> { display_date_time(from_timestamp(ts)) }
+
+// as format_duration writes it, with a '-' when it is negative ("-1.5s")
+pub fn display_signed_duration(d: SignedDuration) -> fmt.Text<33> {
+    var b: [u8; 33] = [0; 33]
+    let neg = is_negative(d)
+    let at: usize = if neg { 1 } else { 0 }
+    b[0] = 45
+    match signed_to_duration(signed_abs(d)) {
+        Some(u) => match format_duration(u, &mut b[at..33]) {
+            Ok(k) => fmt.text_of(n = 33, &b[0..at + k]),
+            Err(_) => fmt.text_of(n = 33, "invalid"),
+        },
+        None => fmt.text_of(n = 33, "invalid"),
+    }
 }

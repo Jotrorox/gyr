@@ -1,0 +1,6 @@
+test      exp.gyr (rp2350, 3 tests, 24102 bytes of flash)
+ok        f32_shortest   1015071 cycles
+ok        f32_precision  978985 cycles
+ok        f32_padded     1081823 cycles
+result    3 passed, 0 failed
+--- exit 0

@@ -51,6 +51,9 @@ pub fn describe(f: Fault) -> &flash [u8] {
     }
 }
 
+// {} of a Fault in a format call (docs/stdlib.md, std.fmt): describe's text.
+pub fn display_fault(f: Fault) -> &flash [u8] { describe(f) }
+
 // The 1-based line and byte column of offset at in text.
 pub fn line_col(text: &[u8], at: usize) -> (usize, usize) {
     var line: usize = 1

@@ -9,6 +9,18 @@
 //     let f = bytes.frame(sample.to_bytes())       // COBS, CRC-8, delimiter
 //     var framed = bytes.Framed(&mut rx, max = 32)
 //     let frame = await framed.next()              // the next good frame
+//     var d = bytes.deframer(max = 32)             // frames from any source,
+//     if d.feed(b) { use(d.received()) }           // one byte at a time
+//
+//     var r = bytes.reader(&packet)                // sequential parsing
+//     let kind = r.read_u8()?                      // Err(Short) past the end
+//     let len = r.read_u16be()?
+//     let body = r.read_bytes(len as usize)?       // a view, no copy
+//     var w = bytes.writer(&mut out)               // and writing
+//     w.write_u16be(len)?
+//     w.write_bytes(body)?
+//     send(w.written())
+//     let crc = bytes.get_u32le(&trailer, 0)       // one value at an offset
 //
 // v.to_bytes() is a built-in method of every wire value of fixed size: its
 // bytes, a [u8; size] (docs/bytes.md §2).
@@ -22,8 +34,23 @@ pub enum Error {
     Length,   // a [T; ..N] whose length is beyond N
     Link,     // a relative link outside its array, or not on an element
     Null,     // a zero link where the type has no ?
-    Varint,   // a varint longer than 32 bits, or not in its shortest form
+    Varint,   // a varint longer than its type, or not in its shortest form
 }
+
+// What went wrong, in a few words.
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.Short => "too few bytes",
+        Error.Tag => "a tag that names no variant",
+        Error.Length => "a length beyond its array",
+        Error.Link => "a link outside its array",
+        Error.Null => "a null link where none may be",
+        Error.Varint => "a varint too long or not in its shortest form",
+    }
+}
+
+// `{}` of an Error: describe's words.
+pub fn display_error(e: Error) -> &flash [u8] { describe(e) }
 
 // ---- from_bytes ------------------------------------------------------------
 
@@ -102,6 +129,340 @@ pub fn get_varint(data: &[u8]) -> Result<Varint, Error> {
     }
     Err(Error.Short)
 }
+
+// The same coding for 64 bits (protobuf's uint64, 1 to 10 bytes).
+pub struct Varint64 { pub value: u64, pub len: usize }
+
+// How many bytes the 64-bit coding of v takes.
+pub fn varint64_len(v: u64) -> usize {
+    var n: usize = 1
+    var x = v
+    while x >= 0x80 {
+        x = x >> 7
+        n += 1
+    }
+    n
+}
+
+// Appends the 64-bit coding of v to out, or Err(Short), out unchanged.
+pub fn put_varint64<N: usize>(out: &mut [u8; ..N], v: u64) -> Result<(), Error> {
+    if out.len() + varint64_len(v) > N {
+        return Err(Error.Short)
+    }
+    var x = v
+    while x >= 0x80 {
+        out.push((x as u8) | 0x80)
+        x = x >> 7
+    }
+    out.push(x as u8)
+    Ok(())
+}
+
+// The 64-bit varint whose coding starts data, by get_varint's rules: one
+// coding per value, none longer than 64 bits.
+pub fn get_varint64(data: &[u8]) -> Result<Varint64, Error> {
+    var x: u64 = 0
+    var shift: u8 = 0
+    for i in 0..data.len() {
+        let b = data[i]
+        if shift == 63 && b > 0x01 {
+            return Err(Error.Varint)
+        }
+        x = x | (((b & 0x7f) as u64) << shift)
+        if b & 0x80 == 0 {
+            if b == 0 && i > 0 {
+                return Err(Error.Varint)
+            }
+            return Ok(Varint64 { value: x, len: i + 1 })
+        }
+        shift = shift + 7
+    }
+    Err(Error.Short)
+}
+
+// Zigzag coding (protobuf's sint32 and sint64): a signed value as an
+// unsigned one whose varint is short when the value is near 0, either
+// side: 0, -1, 1, -2, 2 become 0, 1, 2, 3, 4.
+pub fn zigzag(v: i32) -> u32 {
+    let u = v as u32
+    if v < 0 { (u << 1) ^ 0xFFFF_FFFF } else { u << 1 }
+}
+
+// The value whose zigzag coding is u.
+pub fn unzigzag(u: u32) -> i32 {
+    let half = (u >> 1) as i32
+    if u & 1 != 0 { half ^ -1 } else { half }
+}
+
+// zigzag for 64 bits.
+pub fn zigzag64(v: i64) -> u64 {
+    let u = v as u64
+    if v < 0 { (u << 1) ^ 0xFFFF_FFFF_FFFF_FFFF } else { u << 1 }
+}
+
+// unzigzag for 64 bits.
+pub fn unzigzag64(u: u64) -> i64 {
+    let half = (u >> 1) as i64
+    if u & 1 != 0 { half ^ -1 } else { half }
+}
+
+// ---- integers at an offset -------------------------------------------------
+
+// The integer whose bytes start b[at], least (le) or most (be)
+// significant byte first; an index past b's end traps, as b[at] would.
+// The u16be family of types holds such bytes in a struct (docs/bytes.md
+// §4); these read and write them in any buffer.
+pub fn get_u16le(b: &[u8], at: usize) -> u16 { b[at] as u16 | (b[at + 1] as u16) << 8 }
+pub fn get_u16be(b: &[u8], at: usize) -> u16 { (b[at] as u16) << 8 | b[at + 1] as u16 }
+pub fn get_u32le(b: &[u8], at: usize) -> u32 { get_u16le(b, at) as u32 | (get_u16le(b, at + 2) as u32) << 16 }
+pub fn get_u32be(b: &[u8], at: usize) -> u32 { (get_u16be(b, at) as u32) << 16 | get_u16be(b, at + 2) as u32 }
+pub fn get_u64le(b: &[u8], at: usize) -> u64 { get_u32le(b, at) as u64 | (get_u32le(b, at + 4) as u64) << 32 }
+pub fn get_u64be(b: &[u8], at: usize) -> u64 { (get_u32be(b, at) as u64) << 32 | get_u32be(b, at + 4) as u64 }
+pub fn get_i16le(b: &[u8], at: usize) -> i16 { get_u16le(b, at) as i16 }
+pub fn get_i16be(b: &[u8], at: usize) -> i16 { get_u16be(b, at) as i16 }
+pub fn get_i32le(b: &[u8], at: usize) -> i32 { get_u32le(b, at) as i32 }
+pub fn get_i32be(b: &[u8], at: usize) -> i32 { get_u32be(b, at) as i32 }
+pub fn get_i64le(b: &[u8], at: usize) -> i64 { get_u64le(b, at) as i64 }
+pub fn get_i64be(b: &[u8], at: usize) -> i64 { get_u64be(b, at) as i64 }
+
+// Writes v's bytes at b[at], in get's order.
+pub fn set_u16le(b: &mut [u8], at: usize, v: u16) {
+    b[at] = v as u8
+    b[at + 1] = (v >> 8) as u8
+}
+pub fn set_u16be(b: &mut [u8], at: usize, v: u16) {
+    b[at] = (v >> 8) as u8
+    b[at + 1] = v as u8
+}
+pub fn set_u32le(b: &mut [u8], at: usize, v: u32) {
+    set_u16le(b, at, v as u16)
+    set_u16le(b, at + 2, (v >> 16) as u16)
+}
+pub fn set_u32be(b: &mut [u8], at: usize, v: u32) {
+    set_u16be(b, at, (v >> 16) as u16)
+    set_u16be(b, at + 2, v as u16)
+}
+pub fn set_u64le(b: &mut [u8], at: usize, v: u64) {
+    set_u32le(b, at, v as u32)
+    set_u32le(b, at + 4, (v >> 32) as u32)
+}
+pub fn set_u64be(b: &mut [u8], at: usize, v: u64) {
+    set_u32be(b, at, (v >> 32) as u32)
+    set_u32be(b, at + 4, v as u32)
+}
+pub fn set_i16le(b: &mut [u8], at: usize, v: i16) { set_u16le(b, at, v as u16) }
+pub fn set_i16be(b: &mut [u8], at: usize, v: i16) { set_u16be(b, at, v as u16) }
+pub fn set_i32le(b: &mut [u8], at: usize, v: i32) { set_u32le(b, at, v as u32) }
+pub fn set_i32be(b: &mut [u8], at: usize, v: i32) { set_u32be(b, at, v as u32) }
+pub fn set_i64le(b: &mut [u8], at: usize, v: i64) { set_u64le(b, at, v as u64) }
+pub fn set_i64be(b: &mut [u8], at: usize, v: i64) { set_u64be(b, at, v as u64) }
+
+// ---- Reader: sequential, bounds-checked parsing ------------------------------
+
+// A cursor over bytes the caller owns: each read takes the next bytes and
+// moves past them, or gives Err(Short) and moves nowhere when too few are
+// left, so `?` ends a parse at the first short field and no read traps.
+// Nothing is copied: read_bytes gives a view into the data.
+pub struct Reader {
+    data: &[u8],
+    pos: usize,
+}
+
+// A Reader at the start of data.
+pub fn reader(data: &[u8]) -> Reader { Reader { data: data, pos: 0 } }
+
+// How many bytes have been read.
+pub fn position(r: &Reader) -> usize { r.pos }
+
+// How many bytes are left.
+pub fn remaining(r: &Reader) -> usize { r.data.len() - r.pos }
+
+// The bytes not yet read.
+pub fn rest(r: &Reader) -> &[u8] { &r.data[r.pos..r.data.len()] }
+
+// No bytes are left.
+pub fn is_done(r: &Reader) -> bool { r.pos == r.data.len() }
+
+// The next byte without reading it, or None at the end.
+pub fn peek(r: &Reader) -> Option<u8> {
+    if r.pos < r.data.len() { Some(r.data[r.pos]) } else { None }
+}
+
+// Moves past n bytes, or Err(Short).
+pub fn skip(r: &mut Reader, n: usize) -> Result<(), Error> {
+    let _ = take(r, n)?
+    Ok(())
+}
+
+// Where the next n bytes start, after moving past them; or Err(Short).
+fn take(r: &mut Reader, n: usize) -> Result<usize, Error> {
+    if n > r.data.len() - r.pos { return Err(Error.Short) }
+    let at = r.pos
+    r.pos = at + n
+    Ok(at)
+}
+
+// The next n bytes, a view into the data.
+pub fn read_bytes(r: &mut Reader, n: usize) -> Result<&[u8], Error> {
+    let at = take(r, n)?
+    Ok(&r.data[at..at + n])
+}
+
+// Copies the next out.len() bytes into out.
+pub fn read_into(r: &mut Reader, out: &mut [u8]) -> Result<(), Error> {
+    let at = take(r, out.len())?
+    for i in 0..out.len() { out[i] = r.data[at + i] }
+    Ok(())
+}
+
+// The bytes up to the next byte equal to end, which is read and not part
+// of them (a NUL-ended name, a line); Err(Short), nothing read, when no
+// byte is.
+pub fn read_until(r: &mut Reader, end: u8) -> Result<&[u8], Error> {
+    var i = r.pos
+    while i < r.data.len() {
+        if r.data[i] == end {
+            let at = r.pos
+            r.pos = i + 1
+            return Ok(&r.data[at..i])
+        }
+        i += 1
+    }
+    Err(Error.Short)
+}
+
+pub fn read_u8(r: &mut Reader) -> Result<u8, Error> { Ok(r.data[take(r, 1)?]) }
+pub fn read_i8(r: &mut Reader) -> Result<i8, Error> { Ok(r.data[take(r, 1)?] as i8) }
+pub fn read_u16le(r: &mut Reader) -> Result<u16, Error> { Ok(get_u16le(r.data, take(r, 2)?)) }
+pub fn read_u16be(r: &mut Reader) -> Result<u16, Error> { Ok(get_u16be(r.data, take(r, 2)?)) }
+pub fn read_u32le(r: &mut Reader) -> Result<u32, Error> { Ok(get_u32le(r.data, take(r, 4)?)) }
+pub fn read_u32be(r: &mut Reader) -> Result<u32, Error> { Ok(get_u32be(r.data, take(r, 4)?)) }
+pub fn read_u64le(r: &mut Reader) -> Result<u64, Error> { Ok(get_u64le(r.data, take(r, 8)?)) }
+pub fn read_u64be(r: &mut Reader) -> Result<u64, Error> { Ok(get_u64be(r.data, take(r, 8)?)) }
+pub fn read_i16le(r: &mut Reader) -> Result<i16, Error> { Ok(get_i16le(r.data, take(r, 2)?)) }
+pub fn read_i16be(r: &mut Reader) -> Result<i16, Error> { Ok(get_i16be(r.data, take(r, 2)?)) }
+pub fn read_i32le(r: &mut Reader) -> Result<i32, Error> { Ok(get_i32le(r.data, take(r, 4)?)) }
+pub fn read_i32be(r: &mut Reader) -> Result<i32, Error> { Ok(get_i32be(r.data, take(r, 4)?)) }
+pub fn read_i64le(r: &mut Reader) -> Result<i64, Error> { Ok(get_i64le(r.data, take(r, 8)?)) }
+pub fn read_i64be(r: &mut Reader) -> Result<i64, Error> { Ok(get_i64be(r.data, take(r, 8)?)) }
+
+// The next varint (get_varint's rules): Err(Short) or Err(Varint), nothing
+// read, when it is not one.
+pub fn read_varint(r: &mut Reader) -> Result<u32, Error> {
+    let v = get_varint(rest(r))?
+    r.pos += v.len
+    Ok(v.value)
+}
+
+// The next 64-bit varint.
+pub fn read_varint64(r: &mut Reader) -> Result<u64, Error> {
+    let v = get_varint64(rest(r))?
+    r.pos += v.len
+    Ok(v.value)
+}
+
+// The next varint, zigzag-coded (protobuf's sint32).
+pub fn read_zigzag(r: &mut Reader) -> Result<i32, Error> { Ok(unzigzag(read_varint(r)?)) }
+
+// The next 64-bit varint, zigzag-coded (sint64).
+pub fn read_zigzag64(r: &mut Reader) -> Result<i64, Error> { Ok(unzigzag64(read_varint64(r)?)) }
+
+// ---- Writer: sequential, bounds-checked building -----------------------------
+
+// A cursor that fills a buffer the caller owns from its start: each write
+// puts its bytes after the last, or gives Err(Short) and writes nothing
+// when they do not fit.
+pub struct Writer {
+    buf: &mut [u8],
+    len: usize,
+}
+
+// A Writer at the start of buf.
+pub fn writer(buf: &mut [u8]) -> Writer { Writer { buf: buf, len: 0 } }
+
+// The bytes written so far.
+pub fn written(w: &Writer) -> &[u8] { &w.buf[0..w.len] }
+
+// The bytes written so far, to change in place: a length or a checksum
+// that is known only at the end (reserve its room first, then set it with
+// set_u16be and the like).
+pub fn written_mut(w: &mut Writer) -> &mut [u8] { &mut w.buf[0..w.len] }
+
+// How many more bytes fit.
+pub fn room(w: &Writer) -> usize { w.buf.len() - w.len }
+
+// Where the next n bytes go, after counting them written; or Err(Short).
+fn grab(w: &mut Writer, n: usize) -> Result<usize, Error> {
+    if n > w.buf.len() - w.len { return Err(Error.Short) }
+    let at = w.len
+    w.len = at + n
+    Ok(at)
+}
+
+// Writes n zero bytes and gives where they start, for a field to set
+// later through written_mut.
+pub fn reserve(w: &mut Writer, n: usize) -> Result<usize, Error> {
+    let at = grab(w, n)?
+    for i in 0..n { w.buf[at + i] = 0 }
+    Ok(at)
+}
+
+pub fn write_bytes(w: &mut Writer, b: &[u8]) -> Result<(), Error> {
+    let at = grab(w, b.len())?
+    for i in 0..b.len() { w.buf[at + i] = b[i] }
+    Ok(())
+}
+
+pub fn write_u8(w: &mut Writer, v: u8) -> Result<(), Error> {
+    let at = grab(w, 1)?
+    w.buf[at] = v
+    Ok(())
+}
+pub fn write_i8(w: &mut Writer, v: i8) -> Result<(), Error> { write_u8(w, v as u8) }
+pub fn write_u16le(w: &mut Writer, v: u16) -> Result<(), Error> { Ok(set_u16le(w.buf, grab(w, 2)?, v)) }
+pub fn write_u16be(w: &mut Writer, v: u16) -> Result<(), Error> { Ok(set_u16be(w.buf, grab(w, 2)?, v)) }
+pub fn write_u32le(w: &mut Writer, v: u32) -> Result<(), Error> { Ok(set_u32le(w.buf, grab(w, 4)?, v)) }
+pub fn write_u32be(w: &mut Writer, v: u32) -> Result<(), Error> { Ok(set_u32be(w.buf, grab(w, 4)?, v)) }
+pub fn write_u64le(w: &mut Writer, v: u64) -> Result<(), Error> { Ok(set_u64le(w.buf, grab(w, 8)?, v)) }
+pub fn write_u64be(w: &mut Writer, v: u64) -> Result<(), Error> { Ok(set_u64be(w.buf, grab(w, 8)?, v)) }
+pub fn write_i16le(w: &mut Writer, v: i16) -> Result<(), Error> { write_u16le(w, v as u16) }
+pub fn write_i16be(w: &mut Writer, v: i16) -> Result<(), Error> { write_u16be(w, v as u16) }
+pub fn write_i32le(w: &mut Writer, v: i32) -> Result<(), Error> { write_u32le(w, v as u32) }
+pub fn write_i32be(w: &mut Writer, v: i32) -> Result<(), Error> { write_u32be(w, v as u32) }
+pub fn write_i64le(w: &mut Writer, v: i64) -> Result<(), Error> { write_u64le(w, v as u64) }
+pub fn write_i64be(w: &mut Writer, v: i64) -> Result<(), Error> { write_u64be(w, v as u64) }
+
+// v's varint coding (1 to 5 bytes).
+pub fn write_varint(w: &mut Writer, v: u32) -> Result<(), Error> {
+    var at = grab(w, varint_len(v as varint))?
+    var x = v
+    while x >= 0x80 {
+        w.buf[at] = (x as u8) | 0x80
+        at += 1
+        x = x >> 7
+    }
+    w.buf[at] = x as u8
+    Ok(())
+}
+
+// v's 64-bit varint coding (1 to 10 bytes).
+pub fn write_varint64(w: &mut Writer, v: u64) -> Result<(), Error> {
+    var at = grab(w, varint64_len(v))?
+    var x = v
+    while x >= 0x80 {
+        w.buf[at] = (x as u8) | 0x80
+        at += 1
+        x = x >> 7
+    }
+    w.buf[at] = x as u8
+    Ok(())
+}
+
+// v zigzag-coded, as a varint (sint32).
+pub fn write_zigzag(w: &mut Writer, v: i32) -> Result<(), Error> { write_varint(w, zigzag(v)) }
+
+// v zigzag-coded, as a 64-bit varint (sint64).
+pub fn write_zigzag64(w: &mut Writer, v: i64) -> Result<(), Error> { write_varint64(w, zigzag64(v)) }
 
 // ---- CRC-8 -----------------------------------------------------------------
 
@@ -182,57 +543,140 @@ pub fn frame<N: usize>(data: [u8; N]) -> [u8; ..N + (N + 1) / 254 + 3] {
     out
 }
 
+// The frame of data, as frame makes it, written by w: for data whose
+// length is known only at run time. Err(Short), nothing written, when w
+// has no room for it; data.len() + (data.len() + 1) / 254 + 3 bytes are
+// always enough.
+pub fn write_frame(w: &mut Writer, data: &[u8]) -> Result<(), Error> {
+    let start = w.len
+    match put_frame(w, data) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            w.len = start
+            Err(e)
+        }
+    }
+}
+
+fn put_frame(w: &mut Writer, data: &[u8]) -> Result<(), Error> {
+    var crc: u8 = 0
+    var at = grab(w, 1)?    // where the open run's code byte goes
+    var code: u8 = 1        // one more than the open run's length
+    for i in 0..data.len() + 1 {
+        var b = crc
+        if i < data.len() {
+            b = data[i]
+            crc = crc8_update(crc, b)
+        }
+        if b == 0 {
+            w.buf[at] = code
+            at = grab(w, 1)?
+            code = 1
+        } else {
+            w.buf[grab(w, 1)?] = b
+            code = code + 1
+            if code == 0xff {
+                w.buf[at] = code
+                at = grab(w, 1)?
+                code = 1
+            }
+        }
+    }
+    w.buf[at] = code
+    w.buf[grab(w, 1)?] = 0
+    Ok(())
+}
+
+// Frames out of bytes from anywhere (a UART, a USB packet, a file, a
+// socket's reads), handed over one at a time: feed(b) is true when b is
+// the zero that ends a good frame, whose bytes, CRC removed, received()
+// then gives. The buffer holds a frame of up to max bytes and its CRC.
+//
+//     var d = bytes.deframer(max = 32)
+//     for b in chunk {
+//         if d.feed(b) { handle(d.received()) }
+//     }
+pub struct Deframer<max: usize> {
+    buf: [u8; ..max + 1],
+    code: u8,      // the open run's code byte; 0 before the first
+    left: u8,      // bytes of the run still to come
+    good: bool,    // nothing wrong with this frame so far
+    done: bool,    // the last byte ended a frame: start afresh
+    ready: bool,   // ... and the frame was good
+}
+
+// A Deframer for frames of at most max bytes (CRC not counted).
+pub fn deframer<max: usize>() -> Deframer<max> {
+    Deframer { buf: [], code: 0, left: 0, good: true, done: false, ready: false }
+}
+
+// Takes the next byte; true when it is the delimiter of a good frame.
+// Bytes up to a zero byte are one frame; a frame is good when its COBS
+// coding is whole (no run cut short by the delimiter), it fits the
+// buffer, and its CRC-8 checks. Anything else, a lone zero included, is
+// dropped, and decoding starts again after its delimiter.
+pub fn feed<max: usize>(d: &mut Deframer<max>, b: u8) -> bool {
+    if d.done {
+        d.buf.clear()
+        d.code = 0
+        d.left = 0
+        d.good = true
+        d.done = false
+        d.ready = false
+    }
+    if b == 0 {
+        d.done = true
+        d.ready = d.good && d.left == 0 && d.buf.len() >= 1 && crc8(&d.buf) == 0
+        return d.ready
+    }
+    if !d.good {
+        return false
+    }
+    if d.left == 0 {
+        // A code byte: the zero the last run stood for comes first.
+        if d.code != 0 && d.code != 0xff && d.buf.push(0).is_none() {
+            d.good = false
+        }
+        d.code = b
+        d.left = b - 1
+    } else {
+        if d.buf.push(b).is_none() {
+            d.good = false
+        }
+        d.left = d.left - 1
+    }
+    false
+}
+
+// The bytes of the good frame the last feed ended, CRC removed; empty when
+// it ended none. They stay valid until the next feed.
+pub fn received<max: usize>(d: &Deframer<max>) -> &[u8] {
+    if d.ready { &d.buf[0..d.buf.len() - 1] } else { &d.buf[0..0] }
+}
+
 // Frames read from a byte source (doc.pdf: `var framed = bytes.Framed(rx,
 // max = 32)`, then `await framed.next()`): next() resynchronises on the
-// zero delimiter and drops every frame that is not good. The buffer holds
-// a frame of up to max bytes and its CRC.
+// zero delimiter and drops every frame that is not good. Any type with
+// UartRx's `async fn read(&mut self) -> u8` is a source; bytes that come
+// some other way go to a Deframer.
 pub struct Frames<R, max: usize> {
     rx: &mut R,
-    buf: [u8; ..max + 1],
+    d: Deframer<max>,
 }
 
 // Frames from rx, each at most max bytes (CRC not counted). A frame
 // longer than that is dropped as a bad one.
 pub fn Framed<R: UartRx, max: usize>(rx: &mut R) -> Frames<R, max> {
-    Frames { rx: rx, buf: [] }
+    Frames { rx: rx, d: deframer() }
 }
 
-// The next good frame's bytes, CRC removed: they stay valid until the
-// next call. Bytes up to a zero byte are one frame; a frame is good when
-// its COBS coding is whole (no run cut short by the delimiter), it fits
-// the buffer, and its CRC-8 checks. Anything else, a lone zero included,
-// is dropped, and decoding starts again after its delimiter.
+// The next good frame's bytes, CRC removed (a Deframer's rules): they
+// stay valid until the next call.
 pub async fn next<R: UartRx, max: usize>(f: &mut Frames<R, max>) -> &[u8] {
     loop {
-        f.buf.clear()
-        var code: u8 = 0    // the open run's code byte; 0 before the first
-        var left: u8 = 0    // bytes of the run still to come
-        var good = true
-        loop {
-            let b = await f.rx.read()
-            if b == 0 {
-                break
-            }
-            if !good {
-                continue
-            }
-            if left == 0 {
-                // A code byte: the zero the last run stood for comes first.
-                if code != 0 && code != 0xff && f.buf.push(0).is_none() {
-                    good = false
-                }
-                code = b
-                left = b - 1
-            } else {
-                if f.buf.push(b).is_none() {
-                    good = false
-                }
-                left = left - 1
-            }
-        }
-        let n = f.buf.len()
-        if good && left == 0 && n >= 1 && crc8(&f.buf) == 0 {
-            return &f.buf[0..n - 1]
+        let b = await f.rx.read()
+        if feed(&mut f.d, b) {
+            return received(&f.d)
         }
     }
 }

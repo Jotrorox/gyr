@@ -137,6 +137,9 @@ pub fn describe(f: Fault) -> &flash [u8] {
     }
 }
 
+// {} of a Fault in a format call (docs/stdlib.md, std.fmt): describe's text.
+pub fn display_fault(f: Fault) -> &flash [u8] { describe(f) }
+
 // ---- float bit conversions (exact integer arithmetic) ------------------------
 
 // Converts IEEE 754 binary16 bits to binary64 bits.

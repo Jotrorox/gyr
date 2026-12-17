@@ -118,7 +118,11 @@ int fmt_piece(const char **sp, const char *e, char *out, size_t cap, size_t *n, 
 }
 
 /* The placeholder at s ('{', not "{{") for buffer/sink format calls:
- * {} or {: [0] [WIDTH] [.PREC] [x|X|b] [?] }. Returns length, or 0 if invalid. */
+ * {} or {: [[FILL] <|>|^] [+] [0] [WIDTH] [.PREC] [x|X|b|e|E] [?] }. FILL
+ * is one printable ASCII byte other than a brace or a backslash. Returns
+ * length, or 0 if invalid. */
+static int is_align(char ch) { return ch == '<' || ch == '>' || ch == '^'; }
+
 static size_t hole_buf(const char *s, const char *e, struct fmt_spec *spec)
 {
 	spec->kind = 'd';
@@ -126,12 +130,30 @@ static size_t hole_buf(const char *s, const char *e, struct fmt_spec *spec)
 	spec->width = 0;
 	spec->prec = -1;
 	spec->debug = 0;
+	spec->align = 0;
+	spec->fill = ' ';
+	spec->plus = 0;
 	if (s + 1 < e && s[1] == '}')
 		return 2;
 	if (s + 2 >= e || s[1] != ':')
 		return 0;
 	const char *p = s + 2;
 	int any = 0;
+	if (p + 1 < e && is_align(p[1]) && p[0] >= 32 && p[0] < 127 && p[0] != '{' &&
+	    p[0] != '}' && p[0] != '\\') {
+		spec->fill = p[0];
+		spec->align = p[1];
+		p += 2;
+		any = 1;
+	} else if (p < e && is_align(*p)) {
+		spec->align = *p++;
+		any = 1;
+	}
+	if (p < e && *p == '+') {
+		spec->plus = 1;
+		p++;
+		any = 1;
+	}
 	if (p < e && *p == '0') {
 		spec->zero = 1;
 		p++;
@@ -164,7 +186,7 @@ static size_t hole_buf(const char *s, const char *e, struct fmt_spec *spec)
 		spec->prec = (int8_t)pr;
 		any = 1;
 	}
-	if (p < e && (*p == 'x' || *p == 'X' || *p == 'b')) {
+	if (p < e && (*p == 'x' || *p == 'X' || *p == 'b' || *p == 'e' || *p == 'E')) {
 		spec->kind = *p++;
 		any = 1;
 	}
@@ -194,7 +216,8 @@ int fmt_scan_buf(const char *text, size_t len, char *err, size_t errlen)
 		} else if (*s == '{') {
 			if (!(k = hole_buf(s, e, &spec))) {
 				snprintf(err, errlen, "'{' at byte %zu of the format string starts no "
-					 "placeholder: write {}, {:?}, {:x}, {:X}, {:b}, {:0N} or {:.N}, and {{ for a brace",
+					 "placeholder: write {}, {:?}, {:x}, {:X}, {:b}, {:e}, {:0N}, {:.N}, {:+}, or an "
+					 "alignment {:<N}, {:>N}, {:^N} (a fill byte before it: {:*^N}), and {{ for a brace",
 					 (size_t)(s - text));
 				return -1;
 			}

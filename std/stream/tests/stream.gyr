@@ -1,0 +1,125 @@
+// std.stream under `gyr test`: read_exact and copy on a raw stream, a
+// Reader's lines, bytes and reads, a Writer's gathering, over
+// std.test.pipe's streams in memory.
+use std.stream
+use std.test.pipe
+use str
+
+fn eq(a: &[u8], b: &flash [u8]) -> bool { str.eq(a, b) }
+
+#[test]
+fn read_exact_waits_for_every_byte() {
+    var conn: pipe.Pipe<8> = pipe.new("abcdefg", chunk = 2)
+    var four: [u8; 4] = [0; 4]
+    assert(stream.read_exact(&mut conn, &mut four).block().is_ok() && eq(&four, "abcd"))
+    assert(conn.reads == 2)
+    assert(stream.read_exact(&mut conn, &mut four).block() == Err(stream.Error.Closed))
+}
+
+#[test]
+fn read_exact_passes_errors_on() {
+    var conn: pipe.Pipe<8> = pipe.new("ab")
+    conn.ends(pipe.End.Reset)
+    var four: [u8; 4] = [0; 4]
+    assert(stream.read_exact(&mut conn, &mut four).block() == Err(stream.Error.Reset))
+}
+
+#[test]
+fn copy_until_closed() {
+    var src: pipe.Pipe<8> = pipe.new("hello, world", chunk = 5)
+    var dst: pipe.Pipe<32> = pipe.new("")
+    var chunk: [u8; 4] = [0; 4]
+    assert(stream.copy(&mut src, &mut dst, &mut chunk).block() == Ok(12))
+    assert(eq(dst.output(), "hello, world") && dst.writes == 3)
+}
+
+#[test]
+fn lines_in_any_ending() {
+    var conn: pipe.Pipe<8> = pipe.new("one\r\ntwo\n\nlast", chunk = 3)
+    var r: stream.Reader<pipe.Pipe<8>, 8> = stream.reader(&mut conn)
+    var lines: usize = 0
+    var bytes: usize = 0
+    loop {
+        match r.read_line().block() {
+            Ok(Some(l)) => {
+                if lines == 0 { assert(eq(l, "one")) }
+                if lines == 1 { assert(eq(l, "two")) }
+                if lines == 2 { assert(l.len() == 0) }
+                if lines == 3 { assert(eq(l, "last")) }
+                lines += 1
+                bytes += l.len()
+            }
+            Ok(None) => break,
+            Err(_) => assert(false),
+        }
+    }
+    assert(lines == 4 && bytes == 10)
+}
+
+#[test]
+fn a_line_longer_than_the_buffer() {
+    var conn: pipe.Pipe<8> = pipe.new("abcdefghij\nk\n")
+    var r: stream.Reader<pipe.Pipe<8>, 4> = stream.reader(&mut conn)
+    match r.read_line().block() {
+        Err(e) => assert(e == stream.Error.TooLong),
+        Ok(_) => assert(false),
+    }
+    assert(eq(r.buffered(), "abcd"))
+    r.consume(4)
+    var rest: [u8; 7] = [0; 7]
+    assert(stream.read_exact(&mut r, &mut rest).block().is_ok() && eq(&rest, "efghij\n"))
+    match r.read_line().block() {
+        Ok(Some(l)) => assert(eq(l, "k")),
+        _ => assert(false),
+    }
+    assert(r.read_line().block().unwrap().is_none())
+}
+
+#[test]
+fn bytes_and_reads_through_the_buffer() {
+    var conn: pipe.Pipe<8> = pipe.new("xy0123456789abcdef")
+    var r: stream.Reader<pipe.Pipe<8>, 4> = stream.reader(&mut conn)
+    assert(r.read_byte().block() == Ok(Some(b'x')))
+    assert(r.buffered().len() == 3)    // one read of four bytes: "xy01"
+    var two: [u8; 2] = [0; 2]
+    assert(r.read(&mut two).block() == Ok(2) && eq(&two, "y0"))
+    var big: [u8; 8] = [0; 8]
+    assert(r.read(&mut big).block() == Ok(1) && big[0] == b'1')
+    assert(r.read(&mut big).block() == Ok(8) && eq(&big, "23456789"))
+    match r.read_until(b'c').block() {
+        Ok(Some(piece)) => assert(eq(piece, "ab")),
+        _ => assert(false),
+    }
+    var tail: [u8; 4] = [0; 4]
+    assert(stream.read_exact(&mut r, &mut tail).block() == Err(stream.Error.Closed))
+    assert(r.read_byte().block() == Ok(None))
+}
+
+#[test]
+fn writes_are_gathered() {
+    var conn: pipe.Pipe<32> = pipe.new("")
+    var w: stream.Writer<pipe.Pipe<32>, 8> = stream.writer(&mut conn)
+    assert(w.write("ab").block().is_ok() && w.write("cde").block().is_ok())
+    assert(w.pending() == 5)
+    assert(w.write("fghi").block().is_ok() && w.pending() == 4)
+    assert(w.write("0123456789").block().is_ok() && w.pending() == 0)
+    assert(w.write("z").block().is_ok() && w.flush().block().is_ok())
+    assert(w.flush().block().is_ok())
+    assert(eq(conn.output(), "abcdefghi0123456789z") && conn.writes == 4)
+}
+
+#[test]
+fn copy_between_a_reader_and_a_writer() {
+    var src: pipe.Pipe<8> = pipe.new("line one\nline two\n", chunk = 3)
+    var dst: pipe.Pipe<32> = pipe.new("")
+    var r: stream.Reader<pipe.Pipe<8>, 16> = stream.reader(&mut src)
+    var w: stream.Writer<pipe.Pipe<32>, 16> = stream.writer(&mut dst)
+    var chunk: [u8; 5] = [0; 5]
+    assert(stream.copy(&mut r, &mut w, &mut chunk).block() == Ok(18))
+    assert(w.flush().block().is_ok() && eq(dst.output(), "line one\nline two\n"))
+}
+
+#[test]
+fn errors_have_words() {
+    assert(eq(stream.describe(stream.Error.TooLong), "line too long for the buffer"))
+}

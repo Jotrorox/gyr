@@ -2054,19 +2054,24 @@ static int lv(struct lctx *L, struct node *x)
 		return -1;
 	case N_TRY: {  /* e?: the error goes back to the caller (S2) */
 		int v = lv(L, x->a);
+		/* only the error leaves: None holds nothing, Err(e) what e
+		 * holds, so a Result<&[u8], E> whose E has no references
+		 * returns none of the Ok side's */
+		const struct type *st = x->a->ty;
+		int ev = st && st->kind == TY_OPTION ? -1 : st && st->kind == TY_RESULT ? keep(st->b, v) : v;
 		if (L->lam) {   /* … of the local fn */
 			int pre = L->cur, rb = new_block(L), cb = new_block(L);
 			edge(L, pre, rb);
 			edge(L, pre, cb);
 			L->cur = rb;
-			lam_leave(L, x->sp, v);
+			lam_leave(L, x->sp, ev);
 			L->cur = cb;
-		} else if (v >= 0) {
+		} else if (ev >= 0) {
 			int pre = L->cur, rb = new_block(L), cb = new_block(L);
 			edge(L, pre, rb);
 			edge(L, pre, cb);
 			L->cur = rb;
-			e_ret(L, x->sp, v);
+			e_ret(L, x->sp, ev);
 			L->cur = cb;
 		}
 		return keep(x->ty, v);

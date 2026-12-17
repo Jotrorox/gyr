@@ -1,0 +1,56 @@
+// gyr: test --target rp2350
+// Scientific notation under `gyr test` (docs/stdlib.md, std.fmt): {:e} and
+// {:E} of an f32 take fmt.ryu's shortest digits ("1.2345e3"), {:.Ne}
+// rounds them half to even or pads them with zeros, and an alignment or a
+// '+' pads the whole text. The f64's are test/fmt/ryu/print.gyr's, on a host.
+use fmt
+use fmt.float
+use str
+
+fn is_e(b: &[u8], r: Result<usize, fmt.Full>, want: &[u8]) -> bool {
+    match r {
+        Ok(n) => str.eq(&b[0..n], want),
+        Err(_) => false,
+    }
+}
+
+#[test]
+fn f32_shortest() {
+    var b: [u8; 64] = [0; 64]
+    let v: f32 = 1234.5
+    let small: f32 = 0.00012
+    let one: f32 = 1.0
+    let zero: f32 = 0.0
+    assert(is_e(&b, fmt.write(&mut b, "{:e}", v), "1.2345e3"))
+    assert(is_e(&b, fmt.write(&mut b, "{:E}", v), "1.2345E3"))
+    assert(is_e(&b, fmt.write(&mut b, "{:e}", small), "1.2e-4"))
+    assert(is_e(&b, fmt.write(&mut b, "{:e} {:e} {:e}", one, zero, -zero), "1e0 0e0 -0e0"))
+    assert(is_e(&b, fmt.write(&mut b, "{:e}", -v), "-1.2345e3"))
+    assert(is_e(&b, fmt.write(&mut b, "{:e} {:e}", one / zero, zero / zero), "inf NaN"))
+}
+
+#[test]
+fn f32_precision() {
+    var b: [u8; 64] = [0; 64]
+    let v: f32 = 1234.5
+    let nines: f32 = 9.995
+    let zero: f32 = 0.0
+    assert(is_e(&b, fmt.write(&mut b, "{:.2e}", v), "1.23e3"))
+    assert(is_e(&b, fmt.write(&mut b, "{:.3e}", v), "1.234e3"))     // a tie: to even
+    assert(is_e(&b, fmt.write(&mut b, "{:.0e}", v), "1e3"))
+    assert(is_e(&b, fmt.write(&mut b, "{:.6e}", v), "1.234500e3"))
+    assert(is_e(&b, fmt.write(&mut b, "{:.2e}", nines), "1.00e1"))  // carried into a digit
+    assert(is_e(&b, fmt.write(&mut b, "{:.2e}", zero), "0.00e0"))
+}
+
+#[test]
+fn f32_padded() {
+    var b: [u8; 64] = [0; 64]
+    let v: f32 = 1234.5
+    assert(is_e(&b, fmt.write(&mut b, "[{:>10e}]", v), "[  1.2345e3]"))
+    assert(is_e(&b, fmt.write(&mut b, "[{:<10.1e}]", v), "[1.2e3     ]"))
+    assert(is_e(&b, fmt.write(&mut b, "[{:+e}] [{:+e}]", v, -v), "[+1.2345e3] [-1.2345e3]"))
+    assert(is_e(&b, fmt.write(&mut b, "[{:+010.1e}]", v), "[+00001.2e3]"))
+    // and a plain float with an alignment
+    assert(is_e(&b, fmt.write(&mut b, "[{:^9}] [{:+}]", v, v), "[ 1234.5  ] [+1234.5]"))
+}

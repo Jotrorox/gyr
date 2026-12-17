@@ -1,0 +1,108 @@
+// std.str's rest of a split, join, glob matching, radix and prefixed integers
+// and float bits under `gyr test` (docs/stdlib.md), in the simulator and
+// natively on the hosts.
+use str
+
+fn piece_is(o: Option<&[u8]>, want: &[u8]) -> bool {
+    match o {
+        Some(p) => str.eq(p, want),
+        None => false,
+    }
+}
+
+#[test]
+fn rest_after_the_pieces_taken() {
+    var kv = str.split("k=v=w", b'=')
+    assert(str.eq(kv.rest(), "k=v=w") && piece_is(kv.next(), "k") && str.eq(kv.rest(), "v=w"))
+    var end = str.split("a,", b',')
+    assert(piece_is(end.next(), "a") && str.eq(end.rest(), "") && piece_is(end.next(), ""))
+    assert(end.next().is_none() && str.eq(end.rest(), ""))
+    var ss = str.split_str("a::b::c::d", "::")
+    assert(piece_is(ss.next(), "a") && piece_is(ss.next(), "b") && str.eq(ss.rest(), "c::d"))
+}
+
+#[test]
+fn rest_of_fields_and_lines() {
+    var f = str.fields("  run  the  thing ")
+    assert(piece_is(f.next(), "run") && str.eq(f.rest(), "the  thing "))
+    var g = str.fields("x   ")
+    assert(piece_is(g.next(), "x") && str.eq(g.rest(), "") && g.next().is_none())
+    var l = str.lines("a\r\nb\nc\n")
+    assert(piece_is(l.next(), "a") && str.eq(l.rest(), "b\nc\n"))
+}
+
+#[test]
+fn join() {
+    var out: [u8; >..] = []
+    let parts: [&[u8]; 3] = ["a", "bb", "c"]
+    str.push_join(&mut out, &parts, ", ")
+    assert(str.eq(&out, "a, bb, c"))
+    let empty: [&[u8]; 0] = []
+    var none: [u8; >..] = []
+    str.push_join(&mut none, &empty, ",")
+    assert(none.len() == 0)
+    var fixed: [u8; 16] = [0; 16]
+    match str.join_into(&mut fixed, &parts, "-") {
+        Some(n) => assert(str.eq(&fixed[0..n], "a-bb-c")),
+        None => assert(false),
+    }
+    var small: [u8; 4] = [0; 4]
+    assert(str.join_into(&mut small, &parts, "-").is_none() && str.eq(&small, "a-bb"))
+}
+
+#[test]
+fn glob_stars_and_marks() {
+    assert(str.glob("*.gyr", "main.gyr"))
+    assert(!str.glob("*.gyr", "main.gy"))
+    assert(str.glob("*", "") && str.glob("**", "x") && !str.glob("?", ""))
+    assert(str.glob("a*b*c", "aXbYbZc") && !str.glob("a*b*c", "aXbYbZ"))
+    assert(str.glob("?at", "cat") && !str.glob("?at", "at"))
+    assert(str.glob("*aab", "aaaab"))           // the star backs off
+    assert(str.glob("x*y*z", "xyyyz") && str.glob("*a*", "bab"))
+}
+
+#[test]
+fn glob_classes_and_escapes() {
+    assert(str.glob("img_[0-9][0-9].png", "img_42.png"))
+    assert(!str.glob("img_[0-9][0-9].png", "img_4x.png"))
+    assert(str.glob("[!a-c]?", "dz") && !str.glob("[!a-c]?", "bz") && str.glob("[^a-c]", "q"))
+    assert(str.glob("[]x]", "]") && str.glob("[]x]", "x"))
+    assert(str.glob("[a-]", "-"))                // '-' last is itself
+    assert(str.glob("\\*x", "*x") && !str.glob("\\*x", "ax"))
+    assert(str.glob("[ab", "[ab") && !str.glob("[ab", "a"))   // no ]: a plain [
+}
+
+#[test]
+fn radix_and_prefixed_integers() {
+    assert(str.parse_u64_radix("zz", 36).unwrap() == 1295)
+    assert(str.parse_u64_radix("777", 8).unwrap() == 511)
+    assert(str.parse_u64_radix("FFFFFFFFFFFFFFFF", 16).unwrap() == 18446744073709551615)
+    assert(str.parse_u64_radix("10000000000000000", 16).is_none())
+    assert(str.parse_u64_radix("12", 2).is_none() && str.parse_u64_radix("1", 37).is_none())
+    assert(str.parse_i64_radix("-ff", 16).unwrap() == -255)
+    assert(str.parse_i64_radix("-8000000000000000", 16).unwrap() == -9223372036854775807 - 1)
+    assert(str.parse_i64_radix("8000000000000000", 16).is_none())
+    assert(str.parse_int("0x1F").unwrap() == 31 && str.parse_int("0X1f").unwrap() == 31)
+    assert(str.parse_int("-0b101").unwrap() == -5 && str.parse_int("+0o17").unwrap() == 15)
+    assert(str.parse_int("0").unwrap() == 0 && str.parse_int("042").unwrap() == 42)
+    assert(str.parse_int("0x").is_none() && str.parse_int("").is_none() && str.parse_int("1_000").is_none())
+}
+
+#[test]
+fn float_bits() {
+    assert(str.parse_f64_bits("0.1").unwrap() == 0x3FB999999999999A)
+    assert(str.parse_f64_bits("1.5").unwrap() == 0x3FF8000000000000)
+    assert(str.parse_f64_bits("-2").unwrap() == 0xC000000000000000)
+    assert(str.parse_f64_bits(".5").unwrap() == 0x3FE0000000000000)
+    assert(str.parse_f64_bits("7.").unwrap() == 0x401C000000000000)
+    assert(str.parse_f64_bits("1e3").unwrap() == 0x408F400000000000)
+    assert(str.parse_f64_bits("2.5E-1").unwrap() == 0x3FD0000000000000)
+    assert(str.parse_f64_bits("-0").unwrap() == 0x8000000000000000)
+    assert(str.parse_f64_bits("inf").unwrap() == 0x7FF0000000000000)
+    assert(str.parse_f64_bits("-Infinity").unwrap() == 0xFFF0000000000000)
+    assert(str.parse_f64_bits("NaN").unwrap() == 0x7FF8000000000000)
+    assert(str.parse_f64_bits("1_0").is_none() && str.parse_f64_bits("e5").is_none())
+    assert(str.parse_f64_bits("1e").is_none() && str.parse_f64_bits(".").is_none())
+    assert(str.parse_f64_bits("1.2.3").is_none() && str.parse_f64_bits("").is_none())
+    assert(str.parse_f64_bits(" 1").is_none() && str.parse_f64_bits("0x10").is_none())
+}

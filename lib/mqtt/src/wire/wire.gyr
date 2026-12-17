@@ -254,6 +254,9 @@ pub fn describe(e: Error) -> &flash [u8] {
     }
 }
 
+// {} of an Error in a format call (docs/stdlib.md, std.fmt): describe's text.
+pub fn display_error(e: Error) -> &flash [u8] { describe(e) }
+
 // ---- MQTT 3.1.1 CONNACK Return Codes ----------------------------------------
 
 pub const V3_CONNACK_ACCEPTED: u8 = 0x00

@@ -115,6 +115,39 @@ static void test_scan_and_pieces_buf(void)
 	CHECK(fmt_piece_buf(&q, e, text, sizeof text, &n, &sp) == 0);
 }
 
+/* Alignment with a fill byte, '+' and ':e' (docs/stdlib.md, std.fmt):
+ * {: [[FILL] <|>|^] [+] [0] [WIDTH] [.PREC] [x|X|b|e|E] [?] }. */
+static int spec_of(const char *s, struct fmt_spec *sp)
+{
+	const char *q = s, *e = s + strlen(s);
+	char text[8];
+	size_t n = 0;
+	return fmt_piece_buf(&q, e, text, sizeof text, &n, sp) == 2 && q == e;
+}
+
+static void test_align_sign_exp(void)
+{
+	struct fmt_spec sp;
+	CHECK(scan_buf("{:<8} {:>8} {:^8} {:*^8} {:<} {:+} {:+05} {:e} {:E} {:.3e} {:>12.2e} {:x<4}") == 12);
+	CHECK(scan_buf("{:0>5} {:-^9} {:<<3} {:^>3} {:+.1} {:>8x} {:<6?}") == 7);
+	CHECK(scan_buf("{:{<5}") == -1);    /* a brace is no fill */
+	CHECK(scan_buf("{:}>5}") == -1);
+	CHECK(scan_buf("{:\\<5}") == -1);   /* nor a backslash */
+	CHECK(scan_buf("{:++}") == -1);
+	CHECK(scan_buf("{:<+<5}") == -1);
+	CHECK(scan_buf("{:e+}") == -1);
+	CHECK(spec_of("{:*^7}", &sp) && sp.fill == '*' && sp.align == '^' && sp.width == 7 &&
+	      !sp.plus && sp.kind == 'd');
+	CHECK(spec_of("{:<6}", &sp) && sp.fill == ' ' && sp.align == '<' && sp.width == 6);
+	CHECK(spec_of("{:x<4}", &sp) && sp.fill == 'x' && sp.align == '<' && sp.kind == 'd');
+	CHECK(spec_of("{:x}", &sp) && sp.align == 0 && sp.kind == 'x');
+	CHECK(spec_of("{:+05}", &sp) && sp.plus && sp.zero && sp.width == 5 && sp.align == 0);
+	CHECK(spec_of("{:>12.3E}", &sp) && sp.align == '>' && sp.width == 12 && sp.prec == 3 &&
+	      sp.kind == 'E');
+	CHECK(spec_of("{:<<3}", &sp) && sp.fill == '<' && sp.align == '<' && sp.width == 3);
+	CHECK(spec_of("{:}", &sp) == 0);
+}
+
 static uint32_t load(const char *name, const char *text)
 {
 	return diag_add_file(name, text, strlen(text));
@@ -349,6 +382,7 @@ int main(void)
 	test_scan();
 	test_pieces();
 	test_scan_and_pieces_buf();
+	test_align_sign_exp();
 	test_read_and_decode();
 	test_frames();
 	int before = diag_error_count();

@@ -1,0 +1,888 @@
+// str.regex: regular expressions over byte views, by Thompson's
+// construction and Pike's VM (Russ Cox, "Regular Expression Matching: the
+// Virtual Machine Approach", 2009): a pattern compiles to a program of at
+// most n instructions in a Regex<n> the caller owns, and a search runs
+// every thread of it in step over the text, each byte once. So there is no
+// backtracking: a search takes time linear in the text (times the
+// program's size), whatever the pattern, and its memory is fixed arrays on
+// the call stack sized by n, never a heap.
+//
+//     use str.regex
+//     let re = regex.new("(\\d+)-(\\d+)")?            // a Regex<64>
+//     if let Some(m) = re.find("pages 12-40") { … }   // m.of(text) is "12-40"
+//     var caps: [regex.Cap; 3] = regex.no_caps()
+//     if re.captures("pages 12-40", &mut caps) {
+//         let lo = caps[1].of("pages 12-40")          // "12"
+//     }
+//     let big = regex.compile(n = 256, pattern)?    // room for a longer program
+//
+// The syntax is a subset of Perl's and Rust's, over bytes:
+//
+//     x            the byte x; \ before a metacharacter . ^ $ | ( ) [ ] { } * + ? \ takes it as written
+//     .            any byte but \n
+//     [abc] [a-z]  a class: the bytes, the ranges; [^…] every byte but them; ] first or \] is ]
+//     \d \w \s     a digit [0-9], a word byte [0-9A-Za-z_], a blank [ \t\n\r\f\v]; \D \W \S not
+//     \n \t \r \f \v \0 \xHH   those bytes
+//     ^ $          the start and the end of the text
+//     \b \B        a word boundary, and anywhere else
+//     (re) (?:re)  a group, capturing (numbered from 1 by its '(') or not
+//     a|b          a or b, a preferred
+//     * + ? {m} {m,} {m,n}   repetition (m, n at most REPEAT_MAX), greedy; with ? after it, lazy
+//
+// Matches are leftmost-first, as Perl's and Rust's: of the matches that
+// start leftmost, the one the preferences (greedy, lazy, the left of a |)
+// choose. A capture group in a repetition holds its last iteration.
+
+// Why a pattern is no regular expression this module compiles.
+pub enum Error {
+    Syntax,     // a quantifier with nothing before it, a stray ) or a bad escape
+    Unclosed,   // a ( or a [ that does not close
+    Repeat,     // a {m,n} that is not one: n < m, or past REPEAT_MAX
+    TooBig,     // the program needs more than n instructions (or class ranges)
+    TooDeep,    // groups nested deeper than NEST_MAX
+}
+
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.Syntax => "regex syntax error",
+        Error.Unclosed => "unclosed ( or [ in regex",
+        Error.Repeat => "bad {m,n} repetition in regex",
+        Error.TooBig => "regex program too big for its Regex<n>",
+        Error.TooDeep => "regex groups nested too deeply",
+    }
+}
+
+// {} of an Error in a format call (docs/stdlib.md, std.fmt).
+pub fn display_error(e: Error) -> &flash [u8] { describe(e) }
+
+// Groups inside groups, at most.
+pub const NEST_MAX: usize = 32
+// The largest m and n of {m,n}.
+pub const REPEAT_MAX: u16 = 255
+// The instructions of the Regex new() makes.
+pub const DEFAULT_MAX: usize = 64
+
+enum Op {
+    Char,     // x is the byte
+    Any,      // any byte but \n
+    Class,    // a byte in ranges x .. x + y
+    NClass,   // a byte in none of them
+    Split,    // go on at x and at y, x preferred
+    Jmp,      // go on at x
+    Save,     // capture slot x takes the position
+    Bol,      // the start of the text
+    Eol,      // its end
+    Word,     // a word boundary
+    NWord,    // no word boundary
+    Match,
+}
+
+struct Inst {
+    op: Op,
+    x: u16,
+    y: u16,
+}
+
+// A jump target not known yet: an alternative's jump to the end of its
+// alternation, set when the alternation ends.
+const PENDING: u16 = 0xFFFF
+
+// A compiled pattern: its program and its classes' byte ranges.
+pub struct Regex<n: usize> {
+    prog: [Inst; n],
+    lo: [u8; n],
+    hi: [u8; n],
+    len: usize,
+    ranges: usize,
+    pub groups: usize,    // capture groups, the whole match (group 0) not counted
+}
+
+// Where a match, or a group of it, is in the text: text[start..end].
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+// The bytes of the text the span covers.
+pub fn of(sp: &Span, text: &[u8]) -> &[u8] { &text[sp.start..sp.end] }
+
+// A capture: the group's span, or None when it took no part in the match.
+pub type Cap = Option<Span>
+
+// An array of g captures, each None, for captures to fill.
+pub fn no_caps<g: usize>() -> [Cap; g] { [None; g] }
+
+// ---- the compiler -----------------------------------------------------------------
+
+struct Group {
+    alt: usize,       // the alternation's first instruction (after the group's Save)
+    branch: usize,    // the current alternative's first instruction
+    start: usize,     // the group's first instruction (its Save), for a quantifier after it
+    index: usize,     // its capture group, 0 for (?:)
+}
+
+fn emit<n: usize>(re: &mut Regex<n>, op: Op, x: u16, y: u16) -> Result<(), Error> {
+    if re.len >= n || n > 0xFFFE { return Err(Error.TooBig) }
+    re.prog[re.len] = Inst { op: op, x: x, y: y }
+    re.len += 1
+    Ok(())
+}
+
+fn is_jump(op: Op) -> bool {
+    match op {
+        Op.Split => true,
+        Op.Jmp => true,
+        _ => false,
+    }
+}
+
+// An instruction put in at `at`, the ones from there moved up one: their
+// targets at `at` or past it move with them; the ones before keep theirs
+// (a jump there to `at` now lands on the new instruction).
+fn insert<n: usize>(re: &mut Regex<n>, at: usize, op: Op, x: u16, y: u16) -> Result<(), Error> {
+    if re.len >= n || n > 0xFFFE { return Err(Error.TooBig) }
+    var i = re.len
+    while i > at {
+        re.prog[i] = re.prog[i - 1]
+        i -= 1
+    }
+    re.prog[at] = Inst { op: op, x: x, y: y }
+    re.len += 1
+    let a = at as u16
+    var k = at + 1
+    while k < re.len {
+        let ins = re.prog[k]
+        if is_jump(ins.op) {
+            if ins.x != PENDING && ins.x >= a { re.prog[k].x = ins.x + 1 }
+            match ins.op {
+                Op.Split => { if ins.y != PENDING && ins.y >= a { re.prog[k].y = ins.y + 1 } }
+                _ => {}
+            }
+        }
+        k += 1
+    }
+    Ok(())
+}
+
+// A copy of the instructions a0 .. a1 at the end: targets inside them,
+// or at a1 (the end of the piece), point into the copy.
+fn copy_piece<n: usize>(re: &mut Regex<n>, a0: usize, a1: usize) -> Result<(), Error> {
+    let off = re.len - a0
+    if re.len + (a1 - a0) > n { return Err(Error.TooBig) }
+    var i = a0
+    while i < a1 {
+        var ins = re.prog[i]
+        if is_jump(ins.op) {
+            if (ins.x as usize) >= a0 && (ins.x as usize) <= a1 { ins.x = ins.x + off as u16 }
+            match ins.op {
+                Op.Split => {
+                    if (ins.y as usize) >= a0 && (ins.y as usize) <= a1 { ins.y = ins.y + off as u16 }
+                }
+                _ => {}
+            }
+        }
+        re.prog[re.len] = ins
+        re.len += 1
+        i += 1
+    }
+    Ok(())
+}
+
+// e* (or e*? when lazy) for the piece e at a0 .. the end.
+fn star<n: usize>(re: &mut Regex<n>, a0: usize, lazy: bool) -> Result<(), Error> {
+    insert(re, a0, Op.Split, 0, 0)?
+    let after = (re.len + 1) as u16
+    let body = (a0 + 1) as u16
+    re.prog[a0] = if lazy {
+        Inst { op: Op.Split, x: after, y: body }
+    } else {
+        Inst { op: Op.Split, x: body, y: after }
+    }
+    emit(re, Op.Jmp, a0 as u16, 0)
+}
+
+// e+ for the piece at a0 .. the end.
+fn plus<n: usize>(re: &mut Regex<n>, a0: usize, lazy: bool) -> Result<(), Error> {
+    let after = (re.len + 1) as u16
+    if lazy { emit(re, Op.Split, after, a0 as u16) } else { emit(re, Op.Split, a0 as u16, after) }
+}
+
+// e? for the piece at a0 .. the end.
+fn opt<n: usize>(re: &mut Regex<n>, a0: usize, lazy: bool) -> Result<(), Error> {
+    insert(re, a0, Op.Split, 0, 0)?
+    let after = re.len as u16
+    let body = (a0 + 1) as u16
+    re.prog[a0] = if lazy {
+        Inst { op: Op.Split, x: after, y: body }
+    } else {
+        Inst { op: Op.Split, x: body, y: after }
+    }
+    Ok(())
+}
+
+// e{m,max} (max == REPEAT_MAX + 1: no upper bound) for the piece at a0 .. the end.
+fn repeat<n: usize>(re: &mut Regex<n>, a0: usize, m: u16, max: u16, lazy: bool) -> Result<(), Error> {
+    let a1 = re.len
+    if m == 0 {
+        if max == 0 {
+            re.len = a0     // e{0}: nothing
+            return Ok(())
+        }
+        if max > REPEAT_MAX { return star(re, a0, lazy) }
+        // e? then (max - 1) more e?, each a copy of the plain e
+        var k: u16 = 1
+        while k < max {
+            let c0 = re.len
+            copy_piece(re, a0, a1)?
+            opt(re, c0, lazy)?
+            k += 1
+        }
+        return opt(re, a0, lazy)
+    }
+    var k: u16 = 1
+    while k < m {
+        copy_piece(re, a0, a1)?
+        k += 1
+    }
+    if max > REPEAT_MAX {
+        // the last of the m copies repeats: e{m,} = e{m-1} e+
+        return plus(re, re.len - (a1 - a0), lazy)
+    }
+    while k < max {
+        let c0 = re.len
+        copy_piece(re, a0, a1)?
+        opt(re, c0, lazy)?
+        k += 1
+    }
+    Ok(())
+}
+
+fn add_range<n: usize>(re: &mut Regex<n>, lo: u8, hi: u8) -> Result<(), Error> {
+    if re.ranges >= n { return Err(Error.TooBig) }
+    re.lo[re.ranges] = lo
+    re.hi[re.ranges] = hi
+    re.ranges += 1
+    Ok(())
+}
+
+// The ranges of \d, \w or \s (c is the letter, either case).
+fn add_named<n: usize>(re: &mut Regex<n>, c: u8) -> Result<(), Error> {
+    let l = c | 32
+    if l == b'd' {
+        add_range(re, b'0', b'9')
+    } else if l == b'w' {
+        add_range(re, b'0', b'9')?
+        add_range(re, b'A', b'Z')?
+        add_range(re, b'_', b'_')?
+        add_range(re, b'a', b'z')
+    } else {
+        add_range(re, 9, 13)?       // \t \n \v \f \r
+        add_range(re, 32, 32)
+    }
+}
+
+fn is_named(c: u8) -> bool {
+    c == b'd' || c == b'D' || c == b'w' || c == b'W' || c == b's' || c == b'S'
+}
+
+fn hex_val(c: u8) -> Option<u8> {
+    if c >= b'0' && c <= b'9' { return Some(c - b'0') }
+    let l = c | 32
+    if l >= b'a' && l <= b'f' { return Some(l - b'a' + 10) }
+    None
+}
+
+// The byte an escape \c stands for (not \d \w \s \b): its length in the
+// pattern p from i (the byte after the backslash) in the second place.
+fn escaped(p: &[u8], i: usize) -> Result<(u8, usize), Error> {
+    if i >= p.len() { return Err(Error.Syntax) }
+    let c = p[i]
+    if c == b'n' { return Ok((10, 1)) }
+    if c == b't' { return Ok((9, 1)) }
+    if c == b'r' { return Ok((13, 1)) }
+    if c == b'f' { return Ok((12, 1)) }
+    if c == b'v' { return Ok((11, 1)) }
+    if c == b'0' { return Ok((0, 1)) }
+    if c == b'x' {
+        if i + 2 >= p.len() { return Err(Error.Syntax) }
+        let h = match hex_val(p[i + 1]) {
+            Some(v) => v,
+            None => return Err(Error.Syntax),
+        }
+        let l = match hex_val(p[i + 2]) {
+            Some(v) => v,
+            None => return Err(Error.Syntax),
+        }
+        return Ok(((h << 4) | l, 3))
+    }
+    // a letter or digit that names nothing is an error, so that it can
+    // name something later; any other byte is itself
+    if (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') {
+        return Err(Error.Syntax)
+    }
+    Ok((c, 1))
+}
+
+// The class at p[i] (the byte after '['): its instruction emitted, the
+// index after its ']' returned.
+fn class<n: usize>(re: &mut Regex<n>, p: &[u8], at: usize) -> Result<usize, Error> {
+    var i = at
+    var neg = false
+    if i < p.len() && p[i] == b'^' {
+        neg = true
+        i += 1
+    }
+    let first = re.ranges
+    var any = false
+    loop {
+        if i >= p.len() { return Err(Error.Unclosed) }
+        var c = p[i]
+        if c == b']' && any { break }
+        any = true
+        if c == b'\\' && i + 1 < p.len() && is_named(p[i + 1]) {
+            let l = p[i + 1]
+            if l >= b'a' {
+                add_named(re, l)?
+            } else {
+                // \D \W \S in a class: the bytes outside the named ranges
+                let r0 = re.ranges
+                add_named(re, l)?
+                let r1 = re.ranges
+                re.ranges = r0
+                var start: u16 = 0
+                var k = r0
+                var tmp_lo: [u8; 8] = [0; 8]
+                var tmp_hi: [u8; 8] = [0; 8]
+                var t: usize = 0
+                while k < r1 {
+                    tmp_lo[t] = re.lo[k]
+                    tmp_hi[t] = re.hi[k]
+                    t += 1
+                    k += 1
+                }
+                var j: usize = 0
+                while j < t {
+                    if (tmp_lo[j] as u16) > start { add_range(re, start as u8, tmp_lo[j] - 1)? }
+                    start = (tmp_hi[j] as u16) + 1
+                    j += 1
+                }
+                if start <= 255 { add_range(re, start as u8, 255)? }
+            }
+            i += 2
+            continue
+        }
+        var len: usize = 1
+        if c == b'\\' {
+            let (b, k) = escaped(p, i + 1)?
+            c = b
+            len = 1 + k
+        }
+        i += len
+        var hi = c
+        if i + 1 < p.len() && p[i] == b'-' && p[i + 1] != b']' {
+            var h = p[i + 1]
+            var hl: usize = 1
+            if h == b'\\' {
+                let (b, k) = escaped(p, i + 2)?
+                h = b
+                hl = 1 + k
+            }
+            if h < c { return Err(Error.Syntax) }
+            hi = h
+            i += 1 + hl
+        }
+        add_range(re, c, hi)?
+    }
+    let count = re.ranges - first
+    emit(re, if neg { Op.NClass } else { Op.Class }, first as u16, count as u16)?
+    Ok(i + 1)
+}
+
+// A decimal number at p[i]: its value (at most REPEAT_MAX + 1) and the
+// index after it, or None when no digit is there.
+fn number(p: &[u8], at: usize) -> Option<(u16, usize)> {
+    var i = at
+    var v: u16 = 0
+    while i < p.len() && p[i] >= b'0' && p[i] <= b'9' {
+        if v <= REPEAT_MAX { v = v * 10 + (p[i] - b'0') as u16 }
+        i += 1
+    }
+    if i == at { None } else { Some((if v > REPEAT_MAX { REPEAT_MAX + 1 } else { v }, i)) }
+}
+
+// The alternation that ends at the end of the program: each alternative's
+// pending jump now lands there.
+fn close_alt<n: usize>(re: &mut Regex<n>, alt: usize) {
+    let end = re.len as u16
+    var k = alt
+    while k < re.len {
+        match re.prog[k].op {
+            Op.Jmp => { if re.prog[k].x == PENDING { re.prog[k].x = end } }
+            _ => {}
+        }
+        k += 1
+    }
+}
+
+// The pattern compiled into a Regex of at most n instructions (and n class
+// ranges): as regex.compile(n = 128, "…").
+pub fn compile<n: usize>(pattern: &[u8]) -> Result<Regex<n>, Error> {
+    var re: Regex<n> = Regex {
+        prog: [Inst { op: Op.Match, x: 0, y: 0 }; n],
+        lo: [0; n],
+        hi: [0; n],
+        len: 0,
+        ranges: 0,
+        groups: 0,
+    }
+    let p = pattern
+    var stack: [Group; 33] = [Group { alt: 0, branch: 0, start: 0, index: 0 }; 33]
+    var depth: usize = 0
+    emit(&mut re, Op.Save, 0, 0)?
+    stack[0] = Group { alt: re.len, branch: re.len, start: 0, index: 0 }
+    var last: usize = 0       // the last piece's first instruction
+    var has_last = false      // whether a piece is there for a quantifier
+    var i: usize = 0
+    while i < p.len() {
+        let c = p[i]
+        if c == b'(' {
+            if depth + 1 >= NEST_MAX { return Err(Error.TooDeep) }
+            let start = re.len
+            var index: usize = 0
+            if i + 2 < p.len() && p[i + 1] == b'?' && p[i + 2] == b':' {
+                i += 3
+            } else {
+                re.groups += 1
+                index = re.groups
+                emit(&mut re, Op.Save, (index * 2) as u16, 0)?
+                i += 1
+            }
+            depth += 1
+            stack[depth] = Group { alt: re.len, branch: re.len, start: start, index: index }
+            has_last = false
+            continue
+        }
+        if c == b')' {
+            if depth == 0 { return Err(Error.Syntax) }
+            let g = stack[depth]
+            close_alt(&mut re, g.alt)
+            if g.index > 0 { emit(&mut re, Op.Save, (g.index * 2 + 1) as u16, 0)? }
+            depth -= 1
+            last = g.start
+            has_last = true
+            i += 1
+            continue
+        }
+        if c == b'|' {
+            let b = stack[depth].branch
+            insert(&mut re, b, Op.Split, (b + 1) as u16, PENDING)?
+            emit(&mut re, Op.Jmp, PENDING, 0)?
+            re.prog[b].y = re.len as u16
+            stack[depth].branch = re.len
+            has_last = false
+            i += 1
+            continue
+        }
+        if c == b'*' || c == b'+' || c == b'?' || c == b'{' {
+            var m: u16 = 0
+            var max: u16 = 0
+            var after = i + 1
+            if c == b'{' {
+                var unbounded = false
+                match number(p, i + 1) {
+                    Some((v, k)) => {
+                        m = v
+                        max = v
+                        after = k
+                    }
+                    None => return Err(Error.Repeat),
+                }
+                if after < p.len() && p[after] == b',' {
+                    after += 1
+                    match number(p, after) {
+                        Some((v, k)) => {
+                            max = v
+                            after = k
+                        }
+                        None => { unbounded = true }
+                    }
+                }
+                if after >= p.len() || p[after] != b'}' { return Err(Error.Repeat) }
+                after += 1
+                if m > REPEAT_MAX || max > REPEAT_MAX || max < m { return Err(Error.Repeat) }
+                if unbounded { max = REPEAT_MAX + 1 }
+            }
+            if !has_last { return Err(Error.Syntax) }
+            let lazy = after < p.len() && p[after] == b'?'
+            if lazy { after += 1 }
+            if c == b'*' {
+                star(&mut re, last, lazy)?
+            } else if c == b'+' {
+                plus(&mut re, last, lazy)?
+            } else if c == b'?' {
+                opt(&mut re, last, lazy)?
+            } else {
+                repeat(&mut re, last, m, max, lazy)?
+            }
+            has_last = false      // a quantifier after a quantifier is an error
+            i = after
+            continue
+        }
+        last = re.len
+        has_last = true
+        if c == b'.' {
+            emit(&mut re, Op.Any, 0, 0)?
+            i += 1
+        } else if c == b'^' {
+            emit(&mut re, Op.Bol, 0, 0)?
+            i += 1
+        } else if c == b'$' {
+            emit(&mut re, Op.Eol, 0, 0)?
+            i += 1
+        } else if c == b'[' {
+            i = class(&mut re, p, i + 1)?
+        } else if c == b'\\' {
+            if i + 1 >= p.len() { return Err(Error.Syntax) }
+            let e = p[i + 1]
+            if is_named(e) {
+                let first = re.ranges
+                add_named(&mut re, e)?
+                let count = re.ranges - first
+                emit(&mut re, if e >= b'a' { Op.Class } else { Op.NClass }, first as u16, count as u16)?
+                i += 2
+            } else if e == b'b' {
+                emit(&mut re, Op.Word, 0, 0)?
+                i += 2
+            } else if e == b'B' {
+                emit(&mut re, Op.NWord, 0, 0)?
+                i += 2
+            } else {
+                let (b, k) = escaped(p, i + 1)?
+                emit(&mut re, Op.Char, b as u16, 0)?
+                i += 1 + k
+            }
+        } else if c == b']' || c == b'}' {
+            return Err(Error.Syntax)
+        } else {
+            emit(&mut re, Op.Char, c as u16, 0)?
+            i += 1
+        }
+    }
+    if depth != 0 { return Err(Error.Unclosed) }
+    close_alt(&mut re, stack[0].alt)
+    emit(&mut re, Op.Save, 1, 0)?
+    emit(&mut re, Op.Match, 0, 0)?
+    Ok(re)
+}
+
+// The pattern compiled into a Regex<64> (DEFAULT_MAX instructions): enough
+// for most patterns; compile(n = …) gives a bigger or a smaller one.
+pub fn new(pattern: &[u8]) -> Result<Regex<64>, Error> { compile(n = 64, pattern) }
+
+// The instructions the program takes (gyr's own tests use it).
+pub fn size<n: usize>(re: &Regex<n>) -> usize { re.len }
+
+// ---- the VM -------------------------------------------------------------------------
+
+// A position not set: a capture group that took no part.
+const NONE: u32 = 0xFFFF_FFFF
+
+// The threads of one step, in priority order: each one's instruction and
+// its g groups' capture slots, start and end.
+struct Threads<n: usize, g: usize> {
+    pc: [u16; n],
+    caps: [[[u32; 2]; g]; n],
+    len: usize,
+}
+
+// The search's state besides the threads: which instructions this step
+// has reached (gen stamps), and the stack the closure walks, an
+// instruction to go to, or a slot to put back (slot | 0x8000, its old
+// value in val).
+struct Walk<n: usize> {
+    seen: [u32; n],
+    gen: u32,
+    stk: [u16; 2 * n + 2],
+    val: [u32; 2 * n + 2],
+    top: usize,
+}
+
+fn is_word_byte(b: u8) -> bool {
+    (b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
+}
+
+fn at_boundary(text: &[u8], pos: usize) -> bool {
+    let before = pos > 0 && is_word_byte(text[pos - 1])
+    let after = pos < text.len() && is_word_byte(text[pos])
+    before != after
+}
+
+fn push<n: usize>(w: &mut Walk<n>, v: u16, old: u32) {
+    w.stk[w.top] = v
+    w.val[w.top] = old
+    w.top += 1
+}
+
+// Adds to l the threads that pc reaches at pos without reading a byte, in
+// priority order, each with the captures caps holds then (caps is as it
+// was after).
+fn add<n: usize, g: usize>(re: &Regex<n>, l: &mut Threads<n, g>, w: &mut Walk<n>, pc0: u16,
+    caps: &mut [[u32; 2]; g], pos: usize, text: &[u8]) {
+    w.top = 0
+    push(w, pc0, 0)
+    while w.top > 0 {
+        w.top -= 1
+        let v = w.stk[w.top]
+        if v >= 0x8000 {
+            let k = (v & 0x7FFF) as usize
+            caps[k / 2][k % 2] = w.val[w.top]
+            continue
+        }
+        let pc = v as usize
+        if w.seen[pc] == w.gen { continue }
+        w.seen[pc] = w.gen
+        let ins = re.prog[pc]
+        match ins.op {
+            Op.Jmp => push(w, ins.x, 0),
+            Op.Split => {
+                push(w, ins.y, 0)
+                push(w, ins.x, 0)
+            }
+            Op.Save => {
+                let k = ins.x as usize
+                if k / 2 < g {
+                    push(w, 0x8000 | ins.x, caps[k / 2][k % 2])
+                    caps[k / 2][k % 2] = pos as u32
+                }
+                push(w, v + 1, 0)
+            }
+            Op.Bol => { if pos == 0 { push(w, v + 1, 0) } }
+            Op.Eol => { if pos == text.len() { push(w, v + 1, 0) } }
+            Op.Word => { if at_boundary(text, pos) { push(w, v + 1, 0) } }
+            Op.NWord => { if !at_boundary(text, pos) { push(w, v + 1, 0) } }
+            _ => {
+                l.pc[l.len] = v
+                var k: usize = 0
+                while k < g {
+                    l.caps[l.len][k] = caps[k]
+                    k += 1
+                }
+                l.len += 1
+            }
+        }
+    }
+}
+
+fn in_class<n: usize>(re: &Regex<n>, ins: Inst, b: u8) -> bool {
+    var k = ins.x as usize
+    let end = k + ins.y as usize
+    while k < end {
+        if b >= re.lo[k] && b <= re.hi[k] { return true }
+        k += 1
+    }
+    false
+}
+
+// The leftmost-first match at or after start (only at start when anchored;
+// ending at the text's end when to_end), its first g groups' slots in out.
+fn run<n: usize, g: usize>(re: &Regex<n>, text: &[u8], start: usize, anchored: bool, to_end: bool,
+    out: &mut [[u32; 2]; g]) -> bool {
+    if start > text.len() || text.len() >= (NONE as usize) || re.len == 0 { return false }
+    var lists: [Threads<n, g>; 2] = [Threads { pc: [0; n], caps: [[[NONE; 2]; g]; n], len: 0 }; 2]
+    var w: Walk<n> = Walk { seen: [0; n], gen: 1, stk: [0; 2 * n + 2], val: [0; 2 * n + 2], top: 0 }
+    var cur: usize = 0
+    var caps: [[u32; 2]; g] = [[NONE; 2]; g]
+    var matched = false
+    add(re, &mut lists[0], &mut w, 0, &mut caps, start, text)
+    var i = start
+    loop {
+        w.gen += 1
+        lists[1 - cur].len = 0
+        var t: usize = 0
+        while t < lists[cur].len {
+            let pc = lists[cur].pc[t] as usize
+            let ins = re.prog[pc]
+            var take = false
+            if i < text.len() {
+                let b = text[i]
+                match ins.op {
+                    Op.Char => { take = b == (ins.x as u8) }
+                    Op.Any => { take = b != 10 }
+                    Op.Class => { take = in_class(re, ins, b) }
+                    Op.NClass => { take = !in_class(re, ins, b) }
+                    _ => {}
+                }
+            }
+            match ins.op {
+                Op.Match => {
+                    if !to_end || i == text.len() {
+                        matched = true
+                        var k: usize = 0
+                        while k < g {
+                            out[k] = lists[cur].caps[t][k]
+                            k += 1
+                        }
+                        break      // the threads after it are less preferred
+                    }
+                }
+                _ => {}
+            }
+            if take {
+                caps = lists[cur].caps[t]
+                add(re, &mut lists[1 - cur], &mut w, (pc + 1) as u16, &mut caps, i + 1, text)
+            }
+            t += 1
+        }
+        if i >= text.len() { break }
+        i += 1
+        if !matched && !anchored {
+            caps = [[NONE; 2]; g]
+            add(re, &mut lists[1 - cur], &mut w, 0, &mut caps, i, text)
+        }
+        cur = 1 - cur
+        // no thread left: done once a match is in or no new one can start
+        if lists[cur].len == 0 && (matched || anchored) { break }
+    }
+    matched
+}
+
+// ---- searching ----------------------------------------------------------------------
+
+// Whether re matches anywhere in text.
+pub fn is_match<n: usize>(re: &Regex<n>, text: &[u8]) -> bool {
+    var out: [[u32; 2]; 1] = [[NONE; 2]; 1]
+    run(re, text, 0, false, false, &mut out)
+}
+
+// Whether re matches the whole of text (as if it were ^(?:re)$).
+pub fn full_match<n: usize>(re: &Regex<n>, text: &[u8]) -> bool {
+    var out: [[u32; 2]; 1] = [[NONE; 2]; 1]
+    run(re, text, 0, true, true, &mut out)
+}
+
+// The leftmost-first match in text.
+pub fn find<n: usize>(re: &Regex<n>, text: &[u8]) -> Option<Span> { find_at(re, text, 0) }
+
+// The leftmost-first match starting at or after start (^ is still the
+// text's start, and \b looks at the byte before start).
+pub fn find_at<n: usize>(re: &Regex<n>, text: &[u8], start: usize) -> Option<Span> {
+    var out: [[u32; 2]; 1] = [[NONE; 2]; 1]
+    if !run(re, text, start, false, false, &mut out) { return None }
+    Some(Span { start: out[0][0] as usize, end: out[0][1] as usize })
+}
+
+// The leftmost-first match and its groups into caps: caps[0] the match,
+// caps[k] group k (None when it took no part); groups past caps.len() - 1
+// are not recorded. False, caps unchanged, when re does not match.
+pub fn captures<n: usize, g: usize>(re: &Regex<n>, text: &[u8], caps: &mut [Cap; g]) -> bool {
+    captures_at(re, text, 0, caps)
+}
+
+// captures from position start on.
+pub fn captures_at<n: usize, g: usize>(re: &Regex<n>, text: &[u8], start: usize,
+    caps: &mut [Cap; g]) -> bool {
+    var out: [[u32; 2]; g] = [[NONE; 2]; g]
+    if !run(re, text, start, false, false, &mut out) { return false }
+    var k: usize = 0
+    while k < g {
+        let a = out[k][0]
+        let b = out[k][1]
+        caps[k] = if a == NONE || b == NONE { None } else { Some(Span { start: a as usize, end: b as usize }) }
+        k += 1
+    }
+    true
+}
+
+// The matches of re in text, one at a time, none overlapping:
+//
+//     var it = re.matches(text)
+//     while let Some(m) = it.next() { … }
+//
+// After an empty match the next search starts a byte on.
+pub struct Matches<n: usize> {
+    re: &Regex<n>,
+    text: &[u8],
+    at: usize,
+    done: bool,
+}
+
+pub fn matches<n: usize>(re: &Regex<n>, text: &[u8]) -> Matches<n> {
+    Matches { re: re, text: text, at: 0, done: false }
+}
+
+pub fn next<n: usize>(it: &mut Matches<n>) -> Option<Span> {
+    if it.done { return None }
+    match find_at(it.re, it.text, it.at) {
+        Some(m) => {
+            if m.end == m.start {
+                if m.end >= it.text.len() { it.done = true } else { it.at = m.end + 1 }
+            } else {
+                it.at = m.end
+            }
+            Some(m)
+        }
+        None => {
+            it.done = true
+            None
+        }
+    }
+}
+
+// How many matches re has in text, none overlapping.
+pub fn count<n: usize>(re: &Regex<n>, text: &[u8]) -> usize {
+    var it = matches(re, text)
+    var c: usize = 0
+    while let Some(_) = it.next() { c += 1 }
+    c
+}
+
+// Appends to buf the text with each match of re replaced by with, in which
+// $0 .. $9 stand for the match and its groups ($$ for a $; a group that
+// took no part is empty): re.replace(&mut out, text, "$2-$1"). The number
+// of matches replaced.
+pub fn replace<n: usize>(re: &Regex<n>, buf: &mut [u8; >..], text: &[u8], with: &[u8]) -> usize {
+    var caps: [Cap; 10] = [None; 10]
+    var at: usize = 0       // the text not yet copied
+    var start: usize = 0     // where the next search starts
+    var replaced: usize = 0
+    while start <= text.len() && captures_at(re, text, start, &mut caps) {
+        let m = match caps[0] {
+            Some(sp) => sp,
+            None => break,
+        }
+        buf.extend(&text[at..m.start])
+        var j: usize = 0
+        while j < with.len() {
+            let c = with[j]
+            if c == b'$' && j + 1 < with.len() {
+                let d = with[j + 1]
+                if d == b'$' {
+                    buf.push(b'$')
+                    j += 2
+                    continue
+                }
+                if d >= b'0' && d <= b'9' {
+                    match caps[(d - b'0') as usize] {
+                        Some(sp) => buf.extend(&text[sp.start..sp.end]),
+                        None => {}
+                    }
+                    j += 2
+                    continue
+                }
+            }
+            buf.push(c)
+            j += 1
+        }
+        replaced += 1
+        at = m.end
+        if m.end == m.start {
+            if m.end < text.len() { buf.push(text[m.end]) }
+            at = m.end + 1
+            start = m.end + 1
+        } else {
+            start = m.end
+        }
+    }
+    if at < text.len() { buf.extend(&text[at..text.len()]) }
+    replaced
+}

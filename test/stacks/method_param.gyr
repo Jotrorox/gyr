@@ -1,0 +1,20 @@
+// gyr: size --stacks
+// A method whose receiver is a parameter of its type rather than `self`
+// (docs/stacks.md §4): b.copy_out(&mut out) passes b as copy_out's first
+// parameter and &mut out as its second, so the growing array the generic
+// instance pushes onto is main's 'out', not the receiver.
+struct Bag<n: usize> {
+    items: [u8; n],
+}
+
+fn copy_out<n: usize>(b: &Bag<n>, out: &mut [u8; >..]) -> usize {
+    for x in b.items { out.push(x) }
+    out.len()
+}
+
+fn main() {
+    let b = Bag<3> { items: [1, 2, 3] }
+    var out: [u8; >..] = [] max = 3
+    assert(b.copy_out(&mut out) == 3)
+    assert(out[2] == 3)
+}

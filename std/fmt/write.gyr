@@ -393,3 +393,83 @@ pub fn add_q_fmt(w: &mut Writer, raw: i32, frac: u8, prec: u8, width: u8, zero: 
         add_str(w, &tmp[0..len])
     }
 }
+
+// ---- alignment, '+' and ':e' ({:<N}, {:>N}, {:^N}, {:*^N}, {:+}, {:e}) --------
+
+// The most bytes a scalar's text takes before it is padded: a u64 in
+// binary, or an f64 at sixteen decimals, with a sign. A format call puts
+// an aligned scalar's text in a buffer this long, then pads it.
+pub const ALIGN_MAX: usize = 72
+
+// How a text is padded to a width: `left` fill bytes, then its first
+// `sign` bytes (a '-' that '=' keeps in front), a '+' when `plus`, `mid`
+// fill bytes ('=': the zeros after the sign), the rest of the text, and
+// `right` fill bytes.
+pub struct Pad {
+    pub left: usize,
+    pub sign: usize,
+    pub plus: bool,
+    pub mid: usize,
+    pub right: usize,
+}
+
+// The padding of text s: align is '<', '>', '^' (the extra byte of an odd
+// pad goes right) or '=' (the sign, then the padding); plus puts a '+'
+// before a number that has no '-' (nor is NaN).
+pub fn pad_of(s: &[u8], align: u8, width: u8, plus: bool) -> Pad {
+    let neg = s.len() > 0 && s[0] == 45
+    let more = plus && !neg && !(s.len() > 0 && s[0] == b'N')
+    let len = s.len() + if more { 1 } else { 0 }
+    let want = width as usize
+    let pad = if len < want { want - len } else { 0 }
+    var p = Pad { left: 0, sign: 0, plus: more, mid: 0, right: 0 }
+    if align == b'<' {
+        p.right = pad
+    } else if align == b'^' {
+        p.left = pad / 2
+        p.right = pad - pad / 2
+    } else if align == b'=' {
+        p.sign = if neg { 1 } else { 0 }
+        p.mid = pad
+    } else {
+        p.left = pad
+    }
+    p
+}
+
+// s padded with fill to width as pad_of says.
+pub fn add_padded(w: &mut Writer, s: &[u8], fill: u8, align: u8, width: u8, plus: bool) {
+    let p = pad_of(s, align, width, plus)
+    put_pad(w, fill, p.left)
+    add_str(w, &s[0..p.sign])
+    if p.plus { put(w, 43) }
+    put_pad(w, fill, p.mid)
+    add_str(w, &s[p.sign..s.len()])
+    put_pad(w, fill, p.right)
+}
+
+// The text body writes, padded: what a format call makes of a scalar with
+// an alignment, a '+' or ':e' (docs/stdlib.md).
+pub fn add_aligned(w: &mut Writer, fill: u8, align: u8, width: u8, plus: bool, body: fn(&mut Writer)) {
+    var t: [u8; 72] = [0; 72]
+    var tw = writer(&mut t)
+    body(&mut tw)
+    let n = if tw.n > ALIGN_MAX { ALIGN_MAX } else { tw.n }
+    add_padded(w, &t[0..n], fill, align, width, plus)
+}
+
+// ---- Text ------------------------------------------------------------------------
+
+// A Text of the first n bytes of s, for a type's display made without a
+// format call (docs/stdlib.md: {} of a type whose module has display).
+pub fn text_of<n: usize>(s: &[u8]) -> Text<n> {
+    var t: Text<n> = Text { bytes: [0; n], len: 0, full: s.len() > n }
+    let k = if s.len() > n { n } else { s.len() }
+    var i: usize = 0
+    while i < k {
+        t.bytes[i] = s[i]
+        i += 1
+    }
+    t.len = k
+    t
+}

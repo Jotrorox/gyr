@@ -5,6 +5,7 @@
 // asleep.
 
 use exec.event
+use fmt
 use hal.host
 use hal.host.{Errno, Fd}
 use os.socket.tcp
@@ -15,6 +16,12 @@ use os.wake
 pub struct SocketAddr {
     pub ip: [u8; 4],
     pub port: u16,
+}
+
+// {} of a SocketAddr in a format call (docs/stdlib.md, std.fmt):
+// "127.0.0.1:8080".
+pub fn display_socket_addr(a: &SocketAddr) -> fmt.Text<21> {
+    fmt.text(n = 21, "{}.{}.{}.{}:{}", a.ip[0], a.ip[1], a.ip[2], a.ip[3], a.port)
 }
 
 // 127.0.0.1:port. Port 0 asks the OS for a free one (local_addr says

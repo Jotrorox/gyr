@@ -42,6 +42,9 @@ pub fn describe(e: Error) -> &flash [u8] {
     }
 }
 
+// {} of an Error in a format call (docs/stdlib.md, std.fmt): describe's text.
+pub fn display_error(e: Error) -> &flash [u8] { describe(e) }
+
 // A rasterised glyph: w x h coverage bytes, its top-left pixel (x, y)
 // from the pen position on the baseline, y down (y is negative above the
 // baseline). An empty outline is 0 x 0.

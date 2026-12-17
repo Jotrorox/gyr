@@ -1,7 +1,10 @@
 // std.str's views (docs/stacks.md §8.2): comparison, search, split, trim,
 // ASCII case and numbers, over byte slices in RAM or flash. A view is a
 // slice of the bytes it looks at: nothing here copies, and what a function
-// returns is part of what it was given. The UTF-8 side is str.utf8.
+// returns is part of what it was given. The UTF-8 side is str.utf8, and
+// regular expressions are str.regex.
+
+use encoding.num
 
 // How two byte strings compare: by their bytes, unsigned, then by length.
 pub enum Ordering {
@@ -172,6 +175,26 @@ fn at_sep(sp: &Split, i: usize) -> bool {
 }
 
 pub fn lines(s: &[u8]) -> Split { split_of(s, 2, 10) }
+
+// The bytes not split yet: what follows the last piece's separator (for
+// fields, from the next word on), empty after the last piece. A split
+// that stops early takes the rest as one piece, separators and all:
+//
+//     var kv = str.split(line, b'=')
+//     let key = kv.next()            // "k" of "k=v=w"
+//     let value = kv.rest()          // "v=w"
+//     var f = str.fields(cmd)
+//     let verb = f.next()            // "run" of "  run  the  thing "
+//     let args = f.rest()            // "the  thing "
+pub fn rest(sp: &Split) -> &[u8] {
+    let s = sp.s
+    let n = s.len()
+    var a = if sp.at < n { sp.at } else { n }
+    if sp.mode == 3 {
+        while a < n && blank(s[a]) { a += 1 }
+    }
+    &s[a..n]
+}
 
 pub fn fields(s: &[u8]) -> Split { split_of(s, 3, 32) }
 
@@ -455,5 +478,268 @@ pub fn push_replace(buf: &mut [u8; >..], s: &[u8], old: &[u8], new: &[u8]) {
             buf.push(s[i])
             i += 1
         }
+    }
+}
+
+// ---- join --------------------------------------------------------------------------
+
+// Appends the parts with sep between each two: str.push_join(&mut out,
+// &["a", "b", "c"], ", ") appends "a, b, c".
+pub fn push_join(buf: &mut [u8; >..], parts: &[&[u8]], sep: &[u8]) {
+    var i: usize = 0
+    while i < parts.len() {
+        if i > 0 { buf.extend(sep) }
+        buf.extend(parts[i])
+        i += 1
+    }
+}
+
+// The parts joined by sep into out from its first byte, without a data
+// stack: Some(length), or None when out is too short (out then holds what
+// fit).
+pub fn join_into(out: &mut [u8], parts: &[&[u8]], sep: &[u8]) -> Option<usize> {
+    var n: usize = 0
+    var ok = true
+    var i: usize = 0
+    while i < parts.len() {
+        if i > 0 { ok = copy_at(out, &mut n, sep) && ok }
+        ok = copy_at(out, &mut n, parts[i]) && ok
+        i += 1
+    }
+    if ok { Some(n) } else { None }
+}
+
+fn copy_at(out: &mut [u8], n: &mut usize, s: &[u8]) -> bool {
+    for b in s {
+        if n >= out.len() { return false }
+        out[n] = b
+        n += 1
+    }
+    true
+}
+
+// ---- glob matching -----------------------------------------------------------------
+
+// Whether s matches the glob pattern p, the whole of s, byte by byte:
+//
+//     *        any run of bytes, empty too
+//     ?        any one byte
+//     [abc]    one of the bytes; [a-z] a range; [!a-z] or [^a-z] none of them;
+//              ] first in the brackets is itself
+//     \x       x as written (\* is a star)
+//
+// Any other byte is itself; a [ that does not close is too. A star never
+// makes it slow: when a later piece fails, the match goes back only to the
+// last star (each byte of s is tried there once more at most), so the time
+// is at most p.len() x s.len().
+//
+//     str.glob("*.gyr", name)        str.glob("img_[0-9][0-9].png", name)
+pub fn glob(p: &[u8], s: &[u8]) -> bool {
+    var pi: usize = 0
+    var si: usize = 0
+    var star_p: usize = 0      // the pattern after the last star (0: no star yet)
+    var star_s: usize = 0      // where in s that star's run ends for now
+    var starred = false
+    while si < s.len() {
+        if pi < p.len() {
+            let c = p[pi]
+            if c == b'*' {
+                pi += 1
+                star_p = pi
+                star_s = si
+                starred = true
+                continue
+            }
+            let step = glob_one(p, pi, s[si])
+            if step > 0 {
+                pi += step
+                si += 1
+                continue
+            }
+        }
+        if !starred { return false }
+        // the last star takes one byte more, and the rest is tried again
+        star_s += 1
+        si = star_s
+        pi = star_p
+    }
+    while pi < p.len() && p[pi] == b'*' { pi += 1 }
+    pi == p.len()
+}
+
+// How many bytes of the pattern the piece at p[pi] takes when it matches
+// byte b (not a star): 0 when it does not match.
+fn glob_one(p: &[u8], pi: usize, b: u8) -> usize {
+    let c = p[pi]
+    if c == b'?' { return 1 }
+    if c == b'\\' && pi + 1 < p.len() { return if p[pi + 1] == b { 2 } else { 0 } }
+    if c == b'[' {
+        var i = pi + 1
+        let neg = i < p.len() && (p[i] == b'!' || p[i] == b'^')
+        if neg { i += 1 }
+        var hit = false
+        var first = true
+        while i < p.len() && (first || p[i] != b']') {
+            first = false
+            var lo = p[i]
+            if lo == b'\\' && i + 1 < p.len() {
+                i += 1
+                lo = p[i]
+            }
+            var hi = lo
+            if i + 2 < p.len() && p[i + 1] == b'-' && p[i + 2] != b']' {
+                hi = p[i + 2]
+                i += 2
+            }
+            if b >= lo && b <= hi { hit = true }
+            i += 1
+        }
+        if i >= p.len() { return if b == b'[' { 1 } else { 0 } }   // no ]: a plain [
+        return if hit != neg { i + 1 - pi } else { 0 }
+    }
+    if c == b { 1 } else { 0 }
+}
+
+// ---- more numbers ------------------------------------------------------------------
+
+fn digit_of(c: u8) -> u32 {
+    if c >= 48 && c <= 57 { return (c - 48) as u32 }
+    let l = c | 32
+    if l >= 97 && l <= 122 { return (l - 87) as u32 }
+    99
+}
+
+// The number s spells in base 2 to 36 (digits 0-9, then letters of either
+// case), without a sign or a prefix, or None when it is empty, holds
+// another byte or does not fit a u64.
+pub fn parse_u64_radix(s: &[u8], base: u32) -> Option<u64> {
+    if s.len() == 0 || base < 2 || base > 36 { return None }
+    var v: u64 = 0
+    for c in s {
+        let d = digit_of(c)
+        if d >= base { return None }
+        match v *? (base as u64) {
+            Some(m) => match m +? (d as u64) {
+                Some(x) => { v = x }
+                None => return None,
+            },
+            None => return None,
+        }
+    }
+    Some(v)
+}
+
+// parse_u64_radix with a '-' or '+' in front, into an i64.
+pub fn parse_i64_radix(s: &[u8], base: u32) -> Option<i64> {
+    if s.len() == 0 { return None }
+    let neg = s[0] == 45
+    let start: usize = if neg || s[0] == 43 { 1 } else { 0 }
+    let m = match parse_u64_radix(&s[start..s.len()], base) {
+        Some(v) => v,
+        None => return None,
+    }
+    if neg {
+        if m > 9223372036854775808 { return None }
+        Some((0 -% m) as i64)
+    } else {
+        if m > 9223372036854775807 { return None }
+        Some(m as i64)
+    }
+}
+
+// An integer as source code writes one: a sign, then "0x" (hexadecimal),
+// "0o" (octal) or "0b" (binary), either case, or plain decimal; None when
+// s is anything else or does not fit an i64. "0x1F" is 31, "-0b101" -5.
+pub fn parse_int(s: &[u8]) -> Option<i64> {
+    if s.len() == 0 { return None }
+    let neg = s[0] == 45
+    let start: usize = if neg || s[0] == 43 { 1 } else { 0 }
+    var base: u32 = 10
+    var at = start
+    if s.len() >= start + 2 && s[start] == 48 {
+        let k = s[start + 1] | 32
+        if k == b'x' { base = 16 } else if k == b'o' { base = 8 } else if k == b'b' { base = 2 }
+        if base != 10 { at = start + 2 }
+    }
+    let m = match parse_u64_radix(&s[at..s.len()], base) {
+        Some(v) => v,
+        None => return None,
+    }
+    if neg {
+        if m > 9223372036854775808 { return None }
+        Some((0 -% m) as i64)
+    } else {
+        if m > 9223372036854775807 { return None }
+        Some(m as i64)
+    }
+}
+
+// Whether s is a decimal float: a sign, digits with a '.' among or after
+// them (or before them: ".5"), and an exponent ('e' or 'E', a sign, digits).
+fn is_float_text(s: &[u8]) -> bool {
+    let n = s.len()
+    var i: usize = 0
+    if i < n && (s[i] == 45 || s[i] == 43) { i += 1 }
+    var digits: usize = 0
+    while i < n && is_digit(s[i]) {
+        i += 1
+        digits += 1
+    }
+    if i < n && s[i] == 46 {
+        i += 1
+        while i < n && is_digit(s[i]) {
+            i += 1
+            digits += 1
+        }
+    }
+    if digits == 0 { return false }
+    if i < n && (s[i] | 32) == b'e' {
+        i += 1
+        if i < n && (s[i] == 45 || s[i] == 43) { i += 1 }
+        var e: usize = 0
+        while i < n && is_digit(s[i]) {
+            i += 1
+            e += 1
+        }
+        if e == 0 { return false }
+    }
+    i == n
+}
+
+// The IEEE 754 binary64 bits of the decimal s, correctly rounded (ties to
+// even), by encoding.num's Eisel-Lemire (so they are the same bits on
+// every part, an FPU or none): "1.5", "-0.25", "6.02e23", ".5", "7.";
+// "inf", "infinity" and "nan" in any case, with a sign. None for anything
+// else, an underscore included.
+pub fn parse_f64_bits(s: &[u8]) -> Option<u64> {
+    if s.len() == 0 { return None }
+    let neg = s[0] == 45
+    let body = if neg || s[0] == 43 { &s[1..s.len()] } else { s }
+    let sign: u64 = if neg { 0x8000_0000_0000_0000 } else { 0 }
+    if eq_ignore_case(body, "inf") || eq_ignore_case(body, "infinity") {
+        return Some(sign | 0x7FF0_0000_0000_0000)
+    }
+    if eq_ignore_case(body, "nan") { return Some(sign | 0x7FF8_0000_0000_0000) }
+    if !is_float_text(s) { return None }
+    num.f64_bits(s)
+}
+
+// The f64 nearest the decimal s, as parse_f64_bits reads it (a target
+// with f64: a host).
+pub fn parse_f64(s: &[u8]) -> Option<f64> {
+    match parse_f64_bits(s) {
+        Some(b) => Some(num.from_bits(b)),
+        None => None,
+    }
+}
+
+// The decimal s as an f32: the nearest f64, then the f32 nearest that,
+// which is the f32 nearest s but for a decimal closer than 2^-30 of an f32
+// step to the midpoint of two f32s (rounding twice can then go the other
+// way).
+pub fn parse_f32(s: &[u8]) -> Option<f32> {
+    match parse_f64(s) {
+        Some(v) => Some(v as f32),
+        None => None,
     }
 }

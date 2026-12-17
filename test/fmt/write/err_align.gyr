@@ -1,0 +1,29 @@
+// gyr: check
+// Alignment, '+', ':e' and a type's display, refused where they do not
+// apply in #[format] buffer calls (docs/stdlib.md, std.fmt).
+use fmt
+
+struct Q { v: u8 }
+
+// not a fmt.Text<n>, so {} cannot take it
+fn display(q: &Q) -> u8 { q.v }
+
+fn main() {
+    var b: [u8; 32] = [0; 32]
+    let v: u16 = 7
+    // error@+1: format argument 1: '0' cannot be combined with an alignment (write {:0N} or {:<N})
+    let _ = fmt.write(&mut b, "{:<05}", v)
+    // error@+1: format argument 1: '+' requires a numeric argument, found &flash [u8]
+    let _ = fmt.write(&mut b, "{:+}", "hi")
+    // error@+1: format argument 1: '+' requires a numeric argument, found bool
+    let _ = fmt.write(&mut b, "{:+}", true)
+    // error@+1: format argument 1: format specifier ':e' requires a float, found u16
+    let _ = fmt.write(&mut b, "{:e}", v)
+    // error@+1: format argument 1: an alignment cannot be combined with ':?' on a string
+    let _ = fmt.write(&mut b, "{:>8?}", "hi")
+    // error@+1: format argument 1 is Q, whose module's 'display' gives u8; {} takes a fmt.Text<n> or a byte string (&[u8]) from it
+    let _ = fmt.write(&mut b, "{}", Q { v: 1 })
+    // a fill byte cannot be a brace
+    // error@+1: '{' at byte 0 of the format string starts no placeholder: write {}, {:?}, {:x}, {:X}, {:b}, {:e}, {:0N}, {:.N}, {:+}, or an alignment {:<N}, {:>N}, {:^N} (a fill byte before it: {:*^N}), and {{ for a brace
+    let _ = fmt.write(&mut b, "{:}^5}", v)
+}

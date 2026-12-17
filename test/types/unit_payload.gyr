@@ -1,0 +1,25 @@
+// gyr: test --target atmega328p
+// A variant whose payload is () still evaluates the payload's expression:
+// Ok(f(x)), Some(f(x)) and E.V(f(x)) call f, though nothing is stored.
+enum Step { Done(()), Not }
+
+fn bump(n: &mut u8) { n += 1 }
+
+fn ok_of(n: &mut u8) -> Result<(), u8> { Ok(bump(n)) }
+
+fn some_of(n: &mut u8) -> Option<()> { Some(bump(n)) }
+
+fn step_of(n: &mut u8) -> Step { Step.Done(bump(n)) }
+
+#[test]
+fn the_call_happens() {
+    var n: u8 = 0
+    assert(ok_of(&mut n).is_ok() && n == 1)
+    assert(some_of(&mut n).is_some() && n == 2)
+    match step_of(&mut n) {
+        Step.Done(_) => assert(n == 3),
+        Step.Not => assert(false),
+    }
+    let r: Result<(), u8> = Ok(bump(&mut n))
+    assert(r.is_ok() && n == 4)
+}

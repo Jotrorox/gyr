@@ -78,16 +78,20 @@ int fmt_scan(const char *text, size_t len, char *err, size_t errlen);
 int fmt_piece(const char **s, const char *e, char *out, size_t cap, size_t *n, char *spec);
 
 /* Format specifier parsed for #[format] buffer/sink format calls:
- * {} or {: [0] [WIDTH] [.PREC] [x|X|b] [?] }. */
+ * {} or {: [[FILL] <|>|^] [+] [0] [WIDTH] [.PREC] [x|X|b|e|E] [?] }. */
 struct fmt_spec {
-	char kind;     /* 'd', 'x', 'X', 'b' */
+	char kind;     /* 'd', 'x', 'X', 'b', 'e', 'E' */
 	uint8_t zero;  /* 1 for zero-padding ('0') */
 	uint8_t width; /* minimum width (0 = none, 1..64) */
 	int8_t prec;   /* decimal precision (-1 = default, 0..16) */
 	uint8_t debug; /* 1 for '?': strings quoted and escaped */
+	char align;    /* '<', '>', '^', or 0 for the type's own (numbers right, the rest left) */
+	char fill;     /* the byte padding is made of with an alignment (' ' by default) */
+	uint8_t plus;  /* 1 for '+': a sign on non-negative numbers too */
 };
 
-/* Checks a buffer/sink format string as written: {} and {: [0][WIDTH][.PREC][x|X|b][?] };
+/* Checks a buffer/sink format string as written: {} and
+ * {: [[FILL]<|>|^][+][0][WIDTH][.PREC][x|X|b|e|E][?] };
  * {{ and }} are braces. Returns placeholder count, or -1 with message in err. */
 int fmt_scan_buf(const char *text, size_t len, char *err, size_t errlen);
 

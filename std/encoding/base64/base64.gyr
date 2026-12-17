@@ -36,6 +36,9 @@ pub fn describe(e: Error) -> &flash [u8] {
     }
 }
 
+// {} of an Error in a format call (docs/stdlib.md, std.fmt): describe's text.
+pub fn display_error(e: Error) -> &flash [u8] { describe(e) }
+
 const STD_ALPHA: [u8; 64] in flash = [
     65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
     81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 97, 98, 99, 100, 101, 102,

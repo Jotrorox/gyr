@@ -5,6 +5,7 @@
 use fmt
 use fmt.float
 use fmt.sink
+use os.socket
 use os.stdio
 
 // A sink of our own: it counts, and fails past a limit.
@@ -85,4 +86,15 @@ fn main() {
         Ok(_) => stdio.out("small: fits?\n"),
         Err(f) => { let _ = sink.print(&mut out, "small: needs {}, kept {}\n", f.needed, &small) }
     }
+
+    // scientific notation and alignment through the sink (docs/stdlib.md)
+    var big: f64 = 1.0
+    for _ in 0..80 { big = big * 2.0 }
+    var tiny: f64 = 1.0
+    for _ in 0..1074 { tiny = tiny * 0.5 }
+    let _ = sink.print(&mut out, "{:e} {:E} {:.3e} {:e} {:e}\n", big, big, big, tiny, tenth)
+    let _ = sink.print(&mut out, "[{:>14.2e}] [{:+e}] [{:+012.4e}] [{:^12}]\n", -big, third, big, tenth)
+    let _ = sink.print(&mut out, "[{:<8}] [{:*>8}] [{:+}] [{:^7}]\n", "ab", 42 as u32, 7 as i64, true)
+    // a type's own text: os.socket's display_socket_addr
+    let _ = sink.print(&mut out, "[{}] [{:>16}]\n", socket.localhost(8080), socket.localhost(80))
 }

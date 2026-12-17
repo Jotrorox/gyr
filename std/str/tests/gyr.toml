@@ -11,5 +11,6 @@ device = "rp2040"
 [memory]
 data = "4 KB"
 
+# parse_f64_bits takes in encoding.num's Eisel-Lemire reader (some 3.9 KB).
 [build]
-mono_budget = 2048
+mono_budget = 4096

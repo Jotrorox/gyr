@@ -1,0 +1,175 @@
+// std.bytes' Reader and Writer, the integers at an offset, the 64-bit and
+// zigzag varints, write_frame and the Deframer. test/bytes/cursor runs
+// them on the ATtiny85 in the simulator.
+use std.bytes
+
+fn packet() -> [u8; 15] { [0x01, 0x12, 0x34, 0x78, 0x56, 0x34, 0x12, 0xFF, 0xFE, 0xAC, 0x02, b'h', b'i', 0, 9] }
+
+fn parsed(p: &[u8]) -> Result<u32, bytes.Error> {
+    var r = bytes.reader(p)
+    let kind = r.read_u8()?
+    let id = r.read_u16be()?
+    let word = r.read_u32le()?
+    let delta = r.read_i16be()?
+    let n = r.read_varint()?
+    let name = r.read_until(0)?
+    if kind != 1 || id != 0x1234 || word != 0x12345678 || delta != -2 || n != 300 { return Ok(0) }
+    if name.len() != 2 || name[0] != b'h' || r.remaining() != 1 || r.position() != 14 { return Ok(0) }
+    Ok(1)
+}
+
+#[test]
+fn reader_reads_in_order() {
+    let p = packet()
+    assert(parsed(&p) == Ok(1))
+}
+
+#[test]
+fn reader_stops_short() {
+    let p = packet()
+    assert(parsed(&p[0..2]) == Err(bytes.Error.Short))
+    assert(parsed(&p[0..13]) == Err(bytes.Error.Short))
+    var r = bytes.reader(&p[0..3])
+    assert(r.read_u32le() == Err(bytes.Error.Short) && r.position() == 0)
+    assert(r.peek() == Some(1) && r.skip(2).is_ok() && r.read_u8() == Ok(0x34))
+    assert(r.is_done() && r.peek() == None && r.skip(1).is_err())
+}
+
+#[test]
+fn reader_views_and_copies() {
+    let p = packet()
+    var r = bytes.reader(&p)
+    let head = r.read_bytes(3).unwrap()
+    assert(head.len() == 3 && head[2] == 0x34)
+    var four: [u8; 4] = [0; 4]
+    assert(r.read_into(&mut four).is_ok() && four[0] == 0x78)
+    assert(r.rest().len() == 8 && r.read_bytes(9).is_err())
+}
+
+#[test]
+fn writer_builds_in_order() {
+    var buf: [u8; 12] = [0; 12]
+    var w = bytes.writer(&mut buf)
+    let at = w.reserve(2).unwrap()
+    assert(w.write_u8(1).is_ok() && w.write_u32be(0xDEADBEEF).is_ok())
+    assert(w.write_i16le(-2).is_ok() && w.write_varint(300).is_ok())
+    let n = w.written().len()
+    bytes.set_u16be(w.written_mut(), at, n as u16)
+    let out = w.written()
+    assert(n == 11 && out[0] == 0 && out[1] == 11 && out[2] == 1 && out[3] == 0xDE)
+    assert(out[6] == 0xEF && out[7] == 0xFE && out[8] == 0xFF && out[9] == 0xAC && out[10] == 2)
+    assert(w.room() == 1 && w.write_u16le(5) == Err(bytes.Error.Short) && w.room() == 1)
+    assert(w.write_bytes("ab") == Err(bytes.Error.Short) && w.write_bytes("a").is_ok())
+}
+
+#[test]
+fn offsets_both_orders() {
+    var b: [u8; 8] = [0; 8]
+    bytes.set_u32be(&mut b, 0, 0x01020304)
+    bytes.set_u16le(&mut b, 4, 0xBEEF)
+    bytes.set_i16be(&mut b, 6, -1)
+    assert(b[0] == 1 && b[3] == 4 && b[4] == 0xEF && b[5] == 0xBE && b[7] == 0xFF)
+    assert(bytes.get_u32be(&b, 0) == 0x01020304 && bytes.get_u32le(&b, 0) == 0x04030201)
+    assert(bytes.get_u16le(&b, 4) == 0xBEEF && bytes.get_i16be(&b, 6) == -1)
+    assert(bytes.get_i32le(&b, 4) == -16657)
+}
+
+fn zz(v: i32, u: u32) -> bool { bytes.zigzag(v) == u && bytes.unzigzag(u) == v }
+
+#[test]
+fn zigzag_maps_near_zero_short() {
+    assert(zz(0, 0) && zz(-1, 1) && zz(1, 2) && zz(-2, 3) && zz(2, 4))
+    assert(zz(2147483647, 0xFFFFFFFE) && zz(-2147483648, 0xFFFFFFFF))
+    var buf: [u8; 4] = [0; 4]
+    var w = bytes.writer(&mut buf)
+    assert(w.write_zigzag(-65).is_ok() && w.written().len() == 2)
+    var r = bytes.reader(w.written())
+    assert(r.read_zigzag() == Ok(-65))
+}
+
+#[test]
+fn write_frame_matches_frame() {
+    let data: [u8; 3] = [1, 0, 2]
+    let f = bytes.frame(data)
+    var buf: [u8; 8] = [0; 8]
+    var w = bytes.writer(&mut buf)
+    assert(w.write_frame(&data).is_ok() && w.written().len() == f.len())
+    for i in 0..f.len() { assert(w.written()[i] == f[i]) }
+    var small: [u8; 5] = [0; 5]
+    var v = bytes.writer(&mut small)
+    assert(v.write_u8(7).is_ok() && v.write_frame(&data) == Err(bytes.Error.Short))
+    assert(v.written().len() == 1 && v.room() == 4)
+}
+
+#[test]
+fn deframer_takes_bytes_from_anywhere() {
+    let one: [u8; 2] = [0x41, 0]
+    let two: [u8; 3] = [5, 6, 7]
+    var buf: [u8; 20] = [0; 20]
+    var w = bytes.writer(&mut buf)
+    let _ = w.write_bytes(&[3, 0, 0])    // a broken frame, a lone zero
+    let _ = w.write_frame(&one)
+    let _ = w.write_frame(&two)
+    var d = bytes.deframer(max = 4)
+    var got: u8 = 0
+    var sum: u16 = 0
+    for b in w.written() {
+        if d.feed(b) {
+            got += 1
+            for x in d.received() { sum += x as u16 }
+        } else {
+            assert(d.received().len() == 0)
+        }
+    }
+    assert(got == 2 && sum == 0x41 + 18)
+}
+
+#[test]
+fn deframer_drops_long_and_corrupt_frames() {
+    let five: [u8; 5] = [1, 2, 3, 4, 5]
+    var buf: [u8; 12] = [0; 12]
+    var w = bytes.writer(&mut buf)
+    let _ = w.write_frame(&five)
+    var d = bytes.deframer(max = 4)
+    var got: u8 = 0
+    for b in w.written() { if d.feed(b) { got += 1 } }
+    assert(got == 0)
+    var e = bytes.deframer(max = 8)
+    for b in w.written() { if e.feed(b) { got += 1 } }
+    assert(got == 1)
+    var corrupt = buf
+    corrupt[2] = corrupt[2] ^ 0x10
+    for i in 0..w.written().len() { if e.feed(corrupt[i]) { got += 1 } }
+    assert(got == 1)
+}
+
+fn trip64(v: u64, len: usize) -> bool {
+    var out: [u8; ..10] = []
+    if bytes.put_varint64(&mut out, v).is_err() || out.len() != len || bytes.varint64_len(v) != len {
+        return false
+    }
+    match bytes.get_varint64(&out) {
+        Ok(r) => r.value == v && r.len == len,
+        Err(_) => false,
+    }
+}
+
+#[test]
+fn sixty_four_bits() {
+    assert(trip64(0, 1) && trip64(127, 1) && trip64(128, 2) && trip64(0xFFFFFFFF, 5))
+    assert(trip64(0x1_0000_0000, 5) && trip64(0x7FFF_FFFF_FFFF_FFFF, 9) && trip64(0xFFFF_FFFF_FFFF_FFFF, 10))
+    let eleven: [u8; 10] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02]
+    assert(bytes.get_varint64(&eleven) == Err(bytes.Error.Varint))
+    let padded: [u8; 2] = [0x81, 0x00]
+    assert(bytes.get_varint64(&padded) == Err(bytes.Error.Varint))
+    assert(bytes.zigzag64(-1) == 1 && bytes.unzigzag64(0xFFFF_FFFF_FFFF_FFFF) == -9223372036854775807 - 1)
+    var buf: [u8; 32] = [0; 32]
+    var w = bytes.writer(&mut buf)
+    assert(w.write_u64be(0x0102030405060708).is_ok() && w.write_i64le(-2).is_ok())
+    assert(w.write_varint64(0xFFFF_FFFF_FFFF_FFFF).is_ok() && w.write_zigzag64(-300).is_ok())
+    assert(w.written()[0] == 1 && w.written()[7] == 8 && w.written()[8] == 0xFE)
+    var r = bytes.reader(w.written())
+    assert(r.read_u64be() == Ok(0x0102030405060708) && r.read_i64le() == Ok(-2))
+    assert(r.read_varint64() == Ok(0xFFFF_FFFF_FFFF_FFFF) && r.read_zigzag64() == Ok(-300))
+    assert(r.is_done())
+}

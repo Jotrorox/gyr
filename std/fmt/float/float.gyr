@@ -244,3 +244,111 @@ pub fn add_f64_fmt(w: &mut fmt.Writer, v: f64, prec: u8, width: u8, zero: bool) 
     let n = fmt.written(&tw)
     emit_padded(w, &tmp[0..n], neg, true, width, zero)
 }
+
+// ---- scientific notation ({:e}, {:E}, {:.Ne}) ------------------------------------
+
+// d in scientific notation, Rust's LowerExp: one digit, the others after a
+// point, 'e' and the exponent in decimal ("1.2345e3", "1e-7", "0e0"). With
+// prec (255: none) exactly prec digits after the point, the shortest digits
+// rounded half to even or padded with zeros ("1.23e3" at prec 2).
+fn add_exp(w: &mut fmt.Writer, k: ryu.Kind, d: ryu.Decimal, prec: u8, upper: bool) {
+    match k {
+        ryu.Kind.NaN => {
+            fmt.add_str(w, "NaN")
+            return
+        }
+        ryu.Kind.Inf => {
+            fmt.add_str(w, if d.neg { "-inf" } else { "inf" })
+            return
+        }
+        _ => {}
+    }
+    if d.neg { fmt.add_str(w, "-") }
+    var ds: [u8; 20] = [0; 20]
+    var n: usize = 0
+    var x = d.digits
+    var rev: [u8; 20] = [0; 20]
+    loop {
+        rev[n] = 48 + (x % 10) as u8
+        n += 1
+        x = x / 10
+        if x == 0 { break }
+    }
+    var i: usize = 0
+    while i < n {
+        ds[i] = rev[n - 1 - i]
+        i += 1
+    }
+    var e: i32 = if d.digits == 0 { 0 } else { d.exp + (n as i32) - 1 }
+    var zeros: usize = 0     // the digits prec wants past the shortest ones
+    if prec != 255 {
+        let want = (prec as usize) + 1
+        if n > want {
+            let next = ds[want]
+            var rest = false
+            var j = want + 1
+            while j < n {
+                if ds[j] != 48 { rest = true }
+                j += 1
+            }
+            let odd = (ds[want - 1] - 48) % 2 == 1
+            n = want
+            if next > 53 || (next == 53 && (rest || odd)) {
+                var k2 = n
+                var carry = true
+                while k2 > 0 && carry {
+                    k2 -= 1
+                    if ds[k2] == 57 {
+                        ds[k2] = 48
+                    } else {
+                        ds[k2] += 1
+                        carry = false
+                    }
+                }
+                if carry {   // 9.99 -> 10.0: one digit more in front
+                    ds[0] = 49
+                    e += 1
+                }
+            }
+        } else {
+            zeros = want - n
+        }
+    }
+    fmt.add_str(w, &ds[0..1])
+    if n > 1 || zeros > 0 {
+        fmt.add_str(w, ".")
+        fmt.add_str(w, &ds[1..n])
+        while zeros > 0 {
+            fmt.add_str(w, "0")
+            zeros -= 1
+        }
+    }
+    fmt.add_str(w, if upper { "E" } else { "e" })
+    if e < 0 {
+        fmt.add_str(w, "-")
+        e = 0 - e
+    }
+    fmt.add_u32(w, e as u32)
+}
+
+// A format call's {:e} of an f32: its shortest digits (fmt.ryu's f2d).
+pub fn add_f32_exp(w: &mut fmt.Writer, v: f32, prec: u8, upper: bool) {
+    let bits = f32_bits(v)
+    let k = ryu.kind32(bits)
+    let d = match k {
+        ryu.Kind.Finite => ryu.f2d(bits),
+        _ => ryu.Decimal { digits: 0, exp: 0, neg: (bits >> 31) != 0 },
+    }
+    add_exp(w, k, d, prec, upper)
+}
+
+// A format call's {:e} of an f64.
+pub fn add_f64_exp(w: &mut fmt.Writer, v: f64, prec: u8, upper: bool) {
+    let bits = f64_bits(v)
+    let k = ryu.kind64(bits)
+    let d = match k {
+        ryu.Kind.Finite => ryu.d2d(bits),
+        _ => ryu.Decimal { digits: 0, exp: 0, neg: (bits >> 63) != 0 },
+    }
+    add_exp(w, k, d, prec, upper)
+}

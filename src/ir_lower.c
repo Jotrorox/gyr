@@ -4608,8 +4608,9 @@ static struct val unary(struct lower *L, struct node *x, struct dest *d)
 	switch (x->op) {
 	case TOK_MINUS: {
 		int64_t v;
+		/* negated as unsigned: -9223372036854775808 is i64's least */
 		if (literal_int(x->a, &v) && unparen(x->a)->kind == N_INT)
-			return deliver(L, vimm(-v, nty(L, x)), d, sp);
+			return deliver(L, vimm((int64_t)(0 - (uint64_t)v), nty(L, x)), d, sp);
 		t = norm(strip_refs(nty(L, x)));
 		if (t->kind == TY_SIMD) {
 			struct ir_opnd o = opnd(rv(L, x->a, t));
@@ -4618,7 +4619,7 @@ static struct val unary(struct lower *L, struct node *x, struct dest *d)
 		struct val a = rv(L, x->a, t);
 		if (t->kind == TY_INTLIT) {
 			if (a.kind == V_IMM)
-				return deliver(L, vimm(-a.imm, t), d, sp);
+				return deliver(L, vimm((int64_t)(0 - (uint64_t)a.imm), t), d, sp);
 			t = t_usize;
 		}
 		if (t->kind == TY_FLOAT && a.kind == V_IMM) {  /* -1.5: the sign bit */
@@ -4963,8 +4964,11 @@ static struct val construct(struct lower *L, struct node *x, struct type *t, uin
 	set_tag(L, dd.reg, var, x->sp);
 	for (uint32_t i = 0; i < n; i++) {
 		struct type *pt = ir_gview(payload_type(t, var, i));
-		if (pt->kind == TY_UNIT)
+		if (pt->kind == TY_UNIT) {
+			/* nothing to store, but Ok(f(x)) still calls f */
+			ex(L, args[i], NULL);
 			continue;
+		}
 		into(L, args[i], payload_addr(L, dd.reg, var, i, x->sp), pt);
 	}
 	return dest_val(&dd);

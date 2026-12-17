@@ -9,10 +9,13 @@
 //     let tex = gpu.texture(&dev, info.width, info.height, gpu.Format.U8x4)?
 //     gpu.fill(&tex, &mut dev, &pixels)
 //
+// encode_qoi and encode_png write packed RGBA8 back out as QOI or PNG.
+//
 // decode, decode_as and load are atomic: on error they append nothing to out.
 // They report a photo's EXIF orientation but keep the stored pixel order;
 // orient turns the pixels upright.
 use os.file
+use std.encoding.flate
 use img.qoi
 use img.png
 use img.bmp
@@ -175,6 +178,16 @@ pub fn orient(info: Image, px: &mut [u8]) -> Image {
 // Encodes packed RGBA8 pixels as QOI bytes appended to out.
 pub fn encode_qoi(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
     qoi.encode(width, height, rgba, out)
+}
+
+// The deflater's state for encode_png: 192 KiB, one per thread.
+static var DEFLATER: flate.Deflater<32768> = flate.Deflater.new()
+
+// Encodes packed RGBA8 pixels as PNG bytes appended to out, at zlib's
+// default level, in the smallest colour type that holds them exactly
+// (img.png.encode).
+pub fn encode_png(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    png.encode(&mut DEFLATER, width, height, rgba, out, flate.LEVEL_DEFAULT)
 }
 
 // Reads an image file from disk and decodes it to RGBA8 pixels in out.

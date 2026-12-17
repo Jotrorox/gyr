@@ -1,4 +1,4 @@
-test      ./tests (windows-x86_64, 32 tests, 54272 bytes of image)
+test      ./tests (windows-x86_64, 33 tests, 55808 bytes of image)
 ok        the_monotonic_clock_never_goes_back
 ok        a_sleep_takes_its_time
 ok        the_wall_clock_is_past_2024
@@ -14,6 +14,7 @@ ok        written_and_read_back
 ok        a_missing_file_is_enoent
 ok        a_path_with_a_nul_is_einval
 ok        its_size_and_a_read_at_its_end
+ok        its_stamp_follows_a_write
 ok        a_directory_is_not_written
 ok        a_map_is_the_file
 ok        copy_on_write_is_this_process_s
@@ -31,5 +32,5 @@ ok        bytes_each_way_over_loopback
 ok        a_connection_refused
 ok        a_datagram_each_way
 ok        a_datagram_cut_to_the_buffer
-result    32 passed, 0 failed
+result    33 passed, 0 failed
 --- exit 0

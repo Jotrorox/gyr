@@ -35,9 +35,24 @@
 // Backspace and Delete by character, word or line, select all, the
 // clipboard, undo and redo), the mouse (click, drag, double click for a
 // word, triple for a line), the wheel, and an input method's marked
-// text. Undo is a log of the edits themselves (what was cut, what was
-// put in) in a small pool of bytes, so text of any size has an undo
-// history; typing and pasting runs are coalesced.
+// text.
+//
+// An editor holds more than one caret: Command-D selects the word at the
+// caret, then the next place the selection is found, with a caret of its
+// own; a Command-click adds a caret and an Option-drag selects a column
+// (a caret on each row); Escape leaves the editor's own. The keys that
+// move and edit act at every caret, as one undo step. With Opts.wrap a
+// long line wraps onto more rows, and with Opts.folding the gutter marks
+// the blocks (a line ending in an opening bracket, or one the lines
+// after it are indented under) that a click, or Command-Option-[ and ],
+// folds and unfolds. The view scrolls by rows (Row), which are the lines
+// when nothing wraps or is folded.
+//
+// Undo is a log of the edits themselves (where, and what was cut)
+// in a fixed pool of bytes, so text of any size has an undo history:
+// what an edit put in is still in the text when it is undone, so typing
+// and pasting take no room in the pool, and runs of them are coalesced.
+// A paste reads the clipboard straight into the text's array.
 use gfx.mono
 use gfx.mono.Mono
 use gui
@@ -50,26 +65,66 @@ use win.{Key, Mods}
 
 // ---- what an editor keeps ---------------------------------------------------------------
 
-// The edits the undo log holds.
-pub const EDIT_UNDO_MAX: usize = 32
+// The edits the undo log holds. When it is full, the oldest eighth
+// makes room.
+pub const EDIT_UNDO_MAX: usize = 1024
 
-// The bytes of cut and inserted text the log holds.
-pub const EDIT_UNDO_BYTES: usize = 4096
+// The bytes of text the log holds. An edit keeps only the bytes it cut
+// (what undo puts back) and an undone edit only the bytes it put in
+// (what redo puts back), so typing and pasting take none of them; the
+// oldest edits make room for new ones. An edit that cuts more than this
+// cannot be undone (it empties the log), and an undone edit that put in
+// more cannot be redone.
+pub const EDIT_UNDO_BYTES: usize = 256 * 1024
 
-// The bytes of the clipboard one paste takes (a longer text is cut).
-pub const PASTE_MAX: usize = 8192
+// The most bytes one paste takes from the clipboard: a longer text is
+// cut there. The text is read into the document's own array, so this
+// bounds only how far that array grows for it.
+pub const PASTE_MAX: usize = 64 * 1024 * 1024
 
-// One edit: at `at`, `cut_len` bytes were cut (the pool's `cut_at`) and
-// `ins_len` put in (the pool's `ins_at`).
+// One edit: at `at`, `cut_len` bytes were cut and `ins_len` put in. An
+// edit undo would take back keeps its cut bytes at the pool's `off`, in
+// the pool's lower part; one redo would make again keeps the bytes it
+// put in at `off`, in the pool's upper part.
+// `join` is 1 when the edit is one step with the record before it (the
+// edits of one keystroke at several carets): undo and redo take the
+// step whole.
 pub struct EditRec {
     pub at: u32,
     pub cut_len: u32,
     pub ins_len: u32,
-    pub cut_at: u16,
-    pub ins_at: u16,
+    pub off: u32,
+    pub join: u8,
 }
 
-pub const EMPTY_EDIT: EditRec = EditRec { at: 0, cut_len: 0, ins_len: 0, cut_at: 0, ins_at: 0 }
+pub const EMPTY_EDIT: EditRec = EditRec { at: 0, cut_len: 0, ins_len: 0, off: 0, join: 0 }
+
+// The carets an editor holds besides its own: what Command-D, a
+// Command-click and an Option-drag add.
+pub const CARETS_MAX: usize = 1024
+
+// A caret of the extra ones: its selection anchor..caret, and the column
+// Up and Down keep to.
+pub struct Sel {
+    pub anchor: usize,
+    pub caret: usize,
+    pub col: u32,
+}
+
+pub const EMPTY_SEL: Sel = Sel { anchor: 0, caret: 0, col: 0 }
+
+// The folded blocks an editor holds.
+pub const FOLD_MAX: usize = 256
+
+// A folded block: the lines after the one whose newline is at `at`, up
+// to and with the one that ends at `end` (its newline, or the text's
+// end), are hidden.
+pub struct Fold {
+    pub at: u32,
+    pub end: u32,
+}
+
+pub const EMPTY_FOLD: Fold = Fold { at: 0, end: 0 }
 
 pub const RUN_NONE: u8 = 0
 pub const RUN_TYPING: u8 = 1
@@ -91,12 +146,32 @@ pub struct State {
     pub col: u32,           // the column Up and Down keep to
     pub undo: [EditRec; EDIT_UNDO_MAX],
     pub undo_len: usize,    // the records in undo[0..undo_len]
-    pub undo_pos: usize,    // the record undo would take back (undo_len when there is none)
+    pub undo_pos: usize,    // undo[0..undo_pos] undo takes back, undo[undo_pos..undo_len] redo makes again
     pub pool: [u8; EDIT_UNDO_BYTES],
-    pub pool_used: usize,   // the bytes of the pool the records hold
+    pub pool_used: usize,   // pool[0..pool_used]: the cut bytes of undo[0..undo_pos], in order
+    pub pool_top: usize,    // pool[pool_top..]: the bytes put in by undo[undo_pos..undo_len], in order
     pub run: u8,            // the kind of run the last record is (RUN_NONE, RUN_TYPING, RUN_PASTE)
     pub unit_lo: usize,     // the word or line a double or triple click took, which its drag keeps
     pub unit_hi: usize,
+    pub extra: [Sel; CARETS_MAX], // the other carets, in the text's order
+    pub extras: usize,
+    pub folds: [Fold; FOLD_MAX],  // the folded blocks, in the text's order, apart
+    pub nfolds: usize,
+    pub top_row: u32,       // the row the first line in view starts (rows: see Row)
+    pub rows: u32,          // the text's rows, as counted for rows_len bytes, rows_wrap and rows_gen
+    pub rows_len: u32,
+    pub rows_wrap: u32,
+    pub rows_gen: u32,
+    pub gen: u32,           // counts the edits and the folds, for the row count
+    pub group: bool,        // the edits being made are one step (one per caret)
+    pub group_n: usize,     // the records made in it
+    pub edit_lo: usize,     // the last edit: [edit_lo, edit_hi) replaced by edit_ins bytes
+    pub edit_hi: usize,
+    pub edit_ins: usize,
+    pub boxing: bool,       // the drag selects a column (Option-drag) from box_x on row box_row
+    pub box_x: f32,
+    pub box_row: u32,
+    pub held: bool,         // the editor had the focus at the end of the last frame
 }
 
 pub const EMPTY: State = State {
@@ -114,9 +189,29 @@ pub const EMPTY: State = State {
     undo_pos: 0,
     pool: [0; EDIT_UNDO_BYTES],
     pool_used: 0,
+    pool_top: EDIT_UNDO_BYTES,
     run: RUN_NONE,
     unit_lo: 0,
     unit_hi: 0,
+    extra: [EMPTY_SEL; CARETS_MAX],
+    extras: 0,
+    folds: [EMPTY_FOLD; FOLD_MAX],
+    nfolds: 0,
+    top_row: 0,
+    rows: 1,
+    rows_len: 0xFFFF_FFFF,
+    rows_wrap: 0,
+    rows_gen: 0,
+    gen: 0,
+    group: false,
+    group_n: 0,
+    edit_lo: 0,
+    edit_hi: 0,
+    edit_ins: 0,
+    boxing: false,
+    box_x: 0.0,
+    box_row: 0,
+    held: false,
 }
 
 // What an editor keeps about an empty text, the caret at its start.
@@ -142,13 +237,63 @@ pub fn reset(st: &mut State, text: &[u8]) {
     st.scroll_y = 0.0
     st.top = 0
     st.top_line = 0
+    st.top_row = 0
     st.col = 0
     st.lines = count_lines(text)
     st.counted = text.len() as u32
-    st.undo_len = 0
-    st.undo_pos = 0
-    st.pool_used = 0
-    st.run = RUN_NONE
+    st.extras = 0
+    st.nfolds = 0
+    st.boxing = false
+    st.gen += 1
+    clear_log(st)
+}
+
+// A copy of `src` in `dst`: the parts of its undo log in use, not the
+// whole pool (what a program that keeps a State per tab copies).
+pub fn copy_state(dst: &mut State, src: &State) {
+    dst.caret = src.caret
+    dst.anchor = src.anchor
+    dst.scroll_x = src.scroll_x
+    dst.scroll_y = src.scroll_y
+    dst.lines = src.lines
+    dst.counted = src.counted
+    dst.top = src.top
+    dst.top_line = src.top_line
+    dst.col = src.col
+    dst.undo_len = src.undo_len
+    dst.undo_pos = src.undo_pos
+    for i in 0..src.undo_len {
+        dst.undo[i] = src.undo[i]
+    }
+    dst.pool_used = src.pool_used
+    for i in 0..src.pool_used {
+        dst.pool[i] = src.pool[i]
+    }
+    dst.pool_top = src.pool_top
+    for i in src.pool_top..EDIT_UNDO_BYTES {
+        dst.pool[i] = src.pool[i]
+    }
+    dst.run = src.run
+    dst.unit_lo = src.unit_lo
+    dst.unit_hi = src.unit_hi
+    dst.extras = src.extras
+    for i in 0..src.extras {
+        dst.extra[i] = src.extra[i]
+    }
+    dst.nfolds = src.nfolds
+    for i in 0..src.nfolds {
+        dst.folds[i] = src.folds[i]
+    }
+    dst.top_row = src.top_row
+    dst.rows = src.rows
+    dst.rows_len = src.rows_len
+    dst.rows_wrap = src.rows_wrap
+    dst.rows_gen = src.rows_gen
+    dst.gen = src.gen
+    dst.group = false
+    dst.group_n = 0
+    dst.boxing = false
+    dst.held = src.held
 }
 
 // ---- text ----------------------------------------------------------------------------
@@ -374,6 +519,316 @@ pub fn view_lines(h: f32, lh: f32) -> u32 {
     }
 }
 
+// ---- rows: what the view shows ----------------------------------------------------------
+
+// A row of the view: the bytes [s, e) of the line [ls, le) that one row
+// shows. A line is one row, or with wrapping (Opts.wrap) as many as it
+// takes at the view's width; the lines a fold hides have none. The view
+// scrolls by rows: `scroll_y` over the line height is the row at its top.
+pub struct Row {
+    pub s: usize,
+    pub e: usize,
+    pub ls: usize,
+    pub le: usize,
+}
+
+// Where the row that starts at `s` on a line ending at `le` ends: past
+// `wrap` cells, after the last space before them when there is one (a
+// space past them stays on its row), or at the line's end (`wrap` 0: a
+// line is one row).
+fn row_end(m: &Mono, t: &[u8], s: usize, le: usize, wrap: u32) -> usize {
+    if wrap == 0 {
+        return le
+    }
+    let line = &t[s..le]
+    var col: u32 = 0
+    var at: usize = 0
+    var brk: usize = 0
+    while at < line.len() {
+        let (cp, k) = mono.decode(line, at)
+        let c = cells_of(m, cp, col)
+        if col + c > wrap && at > 0 && cp != 0x20 {
+            return s + if brk > 0 { brk } else { at }
+        }
+        col += c
+        at += k
+        if cp == 0x20 || cp == 0x09 {
+            brk = at
+        }
+    }
+    le
+}
+
+fn row_from(g: &Geo, t: &[u8], s: usize, ls: usize, le: usize) -> Row { Row { s: s, e: row_end(&g.m, t, s, le, g.wrap), ls: ls, le: le } }
+
+// The row that starts at `s`: a line's start, or where a row of it wraps.
+pub fn row_at(g: &Geo, t: &[u8], s: usize) -> Row {
+    let s = s.min(t.len())
+    row_from(g, t, s, line_start(t, s), line_end(t, s))
+}
+
+// The fold whose first line ends at `le`, or nfolds when none does.
+fn fold_after(st: &State, le: usize) -> usize {
+    for k in 0..st.nfolds {
+        let at = st.folds[k].at as usize
+        if at == le {
+            return k
+        }
+        if at > le {
+            break
+        }
+    }
+    st.nfolds
+}
+
+// The fold that hides the byte at `p`, or nfolds when none does.
+fn fold_hiding(st: &State, p: usize) -> usize {
+    for k in 0..st.nfolds {
+        let f = st.folds[k]
+        if (f.at as usize) < p && p <= f.end as usize {
+            return k
+        }
+    }
+    st.nfolds
+}
+
+// The row after `r`, past the lines a fold hides, if there is one.
+pub fn row_next(g: &Geo, t: &[u8], st: &State, r: &Row) -> Option<Row> {
+    if r.e < r.le {
+        return Some(row_from(g, t, r.e, r.ls, r.le))
+    }
+    var end = r.le
+    let f = fold_after(st, end)
+    if f < st.nfolds {
+        end = st.folds[f].end as usize
+    }
+    if end >= t.len() {
+        return None
+    }
+    let s = end + 1
+    Some(row_from(g, t, s, s, line_end(t, s)))
+}
+
+// The row before `r`, past the lines a fold hides, if there is one.
+pub fn row_prev(g: &Geo, t: &[u8], st: &State, r: &Row) -> Option<Row> {
+    var ls = r.ls
+    var le = r.le
+    var stop = r.s
+    if r.s == r.ls {
+        if r.ls == 0 {
+            return None
+        }
+        le = r.ls - 1
+        ls = line_start(t, le)
+        let f = fold_hiding(st, ls)
+        if f < st.nfolds {
+            le = st.folds[f].at as usize
+            ls = line_start(t, le)
+        }
+        stop = le
+    }
+    // the row of [ls, le) that ends at `stop`
+    var q = row_from(g, t, ls, ls, le)
+    while q.e < stop {
+        q = row_from(g, t, q.e, ls, le)
+    }
+    Some(q)
+}
+
+// Whether the rows are the lines: nothing wraps and nothing is folded.
+fn plain(g: &Geo, st: &State) -> bool { g.wrap == 0 && st.nfolds == 0 }
+
+// The number of the first row in view (with nothing wrapped or folded,
+// the first line's).
+pub fn top_row_of(g: &Geo, st: &State) -> u32 { if plain(g, st) { st.top_line } else { st.top_row } }
+
+// The text's rows, counted again when the text, the wrapping or the
+// folds changed since they were (the first row in view is then found
+// again: the row that holds what was at the top).
+pub fn rows(g: &Geo, t: &[u8], st: &mut State) -> u32 {
+    let n = lines(t, st)
+    if st.top as usize > t.len() {
+        st.top = 0
+        st.top_line = 0
+        st.top_row = 0
+    }
+    if plain(g, st) {
+        let top = st.top as usize
+        if top > 0 && t[top - 1] != b'\n' {
+            st.top = line_start(t, top) as u32
+        }
+        st.top_row = st.top_line
+        st.rows = n
+        st.rows_len = 0xFFFF_FFFF
+        return n
+    }
+    if st.rows_len == t.len() as u32 && st.rows_wrap == g.wrap && st.rows_gen == st.gen {
+        return st.rows
+    }
+    let top = st.top as usize
+    var r = row_from(g, t, 0, 0, line_end(t, 0))
+    var row: u32 = 0
+    var line: u32 = 0
+    var top_s: usize = 0
+    var top_row: u32 = 0
+    var top_line: u32 = 0
+    loop {
+        if r.s <= top {
+            top_s = r.s
+            top_row = row
+            top_line = line
+        }
+        match row_next(g, t, st, &r) {
+            Some(q) => {
+                if q.ls != r.ls {
+                    line += newlines(&t[r.le..q.ls])
+                }
+                r = q
+                row += 1
+            }
+            None => break,
+        }
+    }
+    st.top = top_s as u32
+    st.top_row = top_row
+    st.top_line = top_line
+    st.rows = row + 1
+    st.rows_len = t.len() as u32
+    st.rows_wrap = g.wrap
+    st.rows_gen = st.gen
+    st.rows
+}
+
+// The rows of the text as the last frame counted them (what a drawing,
+// which changes nothing, goes by).
+pub fn rows_shown(g: &Geo, t: &[u8], st: &State) -> u32 {
+    let n = if st.counted != t.len() as u32 { count_lines(t) } else { st.lines }
+    if plain(g, st) || st.rows_len != t.len() as u32 {
+        n
+    } else {
+        st.rows
+    }
+}
+
+// Brings the first row in view (top, top_row, top_line) to the row at the
+// top of the view: the walk is as long as the scroll moved.
+pub fn sync_view(g: &Geo, t: &[u8], st: &mut State) {
+    let _ = rows(g, t, st)
+    if plain(g, st) {
+        sync_top(t, st, g.m.line)
+        st.top_row = st.top_line
+        return
+    }
+    let want = (st.scroll_y.max(0.0) / g.m.line).floor() as u32
+    var r = row_at(g, t, st.top as usize)
+    var row = st.top_row
+    var line = st.top_line
+    while row < want {
+        match row_next(g, t, st, &r) {
+            Some(q) => {
+                if q.ls != r.ls {
+                    line += newlines(&t[r.le..q.ls])
+                }
+                r = q
+                row += 1
+            }
+            None => break,
+        }
+    }
+    while row > want {
+        match row_prev(g, t, st, &r) {
+            Some(q) => {
+                if q.ls != r.ls {
+                    line -= newlines(&t[q.le..r.ls])
+                }
+                r = q
+                row -= 1
+            }
+            None => break,
+        }
+    }
+    st.top = r.s as u32
+    st.top_row = row
+    st.top_line = line
+}
+
+// The row that shows byte offset `at` and its number: found from the
+// first row in view, or from the text's start when `at` is before it. An
+// offset a fold hides is on the row of the fold's first line.
+pub fn row_of(g: &Geo, t: &[u8], st: &State, at: usize) -> (u32, Row) {
+    let at = at.min(t.len())
+    if plain(g, st) {
+        let (line, ls) = line_of(t, st, at)
+        let le = line_end(t, ls)
+        return (line, Row { s: ls, e: le, ls: ls, le: le })
+    }
+    let top = st.top as usize
+    var r = row_at(g, t, 0)
+    var row: u32 = 0
+    if at >= top && top <= t.len() {
+        r = row_at(g, t, top)
+        row = st.top_row
+    }
+    loop {
+        match row_next(g, t, st, &r) {
+            Some(q) => {
+                if q.s > at {
+                    break
+                }
+                r = q
+                row += 1
+            }
+            None => break,
+        }
+    }
+    (row, r)
+}
+
+// The row numbered `want` (the last row when there are fewer) and its
+// number.
+pub fn row_numbered(g: &Geo, t: &[u8], st: &State, want: u32) -> (u32, Row) {
+    let top = st.top as usize
+    let top_row = if plain(g, st) { st.top_line } else { st.top_row }
+    var r = row_at(g, t, 0)
+    var row: u32 = 0
+    if want >= top_row && top <= t.len() {
+        r = row_at(g, t, top)
+        row = top_row
+    }
+    while row < want {
+        match row_next(g, t, st, &r) {
+            Some(q) => {
+                r = q
+                row += 1
+            }
+            None => break,
+        }
+    }
+    (row, r)
+}
+
+// The byte offset on row `r` nearest to `x` pixels from the text's left
+// edge: not the row's end when the line goes on on the next row (the
+// caret there would be on that row).
+pub fn offset_in(g: &Geo, t: &[u8], r: &Row, x: f32) -> usize {
+    let at = r.s + offset_at(&g.m, &t[r.s..r.e], x)
+    if at == r.e && r.e < r.le && r.e > r.s {
+        prev_char(t, r.e)
+    } else {
+        at
+    }
+}
+
+// Where byte offset `at` is drawn: the left edge of its cell and the top
+// of its row, in the frame's pixels (what a program puts a popup or a
+// squiggle by).
+pub fn point_of(g: &Geo, t: &[u8], st: &State, at: usize) -> (f32, f32) {
+    let (row, r) = row_of(g, t, st, at)
+    let at = at.max(r.s).min(r.e)
+    let cols = cols_before(&g.m, &t[r.s..r.e], at - r.s)
+    (g.x - st.scroll_x + cols as f32 * g.m.cell, g.y + row as f32 * g.m.line - st.scroll_y)
+}
+
 // ---- edits ------------------------------------------------------------------------------
 
 // The bytes t[lo..hi] out of the text, the rest moved down.
@@ -430,7 +885,8 @@ fn put_pool(t: &mut [u8; >..<], st: &State, at: usize, src: usize, len: usize) {
     }
 }
 
-fn newlines(bytes: &[u8]) -> u32 {
+// The line breaks in `bytes`.
+pub fn newlines(bytes: &[u8]) -> u32 {
     var n: u32 = 0
     for k in 0..bytes.len() {
         if bytes[k] == b'\n' {
@@ -452,101 +908,119 @@ fn pool_newlines(st: &State, src: usize, len: usize) -> u32 {
 
 // The first line in view keeps its place when the bytes [lo, hi) before
 // it are replaced by `ins_len` bytes.
-fn shift_top(t: &[u8], st: &mut State, lo: usize, hi: usize, ins_len: usize) {
+fn shift_top(t: &[u8], st: &mut State, lo: usize, hi: usize, ins_len: usize, gone: u32, came: u32) {
     let top = st.top as usize
     if top <= lo {
         return
     }
     if top >= hi {
         st.top = (top - (hi - lo) + ins_len) as u32
+        // the line breaks the edit took out or put in were before it
+        st.top_line = st.top_line - gone + came
+        st.top_row = st.top_row - gone.min(st.top_row) + came
     } else {
         // the edit spans the first line in view: it is found again from
         // the start of the text
         st.top = 0
         st.top_line = 0
+        st.top_row = 0
     }
 }
 
-// The record undo would take back, and the one redo would make again:
-// (at, cut_at, cut_len, ins_at, ins_len).
-fn undo_rec(st: &State, i: usize) -> (usize, usize, usize, usize, usize) {
-    let r = &st.undo[i]
-    (r.at as usize, r.cut_at as usize, r.cut_len as usize, r.ins_at as usize, r.ins_len as usize)
+// ---- the undo log ---------------------------------------------------------------------
+
+// Nothing to undo or redo.
+fn clear_log(st: &mut State) {
+    st.undo_len = 0
+    st.undo_pos = 0
+    st.pool_used = 0
+    st.pool_top = EDIT_UNDO_BYTES
+    st.run = RUN_NONE
+}
+
+// The edits redo would make again are dropped.
+fn drop_redo(st: &mut State) {
+    st.undo_len = st.undo_pos
+    st.pool_top = EDIT_UNDO_BYTES
+}
+
+// The `k` oldest edits undo would take back are dropped (k <= undo_pos):
+// the other records and their cut bytes move down.
+fn drop_oldest(st: &mut State, k: usize) {
+    if k == 0 {
+        return
+    }
+    let gone = if k < st.undo_pos { st.undo[k].off as usize } else { st.pool_used }
+    for i in gone..st.pool_used {
+        st.pool[i - gone] = st.pool[i]
+    }
+    st.pool_used -= gone
+    for i in k..st.undo_len {
+        var r = st.undo[i]
+        if i < st.undo_pos {
+            r.off = (r.off as usize - gone) as u32
+        }
+        st.undo[i - k] = r
+    }
+    st.undo_len -= k
+    st.undo_pos -= k
+}
+
+// Room for `need` more bytes between the pool's two parts, made by
+// dropping the oldest edits undo would take back: whether there is.
+fn make_room(st: &mut State, need: usize) -> bool {
+    while st.pool_top - st.pool_used < need && st.undo_pos > 0 {
+        // the fewest oldest records whose bytes make the room, at least one
+        let short = need - (st.pool_top - st.pool_used)
+        var k: usize = 1
+        while k < st.undo_pos && (st.undo[k].off as usize) < short {
+            k += 1
+        }
+        drop_oldest(st, k)
+    }
+    st.pool_top - st.pool_used >= need
 }
 
 // Records the edit made at `at`: the bytes [lo, hi) of the text were
-// cut and `ins` put in their place. `run` says what kind of edit it is
-// (RUN_NONE for a cut or a line break, RUN_TYPING for a keystroke,
-// RUN_PASTE for a paste): an edit of a run joins the record before it
-// when it follows it directly. False when the edit did not fit: the log
-// is then empty, and the edit (which the caller makes all the same)
-// cannot be taken back.
-fn record(t: &[u8], st: &mut State, at: usize, lo: usize, hi: usize, ins: &[u8], run: u8) -> bool {
+// cut and `ins_len` bytes put in their place (the text is still as it
+// was before it). `run` says what kind of edit it is (RUN_NONE for a cut
+// or a line break, RUN_TYPING for a keystroke, RUN_PASTE for a paste): an
+// edit of a run that only puts bytes in joins the record before it when
+// it follows that record's bytes directly. False when the edit's cut
+// bytes did not fit: the log is then empty, and the edit (which the
+// caller makes all the same) cannot be taken back.
+fn record(t: &[u8], st: &mut State, at: usize, lo: usize, hi: usize, ins_len: usize, run: u8) -> bool {
     // what was undone is not redone after a new edit
-    if st.undo_pos < st.undo_len {
-        st.undo_len = st.undo_pos
-        if st.undo_pos > 0 {
-            let r = &st.undo[st.undo_pos - 1]
-            st.pool_used = r.ins_at as usize + r.ins_len as usize
-        } else {
-            st.pool_used = 0
-        }
-    }
+    drop_redo(st)
     let cut_len = if hi > lo { hi - lo } else { 0 }
-    if run != RUN_NONE && st.run == run && cut_len == 0 && ins.len() > 0 && st.undo_pos > 0 {
+    if run != RUN_NONE && st.run == run && cut_len == 0 && ins_len > 0 && st.undo_pos > 0 {
         let last = st.undo[st.undo_pos - 1]
-        let ends_pool = last.ins_at as usize + last.ins_len as usize == st.pool_used
-        let plain = last.cut_len == 0
-        let fits = st.pool_used + ins.len() <= EDIT_UNDO_BYTES
-        if ends_pool && plain && fits && at == last.at as usize + last.ins_len as usize {
-            for k in 0..ins.len() {
-                st.pool[st.pool_used + k] = ins[k]
-            }
-            st.undo[st.undo_pos - 1].ins_len = last.ins_len + ins.len() as u32
-            st.pool_used += ins.len()
+        if at == last.at as usize + last.ins_len as usize {
+            st.undo[st.undo_pos - 1].ins_len = (last.ins_len as usize + ins_len) as u32
             return true
         }
     }
     st.run = run
-    if st.undo_len == EDIT_UNDO_MAX {
-        // the oldest record makes room: the others move down, their bytes
-        // to the front of the pool
-        var w: usize = 0
-        for i in 1..st.undo_len {
-            let r = st.undo[i]
-            let n = (r.cut_len + r.ins_len) as usize
-            let src = r.cut_at as usize
-            for k in 0..n {
-                st.pool[w + k] = st.pool[src + k]
-            }
-            st.undo[i - 1] = EditRec { at: r.at, cut_len: r.cut_len, ins_len: r.ins_len, cut_at: w as u16, ins_at: (w + r.cut_len as usize) as u16 }
-            w += n
-        }
-        st.undo_len -= 1
-        if st.undo_pos > 0 {
-            st.undo_pos -= 1
-        }
-        st.pool_used = w
-    }
-    let n = cut_len + ins.len()
-    if n > EDIT_UNDO_BYTES || st.pool_used + n > EDIT_UNDO_BYTES {
-        st.undo_len = 0
-        st.undo_pos = 0
-        st.pool_used = 0
-        st.run = RUN_NONE
+    if cut_len > EDIT_UNDO_BYTES {
+        clear_log(st)
         return false
     }
+    if st.undo_len == EDIT_UNDO_MAX {
+        drop_oldest(st, EDIT_UNDO_MAX / 8)
+    }
+    let _ = make_room(st, cut_len)
     let start = st.pool_used
     for k in 0..cut_len {
         st.pool[start + k] = t[lo + k]
     }
-    for k in 0..ins.len() {
-        st.pool[start + cut_len + k] = ins[k]
+    let join: u8 = if st.group && st.group_n > 0 { 1 } else { 0 }
+    if st.group {
+        st.group_n += 1
     }
-    st.undo[st.undo_len] = EditRec { at: at as u32, cut_len: cut_len as u32, ins_len: ins.len() as u32, cut_at: start as u16, ins_at: (start + cut_len) as u16 }
+    st.undo[st.undo_len] = EditRec { at: at as u32, cut_len: cut_len as u32, ins_len: ins_len as u32, off: start as u32, join: join }
     st.undo_len += 1
     st.undo_pos = st.undo_len
-    st.pool_used = start + n
+    st.pool_used = start + cut_len
     true
 }
 
@@ -562,60 +1036,197 @@ pub fn replace(t: &mut [u8; >..<], st: &mut State, a: usize, b: usize, ins: &[u8
     // the line count follows the edit
     let gone = newlines(&t[lo..hi])
     let came = newlines(ins)
-    let _ = record(t, st, lo, lo, hi, ins, run)
+    let _ = record(t, st, lo, lo, hi, ins.len(), run)
     cut(t, lo, hi)
     put(t, lo, ins)
-    st.lines = st.lines - gone + came
-    st.counted = t.len() as u32
-    st.caret = lo + ins.len()
-    st.anchor = st.caret
-    st.col = 0
-    shift_top(t, st, lo, hi, ins.len())
+    edited(t, st, lo, hi, ins.len(), gone, came)
     true
 }
 
-// Takes back the last edit, if there is one; whether the text changed.
+// The text's bytes [lo, hi) replaced by its last `len` bytes, which the
+// caller appended to it (a paste read straight into the text): the caret
+// ends after them.
+fn replace_from_end(t: &mut [u8; >..<], st: &mut State, lo: usize, hi: usize, len: usize, run: u8) -> bool {
+    let n = t.len() - len
+    let lo = if lo > n { n } else { lo }
+    let hi = if hi > n { n } else { hi }
+    let hi = if hi < lo { lo } else { hi }
+    let gone = newlines(&t[lo..hi])
+    let came = newlines(&t[n..n + len])
+    let _ = record(t, st, lo, lo, hi, len, run)
+    cut(t, lo, hi)
+    // [lo, end) is now what followed the cut, then the new bytes: the new
+    // bytes turned to the front
+    let m = t.len()
+    reverse(t, lo, m - len)
+    reverse(t, m - len, m)
+    reverse(t, lo, m)
+    edited(t, st, lo, hi, len, gone, came)
+    true
+}
+
+fn reverse(t: &mut [u8; >..<], lo: usize, hi: usize) {
+    var i = lo
+    var j = hi
+    while i + 1 < j {
+        j -= 1
+        let c = t[i]
+        t[i] = t[j]
+        t[j] = c
+        i += 1
+    }
+}
+
+// What follows an edit that replaced the bytes [lo, hi) by `ins_len`
+// bytes, which took `gone` line breaks out and put `came` in.
+fn edited(t: &[u8], st: &mut State, lo: usize, hi: usize, ins_len: usize, gone: u32, came: u32) {
+    st.lines = st.lines - gone + came
+    st.counted = t.len() as u32
+    st.caret = lo + ins_len
+    st.anchor = st.caret
+    st.col = 0
+    st.edit_lo = lo
+    st.edit_hi = hi
+    st.edit_ins = ins_len
+    st.gen += 1
+    shift_top(t, st, lo, hi, ins_len, gone, came)
+    shift_folds(st, lo, hi, ins_len)
+}
+
+// Where the offset `p` is after the bytes [lo, hi) were replaced by
+// `ins` bytes: past the edit it moves with the text after it, inside it
+// to the end of what was put in.
+fn moved(p: usize, lo: usize, hi: usize, ins: usize) -> usize {
+    if p >= hi {
+        p - (hi - lo) + ins
+    } else if p > lo {
+        lo + ins
+    } else {
+        p
+    }
+}
+
+// The folds follow an edit: one before it moves with the text, and one
+// the edit reaches into (its first line's newline or a hidden line)
+// opens.
+fn shift_folds(st: &mut State, lo: usize, hi: usize, ins: usize) {
+    var w: usize = 0
+    for k in 0..st.nfolds {
+        let f = st.folds[k]
+        let at = f.at as usize
+        let end = f.end as usize
+        if hi <= at {
+            st.folds[w] = Fold { at: moved(at, lo, hi, ins) as u32, end: moved(end, lo, hi, ins) as u32 }
+            w += 1
+        } else if lo > end {
+            st.folds[w] = f
+            w += 1
+        }
+    }
+    st.nfolds = w
+}
+
+// Takes back the last edit, if there is one (all the edits of its step);
+// whether the text changed. The extra carets go.
 pub fn undo(t: &mut [u8; >..<], st: &mut State) -> bool {
     if st.undo_pos == 0 {
         return false
     }
-    let (at, cut_at, cut_len, _, ins_len) = undo_rec(st, st.undo_pos - 1)
-    // what was put in comes out, what was cut goes back
-    let gone = newlines(&t[at..at + ins_len])
-    let came = pool_newlines(st, cut_at, cut_len)
-    cut(t, at, at + ins_len)
-    put_pool(t, st, at, cut_at, cut_len)
-    st.undo_pos -= 1
-    st.lines = st.lines - gone + came
-    st.counted = t.len() as u32
-    st.caret = at + cut_len
-    st.anchor = st.caret
-    st.col = 0
-    st.run = RUN_NONE
-    shift_top(t, st, at, at + ins_len, cut_len)
+    loop {
+        let join = st.undo[st.undo_pos - 1].join
+        undo_one(t, st)
+        if join == 0 || st.undo_pos == 0 {
+            break
+        }
+    }
+    st.extras = 0
     true
 }
 
-// Makes the edit that was taken back again, if there is one; whether
-// the text changed.
+fn undo_one(t: &mut [u8; >..<], st: &mut State) {
+    let r = st.undo[st.undo_pos - 1]
+    let at = r.at as usize
+    let cut_len = r.cut_len as usize
+    let ins_len = r.ins_len as usize
+    let off = r.off as usize
+    // what was cut goes back in front of what was put in
+    let gone = newlines(&t[at..at + ins_len])
+    let came = pool_newlines(st, off, cut_len)
+    put_pool(t, st, at, off, cut_len)
+    st.pool_used = off
+    st.undo_pos -= 1
+    // what was put in moves to the pool for redo, when it fits
+    let rest = at + cut_len
+    if ins_len > EDIT_UNDO_BYTES {
+        drop_redo(st)
+    } else {
+        if !make_room(st, ins_len) {
+            // the edits redo would make after this one make way
+            st.undo_len = st.undo_pos + 1
+            st.pool_top = EDIT_UNDO_BYTES
+        }
+        st.pool_top -= ins_len
+        for k in 0..ins_len {
+            st.pool[st.pool_top + k] = t[rest + k]
+        }
+        st.undo[st.undo_pos].off = st.pool_top as u32
+    }
+    cut(t, rest, rest + ins_len)
+    st.run = RUN_NONE
+    edited(t, st, at, at + ins_len, cut_len, gone, came)
+}
+
+// Makes the edit that was taken back again, if there is one (all the
+// edits of its step); whether the text changed. The extra carets go.
 pub fn redo(t: &mut [u8; >..<], st: &mut State) -> bool {
     if st.undo_pos >= st.undo_len {
         return false
     }
-    let (at, _, cut_len, ins_at, ins_len) = undo_rec(st, st.undo_pos)
-    let gone = newlines(&t[at..at + cut_len])
-    let came = pool_newlines(st, ins_at, ins_len)
-    cut(t, at, at + cut_len)
-    put_pool(t, st, at, ins_at, ins_len)
-    st.undo_pos += 1
-    st.lines = st.lines - gone + came
-    st.counted = t.len() as u32
-    st.caret = at + ins_len
-    st.anchor = st.caret
-    st.col = 0
-    st.run = RUN_NONE
-    shift_top(t, st, at, at + cut_len, ins_len)
+    redo_one(t, st)
+    while st.undo_pos > 0 && st.undo_pos < st.undo_len && st.undo[st.undo_pos].join != 0 {
+        redo_one(t, st)
+    }
+    st.extras = 0
     true
+}
+
+fn redo_one(t: &mut [u8; >..<], st: &mut State) {
+    let r = st.undo[st.undo_pos]
+    let at = r.at as usize
+    let cut_len = r.cut_len as usize
+    let ins_len = r.ins_len as usize
+    let off = r.off as usize
+    // what was put in goes back in front of what was cut
+    let gone = newlines(&t[at..at + cut_len])
+    let came = pool_newlines(st, off, ins_len)
+    put_pool(t, st, at, off, ins_len)
+    st.pool_top = off + ins_len
+    // what is cut again moves to the pool for undo, when it fits
+    let rest = at + ins_len
+    var kept = true
+    if cut_len > EDIT_UNDO_BYTES {
+        kept = false
+    } else if !make_room(st, cut_len) {
+        // the edits redo would make after this one make way
+        st.undo_len = st.undo_pos + 1
+        st.pool_top = EDIT_UNDO_BYTES
+        kept = make_room(st, cut_len)
+    }
+    if kept {
+        let start = st.pool_used
+        for k in 0..cut_len {
+            st.pool[start + k] = t[rest + k]
+        }
+        st.undo[st.undo_pos].off = start as u32
+        st.pool_used = start + cut_len
+        st.undo_pos += 1
+    } else {
+        // it cannot be taken back, nor what came before it
+        clear_log(st)
+    }
+    cut(t, rest, rest + cut_len)
+    st.run = RUN_NONE
+    edited(t, st, at, at + cut_len, ins_len, gone, came)
 }
 
 // ---- the widget --------------------------------------------------------------------------
@@ -625,6 +1236,11 @@ pub fn redo(t: &mut [u8; >..<], st: &mut State) -> bool {
 // cells; the text at `font_size` pixels per em (0: the theme's); and
 // whether the text may be changed (a read-only editor still takes the
 // caret, the selection and the clipboard's copy).
+// With `wrap`, a line longer than the view is wrapped onto more rows
+// (after a space where it can be) and nothing scrolls sideways; with
+// `folding`, the gutter shows a marker by each block that can be folded
+// (a line ending in an opening bracket, or one the next lines are
+// indented under), which a click folds and unfolds.
 pub struct Opts {
     pub rows: u32,
     pub gutter: bool,
@@ -632,15 +1248,18 @@ pub struct Opts {
     pub font_size: f32,
     pub read_only: bool,
     pub auto_close: bool,
+    pub wrap: bool,
+    pub folding: bool,
 }
 
-pub const DEFAULT_OPTS: Opts = Opts { rows: 0, gutter: true, tab: 4, font_size: 0.0, read_only: false, auto_close: false }
+pub const DEFAULT_OPTS: Opts = Opts { rows: 0, gutter: true, tab: 4, font_size: 0.0, read_only: false, auto_close: false, wrap: false, folding: false }
 
 // ---- the widget's geometry --------------------------------------------------------------
 
 // Where an editor's text lies: its left edge (after the gutter) and top,
-// its size, the gutter's left edge and width, and the cells it is laid
-// out in.
+// its size, the gutter's left edge and width, the cells it is laid out
+// in, the cells a row wraps at (0: lines do not wrap), and whether the
+// gutter has fold markers (in the cell before its last).
 pub struct Geo {
     pub x: f32,
     pub y: f32,
@@ -649,6 +1268,8 @@ pub struct Geo {
     pub gx: f32,
     pub gutter: f32,
     pub m: Mono,
+    pub wrap: u32,
+    pub folding: bool,
 }
 
 // The decimal digits of n (at least one).
@@ -667,84 +1288,96 @@ pub fn geo(ui: &gui.Ui, i: usize, lines: u32) -> Geo {
     let b = &ui.tree.nodes[i]
     let tab = b.lo as u32
     let m = layout.mono_of(&ui.tree, b.font_size, if tab == 0 { 4 } else { tab })
-    let gutter = if b.flags & layout.GUTTER != 0 { (digits(lines) + 2) as f32 * m.cell } else { 0.0 }
+    let folding = b.flags & layout.FOLDING != 0
+    let marks: u32 = if folding { 1 } else { 0 }
+    let gutter = if b.flags & layout.GUTTER != 0 {
+        (digits(lines) + 2 + marks) as f32 * m.cell
+    } else if folding {
+        2.0 * m.cell
+    } else {
+        0.0
+    }
+    let w = (b.w - b.pad[0] - b.pad[2] - gutter).max(0.0)
+    // a row leaves a cell for the caret and the scroll bar
+    let wrap = if b.flags & layout.WRAP != 0 && m.cell > 0.0 { ((w / m.cell).floor() as u32).max(9) - 1 } else { 0 }
     Geo {
         x: b.x + b.pad[0] + gutter,
         y: b.y + b.pad[1],
-        w: (b.w - b.pad[0] - b.pad[2] - gutter).max(0.0),
+        w: w,
         h: (b.h - b.pad[1] - b.pad[3]).max(0.0),
         gx: b.x + b.pad[0],
         gutter: gutter,
         m: m,
+        wrap: wrap,
+        folding: folding,
     }
 }
 
-// The line of the text at `y` pixels from the editor's top: where it
-// starts and where it ends (before its newline).
+// The row of the text at `y` pixels from the editor's top: where it
+// starts and where it ends (a line's start and end when nothing wraps).
 pub fn line_at(g: &Geo, t: &[u8], st: &State, y: f32) -> (usize, usize) {
     let want = if y <= 0.0 { 0 } else { (y / g.m.line).floor() as u32 }
-    var start = st.top as usize
-    var line = st.top_line
-    while line < want && start < t.len() {
-        var e = start
-        while e < t.len() && t[e] != b'\n' {
-            e += 1
-        }
-        if e >= t.len() {
-            break
-        }
-        start = e + 1
-        line += 1
-    }
-    (start, line_end(t, start))
+    let (_, r) = row_numbered(g, t, st, want)
+    (r.s, r.e)
 }
 
 // The byte offset nearest to the pixel (px, py) of the editor.
 pub fn offset_at_xy(g: &Geo, t: &[u8], st: &State, px: f32, py: f32) -> usize {
-    let (ls, le) = line_at(g, t, st, py - g.y + st.scroll_y)
-    ls + offset_at(&g.m, &t[ls..le], px - g.x + st.scroll_x)
+    let y = py - g.y + st.scroll_y
+    let want = if y <= 0.0 { 0 } else { (y / g.m.line).floor() as u32 }
+    let (_, r) = row_numbered(g, t, st, want)
+    offset_in(g, t, &r, px - g.x + st.scroll_x)
 }
 
-// Keeps the caret in view: the vertical scroll so that the caret's line
-// is among the lines shown, and the horizontal scroll so that the caret's
-// column is inside the text's width. Also keeps both scrolls in range.
+// Keeps the caret in view: the vertical scroll so that the caret's row
+// is among the rows shown (a fold that hides it opens), and the
+// horizontal scroll so that the caret's column is inside the text's
+// width. Also keeps both scrolls in range.
 pub fn reveal(g: &Geo, t: &[u8], st: &mut State) {
-    let n = lines(t, st)
+    let _ = open_folds_at(st, st.caret)
+    let n = rows(g, t, st)
     let lh = g.m.line
     let shown = view_lines(g.h, lh)
-    sync_top(t, st, lh)
-    let (line, ls) = line_of(t, st, st.caret)
-    if line < st.top_line {
-        st.scroll_y = line as f32 * lh
-    } else if line >= st.top_line + shown {
-        st.scroll_y = (line + 1 - shown) as f32 * lh
+    sync_view(g, t, st)
+    let (row, r) = row_of(g, t, st, st.caret)
+    if row < st.top_row {
+        st.scroll_y = row as f32 * lh
+    } else if row >= st.top_row + shown {
+        st.scroll_y = (row + 1 - shown) as f32 * lh
     }
     let most = ((n as f32 * lh) - g.h).max(0.0)
     st.scroll_y = st.scroll_y.max(0.0).min(most)
-    sync_top(t, st, lh)
-    let le = line_end(t, ls)
-    let cols = cols_before(&g.m, &t[ls..le], st.caret - ls)
+    sync_view(g, t, st)
+    if g.wrap > 0 {
+        st.scroll_x = 0.0
+        return
+    }
+    let cols = cols_before(&g.m, &t[r.s..r.e], st.caret.max(r.s) - r.s)
     let caret_x = cols as f32 * g.m.cell
     if caret_x < st.scroll_x {
         st.scroll_x = caret_x
     } else if caret_x > st.scroll_x + g.w - g.m.cell {
         st.scroll_x = caret_x - g.w + g.m.cell
     }
-    // the widest line in view bounds the horizontal scroll
+    // the widest row in view bounds the horizontal scroll
     var widest: f32 = 0.0
-    var start = st.top as usize
+    var q = row_at(g, t, st.top as usize)
     var k: u32 = 0
-    while k < shown && start <= t.len() {
-        let e = line_end(t, start)
-        let w = cols_before(&g.m, &t[start..e], e - start) as f32 * g.m.cell
+    loop {
+        let w = cols_before(&g.m, &t[q.s..q.e], q.e - q.s) as f32 * g.m.cell
         if w > widest {
             widest = w
         }
-        if e >= t.len() {
+        k += 1
+        if k >= shown {
             break
         }
-        start = e + 1
-        k += 1
+        match row_next(g, t, st, &q) {
+            Some(nx) => {
+                q = nx
+            }
+            None => break,
+        }
     }
     st.scroll_x = st.scroll_x.max(0.0).min((widest - g.w + g.m.cell).max(0.0))
 }
@@ -1213,6 +1846,770 @@ pub fn duplicate_line_id(ui: &mut gui.Ui, id: u32, t: &mut [u8; >..<], st: &mut 
     true
 }
 
+// ---- the clipboard, for a menu ------------------------------------------------------------
+
+// The selection to the clipboard (`set`): whether there was one.
+pub fn copy(t: &[u8], st: &State, set: fn(&[u8])) -> bool {
+    let lo = sel_lo(st).min(t.len())
+    let hi = sel_hi(st).min(t.len())
+    if lo == hi {
+        return false
+    }
+    set(&t[lo..hi])
+    true
+}
+
+// The selection to the clipboard (`set`) and out of the text: whether
+// there was one.
+pub fn cut_to(t: &mut [u8; >..<], st: &mut State, set: fn(&[u8])) -> bool {
+    if !copy(t, st, set) {
+        return false
+    }
+    replace(t, st, sel_lo(st), sel_hi(st), "", RUN_NONE)
+}
+
+// The clipboard's text (`get`) in place of the selection, as a paste:
+// whether the text changed (not for an empty clipboard).
+pub fn paste(t: &mut [u8; >..<], st: &mut State, get: fn(&mut [u8]) -> usize) -> bool {
+    let lo = sel_lo(st).min(t.len())
+    let hi = sel_hi(st).min(t.len())
+    let got = paste_at_end(t, get)
+    if got == 0 {
+        return false
+    }
+    replace_from_end(t, st, lo, hi, got, RUN_PASTE)
+}
+
+// What a menu's Cut, Copy, Paste and Select All do to the editor `id` of
+// the frame, as its keys do: whether the text changed (Copy and Select
+// All never change it). A read-only or disabled editor neither cuts nor
+// pastes.
+pub fn cut_id(ui: &mut gui.Ui, id: u32, t: &mut [u8; >..<], st: &mut State, set: fn(&[u8])) -> bool {
+    let i = node_of(ui, id)
+    if i >= ui.tree.nodes.len() || ui.tree.nodes[i].flags & (layout.DISABLED | layout.READ_ONLY) != 0 {
+        return false
+    }
+    if !copy_all(t, st, set) || !at_each_caret(ui, i, t, st, Act.Cut, "") {
+        return false
+    }
+    finish_edit(ui, id, i, t, st)
+    true
+}
+
+pub fn paste_id(ui: &mut gui.Ui, id: u32, t: &mut [u8; >..<], st: &mut State, get: fn(&mut [u8]) -> usize) -> bool {
+    let i = node_of(ui, id)
+    if i >= ui.tree.nodes.len() || ui.tree.nodes[i].flags & (layout.DISABLED | layout.READ_ONLY) != 0 {
+        return false
+    }
+    if st.extras == 0 {
+        if !paste(t, st, get) {
+            return false
+        }
+    } else {
+        var clip: [u8; >..<] = []
+        let got = paste_at_end(&mut clip, get)
+        if got == 0 || !at_each_caret(ui, i, t, st, Act.Paste, &clip[0..got]) {
+            return false
+        }
+    }
+    finish_edit(ui, id, i, t, st)
+    true
+}
+
+pub fn select_all_id(ui: &mut gui.Ui, id: u32, t: &[u8], st: &mut State) {
+    let _ = id
+    single(st)
+    st.anchor = 0
+    st.caret = t.len()
+    st.col = 0
+    st.run = RUN_NONE
+    ui.changed = true
+}
+
+// ---- folds ---------------------------------------------------------------------------------
+
+// The bytes a fold looks back over for the block that holds a line.
+pub const FOLD_SCAN_MAX: usize = 64 * 1024
+
+// The indentation of the line [ls, le) in columns (a tab to the next
+// stop of `tab`), and whether the line is blank.
+fn indent_of(t: &[u8], ls: usize, le: usize, tab: u32) -> (u32, bool) {
+    var c: u32 = 0
+    var i = ls
+    while i < le && (t[i] == b' ' || t[i] == b'\t' || t[i] == b'\r') {
+        c += if t[i] == b'\t' { tab - c % tab } else { 1 }
+        i += 1
+    }
+    (c, i >= le)
+}
+
+// The end of the line [ls, le) before its trailing blanks.
+fn trimmed_end(t: &[u8], ls: usize, le: usize) -> usize {
+    var e = le
+    while e > ls && (t[e - 1] == b' ' || t[e - 1] == b'\t' || t[e - 1] == b'\r') {
+        e -= 1
+    }
+    e
+}
+
+// What folding the line that starts at `ls` would hide, as a Fold's
+// (at, end): for a line that ends in an opening bracket, the lines up to
+// the one its closing bracket is on (found as matching_bracket finds
+// it, within BRACKET_SCAN_MAX); for another, the lines after it that are
+// indented deeper (blank ones among them). None when that is no line.
+pub fn fold_range(t: &[u8], ls: usize, tab: u32) -> Option<(usize, usize)> {
+    let n = t.len()
+    let le = line_end(t, ls)
+    if le >= n {
+        return None
+    }
+    let e = trimmed_end(t, ls, le)
+    if e > ls && bracket_close(t[e - 1]) != 0 {
+        if let Some((_, c)) = matching_bracket(t, e) {
+            let cl = line_start(t, c)
+            if cl > le + 1 {
+                return Some((le, cl - 1))
+            }
+            return None
+        }
+    }
+    let (ind, blank) = indent_of(t, ls, le, tab)
+    if blank {
+        return None
+    }
+    var s = le + 1
+    var last = le
+    loop {
+        let e2 = line_end(t, s)
+        let (i2, b2) = indent_of(t, s, e2, tab)
+        if !b2 {
+            if i2 <= ind {
+                break
+            }
+            last = e2
+        }
+        if e2 >= n {
+            break
+        }
+        s = e2 + 1
+    }
+    if last > le { Some((le, last)) } else { None }
+}
+
+// Whether the line [ls, le) looks like the start of a block, the cheap
+// way a gutter marks one: it ends in an opening bracket, or the next line
+// that is not blank (of the next 16) is indented deeper.
+pub fn foldable(t: &[u8], ls: usize, le: usize, tab: u32) -> bool {
+    let n = t.len()
+    if le >= n {
+        return false
+    }
+    let e = trimmed_end(t, ls, le)
+    if e > ls && bracket_close(t[e - 1]) != 0 {
+        return true
+    }
+    let (ind, blank) = indent_of(t, ls, le, tab)
+    if blank {
+        return false
+    }
+    var s = le + 1
+    for _ in 0..16 {
+        let e2 = line_end(t, s)
+        let (i2, b2) = indent_of(t, s, e2, tab)
+        if !b2 {
+            return i2 > ind
+        }
+        if e2 >= n {
+            return false
+        }
+        s = e2 + 1
+    }
+    false
+}
+
+// Whether the line that ends at `le` is folded.
+pub fn folded(st: &State, le: usize) -> bool { fold_after(st, le) < st.nfolds }
+
+// The folds that hide the byte at `p` open: whether one did.
+pub fn open_folds_at(st: &mut State, p: usize) -> bool {
+    var w: usize = 0
+    for k in 0..st.nfolds {
+        let f = st.folds[k]
+        if !((f.at as usize) < p && p <= f.end as usize) {
+            st.folds[w] = f
+            w += 1
+        }
+    }
+    let opened = w < st.nfolds
+    if opened {
+        st.nfolds = w
+        st.gen += 1
+    }
+    opened
+}
+
+// A caret's offset when the fold (at, end) is made: one it hides goes to
+// the end of the fold's first line.
+fn out_of(p: usize, at: usize, end: usize) -> usize { if p > at && p <= end { at } else { p } }
+
+// Folds (at, end): the folds it holds or overlaps go (they are under
+// it), and the carets it would hide go to the end of its first line.
+// False when FOLD_MAX folds are made.
+fn add_fold(st: &mut State, at: usize, end: usize) -> bool {
+    var w: usize = 0
+    for k in 0..st.nfolds {
+        let f = st.folds[k]
+        if (f.end as usize) < at || f.at as usize > end {
+            st.folds[w] = f
+            w += 1
+        }
+    }
+    st.nfolds = w
+    if st.nfolds >= FOLD_MAX {
+        return false
+    }
+    var k = st.nfolds
+    while k > 0 && st.folds[k - 1].at as usize > at {
+        st.folds[k] = st.folds[k - 1]
+        k -= 1
+    }
+    st.folds[k] = Fold { at: at as u32, end: end as u32 }
+    st.nfolds += 1
+    st.gen += 1
+    st.caret = out_of(st.caret, at, end)
+    st.anchor = out_of(st.anchor, at, end)
+    for j in 0..st.extras {
+        st.extra[j].caret = out_of(st.extra[j].caret, at, end)
+        st.extra[j].anchor = out_of(st.extra[j].anchor, at, end)
+    }
+    normalize(st)
+    true
+}
+
+// Folds the line that starts at `ls` when it is not, unfolds it when it
+// is: whether either was done.
+pub fn toggle_fold(t: &[u8], st: &mut State, ls: usize, tab: u32) -> bool {
+    let le = line_end(t, ls)
+    let f = fold_after(st, le)
+    if f < st.nfolds {
+        for k in f + 1..st.nfolds {
+            st.folds[k - 1] = st.folds[k]
+        }
+        st.nfolds -= 1
+        st.gen += 1
+        return true
+    }
+    match fold_range(t, ls, tab) {
+        Some((at, end)) => add_fold(st, at, end),
+        None => false,
+    }
+}
+
+// Folds the innermost block that holds the caret's line and is not
+// folded yet: the caret's own line's, or that of a line above it that is
+// indented less (looking back FOLD_SCAN_MAX bytes at most). Whether one
+// was folded.
+pub fn fold(t: &[u8], st: &mut State, tab: u32) -> bool {
+    let n = t.len()
+    let ls0 = line_start(t, st.caret.min(n))
+    let le0 = line_end(t, ls0)
+    if !folded(st, le0) {
+        if let Some((at, end)) = fold_range(t, ls0, tab) {
+            return add_fold(st, at, end)
+        }
+    }
+    let (i0, b0) = indent_of(t, ls0, le0, tab)
+    var ind = if b0 { 0xFFFF_FFFF } else { i0 }
+    var ls = ls0
+    while ls > 0 && ind > 0 && ls0 - ls < FOLD_SCAN_MAX {
+        ls = line_start(t, ls - 1)
+        let le = line_end(t, ls)
+        let (i, blank) = indent_of(t, ls, le, tab)
+        if blank || i >= ind {
+            continue
+        }
+        ind = i
+        if folded(st, le) {
+            continue
+        }
+        if let Some((at, end)) = fold_range(t, ls, tab) {
+            if end >= ls0 {
+                return add_fold(st, at, end)
+            }
+        }
+    }
+    false
+}
+
+// Unfolds the caret's line: whether it was folded.
+pub fn unfold(t: &[u8], st: &mut State) -> bool {
+    let n = t.len()
+    let le = line_end(t, line_start(t, st.caret.min(n)))
+    if folded(st, le) {
+        return toggle_fold(t, st, line_start(t, le), 4)
+    }
+    false
+}
+
+// Folds every block that is not inside another (as many as FOLD_MAX
+// allow), and unfolds them all: whether anything changed.
+pub fn fold_all(t: &[u8], st: &mut State, tab: u32) -> bool {
+    let n = t.len()
+    let before = st.nfolds
+    let gen = st.gen
+    var ls: usize = 0
+    while ls < n && st.nfolds < FOLD_MAX {
+        let le = line_end(t, ls)
+        var next = le + 1
+        let f = fold_after(st, le)
+        if f < st.nfolds {
+            next = st.folds[f].end as usize + 1
+        } else if let Some((at, end)) = fold_range(t, ls, tab) {
+            if add_fold(st, at, end) {
+                next = end + 1
+            }
+        }
+        ls = next
+    }
+    st.nfolds != before || st.gen != gen
+}
+
+pub fn unfold_all(st: &mut State) -> bool {
+    if st.nfolds == 0 {
+        return false
+    }
+    st.nfolds = 0
+    st.gen += 1
+    true
+}
+
+// ---- carets --------------------------------------------------------------------------------
+
+fn lo_of(s: &Sel) -> usize { if s.anchor < s.caret { s.anchor } else { s.caret } }
+
+fn hi_of(s: &Sel) -> usize { if s.anchor > s.caret { s.anchor } else { s.caret } }
+
+// Whether two carets' selections overlap (two carets: are at one place).
+fn overlap(a: &Sel, b: &Sel) -> bool {
+    let (al, ah) = (lo_of(a), hi_of(a))
+    let (bl, bh) = (lo_of(b), hi_of(b))
+    al == bl || (al < bh && bl < ah)
+}
+
+// `a` grown over `b`, keeping the direction it is selected in.
+fn merged(a: &Sel, b: &Sel) -> Sel {
+    let lo = lo_of(a).min(lo_of(b))
+    let hi = hi_of(a).max(hi_of(b))
+    if a.caret >= a.anchor { Sel { anchor: lo, caret: hi, col: 0 } } else { Sel { anchor: hi, caret: lo, col: 0 } }
+}
+
+// The extra carets in the text's order, and the carets that overlap made
+// one (the editor's own takes in those it overlaps).
+fn normalize(st: &mut State) {
+    if st.extras == 0 {
+        return
+    }
+    for i in 1..st.extras {
+        let x = st.extra[i]
+        var j = i
+        while j > 0 && lo_of(&st.extra[j - 1]) > lo_of(&x) {
+            st.extra[j] = st.extra[j - 1]
+            j -= 1
+        }
+        st.extra[j] = x
+    }
+    var w: usize = 0
+    for i in 0..st.extras {
+        let x = st.extra[i]
+        if w > 0 && overlap(&st.extra[w - 1], &x) {
+            st.extra[w - 1] = merged(&st.extra[w - 1], &x)
+        } else {
+            st.extra[w] = x
+            w += 1
+        }
+    }
+    var p = Sel { anchor: st.anchor, caret: st.caret, col: st.col }
+    var k: usize = 0
+    for i in 0..w {
+        let x = st.extra[i]
+        if overlap(&p, &x) {
+            p = merged(&p, &x)
+        } else {
+            st.extra[k] = x
+            k += 1
+        }
+    }
+    st.extras = k
+    st.anchor = p.anchor
+    st.caret = p.caret
+    st.col = p.col
+}
+
+// The editor's carets: its own and the extra ones.
+pub fn carets(st: &State) -> usize { st.extras + 1 }
+
+// The extra caret `k` (k < st.extras): its selection anchor..caret.
+pub fn extra_of(st: &State, k: usize) -> (usize, usize) { (st.extra[k].anchor, st.extra[k].caret) }
+
+// One caret: the extra ones go.
+pub fn single(st: &mut State) {
+    st.extras = 0
+    st.boxing = false
+}
+
+// Another caret, selecting anchor..caret: the editor's own becomes an
+// extra one and this one the editor's own (where the keys that move one
+// caret, the view and Command-D go from). False when CARETS_MAX extra
+// carets are there.
+pub fn add_caret(st: &mut State, anchor: usize, caret: usize) -> bool {
+    if st.extras >= CARETS_MAX {
+        return false
+    }
+    st.extra[st.extras] = Sel { anchor: st.anchor, caret: st.caret, col: st.col }
+    st.extras += 1
+    st.anchor = anchor
+    st.caret = caret
+    st.col = 0
+    st.run = RUN_NONE
+    normalize(st)
+    let _ = open_folds_at(st, anchor)
+    let _ = open_folds_at(st, caret)
+    true
+}
+
+// Whether a selection [lo, lo + len) is one of the extra carets'.
+fn selected_at(st: &State, lo: usize, len: usize) -> bool {
+    for k in 0..st.extras {
+        if lo_of(&st.extra[k]) == lo && hi_of(&st.extra[k]) == lo + len {
+            return true
+        }
+    }
+    false
+}
+
+// Where the bytes [lo, lo + len) of `t` are found again in [from, to),
+// from the left.
+fn find_again(t: &[u8], lo: usize, len: usize, start: usize, to: usize) -> Option<usize> {
+    if len == 0 || to < len {
+        return None
+    }
+    var p = start
+    while p + len <= to {
+        var k: usize = 0
+        while k < len && t[p + k] == t[lo + k] {
+            k += 1
+        }
+        if k == len {
+            return Some(p)
+        }
+        p += 1
+    }
+    None
+}
+
+// Command-D: with nothing selected, the word at the caret is; with a
+// selection, the next place its text is found again (after the caret
+// added last, past the end from the start again) is selected too, by a
+// caret of its own. Whether a caret or a selection was added.
+pub fn add_next(t: &[u8], st: &mut State) -> bool {
+    let n = t.len()
+    let lo = sel_lo(st).min(n)
+    let hi = sel_hi(st).min(n)
+    if lo == hi {
+        let (s, e) = unit_at(t, lo, 2)
+        if s == e {
+            return false
+        }
+        st.anchor = s
+        st.caret = e
+        st.col = 0
+        st.run = RUN_NONE
+        return true
+    }
+    let len = hi - lo
+    var start = hi
+    var wrapped = false
+    loop {
+        let to = if wrapped { lo } else { n }
+        match find_again(t, lo, len, start, to) {
+            Some(p) => {
+                if !selected_at(st, p, len) {
+                    return add_caret(st, p, p + len)
+                }
+                start = p + len
+            }
+            None => {
+                if wrapped {
+                    return false
+                }
+                wrapped = true
+                start = 0
+            }
+        }
+    }
+    false
+}
+
+// Line `k` of `bytes` (from 0): where it starts and ends.
+fn nth_line(bytes: &[u8], k: usize) -> (usize, usize) {
+    var s: usize = 0
+    var line: usize = 0
+    while line < k && s < bytes.len() {
+        if bytes[s] == b'\n' {
+            line += 1
+        }
+        s += 1
+    }
+    var e = s
+    while e < bytes.len() && bytes[e] != b'\n' {
+        e += 1
+    }
+    (s, e)
+}
+
+// What is done at every caret (see at_each_caret).
+enum Act {
+    Press { key: Key, mods: Mods },
+    Text { at: usize, len: usize },
+    Cut,
+    Paste,
+}
+
+// What `act` does at each caret, one after the other from the last in
+// the text to the first (so that an edit moves only the carets done
+// before it, which follow it), as one undo step: a key, committed text,
+// a cut of each selection, or a paste of `clip` (its lines one to a
+// caret when it has as many as there are carets). Whether the text
+// changed.
+#[noinline]
+fn at_each_caret(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, act: Act, clip: &[u8]) -> bool {
+    normalize(st)
+    let own = Sel { anchor: st.anchor, caret: st.caret, col: st.col }
+    var list: [Sel; >..<] = []
+    let _ = list.push(own)
+    for k in 0..st.extras {
+        let _ = list.push(st.extra[k])
+    }
+    // the last in the text first
+    for a in 1..list.len() {
+        let x = list[a]
+        var j = a
+        while j > 0 && lo_of(&list[j - 1]) < lo_of(&x) {
+            list[j] = list[j - 1]
+            j -= 1
+        }
+        list[j] = x
+    }
+    var prim: usize = 0
+    for k in 0..list.len() {
+        if list[k].anchor == own.anchor && list[k].caret == own.caret {
+            prim = k
+        }
+    }
+    let count = list.len()
+    let pieces = count > 1 && newlines(clip) as usize + 1 == count
+    let run0 = st.run
+    st.group = true
+    st.group_n = 0
+    var changed = false
+    var typing = false
+    for k in 0..count {
+        st.anchor = list[k].anchor
+        st.caret = list[k].caret
+        st.col = list[k].col
+        if count > 1 {
+            // an edit at one caret does not join one at another
+            st.run = RUN_NONE
+        }
+        let gen = st.gen
+        match act {
+            Act.Press { key, mods } => {
+                if key_one(ui, i, t, st, key, mods) {
+                    changed = true
+                }
+            }
+            Act.Text { at, len } => {
+                typing = true
+                if committed_one(ui, i, t, st, at, len) {
+                    changed = true
+                }
+            }
+            Act.Cut => {
+                let lo = sel_lo(st)
+                let hi = sel_hi(st)
+                if lo != hi {
+                    changed = replace(t, st, lo, hi, "", RUN_NONE) || changed
+                }
+            }
+            Act.Paste => {
+                let (s, e) = if pieces { nth_line(clip, count - 1 - k) } else { (0, clip.len()) }
+                changed = replace(t, st, sel_lo(st), sel_hi(st), &clip[s..e], RUN_NONE) || changed
+            }
+        }
+        list[k] = Sel { anchor: st.anchor, caret: st.caret, col: st.col }
+        if st.gen != gen {
+            for j in 0..k {
+                list[j].anchor = moved(list[j].anchor, st.edit_lo, st.edit_hi, st.edit_ins)
+                list[j].caret = moved(list[j].caret, st.edit_lo, st.edit_hi, st.edit_ins)
+            }
+        }
+    }
+    st.group = false
+    // a keystroke typed at every caret joins the one typed before it
+    if typing && run0 == RUN_TYPING && st.run == RUN_TYPING {
+        merge_typing(st, st.group_n)
+    }
+    st.anchor = list[prim].anchor
+    st.caret = list[prim].caret
+    st.col = list[prim].col
+    var w: usize = 0
+    var k = count
+    while k > 0 {
+        k -= 1
+        if k != prim && w < CARETS_MAX {
+            st.extra[w] = list[k]
+            w += 1
+        }
+    }
+    st.extras = w
+    normalize(st)
+    for j in 0..st.extras {
+        let _ = open_folds_at(st, st.extra[j].caret)
+    }
+    changed
+}
+
+// The last `n` records (one keystroke typed at n carets) joined to the n
+// before them when those were the same (one keystroke typed at the same
+// carets) and each follows what the one before it put in: each record
+// of the earlier step then puts in the bytes of both.
+fn merge_typing(st: &mut State, n: usize) {
+    if n == 0 || st.undo_pos != st.undo_len || st.undo_len < 2 * n {
+        return
+    }
+    let q0 = st.undo_len - n
+    let p0 = q0 - n
+    if st.undo[p0].join != 0 || st.undo[q0].join != 0 {
+        return
+    }
+    for k in 1..n {
+        if st.undo[p0 + k].join == 0 || st.undo[q0 + k].join == 0 {
+            return
+        }
+    }
+    // record k of a step was made after those before it, which are later
+    // in the text: where the earlier step's record k ends now is where it
+    // put its bytes, moved by what the records after it in that step did
+    var d: isize = 0
+    var k = n
+    while k > 0 {
+        k -= 1
+        let p = st.undo[p0 + k]
+        let q = st.undo[q0 + k]
+        if q.cut_len != 0 || q.at as isize != p.at as isize + p.ins_len as isize + d {
+            return
+        }
+        d += p.ins_len as isize - p.cut_len as isize
+    }
+    for j in 0..n {
+        st.undo[p0 + j].ins_len += st.undo[q0 + j].ins_len
+    }
+    st.undo_len = q0
+    st.undo_pos = q0
+}
+
+// The selections of all the carets to the clipboard (`set`), in the
+// text's order, a line each: whether there was one.
+pub fn copy_all(t: &[u8], st: &State, set: fn(&[u8])) -> bool {
+    if st.extras == 0 {
+        return copy(t, st, set)
+    }
+    let own = Sel { anchor: st.anchor, caret: st.caret, col: 0 }
+    var out: [u8; >..<] = []
+    var any = false
+    var put_own = false
+    var k: usize = 0
+    while k < st.extras || !put_own {
+        var s = own
+        if !put_own && (k >= st.extras || lo_of(&own) < lo_of(&st.extra[k])) {
+            put_own = true
+        } else {
+            s = st.extra[k]
+            k += 1
+        }
+        let lo = lo_of(&s).min(t.len())
+        let hi = hi_of(&s).min(t.len())
+        if lo < hi {
+            if any {
+                let _ = out.push(b'\n')
+            }
+            for p in lo..hi {
+                let _ = out.push(t[p])
+            }
+            any = true
+        }
+    }
+    if any {
+        set(&out[0..out.len()])
+    }
+    any
+}
+
+// ---- carets and folds, for a menu -----------------------------------------------------------
+
+// What Command-D does to the editor `id` of the frame (see add_next):
+// whether a caret or a selection was added.
+pub fn add_next_id(ui: &mut gui.Ui, id: u32, t: &[u8], st: &mut State) -> bool {
+    let i = node_of(ui, id)
+    if i >= ui.tree.nodes.len() || !add_next(t, st) {
+        return false
+    }
+    let g = geo(ui, i, lines(t, st))
+    reveal(&g, t, st)
+    ui.changed = true
+    true
+}
+
+pub const FOLD: u8 = 0          // the innermost block at the caret (fold)
+pub const UNFOLD: u8 = 1        // the caret's line (unfold)
+pub const FOLD_ALL: u8 = 2      // every outermost block (fold_all)
+pub const UNFOLD_ALL: u8 = 3    // every block (unfold_all)
+
+// Folds or unfolds blocks of the editor `id` of the frame, as `how`
+// says (FOLD, UNFOLD, FOLD_ALL or UNFOLD_ALL): whether any changed.
+pub fn fold_id(ui: &mut gui.Ui, id: u32, t: &[u8], st: &mut State, how: u8) -> bool {
+    let i = node_of(ui, id)
+    if i >= ui.tree.nodes.len() {
+        return false
+    }
+    let g = geo(ui, i, lines(t, st))
+    let done = match how {
+        FOLD => fold(t, st, g.m.tab),
+        UNFOLD => unfold(t, st),
+        FOLD_ALL => fold_all(t, st, g.m.tab),
+        _ => unfold_all(st),
+    }
+    if done {
+        reveal(&g, t, st)
+        ui.changed = true
+    }
+    done
+}
+
+// Where byte offset `at` of the editor `id`'s text is drawn: the left
+// edge of its cell, the top of its row and the row's height (what a
+// program puts a popup or a squiggle by).
+pub fn point_id(ui: &gui.Ui, id: u32, t: &[u8], st: &State, at: usize) -> (f32, f32, f32) {
+    let i = node_of(ui, id)
+    if i >= ui.tree.nodes.len() {
+        return (0.0, 0.0, 0.0)
+    }
+    let n = if st.counted != t.len() as u32 { count_lines(t) } else { st.lines }
+    let g = geo(ui, i, n)
+    let (x, y) = point_of(&g, t, st, at)
+    (x, y, g.m.line)
+}
+
 // ---- the input ---------------------------------------------------------------------------
 
 // What text that comes from outside the editor may carry, made in
@@ -1239,6 +2636,33 @@ fn clean(buf: &mut [u8], len: usize) -> usize {
     keep
 }
 
+// The clipboard's text appended to the text, cleaned (see clean): the
+// bytes appended. It is read straight into the text's array, in a space
+// that doubles until the clipboard's text fits in it with room to spare
+// (`get` writes whole characters, as many as fit, so a space it leaves 4
+// bytes of took all of it), up to PASTE_MAX.
+fn paste_at_end(t: &mut [u8; >..<], get: fn(&mut [u8]) -> usize) -> usize {
+    let n = t.len()
+    var room: usize = 64 * 1024
+    var got: usize = 0
+    loop {
+        while t.len() < n + room {
+            let _ = t.push(0)
+        }
+        got = get(&mut t[n..n + room])
+        if got + 4 <= room || room >= PASTE_MAX {
+            break
+        }
+        room = if room * 2 > PASTE_MAX { PASTE_MAX } else { room * 2 }
+    }
+    let got = if got > room { room } else { got }
+    let keep = clean(&mut t[n..n + got], got)
+    while t.len() > n + keep {
+        let _ = t.pop()
+    }
+    keep
+}
+
 fn sel_lo(st: &State) -> usize { if st.anchor < st.caret { st.anchor } else { st.caret } }
 
 fn sel_hi(st: &State) -> usize { if st.anchor > st.caret { st.anchor } else { st.caret } }
@@ -1254,10 +2678,115 @@ fn move_to(st: &mut State, at: usize, keep: bool) {
     st.run = RUN_NONE
 }
 
-// A key for the editor at node `i`, which has the focus. True when the
-// text changed (the caret moving is not a change of the text, but the
-// frame is redrawn all the same: `ui.changed` is set either way).
-fn key_press(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key: Key, mods: Mods, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) -> bool {
+// A key for the editor at node `i`, which has the focus: at each of its
+// carets when it has more than one (a key that moves or edits; another
+// leaves the editor's own caret only). True when the text changed (the
+// caret moving is not a change of the text, but the frame is redrawn
+// all the same: `ui.changed` is set either way). The clipboard's keys
+// are clip_key's.
+#[noinline]
+fn key_press(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key: Key, mods: Mods) -> bool {
+    let id = ui.tree.nodes[i].id
+    let g = geo(ui, i, lines(t, st))
+    // Command-D: the next place the selection is found, a caret of its own
+    if mods.cmd && !mods.shift && !mods.alt && !mods.ctrl {
+        if let Key.D = key {
+            if add_next(t, st) {
+                reveal(&g, t, st)
+            }
+            ui.changed = true
+            return false
+        }
+    }
+    // Command-Option-[ and ]: fold and unfold
+    if mods.cmd && mods.alt && !mods.ctrl && !mods.shift {
+        match key {
+            Key.LeftBracket => {
+                if fold(t, st, g.m.tab) {
+                    reveal(&g, t, st)
+                }
+                ui.changed = true
+                return false
+            }
+            Key.RightBracket => {
+                if unfold(t, st) {
+                    reveal(&g, t, st)
+                }
+                ui.changed = true
+                return false
+            }
+            _ => {}
+        }
+    }
+    if st.extras > 0 {
+        // the keys that move or edit go to every caret, the others to the
+        // editor's own (a line moved with Option-Up and Down too)
+        let every = match key {
+            Key.Left | Key.Right | Key.Home | Key.End | Key.Return | Key.Tab | Key.Backspace | Key.Delete => true,
+            Key.Up | Key.Down => !(mods.alt && !mods.cmd && !mods.ctrl && !mods.shift),
+            _ => false,
+        }
+        if !every {
+            single(st)
+        }
+    }
+    let changed = at_each_caret(ui, i, t, st, Act.Press { key: key, mods: mods }, "")
+    reveal(&g, t, st)
+    if changed {
+        let e = state.slot(&mut ui.st, id)
+        ui.st.entries[e].changed = true
+    }
+    changed
+}
+
+// Command-C, X and V for the editor at node `i`: the selections of all
+// the carets to the clipboard (`set`), and out of the text for a cut; the
+// clipboard's text (`get`) in their place for a paste (its lines one to a
+// caret when it has as many as there are carets). Whether the text
+// changed.
+fn clip_key(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key: Key, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) -> bool {
+    let id = ui.tree.nodes[i].id
+    let read_only = ui.tree.nodes[i].flags & layout.READ_ONLY != 0
+    var changed = false
+    match key {
+        Key.C => {
+            let _ = copy_all(t, st, set)
+            return false
+        }
+        Key.X => {
+            if !read_only && copy_all(t, st, set) {
+                changed = at_each_caret(ui, i, t, st, Act.Cut, "")
+            }
+        }
+        _ => {
+            if read_only {
+                return false
+            }
+            if st.extras == 0 {
+                changed = paste(t, st, get)
+            } else {
+                var clip: [u8; >..<] = []
+                let got = paste_at_end(&mut clip, get)
+                if got > 0 {
+                    changed = at_each_caret(ui, i, t, st, Act.Paste, &clip[0..got])
+                }
+            }
+        }
+    }
+    ui.changed = true
+    let g = geo(ui, i, lines(t, st))
+    reveal(&g, t, st)
+    if changed {
+        let e = state.slot(&mut ui.st, id)
+        ui.st.entries[e].changed = true
+    }
+    changed
+}
+
+// A key at the editor's own caret (see key_press); the view is left to
+// the caller.
+#[noinline]
+fn key_one(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key: Key, mods: Mods) -> bool {
     let id = ui.tree.nodes[i].id
     let read_only = ui.tree.nodes[i].flags & layout.READ_ONLY != 0
     var changed = false
@@ -1307,24 +2836,15 @@ fn key_press(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key:
                 }
             } else {
                 // the column the caret had, in cells, is the one it keeps
-                let (line, ls) = line_of(t, st, caret)
-                let want = if st.col != 0 { st.col } else { cols_before(&g.m, &t[ls..line_end(t, ls)], caret - ls) }
-                var to = caret
-                if down {
-                    let le = line_end(t, caret)
-                    if le < n {
-                        let next = le + 1
-                        let next_end = line_end(t, next)
-                        to = next + offset_at(&g.m, &t[next..next_end], want as f32 * g.m.cell + 0.01)
-                    } else {
-                        to = n
-                    }
-                } else if line > 0 {
-                    let prev_end = ls - 1
-                    let prev = line_start(t, prev_end)
-                    to = prev + offset_at(&g.m, &t[prev..prev_end], want as f32 * g.m.cell + 0.01)
-                } else {
-                    to = 0
+                // on the row above or below
+                let _ = rows(&g, t, st)
+                let (_, r) = row_of(&g, t, st, caret)
+                let want = if st.col != 0 { st.col } else { cols_before(&g.m, &t[r.s..r.e], caret.max(r.s) - r.s) }
+                let x = want as f32 * g.m.cell + 0.01
+                let next = if down { row_next(&g, t, st, &r) } else { row_prev(&g, t, st, &r) }
+                let to = match next {
+                    Some(q) => offset_in(&g, t, &q, x),
+                    None => if down { n } else { 0 },
                 }
                 st.caret = to
                 if !mods.shift {
@@ -1348,34 +2868,27 @@ fn key_press(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key:
         Key.PageUp | Key.PageDown => {
             let shown = view_lines(g.h, g.m.line)
             let page = if shown > 1 { shown - 1 } else { 1 }
-            let (line, ls) = line_of(t, st, caret)
-            let col = cols_before(&g.m, &t[ls..line_end(t, ls)], caret - ls)
+            let _ = rows(&g, t, st)
+            let (_, r) = row_of(&g, t, st, caret)
+            let col = cols_before(&g.m, &t[r.s..r.e], caret.max(r.s) - r.s)
             let up = match key {
                 Key.PageUp => true,
                 _ => false,
             }
-            let target = if up {
-                if line > page { line - page } else { 0 }
-            } else {
-                line + page
-            }
-            // the start of the target line, from the first line in view
-            // when the target is past it
-            var start: usize = 0
-            var l: u32 = 0
-            if target >= st.top_line && st.top as usize <= n {
-                start = st.top as usize
-                l = st.top_line
-            }
-            while l < target && start < n {
-                let e = line_end(t, start)
-                if e >= n {
-                    break
+            // the row a page up or down
+            var q = r
+            var k: u32 = 0
+            while k < page {
+                let next = if up { row_prev(&g, t, st, &q) } else { row_next(&g, t, st, &q) }
+                match next {
+                    Some(x) => {
+                        q = x
+                    }
+                    None => break,
                 }
-                start = e + 1
-                l += 1
+                k += 1
             }
-            let to = start + offset_at(&g.m, &t[start..line_end(t, start)], col as f32 * g.m.cell + 0.01)
+            let to = offset_in(&g, t, &q, col as f32 * g.m.cell + 0.01)
             st.caret = to
             if !mods.shift {
                 st.anchor = to
@@ -1515,27 +3028,6 @@ fn key_press(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key:
                 }
             }
         }
-        Key.C => {
-            if mods.cmd && lo != hi {
-                set(&t[lo..hi])
-            }
-        }
-        Key.X => {
-            if mods.cmd && lo != hi && !read_only {
-                set(&t[lo..hi])
-                changed = replace(t, st, lo, hi, "", RUN_NONE)
-                ui.changed = true
-            }
-        }
-        Key.V => {
-            if mods.cmd && !read_only {
-                var buf: [u8; PASTE_MAX] = [0; PASTE_MAX]
-                let got = get(&mut buf)
-                let keep = clean(&mut buf, got)
-                changed = replace(t, st, lo, hi, &buf[0..keep], RUN_PASTE)
-                ui.changed = true
-            }
-        }
         Key.Z => {
             if mods.cmd && !read_only {
                 changed = if mods.shift { redo(t, st) } else { undo(t, st) }
@@ -1550,7 +3042,6 @@ fn key_press(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key:
         }
         _ => {}
     }
-    reveal(&g, t, st)
     if changed {
         let e = state.slot(&mut ui.st, id)
         ui.st.entries[e].changed = true
@@ -1561,11 +3052,20 @@ fn key_press(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key:
 // The text the keyboard committed (ui.inp.texts[at..at + len]) into the
 // editor at node `i`: the control characters that are not a newline are
 // dropped, and a newline starts a line. True when the text changed.
+#[noinline]
 fn committed(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, at: usize, len: usize) -> bool {
-    let id = ui.tree.nodes[i].id
     if ui.tree.nodes[i].flags & layout.READ_ONLY != 0 {
         return false
     }
+    let changed = at_each_caret(ui, i, t, st, Act.Text { at: at, len: len }, "")
+    let g = geo(ui, i, lines(t, st))
+    reveal(&g, t, st)
+    changed
+}
+
+// The committed text at the editor's own caret (see committed).
+fn committed_one(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, at: usize, len: usize) -> bool {
+    let id = ui.tree.nodes[i].id
     var buf: [u8; 256] = [0; 256]
     var k: usize = 0
     while k < len && k < 256 {
@@ -1575,7 +3075,6 @@ fn committed(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, at: 
     let kept = clean(&mut buf, k)
     let lo = sel_lo(st)
     let hi = sel_hi(st)
-    let g = geo(ui, i, lines(t, st))
     let auto_close = ui.tree.nodes[i].flags & layout.AUTO_CLOSE != 0
     var changed = false
     if auto_close && kept == 1 {
@@ -1608,7 +3107,6 @@ fn committed(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, at: 
     } else {
         changed = replace(t, st, lo, hi, &buf[0..kept], RUN_TYPING)
     }
-    reveal(&g, t, st)
     if changed {
         let e = state.slot(&mut ui.st, id)
         ui.st.entries[e].changed = true
@@ -1648,25 +3146,86 @@ fn unit_at(t: &[u8], at: usize, clicks: u8) -> (usize, usize) {
     (at, at)
 }
 
+// A right click at (x, y): the focus, and the caret there unless it is
+// in a selection (which the menu then acts on).
+fn right_click(ui: &mut gui.Ui, i: usize, t: &[u8], st: &mut State, x: f32, y: f32) {
+    let id = ui.tree.nodes[i].id
+    let g = geo(ui, i, lines(t, st))
+    sync_view(&g, t, st)
+    let at = offset_at_xy(&g, t, st, x, y)
+    let lo = sel_lo(st)
+    let hi = sel_hi(st)
+    var in_sel = lo != hi && at >= lo && at <= hi
+    for k in 0..st.extras {
+        let s = st.extra[k]
+        if lo_of(&s) != hi_of(&s) && at >= lo_of(&s) && at <= hi_of(&s) {
+            in_sel = true
+        }
+    }
+    if !in_sel {
+        single(st)
+        st.anchor = at
+        st.caret = at
+        st.col = 0
+        st.run = RUN_NONE
+    }
+    state.set_focus(&mut ui.st, id)
+    ui.changed = true
+}
+
 // The mouse over the editor at node `i`: a click puts the caret where
 // it is (twice: the word under it; three times: the line), a drag
 // extends the selection, by whole words or lines after a double or a
-// triple click, always keeping the one first clicked.
+// triple click, always keeping the one first clicked. A Command-click
+// adds a caret, an Option-drag selects a column (a caret on each row),
+// and a click on a fold marker folds or unfolds its block.
+#[noinline]
 fn mouse(ui: &mut gui.Ui, i: usize, t: &[u8], st: &mut State, mx: f32, my: f32) {
     let id = ui.tree.nodes[i].id
     let g = geo(ui, i, lines(t, st))
-    sync_top(t, st, g.m.line)
+    sync_view(&g, t, st)
     let clicks = ui.inp.clicks
+    let mods = ui.inp.mods
     if ui.inp.pressed && ui.inp.pressed_id == id {
-        let at = offset_at_xy(&g, t, st, ui.inp.press_x, ui.inp.press_y)
-        if clicks >= 2 {
+        let px = ui.inp.press_x
+        let py = ui.inp.press_y
+        // a fold marker: the block folds or unfolds
+        if g.folding && px >= g.x - 2.0 * g.m.cell && px < g.x - g.m.cell * 0.5 {
+            let y = py - g.y + st.scroll_y
+            let want = if y <= 0.0 { 0 } else { (y / g.m.line).floor() as u32 }
+            let (_, r) = row_numbered(&g, t, st, want)
+            if r.s == r.ls && toggle_fold(t, st, r.ls, g.m.tab) {
+                st.boxing = false
+                ui.active = 0
+                ui.changed = true
+                reveal_view(&g, t, st)
+                return
+            }
+        }
+        let at = offset_at_xy(&g, t, st, px, py)
+        st.boxing = false
+        if mods.alt && !mods.cmd && clicks < 2 {
+            // Option: a column, from here to where the drag goes
+            single(st)
+            st.boxing = true
+            st.box_x = px - g.x + st.scroll_x
+            let y = py - g.y + st.scroll_y
+            st.box_row = if y <= 0.0 { 0 } else { (y / g.m.line).floor() as u32 }
+            st.anchor = at
+            st.caret = at
+        } else if mods.cmd && !mods.alt && clicks < 2 {
+            // Command: another caret
+            let _ = add_caret(st, at, at)
+        } else if clicks >= 2 {
+            single(st)
             let (s, e) = unit_at(t, at, clicks)
             st.anchor = s
             st.caret = e
             st.unit_lo = s
             st.unit_hi = e
         } else {
-            if !ui.inp.mods.shift {
+            single(st)
+            if !mods.shift {
                 st.anchor = at
             }
             st.caret = at
@@ -1675,6 +3234,12 @@ fn mouse(ui: &mut gui.Ui, i: usize, t: &[u8], st: &mut State, mx: f32, my: f32) 
         st.run = RUN_NONE
         ui.changed = true
     } else if ui.active == id && ui.inp.down {
+        if st.boxing {
+            box_select(&g, t, st, mx, my)
+            ui.changed = true
+            reveal(&g, t, st)
+            return
+        }
         let at = offset_at_xy(&g, t, st, mx, my)
         var anchor = st.anchor
         var caret = at
@@ -1697,10 +3262,70 @@ fn mouse(ui: &mut gui.Ui, i: usize, t: &[u8], st: &mut State, mx: f32, my: f32) 
             st.caret = caret
             st.col = 0
             st.run = RUN_NONE
+            normalize(st)
             ui.changed = true
         }
     }
     reveal(&g, t, st)
+}
+
+// The scrolls kept in range after the rows changed (a fold), the caret
+// left where it is.
+fn reveal_view(g: &Geo, t: &[u8], st: &mut State) {
+    let n = rows(g, t, st)
+    let most = ((n as f32 * g.m.line) - g.h).max(0.0)
+    st.scroll_y = st.scroll_y.max(0.0).min(most)
+    sync_view(g, t, st)
+}
+
+// An Option-drag at (mx, my): a caret on each row from the one pressed
+// on to the one under the mouse, selecting from the column pressed at to
+// the mouse's (the row under the mouse has the editor's own).
+fn box_select(g: &Geo, t: &[u8], st: &mut State, mx: f32, my: f32) {
+    let y = my - g.y + st.scroll_y
+    let row_m = if y <= 0.0 { 0 } else { (y / g.m.line).floor() as u32 }
+    let x_m = mx - g.x + st.scroll_x
+    let x_a = st.box_x
+    let first = st.box_row.min(row_m)
+    let last = st.box_row.max(row_m)
+    let (at, r0) = row_numbered(g, t, st, first)
+    var r = r0
+    var row = at
+    st.extras = 0
+    var own_k = CARETS_MAX
+    loop {
+        if st.extras < CARETS_MAX {
+            st.extra[st.extras] = Sel { anchor: offset_in(g, t, &r, x_a), caret: offset_in(g, t, &r, x_m), col: 0 }
+            if row == row_m {
+                own_k = st.extras
+            }
+            st.extras += 1
+        }
+        if row >= last {
+            break
+        }
+        match row_next(g, t, st, &r) {
+            Some(q) => {
+                r = q
+                row += 1
+            }
+            None => break,
+        }
+    }
+    // past the last row, the mouse's caret is the nearest one
+    if own_k >= st.extras {
+        own_k = if row_m >= st.box_row { st.extras - 1 } else { 0 }
+    }
+    let own = st.extra[own_k]
+    for k in own_k + 1..st.extras {
+        st.extra[k - 1] = st.extra[k]
+    }
+    st.extras -= 1
+    st.anchor = own.anchor
+    st.caret = own.caret
+    st.col = 0
+    st.run = RUN_NONE
+    normalize(st)
 }
 
 // The wheel over the editor at node `i`: `dy` pixels down, `dx` right.
@@ -1708,10 +3333,10 @@ fn wheel(ui: &mut gui.Ui, i: usize, t: &[u8], st: &mut State, dx: f32, dy: f32) 
     let g = geo(ui, i, lines(t, st))
     st.scroll_y -= dy
     st.scroll_x -= dx
-    let most = ((lines(t, st) as f32 * g.m.line) - g.h).max(0.0)
+    let most = ((rows(&g, t, st) as f32 * g.m.line) - g.h).max(0.0)
     st.scroll_y = st.scroll_y.max(0.0).min(most)
-    st.scroll_x = st.scroll_x.max(0.0)
-    sync_top(t, st, g.m.line)
+    st.scroll_x = if g.wrap > 0 { 0.0 } else { st.scroll_x.max(0.0) }
+    sync_view(&g, t, st)
     ui.changed = true
 }
 
@@ -1720,6 +3345,7 @@ fn wheel(ui: &mut gui.Ui, i: usize, t: &[u8], st: &mut State, dx: f32, dy: f32) 
 // It runs between gui.interact_begin and gui.interact_end, which is when
 // the frame's input is still there and the boxes are resolved; `get` and
 // `set` are the clipboard (gui.editor_input passes std.win's).
+#[noinline]
 pub fn input(ui: &mut gui.Ui, id: u32, t: &mut [u8; >..<], st: &mut State, get: fn(&mut [u8]) -> usize, set: fn(&[u8])) {
     let i = node_of(ui, id)
     if i >= ui.tree.nodes.len() || ui.tree.nodes[i].flags & layout.DISABLED != 0 {
@@ -1732,8 +3358,25 @@ pub fn input(ui: &mut gui.Ui, id: u32, t: &mut [u8; >..<], st: &mut State, get: 
     if st.anchor > t.len() {
         st.anchor = t.len()
     }
+    settle(t, st)
     let g = geo(ui, i, lines(t, st))
-    sync_top(t, st, g.m.line)
+    sync_view(&g, t, st)
+    // Escape with more than one caret leaves the editor's own (interact
+    // took the focus away for it, which comes back)
+    if st.held && st.extras > 0 && ui.st.focus == 0 {
+        for k in 0..ui.inp.ops_len {
+            match ui.inp.ops[k] {
+                gin.Op.Key { key, .. } => {
+                    if let Key.Escape = key {
+                        single(st)
+                        state.set_focus(&mut ui.st, id)
+                        ui.changed = true
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     let focused = ui.st.focus == id
     if focused {
         for k in 0..ui.inp.ops_len {
@@ -1745,7 +3388,15 @@ pub fn input(ui: &mut gui.Ui, id: u32, t: &mut [u8; >..<], st: &mut State, get: 
                     if let Key.Escape = key {
                         continue
                     }
-                    let _ = key_press(ui, i, t, st, key, mods, get, set)
+                    let clip = mods.cmd && !mods.shift && !mods.alt && !mods.ctrl && match key {
+                        Key.C | Key.X | Key.V => true,
+                        _ => false,
+                    }
+                    if clip {
+                        let _ = clip_key(ui, i, t, st, key, get, set)
+                    } else {
+                        let _ = key_press(ui, i, t, st, key, mods)
+                    }
                 }
                 gin.Op.Text { at, len } => {
                     let _ = committed(ui, i, t, st, at as usize, len as usize)
@@ -1764,12 +3415,55 @@ pub fn input(ui: &mut gui.Ui, id: u32, t: &mut [u8; >..<], st: &mut State, get: 
     if (ui.inp.pressed && ui.inp.pressed_id == id) || (ui.active == id && ui.inp.down) {
         mouse(ui, i, t, st, ui.inp.x, ui.inp.y)
     }
+    // a right click (for a context menu) takes the focus, and the caret
+    // where it is unless it is in the selection, which the menu acts on
+    if ui.inp.right_pressed && ui.hovered == id && inside(&ui.tree.nodes[i].clip, ui.inp.right_x, ui.inp.right_y) {
+        right_click(ui, i, t, st, ui.inp.right_x, ui.inp.right_y)
+    }
+    if !ui.inp.down {
+        st.boxing = false
+    }
+    settle(t, st)
+    st.held = ui.st.focus == id
     if focused {
         // where an input method's candidate window goes: the caret's cell
-        let (line, ls) = line_of(t, st, st.caret)
-        let le = line_end(t, ls)
-        let cols = cols_before(&g.m, &t[ls..le], st.caret - ls)
-        ui.ime = [g.x - st.scroll_x + cols as f32 * g.m.cell, g.y + line as f32 * g.m.line - st.scroll_y, g.m.cell, g.m.line]
+        let g = geo(ui, i, lines(t, st))
+        let (x, y) = point_of(&g, t, st, st.caret)
+        ui.ime = [x, y, g.m.cell, g.m.line]
+    }
+}
+
+// The extra carets inside the text (which the caller may have made
+// shorter) and out of the folds, and the folds on line breaks still (an
+// edit the editor did not make, another pane's, may have moved them off).
+fn settle(t: &[u8], st: &mut State) {
+    let n = t.len()
+    var w: usize = 0
+    for k in 0..st.nfolds {
+        let f = st.folds[k]
+        let at = f.at as usize
+        let end = f.end as usize
+        if at < end && end <= n && t[at] == b'\n' && (end == n || t[end] == b'\n') && (w == 0 || st.folds[w - 1].end < f.at) {
+            st.folds[w] = f
+            w += 1
+        }
+    }
+    if w != st.nfolds {
+        st.nfolds = w
+        st.gen += 1
+    }
+    if st.extras == 0 {
+        return
+    }
+    for k in 0..st.extras {
+        st.extra[k].anchor = st.extra[k].anchor.min(n)
+        st.extra[k].caret = st.extra[k].caret.min(n)
+    }
+    normalize(st)
+    if st.nfolds > 0 {
+        for k in 0..st.extras {
+            let _ = open_folds_at(st, st.extra[k].caret)
+        }
     }
 }
 

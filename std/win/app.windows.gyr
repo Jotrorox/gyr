@@ -143,6 +143,8 @@ extern "C" {
     fn DragFinish(drop: usize)
     fn SHBrowseForFolderW(bi: &BrowseInfo) -> usize
     fn SHGetPathFromIDListW(pidl: usize, buf: usize) -> i32
+    fn ShellExecuteW(owner: usize, verb: usize, file: usize, params: usize, dir: usize, show: i32) -> usize
+    fn SHFileOperationW(op: &mut FileOp) -> i32
 }
 
 #[link("ole32")]
@@ -278,6 +280,18 @@ struct BrowseInfo c {
     callback: usize,
     param: isize,
     image: i32,
+}
+
+// SHFILEOPSTRUCTW: what SHFileOperationW does to which files.
+struct FileOp c {
+    owner: usize,
+    func: u32,
+    paths: usize,
+    to: usize,
+    flags: u16,
+    aborted: i32,
+    mappings: usize,
+    progress_title: usize,
 }
 
 struct Pt c {
@@ -1225,6 +1239,70 @@ pub fn open_dir_dialog(title: &[u8], out: &mut [u8]) -> usize {
 }
 
 pub fn save_file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8]) -> usize { file_dialog(title, default_name, out, true) }
+
+// ---- the file manager ---------------------------------------------------------------
+
+// `path` as UTF-16 with backslashes in out, two units 0 after it (what
+// SHFileOperationW's list of paths ends in): false when it does not fit.
+fn wide_path(path: &[u8], out: &mut [u16]) -> bool {
+    if out.len() < 2 {
+        return false
+    }
+    let n = utf16_of_utf8(path, &mut out[0..out.len() - 1], false)
+    if n == 0 || n + 2 > out.len() {
+        return false
+    }
+    for i in 0..n {
+        if out[i] == 47 {
+            out[i] = 92
+        }
+    }
+    out[n] = 0
+    out[n + 1] = 0
+    true
+}
+
+// An Explorer window over the folder that holds `path`, the file or
+// folder selected in it (explorer.exe /select,"path"): whether it opened.
+pub fn reveal(path: &[u8]) -> bool {
+    var p: [u16; 1100] = [0; 1100]
+    if path.len() == 0 || !wide_path(path, &mut p) {
+        return false
+    }
+    // /select,"path"
+    let pre: [u16; 9] = [47, 115, 101, 108, 101, 99, 116, 44, 34]
+    var params: [u16; 1112] = [0; 1112]
+    for i in 0..9 {
+        params[i] = pre[i]
+    }
+    var k: usize = 9
+    var i: usize = 0
+    while p[i] != 0 {
+        params[k] = p[i]
+        k += 1
+        i += 1
+    }
+    params[k] = 34
+    var verb: [u16; 8] = [0; 8]
+    let _ = wide("open", &mut verb)
+    var exe: [u16; 16] = [0; 16]
+    let _ = wide("explorer.exe", &mut exe)
+    // a result above 32 is success
+    ShellExecuteW(owner(), host.addr_of(&verb), host.addr_of(&exe), host.addr_of(&params), 0, 1) > 32
+}
+
+// `path` (a file or a folder with what is in it) moved to the Recycle Bin
+// (SHFileOperationW, FO_DELETE with FOF_ALLOWUNDO), without the shell's
+// own dialogs: whether it moved.
+pub fn trash(path: &[u8]) -> bool {
+    var p: [u16; 1100] = [0; 1100]
+    if path.len() == 0 || !wide_path(path, &mut p) {
+        return false
+    }
+    // FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI
+    var op = FileOp { owner: owner(), func: 3, paths: host.addr_of(&p), to: 0, flags: 0x0004 | 0x0010 | 0x0040 | 0x0400, aborted: 0, mappings: 0, progress_title: 0 }
+    SHFileOperationW(&mut op) == 0 && op.aborted == 0
+}
 
 // ---- the menu bar ------------------------------------------------------------------
 

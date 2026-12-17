@@ -11,7 +11,9 @@
 # save (gyr fmt / clang-format), selectable color themes (src/themes:
 # Min Dark/Light, Dracula, Nord, Solarized Dark/Light, Gruvbox Dark),
 # persistent editor preferences and session restore (src/config), zoom,
-# native open/folder/save panels, dropped files and folders, and a
+# native open/folder/save panels, dropped files and folders, context
+# menus (the editor's clipboard and language server commands; the
+# sidebar's new file and folder, rename, trash and reveal), and a
 # status bar with the last frame's time. The program draws only when an
 # event changed something, so an idle editor costs nothing.
 # Gyr files use gyr lsp ($GYR or $PATH).

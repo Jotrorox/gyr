@@ -436,6 +436,20 @@ pub fn file_size(fd: &Fd) -> Result<u64, Errno> {
     Ok(n as u64)
 }
 
+// When the file fd is open on was last written, in nanoseconds since
+// 1970 (its FILETIME counts 100 ns from 1601; 0 for a time before 1970).
+pub fn file_mtime(fd: &Fd) -> Result<u64, Errno> {
+    var t: u64 = 0
+    if sys_GetFileTime(handle(fd), 0, 0, &mut t) == 0 {
+        return Err(last_errno())
+    }
+    let epoch: u64 = 116_444_736_000_000_000
+    if t < epoch {
+        return Ok(0)
+    }
+    Ok((t - epoch) * 100)
+}
+
 // ---- directories ------------------------------------------------------------
 
 // A directory being read: FindFirstFileW's search handle and the entry it

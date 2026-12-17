@@ -197,6 +197,19 @@ pub fn file_size(fd: &Fd) -> Result<u64, Errno> {
     Ok(le64(&st, 48))
 }
 
+// When the file fd is open on was last written, in nanoseconds since
+// 1970 (struct stat: st_mtime at 88 and its nanoseconds at 96, on AArch64
+// and on x86-64; 0 for a time before 1970).
+pub fn file_mtime(fd: &Fd) -> Result<u64, Errno> {
+    var st: [u8; 144] = [0; 144]
+    sys_fstat(fd, &mut st)?
+    let s = le64(&st, 88)
+    if s >= 0x8000_0000_0000_0000 {
+        return Ok(0)
+    }
+    Ok(s * 1_000_000_000 + le64(&st, 96))
+}
+
 fn le64(b: &[u8; 144], at: usize) -> u64 {
     var v: u64 = 0
     var i: usize = 8

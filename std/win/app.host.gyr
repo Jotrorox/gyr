@@ -139,6 +139,19 @@ pub fn open_file_dialog(title: &[u8], out: &mut [u8]) -> usize {
     0
 }
 
+// The file manager's window over the folder that holds `path`, the file
+// or folder selected in it, and `path` moved to the Trash (the Recycle
+// Bin): what a host without a window system cannot do (false).
+pub fn reveal(path: &[u8]) -> bool {
+    let _ = path
+    false
+}
+
+pub fn trash(path: &[u8]) -> bool {
+    let _ = path
+    false
+}
+
 pub fn open_dir_dialog(title: &[u8], out: &mut [u8]) -> usize {
     let _ = (title, out)
     0

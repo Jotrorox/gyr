@@ -711,6 +711,50 @@ pub fn is_dark_mode() -> bool {
     dark
 }
 
+// A Finder window over the folder that holds `path`, the file or folder
+// selected in it (NSWorkspace): whether it opened.
+pub fn reveal(path: &[u8]) -> bool {
+    if path.len() == 0 {
+        return false
+    }
+    let p = objc.pool()
+    let s = make_nsstring(path)
+    let url = msg1(class("NSURL\0"), sel("fileURLWithPath:\0"), s)
+    var ok = false
+    if url != 0 {
+        let urls = msg1(class("NSArray\0"), sel("arrayWithObject:\0"), url)
+        let ws = msg(class("NSWorkspace\0"), sel("sharedWorkspace\0"))
+        if ws != 0 && urls != 0 {
+            let _ = msg1(ws, sel("activateFileViewerSelectingURLs:\0"), urls)
+            ok = true
+        }
+    }
+    objc.release(s)
+    objc.drain(p)
+    ok
+}
+
+// `path` (a file or a folder with what is in it) moved to the Trash
+// (NSFileManager), where the Finder can put it back: whether it moved.
+pub fn trash(path: &[u8]) -> bool {
+    if path.len() == 0 {
+        return false
+    }
+    let p = objc.pool()
+    let s = make_nsstring(path)
+    let url = msg1(class("NSURL\0"), sel("fileURLWithPath:\0"), s)
+    var ok = false
+    if url != 0 {
+        let fm = msg(class("NSFileManager\0"), sel("defaultManager\0"))
+        if fm != 0 {
+            ok = objc.yes(msg3(fm, sel("trashItemAtURL:resultingItemURL:error:\0"), url, 0, 0) as u32)
+        }
+    }
+    objc.release(s)
+    objc.drain(p)
+    ok
+}
+
 fn make_nsstring(bytes: &[u8]) -> usize {
     msg3(msg(class("NSString\0"), sel("alloc\0")), sel("initWithBytes:length:encoding:\0"), host.addr(bytes), bytes.len(), UTF8)
 }

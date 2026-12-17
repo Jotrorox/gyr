@@ -147,6 +147,10 @@ pub fn raw(f: &File) -> i32 { fd_raw(&f.fd) }
 // A File of a descriptor the program owns (os.process's pipe ends).
 pub fn of_fd(fd: Fd) -> File { File { fd: fd } }
 
+// When the file was last written, in nanoseconds since 1970 (0 for a
+// time before it). Its resolution is the file system's.
+pub fn mtime(f: &File) -> Result<u64, Errno> { sys.file_mtime(&f.fd) }
+
 // Closes the file. Its closer.
 pub fn close(f: File) -> Result<(), Errno> {
     let File { fd } = f
@@ -188,6 +192,24 @@ pub fn is_dir(path: &[u8]) -> bool {
         Ok(p) => sys.path_kind(sys.first(&p)) == 2,
         Err(_) => false,
     }
+}
+
+// What a program compares to see whether the file at a path changed
+// since it read or wrote it: when it was last written and its size.
+pub struct Stamp {
+    pub mtime: u64,
+    pub size: u64,
+}
+
+// The stamp of the file at `path` (see Stamp).
+pub fn stamp(path: &[u8]) -> Result<Stamp, Errno> {
+    let f = open(path)?
+    let m = mtime(&f)
+    let n = size(&f)
+    let c = close(f)
+    let s = Stamp { mtime: m?, size: n? }
+    c?
+    Ok(s)
 }
 
 // Reads from the current position until EOF, appending into `out`.

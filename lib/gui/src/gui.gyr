@@ -1000,6 +1000,10 @@ pub fn editor_state_of(text: &[u8]) -> EditorState { ed.state_of(text) }
 // The state of a text that was replaced by another.
 pub fn editor_reset(st: &mut EditorState, text: &[u8]) { ed.reset(st, text) }
 
+// A copy of the state `src` in `dst`, of the parts of its undo log in
+// use (a program that keeps a state per tab copies them this way).
+pub fn editor_copy_state(dst: &mut EditorState, src: &EditorState) { ed.copy_state(dst, src) }
+
 // An editor over `text`, which the caller owns and the editor edits in
 // place while the frame is laid out, answered and drawn; `st` is what it
 // keeps about the text between frames. Its id. With `rows` at 0 it
@@ -1073,6 +1077,55 @@ pub fn editor_move_lines(ui: &mut Ui, id: u32, text: &mut [u8; >..<], st: &mut E
 pub fn editor_duplicate_line(ui: &mut Ui, id: u32, text: &mut [u8; >..<], st: &mut EditorState) -> bool {
     ed.duplicate_line_id(ui, id, text, st)
 }
+
+// What a menu's Cut, Copy, Paste and Select All do to the editor `id`, as
+// Command-X, -C, -V and -A do, with std.win's clipboard (the _with forms
+// take the program's own): whether the text changed. A right click on an
+// editor takes the focus and puts the caret where it is (unless it is in
+// the selection) before a context menu opens there.
+pub fn editor_cut(ui: &mut Ui, id: u32, text: &mut [u8; >..<], st: &mut EditorState) -> bool { ed.cut_id(ui, id, text, st, win.clipboard_set) }
+
+pub fn editor_cut_with(ui: &mut Ui, id: u32, text: &mut [u8; >..<], st: &mut EditorState, set: fn(&[u8])) -> bool { ed.cut_id(ui, id, text, st, set) }
+
+pub fn editor_copy(text: &[u8], st: &EditorState) -> bool { ed.copy_all(text, st, win.clipboard_set) }
+
+pub fn editor_copy_with(text: &[u8], st: &EditorState, set: fn(&[u8])) -> bool { ed.copy_all(text, st, set) }
+
+pub fn editor_paste(ui: &mut Ui, id: u32, text: &mut [u8; >..<], st: &mut EditorState) -> bool { ed.paste_id(ui, id, text, st, win.clipboard_get) }
+
+pub fn editor_paste_with(ui: &mut Ui, id: u32, text: &mut [u8; >..<], st: &mut EditorState, get: fn(&mut [u8]) -> usize) -> bool {
+    ed.paste_id(ui, id, text, st, get)
+}
+
+pub fn editor_select_all(ui: &mut Ui, id: u32, text: &[u8], st: &mut EditorState) { ed.select_all_id(ui, id, text, st) }
+
+// Command-D: with nothing selected, the word at the caret is; with a
+// selection, the next place its text is found (past the end, from the
+// start) is selected too, by a caret of its own. Whether anything was.
+pub fn editor_add_next(ui: &mut Ui, id: u32, text: &[u8], st: &mut EditorState) -> bool { ed.add_next_id(ui, id, text, st) }
+
+// The editor's carets (1, or more after Command-D, a Command-click or an
+// Option-drag), and back to its own one only (what Escape does).
+pub fn editor_carets(st: &EditorState) -> usize { ed.carets(st) }
+
+pub fn editor_single(st: &mut EditorState) { ed.single(st) }
+
+// Folds the innermost block at the editor's caret (a line ending in an
+// opening bracket, or one the next lines are indented under), unfolds
+// the caret's line, folds every outermost block, or unfolds them all:
+// whether anything changed.
+pub fn editor_fold(ui: &mut Ui, id: u32, text: &[u8], st: &mut EditorState) -> bool { ed.fold_id(ui, id, text, st, ed.FOLD) }
+
+pub fn editor_unfold(ui: &mut Ui, id: u32, text: &[u8], st: &mut EditorState) -> bool { ed.fold_id(ui, id, text, st, ed.UNFOLD) }
+
+pub fn editor_fold_all(ui: &mut Ui, id: u32, text: &[u8], st: &mut EditorState) -> bool { ed.fold_id(ui, id, text, st, ed.FOLD_ALL) }
+
+pub fn editor_unfold_all(ui: &mut Ui, id: u32, text: &[u8], st: &mut EditorState) -> bool { ed.fold_id(ui, id, text, st, ed.UNFOLD_ALL) }
+
+// Where byte offset `at` of the editor's text is drawn: the left edge of
+// its cell, the top of its row (rows wrap and folds hide lines) and the
+// row's height, in the frame's pixels.
+pub fn editor_point(ui: &Ui, id: u32, text: &[u8], st: &EditorState, at: usize) -> (f32, f32, f32) { ed.point_id(ui, id, text, st, at) }
 
 // The matching bracket pair `(open_pos, close_pos)` adjacent to the caret.
 pub fn editor_matching_bracket(text: &[u8], st: &EditorState) -> Option<(usize, usize)> {

@@ -23,6 +23,10 @@
 // gui.tree_node, only the rows in view declared) whose files open in
 // tabs with a click, and a VS Code-style Quick Open over the editor
 // that finds a file of the folder by a few letters of its name or path.
+// A right click gives a context menu (gui.context_menu): the editor's
+// (Cut, Copy, Paste, Select All, Go to Definition, Find All References,
+// Rename Symbol) and the sidebar's (New File, New Folder, Rename, Move
+// to Trash, Reveal in Finder, for the entry right-clicked or the folder).
 //
 //   Cmd-N new tab    Cmd-W close tab  Cmd-1..9 tab     Cmd-Shift-[/] prev/next tab
 //   Cmd-O open       Cmd-R recent     Cmd-S save       Cmd-Shift-S save as
@@ -30,7 +34,11 @@
 //   Cmd-B sidebar    Cmd-\ split view Cmd-F find       Cmd-Alt-F replace
 //   Cmd-G / Shift-G next/prev         Cmd-L go to line Cmd-= / - / 0 zoom
 //   Cmd-/ comment    Opt-Up/Down move line             Cmd-Shift-D duplicate
+//   Cmd-D add next occurrence (a caret each)  Opt-drag column of carets
+//   Cmd-Alt-[/] fold/unfold (or the gutter's markers)  Opt-Z word wrap
 //   Cmd-T cycle theme                 Esc closes the bar, Cmd-Q quits
+//
+// Markdown and text files wrap their long lines whatever Word Wrap says.
 //
 // Gyr files use gyr lsp ($GYR or PATH). C, C++ and Objective-C files
 // use clangd ($CLANGD, PATH, Homebrew or Xcode). The client starts the
@@ -55,6 +63,11 @@
 // it back) and writes closed files. A rename does the same with the
 // server's edits, and refuses when a file it edits has unsaved changes in
 // another tab.
+//
+// A file another program changes is noticed when the window comes back
+// to the front, when its tab is shown and before a save: one without
+// unsaved changes is reloaded (an edit undo takes back), and one with
+// them asks whether to reload it or keep the editor's text.
 use encoding.json
 use fmt
 use hal.host
@@ -142,6 +155,33 @@ const M_SEARCH_REPLACE: u32 = 53
 const M_NEXT_RESULT: u32 = 54
 const M_PREV_RESULT: u32 = 55
 const M_PANEL: u32 = 56
+// the context menus' commands: the editor's, and the sidebar's for the
+// file or folder right-clicked (App.ctx_*)
+const M_CUT: u32 = 57
+const M_COPY: u32 = 58
+const M_PASTE: u32 = 59
+const M_SELECT_ALL: u32 = 60
+const M_FILE_NEW: u32 = 61
+const M_FILE_NEW_DIR: u32 = 62
+const M_FILE_RENAME: u32 = 63
+const M_FILE_DELETE: u32 = 64
+const M_FILE_REVEAL: u32 = 65
+// carets, folds and wrapping
+const M_ADD_NEXT: u32 = 66
+const M_FOLD: u32 = 67
+const M_UNFOLD: u32 = 68
+const M_FOLD_ALL: u32 = 69
+const M_UNFOLD_ALL: u32 = 70
+const M_WORD_WRAP: u32 = 71
+
+// The context menus' ids (gui.context_menu_*).
+const CTX_EDITOR: u32 = 0x7E00_0001
+const CTX_SIDEBAR: u32 = 0x7E00_0002
+
+// What the name field over the sidebar (BAR_FILE_NAME) makes.
+const FOP_NEW_FILE: u8 = 1
+const FOP_NEW_DIR: u8 = 2
+const FOP_RENAME: u8 = 3
 
 // The floating widget over the editor: none, find (+ replace), go to line,
 // quick open, command palette, or recent files.
@@ -152,6 +192,7 @@ const BAR_QUICK: u8 = 3
 const BAR_PALETTE: u8 = 4
 const BAR_RECENT: u8 = 5
 const BAR_RENAME: u8 = 6
+const BAR_FILE_NAME: u8 = 7
 
 // The panel under the editor: none, the project's problems, the last
 // references, or a project-wide search (and replace).
@@ -183,7 +224,7 @@ const ACT_PROJECT_SEARCH: u8 = 8
 const ACT_PROJECT_REPLACE: u8 = 9
 
 // The commands shown in the Command Palette.
-const COMMANDS_MAX: usize = 55
+const COMMANDS_MAX: usize = 61
 
 // The completion list: the rows it shows at once.
 const COMP_ROWS: usize = 10
@@ -232,10 +273,14 @@ struct App {
     path: [u8; ..1024],      // active tab's path; empty for a new file
     lang: u8,                // syntax's language of active tab
     dirty: bool,             // active tab changed since opened or saved
+    disk_known: bool,        // the active file's stamp when it was last read or written
+    disk_mtime: u64,         // (to see whether something else changed it on disk)
+    disk_size: u64,
     active_tab: usize,       // index of active tab in tab_items
     next_untitled: u32,      // counter for untitled tab labels
     auto_close: bool,        // auto-close (), [], {}, "", '' pairs
     line_numbers: bool,      // show line numbers in editor gutter (opts.gutter)
+    word_wrap: bool,         // wrap long lines (opts.wrap; Markdown and text always do)
     tab_width: u32,          // spaces per tab stop (opts.tab)
     format_on_save: bool,    // run formatter on save when available
     theme_id: u8,            // themes.*
@@ -341,6 +386,13 @@ struct App {
     ps_rep_field: u32,
     focus_ps: bool,          // give its field the focus in the next frame
     rename_to: [u8; ..256],  // the rename widget's text
+    ctx_any: bool,           // the sidebar's context menu is a file's or folder's (else the root's)
+    ctx_dir: bool,           // and that is a folder
+    ctx_rel: [u8; ..1024],   // its path in the root
+    ctx_x: f32,              // where the menu opened, for the name field
+    ctx_y: f32,
+    file_op: u8,             // FOP_*: what the name field makes
+    file_name: [u8; ..256],  // the name field's text
     refs_name: [u8; ..128],  // the name references were asked for
 }
 
@@ -351,10 +403,14 @@ fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results) -> App {
         path: [],
         lang: syntax.GYR,
         dirty: false,
+        disk_known: false,
+        disk_mtime: 0,
+        disk_size: 0,
         active_tab: 0,
         next_untitled: 2,
         auto_close: true,
         line_numbers: true,
+        word_wrap: false,
         tab_width: 4,
         format_on_save: true,
         theme_id: themes.clamp(theme_id),
@@ -460,6 +516,13 @@ fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results) -> App {
         ps_rep_field: 0,
         focus_ps: false,
         rename_to: [],
+        ctx_any: false,
+        ctx_dir: false,
+        ctx_rel: [],
+        ctx_x: 0.0,
+        ctx_y: 0.0,
+        file_op: 0,
+        file_name: [],
         refs_name: [],
     }
 }
@@ -732,6 +795,7 @@ fn new_docs() -> Docs {
 fn save_prefs_now(app: &App, docs: &mut Docs) {
     config.set_theme_slug(&mut docs.prefs, themes.slug(app.theme_id))
     docs.prefs.line_numbers = app.line_numbers
+    docs.prefs.word_wrap = app.word_wrap
     docs.prefs.tab_width = app.tab_width
     docs.prefs.zoom = app.zoom
     docs.prefs.auto_close = app.auto_close
@@ -777,25 +841,7 @@ fn save_session_now(app: &App, docs: &Docs, st: &editor.State) {
 // ---- tabs ---------------------------------------------------------------------------
 
 fn copy_editor_state(dst: &mut editor.State, src: &editor.State) {
-    dst.caret = src.caret
-    dst.anchor = src.anchor
-    dst.scroll_x = src.scroll_x
-    dst.scroll_y = src.scroll_y
-    dst.lines = src.lines
-    dst.counted = src.counted
-    dst.top = src.top
-    dst.top_line = src.top_line
-    dst.col = src.col
-    dst.undo_len = src.undo_len
-    dst.undo_pos = src.undo_pos
-    for i in 0..src.undo_len {
-        dst.undo[i] = src.undo[i]
-    }
-    dst.pool_used = src.pool_used
-    for i in 0..src.pool_used {
-        dst.pool[i] = src.pool[i]
-    }
-    dst.run = src.run
+    gui.editor_copy_state(dst, src)
 }
 
 fn sync_active_to_tab(app: &App, docs: &mut Docs, st: &editor.State, st2: &editor.State) {
@@ -807,6 +853,9 @@ fn sync_active_to_tab(app: &App, docs: &mut Docs, st: &editor.State, st2: &edito
     docs.tabs.items[idx].lang = app.lang
     docs.tabs.items[idx].dirty = app.dirty
     docs.tabs.items[idx].cur = app.cur
+    docs.tabs.items[idx].disk_known = app.disk_known
+    docs.tabs.items[idx].disk_mtime = app.disk_mtime
+    docs.tabs.items[idx].disk_size = app.disk_size
     copy_editor_state(&mut docs.st[idx], st)
     copy_editor_state(&mut docs.st2[idx], st2)
 }
@@ -820,6 +869,9 @@ fn sync_tab_to_active(app: &mut App, docs: &Docs, st: &mut editor.State, st2: &m
     app.lang = docs.tabs.items[idx].lang
     app.dirty = docs.tabs.items[idx].dirty
     app.cur = docs.tabs.items[idx].cur
+    app.disk_known = docs.tabs.items[idx].disk_known
+    app.disk_mtime = docs.tabs.items[idx].disk_mtime
+    app.disk_size = docs.tabs.items[idx].disk_size
     copy_editor_state(st, &docs.st[idx])
     copy_editor_state(st2, &docs.st2[idx])
     app.text_gen += 1
@@ -853,6 +905,8 @@ fn switch_tab(
     }
     app.focus_editor = true
     save_session_now(app, docs, st)
+    // the file may have changed on disk while the tab was in the background
+    let _ = check_disk(app, text, st, st2, false)
     true
 }
 
@@ -1047,15 +1101,10 @@ fn scan_dir(full: &[u8], nodes: &mut [Node; >..<], names: &mut [u8; >..<], at: u
     let _ = dir.close(d)
 }
 
-// Walks `dir_path` iteratively (breadth-first, using `nodes` as the queue)
-// and sorts the entries for the file tree and Quick Open.
-fn open_folder(app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<], dir_path: &[u8]) -> bool {
-    if !file.is_dir(dir_path) {
-        say(app, "cannot open folder {}", dir_path)
-        return false
-    }
-    let t0 = clock.monotonic_us()
-    abs_path(&mut app.root, dir_path)
+// Walks the root folder iteratively (breadth-first, using `nodes` as the
+// queue) and sorts the entries for the file tree and Quick Open: whether
+// the walk stopped at a cap.
+fn scan_root(app: &App, nodes: &mut [Node; >..<], names: &mut [u8; >..<]) -> bool {
     nodes.clear()
     names.clear()
     var capped = false
@@ -1073,6 +1122,177 @@ fn open_folder(app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<], 
         qi += 1
     }
     files.arrange(&mut nodes[0..nodes.len()], &names[0..names.len()])
+    capped
+}
+
+// The root folder walked again after a file in it was made, renamed or
+// trashed: the folders that were open stay open, and `show` (a path in
+// the root, or "") is shown with the folders it is in opened.
+fn refresh_tree(app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<], show: &[u8]) {
+    // the open folders' paths, one per line
+    var open: [u8; ..16384] = []
+    for n in nodes {
+        if n.dir && n.open {
+            let p = files.path_of(&names[0..names.len()], &n)
+            if open.len() + p.len() + 1 <= 16384 {
+                for c in p {
+                    let _ = open.push(c)
+                }
+                let _ = open.push(b'\n')
+            }
+        }
+    }
+    let _ = scan_root(app, nodes, names)
+    var at: usize = 0
+    while at < open.len() {
+        var e = at
+        while open[e] != b'\n' {
+            e += 1
+        }
+        if let Some(i) = files.find(&nodes[0..nodes.len()], &names[0..names.len()], &open[at..e]) {
+            nodes[i].open = true
+        }
+        at = e + 1
+    }
+    if show.len() > 0 {
+        if let Some(i) = files.find(&nodes[0..nodes.len()], &names[0..names.len()], show) {
+            let _ = files.reveal(&mut nodes[0..nodes.len()], i)
+        }
+    }
+    app.recent.clear()
+    app.quick_gen += 1
+    sync_cur(app, &mut nodes[0..nodes.len()], &names[0..names.len()])
+}
+
+// The folder in the root that New File and New Folder make in, from the
+// sidebar's context menu: the folder right-clicked, the folder of the
+// file right-clicked, or the root ("").
+fn ctx_parent<n: usize>(app: &App, out: &mut [u8; ..n]) {
+    out.clear()
+    if !app.ctx_any {
+        return
+    }
+    let p = &app.ctx_rel[0..app.ctx_rel.len()]
+    copy_to(out, if app.ctx_dir { p } else { files.parent(p) })
+}
+
+// The open tabs' paths that were `old` or inside it, `new` now (after a
+// rename on disk).
+fn retarget_tabs(app: &mut App, docs: &mut Docs, old: &[u8], new: &[u8]) {
+    var p: [u8; ..1024] = []
+    if let Some(k) = files.under(&app.path[0..app.path.len()], old) {
+        copy_to(&mut p, new)
+        for c in &app.path[k..app.path.len()] {
+            if p.len() < 1024 {
+                let _ = p.push(c)
+            }
+        }
+        copy_to(&mut app.path, &p[0..p.len()])
+        app.title_set = false
+    }
+    for i in 0..docs.tabs.len {
+        if i == app.active_tab {
+            continue
+        }
+        let tp = tabs.path_of(&docs.tabs.items[i])
+        if let Some(k) = files.under(tp, old) {
+            copy_to(&mut p, new)
+            for c in &tp[k..tp.len()] {
+                if p.len() < 1024 {
+                    let _ = p.push(c)
+                }
+            }
+            tabs.set_path(&mut docs.tabs.items[i], &p[0..p.len()])
+        }
+    }
+}
+
+// What the name field over the sidebar makes, when Return is pressed in
+// it: a new file (opened in a tab) or folder, or the file or folder
+// right-clicked renamed (open tabs follow it).
+fn file_op_accept(
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &mut [Node; >..<],
+    names: &mut [u8; >..<],
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+) {
+    var name: [u8; ..256] = []
+    copy_to(&mut name, &app.file_name[0..app.file_name.len()])
+    let nm = &name[0..name.len()]
+    if !files.plain_name(nm) {
+        say(app, "not a file name: {}", nm)
+        return
+    }
+    var root: [u8; ..1024] = []
+    copy_to(&mut root, &app.root[0..app.root.len()])
+    let rt = &root[0..root.len()]
+    var parent: [u8; ..1024] = []
+    if app.file_op == FOP_RENAME {
+        // the folder of what is renamed
+        copy_to(&mut parent, files.parent(&app.ctx_rel[0..app.ctx_rel.len()]))
+    } else {
+        ctx_parent(app, &mut parent)
+    }
+    var rel: [u8; ..1024] = []
+    files.child(&parent[0..parent.len()], nm, &mut rel)
+    var full: [u8; ..1024] = []
+    join_path(&mut full, rt, &rel[0..rel.len()])
+    let fp = &full[0..full.len()]
+    if file.exists(fp) {
+        say(app, "{} already exists", &rel[0..rel.len()])
+        return
+    }
+    app.bar = BAR_NONE
+    if app.file_op == FOP_NEW_FILE {
+        if file.write_all(fp, "").is_err() {
+            say(app, "cannot make {}", &rel[0..rel.len()])
+            return
+        }
+        refresh_tree(app, nodes, names, &rel[0..rel.len()])
+        let _ = open_file_in_tab(app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, fp)
+        say(app, "made {}", &rel[0..rel.len()])
+    } else if app.file_op == FOP_NEW_DIR {
+        if dir.create(fp).is_err() {
+            say(app, "cannot make the folder {}", &rel[0..rel.len()])
+            return
+        }
+        refresh_tree(app, nodes, names, &rel[0..rel.len()])
+        if let Some(i) = files.find(&nodes[0..nodes.len()], &names[0..names.len()], &rel[0..rel.len()]) {
+            nodes[i].open = true
+        }
+        app.focus_editor = true
+        say(app, "made the folder {}", &rel[0..rel.len()])
+    } else {
+        var old: [u8; ..1024] = []
+        join_path(&mut old, rt, &app.ctx_rel[0..app.ctx_rel.len()])
+        if file.rename(&old[0..old.len()], fp).is_err() {
+            say(app, "cannot rename {}", &app.ctx_rel[0..app.ctx_rel.len()])
+            return
+        }
+        sync_active_to_tab(app, docs, st, st2)
+        retarget_tabs(app, docs, &old[0..old.len()], fp)
+        sync_active_to_tab(app, docs, st, st2)
+        refresh_tree(app, nodes, names, &rel[0..rel.len()])
+        save_session_now(app, docs, st)
+        app.focus_editor = true
+        say(app, "renamed to {}", &rel[0..rel.len()])
+    }
+}
+
+// Walks `dir_path` iteratively (breadth-first, using `nodes` as the queue)
+// and sorts the entries for the file tree and Quick Open.
+fn open_folder(app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<], dir_path: &[u8]) -> bool {
+    if !file.is_dir(dir_path) {
+        say(app, "cannot open folder {}", dir_path)
+        return false
+    }
+    let t0 = clock.monotonic_us()
+    abs_path(&mut app.root, dir_path)
+    let capped = scan_root(app, nodes, names)
     app.sidebar = true
     app.cur = NO_NODE
     app.recent.clear()
@@ -1264,7 +1484,13 @@ fn cmd_id(i: usize) -> u32 {
         51 => M_SEARCH_REPLACE,
         52 => M_NEXT_RESULT,
         53 => M_PREV_RESULT,
-        _ => M_PANEL,
+        54 => M_PANEL,
+        55 => M_ADD_NEXT,
+        56 => M_FOLD,
+        57 => M_UNFOLD,
+        58 => M_FOLD_ALL,
+        59 => M_UNFOLD_ALL,
+        _ => M_WORD_WRAP,
     }
 }
 
@@ -1324,7 +1550,13 @@ fn cmd_name(i: usize) -> &flash [u8] {
         51 => "Search: Replace in Files",
         52 => "Go: Next Result",
         53 => "Go: Previous Result",
-        _ => "View: Toggle Panel",
+        54 => "View: Toggle Panel",
+        55 => "Selection: Add Next Occurrence",
+        56 => "View: Fold",
+        57 => "View: Unfold",
+        58 => "View: Fold All",
+        59 => "View: Unfold All",
+        _ => "View: Toggle Word Wrap",
     }
 }
 
@@ -1366,6 +1598,10 @@ fn cmd_shortcut(i: usize) -> &flash [u8] {
         52 => "F4",
         53 => "Shift-F4",
         54 => "Cmd-J",
+        55 => "Cmd-D",
+        56 => "Cmd-Alt-[",
+        57 => "Cmd-Alt-]",
+        60 => "Alt-Z",
         _ => "",
     }
 }
@@ -1611,11 +1847,18 @@ fn format_text(app: &App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mu
     if eq_bytes(&formatted[0..formatted.len()], &text[0..text.len()]) {
         return 2
     }
+    replace_all_keeping_carets(text, st, st2, &formatted[0..formatted.len()])
+    1
+}
+
+// The whole text replaced by `fresh`, as one edit undo takes back, each
+// pane's caret and scroll kept at their line and column.
+fn replace_all_keeping_carets(text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, fresh: &[u8]) {
     let (l1, c1) = line_col_bytes(text, st.caret)
     let (l2, c2) = line_col_bytes(text, st2.caret)
     let sy1 = st.scroll_y
     let sy2 = st2.scroll_y
-    let _ = editor.replace(text, st, 0, text.len(), &formatted[0..formatted.len()], editor.RUN_NONE)
+    let _ = editor.replace(text, st, 0, text.len(), fresh, editor.RUN_NONE)
     let p1 = offset_of_line_col(text, l1, c1)
     st.caret = p1
     st.anchor = p1
@@ -1628,12 +1871,91 @@ fn format_text(app: &App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mu
     st2.scroll_y = sy2
     st2.top = 0
     st2.top_line = 0
+    gui.editor_single(st2)
+    st2.nfolds = 0
     clamp_state(st, text)
     clamp_state(st2, text)
-    1
 }
 
 // ---- the file -----------------------------------------------------------------------
+
+// The active file's stamp on disk taken as the one the text agrees with
+// (after it was read or written).
+fn note_disk(app: &mut App) {
+    match file.stamp(&app.path[0..app.path.len()]) {
+        Ok(s) => {
+            app.disk_known = true
+            app.disk_mtime = s.mtime
+            app.disk_size = s.size
+        }
+        Err(_) => {
+            app.disk_known = false
+        }
+    }
+}
+
+// Whether something other than this editor changed the active file on
+// disk since the text was read or written: a file with unsaved changes
+// asks to reload it or keep the text ("keep" then takes the file's new
+// stamp, so the next save writes over it without asking again), and one
+// without reloads it. A file that is gone leaves the text as unsaved
+// changes. `saving`: a save is about to write the text (what Keep Mine
+// then does). False when the text was reloaded from the file (a save
+// then has nothing to write).
+fn check_disk(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, saving: bool) -> bool {
+    if !app.disk_known || app.path.len() == 0 {
+        return true
+    }
+    var path: [u8; ..1024] = []
+    copy_to(&mut path, &app.path[0..app.path.len()])
+    let p = &path[0..path.len()]
+    let now = match file.stamp(p) {
+        Ok(s) => s,
+        Err(_) => {
+            app.disk_known = false
+            app.dirty = true
+            say(app, "{} was deleted or moved on disk: saving writes it again", base_name(p))
+            return true
+        }
+    }
+    if now.mtime == app.disk_mtime && now.size == app.disk_size {
+        return true
+    }
+    if app.dirty {
+        var msg: [u8; 1400] = [0; 1400]
+        let then = if saving { "Keep Mine saves your version over it." } else { "Keep Mine leaves the file as it is until you save." }
+        let n = fmt.write(&mut msg, "{} changed on disk since it was opened or saved here. Reload loses your unsaved changes; {}", base_name(p), then).unwrap_or(0)
+        if !win.confirm("File changed on disk", &msg[0..n], "Reload", "Keep Mine") {
+            app.disk_mtime = now.mtime
+            app.disk_size = now.size
+            return true
+        }
+    }
+    reload(app, text, st, st2)
+    false
+}
+
+// The text replaced by the active file as it is on disk, as an edit undo
+// takes back, the carets kept where they were.
+fn reload(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State) {
+    var fresh: [u8; >..<] = []
+    match file.read_to(&app.path[0..app.path.len()], &mut fresh) {
+        Ok(_) => {}
+        Err(_) => {
+            // asked again only after the next read or write
+            app.disk_known = false
+            say(app, "cannot read {}", &app.path[0..app.path.len()])
+            return
+        }
+    }
+    if !eq_bytes(&fresh[0..fresh.len()], &text[0..text.len()]) {
+        replace_all_keeping_carets(text, st, st2, &fresh[0..fresh.len()])
+        app.text_gen += 1
+    }
+    app.dirty = false
+    note_disk(app)
+    say(app, "reloaded {}: it changed on disk", base_name(&app.path[0..app.path.len()]))
+}
 
 // The text replaced by the file at `path`: false (and the text as it
 // was) when it cannot be read.
@@ -1662,6 +1984,7 @@ fn load(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut e
     app.lang = syntax.lang_of(path)
     close_popups(app)
     app.dirty = false
+    note_disk(app)
     app.text_gen += 1
     app.title_set = false
     app.focus_editor = true
@@ -1769,6 +2092,13 @@ fn save(
         app.title_set = false
         path_changed = true
     }
+    if path_changed {
+        // a new path: whatever is there now is what the save panel agreed
+        // to replace
+        app.disk_known = false
+    } else if !check_disk(app, text, st, st2, true) {
+        return
+    }
     var path_copy: [u8; ..1024] = []
     copy_to(&mut path_copy, &app.path[0..app.path.len()])
     let path = &path_copy[0..path_copy.len()]
@@ -1783,6 +2113,7 @@ fn save(
     match file.write_all(path, text) {
         Ok(_) => {
             app.dirty = false
+            note_disk(app)
             app.lsp_saved = true
             if app.active_tab < docs.tabs.len {
                 docs.tabs.items[app.active_tab].welcome = false
@@ -1816,6 +2147,7 @@ fn new_file(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &m
     app.path.clear()
     app.lang = syntax.GYR
     app.dirty = false
+    app.disk_known = false
     app.text_gen += 1
     app.title_set = false
     app.focus_editor = true
@@ -1962,6 +2294,8 @@ fn sync_field_text(ui: &gui.Ui, app: &mut App) {
             app.recent_top = 0
         } else if app.bar == BAR_RENAME {
             copy_to(&mut app.rename_to, live)
+        } else if app.bar == BAR_FILE_NAME {
+            copy_to(&mut app.file_name, live)
         } else if app.bar == BAR_PALETTE {
             copy_to(&mut app.pal_query, live)
             app.pal_gen += 1
@@ -2209,18 +2543,7 @@ fn lsp_ready(app: &App) -> bool { app.path.len() > 0 && lsp.ready_for(app.lsp, &
 // Where offset `at` of editor `id` is drawn in the last frame: its left
 // edge, its line's top and the line's height (all 0 when the editor is
 // not in the frame).
-fn offset_xy(ui: &gui.Ui, id: u32, text: &[u8], st: &editor.State, at: usize) -> (f32, f32, f32) {
-    let i = editor.node_of(ui, id)
-    if i >= ui.tree.nodes.len() {
-        return (0.0, 0.0, 0.0)
-    }
-    let n = if st.counted != text.len() as u32 { editor.count_lines(text) } else { st.lines }
-    let g = editor.geo(ui, i, n)
-    let a = at.min(text.len())
-    let (line, ls) = editor.line_of(text, st, a)
-    let cols = editor.cols_before(&g.m, &text[ls..editor.line_end(text, ls)], a - ls)
-    (g.x + cols as f32 * g.m.cell - st.scroll_x, g.y + line as f32 * g.m.line - st.scroll_y, g.m.line)
-}
+fn offset_xy(ui: &gui.Ui, id: u32, text: &[u8], st: &editor.State, at: usize) -> (f32, f32, f32) { gui.editor_point(ui, id, text, st, at.min(text.len())) }
 
 // The server's items that match the word being completed, best first; the
 // list closes when none does.
@@ -2438,8 +2761,10 @@ fn draw_diagnostics(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, id: u32, text:
     if st.top as usize > text.len() {
         return
     }
+    // the lines of the rows in view (a fold hides lines among them)
     let first = st.top_line
-    let last = first + editor.view_lines(g.h, g.m.line) + 1
+    let (_, end_row) = editor.row_numbered(&g, text, st, editor.top_row_of(&g, st) + editor.view_lines(g.h, g.m.line) + 1)
+    let (last, _) = editor.line_of(text, st, end_row.e)
     let amp = (1.5 * ui.tree.scale).round().max(1.0)
     gfx.push_clip(r, g.x, g.y, g.w, g.h)
     for di in dlo..dhi {
@@ -2468,16 +2793,44 @@ fn draw_diagnostics(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, id: u32, text:
                     }
                 }
             }
-            let ca = editor.cols_before(&g.m, &text[ls..le], a - ls)
-            let cb = editor.cols_before(&g.m, &text[ls..le], b - ls).max(ca + 1)
-            let y = g.y + (line + 1) as f32 * g.m.line - st.scroll_y - 1.0
-            let x0 = g.x + ca as f32 * g.m.cell - st.scroll_x
-            let x1 = g.x + cb as f32 * g.m.cell - st.scroll_x
-            squiggle(r, x0, x1, y, amp, c)
+            underline_rows(r, &g, text, st, a, b, amp, c)
             line += 1
         }
     }
     gfx.pop_clip(r)
+}
+
+// A squiggle under the bytes [a, b) of one line, on each row of the
+// view they lie on (a wrapped line's rows); none when a fold hides them.
+fn underline_rows(r: &mut gfx.Renderer, g: &editor.Geo, text: &[u8], st: &editor.State, a: usize, b: usize, amp: f32, c: Color) {
+    let (first, r0) = editor.row_of(g, text, st, a)
+    if a > r0.e {
+        return
+    }
+    var row = first
+    var q = r0
+    loop {
+        let s0 = a.max(q.s)
+        let s1 = b.min(q.e)
+        if s0 <= s1 {
+            let ca = editor.cols_before(&g.m, &text[q.s..q.e], s0 - q.s)
+            let cb = editor.cols_before(&g.m, &text[q.s..q.e], s1 - q.s).max(ca + 1)
+            let y = g.y + (row + 1) as f32 * g.m.line - st.scroll_y - 1.0
+            let x0 = g.x + ca as f32 * g.m.cell - st.scroll_x
+            let x1 = g.x + cb as f32 * g.m.cell - st.scroll_x
+            squiggle(r, x0, x1, y, amp, c)
+        }
+        if q.e >= b || q.e >= q.le {
+            break
+        }
+        match editor.row_next(g, text, st, &q) {
+            Some(nx) => {
+                q = nx
+                row += 1
+            }
+            None => break,
+        }
+    }
 }
 
 // Intercepts completion keys, Ctrl-Space, and Tab between Find/Replace fields.
@@ -2892,6 +3245,13 @@ fn lsp_answers(
     }
     if cmd_click && (ui.hovered == ed || (ed2 != 0 && ui.hovered == ed2)) {
         let use2 = ed2 != 0 && ui.hovered == ed2
+        // a Command-click is Go to Definition here, not another caret
+        // (which gui.editor adds for it): the caret clicked stays alone
+        if use2 {
+            gui.editor_single(st2)
+        } else {
+            gui.editor_single(st)
+        }
         let caret = if use2 { st2.caret } else { st.caret }
         lsp_sync(app, text)
         if lsp_ready(app) {
@@ -3831,6 +4191,173 @@ fn declare_rename_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App) -> u32 {
     close
 }
 
+// The name field of New File, New Folder and Rename in the sidebar,
+// where its context menu was.
+fn declare_file_name_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App) -> u32 {
+    let scale = h.scale
+    let muted = status_fg(app.theme_id)
+    let btn_h = (24.0 * scale).round()
+    let ov_w = (300.0 * scale).round().min((h.width - 20.0 * scale).max(180.0 * scale))
+    let x = app.ctx_x.min(h.width - ov_w - 8.0 * scale).max(4.0 * scale)
+    let y = app.ctx_y.min(h.height - btn_h - 24.0 * scale).max(4.0 * scale)
+    var ps = layout.row((4.0 * scale).round()).centered()
+    ps.w = Size.Fixed(ov_w)
+    ps.pad = layout.pad_xy((8.0 * scale).round(), (6.0 * scale).round())
+    ps.bg = widget_bg(app.theme_id)
+    ps.border = widget_border(app.theme_id)
+    ps.border_w = ui.theme.border_w
+    ps.radius = ui.theme.radius
+    ps.fg = theme.text(&ui.theme)
+    var close: u32 = 0
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ps, "", x, y, 1)
+    if ov != layout.NONE {
+        ui.tree.nodes[ov as usize].flags = layout.HIT
+        let what = if app.file_op == FOP_NEW_FILE {
+            "New file"
+        } else if app.file_op == FOP_NEW_DIR {
+            "New folder"
+        } else {
+            "Rename"
+        }
+        gui.label(ui, what)
+        gui.with_font_size(ui, (11.5 * scale).round())
+        gui.with_fg(ui, muted)
+        let _ = gui.text_input_bind(ui, "Name (Return)", &mut app.file_name)
+        app.field = gui.last(ui)
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+        gui.with_bg(ui, input_bg(app.theme_id))
+        gui.with_border(ui, widget_border(app.theme_id), ui.theme.border_w)
+        gui.with_radius(ui, ui.theme.radius * 0.75)
+        close = icon_button(ui, "×", btn_h, btn_h, false)
+        gui.tooltip(ui, close, "Cancel (Escape)")
+        gui.end(ui)
+    }
+    close
+}
+
+// The items of the two context menus, 0 for those not declared.
+struct CtxIds {
+    cut: u32,
+    copy: u32,
+    paste: u32,
+    select_all: u32,
+    definition: u32,
+    references: u32,
+    rename: u32,
+    new_file: u32,
+    new_dir: u32,
+    file_rename: u32,
+    file_delete: u32,
+    file_reveal: u32,
+}
+
+fn empty_ctx_ids() -> CtxIds {
+    CtxIds { cut: 0, copy: 0, paste: 0, select_all: 0, definition: 0, references: 0, rename: 0, new_file: 0, new_dir: 0, file_rename: 0, file_delete: 0, file_reveal: 0 }
+}
+
+// Whether widget `id` was under the mouse in the last frame, or held what was.
+fn was_hovered(ui: &gui.Ui, id: u32) -> bool {
+    if id == 0 {
+        return false
+    }
+    if ui.prev_hovered == id {
+        return true
+    }
+    for k in 0..ui.prev_hover_len.min(16) {
+        if ui.prev_hover_chain[k] == id {
+            return true
+        }
+    }
+    false
+}
+
+// The context menus: the editors' (the clipboard and the language
+// server's commands at the caret, which the right click put there) and
+// the sidebar's (making, renaming, trashing and revealing the file or
+// folder right-clicked, or the root's from an empty part of it).
+fn declare_context_menus(ui: &mut gui.Ui, app: &mut App, ws: &WorkspaceIds, nodes: &[Node], names: &[u8], tree_rows: &[(usize, u32, bool)]) -> CtxIds {
+    var ids = empty_ctx_ids()
+    if ui.inp.right_pressed {
+        gui.context_menu_close(ui, CTX_EDITOR)
+        gui.context_menu_close(ui, CTX_SIDEBAR)
+        let (x, y) = (ui.inp.right_x, ui.inp.right_y)
+        if was_hovered(ui, ws.ed) || was_hovered(ui, ws.ed2) {
+            close_popups(app)
+            gui.context_menu_open(ui, CTX_EDITOR, x, y)
+        } else if was_hovered(ui, ws.side_sc) {
+            app.ctx_any = false
+            app.ctx_dir = true
+            app.ctx_rel.clear()
+            for (ni, rid, _) in tree_rows {
+                if ni < nodes.len() && was_hovered(ui, rid) {
+                    app.ctx_any = true
+                    app.ctx_dir = nodes[ni].dir
+                    copy_to(&mut app.ctx_rel, files.path_of(names, &nodes[ni]))
+                }
+            }
+            app.ctx_x = x
+            app.ctx_y = y
+            gui.context_menu_open(ui, CTX_SIDEBAR, x, y)
+        }
+    }
+    if gui.context_menu_begin(ui, CTX_EDITOR, CTX_EDITOR) {
+        ids.cut = gui.menu_item(ui, "Cut", "Cmd+X")
+        ids.copy = gui.menu_item(ui, "Copy", "Cmd+C")
+        ids.paste = gui.menu_item(ui, "Paste", "Cmd+V")
+        gui.menu_separator(ui)
+        ids.select_all = gui.menu_item(ui, "Select All", "Cmd+A")
+        gui.menu_separator(ui)
+        ids.definition = gui.menu_item(ui, "Go to Definition", "F12")
+        ids.references = gui.menu_item(ui, "Find All References", "Shift+F12")
+        ids.rename = gui.menu_item(ui, "Rename Symbol", "F2")
+        gui.context_menu_end(ui)
+    }
+    if gui.context_menu_begin(ui, CTX_SIDEBAR, CTX_SIDEBAR) {
+        ids.new_file = gui.menu_item(ui, "New File...", "")
+        ids.new_dir = gui.menu_item(ui, "New Folder...", "")
+        if app.ctx_any {
+            gui.menu_separator(ui)
+            ids.file_rename = gui.menu_item(ui, "Rename...", "")
+            ids.file_delete = gui.menu_item(ui, trash_label(), "")
+        }
+        gui.menu_separator(ui)
+        ids.file_reveal = gui.menu_item(ui, reveal_label(), "")
+        gui.context_menu_end(ui)
+    }
+    ids
+}
+
+// What the system calls its file manager and its bin.
+fn reveal_label() -> &[u8] { if win.CTRL_SHORTCUTS { "Reveal in File Explorer" } else { "Reveal in Finder" } }
+
+fn trash_label() -> &[u8] { if win.CTRL_SHORTCUTS { "Move to Recycle Bin" } else { "Move to Trash" } }
+
+// The command a context menu's item that was chosen runs (after the
+// frame, as the menu bar's do).
+fn context_answers(ui: &gui.Ui, app: &mut App, c: &CtxIds) -> bool {
+    let pairs: [(u32, u32); 12] = [
+        (c.cut, M_CUT),
+        (c.copy, M_COPY),
+        (c.paste, M_PASTE),
+        (c.select_all, M_SELECT_ALL),
+        (c.definition, M_DEFINITION),
+        (c.references, M_REFERENCES),
+        (c.rename, M_RENAME),
+        (c.new_file, M_FILE_NEW),
+        (c.new_dir, M_FILE_NEW_DIR),
+        (c.file_rename, M_FILE_RENAME),
+        (c.file_delete, M_FILE_DELETE),
+        (c.file_reveal, M_FILE_REVEAL),
+    ]
+    for (id, cmd) in pairs {
+        if id != 0 && gui.clicked(ui, id) {
+            app.pending_cmd = cmd
+            return true
+        }
+    }
+    false
+}
+
 // ---- the frame ----------------------------------------------------------------------
 
 fn declare_tab_bar(
@@ -3913,6 +4440,8 @@ fn declare_editor_pane(ui: &mut gui.Ui, app: &App, text: &mut [u8; >..<], st: &m
     opts.auto_close = app.auto_close
     opts.gutter = app.line_numbers
     opts.tab = app.tab_width
+    opts.folding = true
+    opts.wrap = app.word_wrap || wraps_by_name(&app.path[0..app.path.len()])
     let ed = gui.editor(ui, text, st, &opts)
     gui.with_bg(ui, theme.bg(&ui.theme))
     gui.with_border(ui, theme.rgba(0, 0.0), 0.0)
@@ -5120,6 +5649,8 @@ fn declare_overlays(
         close = declare_goto_overlay(ui, h, app)
     } else if app.bar == BAR_RENAME {
         close = declare_rename_overlay(ui, h, app)
+    } else if app.bar == BAR_FILE_NAME {
+        close = declare_file_name_overlay(ui, h, app)
     }
     let popup_ov = if app.popup_menu == MENU_LANG {
         declare_lang_menu(ui, h, app, popup_rows)
@@ -5202,6 +5733,7 @@ struct FrameOut {
     ws: WorkspaceIds,
     sbtns: StatusBtns,
     ovs: OverlayIds,
+    ctx: CtxIds,
     mouse_down: bool,
     comp_delta: i32,
     comp_accept: bool,
@@ -5248,6 +5780,7 @@ fn frame_draw(
     var pal_rows: [(usize, u32); ..12] = []
     var popup_rows: [(u8, u32); ..8] = []
     let ovs = declare_overlays(ui, h, app, docs, nodes, names, text, sbtns.lo, sbtns.hi, &mut quick_rows, &mut recent_rows, &mut pal_rows, &mut popup_rows)
+    let ctx = declare_context_menus(ui, app, &ws, nodes, names, &tree_rows[0..tree_rows.len()])
 
     var comp_rows: [(usize, u32); ..10] = []
     let (comp_delta, comp_accept, typed, cmd_click) = lsp_before_input(ui, h, app, text, ws.ed, ws.ed2, &mut comp_rows)
@@ -5259,6 +5792,7 @@ fn frame_draw(
         ws: ws,
         sbtns: sbtns,
         ovs: ovs,
+        ctx: ctx,
         mouse_down: mouse_down,
         comp_delta: comp_delta,
         comp_accept: comp_accept,
@@ -5343,6 +5877,9 @@ fn frame_finish(
         again = true
     }
     if panel_answers(ui, app, &fr.ws.pbtns, &fr.panel_rows) {
+        again = true
+    }
+    if context_answers(ui, app, &fr.ctx) {
         again = true
     }
     remember_caret(ui, app, fr.ws.ed, fr.ws.ed2, text, st, st2)
@@ -5456,6 +5993,149 @@ fn set_tab_width_cmd(app: &mut App, docs: &mut Docs, w: u32) {
     app.tab_width = config.clamp_tab_width(w)
     save_prefs_now(app, docs)
     say(app, "tab width: {}", app.tab_width)
+}
+
+// The context menu's Cut, Copy, Paste and Select All, in the pane that
+// has the focus (`id` is M_CUT .. M_SELECT_ALL).
+fn edit_command(ui: &mut gui.Ui, app: &mut App, docs: &mut Docs, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, id: u32) {
+    let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
+    if id == M_CUT || id == M_PASTE {
+        let ed_id = if pane2 { app.ed2 } else { app.ed }
+        let changed = if ed_id == 0 {
+            false
+        } else if id == M_CUT {
+            if pane2 { gui.editor_cut(ui, ed_id, text, st2) } else { gui.editor_cut(ui, ed_id, text, st) }
+        } else {
+            if pane2 { gui.editor_paste(ui, ed_id, text, st2) } else { gui.editor_paste(ui, ed_id, text, st) }
+        }
+        if changed {
+            app.dirty = true
+            if app.active_tab < docs.tabs.len {
+                docs.tabs.items[app.active_tab].dirty = true
+                docs.tabs.items[app.active_tab].welcome = false
+            }
+            app.text_gen += 1
+            clamp_state(st, text)
+            clamp_state(st2, text)
+        }
+        app.focus_editor = true
+    } else if id == M_COPY {
+        let _ = if pane2 { gui.editor_copy(text, st2) } else { gui.editor_copy(text, st) }
+        app.focus_editor = true
+    } else if id == M_SELECT_ALL {
+        if pane2 {
+            gui.editor_select_all(ui, app.ed2, text, st2)
+        } else {
+            gui.editor_select_all(ui, app.ed, text, st)
+        }
+        app.focus_editor = true
+    }
+}
+
+// Add Next Occurrence, the folds and word wrap, in the pane that has the
+// focus (`id` is M_ADD_NEXT .. M_WORD_WRAP).
+fn view_command(ui: &mut gui.Ui, app: &mut App, docs: &mut Docs, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, id: u32) {
+    let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
+    let ed_id = if pane2 { app.ed2 } else { app.ed }
+    app.focus_editor = true
+    if id == M_WORD_WRAP {
+        app.word_wrap = !app.word_wrap
+        save_prefs_now(app, docs)
+        if app.word_wrap {
+            say(app, "word wrap on")
+        } else if wraps_by_name(&app.path[0..app.path.len()]) {
+            say(app, "word wrap off (Markdown and text files still wrap)")
+        } else {
+            say(app, "word wrap off")
+        }
+        return
+    }
+    if ed_id == 0 {
+        return
+    }
+    let s = if pane2 { st2 } else { st }
+    let done = if id == M_ADD_NEXT {
+        gui.editor_add_next(ui, ed_id, text, s)
+    } else if id == M_FOLD {
+        gui.editor_fold(ui, ed_id, text, s)
+    } else if id == M_UNFOLD {
+        gui.editor_unfold(ui, ed_id, text, s)
+    } else if id == M_FOLD_ALL {
+        gui.editor_fold_all(ui, ed_id, text, s)
+    } else {
+        gui.editor_unfold_all(ui, ed_id, text, s)
+    }
+    if !done && id == M_FOLD {
+        say(app, "nothing to fold here")
+    }
+}
+
+// Whether a file is wrapped whatever the Word Wrap setting: Markdown and
+// plain text, which are written in long lines.
+fn wraps_by_name(path: &[u8]) -> bool {
+    ends_with(path, ".md") || ends_with(path, ".markdown") || ends_with(path, ".txt")
+}
+
+// Whether `s` ends with `tail`, letters in either case.
+fn ends_with(s: &[u8], tail: &[u8]) -> bool {
+    if s.len() < tail.len() {
+        return false
+    }
+    let at = s.len() - tail.len()
+    for k in 0..tail.len() {
+        if fold_ascii(s[at + k]) != fold_ascii(tail[k]) {
+            return false
+        }
+    }
+    true
+}
+
+// The sidebar context menu's commands for the file or folder it was
+// opened on (`id` is M_FILE_NEW .. M_FILE_REVEAL).
+fn file_command(ui: &mut gui.Ui, app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<], text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, id: u32) {
+    if id == M_FILE_NEW || id == M_FILE_NEW_DIR || id == M_FILE_RENAME {
+        if app.root.len() > 0 {
+            app.file_op = if id == M_FILE_NEW { FOP_NEW_FILE } else if id == M_FILE_NEW_DIR { FOP_NEW_DIR } else { FOP_RENAME }
+            app.file_name.clear()
+            if id == M_FILE_RENAME {
+                var nb: [u8; ..256] = []
+                copy_to(&mut nb, base_name(&app.ctx_rel[0..app.ctx_rel.len()]))
+                copy_to(&mut app.file_name, &nb[0..nb.len()])
+            }
+            if app.field != 0 && app.bar == BAR_FILE_NAME {
+                gui.set_text(ui, app.field, &app.file_name[0..app.file_name.len()])
+            }
+            open_bar(app, BAR_FILE_NAME)
+        }
+    } else if id == M_FILE_DELETE {
+        if app.root.len() > 0 && app.ctx_any {
+            var full: [u8; ..1024] = []
+            join_path(&mut full, &app.root[0..app.root.len()], &app.ctx_rel[0..app.ctx_rel.len()])
+            var msg: [u8; 1400] = [0; 1400]
+            let what = if app.ctx_dir { "the folder " } else { "" }
+            let bin = if win.CTRL_SHORTCUTS { "Recycle Bin" } else { "Trash" }
+            let n = fmt.write(&mut msg, "Move {}{} to the {}?", what, &app.ctx_rel[0..app.ctx_rel.len()], bin).unwrap_or(0)
+            if win.confirm(trash_label(), &msg[0..n], trash_label(), "Cancel") {
+                if win.trash(&full[0..full.len()]) {
+                    refresh_tree(app, nodes, names, "")
+                    // an open file that went is unsaved text now
+                    let _ = check_disk(app, text, st, st2, false)
+                    say(app, "moved {} to the {}", &app.ctx_rel[0..app.ctx_rel.len()], bin)
+                } else {
+                    say(app, "cannot move {} to the {}", &app.ctx_rel[0..app.ctx_rel.len()], bin)
+                }
+            }
+        }
+        app.focus_editor = true
+    } else if id == M_FILE_REVEAL {
+        if app.root.len() > 0 {
+            var full: [u8; ..1024] = []
+            join_path(&mut full, &app.root[0..app.root.len()], &app.ctx_rel[0..app.ctx_rel.len()])
+            if !win.reveal(&full[0..full.len()]) {
+                say(app, "cannot show {} in a file manager here", &full[0..full.len()])
+            }
+        }
+    }
 }
 
 // Runs a menu or Command Palette action by its `M_*` id.
@@ -5654,6 +6334,12 @@ fn run_command_id(
         } else {
             say(app, "format on save off")
         }
+    } else if id >= M_CUT && id <= M_SELECT_ALL {
+        edit_command(ui, app, docs, text, st, st2, id)
+    } else if id >= M_ADD_NEXT && id <= M_WORD_WRAP {
+        view_command(ui, app, docs, text, st, st2, id)
+    } else if id >= M_FILE_NEW && id <= M_FILE_REVEAL {
+        file_command(ui, app, nodes, names, text, st, st2, id)
     } else if id == M_COMMENT {
         let prefix = syntax.line_comment(app.lang)
         if prefix.len() > 0 {
@@ -5961,6 +6647,9 @@ fn on_event(
                 }
             } else if app.panel == PANEL_SEARCH && foc != 0 && foc == app.ps_rep_field {
                 project_replace(app, docs, &nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2)
+            } else if app.bar == BAR_FILE_NAME && app.field != 0 && foc == app.field {
+                sync_field_text(ui, app)
+                file_op_accept(app, docs, nodes, names, tab_store, text, st, st2)
             } else if app.bar == BAR_RENAME && app.field != 0 && foc == app.field {
                 sync_field_text(ui, app)
                 var name: [u8; ..256] = []
@@ -6074,6 +6763,10 @@ fn on_event(
         Event.Menu(id) => {
             run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, id)
         }
+        Event.Focus(true) => {
+            // back from another program, which may have changed the file
+            let _ = check_disk(app, text, st, st2, false)
+        }
         Event.DropFile(d) => {
             var buf: [u8; PATH_MAX] = [0; PATH_MAX]
             let n = win.drop_path(w, d, &mut buf)
@@ -6097,6 +6790,7 @@ fn menus() {
     let cmd_shift = Mods { shift: true, ctrl: false, alt: false, cmd: true, caps: false }
     let cmd_alt = Mods { shift: false, ctrl: false, alt: true, cmd: true, caps: false }
     let alt_shift = Mods { shift: true, ctrl: false, alt: true, cmd: false, caps: false }
+    let alt = Mods { shift: false, ctrl: false, alt: true, cmd: false, caps: false }
     win.menu_add("File", "New Tab", "n", cmd, M_NEW)
     win.menu_add("File", "Close Tab", "w", cmd, M_CLOSE_TAB)
     win.menu_add_separator("File")
@@ -6108,6 +6802,7 @@ fn menus() {
     win.menu_add("File", "Save As...", "s", cmd_shift, M_SAVE_AS)
     win.menu_add("Edit", "Toggle Line Comment", "/", cmd, M_COMMENT)
     win.menu_add("Edit", "Duplicate Line", "d", cmd_shift, M_DUPLICATE)
+    win.menu_add("Edit", "Add Next Occurrence", "d", cmd, M_ADD_NEXT)
     win.menu_add("Edit", "Format Document", "f", alt_shift, M_FORMAT)
     win.menu_add_separator("Edit")
     win.menu_add("Edit", "Format on Save", "", win.NO_MODS, M_FORMAT_ON_SAVE)
@@ -6142,6 +6837,12 @@ fn menus() {
     win.menu_add("View", "Toggle Sidebar", "b", cmd, M_SIDEBAR)
     win.menu_add("View", "Toggle Split Editor", "\\", cmd, M_SPLIT)
     win.menu_add("View", "Toggle Line Numbers", "", win.NO_MODS, M_LINE_NUMBERS)
+    win.menu_add("View", "Toggle Word Wrap", "z", alt, M_WORD_WRAP)
+    win.menu_add_separator("View")
+    win.menu_add("View", "Fold", "[", cmd_alt, M_FOLD)
+    win.menu_add("View", "Unfold", "]", cmd_alt, M_UNFOLD)
+    win.menu_add("View", "Fold All", "", win.NO_MODS, M_FOLD_ALL)
+    win.menu_add("View", "Unfold All", "", win.NO_MODS, M_UNFOLD_ALL)
     win.menu_add("View", "Toggle Panel", "j", cmd, M_PANEL)
     win.menu_add_separator("View")
     win.menu_add("View", "Previous Tab", "[", cmd_shift, M_PREV_TAB)
@@ -6349,6 +7050,11 @@ fn reload_tab(
     let active = i == app.active_tab
     let same = if active { eq_bytes(d, &text[0..text.len()]) } else { eq_bytes(d, tabs.text_of(&docs.tabs, tab_store, i)) }
     if same {
+        if active {
+            note_disk(app)
+        } else {
+            note_tab_disk(docs, i, path)
+        }
         return false   // our own save, or a write of the same bytes
     }
     let dirty = if active { app.dirty } else { docs.tabs.items[i].dirty }
@@ -6357,27 +7063,13 @@ fn reload_tab(
         return true
     }
     if active {
-        let (l1, c1) = line_col_bytes(text, st.caret)
-        let (l2, c2) = line_col_bytes(text, st2.caret)
-        let sy1 = st.scroll_y
-        let sy2 = st2.scroll_y
-        let _ = editor.replace(text, st, 0, text.len(), d, editor.RUN_NONE)
-        let p1 = offset_of_line_col(text, l1, c1)
-        st.caret = p1
-        st.anchor = p1
-        st.scroll_y = sy1
-        st.top = 0
-        st.top_line = 0
-        let p2 = offset_of_line_col(text, l2, c2)
-        st2.caret = p2
-        st2.anchor = p2
-        st2.scroll_y = sy2
-        st2.top = 0
-        st2.top_line = 0
-        clamp_state(st, text)
-        clamp_state(st2, text)
+        replace_all_keeping_carets(text, st, st2, d)
         app.dirty = false
+        if i < docs.tabs.len {
+            docs.tabs.items[i].dirty = false
+        }
         app.text_gen += 1
+        note_disk(app)
     } else {
         let caret = docs.st[i].caret
         tabs.set_text(&mut docs.tabs, tab_store, i, d)
@@ -6386,9 +7078,26 @@ fn reload_tab(
         let c = if caret > d.len() { d.len() } else { caret }
         docs.st[i].caret = c
         docs.st[i].anchor = c
+        note_tab_disk(docs, i, path)
     }
     say(app, "reloaded {}: it changed on disk", base_name(path))
     true
+}
+
+fn note_tab_disk(docs: &mut Docs, i: usize, path: &[u8]) {
+    if i >= docs.tabs.len {
+        return
+    }
+    match file.stamp(path) {
+        Ok(s) => {
+            docs.tabs.items[i].disk_known = true
+            docs.tabs.items[i].disk_mtime = s.mtime
+            docs.tabs.items[i].disk_size = s.size
+        }
+        Err(_) => {
+            docs.tabs.items[i].disk_known = false
+        }
+    }
 }
 
 // The watcher's events taken: each changed file read again once
@@ -6491,6 +7200,7 @@ async fn main() -> u8 {
     var res = search.results()
     var app = new_app(start_theme, &mut lc, &mut res)
     app.line_numbers = docs.prefs.line_numbers
+    app.word_wrap = docs.prefs.word_wrap
     app.tab_width = config.clamp_tab_width(docs.prefs.tab_width)
     app.zoom = config.clamp_zoom(docs.prefs.zoom)
     app.auto_close = docs.prefs.auto_close

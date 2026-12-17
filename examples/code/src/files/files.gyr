@@ -443,9 +443,10 @@ pub fn rank<k: usize>(nodes: &[Node], names: &[u8], q: &[u8], out: &mut [u32; ..
     }
 }
 
-// ---- tests --------------------------------------------------------------------------
+// ---- paths in the folder, for making, renaming and trashing ------------------------
 
-fn eq(a: &[u8], b: &[u8]) -> bool {
+// Whether a and b are the same bytes.
+pub fn eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false
     }
@@ -456,6 +457,71 @@ fn eq(a: &[u8], b: &[u8]) -> bool {
     }
     true
 }
+
+// The folder that holds `rel` (a path in the folder, '/' between its
+// parts): what is before its last '/', or "" for one at the top.
+pub fn parent(rel: &[u8]) -> &[u8] {
+    var end = rel.len()
+    while end > 0 && rel[end - 1] != b'/' {
+        end -= 1
+    }
+    if end > 0 {
+        end -= 1
+    }
+    &rel[0..end]
+}
+
+// `name` in the folder `dir` ("" for the top) in out, as much as fits.
+pub fn child<n: usize>(dir: &[u8], name: &[u8], out: &mut [u8; ..n]) {
+    out.clear()
+    for c in dir {
+        if out.len() < n {
+            let _ = out.push(c)
+        }
+    }
+    if dir.len() > 0 && out.len() < n {
+        let _ = out.push(b'/')
+    }
+    for c in name {
+        if out.len() < n {
+            let _ = out.push(c)
+        }
+    }
+}
+
+// Whether `name` names one entry of a folder: not empty, not . or .., and
+// no separator ('/' or '\\') or NUL in it.
+pub fn plain_name(name: &[u8]) -> bool {
+    if name.len() == 0 || eq(name, ".") || eq(name, "..") {
+        return false
+    }
+    for c in name {
+        if c == b'/' || c == b'\\' || c == 0 {
+            return false
+        }
+    }
+    true
+}
+
+// Whether `path` is `old` or in the folder `old`: then where the rest of
+// it after `old` starts (what a rename of `old` keeps).
+pub fn under(path: &[u8], old: &[u8]) -> Option<usize> {
+    if old.len() == 0 || path.len() < old.len() {
+        return None
+    }
+    for i in 0..old.len() {
+        if path[i] != old[i] {
+            return None
+        }
+    }
+    if path.len() == old.len() || path[old.len()] == b'/' {
+        Some(old.len())
+    } else {
+        None
+    }
+}
+
+// ---- tests --------------------------------------------------------------------------
 
 // A folder of a few entries, added the way a walk finds them (a folder's
 // entries after it, in no order), then arranged.
@@ -611,4 +677,23 @@ fn rank_best_first() {
     // an empty query: the files in the tree's order, as many as out holds
     rank(&nodes[0..nodes.len()], &names[0..names.len()], "", &mut out)
     assert(out.len() == 4 && out[0] == 3 && out[1] == 4 && out[2] == 5 && out[3] == 6)
+}
+
+#[test]
+fn paths_for_making_renaming_and_trashing() {
+    assert(eq(parent("src/syntax/syntax.gyr"), "src/syntax"))
+    assert(eq(parent("src"), "") && eq(parent(""), ""))
+    var out: [u8; ..32] = []
+    child("src", "new.gyr", &mut out)
+    assert(eq(&out[0..out.len()], "src/new.gyr"))
+    child("", "top.txt", &mut out)
+    assert(eq(&out[0..out.len()], "top.txt"))
+    assert(plain_name("main.gyr") && plain_name(".gitignore") && plain_name("a b"))
+    assert(!plain_name("") && !plain_name(".") && !plain_name(".."))
+    assert(!plain_name("a/b") && !plain_name("a\\b"))
+    // a rename of src moves src and what is in it, not src2
+    assert(under("/p/src", "/p/src") == Some(6))
+    assert(under("/p/src/main.gyr", "/p/src") == Some(6))
+    assert(under("/p/src2/main.gyr", "/p/src").is_none())
+    assert(under("/p", "/p/src").is_none() && under("/p/x", "").is_none())
 }

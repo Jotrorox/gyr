@@ -194,7 +194,7 @@ fn a_pixel_on_a_line_is_the_nearest_character_boundary() {
 #[test]
 fn the_line_under_a_pixel_is_the_line_at_that_height() {
     let m = cells()
-    let g = editor.Geo { x: 10.0, y: 20.0, w: 200.0, h: 100.0, gx: 0.0, gutter: 10.0, m: m }
+    let g = editor.Geo { x: 10.0, y: 20.0, w: 200.0, h: 100.0, gx: 0.0, gutter: 10.0, m: m, wrap: 0, folding: false }
     let t = "ab\ncd\nef"
     let st = editor.state_of(t)
     // from the top of the box, in lines of 22 px

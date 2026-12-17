@@ -20,7 +20,7 @@ pub const WS2_32: Str = "ws2_32.dll"
 pub const SYNCH: Str = "api-ms-win-core-synch-l1-2-0.dll"
 pub const BCRYPT: Str = "bcrypt.dll"
 
-pub const IMPORTS: [Import; 106] = [
+pub const IMPORTS: [Import; 107] = [
     // kernel32.dll: the process, files and the console
     Import { name: "ExitProcess", lib: KERNEL32, symbol: "ExitProcess", args: 1 },
     Import { name: "GetStdHandle", lib: KERNEL32, symbol: "GetStdHandle", args: 1 },
@@ -30,6 +30,7 @@ pub const IMPORTS: [Import; 106] = [
     Import { name: "CloseHandle", lib: KERNEL32, symbol: "CloseHandle", args: 1 },
     Import { name: "FlushFileBuffers", lib: KERNEL32, symbol: "FlushFileBuffers", args: 1 },
     Import { name: "GetFileSizeEx", lib: KERNEL32, symbol: "GetFileSizeEx", args: 2 },
+    Import { name: "GetFileTime", lib: KERNEL32, symbol: "GetFileTime", args: 4 },
     Import { name: "SetFilePointerEx", lib: KERNEL32, symbol: "SetFilePointerEx", args: 4 },
     Import { name: "GetFileType", lib: KERNEL32, symbol: "GetFileType", args: 1 },
     Import { name: "DeleteFileW", lib: KERNEL32, symbol: "DeleteFileW", args: 1 },
@@ -153,6 +154,7 @@ pub const IMPORTS: [Import; 106] = [
 #[intrinsic] pub fn sys_CloseHandle(h: i64) -> i32
 #[intrinsic] pub fn sys_FlushFileBuffers(h: i64) -> i32
 #[intrinsic] pub fn sys_GetFileSizeEx(h: i64, size: &mut i64) -> i32
+#[intrinsic] pub fn sys_GetFileTime(h: i64, created: usize, accessed: usize, written: &mut u64) -> i32
 #[intrinsic] pub fn sys_SetFilePointerEx(h: i64, dist: i64, new: usize, method: u32) -> i32
 #[intrinsic] pub fn sys_GetFileType(h: i64) -> u32
 #[intrinsic] pub fn sys_DeleteFileW(path: &u16) -> i32

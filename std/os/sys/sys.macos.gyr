@@ -196,6 +196,29 @@ pub fn file_size(fd: &Fd) -> Result<u64, Errno> {
     Ok(v)
 }
 
+// When the file fd is open on was last written, in nanoseconds since
+// 1970 (struct stat: st_mtimespec at 48, its nanoseconds at 56; 0 for a
+// time before 1970).
+pub fn file_mtime(fd: &Fd) -> Result<u64, Errno> {
+    var st: [u8; 144] = [0; 144]
+    sys_fstat(fd, &mut st)?
+    let s = stat64(&st, 48)
+    if s >= 0x8000_0000_0000_0000 {
+        return Ok(0)
+    }
+    Ok(s * 1_000_000_000 + stat64(&st, 56))
+}
+
+fn stat64(b: &[u8; 144], at: usize) -> u64 {
+    var v: u64 = 0
+    var i: usize = 8
+    while i > 0 {
+        i -= 1
+        v = v << 8 | b[at + i] as u64
+    }
+    v
+}
+
 // ---- directories ------------------------------------------------------------
 
 // A directory being read: libSystem's DIR*, which owns its descriptor.

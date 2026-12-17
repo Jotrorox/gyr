@@ -1,7 +1,8 @@
 // gyr: check
 // os.file (docs/os.md §4): a file created, written, read back whole and
 // at an offset, appended to, and removed; a path holding a NUL refused;
-// a file that is not there; its size, a read at its end, a sync. Run
+// a file that is not there; its size, a read at its end, a sync; its
+// stamp (when it was last written, and its size) after a write. Run
 // by ../../run.sh through `gyr test`, on each host.
 use os.file
 use os.signal
@@ -78,6 +79,28 @@ fn its_size_and_a_read_at_its_end() {
     file.close(g).unwrap()
     file.remove(&pb[0..pn]).unwrap()
     match file.remove(&pb[0..pn]) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.code == sys.ENOENT),
+    }
+}
+
+#[test]
+fn its_stamp_follows_a_write() {
+    var pb: [u8; 48] = [0; 48]
+    let pn = tmp(&mut pb, "stamp")
+    let path = &pb[0..pn]
+    file.write_all(path, "0123456789").unwrap()
+    let a = file.stamp(path).unwrap()
+    // written after 2020, 10 bytes long; the open file says the same
+    assert(a.size == 10 && a.mtime > 1_577_836_800_000_000_000)
+    let f = file.open(path).unwrap()
+    assert(file.mtime(&f).unwrap() == a.mtime)
+    file.close(f).unwrap()
+    file.write_all(path, "abc").unwrap()
+    let b = file.stamp(path).unwrap()
+    assert(b.size == 3 && b.mtime >= a.mtime)
+    file.remove(path).unwrap()
+    match file.stamp(path) {
         Ok(_) => assert(false),
         Err(e) => assert(e.code == sys.ENOENT),
     }

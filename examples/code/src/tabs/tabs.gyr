@@ -20,6 +20,9 @@ pub struct Tab {
     pub untitled_id: u32,
     pub buf_off: usize,
     pub buf_len: usize,
+    pub disk_known: bool,   // the file's stamp when the tab last read or wrote it
+    pub disk_mtime: u64,
+    pub disk_size: u64,
 }
 
 pub fn empty(lang: u8, untitled_id: u32) -> Tab {
@@ -33,6 +36,9 @@ pub fn empty(lang: u8, untitled_id: u32) -> Tab {
         untitled_id: untitled_id,
         buf_off: 0,
         buf_len: 0,
+        disk_known: false,
+        disk_mtime: 0,
+        disk_size: 0,
     }
 }
 

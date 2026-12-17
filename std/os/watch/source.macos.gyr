@@ -1,0 +1,162 @@
+// os.watch on macOS: a kqueue of its own whose events are EVFILT_VNODE,
+// one descriptor opened O_EVTONLY (which keeps no volume from being
+// unmounted) for each watched path, its udata the watch's slot plus one.
+// EV_CLEAR makes each event say what changed since the last was taken.
+// The watcher's kqueue is itself a descriptor that is readable while it
+// has events, which is what wait arms in the executor's wake source.
+
+use hal.host
+use hal.host.{Errno, Timespec, fd_from_raw, fd_into_raw}
+use os.sys
+use os.wake
+
+const EVFILT_VNODE: i16 = -4
+const EV_ADD: u16 = 0x0001
+const EV_CLEAR: u16 = 0x0020
+const EV_RECEIPT: u16 = 0x0040
+const EV_ERROR: u16 = 0x4000
+const NOTE_DELETE: u32 = 0x01
+const NOTE_WRITE: u32 = 0x02
+const NOTE_EXTEND: u32 = 0x04
+const NOTE_ATTRIB: u32 = 0x08
+const NOTE_LINK: u32 = 0x10
+const NOTE_RENAME: u32 = 0x20
+const NOTE_REVOKE: u32 = 0x40
+const NOTES: u32 = 0x7F
+const O_EVTONLY: i32 = 0x8000
+
+// The events one kevent call takes at most.
+const BATCH: usize = 16
+
+struct Src {
+    kq: i32,
+    evs: [Kevent; 16],
+    n: usize,
+    at: usize,
+}
+
+fn blank() -> Kevent { Kevent { ident: 0, filter: 0, flags: 0, fflags: 0, data: 0, udata: 0 } }
+
+fn src_open() -> Result<Src, Errno> {
+    let fd = sys_kqueue()?
+    let kq = fd_into_raw(fd)
+    let cl = fd_from_raw(kq)
+    let _ = sys_fcntl(&cl, 2, 1)   // F_SETFD FD_CLOEXEC
+    let _ = fd_into_raw(cl)
+    Ok(Src { kq: kq, evs: [blank(); 16], n: 0, at: 0 })
+}
+
+fn close_raw(fd: i32) {
+    let f = fd_from_raw(fd)
+    let _ = sys.close(f)
+}
+
+// Slot s's path opened and its vnode's events added to the kqueue.
+fn src_arm(w: &mut Watcher, s: usize) -> Result<(), Errno> {
+    let p = sys.cpath(&w.e[s].path[0..w.e[s].path.len()])?
+    let fd = sys.open(sys.first(&p), sys.O_RDONLY | O_EVTONLY, 0)?
+    let raw = fd_into_raw(fd)
+    let ch: [Kevent; 1] = [Kevent { ident: raw as usize, filter: EVFILT_VNODE, flags: EV_ADD | EV_CLEAR | EV_RECEIPT, fflags: NOTES, data: 0, udata: s + 1 }]
+    var out: [Kevent; 1] = [blank()]
+    let ts = Timespec { sec: 0, nsec: 0 }
+    let q = fd_from_raw(w.s.kq)
+    let r = sys_kevent(&q, &ch, &mut out, &ts)
+    let _ = fd_into_raw(q)
+    var err: i32 = 0
+    match r {
+        Ok(_) => {
+            if out[0].flags & EV_ERROR != 0 && out[0].data != 0 { err = out[0].data as i32 }
+        }
+        Err(e) => {
+            err = e.code
+        }
+    }
+    if err != 0 {
+        close_raw(raw)
+        return Err(Errno { code: err })
+    }
+    w.e[s].h = raw as i64
+    Ok(())
+}
+
+// Slot s's descriptor closed: the kqueue drops its events.
+fn src_disarm(w: &mut Watcher, s: usize) {
+    close_raw(w.e[s].h as i32)
+    w.e[s].h = -1
+}
+
+fn src_close(s: Src, e: &[Entry; 32]) -> Result<(), Errno> {
+    for x in e {
+        if x.used && x.h >= 0 { close_raw(x.h as i32) }
+    }
+    sys.close(fd_from_raw(s.kq))
+}
+
+// The kqueue's events taken without waiting, into the batch.
+fn refill(w: &mut Watcher) -> Result<(), Errno> {
+    let none: [Kevent; 1] = [blank()]
+    let ts = Timespec { sec: 0, nsec: 0 }
+    let q = fd_from_raw(w.s.kq)
+    let r = sys_kevent(&q, &none[0..0], &mut w.s.evs, &ts)
+    let _ = fd_into_raw(q)
+    w.s.at = 0
+    w.s.n = 0
+    match r {
+        Ok(n) => {
+            w.s.n = if n as usize > BATCH { BATCH } else { n as usize }
+            Ok(())
+        }
+        Err(e) => if e.code == sys.EINTR { Ok(()) } else { Err(e) },
+    }
+}
+
+fn src_next(w: &mut Watcher, name: &mut [u8]) -> Result<Option<Event>, Errno> {
+    let _ = name
+    loop {
+        if w.s.at >= w.s.n {
+            refill(w)?
+            if w.s.n == 0 { return Ok(None) }
+        }
+        let ev = w.s.evs[w.s.at]
+        w.s.at += 1
+        let id = ev.udata as u32
+        if id == 0 || id as usize > WATCHES_MAX { continue }
+        let s = id as usize - 1
+        // an event of a descriptor closed since (a watch removed, or one
+        // watched again) is not this watch's
+        if !w.e[s].used || w.e[s].h != ev.ident as i64 { continue }
+        let f = ev.fflags
+        if f & (NOTE_DELETE | NOTE_REVOKE | NOTE_RENAME) != 0 {
+            let gone = if f & NOTE_RENAME != 0 && f & (NOTE_DELETE | NOTE_REVOKE) == 0 { Kind.Renamed } else { Kind.Removed }
+            if rearm(w, s) {
+                return Ok(Some(Event { id: id, kind: Kind.Modified, len: 0 }))
+            }
+            return Ok(Some(Event { id: id, kind: gone, len: 0 }))
+        }
+        if f & (NOTE_WRITE | NOTE_EXTEND) != 0 || (w.e[s].dir && f & NOTE_LINK != 0) {
+            return Ok(Some(Event { id: id, kind: Kind.Modified, len: 0 }))
+        }
+        if f & (NOTE_ATTRIB | NOTE_LINK) != 0 {
+            return Ok(Some(Event { id: id, kind: Kind.Attrib, len: 0 }))
+        }
+    }
+}
+
+// A descriptor lent to the wake source for one wait: given back, never
+// closed, if the waiting task is cancelled (its closer).
+affine struct Lent {
+    fd: host.Fd,
+}
+
+fn release(l: Lent) {
+    let Lent { fd } = l
+    let _ = fd_into_raw(fd)
+}
+
+async fn src_wait(w: &Watcher) -> Result<(), Errno> {
+    if w.s.at < w.s.n { return Ok(()) }
+    let l = Lent { fd: fd_from_raw(w.s.kq) }
+    let r = await wake.ready(&l.fd, wake.Interest.Read)
+    release(l)
+    r
+}

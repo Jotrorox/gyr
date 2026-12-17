@@ -1,0 +1,232 @@
+// os.watch: files and directories watched for changes made by anyone —
+// another program, an editor's save — told as events (docs/os.md §4.2).
+// A Watcher is affine (close takes it) and holds up to WATCHES_MAX
+// paths, each added with `add` and named by the id it gives; `next`
+// takes the next change without waiting, and `await wait(&w)` parks the
+// task until there is one, costing nothing while nothing changes (the
+// executor's wake source waits for the watcher's descriptor, so a
+// program can `select` it against a window's events).
+//
+//     use os.watch
+//
+//     var w = watch.open()?
+//     let id = watch.add(&mut w, "notes.txt")?
+//     loop {
+//         await watch.wait(&w)
+//         var name: [u8; 256] = [0; 256]
+//         while let Some(e) = watch.next(&mut w, &mut name)? {
+//             // e.id == id, e.kind: Modified, Removed, ...; an entry of
+//             // a watched directory is named by name[0..e.len]
+//         }
+//     }
+//
+// Each operating system has its own way, behind the same names:
+//
+// - macOS (source.macos.gyr): a kqueue of EVFILT_VNODE events, one
+//   descriptor (O_EVTONLY) for each path. A watched directory says that
+//   something in it changed (Modified, len 0), not what.
+// - Linux (source.linux.gyr): inotify. A watched directory's events name
+//   the entry (Created, Removed, Modified, Attrib; a rename is Renamed
+//   with the old name, then Created with the new).
+// - Windows (source.windows.gyr): ReadDirectoryChangesW on the directory
+//   (a watched file is its directory's changes, the file's own kept),
+//   with names as on Linux; a thread of the watcher's waits for its
+//   completion port and wakes the waiting task (os.wake.posted).
+//
+// A watched file that is replaced — an editor's save that writes a new
+// file and renames it over the old one — is watched again at once, and
+// the change is Modified; one that is removed or renamed away with
+// nothing in its place is Removed or Renamed, and its watch then stays
+// quiet until `remove` takes it (or `add` again, once the file is back).
+// The events of one burst of writes may come as one or as several. After
+// `wait`, `next` may give None (a wake for nothing): wait again.
+
+use hal.host.Errno
+use os.file
+
+// The paths one watcher watches at most; one more is Err(EMFILE).
+pub const WATCHES_MAX: usize = 32
+
+// The longest path a watch keeps (its bytes); a longer one is
+// Err(EINVAL).
+pub const PATH_MAX: usize = 512
+
+// The id of an Overflow event: it belongs to no watch.
+pub const ALL: u32 = 0
+
+const EINVAL: i32 = 22
+const EMFILE: i32 = 24
+const ENOENT: i32 = 2
+
+// What changed.
+pub enum Kind {
+    Created,    // an entry of a watched directory came: made, or moved in
+    Modified,   // written (or, for a watched file, replaced)
+    Removed,    // deleted: the watched path itself (len 0), or an entry
+    Renamed,    // moved away: the watched path itself, or an entry (its old name)
+    Attrib,     // its metadata: permissions, owner, times, links
+    Overflow,   // the system dropped events: look at everything again
+}
+
+// A change: the watch it belongs to (add's id; ALL for Overflow), what
+// changed, and the length of the entry's name in the buffer next was
+// given (cut to it): 0 when the change is to the watched path itself.
+pub struct Event {
+    pub id: u32,
+    pub kind: Kind,
+    pub len: usize,
+}
+
+// A watch: its path, whether it is a directory, and the OS's handle for
+// it (a descriptor, a watch descriptor, a slot of the Windows
+// directories), -1 while it is quiet (its path gone).
+struct Entry {
+    used: bool,
+    dir: bool,
+    h: i64,
+    path: [u8; ..512],
+}
+
+const ENTRY0: Entry = Entry { used: false, dir: false, h: -1, path: [] }
+
+pub affine struct Watcher {
+    s: Src,
+    e: [Entry; 32],
+}
+
+// A watcher with nothing watched yet.
+pub fn open() -> Result<Watcher, Errno> {
+    let s = src_open()?
+    Ok(Watcher { s: s, e: [ENTRY0; 32] })
+}
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false }
+    var i: usize = 0
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    true
+}
+
+fn slot_of(w: &Watcher, id: u32) -> Option<usize> {
+    if id == 0 || id as usize > WATCHES_MAX { return None }
+    let s = id as usize - 1
+    if w.e[s].used { Some(s) } else { None }
+}
+
+// Watches path, a file or a directory: the watch's id (never ALL). A
+// path watched already gives its own id again, as written (no two
+// spellings of one path are told apart). ENOENT when nothing is there.
+pub fn add(w: &mut Watcher, path: &[u8]) -> Result<u32, Errno> {
+    if path.len() == 0 || path.len() >= PATH_MAX { return Err(Errno { code: EINVAL }) }
+    var free = WATCHES_MAX
+    var i: usize = 0
+    while i < WATCHES_MAX {
+        if w.e[i].used {
+            if same(&w.e[i].path[0..w.e[i].path.len()], path) {
+                if w.e[i].h < 0 {
+                    // quiet since its path went: watched again
+                    src_arm(w, i)?
+                }
+                return Ok(i as u32 + 1)
+            }
+        } else if free == WATCHES_MAX {
+            free = i
+        }
+        i += 1
+    }
+    if free == WATCHES_MAX { return Err(Errno { code: EMFILE }) }
+    if !file.exists(path) { return Err(Errno { code: ENOENT }) }
+    w.e[free].path.clear()
+    for c in path {
+        let _ = w.e[free].path.push(c)
+    }
+    w.e[free].dir = file.is_dir(path)
+    w.e[free].h = -1
+    w.e[free].used = true
+    match src_arm(w, free) {
+        Ok(_) => Ok(free as u32 + 1),
+        Err(e) => {
+            w.e[free].used = false
+            Err(e)
+        }
+    }
+}
+
+// Stops watching id: its events still queued are dropped. EINVAL for an
+// id that is not watched.
+pub fn remove(w: &mut Watcher, id: u32) -> Result<(), Errno> {
+    let s = match slot_of(w, id) {
+        Some(s) => s,
+        None => return Err(Errno { code: EINVAL }),
+    }
+    if w.e[s].h >= 0 { src_disarm(w, s) }
+    w.e[s].used = false
+    w.e[s].h = -1
+    w.e[s].path.clear()
+    Ok(())
+}
+
+// The path id watches, as add was given it (empty for an id that is not
+// watched).
+pub fn path(w: &Watcher, id: u32) -> &[u8] {
+    match slot_of(w, id) {
+        Some(s) => &w.e[s].path[0..w.e[s].path.len()],
+        None => &w.e[0].path[0..0],
+    }
+}
+
+// Whether id is watched and its path is there to watch (false once a
+// watched path went with nothing in its place).
+pub fn active(w: &Watcher, id: u32) -> bool {
+    match slot_of(w, id) {
+        Some(s) => w.e[s].h >= 0,
+        None => false,
+    }
+}
+
+// How many paths are watched.
+pub fn count(w: &Watcher) -> usize {
+    var n: usize = 0
+    for e in &w.e {
+        if e.used { n += 1 }
+    }
+    n
+}
+
+// The next change, an entry's name into name: None when there is none
+// now (it never waits).
+pub fn next(w: &mut Watcher, name: &mut [u8]) -> Result<Option<Event>, Errno> { src_next(w, name) }
+
+// Parks the task until next has a change to give (or, rarely, wakes for
+// nothing); with no executor (a plain fn main), waits on the spot.
+pub async fn wait(w: &Watcher) -> Result<(), Errno> { await src_wait(w) }
+
+// The watcher closed, every watch with it. Its closer.
+pub fn close(w: Watcher) -> Result<(), Errno> {
+    let Watcher { s, e } = w
+    src_close(s, &e)
+}
+
+// A watched file whose path went (Removed or Renamed): watched again
+// when something is at its path once more (a save that renamed a new
+// file over it), true then; else quiet (h -1).
+fn rearm(w: &mut Watcher, s: usize) -> bool {
+    if w.e[s].h >= 0 { src_disarm(w, s) }
+    w.e[s].h = -1
+    if w.e[s].dir { return false }
+    if !file.exists(&w.e[s].path[0..w.e[s].path.len()]) { return false }
+    src_arm(w, s).is_ok()
+}
+
+// The entry's name, copied into name (cut to it): its length.
+fn copy_name(name: &mut [u8], src: &[u8]) -> usize {
+    var i: usize = 0
+    while i < src.len() && i < name.len() {
+        name[i] = src[i]
+        i += 1
+    }
+    i
+}

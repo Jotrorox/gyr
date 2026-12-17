@@ -1,0 +1,158 @@
+// gyr: check --host macos-aarch64
+// Files and a directory watched with os.watch (docs/os.md §4.2), the
+// executor waiting for the watcher's descriptor: main makes a directory
+// of this process's own under /tmp and a file in it, watches both, and
+// changes them one step at a time, each step's events taken with
+// `select` against a timer — the wait that loses is cancelled, as a
+// program that also waits for a window's events cancels it every time.
+// After the first event a step takes what follows for 200 ms more (a
+// rename's records can come in two reads on Windows). What each system
+// tells differs (a directory's events name the entry on Linux and
+// Windows, not on macOS; a replaced file's old inode says its link count
+// fell on Linux), so a step prints only what they agree on: the last
+// event of the file's watch, whether it is still watched, and (where a
+// name came or went) whether the directory's said anything.
+// run.sh runs it on each host.
+use hal.timer
+use os.dir
+use os.file
+use os.signal
+use os.stdio
+use os.watch
+use std.fmt
+
+fn kind_s(k: watch.Kind) -> &flash [u8] {
+    match k {
+        watch.Kind.Created => "created",
+        watch.Kind.Modified => "modified",
+        watch.Kind.Removed => "removed",
+        watch.Kind.Renamed => "renamed",
+        watch.Kind.Attrib => "attrib",
+        watch.Kind.Overflow => "overflow",
+    }
+}
+
+struct Seen {
+    file: Option<watch.Kind>,
+    dir: bool,
+    events: u32,
+}
+
+// The events until none has come for 200 ms (or 5 s pass with none at all).
+async fn step(w: &mut watch.Watcher, f: u32, d: u32) -> Seen {
+    var s = Seen { file: None, dir: false, events: 0 }
+    var name: [u8; 64] = [0; 64]
+    var limit: u64 = 5000
+    loop {
+        let woke: bool = select {
+            r = watch.wait(w) => r.is_ok(),
+            _ = timer.after(limit.ms()) => false,
+        }
+        if !woke {
+            return s
+        }
+        while let Some(e) = watch.next(w, &mut name).unwrap() {
+            s.events += 1
+            if e.id == f {
+                s.file = Some(e.kind)
+            } else if e.id == d {
+                s.dir = true
+            }
+        }
+        if s.events > 0 {
+            limit = 200
+        }
+    }
+}
+
+// what: the step; show_dir: whether to say what the directory's watch saw (a
+// file in it written is a change of the directory on Linux and Windows,
+// not on macOS).
+fn say(what: &[u8], s: &Seen, w: &watch.Watcher, f: u32, show_dir: bool) {
+    var line: [u8; 128] = [0; 128]
+    let k = match s.file {
+        Some(k) => kind_s(k),
+        None => "-",
+    }
+    let ds = if !show_dir { "" } else if s.dir { ", dir changed" } else { ", dir -" }
+    let n = fmt.write(&mut line, "{}: file {}{}, file watched {}\n", what, k, ds, watch.active(w, f)).unwrap()
+    stdio.out(&line[0..n])
+}
+
+async fn main() -> u8 {
+    var root: [u8; 48] = [0; 48]
+    let rn = fmt.write(&mut root, "/tmp/gyr-os-watch-{}", signal.id()).unwrap()
+    let r = &root[0..rn]
+    var pa: [u8; 80] = [0; 80]
+    let an = fmt.write(&mut pa, "{}/a.txt", r).unwrap()
+    let a = &pa[0..an]
+    var pt: [u8; 80] = [0; 80]
+    let tn = fmt.write(&mut pt, "{}/a.tmp", r).unwrap()
+    let t = &pt[0..tn]
+    var pb: [u8; 80] = [0; 80]
+    let bn = fmt.write(&mut pb, "{}/b.txt", r).unwrap()
+    let b = &pb[0..bn]
+
+    dir.create(r).unwrap()
+    file.write_all(a, "one").unwrap()
+    var w = watch.open().unwrap()
+    let f = watch.add(&mut w, a).unwrap()
+    let d = watch.add(&mut w, r).unwrap()
+    let again = watch.add(&mut w, a).unwrap()
+    let missing = match watch.add(&mut w, b) {
+        Ok(_) => false,
+        Err(e) => e.code == 2,
+    }
+    var line: [u8; 128] = [0; 128]
+    let n = fmt.write(&mut line, "watching {} paths: the file again is its own id {}, a missing one is ENOENT {}\n", watch.count(&w), again == f, missing).unwrap()
+    stdio.out(&line[0..n])
+
+    // nothing changes: the timer wins, the wait is cancelled
+    let quiet = await step(&mut w, f, d)
+    stdio.out(if quiet.events == 0 { "quiet: no events in 5 s\n" } else { "quiet: FAIL\n" })
+
+    file.append_all(a, " two").unwrap()
+    let s1 = await step(&mut w, f, d)
+    say("appended", &s1, &w, f, false)
+
+    // an editor's save: a new file renamed over the old one
+    file.write_all(t, "three").unwrap()
+    file.rename(t, a).unwrap()
+    let s2 = await step(&mut w, f, d)
+    say("replaced", &s2, &w, f, true)
+
+    file.append_all(a, " four").unwrap()
+    let s3 = await step(&mut w, f, d)
+    say("appended to the new file", &s3, &w, f, false)
+
+    file.write_all(b, "b").unwrap()
+    let s4 = await step(&mut w, f, d)
+    say("another file made", &s4, &w, f, true)
+
+    file.remove(a).unwrap()
+    let s5 = await step(&mut w, f, d)
+    say("removed", &s5, &w, f, true)
+
+    // made again: add watches it once more, under its id
+    file.write_all(a, "five").unwrap()
+    let _ = await step(&mut w, f, d)
+    let back = watch.add(&mut w, a).unwrap()
+    file.append_all(a, " six").unwrap()
+    let s6 = await step(&mut w, f, d)
+    say("made again and watched again", &s6, &w, f, false)
+
+    watch.remove(&mut w, f).unwrap()
+    let gone = match watch.remove(&mut w, f) {
+        Ok(_) => false,
+        Err(e) => e.code == 22,
+    }
+    file.remove(a).unwrap()
+    file.remove(b).unwrap()
+    let s7 = await step(&mut w, f, d)
+    say("both removed, the file unwatched", &s7, &w, f, true)
+    watch.close(w).unwrap()
+    dir.remove(r).unwrap()
+    let m = fmt.write(&mut line, "the same id {}, removed twice is EINVAL {}\n", back == f, gone).unwrap()
+    stdio.out(&line[0..m])
+    0
+}

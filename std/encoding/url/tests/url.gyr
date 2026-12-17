@@ -1,0 +1,287 @@
+// encoding.url tests: percent-encoding, query strings, URI references and
+// RFC 3986 §5.4's resolution examples.
+use encoding.url
+use str
+
+#[test]
+fn percent_encoding() {
+    var out: [u8; 64] = [0; 64]
+    let n = url.encode("a b&c=d/e~f-g.h_i", &mut out).unwrap()
+    assert(str.eq(&out[0..n], "a%20b%26c%3Dd%2Fe~f-g.h_i"))
+    assert(url.encoded_len("a b&c=d/e~f-g.h_i") == n)
+    let p = url.encode_path("/docs/a b/x:y@z;v=1", &mut out).unwrap()
+    assert(str.eq(&out[0..p], "/docs/a%20b/x:y@z;v=1"))
+    assert(url.encoded_len_path("/docs/a b/x:y@z;v=1") == p)
+    let f = url.encode_form("x y+z*~", &mut out).unwrap()
+    assert(str.eq(&out[0..f], "x+y%2Bz*%7E"))
+    assert(url.encoded_len_form("x y+z*~") == f)
+    // every byte past ASCII is escaped, upper-case hex
+    let u = url.encode(&[0xC3, 0xA9, 0, 0x7F], &mut out).unwrap()
+    assert(str.eq(&out[0..u], "%C3%A9%00%7F"))
+    assert(url.encode("", &mut out).unwrap() == 0)
+    var small: [u8; 4] = [0; 4]
+    assert(url.encode("a b", &mut small).is_err())
+    assert(url.encode("abcd", &mut small).unwrap() == 4)
+}
+
+#[test]
+fn percent_decoding() {
+    var out: [u8; 64] = [0; 64]
+    let n = url.decode("a%20b%2fc+d", &mut out).unwrap()
+    assert(str.eq(&out[0..n], "a b/c+d"))
+    let f = url.decode_form("a%20b%2Fc+d", &mut out).unwrap()
+    assert(str.eq(&out[0..f], "a b/c d"))
+    assert(url.decoded_len("a%20b").unwrap() == 3)
+    match url.decode("100%", &mut out) {
+        Err(url.Error.InvalidEscape) => {}
+        _ => assert(false),
+    }
+    match url.decode("%G0", &mut out) {
+        Err(url.Error.InvalidEscape) => {}
+        _ => assert(false),
+    }
+    assert(url.decode("%4", &mut out).is_err())
+    assert(url.decoded_len("%zz").is_err())
+    var small: [u8; 2] = [0; 2]
+    match url.decode("abc", &mut small) {
+        Err(url.Error.Short) => {}
+        _ => assert(false),
+    }
+    var buf: [u8; 32] = [0; 32]
+    let src = "caf%C3%A9+au+lait"
+    var i: usize = 0
+    while i < src.len() {
+        buf[i] = src[i]
+        i += 1
+    }
+    let m = url.decode_form_in_place(&mut buf[0..src.len()]).unwrap()
+    assert(str.eq(&buf[0..m], &[99, 97, 102, 0xC3, 0xA9, 32, 97, 117, 32, 108, 97, 105, 116]))
+    // a failed decode in place leaves the buffer partly decoded
+    let bad = "%41%"
+    i = 0
+    while i < 4 {
+        buf[i] = bad[i]
+        i += 1
+    }
+    assert(url.decode_in_place(&mut buf[0..4]).is_err())
+    assert(buf[0] == 65)
+    i = 0
+    while i < 4 {
+        buf[i] = bad[i]
+        i += 1
+    }
+    assert(url.decode_in_place(&mut buf[0..3]).unwrap() == 1 && buf[0] == 65)
+    // round trip of every byte
+    var raw: [u8; 256] = [0; 256]
+    i = 0
+    while i < 256 {
+        raw[i] = i as u8
+        i += 1
+    }
+    var enc: [u8; 768] = [0; 768]
+    var dec: [u8; 256] = [0; 256]
+    let e = url.encode(&raw, &mut enc).unwrap()
+    assert(url.decode(&enc[0..e], &mut dec).unwrap() == 256 && str.eq(&dec, &raw))
+    let ef = url.encode_form(&raw, &mut enc).unwrap()
+    assert(url.decode_form(&enc[0..ef], &mut dec).unwrap() == 256 && str.eq(&dec, &raw))
+    let ep = url.encode_path(&raw, &mut enc).unwrap()
+    assert(url.decode(&enc[0..ep], &mut dec).unwrap() == 256 && str.eq(&dec, &raw))
+}
+
+#[test]
+fn query_strings() {
+    let s = "?q=a+b&&lang=gyr&raw&x%20y=%3D&empty="
+    assert(url.count(s) == 5)
+    var q = url.query(s)
+    var buf: [u8; 32] = [0; 32]
+    let a = q.next().unwrap()
+    assert(str.eq(a.key, "q") && str.eq(a.value, "a+b") && a.has_value)
+    let av = a.value_into(&mut buf).unwrap()
+    assert(str.eq(&buf[0..av], "a b"))
+    let b = q.next().unwrap()
+    assert(str.eq(b.key, "lang") && str.eq(b.value, "gyr"))
+    let c = q.next().unwrap()
+    assert(str.eq(c.key, "raw") && !c.has_value && c.value.len() == 0)
+    let d = q.next().unwrap()
+    assert(d.key_is("x y") && !d.key_is("x%20y") && !d.key_is("x"))
+    let dk = d.key_into(&mut buf).unwrap()
+    assert(str.eq(&buf[0..dk], "x y"))
+    let dv = d.value_into(&mut buf).unwrap()
+    assert(str.eq(&buf[0..dv], "="))
+    let e = q.next().unwrap()
+    assert(str.eq(e.key, "empty") && e.has_value && e.value.len() == 0)
+    assert(q.next().is_none())
+
+    let f = url.find(s, "x y").unwrap()
+    assert(str.eq(f.value, "%3D"))
+    assert(url.find(s, "missing").is_none())
+    assert(url.find("", "q").is_none())
+    assert(url.count("") == 0 && url.count("&&") == 0)
+    // a malformed escape never matches
+    assert(url.find("a%G=1", "a%G").is_none())
+}
+
+#[test]
+fn query_writer() {
+    var buf: [u8; 64] = [0; 64]
+    var w = url.query_writer(&mut buf)
+    w.pair("q", "a b&c").pair("lang", "gyr").flag("raw").pair("é", "")
+    let n = w.finish().unwrap()
+    assert(str.eq(&buf[0..n], "q=a+b%26c&lang=gyr&raw&%C3%A9="))
+    // read back
+    let p = url.find(&buf[0..n], "q").unwrap()
+    var v: [u8; 16] = [0; 16]
+    let m = p.value_into(&mut v).unwrap()
+    assert(str.eq(&v[0..m], "a b&c"))
+
+    var tiny: [u8; 4] = [0; 4]
+    var t = url.query_writer(&mut tiny)
+    t.pair("key", "value")
+    assert(t.written() == 9)
+    match t.finish() {
+        Err(url.Error.Short) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn uri_components() {
+    let u = url.parse("https://user:pw@Example.com:8443/a%20b/c?x=1&y=2#frag").unwrap()
+    assert(str.eq(u.scheme, "https") && url.scheme_is(&u, "https"))
+    assert(str.eq(u.userinfo, "user:pw"))
+    assert(str.eq(u.host, "Example.com") && !u.ip_literal)
+    assert(str.eq(u.port, "8443") && url.port_number(&u).unwrap() == 8443)
+    assert(str.eq(u.path, "/a%20b/c"))
+    assert(str.eq(u.query, "x=1&y=2") && u.has_query)
+    assert(str.eq(u.fragment, "frag") && u.has_fragment)
+    assert(u.has_authority && url.is_absolute(&u))
+
+    let v6 = url.parse("http://[::1]:80/").unwrap()
+    assert(str.eq(v6.host, "::1") && v6.ip_literal && url.port_number(&v6).unwrap() == 80)
+    let v6b = url.parse("http://[fe80::1%25en0]").unwrap()
+    assert(str.eq(v6b.host, "fe80::1%25en0") && v6b.path.len() == 0 && v6b.port.len() == 0)
+
+    let m = url.parse("mailto:someone@example.com").unwrap()
+    assert(str.eq(m.scheme, "mailto") && !m.has_authority && str.eq(m.path, "someone@example.com"))
+    let urn = url.parse("urn:isbn:0451450523").unwrap()
+    assert(str.eq(urn.scheme, "urn") && str.eq(urn.path, "isbn:0451450523"))
+
+    let f = url.parse("file:///tmp/x.gyr").unwrap()
+    assert(f.has_authority && f.host.len() == 0 && str.eq(f.path, "/tmp/x.gyr"))
+
+    let r = url.parse("../a/b?c#").unwrap()
+    assert(r.scheme.len() == 0 && !url.is_absolute(&r) && !r.has_authority)
+    assert(str.eq(r.path, "../a/b") && str.eq(r.query, "c") && r.has_fragment && r.fragment.len() == 0)
+    let net = url.parse("//host").unwrap()
+    assert(net.has_authority && str.eq(net.host, "host") && net.path.len() == 0)
+    let empty = url.parse("").unwrap()
+    assert(empty.path.len() == 0 && !empty.has_query && !empty.has_fragment && !empty.has_authority)
+    let colon = url.parse("http://h:/").unwrap()
+    assert(colon.port.len() == 0 && url.port_number(&colon).is_none() && url.port_or_default(&colon).unwrap() == 80)
+    let q = url.parse("http://h/?").unwrap()
+    assert(q.has_query && q.query.len() == 0)
+    assert(url.port_or_default(&url.parse("HTTPS://h").unwrap()).unwrap() == 443)
+    assert(url.port_or_default(&url.parse("gopher://h").unwrap()).is_none())
+    assert(url.port_number(&url.parse("http://h:65536").unwrap()).is_none())
+}
+
+#[test]
+fn malformed_uris() {
+    assert(url.parse("http://a b").is_err())
+    assert(url.parse("http://h/%zz").is_err())
+    assert(url.parse("http://h/%2").is_err())
+    assert(url.parse("1http://h").is_err())
+    assert(url.parse("http://h:80x/").is_err())
+    assert(url.parse("http://[::1/").is_err())
+    assert(url.parse("http://[::1]x/").is_err())
+    assert(url.parse("http://h/a]b").is_err())
+    assert(url.parse("http://h/{x}").is_err())
+    assert(url.parse("http://h/a#b#c").is_err())
+    assert(url.parse("http://h/\x7F").is_err())
+    assert(url.parse(&[104, 58, 0xC3, 0xA9]).is_err())
+    match url.parse("a\"b") {
+        Err(url.Error.InvalidUri) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn written_back() {
+    var out: [u8; 96] = [0; 96]
+    let cases: [&[u8]; 6] = [
+        "https://user@[::1]:8443/p?q#f",
+        "mailto:a@b",
+        "//host/x",
+        "../a?",
+        "#only",
+        "file:///tmp/x",
+    ]
+    for c in cases {
+        let u = url.parse(c).unwrap()
+        let n = url.write(&u, &mut out).unwrap()
+        assert(str.eq(&out[0..n], c))
+    }
+    var small: [u8; 4] = [0; 4]
+    assert(url.write(&url.parse("http://h/").unwrap(), &mut small).is_err())
+}
+
+fn resolves(base: &url.Uri, r: &[u8], want: &[u8]) -> bool {
+    var out: [u8; 64] = [0; 64]
+    let n = url.resolve(base, &url.parse(r).unwrap(), &mut out).unwrap()
+    str.eq(&out[0..n], want)
+}
+
+// RFC 3986 §5.4.1 and §5.4.2.
+#[test]
+fn rfc3986_resolution() {
+    let b = url.parse("http://a/b/c/d;p?q").unwrap()
+    assert(resolves(&b, "g:h", "g:h"))
+    assert(resolves(&b, "g", "http://a/b/c/g"))
+    assert(resolves(&b, "./g", "http://a/b/c/g"))
+    assert(resolves(&b, "g/", "http://a/b/c/g/"))
+    assert(resolves(&b, "/g", "http://a/g"))
+    assert(resolves(&b, "//g", "http://g"))
+    assert(resolves(&b, "?y", "http://a/b/c/d;p?y"))
+    assert(resolves(&b, "g?y", "http://a/b/c/g?y"))
+    assert(resolves(&b, "#s", "http://a/b/c/d;p?q#s"))
+    assert(resolves(&b, "g#s", "http://a/b/c/g#s"))
+    assert(resolves(&b, "g?y#s", "http://a/b/c/g?y#s"))
+    assert(resolves(&b, ";x", "http://a/b/c/;x"))
+    assert(resolves(&b, "g;x", "http://a/b/c/g;x"))
+    assert(resolves(&b, "g;x?y#s", "http://a/b/c/g;x?y#s"))
+    assert(resolves(&b, "", "http://a/b/c/d;p?q"))
+    assert(resolves(&b, ".", "http://a/b/c/"))
+    assert(resolves(&b, "./", "http://a/b/c/"))
+    assert(resolves(&b, "..", "http://a/b/"))
+    assert(resolves(&b, "../", "http://a/b/"))
+    assert(resolves(&b, "../g", "http://a/b/g"))
+    assert(resolves(&b, "../..", "http://a/"))
+    assert(resolves(&b, "../../", "http://a/"))
+    assert(resolves(&b, "../../g", "http://a/g"))
+    // abnormal examples
+    assert(resolves(&b, "../../../g", "http://a/g"))
+    assert(resolves(&b, "../../../../g", "http://a/g"))
+    assert(resolves(&b, "/./g", "http://a/g"))
+    assert(resolves(&b, "/../g", "http://a/g"))
+    assert(resolves(&b, "g.", "http://a/b/c/g."))
+    assert(resolves(&b, ".g", "http://a/b/c/.g"))
+    assert(resolves(&b, "g..", "http://a/b/c/g.."))
+    assert(resolves(&b, "..g", "http://a/b/c/..g"))
+    assert(resolves(&b, "./../g", "http://a/b/g"))
+    assert(resolves(&b, "./g/.", "http://a/b/c/g/"))
+    assert(resolves(&b, "g/./h", "http://a/b/c/g/h"))
+    assert(resolves(&b, "g/../h", "http://a/b/c/h"))
+    assert(resolves(&b, "g;x=1/./y", "http://a/b/c/g;x=1/y"))
+    assert(resolves(&b, "g;x=1/../y", "http://a/b/c/y"))
+    assert(resolves(&b, "g?y/./x", "http://a/b/c/g?y/./x"))
+    assert(resolves(&b, "g?y/../x", "http://a/b/c/g?y/../x"))
+    assert(resolves(&b, "g#s/./x", "http://a/b/c/g#s/./x"))
+    assert(resolves(&b, "g#s/../x", "http://a/b/c/g#s/../x"))
+    assert(resolves(&b, "http:g", "http:g"))
+    // a base with an authority and no path
+    let h = url.parse("http://h").unwrap()
+    assert(resolves(&h, "x", "http://h/x"))
+    assert(resolves(&h, "?q", "http://h?q"))
+    var small: [u8; 8] = [0; 8]
+    assert(url.resolve(&b, &url.parse("../g").unwrap(), &mut small).is_err())
+}

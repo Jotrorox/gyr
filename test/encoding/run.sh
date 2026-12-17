@@ -36,7 +36,7 @@ for host in macos-aarch64 linux-aarch64; do
 		echo "skip  $host: not this machine${GYR_CONTAINER:+, and no container runs macOS} (GYR_CONTAINER runs linux-aarch64)"
 		continue
 	fi
-	for d in std/encoding/num:9 std/encoding/json:18 std/encoding/toml:16 std/encoding/flate:22 std/encoding/hex:3 std/encoding/base64:4 std/encoding/csv:5 std/encoding/cbor:6 std/time:5 test/encoding:5; do
+	for d in std/encoding/num:9 std/encoding/json:18 std/encoding/toml:16 std/encoding/flate:22 std/encoding/hex:3 std/encoding/base64:4 std/encoding/csv:5 std/encoding/cbor:6 std/encoding/url:8 std/time:5 test/encoding:5; do
 		dir=${d%:*}
 		least=${d#*:}
 		if (cd "$root" && "$gyr" test --host "$host" "$dir") >"$tmp/out" 2>&1 &&

@@ -1,0 +1,443 @@
+// os.watch on Windows: ReadDirectoryChangesW. Each watch opens a
+// directory (FILE_FLAG_OVERLAPPED) — the watched one, or a watched file's
+// own — associated with a completion port of the watcher's, its key the
+// watch's slot plus one and a generation (so that the cancelled read of a
+// watch removed since is told apart); a watched file is its directory's
+// records that name it. A read's buffer and OVERLAPPED are the kernel's
+// while it is in flight, so they live in statics, a block of them for
+// each of WATCHERS_MAX watchers, never in the Watcher (which moves).
+// next takes the port's completions without waiting, copies a read's
+// records out and reads again at once (the directory keeps the changes
+// that come in between), so a change is never lost between two reads.
+//
+// The executor's port is not the watcher's, and a directory read cannot
+// complete on it with an operation's user data, so wait is the GPU fence
+// wait's way (std.gpu's wait.windows.gyr): a thread of the watcher's,
+// started at its first wait, waits on the watcher's port (a port's handle
+// is signalled while it holds a completion) and posts the waiting task's
+// operation (os.wake.posted) to the executor's port (os.iocp.post). A
+// task cancelled while it waits first posts a completion of no read to
+// the watcher's port, which wakes the thread, so that the operation's
+// completion comes and its slot is freed; next takes that post and drops
+// it.
+
+use exec.event
+use hal.host
+use hal.host.Errno
+use os.file
+use os.iocp
+use os.path as paths
+use os.sys
+use os.wake
+
+#[link("kernel32")]
+extern "C" {
+    fn CreateEventW(attrs: usize, manual: i32, initial: i32, name: usize) -> usize
+    fn CreateThread(attrs: usize, stack: usize, start: fn(usize) -> u32, param: usize, flags: u32, id: usize) -> usize
+    fn ReadDirectoryChangesW(dir: usize, buf: usize, len: u32, subtree: i32, filter: u32, returned: usize, ovl: usize, routine: usize) -> i32
+    fn CancelIoEx(h: usize, ovl: usize) -> i32
+}
+
+// The watchers open at once (a slot of the statics each); one more is
+// Err(EMFILE).
+const WATCHERS_MAX: usize = 4
+
+// The bytes of one read's records.
+const BUF: usize = 2048
+
+const FILE_LIST_DIRECTORY: u32 = 0x0001
+const SHARE_ALL: u32 = 7
+const OPEN_EXISTING: u32 = 3
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000
+const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000
+// FILE_NOTIFY_CHANGE_FILE_NAME, DIR_NAME, ATTRIBUTES, SIZE, LAST_WRITE
+const FILTER: u32 = 0x1F
+const FILE_ACTION_ADDED: u32 = 1
+const FILE_ACTION_REMOVED: u32 = 2
+const FILE_ACTION_MODIFIED: u32 = 3
+const FILE_ACTION_RENAMED_OLD_NAME: u32 = 4
+const FILE_ACTION_RENAMED_NEW_NAME: u32 = 5
+const STATUS_NOTIFY_ENUM_DIR: usize = 0x10C
+const CP_UTF8: u32 = 65001
+const INFINITE: u32 = 0xFFFF_FFFF
+
+const OVL0: Overlapped = Overlapped { internal: 0, internal_high: 0, offset: 0, offset_high: 0, event: 0 }
+
+// Each watcher slot: whether a Watcher holds it, its port, the thread's
+// event and handle, and the operation the thread posts (written before
+// SetEvent, read by the thread after its wait: the event orders them);
+// W_STOP ends the thread.
+static var W_USED: [bool; 4] = [false; 4]
+static var W_PORT: [i64; 4] = [0; 4]
+static var W_ARM: [usize; 4] = [0; 4]
+static var W_THREAD: [usize; 4] = [0; 4]
+static var W_UD: [u64; 4] = [0; 4]
+static var W_STOP: [bool; 4] = [false; 4]
+// each watch's OVERLAPPED and records: watcher k's watch s at k * 32 + s
+static var OVL: [Overlapped; 128] = [OVL0; 128]
+static var RECS: [u8; 262144] = [0; 262144]
+
+struct Src {
+    k: usize,
+    gen: [u32; 32],
+    pb: [u8; 2048],   // the records of the read being taken, copied out
+    pn: usize,
+    pat: usize,
+    ps: usize,        // whose they are
+    pgen: u32,
+    dn: [u8; 512],    // the record's name, as UTF-8
+    // an event a completion made itself (an overflow, a directory gone)
+    direct: bool,
+    dev: Event,
+}
+
+// The thread of watcher slot `param`: each wait it is armed for ends when
+// the watcher's port holds a completion, and posts the waiting task's.
+#[c_callback]
+fn gyr_watch_waiter(param: usize) -> u32 {
+    let k = param
+    loop {
+        let _ = sys_WaitForSingleObject(W_ARM[k] as i64, INFINITE)
+        if W_STOP[k] {
+            break
+        }
+        let _ = sys_WaitForSingleObject(W_PORT[k], INFINITE)
+        let _ = iocp.post(W_UD[k])
+    }
+    0
+}
+
+fn src_open() -> Result<Src, Errno> {
+    var k: usize = 0
+    while k < WATCHERS_MAX && W_USED[k] { k += 1 }
+    if k == WATCHERS_MAX { return Err(Errno { code: EMFILE }) }
+    let p = sys_CreateIoCompletionPort(-1, 0, 0, 1)
+    if p == 0 { return Err(last_errno()) }
+    W_USED[k] = true
+    W_PORT[k] = p
+    W_ARM[k] = 0
+    W_THREAD[k] = 0
+    W_STOP[k] = false
+    Ok(Src { k: k, gen: [0; 32], pb: [0; 2048], pn: 0, pat: 0, ps: 0, pgen: 0, dn: [0; 512], direct: false, dev: Event { id: ALL, kind: Kind.Overflow, len: 0 } })
+}
+
+fn at_of(w: &Watcher, s: usize) -> usize { w.s.k * WATCHES_MAX + s }
+
+fn key_of(w: &Watcher, s: usize) -> usize { (w.s.gen[s] as usize) << 8 | (s + 1) }
+
+// Slot s's directory read again: false when Windows refuses (the
+// directory gone).
+fn read_again(w: &Watcher, s: usize) -> bool {
+    let i = at_of(w, s)
+    OVL[i] = OVL0
+    ReadDirectoryChangesW(w.e[s].h as usize, host.addr(&RECS[i * BUF..(i + 1) * BUF]), BUF as u32, 0, FILTER, 0, host.addr_of(&OVL[i]), 0) != 0
+}
+
+// The UTF-8 bytes of src (no NUL) as UTF-16 and a NUL into out.
+fn to_wide(src: &[u8], out: &mut [u16; 1030]) -> Result<(), Errno> {
+    if src.len() == 0 {
+        out[0] = 0
+        return Ok(())
+    }
+    let n = sys_MultiByteToWideChar(CP_UTF8, 8, host.addr(src), src.len() as i32, host.addr_of(out), 1024)
+    if n <= 0 { return Err(Errno { code: EINVAL }) }
+    out[n as usize] = 0
+    Ok(())
+}
+
+// Slot s's directory opened, associated with the port and read.
+fn src_arm(w: &mut Watcher, s: usize) -> Result<(), Errno> {
+    let p = &w.e[s].path[0..w.e[s].path.len()]
+    let d = if w.e[s].dir { p } else { paths.dirname(p) }
+    var wp: [u16; 1030] = [0; 1030]
+    if d.len() == 0 {
+        wp[0] = 46   // "."
+    } else {
+        to_wide(d, &mut wp)?
+    }
+    let h = sys_CreateFileW(&wp[0], FILE_LIST_DIRECTORY, SHARE_ALL, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, 0)
+    if h == -1 { return Err(last_errno()) }
+    w.s.gen[s] += 1
+    if sys_CreateIoCompletionPort(h, W_PORT[w.s.k], key_of(w, s), 0) == 0 {
+        let e = last_errno()
+        let _ = sys_CloseHandle(h)
+        return Err(e)
+    }
+    w.e[s].h = h
+    if !read_again(w, s) {
+        let e = last_errno()
+        let _ = sys_CloseHandle(h)
+        w.e[s].h = -1
+        return Err(e)
+    }
+    Ok(())
+}
+
+// Slot s's read cancelled and its directory closed; the cancelled read's
+// completion, of a generation gone, is dropped when it comes.
+fn src_disarm(w: &mut Watcher, s: usize) {
+    let h = w.e[s].h
+    let _ = CancelIoEx(h as usize, host.addr_of(&OVL[at_of(w, s)]))
+    let _ = sys_CloseHandle(h)
+    w.e[s].h = -1
+    w.s.gen[s] += 1
+    if w.s.ps == s { w.s.pn = 0 }
+}
+
+fn src_close(s: Src, e: &[Entry; 32]) -> Result<(), Errno> {
+    let k = s.k
+    var armed: u32 = 0
+    var i: usize = 0
+    while i < WATCHES_MAX {
+        if e[i].used && e[i].h >= 0 {
+            let _ = CancelIoEx(e[i].h as usize, host.addr_of(&OVL[k * WATCHES_MAX + i]))
+            let _ = sys_CloseHandle(e[i].h)
+            armed += 1
+        }
+        i += 1
+    }
+    // the cancelled reads completed (the statics are free for the next
+    // watcher only then), each within a second
+    var evs: [OverlappedEntry; 128] = [OverlappedEntry { key: 0, ovl: 0, internal: 0, bytes: 0 }; 128]
+    while armed > 0 {
+        var n: u32 = 0
+        if sys_GetQueuedCompletionStatusEx(W_PORT[k], &mut evs, 128, &mut n, 1000, 0) == 0 { break }
+        var j: usize = 0
+        while j < n as usize {
+            if evs[j].key != 0 && armed > 0 { armed -= 1 }
+            j += 1
+        }
+    }
+    if W_THREAD[k] != 0 {
+        W_STOP[k] = true
+        let _ = sys_SetEvent(W_ARM[k] as i64)
+        let _ = sys_WaitForSingleObject(W_THREAD[k] as i64, INFINITE)
+        let _ = sys_CloseHandle(W_THREAD[k] as i64)
+        let _ = sys_CloseHandle(W_ARM[k] as i64)
+    }
+    let _ = sys_CloseHandle(W_PORT[k])
+    W_THREAD[k] = 0
+    W_ARM[k] = 0
+    W_PORT[k] = 0
+    W_USED[k] = false
+    Ok(())
+}
+
+fn u32_at(b: &[u8], at: usize) -> u32 { b[at] as u32 | (b[at + 1] as u32) << 8 | (b[at + 2] as u32) << 16 | (b[at + 3] as u32) << 24 }
+
+// One completion of the port taken, waiting ms at most: false when none
+// came. A read's records are copied out and the directory read again; a
+// read that ended in an error (the directory gone) or an overflow is an
+// event of its own (direct).
+fn take(w: &mut Watcher, ms: u32) -> bool {
+    var evs: [OverlappedEntry; 128] = [OverlappedEntry { key: 0, ovl: 0, internal: 0, bytes: 0 }; 128]
+    var n: u32 = 0
+    if sys_GetQueuedCompletionStatusEx(W_PORT[w.s.k], &mut evs, 1, &mut n, ms, 0) == 0 || n == 0 {
+        return false
+    }
+    let key = evs[0].key
+    let s = (key & 0xFF) as usize
+    if s == 0 || s > WATCHES_MAX { return true }   // a cancelled wait's post
+    let s = s - 1
+    if !w.e[s].used || w.e[s].h < 0 || key != key_of(w, s) { return true }
+    let id = s as u32 + 1
+    let i = at_of(w, s)
+    let st = OVL[i].internal
+    let bytes = evs[0].bytes as usize
+    if st != 0 && st != STATUS_NOTIFY_ENUM_DIR {
+        // the directory is gone (or cannot be read): so is the watch
+        let _ = sys_CloseHandle(w.e[s].h)
+        w.e[s].h = -1
+        w.s.gen[s] += 1
+        w.s.direct = true
+        w.s.dev = Event { id: id, kind: Kind.Removed, len: 0 }
+        return true
+    }
+    if bytes == 0 || st == STATUS_NOTIFY_ENUM_DIR {
+        w.s.direct = true
+        w.s.dev = Event { id: ALL, kind: Kind.Overflow, len: 0 }
+    } else {
+        let m = if bytes > BUF { BUF } else { bytes }
+        var j: usize = 0
+        while j < m {
+            w.s.pb[j] = RECS[i * BUF + j]
+            j += 1
+        }
+        w.s.pn = m
+        w.s.pat = 0
+        w.s.ps = s
+        w.s.pgen = w.s.gen[s]
+    }
+    if !read_again(w, s) {
+        let _ = sys_CloseHandle(w.e[s].h)
+        w.e[s].h = -1
+        w.s.gen[s] += 1
+        if !w.s.direct {
+            w.s.direct = true
+            w.s.dev = Event { id: id, kind: Kind.Removed, len: 0 }
+        }
+    }
+    true
+}
+
+fn lower(c: u8) -> u8 { if c >= 65 && c <= 90 { c + 32 } else { c } }
+
+// Whether a and b are the same name as NTFS compares them (ASCII without
+// regard to case).
+fn same_name(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false }
+    var i: usize = 0
+    while i < a.len() {
+        if lower(a[i]) != lower(b[i]) { return false }
+        i += 1
+    }
+    true
+}
+
+// Whether the records at a and b are the same (action and name).
+fn same_rec(b: &[u8], a: usize, c: usize) -> bool {
+    let n = u32_at(b, a + 8) as usize
+    if u32_at(b, a + 4) != u32_at(b, c + 4) || u32_at(b, c + 8) as usize != n { return false }
+    var i: usize = 0
+    while i < n {
+        if b[a + 12 + i] != b[c + 12 + i] { return false }
+        i += 1
+    }
+    true
+}
+
+// The next record of the copied read, as an event of its watch (None:
+// a record of a watched file's directory that is not the file).
+fn record(w: &mut Watcher, name: &mut [u8]) -> Option<Event> {
+    let at = w.s.pat
+    let nxt = u32_at(&w.s.pb, at) as usize
+    let action = u32_at(&w.s.pb, at + 4)
+    let nlen = u32_at(&w.s.pb, at + 8) as usize
+    w.s.pat = if nxt == 0 || at + nxt >= w.s.pn { w.s.pn } else { at + nxt }
+    // the same record again (a save's two writes) is taken with it
+    while w.s.pat < w.s.pn && same_rec(&w.s.pb, at, w.s.pat) {
+        let n2 = u32_at(&w.s.pb, w.s.pat) as usize
+        w.s.pat = if n2 == 0 || w.s.pat + n2 >= w.s.pn { w.s.pn } else { w.s.pat + n2 }
+    }
+    let s = w.s.ps
+    if !w.e[s].used || w.s.gen[s] != w.s.pgen { return None }
+    if at + 12 + nlen > w.s.pn { return None }
+    let m = sys_WideCharToMultiByte(CP_UTF8, 0, host.addr(&w.s.pb[at + 12..at + 12 + nlen]), (nlen / 2) as i32, host.addr_of(&w.s.dn), 512, 0, 0)
+    let dl: usize = if m > 0 { m as usize } else { 0 }
+    let id = s as u32 + 1
+    if w.e[s].dir {
+        let kind = if action == FILE_ACTION_ADDED || action == FILE_ACTION_RENAMED_NEW_NAME {
+            Kind.Created
+        } else if action == FILE_ACTION_REMOVED {
+            Kind.Removed
+        } else if action == FILE_ACTION_RENAMED_OLD_NAME {
+            Kind.Renamed
+        } else if action == FILE_ACTION_MODIFIED {
+            Kind.Modified
+        } else {
+            return None
+        }
+        let len = copy_name(name, &w.s.dn[0..dl])
+        return Some(Event { id: id, kind: kind, len: len })
+    }
+    let p = &w.e[s].path[0..w.e[s].path.len()]
+    if !same_name(&w.s.dn[0..dl], paths.basename(p)) { return None }
+    // the file itself: back (made again, or renamed over) is Modified;
+    // gone with nothing in its place, its watch goes quiet (as on macOS
+    // and Linux: add watches it again)
+    if action == FILE_ACTION_REMOVED || action == FILE_ACTION_RENAMED_OLD_NAME {
+        if file.exists(p) {
+            return Some(Event { id: id, kind: Kind.Modified, len: 0 })
+        }
+        src_disarm(w, s)
+        let gone = if action == FILE_ACTION_REMOVED { Kind.Removed } else { Kind.Renamed }
+        return Some(Event { id: id, kind: gone, len: 0 })
+    }
+    if action == FILE_ACTION_ADDED || action == FILE_ACTION_RENAMED_NEW_NAME || action == FILE_ACTION_MODIFIED {
+        return Some(Event { id: id, kind: Kind.Modified, len: 0 })
+    }
+    None
+}
+
+fn src_next(w: &mut Watcher, name: &mut [u8]) -> Result<Option<Event>, Errno> {
+    loop {
+        if w.s.direct {
+            w.s.direct = false
+            return Ok(Some(w.s.dev))
+        }
+        if w.s.pat < w.s.pn {
+            match record(w, name) {
+                Some(e) => return Ok(Some(e)),
+                None => continue,
+            }
+        }
+        if !take(w, 0) { return Ok(None) }
+    }
+}
+
+// Whether next has something without taking a completion.
+fn buffered(w: &Watcher) -> bool { w.s.direct || w.s.pat < w.s.pn }
+
+// The thread of the watcher's slot, started at its first wait: false
+// when Windows makes none.
+fn start(w: &Watcher) -> bool {
+    let k = w.s.k
+    if W_THREAD[k] != 0 { return true }
+    let ev = CreateEventW(0, 0, 0, 0)
+    if ev == 0 { return false }
+    W_ARM[k] = ev
+    W_STOP[k] = false
+    let th = CreateThread(0, 0, gyr_watch_waiter, k, 0, 0)
+    if th == 0 {
+        let _ = sys_CloseHandle(ev as i64)
+        W_ARM[k] = 0
+        return false
+    }
+    W_THREAD[k] = th
+    true
+}
+
+// The operation the watcher's thread will post: if the waiting task is
+// cancelled (its closer), the thread is woken by a post of no read to
+// the watcher's port, so that the operation completes before its slot is
+// freed.
+affine struct Armed {
+    o: wake.Op,
+    port: i64,
+}
+
+fn release(a: Armed) {
+    let Armed { o, port } = a
+    if !wake.is_done(&o) {
+        let _ = sys_PostQueuedCompletionStatus(port, 0, 0, 0)
+    }
+    wake.close(o)
+}
+
+async fn src_wait(w: &Watcher) -> Result<(), Errno> {
+    if buffered(w) { return Ok(()) }
+    let k = w.s.k
+    if !event.executor() || !start(w) {
+        // no executor (or no thread): the wait is on the spot, and the
+        // completion it takes is put back for next
+        var evs: [OverlappedEntry; 128] = [OverlappedEntry { key: 0, ovl: 0, internal: 0, bytes: 0 }; 128]
+        var n: u32 = 0
+        if sys_GetQueuedCompletionStatusEx(W_PORT[k], &mut evs, 1, &mut n, INFINITE, 0) != 0 && n == 1 {
+            let _ = sys_PostQueuedCompletionStatus(W_PORT[k], evs[0].bytes, evs[0].key, evs[0].ovl)
+        }
+        return Ok(())
+    }
+    let o = wake.posted()?
+    W_UD[k] = wake.op_ud(&o)
+    let a = Armed { o: o, port: W_PORT[k] }
+    if sys_SetEvent(W_ARM[k] as i64) == 0 {
+        // the thread was not woken: the post is here
+        let _ = iocp.post(W_UD[k])
+    }
+    while !wake.is_done(&a.o) {
+        await event.pending()
+    }
+    let Armed { o, port: _port } = a
+    let _ = await wake.done(o)
+    Ok(())
+}

@@ -1,0 +1,193 @@
+// os.watch on Linux: an inotify instance (non-blocking, close-on-exec),
+// each watched path one of its watch descriptors. Its descriptor is
+// readable while it holds events (struct inotify_event records: wd 4,
+// mask 4, cookie 4, len 4, then the name, NUL-padded to len), which is
+// what wait arms in the executor's wake source (epoll or io_uring's
+// POLL_ADD). Records the same as the one before them (a burst of writes'
+// IN_MODIFY) are taken as one.
+
+use hal.host
+use hal.host.{Errno, fd_from_raw, fd_into_raw}
+use os.sys
+use os.wake
+
+const IN_NONBLOCK: i32 = 0x800
+const IN_CLOEXEC: i32 = 0x80000
+const IN_MODIFY: u32 = 0x2
+const IN_ATTRIB: u32 = 0x4
+const IN_MOVED_FROM: u32 = 0x40
+const IN_MOVED_TO: u32 = 0x80
+const IN_CREATE: u32 = 0x100
+const IN_DELETE: u32 = 0x200
+const IN_DELETE_SELF: u32 = 0x400
+const IN_MOVE_SELF: u32 = 0x800
+const IN_Q_OVERFLOW: u32 = 0x4000
+const IN_EXCL_UNLINK: u32 = 0x0400_0000
+const MASK: u32 = IN_MODIFY | IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF | IN_EXCL_UNLINK
+
+// The records one read takes at most (room for several of the longest,
+// 16 bytes and NAME_MAX + 1).
+const BUF: usize = 4096
+
+struct Src {
+    fd: i32,
+    buf: [u8; 4096],
+    at: usize,
+    len: usize,
+}
+
+fn src_open() -> Result<Src, Errno> {
+    let fd = sys_inotify_init1(IN_NONBLOCK | IN_CLOEXEC)?
+    Ok(Src { fd: fd_into_raw(fd), buf: [0; 4096], at: 0, len: 0 })
+}
+
+fn src_arm(w: &mut Watcher, s: usize) -> Result<(), Errno> {
+    let p = sys.cpath(&w.e[s].path[0..w.e[s].path.len()])?
+    let fd = fd_from_raw(w.s.fd)
+    let r = sys_inotify_add_watch(&fd, sys.first(&p), MASK)
+    let _ = fd_into_raw(fd)
+    let wd = r?
+    w.e[s].h = wd as i64
+    Ok(())
+}
+
+// Slot s's watch descriptor removed, unless another slot shares it (one
+// file under two spellings: inotify gives both the same).
+fn src_disarm(w: &mut Watcher, s: usize) {
+    let h = w.e[s].h
+    w.e[s].h = -1
+    var i: usize = 0
+    while i < WATCHES_MAX {
+        if i != s && w.e[i].used && w.e[i].h == h { return }
+        i += 1
+    }
+    let fd = fd_from_raw(w.s.fd)
+    let _ = sys_inotify_rm_watch(&fd, h as i32)
+    let _ = fd_into_raw(fd)
+}
+
+fn src_close(s: Src, e: &[Entry; 32]) -> Result<(), Errno> {
+    let _ = e
+    // closing the instance removes its watches
+    sys.close(fd_from_raw(s.fd))
+}
+
+fn u32_at(b: &[u8], at: usize) -> u32 { b[at] as u32 | (b[at + 1] as u32) << 8 | (b[at + 2] as u32) << 16 | (b[at + 3] as u32) << 24 }
+
+// The length of a record's name, its NUL padding left out.
+fn name_len(b: &[u8], at: usize, n: usize) -> usize {
+    var k: usize = 0
+    while k < n && b[at + 16 + k] != 0 { k += 1 }
+    k
+}
+
+// Whether the records at a and b are the same (wd, mask and name).
+fn same_rec(buf: &[u8], a: usize, b: usize) -> bool {
+    var i: usize = 0
+    while i < 16 {
+        if i < 8 || i >= 12 {
+            if buf[a + i] != buf[b + i] { return false }
+        }
+        i += 1
+    }
+    let n = u32_at(buf, a + 12) as usize
+    i = 0
+    while i < n {
+        if buf[a + 16 + i] != buf[b + 16 + i] { return false }
+        i += 1
+    }
+    true
+}
+
+fn slot_of_wd(w: &Watcher, wd: i32) -> Option<usize> {
+    var i: usize = 0
+    while i < WATCHES_MAX {
+        if w.e[i].used && w.e[i].h == wd as i64 { return Some(i) }
+        i += 1
+    }
+    None
+}
+
+fn src_next(w: &mut Watcher, name: &mut [u8]) -> Result<Option<Event>, Errno> {
+    loop {
+        if w.s.at + 16 > w.s.len {
+            w.s.at = 0
+            w.s.len = 0
+            let fd = fd_from_raw(w.s.fd)
+            let r = sys.read(&fd, &mut w.s.buf)
+            let _ = fd_into_raw(fd)
+            match r {
+                Ok(n) => {
+                    w.s.len = n
+                }
+                Err(e) => {
+                    if e.code == sys.EAGAIN || e.code == sys.EINTR { return Ok(None) }
+                    return Err(e)
+                }
+            }
+            if w.s.len < 16 { return Ok(None) }
+        }
+        let at = w.s.at
+        let wd = u32_at(&w.s.buf, at) as i32
+        let mask = u32_at(&w.s.buf, at + 4)
+        let n = u32_at(&w.s.buf, at + 12) as usize
+        let rec = 16 + n
+        if at + rec > w.s.len {
+            w.s.at = w.s.len   // a torn record: the kernel never gives one
+            continue
+        }
+        var after = at + rec
+        while after + rec <= w.s.len && same_rec(&w.s.buf, at, after) { after += rec }
+        w.s.at = after
+        if mask & IN_Q_OVERFLOW != 0 {
+            return Ok(Some(Event { id: ALL, kind: Kind.Overflow, len: 0 }))
+        }
+        let s = match slot_of_wd(w, wd) {
+            Some(s) => s,
+            None => continue,   // a watch removed since, or IN_IGNORED's
+        }
+        let id = s as u32 + 1
+        if mask & (IN_DELETE_SELF | IN_MOVE_SELF) != 0 {
+            let gone = if mask & IN_MOVE_SELF != 0 { Kind.Renamed } else { Kind.Removed }
+            if rearm(w, s) {
+                return Ok(Some(Event { id: id, kind: Kind.Modified, len: 0 }))
+            }
+            return Ok(Some(Event { id: id, kind: gone, len: 0 }))
+        }
+        let kind = if mask & (IN_CREATE | IN_MOVED_TO) != 0 {
+            Kind.Created
+        } else if mask & IN_DELETE != 0 {
+            Kind.Removed
+        } else if mask & IN_MOVED_FROM != 0 {
+            Kind.Renamed
+        } else if mask & IN_MODIFY != 0 {
+            Kind.Modified
+        } else if mask & IN_ATTRIB != 0 {
+            Kind.Attrib
+        } else {
+            continue   // IN_IGNORED, IN_UNMOUNT
+        }
+        let k = name_len(&w.s.buf, at, n)
+        let len = copy_name(name, &w.s.buf[at + 16..at + 16 + k])
+        return Ok(Some(Event { id: id, kind: kind, len: len }))
+    }
+}
+
+// A descriptor lent to the wake source for one wait: given back, never
+// closed, if the waiting task is cancelled (its closer).
+affine struct Lent {
+    fd: host.Fd,
+}
+
+fn release(l: Lent) {
+    let Lent { fd } = l
+    let _ = fd_into_raw(fd)
+}
+
+async fn src_wait(w: &Watcher) -> Result<(), Errno> {
+    if w.s.at + 16 <= w.s.len { return Ok(()) }
+    let l = Lent { fd: fd_from_raw(w.s.fd) }
+    let r = await wake.ready(&l.fd, wake.Interest.Read)
+    release(l)
+    r
+}

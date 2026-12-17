@@ -301,6 +301,12 @@ pub fn posted() -> Result<Op, Errno> { take(-1, 3) }
 
 pub fn op_ud(o: &Op) -> u64 { o.ud }
 
+// Whether the operation has completed (done then gives its result at
+// once). A waiter that must act before its Op is closed — os.watch's on
+// Windows, which wakes its thread so that the completion comes — holds
+// the Op in a struct of its own and parks while this is false.
+pub fn is_done(o: &Op) -> bool { !pending(o) }
+
 // Parks until the operation another thread completes has completed: its
 // result, its slot free again.
 pub async fn done(o: Op) -> i32 {

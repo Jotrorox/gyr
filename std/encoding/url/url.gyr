@@ -1,0 +1,735 @@
+// encoding.url: percent-encoding (RFC 3986 §2.1), query strings in the
+// application/x-www-form-urlencoded form (WHATWG URL §5), and URI
+// references: split into their components (RFC 3986 §3) and resolved
+// against a base (§5.2). Zero heap, runs on every tier: every result is a
+// view of the input or bytes written into a caller-owned buffer.
+//
+//     use encoding.url
+//
+//     let u = url.parse("http://example.com:8080/a%20b?q=1&tag=x+y#top")?
+//     // u.scheme "http", u.host "example.com", u.port "8080",
+//     // u.path "/a%20b", u.query "q=1&tag=x+y", u.fragment "top"
+//     var buf: [u8; 64] = [0; 64]
+//     let n = url.decode(u.path, &mut buf)?                // "/a b"
+//     var q = url.query(u.query)
+//     while let Some(p) = q.next() {
+//         let k = p.key_into(&mut buf)?                    // "q", then "tag"
+//     }
+//     if let Some(p) = url.find(u.query, "tag") {
+//         let m = p.value_into(&mut buf)?                  // "x y"
+//     }
+//     let e = url.encode("a b&c", &mut buf)?               // "a%20b%26c"
+//
+// A key or value of a query string is a view of the text as sent; key_is
+// compares one with a plain key, and key_into and value_into decode one
+// ('+' is a space there). A QueryWriter (url.query_writer) writes pairs,
+// form-encoded and joined by '&'.
+
+pub enum Error {
+    InvalidEscape,  // '%' not followed by two hex digits
+    InvalidUri,     // a byte a URI reference cannot hold, or a malformed scheme or port
+    Short,          // output buffer is smaller than the result needs
+}
+
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.InvalidEscape => "invalid percent-escape",
+        Error.InvalidUri => "invalid URI reference",
+        Error.Short => "output buffer too short",
+    }
+}
+
+const UPPER: [u8; 16] in flash = [
+    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 65, 66, 67, 68, 69, 70,
+]
+
+// What an encoder leaves as it is.
+const COMPONENT: u8 = 0   // unreserved
+const PATH: u8 = 1        // unreserved, sub-delims, ':', '@' and '/'
+const FORM: u8 = 2        // ALPHA, DIGIT, '*', '-', '.', '_'; a space is '+'
+
+// ---- character classes (RFC 3986 §2) ------------------------------------------
+
+fn is_alpha(c: u8) -> bool { (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') }
+
+fn is_digit(c: u8) -> bool { c >= b'0' && c <= b'9' }
+
+// ALPHA, DIGIT, '-', '.', '_', '~': what never needs encoding.
+pub fn is_unreserved(c: u8) -> bool { is_alpha(c) || is_digit(c) || c == b'-' || c == b'.' || c == b'_' || c == b'~' }
+
+// "!$&'()*+,;=": the sub-delims.
+pub fn is_sub_delim(c: u8) -> bool {
+    c == b'!' || c == b'$' || c == b'&' || c == 39 || c == b'(' || c == b')' || c == b'*' || c == b'+' || c == b',' || c == b';' || c == b'='
+}
+
+// ":/?#[]@": the gen-delims.
+pub fn is_gen_delim(c: u8) -> bool { c == b':' || c == b'/' || c == b'?' || c == b'#' || c == b'[' || c == b']' || c == b'@' }
+
+// The 4-bit value of an ASCII hex digit, or None.
+fn nibble(c: u8) -> Option<u8> {
+    if c >= 48 && c <= 57 {
+        Some(c - 48)
+    } else if c >= 97 && c <= 102 {
+        Some(c - 87)
+    } else if c >= 65 && c <= 70 {
+        Some(c - 55)
+    } else {
+        None
+    }
+}
+
+fn keeps(c: u8, set: u8) -> bool {
+    if set == FORM {
+        is_alpha(c) || is_digit(c) || c == b'*' || c == b'-' || c == b'.' || c == b'_'
+    } else if set == PATH {
+        is_unreserved(c) || is_sub_delim(c) || c == b':' || c == b'@' || c == b'/'
+    } else {
+        is_unreserved(c)
+    }
+}
+
+// ---- percent-encoding ---------------------------------------------------------
+
+fn enc_len(src: &[u8], set: u8) -> usize {
+    var n: usize = 0
+    for c in src {
+        if keeps(c, set) || (set == FORM && c == 32) { n += 1 } else { n += 3 }
+    }
+    n
+}
+
+fn enc(src: &[u8], dst: &mut [u8], set: u8) -> Result<usize, Error> {
+    if dst.len() < enc_len(src, set) { return Err(Error.Short) }
+    var n: usize = 0
+    for c in src {
+        if keeps(c, set) {
+            dst[n] = c
+            n += 1
+        } else if set == FORM && c == 32 {
+            dst[n] = b'+'
+            n += 1
+        } else {
+            dst[n] = b'%'
+            dst[n + 1] = UPPER[(c >> 4) as usize]
+            dst[n + 2] = UPPER[(c & 15) as usize]
+            n += 3
+        }
+    }
+    Ok(n)
+}
+
+// The length of encode's result for src.
+pub fn encoded_len(src: &[u8]) -> usize { enc_len(src, COMPONENT) }
+
+// The length of encode_path's result for src.
+pub fn encoded_len_path(src: &[u8]) -> usize { enc_len(src, PATH) }
+
+// The length of encode_form's result for src.
+pub fn encoded_len_form(src: &[u8]) -> usize { enc_len(src, FORM) }
+
+// src percent-encoded into dst, every byte but the unreserved ones as %XX
+// (upper-case hex): a component any part of a URI can hold, as
+// JavaScript's encodeURIComponent makes it (which also keeps "!'()*").
+// Gives the bytes written.
+pub fn encode(src: &[u8], dst: &mut [u8]) -> Result<usize, Error> { enc(src, dst, COMPONENT) }
+
+// src percent-encoded as a path: '/', ':', '@' and the sub-delims kept
+// too, so "/docs/a b.txt" is "/docs/a%20b.txt".
+pub fn encode_path(src: &[u8], dst: &mut [u8]) -> Result<usize, Error> { enc(src, dst, PATH) }
+
+// src form-encoded (application/x-www-form-urlencoded): ALPHA, DIGIT and
+// "*-._" kept, a space as '+', every other byte as %XX.
+pub fn encode_form(src: &[u8], dst: &mut [u8]) -> Result<usize, Error> { enc(src, dst, FORM) }
+
+// The decoded byte at src[i] and how many bytes it took: an escape is 3.
+fn dec_at(src: &[u8], i: usize, form: bool) -> Result<(u8, usize), Error> {
+    let c = src[i]
+    if c == b'%' {
+        if i + 2 >= src.len() { return Err(Error.InvalidEscape) }
+        let hi = match nibble(src[i + 1]) {
+            Some(v) => v,
+            None => return Err(Error.InvalidEscape),
+        }
+        let lo = match nibble(src[i + 2]) {
+            Some(v) => v,
+            None => return Err(Error.InvalidEscape),
+        }
+        return Ok(((hi << 4) | lo, 3))
+    }
+    if form && c == b'+' {
+        return Ok((32, 1))
+    }
+    Ok((c, 1))
+}
+
+fn dec(src: &[u8], dst: &mut [u8], form: bool) -> Result<usize, Error> {
+    var i: usize = 0
+    var n: usize = 0
+    while i < src.len() {
+        let (b, k) = dec_at(src, i, form)?
+        if n >= dst.len() { return Err(Error.Short) }
+        dst[n] = b
+        n += 1
+        i += k
+    }
+    Ok(n)
+}
+
+fn dec_in_place(buf: &mut [u8], form: bool) -> Result<usize, Error> {
+    var i: usize = 0
+    var n: usize = 0
+    while i < buf.len() {
+        let (b, k) = dec_at(buf, i, form)?
+        buf[n] = b
+        n += 1
+        i += k
+    }
+    Ok(n)
+}
+
+// The length of src decoded (each escape one byte), or the error decode
+// would give.
+pub fn decoded_len(src: &[u8]) -> Result<usize, Error> {
+    var i: usize = 0
+    var n: usize = 0
+    while i < src.len() {
+        let (_, k) = dec_at(src, i, false)?
+        n += 1
+        i += k
+    }
+    Ok(n)
+}
+
+// src percent-decoded into dst (a '+' stays a '+'); gives the bytes
+// written, never more than src.len().
+pub fn decode(src: &[u8], dst: &mut [u8]) -> Result<usize, Error> { dec(src, dst, false) }
+
+// src form-decoded into dst: as decode, and a '+' is a space.
+pub fn decode_form(src: &[u8], dst: &mut [u8]) -> Result<usize, Error> { dec(src, dst, true) }
+
+// buf percent-decoded in place at its front; gives the decoded length.
+// On an error the bytes before the bad escape are already decoded.
+pub fn decode_in_place(buf: &mut [u8]) -> Result<usize, Error> { dec_in_place(buf, false) }
+
+// buf form-decoded in place at its front; gives the decoded length.
+pub fn decode_form_in_place(buf: &mut [u8]) -> Result<usize, Error> { dec_in_place(buf, true) }
+
+// Whether raw, form-decoded, is plain (a malformed escape is never equal).
+pub fn eq_decoded(raw: &[u8], plain: &[u8]) -> bool {
+    var i: usize = 0
+    var j: usize = 0
+    while i < raw.len() {
+        if j >= plain.len() { return false }
+        match dec_at(raw, i, true) {
+            Ok((b, k)) => {
+                if b != plain[j] { return false }
+                i += k
+                j += 1
+            }
+            Err(_) => return false,
+        }
+    }
+    j == plain.len()
+}
+
+// ---- query strings --------------------------------------------------------------
+
+// One key=value pair of a query string, both as sent (still encoded).
+pub struct Pair {
+    pub key: &[u8],
+    pub value: &[u8],
+    pub has_value: bool,   // false for a bare "key" with no '='
+}
+
+// The pairs of a query string, one at a time.
+pub struct Query {
+    src: &[u8],
+    at: usize,
+}
+
+// The pairs of s (a leading '?' is skipped), split at '&' (and ';' is not
+// a separator: WHATWG's form).
+pub fn query(s: &[u8]) -> Query {
+    let start: usize = if s.len() > 0 && s[0] == b'?' { 1 } else { 0 }
+    Query { src: s, at: start }
+}
+
+// The next pair: None after the last. Empty pairs ("a=1&&b=2") are skipped.
+pub fn next(q: &mut Query) -> Option<Pair> {
+    let s = q.src
+    while q.at < s.len() {
+        let start = q.at
+        var end = start
+        while end < s.len() && s[end] != b'&' { end += 1 }
+        q.at = if end < s.len() { end + 1 } else { end }
+        if end == start { continue }
+        var eq = start
+        while eq < end && s[eq] != b'=' { eq += 1 }
+        if eq < end {
+            return Some(Pair { key: &s[start..eq], value: &s[eq + 1..end], has_value: true })
+        }
+        return Some(Pair { key: &s[start..end], value: &s[end..end], has_value: false })
+    }
+    None
+}
+
+// Whether the pair's key, form-decoded, is key.
+pub fn key_is(p: &Pair, key: &[u8]) -> bool { eq_decoded(p.key, key) }
+
+// The pair's key form-decoded into dst: its length.
+pub fn key_into(p: &Pair, dst: &mut [u8]) -> Result<usize, Error> { dec(p.key, dst, true) }
+
+// The pair's value form-decoded into dst: its length.
+pub fn value_into(p: &Pair, dst: &mut [u8]) -> Result<usize, Error> { dec(p.value, dst, true) }
+
+// The first pair of query string s whose key, form-decoded, is key.
+pub fn find(s: &[u8], key: &[u8]) -> Option<Pair> {
+    var q = query(s)
+    while let Some(p) = next(&mut q) {
+        if eq_decoded(p.key, key) { return Some(p) }
+    }
+    None
+}
+
+// How many pairs query string s holds.
+pub fn count(s: &[u8]) -> usize {
+    var q = query(s)
+    var n: usize = 0
+    while let Some(_) = next(&mut q) { n += 1 }
+    n
+}
+
+// A query string written into a caller-owned buffer: pairs form-encoded
+// and joined by '&'. Text past the buffer is counted, not written: finish
+// gives Short then, and written the length needed.
+//
+//     var w = url.query_writer(&mut buf)
+//     w.pair("q", "a b").pair("lang", "gyr").flag("raw")
+//     let n = w.finish()?                                  // "q=a+b&lang=gyr&raw"
+pub struct QueryWriter {
+    buf: &mut [u8],
+    n: usize,
+    pairs: usize,
+}
+
+pub fn query_writer(buf: &mut [u8]) -> QueryWriter { QueryWriter { buf: buf, n: 0, pairs: 0 } }
+
+fn put(w: &mut QueryWriter, b: u8) {
+    if w.n < w.buf.len() { w.buf[w.n] = b }
+    w.n += 1
+}
+
+fn put_form(w: &mut QueryWriter, s: &[u8]) {
+    for c in s {
+        if keeps(c, FORM) {
+            put(w, c)
+        } else if c == 32 {
+            put(w, b'+')
+        } else {
+            put(w, b'%')
+            put(w, UPPER[(c >> 4) as usize])
+            put(w, UPPER[(c & 15) as usize])
+        }
+    }
+}
+
+fn sep(w: &mut QueryWriter) {
+    if w.pairs > 0 { put(w, b'&') }
+    w.pairs += 1
+}
+
+// Appends key=value.
+pub fn pair(w: &mut QueryWriter, key: &[u8], value: &[u8]) -> &mut QueryWriter {
+    sep(w)
+    put_form(w, key)
+    put(w, b'=')
+    put_form(w, value)
+    w
+}
+
+// Appends a bare key, with no '='.
+pub fn flag(w: &mut QueryWriter, key: &[u8]) -> &mut QueryWriter {
+    sep(w)
+    put_form(w, key)
+    w
+}
+
+// The bytes written so far, or needed when past the buffer.
+pub fn written(w: &QueryWriter) -> usize { w.n }
+
+// The query string's length: Short when the buffer was too small.
+pub fn finish(w: &mut QueryWriter) -> Result<usize, Error> {
+    if w.n > w.buf.len() { Err(Error.Short) } else { Ok(w.n) }
+}
+
+// ---- URI references (RFC 3986 §3, §4.1) -------------------------------------
+
+// A URI reference split into its components, each a view of the text
+// parsed and still percent-encoded. A component that is absent is empty,
+// and has_authority, has_query and has_fragment tell an absent one from
+// an empty one ("http://h/?" has an empty query, "http://h/" none).
+pub struct Uri {
+    pub scheme: &[u8],     // "http"; empty for a relative reference
+    pub userinfo: &[u8],   // "user:pass" of "//user:pass@host"
+    pub host: &[u8],       // "example.com", "10.0.0.1", or "::1" of "[::1]"
+    pub port: &[u8],       // "8080" (port_number gives its value)
+    pub path: &[u8],
+    pub query: &[u8],      // without its '?'
+    pub fragment: &[u8],   // without its '#'
+    pub has_authority: bool,
+    pub has_query: bool,
+    pub has_fragment: bool,
+    pub ip_literal: bool,  // the host was in brackets ("[::1]")
+}
+
+// What a URI reference may hold: the unreserved and reserved characters
+// and '%' (whose escapes are checked apart).
+fn uri_byte(c: u8) -> bool { is_unreserved(c) || is_sub_delim(c) || is_gen_delim(c) || c == b'%' }
+
+fn valid_escapes(s: &[u8]) -> bool {
+    var i: usize = 0
+    while i < s.len() {
+        if s[i] == b'%' {
+            if i + 2 >= s.len() { return false }
+            if nibble(s[i + 1]).is_none() || nibble(s[i + 2]).is_none() { return false }
+            i += 3
+        } else {
+            i += 1
+        }
+    }
+    true
+}
+
+fn valid_scheme(s: &[u8]) -> bool {
+    if s.len() == 0 || !is_alpha(s[0]) { return false }
+    for c in s {
+        if !(is_alpha(c) || is_digit(c) || c == b'+' || c == b'-' || c == b'.') { return false }
+    }
+    true
+}
+
+// s split into a Uri: InvalidUri when it holds a byte outside the
+// unreserved and reserved characters (a space, a control byte, a byte
+// past ASCII, or one of "\"<>\\^`{|}"), a malformed escape, a scheme that
+// does not start with a letter, a port that is not digits, or an
+// unclosed '['.
+pub fn parse(s: &[u8]) -> Result<Uri, Error> {
+    for c in s {
+        if !uri_byte(c) { return Err(Error.InvalidUri) }
+    }
+    if !valid_escapes(s) { return Err(Error.InvalidUri) }
+    let e = &s[0..0]
+    var u = Uri {
+        scheme: e, userinfo: e, host: e, port: e, path: e, query: e, fragment: e,
+        has_authority: false, has_query: false, has_fragment: false, ip_literal: false,
+    }
+    // the fragment and the query split off first: '#' and '?' end
+    // everything before them
+    var end = s.len()
+    var i: usize = 0
+    while i < end && s[i] != b'#' { i += 1 }
+    if i < end {
+        u.fragment = &s[i + 1..end]
+        u.has_fragment = true
+        end = i
+    }
+    i = 0
+    while i < end && s[i] != b'?' { i += 1 }
+    if i < end {
+        u.query = &s[i + 1..end]
+        u.has_query = true
+        end = i
+    }
+    // scheme ":" when a ':' comes before any '/'
+    var at: usize = 0
+    i = 0
+    while i < end && s[i] != b':' && s[i] != b'/' { i += 1 }
+    if i < end && s[i] == b':' {
+        if !valid_scheme(&s[0..i]) { return Err(Error.InvalidUri) }
+        u.scheme = &s[0..i]
+        at = i + 1
+    }
+    // "//" authority
+    if at + 1 < end && s[at] == b'/' && s[at + 1] == b'/' {
+        let a0 = at + 2
+        var a1 = a0
+        while a1 < end && s[a1] != b'/' { a1 += 1 }
+        u.has_authority = true
+        var h0 = a0
+        var k = a1
+        while k > a0 {
+            k -= 1
+            if s[k] == b'@' {
+                u.userinfo = &s[a0..k]
+                h0 = k + 1
+                break
+            }
+        }
+        var h1 = a1
+        if h0 < a1 && s[h0] == b'[' {
+            var r = h0
+            while r < a1 && s[r] != b']' { r += 1 }
+            if r == a1 { return Err(Error.InvalidUri) }
+            u.host = &s[h0 + 1..r]
+            u.ip_literal = true
+            h1 = r + 1
+            if h1 < a1 && s[h1] != b':' { return Err(Error.InvalidUri) }
+        } else {
+            while h1 > h0 && is_digit(s[h1 - 1]) { h1 -= 1 }
+            if h1 > h0 && s[h1 - 1] == b':' {
+                h1 -= 1
+            } else {
+                h1 = a1
+            }
+            u.host = &s[h0..h1]
+            for c in u.host {
+                if c == b':' || c == b'[' || c == b']' { return Err(Error.InvalidUri) }
+            }
+        }
+        if h1 < a1 {
+            // ':' then the port's digits (maybe none)
+            u.port = &s[h1 + 1..a1]
+            for c in u.port {
+                if !is_digit(c) { return Err(Error.InvalidUri) }
+            }
+        }
+        at = a1
+    }
+    u.path = &s[at..end]
+    // a relative reference's first segment holds no ':' (it would be a
+    // scheme), and no part outside the authority holds '[' or ']'
+    for c in u.path {
+        if c == b'[' || c == b']' { return Err(Error.InvalidUri) }
+    }
+    for c in u.query {
+        if c == b'[' || c == b']' || c == b'#' { return Err(Error.InvalidUri) }
+    }
+    for c in u.fragment {
+        if c == b'[' || c == b']' || c == b'#' { return Err(Error.InvalidUri) }
+    }
+    for c in u.userinfo {
+        if c == b'[' || c == b']' || c == b'@' { return Err(Error.InvalidUri) }
+    }
+    Ok(u)
+}
+
+// The port as a number: None without one (or an empty one), or past 65535.
+pub fn port_number(u: &Uri) -> Option<u16> {
+    if u.port.len() == 0 { return None }
+    var v: u32 = 0
+    for c in u.port {
+        v = v * 10 + (c - 48) as u32
+        if v > 65535 { return None }
+    }
+    Some(v as u16)
+}
+
+// The port, or the scheme's well-known one (http 80, https 443, ws 80,
+// wss 443, ftp 21): None when neither is known.
+pub fn port_or_default(u: &Uri) -> Option<u16> {
+    match port_number(u) {
+        Some(p) => return Some(p),
+        None => {}
+    }
+    if scheme_is(u, "http") || scheme_is(u, "ws") {
+        Some(80)
+    } else if scheme_is(u, "https") || scheme_is(u, "wss") {
+        Some(443)
+    } else if scheme_is(u, "ftp") {
+        Some(21)
+    } else {
+        None
+    }
+}
+
+fn lower(c: u8) -> u8 { if c >= b'A' && c <= b'Z' { c + 32 } else { c } }
+
+// Whether the scheme is name, without regard to case (name lower case).
+pub fn scheme_is(u: &Uri, name: &[u8]) -> bool {
+    if u.scheme.len() != name.len() { return false }
+    var i: usize = 0
+    while i < name.len() {
+        if lower(u.scheme[i]) != name[i] { return false }
+        i += 1
+    }
+    true
+}
+
+// Whether the reference is absolute: it has a scheme.
+pub fn is_absolute(u: &Uri) -> bool { u.scheme.len() > 0 }
+
+// ---- writing and resolving (RFC 3986 §5.2, §5.3) ----------------------------------
+
+// Bytes appended to a caller-owned buffer; past its end only counted.
+struct Out {
+    buf: &mut [u8],
+    n: usize,
+}
+
+fn out_put(o: &mut Out, b: u8) {
+    if o.n < o.buf.len() { o.buf[o.n] = b }
+    o.n += 1
+}
+
+fn out_puts(o: &mut Out, s: &[u8]) {
+    for c in s { out_put(o, c) }
+}
+
+fn out_done(o: &Out) -> Result<usize, Error> { if o.n > o.buf.len() { Err(Error.Short) } else { Ok(o.n) } }
+
+fn put_authority(o: &mut Out, u: &Uri) {
+    out_puts(o, "//")
+    if u.userinfo.len() > 0 {
+        out_puts(o, u.userinfo)
+        out_put(o, b'@')
+    }
+    if u.ip_literal { out_put(o, b'[') }
+    out_puts(o, u.host)
+    if u.ip_literal { out_put(o, b']') }
+    if u.port.len() > 0 {
+        out_put(o, b':')
+        out_puts(o, u.port)
+    }
+}
+
+// The reference written back into dst (RFC 3986 §5.3): its length.
+pub fn write(u: &Uri, dst: &mut [u8]) -> Result<usize, Error> {
+    var o = Out { buf: dst, n: 0 }
+    if u.scheme.len() > 0 {
+        out_puts(&mut o, u.scheme)
+        out_put(&mut o, b':')
+    }
+    if u.has_authority { put_authority(&mut o, u) }
+    out_puts(&mut o, u.path)
+    if u.has_query {
+        out_put(&mut o, b'?')
+        out_puts(&mut o, u.query)
+    }
+    if u.has_fragment {
+        out_put(&mut o, b'#')
+        out_puts(&mut o, u.fragment)
+    }
+    out_done(&o)
+}
+
+// The path p with its "." and ".." segments removed (RFC 3986 §5.2.4),
+// appended to o. Done in place in o's buffer: the path is copied there
+// first, and the output never runs ahead of the input.
+fn put_path_dots(o: &mut Out, a: &[u8], b: &[u8]) {
+    let base = o.n
+    out_puts(o, a)
+    out_puts(o, b)
+    let end = o.n
+    if end > o.buf.len() {
+        return   // past the buffer: the length counted is an upper bound
+    }
+    var r = base   // reads from here
+    var w = base   // writes here
+    while r < end {
+        let rest = end - r
+        let c0 = o.buf[r]
+        let c1: u8 = if rest > 1 { o.buf[r + 1] } else { 0 }
+        let c2: u8 = if rest > 2 { o.buf[r + 2] } else { 0 }
+        let c3: u8 = if rest > 3 { o.buf[r + 3] } else { 0 }
+        if rest >= 3 && c0 == b'.' && c1 == b'.' && c2 == b'/' {
+            r += 3   // A: "../"
+        } else if rest >= 2 && c0 == b'.' && c1 == b'/' {
+            r += 2   // A: "./"
+        } else if rest >= 3 && c0 == b'/' && c1 == b'.' && c2 == b'/' {
+            r += 2   // B: "/./" -> "/"
+        } else if rest == 2 && c0 == b'/' && c1 == b'.' {
+            o.buf[r + 1] = b'/'   // B: a final "/." -> "/"
+            r += 1
+        } else if rest >= 4 && c0 == b'/' && c1 == b'.' && c2 == b'.' && c3 == b'/' {
+            r += 3   // C: "/../" -> "/", and the last output segment goes
+            while w > base && o.buf[w - 1] != b'/' { w -= 1 }
+            if w > base { w -= 1 }
+        } else if rest == 3 && c0 == b'/' && c1 == b'.' && c2 == b'.' {
+            o.buf[r + 2] = b'/'   // C: a final "/.." -> "/"
+            r += 2
+            while w > base && o.buf[w - 1] != b'/' { w -= 1 }
+            if w > base { w -= 1 }
+        } else if (rest == 1 && c0 == b'.') || (rest == 2 && c0 == b'.' && c1 == b'.') {
+            r = end   // D: a lone "." or ".."
+        } else {
+            // E: the first segment, its '/' included, moved to the output
+            var k = r
+            if o.buf[k] == b'/' { k += 1 }
+            while k < end && o.buf[k] != b'/' { k += 1 }
+            while r < k {
+                o.buf[w] = o.buf[r]
+                w += 1
+                r += 1
+            }
+        }
+    }
+    o.n = w
+}
+
+// The directory of base's path a relative path merges with (RFC 3986
+// §5.2.3): everything up to its last '/' (empty when it has none; resolve
+// gives a base with an authority and an empty path "/").
+fn merge_dir(base: &Uri) -> &[u8] {
+    var k = base.path.len()
+    while k > 0 && base.path[k - 1] != b'/' { k -= 1 }
+    &base.path[0..k]
+}
+
+// The reference r resolved against the absolute base (RFC 3986 §5.2.2,
+// strict), written into dst: its length. The result's dot segments are
+// removed; base's fragment is never kept.
+//
+//     base "http://a/b/c/d;p?q", r "../g"   ->  "http://a/b/g"
+pub fn resolve(base: &Uri, r: &Uri, dst: &mut [u8]) -> Result<usize, Error> {
+    var o = Out { buf: dst, n: 0 }
+    if r.scheme.len() > 0 {
+        out_puts(&mut o, r.scheme)
+        out_put(&mut o, b':')
+        if r.has_authority { put_authority(&mut o, r) }
+        put_path_dots(&mut o, r.path, "")
+        if r.has_query {
+            out_put(&mut o, b'?')
+            out_puts(&mut o, r.query)
+        }
+    } else {
+        out_puts(&mut o, base.scheme)
+        out_put(&mut o, b':')
+        if r.has_authority {
+            put_authority(&mut o, r)
+            put_path_dots(&mut o, r.path, "")
+            if r.has_query {
+                out_put(&mut o, b'?')
+                out_puts(&mut o, r.query)
+            }
+        } else {
+            if base.has_authority { put_authority(&mut o, base) }
+            if r.path.len() == 0 {
+                out_puts(&mut o, base.path)
+                if r.has_query {
+                    out_put(&mut o, b'?')
+                    out_puts(&mut o, r.query)
+                } else if base.has_query {
+                    out_put(&mut o, b'?')
+                    out_puts(&mut o, base.query)
+                }
+            } else {
+                if r.path[0] == b'/' {
+                    put_path_dots(&mut o, r.path, "")
+                } else if base.has_authority && base.path.len() == 0 {
+                    put_path_dots(&mut o, "/", r.path)
+                } else {
+                    put_path_dots(&mut o, merge_dir(base), r.path)
+                }
+                if r.has_query {
+                    out_put(&mut o, b'?')
+                    out_puts(&mut o, r.query)
+                }
+            }
+        }
+    }
+    if r.has_fragment {
+        out_put(&mut o, b'#')
+        out_puts(&mut o, r.fragment)
+    }
+    out_done(&o)
+}

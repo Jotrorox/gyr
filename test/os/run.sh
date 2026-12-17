@@ -78,7 +78,7 @@ else
 fi
 
 # the programs, each run on each host
-cases="idle ticks sleep echo files mmap pipe dir udp netudp wall sigint sigexec sigterm"
+cases="idle ticks sleep echo files mmap pipe dir udp netudp wall sigint sigexec sigterm watch"
 for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 	# how h runs here: natively, in GYR_CONTAINER (Linux on AArch64) or in
 	# GYR_CONTAINER_AMD64 (Linux on x86-64, under QEMU: no io_uring there,
@@ -112,7 +112,7 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 	# Linux's other wake source (docs/os.md §3.3): what waits in it, built
 	# with --wake epoll, against the same lines as on io_uring
 	if [ "$h" != macos-aarch64 ] && [ -z "$wake" ]; then
-		for c in idle ticks sleep echo pipe udp netudp sigint sigexec sigterm; do
+		for c in idle ticks sleep echo pipe udp netudp sigint sigexec sigterm watch; do
 			golden "$c.$h.expected" "$here" "$gyr" run --host "$h" --wake epoll --until 20s "$c.gyr"
 		done
 		golden "http.$h.expected" "$here/http" "$gyr" run --host "$h" --wake epoll --until 20s http.gyr
@@ -130,13 +130,13 @@ done
 if [ -n "${GYR_WINDOWS:-}" ]; then
 	h=windows-x86_64
 	mkdir -p "$tmp/win"
-	for c in dir mmap; do
+	for c in dir mmap watch; do
 		sed 's|"/tmp/gyr-os|"gyr-os|' "$here/$c.gyr" >"$tmp/win/$c.gyr"
 	done
 	for c in idle ticks sleep echo udp netudp wall sigint; do
 		golden "$c.$h.expected" "$here" "$gyr" run --host "$h" --until 20s "$c.gyr"
 	done
-	for c in dir mmap; do
+	for c in dir mmap watch; do
 		golden "$c.$h.expected" "$tmp/win" "$gyr" run --host "$h" --until 20s "$c.gyr"
 	done
 	for c in files pipe sigexec sigterm; do

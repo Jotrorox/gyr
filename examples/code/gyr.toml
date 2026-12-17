@@ -23,6 +23,9 @@
 # every file's problems (Cmd-Shift-M), find all references (Shift-F12),
 # and project-wide search and replace (Cmd-Shift-F / Cmd-Shift-H), each
 # result one F4 away; F2 renames a symbol across the project.
+# Open files are watched (std.os.watch): one changed on disk by another
+# program is reloaded when its tab has no unsaved changes (Undo takes the
+# reload back), and the status bar says so when it has.
 # `gyr test examples/code/src/files/files.gyr`,
 # `gyr test examples/code/src/syntax/syntax.gyr`,
 # `gyr test examples/code/src/lsp/lsp.gyr`,

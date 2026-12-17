@@ -3,6 +3,8 @@
 //
 //   os.file          File: open, create, read, write, read_at, size, close
 //   os.dir           Dir: a directory's entries; create, remove
+//   os.watch         Watcher: files and directories watched for changes
+//                    (kqueue, inotify, ReadDirectoryChangesW)
 //   os.mmap          Mmap: a file mapped, its bytes a &mapped [u8]
 //   os.socket        SocketAddr, TcpListener: listen, accept (async)
 //   os.socket.tcp    TcpStream: connect, read, write (async), close;

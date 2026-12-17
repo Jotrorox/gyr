@@ -1,0 +1,11 @@
+watching 2 paths: the file again is its own id true, a missing one is ENOENT true
+quiet: no events in 5 s
+appended: file modified, file watched true
+replaced: file modified, dir changed, file watched true
+appended to the new file: file modified, file watched true
+another file made: file -, dir changed, file watched true
+removed: file removed, dir changed, file watched false
+made again and watched again: file modified, file watched true
+both removed, the file unwatched: file -, dir changed, file watched false
+the same id true, removed twice is EINVAL true
+--- exit 0

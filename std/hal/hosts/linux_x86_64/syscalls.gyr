@@ -50,6 +50,9 @@ pub const SYS_arch_prctl: u32 = 158
 pub const SYS_gettid: u32 = 186
 pub const SYS_futex: u32 = 202
 pub const SYS_sched_getaffinity: u32 = 204
+pub const SYS_inotify_init1: u32 = 294
+pub const SYS_inotify_add_watch: u32 = 254
+pub const SYS_inotify_rm_watch: u32 = 255
 pub const SYS_getdents64: u32 = 217
 pub const SYS_clock_gettime: u32 = 228
 pub const SYS_exit_group: u32 = 231
@@ -71,7 +74,7 @@ pub const SYS_io_uring_enter: u32 = 426
 pub const SYS_io_uring_register: u32 = 427
 pub const SYS_clone3: u32 = 435
 
-pub const SYSCALLS: [Syscall; 67] = [
+pub const SYSCALLS: [Syscall; 70] = [
     Syscall { name: "read", nr: SYS_read, args: 3 },
     Syscall { name: "write", nr: SYS_write, args: 3 },
     Syscall { name: "open", nr: SYS_open, args: 3 },
@@ -121,6 +124,9 @@ pub const SYSCALLS: [Syscall; 67] = [
     Syscall { name: "futex", nr: SYS_futex, args: 6 },
     Syscall { name: "sched_getaffinity", nr: SYS_sched_getaffinity, args: 3 },
     Syscall { name: "getdents64", nr: SYS_getdents64, args: 3 },
+    Syscall { name: "inotify_init1", nr: SYS_inotify_init1, args: 1 },
+    Syscall { name: "inotify_add_watch", nr: SYS_inotify_add_watch, args: 3 },
+    Syscall { name: "inotify_rm_watch", nr: SYS_inotify_rm_watch, args: 2 },
     Syscall { name: "clock_gettime", nr: SYS_clock_gettime, args: 2 },
     Syscall { name: "exit_group", nr: SYS_exit_group, args: 1 },
     Syscall { name: "epoll_ctl", nr: SYS_epoll_ctl, args: 4 },
@@ -224,6 +230,13 @@ pub fn epoll_data(e: &EpollEvent) -> u64 {
 #[intrinsic] pub fn sys_dup3(old: i32, new: i32, flags: i32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_fstat(fd: &Fd, st: &mut [u8; 144]) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_getdents64(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno>
+// os.watch (docs/os.md §4.2): an inotify instance (flags IN_NONBLOCK,
+// IN_CLOEXEC), a watch of a NUL-terminated path for the events of mask
+// (its watch descriptor), and a watch removed; the instance's events are
+// read from its descriptor (struct inotify_event records).
+#[intrinsic] pub fn sys_inotify_init1(flags: i32) -> Result<Fd, Errno>
+#[intrinsic] pub fn sys_inotify_add_watch(fd: &Fd, path: &u8, mask: u32) -> Result<i32, Errno>
+#[intrinsic] pub fn sys_inotify_rm_watch(fd: &Fd, wd: i32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_bind(fd: &Fd, addr: &[u8]) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_connect(fd: &Fd, addr: &[u8]) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_accept4(fd: &Fd, addr: usize, addrlen: usize, flags: i32) -> Result<Fd, Errno>

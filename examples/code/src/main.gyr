@@ -63,6 +63,7 @@ use os.dir
 use os.env
 use os.file
 use os.process
+use os.watch
 use win
 use win.{Event, Key, Mods, Window}
 use gfx
@@ -6267,6 +6268,183 @@ fn restore_session(
     true
 }
 
+// ---- files changed outside the editor (os.watch) ----------------------------------
+
+// The path of tab i (the active tab's is the app's) copied into out.
+fn tab_path(app: &App, docs: &Docs, i: usize, out: &mut [u8; ..1024]) {
+    if i == app.active_tab {
+        copy_to(out, &app.path[0..app.path.len()])
+    } else {
+        copy_to(out, tabs.path_of(&docs.tabs.items[i]))
+    }
+}
+
+// The tab whose file is at path, if one is open.
+fn tab_of_path(app: &App, docs: &Docs, path: &[u8]) -> Option<usize> {
+    for i in 0..docs.tabs.len {
+        let same = if i == app.active_tab { eq_bytes(&app.path[0..app.path.len()], path) } else { eq_bytes(tabs.path_of(&docs.tabs.items[i]), path) }
+        if same {
+            return Some(i)
+        }
+    }
+    None
+}
+
+// The watch of path, 0 when it is not watched.
+fn watch_of(fw: &watch.Watcher, path: &[u8]) -> u32 {
+    for id in 1..(watch.WATCHES_MAX as u32 + 1) {
+        if eq_bytes(watch.path(fw, id), path) {
+            return id
+        }
+    }
+    0
+}
+
+// The open tabs' files watched, and nothing else: a watch no tab names
+// any more removed, a tab's file not watched yet added. A file whose watch
+// went quiet (it was removed) is tried again only when `retry` (after a
+// save, which may have made it again), so that an idle frame makes no
+// system call.
+fn sync_watches(fw: &mut watch.Watcher, app: &App, docs: &Docs, retry: bool) {
+    for id in 1..(watch.WATCHES_MAX as u32 + 1) {
+        var p: [u8; ..1024] = []
+        copy_to(&mut p, watch.path(fw, id))
+        if p.len() > 0 && tab_of_path(app, docs, &p[0..p.len()]).is_none() {
+            let _ = watch.remove(fw, id)
+        }
+    }
+    for i in 0..docs.tabs.len {
+        var p: [u8; ..1024] = []
+        tab_path(app, docs, i, &mut p)
+        if p.len() == 0 {
+            continue
+        }
+        let id = watch_of(fw, &p[0..p.len()])
+        if id == 0 || (retry && !watch.active(fw, id)) {
+            let _ = watch.add(fw, &p[0..p.len()])
+        }
+    }
+}
+
+// The file at path read again into tab i, if it changed: a clean tab
+// takes what is on disk (the active one as one edit, which Undo takes
+// back, its caret kept at its line and column); a tab with unsaved
+// changes keeps them, and the status bar says the file changed. Whether
+// anything was said or changed.
+fn reload_tab(
+    app: &mut App,
+    docs: &mut Docs,
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    i: usize,
+    path: &[u8],
+) -> bool {
+    var disk: [u8; >..<] = []
+    if file.read_to(path, &mut disk).is_err() {
+        return false
+    }
+    let d = &disk[0..disk.len()]
+    let active = i == app.active_tab
+    let same = if active { eq_bytes(d, &text[0..text.len()]) } else { eq_bytes(d, tabs.text_of(&docs.tabs, tab_store, i)) }
+    if same {
+        return false   // our own save, or a write of the same bytes
+    }
+    let dirty = if active { app.dirty } else { docs.tabs.items[i].dirty }
+    if dirty {
+        say(app, "{} changed on disk; your unsaved changes are kept", base_name(path))
+        return true
+    }
+    if active {
+        let (l1, c1) = line_col_bytes(text, st.caret)
+        let (l2, c2) = line_col_bytes(text, st2.caret)
+        let sy1 = st.scroll_y
+        let sy2 = st2.scroll_y
+        let _ = editor.replace(text, st, 0, text.len(), d, editor.RUN_NONE)
+        let p1 = offset_of_line_col(text, l1, c1)
+        st.caret = p1
+        st.anchor = p1
+        st.scroll_y = sy1
+        st.top = 0
+        st.top_line = 0
+        let p2 = offset_of_line_col(text, l2, c2)
+        st2.caret = p2
+        st2.anchor = p2
+        st2.scroll_y = sy2
+        st2.top = 0
+        st2.top_line = 0
+        clamp_state(st, text)
+        clamp_state(st2, text)
+        app.dirty = false
+        app.text_gen += 1
+    } else {
+        let caret = docs.st[i].caret
+        tabs.set_text(&mut docs.tabs, tab_store, i, d)
+        gui.editor_reset(&mut docs.st[i], d)
+        gui.editor_reset(&mut docs.st2[i], d)
+        let c = if caret > d.len() { d.len() } else { caret }
+        docs.st[i].caret = c
+        docs.st[i].anchor = c
+    }
+    say(app, "reloaded {}: it changed on disk", base_name(path))
+    true
+}
+
+// The watcher's events taken: each changed file read again once
+// (reload_tab), a removed one said. Whether the frame must be drawn again.
+fn on_disk(
+    fw: &mut watch.Watcher,
+    app: &mut App,
+    docs: &mut Docs,
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+) -> bool {
+    // the watches that changed, a bit each (an overflow: every one)
+    var changed: u64 = 0
+    var name: [u8; 8] = [0; 8]
+    loop {
+        match watch.next(fw, &mut name) {
+            Ok(Some(e)) => {
+                let bit = match e.kind {
+                    watch.Kind.Overflow => 0xFFFF_FFFF,
+                    _ => (1 as u64) << (e.id - 1) as u64,
+                }
+                changed = changed | bit
+            }
+            _ => break,
+        }
+    }
+    var redraw = false
+    for id in 1..(watch.WATCHES_MAX as u32 + 1) {
+        if changed & (1 as u64) << (id - 1) as u64 == 0 {
+            continue
+        }
+        var p: [u8; ..1024] = []
+        copy_to(&mut p, watch.path(fw, id))
+        if p.len() == 0 {
+            continue
+        }
+        let path = &p[0..p.len()]
+        let i = match tab_of_path(app, docs, path) {
+            Some(i) => i,
+            None => continue,
+        }
+        if !file.is_file(path) {
+            say(app, "{} was removed or renamed on disk", base_name(path))
+            redraw = true
+        } else if reload_tab(app, docs, tab_store, text, st, st2, i, path) {
+            redraw = true
+        }
+    }
+    if redraw {
+        app.title_set = false
+    }
+    redraw
+}
+
 async fn main() -> u8 {
     // the faces: the system's, else the test fonts
     var fa: [u8; >..] = []
@@ -6363,20 +6541,44 @@ async fn main() -> u8 {
     var lsp_in: [u8; >..<] = []
     var lsp_nodes: [json.Node; >..<] = []
     lsp_sync(&mut app, &text)
+    // the open tabs' files, watched for changes made outside the editor
+    var fw = match watch.open() {
+        Ok(x) => x,
+        Err(e) => {
+            fmt.println("code: cannot watch files (error {})", e.code)
+            gfx.close_all(r, dev, w)
+            host.end(4)
+        }
+    }
+    sync_watches(&mut fw, &app, &docs, true)
 
     loop {
         var alive = true
         var from_lsp = false
+        var from_disk = false
         if lsp.running(app.lsp) {
             let fd = lsp.read_fd(app.lsp)
             let k: u8 = select {
                 ok = gui.wait(&mut h, &mut ui, &mut w) => if ok { 1 } else { 0 },
                 _ = lsp.readable(fd) => 2,
+                _ = watch.wait(&fw) => 3,
             }
             alive = k != 0
             from_lsp = k == 2
+            from_disk = k == 3
         } else {
-            alive = await gui.wait(&mut h, &mut ui, &mut w)
+            let k: u8 = select {
+                ok = gui.wait(&mut h, &mut ui, &mut w) => if ok { 1 } else { 0 },
+                _ = watch.wait(&fw) => 3,
+            }
+            alive = k != 0
+            from_disk = k == 3
+        }
+        if from_disk {
+            if on_disk(&mut fw, &mut app, &mut docs, &mut tab_store, &mut text, &mut st, &mut st2) {
+                gui.redraw(&mut h)
+            }
+            continue
         }
         if from_lsp {
             let got = lsp.pump(app.lsp, &mut lsp_in, &mut lsp_nodes)
@@ -6411,6 +6613,7 @@ async fn main() -> u8 {
         }
         let was = app.lsp.state
         lsp_sync(&mut app, &text)
+        sync_watches(&mut fw, &app, &docs, app.lsp_saved)
         if app.lsp_saved {
             lsp.saved(app.lsp)
             app.lsp_saved = false
@@ -6432,6 +6635,7 @@ async fn main() -> u8 {
     save_prefs_now(&app, &mut docs)
     save_session_now(&app, &docs, &st)
     lsp.stop(app.lsp)
+    let _ = watch.close(fw)
     gfx.close_all(r, dev, w)
     0
 }

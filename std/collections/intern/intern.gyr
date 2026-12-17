@@ -1,0 +1,212 @@
+// std.collections.intern: a zero-heap string interner / string pool backed
+// by a flat growing byte buffer and an open-addressed hash table returning
+// dense u32 IDs (0, 1, 2, ...).
+//
+// Unlike `[map.Slot<&[u8], V>; >..]`, whose borrowed `&[u8]` keys must live
+// elsewhere and outlive the map, an Interner copies each distinct byte
+// string into its own growing buffer so dynamic or scratch-built keys can
+// be interned and paired with `[map.Slot<u32, V>; >..]` or dense arrays:
+//
+//     use std.collections.intern
+//     use std.collections.map
+//     var pool = intern.new()
+//     var counts: [map.Slot<u32, u32>; >..] = []
+//     let id = pool.intern(&scratch[0..n])
+//     map.entry(&mut counts, id, 0) += 1
+//     let text = pool.get(id)
+//
+// Growing the pool never moves previously stored bytes, so slices returned
+// by `get` stay valid across subsequent `intern` calls until `clear` or
+// scope exit.
+
+use str
+
+struct Span {
+    off: u32,
+    len: u32,
+    hash: u32,
+}
+
+pub struct Interner {
+    bytes: [u8; >..<],
+    spans: [Span; >..<],
+    index: [u32; >..<], // power-of-two open-addressed table: 0 empty, id + 1 present
+    seed: u32,
+}
+
+pub type StringPool = Interner
+
+// Makes an empty Interner. Must initialise a local directly:
+// `var pool = intern.new()`.
+pub fn new() -> Interner {
+    Interner { bytes: [], spans: [], index: [], seed: 0 }
+}
+
+fn expand_seed(s: u32) -> u64 {
+    var x = s as u64 +% 0x9E3779B97F4A7C15
+    x = (x ^ (x >> 30)) *% 0xBF58476D1CE4E5B9
+    x = (x ^ (x >> 27)) *% 0x94D049BB133111EB
+    x ^ (x >> 31)
+}
+
+#[noinline]
+fn hash_bytes(s: &[u8], seed: u32) -> u32 {
+    if seed == 0 {
+        str.hash(s) as u32
+    } else {
+        str.hash_seeded(s, expand_seed(seed)) as u32
+    }
+}
+
+fn span_bytes(p: &Interner, id: u32) -> &[u8] {
+    let sp = p.spans[id as usize]
+    let lo = sp.off as usize
+    &p.bytes[lo..lo + sp.len as usize]
+}
+
+// The index slot holding s, or the empty slot where s would be placed.
+// Caller ensures p.index.len() > 0.
+#[noinline]
+fn probe(p: &Interner, s: &[u8], h: u32) -> usize {
+    let mask = p.index.len() - 1
+    var i = h as usize & mask
+    loop {
+        let e = p.index[i]
+        if e == 0 { return i }
+        let id = e - 1
+        let sp = p.spans[id as usize]
+        if sp.hash == h && sp.len as usize == s.len() && str.eq(span_bytes(p, id), s) {
+            return i
+        }
+        i = (i + 1) & mask
+    }
+}
+
+#[noinline]
+fn reindex(p: &mut Interner) {
+    let c = p.index.len()
+    var i: usize = 0
+    while i < c {
+        p.index[i] = 0
+        i += 1
+    }
+    let mask = c - 1
+    let n = p.spans.len()
+    var id: usize = 0
+    while id < n {
+        var j = p.spans[id].hash as usize & mask
+        while p.index[j] != 0 { j = (j + 1) & mask }
+        p.index[j] = (id + 1) as u32
+        id += 1
+    }
+}
+
+#[noinline]
+fn grow_index(p: &mut Interner, target: usize) {
+    while p.index.len() < target { p.index.push(0) }
+    reindex(p)
+}
+
+#[noinline]
+fn ensure_one(p: &mut Interner) {
+    let c = p.index.len()
+    if c == 0 {
+        var i: usize = 0
+        while i < 8 {
+            p.index.push(0)
+            i += 1
+        }
+    } else if (p.spans.len() + 1) * 4 > c * 3 {
+        grow_index(p, c * 2)
+    }
+}
+
+#[noinline]
+fn record_span(p: &mut Interner, off: u32, len: u32, h: u32, at: usize) -> u32 {
+    let id = p.spans.len() as u32
+    p.spans.push(Span { off: off, len: len, hash: h })
+    p.index[at] = id + 1
+    id
+}
+
+#[noinline]
+fn add_span(p: &mut Interner, s: &[u8], h: u32) -> u32 {
+    ensure_one(p)
+    let at = probe(p, s, h)
+    let off = p.bytes.len() as u32
+    p.bytes.extend(s)
+    record_span(p, off, s.len() as u32, h, at)
+}
+
+// Ensures room in the hash index for at least `additional` more strings
+// without reindexing.
+pub fn reserve(p: &mut Interner, additional: usize) {
+    if additional == 0 { return }
+    let need = p.spans.len() + additional
+    let c = p.index.len()
+    var target: usize = if c == 0 { 8 } else { c }
+    while need > target - (target >> 2) { target *= 2 }
+    if target > c { grow_index(p, target) }
+}
+
+// Interns s, returning its dense u32 ID (0, 1, 2, ...). If s is already
+// interned, returns its existing ID without copying bytes.
+pub fn intern(p: &mut Interner, s: &[u8]) -> u32 {
+    let h = hash_bytes(s, p.seed)
+    if p.index.len() != 0 {
+        let e = p.index[probe(p, s, h)]
+        if e != 0 { return e - 1 }
+    }
+    add_span(p, s, h)
+}
+
+// Looks up s without inserting it.
+pub fn lookup(p: &Interner, s: &[u8]) -> Option<u32> {
+    if p.spans.len() == 0 { return None }
+    let h = hash_bytes(s, p.seed)
+    let e = p.index[probe(p, s, h)]
+    if e == 0 { None } else { Some(e - 1) }
+}
+
+pub fn contains(p: &Interner, s: &[u8]) -> bool { lookup(p, s).is_some() }
+
+// The bytes of interned string `id`; traps if `id >= len(p)`.
+pub fn get(p: &Interner, id: u32) -> &[u8] { span_bytes(p, id) }
+
+// Bounds-checked lookup by ID.
+pub fn try_get(p: &Interner, id: u32) -> Option<&[u8]> {
+    if id as usize >= p.spans.len() { None } else { Some(span_bytes(p, id)) }
+}
+
+// The number of distinct interned strings.
+pub fn len(p: &Interner) -> usize { p.spans.len() }
+
+pub fn is_empty(p: &Interner) -> bool { p.spans.len() == 0 }
+
+// Total bytes stored across all interned strings.
+pub fn byte_len(p: &Interner) -> usize { p.bytes.len() }
+
+// Sets the hash seed (for collision resistance on untrusted keys) and
+// rehashes existing strings if any.
+pub fn set_seed(p: &mut Interner, s: u32) {
+    if p.seed == s { return }
+    p.seed = s
+    let n = p.spans.len()
+    if n == 0 { return }
+    var id: usize = 0
+    while id < n {
+        p.spans[id].hash = hash_bytes(span_bytes(p, id as u32), s)
+        id += 1
+    }
+    reindex(p)
+}
+
+pub fn seed(p: &Interner) -> u32 { p.seed }
+
+// Removes all interned strings and reclaims their data-stack storage
+// (preserving the hash seed).
+pub fn clear(p: &mut Interner) {
+    p.bytes.clear()
+    p.spans.clear()
+    p.index.clear()
+}

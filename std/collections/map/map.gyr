@@ -30,10 +30,11 @@
 // 0 .. len - 1 (their key, value and hash), so iteration is a slice; the
 // idx fields of slots 0 .. C - 1 are the index, open addressing with
 // linear probing: 0 is empty, i + 1 names entry i. The header's idx is
-// len. len stays at most 3/4 of C; past that the array doubles in place
-// and the index is built again from the entries. remove moves the last
-// entry into the hole (so the order of entries is insertion order until
-// the first remove) and closes the index by backward shift, with no
+// len and its hash field holds the optional 32-bit hash seed (0 when
+// unseeded). len stays at most 3/4 of C; past that the array doubles in
+// place and the index is built again from the entries. remove moves the
+// last entry into the hole (so the order of entries is insertion order
+// until the first remove) and closes the index by backward shift, with no
 // tombstones. The array never shrinks: a map's memory comes back at the
 // end of its scope.
 
@@ -49,8 +50,16 @@ pub trait Key {}
 pub struct Slot<K, V> {
     pub key: K,
     pub val: V,
-    hash: u32, // the key's hash, low 32 bits
+    hash: u32, // the key's hash, low 32 bits; in the header: optional seed
     idx: u32,  // in the index: 0, or the entry's number + 1; in the header: len
+}
+
+// Private zero-initialised slot wrapper so reserve and set_seed can grow an
+// empty table without a dummy key or value. Nothing reads an empty slot's key
+// or val until an entry is written into it.
+#[empty]
+struct Blank<K, V> {
+    slot: Slot<K, V>,
 }
 
 // Whether K is a key hashed as a byte string, and the key as an integer or
@@ -69,6 +78,12 @@ pub struct Slot<K, V> {
 #[intrinsic] fn key_mix<K>(k: K) -> u64
 #[intrinsic] fn key_eq<K>(a: K, b: K) -> bool
 
+#[noinline]
+fn hash_bytes(s: &[u8]) -> u32 { str.hash(s) as u32 }
+
+#[noinline]
+fn hash_bytes_seeded(s: &[u8], sd: u64) -> u32 { str.hash_seeded(s, sd) as u32 }
+
 // The key's hash: std.str.hash of a byte string's bytes, or the integer
 // (or a composite key's fields folded) through a multiply-xorshift mix
 // (keys that differ in their high bits alone still spread over the
@@ -76,7 +91,7 @@ pub struct Slot<K, V> {
 // a key of the wrong kind.
 fn hash_of<K>(k: K) -> u32 {
     if key_str<K>() {
-        str.hash(key_bytes(k)) as u32
+        hash_bytes(key_bytes(k))
     } else if key_flat<K>() {
         var h = key_mix(k) *% 0x9E3779B97F4A7C15
         h = h ^ (h >> 29)
@@ -89,6 +104,37 @@ fn hash_of<K>(k: K) -> u32 {
         (h ^ (h >> 32)) as u32
     }
 }
+
+#[noinline]
+fn expand_seed(s: u32) -> u64 {
+    var x = s as u64 +% 0x9E3779B97F4A7C15
+    x = (x ^ (x >> 30)) *% 0xBF58476D1CE4E5B9
+    x = (x ^ (x >> 27)) *% 0x94D049BB133111EB
+    x ^ (x >> 31)
+}
+
+fn hash_of_seeded<K>(k: K, s: u32) -> u32 {
+    if s == 0 { return hash_of(k) }
+    let sd = expand_seed(s)
+    if key_str<K>() {
+        hash_bytes_seeded(key_bytes(k), sd)
+    } else if key_flat<K>() {
+        var h = (key_mix(k) ^ sd) *% 0x9E3779B97F4A7C15
+        h = h ^ (h >> 29)
+        h = (h ^ (sd >> 32)) *% 0xBF58476D1CE4E5B9
+        (h ^ (h >> 32)) as u32
+    } else {
+        var h = (key_bits(k) ^ sd) *% 0x9E3779B97F4A7C15
+        h = h ^ (h >> 29)
+        h = (h ^ (sd >> 32)) *% 0xBF58476D1CE4E5B9
+        (h ^ (h >> 32)) as u32
+    }
+}
+
+// Public key hash and equality helpers for other std.collections containers.
+pub fn hash_key<K: Key>(k: K) -> u32 { hash_of(k) }
+pub fn hash_key_seeded<K: Key>(k: K, s: u32) -> u32 { hash_of_seeded(k, s) }
+pub fn eq_key<K: Key>(a: K, b: K) -> bool { same(a, b) }
 
 fn same<K>(a: K, b: K) -> bool {
     if key_str<K>() {
@@ -116,6 +162,17 @@ pub fn len<K: Key, V>(m: &[Slot<K, V>; >..]) -> usize {
 }
 
 pub fn is_empty<K: Key, V>(m: &[Slot<K, V>; >..]) -> bool { len(m) == 0 }
+
+// How many entries the current table can hold without growing.
+pub fn capacity<K: Key, V>(m: &[Slot<K, V>; >..]) -> usize {
+    let c = cap(m)
+    c - (c >> 2)
+}
+
+// The map's hash seed (0 when unseeded).
+pub fn seed<K: Key, V>(m: &[Slot<K, V>; >..]) -> u32 {
+    if m.len() == 0 { 0 } else { m[m.len() - 1].hash }
+}
 
 fn set_len<K, V>(m: &mut [Slot<K, V>; >..], n: usize) {
     let c = cap(m)
@@ -150,13 +207,12 @@ fn slot_of<K, V>(m: &[Slot<K, V>; >..], e: usize) -> usize {
 // other large bodies are: each instance, one per key and value type, stays
 // within the default monomorphisation budget on a part.)
 #[noinline]
-fn reserve<K, V>(m: &mut [Slot<K, V>; >..], k: K, v: V) {
+fn ensure_one<K, V>(m: &mut [Slot<K, V>; >..], k: K, v: V) {
     let c = cap(m)
     if c == 0 {
         first(m, k, v)
     } else if (len(m) + 1) * 4 > c * 3 {
-        double(m)
-        reindex(m)
+        grow_to(m, c * 2)
     }
 }
 
@@ -170,18 +226,59 @@ fn first<K, V>(m: &mut [Slot<K, V>; >..], k: K, v: V) {
     }
 }
 
-// C more slots: the old header becomes an index slot, the new last slot
-// the header (its len set by reindex).
 #[noinline]
-fn double<K, V>(m: &mut [Slot<K, V>; >..]) {
+fn push_blanks<K, V>(m: &mut [Slot<K, V>; >..], want: usize) {
+    let blank: Blank<K, V> = Blank.new()
+    while m.len() < want { m.push(blank.slot) }
+}
+
+// Grows the table to index capacity `target` (a power of two >= 8),
+// preserving any entries and the hash seed.
+#[noinline]
+fn grow_to<K, V>(m: &mut [Slot<K, V>; >..], target: usize) {
     let c = cap(m)
-    let n = m[c].idx
-    var i: usize = 0
-    while i < c {
-        m.push(m[0])
-        i += 1
+    let n = if c == 0 { 0 } else { m[c].idx }
+    let s = if c == 0 { 0 } else { m[c].hash }
+    push_blanks(m, target + 1)
+    m[target].idx = n
+    m[target].hash = s
+    if c != 0 { reindex(m) }
+}
+
+// Ensures room for at least `additional` more entries without reindexing.
+pub fn reserve<K: Key, V>(m: &mut [Slot<K, V>; >..], additional: usize) {
+    if additional == 0 { return }
+    let need = len(m) + additional
+    let c = cap(m)
+    var target: usize = if c == 0 { 8 } else { c }
+    while need > target - (target >> 2) { target *= 2 }
+    if target > c { grow_to(m, target) }
+}
+
+// Sets the map's hash seed (for collision resistance on untrusted keys).
+// Existing entries are rehashed and reindexed under the new seed; clear
+// keeps the seed.
+pub fn set_seed<K: Key, V>(m: &mut [Slot<K, V>; >..], s: u32) {
+    if cap(m) == 0 {
+        if s == 0 { return }
+        grow_to(m, 8)
     }
-    m[2 * c].idx = n
+    let c = cap(m)
+    if m[c].hash == s { return }
+    m[c].hash = s
+    rehash(m, s)
+}
+
+#[noinline]
+fn rehash<K, V>(m: &mut [Slot<K, V>; >..], s: u32) {
+    let n = len(m)
+    if n == 0 { return }
+    var e: usize = 0
+    while e < n {
+        m[e].hash = hash_of_seeded(m[e].key, s)
+        e += 1
+    }
+    reindex(m)
 }
 
 // The index built again from the entries, every idx of it cleared first.
@@ -216,7 +313,7 @@ fn find_or_add<K, V>(m: &mut [Slot<K, V>; >..], k: K, v: V, h: u32) -> usize {
 // A new entry for k (it is not there): its number.
 #[noinline]
 fn add<K, V>(m: &mut [Slot<K, V>; >..], k: K, v: V, h: u32) -> usize {
-    reserve(m, k, v)
+    ensure_one(m, k, v)
     let at = probe(m, k, h)
     let e = len(m)
     let s = &mut m[e]
@@ -230,7 +327,7 @@ fn add<K, V>(m: &mut [Slot<K, V>; >..], k: K, v: V, h: u32) -> usize {
 
 // Gives k the value v: the value it had, if it was there.
 pub fn insert<K: Key, V>(m: &mut [Slot<K, V>; >..], k: K, v: V) -> Option<V> {
-    let h = hash_of(k)
+    let h = hash_of_seeded(k, seed(m))
     let n = len(m)
     let e = find_or_add(m, k, v, h)
     if len(m) != n { return None }
@@ -243,27 +340,27 @@ pub fn insert<K: Key, V>(m: &mut [Slot<K, V>; >..], k: K, v: V) -> Option<V> {
 // not there: `map.entry(&mut m, k, 0) += 1`. The reference is good until
 // the next remove (which may move the entry); growing does not move it.
 pub fn entry<K: Key, V>(m: &mut [Slot<K, V>; >..], k: K, v: V) -> &mut V {
-    let e = find_or_add(m, k, v, hash_of(k))
+    let e = find_or_add(m, k, v, hash_of_seeded(k, seed(m)))
     &mut m[e].val
 }
 
 // k's value.
 pub fn get<K: Key, V>(m: &[Slot<K, V>; >..], k: K) -> Option<V> {
     if len(m) == 0 { return None }
-    let e = m[probe(m, k, hash_of(k))].idx
+    let e = m[probe(m, k, hash_of_seeded(k, seed(m)))].idx
     if e == 0 { return None }
     Some(m[e as usize - 1].val)
 }
 
 pub fn contains<K: Key, V>(m: &[Slot<K, V>; >..], k: K) -> bool {
     if len(m) == 0 { return false }
-    m[probe(m, k, hash_of(k))].idx != 0
+    m[probe(m, k, hash_of_seeded(k, seed(m)))].idx != 0
 }
 
 // The number of k's entry (an index into entries(m)), if it is there.
 pub fn find<K: Key, V>(m: &[Slot<K, V>; >..], k: K) -> Option<usize> {
     if len(m) == 0 { return None }
-    let e = m[probe(m, k, hash_of(k))].idx
+    let e = m[probe(m, k, hash_of_seeded(k, seed(m)))].idx
     if e == 0 { None } else { Some(e as usize - 1) }
 }
 
@@ -271,7 +368,7 @@ pub fn find<K: Key, V>(m: &[Slot<K, V>; >..], k: K) -> Option<usize> {
 // place.
 pub fn remove<K: Key, V>(m: &mut [Slot<K, V>; >..], k: K) -> Option<V> {
     if len(m) == 0 { return None }
-    let at = probe(m, k, hash_of(k))
+    let at = probe(m, k, hash_of_seeded(k, seed(m)))
     let e = m[at].idx
     if e == 0 { return None }
     let v = m[e as usize - 1].val
@@ -321,7 +418,33 @@ fn fill<K, V>(m: &mut [Slot<K, V>; >..], e1: u32, last: usize) {
     m[s].idx = e1
 }
 
-// Takes every entry out (the array keeps its size).
+// Keeps only the entries keep says yes to, in their order, reindexing once
+// if any were dropped: `map.retain(&mut m) { k, v => v > 0 }`.
+pub fn retain<K: Key, V>(m: &mut [Slot<K, V>; >..], keep: fn(K, V) -> bool) {
+    let n = len(m)
+    if n == 0 { return }
+    var w: usize = 0
+    var i: usize = 0
+    while i < n {
+        let k = m[i].key
+        let v = m[i].val
+        if keep(k, v) {
+            if w != i {
+                m[w].key = k
+                m[w].val = v
+                m[w].hash = m[i].hash
+            }
+            w += 1
+        }
+        i += 1
+    }
+    if w != n {
+        set_len(m, w)
+        reindex(m)
+    }
+}
+
+// Takes every entry out (the array keeps its size and hash seed).
 pub fn clear<K: Key, V>(m: &mut [Slot<K, V>; >..]) {
     let c = cap(m)
     var i: usize = 0

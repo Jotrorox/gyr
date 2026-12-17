@@ -1,0 +1,220 @@
+// std.collections.btree under `gyr test`: multi-level splits and merges,
+// sorted iteration, lower_bound/upper_bound cursors, range and inclusive
+// range scans, &[u8] prefix queries, pop_first/pop_last, clear + node
+// reuse, and randomized oracle verification.
+use collections.btree
+use str
+
+fn asc_u32(a: u32, b: u32) -> bool { a < b }
+fn asc_u16(a: u16, b: u16) -> bool { a < b }
+
+#[test]
+fn insert_get_and_sorted_order() {
+    var m: [btree.Node<u32, u32>; >..] = []
+    assert(btree.is_empty(&m) && btree.len(&m) == 0)
+    assert(btree.get(&m, 1, asc_u32).is_none() && !btree.contains(&m, 1, asc_u32))
+    assert(btree.first(&m).is_none() && btree.last(&m).is_none())
+
+    // Insert 120 keys in scrambled order to force multiple levels of splits.
+    var i: u32 = 0
+    while i < 120 {
+        let k = (i * 53 + 17) % 120
+        assert(btree.insert(&mut m, k, k * 10, asc_u32).is_none())
+        i += 1
+    }
+    assert(btree.len(&m) == 120)
+    assert(btree.first(&m) == Some((0, 0)))
+    assert(btree.last(&m) == Some((119, 1190)))
+
+    // Updating an existing key returns its old value; get_mut updates in place.
+    assert(btree.insert(&mut m, 42, 999, asc_u32) == Some(420))
+    if let Some(vp) = btree.get_mut(&mut m, 42, asc_u32) { vp = 420 }
+    assert(btree.get(&m, 42, asc_u32) == Some(420))
+
+    // Sorted iteration yields 0..120 in exact ascending order.
+    var expect: u32 = 0
+    btree.each(&m) { k, v =>
+        assert(k == expect && v == expect * 10)
+        expect += 1
+    }
+    assert(expect == 120)
+}
+
+#[test]
+fn range_scans_and_bounds() {
+    var m: [btree.Node<u32, u32>; >..] = []
+    var i: u32 = 0
+    while i < 60 {
+        _ = btree.insert(&mut m, i * 2, i, asc_u32)   // even keys 0, 2, 4, ..., 118
+        i += 1
+    }
+
+    // Half-open range [21, 32): 22, 24, 26, 28, 30.
+    var count: u32 = 0
+    var sum: u32 = 0
+    btree.range(&m, 21, 32, asc_u32) { k, v =>
+        assert(k >= 21 && k < 32 && k == v * 2)
+        sum += k
+        count += 1
+    }
+    assert(count == 5 && sum == 130)
+
+    // Inclusive range [20, 30]: 20, 22, 24, 26, 28, 30.
+    count = 0
+    sum = 0
+    btree.range_inclusive(&m, 20, 30, asc_u32) { k, _v =>
+        sum += k
+        count += 1
+    }
+    assert(count == 6 && sum == 150)
+
+    // lower_bound and upper_bound cursors.
+    var lb = btree.lower_bound(&m, 100, asc_u32)
+    assert(btree.next(&m, &mut lb) == Some((100, 50)))
+    var ub = btree.upper_bound(&m, 100, asc_u32)
+    assert(btree.next(&m, &mut ub) == Some((102, 51)))
+    var past = btree.lower_bound(&m, 200, asc_u32)
+    assert(btree.next(&m, &mut past).is_none())
+}
+
+#[test]
+fn prefix_queries() {
+    var m: [btree.Node<&[u8], u32>; >..] = []
+    _ = btree.insert(&mut m, "net.tcp.port", 1, str.less)
+    _ = btree.insert(&mut m, "net.udp.port", 2, str.less)
+    _ = btree.insert(&mut m, "net.host", 3, str.less)
+    _ = btree.insert(&mut m, "net", 4, str.less)
+    _ = btree.insert(&mut m, "log.level", 5, str.less)
+    _ = btree.insert(&mut m, "sys.name", 6, str.less)
+    _ = btree.insert(&mut m, "net.tcp.nodelay", 7, str.less)
+    _ = btree.insert(&mut m, "app.mode", 8, str.less)
+    _ = btree.insert(&mut m, "net.tls.alpn", 9, str.less)
+    _ = btree.insert(&mut m, "net.tls.sni", 10, str.less)
+    _ = btree.insert(&mut m, "net.backlog", 11, str.less)
+    _ = btree.insert(&mut m, "net.keepalive", 12, str.less)
+    _ = btree.insert(&mut m, "net.mtu", 13, str.less)
+
+    // Prefix "net.tcp." matches nodelay (7), then port (1) in sorted order.
+    var cur = btree.prefix_cursor(&m, "net.tcp.")
+    let p0 = btree.next_prefix(&m, &mut cur, "net.tcp.").unwrap()
+    let p1 = btree.next_prefix(&m, &mut cur, "net.tcp.").unwrap()
+    assert(str.eq(p0.0, "net.tcp.nodelay") && p0.1 == 7)
+    assert(str.eq(p1.0, "net.tcp.port") && p1.1 == 1)
+    assert(btree.next_prefix(&m, &mut cur, "net.tcp.").is_none())
+
+    // Prefix "net." matches 9 keys (excludes "net" itself).
+    var n: usize = 0
+    btree.prefix(&m, "net.") { k, _v =>
+        assert(str.starts_with(k, "net."))
+        n += 1
+    }
+    assert(n == 9)
+
+    // Missing prefix matches nothing.
+    var z: usize = 0
+    btree.prefix(&m, "zzz.") { _k, _v => z += 1 }
+    assert(z == 0)
+}
+
+#[test]
+fn remove_pop_and_clear() {
+    var m: [btree.Node<u32, u32>; >..] = []
+    var i: u32 = 0
+    while i < 100 {
+        _ = btree.insert(&mut m, i, i * 2, asc_u32)
+        i += 1
+    }
+
+    // Pop endpoints.
+    assert(btree.pop_first(&mut m) == Some((0, 0)))
+    assert(btree.pop_last(&mut m) == Some((99, 198)))
+    assert(btree.len(&m) == 98)
+
+    // Remove every odd key, forcing borrows and merges across levels.
+    i = 1
+    while i < 99 {
+        assert(btree.remove(&mut m, i, asc_u32) == Some(i * 2))
+        assert(btree.remove(&mut m, i, asc_u32).is_none())
+        i += 2
+    }
+    assert(btree.len(&m) == 49)
+
+    // Remaining keys are 2, 4, ..., 98 in order.
+    var expect: u32 = 2
+    btree.each(&m) { k, v =>
+        assert(k == expect && v == expect * 2)
+        expect += 2
+    }
+    assert(expect == 100)
+
+    // Drain everything via pop_first.
+    var drained: u32 = 0
+    while let Some((k, _v)) = btree.pop_first(&mut m) {
+        assert(k == (drained + 1) * 2)
+        drained += 1
+    }
+    assert(drained == 49 && btree.is_empty(&m) && btree.first(&m).is_none())
+
+    // Reinsert after clear reuses storage cleanly.
+    let cap_before = m.len()
+    _ = btree.insert(&mut m, 5, 50, asc_u32)
+    _ = btree.insert(&mut m, 1, 10, asc_u32)
+    btree.clear(&mut m)
+    assert(btree.is_empty(&m) && btree.get(&m, 5, asc_u32).is_none())
+    i = 0
+    while i < 40 {
+        _ = btree.insert(&mut m, i, i, asc_u32)
+        i += 1
+    }
+    assert(btree.len(&m) == 40 && m.len() == cap_before)
+}
+
+// 1000 random inserts and removes over 160 keys checked against a plain
+// oracle table, verifying exact sorted order after every batch.
+#[test]
+fn randomized_against_oracle() {
+    var m: [btree.Node<u16, u16>; >..] = []
+    var want: [u16; 160] = [0; 160]   // 0: absent, else val + 1
+    var n: usize = 0
+    var r: u32 = 123456
+    var step: u16 = 0
+    while step < 1000 {
+        r = r *% 1103515245 +% 12345
+        let k = ((r >> 16) % 160) as u16
+        if (r >> 8) & 3 == 0 {
+            let had = want[k as usize] != 0
+            let got = btree.remove(&mut m, k, asc_u16)
+            assert(got.is_some() == had)
+            if had {
+                assert(got == Some(want[k as usize] - 1))
+                n -= 1
+            }
+            want[k as usize] = 0
+        } else {
+            let prev = btree.insert(&mut m, k, step, asc_u16)
+            if want[k as usize] == 0 {
+                assert(prev.is_none())
+                n += 1
+            } else {
+                assert(prev == Some(want[k as usize] - 1))
+            }
+            want[k as usize] = step + 1
+        }
+        step += 1
+    }
+    assert(btree.len(&m) == n)
+    var cur = btree.iter(&m)
+    var k: u16 = 0
+    while k < 160 {
+        let g = btree.get(&m, k, asc_u16)
+        if want[k as usize] == 0 {
+            assert(g.is_none())
+        } else {
+            let v = want[k as usize] - 1
+            assert(g == Some(v))
+            assert(btree.next(&m, &mut cur) == Some((k, v)))
+        }
+        k += 1
+    }
+    assert(btree.next(&m, &mut cur).is_none())
+}

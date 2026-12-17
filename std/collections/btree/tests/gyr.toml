@@ -1,0 +1,12 @@
+# std.collections.btree tests: RP2040 in the simulator and natively with --host.
+[project]
+name = "collections_btree_tests"
+
+[target]
+device = "rp2040"
+
+[memory]
+data = "32 KB"
+
+[build]
+mono_budget = 1024

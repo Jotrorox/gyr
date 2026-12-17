@@ -1,0 +1,361 @@
+// std.collections.lru: LruCache<K, V, N>, a fixed-capacity least-recently-used
+// cache of at most N entries in flat arrays. Needs no heap and no data stack,
+// so it works on every tier, in a static or a local, made empty by
+// LruCache.new() (all bytes zero):
+//
+//     use std.collections.lru.LruCache
+//     var cache: LruCache<u32, u32, 64> = LruCache.new()
+//     _ = cache.put(1, 100)
+//     if let Some(v) = cache.get(1) { … }
+//
+// Keys are any `map.Key` (integers, bools, `&[u8]`, or flat structs, tuples,
+// fixed arrays, or fixed-mode enums of them). Lookup, insertion, promotion,
+// removal, and LRU eviction are all O(1) expected time via an inline
+// open-addressed hash table (size 2 * N, backward-shift deletion, load <= 50%)
+// paired with an intrusive index-based doubly-linked recency list.
+
+use collections.map
+
+struct Entry<K, V> {
+    key: K,
+    val: V,
+    hash: u32,
+    prev: u32, // 1-based entry index towards MRU (0 = none)
+    next: u32, // 1-based entry index towards LRU (0 = none), or next free slot
+}
+
+#[empty]
+pub struct LruCache<K, V, N: usize> {
+    entries: [Entry<K, V>; N],
+    slots: [u32; 2 * N], // 0 = empty, else entry index + 1
+    mru: u32,            // 1-based most recently used entry (0 = empty)
+    lru: u32,            // 1-based least recently used entry (0 = empty)
+    free_head: u32,      // 1-based head of freed entry slots (0 = none)
+    bump: u32,           // high-water mark of allocated slots (0..N)
+    len: usize,
+    seed: u32,
+}
+
+// ---- doubly-linked recency list helpers ------------------------------------
+
+#[noinline]
+fn unlink_node<K, V, N: usize>(c: &mut LruCache<K, V, N>, id1: u32) {
+    let i = id1 as usize - 1
+    let p = c.entries[i].prev
+    let nx = c.entries[i].next
+    if p != 0 { c.entries[p as usize - 1].next = nx } else { c.mru = nx }
+    if nx != 0 { c.entries[nx as usize - 1].prev = p } else { c.lru = p }
+    c.entries[i].prev = 0
+    c.entries[i].next = 0
+}
+
+#[noinline]
+fn link_mru<K, V, N: usize>(c: &mut LruCache<K, V, N>, id1: u32) {
+    let i = id1 as usize - 1
+    let old = c.mru
+    c.entries[i].prev = 0
+    c.entries[i].next = old
+    if old != 0 { c.entries[old as usize - 1].prev = id1 } else { c.lru = id1 }
+    c.mru = id1
+}
+
+#[noinline]
+fn touch_node<K, V, N: usize>(c: &mut LruCache<K, V, N>, id1: u32) {
+    if c.mru == id1 { return }
+    unlink_node(c, id1)
+    link_mru(c, id1)
+}
+
+// ---- hash index helpers ----------------------------------------------------
+
+// The index slot that names k's entry, or the empty slot where it would go.
+// Caller ensures N > 0.
+#[noinline]
+fn probe<K: map.Key, V, N: usize>(c: &LruCache<K, V, N>, k: K, h: u32) -> usize {
+    let m = 2 * N
+    var i = h as usize % m
+    loop {
+        let e = c.slots[i]
+        if e == 0 { return i }
+        let ent = &c.entries[e as usize - 1]
+        if ent.hash == h && map.eq_key(ent.key, k) { return i }
+        i += 1
+        if i == m { i = 0 }
+    }
+}
+
+// The index slot currently holding id1 (which must be present).
+#[noinline]
+fn slot_of<K, V, N: usize>(c: &LruCache<K, V, N>, id1: u32) -> usize {
+    let m = 2 * N
+    var i = c.entries[id1 as usize - 1].hash as usize % m
+    while c.slots[i] != id1 {
+        i += 1
+        if i == m { i = 0 }
+    }
+    i
+}
+
+// Backward-shift deletion in a circular table of arbitrary length m = 2 * N.
+#[noinline]
+fn close_slot<K, V, N: usize>(c: &mut LruCache<K, V, N>, at: usize) {
+    let m = 2 * N
+    var i = at
+    var j = at
+    loop {
+        j += 1
+        if j == m { j = 0 }
+        let f = c.slots[j]
+        if f == 0 { break }
+        let home = c.entries[f as usize - 1].hash as usize % m
+        let dj = if j >= home { j - home } else { m - home + j }
+        let di = if j >= i { j - i } else { m - i + j }
+        if dj >= di {
+            c.slots[i] = f
+            i = j
+        }
+    }
+    c.slots[i] = 0
+}
+
+#[noinline]
+fn insert_slot<K, V, N: usize>(c: &mut LruCache<K, V, N>, id1: u32, h: u32) {
+    let m = 2 * N
+    var i = h as usize % m
+    while c.slots[i] != 0 {
+        i += 1
+        if i == m { i = 0 }
+    }
+    c.slots[i] = id1
+}
+
+#[noinline]
+fn alloc_slot<K, V, N: usize>(c: &mut LruCache<K, V, N>) -> u32 {
+    if c.free_head != 0 {
+        let id1 = c.free_head
+        c.free_head = c.entries[id1 as usize - 1].next
+        id1
+    } else {
+        c.bump += 1
+        c.bump
+    }
+}
+
+#[noinline]
+fn drop_entry<K, V, N: usize>(c: &mut LruCache<K, V, N>, id1: u32, slot: usize) {
+    unlink_node(c, id1)
+    close_slot(c, slot)
+    c.entries[id1 as usize - 1].next = c.free_head
+    c.free_head = id1
+    c.len -= 1
+}
+
+// ---- public API ------------------------------------------------------------
+
+pub fn len<K, V, N: usize>(c: &LruCache<K, V, N>) -> usize { c.len }
+
+pub fn is_empty<K, V, N: usize>(c: &LruCache<K, V, N>) -> bool { c.len == 0 }
+
+pub fn is_full<K, V, N: usize>(c: &LruCache<K, V, N>) -> bool { c.len == N }
+
+pub fn capacity<K, V, N: usize>(c: &LruCache<K, V, N>) -> usize { N }
+
+pub fn seed<K, V, N: usize>(c: &LruCache<K, V, N>) -> u32 { c.seed }
+
+// Looks up k, promoting it to most recently used if present.
+pub fn get<K: map.Key, V, N: usize>(c: &mut LruCache<K, V, N>, k: K) -> Option<V> {
+    if c.len == 0 { return None }
+    let h = map.hash_key_seeded(k, c.seed)
+    let id1 = c.slots[probe(c, k, h)]
+    if id1 == 0 { return None }
+    touch_node(c, id1)
+    Some(c.entries[id1 as usize - 1].val)
+}
+
+// Mutable reference to k's value, promoting it to most recently used.
+pub fn get_mut<K: map.Key, V, N: usize>(c: &mut LruCache<K, V, N>, k: K) -> Option<&mut V> {
+    if c.len == 0 { return None }
+    let h = map.hash_key_seeded(k, c.seed)
+    let id1 = c.slots[probe(c, k, h)]
+    if id1 == 0 { return None }
+    touch_node(c, id1)
+    Some(&mut c.entries[id1 as usize - 1].val)
+}
+
+// Looks up k without changing recency order.
+pub fn peek<K: map.Key, V, N: usize>(c: &LruCache<K, V, N>, k: K) -> Option<V> {
+    if c.len == 0 { return None }
+    let h = map.hash_key_seeded(k, c.seed)
+    let id1 = c.slots[probe(c, k, h)]
+    if id1 == 0 { None } else { Some(c.entries[id1 as usize - 1].val) }
+}
+
+pub fn contains<K: map.Key, V, N: usize>(c: &LruCache<K, V, N>, k: K) -> bool {
+    if c.len == 0 { return false }
+    let h = map.hash_key_seeded(k, c.seed)
+    c.slots[probe(c, k, h)] != 0
+}
+
+// Inserts (k, v) as most recently used, evicting the least recently used
+// entry when full. Returns k's previous value if k was already cached.
+pub fn put<K: map.Key, V, N: usize>(c: &mut LruCache<K, V, N>, k: K, v: V) -> Option<V> {
+    if N == 0 { return None }
+    let h = map.hash_key_seeded(k, c.seed)
+    let at = probe(c, k, h)
+    let id1 = c.slots[at]
+    if id1 != 0 {
+        let old = c.entries[id1 as usize - 1].val
+        c.entries[id1 as usize - 1].val = v
+        touch_node(c, id1)
+        return Some(old)
+    }
+    insert_new(c, k, v, h, at)
+    None
+}
+
+// Inserts or updates (k, v) as most recently used. If k was not present and
+// the cache was full, returns the evicted `(key, val)` pair; otherwise None.
+pub fn push<K: map.Key, V, N: usize>(c: &mut LruCache<K, V, N>, k: K, v: V) -> Option<(K, V)> {
+    if N == 0 { return None }
+    let h = map.hash_key_seeded(k, c.seed)
+    let at = probe(c, k, h)
+    let id1 = c.slots[at]
+    if id1 != 0 {
+        c.entries[id1 as usize - 1].val = v
+        touch_node(c, id1)
+        return None
+    }
+    if c.len == N { return Some(evict_lru_for(c, k, v, h)) }
+    insert_into_free(c, k, v, h, at)
+    None
+}
+
+#[noinline]
+fn evict_lru_for<K, V, N: usize>(c: &mut LruCache<K, V, N>, k: K, v: V, h: u32) -> (K, V) {
+    let ev = c.lru
+    let ek = c.entries[ev as usize - 1].key
+    let ev_v = c.entries[ev as usize - 1].val
+    replace_lru(c, ev, k, v, h)
+    (ek, ev_v)
+}
+
+#[noinline]
+fn insert_into_free<K, V, N: usize>(c: &mut LruCache<K, V, N>, k: K, v: V, h: u32, at: usize) {
+    let id1 = alloc_slot(c)
+    let i = id1 as usize - 1
+    c.entries[i].key = k
+    c.entries[i].val = v
+    c.entries[i].hash = h
+    c.slots[at] = id1
+    link_mru(c, id1)
+    c.len += 1
+}
+
+#[noinline]
+fn replace_lru<K, V, N: usize>(c: &mut LruCache<K, V, N>, ev: u32, k: K, v: V, h: u32) {
+    unlink_node(c, ev)
+    let old_slot = slot_of(c, ev)
+    close_slot(c, old_slot)
+    let i = ev as usize - 1
+    c.entries[i].key = k
+    c.entries[i].val = v
+    c.entries[i].hash = h
+    insert_slot(c, ev, h)
+    link_mru(c, ev)
+}
+
+#[noinline]
+fn insert_new<K, V, N: usize>(c: &mut LruCache<K, V, N>, k: K, v: V, h: u32, at: usize) {
+    if c.len == N {
+        replace_lru(c, c.lru, k, v, h)
+    } else {
+        insert_into_free(c, k, v, h, at)
+    }
+}
+
+// Removes k, returning its value if present.
+pub fn remove<K: map.Key, V, N: usize>(c: &mut LruCache<K, V, N>, k: K) -> Option<V> {
+    if c.len == 0 { return None }
+    let h = map.hash_key_seeded(k, c.seed)
+    let at = probe(c, k, h)
+    let id1 = c.slots[at]
+    if id1 == 0 { return None }
+    let v = c.entries[id1 as usize - 1].val
+    drop_entry(c, id1, at)
+    Some(v)
+}
+
+// Returns the least recently used `(key, val)` without removing it.
+pub fn peek_lru<K, V, N: usize>(c: &LruCache<K, V, N>) -> Option<(K, V)> {
+    if c.lru == 0 { return None }
+    let e = &c.entries[c.lru as usize - 1]
+    Some((e.key, e.val))
+}
+
+// Returns the most recently used `(key, val)` without removing it.
+pub fn peek_mru<K, V, N: usize>(c: &LruCache<K, V, N>) -> Option<(K, V)> {
+    if c.mru == 0 { return None }
+    let e = &c.entries[c.mru as usize - 1]
+    Some((e.key, e.val))
+}
+
+// Removes and returns the least recently used `(key, val)`.
+pub fn pop_lru<K, V, N: usize>(c: &mut LruCache<K, V, N>) -> Option<(K, V)> {
+    if c.lru == 0 { return None }
+    let id1 = c.lru
+    let k = c.entries[id1 as usize - 1].key
+    let v = c.entries[id1 as usize - 1].val
+    let slot = slot_of(c, id1)
+    drop_entry(c, id1, slot)
+    Some((k, v))
+}
+
+// Sets the hash seed (reindexing existing entries if any).
+pub fn set_seed<K: map.Key, V, N: usize>(c: &mut LruCache<K, V, N>, s: u32) {
+    if c.seed == s { return }
+    c.seed = s
+    if c.len == 0 { return }
+    rehash_all(c, s)
+}
+
+#[noinline]
+fn rehash_all<K: map.Key, V, N: usize>(c: &mut LruCache<K, V, N>, s: u32) {
+    var i: usize = 0
+    while i < 2 * N {
+        c.slots[i] = 0
+        i += 1
+    }
+    var cur = c.mru
+    while cur != 0 {
+        let idx = cur as usize - 1
+        let h = map.hash_key_seeded(c.entries[idx].key, s)
+        c.entries[idx].hash = h
+        insert_slot(c, cur, h)
+        cur = c.entries[idx].next
+    }
+}
+
+// Empties the cache (preserving its hash seed).
+pub fn clear<K, V, N: usize>(c: &mut LruCache<K, V, N>) {
+    var i: usize = 0
+    while i < 2 * N {
+        c.slots[i] = 0
+        i += 1
+    }
+    c.mru = 0
+    c.lru = 0
+    c.free_head = 0
+    c.bump = 0
+    c.len = 0
+}
+
+// Walks every entry from most recently used to least recently used:
+// `cache.each() { k, v => … }`.
+pub fn each<K, V, N: usize>(c: &LruCache<K, V, N>, f: fn(K, V)) {
+    var cur = c.mru
+    while cur != 0 {
+        let e = &c.entries[cur as usize - 1]
+        f(e.key, e.val)
+        cur = e.next
+    }
+}

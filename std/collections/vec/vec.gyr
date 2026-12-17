@@ -106,6 +106,23 @@ pub fn dedup<T>(xs: &mut [T; >..<]) {
     truncate(xs, w)
 }
 
+// Drops each element that `same` says matches the one kept before it:
+// `vec.dedup_by(&mut xs) { a, b => a.key == b.key }`.
+pub fn dedup_by<T>(xs: &mut [T; >..<], same: fn(T, T) -> bool) {
+    if xs.len() < 2 { return }
+    var w: usize = 1
+    var i: usize = 1
+    while i < xs.len() {
+        let v = xs[i]
+        if !same(xs[w - 1], v) {
+            if w != i { xs[w] = v }
+            w += 1
+        }
+        i += 1
+    }
+    truncate(xs, w)
+}
+
 // ---- rearranging (any array) -----------------------------------------------
 
 pub fn swap<T>(xs: &mut [T], i: usize, j: usize) {
@@ -180,6 +197,94 @@ pub fn sort<T>(xs: &mut [T], before: fn(T, T) -> bool) {
     }
 }
 
+// Rearranges xs in place so every element keep says yes to comes before
+// every element it says no to, returning the number of kept elements.
+// Elements keep says yes to preserve their relative order.
+pub fn partition<T>(xs: &mut [T], keep: fn(T) -> bool) -> usize {
+    var w: usize = 0
+    var i: usize = 0
+    while i < xs.len() {
+        if keep(xs[i]) {
+            if w != i { swap(xs, w, i) }
+            w += 1
+        }
+        i += 1
+    }
+    w
+}
+
+// Sorts xs stably by the order before (equal elements keep their original
+// relative order). Uses insertion sort for small runs and bottom-up merge
+// sort with a data-stack scratch buffer of n elements when n > 16.
+pub fn sort_stable<T>(xs: &mut [T], before: fn(T, T) -> bool) {
+    let n = xs.len()
+    if n < 2 { return }
+    let run: usize = 16
+    var lo: usize = 0
+    while lo < n {
+        let hi = if n - lo < run { n } else { lo + run }
+        var i = lo + 1
+        while i < hi {
+            let v = xs[i]
+            var j = i
+            while j > lo && before(v, xs[j - 1]) {
+                xs[j] = xs[j - 1]
+                j -= 1
+            }
+            xs[j] = v
+            i += 1
+        }
+        lo = hi
+    }
+    if n <= run { return }
+    var tmp: [T; >..] = []
+    var i: usize = 0
+    while i < n {
+        tmp.push(xs[i])
+        i += 1
+    }
+    var width = run
+    while width < n {
+        lo = 0
+        while lo < n {
+            let mid = if n - lo < width { n } else { lo + width }
+            let hi = if n - mid < width { n } else { mid + width }
+            var a = lo
+            var b = mid
+            var k = lo
+            while a < mid && b < hi {
+                if before(tmp[b], tmp[a]) {
+                    xs[k] = tmp[b]
+                    b += 1
+                } else {
+                    xs[k] = tmp[a]
+                    a += 1
+                }
+                k += 1
+            }
+            while a < mid {
+                xs[k] = tmp[a]
+                a += 1
+                k += 1
+            }
+            while b < hi {
+                xs[k] = tmp[b]
+                b += 1
+                k += 1
+            }
+            lo = hi
+        }
+        width *= 2
+        if width < n {
+            i = 0
+            while i < n {
+                tmp[i] = xs[i]
+                i += 1
+            }
+        }
+    }
+}
+
 // Whether xs is sorted by before (no element goes before the one ahead of
 // it).
 pub fn is_sorted<T>(xs: &[T], before: fn(T, T) -> bool) -> bool {
@@ -200,6 +305,84 @@ pub fn sum<T: Int>(xs: &[T]) -> T {
     var t: T = 0
     for x in xs { t += x }
     t
+}
+
+// The least element under before (the first in case of a tie), or None
+// when xs is empty.
+pub fn min_by<T>(xs: &[T], before: fn(T, T) -> bool) -> Option<T> {
+    if xs.len() == 0 { return None }
+    var best = xs[0]
+    var i: usize = 1
+    while i < xs.len() {
+        if before(xs[i], best) { best = xs[i] }
+        i += 1
+    }
+    Some(best)
+}
+
+// The greatest element under before (the first in case of a tie), or None
+// when xs is empty.
+pub fn max_by<T>(xs: &[T], before: fn(T, T) -> bool) -> Option<T> {
+    if xs.len() == 0 { return None }
+    var best = xs[0]
+    var i: usize = 1
+    while i < xs.len() {
+        if before(best, xs[i]) { best = xs[i] }
+        i += 1
+    }
+    Some(best)
+}
+
+// ---- slices: chunks and windows --------------------------------------------
+
+// An iterator yielding sub-slices of xs, made by chunks or windows:
+//
+//     var it = vec.chunks(&xs, 3)
+//     while let Some(part) = it.next() { … }
+//     var ws = vec.windows(&xs, 2)
+//     while let Some(pair) = ws.next() { … }
+pub struct Slices<T> {
+    xs: &[T],
+    size: usize,
+    at: usize,
+    sliding: bool, // false: chunks (advance by size, short tail); true: windows (advance by 1, exact size)
+}
+
+// Non-overlapping sub-slices of at most `size` elements (`size > 0`). The
+// last chunk may be shorter than `size`.
+pub fn chunks<T>(xs: &[T], size: usize) -> Slices<T> {
+    assert(size > 0)
+    Slices<T> { xs: xs, size: size, at: 0, sliding: false }
+}
+
+// Overlapping contiguous sub-slices of `size` elements (`size > 0`),
+// advancing by one element each step. Empty when xs.len() < size.
+pub fn windows<T>(xs: &[T], size: usize) -> Slices<T> {
+    assert(size > 0)
+    Slices<T> { xs: xs, size: size, at: 0, sliding: true }
+}
+
+#[noinline]
+fn next_bounds(n: usize, size: usize, at: &mut usize, sliding: bool) -> Option<(usize, usize)> {
+    let start = at
+    if sliding {
+        if size > n || start > n - size { return None }
+        at = start + 1
+        Some((start, start + size))
+    } else {
+        if start >= n { return None }
+        let end = if n - start < size { n } else { start + size }
+        at = end
+        Some((start, end))
+    }
+}
+
+// The next chunk or window, or None when finished.
+pub fn next<T>(it: &mut Slices<T>) -> Option<&[T]> {
+    match next_bounds(it.xs.len(), it.size, &mut it.at, it.sliding) {
+        Some((start, end)) => Some(&it.xs[start..end]),
+        None => None,
+    }
 }
 
 // ---- searching (any array) -------------------------------------------------

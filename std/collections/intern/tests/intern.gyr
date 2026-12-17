@@ -1,0 +1,99 @@
+// std.collections.intern under `gyr test`: dynamic buffer interning,
+// deduplication, owned-key string maps via u32 IDs, growth preserving
+// returned slices, seeded hashing, reserve, and clear.
+use collections.intern
+use collections.map
+use str
+
+#[test]
+fn intern_and_dedup() {
+    var pool = intern.new()
+    assert(pool.is_empty() && pool.len() == 0 && pool.byte_len() == 0)
+    assert(pool.lookup("hello").is_none() && !pool.contains("hello"))
+    assert(pool.try_get(0).is_none())
+
+    let a = pool.intern("alpha")
+    let b = pool.intern("beta")
+    let a2 = pool.intern("alpha")
+    let empty = pool.intern("")
+    assert(a == 0 && b == 1 && a2 == 0 && empty == 2)
+    assert(pool.len() == 3 && pool.byte_len() == 9)
+    assert(str.eq(pool.get(a), "alpha"))
+    assert(str.eq(pool.get(b), "beta"))
+    assert(str.eq(pool.get(empty), ""))
+    assert(pool.lookup("beta") == Some(1) && pool.lookup("").is_some())
+    assert(pool.try_get(1).is_some() && pool.try_get(3).is_none())
+}
+
+#[test]
+fn dynamic_keys_in_owned_map() {
+    // Keys built in a reused scratch buffer outlive the scratch buffer once
+    // interned, and pair cleanly with a u32-keyed map.
+    var pool = intern.new()
+    var counts: [map.Slot<u32, u32>; >..] = []
+    var scratch: [u8; 16] = [0; 16]
+
+    var i: u32 = 0
+    while i < 60 {
+        let k = i % 20
+        scratch[0] = b'k'
+        scratch[1] = b'_'
+        scratch[2] = b'0' + (k / 10) as u8
+        scratch[3] = b'0' + (k % 10) as u8
+        let id = pool.intern(&scratch[0..4])
+        map.entry(&mut counts, id, 0) += 1
+        i += 1
+    }
+
+    assert(pool.len() == 20 && map.len(&counts) == 20)
+    assert(pool.byte_len() == 80)
+
+    // Verify slices survive further growth.
+    let first = pool.get(0)
+    var j: u32 = 0
+    while j < 40 {
+        scratch[0] = b'x'
+        scratch[1] = b'0' + (j / 10) as u8
+        scratch[2] = b'0' + (j % 10) as u8
+        _ = pool.intern(&scratch[0..3])
+        j += 1
+    }
+    assert(str.eq(first, "k_00"))
+
+    // Every original key counted 3 times.
+    var total: u32 = 0
+    for e in map.entries(&counts) {
+        assert(e.val == 3)
+        assert(pool.get(e.key).len() == 4)
+        total += e.val
+    }
+    assert(total == 60)
+}
+
+#[test]
+fn seeded_reserve_and_clear() {
+    var pool: intern.StringPool = intern.new()
+    pool.set_seed(0xABCDEF01)
+    pool.reserve(32)
+    assert(pool.seed() == 0xABCDEF01 && pool.is_empty())
+
+    let a = pool.intern("one")
+    let b = pool.intern("two")
+    let c = pool.intern("three")
+    assert(a == 0 && b == 1 && c == 2)
+
+    // Reseeding an already-populated pool keeps all lookups intact.
+    pool.set_seed(0x13579BDF)
+    assert(pool.seed() == 0x13579BDF)
+    assert(pool.lookup("one") == Some(0))
+    assert(pool.lookup("two") == Some(1))
+    assert(pool.lookup("three") == Some(2))
+    assert(pool.intern("two") == 1)
+
+    // Clear resets entries and bytes while preserving seed.
+    pool.clear()
+    assert(pool.is_empty() && pool.byte_len() == 0 && pool.seed() == 0x13579BDF)
+    assert(pool.lookup("one").is_none())
+    assert(pool.intern("fresh") == 0)
+    assert(str.eq(pool.get(0), "fresh"))
+}

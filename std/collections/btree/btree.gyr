@@ -1,0 +1,764 @@
+// std.collections.btree: an ordered map (B-tree) in the caller's growing
+// array on a data stack (no heap, single `[btree.Node<K, V>; >..]`):
+//
+//     use std.collections.btree
+//     fn asc(a: u32, b: u32) -> bool { a < b }
+//     var m: [btree.Node<u32, u32>; >..] = []
+//     _ = btree.insert(&mut m, 20, 2, asc)
+//     _ = btree.insert(&mut m, 10, 1, asc)
+//     btree.range(&m, 10, 25, asc) { k, v => … }
+//
+// Keys are ordered by a strict-weak-order function or block `before(a, b)`
+// (`a < b`, or `str.less` for `&[u8]` byte strings, enabling O(log n + m)
+// prefix queries via `prefix` and `prefix_cursor`). Give every call on one
+// tree the same order.
+//
+// Minimum degree B = 6: every non-root node holds 5..11 keys (up to 12
+// children), and a tree of height 16 holds over 2.8e12 keys. Slot 0 is the
+// header (root, len, free_head, used, height); freed nodes are recycled via
+// an O(1) intrusive freelist, and `clear` resets the tree in O(1) while
+// retaining allocated storage for reuse.
+
+use str
+
+const MIN_KEYS: usize = 5
+const MAX_KEYS: usize = 11
+const MAX_CHILDREN: usize = 12
+const MAX_HEIGHT: usize = 16
+
+pub struct Node<K, V> {
+    keys: [K; 11],
+    vals: [V; 11],
+    children: [u32; 12], // 0 = leaf/none, else node index in 1..
+    n: u8,               // active keys in this node (0..11); in header: tree height
+    is_leaf: bool,
+}
+
+#[empty]
+struct Blank<K, V> {
+    node: Node<K, V>,
+}
+
+// A position in an in-order traversal of a B-tree (no references, 81 bytes).
+// Made by `iter`, `lower_bound`, `upper_bound`, or `prefix_cursor`, and
+// stepped with `next` or `next_prefix`.
+pub struct Cursor {
+    nodes: [u32; 16],
+    slots: [u8; 16],
+    depth: u8,
+}
+
+// ---- header and node pool --------------------------------------------------
+
+fn root_of<K, V>(t: &[Node<K, V>; >..]) -> u32 {
+    if t.len() == 0 { 0 } else { t[0].children[0] }
+}
+
+// The number of entries.
+pub fn len<K, V>(t: &[Node<K, V>; >..]) -> usize {
+    if t.len() == 0 { 0 } else { t[0].children[1] as usize }
+}
+
+pub fn is_empty<K, V>(t: &[Node<K, V>; >..]) -> bool { len(t) == 0 }
+
+// Takes every entry out in O(1) (the array keeps its size for reuse).
+pub fn clear<K, V>(t: &mut [Node<K, V>; >..]) {
+    if t.len() == 0 { return }
+    t[0].children[0] = 0
+    t[0].children[1] = 0
+    t[0].children[2] = 0
+    t[0].children[3] = 0
+    t[0].n = 0
+}
+
+#[noinline]
+fn push_blank<K, V>(t: &mut [Node<K, V>; >..]) {
+    let blank: Blank<K, V> = Blank.new()
+    t.push(blank.node)
+}
+
+#[noinline]
+fn alloc_node<K, V>(t: &mut [Node<K, V>; >..], leaf: bool) -> u32 {
+    let free = t[0].children[2]
+    var idx: u32 = 0
+    if free != 0 {
+        idx = free
+        t[0].children[2] = t[free as usize].children[0]
+    } else {
+        idx = t[0].children[3] + 1
+        t[0].children[3] = idx
+        if idx as usize >= t.len() { push_blank(t) }
+    }
+    t[idx as usize].n = 0
+    t[idx as usize].is_leaf = leaf
+    idx
+}
+
+#[noinline]
+fn free_node<K, V>(t: &mut [Node<K, V>; >..], idx: u32) {
+    t[idx as usize].n = 0
+    t[idx as usize].children[0] = t[0].children[2]
+    t[0].children[2] = idx
+}
+
+#[noinline]
+fn insert_empty<K, V>(t: &mut [Node<K, V>; >..], k: K, v: V) {
+    if t.len() == 0 { push_blank(t) }
+    let r = alloc_node(t, true)
+    t[r as usize].keys[0] = k
+    t[r as usize].vals[0] = v
+    t[r as usize].n = 1
+    t[0].children[0] = r
+    t[0].children[1] = 1
+    t[0].n = 1
+}
+
+// ---- insertion split & rebalance (comparison-free) -------------------------
+
+#[noinline]
+fn insert_into_nonfull<K, V>(t: &mut [Node<K, V>; >..], node_id: usize, pos: usize, k: K, v: V, right_child: u32) {
+    let cnt = t[node_id].n as usize
+    var j = cnt
+    while j > pos {
+        t[node_id].keys[j] = t[node_id].keys[j - 1]
+        t[node_id].vals[j] = t[node_id].vals[j - 1]
+        j -= 1
+    }
+    if !t[node_id].is_leaf {
+        j = cnt + 1
+        while j > pos + 1 {
+            t[node_id].children[j] = t[node_id].children[j - 1]
+            j -= 1
+        }
+        t[node_id].children[pos + 1] = right_child
+    }
+    t[node_id].keys[pos] = k
+    t[node_id].vals[pos] = v
+    t[node_id].n = (cnt + 1) as u8
+}
+
+#[noinline]
+fn move_tail<K, V>(t: &mut [Node<K, V>; >..], src: usize, dst: usize, kfrom: usize, kcnt: usize, cfrom: usize, cdst: usize, ccnt: usize) {
+    var i: usize = 0
+    while i < kcnt {
+        t[dst].keys[i] = t[src].keys[kfrom + i]
+        t[dst].vals[i] = t[src].vals[kfrom + i]
+        i += 1
+    }
+    if !t[src].is_leaf {
+        i = 0
+        while i < ccnt {
+            t[dst].children[cdst + i] = t[src].children[cfrom + i]
+            i += 1
+        }
+    }
+}
+
+// Splits a full node (MAX_KEYS = 11) with (k, v, right_child) inserted at pos:
+// left keeps 5 keys, right gets 6 keys, returns (median_k, median_v, right_id).
+#[noinline]
+fn split_node<K, V>(t: &mut [Node<K, V>; >..], node_id: usize, pos: usize, k: K, v: V, right_child: u32) -> (K, V, u32) {
+    let leaf = t[node_id].is_leaf
+    let rid = alloc_node(t, leaf)
+    let r = rid as usize
+    if pos < MIN_KEYS {
+        let mk = t[node_id].keys[MIN_KEYS - 1]
+        let mv = t[node_id].vals[MIN_KEYS - 1]
+        move_tail(t, node_id, r, MIN_KEYS, 6, MIN_KEYS, 0, 7)
+        t[node_id].n = (MIN_KEYS - 1) as u8
+        t[r].n = 6
+        insert_into_nonfull(t, node_id, pos, k, v, right_child)
+        (mk, mv, rid)
+    } else if pos == MIN_KEYS {
+        move_tail(t, node_id, r, MIN_KEYS, 6, MIN_KEYS + 1, 1, 6)
+        if !leaf { t[r].children[0] = right_child }
+        t[node_id].n = MIN_KEYS as u8
+        t[r].n = 6
+        (k, v, rid)
+    } else {
+        let mk = t[node_id].keys[MIN_KEYS]
+        let mv = t[node_id].vals[MIN_KEYS]
+        move_tail(t, node_id, r, MIN_KEYS + 1, 5, MIN_KEYS + 1, 0, 6)
+        t[node_id].n = MIN_KEYS as u8
+        t[r].n = 5
+        insert_into_nonfull(t, r, pos - (MIN_KEYS + 1), k, v, right_child)
+        (mk, mv, rid)
+    }
+}
+
+#[noinline]
+fn insert_up<K, V>(t: &mut [Node<K, V>; >..], pnodes: &[u32; 16], pslots: &[u8; 16], depth: usize, k: K, v: V) {
+    var ins_k = k
+    var ins_v = v
+    var ins_r: u32 = 0
+    var d = depth
+    while d > 0 {
+        d -= 1
+        let nid = pnodes[d] as usize
+        let pos = pslots[d] as usize
+        if (t[nid].n as usize) < MAX_KEYS {
+            insert_into_nonfull(t, nid, pos, ins_k, ins_v, ins_r)
+            t[0].children[1] += 1
+            return
+        }
+        let (mk, mv, rid) = split_node(t, nid, pos, ins_k, ins_v, ins_r)
+        ins_k = mk
+        ins_v = mv
+        ins_r = rid
+    }
+    let old_root = t[0].children[0]
+    let nr = alloc_node(t, false)
+    t[nr as usize].keys[0] = ins_k
+    t[nr as usize].vals[0] = ins_v
+    t[nr as usize].children[0] = old_root
+    t[nr as usize].children[1] = ins_r
+    t[nr as usize].n = 1
+    t[0].children[0] = nr
+    t[0].children[1] += 1
+    t[0].n += 1
+}
+
+// ---- deletion & rebalance (comparison-free) --------------------------------
+
+#[noinline]
+fn remove_leaf_at<K, V>(t: &mut [Node<K, V>; >..], leaf: usize, pos: usize) {
+    let cnt = t[leaf].n as usize
+    var i = pos
+    while i + 1 < cnt {
+        t[leaf].keys[i] = t[leaf].keys[i + 1]
+        t[leaf].vals[i] = t[leaf].vals[i + 1]
+        i += 1
+    }
+    t[leaf].n = (cnt - 1) as u8
+}
+
+#[noinline]
+fn borrow_left<K, V>(t: &mut [Node<K, V>; >..], parent: usize, cidx: usize, cur: usize, left: usize) {
+    let cn = t[cur].n as usize
+    var j = cn
+    while j > 0 {
+        t[cur].keys[j] = t[cur].keys[j - 1]
+        t[cur].vals[j] = t[cur].vals[j - 1]
+        j -= 1
+    }
+    if !t[cur].is_leaf {
+        j = cn + 1
+        while j > 0 {
+            t[cur].children[j] = t[cur].children[j - 1]
+            j -= 1
+        }
+    }
+    let ln = t[left].n as usize
+    t[cur].keys[0] = t[parent].keys[cidx - 1]
+    t[cur].vals[0] = t[parent].vals[cidx - 1]
+    if !t[cur].is_leaf { t[cur].children[0] = t[left].children[ln] }
+    t[parent].keys[cidx - 1] = t[left].keys[ln - 1]
+    t[parent].vals[cidx - 1] = t[left].vals[ln - 1]
+    t[left].n = (ln - 1) as u8
+    t[cur].n = (cn + 1) as u8
+}
+
+#[noinline]
+fn borrow_right<K, V>(t: &mut [Node<K, V>; >..], parent: usize, cidx: usize, cur: usize, right: usize) {
+    let cn = t[cur].n as usize
+    let rn = t[right].n as usize
+    t[cur].keys[cn] = t[parent].keys[cidx]
+    t[cur].vals[cn] = t[parent].vals[cidx]
+    if !t[cur].is_leaf { t[cur].children[cn + 1] = t[right].children[0] }
+    t[parent].keys[cidx] = t[right].keys[0]
+    t[parent].vals[cidx] = t[right].vals[0]
+    var i: usize = 0
+    while i + 1 < rn {
+        t[right].keys[i] = t[right].keys[i + 1]
+        t[right].vals[i] = t[right].vals[i + 1]
+        i += 1
+    }
+    if !t[right].is_leaf {
+        i = 0
+        while i < rn {
+            t[right].children[i] = t[right].children[i + 1]
+            i += 1
+        }
+    }
+    t[cur].n = (cn + 1) as u8
+    t[right].n = (rn - 1) as u8
+}
+
+#[noinline]
+fn merge_children<K, V>(t: &mut [Node<K, V>; >..], parent: usize, sep: usize) {
+    let left = t[parent].children[sep] as usize
+    let right_u32 = t[parent].children[sep + 1]
+    let right = right_u32 as usize
+    let ln = t[left].n as usize
+    let rn = t[right].n as usize
+    t[left].keys[ln] = t[parent].keys[sep]
+    t[left].vals[ln] = t[parent].vals[sep]
+    var i: usize = 0
+    while i < rn {
+        t[left].keys[ln + 1 + i] = t[right].keys[i]
+        t[left].vals[ln + 1 + i] = t[right].vals[i]
+        i += 1
+    }
+    if !t[left].is_leaf {
+        i = 0
+        while i <= rn {
+            t[left].children[ln + 1 + i] = t[right].children[i]
+            i += 1
+        }
+    }
+    t[left].n = (ln + 1 + rn) as u8
+    let pn = t[parent].n as usize
+    i = sep
+    while i + 1 < pn {
+        t[parent].keys[i] = t[parent].keys[i + 1]
+        t[parent].vals[i] = t[parent].vals[i + 1]
+        t[parent].children[i + 1] = t[parent].children[i + 2]
+        i += 1
+    }
+    t[parent].n = (pn - 1) as u8
+    free_node(t, right_u32)
+}
+
+#[noinline]
+fn rebalance_up<K, V>(t: &mut [Node<K, V>; >..], pnodes: &[u32; 16], pslots: &[u8; 16], depth: usize, start: u32) {
+    var cur = start as usize
+    var d = depth
+    while d > 0 {
+        if (t[cur].n as usize) >= MIN_KEYS { return }
+        d -= 1
+        let parent = pnodes[d] as usize
+        let cidx = pslots[d] as usize
+        let pn = t[parent].n as usize
+        if cidx > 0 {
+            let left = t[parent].children[cidx - 1] as usize
+            if (t[left].n as usize) > MIN_KEYS {
+                borrow_left(t, parent, cidx, cur, left)
+                return
+            }
+        }
+        if cidx < pn {
+            let right = t[parent].children[cidx + 1] as usize
+            if (t[right].n as usize) > MIN_KEYS {
+                borrow_right(t, parent, cidx, cur, right)
+                return
+            }
+        }
+        let sep = if cidx > 0 { cidx - 1 } else { 0 }
+        merge_children(t, parent, sep)
+        cur = parent
+    }
+    if t[cur].n == 0 {
+        if t[cur].is_leaf {
+            free_node(t, cur as u32)
+            t[0].children[0] = 0
+            t[0].n = 0
+        } else {
+            let child = t[cur].children[0]
+            free_node(t, cur as u32)
+            t[0].children[0] = child
+            t[0].n -= 1
+        }
+    }
+}
+
+#[noinline]
+fn remove_found<K, V>(t: &mut [Node<K, V>; >..], pnodes: &mut [u32; 16], pslots: &mut [u8; 16], depth: usize, found: u32, slot: usize) {
+    var d = depth
+    var leaf = found
+    var lslot = slot
+    if !t[found as usize].is_leaf {
+        pnodes[d] = found
+        pslots[d] = (slot + 1) as u8
+        d += 1
+        var s = t[found as usize].children[slot + 1]
+        while !t[s as usize].is_leaf {
+            pnodes[d] = s
+            pslots[d] = 0
+            d += 1
+            s = t[s as usize].children[0]
+        }
+        t[found as usize].keys[slot] = t[s as usize].keys[0]
+        t[found as usize].vals[slot] = t[s as usize].vals[0]
+        leaf = s
+        lslot = 0
+    }
+    remove_leaf_at(t, leaf as usize, lslot)
+    t[0].children[1] -= 1
+    rebalance_up(t, pnodes, pslots, d, leaf)
+}
+
+// ---- public lookup / insert / remove ---------------------------------------
+
+// Inserts (k, v), returning k's previous value if k was already present.
+pub fn insert<K, V>(t: &mut [Node<K, V>; >..], k: K, v: V, before: fn(K, K) -> bool) -> Option<V> {
+    let r = root_of(t)
+    if r == 0 {
+        insert_empty(t, k, v)
+        return None
+    }
+    var pnodes: [u32; 16] = [0; 16]
+    var pslots: [u8; 16] = [0; 16]
+    var depth: usize = 0
+    var cur = r
+    loop {
+        let n = t[cur as usize].n as usize
+        var lo: usize = 0
+        var hi = n
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if before(t[cur as usize].keys[mid], k) { lo = mid + 1 } else { hi = mid }
+        }
+        if lo < n && !before(k, t[cur as usize].keys[lo]) {
+            let old = t[cur as usize].vals[lo]
+            t[cur as usize].vals[lo] = v
+            return Some(old)
+        }
+        pnodes[depth] = cur
+        pslots[depth] = lo as u8
+        depth += 1
+        if t[cur as usize].is_leaf { break }
+        cur = t[cur as usize].children[lo]
+    }
+    insert_up(t, &pnodes, &pslots, depth, k, v)
+    None
+}
+
+// k's value, if present.
+pub fn get<K, V>(t: &[Node<K, V>; >..], k: K, before: fn(K, K) -> bool) -> Option<V> {
+    var cur = root_of(t)
+    while cur != 0 {
+        let node = &t[cur as usize]
+        let n = node.n as usize
+        var lo: usize = 0
+        var hi = n
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if before(node.keys[mid], k) { lo = mid + 1 } else { hi = mid }
+        }
+        if lo < n && !before(k, node.keys[lo]) { return Some(node.vals[lo]) }
+        if node.is_leaf { return None }
+        cur = node.children[lo]
+    }
+    None
+}
+
+// A mutable reference to k's value, if present.
+pub fn get_mut<K, V>(t: &mut [Node<K, V>; >..], k: K, before: fn(K, K) -> bool) -> Option<&mut V> {
+    var cur = root_of(t)
+    while cur != 0 {
+        let n = t[cur as usize].n as usize
+        var lo: usize = 0
+        var hi = n
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if before(t[cur as usize].keys[mid], k) { lo = mid + 1 } else { hi = mid }
+        }
+        if lo < n && !before(k, t[cur as usize].keys[lo]) {
+            return Some(&mut t[cur as usize].vals[lo])
+        }
+        if t[cur as usize].is_leaf { return None }
+        cur = t[cur as usize].children[lo]
+    }
+    None
+}
+
+pub fn contains<K, V>(t: &[Node<K, V>; >..], k: K, before: fn(K, K) -> bool) -> bool {
+    var cur = root_of(t)
+    while cur != 0 {
+        let node = &t[cur as usize]
+        let n = node.n as usize
+        var lo: usize = 0
+        var hi = n
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if before(node.keys[mid], k) { lo = mid + 1 } else { hi = mid }
+        }
+        if lo < n && !before(k, node.keys[lo]) { return true }
+        if node.is_leaf { return false }
+        cur = node.children[lo]
+    }
+    false
+}
+
+// Removes k, returning its value if present.
+pub fn remove<K, V>(t: &mut [Node<K, V>; >..], k: K, before: fn(K, K) -> bool) -> Option<V> {
+    var cur = root_of(t)
+    if cur == 0 { return None }
+    var pnodes: [u32; 16] = [0; 16]
+    var pslots: [u8; 16] = [0; 16]
+    var depth: usize = 0
+    loop {
+        let n = t[cur as usize].n as usize
+        var lo: usize = 0
+        var hi = n
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if before(t[cur as usize].keys[mid], k) { lo = mid + 1 } else { hi = mid }
+        }
+        if lo < n && !before(k, t[cur as usize].keys[lo]) {
+            let v = t[cur as usize].vals[lo]
+            remove_found(t, &mut pnodes, &mut pslots, depth, cur, lo)
+            return Some(v)
+        }
+        if t[cur as usize].is_leaf { return None }
+        pnodes[depth] = cur
+        pslots[depth] = lo as u8
+        depth += 1
+        cur = t[cur as usize].children[lo]
+    }
+}
+
+// ---- endpoints -------------------------------------------------------------
+
+// The least (key, value) pair, if non-empty.
+pub fn first<K, V>(t: &[Node<K, V>; >..]) -> Option<(K, V)> {
+    var cur = root_of(t)
+    if cur == 0 { return None }
+    while !t[cur as usize].is_leaf { cur = t[cur as usize].children[0] }
+    Some((t[cur as usize].keys[0], t[cur as usize].vals[0]))
+}
+
+// The greatest (key, value) pair, if non-empty.
+pub fn last<K, V>(t: &[Node<K, V>; >..]) -> Option<(K, V)> {
+    var cur = root_of(t)
+    if cur == 0 { return None }
+    while !t[cur as usize].is_leaf {
+        let n = t[cur as usize].n as usize
+        cur = t[cur as usize].children[n]
+    }
+    let idx = t[cur as usize].n as usize - 1
+    Some((t[cur as usize].keys[idx], t[cur as usize].vals[idx]))
+}
+
+// Removes and returns the least (key, value) pair.
+#[noinline]
+pub fn pop_first<K, V>(t: &mut [Node<K, V>; >..]) -> Option<(K, V)> {
+    var cur = root_of(t)
+    if cur == 0 { return None }
+    var pnodes: [u32; 16] = [0; 16]
+    var pslots: [u8; 16] = [0; 16]
+    var depth: usize = 0
+    while !t[cur as usize].is_leaf {
+        pnodes[depth] = cur
+        pslots[depth] = 0
+        depth += 1
+        cur = t[cur as usize].children[0]
+    }
+    let res = (t[cur as usize].keys[0], t[cur as usize].vals[0])
+    remove_leaf_at(t, cur as usize, 0)
+    t[0].children[1] -= 1
+    rebalance_up(t, &pnodes, &pslots, depth, cur)
+    Some(res)
+}
+
+// Removes and returns the greatest (key, value) pair.
+#[noinline]
+pub fn pop_last<K, V>(t: &mut [Node<K, V>; >..]) -> Option<(K, V)> {
+    var cur = root_of(t)
+    if cur == 0 { return None }
+    var pnodes: [u32; 16] = [0; 16]
+    var pslots: [u8; 16] = [0; 16]
+    var depth: usize = 0
+    while !t[cur as usize].is_leaf {
+        let n = t[cur as usize].n as usize
+        pnodes[depth] = cur
+        pslots[depth] = n as u8
+        depth += 1
+        cur = t[cur as usize].children[n]
+    }
+    let last_idx = t[cur as usize].n as usize - 1
+    let res = (t[cur as usize].keys[last_idx], t[cur as usize].vals[last_idx])
+    remove_leaf_at(t, cur as usize, last_idx)
+    t[0].children[1] -= 1
+    rebalance_up(t, &pnodes, &pslots, depth, cur)
+    Some(res)
+}
+
+// ---- sorted iteration, range scans, and prefix queries ---------------------
+
+// A cursor starting at the smallest key.
+#[noinline]
+pub fn iter<K, V>(t: &[Node<K, V>; >..]) -> Cursor {
+    var cur = Cursor { nodes: [0; 16], slots: [0; 16], depth: 0 }
+    var c = root_of(t)
+    while c != 0 {
+        cur.nodes[cur.depth as usize] = c
+        cur.slots[cur.depth as usize] = 0
+        cur.depth += 1
+        if t[c as usize].is_leaf { break }
+        c = t[c as usize].children[0]
+    }
+    cur
+}
+
+// A cursor positioned at the first entry with `!before(k, lo)` (i.e. k >= lo).
+pub fn lower_bound<K, V>(t: &[Node<K, V>; >..], lo: K, before: fn(K, K) -> bool) -> Cursor {
+    var cur = Cursor { nodes: [0; 16], slots: [0; 16], depth: 0 }
+    var c = root_of(t)
+    while c != 0 {
+        let node = &t[c as usize]
+        let n = node.n as usize
+        var a: usize = 0
+        var b = n
+        while a < b {
+            let mid = (a + b) / 2
+            if before(node.keys[mid], lo) { a = mid + 1 } else { b = mid }
+        }
+        if a < n {
+            cur.nodes[cur.depth as usize] = c
+            cur.slots[cur.depth as usize] = a as u8
+            cur.depth += 1
+            if !before(lo, node.keys[a]) { break }
+        }
+        if node.is_leaf { break }
+        c = node.children[a]
+    }
+    cur
+}
+
+// A cursor positioned at the first entry with `before(hi, k)` (i.e. k > hi).
+pub fn upper_bound<K, V>(t: &[Node<K, V>; >..], hi: K, before: fn(K, K) -> bool) -> Cursor {
+    var cur = Cursor { nodes: [0; 16], slots: [0; 16], depth: 0 }
+    var c = root_of(t)
+    while c != 0 {
+        let node = &t[c as usize]
+        let n = node.n as usize
+        var a: usize = 0
+        var b = n
+        while a < b {
+            let mid = (a + b) / 2
+            if !before(hi, node.keys[mid]) { a = mid + 1 } else { b = mid }
+        }
+        if a < n {
+            cur.nodes[cur.depth as usize] = c
+            cur.slots[cur.depth as usize] = a as u8
+            cur.depth += 1
+        }
+        if node.is_leaf { break }
+        c = node.children[a]
+    }
+    cur
+}
+
+// Advances cur, yielding the next (key, value) pair in sorted order.
+#[noinline]
+pub fn next<K, V>(t: &[Node<K, V>; >..], cur: &mut Cursor) -> Option<(K, V)> {
+    if cur.depth == 0 { return None }
+    let top = cur.depth as usize - 1
+    let nid = cur.nodes[top] as usize
+    let slot = cur.slots[top] as usize
+    let res = (t[nid].keys[slot], t[nid].vals[slot])
+    let next_slot = slot + 1
+    if !t[nid].is_leaf {
+        if next_slot < t[nid].n as usize {
+            cur.slots[top] = next_slot as u8
+        } else {
+            cur.depth -= 1
+        }
+        var c = t[nid].children[next_slot]
+        loop {
+            cur.nodes[cur.depth as usize] = c
+            cur.slots[cur.depth as usize] = 0
+            cur.depth += 1
+            if t[c as usize].is_leaf { break }
+            c = t[c as usize].children[0]
+        }
+    } else if next_slot < t[nid].n as usize {
+        cur.slots[top] = next_slot as u8
+    } else {
+        cur.depth -= 1
+    }
+    Some(res)
+}
+
+// Walks every entry in sorted order: `btree.each(&m) { k, v => … }`.
+pub fn each<K, V>(t: &[Node<K, V>; >..], f: fn(K, V)) {
+    var cur = iter(t)
+    while let Some((k, v)) = next(t, &mut cur) { f(k, v) }
+}
+
+// Walks every entry with `lo <= k < hi` in sorted order:
+// `btree.range(&m, lo, hi, asc) { k, v => … }`.
+pub fn range<K, V>(t: &[Node<K, V>; >..], lo: K, hi: K, before: fn(K, K) -> bool, f: fn(K, V)) {
+    var cur = Cursor { nodes: [0; 16], slots: [0; 16], depth: 0 }
+    var c = root_of(t)
+    while c != 0 {
+        let node = &t[c as usize]
+        let n = node.n as usize
+        var a: usize = 0
+        var b = n
+        while a < b {
+            let mid = (a + b) / 2
+            if before(node.keys[mid], lo) { a = mid + 1 } else { b = mid }
+        }
+        if a < n {
+            cur.nodes[cur.depth as usize] = c
+            cur.slots[cur.depth as usize] = a as u8
+            cur.depth += 1
+            if !before(lo, node.keys[a]) { break }
+        }
+        if node.is_leaf { break }
+        c = node.children[a]
+    }
+    while let Some((k, v)) = next(t, &mut cur) {
+        if !before(k, hi) { break }
+        f(k, v)
+    }
+}
+
+// Walks every entry with `lo <= k <= hi` in sorted order:
+// `btree.range_inclusive(&m, lo, hi, asc) { k, v => … }`.
+pub fn range_inclusive<K, V>(t: &[Node<K, V>; >..], lo: K, hi: K, before: fn(K, K) -> bool, f: fn(K, V)) {
+    var cur = Cursor { nodes: [0; 16], slots: [0; 16], depth: 0 }
+    var c = root_of(t)
+    while c != 0 {
+        let node = &t[c as usize]
+        let n = node.n as usize
+        var a: usize = 0
+        var b = n
+        while a < b {
+            let mid = (a + b) / 2
+            if before(node.keys[mid], lo) { a = mid + 1 } else { b = mid }
+        }
+        if a < n {
+            cur.nodes[cur.depth as usize] = c
+            cur.slots[cur.depth as usize] = a as u8
+            cur.depth += 1
+            if !before(lo, node.keys[a]) { break }
+        }
+        if node.is_leaf { break }
+        c = node.children[a]
+    }
+    while let Some((k, v)) = next(t, &mut cur) {
+        if before(hi, k) { break }
+        f(k, v)
+    }
+}
+
+// A cursor at the first `&[u8]` key starting with `pfx` in a tree ordered
+// by `str.less`. Step with `next_prefix`.
+pub fn prefix_cursor<V>(t: &[Node<&[u8], V>; >..], pfx: &[u8]) -> Cursor {
+    lower_bound(t, pfx, str.less)
+}
+
+// Advances a `prefix_cursor`, returning None once keys no longer start with `pfx`.
+pub fn next_prefix<V>(t: &[Node<&[u8], V>; >..], cur: &mut Cursor, pfx: &[u8]) -> Option<(&[u8], V)> {
+    match next(t, cur) {
+        Some((k, v)) => {
+            if str.starts_with(k, pfx) {
+                Some((k, v))
+            } else {
+                cur.depth = 0
+                None
+            }
+        }
+        None => None,
+    }
+}
+
+// Walks every `&[u8]` entry starting with `pfx` in a tree ordered by
+// `str.less`: `btree.prefix(&m, "net.") { k, v => … }`.
+pub fn prefix<V>(t: &[Node<&[u8], V>; >..], pfx: &[u8], f: fn(&[u8], V)) {
+    var cur = prefix_cursor(t, pfx)
+    while let Some((k, v)) = next_prefix(t, &mut cur, pfx) { f(k, v) }
+}

@@ -1,0 +1,8 @@
+# std.collections.lru tests: runs without data stacks (Tier 0 and up).
+# Uses RP2040 here so multiple key types and stress tests fit comfortably;
+# LruCache itself needs no data stack and works on Tier 0 parts too.
+[project]
+name = "collections_lru_tests"
+
+[target]
+device = "rp2040"

@@ -8,4 +8,4 @@ name = "collections_set_tests"
 device = "rp2040"
 
 [memory]
-data = "16 KB"
+data = "32 KB"

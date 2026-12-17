@@ -37,10 +37,108 @@ pub fn len<K: map.Key>(s: &[Slot<K>; >..]) -> usize { map.len(s) }
 
 pub fn is_empty<K: map.Key>(s: &[Slot<K>; >..]) -> bool { map.len(s) == 0 }
 
-// Takes every member out (the array keeps its size).
+// How many members the current table can hold without growing.
+pub fn capacity<K: map.Key>(s: &[Slot<K>; >..]) -> usize { map.capacity(s) }
+
+// Ensures room for at least `additional` more members without reindexing.
+pub fn reserve<K: map.Key>(s: &mut [Slot<K>; >..], additional: usize) {
+    map.reserve(s, additional)
+}
+
+// Sets the set's hash seed (for collision resistance on untrusted keys).
+pub fn set_seed<K: map.Key>(s: &mut [Slot<K>; >..], seed: u32) {
+    map.set_seed(s, seed)
+}
+
+pub fn seed<K: map.Key>(s: &[Slot<K>; >..]) -> u32 { map.seed(s) }
+
+// Keeps only the members keep says yes to: `set.retain(&mut s) { k => k > 0 }`.
+pub fn retain<K: map.Key>(s: &mut [Slot<K>; >..], keep: fn(K) -> bool) {
+    map.retain(s) { k, _v => keep(k) }
+}
+
+// Takes every member out (the array keeps its size and hash seed).
 pub fn clear<K: map.Key>(s: &mut [Slot<K>; >..]) { map.clear(s) }
 
 // The members, as a slice to walk: `for e in set.entries(&s) { e.key }`.
 pub fn entries<K: map.Key>(s: &[Slot<K>; >..]) -> &[Slot<K>] {
     map.entries(s)
+}
+
+// ---- set algebra -----------------------------------------------------------
+
+// Writes a ∪ b into out (clearing out first). (`union` is a reserved keyword.)
+pub fn union_into<K: map.Key>(a: &[Slot<K>; >..], b: &[Slot<K>; >..], out: &mut [Slot<K>; >..]) {
+    clear(out)
+    for e in entries(a) { _ = insert(out, e.key) }
+    for e in entries(b) { _ = insert(out, e.key) }
+}
+
+// Writes a ∩ b into out (clearing out first).
+pub fn intersection<K: map.Key>(a: &[Slot<K>; >..], b: &[Slot<K>; >..], out: &mut [Slot<K>; >..]) {
+    clear(out)
+    if len(a) <= len(b) {
+        for e in entries(a) {
+            if contains(b, e.key) { _ = insert(out, e.key) }
+        }
+    } else {
+        for e in entries(b) {
+            if contains(a, e.key) { _ = insert(out, e.key) }
+        }
+    }
+}
+
+// Writes a \ b into out (clearing out first).
+pub fn difference<K: map.Key>(a: &[Slot<K>; >..], b: &[Slot<K>; >..], out: &mut [Slot<K>; >..]) {
+    clear(out)
+    for e in entries(a) {
+        if !contains(b, e.key) { _ = insert(out, e.key) }
+    }
+}
+
+// Writes (a \ b) ∪ (b \ a) into out (clearing out first).
+pub fn symmetric_difference<K: map.Key>(a: &[Slot<K>; >..], b: &[Slot<K>; >..], out: &mut [Slot<K>; >..]) {
+    clear(out)
+    for e in entries(a) {
+        if !contains(b, e.key) { _ = insert(out, e.key) }
+    }
+    for e in entries(b) {
+        if !contains(a, e.key) { _ = insert(out, e.key) }
+    }
+}
+
+// s becomes s ∪ o, s ∩ o, s \ o.
+pub fn union_with<K: map.Key>(s: &mut [Slot<K>; >..], o: &[Slot<K>; >..]) {
+    for e in entries(o) { _ = insert(s, e.key) }
+}
+
+pub fn intersect_with<K: map.Key>(s: &mut [Slot<K>; >..], o: &[Slot<K>; >..]) {
+    map.retain(s) { k, _v => contains(o, k) }
+}
+
+pub fn difference_with<K: map.Key>(s: &mut [Slot<K>; >..], o: &[Slot<K>; >..]) {
+    map.retain(s) { k, _v => !contains(o, k) }
+}
+
+// Whether every member of a is in b.
+pub fn is_subset<K: map.Key>(a: &[Slot<K>; >..], b: &[Slot<K>; >..]) -> bool {
+    if len(a) > len(b) { return false }
+    for e in entries(a) {
+        if !contains(b, e.key) { return false }
+    }
+    true
+}
+
+// Whether a and b have no member in common.
+pub fn is_disjoint<K: map.Key>(a: &[Slot<K>; >..], b: &[Slot<K>; >..]) -> bool {
+    if len(a) <= len(b) {
+        for e in entries(a) {
+            if contains(b, e.key) { return false }
+        }
+    } else {
+        for e in entries(b) {
+            if contains(a, e.key) { return false }
+        }
+    }
+    true
 }

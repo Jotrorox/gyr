@@ -86,3 +86,60 @@ fn enum_members() {
     assert(set.remove(&mut s, Card.Pip(Suit.Hearts, 7)) && !set.contains(&s, Card.Pip(Suit.Hearts, 7)))
     assert(set.contains(&s, Card.Pip(Suit.Hearts, 8)) && set.len(&s) == 3)
 }
+
+#[test]
+fn set_algebra() {
+    var a: [set.Slot<u32>; >..] = []
+    var b: [set.Slot<u32>; >..] = []
+    var out: [set.Slot<u32>; >..] = []
+    for x in [1 as u32, 2, 3, 4] { _ = set.insert(&mut a, x) }
+    for x in [3 as u32, 4, 5, 6] { _ = set.insert(&mut b, x) }
+
+    set.union_into(&a, &b, &mut out)
+    assert(set.len(&out) == 6)
+    for x in [1 as u32, 2, 3, 4, 5, 6] { assert(set.contains(&out, x)) }
+
+    set.intersection(&a, &b, &mut out)
+    assert(set.len(&out) == 2 && set.contains(&out, 3) && set.contains(&out, 4))
+
+    set.difference(&a, &b, &mut out)
+    assert(set.len(&out) == 2 && set.contains(&out, 1) && set.contains(&out, 2))
+
+    set.symmetric_difference(&a, &b, &mut out)
+    assert(set.len(&out) == 4 && set.contains(&out, 1) && set.contains(&out, 2) && set.contains(&out, 5) && set.contains(&out, 6))
+
+    assert(!set.is_subset(&a, &b) && !set.is_disjoint(&a, &b))
+    set.difference(&a, &b, &mut out)
+    assert(set.is_subset(&out, &a) && set.is_disjoint(&out, &b))
+}
+
+#[test]
+fn set_algebra_in_place() {
+    var a: [set.Slot<u32>; >..] = []
+    var b: [set.Slot<u32>; >..] = []
+    var c: [set.Slot<u32>; >..] = []
+    for x in [1 as u32, 2, 3, 4] { _ = set.insert(&mut a, x) }
+    for x in [3 as u32, 4, 5, 6] { _ = set.insert(&mut b, x) }
+    set.union_with(&mut c, &a)
+    set.union_with(&mut c, &b)
+    assert(set.len(&c) == 6)
+    set.intersect_with(&mut c, &b)
+    assert(set.len(&c) == 4 && !set.contains(&c, 1) && set.contains(&c, 6))
+    set.difference_with(&mut c, &a)
+    assert(set.len(&c) == 2 && set.contains(&c, 5) && set.contains(&c, 6))
+}
+
+#[test]
+fn reserve_retain_and_seed() {
+    var s: [set.Slot<u32>; >..] = []
+    set.set_seed(&mut s, 0x55AA1234)
+    set.reserve(&mut s, 32)
+    assert(set.seed(&s) == 0x55AA1234 && set.capacity(&s) >= 32)
+    var i: u32 = 0
+    while i < 20 {
+        _ = set.insert(&mut s, i)
+        i += 1
+    }
+    set.retain(&mut s) { k => k % 2 == 0 }
+    assert(set.len(&s) == 10 && set.contains(&s, 0) && !set.contains(&s, 1) && set.contains(&s, 18))
+}

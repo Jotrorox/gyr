@@ -146,3 +146,103 @@ fn against_a_table() {
         k += 1
     }
 }
+
+#[test]
+fn reserve_and_capacity() {
+    var m: [map.Slot<u32, u32>; >..] = []
+    assert(map.capacity(&m) == 0)
+    map.reserve(&mut m, 0)
+    assert(m.len() == 0 && map.capacity(&m) == 0)
+    map.reserve(&mut m, 50)
+    assert(map.capacity(&m) >= 50 && map.is_empty(&m))
+    let before_len = m.len()
+    var i: u32 = 0
+    while i < 50 {
+        assert(map.insert(&mut m, i, i * 10).is_none())
+        i += 1
+    }
+    assert(m.len() == before_len)   // no reindexing occurred
+    assert(map.len(&m) == 50)
+    // Reserve more on a non-empty map preserves all existing entries.
+    map.reserve(&mut m, 100)
+    assert(map.capacity(&m) >= 150)
+    i = 0
+    while i < 50 {
+        assert(map.get(&m, i) == Some(i * 10))
+        i += 1
+    }
+}
+
+#[test]
+fn retain_entries() {
+    var m: [map.Slot<u32, u32>; >..] = []
+    var i: u32 = 0
+    while i < 40 {
+        _ = map.insert(&mut m, i, i * 3)
+        i += 1
+    }
+    // Keep only keys divisible by 4, preserving their order.
+    map.retain(&mut m) { k, v => k % 4 == 0 && v == k * 3 }
+    assert(map.len(&m) == 10)
+    let es = map.entries(&m)
+    var j: usize = 0
+    while j < 10 {
+        assert(es[j].key == (j as u32) * 4 && es[j].val == (j as u32) * 12)
+        j += 1
+    }
+    i = 0
+    while i < 40 {
+        if i % 4 == 0 {
+            assert(map.get(&m, i) == Some(i * 3))
+        } else {
+            assert(map.get(&m, i).is_none())
+        }
+        i += 1
+    }
+    // Retain everything: no-op.
+    map.retain(&mut m) { _k, _v => true }
+    assert(map.len(&m) == 10)
+    // Retain nothing: empties the map cleanly.
+    map.retain(&mut m) { _k, _v => false }
+    assert(map.is_empty(&m) && map.get(&m, 0).is_none())
+    assert(map.insert(&mut m, 7, 77).is_none() && map.get(&m, 7) == Some(77))
+}
+
+#[test]
+fn seeded_hashing() {
+    var m: [map.Slot<&[u8], u32>; >..] = []
+    assert(map.seed(&m) == 0)
+    map.set_seed(&mut m, 0xDEADBEEF)
+    assert(map.seed(&m) == 0xDEADBEEF)
+    assert(map.is_empty(&m))
+    _ = map.insert(&mut m, "alpha", 1)
+    _ = map.insert(&mut m, "beta", 2)
+    _ = map.insert(&mut m, "gamma", 3)
+    assert(map.get(&m, "alpha") == Some(1) && map.get(&m, "gamma") == Some(3))
+    // Changing seed on a non-empty map rehashes all entries in place.
+    map.set_seed(&mut m, 0x12345678)
+    assert(map.seed(&m) == 0x12345678)
+    assert(map.get(&m, "alpha") == Some(1) && map.get(&m, "beta") == Some(2) && map.get(&m, "gamma") == Some(3))
+    // clear keeps the seed.
+    map.clear(&mut m)
+    assert(map.is_empty(&m) && map.seed(&m) == 0x12345678)
+    _ = map.insert(&mut m, "delta", 4)
+    assert(map.get(&m, "delta") == Some(4))
+
+    // Seeded integer map survives growth and differs in hash from unseeded.
+    assert(map.hash_key_seeded(42 as u32, 0x9999) != map.hash_key(42 as u32))
+    assert(map.hash_key_seeded("hello", 0x9999) != map.hash_key("hello"))
+    var im: [map.Slot<u32, u32>; >..] = []
+    map.set_seed(&mut im, 0xCAFEBABE)
+    var i: u32 = 0
+    while i < 80 {
+        _ = map.insert(&mut im, i, i + 1)
+        i += 1
+    }
+    assert(map.seed(&im) == 0xCAFEBABE)
+    i = 0
+    while i < 80 {
+        assert(map.get(&im, i) == Some(i + 1))
+        i += 1
+    }
+}

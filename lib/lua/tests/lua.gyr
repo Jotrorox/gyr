@@ -165,6 +165,11 @@ fn closed_default_stream() {
 fn math_precision_and_prng() {
     check("math.randomseed(1007); print(math.random(0), (2^100)%3, 1/(-0.0) < 0)", "8822622750169614806\t1.0\ttrue\n")
     check("local m,e=math.frexp(10); print(math.ldexp(m,e), math.abs(math.sin(math.pi/2)-1)<1e-14, math.abs(math.exp(1)-2.718281828459045)<1e-14)", "10.0\ttrue\ttrue\n")
+    // std.math's f64 functions: exact reduction of a huge argument, log2 and
+    // log10 for their bases, asin near 1 (fmod by 2 pi, log(x)/log(10) and
+    // atan2(x, sqrt(1 - x^2)) gave 0.874..., 2.9999999999999996 and ...225)
+    check("print(math.sin(1e22), math.log(1000, 10), math.log(2^50, 2), math.asin(0.99999999))", "-0.8522008497671888\t3.0\t50.0\t1.5706549054381862\n")
+    check("print(math.ldexp(1.5, -1074), 2^0.5 == math.sqrt(2), (-2)^3, 0^-1, math.atan(-0.0, -1))", "1e-323\ttrue\t-8.0\tinf\t-3.141592653589793\n")
 }
 
 #[test]

@@ -1,6 +1,7 @@
 use str
 use fmt
 use encoding.num
+use math
 
 fn allocate(m: &mut VM, k: u8, head: usize, meta: usize) -> Value {
     m.debt += 2
@@ -222,7 +223,7 @@ fn binary(m: &mut VM, k: u8, left: Value, right: Value) -> Value {
         if r != 0.0 && ((r < 0.0) != (y < 0.0)) { return real(r + y) }
         return real(r)
     }
-    real(pow_f64(x, y))
+    real(math.pow_f64(x, y))
 }
 
 // Validate the entire input before using encoding.num (which also accepts

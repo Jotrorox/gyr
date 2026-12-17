@@ -1,0 +1,639 @@
+// std.math's f64 functions: C's special values (signed zeros, infinities,
+// NaN) bit for bit, exact powers and logarithms, and references each within
+// 1 ulp. The references are the correctly rounded results of a decimal
+// evaluation to 90 digits (1100 for reducing trigonometric arguments): hard
+// cases (1e22, 2^1000, near multiples of PI/2, x near 1 to a huge power)
+// and seeded random arguments.
+use std.math
+use std.encoding.num
+
+// b's place among the doubles in order (both zeros at 2^63).
+fn ord(b: u64) -> u64 {
+    if (b >> 63) != 0 { 0x8000_0000_0000_0000 - (b & 0x7FFF_FFFF_FFFF_FFFF) } else { b + 0x8000_0000_0000_0000 }
+}
+
+// How many doubles apart got and the reference bits are.
+fn ulps(got: f64, want: u64) -> u64 {
+    let a = ord(num.to_bits(got))
+    let b = ord(want)
+    if a > b { a - b } else { b - a }
+}
+
+fn f(b: u64) -> f64 { num.from_bits(b) }
+
+fn same(got: f64, want: u64) -> bool { num.to_bits(got) == want }
+
+fn is_nan(x: f64) -> bool { x != x }
+
+const POS_ZERO: u64 = 0x0000_0000_0000_0000
+const NEG_ZERO: u64 = 0x8000_0000_0000_0000
+const POS_INF: u64 = 0x7FF0_0000_0000_0000
+const NEG_INF: u64 = 0xFFF0_0000_0000_0000
+const QNAN: u64 = 0x7FF8_0000_0000_0000
+const PI_BITS: u64 = 0x4009_21FB_5444_2D18
+const HALF_PI_BITS: u64 = 0x3FF9_21FB_5444_2D18
+
+fn unary(k: u32, x: f64) -> f64 {
+    match k {
+        0 => math.sin_f64(x),
+        1 => math.cos_f64(x),
+        2 => math.tan_f64(x),
+        3 => math.atan_f64(x),
+        4 => math.asin_f64(x),
+        5 => math.acos_f64(x),
+        6 => math.exp_f64(x),
+        7 => math.exp2_f64(x),
+        8 => math.log_f64(x),
+        9 => math.log2_f64(x),
+        _ => math.log10_f64(x),
+    }
+}
+
+fn binary(k: u32, x: f64, y: f64) -> f64 {
+    match k {
+        0 => math.atan2_f64(x, y),
+        1 => math.pow_f64(x, y),
+        _ => math.hypot_f64(x, y),
+    }
+}
+
+// Every (x, result) pair of t within 1 ulp.
+fn check_unary(k: u32, t: &[u64]) {
+    var i: usize = 0
+    while i < t.len() {
+        assert(ulps(unary(k, f(t[i])), t[i + 1]) <= 1)
+        i += 2
+    }
+}
+
+// Every (x, y, result) triple of t within 1 ulp.
+fn check_binary(k: u32, t: &[u64]) {
+    var i: usize = 0
+    while i < t.len() {
+        assert(ulps(binary(k, f(t[i]), f(t[i + 1])), t[i + 2]) <= 1)
+        i += 3
+    }
+}
+
+#[test]
+fn trig_references() {
+    check_unary(0, &SIN)
+    check_unary(1, &COS)
+    check_unary(2, &TAN)
+    // sincos gives sin's and cos's bits
+    var i: usize = 0
+    while i < SIN.len() {
+        let x = f(SIN[i])
+        let (s, c) = math.sincos_f64(x)
+        assert(num.to_bits(s) == num.to_bits(math.sin_f64(x)))
+        assert(num.to_bits(c) == num.to_bits(math.cos_f64(x)))
+        i += 2
+    }
+}
+
+#[test]
+fn inverse_trig_references() {
+    check_unary(3, &ATAN)
+    check_unary(4, &ASIN)
+    check_unary(5, &ACOS)
+    check_binary(0, &ATAN2)
+}
+
+#[test]
+fn exp_log_references() {
+    check_unary(6, &EXP)
+    check_unary(7, &EXP2)
+    check_unary(8, &LOG)
+    check_unary(9, &LOG2)
+    check_unary(10, &LOG10)
+}
+
+#[test]
+fn pow_hypot_references() {
+    check_binary(1, &POW)
+    check_binary(2, &HYPOT)
+}
+
+#[test]
+fn trig_special_values() {
+    assert(same(math.sin_f64(0.0), POS_ZERO) && same(math.sin_f64(f(NEG_ZERO)), NEG_ZERO))
+    assert(same(math.tan_f64(f(NEG_ZERO)), NEG_ZERO) && same(math.cos_f64(f(NEG_ZERO)), 0x3FF0_0000_0000_0000))
+    assert(is_nan(math.sin_f64(f(POS_INF))) && is_nan(math.cos_f64(f(NEG_INF))) && is_nan(math.tan_f64(f(QNAN))))
+    let (s, c) = math.sincos_f64(f(POS_INF))
+    assert(is_nan(s) && is_nan(c))
+    assert(same(math.atan_f64(f(POS_INF)), HALF_PI_BITS) && same(math.atan_f64(f(NEG_ZERO)), NEG_ZERO))
+    assert(same(math.asin_f64(1.0), HALF_PI_BITS) && same(math.acos_f64(-1.0), PI_BITS))
+    assert(same(math.acos_f64(1.0), POS_ZERO) && same(math.asin_f64(f(NEG_ZERO)), NEG_ZERO))
+    assert(is_nan(math.asin_f64(1.0000000000000002)) && is_nan(math.acos_f64(-2.0)) && is_nan(math.asin_f64(f(QNAN))))
+    // Pythagorean identity across magnitudes
+    var x: f64 = 0.001
+    for _ in 0..40 {
+        let (sn, cs) = math.sincos_f64(x)
+        assert((sn * sn + cs * cs - 1.0).abs() <= 0.0000000000000005)
+        x = x * 2.3
+    }
+}
+
+#[test]
+fn atan2_special_values() {
+    let neg_pi = 0xC009_21FB_5444_2D18
+    assert(same(math.atan2_f64(0.0, 0.0), POS_ZERO) && same(math.atan2_f64(f(NEG_ZERO), 0.0), NEG_ZERO))
+    assert(same(math.atan2_f64(0.0, f(NEG_ZERO)), PI_BITS) && same(math.atan2_f64(f(NEG_ZERO), f(NEG_ZERO)), neg_pi))
+    assert(same(math.atan2_f64(0.0, -1.0), PI_BITS) && same(math.atan2_f64(f(NEG_ZERO), -1.0), neg_pi))
+    assert(same(math.atan2_f64(f(NEG_ZERO), 1.0), NEG_ZERO))
+    assert(same(math.atan2_f64(1.0, 0.0), HALF_PI_BITS) && same(math.atan2_f64(-1.0, f(NEG_ZERO)), 0xBFF9_21FB_5444_2D18))
+    assert(same(math.atan2_f64(1.0, f(NEG_INF)), PI_BITS) && same(math.atan2_f64(-1.0, f(POS_INF)), NEG_ZERO))
+    assert(same(math.atan2_f64(f(POS_INF), 5.0), HALF_PI_BITS))
+    assert(same(math.atan2_f64(f(POS_INF), f(POS_INF)), 0x3FE9_21FB_5444_2D18))
+    assert(same(math.atan2_f64(f(NEG_INF), f(NEG_INF)), 0xC002_D97C_7F33_21D2))
+    assert(is_nan(math.atan2_f64(f(QNAN), 1.0)) && is_nan(math.atan2_f64(1.0, f(QNAN))))
+}
+
+#[test]
+fn exp_log_special_values() {
+    assert(same(math.exp_f64(0.0), 0x3FF0_0000_0000_0000) && same(math.exp_f64(f(NEG_INF)), POS_ZERO))
+    assert(same(math.exp_f64(f(POS_INF)), POS_INF) && same(math.exp_f64(710.0), POS_INF) && same(math.exp_f64(-746.0), POS_ZERO))
+    assert(is_nan(math.exp_f64(f(QNAN))) && is_nan(math.exp2_f64(f(QNAN))))
+    assert(same(math.exp2_f64(1024.0), POS_INF) && same(math.exp2_f64(-1076.0), POS_ZERO))
+    assert(same(math.log_f64(1.0), POS_ZERO) && same(math.log_f64(0.0), NEG_INF) && same(math.log_f64(f(NEG_ZERO)), NEG_INF))
+    assert(is_nan(math.log_f64(-1.0)) && is_nan(math.log2_f64(f(NEG_INF))) && is_nan(math.log10_f64(f(QNAN))))
+    assert(same(math.log_f64(f(POS_INF)), POS_INF) && same(math.log2_f64(0.0), NEG_INF) && same(math.log10_f64(f(POS_INF)), POS_INF))
+    // exact at powers of two and of ten
+    var k: i32 = -1074
+    while k <= 1023 {
+        let x = math.ldexp_f64(1.0, k)
+        assert(math.log2_f64(x) == (k as f64))
+        assert(math.exp2_f64(k as f64) == x)
+        k += 61
+    }
+    var p: f64 = 1.0
+    for n in 0..23 {
+        assert(math.log10_f64(p) == (n as f64))
+        p = p * 10.0
+    }
+}
+
+#[test]
+fn pow_special_values() {
+    assert(math.pow_f64(f(QNAN), 0.0) == 1.0 && math.pow_f64(1.0, f(QNAN)) == 1.0)
+    assert(math.pow_f64(-1.0, f(POS_INF)) == 1.0 && math.pow_f64(-1.0, f(NEG_INF)) == 1.0)
+    assert(is_nan(math.pow_f64(f(QNAN), 1.0)) && is_nan(math.pow_f64(2.0, f(QNAN))))
+    assert(same(math.pow_f64(f(NEG_ZERO), -3.0), NEG_INF) && same(math.pow_f64(0.0, -3.0), POS_INF))
+    assert(same(math.pow_f64(f(NEG_ZERO), -2.0), POS_INF) && same(math.pow_f64(f(NEG_ZERO), -0.5), POS_INF))
+    assert(same(math.pow_f64(f(NEG_ZERO), 3.0), NEG_ZERO) && same(math.pow_f64(f(NEG_ZERO), 2.0), POS_ZERO))
+    assert(same(math.pow_f64(f(NEG_INF), 3.0), NEG_INF) && same(math.pow_f64(f(NEG_INF), -3.0), NEG_ZERO))
+    assert(same(math.pow_f64(f(NEG_INF), 2.0), POS_INF) && same(math.pow_f64(f(NEG_INF), -2.5), POS_ZERO))
+    assert(same(math.pow_f64(0.5, f(POS_INF)), POS_ZERO) && same(math.pow_f64(0.5, f(NEG_INF)), POS_INF))
+    assert(same(math.pow_f64(2.0, f(POS_INF)), POS_INF) && same(math.pow_f64(-2.0, f(NEG_INF)), POS_ZERO))
+    assert(is_nan(math.pow_f64(-2.0, 0.5)) && is_nan(math.pow_f64(-1.0, 1.5)))
+    assert(same(math.pow_f64(2.0, 1024.0), POS_INF) && same(math.pow_f64(-2.0, 1025.0), NEG_INF))
+    assert(same(math.pow_f64(2.0, -1076.0), POS_ZERO) && same(math.pow_f64(10.0, 400.0), POS_INF))
+    assert(same(math.pow_f64(1.0000001, 100000000000.0), POS_INF) && same(math.pow_f64(0.9999999, 100000000000.0), POS_ZERO))
+    // integer powers are exact while representable
+    var t: f64 = 1.0
+    for n in 0..34 {
+        assert(math.pow_f64(3.0, n as f64) == t)
+        assert(math.pow_f64(-3.0, n as f64) == (if n % 2 == 1 { -t } else { t }))
+        t = t * 3.0
+    }
+    var p: f64 = 1.0
+    for n in 0..23 {
+        assert(math.pow_f64(10.0, n as f64) == p)
+        p = p * 10.0
+    }
+    assert(math.pow_f64(2.0, -1074.0) == math.ldexp_f64(1.0, -1074))
+    assert(math.pow_f64(2.0, 0.5) == math.SQRT_2_F64)
+}
+
+#[test]
+fn hypot_special_values() {
+    assert(same(math.hypot_f64(f(POS_INF), f(QNAN)), POS_INF) && same(math.hypot_f64(f(QNAN), f(NEG_INF)), POS_INF))
+    assert(is_nan(math.hypot_f64(f(QNAN), 1.0)))
+    assert(same(math.hypot_f64(f(NEG_ZERO), f(NEG_ZERO)), POS_ZERO) && math.hypot_f64(-3.0, 4.0) == 5.0)
+    let big = f(0x7FEF_FFFF_FFFF_FFFF)
+    assert(same(math.hypot_f64(big, big), POS_INF) && math.hypot_f64(big, 1.0) == big)
+}
+
+#[test]
+fn binary_scaling() {
+    let (m, e) = math.frexp_f64(8.0)
+    assert(m == 0.5 && e == 4)
+    let (m2, e2) = math.frexp_f64(-0.75)
+    assert(m2 == -0.75 && e2 == 0)
+    let (m3, e3) = math.frexp_f64(f(1))   // the least subnormal, 2^-1074
+    assert(m3 == 0.5 && e3 == -1073)
+    let (m4, e4) = math.frexp_f64(f(POS_INF))
+    assert(same(m4, POS_INF) && e4 == 0)
+    let (m5, e5) = math.frexp_f64(f(NEG_ZERO))
+    assert(same(m5, NEG_ZERO) && e5 == 0)
+    assert(same(math.ldexp_f64(0.5, -1073), 1) && same(math.ldexp_f64(1.0, 1024), POS_INF))
+    assert(same(math.ldexp_f64(1.0, -2147483647), POS_ZERO) && same(math.ldexp_f64(-1.0, 2147483647), NEG_INF))
+    // one rounding into the subnormals: (1 + 2^-52) 2^-1075 is just over half
+    // the least subnormal, so it rounds up, not to zero
+    assert(same(math.ldexp_f64(1.0000000000000002, -1075), 1))
+    assert(same(math.ldexp_f64(1.5, -1074), 2))   // a tie, to even
+    assert(math.ldexp_f64(math.ldexp_f64(1.0, -1074), 2097) == math.ldexp_f64(1.0, 1023))
+}
+
+// sin: x, then the correctly rounded result
+const SIN: [u64; 60] = [
+    0x3FE0_0000_0000_0000, 0x3FDE_AEE8_744B_05F0,
+    0x3FF0_0000_0000_0000, 0x3FEA_ED54_8F09_0CEE,
+    0x4000_0000_0000_0000, 0x3FED_18F6_EAD1_B446,
+    0x4008_0000_0000_0000, 0x3FC2_1038_6DB6_D55B,
+    0xC01E_0000_0000_0000, 0xBFEE_0418_86FC_AE30,
+    0x4059_0000_0000_0000, 0xBFE0_3425_B78C_4DB8,
+    0x412E_8480_0000_0000, 0xBFD6_664B_2568_D867,
+    0x4202_A05F_2000_0000, 0xBFDF_334C_7896_A4E3,
+    0x4480_F0CF_064D_D592, 0xBFEB_453A_B76B_F397,
+    0x7E74_CCCC_CCCC_CCCD, 0x3FE3_0412_2C32_C50C,
+    0x4009_21FB_5444_2D18, 0x3CA1_A626_3314_5C07,
+    0x3DDB_7CDF_D9D7_BDBB, 0x3DDB_7CDF_D9D7_BDBB,
+    0x3FF9_21FB_5444_2D18, 0x3FF0_0000_0000_0000,
+    0x7506_AC5B_262C_A1FF, 0x3FF0_0000_0000_0000,
+    0x7506_AC5B_262C_A1FF, 0x3FF0_0000_0000_0000,
+    0x3FE9_21FB_5444_2D18, 0x3FE6_A09E_667F_3BCC,
+    0xC020_AC63_2D2E_1380, 0xBFEC_57F9_78D8_9787,
+    0xC00B_3C60_1822_C340, 0x3FD0_A1B5_80BF_FA19,
+    0x4020_ED4B_AC44_68E0, 0x3FEA_3CF7_5F27_898E,
+    0xC010_F80A_843B_FB16, 0x3FEC_8720_EFBB_8E70,
+    0xC019_EF4C_AC86_5962, 0xBFC9_7E3B_CF7D_6C03,
+    0xC022_B4F3_9F7C_1C0D, 0xBFB2_4078_2975_AA71,
+    0xC14B_1A22_02AF_D668, 0x3FDC_30C2_EA4D_DDB8,
+    0x4160_1573_AEBC_38CA, 0xBFEA_9BBF_1FCD_656F,
+    0x4155_96E9_198A_D7FE, 0x3FE6_6535_BBBD_F8C5,
+    0xC144_1480_DD47_8056, 0x3FE2_E66F_C442_9C10,
+    0x63E4_CCD2_7E15_669F, 0xBFEC_DF15_4243_7F51,
+    0x8966_7C6B_814E_5618, 0x8966_7C6B_814E_5618,
+    0x809F_1E5C_45A2_489A, 0x809F_1E5C_45A2_489A,
+    0x3C76_D6E0_CBD0_54C8, 0x3C76_D6E0_CBD0_54C8,
+]
+
+// cos: x, then the correctly rounded result
+const COS: [u64; 60] = [
+    0x3FE0_0000_0000_0000, 0x3FEC_1528_065B_7D50,
+    0x3FF0_0000_0000_0000, 0x3FE1_4A28_0FB5_068C,
+    0x4000_0000_0000_0000, 0xBFDA_A226_5753_7205,
+    0x4008_0000_0000_0000, 0xBFEF_AE04_BE85_E5D2,
+    0xC01E_0000_0000_0000, 0x3FD6_2F45_E66F_5C2F,
+    0x4059_0000_0000_0000, 0x3FEB_981D_BF66_5FDF,
+    0x412E_8480_0000_0000, 0x3FED_F9DF_9906_D32C,
+    0x4202_A05F_2000_0000, 0x3FEB_F098_901C_931A,
+    0x4480_F0CF_064D_D592, 0x3FE0_BE2C_EF01_C8F4,
+    0x7E74_CCCC_CCCC_CCCD, 0xBFE9_BCAE_F2E8_C24D,
+    0x4009_21FB_5444_2D18, 0xBFF0_0000_0000_0000,
+    0x3DDB_7CDF_D9D7_BDBB, 0x3FF0_0000_0000_0000,
+    0x3FF9_21FB_5444_2D18, 0x3C91_A626_3314_5C07,
+    0x7506_AC5B_262C_A1FF, 0xBC21_4AE7_2E6B_A22F,
+    0x7506_AC5B_262C_A1FF, 0xBC21_4AE7_2E6B_A22F,
+    0x3FE9_21FB_5444_2D18, 0x3FE6_A09E_667F_3BCD,
+    0xC020_AC63_2D2E_1380, 0xBFDD_B52E_930D_9182,
+    0xC00B_3C60_1822_C340, 0xBFEE_E68D_7790_5426,
+    0x4020_ED4B_AC44_68E0, 0xBFE2_517B_0500_5A97,
+    0xC010_F80A_843B_FB16, 0xBFDC_FE72_26D9_7A07,
+    0xC019_EF4C_AC86_5962, 0x3FEF_5BE1_A917_0618,
+    0xC022_B4F3_9F7C_1C0D, 0xBFEF_EB27_2375_3AC9,
+    0xC14B_1A22_02AF_D668, 0x3FEC_BA7C_3702_252E,
+    0x4160_1573_AEBC_38CA, 0xBFE1_C6B6_120C_8FD7,
+    0x4155_96E9_198A_D7FE, 0xBFE6_DB6C_A9D8_7F75,
+    0xC144_1480_DD47_8056, 0x3FE9_D279_E732_5039,
+    0x63E4_CCD2_7E15_669F, 0xBFDB_999F_5EA0_27A2,
+    0x8966_7C6B_814E_5618, 0x3FF0_0000_0000_0000,
+    0x809F_1E5C_45A2_489A, 0x3FF0_0000_0000_0000,
+    0x3C76_D6E0_CBD0_54C8, 0x3FF0_0000_0000_0000,
+]
+
+// tan: x, then the correctly rounded result
+const TAN: [u64; 60] = [
+    0x3FE0_0000_0000_0000, 0x3FE1_7B4F_5BF3_474A,
+    0x3FF0_0000_0000_0000, 0x3FF8_EB24_5CBE_E3A6,
+    0x4000_0000_0000_0000, 0xC001_7AF6_2E09_50F8,
+    0x4008_0000_0000_0000, 0xBFC2_3EF7_1254_B86F,
+    0xC01E_0000_0000_0000, 0xC005_A5EA_9922_7D5B,
+    0x4059_0000_0000_0000, 0xBFE2_CA74_D62B_5D38,
+    0x412E_8480_0000_0000, 0xBFD7_E976_8AB7_34C0,
+    0x4202_A05F_2000_0000, 0xBFE1_DE00_0F44_3F50,
+    0x4480_F0CF_064D_D592, 0xBFFA_0F79_C1B6_B257,
+    0x7E74_CCCC_CCCC_CCCD, 0xBFE7_A4AF_D743_42A5,
+    0x4009_21FB_5444_2D18, 0xBCA1_A626_3314_5C07,
+    0x3DDB_7CDF_D9D7_BDBB, 0x3DDB_7CDF_D9D7_BDBB,
+    0x3FF9_21FB_5444_2D18, 0x434D_0296_7C31_CDB5,
+    0x7506_AC5B_262C_A1FF, 0xC3BD_9BA9_A797_5636,
+    0x7506_AC5B_262C_A1FF, 0xC3BD_9BA9_A797_5636,
+    0x3FE9_21FB_5444_2D18, 0x3FEF_FFFF_FFFF_FFFF,
+    0xC020_AC63_2D2E_1380, 0x3FFE_87D8_FDB1_5944,
+    0xC00B_3C60_1822_C340, 0xBFD1_3931_5F7D_91A7,
+    0x4020_ED4B_AC44_68E0, 0xBFF6_EAE5_5668_2426,
+    0xC010_F80A_843B_FB16, 0xBFFF_7C4F_E0B4_577E,
+    0xC019_EF4C_AC86_5962, 0xBFCA_03A7_3273_F492,
+    0xC022_B4F3_9F7C_1C0D, 0x3FB2_4C63_E9A6_A4D8,
+    0xC14B_1A22_02AF_D668, 0x3FDF_6697_AA89_AEE4,
+    0x4160_1573_AEBC_38CA, 0x3FF7_F31C_53A1_D110,
+    0x4155_96E9_198A_D7FE, 0xBFEF_5A7F_DE3F_0BDF,
+    0xC144_1480_DD47_8056, 0x3FE7_6C02_3865_DFAF,
+    0x63E4_CCD2_7E15_669F, 0x4000_BCAC_1251_FEDC,
+    0x8966_7C6B_814E_5618, 0x8966_7C6B_814E_5618,
+    0x809F_1E5C_45A2_489A, 0x809F_1E5C_45A2_489A,
+    0x3C76_D6E0_CBD0_54C8, 0x3C76_D6E0_CBD0_54C8,
+]
+
+// atan: x, then the correctly rounded result
+const ATAN: [u64; 50] = [
+    0x3FB9_9999_9999_999A, 0x3FB9_83E2_82E2_CC4D,
+    0x3FE0_0000_0000_0000, 0x3FDD_AC67_0561_BB4F,
+    0x3FF0_0000_0000_0000, 0x3FE9_21FB_5444_2D18,
+    0x4000_0000_0000_0000, 0x3FF1_B6E1_92EB_BE44,
+    0xC008_0000_0000_0000, 0xBFF3_FC17_6B7A_8560,
+    0x4024_0000_0000_0000, 0x3FF7_89BD_2C16_0054,
+    0x4202_A05F_2000_0000, 0x3FF9_21FB_543D_4DE0,
+    0x3DDB_7CDF_D9D7_BDBB, 0x3DDB_7CDF_D9D7_BDBB,
+    0x3FDC_0000_0000_0000, 0x3FDA_64EE_C3CC_23FD,
+    0x3FE6_0000_0000_0000, 0x3FE3_45F0_1CCE_37BB,
+    0x3FF3_0000_0000_0000, 0x3FEB_DE70_ED43_9FE7,
+    0x4003_8000_0000_0000, 0x3FF2_E757_2883_3A54,
+    0x7E37_E43C_8800_759C, 0x3FF9_21FB_5444_2D18,
+    0x4001_4A64_FB49_8948, 0x3FF2_32FD_5F69_FE39,
+    0xC00E_F7F1_53F1_69DC, 0xBFF5_1683_2624_EBB9,
+    0x4013_BBA9_FBF4_DE84, 0x3FF5_EECC_B670_DE10,
+    0xBFDF_747C_8FA7_0540, 0xBFDD_3C69_76BE_52E9,
+    0xC003_EE05_94E7_7186, 0xBFF3_0673_FCC3_A168,
+    0xC004_92DF_9A17_4968, 0xBFF3_32F7_26EE_5606,
+    0xC009_33B8_2E8A_3E1A, 0xBFF4_36FA_108E_6572,
+    0x3FE7_147F_92A2_4470, 0x3FE3_FEBF_B4D2_96BB,
+    0xA230_8461_EDED_C0EB, 0xA230_8461_EDED_C0EB,
+    0x8EC0_6E7B_19B1_B682, 0x8EC0_6E7B_19B1_B682,
+    0x0804_32BE_3DC5_6685, 0x0804_32BE_3DC5_6685,
+    0x730F_A32C_1B73_299B, 0x3FF9_21FB_5444_2D18,
+]
+
+// asin: x, then the correctly rounded result
+const ASIN: [u64; 42] = [
+    0x3FB9_9999_9999_999A, 0x3FB9_A492_7603_7884,
+    0x3FD0_0000_0000_0000, 0x3FD0_2BE9_CE0B_87CD,
+    0x3FE0_0000_0000_0000, 0x3FE0_C152_382D_7366,
+    0xBFE0_0000_0000_0000, 0xBFE0_C152_382D_7366,
+    0x3FE8_0000_0000_0000, 0x3FEB_2353_15C6_80DC,
+    0x3FEC_CCCC_CCCC_CCCD, 0x3FF1_EA93_705F_A172,
+    0x3FEF_3333_3333_3333, 0x3FF5_8C2B_5CE0_C3E5,
+    0x3FEF_AE14_7AE1_47AE, 0x3FF6_DE3C_6F33_D51D,
+    0xBFEF_FFFD_E721_0BE9, 0xBFF9_1C30_6B2C_13AD,
+    0x3DDB_7CDF_D9D7_BDBB, 0x3DDB_7CDF_D9D7_BDBB,
+    0x3FDF_FFFF_94A0_3595, 0x3FE0_C151_FA2F_5E31,
+    0x3FD9_EF9E_DA3E_0F40, 0x3FDA_B444_2721_4432,
+    0xBFE0_B47F_A94C_01EA, 0xBFE1_9351_EC3B_5F62,
+    0x3FE0_1E8A_6441_C76E, 0x3FE0_E4A1_653C_274F,
+    0x3FB4_994B_0543_78A0, 0x3FB4_9EFF_FEFF_2CFD,
+    0x3FD6_A6C9_F4C9_EA04, 0x3FD7_273C_5169_C05E,
+    0x3FE9_CF6D_DFD9_75C0, 0x3FEE_06C8_CC4C_A61E,
+    0xBFC9_0F44_FF9D_2A30, 0xBFC9_38F9_9919_B96D,
+    0xBF82_F0FF_D687_4C80, 0xBF82_F111_8931_858E,
+    0x3FDA_94C8_EA8B_CFA4, 0x3FDB_6960_BE07_28F1,
+    0x3FDE_9D59_9D5C_0560, 0x3FDF_EBFF_DD15_211C,
+]
+
+// acos: x, then the correctly rounded result
+const ACOS: [u64; 42] = [
+    0x3FB9_9999_9999_999A, 0x3FF7_87B2_2CE3_F590,
+    0x3FD0_0000_0000_0000, 0x3FF5_1700_E0C1_4B25,
+    0x3FE0_0000_0000_0000, 0x3FF0_C152_382D_7366,
+    0xBFE0_0000_0000_0000, 0x4000_C152_382D_7366,
+    0x3FE8_0000_0000_0000, 0x3FE7_20A3_92C1_D955,
+    0x3FEC_CCCC_CCCC_CCCD, 0x3FDC_DD9F_8F92_2E98,
+    0x3FEF_3333_3333_3333, 0x3FCC_AE7F_BB1B_499A,
+    0x3FEF_AE14_7AE1_47AE, 0x3FC2_1DF7_2882_BFD8,
+    0xBFEF_FFFD_E721_0BE9, 0x4009_1F15_DFB8_2062,
+    0x3DDB_7CDF_D9D7_BDBB, 0x3FF9_21FB_543D_4DE0,
+    0xBFE3_3333_3333_3333, 0x4001_B6E1_92EB_BE44,
+    0x3FC0_076D_71F4_1E08, 0x3FF7_1FB4_029F_D876,
+    0x3FDD_AB10_BD89_3244, 0x3FF1_6BA5_6929_5A56,
+    0xBFD5_8CB4_E665_F4B8, 0x3FFE_A0A5_6A06_074E,
+    0x3FDA_BFD8_B605_ED4C, 0x3FF2_3BCB_8698_BC71,
+    0x3FD8_42CC_9C70_E484, 0x3FF2_E976_47D0_2C17,
+    0x3F99_7C1C_0D48_9840, 0x3FF8_BC08_3235_D825,
+    0xBFC2_9449_1310_8078, 0x3FFB_76A0_0A17_5F73,
+    0xBF91_CE0C_92A3_CF80, 0x3FF9_6934_71C5_C47A,
+    0x3FE1_B9F1_8F6E_C3FA, 0x3FEF_7A72_A61C_DEEF,
+    0x3FE9_EB9D_5E49_87D6, 0x3FE4_0D4E_CFE7_EE6C,
+]
+
+// exp: x, then the correctly rounded result
+const EXP: [u64; 50] = [
+    0x3FF0_0000_0000_0000, 0x4005_BF0A_8B14_5769,
+    0xBFF0_0000_0000_0000, 0x3FD7_8B56_362C_EF38,
+    0x3FE0_0000_0000_0000, 0x3FFA_6129_8E1E_069C,
+    0x4024_0000_0000_0000, 0x40D5_829D_CF95_0560,
+    0xC024_0000_0000_0000, 0x3F07_CD79_B564_7C9B,
+    0x4059_0000_0000_0000, 0x48F3_494A_9B17_1BF5,
+    0x4085_E000_0000_0000, 0x7F0D_945D_F4F8_EC8E,
+    0xC085_E000_0000_0000, 0x00D1_4F2B_0FB9_307F,
+    0xC087_2000_0000_0000, 0x0000_0000_0000_0055,
+    0x3EE4_F8B5_88E3_68F1, 0x3FF0_000A_7C5E_340E,
+    0x4086_2E3D_70A3_D70A, 0x7FEF_E9CE_5C4C_52B4,
+    0x3FD6_6666_6666_6666, 0x3FF6_B480_2C80_5DEC,
+    0xBFD6_6666_6666_6666, 0x3FE6_8CCE_0967_1F71,
+    0x4079_9B8C_0C22_E8D8, 0x64E1_3080_4D2D_B9D9,
+    0x405C_DAA1_26FC_4D38, 0x4A56_C9C7_3ED9_44D8,
+    0xC04F_3E50_F8E5_4E50, 0x3A4C_D9CA_EAAD_65DF,
+    0xC063_9D81_6483_19B0, 0x31C8_68B7_182B_4320,
+    0xC069_69C6_473D_47A4, 0x2D99_DA3B_1498_095A,
+    0xC077_1AF4_5CB8_3F09, 0x1E99_3E0C_BDF2_2A63,
+    0x4070_E8BE_AF42_F02A, 0x5853_EB9C_8147_1D71,
+    0xC077_0AA7_2D1B_962A, 0x1EB1_7AF4_A616_74F0,
+    0xBFA3_1162_D169_8900, 0x3FEE_D486_4725_31DF,
+    0xBF71_105B_217B_4100, 0x3FEF_DDF1_7618_EED0,
+    0x3FBA_CEFB_4349_4240, 0x3FF1_C433_5849_496E,
+    0xBFE4_3295_3430_C996, 0x3FE1_05DE_B88F_8BED,
+]
+
+// exp2: x, then the correctly rounded result
+const EXP2: [u64; 42] = [
+    0x3FE0_0000_0000_0000, 0x3FF6_A09E_667F_3BCD,
+    0xBFE0_0000_0000_0000, 0x3FE6_A09E_667F_3BCD,
+    0x3FF8_0000_0000_0000, 0x4006_A09E_667F_3BCD,
+    0x4024_8000_0000_0000, 0x4093_06FE_0A31_B715,
+    0xC08F_4400_0000_0000, 0x0166_A09E_667F_3BCD,
+    0x408F_FF33_3333_3333, 0x7FED_DB68_0117_AA8E,
+    0xC090_C900_0000_0000, 0x0000_0000_0000_0001,
+    0x400A_934F_0979_A371, 0x4023_FFFF_FFFF_FFFF,
+    0x3FB9_9999_9999_999A, 0x3FF1_25FB_EE25_0664,
+    0xC07E_C509_A650_96AE, 0x2129_B9CE_21A0_D38B,
+    0x406E_E0BA_DBD9_7228, 0x4F60_4146_6515_F7A9,
+    0xC08B_340E_886B_4A8A, 0x0986_8432_5DF2_F689,
+    0x4088_7558_D24E_2F5E, 0x70D9_6DAC_E283_6200,
+    0x4086_5B40_457A_3B98, 0x6CA5_34AA_FC6A_1D5D,
+    0x407F_B262_B7FE_96C4, 0x5FA1_BDF7_585A_E69C,
+    0xC084_AA21_0B26_905E, 0x169A_9C03_4D0F_B920,
+    0x406D_4CD7_FAF2_8958, 0x4E95_21D1_D341_9331,
+    0xBFEF_1545_BB49_5040, 0x3FE0_5229_E28D_648E,
+    0xBFE4_8583_97CA_2750, 0x3FE4_842F_3FE7_D637,
+    0x3FE9_E156_285D_88B2, 0x3FFC_06F8_1700_777D,
+    0x3FE6_11D4_ECB8_D33A, 0x3FF9_CE87_5C9B_1927,
+]
+
+// log: x, then the correctly rounded result
+const LOG: [u64; 48] = [
+    0x4000_0000_0000_0000, 0x3FE6_2E42_FEFA_39EF,
+    0x3FE0_0000_0000_0000, 0xBFE6_2E42_FEFA_39EF,
+    0x4024_0000_0000_0000, 0x4002_6BB1_BBB5_5516,
+    0x4008_0000_0000_0000, 0x3FF1_93EA_7AAD_030B,
+    0x01A5_6E1F_C2F8_F359, 0xC085_9634_47F8_7FB5,
+    0x7E37_E43C_8800_759C, 0x4085_9634_47F8_7FB5,
+    0x3FF0_0000_1AD7_F29B, 0x3E7A_D7F2_847B_6492,
+    0x3FEF_FFFF_CA50_1ACB, 0xBE7A_D7F2_B104_9B9F,
+    0x0000_0000_0000_0001, 0xC087_4385_446D_71C3,
+    0x405E_DD2F_1A9F_BE77, 0x4013_4377_4F3E_2362,
+    0x3FF6_A09E_667F_3BCD, 0x3FD6_2E42_FEFA_39F0,
+    0x3FE6_A09E_667F_3BCD, 0xBFD6_2E42_FEFA_39EE,
+    0x1DA7_C164_F1EA_CAEF, 0xC077_C248_00EF_7972,
+    0x0E3F_5825_B5E4_C6EB, 0xC081_3894_E99C_B1CB,
+    0x53A5_CF04_66DB_0D43, 0x406B_54D5_A66D_1B20,
+    0x4786_EC7D_61D9_8D7A, 0x4055_0EBE_CBDA_7264,
+    0x654F_8EF5_A7BB_F4CD, 0x4079_E7CF_55E0_4BE9,
+    0x0820_DAAD_2E15_7960, 0xC083_576D_67DF_CFA9,
+    0x2C75_1DF5_E1DA_10DE, 0xC06A_FF80_716C_EB26,
+    0x51D2_B2DB_9275_F77A, 0x4068_CCAB_ADE1_C2C5,
+    0x3FED_12A8_4252_DB82, 0xBFB8_8EE0_6AC3_0154,
+    0x3FEE_8256_8EBE_C73D, 0xBFA8_6D6B_AABE_B828,
+    0x3FF3_BF42_BA4B_37DD, 0x3FCA_EEFE_8A75_0A09,
+    0x3FF3_7146_ED6D_45B3, 0x3FC8_F191_7A87_9F35,
+]
+
+// log2: x, then the correctly rounded result
+const LOG2: [u64; 52] = [
+    0x4000_0000_0000_0000, 0x3FF0_0000_0000_0000,
+    0x3FE0_0000_0000_0000, 0xBFF0_0000_0000_0000,
+    0x4024_0000_0000_0000, 0x400A_934F_0979_A371,
+    0x4008_0000_0000_0000, 0x3FF9_5C01_A39F_BD68,
+    0x01A5_6E1F_C2F8_F359, 0xC08F_24A0_9F1A_8B89,
+    0x7E37_E43C_8800_759C, 0x408F_24A0_9F1A_8B89,
+    0x3FF0_0000_1AD7_F29B, 0x3E83_5D0F_EA5F_CCB7,
+    0x3FEF_FFFF_CA50_1ACB, 0xBE83_5D10_0A80_09B2,
+    0x0000_0000_0000_0001, 0xC090_C800_0000_0000,
+    0x405E_DD2F_1A9F_BE77, 0x401B_CA9A_03B1_083A,
+    0x3FF6_A09E_667F_3BCD, 0x3FE0_0000_0000_0001,
+    0x3FE6_A09E_667F_3BCD, 0xBFDF_FFFF_FFFF_FFFE,
+    0x1DA7_C164_F1EA_CAEF, 0xC081_2370_421A_001B,
+    0x0E3F_5825_B5E4_C6EB, 0xC088_D83D_2B3C_AAF5,
+    0x53A5_CF04_66DB_0D43, 0x4073_B726_3676_9891,
+    0x4786_EC7D_61D9_8D7A, 0x405E_6133_960A_942D,
+    0x654F_8EF5_A7BB_F4CD, 0x4082_AFD6_F204_783C,
+    0x0820_DAAD_2E15_7960, 0xC08B_E766_532C_0924,
+    0x2C75_1DF5_E1DA_10DE, 0xC073_7998_3A10_D766,
+    0x51D2_B2DB_9275_F77A, 0x4071_E399_0A29_005A,
+    0x3FED_12A8_4252_DB82, 0xBFC1_B705_DAA8_7EA4,
+    0x3FEE_8256_8EBE_C73D, 0xBFB1_9EE3_B162_9737,
+    0x3FF3_BF42_BA4B_37DD, 0x3FD3_6DAF_E1FA_B204,
+    0x3FF3_7146_ED6D_45B3, 0x3FD1_FE36_BE61_092D,
+    0x4008_0000_0000_0000, 0x3FF9_5C01_A39F_BD68,
+    0x54B2_49AD_2594_C37D, 0x4074_C315_BF67_07B1,
+]
+
+// log10: x, then the correctly rounded result
+const LOG10: [u64; 52] = [
+    0x4000_0000_0000_0000, 0x3FD3_4413_509F_79FF,
+    0x3FE0_0000_0000_0000, 0xBFD3_4413_509F_79FF,
+    0x4024_0000_0000_0000, 0x3FF0_0000_0000_0000,
+    0x4008_0000_0000_0000, 0x3FDE_8927_964F_D5FD,
+    0x01A5_6E1F_C2F8_F359, 0xC072_C000_0000_0000,
+    0x7E37_E43C_8800_759C, 0x4072_C000_0000_0000,
+    0x3FF0_0000_1AD7_F29B, 0x3E67_50E5_CA0B_1098,
+    0x3FEF_FFFF_CA50_1ACB, 0xBE67_50E5_F0BA_08CD,
+    0x0000_0000_0000_0001, 0xC074_34E6_420F_4374,
+    0x405E_DD2F_1A9F_BE77, 0x4000_BB6A_BFC9_68EF,
+    0x3FF6_A09E_667F_3BCD, 0x3FC3_4413_509F_7A00,
+    0x3FE6_A09E_667F_3BCD, 0xBFC3_4413_509F_79FE,
+    0x1DA7_C164_F1EA_CAEF, 0xC064_A300_9C09_2142,
+    0x0E3F_5825_B5E4_C6EB, 0xC06D_EA7D_A549_4458,
+    0x53A5_CF04_66DB_0D43, 0x4057_BD5F_8FE9_EF50,
+    0x4786_EC7D_61D9_8D7A, 0x4042_4A57_84F6_274D,
+    0x654F_8EF5_A7BB_F4CD, 0x4066_8051_1FE2_95C9,
+    0x0820_DAAD_2E15_7960, 0xC070_CCC1_5285_3459,
+    0x2C75_1DF5_E1DA_10DE, 0xC057_7341_0E71_A24A,
+    0x51D2_B2DB_9275_F77A, 0x4055_8A62_9EE5_E617,
+    0x3FED_12A8_4252_DB82, 0xBFA5_54B6_2F24_0547,
+    0x3FEE_8256_8EBE_C73D, 0xBF95_37A6_EFCF_6D01,
+    0x3FF3_BF42_BA4B_37DD, 0x3FB7_64EA_7C01_0EC4,
+    0x3FF3_7146_ED6D_45B3, 0x3FB5_AA6F_2347_C289,
+    0x408F_4000_0000_0000, 0x4008_0000_0000_0000,
+    0x2B2B_FF2E_E48E_0530, 0xC059_0000_0000_0000,
+]
+
+// atan2: x, y, then the correctly rounded result
+const ATAN2: [u64; 57] = [
+    0x3FF0_0000_0000_0000, 0x4000_0000_0000_0000, 0x3FDD_AC67_0561_BB4F,
+    0xBFF0_0000_0000_0000, 0xC000_0000_0000_0000, 0xC005_6C6E_7397_F5AE,
+    0x4008_0000_0000_0000, 0xC010_0000_0000_0000, 0x4003_FC17_6B7A_8560,
+    0xC008_0000_0000_0000, 0x4010_0000_0000_0000, 0xBFE4_978F_A326_9EE1,
+    0x01A5_6E1F_C2F8_F359, 0x7E37_E43C_8800_759C, 0x0000_0000_0000_0000,
+    0x4014_0000_0000_0000, 0x3DDB_7CDF_D9D7_BDBB, 0x3FF9_21FB_5442_CD40,
+    0x3FF0_0000_0000_0000, 0xC629_3E59_39A0_8CEA, 0x4009_21FB_5444_2D18,
+    0x401E_EBF5_5DFE_D5A4, 0x4000_AB1B_118D_9330, 0x3FF4_EBA1_337F_9330,
+    0xC010_97DC_0EE7_2A0E, 0x3FD2_8BB2_CF4B_BA00, 0xBFF8_0452_9AD6_EE9F,
+    0x3FF6_1BEA_7B8D_8818, 0xC019_03F1_FEC6_482A, 0x4007_649F_7D2C_0AD1,
+    0x401E_A40E_EEBE_E224, 0x4005_B286_4DA7_5764, 0x3FF3_B02A_F987_0007,
+    0x4011_577B_903B_8308, 0x401B_7039_36BE_643C, 0x3FE2_094B_ECC5_DFA4,
+    0xC019_EF5D_4968_E863, 0x400F_6725_5309_3810, 0xBFF0_6C27_1CAB_40F0,
+    0xC014_6B2A_10B1_4FD6, 0xC01E_D664_E136_BA88, 0xC004_7430_7785_DB13,
+    0xC00F_A42E_65F8_0004, 0xBFF9_B3FD_326B_3410, 0xBFFF_4E40_65C7_421A,
+    0x8C70_0B84_4211_7EB6, 0xAF7D_534C_5A99_C108, 0xC009_21FB_5444_2D18,
+    0xA76F_B86F_BF03_A504, 0xC668_A8A1_A8C3_D14D, 0xC009_21FB_5444_2D18,
+    0x8A39_C70D_17CE_79CC, 0x2113_2623_9EED_39F3, 0xA915_89DC_65C4_FF00,
+    0x4255_C6A4_7554_C0B6, 0x505B_D06B_0E39_F456, 0x31E9_0D98_0A0D_DD90,
+]
+
+// pow: x, y, then the correctly rounded result
+const POW: [u64; 87] = [
+    0x4000_0000_0000_0000, 0x3FE0_0000_0000_0000, 0x3FF6_A09E_667F_3BCD,
+    0x4024_0000_0000_0000, 0xC00C_0000_0000_0000, 0x3F34_B96B_E9C2_DA2C,
+    0x3FF0_0068_DB8B_AC71, 0x40C3_8800_0000_0000, 0x4005_BEC3_4AAB_BFD3,
+    0x3FE0_0000_0000_0000, 0x408F_4200_0000_0000, 0x016A_E89F_995A_D3AD,
+    0x4008_0000_0000_0000, 0x4044_4000_0000_0000, 0x43F2_43BF_5604_4431,
+    0x3FF0_0000_0044_B830, 0x4202_A05F_2000_0000, 0x40D5_829E_F85F_63AA,
+    0x401C_0000_0000_0000, 0xC01C_0000_0000_0000, 0x3EB4_5F3B_3BB0_829A,
+    0xC004_0000_0000_0000, 0x4008_0000_0000_0000, 0xC02F_4000_0000_0000,
+    0xC004_0000_0000_0000, 0xC010_0000_0000_0000, 0x3F9A_36E2_EB1C_432D,
+    0x3EE4_F8B5_88E3_68F1, 0x3FD3_3333_3333_3333, 0x3FA0_30DC_4EA0_3A73,
+    0x4000_0000_0000_0000, 0xC090_C800_0000_0000, 0x0000_0000_0000_0001,
+    0x4024_0000_0000_0000, 0x4073_4000_0000_0000, 0x7FE1_CCF3_85EB_C8A0,
+    0x4024_0000_0000_0000, 0x3FB9_9999_9999_999A, 0x3FF4_248E_F8FC_2604,
+    0x3FEF_FFFF_CA50_1ACB, 0x41E6_5A0B_C000_0000, 0x24E2_4551_D69A_DA1C,
+    0x3FF0_0000_35AF_E535, 0xC1ED_CD65_0000_0000, 0x0000_0000_0000_0000,
+    0x4024_0000_0000_0000, 0xC073_6800_0000_0000, 0x0000_05D2_3CCB_7DCE,
+    0x3FF8_0000_0000_0000, 0x409A_9000_0000_0000, 0x7E15_A63B_3B6D_05E3,
+    0x400F_BF54_1F30_AC46, 0xC015_C6DD_96A3_D9E0, 0x3F42_0C87_764F_8F96,
+    0x3FED_9FDA_5150_0E2C, 0xC03B_BA03_6E1E_DD33, 0x4020_FA3B_63B0_26EE,
+    0x4010_3FD7_031E_A256, 0x402E_5648_8EC2_1094, 0x41D9_8DE0_AA1B_D3E1,
+    0x4022_F721_86DB_490C, 0x400D_4772_41ED_6230, 0x40AD_64A4_CBE5_7B95,
+    0x4020_A8D8_CE84_DDF4, 0xC02E_A944_7E3B_BD40, 0x3D01_531E_D288_2E1E,
+    0x401B_83B9_85E1_C323, 0xC03C_70DB_D745_2A16, 0x3AFD_5326_F261_875E,
+    0x400A_8C49_EF43_F300, 0x4013_4F39_FD91_1C80, 0x4074_72C9_5895_17A4,
+    0x4009_B690_9BC7_E2B8, 0x3FF3_A063_B7B8_3680, 0x4010_C066_833C_3DAA,
+    0x3FED_96FC_094B_EEBB, 0xC058_3E04_2ECE_42A0, 0x409F_03A3_8DB6_A8F0,
+    0x3FF8_F51F_CF63_DFEC, 0xC008_19CB_C2EE_0C00, 0x3FD0_C4D4_BAD5_D95E,
+    0x3FF4_B51E_5FAA_45BA, 0x405D_5E8D_055A_2D80, 0x42AA_3164_883C_B129,
+    0x3FE9_561C_601B_CA96, 0x4082_A8E7_1269_BAB8, 0x335C_F281_9941_E4E5,
+]
+
+// hypot: x, y, then the correctly rounded result
+const HYPOT: [u64; 60] = [
+    0x4008_0000_0000_0000, 0x4010_0000_0000_0000, 0x4014_0000_0000_0000,
+    0x6974_E718_D7D7_625A, 0x6974_E718_D7D7_625A, 0x697D_8F98_1133_5B57,
+    0x1668_7E92_154E_F7AC, 0x1668_7E92_154E_F7AC, 0x1671_51F6_8876_F410,
+    0x3FF0_0000_0000_0000, 0x3DDB_7CDF_D9D7_BDBB, 0x3FF0_0000_0000_0000,
+    0x3FF8_0000_0000_0000, 0x4004_0000_0000_0000, 0x4007_52E5_0DB3_A3A2,
+    0x0000_0000_0000_0001, 0x0000_0000_0000_0001, 0x0000_0000_0000_0001,
+    0x7FE1_CCF3_85EB_C8A0, 0x7FE1_CCF3_85EB_C8A0, 0x7FE9_2C80_954C_51F5,
+    0xC01C_0000_0000_0000, 0x4038_0000_0000_0000, 0x4039_0000_0000_0000,
+    0x0D43_B60D_1FE5_D48B, 0x2773_1A51_65E9_B6BA, 0x2773_1A51_65E9_B6BA,
+    0x1FC5_F69B_888E_B8F9, 0x4C6B_32BC_7666_1492, 0x4C6B_32BC_7666_1492,
+    0xD726_BB51_FF00_3707, 0x206B_F1C2_5552_959D, 0x5726_BB51_FF00_3707,
+    0x50BF_61E8_389B_5E1F, 0x6A2A_2D2C_A882_C1C7, 0x6A2A_2D2C_A882_C1C7,
+    0xDB95_035B_5C58_4C3D, 0x2FFB_2518_B97E_405B, 0x5B95_035B_5C58_4C3D,
+    0x3E9E_F302_8EA9_D237, 0xC7F4_3B31_C640_E82E, 0x47F4_3B31_C640_E82E,
+    0xBFBD_F1F4_5029_ED00, 0x4022_D797_754A_D924, 0x4022_D7F6_A2C8_C478,
+    0xBFF9_3DBC_8D21_0480, 0xC019_9BE1_75BE_9C4A, 0x401A_5FFA_38E7_44B5,
+    0x4022_8FAB_A23B_AAD0, 0x400C_DC93_60B0_7A9C, 0x4023_EA11_CB1F_E559,
+    0xC023_76BB_4E9C_85E4, 0x4010_2581_6F0B_1508, 0x4025_125B_4361_597B,
+    0xBFE2_8C30_914F_7D00, 0xC01F_642F_27F8_E13A, 0x401F_7A12_7928_3B60,
+    0xC009_F0D9_C85B_8FC2, 0x4016_F228_CE95_4508, 0x401A_5BAA_0E3C_CE4C,
+]

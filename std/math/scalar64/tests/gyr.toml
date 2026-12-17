@@ -1,0 +1,11 @@
+# std.math's f64 functions (std/math/scalar64): C's special values bit for
+# bit, the exact cases, and correctly rounded references each within 1 ulp.
+# f64 needs a double-precision FPU (the compiler has no software f64 yet):
+# the suite runs natively, and gyr test skips it on a part (gyr test std
+# --target rp2040).
+[project]
+name = "scalar64_tests"
+requires = ["fpu64"]
+
+[target]
+host = "native"

@@ -102,8 +102,9 @@ text chunks and Lua modules. It includes the base, math, string, table,
 package, UTF-8, coroutine and debug libraries, plus opt-in `io` and `os`
 libraries.
 
-Math functions use pure-Gyr double-precision (`f64`) implementations, exact
-IEEE-754 remainder/modulo, arbitrary-length hexadecimal float parsing,
+Math functions are `std.math`'s double-precision (`f64`) functions (within
+1 ulp, C's special values, `math.log(x, 2)` and `math.log(x, 10)` through
+`log2` and `log10`), exact IEEE-754 remainder/modulo, arbitrary-length hexadecimal float parsing,
 `math.frexp`/`math.ldexp`, and Lua 5.5's `xoshiro256**` PRNG for
 `math.random` and `math.randomseed`. The string library supports full
 `string.format` flags, width, precision, floating-point specifiers (`%f`,

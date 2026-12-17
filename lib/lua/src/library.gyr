@@ -1,5 +1,6 @@
 use encoding.num
 use fmt
+use math
 use str
 const M_SIN: usize = 120
 const M_COS: usize = 121
@@ -584,7 +585,7 @@ fn more_math(m: &mut VM, id: usize, base: usize, a: Value, b: Value) {
     if !numeric(na) { fail(m, "number expected"); return }
     let f = number(na)
     if id == M_FREXP {
-        let (mant, exp) = frexp_f64(f)
+        let (mant, exp) = math.frexp_f64(f)
         result(m, base, real(mant))
         push(m, integer(exp as i64))
         return
@@ -593,7 +594,7 @@ fn more_math(m: &mut VM, id: usize, base: usize, a: Value, b: Value) {
         let exp = as_int(m, b)
         if m.err != 0 { return }
         let clamped: i32 = if exp > 4096 { 4096 } else if exp < -4096 { -4096 } else { exp as i32 }
-        result(m, base, real(ldexp_f64(f, clamped)))
+        result(m, base, real(math.ldexp_f64(f, clamped)))
         return
     }
     if id == M_MODF {
@@ -621,31 +622,36 @@ fn more_math(m: &mut VM, id: usize, base: usize, a: Value, b: Value) {
         push(m, real(if f == i { 0.0 } else { f - i }))
         return
     }
-    if id == M_DEG { result(m, base, real(f * (180.0 / MATH_PI))); return }
-    if id == M_RAD { result(m, base, real(f * (MATH_PI / 180.0))); return }
+    if id == M_DEG { result(m, base, real(f * (180.0 / math.PI_F64))); return }
+    if id == M_RAD { result(m, base, real(f * (math.PI_F64 / 180.0))); return }
     var y: f64 = 0.0
     if id == M_SIN {
-        y = sin_f64(f)
+        y = math.sin_f64(f)
     } else if id == M_COS {
-        y = cos_f64(f)
+        y = math.cos_f64(f)
     } else if id == M_TAN {
-        y = tan_f64(f)
+        y = math.tan_f64(f)
     } else if id == M_ASIN {
-        y = asin_f64(f)
+        y = math.asin_f64(f)
     } else if id == M_ACOS {
-        y = acos_f64(f)
+        y = math.acos_f64(f)
     } else if id == M_EXP {
-        y = exp_f64(f)
+        y = math.exp_f64(f)
     } else {
         let nb = if b.kind == NIL { NONE } else { to_number_val(m, b) }
         if b.kind != NIL && !numeric(nb) { fail(m, "number expected"); return }
         if id == M_ATAN {
-            y = if b.kind == NIL { atan_f64(f) } else { atan2_f64(f, number(nb)) }
+            y = if b.kind == NIL { math.atan_f64(f) } else { math.atan2_f64(f, number(nb)) }
         } else {
-            y = log_f64(f)
-            if b.kind != NIL {
-                let bv = number(nb)
-                if bv == 2.0 { y = y / MATH_LN2 } else if bv == 10.0 { y = y / MATH_LN10 } else { y = y / log_f64(bv) }
+            // as Lua's C: log2 and log10 for their bases, exact at their powers
+            let bv: f64 = if b.kind == NIL { 0.0 } else { number(nb) }
+            if bv == 2.0 {
+                y = math.log2_f64(f)
+            } else if bv == 10.0 {
+                y = math.log10_f64(f)
+            } else {
+                y = math.log_f64(f)
+                if b.kind != NIL { y = y / math.log_f64(bv) }
             }
         }
     }

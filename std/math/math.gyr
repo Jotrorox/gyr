@@ -1,13 +1,16 @@
-// std.math: scalar transcendentals, vectors (Vec2, Vec3, Vec4), 4x4 matrices
-// (Mat4), quaternions (Quat), 2D/3D collision helpers (geom) and a
-// deterministic PRNG (Rng: xoshiro256**). All pure f32/integer arithmetic
-// with no libc dependency, so every fpu32 target gets identical results.
+// std.math: scalar transcendentals in f32 and, suffixed _f64, in f64
+// (math.scalar64), vectors (Vec2, Vec3, Vec4), 4x4 matrices (Mat4),
+// quaternions (Quat), 2D/3D collision helpers (geom) and a deterministic
+// PRNG (Rng: xoshiro256**). All pure float/integer arithmetic with no libc
+// dependency, so every fpu32 (or, for f64, fpu64) target gets identical
+// results.
 //
 //     use math
 //     use math.{Vec2, Vec3, Mat4, Quat, Rng}
 //     let v = math.vec2(3.0, 4.0)
 //     let l = v.len()                     // 5.0
 //     let s = math.sin(math.HALF_PI)      // 1.0
+//     let d = math.pow_f64(10.0, -0.5)    // 0.31622776601683794
 //     var r = math.rng(42)
 //     let roll = r.range_i32(1, 7)
 
@@ -17,6 +20,13 @@ pub use math.scalar.{
     deg_to_rad, rad_to_deg, approx_eq, hypot,
     sin, cos, sincos, tan, atan, atan2, asin, acos,
     exp, exp2, log, log2, log10, pow,
+}
+pub use math.scalar64.{
+    PI_F64, TAU_F64, HALF_PI_F64, FRAC_PI_4_F64, E_F64, LN_2_F64, LN_10_F64, LOG2_E_F64,
+    LOG10_E_F64, SQRT_2_F64, DEG_TO_RAD_F64, RAD_TO_DEG_F64,
+    sin_f64, cos_f64, sincos_f64, tan_f64, atan_f64, atan2_f64, asin_f64, acos_f64,
+    exp_f64, exp2_f64, log_f64, log2_f64, log10_f64, pow_f64, hypot_f64,
+    frexp_f64, ldexp_f64,
 }
 
 pub use math.vec2.{Vec2, vec2}

@@ -1,5 +1,14 @@
-// os.path: pure slice and data-stack path manipulation (no syscalls, no heap).
-// Treats both '/' and '\' as path separators so paths work on POSIX and Windows.
+// os.path: paths. The lexical part is pure slice and data-stack work (no
+// syscalls, no heap): basename, dirname, ext, stem, is_abs, join, clean
+// (".", ".." and repeated separators resolved as text), with_ext and
+// relative_to. Both '/' and '\\' are separators, so that paths work on POSIX
+// and on Windows, and a drive (C:) is part of a path's root. The rest asks
+// the OS: canonicalize (realpath: links resolved, the file must be there),
+// home_dir, temp_dir and exe_path.
+
+use hal.host.Errno
+use os.env
+use os.sys
 
 fn is_sep(b: u8) -> bool { b == 47 || b == 92 }
 
@@ -104,4 +113,302 @@ pub fn join(out: &mut [u8; >..], a: &[u8], b: &[u8]) {
         out.push(47)
     }
     out.extend(b)
+}
+
+// ---- clean, with_ext, relative_to ------------------------------------------------
+
+// The longest path clean and relative_to work on, and the most parts.
+pub const CLEAN_MAX: usize = 4096
+const PARTS_MAX: usize = 512
+
+// The length of p's root: "/" or "\\" (1), "C:" (2), "C:/" (3), else 0.
+fn root_len(p: &[u8]) -> usize {
+    if p.len() >= 2 && p[1] == 58 {
+        let c = p[0]
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+            return if p.len() >= 3 && is_sep(p[2]) { 3 } else { 2 }
+        }
+    }
+    if p.len() >= 1 && is_sep(p[0]) { 1 } else { 0 }
+}
+
+// The separator p writes ('/' when it writes none).
+fn sep_of(p: &[u8]) -> u8 {
+    for b in p {
+        if is_sep(b) {
+            return b
+        }
+    }
+    47
+}
+
+// p cleaned into b: its length. The root kept (its separator as written),
+// then the parts with "." and empty ones dropped and each ".." taking away
+// the part before it (at the root, nothing: "/.." is "/"; in a relative
+// path with nothing before it, it stays), joined by p's separator; "."
+// when nothing is left.
+fn clean_into(p: &[u8], b: &mut [u8; 4096]) -> usize {
+    let r = root_len(p)
+    let sep = sep_of(p)
+    var n: usize = 0
+    while n < r {
+        b[n] = p[n]
+        n += 1
+    }
+    let rooted = r > 0 && is_sep(p[r - 1])
+    var starts: [u16; 512] = [0; 512]
+    var parts: usize = 0
+    var up: usize = 0   // the leading ".." parts kept (a relative path's)
+    var i = r
+    while i < p.len() {
+        while i < p.len() && is_sep(p[i]) {
+            i += 1
+        }
+        let at = i
+        while i < p.len() && !is_sep(p[i]) {
+            i += 1
+        }
+        let len = i - at
+        if len == 0 || (len == 1 && p[at] == 46) {
+            continue
+        }
+        if len == 2 && p[at] == 46 && p[at + 1] == 46 {
+            if parts > up {
+                parts -= 1
+                n = starts[parts] as usize
+                // the separator before the part goes with it
+                if n > r {
+                    n -= 1
+                }
+                continue
+            }
+            if rooted {
+                continue
+            }
+            up += 1
+        }
+        if parts == PARTS_MAX || n + len + 1 >= CLEAN_MAX {
+            break
+        }
+        if n > r {
+            b[n] = sep
+            n += 1
+        }
+        starts[parts] = n as u16
+        parts += 1
+        var k: usize = 0
+        while k < len {
+            b[n] = p[at + k]
+            n += 1
+            k += 1
+        }
+    }
+    if n == 0 {
+        b[0] = 46
+        n = 1
+    }
+    n
+}
+
+// Appends p cleaned as text to out (Go's Clean): "a//b/./c/../d" is
+// "a/b/d", "/../x" is "/x", "../a/.." is "..", "" is ".". Links are not
+// looked at, so "a/link/.." is "a" whatever the link names (canonicalize
+// resolves them).
+pub fn clean(out: &mut [u8; >..], p: &[u8]) {
+    var b: [u8; 4096] = [0; 4096]
+    let n = clean_into(p, &mut b)
+    out.extend(&b[0..n])
+}
+
+// Appends p with its extension replaced by ext to out (ext without its
+// dot; empty: the extension removed): ("a/b.tar.gz", "zip") is
+// "a/b.tar.zip", ("README", "md") is "README.md", (".bashrc", "bak") is
+// ".bashrc.bak".
+pub fn with_ext(out: &mut [u8; >..], p: &[u8], ext_new: &[u8]) {
+    var end = trim_end(p)
+    if p.len() == 0 {
+        end = 0
+    }
+    let body = &p[0..end]
+    let base = basename(body)
+    let old = ext(body)
+    let cut = if old.len() > 0 { end - old.len() - 1 } else { end }
+    out.extend(&p[0..cut])
+    if base.len() == 0 {
+        return
+    }
+    var e = ext_new
+    if e.len() > 0 && e[0] == 46 {
+        e = &ext_new[1..ext_new.len()]
+    }
+    if e.len() > 0 {
+        out.push(46)
+        out.extend(e)
+    }
+}
+
+fn same_part(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    var i: usize = 0
+    while i < a.len() {
+        if a[i] != b[i] && !(is_sep(a[i]) && is_sep(b[i])) {
+            // a drive letter compares whatever its case
+            if !(i == 0 && a.len() >= 2 && a[1] == 58 && (a[0] | 32) == (b[0] | 32)) {
+                return false
+            }
+        }
+        i += 1
+    }
+    true
+}
+
+// The part of b[0..n] after `start`: where it starts and ends.
+fn next_part(b: &[u8; 4096], n: usize, start: usize) -> (usize, usize) {
+    var i = start
+    while i < n && is_sep(b[i]) {
+        i += 1
+    }
+    var e = i
+    while e < n && !is_sep(b[e]) {
+        e += 1
+    }
+    (i, e)
+}
+
+// Appends the path that leads from base to p to out, both cleaned as text
+// first: ("/a/b/c", "/a/d") is "../b/c", ("a/b", "a/b") is ".". False (and
+// nothing appended) when there is none: one is absolute and the other not,
+// their roots differ (C: and D:), or base climbs out of where p starts
+// ("..").
+pub fn relative_to(out: &mut [u8; >..], p: &[u8], base: &[u8]) -> bool {
+    var pb: [u8; 4096] = [0; 4096]
+    var bb: [u8; 4096] = [0; 4096]
+    let pn = clean_into(p, &mut pb)
+    let bn = clean_into(base, &mut bb)
+    let pr = root_len(&pb[0..pn])
+    let br = root_len(&bb[0..bn])
+    if !same_part(&pb[0..pr], &bb[0..br]) {
+        return false
+    }
+    let sep = sep_of(p)
+    // "." is no part
+    let p_at = if pn == 1 && pb[0] == 46 { 1 } else { pr }
+    let b_at = if bn == 1 && bb[0] == 46 { 1 } else { br }
+    // the common parts
+    var i = p_at
+    var j = b_at
+    loop {
+        let (ps, pe) = next_part(&pb, pn, i)
+        let (bs, be) = next_part(&bb, bn, j)
+        if ps == pe || bs == be || !same_part(&pb[ps..pe], &bb[bs..be]) {
+            break
+        }
+        i = pe
+        j = be
+    }
+    // one ".." for each of base's parts left (none may be ".." itself)
+    var ups: usize = 0
+    var k = j
+    loop {
+        let (bs, be) = next_part(&bb, bn, k)
+        if bs == be {
+            break
+        }
+        if be - bs == 2 && bb[bs] == 46 && bb[bs + 1] == 46 {
+            return false
+        }
+        ups += 1
+        k = be
+    }
+    let (rs, _) = next_part(&pb, pn, i)
+    let rest = &pb[rs..pn]
+    var wrote = false
+    var u: usize = 0
+    while u < ups {
+        if wrote {
+            out.push(sep)
+        }
+        out.extend("..")
+        wrote = true
+        u += 1
+    }
+    if rest.len() > 0 && !(rest.len() == 1 && rest[0] == 46) {
+        if wrote {
+            out.push(sep)
+        }
+        out.extend(rest)
+        wrote = true
+    }
+    if !wrote {
+        out.push(46)
+    }
+    true
+}
+
+// ---- what the OS says ----------------------------------------------------------------
+
+// Appends p made absolute, with every link, "." and ".." resolved, to out
+// (realpath): the bytes appended. p must name a file that is there.
+pub fn canonicalize(out: &mut [u8; >..], p: &[u8]) -> Result<usize, Errno> {
+    let c = sys.cpath(p)?
+    var b: [u8; 4096] = [0; 4096]
+    let n = sys.realpath(sys.first(&c), &mut b)?
+    out.extend(&b[0..n])
+    Ok(n)
+}
+
+// Appends the user's home directory to out (HOME; USERPROFILE on
+// Windows): the bytes appended, None when it is not set.
+pub fn home_dir(out: &mut [u8; >..]) -> Option<usize> {
+    var v: [u8; >..] = []
+    match env.get_to(sys.HOME_VAR, &mut v) {
+        Some(n) => {
+            if n == 0 {
+                return None
+            }
+            out.extend(&v)
+            Some(n)
+        }
+        None => None,
+    }
+}
+
+// Appends the directory for temporary files to out (TMPDIR, else /tmp; on
+// Windows GetTempPathW's: TMP, TEMP, USERPROFILE), with no separator at
+// its end: the bytes appended.
+pub fn temp_dir(out: &mut [u8; >..]) -> usize {
+    var b: [u8; 4096] = [0; 4096]
+    let n = sys.temp_dir(&mut b)
+    if n > 0 {
+        out.extend(&b[0..n])
+        return n
+    }
+    var v: [u8; >..] = []
+    match env.get_to("TMPDIR", &mut v) {
+        Some(k) => {
+            var e = k
+            while e > 1 && is_sep(v[e - 1]) {
+                e -= 1
+            }
+            if e > 0 {
+                out.extend(&v[0..e])
+                return e
+            }
+        }
+        None => {}
+    }
+    out.extend("/tmp")
+    4
+}
+
+// Appends the path of this program's file to out: the bytes appended
+// (on Linux links resolved; on macOS as it was started, which
+// canonicalize resolves).
+pub fn exe_path(out: &mut [u8; >..]) -> Result<usize, Errno> {
+    var b: [u8; 4096] = [0; 4096]
+    let n = sys.exe_path(&mut b)?
+    out.extend(&b[0..n])
+    Ok(n)
 }

@@ -15,15 +15,48 @@ pub const O_RDONLY: i32 = 0
 pub const O_WRONLY: i32 = 1
 pub const O_RDWR: i32 = 2
 pub const O_CREAT: i32 = 0x40
+pub const O_EXCL: i32 = 0x80
 pub const O_TRUNC: i32 = 0x200
 pub const O_APPEND: i32 = 0x400
 pub const O_NONBLOCK: i32 = 0x800
 pub const O_DIRECTORY: i32 = LINUX_O_DIRECTORY
 pub const O_CLOEXEC: i32 = 0x80000
+// a descriptor of a path alone (realpath's), the same on both architectures
+const O_PATH: i32 = 0x20_0000
 
 // The directory openat and unlinkat start from: the current one.
 const AT_FDCWD: i32 = -100
 const AT_REMOVEDIR: i32 = 0x200
+const AT_SYMLINK_NOFOLLOW: i32 = 0x100
+const AT_EMPTY_PATH: i32 = 0x1000
+const STATX_BASIC_STATS: u32 = 0x7FF
+
+// lseek(2)'s whence, and flock(2)'s operations (the same on every host).
+pub const SEEK_SET: i32 = 0
+pub const SEEK_CUR: i32 = 1
+pub const SEEK_END: i32 = 2
+pub const LOCK_SH: i32 = 1
+pub const LOCK_EX: i32 = 2
+pub const LOCK_NB: i32 = 4
+pub const LOCK_UN: i32 = 8
+
+// st_mode's file types (S_IFMT's values, the same on every host).
+pub const S_IFMT: u32 = 0xF000
+pub const S_IFREG: u32 = 0x8000
+pub const S_IFDIR: u32 = 0x4000
+pub const S_IFLNK: u32 = 0xA000
+
+// PATH's separator, what a program's file name ends in, and the variable
+// that names the home directory.
+pub const PATH_LIST_SEP: u8 = 58
+pub const EXE_SUFFIX: &[u8] = ""
+pub const HOME_VAR: &[u8] = "HOME"
+
+// Whether starting a program looks for it in PATH by itself
+// (CreateProcessW does), and whether the environment's names are told
+// apart by case (not on Windows).
+pub const SEARCHES_PATH: bool = false
+pub const ENV_FOLD: bool = false
 
 // fcntl(2)'s commands.
 const F_SETFD: i32 = 2
@@ -51,6 +84,9 @@ pub const ENOSPC: i32 = 28
 pub const EROFS: i32 = 30
 pub const EPIPE: i32 = 32
 pub const ERANGE: i32 = 34
+pub const ENOSYS: i32 = 38
+pub const ENAMETOOLONG: i32 = 36
+pub const ELOOP: i32 = 40
 pub const ENOTEMPTY: i32 = 39
 pub const EADDRINUSE: i32 = 98
 pub const ECONNRESET: i32 = 104
@@ -220,6 +256,184 @@ fn le64(b: &[u8; 144], at: usize) -> u64 {
     v
 }
 
+// What stat gives: the file type (S_IF*), the permission bits (07777),
+// the size, and when it was last written (ns since 1970; 0 before it).
+pub struct Stat {
+    pub fmt: u32,
+    pub perm: u32,
+    pub size: u64,
+    pub mtime: u64,
+}
+
+fn u32_at(b: &[u8; 256], at: usize) -> u64 { b[at] as u64 | (b[at + 1] as u64) << 8 | (b[at + 2] as u64) << 16 | (b[at + 3] as u64) << 24 }
+
+// A struct statx's mode, size and mtime.
+fn statx_of(b: &[u8; 256]) -> Stat {
+    let mode = b[28] as u32 | (b[29] as u32) << 8
+    let s = u32_at(b, 112) | u32_at(b, 116) << 32
+    Stat {
+        fmt: mode & S_IFMT,
+        perm: mode & 0xFFF,
+        size: u32_at(b, 40) | u32_at(b, 44) << 32,
+        mtime: if s >= 0x8000_0000_0000_0000 { 0 } else { s * 1_000_000_000 + u32_at(b, 120) },
+    }
+}
+
+// The file at path: followed when it is a link (follow), else the link.
+pub fn stat(path: &u8, follow: bool) -> Result<Stat, Errno> {
+    var b: [u8; 256] = [0; 256]
+    sys_statx(AT_FDCWD, path, if follow { 0 } else { AT_SYMLINK_NOFOLLOW }, STATX_BASIC_STATS, &mut b)?
+    Ok(statx_of(&b))
+}
+
+pub fn fstat(fd: &Fd) -> Result<Stat, Errno> {
+    var b: [u8; 256] = [0; 256]
+    let empty: [u8; 1] = [0; 1]
+    sys_statx(fd_raw(fd), &empty[0], AT_EMPTY_PATH, STATX_BASIC_STATS, &mut b)?
+    Ok(statx_of(&b))
+}
+
+// The file's position moved (whence SEEK_*): where it is now.
+pub fn lseek(fd: &Fd, off: i64, whence: i32) -> Result<u64, Errno> {
+    let p = sys_lseek(fd, off, whence)?
+    Ok(p as u64)
+}
+
+pub fn ftruncate(fd: &Fd, len: u64) -> Result<(), Errno> {
+    loop {
+        match sys_ftruncate(fd, len as i64) {
+            Ok(_) => return Ok(()),
+            Err(e) => if e.code == EINTR { continue } else { return Err(e) },
+        }
+    }
+}
+
+pub fn symlink(target: &u8, link: &u8) -> Result<(), Errno> {
+    sys_symlinkat(target, AT_FDCWD, link)?
+    Ok(())
+}
+
+// What the link at path holds, into buf: its length (cut to buf: a
+// result of buf.len() may be cut).
+pub fn readlink(path: &u8, buf: &mut [u8]) -> Result<usize, Errno> { sys_readlinkat(AT_FDCWD, path, buf) }
+
+pub fn chmod(path: &u8, mode: u32) -> Result<(), Errno> {
+    sys_fchmodat(AT_FDCWD, path, mode)?
+    Ok(())
+}
+
+// An advisory lock on the whole file (op LOCK_*): EAGAIN when LOCK_NB
+// finds it held.
+pub fn flock(fd: &Fd, op: i32) -> Result<(), Errno> {
+    loop {
+        match sys_flock(fd, op) {
+            Ok(_) => return Ok(()),
+            Err(e) => if e.code == EINTR { continue } else { return Err(e) },
+        }
+    }
+}
+
+// "/proc/self/fd/N" for descriptor n, NUL-terminated, into b.
+fn proc_fd(n: i32, b: &mut [u8; 32]) {
+    let pre = "/proc/self/fd/"
+    var i: usize = 0
+    while i < pre.len() {
+        b[i] = pre[i]
+        i += 1
+    }
+    var d: [u8; 10] = [0; 10]
+    var k: usize = 0
+    var v = n as u32
+    loop {
+        d[k] = 48 + (v % 10) as u8
+        k += 1
+        v /= 10
+        if v == 0 { break }
+    }
+    while k > 0 {
+        k -= 1
+        b[i] = d[k]
+        i += 1
+    }
+    b[i] = 0
+}
+
+// The path with every link, "." and ".." resolved, into buf: its length.
+// The file must be there (an O_PATH descriptor of it, read back through
+// /proc/self/fd).
+pub fn realpath(path: &u8, buf: &mut [u8]) -> Result<usize, Errno> {
+    let fd = open(path, O_PATH, 0)?
+    var p: [u8; 32] = [0; 32]
+    proc_fd(fd_raw(&fd), &mut p)
+    let r = sys_readlinkat(AT_FDCWD, &p[0], buf)
+    let _ = close(fd)
+    let n = r?
+    if n == buf.len() {
+        return Err(Errno { code: ERANGE })
+    }
+    Ok(n)
+}
+
+// This program's file, into buf (/proc/self/exe: links resolved).
+pub fn exe_path(buf: &mut [u8]) -> Result<usize, Errno> {
+    let p = cpath("/proc/self/exe")?
+    let n = sys_readlinkat(AT_FDCWD, first(&p), buf)?
+    if n == buf.len() {
+        return Err(Errno { code: ERANGE })
+    }
+    Ok(n)
+}
+
+// The OS's temporary directory, when it names one apart from TMPDIR: 0
+// (std.os.path reads TMPDIR, then takes /tmp).
+pub fn temp_dir(buf: &mut [u8]) -> usize { 0 }
+
+// The local offset from UTC at unix, when the OS gives it apart from the
+// zone files: None (os.clock reads TZ and /etc/localtime).
+pub fn tz_offset(unix: i64) -> Option<i32> { None }
+
+// Waits until fds[0] or fds[1] (-1: none) can be read or has ended: bit
+// i set for each that can.
+pub fn poll_read(fds: &[i32; 2]) -> Result<u8, Errno> {
+    var p: [u8; 16] = [0; 16]
+    var n: u64 = 0
+    var which: [usize; 2] = [0; 2]
+    var i: usize = 0
+    while i < 2 {
+        if fds[i] >= 0 {
+            let at = n as usize * 8
+            let f = fds[i] as u32
+            p[at] = f as u8
+            p[at + 1] = (f >> 8) as u8
+            p[at + 2] = (f >> 16) as u8
+            p[at + 3] = (f >> 24) as u8
+            p[at + 4] = 1   // POLLIN
+            which[n as usize] = i
+            n += 1
+        }
+        i += 1
+    }
+    if n == 0 {
+        return Ok(0)
+    }
+    loop {
+        match sys_ppoll(&mut p, n, 0, 0, 8) {
+            Ok(_) => break,
+            Err(e) => if e.code != EINTR { return Err(e) },
+        }
+    }
+    var bits: u8 = 0
+    var k: usize = 0
+    while k < n as usize {
+        // POLLIN, POLLERR, POLLHUP, POLLNVAL: a read gives data, the end or the error
+        if p[k * 8 + 6] & 0x39 != 0 {
+            bits |= 1 << which[k] as u8
+        }
+        k += 1
+    }
+    Ok(bits)
+}
+
 // ---- directories ------------------------------------------------------------
 
 // A directory being read: its descriptor and getdents64's records, read a
@@ -271,6 +485,87 @@ pub fn dir_next(d: &mut DirStream, name: &mut [u8]) -> Result<Option<DirEnt>, Er
 pub fn dir_close(d: DirStream) -> Result<(), Errno> {
     let DirStream { fd, buf: _buf, at: _at, len: _len } = d
     close(fd)
+}
+
+// A directory os.dir's walker reads: a plain value (the walker, which is
+// affine, closes each): its descriptor and where its next record is
+// (d_off, which lseek takes back). The walker's directories share one
+// buffer of getdents64's records: the directory whose records it holds is
+// `owner`, and another's are read again from its place.
+pub struct WalkDir {
+    fd: i32,
+    pos: i64,
+}
+
+pub struct WalkBuf {
+    buf: [u8; 2048],
+    owner: i32,
+    at: usize,
+    len: usize,
+}
+
+pub fn walk_buf() -> WalkBuf { WalkBuf { buf: [0; 2048], owner: -1, at: 0, len: 0 } }
+
+// A level not open yet.
+pub fn walk_none() -> WalkDir { WalkDir { fd: -1, pos: 0 } }
+
+pub fn walk_open(path: &u8, b: &mut WalkBuf) -> Result<WalkDir, Errno> {
+    let fd = open(path, O_RDONLY | O_DIRECTORY, 0)?
+    let raw = fd_into_raw(fd)
+    if b.owner == raw {
+        b.owner = -1
+    }
+    Ok(WalkDir { fd: raw, pos: 0 })
+}
+
+pub fn walk_next(d: &mut WalkDir, b: &mut WalkBuf, name: &mut [u8]) -> Result<Option<DirEnt>, Errno> {
+    let f = fd_from_raw(d.fd)
+    let r = walk_read(&f, d, b, name)
+    let _ = fd_into_raw(f)
+    r
+}
+
+fn walk_read(f: &Fd, d: &mut WalkDir, b: &mut WalkBuf, name: &mut [u8]) -> Result<Option<DirEnt>, Errno> {
+    if b.owner != d.fd {
+        sys_lseek(f, d.pos, 0)?
+        b.owner = d.fd
+        b.at = 0
+        b.len = 0
+    }
+    if b.at >= b.len {
+        let n = sys_getdents64(f, &mut b.buf)?
+        if n == 0 {
+            return Ok(None)
+        }
+        b.at = 0
+        b.len = n
+    }
+    // struct linux_dirent64: d_ino 8, d_off 8, d_reclen 2, d_type 1, d_name
+    var off: u64 = 0
+    var k: usize = 8
+    while k > 0 {
+        k -= 1
+        off = off << 8 | b.buf[b.at + 8 + k] as u64
+    }
+    let rec = b.buf[b.at + 16] as usize | (b.buf[b.at + 17] as usize) << 8
+    let kind = b.buf[b.at + 18]
+    var i: usize = 0
+    while b.at + 19 + i < b.len && b.buf[b.at + 19 + i] != 0 {
+        if i < name.len() {
+            name[i] = b.buf[b.at + 19 + i]
+        }
+        i += 1
+    }
+    b.at += rec
+    d.pos = off as i64
+    Ok(Some(DirEnt { len: if i < name.len() { i } else { name.len() }, kind: kind }))
+}
+
+pub fn walk_close(d: WalkDir, b: &mut WalkBuf) {
+    if b.owner == d.fd {
+        b.owner = -1
+    }
+    close_raw(d.fd)
 }
 
 // ---- maps -------------------------------------------------------------------
@@ -395,11 +690,12 @@ const SIGCHLD_FLAG: u64 = 17
 // Starts the program at path (NUL-terminated) with argv and envp, the
 // addresses of NULL-terminated arrays of string addresses; stdin, stdout
 // and stderr are descriptors the child gets as its 0, 1 and 2 (-1: the
-// parent's). Gives the child's process id: a fork, which in the child puts
-// the descriptors in place and calls execve; an execve that fails writes
+// parent's); with has_cwd, in the directory cwd (NUL-terminated). Gives
+// the child's process id: a fork, which in the child puts the descriptors
+// in place, changes to cwd and calls execve; an execve that fails writes
 // its errno into a close-on-exec pipe the parent reads (nothing comes when
 // it succeeds, the pipe closing with the exec).
-pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32) -> Result<i32, Errno> {
+pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool) -> Result<i32, Errno> {
     var ep: [i32; 2] = [0; 2]
     pipe(&mut ep)?
     let pid = match sys_clone(SIGCHLD_FLAG, 0, 0, 0, 0) {
@@ -411,7 +707,7 @@ pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i3
         }
     }
     if pid == 0 {
-        child(path, argv, envp, stdin, stdout, stderr, ep[1])
+        child(path, argv, envp, stdin, stdout, stderr, cwd, has_cwd, ep[1])
     }
     close_raw(ep[1])
     var b: [u8; 4] = [0; 4]
@@ -456,13 +752,22 @@ fn onto(fd: i32, to: i32) {
 }
 
 // The child's side of start_process: it never returns.
-fn child(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, ep: i32) -> never {
+fn child(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool, ep: i32) -> never {
     onto(stdin, 0)
     onto(stdout, 1)
     onto(stderr, 2)
-    let code = match sys_execve(path, argv, envp) {
-        Ok(_) => 0,
-        Err(e) => e.code,
+    var code: i32 = 0
+    if has_cwd {
+        match sys_chdir(cwd) {
+            Ok(_) => {}
+            Err(e) => { code = e.code }
+        }
+    }
+    if code == 0 {
+        code = match sys_execve(path, argv, envp) {
+            Ok(_) => 0,
+            Err(e) => e.code,
+        }
     }
     let b: [u8; 4] = [code as u8, (code >> 8) as u8, (code >> 16) as u8, (code >> 24) as u8]
     let w = fd_from_raw(ep)
@@ -483,6 +788,22 @@ pub fn waitpid(pid: i32) -> Result<i32, Errno> {
         }
     }
 }
+
+// The child pid's wait status when it has ended, None while it runs
+// (WNOHANG).
+pub fn try_waitpid(pid: i32) -> Result<Option<i32>, Errno> {
+    var status: i32 = 0
+    loop {
+        match sys_wait4(pid, &mut status, 1, 0) {
+            Ok(r) => return if r == 0 { Ok(None) } else { Ok(Some(status)) },
+            Err(e) => if e.code == EINTR { continue } else { return Err(e) },
+        }
+    }
+}
+
+// A descriptor that becomes readable when the child pid ends (pidfd_open,
+// Linux 5.3 and later; close-on-exec as every pidfd is).
+pub fn child_fd(pid: i32) -> Result<Fd, Errno> { sys_pidfd_open(pid, 0) }
 
 // ---- signals --------------------------------------------------------------------
 

@@ -1,8 +1,12 @@
 // gyr: check
 // os.clock (docs/os.md §6): the monotonic clock never goes back, a sleep
 // of 20 ms is at least that, the wall clock is past 2024, and the CPU
-// time of a sleep is far below it. Run by ../../run.sh through `gyr test`.
+// time of a sleep is far below it; its readings are std.time's, and the
+// local time follows TZ (a POSIX rule, a zone's name, UTC). Run by
+// ../../run.sh through `gyr test`.
 use os.clock
+use os.env
+use std.time
 
 #[test]
 fn the_monotonic_clock_never_goes_back() {
@@ -48,4 +52,42 @@ fn instants_in_order() {
     clock.sleep(2.ms())
     let b = clock.now()
     assert(clock.between(&a, &b) >= 2.ms())
+}
+
+#[test]
+fn the_wall_clock_as_std_time_s() {
+    let ts = clock.timestamp()
+    assert(ts.secs > 1_704_067_200)
+    let w = clock.wall()
+    assert(w.year >= 2025 && w.offset_minutes == 0)
+    let back = time.to_timestamp(clock.civil(1_709_164_800 * 1_000_000_000)).unwrap()
+    assert(back.secs == 1_709_164_800)
+}
+
+// Each test is a process of its own, so that the zone TZ names is read
+// afresh (once, on the first local time).
+#[test]
+fn a_posix_rule_in_tz() {
+    env.set("TZ", "EST5EDT,M3.2.0,M11.1.0").unwrap()
+    assert(clock.local_offset_at(time.from_unix_secs(1_704_067_200)) == -300)   // 2024-01-01
+    assert(clock.local_offset_at(time.from_unix_secs(1_719_792_000)) == -240)   // 2024-07-01
+    let l = clock.to_local(time.from_unix_secs(1_719_792_000))
+    assert(l.year == 2024 && l.month == 6 && l.day == 30 && l.hour == 20 && l.offset_minutes == -240)
+    let n = clock.local()
+    assert(n.offset_minutes == clock.local_offset())
+}
+
+#[test]
+fn a_zone_s_name_in_tz() {
+    env.set("TZ", "Australia/Sydney").unwrap()
+    // the database may be missing (a bare container): then it is UTC
+    let jan = clock.local_offset_at(time.from_unix_secs(1_704_067_200))
+    let jul = clock.local_offset_at(time.from_unix_secs(1_719_792_000))
+    assert((jan == 660 && jul == 600) || (jan == 0 && jul == 0))
+}
+
+#[test]
+fn utc_in_tz() {
+    env.set("TZ", "UTC0").unwrap()
+    assert(clock.local_offset() == 0)
 }

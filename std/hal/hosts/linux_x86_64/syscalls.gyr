@@ -73,8 +73,15 @@ pub const SYS_io_uring_setup: u32 = 425
 pub const SYS_io_uring_enter: u32 = 426
 pub const SYS_io_uring_register: u32 = 427
 pub const SYS_clone3: u32 = 435
+pub const SYS_flock: u32 = 73
+pub const SYS_ftruncate: u32 = 77
+pub const SYS_symlinkat: u32 = 266
+pub const SYS_readlinkat: u32 = 267
+pub const SYS_fchmodat: u32 = 268
+pub const SYS_ppoll: u32 = 271
+pub const SYS_pidfd_open: u32 = 434
 
-pub const SYSCALLS: [Syscall; 70] = [
+pub const SYSCALLS: [Syscall; 77] = [
     Syscall { name: "read", nr: SYS_read, args: 3 },
     Syscall { name: "write", nr: SYS_write, args: 3 },
     Syscall { name: "open", nr: SYS_open, args: 3 },
@@ -145,6 +152,13 @@ pub const SYSCALLS: [Syscall; 70] = [
     Syscall { name: "io_uring_enter", nr: SYS_io_uring_enter, args: 6 },
     Syscall { name: "io_uring_register", nr: SYS_io_uring_register, args: 4 },
     Syscall { name: "clone3", nr: SYS_clone3, args: 2 },
+    Syscall { name: "flock", nr: SYS_flock, args: 2 },
+    Syscall { name: "ftruncate", nr: SYS_ftruncate, args: 2 },
+    Syscall { name: "symlinkat", nr: SYS_symlinkat, args: 3 },
+    Syscall { name: "readlinkat", nr: SYS_readlinkat, args: 4 },
+    Syscall { name: "fchmodat", nr: SYS_fchmodat, args: 3 },
+    Syscall { name: "ppoll", nr: SYS_ppoll, args: 5 },
+    Syscall { name: "pidfd_open", nr: SYS_pidfd_open, args: 2 },
 ]
 
 // open(2)'s O_DIRECTORY, the one flag std.os uses whose value differs
@@ -264,3 +278,19 @@ pub fn epoll_data(e: &EpollEvent) -> u64 {
 #[intrinsic] pub fn sys_getcwd(buf: &mut [u8]) -> Result<usize, Errno>
 #[intrinsic] pub fn sys_renameat(olddirfd: i32, oldpath: &u8, newdirfd: i32, newpath: &u8) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_chdir(path: &u8) -> Result<u32, Errno>
+// std.os's metadata, links, modes, locks, lengths, two pipes waited on at
+// once and a child's exit as a descriptor (docs/os.md §4, §6). statx's
+// buf is a struct statx (256 bytes, one layout on every architecture:
+// stx_mode at 28, stx_size at 40, stx_mtime at 112); flags
+// AT_SYMLINK_NOFOLLOW 0x100, AT_EMPTY_PATH 0x1000. readlinkat gives the
+// bytes it wrote (no NUL). ppoll's fds are struct pollfd records (int fd,
+// short events, short revents), its timeout a struct timespec's address
+// (0: none).
+#[intrinsic] pub fn sys_statx(dirfd: i32, path: &u8, flags: i32, mask: u32, buf: &mut [u8; 256]) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_symlinkat(target: &u8, dirfd: i32, link: &u8) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_readlinkat(dirfd: i32, path: &u8, buf: &mut [u8]) -> Result<usize, Errno>
+#[intrinsic] pub fn sys_fchmodat(dirfd: i32, path: &u8, mode: u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_flock(fd: &Fd, op: i32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_ftruncate(fd: &Fd, len: i64) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_ppoll(fds: &mut [u8; 16], nfds: u64, timeout: usize, sigmask: usize, size: usize) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_pidfd_open(pid: i32, flags: u32) -> Result<Fd, Errno>

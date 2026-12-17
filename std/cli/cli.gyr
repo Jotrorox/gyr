@@ -1,0 +1,340 @@
+// std.cli: a command line read one argument at a time, with no heap: short
+// options (-v; -abc as -a -b -c; a value as -ofile or -o file), long ones
+// (--verbose; a value as --out=file or --out file), "--" (all after it
+// are values), and values: the arguments that are no options (a
+// subcommand, files). The program decides what each option means and
+// whether it takes a value, so the parser needs no table of them:
+//
+//     var p = cli.from_env()                    // the program's arguments
+//     while let Some(a) = cli.next(&mut p)? {
+//         match a {
+//             cli.Arg.Short(b'v') => verbose = true,
+//             cli.Arg.Short(b'o') => out = cli.value(&mut p)?,     // -o FILE
+//             cli.Arg.Long => {
+//                 if cli.is(&p, "out") { out = cli.value(&mut p)? }   // --out FILE
+//                 else { return Err(cli.Error.Unknown) }
+//             }
+//             cli.Arg.Value => files.push(cli.text(&p)),
+//             _ => return Err(cli.Error.Unknown),
+//         }
+//     }
+//
+// A subcommand is a Value the program matches (cli.is(&p, "build")) and
+// then goes on with the same parser. cli.parse reads a list instead (a
+// test's, a config line's), on any target; from_env reads os.env's
+// arguments on a host (argument 0, the program, left out) and none on a
+// part. A -digit (-1) counts as a value, not an option, when it starts
+// an argument, so negative numbers pass as values. A lone "-" is a value
+// (standard input, by custom).
+
+// What next found.
+pub enum Arg {
+    // -c, one of a cluster: the option's byte
+    Short(u8),
+    // --name: name(&p) and is(&p, "…") say which
+    Long,
+    // an argument that is no option: text(&p)
+    Value,
+}
+
+pub enum Error {
+    // value: the option takes a value and none came
+    MissingValue,
+    // next: the last option was given a value (--flag=x) it did not take
+    UnexpectedValue,
+    // an argument longer than ARG_MAX
+    TooLong,
+    // the program's own: an option it does not know
+    Unknown,
+    // the program's own: a value it cannot use (cli.parse_u32's)
+    BadValue,
+}
+
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.MissingValue => "an option is missing its value",
+        Error.UnexpectedValue => "an option was given a value it does not take",
+        Error.TooLong => "an argument is too long",
+        Error.Unknown => "unknown option",
+        Error.BadValue => "invalid value",
+    }
+}
+
+// The longest argument (an option with its value, or a value).
+pub const ARG_MAX: usize = 4096
+
+const NO_LIST: [&[u8]; 0] = []
+
+// A command line being read: the list it reads (or the program's own
+// arguments), where it is, and the argument it is in, copied.
+pub struct Parser {
+    list: &[&[u8]],
+    os: bool,
+    next_i: usize,       // the next argument's index
+    cur: [u8; 4096],     // the argument being read
+    cur_len: usize,
+    short_at: usize,     // in a cluster: the next short option's index in cur (0: none)
+    name_at: usize,      // the last option's name: cur[name_at..name_end]
+    name_end: usize,
+    val_at: usize,       // the value given with it (--x=v, -ov): cur[val_at..cur_len]
+    has_val: bool,       // a long option's =value, not taken yet
+    last: u8,            // what next gave last: 0 nothing, 1 Short, 2 Long, 3 Value
+    rest: bool,          // after "--": all values
+}
+
+fn new_parser(list: &[&[u8]], os: bool, first: usize) -> Parser {
+    Parser {
+        list: list,
+        os: os,
+        next_i: first,
+        cur: [0; 4096],
+        cur_len: 0,
+        short_at: 0,
+        name_at: 0,
+        name_end: 0,
+        val_at: 0,
+        has_val: false,
+        last: 0,
+        rest: false,
+    }
+}
+
+// The arguments in list, all of them (no program name to skip).
+pub fn parse(list: &[&[u8]]) -> Parser { new_parser(list, false, 0) }
+
+// The program's own arguments, argument 0 (its name) left out: os.env's
+// on a host, none on a part.
+pub fn from_env() -> Parser { new_parser(&NO_LIST, true, 1) }
+
+fn count(p: &Parser) -> usize { if p.os { os_count() } else { p.list.len() } }
+
+// Argument i into p.cur: false when it is longer than ARG_MAX.
+fn load(p: &mut Parser, i: usize) -> bool {
+    if p.os {
+        match os_arg_len(i) {
+            Some(n) => {
+                if n > ARG_MAX {
+                    return false
+                }
+            }
+            None => return false,
+        }
+        match os_arg(i, &mut p.cur) {
+            Some(n) => {
+                p.cur_len = n
+                true
+            }
+            None => false,
+        }
+    } else {
+        let a = p.list[i]
+        if a.len() > ARG_MAX {
+            return false
+        }
+        var k: usize = 0
+        while k < a.len() {
+            p.cur[k] = a[k]
+            k += 1
+        }
+        p.cur_len = a.len()
+        true
+    }
+}
+
+fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+// The next option or value, None after the last. UnexpectedValue when the
+// long option before was given a value (--flag=x) that value did not take.
+pub fn next(p: &mut Parser) -> Result<Option<Arg>, Error> {
+    if p.has_val {
+        p.has_val = false
+        p.last = 0
+        return Err(Error.UnexpectedValue)
+    }
+    if p.short_at > 0 {
+        // the cluster's next option
+        let at = p.short_at
+        let b = p.cur[at]
+        p.name_at = at
+        p.name_end = at + 1
+        p.short_at = if at + 1 < p.cur_len { at + 1 } else { 0 }
+        p.val_at = at + 1
+        p.last = 1
+        return Ok(Some(Arg.Short(b)))
+    }
+    loop {
+        if p.next_i >= count(p) {
+            p.last = 0
+            return Ok(None)
+        }
+        let i = p.next_i
+        p.next_i += 1
+        if !load(p, i) {
+            p.last = 0
+            return Err(Error.TooLong)
+        }
+        let n = p.cur_len
+        if p.rest || n < 2 || p.cur[0] != 45 || is_digit(p.cur[1]) {
+            p.last = 3
+            return Ok(Some(Arg.Value))
+        }
+        if p.cur[1] == 45 {
+            if n == 2 {
+                // "--": the rest are values
+                p.rest = true
+                continue
+            }
+            // --name or --name=value
+            var e: usize = 2
+            while e < n && p.cur[e] != 61 {
+                e += 1
+            }
+            p.name_at = 2
+            p.name_end = e
+            if e < n {
+                p.has_val = true
+                p.val_at = e + 1
+            }
+            p.last = 2
+            return Ok(Some(Arg.Long))
+        }
+        // -c, or the first of a cluster -abc
+        p.name_at = 1
+        p.name_end = 2
+        p.short_at = if n > 2 { 2 } else { 0 }
+        p.val_at = 2
+        p.last = 1
+        return Ok(Some(Arg.Short(p.cur[1])))
+    }
+}
+
+// The value of the option next gave last: given with it (--out=file;
+// -ofile or -o=file: the rest of the cluster), else the next argument
+// whatever it is (--out -file passes "-file"). MissingValue when there is
+// none.
+pub fn value(p: &mut Parser) -> Result<&[u8], Error> {
+    if p.has_val {
+        p.has_val = false
+        return Ok(&p.cur[p.val_at..p.cur_len])
+    }
+    if p.last == 1 && p.short_at > 0 {
+        // the rest of the cluster
+        p.short_at = 0
+        var at = p.val_at
+        if at < p.cur_len && p.cur[at] == 61 {
+            at += 1
+        }
+        return Ok(&p.cur[at..p.cur_len])
+    }
+    if p.next_i >= count(p) {
+        return Err(Error.MissingValue)
+    }
+    let i = p.next_i
+    p.next_i += 1
+    if !load(p, i) {
+        return Err(Error.TooLong)
+    }
+    p.last = 3
+    Ok(&p.cur[0..p.cur_len])
+}
+
+// The value given with the option next gave last (--color=always), if
+// any: an option whose value may be left out takes it this way, and the
+// argument after it stays an argument.
+pub fn optional_value(p: &mut Parser) -> Option<&[u8]> {
+    if p.has_val {
+        p.has_val = false
+        return Some(&p.cur[p.val_at..p.cur_len])
+    }
+    None
+}
+
+// The name of the option next gave last: a long one's without its dashes
+// (and its =value), a short one's byte.
+pub fn name(p: &Parser) -> &[u8] { &p.cur[p.name_at..p.name_end] }
+
+// The value next gave last (or value took from the next argument).
+pub fn text(p: &Parser) -> &[u8] { &p.cur[0..p.cur_len] }
+
+fn eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    var i: usize = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+// a and b hold the same bytes.
+pub fn str_eq(a: &[u8], b: &[u8]) -> bool { eq(a, b) }
+
+// The option next gave last is --s (or -s), or the value it gave is s.
+pub fn is(p: &Parser, s: &[u8]) -> bool {
+    if p.last == 1 || p.last == 2 {
+        return eq(name(p), s)
+    }
+    if p.last == 3 {
+        return eq(text(p), s)
+    }
+    false
+}
+
+// The arguments not read yet, how many.
+pub fn remaining(p: &Parser) -> usize { count(p) - p.next_i }
+
+// An unsigned number as an option's value: BadValue when it is none.
+pub fn parse_u32(s: &[u8]) -> Result<u32, Error> {
+    if s.len() == 0 || s.len() > 10 {
+        return Err(Error.BadValue)
+    }
+    var v: u64 = 0
+    for b in s {
+        if !is_digit(b) {
+            return Err(Error.BadValue)
+        }
+        v = v * 10 + (b - 48) as u64
+    }
+    if v > 0xFFFF_FFFF {
+        return Err(Error.BadValue)
+    }
+    Ok(v as u32)
+}
+
+// A signed number as an option's value: BadValue when it is none.
+pub fn parse_i64(s: &[u8]) -> Result<i64, Error> {
+    var neg = false
+    var at: usize = 0
+    if s.len() > 0 && (s[0] == 45 || s[0] == 43) {
+        neg = s[0] == 45
+        at = 1
+    }
+    if at == s.len() || s.len() - at > 19 {
+        return Err(Error.BadValue)
+    }
+    var v: u64 = 0
+    while at < s.len() {
+        if !is_digit(s[at]) {
+            return Err(Error.BadValue)
+        }
+        v = v * 10 + (s[at] - 48) as u64
+        at += 1
+    }
+    if neg {
+        if v > 0x8000_0000_0000_0000 {
+            return Err(Error.BadValue)
+        }
+        if v == 0x8000_0000_0000_0000 {
+            return Ok(-0x7FFF_FFFF_FFFF_FFFF - 1)
+        }
+        return Ok(0 - v as i64)
+    }
+    if v > 0x7FFF_FFFF_FFFF_FFFF {
+        return Err(Error.BadValue)
+    }
+    Ok(v as i64)
+}

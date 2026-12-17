@@ -21,6 +21,7 @@ pub const O_RDONLY: i32 = 0
 pub const O_WRONLY: i32 = 1
 pub const O_RDWR: i32 = 2
 pub const O_CREAT: i32 = 0x40
+pub const O_EXCL: i32 = 0x80
 pub const O_TRUNC: i32 = 0x200
 pub const O_APPEND: i32 = 0x400
 pub const O_NONBLOCK: i32 = 0x800
@@ -48,6 +49,9 @@ pub const ENOSPC: i32 = 28
 pub const EROFS: i32 = 30
 pub const EPIPE: i32 = 32
 pub const ERANGE: i32 = 34
+pub const ENOSYS: i32 = 38
+pub const ENAMETOOLONG: i32 = 36
+pub const ELOOP: i32 = 40
 pub const ENOTEMPTY: i32 = 39
 pub const EADDRINUSE: i32 = 98
 pub const ECONNRESET: i32 = 104
@@ -65,6 +69,34 @@ pub const DT_DIR: u8 = 4
 pub const DT_REG: u8 = 8
 pub const DT_LNK: u8 = 10
 
+// lseek(2)'s whence (SetFilePointerEx's methods have the same numbers),
+// and flock(2)'s operations, made with LockFileEx.
+pub const SEEK_SET: i32 = 0
+pub const SEEK_CUR: i32 = 1
+pub const SEEK_END: i32 = 2
+pub const LOCK_SH: i32 = 1
+pub const LOCK_EX: i32 = 2
+pub const LOCK_NB: i32 = 4
+pub const LOCK_UN: i32 = 8
+
+// st_mode's file types, as stat makes them of a file's attributes.
+pub const S_IFMT: u32 = 0xF000
+pub const S_IFREG: u32 = 0x8000
+pub const S_IFDIR: u32 = 0x4000
+pub const S_IFLNK: u32 = 0xA000
+
+// PATH's separator, what a program's file name ends in, and the variable
+// that names the home directory.
+pub const PATH_LIST_SEP: u8 = 59
+pub const EXE_SUFFIX: &[u8] = ".exe"
+pub const HOME_VAR: &[u8] = "USERPROFILE"
+
+// Whether starting a program looks for it in PATH by itself
+// (CreateProcessW does), and whether the environment's names are told
+// apart by case (not on Windows).
+pub const SEARCHES_PATH: bool = true
+pub const ENV_FOLD: bool = true
+
 // CreateFileW's access, sharing, dispositions and flags (winnt.h, fileapi.h).
 const GENERIC_READ: u32 = 0x8000_0000
 const GENERIC_WRITE: u32 = 0x4000_0000
@@ -72,6 +104,7 @@ const FILE_APPEND_DATA: u32 = 0x0004
 const FILE_READ_ATTRIBUTES: u32 = 0x0080
 const SYNCHRONIZE: u32 = 0x0010_0000
 const SHARE_ALL: u32 = 7   // FILE_SHARE_READ | WRITE | DELETE: a file may be removed while open
+const CREATE_NEW: u32 = 1
 const CREATE_ALWAYS: u32 = 2
 const OPEN_EXISTING: u32 = 3
 const OPEN_ALWAYS: u32 = 4
@@ -80,6 +113,8 @@ const FILE_ATTRIBUTE_NORMAL: u32 = 0x80
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000
+const FILE_ATTRIBUTE_READONLY: u32 = 0x1
 const INVALID_ATTRIBUTES: u32 = 0xFFFF_FFFF
 const FILE_CURRENT: u32 = 1
 const FILE_BEGIN: u32 = 0
@@ -186,7 +221,8 @@ pub fn open(path: &u8, flags: i32, mode: u32) -> Result<Fd, Errno> {
     }
     let creat = flags & O_CREAT != 0
     let trunc = flags & O_TRUNC != 0
-    let disp = if creat && trunc { CREATE_ALWAYS } else if creat { OPEN_ALWAYS } else if trunc { TRUNCATE_EXISTING } else { OPEN_EXISTING }
+    let excl = flags & O_EXCL != 0
+    let disp = if creat && excl { CREATE_NEW } else if creat && trunc { CREATE_ALWAYS } else if creat { OPEN_ALWAYS } else if trunc { TRUNCATE_EXISTING } else { OPEN_EXISTING }
     let fl = if flags & O_DIRECTORY != 0 { FILE_FLAG_BACKUP_SEMANTICS } else { FILE_ATTRIBUTE_NORMAL }
     let h = sys_CreateFileW(&w.w[0], access, SHARE_ALL, 0, disp, fl, 0)
     if h == -1 {
@@ -450,6 +486,379 @@ pub fn file_mtime(fd: &Fd) -> Result<u64, Errno> {
     Ok((t - epoch) * 100)
 }
 
+// What stat gives: the file type (S_IF*: a directory, a link, else a
+// regular file), the permission bits (0444 when read-only, else 0666;
+// 0111 more for a directory), the size, and when it was last written (ns
+// since 1970; 0 before it).
+pub struct Stat {
+    pub fmt: u32,
+    pub perm: u32,
+    pub size: u64,
+    pub mtime: u64,
+}
+
+const FILETIME_1970: u64 = 116_444_736_000_000_000
+
+fn stat_of(attrs: u32, link: bool, size_hi: u32, size_lo: u32, mt_lo: u32, mt_hi: u32) -> Stat {
+    let dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0
+    let fmt = if link { S_IFLNK } else if dir { S_IFDIR } else { S_IFREG }
+    var perm: u32 = if attrs & FILE_ATTRIBUTE_READONLY != 0 { 0x124 } else { 0x1B6 }
+    if dir {
+        perm |= 0x49
+    }
+    let t = (mt_hi as u64) << 32 | mt_lo as u64
+    Stat {
+        fmt: fmt,
+        perm: perm,
+        size: (size_hi as u64) << 32 | size_lo as u64,
+        mtime: if t < FILETIME_1970 { 0 } else { (t - FILETIME_1970) * 100 },
+    }
+}
+
+fn info_of(h: i64) -> Result<Stat, Errno> {
+    var i: [u32; 13] = [0; 13]
+    if sys_GetFileInformationByHandle(h, &mut i) == 0 {
+        return Err(last_errno())
+    }
+    Ok(stat_of(i[0], false, i[8], i[9], i[5], i[6]))
+}
+
+// The file at path: followed when it is a link (follow: through a handle
+// of it), else the link (its attributes, a reparse point a link).
+pub fn stat(path: &u8, follow: bool) -> Result<Stat, Errno> {
+    let w = wide(path)?
+    if follow {
+        let h = sys_CreateFileW(&w.w[0], FILE_READ_ATTRIBUTES, SHARE_ALL, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0)
+        if h == -1 {
+            return Err(last_errno())
+        }
+        let r = info_of(h)
+        let _ = sys_CloseHandle(h)
+        return r
+    }
+    var d: [u32; 9] = [0; 9]
+    if sys_GetFileAttributesExW(&w.w[0], 0, &mut d) == 0 {
+        return Err(last_errno())
+    }
+    Ok(stat_of(d[0], d[0] & FILE_ATTRIBUTE_REPARSE_POINT != 0, d[7], d[8], d[5], d[6]))
+}
+
+pub fn fstat(fd: &Fd) -> Result<Stat, Errno> { info_of(handle(fd)) }
+
+// The file's position moved (whence SEEK_*): where it is now.
+pub fn lseek(fd: &Fd, off: i64, whence: i32) -> Result<u64, Errno> {
+    var p: i64 = 0
+    if sys_SetFilePointerEx(handle(fd), off, host.addr_of(&p), whence as u32) == 0 {
+        return Err(last_errno())
+    }
+    Ok(p as u64)
+}
+
+// The file cut or grown to len (SetEndOfFile at len), its position kept.
+pub fn ftruncate(fd: &Fd, len: u64) -> Result<(), Errno> {
+    let h = handle(fd)
+    let at = position(h)
+    if sys_SetFilePointerEx(h, len as i64, 0, FILE_BEGIN) == 0 {
+        return Err(last_errno())
+    }
+    let ok = sys_SetEndOfFile(h)
+    let e = sys_GetLastError()
+    let _ = sys_SetFilePointerEx(h, at, 0, FILE_BEGIN)
+    if ok == 0 {
+        return Err(errno_of(e))
+    }
+    Ok(())
+}
+
+// A link at link to target (CreateSymbolicLinkW: a directory's link when
+// target names a directory; unprivileged where the system allows it, in
+// developer mode; else EACCES). Its separators become backslashes, which
+// a relative link needs.
+pub fn symlink(target: &u8, link: &u8) -> Result<(), Errno> {
+    var wt = wide(target)?
+    let wl = wide(link)?
+    var i: usize = 0
+    while i < 1024 && wt.w[i] != 0 {
+        if wt.w[i] == 47 {
+            wt.w[i] = 92
+        }
+        i += 1
+    }
+    // a relative target is the link's directory's: what it names there
+    let tn = wlen(&wt)
+    let rooted = tn > 0 && (wt.w[0] == 92 || (tn > 1 && wt.w[1] == 58))
+    var at = WPath { w: [0; 1030] }
+    var k: usize = 0
+    if !rooted {
+        var sep: usize = 0
+        var j: usize = 0
+        while j < 1024 && wl.w[j] != 0 {
+            if wl.w[j] == 47 || wl.w[j] == 92 {
+                sep = j + 1
+            }
+            j += 1
+        }
+        while k < sep {
+            at.w[k] = wl.w[k]
+            k += 1
+        }
+    }
+    var t: usize = 0
+    while t < tn && k < 1024 {
+        at.w[k] = wt.w[t]
+        k += 1
+        t += 1
+    }
+    let a = sys_GetFileAttributesW(&at.w[0])
+    var flags: u32 = 2   // SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
+    if a != INVALID_ATTRIBUTES && a & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        flags |= 1   // SYMBOLIC_LINK_FLAG_DIRECTORY
+    }
+    if sys_CreateSymbolicLinkW(&wl.w[0], &wt.w[0], flags) == 0 {
+        return Err(last_errno())
+    }
+    Ok(())
+}
+
+// count UTF-16 units at src as UTF-8 into buf: the bytes (ERANGE when
+// they do not fit).
+fn narrow_n(src: usize, count: usize, buf: &mut [u8]) -> Result<usize, Errno> {
+    if count == 0 {
+        return Ok(0)
+    }
+    var tmp: [u8; 4096] = [0; 4096]
+    let n = sys_WideCharToMultiByte(CP_UTF8, 0, src, count as i32, host.addr_of(&tmp), 4096, 0, 0)
+    if n <= 0 {
+        return Err(Errno { code: ERANGE })
+    }
+    let len = n as usize
+    if len > buf.len() {
+        return Err(Errno { code: ERANGE })
+    }
+    var i: usize = 0
+    while i < len {
+        buf[i] = tmp[i]
+        i += 1
+    }
+    Ok(len)
+}
+
+fn le16(b: &[u8; 16384], at: usize) -> usize { b[at] as usize | (b[at + 1] as usize) << 8 }
+
+// What the link at path holds, into buf: its reparse point's print name
+// (FSCTL_GET_REPARSE_POINT; a junction's too), or EINVAL when path is no
+// link.
+pub fn readlink(path: &u8, buf: &mut [u8]) -> Result<usize, Errno> {
+    let w = wide(path)?
+    let h = sys_CreateFileW(&w.w[0], FILE_READ_ATTRIBUTES, SHARE_ALL, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, 0)
+    if h == -1 {
+        return Err(last_errno())
+    }
+    var rb: [u8; 16384] = [0; 16384]
+    var got: u32 = 0
+    let ok = sys_DeviceIoControl(h, 0x0009_00A8, 0, 0, host.addr_of(&rb), 16384, &mut got, 0)
+    let e = sys_GetLastError()
+    let _ = sys_CloseHandle(h)
+    if ok == 0 {
+        if e == 4390 {   // ERROR_NOT_A_REPARSE_POINT
+            return Err(Errno { code: EINVAL })
+        }
+        return Err(errno_of(e))
+    }
+    let tag = le16(&rb, 0) | le16(&rb, 2) << 16
+    // the path buffer: after the flags of a symlink's, at once in a junction's
+    let base: usize = if tag == 0xA000_000C { 20 } else if tag == 0xA000_0003 { 16 } else { return Err(Errno { code: EINVAL }) }
+    var off = le16(&rb, 12)
+    var len = le16(&rb, 14)
+    if len == 0 {
+        // no print name: the substitute name, less its \??\ prefix
+        off = le16(&rb, 8)
+        len = le16(&rb, 10)
+        if len >= 8 && le16(&rb, base + off) == 92 && le16(&rb, base + off + 2) == 63 && le16(&rb, base + off + 4) == 63 && le16(&rb, base + off + 6) == 92 {
+            off += 8
+            len -= 8
+        }
+    }
+    if base + off + len > got as usize {
+        return Err(Errno { code: EINVAL })
+    }
+    narrow_n(host.addr_of(&rb) + base + off, len / 2, buf)
+}
+
+// The read-only attribute follows the owner's write bit (0200): what a
+// mode means to Windows.
+pub fn chmod(path: &u8, mode: u32) -> Result<(), Errno> {
+    let w = wide(path)?
+    let a = sys_GetFileAttributesW(&w.w[0])
+    if a == INVALID_ATTRIBUTES {
+        return Err(last_errno())
+    }
+    var b = a & 0x31A7   // the attributes SetFileAttributesW takes
+    if mode & 0x80 == 0 {
+        b |= FILE_ATTRIBUTE_READONLY
+    } else {
+        b &= 0xFFFF_FFFE
+    }
+    if b == 0 {
+        b = FILE_ATTRIBUTE_NORMAL
+    }
+    if sys_SetFileAttributesW(&w.w[0], b) == 0 {
+        return Err(last_errno())
+    }
+    Ok(())
+}
+
+// flock(2) over LockFileEx: the whole file's range, shared or exclusive,
+// waiting unless LOCK_NB (then EAGAIN when it is held). As flock, a lock
+// changed from shared to exclusive is let go first.
+pub fn flock(fd: &Fd, op: i32) -> Result<(), Errno> {
+    let h = handle(fd)
+    let ov = overlapped_at(0)
+    if op & LOCK_UN != 0 {
+        if sys_UnlockFileEx(h, 0, 0xFFFF_FFFF, 0xFFFF_FFFF, host.addr_of(&ov)) == 0 {
+            let e = sys_GetLastError()
+            if e != 158 {   // ERROR_NOT_LOCKED
+                return Err(errno_of(e))
+            }
+        }
+        return Ok(())
+    }
+    let _ = sys_UnlockFileEx(h, 0, 0xFFFF_FFFF, 0xFFFF_FFFF, host.addr_of(&ov))
+    var flags: u32 = 0
+    if op & LOCK_EX != 0 {
+        flags |= 2   // LOCKFILE_EXCLUSIVE_LOCK
+    }
+    if op & LOCK_NB != 0 {
+        flags |= 1   // LOCKFILE_FAIL_IMMEDIATELY
+    }
+    let ov2 = overlapped_at(0)
+    if sys_LockFileEx(h, flags, 0, 0xFFFF_FFFF, 0xFFFF_FFFF, host.addr_of(&ov2)) == 0 {
+        let e = sys_GetLastError()
+        if e == 33 {   // ERROR_LOCK_VIOLATION
+            return Err(Errno { code: EAGAIN })
+        }
+        return Err(errno_of(e))
+    }
+    Ok(())
+}
+
+// UTF-16 units w[at..n] as UTF-8 into buf.
+fn narrow_from(w: &[u16; 1024], at: usize, n: usize, buf: &mut [u8]) -> Result<usize, Errno> { narrow_n(host.addr_of(w) + 2 * at, n - at, buf) }
+
+// The path with every link, "." and ".." resolved, into buf: its length
+// (GetFinalPathNameByHandleW of a handle of it, less its \\?\ prefix; a
+// share's \\?\UNC\ is \\ again).
+pub fn realpath(path: &u8, buf: &mut [u8]) -> Result<usize, Errno> {
+    let w = wide(path)?
+    let h = sys_CreateFileW(&w.w[0], 0, SHARE_ALL, 0, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0)
+    if h == -1 {
+        return Err(last_errno())
+    }
+    var wb: [u16; 1024] = [0; 1024]
+    let n = sys_GetFinalPathNameByHandleW(h, &mut wb[0], 1024, 0) as usize
+    let e = sys_GetLastError()
+    let _ = sys_CloseHandle(h)
+    if n == 0 {
+        return Err(errno_of(e))
+    }
+    if n >= 1024 {
+        return Err(Errno { code: ERANGE })
+    }
+    if n >= 8 && wb[0] == 92 && wb[1] == 92 && wb[2] == 63 && wb[3] == 92 && wb[4] == 85 && wb[5] == 78 && wb[6] == 67 && wb[7] == 92 {
+        // \\?\UNC\server\share: \\server\share
+        wb[6] = 92
+        return narrow_from(&wb, 6, n, buf)
+    }
+    if n >= 4 && wb[0] == 92 && wb[1] == 92 && wb[2] == 63 && wb[3] == 92 {
+        return narrow_from(&wb, 4, n, buf)
+    }
+    narrow_from(&wb, 0, n, buf)
+}
+
+// This program's file, into buf (GetModuleFileNameW).
+pub fn exe_path(buf: &mut [u8]) -> Result<usize, Errno> {
+    var wb: [u16; 1024] = [0; 1024]
+    let n = sys_GetModuleFileNameW(0, &mut wb[0], 1024) as usize
+    if n == 0 {
+        return Err(last_errno())
+    }
+    if n >= 1024 {
+        return Err(Errno { code: ERANGE })
+    }
+    narrow_from(&wb, 0, n, buf)
+}
+
+// The temporary directory (GetTempPathW: TMP, TEMP, USERPROFILE, then the
+// Windows directory), less its last backslash: its length in buf, 0 when
+// there is none.
+pub fn temp_dir(buf: &mut [u8]) -> usize {
+    var wb: [u16; 1024] = [0; 1024]
+    var n = sys_GetTempPathW(1024, &mut wb[0]) as usize
+    if n == 0 || n >= 1024 {
+        return 0
+    }
+    if n > 3 && (wb[n - 1] == 92 || wb[n - 1] == 47) {
+        n -= 1
+    }
+    match narrow_from(&wb, 0, n, buf) {
+        Ok(k) => k,
+        Err(_) => 0,
+    }
+}
+
+// The local offset from UTC at unix, in seconds east, by the system's
+// time zone and its daylight rules for that year
+// (SystemTimeToTzSpecificLocalTime): None before 1601.
+pub fn tz_offset(unix: i64) -> Option<i32> {
+    if unix < -11_644_473_600 {
+        return None
+    }
+    let ft = (unix + 11_644_473_600) as u64 * 10_000_000
+    var st: [u16; 8] = [0; 8]
+    var lt: [u16; 8] = [0; 8]
+    var lft: u64 = 0
+    if sys_FileTimeToSystemTime(&ft, &mut st) == 0 {
+        return None
+    }
+    if sys_SystemTimeToTzSpecificLocalTime(0, &st, &mut lt) == 0 {
+        return None
+    }
+    if sys_SystemTimeToFileTime(&lt, &mut lft) == 0 {
+        return None
+    }
+    Some(((lft as i64 - ft as i64) / 10_000_000) as i32)
+}
+
+// Waits until fds[0] or fds[1] (-1: none), pipes' read ends, can be read
+// or have ended: bit i set for each that can. Anonymous pipes have no
+// readiness to wait on: PeekNamedPipe looks into each, and the thread
+// sleeps a millisecond between looks.
+pub fn poll_read(fds: &[i32; 2]) -> Result<u8, Errno> {
+    if fds[0] < 0 && fds[1] < 0 {
+        return Ok(0)
+    }
+    loop {
+        var bits: u8 = 0
+        var i: usize = 0
+        while i < 2 {
+            if fds[i] >= 0 {
+                let f = fd_from_raw(fds[i])
+                let h = handle_of(&f)
+                let _ = fd_into_raw(f)
+                var avail: u32 = 0
+                if sys_PeekNamedPipe(h, 0, 0, 0, &mut avail, 0) == 0 || avail > 0 {
+                    bits |= 1 << i as u8
+                }
+            }
+            i += 1
+        }
+        if bits != 0 {
+            return Ok(bits)
+        }
+        sys_Sleep(1)
+    }
+}
+
 // ---- directories ------------------------------------------------------------
 
 // A directory being read: FindFirstFileW's search handle and the entry it
@@ -525,6 +934,46 @@ pub fn dir_close(d: DirStream) -> Result<(), Errno> {
         return Err(last_errno())
     }
     Ok(())
+}
+
+// A directory os.dir's walker reads: a plain value (the walker, which is
+// affine, closes each): its search handle, and whether the entry
+// FindFirstFileW gave is still to come. The walker's directories share one
+// WIN32_FIND_DATAW; the walker reads a directory's first entry at once
+// after opening it, before any other directory's.
+pub struct WalkDir {
+    h: i64,
+    first: bool,
+}
+
+pub struct WalkBuf {
+    data: FindData,
+}
+
+pub fn walk_buf() -> WalkBuf { WalkBuf { data: find_blank() } }
+
+// A level not open yet.
+pub fn walk_none() -> WalkDir { WalkDir { h: -1, first: false } }
+
+pub fn walk_open(path: &u8, b: &mut WalkBuf) -> Result<WalkDir, Errno> {
+    let DirStream { h, first, data } = dir_open(path)?
+    b.data = data
+    Ok(WalkDir { h: h, first: first })
+}
+
+pub fn walk_next(d: &mut WalkDir, b: &mut WalkBuf, name: &mut [u8]) -> Result<Option<DirEnt>, Errno> {
+    var s = DirStream { h: d.h, first: d.first, data: b.data }
+    let r = dir_next(&mut s, name)
+    let DirStream { h: _, first, data } = s
+    d.first = first
+    b.data = data
+    r
+}
+
+pub fn walk_close(d: WalkDir, b: &mut WalkBuf) {
+    if d.h != -1 {
+        let _ = sys_FindClose(d.h)
+    }
 }
 
 // ---- maps -------------------------------------------------------------------
@@ -818,14 +1267,17 @@ fn std_handle(fd: i32, which: i32) -> i64 {
 
 // Starts the program at path with argv (the address of a NULL-terminated
 // array of string addresses; argument 0 is path) as its command line;
-// envp is not used: the child gets this program's environment, as on the
-// other hosts. stdin, stdout and stderr are handles the child gets as its
-// standard ones (-1: this program's), inherited for the call alone. The
+// envp, when it is not 0, the address of a NULL-terminated array of
+// NAME=VALUE strings (UTF-8) the child's environment is made of (a
+// UTF-16 block), else the child gets this program's. With has_cwd it
+// starts in the directory cwd. stdin, stdout and stderr are handles the
+// child gets as its standard ones (-1: this program's), inherited for the
+// call alone. The
 // program is found as CreateProcessW finds the command line's first word
 // (the directory of this program, the system's, then PATH, with .exe
 // added). Gives the child's process id; its process handle is kept for
 // waitpid.
-pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32) -> Result<i32, Errno> {
+pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool) -> Result<i32, Errno> {
     var slot: usize = 0
     while slot < CHILDREN_MAX && CHILDREN[slot].pid != 0 {
         slot += 1
@@ -856,6 +1308,16 @@ pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i3
     if sys_MultiByteToWideChar(CP_UTF8, 0, host.addr_of(&cmd), -1, host.addr_of(&wcmd), 8192) <= 0 {
         return Err(Errno { code: EINVAL })
     }
+    var wdir = WPath { w: [0; 1030] }
+    if has_cwd {
+        wdir = wide(cwd)?
+    }
+    var block: [u16; 32768] = [0; 32768]
+    if envp != 0 {
+        if !env_block(envp, &mut block) {
+            return Err(Errno { code: E2BIG })
+        }
+    }
     let hin = std_handle(stdin, -10)
     let hout = std_handle(stdout, -11)
     let herr = std_handle(stderr, -12)
@@ -864,7 +1326,9 @@ pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i3
     let _ = sys_SetHandleInformation(herr, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
     let si = StartupInfo { cb: 104, reserved: 0, desktop: 0, title: 0, x: 0, y: 0, xsize: 0, ysize: 0, xchars: 0, ychars: 0, fill: 0, flags: STARTF_USESTDHANDLES, show: 0, reserved2: 0, reserved3: 0, stdin: hin, stdout: hout, stderr: herr }
     var pi = ProcessInfo { process: 0, thread: 0, pid: 0, tid: 0 }
-    let ok = sys_CreateProcessW(0, &mut wcmd[0], 0, 0, 1, CREATE_UNICODE_ENVIRONMENT, 0, 0, &si, &mut pi)
+    let env_at = if envp != 0 { host.addr_of(&block) } else { 0 }
+    let dir_at = if has_cwd { host.addr_of(&wdir.w) } else { 0 }
+    let ok = sys_CreateProcessW(0, &mut wcmd[0], 0, 0, 1, CREATE_UNICODE_ENVIRONMENT, env_at, dir_at, &si, &mut pi)
     let e = sys_GetLastError()
     // what this program opened stops being inherited again
     if stdin >= 3 { let _ = sys_SetHandleInformation(hin, HANDLE_FLAG_INHERIT, 0) }
@@ -876,6 +1340,35 @@ pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i3
     let _ = sys_CloseHandle(pi.thread)
     CHILDREN[slot] = ChildRec { pid: pi.pid, h: pi.process, sig: 0 }
     Ok(pi.pid as i32)
+}
+
+// The NAME=VALUE strings of envp (UTF-8, a NULL-terminated array of
+// their addresses) as a UTF-16 environment block in b, each string and its
+// NUL, then one more NUL: false when it does not fit.
+fn env_block(envp: usize, b: &mut [u16; 32768]) -> bool {
+    var at: usize = 0
+    var k: usize = 0
+    loop {
+        let p = host.mem_word(envp + k * 8)
+        if p == 0 {
+            break
+        }
+        if at + 2 >= 32768 {
+            return false
+        }
+        let n = sys_MultiByteToWideChar(CP_UTF8, 0, p, -1, host.addr_of(b) + 2 * at, (32767 - at) as i32)
+        if n <= 0 {
+            return false
+        }
+        at += n as usize
+        k += 1
+    }
+    if at == 0 {
+        b[0] = 0
+        at = 1
+    }
+    b[at] = 0
+    true
 }
 
 fn child_of(pid: i32) -> usize {
@@ -908,6 +1401,22 @@ fn signal_of(code: u32) -> i32 {
 // Waits for the child pid to end: a wait status, as waitpid(2) makes it
 // (the exit code's low byte << 8, or the signal: kill's, or a fault's).
 pub fn waitpid(pid: i32) -> Result<i32, Errno> {
+    match reap(pid, INFINITE)? {
+        Some(st) => Ok(st),
+        None => Err(Errno { code: ECHILD }),
+    }
+}
+
+// The child pid's wait status when it has ended, None while it runs.
+pub fn try_waitpid(pid: i32) -> Result<Option<i32>, Errno> { reap(pid, 0) }
+
+// A descriptor that becomes readable when the child pid ends (Linux's
+// pidfd): ENOSYS here, where os.process polls instead.
+pub fn child_fd(pid: i32) -> Result<Fd, Errno> { Err(Errno { code: ENOSYS }) }
+
+// Waits up to ms for the child pid to end (INFINITE: until it does), then
+// its wait status and its handle closed; None when it still runs.
+fn reap(pid: i32, ms: u32) -> Result<Option<i32>, Errno> {
     let i = child_of(pid)
     var h: i64 = 0
     var sig: u8 = 0
@@ -920,7 +1429,12 @@ pub fn waitpid(pid: i32) -> Result<i32, Errno> {
             return Err(Errno { code: ECHILD })
         }
     }
-    let _ = sys_WaitForSingleObject(h, INFINITE)
+    if sys_WaitForSingleObject(h, ms) == 0x102 {   // WAIT_TIMEOUT
+        if i == CHILDREN_MAX {
+            let _ = sys_CloseHandle(h)
+        }
+        return Ok(None)
+    }
     var code: u32 = 0
     let _ = sys_GetExitCodeProcess(h, &mut code)
     let _ = sys_CloseHandle(h)
@@ -928,13 +1442,13 @@ pub fn waitpid(pid: i32) -> Result<i32, Errno> {
         CHILDREN[i] = ChildRec { pid: 0, h: 0, sig: 0 }
     }
     if sig != 0 {
-        return Ok(sig as i32)
+        return Ok(Some(sig as i32))
     }
     let s = signal_of(code)
     if s != 0 {
-        return Ok(s)
+        return Ok(Some(s))
     }
-    Ok(((code & 0xFF) << 8) as i32)
+    Ok(Some(((code & 0xFF) << 8) as i32))
 }
 
 // ---- signals --------------------------------------------------------------------

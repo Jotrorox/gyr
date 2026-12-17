@@ -6,7 +6,7 @@ use hal.host.{Errno, Fd, Import, MapFlags, Prot, Timespec, Variadic}
 
 pub const LIBSYSTEM: Str = "/usr/lib/libSystem.B.dylib"
 
-pub const IMPORTS: [Import; 66] = [
+pub const IMPORTS: [Import; 76] = [
     Import { name: "read", lib: LIBSYSTEM, symbol: "_read", args: 3 },
     Import { name: "write", lib: LIBSYSTEM, symbol: "_write", args: 3 },
     Import { name: "open", lib: LIBSYSTEM, symbol: "_open", args: 3 },
@@ -73,6 +73,19 @@ pub const IMPORTS: [Import; 66] = [
     Import { name: "posix_spawn_file_actions_adddup2", lib: LIBSYSTEM, symbol: "_posix_spawn_file_actions_adddup2", args: 3 },
     Import { name: "posix_spawn_file_actions_addclose", lib: LIBSYSTEM, symbol: "_posix_spawn_file_actions_addclose", args: 2 },
     Import { name: "posix_spawn_file_actions_destroy", lib: LIBSYSTEM, symbol: "_posix_spawn_file_actions_destroy", args: 1 },
+    // std.os's files, paths and processes: metadata without opening,
+    // links, modes, locks, lengths, a child's directory, this program's
+    // path and two pipes waited on at once (docs/os.md §4, §6)
+    Import { name: "stat", lib: LIBSYSTEM, symbol: "_stat", args: 2 },
+    Import { name: "lstat", lib: LIBSYSTEM, symbol: "_lstat", args: 2 },
+    Import { name: "symlink", lib: LIBSYSTEM, symbol: "_symlink", args: 2 },
+    Import { name: "readlink", lib: LIBSYSTEM, symbol: "_readlink", args: 3 },
+    Import { name: "chmod", lib: LIBSYSTEM, symbol: "_chmod", args: 2 },
+    Import { name: "flock", lib: LIBSYSTEM, symbol: "_flock", args: 2 },
+    Import { name: "ftruncate", lib: LIBSYSTEM, symbol: "_ftruncate", args: 2 },
+    Import { name: "poll", lib: LIBSYSTEM, symbol: "_poll", args: 3 },
+    Import { name: "posix_spawn_file_actions_addchdir_np", lib: LIBSYSTEM, symbol: "_posix_spawn_file_actions_addchdir_np", args: 2 },
+    Import { name: "_NSGetExecutablePath", lib: LIBSYSTEM, symbol: "__NSGetExecutablePath", args: 2 },
     // errno's address in this thread: how a wrapper that gives
     // Result<_, Errno> reads the error of a call that returned -1
     // (docs/host.md §9).
@@ -189,3 +202,23 @@ pub struct Rusage c {
 #[intrinsic] pub fn sys_rename(old: &u8, new: &u8) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_getcwd(buf: &mut [u8]) -> usize
 #[intrinsic] pub fn sys_chdir(path: &u8) -> Result<u32, Errno>
+
+// std.os's metadata, links, modes, locks and lengths (docs/os.md §4): st
+// a struct stat as fstat's; readlink's result is the bytes it wrote (no
+// NUL); op LOCK_SH 1, LOCK_EX 2, LOCK_NB 4, LOCK_UN 8.
+#[intrinsic] pub fn sys_stat(path: &u8, st: &mut [u8; 144]) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_lstat(path: &u8, st: &mut [u8; 144]) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_symlink(target: &u8, link: &u8) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_readlink(path: &u8, buf: &mut [u8]) -> Result<usize, Errno>
+#[intrinsic] pub fn sys_chmod(path: &u8, mode: u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_flock(fd: &Fd, op: i32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_ftruncate(fd: &Fd, len: i64) -> Result<u32, Errno>
+// fds: struct pollfd records (int fd, short events, short revents), nfds
+// of them; timeout in ms, -1 none: how many have revents.
+#[intrinsic] pub fn sys_poll(fds: &mut [u8; 16], nfds: u32, timeout: i32) -> Result<u32, Errno>
+// path: the child's working directory, NUL-terminated (macOS 10.15 and
+// later). Gives 0 or an errno.
+#[intrinsic] pub fn sys_posix_spawn_file_actions_addchdir_np(fa: &mut usize, path: &u8) -> i32
+// buf: where this program's path goes, NUL-terminated; size: its room,
+// set to the room needed when it is too small (then -1).
+#[intrinsic] pub fn sys__NSGetExecutablePath(buf: &mut [u8; 1024], size: &mut u32) -> i32

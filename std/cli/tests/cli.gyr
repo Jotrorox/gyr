@@ -1,0 +1,134 @@
+// std.cli tests: short options and clusters, values attached and apart,
+// long options with = and without, "--", negative numbers and "-" as
+// values, a subcommand, the errors (a missing value, a value not taken, an
+// argument too long), and the number helpers.
+use cli
+
+#[test]
+fn shorts_longs_and_values() {
+    var p = cli.parse(&["-v", "--name", "build", "file.txt", "--out=x.bin"])
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Short(118))
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Long)
+    assert(cli.is(&p, "name") && !cli.is(&p, "nam"))
+    assert(cli.str_eq(cli.value(&mut p).unwrap(), "build"))
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Value)
+    assert(cli.is(&p, "file.txt"))
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Long)
+    assert(cli.is(&p, "out"))
+    assert(cli.str_eq(cli.value(&mut p).unwrap(), "x.bin"))
+    assert(cli.next(&mut p).unwrap().is_none())
+    assert(cli.next(&mut p).unwrap().is_none())
+}
+
+#[test]
+fn clusters() {
+    // -abc is -a -b -c; -ofile and -o=file give o the rest
+    var p = cli.parse(&["-abc", "-ofile", "-o=eq", "-xo", "next"])
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Short(97))
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Short(98))
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Short(99))
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Short(111))
+    assert(cli.str_eq(cli.value(&mut p).unwrap(), "file"))
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Short(111))
+    assert(cli.str_eq(cli.value(&mut p).unwrap(), "eq"))
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Short(120))
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Short(111))
+    // the last of a cluster takes the next argument
+    assert(cli.str_eq(cli.value(&mut p).unwrap(), "next"))
+    assert(cli.next(&mut p).unwrap().is_none())
+}
+
+#[test]
+fn dashes_and_numbers() {
+    var p = cli.parse(&["-5", "-", "--", "-v", "--x"])
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Value)
+    assert(cli.parse_i64(cli.text(&p)).unwrap() == -5)
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Value)
+    assert(cli.is(&p, "-"))
+    // after "--" all are values
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Value)
+    assert(cli.is(&p, "-v"))
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Value)
+    assert(cli.is(&p, "--x"))
+    assert(cli.next(&mut p).unwrap().is_none())
+}
+
+#[test]
+fn a_subcommand() {
+    var p = cli.parse(&["--verbose", "run", "--release", "app"])
+    var verbose = false
+    var release = false
+    var sub = false
+    var target_ok = false
+    loop {
+        match cli.next(&mut p).unwrap() {
+            Some(cli.Arg.Long) => {
+                if cli.is(&p, "verbose") {
+                    verbose = true
+                } else if cli.is(&p, "release") {
+                    release = sub
+                }
+            }
+            Some(cli.Arg.Value) => {
+                if !sub {
+                    sub = cli.is(&p, "run")
+                } else {
+                    target_ok = cli.is(&p, "app")
+                }
+            }
+            Some(_) => assert(false),
+            None => break,
+        }
+    }
+    assert(verbose && release && sub && target_ok)
+    assert(cli.remaining(&p) == 0)
+}
+
+#[test]
+fn errors() {
+    var p = cli.parse(&["--out"])
+    assert(cli.next(&mut p).unwrap().unwrap() == cli.Arg.Long)
+    match cli.value(&mut p) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e == cli.Error.MissingValue),
+    }
+    // a value given to an option that took none
+    var q = cli.parse(&["--flag=1", "x"])
+    assert(cli.next(&mut q).unwrap().unwrap() == cli.Arg.Long)
+    match cli.next(&mut q) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e == cli.Error.UnexpectedValue),
+    }
+    assert(cli.next(&mut q).unwrap().unwrap() == cli.Arg.Value)
+    // optional_value takes it, and the next argument stays one
+    var r = cli.parse(&["--color=always", "--color", "x"])
+    assert(cli.next(&mut r).unwrap().unwrap() == cli.Arg.Long)
+    assert(cli.str_eq(cli.optional_value(&mut r).unwrap(), "always"))
+    assert(cli.next(&mut r).unwrap().unwrap() == cli.Arg.Long)
+    assert(cli.optional_value(&mut r).is_none())
+    assert(cli.next(&mut r).unwrap().unwrap() == cli.Arg.Value)
+    // too long
+    var long: [u8; 4097] = [65; 4097]
+    var s = cli.parse(&[&long])
+    match cli.next(&mut s) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e == cli.Error.TooLong),
+    }
+}
+
+#[test]
+fn numbers() {
+    assert(cli.parse_u32("0").unwrap() == 0)
+    assert(cli.parse_u32("4294967295").unwrap() == 4294967295)
+    assert(cli.parse_u32("4294967296").is_err())
+    assert(cli.parse_u32("").is_err() && cli.parse_u32("1x").is_err())
+    assert(cli.parse_i64("-9223372036854775808").unwrap() == -9223372036854775807 - 1)
+    assert(cli.parse_i64("+12").unwrap() == 12)
+    assert(cli.parse_i64("-").is_err())
+}
+
+#[test]
+fn no_os_arguments_on_a_part() {
+    var p = cli.from_env()
+    let _ = cli.next(&mut p)
+}

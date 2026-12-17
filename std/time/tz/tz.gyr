@@ -1,0 +1,404 @@
+// time.tz: time zones without an OS: POSIX TZ rules (IEEE 1003.1 §8.3, as
+// a TZ variable or a TZif file's footer writes them: "CET-1CEST,M3.5.0,
+// M10.5.0/3") and TZif files (RFC 8536, /etc/localtime and the zoneinfo
+// database's files, versions 1 to 4), each turned into the offset from
+// UTC a zone has at a moment. Zero heap, no OS dependency: os.clock reads
+// the host's zone with it, and a program that carries its own TZif or
+// rule can do the same on any target.
+//
+//     let r = tz.parse_rule("EST5EDT,M3.2.0,M11.1.0").unwrap()
+//     let off = tz.rule_offset(&r, 1_700_000_000)    // -18000 (EST)
+//     let o = tz.tzif_offset(bytes, unix_secs)       // Some(seconds east)
+
+use time
+
+// A rule's change of time: the day it falls on and the local time of day
+// (seconds; RFC 8536 lets it be negative or past 24 h).
+struct Change {
+    kind: u8,    // 0: Jn (1..365, February 29 never counted), 1: n (0..365), 2: Mm.w.d
+    month: u8,
+    week: u8,
+    day: u16,
+    secs: i32,
+}
+
+// A POSIX TZ rule: standard time's offset, and when the zone keeps
+// daylight saving time, its offset and the two changes (start: standard
+// to daylight, end: back). Offsets are seconds east of UTC (POSIX writes
+// them west: "EST5" is -18000 here).
+pub struct Rule {
+    pub std_offset: i32,
+    pub dst_offset: i32,
+    pub has_dst: bool,
+    start: Change,
+    end: Change,
+}
+
+// UTC's rule ("UTC0").
+pub const UTC: Rule = Rule {
+    std_offset: 0,
+    dst_offset: 0,
+    has_dst: false,
+    start: Change { kind: 2, month: 3, week: 2, day: 0, secs: 7200 },
+    end: Change { kind: 2, month: 11, week: 1, day: 0, secs: 7200 },
+}
+
+// The longest abbreviation a rule's name may have.
+const NAME_MAX: usize = 16
+
+fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+fn is_alpha(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+// A zone's name at s[i..]: letters, or anything between < and >. Gives
+// where it ends, or None.
+fn name_end(s: &[u8], i: usize) -> Result<usize, ()> {
+    if i < s.len() && s[i] == 60 {
+        var k = i + 1
+        while k < s.len() && s[k] != 62 {
+            k += 1
+        }
+        if k >= s.len() || k - i - 1 < 3 || k - i - 1 > NAME_MAX {
+            return Err(())
+        }
+        return Ok(k + 1)
+    }
+    var k = i
+    while k < s.len() && is_alpha(s[k]) {
+        k += 1
+    }
+    if k - i < 3 || k - i > NAME_MAX {
+        return Err(())
+    }
+    Ok(k)
+}
+
+// [+|-]hh[:mm[:ss]] at s[i..] as seconds (hours up to max_h): the value and
+// where it ends.
+fn hms(s: &[u8], i: usize, max_h: i32) -> Result<(i32, usize), ()> {
+    var k = i
+    var sign: i32 = 1
+    if k < s.len() && (s[k] == 43 || s[k] == 45) {
+        if s[k] == 45 {
+            sign = -1
+        }
+        k += 1
+    }
+    var part: u32 = 0
+    var total: i32 = 0
+    while part < 3 {
+        if part > 0 {
+            if k >= s.len() || s[k] != 58 {
+                break
+            }
+            k += 1
+        }
+        let at = k
+        var v: i32 = 0
+        while k < s.len() && is_digit(s[k]) && k - at < 3 {
+            v = v * 10 + (s[k] - 48) as i32
+            k += 1
+        }
+        if k == at {
+            return Err(())
+        }
+        if part == 0 {
+            if v > max_h {
+                return Err(())
+            }
+            total = v * 3600
+        } else {
+            if v > 59 {
+                return Err(())
+            }
+            total += if part == 1 { v * 60 } else { v }
+        }
+        part += 1
+    }
+    Ok((sign * total, k))
+}
+
+// An unsigned number at s[i..], at most max: the value and where it ends.
+fn number(s: &[u8], i: usize, max: u32) -> Result<(u32, usize), ()> {
+    var k = i
+    var v: u32 = 0
+    while k < s.len() && is_digit(s[k]) {
+        v = v * 10 + (s[k] - 48) as u32
+        if v > max {
+            return Err(())
+        }
+        k += 1
+    }
+    if k == i {
+        return Err(())
+    }
+    Ok((v, k))
+}
+
+// A change (Jn, n or Mm.w.d, then /time) at s[i..].
+fn change(s: &[u8], i: usize) -> Result<(Change, usize), ()> {
+    var c = Change { kind: 0, month: 0, week: 0, day: 0, secs: 7200 }
+    var k = i
+    if k >= s.len() {
+        return Err(())
+    }
+    if s[k] == 74 {   // J
+        let (n, e) = number(s, k + 1, 365)?
+        if n < 1 {
+            return Err(())
+        }
+        c.kind = 0
+        c.day = n as u16
+        k = e
+    } else if s[k] == 77 {   // M
+        let (m, e1) = number(s, k + 1, 12)?
+        if m < 1 || e1 >= s.len() || s[e1] != 46 {
+            return Err(())
+        }
+        let (w, e2) = number(s, e1 + 1, 5)?
+        if w < 1 || e2 >= s.len() || s[e2] != 46 {
+            return Err(())
+        }
+        let (d, e3) = number(s, e2 + 1, 6)?
+        c.kind = 2
+        c.month = m as u8
+        c.week = w as u8
+        c.day = d as u16
+        k = e3
+    } else {
+        let (n, e) = number(s, k, 365)?
+        c.kind = 1
+        c.day = n as u16
+        k = e
+    }
+    if k < s.len() && s[k] == 47 {
+        let (t, e) = hms(s, k + 1, 167)?
+        c.secs = t
+        k = e
+    }
+    Ok((c, k))
+}
+
+// The rule a POSIX TZ string writes ("UTC0", "JST-9", "<+0530>-5:30",
+// "CET-1CEST,M3.5.0,M10.5.0/3"), or None when it is not one. A daylight
+// time with no changes written takes the US's (M3.2.0,M11.1.0). A
+// leading ':' (an implementation's file name) is no rule.
+pub fn parse_rule(s: &[u8]) -> Option<Rule> {
+    match rule(s) {
+        Ok(r) => Some(r),
+        Err(_) => None,
+    }
+}
+
+fn rule(s: &[u8]) -> Result<Rule, ()> {
+    let std_end = name_end(s, 0)?
+    let (std_w, a) = hms(s, std_end, 24)?
+    var r = Rule {
+        std_offset: -std_w,
+        dst_offset: -std_w,
+        has_dst: false,
+        start: Change { kind: 2, month: 3, week: 2, day: 0, secs: 7200 },
+        end: Change { kind: 2, month: 11, week: 1, day: 0, secs: 7200 },
+    }
+    if a == s.len() {
+        return Ok(r)
+    }
+    let dst_end = name_end(s, a)?
+    r.has_dst = true
+    r.dst_offset = r.std_offset + 3600
+    var k = dst_end
+    if k < s.len() && s[k] != 44 {
+        let (dst_w, e) = hms(s, k, 24)?
+        r.dst_offset = -dst_w
+        k = e
+    }
+    if k == s.len() {
+        return Ok(r)
+    }
+    if s[k] != 44 {
+        return Err(())
+    }
+    let (st, e1) = change(s, k + 1)?
+    if e1 >= s.len() || s[e1] != 44 {
+        return Err(())
+    }
+    let (en, e2) = change(s, e1 + 1)?
+    if e2 != s.len() {
+        return Err(())
+    }
+    r.start = st
+    r.end = en
+    Ok(r)
+}
+
+// The day (since 1970) a change falls on in year.
+fn change_day(c: &Change, year: i32) -> i64 {
+    let jan1 = time.days_from_civil(year, 1, 1)
+    if c.kind == 0 {
+        // Jn: 1..365, February 29 skipped
+        var d = c.day as i64 - 1
+        if time.is_leap_year(year) && c.day >= 60 {
+            d += 1
+        }
+        return jan1 + d
+    }
+    if c.kind == 1 {
+        return jan1 + c.day as i64
+    }
+    // Mm.w.d: day d of week w (5: the last) of month m
+    let first = time.days_from_civil(year, c.month, 1)
+    let wd = (first + 4) % 7   // 1970-01-01 was a Thursday (4)
+    let wd0 = if wd < 0 { wd + 7 } else { wd }
+    var day = 1 + (c.day as i64 - wd0 + 7) % 7 + (c.week as i64 - 1) * 7
+    let len = time.days_in_month(year, c.month) as i64
+    while day > len {
+        day -= 7
+    }
+    first + day - 1
+}
+
+fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if (a % b != 0) && ((a < 0) != (b < 0)) { q - 1 } else { q }
+}
+
+// The offset (seconds east of UTC) r gives at unix (seconds since 1970).
+pub fn rule_offset(r: &Rule, unix: i64) -> i32 {
+    if !r.has_dst {
+        return r.std_offset
+    }
+    // the year by standard time, and its two changes as UTC instants; a
+    // change near a year's edge may fall in the year next to it, so the
+    // years either side are looked at too (the year before's always lie
+    // before unix)
+    let local = unix + r.std_offset as i64
+    let year = time.civil_from_days(floor_div(local, 86400)).year
+    var y = year - 1
+    var dst = false
+    var latest: i64 = -0x7FFF_FFFF_FFFF_FFFF
+    while y <= year + 1 {
+        // start: at standard time's local time; end: at daylight time's
+        let s = change_day(&r.start, y) * 86400 + r.start.secs as i64 - r.std_offset as i64
+        let e = change_day(&r.end, y) * 86400 + r.end.secs as i64 - r.dst_offset as i64
+        if s <= unix && s > latest {
+            latest = s
+            dst = true
+        }
+        if e <= unix && e > latest {
+            latest = e
+            dst = false
+        }
+        y += 1
+    }
+    if dst { r.dst_offset } else { r.std_offset }
+}
+
+// ---- TZif (RFC 8536) -----------------------------------------------------------
+
+fn be32(b: &[u8], at: usize) -> u32 { (b[at] as u32) << 24 | (b[at + 1] as u32) << 16 | (b[at + 2] as u32) << 8 | b[at + 3] as u32 }
+
+fn be64(b: &[u8], at: usize) -> i64 { ((be32(b, at) as u64) << 32 | be32(b, at + 4) as u64) as i64 }
+
+// A TZif header's six counts (isutcnt, isstdcnt, leapcnt, timecnt,
+// typecnt, charcnt) at at, and the data block's size with times of tw
+// bytes.
+struct Head {
+    isut: usize,
+    isstd: usize,
+    leap: usize,
+    time: usize,
+    types: usize,
+    chars: usize,
+}
+
+fn head(b: &[u8], at: usize) -> Result<Head, ()> {
+    if at + 44 > b.len() || b[at] != 84 || b[at + 1] != 90 || b[at + 2] != 105 || b[at + 3] != 102 {
+        return Err(())   // "TZif"
+    }
+    let h = Head {
+        isut: be32(b, at + 20) as usize,
+        isstd: be32(b, at + 24) as usize,
+        leap: be32(b, at + 28) as usize,
+        time: be32(b, at + 32) as usize,
+        types: be32(b, at + 36) as usize,
+        chars: be32(b, at + 40) as usize,
+    }
+    if h.types == 0 || h.time > 0x10_0000 || h.types > 256 || h.chars > 0x10_0000 || h.leap > 0x10_0000 {
+        return Err(())
+    }
+    Ok(h)
+}
+
+fn block_len(h: &Head, tw: usize) -> usize { h.time * tw + h.time + h.types * 6 + h.chars + h.leap * (tw + 4) + h.isstd + h.isut }
+
+// The offset (seconds east of UTC) the TZif file in data gives at unix,
+// or None when data is not one. A moment after its last transition takes
+// its footer's rule when it has one (version 2 and later), else the last
+// transition's type; a moment before the first takes type 0's.
+pub fn tzif_offset(data: &[u8], unix: i64) -> Option<i32> {
+    match tzif(data, unix) {
+        Ok(o) => Some(o),
+        Err(_) => None,
+    }
+}
+
+fn tzif(data: &[u8], unix: i64) -> Result<i32, ()> {
+    let h1 = head(data, 0)?
+    let v1_len = block_len(&h1, 4)
+    if 44 + v1_len > data.len() {
+        return Err(())
+    }
+    var h = h1
+    var at: usize = 44
+    var tw: usize = 4
+    if data[4] >= 50 {   // '2' and later: the 64-bit block follows
+        let h2 = head(data, 44 + v1_len)?
+        h = h2
+        at = 44 + v1_len + 44
+        tw = 8
+        if at + block_len(&h, 8) > data.len() {
+            return Err(())
+        }
+    }
+    let times = at
+    let idx = times + h.time * tw
+    let types = idx + h.time
+    // the last transition at or before unix (type 0 before the first)
+    var ty: usize = 0
+    var lo: usize = 0
+    var hi = h.time
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let t = if tw == 8 { be64(data, times + mid * 8) } else { (be32(data, times + mid * 4) as i32) as i64 }
+        if t <= unix {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo > 0 {
+        ty = data[idx + lo - 1] as usize
+    }
+    if lo == h.time && tw == 8 {
+        // past the last transition (or no transitions): the footer's
+        // rule, when there is one
+        let foot = at + block_len(&h, 8)
+        if foot + 2 <= data.len() && data[foot] == 10 {
+            var e = foot + 1
+            while e < data.len() && data[e] != 10 {
+                e += 1
+            }
+            if e < data.len() && e > foot + 1 {
+                match parse_rule(&data[foot + 1..e]) {
+                    Some(r) => return Ok(rule_offset(&r, unix)),
+                    None => {}
+                }
+            }
+        }
+    }
+    if ty >= h.types {
+        return Err(())
+    }
+    let t = types + ty * 6
+    Ok(be32(data, t) as i32)
+}

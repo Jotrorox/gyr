@@ -1,0 +1,10 @@
+// cli's source of the program's own arguments on a host: os.env's (argv,
+// or on Windows the command line split as the C runtime splits it).
+
+use os.env
+
+fn os_count() -> usize { env.count() }
+
+fn os_arg(i: usize, buf: &mut [u8]) -> Option<usize> { env.arg(i, buf) }
+
+fn os_arg_len(i: usize) -> Option<usize> { env.arg_len(i) }

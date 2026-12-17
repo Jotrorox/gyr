@@ -69,7 +69,7 @@ fn os_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value) {
 // Floor division keeps dates before the Unix epoch in their calendar day.
 fn quotient(n: i64, d: i64) -> i64 { n / d - if n % d < 0 { 1 } else { 0 } }
 
-// Use March-based 400-year cycles, as in os.clock.civil. Signed days
+// Use March-based 400-year cycles, as std.time does. Signed days
 // also cover negative timestamps and normalizing out-of-range fields.
 fn day_number(year: i64, month: i64, day: i64) -> i64 {
     let extra = quotient(month - 3, 12)

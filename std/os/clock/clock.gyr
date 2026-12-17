@@ -1,9 +1,22 @@
 // os.clock: the host's clocks (docs/os.md §5). The monotonic clock never
 // goes back and counts from an arbitrary start (the executor's clock and
 // Instant are it); the realtime clock is the wall clock, in nanoseconds
-// since 1970-01-01 UTC, which an administrator may set back.
+// since 1970-01-01 UTC, which an administrator may set back. The wall
+// clock's readings are std.time's: a time.Timestamp, and a time.DateTime
+// in UTC or in the host's local time, so that they format, parse and
+// compare with std.time's functions (RFC 3339, HTTP dates, durations).
+//
+// The local time is the host's zone: on macOS and Linux the TZ variable
+// (a POSIX rule such as "CET-1CEST,M3.5.0,M10.5.0/3", or a zone's name
+// or file: "Europe/Berlin", ":/etc/localtime") or, without it,
+// /etc/localtime, read once and kept (time.tz); on Windows the system's
+// time zone and its daylight rules (SystemTimeToTzSpecificLocalTime).
+// Without a zone it is UTC.
 
+use os.env
 use os.sys
+use time
+use time.tz
 
 // Nanoseconds of the monotonic clock.
 pub fn monotonic_ns() -> u64 { sys.clock_ns(sys.CLOCK_MONOTONIC) }
@@ -34,44 +47,145 @@ pub fn sleep(d: Duration) { sys.sleep_ns(d / 1.ns()) }
 // The CPU time the process has used, user and system together.
 pub fn cpu_time() -> Duration { (sys.cpu_time_us() * 1000).ns() }
 
-// A moment of the wall clock in UTC, as a calendar writes it.
-pub struct WallTime {
-    pub year: u16,
-    pub month: u8,     // 1..12
-    pub day: u8,       // 1..31
-    pub hour: u8,
-    pub minute: u8,
-    pub second: u8,
-    pub nanos: u32,
-}
+// ---- the wall clock as std.time's values ---------------------------------------
 
-// Now, by the wall clock (CLOCK_REALTIME), in UTC.
-pub fn wall() -> WallTime { civil(realtime_ns()) }
+// Now, by the wall clock (CLOCK_REALTIME), as a Unix timestamp.
+pub fn timestamp() -> time.Timestamp { time.from_unix_nanos_u64(realtime_ns()) }
+
+// Now, by the wall clock, as a calendar date and time in UTC.
+pub fn wall() -> time.DateTime { time.from_timestamp(timestamp()) }
 
 // ns nanoseconds after 1970-01-01 00:00:00 UTC as a calendar date and time
-// (the proleptic Gregorian calendar; leap seconds are not counted, as the
-// OS does not count them).
-pub fn civil(ns: u64) -> WallTime {
-    let secs = ns / 1_000_000_000
-    let days = secs / 86400
-    let rem = secs % 86400
-    // days since 0000-03-01, in 400-year eras of 146097 days
-    let z = days + 719468
-    let era = z / 146097
-    let doe = z - era * 146097
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-    let mp = (5 * doy + 2) / 153
-    let d = doy - (153 * mp + 2) / 5 + 1
-    let m = if mp < 10 { mp + 3 } else { mp - 9 }
-    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 }
-    WallTime {
-        year: y as u16,
-        month: m as u8,
-        day: d as u8,
-        hour: (rem / 3600) as u8,
-        minute: (rem / 60 % 60) as u8,
-        second: (rem % 60) as u8,
-        nanos: (ns % 1_000_000_000) as u32,
+// in UTC (the proleptic Gregorian calendar; leap seconds are not counted,
+// as the OS does not count them).
+pub fn civil(ns: u64) -> time.DateTime { time.from_timestamp(time.from_unix_nanos_u64(ns)) }
+
+// Now, by the wall clock, in the host's local time: its offset_minutes
+// the zone's offset from UTC now.
+pub fn local() -> time.DateTime { to_local(timestamp()) }
+
+// ts in the host's local time.
+pub fn to_local(ts: time.Timestamp) -> time.DateTime {
+    let off = offset_at(ts.secs)
+    match time.from_timestamp_offset(ts, (off / 60) as i16) {
+        Some(dt) => dt,
+        None => time.from_timestamp(ts),
     }
+}
+
+// The host's offset from UTC now, in minutes east (CET's 60, EDT's -240).
+pub fn local_offset() -> i16 { (offset_at(timestamp().secs) / 60) as i16 }
+
+// The host's offset from UTC at ts, in minutes east, by the zone's rules
+// for that moment (daylight saving time or not).
+pub fn local_offset_at(ts: time.Timestamp) -> i16 { (offset_at(ts.secs) / 60) as i16 }
+
+// ---- the host's zone -------------------------------------------------------------
+
+// What the zone is, once it is read: 0 not read yet, 1 UTC (none found),
+// 2 a rule, 3 a TZif file in ZONE.
+static var KIND: u8 = 0
+static var RULE: tz.Rule = tz.UTC
+static var ZONE: [u8; 16384] = [0; 16384]
+static var ZONE_LEN: usize = 0
+
+// The seconds east of UTC at unix.
+fn offset_at(unix: i64) -> i32 {
+    match sys.tz_offset(unix) {
+        Some(o) => return o,
+        None => {}
+    }
+    if KIND == 0 {
+        load()
+    }
+    if KIND == 2 {
+        return tz.rule_offset(&RULE, unix)
+    }
+    if KIND == 3 {
+        match tz.tzif_offset(&ZONE[0..ZONE_LEN], unix) {
+            Some(o) => return o,
+            None => {}
+        }
+    }
+    0
+}
+
+// The zone read: TZ (a rule, else a zone name or file), else
+// /etc/localtime, else UTC.
+fn load() {
+    KIND = 1
+    var v: [u8; >..] = []
+    match env.get_to("TZ", &mut v) {
+        Some(_) => {
+            var s: &[u8] = &v
+            if s.len() > 0 && s[0] == 58 {   // ':' a file or name
+                s = &v[1..v.len()]
+            } else {
+                match tz.parse_rule(s) {
+                    Some(r) => {
+                        RULE = r
+                        KIND = 2
+                        return
+                    }
+                    None => {}
+                }
+            }
+            if s.len() == 0 {
+                return   // TZ= or TZ=: is UTC
+            }
+            if s[0] == 47 {
+                let _ = read_zone(s)
+                return
+            }
+            // a name in the zoneinfo database
+            var p: [u8; >..] = []
+            p.extend("/usr/share/zoneinfo/")
+            p.extend(s)
+            if !read_zone(&p) {
+                var q: [u8; >..] = []
+                q.extend("/var/db/timezone/zoneinfo/")
+                q.extend(s)
+                let _ = read_zone(&q)
+            }
+        }
+        None => {
+            let _ = read_zone("/etc/localtime")
+        }
+    }
+}
+
+// The TZif file at path into ZONE: true when it is one. (os.sys's calls,
+// not os.file's: hal.timer's host clock is this module.)
+fn read_zone(path: &[u8]) -> bool {
+    let p = match sys.cpath(path) {
+        Ok(p) => p,
+        Err(_) => return false,
+    }
+    let fd = match sys.open(sys.first(&p), sys.O_RDONLY, 0) {
+        Ok(fd) => fd,
+        Err(_) => return false,
+    }
+    var k: usize = 0
+    while k < ZONE.len() {
+        match sys.read(&fd, &mut ZONE[k..ZONE.len()]) {
+            Ok(n) => {
+                if n == 0 {
+                    break
+                }
+                k += n
+            }
+            Err(e) => {
+                if e.code != sys.EINTR {
+                    k = ZONE.len()
+                }
+            }
+        }
+    }
+    let _ = sys.close(fd)
+    if k == ZONE.len() || tz.tzif_offset(&ZONE[0..k], 0).is_none() {
+        return false
+    }
+    ZONE_LEN = k
+    KIND = 3
+    true
 }

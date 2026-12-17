@@ -2,9 +2,15 @@
 // affine (close takes it); next gives its entries one at a time, each
 // name copied into the caller's buffer, "." and ".." left out, in the
 // order the file system keeps them (getdents64 on Linux, readdir on
-// macOS). create and remove make and remove an empty directory.
+// macOS). create and remove make and remove an empty directory;
+// create_all makes every missing directory of a path (mkdir -p) and
+// remove_all removes a directory with all it holds (rm -r). A Walker
+// walks a tree: every entry under a directory, depth first, links
+// reported and never followed, with no heap (WALK_DEPTH_MAX directories
+// open at once).
 
 use hal.host.Errno
+use os.file
 use os.sys
 
 pub affine struct Dir {
@@ -13,6 +19,15 @@ pub affine struct Dir {
 
 // What an entry is.
 pub enum Kind { File, Dir, Link, Other }
+
+fn of_file(k: file.Kind) -> Kind {
+    match k {
+        file.Kind.File => Kind.File,
+        file.Kind.Dir => Kind.Dir,
+        file.Kind.Link => Kind.Link,
+        file.Kind.Other => Kind.Other,
+    }
+}
 
 // An entry: its name is buf[0..len] of the buffer next was given (cut to
 // it), and what it is.
@@ -75,4 +90,278 @@ pub fn create(path: &[u8]) -> Result<(), Errno> {
 pub fn remove(path: &[u8]) -> Result<(), Errno> {
     let p = sys.cpath(path)?
     sys.rmdir(sys.first(&p))
+}
+
+fn is_sep(b: u8) -> bool { b == 47 || b == 92 }
+
+// Makes the directory at path and every missing one above it (mkdir -p):
+// Ok when it is there already, ENOTDIR when a part of it is a file.
+pub fn create_all(path: &[u8]) -> Result<(), Errno> {
+    var n = path.len()
+    while n > 1 && is_sep(path[n - 1]) {
+        n -= 1
+    }
+    if n == 0 || file.is_dir(&path[0..n]) {
+        return Ok(())
+    }
+    // each prefix that ends before a separator, then the whole path
+    var i: usize = 1
+    while i <= n {
+        if i == n || is_sep(path[i]) {
+            let part = &path[0..i]
+            // a drive's root (C:) is always there
+            let drive = i == 2 && path[1] == 58
+            if !drive && !is_sep(path[i - 1]) {
+                match create(part) {
+                    Ok(_) => {}
+                    Err(e) => {
+                        if e.code == sys.EEXIST || e.code == sys.EACCES || e.code == sys.EROFS || e.code == sys.EISDIR {
+                            if !file.is_dir(part) {
+                                return Err(if e.code == sys.EEXIST { Errno { code: sys.ENOTDIR } } else { e })
+                            }
+                        } else {
+                            return Err(e)
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    Ok(())
+}
+
+// Removes path and, when it is a directory, everything under it (rm -r):
+// a link is removed, never what it names. ENOENT when path is not there.
+pub fn remove_all(path: &[u8]) -> Result<(), Errno> {
+    let m = file.lstat(path)?
+    let k = of_file(m.kind)
+    if k != Kind.Dir {
+        return remove_entry(path, k)
+    }
+    var w = walk_contents_first(path)?
+    loop {
+        match walk_next(&mut w) {
+            Ok(Some(e)) => {
+                let r = remove_entry(walk_path(&w), e.kind)
+                if r.is_err() {
+                    let _ = walk_close(w)
+                    return r
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                let _ = walk_close(w)
+                return Err(e)
+            }
+        }
+    }
+    walk_close(w)?
+    remove(path)
+}
+
+// A file or a link removed, or an emptied directory. On Windows a
+// directory's link is removed as a directory.
+fn remove_entry(path: &[u8], kind: Kind) -> Result<(), Errno> {
+    if kind == Kind.Dir {
+        return remove(path)
+    }
+    match file.remove(path) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            if kind == Kind.Link && remove(path).is_ok() {
+                return Ok(())
+            }
+            Err(e)
+        }
+    }
+}
+
+// ---- walking a tree ------------------------------------------------------------------
+
+// The most directories a Walker has open at once: a tree deeper than the
+// root and this many below it is ELOOP.
+pub const WALK_DEPTH_MAX: usize = 32
+
+// A tree being walked (walk, walk_contents_first): affine, as it holds
+// its directories open; walk_close closes them.
+pub affine struct Walker {
+    levels: [sys.WalkDir; 32],
+    lens: [u16; 33],     // the path's length at each level: lens[0] the root's
+    depth: usize,        // the levels open
+    path: [u8; 1024],    // the last entry's path
+    len: usize,
+    name_at: usize,
+    buf: sys.WalkBuf,
+    descend: bool,       // the last entry is a directory to go into
+    contents_first: bool,
+}
+
+// An entry of a walk: what it is, how deep (1: in the root itself), and
+// its path, walk_path's (the root, a separator and the names down to it),
+// valid until the next call.
+pub struct WalkEntry {
+    pub kind: Kind,
+    pub depth: u32,
+}
+
+// Every entry under root, depth first: a directory before what it holds
+// (walk_skip after it: not what it holds). The root itself is not an entry.
+//
+//     var w = dir.walk("src")?
+//     while let Some(e) = dir.walk_next(&mut w)? {
+//         if e.kind == dir.Kind.File { … dir.walk_path(&w) … }
+//     }
+//     dir.walk_close(w)?
+pub fn walk(root: &[u8]) -> Result<Walker, Errno> { walk_of(root, false) }
+
+// Every entry under root, a directory after what it holds: the order to
+// remove a tree in.
+pub fn walk_contents_first(root: &[u8]) -> Result<Walker, Errno> { walk_of(root, true) }
+
+fn walk_of(root: &[u8], contents_first: bool) -> Result<Walker, Errno> {
+    var n = root.len()
+    while n > 1 && is_sep(root[n - 1]) {
+        n -= 1
+    }
+    if n >= 1024 {
+        return Err(Errno { code: sys.ENAMETOOLONG })
+    }
+    var w = Walker {
+        levels: [sys.walk_none(); 32],
+        lens: [0; 33],
+        depth: 0,
+        path: [0; 1024],
+        len: n,
+        name_at: 0,
+        buf: sys.walk_buf(),
+        descend: false,
+        contents_first: contents_first,
+    }
+    var i: usize = 0
+    while i < n {
+        w.path[i] = root[i]
+        i += 1
+    }
+    w.lens[0] = n as u16
+    match push(&mut w) {
+        Ok(_) => Ok(w),
+        Err(e) => {
+            let Walker { levels: _, lens: _, depth: _, path: _, len: _, name_at: _, buf: _, descend: _, contents_first: _ } = w
+            Err(e)
+        }
+    }
+}
+
+// Opens the directory at w.path[0..w.len] as a new level.
+fn push(w: &mut Walker) -> Result<(), Errno> {
+    if w.depth == WALK_DEPTH_MAX {
+        return Err(Errno { code: sys.ELOOP })
+    }
+    w.path[w.len] = 0
+    let d = sys.walk_open(&w.path[0], &mut w.buf)?
+    w.levels[w.depth] = d
+    w.lens[w.depth] = w.len as u16
+    w.depth += 1
+    Ok(())
+}
+
+fn pop(w: &mut Walker) {
+    w.depth -= 1
+    sys.walk_close(w.levels[w.depth], &mut w.buf)
+}
+
+// The next entry, None after the last. A directory that cannot be read
+// is an error; the walk can go on (walk_skip leaves it out).
+pub fn walk_next(w: &mut Walker) -> Result<Option<WalkEntry>, Errno> {
+    if w.descend {
+        w.descend = false
+        push(w)?
+    }
+    var name: [u8; 1024] = [0; 1024]
+    loop {
+        if w.depth == 0 {
+            return Ok(None)
+        }
+        let top = w.depth - 1
+        let base = w.lens[top] as usize
+        match sys.walk_next(&mut w.levels[top], &mut w.buf, &mut name)? {
+            None => {
+                pop(w)
+                if w.contents_first && w.depth > 0 {
+                    // the directory itself, after what it held
+                    w.len = base
+                    w.name_at = name_start(&w.path, base)
+                    return Ok(Some(WalkEntry { kind: Kind.Dir, depth: w.depth as u32 }))
+                }
+            }
+            Some(e) => {
+                if !dots(&name, e.len) {
+                    // base/name
+                    var at = base
+                    if at > 0 && !is_sep(w.path[at - 1]) {
+                        if at + 1 >= 1024 {
+                            return Err(Errno { code: sys.ENAMETOOLONG })
+                        }
+                        w.path[at] = 47
+                        at += 1
+                    }
+                    if at + e.len >= 1024 {
+                        return Err(Errno { code: sys.ENAMETOOLONG })
+                    }
+                    var i: usize = 0
+                    while i < e.len {
+                        w.path[at + i] = name[i]
+                        i += 1
+                    }
+                    w.name_at = at
+                    w.len = at + e.len
+                    var kind = kind_of(e.kind)
+                    if e.kind == 0 {
+                        // the file system did not say: lstat does
+                        kind = match file.lstat(&w.path[0..w.len]) {
+                            Ok(m) => of_file(m.kind),
+                            Err(_) => Kind.Other,
+                        }
+                    }
+                    if kind == Kind.Dir {
+                        if w.contents_first {
+                            push(w)?
+                            continue
+                        }
+                        w.descend = true
+                    }
+                    return Ok(Some(WalkEntry { kind: kind, depth: w.depth as u32 }))
+                }
+            }
+        }
+    }
+}
+
+// Where the last name of path[0..n] starts.
+fn name_start(p: &[u8; 1024], n: usize) -> usize {
+    var i = n
+    while i > 0 && !is_sep(p[i - 1]) {
+        i -= 1
+    }
+    i
+}
+
+// The path of the entry walk_next gave last.
+pub fn walk_path(w: &Walker) -> &[u8] { &w.path[0..w.len] }
+
+// Its name, the path's last part.
+pub fn walk_name(w: &Walker) -> &[u8] { &w.path[w.name_at..w.len] }
+
+// The directory walk_next gave last is not gone into.
+pub fn walk_skip(w: &mut Walker) { w.descend = false }
+
+// Closes the walk's directories. Its closer.
+pub fn walk_close(w: Walker) -> Result<(), Errno> {
+    var v = w
+    while v.depth > 0 {
+        pop(&mut v)
+    }
+    let Walker { levels: _, lens: _, depth: _, path: _, len: _, name_at: _, buf: _, descend: _, contents_first: _ } = v
+    Ok(())
 }

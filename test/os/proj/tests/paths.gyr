@@ -1,0 +1,103 @@
+// gyr: check
+// os.path's clean, with_ext and relative_to (docs/os.md §4.2), as text:
+// "." and ".." resolved, roots kept, a drive's case not counted; and what
+// the OS says: canonicalize resolving "..", "." and a link, the home and
+// temporary directories, and this program's own file. Run by
+// ../../run.sh through `gyr test`, on each host.
+use os.file
+use os.path
+use os.signal
+use std.fmt
+use std.str
+
+fn cleaned(p: &[u8], want: &[u8]) -> bool {
+    var o: [u8; >..] = []
+    path.clean(&mut o, p)
+    str.eq(&o, want)
+}
+
+fn relative(p: &[u8], base: &[u8], want: &[u8]) -> bool {
+    var o: [u8; >..] = []
+    path.relative_to(&mut o, p, base) && str.eq(&o, want)
+}
+
+fn no_relative(p: &[u8], base: &[u8]) -> bool {
+    var o: [u8; >..] = []
+    !path.relative_to(&mut o, p, base) && o.len() == 0
+}
+
+fn extended(p: &[u8], ext: &[u8], want: &[u8]) -> bool {
+    var o: [u8; >..] = []
+    path.with_ext(&mut o, p, ext)
+    str.eq(&o, want)
+}
+
+#[test]
+fn paths_cleaned_as_text() {
+    assert(cleaned("a//b/./c/../d", "a/b/d"))
+    assert(cleaned("/../x", "/x"))
+    assert(cleaned("../a/..", ".."))
+    assert(cleaned("", "."))
+    assert(cleaned("./", "."))
+    assert(cleaned("/", "/"))
+    assert(cleaned("//a//", "/a"))
+    assert(cleaned("a/b/../../..", ".."))
+    assert(cleaned("/a/b/c/../../..", "/"))
+    assert(cleaned("C:\\x\\..\\y", "C:\\y"))
+    assert(cleaned("C:..\\a", "C:..\\a"))
+}
+
+#[test]
+fn a_path_relative_to_another() {
+    assert(relative("/a/b/c", "/a/d", "../b/c"))
+    assert(relative("a/b", "a/b", "."))
+    assert(relative("a/b", "a/b/c/d", "../.."))
+    assert(relative("../a", "..", "a"))
+    assert(relative("x", ".", "x"))
+    assert(relative(".", "a", ".."))
+    assert(relative("C:\\a\\b", "c:\\a", "b"))
+    assert(no_relative("/a", "b"))
+    assert(no_relative("a", "../x"))
+    assert(no_relative("C:\\a", "D:\\a"))
+}
+
+#[test]
+fn an_extension_replaced() {
+    assert(extended("a/b.tar.gz", "zip", "a/b.tar.zip"))
+    assert(extended("README", "md", "README.md"))
+    assert(extended(".bashrc", "bak", ".bashrc.bak"))
+    assert(extended("a/b.c", "", "a/b"))
+    assert(extended("a/b.c", ".d", "a/b.d"))
+}
+
+#[test]
+fn what_the_os_says() {
+    var t: [u8; >..] = []
+    let tn = path.temp_dir(&mut t)
+    assert(tn == t.len() && tn > 0 && file.is_dir(&t))
+    var h: [u8; >..] = []
+    match path.home_dir(&mut h) {
+        Some(n) => assert(n == h.len() && path.is_abs(&h)),
+        None => {}
+    }
+    var x: [u8; >..] = []
+    let _ = path.exe_path(&mut x).unwrap()
+    assert(path.is_abs(&x) && file.is_file(&x))
+    // a link and "..": the same file as the target's own canonical path
+    var target: [u8; >..<] = []
+    let _ = fmt.format_into(&mut target, "/tmp/gyr-os-canon-{}", signal.id())
+    var link: [u8; >..<] = []
+    let _ = fmt.format_into(&mut link, "/tmp/gyr-os-canon-link-{}", signal.id())
+    file.write_all(&target, "c").unwrap()
+    file.symlink(&target, &link).unwrap()
+    var a: [u8; >..] = []
+    let _ = path.canonicalize(&mut a, &target).unwrap()
+    var b: [u8; >..<] = []
+    let _ = fmt.format_into(&mut b, "/tmp/../tmp/./gyr-os-canon-link-{}", signal.id())
+    var c: [u8; >..] = []
+    let _ = path.canonicalize(&mut c, &b).unwrap()
+    assert(str.eq(&a, &c) && str.ends_with(&a, path.basename(&target)))
+    file.remove(&link).unwrap()
+    file.remove(&target).unwrap()
+    assert(path.canonicalize(&mut c, &target).is_err())
+}

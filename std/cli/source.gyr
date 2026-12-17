@@ -1,0 +1,8 @@
+// cli's source of the program's own arguments where there is no OS: none
+// (a part's program has no command line; cli.parse reads a list).
+
+fn os_count() -> usize { 0 }
+
+fn os_arg(i: usize, buf: &mut [u8]) -> Option<usize> { None }
+
+fn os_arg_len(i: usize) -> Option<usize> { None }

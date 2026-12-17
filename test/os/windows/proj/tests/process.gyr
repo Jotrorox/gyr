@@ -1,8 +1,13 @@
 // gyr: check
 // os.process (docs/os.md §6): a child's stdout through a pipe and its exit
-// status; a child ended by a signal; a program that is not there. Run by
+// status; a child ended by a signal; a program that is not there; a
+// program found on PATH; a child's directory and environment; stdout and
+// stderr captured at once; a child polled, killed and awaited. Run by
 // ../../run.sh through `gyr test`.
+use os.clock
+use os.env as environ
 use os.file
+use os.path
 use os.process
 use os.sys
 use std.str
@@ -94,4 +99,93 @@ fn an_argument_with_a_nul_is_einval() {
         }
         Err(e) => assert(e.code == sys.EINVAL),
     }
+}
+
+#[test]
+fn a_program_found_on_path() {
+    var p: [u8; >..] = []
+    assert(process.find("cmd", &mut p) && path.is_abs(&p))
+    var lower: [u8; >..] = []
+    str.push_lower(&mut lower, &p)
+    assert(str.ends_with(&lower, "\\cmd.exe"))
+    var q: [u8; >..] = []
+    assert(!process.find("gyr-os-no-such-program", &mut q) && q.len() == 0)
+    var cmd = process.command("cmd")   // CreateProcessW looks it up
+    process.args(&mut cmd, &["/c", "exit 4"])
+    assert(process.run(&cmd).unwrap().code == 4)
+}
+
+#[test]
+fn a_child_s_directory_and_environment() {
+    environ.set("GYR_OS_A", "one").unwrap()
+    environ.set("GYR_OS_B", "two").unwrap()
+    var cmd = process.command("cmd.exe")
+    process.args(&mut cmd, &["/c", "echo %GYR_OS_A% %GYR_OS_B% %GYR_OS_C%& cd"])
+    process.env(&mut cmd, "GYR_OS_C", "three")
+    process.env_remove(&mut cmd, "gyr_os_b")   // a name's case is not counted
+    process.env(&mut cmd, "GYR_OS_A", "uno")
+    process.current_dir(&mut cmd, "C:\\")
+    var out: [u8; >..] = []
+    assert(process.success(&process.output(&mut cmd, &mut out).unwrap()))
+    assert(str.eq(&out, "uno %GYR_OS_B% three\r\nC:\\\r\n"))
+    var only = process.command("cmd.exe")
+    process.args(&mut only, &["/c", "echo %ONLY%-%GYR_OS_A%"])
+    process.env_clear(&mut only)
+    process.env(&mut only, "ONLY", "me")
+    var o: [u8; >..] = []
+    let _ = process.output(&mut only, &mut o).unwrap()
+    assert(str.eq(&o, "me-%GYR_OS_A%\r\n"))
+}
+
+#[test]
+fn stdout_and_stderr_captured_at_once() {
+    var cmd = process.command("cmd.exe")
+    // more than a pipe holds on each: a child that fills stderr while its
+    // parent reads only stdout would never end
+    process.args(&mut cmd, &["/c", "(for /l %i in (1,1,6000) do @echo 0123456789)>&2& (for /l %i in (1,1,7000) do @echo 0123456789)& (echo end)>&2& exit 3"])
+    var out: [u8; >..] = []
+    var err: [u8; >..] = []
+    let st = process.capture(&mut cmd, &mut out, &mut err).unwrap()
+    assert(st.code == 3 && out.len() == 7000 * 12 && err.len() == 6000 * 12 + 5)
+    assert(str.ends_with(&err, "end\r\n"))
+}
+
+#[test]
+fn a_running_child_polled_and_killed() {
+    var cmd = process.command("cmd.exe")
+    process.args(&mut cmd, &["/c", "ping -n 30 127.0.0.1 >nul"])
+    var c = process.start(&cmd).unwrap()
+    assert(process.try_wait(&mut c).unwrap().is_none())
+    process.kill(&c, 15).unwrap()
+    let st = process.wait(c).unwrap()
+    assert(st.signal == 15)
+    var quick = process.command("cmd.exe")
+    process.args(&mut quick, &["/c", "exit 5"])
+    var q = process.start(&quick).unwrap()
+    var done = false
+    var i: u32 = 0
+    while !done && i < 5000 {
+        match process.try_wait(&mut q).unwrap() {
+            Some(s) => {
+                assert(s.code == 5)
+                done = true
+            }
+            None => clock.sleep(2.ms()),
+        }
+        i += 1
+    }
+    assert(done)
+    assert(process.wait(q).unwrap().code == 5)   // the status kept
+}
+
+async fn waited() -> i32 {
+    var cmd = process.command("cmd.exe")
+    process.args(&mut cmd, &["/c", "ping -n 2 127.0.0.1 >nul& exit 6"])
+    let c = process.start(&cmd).unwrap()
+    process.wait_async(c).await.unwrap().code
+}
+
+#[test]
+fn a_child_awaited() {
+    assert(waited().block() == 6)
 }

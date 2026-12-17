@@ -1,0 +1,264 @@
+// gyr: check
+// os.file, os.dir and os.temp's tree work (docs/os.md §4): a seek, a
+// truncate, a file's metadata and mode, a symbolic link read and not
+// followed, a lock held and refused, an atomic write; a tree made at once
+// (create_all), walked in order and contents first, a subtree skipped,
+// and removed at once (remove_all); a temporary file of mode 0600 and a
+// temporary directory removed after its body. Run by ../../run.sh through
+// `gyr test`, on each host; each path is this process's own.
+//
+// Windows's copy of ../../../proj/tests/fs.gyr: its paths are in the
+// run's directory; a mode is the read-only attribute (0444 or 0666); a
+// link needs developer mode (else symlink is EACCES or EPERM, and the
+// link's part is skipped); and the temporary files' mode is not looked at.
+use hal.host.Errno
+use os.dir
+use os.file
+use os.signal
+use os.sys
+use os.temp
+use std.fmt
+use std.str
+
+// A path of this process's own in the run's directory, in p.
+fn scratch(p: &mut [u8; >..<], what: &[u8]) { let _ = fmt.format_into(p, "gyr-os-{}-{}", what, signal.id()) }
+
+// Whether links can be made here: not without developer mode.
+fn no_links(e: Errno) -> bool { e.code == sys.EACCES || e.code == sys.EPERM }
+
+#[test]
+fn a_seek_and_a_truncate() {
+    var p: [u8; >..<] = []
+    scratch(&mut p, "seek")
+    var f = file.create(&p).unwrap()
+    file.write(&mut f, "0123456789").unwrap()
+    assert(file.position(&mut f).unwrap() == 10)
+    assert(file.seek(&mut f, file.Seek.Start(2)).unwrap() == 2)
+    file.write(&mut f, "ab").unwrap()
+    assert(file.seek(&mut f, file.Seek.Current(-1)).unwrap() == 3)
+    assert(file.seek(&mut f, file.Seek.End(-2)).unwrap() == 8)
+    file.write(&mut f, "XYZ").unwrap()
+    file.truncate(&mut f, 6).unwrap()
+    assert(file.size(&f).unwrap() == 6)
+    file.close(f).unwrap()
+    var b: [u8; >..] = []
+    let _ = file.read_to(&p, &mut b).unwrap()
+    assert(str.eq(&b, "01ab45"))
+    file.remove(&p).unwrap()
+}
+
+#[test]
+fn metadata_and_mode() {
+    var p: [u8; >..<] = []
+    scratch(&mut p, "meta")
+    file.write_all(&p, "four").unwrap()
+    let m = file.stat(&p).unwrap()
+    assert(m.size == 4 && m.mtime > 1_704_067_200_000_000_000)
+    match m.kind {
+        file.Kind.File => {}
+        _ => assert(false),
+    }
+    file.chmod(&p, 0x124).unwrap()   // 0444
+    let r = file.stat(&p).unwrap()
+    assert(file.readonly(&r) && r.mode & 0x1FF == 0x124)
+    file.chmod(&p, 0x1A4).unwrap()
+    assert(!file.readonly(&file.stat(&p).unwrap()))
+    match file.stat(".").unwrap().kind {
+        file.Kind.Dir => {}
+        _ => assert(false),
+    }
+    file.remove(&p).unwrap()
+}
+
+#[test]
+fn a_symbolic_link() {
+    var p: [u8; >..<] = []
+    scratch(&mut p, "target")
+    var l: [u8; >..<] = []
+    scratch(&mut l, "link")
+    file.write_all(&p, "linked").unwrap()
+    match file.symlink(&p, &l) {
+        Ok(_) => {}
+        Err(e) => {
+            assert(no_links(e))
+            file.remove(&p).unwrap()
+            return
+        }
+    }
+    assert(file.is_link(&l) && !file.is_link(&p))
+    var t: [u8; >..] = []
+    let n = file.readlink(&l, &mut t).unwrap()
+    assert(n == p.len() && str.eq(&t, &p))
+    match file.lstat(&l).unwrap().kind {
+        file.Kind.Link => {}
+        _ => assert(false),
+    }
+    assert(file.stat(&l).unwrap().size == 6)
+    match file.readlink(&p, &mut t) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.code == sys.EINVAL),
+    }
+    file.remove(&l).unwrap()
+    assert(file.exists(&p))
+    file.remove(&p).unwrap()
+}
+
+#[test]
+fn a_lock_held_and_refused() {
+    var p: [u8; >..<] = []
+    scratch(&mut p, "lock")
+    let a = file.create(&p).unwrap()
+    let b = file.open(&p).unwrap()
+    file.lock(&a).unwrap()
+    assert(!file.try_lock(&b).unwrap())
+    assert(!file.try_lock_shared(&b).unwrap())
+    file.unlock(&a).unwrap()
+    assert(file.try_lock_shared(&b).unwrap())
+    file.lock_shared(&a).unwrap()
+    assert(!file.try_lock(&a).unwrap())   // b holds a shared lock
+    file.unlock(&b).unwrap()
+    file.unlock(&a).unwrap()
+    file.close(b).unwrap()
+    file.close(a).unwrap()
+    file.remove(&p).unwrap()
+}
+
+#[test]
+fn an_atomic_write() {
+    var p: [u8; >..<] = []
+    scratch(&mut p, "atomic")
+    file.write_atomic(&p, "first").unwrap()
+    file.write_atomic(&p, "second").unwrap()
+    var b: [u8; >..] = []
+    let _ = file.read_to(&p, &mut b).unwrap()
+    assert(str.eq(&b, "second"))
+    file.remove(&p).unwrap()
+    assert(file.write_atomic("gyr-os-no-such-dir/x", "y").is_err())
+}
+
+// root/a/b/c, root/a/one, root/a/b/two and root/link -> a: whether the
+// link was made.
+fn make_tree(root: &[u8]) -> bool {
+    var p: [u8; >..<] = []
+    let _ = fmt.format_into(&mut p, "{}/a/b/c", root)
+    dir.create_all(&p).unwrap()
+    dir.create_all(&p).unwrap()   // there already: not an error
+
+    let _ = fmt.format_into(&mut p, "{}/a/one", root)
+    file.write_all(&p, "1").unwrap()
+
+    let _ = fmt.format_into(&mut p, "{}/a/b/two", root)
+    file.write_all(&p, "22").unwrap()
+
+    let _ = fmt.format_into(&mut p, "{}/link", root)
+    match file.symlink("a", &p) {
+        Ok(_) => true,
+        Err(e) => {
+            assert(no_links(e))
+            false
+        }
+    }
+}
+
+#[test]
+fn a_tree_made_walked_and_removed() {
+    var root: [u8; >..<] = []
+    scratch(&mut root, "tree")
+    let linked = make_tree(&root)
+    let nl: u32 = if linked { 1 } else { 0 }
+    // in order: each directory before what it holds; the link not followed
+    var w = dir.walk(&root).unwrap()
+    var files: u32 = 0
+    var dirs: u32 = 0
+    var links: u32 = 0
+    var deepest: u32 = 0
+    var seen_b = false
+    while let Some(e) = dir.walk_next(&mut w).unwrap() {
+        let name = dir.walk_name(&w)
+        if e.depth > deepest {
+            deepest = e.depth
+        }
+        match e.kind {
+            dir.Kind.File => { files += 1 }
+            dir.Kind.Dir => {
+                dirs += 1
+                if str.eq(name, "b") {
+                    seen_b = true
+                }
+            }
+            dir.Kind.Link => { links += 1 }
+            _ => {}
+        }
+        if str.eq(name, "two") || str.eq(name, "c") {
+            assert(seen_b)
+        }
+    }
+    dir.walk_close(w).unwrap()
+    assert(files == 2)
+    assert(dirs == 3)
+    assert(links == nl)
+    assert(deepest == 3)   // a 1, b 2, c 3
+    // contents first: each directory after what it holds
+    var cf = dir.walk_contents_first(&root).unwrap()
+    var after_b = false
+    while let Some(_) = dir.walk_next(&mut cf).unwrap() {
+        let name = dir.walk_name(&cf)
+        if str.eq(name, "b") {
+            after_b = true
+        }
+        if str.eq(name, "two") || str.eq(name, "c") {
+            assert(!after_b)
+        }
+    }
+    dir.walk_close(cf).unwrap()
+    // a subtree skipped
+    var s = dir.walk(&root).unwrap()
+    var n: u32 = 0
+    while let Some(_) = dir.walk_next(&mut s).unwrap() {
+        if str.eq(dir.walk_name(&s), "b") {
+            dir.walk_skip(&mut s)
+        }
+        n += 1
+    }
+    dir.walk_close(s).unwrap()
+    assert(n == 3 + nl)   // a, one, b, link: not b's two and c
+    // a file in the way
+    var bad: [u8; >..<] = []
+    let _ = fmt.format_into(&mut bad, "{}/a/one/x", &root)
+    match dir.create_all(&bad) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.code == sys.ENOTDIR),
+    }
+    dir.remove_all(&root).unwrap()
+    assert(!file.exists(&root))
+    match dir.remove_all(&root) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.code == sys.ENOENT),
+    }
+}
+
+#[test]
+fn temporary_files_and_directories() {
+    var p: [u8; >..] = []
+    let f = temp.create_file("gyr-os-t-", &mut p).unwrap()
+    file.close(f).unwrap()
+    var q: [u8; >..] = []
+    let g = temp.create_file("gyr-os-t-", &mut q).unwrap()
+    file.close(g).unwrap()
+    assert(!str.eq(&p, &q))
+    file.remove(&p).unwrap()
+    file.remove(&q).unwrap()
+    var d: [u8; >..] = []
+    temp.create_dir("gyr-os-td-", &mut d).unwrap()
+    assert(file.is_dir(&d))
+    dir.remove(&d).unwrap()
+    var kept: [u8; >..<] = []
+    var inner: [u8; >..<] = []
+    temp.with_dir("gyr-os-tw-", fn(at: &[u8]) {
+        kept.clear()
+        str.push_bytes(&mut kept, at)
+        let _ = fmt.format_into(&mut inner, "{}/x/y", at)
+        dir.create_all(&inner).unwrap()
+    }).unwrap()
+    assert(kept.len() > 0 && !file.exists(&kept))
+}

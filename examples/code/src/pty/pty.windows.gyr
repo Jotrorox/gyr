@@ -49,7 +49,7 @@ pub fn pty_spawn(cwd: &[u8], _cols: u16, _rows: u16) -> Option<PtyHandle> {
     }
     sh[sh_len] = 0
     var argv: [usize; 2] = [host.addr_of(&sh), 0]
-    let started = sys.start_process(&sh[0], host.addr_of(&argv), env.envp(), a[0], b[1], b[1])
+    let started = sys.start_process(&sh[0], host.addr_of(&argv), env.envp(), a[0], b[1], b[1], &sh[0], false)
     close_raw(a[0])
     close_raw(b[1])
     let pid = match started {

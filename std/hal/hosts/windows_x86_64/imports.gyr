@@ -20,7 +20,7 @@ pub const WS2_32: Str = "ws2_32.dll"
 pub const SYNCH: Str = "api-ms-win-core-synch-l1-2-0.dll"
 pub const BCRYPT: Str = "bcrypt.dll"
 
-pub const IMPORTS: [Import; 107] = [
+pub const IMPORTS: [Import; 125] = [
     // kernel32.dll: the process, files and the console
     Import { name: "ExitProcess", lib: KERNEL32, symbol: "ExitProcess", args: 1 },
     Import { name: "GetStdHandle", lib: KERNEL32, symbol: "GetStdHandle", args: 1 },
@@ -142,6 +142,25 @@ pub const IMPORTS: [Import; 107] = [
     Import { name: "SuspendThread", lib: KERNEL32, symbol: "SuspendThread", args: 1 },
     Import { name: "ResumeThread", lib: KERNEL32, symbol: "ResumeThread", args: 1 },
     Import { name: "GetThreadContext", lib: KERNEL32, symbol: "GetThreadContext", args: 2 },
+    // std.os's files, paths, processes, environment and local time (docs/windows.md §5)
+    Import { name: "SetEndOfFile", lib: KERNEL32, symbol: "SetEndOfFile", args: 1 },
+    Import { name: "CreateSymbolicLinkW", lib: KERNEL32, symbol: "CreateSymbolicLinkW", args: 3 },
+    Import { name: "DeviceIoControl", lib: KERNEL32, symbol: "DeviceIoControl", args: 8 },
+    Import { name: "GetFileAttributesExW", lib: KERNEL32, symbol: "GetFileAttributesExW", args: 3 },
+    Import { name: "SetFileAttributesW", lib: KERNEL32, symbol: "SetFileAttributesW", args: 2 },
+    Import { name: "GetFileInformationByHandle", lib: KERNEL32, symbol: "GetFileInformationByHandle", args: 2 },
+    Import { name: "LockFileEx", lib: KERNEL32, symbol: "LockFileEx", args: 6 },
+    Import { name: "UnlockFileEx", lib: KERNEL32, symbol: "UnlockFileEx", args: 5 },
+    Import { name: "GetFinalPathNameByHandleW", lib: KERNEL32, symbol: "GetFinalPathNameByHandleW", args: 4 },
+    Import { name: "GetModuleFileNameW", lib: KERNEL32, symbol: "GetModuleFileNameW", args: 3 },
+    Import { name: "GetTempPathW", lib: KERNEL32, symbol: "GetTempPathW", args: 2 },
+    Import { name: "SystemTimeToTzSpecificLocalTime", lib: KERNEL32, symbol: "SystemTimeToTzSpecificLocalTime", args: 3 },
+    Import { name: "FileTimeToSystemTime", lib: KERNEL32, symbol: "FileTimeToSystemTime", args: 2 },
+    Import { name: "SystemTimeToFileTime", lib: KERNEL32, symbol: "SystemTimeToFileTime", args: 2 },
+    Import { name: "SetEnvironmentVariableW", lib: KERNEL32, symbol: "SetEnvironmentVariableW", args: 2 },
+    Import { name: "GetEnvironmentStringsW", lib: KERNEL32, symbol: "GetEnvironmentStringsW", args: 0 },
+    Import { name: "FreeEnvironmentStringsW", lib: KERNEL32, symbol: "FreeEnvironmentStringsW", args: 1 },
+    Import { name: "PeekNamedPipe", lib: KERNEL32, symbol: "PeekNamedPipe", args: 6 },
 ]
 
 // ---- kernel32.dll ----------------------------------------------------------
@@ -206,6 +225,32 @@ pub const IMPORTS: [Import; 107] = [
 #[intrinsic] pub fn sys_GetEnvironmentVariableW(name: &u16, buf: &mut [u16; 4096], size: u32) -> u32
 #[intrinsic] pub fn sys_MultiByteToWideChar(cp: u32, flags: u32, src: usize, srclen: i32, dst: usize, dstlen: i32) -> i32
 #[intrinsic] pub fn sys_WideCharToMultiByte(cp: u32, flags: u32, src: usize, srclen: i32, dst: usize, dstlen: i32, dflt: usize, used: usize) -> i32
+// std.os's lengths, links, metadata, modes, locks, final paths, this
+// program's path, the temporary directory, local time, the environment
+// and a pipe looked into (docs/windows.md §5). CreateSymbolicLinkW gives a
+// BOOLEAN; a SYSTEMTIME is 16 bytes, a FILETIME a u64; the environment
+// block is NUL-separated UTF-16, ended by an empty string.
+#[intrinsic] pub fn sys_SetEndOfFile(h: i64) -> i32
+#[intrinsic] pub fn sys_CreateSymbolicLinkW(link: &u16, target: &u16, flags: u32) -> u8
+#[intrinsic] pub fn sys_DeviceIoControl(h: i64, code: u32, input: usize, inlen: u32, output: usize, outlen: u32, got: &mut u32, ovl: usize) -> i32
+// level 0 (GetFileExInfoStandard): WIN32_FILE_ATTRIBUTE_DATA, 36 bytes.
+#[intrinsic] pub fn sys_GetFileAttributesExW(path: &u16, level: u32, data: &mut [u32; 9]) -> i32
+#[intrinsic] pub fn sys_SetFileAttributesW(path: &u16, attrs: u32) -> i32
+// BY_HANDLE_FILE_INFORMATION, 52 bytes.
+#[intrinsic] pub fn sys_GetFileInformationByHandle(h: i64, info: &mut [u32; 13]) -> i32
+#[intrinsic] pub fn sys_LockFileEx(h: i64, flags: u32, reserved: u32, len_lo: u32, len_hi: u32, ovl: usize) -> i32
+#[intrinsic] pub fn sys_UnlockFileEx(h: i64, reserved: u32, len_lo: u32, len_hi: u32, ovl: usize) -> i32
+#[intrinsic] pub fn sys_GetFinalPathNameByHandleW(h: i64, buf: &mut u16, len: u32, flags: u32) -> u32
+#[intrinsic] pub fn sys_GetModuleFileNameW(module: usize, buf: &mut u16, size: u32) -> u32
+#[intrinsic] pub fn sys_GetTempPathW(len: u32, buf: &mut u16) -> u32
+#[intrinsic] pub fn sys_SystemTimeToTzSpecificLocalTime(tz: usize, utc: &[u16; 8], local: &mut [u16; 8]) -> i32
+#[intrinsic] pub fn sys_FileTimeToSystemTime(ft: &u64, st: &mut [u16; 8]) -> i32
+#[intrinsic] pub fn sys_SystemTimeToFileTime(st: &[u16; 8], ft: &mut u64) -> i32
+// value 0: the variable removed.
+#[intrinsic] pub fn sys_SetEnvironmentVariableW(name: &u16, value: usize) -> i32
+#[intrinsic] pub fn sys_GetEnvironmentStringsW() -> usize
+#[intrinsic] pub fn sys_FreeEnvironmentStringsW(block: usize) -> i32
+#[intrinsic] pub fn sys_PeekNamedPipe(h: i64, buf: usize, size: u32, got: usize, avail: &mut u32, left: usize) -> i32
 
 // ---- ntdll.dll ---------------------------------------------------------------
 

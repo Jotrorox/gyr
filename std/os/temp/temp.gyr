@@ -1,0 +1,111 @@
+// os.temp: temporary files and directories, made so that no other program
+// can have made them first or read them: a name of 12 random letters and
+// digits (from the OS's random number generator) after a prefix, in the
+// temporary directory (os.path.temp_dir) or one given, created only when
+// nothing of that name is there (O_EXCL; mkdir's EEXIST), readable and
+// writable by this user alone (0600, a directory 0700). A name that is
+// taken is tried again with new letters.
+//
+//     var p: [u8; >..] = []
+//     var f = temp.create_file("report-", &mut p)?   // p: /tmp/report-k3x9…
+//     …
+//     file.close(f)?
+//     file.remove(&p)?
+
+use hal.host.Errno
+use os.dir
+use os.file
+use os.path
+use os.sys
+
+// The random letters a name ends in, and the names tried before giving up.
+pub const RANDOM_LEN: usize = 12
+const TRIES: u32 = 32
+
+// rw------- and rwx------.
+pub const FILE_MODE: u32 = 0x180
+pub const DIR_MODE: u32 = 0x1C0
+
+// dir, a separator, prefix and RANDOM_LEN random letters into name.
+fn name_in(name: &mut [u8; >..<], dir_path: &[u8], prefix: &[u8]) {
+    name.clear()
+    name.extend(dir_path)
+    if dir_path.len() > 0 && dir_path[dir_path.len() - 1] != 47 && dir_path[dir_path.len() - 1] != 92 {
+        name.push(47)
+    }
+    name.extend(prefix)
+    var r: [u8; 12] = [0; 12]
+    sys.random(&mut r)
+    for b in r {
+        let v = b % 36
+        name.push(if v < 10 { 48 + v } else { 87 + v })
+    }
+}
+
+// A new, empty file in the temporary directory, open for reading and
+// writing; its path appended to out.
+pub fn create_file(prefix: &[u8], out: &mut [u8; >..]) -> Result<file.File, Errno> {
+    var d: [u8; >..] = []
+    let _ = path.temp_dir(&mut d)
+    create_file_in(&d, prefix, out)
+}
+
+// A new, empty file in dir_path; its path appended to out.
+pub fn create_file_in(dir_path: &[u8], prefix: &[u8], out: &mut [u8; >..]) -> Result<file.File, Errno> {
+    var name: [u8; >..<] = []
+    var tries: u32 = 0
+    loop {
+        name_in(&mut name, dir_path, prefix)
+        match file.open_with(&name, sys.O_RDWR | sys.O_CREAT | sys.O_EXCL, FILE_MODE) {
+            Ok(f) => {
+                out.extend(&name)
+                return Ok(f)
+            }
+            Err(e) => {
+                tries += 1
+                if e.code != sys.EEXIST || tries == TRIES {
+                    return Err(e)
+                }
+            }
+        }
+    }
+}
+
+// A new, empty directory in the temporary directory; its path appended
+// to out.
+pub fn create_dir(prefix: &[u8], out: &mut [u8; >..]) -> Result<(), Errno> {
+    var d: [u8; >..] = []
+    let _ = path.temp_dir(&mut d)
+    create_dir_in(&d, prefix, out)
+}
+
+// A new, empty directory in dir_path; its path appended to out.
+pub fn create_dir_in(dir_path: &[u8], prefix: &[u8], out: &mut [u8; >..]) -> Result<(), Errno> {
+    var name: [u8; >..<] = []
+    var tries: u32 = 0
+    loop {
+        name_in(&mut name, dir_path, prefix)
+        let p = sys.cpath(&name)?
+        match sys.mkdir(sys.first(&p), DIR_MODE) {
+            Ok(_) => {
+                out.extend(&name)
+                return Ok(())
+            }
+            Err(e) => {
+                tries += 1
+                if e.code != sys.EEXIST || tries == TRIES {
+                    return Err(e)
+                }
+            }
+        }
+    }
+}
+
+// Runs body with the path of a new temporary directory, then removes the
+// directory and all it holds (os.dir.remove_all), whatever body left in it.
+pub fn with_dir(prefix: &[u8], body: fn(&[u8])) -> Result<(), Errno> {
+    var p: [u8; >..] = []
+    create_dir(prefix, &mut p)?
+    body(&p)
+    dir.remove_all(&p)
+}

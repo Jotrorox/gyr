@@ -8,6 +8,7 @@
 // 50 ms (three ticks; a spin would be six); 20 ms and 10 ms failed when a
 // tick came while the test ran.
 use os.clock
+use std.time
 
 #[test]
 fn the_monotonic_clock_never_goes_back() {
@@ -53,4 +54,31 @@ fn instants_in_order() {
     clock.sleep(2.ms())
     let b = clock.now()
     assert(clock.between(&a, &b) >= 2.ms())
+}
+
+#[test]
+fn the_wall_clock_as_std_time_s() {
+    let ts = clock.timestamp()
+    assert(ts.secs > 1_704_067_200)
+    let w = clock.wall()
+    assert(w.year >= 2025 && w.offset_minutes == 0)
+    let back = time.to_timestamp(clock.civil(1_709_164_800 * 1_000_000_000)).unwrap()
+    assert(back.secs == 1_709_164_800)
+}
+
+// Windows's zone is the system's (TZ is not looked at): whatever it is,
+// an offset within a day, and the local time that offset from UTC.
+#[test]
+fn the_system_s_zone() {
+    let jan = time.from_unix_secs(1_704_067_200)   // 2024-01-01
+    let jul = time.from_unix_secs(1_719_792_000)   // 2024-07-01
+    let a = clock.local_offset_at(jan)
+    let b = clock.local_offset_at(jul)
+    assert(a > -900 && a < 900 && b > -900 && b < 900)
+    let l = clock.to_local(jul)
+    assert(l.offset_minutes == b)
+    let mins = (l.hour as i32) * 60 + (l.minute as i32)
+    let day: i32 = if l.day == 1 { 0 } else { -1440 }   // 2024-06-30 or 07-01
+    assert(mins + day == b as i32)
+    assert(clock.local().offset_minutes == clock.local_offset())
 }

@@ -3,12 +3,23 @@
 // child's stdin and stdout this program's or a descriptor it gives (a
 // pipe's end); wait waits for it to end. A Child is affine: it is waited
 // for at most once.
+//
+// A Command can also say where the child starts (current_dir) and change
+// its environment (env, env_remove, env_clear); a program named without a
+// separator is looked for in PATH (find; CreateProcessW's own search on
+// Windows). A Child can be sent a signal (kill), looked at without waiting
+// (try_wait), or awaited in a task (wait_async: on Linux its pidfd in the
+// wake source, elsewhere a look every few milliseconds). output captures
+// the child's stdout; capture its stdout and stderr together, read as
+// they come so that neither pipe fills and stops the child.
 
 use hal.host
 use hal.host.Errno
-use os.env
+use hal.timer
+use os.env as environ
 use os.file
 use os.sys
+use os.wake
 
 // The most arguments, and the most bytes of all of them with their NULs.
 pub const ARGV_MAX: usize = 32
@@ -16,6 +27,8 @@ pub const ARGV_BYTES: usize = 4096
 
 pub affine struct Child {
     pid: i32,
+    reaped: bool,   // try_wait saw it end: its wait status is `status`
+    status: i32,
 }
 
 // How a child ended: its exit code, or the signal that ended it (code -1).
@@ -42,9 +55,14 @@ pub fn pipe() -> Result<Pipe, Errno> {
 // The child's process id.
 pub fn id(c: &Child) -> i32 { c.pid }
 
-// What to start: a program's path, its arguments, and the descriptors
-// its stdin, stdout and stderr are (-1: this program's). The strings are copied
-// in, each with the NUL the OS wants after it.
+// The most changes to a child's environment, and their bytes.
+pub const ENV_MAX: usize = 64
+pub const ENV_BYTES: usize = 4096
+
+// What to start: a program's path, its arguments, the descriptors its
+// stdin, stdout and stderr are (-1: this program's), the directory it
+// starts in, and the changes to the environment it gets. The strings are
+// copied in, each with the NUL the OS wants after it.
 pub struct Command {
     bytes: [u8; 4096],
     len: usize,
@@ -54,11 +72,34 @@ pub struct Command {
     stdout: i32,
     stderr: i32,
     bad: i32,
+    envb: [u8; 4096],      // "NAME=VALUE" (set) or "NAME" (removed), each and a NUL
+    env_len: usize,
+    env_starts: [u16; 64],
+    env_n: usize,
+    env_clear: bool,
+    dir: [u8; 1024],
+    has_dir: bool,
 }
 
 // The program at path, argument 0 its path.
 pub fn command(path: &[u8]) -> Command {
-    var c = Command { bytes: [0; 4096], len: 0, starts: [0; 32], n: 0, stdin: -1, stdout: -1, stderr: -1, bad: 0 }
+    var c = Command {
+        bytes: [0; 4096],
+        len: 0,
+        starts: [0; 32],
+        n: 0,
+        stdin: -1,
+        stdout: -1,
+        stderr: -1,
+        bad: 0,
+        envb: [0; 4096],
+        env_len: 0,
+        env_starts: [0; 64],
+        env_n: 0,
+        env_clear: false,
+        dir: [0; 1024],
+        has_dir: false,
+    }
     arg(&mut c, path)
     c
 }
@@ -101,7 +142,233 @@ pub fn stdout(c: &mut Command, f: &file.File) { c.stdout = file.raw(f) }
 // The child's stderr is f (a pipe's write end, a file).
 pub fn stderr(c: &mut Command, f: &file.File) { c.stderr = file.raw(f) }
 
-// Starts the command, with this program's environment.
+// The child starts in the directory path (a relative path is relative to
+// this program's directory). A path too long, or holding a NUL, makes
+// start's error EINVAL.
+pub fn current_dir(c: &mut Command, path: &[u8]) {
+    if path.len() >= 1024 {
+        c.bad = sys.EINVAL
+        return
+    }
+    var i: usize = 0
+    while i < path.len() {
+        if path[i] == 0 {
+            c.bad = sys.EINVAL
+        }
+        c.dir[i] = path[i]
+        i += 1
+    }
+    c.dir[path.len()] = 0
+    c.has_dir = true
+}
+
+// The child's environment variable name is value (this program's own
+// stays as it is). Past ENV_MAX changes or ENV_BYTES bytes start gives
+// Err(E2BIG); a name that is empty or holds '=' or a NUL, or a value
+// holding a NUL, Err(EINVAL).
+pub fn env(c: &mut Command, name: &[u8], value: &[u8]) { env_change(c, name, value, true) }
+
+// The child gets no variable name.
+pub fn env_remove(c: &mut Command, name: &[u8]) { env_change(c, name, "", false) }
+
+// The child gets none of this program's environment: only what env gives
+// it.
+pub fn env_clear(c: &mut Command) {
+    c.env_clear = true
+    c.env_len = 0
+    c.env_n = 0
+}
+
+fn env_change(c: &mut Command, name: &[u8], value: &[u8], set: bool) {
+    if name.len() == 0 {
+        c.bad = sys.EINVAL
+        return
+    }
+    for b in name {
+        if b == 61 || b == 0 {
+            c.bad = sys.EINVAL
+        }
+    }
+    for b in value {
+        if b == 0 {
+            c.bad = sys.EINVAL
+        }
+    }
+    let need = name.len() + if set { value.len() + 2 } else { 1 }
+    if c.env_n == ENV_MAX || c.env_len + need > ENV_BYTES {
+        c.bad = sys.E2BIG
+        return
+    }
+    c.env_starts[c.env_n] = c.env_len as u16
+    c.env_n += 1
+    for b in name {
+        c.envb[c.env_len] = b
+        c.env_len += 1
+    }
+    if set {
+        c.envb[c.env_len] = 61
+        c.env_len += 1
+        for b in value {
+            c.envb[c.env_len] = b
+            c.env_len += 1
+        }
+    }
+    c.envb[c.env_len] = 0
+    c.env_len += 1
+}
+
+// The C string at p's name (its bytes before '='): its length.
+fn key_len(p: usize) -> usize {
+    var n: usize = 0
+    while host.mem_u8(p + n) != 0 && host.mem_u8(p + n) != 61 {
+        n += 1
+    }
+    n
+}
+
+fn fold(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
+
+// The C strings at p and q have the same name (whatever its case on
+// Windows, whose names are not told apart by case).
+fn same_key(p: usize, q: usize) -> bool {
+    let n = key_len(p)
+    if key_len(q) != n {
+        return false
+    }
+    var i: usize = 0
+    while i < n {
+        let a = host.mem_u8(p + i)
+        let b = host.mem_u8(q + i)
+        if a != b && !(sys.ENV_FOLD && fold(a) == fold(b)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+// The child's environment into ptrs (NULL-terminated): this program's,
+// less what c changed (unless env_clear), then c's "NAME=VALUE" strings
+// (the last change to a name wins).
+fn child_env(c: &Command, ptrs: &mut [usize; 1025]) {
+    var n: usize = 0
+    if !c.env_clear {
+        let base = environ.envp_all()
+        var k: usize = 0
+        loop {
+            let p = host.mem_word(base + k * 8)
+            if p == 0 || n == 1024 {
+                break
+            }
+            var changed = false
+            var i: usize = 0
+            while i < c.env_n {
+                if same_key(p, host.addr(&c.envb[(c.env_starts[i] as usize)..c.env_len])) {
+                    changed = true
+                    break
+                }
+                i += 1
+            }
+            if !changed {
+                ptrs[n] = p
+                n += 1
+            }
+            k += 1
+        }
+    }
+    var i: usize = 0
+    while i < c.env_n && n < 1024 {
+        let q = host.addr(&c.envb[(c.env_starts[i] as usize)..c.env_len])
+        var later = false
+        var j = i + 1
+        while j < c.env_n {
+            if same_key(q, host.addr(&c.envb[(c.env_starts[j] as usize)..c.env_len])) {
+                later = true
+                break
+            }
+            j += 1
+        }
+        if !later && host.mem_u8(q + key_len(q)) == 61 {
+            ptrs[n] = q
+            n += 1
+        }
+        i += 1
+    }
+    ptrs[n] = 0
+}
+
+// The program a name without a separator stands for, looked for in each
+// directory of PATH (an empty one is "."), appended to out: true when an
+// executable regular file of that name is there (on Windows name and
+// name.exe, as CreateProcessW tries them). A name with a separator is
+// itself, when it is there.
+pub fn find(name: &[u8], out: &mut [u8; >..]) -> bool {
+    var cand: [u8; >..<] = []
+    if has_sep(name) {
+        if runnable(name) {
+            out.extend(name)
+            return true
+        }
+        return false
+    }
+    var path: [u8; >..] = []
+    if environ.get_to("PATH", &mut path).is_none() {
+        return false
+    }
+    var at: usize = 0
+    while at <= path.len() {
+        var end = at
+        while end < path.len() && path[end] != sys.PATH_LIST_SEP {
+            end += 1
+        }
+        var round: u32 = 0
+        while round < 2 {
+            cand.clear()
+            if end > at {
+                cand.extend(&path[at..end])
+            } else {
+                cand.push(46)
+            }
+            cand.push(47)
+            cand.extend(name)
+            if round == 1 {
+                cand.extend(sys.EXE_SUFFIX)
+            }
+            if runnable(&cand) {
+                out.extend(&cand)
+                return true
+            }
+            if sys.EXE_SUFFIX.len() == 0 {
+                break
+            }
+            round += 1
+        }
+        at = end + 1
+    }
+    false
+}
+
+fn has_sep(p: &[u8]) -> bool {
+    for b in p {
+        if b == 47 || b == 92 {
+            return true
+        }
+    }
+    false
+}
+
+// An executable regular file (on Windows, any regular file).
+fn runnable(p: &[u8]) -> bool {
+    match file.stat(p) {
+        Ok(m) => m.kind == file.Kind.File && (sys.EXE_SUFFIX.len() > 0 || m.mode & 0x49 != 0),
+        Err(_) => false,
+    }
+}
+
+// Starts the command: with this program's environment unless it changes
+// it, in this program's directory unless current_dir names another. A
+// program named without a separator is looked for in PATH (Err(ENOENT)
+// when it is not there).
 pub fn start(c: &Command) -> Result<Child, Errno> {
     if c.bad != 0 {
         return Err(Errno { code: c.bad })
@@ -113,19 +380,115 @@ pub fn start(c: &Command) -> Result<Child, Errno> {
         ptrs[k] = host.addr(&c.bytes[at..c.len])
         k += 1
     }
-    let pid = sys.start_process(&c.bytes[0], host.addr_of(&ptrs), env.envp(), c.stdin, c.stdout, c.stderr)?
-    Ok(Child { pid: pid })
+    // the program: as named, or found in PATH
+    var prog: [u8; >..] = []
+    let named = &c.bytes[0..cstr_len(&c.bytes, 0)]
+    if !sys.SEARCHES_PATH && !has_sep(named) {
+        if !find(named, &mut prog) {
+            return Err(Errno { code: sys.ENOENT })
+        }
+    } else {
+        prog.extend(named)
+    }
+    let p = sys.cpath(&prog)?
+    var envs: [usize; 1025] = [0; 1025]
+    var e = environ.envp()
+    if c.env_clear || c.env_n > 0 {
+        child_env(c, &mut envs)
+        e = host.addr_of(&envs)
+    }
+    let pid = sys.start_process(sys.first(&p), host.addr_of(&ptrs), e, c.stdin, c.stdout, c.stderr, &c.dir[0], c.has_dir)?
+    Ok(Child { pid: pid, reaped: false, status: 0 })
+}
+
+// The length of the C string at b[at..].
+fn cstr_len(b: &[u8; 4096], at: usize) -> usize {
+    var n = at
+    while n < 4096 && b[n] != 0 {
+        n += 1
+    }
+    n - at
+}
+
+fn status_of(st: i32) -> ExitStatus {
+    if st & 0x7F == 0 {
+        ExitStatus { code: (st >> 8) & 0xFF, signal: 0 }
+    } else {
+        ExitStatus { code: -1, signal: st & 0x7F }
+    }
 }
 
 // Waits for the child to end.
 pub fn wait(c: Child) -> Result<ExitStatus, Errno> {
-    let Child { pid } = c
-    let st = sys.waitpid(pid)?
-    if st & 0x7F == 0 {
-        Ok(ExitStatus { code: (st >> 8) & 0xFF, signal: 0 })
-    } else {
-        Ok(ExitStatus { code: -1, signal: st & 0x7F })
+    let Child { pid, reaped, status } = c
+    if reaped {
+        return Ok(status_of(status))
     }
+    let st = sys.waitpid(pid)?
+    Ok(status_of(st))
+}
+
+// How the child ended, when it has: None while it runs. A child try_wait
+// saw end is still waited for (wait gives the same status at once).
+pub fn try_wait(c: &mut Child) -> Result<Option<ExitStatus>, Errno> {
+    if c.reaped {
+        return Ok(Some(status_of(c.status)))
+    }
+    match sys.try_waitpid(c.pid)? {
+        Some(st) => {
+            c.reaped = true
+            c.status = st
+            Ok(Some(status_of(st)))
+        }
+        None => Ok(None),
+    }
+}
+
+// Waits for the child to end without holding the executor: on Linux the
+// child's pidfd waits in the wake source; elsewhere (and on a kernel
+// before 5.3) the task looks every POLL_MS milliseconds, letting the other
+// tasks run between looks.
+pub async fn wait_async(c: Child) -> Result<ExitStatus, Errno> {
+    var ch = c
+    match sys.child_fd(ch.pid) {
+        Ok(fd) => {
+            let r = await wake.ready(&fd, wake.Interest.Read)
+            let _ = sys.close(fd)
+            match r {
+                Ok(_) => {}
+                Err(e) => {
+                    let Child { pid: _, reaped: _, status: _ } = ch
+                    return Err(e)
+                }
+            }
+        }
+        Err(_) => {}
+    }
+    loop {
+        match try_wait(&mut ch) {
+            Ok(Some(_)) => return wait(ch),
+            Ok(None) => {}
+            Err(e) => {
+                let Child { pid: _, reaped: _, status: _ } = ch
+                return Err(e)
+            }
+        }
+        await timer.after(POLL_MS.ms())
+    }
+}
+
+// How often wait_async looks where it cannot wait in the wake source.
+pub const POLL_MS: u64 = 5
+
+// Sends the child sig (the host manifest's number: SIGTERM, SIGKILL, …;
+// on Windows a Gyr child's handler runs, another child is ended with
+// status 128 + sig). A child that has ended but is not waited for yet
+// takes no signal and gives no error.
+pub fn kill(c: &Child, sig: u8) -> Result<(), Errno> {
+    if c.reaped {
+        return Ok(())
+    }
+    sys.kill(c.pid, sig)
 }
 
 // Starts `c` and waits for it to exit.
@@ -157,6 +520,83 @@ pub fn output(c: &mut Command, out: &mut [u8; >..]) -> Result<ExitStatus, Errno>
                 Err(e) => Err(e),
                 Ok(_) => st,
             }
+        }
+    }
+}
+
+// Starts c, captures its stdout into out and its stderr into err, and
+// waits for it to exit. Both pipes are read as their bytes come (poll(2);
+// on Windows a look into each pipe every millisecond), so a child that
+// writes much to one while this program reads the other never stops on
+// a full pipe.
+pub fn capture(c: &mut Command, out: &mut [u8; >..], err: &mut [u8; >..]) -> Result<ExitStatus, Errno> {
+    let po = pipe()?
+    let pe = match pipe() {
+        Ok(p) => p,
+        Err(e) => {
+            let Pipe { read, write } = po
+            let _ = file.close(read)
+            let _ = file.close(write)
+            return Err(e)
+        }
+    }
+    let Pipe { read: ro, write: wo } = po
+    let Pipe { read: re, write: we } = pe
+    var r_out = ro
+    var r_err = re
+    let saved_out = c.stdout
+    let saved_err = c.stderr
+    stdout(c, &wo)
+    stderr(c, &we)
+    let started = start(c)
+    c.stdout = saved_out
+    c.stderr = saved_err
+    let _ = file.close(wo)
+    let _ = file.close(we)
+    match started {
+        Err(e) => {
+            let _ = file.close(r_out)
+            let _ = file.close(r_err)
+            Err(e)
+        }
+        Ok(child) => {
+            var fds: [i32; 2] = [file.raw(&r_out), file.raw(&r_err)]
+            var chunk: [u8; 4096] = [0; 4096]
+            var fail: i32 = 0
+            while fds[0] >= 0 || fds[1] >= 0 {
+                let ready = match sys.poll_read(&fds) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        fail = e.code
+                        break
+                    }
+                }
+                if ready & 1 != 0 {
+                    match file.read(&mut r_out, &mut chunk) {
+                        Ok(n) => if n == 0 { fds[0] = -1 } else { out.extend(&chunk[0..n]) },
+                        Err(e) => if e.code != sys.EAGAIN {
+                            fail = e.code
+                            fds[0] = -1
+                        },
+                    }
+                }
+                if ready & 2 != 0 {
+                    match file.read(&mut r_err, &mut chunk) {
+                        Ok(n) => if n == 0 { fds[1] = -1 } else { err.extend(&chunk[0..n]) },
+                        Err(e) => if e.code != sys.EAGAIN {
+                            fail = e.code
+                            fds[1] = -1
+                        },
+                    }
+                }
+            }
+            let _ = file.close(r_out)
+            let _ = file.close(r_err)
+            let st = wait(child)
+            if fail != 0 {
+                return Err(Errno { code: fail })
+            }
+            st
         }
     }
 }

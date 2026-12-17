@@ -1,0 +1,116 @@
+// time.tz tests: POSIX TZ rules (northern and southern daylight time,
+// the US default changes, Jn days, quoted names, malformed rules) and a
+// TZif file of versions 2 and 1: before its first transition, between
+// transitions, and after its last one, where version 2's footer rule
+// takes over.
+use time.tz
+
+// A TZif version 2 file: LMT +0:53:28, then CET/CEST for 2020 and 2021,
+// and the footer CET-1CEST,M3.5.0,M10.5.0/3.
+const ZONE: [u8; 234] = [
+    0x54, 0x5a, 0x69, 0x66, 0x32, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x0d, 0x5e,
+    0x7f, 0xf3, 0x10, 0x5f, 0x94, 0xce, 0x10, 0x60, 0x5f, 0xd5, 0x10, 0x61, 0x7d, 0xea, 0x90,
+    0x02, 0x01, 0x02, 0x01, 0x00, 0x00, 0x0c, 0x88, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x10, 0x00,
+    0x04, 0x00, 0x00, 0x1c, 0x20, 0x01, 0x08, 0x4c, 0x4d, 0x54, 0x00, 0x43, 0x45, 0x54, 0x00,
+    0x43, 0x45, 0x53, 0x54, 0x00, 0x54, 0x5a, 0x69, 0x66, 0x32, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x03,
+    0x00, 0x00, 0x00, 0x0d, 0x00, 0x00, 0x00, 0x00, 0x5e, 0x7f, 0xf3, 0x10, 0x00, 0x00, 0x00,
+    0x00, 0x5f, 0x94, 0xce, 0x10, 0x00, 0x00, 0x00, 0x00, 0x60, 0x5f, 0xd5, 0x10, 0x00, 0x00,
+    0x00, 0x00, 0x61, 0x7d, 0xea, 0x90, 0x02, 0x01, 0x02, 0x01, 0x00, 0x00, 0x0c, 0x88, 0x00,
+    0x00, 0x00, 0x00, 0x0e, 0x10, 0x00, 0x04, 0x00, 0x00, 0x1c, 0x20, 0x01, 0x08, 0x4c, 0x4d,
+    0x54, 0x00, 0x43, 0x45, 0x54, 0x00, 0x43, 0x45, 0x53, 0x54, 0x00, 0x0a, 0x43, 0x45, 0x54,
+    0x2d, 0x31, 0x43, 0x45, 0x53, 0x54, 0x2c, 0x4d, 0x33, 0x2e, 0x35, 0x2e, 0x30, 0x2c, 0x4d,
+    0x31, 0x30, 0x2e, 0x35, 0x2e, 0x30, 0x2f, 0x33, 0x0a,
+]
+
+#[test]
+fn fixed_rules() {
+    assert(tz.rule_offset(&tz.parse_rule("UTC0").unwrap(), 0) == 0)
+    assert(tz.rule_offset(&tz.parse_rule("JST-9").unwrap(), 1_700_000_000) == 32400)
+    assert(tz.rule_offset(&tz.parse_rule("<+0530>-5:30").unwrap(), 1_700_000_000) == 19800)
+    assert(tz.rule_offset(&tz.parse_rule("<-03>3").unwrap(), 0) == -10800)
+    let r = tz.parse_rule("UTC0").unwrap()
+    assert(!r.has_dst && r.std_offset == 0)
+}
+
+#[test]
+fn northern_daylight_time() {
+    let r = tz.parse_rule("EST5EDT,M3.2.0,M11.1.0").unwrap()
+    assert(r.has_dst && r.std_offset == -18000 && r.dst_offset == -14400)
+    assert(tz.rule_offset(&r, 1_700_000_000) == -18000)   // 2023-11-14
+    assert(tz.rule_offset(&r, 1_688_169_600) == -14400)   // 2023-07-01
+    // 2023-03-12 02:00 EST and 2023-11-05 02:00 EDT
+    assert(tz.rule_offset(&r, 1_678_604_399) == -18000)
+    assert(tz.rule_offset(&r, 1_678_604_400) == -14400)
+    assert(tz.rule_offset(&r, 1_699_163_999) == -14400)
+    assert(tz.rule_offset(&r, 1_699_164_000) == -18000)
+    // the US changes when none are written
+    let d = tz.parse_rule("EST5EDT").unwrap()
+    assert(tz.rule_offset(&d, 1_688_169_600) == -14400)
+    assert(tz.rule_offset(&d, 1_700_000_000) == -18000)
+}
+
+#[test]
+fn southern_daylight_time() {
+    let r = tz.parse_rule("AEST-10AEDT,M10.1.0,M4.1.0/3").unwrap()
+    assert(tz.rule_offset(&r, 1_673_740_800) == 39600)   // 2023-01-15
+    assert(tz.rule_offset(&r, 1_688_169_600) == 36000)   // 2023-07-01
+    assert(tz.rule_offset(&r, 1_703_980_800) == 39600)   // 2023-12-31
+}
+
+#[test]
+fn julian_days() {
+    // J60 is March 1 in every year, leap or not
+    let r = tz.parse_rule("AAA0BBB-1,J60/0,J300/0").unwrap()
+    assert(tz.rule_offset(&r, 1_709_251_199) == 0)      // 2024-02-29 23:59:59
+    assert(tz.rule_offset(&r, 1_709_251_200) == 3600)   // 2024-03-01
+    assert(tz.rule_offset(&r, 1_677_628_800) == 3600)   // 2023-03-01
+}
+
+#[test]
+fn malformed_rules() {
+    assert(tz.parse_rule("").is_none())
+    assert(tz.parse_rule("E5").is_none())
+    assert(tz.parse_rule("EST").is_none())
+    assert(tz.parse_rule(":Europe/Berlin").is_none())
+    assert(tz.parse_rule("EST5EDT,M13.1.0,M11.1.0").is_none())
+    assert(tz.parse_rule("EST5EDT,M3.2.0").is_none())
+    assert(tz.parse_rule("EST25").is_none())
+    assert(tz.parse_rule("<+05").is_none())
+}
+
+#[test]
+fn a_tzif_file() {
+    assert(tz.tzif_offset(&ZONE, 1_559_347_200).unwrap() == 3208)   // 2019-06-01: LMT
+    assert(tz.tzif_offset(&ZONE, 1_593_561_600).unwrap() == 7200)   // 2020-07-01
+    assert(tz.tzif_offset(&ZONE, 1_606_780_800).unwrap() == 3600)   // 2020-12-01
+    assert(tz.tzif_offset(&ZONE, 1_625_097_600).unwrap() == 7200)   // 2021-07-01
+    // past the last transition: the footer
+    assert(tz.tzif_offset(&ZONE, 1_909_094_400).unwrap() == 7200)   // 2030-07-01
+    assert(tz.tzif_offset(&ZONE, 1_922_313_600).unwrap() == 3600)   // 2030-12-01
+}
+
+#[test]
+fn a_tzif_file_of_version_1() {
+    // the first header and block alone, marked version 1: no footer, so
+    // the last transition's type holds after it
+    var v1: [u8; 95] = [0; 95]
+    var i: usize = 0
+    while i < 95 {
+        v1[i] = ZONE[i]
+        i += 1
+    }
+    v1[4] = 0
+    assert(tz.tzif_offset(&v1, 1_593_561_600).unwrap() == 7200)
+    assert(tz.tzif_offset(&v1, 1_909_094_400).unwrap() == 3600)
+}
+
+#[test]
+fn not_a_tzif_file() {
+    assert(tz.tzif_offset("TZif", 0).is_none())
+    assert(tz.tzif_offset("not a zone file at all, but long enough for a header", 0).is_none())
+    assert(tz.tzif_offset(&ZONE[0..120], 0).is_none())
+}

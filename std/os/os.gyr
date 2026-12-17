@@ -1,8 +1,15 @@
 // std.os: the operating system, to a hosted program (docs/os.md). Its
 // modules, each costing nothing when a program does not use it:
 //
-//   os.file          File: open, create, read, write, read_at, size, close
-//   os.dir           Dir: a directory's entries; create, remove
+//   os.file          File: open, create, read, write, read_at, size, close;
+//                    seek, truncate, stat and lstat, chmod, symlink and
+//                    readlink, locks, write_atomic
+//   os.dir           Dir: a directory's entries; create, remove;
+//                    create_all, remove_all, Walker (a tree, depth first)
+//   os.path          paths as text (join, clean, with_ext, relative_to)
+//                    and as the OS has them (canonicalize, home_dir,
+//                    temp_dir, exe_path)
+//   os.temp          temporary files and directories, made securely
 //   os.watch         Watcher: files and directories watched for changes
 //                    (kqueue, inotify, ReadDirectoryChangesW)
 //   os.mmap          Mmap: a file mapped, its bytes a &mapped [u8]
@@ -10,11 +17,14 @@
 //   os.socket.tcp    TcpStream: connect, read, write (async), close;
 //                    a std.stream.Stream
 //   os.socket.udp    Udp: bind, send_to, recv_from (async), close
-//   os.process       spawn with argv and the child's stdin, stdout and
-//                    stderr, wait
+//   os.process       spawn with argv (found on PATH), the child's stdin,
+//                    stdout, stderr, directory and environment; wait,
+//                    try_wait, wait_async, kill, capture
 //   os.clock         the monotonic and the realtime clock, Instant, sleep,
-//                    the calendar
-//   os.env           the program's arguments and environment
+//                    the wall clock as std.time's values, in UTC or the
+//                    host's local time
+//   os.env           the program's arguments and environment (set,
+//                    unset, vars)
 //   os.stdio         stdout and stderr
 //   os.signal        raise and send signals; #[isr(SIG)] fns handle them
 //   os.wake          the executor's wake source (kqueue on macOS, epoll on
@@ -82,6 +92,12 @@ pub fn strerror(e: Errno) -> &flash [u8] {
         "numerical result out of range"
     } else if c == sys.ENOTEMPTY {
         "directory not empty"
+    } else if c == sys.ENOSYS {
+        "function not implemented"
+    } else if c == sys.ELOOP {
+        "too many levels of symbolic links"
+    } else if c == sys.ENAMETOOLONG {
+        "file name too long"
     } else if c == sys.EADDRINUSE {
         "address already in use"
     } else if c == sys.ECONNRESET {

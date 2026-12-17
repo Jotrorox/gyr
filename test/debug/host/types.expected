@@ -1266,16 +1266,16 @@ lines:
   0x400a78 types.gyr:70:8
   0x400a80 stdio.gyr:15:24
   0x400a88 clock.host.gyr:17:8
-  0x400a94 sys.linux.gyr:512:5 prologue_end
-  0x400a98 sys.linux.gyr:512:14
-  0x400aa0 sys.linux.gyr:513:13
-  0x400ab0 sys.linux.gyr:514:5
-  0x400acc sys.linux.gyr:514:37
-  0x400ad0 sys.linux.gyr:514:5
-  0x400ad8 clock.gyr:12:32
+  0x400a94 sys.linux.gyr:833:5 prologue_end
+  0x400a98 sys.linux.gyr:833:14
+  0x400aa0 sys.linux.gyr:834:13
+  0x400ab0 sys.linux.gyr:835:5
+  0x400acc sys.linux.gyr:835:37
+  0x400ad0 sys.linux.gyr:835:5
+  0x400ad8 clock.gyr:25:32
   0x400af4 clock.host.gyr:17:23
   0x400af8 clock.host.gyr:17:21
-  0x400b04 sys.linux.gyr:514:5
+  0x400b04 sys.linux.gyr:835:5
   0x400b14 clock.host.gyr:20:8
   0x400b24 clock.host.gyr:21:5 prologue_end
   0x400b30 clock.host.gyr:22:5

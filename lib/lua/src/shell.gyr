@@ -35,7 +35,7 @@ fn start_shell(cmd: &[u8], input: i32, output: i32) -> Result<i32, host.Errno> {
     arg.extend(cmd)
     arg.push(0)
     let argv: [usize; 4] = [host.addr_of(sys.first(&path)), host.addr_of(sys.first(&flag)), host.addr(&arg), 0]
-    sys.start_process(sys.first(&path), host.addr_of(&argv), env.envp(), input, output, -1)
+    sys.start_process(sys.first(&path), host.addr_of(&argv), env.envp(), input, output, -1, sys.first(&path), false)
 }
 
 fn shell_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, out: &[u8]) {

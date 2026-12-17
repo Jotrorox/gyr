@@ -948,7 +948,7 @@ fn start(c: &mut Client, root: &[u8]) -> bool {
     for i in 0..n {
         ptrs[i] = host.addr(&argv[starts[i]..k])
     }
-    let started = sys.start_process(&argv[0], host.addr_of(&ptrs), env.envp(), a[0], b[1], null_fd)
+    let started = sys.start_process(&argv[0], host.addr_of(&ptrs), env.envp(), a[0], b[1], null_fd, &argv[0], false)
     close_raw(a[0])
     close_raw(b[1])
     close_raw(null_fd)

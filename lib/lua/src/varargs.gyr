@@ -1,0 +1,41 @@
+use str
+
+// A named vararg starts as a view of the activation's arguments. Reading
+// v[k], v.n or ... needs no table. Materialize before the value can escape,
+// be written, or outlive the stack (debug inspection and thread switches).
+const ARG_VIEW: u8 = 15
+
+fn packed_args(m: &mut VM, view: Value, start: usize, count: usize) -> Value {
+    let v = pack(m, start, start + count, true)
+    m.cells[view.bits as usize].val = v
+    v
+}
+
+fn expose_args(m: &mut VM) {
+    if m.var_table.kind == ARG_VIEW {
+        let v = packed_args(m, m.var_table, m.origin + m.args, m.argc)
+        m.var_table = v
+    }
+}
+
+fn expose_stack_args(m: &mut VM) {
+    expose_args(m)
+    var i = m.fp
+    while i != 0 && m.err == 0 {
+        let f = m.frames[i]
+        if f.op == FINISH && f.v.kind == ARG_VIEW {
+            let v = packed_args(m, f.v, m.origin + f.x, f.y)
+            m.frames[i].v = v
+        }
+        i = f.prev
+    }
+}
+
+fn argument_at(m: &VM, key: Value) -> Value {
+    let k = norm_key(key)
+    if k.kind == INT && k.bits > 0 && k.bits <= m.argc as i64 {
+        return m.stack[m.origin + m.args + k.bits as usize - 1]
+    }
+    if k.kind == STRING && str.eq(text(m, k.bits as usize), "n") { return integer(m.argc as i64) }
+    NONE
+}

@@ -276,18 +276,17 @@ fn pack_values(m: &mut VM, base: usize, a: Value) {
             fail(m, "string too long")
             return
         }
-        if arg >= m.top { fail(m, "bad argument (value expected)"); return }
-        let v = m.stack[arg]
+        let v = at(m, arg)
         arg += 1
         if opt.kind == PK_INT || opt.kind == PK_UINT {
-            let n = as_int(m, v)
+            let n = int_arg(m, arg - base, v)
             if m.err != 0 { return }
             if buf.len() + opt.size > m.limits.string_bytes { fail(m, "string too long"); return }
             pack_int_bytes(m, &mut buf, n, opt.size, opt.kind == PK_INT, st.little)
             if m.err != 0 { return }
         } else if opt.kind == PK_FLOAT || opt.kind == PK_DOUBLE {
-            let nv = to_number_val(m, v)
-            if !numeric(nv) { fail(m, "number expected"); return }
+            let nv = number_arg(m, arg - base, v)
+            if m.err != 0 { return }
             let f = number(nv)
             if opt.kind == PK_FLOAT {
                 let bits = float.f32_bits(f as f32) as u64
@@ -311,7 +310,7 @@ fn pack_values(m: &mut VM, base: usize, a: Value) {
             } else if numeric(v) {
                 render(m, v, &mut sbuf)
             } else {
-                fail(m, "string expected")
+                expected_arg(m, arg - base, v, "string")
                 return
             }
             if opt.kind == PK_CHAR {
@@ -344,14 +343,15 @@ fn pack_values(m: &mut VM, base: usize, a: Value) {
     result(m, base, out_v)
 }
 
-fn unpack_values(m: &mut VM, base: usize, a: Value, b: Value, c: Value) {
-    if b.kind != STRING { fail(m, "string expected"); return }
+fn unpack_values(m: &mut VM, base: usize, a: Value, input: Value, c: Value) {
+    let b = string_arg(m, 2, input)
+    if m.err != 0 { return }
     let pat_id = a.bits as usize
     let data_id = b.bits as usize
     let dlen = text(m, data_id).len()
     var pos_i: i64 = 1
     if c.kind != NIL {
-        pos_i = relative(as_int(m, c), dlen as i64)
+        pos_i = relative(int_arg(m, 3, c), dlen as i64)
         if m.err != 0 { return }
     }
     if pos_i < 1 || pos_i > (dlen as i64) + 1 { fail(m, "initial position out of string"); return }

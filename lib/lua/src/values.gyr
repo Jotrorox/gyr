@@ -9,11 +9,13 @@ fn allocate(m: &mut VM, k: u8, head: usize, meta: usize) -> Value {
     if m.free_object != 0 {
         let slot = m.free_object
         m.free_object = m.objects[slot].head
+        m.object_count += 1
         m.objects[slot] = new_object(k, head, meta)
         return refval(k, slot)
     }
     let id = m.objects.len()
     if id >= m.limits.objects { fail(m, "object limit"); return NONE }
+    m.object_count += 1
     m.objects.push(new_object(k, head, meta))
     refval(k, id)
 }
@@ -22,10 +24,13 @@ fn table(m: &mut VM) -> Value { allocate(m, TABLE, 0, 0) }
 
 fn cell(m: &mut VM, key: Value, val: Value, prev: usize) -> usize {
     m.debt += 1
+    if m.free == 0 && m.sweep_cell != 0 && m.cells.len() >= m.limits.bindings {
+        sweep_step(m, m.sweep_count)
+    }
     if m.free != 0 {
         let id = m.free
         m.free = m.cells[id].prev
-        m.cells[id] = Cell { key: key, val: val, prev: prev, flags: 0 }
+        m.cells[id] = Cell { key: key, val: val, prev: prev, flags: if id <= m.sweep_cell { CELL_MARK } else { 0 } }
         return id
     }
     let id = m.cells.len()
@@ -50,7 +55,7 @@ fn leave(m: &mut VM, env: usize) {
     while m.env != env && m.env != 0 {
         let i = m.env
         m.env = m.cells[i].prev
-        if !captured(m, i) { m.cells[i].prev = m.free; m.free = i }
+        if !captured(m, i) { release_cell(m, i) }
     }
 }
 
@@ -163,9 +168,7 @@ fn as_int(m: &mut VM, v: Value) -> i64 {
     0
 }
 
-fn binary(m: &mut VM, k: u8, left: Value, right: Value) -> Value {
-    var a = left
-    var b = right
+fn binary(m: &mut VM, k: u8, a: Value, b: Value) -> Value {
     if k == EQ { return boolean(equal(m, a, b)) }
     if k == NE { return boolean(!equal(m, a, b)) }
     if k == CONCAT {
@@ -179,10 +182,6 @@ fn binary(m: &mut VM, k: u8, left: Value, right: Value) -> Value {
         if !(numeric(a) && numeric(b)) && !(a.kind == STRING && b.kind == STRING) { fail(m, "incompatible comparison"); return NONE }
         if k == b'<' || k == LE { return boolean(compare(m, a, b) || (k == LE && equal(m, a, b))) }
         return boolean(compare(m, b, a) || (k == GE && equal(m, a, b)))
-    }
-    if k == b'+' || k == b'-' || k == b'*' || k == b'/' || k == DIV || k == b'%' || k == b'^' {
-        if a.kind == STRING { a = numeric_text(trim_lua_space(text(m, a.bits as usize)), 0) }
-        if b.kind == STRING { b = numeric_text(trim_lua_space(text(m, b.bits as usize)), 0) }
     }
     if !numeric(a) || !numeric(b) { fail(m, "attempt to perform arithmetic on a non-number"); return NONE }
     if k == b'&' || k == b'|' || k == b'~' || k == SHL || k == SHR {
@@ -203,7 +202,7 @@ fn binary(m: &mut VM, k: u8, left: Value, right: Value) -> Value {
         if k == b'-' { return integer(x -% y) }
         if k == b'*' { return integer(x *% y) }
         if k == DIV || k == b'%' {
-            if y == 0 { fail(m, "attempt to divide by zero"); return NONE }
+            if y == 0 { runtime_error(m, if k == DIV { "attempt to divide by zero" } else { "attempt to perform 'n%0'" }, 0); return NONE }
             if y == -1 { if k == b'%' { return integer(0) }; return integer(0 -% x) }
             let r = x % y
             let adjust = r != 0 && (x < 0) != (y < 0)
@@ -297,7 +296,7 @@ fn numeric_text(s: &[u8], base: usize) -> Value {
 }
 
 fn release_cell(m: &mut VM, i: usize) {
-    m.cells[i].flags = 0
+    m.cells[i].flags = if i <= m.sweep_cell { CELL_MARK } else { 0 }
     m.cells[i].prev = m.free
     m.free = i
 }

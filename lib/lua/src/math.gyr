@@ -209,9 +209,9 @@ fn random_call(m: &mut VM, id: usize, base: usize, count: usize) {
             n1 = clock.realtime_ns() as i64
             n2 = clock.monotonic_ns() as i64
         } else {
-            n1 = as_int(m, at(m, base))
+            n1 = int_arg(m, 1, at(m, base))
             if count >= 2 && at(m, base + 1).kind != NIL {
-                n2 = as_int(m, at(m, base + 1))
+                n2 = int_arg(m, 2, at(m, base + 1))
             }
             if m.err != 0 { return }
         }
@@ -230,18 +230,18 @@ fn random_call(m: &mut VM, id: usize, base: usize, count: usize) {
     var low: i64 = 1
     var up: i64 = 0
     if count == 1 {
-        up = as_int(m, at(m, base))
+        up = int_arg(m, 1, at(m, base))
         if m.err != 0 { return }
         if up == 0 { result(m, base, integer(rv as i64)); return }
     } else if count == 2 {
-        low = as_int(m, at(m, base))
-        up = as_int(m, at(m, base + 1))
+        low = int_arg(m, 1, at(m, base))
+        up = int_arg(m, 2, at(m, base + 1))
         if m.err != 0 { return }
     } else {
         fail(m, "wrong number of arguments")
         return
     }
-    if low > up { fail(m, "interval is empty"); return }
+    if low > up { argument_error(m, 1, "interval is empty"); return }
     let p = project_rand(m, rv, (up as u64) -% (low as u64))
     result(m, base, integer(low +% (p as i64)))
 }

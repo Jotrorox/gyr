@@ -503,9 +503,8 @@ fn resolve_format_tostring(m: &mut VM, base: usize, pat_id: usize, out: &mut [u8
             let x = m.stack[arg]
             let h = hook_for(m, x, "__tostring")
             if h.kind != NIL {
-                let sv = hook_result(m, h, x, NONE, 1, out)
+                let sv = tostring_hook(m, h, x, out)
                 if m.err != 0 { return }
-                if sv.kind != STRING { fail(m, "'__tostring' must return a string"); return }
                 m.stack[arg] = sv
             }
         }
@@ -571,7 +570,7 @@ fn format_string(m: &mut VM, base: usize, a: Value, out: &mut [u8; >..]) {
             fail(m, "invalid conversion")
             return
         }
-        if arg >= m.top { fail(m, "no value"); return }
+        if arg >= m.top { argument_error(m, arg - base + 1, "no value"); return }
         let x = m.stack[arg]
         arg += 1
 
@@ -581,7 +580,7 @@ fn format_string(m: &mut VM, base: usize, a: Value, out: &mut [u8; >..]) {
             if m.err != 0 { return }
         } else if k == b'c' {
             if flag_plus || flag_space || flag_hash || flag_zero || has_prec { fail(m, "invalid conversion"); return }
-            let value = as_int(m, x)
+            let value = int_arg(m, arg - base, x)
             if m.err != 0 { return }
             var body: [u8; >..] = []
             body.push(value as u8)
@@ -608,7 +607,7 @@ fn format_string(m: &mut VM, base: usize, a: Value, out: &mut [u8; >..]) {
             if signed && flag_hash { fail(m, "invalid conversion"); return }
             if !signed && (flag_plus || flag_space) { fail(m, "invalid conversion"); return }
             if k == b'u' && flag_hash { fail(m, "invalid conversion"); return }
-            let value = as_int(m, x)
+            let value = int_arg(m, arg - base, x)
             if m.err != 0 { return }
             var prefix: [u8; >..] = []
             var raw: [u8; 64] = [0; 64]
@@ -651,8 +650,8 @@ fn format_string(m: &mut VM, base: usize, a: Value, out: &mut [u8; >..]) {
             let use_zero = flag_zero && !flag_minus && !has_prec
             emit_aligned(&mut buf, &prefix, &body, width, flag_minus, use_zero)
         } else if k == b'f' || k == b'e' || k == b'E' || k == b'g' || k == b'G' || k == b'a' || k == b'A' {
-            let nv = to_number_val(m, x)
-            if !numeric(nv) { fail(m, "number expected"); return }
+            let nv = number_arg(m, arg - base, x)
+            if m.err != 0 { return }
             let f = number(nv)
             let bits = num.to_bits(f)
             let neg = (bits >> 63) != 0

@@ -60,7 +60,7 @@ fn protected_errors() {
     rejects("break", "break outside loop")
     rejects("local x <const> = 1; x=2", "attempt to assign to const variable 'x'")
     rejects("global <const> *; x=2", "attempt to assign to const variable 'x'")
-    rejects("goto missing", "no visible label 'missing'")
+    rejects("goto missing", "no visible label 'missing' for <goto> at line 1")
 }
 
 #[test]
@@ -115,7 +115,7 @@ fn tail_call_with_outer_resource() {
 
 #[test]
 fn iterator_hooks() {
-    check("local t=setmetatable({},{__pairs=function() return next,{a=3},nil,4 end,__index=function(_,k) if k==1 then return 5 end end}); for k,v in pairs(t) do print(k,v) end for k,v in ipairs(t) do print(k,v) end", "a\t3\n1\t5\n")
+    check("local t=setmetatable({},{__pairs=function() return next,{a=3},nil,nil end,__index=function(_,k) if k==1 then return 5 end end}); for k,v in pairs(t) do print(k,v) end for k,v in ipairs(t) do print(k,v) end", "a\t3\n1\t5\n")
 }
 
 #[test]

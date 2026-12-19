@@ -1,0 +1,230 @@
+// IDs above the built-in range represent user registrations. Storing
+// the numeric ID keeps aliases valid if Lua reassigns the global name.
+const HOST_BASE: usize = 1024
+const MAX_HOST_VALUES: usize = 32
+pub const MAX_HOST_BYTES: usize = 1024
+
+fn invoke_host(m: &mut VM, id: usize, base: usize) {
+    if m.native_depth != 0 || m.shutting_down || !m.busy { fail(m, "host callback across synchronous boundary"); return }
+    m.host_pending = true
+    m.host_id = id - HOST_BASE
+    m.host_base = base
+}
+
+// Host values carry no references into the VM. Even a collection or a
+// second VM cannot invalidate a result that a host chooses to keep.
+pub enum Scalar {
+    Nil,
+    Bool(bool),
+    Integer(i64),
+    Number(f64),
+    Bytes([u8; ..MAX_HOST_BYTES]),
+}
+
+fn host_error(msg: &[u8]) -> Error {
+    var e = Error { line: 1, message: [] }
+    e.message.extend(&msg[0..msg.len().min(256)])
+    e
+}
+
+pub fn bytes(s: &[u8]) -> Result<Scalar, Error> {
+    if s.len() > MAX_HOST_BYTES { return Err(host_error("host string exceeds 1024 bytes")) }
+    var buf: [u8; ..MAX_HOST_BYTES] = []
+    buf.extend(s)
+    Ok(Scalar.Bytes(buf))
+}
+
+fn export_value(m: &VM, v: Value) -> Result<Scalar, Error> {
+    if v.kind == NIL { return Ok(Scalar.Nil) }
+    if v.kind == BOOL { return Ok(Scalar.Bool(truth(v))) }
+    if v.kind == INT { return Ok(Scalar.Integer(v.bits)) }
+    if v.kind == FLOAT { return Ok(Scalar.Number(number(v))) }
+    if v.kind == STRING { return bytes(text(m, v.bits as usize)) }
+    Err(host_error("expected a Lua scalar"))
+}
+
+fn import_value(m: &mut VM, v: Scalar) -> Value {
+    match v {
+        Scalar.Nil => NONE,
+        Scalar.Bool(b) => boolean(b),
+        Scalar.Integer(i) => integer(i),
+        Scalar.Number(n) => real(n),
+        Scalar.Bytes(s) => string(m, &s),
+    }
+}
+
+fn check_vm(m: &mut VM) -> Result<(), Error> {
+    if m.err == 0 { return Ok(()) }
+    var e = host_error(text(m, m.err))
+    e.line = m.error_line
+    clear_error(m)
+    m.top = 0
+    return Err(e)
+}
+
+// create() is a growing-field constructor. Only init installs the
+// libraries, after the caller has chosen the VM's limits.
+pub fn init(m: &mut VM, limits: &Limits) -> Result<(), Error> {
+    if m.strings.len() != 0 { return Err(host_error("VM already initialized")) }
+    init_storage(m, limits)?
+    m.mode_key = string(m, "__mode")
+    install(m)
+    check_vm(m)?
+    let sentinel = frame(m, 0, 0)
+    m.frames.push(sentinel)
+    m.env = 0
+    m.initialized = true
+    Ok(())
+}
+
+fn ready(m: &VM) -> Result<(), Error> {
+    if !m.initialized || m.shutting_down { return Err(host_error("VM is not open")) }
+    if m.busy { return Err(host_error("VM is busy")) }
+    Ok(())
+}
+
+fn write_global(m: &mut VM, name: &[u8], v: Value) -> Result<(), Error> {
+    let key = string(m, name)
+    // An intern failure returns the fallback error string's ID.
+    // Never use that sentinel as the key of a host assignment.
+    if m.err == 0 { set(m, globals(), key, v) }
+    check_vm(m)
+}
+
+pub fn set_global(m: &mut VM, name: &[u8], v: Scalar) -> Result<(), Error> {
+    ready(m)?
+    let x = import_value(m, v)
+    write_global(m, name, x)
+}
+
+pub fn get_global(m: &VM, name: &[u8]) -> Result<Scalar, Error> {
+    ready(m)?
+    export_value(m, get_text(m, globals(), name))
+}
+
+pub fn register(m: &mut VM, name: &[u8], id: u32) -> Result<(), Error> {
+    ready(m)?
+    write_global(m, name, refval(NATIVE, HOST_BASE + id as usize))
+}
+
+pub fn read_result(m: &VM, i: usize) -> Result<Scalar, Error> {
+    ready(m)?
+    if i >= m.top { return Err(host_error("result index out of range")) }
+    export_value(m, m.stack[i])
+}
+
+pub struct Callback {
+    pub id: u32,
+    pub count: usize,
+    args: [Scalar; ..MAX_HOST_VALUES],
+    results: [Scalar; ..MAX_HOST_VALUES],
+    error: Option<Error>,
+}
+
+pub fn arg(c: &Callback, i: usize) -> Result<Scalar, Error> {
+    if i >= c.args.len() { return Err(host_error("argument index out of range")) }
+    Ok(c.args[i])
+}
+
+pub fn reply(c: &mut Callback, v: Scalar) {
+    if c.results.len() == MAX_HOST_VALUES { raise(c, "host callback result limit (32)"); return }
+    c.results.push(v)
+}
+
+pub fn raise(c: &mut Callback, msg: &[u8]) { c.error = Some(host_error(msg)) }
+
+fn no_host(c: &mut Callback) { raise(c, "missing host callback") }
+
+// Gyr function arguments are scoped. Hand control back to the caller's
+// handler at the host call, leaving the native frame in place for hooks.
+fn run_host(m: &mut VM, f: Value, out: &mut [u8; >..], handler: fn(&mut Callback)) -> Result<usize, Error> {
+    check_vm(m)?
+    m.busy = true
+    call_at(m, f, 0)
+    loop {
+        drive(m, 0, out)
+        if !m.host_pending {
+            if m.resumes.len() == 0 { break }
+            finish_resume(m)
+            continue
+        }
+        m.host_pending = false
+        let first = m.top
+        let base = m.host_base
+        var c = Callback { id: m.host_id as u32, count: first - base, args: [], results: [], error: None }
+        if c.count > MAX_HOST_VALUES { fail(m, "host callback argument limit (32)") } else {
+            for i in base..first {
+                match export_value(m, m.stack[i]) {
+                    Ok(v) => c.args.push(v),
+                    Err(e) => { fail(m, &e.message); break }
+                }
+            }
+        }
+        m.top = base
+        if m.err == 0 {
+            handler(&mut c)
+            if let Some(e) = c.error { fail(m, &e.message) } else {
+                for i in 0..c.results.len() {
+                    let v = import_value(m, c.results[i])
+                    push(m, v)
+                }
+            }
+        }
+    }
+    m.busy = false
+    check_vm(m)?
+    Ok(m.top)
+}
+
+fn prepare(m: &mut VM) -> Result<(), Error> {
+    ready(m)?
+    m.top = 0
+    m.line = 1
+    m.steps = 0
+    m.printed = 0
+    Ok(())
+}
+
+pub fn exec_with(m: &mut VM, source: &[u8], out: &mut [u8; >..], handler: fn(&mut Callback)) -> Result<usize, Error> {
+    prepare(m)?
+    if m.gc_running && (near_limit(m) || m.debt >= m.threshold) { gc_cycle(m, true, 0, out) }
+    let src = intern(m, "=(host)")
+    let f = compile_text(m, source, src, NONE, globals())
+    run_host(m, f, out, handler)
+}
+
+pub fn exec(m: &mut VM, source: &[u8], out: &mut [u8; >..]) -> Result<usize, Error> {
+    exec_with(m, source, out, no_host)
+}
+
+pub fn call_with(m: &mut VM, name: &[u8], args: &[Scalar], out: &mut [u8; >..], handler: fn(&mut Callback)) -> Result<usize, Error> {
+    prepare(m)?
+    let f = get_text(m, globals(), name)
+    for i in 0..args.len() {
+        let v = import_value(m, args[i])
+        push(m, v)
+        if m.err != 0 { break }
+    }
+    run_host(m, f, out, handler)
+}
+
+pub fn call(m: &mut VM, name: &[u8], args: &[Scalar], out: &mut [u8; >..]) -> Result<usize, Error> {
+    call_with(m, name, args, out, no_host)
+}
+
+// Reclaim unreachable chunks even when there is too little space to
+// compile another script. Results of the previous call remain rooted.
+pub fn collect(m: &mut VM, out: &mut [u8; >..]) -> Result<(), Error> {
+    ready(m)?
+    m.steps = 0
+    m.printed = 0
+    gc_cycle(m, true, 0, out)
+    check_vm(m)
+}
+
+pub fn close(m: &mut VM, out: &mut [u8; >..]) -> Result<(), Error> {
+    prepare(m)?
+    shutdown_finalizers(m, out)
+    m.initialized = false
+    check_vm(m)
+}

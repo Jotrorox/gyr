@@ -297,14 +297,14 @@ fn coerce_str(m: &mut VM, v: Value) -> Value {
 
 #[recursive(max_depth = 128)]
 fn pattern_call(m: &mut VM, id: usize, base: usize, a_in: Value, b_in: Value, c_in: Value, out: &mut [u8; >..]) {
-    let a = coerce_str(m, a_in)
-    let b = coerce_str(m, b_in)
-    if a.kind != STRING || b.kind != STRING { fail(m, "string expected"); return }
+    let a = string_arg(m, 1, a_in)
+    let b = string_arg(m, 2, b_in)
+    if m.err != 0 { return }
     let n = length(m, a)
     let extra = at(m, base + 3)
     var pos: i64 = 1
     if id != B_GSUB && c_in.kind != NIL {
-        pos = relative(as_int(m, c_in), n)
+        pos = relative(int_arg(m, 3, c_in), n)
         if m.err != 0 { return }
     }
     var start: usize = 0
@@ -323,9 +323,9 @@ fn pattern_call(m: &mut VM, id: usize, base: usize, a_in: Value, b_in: Value, c_
     if id == B_GSUB {
         var c = c_in
         if numeric(c) { c = coerce_str(m, c) }
-        let callback = c.kind == FUNC || c.kind == NATIVE || c.kind == WRAPPER
-        if c.kind != STRING && c.kind != TABLE && !callback { fail(m, "string/function/table expected"); return }
-        let max = if extra.kind == NIL { n + 1 } else { as_int(m, extra) }
+        let callback = function_value(c)
+        if c.kind != STRING && c.kind != TABLE && !callback { expected_arg(m, 3, c, "string/function/table"); return }
+        let max = if extra.kind == NIL { n + 1 } else { int_arg(m, 4, extra) }
         if m.err != 0 { return }
         if callback || c.kind == TABLE { sub_callbacks(m, base, a, b, c, max, out); return }
         var buf: [u8; >..] = []

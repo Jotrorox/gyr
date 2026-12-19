@@ -64,9 +64,9 @@ fn decode_point(s: &[u8], pos: usize, lax: bool) -> Option<(u32, usize)> {
 
 fn offset(m: &mut VM, a: Value, b: Value, c: Value) {
     let n = length(m, a)
-    var amount = as_int(m, b)
+    var amount = int_arg(m, 2, b)
     var start = if amount < 0 { n + 1 } else { 1 }
-    if c.kind != NIL { start = relative(as_int(m, c), n) }
+    if c.kind != NIL { start = relative(int_arg(m, 3, c), n) }
     if start < 1 || start > n + 1 { fail(m, "position out of bounds"); return }
     var i = (start - 1) as usize
     let s = text(m, a.bits as usize)
@@ -94,7 +94,7 @@ fn offset(m: &mut VM, a: Value, b: Value, c: Value) {
     push(m, integer(end as i64))
 }
 
-fn unicode_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value) {
+fn unicode_call(m: &mut VM, id: usize, base: usize, input: Value, b: Value, c: Value) {
     let top = m.top
     let lax = truth(at(m, base + 3))
     m.top = base
@@ -102,15 +102,17 @@ fn unicode_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value
         var buf: [u8; >..] = []
         for j in base..top {
             let v = m.stack[j]
-            let cp = as_int(m, v)
-            if cp < 0 || cp > 2147483647 { fail(m, "value out of range"); return }
+            let cp = int_arg(m, j - base + 1, v)
+            if m.err != 0 { return }
+            if cp < 0 || cp > 2147483647 { argument_error(m, j - base + 1, "value out of range"); return }
             encode_point(&mut buf, cp as u32)
         }
         let v = string(m, &buf)
         push(m, v)
         return
     }
-    if a.kind != STRING { fail(m, "string expected"); return }
+    let a = string_arg(m, 1, input)
+    if m.err != 0 { return }
     let n = length(m, a)
     if id == U_OFFSET { offset(m, a, b, c); return }
     if id == U_CODES {
@@ -121,7 +123,7 @@ fn unicode_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value
         return
     }
     if id == U_ITER || id == U_LAX {
-        var i = as_int(m, b) as usize
+        var i = int_arg(m, 2, b) as usize
         let s = text(m, a.bits as usize)
         while continuation(peek(s, i)) { i += 1 }
         if i >= s.len() { return }
@@ -135,8 +137,8 @@ fn unicode_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value
         fail(m, "invalid UTF-8 code")
         return
     }
-    let start = if b.kind == NIL { 1 } else { relative(as_int(m, b), n) }
-    let end = if c.kind != NIL { relative(as_int(m, c), n) } else if id == U_CODE { start } else { n }
+    let start = if b.kind == NIL { 1 } else { relative(int_arg(m, 2, b), n) }
+    let end = if c.kind != NIL { relative(int_arg(m, 3, c), n) } else if id == U_CODE { start } else { n }
     if start < 1 || start > n + 1 || end > n { fail(m, "position out of bounds"); return }
     var pos = start
     var count: i64 = 0

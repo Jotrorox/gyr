@@ -1,0 +1,47 @@
+use lua
+use str
+
+fn builtin_check(source: &[u8], expected: &[u8]) {
+    var output: [u8; >..] = []
+    lua.run(source, &mut output).unwrap()
+    assert(str.eq(&output, expected))
+}
+
+#[test]
+fn required_arguments() {
+    builtin_check("print(pcall(type)); print(pcall(type,nil)); print(pcall(string.sub,'x'))", "false\tbad argument #1 to 'type' (value expected)\ntrue\tnil\nfalse\tbad argument #2 to 'string.sub' (number expected, got no value)\n")
+    builtin_check("for _,f in ipairs{tonumber,tostring,getmetatable,math.type,math.tointeger,assert,warn,table.create,pairs,ipairs} do assert(not pcall(f)) end; assert(not pcall(tonumber,15,16)); assert(not pcall(rawset,{},1)); assert(not pcall(rawget,{})); assert(not pcall(rawequal,nil)); assert(not pcall(setmetatable,{})); assert(not pcall(table.concat,{},true)); print(#table.create(0,nil,false),select('#x',1,2))", "0\t2\n")
+    builtin_check("warn('@on');warn('a',2);warn('@off');assert(not pcall(warn,'a',{}));print(pcall(assert,false,nil));print(pcall(error))", "false\t<no error object>\nfalse\t<no error object>\n")
+    builtin_check("print(pcall(math.sin,setmetatable({},{__name='Angle'}))); assert(not pcall(string.format,'%i',false)); assert(not pcall(string.pack,'i')); print(utf8.len(123),string.unpack('c2',42))", "false\tbad argument #1 to 'math.sin' (number expected, got Angle)\n3\t42\t3\n")
+}
+
+#[test]
+fn table_proxy_operations() {
+    builtin_check("local data={1,2,3};local p=setmetatable({},{__index=data,__newindex=data,__len=function()return #data end}); table.insert(p,2,5);print(table.unpack(p));print(table.remove(p,3),table.concat(p,':'))", "1\t5\t2\t3\n2\t1:5:3\n")
+    builtin_check("local t=setmetatable({},{__len=function() return 3 end, __index=function(_,k) return table.concat({k,'b'}) end}); print(table.concat(t,',')); assert(not pcall(table.concat,{1,false})); print(table.concat({'a','b'}))", "1b,2b,3b\nab\n")
+    builtin_check("local data={1,2,3};debug.setmetatable(0,{__len=function() return #data end,__index=data,__newindex=data}); table.move(0,1,2,2,0);print(table.unpack(0)); local a=setmetatable({x=1},{__lt=function(x,y)return x.x<y.x end});local b={x=2};print(math.min(a,b)==a,math.max(b,a)==b)", "1\t1\t2\ntrue\ttrue\n")
+    builtin_check("local seen;local p=setmetatable({},{__len=function() return math.maxinteger end,__newindex=function(_,k)seen=k end});table.insert(p,5);print(seen,math.mininteger);assert(not pcall(table.sort,{1,2},{}))", "-9223372036854775808\t-9223372036854775808\n")
+}
+
+#[test]
+fn resumable_pairs_closer() {
+    builtin_check("local closed=0;local close=setmetatable({},{__close=function() closed=closed+1 end});local co=coroutine.create(function()local t=setmetatable({},{__pairs=function() coroutine.yield('before'); return next,{x=1},nil,close,5 end});for k,v in pairs(t) do break end;return closed end);print(coroutine.resume(co));print(coroutine.resume(co));print(select('#',pairs({})))", "true\tbefore\ntrue\t1\n4\n")
+}
+
+#[test]
+fn operand_diagnostics() {
+    builtin_check("local function check(s,part) local ok,msg=pcall(assert(load(s))); assert(not ok and msg:find(part,1,true),msg) end; check('return math.huge << 1',[[field 'huge']]);check('local a; return a+2',[[local 'a']]);check('return 4<false','compare number with boolean'); check('return 4%0',[[perform 'n%0']]);check('return ~{}','bitwise operation');check('return #5','length of a number value');check('local t; t.x=3',[[local 't']]);check('local t; return t.x',[[local 't']]);print(pcall(error,'raw',0))", "false\traw\n")
+}
+
+#[test]
+fn string_metatable_arithmetic() {
+    builtin_check("local mt=getmetatable('');print('2'+3,'10'//3,-'4',mt.__add('6','7'));local t=setmetatable({},{__add=function(a,b)return 42 end});print('x'+t);mt.__add=nil;assert(not pcall(function()return '2'+3 end))", "5\t3\t-4\t13\n42\n")
+    builtin_check("local t=setmetatable({},{__tostring=function()return 3 end});print(type(tostring(t)),t,string.format('%s',t));debug.setmetatable(0,{__band=function()return 7 end,__bnot=function()return 8 end});local a=2.5;print(a&1,~a,1&2)", "string\t3\t3\n7\t8\t0\n")
+}
+
+#[test]
+fn file_argument_diagnostics() {
+    var output: [u8; >..] = []
+    lua.run_with_io("assert(not pcall(io.type));assert(not pcall(io.open));print(pcall(io.input,setmetatable({},{__name='Angle'})));print(pcall(io.write,{}))", "", "", &mut output).unwrap()
+    assert(str.eq(&output, "false\tbad argument #1 to 'io.input' (FILE* expected, got Angle)\nfalse\tbad argument #1 to 'io.write' (string expected, got table)\n"))
+}

@@ -5,9 +5,6 @@ const UPVAL: u8 = 13
 const LIGHTUD: u8 = 14
 const NATIVE_FRAME: u8 = 23
 
-const MAX_PROTOS: usize = 512
-const MAX_UPNAMES: usize = 2048
-
 const NW_NONE: u8 = 0
 const NW_GLOBAL: u8 = 1
 const NW_LOCAL: u8 = 2
@@ -40,6 +37,7 @@ const D_GETUSERVALUE: usize = 213
 const D_SETUSERVALUE: usize = 214
 
 struct Proto {
+    owner: usize, first: usize, marked: bool,
     source: usize,
     linedefined: usize,
     lastlinedefined: usize,
@@ -52,13 +50,20 @@ struct Proto {
 }
 
 fn empty_proto() -> Proto {
-    Proto { source: 0, linedefined: 0, lastlinedefined: 0, end_line: 0, nparams: 0, isvararg: false, is_main: false, upstart: 0, upcount: 0 }
+    Proto { source: 0, linedefined: 0, lastlinedefined: 0, end_line: 0, nparams: 0, isvararg: false, is_main: false, upstart: 0, upcount: 0, owner: 0, first: 0, marked: false }
 }
 
 fn add_proto(m: &mut VM, p: Proto) -> usize {
-    let id = m.protos.len()
-    if id >= MAX_PROTOS { fail(m, "function prototype limit"); return 0 }
-    m.protos.push(p)
+    if m.proto_count >= m.limits.prototypes { fail(m, "function prototype limit"); return 0 }
+    m.proto_count += 1
+    var id = m.free_proto
+    if id != 0 {
+        m.free_proto = m.protos[id].owner
+        m.protos[id] = p
+    } else {
+        id = m.protos.len()
+        m.protos.push(p)
+    }
     id
 }
 
@@ -115,7 +120,8 @@ fn install_debug(m: &mut VM, g: Value, loaded: Value) {
 struct UpScan {
     locals: [usize; ..512],
     outer_end: usize,
-    ups: [usize; ..128],
+    ups: [usize; ..255],
+    overflow: bool,
     env_id: usize,
 }
 
@@ -126,7 +132,7 @@ fn has_in(arr: &[usize], start: usize, end: usize, id: usize) -> bool {
 
 fn add_up(scan: &mut UpScan, id: usize) {
     for i in 0..scan.ups.len() { if scan.ups[i] == id { return } }
-    if scan.ups.len() < 128 { scan.ups.push(id) }
+    if scan.ups.len() < 255 { scan.ups.push(id) } else { scan.overflow = true }
 }
 
 fn use_name_id(scan: &mut UpScan, id: usize, explicit_global: bool) {
@@ -145,11 +151,12 @@ fn use_name_id(scan: &mut UpScan, id: usize, explicit_global: bool) {
     }
 }
 
-fn push_name_list(m: &VM, scan: &mut UpScan, first: usize) {
+fn push_name_list(m: &mut VM, scan: &mut UpScan, first: usize) {
     var i = first
     while i != 0 {
         let n = m.nodes[i]
-        if n.v.kind == STRING && scan.locals.len() < 512 {
+        if n.v.kind == STRING {
+            if scan.locals.len() == 512 { fail(m, "lexical name limit"); return }
             scan.locals.push(n.v.bits as usize)
         }
         i = n.next
@@ -306,7 +313,7 @@ fn collect_func_upvalues(m: &mut VM, func_id: usize, outer: &[usize], env_id: us
     let fnod = m.nodes[func_id]
     let pid = fnod.c
     if pid == 0 { return }
-    var scan = UpScan { locals: [], outer_end: 0, ups: [], env_id: env_id }
+    var scan = UpScan { locals: [], outer_end: 0, ups: [], overflow: false, env_id: env_id }
     for i in 0..outer.len() {
         if scan.locals.len() < 512 { scan.locals.push(outer[i]) }
     }
@@ -315,16 +322,15 @@ fn collect_func_upvalues(m: &mut VM, func_id: usize, outer: &[usize], env_id: us
     let is_main = m.protos[pid].is_main
     if is_main { add_up(&mut scan, env_id) }
     scan_block(m, &mut scan, fnod.b)
-    let start = m.upnames.len()
-    var count: usize = 0
+    if m.err != 0 { return }
+    if scan.overflow || scan.ups.len() > m.limits.upvalues - m.up_count { fail(m, "upvalue descriptor limit"); return }
+    m.protos[pid].upstart = m.up_count
+    m.protos[pid].upcount = scan.ups.len()
     for i in 0..scan.ups.len() {
-        if m.upnames.len() < MAX_UPNAMES {
-            m.upnames.push(scan.ups[i])
-            count += 1
-        }
+        if m.up_count < m.upnames.len() { m.upnames[m.up_count] = scan.ups[i] } else { m.upnames.push(scan.ups[i]) }
+        m.up_count += 1
     }
-    m.protos[pid].upstart = start
-    m.protos[pid].upcount = count
+    if is_main { finish_parse(m, pid) }
 }
 
 // ---- Chunk ID formatting (luaO_chunkid) ------------------------------------
@@ -453,6 +459,7 @@ fn build_activelines(m: &mut VM, func: Value) -> Value {
 
 fn native_name(id: usize) -> &flash [u8] {
     if id == B_PRINT { return "print" }
+    if id == B_WARN { return "warn" }
     if id == B_ASSERT { return "assert" }
     if id == B_ERROR { return "error" }
     if id == B_PCALL { return "pcall" }
@@ -532,6 +539,25 @@ fn collect_activations(m: &VM, tid: usize, list: &mut [Activation; ..256]) {
     let origin = if is_cur { m.origin } else { 0 }
     while slot != 0 && list.len() < 256 {
         let f = m.frames[slot]
+        // An error unwinds to the protected call before invoking __close.
+        // Our resumable close frames retain the dead activations internally.
+        if f.op == AFTER_CLOSE && f.v.kind != NIL {
+            var guard = f.prev
+            while guard != 0 && m.frames[guard].op != PROTECT { guard = m.frames[guard].prev }
+            if guard != 0 {
+                while slot != guard {
+                    let dead = m.frames[slot]
+                    if dead.op == FINISH {
+                        env_top = dead.env
+                        cur_args = dead.x
+                        cur_argc = dead.y
+                        cur_vt = dead.v
+                    }
+                    slot = dead.prev
+                }
+                continue
+            }
+        }
         if f.op == FINISH {
             list.push(Activation {
                 frame_id: slot,
@@ -718,7 +744,8 @@ fn fill_info(m: &mut VM, info: Value, func: Value, has_act: bool, act: Activatio
     }
     if want_t {
         put(m, info, "istailcall", boolean(has_act && act.istailcall))
-        put(m, info, "extraargs", integer(0))
+        let extra = if has_act { m.frames[act.frame_id].w.bits } else { 0 }
+        put(m, info, "extraargs", integer(extra))
     }
     if want_r {
         put(m, info, "ftransfer", integer(if has_act { act.ftransfer as i64 } else { 0 }))
@@ -736,6 +763,38 @@ fn fill_info(m: &mut VM, info: Value, func: Value, has_act: bool, act: Activatio
 
 fn empty_activation() -> Activation {
     Activation { frame_id: 0, is_lua: false, func: NONE, env_top: 0, env_start: 0, args: 0, argc: 0, var_table: NONE, base: 0, nargs: 0, call_name: NONE, namewhat: 0, call_line: 0, istailcall: false, ftransfer: 0, ntransfer: 0, ret_base: 0, in_ret_hook: false, origin: 0 }
+}
+
+// Keep the raw message and line separate for the host. Lua callers of
+// pcall receive the location chosen by error's optional stack level.
+fn error_location(m: &mut VM, msg: Value, level: i64) -> Value {
+    if level <= 0 || msg.kind != STRING { return msg }
+    located_error(m, msg, level)
+}
+
+fn located_error(m: &mut VM, msg: Value, level: i64) -> Value {
+    var cursor = m.fp
+    var skip = level
+    while cursor != 0 {
+        let f = m.frames[cursor]
+        if f.op == FINISH || f.op == NATIVE_FRAME {
+            if skip == 0 {
+                if f.func.kind != FUNC || f.call_line == 0 { return msg }
+                let fnod = m.nodes[m.objects[f.func.bits as usize].head]
+                let src = m.protos[fnod.c].source
+                var buf: [u8; >..] = []
+                format_short_src(text(m, src), &mut buf)
+                buf.push(58)
+                str.push_u32(&mut buf, f.call_line as u32)
+                buf.extend(": ")
+                buf.extend(text(m, msg.bits as usize))
+                return string(m, &buf)
+            }
+            skip -= 1
+        }
+        cursor = f.prev
+    }
+    msg
 }
 
 fn format_tb_line(m: &VM, act: &Activation, buf: &mut [u8; >..]) {
@@ -861,6 +920,8 @@ fn find_right_temp(m: &VM, top_frame: usize, target_frame: usize, idx: usize) ->
 }
 
 fn debug_local_op(m: &mut VM, base: usize, end: usize, is_set: bool) {
+    expose_stack_args(m)
+    if m.err != 0 { return }
     var tid = m.current
     var arg = base
     if arg < end && m.stack[arg].kind == THREAD {
@@ -1189,7 +1250,7 @@ fn debug_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value) 
         result(m, base, NONE)
         push(m, boolean(false))
     } else if id == D_SETUSERVALUE {
-        if a.kind != FILE_HANDLE { fail(m, "userdata expected"); return }
+        if a.kind != FILE_HANDLE { expected_arg(m, 1, a, "userdata"); return }
         result(m, base, NONE)
     } else if id == D_TRACEBACK {
         debug_traceback(m, base, end)

@@ -1,0 +1,72 @@
+use str
+
+// Lua reports a table or userdata's registered name in type errors.
+fn error_type(m: &VM, v: Value, buf: &mut [u8; >..]) {
+    if v.kind == TABLE || v.kind == FILE_HANDLE {
+        let custom = hook_for(m, v, "__name")
+        if custom.kind == STRING { render(m, custom, buf); return }
+    }
+    buf.extend(typename(v.kind))
+}
+
+fn name_suffix(m: &VM, name: Value, kind: u8, buf: &mut [u8; >..]) {
+    if name.kind != STRING || kind == NW_NONE { return }
+    buf.extend(" (")
+    buf.extend(namewhat_str(kind))
+    buf.extend(" '")
+    render(m, name, buf)
+    buf.extend("')")
+}
+
+fn value_error(m: &mut VM, action: &[u8], v: Value, name: Value, kind: u8) {
+    var msg: [u8; >..] = []
+    msg.extend("attempt to ")
+    msg.extend(action)
+    msg.extend(" a ")
+    error_type(m, v, &mut msg)
+    msg.extend(" value")
+    name_suffix(m, name, kind, &mut msg)
+    runtime_error(m, &msg, 0)
+}
+
+fn operand_error(m: &mut VM, action: &[u8], v: Value, node_id: usize) {
+    let (name, kind) = expression_name(m, node_id)
+    value_error(m, action, v, name, kind)
+}
+
+fn integer_error(m: &mut VM, node_id: usize) {
+    let (name, kind) = expression_name(m, node_id)
+    var msg: [u8; >..] = []
+    msg.extend("number")
+    name_suffix(m, name, kind, &mut msg)
+    msg.extend(" has no integer representation")
+    runtime_error(m, &msg, 0)
+}
+
+fn comparison_error(m: &mut VM, a: Value, b: Value) {
+    var left: [u8; >..] = []
+    var right: [u8; >..] = []
+    error_type(m, a, &mut left)
+    error_type(m, b, &mut right)
+    var msg: [u8; >..] = []
+    msg.extend("attempt to compare ")
+    if str.eq(&left, &right) {
+        msg.extend("two ")
+        msg.extend(&left)
+        msg.extend(" values")
+    } else {
+        msg.extend(&left)
+        msg.extend(" with ")
+        msg.extend(&right)
+    }
+    runtime_error(m, &msg, 0)
+}
+
+// Keep the raw host error and line separate. Lua's protected calls see
+// the rendered location of the current function (or a builtin's caller).
+fn runtime_error(m: &mut VM, msg: &[u8], skip: i64) {
+    if m.err != 0 { return }
+    fail(m, msg)
+    let raw = refval(STRING, m.err)
+    m.thrown = located_error(m, raw, skip)
+}

@@ -1,7 +1,7 @@
 // A frame records the next operation after its children complete. Stack
 // offsets are relative to the thread's origin, so a suspended thread may
 // resume at another caller's stack height.
-const MAX_FRAMES: usize = 4096
+const MAX_FRAMES: usize = 8192
 const BLOCK: u8 = 1
 const EXPR: u8 = 2
 const SINGLE: u8 = 3
@@ -97,7 +97,7 @@ fn call_at(m: &mut VM, fnval: Value, base: usize) {
 }
 
 #[recursive(max_depth = 128)]
-fn parameters(m: &mut VM, f: Value, base: usize, cname: Value, nwhat: u8, tail: bool, out: &mut [u8; >..]) {
+fn parameters(m: &mut VM, f: Value, base: usize, extra: usize, cname: Value, nwhat: u8, tail: bool, out: &mut [u8; >..]) {
     let obj = m.objects[f.bits as usize]
     let body = m.nodes[obj.head]
     let pid = body.c
@@ -105,6 +105,7 @@ fn parameters(m: &mut VM, f: Value, base: usize, cname: Value, nwhat: u8, tail: 
     let def_line = if pid != 0 { m.protos[pid].linedefined } else { body.line }
     var ret = frame(m, FINISH, 0)
     ret.u = integer(m.closing as i64)
+    ret.w = integer(extra as i64)
     ret.x = m.args
     ret.y = m.argc
     ret.z = obj.meta
@@ -130,9 +131,11 @@ fn parameters(m: &mut VM, f: Value, base: usize, cname: Value, nwhat: u8, tail: 
             m.args = i - m.origin
             if i < m.top { m.argc = m.top - i }
             if n.v.kind == STRING {
-                let t = pack(m, i, m.top, true)
-                m.var_table = t
-                bind(m, n.v, t)
+                bind(m, n.v, NONE)
+                if m.err == 0 {
+                    m.var_table = refval(ARG_VIEW, m.env)
+                    if equal(m, n.v, m.env_key) { expose_args(m) }
+                }
             } else if pid == 0 || !m.protos[pid].is_main {
                 let vt_name = string(m, "(vararg table)")
                 bind(m, vt_name, NONE)
@@ -165,25 +168,35 @@ fn restore(m: &mut VM, f: Frame) {
 }
 
 #[recursive(max_depth = 128)]
-fn dispatch(m: &mut VM, f: Value, base: usize, cname: Value, nwhat: u8, tail: bool, out: &mut [u8; >..]) {
-    if f.kind == TABLE {
+fn dispatch(m: &mut VM, target_value: Value, base: usize, name: Value, kind: u8, tail: bool, out: &mut [u8; >..]) {
+    var f = target_value
+    var cname = name
+    var nwhat = kind
+    var extra: usize = 0
+    while !function_value(f) {
+        if extra == 15 { fail(m, "'__call' chain too long"); return }
         let hook = hook_for(m, f, "__call")
-        if hook.kind == NIL { fail(m, "attempt to call a table"); return }
+        if hook.kind == NIL {
+            value_error(m, "call", f, cname, nwhat)
+            return
+        }
         if m.top >= MAX_STACK { fail(m, "value stack limit"); return }
         var i = m.top
         while i > base { m.stack[i] = m.stack[i - 1]; i -= 1 }
         m.stack[base] = f
         m.top += 1
-        if !enter(m) { return }
-        let mm = string(m, "call")
-        dispatch(m, hook, base, mm, NW_METAMETHOD, tail, out)
-        m.depth -= 1
-    } else if f.kind == FUNC {
-        parameters(m, f, base, cname, nwhat, tail, out)
+        extra += 1
+        cname = string(m, "call")
+        nwhat = NW_METAMETHOD
+        f = hook
+    }
+    if f.kind == FUNC {
+        parameters(m, f, base, extra, cname, nwhat, tail, out)
     } else if f.kind == LINE_ITER || f.kind == MATCH_ITER || f.kind == WRAPPER || f.kind == NATIVE {
         let nargs = m.top - base
         var nf = frame(m, NATIVE_FRAME, nargs)
         nf.base = base - m.origin
+        nf.w = integer(extra as i64)
         nf.func = f
         nf.call_name = cname
         nf.namewhat = nwhat
@@ -206,12 +219,16 @@ fn dispatch(m: &mut VM, f: Value, base: usize, cname: Value, nwhat: u8, tail: bo
         } else if f.kind == WRAPPER {
             resume(m, f.bits as usize, base, true, false, out)
         } else if f.bits == B_PCALL as i64 || f.bits == B_XPCALL as i64 {
-            if base == m.top { fail(m, "function expected"); if m.fp == nf_slot { let _ = pop_frame(m) }; return }
-            let target = m.stack[base]
+            if base == m.top && f.bits == B_PCALL as i64 { argument_error(m, 1, "value expected"); if m.fp == nf_slot { let _ = pop_frame(m) }; return }
+            let target = at(m, base)
             var guard = frame(m, PROTECT, 0)
             if f.bits == B_XPCALL as i64 {
                 let h = at(m, base + 1)
-                if h.kind != FUNC && h.kind != NATIVE && h.kind != WRAPPER { fail(m, "error handler expected"); if m.fp == nf_slot { let _ = pop_frame(m) }; return }
+                if !function_value(h) {
+                    expected_arg(m, 2, h, "function")
+                    if m.fp == nf_slot { let _ = pop_frame(m) }
+                    return
+                }
                 guard.v = h
                 replace_range(m, base + 1, base + 2)
             }
@@ -226,12 +243,9 @@ fn dispatch(m: &mut VM, f: Value, base: usize, cname: Value, nwhat: u8, tail: bo
         } else {
             builtin(m, f.bits as usize, base, out)
         }
-        if m.yielded { return }
-        if m.err != 0 && m.current != 0 && m.barriers == 0 && !m.threads[m.current].wrapped && m.closing_thread != m.current + 1 {
-            var slot = m.fp
-            while slot != 0 && m.frames[slot].op != PROTECT { slot = m.frames[slot].prev }
-            if slot == 0 { return }
-        }
+        // A failing native activation remains visible to xpcall's message
+        // handler and to debug.traceback on a failed coroutine.
+        if m.host_pending || m.yielded || m.err != 0 { return }
         if m.fp == nf_slot {
             if m.err == 0 && (m.hook_mask & HOOK_RET) != 0 && !m.in_hook {
                 let nret = m.top - base
@@ -270,9 +284,35 @@ fn invoke(m: &mut VM, f: Value, base: usize, out: &mut [u8; >..]) {
     invoke_named(m, f, base, NONE, NW_NONE, out)
 }
 
+// xpcall transforms errors *before* stack unwinding. Synchronous callback
+// boundaries catch their own errors first. A handler that overflows the
+// normal frame budget runs at the guard after space has been recovered.
+#[recursive(max_depth = 128)]
+fn handle_error(m: &mut VM, stop_frame: usize, out: &mut [u8; >..]) {
+    var slot = m.fp
+    while slot != 0 && slot != stop_frame && m.frames[slot].op != PROTECT { slot = m.frames[slot].prev }
+    if slot == 0 || slot == stop_frame { return }
+    let h = m.frames[slot].v
+    if h.kind == NIL { return }
+    let msg = error_value(m)
+    let top = m.top
+    if m.frames.len() == MAX_FRAMES && m.spare == 0 || top == MAX_STACK { return }
+    m.frames[slot].x = 1
+    clear_error(m)
+    push(m, msg)
+    invoke(m, h, top, out)
+    let transformed = at(m, top)
+    m.top = top
+    if m.err != 0 {
+        clear_error(m)
+        fail(m, "error in error handling")
+    } else { message(m, transformed, "<no error object>") }
+}
+
 #[recursive(max_depth = 128)]
 fn drive(m: &mut VM, stop_frame: usize, out: &mut [u8; >..]) {
-    while m.fp != stop_frame && !m.yielded && !m.exiting {
+    var unwinding = false
+    while m.fp != stop_frame && !m.yielded && !m.exiting && !m.host_pending {
         if m.err == 0 && m.native_depth == 0 && m.gc_running && !m.gc_busy {
             if m.sweep_count != 0 { sweep_step(m, 32) } else if m.debt >= m.threshold || (m.debt >= 32 && near_limit(m)) { gc_cycle(m, false, 32, out) }
         }
@@ -281,7 +321,16 @@ fn drive(m: &mut VM, stop_frame: usize, out: &mut [u8; >..]) {
             while slot != 0 && m.frames[slot].op != PROTECT { slot = m.frames[slot].prev }
             if slot == 0 { return }
         }
+        if m.err == 0 { unwinding = false } else if !unwinding && m.closing_thread != m.current + 1 {
+            handle_error(m, stop_frame, out)
+            unwinding = true
+        }
         let top_op = m.frames[m.fp].op
+        if top_op == NATIVE_FRAME && m.err == 0 && m.frames[m.fp].func.kind == NATIVE && m.frames[m.fp].func.bits == B_PAIRS as i64 {
+            let end = m.origin + m.frames[m.fp].base + 4
+            while m.top < end && m.err == 0 { push(m, NONE) }
+            if m.err == 0 { m.top = end }
+        }
         if top_op == FINISH && m.err == 0 && !m.in_hook {
             let slot = m.fp
             let f_func = m.frames[slot].func
@@ -322,13 +371,16 @@ fn drive(m: &mut VM, stop_frame: usize, out: &mut [u8; >..]) {
         let base = m.origin + f.base
         if f.op == NATIVE_FRAME {
             // popped after yield resume or pcall/xpcall completion
-        } else if f.op == AFTER_CLOSE { after_close(m, f) } else if f.op == PROTECT {
+        } else if f.op == AFTER_CLOSE {
+            after_close(m, f)
+            unwinding = m.err != 0
+        } else if f.op == PROTECT {
             if m.err != 0 && m.closing_thread != m.current + 1 {
                 let msg = error_value(m)
                 clear_error(m)
                 result(m, base, boolean(false))
                 push(m, msg)
-                if f.v.kind != NIL {
+                if f.v.kind != NIL && f.x == 0 {
                     invoke(m, f.v, base + 1, out)
                     if m.err != 0 {
                         clear_error(m)

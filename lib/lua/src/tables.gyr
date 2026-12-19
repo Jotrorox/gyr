@@ -96,6 +96,7 @@ fn set(m: &mut VM, t: Value, key: Value, v: Value) {
     if t.kind != TABLE { fail(m, "attempt to index a non-table"); return }
     if key.kind == NIL || !equal(m, key, key) { fail(m, "invalid table key"); return }
     let id = t.bits as usize
+    m.objects[id].flags = m.objects[id].flags & (255 ^ OLD_EDGES)
     let k = norm_key(key)
     let o = m.objects[id]
     let a = array_slot(o, k)
@@ -208,17 +209,26 @@ fn rehash(m: &mut VM, id: usize, k: Value) {
         }
     }
     total = na
+    var deleted = false
     for i in 0..(o.hsize as usize) {
         let e = m.ents[o.node as usize + i]
         if e.val.kind != NIL {
             na += count_int(e.key, &mut nums)
             total += 1
-        }
+        } else if e.key.kind != NIL { deleted = true }
     }
     na += count_int(k, &mut nums)
     total += 1
     let asize = compute_sizes(&nums, &mut na)
-    resize(m, id, asize, total - na)
+    // After a delete/insert cycle, rebuilding at the same nearly full
+    // size can cost one rehash per write. Leave slack when the budget
+    // allows it, but never fail an insertion for optional capacity.
+    let count = total - na
+    let size = o.hsize as usize
+    let used = m.vals_used + m.ents_used - (o.asize as usize) - size
+    if deleted && count <= size && count >= size - size / 8 && used + asize + 2 * size <= m.limits.entries {
+        resize(m, id, asize, size + 1)
+    } else { resize(m, id, asize, count) }
 }
 
 // Keep room for the previous block during a resize. A single hash part
@@ -268,7 +278,7 @@ fn alloc_vals(m: &mut VM, n: usize) -> usize {
     if m.vals_top + n > 2 * m.limits.entries { compact_vals(m) }
     if m.vals_top + n > 2 * m.limits.entries { fail(m, "table entry limit"); return 0 }
     let off = m.vals_top
-    for i in 0..n { put_val(m.vals, off + i, NONE) }
+    for i in 0..n { put_val(&mut m.vals, off + i, NONE) }
     m.vals_top = off + n
     off
 }
@@ -278,7 +288,7 @@ fn alloc_ents(m: &mut VM, n: usize) -> usize {
     if m.ents_top + n > arena_cap(m) { compact_ents(m) }
     if m.ents_top + n > arena_cap(m) { fail(m, "table entry limit"); return 0 }
     let off = m.ents_top
-    for i in 0..n { put_ent(m.ents, off + i, EMPTY_ENTRY) }
+    for i in 0..n { put_ent(&mut m.ents, off + i, EMPTY_ENTRY) }
     m.ents_top = off + n
     off
 }

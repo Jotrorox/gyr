@@ -1,0 +1,33 @@
+global function t.a() end	nil
+global function t:b() end	nil
+global x; return missing	nil
+global x; local _ENV={}; return x	function
+for i=1,3 do local function f() i=3 end end	nil
+for k,v in pairs({}) do k=1 end	nil
+for k,v in pairs({}) do v=1 end	function
+goto after; local x; ::after:: print(x)	nil
+::l:: do ::l:: end	nil
+local x <close> = nil; x=1	nil
+1	integer
+2	integer
+3	integer
+2.0	float
+1.0	float
+1	integer
+2	integer
+step rejected
+false	bad argument #1 to 'type' (value expected)
+true	nil
+false	bad argument #1 to 'tonumber' (value expected)
+false	bad argument #1 to 'math.abs' (number expected, got boolean)
+false	bad argument #1 to 'string.len' (string expected, got table)
+false	bad argument #2 to 'rawget' (value expected)
+4
+2	4	6
+24	12	3
+true	add
+true	close
+true	42
+gc	2
+gc	1
+OK

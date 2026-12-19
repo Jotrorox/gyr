@@ -2,6 +2,7 @@ use encoding.num
 use fmt
 use math
 use str
+use os.stdio
 const M_SIN: usize = 120
 const M_COS: usize = 121
 const M_TAN: usize = 122
@@ -61,6 +62,9 @@ const B_STRING_REVERSE: usize = 36
 const B_STRING_UPPER: usize = 37
 const B_STRING_LOWER: usize = 38
 const B_STRING_FIND: usize = 39
+const B_WARN: usize = 40
+const B_STR_ARITH: usize = 41
+const STR_OPS: [u8; 8] = [b'+', b'-', b'*', b'/', DIV, b'%', b'^', NEG]
 const B_ITER: usize = 100
 const B_MOVE: usize = 107
 const B_SORT: usize = 108
@@ -95,6 +99,7 @@ fn install(m: &mut VM) {
     let env_key = string(m, "_ENV")
     m.env_key = env_key
     bind(m, env_key, g)
+    put(m, g, "warn", refval(NATIVE, B_WARN))
     put(m, g, "print", refval(NATIVE, B_PRINT))
     put(m, g, "assert", refval(NATIVE, B_ASSERT))
     put(m, g, "error", refval(NATIVE, B_ERROR))
@@ -156,6 +161,7 @@ fn install(m: &mut VM) {
     let mt = table(m)
     m.string_meta = mt
     put(m, mt, "__index", string_lib)
+    for i in 0..STR_OPS.len() { put(m, mt, operator_name(STR_OPS[i]), refval(NATIVE, B_STR_ARITH + i)) }
     put(m, loaded, "string", string_lib)
     put(m, loaded, "table", table_lib)
     put(m, loaded, "math", math_lib)
@@ -203,13 +209,48 @@ fn message(m: &mut VM, v: Value, default_msg: &[u8]) {
     } else { m.thrown = v; fail(m, default_msg) }
 }
 
+fn emit_warning(m: &VM, msg: &[u8]) {
+    if !m.warnings || !m.cli { return }
+    stdio.err("Lua warning: ")
+    stdio.err(msg)
+    stdio.err("\n")
+}
+
+fn warning_call(m: &mut VM, base: usize) {
+    if m.top == base { expected_arg(m, 1, NONE, "string"); return }
+    for i in base..m.top {
+        let v = m.stack[i]
+        if v.kind != STRING && !numeric(v) { expected_arg(m, i - base + 1, v, "string"); return }
+    }
+    let first = m.stack[base]
+    if m.top == base + 1 && first.kind == STRING && peek(text(m, first.bits as usize), 0) == b'@' {
+        if str.eq(text(m, first.bits as usize), "@on") { m.warnings = true }
+        if str.eq(text(m, first.bits as usize), "@off") { m.warnings = false }
+    } else if m.warnings && m.cli {
+        var msg: [u8; >..] = []
+        for i in base..m.top {
+            render(m, m.stack[i], &mut msg)
+            if msg.len() > MAX_OUTPUT { fail(m, "output limit"); return }
+        }
+        emit_warning(m, &msg)
+    }
+    m.top = base
+}
+
 #[recursive(max_depth = 128)]
 fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
+    if id >= HOST_BASE { invoke_host(m, id, base); return }
     let a = at(m, base)
     let b = at(m, base + 1)
     let c = at(m, base + 2)
     let end = m.top
     let count = end - base
+    if count == 0 && (id == B_ASSERT || id == B_TYPE || id == B_TOSTRING || id == B_TONUMBER || id == B_PAIRS || id == B_IPAIRS || id == B_GETMETATABLE || id == B_MATH_TYPE || id == B_MATH_TOINTEGER || id == B_MATH_MIN || id == B_MATH_MAX) {
+        argument_error(m, 1, "value expected")
+        return
+    }
+    if id == B_WARN { warning_call(m, base); return }
+    if id >= B_STR_ARITH && id < B_STR_ARITH + STR_OPS.len() { string_arithmetic(m, STR_OPS[id - B_STR_ARITH], base, a, b, out); return }
     if id >= D_GETINFO && id <= D_SETUSERVALUE { debug_call(m, id, base, a, b, c) } else if id >= IO_POPEN && id <= OS_EXIT { shell_call(m, id, base, a, b, out) } else if id >= IO_OPEN && id <= F_STRING { io_call(m, id, base, a, b, c, out) } else if id >= OS_REMOVE && id <= OS_LOCALE { os_call(m, id, base, a, b) } else if id == M_RANDOM || id == M_RANDOMSEED {
         random_call(m, id, base, count)
     } else if id >= M_SIN && id <= M_LDEXP {
@@ -223,15 +264,15 @@ fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
     } else if id >= B_LOADFILE && id <= B_FILE_SEARCH {
         file_builtin(m, id, base, a, b, c)
     } else if id == B_FORMAT || id == B_PACKSIZE || id == B_PACK || id == B_UNPACK {
-        let fmt_v = coerce_str(m, a)
-        if fmt_v.kind != STRING { fail(m, "format string expected"); return }
+        let fmt_v = string_arg(m, 1, a)
+        if m.err != 0 { return }
         if id == B_FORMAT { format_string(m, base, fmt_v, out) } else if id == B_PACKSIZE { pack_size(m, base, fmt_v) } else if id == B_PACK { pack_values(m, base, fmt_v) } else { unpack_values(m, base, fmt_v, b, c) }
     } else if id == B_FMOD {
-        let na = to_number_val(m, a)
-        let nb = to_number_val(m, b)
-        if !numeric(na) || !numeric(nb) { fail(m, "number expected"); return }
+        let na = number_arg(m, 1, a)
+        let nb = number_arg(m, 2, b)
+        if m.err != 0 { return }
         if na.kind == INT && nb.kind == INT {
-            if nb.bits == 0 { fail(m, "zero"); return }
+            if nb.bits == 0 { argument_error(m, 2, "zero"); return }
             result(m, base, integer(if nb.bits == -1 { 0 } else { na.bits % nb.bits }))
         } else {
             result(m, base, real(fmod_f64(number(na), number(nb))))
@@ -246,8 +287,8 @@ fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
             let arg = m.stack[i]
             let h = hook_for(m, arg, "__tostring")
             if h.kind != NIL {
-                let v = hook_result(m, h, arg, NONE, 1, out)
-                if v.kind != STRING { fail(m, "'__tostring' must return a string"); return }
+                let v = tostring_hook(m, h, arg, out)
+                if m.err != 0 { return }
                 render(m, v, out)
             } else { render(m, arg, out) }
             if out.len() > MAX_OUTPUT { fail(m, "output limit"); return }
@@ -257,15 +298,24 @@ fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
         if out.len() > MAX_OUTPUT { fail(m, "output limit") }
         m.top = base
     } else if id == B_ASSERT {
-        if !truth(a) { message(m, b, "assertion failed!") }
-    } else if id == B_ERROR { message(m, a, "error") } else if id == B_TYPE {
+        if !truth(a) {
+            if count == 1 { runtime_error(m, "assertion failed!", 1) } else {
+                message(m, b, "<no error object>")
+                if b.kind == STRING { m.thrown = error_location(m, b, 1) }
+            }
+        }
+    } else if id == B_ERROR {
+        let level = if b.kind == NIL { 1 } else { int_arg(m, 2, b) }
+        if m.err != 0 { return }
+        message(m, a, "<no error object>")
+        if a.kind == STRING { m.thrown = error_location(m, a, level) }
+    } else if id == B_TYPE {
         let v = string(m, typename(a.kind))
         result(m, base, v)
     } else if id == B_TOSTRING {
         let h = hook_for(m, a, "__tostring")
         if h.kind != NIL {
-            let v = hook_result(m, h, a, NONE, 1, out)
-            if v.kind != STRING { fail(m, "'__tostring' must return a string") }
+            let v = tostring_hook(m, h, a, out)
             result(m, base, v)
             return
         }
@@ -277,8 +327,9 @@ fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
         var v = NONE
         var radix: usize = 0
         if b.kind != NIL {
-            let r = as_int(m, b)
-            if r < 2 || r > 36 { fail(m, "base out of range"); return }
+            let r = int_arg(m, 2, b)
+            if a.kind != STRING { expected_arg(m, 1, a, "string"); return }
+            if r < 2 || r > 36 { argument_error(m, 2, "base out of range"); return }
             radix = r as usize
         }
         if numeric(a) && radix == 0 { v = a } else if a.kind == STRING {
@@ -287,39 +338,36 @@ fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
         }
         result(m, base, v)
     } else if id == B_SELECT {
-        if a.kind == STRING && str.eq(text(m, a.bits as usize), "#") { result(m, base, integer((count - 1) as i64)); return }
-        var index = as_int(m, a)
+        if a.kind == STRING && peek(text(m, a.bits as usize), 0) == b'#' { result(m, base, integer((count - 1) as i64)); return }
+        var index = int_arg(m, 1, a)
         if index < 0 { index += count as i64 }
-        if index < 1 { fail(m, "index out of range"); return }
+        if index < 1 { argument_error(m, 1, "index out of range"); return }
         m.top = base
         if index < count as i64 {
             for i in (base + index as usize)..end { let v = m.stack[i]; push(m, v) }
         }
-    } else if id == B_RAWEQUAL { result(m, base, boolean(equal(m, a, b))) } else if id == B_GETMETATABLE {
-        var v = NONE
-        if a.kind == FILE_HANDLE { v = m.file_meta } else if a.kind == STRING { v = m.string_meta } else if a.kind == TABLE {
-            let meta = m.objects[a.bits as usize].meta
-            if meta != 0 {
-                v = hook_for(m, a, "__metatable")
-                if v.kind == NIL { v = refval(TABLE, meta) }
-            }
-        } else {
-            let mt = m.type_meta[type_meta_index(a.kind)]
-            if mt.kind == TABLE {
-                let k = string(m, "__metatable")
-                v = get(m, mt, k)
-                if v.kind == NIL { v = mt }
-            }
+    } else if id == B_RAWEQUAL {
+        if count < 2 { argument_error(m, count + 1, "value expected"); return }
+        result(m, base, boolean(equal(m, a, b)))
+    } else if id == B_GETMETATABLE {
+        var v = hook_for(m, a, "__metatable")
+        if v.kind == NIL {
+            if a.kind == FILE_HANDLE { v = m.file_meta } else if a.kind == STRING { v = m.string_meta } else if a.kind == TABLE {
+                let meta = m.objects[a.bits as usize].meta
+                if meta != 0 { v = refval(TABLE, meta) }
+            } else { v = m.type_meta[type_meta_index(a.kind)] }
         }
         result(m, base, v)
     } else if id == B_CREATE {
         var sizes: [usize; 2] = [0; 2]
-        for i in base..end {
-            let arg = m.stack[i]
-            let size = as_int(m, arg)
-            if size < 0 || size > 2147483647 { fail(m, "size out of range"); return }
+        for i in 0..2 {
+            if i == 1 && b.kind == NIL { break }
+            let arg = at(m, base + i)
+            let size = int_arg(m, i + 1, arg)
+            if m.err != 0 { return }
+            if size < 0 || size > 2147483647 { argument_error(m, i + 1, "out of range"); return }
             if size > (m.limits.entries as i64) { fail(m, "table overflow"); return }
-            if i - base < 2 { sizes[i - base] = size as usize }
+            sizes[i] = size as usize
         }
         let t = table(m)
         if m.err == 0 { presize(m, t, sizes[0], sizes[1]) }
@@ -328,103 +376,116 @@ fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
         let v = pack(m, base, end, true)
         result(m, base, v)
     } else if id >= B_MATH_MAX && id <= B_MATH_TOINTEGER {
-        math_call(m, id, base, a)
+        math_call(m, id, base, a, out)
     } else if id >= B_STRING_LEN && id <= B_STRING_FIND {
         string_call(m, id, base, a, b, c)
-    } else if id == B_RAWLEN && a.kind == STRING {
+    } else if id == B_RAWLEN {
+        if a.kind != STRING && a.kind != TABLE { expected_arg(m, 1, a, "table or string"); return }
         let n = length(m, a); result(m, base, integer(n))
-    } else if a.kind != TABLE {
-        fail(m, "table expected")
-    } else if id == B_NEXT {
-        next_pair(m, base, a, b)
     } else if id == B_PAIRS || id == B_IPAIRS {
         if id == B_PAIRS {
             let h = hook_for(m, a, "__pairs")
             if h.kind != NIL {
+                // NATIVE_FRAME pads/truncates the four results on resume.
                 result(m, base, a)
-                invoke(m, h, base, out)
-                while m.top < base + 3 && m.err == 0 { push(m, NONE) }
-                if m.err == 0 { m.top = base + 3 }
+                call_at(m, h, base)
                 return
             }
         }
         result(m, base, refval(NATIVE, if id == B_PAIRS { B_NEXT } else { B_ITER }))
         push(m, a)
         push(m, if id == B_PAIRS { NONE } else { integer(0) })
+        if id == B_PAIRS { push(m, NONE) }
     } else if id == B_ITER {
-        let index = integer(b.bits +% 1)
+        let index = integer(int_arg(m, 2, b) +% 1)
+        if m.err != 0 { return }
         let v = lookup(m, a, index, out)
         if v.kind == NIL { result(m, base, NONE) } else { result(m, base, index); push(m, v) }
-    } else if id == B_RAWGET { let v = get(m, a, b); result(m, base, v) } else if id == B_RAWSET { set(m, a, b, c); result(m, base, a) } else if id == B_SETMETATABLE {
-        if b.kind != TABLE && b.kind != NIL { fail(m, "metatable must be nil or table"); return }
+    } else if id == B_MOVE {
+        move_table(m, base, a, b, c, out)
+    } else if id == B_SORT || (id >= B_TABLE_UNPACK && id <= B_TABLE_CONCAT) {
+        table_call(m, id, base, a, b, c, out)
+    } else if a.kind != TABLE {
+        expected_arg(m, 1, a, "table")
+    } else if id == B_NEXT {
+        next_pair(m, base, a, b)
+    } else if id == B_RAWGET || id == B_RAWSET {
+        if count < 2 || (count < 3 && id == B_RAWSET) { argument_error(m, count + 1, "value expected"); return }
+        if id == B_RAWGET { let v = get(m, a, b); result(m, base, v) } else { set(m, a, b, c); result(m, base, a) }
+    } else if id == B_SETMETATABLE {
+        if count < 2 || (b.kind != TABLE && b.kind != NIL) { expected_arg(m, 2, b, "nil or table"); return }
         if hook_for(m, a, "__metatable").kind != NIL { fail(m, "cannot change a protected metatable"); return }
         m.objects[a.bits as usize].meta = b.bits as usize
         if hook_for(m, a, "__gc").kind != NIL { set_finalizable(m, a.bits as usize, true) }
         result(m, base, a)
-    } else if id == B_MOVE { move_table(m, base, a, b, c, out) } else {
-        let h = hook_for(m, a, "__len")
-        var n: i64 = 0
-        if h.kind != NIL && id != B_RAWLEN {
-            let len = hook_result(m, h, a, a, 2, out)
-            if len.kind != INT { fail(m, "object length is not an integer"); return }
-            n = len.bits
-        } else { n = length(m, a) }
-        if id == B_SORT {
-            sort_table(m, base, a, b, n, out)
-        } else if n > (m.limits.entries as i64) || n < 0 {
-            fail(m, "table length out of range")
-        } else {
-            table_call(m, id, base, a, b, c, n)
-        }
     }
 }
 
-fn table_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value, n: i64) {
+#[recursive(max_depth = 128)]
+fn table_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value, out: &mut [u8; >..]) {
+    let writes = id != B_TABLE_UNPACK && id != B_TABLE_CONCAT
+    let h = hook_for(m, a, "__len")
+    if a.kind != TABLE && ((a.kind != STRING && h.kind == NIL) || hook_for(m, a, "__index").kind == NIL || (writes && hook_for(m, a, "__newindex").kind == NIL)) {
+        expected_arg(m, 1, a, "table")
+        return
+    }
+    var n: i64 = 0
+    if h.kind != NIL && a.kind != STRING {
+        let raw = hook_result(m, h, a, a, 2, out)
+        let len = norm_key(to_number_val(m, raw))
+        if len.kind != INT { fail(m, "object length is not an integer"); return }
+        n = len.bits
+    } else { n = length(m, a) }
+    if id == B_SORT { sort_table(m, base, a, b, n, out); return }
     let last = at(m, base + 3)
     let count = m.top - base
     m.top = base
-    if id == B_RAWLEN { push(m, integer(n)) } else if id == B_TABLE_UNPACK {
-        let start = if b.kind == NIL { 1 } else { as_int(m, b) }
-        let end = if c.kind == NIL { n } else { as_int(m, c) }
+    if id == B_TABLE_UNPACK {
+        let start = if b.kind == NIL { 1 } else { int_arg(m, 2, b) }
+        let end = if c.kind == NIL { n } else { int_arg(m, 3, c) }
         if end >= start && ((end as u64) -% (start as u64)) >= ((MAX_STACK - base) as u64) { fail(m, "too many results to unpack"); return }
         var i: i64 = start
-        while i <= end && m.err == 0 {
-            let v = get(m, a, integer(i))
+        while i <= end && tick(m) {
+            let v = lookup(m, a, integer(i), out)
             push(m, v)
             if i == end { break }
             i += 1
         }
     } else if id == B_TABLE_INSERT {
-        if count != 2 && count != 3 { fail(m, "wrong number of arguments"); return }
-        let pos = if count == 2 { n + 1 } else { as_int(m, b) }
-        if pos < 1 || pos > n + 1 { fail(m, "position out of bounds"); return }
-        var i = n
-        while i >= pos {
-            let v = get(m, a, integer(i))
-            set(m, a, integer(i + 1), v)
+        if count != 2 && count != 3 { fail(m, "wrong number of arguments to 'insert'"); return }
+        let empty = n +% 1
+        let pos = if count == 2 { empty } else { int_arg(m, 2, b) }
+        if count == 3 && ((pos as u64) -% 1) >= (empty as u64) { argument_error(m, 2, "position out of bounds"); return }
+        var i = empty
+        while i > pos && tick(m) {
+            let v = lookup(m, a, integer(i - 1), out)
+            store(m, a, integer(i), v, out)
             i -= 1
         }
-        set(m, a, integer(pos), if count == 2 { b } else { c })
+        store(m, a, integer(pos), if count == 2 { b } else { c }, out)
     } else if id == B_TABLE_REMOVE {
-        let pos = if b.kind == NIL { n } else { as_int(m, b) }
-        if pos < 0 || pos > n + 1 || (pos == 0 && n != 0) { fail(m, "position out of bounds"); return }
-        let old = get(m, a, integer(pos))
+        let pos = if b.kind == NIL { n } else { int_arg(m, 2, b) }
+        if pos != n && ((pos as u64) -% 1) > (n as u64) { argument_error(m, 2, "position out of bounds"); return }
+        let old = lookup(m, a, integer(pos), out)
         var i = pos
-        while i < n {
-            let v = get(m, a, integer(i + 1))
-            set(m, a, integer(i), v)
+        while i < n && tick(m) {
+            let v = lookup(m, a, integer(i + 1), out)
+            store(m, a, integer(i), v, out)
             i += 1
         }
-        if pos <= n { set(m, a, integer(n), NONE) }
+        store(m, a, integer(i), NONE, out)
         push(m, old)
     } else {
-        var buf: [u8; >..] = []
-        let start = if c.kind == NIL { 1 } else { as_int(m, c) }
-        let end = if last.kind == NIL { n } else { as_int(m, last) }
+        if b.kind != NIL && b.kind != STRING && !numeric(b) { expected_arg(m, 2, b, "string"); return }
+        let start = if c.kind == NIL { 1 } else { int_arg(m, 3, c) }
+        let end = if last.kind == NIL { n } else { int_arg(m, 4, last) }
+        // A proxy lookup may call concat recursively. A nested call owns
+        // only its suffix of this scratch arena, including on failure.
+        let mark = m.concat_bytes.len()
         var i = start
-        while i <= end && m.err == 0 {
-            if i != start && b.kind != NIL { render(m, b, &mut buf) }
-            let v = get(m, a, integer(i))
+        while i <= end && tick(m) {
+            let v = lookup(m, a, integer(i), out)
+            if m.err != 0 { break }
             if !numeric(v) && v.kind != STRING {
                 var msg: [u8; >..] = []
                 msg.extend("invalid value (")
@@ -437,19 +498,39 @@ fn table_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value, 
                 msg.extend(&digits[0..dn])
                 msg.extend(" in table for 'concat'")
                 fail(m, &msg)
-                return
+                break
             }
-            render(m, v, &mut buf)
+            if i != start && b.kind != NIL { append_concat(m, b) }
+            append_concat(m, v)
             if i == end { break }
             i += 1
-            if buf.len() > m.limits.string_bytes { fail(m, "string storage limit"); return }
         }
-        let v = string(m, &buf)
-        push(m, v)
+        if m.err == 0 {
+            let v = string(m, &m.concat_bytes[mark..])
+            push(m, v)
+        }
+        if mark == 0 { m.concat_bytes.clear() } else {
+            while m.concat_bytes.len() > mark { let _ = m.concat_bytes.pop() }
+        }
     }
 }
 
-fn math_call(m: &mut VM, id: usize, base: usize, a: Value) {
+fn append_concat(m: &mut VM, v: Value) {
+    if m.err != 0 { return }
+    if v.kind == STRING {
+        let s = text(m, v.bits as usize)
+        if s.len() > m.limits.string_bytes - m.concat_bytes.len() { fail(m, "string storage limit"); return }
+        m.concat_bytes.extend(s)
+    } else {
+        var buf: [u8; >..] = []
+        render(m, v, &mut buf)
+        if buf.len() > m.limits.string_bytes - m.concat_bytes.len() { fail(m, "string storage limit"); return }
+        m.concat_bytes.extend(&buf)
+    }
+}
+
+#[recursive(max_depth = 128)]
+fn math_call(m: &mut VM, id: usize, base: usize, a: Value, out: &mut [u8; >..]) {
     var v = a
     if id == B_MATH_TYPE {
         v = NONE
@@ -466,19 +547,15 @@ fn math_call(m: &mut VM, id: usize, base: usize, a: Value) {
             if f >= -9223372036854775808.0 && f < 9223372036854775808.0 && f.floor() == f { v = integer(f as i64) } else { v = NONE }
         }
     } else if id == B_MATH_MAX || id == B_MATH_MIN {
-        if base == m.top { fail(m, "value expected"); return }
-        for i in base..m.top {
+        for i in (base + 1)..m.top {
             let x = m.stack[i]
-            if x.kind != v.kind && !(numeric(x) && numeric(v)) { fail(m, "incompatible comparison"); return }
-            if id == B_MATH_MIN {
-                if compare(m, x, v) { v = x }
-            } else {
-                if compare(m, v, x) { v = x }
-            }
+            let smaller = if id == B_MATH_MIN { sort_less(m, NONE, x, v, out) } else { sort_less(m, NONE, v, x, out) }
+            if m.err != 0 { return }
+            if smaller { v = x }
         }
     } else {
-        let na = to_number_val(m, a)
-        if !numeric(na) { fail(m, "number expected"); return }
+        let na = number_arg(m, 1, a)
+        if m.err != 0 { return }
         v = na
         if id == B_MATH_ABS {
             if na.kind == INT {
@@ -507,24 +584,64 @@ fn relative(i: i64, n: i64) -> i64 {
     n + i + 1
 }
 
+#[recursive(max_depth = 128)]
+fn tostring_hook(m: &mut VM, h: Value, v: Value, out: &mut [u8; >..]) -> Value {
+    let raw = hook_result(m, h, v, NONE, 1, out)
+    if m.err != 0 { return NONE }
+    let s = coerce_str(m, raw)
+    if s.kind != STRING { fail(m, "'__tostring' must return a string") }
+    s
+}
+
+// Numeric string coercion belongs to the default string metatable. Scripts
+// can replace or disable it, and the other operand may supply its own hook.
+#[recursive(max_depth = 128)]
+fn string_arithmetic(m: &mut VM, op: u8, base: usize, a: Value, b: Value, out: &mut [u8; >..]) {
+    let x = to_number_val(m, a)
+    let y = if m.top == base + 1 { x } else { to_number_val(m, b) }
+    if numeric(x) && numeric(y) {
+        let v = if op == NEG { negate(y) } else { binary(m, op, x, y) }
+        result(m, base, v)
+        return
+    }
+    let key = operator_name(op)
+    if b.kind != STRING {
+        let hook = hook_for(m, b, key)
+        if hook.kind != NIL {
+            let v = hook_result(m, hook, a, b, 2, out)
+            result(m, base, v)
+            return
+        }
+    }
+    var msg: [u8; >..] = []
+    msg.extend("attempt to ")
+    msg.extend(&key[2..])
+    msg.extend(" a '")
+    msg.extend(typename(a.kind))
+    msg.extend("' with a '")
+    msg.extend(typename(b.kind))
+    msg.push(39)
+    runtime_error(m, &msg, 1)
+}
+
 fn string_call(m: &mut VM, id: usize, base: usize, a_in: Value, b: Value, c: Value) {
     var buf: [u8; >..] = []
     if id == B_STRING_CHAR {
         for i in base..m.top {
             let arg = m.stack[i]
-            let byte = as_int(m, arg)
+            let byte = int_arg(m, i - base + 1, arg)
             if m.err != 0 { return }
-            if byte < 0 || byte > 255 { fail(m, "byte out of range"); return }
+            if byte < 0 || byte > 255 { argument_error(m, i - base + 1, "value out of range"); return }
             buf.push(byte as u8)
         }
     } else {
-        let a = coerce_str(m, a_in)
-        if a.kind != STRING { fail(m, "string expected"); return }
+        let a = string_arg(m, 1, a_in)
+        if m.err != 0 { return }
         let n = length(m, a)
         if id == B_STRING_LEN { result(m, base, integer(n)); return }
         if id == B_STRING_SUB || id == B_STRING_BYTE {
-            var start = if b.kind == NIL { 1 } else { relative(as_int(m, b), n) }
-            var end = if c.kind != NIL { relative(as_int(m, c), n) } else if id == B_STRING_BYTE { start } else { n }
+            var start = if b.kind == NIL && id == B_STRING_BYTE { 1 } else { relative(int_arg(m, 2, b), n) }
+            var end = if c.kind != NIL { relative(int_arg(m, 3, c), n) } else if id == B_STRING_BYTE { start } else { n }
             if m.err != 0 { return }
             if start < 1 { start = 1 }
             if end > n { end = n }
@@ -536,12 +653,12 @@ fn string_call(m: &mut VM, id: usize, base: usize, a_in: Value, b: Value, c: Val
             }
             if id == B_STRING_BYTE { return }
         } else if id == B_STRING_REP {
-            let times = as_int(m, b)
+            let times = int_arg(m, 2, b)
             if m.err != 0 { return }
             var sep_len: usize = 0
             if c.kind != NIL {
-                let sv = coerce_str(m, c)
-                if sv.kind != STRING { fail(m, "string expected"); return }
+                let sv = string_arg(m, 3, c)
+                if m.err != 0 { return }
                 sep_len = text(m, sv.bits as usize).len()
             }
             if times > 0 {
@@ -576,13 +693,13 @@ fn string_call(m: &mut VM, id: usize, base: usize, a_in: Value, b: Value, c: Val
 
 fn more_math(m: &mut VM, id: usize, base: usize, a: Value, b: Value) {
     if id == M_ULT {
-        let x = as_int(m, a)
-        let y = as_int(m, b)
+        let x = int_arg(m, 1, a)
+        let y = int_arg(m, 2, b)
         result(m, base, boolean((x as u64) < (y as u64)))
         return
     }
-    let na = to_number_val(m, a)
-    if !numeric(na) { fail(m, "number expected"); return }
+    let na = number_arg(m, 1, a)
+    if m.err != 0 { return }
     let f = number(na)
     if id == M_FREXP {
         let (mant, exp) = math.frexp_f64(f)
@@ -591,7 +708,7 @@ fn more_math(m: &mut VM, id: usize, base: usize, a: Value, b: Value) {
         return
     }
     if id == M_LDEXP {
-        let exp = as_int(m, b)
+        let exp = int_arg(m, 2, b)
         if m.err != 0 { return }
         let clamped: i32 = if exp > 4096 { 4096 } else if exp < -4096 { -4096 } else { exp as i32 }
         result(m, base, real(math.ldexp_f64(f, clamped)))
@@ -638,8 +755,8 @@ fn more_math(m: &mut VM, id: usize, base: usize, a: Value, b: Value) {
     } else if id == M_EXP {
         y = math.exp_f64(f)
     } else {
-        let nb = if b.kind == NIL { NONE } else { to_number_val(m, b) }
-        if b.kind != NIL && !numeric(nb) { fail(m, "number expected"); return }
+        let nb = if b.kind == NIL { NONE } else { number_arg(m, 2, b) }
+        if m.err != 0 { return }
         if id == M_ATAN {
             y = if b.kind == NIL { math.atan_f64(f) } else { math.atan2_f64(f, number(nb)) }
         } else {

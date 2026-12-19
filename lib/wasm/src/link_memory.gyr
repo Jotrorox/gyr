@@ -1,0 +1,50 @@
+// A staged memory needs its limits and identity only. Bytes remain in
+// the original allocation and data segments are applied in binary order.
+fn stage_memory(dst: &LinkView, src: &mut VM, link: &Link, index: usize) -> Result<(), Error> {
+    if index >= dst.layout.count { return Err(Error.MissingExport) }
+    let i = dst.layout.regions[index].slot
+    let r = dst.layout.regions[i]
+    var cap: Option<usize> = None
+    if r.maximum <= 65536 { cap = Some(r.maximum) }
+    provide_memory(src, &MemoryImport { module: link.module, name: link.name, initial: r.size / PAGE_SIZE, maximum: cap, is_shared: r.shared_flag != 0, data: "" })?
+    src.link_memories.push(i)
+    Ok(())
+}
+
+fn merge_memories(dst: &mut VM, src: &LinkView, map: &mut Relocation) -> Result<(), Error> {
+    var count = dst.layout.count
+    var used = dst.layout.used
+    for i in 0..src.layout.count {
+        let r = src.layout.regions[i]
+        var target = MAX_MEMORIES
+        if r.slot < i { target = map.memories[r.slot] } else {
+            for j, existing in src.link_memories {
+                if src.memory_bindings[j].slot == i { target = existing; break }
+            }
+        }
+        if target == MAX_MEMORIES {
+            if count == MAX_MEMORIES || used + r.size > src.limits.pages * PAGE_SIZE { return Err(Error.Limit) }
+            target = count
+            count += 1
+            used += r.size
+        }
+        map.memories.push(target)
+    }
+    for i in 0..src.layout.count {
+        let r = src.layout.regions[i]
+        if r.slot != i { continue }
+        let target = map.memories[i]
+        if target < dst.layout.count { continue }
+        dst.layout.regions[target] = Region { start: dst.layout.used, slot: target, ..r }
+        dst.layout.used += r.size
+        dst.layout.count += 1
+        grow(dst, r.size / PAGE_SIZE)
+        if r.shared_flag != 0 { dst.shared_memory = true; dst.layout.shared_bytes += r.size }
+    }
+    for s in src.segments {
+        if s.memory == MAX_MEMORIES { continue }
+        let pos = dst.layout.regions[map.memories[s.memory]].start + s.offset
+        for i in 0..s.size { dst.memory[pos + i] = src.data[s.start + i] }
+    }
+    Ok(())
+}

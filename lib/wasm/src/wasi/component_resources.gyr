@@ -1,0 +1,106 @@
+// Guest resources are generative: two instantiations of one definition
+// have distinct resource ids. A handle is valid in exactly one component
+// scope. Keep its index space disjoint from the 65,536 host WASI handles.
+use wasm
+
+const GUEST_BASE: usize = 65536
+const OWNED: u8 = 1
+const MOVING: u8 = 2
+const LENDING: u8 = 3
+const BORROWED: u8 = 4
+
+struct GuestHandle {
+    kind: u8, scope: usize, id: usize, rep: usize,
+    lends: usize, source: usize, depth: usize, prev: usize,
+}
+const EMPTY_HANDLE: GuestHandle = GuestHandle { kind: 0, scope: NONE, id: NONE, rep: 0, lends: 0, source: 0, depth: 0, prev: 0 }
+
+// Record zero heads the stack of outstanding loans. Removed indices
+// are never reused, so a saved index cannot refer to a replacement.
+fn guest_add(r: &mut Runtime, h: GuestHandle) -> Result<usize, wasm.Error> {
+    if r.handles.len() == 0 { r.handles.push(EMPTY_HANDLE) }
+    if r.handles.len() > GUEST_BASE { return Err(wasm.Error.Limit) }
+    let i = r.handles.len()
+    r.handles.push(h)
+    Ok(GUEST_BASE + i)
+}
+fn guest_slot(r: &Runtime, v: usize, id: usize, scope: usize) -> Result<usize, wasm.Error> {
+    if v <= GUEST_BASE || v - GUEST_BASE >= r.handles.len() { return Err(wasm.Error.Host) }
+    let i = v - GUEST_BASE
+    let h = r.handles[i]
+    if h.id != id || h.scope != scope || h.kind == 0 { return Err(wasm.Error.Host) }
+    if scope != NONE && h.kind != OWNED && h.kind != BORROWED { return Err(wasm.Error.Host) }
+    Ok(i)
+}
+
+// Only opaque transfer indices enter the host image. Lifting removes
+// ownership or pins a lender immediately, before lifting other arguments.
+// Lowering consumes that transfer exactly once.
+fn transfer_resource(g: &Graph, r: &mut Runtime, scope: usize, id: usize, v: usize, borrow: bool, lower: bool) -> Result<usize, wasm.Error> {
+    if id >= g.resources.len() || scope == NONE { return Err(wasm.Error.Invalid) }
+    let def = g.resources[id]
+    if def.scope == NONE { return Ok(v) }
+    if !lower {
+        let i = guest_slot(r, v, id, scope)?
+        let h = r.handles[i]
+        if borrow {
+            let loan = guest_add(r, GuestHandle { kind: LENDING, id: id, rep: h.rep, source: i, ..EMPTY_HANDLE })?
+            r.handles[i].lends += 1
+            return Ok(loan)
+        }
+        if h.kind != OWNED || h.lends != 0 { return Err(wasm.Error.Host) }
+        r.handles[i].kind = MOVING
+        r.handles[i].scope = NONE
+        return Ok(v)
+    }
+    let i = guest_slot(r, v, id, NONE)?
+    let h = r.handles[i]
+    if !borrow {
+        if h.kind != MOVING { return Err(wasm.Error.Host) }
+        r.handles[i].kind = 0
+        return guest_add(r, GuestHandle { kind: OWNED, scope: scope, ..h })
+    }
+    if h.kind != LENDING { return Err(wasm.Error.Host) }
+    // A borrow lowered into its implementation receives the raw rep.
+    // Other components must explicitly drop their opaque borrow handles.
+    let local = def.scope == scope
+    let prev = r.handles[0].prev
+    r.handles[i] = GuestHandle { kind: if local { 0 } else { BORROWED }, scope: scope, depth: r.depth, prev: prev, ..h }
+    r.handles[0].prev = i
+    Ok(if local { h.rep } else { v })
+}
+
+fn end_borrows(r: &mut Runtime, depth: usize) -> Result<(), wasm.Error> {
+    if r.handles.len() == 0 { return Ok(()) }
+    while r.handles[0].prev != 0 {
+        let i = r.handles[0].prev
+        let h = r.handles[i]
+        if h.depth < depth { break }
+        if h.kind != 0 || h.depth != depth { return Err(wasm.Error.Host) }
+        r.handles[h.source].lends -= 1
+        r.handles[0].prev = h.prev
+    }
+    Ok(())
+}
+
+fn resource_call(g: &Graph, r: &mut Runtime, target: Link, v: usize) -> Result<(wasm.Value, Option<usize>), wasm.Error> {
+    let id = target.resource_id
+    if id >= g.resources.len() || target.scope == NONE { return Err(wasm.Error.Invalid) }
+    let def = g.resources[id]
+    if def.scope == NONE || (target.resource != 3 && def.scope != target.scope) { return Err(wasm.Error.Host) }
+    if target.resource == 2 {
+        let n = guest_add(r, GuestHandle { kind: OWNED, scope: target.scope, id: id, rep: v, ..EMPTY_HANDLE })?
+        return Ok((wasm.i32_value(n as i32), None))
+    }
+    let i = guest_slot(r, v, id, target.scope)?
+    let h = r.handles[i]
+    let rep = wasm.i32_value(h.rep as i32)
+    if target.resource == 4 { return Ok((rep, None)) }
+    if target.resource != 3 { return Err(wasm.Error.Invalid) }
+    if h.lends != 0 { return Err(wasm.Error.Host) }
+    // Invalidate before invoking guest code, including a destructor
+    // which traps. Dropping a borrow never destroys its owner's object.
+    r.handles[i].kind = 0
+    if h.kind == OWNED && def.dtor != NONE { return Ok((rep, Some(def.dtor))) }
+    Ok((wasm.UNIT, None))
+}

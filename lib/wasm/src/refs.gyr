@@ -1,7 +1,7 @@
 use str
 use thread
 
-// A function reference carries an instance ID and index. An externref is a
+// A function reference carries a store ID and index. An externref is a
 // host-chosen token. Neither can address host memory. Zero denotes null.
 pub const FUNCREF: u8 = 0x70
 pub const EXTERNREF: u8 = 0x6f
@@ -135,7 +135,9 @@ fn ref_initializer(m: &mut VM, r: &mut Reader, kind: u8) -> Result<Value, Error>
         v.bits = g.value.bits
     } else { return Err(Error.Invalid) }
     expect(r, 11)?
-    if !value_fits(m, v, kind) { return Err(Error.Invalid) }
+    // A linked global may refer to a function outside the staging VM.
+    // Its signature is checked when the module's types are relocated.
+    if !(code == 0x23 && m.linking) && !value_fits(m, v, kind) { return Err(Error.Invalid) }
     Ok(v)
 }
 

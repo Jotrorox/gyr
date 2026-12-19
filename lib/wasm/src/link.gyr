@@ -1,0 +1,192 @@
+// A VM can own a store of linked instances. Exports have separate names,
+// but code and resources share one index space and one execution budget.
+use str
+use hal.host
+
+pub const MAX_INSTANCES: usize = 1024
+pub struct Link { pub module: &[u8], pub name: &[u8], pub instance: usize, pub field: &[u8] }
+struct Namespace { start: usize, end: usize }
+struct Grant { module: Segment, name: Segment, kind: u8, index: usize, value: Value, writable: bool }
+
+// Real code ends below MAX_OPS. These sentinels only exist in decoded
+// instructions and cannot be supplied by a guest binary.
+const LINK_IMPORT: usize = MAX_OPS + 1
+const LINK_HOST: usize = MAX_OPS + 2
+fn is_host(m: &VM, f: usize) -> bool { f < m.imports || m.funcs[f].end == LINK_HOST }
+fn import_memory(m: &mut VM, index: usize) -> &mut mapped [u8] {
+    if m.instances.len() == 0 { return linear(m) }
+    let i = m.funcs[index].pc
+    if i >= m.layout.count { return host.view_mut(&mut m.team, host.addr(&m.memory), 0) }
+    linear_at(m, i)
+}
+fn namespace(m: &VM, id: usize) -> Result<Namespace, Error> {
+    if !m.ready { return Err(Error.State) }
+    if m.instances.len() == 0 && id == 0 { return Ok(Namespace { start: 0, end: m.exports.len() }) }
+    if id >= m.instances.len() { return Err(Error.State) }
+    Ok(m.instances[id])
+}
+fn instance_export(m: &VM, id: usize, name: &[u8], kind: u8) -> Result<usize, Error> {
+    let ns = namespace(m, id)?
+    for i in ns.start..ns.end {
+        let e = m.exports[i]
+        if e.kind == kind && str.eq(&e.name, name) { return Ok(e.index) }
+    }
+    Err(Error.MissingExport)
+}
+pub fn select_instance(m: &mut VM, id: usize) -> Result<(), Error> {
+    _ = namespace(m, id)?
+    m.selected = id
+    Ok(())
+}
+pub fn instance_memory(m: &VM, id: usize, name: &[u8]) -> Result<usize, Error> {
+    instance_export(m, id, name, 2)
+}
+pub fn instance_function(m: &VM, id: usize, name: &[u8]) -> Result<Value, Error> {
+    let f = instance_export(m, id, name, 0)?
+    Ok(Value { kind: FUNCREF, bits: func_token(m, f), hi: 0 })
+}
+pub fn call_ref_with(m: &mut VM, v: Value, args: &[Value], handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<Results, Error> {
+    if !m.ready || m.busy || (m.shared_globals && !m.globals_active) { return Err(Error.State) }
+    if v.kind != FUNCREF || v.hi != 0 || !local_func(m, v.bits) { return Err(Error.IndirectCall) }
+    m.busy = true
+    let result = invoke(m, (v.bits & FUNC_MASK) as usize - 1, args, handler)
+    m.busy = false
+    result
+}
+pub fn call_ref(m: &mut VM, v: Value, args: &[Value]) -> Result<Results, Error> {
+    call_ref_with(m, v, args, deny)
+}
+
+fn find_grant(src: &VM, module: &[u8], name: &[u8]) -> Option<Grant> {
+    for g in src.grants {
+        if matches(src, g.module, module) && matches(src, g.name, name) { return Some(g) }
+    }
+    None
+}
+fn stage_link(dst: &LinkView, ns: Namespace, src: &mut VM, link: &Link) -> Result<(), Error> {
+    if link.module.len() > 256 || link.name.len() > 256 { return Err(Error.Limit) }
+    if find_grant(src, link.module, link.name).is_some() { return Err(Error.Signature) }
+    for i in ns.start..ns.end {
+        let e = dst.exports[i]
+        if !str.eq(&e.name, link.field) { continue }
+        let a = table_name(src, link.module)
+        let b = table_name(src, link.name)
+        var g = Grant { module: a, name: b, kind: e.kind, index: e.index, value: UNIT, writable: false }
+        if e.kind == 1 { stage_table(dst, src, link, e.index)? } else if e.kind == 2 { stage_memory(dst, src, link, e.index)? } else if e.kind == 3 {
+            let global = dst.globals[e.index]
+            g.value = if global.binding == 0 { global.value } else { dst.entries[global.binding - 1].value }
+            g.writable = global.writable
+        }
+        src.grants.push(g)
+        return Ok(())
+    }
+    Err(Error.MissingImport)
+}
+
+fn register_instance(m: &mut VM, start: usize) -> usize {
+    if m.instances.len() == 0 && m.layout.count == 0 { for i in 0..m.imports { m.funcs[i].pc = MAX_MEMORIES } }
+    m.instances.push(Namespace { start: start, end: m.exports.len() })
+    m.selected = m.instances.len() - 1
+    m.selected
+}
+
+// The deferred entry point lets the component host drive a suspended start.
+pub fn instantiate_deferred(m: &mut VM, binary: &[u8], limits: &Limits, links: &[Link], imports: &[MultiImport]) -> Result<(usize, Option<usize>), Error> {
+    if m.busy || m.team != 0 || (m.used && !m.ready) || (m.shared_globals && !m.globals_active) { return Err(Error.State) }
+    if m.instances.len() >= MAX_INSTANCES || links.len() + imports.len() > MAX_IMPORTS { return Err(Error.Limit) }
+    let single: [Import; ..1] = []
+    let bindings = Bindings { single: &single, multi: imports }
+    if !m.used {
+        if links.len() != 0 { return Err(Error.MissingImport) }
+        prepare(m, binary, limits, &bindings)?
+        m.ready = true
+        return Ok((register_instance(m, 0), m.start))
+    }
+    if m.limits.fuel != limits.fuel || m.limits.calls != limits.calls || m.limits.stack != limits.stack || m.limits.pages != limits.pages { return Err(Error.State) }
+    if m.instances.len() == 0 { _ = register_instance(m, 0) }
+    var src = create()
+    src.linking = true
+    for link in links { stage_link(&view(m), namespace(m, link.instance)?, &mut src, &link)? }
+    for item in imports { if find_grant(&src, item.module, item.name).is_some() { return Err(Error.Signature) } }
+    prepare(&mut src, binary, limits, &bindings)?
+    let first = m.exports.len()
+    var map = Relocation { source: src.ref_owner, owner: m.ref_owner, previous: m.funcs.len(), joining: false,
+        funcs: [], globals: [], tables: [], memories: [], elems: m.elems.len(), kinds: [0; 128], added: [] }
+    plan_relocation(&view(m), &mut src, &mut map)?
+    let start = relocate(m, &view(&src), &mut map)?
+    Ok((register_instance(m, first), start))
+}
+pub fn instantiate(m: &mut VM, binary: &[u8], limits: &Limits, links: &[Link], imports: &[MultiImport], handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<usize, Error> {
+    let before = m.selected
+    let (id, start) = instantiate_deferred(m, binary, limits, links, imports)?
+    if let Some(f) = start {
+        let args: [Value; ..1] = []
+        m.busy = true
+        let result = invoke(m, f, &args, handler)
+        m.busy = false
+        if let Err(e) = result {
+            // A trapped start can have published function references and
+            // mutated imported state. Keep its code alive but hide exports.
+            m.instances[id].end = m.instances[id].start
+            m.selected = before
+            return Err(e)
+        }
+    }
+    Ok(id)
+}
+
+// Only one side of the transaction mutates growable arrays at a time.
+// Borrow a read-only view of its counterpart. No view outlives that step.
+struct LinkView {
+    signatures: &[Signature],
+    funcs: &[Function],
+    globals: &[Global], entries: &[GlobalEntry],
+    exports: &[Export],
+    tables: &[Table],
+    table: &[usize],
+    elems: &[Elem],
+    elem_data: &[usize],
+    data: &[u8],
+    segments: &[DataSegment],
+    ops: &[Op],
+    branches: &[usize],
+    ref_types: &[usize],
+    memory_bindings: &[MemoryBinding],
+    link_memories: &[usize],
+    layout: &Layout, ref_owner: u64, imports: usize, expanded_locals: usize, limits: Limits, start: Option<usize>,
+}
+fn view(m: &VM) -> LinkView {
+    LinkView {
+        signatures: &m.signatures,
+        funcs: &m.funcs,
+        globals: &m.globals, entries: &m.global_entries,
+        exports: &m.exports,
+        tables: &m.tables,
+        table: &m.table,
+        elems: &m.elems,
+        elem_data: &m.elem_data,
+        data: &m.data,
+        segments: &m.segments,
+        ops: &m.ops,
+        branches: &m.branches,
+        ref_types: &m.ref_types,
+        memory_bindings: &m.memory_bindings,
+        link_memories: &m.link_memories,
+        layout: &m.layout, ref_owner: m.ref_owner, imports: m.imports, expanded_locals: m.expanded_locals, limits: m.limits, start: m.start,
+    }
+}
+
+// Use these variants when a mutable global on an existing instance has
+// also been published in an external GlobalStore. Retain writes on trap.
+pub fn instantiate_globals(m: &mut VM, store: &mut GlobalStore, binary: &[u8], limits: &Limits, links: &[Link], imports: &[MultiImport], handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<usize, Error> {
+    begin_globals(m, store)?
+    let result = instantiate(m, binary, limits, links, imports, handler)
+    end_globals(m, store)
+    result
+}
+pub fn call_ref_globals(m: &mut VM, store: &mut GlobalStore, v: Value, args: &[Value], handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<Results, Error> {
+    begin_globals(m, store)?
+    let result = call_ref_with(m, v, args, handler)
+    end_globals(m, store)
+    result
+}

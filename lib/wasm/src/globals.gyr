@@ -22,7 +22,8 @@ fn global_slot(entries: &[GlobalEntry], module: &[u8], name: &[u8]) -> Result<us
     Err(Error.MissingImport)
 }
 
-// Non-null function indices are meaningful only in their defining instance.
+// A standalone GlobalStore has no owner for a non-null function. Linked
+// instances use a common function space and share these globals directly.
 fn shareable(v: Value) -> bool {
     (v.kind >= V128 && v.kind <= I32) || v.kind == EXTERNREF || (v.kind == FUNCREF && v.bits == 0)
 }
@@ -169,6 +170,13 @@ fn link_global(m: &mut VM, r: &mut Reader, module: &[u8], name: &[u8]) -> Result
     let kind = value_type(m, r)?
     let flags = byte(r)?
     if flags > 1 { return Err(Error.Invalid) }
+    if m.linking {
+        let g = match find_grant(m, module, name) { Some(v) => v, None => return Err(Error.MissingImport) }
+        if g.kind != 3 || g.writable != (flags == 1) || (ref_kind(g.value.kind) != ref_kind(kind) && (g.writable || !subtype(g.value.kind, kind))) { return Err(Error.Signature) }
+        // Indexed reference signatures are checked once the type maps exist.
+        m.globals.push(Global { value: Value { kind: kind, ..g.value }, writable: g.writable, binding: g.index + 1 })
+        return Ok(())
+    }
     if !m.globals_active || m.team != 0 { return Err(Error.MissingImport) }
     let s = global_slot(&m.global_entries, module, name)?
     let e = m.global_entries[s - 1]

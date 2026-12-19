@@ -1,0 +1,12 @@
+(module
+  (type $unary (func (param i32) (result i32)))
+  (memory (export "bytes") 1 4)
+  (global $n (export "n") (mut i32) (i32.const 5))
+  (global (export "offset") i32 (i32.const 4))
+  (data (i32.const 0) "\01")
+  (func $inc (export "inc") (type $unary)
+    (global.set $n (i32.add (local.get 0) (global.get $n)))
+    (global.get $n))
+  (global (export "ref") (ref $unary) (ref.func $inc))
+  (func (export "invoke") (param i32 (ref $unary)) (result i32)
+    (call_ref $unary (local.get 0) (local.get 1))))

@@ -47,8 +47,11 @@ fn table_link(m: &mut VM, r: &mut Reader, module: &[u8], name: &[u8]) -> Result<
     let t = table_type(m, r)?
     for g in m.table_imports {
         if matches(m, g.module, module) && matches(m, g.name, name) {
-            if g.table.kind != t.kind || g.table.size < t.size || g.table.max > t.max { return Err(Error.Signature) }
-            m.tables.push(g.table)
+            if g.table.size < t.size || g.table.max > t.max { return Err(Error.Signature) }
+            // In a link, indexed heap types are local to the importing
+            // module. Check equality after signatures have been relocated.
+            if !m.linking && g.table.kind != t.kind { return Err(Error.Signature) }
+            m.tables.push(Table { kind: t.kind, ..g.table })
             return Ok(())
         }
     }
@@ -106,19 +109,29 @@ pub fn table_size(m: &VM, name: &[u8]) -> Result<usize, Error> {
     if !m.ready || m.busy { return Err(Error.State) }
     Ok(m.tables[lookup(m, name, 1)?].size)
 }
-pub fn table_get(m: &VM, name: &[u8], pos: usize) -> Result<Value, Error> {
-    if !m.ready || m.busy { return Err(Error.State) }
-    let t = m.tables[lookup(m, name, 1)?]
+fn read_slot(m: &VM, t: Table, pos: usize) -> Result<Value, Error> {
     if pos >= t.size { return Err(Error.Bounds) }
     Ok(Value { kind: ref_kind(t.kind), bits: m.table[t.start + pos] as u64, hi: 0 })
 }
-pub fn table_set(m: &mut VM, name: &[u8], pos: usize, v: Value) -> Result<(), Error> {
-    if !m.ready || m.busy { return Err(Error.State) }
-    let t = m.tables[lookup(m, name, 1)?]
+fn write_slot(m: &mut VM, t: Table, pos: usize, v: Value) -> Result<(), Error> {
     if pos >= t.size { return Err(Error.Bounds) }
     if !value_fits(m, v, t.kind) { return Err(Error.Signature) }
     m.table[t.start + pos] = v.bits as usize
     Ok(())
+}
+pub fn table_get(m: &VM, name: &[u8], pos: usize) -> Result<Value, Error> {
+    if !m.ready || m.busy { return Err(Error.State) }
+    read_slot(m, m.tables[lookup(m, name, 1)?], pos)
+}
+pub fn table_set(m: &mut VM, name: &[u8], pos: usize, v: Value) -> Result<(), Error> {
+    if !m.ready || m.busy { return Err(Error.State) }
+    let t = m.tables[lookup(m, name, 1)?]
+    write_slot(m, t, pos, v)
+}
+pub fn table_grow(m: &mut VM, name: &[u8], n: usize, v: Value) -> Result<usize, Error> {
+    if !m.ready || m.busy { return Err(Error.State) }
+    let t = m.tables[lookup(m, name, 1)?]
+    extend_table(m, t, n, v)
 }
 
 fn table_op(m: &VM, c: &mut Check, r: &mut Reader, op: &mut Op, sub: usize) -> Result<(), Error> {
@@ -150,19 +163,30 @@ fn table_op(m: &VM, c: &mut Check, r: &mut Reader, op: &mut Op, sub: usize) -> R
     Ok(())
 }
 
-fn grow_table(m: &mut VM, t: Table, n: usize, value: usize) -> Result<(), Error> {
-    if n > t.max - t.size || n > MAX_TABLE_SLOTS - m.table.len() { return push(m, 0xffffffff) }
-    if n != 0 {
-        let pos = t.start + t.size
-        let end = m.table.len()
-        charge(m, (n + end - pos) as u64)?
-        for _ in 0..n { m.table.push(value) }
-        for j in (pos..end).rev() { m.table[j + n] = m.table[j] }
-        for j in 0..n { m.table[pos + j] = value }
-        for i in 0..m.tables.len() {
-            if m.tables[i].identity == t.identity { m.tables[i].size += n } else if m.tables[i].start >= pos { m.tables[i].start += n }
-        }
+fn room_in_table(m: &VM, t: Table, n: usize) -> bool {
+    n <= t.max - t.size && n <= MAX_TABLE_SLOTS - m.table.len()
+}
+fn insert_slots(m: &mut VM, t: Table, n: usize, value: usize) {
+    if n == 0 { return }
+    let pos = t.start + t.size
+    let end = m.table.len()
+    for _ in 0..n { m.table.push(value) }
+    for j in (pos..end).rev() { m.table[j + n] = m.table[j] }
+    for j in 0..n { m.table[pos + j] = value }
+    for i in 0..m.tables.len() {
+        if m.tables[i].identity == t.identity { m.tables[i].size += n } else if m.tables[i].start >= pos { m.tables[i].start += n }
     }
+}
+fn extend_table(m: &mut VM, t: Table, n: usize, v: Value) -> Result<usize, Error> {
+    if !value_fits(m, v, t.kind) { return Err(Error.Signature) }
+    if !room_in_table(m, t, n) { return Err(Error.Limit) }
+    insert_slots(m, t, n, v.bits as usize)
+    Ok(t.size)
+}
+fn grow_table(m: &mut VM, t: Table, n: usize, value: usize) -> Result<(), Error> {
+    if !room_in_table(m, t, n) { return push(m, 0xffffffff) }
+    if n != 0 { charge(m, (n + m.table.len() - t.start - t.size) as u64)? }
+    insert_slots(m, t, n, value)
     push(m, t.size as u64)
 }
 fn table_exec(m: &mut VM, op: Op) -> Result<(), Error> {

@@ -1,0 +1,164 @@
+use wasm
+
+// First instance. Its own table, externrefs and typed table all have unrelated layouts.
+const OWNER: [u8] = b"\0asm\x01\0\0\0\x01\x13\x04`\0\x01\x7f`\x01\x7f\x01\x7f`\x02\x7f\x7f\x01\x7f`\0\0\x03\x07\x06\x01\0\x02\x01\x03\0\x04\x13\x04c\0\x01\x01\x04p\x01\x02\x06o\x01\x01\x04c\x01\x01\x01\x02\x06\x06\x01\x7f\x01A\x0a\x0b\x07]\x0b\x07private\x01\0\x09functions\x01\x01\x04also\x01\x01\x06tokens\x01\x02\x05typed\x01\x03\x03inc\0\0\x03not\0\x01\x04call\0\x02\x09typedcall\0\x03\x05reset\0\x04\x04grow\0\x05\x09\x18\x03\x02\x01A\0\x0b\0\x01\0\x06\0A\0\x0bd\0\x01\xd2\x01\x0b\x01\0\x01\0\x0a:\x06\x07\0 \0#\0j\x0b\x04\0A*\x0b\x09\0 \0 \x01\x11\x01\x01\x0b\x0a\0 \0A\0%\x03\x14\x01\x0b\x0c\0A\x01A\0A\x01\xfc\x0c\x02\x01\x0b\x09\0\xd2\0A\x01\xfc\x0f\x01\x0b"
+
+// Two imports alias one table. Its second active segment must win. Its passive segment is independent of the owner's.
+const GUEST: [u8] = b"\0asm\x01\0\0\0\x01\x1f\x06`\x01\x7f\x01\x7f`\x02\x7fd\0\x01\x7f`\x02\x7f\x7f\x01\x7f`\0\x01\x7f`\x01o\x01\x7f`\0\0\x023\x04\x01A\x05typed\x01c\0\x01\x01\x02\x01A\x01f\x01p\x01\x02\x06\x01A\x05alias\x01p\x01\x01\x0a\x01A\x06tokens\x01o\x01\x01\x04\x03\x0c\x0b\0\0\x01\x02\0\x03\x04\x05\x05\x05\x05\x04\x05\x01p\x01\x01\x02\x06\x06\x01\x7f\x01A\x02\x0b\x07y\x0f\x01t\x01\x02\x03ids\x01\x03\x05typed\x01\0\x07private\x01\x04\x04half\0\0\x06double\0\x01\x04take\0\x02\x06invoke\0\x03\x09typedcall\0\x04\x04grow\0\x05\x05token\0\x06\x07passive\0\x07\x04copy\0\x08\x04fill\0\x09\x06mutate\0\x0a\x09(\x05\x02\x01A\x01\x0b\0\x01\0\x02\x02A\x01\x0b\0\x01\x01\x02\x04A\0\x0b\0\x01\0\x06\0A\0\x0bd\0\x01\xd2\x01\x0b\x01\0\x01\0\x0av\x0b\x07\0 \0#\0m\x0b\x07\0 \0#\0l\x0b\x08\0 \0 \x01\x15\0\x0b\x09\0 \0 \x01\x13\0\x02\x0b\x0a\0 \0A\0%\0\x14\0\x0b\x09\0\xd2\x01A\x01\xfc\x0f\x02\x0b\x09\0 \0A\x01\xfc\x0f\x03\x0b\x0f\0A\0A\0A\x01\xfc\x0c\x04\x01\xfc\x0d\x04\x0b\x0c\0A\x01A\0A\x02\xfc\x0e\x02\x01\x0b\x0b\0A\x01\xd2\0A\x02\xfc\x11\x02\x0b\x09\0A\0\xd2\x01&\x01\0\x0b"
+
+// A third instance receives the re-exports, calling both older instances indirectly.
+const THIRD: [u8] = b"\0asm\x01\0\0\0\x01\x0a\x02`\x01\x7f\x01\x7f`\x01o\0\x02\x15\x02\x01B\x03ids\x01o\x01\x02\x04\x01B\x01t\x01p\x01\x03\x06\x03\x03\x02\0\x01\x07\x15\x03\x05table\x01\x01\x03run\0\0\x03set\0\x01\x0a\x19\x02\x0e\0 \0A\0\x11\0\x01A\x01\x11\0\x01\x0b\x08\0A\0 \0&\0\x0b"
+
+// Different indexed heap type in the same local type slot.
+const BAD_KIND: [u8] = b"\0asm\x01\0\0\0\x01\x06\x01`\x01~\x01\x7f\x02\x0f\x01\x01A\x05typed\x01c\0\x01\x01\x02"
+
+// An incompatible table maximum.
+const BAD_MAX: [u8] = b"\0asm\x01\0\0\0\x02\x0a\x01\x01A\x01f\x01p\x01\x02\x03"
+
+// A valid initializer followed by an out-of-bounds segment must have no effect.
+const BAD_SEGMENT: [u8] = b"\0asm\x01\0\0\0\x01\x04\x01`\0\0\x02\x0a\x01\x01A\x01f\x01p\x01\x02\x06\x03\x02\x01\0\x09\x0d\x02\0A\0\x0b\x01\0\0A\x02\x0b\x01\0\x0a\x04\x01\x02\0\x0b"
+
+// A trapping start publishes a function before it traps.
+const BAD_START: [u8] = b"\0asm\x01\0\0\0\x01\x09\x02`\x01\x7f\x01\x7f`\0\0\x02\x0a\x01\x01A\x01f\x01p\x01\x02\x06\x03\x03\x02\0\x01\x08\x01\x01\x09\x05\x01\x03\0\x01\0\x0a\x13\x02\x07\0 \0A\x05k\x0b\x09\0A\x01\xd2\0&\0\0\x0b"
+
+fn deny(cb: &mut wasm.Callback) -> Result<wasm.Value, wasm.Error> { Err(wasm.Error.Host) }
+fn link(m: &mut wasm.VM, code: &[u8], links: &[wasm.Link]) -> Result<usize, wasm.Error> {
+    let imports: [wasm.MultiImport; ..1] = []
+    wasm.instantiate(m, code, &wasm.DEFAULT_LIMITS, links, &imports, deny)
+}
+fn setup(m: &mut wasm.VM) {
+    wasm.init(m, &OWNER, &wasm.DEFAULT_LIMITS).unwrap()
+    let links = [
+        wasm.Link { module: "A", name: "f", instance: 0, field: "functions" },
+        wasm.Link { module: "A", name: "alias", instance: 0, field: "also" },
+        wasm.Link { module: "A", name: "tokens", instance: 0, field: "tokens" },
+        wasm.Link { module: "A", name: "typed", instance: 0, field: "typed" },
+    ]
+    assert(link(m, &GUEST, &links) == Ok(1))
+}
+#[test]
+fn shared_growth() {
+    var m = wasm.create()
+    setup(&mut m)
+    let empty: [wasm.Value; ..1] = []
+    let inc = wasm.instance_function(&m, 0, "inc").unwrap()
+    let double = wasm.function_ref(&m, "double").unwrap()
+    let half = wasm.function_ref(&m, "half").unwrap()
+    assert(wasm.table_get(&m, "t", 0) == Ok(inc))
+    assert(wasm.table_get_in(&m, 0, "functions", 1) == Ok(double))
+    assert(wasm.call(&mut m, "grow", &empty) == Ok(wasm.i32_value(2)))
+    assert(wasm.table_size_in(&m, 0, "also") == Ok(3))
+    assert(wasm.table_get_in(&m, 0, "also", 2) == Ok(double))
+    assert(wasm.call(&mut m, "token", &[wasm.externref(double.bits)]) == Ok(wasm.i32_value(1)))
+    let links = [
+        wasm.Link { module: "B", name: "ids", instance: 1, field: "ids" },
+        wasm.Link { module: "B", name: "t", instance: 1, field: "t" },
+    ]
+    assert(link(&mut m, &THIRD, &links) == Ok(2))
+    assert(wasm.call(&mut m, "run", &[wasm.i32_value(2)]) == Ok(wasm.i32_value(24)))
+    assert(wasm.call(&mut m, "set", &[wasm.externref(81)]) == Ok(wasm.UNIT))
+    assert(wasm.table_get_in(&m, 0, "tokens", 0) == Ok(wasm.externref(81)))
+    assert(wasm.table_get_in(&m, 0, "tokens", 1) == Ok(wasm.externref(double.bits)))
+    wasm.select_instance(&mut m, 0).unwrap()
+    assert(wasm.call(&mut m, "grow", &empty) == Ok(wasm.i32_value(3)))
+    assert(wasm.table_grow_in(&mut m, 2, "table", 1, half) == Ok(4))
+    assert(wasm.table_grow(&mut m, "functions", 1, double) == Ok(5))
+    assert(wasm.table_grow_in(&mut m, 1, "t", 1, inc) == Err(wasm.Error.Limit))
+    assert(wasm.table_size_in(&m, 1, "t") == Ok(6))
+    assert(wasm.table_get_in(&m, 2, "table", 3) == Ok(inc))
+    assert(wasm.table_get_in(&m, 1, "t", 4) == Ok(half))
+    assert(wasm.table_get_in(&m, 2, "table", 5) == Ok(double))
+    assert(wasm.table_get_in(&m, 1, "private", 0) == Ok(half))
+    assert(wasm.table_get(&m, "tokens", 0) == Ok(wasm.externref(81)))
+    assert(wasm.table_get(&m, "private", 0) == wasm.function_ref(&m, "not"))
+}
+#[test]
+fn shared_references() {
+    var m = wasm.create()
+    setup(&mut m)
+    let inc = wasm.instance_function(&m, 0, "inc").unwrap()
+    let wrong = wasm.instance_function(&m, 0, "not").unwrap()
+    let double = wasm.function_ref(&m, "double").unwrap()
+    assert(wasm.call(&mut m, "take", &[wasm.i32_value(2), inc]) == Ok(wasm.i32_value(12)))
+    assert(wasm.call(&mut m, "take", &[wasm.i32_value(2), wrong]) == Err(wasm.Error.Signature))
+    assert(wasm.call(&mut m, "invoke", &[wasm.i32_value(6), wasm.i32_value(0)]) == Ok(wasm.i32_value(16)))
+    assert(wasm.table_set_in(&mut m, 1, "typed", 0, wrong) == Err(wasm.Error.Signature))
+    assert(wasm.table_grow_in(&mut m, 0, "typed", 1, wrong) == Err(wasm.Error.Signature))
+    assert(wasm.table_get_in(&m, 0, "typed", 0) == Ok(double))
+    wasm.table_set_in(&mut m, 0, "typed", 0, inc).unwrap()
+    assert(wasm.call(&mut m, "typedcall", &[wasm.i32_value(2)]) == Ok(wasm.i32_value(12)))
+    wasm.table_set(&mut m, "typed", 0, double).unwrap()
+    wasm.select_instance(&mut m, 0).unwrap()
+    assert(wasm.call(&mut m, "typedcall", &[wasm.i32_value(2)]) == Ok(wasm.i32_value(4)))
+    assert(wasm.call(&mut m, "call", &[wasm.i32_value(6), wasm.i32_value(1)]) == Ok(wasm.i32_value(12)))
+    wasm.table_set_in(&mut m, 1, "t", 1, wrong).unwrap()
+    assert(wasm.call(&mut m, "call", &[wasm.i32_value(6), wasm.i32_value(1)]) == Err(wasm.Error.IndirectCall))
+    var other = wasm.create()
+    wasm.init(&mut other, &OWNER, &wasm.DEFAULT_LIMITS).unwrap()
+    assert(wasm.table_set_in(&mut other, 0, "functions", 0, inc) == Err(wasm.Error.Signature))
+}
+#[test]
+fn shared_bulk_ops() {
+    var m = wasm.create()
+    setup(&mut m)
+    let empty: [wasm.Value; ..1] = []
+    let inc = wasm.instance_function(&m, 0, "inc").unwrap()
+    let double = wasm.function_ref(&m, "double").unwrap()
+    let half = wasm.function_ref(&m, "half").unwrap()
+    assert(wasm.call(&mut m, "grow", &empty) == Ok(wasm.i32_value(2)))
+    assert(wasm.call(&mut m, "copy", &empty) == Ok(wasm.UNIT))
+    assert(wasm.table_get_in(&m, 0, "functions", 1) == Ok(inc))
+    assert(wasm.table_get_in(&m, 0, "functions", 2) == Ok(double))
+    assert(wasm.call(&mut m, "passive", &empty) == Ok(wasm.UNIT))
+    assert(wasm.call(&mut m, "passive", &empty) == Err(wasm.Error.Bounds))
+    assert(wasm.table_get_in(&m, 0, "functions", 0) == Ok(half))
+    assert(wasm.call(&mut m, "fill", &empty) == Ok(wasm.UNIT))
+    assert(wasm.table_get_in(&m, 0, "functions", 1) == Ok(half))
+    assert(wasm.table_get_in(&m, 0, "functions", 2) == Ok(half))
+    assert(wasm.call(&mut m, "mutate", &empty) == Err(wasm.Error.Unreachable))
+    assert(wasm.table_get_in(&m, 0, "functions", 0) == Ok(double))
+    wasm.select_instance(&mut m, 0).unwrap()
+    assert(wasm.call(&mut m, "reset", &empty) == Ok(wasm.UNIT))
+    assert(wasm.table_get_in(&m, 1, "t", 1) == Ok(inc))
+}
+#[test]
+fn link_failures() {
+    var m = wasm.create()
+    wasm.init(&mut m, &OWNER, &wasm.DEFAULT_LIMITS).unwrap()
+    let t = [wasm.Link { module: "A", name: "typed", instance: 0, field: "typed" }]
+    let f = [wasm.Link { module: "A", name: "f", instance: 0, field: "functions" }]
+    let inc = wasm.function_ref(&m, "inc").unwrap()
+    assert(link(&mut m, &BAD_KIND, &t) == Err(wasm.Error.Signature))
+    assert(link(&mut m, &BAD_MAX, &f) == Err(wasm.Error.Signature))
+    assert(link(&mut m, &BAD_SEGMENT, &f) == Err(wasm.Error.Bounds))
+    assert(wasm.table_get(&m, "functions", 0) == Ok(inc))
+    assert(link(&mut m, &BAD_START, &f) == Err(wasm.Error.Unreachable))
+    assert(wasm.call(&mut m, "call", &[wasm.i32_value(8), wasm.i32_value(1)]) == Ok(wasm.i32_value(3)))
+}
+
+#[test]
+fn join_running_tables() {
+    var m = wasm.create()
+    var p = wasm.create()
+    wasm.init(&mut m, &OWNER, &wasm.DEFAULT_LIMITS).unwrap()
+    setup(&mut p)
+    let twice = wasm.function_ref(&p, "double").unwrap()
+    let inc = wasm.function_ref(&m, "inc").unwrap()
+    let bad = wasm.TableShare { instance: 0, field: "tokens", peer_instance: 1, peer_field: "t" }
+    assert(wasm.join_vms(&mut m, wasm.peer(&mut p), &[bad]).is_err())
+    assert(wasm.call(&mut p, "double", &[wasm.i32_value(7)]) == Ok(wasm.i32_value(14)))
+    assert(wasm.table_get(&m, "functions", 0) == Ok(inc))
+    let share = wasm.TableShare { field: "also", ..bad }
+    let j = wasm.join_vms(&mut m, wasm.peer(&mut p), &[share]).unwrap()
+    assert(j.first == 1 && j.selected == 2)
+    assert(wasm.call(&mut p, "double", &[wasm.i32_value(7)]) == Err(wasm.Error.State))
+    let translated = wasm.joined_function(&j, twice).unwrap()
+    assert(wasm.function_ref(&m, "double") == Ok(translated))
+    assert(wasm.joined_function(&j, inc).is_err())
+    wasm.table_set_in(&mut m, 0, "functions", 0, translated).unwrap()
+    assert(wasm.call(&mut m, "invoke", &[wasm.i32_value(9), wasm.i32_value(0)]) == Ok(wasm.i32_value(18)))
+    assert(wasm.table_get_in(&m, 1, "also", 0) == Ok(translated))
+    assert(wasm.table_grow(&mut m, "t", 1, inc) == Ok(2))
+    assert(wasm.table_get_in(&m, 0, "functions", 2) == Ok(inc))
+    assert(wasm.call_ref(&mut m, translated, &[wasm.i32_value(4)]).unwrap().values[0].bits == 8)
+}

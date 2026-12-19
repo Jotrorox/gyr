@@ -1,0 +1,71 @@
+// Borrow an instantiated component graph for the duration of a host callback.
+// All calls in the callback share guest memory, globals and resources.
+use wasm
+use str
+
+fn dependencies(g: &mut Plan, b: &mut [u8; >..], binary: &[u8], deps: &[Component]) -> Result<usize, wasm.Error> {
+    if binary.len() > wasm.MAX_MODULE_BYTES || deps.len() > wasm.MAX_INSTANCES { return Err(wasm.Error.Limit) }
+    for dep in deps {
+        if dep.name.len() > 256 || dep.binary.len() > wasm.MAX_MODULE_BYTES || b.len() + dep.name.len() + dep.binary.len() > MAX_IO { return Err(wasm.Error.Limit) }
+        for prior in g.provisions { if str.eq(part(b, prior.name), dep.name) { return Err(wasm.Error.Invalid) } }
+        let start = b.len()
+        b.extend(dep.name)
+        let at = b.len()
+        b.extend(dep.binary)
+        let exports = graph_plan(g, b, Span { start: at, end: b.len() })?
+        provision(g, Span { start: start, end: at }, exports)?
+    }
+    let at = b.len()
+    b.extend(binary)
+    graph_plan(g, b, Span { start: at, end: b.len() })
+}
+struct ComponentSession { graph: &Graph, interfaces: &[Interface], members: &[Member], root: usize }
+pub struct ComponentCall { pub iface: &[u8], pub name: &[u8], pub args: &[u8] }
+fn run_session(c: &mut Context, s: &ComponentSession, limits: &wasm.Limits, next: fn(&[u8]) -> Result<Option<ComponentCall>, wasm.Error>) -> Result<(), wasm.Error> {
+    var vm = wasm.create()
+    var r = runtime()
+    var p = preview()
+    boot(c, &mut p, &mut vm, s.graph, &mut r, limits)?
+    var x = blank()
+    var input: [u8; >..<] = []
+    while let Some(call) = next(&x.data)? {
+        if call.args.len() > MAX_IO { return Err(wasm.Error.Limit) }
+        let target = session_target(s, call.iface, call.name)?
+        input.clear()
+        input.extend(call.args)
+        x.data.clear()
+        x.data.extend(&input)
+        let entry = guest(&mut vm, s.graph, &r, target)?
+        _ = launch(c, &mut p, &mut vm, s.graph, &mut r, entry, &mut x)?
+    }
+    Ok(())
+}
+pub fn with_component(c: &mut Context, binary: &[u8], limits: &wasm.Limits, deps: &[Component], next: fn(&[u8]) -> Result<Option<ComponentCall>, wasm.Error>) -> Result<(), wasm.Error> {
+    if c.exited { return Err(wasm.Error.State) }
+    ensure(c)
+    var g = plan()
+    var b: [u8; >..] = []
+    let root = dependencies(&mut g, &mut b, binary, deps)?
+    var cat = Catalogue { units: [], wires: [], layouts: [] }
+    compile_graph(&g, &b, &mut cat, false)?
+    let view = graph(&g, &b, &cat)
+    let session = ComponentSession { graph: &view, interfaces: &g.interfaces, members: &g.members, root: root }
+    run_session(c, &session, limits, next)
+}
+fn session_member(s: &ComponentSession, i: usize, name: &[u8], kind: u8) -> Result<usize, wasm.Error> {
+    if i >= s.interfaces.len() { return Err(wasm.Error.State) }
+    var head = s.interfaces[i].head
+    while head != NONE {
+        let m = s.members[head]
+        if str.eq(part(s.graph.bytes, m.item.name), name) {
+            if m.item.kind != kind { return Err(wasm.Error.Signature) }
+            return Ok(m.item.index)
+        }
+        head = m.next
+    }
+    Err(wasm.Error.MissingExport)
+}
+fn session_target(s: &ComponentSession, iface: &[u8], name: &[u8]) -> Result<Link, wasm.Error> {
+    let i = if iface.len() == 0 { s.root } else { session_member(s, s.root, iface, C_INSTANCE)? }
+    Ok(s.graph.lifts[session_member(s, i, name, C_FUNC)?])
+}

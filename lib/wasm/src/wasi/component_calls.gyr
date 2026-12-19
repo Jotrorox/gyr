@@ -1,0 +1,151 @@
+use wasm
+fn select_func(vm: &mut wasm.VM, g: &Graph, r: &Runtime, owner: usize, name: Span) -> Result<usize, wasm.Error> {
+    wasm.select_instance(vm, store_id(g, owner)?)?
+    wasm.canonical_index(vm, part(g.bytes, name))
+}
+fn configure(p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &Runtime, t: Link) -> Result<(), wasm.Error> {
+    p.encoding = t.encoding
+    p.memory = NONE
+    if t.mem_owner != NONE { p.memory = wasm.instance_memory(vm, store_id(g, t.mem_owner)?, part(g.bytes, t.mem))? } else if t.scope == NONE { p.memory = 0 }
+    p.allocator.clear()
+    if t.alloc_owner != NONE {
+        wasm.select_instance(vm, store_id(g, t.alloc_owner)?)?
+        let name = part(g.bytes, t.alloc)
+        if name.len() > 256 { return Err(wasm.Error.Limit) }
+        p.allocator.extend(name)
+    }
+    Ok(())
+}
+fn from_guest(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, t: Link, result: bool, args: &[wasm.Value]) -> Result<(), wasm.Error> {
+    configure(p, vm, g, r, t)?
+    x.lower = false
+    x.scope = t.scope
+    x.data.clear()
+    x.flat.clear()
+    let ty = if result { g.shapes[t.ty].result } else { t.ty }
+    if ty == NONE { return Ok(()) }
+    let l = g.layouts[ty]
+    _ = reserve_image(x, l.size, l.align)?
+    var ptr = NONE
+    if l.flat.len() > if result { 1 } else { 16 } {
+        if args.len() == 0 || args[0].kind != wasm.I32 { return Err(wasm.Error.Signature) }
+        ptr = args[0].bits as usize
+    } else {
+        if args.len() < l.flat.len() { return Err(wasm.Error.Signature) }
+        for a in &args[0..l.flat.len()] { x.flat.push(a) }
+    }
+    convert(c, p, vm, g, r, x, ty, 0, ptr, 0, 0)
+}
+fn into_guest(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, t: Link, result: bool, retptr: usize) -> Result<(), wasm.Error> {
+    configure(p, vm, g, r, t)?
+    x.lower = true
+    x.scope = t.scope
+    x.flat.clear()
+    let ty = if result { g.shapes[t.ty].result } else { t.ty }
+    if ty == NONE { return Ok(()) }
+    let l = g.layouts[ty]
+    var ptr = NONE
+    if l.flat.len() > if result { 1 } else { 16 } {
+        if result {
+            ptr = retptr
+            if ptr == NONE { return Err(wasm.Error.Bounds) }
+        } else {
+            ptr = p2_alloc(p, vm, l.align, l.size)?
+            x.flat.push(wasm.i32_value(ptr as i32))
+        }
+    } else {
+        for kind in l.flat { x.flat.push(wasm.Value { kind: kind, bits: 0, hi: 0 }) }
+    }
+    convert(c, p, vm, g, r, x, ty, 0, ptr, 0, 0)
+}
+
+struct Guest { index: usize, result: u8, target: Link }
+fn guest(vm: &mut wasm.VM, g: &Graph, r: &Runtime, t: Link) -> Result<Guest, wasm.Error> {
+    let sig = abi_sig(g.shapes, g.layouts, t.ty, false)?
+    let f = select_func(vm, g, r, t.owner, t.name)?
+    Ok(Guest { index: f, result: sig.result, target: t })
+}
+fn raw_guest(f: usize, result: u8) -> Guest { Guest { index: f, result: result, target: UNBOUND_LINK } }
+
+// Each nested lift parks its caller's continuation. Results are lifted
+// before post-return and lowered into the caller only after cleanup.
+#[recursive(max_depth = 40)]
+fn drive(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, entry: Guest, x: &mut Image) -> Result<wasm.Value, wasm.Error> {
+    if r.depth >= 32 { return Err(wasm.Error.Stack) }
+    r.depth += 1
+    let t = entry.target
+    if t.ty != NONE { into_guest(c, p, vm, g, r, x, t, false, NONE)? }
+    var boundary = wasm.BOUNDARY
+    var request = wasm.canonical_enter(vm, &mut boundary, entry.index, &x.flat, entry.result)?
+    while !request.done {
+        let id = request.id as usize
+        if id >= g.wires.len() { return Err(wasm.Error.MissingImport) }
+        let target = g.wires[id].target
+        var reply = wasm.UNIT
+        if target.iface.end != 0 {
+            configure(p, vm, g, r, target)?
+            let name = host_name(g.bytes, target)?
+            reply = p2_call(c, p, vm, p2_iface(part(g.bytes, target.iface))?, &name, &request.args)?
+        } else if target.resource != 0 {
+            if request.args.len() != 1 { return Err(wasm.Error.Signature) }
+            let (v, dtor) = resource_call(g, r, target, request.args[0].bits as usize)?
+            if let Some(idx) = dtor {
+                let d = g.funcs[idx]
+                let f = select_func(vm, g, r, d.owner, d.name)?
+                x.flat.clear()
+                x.flat.push(v)
+                _ = drive(c, p, vm, g, r, raw_guest(f, wasm.VOID), x)?
+            } else { reply = v }
+        } else {
+            let next = guest(vm, g, r, g.lifts[target.lift])?
+            x.flat.clear()
+            from_guest(c, p, vm, g, r, x, target, false, &request.args)?
+            _ = drive(c, p, vm, g, r, next, x)?
+            let ptr = if request.args.len() == 0 { NONE } else { request.args[request.args.len() - 1].bits as usize }
+            into_guest(c, p, vm, g, r, x, target, true, ptr)?
+            if x.flat.len() != 0 { reply = x.flat[0] }
+        }
+        request = wasm.canonical_reply(vm, &boundary, reply)?
+    }
+    let v = request.value
+    if t.ty != NONE { from_guest(c, p, vm, g, r, x, t, true, &[v])? }
+    if t.post_owner != NONE {
+        let f = select_func(vm, g, r, t.post_owner, t.post)?
+        x.flat.clear()
+        let base = r.saved.len()
+        if base + x.data.len() > MAX_IO { return Err(wasm.Error.Limit) }
+        r.saved.extend(&x.data)
+        if v.kind != wasm.VOID { x.flat.push(v) }
+        _ = drive(c, p, vm, g, r, raw_guest(f, wasm.VOID), x)?
+        x.data.clear()
+        x.data.extend(&r.saved[base..r.saved.len()])
+        while r.saved.len() > base { _ = r.saved.pop() }
+    }
+    end_borrows(r, r.depth)?
+    r.depth -= 1
+    Ok(v)
+}
+fn launch(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, entry: Guest, x: &mut Image) -> Result<wasm.Value, wasm.Error> {
+    wasm.canonical_open(vm)?
+    let value = drive(c, p, vm, g, r, entry, x)
+    wasm.canonical_close(vm)
+    value
+}
+fn boot(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, limits: &wasm.Limits) -> Result<(), wasm.Error> {
+    var j: usize = 0
+    for i in 0..g.units.len() + 1 {
+        while j < g.starts.len() && g.starts[j].before == i {
+            let entry = guest(vm, g, r, g.starts[j].target)?
+            var x = blank()
+            _ = launch(c, p, vm, g, r, entry, &mut x)?
+            j += 1
+        }
+        if i < g.units.len() {
+            if let Some(f) = instantiate_unit(vm, r, g, g.units[i], limits)? {
+                var x = blank()
+                _ = launch(c, p, vm, g, r, raw_guest(f, wasm.VOID), &mut x)?
+            }
+        }
+    }
+    Ok(())
+}

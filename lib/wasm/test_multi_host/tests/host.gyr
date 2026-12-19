@@ -1,0 +1,76 @@
+use wasm
+
+fn split(cb: &mut wasm.Callback) -> Result<wasm.Value, wasm.Error> {
+    assert(cb.id == 55)
+    cb.results.push(wasm.i64_value(22))
+    if cb.args[0].bits == 1 { cb.results.push(wasm.i32_value(7)) } else if cb.args[0].bits != 0 { cb.results.push(cb.args[0]) }
+    Ok(wasm.UNIT)
+}
+
+#[test]
+fn tuple_host() {
+    // Re-export host.split(v128) -> (i64,v128).
+    let bytes = b"\0asm\x01\0\0\0\x01\x07\x01\x60\x01\x7b\x02\x7e\x7b\x02\x0e\x01\x04host\x05split\0\0\x07\x05\x01\x01f\0\0"
+    let imports = [wasm.MultiImport { module: "host", name: "split", params: &[wasm.V128], results: &[wasm.I64, wasm.V128], id: 55 }]
+    var vm = wasm.create()
+    wasm.init_multi(&mut vm, bytes, &wasm.DEFAULT_LIMITS, &imports, split).unwrap()
+    let x = wasm.v128_value(8, 0xffffffffffffffff)
+    let v = wasm.call_many_with(&mut vm, "f", &[x], split).unwrap()
+    assert(v.values[0].bits == 22 && v.values[1].bits == 8 && v.values[1].hi == x.hi)
+    for i in 0..2 {
+        // Missing and mistyped second results both trap.
+        let bad = wasm.call_many_with(&mut vm, "f", &[wasm.v128_value(i as u64, 2)], split)
+        match bad { Err(e) => assert(e == wasm.Error.Signature), Ok(_) => assert(false) }
+    }
+    let wrong = [wasm.MultiImport { module: "host", name: "split", params: &[wasm.V128], results: &[wasm.V128, wasm.I64], id: 55 }]
+    var other = wasm.create()
+    assert(wasm.init_multi(&mut other, bytes, &wasm.DEFAULT_LIMITS, &wrong, split) == Err(wasm.Error.Signature))
+}
+
+// Type #64 must use a signed two-byte LEB. A single 0x40 would be void.
+#[test]
+fn tuple_type_index() {
+    var bytes: [u8; >..] = []
+    bytes.extend(b"\0asm\x01\0\0\0\x01\xc7\x01\x41")
+    for _ in 0..64 { bytes.extend(b"\x60\0\0") }
+    bytes.extend(b"\x60\x01\x7f\x02\x7f\x7e")
+    bytes.extend(b"\x03\x02\x01\x40\x07\x05\x01\x01f\0\0")
+    bytes.extend(b"\x0a\x0c\x01\x0a\0\x20\0\x02\xc0\0\x42\x01\x0b\x0b")
+    var vm = wasm.create()
+    wasm.init(&mut vm, &bytes, &wasm.DEFAULT_LIMITS).unwrap()
+    let v = wasm.call_many(&mut vm, "f", &[wasm.i32_value(55)]).unwrap()
+    assert(v.values.len() == 2)
+    assert(v.values[0].kind == wasm.I32 && v.values[0].bits == 55)
+    assert(v.values[1].kind == wasm.I64 && v.values[1].bits == 1)
+}
+
+fn wide_tuple(arity: usize) -> Result<(), wasm.Error> {
+    // All lengths except the type section are fixed. 128 i32 results
+    // are emitted in order, then returned through the outer label.
+    var bytes: [u8; >..] = []
+    bytes.extend(b"\0asm\x01\0\0\0\x01")
+    bytes.push((arity + 5) as u8)
+    bytes.extend(b"\x01\x01\x60\0")
+    bytes.push(arity as u8)
+    bytes.push(1)
+    for _ in 0..arity { bytes.push(wasm.I32) }
+    bytes.extend(b"\x03\x02\x01\0\x07\x05\x01\x01f\0\0\x0a\x86\x02\x01\x83\x02\0")
+    for i in 0..128 {
+        bytes.push(0x41)
+        bytes.push((i % 64) as u8)
+    }
+    bytes.extend(b"\x0f\x0b")
+    var vm = wasm.create()
+    wasm.init(&mut vm, &bytes, &wasm.DEFAULT_LIMITS)?
+    let args: [wasm.Value; ..1] = []
+    let results = wasm.call_many(&mut vm, "f", &args)?
+    assert(results.values.len() == 128)
+    for i, v in results.values { assert(v.kind == wasm.I32 && v.bits == (i % 64) as u64) }
+    Ok(())
+}
+
+#[test]
+fn tuple_arity_limit() {
+    wide_tuple(128).unwrap()
+    assert(wide_tuple(129) == Err(wasm.Error.Limit))
+}

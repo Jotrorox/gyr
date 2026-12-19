@@ -1,0 +1,24 @@
+use wasm
+
+// Both modules declare the same recursive function type, at different
+// indices and with different local reference numbering.
+const RP: [u8] = comptime io.read_bytes("recursive-p.wasm")
+const RC: [u8] = comptime io.read_bytes("recursive-c.wasm")
+#[test]
+fn recursive_link() {
+    var m = wasm.create()
+    wasm.init(&mut m, &RP, &wasm.DEFAULT_LIMITS).unwrap()
+    let links = [wasm.Link { module: "x", name: "apply", instance: 0, field: "apply" }]
+    let empty: [wasm.MultiImport; ..1] = []
+    _ = wasm.instantiate(&mut m, &RC, &wasm.DEFAULT_LIMITS, &links, &empty, deny).unwrap()
+    let args: [wasm.Value; ..1] = []
+    assert(wasm.call(&mut m, "go", &args).unwrap().bits == 11)
+    let f = wasm.instance_function(&m, 0, "apply").unwrap()
+    assert(wasm.call_ref(&mut m, f, &[f]).unwrap().values[0].bits == 5)
+    var changed: [u8; >..] = []
+    changed.extend(&RC)
+    // Refine the parameter to non-null. The recursive signatures differ.
+    assert(changed[23] == 0x63)
+    changed[23] = 0x64
+    assert(wasm.instantiate(&mut m, &changed, &wasm.DEFAULT_LIMITS, &links, &empty, deny) == Err(wasm.Error.Signature))
+}

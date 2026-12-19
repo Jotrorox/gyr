@@ -45,7 +45,8 @@ import name differ from the original export.
   Threaded instances have independent globals and share linear memory.
 
 The store supports i32, i64, f32, f64, both lanes of v128, externref tokens
-and null funcref. Non-null function references are instance-local. A store
+and null funcref. Use [linked instances](LINKING.md) to share globals
+containing non-null function references. A store
 holds up to `MAX_IMPORTS` names including aliases. Module and field names may
 each contain up to 256 bytes. Constant expressions can use previously
 defined immutable globals and wrapping integer addition, subtraction and

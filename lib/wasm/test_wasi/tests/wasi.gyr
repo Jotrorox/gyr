@@ -12,11 +12,6 @@ fn wasi_setup() {
     assert(wasi.preopen(&mut c, "/").unwrap() == 3)
     assert(wasi.stdout(&c).len() == 0)
 }
-#[test]
-fn wasi_empty() {
-    var c = wasi.create()
-    assert(wasi.run(&mut c, b"\0asm\x01\0\0\0", &wasm.DEFAULT_LIMITS) == Err(wasm.Error.MissingExport))
-}
 
 fn call(c: &mut wasi.Context, m: &mut [u8], name: &[u8], args: &[usize]) -> i32 {
     for imp in wasi.imports() {
@@ -123,27 +118,6 @@ fn wasi_files() {
     assert(call(&mut c, &mut m, "path_unlink_file", &[3, 8, 1]) == 0)
     assert(wasi.read_file(&mut c, 3, "a").is_err())
     assert(call(&mut c, &mut m, "fd_filestat_get", &[4, 32]) == 0 && num(&m, 56) == 0)
-}
-
-// _start writes "hello" via fd_write then exits with 7 before unreachable.
-#[test]
-fn wasi_guest() {
-    let binary = b"\x00asm\x01\x00\x00\x00\x01\x15\x04`\x04\x7f\x7f\x7f\x7f\x01\x7f`\x01\x7f\x00`\x00\x00`\x02\x7f\x7f\x00\x02F\x02\x16wasi_snapshot_preview1\x08fd_write\x00\x00\x16wasi_snapshot_preview1\x09proc_exit\x00\x01\x03\x02\x01\x02\x05\x04\x01\x03\x01\x01\x07\x0a\x01\x06_start\x00\x02\x0a\x14\x01\x12\x00A\x01A\x00A\x01A\x14\x10\x00\x1aA\x07\x10\x01\x00\x0b\x0b\x13\x01\x00A\x00\x0b\x0d\x08\x00\x00\x00\x05\x00\x00\x00hello"
-    var c = wasi.create()
-    assert(wasi.run(&mut c, binary, &wasm.DEFAULT_LIMITS) == Ok(7))
-    assert(wasi.exit_code(&c) == 7)
-    assert(str.eq(wasi.stdout(&c), "hello"))
-    var d = wasi.create()
-    assert(wasi.run_threaded(&mut d, binary, &wasm.DEFAULT_LIMITS, 1) == Ok(7))
-    assert(str.eq(wasi.stdout(&d), "hello"))
-}
-// _start calls wasi.thread-spawn. Only wasi_thread_start writes "hello".
-#[test]
-fn wasi_worker() {
-    let binary = b"\x00asm\x01\x00\x00\x00\x01\x16\x04`\x04\x7f\x7f\x7f\x7f\x01\x7f`\x01\x7f\x01\x7f`\x00\x00`\x02\x7f\x7f\x00\x027\x02\x16wasi_snapshot_preview1\x08fd_write\x00\x00\x04wasi\x0cthread-spawn\x00\x01\x03\x03\x02\x02\x03\x05\x04\x01\x03\x01\x01\x07\x1e\x02\x06_start\x00\x02\x11wasi_thread_start\x00\x03\x0a\x17\x02\x07\x00A\x09\x10\x01\x1a\x0b\x0d\x00A\x01A\x00A\x01A\x14\x10\x00\x1a\x0b\x0b\x13\x01\x00A\x00\x0b\x0d\x08\x00\x00\x00\x05\x00\x00\x00hello"
-    var c = wasi.create()
-    assert(wasi.run_threaded(&mut c, binary, &wasm.DEFAULT_LIMITS, 1) == Ok(0))
-    assert(str.eq(wasi.stdout(&c), "hello"))
 }
 
 #[test]

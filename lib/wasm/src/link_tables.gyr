@@ -1,0 +1,125 @@
+// Decode a linked module in scratch storage. Distinct imports of one
+// table share a single staging range so active segments apply in order.
+// No staged write reaches the store until the whole link has validated.
+fn stage_table(dst: &LinkView, src: &mut VM, link: &Link, index: usize) -> Result<(), Error> {
+    if index >= dst.tables.len() { return Err(Error.MissingImport) }
+    if src.table_imports.len() == MAX_TABLES || link.module.len() > 256 || link.name.len() > 256 { return Err(Error.Limit) }
+    let table = dst.tables[index]
+    // A standalone initial instance may export two different indices
+    // referring to the same host table. Resolve both to its first index.
+    var canonical = index
+    for i in 0..index {
+        if dst.tables[i].identity == table.identity { canonical = i; break }
+    }
+    var start = src.table.len()
+    var staged = false
+    for g in src.table_imports {
+        if matches(src, g.module, link.module) && matches(src, g.name, link.name) { return Err(Error.State) }
+        if g.table.identity == canonical {
+            start = g.table.start
+            staged = true
+        }
+    }
+    if !staged {
+        if table.size > MAX_TABLE_SLOTS - src.table.len() { return Err(Error.Limit) }
+        src.table.extend(&dst.table[table.start..table.start + table.size])
+    }
+    let a = table_name(src, link.module)
+    let b = table_name(src, link.name)
+    let t = Table { identity: canonical, start: start, ..table }
+    src.table_imports.push(TableGrant { module: a, name: b, table: t })
+    Ok(())
+}
+
+// Declared tables get new indices, while all imports and reexports
+// point directly to the owner's slots. This applies to every opcode,
+// including copies with two independently translated table indices.
+fn plan_tables(dst: &LinkView, src: &mut VM, map: &mut Relocation) -> Result<(), Error> {
+    var count = dst.tables.len()
+    var slots = dst.table.len()
+    if src.elem_data.len() > MAX_TABLE_SLOTS - dst.elem_data.len() { return Err(Error.Limit) }
+    for i, t in src.tables {
+        if map.joining && t.identity >= MAX_TABLES {
+            for j in 0..i {
+                if src.tables[j].identity == t.identity { map.tables.push(map.tables[j]); break }
+            }
+            if map.tables.len() > i { continue }
+        }
+        let kind = remap_kind(map, t.kind)
+        if t.identity < MAX_TABLES {
+            if t.identity >= dst.tables.len() || dst.tables[t.identity].kind != kind { return Err(Error.Signature) }
+            map.tables.push(t.identity)
+        } else {
+            if count == MAX_TABLES || t.size > MAX_TABLE_SLOTS - slots { return Err(Error.Limit) }
+            map.tables.push(count)
+            count += 1
+            slots += t.size
+        }
+    }
+    var seen: [bool; MAX_TABLES] = [false; MAX_TABLES]
+    for i, t in src.tables {
+        let id = map.tables[i]
+        if seen[id] { continue }
+        seen[id] = true
+        if ref_kind(t.kind) == FUNCREF {
+            for j in t.start..t.start + t.size {
+                src.table[j] = remap_token(map, src.table[j] as u64)? as usize
+            }
+        }
+    }
+    for e in src.elems {
+        if ref_kind(e.kind) == FUNCREF {
+            for j in e.start..e.start + e.size {
+                src.elem_data[j] = remap_token(map, src.elem_data[j] as u64)? as usize
+            }
+        }
+    }
+    Ok(())
+}
+fn merge_tables(dst: &mut VM, src: &LinkView, map: &Relocation) {
+    var seen: [bool; MAX_TABLES] = [false; MAX_TABLES]
+    for i, t in src.tables {
+        let id = map.tables[i]
+        if seen[id] { continue }
+        seen[id] = true
+        if t.identity < MAX_TABLES {
+            if map.joining { continue }
+            let at = dst.tables[id].start
+            for j in 0..t.size { dst.table[at + j] = src.table[t.start + j] }
+        } else {
+            dst.tables.push(Table { identity: MAX_TABLES + id, kind: remap_kind(map, t.kind), start: dst.table.len(), ..t })
+            dst.table.extend(&src.table[t.start..t.start + t.size])
+        }
+    }
+    for e in src.elems {
+        dst.elems.push(Elem { kind: remap_kind(map, e.kind), start: dst.elem_data.len() + e.start, ..e })
+    }
+    dst.elem_data.extend(src.elem_data)
+}
+fn relocate_table_op(op: &mut Op, map: &Relocation) {
+    if op.target == 12 || op.target == 13 { op.hi += map.elems as u64 }
+    if op.target == 13 { return }
+    op.arg = map.tables[op.arg as usize] as u64
+    if op.target == 14 { op.hi = map.tables[op.hi as usize] as u64 }
+}
+
+// Address a table in a specific instance without changing the currently
+// selected namespace. Always resolve the index again after growth.
+fn instance_table(m: &VM, id: usize, name: &[u8]) -> Result<Table, Error> {
+    if !m.ready || m.busy { return Err(Error.State) }
+    Ok(m.tables[instance_export(m, id, name, 1)?])
+}
+pub fn table_size_in(m: &VM, id: usize, name: &[u8]) -> Result<usize, Error> {
+    Ok(instance_table(m, id, name)?.size)
+}
+pub fn table_get_in(m: &VM, id: usize, name: &[u8], pos: usize) -> Result<Value, Error> {
+    read_slot(m, instance_table(m, id, name)?, pos)
+}
+pub fn table_set_in(m: &mut VM, id: usize, name: &[u8], pos: usize, v: Value) -> Result<(), Error> {
+    let t = instance_table(m, id, name)?
+    write_slot(m, t, pos, v)
+}
+pub fn table_grow_in(m: &mut VM, id: usize, name: &[u8], n: usize, v: Value) -> Result<usize, Error> {
+    let t = instance_table(m, id, name)?
+    extend_table(m, t, n, v)
+}

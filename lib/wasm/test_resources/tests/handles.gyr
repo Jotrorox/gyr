@@ -1,0 +1,46 @@
+use wasm
+use wasm.wasi
+use str
+
+// Rebuild the fixture with wasm-tools parse handles.wat -o full.wasm
+// followed by wasm-tools strip -a full.wasm -o handles.wasm.
+const HANDLES: [u8] = comptime io.read_bytes("handles.wasm")
+
+fn invoke(name: &[u8], out: &mut [u8; >..]) -> Result<(), wasm.Error> {
+    var c = wasi.create()
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, &HANDLES, &wasm.DEFAULT_LIMITS, &deps, "", name, "", out)
+}
+#[test]
+fn transfer_and_drop() {
+    var out: [u8; >..] = []
+    invoke("run", &mut out).unwrap()
+    // 21 from a raw borrow into the factory, plus two destructor calls
+    // with values 21 and 7. Dropping the borrower must not run a destructor.
+    assert(str.eq(&out, "1\0\0\0"))
+}
+#[test]
+fn dropped_resource() {
+    var out: [u8; >..] = []
+    assert(invoke("stale", &mut out) == Err(wasm.Error.Host))
+}
+#[test]
+fn unreturned_borrow() {
+    var out: [u8; >..] = []
+    assert(invoke("leak", &mut out) == Err(wasm.Error.Host))
+}
+#[test]
+fn invalid_resource() {
+    var out: [u8; >..] = []
+    assert(invoke("forged", &mut out) == Err(wasm.Error.Host))
+}
+#[test]
+fn generative_resource() {
+    var out: [u8; >..] = []
+    assert(invoke("wrong", &mut out) == Err(wasm.Error.Host))
+}
+#[test]
+fn borrow_and_move() {
+    var out: [u8; >..] = []
+    assert(invoke("conflict", &mut out) == Err(wasm.Error.Host))
+}

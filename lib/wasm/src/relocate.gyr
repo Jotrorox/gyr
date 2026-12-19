@@ -1,0 +1,169 @@
+use str
+
+// Local indices refer to the staging module. Store indices never change,
+// even if later instantiations grow and move the backing allocations.
+struct Relocation {
+    source: u64, owner: u64, previous: usize, joining: bool,
+    funcs: [usize; >..], globals: [usize; >..],
+    tables: [usize; ..MAX_TABLES], memories: [usize; ..MAX_MEMORIES],
+    elems: usize, kinds: [u8; 128], added: [usize; ..REF_TYPES],
+}
+fn remap_token(map: &Relocation, v: u64) -> Result<u64, Error> {
+    if v == 0 { return Ok(0) }
+    let i = (v & FUNC_MASK) as usize
+    if i == 0 { return Err(Error.Signature) }
+    if v >> 17 == map.owner && i <= map.previous { return Ok(v) }
+    if v >> 17 != map.source || i > map.funcs.len() { return Err(Error.Signature) }
+    Ok((map.owner << 17) | ((map.funcs[i - 1] + 1) as u64))
+}
+fn remap_kind(map: &Relocation, t: u8) -> u8 {
+    if !is_ref(t) || abstract_ref(t & 127) { return t }
+    map.kinds[(t & 127) as usize] | (t & NONNULL)
+}
+fn heap_index(t: u8) -> usize {
+    let h = t & 127
+    h as usize - (if h > VOID { 2 } else { 1 })
+}
+fn heap_code(i: usize) -> u8 {
+    (i + (if i >= 63 { 2 } else { 1 })) as u8
+}
+// Compare recursive function types with a worklist. Each pair is visited
+// once, independent of how each module numbered its signature groups.
+struct Pairs { seen: [bool; REF_TYPES * REF_TYPES], todo: [usize; >..<] }
+fn same_tuple(p: &mut Pairs, x: &[u8], y: &[u8]) -> bool {
+    if x.len() != y.len() { return false }
+    for i, a in x {
+        let b = y[i]
+        if !is_ref(a) || abstract_ref(a & 127) { if a != b { return false }; continue }
+        if !is_ref(b) || abstract_ref(b & 127) || nullable(a) != nullable(b) { return false }
+        let pair = heap_index(a) * REF_TYPES + heap_index(b)
+        if !p.seen[pair] { p.seen[pair] = true; p.todo.push(pair) }
+    }
+    true
+}
+fn same_heap(src: &VM, i: usize, dst: &LinkView, j: usize) -> bool {
+    var p = Pairs { seen: [false; REF_TYPES * REF_TYPES], todo: [] }
+    p.todo.push(i * REF_TYPES + j)
+    while let Some(pair) = p.todo.pop() {
+        let x = src.signatures[src.ref_types[pair / REF_TYPES]]
+        let y = dst.signatures[dst.ref_types[pair % REF_TYPES]]
+        if !same_tuple(&mut p, &x.params, &y.params) || !same_tuple(&mut p, &x.results, &y.results) { return false }
+    }
+    true
+}
+fn map_types(dst: &LinkView, src: &mut VM, map: &mut Relocation) -> Result<(), Error> {
+    for i, sig in src.ref_types {
+        var j: usize = 0
+        while j < dst.ref_types.len() && !same_heap(src, i, dst, j) { j += 1 }
+        if j == dst.ref_types.len() {
+            j += map.added.len()
+            if j >= REF_TYPES { return Err(Error.Limit) }
+            map.added.push(dst.signatures.len() + sig)
+        }
+        map.kinds[heap_code(i) as usize] = heap_code(j)
+    }
+    for i, s in src.signatures {
+        for j, t in s.params { src.signatures[i].params[j] = remap_kind(map, t) }
+        for j, t in s.results { src.signatures[i].results[j] = remap_kind(map, t) }
+    }
+    Ok(())
+}
+fn map_definitions(dst: &LinkView, src: &mut VM, map: &mut Relocation) -> Result<(), Error> {
+    var count = dst.funcs.len()
+    for f in src.funcs {
+        if f.end == LINK_IMPORT {
+            let x = src.signatures[f.sig]
+            let y = dst.signatures[dst.funcs[f.pc].sig]
+            if !str.eq(&x.params, &y.params) || !str.eq(&x.results, &y.results) { return Err(Error.Signature) }
+            map.funcs.push(f.pc)
+        } else {
+            if count >= 65536 + MAX_IMPORTS { return Err(Error.Limit) }
+            map.funcs.push(count)
+            count += 1
+        }
+    }
+    var n = dst.globals.len()
+    for i, g in src.globals {
+        let t = remap_kind(map, g.value.kind)
+        if g.binding != 0 {
+            let index = g.binding - 1
+            let actual = dst.globals[index].value.kind
+            if actual != t && (g.writable || !subtype(actual, t)) { return Err(Error.Signature) }
+            map.globals.push(index)
+        } else {
+            if n >= 65536 { return Err(Error.Limit) }
+            map.globals.push(n)
+            n += 1
+            src.globals[i].value.kind = t
+            if ref_kind(t) == FUNCREF { src.globals[i].value.bits = remap_token(map, g.value.bits)? }
+        }
+    }
+    for i, op in src.ops {
+        if op.code == 0xe2 { src.ops[i].arg = remap_token(map, op.arg)? }
+    }
+    Ok(())
+}
+struct Bases { ops: usize, branches: usize, signatures: usize, segments: usize }
+fn relocate_op(dst: &Bases, op: &mut Op, map: &Relocation) {
+    let code = op.code
+    if code >= 2 && code <= 5 { op.target += dst.ops } else if code == 14 { op.target += dst.branches } else if code == 16 || code == 18 { op.target = map.funcs[op.target] } else if code >= 17 && code <= 21 {
+        op.target += dst.signatures
+        if code == 17 || code == 19 { op.arg = map.tables[op.arg as usize] as u64 }
+    } else if code == 35 || code == 36 { op.target = map.globals[op.target] } else if code == 37 || code == 38 || (code == 0xfc && op.target >= 12) { relocate_table_op(op, map) } else if code == 0xfc {
+        if op.target == 8 || op.target == 9 { op.arg += dst.segments as u64 }
+        if op.target == 10 { op.arg = map.memories[op.arg as usize] as u64 }
+        if op.target != 9 { op.mem = map.memories[op.mem] }
+    } else if (code >= 0x28 && code <= 0x40) || (code == 0xfd && vec_memory(op.target)) || (code == 0xfe && op.target != 3) {
+        op.mem = map.memories[op.mem]
+    }
+}
+fn append_code(dst: &mut VM, src: &LinkView, map: &Relocation) {
+    for i, f in src.funcs {
+        if f.end == LINK_IMPORT { continue }
+        var item = f
+        item.sig += dst.signatures.len()
+        if i < src.imports {
+            item.end = LINK_HOST
+            item.pc = if map.memories.len() == 0 || (map.joining && f.pc == MAX_MEMORIES) { MAX_MEMORIES } else { map.memories[0] }
+        } else if f.end == LINK_HOST {
+            if f.pc != MAX_MEMORIES { item.pc = map.memories[f.pc] }
+        } else { item.pc += dst.ops.len(); item.end += dst.ops.len() }
+        dst.funcs.push(item)
+    }
+    let bases = Bases { ops: dst.ops.len(), branches: dst.branches.len(), signatures: dst.signatures.len(), segments: dst.segments.len() }
+    for op in src.ops { var item = op; relocate_op(&bases, &mut item, map); dst.ops.push(item) }
+    dst.branches.extend(src.branches)
+    dst.expanded_locals += src.expanded_locals
+    for s in src.signatures { dst.signatures.push(s) }
+    dst.ref_types.extend(&map.added)
+    for g in src.globals { if g.binding == 0 { dst.globals.push(g) } }
+    // Only passive segments remain addressable after instantiation.
+    for s in src.segments {
+        if s.memory != MAX_MEMORIES { dst.segments.push(DROPPED); continue }
+        dst.segments.push(DataSegment { start: dst.data.len(), ..s })
+        dst.data.extend(&src.data[s.start..s.start + s.size])
+    }
+    for e in src.exports {
+        let i = match e.kind { 0 => map.funcs[e.index], 1 => map.tables[e.index], 2 => map.memories[e.index], _ => map.globals[e.index] }
+        dst.exports.push(Export { index: i, ..e })
+    }
+}
+fn plan_relocation(dst: &LinkView, src: &mut VM, map: &mut Relocation) -> Result<(), Error> {
+    if dst.ops.len() + src.ops.len() > MAX_OPS || dst.branches.len() + src.branches.len() > MAX_OPS ||
+        dst.expanded_locals + src.expanded_locals > MAX_OPS || dst.signatures.len() + src.signatures.len() > 65536 ||
+        dst.elems.len() + src.elems.len() > 65536 || dst.segments.len() + src.segments.len() > 65536 ||
+        dst.exports.len() + src.exports.len() > 65536 { return Err(Error.Limit) }
+    var size = dst.data.len()
+    for s in src.segments { if s.memory == MAX_MEMORIES { size += s.size } }
+    if size > MAX_LIMITS.pages * PAGE_SIZE + MAX_MODULE_BYTES { return Err(Error.Limit) }
+    map_types(dst, src, map)?
+    map_definitions(dst, src, map)?
+    plan_tables(dst, src, map)
+}
+fn relocate(dst: &mut VM, src: &LinkView, map: &mut Relocation) -> Result<Option<usize>, Error> {
+    merge_memories(dst, src, map)?
+    merge_tables(dst, src, map)
+    append_code(dst, src, map)
+    if let Some(f) = src.start { return Ok(Some(map.funcs[f])) }
+    Ok(None)
+}

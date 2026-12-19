@@ -9,12 +9,12 @@ pub fn canonical_memory(m: &mut VM, memory: usize) -> &mut mapped [u8] {
 }
 
 pub fn canonical_alloc(m: &mut VM, name: &[u8], memory: usize, align: usize, size: usize) -> Result<usize, Error> {
-    if !m.busy || m.awaiting == 0 || !m.suspend || m.team != 0 { return Err(Error.State) }
+    if !m.busy || !m.suspend || m.team != 0 { return Err(Error.State) }
     if align == 0 || align > 16 || (align & (align - 1)) != 0 || size > m.limits.pages * PAGE_SIZE { return Err(Error.Limit) }
     if size == 0 { return Ok(align) }
     let f = lookup(m, name, 0)?
     let sig = m.signatures[m.funcs[f].sig]
-    if f < m.imports || !str.eq(&sig.params, "\x7f\x7f\x7f\x7f") || !str.eq(&sig.results, "\x7f") { return Err(Error.Signature) }
+    if is_host(m, f) || !str.eq(&sig.params, "\x7f\x7f\x7f\x7f") || !str.eq(&sig.results, "\x7f") { return Err(Error.Signature) }
     let depth = m.frames.len()
     push(m, 0)?
     push(m, 0)?
@@ -37,12 +37,19 @@ pub fn canonical_alloc(m: &mut VM, name: &[u8], memory: usize, align: usize, siz
 
 pub struct CanonicalStep { pub done: bool, pub id: u32, pub args: [Value; ..MAX_PARAMS], pub value: Value }
 
-fn step(m: &mut VM, pc: usize) -> Result<CanonicalStep, Error> {
-    execute(m, pc, 0, deny)?
+// A lowered call may enter a second component. Park the parent's import
+// while the callee uses the same interpreter stacks and fuel.
+pub struct Boundary { depth: usize, base: usize, paused: usize, pc: usize, result: u8 }
+pub const BOUNDARY: Boundary = Boundary { depth: 0, base: 0, paused: 0, pc: 0, result: VOID }
+
+fn step(m: &mut VM, pc: usize, call: &Boundary) -> Result<CanonicalStep, Error> {
+    execute(m, pc, call.depth, deny)?
     if m.awaiting == 0 {
-        m.suspend = false
-        m.busy = false
-        let result = if m.values.len() == 0 { UNIT } else { typed(pop_slot(m), I32) }
+        let n: usize = if call.result == VOID { 0 } else { 1 }
+        if m.values.len() != call.base + n { return Err(Error.Signature) }
+        let result = if call.result == VOID { UNIT } else { typed(pop_slot(m), call.result) }
+        m.awaiting = call.paused
+        m.resume_pc = call.pc
         return Ok(CanonicalStep { done: true, id: 0, args: [], value: result })
     }
     let callee = m.funcs[m.awaiting - 1]
@@ -54,33 +61,37 @@ fn step(m: &mut VM, pc: usize) -> Result<CanonicalStep, Error> {
     Ok(request)
 }
 
-// Enter a CLI command or proxy handler. Host imports are surfaced as steps
-// to let the embedder call realloc without re-entering the same callback.
-pub fn canonical_begin(m: &mut VM, name: &[u8], args: &[Value]) -> Result<CanonicalStep, Error> {
+pub fn canonical_open(m: &mut VM) -> Result<(), Error> {
     if !m.ready || m.busy || m.team != 0 || (m.shared_globals && !m.globals_active) { return Err(Error.State) }
-    let f = lookup(m, name, 0)?
-    let sig = m.signatures[m.funcs[f].sig]
-    if args.len() == 0 {
-        if sig.params.len() != 0 || !str.eq(&sig.results, "\x7f") { return Err(Error.Signature) }
-    } else if args.len() != 2 || sig.results.len() != 0 || !str.eq(&sig.params, "\x7f\x7f") {
-        return Err(Error.Signature)
-    }
     m.values.clear()
     m.frames.clear()
     m.labels.clear()
-    for v in args {
-        if !fits(v, I32) { return Err(Error.Signature) }
-        push_slot(m, slot(v))?
-    }
     m.busy = true
     m.suspend = true
+    m.awaiting = 0
     m.fuel = m.limits.fuel
+    Ok(())
+}
+pub fn canonical_close(m: &mut VM) {
+    if m.suspend { m.busy = false; m.suspend = false; m.awaiting = 0 }
+}
+pub fn canonical_index(m: &VM, name: &[u8]) -> Result<usize, Error> { lookup(m, name, 0) }
+pub fn canonical_enter(m: &mut VM, call: &mut Boundary, f: usize, args: &[Value], result: u8) -> Result<CanonicalStep, Error> {
+    if !m.suspend || f >= m.funcs.len() { return Err(Error.State) }
+    let sig = m.signatures[m.funcs[f].sig]
+    if sig.params.len() != args.len() || sig.results.len() > 1 || (if sig.results.len() == 0 { VOID } else { sig.results[0] }) != result { return Err(Error.Signature) }
+    call = Boundary { depth: m.frames.len(), base: m.values.len(), paused: m.awaiting, pc: m.resume_pc, result: result }
+    for i, v in args {
+        if !value_fits(m, v, sig.params[i]) { return Err(Error.Signature) }
+        push_slot(m, slot(v))?
+    }
+    m.awaiting = 0
     var pc: usize = 0
     enter(m, f, &mut pc, deny)?
-    step(m, pc)
+    step(m, pc, call)
 }
 
-pub fn canonical_resume(m: &mut VM, result: Value) -> Result<CanonicalStep, Error> {
+pub fn canonical_reply(m: &mut VM, call: &Boundary, result: Value) -> Result<CanonicalStep, Error> {
     if !m.suspend || m.awaiting == 0 { return Err(Error.State) }
     let ty = m.signatures[m.funcs[m.awaiting - 1].sig]
     if ty.results.len() == 0 {
@@ -90,5 +101,5 @@ pub fn canonical_resume(m: &mut VM, result: Value) -> Result<CanonicalStep, Erro
         push_slot(m, slot(result))?
     }
     m.awaiting = 0
-    step(m, m.resume_pc)
+    step(m, m.resume_pc, call)
 }

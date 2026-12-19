@@ -76,6 +76,14 @@ fn link(m: &mut VM, r: &mut Reader, imports: &Bindings) -> Result<(), Error> {
     if kind != 0 { return Err(Error.Unsupported) }
     let sig = checked_index(r, m.signatures.len())?
     if m.team != 0 { return link_worker(m, sig) }
+    if m.linking {
+        if let Some(grant) = find_grant(m, module, field) {
+            if grant.kind != 0 { return Err(Error.Signature) }
+            m.funcs.push(Function { declared: false, sig: sig, pc: grant.index, end: LINK_IMPORT, locals: 0, id: 0 })
+            m.imports += 1
+            return Ok(())
+        }
+    }
     let ty = m.signatures[sig]
     for entry in imports.single {
         if str.eq(entry.module, module) && str.eq(entry.name, field) {
@@ -152,12 +160,13 @@ fn section(m: &mut VM, id: u8, r: &mut Reader, imports: &Bindings) -> Result<(),
                 let mem = if flags == 2 { checked_index(r, m.layout.count)? } else { 0 }
                 let start: usize = if flags == 1 { 0 } else { initializer(m, r, I32)? as usize }
                 let bytes = vector(r)?
-                if flags == 1 {
-                    m.segments.push(Segment { start: m.data.len(), size: bytes.len() })
+                if flags == 1 || m.linking {
+                    if flags != 1 { check_range(linear_size_at(m, mem), start, bytes.len())? }
+                    m.segments.push(DataSegment { start: m.data.len(), size: bytes.len(), memory: if flags == 1 { MAX_MEMORIES } else { mem }, offset: start })
                     m.data.extend(bytes)
                 } else {
                     init_data(m, mem, start, bytes)?
-                    m.segments.push(Segment { start: 0, size: 0 })
+                    m.segments.push(DROPPED)
                 }
             }
             _ => return Err(Error.Unsupported),

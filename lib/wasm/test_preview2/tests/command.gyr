@@ -92,12 +92,15 @@ fn command_encodings() {
 fn altered_adapter() {
     var component: [u8; >..] = []
     component.extend(ARGS)
-    // Replace the shim's local.get 0 with i32.const 0. Both are well
+    // Replace the shim's local.get 0 with i32.const 8. Both are well
     // typed, but only the original forwards its parameter unchanged.
     assert(component[343] == 0x20)
     component[343] = 0x41
+    component[344] = 8
     var c = wasi.create()
-    assert(wasi.run_preview2(&mut c, &component, &wasm.DEFAULT_LIMITS).is_err())
+    wasi.arg(&mut c, "tool").unwrap()
+    wasi.arg(&mut c, "Apple").unwrap()
+    assert(wasi.run_preview2(&mut c, &component, &wasm.DEFAULT_LIMITS) == Ok(1))
 }
 
 // A wasm-tools command encoded with --encoding utf16. The guest passes

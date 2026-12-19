@@ -1,0 +1,98 @@
+use wasm
+use wasm.wasi
+use str
+
+// Each fixture is accompanied by its WAT source. Regenerate in this
+// directory with wasm-tools parse NAME.wat | wasm-tools strip -a -o NAME.wasm.
+const NESTED: [u8] = comptime io.read_bytes("nested.wasm")
+const MODULE: [u8] = comptime io.read_bytes("module.wasm")
+const CONSUMER: [u8] = comptime io.read_bytes("consumer.wasm")
+const PROVIDER: [u8] = comptime io.read_bytes("provider.wasm")
+
+#[test]
+fn nested_instances() {
+    var c = wasi.create()
+    assert(wasi.run_preview2(&mut c, &NESTED, &wasm.DEFAULT_LIMITS) == Ok(0))
+}
+
+#[test]
+fn wrong_component_argument() {
+    // Rename the "two" binding on the instantiation but leave the import in place.
+    var b: [u8; >..] = []
+    b.extend(&NESTED)
+    assert(str.eq(&b[0x16c..0x16f], "two"))
+    b[0x16c] = 98
+    var c = wasi.create()
+    assert(wasi.run_preview2(&mut c, &b, &wasm.DEFAULT_LIMITS) == Err(wasm.Error.MissingImport))
+}
+
+#[test]
+fn module_parameter() {
+    var c = wasi.create()
+    let deps: [wasi.Component; ..1] = []
+    var out: [u8; >..] = []
+    wasi.call_component(&mut c, &MODULE, &wasm.DEFAULT_LIMITS, &deps, "", "add", "\x0f\0\0\0", &mut out).unwrap()
+    assert(str.eq(&out, "\x2a\0\0\0"))
+}
+
+#[test]
+fn named_component() {
+    var c = wasi.create()
+    let deps = [wasi.Component { name: "math", binary: &PROVIDER }]
+    var out: [u8; >..] = []
+    wasi.call_component(&mut c, &CONSUMER, &wasm.DEFAULT_LIMITS, &deps, "ops", "apply", "\x0a\0\0\0", &mut out).unwrap()
+    assert(str.eq(&out, "\x28\0\0\0"))
+}
+
+#[test]
+fn incompatible_component() {
+    // u32 and s32 have the same guest representation. Only WIT type
+    // checking distinguishes these two function signatures.
+    var b: [u8; >..] = []
+    b.extend(&PROVIDER)
+    assert(b[0x43] == 0x79)
+    b[0x43] = 0x7a
+    var c = wasi.create()
+    let deps = [wasi.Component { name: "math", binary: &b }]
+    var out: [u8; >..] = []
+    assert(wasi.call_component(&mut c, &CONSUMER, &wasm.DEFAULT_LIMITS, &deps, "ops", "apply", "\x0a\0\0\0", &mut out) == Err(wasm.Error.Signature))
+    assert(out.len() == 0)
+}
+
+// A zero-argument component start uses the cm-values binary encoding.
+const START: [u8] = comptime io.read_bytes("start.wasm")
+#[test]
+fn start_on_imported_component() {
+    var c = wasi.create()
+    let deps: [wasi.Component; ..1] = []
+    var out: [u8; >..] = []
+    wasi.call_component(&mut c, &START, &wasm.DEFAULT_LIMITS, &deps, "state", "read", "", &mut out).unwrap()
+    assert(str.eq(&out, "\x09\0\0\0"))
+}
+
+const RESOURCE: [u8] = comptime io.read_bytes("resource.wasm")
+#[test]
+fn cross_component_destructor() {
+    var c = wasi.create()
+    let deps: [wasi.Component; ..1] = []
+    var out: [u8; >..] = []
+    wasi.call_component(&mut c, &RESOURCE, &wasm.DEFAULT_LIMITS, &deps, "", "check", "", &mut out).unwrap()
+    // The consumer dropped an owned handle. Only its destructor can
+    // assign the original representation to the provider's global.
+    assert(str.eq(&out, "\x2f\0\0\0"))
+}
+
+#[test]
+fn inconsistent_resource_binding() {
+    // The consumer requires make() to return its imported 'item'. Change
+    // the provider's return type to 'other', which uses the same i32 rep.
+    var b: [u8; >..] = []
+    b.extend(&RESOURCE)
+    assert(b[0xe9] == 0x69 && b[0xea] == 1)
+    b[0xea] = 3
+    var c = wasi.create()
+    let deps: [wasi.Component; ..1] = []
+    var out: [u8; >..] = []
+    assert(wasi.call_component(&mut c, &b, &wasm.DEFAULT_LIMITS, &deps, "", "check", "", &mut out) == Err(wasm.Error.Signature))
+    assert(out.len() == 0)
+}

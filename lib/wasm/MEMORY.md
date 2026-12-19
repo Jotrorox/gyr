@@ -47,6 +47,12 @@ names are limited to 256 bytes each. A repeated declaration by the host
 returns `Error.Signature`. `init_shared` and threaded entry points can also
 provision the conventional shared `env.memory` directly from its declaration.
 
+For live imports from another instance, pass a [`wasm.Link`](LINKING.md)
+to `instantiate` naming the exported memory. Use `instance_memory` to
+resolve its store index. The importing and exporting instances observe
+one another's changes, including growth. Repeated links to the same
+memory use one page allocation.
+
 ## Growth and threads
 
 `memory.grow` returns the previous size in pages, or the wasm32 value

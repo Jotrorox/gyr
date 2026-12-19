@@ -1,0 +1,155 @@
+use wasm
+
+// Fixtures built with wasm-tools parse from adjacent .wat sources.
+const FIRST: [u8] = comptime io.read_bytes("producer.wasm")
+const SECOND: [u8] = comptime io.read_bytes("consumer.wasm")
+const HOST: [u8] = comptime io.read_bytes("host.wasm")
+
+fn host(cb: &mut wasm.Callback) -> Result<wasm.Value, wasm.Error> {
+    if cb.id != 7 || cb.memory.len() == 0 { return Err(wasm.Error.Host) }
+    Ok(wasm.i32_value(cb.memory[0] as i32))
+}
+fn connect(m: &mut wasm.VM, limits: &wasm.Limits) -> Result<usize, wasm.Error> {
+    let links = [
+        wasm.Link { module: "x", name: "inc", instance: 0, field: "inc" },
+        wasm.Link { module: "x", name: "invoke", instance: 0, field: "invoke" },
+        wasm.Link { module: "x", name: "counter", instance: 0, field: "n" },
+        wasm.Link { module: "x", name: "offset", instance: 0, field: "offset" },
+        wasm.Link { module: "x", name: "ref", instance: 0, field: "ref" },
+        wasm.Link { module: "x", name: "shared", instance: 0, field: "bytes" },
+        wasm.Link { module: "x", name: "duplicate", instance: 0, field: "bytes" },
+    ]
+    let empty: [wasm.MultiImport; ..1] = []
+    wasm.instantiate(m, &SECOND, limits, &links, &empty, host)
+}
+#[test]
+fn cross_calls() {
+    var m = wasm.create()
+    wasm.init(&mut m, &FIRST, &wasm.DEFAULT_LIMITS).unwrap()
+    let inc = wasm.function_ref(&m, "inc").unwrap()
+    assert(connect(&mut m, &wasm.DEFAULT_LIMITS) == Ok(1))
+    let args: [wasm.Value; ..1] = []
+    assert(wasm.global(&m, "n").unwrap().bits == 6)
+    assert(wasm.global(&m, "ref").unwrap().bits == inc.bits)
+    assert(wasm.function_ref(&m, "renamed").unwrap().bits == inc.bits)
+    assert(wasm.call(&mut m, "go", &args).unwrap().bits == 8)
+    assert(wasm.call(&mut m, "tail", &[wasm.i32_value(3)]).unwrap().bits == 11)
+    assert(wasm.call_ref(&mut m, inc, &[wasm.i32_value(4)]).unwrap().values[0].bits == 15)
+    let f = wasm.instance_function(&m, 1, "reenter").unwrap()
+    wasm.select_instance(&mut m, 0).unwrap()
+    assert(wasm.global(&m, "n").unwrap().bits == 15)
+    assert(wasm.call(&mut m, "invoke", &[wasm.i32_value(0), f]).unwrap().bits == 7)
+    assert(wasm.call_ref(&mut m, f, &[wasm.i32_value(5)]).unwrap().values[0].bits == 20)
+    let wrong = wasm.function_ref(&m, "invoke").unwrap()
+    assert(wasm.call(&mut m, "invoke", &[wasm.i32_value(0), wrong]) == Err(wasm.Error.Signature))
+    assert(wasm.select_instance(&mut m, 2) == Err(wasm.Error.State))
+    var foreign = wasm.create()
+    wasm.init(&mut foreign, &FIRST, &wasm.DEFAULT_LIMITS).unwrap()
+    assert(wasm.call_ref(&mut foreign, f, &[wasm.i32_value(1)]).is_err())
+}
+#[test]
+fn linked_memory() {
+    var m = wasm.create()
+    wasm.init(&mut m, &FIRST, &wasm.DEFAULT_LIMITS).unwrap()
+    _ = connect(&mut m, &wasm.DEFAULT_LIMITS).unwrap()
+    assert(wasm.memory_count(&m) == 2)
+    assert(wasm.instance_memory(&m, 1, "shared") == wasm.instance_memory(&m, 0, "bytes"))
+    let args: [wasm.Value; ..1] = []
+    let grow = wasm.call_many(&mut m, "grow", &args).unwrap()
+    assert(grow.values[0].bits == 1 && grow.values[1].bits == 2)
+    let a = wasm.call_many(&mut m, "copy", &args).unwrap()
+    assert(a.values[0].bits == 11 && a.values[1].bits == 2)
+    assert(wasm.call_many(&mut m, "copy", &args).is_err())
+    wasm.select_instance(&mut m, 0).unwrap()
+    assert(wasm.memory_size(&m) == 2 * wasm.PAGE_SIZE)
+    var b: [u8; 1] = [0; 1]
+    wasm.read(&m, 8, &mut b).unwrap()
+    assert(b[0] == 2)
+}
+#[test]
+fn linked_budget() {
+    var m = wasm.create()
+    var limits = wasm.DEFAULT_LIMITS
+    limits.calls = 2
+    wasm.init(&mut m, &FIRST, &limits).unwrap()
+    _ = connect(&mut m, &limits).unwrap()
+    let args: [wasm.Value; ..1] = []
+    assert(wasm.call(&mut m, "go", &args) == Err(wasm.Error.Stack))
+    assert(wasm.call(&mut m, "tail", &[wasm.i32_value(1)]).unwrap().bits == 7)
+}
+#[test]
+fn imported_host() {
+    var m = wasm.create()
+    wasm.init(&mut m, &FIRST, &wasm.DEFAULT_LIMITS).unwrap()
+    let args: [wasm.Value; ..1] = []
+    let imports = [wasm.MultiImport { module: "host", name: "get", params: "", results: "\x7f", id: 7 }]
+    let links: [wasm.Link; ..1] = []
+    let id = wasm.instantiate(&mut m, &HOST, &wasm.DEFAULT_LIMITS, &links, &imports, host).unwrap()
+    assert(wasm.call_with(&mut m, "run", &args, host).unwrap().bits == 88)
+    let foreign = [wasm.Link { module: "host", name: "get", instance: id, field: "get" }]
+    let empty: [wasm.MultiImport; ..1] = []
+    var relay: [u8; >..] = []
+    relay.extend(&HOST)
+    for i, b in relay { if b == 88 { relay[i] = 89 } }
+    _ = wasm.instantiate(&mut m, &relay, &wasm.DEFAULT_LIMITS, &foreign, &empty, host).unwrap()
+    assert(wasm.call_with(&mut m, "run", &args, host).unwrap().bits == 88)
+    assert(wasm.call(&mut m, "run", &args) == Err(wasm.Error.Host))
+}
+
+const TRAP: [u8] = comptime io.read_bytes("trapping.wasm")
+
+#[test]
+fn trapped_start() {
+    var m = wasm.create()
+    var store = wasm.global_store()
+    wasm.init(&mut m, &FIRST, &wasm.DEFAULT_LIMITS).unwrap()
+    wasm.export_global(&mut m, &mut store, "exporter", "n").unwrap()
+    let links = [wasm.Link { module: "state", name: "counter", instance: 0, field: "n" }]
+    let empty: [wasm.MultiImport; ..1] = []
+    assert(wasm.instantiate_globals(&mut m, &mut store, &TRAP, &wasm.DEFAULT_LIMITS, &links, &empty, host) == Err(wasm.Error.Unreachable))
+    assert(wasm.instance_function(&m, 1, "bad").is_err())
+    assert(wasm.read_global(&store, "exporter", "n").unwrap().bits == 41)
+    let inc = wasm.instance_function(&m, 0, "inc").unwrap()
+    assert(wasm.call_ref_globals(&mut m, &mut store, inc, &[wasm.i32_value(1)], host).unwrap().values[0].bits == 42)
+    assert(wasm.read_global(&store, "exporter", "n").unwrap().bits == 42)
+}
+#[test]
+fn rejected_link() {
+    var m = wasm.create()
+    wasm.init(&mut m, &FIRST, &wasm.DEFAULT_LIMITS).unwrap()
+    let links = [wasm.Link { module: "host", name: "get", instance: 0, field: "inc" }]
+    let empty: [wasm.MultiImport; ..1] = []
+    assert(wasm.instantiate(&mut m, &HOST, &wasm.DEFAULT_LIMITS, &links, &empty, host) == Err(wasm.Error.Signature))
+    assert(wasm.memory_count(&m) == 1)
+    assert(wasm.global(&m, "n").unwrap().bits == 5)
+    assert(connect(&mut m, &wasm.DEFAULT_LIMITS) == Ok(1))
+}
+
+#[test]
+fn join_running_state() {
+    var dst = wasm.create()
+    var peer = wasm.create()
+    wasm.init(&mut dst, &FIRST, &wasm.DEFAULT_LIMITS).unwrap()
+    wasm.init(&mut peer, &FIRST, &wasm.DEFAULT_LIMITS).unwrap()
+    _ = connect(&mut peer, &wasm.DEFAULT_LIMITS).unwrap()
+    let args: [wasm.Value; ..1] = []
+    let tables: [wasm.TableShare; ..1] = []
+    let f = wasm.function_ref(&peer, "reenter").unwrap()
+    assert(wasm.call(&mut peer, "go", &args).unwrap().bits == 8)
+    _ = wasm.call_many(&mut peer, "grow", &args).unwrap()
+    _ = wasm.call_many(&mut peer, "copy", &args).unwrap()
+    let mem = wasm.instance_memory(&peer, 1, "private").unwrap()
+    wasm.write_at(&mut peer, mem, 0, "\x2a").unwrap()
+    let j = wasm.join_vms(&mut dst, wasm.peer(&mut peer), &tables).unwrap()
+    assert(wasm.global(&dst, "n").unwrap().bits == 8)
+    let mem_id = wasm.instance_memory(&dst, j.selected, "shared").unwrap()
+    assert(wasm.memory_size_at(&dst, mem_id) == Ok(2 * wasm.PAGE_SIZE))
+    assert(wasm.call_many(&mut dst, "copy", &args).is_err())
+    let foreign = wasm.joined_function(&j, f).unwrap()
+    wasm.select_instance(&mut dst, 0).unwrap()
+    assert(wasm.call(&mut dst, "invoke", &[wasm.i32_value(0), foreign]).unwrap().bits == 42)
+    assert(wasm.call(&mut dst, "invoke", &[wasm.i32_value(3), foreign]).unwrap().bits == 11)
+    assert(wasm.global(&dst, "n").unwrap().bits == 5)
+    wasm.select_instance(&mut dst, j.first).unwrap()
+    assert(wasm.global(&dst, "n").unwrap().bits == 11)
+}

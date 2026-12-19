@@ -1,0 +1,270 @@
+use str
+use wasm
+
+fn alias_entry(g: &mut Plan, scope: usize, r: &mut Cursor, types: bool) -> Result<(), wasm.Error> {
+    let kind = sort_kind(r)?
+    let origin = octet(r)?
+    if origin == 2 {
+        if kind != C_TYPE && kind != CORE_TYPE && (types || (kind != CORE_MODULE && kind != C_COMPONENT)) { return Err(wasm.Error.Invalid) }
+        let count = arity(r)?
+        var parent = scope
+        for _ in 0..count {
+            parent = g.scopes[parent].parent
+            if parent == NONE { return Err(wasm.Error.Invalid) }
+        }
+        let idx = read_id(g, parent, r, kind)?
+        return declare(g, scope, kind, idx)
+    }
+    if origin == 1 {
+        if types || kind > 3 { return Err(wasm.Error.Invalid) }
+        let owner = read_id(g, scope, r, CORE_INSTANCE)?
+        let field = symbol(r)?
+        if g.instances[owner].module == NONE {
+            let i = core_field(g, r.data, owner, part(r.data, field), kind)?
+            return declare(g, scope, kind, i)
+        }
+        let item = core_export(g, r.data, owner, part(r.data, field), kind)?
+        let v = Link { scope: scope, ..item }
+        var idx: usize = 0
+        if kind == 0 { idx = g.funcs.len(); g.funcs.push(v) } else if kind == 1 { idx = g.tables.len(); g.tables.push(v) } else if kind == 2 { idx = g.memories.len(); g.memories.push(v) } else { idx = g.globals.len(); g.globals.push(v) }
+        return declare(g, scope, kind, idx)
+    }
+    if origin != 0 || (types && kind != C_TYPE && kind != C_INSTANCE) { return Err(wasm.Error.Invalid) }
+    let iface = read_id(g, scope, r, C_INSTANCE)?
+    let field = symbol(r)?
+    let wasi = g.interfaces[iface].wasi
+    var i = required(g, r.data, iface, part(r.data, field), kind)?
+    if wasi.end != 0 {
+        if kind == C_FUNC {
+            let ty = g.lifts[i].ty
+            i = g.lifts.len()
+            g.lifts.push(Link { name: field, iface: wasi, ty: ty, ..UNBOUND_LINK })
+        } else if kind == C_TYPE {
+            let shape = g.shapes[i]
+            if shape.tag == 0x3f && g.resources[shape.result].iface.end == 0 {
+                g.resources[shape.result].iface = wasi
+                g.resources[shape.result].name = field
+            }
+        } else { return Err(wasm.Error.Unsupported) }
+    }
+    declare(g, scope, kind, i)
+}
+
+fn canon(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
+    let form = octet(r)?
+    if form >= 2 && form <= 4 {
+        let ty = read_id(g, scope, r, C_TYPE)?
+        let shape = g.shapes[ty]
+        if shape.tag != 0x3f { return Err(wasm.Error.Invalid) }
+        let def = g.resources[shape.result]
+        if form != 3 && def.scope != scope { return Err(wasm.Error.Invalid) }
+        let i = g.funcs.len()
+        g.funcs.push(Link { scope: scope, ty: ty, resource: form, resource_id: shape.result, name: def.name, iface: def.iface, drop: form == 3, ..UNBOUND_LINK })
+        return declare(g, scope, 0, i)
+    }
+    if form > 1 { return Err(wasm.Error.Unsupported) }
+    expect_byte(r, 0)?
+    var target = UNBOUND_LINK
+    if form == 0 {
+        target = g.funcs[read_id(g, scope, r, 0)?]
+        if target.owner == NONE { return Err(wasm.Error.Unsupported) }
+    } else {
+        let i = read_id(g, scope, r, C_FUNC)?
+        let guest = g.lifts[i]
+        target = Link { iface: guest.iface, name: guest.name, ty: guest.ty, lift: if guest.iface.end == 0 { i } else { NONE }, ..UNBOUND_LINK }
+    }
+    target.scope = scope
+    let n = arity(r)?
+    var seen: usize = 0
+    for _ in 0..n {
+        let opt = octet(r)?
+        if opt > 5 { return Err(wasm.Error.Unsupported) }
+        if (seen & (1 << opt)) != 0 || (opt < 3 && seen & 7 != 0) { return Err(wasm.Error.Invalid) }
+        seen = seen | (1 << opt)
+        if opt < 3 { target.encoding = opt } else {
+            if form == 1 && opt == 5 { return Err(wasm.Error.Invalid) }
+            let source = if opt == 3 { g.memories[read_id(g, scope, r, 2)?] } else { g.funcs[read_id(g, scope, r, 0)?] }
+            if source.owner == NONE { return Err(wasm.Error.Unsupported) }
+            if opt == 3 { target.mem = source.name; target.mem_owner = source.owner } else if opt == 4 { target.alloc = source.name; target.alloc_owner = source.owner } else { target.post = source.name; target.post_owner = source.owner }
+        }
+    }
+    if form == 0 {
+        target.ty = read_id(g, scope, r, C_TYPE)?
+        if g.shapes[target.ty].tag != 0x40 { return Err(wasm.Error.Invalid) }
+        let id = g.lifts.len()
+        g.lifts.push(target)
+        return declare(g, scope, C_FUNC, id)
+    }
+    let id = g.funcs.len()
+    g.funcs.push(target)
+    declare(g, scope, 0, id)
+}
+
+fn component_import(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
+    let field = external(r)?
+    let name = part(r.data, field)
+    let bound = type_bound(g, scope, r)?
+    let imports = g.scopes[scope].imports
+    add_member(g, r.data, imports, Named { name: field, ..bound })?
+    let inputs = g.scopes[scope].inputs
+    var id = NONE
+    if inputs != NONE {
+        id = required(g, r.data, inputs, name, bound.kind)?
+        g.scopes[scope].imported += 1
+    } else {
+        for supplied in g.provisions {
+            if str.eq(name, part(r.data, supplied.name)) {
+                if id != NONE { return Err(wasm.Error.Invalid) }
+                if bound.kind == C_INSTANCE {
+                    // A dependency may expose its interface directly, or
+                    // export a world containing the named instance.
+                    id = supplied.index
+                    if let Some(item) = member(g, r.data, id, name) {
+                        if item.kind == C_INSTANCE { id = item.index }
+                    }
+                } else { id = required(g, r.data, supplied.index, name, bound.kind)? }
+            }
+        }
+        if id == NONE {
+            if bound.kind != C_INSTANCE { return Err(wasm.Error.MissingImport) }
+            _ = p2_iface(name)?
+            let desc = g.interfaces[g.shapes[bound.index].result]
+            id = g.interfaces.len()
+            g.interfaces.push(Interface { wasi: field, ..desc })
+        }
+    }
+    check_bound(g, r.data, bound, id)?
+    if bound.kind == C_COMPONENT {
+        // Keep a parameter's ascribed exports local to this import.
+        // Another instantiation may use the same definition with a
+        // different component type.
+        let original = g.definitions[id]
+        id = g.definitions.len()
+        g.definitions.push(Definition { contract: bound.index, ..original })
+    }
+    declare(g, scope, bound.kind, id)
+}
+fn component_export(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
+    let field = external(r)?
+    let k = sort_kind(r)?
+    if k < C_FUNC || k == CORE_TYPE || k == CORE_INSTANCE { return Err(wasm.Error.Invalid) }
+    let i = read_id(g, scope, r, k)?
+    if optional(r)? {
+        let bound = type_bound(g, scope, r)?
+        if bound.kind != k { return Err(wasm.Error.Signature) }
+        check_bound(g, r.data, bound, i)?
+    }
+    let outputs = g.scopes[scope].outputs
+    add_member(g, r.data, outputs, Named { name: field, kind: k, index: i })?
+    declare(g, scope, k, i)
+}
+fn component_args(g: &mut Plan, scope: usize, r: &mut Cursor, inline: bool) -> Result<usize, wasm.Error> {
+    let iface = new_interface(g, EMPTY)
+    let n = arity(r)?
+    spend_graph(g, n)?
+    for _ in 0..n {
+        let field = if inline { external(r)? } else { symbol(r)? }
+        let k = sort_kind(r)?
+        if k < C_FUNC || k == CORE_TYPE || k == CORE_INSTANCE { return Err(wasm.Error.Invalid) }
+        let i = read_id(g, scope, r, k)?
+        add_member(g, r.data, iface, Named { name: field, kind: k, index: i })?
+    }
+    Ok(iface)
+}
+fn component_start(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
+    if g.scopes[scope].started { return Err(wasm.Error.Invalid) }
+    let target = g.lifts[read_id(g, scope, r, C_FUNC)?]
+    if number(r)? != 0 || number(r)? != 0 { return Err(wasm.Error.Unsupported) }
+    let sig = g.shapes[target.ty]
+    if sig.start != sig.end || sig.result != NONE { return Err(wasm.Error.Signature) }
+    g.scopes[scope].started = true
+    let before = g.instances.len()
+    g.starts.push(Start { before: before, target: target })
+    Ok(())
+}
+
+// Instantiate in declaration order. Repeated instantiations get independent
+// core instances and resource identities. Only the lexical environment and
+// explicitly supplied arguments cross a component boundary.
+#[recursive(max_depth = 40)]
+fn instantiate(g: &mut Plan, b: &[u8], def: Definition, inputs: usize, depth: usize) -> Result<usize, wasm.Error> {
+    let src = def.source
+    if depth >= 32 || src.end - src.start > g.bytes_left { return Err(wasm.Error.Limit) }
+    g.bytes_left -= src.end - src.start
+    if !str.starts_with(part(b, src), COMPONENT_HEADER) { return Err(wasm.Error.Invalid) }
+    let scope = new_scope(g, def.parent, inputs)
+    var r = Cursor { data: b, pos: src.start + 8, end: src.end }
+    while r.pos < r.end {
+        let id = octet(&mut r)?
+        let sec = blob(&mut r)?
+        var q = Cursor { data: b, pos: sec.start, end: sec.end }
+        if id == 0 { _ = symbol(&mut q)?; continue }
+        spend_graph(g, 1)?
+        if id == 1 {
+            if !str.starts_with(part(b, sec), CORE_HEADER) { return Err(wasm.Error.Invalid) }
+            let i = g.modules.len()
+            g.modules.push(sec)
+            declare(g, scope, CORE_MODULE, i)?
+            continue
+        }
+        if id == 4 {
+            if !str.starts_with(part(b, sec), COMPONENT_HEADER) { return Err(wasm.Error.Invalid) }
+            let parent = g.scopes.len()
+            let snapshot = g.scopes[scope]
+            g.scopes.push(snapshot)
+            let i = g.definitions.len()
+            g.definitions.push(Definition { source: sec, parent: parent, contract: NONE })
+            declare(g, scope, C_COMPONENT, i)?
+            continue
+        }
+        let n = if id == 9 { 1 } else { arity(&mut q)? }
+        spend_graph(g, n)?
+        for _ in 0..n {
+            if id == 2 { core_instance(g, scope, &mut q)? } else if id == 3 { core_definition(g, scope, &mut q)? } else if id == 5 {
+                let inline = optional(&mut q)?
+                let i = if inline { NONE } else { read_id(g, scope, &mut q, C_COMPONENT)? }
+                let args = component_args(g, scope, &mut q, inline)?
+                var iface = args
+                if !inline {
+                    let nested = g.definitions[i]
+                    iface = instantiate(g, b, nested, args, depth + 1)?
+                }
+                declare(g, scope, C_INSTANCE, iface)?
+            } else if id == 6 { alias_entry(g, scope, &mut q, false)? } else if id == 7 { type_definition(g, scope, &mut q, 0)? } else if id == 8 { canon(g, scope, &mut q)? } else if id == 9 { component_start(g, scope, &mut q)? } else if id == 10 { component_import(g, scope, &mut q)? } else if id == 11 { component_export(g, scope, &mut q)? } else { return Err(wasm.Error.Unsupported) }
+        }
+        if q.pos != q.end { return Err(wasm.Error.Invalid) }
+    }
+    if inputs != NONE && g.scopes[scope].imported != g.interfaces[inputs].count { return Err(wasm.Error.Invalid) }
+    let outputs = g.scopes[scope].outputs
+    if def.contract != NONE {
+        check_bound(g, b, Named { name: EMPTY, kind: C_INSTANCE, index: def.contract }, outputs)?
+    }
+    Ok(outputs)
+}
+fn graph_plan(g: &mut Plan, b: &[u8], source: Span) -> Result<usize, wasm.Error> {
+    if source.start > source.end || source.end > b.len() { return Err(wasm.Error.Invalid) }
+    for grant in g.provisions {
+        if grant.name.start > grant.name.end || grant.name.end > b.len() { return Err(wasm.Error.Invalid) }
+    }
+    instantiate(g, b, Definition { source: source, parent: NONE, contract: NONE }, NONE, 0)
+}
+fn component_plan(g: &mut Plan, b: &[u8]) -> Result<(), wasm.Error> {
+    let exports = graph_plan(g, b, Span { start: 0, end: b.len() })?
+    var field = g.interfaces[exports].head
+    var found = false
+    while field != NONE {
+        let item = g.members[field].item
+        if item.kind == C_INSTANCE {
+            if let Ok(iface) = p2_iface(part(b, item.name)) {
+                if str.eq(iface, if g.proxy { "http/incoming-handler" } else { "cli/run" }) {
+                    if found { return Err(wasm.Error.Invalid) }
+                    found = true
+                    g.run = export_link(g, b, item.index, if g.proxy { "handle" } else { "run" })?
+                }
+            }
+        }
+        field = g.members[field].next
+    }
+    if !found || g.run.owner == NONE { return Err(wasm.Error.MissingExport) }
+    Ok(())
+}

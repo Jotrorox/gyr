@@ -1,0 +1,62 @@
+use wasm
+use wasm.wasi
+use str
+
+// Regenerate a fixture with wasm-tools parse NAME.wat | wasm-tools strip -a -o NAME.wasm.
+const ECHO: [u8] = comptime io.read_bytes("echo.wasm")
+fn round_trip(binary: &[u8], name: &[u8], s: &[u8]) -> Result<(), wasm.Error> {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, binary, &wasm.DEFAULT_LIMITS, &deps, "", name, s, &mut out)?
+    assert(str.eq(s, &out))
+    Ok(())
+}
+#[test]
+fn string_bridge() {
+    round_trip(&ECHO, "invoke", "\x08\0\0\0\x07\0\0\0A🍏é").unwrap()
+    round_trip(&ECHO, "invoke", "\x08\0\0\0\0\0\0\0").unwrap()
+    assert(round_trip(&ECHO, "invoke", b"\x08\0\0\0\xff\0\0\0A") == Err(wasm.Error.Bounds))
+    assert(round_trip(&ECHO, "invoke", b"\x08\0\0\0\x01\0\0\0\xff") == Err(wasm.Error.Host))
+}
+const VALUES: [u8] = comptime io.read_bytes("values.wasm")
+#[test]
+fn nested_lists() {
+    // [some("é"), none, some("🍏")] uses both compact encodings.
+    var names: [u8; >..] = []
+    names.extend("\x08\0\0\0\x03\0\0\0")
+    names.extend("\x01\0\0\0\x2c\0\0\0\x02\0\0\0")
+    names.extend("\0\0\0\0\0\0\0\0\0\0\0\0")
+    names.extend("\x01\0\0\0\x2e\0\0\0\x04\0\0\0")
+    names.extend("é🍏")
+    round_trip(&VALUES, "names", &names).unwrap()
+    names[8] = 2
+    assert(round_trip(&VALUES, "names", &names) == Err(wasm.Error.Invalid))
+}
+#[test]
+fn indirect_params() {
+    var wide: [u8; >..] = []
+    for i in 0..68 { wide.push(i as u8) }
+    round_trip(&VALUES, "wide", &wide).unwrap()
+}
+#[test]
+fn joined_payload() {
+    round_trip(&VALUES, "choice", "\0\0\0\0\0\0\0\0\0\0\0?\0\0\0\0").unwrap()
+    round_trip(&VALUES, "choice", "\x01\0\0\0\0\0\0\0abcdefgh").unwrap()
+}
+
+#[test]
+fn persistent_component() {
+    var c = wasi.create()
+    let deps: [wasi.Component; ..1] = []
+    var count: usize = 0
+    fn next(last: &[u8]) -> Result<Option<wasi.ComponentCall>, wasm.Error> {
+        let s = "\x08\0\0\0\x01\0\0\0x"
+        if count != 0 { assert(str.eq(last, s)) }
+        if count == 2 { return Ok(None) }
+        count += 1
+        return Ok(Some(wasi.ComponentCall { iface: "", name: "invoke", args: if count == 1 { s } else { last } }))
+    }
+    wasi.with_component(&mut c, &ECHO, &wasm.DEFAULT_LIMITS, &deps, next).unwrap()
+    assert(count == 2)
+}

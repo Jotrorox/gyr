@@ -24,8 +24,8 @@ fn label(m: &mut VM, dest: usize, params: usize, keep: usize) -> Result<(), Erro
     m.labels.push(Label { base: m.values.len() - params, dest: dest, keep: keep })
     Ok(())
 }
-fn host_call(m: &mut VM, base: usize, id: u32, sig: &Signature, handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<(), Error> {
-    var cb = Callback { id: id, args: [], results: [], memory: linear(m) }
+fn host_call(m: &mut VM, base: usize, index: usize, sig: &Signature, handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<(), Error> {
+    var cb = Callback { id: m.funcs[index].id, args: [], results: [], memory: import_memory(m, index) }
     for i, t in sig.params { cb.args.push(typed(m.values[base + i], t)) }
     trim(m, base, 0)
     let response = handler(&mut cb)?
@@ -45,7 +45,7 @@ fn enter(m: &mut VM, index: usize, pc: &mut usize, handler: fn(&mut Callback) ->
     let f = m.funcs[index]
     let sig = m.signatures[f.sig]
     let base = m.values.len() - sig.params.len()
-    if index < m.imports {
+    if is_host(m, index) {
         charge(m, 1)?
         // Canonical ABI imports run outside the interpreter loop. This
         // leaves room for cabi_realloc on the same guest stacks.
@@ -55,7 +55,7 @@ fn enter(m: &mut VM, index: usize, pc: &mut usize, handler: fn(&mut Callback) ->
             return Ok(())
         }
         lock_memory(m)
-        let result = host_call(m, base, f.id, &sig, handler)
+        let result = host_call(m, base, index, &sig, handler)
         unlock_memory(m)
         return result
     }

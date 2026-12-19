@@ -1,0 +1,11 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[dep]]
+name = "wasm"
+path = "../.."
+
+[[read]]
+path = "handles.wasm"
+size = 1727
+sha256 = "af3dddd062fc3b74e7fcd98e11a360de06851dab121d9253610c201aa1ba9b21"

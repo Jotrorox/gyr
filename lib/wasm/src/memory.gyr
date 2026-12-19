@@ -95,6 +95,18 @@ fn memory_decl(m: &mut VM, r: &mut Reader, imported: bool, module: &[u8], field:
             maximum = b.maximum
             begin = b.data
             end = b.end
+            // The first import encountered in binary order owns the slot.
+            if id < m.link_memories.len() {
+                for j, slot in m.link_memories {
+                    if slot != m.link_memories[id] { continue }
+                    let other = m.memory_bindings[j]
+                    if other.slot != MAX_MEMORIES {
+                        m.layout.regions[i] = m.layout.regions[other.slot]
+                        m.layout.count += 1
+                        return Ok(())
+                    }
+                }
+            }
             if b.slot != MAX_MEMORIES {
                 m.layout.regions[i] = m.layout.regions[b.slot]
                 m.layout.count += 1
@@ -121,6 +133,9 @@ fn memory_decl(m: &mut VM, r: &mut Reader, imported: bool, module: &[u8], field:
     if flag != 0 { m.shared_memory = true }
     if remote_memory(m, i) { return verify_team(m, i) }
     if bytes > m.limits.pages * PAGE_SIZE - m.layout.used { return Err(Error.Limit) }
+    // A linked module has no executable code until it joins the store.
+    // Allocate its new pages there and keep existing imports in place.
+    if m.linking { m.layout.used += bytes; return Ok(()) }
     if m.team != 0 {
         lock_memory(m)
         let fits = reserve_private(m, m.layout.used + bytes)

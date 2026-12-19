@@ -1,0 +1,185 @@
+// Memory layouts and flattened core signatures for the synchronous wasm32
+// canonical ABI. Retain at most 17 slots: wider tuples go through memory.
+use wasm
+struct Abi { size: usize, align: usize, offset: usize, flat: [u8; ..17] }
+const ABI_EMPTY: Abi = Abi { size: 0, align: 1, offset: 0, flat: [] }
+fn aligned(n: usize, a: usize) -> usize { (n + a - 1) & (0 -% a) }
+fn variant(t: u8) -> bool { t == 0x71 || t == 0x6a || t == 0x6b }
+fn discriminant(n: usize) -> usize { if n <= 256 { 1 } else if n <= 65536 { 2 } else { 4 } }
+fn join_flat(x: u8, y: u8) -> u8 {
+    if x == y { return x }
+    if (x == wasm.I32 || x == wasm.F32) && (y == wasm.I32 || y == wasm.F32) { return wasm.I32 }
+    wasm.I64
+}
+fn abi_layout(g: &Plan, layouts: &[Abi], s: Shape) -> Result<Abi, wasm.Error> {
+    let tag = s.tag
+    var l = ABI_EMPTY
+    if tag == 0x41 || tag == 0x42 || tag == 0x3f { return Ok(l) }
+    let n = s.end - s.start
+    if tag == 0x73 || tag == 0x70 {
+        l.size = 8
+        l.align = 4
+        l.flat.extend("\x7f\x7f")
+    } else if tag == 0x72 || tag == 0x6f || tag == 0x40 || variant(tag) {
+        let choice = variant(tag)
+        if choice { l.flat.push(wasm.I32) }
+        for j in s.start..s.end {
+            let k = g.parts[j]
+            if k == NONE { continue }
+            if k >= layouts.len() { return Err(wasm.Error.Invalid) }
+            let field = layouts[k]
+            l.align = l.align.max(field.align)
+            if choice {
+                l.size = l.size.max(field.size)
+                for i, t in field.flat {
+                    if i >= 16 { break }
+                    if i + 1 == l.flat.len() { l.flat.push(t) } else { l.flat[i + 1] = join_flat(l.flat[i + 1], t) }
+                }
+            } else {
+                l.size = aligned(l.size, field.align) + field.size
+                for t in field.flat { if l.flat.len() == 17 { break }; l.flat.push(t) }
+            }
+            if l.size > MAX_IO { return Err(wasm.Error.Limit) }
+        }
+        if choice {
+            let width = discriminant(n)
+            l.offset = aligned(width, l.align)
+            l.size += l.offset
+            l.align = l.align.max(width)
+        }
+        l.size = aligned(l.size, l.align)
+    } else {
+        l.size = if tag >= 0x7d { 1 } else if tag >= 0x7b { 2 } else if tag == 0x78 || tag == 0x77 || tag == 0x75 { 8 } else if tag == 0x6d { discriminant(n) } else if tag == 0x6e && n <= 16 { if n <= 8 { 1 } else { 2 } } else { 4 }
+        l.align = l.size
+        l.flat.push(if tag == 0x76 { wasm.F32 } else if tag == 0x75 { wasm.F64 } else if l.size == 8 { wasm.I64 } else { wasm.I32 })
+    }
+    Ok(l)
+}
+fn abi_sig(shapes: &[Shape], layouts: &[Abi], ty: usize, lower: bool) -> Result<P2Sig, wasm.Error> {
+    if ty >= shapes.len() || shapes[ty].tag != 0x40 { return Err(wasm.Error.Signature) }
+    let params = layouts[ty]
+    var sig = P2Sig { params: [], result: wasm.VOID }
+    if params.flat.len() > 16 { sig.params.push(wasm.I32) } else { sig.params.extend(&params.flat) }
+    let result = shapes[ty].result
+    if result != NONE {
+        let ret = layouts[result]
+        if ret.flat.len() == 1 { sig.result = ret.flat[0] } else if ret.flat.len() > 1 {
+            if lower { sig.params.push(wasm.I32) } else { sig.result = wasm.I32 }
+        }
+    }
+    Ok(sig)
+}
+
+// A canonical tuple or result with UTF-8 strings and image-relative offsets.
+// No guest pointer survives a transition into the next allocator.
+struct Image { data: [u8; >..<], flat: [wasm.Value; ..17], lower: bool, scope: usize }
+fn blank() -> Image { Image { data: [], flat: [], lower: false, scope: NONE } }
+fn reserve_image(x: &mut Image, n: usize, align: usize) -> Result<usize, wasm.Error> {
+    let pos = aligned(x.data.len(), align)
+    if pos + n > MAX_IO { return Err(wasm.Error.Limit) }
+    for _ in x.data.len()..pos + n { x.data.push(0) }
+    Ok(pos)
+}
+fn ptr_plus(base: usize, n: usize) -> usize { if base == NONE { NONE } else { base + n } }
+fn abi_word(p: &Preview, vm: &mut wasm.VM, x: &mut Image, pos: usize, slot: usize, width: usize, value: usize) -> Result<usize, wasm.Error> {
+    if pos == NONE {
+        if slot >= x.flat.len() { return Err(wasm.Error.Signature) }
+        if x.lower {
+            let kind = x.flat[slot].kind
+            x.flat[slot].bits = if kind == wasm.I32 || kind == wasm.F32 { (value & 0xffffffff) as u64 } else { value as u64 }
+            return Ok(value)
+        }
+        let v = x.flat[slot].bits as usize
+        return Ok(if width == 8 { v } else { v & ((1 << (8 * width)) - 1) })
+    }
+    let mem = p2_mem(p, vm)
+    p2_check(mem, pos, width)?
+    if x.lower { put(mem, pos, width, value); return Ok(value) }
+    Ok(get(mem, pos, width))
+}
+fn abi_ptr(p: &Preview, vm: &mut wasm.VM, x: &mut Image, pos: usize, slot: usize, ptr: usize, len: usize) -> Result<(usize, usize), wasm.Error> {
+    let start = abi_word(p, vm, x, pos, slot, 4, ptr)?
+    let count = abi_word(p, vm, x, ptr_plus(pos, 4), slot + 1, 4, len)?
+    Ok((start, count))
+}
+fn abi_pair(c: &mut Context, p: &Preview, vm: &mut wasm.VM, x: &mut Image, host: usize, guest: usize, slot: usize, item: Abi, text: bool) -> Result<(usize, usize, usize), wasm.Error> {
+    if x.lower {
+        let at = get(&x.data, host, 4)
+        let count = get(&x.data, host + 4, 4)
+        let size = if text { count } else { count * item.size }
+        if at % item.align != 0 { return Err(wasm.Error.Bounds) }
+        p2_check(&x.data, at, size)?
+        p2_spend(c, size)?
+        let (ptr, len) = if text { encode_text(p, vm, &x.data[at..at + count])? } else { (p2_alloc(p, vm, item.align, size)?, count) }
+        _ = abi_ptr(p, vm, x, guest, slot, ptr, len)?
+        return Ok((at, ptr, count))
+    }
+    let (ptr, count) = abi_ptr(p, vm, x, guest, slot, 0, 0)?
+    var at = x.data.len()
+    var len = count
+    if text {
+        lift_text(c, p, p2_mem(p, vm), ptr, count, &mut x.data)?
+        len = x.data.len() - at
+        if x.data.len() > MAX_IO { return Err(wasm.Error.Limit) }
+    } else {
+        let size = count * item.size
+        if ptr % item.align != 0 { return Err(wasm.Error.Bounds) }
+        p2_check(p2_mem(p, vm), ptr, size)?
+        p2_spend(c, size)?
+        at = reserve_image(x, size, item.align)?
+    }
+    put(&mut x.data, host, 4, at)
+    put(&mut x.data, host + 4, 4, len)
+    Ok((at, ptr, len))
+}
+#[recursive(max_depth = 40)]
+fn convert(c: &mut Context, p: &Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, ty: usize, host: usize, guest: usize, slot: usize, depth: usize) -> Result<(), wasm.Error> {
+    if depth >= 32 { return Err(wasm.Error.Limit) }
+    p2_spend(c, 1)?
+    let s = g.shapes[ty]
+    let l = g.layouts[ty]
+    let t = s.tag
+    p2_check(&x.data, host, l.size)?
+    if guest != NONE {
+        if guest % l.align != 0 { return Err(wasm.Error.Bounds) }
+        p2_check(p2_mem(p, vm), guest, l.size)?
+    }
+    if t == 0x40 || t == 0x72 || t == 0x6f {
+        var offset: usize = 0
+        var next = slot
+        for j in s.start..s.end {
+            let key = g.parts[j]
+            let f = g.layouts[key]
+            offset = aligned(offset, f.align)
+            convert(c, p, vm, g, r, x, key, host + offset, ptr_plus(guest, offset), next, depth + 1)?
+            offset += f.size
+            next += f.flat.len()
+        }
+    } else if variant(t) {
+        let size = discriminant(s.end - s.start)
+        let tag = abi_word(p, vm, x, guest, slot, size, get(&x.data, host, size))?
+        if tag >= s.end - s.start { return Err(wasm.Error.Invalid) }
+        if !x.lower { put(&mut x.data, host, size, tag) }
+        let key = g.parts[s.start + tag]
+        if key != NONE { convert(c, p, vm, g, r, x, key, host + l.offset, ptr_plus(guest, l.offset), slot + 1, depth + 1)? }
+    } else if t == 0x73 {
+        _ = abi_pair(c, p, vm, x, host, guest, slot, ABI_EMPTY, true)?
+    } else if t == 0x70 {
+        let key = g.parts[s.start]
+        let item = g.layouts[key]
+        let (at, ptr, n) = abi_pair(c, p, vm, x, host, guest, slot, item, false)?
+        for j in 0..n { convert(c, p, vm, g, r, x, key, at + j * item.size, ptr + j * item.size, 0, depth + 1)? }
+    } else {
+        var v = get(&x.data, host, l.size)
+        if !x.lower { v = abi_word(p, vm, x, guest, slot, l.size, 0)? }
+        if (t == 0x7f && v > 1) || (t == 0x6d && v >= s.end - s.start) || (t == 0x74 && (v > 0x10ffff || (v >= 0xd800 && v < 0xe000))) { return Err(wasm.Error.Invalid) }
+        if t == 0x6e && s.end - s.start < 32 { v = v & ((1 << (s.end - s.start)) - 1) }
+        if t == 0x68 || t == 0x69 { v = transfer_resource(g, r, x.scope, s.result, v, t == 0x68, x.lower)? }
+        if x.lower {
+            if t == 0x7e && v >= 128 { v |= 0xffffff00 }
+            if t == 0x7c && v >= 32768 { v |= 0xffff0000 }
+            _ = abi_word(p, vm, x, guest, slot, l.size, v)?
+        } else { put(&mut x.data, host, l.size, v) }
+    }
+    Ok(())
+}

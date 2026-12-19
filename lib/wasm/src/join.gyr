@@ -1,0 +1,119 @@
+use str
+
+// Join already-running VMs without repeating initialization or starts.
+// A binding selects the surviving table, replacing the peer's slots and
+// every alias of them. All other state remains private to its owner.
+pub struct TableShare {
+    pub instance: usize, pub field: &[u8],
+    pub peer_instance: usize, pub peer_field: &[u8],
+}
+pub struct JoinedVM {
+    pub first: usize, pub selected: usize,
+    source: u64, owner: u64, base: usize, count: usize,
+}
+
+// Translate a reference saved by the host before the join, including a
+// reference to a private function that has never been exported by name.
+pub fn joined_function(j: &JoinedVM, v: Value) -> Result<Value, Error> {
+    if v.kind != FUNCREF || v.hi != 0 { return Err(Error.Signature) }
+    if v.bits == 0 { return Ok(v) }
+    let i = (v.bits & FUNC_MASK) as usize
+    if v.bits >> 17 != j.source || i == 0 || i > j.count { return Err(Error.IndirectCall) }
+    Ok(Value { bits: (j.owner << 17) | ((j.base + i) as u64), ..v })
+}
+
+// A short-lived borrow of the second machine. Pass it directly to join_vms.
+pub struct Peer {
+    src: LinkView, instances: &[Namespace], selected: usize,
+    memory: &[u8], ready: &mut bool, busy: &bool, shared_globals: &bool, team: &usize,
+}
+pub fn peer(m: &mut VM) -> Peer {
+    Peer { src: view(m), instances: &m.instances, selected: m.selected,
+        memory: &m.memory, ready: &mut m.ready, busy: &m.busy, shared_globals: &m.shared_globals, team: &m.team }
+}
+
+fn stage_peer(s: &mut VM, p: &LinkView) {
+    // Relocation rewrites signatures, references and immediates. Work on
+    // scratch arrays so a rejected join leaves both machines executable.
+    s.ref_owner = p.ref_owner
+    s.ref_types.extend(p.ref_types)
+    s.limits = p.limits
+    s.layout = p.layout
+    s.imports = p.imports
+    s.expanded_locals = p.expanded_locals
+    for item in p.signatures { s.signatures.push(item) }
+    for item in p.funcs { s.funcs.push(item) }
+    for item in p.globals { s.globals.push(item) }
+    for item in p.exports { s.exports.push(item) }
+    for item in p.ops { s.ops.push(item) }
+    s.branches.extend(p.branches)
+    for item in p.segments { s.segments.push(item) }
+    for item in p.elems { s.elems.push(item) }
+    s.elem_data.extend(p.elem_data)
+    s.table.extend(p.table)
+    for t in p.tables { s.tables.push(Table { identity: MAX_TABLES + t.identity, ..t }) }
+}
+
+fn share_peer_table(s: &mut VM, m: &LinkView, source: usize, target: usize) -> Result<(), Error> {
+    let old = s.tables[source]
+    let t = m.tables[target]
+    if old.identity < MAX_TABLES { return Err(Error.State) }
+    if t.size < old.size || t.max > old.max { return Err(Error.Signature) }
+    for i, x in s.tables {
+        if x.identity == old.identity { s.tables[i].identity = target }
+    }
+    Ok(())
+}
+
+fn peer_table(p: &Peer, id: usize, name: &[u8]) -> Result<usize, Error> {
+    var ns = Namespace { start: 0, end: p.src.exports.len() }
+    if p.instances.len() != 0 {
+        if id >= p.instances.len() { return Err(Error.State) }
+        ns = p.instances[id]
+    } else if id != 0 { return Err(Error.State) }
+    for i in ns.start..ns.end {
+        let e = p.src.exports[i]
+        if e.kind == 1 && str.eq(&e.name, name) { return Ok(e.index) }
+    }
+    Err(Error.MissingExport)
+}
+
+pub fn join_vms(m: &mut VM, peer: Peer, shares: &[TableShare]) -> Result<JoinedVM, Error> {
+    if !m.ready || !peer.ready || m.busy || peer.busy || m.team != 0 || peer.team != 0 ||
+        m.shared_globals || peer.shared_globals || m.ref_owner == peer.src.ref_owner { return Err(Error.State) }
+    if peer.src.layout.used > peer.memory.len() { return Err(Error.State) }
+    if m.limits.fuel != peer.src.limits.fuel || m.limits.calls != peer.src.limits.calls ||
+        m.limits.stack != peer.src.limits.stack || m.limits.pages != peer.src.limits.pages { return Err(Error.State) }
+    let first = if m.instances.len() == 0 { 1 } else { m.instances.len() }
+    let n = if peer.instances.len() == 0 { 1 } else { peer.instances.len() }
+    if first + n > MAX_INSTANCES || shares.len() > MAX_TABLES { return Err(Error.Limit) }
+    let joined = JoinedVM { first: first, selected: first + peer.selected, source: peer.src.ref_owner,
+        owner: m.ref_owner, base: m.funcs.len(), count: peer.src.funcs.len() }
+    var s = create()
+    stage_peer(&mut s, &peer.src)
+    for b in shares {
+        let source = peer_table(&peer, b.peer_instance, b.peer_field)?
+        let target = instance_export(m, b.instance, b.field, 1)?
+        share_peer_table(&mut s, &view(m), source, target)?
+    }
+    var map = Relocation { source: peer.src.ref_owner, owner: m.ref_owner, previous: m.funcs.len(),
+        funcs: [], globals: [], tables: [], memories: [], elems: m.elems.len(), kinds: [0; 128], added: [], joining: true }
+    plan_relocation(&view(m), &mut s, &mut map)?
+    let base = m.exports.len()
+    let no_memory = m.instances.len() == 0 && m.layout.count == 0
+    let src = LinkView { data: peer.src.data, ..view(&s) }
+    _ = relocate(m, &src, &mut map)?
+    for i in 0..peer.src.layout.count {
+        let r = peer.src.layout.regions[i]
+        if r.slot != i { continue }
+        let pos = m.layout.regions[map.memories[i]].start
+        for j in 0..r.size { m.memory[pos + j] = peer.memory[r.start + j] }
+    }
+    if no_memory { for i in 0..m.imports { m.funcs[i].pc = MAX_MEMORIES } }
+    if m.instances.len() == 0 { m.instances.push(Namespace { start: 0, end: base }) }
+    if peer.instances.len() == 0 { m.instances.push(Namespace { start: base, end: m.exports.len() }) }
+    for ns in peer.instances { m.instances.push(Namespace { start: base + ns.start, end: base + ns.end }) }
+    m.selected = joined.selected
+    peer.ready = false
+    Ok(joined)
+}

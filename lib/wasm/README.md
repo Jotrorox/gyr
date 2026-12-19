@@ -8,6 +8,19 @@ and no imports. Hosts can opt into [WASI Preview 1](WASI.md),
 or their own import allowlist. [SIMD](SIMD.md), [multiple memories](MEMORY.md),
 [reference types](REFS.md) and multiple results work without configuration.
 
+## Link guests
+
+[Link core instances](LINKING.md) to share live tables, globals, memories
+and function references. Each instance has its own exports. A call through
+a table or reference runs with the defining instance's state. Use
+[`join_vms`](LINKING.md#join-two-running-vms) for two already running VMs.
+
+[Compose components](GRAPH.md) to connect functions and resources through
+their typed interfaces. Use `wasi.call_component` for one exported function
+or `wasi.with_component` for multiple calls on the same component graph.
+[Guest resources](RESOURCES.md) support ownership transfer, scoped borrows
+and destructors.
+
 ## Run a module
 
 From the repository root, build the [command-line host](../../examples/wasm_cli/src/main.gyr)
@@ -69,7 +82,7 @@ fn main() {
 
 Use `match` or `?` for untrusted inputs so errors propagate to the host.
 Declare the VM as a local. Its growing arrays are released at scope exit.
-Initialization is one-shot, even on failure. It checks all function bodies,
+The initial `init` is one-shot, even on failure. Use `instantiate` to add further modules. It checks all function bodies,
 resolves imports and initializes data and element segments before invoking
 the optional start function. The caller can discard the source bytes afterward.
 

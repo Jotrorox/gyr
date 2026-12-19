@@ -1,0 +1,246 @@
+// Component type declarations are resolved into an acyclic graph. Each
+// child is declared before its parent. A shape's parts are contiguous.
+use str
+use wasm
+
+fn put_shape(g: &mut Plan, t: u8, start: usize, result: usize) -> Result<usize, wasm.Error> {
+    if g.shapes.len() >= LINK_LIMIT { return Err(wasm.Error.Limit) }
+    let i = g.shapes.len()
+    g.shapes.push(Shape { tag: t, start: start, end: g.parts.len(), result: result })
+    Ok(i)
+}
+fn resource_type(g: &mut Plan, scope: usize, dtor: usize) -> Result<usize, wasm.Error> {
+    let id = g.resources.len()
+    g.resources.push(ResourceDef { scope: scope, dtor: dtor, iface: EMPTY, name: EMPTY })
+    let pos = g.parts.len()
+    put_shape(g, 0x3f, pos, id)
+}
+fn value_shape(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<usize, wasm.Error> {
+    let t = octet(r)?
+    if t >= 0x73 && t <= 0x7f {
+        let at = g.parts.len()
+        return put_shape(g, t, at, NONE)
+    }
+    // A type index is encoded as a nonnegative s33. In particular index
+    // 115 is f3 00, distinct from the primitive string code 73.
+    r.pos -= 1
+    let idx = number(r)?
+    if r.data[r.pos - 1] & 64 != 0 { return Err(wasm.Error.Unsupported) }
+    let id = local_id(g, scope, C_TYPE, idx)?
+    if g.shapes[id].tag < 0x68 { return Err(wasm.Error.Invalid) }
+    Ok(id)
+}
+fn optional_shape(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<usize, wasm.Error> {
+    if optional(r)? { return value_shape(g, scope, r) }
+    Ok(NONE)
+}
+fn type_part(g: &mut Plan, label: Span, ty: usize) -> Result<(), wasm.Error> {
+    if g.parts.len() >= LINK_LIMIT { return Err(wasm.Error.Limit) }
+    g.parts.push(ty)
+    g.labels.push(label)
+    Ok(())
+}
+fn type_bound(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<Named, wasm.Error> {
+    let k = sort_kind(r)?
+    if k == CORE_MODULE {
+        let i = read_id(g, scope, r, CORE_TYPE)?
+        return Ok(Named { name: EMPTY, kind: k, index: i })
+    }
+    if k < C_FUNC || k > C_INSTANCE { return Err(wasm.Error.Invalid) }
+    let ty = if k == C_TYPE && optional(r)? { resource_type(g, NONE, NONE)? } else { read_id(g, scope, r, C_TYPE)? }
+    let t = g.shapes[ty].tag
+    if (k == C_FUNC && t != 0x40) || (k == C_INSTANCE && t != 0x42) || (k == C_COMPONENT && t != 0x41) { return Err(wasm.Error.Invalid) }
+    Ok(Named { name: EMPTY, kind: k, index: ty })
+}
+fn type_member(g: &mut Plan, scope: usize, r: &mut Cursor, export: bool) -> Result<(), wasm.Error> {
+    let name = external(r)?
+    let bound = type_bound(g, scope, r)?
+    var id = bound.index
+    if bound.kind == C_FUNC {
+        id = g.lifts.len()
+        g.lifts.push(Link { ty: bound.index, ..UNBOUND_LINK })
+    } else if bound.kind == C_INSTANCE {
+        id = g.shapes[id].result
+    }
+    declare(g, scope, bound.kind, id)?
+    let iface = if export { g.scopes[scope].outputs } else { g.scopes[scope].imports }
+    add_member(g, r.data, iface, Named { name: name, kind: bound.kind, index: id })?
+    Ok(())
+}
+#[recursive(max_depth = 32)]
+fn type_definition(g: &mut Plan, scope: usize, r: &mut Cursor, depth: usize) -> Result<(), wasm.Error> {
+    if depth >= 24 { return Err(wasm.Error.Limit) }
+    let t = octet(r)?
+    var start = g.parts.len()
+    var result = NONE
+    if t == 0x42 || t == 0x41 {
+        let n = arity(r)?
+        spend_graph(g, n)?
+        let child = new_scope(g, scope, NONE)
+        for _ in 0..n {
+            let tag = octet(r)?
+            if tag == 0 { core_definition(g, child, r)? } else if tag == 1 { type_definition(g, child, r, depth + 1)? } else if tag == 2 { alias_entry(g, child, r, true)? } else if tag == 4 || (tag == 3 && t == 0x41) { type_member(g, child, r, tag == 4)? } else { return Err(wasm.Error.Invalid) }
+        }
+        start = g.parts.len()
+        result = g.scopes[child].outputs
+    } else if t == 0x3f {
+        expect_byte(r, wasm.I32)?
+        let dtor = if optional(r)? { read_id(g, scope, r, 0)? } else { NONE }
+        let id = resource_type(g, scope, dtor)?
+        return declare(g, scope, C_TYPE, id)
+    } else if t == 0x40 || t == 0x72 || t == 0x71 || t == 0x6f || t == 0x6e || t == 0x6d {
+        let count = arity(r)?
+        if t != 0x40 && count == 0 { return Err(wasm.Error.Invalid) }
+        if t == 0x6e && count > 32 { return Err(wasm.Error.Limit) }
+        for _ in 0..count {
+            let name = if t == 0x6f { EMPTY } else { symbol(r)? }
+            var child = NONE
+            if t == 0x71 {
+                child = optional_shape(g, scope, r)?
+                expect_byte(r, 0)?
+            } else if t != 0x6e && t != 0x6d { child = value_shape(g, scope, r)? }
+            type_part(g, name, child)?
+        }
+        if t == 0x40 {
+            if optional(r)? { expect_byte(r, 0)? } else { result = value_shape(g, scope, r)? }
+        }
+    } else if t == 0x70 || t == 0x6b {
+        if t == 0x6b { type_part(g, EMPTY, NONE)? }
+        let ty = value_shape(g, scope, r)?
+        type_part(g, EMPTY, ty)?
+    } else if t == 0x6a {
+        for _ in 0..2 {
+            let ty = optional_shape(g, scope, r)?
+            type_part(g, EMPTY, ty)?
+        }
+    } else if t == 0x69 || t == 0x68 {
+        let shape = g.shapes[read_id(g, scope, r, C_TYPE)?]
+        if shape.tag != 0x3f { return Err(wasm.Error.Invalid) }
+        result = shape.result
+    } else if t < 0x73 || t > 0x7f { return Err(wasm.Error.Unsupported) }
+    let id = put_shape(g, t, start, result)?
+    declare(g, scope, C_TYPE, id)
+}
+
+// A component may accept a core module as a parameter. Parse its type
+// declarations here. The core linker checks concrete import signatures
+// and limits when the module is instantiated.
+fn core_val(r: &mut Cursor) -> Result<(), wasm.Error> {
+    let tag = octet(r)?
+    if tag == 0x63 || tag == 0x64 { _ = number(r)? } else if tag < 0x69 || tag > 0x7f { return Err(wasm.Error.Unsupported) }
+    Ok(())
+}
+fn core_signature(r: &mut Cursor) -> Result<(), wasm.Error> {
+    expect_byte(r, 0x60)?
+    for _ in 0..2 {
+        let n = arity(r)?
+        for _ in 0..n { core_val(r)? }
+    }
+    Ok(())
+}
+fn core_description(r: &mut Cursor) -> Result<(), wasm.Error> {
+    let tag = octet(r)?
+    if tag == 0 { _ = number(r)? } else if tag == 1 || tag == 2 {
+        if tag == 1 { core_val(r)? }
+        let flags = octet(r)?
+        if flags > 3 { return Err(wasm.Error.Unsupported) }
+        _ = number(r)?
+        if flags & 1 != 0 { _ = number(r)? }
+    } else if tag == 3 { core_val(r)?; _ = optional(r)? } else { return Err(wasm.Error.Unsupported) }
+    Ok(())
+}
+fn core_definition(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
+    if octet(r)? == 0x50 {
+        let n = arity(r)?
+        spend_graph(g, n)?
+        for _ in 0..n {
+            let kind = octet(r)?
+            if kind == 0 || kind == 3 {
+                if kind == 0 { _ = symbol(r)? }
+                _ = symbol(r)?
+                core_description(r)?
+            } else if kind == 1 { core_signature(r)? } else if kind == 2 {
+                expect_byte(r, 16)?
+                expect_byte(r, 1)?
+                _ = number(r)?
+                _ = number(r)?
+            } else { return Err(wasm.Error.Invalid) }
+        }
+    } else { r.pos -= 1; core_signature(r)? }
+    declare(g, scope, CORE_TYPE, 0)
+}
+
+struct ShapePair { left: usize, right: usize }
+fn compare_shape(g: &Plan, b: &[u8], left: usize, right: usize, substitutions: &mut [ShapePair; >..]) -> Result<(), wasm.Error> {
+    var queue: [ShapePair; >..] = []
+    queue.push(ShapePair { left: left, right: right })
+    var next: usize = 0
+    while next < queue.len() {
+        let pair = queue[next]
+        next += 1
+        if pair.left == pair.right { continue }
+        if pair.left == NONE || pair.right == NONE { return Err(wasm.Error.Signature) }
+        let a = g.shapes[pair.left]
+        let d = g.shapes[pair.right]
+        if a.tag != d.tag || a.end - a.start != d.end - d.start { return Err(wasm.Error.Signature) }
+        if a.tag == 0x3f || a.tag == 0x68 || a.tag == 0x69 {
+            // An abstract resource in an imported interface binds once
+            // for the entire interface, including nested function shapes.
+            let def = g.resources[a.result]
+            if def.scope != NONE || def.iface.end != 0 {
+                if a.result != d.result { return Err(wasm.Error.Signature) }
+            } else {
+                var known = false
+                for binding in substitutions {
+                    if binding.left == a.result {
+                        if binding.right != d.result { return Err(wasm.Error.Signature) }
+                        known = true
+                        break
+                    }
+                }
+                if !known { substitutions.push(ShapePair { left: a.result, right: d.result }) }
+            }
+            continue
+        }
+        if queue.len() + a.end - a.start + 1 > LINK_LIMIT { return Err(wasm.Error.Limit) }
+        if a.tag == 0x40 { queue.push(ShapePair { left: a.result, right: d.result }) }
+        for i in 0..a.end - a.start {
+            let first = a.start + i
+            let second = d.start + i
+            if !str.eq(part(b, g.labels[first]), part(b, g.labels[second])) { return Err(wasm.Error.Signature) }
+            queue.push(ShapePair { left: g.parts[first], right: g.parts[second] })
+        }
+    }
+    Ok(())
+}
+fn check_bound(g: &Plan, b: &[u8], bound: Named, id: usize) -> Result<(), wasm.Error> {
+    var substitutions: [ShapePair; >..] = []
+    if bound.kind == C_FUNC {
+        let ty = g.lifts[id].ty
+        return compare_shape(g, b, bound.index, ty, &mut substitutions)
+    } else if bound.kind == C_TYPE { return compare_shape(g, b, bound.index, id, &mut substitutions) } else if bound.kind == C_INSTANCE {
+        var queue: [ShapePair; >..] = []
+        queue.push(ShapePair { left: g.shapes[bound.index].result, right: id })
+        var next: usize = 0
+        while next < queue.len() {
+            let pair = queue[next]
+            next += 1
+            if pair.left == pair.right { continue }
+            var field = g.interfaces[pair.left].head
+            while field != NONE {
+                let item = g.members[field].item
+                let actual = required(g, b, pair.right, part(b, item.name), item.kind)?
+                if item.kind == C_FUNC {
+                    compare_shape(g, b, g.lifts[item.index].ty, g.lifts[actual].ty, &mut substitutions)?
+                } else if item.kind == C_TYPE {
+                    compare_shape(g, b, item.index, actual, &mut substitutions)?
+                } else if item.kind == C_INSTANCE {
+                    if queue.len() >= LINK_LIMIT { return Err(wasm.Error.Limit) }
+                    queue.push(ShapePair { left: item.index, right: actual })
+                }
+                field = g.members[field].next
+            }
+        }
+    }
+    Ok(())
+}

@@ -32,11 +32,6 @@ fn number(r: &mut Cursor) -> Result<usize, wasm.Error> {
     }
     Err(wasm.Error.Invalid)
 }
-fn ref_index(r: &mut Cursor, n: usize) -> Result<usize, wasm.Error> {
-    let i = number(r)?
-    if i >= n { return Err(wasm.Error.Invalid) }
-    Ok(i)
-}
 fn blob(r: &mut Cursor) -> Result<Span, wasm.Error> {
     let n = number(r)?
     if n > r.end - r.pos { return Err(wasm.Error.Invalid) }
@@ -50,8 +45,20 @@ fn symbol(r: &mut Cursor) -> Result<Span, wasm.Error> {
     Ok(s)
 }
 fn external(r: &mut Cursor) -> Result<Span, wasm.Error> {
-    if octet(r)? > 1 { return Err(wasm.Error.Unsupported) }
-    symbol(r)
+    let tag = octet(r)?
+    if tag > 2 { return Err(wasm.Error.Unsupported) }
+    let label = symbol(r)?
+    if tag == 2 {
+        var seen: usize = 0
+        let n = arity(r)?
+        for _ in 0..n {
+            let kind = octet(r)?
+            if kind > 2 || (seen & (1 << kind)) != 0 { return Err(wasm.Error.Invalid) }
+            seen = seen | (1 << kind)
+            _ = symbol(r)?
+        }
+    }
+    Ok(label)
 }
 fn arity(r: &mut Cursor) -> Result<usize, wasm.Error> {
     let n = number(r)?
@@ -63,187 +70,6 @@ fn optional(r: &mut Cursor) -> Result<bool, wasm.Error> {
     if tag > 1 { return Err(wasm.Error.Invalid) }
     Ok(tag == 1)
 }
-fn skip_external_type(r: &mut Cursor) -> Result<(), wasm.Error> {
-    let kind = octet(r)?
-    if kind == 3 && optional(r)? { return Ok(()) }
-    if kind == 0 { expect_byte(r, 17)? }
-    if kind > 5 || kind == 2 { return Err(wasm.Error.Unsupported) }
-    _ = number(r)?
-    Ok(())
-}
-// Consume value, function and interface type declarations. Reject
-// asynchronous and extended forms that this synchronous ABI cannot run.
-#[recursive(max_depth = 32)]
-fn component_type(r: &mut Cursor, depth: usize) -> Result<u8, wasm.Error> {
-    if depth >= 24 { return Err(wasm.Error.Limit) }
-    let t = octet(r)?
-    if t >= 0x73 && t <= 0x7f { return Ok(t) }
-    if t == 0x42 || t == 0x41 {
-        let n = arity(r)?
-        for _ in 0..n {
-            let tag = octet(r)?
-            if tag == 1 { _ = component_type(r, depth + 1)? } else if tag == 2 {
-                let kind = octet(r)?
-                if kind == 0 { _ = octet(r)? }
-                let origin = octet(r)?
-                _ = number(r)?
-                if origin == 2 { _ = number(r)? } else if origin < 2 { _ = symbol(r)? } else { return Err(wasm.Error.Invalid) }
-            } else if tag == 4 || (tag == 3 && t == 0x41) { _ = external(r)?; skip_external_type(r)? } else { return Err(wasm.Error.Unsupported) }
-        }
-    } else if t == 0x40 || (t >= 0x6d && t <= 0x6f) || t == 0x71 || t == 0x72 {
-        let n = arity(r)?
-        for _ in 0..n {
-            if t != 0x6f { _ = symbol(r)? }
-            if t == 0x71 { if optional(r)? { _ = number(r)? }; expect_byte(r, 0)? } else if t != 0x6d && t != 0x6e { _ = number(r)? }
-        }
-        if t == 0x40 {
-            if optional(r)? { expect_byte(r, 0)? } else { _ = number(r)? }
-        }
-    } else if t == 0x70 || t == 0x6b || t == 0x69 || t == 0x68 { _ = number(r)? } else if t == 0x6a {
-        if optional(r)? { _ = number(r)? }
-        if optional(r)? { _ = number(r)? }
-    } else if t == 0x3f { expect_byte(r, 0x7f)?; if optional(r)? { _ = number(r)? } } else { return Err(wasm.Error.Unsupported) }
-    Ok(t)
-}
-
-struct Link { name: Span, iface: Span, owner: usize, encoding: u8, alloc: Span, mem: Span, post: Span, drop: bool }
-const UNBOUND_LINK: Link = Link { name: EMPTY, iface: EMPTY, owner: NONE, encoding: 0, alloc: EMPTY, mem: EMPTY, post: EMPTY, drop: false }
-struct Instance { module: usize, start: usize, end: usize }
-struct Named { name: Span, index: usize, kind: u8 }
-struct Plan {
-    modules: [Span; >..], instances: [Instance; >..], fields: [Named; >..],
-    funcs: [Link; >..], memories: [Link; >..], types: [Link; >..],
-    interfaces: [Link; >..], lifts: [Link; >..], wrappers: [Span; >..], run: Link, proxy: bool,
-}
-fn plan() -> Plan {
-    Plan { modules: [], instances: [], fields: [], funcs: [], memories: [], types: [], interfaces: [], lifts: [], wrappers: [], run: UNBOUND_LINK, proxy: false }
-}
-fn core_instance(g: &mut Plan, r: &mut Cursor) -> Result<(), wasm.Error> {
-    let inline = optional(r)?
-    let module = if inline { NONE } else { ref_index(r, g.modules.len())? }
-    let start = g.fields.len()
-    let n = arity(r)?
-    if n + start > LINK_LIMIT { return Err(wasm.Error.Limit) }
-    for _ in 0..n {
-        let name = symbol(r)?
-        let kind = octet(r)?
-        let i = number(r)?
-        if !inline {
-            if kind != 18 || i >= g.instances.len() { return Err(wasm.Error.Invalid) }
-        } else if (kind == 0 && i >= g.funcs.len()) || (kind == 2 && i >= g.memories.len()) || kind > 4 { return Err(wasm.Error.Invalid) }
-        g.fields.push(Named { name: name, index: i, kind: kind })
-    }
-    g.instances.push(Instance { module: module, start: start, end: g.fields.len() })
-    Ok(())
-}
-fn alias_entry(g: &mut Plan, r: &mut Cursor) -> Result<(), wasm.Error> {
-    let kind = octet(r)?
-    if kind == 0 {
-        let sort = octet(r)?
-        expect_byte(r, 1)?
-        let i = ref_index(r, g.instances.len())?
-        let target = Link { name: symbol(r)?, owner: i, ..UNBOUND_LINK }
-        if sort == 0 { g.funcs.push(target) } else if sort == 2 { g.memories.push(target) } else if sort != 1 && sort != 3 { return Err(wasm.Error.Unsupported) }
-    } else {
-        expect_byte(r, 0)?
-        let item = g.interfaces[ref_index(r, g.interfaces.len())?]
-        let n = symbol(r)?
-        let target = Link { name: n, iface: item.iface, ..UNBOUND_LINK }
-        if kind == 1 { g.lifts.push(target) } else if kind == 3 { g.types.push(target) } else { return Err(wasm.Error.Unsupported) }
-    }
-    Ok(())
-}
-fn canon(g: &mut Plan, r: &mut Cursor) -> Result<(), wasm.Error> {
-    let form = octet(r)?
-    if form == 3 {
-        let t = g.types[ref_index(r, g.types.len())?]
-        if t.iface.end == 0 { return Err(wasm.Error.Unsupported) }
-        g.funcs.push(Link { drop: true, ..t })
-        return Ok(())
-    }
-    if form > 1 { return Err(wasm.Error.Unsupported) }
-    expect_byte(r, 0)?
-    var target = if form == 0 { g.funcs[ref_index(r, g.funcs.len())?] } else { g.lifts[ref_index(r, g.lifts.len())?] }
-    if (form == 0 && target.owner == NONE) || (form == 1 && target.iface.end == 0) { return Err(wasm.Error.Unsupported) }
-    let n = arity(r)?
-    var seen: usize = 0
-    for _ in 0..n {
-        let opt = octet(r)?
-        if opt > 5 { return Err(wasm.Error.Unsupported) }
-        if (seen & (1 << opt)) != 0 || (opt < 3 && seen & 7 != 0) { return Err(wasm.Error.Invalid) }
-        seen = seen | (1 << opt)
-        if opt < 3 { target.encoding = opt } else {
-            if form == 1 && opt == 5 { return Err(wasm.Error.Invalid) }
-            let source = if opt == 3 { g.memories[ref_index(r, g.memories.len())?] } else { g.funcs[ref_index(r, g.funcs.len())?] }
-            if source.owner == NONE || (target.owner != NONE && source.owner != target.owner) { return Err(wasm.Error.Unsupported) }
-            target.owner = source.owner
-            if opt == 3 { target.mem = source.name } else if opt == 4 { target.alloc = source.name } else { target.post = source.name }
-        }
-    }
-    if form == 0 {
-        _ = ref_index(r, g.types.len())?
-        g.lifts.push(target)
-    } else { g.funcs.push(target) }
-    Ok(())
-}
-
-// wit-component wraps the lifted run function in a nested component
-// which imports it, ascribes its public type and exports it as "run".
-fn wrapper(b: &[u8], s: Span, proxy: bool) -> Result<Span, wasm.Error> {
-    if !str.starts_with(part(b, s), COMPONENT_HEADER) { return Err(wasm.Error.Invalid) }
-    var r = Cursor { data: b, pos: s.start + 8, end: s.end }
-    var source = EMPTY
-    var run = false
-    while r.pos < r.end {
-        let id = octet(&mut r)?
-        let sec = blob(&mut r)?
-        var q = Cursor { data: b, pos: sec.start, end: sec.end }
-        if id == 0 { _ = symbol(&mut q)?; continue }
-        let n = arity(&mut q)?
-        for _ in 0..n {
-            if id == 7 { _ = component_type(&mut q, 0)? } else if id == 10 {
-                let label = external(&mut q)?
-                let kind = octet(&mut q)?
-                if kind == 3 {
-                    if !optional(&mut q)? { _ = number(&mut q)? }
-                } else if kind == 1 && source.end == 0 {
-                    source = label
-                    _ = number(&mut q)?
-                } else { return Err(wasm.Error.Unsupported) }
-            } else if id == 11 {
-                let label = part(b, external(&mut q)?)
-                let kind = octet(&mut q)?
-                let idx = number(&mut q)?
-                if optional(&mut q)? { skip_external_type(&mut q)? }
-                if kind == 3 { continue }
-                if kind != 1 || idx != 0 || !str.eq(label, if proxy { "handle" } else { "run" }) { return Err(wasm.Error.Unsupported) }
-                run = true
-            } else { return Err(wasm.Error.Unsupported) }
-        }
-        if q.pos != q.end { return Err(wasm.Error.Invalid) }
-    }
-    if source.end == 0 || !run { return Err(wasm.Error.MissingExport) }
-    Ok(source)
-}
-fn component_instance(g: &mut Plan, r: &mut Cursor) -> Result<(), wasm.Error> {
-    let inline = optional(r)?
-    let source = if inline { EMPTY } else { g.wrappers[ref_index(r, g.wrappers.len())?] }
-    let n = arity(r)?
-    var target = UNBOUND_LINK
-    for _ in 0..n {
-        let name = if inline { external(r)? } else { symbol(r)? }
-        let kind = octet(r)?
-        if kind == 3 { _ = ref_index(r, g.types.len())?; continue }
-        if kind != 1 { return Err(wasm.Error.Unsupported) }
-        let i = ref_index(r, g.lifts.len())?
-        if (inline && str.eq(part(r.data, name), if g.proxy { "handle" } else { "run" })) || (!inline && str.eq(part(r.data, name), part(r.data, source))) {
-            target = g.lifts[i]
-        }
-    }
-    g.interfaces.push(target)
-    Ok(())
-}
-
 fn p2_iface(name: &[u8]) -> Result<&[u8], wasm.Error> {
     if !str.starts_with(name, "wasi:") { return Err(wasm.Error.MissingImport) }
     let end = match str.find(name, 64) { Some(i) => i, None => return Err(wasm.Error.MissingImport) }
@@ -251,47 +77,215 @@ fn p2_iface(name: &[u8]) -> Result<&[u8], wasm.Error> {
     for x in &name[end + 5..name.len()] { if x < 48 || x > 57 { return Err(wasm.Error.MissingImport) } }
     Ok(&name[5..end])
 }
-fn component_plan(g: &mut Plan, b: &[u8]) -> Result<(), wasm.Error> {
-    var r = Cursor { data: b, pos: 8, end: b.len() }
-    var budget = LINK_LIMIT
-    while r.pos < r.end {
-        let id = octet(&mut r)?
-        let sec = blob(&mut r)?
-        var q = Cursor { data: b, pos: sec.start, end: sec.end }
-        if id == 0 { _ = symbol(&mut q)?; continue }
-        if budget == 0 { return Err(wasm.Error.Limit) }
-        budget -= 1
-        if id == 1 {
-            if !str.starts_with(part(b, sec), CORE_HEADER) { return Err(wasm.Error.Invalid) }
-            g.modules.push(sec)
-            continue
-        }
-        if id == 4 { g.wrappers.push(wrapper(b, sec, g.proxy)?); continue }
-        let n = arity(&mut q)?
-        if n > budget { return Err(wasm.Error.Limit) }
-        budget -= n
-        for _ in 0..n {
-            if id == 2 { core_instance(g, &mut q)? } else if id == 5 { component_instance(g, &mut q)? } else if id == 6 { alias_entry(g, &mut q)? } else if id == 7 { _ = component_type(&mut q, 0)?; g.types.push(UNBOUND_LINK) } else if id == 8 { canon(g, &mut q)? } else if id == 10 {
-                let field = external(&mut q)?
-                _ = p2_iface(part(b, field))?
-                expect_byte(&mut q, 5)?
-                _ = ref_index(&mut q, g.types.len())?
-                g.interfaces.push(Link { iface: field, ..UNBOUND_LINK })
-            } else if id == 11 {
-                let field = external(&mut q)?
-                let iface = p2_iface(part(b, field))?
-                expect_byte(&mut q, 5)?
-                let item = g.interfaces[ref_index(&mut q, g.interfaces.len())?]
-                if optional(&mut q)? { skip_external_type(&mut q)? }
-                if str.eq(iface, if g.proxy { "http/incoming-handler" } else { "cli/run" }) {
-                    if g.run.owner != NONE { return Err(wasm.Error.Invalid) }
-                    g.run = item
-                }
-                g.interfaces.push(item)
-            } else { return Err(wasm.Error.Unsupported) }
-        }
-        if q.pos != q.end { return Err(wasm.Error.Invalid) }
-    }
-    if g.run.owner == NONE || g.instances[g.run.owner].module == NONE { return Err(wasm.Error.MissingExport) }
+
+// Runtime indices always point into the flattened plan. A local index in
+// a binary must first be resolved in its lexical scope and sort.
+struct Link {
+    name: Span, iface: Span, owner: usize, encoding: u8, alloc: Span, mem: Span, post: Span, drop: bool,
+    lift: usize, ty: usize, mem_owner: usize, alloc_owner: usize, post_owner: usize,
+    resource: u8, resource_id: usize, scope: usize,
+}
+const UNBOUND_LINK: Link = Link { name: EMPTY, iface: EMPTY, owner: NONE, encoding: 0, alloc: EMPTY, mem: EMPTY, post: EMPTY, drop: false,
+    lift: NONE, ty: NONE, mem_owner: NONE, alloc_owner: NONE, post_owner: NONE, resource: 0, resource_id: NONE, scope: NONE }
+struct Instance { module: usize, start: usize, end: usize }
+struct Named { name: Span, index: usize, kind: u8 }
+struct Start { before: usize, target: Link }
+struct ResourceDef { scope: usize, dtor: usize, iface: Span, name: Span }
+struct Shape { tag: u8, start: usize, end: usize, result: usize }
+struct Definition { source: Span, parent: usize, contract: usize }
+struct Interface { head: usize, wasi: Span, count: usize }
+struct Member { item: Named, next: usize }
+struct Scope { parent: usize, heads: [usize; 19], inputs: usize, outputs: usize, imported: usize, started: bool, imports: usize }
+struct Mapping { depth: usize, jumps: [usize; 15], index: usize }
+struct Plan {
+    modules: [Span; >..], instances: [Instance; >..], fields: [Named; >..],
+    funcs: [Link; >..], memories: [Link; >..], tables: [Link; >..], globals: [Link; >..],
+    lifts: [Link; >..], run: Link, proxy: bool,
+    scopes: [Scope; >..], maps: [Mapping; >..], definitions: [Definition; >..], interfaces: [Interface; >..], members: [Member; >..],
+    resources: [ResourceDef; >..], starts: [Start; >..], shapes: [Shape; >..], parts: [usize; >..], labels: [Span; >..],
+    provisions: [Named; >..], budget: usize, bytes_left: usize,
+}
+fn plan() -> Plan {
+    Plan { modules: [], instances: [], fields: [], funcs: [], memories: [], tables: [], globals: [], lifts: [], run: UNBOUND_LINK, proxy: false,
+        scopes: [], maps: [], definitions: [], interfaces: [], members: [], resources: [], starts: [], shapes: [], parts: [], labels: [], provisions: [], budget: LINK_LIMIT, bytes_left: 4 * wasm.MAX_MODULE_BYTES }
+}
+const C_FUNC: u8 = 5
+const C_TYPE: u8 = 7
+const C_COMPONENT: u8 = 8
+const C_INSTANCE: u8 = 9
+const CORE_TYPE: u8 = 16
+const CORE_MODULE: u8 = 17
+const CORE_INSTANCE: u8 = 18
+fn sort_kind(r: &mut Cursor) -> Result<u8, wasm.Error> {
+    let s = octet(r)?
+    if s == 0 {
+        let k = octet(r)?
+        if k <= 3 || (k >= 16 && k <= 18) { return Ok(k) }
+    } else if s == 1 || (s >= 3 && s <= 5) { return Ok(s + 4) }
+    Err(wasm.Error.Unsupported)
+}
+fn spend_graph(g: &mut Plan, n: usize) -> Result<(), wasm.Error> {
+    if n > g.budget { return Err(wasm.Error.Limit) }
+    g.budget -= n
     Ok(())
+}
+fn new_interface(g: &mut Plan, wasi: Span) -> usize {
+    let id = g.interfaces.len()
+    g.interfaces.push(Interface { head: NONE, count: 0, wasi: wasi })
+    id
+}
+fn new_scope(g: &mut Plan, parent: usize, inputs: usize) -> usize {
+    let id = g.scopes.len()
+    let outputs = new_interface(g, EMPTY)
+    let imports = new_interface(g, EMPTY)
+    g.scopes.push(Scope { parent: parent, heads: [0; 19], inputs: inputs, outputs: outputs, imported: 0, started: false, imports: imports })
+    id
+}
+
+// Persistent per-sort stacks make an outer alias see the declarations
+// visible when the component was defined, including after its parent has
+// returned. Binary jumps bound lookup cost even for large index spaces.
+fn declare(g: &mut Plan, scope: usize, k: u8, index: usize) -> Result<(), wasm.Error> {
+    if g.maps.len() >= LINK_LIMIT { return Err(wasm.Error.Limit) }
+    let head = g.scopes[scope].heads[k as usize]
+    var m = Mapping { depth: 0, jumps: [0; 15], index: index }
+    if head != 0 {
+        m.depth = g.maps[head - 1].depth + 1
+        m.jumps[0] = head
+        for i in 1..15 {
+            let prev = m.jumps[i - 1]
+            if prev == 0 { break }
+            m.jumps[i] = g.maps[prev - 1].jumps[i - 1]
+        }
+    }
+    g.maps.push(m)
+    g.scopes[scope].heads[k as usize] = g.maps.len()
+    Ok(())
+}
+fn local_id(g: &Plan, scope: usize, k: u8, index: usize) -> Result<usize, wasm.Error> {
+    var h = g.scopes[scope].heads[k as usize]
+    if h == 0 || index > g.maps[h - 1].depth { return Err(wasm.Error.Invalid) }
+    var distance = g.maps[h - 1].depth - index
+    var i: usize = 0
+    while distance != 0 {
+        if distance & 1 != 0 { h = g.maps[h - 1].jumps[i] }
+        i += 1
+        distance = distance >> 1
+    }
+    Ok(g.maps[h - 1].index)
+}
+fn read_id(g: &Plan, scope: usize, r: &mut Cursor, k: u8) -> Result<usize, wasm.Error> {
+    local_id(g, scope, k, number(r)?)
+}
+fn member(g: &Plan, b: &[u8], iface: usize, name: &[u8]) -> Option<Named> {
+    if iface >= g.interfaces.len() { return None }
+    var i = g.interfaces[iface].head
+    while i != NONE {
+        let m = g.members[i]
+        if str.eq(name, part(b, m.item.name)) { return Some(m.item) }
+        i = m.next
+    }
+    None
+}
+fn add_member(g: &mut Plan, b: &[u8], iface: usize, item: Named) -> Result<(), wasm.Error> {
+    if member(g, b, iface, part(b, item.name)).is_some() { return Err(wasm.Error.Invalid) }
+    let next = g.interfaces[iface].head
+    g.interfaces[iface].head = g.members.len()
+    g.interfaces[iface].count += 1
+    g.members.push(Member { item: item, next: next })
+    Ok(())
+}
+fn required(g: &Plan, b: &[u8], iface: usize, name: &[u8], kind: u8) -> Result<usize, wasm.Error> {
+    let m = match member(g, b, iface, name) { Some(v) => v, None => return Err(wasm.Error.MissingImport) }
+    if m.kind != kind { return Err(wasm.Error.Signature) }
+    Ok(m.index)
+}
+fn export_link(g: &Plan, b: &[u8], iface: usize, name: &[u8]) -> Result<Link, wasm.Error> {
+    if let Some(item) = member(g, b, iface, name) {
+        if item.kind != C_FUNC { return Err(wasm.Error.Signature) }
+        return Ok(g.lifts[item.index])
+    }
+    Err(wasm.Error.MissingExport)
+}
+fn export_instance(g: &Plan, b: &[u8], iface: usize, name: &[u8]) -> Result<usize, wasm.Error> {
+    if name.len() == 0 && iface < g.interfaces.len() { return Ok(iface) }
+    if let Some(item) = member(g, b, iface, name) {
+        if item.kind != C_INSTANCE { return Err(wasm.Error.Signature) }
+        return Ok(item.index)
+    }
+    Err(wasm.Error.MissingExport)
+}
+fn provision(g: &mut Plan, name: Span, iface: usize) -> Result<(), wasm.Error> {
+    if iface >= g.interfaces.len() { return Err(wasm.Error.State) }
+    if g.provisions.len() >= LINK_LIMIT { return Err(wasm.Error.Limit) }
+    g.provisions.push(Named { name: name, index: iface, kind: C_INSTANCE })
+    Ok(())
+}
+
+fn core_field(g: &Plan, b: &[u8], group: usize, name: &[u8], kind: u8) -> Result<usize, wasm.Error> {
+    if group >= g.instances.len() { return Err(wasm.Error.Invalid) }
+    let row = g.instances[group]
+    for j in row.start..row.end {
+        let item = g.fields[j]
+        if str.eq(part(b, item.name), name) {
+            if item.kind != kind { return Err(wasm.Error.Signature) }
+            return Ok(item.index)
+        }
+    }
+    Err(wasm.Error.MissingImport)
+}
+fn core_item(g: &Plan, k: u8, i: usize) -> Result<Link, wasm.Error> {
+    match k {
+        0 => Ok(g.funcs[i]), 1 => Ok(g.tables[i]), 2 => Ok(g.memories[i]), 3 => Ok(g.globals[i]),
+        _ => Err(wasm.Error.Unsupported),
+    }
+}
+fn core_binding(g: &Plan, b: &[u8], instance: usize, module: &[u8], name: &[u8], kind: u8) -> Result<Link, wasm.Error> {
+    let owner = core_field(g, b, instance, module, CORE_INSTANCE)?
+    if g.instances[owner].module == NONE { return core_item(g, kind, core_field(g, b, owner, name, kind)?) }
+    core_export(g, b, owner, name, kind)
+}
+fn core_export(g: &Plan, b: &[u8], owner: usize, name: &[u8], kind: u8) -> Result<Link, wasm.Error> {
+    // An entire core instance can be passed as a namespace. Resolve its
+    // export name against the immutable source rather than fabricating a span.
+    let src = g.modules[g.instances[owner].module]
+    var r = Cursor { data: b, pos: src.start + 8, end: src.end }
+    while r.pos < r.end {
+        let tag = octet(&mut r)?
+        let sec = blob(&mut r)?
+        if tag != 7 { continue }
+        var q = Cursor { data: b, pos: sec.start, end: sec.end }
+        let n = arity(&mut q)?
+        for _ in 0..n {
+            let field = symbol(&mut q)?
+            let sort = octet(&mut q)?
+            _ = number(&mut q)?
+            if str.eq(name, part(b, field)) {
+                if sort != kind { return Err(wasm.Error.Signature) }
+                return Ok(Link { owner: owner, name: field, ..UNBOUND_LINK })
+            }
+        }
+        break
+    }
+    Err(wasm.Error.MissingImport)
+}
+fn core_instance(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
+    let inline = optional(r)?
+    let module = if inline { NONE } else { read_id(g, scope, r, CORE_MODULE)? }
+    let start = g.fields.len()
+    let n = arity(r)?
+    spend_graph(g, n)?
+    for _ in 0..n {
+        let name = symbol(r)?
+        let kind = octet(r)?
+        if (inline && kind > 3) || (!inline && kind != CORE_INSTANCE) { return Err(wasm.Error.Unsupported) }
+        for j in start..g.fields.len() {
+            if str.eq(part(r.data, g.fields[j].name), part(r.data, name)) { return Err(wasm.Error.Invalid) }
+        }
+        let i = read_id(g, scope, r, kind)?
+        g.fields.push(Named { name: name, index: i, kind: kind })
+    }
+    let id = g.instances.len()
+    g.instances.push(Instance { module: module, start: start, end: g.fields.len() })
+    declare(g, scope, CORE_INSTANCE, id)
 }

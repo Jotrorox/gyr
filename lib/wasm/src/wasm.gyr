@@ -71,6 +71,10 @@ struct Op { code: u8, mem: usize, arg: u64, hi: u64, target: usize }
 struct Frame { base: usize, label: usize, pc: usize, results: usize }
 struct Label { base: usize, dest: usize, keep: usize }
 struct Segment { start: usize, size: usize }
+// During staged linking only, active segments retain their destination
+// until every memory declaration and initializer has been checked.
+struct DataSegment { start: usize, size: usize, memory: usize, offset: usize }
+const DROPPED: DataSegment = DataSegment { start: 0, size: 0, memory: MAX_MEMORIES, offset: 0 }
 pub struct VM {
     limits: Limits,
     used: bool, ready: bool, busy: bool,
@@ -79,6 +83,8 @@ pub struct VM {
     funcs: [Function; >..],
     globals: [Global; >..], global_entries: [GlobalEntry; >..<], globals_active: bool, shared_globals: bool, global_identity: u64,
     exports: [Export; >..],
+    instances: [Namespace; >..], selected: usize,
+    linking: bool, grants: [Grant; >..], link_memories: [usize; ..MAX_MEMORIES],
     imports: usize, expanded_locals: usize,
     start: Option<usize>,
     shared_memory: bool, team: usize, allow_shared_import: bool,
@@ -87,7 +93,7 @@ pub struct VM {
     pending_types: usize, ref_owner: u64, ref_types: [usize; ..REF_TYPES],
     tables: [Table; ..MAX_TABLES], table: [usize; >..],
     elems: [Elem; >..], elem_data: [usize; >..], table_imports: [TableGrant; ..MAX_TABLES],
-    data_count: usize, data: [u8; >..], segments: [Segment; >..],
+    data_count: usize, data: [u8; >..], segments: [DataSegment; >..],
     ops: [Op; >..], branches: [usize; >..],
     fuel: u64,
     frames: [Frame; >..<], labels: [Label; >..<], values: [Slot; >..<],
@@ -96,6 +102,7 @@ pub struct VM {
 // An empty instance. Allocate a fresh VM for every independent guest.
 pub fn create() -> VM {
     VM { limits: DEFAULT_LIMITS, used: false, ready: false, busy: false,
+        instances: [], selected: 0, linking: false, grants: [], link_memories: [],
         suspend: false, awaiting: 0, resume_pc: 0,
         signatures: [], funcs: [], globals: [], global_entries: [], globals_active: false, shared_globals: false, global_identity: 0, exports: [], imports: 0, expanded_locals: 0, start: None,
         shared_memory: false, team: 0, allow_shared_import: false,
@@ -180,6 +187,7 @@ fn dispatch(m: &mut VM, name: &[u8], args: &[Value], handler: fn(&mut Callback) 
 }
 
 fn lookup(m: &VM, name: &[u8], kind: u8) -> Result<usize, Error> {
+    if m.instances.len() != 0 { return instance_export(m, m.selected, name, kind) }
     for e in m.exports {
         if e.kind == kind && str.eq(&e.name, name) { return Ok(e.index) }
     }

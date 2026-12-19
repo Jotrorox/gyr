@@ -1,36 +1,36 @@
-flash 2328 of 2097152 bytes, ram 124 of 270328 bytes (+8 reserved), stack 72 bytes from 0x20041ff8
-core 0   flash 1360 bytes, ram 64 bytes, stack 72 bytes from 0x20041ff8
+flash 2324 of 2097152 bytes, ram 108 of 270328 bytes (+8 reserved), stack 88 bytes from 0x20041ff8
+core 0   flash 1356 bytes, ram 48 bytes, stack 88 bytes from 0x20041ff8
 core 1   flash 456 bytes, ram 32 bytes, stack 36 bytes from 0x20041000
 shared   flash 512 bytes (startup, runtime, vectors, functions both call), ram 28 bytes (statics both use)
    size  addr        function
-    584  0x100001b4  exec.full.run
-    444  0x10000500  hal.gpio.output
-    376  0x10000704  core1.exec.micro.run
+    580  0x100001b4  exec.full.run
+    444  0x100004fc  hal.gpio.output
+    376  0x10000700  core1.exec.micro.run
     256  0x10000000  __boot2
-    148  0x100003fc  hal.devices.rp2040.clock_init
+    148  0x100003f8  hal.devices.rp2040.clock_init
     132  0x10000100  (vectors)
-    112  0x10000490  hal.devices.rp2040.core_launch
-     72  0x100006bc  sync.wake.woken
-     64  0x100008c4  __trap
+    112  0x1000048c  hal.devices.rp2040.core_launch
+     72  0x100006b8  sync.wake.woken
+     64  0x100008c0  __trap
      48  0x10000184  __reset
-     40  0x1000087c  core1.hal.timer.tick.alarm
-     32  0x100008a4  core1.sync.wake.woken
-      8  0x1000090e  __core1
-      4  0x10000908  __trap_overflow
-      4  0x10000904  __trap_shift
-      2  0x1000090c  __bad_interrupt
+     40  0x10000878  core1.hal.timer.tick.alarm
+     32  0x100008a0  core1.sync.wake.woken
+      8  0x1000090a  __core1
+      4  0x10000904  __trap_overflow
+      4  0x10000900  __trap_shift
+      2  0x10000908  __bad_interrupt
    size  addr        static
      28  0x20000000  @samples (ram .bss)
-     24  0x2000002c  @main.slots (ram .bss)
-     20  0x20000044  @show.slots (ram .bss)
-     12  0x20000070  @core.1.slots (ram .bss)
+     16  0x2000002c  @main.slots (ram .bss)
+     12  0x20000060  @core.1.slots (ram .bss)
+     12  0x2000003c  @show.slots (ram .bss)
       8  0x2000001c  @GOT (ram .bss)
       4  0x20000028  @sync.wake.W (ram .bss)
       1  0x20000024  @exec.event.CURRENT (ram .bss)
-      1  0x20000060  @exec.event.changes (ram .bss)
-      1  0x2000006c  @exec.event.ready_not (ram .bss)
-      1  0x20000068  @exec.event.round (ram .bss)
-      1  0x20000064  @exec.event.ticks (ram .bss)
-      1  0x2000005c  @exec.event.woken (ram .bss)
-      1  0x20000058  @exec.ready (ram .bss)
+      1  0x20000050  @exec.event.changes (ram .bss)
+      1  0x2000005c  @exec.event.ready_not (ram .bss)
+      1  0x20000058  @exec.event.round (ram .bss)
+      1  0x20000054  @exec.event.ticks (ram .bss)
+      1  0x2000004c  @exec.event.woken (ram .bss)
+      1  0x20000048  @exec.ready (ram .bss)
 --- exit 0

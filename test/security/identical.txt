@@ -40,12 +40,12 @@ c23cc4c6f9b099b72372852ac4bafa0a2b63a813a845ada263912c1e60a2e71c  test/security/
 56a4bacf3c1d839d530110201757f43551f6f797cd1699e37676d7278b005ee9  test/hw/selftest/baseline/src/main.gyr  rp2350
 c1f7ea22db74551e605254afb94c59d12e1c43725f7313544e643e3252672c65  test/hw/selftest/baseline/src/main.gyr  rp2040
 7784fc8d795023b76bddcff8af2310b32a7a1bc664fc2c1af976ec9d47c73f12  test/hw/selftest/ram/src/main.gyr  rp2350
-f141364cddf1baaa5262edd4816dbc8b97a42d0facb581ad98198f46d72dfa1d  test/hw/selftest/cores/src/main.gyr  rp2350
+76aed5f619b6e4dbbfe7a539cc84a307bc6441d9fb3157fa5a473c57b49da00d  test/hw/selftest/cores/src/main.gyr  rp2350
 82b7aa93a28d586c9d171fedc12e2aca56e434baf65c170c28bd7d60169f9998  test/hw/selftest/dma/src/main.gyr  rp2350
 120ea29ea44a2e2e78fbf64a95fad55692211cff8a8a354a716425ad57d0a279  test/hw/selftest/fpu/src/main.gyr  rp2350
 5b7512ff08ba921208b6911953c268706902dc2bf3d0b45567f24129ce3b0225  test/hw/selftest/exec/src/main.gyr  rp2040
-93a40d053a860ca4413d9573c24279bdcb374771dab43690fe004ade4e12707d  std/drivers/ws2812/examples/two_cores.gyr  rp2350
-a2703ef14f6bf40f65318b7d6c7709e818093b4d338462bec0dbae2d684204be  std/drivers/ws2812/examples/two_cores.gyr  rp2040
+c60b758f4340e59b94aa182b51bf6918d4a80fdf9ab8f3d0b42092bb3579b3b3  std/drivers/ws2812/examples/two_cores.gyr  rp2350
+0cca683f1e8432fe33ed05dc053ca6d7c55e0ad60faeadb81b42c2bffc552ad6  std/drivers/ws2812/examples/two_cores.gyr  rp2040
 5222ccf679ed10d88248ffa42ec2bebfeb63ce7622f65b83be043336e71e7f5e  test/hw/attiny85/heartbeat/src/main.gyr  attiny85
 74ed3cd469bb16d86844fc694ea25ad9056fa4cbae58e6368e371788818323bf  test/hw/atmega328p/heartbeat/src/main.gyr  atmega328p
 116057cf185e10e2cfb340efd4a5fbf3901bba26c65861c5c3654c0531809db4  std/drivers/sht40/examples/log_temp.gyr  attiny85
@@ -81,3 +81,9 @@ ad4bfd50172151a864938178b579cab7b2538b9a352b48e4a8df3b3268a0889a  test/thumb/kno
 # outer loop's counter in its bounds in an inner loop (docs/passes.md §5),
 # so an overflow check of a loop counter is gone from each (core_launch's
 # i += 1, among others); the guards play no part in it.
+#
+# 959017ad puts fresh expression temporaries that die before suspension
+# on the poll stack. This changes the cores self-test on RP2350 and the
+# WS2812 two-core example on RP2040 and RP2350. Rebuilding with just
+# src/async.c from the preceding revision reproduces all 33 old hashes.
+# Guard costs in bytes.txt are unchanged.

@@ -1,26 +1,26 @@
 stop      until
-time      10375201 cycles (69.168 ms), 1440253 executed, 0 asleep (0.000 us)
+time      10375200 cycles (69.168 ms), 1440324 executed, 0 asleep (0.000 us)
 boot      the boot ROM's start: the IMAGE_DEF at 0x100000fc, entered through the vector table at 0x10000000
 core 1    held
-stack     core 0: 176 bytes (lowest MSP 0x20081f48)
+stack     core 0: 184 bytes (lowest MSP 0x20081f40)
 exception core 0: 74 taken, 44 tail-chained, nested 2 deep
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
 timer     TIMER0: 4886 us counted, 20 alarms fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 profile     calls       min       max  function
-              27        98       204  0x10000308 exec.full.run_high
-              23        88     28209  0x100003b0 exec.full.run_mid
-               4        92        92  0x10000560 edge
-               1    588434    588434  0x10000610 hal.devices.rp2350.clock_init
-               2       128       158  0x100006c0 hal.gpio.output
-              27        20       157  0x10000860 exec.full.timer_queue_top
-               3        16        16  0x10000948 hal.gpio.banks_on
-               2        11        11  0x10000968 hal.gpio.function
-              20        26        26  0x1000097c exec.event.remove
-              21        12        12  0x100009dc exec.event.alarm
-              20        16        16  0x10000a04 hal.timer.tick.alarm
-               2        63        63  0x10000a24 exec.event.ready
+              27       100       206  0x10000308 exec.full.run_high
+              23        88     28209  0x100003b4 exec.full.run_mid
+               4        92        92  0x10000564 edge
+               1    588434    588434  0x10000614 hal.devices.rp2350.clock_init
+               2       128       158  0x100006c4 hal.gpio.output
+              27        20       157  0x10000864 exec.full.timer_queue_top
+               3        16        16  0x1000094c hal.gpio.banks_on
+               2        11        11  0x1000096c hal.gpio.function
+              20        26        26  0x10000980 exec.event.remove
+              21        12        12  0x100009e0 exec.event.alarm
+              20        16        16  0x10000a08 hal.timer.tick.alarm
+               2        63        63  0x10000a28 exec.event.ready
 expect    8 met
-bound     stack 248 bytes (gyr stack)
+bound     stack 256 bytes (gyr stack)
 timing    1 exact as computed, 0 differ; 11 data-dependent within their range, 0 outside
 --- exit 0

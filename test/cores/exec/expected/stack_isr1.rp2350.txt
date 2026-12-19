@@ -8,9 +8,10 @@ stack of isr IO_IRQ_BANK0 (vector 36): 36 bytes
 stack of isr IO_IRQ_BANK0 (vector 36, core 1): 36 bytes
      36  core.1.edge1    36 exception frame (4 of them realignment)
 worst case 48 bytes: main 12 + __bad_interrupt 36 (one interrupt level)
-stack of core 1: 0 bytes
+stack of core 1: 8 bytes
       0  __core1         no frame
-worst case of core 1 36 bytes: core 1 0 + its interrupt entries 36 (1 level)
+      8  core1.exec.full.run 8 locals
+worst case of core 1 44 bytes: core 1 8 + its interrupt entries 36 (1 level)
 core 0: 48 bytes, stack from 0x20082000 down to 0x20081fd0; the next core's stack at 0x20081000, 4048 bytes spare
-core 1: 36 bytes, stack from 0x20081000 down to 0x20080fdc; statics end at 0x20000038, 528292 bytes spare
+core 1: 44 bytes, stack from 0x20081000 down to 0x20080fd4; statics end at 0x20000028, 528300 bytes spare
 --- exit 0

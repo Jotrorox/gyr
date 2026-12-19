@@ -1,23 +1,23 @@
 stop      until (asleep, wfi)
-time      18000000 cycles (120.000 ms), 714797 executed, 8350318 asleep (55.668 ms)
+time      18000000 cycles (120.000 ms), 714783 executed, 8350458 asleep (55.669 ms)
 boot      the boot ROM's start: the IMAGE_DEF at 0x10000098, entered through the vector table at 0x10000000
 core 1    held
-stack     core 0: 56 bytes (lowest MSP 0x20081fc0)
+stack     core 0: 64 bytes (lowest MSP 0x20081fb8)
 exception core 0: 1 taken, 0 tail-chained, nested 1 deep
 clocks    clk_sys 150000000 Hz, clk_ref 12000000 Hz, clk_peri 150000000 Hz
 UART0     tx "\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00" (12 bytes), rx 0 bytes
-timer     TIMER0: 55718 us counted, 1 alarm fired
+timer     TIMER0: 55719 us counted, 1 alarm fired
 timer     TIMER1: 0 us counted, 0 alarms fired
 profile     calls       min       max  function
-               1    588434    588434  0x100005c0 hal.devices.rp2350.clock_init
-               2        16        16  0x1000068a hal.gpio.banks_on
-               2        52        52  0x100006ac exec.event.schedule
-               2        12        12  0x100006f0 exec.event.alarm
-               1        11        11  0x1000070c hal.timer.tick.alarm
-              12        10        10  0x1000075c hal.uart.write<115200>
+               1    588434    588434  0x100005b8 hal.devices.rp2350.clock_init
+               2        16        16  0x10000682 hal.gpio.banks_on
+               2        52        52  0x100006a4 exec.event.schedule
+               2        12        12  0x100006e8 exec.event.alarm
+               1        11        11  0x10000704 hal.timer.tick.alarm
+              12        10        10  0x10000754 hal.uart.write<115200>
 expect    1 met
-log       0.114312 info  produced 0 consumed 0 rejected 0 out of order 0
-log       0.115180 info  no item lost
-bound     stack 88 bytes (gyr stack)
+log       0.114311 info  produced 0 consumed 0 rejected 0 out of order 0
+log       0.115179 info  no item lost
+bound     stack 96 bytes (gyr stack)
 timing    1 exact as computed, 0 differ; 5 data-dependent within their range, 0 outside
 --- exit 0

@@ -2,8 +2,8 @@ stack of main: 0 bytes
       0  __reset         no frame
 stack of __bad_interrupt (unused vectors): 36 bytes
      36  __bad_interrupt 36 exception frame (4 of them realignment)
-stack of executor high (PENDSV, vector 13): 72 bytes
-     60  exec.full.run_high 36 exception frame (4 of them realignment), 24 pushed
+stack of executor high (PENDSV, vector 13): 80 bytes
+     68  exec.full.run_high 36 exception frame (4 of them realignment), 24 pushed, 8 locals
       8  exec.full.timer_queue_top 8 pushed
       4  exec.event.remove 4 pushed
 stack of isr TIMER_IRQ_0 (vector 15): 36 bytes
@@ -15,9 +15,9 @@ stack of executor mid (SPARE_IRQ_0, vector 41): 88 bytes
       4  exec.event.remove 4 pushed
 priorities (NVIC), the most urgent first: an entry is preempted only by those above it
   0x00    __bad_interrupt                      36 bytes,   36 with those above
-  0x40    executor high (PENDSV)               72 bytes,  108 with those above
-  0x80    executor mid (SPARE_IRQ_0)           88 bytes,  196 with those above
-  thread  main                                  0 bytes,  196 with those above
-worst case 196 bytes: main 0 + executor mid (SPARE_IRQ_0) 88 + executor high (PENDSV) 72 + __bad_interrupt 36 (3 priorities nested)
-stack from 0x20041ff8 down to 0x20041f34; statics end at 0x20000064, 270032 bytes spare
+  0x40    executor high (PENDSV)               80 bytes,  116 with those above
+  0x80    executor mid (SPARE_IRQ_0)           88 bytes,  204 with those above
+  thread  main                                  0 bytes,  204 with those above
+worst case 204 bytes: main 0 + executor mid (SPARE_IRQ_0) 88 + executor high (PENDSV) 80 + __bad_interrupt 36 (3 priorities nested)
+stack from 0x20041ff8 down to 0x20041f2c; statics end at 0x2000005c, 270032 bytes spare
 --- exit 0

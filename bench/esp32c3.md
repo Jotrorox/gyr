@@ -216,6 +216,15 @@ groups on Apple silicon, including 2,746 golden cases. Coverage was
 golden cases for async lifetimes. Separate Linux debugger checks used
 an AArch64 guest and x86-64 emulation.
 
+Moving temporary values out of the async state also changed code
+generation on the RP2040 and RP2350. Replacing just the async pass
+with its predecessor reproduced all 33 previous unguarded firmware
+hashes. The new pass changed three of those images. Guard costs stayed
+the same for all 15 fixtures. In a fresh 601-second RP2350 simulation,
+all 37,528 WS2812 frames arrived once and in order. Compared with the
+old trace, 2,345 timestamps moved one microsecond earlier and the rest
+were unchanged. The mean period was 16.013 ms.
+
 The simulator NIC served 256 successful responses across 64 connections,
 128 for each route. All 64 idle connections closed after 9,998–10,000 ms.
 The host client also passed against its stand-in. The BLE simulator

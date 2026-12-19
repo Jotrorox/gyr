@@ -1,6 +1,6 @@
-flash 3528 of 2097152 bytes, ram 352 of 270328 bytes (+8 reserved), stack 152 bytes from 0x20041ff8
+flash 3528 of 2097152 bytes, ram 300 of 270328 bytes (+8 reserved), stack 152 bytes from 0x20041ff8
 core 0   flash 1728 bytes, ram 56 bytes, stack 152 bytes from 0x20041ff8
-core 1   flash 1200 bytes, ram 188 bytes, stack 148 bytes from 0x20041000
+core 1   flash 1200 bytes, ram 136 bytes, stack 200 bytes from 0x20041000
 shared   flash 600 bytes (startup, runtime, vectors, functions both call), ram 108 bytes (statics both use)
    size  addr        function
    1160  0x100001c4  exec.full.run
@@ -28,8 +28,8 @@ shared   flash 600 bytes (startup, runtime, vectors, functions both call), ram 1
       4  0x10000d00  __trap_shift
       2  0x10000d3e  __bad_interrupt
    size  addr        static
-    164  0x200000b8  @core.1.slots (ram .bss)
     128  0x10000d48  @ws2812.image (flash)
+    112  0x200000b8  @core.1.slots (ram .bss)
     108  0x20000000  @frames (ram .bss)
      12  0x20000080  @animate.slots (ram .bss)
      12  0x20000094  @exec.tq_when (ram .bss)
@@ -40,7 +40,7 @@ shared   flash 600 bytes (startup, runtime, vectors, functions both call), ram 1
       3  0x2000008c  @console.slots (ram .bss)
       3  0x200000a0  @exec.tq_who (ram .bss)
       1  0x200000a4  @core1.exec.event.CURRENT (ram .bss)
-      1  0x2000015c  @core1.exec.ready (ram .bss)
+      1  0x20000128  @core1.exec.ready (ram .bss)
       1  0x2000006c  @exec.event.CURRENT (ram .bss)
       1  0x20000074  @exec.event.FIRED (ram .bss)
       1  0x20000078  @exec.event.QUEUED (ram .bss)

@@ -1,0 +1,10 @@
+// gyr: check --host linux-aarch64
+use std.mem
+
+fn main() {
+    let a = mem.empty<u32>()
+    let b = a
+    mem.release(b).unwrap()
+    // error@+1: 'a' is used after it moved into 'b', which holds it now; it is not there to use until 'b' gives it back
+    mem.release(a).unwrap()
+}

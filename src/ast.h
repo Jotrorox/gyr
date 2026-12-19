@@ -163,6 +163,7 @@ struct node {
 	uint16_t kind;
 	uint16_t flags;
 	uint16_t op;        /* token kind: operator, keyword or sub-kind */
+	uint8_t moved;      /* affine.c: this IDENT consumes its binding */
 	span sp;
 	span aux;           /* FN, EXTERN: extern ABI string; OPAQUE, PROGRAM, SHADER: the name token;
 			     * SH_BIND, SH_STAGE: the binding or stage word (docs/shader.md §2);

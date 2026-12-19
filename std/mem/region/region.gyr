@@ -1,0 +1,48 @@
+// Explicit, independently released anonymous memory on a host. Allocation
+// advances a cursor; it never relocates earlier allocations. Reset reuses
+// the whole mapping without clearing it.
+use hal.host
+use hal.host.Errno
+use os.sys
+
+pub affine struct Region {
+    addr: usize,
+    size: usize,
+    cursor: usize,
+}
+
+pub fn create(bytes: usize) -> Result<Region, Errno> {
+    if bytes == 0 { return Ok(Region { addr: 0, size: 0, cursor: 0 }) }
+    let addr = sys.map_anon(bytes)?
+    Ok(Region { addr: addr, size: bytes, cursor: 0 })
+}
+
+pub fn capacity(r: &Region) -> usize { r.size }
+pub fn used(r: &Region) -> usize { r.cursor }
+pub fn remaining(r: &Region) -> usize { r.size - r.cursor }
+
+// A failure leaves the cursor (including any alignment padding) alone.
+pub fn alloc<T>(r: &mut Region, count: usize) -> Result<&mut mapped [T], Errno> {
+    let alignment = host.plain_align<T>()
+    let stride = host.size_of<T>()
+    if count == 0 { return Ok(host.view_mut_as<T, Region>(r, 0, 0)) }
+    let start = r.addr + r.cursor
+    let pad = (alignment - start % alignment) % alignment
+    let room = remaining(r)
+    if pad > room || count > (room - pad) / stride {
+        return Err(Errno { code: sys.ENOMEM })
+    }
+    r.cursor += pad + count * stride
+    Ok(host.view_mut_as<T, Region>(r, start + pad, count))
+}
+
+pub fn reset(r: &mut Region) {
+    host.invalidate(r)
+    r.cursor = 0
+}
+
+pub fn release(r: Region) -> Result<(), Errno> {
+    let Region { addr, size, cursor: _cursor } = r
+    if size == 0 { return Ok(()) }
+    sys.unmap_anon(addr, size)
+}

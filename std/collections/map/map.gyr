@@ -38,6 +38,7 @@
 // tombstones. The array never shrinks: a map's memory comes back at the
 // end of its scope.
 
+use collections
 use str
 
 // What a key may be: an integer, a bool, a byte string (&[u8]) or a
@@ -253,6 +254,40 @@ pub fn reserve<K: Key, V>(m: &mut [Slot<K, V>; >..], additional: usize) {
     var target: usize = if c == 0 { 8 } else { c }
     while need > target - (target >> 2) { target *= 2 }
     if target > c { grow_to(m, target) }
+}
+
+// Account for every new slot including the header before reindexing.
+pub fn try_reserve<K: Key, V>(m: &mut [Slot<K, V>; >..], additional: usize) -> bool {
+    let c = cap(m)
+    if let Some(target) = collections.index_size(c, len(m), additional) {
+        if target == c { return true }
+        if !m.try_reserve(target + 1 - m.len()) { return false }
+        grow_to(m, target)
+        return true
+    }
+    false
+}
+
+// A replacement fits even when the next insertion would need to grow.
+fn can_add<K: Key, V>(m: &mut [Slot<K, V>; >..], k: K) -> bool {
+    len(m) < capacity(m) || contains(m, k) || try_reserve(m, 1)
+}
+
+#[noinline]
+pub fn try_insert<K: Key, V>(m: &mut [Slot<K, V>; >..], k: K, v: V) -> Result<Option<V>, collections.Error> {
+    if !can_add(m, k) { return Err(collections.Error.OutOfMemory) }
+    Ok(insert(m, k, v))
+}
+
+pub fn try_entry<K: Key, V>(m: &mut [Slot<K, V>; >..], k: K, v: V) -> Result<&mut V, collections.Error> {
+    if !can_add(m, k) { return Err(collections.Error.OutOfMemory) }
+    Ok(entry(m, k, v))
+}
+
+pub fn try_set_seed<K: Key, V>(m: &mut [Slot<K, V>; >..], s: u32) -> bool {
+    if s != 0 && cap(m) == 0 && !try_reserve(m, 1) { return false }
+    set_seed(m, s)
+    true
 }
 
 // Sets the map's hash seed (for collision resistance on untrusted keys).

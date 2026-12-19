@@ -1,0 +1,9 @@
+--- stderr
+err_buffer_growth.gyr:10:13: error: 'old' is used after local 'b' was truncated on line 8
+  10 |     let x = old[0]
+     |             ^~~
+err_buffer_growth.gyr:8:5: note: local 'b' is truncated here
+   8 |     mem.try_push(&mut b, 8).unwrap()
+     |     ^~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

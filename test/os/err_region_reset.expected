@@ -1,0 +1,9 @@
+--- stderr
+err_region_reset.gyr:9:13: error: 'old' is used after local 'r' was truncated on line 7
+   9 |     let x = old[0]
+     |             ^~~
+err_region_reset.gyr:7:5: note: local 'r' is truncated here
+   7 |     region.reset(&mut r)
+     |     ^~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

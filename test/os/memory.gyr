@@ -1,0 +1,72 @@
+// gyr: check --host macos-aarch64
+use std.mem
+use std.mem.region
+
+struct Pair { x: u32, y: u32 }
+
+fn put(xs: &mut [u32; >..], value: u32) -> bool {
+    if !xs.try_reserve(1) { return false }
+    xs.push(value)
+    true
+}
+
+fn room(xs: &mut [u8; >..]) -> bool { xs.try_reserve(1) }
+
+fn reservations() {
+    var one: [u8; >..] = [] max = 1
+    one.push(1)
+    assert(!room(&mut one))
+    var a: [u32; >..] = [] max = 1
+    var b: [u32; >..<] = [] max = 2
+    assert(!a.try_reserve(0xffff_ffff_ffff_ffff))
+    assert(put(&mut a, 11) && put(&mut b, 12))
+    assert(!put(&mut a, 13) && put(&mut b, 14))
+    assert(!put(&mut b, 15) && b.try_reserve(0))
+    assert(b.pop().unwrap() == 14 && put(&mut b, 16))
+    assert(a[0] == 11 && b[1] == 16)
+}
+
+fn main() {
+    reservations()
+    var zero = region.create(0).unwrap()
+    assert(region.alloc<u32>(&mut zero, 0).unwrap().len() == 0)
+    assert(region.alloc<u32>(&mut zero, 1).is_err())
+    region.release(zero).unwrap()
+    var r = region.create(64).unwrap()
+    let a = region.alloc<u8>(&mut r, 1).unwrap()
+    a[0] = 7
+    let b = region.alloc<u64>(&mut r, 7).unwrap()
+    b[6] = 42
+    assert(region.used(&r) == 64 && region.remaining(&r) == 0)
+    assert(region.alloc<u8>(&mut r, 1).is_err())
+    assert(a[0] == 7 && b[6] == 42)
+    region.reset(&mut r)
+    assert(region.alloc<Pair>(&mut r, 0xffff_ffff_ffff_ffff).is_err())
+    assert(region.used(&r) == 0)
+    let pairs = region.alloc<Pair>(&mut r, 8).unwrap()
+    pairs[7] = Pair { x: 8, y: 9 }
+    assert(pairs[7].y == 9)
+    region.release(r).unwrap()
+
+    var xs = mem.buffer<u64>(1).unwrap()
+    for i in 0..100 { mem.try_push(&mut xs, i as u64).unwrap() }
+    assert(mem.try_reserve(&mut xs, 0xffff_ffff_ffff_ffff).is_err())
+    assert(mem.len(&xs) == 100 && mem.capacity(&xs) >= 100)
+    assert(mem.pop(&mut xs).unwrap() == 99)
+    let data = mem.values_mut(&mut xs)
+    data[8] = 111
+    var rows = mem.rows<u64>()
+    mem.add_row(&mut rows).unwrap()
+    mem.swap_row(&mut rows, 0, &mut xs)
+    mem.add_row(&mut rows).unwrap()
+    assert(mem.len(&xs) == 0 && mem.count(&rows) == 2)
+    mem.try_push(&mut xs, 24).unwrap()
+    mem.swap_row(&mut rows, 1, &mut xs)
+    assert(mem.row(&rows, 0)[8] == 111 && mem.row(&rows, 1)[0] == 24)
+    mem.swap_row(&mut rows, 0, &mut xs)
+    assert(mem.len(&xs) == 99 && mem.row(&rows, 0).len() == 0)
+    mem.clear(&mut xs)
+    assert(mem.pop(&mut xs).is_none())
+    mem.release_rows(rows).unwrap()
+    mem.release(xs).unwrap()
+}

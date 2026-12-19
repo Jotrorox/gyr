@@ -12,6 +12,23 @@ use os.stdio
 use std.fmt
 use std.str
 
+struct Row {
+    key: u32,
+    data: [u8; 4],
+}
+
+fn typed(m: &mmap.Mmap) -> bool {
+    let rows = mmap.view<Row>(m, 4, 1).unwrap()
+    let large: usize = 0xffff_ffff_ffff_ffff
+    let partial = match mmap.values<Row>(m) { Err(mmap.ViewError.PartialElement) => true, _ => false }
+    let unaligned = match mmap.view<Row>(m, 1, 1) { Err(mmap.ViewError.Misaligned) => true, _ => false }
+    let short = match mmap.view<Row>(m, 12, 1) { Err(mmap.ViewError.OutOfBounds) => true, _ => false }
+    let read = rows.len() == 1 && rows[0].key == 0x656e696c && rows[0].data[0] == 44
+    let overflow = mmap.view<Row>(m, large, 0).is_err() && mmap.view<Row>(m, 0, large).is_err()
+    let end = mmap.view<u8>(m, 17, 0).unwrap().len() == 0
+    read && partial && unaligned && short && overflow && end
+}
+
 fn main() -> u8 {
     var pb: [u8; 48] = [0; 48]   // a name of this process's own
     let pn = fmt.write(&mut pb, "/tmp/gyr-os-mmap-{}", signal.id()).unwrap()
@@ -27,6 +44,7 @@ fn main() -> u8 {
     stdio.out("read-only: ")
     stdio.out(b)
     let same = str.eq(b, "one line, mapped\n") && mmap.len(&m) == 17
+    let checked = typed(&m)
     let ro_writable = match mmap.bytes_mut(&mut m) { Some(_) => true, None => false }
     mmap.unmap(m).unwrap()
 
@@ -34,6 +52,7 @@ fn main() -> u8 {
     var c = mmap.map_copy(&h).unwrap()
     let k = mmap.map(&h).unwrap()
     file.close(h).unwrap()
+    let words = mmap.view<u32>(&c, 0, 4).unwrap()
     match mmap.bytes_mut(&mut c) {
         Some(w) => {
             w[0] = 79   // 'O'
@@ -45,16 +64,25 @@ fn main() -> u8 {
     stdio.out(mmap.bytes(&c))
     stdio.out("the file: ")
     stdio.out(mmap.bytes(&k))
+    let live = words[1] == 0x656e694c
     mmap.unmap(c).unwrap()
     mmap.unmap(k).unwrap()
 
+    file.write_all(path, "abcd1234efgh5678").unwrap()
+    let table = file.open(path).unwrap()
+    let snapshot = mmap.map(&table).unwrap()
+    file.close(table).unwrap()
+    let rows = mmap.values<Row>(&snapshot).unwrap()
+    let complete = rows.len() == 2 && rows[1].key == 0x68676665 && rows[1].data[3] == 56
+    mmap.unmap(snapshot).unwrap()
+
     let e = file.create(path).unwrap()   // emptied: an empty map
     let z = mmap.map(&e).unwrap()
-    let empty = mmap.len(&z) == 0 && mmap.bytes(&z).len() == 0
+    let empty = mmap.len(&z) == 0 && mmap.bytes(&z).len() == 0 && mmap.values<Row>(&z).unwrap().len() == 0
     mmap.unmap(z).unwrap()
     file.close(e).unwrap()
     file.remove(path).unwrap()
-    if same && !ro_writable && empty {
+    if complete && checked && live && same && !ro_writable && empty {
         stdio.out("mmap: ok\n")
         0
     } else {

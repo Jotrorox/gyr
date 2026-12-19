@@ -77,8 +77,9 @@ static const char usage_opts[] =
 	"  --host NAME     target host (e.g. linux-aarch64; native: this machine)\n"
 	"                  (test: --until is each test's wall-clock limit, default 10s;\n"
 	"                  bench: each run's, default 60s)\n"
-	"  --runs N        bench: the runs of each bench (default: [bench] runs, else 5)\n"
-	"  --diff          bench: each median against the last run's\n"
+	"  --runs N        bench: runs (default: [bench] runs or 5)\n"
+	"  --diff          bench: compare medians\n"
+	"  --check-regression PCT  bench: gate against last run (5+ runs)\n"
 	"  --json          bench: the results as one JSON object\n"
 	"  --source S      prof: timer (SIGPROF) or perf (Linux's perf_event_open)\n"
 	"  --event E       prof --source perf: cycles or cpu-clock (default: cycles,\n"
@@ -654,6 +655,11 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->flame = 1;
 			} else if (strcmp(a, "--no-root-check") == 0) {
 				o->no_root_check = 1;
+			} else if (strcmp(a, "--check-regression") == 0) {
+				if (i + 1 >= argc)
+					return bad_usage("missing argument for option", a);
+				o->check_regression = argv[++i];
+				o->diff = 1;
 			} else if (strcmp(a, "--diff") == 0) {   /* docs/tools.md §2.9 */
 				o->diff = 1;
 			} else if (strcmp(a, "--raw") == 0) {   /* docs/prof.md §1 */

@@ -620,6 +620,46 @@ static const char *bad_type(struct type *t, int depth, int f32, int f64)
 	}
 }
 
+/* Only plain data may be read directly out of arbitrary bytes. In
+ * particular a fixed layout alone is insufficient for booleans, tags,
+ * references, affine handles and arrays with an in-band length. */
+static int plain_data(struct type *t)
+{
+	if (!t || type_layout(t) != 0 || t->varsize || !t->size || type_is_affine(t))
+		return 0;
+	/* Layout sizes are uint32_t. Check the payload independently in
+	 * wider arithmetic before using a size as an allocation stride. */
+	uint64_t payload = 0;
+	switch (t->kind) {
+	case TY_INT: return !(t->flags & INT_VAR);
+	case TY_FLOAT: return 1;
+	case TY_ARRAY:
+		return t->sub == ARR_FIXED && plain_data(t->a) &&
+		       (uint64_t)t->a->size * t->len == t->size;
+	case TY_TUPLE:
+		for (uint32_t i = 0; i < t->n; i++) {
+			if (!plain_data(t->list[i]))
+				return 0;
+			payload += t->list[i]->size;
+		}
+		return payload <= t->size;
+	case TY_STRUCT: {
+		struct node *s = struct_node(t);
+		for (uint32_t i = 0; s && i < s->n; i++) {
+			struct node *f = s->list[i];
+			if (f->kind != N_FIELD)
+				continue;
+			struct type *ft = field_type(t, f);
+			if (!plain_data(ft))
+				return 0;
+			payload += ft->size;
+		}
+		return s && payload <= t->size;
+	}
+	default: return 0;
+	}
+}
+
 static void need_type(struct lower *L, struct type *t, span sp)
 {
 	const char *w = bad_type(t, 0, fpu32(L), fpu64(L));
@@ -744,6 +784,24 @@ static struct type *c_fn_ptr(void)
 	return t_ptr(t_u8, 0);
 }
 
+/* A generic body may copy a parameter that only becomes affine in
+ * this instance. This applies equally to bodies expanded at the call. */
+static int affine_instance_ok(struct decl *fd, struct type **args, uint32_t n, span at)
+{
+	for (uint32_t i = 0; fd->node->c && i < n; i++) {
+		if (!type_is_affine(args[i]))
+			continue;
+		int before = diag_error_count();
+		affine_check_instance(fd->node, args, n);
+		if (diag_error_count() != before) {
+			note_at(at, "in this instance of '%s'", fd->name);
+			return 0;
+		}
+		break;
+	}
+	return 1;
+}
+
 static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type **targs,
 				  uint32_t nt, const uint8_t *spaces, uint32_t ns,
 				  const uint64_t *dskey, uint32_t nk, span at)
@@ -780,6 +838,10 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 	if (nt) {
 		g->targs = arena_alloc(&ir->a, nt * sizeof *g->targs);
 		memcpy(g->targs, targs, nt * sizeof *targs);
+	}
+	if (!affine_instance_ok(fd, targs, nt, at)) {
+		g->flags |= IRF_FAILED;
+		return NULL;
 	}
 	g->nspaces = ns;
 	if (ns) {
@@ -3265,6 +3327,40 @@ static uint32_t ds_alloc(struct lower *L, int k, struct type *view, span sp)
 	return h;
 }
 
+/* A growing array already owns a fixed reservation. Compare counts
+ * before multiplying or adding, even for an additional count of usize.MAX.
+ * Compute the end from the length: pop can leave the stack top higher. */
+static struct val ds_fits(struct lower *L, uint32_t h, int k, uint32_t max, struct val add, span sp)
+{
+	struct type *view = rty(L, h)->a, *et = view->a;
+	type_layout(et);
+	uint32_t sz = ds_align(et->size, et->align);
+	struct val n = len_of(L, h, sp);
+	uint32_t cap = max && max < view->len ? max : view->len;
+	struct val room = vreg(op2(L, IR_SUB, t_usize, vimm(cap, t_usize), n, sp), t_usize);
+	struct val fits = vreg(op2(L, IR_LE, t_bool, add, room, sp), t_bool);
+	if (!sz)
+		return fits;
+	uint32_t result = new_reg(L, t_bool, NULL);
+	uint32_t check_bytes = new_block(L), done = new_block(L);
+	copy_to(L, result, vimm(0, t_bool), sp);
+	cbr(L, fits, check_bytes, done, sp);
+	set_cur(L, check_bytes);
+	uint32_t r = global(L, ds_region(L, sp), sp);
+	uint32_t a = elem_addr(L, h, n, sp);
+	struct val ai = vreg(op1(L, IR_CAST, t_usize, vreg(a, NULL), sp), t_usize);
+	struct val bi = vreg(op1(L, IR_CAST, t_usize, vreg(r, NULL), sp), t_usize);
+	struct val used = vreg(op2(L, IR_SUB, t_usize, ai, bi, sp), t_usize);
+	struct val lim = vimm(L->ir->ds_base[k] + L->ir->ds_share[k], t_usize);
+	struct val bytes = vreg(op2(L, IR_SUB, t_usize, lim, used, sp), t_usize);
+	struct val slots = vreg(op2(L, IR_DIV, t_usize, bytes, vimm(sz, t_usize), sp), t_usize);
+	struct val ok = vreg(op2(L, IR_LE, t_bool, add, slots, sp), t_bool);
+	copy_to(L, result, ok, sp);
+	br(L, done, sp);
+	set_cur(L, done);
+	return vreg(result, t_bool);
+}
+
 /* push(v) onto the array at h, on stack k (§7): the length, the max and
  * limit checks, the top past the new element (first: the slot is the
  * array's before anything is built in it), the element built in place,
@@ -5735,13 +5831,27 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 		uint32_t r = op1(L, IR_CAST, t_usize, a, sp);
 		return deliver(L, vreg(r, t_usize), d, sp);
 	}
+	if (L->p->host_mf && fd->mod && !strcmp(fd->mod->name, "hal.host") &&
+	    mode == M_CALL && !strcmp(fd->name, "invalidate") && ft->n == 1 && slot[0]) {
+		(void)rv(L, slot[0], nty(L, slot[0]));
+		return vnone();
+	}
 	/* hal.host's size_of<T>(): T's bytes in its layout, an immediate
 	 * (docs/host.md §9.1): what std.gpu copies into a mapped buffer per
 	 * element (docs/gpu.md §5.3) */
 	if (L->p->host_mf && fd->mod && !strcmp(fd->mod->name, "hal.host") && ft->n == 0 &&
-	    mode == M_CALL && !strcmp(fd->name, "size_of") && x->a && x->a->kind == N_INST &&
-	    x->a->n == 1) {
+	    mode == M_CALL && (!strcmp(fd->name, "size_of") || !strcmp(fd->name, "plain_align")) &&
+	    x->a && x->a->kind == N_INST && x->a->n == 1) {
 		struct type *t = T(L, x->a->list[0]->ty);
+		if (!strcmp(fd->name, "plain_align")) {
+			if (!plain_data(t)) {
+				char buf[160];
+				error_at(sp, "cannot map %s as plain data; use a nonempty fixed layout "
+					 "of numbers, arrays or records that fits in 32 bits", type_str(t, buf, sizeof buf));
+				stop(L);
+			}
+			return deliver(L, vimm(t->align, t_usize), d, sp);
+		}
 		if (!t || type_layout(t) != 0 || t->varsize)
 			unsupported(L, sp, "size_of of a type with no fixed size");
 		return deliver(L, vimm(t ? t->size : 0, t_usize), d, sp);
@@ -6082,6 +6192,8 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 	if (has_fn_param(ft) && !is_extern) {
 		if (mode != M_CALL || (fnode->flags & NF_ASYNC))
 			unsupported(L, sp, "spawning or awaiting a function with fn parameters");
+		if (!affine_instance_ok(fd, targs, nt, sp))
+			stop(L);
 		return expand(L, x, fd, targs, nt, slot, d);
 	}
 
@@ -7158,6 +7270,15 @@ static struct val method(struct lower *L, struct node *x, struct dest *d, int mo
 			return deliver(L, vreg(op2(L, IR_EQ, t_bool, n, vimm(0, t_usize), sp), t_bool), d,
 				       sp);
 		unsupported(L, sp, "'%s' on a sequential array", m);
+	}
+	if (growing(strip_refs(recv->ty)) && !strcmp(m, "try_reserve") && x->n == 1) {
+		struct type *at;
+		uint32_t h = agg_addr(L, recv, &at), mx = 0;
+		int k = ds_of_slot(L, recv, 0, &mx);
+		if (k < 0)
+			unsupported(L, sp, "try_reserve without a resolved data stack");
+		struct val add = rv(L, x->list[0], t_usize);
+		return deliver(L, ds_fits(L, h, k, mx, add, sp), d, sp);
 	}
 	if (growing(strip_refs(recv->ty)) && !strcmp(m, "push") && x->n == 1) {
 		/* push onto a data stack (docs/stacks.md §7) */

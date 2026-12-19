@@ -1,0 +1,17 @@
+// A recoverable failure to grow a collection on a data stack.
+pub enum Error { OutOfMemory }
+
+// Hash tables use a power-of-two index at most 3/4 full and u32 entry
+// numbers. Check both the requested count and rounding to the next size
+// before making any change to the table.
+pub fn index_size(current: usize, n: usize, additional: usize) -> Option<usize> {
+    let need = n +% additional
+    if need < n || need > (0xFFFFFFFF as u32) as usize { return None }
+    if additional == 0 { return Some(current) }
+    var target: usize = if current == 0 { 8 } else { current }
+    while need > target - (target >> 2) {
+        target = target +% target
+        if target == 0 { return None }
+    }
+    Some(target)
+}

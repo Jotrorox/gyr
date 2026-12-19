@@ -99,6 +99,27 @@ fn double<T>(q: &mut [Slot<T>; >..], c: usize) {
     set_len(q, n)
 }
 
+// Check the whole first ring (including the header) or all the slots
+// needed to double a full ring before changing its layout.
+fn can_push<T>(q: &mut [Slot<T>; >..]) -> bool {
+    let c = cap(q)
+    if c == 0 { return q.try_reserve(10) }
+    if len(q) < c { return true }
+    q.try_reserve(c)
+}
+
+pub fn try_push_back<T>(q: &mut [Slot<T>; >..], v: T) -> bool {
+    if !can_push(q) { return false }
+    push_back(q, v)
+    true
+}
+
+pub fn try_push_front<T>(q: &mut [Slot<T>; >..], v: T) -> bool {
+    if !can_push(q) { return false }
+    push_front(q, v)
+    true
+}
+
 // Appends v at the back.
 pub fn push_back<T>(q: &mut [Slot<T>; >..], v: T) {
     reserve(q, v)

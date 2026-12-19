@@ -1,0 +1,6 @@
+--- stderr
+err_plain_size.gyr:7:5: error: cannot map [[u64; 32768]; 16385] as plain data; use a nonempty fixed layout of numbers, arrays or records that fits in 32 bits
+   7 |     host.plain_align<[[u64; 32768]; 16385]>()
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

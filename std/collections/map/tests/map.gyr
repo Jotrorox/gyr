@@ -246,3 +246,31 @@ fn seeded_hashing() {
         i += 1
     }
 }
+
+#[test]
+fn fallible_growth() {
+    // Enough for the initial table and part of the next one.
+    var m: [map.Slot<u32, u32>; >..] = [] max = 12
+    assert(map.try_reserve(&mut m, 0) && m.len() == 0)
+    assert(!map.try_reserve(&mut m, 7) && m.len() == 0)
+    assert(map.try_set_seed(&mut m, 42))
+    var i: u32 = 0
+    while i < 6 {
+        assert(map.try_insert(&mut m, i, i + 1).unwrap().is_none())
+        i += 1
+    }
+    assert(map.try_insert(&mut m, 6, 7).is_err())
+    assert(map.try_entry(&mut m, 6, 7).is_err())
+    assert(!map.try_reserve(&mut m, 0 -% 1))
+    assert(m.len() == 9 && map.len(&m) == 6 && map.seed(&m) == 42)
+    i = 0
+    while i < 6 {
+        assert(map.get(&m, i) == Some(i + 1))
+        i += 1
+    }
+    assert(map.try_insert(&mut m, 2, 20).unwrap() == Some(3))
+    let e = map.try_entry(&mut m, 2, 7).unwrap()
+    e += 1
+    assert(map.remove(&mut m, 2) == Some(21))
+    assert(map.try_insert(&mut m, 6, 7).unwrap().is_none())
+}

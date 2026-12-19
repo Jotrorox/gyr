@@ -19,6 +19,7 @@
 // by `get` stay valid across subsequent `intern` calls until `clear` or
 // scope exit.
 
+use collections
 use str
 
 struct Span {
@@ -147,6 +148,31 @@ pub fn reserve(p: &mut Interner, additional: usize) {
     var target: usize = if c == 0 { 8 } else { c }
     while need > target - (target >> 2) { target *= 2 }
     if target > c { grow_index(p, target) }
+}
+
+// Like reserve, this only grows the hash index.
+pub fn try_reserve(p: &mut Interner, additional: usize) -> bool {
+    let c = p.index.len()
+    if let Some(target) = collections.index_size(c, p.spans.len(), additional) {
+        if target == c { return true }
+        if !p.index.try_reserve(target - c) { return false }
+        grow_index(p, target)
+        return true
+    }
+    false
+}
+
+// Check the byte buffer and span table before growing the hash index.
+pub fn try_intern(p: &mut Interner, s: &[u8]) -> Result<u32, collections.Error> {
+    let h = hash_bytes(s, p.seed)
+    if p.index.len() != 0 {
+        let e = p.index[probe(p, s, h)]
+        if e != 0 { return Ok(e - 1) }
+    }
+    if !p.bytes.try_reserve(s.len()) || !p.spans.try_reserve(1) || !try_reserve(p, 1) {
+        return Err(collections.Error.OutOfMemory)
+    }
+    Ok(add_span(p, s, h))
 }
 
 // Interns s, returning its dense u32 ID (0, 1, 2, ...). If s is already

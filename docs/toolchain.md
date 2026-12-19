@@ -184,9 +184,41 @@ A host program's shared trap handler writes one line to stderr and exits with st
 | `gyr size FILE` | Prints per-function and per-static byte counts. Supports `-v` for backend details, `--why FN` for the call chain keeping a function alive, `--checks` for remaining bounds and overflow checks, `--traps` for trap sites and `.block()` calls, `--tasks` for task state sizes, `--events` for waiter analysis, `--stacks` for data-stack bounds, `--unsafe` for escape hatches, `--accel` for accelerator resolution, `--mpu` for MPU or PMP regions, `--shader NAME` for shader kernel stats, and `--driver NAME` for driver budget checks. |
 | `gyr stack FILE` | Reports worst-case call-stack depth for `main`, each interrupt handler, each core, and each thread, including interrupt nesting and declared C stack bounds. |
 | `gyr timing [FN] FILE` | Estimates CPU cycle counts per function and checks interrupt handler budgets. Pass `--strict-timing` to treat an over-budget ISR or cached-flash ISR budget as an error. |
-| `gyr bench PATH --host HOST` | Runs `#[bench]` functions using the host cycle counter and prints median and spread over `[bench] runs`. Rejects noisy results above `[bench] tolerance`. Supports `--runs N`, `--diff`, and `--json`. |
+| `gyr bench PATH --host HOST` | Runs `#[bench]` functions using the host cycle counter and prints median and spread over `[bench] runs`. Rejects noisy results above `[bench] tolerance`. Supports `--runs N`, `--diff`, `--check-regression PCT`, and `--json`. |
 | `gyr prof [--host HOST] FILE [-- ARGS...]` | Samples a running host program using `SIGPROF` timers (`--source timer`) or Linux `perf_event_open` (`--source perf`) and attributes samples to functions, tasks, and threads. Supports `--rate HZ`, `--until TIME`, `--flame [-o FILE]`, `--raw`, and `--samples FILE`. |
 | `gyr prof --gpu FILE [--until 20s]` | Reads GPU timestamp queries per frame and prints frame rate, frame interval percentiles, and mean GPU time per shader stage. |
+
+#### Checking benchmark regressions
+
+Run the reference build first, then run the candidate on the same machine
+with the same benchmark paths and build settings. For example, to allow
+a 5% slowdown, use these commands before and after the change.
+
+```sh
+gyr bench --host native --runs 20 timing.gyr
+gyr bench --host native --runs 20 --check-regression 5 --json timing.gyr
+```
+
+A clean benchmark run saves each median in `.gyr/bench/last.txt`, keyed by
+root path and function name. `--diff` compares with the previous run before
+updating it. `--check-regression PCT` keeps the baseline unchanged, even on
+success. Preserve that file between CI jobs. Missing or zero baselines,
+failed runs and excessive spread all fail the check. The allowed slowdown
+is an integer from 0 to 100 and is independent of `[bench] tolerance`.
+
+After one discarded warm-up, the check uses at least five independent
+measurements to compute a one-sided 95% lower confidence bound for the
+candidate median, using the exact binomial sign test. A regression fails
+the command when that bound strictly exceeds the saved median plus the
+allowed percentage. The bound treats the reference median as fixed, so
+use a representative reference run. With just five measurements the
+bound is the minimum. More runs give the test more power.
+
+`--json` includes the raw ticks in execution order, median absolute deviation
+(`mad_ticks`), nearest-rank 95th percentile (`p95_ticks`) and lower bound
+(`median_lower95_ns`, null below five measurements). The check adds
+`allowed_slowdown_pct` and reports regressions with `"status":"failed"` and
+`"why":"regression"`. A nonzero exit status signals failure to CI.
 
 ### Simulation, flashing, debugging, and security
 

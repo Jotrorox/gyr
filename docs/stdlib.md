@@ -15,6 +15,35 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 - `put_varint`/`get_varint` (32 bits), `put_varint64`/`get_varint64` (64 bits, protobuf's `uint64`) and `zigzag`/`unzigzag`/`zigzag64`/`unzigzag64` (`sint32`, `sint64`) code LEB128 varints, refusing overlong and non-shortest codings.
 - `frame`, `Writer.write_frame` (for data whose length is known only at run time), `Framed` and `Deframer` apply COBS framing with a CRC-8 check, so streams resynchronize on zero delimiters and drop corrupted frames. `Framed(&mut rx, max = N)` reads frames from a UART-like source with `await framed.next()`; a `Deframer` (`bytes.deframer(max = N)`) takes bytes from anywhere, one at a time: `if d.feed(b) { use(d.received()) }`.
 
+### `std.mem` and `std.mem.region`
+
+On Linux, macOS and Windows, a region owns an anonymous mapping with a fixed byte budget. Use a region for a batch of allocations with the same lifetime. Use a buffer for a column that can grow and move independently. Both APIs return OS errors as `Result<…, hal.host.Errno>`. A size overflow or a request that does not fit in a region returns `ENOMEM`. An OS that overcommits virtual memory can still terminate a process when it first writes a page.
+
+```gyr
+use std.mem
+use std.mem.region
+
+fn main() {
+    var scratch = region.create(1024 * 1024).unwrap()
+    let keys = region.alloc<u64>(&mut scratch, 512).unwrap()
+    let tags = region.alloc<u8>(&mut scratch, 512).unwrap()
+    keys[0] = 9
+    tags[0] = 1
+
+    var column = mem.empty<u64>()
+    if tags[0] == 1 { mem.try_push(&mut column, keys[0]).unwrap() }
+    region.reset(&mut scratch)
+    region.release(scratch).unwrap()
+    assert(mem.values(&column)[0] == 9)
+    mem.release(column).unwrap()
+}
+```
+
+- `region.alloc<T>(&mut r, n)` returns a mutable slice of `n` aligned elements. Allocation leaves earlier slices valid. `region.used` includes alignment padding. `region.capacity` and `region.remaining` also report bytes. A failed allocation leaves the cursor unchanged. `reset` ends all slices and reuses the storage without clearing it.
+- `mem.buffer<T>(capacity)` reserves elements up front. `mem.empty<T>()` starts with no mapping. `mem.try_reserve(&mut b, additional)` and `mem.try_push(&mut b, value)` grow geometrically, preserving the old values on allocation failure. `mem.len` and `mem.capacity` count elements. `mem.pop` returns an option, and `mem.clear` retains capacity. Borrow the live prefix with `mem.values` or `mem.values_mut`. Borrow it again after any operation that can grow or shrink the buffer, even if growth failed.
+- `mem.rows<T>()` owns a dynamic list of buffers. `mem.add_row(&mut rows)` appends an empty row. `mem.count(&rows)` gives the number of rows and `mem.row(&rows, i)` borrows one as a slice. Use `mem.swap_row(&mut rows, i, &mut column)` to exchange a row with an independent buffer in constant time. An empty buffer lets you take a row out, edit it and swap it back. `mem.release_rows(rows)` frees all remaining rows and the directory.
+- Regions, buffers and row directories are affine. Moving or releasing an owner ends references into it. The compiler checks element layouts when it specializes the program. Use nonempty plain data such as numbers, fixed arrays, tuples and records composed of these. References, handles, booleans and tagged values cannot be read from arbitrary bytes. File-backed views use the same layout rules in `std.os.mmap`.
+
 ### `std.collections`
 
 `std.collections` provides containers built on inline arrays and data stacks without a heap allocator.
@@ -29,6 +58,19 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 - `btree` (Tier 1 and up) is an ordered B-tree map over a single `[btree.Node<K, V>; >..]` growing array with caller-supplied ordering (`before: fn(K, K) -> bool`), supporting O(log n) `insert`, `get`, `get_mut`, `contains`, `remove`, `first`/`last`, `pop_first`/`pop_last`, `clear` (reusing node slots), sorted iteration (`iter`/`next`, `each`), range scans (`lower_bound`, `upper_bound`, `range`, `range_inclusive`), and O(log n + m) `&[u8]` prefix queries (`prefix`, `prefix_cursor`, `next_prefix`).
 - `deque` (Tier 1 and up) is a growable double-ended queue over a `[deque.Slot<T>; >..]` ring that doubles in place, with amortized O(1) `push_back`, `push_front`, `pop_front`, and `pop_back`. It suits breadth-first search where `Ring` is too small.
 - `jagged` (Tier 1 and up) stores a list of lists in CSR layout (an offsets array plus one flat items array) built by counting sort, since nested growable arrays are rejected by design.
+
+#### Fallible growth
+
+The `try_*` operations below check the full space requirement before writing. If the data stack or an array's `max` bound has too little room, the collection keeps its length, contents, and capacity. The ordinary operations still trap on exhaustion. Other preconditions still apply, including the index bounds on `vec.try_insert`.
+
+| Operations | Return value |
+|---|---|
+| `vec.try_reserve`, `vec.try_push`, `vec.try_insert`, `vec.try_append`, `heap.try_push`, `deque.try_push_front`, `deque.try_push_back`, `jagged.try_build` | `bool`, true on success |
+| `map.try_reserve`, `set.try_reserve`, `intern.try_reserve`, `map.try_set_seed`, `set.try_set_seed` | `bool`, true on success |
+| `map.try_insert`, `btree.try_insert` | `Result<Option<V>, collections.Error>` with the previous value, if any |
+| `map.try_entry`, `set.try_insert`, `intern.try_intern` | `Result` with the mutable value reference, a boolean for a new member, or the string ID, respectively |
+
+The error is `collections.Error.OutOfMemory`. Replacing a value or interning an existing string works even when growth would fail. Each `try_reserve` takes an **additional** count. For a vector this checks the available space without changing the array, just like `xs.try_reserve(n)`. A statically sized data stack reserves only the proven high-water mark, so a standalone capacity query can report less room than the declared maximum. For maps and sets it grows the table as needed. For an interner it grows only the hash index. `try_intern` checks the byte buffer and span table as well.
 
 ### `std.fmt`
 
@@ -102,6 +144,13 @@ See [Networking and HTTPS](networking.md) for a runnable client, migration notes
 ### `std.os`
 
 `std.os` (Tier 3) wraps host manifests into typed modules for files (`os.file`, including one-shot `read_to`, `write_all`, `append_all`, `copy`, `rename`, `exists`, `is_file`, `is_dir`, `size`, `mtime`, a path's `stamp` (when it was last written and its size, to see whether it changed), scoped `with_open`/`with_create`, and formatted `file.print`/`file.println`), file positions and metadata (`seek` with `file.Seek.Start`/`End`/`Current`, `position`, `truncate`, `stat`/`lstat`/`fstat` giving a `Metadata` of kind, size, mtime and mode, `chmod`, `readonly`), symbolic links (`symlink`, `readlink`, `is_link`), advisory whole-file locks (`lock`, `lock_shared`, `try_lock`, `try_lock_shared`, `unlock`: `flock` on POSIX, `LockFileEx` on Windows) and `write_atomic` (a sibling temporary file written, synced and renamed over the path, so a reader sees the old bytes or the new ones), paths (`os.path`: `basename`, `dirname`, `ext`, `stem`, `is_abs`, `join`; `clean` resolving `.`, `..` and repeated separators as text, `with_ext`, `relative_to`; and from the OS `canonicalize` (realpath), `home_dir`, `temp_dir`, `exe_path`), directories (`os.dir`, including `create_all` (`mkdir -p`), `remove_all` (links removed, never followed) and a `Walker` over a tree, depth first, `walk` or `walk_contents_first`, with `walk_path`, `walk_name`, `walk_skip`, to 32 levels and holding no heap), secure temporary files and directories (`os.temp`: `create_file`, `create_dir`, their `_in` forms, made with `O_EXCL` and 0600/0700 under random names, and `with_dir`, which removes the directory after its body), file and directory change notifications (`os.watch`: a `Watcher` of up to 32 paths, `next` without waiting and `await wait` parking the task in the wake source, so it can be `select`ed against window events; kqueue `EVFILT_VNODE` on macOS, inotify on Linux, `ReadDirectoryChangesW` on a completion port of its own on Windows; a file replaced by an editor's rename-over save is watched again and reported as `Modified`), memory maps (`os.mmap`), child processes (`os.process`, including `args`, `run`, and `output`; a program name without a separator looked up on `PATH` (`find`), the child's `current_dir`, `env`, `env_remove` and `env_clear`, `try_wait`, `await wait_async` (a pidfd in the wake source on Linux, else polling), `kill`, and `capture`, which reads stdout and stderr at once so a child that fills one pipe cannot stall), TCP and UDP sockets (`os.socket`), environment and arguments (`os.env`, including `arg_to`, `get_to`, `has`, `each_arg`, `cwd`, `chdir`; `set` and `unset`, which children inherit, and the variables listed with `vars`/`next_var` or `each_var`), clocks (`os.clock`: the monotonic clock and `Instant`, and the wall clock as `std.time` values, `timestamp()`, `wall()` in UTC, `local()`, `to_local(ts)`, `local_offset()` and `local_offset_at(ts)` in the host's zone: `TZ` (a POSIX rule or a zone name) or `/etc/localtime` through `time.tz` on macOS and Linux, the system's zone on Windows), standard I/O (`os.stdio`, including `read_line`, `read_all`, and `is_tty`), signals (`os.signal`), and top-level `os.strerror` and `os.exit`. Its wake layer supports `io_uring` and `epoll` on Linux, `kqueue` on macOS (AppKit's run loop, `os.runloop`, for a program that uses `std.win`), and IOCP on Windows.
+
+For a zero-copy snapshot, open the file, call `mmap.map(&f)`, then close the file. The mapping owns the pages. Both of these operations return `Result<&mapped [T], mmap.ViewError>` and the slice ends when you move the mapping into `mmap.unmap(m)`.
+
+- `mmap.values<Row>(&m)` reads the whole file as rows. An empty file gives an empty slice. A trailing incomplete row gives `PartialElement`.
+- `mmap.view<Row>(&m, byte_offset, row_count)` reads a table within the file. A range outside the mapping gives `OutOfBounds`, and an address that fails the alignment requirement of `Row` gives `Misaligned`.
+
+Use plain data such as a struct of fixed-width integers and fixed arrays. The compiler rejects types containing references or invalid bit patterns such as `bool`. The file must match the target's layout, including padding and byte order. Validate the snapshot version and application-specific fields separately. Keep the underlying file unchanged while mapped. Truncating it can fault a reader. To publish a new snapshot, replace the file atomically.
 
 ### `std.cli`
 

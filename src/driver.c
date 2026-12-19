@@ -7705,6 +7705,8 @@ struct bench_res {
 	uint32_t nruns;
 	uint64_t ticks[BENCH_RUNS_MAX];
 	uint64_t hz, median, min, max, ns;
+	uint64_t mad, p95, lower_ns;
+	const char *gate_error;
 	uint32_t spread;             /* permille */
 	int noisy;
 	int has_last;
@@ -7720,6 +7722,50 @@ static int cmp_u64(const void *a, const void *b)
 static uint64_t ticks_ns(uint64_t t, uint64_t hz)
 {
 	return hz ? t / hz * 1000000000u + t % hz * 1000000000u / hz : 0;
+}
+
+static uint64_t bench_median(const uint64_t *sorted, uint32_t n)
+{
+	uint64_t lo = sorted[(n - 1) / 2], hi = sorted[n / 2];
+	return lo + (hi - lo) / 2;
+}
+
+static void bench_stats(struct bench_res *b, uint32_t tol)
+{
+	uint64_t t[BENCH_RUNS_MAX];
+	uint32_t n = b->nruns;
+	memcpy(t, b->ticks, n * sizeof *t);
+	qsort(t, n, sizeof *t, cmp_u64);
+	b->min = t[0];
+	b->max = t[n - 1];
+	b->median = bench_median(t, n);
+	b->p95 = t[(95 * n - 1) / 100];
+	b->ns = ticks_ns(b->median, b->hz);
+	b->spread = b->median ? (uint32_t)((b->max - b->min) * 1000u / b->median) : 0;
+	b->noisy = b->spread > tol * 10u;
+
+	/* Distribution-free one-sided lower bound on the population median.
+	 * Select the largest rank r with Pr[Binomial(n, 1/2) < r] <= .05.
+	 * Below five samples even the minimum misses that coverage. */
+	if (n >= 5) {
+		double mass = 1;
+		for (uint32_t i = 0; i < n; i++)
+			mass *= 0.5;
+		double tail = mass;
+		uint32_t k = 0;
+		while (k + 1 < n) {
+			mass *= (double)(n - k) / (k + 1);
+			if (tail + mass > 0.05)
+				break;
+			tail += mass;
+			k++;
+		}
+		b->lower_ns = ticks_ns(t[k], b->hz);
+	}
+	for (uint32_t i = 0; i < n; i++)
+		t[i] = t[i] < b->median ? b->median - t[i] : t[i] - b->median;
+	qsort(t, n, sizeof *t, cmp_u64);
+	b->mad = bench_median(t, n);
 }
 
 /* A time in the unit that gives it a digit before the point. */
@@ -7846,7 +7892,7 @@ static void json_str(FILE *f, const char *s)
 
 /* What one gyr bench command has seen, across its roots. */
 struct bench_run {
-	uint32_t ok, noisy, failed;
+	uint32_t ok, noisy, failed, regression_pct;
 	FILE *json;                  /* --json: the roots' objects, joined */
 	int json_roots;
 	uint32_t runs, tol;          /* of the first root, for the JSON's head */
@@ -7880,6 +7926,10 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 		runs = (uint32_t)v;
 	} else if (runs > BENCH_RUNS_MAX) {
 		error_plain("bench: [bench] runs = %u is over BENCH_RUNS_MAX = %d", runs, BENCH_RUNS_MAX);
+		return -1;
+	}
+	if (o->check_regression && runs < 5) {
+		error_plain("bench: --check-regression requires at least 5 runs");
 		return -1;
 	}
 	if (!host_is_native(hm) && !container) {
@@ -7939,20 +7989,19 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 			}
 			if (b->failed)
 				continue;
-			uint64_t t[BENCH_RUNS_MAX];
-			memcpy(t, b->ticks, b->nruns * sizeof *t);
-			qsort(t, b->nruns, sizeof *t, cmp_u64);
-			b->min = t[0];
-			b->max = t[b->nruns - 1];
-			b->median = b->nruns % 2 ? t[b->nruns / 2]
-				: (t[b->nruns / 2 - 1] + t[b->nruns / 2]) / 2;
-			b->ns = ticks_ns(b->median, b->hz);
-			b->spread = b->median ? (uint32_t)((b->max - b->min) * 1000u / b->median) : 0;
-			b->noisy = b->spread > tol * 10u;
+			bench_stats(b, tol);
 			int li = bench_last_find(&last, label, b->fn->name);
 			if (li >= 0) {
 				b->has_last = 1;
 				b->last_ns = last.ns[li];
+			}
+			if (o->check_regression && !b->noisy) {
+				if (!b->last_ns)
+					b->gate_error = "missing or zero baseline";
+				else if (b->lower_ns > b->last_ns &&
+					 b->lower_ns - b->last_ns > b->last_ns / 100 * br->regression_pct +
+					 b->last_ns % 100 * br->regression_pct / 100)
+					b->gate_error = "regression";
 			}
 		}
 		int width = 0;
@@ -7987,12 +8036,20 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 			}
 			char tm[64];
 			bench_time(tm, sizeof tm, b->ns);
-			b->noisy ? noisy++ : ok++;
+			if (b->noisy)
+				noisy++;
+			else if (b->gate_error)
+				failed++;
+			else
+				ok++;
 			if (!o->json) {
-				printf("%-9s %-*s  %s  %" PRIu64 " ticks  spread %u.%u %%", b->noisy ? "NOISY" : "ok",
+				printf("%-9s %-*s  %s  %" PRIu64 " ticks  spread %u.%u %%", b->noisy ? "NOISY" : b->gate_error ? "FAIL" : "ok",
 				       width, b->fn->name, tm, b->median, b->spread / 10u, b->spread % 10u);
 				if (b->noisy) {
 					printf(", over the tolerance of %u %%", tol);
+				} else if (o->check_regression) {
+					printf("  MAD %" PRIu64 " ticks  p95 %" PRIu64 " ticks  lower95 %" PRIu64
+					       " ns  baseline %" PRIu64 " ns", b->mad, b->p95, b->lower_ns, b->last_ns);
 				} else if (o->diff && !b->has_last) {
 					printf("  new");
 				} else if (o->diff) {
@@ -8007,6 +8064,10 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 				}
 				printf("\n");
 			}
+			if (b->gate_error)
+				error_at(b->fn->nsp, "bench %s: %s (95%% lower bound %" PRIu64 " ns, baseline "
+					 "%" PRIu64 " ns, allowed slowdown %u%%)", b->fn->name, b->gate_error,
+					 b->lower_ns, b->last_ns, br->regression_pct);
 			if (b->noisy)
 				error_at(b->fn->nsp, "bench %s: the spread of its %u runs is %u.%u %%, over [bench] "
 					 "tolerance %u %%: its median is no result (quiet the machine, or raise runs "
@@ -8036,7 +8097,7 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 				}
 				fprintf(j, ",\"status\":\"%s\",\"median_ns\":%" PRIu64 ",\"median_ticks\":%" PRIu64
 					",\"min_ticks\":%" PRIu64 ",\"max_ticks\":%" PRIu64 ",\"spread_permille\":%u,"
-					"\"ticks\":[", b->noisy ? "noisy" : "ok", b->ns, b->median, b->min, b->max,
+					"\"ticks\":[", b->noisy ? "noisy" : b->gate_error ? "failed" : "ok", b->ns, b->median, b->min, b->max,
 					b->spread);
 				for (uint32_t i = 0; i < b->nruns; i++)
 					fprintf(j, "%s%" PRIu64, i ? "," : "", b->ticks[i]);
@@ -8045,6 +8106,18 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 					fprintf(j, "%" PRIu64, b->last_ns);
 				else
 					fputs("null", j);
+				fprintf(j, ",\"mad_ticks\":%" PRIu64 ",\"p95_ticks\":%" PRIu64
+					",\"median_lower95_ns\":", b->mad, b->p95);
+				if (b->nruns >= 5)
+					fprintf(j, "%" PRIu64, b->lower_ns);
+				else
+					fputs("null", j);
+				if (o->check_regression)
+					fprintf(j, ",\"allowed_slowdown_pct\":%u", br->regression_pct);
+				if (b->gate_error) {
+					fputs(",\"why\":", j);
+					json_str(j, b->gate_error);
+				}
 				fputc('}', j);
 			}
 			fputs("]}", j);
@@ -8052,7 +8125,7 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 		br->ok += ok;
 		br->noisy += noisy;
 		br->failed += failed;
-		if (!noisy && !failed)
+		if (!noisy && !failed && !o->check_regression)
 			bench_last_save(&last, label, rs, bs->n);
 		res = 0;
 		remove(path);
@@ -8113,6 +8186,15 @@ int cmd_bench(const struct opts *o)
 	int ngiven = 0, rc = 0;
 	uint32_t nroots = 0;
 	struct bench_run br = {0};
+	if (o->check_regression) {
+		const char *arg = o->check_regression;
+		unsigned long pct = strtoul(arg, NULL, 10);
+		if (!*arg || arg[strspn(arg, "0123456789")] || pct > 100) {
+			error_plain("bench: --check-regression expects an integer percentage from 0 to 100");
+			return EXIT_USAGE;
+		}
+		br.regression_pct = (uint32_t)pct;
+	}
 	char *jtext = NULL;
 	size_t jlen = 0;
 	for (int k = 0; k < (o->ninputs ? o->ninputs : 1); k++) {

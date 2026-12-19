@@ -1,0 +1,9 @@
+--- stderr
+err_mmap_typed.gyr:13:5: error: 'rows' is used after local 'm' was moved on line 11, which ends the references into it
+  13 |     rows[0]
+     |     ^~~~
+err_mmap_typed.gyr:11:16: note: local 'm' is moved here
+  11 |     mmap.unmap(m).unwrap()
+     |                ^
+1 error generated.
+--- exit 1

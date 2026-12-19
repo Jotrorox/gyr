@@ -19,6 +19,7 @@
 // an O(1) intrusive freelist, and `clear` resets the tree in O(1) while
 // retaining allocated storage for reuse.
 
+use collections
 use str
 
 const MIN_KEYS: usize = 5
@@ -389,18 +390,10 @@ fn remove_found<K, V>(t: &mut [Node<K, V>; >..], pnodes: &mut [u32; 16], pslots:
 
 // ---- public lookup / insert / remove ---------------------------------------
 
-// Inserts (k, v), returning k's previous value if k was already present.
-pub fn insert<K, V>(t: &mut [Node<K, V>; >..], k: K, v: V, before: fn(K, K) -> bool) -> Option<V> {
-    let r = root_of(t)
-    if r == 0 {
-        insert_empty(t, k, v)
-        return None
-    }
-    var pnodes: [u32; 16] = [0; 16]
-    var pslots: [u8; 16] = [0; 16]
-    var depth: usize = 0
-    var cur = r
-    loop {
+// A replacement needs no space. Otherwise record the path for insert_up.
+fn replace_or_locate<K, V>(t: &mut [Node<K, V>; >..], k: K, v: V, path: &mut Cursor, before: fn(K, K) -> bool) -> Option<V> {
+    var cur = root_of(t)
+    while cur != 0 {
         let n = t[cur as usize].n as usize
         var lo: usize = 0
         var hi = n
@@ -413,14 +406,62 @@ pub fn insert<K, V>(t: &mut [Node<K, V>; >..], k: K, v: V, before: fn(K, K) -> b
             t[cur as usize].vals[lo] = v
             return Some(old)
         }
-        pnodes[depth] = cur
-        pslots[depth] = lo as u8
-        depth += 1
+        path.nodes[path.depth as usize] = cur
+        path.slots[path.depth as usize] = lo as u8
+        path.depth += 1
         if t[cur as usize].is_leaf { break }
         cur = t[cur as usize].children[lo]
     }
-    insert_up(t, &pnodes, &pslots, depth, k, v)
     None
+}
+
+// Each full node from leaf to first nonfull ancestor needs one sibling.
+// Splitting the root also needs a fresh root. Count reusable slots first.
+#[noinline]
+fn can_insert<K, V>(t: &mut [Node<K, V>; >..], path: &Cursor) -> bool {
+    if t.len() == 0 { return t.try_reserve(2) } // header and root
+    if t[0].children[1] == 0xFFFFFFFF { return false }
+    let depth = path.depth as usize
+    var need: usize = 0
+    while need < depth && t[path.nodes[depth - need - 1] as usize].n as usize == MAX_KEYS {
+        need += 1
+    }
+    if need == depth { need += 1 }
+    let spare = t.len() - 1 - t[0].children[3] as usize
+    if need <= spare { return true }
+    need -= spare
+    var free = t[0].children[2]
+    while free != 0 && need > 0 {
+        need -= 1
+        free = t[free as usize].children[0]
+    }
+    need == 0 || t.try_reserve(need)
+}
+
+fn insert_at<K, V>(t: &mut [Node<K, V>; >..], path: &Cursor, k: K, v: V) {
+    if path.depth == 0 {
+        insert_empty(t, k, v)
+    } else {
+        insert_up(t, &path.nodes, &path.slots, path.depth as usize, k, v)
+    }
+}
+
+// Inserts (k, v), returning k's previous value if k was already present.
+pub fn insert<K, V>(t: &mut [Node<K, V>; >..], k: K, v: V, before: fn(K, K) -> bool) -> Option<V> {
+    var path = Cursor { nodes: [0; 16], slots: [0; 16], depth: 0 }
+    let old = replace_or_locate(t, k, v, &mut path) { a, b => before(a, b) }
+    if old.is_some() { return old }
+    insert_at(t, &path, k, v)
+    None
+}
+
+pub fn try_insert<K, V>(t: &mut [Node<K, V>; >..], k: K, v: V, before: fn(K, K) -> bool) -> Result<Option<V>, collections.Error> {
+    var path = Cursor { nodes: [0; 16], slots: [0; 16], depth: 0 }
+    let old = replace_or_locate(t, k, v, &mut path) { a, b => before(a, b) }
+    if old.is_some() { return Ok(old) }
+    if !can_insert(t, &path) { return Err(collections.Error.OutOfMemory) }
+    insert_at(t, &path, k, v)
+    Ok(None)
 }
 
 // k's value, if present.

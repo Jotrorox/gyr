@@ -913,6 +913,17 @@ static int alias_locs(struct lctx *L, struct decl *d, span sp)
 	return e_unary(L, O_LOAD, sp, e_root(L, sp, local_ent(L, d), 0), LD_PLAIN);
 }
 
+/* Follow the affine checker's decision at the use itself. Inferring moves
+ * a second time from call signatures would miss named arguments, calls
+ * through function values and moves inside aggregate expressions. */
+static const char MOVED[] = "a move";
+
+static void move_of(struct lctx *L, struct node *x, struct decl *d)
+{
+	if (x->moved && d && !d->payload && (d->kind == DK_LOCAL || d->kind == DK_PARAM))
+		e_trunc(L, x->sp, e_root(L, x->sp, local_ent(L, d), 0), MOVED);
+}
+
 /* For a place expression: a temp holding the set of locations the place
  * is stored in (*isplace = 1). Otherwise its value (*isplace = 0). */
 static int lv_or_loc(struct lctx *L, struct node *x, int *isplace)
@@ -925,6 +936,7 @@ static int lv_or_loc(struct lctx *L, struct node *x, int *isplace)
 		return lv_or_loc(L, x->a, isplace);
 	case N_IDENT: case N_SELF: case N_MEMBER: {
 		struct decl *d = name_decl(L, x);
+		move_of(L, x, d);
 		if (d && d->payload) {  /* the payload's locations (docs/enums.md §6) */
 			*isplace = 1;
 			return alias_locs(L, d, x->sp);
@@ -1286,36 +1298,6 @@ static void lam_leave(struct lctx *L, span sp, int v)
 	edge(L, L->cur, L->lam->exit);
 }
 
-/* A call of a function declared in the program: arguments in parameter
- * order (recv first for a method call), then the summary at analysis. */
-/* The O_TRUNC of a move (§5): an affine local or parameter moved — taken
- * by value by a call, bound to another name, assigned, or put in a struct
- * literal — and the references into it end there. */
-static const char MOVED[] = "a move";
-
-static void move_of(struct lctx *L, struct node *a)
-{
-	while (a && a->kind == N_PAREN)
-		a = a->a;
-	if (!a || a->kind != N_IDENT || !a->ty || is_ref(a->ty) || !type_is_affine(a->ty))
-		return;
-	struct decl *d = name_decl(L, a);
-	if (d && !d->payload && (d->kind == DK_LOCAL || d->kind == DK_PARAM))
-		e_trunc(L, a->sp, e_root(L, a->sp, local_ent(L, d), 0), MOVED);
-}
-
-static void moves(struct lctx *L, struct node *x, struct type *ft, int recv)
-{
-	for (uint32_t i = 0; ft && i < x->n; i++) {
-		struct node *a = x->list[i];
-		if (a->kind == N_NAMED_ARG)
-			continue;
-		struct type *pt = i + (uint32_t)recv < ft->n ? ft->list[i + (uint32_t)recv] : NULL;
-		if (pt && !is_ref(pt))
-			move_of(L, a);
-	}
-}
-
 /* hal.host.view and view_mut (docs/os.md §9): a slice of memory the OS
  * mapped, rooted at what its first argument (the handle that owns the
  * mapping) points to, interior, so that moving the handle (os.mmap's
@@ -1327,9 +1309,16 @@ static int host_view(const struct decl *fd)
 		!strcmp(fd->name, "view_as") || !strcmp(fd->name, "view_mut_as"));
 }
 
+/* A call of a function declared in the program: arguments in parameter
+ * order (recv first for a method call), then the summary at analysis. */
 static int lapply(struct lctx *L, struct node *x, struct decl *fd, struct node *recv, int spawn)
 {
 	struct node *fnode = fd->node;
+	if (!recv && x->n == 1 && fd->mod && !strcmp(fd->mod->name, "hal.host") &&
+	    !strcmp(fd->name, "invalidate")) {
+		e_trunc(L, x->sp, lv(L, x->list[0]), "invalidate");
+		return -1;
+	}
 	if (host_view(fd) && x->n == 3 && !recv) {
 		int owner = lv(L, x->list[0]);
 		lv(L, x->list[1]);
@@ -1398,7 +1387,6 @@ static int lapply(struct lctx *L, struct node *x, struct decl *fd, struct node *
 		for (uint32_t i = 0; i < nextra && np + i < MAX_ARGS; i++)
 			slot[np + i] = extra[i];
 		int r = lcallx(L, x, slot, np + (nextra < MAX_ARGS - np ? nextra : 0));
-		moves(L, x, ft, recv != NULL);
 		return e_union(L, x->sp, r, bv);
 	}
 	int dst = has_refs(x->ty) ? new_temp(L) : -1;
@@ -1417,8 +1405,6 @@ static int lapply(struct lctx *L, struct node *x, struct decl *fd, struct node *
 	o->flag = (uint8_t)((fnode->flags & NF_ASYNC) != 0);
 	def_temp(L, dst, i);
 	int res = e_union(L, x->sp, dst, bv);
-	if (!spawn)
-		moves(L, x, ft, recv != NULL);
 	if (spawn) {
 		i = emit(L, O_SPAWN, x->sp);
 		o = opat(L, i);
@@ -1508,9 +1494,9 @@ static int lmethod(struct lctx *L, struct node *x, int spawn)
 	int arr = t && t->kind == TY_ARRAY;
 	if (!t || arr || t->kind == TY_ERROR || t->kind == TY_OPAQUE || t->kind == TY_GENERIC) {
 		int push = !strcmp(m, "push"), pop = !strcmp(m, "pop");
-		if (arr && !strcmp(m, "extend")) {
-			/* scalars copied from the slice: nothing it holds is
-			 * stored (docs/stacks.md §8.1) */
+		if (arr && (!strcmp(m, "extend") || !strcmp(m, "try_reserve"))) {
+			/* Neither a capacity query nor an extend of scalars
+			 * stores references (docs/stacks.md §8.1). */
 			storage(L, recv);
 			args_union(L, x, -1);
 			return -1;
@@ -1901,7 +1887,6 @@ static void lassign(struct lctx *L, struct node *x)
 		return;
 	}
 	int v = lv(L, x->b);
-	move_of(L, x->b);
 	struct type *ta = a->ty, *tb = x->b->ty;
 	/* r = v for r: &mut T rebinds r when v is a reference, and stores
 	 * through it when v is a T (check.c, assign); for r: &mut &U a &U is
@@ -1992,6 +1977,7 @@ static int lv(struct lctx *L, struct node *x)
 		return -1;
 	case N_IDENT: case N_SELF: {
 		struct decl *d = name_decl(L, x);
+		move_of(L, x, d);
 		if (d && d->payload) {  /* a payload field: read through its reference */
 			int t = alias_locs(L, d, x->sp);
 			return has_refs(x->ty) ? load_place(L, x, t, x->ty) : -1;
@@ -2035,9 +2021,6 @@ static int lv(struct lctx *L, struct node *x)
 		for (uint32_t i = 0; i < x->n; i++)
 			if (x->list[i]->kind == N_FIELD_INIT)
 				v = e_union(L, x->sp, v, lv(L, x->list[i]->a));
-		for (uint32_t i = 0; i < x->n; i++)
-			if (x->list[i]->kind == N_FIELD_INIT)
-				move_of(L, x->list[i]->a);
 		return keep(x->ty, v);
 	}
 	case N_FIELD_INIT: case N_NAMED_ARG:
@@ -2089,7 +2072,6 @@ static int lv(struct lctx *L, struct node *x)
 		if (x->c)
 			subject(L, x->c, &sv, &sl);
 		bind_pat(L, x->a, sv, sl);
-		move_of(L, x->c);
 		return -1;
 	}
 	case N_ASSIGN:
@@ -2203,6 +2185,7 @@ struct st {
 
 struct tev {
 	uint32_t pos;
+	int moved;
 	lset t;
 	span sp;
 	int root;
@@ -2391,7 +2374,8 @@ static rset read_temp(struct an *A, int t, span sp)
 			if (A->tev[e].pos <= (uint32_t)g->top[t])
 				continue;
 			for (int i = 0; i < g->nent; i++)
-				if (rs_get(&in, i, 1) && ls_get(&A->tev[e].t, i)) {
+				if (ls_get(&A->tev[e].t, i) &&
+				    (A->tev[e].moved ? rs_has(&in, i) : rs_get(&in, i, 1))) {
 					A->op_reported = 1;
 					error_at(sp, "a reference into %s is still in use here after it was "
 						 "truncated", desc(g, i));
@@ -2507,7 +2491,7 @@ static void store_effect(struct an *A, int d, const rset *v)
 }
 
 /* A truncation point of the locations in T (§5); moved: a move of an
- * affine value, for the messages. */
+ * affine value ends even a borrow of the whole handle. */
 static void truncate_at(struct an *A, const lset *T, span sp, int moved)
 {
 	struct cfg *g = A->g;
@@ -2539,7 +2523,7 @@ static void truncate_at(struct an *A, const lset *T, span sp, int moved)
 		const rset *h = &s->held[l];
 		int hit = -1, anyext = 0;
 		for (int t = 0; t < g->nent; t++) {
-			if (ls_get(T, t) && rs_get(h, t, 1) && hit < 0)
+			if (ls_get(T, t) && (moved ? rs_has(h, t) : rs_get(h, t, 1)) && hit < 0)
 				hit = t;
 			if (rs_has(h, t) && is_extish(g->ent[t].kind))
 				anyext = 1;
@@ -2563,6 +2547,7 @@ static void truncate_at(struct an *A, const lset *T, span sp, int moved)
 		limit_hit(g, A->F->fn, "truncations in one block", ROOTS_MAX_TEV);
 	if (A->final && A->ntev < ROOTS_MAX_TEV) {
 		A->tev[A->ntev].pos = A->pos;
+		A->tev[A->ntev].moved = moved;
 		A->tev[A->ntev].t = *T;
 		A->tev[A->ntev].sp = sp;
 		A->tev[A->ntev].root = first;

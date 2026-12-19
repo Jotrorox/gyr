@@ -77,6 +77,7 @@ struct tbc {
 struct ev {
 	uint8_t kind;
 	uint8_t tb;            /* inside a trailing block */
+	uint8_t query;         /* EV_PUSH: checks capacity without growing */
 	span sp;
 	struct node *x;        /* EV_PUSH: the receiver; EV_CALL: the N_CALL */
 	uint64_t scope;        /* the function's growing arrays in scope here */
@@ -139,6 +140,8 @@ struct sfn {
 	uint32_t index, low, comp;
 	/* summaries */
 	uint32_t pushed;       /* bits: parameters, DS_RET */
+	uint32_t queried;      /* subset whose remaining capacity is observed */
+	uint64_t queried_locals;
 	uint8_t generic_store; /* may overwrite a destination hidden inside T */
 	vset above[DS_RET + 1];
 	vset all;              /* its arrays and its callees' */
@@ -647,11 +650,14 @@ static void walk_call(struct sctx *S, struct node *x, int depth, int spawn, int 
 	} else if (!d && base && base->kind == N_MEMBER) {
 		struct type *t = strip(base->a ? base->a->ty : NULL);
 		recv = base->a;
-		if (growing(t) && (!strcmp(base->name, "push") || !strcmp(base->name, "extend"))) {
+		/* A capacity query needs the very same stack placement and
+		 * specialization as a push, but adds no units in cw_call. */
+		if (growing(t) && (!strcmp(base->name, "push") || !strcmp(base->name, "extend") ||
+				   !strcmp(base->name, "try_reserve"))) {
 			/* The push happens before its argument is built (the slot
 			 * is reserved first, docs/ir.md §4): its scope is here; an
 			 * extend is pushes (§8.1). */
-			add_ev(S, EV_PUSH, x->sp, recv);
+			add_ev(S, EV_PUSH, x->sp, recv)->query = !strcmp(base->name, "try_reserve");
 			walk(S, recv, depth + 1);
 			for (uint32_t i = 0; i < x->n; i++)
 				walk(S, x->list[i], depth + 1);
@@ -1655,6 +1661,16 @@ static struct sym arg_sym(struct sfn *F, const struct ev *e, uint32_t b)
 	return b < e->nargs ? e->args[b] : s;
 }
 
+/* Even a proven array can share a larger stack. Preserve its explicit
+ * max for capacity queries, including through a helper's parameter. */
+static int query_of(struct sfn *F, struct sym s)
+{
+	uint32_t old = F->queried;
+	F->queried |= s.params;
+	F->queried_locals |= s.vals;
+	return F->queried != old;
+}
+
 /* One round of F's summary from its events; returns whether it changed. */
 static int summarise(struct sctx *S, struct sfn *F)
 {
@@ -1664,6 +1680,8 @@ static int summarise(struct sctx *S, struct sfn *F)
 		vset up = gscope(S, F, e->scope), tb = tb_above(S, e);
 		vs_or(&up, &tb);
 		if (e->kind == EV_PUSH) {
+			if (e->query)
+				ch |= query_of(F, e->s);
 			for (uint32_t b = 0; b <= DS_RET; b++)
 				if (e->s.params >> b & 1) {
 					ch |= !(F->pushed >> b & 1);
@@ -1683,6 +1701,8 @@ static int summarise(struct sctx *S, struct sfn *F)
 			if (!(C->pushed >> b & 1))
 				continue;
 			struct sym a = arg_sym(F, e, b);
+			if (C->queried >> b & 1)
+				ch |= query_of(F, a);
 			vset w = up;
 			vs_or(&w, &C->above[b]);
 			for (uint32_t pb = 0; pb <= DS_RET; pb++)
@@ -3022,6 +3042,8 @@ int stacks_check(struct program *p)
 			}
 			int64_t lmax = TARGET_PTR_SIZE == 8 ? 0xFFFFFFFFll : 65535;   /* the length's */
 			S->max[g] = mx > lmax ? (uint32_t)lmax : (uint32_t)mx;
+			if (S->max[g] && (S->f[S->gfn[g]].queried_locals >> S->gloc[g] & 1))
+				S->mcheck[g] = 1;
 			uint32_t bound = S->count[g];
 			if (S->max[g] && bound > S->max[g]) {
 				bound = S->max[g];

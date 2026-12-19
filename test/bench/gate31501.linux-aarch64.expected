@@ -1,0 +1,7 @@
+{"host":"linux-aarch64","runs":10,"tolerance_pct":5,"roots":[{"root":"whole.gyr","image_bytes":4096,"counter_hz":24000000,"benches":[{"name":"main","status":"failed","median_ns":1333333,"median_ticks":32000,"min_ticks":31000,"max_ticks":32000,"spread_permille":31,"ticks":[32000,31000,31501,32000,32000,32000,32000,32000,32000,32000],"last_ns":1250000,"mad_ticks":0,"p95_ticks":32000,"median_lower95_ns":1312541,"allowed_slowdown_pct":5,"why":"regression"}]}]}
+--- stderr
+whole.gyr:6:4: error: bench main: regression (95% lower bound 1312541 ns, baseline 1250000 ns, allowed slowdown 5%)
+   6 | fn main() {
+     |    ^~~~
+1 error generated.
+--- exit 1

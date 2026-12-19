@@ -1,0 +1,9 @@
+--- stderr
+err_buffer_copy.gyr:5:39: error: 'x' is used after it was consumed
+   5 | fn duplicate<T>(x: T) -> (T, T) { (x, x) }
+     |                                       ^
+err_buffer_copy.gyr:9:18: note: in this instance of 'duplicate'
+   9 |     let (b, c) = duplicate(a)
+     |                  ^~~~~~~~~~~~
+1 error generated.
+--- exit 1

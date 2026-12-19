@@ -1,0 +1,9 @@
+// gyr: ir --host linux-aarch64
+use hal.host
+
+struct Flags { bits: [bool; 4] }
+
+fn main() -> usize {
+    // error@+1: cannot map Flags as plain data; use a nonempty fixed layout of numbers, arrays or records that fits in 32 bits
+    host.plain_align<Flags>()
+}

@@ -63,3 +63,15 @@ fn bfs_over_rows() {
     assert(dist[0] == 0 && dist[1] == 1 && dist[2] == 1 && dist[3] == 2 && dist[4] == 3)
     assert(dist[5] == 255)
 }
+
+#[test]
+fn fallible_growth() {
+    var offsets: [u32; >..] = [] max = 3
+    var items: [u32; >..] = [] max = 1
+    let pairs: [(u32, u32); 2] = [(0, 7), (1, 8)]
+    assert(!jagged.try_build(&mut offsets, &mut items, &pairs, 0 -% 1))
+    assert(!jagged.try_build(&mut offsets, &mut items, &pairs, 2))
+    assert(offsets.len() == 0 && items.len() == 0)
+    assert(jagged.try_build(&mut offsets, &mut items, &pairs[0..1], 2))
+    assert(offsets.len() == 3 && items.len() == 1 && items[0] == 7)
+}

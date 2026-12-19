@@ -10,6 +10,13 @@
 //     heap.push(&mut q, job, sooner)
 //     while let Some(j) = heap.pop(&mut q, sooner) { … }
 
+// Checks space before moving any elements or calling the comparator.
+pub fn try_push<T>(h: &mut [T; >..], v: T, before: fn(T, T) -> bool) -> bool {
+    if !h.try_reserve(1) { return false }
+    push(h, v) { a, b => before(a, b) }
+    true
+}
+
 // Adds v: O(log n).
 pub fn push<T>(h: &mut [T; >..], v: T, before: fn(T, T) -> bool) {
     h.push(v)

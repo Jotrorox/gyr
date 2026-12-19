@@ -183,6 +183,7 @@ struct opts {
 	int check_roots;     /* --check-roots: enforce root proofs on host targets */
 	int statics;         /* --statics: gyr run prints the statics' final bytes (docs/host.md §10) */
 	int watch;           /* --watch: re-run on file changes */
+	const char *check_regression; /* bench: allowed slowdown in percent */
 	int diff;            /* --diff: gyr bench against the last run (docs/tools.md §2.9) */
 	const char *runs;    /* --runs N: gyr bench's runs per bench, over [bench] runs */
 	int json;            /* --json: machine-readable output */

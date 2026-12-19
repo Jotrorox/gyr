@@ -77,7 +77,21 @@ for h in macos-aarch64 linux-aarch64; do
 		cat .gyr/bench/last.txt &&
 		GYR_BENCH_FAKE=$later '$gyr' bench --host $h --diff --runs 5 timing.gyr"
 	golden "json.$h.expected" "$w" env GYR_BENCH_FAKE=$quiet "$gyr" bench --host "$h" --diff --json timing.gyr
+	golden "invalid_pct.expected" "$w" "$gyr" bench --host "$h" --check-regression 101 whole.gyr
+	golden "few_runs.expected" "$w" "$gyr" bench --host "$h" --runs 4 --check-regression 0 whole.gyr
+	golden "missing.$h.expected" "$w" env GYR_BENCH_FAKE=$quiet "$gyr" bench --host "$h" --check-regression 5 whole.gyr
 	golden "whole.$h.expected" "$w" env GYR_BENCH_FAKE=$quiet "$gyr" bench --host "$h" whole.gyr
+	# The second smallest of ten is the 95% lower bound. At +5% it
+	# passes even when the median is slower; one tick above it fails.
+	cp "$w/.gyr/bench/last.txt" "$w/base"
+	for tick in 31500 31501; do
+		golden "gate$tick.$h.expected" "$w" env GYR_BENCH_FAKE=32000,31000,$tick,32000,32000,32000,32000,32000,32000,32000 \
+			"$gyr" bench --host "$h" --runs 10 --check-regression 5 --json whole.gyr
+		if ! cmp "$w/base" "$w/.gyr/bench/last.txt"; then
+			echo "FAIL bench gate changed the baseline"
+			fail=$((fail + 1))
+		fi
+	done
 	golden "fails.$h.expected" "$w" env GYR_BENCH_FAKE=$quiet "$gyr" bench --host "$h" --until 1s fails.gyr
 	if [ "$h" = macos-aarch64 ]; then
 		golden proj.expected "$w/proj" env GYR_BENCH_FAKE=$quiet "$gyr" bench

@@ -1,0 +1,9 @@
+bench     whole.gyr (linux-aarch64, 1 bench, 5 runs, 4096 bytes of image, counter 24000000 Hz)
+FAIL      main  1.250 ms  30000 ticks  spread 2.0 %  MAD 100 ticks  p95 30400 ticks  lower95 1241666 ns  baseline 0 ns
+result    0 ok, 0 noisy, 1 failed
+--- stderr
+whole.gyr:6:4: error: bench main: missing or zero baseline (95% lower bound 1241666 ns, baseline 0 ns, allowed slowdown 5%)
+   6 | fn main() {
+     |    ^~~~
+1 error generated.
+--- exit 1

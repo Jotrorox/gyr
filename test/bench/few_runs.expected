@@ -1,0 +1,4 @@
+--- stderr
+gyr: error: bench: --check-regression requires at least 5 runs
+1 error generated.
+--- exit 1

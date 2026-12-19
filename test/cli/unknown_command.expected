@@ -62,8 +62,9 @@ options:
   --host NAME     target host (e.g. linux-aarch64; native: this machine)
                   (test: --until is each test's wall-clock limit, default 10s;
                   bench: each run's, default 60s)
-  --runs N        bench: the runs of each bench (default: [bench] runs, else 5)
-  --diff          bench: each median against the last run's
+  --runs N        bench: runs (default: [bench] runs or 5)
+  --diff          bench: compare medians
+  --check-regression PCT  bench: gate against last run (5+ runs)
   --json          bench: the results as one JSON object
   --source S      prof: timer (SIGPROF) or perf (Linux's perf_event_open)
   --event E       prof --source perf: cycles or cpu-clock (default: cycles,

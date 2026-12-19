@@ -1,0 +1,2 @@
+{"host":"linux-aarch64","runs":10,"tolerance_pct":5,"roots":[{"root":"whole.gyr","image_bytes":4096,"counter_hz":24000000,"benches":[{"name":"main","status":"ok","median_ns":1333333,"median_ticks":32000,"min_ticks":31000,"max_ticks":32000,"spread_permille":31,"ticks":[32000,31000,31500,32000,32000,32000,32000,32000,32000,32000],"last_ns":1250000,"mad_ticks":0,"p95_ticks":32000,"median_lower95_ns":1312500,"allowed_slowdown_pct":5}]}]}
+--- exit 0

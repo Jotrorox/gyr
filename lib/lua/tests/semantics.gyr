@@ -1,0 +1,58 @@
+use lua
+use str
+
+fn verify_script(source: &[u8], expected: &[u8]) {
+    var out: [u8; >..] = []
+    lua.run(source, &mut out).unwrap()
+    assert(str.eq(&out, expected))
+}
+
+#[test]
+fn declaration_scopes() {
+    verify_script("assert(not load('for i=1,3 do local function f() i=3 end end')); assert(not load('for i,j in pairs{} do i=4 end')); for i,j in ipairs{7} do j=j+i; print(j) end", "8\n")
+    verify_script("assert(not load('for i<const> = 1,3 do end')); assert(not load('global function a.b() end')); assert(not load('global function a:b() end')); assert(not load('global _ENV, x; return x')); assert(not load('::l:: do ::l:: end')); assert(load('::l:: local function g() ::l:: end'))", "")
+    verify_script("assert(load('global <const> *; _ENV={}')); assert(not load('global x; repeat global y until z')); global x; repeat local y=1 until y==1", "")
+    verify_script("local n=0; do local <const> a<close> = setmetatable({}, {__close=function() n=n+1 end}) end; print(n)", "1\n")
+    verify_script("x=3; local ok,msg=pcall(function() global function x() end end); print(ok,x)", "false\t3\n")
+}
+
+#[test]
+fn scanner_line_endings() {
+    verify_script("print([[\r\nfoo\n\rbar\rbaz]]) -- comment\rprint('a\\\r\nb')", "foo\nbar\nbaz\na\nb\n")
+    verify_script("local a='01234567890123456789012345678901234567890123'; local function b() return '01234567890123456789012345678901234567890123' end; print(string.format('%p',a)==string.format('%p',b()))", "true\n")
+    verify_script("local _,s=load('return 0xe-'); assert(string.find(s,'near <eof>')); local _,s=load('local a <bad>'); assert(string.find(s,[[unknown attribute 'bad']]))", "")
+}
+
+#[test]
+fn primitive_metamethods() {
+    verify_script("debug.setmetatable(nil,{__add=function(a,b) return (a or 1)+(b or 2) end}); debug.setmetatable(false,{__call=function(_,x) return x*2 end}); local b=false; print(10+nil,nil+23,nil+nil,b(4))", "12\t24\t3\t8\n")
+    verify_script("local t={}; debug.setmetatable(0,{__unm=function() return 5 end,__index=t,__newindex=t}); local p=setmetatable({},{__index=0,__newindex=0}); p.k=4; print(p.k,-p.k)", "4\t-4\n")
+    verify_script("local f=function(...) return debug.getinfo(1,'t').extraargs,select('#',...) end; for i=1,15 do f=setmetatable({},{__call=f}) end; print(f()); local ok,e=pcall(setmetatable({},{__call=f})); assert(not ok and e:find('too long'))", "15\t15\n")
+}
+
+#[test]
+fn protected_close() {
+    verify_script("local f=function() local x <close> = setmetatable({},{__close=function() error('closing') end}) end; local ok,msg=xpcall(f,debug.traceback); assert(not ok and msg:find(':1: closing') and msg:find([[in metamethod 'close']]))", "")
+    verify_script("local a=0; local function f() local x <close> = setmetatable({},{__close=function(_,v) a=v end}); error(2) end; local ok,v=xpcall(f,function(n)return n+1 end); print(ok,v,a)", "false\t3\t3\n")
+    verify_script("assert(not pcall(pcall)); assert(not pcall(xpcall)); local ok,v=pcall(function() error('just text',0) end); print(ok,v)", "false\tjust text\n")
+}
+
+#[test]
+fn resumable_cleanup() {
+    verify_script("local t=setmetatable({},{__close=function() coroutine.yield('closed') end}); local f=coroutine.wrap(function() for k in function()end,nil,nil,t do end; do local x <close> = t; goto done; ::done:: end; repeat local x <close> = t until true; repeat local x <close> = t break until true; return 'done' end); for i=1,5 do print(f()); collectgarbage() end", "closed\nclosed\nclosed\nclosed\ndone\n")
+    verify_script("local t=setmetatable({},{__pairs=function() coroutine.yield(7); return next end}); local f=coroutine.wrap(function() return select('#',pairs(t)) end); print(f(),f())", "7\t4\n")
+}
+
+#[test]
+fn ordered_finalizers() {
+    verify_script("local a,b={},{}; setmetatable(b,{__gc=function() print('b') end}); setmetatable(a,{__gc=function() print('a'); error(23) end})", "a\nb\n")
+    verify_script("collectgarbage('stop'); local a,b={},{}; setmetatable(b,{__gc=function() print('b') end}); setmetatable(a,{__gc=function() print('a') end}); a,b=nil,nil; collectgarbage(); collectgarbage()", "a\nb\n")
+    verify_script("local w=setmetatable({},{__mode='v'}); local k=setmetatable({},{__mode='k'}); do local t={}; w[1]=t; w.x=t; k[t]=42; setmetatable(t,{__gc=function(o) print(w[1],w.x,k[o]) end}) end; collectgarbage(); collectgarbage(); print(next(k))", "nil\tnil\t42\nnil\n")
+}
+
+#[test]
+fn assignment_order() {
+    verify_script("local t=setmetatable({},{__newindex=function(_,k,v) print(k,v) end}); local a; a,t.b,a,t.d=1,2,3,4; print(a)", "d\t4\nb\t2\n1\n")
+    verify_script("local old,new={},{}; do local _ENV=old; x,_ENV=1,new end; print(old.x,new.x)", "1\tnil\n")
+    verify_script("local env=setmetatable({},{__newindex=function(_,k,v)print(k,v) end}); do local _ENV=env; global a,b,c=1,2 end", "c\tnil\nb\t2\na\t1\n")
+}

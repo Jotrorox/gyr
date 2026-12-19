@@ -1,12 +1,14 @@
--- Excerpts from Lua 5.5.1 goto.lua. See LICENSE.
--- Lines 4-9
+-- $Id: testes/goto.lua $
+-- See Copyright Notice in file lua.h
+
 global<const> require
 global<const> print, load, assert, string, setmetatable
 global<const> collectgarbage, error
 
 print("testing goto and global declarations")
 
--- Lines 12-22
+collectgarbage()
+
 local function errmsg (code, m)
   local st, msg = load(code)
   assert(not st and string.find(msg, m))
@@ -18,11 +20,13 @@ errmsg([[ do ::l1:: end goto l1; ]], "label 'l1'")
 
 -- repeated label
 errmsg([[ ::l1:: ::l1:: ]], "label 'l1'")
--- Lines 27-29
+errmsg([[ ::l1:: do ::l1:: end]], "label 'l1'")
+
+
+
 -- jumping over variable declaration
 errmsg([[ goto l1; local aa ::l1:: ::l2:: print(3) ]], "scope of 'aa'")
 
--- Lines 30-162
 errmsg([[ goto l2; global *; ::l1:: ::l2:: print(3) ]], "scope of '*'")
 
 errmsg([[
@@ -156,7 +160,73 @@ do   -- compiling infinite loops
   ::c:: goto b
 end
 ::escape::
--- Lines 230-289
+--------------------------------------------------------------------------------
+-- testing closing of upvalues
+
+local debug = require 'debug'
+
+local function foo ()
+  local t = {}
+  do
+  local i = 1
+  local a, b, c, d
+  t[1] = function () return a, b, c, d end
+  ::l1::
+  local b
+  do
+    local c
+    t[#t + 1] = function () return a, b, c, d end    -- t[2], t[4], t[6]
+    if i > 2 then goto l2 end
+    do
+      local d
+      t[#t + 1] = function () return a, b, c, d end   -- t[3], t[5]
+      i = i + 1
+      local a
+      goto l1
+    end
+  end
+  end
+  ::l2:: return t
+end
+
+local a = foo()
+assert(#a == 6)
+
+-- all functions share same 'a'
+for i = 2, 6 do
+  assert(debug.upvalueid(a[1], 1) == debug.upvalueid(a[i], 1))
+end
+
+-- 'b' and 'c' are shared among some of them
+for i = 2, 6 do
+  -- only a[1] uses external 'b'/'b'
+  assert(debug.upvalueid(a[1], 2) ~= debug.upvalueid(a[i], 2))
+  assert(debug.upvalueid(a[1], 3) ~= debug.upvalueid(a[i], 3))
+end
+
+for i = 3, 5, 2 do
+  -- inner functions share 'b'/'c' with previous ones
+  assert(debug.upvalueid(a[i], 2) == debug.upvalueid(a[i - 1], 2))
+  assert(debug.upvalueid(a[i], 3) == debug.upvalueid(a[i - 1], 3))
+  -- but not with next ones
+  assert(debug.upvalueid(a[i], 2) ~= debug.upvalueid(a[i + 1], 2))
+  assert(debug.upvalueid(a[i], 3) ~= debug.upvalueid(a[i + 1], 3))
+end
+
+-- only external 'd' is shared
+for i = 2, 6, 2 do
+  assert(debug.upvalueid(a[1], 4) == debug.upvalueid(a[i], 4))
+end
+
+-- internal 'd's are all different
+for i = 3, 5, 2 do
+  for j = 1, 6 do
+    assert((debug.upvalueid(a[i], 4) == debug.upvalueid(a[j], 4))
+      == (i == j))
+  end
+end
+
+--------------------------------------------------------------------------------
 -- testing if x goto optimizations
 
 local function testG (a)
@@ -217,7 +287,12 @@ do   -- test goto's around to-be-closed variable
 
   ::L5::   -- return
 end
--- Lines 296-320
+
+
+
+foo()
+--------------------------------------------------------------------------
+
 -- check for compilation errors
 local function checkerr (code, err)
   local st, msg = load(code)
@@ -243,7 +318,8 @@ do
   assert(_ENV.X == 20)  -- global X
 
   -- '_ENV' cannot be global
--- Lines 323-355
+  checkerr("global _ENV, a; a = 10", "variable 'a'")
+
   -- global declarations inside functions
   checkerr([[
     global none
@@ -277,7 +353,13 @@ do
     function foo (x) return end   -- ERROR: foo is read-only
   ]], "assign to const variable 'foo'")
 
--- Lines 363-385
+  checkerr([[
+    global foo <const>;
+    function foo (x)    -- ERROR: foo is read-only
+      return
+    end
+  ]], "%:2%:")   -- correct line in error message
+
   checkerr([[
     global<const> *;
     print(X)    -- Ok to use
@@ -301,7 +383,35 @@ do
   assert(_ENV.Y == 20)
   Y = nil
 end
--- Lines 415-476
+
+
+do   -- Ok to declare hundreds of globals
+  global table
+  local code = {}
+  for i = 1, 1000 do
+    code[#code + 1] = ";global x" .. i
+  end
+  code[#code + 1] = "; return x990"
+  code = table.concat(code)
+  _ENV.x990 = 11
+  assert(load(code)() == 11)
+  _ENV.x990 = nil
+end
+
+do   -- mixing lots of global/local declarations
+  global table
+  local code = {}
+  for i = 1, 200 do
+    code[#code + 1] = ";global x" .. i
+    code[#code + 1] = ";local y" .. i .. "=" .. (2*i)
+  end
+  code[#code + 1] = "; return x200 + y200"
+  code = table.concat(code)
+  _ENV.x200 = 11
+  assert(assert(load(code))() == 2*200 + 11)
+  _ENV.x200 = nil
+end
+
 do  print "testing initialization in global declarations"
   global<const> a, b, c = 10, 20, 30
   assert(_ENV.a == 10 and b == 20 and c == 30)

@@ -1,0 +1,83 @@
+use lua
+use str
+
+#[test]
+fn dynamic_code_storage() {
+    // All these loaders stay live simultaneously, exceeding both former
+    // fixed tables. The last call instantiates a nested closure after GC.
+    var out: [u8; >..] = []
+    lua.run("local t={} for i=1,1200 do t[i]=assert(load('local x=...; return function() return x end')) end collectgarbage(); print(t[1](3)(),t[1200](4)())", &mut out).unwrap()
+    assert(str.eq(&out, "3\t4\n"))
+}
+
+#[test]
+fn code_budgets() {
+    var l = lua.DEFAULT_LIMITS
+    l.prototypes = 3
+    var out: [u8; >..] = []
+    lua.run_limited("local x=assert(load('return 42')); local f,e=load('return 0'); print(x(),f,e)", "", "", false, false, &l, &mut out).unwrap()
+    assert(str.eq(&out, "42\tnil\tfunction prototype limit\n"))
+    l.prototypes = 8
+    l.upvalues = 2
+    var second: [u8; >..] = []
+    lua.run_limited("for i=1,200 do local f,e=load('local x; return function() return x end'); assert(not f and e=='upvalue descriptor limit') end; print(assert(load('return 42'))())", "", "", false, false, &l, &mut second).unwrap()
+    assert(str.eq(&second, "42\n"))
+}
+
+#[test]
+fn recycled_chunks() {
+    var l = lua.DEFAULT_LIMITS
+    l.nodes = 256
+    l.prototypes = 16
+    l.upvalues = 16
+    l.string_bytes = 16384
+    var out: [u8; >..] = []
+    lua.run_limited("local f=assert(load('local x=41; return function() return function() return x+1 end end', '@keep'))(); local co=coroutine.create(assert(load('coroutine.yield(); return 23'))); assert(coroutine.resume(co)); for i=1,3000 do assert(not load('local function bad() end; x=')); assert(assert(load('return '..i))()==i); if i%5==0 then collectgarbage() end end; print(debug.getinfo(f).source,f()(),coroutine.resume(co))", "", "", false, false, &l, &mut out).unwrap()
+    assert(str.eq(&out, "@keep\t42\ttrue\t23\n"))
+}
+
+#[test]
+fn code_reachability_and_sweeping() {
+    var out: [u8; >..] = []
+    lua.run("local a={}; for i=1,1000 do local x=i; a[i]=function() return x end end; collectgarbage('stop'); for i=1,900 do a[i]=nil end; assert(not collectgarbage('step',0)); for i=1,900 do local y=i; assert(y==i) end; assert(collectgarbage('count')>0); print(a[999]())", &mut out).unwrap()
+    assert(str.eq(&out, "999\n"))
+}
+
+#[test]
+fn old_table_write_barrier() {
+    var out: [u8; >..] = []
+    lua.run("local a={{1},2}; collectgarbage('generational'); collectgarbage('step'); a[2]={42}; a[3]='kept'..a[1][1]; collectgarbage('step'); collectgarbage('step'); print(a[1][1],a[2][1],a[3]); collectgarbage('incremental')", &mut out).unwrap()
+    assert(str.eq(&out, "1\t42\tkept1\n"))
+}
+
+#[test]
+fn repeated_host_loads() {
+    var vm = lua.create()
+    var l = lua.DEFAULT_LIMITS
+    l.nodes = 24
+    l.prototypes = 3
+    l.upvalues = 2
+    var out: [u8; >..] = []
+    lua.init(&mut vm, &l).unwrap()
+    for _i in 0..2000 {
+        lua.exec(&mut vm, "a=(a or 0)+1", &mut out).unwrap()
+    }
+    assert(lua.exec(&mut vm, "x={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}", &mut out).is_err())
+    lua.exec(&mut vm, "print(a)", &mut out).unwrap()
+    assert(str.eq(&out, "2000\n"))
+    lua.close(&mut vm, &mut out).unwrap()
+}
+
+#[test]
+fn suspended_thread_reuse() {
+    var out: [u8; >..] = []
+    lua.run("for j=1,5 do local t={} for i=1,1000 do local co=coroutine.create(function() coroutine.yield(i); return i end); t[i]=co; assert(coroutine.resume(co)) end; collectgarbage(); assert(select(2,coroutine.resume(t[500]))==500); t=nil; collectgarbage() end; print('ok')", &mut out).unwrap()
+    assert(str.eq(&out, "ok\n"))
+}
+
+#[test]
+fn vararg_view_escape() {
+    var out: [u8; >..] = []
+    lua.run("local function f(...v) local n=v.n; local x=v[1]; local function get() return v end; v[2]=9; return get,n,x,... end; local g,n,x,a,b=f(4,5); collectgarbage(); print(g()[2],n,x,a,b); local co=coroutine.create(function(...v) coroutine.yield(v[1]); return v.n,v[2] end); print(coroutine.resume(co,3,7)); collectgarbage(); print(coroutine.resume(co))", &mut out).unwrap()
+    assert(str.eq(&out, "9\t2\t4\t4\t9\ntrue\t3\ntrue\t2\t7\n"))
+}

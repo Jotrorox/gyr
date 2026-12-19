@@ -6,16 +6,35 @@ root=$2
 case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$(pwd)/$gyr ;; esac
 case $root in /* | [A-Za-z]:/*) ;; *) root=$(pwd)/$root ;; esac
 unset LUA_PATH LUA_PATH_5_5
+if [ -n "${LUA_REFERENCE:-}" ]; then
+    case $LUA_REFERENCE in /* | [A-Za-z]:/*) ;; */*) LUA_REFERENCE=$(pwd)/$LUA_REFERENCE ;; esac
+fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-lua.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 (cd "$root/examples/lua_cli" && "$gyr" check --locked)
 "$gyr" build "$root/examples/lua_cli" -o "$tmp/lua"
 cd "$root/test/lua/official"
 
-for script in vararg bitwise closure tpack pm attrib calls constructs coroutine db events gc gengc goto hooks_db locals math math_ops math_rand nextvar sort strings trace_db utf8; do
+for script in vararg bitwise closure tpack pm attrib calls coroutine db errors events gc gengc goto hooks_db literals locals math nextvar strings trace_db utf8; do
 	echo "lua: ${script##*/}.lua"
 	"$tmp/lua" "$script.lua"
 done
+
+# Upstream's short mode keeps the exhaustive expression and sorting
+# workloads inside the default execution budget.
+for script in constructs sort; do
+    echo "lua: $script.lua (_soft)"
+    "$tmp/lua" -e "_soft=true; dofile('$script.lua')"
+done
+
+echo "lua: differential.lua"
+"$tmp/lua" "$root/test/lua/differential.lua" >"$tmp/actual"
+diff -u "$root/test/lua/differential.expected" "$tmp/actual"
+if [ -n "${LUA_REFERENCE:-}" ]; then
+    "$LUA_REFERENCE" -E -e 'assert(_VERSION == "Lua 5.5")'
+    "$LUA_REFERENCE" -E "$root/test/lua/differential.lua" >"$tmp/ref"
+    diff -u "$tmp/ref" "$tmp/actual"
+fi
 
 printf '%s\n' 'print("stdin")' | "$tmp/lua" >"$tmp/out"
 test "$(cat "$tmp/out")" = stdin

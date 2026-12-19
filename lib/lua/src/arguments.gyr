@@ -1,0 +1,86 @@
+use str
+
+// A call through pcall has no expression name. Look in the standard
+// libraries for its public name only when constructing a diagnostic.
+fn find_native(m: &VM, lib: Value, f: Value) -> Value {
+    if lib.kind != TABLE { return NONE }
+    let obj = m.objects[lib.bits as usize]
+    for i in 0..(obj.hsize as usize) {
+        let entry = m.ents[obj.node as usize + i]
+        if entry.key.kind == STRING && equal(m, entry.val, f) { return entry.key }
+    }
+    NONE
+}
+
+fn argument_name(m: &VM, f: Frame, buf: &mut [u8; >..]) {
+    if f.call_name.kind == STRING { render(m, f.call_name, buf); return }
+    let global_name = find_native(m, globals(), f.func)
+    if global_name.kind == STRING { render(m, global_name, buf); return }
+    let libs = "math,string,table,utf8,coroutine,debug,io,os,package,"
+    var start: usize = 0
+    for i in 0..libs.len() {
+        if libs[i] != b',' { continue }
+        let lib = get_text(m, m.loaded, &libs[start..i])
+        let name = find_native(m, lib, f.func)
+        if name.kind == STRING {
+            buf.extend(&libs[start..i])
+            buf.push(b'.')
+            render(m, name, buf)
+            return
+        }
+        start = i + 1
+    }
+    buf.push(b'?')
+}
+
+// Argument positions are one-based. The frame keeps the original arity
+// even after a builtin has started replacing its arguments with results.
+fn argument_error(m: &mut VM, pos: usize, reason: &[u8]) {
+    if m.err != 0 { return }
+    let f = m.frames[m.fp]
+    var msg: [u8; >..] = []
+    let method = f.namewhat == NW_METHOD
+    if method && pos == 1 {
+        msg.extend("calling '")
+    } else {
+        msg.extend("bad argument #")
+        str.push_u32(&mut msg, (if method { pos - 1 } else { pos }) as u32)
+        msg.extend(" to '")
+    }
+    argument_name(m, f, &mut msg)
+    if method && pos == 1 { msg.extend("' on bad self (") } else { msg.extend("' (") }
+    msg.extend(reason)
+    msg.push(b')')
+    runtime_error(m, &msg, 1)
+}
+
+fn expected_arg(m: &mut VM, pos: usize, v: Value, expected: &[u8]) {
+    if m.err != 0 { return }
+    var reason: [u8; >..] = []
+    reason.extend(expected)
+    reason.extend(" expected, got ")
+    if pos > m.frames[m.fp].id {
+        reason.extend("no value")
+    } else {
+        if v.kind == LIGHTUD { reason.extend("light userdata") } else { error_type(m, v, &mut reason) }
+    }
+    argument_error(m, pos, &reason)
+}
+
+fn number_arg(m: &mut VM, pos: usize, v: Value) -> Value {
+    let n = to_number_val(m, v)
+    if !numeric(n) { expected_arg(m, pos, v, "number") }
+    n
+}
+
+fn int_arg(m: &mut VM, pos: usize, v: Value) -> i64 {
+    let n = norm_key(number_arg(m, pos, v))
+    if n.kind != INT { argument_error(m, pos, "number has no integer representation"); return 0 }
+    n.bits
+}
+
+fn string_arg(m: &mut VM, pos: usize, v: Value) -> Value {
+    let s = coerce_str(m, v)
+    if s.kind != STRING { expected_arg(m, pos, v, "string") }
+    s
+}

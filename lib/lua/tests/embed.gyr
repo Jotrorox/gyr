@@ -1,0 +1,113 @@
+use lua
+use str
+
+fn expect_integer(v: lua.Scalar, n: i64) {
+    if let lua.Scalar.Integer(i) = v { assert(i == n); return }
+    assert(false)
+}
+
+#[test]
+fn persistent_vm() {
+    var vm = lua.create()
+    var out: [u8; >..] = []
+    assert(lua.exec(&mut vm, "", &mut out).is_err())
+    lua.init(&mut vm, &lua.DEFAULT_LIMITS).unwrap()
+    assert(lua.init(&mut vm, &lua.DEFAULT_LIMITS).is_err())
+    lua.set_global(&mut vm, "score", lua.Scalar.Integer(42)).unwrap()
+    lua.exec(&mut vm, "local x=0; function update(dt) x=x+1; score=score+dt; return x,score end", &mut out).unwrap()
+    for i in 1..501 {
+        assert(lua.call(&mut vm, "update", &[lua.Scalar.Integer(2)], &mut out).unwrap() == 2)
+        expect_integer(lua.read_result(&vm, 0).unwrap(), i as i64)
+        expect_integer(lua.read_result(&vm, 1).unwrap(), 42 + (i as i64) * 2)
+        assert(lua.read_result(&vm, 2).is_err())
+    }
+    expect_integer(lua.get_global(&vm, "score").unwrap(), 1042)
+    lua.exec(&mut vm, "collectgarbage(); print(update(1)); guard=setmetatable({},{__gc=function() print('bye') end})", &mut out).unwrap()
+    assert(str.eq(&out, "501\t1043\n"))
+    lua.close(&mut vm, &mut out).unwrap()
+    assert(str.eq(&out, "501\t1043\nbye\n"))
+    assert(lua.exec(&mut vm, "", &mut out).is_err())
+}
+
+#[test]
+fn host_callbacks() {
+    var vm = lua.create()
+    var out: [u8; >..] = []
+    lua.init(&mut vm, &lua.DEFAULT_LIMITS).unwrap()
+    lua.register(&mut vm, "spawn_enemy", 7).unwrap()
+    lua.register(&mut vm, "reject", 9).unwrap()
+    var enemies: i64 = 0
+    fn handle(c: &mut lua.Callback) {
+        if c.id == 9 { lua.raise(c, "denied"); return }
+        assert(c.id == 7 && c.count == 2)
+        if let lua.Scalar.Integer(n) = lua.arg(c, 0).unwrap() { enemies += n }
+        lua.reply(c, lua.Scalar.Integer(enemies))
+        lua.reply(c, lua.arg(c, 1).unwrap())
+    }
+    lua.exec_with(&mut vm, "print(pcall(reject)); function go(s) return spawn_enemy(3,s) end; print(go('rat'))", &mut out, handle).unwrap()
+    assert(str.eq(&out, "false\tdenied\n3\trat\n"))
+    let name = lua.bytes("cat\0dog").unwrap()
+    assert(lua.call_with(&mut vm, "go", &[name], &mut out, handle).unwrap() == 2)
+    assert(enemies == 6)
+    expect_integer(lua.read_result(&vm, 0).unwrap(), 6)
+    if let lua.Scalar.Bytes(s) = lua.read_result(&vm, 1).unwrap() { assert(str.eq(&s, "cat\0dog")) } else { assert(false) }
+    assert(lua.call(&mut vm, "go", &[name], &mut out).is_err())
+    lua.close(&mut vm, &mut out).unwrap()
+}
+
+#[test]
+fn vm_recovery() {
+    var vm = lua.create()
+    var out: [u8; >..] = []
+    var l = lua.DEFAULT_LIMITS
+    l.steps = 100
+    lua.init(&mut vm, &l).unwrap()
+    lua.exec(&mut vm, "x = 10", &mut out).unwrap()
+    assert(lua.exec(&mut vm, "x = 20; local =", &mut out).is_err())
+    assert(lua.exec(&mut vm, "while true do end", &mut out).is_err())
+    assert(lua.exec(&mut vm, "error('fail')", &mut out).is_err())
+    lua.exec(&mut vm, "print(x);return nil,false,0.5", &mut out).unwrap()
+    assert(str.eq(&out, "10\n"))
+    if let lua.Scalar.Nil = lua.read_result(&vm, 0).unwrap() {} else { assert(false) }
+    if let lua.Scalar.Bool(v) = lua.read_result(&vm, 1).unwrap() { assert(!v) } else { assert(false) }
+    if let lua.Scalar.Number(x) = lua.read_result(&vm, 2).unwrap() { assert(x == 0.5) } else { assert(false) }
+    lua.close(&mut vm, &mut out).unwrap()
+}
+
+#[test]
+fn nested_host_callbacks() {
+    var vm = lua.create()
+    var out: [u8; >..] = []
+    lua.init(&mut vm, &lua.DEFAULT_LIMITS).unwrap()
+    lua.register(&mut vm, "host", 10).unwrap()
+    fn handle(c: &mut lua.Callback) {
+        if c.count == 0 { lua.raise(c, "host error") } else { lua.reply(c, lua.arg(c, 0).unwrap()) }
+    }
+    lua.exec_with(&mut vm, "local inner=coroutine.wrap(function() coroutine.yield(host(1));return host(2) end); outer=coroutine.create(function() coroutine.yield(inner()); return inner(),pcall(host) end); print(coroutine.resume(outer))", &mut out, handle).unwrap()
+    lua.exec_with(&mut vm, "collectgarbage(); print(coroutine.resume(outer)); print(host(3))", &mut out, handle).unwrap()
+    assert(str.eq(&out, "true\t1\ntrue\t2\tfalse\thost error\n3\n"))
+    lua.close(&mut vm, &mut out).unwrap()
+}
+
+#[test]
+fn host_boundaries() {
+    var vm = lua.create()
+    var out: [u8; >..] = []
+    var l = lua.DEFAULT_LIMITS
+    l.string_bytes = 16384
+    lua.init(&mut vm, &l).unwrap()
+    lua.set_global(&mut vm, "string storage limit", lua.Scalar.Integer(17)).unwrap()
+    let huge: [u8; 17000] = [97; 17000]
+    assert(lua.register(&mut vm, &huge, 1).is_err())
+    expect_integer(lua.get_global(&vm, "string storage limit").unwrap(), 17)
+    assert(lua.bytes(&huge).is_err())
+    lua.register(&mut vm, "host", 123).unwrap()
+    fn too_many(c: &mut lua.Callback) {
+        for _i in 0..33 { lua.reply(c, lua.Scalar.Nil) }
+    }
+    lua.exec_with(&mut vm, "assert(not pcall(host,{}));assert(not pcall(host,table.unpack({},1,33)));assert(not pcall(host));return string.rep('x',1025),{},'kept'", &mut out, too_many).unwrap()
+    lua.collect(&mut vm, &mut out).unwrap()
+    assert(lua.read_result(&vm, 0).is_err() && lua.read_result(&vm, 1).is_err())
+    if let lua.Scalar.Bytes(s) = lua.read_result(&vm, 2).unwrap() { assert(str.eq(&s, "kept")) } else { assert(false) }
+    lua.close(&mut vm, &mut out).unwrap()
+}

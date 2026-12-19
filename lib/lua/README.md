@@ -41,6 +41,68 @@ script name and exposes NUL-terminated arguments through `arg` and `...`.
 Errors have a one-based `line` and up to 256 bytes of `message`. Output
 from before a runtime error remains available.
 
+### Persistent VM
+
+A host can keep globals, closures, modules and suspended coroutines across
+calls. Declare the VM in a local variable so Gyr can assign its growing
+arrays to data stacks. Call `init` once with the desired limits. The
+persistent API uses in-memory libraries, with file and process access off.
+
+```gyr
+use lua
+use os.stdio
+
+fn main() {
+    var vm = lua.create()
+    var output: [u8; >..] = []
+    lua.init(&mut vm, &lua.DEFAULT_LIMITS).unwrap()
+    lua.set_global(&mut vm, "score", lua.Scalar.Integer(42)).unwrap()
+    lua.register(&mut vm, "spawn_enemy", 1).unwrap()
+    var enemies: i64 = 0
+    fn handle(c: &mut lua.Callback) {
+        if c.id == 1 && c.count == 1 {
+            if let lua.Scalar.Integer(n) = lua.arg(c, 0).unwrap() {
+                enemies += n
+                lua.reply(c, lua.Scalar.Integer(enemies))
+                return
+            }
+        }
+        lua.raise(c, "expected an enemy count")
+    }
+    lua.exec(&mut vm, "function update(dt) score=score+dt; return spawn_enemy(2),score end", &mut output).unwrap()
+    let args = [lua.Scalar.Number(0.016)]
+    let count = lua.call_with(&mut vm, "update", &args, &mut output, handle).unwrap()
+    assert(count == 2 && enemies == 2)
+    if let lua.Scalar.Integer(total) = lua.read_result(&vm, 0).unwrap() {
+        assert(total == enemies)
+    }
+    if let lua.Scalar.Number(score) = lua.get_global(&vm, "score").unwrap() {
+        assert(score > 42.0)
+    }
+    lua.close(&mut vm, &mut output).unwrap()
+    stdio.out(&output)
+}
+```
+
+- `exec` compiles and executes a text chunk. `call` invokes a named global.
+  Both return the result count. Read zero-based results before the next
+  execution. `get_global` and `set_global` access the raw globals table.
+- `Scalar` copies nil, booleans, integers, floats and binary strings of up
+  to 1,024 bytes. Use `lua.bytes(s)` for a checked string conversion.
+  An unsupported value or oversized string gives an error. Tables and
+  functions can stay in Lua globals and be manipulated by Lua functions.
+- `register` binds a name to a numeric ID. Gyr functions are scoped, so
+  supply a dispatcher to `exec_with` or `call_with` whenever Lua may call
+  the host. A callback takes up to 32 scalars and can reply up to 32 times
+  for multiple results. `raise` reports a catchable Lua error. Calls work
+  from nested coroutines. Synchronous library callbacks, debug hooks and
+  GC finalizers cannot call back into the host. Reentry into a busy VM
+  returns an error.
+- Steps and output limits reset per execution. Runtime errors preserve
+  changes already made. A compilation failure runs no part of the chunk.
+  `collect` runs a full collection while keeping the last results live.
+  `close` runs finalizers once. The VM's storage leaves scope with its owner.
+
 ## Loading Lua source
 
 The CLI enables file reads. Embedded callers can opt in by calling
@@ -126,18 +188,21 @@ generic iterators.
 
 A tracing collector reclaims unreachable cycles, captured bindings, threads
 and strings. It supports weak tables, ephemerons and table finalizers.
-Incremental mode batches object sweeping. Marking, cell reclamation and
-string compaction still run in a single pause. Generational mode rescans
-older objects on minor collections. `collectgarbage("count")` estimates
-reachable heap payload in KiB, excluding interpreter and frame storage.
+Incremental mode batches object and binding reclamation. Marking, weak
+table processing and compaction still run in a single pause. Minor
+collections can skip unchanged plain tables that only reference promoted
+objects and immediate values. A write makes the collector scan the table
+again. `collectgarbage("count")` estimates allocated heap payload in KiB,
+including code metadata and uncollected garbage. It excludes activation
+frames, binding storage and spare arena capacity.
 Collection is deferred inside synchronous library callbacks.
 
 Full Lua 5.5 compatibility remains open. Missing features include binary
 chunks (`string.dump` and bytecode loading), native C modules, and an
 interactive CLI REPL.
-Yielding through synchronous library callbacks is restricted. Global
-declarations, diagnostics, finalization and metamethods have some remaining
-edge-case gaps.
+Yielding through synchronous library callbacks is restricted. Some diagnostic text and debug
+line events differ from Lua's bytecode interpreter. The test notes below
+track the remaining gaps.
 
 ## Storage and limits
 
@@ -148,7 +213,7 @@ of traversal by `pairs` can change after a resize. Short strings (up to 40
 bytes) use a hash index. `table.sort` uses in-place heapsort with O(n log n)
 comparisons and constant extra space.
 
-Storage grows on demand in per-chunk arenas. The collector reuses freed
+Storage grows on demand in per-VM arenas. The collector reuses freed
 slots and compacts string and table data. The CLI and standard entry points
 use `lua.DEFAULT_LIMITS`. To change the budget for a single call, copy the
 defaults and pass them to `run_limited`:
@@ -172,17 +237,23 @@ includes file loading. Only the CLI enables shell commands and process exit.
 | `entries` | 2,097,152 | 4,194,304 |
 | `bindings` | 1,048,576 | 4,194,304 |
 | `nodes` | 1,048,576 | 2,097,152 |
-| `steps` | 10,000,000 | 2?? ? 1 |
+| `prototypes` | 65,536 | 1,048,576 |
+| `upvalues` | 262,144 | 4,194,304 |
+| `steps` | 10,000,000 | 18,446,744,073,709,551,615 |
 
 Requests above a ceiling are clamped. Sentinels and built-ins consume
 slots. Very small limits can fail during initialization. `entries` counts
 allocated array and hash slots across all tables, including unused capacity.
 `bindings` covers locals, captured variables and saved coroutine values.
-`nodes` includes syntax from chunks loaded during execution.
+`nodes`, `prototypes` and `upvalues` cover syntax, function descriptions
+and upvalue names respectively. A live function retains its source chunk.
+Once no function in the chunk is reachable, collection recycles its syntax
+and prototypes and compacts the remaining upvalue names. Failed parses
+release their code slots immediately.
 
-Fixed bounds remain for execution frames (4,096), function prototypes
-(512), upvalue descriptors (2,048), threads (256), and the value stack
-(16,384). Parsing and nested native calls have a nesting bound of 128.
+Execution frames and threads grow up to 8,192 and 1,024 respectively.
+The value stack holds 16,384 slots. Lexical analysis tracks up to 512
+names and 255 upvalues per function. Parsing and nested native calls have a nesting bound of 128.
 Printed output is checked against 1 MiB. These limits do not provide a
 security sandbox.
 
@@ -198,13 +269,39 @@ directory for the Lua scripts. The scripts come from the
 (SHA-256 `da07b543872dc0bb2ff12aabd0c248578d78df3eb6b67efdc537a46d455c7f31`).
 See [Lua's license](../../test/lua/official/LICENSE).
 
-- `vararg.lua`, `utf8.lua`, `bitwise.lua`, `closure.lua`, `tpack.lua`, and
-  `pm.lua` run in full.
-  The bitwise test loads the unchanged `bwcoercion.lua` helper through `require`.
-- `attrib`, `calls`, `constructs`, `coroutine`, `db`, `events`, `files`, `gc`,
-  `gengc`, `goto`, `hooks_db`, `io`, `locals`, `math`, `math_ops`, `math_rand`,
-  `modules`, `nextvar`, `process`, `sort`, `strings`, `time`, and `trace_db`
-  contain selected upstream sections. Comments record their source line ranges.
-  The shell harness creates temporary files for the module and file tests.
-  Latin-1 bytes in the string tests are represented by decimal escapes.
-- The upstream `all.lua` driver and C-only internal tests are outside this run.
+- The runner executes complete scripts for `bitwise`, `closure`, `coroutine`,
+  `events`, `gc`, `gengc`, `goto`, `literals`, `locals`, `math`, `nextvar`, `pm`,
+  `strings`, `tpack`, `utf8` and `vararg`. The `constructs` and `sort` scripts
+  use upstream's `_soft` setting to fit the step budget. The helpers
+  `bwcoercion` and `tracegc` load through `require`. The statistical part
+  of `math` uses a fixed seed. Latin-1 bytes use decimal escapes.
+- `calls` and `errors` run through the section before binary loading.
+  The debug tests use sections of `db`. Remaining differences include
+  line hooks for expressions with large gaps between tokens and debug
+  visibility of temporary locals. `attrib`, module, file, process and
+  time cases use selected sections and temporary fixtures. Native module
+  loading, the dump-based `all.lua` driver and C-only tests are outside
+  this run.
+- [Differential cases](../../test/lua/differential.lua) compare stable
+  results against a checked-in Lua 5.5.1 transcript on every run. Set
+  `LUA_REFERENCE` for a second comparison against a live interpreter.
+  Results intentionally exclude random values, addresses and table order.
+
+```sh
+LUA_REFERENCE=/path/to/lua-5.5.1/src/lua ./test/run.sh lua
+build/gyr build examples/lua_cli -o build/lua
+build/lua bench/lua/runtime.lua 10000
+```
+
+For a separate check of 15 unmodified upstream scripts, unpack the
+linked test archive and run the following command. The script runs both
+interpreters in portable short mode. It reports expected stops at
+`string.dump` in `calls.lua:361`, `db.lua:55` and `errors.lua:307`. Any
+other failure, including a failure earlier in those files, fails the run.
+
+```sh
+test/lua/compare.sh build/lua /path/to/lua-5.5.1/src/lua /path/to/lua-5.5.1-tests
+```
+
+The benchmark verifies checksums and reports CPU seconds and retained KiB
+for repeated compilation and cyclic table allocation in both GC modes.

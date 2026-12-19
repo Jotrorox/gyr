@@ -177,7 +177,7 @@ fn write_stream(m: &mut VM, base: usize, v: Value, start: usize, out: &mut [u8; 
     var data: [u8; >..] = []
     for j in start..m.top {
         let x = m.stack[j]
-        if x.kind != STRING && !numeric(x) { fail(m, "string or number expected"); return }
+        if x.kind != STRING && !numeric(x) { expected_arg(m, j - base + 1, x, "string"); return }
         render(m, x, &mut data)
         if data.len() > MAX_OUTPUT { fail(m, "output limit"); return }
     }
@@ -329,6 +329,7 @@ fn io_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value, out
         return
     }
     if id == IO_TYPE {
+        if m.top == base { argument_error(m, 1, "value expected"); return }
         var t = NONE
         if a.kind == FILE_HANDLE {
             if m.streams[a.bits as usize].fd < 0 { t = string(m, "closed file") } else { t = string(m, "file") }
@@ -338,8 +339,10 @@ fn io_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value, out
     }
     if id == IO_TMPFILE { temporary(m, base, true); return }
     if id == IO_OPEN {
-        let mode = if b.kind == NIL { string(m, "r") } else { b }
-        let v = open_stream(m, base, a, mode, false)
+        let path = string_arg(m, 1, a)
+        let mode = if b.kind == NIL { string(m, "r") } else { string_arg(m, 2, b) }
+        if m.err != 0 { return }
+        let v = open_stream(m, base, path, mode, false)
         if v.kind != NIL { result(m, base, v) }
         return
     }
@@ -352,7 +355,7 @@ fn io_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value, out
             if m.err != 0 { return }
         } else if id == IO_LINES { fail(m, "filename expected"); return }
     } else if id == IO_WRITE || id == IO_FLUSH || (id == IO_CLOSE && a.kind == NIL) { v = m.output; start = base } else if id == IO_READ { v = m.input; start = base }
-    if v.kind != FILE_HANDLE { fail(m, "file expected, got no value"); return }
+    if v.kind != FILE_HANDLE { expected_arg(m, 1, v, "FILE*"); return }
     let i = v.bits as usize
     let f = m.streams[i]
     if id == F_STRING {

@@ -1,0 +1,84 @@
+// A parse links all of its nodes in allocation order, independently of
+// the AST. Slots keep stable indices even when older chunks die. Functions
+// in the same chunk share one lifetime, including their source strings.
+fn release_proto(m: &mut VM, id: usize) {
+    if id == 0 { return }
+    m.protos[id] = empty_proto()
+    m.protos[id].owner = m.free_proto
+    m.free_proto = id
+    m.proto_count -= 1
+}
+
+fn release_chunk(m: &mut VM, first: usize) {
+    var i = first
+    while i != 0 {
+        let n = m.nodes[i]
+        if n.op == FUNCTION { release_proto(m, n.c) }
+        m.nodes[i].link = m.free_node
+        m.free_node = i
+        m.node_count -= 1
+        i = n.link
+    }
+}
+
+// Failed loads publish no functions. Return their slots immediately, even
+// if automatic collection is stopped. Upvalue ranges are appended last.
+fn discard_parse(m: &mut VM, saved: usize) {
+    let first = m.chunk_first
+    release_chunk(m, first)
+    // An exhausted node budget directs parser stores to the sentinel.
+    // No failed parse may affect later compilation in the same VM.
+    m.nodes[0] = Node { op: 0, a: 0, b: 0, c: 0, next: 0, line: 1, v: NONE, link: 0 }
+    m.chunk_first = 0
+    m.chunk_last = 0
+    m.up_count = saved
+}
+
+fn finish_parse(m: &mut VM, owner: usize) {
+    m.protos[owner].first = m.chunk_first
+    var i = m.chunk_first
+    while i != 0 {
+        let n = m.nodes[i]
+        if n.op == FUNCTION { m.protos[n.c].owner = owner }
+        i = n.link
+    }
+    m.chunk_first = 0
+    m.chunk_last = 0
+}
+
+fn trace_chunk(m: &mut VM, g: &mut Marks, head: usize) {
+    let owner = m.protos[m.nodes[head].c].owner
+    if owner == 0 || m.protos[owner].marked { return }
+    m.protos[owner].marked = true
+    let src = m.protos[owner].source
+    m.strings[src].mark = true
+    var i = m.protos[owner].first
+    while i != 0 {
+        let n = m.nodes[i]
+        mark(m, g, n.v)
+        // Each descriptor names a string in a NAME node or the rooted
+        // environment key. Neither needs a separate descriptor scan.
+        i = n.link
+    }
+}
+
+fn sweep_chunks(m: &mut VM) {
+    var freed = false
+    for i in 1..m.protos.len() {
+        let p = m.protos[i]
+        if p.first == 0 { continue }
+        if p.marked { m.protos[i].marked = false } else { release_chunk(m, p.first); freed = true }
+    }
+    if !freed { return }
+    // Prototypes refer to variable-length consecutive ranges. Only their
+    // starting indices move, never a syntax or closure reference.
+    var names: [usize; >..] = []
+    for i in 1..m.protos.len() {
+        let p = m.protos[i]
+        if p.upcount == 0 { continue }
+        m.protos[i].upstart = names.len()
+        for j in 0..p.upcount { names.push(m.upnames[p.upstart + j]) }
+    }
+    for i in 0..names.len() { m.upnames[i] = names[i] }
+    m.up_count = names.len()
+}

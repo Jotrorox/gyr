@@ -8,13 +8,15 @@ fn statement_step(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
         while slot != f.env && slot != 0 { slot = m.cells[slot].prev; count += 1 }
         slot = m.env
         while count > label.c { slot = m.cells[slot].prev; count -= 1 }
-        close_scope(m, slot, out)
         m.flow = 0
         f.id = label.next
+        schedule(m, f)
+        finish_scope(m, slot, out)
+        return
     }
     if f.id == 0 || m.flow != 0 || !tick(m) {
         if f.y == 0 || (f.y == 2 && m.closing != 0) {
-            if m.closing_thread == m.current + 1 || m.closing == 0 { close_scope(m, f.env, out) } else { unwind_block(m, f) }
+            finish_scope(m, f.env, out)
         }
         return
     }
@@ -62,8 +64,12 @@ fn statement_action(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
         begin_block(m, if yes { n.b } else { n.c }, false)
         return
     }
+    // A nonzero c points at the last target of a multiple assignment.
+    // Local declarations still bind from the left to preserve shadowing.
+    let reverse = n.c != 0
     if f.op == DEST {
         while f.x != 0 {
+            if reverse { f.y += 1 }
             let dest = m.nodes[f.x]
             f.x = dest.next
             if dest.op == INDEX {
@@ -74,9 +80,9 @@ fn statement_action(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
             }
         }
         f.op = WRITE
-        f.x = n.a
-        f.y = m.top - m.origin
-        f.z = f.base
+        f.x = if reverse { n.c } else { n.a }
+        f.y += m.top - m.origin
+        f.z = if reverse { m.top - m.origin } else { f.base }
         schedule(m, f)
         task(m, LIST, n.b)
         return
@@ -87,15 +93,19 @@ fn statement_action(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
         return
     }
     let dest = m.nodes[f.x]
+    if reverse {
+        f.y -= 1
+        if dest.op == INDEX { f.z -= 2 }
+        f.x = if f.x == n.a { 0 } else if dest.op == INDEX { dest.c } else { dest.a }
+    }
     let v = at(m, m.origin + f.y)
-    f.x = dest.next
-    f.y += 1
+    if !reverse { f.x = dest.next; f.y += 1 }
     if dest.op == INDEX {
         let t = at(m, m.origin + f.z)
         let key = at(m, m.origin + f.z + 1)
-        f.z += 2
+        if !reverse { f.z += 2 }
         schedule(m, f)
-        write_value(m, t, key, v)
+        write_value(m, t, key, v, dest.a)
         return
     }
     if n.op == LOCAL {
@@ -105,9 +115,15 @@ fn statement_action(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
         let slot = find(m, m.env, dest.v)
         if slot != 0 && dest.c != EXPLICIT_GLOBAL && n.op != GLOBAL {
             let target = resolve_cell(m, slot)
+            // Preserve the receiver of earlier global targets in an
+            // assignment such as x, _ENV = 1, {}.
+            if reverse && f.w.kind == NIL && equal(m, dest.v, m.env_key) {
+                f.v = m.cells[target].val
+                f.w = boolean(true)
+            }
             m.cells[target].val = v
         } else if n.op != GLOBAL || n.b != 0 {
-            let g = environment(m)
+            let g = if f.w.kind != NIL { f.v } else { environment(m) }
             if n.op == GLOBAL && get(m, g, dest.v).kind != NIL {
                 var msg: [u8; >..] = []
                 msg.extend("global '")
@@ -117,11 +133,25 @@ fn statement_action(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
                 return
             }
             schedule(m, f)
-            write_value(m, g, dest.v, v)
+            write_value(m, g, dest.v, v, 0)
             return
         }
     }
     schedule(m, f)
+}
+
+fn for_number(m: &mut VM, v: Value, part: &[u8]) -> Value {
+    let n = to_number_val(m, v)
+    if !numeric(n) {
+        var msg: [u8; >..] = []
+        msg.extend("bad 'for' ")
+        msg.extend(part)
+        msg.extend(" (number expected, got ")
+        error_type(m, v, &mut msg)
+        msg.push(b')')
+        fail(m, &msg)
+    }
+    n
 }
 
 // Loop phases retain the iterator triple and the lexical scope across a
@@ -132,8 +162,8 @@ fn loop_step(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
     let n = m.nodes[f.id]
     let base = m.origin + f.base
     if m.flow != 0 || !tick(m) {
-        close_scope(m, f.env, out)
         if m.flow == BREAK { m.flow = 0 }
+        finish_scope(m, f.env, out)
         return
     }
     if f.x == 0 && (n.op == FOR || n.op == IN) {
@@ -152,8 +182,24 @@ fn loop_step(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
         }
         m.top = base
         if n.op == FOR {
-            if f.u.kind == NIL { f.u = integer(1) }
-            if !numeric(f.v) || !numeric(f.w) || !numeric(f.u) || number(f.u) == 0.0 { fail(m, "invalid numeric for bounds"); return }
+            // The final expression can return multiple values. Only
+            // an omitted step defaults to 1, even if the limit is a call.
+            if m.nodes[m.nodes[n.a].next].next == 0 { f.u = integer(1) }
+            let integral = f.v.kind == INT && f.u.kind == INT
+            if integral && f.u.bits == 0 { fail(m, "'for' step is zero"); return }
+            f.w = for_number(m, f.w, "limit")
+            if !integral {
+                f.u = for_number(m, f.u, "step")
+                f.v = for_number(m, f.v, "initial value")
+                f.v = real(number(f.v))
+                f.u = real(number(f.u))
+                f.w = real(number(f.w))
+            } else if number(f.w) != number(f.w) {
+                if f.u.bits > 0 { return }
+                f.w = integer(-9223372036854775807 - 1)
+            }
+            if m.err != 0 { return }
+            if number(f.u) == 0.0 { fail(m, "'for' step is zero"); return }
         }
     }
     if f.x == 1 {
@@ -166,7 +212,7 @@ fn loop_step(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
             let wrapped = f.v.kind == INT && next.kind == INT && ((f.u.bits > 0 && next.bits < f.v.bits) || (f.u.bits < 0 && next.bits > f.v.bits))
             let done = wrapped || (if number(f.u) > 0.0 { compare(m, f.w, next) } else { compare(m, next, f.w) })
             if n.line != 0 { maybe_line_hook(m, n.line, !done, out); if m.err != 0 { return } }
-            if wrapped { return }
+            if wrapped || (next.kind == FLOAT && (number(next) != number(next) || number(f.w) != number(f.w))) { return }
             f.v = next
         } else if n.op == IN {
             if n.line != 0 { maybe_line_hook(m, n.line, true, out); if m.err != 0 { return } }
@@ -175,8 +221,13 @@ fn loop_step(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
     if f.x == 2 {
         let cond = truth(at(m, base))
         m.top = base
-        close_scope(m, f.env, out)
-        if cond == (n.op == REPEAT) { return }
+        if cond == (n.op == REPEAT) { finish_scope(m, f.env, out); return }
+        if n.op == REPEAT {
+            f.x = 0
+            schedule(m, f)
+            finish_scope(m, f.env, out)
+            return
+        }
     } else if n.op == WHILE {
         if f.x == 1 && m.nodes[n.a].line != 0 {
             maybe_line_hook(m, m.nodes[n.a].line, true, out)
@@ -199,7 +250,7 @@ fn loop_step(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
             return
         }
         f.u = at(m, base)
-        if f.u.kind == NIL { m.top = base; close_scope(m, f.env, out); return }
+        if f.u.kind == NIL { m.top = base; finish_scope(m, f.env, out); return }
         var i = n.c
         var j = base
         while i != 0 {

@@ -13,7 +13,7 @@ const SUSPENDED: u8 = 1
 const RUNNING: u8 = 2
 const NORMAL: u8 = 3
 const DEAD: u8 = 4
-const MAX_THREADS: usize = 256
+const MAX_THREADS: usize = 1024
 
 struct Thread {
     state: u8, entry: Value, fp: usize, env: usize, values: usize,
@@ -39,6 +39,7 @@ fn coroutine_lib(m: &mut VM, g: Value, loaded: Value) {
     put(m, lib, "resume", refval(NATIVE, CO_RESUME))
     put(m, lib, "close", refval(NATIVE, CO_CLOSE))
     m.threads.push(new_thread(NONE))
+    m.thread_count += 1
     m.threads[0].state = RUNNING
 }
 
@@ -91,6 +92,7 @@ fn coroutine_call(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
         for i in 1..index { if m.threads[i].state == FREE_THREAD { index = i; break } }
         if index >= MAX_THREADS { fail(m, "thread limit"); return }
         if index == m.threads.len() { m.threads.push(new_thread(a)) } else { m.threads[index] = new_thread(a) }
+        m.thread_count += 1
         m.threads[index].wrapped = id == CO_WRAP
         m.debt += 8
         result(m, base, refval(if id == CO_WRAP { WRAPPER } else { THREAD }, index))
@@ -128,6 +130,7 @@ const FREE_THREAD: u8 = 5
 // Save just the live prefix below yield's arguments. Storing it in cells
 // keeps suspended stack space proportional to actual use.
 fn suspend(m: &mut VM, id: usize) {
+    expose_stack_args(m)
     var saved: usize = 0
     var i = m.yield_base
     while i > m.origin && m.err == 0 {
@@ -137,6 +140,14 @@ fn suspend(m: &mut VM, id: usize) {
     }
     m.threads[id].values = saved
     save_context(m, SUSPENDED)
+}
+
+// A host call may return through several nested resume() invocations.
+// Keep their return destinations in the VM until the child actually
+// yields, returns, or fails. enter() bounds this stack to 128 entries.
+struct Resume {
+    parent: usize, origin: usize, base: usize, prior_close: usize,
+    wrapped: bool, closing: bool,
 }
 
 #[recursive(max_depth = 128)]
@@ -157,7 +168,8 @@ fn resume(m: &mut VM, id: usize, base: usize, wrapped: bool, closing: bool, out:
         }
         return
     }
-    if !enter(m) { return }
+    expose_stack_args(m)
+    if m.err != 0 || !enter(m) { return }
     let parent = m.current
     let origin = m.origin
     let start = m.top
@@ -180,8 +192,19 @@ fn resume(m: &mut VM, id: usize, base: usize, wrapped: bool, closing: bool, out:
         for i in arg..start { let v = m.stack[i]; push(m, v) }
         if t.state == NEW { call_at(m, t.entry, start) }
     }
+    m.resumes.push(Resume { parent: parent, origin: origin, base: base, prior_close: prior_close, wrapped: wrapped, closing: closing })
     drive(m, 0, out)
-    m.closing_thread = prior_close
+    if !m.host_pending { finish_resume(m) }
+}
+
+fn finish_resume(m: &mut VM) {
+    let r = m.resumes.pop().unwrap()
+    let id = m.current
+    let base = r.base
+    let start = m.origin
+    let closing = r.closing
+    let wrapped = r.wrapped
+    m.closing_thread = r.prior_close
     if m.cancelling { clear_error(m); m.cancelling = false; m.top = start }
     let first = if m.yielded { m.yield_base } else { start }
     if m.yielded { suspend(m, id) }
@@ -204,7 +227,7 @@ fn resume(m: &mut VM, id: usize, base: usize, wrapped: bool, closing: bool, out:
         m.threads[id].hook_count = saved_cnt
         if failed && !closing { m.threads[id].error = err }
     }
-    activate(m, parent, origin)
+    activate(m, r.parent, r.origin)
     m.depth -= 1
     if failed {
         m.top = base

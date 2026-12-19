@@ -1,6 +1,14 @@
 fn mark_close(m: &mut VM, v: Value) {
     if !truth(v) || m.err != 0 { return }
-    if hook_for(m, v, "__close").kind == NIL { fail(m, "non-closable value"); return }
+    if hook_for(m, v, "__close").kind == NIL {
+        var msg: [u8; >..] = []
+        msg.extend("variable '")
+        let name = m.cells[m.env].key
+        if name.kind == STRING { render(m, name, &mut msg) } else { msg.extend("(for state)") }
+        msg.extend("' got a non-closable value")
+        fail(m, &msg)
+        return
+    }
     set_to_close(m, m.env, true)
     m.closing += 1
 }
@@ -24,12 +32,23 @@ fn close_scope(m: &mut VM, env: usize, out: &mut [u8; >..]) {
             let base = m.top
             push(m, c.val)
             if code != 0 && !cancel { push(m, reason) }
-            invoke(m, h, base, out)
+            let name = string(m, "close")
+            invoke_named(m, h, base, name, NW_METAMETHOD, out)
             m.top = base
             if m.err == 0 { m.err = code; m.thrown = thrown; m.error_line = line; m.cancelling = cancel }
         }
         leave(m, c.prev)
     }
+}
+
+// Loop exits and jumps can run Lua close handlers too. Reuse an empty
+// block so they resume exactly where ordinary block cleanup would.
+#[recursive(max_depth = 128)]
+fn finish_scope(m: &mut VM, env: usize, out: &mut [u8; >..]) {
+    if m.closing_thread == m.current + 1 || m.closing == 0 { close_scope(m, env, out); return }
+    var block_frame = frame(m, BLOCK, 0)
+    block_frame.env = env
+    unwind_block(m, block_frame)
 }
 
 const AFTER_CLOSE: u8 = 22
@@ -45,12 +64,9 @@ fn unwind_block(m: &mut VM, f: Frame) {
         m.closing -= 1
         let h = hook_for(m, c.val, "__close")
         let msg = error_value(m)
-        leave(m, c.prev)
-        var next = f
-        next.id = 0
-        next.x = 0
-        next.env = f.env
-        schedule(m, next)
+        // The binding remains visible to debug.getlocal while its handler
+        // is running. TO_CLOSE was cleared, so the next pass releases it.
+        schedule(m, f)
         var resume_close = frame(m, AFTER_CLOSE, 0)
         resume_close.x = m.flow as usize
         resume_close.y = m.jump
@@ -63,7 +79,8 @@ fn unwind_block(m: &mut VM, f: Frame) {
         let base = m.top
         push(m, c.val)
         if resume_close.v.kind != NIL { push(m, msg) }
-        call_at(m, h, base)
+        let name = string(m, "close")
+        call_named(m, h, base, name, NW_METAMETHOD, false)
         return
     }
 }

@@ -1,4 +1,4 @@
-// One chunk owns its syntax, interned byte strings and captured bindings.
+// One VM owns its syntax, interned byte strings and captured bindings.
 // Object, string, binding and syntax IDs reserve zero as a sentinel.
 use str
 use encoding.num
@@ -7,7 +7,7 @@ use encoding.num
 // these caps; a request above MAX_LIMITS is clamped to it. Objects are
 // tables, functions and file handles. Entries are table slots, counting
 // both array and hash parts. Bindings are local variables and captured
-// upvalues. Nodes are the syntax of every chunk loaded into the VM.
+// upvalues. Nodes are syntax retained by live chunks.
 // The longest string a chunk can build is also string_bytes.
 pub struct Limits {
     pub objects: usize,
@@ -15,6 +15,8 @@ pub struct Limits {
     pub string_bytes: usize,
     pub entries: usize,
     pub bindings: usize,
+    pub prototypes: usize,
+    pub upvalues: usize,
     pub nodes: usize,
     pub steps: u64,
 }
@@ -25,6 +27,8 @@ pub const DEFAULT_LIMITS: Limits = Limits {
     string_bytes: 67108864,
     entries: 2097152,
     bindings: 1048576,
+    prototypes: 65536,
+    upvalues: 262144,
     nodes: 1048576,
     steps: 10000000,
 }
@@ -37,6 +41,8 @@ pub const MAX_LIMITS: Limits = Limits {
     string_bytes: 134217728,
     entries: 4194304,
     bindings: 4194304,
+    prototypes: 1048576,
+    upvalues: 4194304,
     nodes: 2097152,
     steps: 18446744073709551615,
 }
@@ -87,7 +93,7 @@ fn equal(m: &VM, a: Value, b: Value) -> bool {
 // A live string's link chains its intern bucket; a free one's links the
 // free list. Only short strings are in the index.
 struct StringSpan { start: u32, end: u32, hash: u32, link: u32, mark: bool }
-struct Node { op: u8, a: usize, b: usize, c: usize, next: usize, line: usize, v: Value }
+struct Node { link: usize, op: u8, a: usize, b: usize, c: usize, next: usize, line: usize, v: Value }
 struct Cell { key: Value, val: Value, prev: usize, flags: u8 }
 // Tables keep an array part of asize values at arr in the value arena and
 // a hash part of hsize entries at node in the entry arena (tables.gyr).
@@ -95,6 +101,7 @@ struct Cell { key: Value, val: Value, prev: usize, flags: u8 }
 // Tables lend head to the GC ephemeron list. Dead objects use it to
 // link first the pending sweep and then the free list.
 struct Object {
+    final_next: u32,
     head: usize,
     meta: usize,
     arr: u32,
@@ -118,10 +125,32 @@ const CELL_MARK: u8 = 4
 const CELL_CHAIN: u8 = 8
 
 fn new_object(k: u8, head: usize, meta: usize) -> Object {
-    Object { head: head, meta: meta, arr: 0, asize: 0, node: 0, hsize: 0, free: 0, kind: k, age: 0, flags: 0 }
+    Object { final_next: 0, head: head, meta: meta, arr: 0, asize: 0, node: 0, hsize: 0, free: 0, kind: k, age: 0, flags: 0 }
 }
 
-struct VM {
+pub struct VM {
+    free_proto: usize,
+    free_node: usize,
+    object_count: usize,
+    thread_count: usize,
+    string_count: usize,
+    string_used: usize,
+    node_count: usize,
+    proto_count: usize,
+    up_count: usize,
+    chunk_first: usize,
+    chunk_last: usize,
+    sweep_cell: usize,
+    final_head: usize,
+    resumes: [Resume; ..128],
+    host_id: usize,
+    host_base: usize,
+    warnings: bool,
+    shutting_down: bool,
+    host_pending: bool,
+    initialized: bool,
+    busy: bool,
+
     limits: Limits,
     generational: bool,
     minor_cycles: usize,
@@ -135,8 +164,8 @@ struct VM {
     closing_thread: usize,
     gc_busy: bool,
     free_string: usize,
-    frames: [Frame; ..MAX_FRAMES],
-    threads: [Thread; ..MAX_THREADS],
+    frames: [Frame; >..],
+    threads: [Thread; >..],
     yielded: bool,
     cancelling: bool,
     gc_running: bool,
@@ -151,23 +180,24 @@ struct VM {
     debt: usize,
     threshold: usize,
     free_object: usize,
-    bytes: &mut [u8; >..],
+    concat_bytes: [u8; >..<],
+    bytes: [u8; >..],
     bytes_top: usize,
-    strings: &mut [StringSpan; >..],
-    buckets: &mut [u32; >..],
+    strings: [StringSpan; >..],
+    buckets: [u32; >..],
     bucket_count: usize,
     short_strings: usize,
-    nodes: &mut [Node; >..],
-    cells: &mut [Cell; >..],
-    objects: &mut [Object; >..],
-    vals: &mut [Value; >..],
+    nodes: [Node; >..],
+    cells: [Cell; >..],
+    objects: [Object; >..],
+    vals: [Value; >..],
     vals_top: usize,
     vals_used: usize,
-    ents: &mut [Entry; >..],
+    ents: [Entry; >..],
     ents_top: usize,
     ents_used: usize,
-    gray: &mut [Value; >..<],
-    pending: &mut [usize; >..<],
+    gray: [Value; >..<],
+    pending: [usize; >..<],
     stack: [Value; MAX_STACK],
     top: usize,
     env: usize,
@@ -176,7 +206,7 @@ struct VM {
     string_meta: Value,
     cli: bool, exiting: bool, close_on_exit: bool, status: u8, printed: usize,
     io_enabled: bool,
-    streams: &mut [Stream; >..],
+    streams: [Stream; >..],
     input: Value, output: Value, file_meta: Value,
     files: bool,
     package_lib: Value,
@@ -194,8 +224,8 @@ struct VM {
     thrown: Value,
     error_line: usize,
     rng: [u64; 4],
-    protos: [Proto; ..MAX_PROTOS],
-    upnames: [usize; ..MAX_UPNAMES],
+    protos: [Proto; >..],
+    upnames: [usize; >..],
     current_source: usize,
     registry: Value,
     hook_table: Value,
@@ -243,6 +273,11 @@ fn set_to_close(m: &mut VM, i: usize, on: bool) {
 fn finalizable(m: &VM, id: usize) -> bool { m.objects[id].flags & FINALIZABLE != 0 }
 
 fn set_finalizable(m: &mut VM, id: usize, on: bool) {
+    if on && m.shutting_down { return }
+    if on && !finalizable(m, id) {
+        m.objects[id].final_next = m.final_head as u32
+        m.final_head = id
+    }
     let f = m.objects[id].flags
     m.objects[id].flags = if on { f | FINALIZABLE } else { f & (255 ^ FINALIZABLE) }
 }
@@ -293,8 +328,10 @@ fn intern(m: &mut VM, s: &[u8]) -> usize {
     // s may be a view of live string data. New bytes go above bytes_top,
     // and a grow-only arena never moves, so the source stays intact.
     let start = m.bytes_top
-    for i in 0..s.len() { put_byte(m.bytes, start + i, s[i]) }
+    for i in 0..s.len() { put_byte(&mut m.bytes, start + i, s[i]) }
     m.bytes_top = start + s.len()
+    m.string_used += s.len()
+    m.string_count += 1
     m.debt += 1 + s.len() / 64
     let span = StringSpan { start: start as u32, end: (start + s.len()) as u32, hash: h, link: 0, mark: false }
     var id = m.strings.len()
@@ -321,6 +358,8 @@ fn clamp_limits(l: &Limits) -> Limits {
         string_bytes: l.string_bytes.min(MAX_LIMITS.string_bytes),
         entries: l.entries.min(MAX_LIMITS.entries),
         bindings: l.bindings.min(MAX_LIMITS.bindings),
+        prototypes: l.prototypes.min(MAX_LIMITS.prototypes),
+        upvalues: l.upvalues.min(MAX_LIMITS.upvalues),
         nodes: l.nodes.min(MAX_LIMITS.nodes),
         steps: l.steps,
     }
@@ -370,23 +409,31 @@ pub fn run_cli(source: &[u8], script: &[u8], argv: &[u8]) -> Result<u8, Error> {
     run_chunk(source, script, argv, ACCESS_CLI, &DEFAULT_LIMITS, &mut output)
 }
 
-fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], access: u8, requested: &Limits, output: &mut [u8; >..]) -> Result<u8, Error> {
-    let files = access >= ACCESS_FILES
-    let cli = access == ACCESS_CLI
+pub fn create() -> VM {
+    VM {
+        free_proto: 0,
+        free_node: 0,
+        object_count: 0,
+        thread_count: 0,
+        string_count: 0,
+        string_used: 0,
+        node_count: 0,
+        proto_count: 0,
+        up_count: 0,
+        chunk_first: 0,
+        chunk_last: 0,
+        sweep_cell: 0,
+        final_head: 0,
+        resumes: [],
+        host_id: 0,
+        host_base: 0,
+        warnings: false,
+        shutting_down: false,
+        host_pending: false,
+        initialized: false,
+        busy: false,
 
-    var bytes: [u8; >..] = []
-    var strings: [StringSpan; >..] = []
-    var buckets: [u32; >..] = []
-    var nodes: [Node; >..] = []
-    var cells: [Cell; >..] = []
-    var objects: [Object; >..] = []
-    var vals: [Value; >..] = []
-    var ents: [Entry; >..] = []
-    var gray: [Value; >..<] = []
-    var pending: [usize; >..<] = []
-    var streams: [Stream; >..] = []
-    var m = VM {
-        limits: clamp_limits(requested),
+        limits: DEFAULT_LIMITS,
         generational: false,
         minor_cycles: 0,
         sweep_head: 0,
@@ -415,34 +462,35 @@ fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], access: u8, requested: &
         debt: 0,
         threshold: 0,
         free_object: 0,
-        bytes: &mut bytes,
+        concat_bytes: [],
+        bytes: [],
         bytes_top: 0,
-        strings: &mut strings,
-        buckets: &mut buckets,
+        strings: [],
+        buckets: [],
         bucket_count: 0,
         short_strings: 0,
-        nodes: &mut nodes,
-        cells: &mut cells,
-        objects: &mut objects,
-        vals: &mut vals,
+        nodes: [],
+        cells: [],
+        objects: [],
+        vals: [],
         vals_top: 0,
         vals_used: 0,
-        ents: &mut ents,
+        ents: [],
         ents_top: 0,
         ents_used: 0,
-        gray: &mut gray,
-        pending: &mut pending,
+        gray: [],
+        pending: [],
         stack: [NONE; MAX_STACK],
         top: 0,
         env: 0,
         env_key: NONE,
         strings_lib: NONE,
         string_meta: NONE,
-        cli: cli, exiting: false, close_on_exit: false, status: 0, printed: 0,
-        io_enabled: access >= ACCESS_IO,
-        streams: &mut streams,
+        cli: false, exiting: false, close_on_exit: false, status: 0, printed: 0,
+        io_enabled: false,
+        streams: [],
         input: NONE, output: NONE, file_meta: NONE,
-        files: files,
+        files: false,
         package_lib: NONE,
         preload: NONE,
         loaded: NONE,
@@ -471,21 +519,38 @@ fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], access: u8, requested: &
         last_hook_line: 0,
         in_hook: false,
     }
+}
+
+fn init_storage(m: &mut VM, requested: &Limits) -> Result<(), Error> {
+    m.limits = clamp_limits(requested)
     m.strings.push(StringSpan { start: 0, end: 0, hash: hash_text(""), link: 0, mark: false })
-    reindex_strings(&mut m)
+    reindex_strings(m)
     // The sentinel and fallback error must fit even when interning fails.
     let fallback = "string storage limit"
-    if m.limits.strings < 2 || m.limits.string_bytes < fallback.len() || m.limits.nodes == 0 || m.limits.objects < 2 || m.limits.bindings == 0 {
+    if m.limits.strings < 2 || m.limits.string_bytes < fallback.len() || m.limits.nodes == 0 || m.limits.prototypes < 2 || m.limits.objects < 2 || m.limits.bindings == 0 {
         var e = Error { line: 1, message: [] }
         e.message.extend("VM limits too small")
         return Err(e)
     }
-    let _ = intern(&mut m, fallback)
+    let _ = intern(m, fallback)
     m.cells.push(Cell { key: NONE, val: NONE, prev: 0, flags: 0 })
     m.objects.push(new_object(0, 0, 0))
     m.protos.push(empty_proto())
-    m.threshold = gc_floor(&m)
-    let _ = node(&mut m, 0, 0, 0, 0)
+    m.proto_count = 1
+    m.threshold = gc_floor(m)
+    let _ = node(m, 0, 0, 0, 0)
+    Ok(())
+}
+
+fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], access: u8, requested: &Limits, output: &mut [u8; >..]) -> Result<u8, Error> {
+    let files = access >= ACCESS_FILES
+    let cli = access == ACCESS_CLI
+
+    var m = create()
+    m.files = files
+    m.cli = cli
+    m.io_enabled = access >= ACCESS_IO
+    init_storage(&mut m, requested)?
     var src_buf: [u8; >..] = []
     if script.len() == 0 || str.eq(script, "-") {
         src_buf.extend("=stdin")
@@ -502,7 +567,7 @@ fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], access: u8, requested: &
     if m.err == 0 {
         m.mode_key = string(&mut m, "__mode")
         install(&mut m)
-        let main_proto = add_proto(&mut m, Proto { source: main_src, linedefined: 0, lastlinedefined: 0, end_line: m.line, nparams: 0, isvararg: true, is_main: true, upstart: 0, upcount: 0 })
+        let main_proto = add_proto(&mut m, Proto { owner: 0, marked: false, first: 0, source: main_src, linedefined: 0, lastlinedefined: 0, end_line: m.line, nparams: 0, isvararg: true, is_main: true, upstart: 0, upcount: 0 })
         let main_dots = node(&mut m, DOTS, 0, 0, 0)
         let main_node = node(&mut m, FUNCTION, main_dots, root, main_proto)
         let env_id = m.env_key.bits as usize
@@ -538,9 +603,8 @@ fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], access: u8, requested: &
         schedule(&mut m, main_frame)
         begin_block(&mut m, root, false)
         drive(&mut m, 0, output)
-        var id = m.objects.len()
+        let finish = !m.exiting || m.close_on_exit
         if m.exiting {
-            if !m.close_on_exit { id = 0 }
             m.exiting = false
             m.fp = 0
             m.top = 0
@@ -548,10 +612,7 @@ fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], access: u8, requested: &
             m.env = 0
             clear_error(&mut m)
         }
-        while id > 1 {
-            id -= 1
-            if finalizable(&m, id) { set_finalizable(&mut m, id, false); finalize(&mut m, id, output) }
-        }
+        if finish { shutdown_finalizers(&mut m, output) }
     }
     if cli { flush_cli(&mut m, output) }
     for i in 1..m.objects.len() { if m.objects[i].kind == FILE_HANDLE { release_stream(&mut m, i) } }

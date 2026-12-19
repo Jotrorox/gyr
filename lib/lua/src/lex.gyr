@@ -34,7 +34,7 @@ const BREAK: u8 = 156
 const GLOBAL: u8 = 157
 const GOTO: u8 = 169
 const LABEL: u8 = 170
-struct Parser { pending: usize, scope: usize, pos: usize, k: u8, v: Value, loops: usize, vararg: bool, last_line: usize }
+struct Parser { token: usize, literals: [u32; 256], labels: usize, pending: usize, scope: usize, pos: usize, k: u8, v: Value, loops: usize, vararg: bool, last_line: usize }
 
 fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
 
@@ -71,20 +71,62 @@ fn separator(s: &[u8], start: usize) -> usize {
     if peek(s, i) == s[start] { i - start + 1 } else { 0 }
 }
 
+// Long strings are normally distinct objects. Lua shares equal long
+// literals and identifiers within a compilation unit. Long spans do not
+// participate in the short-string index, so their link is free here.
+fn lex_string(m: &mut VM, p: &mut Parser, bytes: &[u8]) -> Value {
+    if bytes.len() <= SHORT_STRING { return string(m, bytes) }
+    let h = hash_text(bytes)
+    let bucket = (h & 255) as usize
+    var i = p.literals[bucket] as usize
+    while i != 0 {
+        if m.strings[i].hash == h && str.eq(text(m, i), bytes) { return refval(STRING, i) }
+        i = m.strings[i].link as usize
+    }
+    let id = intern(m, bytes)
+    if m.err == 0 {
+        m.strings[id].link = p.literals[bucket]
+        p.literals[bucket] = id as u32
+    }
+    refval(STRING, id)
+}
+
+fn newline(c: u8) -> bool { c == 10 || c == 13 }
+
+// Lua treats CR, LF, CRLF and LFCR as a single line ending.
+fn end_line(m: &mut VM, p: &mut Parser, s: &[u8], c: u8) {
+    let next = peek(s, p.pos)
+    if newline(next) && next != c { p.pos += 1 }
+    m.line += 1
+}
+
 fn long_string(m: &mut VM, p: &mut Parser, s: &[u8], width: usize, comment: bool) {
     p.pos += width
-    if peek(s, p.pos) == 10 { p.pos += 1; m.line += 1 }
-    let start = p.pos
+    let first = peek(s, p.pos)
+    if newline(first) { p.pos += 1; end_line(m, p, s, first) }
+    var buf: [u8; >..] = []
+    var start = p.pos
     while p.pos < s.len() {
-        if s[p.pos] == b']' && separator(s, p.pos) == width {
-            if !comment { p.k = LIT; p.v = string(m, &s[start..p.pos]) }
+        let c = s[p.pos]
+        if c == b']' && separator(s, p.pos) == width {
+            if !comment {
+                p.k = LIT
+                if buf.len() == 0 { p.v = lex_string(m, p, &s[start..p.pos]) } else {
+                    buf.extend(&s[start..p.pos])
+                    p.v = lex_string(m, p, &buf)
+                }
+            }
             p.pos += width
             return
         }
-        if s[p.pos] == 10 { m.line += 1 }
         p.pos += 1
+        if newline(c) {
+            if !comment { buf.extend(&s[start..p.pos - 1]); buf.push(10) }
+            end_line(m, p, s, c)
+            start = p.pos
+        }
     }
-    fail(m, "unfinished long string or comment")
+    fail(m, "unfinished long string or comment near <eof>")
 }
 
 fn hex(c: u8) -> usize {
@@ -94,21 +136,32 @@ fn hex(c: u8) -> usize {
     16
 }
 
+fn escape_error(m: &mut VM, msg: &[u8], s: &[u8], start: usize, end: usize) {
+    var detail: [u8; >..] = []
+    detail.extend(msg)
+    detail.extend(" near '")
+    detail.extend(&s[start..end.min(s.len())])
+    detail.push(39)
+    fail(m, &detail)
+}
+
 fn quoted(m: &mut VM, p: &mut Parser, s: &[u8], quote: u8) {
+    let start = p.pos - 1
     var buf: [u8; >..] = []
     while p.pos < s.len() {
         var c = s[p.pos]
         p.pos += 1
-        if c == quote { p.k = LIT; p.v = string(m, &buf); return }
+        if c == quote { p.k = LIT; p.v = lex_string(m, p, &buf); return }
         if c == 10 || c == 13 { break }
         if c == 92 {
             if p.pos == s.len() { break }
             c = s[p.pos]
             p.pos += 1
             if c == b'z' {
-                while p.pos < s.len() && s[p.pos] <= 32 {
-                    if s[p.pos] == 10 { m.line += 1 }
+                while p.pos < s.len() && (s[p.pos] == 32 || (s[p.pos] >= 9 && s[p.pos] <= 13)) {
+                    let ws = s[p.pos]
                     p.pos += 1
+                    if newline(ws) { end_line(m, p, s, ws) }
                 }
                 continue
             } else if digit(c) {
@@ -118,29 +171,30 @@ fn quoted(m: &mut VM, p: &mut Parser, s: &[u8], quote: u8) {
                     n = n * 10 + hex(s[p.pos])
                     p.pos += 1
                 }
-                if n > 255 { fail(m, "decimal escape too large"); return }
+                if n > 255 { escape_error(m, "decimal escape too large", s, start, p.pos + 1); return }
                 c = n as u8
             } else if c == b'u' {
-                if peek(s, p.pos) != b'{' || hex(peek(s, p.pos + 1)) == 16 { fail(m, "expected Unicode escape"); return }
+                if peek(s, p.pos) != b'{' || hex(peek(s, p.pos + 1)) == 16 { escape_error(m, "expected Unicode escape", s, start, p.pos + if peek(s, p.pos) == b'{' { 2 } else { 1 }); return }
                 p.pos += 1
                 var cp: u32 = 0
                 while hex(peek(s, p.pos)) < 16 {
-                    if cp > 0x7FFFFFF { fail(m, "Unicode escape out of range"); return }
+                    if cp > 0x7FFFFFF { escape_error(m, "Unicode escape out of range", s, start, p.pos + 1); return }
                     cp = cp * 16 + (hex(s[p.pos]) as u32)
                     p.pos += 1
                 }
-                if peek(s, p.pos) != b'}' { fail(m, "unfinished Unicode escape"); return }
+                if peek(s, p.pos) != b'}' { escape_error(m, "unfinished Unicode escape", s, start, p.pos + 1); return }
                 p.pos += 1
                 encode_point(&mut buf, cp)
                 continue
             } else if c == b'x' {
                 let a = hex(peek(s, p.pos))
                 let b = hex(peek(s, p.pos + 1))
-                if a == 16 || b == 16 { fail(m, "hex digit expected"); return }
+                if a == 16 || b == 16 { escape_error(m, "hex digit expected", s, start, p.pos + if a == 16 { 1 } else { 2 }); return }
                 c = (16 * a + b) as u8
                 p.pos += 2
-            } else if c == 10 {
-                m.line += 1
+            } else if newline(c) {
+                end_line(m, p, s, c)
+                c = 10
             } else if c == b'n' {
                 c = 10
             } else if c == b't' {
@@ -156,12 +210,12 @@ fn quoted(m: &mut VM, p: &mut Parser, s: &[u8], quote: u8) {
             } else if c == b'v' {
                 c = 11
             } else if c != 92 && c != b'"' && c != 39 {
-                fail(m, "invalid escape"); return
+                escape_error(m, "invalid escape", s, start, p.pos); return
             }
         }
         buf.push(c)
     }
-    fail(m, "unfinished string")
+    fail(m, "unfinished string near <eof>")
 }
 
 fn numeral(m: &mut VM, p: &mut Parser, s: &[u8], start: usize) {
@@ -204,16 +258,17 @@ fn advance(m: &mut VM, p: &mut Parser, s: &[u8]) {
         let c = s[start]
         p.pos += 1
         let d = peek(s, p.pos)
-        if c == b' ' || (c >= 9 && c <= 13) { if c == 10 { m.line += 1 }; continue }
+        if c == b' ' || (c >= 9 && c <= 13) { if newline(c) { end_line(m, p, s, c) }; continue }
         if c == b'-' && d == b'-' {
             p.pos += 1
             if peek(s, p.pos) == b'[' {
                 let w = separator(s, p.pos)
                 if w != 0 { long_string(m, p, s, w, true); continue }
             }
-            while p.pos < s.len() && s[p.pos] != 10 { p.pos += 1 }
+            while p.pos < s.len() && !newline(s[p.pos]) { p.pos += 1 }
             continue
         }
+        p.token = start
         p.last_line = m.line
         if alpha(c) {
             while alpha(peek(s, p.pos)) || digit(peek(s, p.pos)) { p.pos += 1 }
@@ -224,7 +279,7 @@ fn advance(m: &mut VM, p: &mut Parser, s: &[u8]) {
             } else if str.eq(word, "true") || str.eq(word, "false") {
                 p.k = LIT; p.v = boolean(c == b't')
             } else if p.k == NAME {
-                p.v = string(m, word)
+                p.v = lex_string(m, p, word)
             }
             return
         }
@@ -257,8 +312,12 @@ fn advance(m: &mut VM, p: &mut Parser, s: &[u8]) {
             p.k = SHR
         } else if c == b'/' && d == b'/' {
             p.k = DIV
-        } else if c == 0 || c >= 128 {
-            fail(m, "unexpected byte")
+        } else if c < 32 || c >= 127 {
+            var msg: [u8; >..] = []
+            msg.extend("unexpected symbol near <\\")
+            str.push_u32(&mut msg, c as u32)
+            msg.push(62)
+            fail(m, &msg)
             return
         } else {
             p.k = c; return

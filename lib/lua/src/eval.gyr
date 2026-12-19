@@ -15,28 +15,28 @@ fn tick(m: &mut VM) -> bool {
     m.err == 0
 }
 
+fn function_value(v: Value) -> bool {
+    v.kind == FUNC || v.kind == NATIVE || v.kind == WRAPPER || v.kind == MATCH_ITER || v.kind == LINE_ITER
+}
+
+// Library callbacks are synchronous. Follow the same delegation rules as
+// read_value and write_value, including proxies with per-type metatables.
 #[recursive(max_depth = 128)]
-fn lookup(m: &mut VM, t: Value, key: Value, out: &mut [u8; >..]) -> Value {
-    if t.kind == FILE_HANDLE { return get(m, m.file_meta, key) }
-    if t.kind == STRING { return get(m, m.strings_lib, key) }
-    if t.kind != TABLE { fail(m, "attempt to index a non-table"); return NONE }
-    let v = get(m, t, key)
-    let meta = m.objects[t.bits as usize].meta
-    if v.kind != NIL || meta == 0 { return v }
-    let idx = string(m, "__index")
-    let hook = get(m, refval(TABLE, meta), idx)
-    if hook.kind == NIL || !enter(m) { return NONE }
-    var result = NONE
-    if hook.kind == TABLE { result = lookup(m, hook, key, out) } else {
-        let base = m.top
-        push(m, t)
-        push(m, key)
-        invoke(m, hook, base, out)
-        result = at(m, base)
-        m.top = base
+fn lookup(m: &mut VM, receiver: Value, key: Value, out: &mut [u8; >..]) -> Value {
+    var t = receiver
+    for _i in 0..128 {
+        let v = get(m, t, key)
+        if v.kind != NIL { return v }
+        let hook = hook_for(m, t, "__index")
+        if hook.kind == NIL {
+            if t.kind != TABLE { fail(m, "attempt to index a non-table") }
+            return NONE
+        }
+        if function_value(hook) { return hook_result(m, hook, t, key, 2, out) }
+        t = hook
     }
-    m.depth -= 1
-    result
+    fail(m, "nesting limit")
+    NONE
 }
 
 fn hook_for(m: &VM, t: Value, key: &[u8]) -> Value {
@@ -50,18 +50,24 @@ fn hook_for(m: &VM, t: Value, key: &[u8]) -> Value {
 }
 
 #[recursive(max_depth = 128)]
-fn store(m: &mut VM, t: Value, key: Value, v: Value, out: &mut [u8; >..]) {
-    if m.err != 0 || !enter(m) { return }
-    let hook = hook_for(m, t, "__newindex")
-    if hook.kind == NIL || get(m, t, key).kind != NIL { set(m, t, key, v) } else if hook.kind == TABLE { store(m, hook, key, v, out) } else {
-        let base = m.top
-        push(m, t)
-        push(m, key)
-        push(m, v)
-        invoke(m, hook, base, out)
-        m.top = base
+fn store(m: &mut VM, receiver: Value, key: Value, v: Value, out: &mut [u8; >..]) {
+    var t = receiver
+    for _i in 0..128 {
+        if m.err != 0 { return }
+        let hook = hook_for(m, t, "__newindex")
+        if hook.kind == NIL || get(m, t, key).kind != NIL { set(m, t, key, v); return }
+        if function_value(hook) {
+            let base = m.top
+            push(m, t)
+            push(m, key)
+            push(m, v)
+            invoke(m, hook, base, out)
+            m.top = base
+            return
+        }
+        t = hook
     }
-    m.depth -= 1
+    fail(m, "nesting limit")
 }
 
 fn environment(m: &VM) -> Value {
@@ -81,7 +87,13 @@ fn hook_result(m: &mut VM, hook: Value, a: Value, b: Value, arity: usize, out: &
     v
 }
 
+fn negate(v: Value) -> Value {
+    if v.kind == FLOAT { return Value { kind: FLOAT, bits: ((v.bits as u64) ^ 0x8000_0000_0000_0000) as i64 } }
+    integer(0 -% v.bits)
+}
+
 fn operator_name(k: u8) -> &flash [u8] {
+    if k == NEG { return "__unm" }
     if k == b'+' { return "__add" }
     if k == b'-' { return "__sub" }
     if k == b'*' { return "__mul" }
@@ -100,7 +112,7 @@ fn operator_name(k: u8) -> &flash [u8] {
     "__shr"
 }
 
-fn read_value(m: &mut VM, receiver: Value, key: Value) {
+fn read_value(m: &mut VM, receiver: Value, key: Value, node_id: usize) {
     var t = receiver
     for _i in 0..128 {
         if t.kind == TABLE {
@@ -109,10 +121,10 @@ fn read_value(m: &mut VM, receiver: Value, key: Value) {
         }
         let hook = hook_for(m, t, "__index")
         if hook.kind == NIL {
-            if t.kind == TABLE { push(m, NONE) } else { fail(m, "attempt to index a non-table") }
+            if t.kind == TABLE { push(m, NONE) } else { operand_error(m, "index", t, if _i == 0 { node_id } else { 0 }) }
             return
         }
-        if hook.kind != TABLE {
+        if function_value(hook) {
             let base = m.top
             task(m, SINGLE, 0)
             push(m, t)
@@ -126,12 +138,13 @@ fn read_value(m: &mut VM, receiver: Value, key: Value) {
     fail(m, "nesting limit")
 }
 
-fn write_value(m: &mut VM, receiver: Value, key: Value, v: Value) {
+fn write_value(m: &mut VM, receiver: Value, key: Value, v: Value, node_id: usize) {
     var t = receiver
     for _i in 0..128 {
         let hook = hook_for(m, t, "__newindex")
+        if hook.kind == NIL && t.kind != TABLE { operand_error(m, "index", t, if _i == 0 { node_id } else { 0 }); return }
         if hook.kind == NIL || get(m, t, key).kind != NIL { set(m, t, key, v); return }
-        if hook.kind != TABLE {
+        if function_value(hook) {
             let base = m.top
             task(m, DROP, 0)
             push(m, t)
@@ -155,17 +168,44 @@ fn operator_call(m: &mut VM, h: Value, a: Value, b: Value, k: u8, mm: &[u8]) {
     call_named(m, h, base, nm, NW_METAMETHOD, false)
 }
 
-fn operands(m: &mut VM, k: u8, a: Value, b: Value) {
-    if k == INDEX { read_value(m, a, b); return }
-    if a.kind == TABLE || b.kind == TABLE || ((a.kind == STRING || b.kind == STRING) && (k == b'&' || k == b'|' || k == b'~' || k == SHL || k == SHR)) {
+fn operands(m: &mut VM, n: Node, a: Value, b: Value) {
+    let k = n.op
+    if k == INDEX {
+        if a.kind == ARG_VIEW {
+            if m.var_table.kind == ARG_VIEW { let v = argument_at(m, b); push(m, v) } else { read_value(m, m.var_table, b, n.a) }
+        } else { read_value(m, a, b, n.a) }
+        return
+    }
+    // Primitive operations win even when debug.setmetatable installed
+    // hooks on the corresponding type. Equality hooks are restricted to
+    // distinct objects of the same table or full userdata type.
+    let equality = k == EQ || k == NE
+    let ordering = prec(k) == 3 && !equality
+    let can_concat = k == CONCAT && (numeric(a) || a.kind == STRING) && (numeric(b) || b.kind == STRING)
+    let bits = k == b'&' || k == b'|' || k == b'~' || k == SHL || k == SHR
+    let numbers = numeric(a) && numeric(b) && (!bits || (norm_key(a).kind == INT && norm_key(b).kind == INT))
+    let primitive = numbers || (ordering && a.kind == STRING && b.kind == STRING) || can_concat
+    if !primitive && (!equality || ((a.kind == TABLE || a.kind == FILE_HANDLE) && a.kind == b.kind && !equal(m, a, b))) {
         let x = if k == b'>' || k == GE { b } else { a }
         let y = if k == b'>' || k == GE { a } else { b }
-        if (k != EQ && k != NE) || (a.kind == b.kind && !equal(m, a, b)) {
-            let op_nm = operator_name(k)
-            var h = hook_for(m, x, op_nm)
-            if h.kind == NIL { h = hook_for(m, y, op_nm) }
-            if h.kind != NIL { operator_call(m, h, x, y, k, &op_nm[2..]); return }
+        let op_nm = operator_name(k)
+        var h = hook_for(m, x, op_nm)
+        if h.kind == NIL { h = hook_for(m, y, op_nm) }
+        if h.kind != NIL { operator_call(m, h, x, y, k, &op_nm[2..]); return }
+    }
+    if bits {
+        if !numeric(a) { operand_error(m, "perform bitwise operation on", a, n.a); return }
+        if !numeric(b) { operand_error(m, "perform bitwise operation on", b, n.b); return }
+        if norm_key(a).kind != INT { integer_error(m, n.a); return }
+        if norm_key(b).kind != INT { integer_error(m, n.b); return }
+    } else if !primitive && !equality {
+        if ordering { comparison_error(m, a, b); return }
+        if k == CONCAT {
+            if !numeric(a) && a.kind != STRING { operand_error(m, "concatenate", a, n.a) } else { operand_error(m, "concatenate", b, n.b) }
+            return
         }
+        if !numeric(a) { operand_error(m, "perform arithmetic on", a, n.a); return }
+        if !numeric(b) { operand_error(m, "perform arithmetic on", b, n.b); return }
     }
     let v = binary(m, k, a, b)
     push(m, v)
@@ -180,7 +220,21 @@ fn expression(m: &mut VM, id: usize, out: &mut [u8; >..]) {
     let k = n.op
     if k == LIT { push(m, n.v) } else if k == NAME {
         let i = if n.c == EXPLICIT_GLOBAL { 0 } else { find(m, m.env, n.v) }
-        if i != 0 { let target = resolve_cell(m, i); let v = m.cells[target].val; push(m, v) } else { let g = environment(m); read_value(m, g, n.v) }
+        if i != 0 {
+            let target = resolve_cell(m, i)
+            if m.var_table.kind == ARG_VIEW && target == m.var_table.bits as usize {
+                let single = m.frames[m.fp]
+                let left = m.frames[single.prev]
+                if single.op == SINGLE && left.op == LEFT && m.nodes[left.id].op == INDEX {
+                    let view = m.var_table
+                    push(m, view)
+                    return
+                }
+                expose_args(m)
+            }
+            let v = m.cells[target].val
+            push(m, v)
+        } else { let g = environment(m); read_value(m, g, n.v, 0) }
     } else if k == FUNCTION {
         var up_env: usize = 0
         if n.c != 0 {
@@ -191,6 +245,7 @@ fn expression(m: &mut VM, id: usize, out: &mut [u8; >..]) {
                 let uname = refval(STRING, m.upnames[proto.upstart + idx])
                 let slot = find(m, m.env, uname)
                 let target = resolve_cell(m, slot)
+                if m.var_table.kind == ARG_VIEW && target == m.var_table.bits as usize { expose_args(m) }
                 if target != 0 { capture_cell(m, target) }
                 up_env = cell(m, uname, refval(UPVAL, target), up_env)
                 if up_env != 0 { capture_cell(m, up_env) }
@@ -220,7 +275,12 @@ fn infer_call_name(m: &VM, call_node: Node) -> (Value, u8) {
     if call_node.c != 0 {
         return (m.nodes[call_node.c].v, NW_METHOD)
     }
-    let callee = m.nodes[call_node.a]
+    expression_name(m, call_node.a)
+}
+
+fn expression_name(m: &VM, id: usize) -> (Value, u8) {
+    if id == 0 { return (NONE, NW_NONE) }
+    let callee = m.nodes[id]
     if callee.op == NAME {
         if callee.c == EXPLICIT_GLOBAL { return (callee.v, NW_GLOBAL) }
         let slot = find(m, m.env, callee.v)
@@ -256,7 +316,7 @@ fn expression_step(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
             f.w = v
             schedule(m, f)
             let key = m.nodes[n.c].v
-            read_value(m, v, key)
+            read_value(m, v, key, n.a)
             return
         }
         if n.c != 0 { push(m, f.w) }
@@ -307,14 +367,19 @@ fn expression_step(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
         if k == NOT { push(m, boolean(!truth(a))); return }
         if k == NEG || k == INV || k == b'#' {
             let mm = if k == NEG { "__unm" } else if k == INV { "__bnot" } else { "__len" }
-            let h = hook_for(m, a, mm)
+            let primitive = if k == b'#' { a.kind == STRING } else if k == INV { norm_key(a).kind == INT } else { numeric(a) }
+            let h = if primitive { NONE } else { hook_for(m, a, mm) }
             if h.kind != NIL { operator_call(m, h, a, a, k, &mm[2..]); return }
             if k == NEG {
-                let na = to_number_val(m, a)
-                let v = if na.kind == FLOAT { Value { kind: FLOAT, bits: ((na.bits as u64) ^ 0x8000_0000_0000_0000) as i64 } } else { binary(m, b'-', integer(0), a) }
-                push(m, v)
-            } else if k == INV { let x = as_int(m, a); push(m, integer(x ^ (-1))) } else {
-                if a.kind != STRING && a.kind != TABLE { fail(m, "value has no length"); return }
+                if !numeric(a) { operand_error(m, "perform arithmetic on", a, n.a); return }
+                push(m, negate(a))
+            } else if k == INV {
+                if !numeric(a) { operand_error(m, "perform bitwise operation on", a, n.a); return }
+                let x = norm_key(a)
+                if x.kind != INT { integer_error(m, n.a); return }
+                push(m, integer(x.bits ^ (-1)))
+            } else {
+                if a.kind != STRING && a.kind != TABLE { operand_error(m, "get length of", a, n.a); return }
                 let len = length(m, a)
                 push(m, integer(len))
             }
@@ -329,7 +394,7 @@ fn expression_step(m: &mut VM, prior: Frame, out: &mut [u8; >..]) {
         m.top = base
         if n.line != 0 { maybe_line_hook(m, n.line, false, out) }
         if m.err != 0 { return }
-        operands(m, k, f.v, b)
+        operands(m, n, f.v, b)
     }
 }
 const TAIL_CALL: u8 = 21

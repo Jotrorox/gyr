@@ -1390,6 +1390,33 @@ const char *driver_std_dir(const struct opts *o)
 }
 
 static struct fmt_table *image_record(struct program *p);
+/* Report the compiler's claims (including binding names) in pin order. */
+static void print_pins(const struct manifest *m)
+{
+	if (!m) {
+		error_plain("check --pins: select a device with --target or in gyr.toml");
+		return;
+	}
+	printf("pin assignments (%s)\n", m->name);
+	for (uint32_t i = 0; i < m->npins; i++) {
+		const struct mf_pin *pin = &m->pins[i];
+		printf("  %-10s port %c bit %-2u  ", pin->name, pin->port, pin->bit);
+		uint32_t k = 0;
+		while (k < m->nclaims && (m->claims[k].port != pin->port || m->claims[k].bit != pin->bit))
+			k++;
+		if (k == m->nclaims) {
+			puts("unclaimed");
+			continue;
+		}
+		const struct mf_claim *c = &m->claims[k];
+		uint32_t line, col;
+		diag_line_col(c->sp.file, c->sp.start, &line, &col);
+		printf("%s%s%s%s%s  %s:%u:%u\n", c->owner ? c->owner : "", c->owner ? " = " : "",
+		       c->fn->mod ? c->fn->mod->name : "", c->fn->mod ? "." : "", c->fn->name,
+		       diag_file(c->sp.file)->name, line, col);
+	}
+}
+
 /* gyr check: the front end, without generating code (--logs: and the log
  * table, docs/fmt.md §5). */
 int cmd_check(const struct opts *o)
@@ -1400,8 +1427,12 @@ int cmd_check(const struct opts *o)
 	}
 	struct program p;
 	int rc;
-	if (front_end(o, &p, &rc, 1) && o->logs)
-		fmt_write(image_record(&p), stdout);
+	if (front_end(o, &p, &rc, 1)) {
+		if (o->logs)
+			fmt_write(image_record(&p), stdout);
+		if (o->pins)
+			print_pins(p.manifest);
+	}
 	types_reset();
 	program_free(&p);
 	fflush(stdout);
@@ -2892,7 +2923,10 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
  * files changes, until it is stopped (SIGINT, SIGTERM). */
 int cmd_run(const struct opts *o)
 {
-	if (!o->watch) {
+	/* A managed run (the editor's Stop button) also owns the child's
+	 * process group. Its empty watch list can only fire on a signal. */
+	const char *managed = getenv("GYR_RUN_MANAGED");
+	if (!o->watch && (!managed || strcmp(managed, "1"))) {
 		int again = 0;
 		return run_once(o, NULL, &again);
 	}
@@ -2911,6 +2945,8 @@ int cmd_run(const struct opts *o)
 			watch_free(&w);
 			return 128 + watch_signal;
 		}
+		if (!o->watch)
+			return status;
 		if (!again) {
 			/* it ended (or did not build): wait for a save */
 			fprintf(stderr, "gyr: run: exit %d; watching %d file%s for a change\n", status, w.n,
@@ -2971,7 +3007,7 @@ static int run_once(const struct opts *o, struct run_watch *watch, int *rebuild)
 		return EXIT_USAGE;
 	}
 	int built = front_end(&d, &p, &rc, 0);
-	if (watch && rc == 0)
+	if (o->watch && watch && rc == 0)
 		watch_collect(watch, &p);
 	if (built) {
 		struct host_build hb = {0};
@@ -6504,6 +6540,7 @@ struct test_fn {
 };
 
 struct test_set {
+	const char *filter;
 	struct test_fn t[TEST_MAX];
 	uint32_t n;
 	int over;                    /* more than TEST_MAX: reported once */
@@ -6602,6 +6639,8 @@ static void test_hook(struct program *p, void *ctx)
 				continue;
 			}
 			if (test_signature(x, attr, &script) != 0)
+				continue;
+			if (ts->filter && strcmp(ts->filter, x->name))
 				continue;
 			if (ts->n == TEST_MAX) {
 				if (!ts->over++)
@@ -7371,6 +7410,7 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 	struct test_set *ts = calloc(1, sizeof *ts);
 	if (!ts)
 		abort();
+	ts->filter = o->test_filter;
 	d.load_hook = test_hook;
 	d.hook_ctx = ts;
 	struct program p;
@@ -7380,7 +7420,8 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 	if (fe && p.toml)
 		snprintf(toml, sizeof toml, "%sgyr.toml", p.proj ? p.proj : "");
 	if (fe && !ts->n && !diag_error_count()) {
-		printf("test      %s: no #[test] functions\n", label);
+		if (!o->test_filter)
+			printf("test      %s: no #[test] functions\n", label);
 		res = 0;
 	} else if (fe && p.toml && deps_suite_unmet(&p, toml, why, sizeof why)) {
 		/* [project] requires what this part has not: the suite is not
@@ -7538,6 +7579,8 @@ int cmd_test(const struct opts *o)
 		if (test_root(o, roots[r], fl, (int)n, &passed, &failed) == -2)
 			rc = -1;
 	}
+	if (!passed && !failed && o->test_filter && !rc && !diag_error_count())
+		error_plain("test: no runnable #[test] named '%s'", o->test_filter);
 	if (passed + failed)
 		printf("result    %u passed, %u failed\n", passed, failed);
 	fflush(stdout);

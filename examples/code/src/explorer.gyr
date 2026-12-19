@@ -1,0 +1,482 @@
+use search
+use os.clock
+use os.dir
+use os.file
+use gui
+use gui.{Size, editor, layout, theme}
+use files
+use files.Node
+use git
+use tabs
+
+// ---- the folder & quick open --------------------------------------------------------
+
+fn record_recent(app: &mut App, idx: u32) {
+    var pos = app.recent.len()
+    for i in 0..app.recent.len() {
+        if app.recent[i] == idx {
+            pos = i
+            break
+        }
+    }
+    if pos == app.recent.len() {
+        if app.recent.len() < RECENT_MAX {
+            let _ = app.recent.push(idx)
+        }
+        pos = app.recent.len() - 1
+    }
+    var j = pos
+    while j > 0 {
+        app.recent[j] = app.recent[j - 1]
+        j -= 1
+    }
+    app.recent[0] = idx
+}
+
+fn sync_cur(app: &mut App, nodes: &mut [Node], names: &[u8]) {
+    app.cur = NO_NODE
+    if app.root.len() == 0 || app.path.len() == 0 {
+        return
+    }
+    var full: [u8; ..1024] = []
+    abs_path(&mut full, &app.path[0..app.path.len()])
+    if let Some(rel) = rel_of(&app.root[0..app.root.len()], &full[0..full.len()]) {
+        if let Some(idx) = files.find(nodes, names, rel) {
+            app.cur = idx as u32
+            app.reveal = true
+            record_recent(app, idx as u32)
+        }
+    }
+}
+
+// Scans one directory `full` whose relative path in `names` is `at..at+len`
+// at tree depth `depth`, appending entries to `nodes` and `names`.
+fn scan_dir(full: &[u8], nodes: &mut [Node; >..<], names: &mut [u8; >..<], at: usize, len: usize, depth: u32, capped: &mut bool) {
+    var d = match dir.open(full) {
+        Ok(d) => d,
+        Err(_) => return,
+    }
+    var name_buf: [u8; 256] = [0; 256]
+    loop {
+        match dir.next(&mut d, &mut name_buf) {
+            Ok(Some(e)) => {
+                let is_dir = match e.kind {
+                    dir.Kind.Dir => true,
+                    dir.Kind.File => false,
+                    _ => continue,
+                }
+                let nm = &name_buf[0..e.len]
+                if is_ignored(nm, is_dir) {
+                    continue
+                }
+                if nodes.len() >= ENTRIES_MAX {
+                    capped = true
+                    break
+                }
+                if !files.add(nodes, names, at, len, nm, is_dir, NAMES_MAX) {
+                    capped = true
+                    break
+                }
+                nodes[nodes.len() - 1].depth = depth
+            }
+            _ => break,
+        }
+    }
+    let _ = dir.close(d)
+}
+
+// Walks the root folder iteratively (breadth-first, using `nodes` as the
+// queue) and sorts the entries for the file tree and Quick Open: whether
+// the walk stopped at a cap.
+fn scan_root(app: &App, nodes: &mut [Node; >..<], names: &mut [u8; >..<]) -> bool {
+    nodes.clear()
+    names.clear()
+    var capped = false
+    scan_dir(&app.root[0..app.root.len()], nodes, names, 0, 0, 0, &mut capped)
+    var qi: usize = 0
+    var full: [u8; ..1024] = []
+    while qi < nodes.len() && !capped {
+        if nodes[qi].dir && (nodes[qi].depth as usize) + 1 < files.DEPTH_MAX {
+            let off = nodes[qi].off as usize
+            let len = nodes[qi].len as usize
+            let d = nodes[qi].depth + 1
+            join_path(&mut full, &app.root[0..app.root.len()], &names[off..(off + len)])
+            scan_dir(&full[0..full.len()], nodes, names, off, len, d, &mut capped)
+        }
+        qi += 1
+    }
+    files.arrange(&mut nodes[0..nodes.len()], &names[0..names.len()])
+    capped
+}
+
+// The root folder walked again after a file in it was made, renamed or
+// trashed: the folders that were open stay open, and `show` (a path in
+// the root, or "") is shown with the folders it is in opened.
+fn refresh_tree(app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<], show: &[u8]) {
+    // the open folders' paths, one per line
+    var open: [u8; ..16384] = []
+    for n in nodes {
+        if n.dir && n.open {
+            let p = files.path_of(&names[0..names.len()], &n)
+            if open.len() + p.len() + 1 <= 16384 {
+                for c in p {
+                    let _ = open.push(c)
+                }
+                let _ = open.push(b'\n')
+            }
+        }
+    }
+    let _ = scan_root(app, nodes, names)
+    var at: usize = 0
+    while at < open.len() {
+        var e = at
+        while open[e] != b'\n' {
+            e += 1
+        }
+        if let Some(i) = files.find(&nodes[0..nodes.len()], &names[0..names.len()], &open[at..e]) {
+            nodes[i].open = true
+        }
+        at = e + 1
+    }
+    if show.len() > 0 {
+        if let Some(i) = files.find(&nodes[0..nodes.len()], &names[0..names.len()], show) {
+            let _ = files.reveal(&mut nodes[0..nodes.len()], i)
+        }
+    }
+    app.recent.clear()
+    app.quick_gen += 1
+    sync_cur(app, &mut nodes[0..nodes.len()], &names[0..names.len()])
+    app.git_dirty = true
+}
+
+// The folder in the root that New File and New Folder make in, from the
+// sidebar's context menu: the folder right-clicked, the folder of the
+// file right-clicked, or the root ("").
+fn ctx_parent<n: usize>(app: &App, out: &mut [u8; ..n]) {
+    out.clear()
+    if !app.ctx_any {
+        return
+    }
+    let p = &app.ctx_rel[0..app.ctx_rel.len()]
+    copy_to(out, if app.ctx_dir { p } else { files.parent(p) })
+}
+
+// The open tabs' paths that were `old` or inside it, `new` now (after a
+// rename on disk).
+fn retarget_tabs(app: &mut App, docs: &mut Docs, old: &[u8], new: &[u8]) {
+    var p: [u8; ..1024] = []
+    if let Some(k) = files.under(&app.path[0..app.path.len()], old) {
+        copy_to(&mut p, new)
+        for c in &app.path[k..app.path.len()] {
+            if p.len() < 1024 {
+                let _ = p.push(c)
+            }
+        }
+        copy_to(&mut app.path, &p[0..p.len()])
+        app.title_set = false
+    }
+    for i in 0..docs.tabs.len {
+        if i == app.active_tab {
+            continue
+        }
+        let tp = tabs.path_of(&docs.tabs.items[i])
+        if let Some(k) = files.under(tp, old) {
+            copy_to(&mut p, new)
+            for c in &tp[k..tp.len()] {
+                if p.len() < 1024 {
+                    let _ = p.push(c)
+                }
+            }
+            tabs.set_path(&mut docs.tabs.items[i], &p[0..p.len()])
+        }
+    }
+}
+
+// What the name field over the sidebar makes, when Return is pressed in
+// it: a new file (opened in a tab) or folder, or the file or folder
+// right-clicked renamed (open tabs follow it).
+fn file_op_accept(
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &mut [Node; >..<],
+    names: &mut [u8; >..<],
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+) {
+    var name: [u8; ..256] = []
+    copy_to(&mut name, &app.file_name[0..app.file_name.len()])
+    let nm = &name[0..name.len()]
+    if !files.plain_name(nm) {
+        say(app, "not a file name: {}", nm)
+        return
+    }
+    var root: [u8; ..1024] = []
+    copy_to(&mut root, &app.root[0..app.root.len()])
+    let rt = &root[0..root.len()]
+    var parent: [u8; ..1024] = []
+    if app.file_op == FOP_RENAME {
+        // the folder of what is renamed
+        copy_to(&mut parent, files.parent(&app.ctx_rel[0..app.ctx_rel.len()]))
+    } else {
+        ctx_parent(app, &mut parent)
+    }
+    var rel: [u8; ..1024] = []
+    files.child(&parent[0..parent.len()], nm, &mut rel)
+    var full: [u8; ..1024] = []
+    join_path(&mut full, rt, &rel[0..rel.len()])
+    let fp = &full[0..full.len()]
+    if file.exists(fp) {
+        say(app, "{} already exists", &rel[0..rel.len()])
+        return
+    }
+    app.bar = BAR_NONE
+    if app.file_op == FOP_NEW_FILE {
+        if file.write_all(fp, "").is_err() {
+            say(app, "cannot make {}", &rel[0..rel.len()])
+            return
+        }
+        refresh_tree(app, nodes, names, &rel[0..rel.len()])
+        let _ = open_file_in_tab(app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, fp)
+        say(app, "made {}", &rel[0..rel.len()])
+    } else if app.file_op == FOP_NEW_DIR {
+        if dir.create(fp).is_err() {
+            say(app, "cannot make the folder {}", &rel[0..rel.len()])
+            return
+        }
+        refresh_tree(app, nodes, names, &rel[0..rel.len()])
+        if let Some(i) = files.find(&nodes[0..nodes.len()], &names[0..names.len()], &rel[0..rel.len()]) {
+            nodes[i].open = true
+        }
+        app.focus_editor = true
+        say(app, "made the folder {}", &rel[0..rel.len()])
+    } else {
+        var old: [u8; ..1024] = []
+        join_path(&mut old, rt, &app.ctx_rel[0..app.ctx_rel.len()])
+        if file.rename(&old[0..old.len()], fp).is_err() {
+            say(app, "cannot rename {}", &app.ctx_rel[0..app.ctx_rel.len()])
+            return
+        }
+        sync_active_to_tab(app, docs, st, st2)
+        retarget_tabs(app, docs, &old[0..old.len()], fp)
+        sync_active_to_tab(app, docs, st, st2)
+        refresh_tree(app, nodes, names, &rel[0..rel.len()])
+        save_session_now(app, docs, st)
+        app.focus_editor = true
+        say(app, "renamed to {}", &rel[0..rel.len()])
+    }
+}
+
+// Walks `dir_path` iteratively (breadth-first, using `nodes` as the queue)
+// and sorts the entries for the file tree and Quick Open.
+fn open_folder(app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<], dir_path: &[u8]) -> bool {
+    if !file.is_dir(dir_path) {
+        say(app, "cannot open folder {}", dir_path)
+        return false
+    }
+    let t0 = clock.monotonic_us()
+    search.cancel(&mut app.scan)
+    abs_path(&mut app.root, dir_path)
+    let capped = scan_root(app, nodes, names)
+    app.sidebar = true
+    app.cur = NO_NODE
+    app.recent.clear()
+    app.quick_gen += 1
+    app.title_set = false
+    sync_cur(app, &mut nodes[0..nodes.len()], &names[0..names.len()])
+    app.git_dirty = true
+    var file_count: usize = 0
+    for n in nodes {
+        if !n.dir {
+            file_count += 1
+        }
+    }
+    let ms = (clock.monotonic_us() - t0) / 1000
+    if capped {
+        say(app, "opened {} ({} files, capped, {} ms)", base_name(&app.root[0..app.root.len()]), file_count, ms)
+    } else {
+        say(app, "opened {} ({} files in {} ms)", base_name(&app.root[0..app.root.len()]), file_count, ms)
+    }
+    true
+}
+
+// Recomputes Quick Open's ranked file list for `app.quick`.
+fn rank_quick(app: &mut App, nodes: &[Node], names: &[u8]) {
+    var qb: [u8; ..256] = []
+    copy_to(&mut qb, &app.quick[0..app.quick.len()])
+    let q = &qb[0..qb.len()]
+    var blank = true
+    for c in q {
+        if c != b' ' {
+            blank = false
+            break
+        }
+    }
+    if blank {
+        app.results.clear()
+        for r in app.recent {
+            if (r as usize) < nodes.len() && !nodes[r as usize].dir {
+                let _ = app.results.push(r)
+            }
+        }
+        for i, n in nodes {
+            if app.results.len() >= RESULTS_MAX {
+                break
+            }
+            if n.dir {
+                continue
+            }
+            var dup = false
+            for r in app.recent {
+                if r == i as u32 {
+                    dup = true
+                    break
+                }
+            }
+            if !dup {
+                let _ = app.results.push(i as u32)
+            }
+        }
+    } else {
+        files.rank(nodes, names, q, &mut app.results)
+    }
+    app.ranked_gen = app.quick_gen
+    if app.results.len() == 0 || app.sel >= app.results.len() {
+        app.sel = 0
+        app.quick_top = 0
+    }
+}
+
+fn quick_move(app: &mut App, delta: i32) {
+    let n = app.results.len()
+    if n == 0 {
+        return
+    }
+    if delta > 0 {
+        app.sel = if app.sel + 1 < n { app.sel + 1 } else { 0 }
+    } else {
+        app.sel = if app.sel > 0 { app.sel - 1 } else { n - 1 }
+    }
+    if app.sel < app.quick_top {
+        app.quick_top = app.sel
+    } else if app.sel >= app.quick_top + QUICK_ROWS {
+        app.quick_top = app.sel + 1 - QUICK_ROWS
+    }
+}
+
+fn declare_sidebar(
+    ui: &mut gui.Ui,
+    h: &gui.Host,
+    app: &mut App,
+    nodes: &mut [Node],
+    names: &[u8],
+    tree_rows: &mut [(usize, u32, bool); ..160],
+) -> u32 {
+    let scale = h.scale
+    let gap = ui.theme.gap
+    let pad = ui.theme.pad
+    let muted = status_fg(app.theme_id)
+    var side_s = layout.col(0.0).grow()
+    side_s.bg = sidebar_bg(app.theme_id)
+    side_s.clip = true
+    let side = gui.open(ui, &side_s)
+
+    var hdr_s = layout.row(gap).grow_w().centered()
+    hdr_s.pad = layout.pad_xy(pad * 1.25, (6.0 * scale).round())
+    let hdr = gui.open(ui, &hdr_s)
+    gui.label(ui, base_name(&app.root[0..app.root.len()]))
+    gui.with_font_size(ui, (11.5 * scale).round())
+    gui.with_fg(ui, muted)
+    gui.end_of(ui, hdr)
+    gui.separator(ui)
+
+    var sc_s = layout.col(0.0).grow()
+    sc_s.pad = layout.pad_xy(0.0, (4.0 * scale).round())
+    let side_sc = gui.scroll(ui, &sc_s)
+    let row_h = (22.0 * scale).round()
+    let side_font = (12.5 * scale).round()
+    let indent = (12.0 * scale).round()
+    let view_h = if app.side_view_h > 0.0 { app.side_view_h } else { h.height }
+    if app.reveal && app.cur != NO_NODE && (app.cur as usize) < nodes.len() {
+        let target_row = files.reveal(nodes, app.cur as usize)
+        let target_y = target_row as f32 * row_h
+        let cur_off = gui.scroll_offset(ui, side_sc)
+        if target_y < cur_off || target_y + row_h > cur_off + view_h {
+            gui.set_scroll(ui, side_sc, (target_y - view_h * 0.35).max(0.0))
+        }
+        app.reveal = false
+    }
+    let total_shown = files.shown(nodes)
+    let (first, last) = gui.virtual_begin(ui, side_sc, total_shown, row_h, view_h)
+    var ni: usize = 0
+    var vis: usize = 0
+    while ni < nodes.len() && vis < first {
+        ni = files.next_shown(nodes, ni)
+        vis += 1
+    }
+    while ni < nodes.len() && vis < last && tree_rows.len() < TREE_ROWS_MAX {
+        let is_dir = nodes[ni].dir
+        let depth = nodes[ni].depth as f32
+        let nm = files.name_of(names, &nodes[ni])
+        let is_cur = !is_dir && app.cur == ni as u32
+        let gst = nodes[ni].git
+        let gcol = git_status_color(app.theme_id, gst)
+        gui.push_id(ui, ni as u32)
+        if is_dir {
+            var rs = layout.row(0.0).grow_w().centered()
+            rs.h = Size.Fixed(row_h)
+            rs.pad = [pad + depth * indent, 0.0, pad * 0.5, 0.0]
+            let rbox = gui.open(ui, &rs)
+            let tid = layout.next_id(&ui.tree, layout.Kind.TreeNode, nm)
+            gui.set_open(ui, tid, nodes[ni].open)
+            let (tn_id, _) = gui.tree_node(ui, nm)
+            gui.with_size(ui, Size.Grow(1.0), Size.Fixed(row_h))
+            gui.with_font_size(ui, side_font)
+            if let Some(gc) = gcol {
+                gui.with_fg(ui, gc)
+            }
+            let _ = tree_rows.push((ni, tn_id, true))
+            gui.end_of(ui, rbox)
+        } else {
+            var rs = layout.row(0.0).grow_w().centered()
+            rs.h = Size.Fixed(row_h)
+            rs.pad = [pad + depth * indent + ui.theme.check + ui.theme.pad * 0.5, 0.0, pad * 0.75, 0.0]
+            rs.radius = ui.theme.radius * 0.6
+            let rbox = gui.open(ui, &rs)
+            if ui.tree.last_node != layout.NONE {
+                ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+            }
+            if is_cur {
+                gui.with_bg(ui, row_sel_bg(app.theme_id))
+            } else if rbox == app.hover {
+                gui.with_bg(ui, row_hover_bg(app.theme_id))
+            }
+            gui.label(ui, nm)
+            gui.with_font_size(ui, side_font)
+            if let Some(gc) = gcol {
+                gui.with_fg(ui, gc)
+            } else if is_cur {
+                gui.with_fg(ui, theme.accent(&ui.theme))
+            }
+            let bg_txt = git.badge(gst)
+            if bg_txt.len() > 0 {
+                gui.flex(ui)
+                gui.label(ui, bg_txt)
+                gui.with_font_size(ui, (11.0 * scale).round())
+                if let Some(gc) = gcol {
+                    gui.with_fg(ui, gc)
+                }
+            }
+            let _ = tree_rows.push((ni, rbox, false))
+            gui.end_of(ui, rbox)
+        }
+        gui.pop_id(ui)
+        ni = files.next_shown(nodes, ni)
+        vis += 1
+    }
+    gui.virtual_end(ui, total_shown, vis, row_h)
+    gui.end_of(ui, side_sc)
+    gui.end_of(ui, side)
+    side_sc
+}

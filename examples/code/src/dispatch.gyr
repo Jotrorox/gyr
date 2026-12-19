@@ -1,0 +1,804 @@
+use fmt
+use os.file
+use win
+use gui
+use gui.{editor, state, theme}
+use config
+use commands.{M_NEW, M_OPEN, M_SAVE, M_SAVE_AS, M_FIND, M_NEXT, M_PREV, M_GOTO}
+use commands.{M_BIGGER, M_SMALLER, M_ACTUAL, M_THEME, M_OPEN_FOLDER, M_SIDEBAR, M_QUICK, M_COMMENT}
+use commands.{M_DUPLICATE, M_AUTO_CLOSE, M_SPLIT, M_PALETTE, M_LANG_GYR, M_LANG_C, M_LANG_HASH, M_LANG_PLAIN}
+use commands.{M_DEFINITION, M_HOVER, M_SUGGEST, M_NEXT_PROBLEM, M_LSP_RESTART, M_CLOSE_TAB, M_NEXT_TAB, M_PREV_TAB}
+use commands.{M_REPLACE, M_FORMAT, M_FORMAT_ON_SAVE, M_LINE_NUMBERS, M_TAB_2, M_TAB_4, M_TAB_8, M_RECENT}
+use commands.{M_CLEAR_RECENT, M_THEME_MIN_DARK, M_THEME_MIN_LIGHT, M_THEME_DRACULA, M_THEME_NORD, M_THEME_SOL_DARK, M_THEME_SOL_LIGHT, M_THEME_GRUVBOX}
+use commands.{M_REFERENCES, M_RENAME, M_PROBLEMS, M_SEARCH, M_SEARCH_REPLACE, M_NEXT_RESULT, M_PREV_RESULT, M_PANEL}
+use commands.{M_CUT, M_COPY, M_PASTE, M_SELECT_ALL, M_FILE_NEW, M_FILE_NEW_DIR, M_FILE_RENAME, M_FILE_DELETE}
+use commands.{M_FILE_REVEAL, M_ADD_NEXT, M_FOLD, M_UNFOLD, M_FOLD_ALL, M_WORD_WRAP, M_TERMINAL, M_TERM_CLEAR}
+use commands.{M_TERM_RESTART, M_GIT_REFRESH, M_BACK, M_OTHER_PANE, M_DIFF, M_REVERT, M_KEYMAP}
+use files
+use files.Node
+use git
+use lsp
+use syntax
+use tabs
+use term
+use themes
+
+fn run_pending_action(
+    ui: &mut gui.Ui,
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &mut [Node],
+    names: &[u8],
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+) {
+    let act = app.pending_action
+    let idx = app.pending_idx
+    app.pending_action = ACT_NONE
+    app.pending_idx = 0
+    if act == ACT_SYMBOL {
+        if lsp.select_symbol(app.lsp, idx) {
+            on_lsp(ui, app, docs, nodes, names, tab_store, text, st, st2, lsp.GOT_DEFINITION)
+        }
+    } else if act == ACT_REORDER {
+        let src = app.dragged_tab
+        sync_active_to_tab(app, docs, st, st2)
+        if tabs.reorder(&mut docs.tabs, src, idx) {
+            move_state(&mut docs.st, src, idx)
+            move_state(&mut docs.st2, src, idx)
+            app.active_tab = tabs.moved_index(app.active_tab, src, idx)
+            app.other_tab = tabs.moved_index(app.other_tab, src, idx)
+            docs.tabs.items[idx].preview = false
+            app.title_set = false
+            save_session_now(app, docs, st)
+        }
+    } else if act == ACT_SWITCH_TAB || act == ACT_PIN {
+        if act == ACT_PIN && idx < docs.tabs.len {
+            docs.tabs.items[idx].preview = false
+        }
+        let _ = switch_tab(app, docs, tab_store, text, st, st2, idx)
+    } else if act == ACT_CLOSE_TAB {
+        let _ = close_tab(app, docs, tab_store, text, st, st2, idx)
+    } else if (act == ACT_OPEN_NODE || act == ACT_PREVIEW) && idx < nodes.len() {
+        var path: [u8; ..1024] = []
+        join_path(&mut path, &app.root[0..app.root.len()], files.path_of(names, &nodes[idx]))
+        sync_active_to_tab(app, docs, st, st2)
+        let existing = tabs.find_path(&docs.tabs, &path[0..path.len()]).is_some()
+        let preview = act == ACT_PREVIEW && !existing
+        if preview && file.is_file(&path[0..path.len()]) {
+            let keep = if app.split_view { app.other_tab } else { tabs.MAX }
+            if let Some(i) = tabs.preview_slot(&docs.tabs, keep) {
+                let _ = close_tab(app, docs, tab_store, text, st, st2, i)
+            }
+        }
+        if open_node(app, docs, nodes, names, tab_store, text, st, st2, idx) {
+            if !existing || act == ACT_OPEN_NODE {
+                docs.tabs.items[app.active_tab].preview = preview
+            }
+        }
+    } else if act == ACT_OPEN_RECENT {
+        var pbuf: [u8; ..1024] = []
+        copy_to(&mut pbuf, config.recent_at(&docs.prefs, idx))
+        let _ = open_file_in_tab(app, docs, nodes, names, tab_store, text, st, st2, &pbuf[0..pbuf.len()])
+    } else if act == ACT_OPEN_HIT {
+        open_hit(ui, app, docs, nodes, names, tab_store, text, st, st2, idx)
+    } else if act == ACT_PROJECT_SEARCH {
+        if app.panel == PANEL_SEARCH {
+            run_project_search(app)
+        }
+    } else if act == ACT_PROJECT_REPLACE {
+        project_replace(app, docs, nodes, names, tab_store, text, st, st2)
+    } else if act == ACT_REPLACE_ONE {
+        let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
+        let changed = if pane2 {
+            replace_one(ui, app, app.ed2, text, st2)
+        } else {
+            replace_one(ui, app, app.ed, text, st)
+        }
+        if changed {
+            if app.active_tab < docs.tabs.len {
+                docs.tabs.items[app.active_tab].dirty = true
+                docs.tabs.items[app.active_tab].welcome = false
+            }
+            clamp_state(st, text)
+            clamp_state(st2, text)
+        }
+    } else if act == ACT_REPLACE_ALL {
+        let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
+        let n = if pane2 {
+            replace_all(ui, app, app.ed2, text, st2)
+        } else {
+            replace_all(ui, app, app.ed, text, st)
+        }
+        if n > 0 {
+            if app.active_tab < docs.tabs.len {
+                docs.tabs.items[app.active_tab].dirty = true
+                docs.tabs.items[app.active_tab].welcome = false
+            }
+            clamp_state(st, text)
+            clamp_state(st2, text)
+        }
+    }
+}
+
+// ---- the events ---------------------------------------------------------------------
+
+fn open_bar(app: &mut App, bar: u8) {
+    app.bar = bar
+    app.popup_menu = MENU_NONE
+    app.focus_field = true
+    app.focus_replace = false
+    app.select_field = true
+}
+
+fn seed_find_from_selection(ui: &mut gui.Ui, app: &mut App, text: &[u8], st: &editor.State, st2: &editor.State, pane2: bool) {
+    let (lo, hi) = if pane2 { gui.editor_selection(st2) } else { gui.editor_selection(st) }
+    if hi > lo && hi - lo <= QUERY_MAX {
+        var one_line = true
+        for i in lo..hi {
+            if text[i] == b'\n' {
+                one_line = false
+            }
+        }
+        if one_line {
+            copy_to(&mut app.query, &text[lo..hi])
+            app.query_gen += 1
+            if app.field != 0 && app.bar == BAR_FIND {
+                gui.set_text(ui, app.field, &text[lo..hi])
+            }
+        }
+    }
+}
+
+fn set_theme_cmd(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, docs: &mut Docs, tid: u8) {
+    app.theme_id = themes.clamp(tid)
+    apply_theme(ui, app, h.scale)
+    save_prefs_now(app, docs)
+    say(app, "theme: {}", themes.name(app.theme_id))
+}
+
+fn set_tab_width_cmd(app: &mut App, docs: &mut Docs, w: u32) {
+    app.tab_width = config.clamp_tab_width(w)
+    save_prefs_now(app, docs)
+    say(app, "tab width: {}", app.tab_width)
+}
+
+// The context menu's Cut, Copy, Paste and Select All, in the pane that
+// has the focus (`id` is M_CUT .. M_SELECT_ALL).
+fn edit_command(ui: &mut gui.Ui, app: &mut App, docs: &mut Docs, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, id: u32) {
+    let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
+    if id == M_CUT || id == M_PASTE {
+        let ed_id = if pane2 { app.ed2 } else { app.ed }
+        let changed = if ed_id == 0 {
+            false
+        } else if id == M_CUT {
+            if pane2 { gui.editor_cut(ui, ed_id, text, st2) } else { gui.editor_cut(ui, ed_id, text, st) }
+        } else {
+            if pane2 { gui.editor_paste(ui, ed_id, text, st2) } else { gui.editor_paste(ui, ed_id, text, st) }
+        }
+        if changed {
+            app.dirty = true
+            if app.active_tab < docs.tabs.len {
+                docs.tabs.items[app.active_tab].dirty = true
+                docs.tabs.items[app.active_tab].welcome = false
+            }
+            app.text_gen += 1
+            clamp_state(st, text)
+            clamp_state(st2, text)
+        }
+        app.focus_editor = true
+    } else if id == M_COPY {
+        let _ = if pane2 { gui.editor_copy(text, st2) } else { gui.editor_copy(text, st) }
+        app.focus_editor = true
+    } else if id == M_SELECT_ALL {
+        if pane2 {
+            gui.editor_select_all(ui, app.ed2, text, st2)
+        } else {
+            gui.editor_select_all(ui, app.ed, text, st)
+        }
+        app.focus_editor = true
+    }
+}
+
+// Add Next Occurrence, the folds and word wrap, in the pane that has the
+// focus (`id` is M_ADD_NEXT .. M_WORD_WRAP).
+fn view_command(ui: &mut gui.Ui, app: &mut App, docs: &mut Docs, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, id: u32) {
+    let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
+    let ed_id = if pane2 { app.ed2 } else { app.ed }
+    app.focus_editor = true
+    if id == M_WORD_WRAP {
+        app.word_wrap = !app.word_wrap
+        save_prefs_now(app, docs)
+        if app.word_wrap {
+            say(app, "word wrap on")
+        } else if wraps_by_name(&app.path[0..app.path.len()]) {
+            say(app, "word wrap off (Markdown and text files still wrap)")
+        } else {
+            say(app, "word wrap off")
+        }
+        return
+    }
+    if ed_id == 0 {
+        return
+    }
+    let s = if pane2 { st2 } else { st }
+    let done = if id == M_ADD_NEXT {
+        gui.editor_add_next(ui, ed_id, text, s)
+    } else if id == M_FOLD {
+        gui.editor_fold(ui, ed_id, text, s)
+    } else if id == M_UNFOLD {
+        gui.editor_unfold(ui, ed_id, text, s)
+    } else if id == M_FOLD_ALL {
+        gui.editor_fold_all(ui, ed_id, text, s)
+    } else {
+        gui.editor_unfold_all(ui, ed_id, text, s)
+    }
+    if !done && id == M_FOLD {
+        say(app, "nothing to fold here")
+    }
+}
+
+// Whether a file is wrapped whatever the Word Wrap setting: Markdown and
+// plain text, which are written in long lines.
+fn wraps_by_name(path: &[u8]) -> bool {
+    ends_with(path, ".md") || ends_with(path, ".markdown") || ends_with(path, ".txt")
+}
+
+// Whether `s` ends with `tail`, letters in either case.
+fn ends_with(s: &[u8], tail: &[u8]) -> bool {
+    if s.len() < tail.len() {
+        return false
+    }
+    let at = s.len() - tail.len()
+    for k in 0..tail.len() {
+        if fold_ascii(s[at + k]) != fold_ascii(tail[k]) {
+            return false
+        }
+    }
+    true
+}
+
+// The sidebar context menu's commands for the file or folder it was
+// opened on (`id` is M_FILE_NEW .. M_FILE_REVEAL).
+fn file_command(ui: &mut gui.Ui, app: &mut App, nodes: &mut [Node; >..<], names: &mut [u8; >..<], text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, id: u32) {
+    if id == M_FILE_NEW || id == M_FILE_NEW_DIR || id == M_FILE_RENAME {
+        if app.root.len() > 0 {
+            app.file_op = if id == M_FILE_NEW { FOP_NEW_FILE } else if id == M_FILE_NEW_DIR { FOP_NEW_DIR } else { FOP_RENAME }
+            app.file_name.clear()
+            if id == M_FILE_RENAME {
+                var nb: [u8; ..256] = []
+                copy_to(&mut nb, base_name(&app.ctx_rel[0..app.ctx_rel.len()]))
+                copy_to(&mut app.file_name, &nb[0..nb.len()])
+            }
+            if app.field != 0 && app.bar == BAR_FILE_NAME {
+                gui.set_text(ui, app.field, &app.file_name[0..app.file_name.len()])
+            }
+            open_bar(app, BAR_FILE_NAME)
+        }
+    } else if id == M_FILE_DELETE {
+        if app.root.len() > 0 && app.ctx_any {
+            var full: [u8; ..1024] = []
+            join_path(&mut full, &app.root[0..app.root.len()], &app.ctx_rel[0..app.ctx_rel.len()])
+            var msg: [u8; 1400] = [0; 1400]
+            let what = if app.ctx_dir { "the folder " } else { "" }
+            let bin = if win.CTRL_SHORTCUTS { "Recycle Bin" } else { "Trash" }
+            let n = fmt.write(&mut msg, "Move {}{} to the {}?", what, &app.ctx_rel[0..app.ctx_rel.len()], bin).unwrap_or(0)
+            if win.confirm(trash_label(), &msg[0..n], trash_label(), "Cancel") {
+                if win.trash(&full[0..full.len()]) {
+                    refresh_tree(app, nodes, names, "")
+                    // an open file that went is unsaved text now
+                    let _ = check_disk(app, text, st, st2, false)
+                    say(app, "moved {} to the {}", &app.ctx_rel[0..app.ctx_rel.len()], bin)
+                } else {
+                    say(app, "cannot move {} to the {}", &app.ctx_rel[0..app.ctx_rel.len()], bin)
+                }
+            }
+        }
+        app.focus_editor = true
+    } else if id == M_FILE_REVEAL {
+        if app.root.len() > 0 {
+            var full: [u8; ..1024] = []
+            join_path(&mut full, &app.root[0..app.root.len()], &app.ctx_rel[0..app.ctx_rel.len()])
+            if !win.reveal(&full[0..full.len()]) {
+                say(app, "cannot show {} in a file manager here", &full[0..full.len()])
+            }
+        }
+    }
+}
+
+// Runs a menu or Command Palette action by its `M_*` id.
+fn run_command_id(
+    h: &mut gui.Host,
+    ui: &mut gui.Ui,
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &mut [Node; >..<],
+    names: &mut [u8; >..<],
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    id: u32,
+) {
+    if id == M_DIFF || id == M_REVERT {
+        git_command(app, docs, text, st, st2, id)
+        return
+    }
+    if id >= 110 && id <= 116 {
+        if id <= 111 { app.symbol_query.clear() }
+        language_command(app, text, st, st2, id)
+        if id >= 114 {
+            save_prefs_now(app, docs)
+        }
+        return
+    }
+    if id >= M_BACK && id <= M_OTHER_PANE {
+        navigation_command(ui, app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, id)
+        return
+    }
+    if id >= 160 && id <= 169 {
+        dev_command(app, docs, text, st, st2, id)
+        return
+    }
+    if id == M_KEYMAP {
+        var directory: [u8; ..1024] = []
+        var path: [u8; ..1024] = []
+        if config.config_dir(&mut directory) && directory.len() < 1000 {
+            join_path(&mut path, &directory, "keybindings.json")
+            if !file.exists(&path) {
+                let _ = file.write_atomic_mode(&path, "{\n  \"Gyr: Build\": \"Cmd-Shift-B\"\n}\n", 0x180)
+            }
+            if open_file_in_tab(app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, &path) {
+                say(app, "Map command palette titles to shortcuts, save and restart Code")
+                return
+            }
+        }
+        say(app, "cannot open keybindings.json")
+        return
+    }
+    standard_command(h, ui, app, docs, nodes, names, tab_store, text, st, st2, id)
+}
+
+fn standard_command(
+    h: &mut gui.Host,
+    ui: &mut gui.Ui,
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &mut [Node; >..<],
+    names: &mut [u8; >..<],
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    id: u32,
+) {
+    let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
+    if id == M_NEW {
+        let _ = new_tab(app, docs, tab_store, text, st, st2)
+    } else if id == M_CLOSE_TAB {
+        let _ = close_tab(app, docs, tab_store, text, st, st2, app.active_tab)
+    } else if id == M_NEXT_TAB {
+        if docs.tabs.len > 1 {
+            let nxt = (app.active_tab + 1) % docs.tabs.len
+            let _ = switch_tab(app, docs, tab_store, text, st, st2, nxt)
+        }
+    } else if id == M_PREV_TAB {
+        if docs.tabs.len > 1 {
+            let prv = if app.active_tab == 0 { docs.tabs.len - 1 } else { app.active_tab - 1 }
+            let _ = switch_tab(app, docs, tab_store, text, st, st2, prv)
+        }
+    } else if id == M_OPEN {
+        var buf: [u8; PATH_MAX] = [0; PATH_MAX]
+        let n = win.open_file_dialog("Open", &mut buf)
+        if n > 0 {
+            let _ = open_file_in_tab(app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, &buf[0..n])
+        }
+    } else if id == M_RECENT {
+        app.recent_query.clear()
+        app.recent_gen += 1
+        app.recent_sel = 0
+        app.recent_top = 0
+        if app.field != 0 && app.bar == BAR_RECENT {
+            gui.set_text(ui, app.field, "")
+        }
+        open_bar(app, BAR_RECENT)
+    } else if id == M_CLEAR_RECENT {
+        config.clear_recent(&mut docs.prefs)
+        app.recent_gen += 1
+        save_prefs_now(app, docs)
+        say(app, "cleared recent files")
+    } else if id == M_OPEN_FOLDER {
+        var buf: [u8; PATH_MAX] = [0; PATH_MAX]
+        let n = win.open_dir_dialog("Open Folder", &mut buf)
+        if n > 0 && open_folder(app, nodes, names, &buf[0..n]) {
+            save_session_now(app, docs, st)
+        }
+    } else if id == M_SIDEBAR {
+        if app.root.len() == 0 {
+            say_keys(app, "open a folder first (Cmd-Alt-O)")
+        } else {
+            app.sidebar = !app.sidebar
+            app.focus_editor = true
+            save_session_now(app, docs, st)
+        }
+    } else if id == M_SPLIT {
+        app.split_view = !app.split_view
+        if app.split_view {
+            app.other_tab = (app.active_tab + docs.tabs.len - 1) % docs.tabs.len
+            app.right_active = false
+            app.ed_split_set = false
+            gui.editor_reset(st2, text)
+            st2.caret = st.caret
+            st2.anchor = st.anchor
+            st2.scroll_x = st.scroll_x
+            st2.scroll_y = st.scroll_y
+            st2.top = st.top
+            st2.top_line = st.top_line
+            app.active_pane = if app.other_tab == app.active_tab { 1 } else { 0 }
+            say(app, "split view on")
+        } else {
+            app.ed2 = 0
+            app.active_pane = 0
+            say(app, "split view off")
+        }
+        app.focus_editor = true
+        save_session_now(app, docs, st)
+    } else if id == M_QUICK {
+        app.quick.clear()
+        app.quick_gen += 1
+        app.sel = 0
+        app.quick_top = 0
+        if app.field != 0 && app.bar == BAR_QUICK {
+            gui.set_text(ui, app.field, "")
+        }
+        open_bar(app, BAR_QUICK)
+    } else if id == M_PALETTE {
+        app.pal_query.clear()
+        app.pal_gen += 1
+        app.pal_sel = 0
+        app.pal_top = 0
+        if app.field != 0 && app.bar == BAR_PALETTE {
+            gui.set_text(ui, app.field, "")
+        }
+        open_bar(app, BAR_PALETTE)
+    } else if id == M_SAVE {
+        save(app, docs, text, st, st2, false)
+    } else if id == M_SAVE_AS {
+        save(app, docs, text, st, st2, true)
+    } else if id == M_FIND {
+        if app.panel == PANEL_GYR && app.tool_ed != 0 && gui.focus(ui) == app.tool_ed {
+            gui.set_focus(ui, app.tools.query)
+            select_all_field(ui, app.tools.query)
+            return
+        }
+        seed_find_from_selection(ui, app, text, st, st2, pane2)
+        app.replace_open = false
+        open_bar(app, BAR_FIND)
+    } else if id == M_REPLACE {
+        seed_find_from_selection(ui, app, text, st, st2, pane2)
+        app.replace_open = true
+        open_bar(app, BAR_FIND)
+        if app.query.len() > 0 {
+            app.focus_replace = true
+            app.focus_field = false
+        }
+    } else if id == M_NEXT || id == M_PREV {
+        if pane2 {
+            find_step(ui, app, app.ed2, text, st2, id == M_NEXT)
+        } else {
+            find_step(ui, app, app.ed, text, st, id == M_NEXT)
+        }
+    } else if id == M_GOTO {
+        app.line_no.clear()
+        if app.field != 0 && app.bar == BAR_GOTO {
+            gui.set_text(ui, app.field, "")
+        }
+        open_bar(app, BAR_GOTO)
+    } else if id == M_BIGGER {
+        if app.panel == PANEL_TERMINAL && app.term_id != 0 && gui.focus(ui) == app.term_id {
+            app.term_zoom = (app.term_zoom + 1).min(20)
+        } else {
+            app.zoom = (app.zoom + 1).min(20)
+        }
+        save_prefs_now(app, docs)
+    } else if id == M_SMALLER {
+        if app.panel == PANEL_TERMINAL && app.term_id != 0 && gui.focus(ui) == app.term_id {
+            app.term_zoom = (app.term_zoom - 1).max(-5)
+        } else {
+            app.zoom = (app.zoom - 1).max(-5)
+        }
+        save_prefs_now(app, docs)
+    } else if id == M_ACTUAL {
+        if app.panel == PANEL_TERMINAL && app.term_id != 0 && gui.focus(ui) == app.term_id {
+            app.term_zoom = 0
+        } else {
+            app.zoom = 0
+        }
+        save_prefs_now(app, docs)
+    } else if id == M_THEME {
+        set_theme_cmd(ui, h, app, docs, themes.next(app.theme_id))
+    } else if id == M_THEME_MIN_DARK {
+        set_theme_cmd(ui, h, app, docs, themes.MIN_DARK)
+    } else if id == M_THEME_MIN_LIGHT {
+        set_theme_cmd(ui, h, app, docs, themes.MIN_LIGHT)
+    } else if id == M_THEME_DRACULA {
+        set_theme_cmd(ui, h, app, docs, themes.DRACULA)
+    } else if id == M_THEME_NORD {
+        set_theme_cmd(ui, h, app, docs, themes.NORD)
+    } else if id == M_THEME_SOL_DARK {
+        set_theme_cmd(ui, h, app, docs, themes.SOLARIZED_DARK)
+    } else if id == M_THEME_SOL_LIGHT {
+        set_theme_cmd(ui, h, app, docs, themes.SOLARIZED_LIGHT)
+    } else if id == M_THEME_GRUVBOX {
+        set_theme_cmd(ui, h, app, docs, themes.GRUVBOX_DARK)
+    } else if id == M_LINE_NUMBERS {
+        app.line_numbers = !app.line_numbers
+        save_prefs_now(app, docs)
+        if app.line_numbers {
+            say(app, "line numbers on")
+        } else {
+            say(app, "line numbers off")
+        }
+        app.focus_editor = true
+    } else if id == M_TAB_2 {
+        set_tab_width_cmd(app, docs, 2)
+    } else if id == M_TAB_4 {
+        set_tab_width_cmd(app, docs, 4)
+    } else if id == M_TAB_8 {
+        set_tab_width_cmd(app, docs, 8)
+    } else if id == M_FORMAT {
+        var pcopy: [u8; ..1024] = []
+        copy_to(&mut pcopy, &app.path[0..app.path.len()])
+        let res = format_text(app, text, st, st2, &pcopy[0..pcopy.len()])
+        if res == 0 {
+            say(app, "no formatter available for {}", syntax.lang_name(app.lang))
+        } else if res == 1 {
+            app.dirty = true
+            if app.active_tab < docs.tabs.len {
+                docs.tabs.items[app.active_tab].dirty = true
+            }
+            app.text_gen += 1
+            say(app, "formatted document")
+        } else if res == 2 {
+            say(app, "already formatted")
+        } else {
+            say(app, "format failed (check syntax)")
+        }
+        app.focus_editor = true
+    } else if id == M_FORMAT_ON_SAVE {
+        app.format_on_save = !app.format_on_save
+        save_prefs_now(app, docs)
+        if app.format_on_save {
+            say(app, "format on save on")
+        } else {
+            say(app, "format on save off")
+        }
+    } else if id >= M_CUT && id <= M_SELECT_ALL {
+        edit_command(ui, app, docs, text, st, st2, id)
+    } else if id >= M_ADD_NEXT && id <= M_WORD_WRAP {
+        view_command(ui, app, docs, text, st, st2, id)
+    } else if id >= M_FILE_NEW && id <= M_FILE_REVEAL {
+        file_command(ui, app, nodes, names, text, st, st2, id)
+    } else if id == M_COMMENT {
+        let prefix = syntax.line_comment(app.lang)
+        if prefix.len() > 0 {
+            let changed = if pane2 {
+                gui.editor_toggle_comment(ui, app.ed2, text, st2, prefix)
+            } else if app.ed != 0 {
+                gui.editor_toggle_comment(ui, app.ed, text, st, prefix)
+            } else {
+                false
+            }
+            if changed {
+                app.dirty = true
+                if app.active_tab < docs.tabs.len {
+                    docs.tabs.items[app.active_tab].dirty = true
+                    docs.tabs.items[app.active_tab].welcome = false
+                }
+                app.text_gen += 1
+                clamp_state(st, text)
+                clamp_state(st2, text)
+            }
+        }
+        app.focus_editor = true
+    } else if id == M_DUPLICATE {
+        let changed = if pane2 {
+            gui.editor_duplicate_line(ui, app.ed2, text, st2)
+        } else if app.ed != 0 {
+            gui.editor_duplicate_line(ui, app.ed, text, st)
+        } else {
+            false
+        }
+        if changed {
+            app.dirty = true
+            if app.active_tab < docs.tabs.len {
+                docs.tabs.items[app.active_tab].dirty = true
+                docs.tabs.items[app.active_tab].welcome = false
+            }
+            app.text_gen += 1
+            clamp_state(st, text)
+            clamp_state(st2, text)
+        }
+        app.focus_editor = true
+    } else if id == M_AUTO_CLOSE {
+        app.auto_close = !app.auto_close
+        save_prefs_now(app, docs)
+        if app.auto_close {
+            say(app, "auto-close pairs on")
+        } else {
+            say(app, "auto-close pairs off")
+        }
+    } else if id == M_LANG_GYR {
+        app.lang = syntax.GYR
+        if app.active_tab < docs.tabs.len {
+            docs.tabs.items[app.active_tab].lang = app.lang
+        }
+        app.focus_editor = true
+        say(app, "language: Gyr")
+    } else if id == M_LANG_C {
+        app.lang = syntax.C
+        if app.active_tab < docs.tabs.len {
+            docs.tabs.items[app.active_tab].lang = app.lang
+        }
+        app.focus_editor = true
+        say(app, "language: C")
+    } else if id == M_LANG_HASH {
+        app.lang = syntax.HASH
+        if app.active_tab < docs.tabs.len {
+            docs.tabs.items[app.active_tab].lang = app.lang
+        }
+        app.focus_editor = true
+        say(app, "language: Script")
+    } else if id == M_LANG_PLAIN {
+        app.lang = syntax.PLAIN_TEXT
+        if app.active_tab < docs.tabs.len {
+            docs.tabs.items[app.active_tab].lang = app.lang
+        }
+        app.focus_editor = true
+        say(app, "language: Plain text")
+    } else if id == M_DEFINITION || id == M_HOVER {
+        lsp_sync(app, text)
+        if !lsp_ready(app) {
+            say(app, "no language server for this file")
+        } else {
+            let caret = if pane2 { st2.caret } else { st.caret }
+            if id == M_DEFINITION {
+                lsp.definition(app.lsp, text, caret)
+            } else {
+                close_popups(app)
+                lsp.hover(app.lsp, text, caret)
+            }
+        }
+        app.focus_editor = true
+    } else if id == M_REFERENCES || id == M_RENAME {
+        lsp_sync(app, text)
+        if !lsp_ready(app) {
+            say(app, "no language server for this file")
+        } else {
+            let caret = if pane2 { st2.caret } else { st.caret }
+            let (wlo, whi) = word_at(text, caret)
+            if whi == wlo {
+                say(app, "no name at the caret")
+            } else if id == M_REFERENCES {
+                copy_to(&mut app.refs_name, &text[wlo..whi])
+                lsp.references(app.lsp, text, wlo)
+                say(app, "finding references to {}...", &text[wlo..whi])
+            } else {
+                copy_to(&mut app.rename_to, &text[wlo..whi])
+                app.bar = BAR_RENAME
+                app.focus_field = true
+                app.select_field = true
+                close_popups(app)
+            }
+        }
+        if id == M_REFERENCES {
+            app.focus_editor = true
+        }
+    } else if id == M_PROBLEMS {
+        if app.panel == PANEL_PROBLEMS {
+            app.panel = PANEL_NONE
+            app.focus_editor = true
+        } else {
+            open_panel(app, PANEL_PROBLEMS)
+            show_problems(app)
+        }
+    } else if id == M_SEARCH || id == M_SEARCH_REPLACE {
+        let was = app.panel
+        open_panel(app, PANEL_SEARCH)
+        let (lo, hi) = if pane2 { gui.editor_selection(st2) } else { gui.editor_selection(st) }
+        if hi > lo && hi - lo < 200 {
+            var one_line = true
+            for i in lo..hi {
+                if text[i] == b'\n' {
+                    one_line = false
+                }
+            }
+            if one_line {
+                copy_to(&mut app.ps_query, &text[lo..hi])
+            }
+        }
+        if was != PANEL_SEARCH || hi > lo {
+            run_project_search(app)
+        }
+        if id == M_SEARCH_REPLACE && app.ps_query.len() > 0 {
+            app.focus_ps = false
+            if app.ps_rep_field != 0 {
+                gui.set_focus(ui, app.ps_rep_field)
+            }
+        } else {
+            app.focus_ps = true
+        }
+    } else if id == M_NEXT_RESULT || id == M_PREV_RESULT {
+        step_hit(ui, app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, id == M_NEXT_RESULT)
+    } else if id == M_PANEL {
+        if app.panel == PANEL_NONE {
+            let target = if app.last_panel != PANEL_NONE { app.last_panel } else { PANEL_TERMINAL }
+            open_panel(app, target)
+            if target == PANEL_PROBLEMS {
+                show_problems(app)
+            } else if target == PANEL_TERMINAL {
+                term_ensure_started(app, ui)
+                app.focus_term = true
+            }
+        } else {
+            app.panel = PANEL_NONE
+            app.focus_editor = true
+        }
+    } else if id == M_TERMINAL {
+        if app.panel == PANEL_TERMINAL && app.term_id != 0 && gui.focus(ui) == app.term_id {
+            app.panel = PANEL_NONE
+            app.focus_editor = true
+        } else {
+            open_panel(app, PANEL_TERMINAL)
+            term_ensure_started(app, ui)
+            app.focus_term = true
+        }
+    } else if id == M_TERM_CLEAR {
+        term.clear_screen(app.term)
+        if app.term.running {
+            let _ = term.write_fd(app.term_pty.wr, "\x0c")
+        }
+        if app.panel == PANEL_TERMINAL {
+            app.focus_term = true
+        }
+    } else if id == M_TERM_RESTART {
+        open_panel(app, PANEL_TERMINAL)
+        term_start(app, ui)
+        app.focus_term = true
+        say(app, "restarted terminal shell")
+    } else if id == M_GIT_REFRESH {
+        refresh_git(app, &mut nodes[0..nodes.len()], &names[0..names.len()], text)
+        if app.git.is_repo {
+            say(app, "git status refreshed ({})", &app.git.branch[0..app.git.branch.len()])
+        } else {
+            say(app, "not a git repository")
+        }
+    } else if id == M_SUGGEST {
+        app.want_suggest = true
+        app.focus_editor = true
+    } else if id == M_NEXT_PROBLEM {
+        if pane2 {
+            next_problem(ui, app, app.ed2, text, st2)
+        } else {
+            next_problem(ui, app, app.ed, text, st)
+        }
+        app.focus_editor = true
+    } else if id == M_LSP_RESTART {
+        close_popups(app)
+        lsp.restart(app.lsp)
+        lsp_sync(app, text)
+        if app.lsp.state == lsp.OFF {
+            if app.path.len() > 0 && lsp.server_for(&app.path[0..app.path.len()]).len() > 0 {
+                if eq_bytes(&app.lsp.name[0..app.lsp.name.len()], "gyr") {
+                    say(app, "gyr is not installed (or set $GYR)")
+                } else {
+                    say(app, "clangd is not installed (or set $CLANGD)")
+                }
+            } else {
+                say(app, "no language server for this file")
+            }
+        }
+    }
+}

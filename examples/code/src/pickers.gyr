@@ -1,0 +1,453 @@
+use fmt
+use os.file
+use gui
+use gui.{Size, editor, layout, theme}
+use config
+use commands
+use commands.{COMMANDS_MAX, cmd_name}
+use files
+use files.Node
+use lsp
+use workspace
+
+// ---- recent files picker ------------------------------------------------------------
+
+fn rank_recent(app: &mut App, prefs: &config.Prefs) {
+    app.recent_results.clear()
+    var qb: [u8; ..256] = []
+    copy_to(&mut qb, &app.recent_query[0..app.recent_query.len()])
+    var lo: usize = 0
+    var hi = qb.len()
+    while lo < hi && qb[lo] == b' ' {
+        lo += 1
+    }
+    while hi > lo && qb[hi - 1] == b' ' {
+        hi -= 1
+    }
+    let q = &qb[lo..hi]
+    for want in 0..2 {
+        let score: u8 = if want == 0 { 2 } else { 1 }
+        for i in 0..prefs.recent_count {
+            let p = config.recent_at(prefs, i)
+            if match_cmd(p, q) == score {
+                let _ = app.recent_results.push(i as u8)
+            }
+        }
+    }
+    app.recent_ranked = app.recent_gen
+    if app.recent_results.len() == 0 || app.recent_sel >= app.recent_results.len() {
+        app.recent_sel = 0
+        app.recent_top = 0
+    }
+}
+
+fn recent_move(app: &mut App, delta: i32) {
+    let n = app.recent_results.len()
+    if n == 0 {
+        return
+    }
+    if delta > 0 {
+        app.recent_sel = if app.recent_sel + 1 < n { app.recent_sel + 1 } else { 0 }
+    } else {
+        app.recent_sel = if app.recent_sel > 0 { app.recent_sel - 1 } else { n - 1 }
+    }
+    if app.recent_sel < app.recent_top {
+        app.recent_top = app.recent_sel
+    } else if app.recent_sel >= app.recent_top + QUICK_ROWS {
+        app.recent_top = app.recent_sel + 1 - QUICK_ROWS
+    }
+}
+
+// ---- command palette ----------------------------------------------------------------
+
+// Whether `hay` contains `needle` as a case-insensitive substring (returns 2)
+// or ordered subsequence (returns 1), else 0.
+fn match_cmd(hay: &[u8], needle: &[u8]) -> u8 {
+    if needle.len() == 0 {
+        return 2
+    }
+    if needle.len() <= hay.len() {
+        let last = hay.len() - needle.len()
+        for i in 0..(last + 1) {
+            var ok = true
+            for j in 0..needle.len() {
+                if fold_ascii(hay[i + j]) != fold_ascii(needle[j]) {
+                    ok = false
+                    break
+                }
+            }
+            if ok {
+                return 2
+            }
+        }
+    }
+    var j: usize = 0
+    for i in 0..hay.len() {
+        if fold_ascii(hay[i]) == fold_ascii(needle[j]) {
+            j += 1
+            if j == needle.len() {
+                return 1
+            }
+        }
+    }
+    0
+}
+
+fn rank_palette(app: &mut App) {
+    app.pal_results.clear()
+    var qb: [u8; ..256] = []
+    copy_to(&mut qb, &app.pal_query[0..app.pal_query.len()])
+    var lo: usize = 0
+    var hi = qb.len()
+    while lo < hi && qb[lo] == b' ' {
+        lo += 1
+    }
+    while hi > lo && qb[hi - 1] == b' ' {
+        hi -= 1
+    }
+    let q = &qb[lo..hi]
+    for want in 0..2 {
+        let score: u8 = if want == 0 { 2 } else { 1 }
+        for i in 0..COMMANDS_MAX {
+            if match_cmd(cmd_name(i), q) == score {
+                let _ = app.pal_results.push(i as u8)
+            }
+        }
+    }
+    app.pal_ranked = app.pal_gen
+    if app.pal_results.len() == 0 || app.pal_sel >= app.pal_results.len() {
+        app.pal_sel = 0
+        app.pal_top = 0
+    }
+}
+
+fn palette_move(app: &mut App, delta: i32) {
+    let n = if app.bar == BAR_SYMBOLS { app.lsp.ranked.len() } else { app.pal_results.len() }
+    if n == 0 {
+        return
+    }
+    if delta > 0 {
+        app.pal_sel = if app.pal_sel + 1 < n { app.pal_sel + 1 } else { 0 }
+    } else {
+        app.pal_sel = if app.pal_sel > 0 { app.pal_sel - 1 } else { n - 1 }
+    }
+    if app.pal_sel < app.pal_top {
+        app.pal_top = app.pal_sel
+    } else if app.pal_sel >= app.pal_top + QUICK_ROWS {
+        app.pal_top = app.pal_sel + 1 - QUICK_ROWS
+    }
+}
+
+fn clamp_state(st: &mut editor.State, text: &[u8]) {
+    let n = text.len()
+    if st.caret > n {
+        st.caret = n
+    }
+    if st.anchor > n {
+        st.anchor = n
+    }
+    if st.top as usize > n {
+        st.top = 0
+        st.top_line = 0
+    }
+}
+
+fn declare_palette_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, pal_rows: &mut [(usize, u32); ..12]) -> u32 {
+    let scale = h.scale
+    let gap = ui.theme.gap
+    let pad = ui.theme.pad
+    let muted = status_fg(app.theme_id)
+    let margin = (10.0 * scale).round()
+    let btn_h = (26.0 * scale).round()
+    let btn_w = (24.0 * scale).round()
+    let qrow_h = (26.0 * scale).round()
+    let small_font = (12.0 * scale).round()
+    let qfont = (13.0 * scale).round()
+    let ov_w = (540.0 * scale).round().min((h.width - margin * 2.0).max(240.0 * scale))
+    let ov_x = ((h.width - ov_w) * 0.5).floor().max(margin)
+    let ov_y = (8.0 * scale).round()
+    var ps = layout.col((4.0 * scale).round())
+    ps.w = Size.Fixed(ov_w)
+    ps.pad = layout.pad_xy((8.0 * scale).round(), (6.0 * scale).round())
+    ps.bg = widget_bg(app.theme_id)
+    ps.border = widget_border(app.theme_id)
+    ps.border_w = ui.theme.border_w
+    ps.radius = ui.theme.radius
+    ps.fg = theme.text(&ui.theme)
+    var close: u32 = 0
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ps, "", ov_x, ov_y, 1)
+    if ov != layout.NONE {
+        ui.tree.nodes[ov as usize].flags = layout.HIT
+        let top_row = gui.open(ui, &layout.row((4.0 * scale).round()).grow_w().centered())
+        let symbols = app.bar == BAR_SYMBOLS
+        gui.label(ui, if symbols { if app.workspace_symbols { "#" } else { "@" } } else { ">" })
+        gui.with_fg(ui, theme.accent(&ui.theme))
+        if symbols {
+            let _ = gui.text_input_bind(ui, if app.workspace_symbols { "Find a symbol in the workspace..." } else { "Find a symbol in this file..." }, &mut app.symbol_query)
+        } else {
+            let _ = gui.text_input_bind(ui, "Type a command...", &mut app.pal_query)
+        }
+        app.field = gui.last(ui)
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+        gui.with_bg(ui, input_bg(app.theme_id))
+        gui.with_border(ui, widget_border(app.theme_id), ui.theme.border_w)
+        gui.with_radius(ui, ui.theme.radius * 0.75)
+        close = icon_button(ui, "×", btn_w, btn_h, false)
+        gui.tooltip(ui, close, "Close (Escape)")
+        gui.end_of(ui, top_row)
+
+        if !symbols && app.pal_gen != app.pal_ranked {
+            rank_palette(app)
+        }
+        let count = if symbols { app.lsp.ranked.len() } else { app.pal_results.len() }
+        if count == 0 {
+            gui.label(ui, if symbols { if lsp.loading_symbols(app.lsp) { "Finding symbols..." } else { "No matching symbols" } } else { "No matching commands" })
+            gui.with_font_size(ui, small_font)
+            gui.with_fg(ui, muted)
+        } else {
+            gui.separator(ui)
+            let end = (app.pal_top + QUICK_ROWS).min(count)
+            for r in app.pal_top..end {
+                let idx = if symbols { app.lsp.ranked[r] as usize } else { app.pal_results[r] as usize }
+                gui.push_id(ui, 1000 + r as u32)
+                var rs = layout.row(gap).grow_w().centered()
+                rs.h = Size.Fixed(qrow_h)
+                rs.pad = layout.pad_xy(pad, 0.0)
+                rs.radius = ui.theme.radius * 0.6
+                let rid = gui.open(ui, &rs)
+                if ui.tree.last_node != layout.NONE {
+                    ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+                }
+                if r == app.pal_sel {
+                    gui.with_bg(ui, row_sel_bg(app.theme_id))
+                } else if rid == app.hover {
+                    gui.with_bg(ui, row_hover_bg(app.theme_id))
+                }
+                if symbols {
+                    gui.label(ui, lsp.loc_text(app.lsp, &app.lsp.locs[idx]))
+                } else {
+                    gui.label(ui, cmd_name(idx))
+                }
+                gui.with_font_size(ui, qfont)
+                if r == app.pal_sel {
+                    gui.with_fg(ui, theme.accent(&ui.theme))
+                }
+                if symbols {
+                    gui.flex(ui)
+                    let loc = app.lsp.locs[idx]
+                    var info: [u8; 256] = [0; 256]
+                    let n = fmt.write(&mut info, "{}  •  {}", base_name(lsp.loc_path(app.lsp, &loc)), loc.lo.line + 1).unwrap_or(0)
+                    gui.label(ui, &info[0..n])
+                    gui.with_font_size(ui, small_font)
+                    gui.with_fg(ui, muted)
+                } else {
+                    let sc = keys(commands.label(&app.bindings, idx))
+                    if keys_of(&sc).len() > 0 {
+                        gui.flex(ui)
+                        gui.label(ui, keys_of(&sc))
+                        gui.with_font_size(ui, small_font)
+                        gui.with_fg(ui, muted)
+                    }
+                }
+                let _ = pal_rows.push((idx, rid))
+                gui.end_of(ui, rid)
+                gui.pop_id(ui)
+            }
+        }
+        gui.end(ui)
+    }
+    close
+}
+
+fn declare_recent_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, prefs: &config.Prefs, recent_rows: &mut [(usize, u32); ..12]) -> u32 {
+    let scale = h.scale
+    let gap = ui.theme.gap
+    let pad = ui.theme.pad
+    let muted = status_fg(app.theme_id)
+    let margin = (10.0 * scale).round()
+    let btn_h = (26.0 * scale).round()
+    let btn_w = (24.0 * scale).round()
+    let qrow_h = (26.0 * scale).round()
+    let small_font = (12.0 * scale).round()
+    let qfont = (13.0 * scale).round()
+    let ov_w = (560.0 * scale).round().min((h.width - margin * 2.0).max(240.0 * scale))
+    let ov_x = ((h.width - ov_w) * 0.5).floor().max(margin)
+    let ov_y = (8.0 * scale).round()
+    var ps = layout.col((4.0 * scale).round())
+    ps.w = Size.Fixed(ov_w)
+    ps.pad = layout.pad_xy((8.0 * scale).round(), (6.0 * scale).round())
+    ps.bg = widget_bg(app.theme_id)
+    ps.border = widget_border(app.theme_id)
+    ps.border_w = ui.theme.border_w
+    ps.radius = ui.theme.radius
+    ps.fg = theme.text(&ui.theme)
+    var close: u32 = 0
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ps, "", ov_x, ov_y, 1)
+    if ov != layout.NONE {
+        ui.tree.nodes[ov as usize].flags = layout.HIT
+        let top_row = gui.open(ui, &layout.row((4.0 * scale).round()).grow_w().centered())
+        let _ = gui.text_input_bind(ui, "Open recent file...", &mut app.recent_query)
+        app.field = gui.last(ui)
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+        gui.with_bg(ui, input_bg(app.theme_id))
+        gui.with_border(ui, widget_border(app.theme_id), ui.theme.border_w)
+        gui.with_radius(ui, ui.theme.radius * 0.75)
+        close = icon_button(ui, "×", btn_w, btn_h, false)
+        gui.tooltip(ui, close, "Close (Escape)")
+        gui.end_of(ui, top_row)
+
+        if prefs.recent_count == 0 {
+            gui.label(ui, "No recent files yet")
+            gui.with_font_size(ui, small_font)
+            gui.with_fg(ui, muted)
+        } else {
+            if app.recent_gen != app.recent_ranked {
+                rank_recent(app, prefs)
+            }
+            if app.recent_results.len() == 0 {
+                gui.label(ui, "No matching recent files")
+                gui.with_font_size(ui, small_font)
+                gui.with_fg(ui, muted)
+            } else {
+                gui.separator(ui)
+                let end = (app.recent_top + QUICK_ROWS).min(app.recent_results.len())
+                for r in app.recent_top..end {
+                    let idx = app.recent_results[r] as usize
+                    let full = config.recent_at(prefs, idx)
+                    let nm = base_name(full)
+                    let dp = dir_name(full)
+                    gui.push_id(ui, 5000 + r as u32)
+                    var rs = layout.row(gap).grow_w().centered()
+                    rs.h = Size.Fixed(qrow_h)
+                    rs.pad = layout.pad_xy(pad, 0.0)
+                    rs.radius = ui.theme.radius * 0.6
+                    rs.clip = true
+                    let rid = gui.open(ui, &rs)
+                    if ui.tree.last_node != layout.NONE {
+                        ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+                    }
+                    if r == app.recent_sel {
+                        gui.with_bg(ui, row_sel_bg(app.theme_id))
+                    } else if rid == app.hover {
+                        gui.with_bg(ui, row_hover_bg(app.theme_id))
+                    }
+                    gui.label(ui, nm)
+                    gui.with_font_size(ui, qfont)
+                    if r == app.recent_sel {
+                        gui.with_fg(ui, theme.accent(&ui.theme))
+                    }
+                    if dp.len() > 0 {
+                        gui.label(ui, dp)
+                        gui.with_font_size(ui, small_font)
+                        gui.with_fg(ui, muted)
+                    }
+                    let _ = recent_rows.push((idx, rid))
+                    gui.end_of(ui, rid)
+                    gui.pop_id(ui)
+                }
+            }
+        }
+        gui.end(ui)
+    }
+    close
+}
+
+fn declare_quick_overlay(
+    ui: &mut gui.Ui,
+    h: &gui.Host,
+    app: &mut App,
+    nodes: &[Node],
+    names: &[u8],
+    quick_rows: &mut [(usize, u32); ..12],
+) -> u32 {
+    let scale = h.scale
+    let gap = ui.theme.gap
+    let pad = ui.theme.pad
+    let muted = status_fg(app.theme_id)
+    let margin = (10.0 * scale).round()
+    let btn_h = (26.0 * scale).round()
+    let btn_w = (24.0 * scale).round()
+    let qrow_h = (26.0 * scale).round()
+    let small_font = (12.0 * scale).round()
+    let qfont = (13.0 * scale).round()
+    let ov_w = (540.0 * scale).round().min((h.width - margin * 2.0).max(240.0 * scale))
+    let ov_x = ((h.width - ov_w) * 0.5).floor().max(margin)
+    let ov_y = (8.0 * scale).round()
+    var ps = layout.col((4.0 * scale).round())
+    ps.w = Size.Fixed(ov_w)
+    ps.pad = layout.pad_xy((8.0 * scale).round(), (6.0 * scale).round())
+    ps.bg = widget_bg(app.theme_id)
+    ps.border = widget_border(app.theme_id)
+    ps.border_w = ui.theme.border_w
+    ps.radius = ui.theme.radius
+    ps.fg = theme.text(&ui.theme)
+    var close: u32 = 0
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ps, "", ov_x, ov_y, 1)
+    if ov != layout.NONE {
+        ui.tree.nodes[ov as usize].flags = layout.HIT
+        let top_row = gui.open(ui, &layout.row((4.0 * scale).round()).grow_w().centered())
+        let _ = gui.text_input_bind(ui, "File, @ symbol, # workspace, : line, > command", &mut app.quick)
+        app.field = gui.last(ui)
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+        gui.with_bg(ui, input_bg(app.theme_id))
+        gui.with_border(ui, widget_border(app.theme_id), ui.theme.border_w)
+        gui.with_radius(ui, ui.theme.radius * 0.75)
+        close = icon_button(ui, "×", btn_w, btn_h, false)
+        gui.tooltip(ui, close, "Close (Escape)")
+        gui.end_of(ui, top_row)
+
+        if app.root.len() == 0 {
+            let k = keys("Open a folder (Cmd-Alt-O) or Recent Files (Cmd-R)")
+            gui.label(ui, keys_of(&k))
+            gui.with_font_size(ui, small_font)
+            gui.with_fg(ui, muted)
+        } else {
+            if app.quick_gen != app.ranked_gen {
+                rank_quick(app, nodes, names)
+            }
+            if app.results.len() == 0 {
+                gui.label(ui, "No matching files")
+                gui.with_font_size(ui, small_font)
+                gui.with_fg(ui, muted)
+            } else {
+                gui.separator(ui)
+                let end = (app.quick_top + QUICK_ROWS).min(app.results.len())
+                for r in app.quick_top..end {
+                    let idx = app.results[r] as usize
+                    let nm = files.name_of(names, &nodes[idx])
+                    let full_rel = files.path_of(names, &nodes[idx])
+                    gui.push_id(ui, r as u32)
+                    var rs = layout.row(gap).grow_w().centered()
+                    rs.h = Size.Fixed(qrow_h)
+                    rs.pad = layout.pad_xy(pad, 0.0)
+                    rs.radius = ui.theme.radius * 0.6
+                    let rid = gui.open(ui, &rs)
+                    if ui.tree.last_node != layout.NONE {
+                        ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+                    }
+                    if r == app.sel {
+                        gui.with_bg(ui, row_sel_bg(app.theme_id))
+                    } else if rid == app.hover {
+                        gui.with_bg(ui, row_hover_bg(app.theme_id))
+                    }
+                    gui.label(ui, nm)
+                    gui.with_font_size(ui, qfont)
+                    if r == app.sel {
+                        gui.with_fg(ui, theme.accent(&ui.theme))
+                    }
+                    if nodes[idx].base > 0 {
+                        let dir_part = &full_rel[0..((nodes[idx].base as usize) - 1)]
+                        gui.label(ui, dir_part)
+                        gui.with_font_size(ui, small_font)
+                        gui.with_fg(ui, muted)
+                    }
+                    let _ = quick_rows.push((idx, rid))
+                    gui.end_of(ui, rid)
+                    gui.pop_id(ui)
+                }
+            }
+        }
+        gui.end(ui)
+    }
+    close
+}

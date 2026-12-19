@@ -1,0 +1,563 @@
+use gui
+use gui.{Size, editor, layout, state, theme}
+use lsp
+
+// ---- find, replace & go to line -----------------------------------------------------
+
+fn fold_ascii(c: u8) -> u8 {
+    if c >= b'A' && c <= b'Z' { c + 32 } else { c }
+}
+
+fn byte_eq(a: u8, b: u8, match_case: bool) -> bool {
+    if match_case { a == b } else { fold_ascii(a) == fold_ascii(b) }
+}
+
+// Whether `q` is at text[at..].
+fn at_match(text: &[u8], q: &[u8], at: usize, match_case: bool) -> bool {
+    if at + q.len() > text.len() {
+        return false
+    }
+    for j in 0..q.len() {
+        if !byte_eq(text[at + j], q[j], match_case) {
+            return false
+        }
+    }
+    true
+}
+
+// The next match of `q` at or after `start`, wrapping around the end.
+fn find_forward(text: &[u8], q: &[u8], start: usize, match_case: bool) -> Option<usize> {
+    if q.len() == 0 || q.len() > text.len() {
+        return None
+    }
+    let last = text.len() - q.len()
+    let first = q[0]
+    var i = start.min(last + 1)
+    while i <= last {
+        if byte_eq(text[i], first, match_case) && at_match(text, q, i, match_case) {
+            return Some(i)
+        }
+        i += 1
+    }
+    i = 0
+    while i < start.min(last + 1) {
+        if byte_eq(text[i], first, match_case) && at_match(text, q, i, match_case) {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+// The last match of `q` that starts before `before`, wrapping around the
+// start.
+fn find_backward(text: &[u8], q: &[u8], before: usize, match_case: bool) -> Option<usize> {
+    if q.len() == 0 || q.len() > text.len() {
+        return None
+    }
+    let last = text.len() - q.len()
+    let first = q[0]
+    var i = before.min(last + 1)
+    while i > 0 {
+        i -= 1
+        if byte_eq(text[i], first, match_case) && at_match(text, q, i, match_case) {
+            return Some(i)
+        }
+    }
+    i = last + 1
+    while i > before {
+        i -= 1
+        if byte_eq(text[i], first, match_case) && at_match(text, q, i, match_case) {
+            return Some(i)
+        }
+    }
+    None
+}
+
+// Counts matches of `q` in `text` (up to COUNT_MAX) and returns (total,
+// 1-based index of the match starting at `sel_lo`, or 0 if none).
+fn match_stats(text: &[u8], q: &[u8], match_case: bool, sel_lo: usize, sel_hi: usize) -> (u32, u32) {
+    if q.len() == 0 || q.len() > text.len() {
+        return (0, 0)
+    }
+    let last = text.len() - q.len()
+    let first = q[0]
+    let sel_matches = sel_hi > sel_lo && sel_hi - sel_lo == q.len()
+    var n: u32 = 0
+    var cur: u32 = 0
+    var i: usize = 0
+    while i <= last && n < COUNT_MAX {
+        if byte_eq(text[i], first, match_case) && at_match(text, q, i, match_case) {
+            n += 1
+            if sel_matches && i == sel_lo {
+                cur = n
+            }
+            i += q.len()
+        } else {
+            i += 1
+        }
+    }
+    (n, cur)
+}
+
+// Syncs the active floating field's live text into `app` immediately.
+fn sync_field_text(ui: &gui.Ui, app: &mut App) {
+    if app.field != 0 {
+        let live = gui.text(ui, app.field)
+        if app.bar == BAR_FIND {
+            copy_to(&mut app.query, live)
+            app.query_gen += 1
+        } else if app.bar == BAR_GOTO {
+            copy_to(&mut app.line_no, live)
+        } else if app.bar == BAR_QUICK {
+            copy_to(&mut app.quick, live)
+            app.quick_gen += 1
+            app.sel = 0
+            app.quick_top = 0
+        } else if app.bar == BAR_RECENT {
+            copy_to(&mut app.recent_query, live)
+            app.recent_gen += 1
+            app.recent_sel = 0
+            app.recent_top = 0
+        } else if app.bar == BAR_RENAME {
+            copy_to(&mut app.rename_to, live)
+        } else if app.bar == BAR_FILE_NAME {
+            copy_to(&mut app.file_name, live)
+        } else if app.bar == BAR_SYMBOLS && !eq_bytes(live, &app.symbol_query[0..app.symbol_query.len()]) {
+            copy_to(&mut app.symbol_query, live)
+            if app.workspace_symbols {
+                lsp.symbols(app.lsp, true, live)
+            } else {
+                lsp.rank_symbols(app.lsp, live)
+            }
+            app.pal_top = 0
+            app.pal_sel = 0
+        } else if app.bar == BAR_PALETTE {
+            copy_to(&mut app.pal_query, live)
+            app.pal_gen += 1
+            app.pal_sel = 0
+            app.pal_top = 0
+        }
+    }
+    if app.bar == BAR_FIND && app.replace_open && app.replace_field != 0 {
+        copy_to(&mut app.replace_text, gui.text(ui, app.replace_field))
+    }
+}
+
+// Selects all text in the text field `id`.
+fn select_all_field(ui: &mut gui.Ui, id: u32) {
+    let i = state.find(&ui.st, id)
+    if i < state.STATE_MAX {
+        ui.st.entries[i].anchor = 0
+        ui.st.entries[i].caret = ui.st.entries[i].text_len as u16
+    }
+}
+
+// The next (or previous) match of the find widget's query selected and
+// brought into view.
+fn find_step(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &[u8], st: &mut editor.State, forward: bool) {
+    let q = &app.query[0..app.query.len()]
+    if q.len() == 0 {
+        return
+    }
+    let (lo, hi) = gui.editor_selection(st)
+    let found = if forward { find_forward(text, q, hi, app.match_case) } else { find_backward(text, q, lo, app.match_case) }
+    match found {
+        Some(at) => {
+            st.anchor = at
+            st.caret = at + q.len()
+            gui.editor_reveal(ui, ed_id, text, st)
+            app.counted_sel = 0xFFFF_FFFF_FFFF_FFFF
+        }
+        None => say(app, "not found: {}", q),
+    }
+}
+
+// Replaces the current selected match with `app.replace_text` and selects the
+// next match (or selects the next match first if selection is not on a match).
+// Returns true if the document was modified.
+fn replace_one(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &mut [u8; >..<], st: &mut editor.State) -> bool {
+    var qb: [u8; ..256] = []
+    copy_to(&mut qb, &app.query[0..app.query.len()])
+    let q = &qb[0..qb.len()]
+    if q.len() == 0 {
+        return false
+    }
+    let (lo, hi) = gui.editor_selection(st)
+    if hi > lo && hi - lo == q.len() && at_match(text, q, lo, app.match_case) {
+        var rb: [u8; ..256] = []
+        copy_to(&mut rb, &app.replace_text[0..app.replace_text.len()])
+        let rep = &rb[0..rb.len()]
+        let _ = editor.replace(text, st, lo, hi, rep, editor.RUN_NONE)
+        let after = lo + rep.len()
+        st.caret = after
+        st.anchor = after
+        if let Some(next_at) = find_forward(text, q, after, app.match_case) {
+            st.anchor = next_at
+            st.caret = next_at + q.len()
+        }
+        gui.editor_reveal(ui, ed_id, text, st)
+        app.dirty = true
+        app.text_gen += 1
+        app.counted_sel = 0xFFFF_FFFF_FFFF_FFFF
+        return true
+    }
+    find_step(ui, app, ed_id, text, st, true)
+    false
+}
+
+// Replaces all non-overlapping matches of `app.query` with `app.replace_text`
+// in a single linear pass. Returns the number of replacements made.
+fn replace_all(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &mut [u8; >..<], st: &mut editor.State) -> u32 {
+    var qb: [u8; ..256] = []
+    copy_to(&mut qb, &app.query[0..app.query.len()])
+    let q = &qb[0..qb.len()]
+    if q.len() == 0 || q.len() > text.len() {
+        return 0
+    }
+    var rb: [u8; ..256] = []
+    copy_to(&mut rb, &app.replace_text[0..app.replace_text.len()])
+    let rep = &rb[0..rb.len()]
+    var out: [u8; >..<] = []
+    var first_lo: usize = text.len()
+    var last_hi: usize = 0
+    var replaced: u32 = 0
+    var i: usize = 0
+    while i < text.len() {
+        if i + q.len() <= text.len() && at_match(text, q, i, app.match_case) {
+            if replaced == 0 {
+                first_lo = i
+            }
+            for c in rep {
+                let _ = out.push(c)
+            }
+            i += q.len()
+            last_hi = i
+            replaced += 1
+        } else {
+            let _ = out.push(text[i])
+            i += 1
+        }
+    }
+    if replaced == 0 {
+        say(app, "not found: {}", q)
+        return 0
+    }
+    let tail_len = text.len() - last_hi
+    let out_end = out.len() - tail_len
+    let _ = editor.replace(text, st, first_lo, last_hi, &out[first_lo..out_end], editor.RUN_NONE)
+    gui.editor_reveal(ui, ed_id, text, st)
+    app.dirty = true
+    app.text_gen += 1
+    app.counted_sel = 0xFFFF_FFFF_FFFF_FFFF
+    say(app, "replaced {} occurrences", replaced)
+    replaced
+}
+
+// The caret to the start of line `n` (from 1), brought into view.
+fn go_to_line(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &[u8], st: &mut editor.State) {
+    var n: u32 = 0
+    for c in app.line_no {
+        if c >= b'0' && c <= b'9' && n < 100_000_000 {
+            n = n * 10 + (c - b'0') as u32
+        }
+    }
+    if n == 0 {
+        return
+    }
+    var line: u32 = 1
+    var at: usize = 0
+    while line < n && at < text.len() {
+        if text[at] == b'\n' {
+            line += 1
+        }
+        at += 1
+    }
+    st.caret = at
+    st.anchor = at
+    gui.editor_reveal(ui, ed_id, text, st)
+    app.bar = BAR_NONE
+    app.focus_editor = true
+    say(app, "line {}", line)
+}
+
+struct FindBtns {
+    close: u32,
+    next: u32,
+    prev: u32,
+    toggle_case: u32,
+    toggle_replace: u32,
+    rep_one: u32,
+    rep_all: u32,
+}
+
+fn empty_find_btns() -> FindBtns {
+    FindBtns { close: 0, next: 0, prev: 0, toggle_case: 0, toggle_replace: 0, rep_one: 0, rep_all: 0 }
+}
+
+fn declare_find_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, text: &[u8], lo: usize, hi: usize) -> FindBtns {
+    var btns = empty_find_btns()
+    let scale = h.scale
+    let muted = status_fg(app.theme_id)
+    let margin = (10.0 * scale).round()
+    let right_inset = (20.0 * scale).round()
+    let btn_h = (24.0 * scale).round()
+    let btn_w = (24.0 * scale).round()
+    let chev_w = (20.0 * scale).round()
+    let case_w = (28.0 * scale).round()
+    let rep_w = (58.0 * scale).round()
+    let all_w = (36.0 * scale).round()
+    let small_font = (12.0 * scale).round()
+    let want_w = (460.0 * scale).round()
+    let ov_w = want_w.min((h.width - margin * 2.0).max(220.0 * scale))
+    let ov_x = (h.width - ov_w - right_inset).max(margin)
+    let ov_y = (38.0 * scale).round()
+    var ps = layout.col((4.0 * scale).round())
+    ps.w = Size.Fixed(ov_w)
+    ps.pad = layout.pad_xy((8.0 * scale).round(), (6.0 * scale).round())
+    ps.bg = widget_bg(app.theme_id)
+    ps.border = widget_border(app.theme_id)
+    ps.border_w = ui.theme.border_w
+    ps.radius = ui.theme.radius
+    ps.fg = theme.text(&ui.theme)
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ps, "", ov_x, ov_y, 1)
+    if ov != layout.NONE {
+        ui.tree.nodes[ov as usize].flags = layout.HIT
+        let row1 = gui.open(ui, &layout.row((4.0 * scale).round()).grow_w().centered())
+        btns.toggle_replace = icon_button(ui, if app.replace_open { "▾" } else { "▸" }, chev_w, btn_h, false)
+        tip(ui, btns.toggle_replace, "Toggle Replace (Cmd-Alt-F)")
+
+        let _ = gui.text_input_bind(ui, "Find", &mut app.query)
+        app.field = gui.last(ui)
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+        gui.with_bg(ui, input_bg(app.theme_id))
+        gui.with_border(ui, widget_border(app.theme_id), ui.theme.border_w)
+        gui.with_radius(ui, ui.theme.radius * 0.75)
+
+        if app.query_gen != app.counted_query || app.text_gen != app.counted_text || lo != app.counted_sel {
+            let (total, idx) = match_stats(text, &app.query[0..app.query.len()], app.match_case, lo, hi)
+            app.count = total
+            app.match_idx = idx
+            app.counted_query = app.query_gen
+            app.counted_text = app.text_gen
+            app.counted_sel = lo
+        }
+
+        if app.query.len() > 0 {
+            if app.count == 0 {
+                gui.label(ui, "No results")
+                gui.with_font_size(ui, small_font)
+                gui.with_fg(ui, error_fg(app.theme_id))
+            } else if app.match_idx > 0 {
+                if app.count >= COUNT_MAX {
+                    gui.labelf(ui, "{} of {}+", app.match_idx, COUNT_MAX)
+                } else {
+                    gui.labelf(ui, "{} of {}", app.match_idx, app.count)
+                }
+                gui.with_font_size(ui, small_font)
+                gui.with_fg(ui, muted)
+            } else {
+                if app.count >= COUNT_MAX {
+                    gui.labelf(ui, "{}+ found", COUNT_MAX)
+                } else {
+                    gui.labelf(ui, "{} found", app.count)
+                }
+                gui.with_font_size(ui, small_font)
+                gui.with_fg(ui, muted)
+            }
+        }
+
+        btns.toggle_case = icon_button(ui, "Aa", case_w, btn_h, app.match_case)
+        gui.with_font_size(ui, small_font)
+        gui.tooltip(ui, btns.toggle_case, "Match Case")
+
+        btns.prev = icon_button(ui, "↑", btn_w, btn_h, false)
+        gui.tooltip(ui, btns.prev, "Previous Match (Shift+Enter)")
+
+        btns.next = icon_button(ui, "↓", btn_w, btn_h, false)
+        gui.tooltip(ui, btns.next, "Next Match (Enter)")
+
+        btns.close = icon_button(ui, "×", btn_w, btn_h, false)
+        gui.tooltip(ui, btns.close, "Close (Escape)")
+        gui.end_of(ui, row1)
+
+        if app.replace_open {
+            let row2 = gui.open(ui, &layout.row((4.0 * scale).round()).grow_w().centered())
+            gui.spacer(ui, chev_w)
+            let _ = gui.text_input_bind(ui, "Replace", &mut app.replace_text)
+            app.replace_field = gui.last(ui)
+            gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+            gui.with_bg(ui, input_bg(app.theme_id))
+            gui.with_border(ui, widget_border(app.theme_id), ui.theme.border_w)
+            gui.with_radius(ui, ui.theme.radius * 0.75)
+
+            btns.rep_one = icon_button(ui, "Replace", rep_w, btn_h, false)
+            gui.with_font_size(ui, small_font)
+            gui.tooltip(ui, btns.rep_one, "Replace (Enter)")
+
+            btns.rep_all = icon_button(ui, "All", all_w, btn_h, false)
+            gui.with_font_size(ui, small_font)
+            tip(ui, btns.rep_all, "Replace All (Cmd+Enter)")
+            gui.end_of(ui, row2)
+        }
+        gui.end(ui)
+    }
+    btns
+}
+
+fn declare_goto_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App) -> u32 {
+    let scale = h.scale
+    let muted = status_fg(app.theme_id)
+    let margin = (10.0 * scale).round()
+    let btn_h = (24.0 * scale).round()
+    let btn_w = (24.0 * scale).round()
+    let want_w = (320.0 * scale).round()
+    let ov_w = want_w.min((h.width - margin * 2.0).max(180.0 * scale))
+    let ov_x = ((h.width - ov_w) * 0.5).floor().max(margin)
+    let ov_y = (8.0 * scale).round()
+    var ps = layout.row((4.0 * scale).round()).centered()
+    ps.w = Size.Fixed(ov_w)
+    ps.pad = layout.pad_xy((8.0 * scale).round(), (6.0 * scale).round())
+    ps.bg = widget_bg(app.theme_id)
+    ps.border = widget_border(app.theme_id)
+    ps.border_w = ui.theme.border_w
+    ps.radius = ui.theme.radius
+    ps.fg = theme.text(&ui.theme)
+    var close: u32 = 0
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ps, "", ov_x, ov_y, 1)
+    if ov != layout.NONE {
+        ui.tree.nodes[ov as usize].flags = layout.HIT
+        gui.label(ui, ":")
+        gui.with_fg(ui, muted)
+        let _ = gui.text_input_bind(ui, "Go to line...", &mut app.line_no)
+        app.field = gui.last(ui)
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+        gui.with_bg(ui, input_bg(app.theme_id))
+        gui.with_border(ui, widget_border(app.theme_id), ui.theme.border_w)
+        gui.with_radius(ui, ui.theme.radius * 0.75)
+        close = icon_button(ui, "×", btn_w, btn_h, false)
+        gui.tooltip(ui, close, "Close (Escape)")
+        gui.end(ui)
+    }
+    close
+}
+
+fn find_bar_answers(
+    ui: &mut gui.Ui,
+    app: &mut App,
+    text: &[u8],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    ed: u32,
+    ed2: u32,
+    fbtns: &FindBtns,
+    close: u32,
+) -> bool {
+    var again = false
+    let cur_ed = if app.split_view && app.active_pane == 1 && ed2 != 0 { ed2 } else { ed }
+    if fbtns.toggle_replace != 0 && gui.clicked(ui, fbtns.toggle_replace) {
+        app.replace_open = !app.replace_open
+        if app.replace_open {
+            app.focus_replace = true
+        } else {
+            app.focus_field = true
+        }
+        again = true
+    }
+    if fbtns.toggle_case != 0 && gui.clicked(ui, fbtns.toggle_case) {
+        app.match_case = !app.match_case
+        app.query_gen += 1
+        if cur_ed == ed2 && ed2 != 0 {
+            let (lo2, _) = gui.editor_selection(st2)
+            st2.caret = lo2
+            st2.anchor = lo2
+            find_step(ui, app, ed2, text, st2, true)
+        } else {
+            let (lo2, _) = gui.editor_selection(st)
+            st.caret = lo2
+            st.anchor = lo2
+            find_step(ui, app, ed, text, st, true)
+        }
+        app.focus_field = true
+        again = true
+    }
+    if fbtns.next != 0 && gui.clicked(ui, fbtns.next) {
+        if cur_ed == ed2 && ed2 != 0 {
+            find_step(ui, app, ed2, text, st2, true)
+        } else {
+            find_step(ui, app, ed, text, st, true)
+        }
+        app.focus_field = true
+        again = true
+    }
+    if fbtns.prev != 0 && gui.clicked(ui, fbtns.prev) {
+        if cur_ed == ed2 && ed2 != 0 {
+            find_step(ui, app, ed2, text, st2, false)
+        } else {
+            find_step(ui, app, ed, text, st, false)
+        }
+        app.focus_field = true
+        again = true
+    }
+    if fbtns.rep_one != 0 && gui.clicked(ui, fbtns.rep_one) {
+        sync_field_text(ui, app)
+        app.pending_action = ACT_REPLACE_ONE
+        app.focus_replace = true
+        again = true
+    }
+    if fbtns.rep_all != 0 && gui.clicked(ui, fbtns.rep_all) {
+        sync_field_text(ui, app)
+        app.pending_action = ACT_REPLACE_ALL
+        app.focus_replace = true
+        again = true
+    }
+    if close != 0 && gui.clicked(ui, close) {
+        app.bar = BAR_NONE
+        app.focus_editor = true
+        again = true
+    }
+    if app.replace_field != 0 && gui.changed(ui, app.replace_field) {
+        copy_to(&mut app.replace_text, gui.text(ui, app.replace_field))
+        again = true
+    }
+    if app.field != 0 && gui.changed(ui, app.field) {
+        sync_field_text(ui, app)
+        if app.bar == BAR_QUICK && app.quick.len() > 0 {
+            let kind = app.quick[0]
+            let query = app.quick
+            let rest = &query[1..query.len()]
+            if kind == b'>' {
+                copy_to(&mut app.pal_query, rest)
+                app.pal_sel = 0
+                app.pal_top = 0
+                app.pal_gen += 1
+                open_bar(app, BAR_PALETTE)
+            } else if kind == b':' {
+                copy_to(&mut app.line_no, rest)
+                open_bar(app, BAR_GOTO)
+            } else if kind == b'@' || kind == b'#' {
+                copy_to(&mut app.symbol_query, rest)
+                language_command(app, text, st, st2, if kind == b'@' { 110 } else { 111 })
+            }
+            if app.bar != BAR_QUICK {
+                gui.set_text(ui, app.field, "")
+                app.select_field = false
+            }
+        }
+        if app.bar == BAR_FIND {
+            if cur_ed == ed2 && ed2 != 0 {
+                let (lo2, _) = gui.editor_selection(st2)
+                st2.caret = lo2
+                st2.anchor = lo2
+                find_step(ui, app, ed2, text, st2, true)
+            } else {
+                let (lo2, _) = gui.editor_selection(st)
+                st.caret = lo2
+                st.anchor = lo2
+                find_step(ui, app, ed, text, st, true)
+            }
+        }
+        again = true
+    }
+    again
+}

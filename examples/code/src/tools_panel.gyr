@@ -1,0 +1,153 @@
+use win
+use gfx
+use gui
+use gui.{Size, editor, layout, theme}
+use lsp
+use syntax
+use tabs
+use workbench
+
+// One play triangle on each visible test attribute. The first gutter
+// cell stays clear of line numbers, the fold control and change markers.
+fn draw_tests(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &editor.State) -> Option<usize> {
+    let i = editor.node_of(ui, id)
+    if i >= ui.tree.nodes.len() || st.top as usize > text.len() { return None }
+    let g = editor.geo(ui, i, st.lines)
+    if g.gutter <= 0.0 { return None }
+    let size = g.m.cell.min(g.m.line * 0.6)
+    let x = g.gx
+    var y = g.y - (st.scroll_y - editor.top_row_of(&g, st) as f32 * g.m.line)
+    var row = editor.row_at(&g, text, st.top as usize)
+    var clicked: Option<usize> = None
+    gfx.push_clip(r, g.gx, g.y, g.gutter, g.h)
+    while y < g.y + g.h {
+        if row.s == row.ls && workbench.marker(&text[row.ls..row.le]) {
+            let cy = y + g.m.line * 0.5
+            let over = ui.hovered == id && ui.inp.x >= x && ui.inp.x < x + g.m.cell && ui.inp.y >= y && ui.inp.y < y + g.m.line
+            gfx.triangle(r, x, cy - size * 0.6, x + size, cy, x, cy + size * 0.6, if over { gfx.rgb(ui.theme.accent_hex) } else { gfx.rgb(0x50BA85) })
+            if over && ui.inp.pressed { clicked = Some(row.ls) }
+        }
+        match editor.row_next(&g, text, st, &row) {
+            Some(next) => { row = next }
+            None => break,
+        }
+        y += g.m.line
+    }
+    gfx.pop_clip(r)
+    clicked
+}
+
+// The Gyr panel uses a separate read-only document. Commands see saved
+// sources, including the project entry point when editing an imported file.
+fn dev_command(app: &mut App, docs: &mut Docs, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, id: u32) {
+    let at = app.tool_at.unwrap_or(if app.split_view && app.active_pane == 1 { st2.caret } else { st.caret })
+    app.tool_at = None
+    open_panel(app, PANEL_GYR)
+    if id == workbench.TARGET {
+        app.tools.pick = true
+        return
+    }
+    if app.tools.running || app.tools.queued {
+        say(app, "A Gyr command is running")
+        return
+    }
+    if (app.path.len() == 0 && app.root.len() == 0) || ((id == workbench.AST || id == workbench.ONE) && app.path.len() == 0) {
+        say(app, "Open a project or save a Gyr file first")
+        return
+    }
+    // A format-on-save can move the test. Capture its name first.
+    var test_name: [u8; >..] = []
+    if id == workbench.ONE {
+        test_name.extend(workbench.test_at(text, at))
+        if test_name.len() == 0 {
+            say(app, "Place the caret inside a #[test] function")
+            return
+        }
+    }
+    if app.dirty {
+        if !win.confirm("Save before running Gyr?", "The compiler reads files from disk.", "Save", "Cancel") { return }
+        save(app, docs, text, st, st2, false)
+        if app.dirty { return }
+    }
+    for k in 0..docs.tabs.len {
+        if k != app.active_tab && docs.tabs.items[k].dirty && docs.tabs.items[k].lang == syntax.GYR {
+            if !win.confirm("Use saved files?", "Another Gyr file has unsaved changes. This command will use the version on disk.", "Continue", "Cancel") { return }
+            break
+        }
+    }
+    var exe: [u8; ..1024] = []
+    if !lsp.find("gyr", &mut exe) {
+        say(app, "Cannot find gyr. Set GYR or add it to PATH.")
+        return
+    }
+    app.tools.cmd = workbench.command(&exe[0..exe.len()], id, &app.path[0..app.path.len()], &app.root[0..app.root.len()], app.tools.choice, &test_name)
+    app.tools.selected = id - workbench.BUILD - if id > workbench.TARGET { 1 } else { 0 }
+    app.tools.action = id
+    app.tools.queued = true
+}
+
+fn declare_tools(ui: &mut gui.Ui, app: &mut App, b: &mut PanelBtns) {
+    var row = layout.row(ui.theme.gap).grow_w().centered()
+    row.pad = layout.pad_xy(ui.theme.pad, (3.0 * ui.tree.scale).round())
+    let bar = gui.open(ui, &row)
+    b.choose = gui.dropdown(ui, workbench.TARGETS)
+    gui.set_selected(ui, b.choose, app.tools.choice)
+    gui.tooltip(ui, b.choose, "Target for Gyr commands and language support")
+    if app.tools.pick {
+        gui.set_open(ui, b.choose, true)
+        gui.set_focus(ui, b.choose)
+        app.tools.pick = false
+        ui.changed = true
+    }
+    b.action = gui.dropdown(ui, "Build\nRun\nTest project\nTest at caret\nAST\nIR\nAssembly\nMemory\nRegisters & pins")
+    gui.set_selected(ui, b.action, app.tools.selected)
+    b.launch = gui.button(ui, if app.tools.running { "Stop" } else { "Go" })
+    b.query = gui.text_input(ui, "Find in output")
+    app.tools.query = b.query
+    gui.with_size(ui, Size.Grow(1.0), Size.Fixed(ui.theme.row_h))
+    b.next_match = gui.button(ui, "Next")
+    gui.end_of(ui, bar)
+    var opts = gui.editor_opts()
+    opts.read_only = true
+    opts.gutter = false
+    opts.font_size = (12.5 * ui.tree.scale).round()
+    app.tool_ed = gui.editor(ui, &mut app.tools.output, app.tool_state, &opts)
+}
+
+fn tools_answers(ui: &mut gui.Ui, app: &mut App, b: &PanelBtns) -> bool {
+    if gui.changed(ui, b.choose) {
+        app.tools.choice = gui.selected(ui, b.choose)
+        let selected = workbench.target(app.tools.choice)
+        lsp.set_target(app.lsp, selected)
+        say(app, "Gyr target · {}", if selected.len() == 0 { "Project default" } else { selected })
+        return true
+    }
+    if gui.changed(ui, b.action) {
+        app.tools.selected = gui.selected(ui, b.action)
+        return true
+    }
+    if gui.clicked(ui, b.launch) {
+        if app.tools.running {
+            app.tools.stop = true
+        } else {
+            let idx = gui.selected(ui, b.action)
+            app.pending_cmd = workbench.BUILD + idx + if idx >= 4 { 1 } else { 0 }
+        }
+        return true
+    }
+    if app.tools.find_next || gui.clicked(ui, b.next_match) || gui.changed(ui, b.query) {
+        app.tools.find_next = false
+        let q = gui.text(ui, b.query)
+        if q.len() == 0 { return false }
+        let start = if gui.changed(ui, b.query) { 0 } else { app.tool_state.caret }
+        if let Some(k) = find_forward(&app.tools.output, q, start, false) {
+            app.tool_state.anchor = k
+            app.tool_state.caret = k + q.len()
+            gui.editor_reveal(ui, app.tool_ed, &app.tools.output, app.tool_state)
+        } else {
+            say(app, "No match in Gyr output")
+        }
+        return true
+    }
+    false
+}

@@ -959,14 +959,14 @@ fn line_number(n: u32, b: &mut [u8; 12]) -> usize {
 // and the scroll bars. Call it between render_main and render_overlays,
 // so that a popup over the editor stays over it.
 pub fn editor(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State) {
-    editor_with(ui, r, id, text, st, no_paint, &[], false, "", false)
+    editor_with(ui, r, id, text, st, no_annotations, no_paint, &[], false, "", false)
 }
 
 // editor with every visible occurrence of `query` highlighted behind the
 // text (subtle tint for other matches, stronger accent for the current one
 // when the selection equals that match).
 pub fn editor_find(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, query: &[u8], match_case: bool) {
-    editor_with(ui, r, id, text, st, no_paint, &[], false, query, match_case)
+    editor_with(ui, r, id, text, st, no_annotations, no_paint, &[], false, query, match_case)
 }
 
 // The bytes of a line a painter colours (editor_painted): the bytes of a
@@ -986,13 +986,21 @@ pub const PALETTE_MAX: usize = 15
 // one line to the next. A line longer than PAINT_MAX bytes is painted as
 // far as that, and a palette past PALETTE_MAX colours is cut.
 pub fn editor_painted(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(&[u8], &mut [u8]), palette: &[theme.Color]) {
-    editor_with(ui, r, id, text, st, paint, palette, true, "", false)
+    editor_with(ui, r, id, text, st, no_annotations, paint, palette, true, "", false)
 }
 
 // editor_painted with visible search match highlighting (see editor_find).
 pub fn editor_painted_find(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(&[u8], &mut [u8]), palette: &[theme.Color], query: &[u8], match_case: bool) {
-    editor_with(ui, r, id, text, st, paint, palette, true, query, match_case)
+    editor_with(ui, r, id, text, st, no_annotations, paint, palette, true, query, match_case)
 }
+
+// Decorate a visible logical line after syntax painting. A suffix is
+// drawn after the last wrapped row and never participates in hit tests.
+pub fn editor_annotated(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(&[u8], &mut [u8]), palette: &[theme.Color], query: &[u8], match_case: bool, annotate: fn(u32, &[u8], &mut [u8], &mut [u8; ..512])) {
+    editor_with(ui, r, id, text, st, annotate, paint, palette, true, query, match_case)
+}
+
+fn no_annotations(_line: u32, _s: &[u8], _k: &mut [u8], _suffix: &mut [u8; ..512]) {}
 
 fn no_paint(_line: &[u8], _kinds: &mut [u8]) {}
 
@@ -1012,7 +1020,7 @@ struct GutterRow {
     foldable: bool,
 }
 
-fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(&[u8], &mut [u8]), palette: &[theme.Color], painted: bool, query: &[u8], match_case: bool) {
+fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, annotate: fn(u32, &[u8], &mut [u8], &mut [u8; ..512]), paint: fn(&[u8], &mut [u8]), palette: &[theme.Color], painted: bool, query: &[u8], match_case: bool) {
     let i = ed.node_of(ui, id)
     if i >= ui.tree.nodes.len() {
         return
@@ -1028,6 +1036,8 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
     let m = &g.m
     let disabled = b.flags & layout.DISABLED != 0
     let focused = editor_focused(ui, id)
+    let occurrence = b.flags & layout.CODE != 0 && query.len() == 0
+    let matches = if occurrence { ed.selected_identifier(text, st) } else { query }
     // A bracket search can span many lines. Resolve it once for the view.
     let brackets = if focused && st.anchor == st.caret { ed.matching_bracket(text, st.caret) } else { None }
     let text_c = if disabled { theme.dim(&ui.theme) } else { b.fg }
@@ -1060,6 +1070,7 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
     var line = st.top_line
     var drawn: usize = 0
     var widest: f32 = 0.0
+    var suffix: [u8; ..512] = []
     var painted_ls = text.len() + 1
     let bottom = g.y + g.h
     loop {
@@ -1071,7 +1082,7 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
         // even when the caret is on a continuation row. Never scan from
         // the viewport to an offscreen caret just to find its line number.
         let current = st.caret >= row.ls && st.caret <= row.le
-        editor_row_under(ui, r, &g, text, st, &row, x0, y, query, match_case, focused, current, brackets)
+        editor_row_under(ui, r, &g, text, st, &row, x0, y, matches, occurrence || match_case, occurrence, focused, current, brackets)
         let slice = &text[row.s..row.e]
         let off = row.s - row.ls
         if painted && off < PAINT_MAX {
@@ -1082,6 +1093,10 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
                     kinds[j] = 0
                 }
                 paint(&text[row.ls..row.ls + pn], &mut kinds[0..pn])
+                suffix.clear()
+                if pn == row.le - row.ls {
+                    annotate(line, &text[row.ls..row.le], &mut kinds[0..pn], &mut suffix)
+                }
                 painted_ls = row.ls
             }
             let pe = (off + slice.len()).min(PAINT_MAX)
@@ -1096,6 +1111,8 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
         let folded = row.e == row.le && ed.folded(st, row.le)
         if folded {
             fold_pill(ui, r, m, fa, fb, x0 + cols + m.cell * 0.5, y)
+        } else if row.e == row.le && painted_ls == row.ls && suffix.len() > 0 {
+            let _ = gfx.mono_line(r, m, fa, fb, x0 + cols, y, &suffix[0..suffix.len()], ink(&theme.dim(&ui.theme)))
         }
         if focused {
             editor_row_carets(ui, r, &g, text, st, &row, x0, y, fa, fb)
@@ -1152,7 +1169,7 @@ fn editor_focused(ui: &gui.Ui, id: u32) -> bool {
 // What is drawn behind a row's text: the caret's line, the search's
 // matches, the selections of all the carets, and the bracket pair at
 // the caret.
-fn editor_row_under(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, text: &[u8], st: &ed.State, row: &ed.Row, x0: f32, y: f32, query: &[u8], match_case: bool, focused: bool, current: bool, brackets: Option<(usize, usize)>) {
+fn editor_row_under(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, text: &[u8], st: &ed.State, row: &ed.Row, x0: f32, y: f32, query: &[u8], match_case: bool, occurrence: bool, focused: bool, current: bool, brackets: Option<(usize, usize)>) {
     let m = &g.m
     let ink_w = ui.theme.border_w.max(1.0)
     let (lo, hi) = ed.selection_of(st)
@@ -1177,6 +1194,10 @@ fn editor_row_under(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, text: &[u8], 
             let m1 = m0 + query.len()
             if m0 >= off + slice.len() {
                 break
+            }
+            if occurrence && (!ed.word_bounds(line, m0, m1) || row.ls + m0 == lo) {
+                pos = m1
+                continue
             }
             let is_cur = lo != hi && row.ls + m0 == lo && row.ls + m1 == hi
             if is_cur {

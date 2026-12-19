@@ -57,6 +57,35 @@ if [ "$native" != macos-aarch64 ]; then
 	exit
 fi
 
+# Exercise the editor's exact argv, working directory and output handling
+# against this build of gyr. All generated images stay in the fixture.
+ran=$((ran + 1))
+if bounded 30 "$gyr" new "$tmp/sample" >/dev/null &&
+	mkdir "$tmp/sample/tests" &&
+	cp "$root/test/manifest/pins.gyr" "$tmp/pins.gyr" &&
+	printf '%s\n' '#[test] fn one() {}' '#[test] fn two() {}' >"$tmp/sample/tests/some.gyr" &&
+	bounded 120 env GYR_CODE_TEST_BIN="$gyr" GYR_CODE_SAMPLE="$tmp/sample" \
+		"$gyr" test --until 90s "$root/examples/code/src/workbench/workbench.gyr" >"$tmp/workbench.log" 2>&1; then
+	echo "ok    gui code compiler commands"
+else
+	cat "$tmp/workbench.log" 2>/dev/null
+	echo "FAIL  gui code compiler commands"
+	fail=$((fail + 1))
+fi
+
+# Check the actual client against this compiler with an unsaved module
+# in an inactive tab and a private copy of the two-module fixture.
+ran=$((ran + 1))
+if cp -R "$root/test/lsp/single" "$tmp/client" &&
+	bounded 90 env GYR="$gyr" GYR_CODE_LSP="$tmp/client" \
+		"$gyr" test --until 45s "$root/examples/code/src/lsp/lsp.gyr" >"$tmp/client.log" 2>&1; then
+	echo "ok    gui code language client"
+else
+	cat "$tmp/client.log" 2>/dev/null
+	echo "FAIL  gui code language client"
+	fail=$((fail + 1))
+fi
+
 # build and link the desktop demos into $tmp to catch regressions
 for ex in datagrid studio windows code charts workspace; do
 	ran=$((ran + 1))
@@ -67,6 +96,30 @@ for ex in datagrid studio windows code charts workspace; do
 		echo "FAIL  gui $ex: examples/$ex does not build"
 		fail=$((fail + 1))
 	fi
+done
+
+# Drive the editor without opening a native window.
+ran=$((ran + 1))
+if mkdir "$tmp/previews" &&
+    printf first >"$tmp/previews/one.gyr" &&
+    printf second >"$tmp/previews/two.gyr" &&
+    bounded 30 env GYR_CODE_CONFIG="$tmp/code-config" GYR_CODE_PREVIEWS="$tmp/previews" "$tmp/code" --headless; then
+    echo "ok    gui code interactions"
+else
+    echo "FAIL  gui code interactions"
+    fail=$((fail + 1))
+fi
+
+# Editor modules run without opening a native window.
+for module in commands config files git navigation recovery search syntax tabs term themes workspace; do
+    ran=$((ran + 1))
+    if bounded 60 "$gyr" test "$root/examples/code/src/$module/$module.gyr" >"$tmp/code-$module.log" 2>&1; then
+        echo "ok    gui code $module"
+    else
+        cat "$tmp/code-$module.log"
+        echo "FAIL  gui code $module"
+        fail=$((fail + 1))
+    fi
 done
 
 # Drive the workspace without opening a native window.

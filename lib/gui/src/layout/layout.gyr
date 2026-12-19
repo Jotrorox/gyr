@@ -113,6 +113,7 @@ pub const CHECKED: u16 = 1024       // a MenuItem: shows a check mark
 pub const SUBMENU: u16 = 2048       // a MenuItem: opens a cascading submenu
 pub const EXPLICIT_OPEN: u16 = 4096 // a TreeRow: caller supplies its open state in `step`
 pub const WRAP: u16 = 8192          // an Editor: long lines wrap onto more rows
+pub const CODE: u16 = 32768         // an Editor: smart indentation and selected identifier occurrences
 pub const FOLDING: u16 = 16384      // an Editor: fold markers in the gutter
 
 // How a box is declared: its direction, its size on each axis, its padding

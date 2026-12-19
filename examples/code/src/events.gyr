@@ -1,0 +1,325 @@
+use search
+use os.file
+use win
+use win.{Event, Key, Window}
+use gui
+use gui.{editor, input}
+use config
+use commands
+use commands.{cmd_id, M_COMMENT, M_DEFINITION, M_NEXT_PROBLEM, M_NEXT_TAB, M_PREV_TAB, M_REFERENCES, M_RENAME}
+use commands.{M_NEXT_RESULT, M_PREV_RESULT, M_TERMINAL}
+use files.Node
+use lsp
+use navigation
+use tabs
+use tabs.Tab
+
+fn digit_tab_index(key: Key) -> Option<usize> {
+    match key {
+        Key.Num1 => Some(0),
+        Key.Num2 => Some(1),
+        Key.Num3 => Some(2),
+        Key.Num4 => Some(3),
+        Key.Num5 => Some(4),
+        Key.Num6 => Some(5),
+        Key.Num7 => Some(6),
+        Key.Num8 => Some(7),
+        Key.Num9 => Some(8),
+        _ => None,
+    }
+}
+
+// What one event does beside the GUI (gui.wait fed it that already).
+fn on_event(
+    w: &Window,
+    h: &mut gui.Host,
+    ui: &mut gui.Ui,
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &mut [Node; >..<],
+    names: &mut [u8; >..<],
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    e: Event,
+) {
+    let in_term = app.panel == PANEL_TERMINAL && app.term_id != 0 && gui.focus(ui) == app.term_id && app.bar == BAR_NONE && app.popup_menu == MENU_NONE
+    if !in_term {
+        if let Event.KeyDown { key, mods, .. } = e {
+            let code = commands.special(&app.bindings, key, mods)
+            if code != 0 && (code == 161 || app.bar == BAR_NONE) {
+                run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, code)
+                return
+            }
+        }
+    }
+    match e {
+        Event.Close | Event.Quit => {
+            if !may_quit(app, docs) {
+                h.quit = false
+            }
+        }
+        Event.KeyDown { key: Key.Grave, mods, .. } => {
+            if mods.ctrl && !mods.cmd && !mods.alt && !commands.custom(&app.bindings, M_TERMINAL) {
+                run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_TERMINAL)
+            }
+        }
+        Event.KeyDown { key: Key.Slash, mods, .. } => {
+            if input.is_shortcut(mods) && !commands.custom(&app.bindings, M_COMMENT) {
+                let foc = gui.focus(ui)
+                if (app.ed != 0 && foc == app.ed) || (app.ed2 != 0 && foc == app.ed2) {
+                    run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_COMMENT)
+                }
+            }
+        }
+        Event.KeyDown { key: Key.Tab, mods, .. } => {
+            if !in_term && mods.ctrl && !mods.cmd && !mods.alt {
+                let cid = if mods.shift { M_PREV_TAB } else { M_NEXT_TAB }
+                if !commands.custom(&app.bindings, cid) { run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cid) }
+            }
+        }
+        Event.KeyDown { key: Key.F12, mods, .. } => {
+            if !in_term {
+                let cid = if mods.shift { M_REFERENCES } else { M_DEFINITION }
+                if !commands.custom(&app.bindings, cid) { run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cid) }
+            }
+        }
+        Event.KeyDown { key: Key.F2, .. } => {
+            if !in_term && !commands.custom(&app.bindings, M_RENAME) {
+                run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_RENAME)
+            }
+        }
+        Event.KeyDown { key: Key.F4, mods, .. } => {
+            if !in_term {
+                let cid = if mods.shift { M_PREV_RESULT } else { M_NEXT_RESULT }
+                if !commands.custom(&app.bindings, cid) { run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cid) }
+            }
+        }
+        Event.KeyDown { key: Key.F8, .. } => {
+            if !in_term && !commands.custom(&app.bindings, M_NEXT_PROBLEM) {
+                run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_NEXT_PROBLEM)
+            }
+        }
+        Event.KeyDown { key: Key.Escape, .. } => {
+            if app.popup_menu != MENU_NONE {
+                app.popup_menu = MENU_NONE
+                app.focus_editor = true
+            } else if app.bar != BAR_NONE {
+                app.bar = BAR_NONE
+                app.focus_editor = true
+            } else if app.scan.active {
+                search.cancel(&mut app.scan)
+                copy_to(&mut app.res_title, "Search cancelled")
+            } else if app.panel != PANEL_NONE && gui.focus(ui) != 0 && (gui.focus(ui) == app.ps_field || gui.focus(ui) == app.ps_rep_field) {
+                app.focus_editor = true
+            }
+        }
+        Event.KeyDown { key: Key.Down, .. } => {
+            if in_term {
+                return
+            }
+            let foc = gui.focus(ui)
+            if app.panel != PANEL_NONE && foc != 0 && foc == app.ps_field && app.res.hits.len() > 0 {
+                app.res_sel = (app.res_sel + 1) % app.res.hits.len()
+                app.res_reveal = true
+            } else if app.bar == BAR_QUICK {
+                quick_move(app, 1)
+            } else if app.bar == BAR_RECENT {
+                recent_move(app, 1)
+            } else if app.bar == BAR_PALETTE || app.bar == BAR_SYMBOLS {
+                palette_move(app, 1)
+            }
+        }
+        Event.KeyDown { key: Key.Up, .. } => {
+            if in_term {
+                return
+            }
+            let foc = gui.focus(ui)
+            if app.panel != PANEL_NONE && foc != 0 && foc == app.ps_field && app.res.hits.len() > 0 {
+                app.res_sel = if app.res_sel == 0 { app.res.hits.len() - 1 } else { app.res_sel - 1 }
+                app.res_reveal = true
+            } else if app.bar == BAR_QUICK {
+                quick_move(app, -1)
+            } else if app.bar == BAR_RECENT {
+                recent_move(app, -1)
+            } else if app.bar == BAR_PALETTE || app.bar == BAR_SYMBOLS {
+                palette_move(app, -1)
+            }
+        }
+        Event.KeyDown { key: Key.Return, mods, .. } => {
+            if in_term {
+                return
+            }
+            let foc = gui.focus(ui)
+            if app.panel == PANEL_GYR && foc != 0 && foc == app.tools.query {
+                app.tools.find_next = true
+                return
+            }
+            // what was typed since the frame was declared
+            if app.ps_field != 0 {
+                copy_to(&mut app.ps_query, gui.text(ui, app.ps_field))
+            }
+            if app.ps_rep_field != 0 {
+                copy_to(&mut app.ps_replace, gui.text(ui, app.ps_rep_field))
+            }
+            if app.panel == PANEL_SEARCH && foc != 0 && foc == app.ps_field {
+                if mods.alt || mods.cmd || input.is_shortcut(mods) {
+                    if app.res.hits.len() > 0 {
+                        open_hit(ui, app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, app.res_sel)
+                    }
+                } else {
+                    run_project_search(app)
+                }
+            } else if app.panel == PANEL_SEARCH && foc != 0 && foc == app.ps_rep_field {
+                project_replace(app, docs, &nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2)
+            } else if app.bar == BAR_FILE_NAME && app.field != 0 && foc == app.field {
+                sync_field_text(ui, app)
+                file_op_accept(app, docs, nodes, names, tab_store, text, st, st2)
+            } else if app.bar == BAR_RENAME && app.field != 0 && foc == app.field {
+                sync_field_text(ui, app)
+                var name: [u8; ..256] = []
+                copy_to(&mut name, &app.rename_to[0..app.rename_to.len()])
+                lsp_sync(app, text)
+                lsp.sync_tabs(app.lsp, &docs.tabs, app.active_tab, tab_store)
+                if name.len() > 0 && lsp_ready(app) {
+                    let caret = if app.split_view && app.active_pane == 1 && app.ed2 != 0 { st2.caret } else { st.caret }
+                    let (wlo, _) = word_at(text, caret)
+                    lsp.rename(app.lsp, text, wlo, &name[0..name.len()])
+                    say(app, "renaming to {}...", &name[0..name.len()])
+                }
+                app.bar = BAR_NONE
+                app.focus_editor = true
+            } else if app.bar == BAR_SYMBOLS {
+                sync_field_text(ui, app)
+                if app.pal_sel < app.lsp.ranked.len() {
+                    app.pending_action = ACT_SYMBOL
+                    app.pending_idx = app.lsp.ranked[app.pal_sel] as usize
+                    app.bar = BAR_NONE
+                }
+            } else if app.bar == BAR_PALETTE {
+                sync_field_text(ui, app)
+                if app.pal_gen != app.pal_ranked {
+                    rank_palette(app)
+                }
+                if app.pal_results.len() > 0 && app.pal_sel < app.pal_results.len() {
+                    let idx = app.pal_results[app.pal_sel] as usize
+                    app.bar = BAR_NONE
+                    run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cmd_id(idx))
+                }
+            } else if app.bar == BAR_RECENT {
+                sync_field_text(ui, app)
+                if app.recent_gen != app.recent_ranked {
+                    rank_recent(app, &docs.prefs)
+                }
+                if app.recent_results.len() > 0 && app.recent_sel < app.recent_results.len() {
+                    let idx = app.recent_results[app.recent_sel] as usize
+                    var pbuf: [u8; ..1024] = []
+                    copy_to(&mut pbuf, config.recent_at(&docs.prefs, idx))
+                    if open_file_in_tab(app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, &pbuf[0..pbuf.len()]) {
+                        app.bar = BAR_NONE
+                        app.focus_editor = true
+                    }
+                }
+            } else if app.bar == BAR_QUICK {
+                if app.root.len() > 0 {
+                    sync_field_text(ui, app)
+                    if app.quick_gen != app.ranked_gen {
+                        rank_quick(app, &nodes[0..nodes.len()], &names[0..names.len()])
+                    }
+                    if app.results.len() > 0 && app.sel < app.results.len() {
+                        let idx = app.results[app.sel] as usize
+                        if open_node(app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, idx) {
+                            app.bar = BAR_NONE
+                            app.focus_editor = true
+                        }
+                    }
+                }
+            } else if app.bar == BAR_FIND && app.replace_open && app.replace_field != 0 && gui.focus(ui) == app.replace_field {
+                sync_field_text(ui, app)
+                let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
+                if mods.cmd || mods.alt || input.is_shortcut(mods) {
+                    let n = if pane2 {
+                        replace_all(ui, app, app.ed2, text, st2)
+                    } else {
+                        replace_all(ui, app, app.ed, text, st)
+                    }
+                    if n > 0 {
+                        if app.active_tab < docs.tabs.len {
+                            docs.tabs.items[app.active_tab].dirty = true
+                            docs.tabs.items[app.active_tab].welcome = false
+                        }
+                        clamp_state(st, text)
+                        clamp_state(st2, text)
+                    }
+                } else {
+                    let changed = if pane2 {
+                        replace_one(ui, app, app.ed2, text, st2)
+                    } else {
+                        replace_one(ui, app, app.ed, text, st)
+                    }
+                    if changed {
+                        if app.active_tab < docs.tabs.len {
+                            docs.tabs.items[app.active_tab].dirty = true
+                            docs.tabs.items[app.active_tab].welcome = false
+                        }
+                        clamp_state(st, text)
+                        clamp_state(st2, text)
+                    }
+                }
+            } else if app.field != 0 && gui.focus(ui) == app.field {
+                sync_field_text(ui, app)
+                let pane2 = app.split_view && app.active_pane == 1 && app.ed2 != 0
+                if app.bar == BAR_FIND {
+                    if pane2 {
+                        find_step(ui, app, app.ed2, text, st2, !mods.shift)
+                    } else {
+                        find_step(ui, app, app.ed, text, st, !mods.shift)
+                    }
+                } else if app.bar == BAR_GOTO {
+                    if pane2 {
+                        let here = current_place(app, docs, st, st2)
+                        navigation.record(&mut docs.jumps, here)
+                        go_to_line(ui, app, app.ed2, text, st2)
+                    } else {
+                        let here = current_place(app, docs, st, st2)
+                        navigation.record(&mut docs.jumps, here)
+                        go_to_line(ui, app, app.ed, text, st)
+                    }
+                }
+            }
+        }
+        Event.KeyDown { key, mods, .. } => {
+            if input.is_shortcut(mods) && !mods.shift {
+                if let Some(ti) = digit_tab_index(key) {
+                    if ti < docs.tabs.len {
+                        let _ = switch_tab(app, docs, tab_store, text, st, st2, ti)
+                    }
+                }
+            }
+        }
+        Event.Menu(id) => {
+            run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, id)
+        }
+        Event.Focus(true) => {
+            // back from another program, which may have changed the file or git state
+            let _ = check_disk(app, text, st, st2, false)
+            app.git_dirty = true
+        }
+        Event.DropFile(d) => {
+            var buf: [u8; PATH_MAX] = [0; PATH_MAX]
+            let n = win.drop_path(w, d, &mut buf)
+            if n > 0 {
+                let p = &buf[0..n]
+                if file.is_dir(p) {
+                    if open_folder(app, nodes, names, p) {
+                        save_session_now(app, docs, st)
+                    }
+                } else {
+                    let _ = open_file_in_tab(app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, p)
+                }
+            }
+        }
+        _ => {}
+    }
+}

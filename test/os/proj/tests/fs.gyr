@@ -112,7 +112,8 @@ fn an_atomic_write() {
     var p: [u8; >..<] = []
     scratch(&mut p, "atomic")
     file.write_atomic(&p, "first").unwrap()
-    file.write_atomic(&p, "second").unwrap()
+    file.write_atomic_mode(&p, "second", 0x1E8).unwrap()
+    assert(file.stat(&p).unwrap().mode == 0x1E8)
     var b: [u8; >..] = []
     let _ = file.read_to(&p, &mut b).unwrap()
     assert(str.eq(&b, "second"))

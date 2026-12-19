@@ -16,7 +16,19 @@
 # sidebar's new file and folder, rename, trash and reveal), and a
 # status bar with the last frame's time. The program draws only when an
 # event changed something, so an idle editor costs nothing.
-# Gyr files use gyr lsp ($GYR or $PATH).
+# A click in the sidebar opens a Preview tab. Double-click the file or
+# tab to keep it. Editing or dragging a tab also keeps it. Drag a tab
+# onto another to reorder. Cmd-\ splits the editor. Click a pane or
+# press Cmd-Alt-Right to focus it, then choose its file in the tab bar.
+# Ctrl-minus and Ctrl-Shift-minus jump back and forward after navigating.
+# Alt-Shift-Right expands a selection through names, arguments, calls,
+# lines and blocks. Alt-Shift-Left restores the previous selection.
+# Selected identifiers highlight other whole-word occurrences. Return
+# indents inside braces. Tab and Shift-Tab indent and outdent a block.
+# Gyr files use gyr lsp ($GYR or $PATH). Search for symbols in the
+# current file (Cmd-Shift-O) or workspace (Cmd-Alt-T). Cmd-. requests
+# a quick fix and Cmd-Shift-Space shows signature help. The command
+# palette toggles semantic colors, sticky headers and type/argument hints.
 # C-family files get a language server (src/lsp): clangd, found on its
 # own ($CLANGD, $PATH, Homebrew's llvm, Xcode) and started when such a
 # file opens, for squiggles, hover (Cmd-I), completion (Ctrl-Space),
@@ -26,6 +38,10 @@
 # project-wide search and replace (Cmd-Shift-F / Cmd-Shift-H), and an
 # integrated terminal (src/term, src/pty, Ctrl-`), each result one F4
 # away; F2 renames a symbol across the project.
+# The GYR panel builds (Cmd-Shift-B), runs (F5), runs a test at the
+# caret (Cmd-Shift-U or its gutter marker) or a suite, and inspects
+# AST, IR, assembly, memory, registers and pin claims. Its target selector
+# sets the session's compiler and language server target. See docs/toolchain.md.
 # Inside a git repository (src/git), the file tree shows status colors
 # and badges with folder aggregation, the status bar shows the current
 # branch, and the editor gutter shows live added, modified and deleted
@@ -33,6 +49,8 @@
 # Open files are watched (std.os.watch): one changed on disk by another
 # program is reloaded when its tab has no unsaved changes (Undo takes the
 # reload back), and the status bar says so when it has.
+# `gyr test examples/code/src/workbench/workbench.gyr`,
+# `gyr test examples/code/src/navigation/navigation.gyr`,
 # `gyr test examples/code/src/files/files.gyr`,
 # `gyr test examples/code/src/git/git.gyr`,
 # `gyr test examples/code/src/term/term.gyr`,

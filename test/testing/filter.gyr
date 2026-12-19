@@ -1,0 +1,10 @@
+// gyr: test --filter selected
+#[test]
+fn selected_other() {
+    assert(false)
+}
+
+#[test]
+fn selected() {
+    assert(true)
+}

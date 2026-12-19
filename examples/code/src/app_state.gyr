@@ -1,0 +1,427 @@
+use gui.{editor}
+use commands
+use commands.{COMMANDS_MAX}
+use git
+use lsp
+use pty
+use search
+use syntax
+use term
+use themes
+use workbench
+
+// The context menus' ids (gui.context_menu_*).
+const CTX_EDITOR: u32 = 0x7E00_0001
+const CTX_SIDEBAR: u32 = 0x7E00_0002
+
+// What the name field over the sidebar (BAR_FILE_NAME) makes.
+const FOP_NEW_FILE: u8 = 1
+const FOP_NEW_DIR: u8 = 2
+const FOP_RENAME: u8 = 3
+
+// The floating widget over the editor: none, find (+ replace), go to line,
+// quick open, command palette, or recent files.
+const BAR_DIFF: u8 = 24
+const BAR_NONE: u8 = 0
+const BAR_FIND: u8 = 1
+const BAR_GOTO: u8 = 2
+const BAR_QUICK: u8 = 3
+const BAR_PALETTE: u8 = 4
+const BAR_RECENT: u8 = 5
+const BAR_RENAME: u8 = 6
+const BAR_FILE_NAME: u8 = 7
+const BAR_SYMBOLS: u8 = 23
+
+// The panel under the editor: none, the project's problems, the last
+// references, a project-wide search (and replace), or the integrated terminal.
+const PANEL_NONE: u8 = 0
+const PANEL_PROBLEMS: u8 = 1
+const PANEL_REFS: u8 = 2
+const PANEL_SEARCH: u8 = 3
+const PANEL_TERMINAL: u8 = 4
+const PANEL_GYR: u8 = 5
+
+// The panel's rows: a hit, or (this bit set) a file's header.
+const PANEL_ROWS_MAX: usize = 64
+
+// The popup menu anchored above the status bar.
+const MENU_NONE: u8 = 0
+const MENU_LANG: u8 = 1
+const MENU_THEME: u8 = 2
+const MENU_TAB: u8 = 3
+
+// Deferred document/tab actions triggered by clicks inside `frame` and
+// executed immediately after `frame` returns in `main`.
+const ACT_PREVIEW: u8 = 51
+const ACT_REORDER: u8 = 52
+const ACT_PIN: u8 = 53
+const ACT_NONE: u8 = 0
+const ACT_SWITCH_TAB: u8 = 1
+const ACT_CLOSE_TAB: u8 = 2
+const ACT_OPEN_NODE: u8 = 3
+const ACT_OPEN_RECENT: u8 = 4
+const ACT_REPLACE_ONE: u8 = 5
+const ACT_REPLACE_ALL: u8 = 6
+const ACT_OPEN_HIT: u8 = 7
+const ACT_PROJECT_SEARCH: u8 = 8
+const ACT_PROJECT_REPLACE: u8 = 9
+const ACT_SYMBOL: u8 = 23
+
+// The completion list: the rows it shows at once.
+const COMP_ROWS: usize = 10
+
+// The hover popup: the lines it shows at most.
+const HOVER_LINES: usize = 24
+
+const PATH_MAX: usize = 1024
+const QUERY_MAX: usize = 256
+const STATUS_MAX: usize = 200
+
+// The matches the find widget counts (a count past it reads "10000+").
+const COUNT_MAX: u32 = 10000
+
+// The folder: the entries walked and the bytes of their paths (a folder
+// past either is shown cut, and the status bar says so).
+const ENTRIES_MAX: usize = 200_000
+const NAMES_MAX: usize = 32 << 20
+
+// What no entry is (App.cur when the file is not one of the folder's).
+const NO_NODE: u32 = 0xFFFF_FFFF
+
+// The tree's rows a frame declares at most (the ones in view).
+const TREE_ROWS_MAX: usize = 160
+
+// Quick Open: the files it ranks, the rows it shows at once, and the
+// folder entries it remembers opening.
+const RESULTS_MAX: usize = 64
+const QUICK_ROWS: usize = 12
+const RECENT_MAX: usize = 8
+
+// Where clang-format is usually installed when $PATH does not have it.
+const CLANG_FORMAT_PLACES: [&[u8]; 7] = [
+    "/opt/homebrew/opt/llvm/bin/clang-format",
+    "/opt/homebrew/bin/clang-format",
+    "/usr/local/opt/llvm/bin/clang-format",
+    "/usr/local/bin/clang-format",
+    "/opt/local/bin/clang-format",
+    "/usr/bin/clang-format",
+    "C:/Program Files/LLVM/bin/clang-format.exe",
+]
+
+// What the program keeps between frames besides the text, tabs, and the
+// editor's state.
+struct App {
+    tools: &mut workbench.Panel,
+    tool_state: &mut editor.State,
+    tool_ed: u32,
+    tool_at: Option<usize>,
+    path: [u8; ..1024],      // active tab's path; empty for a new file
+    lang: u8,                // syntax's language of active tab
+    dirty: bool,             // active tab changed since opened or saved
+    disk_known: bool,        // the active file's stamp when it was last read or written
+    disk_mtime: u64,         // (to see whether something else changed it on disk)
+    disk_size: u64,
+    active_tab: usize,       // index of active tab in tab_items
+    next_untitled: u32,      // counter for untitled tab labels
+    auto_close: bool,        // auto-close (), [], {}, "", '' pairs
+    line_numbers: bool,      // show line numbers in editor gutter (opts.gutter)
+    word_wrap: bool,         // wrap long lines (opts.wrap; Markdown and text always do)
+    tab_width: u32,          // spaces per tab stop (opts.tab)
+    format_on_save: bool,    // run formatter on save when available
+    theme_id: u8,            // themes.*
+    theme_applied_id: u8,    // theme last applied to ui
+    theme_applied: bool,
+    zoom: i32,               // the editor text's size in steps of 10% from the theme's
+    term_zoom: i32,          // the terminal text's size in steps of 10% from its base
+    bar: u8,                 // BAR_*
+    replace_open: bool,      // replace row expanded inside BAR_FIND
+    query: [u8; ..256],      // the find widget's text
+    replace_text: [u8; ..256], // the replace widget's text
+    line_no: [u8; ..16],     // the go-to widget's text
+    match_case: bool,        // case-sensitive find ("Aa")
+    query_gen: u32,          // bumped whenever query or match_case changes
+    text_gen: u32,           // bumped whenever the document changes
+    counted_query: u32,      // generations the match count was computed for
+    counted_text: u32,
+    counted_sel: usize,      // selection start the match index was computed for
+    count: u32,              // total matches of the query
+    match_idx: u32,          // 1-based index of the current match (0 if caret not on a match)
+    ed: u32,                 // the frame's ids: the editor(s), the bar's fields
+    ed2: u32,
+    split_view: bool,        // second editor pane open (Cmd-\)
+    ed_split_set: bool,      // whether the editor split ratio was initialized
+    other_tab: usize,        // parked document visible in a split, or active_tab for two views
+    right_active: bool,      // physical side occupied by the live document
+    dragged_tab: usize,
+    active_pane: u8,         // 0 = primary pane, 1 = secondary pane
+    field: u32,
+    replace_field: u32,
+    focus_editor: bool,      // give the active editor the focus in the next frame
+    focus_field: bool,       // give the bar's field the focus in the next frame
+    focus_replace: bool,     // give the replace field the focus in the next frame
+    select_field: bool,      // select all text in the bar's field when focusing it
+    popup_menu: u8,          // MENU_* above the status bar
+    lang_x: f32,             // last frame's status bar button positions
+    lang_y: f32,
+    theme_x: f32,
+    theme_y: f32,
+    tab_x: f32,
+    tab_y: f32,
+    status: [u8; ..200],     // what the last command did
+    frame_us: u64,           // how long the last frame took to declare, lay out and draw
+    title_dirty: bool,       // the window's title shows dirty
+    title_len: usize,        // and the path's length it was set for
+    title_root: usize,       // and the folder's
+    title_tab: usize,        // and the active tab index
+    title_set: bool,
+    root: [u8; ..1024],      // the folder, absolute; empty when none is open
+    sidebar: bool,           // the file tree is shown
+    split_set: bool,         // the sidebar's share was given
+    side_view_h: f32,        // the tree's height in the last frame
+    cur: u32,                // the entry of the file open, or NO_NODE
+    reveal: bool,            // scroll the tree to it in the next frame
+    quick: [u8; ..256],      // quick open's query
+    quick_gen: u32,          // bumped whenever it changes
+    ranked_gen: u32,         // the query the results were ranked for
+    results: [u32; ..64],    // the files it found, best first
+    sel: usize,              // the result Return opens
+    quick_top: usize,        // the first result shown
+    recent_query: [u8; ..256], // recent files picker's query
+    recent_gen: u32,
+    recent_ranked: u32,
+    recent_results: [u8; ..16],
+    recent_sel: usize,
+    recent_top: usize,
+    bindings: commands.Keymap,
+    pal_query: [u8; ..256],  // command palette's query
+    pal_gen: u32,            // bumped whenever it changes
+    pal_ranked: u32,         // the query pal_results was ranked for
+    pal_results: [u8; ..COMMANDS_MAX], // matching command indices
+    pal_sel: usize,          // the command Return runs
+    pal_top: usize,          // the first command shown
+    pending_cmd: u32,        // command clicked in the palette, run after the frame
+    pending_action: u8,      // ACT_* clicked in the frame, run right after
+    pending_idx: usize,      // target index for pending_action
+    recent: [u32; ..8],      // folder entries opened last, the last first
+    hover: u32,              // what the mouse was over in the last frame
+    lsp: &mut lsp.Client,    // the language server of the file (src/lsp): main's
+    sticky: bool,
+    symbol_query: [u8; ..256],
+    workspace_symbols: bool,
+    signature_at: usize,
+    lsp_saved: bool,         // a save the server is still to hear of
+    comp_open: bool,         // the completion list is shown
+    comp_want: bool,         // completions were asked for, and the list follows the typing
+    comp_start: usize,       // where the word being completed starts
+    comp_sel: usize,         // the row Return accepts
+    comp_top: usize,         // the first row shown
+    comp_shown: [u8; ..100], // the server's items that match the word, best first
+    want_suggest: bool,      // Ctrl-Space was pressed in the frame
+    hover_open: bool,        // the hover popup is shown
+    hover_caret: usize,      // the caret it was asked at (it closes when the caret moves)
+    caret_x: f32,            // the active editor's caret in the last frame, in pixels
+    caret_y: f32,
+    caret_h: f32,
+    comp_x: f32,             // the word being completed's start in the last frame
+    panel: u8,               // PANEL_*
+    panel_split_set: bool,   // the panel's share was given
+    res: &mut search.Results, // what the panel lists, and its rows (src/search): main's
+    res_sel: usize,          // the hit F4 / Return goes to
+    res_reveal: bool,        // scroll the list to it in the next frame
+    res_fresh: bool,         // no hit gone to yet: F4 goes to res_sel itself
+    res_view_h: f32,         // the list's height in the last frame
+    res_title: [u8; ..200],  // what the list is ("3 references to `x`")
+    problems_gen: u32,       // the diagnostics the problems list was made from
+    scan: search.Worker,
+    ps_query: [u8; ..256],   // the project search's text
+    ps_replace: [u8; ..256], // and what replaces it
+    ps_case: bool,           // match case
+    ps_word: bool,           // whole words only
+    ps_field: u32,           // the frame's ids: its fields
+    ps_rep_field: u32,
+    focus_ps: bool,          // give its field the focus in the next frame
+    rename_to: [u8; ..256],  // the rename widget's text
+    ctx_any: bool,           // the sidebar's context menu is a file's or folder's (else the root's)
+    ctx_dir: bool,           // and that is a folder
+    ctx_rel: [u8; ..1024],   // its path in the root
+    ctx_x: f32,              // where the menu opened, for the name field
+    ctx_y: f32,
+    file_op: u8,             // FOP_*: what the name field makes
+    file_name: [u8; ..256],  // the name field's text
+    refs_name: [u8; ..128],  // the name references were asked for
+    git: &mut git.Repo,      // git repository status and live gutter marks (src/git): main's
+    git_line: Option<u32>,
+    change: Option<git.Hunk>,
+    change_gen: u32,
+    change_base: u32,
+    change_line: u32,
+    revert_button: u32,
+    git_dirty: bool,         // refresh git status and tree colors after the frame
+    term: &mut term.Terminal, // integrated terminal emulator (src/term): main's
+    term_pty: pty.PtyHandle, // platform PTY handle (src/pty)
+    term_id: u32,            // the frame's terminal box id
+    term_view_w: f32,        // last frame's terminal viewport pixels
+    term_view_h: f32,
+    focus_term: bool,        // give the terminal focus in the next frame
+    last_panel: u8,          // last panel tab opened (reopened by Cmd-J)
+}
+
+// Main owns the language client, panel data, Git repo, terminal and
+// compiler tools, so their growing tables each get a data stack.
+fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results, gr: &mut git.Repo, trm: &mut term.Terminal, tools: &mut workbench.Panel, tool_state: &mut editor.State) -> App {
+    App {
+        tools: tools,
+        tool_state: tool_state,
+        tool_ed: 0,
+        tool_at: None,
+        path: [],
+        lang: syntax.GYR,
+        dirty: false,
+        disk_known: false,
+        disk_mtime: 0,
+        disk_size: 0,
+        active_tab: 0,
+        next_untitled: 2,
+        auto_close: true,
+        line_numbers: true,
+        word_wrap: false,
+        tab_width: 4,
+        format_on_save: true,
+        theme_id: themes.clamp(theme_id),
+        theme_applied_id: themes.clamp(theme_id),
+        theme_applied: false,
+        zoom: 0,
+        term_zoom: 0,
+        bar: BAR_NONE,
+        replace_open: false,
+        query: [],
+        replace_text: [],
+        line_no: [],
+        match_case: false,
+        query_gen: 1,
+        text_gen: 1,
+        counted_query: 0,
+        counted_text: 0,
+        counted_sel: 0xFFFF_FFFF_FFFF_FFFF,
+        count: 0,
+        match_idx: 0,
+        ed: 0,
+        ed2: 0,
+        split_view: false,
+        ed_split_set: false,
+        other_tab: 0,
+        right_active: false,
+        dragged_tab: 0,
+        active_pane: 0,
+        field: 0,
+        replace_field: 0,
+        focus_editor: true,
+        focus_field: false,
+        focus_replace: false,
+        select_field: false,
+        popup_menu: MENU_NONE,
+        lang_x: 0.0,
+        lang_y: 0.0,
+        theme_x: 0.0,
+        theme_y: 0.0,
+        tab_x: 0.0,
+        tab_y: 0.0,
+        status: [],
+        frame_us: 0,
+        title_dirty: false,
+        title_len: 0,
+        title_root: 0,
+        title_tab: 0,
+        title_set: false,
+        root: [],
+        sidebar: false,
+        split_set: false,
+        side_view_h: 0.0,
+        cur: NO_NODE,
+        reveal: false,
+        quick: [],
+        quick_gen: 1,
+        ranked_gen: 0,
+        results: [],
+        sel: 0,
+        quick_top: 0,
+        recent_query: [],
+        recent_gen: 1,
+        recent_ranked: 0,
+        recent_results: [],
+        recent_sel: 0,
+        recent_top: 0,
+        bindings: commands.keymap(),
+        pal_query: [],
+        pal_gen: 1,
+        pal_ranked: 0,
+        pal_results: [],
+        pal_sel: 0,
+        pal_top: 0,
+        pending_cmd: 0,
+        pending_action: ACT_NONE,
+        pending_idx: 0,
+        recent: [],
+        hover: 0,
+        lsp: lc,
+        sticky: true,
+        symbol_query: [],
+        workspace_symbols: false,
+        signature_at: 0,
+        lsp_saved: false,
+        comp_open: false,
+        comp_want: false,
+        comp_start: 0,
+        comp_sel: 0,
+        comp_top: 0,
+        comp_shown: [],
+        want_suggest: false,
+        hover_open: false,
+        hover_caret: 0,
+        caret_x: 0.0,
+        caret_y: 0.0,
+        caret_h: 0.0,
+        comp_x: 0.0,
+        panel: PANEL_NONE,
+        panel_split_set: false,
+        res: res,
+        res_sel: 0,
+        res_reveal: false,
+        res_fresh: true,
+        res_view_h: 0.0,
+        res_title: [],
+        problems_gen: 0xFFFF_FFFF,
+        scan: search.worker(),
+        ps_query: [],
+        ps_replace: [],
+        ps_case: false,
+        ps_word: false,
+        ps_field: 0,
+        ps_rep_field: 0,
+        focus_ps: false,
+        rename_to: [],
+        ctx_any: false,
+        ctx_dir: false,
+        ctx_rel: [],
+        ctx_x: 0.0,
+        ctx_y: 0.0,
+        file_op: 0,
+        file_name: [],
+        refs_name: [],
+        git: gr,
+        git_line: None,
+        change: None,
+        change_gen: 0,
+        change_base: 0,
+        change_line: 0,
+        revert_button: 0,
+        git_dirty: false,
+        term: trm,
+        term_pty: pty.EMPTY_PTY,
+        term_id: 0,
+        term_view_w: 0.0,
+        term_view_h: 0.0,
+        focus_term: false,
+        last_panel: PANEL_TERMINAL,
+    }
+}

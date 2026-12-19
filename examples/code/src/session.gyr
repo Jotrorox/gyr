@@ -1,0 +1,132 @@
+use os.clock
+use os.file
+use win
+use gui
+use gui.{editor}
+use config
+use files.Node
+use recovery
+use syntax
+use tabs
+
+// Restores the previous session from disk (folder, open tabs, caret/scroll, active tab).
+// Returns true if at least one file tab was restored.
+fn restore_session(
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &mut [Node; >..<],
+    names: &mut [u8; >..<],
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+) -> bool {
+    var sess = config.empty_session()
+    if !config.load_session(&mut sess) {
+        return false
+    }
+    let root = config.session_root(&sess)
+    if root.len() > 0 && file.is_dir(root) {
+        if open_folder(app, nodes, names, root) {
+            app.sidebar = sess.sidebar
+        }
+    }
+    var restored: usize = 0
+    var want_active: usize = 0
+    for i in 0..sess.tabs_len {
+        let p = config.session_tab_path(&sess.tabs[i])
+        if p.len() == 0 || !file.is_file(p) {
+            continue
+        }
+        if open_file_in_tab(app, docs, &mut nodes[0..nodes.len()], &names[0..names.len()], tab_store, text, st, st2, p) {
+            // Recovered buffers already have a caret from their snapshot.
+            if !app.dirty {
+                st.caret = boundary(text, sess.tabs[i].caret)
+                st.anchor = st.caret
+                if sess.tabs[i].scroll_y > 0 {
+                    st.scroll_y = sess.tabs[i].scroll_y as f32
+                }
+            }
+            sync_active_to_tab(app, docs, st, st2)
+            if i == sess.active_tab {
+                want_active = app.active_tab
+            }
+            restored += 1
+        }
+    }
+    if restored == 0 {
+        return false
+    }
+    if want_active < docs.tabs.len && want_active != app.active_tab {
+        let _ = switch_tab(app, docs, tab_store, text, st, st2, want_active)
+    }
+    if sess.split_view {
+        app.split_view = true
+        app.other_tab = (app.active_tab + docs.tabs.len - 1) % docs.tabs.len
+        app.ed_split_set = false
+        gui.editor_reset(st2, text)
+        st2.caret = st.caret
+        st2.anchor = st.anchor
+    }
+    say(app, "restored session ({} files)", restored)
+    true
+}
+
+fn checkpoint(log: &mut recovery.Log, app: &App, docs: &Docs, store: &[u8], text: &[u8], st: &editor.State) -> bool {
+    var dirty: u32 = 0
+    var gen = app.text_gen
+    for i in 0..docs.tabs.len {
+        let t = &docs.tabs.items[i]
+        if (if i == app.active_tab { app.dirty } else { t.dirty }) {
+            dirty = dirty | ((1 as u32) << i)
+            gen = gen +% t.revision +% t.untitled_id
+        }
+    }
+    if !recovery.observe(log, gen, dirty, clock.monotonic_us()) { return true }
+    var data: [u8; >..<] = []
+    for i in 0..docs.tabs.len {
+        if dirty & ((1 as u32) << i) == 0 { continue }
+        if i == app.active_tab {
+            recovery.append(&mut data, &app.path, text, st.caret, app.disk_mtime, app.disk_size)
+        } else {
+            let t = &docs.tabs.items[i]
+            recovery.append(&mut data, tabs.path_of(t), tabs.text_of(&docs.tabs, store, i), docs.st[i].caret, t.disk_mtime, t.disk_size)
+        }
+    }
+    recovery.publish(log, &data)
+}
+
+// Restore only into memory. The original stamp makes Save check for any
+// changes made on disk since the last successful save, including deletions.
+fn recover(log: &mut recovery.Log, app: &mut App, docs: &mut Docs, store: &mut [u8; >..<], text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State) -> bool {
+    if log.path.len() == 0 || !file.exists(&log.path) { return false }
+    var data: [u8; >..<] = []
+    var entries: [recovery.Entry; ..16] = []
+    if file.read_to(&log.path, &mut data).is_err() || !recovery.decode(&data, &mut entries) {
+        say(app, "cannot read recovery data, leaving it untouched")
+        log.path.clear()
+        return false
+    }
+    if !win.confirm("Recover unsaved changes?", "Code closed unexpectedly. Restore the unsaved tabs from that session?", "Restore", "Discard") {
+        let _ = recovery.publish(log, "")
+        return false
+    }
+    for i, t in entries {
+        if i != 0 && !new_tab(app, docs, store, text, st, st2) { break }
+        text.clear()
+        text.extend(&data[t.text..t.end])
+        copy_to(&mut app.path, &data[t.path..t.text])
+        if app.path.len() > 0 { app.lang = syntax.lang_of(&app.path) }
+        app.disk_known = app.path.len() > 0
+        app.disk_mtime = t.mtime
+        app.disk_size = t.size
+        app.dirty = true
+        app.text_gen += 1
+        gui.editor_reset(st, text)
+        st.caret = boundary(text, t.caret)
+        st.anchor = st.caret
+        copy_editor_state(st2, st)
+        sync_active_to_tab(app, docs, st, st2)
+    }
+    true
+}

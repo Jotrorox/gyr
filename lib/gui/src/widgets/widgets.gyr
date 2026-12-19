@@ -693,6 +693,12 @@ pub fn text_area(ui: &mut gui.Ui, placeholder: &[u8], lines: u32) -> u32 {
 // parent gives it when `opts.rows` is 0; `gui.with_size` after it
 // overrides either.
 pub fn editor(ui: &mut gui.Ui, text: &mut [u8; >..<], st: &mut ed.State, opts: &ed.Opts) -> u32 {
+    editor_box(ui, opts)
+}
+
+// Declaration only. A parked document can supply its immutable bytes to
+// editor.pointer_input and draw without building a second mutable array.
+pub fn editor_box(ui: &mut gui.Ui, opts: &ed.Opts) -> u32 {
     var s = control(ui)
     let pad = ui.theme.text_pad
     let size = if opts.font_size > 0.0 { opts.font_size } else { ui.theme.font_size }

@@ -1,0 +1,332 @@
+use fmt
+use gui
+use gui.{Color, Size, editor, layout, theme}
+use config
+use commands.{M_GIT_REFRESH}
+use git
+use syntax
+use tabs
+use tabs.Tab
+use themes
+
+fn declare_lang_menu(ui: &mut gui.Ui, h: &gui.Host, app: &App, rows: &mut [(u8, u32); ..8]) -> u32 {
+    let scale = h.scale
+    let pad = ui.theme.pad
+    let margin = (8.0 * scale).round()
+    let row_h = (24.0 * scale).round()
+    let pad_v = (4.0 * scale).round()
+    let menu_w = (150.0 * scale).round()
+    let menu_h = row_h * 4.0 + pad_v * 2.0 + (6.0 * scale).round()
+    let ox = app.lang_x.min(h.width - menu_w - margin).max(margin)
+    let oy = (app.lang_y - menu_h - (4.0 * scale).round()).max(margin)
+    var ls = layout.col((2.0 * scale).round())
+    ls.w = Size.Fixed(menu_w)
+    ls.pad = layout.pad_xy((4.0 * scale).round(), pad_v)
+    ls.bg = widget_bg(app.theme_id)
+    ls.border = widget_border(app.theme_id)
+    ls.border_w = ui.theme.border_w
+    ls.radius = ui.theme.radius
+    ls.fg = theme.text(&ui.theme)
+    var ov_id: u32 = 0
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ls, "", ox, oy, 1)
+    if ov != layout.NONE {
+        ui.tree.nodes[ov as usize].flags = layout.HIT
+        ov_id = ui.tree.nodes[ov as usize].id
+        let langs: [u8; 4] = [syntax.GYR, syntax.C, syntax.HASH, syntax.PLAIN_TEXT]
+        let labels: [&[u8]; 4] = ["Gyr", "C / C-family", "Script (#)", "Plain text"]
+        let lfont = (12.0 * scale).round()
+        for k in 0..4 {
+            let l = langs[k]
+            gui.push_id(ui, 2000 + k as u32)
+            var rs = layout.row(0.0).grow_w().centered()
+            rs.h = Size.Fixed(row_h)
+            rs.pad = layout.pad_xy(pad, 0.0)
+            rs.radius = ui.theme.radius * 0.5
+            let rid = gui.open(ui, &rs)
+            if ui.tree.last_node != layout.NONE {
+                ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+            }
+            if app.lang == l {
+                gui.with_bg(ui, row_sel_bg(app.theme_id))
+            } else if rid == app.hover {
+                gui.with_bg(ui, row_hover_bg(app.theme_id))
+            }
+            gui.label(ui, labels[k])
+            gui.with_font_size(ui, lfont)
+            if app.lang == l {
+                gui.with_fg(ui, theme.accent(&ui.theme))
+            }
+            let _ = rows.push((l, rid))
+            gui.end_of(ui, rid)
+            gui.pop_id(ui)
+        }
+        gui.end(ui)
+    }
+    ov_id
+}
+
+fn declare_theme_menu(ui: &mut gui.Ui, h: &gui.Host, app: &App, rows: &mut [(u8, u32); ..8]) -> u32 {
+    let scale = h.scale
+    let pad = ui.theme.pad
+    let margin = (8.0 * scale).round()
+    let row_h = (24.0 * scale).round()
+    let pad_v = (4.0 * scale).round()
+    let menu_w = (165.0 * scale).round()
+    let menu_h = row_h * (themes.COUNT as f32) + pad_v * 2.0 + ((themes.COUNT as f32) * 2.0 * scale).round()
+    let ox = app.theme_x.min(h.width - menu_w - margin).max(margin)
+    let oy = (app.theme_y - menu_h - (4.0 * scale).round()).max(margin)
+    var ls = layout.col((2.0 * scale).round())
+    ls.w = Size.Fixed(menu_w)
+    ls.pad = layout.pad_xy((4.0 * scale).round(), pad_v)
+    ls.bg = widget_bg(app.theme_id)
+    ls.border = widget_border(app.theme_id)
+    ls.border_w = ui.theme.border_w
+    ls.radius = ui.theme.radius
+    ls.fg = theme.text(&ui.theme)
+    var ov_id: u32 = 0
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ls, "", ox, oy, 1)
+    if ov != layout.NONE {
+        ui.tree.nodes[ov as usize].flags = layout.HIT
+        ov_id = ui.tree.nodes[ov as usize].id
+        let lfont = (12.0 * scale).round()
+        for k in 0..themes.COUNT {
+            let tid = k as u8
+            gui.push_id(ui, 2100 + k as u32)
+            var rs = layout.row(0.0).grow_w().centered()
+            rs.h = Size.Fixed(row_h)
+            rs.pad = layout.pad_xy(pad, 0.0)
+            rs.radius = ui.theme.radius * 0.5
+            let rid = gui.open(ui, &rs)
+            if ui.tree.last_node != layout.NONE {
+                ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+            }
+            if app.theme_id == tid {
+                gui.with_bg(ui, row_sel_bg(app.theme_id))
+            } else if rid == app.hover {
+                gui.with_bg(ui, row_hover_bg(app.theme_id))
+            }
+            gui.label(ui, themes.name(tid))
+            gui.with_font_size(ui, lfont)
+            if app.theme_id == tid {
+                gui.with_fg(ui, theme.accent(&ui.theme))
+            }
+            let _ = rows.push((tid, rid))
+            gui.end_of(ui, rid)
+            gui.pop_id(ui)
+        }
+        gui.end(ui)
+    }
+    ov_id
+}
+
+fn declare_tab_menu(ui: &mut gui.Ui, h: &gui.Host, app: &App, rows: &mut [(u8, u32); ..8]) -> u32 {
+    let scale = h.scale
+    let pad = ui.theme.pad
+    let margin = (8.0 * scale).round()
+    let row_h = (24.0 * scale).round()
+    let pad_v = (4.0 * scale).round()
+    let menu_w = (120.0 * scale).round()
+    let menu_h = row_h * 3.0 + pad_v * 2.0 + (6.0 * scale).round()
+    let ox = app.tab_x.min(h.width - menu_w - margin).max(margin)
+    let oy = (app.tab_y - menu_h - (4.0 * scale).round()).max(margin)
+    var ls = layout.col((2.0 * scale).round())
+    ls.w = Size.Fixed(menu_w)
+    ls.pad = layout.pad_xy((4.0 * scale).round(), pad_v)
+    ls.bg = widget_bg(app.theme_id)
+    ls.border = widget_border(app.theme_id)
+    ls.border_w = ui.theme.border_w
+    ls.radius = ui.theme.radius
+    ls.fg = theme.text(&ui.theme)
+    var ov_id: u32 = 0
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ls, "", ox, oy, 1)
+    if ov != layout.NONE {
+        ui.tree.nodes[ov as usize].flags = layout.HIT
+        ov_id = ui.tree.nodes[ov as usize].id
+        let widths: [u8; 3] = [2, 4, 8]
+        let labels: [&[u8]; 3] = ["Tab: 2", "Tab: 4", "Tab: 8"]
+        let lfont = (12.0 * scale).round()
+        for k in 0..3 {
+            let tw = widths[k]
+            gui.push_id(ui, 2200 + k as u32)
+            var rs = layout.row(0.0).grow_w().centered()
+            rs.h = Size.Fixed(row_h)
+            rs.pad = layout.pad_xy(pad, 0.0)
+            rs.radius = ui.theme.radius * 0.5
+            let rid = gui.open(ui, &rs)
+            if ui.tree.last_node != layout.NONE {
+                ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+            }
+            if app.tab_width == tw as u32 {
+                gui.with_bg(ui, row_sel_bg(app.theme_id))
+            } else if rid == app.hover {
+                gui.with_bg(ui, row_hover_bg(app.theme_id))
+            }
+            gui.label(ui, labels[k])
+            gui.with_font_size(ui, lfont)
+            if app.tab_width == tw as u32 {
+                gui.with_fg(ui, theme.accent(&ui.theme))
+            }
+            let _ = rows.push((tw, rid))
+            gui.end_of(ui, rid)
+            gui.pop_id(ui)
+        }
+        gui.end(ui)
+    }
+    ov_id
+}
+
+struct StatusBtns {
+    btn_git: u32,
+    btn_goto: u32,
+    btn_tab: u32,
+    btn_problems: u32,
+    btn_lang: u32,
+    btn_theme: u32,
+    lo: usize,
+    hi: usize,
+}
+
+fn declare_status_bar(
+    ui: &mut gui.Ui,
+    h: &gui.Host,
+    app: &App,
+    ed: u32,
+    ed2: u32,
+    text: &[u8],
+    st: &editor.State,
+    st2: &editor.State,
+) -> StatusBtns {
+    let scale = h.scale
+    let gap = ui.theme.gap
+    let pad = ui.theme.pad
+    let muted = status_fg(app.theme_id)
+    gui.separator(ui)
+    var st_style = layout.row(gap * 1.5).grow_w().centered()
+    st_style.pad = layout.pad_xy(pad * 1.25, (3.0 * scale).round())
+    st_style.bg = status_bg(app.theme_id)
+    let status = gui.open(ui, &st_style)
+    let st_size = (11.5 * scale).round()
+    var nb: [u8; ..1024] = []
+    copy_to(&mut nb, if app.path.len() > 0 { base_name(&app.path[0..app.path.len()]) } else { &app.path[0..0] })
+    if nb.len() == 0 {
+        copy_to(&mut nb, "untitled")
+    }
+    let name = &nb[0..nb.len()]
+    var btn_git: u32 = 0
+    if app.git.is_repo && app.git.branch.len() > 0 {
+        var gbuf: [u8; 144] = [0; 144]
+        let gn = fmt.write(&mut gbuf, "git:{}", &app.git.branch[0..app.git.branch.len()]).unwrap_or(0)
+        btn_git = status_button(ui, &gbuf[0..gn], st_size, muted, false)
+        gui.tooltip(ui, btn_git, "Refresh Git Status")
+    }
+    gui.labelf(ui, "{}{}", name, if app.dirty { " •" } else { "" })
+    gui.with_font_size(ui, st_size)
+    let use_pane2 = app.split_view && app.active_pane == 1 && ed2 != 0
+    declare_note(ui, app, text, if use_pane2 { st2.caret } else { st.caret }, st_size, muted)
+    gui.flex(ui)
+    let (line, col) = if use_pane2 { gui.editor_caret(ui, ed2, text, st2) } else { gui.editor_caret(ui, ed, text, st) }
+    let (lo, hi) = if use_pane2 { gui.editor_selection(st2) } else { gui.editor_selection(st) }
+    if hi > lo {
+        gui.labelf(ui, "{} selected", hi - lo)
+        gui.with_font_size(ui, st_size)
+        gui.with_fg(ui, muted)
+    }
+    var lcbuf: [u8; 32] = [0; 32]
+    let lcn = fmt.write(&mut lcbuf, "Ln {}, Col {}", line + 1, col + 1).unwrap_or(0)
+    let btn_goto = status_button(ui, &lcbuf[0..lcn], st_size, muted, app.bar == BAR_GOTO)
+    tip(ui, btn_goto, "Go to Line (Cmd-L)")
+    var twbuf: [u8; 16] = [0; 16]
+    let twn = fmt.write(&mut twbuf, "Tab: {}", app.tab_width).unwrap_or(0)
+    let btn_tab = status_button(ui, &twbuf[0..twn], st_size, muted, app.popup_menu == MENU_TAB)
+    gui.tooltip(ui, btn_tab, "Select Tab Width")
+    gui.labelf(ui, "{} lines", gui.editor_lines(ui, ed, text))
+    gui.with_font_size(ui, st_size)
+    gui.with_fg(ui, muted)
+    let btn_problems = declare_lsp_status(ui, app, st_size, muted)
+    let btn_lang = status_button(ui, syntax.lang_name(app.lang), st_size, muted, app.popup_menu == MENU_LANG)
+    gui.tooltip(ui, btn_lang, "Select Language Mode")
+    let btn_theme = status_button(ui, themes.name(app.theme_id), st_size, muted, app.popup_menu == MENU_THEME)
+    tip(ui, btn_theme, "Select Color Theme (Cmd-T cycles)")
+    gui.labelf(ui, "{}.{} ms", app.frame_us / 1000, app.frame_us % 1000 / 100)
+    gui.with_font_size(ui, st_size)
+    gui.with_fg(ui, muted)
+    gui.end_of(ui, status)
+    StatusBtns { btn_git: btn_git, btn_goto: btn_goto, btn_tab: btn_tab, btn_problems: btn_problems, btn_lang: btn_lang, btn_theme: btn_theme, lo: lo, hi: hi }
+}
+
+fn status_menu_answers(
+    ui: &mut gui.Ui,
+    h: &gui.Host,
+    app: &mut App,
+    docs: &mut Docs,
+    sbtns: &StatusBtns,
+    popup_ov: u32,
+    popup_rows: &[(u8, u32); ..8],
+    mouse_down: bool,
+) -> bool {
+    var again = false
+    if sbtns.btn_git != 0 && gui.clicked(ui, sbtns.btn_git) {
+        app.pending_cmd = M_GIT_REFRESH
+        again = true
+    }
+    if gui.clicked(ui, sbtns.btn_goto) {
+        app.popup_menu = MENU_NONE
+        app.line_no.clear()
+        if app.field != 0 && app.bar == BAR_GOTO {
+            gui.set_text(ui, app.field, "")
+        }
+        open_bar(app, BAR_GOTO)
+        again = true
+    }
+    if gui.clicked(ui, sbtns.btn_theme) {
+        app.popup_menu = if app.popup_menu == MENU_THEME { MENU_NONE } else { MENU_THEME }
+        again = true
+    } else if gui.clicked(ui, sbtns.btn_tab) {
+        app.popup_menu = if app.popup_menu == MENU_TAB { MENU_NONE } else { MENU_TAB }
+        again = true
+    } else if gui.clicked(ui, sbtns.btn_lang) {
+        app.popup_menu = if app.popup_menu == MENU_LANG { MENU_NONE } else { MENU_LANG }
+        again = true
+    } else if app.popup_menu != MENU_NONE {
+        var picked = false
+        for row in popup_rows {
+            let (val, wid) = row
+            if gui.clicked(ui, wid) {
+                if app.popup_menu == MENU_LANG {
+                    app.lang = val
+                    if app.active_tab < docs.tabs.len {
+                        docs.tabs.items[app.active_tab].lang = val
+                    }
+                    say(app, "language: {}", syntax.lang_name(app.lang))
+                } else if app.popup_menu == MENU_THEME {
+                    app.theme_id = themes.clamp(val)
+                    apply_theme(ui, app, h.scale)
+                    save_prefs_now(app, docs)
+                    say(app, "theme: {}", themes.name(app.theme_id))
+                } else if app.popup_menu == MENU_TAB {
+                    app.tab_width = config.clamp_tab_width(val as u32)
+                    save_prefs_now(app, docs)
+                    say(app, "tab width: {}", app.tab_width)
+                }
+                app.popup_menu = MENU_NONE
+                app.focus_editor = true
+                picked = true
+                again = true
+            }
+        }
+        if !picked && mouse_down && ui.hovered != popup_ov {
+            var on_row = false
+            for row in popup_rows {
+                let (_, wid) = row
+                if ui.hovered == wid {
+                    on_row = true
+                }
+            }
+            if !on_row {
+                app.popup_menu = MENU_NONE
+                again = true
+            }
+        }
+    }
+    again
+}

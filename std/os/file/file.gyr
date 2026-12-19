@@ -536,6 +536,16 @@ pub fn unlock(f: &File) -> Result<(), Errno> { sys.flock(&f.fd, sys.LOCK_UN) }
 // new file has create's mode; on an error the sibling is removed and path
 // is as it was.
 pub fn write_atomic(path: &[u8], data: &[u8]) -> Result<(), Errno> {
+    atomic_impl(path, data, None)
+}
+
+// As write_atomic, with explicit rwx permissions. Create the sibling
+// privately and set its final mode before publishing it.
+pub fn write_atomic_mode(path: &[u8], data: &[u8], mode: u32) -> Result<(), Errno> {
+    atomic_impl(path, data, Some(mode & 0x1FF))
+}
+
+fn atomic_impl(path: &[u8], data: &[u8], mode: Option<u32>) -> Result<(), Errno> {
     var tmp: [u8; >..<] = []
     var tries: u32 = 0
     loop {
@@ -543,10 +553,15 @@ pub fn write_atomic(path: &[u8], data: &[u8]) -> Result<(), Errno> {
         tmp.extend(path)
         tmp.extend(".tmp-")
         sibling_suffix(&mut tmp)
-        match open_with(&tmp, sys.O_WRONLY | sys.O_CREAT | sys.O_EXCL, MODE) {
+        match open_with(&tmp, sys.O_WRONLY | sys.O_CREAT | sys.O_EXCL, if mode.is_some() { 0x180 } else { MODE }) {
             Ok(f) => {
                 var w = f
-                let r = write(&mut w, data)
+                var r = write(&mut w, data)
+                if r.is_ok() {
+                    if let Some(bits) = mode {
+                        r = chmod(&tmp, bits)
+                    }
+                }
                 let s = if r.is_ok() { sync(&w) } else { Ok(()) }
                 let c = close(w)
                 let done: Result<(), Errno> = match r {

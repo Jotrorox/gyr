@@ -1,0 +1,180 @@
+use gfx
+use gui
+use gui.widgets
+use gui.{Color, Size, draw, editor, layout, theme}
+use lsp
+use syntax
+use tabs
+use tabs.Tab
+
+// ---- the frame ----------------------------------------------------------------------
+
+fn declare_tab_bar(
+    ui: &mut gui.Ui,
+    h: &gui.Host,
+    app: &App,
+    docs: &Docs,
+    tab_rows: &mut [(usize, u32, u32); ..16],
+) -> u32 {
+    let scale = h.scale
+    let bar_h = (30.0 * scale).round()
+    let tab_font = (12.0 * scale).round()
+    let x_sz = (18.0 * scale).round()
+    let muted = status_fg(app.theme_id)
+    var bar_s = layout.row(0.0).grow_w().centered()
+    bar_s.h = Size.Fixed(bar_h)
+    bar_s.bg = tab_bar_bg(app.theme_id)
+    bar_s.clip = true
+    let bar = gui.open(ui, &bar_s)
+    for i in 0..docs.tabs.len {
+        let is_act = i == app.active_tab
+        let is_dirty = if is_act { app.dirty } else { docs.tabs.items[i].dirty }
+        var lbuf: [u8; 128] = [0; 128]
+        let ln = tab_label(&docs.tabs.items[i], &app.path[0..app.path.len()], is_act, &mut lbuf)
+        gui.push_id(ui, 4000 + i as u32)
+        var ts = layout.row((6.0 * scale).round()).centered()
+        ts.h = Size.Fixed(bar_h)
+        ts.pad = layout.pad_xy((10.0 * scale).round(), 0.0)
+        ts.clip = true
+        let tid = gui.open(ui, &ts)
+        if ui.tree.last_node != layout.NONE {
+            ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+        }
+        gui.make_draggable(ui, tid, i as u32 + 1)
+        gui.make_drop_target(ui, tid)
+        if gui.drop_hovered(ui, tid) {
+            gui.with_bg(ui, row_sel_bg(app.theme_id))
+        } else if is_act {
+            gui.with_bg(ui, theme.bg(&ui.theme))
+        } else if tid == app.hover {
+            gui.with_bg(ui, tab_hover_bg(app.theme_id))
+        }
+        gui.label(ui, &lbuf[0..ln])
+        gui.with_font_size(ui, tab_font)
+        if is_act {
+            gui.with_fg(ui, theme.text(&ui.theme))
+        } else {
+            gui.with_fg(ui, muted)
+        }
+        if docs.tabs.items[i].preview && !is_dirty {
+            gui.label(ui, "Preview")
+            gui.with_font_size(ui, tab_font * 0.8)
+            gui.with_fg(ui, muted)
+        }
+        if is_dirty {
+            gui.label(ui, "•")
+            gui.with_font_size(ui, tab_font)
+            gui.with_fg(ui, theme.accent(&ui.theme))
+        }
+        let cid = icon_button(ui, "×", x_sz, x_sz, false)
+        gui.with_font_size(ui, tab_font)
+        gui.with_fg(ui, muted)
+        tip(ui, cid, "Close Tab (Cmd-W)")
+        let tip = if is_act { &app.path[0..app.path.len()] } else { tabs.path_of(&docs.tabs.items[i]) }
+        if tip.len() > 0 {
+            gui.tooltip(ui, tid, tip)
+        }
+        let _ = tab_rows.push((i, tid, cid))
+        gui.end_of(ui, tid)
+        gui.separator(ui)
+        gui.pop_id(ui)
+    }
+    let plus_w = (26.0 * scale).round()
+    let plus_h = (22.0 * scale).round()
+    gui.spacer(ui, (4.0 * scale).round())
+    let btn_new_tab = icon_button(ui, "+", plus_w, plus_h, false)
+    gui.with_font_size(ui, (13.0 * scale).round())
+    gui.with_fg(ui, muted)
+    tip(ui, btn_new_tab, "New Tab (Cmd-N)")
+    gui.end_of(ui, bar)
+    gui.separator(ui)
+    btn_new_tab
+}
+
+fn declare_editor_pane(ui: &mut gui.Ui, app: &App, path: &[u8]) -> u32 {
+    let base = ui.theme.font_size
+    var opts = gui.editor_opts()
+    opts.font_size = (base * (1.0 + app.zoom as f32 * 0.1)).round().max(6.0)
+    opts.auto_close = app.auto_close
+    opts.gutter = app.line_numbers
+    opts.tab = app.tab_width
+    opts.folding = true
+    opts.wrap = app.word_wrap || wraps_by_name(path)
+    let ed = widgets.editor_box(ui, &opts)
+    if ui.tree.last_node != layout.NONE {
+        let i = ui.tree.last_node as usize
+        ui.tree.nodes[i].flags = ui.tree.nodes[i].flags | layout.CODE
+    }
+    gui.with_bg(ui, theme.bg(&ui.theme))
+    gui.with_border(ui, theme.rgba(0, 0.0), 0.0)
+    gui.with_radius(ui, 0.0)
+    ed
+}
+
+fn split_pane(ui: &mut gui.Ui, app: &App, docs: &Docs, side: u32, active: bool) -> u32 {
+    gui.push_id(ui, side)
+    let pane = gui.fill_col(ui, 0.0)
+    let path = if active { &app.path[0..app.path.len()] } else { tabs.path_of(&docs.tabs.items[app.other_tab]) }
+    if app.active_tab != app.other_tab {
+        gui.label(ui, if path.len() > 0 { base_name(path) } else { "Untitled" })
+        gui.with_fg(ui, if active { theme.accent(&ui.theme) } else { status_fg(app.theme_id) })
+        gui.with_font_size(ui, ui.theme.font_size * 0.9)
+    }
+    let id = declare_editor_pane(ui, app, path)
+    gui.end_of(ui, pane)
+    gui.pop_id(ui)
+    id
+}
+
+fn declare_editors(ui: &mut gui.Ui, app: &mut App, docs: &Docs) -> (u32, u32) {
+    if !app.split_view {
+        gui.push_id(ui, 1)
+        let ed = declare_editor_pane(ui, app, &app.path[0..app.path.len()])
+        gui.pop_id(ui)
+        app.ed = ed
+        app.ed2 = 0
+        return (ed, 0)
+    }
+    let sp = gui.split(ui, &layout.row(0.0).grow())
+    if !app.ed_split_set {
+        gui.set_value(ui, sp, 0.5)
+        app.ed_split_set = true
+    }
+    let flipped = app.right_active && app.active_tab != app.other_tab
+    let left = split_pane(ui, app, docs, 1, !flipped)
+    let right = split_pane(ui, app, docs, 2, flipped)
+    gui.end_of(ui, sp)
+    app.ed = if flipped { right } else { left }
+    app.ed2 = if flipped { left } else { right }
+    (app.ed, app.ed2)
+}
+
+// Parked tabs use their own language. Server overlays and Git markers
+// belong only to the live buffer.
+fn draw_parked(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, lang: u8, text: &[u8], st: &editor.State, pal: &[Color]) {
+    if lang == syntax.GYR {
+        draw.editor_painted_find(ui, r, id, text, st, syntax.paint_gyr, pal, "", false)
+    } else if lang == syntax.C {
+        draw.editor_painted_find(ui, r, id, text, st, syntax.paint_c, pal, "", false)
+    } else if lang == syntax.HASH {
+        draw.editor_painted_find(ui, r, id, text, st, syntax.paint_hash, pal, "", false)
+    } else {
+        draw.editor(ui, r, id, text, st)
+    }
+}
+
+fn draw_editor_pane(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, ed_id: u32, text: &[u8], st: &editor.State, pal: &[Color], q: &[u8]) {
+    if app.lang == syntax.GYR {
+        draw.editor_annotated(ui, r, ed_id, text, st, syntax.paint_gyr, pal, q, app.match_case, fn(line: u32, bytes: &[u8], kinds: &mut [u8], suffix: &mut [u8; ..512]) {
+            if lsp_ready(app) {
+                lsp.annotate(app.lsp, line, bytes, kinds, suffix)
+            }
+        })
+    } else if app.lang == syntax.C {
+        draw.editor_painted_find(ui, r, ed_id, text, st, syntax.paint_c, pal, q, app.match_case)
+    } else if app.lang == syntax.HASH {
+        draw.editor_painted_find(ui, r, ed_id, text, st, syntax.paint_hash, pal, q, app.match_case)
+    } else {
+        draw.editor_find(ui, r, ed_id, text, st, q, app.match_case)
+    }
+}

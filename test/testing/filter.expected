@@ -1,0 +1,4 @@
+test      filter.gyr (attiny85, 1 test, 36 bytes of flash)
+ok        selected  21 cycles
+result    1 passed, 0 failed
+--- exit 0

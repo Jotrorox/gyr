@@ -81,6 +81,7 @@ struct opts {
 	int layout;          /* --layout: gyr check prints struct and enum layouts */
 	int roots;           /* --roots: gyr check prints root summaries */
 	int comptime;        /* --comptime: gyr check prints comptime values */
+	int pins;            /* --pins: list pin assignments in the checked program */
 	int manifest;        /* --manifest: gyr check prints the device table */
 	int logs;            /* --logs: gyr check prints the log table (docs/fmt.md §5) */
 	int programs;        /* --programs: gyr check prints program bodies (docs/program.md §6) */
@@ -98,6 +99,7 @@ struct opts {
 	int stacks;          /* --stacks: gyr size prints the data stacks (docs/stacks.md §6) */
 	int mpu;             /* --mpu: gyr size prints the guards' region table (docs/security.md §7) */
 	const char *script;  /* --script FILE: gyr sim's script (docs/sim.md §9.1) */
+	const char *test_filter; /* --filter NAME: run one named test */
 	const char *until;   /* --until TIME: how long gyr sim runs */
 	const char *vcd;     /* --vcd FILE: gyr sim writes the pin timeline ("-": stdout) */
 	const char *regions; /* --regions FILE: gyr sim's write-hook side table */

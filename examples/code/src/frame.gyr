@@ -1,0 +1,550 @@
+use os.clock
+use gfx
+use gui
+use gui.{draw, editor, layout}
+use commands.{cmd_id, M_NEW, M_REVERT}
+use files.Node
+use git
+use syntax
+use tabs
+use workbench
+
+fn frame_nav_answers(
+    ui: &mut gui.Ui,
+    app: &mut App,
+    nodes: &mut [Node],
+    tab_rows: &[(usize, u32, u32); ..16],
+    btn_new_tab: u32,
+    tree_rows: &[(usize, u32, bool); ..160],
+    quick_rows: &[(usize, u32); ..12],
+    recent_rows: &[(usize, u32); ..12],
+    pal_rows: &[(usize, u32); ..12],
+) -> bool {
+    var again = false
+    var closed_a_tab = false
+    for row in tab_rows {
+        let (idx, _, cid) = row
+        if gui.clicked(ui, cid) {
+            app.pending_action = ACT_CLOSE_TAB
+            app.pending_idx = idx
+            closed_a_tab = true
+            again = true
+            break
+        }
+    }
+    if !closed_a_tab {
+        for row in tab_rows {
+            let (idx, tid, _) = row
+            if gui.drop_accepted(ui) && gui.drop_target(ui) == tid && gui.drop_payload(ui) > 0 {
+                app.pending_action = ACT_REORDER
+                app.dragged_tab = gui.drop_payload(ui) as usize - 1
+                app.pending_idx = idx
+                return true
+            }
+            if gui.clicked(ui, tid) {
+                app.pending_action = if ui.inp.clicks >= 2 { ACT_PIN } else { ACT_SWITCH_TAB }
+                app.pending_idx = idx
+                again = true
+                break
+            }
+        }
+    }
+    if btn_new_tab != 0 && gui.clicked(ui, btn_new_tab) {
+        app.pending_cmd = M_NEW
+        again = true
+    }
+    for row in tree_rows {
+        let (idx, wid, is_dir) = row
+        if gui.clicked(ui, wid) {
+            if is_dir {
+                nodes[idx].open = !nodes[idx].open
+                gui.set_open(ui, wid, nodes[idx].open)
+                again = true
+            } else {
+                app.pending_action = if ui.inp.clicks >= 2 { ACT_OPEN_NODE } else { ACT_PREVIEW }
+                app.pending_idx = idx
+                again = true
+            }
+        }
+    }
+    for row in quick_rows {
+        let (idx, wid) = row
+        if gui.clicked(ui, wid) {
+            app.bar = BAR_NONE
+            app.pending_action = ACT_OPEN_NODE
+            app.pending_idx = idx
+            again = true
+        }
+    }
+    for row in recent_rows {
+        let (idx, wid) = row
+        if gui.clicked(ui, wid) {
+            app.bar = BAR_NONE
+            app.pending_action = ACT_OPEN_RECENT
+            app.pending_idx = idx
+            again = true
+        }
+    }
+    for row in pal_rows {
+        let (idx, wid) = row
+        if gui.clicked(ui, wid) {
+            if app.bar == BAR_SYMBOLS {
+                app.pending_action = ACT_SYMBOL
+                app.pending_idx = idx
+            } else {
+                app.pending_cmd = cmd_id(idx)
+            }
+            app.bar = BAR_NONE
+            again = true
+        }
+    }
+    again
+}
+
+struct WorkspaceIds {
+    ed: u32,
+    ed2: u32,
+    side_sc: u32,
+    btn_new_tab: u32,
+    pbtns: PanelBtns,
+}
+
+// The editor(s), and the panel under them when it is open.
+fn declare_center(
+    ui: &mut gui.Ui,
+    docs: &Docs,
+    h: &gui.Host,
+    app: &mut App,
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    panel_rows: &mut [(usize, u32); ..64],
+) -> (u32, u32, PanelBtns) {
+    if app.split_view && app.active_pane == 1 {
+        declare_breadcrumbs(ui, app, text, st2)
+    } else {
+        declare_breadcrumbs(ui, app, text, st)
+    }
+    if app.panel == PANEL_NONE {
+        app.term_id = 0
+        let (e1, e2) = declare_editors(ui, app, docs)
+        return (e1, e2, empty_panel_btns())
+    }
+    let sp = gui.split(ui, &layout.col(0.0).grow())
+    if !app.panel_split_set {
+        gui.set_value(ui, sp, 0.68)
+        app.panel_split_set = true
+    }
+    let top = gui.fill_col(ui, 0.0)
+    let (e1, e2) = declare_editors(ui, app, docs)
+    gui.end_of(ui, top)
+    let bottom = gui.fill_col(ui, 0.0)
+    gui.push_id(ui, 7)
+    let pb = declare_panel(ui, h, app, panel_rows)
+    gui.pop_id(ui)
+    gui.end_of(ui, bottom)
+    gui.end_of(ui, sp)
+    (e1, e2, pb)
+}
+
+fn declare_workspace(
+    ui: &mut gui.Ui,
+    h: &gui.Host,
+    app: &mut App,
+    docs: &Docs,
+    nodes: &mut [Node],
+    names: &[u8],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    tree_rows: &mut [(usize, u32, bool); ..160],
+    tab_rows: &mut [(usize, u32, u32); ..16],
+    panel_rows: &mut [(usize, u32); ..64],
+) -> WorkspaceIds {
+    let scale = h.scale
+    var pbtns = empty_panel_btns()
+    var ed: u32 = 0
+    var ed2: u32 = 0
+    var side_sc: u32 = 0
+    var btn_new_tab: u32 = 0
+    if app.sidebar && app.root.len() > 0 {
+        let sp = gui.split(ui, &layout.row(0.0).grow())
+        if !app.split_set {
+            let share = (240.0 * scale / h.width.max(1.0)).max(0.14).min(0.40)
+            gui.set_value(ui, sp, share)
+            app.split_set = true
+        }
+        side_sc = declare_sidebar(ui, h, app, nodes, names, tree_rows)
+
+        let right = gui.fill_col(ui, 0.0)
+        btn_new_tab = declare_tab_bar(ui, h, app, docs, tab_rows)
+        let (e1, e2, pb) = declare_center(ui, docs, h, app, text, st, st2, panel_rows)
+        pbtns = pb
+        ed = e1
+        ed2 = e2
+        gui.end_of(ui, right)
+        gui.end_of(ui, sp)
+    } else {
+        let right = gui.fill_col(ui, 0.0)
+        btn_new_tab = declare_tab_bar(ui, h, app, docs, tab_rows)
+        let (e1, e2, pb) = declare_center(ui, docs, h, app, text, st, st2, panel_rows)
+        pbtns = pb
+        ed = e1
+        ed2 = e2
+        gui.end_of(ui, right)
+    }
+    WorkspaceIds { ed: ed, ed2: ed2, side_sc: side_sc, btn_new_tab: btn_new_tab, pbtns: pbtns }
+}
+
+struct OverlayIds {
+    fbtns: FindBtns,
+    close: u32,
+    popup_ov: u32,
+}
+
+fn declare_overlays(
+    ui: &mut gui.Ui,
+    h: &gui.Host,
+    app: &mut App,
+    docs: &Docs,
+    nodes: &[Node],
+    names: &[u8],
+    text: &[u8],
+    lo: usize,
+    hi: usize,
+    quick_rows: &mut [(usize, u32); ..12],
+    recent_rows: &mut [(usize, u32); ..12],
+    pal_rows: &mut [(usize, u32); ..12],
+    popup_rows: &mut [(u8, u32); ..8],
+) -> OverlayIds {
+    var fbtns = empty_find_btns()
+    var close: u32 = 0
+    app.field = 0
+    app.replace_field = 0
+    app.revert_button = 0
+    if app.bar == BAR_DIFF {
+        close = declare_change(ui, h, app, text)
+    } else if app.bar == BAR_PALETTE || app.bar == BAR_SYMBOLS {
+        close = declare_palette_overlay(ui, h, app, pal_rows)
+    } else if app.bar == BAR_RECENT {
+        close = declare_recent_overlay(ui, h, app, &docs.prefs, recent_rows)
+    } else if app.bar == BAR_QUICK {
+        close = declare_quick_overlay(ui, h, app, nodes, names, quick_rows)
+    } else if app.bar == BAR_FIND {
+        fbtns = declare_find_overlay(ui, h, app, text, lo, hi)
+        close = fbtns.close
+    } else if app.bar == BAR_GOTO {
+        close = declare_goto_overlay(ui, h, app)
+    } else if app.bar == BAR_RENAME {
+        close = declare_rename_overlay(ui, h, app)
+    } else if app.bar == BAR_FILE_NAME {
+        close = declare_file_name_overlay(ui, h, app)
+    }
+    let popup_ov = if app.popup_menu == MENU_LANG {
+        declare_lang_menu(ui, h, app, popup_rows)
+    } else if app.popup_menu == MENU_THEME {
+        declare_theme_menu(ui, h, app, popup_rows)
+    } else if app.popup_menu == MENU_TAB {
+        declare_tab_menu(ui, h, app, popup_rows)
+    } else {
+        0
+    }
+    OverlayIds { fbtns: fbtns, close: close, popup_ov: popup_ov }
+}
+
+fn frame_interact_and_draw(
+    ui: &mut gui.Ui,
+    r: &mut gfx.Renderer,
+    app: &mut App,
+    docs: &mut Docs,
+    tab_store: &mut [u8; >..<],
+    ws: &mut WorkspaceIds,
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+) {
+    if app.focus_replace && app.replace_field != 0 {
+        gui.set_focus(ui, app.replace_field)
+        select_all_field(ui, app.replace_field)
+        app.focus_replace = false
+        app.focus_field = false
+    } else if app.focus_ps && app.ps_field != 0 {
+        gui.set_focus(ui, app.ps_field)
+        select_all_field(ui, app.ps_field)
+        app.focus_ps = false
+    } else if app.focus_field && app.field != 0 {
+        gui.set_focus(ui, app.field)
+        if app.select_field {
+            select_all_field(ui, app.field)
+            app.select_field = false
+        }
+        app.focus_field = false
+    } else if app.focus_term && app.term_id != 0 {
+        gui.set_focus(ui, app.term_id)
+        app.focus_term = false
+    }
+
+    gui.arrange(ui)
+    // Consume terminal keyboard input (including Tab and Escape) before
+    // gui.interact_begin so lib/gui's Tab focus traversal does not unfocus it.
+    if !ui.inp.pressed {
+        term_keys(ui, app)
+    }
+    if app.focus_editor && !ui.inp.pressed && !ui.inp.right_pressed {
+        let target = if app.split_view && app.active_pane == 1 && ws.ed2 != 0 { ws.ed2 } else { ws.ed }
+        gui.set_focus(ui, target)
+        app.focus_editor = false
+    }
+    gui.interact_begin(ui)
+    // The logical primary editor always edits the live bytes. Promote the
+    // parked side before handling this very click, including drag starts.
+    let separate = ws.ed2 != 0 && app.other_tab != app.active_tab
+    if separate && (gui.focus(ui) == ws.ed2 || (ui.inp.right_pressed && ui.hovered == ws.ed2)) {
+        let next = app.other_tab
+        if switch_tab(app, docs, tab_store, text, st, st2, next) {
+            let prev = ws.ed
+            ws.ed = ws.ed2
+            ws.ed2 = prev
+            app.ed = ws.ed
+            app.ed2 = ws.ed2
+            app.focus_editor = false
+            gui.set_focus(ui, ws.ed)
+            ui.changed = true
+        }
+    }
+    let ed = ws.ed
+    let ed2 = ws.ed2
+    term_mouse_and_resize(ui, app)
+    term_keys(ui, app)
+    gui.editor_input(ui, ed, text, st)
+    if separate {
+        let parked = tabs.text_of(&docs.tabs, &tab_store[0..tab_store.len()], app.other_tab)
+        editor.pointer_input(ui, ed2, parked, &mut docs.st[app.other_tab])
+    } else if ed2 != 0 {
+        clamp_state(st2, text)
+        gui.editor_input(ui, ed2, text, st2)
+        clamp_state(st, text)
+    }
+    if app.panel == PANEL_GYR {
+        gui.editor_input(ui, app.tool_ed, &mut app.tools.output, app.tool_state)
+    }
+    gui.interact_end(ui)
+
+    let foc = gui.focus(ui)
+    if foc == ed && ed != 0 {
+        app.active_pane = 0
+    } else if foc == ed2 && ed2 != 0 {
+        app.active_pane = 1
+    }
+
+    if app.focus_editor {
+        let target = if app.split_view && app.active_pane == 1 && ed2 != 0 { ed2 } else { ed }
+        gui.set_focus(ui, target)
+        app.focus_editor = false
+    }
+    if app.focus_term && app.term_id != 0 {
+        gui.set_focus(ui, app.term_id)
+        app.focus_term = false
+    }
+
+    git.diff_active(app.git, text, app.text_gen)
+    draw.render_main(ui, r)
+    let pal = palette(app.theme_id)
+    let q = if app.bar == BAR_FIND { &app.query[0..app.query.len()] } else { &app.query[0..0] }
+    draw_editor_pane(ui, r, app, ed, text, st, &pal, q)
+    draw_gutter_marks(ui, r, app, ed, text, st)
+    draw_diagnostics(ui, r, app, ed, text, st)
+    if separate {
+        let parked = tabs.text_of(&docs.tabs, &tab_store[0..tab_store.len()], app.other_tab)
+        draw_parked(ui, r, ed2, docs.tabs.items[app.other_tab].lang, parked, &docs.st[app.other_tab], &pal)
+        if docs.tabs.items[app.other_tab].lang == syntax.GYR {
+            // A click promotes the pane before drawing, so it is handled below.
+            let _ = draw_tests(ui, r, ed2, parked, &docs.st[app.other_tab])
+        }
+    } else if ed2 != 0 {
+        draw_editor_pane(ui, r, app, ed2, text, st2, &pal, q)
+        draw_gutter_marks(ui, r, app, ed2, text, st2)
+        draw_diagnostics(ui, r, app, ed2, text, st2)
+    }
+    if app.panel == PANEL_GYR {
+        draw.editor(ui, r, app.tool_ed, &app.tools.output, app.tool_state)
+    }
+    if app.lang == syntax.GYR {
+        var pressed = draw_tests(ui, r, ed, text, st)
+        if !separate && ed2 != 0 {
+            if let Some(at) = draw_tests(ui, r, ed2, text, st2) { pressed = Some(at) }
+        }
+        if let Some(at) = pressed {
+            app.tool_at = Some(at)
+            app.pending_cmd = workbench.ONE
+        }
+    }
+    draw_terminal(ui, r, app)
+    draw.render_overlays(ui, r)
+    gfx.end(r)
+}
+
+struct FrameOut {
+    t0: u64,
+    ws: WorkspaceIds,
+    sbtns: StatusBtns,
+    ovs: OverlayIds,
+    ctx: CtxIds,
+    mouse_down: bool,
+    comp_delta: i32,
+    comp_accept: bool,
+    typed: u8,
+    cmd_click: bool,
+    tree_rows: [(usize, u32, bool); ..160],
+    tab_rows: [(usize, u32, u32); ..16],
+    quick_rows: [(usize, u32); ..12],
+    recent_rows: [(usize, u32); ..12],
+    pal_rows: [(usize, u32); ..12],
+    popup_rows: [(u8, u32); ..8],
+    comp_rows: [(usize, u32); ..10],
+    panel_rows: [(usize, u32); ..64],
+}
+
+// Pass 1 & 2 of a frame: declare widgets & overlays, handle input, render.
+fn frame_draw(
+    ui: &mut gui.Ui,
+    r: &mut gfx.Renderer,
+    h: &gui.Host,
+    fonts: &gui.Fonts,
+    app: &mut App,
+    docs: &mut Docs,
+    tab_store: &mut [u8; >..<],
+    nodes: &mut [Node],
+    names: &[u8],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+) -> FrameOut {
+    let t0 = clock.monotonic_ns()
+    apply_theme(ui, app, h.scale)
+    draw.begin_fonts(ui, r, h, fonts)
+    let page = gui.fill_col(ui, 0.0)
+
+    var tree_rows: [(usize, u32, bool); ..160] = []
+    var tab_rows: [(usize, u32, u32); ..16] = []
+    var panel_rows: [(usize, u32); ..64] = []
+    var ws = declare_workspace(ui, h, app, docs, nodes, names, text, st, st2, &mut tree_rows, &mut tab_rows, &mut panel_rows)
+    let sbtns = declare_status_bar(ui, h, app, ws.ed, ws.ed2, text, st, st2)
+    gui.end_of(ui, page)
+
+    var quick_rows: [(usize, u32); ..12] = []
+    var recent_rows: [(usize, u32); ..12] = []
+    var pal_rows: [(usize, u32); ..12] = []
+    var popup_rows: [(u8, u32); ..8] = []
+    let ovs = declare_overlays(ui, h, app, docs, nodes, names, text, sbtns.lo, sbtns.hi, &mut quick_rows, &mut recent_rows, &mut pal_rows, &mut popup_rows)
+    let ctx = declare_context_menus(ui, app, &ws, nodes, names, &tree_rows[0..tree_rows.len()])
+
+    var comp_rows: [(usize, u32); ..10] = []
+    let (comp_delta, comp_accept, typed, cmd_click) = lsp_before_input(ui, h, app, text, ws.ed, ws.ed2, &mut comp_rows)
+    let mouse_down = ui.inp.pressed
+    frame_interact_and_draw(ui, r, app, docs, tab_store, &mut ws, text, st, st2)
+
+    FrameOut {
+        t0: t0,
+        ws: ws,
+        sbtns: sbtns,
+        ovs: ovs,
+        ctx: ctx,
+        mouse_down: mouse_down,
+        comp_delta: comp_delta,
+        comp_accept: comp_accept,
+        typed: typed,
+        cmd_click: cmd_click,
+        tree_rows: tree_rows,
+        tab_rows: tab_rows,
+        quick_rows: quick_rows,
+        recent_rows: recent_rows,
+        pal_rows: pal_rows,
+        popup_rows: popup_rows,
+        comp_rows: comp_rows,
+        panel_rows: panel_rows,
+    }
+}
+
+// Pass 3 of a frame: answer widget clicks/changes and record frame metrics.
+// Returns true when another frame is owed.
+fn frame_finish(
+    ui: &mut gui.Ui,
+    h: &gui.Host,
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &mut [Node],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    fr: &FrameOut,
+) -> bool {
+    if app.bar == BAR_DIFF && app.revert_button != 0 && gui.clicked(ui, app.revert_button) && app.change_gen == app.text_gen && app.change_base == app.git.gen {
+        app.git_line = Some(app.change_line)
+        app.pending_cmd = M_REVERT
+    }
+    var again = false
+    if fr.ws.side_sc != 0 {
+        let (_, _, _, sh) = gui.rect(ui, fr.ws.side_sc)
+        if sh > 0.0 {
+            app.side_view_h = sh
+        }
+    }
+    let (lx, ly, _, _) = gui.rect(ui, fr.sbtns.btn_lang)
+    if ly > 0.0 {
+        app.lang_x = lx
+        app.lang_y = ly
+    }
+    let (tx, ty, _, _) = gui.rect(ui, fr.sbtns.btn_theme)
+    if ty > 0.0 {
+        app.theme_x = tx
+        app.theme_y = ty
+    }
+    let (twx, twy, _, _) = gui.rect(ui, fr.sbtns.btn_tab)
+    if twy > 0.0 {
+        app.tab_x = twx
+        app.tab_y = twy
+    }
+
+    if frame_nav_answers(ui, app, nodes, &fr.tab_rows, fr.ws.btn_new_tab, &fr.tree_rows, &fr.quick_rows, &fr.recent_rows, &fr.pal_rows) {
+        again = true
+    }
+    if status_menu_answers(ui, h, app, docs, &fr.sbtns, fr.ovs.popup_ov, &fr.popup_rows, fr.mouse_down) {
+        again = true
+    }
+    if app.hover != ui.hovered {
+        app.hover = ui.hovered
+        again = true
+    }
+    let edited = gui.changed(ui, fr.ws.ed) || (fr.ws.ed2 != 0 && gui.changed(ui, fr.ws.ed2))
+    if edited {
+        if !app.dirty {
+            again = true
+        }
+        app.dirty = true
+        if app.active_tab < docs.tabs.len {
+            docs.tabs.items[app.active_tab].dirty = true
+            docs.tabs.items[app.active_tab].preview = false
+            docs.tabs.items[app.active_tab].welcome = false
+        }
+        app.text_gen += 1
+        clamp_state(st, text)
+        clamp_state(st2, text)
+    }
+
+    if lsp_answers(ui, app, fr.ws.ed, fr.ws.ed2, text, st, st2, &fr.comp_rows, fr.comp_delta, fr.comp_accept, edited, fr.typed, fr.cmd_click, fr.sbtns.btn_problems) {
+        again = true
+    }
+    if find_bar_answers(ui, app, text, st, st2, fr.ws.ed, fr.ws.ed2, &fr.ovs.fbtns, fr.ovs.close) {
+        again = true
+    }
+    if panel_answers(ui, app, &fr.ws.pbtns, &fr.panel_rows) {
+        again = true
+    }
+    if context_answers(ui, app, &fr.ctx) {
+        again = true
+    }
+    remember_caret(ui, app, fr.ws.ed, fr.ws.ed2, text, st, st2)
+    app.frame_us = (clock.monotonic_ns() - fr.t0) / 1000
+    again
+}

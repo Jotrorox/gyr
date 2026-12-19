@@ -1,0 +1,118 @@
+// Documents on disk and validated sets of non-overlapping edits.
+use collections.vec
+use os.file
+use os.path
+use os.sys
+use os.temp
+use str
+
+// A rename over a symlink would destroy the link. Resolve it first, and
+// require write access to the existing file even in writable directories.
+pub fn save(name: &[u8], data: &[u8]) -> bool {
+    var resolved: [u8; >..<] = []
+    if file.is_link(name) {
+        if path.canonicalize(&mut resolved, name).is_err() { return false }
+    }
+    if resolved.len() == 0 { resolved.extend(name) }
+    let dest = &resolved[0..resolved.len()]
+    match file.stat(dest) {
+        Ok(m) => {
+            if m.kind != file.Kind.File || file.readonly(&m) { return false }
+            match file.open_with(dest, sys.O_WRONLY, 0) {
+                Ok(f) => {
+                    if file.close(f).is_err() { return false }
+                }
+                Err(_) => return false,
+            }
+            file.write_atomic_mode(dest, data, m.mode).is_ok()
+        }
+        Err(e) => e.code == sys.ENOENT && file.write_atomic(dest, data).is_ok(),
+    }
+}
+
+pub struct Edit {
+    pub lo: usize,
+    pub hi: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+fn earlier(a: Edit, b: Edit) -> bool {
+    a.lo < b.lo || (a.lo == b.lo && a.hi < b.hi)
+}
+
+pub fn render(original: &[u8], edits: &mut [Edit], insertions: &[u8], out: &mut [u8; >..<]) -> bool {
+    vec.sort(edits, earlier)
+    var pos: usize = 0
+    for e in edits {
+        if e.lo < pos || e.lo > e.hi || e.hi > original.len() || e.start > e.end || e.end > insertions.len() { return false }
+        pos = e.hi
+    }
+    out.clear()
+    pos = 0
+    for e in edits {
+        out.extend(&original[pos..e.lo])
+        out.extend(&insertions[e.start..e.end])
+        pos = e.hi
+    }
+    out.extend(&original[pos..original.len()])
+    true
+}
+
+// Use one editor undo record for the changed span. Keep its boundaries
+// outside UTF-8 continuation bytes, even for replacements sharing a prefix.
+pub fn span(a: &[u8], b: &[u8]) -> (usize, usize, usize) {
+    var lo: usize = 0
+    while lo < a.len() && lo < b.len() && a[lo] == b[lo] { lo += 1 }
+    while lo > 0 && lo < a.len() && a[lo] & 0xC0 == 0x80 { lo -= 1 }
+    var end = a.len()
+    var to = b.len()
+    while end > lo && to > lo && a[end - 1] == b[to - 1] {
+        end -= 1
+        to -= 1
+    }
+    while end < a.len() && a[end] & 0xC0 == 0x80 {
+        end += 1
+        to += 1
+    }
+    (lo, end, to)
+}
+
+#[test]
+fn large_rename_and_validation() {
+    var a: [u8; >..<] = []
+    var b: [u8; >..<] = []
+    var edits: [Edit; >..<] = []
+    for i in 0..2501 {
+        a.extend("x ")
+        let at = (2500 - i) * 2
+        edits.push(Edit { lo: at, hi: at + 1, start: 0, end: 3 })
+    }
+    assert(render(&a, &mut edits[0..edits.len()], "new", &mut b))
+    assert(b.len() == 2501 * 4 && b[10000] == b'n')
+    edits.push(Edit { lo: 0, hi: 1, start: 0, end: 1 })
+    assert(!render(&a, &mut edits[0..edits.len()], "new", &mut b))
+    let (lo, hi, to) = span("aéz", "aëz")
+    assert(lo == 1 && hi == 3 && to == 3)
+}
+
+#[test]
+fn save_through_link_preserves_permissions() {
+    var name: [u8; >..<] = []
+    let f = temp.create_file("gyr-code-save-", &mut name).unwrap()
+    file.close(f).unwrap()
+    file.chmod(&name, 0x1C0).unwrap()
+    var link: [u8; >..<] = []
+    link.extend(&name)
+    link.extend(".link")
+    file.symlink(&name, &link).unwrap()
+    assert(save(&link, "changed"))
+    assert(file.is_link(&link) && file.stat(&name).unwrap().mode == 0x1C0)
+    file.chmod(&name, 0x100).unwrap()
+    assert(!save(&name, "denied"))
+    var data: [u8; >..<] = []
+    let _ = file.read_to(&name, &mut data).unwrap()
+    assert(str.eq(&data, "changed"))
+    file.remove(&link).unwrap()
+    file.remove(&name).unwrap()
+}

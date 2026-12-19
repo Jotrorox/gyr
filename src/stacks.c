@@ -2001,7 +2001,7 @@ static void colour(struct sctx *S)
 	for (uint32_t v = 0; v < S->ng; v++) {
 		if (find(S, v) != v)
 			continue;
-		uint32_t used = 0;
+		uint64_t used = 0;
 		uint8_t mine = 1;
 		for (uint32_t m = 0; m < S->ng; m++) {
 			if (find(S, m) != v)
@@ -2010,11 +2010,11 @@ static void colour(struct sctx *S)
 				mine = 2;
 			for (uint32_t w = 0; w < S->ng; w++)
 				if (vs_get(&S->adj[m], w) && S->colour[find(S, w)] >= 0)
-					used |= 1u << S->colour[find(S, w)];
+					used |= UINT64_C(1) << S->colour[find(S, w)];
 		}
 		for (int c = 0; c < DS_MAX_STACKS; c++)
 			if (kind[c] && kind[c] != mine)
-				used |= 1u << c;
+				used |= UINT64_C(1) << c;
 		int c = 0;
 		while (c < DS_MAX_STACKS && (used >> c & 1))
 			c++;

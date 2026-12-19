@@ -1,0 +1,37 @@
+// gyr: check --host macos-aarch64
+// Four owners with nine growing fields each need distinct stacks above bit 31.
+struct Buffers {
+    b0: [u8; >..<],
+    b1: [u8; >..<],
+    b2: [u8; >..<],
+    b3: [u8; >..<],
+    b4: [u8; >..<],
+    b5: [u8; >..<],
+    b6: [u8; >..<],
+    b7: [u8; >..<],
+    b8: [u8; >..<],
+}
+
+fn fill(b: &mut Buffers) {
+    b.b0.push(0)
+    b.b1.push(1)
+    b.b2.push(2)
+    b.b3.push(3)
+    b.b4.push(4)
+    b.b5.push(5)
+    b.b6.push(6)
+    b.b7.push(7)
+    b.b8.push(8)
+}
+
+fn main() {
+    var a = Buffers { b0: [], b1: [], b2: [], b3: [], b4: [], b5: [], b6: [], b7: [], b8: [] }
+    var b = Buffers { b0: [], b1: [], b2: [], b3: [], b4: [], b5: [], b6: [], b7: [], b8: [] }
+    var c = Buffers { b0: [], b1: [], b2: [], b3: [], b4: [], b5: [], b6: [], b7: [], b8: [] }
+    var d = Buffers { b0: [], b1: [], b2: [], b3: [], b4: [], b5: [], b6: [], b7: [], b8: [] }
+    fill(&mut a)
+    fill(&mut b)
+    fill(&mut c)
+    fill(&mut d)
+    assert(a.b0[0] == 0 && b.b1[0] == 1 && c.b2[0] == 2 && d.b8[0] == 8)
+}

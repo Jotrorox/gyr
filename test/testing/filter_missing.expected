@@ -1,0 +1,4 @@
+--- stderr
+gyr: error: test: no runnable #[test] named 'missing'
+1 error generated.
+--- exit 1

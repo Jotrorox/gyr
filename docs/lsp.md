@@ -6,9 +6,25 @@ Configure your editor to run `gyr lsp` over standard input and output for
 `.gyr` files. Use the same `--target` and `--std` options as `gyr check` if
 the project needs them. For example, use `gyr lsp --target atmega328p` for a
 standalone ATmega328P file. The editor example in `examples/code`
-looks for the compiler at `$GYR` and then on `PATH`. It uses diagnostics,
-hover, completion and go to definition. Other clients can use the full set
-of server capabilities.
+looks for the compiler at `$GYR` and then on `PATH`. It keeps the active server's
+open tabs synchronized, including unsaved edits in inactive tabs. It sends
+incremental changes when the server supports them. Switching between Gyr
+and C-family files switches between Gyr and clangd.
+
+In the editor, use F12 for definition, Shift-F12 for references, F2 for
+rename, Cmd-I for hover and Ctrl-Space for completion. Type `(` or `,` to
+see the current parameter, or press Cmd-Shift-Space. On a diagnostic,
+Cmd-. requests a quick fix and shows the proposed change before applying it.
+Use Cmd-Shift-O to search the current file's symbols and Cmd-Alt-T to
+search the workspace. The same searches are available with the `@` and `#`
+prefixes in Quick Open. Use the arrow keys to select a result and press
+Return to jump.
+
+The command palette toggles semantic highlighting, inlay hints and sticky
+headers. Gyr hints appear at the end of the source line so that the text's
+column positions are preserved. The sticky header uses a local scan for
+top-level declarations and works while a file has syntax errors. These
+three settings persist across sessions.
 
 ## 2. Transport
 

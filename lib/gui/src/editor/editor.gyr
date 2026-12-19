@@ -1572,6 +1572,87 @@ fn selected_lines(t: &[u8], st: &State) -> (usize, usize) {
     (first_ls, line_end(t, last_pos))
 }
 
+// Keep each selection endpoint attached to its text while replacing the
+// block once. A selection ending at the next line's start leaves it alone.
+pub fn indent_lines(t: &mut [u8; >..<], st: &mut State, width: usize, outdent: bool) -> bool {
+    if width == 0 { return false }
+    let (start, end) = selected_lines(t, st)
+    let (lo, hi) = selection_of(st)
+    let reverse = st.caret < st.anchor
+    var a = lo
+    var b = hi
+    let n = t.len()
+    var ls = start
+    var any = false
+    loop {
+        let le = line_end(&t[0..n], ls)
+        var first = ls
+        if outdent {
+            if first < le && t[first] == b'\t' {
+                first += 1
+            } else {
+                while first < le && first - ls < width && t[first] == b' ' {
+                    first += 1
+                }
+            }
+        } else {
+            for _ in 0..width {
+                t.push(b' ')
+            }
+        }
+        any = any || !outdent || first > ls
+        let now = start + (t.len() - n)
+        if ls <= lo && lo <= le {
+            a = now + (lo.max(first) - first)
+        }
+        if ls <= hi && hi <= le {
+            b = now + (hi.max(first) - first)
+        }
+        for j in first..le {
+            let byte = t[j]
+            t.push(byte)
+        }
+        if le >= end {
+            break
+        }
+        t.push(b'\n')
+        ls = le + 1
+    }
+    if !any {
+        while t.len() > n {
+            let _ = t.pop()
+        }
+        return false
+    }
+    if hi > end {
+        b = start + (t.len() - n) + (hi - end)
+    }
+    let size = t.len() - n
+    let _ = replace_from_end(t, st, start, end, size, RUN_NONE)
+    st.anchor = if reverse { b } else { a }
+    st.caret = if reverse { a } else { b }
+    true
+}
+
+pub fn word_bounds(t: &[u8], a: usize, b: usize) -> bool {
+    (a == 0 || !is_word_byte(t[a - 1])) && (b == t.len() || !is_word_byte(t[b]))
+}
+
+// A selected identifier for whole-word highlighting. Bound the work on a
+// large selection, which is checked once per displayed frame.
+pub fn selected_identifier(t: &[u8], st: &State) -> &[u8] {
+    let (lo, hi) = selection_of(st)
+    if lo < hi && hi <= t.len() && hi - lo <= 256 && word_bounds(t, lo, hi) && !(t[lo] >= b'0' && t[lo] <= b'9') {
+        for j in lo..hi {
+            if !is_word_byte(t[j]) {
+                return &t[0..0]
+            }
+        }
+        return &t[lo..hi]
+    }
+    &t[0..0]
+}
+
 fn starts_with_at(t: &[u8], at: usize, le: usize, prefix: &[u8]) -> bool {
     if at + prefix.len() > le {
         return false
@@ -2890,71 +2971,55 @@ fn key_one(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, key: K
         }
         Key.Return => {
             if !read_only {
-                let auto_close = ui.tree.nodes[i].flags & layout.AUTO_CLOSE != 0
-                // the new line starts with the indentation of the old one
-                let ls = line_start(t, caret)
-                var ind: usize = 0
-                while ls + ind < n && (t[ls + ind] == b' ' || t[ls + ind] == b'\t') {
-                    ind += 1
+                let flags = ui.tree.nodes[i].flags
+                let ls = line_start(t, lo)
+                var end = ls
+                while end < lo && (t[end] == b' ' || t[end] == b'\t') {
+                    end += 1
                 }
-                if auto_close && lo == hi && caret > 0 && caret < n && t[caret - 1] == b'{' && t[caret] == b'}' {
-                    var buf: [u8; 256] = [0; 256]
-                    var k: usize = 0
-                    buf[k] = b'\n'
-                    k += 1
-                    var j: usize = 0
-                    while j < ind && k < 120 {
-                        buf[k] = t[ls + j]
-                        k += 1
-                        j += 1
-                    }
-                    let tab = g.m.tab as usize
-                    for _ in 0..tab {
-                        if k < 124 {
-                            buf[k] = b' '
-                            k += 1
-                        }
-                    }
-                    let mid = k
-                    buf[k] = b'\n'
-                    k += 1
-                    j = 0
-                    while j < ind && k < 256 {
-                        buf[k] = t[ls + j]
-                        k += 1
-                        j += 1
-                    }
-                    changed = replace(t, st, lo, hi, &buf[0..k], RUN_NONE)
-                    st.caret = lo + mid
-                    st.anchor = lo + mid
-                    ui.changed = true
-                } else {
-                    var buf: [u8; 128] = [0; 128]
-                    var k: usize = 0
-                    buf[k] = b'\n'
-                    k += 1
-                    while k - 1 < ind && k < 128 {
-                        buf[k] = t[ls + k - 1]
-                        k += 1
-                    }
-                    changed = replace(t, st, lo, hi, &buf[0..k], RUN_NONE)
-                    ui.changed = true
+                var last = lo
+                while last > end && (t[last - 1] == b' ' || t[last - 1] == b'\t') {
+                    last -= 1
                 }
+                let close = if last > end { bracket_close(t[last - 1]) } else { 0 }
+                let pair = close != 0 && hi < n && t[hi] == close && lo == hi
+                let deeper = close != 0 && (flags & layout.CODE != 0 || (pair && close == b'}' && flags & layout.AUTO_CLOSE != 0))
+                t.push(b'\n')
+                for j in ls..end {
+                    let byte = t[j]
+                    t.push(byte)
+                }
+                if deeper {
+                    for _ in 0..g.m.tab {
+                        t.push(b' ')
+                    }
+                }
+                let mid = t.len() - n
+                if deeper && pair {
+                    t.push(b'\n')
+                    for j in ls..end {
+                        let byte = t[j]
+                        t.push(byte)
+                    }
+                }
+                let size = t.len() - n
+                changed = replace_from_end(t, st, lo, hi, size, RUN_NONE)
+                st.caret = lo + mid
+                st.anchor = st.caret
+                ui.changed = true
             }
         }
         Key.Tab => {
             if !read_only && !mods.cmd && !mods.alt && !mods.ctrl {
-                // spaces up to the next tab stop
-                let ls = line_start(t, caret)
-                let col = cols_before(&g.m, &t[ls..caret], caret - ls)
-                var spaces: [u8; 32] = [0; 32]
-                var k: usize = 0
-                let want = g.m.tab - col % g.m.tab
-                while k < want as usize && k < 32 {
-                    spaces[k] = b' '
-                    k += 1
+                if mods.shift || (lo < hi && newlines(&t[lo..hi]) > 0) {
+                    changed = indent_lines(t, st, g.m.tab as usize, mods.shift)
+                } else {
+                    let ls = line_start(t, caret)
+                    let col = cols_before(&g.m, &t[ls..caret], caret - ls)
+                    let spaces: [u8; 32] = [b' '; 32]
+                    let want = g.m.tab - col % g.m.tab
+                    changed = replace(t, st, lo, hi, &spaces[0..want.min(32) as usize], RUN_NONE)
                 }
-                changed = replace(t, st, lo, hi, &spaces[0..k], RUN_NONE)
                 ui.changed = true
             }
         }
@@ -3062,7 +3127,24 @@ fn committed_one(ui: &mut gui.Ui, i: usize, t: &mut [u8; >..<], st: &mut State, 
     let hi = sel_hi(st)
     let auto_close = ui.tree.nodes[i].flags & layout.AUTO_CLOSE != 0
     var changed = false
-    if auto_close && kept == 1 {
+    if ui.tree.nodes[i].flags & layout.CODE != 0 && kept == 1 && buf[0] == b'}' && lo == hi && (lo == t.len() || t[lo] != b'}') {
+        // A closing brace typed on a whitespace-only prefix backs up one
+        // level. Keep the removed indentation in the same undo record.
+        let ls = line_start(t, lo)
+        let tab = ui.tree.nodes[i].lo as u32
+        let (_, blank) = indent_of(t, ls, lo, tab)
+        var at = lo
+        if blank && lo > ls {
+            if t[lo - 1] == b'\t' {
+                at -= 1
+            } else {
+                while at > ls && t[at - 1] == b' ' && lo - at < tab as usize {
+                    at -= 1
+                }
+            }
+        }
+        changed = replace(t, st, at, lo, "}", RUN_NONE)
+    } else if auto_close && kept == 1 {
         let ch = buf[0]
         let close = pair_close(ch)
         if lo != hi && close != 0 {
@@ -3389,6 +3471,32 @@ pub fn input(ui: &mut gui.Ui, id: u32, t: &mut [u8; >..<], st: &mut State, get: 
             }
         }
     }
+    pointer_events(ui, i, id, t, st)
+    st.held = ui.st.focus == id
+    if focused {
+        // where an input method's candidate window goes: the caret's cell
+        let g = geo(ui, i, lines(t, st))
+        let (x, y) = point_of(&g, t, st, st.caret)
+        ui.ime = [x, y, g.m.cell, g.m.line]
+    }
+}
+
+// A parked document may be displayed without copying its bytes. Handle
+// navigation and scrolling until a press makes this the editable document.
+pub fn pointer_input(ui: &mut gui.Ui, id: u32, t: &[u8], st: &mut State) {
+    let i = node_of(ui, id)
+    if i >= ui.tree.nodes.len() || ui.tree.nodes[i].flags & layout.DISABLED != 0 {
+        return
+    }
+    st.caret = st.caret.min(t.len())
+    st.anchor = st.anchor.min(t.len())
+    settle(t, st)
+    let g = geo(ui, i, lines(t, st))
+    sync_view(&g, t, st)
+    pointer_events(ui, i, id, t, st)
+}
+
+fn pointer_events(ui: &mut gui.Ui, i: usize, id: u32, t: &[u8], st: &mut State) {
     // the mouse, and the wheel when no scroll area above took it
     if inside(&ui.tree.nodes[i].clip, ui.inp.x, ui.inp.y) {
         if !ui.inp.wheel_taken && (ui.inp.wheel_x != 0.0 || ui.inp.wheel_y != 0.0) {
@@ -3409,13 +3517,6 @@ pub fn input(ui: &mut gui.Ui, id: u32, t: &mut [u8; >..<], st: &mut State, get: 
         st.boxing = false
     }
     settle(t, st)
-    st.held = ui.st.focus == id
-    if focused {
-        // where an input method's candidate window goes: the caret's cell
-        let g = geo(ui, i, lines(t, st))
-        let (x, y) = point_of(&g, t, st, st.caret)
-        ui.ime = [x, y, g.m.cell, g.m.line]
-    }
 }
 
 // The extra carets inside the text (which the caller may have made

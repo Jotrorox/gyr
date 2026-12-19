@@ -1,0 +1,105 @@
+use os.env
+use search
+use str
+use gui
+use gui.{editor}
+use commands.{M_NEW, M_SPLIT, M_BACK, M_FORWARD, M_EXPAND_SELECTION, M_SHRINK_SELECTION, M_OTHER_PANE, M_DIFF}
+use commands.{M_REVERT}
+use files
+use files.Node
+use git
+use navigation
+use tabs
+
+// Exercise the same commands and deferred tab actions as the window,
+// including parked, unsaved text. No display, services or user preferences.
+fn code_interactions(
+    app: &mut App, docs: &mut Docs, nodes: &mut [Node; >..<], names: &mut [u8; >..<],
+    store: &mut [u8; >..<], text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State,
+) {
+    var ui = gui.new()
+    var h = gui.host_of(960.0, 660.0, 1.0)
+    docs.tabs.items[0].preview = true
+    app.pending_action = ACT_PIN
+    app.pending_idx = 0
+    run_pending_action(&mut ui, app, docs, &mut nodes[0..nodes.len()], names, store, text, st, st2)
+    assert(!docs.tabs.items[0].preview)
+    text.extend("call(alpha)")
+    gui.editor_reset(st, text)
+    st.caret = 6
+    st.anchor = 6
+    app.dirty = true
+    run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, M_EXPAND_SELECTION)
+    assert(st.anchor == 5 && st.caret == 10)
+    run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, M_SHRINK_SELECTION)
+    assert(st.anchor == 6 && st.caret == 6)
+    let here = current_place(app, docs, st, st2)
+    navigation.record(&mut docs.jumps, here)
+    run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, M_NEW)
+    let _ = editor.replace(text, st, 0, 0, "beta", editor.RUN_NONE)
+    app.dirty = true
+    run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, M_SPLIT)
+    assert(app.split_view && app.active_tab == 1 && app.other_tab == 0)
+    assert(eq_bytes(tabs.text_of(&docs.tabs, store, app.other_tab), "call(alpha)"))
+    run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, M_BACK)
+    assert(eq_bytes(text, "call(alpha)") && st.caret == 6 && app.right_active)
+    run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, M_FORWARD)
+    assert(eq_bytes(text, "beta") && st.caret == 4 && !app.right_active)
+    app.pending_action = ACT_REORDER
+    app.dragged_tab = 1
+    app.pending_idx = 0
+    run_pending_action(&mut ui, app, docs, &mut nodes[0..nodes.len()], names, store, text, st, st2)
+    assert(app.active_tab == 0 && app.other_tab == 1 && docs.tabs.items[1].dirty)
+    run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, M_OTHER_PANE)
+    assert(eq_bytes(text, "call(alpha)") && st.caret == 6)
+    run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, M_OTHER_PANE)
+    assert(editor.undo(text, st) && text.len() == 0)
+    assert(editor.redo(text, st) && eq_bytes(text, "beta"))
+    app.git.base_state = git.BASE_HEAD
+    app.git.base.clear()
+    app.git.base.extend("before")
+    st.caret = 1
+    git_command(app, docs, text, st, st2, M_DIFF)
+    assert(app.bar == BAR_DIFF && app.change.is_some())
+    git_command(app, docs, text, st, st2, M_REVERT)
+    assert(app.bar == BAR_NONE && eq_bytes(text, "before") && app.dirty)
+    assert(editor.undo(text, st) && eq_bytes(text, "beta"))
+    assert(eq_bytes(tabs.text_of(&docs.tabs, store, app.other_tab), "call(alpha)"))
+    assert(boundary("aéb", 2) == 1 && boundary("aéb", 5) == 4)
+    let plan = ReplacePlan { index: 0, digest: str.hash("old old"), count: 2 }
+    assert(matches_plan(plan, "old old") && !matches_plan(plan, "old_old"))
+    // A project replacement is one undo step even with thousands of hits.
+    var buf: [u8; >..<] = []
+    var fresh: [u8; >..<] = []
+    for _ in 0..2501 { text.extend(" old") }
+    gui.editor_reset(st, text)
+    assert(search.replace_in(text, &mut fresh, "old", "newer", true, true) == 2501)
+    assert(apply_content(app, docs, store, text, st, st2, "", SRC_ACTIVE, app.active_tab, &mut buf, &fresh))
+    assert(eq_bytes(text, &fresh))
+    assert(editor.undo(text, st) && search.count(text, "old", true, true) == 2501)
+    assert(editor.redo(text, st) && eq_bytes(text, &fresh))
+    // test/gui/run.sh also supplies two files for the tree's preview actions.
+    var root: [u8; PATH_MAX] = [0; PATH_MAX]
+    if let Some(n) = env.get("GYR_CODE_PREVIEWS", &mut root) {
+        run_command_id(&mut h, &mut ui, app, docs, nodes, names, store, text, st, st2, M_SPLIT)
+        abs_path(&mut app.root, &root[0..n])
+        assert(files.add(nodes, names, 0, 0, "one.gyr", false, 1024))
+        assert(files.add(nodes, names, 0, 0, "two.gyr", false, 1024))
+        for i in 0..2 {
+            app.pending_action = ACT_PREVIEW
+            app.pending_idx = i
+            run_pending_action(&mut ui, app, docs, &mut nodes[0..nodes.len()], names, store, text, st, st2)
+            assert(docs.tabs.len == 3 && docs.tabs.items[app.active_tab].preview)
+            assert(eq_bytes(text, if i == 0 { "first" } else { "second" }))
+        }
+        app.pending_action = ACT_OPEN_NODE
+        app.pending_idx = 1
+        run_pending_action(&mut ui, app, docs, &mut nodes[0..nodes.len()], names, store, text, st, st2)
+        assert(!docs.tabs.items[app.active_tab].preview)
+        app.pending_action = ACT_PREVIEW
+        app.pending_idx = 0
+        run_pending_action(&mut ui, app, docs, &mut nodes[0..nodes.len()], names, store, text, st, st2)
+        assert(docs.tabs.len == 4 && eq_bytes(text, "first"))
+        assert(tabs.dirty_count(&docs.tabs) == 2)
+    }
+}

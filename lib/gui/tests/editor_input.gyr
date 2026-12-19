@@ -11,6 +11,7 @@ use gfx.font.Font
 use gfx.testfont
 use gui
 use gui.editor
+use gui.layout
 use win
 use win.{Button, Event, Key, Mods}
 
@@ -171,6 +172,7 @@ fn a_new_line_takes_the_indentation_of_the_one_before_it() {
     ei_press_key(&mut ui, id, &mut text, &mut st, Key.Return, win.NO_MODS)
     assert(ei_is(&text, "    let x = 1\n    "))
     assert(gui.editor_caret(&ui, id, &text, &st) == (1, 4))
+    check_code_indentation(&f, &mut text)
 }
 
 // ---- undo and redo ---------------------------------------------------------------------
@@ -1384,4 +1386,42 @@ fn an_edit_above_the_view_keeps_the_first_lines_number() {
     assert(editor.count_lines(&text[0..st.top as usize]) - 1 == st.top_line)
     let _ = editor.replace(&mut text, &mut st, 0, 4, "", editor.RUN_NONE)
     assert(editor.count_lines(&text[0..st.top as usize]) - 1 == st.top_line)
+}
+
+fn check_code_indentation(f: &Font, text: &mut [u8; >..<]) {
+    var ui = gui.new()
+    text.clear()
+    for c in "  fn test() {" {
+        text.push(c)
+    }
+    var st = gui.editor_state_of(text)
+    let id = ei_frame(&mut ui, f, text, &mut st)
+    let i = editor.node_of(&ui, id)
+    ui.tree.nodes[i].flags = ui.tree.nodes[i].flags | layout.CODE
+    ei_press_key(&mut ui, id, text, &mut st, Key.Return, win.NO_MODS)
+    assert(ei_is(text, "  fn test() {\n      "))
+    ei_type(&mut ui, id, text, &mut st, "}")
+    assert(ei_is(text, "  fn test() {\n  }"))
+    assert(editor.undo(text, &mut st))
+    assert(ei_is(text, "  fn test() {\n      "))
+    ei_type(&mut ui, id, text, &mut st, "call()\nnext")
+    st.anchor = text.len()
+    st.caret = 0
+    ei_press_key(&mut ui, id, text, &mut st, Key.Tab, win.NO_MODS)
+    assert(ei_is(text, "      fn test() {\n          call()\n    next"))
+    assert(st.caret == 4 && st.anchor == text.len())
+    ei_press_key(&mut ui, id, text, &mut st, Key.Tab, ei_shift())
+    assert(ei_is(text, "  fn test() {\n      call()\nnext"))
+    assert(st.caret == 0 && st.anchor == text.len())
+    assert(editor.undo(text, &mut st))
+    assert(ei_is(text, "      fn test() {\n          call()\n    next"))
+    st.anchor = 0
+    st.caret = editor.line_end(text, 0) + 1
+    assert(editor.indent_lines(text, &mut st, 4, true))
+    assert(ei_is(text, "  fn test() {\n          call()\n    next"))
+    st.anchor = 5
+    st.caret = 9
+    assert(ei_is(editor.selected_identifier(text, &st), "test"))
+    st.caret -= 1
+    assert(editor.selected_identifier(text, &st).len() == 0)
 }

@@ -16,10 +16,12 @@ pub struct Tab {
     pub lang: u8,
     pub dirty: bool,
     pub welcome: bool,
+    pub preview: bool,
     pub cur: u32,
     pub untitled_id: u32,
     pub buf_off: usize,
     pub buf_len: usize,
+    pub revision: u32,   // bumped whenever the stored bytes are replaced
     pub disk_known: bool,   // the file's stamp when the tab last read or wrote it
     pub disk_mtime: u64,
     pub disk_size: u64,
@@ -32,10 +34,12 @@ pub fn empty(lang: u8, untitled_id: u32) -> Tab {
         lang: lang,
         dirty: false,
         welcome: false,
+        preview: false,
         cur: NO_NODE,
         untitled_id: untitled_id,
         buf_off: 0,
         buf_len: 0,
+        revision: 0,
         disk_known: false,
         disk_mtime: 0,
         disk_size: 0,
@@ -143,6 +147,7 @@ pub fn park(l: &mut List, store: &mut [u8; >..<], active: usize, text: &[u8]) {
     }
     l.items[active].buf_off = off
     l.items[active].buf_len = text.len()
+    l.items[active].revision += 1
 }
 
 // Loads tab `idx`'s bytes from `store` into `text` and compacts the hole.
@@ -237,6 +242,7 @@ pub fn set_text(l: &mut List, store: &mut [u8; >..<], idx: usize, text: &[u8]) {
     }
     l.items[idx].buf_off = off
     l.items[idx].buf_len = text.len()
+    l.items[idx].revision += 1
 }
 
 // Number of tabs with unsaved changes.
@@ -379,4 +385,65 @@ fn parked_text_replaced() {
     assert(store.len() == 13 + 6)
     assert(switch_to(&mut l, &mut store, 2, 0, &mut text))
     assert(eq_bytes(&text[0..text.len()], "FIRST, longer"))
+}
+
+// Where the item at i ends up after a drag. Apply the same
+// mapping to the active tab and the tab visible in the other pane.
+pub fn moved_index(i: usize, src: usize, to: usize) -> usize {
+    if i == src {
+        to
+    } else if src < i && i <= to {
+        i - 1
+    } else if to <= i && i < src {
+        i + 1
+    } else {
+        i
+    }
+}
+
+// Moving the metadata preserves the packed byte offsets, including when
+// the tab being moved is the special, unpacked active document.
+pub fn reorder(l: &mut List, src: usize, to: usize) -> bool {
+    if src >= l.len || to >= l.len || src == to {
+        return false
+    }
+    let item = l.items[src]
+    var k = src
+    while k != to {
+        let next = if k < to { k + 1 } else { k - 1 }
+        l.items[k] = l.items[next]
+        k = next
+    }
+    l.items[to] = item
+    true
+}
+
+pub fn preview_slot(l: &List, except: usize) -> Option<usize> {
+    for k in 0..l.len {
+        if k != except && l.items[k].preview && !l.items[k].dirty {
+            return Some(k)
+        }
+    }
+    None
+}
+
+#[test]
+fn preview_and_reorder_track_the_document() {
+    var l = list()
+    for i in 0..4 {
+        let _ = add(&mut l, 0, i as u32)
+    }
+    l.items[1].preview = true
+    assert(preview_slot(&l, MAX).unwrap() == 1)
+    assert(preview_slot(&l, 1).is_none())
+    l.items[1].dirty = true
+    assert(preview_slot(&l, MAX).is_none())
+    assert(reorder(&mut l, 1, 3))
+    assert(l.items[3].untitled_id == 1 && l.items[3].dirty)
+    for i in 0..4 {
+        assert(l.items[moved_index(i, 1, 3)].untitled_id == i as u32)
+    }
+    assert(reorder(&mut l, 3, 0))
+    assert(l.items[0].untitled_id == 1 && l.items[0].dirty)
+    assert(moved_index(1, 3, 0) == 2 && moved_index(3, 3, 0) == 0)
 }

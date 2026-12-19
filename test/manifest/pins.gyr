@@ -1,0 +1,11 @@
+// gyr: check --pins --target attiny85
+use hal.device.Pin
+use hal.devices.attiny85.PB1
+
+#[claim(p)]
+fn output(p: Pin) -> u8 { p.bit }
+
+fn main() {
+    let led = output(PB1)
+    assert(led == 1)
+}

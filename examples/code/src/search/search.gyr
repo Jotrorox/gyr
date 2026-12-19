@@ -19,6 +19,10 @@
 // The search is a byte search, ASCII letters matched without regard to
 // case unless asked, and optionally only where the match is a whole word.
 
+use thread
+use os.file
+use os.temp
+
 // The most hits kept.
 pub const HITS_MAX: usize = 100000
 
@@ -123,8 +127,12 @@ pub fn file_of(r: &mut Results, path: &[u8]) -> u32 {
 // The panel's rows made from the hits: a header before each file's first.
 pub fn index_rows(r: &mut Results) {
     r.rows.clear()
-    var last: u32 = 0xFFFF_FFFF
-    for i in 0..r.hits.len() {
+    append_rows(r, 0)
+}
+
+pub fn append_rows(r: &mut Results, start: usize) {
+    var last: u32 = if start > 0 { r.hits[start - 1].file } else { 0xFFFF_FFFF }
+    for i in start..r.hits.len() {
         let f = r.hits[i].file
         if f != last {
             r.rows.push(ROW_FILE | f)
@@ -164,7 +172,14 @@ pub fn add(r: &mut Results, path: &[u8], text: &[u8], line: u32, col: u32, lo: u
     var mark_hi: usize = 0
     var from_text = false
     if msg.len() == 0 {
-        let (ls, le) = line_bounds(text, lo)
+        // Bound both walks. A single minified line may contain thousands
+        // of matches, none of which needs the whole line for its preview.
+        var ls = lo.min(text.len())
+        var le = ls
+        while ls > 0 && lo - ls < PREVIEW_MAX && text[ls - 1] != b'\n' { ls -= 1 }
+        while le < text.len() && le - lo <= PREVIEW_MAX && text[le] != b'\n' { le += 1 }
+        while ls < le && text[ls] & 0xC0 == 0x80 { ls += 1 }
+        while le > ls && le < text.len() && text[le] & 0xC0 == 0x80 { le -= 1 }
         var s = ls
         while s < le && (text[s] == b' ' || text[s] == b'\t') {
             s += 1
@@ -439,4 +454,216 @@ fn replaced_and_spliced() {
     splice(&mut t, 5, 5, "!")
     assert(eq(&t[0..t.len()], "there!, gyr"))
     assert(is_text("abc") && !is_text("a\0c"))
+}
+
+// A bounded number of closed files can be in flight. Results from older
+// generations are drained and discarded. Open buffers stay on the UI thread.
+// The editor has a single search worker. Superseded jobs acknowledge
+// completion without opening their files or sending additional previews.
+// At most one cancellation per generation with jobs in flight, so the
+// cancellation queue is also bounded by the job limit.
+struct Cancelled {
+    gen: u32,
+}
+
+fn superseded(cancelled: &mut Cancelled, gen: u32) -> bool {
+    while thread.qpoll<Cancelled>(cancelled) {}
+    gen <= cancelled.gen
+}
+
+pub fn cancel(w: &mut Worker) {
+    if w.queued && w.pending > 0 { thread.qput(Cancelled { gen: w.gen }) }
+    w.queued = false
+    w.active = false
+}
+
+struct Job {
+    gen: u32,
+    name: [u8; ..1024],
+    query: [u8; ..256],
+    exact: bool,
+    word: bool,
+}
+
+struct Answer {
+    gen: u32,
+    name: [u8; ..1024],
+    done: bool,
+    scanned: bool,
+    count: u32,
+    hits: [Hit; ..16],
+    previews: [u8; ..2560],
+}
+
+pub struct Worker {
+    handle: Option<thread.Thread>,
+    gen: u32,
+    queued: bool,
+    pub active: bool,
+    pub pending: usize,
+    pub cursor: usize,
+    pub scanned: u32,
+    pub matched: u32,
+    pub started: u64,
+    pub query: [u8; ..256],
+    pub exact: bool,
+    pub word: bool,
+}
+
+pub fn worker() -> Worker {
+    Worker { handle: None, gen: 0, queued: false, active: false, pending: 0, cursor: 0, scanned: 0, matched: 0, started: 0, query: [], exact: false, word: false }
+}
+
+fn answer() -> Answer {
+    Answer { gen: 0, name: [], done: false, scanned: false, count: 0, hits: [], previews: [] }
+}
+
+pub fn begin(w: &mut Worker, q: &[u8], exact: bool, word: bool, now: u64) {
+    cancel(w)
+    w.gen += 1
+    w.active = q.len() > 0
+    w.query.clear()
+    for c in q { let _ = w.query.push(c) }
+    w.exact = exact
+    w.word = word
+    w.scanned = 0
+    w.matched = 0
+    w.cursor = 0
+    w.started = now
+    if w.active && !w.handle.is_some() {
+        if let Ok(t) = thread.spawn(scan) { w.handle = Some(t) }
+    }
+}
+
+pub fn enqueue(w: &mut Worker, path: &[u8]) -> bool {
+    if !w.handle.is_some() { return false }
+    var j = Job { gen: w.gen, name: [], query: w.query, exact: w.exact, word: w.word }
+    for c in path { let _ = j.name.push(c) }
+    thread.qput(j)
+    w.queued = true
+    w.pending += 1
+    true
+}
+
+#[thread] fn scan() {
+    var r = results()
+    var buf: [u8; >..<] = []
+    var cancelled = Cancelled { gen: 0 }
+    var current: u32 = 0
+    var emitted: usize = 0
+    loop {
+        let j = thread.qget<Job>()
+        if j.name.len() == 0 {
+            while thread.qpoll<Cancelled>(&mut cancelled) {}
+            break
+        }
+        if j.gen != current {
+            current = j.gen
+            emitted = 0
+        }
+        var a = answer()
+        a.gen = j.gen
+        a.name = j.name
+        if superseded(&mut cancelled, j.gen) || !file.is_file(&j.name) {
+            a.done = true
+            thread.qput(a)
+            continue
+        }
+        buf.clear()
+        if let Ok(f) = file.open(&j.name) {
+            var input = f
+            if file.size(&input).unwrap_or(FILE_MAX as u64 + 1) <= FILE_MAX as u64 && file.read_to_end(&mut input, &mut buf).is_ok() {
+                a.scanned = is_text(&buf)
+            }
+            let _ = file.close(input)
+        }
+        if a.scanned && !superseded(&mut cancelled, j.gen) {
+            clear(&mut r)
+            r.cut = emitted >= HITS_MAX
+            a.count = find_in(&mut r, &j.name, &buf, &j.query, j.exact, j.word)
+            for hit in r.hits {
+                if emitted >= HITS_MAX { break }
+                if a.hits.len() == 16 {
+                    if superseded(&mut cancelled, j.gen) { break }
+                    thread.qput(a)
+                    a.hits.clear()
+                    a.previews.clear()
+                }
+                var h = hit
+                h.text = a.previews.len() as u32
+                for c in text_of(&r, &hit) { let _ = a.previews.push(c) }
+                let _ = a.hits.push(h)
+                emitted += 1
+            }
+        }
+        a.done = true
+        thread.qput(a)
+    }
+}
+
+pub fn receive(w: &mut Worker, r: &mut Results) -> bool {
+    var a = answer()
+    if !thread.qpoll<Answer>(&mut a) { return false }
+    if a.done { w.pending -= 1 }
+    if !w.active || a.gen != w.gen { return true }
+    for h in a.hits {
+        if r.hits.len() == HITS_MAX { break }
+        var v = h
+        v.file = file_of(r, &a.name)
+        v.text = r.bytes.len() as u32
+        r.bytes.extend(&a.previews[(h.text as usize)..((h.text + h.text_len) as usize)])
+        r.hits.push(v)
+    }
+    if a.done && a.scanned {
+        w.scanned += 1
+        if a.count > 0 { w.matched += 1 }
+        r.total += a.count
+        r.cut = r.total > HITS_MAX as u32
+    }
+    true
+}
+
+pub fn stop(w: &mut Worker) {
+    cancel(w)
+    if let Some(t) = w.handle {
+        thread.qput(Job { gen: 0, name: [], query: [], exact: false, word: false })
+        while w.pending > 0 {
+            let a = thread.qget<Answer>()
+            if a.done { w.pending -= 1 }
+        }
+        thread.join(t)
+        w.handle = None
+    }
+}
+
+#[test]
+fn replace_more_than_two_thousand() {
+    var text: [u8; >..<] = []
+    var out: [u8; >..<] = []
+    for _ in 0..2500 { text.extend("val ") }
+    assert(replace_in(&text, &mut out, "val", "value", true, true) == 2500)
+    assert(out.len() == 15000 && count(&out, "value", true, true) == 2500)
+}
+
+#[test]
+fn worker_drops_stale_results() {
+    var path: [u8; >..<] = []
+    var f = temp.create_file("gyr-code-search-", &mut path).unwrap()
+    for _ in 0..42 { file.write(&mut f, "old and new\n").unwrap() }
+    file.close(f).unwrap()
+    var w = worker()
+    var r = results()
+    begin(&mut w, "old", true, false, 1)
+    assert(enqueue(&mut w, &path))
+    begin(&mut w, "new", true, false, 2)
+    assert(enqueue(&mut w, &path))
+    while w.pending > 0 {
+        let start = r.hits.len()
+        if receive(&mut w, &mut r) { append_rows(&mut r, start) }
+    }
+    stop(&mut w)
+    file.remove(&path).unwrap()
+    assert(w.scanned == 1 && r.total == 42 && r.rows.len() == 43)
+    assert(r.hits[41].line == 41 && r.hits[41].mark_lo == 8)
+    assert(eq(text_of(&r, &r.hits[20]), "old and new"))
 }

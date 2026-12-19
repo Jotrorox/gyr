@@ -1,0 +1,259 @@
+use fmt
+use str
+use win
+use gui.{editor}
+use files.Node
+use lsp
+use search
+use tabs
+use workspace
+
+// A workspace edit is one undo step per open file. Only replace the bytes
+// between the first and last differences, leaving history for large files.
+fn apply_content(
+    app: &mut App, docs: &mut Docs, tab_store: &mut [u8; >..<], text: &mut [u8; >..<],
+    st: &mut editor.State, st2: &mut editor.State, path: &[u8], src: u8, tab: usize,
+    buf: &mut [u8; >..<], fresh: &[u8],
+) -> bool {
+    if src == SRC_DISK {
+        if !workspace.save(path, fresh) { return false }
+        app.git_dirty = true
+        return true
+    }
+    let (a, b, end) = if src == SRC_ACTIVE { workspace.span(text, fresh) } else { workspace.span(buf, fresh) }
+    if a == b && a == end { return true }
+    if src == SRC_ACTIVE {
+        let _ = editor.replace(text, st, a, b, &fresh[a..end], editor.RUN_NONE)
+        clamp_state(st, text)
+        clamp_state(st2, text)
+        app.dirty = true
+        app.text_gen += 1
+    } else {
+        let _ = editor.replace(buf, &mut docs.st[tab], a, b, &fresh[a..end], editor.RUN_NONE)
+        clamp_state(&mut docs.st[tab], &buf[0..buf.len()])
+        clamp_state(&mut docs.st2[tab], &buf[0..buf.len()])
+        tabs.set_text(&mut docs.tabs, tab_store, tab, &buf[0..buf.len()])
+    }
+    docs.tabs.items[tab].dirty = true
+    docs.tabs.items[tab].welcome = false
+    true
+}
+
+fn checked_offset(ft: &[u8], lines: &[usize], pos: lsp.Pos, utf8: bool) -> Option<usize> {
+    if pos.line as usize >= lines.len() { return None }
+    let start = lines[pos.line as usize]
+    let at = if utf8 {
+        start + pos.col as usize
+    } else {
+        lsp.col_offset(ft, start, pos.col, false)
+    }
+    let limit = if pos.line as usize + 1 < lines.len() { lines[pos.line as usize + 1] - 1 } else { ft.len() }
+    if at > limit || (at < ft.len() && ft[at] & 0xC0 == 0x80) { return None }
+    if !utf8 && lsp.pos_of(&ft[start..at], at - start, false).col != pos.col { return None }
+    Some(at)
+}
+
+fn rename_content(c: &lsp.Client, k: usize, ft: &[u8], out: &mut [u8; >..<]) -> bool {
+    var lines: [usize; >..<] = []
+    lines.push(0)
+    for i, ch in ft {
+        if ch == b'\n' { lines.push(i + 1) }
+    }
+    var edits: [workspace.Edit; >..<] = []
+    var ins: [u8; >..<] = []
+    for l in c.locs {
+        if lsp.loc_file(&l) != k { continue }
+        let lo = checked_offset(ft, &lines, l.lo, c.utf8).unwrap_or(ft.len() + 1)
+        let hi = checked_offset(ft, &lines, l.hi, c.utf8).unwrap_or(ft.len() + 1)
+        let start = ins.len()
+        ins.extend(lsp.loc_text(c, &l))
+        edits.push(workspace.Edit { lo: lo, hi: hi, start: start, end: ins.len() })
+    }
+    edits.len() > 0 && workspace.render(ft, &mut edits[0..edits.len()], &ins, out)
+}
+
+// Validate every range against the source before applying the first edit.
+// Keep the original bytes to catch files changed between validation and save.
+struct Revision {
+    start: usize,
+    middle: usize,
+    end: usize,
+}
+
+fn apply_rename(
+    app: &mut App, docs: &mut Docs, tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State,
+) {
+    if app.lsp.locs_cut || app.lsp.locs.len() == 0 {
+        say(app, "no complete set of edits available")
+        return
+    }
+    sync_active_to_tab(app, docs, st, st2)
+    var buf: [u8; >..<] = []
+    var data: [u8; >..<] = []
+    var versions: [Revision; >..<] = []
+    var out: [u8; >..<] = []
+    var large = false
+    for k in 0..lsp.loc_file_count(app.lsp) {
+        let path = lsp.loc_file_path(app.lsp, k)
+        let (src, _) = text_for(app, docs, tab_store, path, &mut buf)
+        let ft = if src == SRC_ACTIVE { &text[0..text.len()] } else { &buf[0..buf.len()] }
+        if src == SRC_NONE || !rename_content(app.lsp, k, ft, &mut out) {
+            say(app, "cannot validate all edits, nothing changed")
+            return
+        }
+        let (lo, hi, _) = workspace.span(ft, &out)
+        if src != SRC_DISK && hi - lo > editor.EDIT_UNDO_BYTES { large = true }
+        let start = data.len()
+        data.extend(ft)
+        let middle = data.len()
+        data.extend(&out)
+        versions.push(Revision { start: start, middle: middle, end: data.len() })
+    }
+    if large && !win.confirm("Large edit", "An edit exceeds the undo buffer. Continue without undo for that file?", "Continue", "Cancel") { return }
+    var failed: usize = 0
+    for k, v in versions {
+        var path: [u8; ..1024] = []
+        copy_to(&mut path, lsp.loc_file_path(app.lsp, k))
+        let p = &path[0..path.len()]
+        let (src, tab) = text_for(app, docs, tab_store, p, &mut buf)
+        let same = if src == SRC_ACTIVE { eq_bytes(text, &data[v.start..v.middle]) } else { eq_bytes(&buf, &data[v.start..v.middle]) }
+        if src == SRC_NONE || !same || !apply_content(app, docs, tab_store, text, st, st2, p, src, tab, &mut buf, &data[v.middle..v.end]) {
+            failed += 1
+        }
+    }
+    if failed > 0 {
+        say(app, "changed {} files, {} files changed externally or could not be written", versions.len() - failed, failed)
+    } else {
+        say(app, "applied {} edits in {} files", app.lsp.locs.len(), versions.len())
+    }
+}
+
+// Keep only the files and versions included in the confirmation. The
+// window is modal, but other programs can still change files on disk.
+struct ReplacePlan {
+    index: usize,
+    digest: u64,
+    count: u32,
+}
+
+fn matches_plan(plan: ReplacePlan, source: &[u8]) -> bool {
+    str.hash(source) == plan.digest
+}
+
+// Every match of the project search replaced, after asking: in open tabs
+// through the editor (undo takes it back), in closed files on disk.
+fn project_replace(
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &[Node],
+    names: &[u8],
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+) {
+    var q: [u8; ..256] = []
+    copy_to(&mut q, &app.ps_query[0..app.ps_query.len()])
+    var rep: [u8; ..256] = []
+    copy_to(&mut rep, &app.ps_replace[0..app.ps_replace.len()])
+    if q.len() == 0 {
+        say(app, "nothing to replace: the search is empty")
+        return
+    }
+    sync_active_to_tab(app, docs, st, st2)
+    var buf: [u8; >..<] = []
+    var total: u32 = 0
+    var plans: [ReplacePlan; >..<] = []
+    var closed: u32 = 0
+    var large = false
+    let n = project_files(app, docs, nodes)
+    for k in 0..n {
+        var path: [u8; ..1024] = []
+        if !project_file(app, docs, nodes, names, k, &mut path) {
+            continue
+        }
+        let (src, _) = text_for(app, docs, tab_store, &path[0..path.len()], &mut buf)
+        if src == SRC_NONE {
+            continue
+        }
+        let ft = if src == SRC_ACTIVE { &text[0..text.len()] } else { &buf[0..buf.len()] }
+        let m = search.count(ft, &q[0..q.len()], app.ps_case, app.ps_word)
+        if m > 0 {
+            total += m
+            plans.push(ReplacePlan { index: k, digest: str.hash(ft), count: m })
+            if src == SRC_DISK {
+                closed += 1
+            } else if ft.len() > editor.EDIT_UNDO_BYTES {
+                large = true
+            }
+        }
+    }
+    if total == 0 {
+        say(app, "no matches to replace")
+        return
+    }
+    var msg: [u8; 1024] = [0; 1024]
+    let nfiles = plans.len()
+    let mn = if closed > 0 {
+        fmt.write(&mut msg, "Replace {} matches of \"{}\" with \"{}\" in {} files? {} of the files {} not open: {} written to disk now, which undo cannot take back.", total, &q[0..q.len()], &rep[0..rep.len()], nfiles, closed, if closed == 1 { "is" } else { "are" }, if closed == 1 { "it is" } else { "they are" }).unwrap_or(0)
+    } else {
+        fmt.write(&mut msg, "Replace {} matches of \"{}\" with \"{}\" in {} open files?", total, &q[0..q.len()], &rep[0..rep.len()], nfiles).unwrap_or(0)
+    }
+    if !win.confirm("Replace in files", &msg[0..mn], "Replace", "Cancel") {
+        return
+    }
+    if large && !win.confirm("Large edit", "Changes spanning more than 256 KiB clear undo history in that file. Continue?", "Continue", "Cancel") { return }
+    var done: u32 = 0
+    var done_files: u32 = 0
+    var failed: u32 = 0
+    var out: [u8; >..<] = []
+    for plan in plans {
+        var path: [u8; ..1024] = []
+        if !project_file(app, docs, nodes, names, plan.index, &mut path) {
+            failed += 1
+            continue
+        }
+        let (src, tab) = text_for(app, docs, tab_store, &path, &mut buf)
+        let ft = if src == SRC_ACTIVE { &text[0..text.len()] } else { &buf[0..buf.len()] }
+        if src == SRC_NONE || !matches_plan(plan, ft) {
+            failed += 1
+            continue
+        }
+        let m = search.replace_in(ft, &mut out, &q, &rep, app.ps_case, app.ps_word)
+        if m != plan.count {
+            failed += 1
+            continue
+        }
+        if apply_content(app, docs, tab_store, text, st, st2, &path, src, tab, &mut buf, &out) {
+            done += m
+            done_files += 1
+        } else {
+            failed += 1
+        }
+    }
+    if failed > 0 {
+        say(app, "replaced {} matches in {} files; {} files changed externally or could not be written", done, done_files, failed)
+    } else {
+        say(app, "replaced {} matches in {} files", done, done_files)
+    }
+    copy_to(&mut app.ps_query, &rep[0..rep.len()])
+    run_project_search(app)
+}
+
+// The word at (or just before) offset `at`.
+fn word_at(text: &[u8], at: usize) -> (usize, usize) {
+    var a = at.min(text.len())
+    if (a == text.len() || !is_ident(text[a])) && a > 0 && is_ident(text[a - 1]) {
+        a -= 1
+    }
+    var lo = a
+    while lo > 0 && is_ident(text[lo - 1]) {
+        lo -= 1
+    }
+    var hi = a
+    while hi < text.len() && is_ident(text[hi]) {
+        hi += 1
+    }
+    (lo, hi)
+}

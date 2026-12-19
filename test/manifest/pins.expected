@@ -1,0 +1,8 @@
+pin assignments (attiny85)
+  PB0        port B bit 0   unclaimed
+  PB1        port B bit 1   led = main.output  pins.gyr:9:22
+  PB2        port B bit 2   unclaimed
+  PB3        port B bit 3   unclaimed
+  PB4        port B bit 4   unclaimed
+  PB5        port B bit 5   unclaimed
+--- exit 0

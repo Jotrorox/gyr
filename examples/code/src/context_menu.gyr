@@ -1,0 +1,210 @@
+use win
+use gui
+use gui.{Size, layout, theme}
+use commands.{M_DEFINITION, M_REFERENCES, M_RENAME, M_CUT, M_COPY, M_PASTE, M_SELECT_ALL, M_FILE_NEW}
+use commands.{M_FILE_NEW_DIR, M_FILE_RENAME, M_FILE_DELETE, M_FILE_REVEAL}
+use files
+use files.Node
+
+// The rename widget: the new name for the one at the caret.
+fn declare_rename_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App) -> u32 {
+    let scale = h.scale
+    let muted = status_fg(app.theme_id)
+    let btn_h = (24.0 * scale).round()
+    let ov_w = (320.0 * scale).round().min((h.width - 20.0 * scale).max(180.0 * scale))
+    let x = app.caret_x.min(h.width - ov_w - 8.0 * scale).max(4.0 * scale)
+    let y = app.caret_y + app.caret_h + 2.0 * scale
+    var ps = layout.row((4.0 * scale).round()).centered()
+    ps.w = Size.Fixed(ov_w)
+    ps.pad = layout.pad_xy((8.0 * scale).round(), (6.0 * scale).round())
+    ps.bg = widget_bg(app.theme_id)
+    ps.border = widget_border(app.theme_id)
+    ps.border_w = ui.theme.border_w
+    ps.radius = ui.theme.radius
+    ps.fg = theme.text(&ui.theme)
+    var close: u32 = 0
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ps, "", x, y, 1)
+    if ov != layout.NONE {
+        ui.tree.nodes[ov as usize].flags = layout.HIT
+        gui.label(ui, "Rename")
+        gui.with_font_size(ui, (11.5 * scale).round())
+        gui.with_fg(ui, muted)
+        let _ = gui.text_input_bind(ui, "New name (Return)", &mut app.rename_to)
+        app.field = gui.last(ui)
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+        gui.with_bg(ui, input_bg(app.theme_id))
+        gui.with_border(ui, widget_border(app.theme_id), ui.theme.border_w)
+        gui.with_radius(ui, ui.theme.radius * 0.75)
+        close = icon_button(ui, "×", btn_h, btn_h, false)
+        gui.tooltip(ui, close, "Cancel (Escape)")
+        gui.end(ui)
+    }
+    close
+}
+
+// The name field of New File, New Folder and Rename in the sidebar,
+// where its context menu was.
+fn declare_file_name_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App) -> u32 {
+    let scale = h.scale
+    let muted = status_fg(app.theme_id)
+    let btn_h = (24.0 * scale).round()
+    let ov_w = (300.0 * scale).round().min((h.width - 20.0 * scale).max(180.0 * scale))
+    let x = app.ctx_x.min(h.width - ov_w - 8.0 * scale).max(4.0 * scale)
+    let y = app.ctx_y.min(h.height - btn_h - 24.0 * scale).max(4.0 * scale)
+    var ps = layout.row((4.0 * scale).round()).centered()
+    ps.w = Size.Fixed(ov_w)
+    ps.pad = layout.pad_xy((8.0 * scale).round(), (6.0 * scale).round())
+    ps.bg = widget_bg(app.theme_id)
+    ps.border = widget_border(app.theme_id)
+    ps.border_w = ui.theme.border_w
+    ps.radius = ui.theme.radius
+    ps.fg = theme.text(&ui.theme)
+    var close: u32 = 0
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &ps, "", x, y, 1)
+    if ov != layout.NONE {
+        ui.tree.nodes[ov as usize].flags = layout.HIT
+        let what = if app.file_op == FOP_NEW_FILE {
+            "New file"
+        } else if app.file_op == FOP_NEW_DIR {
+            "New folder"
+        } else {
+            "Rename"
+        }
+        gui.label(ui, what)
+        gui.with_font_size(ui, (11.5 * scale).round())
+        gui.with_fg(ui, muted)
+        let _ = gui.text_input_bind(ui, "Name (Return)", &mut app.file_name)
+        app.field = gui.last(ui)
+        gui.with_size(ui, Size.Grow(1.0), Size.Fixed(btn_h))
+        gui.with_bg(ui, input_bg(app.theme_id))
+        gui.with_border(ui, widget_border(app.theme_id), ui.theme.border_w)
+        gui.with_radius(ui, ui.theme.radius * 0.75)
+        close = icon_button(ui, "×", btn_h, btn_h, false)
+        gui.tooltip(ui, close, "Cancel (Escape)")
+        gui.end(ui)
+    }
+    close
+}
+
+// The items of the two context menus, 0 for those not declared.
+struct CtxIds {
+    cut: u32,
+    copy: u32,
+    paste: u32,
+    select_all: u32,
+    definition: u32,
+    references: u32,
+    rename: u32,
+    new_file: u32,
+    new_dir: u32,
+    file_rename: u32,
+    file_delete: u32,
+    file_reveal: u32,
+}
+
+fn empty_ctx_ids() -> CtxIds {
+    CtxIds { cut: 0, copy: 0, paste: 0, select_all: 0, definition: 0, references: 0, rename: 0, new_file: 0, new_dir: 0, file_rename: 0, file_delete: 0, file_reveal: 0 }
+}
+
+// Whether widget `id` was under the mouse in the last frame, or held what was.
+fn was_hovered(ui: &gui.Ui, id: u32) -> bool {
+    if id == 0 {
+        return false
+    }
+    if ui.prev_hovered == id {
+        return true
+    }
+    for k in 0..ui.prev_hover_len.min(16) {
+        if ui.prev_hover_chain[k] == id {
+            return true
+        }
+    }
+    false
+}
+
+// The context menus: the editors' (the clipboard and the language
+// server's commands at the caret, which the right click put there) and
+// the sidebar's (making, renaming, trashing and revealing the file or
+// folder right-clicked, or the root's from an empty part of it).
+fn declare_context_menus(ui: &mut gui.Ui, app: &mut App, ws: &WorkspaceIds, nodes: &[Node], names: &[u8], tree_rows: &[(usize, u32, bool)]) -> CtxIds {
+    var ids = empty_ctx_ids()
+    if ui.inp.right_pressed {
+        gui.context_menu_close(ui, CTX_EDITOR)
+        gui.context_menu_close(ui, CTX_SIDEBAR)
+        let (x, y) = (ui.inp.right_x, ui.inp.right_y)
+        if was_hovered(ui, ws.ed) || was_hovered(ui, ws.ed2) {
+            close_popups(app)
+            gui.context_menu_open(ui, CTX_EDITOR, x, y)
+        } else if was_hovered(ui, ws.side_sc) {
+            app.ctx_any = false
+            app.ctx_dir = true
+            app.ctx_rel.clear()
+            for (ni, rid, _) in tree_rows {
+                if ni < nodes.len() && was_hovered(ui, rid) {
+                    app.ctx_any = true
+                    app.ctx_dir = nodes[ni].dir
+                    copy_to(&mut app.ctx_rel, files.path_of(names, &nodes[ni]))
+                }
+            }
+            app.ctx_x = x
+            app.ctx_y = y
+            gui.context_menu_open(ui, CTX_SIDEBAR, x, y)
+        }
+    }
+    if gui.context_menu_begin(ui, CTX_EDITOR, CTX_EDITOR) {
+        ids.cut = gui.menu_item(ui, "Cut", "Cmd+X")
+        ids.copy = gui.menu_item(ui, "Copy", "Cmd+C")
+        ids.paste = gui.menu_item(ui, "Paste", "Cmd+V")
+        gui.menu_separator(ui)
+        ids.select_all = gui.menu_item(ui, "Select All", "Cmd+A")
+        gui.menu_separator(ui)
+        ids.definition = gui.menu_item(ui, "Go to Definition", "F12")
+        ids.references = gui.menu_item(ui, "Find All References", "Shift+F12")
+        ids.rename = gui.menu_item(ui, "Rename Symbol", "F2")
+        gui.context_menu_end(ui)
+    }
+    if gui.context_menu_begin(ui, CTX_SIDEBAR, CTX_SIDEBAR) {
+        ids.new_file = gui.menu_item(ui, "New File...", "")
+        ids.new_dir = gui.menu_item(ui, "New Folder...", "")
+        if app.ctx_any {
+            gui.menu_separator(ui)
+            ids.file_rename = gui.menu_item(ui, "Rename...", "")
+            ids.file_delete = gui.menu_item(ui, trash_label(), "")
+        }
+        gui.menu_separator(ui)
+        ids.file_reveal = gui.menu_item(ui, reveal_label(), "")
+        gui.context_menu_end(ui)
+    }
+    ids
+}
+
+// What the system calls its file manager and its bin.
+fn reveal_label() -> &[u8] { if win.CTRL_SHORTCUTS { "Reveal in File Explorer" } else { "Reveal in Finder" } }
+
+fn trash_label() -> &[u8] { if win.CTRL_SHORTCUTS { "Move to Recycle Bin" } else { "Move to Trash" } }
+
+// The command a context menu's item that was chosen runs (after the
+// frame, as the menu bar's do).
+fn context_answers(ui: &gui.Ui, app: &mut App, c: &CtxIds) -> bool {
+    let pairs: [(u32, u32); 12] = [
+        (c.cut, M_CUT),
+        (c.copy, M_COPY),
+        (c.paste, M_PASTE),
+        (c.select_all, M_SELECT_ALL),
+        (c.definition, M_DEFINITION),
+        (c.references, M_REFERENCES),
+        (c.rename, M_RENAME),
+        (c.new_file, M_FILE_NEW),
+        (c.new_dir, M_FILE_NEW_DIR),
+        (c.file_rename, M_FILE_RENAME),
+        (c.file_delete, M_FILE_DELETE),
+        (c.file_reveal, M_FILE_REVEAL),
+    ]
+    for (id, cmd) in pairs {
+        if id != 0 && gui.clicked(ui, id) {
+            app.pending_cmd = cmd
+            return true
+        }
+    }
+    false
+}

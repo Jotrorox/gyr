@@ -1,0 +1,262 @@
+use win
+use gfx
+use gui
+use gui.{Color, Size, editor, layout, theme}
+use commands.{M_DIFF}
+use files
+use files.Node
+use git
+use themes
+
+// ---- git status & gutter change markers ---------------------------------------------
+
+fn apply_git_tree(app: &App, nodes: &mut [Node], names: &[u8]) {
+    for i in 0..nodes.len() {
+        nodes[i].git = git.NONE
+    }
+    if !app.git.is_repo || nodes.len() == 0 {
+        return
+    }
+    for e in app.git.entries {
+        let p = git.entry_path(app.git, &e)
+        if let Some(idx) = files.find_sorted(nodes, names, p, e.dir) {
+            if e.dir && e.status == git.IGNORED {
+                let end = (nodes[idx].end as usize).min(nodes.len())
+                for k in idx..end {
+                    if nodes[k].git == git.NONE {
+                        nodes[k].git = git.IGNORED
+                    }
+                }
+            } else {
+                nodes[idx].git = e.status
+            }
+        }
+    }
+    // Bubble non-ignored statuses up to ancestor folders in one linear pass.
+    var anc: [usize; ..64] = []
+    for i in 0..nodes.len() {
+        while anc.len() > 0 && (nodes[anc[anc.len() - 1]].end as usize) <= i {
+            let _ = anc.pop()
+        }
+        if nodes[i].dir {
+            if anc.len() < 64 {
+                let _ = anc.push(i)
+            }
+        } else if nodes[i].git != git.NONE && nodes[i].git != git.IGNORED {
+            let st = nodes[i].git
+            for a in anc {
+                nodes[a].git = git.bubble(nodes[a].git, st)
+            }
+        }
+    }
+}
+
+fn reload_git_base(app: &mut App, text: &[u8]) {
+    if app.path.len() == 0 {
+        app.git.base.clear()
+        app.git.base_state = git.BASE_NONE
+        app.git.marks.clear()
+        app.git.marks_gen = app.text_gen
+        return
+    }
+    // If no folder is open, probe the active file's parent directory once.
+    if app.root.len() == 0 {
+        var gdir: [u8; ..1024] = []
+        copy_to(&mut gdir, dir_name(&app.path[0..app.path.len()]))
+        if gdir.len() > 0 {
+            if git.probe(app.git, &gdir[0..gdir.len()]) {
+                let _ = git.refresh(app.git)
+            }
+        }
+    }
+    if !app.git.is_repo {
+        app.git.base.clear()
+        app.git.base_state = git.BASE_NONE
+        app.git.marks.clear()
+        app.git.marks_gen = app.text_gen
+        return
+    }
+    var full: [u8; ..1024] = []
+    abs_path(&mut full, &app.path[0..app.path.len()])
+    git.load_active_base(app.git, &full[0..full.len()])
+    git.diff_active(app.git, text, app.text_gen)
+}
+
+fn refresh_git(app: &mut App, nodes: &mut [Node], names: &[u8], text: &[u8]) {
+    app.git_dirty = false
+    var gdir: [u8; ..1024] = []
+    if app.root.len() > 0 {
+        copy_to(&mut gdir, &app.root[0..app.root.len()])
+    } else if app.path.len() > 0 {
+        copy_to(&mut gdir, dir_name(&app.path[0..app.path.len()]))
+    }
+    if gdir.len() == 0 {
+        git.clear(app.git)
+        apply_git_tree(app, nodes, names)
+        return
+    }
+    if git.probe(app.git, &gdir[0..gdir.len()]) {
+        let _ = git.refresh(app.git)
+    }
+    apply_git_tree(app, nodes, names)
+    reload_git_base(app, text)
+}
+
+// Draws added/modified vertical bars and deleted-line triangles in the editor gutter
+// for the rows currently in view.
+fn git_command(app: &mut App, docs: &mut Docs, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, id: u32) {
+    let second = app.split_view && app.active_pane == 1
+    let pos = if second { st2.caret } else { st.caret }
+    let (line, _) = line_col_bytes(text, pos)
+    let target = app.git_line.unwrap_or(line)
+    app.git_line = None
+    if app.git.base_state != git.BASE_HEAD {
+        say(app, "no HEAD version for this file")
+        return
+    }
+    let h = match git.change(&app.git.base, text, target as usize) {
+        Some(change) => change,
+        None => {
+            say(app, "place the caret on a changed line")
+            return
+        }
+    }
+    close_popups(app)
+    if id == M_DIFF {
+        app.change = Some(h)
+        app.change_line = target
+        app.change_gen = app.text_gen
+        app.change_base = app.git.gen
+        app.bar = BAR_DIFF
+        return
+    }
+    app.bar = BAR_NONE
+    if h.hi - h.lo > editor.EDIT_UNDO_BYTES && !win.confirm("Large change", "This change exceeds the undo buffer. Revert it without undo?", "Revert", "Cancel") { return }
+    let s = if second { st2 } else { st }
+    let _ = editor.replace(text, s, h.lo, h.hi, &app.git.base[h.old_lo..h.old_hi], editor.RUN_NONE)
+    s.caret = h.lo
+    s.anchor = h.lo
+    clamp_state(st, text)
+    clamp_state(st2, text)
+    app.text_gen += 1
+    app.dirty = true
+    app.focus_editor = true
+    sync_active_to_tab(app, docs, st, st2)
+    say(app, "restored change from HEAD")
+}
+
+fn change_lines(ui: &mut gui.Ui, bytes: &[u8], color: Color, prefix: &[u8], limit: usize) {
+    var at: usize = 0
+    var rows: usize = 0
+    while at < bytes.len() && rows < limit {
+        let end = editor.line_end(bytes, at)
+        let hi = boundary(bytes, (at + 210).min(end))
+        gui.labelf(ui, "{} {}{}", prefix, &bytes[at..hi], if end > hi { "…" } else { "" })
+        gui.with_fg(ui, color)
+        at = end + 1
+        rows += 1
+    }
+    if at < bytes.len() { gui.label(ui, "…") }
+}
+
+fn declare_change(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, text: &[u8]) -> u32 {
+    if app.text_gen != app.change_gen || app.git.gen != app.change_base {
+        app.bar = BAR_NONE
+        return 0
+    }
+    let delta = match app.change { Some(v) => v, None => return 0 }
+    let width = (560.0 * h.scale).min(h.width - 20.0)
+    let x = app.caret_x.min(h.width - width - 8.0).max(8.0)
+    let limit: usize = if h.height < 500.0 * h.scale { 2 } else { 6 }
+    let y = (app.caret_y + app.caret_h).min(h.height - (100.0 + 44.0 * limit as f32) * h.scale).max(8.0)
+    var style = layout.col(3.0 * h.scale)
+    style.w = Size.Fixed(width)
+    style.pad = layout.pad_xy(ui.theme.pad, ui.theme.pad)
+    style.bg = widget_bg(app.theme_id)
+    style.border = widget_border(app.theme_id)
+    style.border_w = ui.theme.border_w
+    style.radius = ui.theme.radius
+    style.clip = true
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &style, "", x, y, 1)
+    if ov == layout.NONE { return 0 }
+    ui.tree.nodes[ov as usize].flags = layout.HIT
+    let header = gui.open(ui, &layout.row(ui.theme.gap).grow_w().centered())
+    gui.labelf(ui, "HEAD  −{}  +{}", delta.removed, delta.added)
+    gui.flex(ui)
+    app.revert_button = gui.button(ui, "Revert Change")
+    let close = gui.button(ui, "Close")
+    gui.end_of(ui, header)
+    gui.separator(ui)
+    change_lines(ui, &app.git.base[delta.old_lo..delta.old_hi], git_deleted_fg(app.theme_id), "−", limit)
+    change_lines(ui, &text[delta.lo..delta.hi], git_added_fg(app.theme_id), "+", limit)
+    gui.end(ui)
+    close
+}
+
+fn draw_gutter_marks(ui: &gui.Ui, r: &mut gfx.Renderer, app: &mut App, id: u32, text: &[u8], st: &editor.State) {
+    if app.git.marks.len() == 0 {
+        return
+    }
+    let i = editor.node_of(ui, id)
+    if i >= ui.tree.nodes.len() {
+        return
+    }
+    let n = if st.counted != text.len() as u32 { editor.count_lines(text) } else { st.lines }
+    let g = editor.geo(ui, i, n)
+    if g.gutter <= 0.0 || st.top as usize > text.len() {
+        return
+    }
+    let m = &g.m
+    let scale = ui.tree.scale
+    let bar_w = (3.0 * scale).round().max(2.0)
+    let bar_x = (g.x - bar_w - (2.0 * scale).round().max(1.0)).max(g.gx)
+    let tri_h = (5.0 * scale).round().max(3.0)
+    let tri_w = (5.0 * scale).round().max(4.0)
+    let sp = themes.spec(app.theme_id)
+    let add_c = gfx.rgb(sp.git_added)
+    let mod_c = gfx.rgb(sp.git_modified)
+    let del_c = gfx.rgb(sp.git_deleted)
+
+    gfx.push_clip(r, g.gx, g.y, g.gutter, g.h)
+    let y0 = g.y - (st.scroll_y - editor.top_row_of(&g, st) as f32 * m.line)
+    var y = y0
+    var row = editor.row_at(&g, text, st.top as usize)
+    var line = st.top_line
+    let bottom = g.y + g.h
+    loop {
+        if y >= bottom {
+            break
+        }
+        if (line as usize) < app.git.marks.len() {
+            let mk = app.git.marks[line as usize]
+            if mk != git.MARK_NONE && ui.hovered == id && ui.inp.pressed && ui.inp.x >= bar_x - scale && ui.inp.x <= bar_x + tri_w && ui.inp.y >= y && ui.inp.y < y + m.line {
+                app.git_line = Some(line)
+                app.pending_cmd = M_DIFF
+            }
+            let kind = mk & git.MARK_KIND_MASK
+            if kind == git.MARK_ADDED {
+                gfx.rect(r, bar_x, y, bar_w, m.line, add_c)
+            } else if kind == git.MARK_MODIFIED {
+                gfx.rect(r, bar_x, y, bar_w, m.line, mod_c)
+            }
+            if (mk & git.MARK_DEL_TOP) != 0 && row.s == row.ls {
+                gfx.triangle(r, bar_x, y - tri_h * 0.5, bar_x + tri_w, y, bar_x, y + tri_h * 0.5, del_c)
+            }
+            if (mk & git.MARK_DEL_BOT) != 0 && row.e == row.le {
+                let yb = y + m.line
+                gfx.triangle(r, bar_x, yb - tri_h * 0.5, bar_x + tri_w, yb, bar_x, yb + tri_h * 0.5, del_c)
+            }
+        }
+        match editor.row_next(&g, text, st, &row) {
+            Some(q) => {
+                if q.ls != row.ls {
+                    line += editor.newlines(&text[row.le..q.ls])
+                }
+                row = q
+            }
+            None => break,
+        }
+        y += m.line
+    }
+    gfx.pop_clip(r)
+}

@@ -77,6 +77,7 @@ static const char usage_opts[] =
 	"  --host NAME     target host (e.g. linux-aarch64; native: this machine)\n"
 	"                  (test: --until is each test's wall-clock limit, default 10s;\n"
 	"                  bench: each run's, default 60s)\n"
+	"  --filter NAME   test: run only tests whose name exactly matches NAME\n"
 	"  --runs N        bench: runs (default: [bench] runs or 5)\n"
 	"  --diff          bench: compare medians\n"
 	"  --check-regression PCT  bench: gate against last run (5+ runs)\n"
@@ -108,6 +109,7 @@ static const char usage_opts[] =
 	"  --layout        check: print struct and enum layouts\n"
 	"  --roots         check: print root summaries and instances\n"
 	"  --comptime      check: print every constant and comptime value\n"
+	"  --pins          check: print pin assignments and unclaimed pins\n"
 	"  --manifest      check, sim: print the target's device table\n"
 	"  --logs          check: print the log table of the program's log calls\n"
 	"  --programs      check: print each program block's header and sequence AST\n"
@@ -130,10 +132,6 @@ static const char usage_opts[] =
 	"  --stacks        size: each data stack, proven or checked, and its arrays\n"
 	"  --unsafe        size: every extern \"C\" declaration, callback, pointer that\n"
 	"                  crosses and linked C object (docs/toolchain.md)\n"
-	"  --accel         size: what each accelerated trait resolved to, and its bytes\n"
-	"  --mpu           size: the guards' region table and the MPU's registers\n"
-	"  --driver NAME   size: build a driver's examples for each part of its [size]\n"
-	"                  table and check its bytes against the budget\n"
 	;
 
 // And the simulator's, the builder's and the flasher's.
@@ -197,8 +195,12 @@ static const char usage_opts2[] =
 	"  -h, --help      show this help\n"
 	"  --version       show version\n";
 
-/* Options for doc, clean and fuse. */
+/* More size options, then doc, clean and fuse. */
 static const char usage_opts3[] =
+	"  --accel         size: what each accelerated trait resolved to, and its bytes\n"
+	"  --mpu           size: the guards' region table and the MPU's registers\n"
+	"  --driver NAME   size: build a driver's examples for each part of its [size]\n"
+	"                  table and check its bytes against the budget\n"
 	"  --format F      doc: html (default) or md (also selected by -o FILE.md)\n"
 	"  --private       doc: include private declarations and fields\n"
 	"  --prune         clean: remove only what the cache's size and age limits\n"
@@ -597,6 +599,12 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->roots = 1;
 			} else if (strcmp(a, "--comptime") == 0) {
 				o->comptime = 1;
+			} else if (strcmp(a, "--pins") == 0) {
+				o->pins = 1;
+			} else if (strcmp(a, "--filter") == 0) {
+				if (i + 1 >= argc || !argv[i + 1][0])
+					return bad_usage("missing argument for option", a);
+				o->test_filter = argv[++i];
 			} else if (strcmp(a, "--manifest") == 0) {
 				o->manifest = 1;
 			} else if (strcmp(a, "--logs") == 0) {
@@ -722,6 +730,10 @@ static int parse_args(int argc, char **argv, struct opts *o)
 		usage(stderr);
 		return EXIT_USAGE;
 	}
+	if (o->test_filter && o->cmd != CMD_TEST)
+		return bad_usage("option only for test", "--filter");
+	if (o->pins && o->cmd != CMD_CHECK)
+		return bad_usage("option only for check", "--pins");
 	return -1;
 }
 

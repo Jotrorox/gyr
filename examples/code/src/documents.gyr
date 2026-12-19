@@ -1,0 +1,901 @@
+use fmt
+use os.clock
+use os.env
+use os.file
+use os.process
+use win
+use gui
+use gui.{editor}
+use config
+use commands.{M_BACK, M_FORWARD, M_EXPAND_SELECTION, M_OTHER_PANE}
+use files
+use files.Node
+use lsp
+use navigation
+use syntax
+use tabs
+use tabs.Tab
+use themes
+use workspace
+
+// Persistent preferences, open tabs metadata, and per-tab editor states.
+struct Docs {
+    headless: bool,
+    jumps: navigation.History,
+    selection: navigation.Selection,
+    tabs: tabs.List,
+    st: [editor.State; 16],
+    st2: [editor.State; 16],
+    prefs: config.Prefs,
+}
+
+fn new_docs() -> Docs {
+    Docs {
+        headless: false,
+        jumps: navigation.history(),
+        selection: navigation.selection(),
+        tabs: tabs.list(),
+        st: [editor.EMPTY; 16],
+        st2: [editor.EMPTY; 16],
+        prefs: config.default_prefs(),
+    }
+}
+
+// ---- preferences & session persistence ----------------------------------------------
+
+fn save_prefs_now(app: &App, docs: &mut Docs) {
+    if docs.headless { return }
+    config.set_theme_slug(&mut docs.prefs, themes.slug(app.theme_id))
+    docs.prefs.line_numbers = app.line_numbers
+    docs.prefs.word_wrap = app.word_wrap
+    docs.prefs.sticky_headers = app.sticky
+    docs.prefs.inlay_hints = app.lsp.show_hints
+    docs.prefs.semantic_tokens = app.lsp.semantic
+    docs.prefs.tab_width = app.tab_width
+    docs.prefs.zoom = app.zoom
+    docs.prefs.term_zoom = app.term_zoom
+    docs.prefs.auto_close = app.auto_close
+    docs.prefs.format_on_save = app.format_on_save
+    let _ = config.save_prefs(&docs.prefs)
+}
+
+fn record_recent_file(app: &mut App, docs: &mut Docs, path: &[u8]) {
+    if path.len() == 0 {
+        return
+    }
+    config.record_recent(&mut docs.prefs, path)
+    app.recent_gen += 1
+    save_prefs_now(app, docs)
+}
+
+fn save_session_now(app: &App, docs: &Docs, st: &editor.State) {
+    if docs.headless { return }
+    var sess = config.empty_session()
+    config.set_session_root(&mut sess, &app.root[0..app.root.len()])
+    sess.sidebar = app.sidebar
+    sess.split_view = app.split_view
+    var saved_active: usize = 0
+    for i in 0..docs.tabs.len {
+        let p = if i == app.active_tab {
+            &app.path[0..app.path.len()]
+        } else {
+            tabs.path_of(&docs.tabs.items[i])
+        }
+        if p.len() == 0 {
+            continue
+        }
+        if i == app.active_tab {
+            saved_active = sess.tabs_len
+            config.add_session_tab(&mut sess, p, st.caret, st.scroll_y as i32)
+        } else {
+            config.add_session_tab(&mut sess, p, docs.st[i].caret, docs.st[i].scroll_y as i32)
+        }
+    }
+    sess.active_tab = saved_active
+    let _ = config.save_session(&sess)
+}
+
+// ---- tabs ---------------------------------------------------------------------------
+
+fn copy_editor_state(dst: &mut editor.State, src: &editor.State) {
+    gui.editor_copy_state(dst, src)
+}
+
+fn sync_active_to_tab(app: &App, docs: &mut Docs, st: &editor.State, st2: &editor.State) {
+    if app.active_tab >= docs.tabs.len {
+        return
+    }
+    let idx = app.active_tab
+    tabs.set_path(&mut docs.tabs.items[idx], &app.path[0..app.path.len()])
+    docs.tabs.items[idx].lang = app.lang
+    docs.tabs.items[idx].dirty = app.dirty
+    if app.dirty {
+        docs.tabs.items[idx].preview = false
+    }
+    docs.tabs.items[idx].cur = app.cur
+    docs.tabs.items[idx].disk_known = app.disk_known
+    docs.tabs.items[idx].disk_mtime = app.disk_mtime
+    docs.tabs.items[idx].disk_size = app.disk_size
+    copy_editor_state(&mut docs.st[idx], st)
+    copy_editor_state(&mut docs.st2[idx], st2)
+}
+
+fn sync_tab_to_active(app: &mut App, docs: &Docs, st: &mut editor.State, st2: &mut editor.State) {
+    if app.active_tab >= docs.tabs.len {
+        return
+    }
+    let idx = app.active_tab
+    copy_to(&mut app.path, tabs.path_of(&docs.tabs.items[idx]))
+    app.lang = docs.tabs.items[idx].lang
+    app.dirty = docs.tabs.items[idx].dirty
+    app.cur = docs.tabs.items[idx].cur
+    app.disk_known = docs.tabs.items[idx].disk_known
+    app.disk_mtime = docs.tabs.items[idx].disk_mtime
+    app.disk_size = docs.tabs.items[idx].disk_size
+    copy_editor_state(st, &docs.st[idx])
+    copy_editor_state(st2, &docs.st2[idx])
+    app.text_gen += 1
+    app.counted_sel = 0xFFFF_FFFF_FFFF_FFFF
+    app.title_set = false
+    close_popups(app)
+}
+
+fn current_place(app: &App, docs: &Docs, st: &editor.State, st2: &editor.State) -> navigation.Place {
+    let id = docs.tabs.items[app.active_tab].untitled_id
+    let s = if app.split_view && app.active_pane == 1 { st2 } else { st }
+    navigation.place(&app.path[0..app.path.len()], id, s.anchor, s.caret)
+}
+
+fn boundary(text: &[u8], at: usize) -> usize {
+    var p = at.min(text.len())
+    while p > 0 && p < text.len() && text[p] & 0xC0 == 0x80 {
+        p -= 1
+    }
+    p
+}
+
+fn navigation_command(
+    ui: &mut gui.Ui,
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &mut [Node],
+    names: &[u8],
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    id: u32,
+) {
+    if id == M_OTHER_PANE {
+        if app.split_view {
+            if app.other_tab != app.active_tab {
+                let idx = app.other_tab
+                let _ = switch_tab(app, docs, tab_store, text, st, st2, idx)
+            } else {
+                app.active_pane = 1 - app.active_pane
+            }
+            app.focus_editor = true
+        } else {
+            say(app, "open a split editor first")
+        }
+        return
+    }
+    var a: usize = 0
+    var b: usize = 0
+    if id == M_BACK || id == M_FORWARD {
+        let back = id == M_BACK
+        let dest = match navigation.target(&docs.jumps, back) {
+            Some(p) => p,
+            None => {
+                say(app, "no more locations")
+                return
+            }
+        }
+        let here = current_place(app, docs, st, st2)
+        var found = false
+        for i in 0..docs.tabs.len {
+            if docs.tabs.items[i].untitled_id == dest.id {
+                let _ = switch_tab(app, docs, tab_store, text, st, st2, i)
+                found = true
+                break
+            }
+        }
+        if !found && (dest.path.len() == 0 || !open_file_in_tab(app, docs, nodes, names, tab_store, text, st, st2, &dest.path[0..dest.path.len()])) {
+            // Skip a removed file, so an unavailable jump never blocks the stack.
+            if back {
+                let _ = docs.jumps.back.pop()
+            } else {
+                let _ = docs.jumps.forward.pop()
+            }
+            say(app, "skipped an unavailable location")
+            return
+        }
+        navigation.commit(&mut docs.jumps, back, here)
+        a = boundary(text, dest.anchor)
+        b = boundary(text, dest.caret)
+    } else {
+        let s = if app.split_view && app.active_pane == 1 { st2 } else { st }
+        let (lo, hi) = navigation.resize_selection(&mut docs.selection, text, app.text_gen, s.anchor, s.caret, id == M_EXPAND_SELECTION)
+        a = lo
+        b = hi
+    }
+    let use2 = app.split_view && app.active_pane == 1
+    let s = if use2 { st2 } else { st }
+    gui.editor_single(s)
+    s.anchor = a
+    s.caret = b
+    s.col = 0
+    s.run = editor.RUN_NONE
+    gui.editor_reveal(ui, if use2 { app.ed2 } else { app.ed }, text, s)
+    app.focus_editor = true
+}
+
+// When switching to the tab already visible on the other side, swap the
+// active and parked roles while keeping each document in its physical pane.
+fn choose_tab(app: &mut App, idx: usize) {
+    if app.split_view {
+        if app.other_tab == app.active_tab {
+            app.right_active = app.active_pane == 1
+        } else if idx == app.other_tab {
+            app.other_tab = app.active_tab
+            app.right_active = !app.right_active
+        }
+        app.active_pane = 0
+    }
+    app.active_tab = idx
+}
+
+fn move_state(arr: &mut [editor.State; 16], src: usize, dest: usize) {
+    var tmp = gui.editor_state()
+    copy_editor_state(&mut tmp, &arr[src])
+    var i = src
+    while i != dest {
+        let next = if i < dest { i + 1 } else { i - 1 }
+        arr[i] = arr[next]
+        i = next
+    }
+    copy_editor_state(&mut arr[dest], &tmp)
+}
+
+fn switch_tab(
+    app: &mut App,
+    docs: &mut Docs,
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    new_idx: usize,
+) -> bool {
+    if new_idx >= docs.tabs.len || new_idx == app.active_tab {
+        return false
+    }
+    sync_active_to_tab(app, docs, st, st2)
+    if !tabs.switch_to(&mut docs.tabs, tab_store, app.active_tab, new_idx, text) {
+        return false
+    }
+    choose_tab(app, new_idx)
+    sync_tab_to_active(app, docs, st, st2)
+    clamp_state(st, text)
+    clamp_state(st2, text)
+    if app.cur != NO_NODE {
+        app.reveal = true
+    }
+    app.focus_editor = true
+    save_session_now(app, docs, st)
+    // the file may have changed on disk while the tab was in the background
+    let _ = check_disk(app, text, st, st2, false)
+    reload_git_base(app, text)
+    true
+}
+
+fn new_tab(
+    app: &mut App,
+    docs: &mut Docs,
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+) -> bool {
+    sync_active_to_tab(app, docs, st, st2)
+    let idx = match tabs.add(&mut docs.tabs, syntax.GYR, app.next_untitled) {
+        Some(i) => i,
+        None => {
+            say(app, "tab limit reached (max {})", tabs.MAX)
+            return false
+        }
+    }
+    app.next_untitled += 1
+    tabs.park(&mut docs.tabs, tab_store, app.active_tab, text)
+    text.clear()
+    choose_tab(app, idx)
+    gui.editor_reset(st, text)
+    st.caret = 0
+    st.anchor = 0
+    gui.editor_reset(st2, text)
+    st2.caret = 0
+    st2.anchor = 0
+    copy_editor_state(&mut docs.st[idx], st)
+    copy_editor_state(&mut docs.st2[idx], st2)
+    sync_tab_to_active(app, docs, st, st2)
+    reload_git_base(app, text)
+    app.focus_editor = true
+    say(app, "new tab")
+    true
+}
+
+fn remove_state_at(arr: &mut [editor.State; 16], len: usize, idx: usize) {
+    var i = idx
+    while i + 1 < len {
+        arr[i] = arr[i + 1]
+        i += 1
+    }
+}
+
+fn close_tab(
+    app: &mut App,
+    docs: &mut Docs,
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    idx: usize,
+) -> bool {
+    if idx >= docs.tabs.len {
+        return false
+    }
+    sync_active_to_tab(app, docs, st, st2)
+    if docs.tabs.items[idx].dirty {
+        var msg: [u8; 160] = [0; 160]
+        var nb: [u8; ..256] = []
+        let p = tabs.path_of(&docs.tabs.items[idx])
+        if p.len() > 0 {
+            copy_to(&mut nb, base_name(p))
+        } else {
+            copy_to(&mut nb, "untitled")
+        }
+        let n = fmt.write(&mut msg, "Discard unsaved changes in {} and close tab?", &nb[0..nb.len()]).unwrap_or(0)
+        if !win.confirm("Unsaved changes", &msg[0..n], "Discard", "Cancel") {
+            return false
+        }
+    }
+    if docs.tabs.len == 1 {
+        new_file(app, text, st, st2)
+        docs.tabs.items[0] = tabs.empty(syntax.GYR, app.next_untitled)
+        app.next_untitled += 1
+        copy_editor_state(&mut docs.st[0], st)
+        copy_editor_state(&mut docs.st2[0], st2)
+        app.active_tab = 0
+        sync_tab_to_active(app, docs, st, st2)
+        save_session_now(app, docs, st)
+        return true
+    }
+    let old_len = docs.tabs.len
+    match tabs.remove(&mut docs.tabs, tab_store, app.active_tab, idx, text) {
+        Some(next_active) => {
+            remove_state_at(&mut docs.st, old_len, idx)
+            remove_state_at(&mut docs.st2, old_len, idx)
+            if app.split_view {
+                if app.other_tab == idx {
+                    app.other_tab = next_active
+                } else if app.other_tab > idx {
+                    app.other_tab -= 1
+                }
+                app.active_pane = 0
+                if app.other_tab == next_active && docs.tabs.len > 1 {
+                    app.other_tab = (next_active + 1) % docs.tabs.len
+                }
+            }
+            app.active_tab = next_active
+            sync_tab_to_active(app, docs, st, st2)
+            clamp_state(st, text)
+            clamp_state(st2, text)
+            reload_git_base(app, text)
+            app.focus_editor = true
+            save_session_now(app, docs, st)
+            true
+        }
+        None => false,
+    }
+}
+
+// Formats a tab's label into `out` and returns its byte length.
+fn tab_label(t: &Tab, active_path: &[u8], is_active: bool, out: &mut [u8]) -> usize {
+    let p = if is_active { active_path } else { tabs.path_of(t) }
+    if p.len() > 0 {
+        let nm = base_name(p)
+        let k = nm.len().min(out.len())
+        for i in 0..k {
+            out[i] = nm[i]
+        }
+        return k
+    }
+    if t.untitled_id <= 1 {
+        fmt.write(out, "untitled").unwrap_or(0)
+    } else {
+        fmt.write(out, "untitled {}", t.untitled_id).unwrap_or(0)
+    }
+}
+
+// ---- formatting ---------------------------------------------------------------------
+
+fn find_clang_format(out: &mut [u8; ..1024]) -> bool {
+    out.clear()
+    var buf: [u8; 4096] = [0; 4096]
+    if let Some(n) = env.get("CLANG_FORMAT", &mut buf) {
+        if n > 0 && n <= buf.len() && file.is_file(&buf[0..n]) {
+            copy_to(out, &buf[0..n])
+            return true
+        }
+    }
+    if lsp.on_path("clang-format", out) {
+        return true
+    }
+    for place in CLANG_FORMAT_PLACES {
+        if file.is_file(place) {
+            copy_to(out, place)
+            return true
+        }
+    }
+    false
+}
+
+fn find_formatter(app: &App, lang: u8, out: &mut [u8; ..1024]) -> bool {
+    if lang == syntax.GYR {
+        if lsp.find("gyr", out) {
+            return true
+        }
+        if eq_bytes(&app.lsp.name[0..app.lsp.name.len()], "gyr") && app.lsp.exe.len() > 0 && file.is_file(&app.lsp.exe[0..app.lsp.exe.len()]) {
+            copy_to(out, &app.lsp.exe[0..app.lsp.exe.len()])
+            return true
+        }
+        return false
+    }
+    if lang == syntax.C {
+        return find_clang_format(out)
+    }
+    false
+}
+
+// Computes (0-based line, byte offset inside that line) for `at` in `text`.
+fn line_col_bytes(text: &[u8], at: usize) -> (u32, usize) {
+    let lim = at.min(text.len())
+    var line: u32 = 0
+    var ls: usize = 0
+    for i in 0..lim {
+        if text[i] == b'\n' {
+            line += 1
+            ls = i + 1
+        }
+    }
+    (line, lim - ls)
+}
+
+// Restores an offset from (line, byte col) clamped to the target line's end.
+fn offset_of_line_col(text: &[u8], want_line: u32, want_col: usize) -> usize {
+    var line: u32 = 0
+    var i: usize = 0
+    while line < want_line && i < text.len() {
+        if text[i] == b'\n' {
+            line += 1
+        }
+        i += 1
+    }
+    let le = editor.line_end(text, i)
+    var pos = (i + want_col).min(le)
+    while pos > i && pos < text.len() && (text[pos] & 0xC0) == 0x80 {
+        pos -= 1
+    }
+    pos
+}
+
+// The folder for temporary files: $TMPDIR, else $TEMP or $TMP (Windows),
+// else /tmp; without a trailing slash.
+fn temp_dir(out: &mut [u8; ..1024]) {
+    out.clear()
+    var buf: [u8; 1024] = [0; 1024]
+    for key in ["TMPDIR", "TEMP", "TMP"] {
+        if let Some(n) = env.get(key, &mut buf) {
+            if n > 0 && n <= buf.len() && file.is_dir(&buf[0..n]) {
+                var e = n
+                while e > 1 && (buf[e - 1] == b'/' || buf[e - 1] == b'\\') {
+                    e -= 1
+                }
+                copy_to(out, &buf[0..e])
+                return
+            }
+        }
+    }
+    copy_to(out, "/tmp")
+}
+
+// Runs the language's formatter on `text`.
+// Returns: 0 = no formatter, 1 = formatted (changed), 2 = already formatted, 3 = failed.
+fn format_text(app: &App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, assume_path: &[u8]) -> u8 {
+    var exe: [u8; ..1024] = []
+    if !find_formatter(app, app.lang, &mut exe) {
+        return 0
+    }
+    // Write buffer to a unique temporary file so we never touch the real file
+    // if formatting fails (e.g. due to a syntax error).
+    var tmp_dir: [u8; ..1024] = []
+    temp_dir(&mut tmp_dir)
+    var tmp_path: [u8; 1100] = [0; 1100]
+    let ext = if app.lang == syntax.GYR { "gyr" } else { "c" }
+    let tn = fmt.write(&mut tmp_path, "{}/gyr-code-fmt-{}.{}", &tmp_dir[0..tmp_dir.len()], clock.monotonic_ns(), ext).unwrap_or(0)
+    if tn == 0 {
+        return 3
+    }
+    let tp = &tmp_path[0..tn]
+    if let Err(_) = file.write_all(tp, text) {
+        return 3
+    }
+    var cmd = process.command(&exe[0..exe.len()])
+    if app.lang == syntax.GYR {
+        process.arg(&mut cmd, "fmt")
+        process.arg(&mut cmd, tp)
+        process.arg(&mut cmd, "-o")
+        process.arg(&mut cmd, "-")
+    } else {
+        if assume_path.len() > 0 {
+            var flag: [u8; ..1060] = []
+            copy_to(&mut flag, "--assume-filename=")
+            for c in assume_path {
+                if flag.len() < 1060 {
+                    let _ = flag.push(c)
+                }
+            }
+            process.arg(&mut cmd, &flag[0..flag.len()])
+        }
+        process.arg(&mut cmd, tp)
+    }
+    var formatted: [u8; >..<] = []
+    let res = process.output(&mut cmd, &mut formatted)
+    let _ = file.remove(tp)
+    match res {
+        Ok(status) => {
+            if !process.success(&status) {
+                return 3
+            }
+        }
+        Err(_) => return 3,
+    }
+    if formatted.len() == 0 && text.len() > 0 {
+        return 3
+    }
+    if eq_bytes(&formatted[0..formatted.len()], &text[0..text.len()]) {
+        return 2
+    }
+    replace_all_keeping_carets(text, st, st2, &formatted[0..formatted.len()])
+    1
+}
+
+// The whole text replaced by `fresh`, as one edit undo takes back, each
+// pane's caret and scroll kept at their line and column.
+fn replace_all_keeping_carets(text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, fresh: &[u8]) {
+    let (l1, c1) = line_col_bytes(text, st.caret)
+    let (l2, c2) = line_col_bytes(text, st2.caret)
+    let sy1 = st.scroll_y
+    let sy2 = st2.scroll_y
+    let _ = editor.replace(text, st, 0, text.len(), fresh, editor.RUN_NONE)
+    let p1 = offset_of_line_col(text, l1, c1)
+    st.caret = p1
+    st.anchor = p1
+    st.scroll_y = sy1
+    st.top = 0
+    st.top_line = 0
+    let p2 = offset_of_line_col(text, l2, c2)
+    st2.caret = p2
+    st2.anchor = p2
+    st2.scroll_y = sy2
+    st2.top = 0
+    st2.top_line = 0
+    gui.editor_single(st2)
+    st2.nfolds = 0
+    clamp_state(st, text)
+    clamp_state(st2, text)
+}
+
+// ---- the file -----------------------------------------------------------------------
+
+// The active file's stamp on disk taken as the one the text agrees with
+// (after it was read or written).
+fn note_disk(app: &mut App) {
+    match file.stamp(&app.path[0..app.path.len()]) {
+        Ok(s) => {
+            app.disk_known = true
+            app.disk_mtime = s.mtime
+            app.disk_size = s.size
+        }
+        Err(_) => {
+            app.disk_known = false
+        }
+    }
+}
+
+// Whether something other than this editor changed the active file on
+// disk since the text was read or written: a file with unsaved changes
+// asks to reload it or keep the text ("keep" then takes the file's new
+// stamp, so the next save writes over it without asking again), and one
+// without reloads it. A file that is gone leaves the text as unsaved
+// changes. `saving`: a save is about to write the text (what Keep Mine
+// then does). False when the text was reloaded from the file (a save
+// then has nothing to write).
+fn check_disk(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, saving: bool) -> bool {
+    if !app.disk_known || app.path.len() == 0 {
+        return true
+    }
+    var path: [u8; ..1024] = []
+    copy_to(&mut path, &app.path[0..app.path.len()])
+    let p = &path[0..path.len()]
+    let now = match file.stamp(p) {
+        Ok(s) => s,
+        Err(_) => {
+            app.disk_known = false
+            app.dirty = true
+            say(app, "{} was deleted or moved on disk: saving writes it again", base_name(p))
+            return true
+        }
+    }
+    if now.mtime == app.disk_mtime && now.size == app.disk_size {
+        return true
+    }
+    if app.dirty {
+        var msg: [u8; 1400] = [0; 1400]
+        let then = if saving { "Keep Mine saves your version over it." } else { "Keep Mine leaves the file as it is until you save." }
+        let n = fmt.write(&mut msg, "{} changed on disk since it was opened or saved here. Reload loses your unsaved changes; {}", base_name(p), then).unwrap_or(0)
+        if !win.confirm("File changed on disk", &msg[0..n], "Reload", "Keep Mine") {
+            app.disk_mtime = now.mtime
+            app.disk_size = now.size
+            return true
+        }
+    }
+    reload(app, text, st, st2)
+    false
+}
+
+// The text replaced by the active file as it is on disk, as an edit undo
+// takes back, the carets kept where they were.
+fn reload(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State) {
+    var fresh: [u8; >..<] = []
+    match file.read_to(&app.path[0..app.path.len()], &mut fresh) {
+        Ok(_) => {}
+        Err(_) => {
+            // asked again only after the next read or write
+            app.disk_known = false
+            say(app, "cannot read {}", &app.path[0..app.path.len()])
+            return
+        }
+    }
+    if !eq_bytes(&fresh[0..fresh.len()], &text[0..text.len()]) {
+        replace_all_keeping_carets(text, st, st2, &fresh[0..fresh.len()])
+        app.text_gen += 1
+    }
+    app.dirty = false
+    note_disk(app)
+    app.git_dirty = true
+    say(app, "reloaded {}: it changed on disk", base_name(&app.path[0..app.path.len()]))
+}
+
+// The text replaced by the file at `path`: false (and the text as it
+// was) when it cannot be read.
+fn load(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State, path: &[u8]) -> bool {
+    if !file.is_file(path) {
+        say(app, "cannot open {}: not a file", path)
+        return false
+    }
+    let t0 = clock.monotonic_us()
+    text.clear()
+    match file.read_to(path, text) {
+        Ok(_) => {}
+        Err(_) => {
+            text.clear()
+            say(app, "cannot read {}", path)
+        }
+    }
+    gui.editor_reset(st, text)
+    st.caret = 0
+    st.anchor = 0
+    gui.editor_reset(st2, text)
+    st2.caret = 0
+    st2.anchor = 0
+    // absolute, as the language server's URIs are
+    abs_path(&mut app.path, path)
+    app.lang = syntax.lang_of(path)
+    close_popups(app)
+    app.dirty = false
+    note_disk(app)
+    app.text_gen += 1
+    app.title_set = false
+    app.focus_editor = true
+    reload_git_base(app, text)
+    let lines = editor.count_lines(text)
+    say(app, "opened {} lines, {} bytes in {} us", lines, text.len(), clock.monotonic_us() - t0)
+    true
+}
+
+// Opens `raw_path` in a tab: switches to it if already open, reuses an empty
+// untouched tab, or opens a new tab.
+fn open_file_in_tab(
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &mut [Node],
+    names: &[u8],
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    raw_path: &[u8],
+) -> bool {
+    var full: [u8; ..1024] = []
+    abs_path(&mut full, raw_path)
+    let fp = &full[0..full.len()]
+    sync_active_to_tab(app, docs, st, st2)
+    if let Some(existing) = tabs.find_path(&docs.tabs, fp) {
+        let _ = switch_tab(app, docs, tab_store, text, st, st2, existing)
+        sync_cur(app, nodes, names)
+        record_recent_file(app, docs, fp)
+        app.focus_editor = true
+        return true
+    }
+    if !file.is_file(fp) {
+        say(app, "cannot open {}: not a file", fp)
+        return false
+    }
+    let reuse = app.active_tab < docs.tabs.len && tabs.is_reusable_empty(&docs.tabs.items[app.active_tab], text.len())
+    if !reuse {
+        if !new_tab(app, docs, tab_store, text, st, st2) {
+            return false
+        }
+    }
+    if !load(app, text, st, st2, fp) {
+        return false
+    }
+    docs.tabs.items[app.active_tab].welcome = false
+    sync_cur(app, nodes, names)
+    sync_active_to_tab(app, docs, st, st2)
+    record_recent_file(app, docs, fp)
+    save_session_now(app, docs, st)
+    true
+}
+
+fn open_node(
+    app: &mut App,
+    docs: &mut Docs,
+    nodes: &mut [Node],
+    names: &[u8],
+    tab_store: &mut [u8; >..<],
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    idx: usize,
+) -> bool {
+    if idx >= nodes.len() || nodes[idx].dir {
+        return false
+    }
+    var full: [u8; ..1024] = []
+    join_path(&mut full, &app.root[0..app.root.len()], files.path_of(names, &nodes[idx]))
+    let ok = open_file_in_tab(app, docs, nodes, names, tab_store, text, st, st2, &full[0..full.len()])
+    if ok {
+        app.cur = idx as u32
+        app.reveal = true
+        record_recent(app, idx as u32)
+        app.quick_gen += 1
+    }
+    ok
+}
+
+// The text written to the file's path (optionally formatted first when
+// `format_on_save` is enabled), or to one the save panel asks for.
+fn save(
+    app: &mut App,
+    docs: &mut Docs,
+    text: &mut [u8; >..<],
+    st: &mut editor.State,
+    st2: &mut editor.State,
+    ask: bool,
+) {
+    var path_changed = false
+    var path_copy: [u8; ..1024] = []
+    copy_to(&mut path_copy, &app.path)
+    let old_lang = app.lang
+    if ask || app.path.len() == 0 {
+        var buf: [u8; PATH_MAX] = [0; PATH_MAX]
+        var nb: [u8; ..1024] = []
+        copy_to(&mut nb, base_name(&app.path[0..app.path.len()]))
+        if nb.len() == 0 {
+            copy_to(&mut nb, "untitled.gyr")
+        }
+        let name = &nb[0..nb.len()]
+        let n = win.save_file_dialog("Save As", name, &mut buf)
+        if n == 0 {
+            return
+        }
+        abs_path(&mut path_copy, &buf[0..n])
+        if let Some(i) = tabs.find_path(&docs.tabs, &path_copy) {
+            if i != app.active_tab {
+                say(app, "destination is open in another tab")
+                return
+            }
+        }
+        path_changed = !eq_bytes(&path_copy, &app.path)
+        app.lang = syntax.lang_of(&path_copy)
+    }
+    if !path_changed && !check_disk(app, text, st, st2, true) { return }
+    let path = &path_copy[0..path_copy.len()]
+
+    var fmt_res: u8 = 0
+    if app.format_on_save {
+        fmt_res = format_text(app, text, st, st2, path)
+        if fmt_res == 1 {
+            app.text_gen += 1
+        }
+    }
+    if workspace.save(path, text) {
+        copy_to(&mut app.path, path)
+        app.title_set = false
+        app.dirty = false
+        note_disk(app)
+        app.lsp_saved = true
+        app.git_dirty = true
+        if app.active_tab < docs.tabs.len {
+            docs.tabs.items[app.active_tab].welcome = false
+        }
+        sync_active_to_tab(app, docs, st, st2)
+        if path_changed {
+            record_recent_file(app, docs, path)
+            save_session_now(app, docs, st)
+        }
+        if fmt_res == 1 {
+            say(app, "formatted & saved {} bytes to {}", text.len(), base_name(path))
+        } else if fmt_res == 3 {
+            say(app, "saved {} bytes to {} (format skipped)", text.len(), base_name(path))
+        } else {
+            say(app, "saved {} bytes to {}", text.len(), base_name(path))
+        }
+    } else {
+        app.lang = old_lang
+        if fmt_res == 1 { app.dirty = true }
+        say(app, "cannot write {}", path)
+    }
+}
+
+// An empty text, with no path.
+fn new_file(app: &mut App, text: &mut [u8; >..<], st: &mut editor.State, st2: &mut editor.State) {
+    text.clear()
+    gui.editor_reset(st, text)
+    st.caret = 0
+    st.anchor = 0
+    gui.editor_reset(st2, text)
+    st2.caret = 0
+    st2.anchor = 0
+    app.path.clear()
+    app.lang = syntax.GYR
+    app.dirty = false
+    app.disk_known = false
+    app.text_gen += 1
+    app.title_set = false
+    app.focus_editor = true
+    close_popups(app)
+    reload_git_base(app, text)
+    say(app, "new file")
+}
+
+// Whether unsaved changes across all tabs may be dropped when quitting.
+fn may_quit(app: &App, docs: &Docs) -> bool {
+    var dirty_n: usize = 0
+    for i in 0..docs.tabs.len {
+        let d = if i == app.active_tab { app.dirty } else { docs.tabs.items[i].dirty }
+        if d {
+            dirty_n += 1
+        }
+    }
+    if dirty_n == 0 {
+        return true
+    }
+    if dirty_n == 1 {
+        return win.confirm("Unsaved changes", "Discard your changes and quit?", "Discard", "Cancel")
+    }
+    var msg: [u8; 128] = [0; 128]
+    let n = fmt.write(&mut msg, "You have {} unsaved files. Discard changes and quit?", dirty_n).unwrap_or(0)
+    win.confirm("Unsaved changes", &msg[0..n], "Discard", "Cancel")
+}

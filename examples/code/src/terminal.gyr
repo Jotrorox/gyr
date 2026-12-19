@@ -1,0 +1,434 @@
+use win
+use win.{Key}
+use gfx
+use gui
+use gui.{input, layout, theme}
+use pty
+use term
+use themes
+
+// ---- integrated terminal (src/term + src/pty) ---------------------------------------
+
+fn term_font_size(ui: &gui.Ui, app: &App) -> f32 {
+    let base = (ui.theme.font_size * 0.92).max(10.0)
+    (base * (1.0 + app.term_zoom as f32 * 0.1)).round().max(6.0)
+}
+
+fn term_start(app: &mut App, ui: &gui.Ui) {
+    term_stop(app)
+    let fsz = term_font_size(ui, app)
+    let m = layout.mono_of(&ui.tree, fsz, 8)
+    let pad_x = (8.0 * ui.tree.scale).round()
+    let pad_y = (4.0 * ui.tree.scale).round()
+    var cols: usize = 80
+    var rows: usize = 16
+    if app.term_view_w > pad_x * 2.0 && m.cell > 0.0 {
+        cols = ((app.term_view_w - pad_x * 2.0) / m.cell).floor().max(20.0) as usize
+    }
+    if app.term_view_h > pad_y * 2.0 && m.line > 0.0 {
+        rows = ((app.term_view_h - pad_y * 2.0) / m.line).floor().max(4.0) as usize
+    }
+    var cwd: [u8; ..1024] = []
+    if app.root.len() > 0 {
+        copy_to(&mut cwd, &app.root[0..app.root.len()])
+    } else if app.path.len() > 0 {
+        copy_to(&mut cwd, dir_name(&app.path[0..app.path.len()]))
+    }
+    term.begin_session(app.term, cols, rows)
+    match pty.pty_spawn(&cwd[0..cwd.len()], app.term.cols as u16, app.term.rows as u16) {
+        Some(h) => {
+            app.term_pty = h
+            app.term.running = true
+        }
+        None => {
+            app.term.running = false
+            app.term.exited = true
+            term.feed(app.term, "Could not start shell.\r\n")
+        }
+    }
+}
+
+fn term_stop(app: &mut App) {
+    pty.pty_close(&mut app.term_pty)
+    app.term.running = false
+}
+
+fn term_ensure_started(app: &mut App, ui: &gui.Ui) {
+    if !app.term.running && !app.term.exited {
+        term_start(app, ui)
+    }
+}
+
+fn term_pump_now(app: &mut App) -> bool {
+    if !app.term.running || app.term_pty.rd < 0 {
+        return false
+    }
+    let res = term.pump(app.term, app.term_pty.rd, app.term_pty.wr)
+    if res == 2 {
+        let code = pty.pty_poll_exit(&mut app.term_pty).unwrap_or(0)
+        pty.pty_close(&mut app.term_pty)
+        term.mark_exited(app.term, code)
+        return true
+    }
+    res != 0
+}
+
+fn term_is_word(cp: u32) -> bool {
+    (cp >= b'a' as u32 && cp <= b'z' as u32) || (cp >= b'A' as u32 && cp <= b'Z' as u32) || (cp >= b'0' as u32 && cp <= b'9' as u32) || cp == b'_' as u32 || cp == b'-' as u32 || cp == b'.' as u32 || cp == b'/' as u32
+}
+
+fn term_mouse_and_resize(ui: &mut gui.Ui, app: &mut App) {
+    if app.panel != PANEL_TERMINAL || app.term_id == 0 {
+        return
+    }
+    let (bx, by, bw, bh) = gui.rect(ui, app.term_id)
+    if bw <= 0.0 || bh <= 0.0 {
+        return
+    }
+    app.term_view_w = bw
+    app.term_view_h = bh
+    let scale = ui.tree.scale
+    let pad_x = (8.0 * scale).round()
+    let pad_y = (4.0 * scale).round()
+    let fsz = term_font_size(ui, app)
+    let m = layout.mono_of(&ui.tree, fsz, 8)
+    if m.cell > 0.0 && m.line > 0.0 && bw > pad_x * 2.0 && bh > pad_y * 2.0 {
+        let nc = ((bw - pad_x * 2.0) / m.cell).floor().max(20.0) as usize
+        let nr = ((bh - pad_y * 2.0) / m.line).floor().max(4.0) as usize
+        if term.resize(app.term, nc, nr) && app.term.running {
+            pty.pty_resize(&app.term_pty, app.term.cols as u16, app.term.rows as u16)
+        }
+    }
+    let ox = bx + pad_x
+    let oy = by + pad_y
+    let in_box = ui.inp.x >= bx && ui.inp.x < bx + bw && ui.inp.y >= by && ui.inp.y < by + bh
+    let mouse_col = if m.cell > 0.0 { (((ui.inp.x - ox) / m.cell).floor().max(0.0) as usize).min(app.term.cols) } else { 0 }
+    let mouse_row = if m.line > 0.0 { (((ui.inp.y - oy) / m.line).floor().max(0.0) as usize).min(app.term.rows - 1) } else { 0 }
+    let abs_row = term.view_top_abs(app.term) + mouse_row
+
+    if ui.inp.pressed && ui.inp.pressed_id == app.term_id {
+        gui.set_focus(ui, app.term_id)
+        if ui.inp.clicks >= 2 && mouse_col < app.term.cols {
+            var lo = mouse_col
+            var hi = mouse_col + 1
+            if term_is_word(term.abs_cell(app.term, abs_row, mouse_col).ch) {
+                while lo > 0 && term_is_word(term.abs_cell(app.term, abs_row, lo - 1).ch) {
+                    lo -= 1
+                }
+                while hi < app.term.cols && term_is_word(term.abs_cell(app.term, abs_row, hi).ch) {
+                    hi += 1
+                }
+            }
+            app.term.sel_a_row = abs_row
+            app.term.sel_a_col = lo
+            app.term.sel_b_row = abs_row
+            app.term.sel_b_col = hi
+            app.term.sel_active = hi > lo
+            app.term.sel_dragging = false
+        } else {
+            app.term.sel_a_row = abs_row
+            app.term.sel_a_col = mouse_col
+            app.term.sel_b_row = abs_row
+            app.term.sel_b_col = mouse_col
+            app.term.sel_active = false
+            app.term.sel_dragging = true
+        }
+    }
+    if app.term.sel_dragging && ui.inp.down {
+        app.term.sel_b_row = abs_row
+        app.term.sel_b_col = mouse_col
+        app.term.sel_active = app.term.sel_a_row != app.term.sel_b_row || app.term.sel_a_col != app.term.sel_b_col
+    }
+    if ui.inp.released {
+        app.term.sel_dragging = false
+    }
+    if in_box && ui.inp.wheel_y != 0.0 && !ui.inp.wheel_taken {
+        let lines = (ui.inp.wheel_y / m.line.max(1.0)).round() as i32
+        let step = if lines != 0 { lines } else if ui.inp.wheel_y > 0.0 { 1 } else { -1 }
+        term.scroll_by(app.term, step)
+        ui.inp.wheel_taken = true
+    }
+}
+
+fn term_keys(ui: &mut gui.Ui, app: &mut App) {
+    if app.panel != PANEL_TERMINAL || app.term_id == 0 || gui.focus(ui) != app.term_id || app.bar != BAR_NONE || app.popup_menu != MENU_NONE || ui.inp.ops_len == 0 {
+        return
+    }
+    // Consume keyboard input when the terminal has focus.
+    var seq: [u8; ..32] = []
+    var drop_next_text = false
+    for k in 0..ui.inp.ops_len {
+        match ui.inp.ops[k] {
+            input.Op.Key { key, mods, .. } => {
+                drop_next_text = false
+                if mods.cmd {
+                    match key {
+                        Key.C => {
+                            if app.term.sel_active {
+                                var sel: [u8; >..<] = []
+                                term.selected_text(app.term, &mut sel)
+                                if sel.len() > 0 {
+                                    win.clipboard_set(&sel[0..sel.len()])
+                                }
+                                app.term.sel_active = false
+                            } else if win.CTRL_SHORTCUTS && !mods.shift && app.term.running {
+                                // Ctrl+C on Linux/Windows without selection sends SIGINT.
+                                let _ = term.write_fd(app.term_pty.wr, "\x03")
+                                app.term.scroll_off = 0
+                            }
+                            drop_next_text = true
+                        }
+                        Key.V => {
+                            if app.term.running {
+                                var clip: [u8; 65536] = [0; 65536]
+                                let cn = win.clipboard_get(&mut clip)
+                                if cn > 0 {
+                                    if app.term.bracketed_paste {
+                                        let _ = term.write_fd(app.term_pty.wr, "\x1b[200~")
+                                    }
+                                    let _ = term.write_fd(app.term_pty.wr, &clip[0..cn])
+                                    if app.term.bracketed_paste {
+                                        let _ = term.write_fd(app.term_pty.wr, "\x1b[201~")
+                                    }
+                                    app.term.scroll_off = 0
+                                    app.term.sel_active = false
+                                }
+                            }
+                            drop_next_text = true
+                        }
+                        Key.K => {
+                            term.clear_screen(app.term)
+                            if app.term.running {
+                                let _ = term.write_fd(app.term_pty.wr, "\x0c")
+                            }
+                            drop_next_text = true
+                        }
+                        _ => {}
+                    }
+                    continue
+                }
+                if mods.shift && !mods.ctrl && !mods.alt {
+                    match key {
+                        Key.PageUp => {
+                            term.scroll_by(app.term, app.term.rows as i32)
+                            drop_next_text = true
+                            continue
+                        }
+                        Key.PageDown => {
+                            term.scroll_by(app.term, -(app.term.rows as i32))
+                            drop_next_text = true
+                            continue
+                        }
+                        _ => {}
+                    }
+                }
+                if !app.term.running {
+                    match key {
+                        Key.Return | Key.PadEnter => {
+                            term_start(app, ui)
+                            drop_next_text = true
+                            continue
+                        }
+                        _ => {}
+                    }
+                }
+                let n = term.encode_key(key, mods, app.term.app_cursor, &mut seq)
+                if n > 0 {
+                    if app.term.running {
+                        let _ = term.write_fd(app.term_pty.wr, &seq[0..n])
+                        app.term.scroll_off = 0
+                        app.term.sel_active = false
+                    }
+                    drop_next_text = true
+                }
+            }
+            input.Op.Text { at, len } => {
+                if drop_next_text {
+                    drop_next_text = false
+                    continue
+                }
+                if app.term.running && len > 0 {
+                    let s0 = at as usize
+                    let s1 = s0 + len as usize
+                    let s = &ui.inp.texts[s0..s1]
+                    // Skip control characters already encoded via Op.Key.
+                    if s[0] >= 0x20 && s[0] != 0x7F {
+                        let _ = term.write_fd(app.term_pty.wr, s)
+                        app.term.scroll_off = 0
+                        app.term.sel_active = false
+                    }
+                }
+            }
+        }
+    }
+    ui.inp.ops.clear()
+    ui.inp.ops_len = 0
+    ui.inp.key_consumed = true
+}
+
+fn draw_terminal(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App) {
+    if app.panel != PANEL_TERMINAL || app.term_id == 0 {
+        return
+    }
+    let (bx, by, bw, bh) = gui.rect(ui, app.term_id)
+    if bw <= 0.0 || bh <= 0.0 {
+        return
+    }
+    let faces = match layout.mono_faces(&ui.tree) {
+        Some(f) => f,
+        None => return,
+    }
+    let (fa, fb) = faces
+    let scale = ui.tree.scale
+    let pad_x = (8.0 * scale).round()
+    let pad_y = (4.0 * scale).round()
+    let fsz = term_font_size(ui, app)
+    let m = layout.mono_of(&ui.tree, fsz, 8)
+    let ox = bx + pad_x
+    let oy = by + pad_y
+    let sp = themes.spec(app.theme_id)
+    let def_fg = sp.text
+    let def_bg = sp.bg
+    let dark = sp.dark
+    let focused = gui.focus(ui) == app.term_id
+    let ink_w = ui.theme.border_w.max(1.0)
+    let sel_c = gfx.rgba(sp.accent, 0.35)
+    let top_abs = term.view_top_abs(app.term)
+
+    gfx.push_clip(r, bx, by, bw, bh)
+    var run: [u8; ..1024] = []
+    for row in 0..app.term.rows {
+        let y = oy + row as f32 * m.line
+        if y >= by + bh {
+            break
+        }
+        let abs_r = top_abs + row
+        // Pass 1: cell backgrounds and selection highlights
+        var col: usize = 0
+        while col < app.term.cols {
+            let cell = term.view_cell(app.term, row, col)
+            let inv = (cell.attr & term.ATTR_INVERSE) != 0
+            let bg_code = if inv { cell.fg } else { cell.bg }
+            let bg_hex = if inv && cell.fg == term.COLOR_DEFAULT {
+                def_fg
+            } else {
+                term.resolve_color(bg_code, def_bg, dark, false)
+            }
+            if bg_hex != def_bg {
+                var end_c = col + 1
+                while end_c < app.term.cols {
+                    let c2 = term.view_cell(app.term, row, end_c)
+                    let inv2 = (c2.attr & term.ATTR_INVERSE) != 0
+                    let bc2 = if inv2 { c2.fg } else { c2.bg }
+                    let bh2 = if inv2 && c2.fg == term.COLOR_DEFAULT {
+                        def_fg
+                    } else {
+                        term.resolve_color(bc2, def_bg, dark, false)
+                    }
+                    if bh2 != bg_hex {
+                        break
+                    }
+                    end_c += 1
+                }
+                gfx.rect(r, ox + col as f32 * m.cell, y, (end_c - col) as f32 * m.cell, m.line, gfx.rgb(bg_hex))
+                col = end_c
+            } else {
+                col += 1
+            }
+        }
+        if app.term.sel_active {
+            var sc: usize = 0
+            while sc < app.term.cols {
+                if term.is_selected(app.term, abs_r, sc) {
+                    var se = sc + 1
+                    while se < app.term.cols && term.is_selected(app.term, abs_r, se) {
+                        se += 1
+                    }
+                    gfx.rect(r, ox + sc as f32 * m.cell, y, (se - sc) as f32 * m.cell, m.line, sel_c)
+                    sc = se
+                } else {
+                    sc += 1
+                }
+            }
+        }
+        // Pass 2: coalesced foreground text runs and underlines
+        col = 0
+        while col < app.term.cols {
+            let cell = term.view_cell(app.term, row, col)
+            let ul = (cell.attr & term.ATTR_UNDERLINE) != 0
+            if (cell.ch == 0x20 || cell.ch == 0) && !ul {
+                col += 1
+                continue
+            }
+            let inv = (cell.attr & term.ATTR_INVERSE) != 0
+            let bold = (cell.attr & term.ATTR_BOLD) != 0
+            let dim = (cell.attr & term.ATTR_DIM) != 0
+            let fg_code = if inv { cell.bg } else { cell.fg }
+            let fg_hex = if inv && cell.bg == term.COLOR_DEFAULT {
+                def_bg
+            } else {
+                term.resolve_color(fg_code, def_fg, dark, bold && !inv)
+            }
+            let alpha: f32 = if dim { 0.6 } else { 1.0 }
+            let fg_ink = gfx.rgba(fg_hex, alpha)
+            let start_c = col
+            run.clear()
+            while col < app.term.cols {
+                let c2 = term.view_cell(app.term, row, col)
+                let ul2 = (c2.attr & term.ATTR_UNDERLINE) != 0
+                let inv2 = (c2.attr & term.ATTR_INVERSE) != 0
+                let bold2 = (c2.attr & term.ATTR_BOLD) != 0
+                let dim2 = (c2.attr & term.ATTR_DIM) != 0
+                let fc2 = if inv2 { c2.bg } else { c2.fg }
+                let fh2 = if inv2 && c2.bg == term.COLOR_DEFAULT {
+                    def_bg
+                } else {
+                    term.resolve_color(fc2, def_fg, dark, bold2 && !inv2)
+                }
+                if fh2 != fg_hex || dim2 != dim || ul2 != ul {
+                    break
+                }
+                if run.len() + 4 > 1024 {
+                    break
+                }
+                term.push_utf8(&mut run, if c2.ch == 0 { 0x20 } else { c2.ch })
+                col += 1
+            }
+            let rx = ox + start_c as f32 * m.cell
+            if run.len() > 0 {
+                let _ = gfx.mono_line(r, &m, fa, fb, rx, y, &run[0..run.len()], fg_ink)
+            }
+            if ul {
+                gfx.rect(r, rx, y + m.line - ink_w, (col - start_c) as f32 * m.cell, ink_w, fg_ink)
+            }
+        }
+    }
+    // Cursor
+    if app.term.scroll_off == 0 && app.term.cursor_visible && app.term.running {
+        let cur_x = ox + app.term.cx as f32 * m.cell
+        let cur_y = oy + app.term.cy as f32 * m.line
+        if cur_y < by + bh {
+            if focused {
+                gfx.rect(r, cur_x, cur_y, m.cell, m.line, gfx.rgba(sp.text, 0.75))
+                let cc = term.view_cell(app.term, app.term.cy, app.term.cx)
+                if cc.ch > 0x20 {
+                    run.clear()
+                    term.push_utf8(&mut run, cc.ch)
+                    let _ = gfx.mono_line(r, &m, fa, fb, cur_x, cur_y, &run[0..run.len()], gfx.rgb(def_bg))
+                }
+            } else {
+                gfx.border(r, cur_x, cur_y, m.cell, m.line, 0.0, ink_w, gfx.rgba(sp.text, 0.55))
+            }
+        }
+    }
+    // Scrollbar thumb when scrollback exists
+    if !app.term.alt_screen && app.term.sb_len > 0 && bh > 0.0 {
+        let thick = ui.theme.scrollbar_w
+        let total = (app.term.sb_len + app.term.rows) as f32
+        let bar = ((app.term.rows as f32 / total) * bh).max(thick * 3.0).min(bh)
+        let frac = (app.term.sb_len - app.term.scroll_off) as f32 / app.term.sb_len as f32
+        let at = (bh - bar) * frac
+        gfx.round_rect(r, bx + bw - thick - 2.0 * scale, by + at, thick, bar, thick * 0.5, gfx.rgba(sp.scrollbar, sp.scrollbar_a))
+    }
+    gfx.pop_clip(r)
+}

@@ -59,6 +59,7 @@ options:
   --host NAME     target host (e.g. linux-aarch64; native: this machine)
                   (test: --until is each test's wall-clock limit, default 10s;
                   bench: each run's, default 60s)
+  --filter NAME   test: run only tests whose name exactly matches NAME
   --runs N        bench: runs (default: [bench] runs or 5)
   --diff          bench: compare medians
   --check-regression PCT  bench: gate against last run (5+ runs)
@@ -90,6 +91,7 @@ options:
   --layout        check: print struct and enum layouts
   --roots         check: print root summaries and instances
   --comptime      check: print every constant and comptime value
+  --pins          check: print pin assignments and unclaimed pins
   --manifest      check, sim: print the target's device table
   --logs          check: print the log table of the program's log calls
   --programs      check: print each program block's header and sequence AST

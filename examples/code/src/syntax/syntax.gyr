@@ -446,3 +446,64 @@ fn langs_by_name() {
     assert(eq(line_comment(HASH), "#"))
     assert(eq(line_comment(PLAIN_TEXT), ""))
 }
+
+// The enclosing top-level declaration, including when a partial edit
+// prevents semantic analysis. Gyr's formatter places its closing brace
+// at column zero. Keep a bound on looking back in generated files.
+pub fn declaration(text: &[u8], at: usize) -> &[u8] {
+    var p = at.min(text.len())
+    let bound = if p > 65536 { p - 65536 } else { 0 }
+    loop {
+        while p > bound && text[p - 1] != b'\n' {
+            p -= 1
+        }
+        if p > 0 && p == bound {
+            break
+        }
+        if p < text.len() && text[p] == b'}' && p + 1 < at {
+            break
+        }
+        if p < text.len() && is_word_start(text[p]) {
+            var end = p
+            while end < text.len() && end - p < 512 && text[end] != b'\n' && text[end] != b'\r' {
+                end += 1
+            }
+            if end > p && end < at && text[end - 1] == b'}' {
+                break
+            }
+            if end > p && (end == text.len() || text[end] & 0xC0 != 0x80) {
+                var i = p
+                while i < end && is_word_start(text[i]) {
+                    let start = i
+                    while i < end && is_word(text[i]) {
+                        i += 1
+                    }
+                    let word = &text[start..i]
+                    if eq(word, "fn") || eq(word, "struct") || eq(word, "enum") || eq(word, "trait") || eq(word, "impl") {
+                        return &text[p..end]
+                    }
+                    if !eq(word, "pub") && !eq(word, "async") && !eq(word, "affine") && !eq(word, "extern") {
+                        break
+                    }
+                    while i < end && text[i] == b' ' {
+                        i += 1
+                    }
+                }
+            }
+        }
+        if p == 0 || p == bound {
+            break
+        }
+        p -= 1
+    }
+    &text[0..0]
+}
+
+#[test]
+fn sticky_declaration() {
+    let source = "pub async fn add() {\n    sum()\n}\n\nfn next() {}"
+    assert(eq(declaration(source, 25), "pub async fn add() {"))
+    assert(eq(declaration(source, 33), ""))
+    assert(eq(declaration(source, source.len()), "fn next() {}"))
+    assert(eq(declaration("fn one() {}\n\n", 12), ""))
+}

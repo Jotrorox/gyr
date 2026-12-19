@@ -3,7 +3,8 @@
 // Stored as JSON in `$GYR_CODE_CONFIG` (if set), else `$XDG_CONFIG_HOME/gyr-code`,
 // else `$HOME/.config/gyr-code`:
 //   prefs.json   -- theme, line_numbers, tab_width, zoom, term_zoom,
-//                   auto_close, format_on_save, word_wrap, recent_files
+//                   auto_close, format_on_save, word_wrap, semantic_tokens, inlay_hints,
+//                   sticky_headers, recent_files
 //   session.json -- root folder, sidebar, split_view, active_tab, open tabs
 //                   with each tab's path, caret and vertical scroll offset.
 use encoding.json
@@ -27,6 +28,9 @@ pub struct Prefs {
     pub auto_close: bool,
     pub format_on_save: bool,
     pub word_wrap: bool,
+    pub sticky_headers: bool,
+    pub inlay_hints: bool,
+    pub semantic_tokens: bool,
     recent_buf: [u8; 16384],
     recent_off: [u16; 16],
     recent_len: [u16; 16],
@@ -45,6 +49,9 @@ pub fn default_prefs() -> Prefs {
         auto_close: true,
         format_on_save: true,
         word_wrap: false,
+        sticky_headers: true,
+        inlay_hints: false,
+        semantic_tokens: true,
         recent_buf: [0; 16384],
         recent_off: [0; 16],
         recent_len: [0; 16],
@@ -236,6 +243,9 @@ pub fn encode_prefs(p: &Prefs, buf: &mut [u8]) -> Option<usize> {
     let _ = jw.boolean(jw.key(&mut w, "auto_close"), p.auto_close)
     let _ = jw.boolean(jw.key(&mut w, "format_on_save"), p.format_on_save)
     let _ = jw.boolean(jw.key(&mut w, "word_wrap"), p.word_wrap)
+    let _ = jw.boolean(jw.key(&mut w, "sticky_headers"), p.sticky_headers)
+    let _ = jw.boolean(jw.key(&mut w, "inlay_hints"), p.inlay_hints)
+    let _ = jw.boolean(jw.key(&mut w, "semantic_tokens"), p.semantic_tokens)
     let _ = jw.begin_array(jw.key(&mut w, "recent_files"))
     for i in 0..p.recent_count {
         let _ = jw.str(&mut w, recent_at(p, i))
@@ -278,6 +288,15 @@ pub fn decode_prefs(data: &[u8], out: &mut Prefs) -> bool {
     }
     if let Some(b) = json.as_bool(json.get(root, "format_on_save")) {
         out.format_on_save = b
+    }
+    if let Some(b) = json.as_bool(json.get(root, "semantic_tokens")) {
+        out.semantic_tokens = b
+    }
+    if let Some(b) = json.as_bool(json.get(root, "inlay_hints")) {
+        out.inlay_hints = b
+    }
+    if let Some(b) = json.as_bool(json.get(root, "sticky_headers")) {
+        out.sticky_headers = b
     }
     if let Some(b) = json.as_bool(json.get(root, "word_wrap")) {
         out.word_wrap = b
@@ -443,19 +462,7 @@ fn join_file(dst: &mut [u8; ..1024], base: &[u8], name: &[u8]) {
 }
 
 fn write_atomic(path: &[u8], data: &[u8]) -> bool {
-    var tmp: [u8; ..1024] = []
-    append_bytes(&mut tmp, path)
-    append_bytes(&mut tmp, ".tmp")
-    if let Ok(_) = file.write_all(&tmp[0..tmp.len()], data) {
-        if let Ok(_) = file.rename(&tmp[0..tmp.len()], path) {
-            return true
-        }
-        let _ = file.remove(&tmp[0..tmp.len()])
-    }
-    match file.write_all(path, data) {
-        Ok(_) => true,
-        Err(_) => false,
-    }
+    file.write_atomic_mode(path, data, 0x180).is_ok()
 }
 
 pub fn load_prefs_from(dir_path: &[u8], out: &mut Prefs) -> bool {
@@ -551,6 +558,9 @@ fn prefs_json_round_trip() {
     p.auto_close = false
     p.format_on_save = false
     p.word_wrap = true
+    p.sticky_headers = false
+    p.inlay_hints = true
+    p.semantic_tokens = false
     record_recent(&mut p, "/tmp/first.gyr")
     record_recent(&mut p, "/tmp/second.gyr")
     record_recent(&mut p, "/tmp/first.gyr") // dedup & move to front
@@ -572,6 +582,9 @@ fn prefs_json_round_trip() {
     assert(!got.auto_close)
     assert(!got.format_on_save)
     assert(got.word_wrap)
+    assert(got.sticky_headers == false)
+    assert(got.inlay_hints == true)
+    assert(got.semantic_tokens == false)
     assert(got.recent_count == 2)
     assert(eq_bytes(recent_at(&got, 0), "/tmp/first.gyr"))
     assert(eq_bytes(recent_at(&got, 1), "/tmp/second.gyr"))

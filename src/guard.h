@@ -18,7 +18,7 @@
 #include <stdio.h>
 
 #define GUARD_MAX_CORES 4
-#define GUARD_MAX_DATA 32       /* data stacks with a guard (DS_MAX_STACKS) */
+#define GUARD_MAX_DATA 64       /* data stacks with a guard (DS_MAX_STACKS) */
 #define GUARD_MAX_ROWS (GUARD_MAX_CORES + GUARD_MAX_DATA + 5)
 #define GUARD_MAX_REGIONS 16    /* a unit's regions (MF_MAX_PROTECT) */
 

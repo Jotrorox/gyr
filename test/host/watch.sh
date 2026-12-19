@@ -71,5 +71,26 @@ for h in macos-aarch64 linux-aarch64; do
 		fail=$((fail + 1))
 	fi
 done
+
+# An editor run ends with its program, and the Stop action terminates
+# both the compiler and the process it started.
+if [ -n "$native" ]; then
+	d=$tmp/managed
+	mkdir -p "$d"
+	printf '%s\n' 'use fmt' 'use os.sys' 'use os.clock' '' 'fn main() {' \
+		'    fmt.println("job {}", sys.getpid())' '    clock.sleep(15.s())' '}' >"$d/main.gyr"
+	GYR_RUN_MANAGED=1 "$gyr" run --host native "$d/main.gyr" >"$d/out" 2>"$d/err" </dev/null &
+	pid=$!
+	until_seen "$d/out" '^job [0-9][0-9]*$' 1 10
+	child=$(awk '/^job [0-9]+$/ { print $2 }' "$d/out")
+	kill -TERM "$pid" 2>/dev/null
+	reap "$pid" 5 >/dev/null 2>&1
+	rc=$?
+	if [ "$rc" -ne 143 ] || [ -z "$child" ] || kill -0 "$child" 2>/dev/null; then
+		echo "FAIL watch: managed run did not stop with its child"
+		sed 's/^/  err: /' "$d/err"
+		fail=$((fail + 1))
+	fi
+fi
 echo "watch: $ran hosts, $fail failed"
 [ "$fail" -eq 0 ]

@@ -8141,7 +8141,8 @@ async fn main() -> u8 {
         Ok(x) => x,
         Err(e) => {
             fmt.println("code: cannot watch files (error {})", e.code)
-            gfx.close_all(r, dev, w)
+            gfx.close(r)
+            gfx.close_window(dev, w)
             host.end(4)
         }
     }
@@ -8276,6 +8277,7 @@ async fn main() -> u8 {
     term_stop(&mut app)
     lsp.stop(app.lsp)
     let _ = watch.close(fw)
-    gfx.close_all(r, dev, w)
+    gfx.close(r)
+    gfx.close_window(dev, w)
     0
 }

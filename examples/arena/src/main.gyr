@@ -1300,7 +1300,8 @@ async fn main() -> u8 {
         Ok(t) => t,
         Err(_) => {
             fmt.println("arena: no minimap texture")
-            gfx.close_all(r, dev, w)
+            gfx.close(r)
+            gfx.close_window(dev, w)
             host.end(3)
         }
     }

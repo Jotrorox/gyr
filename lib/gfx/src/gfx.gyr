@@ -392,7 +392,8 @@ static var OUTLINE: font.Outline = font.Outline { verbs: [], xs: [], ys: [], xmi
 //         Err(e) => { fmt.println("demo: {}", gfx.describe(e)); gfx.close_window(dev, w); host.end(3) }
 //     }
 //     ...
-//     gfx.close_all(r, dev, w)
+//     gfx.close(r)
+//     gfx.close_window(dev, w)
 pub async fn open_window(title: &[u8], width: u32, height: u32) -> Result<(Window, gpu.Gpu), Error> {
     let w = match win.open(title, width, height) {
         Ok(w) => w,
@@ -413,7 +414,9 @@ pub fn close_window(dev: gpu.Gpu, w: Window) {
     w.close()
 }
 
-// The renderer, its device and their window, closed in that order.
+// This takes ownership of all three arguments. When r borrows dev,
+// call close(r) before close_window(dev, w) so the borrow ends before
+// the move.
 pub fn close_all(r: Renderer, dev: gpu.Gpu, w: Window) {
     close(r)
     close_window(dev, w)

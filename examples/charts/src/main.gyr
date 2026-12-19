@@ -553,5 +553,6 @@ async fn main() {
         await gfx.device(&mut r).present()
     }
 
-    gfx.close_all(r, dev, w)
+    gfx.close(r)
+    gfx.close_window(dev, w)
 }

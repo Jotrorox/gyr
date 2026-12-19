@@ -155,7 +155,8 @@ async fn main() -> u8 {
         Ok(r) => r,
         Err(e) => {
             fmt.println("windows: {}", gfx.describe(e))
-            gfx.close_all(r1, dev1, w1)
+            gfx.close(r1)
+            gfx.close_window(dev1, w1)
             gfx.close_window(dev2, w2)
             host.end(4)
         }
@@ -202,7 +203,9 @@ async fn main() -> u8 {
         }
     }
 
-    gfx.close_all(r1, dev1, w1)
-    gfx.close_all(r2, dev2, w2)
+    gfx.close(r1)
+    gfx.close_window(dev1, w1)
+    gfx.close(r2)
+    gfx.close_window(dev2, w2)
     0
 }

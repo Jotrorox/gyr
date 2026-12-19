@@ -791,6 +791,7 @@ async fn main() -> u8 {
         await dev.present()
     }
 
-    gfx.close_all(r, dev, w)
+    gfx.close(r)
+    gfx.close_window(dev, w)
     0
 }

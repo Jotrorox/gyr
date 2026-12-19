@@ -289,6 +289,7 @@ async fn main() -> u8 {
             dirty = true
         }
     }
-    gfx.close_all(r, dev, w)
+    gfx.close(r)
+    gfx.close_window(dev, w)
     host.end(status as i32)
 }

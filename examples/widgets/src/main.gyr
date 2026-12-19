@@ -146,6 +146,7 @@ async fn main() -> u8 {
     if gui.dropped(&ui) > 0 {
         fmt.println("widgets: {} things did not fit the frame", gui.dropped(&ui))
     }
-    gfx.close_all(r, dev, w)
+    gfx.close(r)
+    gfx.close_window(dev, w)
     host.end(0)
 }

@@ -5,6 +5,8 @@ use hal.host
 use hal.host.Errno
 use os.sys
 
+pub const REQUIRES: Str = "os"
+
 pub affine struct Region {
     addr: usize,
     size: usize,

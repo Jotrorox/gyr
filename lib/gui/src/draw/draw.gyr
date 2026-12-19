@@ -1001,6 +1001,7 @@ const NO_LINE: u32 = 0xFFFF_FFFF
 
 struct GutterRow {
     line: u32,
+    current: bool,
     folded: bool,
     foldable: bool,
 }
@@ -1021,6 +1022,8 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
     let m = &g.m
     let disabled = b.flags & layout.DISABLED != 0
     let focused = editor_focused(ui, id)
+    // A bracket search can span many lines. Resolve it once for the view.
+    let brackets = if focused && st.anchor == st.caret { ed.matching_bracket(text, st.caret) } else { None }
     let text_c = if disabled { theme.dim(&ui.theme) } else { b.fg }
     // the inks a painted line is drawn with: the text's own, then the
     // palette's (all the dimmed text colour in a disabled editor)
@@ -1037,7 +1040,7 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
         }
     }
     var kinds: [u8; PAINT_MAX] = [0; PAINT_MAX]
-    var gut: [GutterRow; GUTTER_ROWS_MAX] = [GutterRow { line: NO_LINE, folded: false, foldable: false }; GUTTER_ROWS_MAX]
+    var gut: [GutterRow; GUTTER_ROWS_MAX] = [GutterRow { line: NO_LINE, current: false, folded: false, foldable: false }; GUTTER_ROWS_MAX]
     gfx.push_clip(r, b.clip[0], b.clip[1], b.clip[2] - b.clip[0], b.clip[3] - b.clip[1])
     let clip_x = st.scroll_x > 0.0 && g.gutter > 0.0
     if clip_x {
@@ -1058,7 +1061,11 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
             break
         }
         let x0 = g.x - st.scroll_x
-        editor_row_under(ui, r, &g, b, text, st, &row, x0, y, query, match_case)
+        // The gutter and active-line wash refer to the full logical line,
+        // even when the caret is on a continuation row. Never scan from
+        // the viewport to an offscreen caret just to find its line number.
+        let current = st.caret >= row.ls && st.caret <= row.le
+        editor_row_under(ui, r, &g, text, st, &row, x0, y, query, match_case, focused, current, brackets)
         let slice = &text[row.s..row.e]
         let off = row.s - row.ls
         if painted && off < PAINT_MAX {
@@ -1091,6 +1098,7 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
             let first = row.s == row.ls
             gut[drawn] = GutterRow {
                 line: if first { line } else { NO_LINE },
+                current: current,
                 folded: first && ed.folded(st, row.le),
                 foldable: first && g.folding && ed.foldable(text, row.ls, row.le, m.tab),
             }
@@ -1110,7 +1118,7 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
     if clip_x {
         gfx.pop_clip(r)
     }
-    editor_gutter(ui, r, &g, b, text, st, &gut[0..drawn.min(GUTTER_ROWS_MAX)], y0, fa, fb)
+    editor_gutter(ui, r, &g, b, &gut[0..drawn.min(GUTTER_ROWS_MAX)], y0, fa, fb)
     // the scroll bars: the view's share of what it holds, where it is
     let thick = ui.theme.scrollbar_w
     let c = ink(&theme.scrollbar(&ui.theme))
@@ -1138,14 +1146,12 @@ fn editor_focused(ui: &gui.Ui, id: u32) -> bool {
 // What is drawn behind a row's text: the caret's line, the search's
 // matches, the selections of all the carets, and the bracket pair at
 // the caret.
-fn editor_row_under(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, b: &layout.Box, text: &[u8], st: &ed.State, row: &ed.Row, x0: f32, y: f32, query: &[u8], match_case: bool) {
+fn editor_row_under(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, text: &[u8], st: &ed.State, row: &ed.Row, x0: f32, y: f32, query: &[u8], match_case: bool, focused: bool, current: bool, brackets: Option<(usize, usize)>) {
     let m = &g.m
-    let focused = editor_focused(ui, b.id)
     let ink_w = ui.theme.border_w.max(1.0)
     let (lo, hi) = ed.selection_of(st)
-    let caret = st.caret
     let slice = &text[row.s..row.e]
-    if focused && caret >= row.ls && caret <= row.le {
+    if focused && current {
         gfx.rect(r, g.x, y, g.w, m.line, ink(&theme.rgba(ui.theme.control_hover_hex, 0.28)))
     }
     // visible search matches on this row (a subtle tint for the others,
@@ -1209,20 +1215,18 @@ fn editor_row_under(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, b: &layout.Bo
         row_selection(r, m, text, row, l2, h2, x0, y, sel_c)
     }
     // the matching bracket pair at the caret ((), [], {})
-    if focused && lo == hi {
-        if let Some((b0, b1)) = ed.matching_bracket(text, caret) {
-            let fill_c = ink(&theme.rgba(ui.theme.accent_hex, 0.20))
-            let edge_c = ink(&theme.rgba(ui.theme.accent_hex, 0.55))
-            if b0 >= row.s && b0 < row.e {
-                let bx = x0 + ed.cols_before(m, slice, b0 - row.s) as f32 * m.cell
-                gfx.rect(r, bx, y, m.cell, m.line, fill_c)
-                gfx.border(r, bx, y, m.cell, m.line, 0.0, ink_w, edge_c)
-            }
-            if b1 >= row.s && b1 < row.e {
-                let bx = x0 + ed.cols_before(m, slice, b1 - row.s) as f32 * m.cell
-                gfx.rect(r, bx, y, m.cell, m.line, fill_c)
-                gfx.border(r, bx, y, m.cell, m.line, 0.0, ink_w, edge_c)
-            }
+    if let Some((b0, b1)) = brackets {
+        let fill_c = ink(&theme.rgba(ui.theme.accent_hex, 0.20))
+        let edge_c = ink(&theme.rgba(ui.theme.accent_hex, 0.55))
+        if b0 >= row.s && b0 < row.e {
+            let bx = x0 + ed.cols_before(m, slice, b0 - row.s) as f32 * m.cell
+            gfx.rect(r, bx, y, m.cell, m.line, fill_c)
+            gfx.border(r, bx, y, m.cell, m.line, 0.0, ink_w, edge_c)
+        }
+        if b1 >= row.s && b1 < row.e {
+            let bx = x0 + ed.cols_before(m, slice, b1 - row.s) as f32 * m.cell
+            gfx.rect(r, bx, y, m.cell, m.line, fill_c)
+            gfx.border(r, bx, y, m.cell, m.line, 0.0, ink_w, edge_c)
         }
     }
 }
@@ -1286,13 +1290,12 @@ fn fold_pill(ui: &gui.Ui, r: &mut gfx.Renderer, m: &Mono, fa: &Font, fb: &Font, 
 // The gutter: the line numbers of the rows in view (the caret's line's
 // brighter), and with folding the markers of the blocks that are folded
 // (always) and of those that can be (while the mouse is over the gutter).
-fn editor_gutter(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, b: &layout.Box, text: &[u8], st: &ed.State, gut: &[GutterRow], y0: f32, fa: &Font, fb: &Font) {
+fn editor_gutter(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, b: &layout.Box, gut: &[GutterRow], y0: f32, fa: &Font, fb: &Font) {
     if g.gutter <= 0.0 {
         return
     }
     let m = &g.m
     let ink_w = ui.theme.border_w.max(1.0)
-    let (caret_line, _) = ed.line_of(text, st, st.caret)
     let numbers = b.flags & layout.GUTTER != 0
     let marks: u32 = if g.folding { 1 } else { 0 }
     let hover = ui.inp.x >= g.gx && ui.inp.x < g.x && ui.inp.y >= b.clip[1] && ui.inp.y < b.clip[3]
@@ -1307,7 +1310,7 @@ fn editor_gutter(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, b: &layout.Box, 
         if numbers {
             let k = line_number(gr.line + 1, &mut nb)
             let nx = g.gx + g.gutter - (12 - k as u32 + 1 + marks) as f32 * m.cell
-            let c = if gr.line == caret_line { theme.text(&ui.theme) } else { theme.dim(&ui.theme) }
+            let c = if gr.current { theme.text(&ui.theme) } else { theme.dim(&ui.theme) }
             let _ = gfx.mono_line(r, m, fa, fb, nx, y, &nb[k..12], ink(&c))
         }
         if g.folding && (gr.folded || (gr.foldable && hover)) {

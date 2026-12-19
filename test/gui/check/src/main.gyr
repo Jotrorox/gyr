@@ -484,6 +484,7 @@ async fn main() -> u8 {
     await inspector_frame(&mut r, &target, &mut bytes, &f)
     await selection_frame(&mut r, &target, &mut bytes, &f)
     await workspace_frame(&mut r, &target, &mut bytes, &f)
+    await gutter_frame(&mut r, &target, &mut bytes, &f)
 
     gfx.close(r)
     target.release_texture()
@@ -534,4 +535,45 @@ async fn workspace_frame(r: &mut gfx.Renderer, target: &gpu.Texture, bytes: &mut
     let a = px(bytes, W, H, x + 3.0, y + h * 0.5)
     let b = px(bytes, W, H, ix + iw - 4.0, iy + ih * 0.5)
     fmt.println("gui.check tree highlight {} {} {} {} inspector fill {} {} {} {}", a.0, a.1, a.2, a.3, b.0, b.1, b.2, b.3)
+}
+
+// The first line number stays bright when the caret is on a continuation
+// row or just before the newline. A distant caret leaves that number dim.
+async fn gutter_frame(r: &mut gfx.Renderer, target: &gpu.Texture, bytes: &mut [u8; 128000], f: &Font) {
+    var ui = gui.new()
+    var text: [u8; >..<] = []
+    for _ in 0..40 { text.push(b'H') }
+    for _ in 0..100 { text.push(b'\n') }
+    var st = gui.editor_state_of(&text)
+    var opts = gui.editor_opts()
+    opts.wrap = true
+    let stops: [usize; 4] = [0, 40, 41, text.len()]
+    var peaks: [u32; 4] = [0; 4]
+    for k in 0..stops.len() {
+        let _ = gpu.target(gfx.device(r), target)
+        gpu.viewport_reset(gfx.device(r))
+        gpu.scissor_reset(gfx.device(r))
+        gpu.clear_color(gfx.device(r), 0.0, 0.0, 0.0, 1.0)
+        gfx.begin(r)
+        gfx.target_size(r, W as f32, H as f32)
+        st.anchor = stops[k]
+        st.caret = stops[k]
+        gui.frame_dt(&mut ui, f, W as f32, H as f32, 1.0, 0.0)
+        let id = gui.editor(&mut ui, &mut text, &mut st, &opts)
+        gui.arrange(&mut ui)
+        let g = editor.geo(&ui, editor.node_of(&ui, id), st.lines)
+        assert(g.wrap > 0 && g.wrap < 40)
+        draw.editor(&ui, r, id, &text, &st)
+        gfx.end(r)
+        await gpu.submit(gfx.device(r))
+        gpu.read_texture(target, gfx.device(r), bytes)
+        for y in 0..g.m.line as usize {
+            for x in 0..g.gutter as usize {
+                let p = px(bytes, W, H, g.gx + x as f32, g.y + y as f32)
+                peaks[k] = peaks[k].max(p.0)
+            }
+        }
+        assert(gui.dropped(&ui) == 0 && r.dropped == 0)
+    }
+    assert(peaks[0] == peaks[1] && peaks[1] > peaks[2] && peaks[2] == peaks[3])
 }

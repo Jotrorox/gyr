@@ -16,7 +16,7 @@ results for those two platforms are still outstanding.
 
 ## Verification
 
-The six library suites passed 426 tests across GUI, graphics, games, audio,
+The six library suites passed 439 tests across GUI, graphics, games, audio,
 canvas and images. The macOS integration runs included 19 GUI checks, 11 GPU
 checks, six game checks and four graphics checks. Offscreen checks covered
 Metal and Vulkan through MoltenVK. The workspace passed its three-frame
@@ -32,9 +32,25 @@ Timings depend on system load.
 | Offscreen workload | CPU per frame | Submission and wait | Dropped work |
 |---|---:|---:|---:|
 | 1,500 labels | 1.18 ms | 0.68 ms | 0 |
-| Scrolling a 100,000-line document | 4.12 ms | 2.90 ms | 0 |
+| Scrolling a 100,000-line document | 0.32 ms | 0.82 ms | 0 |
 | 32,768 sprites, one draw | 0.61 ms | 0.63 ms | 0 |
 | 32,768 sprites, 128 draws | 0.70 ms | 1.41 ms | 0 |
+
+## Document drawing
+
+The original 4.05 ms draw measurement included a scan from the viewport
+to the caret at the end of the document. The gutter used that scan to
+choose which line number to highlight. It now checks the caret against
+each visible line's byte range, including wrapped lines. Bracket matching
+runs once per focused view with an empty selection.
+
+On the same compiler, alternating the old and new binaries gave the
+following medians of three 300-frame runs per version. The trimmed mean
+draw time fell from 3.66 ms to 0.29 ms. Total CPU time fell from 3.73 ms
+to 0.32 ms, with 1,544 quads in both versions. These measurements exclude
+GPU submission and waiting. The offscreen regression test checks the
+gutter at a wrapped line's start and end, on the next line, and with
+the caret outside the viewport.
 
 ## Where to continue
 
@@ -48,10 +64,9 @@ Timings depend on system load.
 3. Verify keyboard focus and press actions with VoiceOver. Add editable
    ranges and native Windows and Linux accessibility adapters to the
    shared semantic snapshot.
-4. Profile document drawing before changing layout. Drawing consumed
-   4.05 ms of the 4.12 ms measured CPU time. Check visible-line glyph
-   work and clipping first. Add mixed-direction document tests before
-   changing the monospace editor's navigation model.
+4. Measure long, horizontally scrolled lines and syntax highlighting
+   separately from the short-line scrolling workload. Add mixed-direction
+   document tests before changing the monospace editor's navigation model.
 
 ## Reproduce locally
 

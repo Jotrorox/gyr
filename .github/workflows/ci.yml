@@ -65,6 +65,12 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/meson
+      - if: runner.os == 'Linux'
+        uses: libsdl-org/setup-sdl@afd98199e97f9c2aa739474be7e0886d149a5e47
+        with:
+          version: 3.2.28
+          install-linux-dependencies: true
+          add-to-environment: true
       - run: CC=${{ matrix.cc }} DEBUG=${{ matrix.debug }} SHARD=${{ matrix.shard }} ./test/run.sh
 
   # The MSVC build on Windows x86-64 (docs/toolchain.md, "Building on
@@ -143,6 +149,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/meson
+      - if: runner.os == 'Linux'
+        uses: libsdl-org/setup-sdl@afd98199e97f9c2aa739474be7e0886d149a5e47
+        with:
+          version: 3.2.28
+          install-linux-dependencies: true
+          add-to-environment: true
       - run: CC=gcc ./test/coverage.sh
 
   # The size gate (docs/avr.md §13): blink at most 120 bytes, every bench

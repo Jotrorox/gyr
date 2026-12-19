@@ -1,6 +1,6 @@
 // audio: Raylib-style game audio (WAV loading, multi-voice playback, music,
-// volume, pitch, panning, looping) over macOS CoreAudio AudioQueue with zero
-// external dependencies.
+// volume, pitch, panning, looping) and a queue for audio.stream or
+// caller-decoded PCM. Device output uses CoreAudio, waveOut or SDL3.
 //
 //     var a = audio.open()?
 //     let sfx = audio.load_wav(&mut a, "hit.wav")?
@@ -27,7 +27,7 @@ pub fn describe(e: Error) -> &flash [u8] {
     match e {
         Error.Unsupported => "audio output is not supported on this host",
         Error.Busy => "audio device is already open",
-        Error.System => "CoreAudio refused the output queue",
+        Error.System => "the audio device refused the output queue",
         Error.PoolFull => "audio clip table or sample pool is full",
         Error.Wav(_) => "invalid or unsupported WAV file",
         Error.Io => "could not read audio file",
@@ -106,3 +106,10 @@ pub fn set_pitch(a: &mut Audio, v: Voice, pitch: f32) { device.set_pitch(&mut a.
 pub fn set_pan(a: &mut Audio, v: Voice, pan: f32) { device.set_pan(&mut a.dev, v, pan) }
 pub fn set_looping(a: &mut Audio, v: Voice, looping: bool) { device.set_looping(&mut a.dev, v, looping) }
 pub fn set_master_volume(a: &mut Audio, volume: f32) { device.set_master_volume(&mut a.dev, volume) }
+
+// Stream interleaved stereo at OUTPUT_RATE alongside voices. Returns the
+// sample count accepted. Retry the remainder on the next update.
+pub const OUTPUT_RATE: u32 = device.OUTPUT_RATE
+pub fn queue_pcm(a: &mut Audio, samples: &[f32]) -> usize { device.queue_pcm(&mut a.dev, samples) }
+pub fn queued(a: &Audio) -> usize { device.queued(&a.dev) }
+pub fn clear_queue(a: &mut Audio) { device.clear_queue(&mut a.dev) }

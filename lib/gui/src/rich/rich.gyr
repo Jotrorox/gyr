@@ -1,0 +1,102 @@
+// Rich text made of normal layout nodes. Words wrap with their flow.
+// Markdown is a display subset. No file loads, URLs or HTML execution.
+use gui
+use gui.layout
+use gui.theme
+use str
+
+pub struct Span {
+    pub text: &[u8],
+    pub color: theme.Color,
+    pub size: f32,
+}
+
+pub fn span(ui: &mut gui.Ui, s: &Span) {
+    var start: usize = 0
+    while start < s.text.len() {
+        let end = match str.find_from(s.text, b' ', start) {
+            Some(p) => p + 1,
+            None => s.text.len(),
+        }
+        gui.label(ui, &s.text[start..end])
+        gui.with_fg(ui, s.color)
+        gui.with_font_size(ui, s.size)
+        start = end
+    }
+}
+
+pub fn paragraph(ui: &mut gui.Ui, spans: &[Span]) {
+    let line = gui.open(ui, &layout.flow(0.0).grow_w())
+    for item in spans { span(ui, &item) }
+    gui.end_of(ui, line)
+}
+
+fn inline_text(ui: &mut gui.Ui, text: &[u8], size: f32, color: theme.Color) {
+    var start: usize = 0
+    var i: usize = 0
+    while i < text.len() {
+        let code = text[i] == 96
+        let strong = str.starts_with(&text[i..text.len()], "**")
+        if !code && !strong {
+            i += 1
+            continue
+        }
+        let marker: usize = if code { 1 } else { 2 }
+        let at = i + marker
+        if let Some(len) = str.find_str(&text[at..text.len()], &text[i..at]) {
+            span(ui, &Span { text: &text[start..i], color: color, size: size })
+            if code {
+                let box = gui.open(ui, &layout.row(0.0).filled(theme.control(&ui.theme)).rounded(ui.theme.radius).padded_xy(ui.theme.pad * 0.5, 0.0))
+                gui.label(ui, &text[at..at + len])
+                gui.with_font_size(ui, size)
+                gui.end_of(ui, box)
+            } else {
+                span(ui, &Span { text: &text[at..at + len], color: theme.accent(&ui.theme), size: size })
+            }
+            i = at + len + marker
+            start = i
+        } else { i = at }
+    }
+    span(ui, &Span { text: &text[start..text.len()], color: color, size: size })
+}
+
+pub fn markdown(ui: &mut gui.Ui, src: &[u8]) {
+    var at: usize = 0
+    var code = false
+    while at < src.len() {
+        let end = match str.find_from(src, b'\n', at) { Some(i) => i, None => src.len() }
+        let line = &src[at..end]
+        at = end + 1
+        if str.starts_with(line, "```") {
+            code = !code
+            continue
+        }
+        if code {
+            let block = gui.open(ui, &layout.row(0.0).grow_w().filled(theme.control(&ui.theme)).padded_xy(ui.theme.pad, 0.0))
+            gui.label(ui, line)
+            gui.end_of(ui, block)
+            continue
+        }
+        if line.len() == 0 {
+            let _ = gui.spacer(ui, ui.theme.gap)
+            continue
+        }
+        let row = gui.open(ui, &layout.flow(0.0).grow_w())
+        var size = ui.theme.font_size
+        var color = theme.text(&ui.theme)
+        var prefix: usize = 0
+        if str.starts_with(line, "# ") || str.starts_with(line, "## ") || str.starts_with(line, "### ") {
+            prefix = str.find(line, b' ').unwrap() + 1
+            size = (size * (2.5 - prefix as f32 * 0.3)).round()
+        } else if str.starts_with(line, "- ") || str.starts_with(line, "* ") {
+            prefix = 2
+            gui.label(ui, "• ")
+            gui.with_fg(ui, theme.accent(&ui.theme))
+        } else if str.starts_with(line, "> ") {
+            prefix = 2
+            color = theme.dim(&ui.theme)
+        }
+        inline_text(ui, &line[prefix..line.len()], size, color)
+        gui.end_of(ui, row)
+    }
+}

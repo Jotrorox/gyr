@@ -66,6 +66,7 @@ use game.clock.Clock
 use game.camera
 pub use game.camera.Camera2D
 use game.sprite
+use game.particles
 pub use game.sprite.{Anim, Sheet, Tilemap}
 pub use gfx.Color
 
@@ -705,4 +706,11 @@ pub fn renderer(g: &mut Game) -> &mut gfx.Renderer { &mut g.r }
 pub fn device(g: &mut Game) -> &mut gpu.Gpu {
     gfx.end(&mut g.r)
     gfx.device(&mut g.r)
+}
+
+pub fn draw_particles(g: &mut Game, ps: &[particles.Particle]) {
+    for p in ps {
+        let (r, c) = particles.appearance(&p)
+        draw_circle(g, p.pos.x, p.pos.y, r, Color { r: c.r, g: c.g, b: c.b, a: c.a })
+    }
 }

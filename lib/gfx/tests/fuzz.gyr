@@ -131,14 +131,16 @@ fn put(d: &mut [u8], log: &mut [Undo; ..512], at: usize, v: u8) {
     }
 }
 
-fn corrupt(d: &mut [u8], seed: u32, rounds: u32) -> Tally {
+// Replay only the mutations of earlier shards so every byte of the
+// original deterministic fuzz stream is still exercised exactly once.
+fn corrupt_range(d: &mut [u8], seed: u32, skip: u32, rounds: u32) -> Tally {
     var o = font.outline_new()
     var t = tally()
     var s = seed
     let n = d.len()
     let interesting: [u32; 8] = [0, 1, 2, 0x7F, 0x80, 0x7FFF, 0x8000, 0xFFFF]
     var log: [Undo; ..512] = []
-    for _ in 0..rounds {
+    for round in 0..skip + rounds {
         let edits = 1 + rand(&mut s) % 6
         for _ in 0..edits {
             let at = (rand(&mut s) as usize) % n
@@ -171,7 +173,7 @@ fn corrupt(d: &mut [u8], seed: u32, rounds: u32) -> Tally {
                 }
             }
         }
-        exercise(d, &mut t, &mut o)
+        if round >= skip { exercise(d, &mut t, &mut o) }
         // undone newest first, so a byte edited twice gets its first value back
         while let Some(u) = log.pop() {
             d[u.at] = u.was
@@ -180,47 +182,92 @@ fn corrupt(d: &mut [u8], seed: u32, rounds: u32) -> Tally {
     t
 }
 
-#[test]
-fn corrupted_truetype() {
-    let n = load(0)
-    let t = corrupt(&mut BUF[0..n], 0x1234_5678, 20000)
-    assert(t.parsed > 1000 && t.refused > 100 && t.bad_glyphs > 100 && t.rastered > 1000)
+// Eight shards per synthetic font, preserving the original seeds and
+// round counts and requiring each shard to meet its share of each floor.
+fn synthetic_shard(i: u32) {
+    for which in 0..4 {
+        let n = load(which)
+        let seeds: [u32; 4] = [0x1234_5678, 0x9ABC_DEF1, 0x0F1E_2D3C, 0x2468_ACE0]
+        let rounds: u32 = if which < 2 { 2500 } else { 1500 }
+        let t = corrupt_range(&mut BUF[0..n], seeds[which as usize], i * rounds, rounds)
+        assert(t.parsed > 125 && t.refused > 12 && t.rastered > 125)
+        if which < 2 { assert(t.bad_glyphs > 12) }
+    }
 }
 
 #[test]
-fn corrupted_cff() {
-    let n = load(1)
-    let t = corrupt(&mut BUF[0..n], 0x9ABC_DEF1, 20000)
-    assert(t.parsed > 1000 && t.refused > 100 && t.bad_glyphs > 100 && t.rastered > 1000)
-}
+fn corrupted_synthetic_0() { synthetic_shard(0) }
 
 #[test]
-fn corrupted_collection() {
-    let n = load(2)
-    let t = corrupt(&mut BUF[0..n], 0x0F1E_2D3C, 12000)
-    assert(t.parsed > 1000 && t.refused > 100 && t.rastered > 1000)
-}
+fn corrupted_synthetic_1() { synthetic_shard(1) }
 
 #[test]
-fn corrupted_shaping_face() {
-    let n = load(3)
-    let t = corrupt(&mut BUF[0..n], 0x2468_ACE0, 12000)
-    assert(t.parsed > 1000 && t.refused > 100 && t.rastered > 1000)
-}
+fn corrupted_synthetic_2() { synthetic_shard(2) }
+
+#[test]
+fn corrupted_synthetic_3() { synthetic_shard(3) }
+
+#[test]
+fn corrupted_synthetic_4() { synthetic_shard(4) }
+
+#[test]
+fn corrupted_synthetic_5() { synthetic_shard(5) }
+
+#[test]
+fn corrupted_synthetic_6() { synthetic_shard(6) }
+
+#[test]
+fn corrupted_synthetic_7() { synthetic_shard(7) }
 
 // A system font, corrupted in place, when this machine has it.
-fn fuzz_system(path: &[u8], seed: u32, rounds: u32) {
+fn fuzz_system(path: &[u8], seed: u32, skip: u32, rounds: u32) {
     if !file.exists(path) {
         return
     }
     var b: [u8; >..] = []
     let _ = file.read_to(path, &mut b)
-    let t = corrupt(&mut b, seed, rounds)
+    let t = corrupt_range(&mut b, seed, skip, rounds)
     assert(t.parsed > rounds / 4 && t.rastered > rounds / 4)
 }
 
-#[test]
-fn corrupted_system_cff() { fuzz_system("/System/Library/Fonts/LastResort.otf", 0x5555_1234, 20000) }
+// System CFF outlines dominate this suite. Splitting the stream reduces
+// the risk that a busy host exhausts the per-test wall-clock budget.
+fn system_cff_shard(i: u32) { fuzz_system("/System/Library/Fonts/LastResort.otf", 0x5555_1234, i * 2500, 2500) }
 
 #[test]
-fn corrupted_system_truetype() { fuzz_system("/System/Library/Fonts/SFNSMono.ttf", 0x7777_4321, 3000) }
+fn corrupted_system_cff_0() { system_cff_shard(0) }
+
+#[test]
+fn corrupted_system_cff_1() { system_cff_shard(1) }
+
+#[test]
+fn corrupted_system_cff_2() { system_cff_shard(2) }
+
+#[test]
+fn corrupted_system_cff_3() { system_cff_shard(3) }
+
+#[test]
+fn corrupted_system_cff_4() { system_cff_shard(4) }
+
+#[test]
+fn corrupted_system_cff_5() { system_cff_shard(5) }
+
+#[test]
+fn corrupted_system_cff_6() { system_cff_shard(6) }
+
+#[test]
+fn corrupted_system_cff_7() { system_cff_shard(7) }
+
+fn system_tt_shard(i: u32) { fuzz_system("/System/Library/Fonts/SFNSMono.ttf", 0x7777_4321, i * 750, 750) }
+
+#[test]
+fn corrupted_system_truetype_0() { system_tt_shard(0) }
+
+#[test]
+fn corrupted_system_truetype_1() { system_tt_shard(1) }
+
+#[test]
+fn corrupted_system_truetype_2() { system_tt_shard(2) }
+
+#[test]
+fn corrupted_system_truetype_3() { system_tt_shard(3) }

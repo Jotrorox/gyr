@@ -1,12 +1,11 @@
-# audio: zero-external-dep audio for Gyr games: pure Gyr WAV decoder,
+# audio: audio for Gyr games: pure Gyr WAV decoder,
 # multi-voice software mixer (volume, pitch, pan, looping, music channel),
-# macOS CoreAudio (AudioQueue) and Windows winmm (waveOut) output via
+# macOS CoreAudio (AudioQueue), Windows winmm (waveOut) and Linux SDL3 via
 # extern "C".
 #
 #   audio.wav     RIFF/WAVE decoder (PCM 8/16/24/32, IEEE float 32) & encoder
 #   audio.mixer   pure Gyr multi-voice resampling mixer (no OS dependency)
-#   audio.device  macOS CoreAudio AudioQueue, Windows waveOut output (stub
-#                 on Linux)
+#   audio.device  macOS CoreAudio AudioQueue, Windows waveOut and Linux SDL3 output
 #   audio         high-level Audio handle: load_wav, play_sound, play_music
 [package]
 name = "audio"
@@ -18,3 +17,6 @@ shared = ["AudioToolbox"]
 
 [c.windows]
 shared = ["winmm", "kernel32"]
+
+[c.linux]
+shared = ["SDL3"]

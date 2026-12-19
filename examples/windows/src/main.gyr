@@ -21,6 +21,7 @@ use gfx
 use gfx.sysfont
 use gui
 use gui.draw
+use gui.dock
 use gui.editor
 
 // What one window keeps between frames: its Host (the frame's size and
@@ -56,6 +57,7 @@ fn frame_main(r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pane, fonts: &gui.F
     let ed = gui.editor(ui, text, st, &gui.editor_opts())
     let buttons = gui.row(ui, gap)
     let add = gui.button(ui, "Append a line")
+    let _ = gui.drag_item(ui, "Drag to inspector", 1)
     let clear = gui.button(ui, "Clear")
     let theme = gui.button(ui, "Theme")
     let _ = gui.spacer(ui, 0.0)
@@ -101,7 +103,8 @@ fn frame_main(r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pane, fonts: &gui.F
 fn frame_inspector(r: &mut gfx.Renderer, ui: &mut gui.Ui, p: &mut Pane, fonts: &gui.Fonts, text: &mut [u8; >..<], st: &editor.State) {
     draw.begin_fonts(ui, r, &p.h, fonts)
     let page = gui.pane(ui)
-    gui.label(ui, "The main window's text, read-only:")
+    gui.make_drop_target(ui, page)
+    gui.label(ui, "Drop here to switch theme")
     let opts = gui.EditorOpts { rows: 0, gutter: true, tab: 4, font_size: 0.0, read_only: true, auto_close: false, wrap: false, folding: false }
     // a state of its own: the read-only editor has a caret and a scroll
     // of its own, and shows the text as it is now
@@ -184,6 +187,13 @@ async fn main() -> u8 {
         escaped(&mut p2.h, &ui2)
         if p1.h.quit || p2.h.quit {
             break
+        }
+        if let Some(transfer) = dock.release(&mut ui1, &ui2, &w2) {
+            if transfer.payload == 1 {
+                p2.dark = !p2.dark
+                gui.set_theme(&mut ui2, if p2.dark { gui.THEME_DARK } else { gui.THEME_LIGHT })
+                gui.redraw(&mut p2.h)
+            }
         }
         // a window that changed, and the other when the text did
         if due1 {

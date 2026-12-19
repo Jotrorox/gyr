@@ -55,3 +55,17 @@ fn tilemap_coords_and_culling() {
     let (x0, y0, x1, y1) = sprite.visible_range(&m, 0.0, 0.0, 16.0, 10.0, 40.0, 30.0)
     assert(x0 == 1 && y0 == 0 && x1 == 3 && y1 == 2)
 }
+
+#[test]
+fn one_frame_one_shot_finishes_and_resets() {
+    var a = sprite.anim(7, 1, 4.0, false)
+    sprite.tick(&mut a, 0.125)
+    assert(sprite.frame(&a) == 7 && !sprite.done(&a))
+    sprite.tick(&mut a, 0.125)
+    assert(sprite.frame(&a) == 7 && sprite.done(&a))
+    sprite.reset(&mut a)
+    assert(!sprite.done(&a))
+    var looping = sprite.anim(3, 1, 4.0, true)
+    sprite.tick(&mut looping, 15.0)
+    assert(sprite.frame(&looping) == 3 && !sprite.done(&looping))
+}

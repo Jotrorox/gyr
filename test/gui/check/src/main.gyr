@@ -20,6 +20,9 @@ use gfx.font.Font
 use gfx.testfont
 use gui
 use gui.draw
+use gui.desktop
+use gui.rich
+use gui.dock
 use gui.editor
 use gui.layout
 use gui.layout.{Kind, Size}
@@ -480,9 +483,55 @@ async fn main() -> u8 {
     await table_frame(&mut r, &target, &mut bytes, &f)
     await inspector_frame(&mut r, &target, &mut bytes, &f)
     await selection_frame(&mut r, &target, &mut bytes, &f)
+    await workspace_frame(&mut r, &target, &mut bytes, &f)
 
     gfx.close(r)
     target.release_texture()
     dev.close()
     0
+}
+
+// A nested workspace with two resizable panes, a selected tree row, and
+// rich text in an inspector. Sample solid fills away from glyph edges.
+async fn workspace_frame(r: &mut gfx.Renderer, target: &gpu.Texture, bytes: &mut [u8; 128000], f: &Font) {
+    let _ = gpu.target(gfx.device(r), target)
+    gpu.viewport_reset(gfx.device(r))
+    gpu.scissor_reset(gfx.device(r))
+    gpu.clear_color(gfx.device(r), 0.0, 0.0, 0.0, 1.0)
+    gfx.begin(r)
+    gfx.target_size(r, W as f32, H as f32)
+    var ui = gui.new()
+    var ws = dock.EMPTY
+    let _ = dock.add(&mut ws, 1, 0)
+    let _ = dock.add(&mut ws, 2, 1)
+    let labels: [&[u8]; 2] = ["Files", "Info"]
+    gui.frame_dt(&mut ui, f, W as f32, H as f32, 1.0, 0.0)
+    let split = gui.split(&mut ui, &layout.row(0.0).grow())
+    dock.begin(&mut ws)
+    let _ = dock.pane(&mut ui, &mut ws, 0, &labels)
+    let tree = gui.tree_begin(&mut ui, &layout.col(0.0).grow())
+    let _ = gui.tree_item(&mut ui, tree, 0, true, true, "src")
+    let leaf = gui.tree_leaf(&mut ui, tree, 1, "Hello")
+    gui.tree_set_selected(&mut ui, tree, leaf)
+    gui.tree_end(&mut ui)
+    gui.end(&mut ui)
+    let _ = dock.pane(&mut ui, &mut ws, 1, &labels)
+    let panel = desktop.inspector(&mut ui, "View")
+    rich.markdown(&mut ui, "**Hello**\n- File")
+    gui.end_of(&mut ui, panel)
+    gui.end(&mut ui)
+    gui.end_of(&mut ui, split)
+    gui.arrange(&mut ui)
+    gui.interact_with(&mut ui, no_clip_get, no_clip_set)
+    draw.render(&ui, r)
+    gfx.end(r)
+    await gpu.submit(gfx.device(r))
+    gpu.read_texture(target, gfx.device(r), bytes)
+    let (x, y, w, h) = gui.rect(&ui, leaf)
+    let (ix, iy, iw, ih) = gui.rect(&ui, panel)
+    fmt.println("gui.check workspace {} boxes {} quads {} drops {} {}", gui.boxes(&ui), gfx.quads(r), r.dropped, gui.dropped(&ui), gui.tree_selected(&ui, tree) == leaf)
+    fmt.println("gui.check tree {:.1} {:.1} {:.1} {:.1} inspector {:.1} {:.1} {:.1} {:.1}", x, y, w, h, ix, iy, iw, ih)
+    let a = px(bytes, W, H, x + 3.0, y + h * 0.5)
+    let b = px(bytes, W, H, ix + iw - 4.0, iy + ih * 0.5)
+    fmt.println("gui.check tree highlight {} {} {} {} inspector fill {} {} {} {}", a.0, a.1, a.2, a.3, b.0, b.1, b.2, b.3)
 }

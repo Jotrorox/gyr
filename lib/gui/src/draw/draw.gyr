@@ -34,6 +34,7 @@
 // input, the widgets, the hit-testing) runs with no GPU, under gyr test.
 use fmt
 use gfx
+use gfx.shape
 use gpu
 use gfx.font.Font
 use gfx.mono.Mono
@@ -646,14 +647,12 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
                     (if a < c { a } else { c }, if a > c { a } else { c })
                 }
                 if focused && lo != hi {
-                    let sx = x0 + layout.text_w(&ui.tree, &t[0..lo], size)
-                    let sw = layout.text_w(&ui.tree, &t[lo..hi], size)
-                    gfx.rect(r, sx, cy, sw, line_h, ink(&theme.rgba(ui.theme.accent_hex, 0.35)))
+                    field_selection(ui, r, &t[0..n], size, x0, cy, line_h, lo, hi)
                 }
                 let c = if disabled { theme.dim(&ui.theme) } else { b.fg }
                 let _ = gfx.text_fb(r, font, fb, size, x0, y, &t[0..n], ink(&c))
                 if focused {
-                    var cx = x0 + layout.text_w(&ui.tree, &t[0..e.caret as usize], size)
+                    var cx = x0 + layout.field_x(&ui.tree, &t[0..n], size, e.caret as usize)
                     // an input method's marked text, at the caret, underlined
                     if preedit {
                         let p = &ui.inp.preedit
@@ -701,17 +700,16 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
                 for k in 0..(n + 1) {
                     let at_end = k == n
                     if at_end || t[k] == b'\n' {
+                        let end = if !at_end && k > ls && t[k - 1] == b'\r' { k - 1 } else { k }
                         let ly = y0 + row as f32 * line_h - e.scroll_y
-                        if focused && lo != hi && lo < k && hi > ls {
+                        if focused && lo != hi && lo < end && hi > ls {
                             let s0 = if lo > ls { lo } else { ls }
-                            let s1 = if hi < k { hi } else { k }
-                            let sx = x0 + layout.text_w(&ui.tree, &t[ls..s0], size)
-                            let sw = layout.text_w(&ui.tree, &t[s0..s1], size)
-                            gfx.rect(r, sx, ly, sw.max(4.0), line_h, ink(&theme.rgba(ui.theme.accent_hex, 0.35)))
+                            let s1 = hi.min(end)
+                            field_selection(ui, r, &t[ls..end], size, x0, ly, line_h, s0 - ls, s1 - ls)
                         }
-                        let _ = gfx.text_fb(r, font, fb, size, x0, ly + base, &t[ls..k], ink(&c))
-                        if focused && e.caret as usize >= ls && e.caret as usize <= k {
-                            let cx = x0 + layout.text_w(&ui.tree, &t[ls..e.caret as usize], size)
+                        let _ = gfx.text_fb(r, font, fb, size, x0, ly + base, &t[ls..end], ink(&c))
+                        if focused && e.caret as usize >= ls && e.caret as usize <= end {
+                            let cx = x0 + layout.field_x(&ui.tree, &t[ls..end], size, e.caret as usize - ls)
                             gfx.rect(r, cx, ly, ink_w, line_h, ink(&theme.text(&ui.theme)))
                         }
                         row += 1
@@ -1990,5 +1988,15 @@ pub fn inspector(ui: &gui.Ui, r: &mut gfx.Renderer) {
             row += 1.0
             start = k + 1
         }
+    }
+}
+
+fn field_selection(ui: &gui.Ui, r: &mut gfx.Renderer, text: &[u8], size: f32, x: f32, y: f32, h: f32, lo: usize, hi: usize) {
+    var run: [shape.Glyph; >..] = []
+    var spans: [(f32, f32); >..] = []
+    layout.field_run(&ui.tree, text, size, &mut run)
+    let _ = shape.spans(&run, text, lo, hi, &mut spans)
+    for span in spans {
+        gfx.rect(r, x + span.0, y, span.1, h, ink(&theme.rgba(ui.theme.accent_hex, 0.35)))
     }
 }

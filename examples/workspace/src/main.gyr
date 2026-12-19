@@ -1,0 +1,206 @@
+// gyr: check
+// Drag tabs between the two panes. Cmd/Ctrl-R resets the inspector.
+use gui
+use gui.app
+use gui.draw
+use gui.dock
+use gui.desktop
+use gui.layout
+use gui.rich
+use gui.theme
+use win
+use win.Key
+use gfx
+use gfx.sysfont
+use gfx.font
+use gfx.testfont
+use gui.test
+use hal.host
+use fmt
+use os.env
+use str
+
+struct Object {
+    name: [u8; ..64],
+    visible: bool,
+    radius: f32,
+}
+
+const DEFAULT: Object = Object { name: [], visible: true, radius: 12.0 }
+
+struct Model {
+    ws: dock.Workspace,
+    objects: [Object; 4],
+    query: [u8; ..64],
+    selected: usize,
+    table: u32,
+    reset: u32,
+    shortcut: bool,
+}
+
+fn reset(m: &mut Model) {
+    let names: [&[u8]; 4] = ["Circle", "Square", "Title", "Caption"]
+    m.objects[m.selected] = DEFAULT
+    for b in names[m.selected] { let _ = m.objects[m.selected].name.push(b) }
+}
+
+fn name(o: &Object) -> &[u8] { &o.name[0..o.name.len()] }
+
+fn declare(m: &mut Model, ui: &mut gui.Ui) {
+    let page = gui.pane(ui)
+    let split = gui.split(ui, &layout.row(0.0).grow())
+    let titles: [&[u8]; 3] = ["Objects", "Properties", "Guide"]
+    dock.begin(&mut m.ws)
+    m.reset = 0
+    m.table = 0
+    for i in 0..2 {
+        let tab = dock.pane(ui, &mut m.ws, i, &titles)
+        gui.push_id(ui, tab)
+        match tab {
+            1 => {
+                let _ = gui.text_input_bind(ui, "Filter objects", &mut m.query)
+                let head: [&[u8]; 2] = ["Name", "Layer"]
+                let cells: [&[u8]; 8] = [name(&m.objects[0]), "Artwork", name(&m.objects[1]), "Artwork", name(&m.objects[2]), "Labels", name(&m.objects[3]), "Labels"]
+                m.table = desktop.grid(ui, &head, &cells, &m.query[0..m.query.len()], ui.theme.row_h * 7.0)
+                gui.table_set_selected(ui, m.table, m.selected)
+                if m.objects[m.selected].visible { gui.labelf(ui, "Radius  {:.1}", m.objects[m.selected].radius) }
+            }
+            2 => {
+                gui.push_id(ui, m.selected as u32)
+                let panel = desktop.inspector(ui, "Selected object")
+                let _ = desktop.string(ui, "Name", &mut m.objects[m.selected].name)
+                let _ = desktop.number(ui, "Radius", &mut m.objects[m.selected].radius, 0.0, 100.0, 0.5)
+                let _ = desktop.flag(ui, "Visible", &mut m.objects[m.selected].visible)
+                gui.end_of(ui, panel)
+                m.reset = gui.button(ui, "Reset")
+                var button = desktop.style(&ui.theme)
+                button.fill = theme.accent(&ui.theme)
+                button.text = theme.bg(&ui.theme)
+                desktop.apply(ui, &button)
+                gui.pop_id(ui)
+            }
+            3 => rich.markdown(ui, "# Workspace\nDrag **tabs** between panes.\n- Drag the divider to resize.\n- Use `Cmd/Ctrl-R` to reset.\n> Click a column header to sort."),
+            _ => gui.label(ui, "Drop a tab here"),
+        }
+        gui.pop_id(ui)
+        gui.end(ui)
+    }
+    gui.end_of(ui, split)
+    gui.end_of(ui, page)
+    let cmd = desktop.shortcut(1, Key.R, win.Mods { cmd: true, ..win.NO_MODS })
+    m.shortcut = desktop.route(ui, &[cmd]).is_some()
+}
+
+fn after(m: &mut Model, ui: &mut gui.Ui, h: &mut gui.Host) {
+    if dock.finish(&mut m.ws, ui) { gui.redraw(h) }
+    if m.shortcut || (m.reset != 0 && gui.clicked(ui, m.reset)) {
+        reset(m)
+        gui.redraw(h)
+    }
+    if m.table != 0 {
+        let row = gui.table_selected(ui, m.table)
+        if row < m.objects.len() && row != m.selected {
+            m.selected = row
+            gui.redraw(h)
+        }
+    }
+}
+
+fn model() -> Model {
+    var m = Model { ws: dock.EMPTY, objects: [DEFAULT; 4], query: [], selected: 0, table: 0, reset: 0, shortcut: false }
+    for i in 0..4 {
+        m.selected = i
+        reset(&mut m)
+    }
+    m.selected = 0
+    let _ = dock.add(&mut m.ws, 1, 0)
+    let _ = dock.add(&mut m.ws, 2, 1)
+    let _ = dock.add(&mut m.ws, 3, 0)
+    m
+}
+
+// Exercise the same three frames with a native renderer or a test font.
+fn smoke_step(m: &mut Model, ui: &mut gui.Ui, h: &mut gui.Host) -> bool {
+    assert(gui.dropped(ui) == 0 && h.dropped == 0)
+    var cells: usize = 0
+    for b in ui.tree.nodes { if b.kind == layout.Kind.TableCell { cells += 1 } }
+    assert(cells == (if ui.frame == 1 { 8 } else { 2 }))
+    if ui.frame == 1 { gui.table_set_selected(ui, m.table, 2) }
+    after(m, ui, h)
+    assert(m.selected == 2 && str.eq(name(&m.objects[m.selected]), "Title"))
+    if ui.frame == 1 {
+        let _ = m.query.push(b'T')
+        assert(dock.relocate(&mut m.ws, 3, 1, 2))
+    } else if ui.frame == 2 {
+        assert(m.reset == 0 && dock.selected(&m.ws, 1) == 3)
+        assert(dock.relocate(&mut m.ws, 2, 1, 3))
+    } else {
+        assert(m.reset != 0 && m.table != 0)
+        return true
+    }
+    gui.redraw(h)
+    false
+}
+
+fn workspace_interactions() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var m = model()
+    var ui = gui.new()
+    var h = gui.host_of(950.0, 640.0, 1.0)
+    for k in 0..3 {
+        assert(gui.frame_owed(&mut h, &ui))
+        gui.frame(&mut ui, &f, 950.0, 640.0, 1.0)
+        declare(&mut m, &mut ui)
+        gui.arrange(&mut ui)
+        test.answer(&mut ui)
+        assert(smoke_step(&mut m, &mut ui, &mut h) == (k == 2))
+    }
+}
+
+async fn main() -> u8 {
+    var arg: [u8; 32] = [0; 32]
+    let n = match env.arg(1, &mut arg) { Some(n) => n, None => 0 }
+    if str.eq(&arg[0..n], "--headless") {
+        workspace_interactions()
+        fmt.println("workspace interactions passed")
+        return 0
+    }
+    let smoke = str.eq(&arg[0..n], "--smoke")
+    var m = model()
+    var bytes: [u8; >..] = []
+    let face = sysfont.text(&mut bytes)
+    var (w, dev) = match await gfx.open_window("Workspace", 950, 640) {
+        Ok(pair) => pair,
+        Err(e) => {
+            fmt.println("workspace: {}", gfx.describe(e))
+            host.end(2)
+        }
+    }
+    var (ui, h, r) = match app.init(&mut dev, &w) {
+        Ok(s) => s,
+        Err(e) => {
+            fmt.println("workspace: {}", gfx.describe(e))
+            gfx.close_window(dev, w)
+            host.end(3)
+        }
+    }
+    while await app.begin(&mut ui, &mut h, &mut r, &mut w, &face) {
+        declare(&mut m, &mut ui)
+        await draw.end(&mut ui, &mut r)
+        if smoke {
+            assert(r.dropped == 0)
+            if smoke_step(&mut m, &mut ui, &mut h) {
+                fmt.println("workspace smoke passed")
+                break
+            }
+        } else {
+            after(&mut m, &mut ui, &mut h)
+        }
+    }
+    if smoke { assert(ui.frame == 3) }
+    gfx.close(r)
+    gfx.close_window(dev, w)
+    0
+}

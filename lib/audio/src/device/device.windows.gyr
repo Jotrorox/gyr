@@ -402,3 +402,26 @@ pub fn set_master_volume(d: &mut Device, volume: f32) {
     mixer.set_master_volume(&mut MIX, volume)
     release()
 }
+
+pub fn queue_pcm(d: &mut Device, samples: &[f32]) -> usize {
+    let _ = d
+    acquire()
+    let n = mixer.queue_pcm(&mut MIX, samples)
+    release()
+    n
+}
+
+pub fn queued(d: &Device) -> usize {
+    let _ = d
+    acquire()
+    let n = mixer.queued(&MIX)
+    release()
+    n
+}
+
+pub fn clear_queue(d: &mut Device) {
+    let _ = d
+    acquire()
+    mixer.clear_queue(&mut MIX)
+    release()
+}

@@ -32,7 +32,7 @@ pub enum Dir { Auto, Ltr, Rtl }
 
 // A glyph of a shaped line.
 pub struct Glyph {
-    pub face: u8,       // 0 the primary font, 1 the fallback
+    pub face: u8,       // index in the ordered font list
     pub id: u32,        // the glyph, in that face
     pub x: f32,         // its pen x, pixels from the line's left edge
     pub adv: f32,       // its advance, pixels
@@ -100,51 +100,59 @@ fn level_of(dir: Dir, cls: &[u8]) -> u8 {
     }
 }
 
-// The face (0 or 1) and glyph code point cp is shown with: a's when its
-// cmap has it, else b's, else a's .notdef.
-fn pick(a: &Font, b: &Font, cp: u32) -> (u8, u32) {
-    let g = font.glyph(a, cp)
-    if g != 0 {
-        return (0, g)
+// Keep substitutions script-local. A Hebrew or Arabic word should not
+// select a single script's GSUB lookups for the rest of the line.
+fn script(cp: u32) -> u32 {
+    if cp >= 0x0600 && cp <= 0x08FF || cp >= 0xFB50 && cp <= 0xFEFF {
+        return font.SCRIPT_ARAB
     }
-    let h = font.glyph(b, cp)
-    if h != 0 { (1, h) } else { (0, 0) }
+    if cp >= 0x0590 && cp <= 0x05FF || cp >= 0xFB1D && cp <= 0xFB4F {
+        return font.SCRIPT_HEBR
+    }
+    font.SCRIPT_LATN
 }
 
-// The script a face's lookups are asked for: Arabic when the line has an
-// Arabic letter in that face, else Hebrew for a Hebrew one, else Latin.
-fn script_of(items: &[Item; >..], face: u8) -> u32 {
-    var hebrew = false
-    for it in items {
-        if it.face != face {
-            continue
-        }
-        if it.cp >= 0x0600 && it.cp <= 0x08FF || it.cp >= 0xFB50 && it.cp <= 0xFEFF {
-            return font.SCRIPT_ARAB
-        }
-        if it.cp >= 0x0590 && it.cp <= 0x05FF || it.cp >= 0xFB1D && it.cp <= 0xFB4F {
-            hebrew = true
-        }
+fn pick(faces: &[&Font], cp: u32) -> (u8, u32) {
+    for k in 0..faces.len() {
+        let g = font.glyph(faces[k], cp)
+        if g != 0 { return (k as u8, g) }
     }
-    if hebrew { font.SCRIPT_HEBR } else { font.SCRIPT_LATN }
+    (0, 0)
 }
 
 // Text s at size px made into the glyphs of one line, in the order they
 // are drawn left to right, appended to out; the line's width. The text is
 // one line: a line break in it is a separator at the paragraph's level.
 pub fn line(a: &Font, b: &Font, size: f32, s: &[u8], dir: Dir, out: &mut [Glyph; >..]) -> f32 {
+    let faces: [&Font; 2] = [a, b]
+    line_fonts(&faces, size, s, dir, out).unwrap()
+}
+
+// First face with the code point wins. Missing glyphs use face zero's
+// .notdef. The face index in Glyph has eight bits.
+pub const FACES_MAX: usize = 256
+pub fn line_fonts(faces: &[&Font], size: f32, s: &[u8], dir: Dir, out: &mut [Glyph; >..]) -> Option<f32> {
+    if faces.len() == 0 || faces.len() > FACES_MAX { return None }
     var items: [Item; >..] = []
     var cls: [u8; >..] = []
     var at: usize = 0
     while at < s.len() {
         let (cp, n) = mono.decode(s, at)
+        // Unsupported variation selectors modify the previous character.
+        // Leave its caret span intact and avoid drawing a .notdef box.
+        if items.len() > 0 && (cp >= 0xFE00 && cp <= 0xFE0F || cp >= 0xE0100 && cp <= 0xE01EF) {
+            let prev = items.len() - 1
+            items[prev].end = (at + n) as u32
+            at += n
+            continue
+        }
         items.push(Item { cp: cp, start: at as u32, end: (at + n) as u32, level: 0, form: 0, face: 0, g: 0, gone: false })
         cls.push(class(cp))
         at += n
     }
     let count = items.len()
     if count == 0 {
-        return 0.0
+        return Some(0.0)
     }
     // levels
     let base = level_of(dir, &cls[0..count])
@@ -176,7 +184,7 @@ pub fn line(a: &Font, b: &Font, size: f32, s: &[u8], dir: Dir, out: &mut [Glyph;
         if lv % 2 == 1 {
             cp = mirror(cp)
         }
-        let (face, g) = pick(a, b, cp)
+        let (face, g) = pick(faces, cp)
         items[k].level = lv
         items[k].face = face
         items[k].g = g
@@ -185,8 +193,15 @@ pub fn line(a: &Font, b: &Font, size: f32, s: &[u8], dir: Dir, out: &mut [Glyph;
         }
     }
     // each face's substitutions
-    substitute(a, 0, &mut items, arabic)
-    substitute(b, 1, &mut items, arabic)
+    var first: usize = 0
+    while first < count {
+        let face = items[first].face
+        let lang = script(items[first].cp)
+        var end = first + 1
+        while end < count && items[end].face == face && script(items[end].cp) == lang { end += 1 }
+        substitute(faces[face as usize], lang, &mut items, first, end)
+        first = end
+    }
     // the visual order, of what is left
     var kept: [u32; >..] = []
     var kept_levels: [u8; >..] = []
@@ -199,16 +214,15 @@ pub fn line(a: &Font, b: &Font, size: f32, s: &[u8], dir: Dir, out: &mut [Glyph;
     var order: [u32; >..] = []
     reorder(&kept_levels[0..kept_levels.len()], &mut order)
     // and the pen, left to right
-    let ka = font.scale(a, size)
-    let kb = font.scale(b, size)
+
     var pen: f32 = 0.0
     var prev: u32 = 0xFFFF_FFFF
     var prev_face: u8 = 0
     for j in 0..order.len() {
         let it = &items[kept[order[j] as usize] as usize]
         let g = it.g
-        let f = if it.face == 0 { a } else { b }
-        let k = if it.face == 0 { ka } else { kb }
+        let f = faces[it.face as usize]
+        let k = font.scale(f, size)
         if prev != 0xFFFF_FFFF && it.face == prev_face {
             // kerning is a face's own: none between two different faces
             pen += font.kern(f, prev, g) as f32 * k
@@ -219,42 +233,29 @@ pub fn line(a: &Font, b: &Font, size: f32, s: &[u8], dir: Dir, out: &mut [Glyph;
         prev = g
         prev_face = it.face
     }
-    pen
+    Some(pen)
 }
 
-// The substitutions of face f (`which`: 0 or 1) over the line's items in
-// that face: its GSUB lookups in their order; with no Arabic lookups of
-// its own, the presentation forms its cmap has.
-fn substitute(f: &Font, which: u8, items: &mut [Item; >..], arabic: bool) {
-    var any = false
-    for it in items {
-        if it.face == which {
-            any = true
-            break
-        }
-    }
-    if !any {
-        return
-    }
+// The substitutions of one face and script in logical order.
+fn substitute(f: &Font, lang: u32, items: &mut [Item; >..], first: usize, n: usize) {
     var ls = font.NO_LOOKUPS
-    font.lookups(f, script_of(items, which), &mut ls)
+    font.lookups(f, lang, &mut ls)
     var forms_in_gsub = false
     for k in 0..ls.n {
         if ls.mask[k] & font.FEAT_FORMS != 0 {
             forms_in_gsub = true
         }
     }
-    if arabic && !forms_in_gsub {
-        presentation_forms(f, which, items)
+    if lang == font.SCRIPT_ARAB && !forms_in_gsub {
+        presentation_forms(f, items, first, n)
     }
-    let n = items.len()
     var gs: [u32; font.LIGATURE_MAX] = [0; font.LIGATURE_MAX]
     var idx: [usize; font.LIGATURE_MAX] = [0; font.LIGATURE_MAX]
     for k in 0..ls.n {
         let li = ls.index[k]
         let mask = ls.mask[k]
-        for i in 0..n {
-            if items[i].gone || items[i].face != which {
+        for i in first..n {
+            if items[i].gone {
                 continue
             }
             let own = font.FEAT_COMMON | form_feature(items[i].form)
@@ -270,7 +271,7 @@ fn substitute(f: &Font, which: u8, items: &mut [Item; >..], arabic: bool) {
             var j = i
             while j < n && m < font.LIGATURE_MAX {
                 if !items[j].gone {
-                    if items[j].face != which || items[j].level != items[i].level {
+                    if items[j].level != items[i].level {
                         break
                     }
                     gs[m] = items[j].g
@@ -298,10 +299,9 @@ fn substitute(f: &Font, which: u8, items: &mut [Item; >..], arabic: bool) {
 // Arabic's joining forms from the presentation forms in face f's cmap
 // (for a face with no GSUB of its own for them), and lam with alef as one
 // glyph when the face has their ligature.
-fn presentation_forms(f: &Font, which: u8, items: &mut [Item; >..]) {
-    let n = items.len()
-    for i in 0..n {
-        if items[i].face != which || items[i].gone || items[i].form == FORM_NONE {
+fn presentation_forms(f: &Font, items: &mut [Item; >..], first: usize, n: usize) {
+    for i in first..n {
+        if items[i].gone || items[i].form == FORM_NONE {
             continue
         }
         let cp = items[i].cp
@@ -336,15 +336,26 @@ pub fn width(a: &Font, b: &Font, size: f32, s: &[u8], dir: Dir) -> f32 {
 
 // ---- carets and clicks ---------------------------------------------------------------
 
+// Skip variation selectors inside a glyph's byte range: they modify the
+// preceding character, so they do not get their own caret position.
+fn next_in(s: &[u8], at: usize, hi: usize) -> usize {
+    let (_, n) = mono.decode(s, at)
+    var i = at + n
+    while i < hi {
+        let (cp, m) = mono.decode(s, i)
+        if !(cp >= 0xFE00 && cp <= 0xFE0F || cp >= 0xE0100 && cp <= 0xE01EF) { break }
+        i += m
+    }
+    i
+}
+
 // How many characters bytes s[lo..hi] hold.
 fn chars(s: &[u8], lo: u32, hi: u32) -> u32 {
     var n: u32 = 0
     var k = lo as usize
     while k < hi as usize && k < s.len() {
-        if s[k] & 0xC0 != 0x80 {
-            n += 1
-        }
-        k += 1
+        n += 1
+        k = next_in(s, k, (hi as usize).min(s.len()))
     }
     if n == 0 { 1 } else { n }
 }
@@ -419,10 +430,7 @@ pub fn offset_at(run: &[Glyph], s: &[u8], x: f32) -> usize {
         if at >= g.end as usize {
             break
         }
-        at += 1
-        while at < g.end as usize && s[at] & 0xC0 == 0x80 {
-            at += 1
-        }
+        at = next_in(s, at, g.end as usize)
     }
     best
 }

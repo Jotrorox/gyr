@@ -2,7 +2,7 @@
 // Syscall numbers follow the Linux kernel's arch/x86/entry/syscalls/syscall_64.tbl ABI
 // and live in syscalls.gyr alongside this file (regenerable via tools/syscall2gyr).
 
-use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, GpuEngine, MapFlags, SharedLib, SignalVec, ThreadModel, WakeKind}
+use hal.host.{AbiKind, BoundaryKind, CpuFeatures, Errno, Host, HostArch, HostCaps, HostOs, ImageKind, LinkMode, GpuEngine, MapFlags, ModuleLibs, SharedLib, SignalVec, ThreadModel, WakeKind}
 
 pub const HOST: Host = Host {
     name: "linux-x86_64",
@@ -46,6 +46,11 @@ pub const LIBS: [SharedLib; 8] = [
     SharedLib { name: "z", file: "libz.so.1" },
     SharedLib { name: "vulkan", file: "libvulkan.so.1" },
     SharedLib { name: "SDL3", file: "libSDL3.so.0" },
+]
+
+// Keep pure win.Queue and key operations independent of the desktop.
+pub const MODULE_LIBS: [ModuleLibs; 1] = [
+    ModuleLibs { module: "win.sdl", libs: "SDL3" },
 ]
 
 // The GPU engines (docs/shader.md §11.1): Vulkan, through the system's

@@ -1,0 +1,51 @@
+// A scene stack for modal overlays. Only the top advances. A command
+// commits at the next step boundary. Pause and resume preserve scene time.
+pub const DEPTH_MAX: usize = 16
+pub struct Scene {
+    pub id: u32,
+    pub time: f32,
+}
+pub enum Command { Push(u32), Pop, Replace(u32), Restart }
+pub struct Stack {
+    entries: [Scene; ..DEPTH_MAX],
+    pending: Option<Command>,
+}
+
+fn fresh(id: u32) -> Scene { Scene { id: id, time: 0.0 } }
+
+pub fn new(id: u32) -> Stack {
+    var s = Stack { entries: [], pending: None }
+    let _ = s.entries.push(fresh(id))
+    s
+}
+pub fn depth(s: &Stack) -> usize { s.entries.len() }
+pub fn top(s: &Stack) -> Scene { s.entries[s.entries.len() - 1] }
+pub fn layers(s: &Stack) -> &[Scene] { &s.entries[0..s.entries.len()] }
+
+pub fn request(s: &mut Stack, command: Command) -> bool {
+    if s.pending.is_some() { return false }
+    match command {
+        Command.Push(_) => { if depth(s) >= DEPTH_MAX { return false } }
+        Command.Pop => { if depth(s) <= 1 { return false } }
+        _ => {}
+    }
+    s.pending = Some(command)
+    true
+}
+
+pub fn step(s: &mut Stack, dt: f32) -> Option<Command> {
+    let change = s.pending
+    s.pending = None
+    let i = depth(s) - 1
+    if let Some(cmd) = change {
+        match cmd {
+            Command.Push(id) => { let _ = s.entries.push(fresh(id)) }
+            Command.Pop => { let _ = s.entries.pop() }
+            Command.Replace(id) => { s.entries[i] = fresh(id) }
+            Command.Restart => { s.entries[i].time = 0.0 }
+        }
+    }
+    let k = depth(s) - 1
+    s.entries[k].time += dt.max(0.0)
+    change
+}

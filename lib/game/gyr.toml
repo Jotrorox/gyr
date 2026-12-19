@@ -9,6 +9,13 @@
 #   game.input   a frame's keys, mouse and text, down now against down in
 #                the frame before, with no window and no GPU
 #   game.clock   a frame's dt, time, frames per second and fixed timestep
+#   game.actions  map keyboard, mouse and controller input to action slots
+#   game.assets   source byte cache with explicit reference counts
+#   game.scene    modal scene stack with deferred changes
+#   game.maps     Tiled JSON and LDtk level import
+#   game.particles seeded burst and continuous emitters
+#   game.physics2d circle and box collision detection and response
+#   game.debug    frame graph and collider display
 #   game         Game: the window, the renderer and the frame around them
 #
 # A program uses it as a dependency (with lib/gfx for its fonts):

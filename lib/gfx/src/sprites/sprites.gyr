@@ -1,0 +1,50 @@
+// Append-only sprite atlas. A one-texel duplicate border keeps neighbours
+// out of bilinear samples. Frames can come from independent RGBA images.
+pub const DIM_MAX: u32 = 8192
+pub enum Error { BadSize, BadPixels, Full }
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+pub struct Packer {
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+    row: u32,
+}
+
+pub fn new(w: u32, h: u32) -> Result<Packer, Error> {
+    if w < 3 || h < 3 || w > DIM_MAX || h > DIM_MAX { return Err(Error.BadSize) }
+    Ok(Packer { width: w, height: h, x: 0, y: 0, row: 0 })
+}
+
+// Failure leaves the free space and output unchanged.
+pub fn insert(p: &mut Packer, pixels: &mut [u8], w: u32, h: u32, rgba: &[u8]) -> Result<Region, Error> {
+    if w == 0 || h == 0 || w > p.width - 2 || h > p.height - 2 { return Err(Error.BadSize) }
+    if rgba.len() != (w * h * 4) as usize || pixels.len() != (p.width * p.height * 4) as usize { return Err(Error.BadPixels) }
+    var x = p.x
+    var y = p.y
+    var row = p.row
+    if x + w + 2 > p.width {
+        x = 0
+        y += row
+        row = 0
+    }
+    if y + h + 2 > p.height { return Err(Error.Full) }
+    for j in 0..h + 2 {
+        let sy = if j == 0 { 0 } else if j > h { h - 1 } else { j - 1 }
+        for i in 0..w + 2 {
+            let sx = if i == 0 { 0 } else if i > w { w - 1 } else { i - 1 }
+            let dst = (((y + j) * p.width + x + i) * 4) as usize
+            let src = ((sy * w + sx) * 4) as usize
+            for k in 0..4 { pixels[dst + k] = rgba[src + k] }
+        }
+    }
+    p.x = x + w + 2
+    p.y = y
+    p.row = if row > h + 2 { row } else { h + 2 }
+    Ok(Region { x: x + 1, y: y + 1, w: w, h: h })
+}

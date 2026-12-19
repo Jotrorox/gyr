@@ -1,0 +1,9 @@
+[package]
+name = "linux_window"
+
+[target]
+host = "linux-x86_64"
+wake = "epoll"
+
+[deps]
+audio = { path = "../../../lib/audio" }

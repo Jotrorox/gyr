@@ -1,134 +1,231 @@
-// std.win on a host with no windowing in std yet (Linux): the
-// API macOS has, so that a program builds everywhere, but `open` says
-// Error.Unsupported. A Window is never made here; its functions are there
-// for the program's code to type-check. SDL3 (through bindgen) gives
-// these hosts std.gpu's surface meanwhile. Windows has its own file
-// (app.windows.gyr): std.gpu does not build there.
-
+// Linux on SDL3. SDL selects Wayland or X11; the Vulkan surface and its
+// instance extensions must come from that same driver. SDL owns event
+// strings until the next pump, so dispatch copies them immediately.
 use gpu
+use hal.host
+use hal.timer
+use exec.event
+use win.sdl
 
-pub const WINDOWS_MAX: usize = 0
-
-// Whether the system's shortcuts are Ctrl's (Ctrl+C copies, Ctrl+Left
-// goes back a word), as on Windows and Linux, rather than Command's and
-// Option's as on a Mac: what a GUI built on Mac's conventions (lib/gui)
-// translates by.
+pub const WINDOWS_MAX: usize = 8
 pub const CTRL_SHORTCUTS: bool = true
+const VIDEO: u32 = 0x20
+const GAMEPAD: u32 = 0x2000
+const WINDOW_FLAGS: u64 = 0x10002020    // Vulkan, high pixel density, resizable
+const DROP_RING_MAX: usize = 32
 
 pub affine struct Window {
-    slot: u8,
+    slot: usize,
+    ptr: usize,
+}
+
+struct Slot {
+    id: u32,
+    ptr: usize,
+    q: Queue,
+    cursor: usize,
+    visible: bool,
+    surface: u64,
+    vsync: bool,
+}
+
+const FREE: Slot = Slot { id: 0, ptr: 0, q: EMPTY, cursor: 0, visible: true, surface: 0, vsync: true }
+static var SLOTS: [Slot; 8] = [FREE; 8]
+static var COUNT: usize = 0
+static var CURSORS: [usize; 12] = [0; 12]
+static var PAD_IDS: [u32; 4] = [0; 4]
+static var PADS: [usize; 4] = [0; 4]
+static var HAS_PADS: bool = false
+static var PATHS: [[u8; 1024]; 32] = [[0; 1024]; 32]
+static var LENGTHS: [usize; 32] = [0; 32]
+static var HANDLES: [u16; 32] = [0; 32]
+static var LAST: u16 = 0
+
+fn terminated(text: &[u8], out: &mut [u8; >..]) {
+    for b in text {
+        out.push(b)
+    }
+    out.push(0)
 }
 
 pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
-    let _ = title
-    let _ = width
-    let _ = height
-    Err(Error.Unsupported)
+    if COUNT >= WINDOWS_MAX { return Err(Error.TooMany) }
+    if width == 0 || height == 0 || width > 0x7FFFFFFF || height > 0x7FFFFFFF { return Err(Error.System) }
+    if COUNT == 0 && !sdl.SDL_InitSubSystem(VIDEO) { return Err(Error.System) }
+    var buf: [u8; >..] = []
+    terminated(title, &mut buf)
+    let p = sdl.SDL_CreateWindow(host.addr(&buf), width as i32, height as i32, WINDOW_FLAGS)
+    if p == 0 {
+        if COUNT == 0 { sdl.SDL_QuitSubSystem(VIDEO) }
+        return Err(Error.System)
+    }
+    if COUNT == 0 { HAS_PADS = sdl.SDL_InitSubSystem(GAMEPAD) }
+    var i: usize = 0
+    while SLOTS[i].ptr != 0 { i += 1 }
+    SLOTS[i].ptr = p
+    SLOTS[i].id = sdl.SDL_GetWindowID(p)
+    COUNT += 1
+    let _ = sdl.SDL_StartTextInput(p)
+    Ok(Window { slot: i, ptr: p })
 }
 
 pub fn close(w: Window) {
-    let Window { slot } = w
-    let _ = slot
+    let Window { slot, ptr } = w
+    if !SLOTS[slot].vsync { gpu.set_surface_sync(SLOTS[slot].surface, true) }
+    SLOTS[slot] = FREE
+    sdl.SDL_DestroyWindow(ptr)
+    COUNT -= 1
+    if COUNT != 0 { return }
+    for i in 0..GAMEPADS_MAX {
+        if PADS[i] != 0 {
+            sdl.SDL_CloseGamepad(PADS[i])
+            PADS[i] = 0
+            PAD_IDS[i] = 0
+        }
+    }
+    for i in 0..CURSORS.len() {
+        if CURSORS[i] != 0 {
+            sdl.SDL_DestroyCursor(CURSORS[i])
+            CURSORS[i] = 0
+        }
+    }
+    if HAS_PADS { sdl.SDL_QuitSubSystem(GAMEPAD) }
+    sdl.SDL_QuitSubSystem(VIDEO)
 }
 
-pub async fn next(w: &mut Window) -> Event {
-    let _ = w
-    Event.Close
+fn pixel_size(p: usize) -> gpu.Size {
+    var x: i32 = 0
+    var y: i32 = 0
+    let _ = sdl.SDL_GetWindowSizeInPixels(p, &mut x, &mut y)
+    gpu.Size { width: x as u32, height: y as u32 }
 }
 
-pub fn poll(w: &mut Window) -> Option<Event> {
-    let _ = w
-    None
-}
+fn display_scale(p: usize) -> f32 { sdl.SDL_GetWindowDisplayScale(p).max(0.01) }
 
-pub fn wake() {}
-
-// Waits for the window system's next event: with no windows here, none
-// comes, and it returns at once.
-pub fn wait_event(timeout_us: i64) -> u32 {
-    let _ = timeout_us
-    0
-}
-
+pub fn pixels(w: &Window) -> gpu.Size { pixel_size(w.ptr) }
 pub fn size(w: &Window) -> gpu.Size { pixels(w) }
+pub fn scale(w: &Window) -> f32 { display_scale(w.ptr) }
+pub fn dropped(w: &Window) -> u32 { SLOTS[w.slot].q.dropped }
 
-pub fn scale(w: &Window) -> f32 {
+pub fn vk_extensions(w: &Window) -> gpu.Names {
     let _ = w
-    1.0
+    var n: u32 = 0
+    let a = sdl.SDL_Vulkan_GetInstanceExtensions(&mut n)
+    gpu.Names { addr: a, count: n }
 }
 
-pub fn dropped(w: &Window) -> u32 {
+pub fn vk_surface(w: &Window, instance: u64) -> u64 {
+    var surface: u64 = 0
+    if !sdl.SDL_Vulkan_CreateSurface(w.ptr, instance, 0, &mut surface) { return 0 }
+    SLOTS[w.slot].surface = surface
+    if !SLOTS[w.slot].vsync { gpu.set_surface_sync(surface, false) }
+    surface
+}
+
+pub fn metal_layer(w: &Window) -> usize {
     let _ = w
     0
 }
+
+pub fn set_vsync(w: &Window, enabled: bool) {
+    SLOTS[w.slot].vsync = enabled
+    gpu.set_surface_sync(SLOTS[w.slot].surface, enabled)
+}
+
+pub fn is_vsync(w: &Window) -> bool { SLOTS[w.slot].vsync }
 
 pub fn set_title(w: &Window, title: &[u8]) {
-    let _ = w
-    let _ = title
-}
-
-// The clipboard, the pointer's shape and the input method's rectangle: the
-// API macOS has, with nothing behind it on a host without a window system
-// (a clipboard set and read back gives nothing).
-pub fn clipboard_set(text: &[u8]) {
-    let _ = text
-}
-
-pub fn clipboard_get(out: &mut [u8]) -> usize {
-    let _ = out
-    0
-}
-
-pub fn set_cursor(w: &Window, c: Cursor) {
-    let _ = w
-    let _ = c
-}
-
-pub fn set_cursor_visible(w: &Window, visible: bool) {
-    let _ = (w, visible)
-}
-
-pub fn set_cursor_locked(w: &Window, locked: bool) {
-    let _ = (w, locked)
-}
-
-pub fn is_cursor_locked(w: &Window) -> bool {
-    let _ = w
-    false
-}
-
-pub fn is_fullscreen(w: &Window) -> bool {
-    let _ = w
-    false
-}
-
-pub fn set_fullscreen(w: &Window, fullscreen: bool) {
-    let _ = (w, fullscreen)
-}
-
-pub fn is_borderless_fullscreen(w: &Window) -> bool {
-    let _ = w
-    false
-}
-
-pub fn set_borderless_fullscreen(w: &Window, enabled: bool) {
-    let _ = (w, enabled)
-}
-
-pub fn set_min_size(w: &Window, width: u32, height: u32) {
-    let _ = (w, width, height)
-}
-
-pub fn set_max_size(w: &Window, width: u32, height: u32) {
-    let _ = (w, width, height)
+    var buf: [u8; >..] = []
+    terminated(title, &mut buf)
+    let _ = sdl.SDL_SetWindowTitle(w.ptr, host.addr(&buf))
 }
 
 pub fn set_size(w: &Window, width: u32, height: u32) {
-    let _ = (w, width, height)
+    let _ = sdl.SDL_SetWindowSize(w.ptr, width as i32, height as i32)
 }
 
-pub fn is_dark_mode() -> bool { false }
+pub fn set_min_size(w: &Window, width: u32, height: u32) {
+    let _ = sdl.SDL_SetWindowMinimumSize(w.ptr, width as i32, height as i32)
+}
 
+pub fn set_max_size(w: &Window, width: u32, height: u32) {
+    let _ = sdl.SDL_SetWindowMaximumSize(w.ptr, width as i32, height as i32)
+}
+
+pub fn set_fullscreen(w: &Window, enabled: bool) { let _ = sdl.SDL_SetWindowFullscreen(w.ptr, enabled) }
+pub fn is_fullscreen(w: &Window) -> bool { sdl.SDL_GetWindowFlags(w.ptr) & 1 != 0 }
+pub fn set_borderless_fullscreen(w: &Window, enabled: bool) { set_fullscreen(w, enabled) }
+pub fn is_borderless_fullscreen(w: &Window) -> bool { is_fullscreen(w) }
+pub fn is_dark_mode() -> bool { sdl.SDL_GetSystemTheme() == 2 }
+
+pub fn set_icon(w: &Window, width: u32, height: u32, rgba: &[u8]) {
+    if width == 0 || height == 0 || width > 4096 || height > 4096 || rgba.len() < (width * height * 4) as usize { return }
+    let surf = sdl.SDL_CreateSurfaceFrom(width as i32, height as i32, 0x16762004, host.addr(rgba), (width * 4) as i32)
+    if surf != 0 {
+        let _ = sdl.SDL_SetWindowIcon(w.ptr, surf)
+        sdl.SDL_DestroySurface(surf)
+    }
+}
+
+pub fn clipboard_set(text: &[u8]) {
+    var buf: [u8; >..] = []
+    terminated(text, &mut buf)
+    let _ = sdl.SDL_SetClipboardText(host.addr(&buf))
+}
+
+fn copy_text(p: usize, out: &mut [u8]) -> usize {
+    if p == 0 { return 0 }
+    var n = sdl.SDL_strlen(p).min(out.len())
+    while n > 0 && host.mem_u8(p + n) & 0xC0 == 0x80 { n -= 1 }
+    for i in 0..n { out[i] = host.mem_u8(p + i) }
+    n
+}
+
+pub fn clipboard_get(out: &mut [u8]) -> usize {
+    let p = sdl.SDL_GetClipboardText()
+    let n = copy_text(p, out)
+    sdl.SDL_free(p)
+    n
+}
+
+pub fn drop_path(w: &Window, handle: u16, out: &mut [u8]) -> usize {
+    let _ = w
+    let k = handle as usize % DROP_RING_MAX
+    if HANDLES[k] != handle { return 0 }
+    let n = LENGTHS[k].min(out.len())
+    for i in 0..n { out[i] = PATHS[k][i] }
+    n
+}
+
+fn apply_cursor(i: usize) {
+    if SLOTS[i].ptr != sdl.SDL_GetMouseFocus() { return }
+    let id = SLOTS[i].cursor
+    if CURSORS[id] == 0 { CURSORS[id] = sdl.SDL_CreateSystemCursor(id as i32) }
+    if CURSORS[id] != 0 { let _ = sdl.SDL_SetCursor(CURSORS[id]) }
+    if SLOTS[i].visible { let _ = sdl.SDL_ShowCursor() } else { let _ = sdl.SDL_HideCursor() }
+}
+
+pub fn set_cursor(w: &Window, c: Cursor) {
+    SLOTS[w.slot].cursor = match c {
+        Cursor.Arrow => 0, Cursor.IBeam => 1, Cursor.Pointer => 11,
+        Cursor.ResizeH => 7, Cursor.ResizeV => 8, Cursor.ResizeNESW => 6, Cursor.ResizeNWSE => 5,
+    }
+    apply_cursor(w.slot)
+}
+
+pub fn set_cursor_visible(w: &Window, visible: bool) {
+    SLOTS[w.slot].visible = visible
+    apply_cursor(w.slot)
+}
+
+pub fn set_cursor_locked(w: &Window, locked: bool) { let _ = sdl.SDL_SetWindowRelativeMouseMode(w.ptr, locked) }
+pub fn is_cursor_locked(w: &Window) -> bool { sdl.SDL_GetWindowRelativeMouseMode(w.ptr) }
+
+pub fn set_ime_rect(w: &Window, x: f32, y: f32, width: f32, height: f32) {
+    let d = sdl.SDL_GetWindowPixelDensity(w.ptr).max(0.01)
+    let r = sdl.Rect { x: (x / d) as i32, y: (y / d) as i32, w: (width / d).max(1.0) as i32, h: (height / d).max(1.0) as i32 }
+    let _ = sdl.SDL_SetTextInputArea(w.ptr, &r, 0)
+}
 pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8]) -> bool {
     let _ = (title, message, ok_label, cancel_label)
     false
@@ -170,53 +267,187 @@ pub fn menu_add_separator(menu_title: &[u8]) {
     let _ = menu_title
 }
 
-pub fn drop_path(w: &Window, handle: u16, out: &mut [u8]) -> usize {
-    let _ = (w, handle, out)
-    0
+// SDL reports gamepads by joystick instance id. Keep a stable player
+// index across refreshes and release the handle on each unplug.
+fn connect(id: u32) {
+    var free = GAMEPADS_MAX
+    for i in 0..GAMEPADS_MAX {
+        if PAD_IDS[i] == id { return }
+        if PADS[i] == 0 && free == GAMEPADS_MAX { free = i }
+    }
+    if free < GAMEPADS_MAX {
+        PADS[free] = sdl.SDL_OpenGamepad(id)
+        if PADS[free] != 0 { PAD_IDS[free] = id }
+    }
 }
 
-pub fn set_icon(w: &Window, width: u32, height: u32, rgba: &[u8]) {
-    let _ = (w, width, height, rgba)
+fn disconnect(id: u32) {
+    for i in 0..GAMEPADS_MAX {
+        if PAD_IDS[i] == id && PADS[i] != 0 {
+            sdl.SDL_CloseGamepad(PADS[i])
+            PADS[i] = 0
+            PAD_IDS[i] = 0
+        }
+    }
 }
 
-pub fn set_vsync(w: &Window, enabled: bool) {
-    let _ = (w, enabled)
+pub fn gamepad_count() -> usize {
+    var n: usize = 0
+    for i in 0..GAMEPADS_MAX {
+        if PADS[i] != 0 { n += 1 }
+    }
+    n
 }
-
-pub fn is_vsync(w: &Window) -> bool {
-    let _ = w
-    true
-}
-
-pub fn gamepad_count() -> usize { 0 }
 
 pub fn gamepad_state(index: usize) -> GamepadState {
-    let _ = index
-    EMPTY_GAMEPAD
+    if index >= GAMEPADS_MAX || PADS[index] == 0 { return EMPTY_GAMEPAD }
+    let p = PADS[index]
+    let buttons: [i32; 15] = [0, 1, 2, 3, 9, 10, 4, 6, 5, 7, 8, 11, 12, 13, 14]
+    var g = EMPTY_GAMEPAD
+    g.connected = true
+    for i in 0..buttons.len() {
+        if sdl.SDL_GetGamepadButton(p, buttons[i]) { g.buttons |= 1 << (i as u32) }
+    }
+    for i in 0..6 {
+        let v = sdl.SDL_GetGamepadAxis(p, i as i32) as f32
+        let normalized = v / (if v < 0.0 { 32768.0 } else { 32767.0 })
+        g.axes[i] = if i == 1 || i == 3 { -normalized } else { normalized }
+    }
+    g
 }
 
-pub fn set_ime_rect(w: &Window, x: f32, y: f32, width: f32, height: f32) {
-    let _ = w
-    let _ = (x, y, width, height)
+fn text_input(i: usize, p: usize, editing: bool, pos: i32) {
+    let n = if p == 0 { 0 } else { sdl.SDL_strlen(p) }
+    let bytes = host.view(&p, p, n)
+    if editing {
+        // SDL counts UTF-8 characters; Preedit.cursor counts bytes.
+        var k: usize = 0
+        var left = pos
+        while k < n && left > 0 {
+            k += 1
+            while k < n && bytes[k] & 0xC0 == 0x80 { k += 1 }
+            left -= 1
+        }
+        let _ = push_preedit(&mut SLOTS[i].q, bytes, k)
+    } else {
+        let _ = push_preedit(&mut SLOTS[i].q, "", 0)
+        let _ = push_text(&mut SLOTS[i].q, bytes)
+    }
 }
 
-pub fn vk_extensions(w: &Window) -> gpu.Names {
-    let _ = w
-    gpu.Names { addr: 0, count: 0 }
+// Read the SDL_Event union through its aligned words. Common header
+// bytes 0..15, window or gamepad id at 16, key scancode at 24,
+// keymod at 32 and repeat at 37. Mouse x and y begin at 28.
+fn dispatch(e: &sdl.Raw) {
+    let u = host.view_as<u32, sdl.Raw>(e, host.addr_of(e), 32)
+    let f = host.view_as<f32, sdl.Raw>(e, host.addr_of(e), 32)
+    let t = u[0]
+    let id = u[4]
+    if t == 1619 { connect(id); return }
+    if t == 1620 { disconnect(id); return }
+    for i in 0..WINDOWS_MAX {
+        let p = SLOTS[i].ptr
+        if p == 0 { continue }
+        if t == 256 { push(&mut SLOTS[i].q, Event.Quit); continue }
+        if id != SLOTS[i].id { continue }
+        if t == 528 {
+            push(&mut SLOTS[i].q, Event.Close)
+        } else if t == 526 || t == 527 {
+            push(&mut SLOTS[i].q, Event.Focus(t == 526))
+        } else if t == 524 {
+            apply_cursor(i)
+        } else if t == 516 || t == 518 || t == 519 || t == 523 || t == 532 {
+            let sz = pixel_size(p)
+            let sc = display_scale(p)
+            if t == 532 { push(&mut SLOTS[i].q, Event.ScaleChanged(sc)) }
+            push(&mut SLOTS[i].q, Event.Resize { width: sz.width, height: sz.height, scale: sc })
+        } else if t == 768 || t == 769 {
+            let k = usb_key((u[6] & 0xFFFF) as u16)
+            let m = sdl_mods((u[8] & 0xFFFF) as u16)
+            if t == 768 {
+                push(&mut SLOTS[i].q, Event.KeyDown { key: k, mods: m, repeat: u[9] & 0xFF00 != 0 })
+            } else {
+                push(&mut SLOTS[i].q, Event.KeyUp { key: k, mods: m })
+            }
+        } else if t == 770 || t == 771 {
+            text_input(i, e.words[3] as usize, t == 770, if u[8] <= 0x7FFFFFFF { u[8] as i32 } else { 0 })
+        } else if t >= 1024 && t <= 1026 {
+            let d = sdl.SDL_GetWindowPixelDensity(p)
+            let x = f[7] * d
+            let y = f[8] * d
+            if t == 1024 {
+                if sdl.SDL_GetWindowRelativeMouseMode(p) {
+                    push(&mut SLOTS[i].q, Event.MouseDelta { dx: f[9] * d, dy: f[10] * d })
+                } else {
+                    push(&mut SLOTS[i].q, Event.MouseMove { x: x, y: y })
+                }
+            } else {
+                let b = match u[6] & 255 {
+                    1 => Button.Left, 2 => Button.Middle, 3 => Button.Right,
+                    n => Button.Other(if n >= 4 { (n - 4) as u8 } else { 0 }),
+                }
+                let m = sdl_mods(sdl.SDL_GetModState())
+                if t == 1025 {
+                    push(&mut SLOTS[i].q, Event.MouseDown { button: b, x: x, y: y, clicks: ((u[6] >> 16) & 255) as u8, mods: m })
+                } else {
+                    push(&mut SLOTS[i].q, Event.MouseUp { button: b, x: x, y: y, clicks: ((u[6] >> 16) & 255) as u8, mods: m })
+                }
+            }
+        } else if t == 1027 {
+            let dir: f32 = if u[8] == 1 { -1.0 } else { 1.0 }
+            push(&mut SLOTS[i].q, Event.Scroll { dx: -f[6] * dir, dy: f[7] * dir, precise: false })
+        } else if t == 4096 {
+            LAST +%= 1
+            let k = LAST as usize % DROP_RING_MAX
+            HANDLES[k] = LAST
+            LENGTHS[k] = copy_text(e.words[5] as usize, &mut PATHS[k])
+            push(&mut SLOTS[i].q, Event.DropFile(LAST))
+        }
+        return
+    }
 }
 
-pub fn vk_surface(w: &Window, instance: u64) -> u64 {
-    let _ = w
-    let _ = instance
-    0
+pub fn wake() {
+    var e = sdl.Raw { words: [0; 16] }
+    e.words[0] = 0x8000
+    let _ = sdl.SDL_PushEvent(&mut e)
 }
 
-pub fn metal_layer(w: &Window) -> usize {
-    let _ = w
-    0
+pub fn wait_event(timeout_us: i64) -> u32 {
+    var e = sdl.Raw { words: [0; 16] }
+    var n: u32 = 0
+    if timeout_us != 0 {
+        let ms: i32 = if timeout_us < 0 { -1 } else { ((timeout_us.min(2147483647000) + 999) / 1000) as i32 }
+        if !sdl.SDL_WaitEventTimeout(&mut e, ms) { return 0 }
+        dispatch(&e)
+        n += 1
+    }
+    while sdl.SDL_PollEvent(&mut e) {
+        dispatch(&e)
+        n += 1
+    }
+    n
 }
 
-pub fn pixels(w: &Window) -> gpu.Size {
-    let _ = w
-    gpu.Size { width: 0, height: 0 }
+pub fn poll(w: &mut Window) -> Option<Event> {
+    if pending(&SLOTS[w.slot].q) == 0 { let _ = wait_event(0) }
+    pop(&mut SLOTS[w.slot].q)
+}
+
+pub async fn next(w: &mut Window) -> Event {
+    loop {
+        if let Some(e) = poll(w) { return e }
+        // Never block other tasks on SDL's private event descriptors.
+        if event.exec_full() { await timer.after(8.ms()) } else { let _ = wait_event(-1) }
+    }
+}
+
+pub fn pointer_in(w: &Window) -> Option<(f32, f32)> {
+    if sdl.SDL_GetMouseFocus() != w.ptr { return None }
+    var x: f32 = 0.0
+    var y: f32 = 0.0
+    let _ = sdl.SDL_GetMouseState(&mut x, &mut y)
+    let d = sdl.SDL_GetWindowPixelDensity(w.ptr)
+    let sz = pixels(w)
+    if x < 0.0 || y < 0.0 || x * d >= sz.width as f32 || y * d >= sz.height as f32 { None } else { Some((x * d, y * d)) }
 }

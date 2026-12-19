@@ -16,6 +16,10 @@ use game
 use game.{Blend, Button, Camera2D, Color, Event, Key}
 use game.input
 use game.sprite
+use game.particles
+use game.physics2d
+use game.debug as inspect
+use math
 use gfx
 use gfx.font
 use gfx.testfont
@@ -209,6 +213,24 @@ async fn main() -> u8 {
 
     let img_tex = game.load_texture_bytes(&mut g, &PNG_2X2).unwrap()
     await check_frame5(&mut g, &target, &img_tex, &mut bytes)
+
+    // A real particle pass and a collider overlay sharing the world camera.
+    var emitter = particles.emitter(12)
+    emitter.origin = math.vec2(16.0, 16.0)
+    emitter.radius = (6.0, 6.0)
+    var ps: [particles.Particle; >..] = []
+    let _ = particles.burst(&mut emitter, &mut ps, 1, 1)
+    let shape = physics2d.Shape.Box(math.vec2(8.0, 8.0))
+    let wall = physics2d.body(shape, math.vec2(48.0, 16.0), 0.0)
+    let _ = game.begin(&mut g)
+    game.clear_background(&mut g, black)
+    game.draw_particles(&mut g, &ps)
+    inspect.bodies(&mut g, &[wall])
+    await game.end(&mut g)
+    gpu.read_texture(&target, game.device(&mut g), &mut bytes)
+    let (a, b, c, d) = px(&bytes, W, 16, 16)
+    let (_, _, blue, _) = px(&bytes, W, 40, 16)
+    fmt.println("game.check particle {} {} {} {} collider {} dropped {}", a, b, c, d, blue > 0, game.renderer(&mut g).dropped)
 
     game.close(g)
     img_tex.release_texture()

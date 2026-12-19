@@ -1,0 +1,124 @@
+use gfx.font
+use gfx.grapheme
+use gfx.testfont
+use gui
+use gui.editor
+use gui.layout
+use gui.state
+use gui.test
+use win
+use win.Key
+use str
+
+#[test]
+fn vertical_navigation_preserves_grapheme_column() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 500.0, 300.0, 1.0)
+    let id = gui.text_area(&mut ui, "x", 4)
+    gui.arrange(&mut ui)
+    gui.set_focus(&mut ui, id)
+    gui.set_text(&mut ui, id, "é\na")
+    test.key(&mut ui, Key.Up)
+    assert(gui.selection(&ui, id) == (2, 2))
+    let first_y = ui.ime[1]
+    assert(ui.ime[3] > 0.0)
+    test.key(&mut ui, Key.Down)
+    assert(ui.ime[1] == first_y + ui.ime[3])
+    test.key(&mut ui, Key.Up)
+    test.type_text(&mut ui, "X")
+    let t = gui.text(&ui, id)
+    assert(t.len() == 5 && t[0] == 0xC3 && t[1] == 0xA9 && t[2] == b'X')
+    gui.set_text(&mut ui, id, "a\ne\u{301}x")
+    test.key(&mut ui, Key.Up)
+    test.key(&mut ui, Key.Down)
+    assert(gui.selection(&ui, id) == (5, 5))
+    test.key(&mut ui, Key.Backspace)
+    assert(gui.text(&ui, id).len() == 3 && gui.text(&ui, id)[2] == b'x')
+    gui.set_text(&mut ui, id, "é\r\nabc")
+    test.key(&mut ui, Key.Up)
+    assert(gui.selection(&ui, id) == (2, 2))
+    test.key(&mut ui, Key.Down)
+    assert(gui.selection(&ui, id) == (5, 5))
+    test.key(&mut ui, Key.Home)
+    test.key(&mut ui, Key.Left)
+    assert(gui.selection(&ui, id) == (2, 2))
+    test.key(&mut ui, Key.End)
+    assert(gui.selection(&ui, id) == (2, 2))
+    test.key(&mut ui, Key.Right)
+    assert(gui.selection(&ui, id) == (4, 4))
+    gui.set_text(&mut ui, id, "")
+    test.clip_set("é\r\nabc")
+    test.key_with(&mut ui, Key.V, test.cmd())
+    assert(str.eq(gui.text(&ui, id), "é\nabc"))
+}
+
+#[test]
+fn grapheme_steps_are_symmetric() {
+    let clusters: [&[u8]; 8] = ["e\u{301}", "👩‍🔬", "🇩🇪", "👍🏽", "\r\n", "각", "क्ष", "↔️"]
+    for s in clusters {
+        assert(editor.next_char(s, 0) == s.len())
+        assert(editor.prev_char(s, s.len()) == 0)
+        for k in 0..s.len() { assert(grapheme.prefix(s, k) == 0) }
+        assert(grapheme.prefix(s, s.len()) == s.len())
+    }
+    assert(grapheme.next("🇩🇪🇧🇷", 0) == 8)
+    assert(grapheme.prev("🇩🇪🇧🇷", 16) == 8)
+}
+
+#[test]
+fn editable_rtl_carets_follow_the_shaped_line() {
+    var bytes: [u8; >..] = []
+    testfont.shaping(&mut bytes, true)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 500.0, 300.0, 1.0)
+    let id = gui.text_input(&mut ui, "")
+    gui.arrange(&mut ui)
+    gui.set_focus(&mut ui, id)
+    gui.set_text(&mut ui, id, "אב")
+    let size = ui.tree.font_size
+    assert(layout.field_hit(&ui.tree, "אב", size, 0.0) == 4)
+    assert(layout.field_x(&ui.tree, "אב", size, 0) > layout.field_x(&ui.tree, "אב", size, 2))
+    test.key(&mut ui, Key.Right)
+    assert(gui.selection(&ui, id) == (2, 2))
+    test.key(&mut ui, Key.Left)
+    assert(gui.selection(&ui, id) == (4, 4))
+    gui.set_text(&mut ui, id, "aאבb")
+    let stops: [usize; 5] = [0, 3, 1, 5, 6]
+    for k in 1..5 {
+        test.key(&mut ui, Key.Left)
+        let at = stops[4 - k]
+        assert(gui.selection(&ui, id) == (at, at))
+    }
+    for k in 1..5 {
+        test.key(&mut ui, Key.Right)
+        let at = stops[k]
+        assert(gui.selection(&ui, id) == (at, at))
+    }
+    var full: [u8; state.TEXT_MAX + 1] = [65; state.TEXT_MAX + 1]
+    full[state.TEXT_MAX - 1] = 0xC3
+    full[state.TEXT_MAX] = 0xA9
+    gui.set_text(&mut ui, id, &full)
+    assert(gui.text(&ui, id).len() == state.TEXT_MAX - 1)
+    test.type_text(&mut ui, "é")
+    assert(gui.text(&ui, id).len() == state.TEXT_MAX - 1)
+    full[state.TEXT_MAX - 1] = 0xCC
+    full[state.TEXT_MAX] = 0x81
+    gui.set_text(&mut ui, id, &full)
+    assert(gui.text(&ui, id).len() == state.TEXT_MAX - 2)
+}
+
+#[test]
+fn frame_text_cap_never_copies_half_a_scalar() {
+    var ui = gui.new()
+    var chunk: [u8; ..32] = []
+    for _ in 0..32 { let _ = chunk.push(65) }
+    for _ in 0..7 { gui.feed(&mut ui, win.Event.Text(chunk)) }
+    let _ = chunk.pop()
+    gui.feed(&mut ui, win.Event.Text(chunk))
+    gui.feed(&mut ui, win.Event.Text([0xC3, 0xA9]))
+    assert(ui.inp.texts.len() == 255 && ui.inp.dropped == 1)
+}

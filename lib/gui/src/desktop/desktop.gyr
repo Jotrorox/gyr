@@ -1,0 +1,165 @@
+// Desktop controls assembled from ordinary widgets. All state belongs to
+// the caller or to the same Ui as the rest of the window.
+use gui
+use gui.input
+use gui.layout
+use gui.theme
+use game.input as keys
+use str
+use win
+use win.{Key, Mods}
+
+pub struct Command {
+    pub id: u32,
+    pub key: Key,
+    pub mods: Mods,
+    pub scope: u32, // 0 for the application, otherwise the focused control
+    pub repeat: bool,
+}
+
+pub fn shortcut(id: u32, key: Key, mods: Mods) -> Command {
+    Command { id: id, key: key, mods: mods, scope: 0, repeat: false }
+}
+
+fn equal(a: Key, b: Key) -> bool {
+    if let Key.Unknown(x) = a {
+        if let Key.Unknown(y) = b { return x == y }
+        return false
+    }
+    keys.key_bit(a) == keys.key_bit(b)
+}
+
+// Call before interaction. Input already normalized Ctrl shortcuts to Cmd.
+// Each invocation consumes one matching key, leaving other input in order.
+pub fn route(ui: &mut gui.Ui, commands: &[Command]) -> Option<u32> {
+    for k in 0..ui.inp.ops_len {
+        if let input.Op.Key { key, mods, repeat } = ui.inp.ops[k] {
+            for pass in 0..2 {
+                for cmd in commands {
+                    if pass == 0 && (cmd.scope == 0 || cmd.scope != gui.focus(ui)) { continue }
+                    if pass == 1 && (cmd.scope != 0 || ui.tree.has_modal) { continue }
+                    let m = cmd.mods
+                    if (repeat && !cmd.repeat) || !equal(cmd.key, key) || m.cmd != mods.cmd || m.shift != mods.shift || m.ctrl != mods.ctrl || m.alt != mods.alt { continue }
+                    for j in k + 1..ui.inp.ops_len { ui.inp.ops[j - 1] = ui.inp.ops[j] }
+                    let _ = ui.inp.ops.pop()
+                    ui.inp.ops_len -= 1
+                    return Some(cmd.id)
+                }
+            }
+        }
+    }
+    None
+}
+
+// Reusable, already-scaled appearance for the last declared control.
+pub struct Style {
+    pub fill: theme.Color,
+    pub text: theme.Color,
+    pub border: theme.Color,
+    pub width: f32,
+    pub radius: f32,
+}
+pub fn style(t: &theme.Theme) -> Style {
+    Style { fill: theme.control(t), text: theme.text(t), border: theme.border(t), width: t.border_w, radius: t.radius }
+}
+pub fn apply(ui: &mut gui.Ui, s: &Style) {
+    gui.with_bg(ui, s.fill)
+    gui.with_fg(ui, s.text)
+    gui.with_border(ui, s.border, s.width)
+    gui.with_radius(ui, s.radius)
+}
+
+// One editable property per row. Values remain the application's own.
+pub fn inspector(ui: &mut gui.Ui, title: &[u8]) -> u32 {
+    let box = gui.open(ui, &layout.col(ui.theme.gap).grow_w().padded(ui.theme.pad).filled(theme.control(&ui.theme)).rounded(ui.theme.radius))
+    gui.label(ui, title)
+    gui.with_fg(ui, theme.accent(&ui.theme))
+    box
+}
+
+pub fn number(ui: &mut gui.Ui, label: &[u8], v: &mut f32, lo: f32, hi: f32, step: f32) -> bool {
+    gui.drag_float_bind(ui, label, v, lo, hi, step)
+}
+
+pub fn flag(ui: &mut gui.Ui, label: &[u8], v: &mut bool) -> bool { gui.toggle_bind(ui, label, v) }
+
+pub fn string<n: usize>(ui: &mut gui.Ui, label: &[u8], v: &mut [u8; ..n]) -> bool {
+    let row = gui.row(ui, ui.theme.gap)
+    gui.label(ui, label)
+    let changed = gui.text_input_bind(ui, label, v)
+    gui.end_of(ui, row)
+    changed
+}
+
+// A virtual grid over row-major byte strings. Filtering and stable sorting
+// produce a permutation of source row IDs, so selection follows the record.
+pub fn order_rows(order: &mut [u32; >..<], cells: &[&[u8]], columns: usize, query: &[u8], column: usize, ascending: bool) {
+    order.clear()
+    if columns == 0 { return }
+    for i in 0..cells.len() / columns {
+        for j in 0..columns {
+            if query.len() == 0 || str.contains(cells[i * columns + j], query) {
+                order.push(i as u32)
+                break
+            }
+        }
+    }
+    if column >= columns { return }
+    var tmp: [u32; >..] = []
+    for id in order { tmp.push(id) }
+    var width: usize = 1
+    while width < order.len() {
+        var start: usize = 0
+        while start < order.len() {
+            let mid = (start + width).min(order.len())
+            let end = (mid + width).min(order.len())
+            var a = start
+            var b = mid
+            for k in start..end {
+                var left = b == end
+                if a < mid && b < end {
+                    left = match str.cmp(cells[tmp[a] as usize * columns + column], cells[tmp[b] as usize * columns + column]) {
+                        str.Ordering.Less => ascending,
+                        str.Ordering.Equal => true,
+                        str.Ordering.Greater => !ascending,
+                    }
+                }
+                if left {
+                    order[k] = tmp[a]
+                    a += 1
+                } else {
+                    order[k] = tmp[b]
+                    b += 1
+                }
+            }
+            start = end
+        }
+        for k in 0..order.len() { tmp[k] = order[k] }
+        width *= 2
+    }
+}
+
+pub fn grid(ui: &mut gui.Ui, head: &[&[u8]], cells: &[&[u8]], query: &[u8], height: f32) -> u32 {
+    if head.len() == 0 || cells.len() % head.len() != 0 { return 0 }
+    let table = gui.table_begin(ui, &layout.col(0.0).grow_w().fixed_h(height))
+    for j in 0..head.len() { let _ = gui.table_header(ui, table, j as u32, head[j]) }
+    gui.table_header_end(ui)
+    let (col, asc) = gui.table_sort(ui, table)
+    var rows: [u32; >..<] = []
+    order_rows(&mut rows, cells, head.len(), query, col as usize, asc)
+    let body = gui.table_body(ui, table)
+    let h = ui.theme.row_h
+    let (first, last) = gui.virtual_begin(ui, body, rows.len(), h, height)
+    for k in first..last {
+        let i = rows[k] as usize
+        gui.push_id(ui, rows[k])
+        let row = gui.table_row(ui, table, i, h)
+        for j in 0..head.len() { gui.table_cell_text(ui, table, j as u32, cells[i * head.len() + j]) }
+        gui.end_of(ui, row)
+        gui.pop_id(ui)
+    }
+    gui.virtual_end(ui, rows.len(), last, h)
+    gui.end_of(ui, body)
+    gui.end_of(ui, table)
+    table
+}

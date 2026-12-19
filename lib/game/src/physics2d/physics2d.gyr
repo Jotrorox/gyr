@@ -1,0 +1,143 @@
+// Fixed-step translational dynamics. Circle and axis-aligned box contacts
+// have normals pointing from the first body to the second. Static bodies
+// have zero inverse mass. Coordinates and velocities use world units.
+use math
+use math.vec2.Vec2
+use collections.vec
+
+pub enum Shape { Circle(f32), Box(Vec2) }
+pub struct Body {
+    pub shape: Shape,
+    pub pos: Vec2,
+    pub velocity: Vec2,
+    pub inv_mass: f32,
+    pub bounce: f32,
+    pub friction: f32,
+    pub sensor: bool,
+    pub group: u32,
+    pub mask: u32,
+}
+pub struct Contact {
+    pub normal: Vec2,
+    pub depth: f32,
+}
+pub struct Hit {
+    pub a: usize,
+    pub b: usize,
+    pub contact: Contact,
+}
+
+pub fn body(shape: Shape, pos: Vec2, mass: f32) -> Body {
+    Body { shape: shape, pos: pos, velocity: math.vec2(0.0, 0.0), inv_mass: if mass > 0.0 { 1.0 / mass } else { 0.0 }, bounce: 0.0, friction: 0.3, sensor: false, group: 1, mask: 0xFFFF_FFFF }
+}
+
+fn extent(shape: Shape) -> Vec2 {
+    match shape {
+        Shape.Circle(r) => math.vec2(r, r),
+        Shape.Box(half) => half,
+    }
+}
+
+fn radial(delta: Vec2, radius: f32) -> Option<Contact> {
+    let len = delta.len()
+    if len >= radius { return None }
+    let dir = if len > 0.0 { delta.scale(1.0 / len) } else { math.vec2(1.0, 0.0) }
+    Some(Contact { normal: dir, depth: radius - len })
+}
+
+fn boxes(d: Vec2, half: Vec2) -> Option<Contact> {
+    let x = half.x - d.x.abs()
+    let y = half.y - d.y.abs()
+    if x <= 0.0 || y <= 0.0 { return None }
+    let n = if x < y {
+        math.vec2(if d.x < 0.0 { -1.0 } else { 1.0 }, 0.0)
+    } else {
+        math.vec2(0.0, if d.y < 0.0 { -1.0 } else { 1.0 })
+    }
+    Some(Contact { normal: n, depth: x.min(y) })
+}
+
+fn circle_box(d: Vec2, r: f32, h: Vec2) -> Option<Contact> {
+    let to_edge = d.sub(d.clamp(h.neg(), h))
+    if to_edge.len_sq() > 0.0 { return radial(to_edge, r) }
+    // The centre is inside. Push it past the nearest face.
+    boxes(d, h.add(math.vec2(r, r)))
+}
+
+pub fn contact(a: &Body, b: &Body) -> Option<Contact> {
+    let d = b.pos.sub(a.pos)
+    match a.shape {
+        Shape.Circle(r) => match b.shape {
+            Shape.Circle(s) => radial(d, r + s),
+            Shape.Box(h) => circle_box(d, r, h),
+        },
+        Shape.Box(h) => match b.shape {
+            Shape.Circle(r) => circle_box(d, r, h),
+            Shape.Box(k) => boxes(d, h.add(k)),
+        },
+    }
+}
+
+// Impulse resolution with a Coulomb friction bound. Tangential impulse
+// cannot reverse the relative sliding velocity.
+pub fn resolve(a: &mut Body, b: &mut Body, c: Contact) {
+    let inv = a.inv_mass + b.inv_mass
+    if inv <= 0.0 || a.sensor || b.sensor { return }
+    let n = c.normal
+    let shift = n.scale(c.depth / inv)
+    a.pos = a.pos.sub(shift.scale(a.inv_mass))
+    b.pos = b.pos.add(shift.scale(b.inv_mass))
+    let dv = b.velocity.sub(a.velocity)
+    let speed = dv.dot(n)
+    if speed >= 0.0 { return }
+    let impulse = -speed * (1.0 + a.bounce.min(b.bounce).max(0.0).min(1.0)) / inv
+    let limit = (a.friction.max(0.0) * b.friction.max(0.0)).sqrt() * impulse
+    let tangent = n.perp()
+    let slide = (-dv.dot(tangent) / inv).max(-limit).min(limit)
+    let p = n.scale(impulse).add(tangent.scale(slide))
+    a.velocity = a.velocity.sub(p.scale(a.inv_mass))
+    b.velocity = b.velocity.add(p.scale(b.inv_mass))
+}
+
+struct Bound { lo: f32, hi: f32, index: usize }
+fn before(a: Bound, b: Bound) -> bool { a.lo < b.lo || (a.lo == b.lo && a.index < b.index) }
+
+// Sweep along x, then test y and the actual shapes. The output lists
+// contacts before correction, including sensors. Call on each fixed step.
+pub fn step(bodies: &mut [Body], gravity: Vec2, dt: f32, hits: &mut [Hit; >..<]) {
+    hits.clear()
+    if !(dt > 0.0) { return }
+    var order: [Bound; >..] = []
+    for i in 0..bodies.len() {
+        let b = &mut bodies[i]
+        if b.inv_mass > 0.0 {
+            b.velocity = b.velocity.add(gravity.scale(dt))
+            b.pos = b.pos.add(b.velocity.scale(dt))
+        }
+        let h = extent(b.shape)
+        if h.x > 0.0 && h.y > 0.0 { order.push(Bound { lo: b.pos.x - h.x, hi: b.pos.x + h.x, index: i }) }
+    }
+    vec.sort(&mut order, before)
+    for i in 0..order.len() {
+        for j in i + 1..order.len() {
+            if order[j].lo >= order[i].hi { break }
+            let ia = order[i].index
+            let ib = order[j].index
+            let a = &bodies[ia]
+            let b = &bodies[ib]
+            if (a.mask & b.group) == 0 || (b.mask & a.group) == 0 { continue }
+            if (a.pos.y - b.pos.y).abs() >= extent(a.shape).y + extent(b.shape).y { continue }
+            if let Some(c) = contact(a, b) { hits.push(Hit { a: ia, b: ib, contact: c }) }
+        }
+    }
+    for k in 0..hits.len() {
+        let h = hits[k]
+        var a = bodies[h.a]
+        var b = bodies[h.b]
+        if let Some(c) = contact(&a, &b) {
+            resolve(&mut a, &mut b, c)
+            bodies[h.a] = a
+            bodies[h.b] = b
+        }
+    }
+}

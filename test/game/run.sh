@@ -62,6 +62,22 @@ else
 	fail=$((fail + 1))
 fi
 
+# Verify both sprite batches without imposing a machine-specific time gate.
+ran=$((ran + 1))
+if ! bounded 300 "$gyr" build --host macos-aarch64 "$root/lib/game/bench" -o "$tmp/bench" >"$tmp/bench.build" 2>&1; then
+    cat "$tmp/bench.build"
+    echo "FAIL  game sprite benchmark build"
+    fail=$((fail + 1))
+elif bounded 120 "$tmp/bench" >"$tmp/bench.out" 2>&1; then
+    sed 's/^/ok    game /' "$tmp/bench.out"
+elif grep -q 'no device' "$tmp/bench.out"; then
+    echo "skip  game sprite benchmark: no device"
+else
+    cat "$tmp/bench.out"
+    echo "FAIL  game sprite benchmark"
+    fail=$((fail + 1))
+fi
+
 # the headless check, on every engine the Mac has
 check() {
 	ran=$((ran + 1))

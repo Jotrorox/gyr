@@ -111,6 +111,7 @@
 // others come and go around it. gui.push_id gives a list of like widgets
 // ids of their own.
 use gfx.font.Font
+use gfx.grapheme
 use game.input as game_input
 use gui.anim
 use gui.layout
@@ -641,7 +642,7 @@ pub fn label_selectable(ui: &mut Ui, text: &[u8]) -> u32 { widgets.label_selecta
 // labelf, whose id gui.last gives) selectable, as label_selectable is.
 pub fn make_selectable(ui: &mut Ui, id: u32) { widgets.make_selectable(ui, id) }
 
-// What is selected of the selectable label `id`: the byte offsets of its
+// What is selected in the label or text field `id`: the byte offsets of its
 // text (lo, hi), lo == hi when nothing is (or it does not have the focus).
 pub fn selection(ui: &Ui, id: u32) -> (usize, usize) {
     if id == 0 || ui.st.focus != id {
@@ -651,7 +652,10 @@ pub fn selection(ui: &Ui, id: u32) -> (usize, usize) {
     if i == layout.NONE {
         return (0, 0)
     }
-    let n = ui.tree.nodes[i as usize].text_len as usize
+    let n = match ui.tree.nodes[i as usize].kind {
+        Kind.TextInput | Kind.TextArea => text(ui, id).len(),
+        _ => ui.tree.nodes[i as usize].text_len as usize,
+    }
     match state.get(&ui.st, id) {
         Some(e) => {
             let a = (e.anchor as usize).min(n)
@@ -662,14 +666,17 @@ pub fn selection(ui: &Ui, id: u32) -> (usize, usize) {
     }
 }
 
-// The text selected of the selectable label `id` (empty when nothing is).
+// The text selected in the label or text field `id` (empty when nothing is).
 pub fn selected_text(ui: &Ui, id: u32) -> &[u8] {
     let (lo, hi) = selection(ui, id)
     if lo >= hi {
         return &NO_TEXT[0..0]
     }
     let i = node_of(&ui.tree, id)
-    &layout.label(&ui.tree, i)[lo..hi]
+    match ui.tree.nodes[i as usize].kind {
+        Kind.TextInput | Kind.TextArea => &text(ui, id)[lo..hi],
+        _ => &layout.label(&ui.tree, i)[lo..hi],
+    }
 }
 
 // A button: returns its id; gui.clicked(&ui, id) says whether it was
@@ -1274,14 +1281,8 @@ pub fn text(ui: &Ui, id: u32) -> &[u8] {
 // to the end).
 pub fn set_text(ui: &mut Ui, id: u32, s: &[u8]) {
     let i = state.slot(&mut ui.st, id)
-    var n: usize = 0
-    for b in s {
-        if n >= state.TEXT_MAX {
-            break
-        }
-        ui.st.entries[i].text[n] = b
-        n += 1
-    }
+    let n = grapheme.prefix(s, state.TEXT_MAX)
+    for k in 0..n { ui.st.entries[i].text[k] = s[k] }
     ui.st.entries[i].text_len = n
     ui.st.entries[i].caret = n as u16
     ui.st.entries[i].anchor = n as u16
@@ -1877,14 +1878,7 @@ pub fn color_picker_bind(ui: &mut Ui, label: &[u8], c: &mut Color) -> bool {
 // of what out held.
 fn put_text<n: usize>(out: &mut [u8; ..n], s: &[u8]) {
     out.clear()
-    var k = s.len().min(n)
-    // a UTF-8 continuation byte (10xxxxxx) at the cut: back up to the
-    // character it belongs to, which does not fit
-    if k < s.len() {
-        while k > 0 && s[k] & 0xC0 == 0x80 {
-            k -= 1
-        }
-    }
+    let k = grapheme.prefix(s, n)
     for i in 0..k {
         let _ = out.push(s[i])
     }
@@ -2092,9 +2086,73 @@ fn take_event(h: &mut Host, ui: &mut Ui, e: Event) -> bool {
     owes
 }
 
+// Expose visible semantic controls, in reading order. An active modal
+// hides the rest of the window. Label ranges borrow the tree's texts for
+// this frame; editable contents never leak into an accessibility label.
+pub fn accessibility_snapshot(ui: &Ui, out: &mut [win.Accessible; >..]) {
+    var first: usize = 0
+    var end = boxes(ui)
+    if ui.tree.has_modal {
+        for root in ui.tree.overlays {
+            let at = root as usize
+            if ui.tree.nodes[at].kind == Kind.Modal {
+                first = at
+                end = ui.tree.nodes[at].end as usize
+            }
+        }
+    }
+    for i in first..end {
+        let b = &ui.tree.nodes[i]
+        let role = match b.kind {
+            Kind.Label | Kind.TableCell => win.AccessRole.StaticText,
+            Kind.TextInput => win.AccessRole.TextField,
+            Kind.TextArea | Kind.Editor => win.AccessRole.TextArea,
+            Kind.Checkbox | Kind.Toggle => win.AccessRole.Checkbox,
+            Kind.Button | Kind.Tab | Kind.TreeNode | Kind.TreeRow | Kind.TableHeader => win.AccessRole.Button,
+            Kind.Radio => win.AccessRole.Radio,
+            Kind.Progress => win.AccessRole.Progress,
+            Kind.Slider | Kind.DragFloat => win.AccessRole.Slider,
+            Kind.MenuItem | Kind.DropdownItem => win.AccessRole.MenuItem,
+            Kind.Dropdown | Kind.Menu => win.AccessRole.Popup,
+            _ => continue,
+        }
+        let x = b.x.max(b.clip[0])
+        let y = b.y.max(b.clip[1])
+        let w = (b.x + b.w).min(b.clip[2]) - x
+        let h = (b.y + b.h).min(b.clip[3]) - y
+        if w <= 0.0 || h <= 0.0 || (role == win.AccessRole.StaticText && b.text_len == 0) { continue }
+        let on = if b.kind == Kind.Radio {
+            match state.get(&ui.st, b.owner) {
+                Some(e) => e.sel == b.index,
+                None => b.index == 0,
+            }
+        } else { checked(ui, b.id) }
+        // AXPress clicks the centre. Never let a covered control
+        // activate the item in front of it.
+        if ui.tree.overlays.len() > 0 {
+            match role {
+                win.AccessRole.Button | win.AccessRole.Checkbox | win.AccessRole.Radio | win.AccessRole.MenuItem | win.AccessRole.Popup => {
+                    if hit.hit(ui, x + w * 0.5, y + h * 0.5) != i { continue }
+                }
+                _ => {}
+            }
+        }
+        out.push(win.Accessible {
+            id: b.id, role: role, start: b.text_at as usize, len: b.text_len as usize,
+            frame: [x, y, w, h], enabled: b.flags & layout.DISABLED == 0,
+            focused: b.id != 0 && b.id == ui.st.focus, checked: on,
+        })
+    }
+}
+
 // The last frame's pointer shape and input method rectangle to the window,
 // and the events of the frame before it forgotten.
 fn host_begin(h: &mut Host, ui: &Ui, w: &Window) {
+    if win.ACCESSIBILITY && ui.laid_out {
+        var items: [win.Accessible; >..] = []
+        accessibility_snapshot(ui, &mut items)
+        win.accessibility(w, &items, &ui.tree.texts)
+    }
     win.set_cursor(w, ui.cursor)
     win.set_ime_rect(w, ui.ime[0], ui.ime[1], ui.ime[2], ui.ime[3])
     host_clear(h)

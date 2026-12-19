@@ -1,0 +1,121 @@
+// AppKit accessibility for controls drawn in the window's one NSView.
+// AppKit retains the published children. A per-window dictionary retains
+// their identities across redraws and is replaced when controls disappear.
+use gpu.objc
+use gpu.objc.{msg, msg1, msg2, sel, class, CGRect, CGPoint, CGSize}
+
+pub const ACCESSIBILITY: bool = true
+static var AX_ELEMENTS: [usize; 8] = [0; 8]
+static var AX_FOCUS: [u32; 8] = [0; 8]
+static var PRESS_CLASS: usize = 0
+
+extern "C" {
+    fn NSAccessibilityPostNotification(element: usize, notification: usize)
+}
+
+fn ax_role(role: AccessRole) -> &flash [u8] {
+    match role {
+        AccessRole.Button => "AXButton",
+        AccessRole.Checkbox => "AXCheckBox",
+        AccessRole.StaticText => "AXStaticText",
+        AccessRole.Radio => "AXRadioButton",
+        AccessRole.TextField => "AXTextField",
+        AccessRole.TextArea => "AXTextArea",
+        AccessRole.Slider => "AXSlider",
+        AccessRole.MenuItem => "AXMenuItem",
+        AccessRole.Progress => "AXProgressIndicator",
+        AccessRole.Popup => "AXPopUpButton",
+    }
+}
+
+// Press the centre of the current, clipped box via the same two events
+// as a mouse click. Refuse an element no longer in the live view.
+#[c_callback]
+fn gyr_ax_press(this: usize, op: usize) -> bool {
+    let _ = op
+    let view = msg(this, sel("accessibilityParent\0"))
+    let i = match view_slot(view) { Some(i) => i, None => return false }
+    if !objc.yes(msg(this, sel("isAccessibilityEnabled\0")) as u32) || pending(&SLOTS[i].q) > QUEUE_MAX - 2 { return false }
+    let children = msg(view, sel("accessibilityChildren\0"))
+    if !objc.yes(objc.msg1_bool(children, sel("containsObject:\0"), this)) { return false }
+    let r = objc.msg_rect(this, sel("accessibilityFrameInParentSpace\0"))
+    let x = ((r.origin.x + r.size.width * 0.5) * SLOTS[i].scale) as f32
+    let y = ((SLOTS[i].ph - r.origin.y - r.size.height * 0.5) * SLOTS[i].scale) as f32
+    deliver(i, Event.MouseDown { button: Button.Left, x: x, y: y, clicks: 1, mods: NO_MODS })
+    deliver(i, Event.MouseUp { button: Button.Left, x: x, y: y, clicks: 1, mods: NO_MODS })
+    true
+}
+
+fn ax_clear(i: usize) {
+    objc.release(AX_ELEMENTS[i])
+    AX_ELEMENTS[i] = 0
+    AX_FOCUS[i] = 0
+}
+
+pub fn accessibility(w: &Window, items: &[Accessible], text: &[u8]) {
+    let i = w.slot as usize
+    let pool = objc.pool()
+    if PRESS_CLASS == 0 {
+        let c = objc.objc_allocateClassPair(class("NSAccessibilityElement\0"), &"GyrControlElement\0"[0], 0)
+        if c != 0 {
+            let _ = objc.add_method_bool(c, sel("accessibilityPerformPress\0"), gyr_ax_press, &"B@:\0"[0])
+            objc.objc_registerClassPair(c)
+        }
+        PRESS_CLASS = class("GyrControlElement\0")
+    }
+    let list = objc.new("NSMutableArray\0")
+    let next = objc.new("NSMutableDictionary\0")
+    let scale = SLOTS[i].scale
+    var focus: u32 = 0
+    var focused: usize = 0
+    for a in items {
+        if a.start > text.len() || a.len > text.len() - a.start { continue }
+        let key = msg1(class("NSNumber\0"), sel("numberWithUnsignedLongLong:\0"), (a.id as usize) * 16 + (a.role as usize))
+        var child = msg1(AX_ELEMENTS[i], sel("objectForKey:\0"), key)
+        if child == 0 {
+            let press = match a.role {
+                AccessRole.Button | AccessRole.Checkbox | AccessRole.Radio | AccessRole.MenuItem | AccessRole.Popup => true,
+                _ => false,
+            }
+            let cls = if press { PRESS_CLASS } else { class("NSAccessibilityElement\0") }
+            child = msg(msg(cls, sel("alloc\0")), sel("init\0"))
+            if child == 0 { continue }
+            let role = make_nsstring(ax_role(a.role))
+            let _ = msg1(child, sel("setAccessibilityRole:\0"), role)
+            objc.release(role)
+            let _ = msg1(child, sel("setAccessibilityParent:\0"), w.view)
+            let _ = msg1(child, sel("setAccessibilityElement:\0"), 1)
+            let _ = msg(child, sel("autorelease\0"))
+        }
+        let label = make_nsstring(&text[a.start..a.start + a.len])
+        let _ = msg1(child, sel("setAccessibilityLabel:\0"), label)
+        if a.role == AccessRole.StaticText { let _ = msg1(child, sel("setAccessibilityValue:\0"), label) }
+        objc.release(label)
+        if a.role == AccessRole.Checkbox || a.role == AccessRole.Radio {
+            let value = msg1(class("NSNumber\0"), sel("numberWithBool:\0"), if a.checked { 1 } else { 0 })
+            let _ = msg1(child, sel("setAccessibilityValue:\0"), value)
+        }
+        let r = CGRect {
+            origin: CGPoint { x: a.frame[0] as f64 / scale, y: SLOTS[i].ph - (a.frame[1] + a.frame[3]) as f64 / scale },
+            size: CGSize { width: a.frame[2] as f64 / scale, height: a.frame[3] as f64 / scale },
+        }
+        let _ = objc.msg_with_rect(child, sel("setAccessibilityFrameInParentSpace:\0"), r)
+        let _ = msg1(child, sel("setAccessibilityEnabled:\0"), if a.enabled { 1 } else { 0 })
+        let _ = msg1(child, sel("setAccessibilityFocused:\0"), if a.focused { 1 } else { 0 })
+        if a.focused { focus = a.id; focused = child }
+        let _ = msg1(list, sel("addObject:\0"), child)
+        let _ = msg2(next, sel("setObject:forKey:\0"), child, key)
+    }
+    let _ = msg1(w.view, sel("setAccessibilityElement:\0"), 0)
+    let _ = msg1(w.view, sel("setAccessibilityChildren:\0"), list)
+    if focus != 0 && AX_FOCUS[i] != focus {
+        let name = make_nsstring("AXFocusedUIElementChanged")
+        NSAccessibilityPostNotification(focused, name)
+        objc.release(name)
+    }
+    ax_clear(i)
+    AX_FOCUS[i] = focus
+    AX_ELEMENTS[i] = next
+    objc.release(list)
+    objc.drain(pool)
+}

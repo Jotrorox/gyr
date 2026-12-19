@@ -1,0 +1,85 @@
+// Vector paths in screen coordinates. The font engine already implements
+// signed-area integration of line, quadratic and cubic contours. Reverse
+// Y on entry to reuse it, and keep an incremental key for atlas reuse.
+use gfx.font
+use gfx.raster
+use fmt.float
+
+pub struct Path {
+    o: font.Outline,
+    hash: u64,
+    sx: f32,
+    sy: f32,
+}
+
+const SEED: u64 = 0xCBF29CE484222325
+
+pub fn new() -> Path { Path { o: font.outline_new(), hash: SEED, sx: 0.0, sy: 0.0 } }
+
+pub fn clear(p: &mut Path) {
+    font.clear(&mut p.o)
+    p.hash = SEED
+}
+
+fn mix(p: &mut Path, x: u32) { p.hash = (p.hash ^ x as u64) *% 0x100000001B3 }
+
+fn point(p: &mut Path, x: f32, y: f32) {
+    mix(p, float.f32_bits(x))
+    mix(p, float.f32_bits(y))
+}
+
+fn room(p: &Path, n: usize) -> Result<(), font.Error> {
+    if font.empty(&p.o) { return Err(font.Error.BadGlyph) }
+    if p.o.xs.len() + n > font.OUTLINE_POINTS_MAX { return Err(font.Error.Limit(font.Cap.Points)) }
+    Ok(())
+}
+
+pub fn move_to(p: &mut Path, x: f32, y: f32) -> Result<(), font.Error> {
+    if p.o.xs.len() == font.OUTLINE_POINTS_MAX { return Err(font.Error.Limit(font.Cap.Points)) }
+    font.move_to(&mut p.o, x, -y)?
+    p.sx = x
+    p.sy = y
+    mix(p, font.MOVE as u32)
+    point(p, x, y)
+    Ok(())
+}
+
+pub fn line_to(p: &mut Path, x: f32, y: f32) -> Result<(), font.Error> {
+    room(p, 1)?
+    font.line_to(&mut p.o, x, -y)?
+    mix(p, font.LINE as u32)
+    point(p, x, y)
+    Ok(())
+}
+
+pub fn close(p: &mut Path) -> Result<(), font.Error> {
+    let (x, y) = (p.sx, p.sy)
+    line_to(p, x, y)
+}
+
+pub fn quad_to(p: &mut Path, cx: f32, cy: f32, x: f32, y: f32) -> Result<(), font.Error> {
+    room(p, 2)?
+    font.quad_to(&mut p.o, cx, -cy, x, -y)?
+    mix(p, font.QUAD as u32)
+    point(p, cx, cy)
+    point(p, x, y)
+    Ok(())
+}
+
+pub fn cubic_to(p: &mut Path, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) -> Result<(), font.Error> {
+    room(p, 3)?
+    font.cubic_to(&mut p.o, ax, -ay, bx, -by, x, -y)?
+    mix(p, font.CUBIC as u32)
+    point(p, ax, ay)
+    point(p, bx, by)
+    point(p, x, y)
+    Ok(())
+}
+
+pub fn coverage(p: &Path, density: f32, out: &mut [u8]) -> Result<raster.Glyph, raster.Error> {
+    if !(density > 0.0) { return Err(raster.Error.BadOutline) }
+    raster.glyph(&p.o, density, 0.0, out)
+}
+
+pub fn outline(p: &Path) -> &font.Outline { &p.o }
+pub fn id(p: &Path) -> u64 { p.hash }

@@ -13,6 +13,8 @@
 // interact_with takes the clipboard as two functions, so that a test (or a
 // program with a clipboard of its own) drives it with no window:
 // gui.interact passes std.win's.
+use gfx.grapheme
+use gfx.shape
 use gui
 use gui.anim
 use gui.layout
@@ -75,7 +77,7 @@ fn hit_node(ui: &gui.Ui, b: &layout.Box, x: f32, y: f32) -> bool {
 // (layer 2, then layer 1) are hit-tested before the main tree (layer 0),
 // and an open modal blocks hits to anything beneath layer 2.
 // Returns the frame's box count when there is none.
-fn hit(ui: &gui.Ui, x: f32, y: f32) -> usize {
+pub fn hit(ui: &gui.Ui, x: f32, y: f32) -> usize {
     let n = ui.tree.nodes.len()
     // Layer 2 (modals / tooltips), then Layer 1 (popups / dropdowns)
     var want_layer: u8 = 2
@@ -130,7 +132,7 @@ fn takes_drop(b: &layout.Box, x: f32, y: f32) -> bool {
 // The topmost box under (x, y) that takes a drop, in the order `hit` tests
 // (layer 2, then layer 1, then the main tree; an open modal blocks what is
 // under it). Its id, or 0 when a drag ends on nothing.
-fn drop_hit(ui: &gui.Ui, x: f32, y: f32) -> u32 {
+pub fn drop_hit(ui: &gui.Ui, x: f32, y: f32) -> u32 {
     let n = ui.tree.nodes.len()
     var want_layer: u8 = 2
     while want_layer > 0 {
@@ -244,25 +246,11 @@ fn move_focus(ui: &mut gui.Ui, forward: bool) {
 // The byte offset of the character before `at`, and of the one after it,
 // in UTF-8 text.
 fn prev_char(t: &[u8], at: usize) -> usize {
-    if at == 0 {
-        return 0
-    }
-    var i = at - 1
-    while i > 0 && (t[i] & 0xC0) == 0x80 {
-        i -= 1
-    }
-    i
+    grapheme.prev(t, at)
 }
 
 fn next_char(t: &[u8], at: usize) -> usize {
-    if at >= t.len() {
-        return t.len()
-    }
-    var i = at + 1
-    while i < t.len() && (t[i] & 0xC0) == 0x80 {
-        i += 1
-    }
-    i
+    grapheme.next(t, at)
 }
 
 fn is_word_byte(c: u8) -> bool {
@@ -422,21 +410,9 @@ fn label_keys(ui: &mut gui.Ui, i: usize, set: fn(&[u8])) {
 fn caret_from_x(ui: &gui.Ui, i: usize, e: usize, px: f32) -> usize {
     let b = &ui.tree.nodes[i]
     let x0 = b.x + b.pad[0] - ui.st.entries[e].scroll_x
-    let size = b.font_size
     let n = ui.st.entries[e].text_len
     let t = &ui.st.entries[e].text
-    var at: usize = 0
-    while at < n {
-        let to = next_char(&t[0..n], at)
-        let w_before = layout.text_w(&ui.tree, &t[0..at], size)
-        let w_after = layout.text_w(&ui.tree, &t[0..to], size)
-        let mid = x0 + (w_before + w_after) * 0.5
-        if px < mid {
-            break
-        }
-        at = to
-    }
-    at
+    layout.field_hit(&ui.tree, &t[0..n], b.font_size, px - x0)
 }
 
 // Keeps the caret visible inside a single-line TextInput by updating scroll_x.
@@ -446,7 +422,7 @@ fn sync_text_scroll(ui: &mut gui.Ui, i: usize, e: usize) {
     let size = b.font_size
     let n = ui.st.entries[e].text_len
     let caret = (ui.st.entries[e].caret as usize).min(n)
-    let cx = layout.text_w(&ui.tree, &ui.st.entries[e].text[0..caret], size)
+    let cx = layout.field_x(&ui.tree, &ui.st.entries[e].text[0..n], size, caret)
     let total_w = layout.text_w(&ui.tree, &ui.st.entries[e].text[0..n], size)
     var sx = ui.st.entries[e].scroll_x
     if cx < sx {
@@ -513,25 +489,33 @@ fn insert_bytes_ex(e: &mut state.Entry, a: usize, b: usize, bytes: &[u8], allow_
     if at > e.text_len {
         at = e.text_len
     }
-    for raw in bytes {
-        var byte = raw
-        if allow_nl && byte == b'\r' {
-            byte = b'\n'
+    var pos: usize = 0
+    while pos < bytes.len() {
+        let end = grapheme.next(bytes, pos)
+        // A pasted CRLF is one grapheme and produces one line break.
+        if end == pos + 2 && bytes[pos] == b'\r' { pos += 1 }
+        if end - pos > state.TEXT_MAX - e.text_len { break }
+        for raw in bytes[pos..end] {
+            var byte = raw
+            if allow_nl && byte == b'\r' {
+                byte = b'\n'
+            }
+            if (byte < 0x20 && !(allow_nl && byte == b'\n')) || byte == 0x7F {
+                continue
+            }
+            if e.text_len >= state.TEXT_MAX {
+                break
+            }
+            var i = e.text_len
+            while i > at {
+                e.text[i] = e.text[i - 1]
+                i -= 1
+            }
+            e.text[at] = byte
+            e.text_len += 1
+            at += 1
         }
-        if (byte < 0x20 && !(allow_nl && byte == b'\n')) || byte == 0x7F {
-            continue
-        }
-        if e.text_len >= state.TEXT_MAX {
-            break
-        }
-        var i = e.text_len
-        while i > at {
-            e.text[i] = e.text[i - 1]
-            i -= 1
-        }
-        e.text[at] = byte
-        e.text_len += 1
-        at += 1
+        pos = end
     }
     e.caret = at as u16
     e.anchor = at as u16
@@ -550,37 +534,71 @@ fn line_start(t: &[u8], at: usize) -> usize {
     i
 }
 
-// End (before `\n` or EOF) of the line containing byte offset `at`.
+// End before LF or CRLF, including for programmatically supplied text.
 fn line_end(t: &[u8], at: usize) -> usize {
     var i = at
     while i < t.len() && t[i] != b'\n' {
         i += 1
     }
-    i
+    if i < t.len() && i > 0 && t[i - 1] == b'\r' { i - 1 } else { i }
 }
 
-// Move caret up (delta = -1) or down (delta = 1) one line, preserving byte column.
+// Keep the grapheme column, never a byte column inside a UTF-8 scalar.
 fn move_line(t: &[u8], at: usize, down: bool) -> usize {
     let ls = line_start(t, at)
-    let col = at - ls
-    if !down {
-        if ls == 0 {
-            return 0
-        }
-        let prev_end = ls - 1
-        let prev_start = line_start(t, prev_end)
-        let target = prev_start + col
-        if target < prev_end { target } else { prev_end }
-    } else {
-        let le = line_end(t, at)
-        if le >= t.len() {
-            return t.len()
-        }
-        let next_start = le + 1
-        let next_end = line_end(t, next_start)
-        let target = next_start + col
-        if target < next_end { target } else { next_end }
+    let le = line_end(t, at)
+    if down && le == t.len() { return le }
+    if !down && ls == 0 { return 0 }
+    var dst = if down { next_char(t, le) } else { line_start(t, ls - 1) }
+    let end = if down { line_end(t, dst) } else { prev_char(t, ls) }
+    var i = ls
+    while i < at && dst < end {
+        dst = next_char(t, dst)
+        i = next_char(t, i)
     }
+    dst
+}
+
+// Traverse the visible caret stops. Use logical order when there are no
+// RTL runs, including crossing the line break at the end of a line.
+fn visual_step(ui: &gui.Ui, s: &[u8], at: usize, right: bool) -> usize {
+    let ls = line_start(s, at)
+    let le = line_end(s, at)
+    let line = &s[ls..le]
+    var run: [shape.Glyph; >..] = []
+    layout.field_run(&ui.tree, line, ui.tree.font_size, &mut run)
+    var bidi = false
+    for g in run {
+        if g.rtl {
+            bidi = true
+            break
+        }
+    }
+    if !bidi { return if right { next_char(s, at) } else { prev_char(s, at) } }
+    let x = shape.caret_x(&run, line, at - ls)
+    var best = at
+    var distance: f32 = 1000000000.0
+    var i: usize = 0
+    loop {
+        let delta = shape.caret_x(&run, line, i) - x
+        let d = if right { delta } else { -delta }
+        // Two logical boundaries can share a visual position where runs
+        // meet. Break ties by byte offset so Left exactly reverses Right.
+        let offset = ls + i
+        let ahead = d > 0.0 || (d == 0.0 && (if right { offset > at } else { offset < at }))
+        let nearer = d < distance || (d == distance && (if right { offset < best } else { offset > best }))
+        if ahead && nearer {
+            best = offset
+            distance = d
+        }
+        if i >= line.len() { break }
+        i = next_char(line, i)
+    }
+    if best == at {
+        if at == ls && ls > 0 { return prev_char(s, ls) }
+        if at == le && le < s.len() { return next_char(s, le) }
+    }
+    best
 }
 
 // Byte offset in multiline text corresponding to mouse (px, py) in TextArea `i`.
@@ -604,17 +622,7 @@ fn caret_from_xy(ui: &gui.Ui, i: usize, e: usize, px: f32, py: f32) -> usize {
         }
     }
     let le = line_end(&t[0..n], ls)
-    var at = ls
-    while at < le {
-        let to = next_char(&t[0..n], at)
-        let w_before = layout.text_w(&ui.tree, &t[ls..at], b.font_size)
-        let w_after = layout.text_w(&ui.tree, &t[ls..to], b.font_size)
-        if px < x0 + (w_before + w_after) * 0.5 {
-            break
-        }
-        at = to
-    }
-    at
+    ls + layout.field_hit(&ui.tree, &t[ls..le], b.font_size, px - x0)
 }
 
 // A key for a text field or text area that has the focus (non-clipboard keys:
@@ -635,7 +643,7 @@ fn edit_key_plain(ui: &mut gui.Ui, e: usize, key: Key, mods: win.Mods, multiline
             } else if lo != hi && !mods.shift {
                 lo
             } else {
-                prev_char(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize)
+                visual_step(ui, &ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize, false)
             }
             ui.st.entries[e].caret = to as u16
             if !mods.shift {
@@ -651,7 +659,7 @@ fn edit_key_plain(ui: &mut gui.Ui, e: usize, key: Key, mods: win.Mods, multiline
             } else if lo != hi && !mods.shift {
                 hi
             } else {
-                next_char(&ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize)
+                visual_step(ui, &ui.st.entries[e].text[0..n], ui.st.entries[e].caret as usize, true)
             }
             ui.st.entries[e].caret = to as u16
             if !mods.shift {
@@ -2103,8 +2111,23 @@ fn interact_post(ui: &mut gui.Ui) {
                 sync_text_scroll(ui, i, e)
                 let caret = ui.st.entries[e].caret as usize
                 let t = &ui.st.entries[e].text
-                let x = ui.tree.nodes[i].x + ui.tree.nodes[i].pad[0] + layout.text_w(&ui.tree, &t[0..caret], ui.tree.nodes[i].font_size) - ui.st.entries[e].scroll_x
+                let x = ui.tree.nodes[i].x + ui.tree.nodes[i].pad[0] + layout.field_x(&ui.tree, &t[0..ui.st.entries[e].text_len], ui.tree.nodes[i].font_size, caret) - ui.st.entries[e].scroll_x
                 field_ime = [x, ui.tree.nodes[i].y, ui.theme.border_w.max(1.0), ui.tree.nodes[i].h]
+            }
+            if let Kind.TextArea = ui.tree.nodes[i].kind {
+                let e = state.slot(&mut ui.st, ui.tree.nodes[i].id)
+                let entry = &ui.st.entries[e]
+                let text = &entry.text[0..entry.text_len]
+                let caret = entry.caret as usize
+                let start = line_start(text, caret)
+                let end = line_end(text, caret)
+                var row: usize = 0
+                for c in text[0..start] { if c == b'\n' { row += 1 } }
+                let area = &ui.tree.nodes[i]
+                let height = layout.line_h(&ui.tree, area.font_size)
+                let x = area.x + area.pad[0] + layout.field_x(&ui.tree, &text[start..end], area.font_size, caret - start)
+                let y = area.y + area.pad[1] + row as f32 * height - entry.scroll_y
+                field_ime = [x, y, ui.theme.border_w.max(1.0), height]
             }
             break
         }

@@ -27,6 +27,10 @@ use gfx
 use gfx.font
 use gfx.testfont
 use gfx.xform
+use gfx.post
+use gfx.path as vector
+use gfx.sprites
+use gfx.svg.draw as svg
 
 const W: u32 = 320
 const H: u32 = 240
@@ -311,6 +315,48 @@ async fn main() -> u8 {
     if culled != 0 || kept == 0 || !had || r.error.is_some() {
         status = 1
     }
+    // The mask cache, packed sprites, frame statistics and an offscreen
+    // post-processing chain, checked independently of the PPM.
+    let src = gpu.texture(&dev, 16, 16, gpu.Format.U8x4).unwrap()
+    let tmp = gpu.texture(&dev, 16, 16, gpu.Format.U8x4).unwrap()
+    let dst = gpu.texture(&dev, 16, 16, gpu.Format.U8x4).unwrap()
+    let smp = gpu.sampler(&dev, gpu.Filter.Linear, gpu.Wrap.Clamp).unwrap()
+    let effect = post.filter.load(&mut dev)
+    var p = vector.new()
+    vector.move_to(&mut p, 0.0, 0.0).unwrap()
+    vector.line_to(&mut p, 4.0, 0.0).unwrap()
+    vector.line_to(&mut p, 4.0, 4.0).unwrap()
+    vector.line_to(&mut p, 0.0, 4.0).unwrap()
+    vector.close(&mut p).unwrap()
+    assert(gpu.target(&mut dev, &src))
+    gfx.target_size(&mut r, 16.0, 16.0)
+    gfx.fill_path(&mut r, &p, 4.0, 4.0, gfx.rgb(0xFF0000)).unwrap()
+    gfx.fill_path(&mut r, &p, 10.0, 4.0, gfx.rgb(0x00FF00)).unwrap()
+    gfx.stroke_path(&mut r, &p, 1.0, 10.0, 1.0, gfx.rgb(0xFFFFFF))
+    gfx.draw_region(&mut r, &ta, &sprites.Region { x: 0, y: 0, w: 1, h: 1 }, 9.0, 10.0, 3.0, 3.0, gfx.rgb(0xFFFFFF))
+    gfx.end(&mut r)
+    let stats = gfx.stats(&r)
+    assert(stats.cache_hits == 1 && stats.cache_misses == 1 && stats.uploaded_bytes == 16)
+    assert(stats.largest_batch == 6 && stats.texture_changes == 1 && stats.quads == 7)
+    svg.icon(&mut r, "<svg viewBox='0 0 8 8'><rect width='8' height='8' fill='#00f'/></svg>", 12.0, 12.0, 4.0, 4.0).unwrap()
+    assert(svg.icon(&mut r, "<svg viewBox='0 0 8 8'><g/></svg>", 12.0, 12.0, 4.0, 4.0).is_err())
+    assert(gfx.camera_of(&r).a == 1.0)
+    assert(!post.blur(&mut dev, effect, &smp, &src, &src, &dst, 1.0))
+    assert(post.blur(&mut dev, effect, &smp, &src, &tmp, &dst, 1.0))
+    assert(post.over(&mut dev, effect, &smp, &dst, &src, &tmp, 0.5))
+    await gpu.submit(&mut dev)
+    var pixels: [u8; 1024] = [0; 1024]
+    gpu.read_texture(&tmp, &mut dev, &mut pixels)
+    // Red square leaves a soft edge. A fully opaque layer contributes
+    // exactly half of each original pixel.
+    assert(pixels[4 * (5 * 16 + 3)] > 20 && pixels[4 * (5 * 16 + 3)] < 60)
+    assert(pixels[4 * (5 * 16 + 5)] > 225 && pixels[4 * (5 * 16 + 11) + 1] > 225)
+    assert(pixels[4 * (11 * 16 + 10)] > 190)
+    assert(pixels[4 * (14 * 16 + 14) + 2] > 220)
+    src.release_texture()
+    tmp.release_texture()
+    dst.release_texture()
+    smp.release_sampler()
     gfx.close(r)
     ta.release_texture()
     tb2.release_texture()

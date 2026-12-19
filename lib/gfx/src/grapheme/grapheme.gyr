@@ -1,0 +1,108 @@
+// Extended grapheme boundaries (Unicode 17, UAX #29). Offsets are bytes.
+// Look behind only at contextual boundaries so backward movement in a
+// long line does not require scanning from the start of the document.
+use gfx.mono
+
+fn prop(cp: u32) -> u32 {
+    if cp >= 32 && cp < 127 { return 0 }
+    if cp >= 0xAC00 && cp <= 0xD7A3 {
+        return if (cp - 0xAC00) % 28 == 0 { 12 } else { 13 }
+    }
+    var a: usize = 0
+    var b = RANGES.len()
+    while b - a > 1 {
+        let m = (a + b) / 2
+        if RANGES[m] >> 8 <= cp { a = m } else { b = m }
+    }
+    RANGES[a] & 255
+}
+
+fn before(s: &[u8], at: usize) -> usize {
+    var p = at - 1
+    while p > 0 && s[p] & 0xC0 == 0x80 && at - p < 4 { p -= 1 }
+    let (_, n) = mono.decode(s, p)
+    if p + n == at { p } else { at - 1 }
+}
+
+fn property(s: &[u8], at: usize) -> u32 {
+    let (cp, _) = mono.decode(s, at)
+    prop(cp)
+}
+
+fn joins(s: &[u8], p: usize, at: usize) -> bool {
+    if s[p] < 128 && s[at] < 128 { return s[p] == 13 && s[at] == 10 }
+    let left = property(s, p)
+    let right = property(s, at)
+    let a = left & 15
+    let b = right & 15
+    if (a > 0 && a <= 3) || (b > 0 && b <= 3) { return false }
+    // Hangul syllables, combining marks, joiners and prepends (GB6-9b).
+    if a == 9 && (b == 9 || b == 10 || b == 12 || b == 13) { return true }
+    if (a == 12 || a == 10) && (b == 10 || b == 11) { return true }
+    if (a == 13 || a == 11) && b == 11 { return true }
+    if b == 4 || b == 5 || b == 8 || a == 7 { return true }
+    // Indic consonant sequences with a linker (GB9c).
+    if right >> 5 == 1 {
+        var i = at
+        var linker = false
+        while i > 0 {
+            i = before(s, i)
+            let kind = property(s, i) >> 5
+            if kind == 2 { linker = true }
+            if kind < 2 { return kind == 1 && linker }
+        }
+    }
+    // Extended pictograph + Extend* + ZWJ + pictograph (GB11).
+    if a == 5 && right & 16 != 0 {
+        var i = p
+        while i > 0 {
+            i = before(s, i)
+            let kind = property(s, i)
+            if kind & 15 != 4 { return kind & 16 != 0 }
+        }
+    }
+    if a == 6 && b == 6 {
+        var i = p
+        var pair = true
+        while i > 0 {
+            i = before(s, i)
+            if property(s, i) & 15 != 6 { break }
+            pair = !pair
+        }
+        return pair
+    }
+    false
+}
+
+pub fn prev(s: &[u8], at: usize) -> usize {
+    if at == 0 || s.len() == 0 { return 0 }
+    var i = before(s, at.min(s.len()))
+    while i > 0 {
+        let p = before(s, i)
+        if !joins(s, p, i) { break }
+        i = p
+    }
+    i
+}
+
+pub fn next(s: &[u8], at: usize) -> usize {
+    var i = at
+    while i < s.len() {
+        let (_, k) = mono.decode(s, i)
+        let p = i
+        i += k
+        if i >= s.len() || !joins(s, p, i) { return i }
+    }
+    s.len()
+}
+
+// Largest prefix of valid UTF-8 fitting the byte budget without splitting
+// a grapheme. The cut may fall inside a scalar or before a combining mark.
+pub fn prefix(s: &[u8], limit: usize) -> usize {
+    if limit >= s.len() { return s.len() }
+    var n = limit
+    while n > 0 && s[n] & 0xC0 == 0x80 { n -= 1 }
+    if n == 0 { return 0 }
+    let start = prev(s, n)
+    if next(s, start) > n { start } else { n }
+}

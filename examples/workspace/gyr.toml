@@ -1,0 +1,8 @@
+[package]
+name = "workspace"
+
+[target]
+host = "native"
+
+[deps]
+gui = { path = "../../lib/gui" }

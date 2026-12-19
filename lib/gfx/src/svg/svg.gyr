@@ -1,0 +1,349 @@
+// SVG icon reader. Read a flat document one shape at a time into a
+// reusable path. No URL resolution, stylesheets or external entities.
+use str
+use math.scalar as math
+use gfx.path
+use gfx.path.Path
+
+pub enum Error { Syntax, Number, Unsupported, PathLimit }
+pub struct Paint {
+    pub fill: Option<u32>,
+    pub stroke: Option<u32>,
+    pub width: f32,
+    pub opacity: f32,
+}
+pub struct Reader {
+    data: &[u8],
+    at: usize,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    base: Paint,
+    done: bool,
+}
+
+fn skip(s: &[u8], i: &mut usize) {
+    while i < s.len() && (str.is_blank(s[i]) || s[i] == 44) { i += 1 }
+}
+
+fn number(s: &[u8], i: &mut usize) -> Result<f32, Error> {
+    skip(s, i)
+    let start = i
+    if i < s.len() && (s[i] == 43 || s[i] == 45) { i += 1 }
+    while i < s.len() && str.is_digit(s[i]) { i += 1 }
+    if i < s.len() && s[i] == 46 {
+        i += 1
+        while i < s.len() && str.is_digit(s[i]) { i += 1 }
+    }
+    if i < s.len() && str.lower(s[i]) == 101 {
+        i += 1
+        if i < s.len() && (s[i] == 43 || s[i] == 45) { i += 1 }
+        while i < s.len() && str.is_digit(s[i]) { i += 1 }
+    }
+    if i == start || i - start > 64 { return Err(Error.Number) }
+    let v = str.parse_f32(&s[start..i]).ok_or(Error.Number)?
+    if !(v.abs() <= 1000000.0) { return Err(Error.Number) }
+    Ok(v)
+}
+
+fn flag(s: &[u8], i: &mut usize) -> Result<bool, Error> {
+    skip(s, i)
+    if i == s.len() || (s[i] != b'0' && s[i] != b'1') { return Err(Error.Syntax) }
+    i += 1
+    Ok(s[i - 1] == b'1')
+}
+
+// Map the end points into a unit circle. Its centre is on the
+// perpendicular bisector, with the flags choosing the sign. Approximate
+// pieces of at most a quarter-turn by tangent-matched cubics.
+fn arc(p: &mut Path, x: f32, y: f32, rx: f32, ry: f32, deg: f32, large: bool, sweep: bool, u: f32, v: f32) -> Result<(), Error> {
+    if x == u && y == v { return Ok(()) }
+    if rx == 0.0 || ry == 0.0 {
+        if path.line_to(p, u, v).is_err() { return Err(Error.PathLimit) }
+        return Ok(())
+    }
+    let sn = math.sin(deg * math.DEG_TO_RAD)
+    let cs = math.cos(deg * math.DEG_TO_RAD)
+    let dx = (x - u) * 0.5
+    let dy = (y - v) * 0.5
+    let a = (cs * dx + sn * dy) / rx.abs()
+    let b = (cs * dy - sn * dx) / ry.abs()
+    let r2 = a * a + b * b
+    if !(r2 > 0.0 && r2 < 1000000000000000.0) { return Err(Error.Number) }
+    let scale = r2.sqrt().max(1.0)
+    let w = rx.abs() * scale
+    let h = ry.abs() * scale
+    let k = ((1.0 - r2).max(0.0) / r2).sqrt()
+    let d = if large == sweep { -k } else { k }
+    let cx = b * d / scale
+    let cy = -a * d / scale
+    let ox = (x + u) * 0.5 + cs * w * cx - sn * h * cy
+    let oy = (y + v) * 0.5 + sn * w * cx + cs * h * cy
+    let start = math.atan2(b / scale - cy, a / scale - cx)
+    var delta = math.atan2(-b / scale - cy, -a / scale - cx) - start
+    if sweep && delta < 0.0 { delta += math.TAU }
+    if !sweep && delta > 0.0 { delta -= math.TAU }
+    if !(delta.abs() <= 7.0) { return Err(Error.Number) }
+    let count = (delta.abs() / math.HALF_PI).ceil().max(1.0) as usize
+    let step = delta / count as f32
+    let tangent = (4.0 * math.tan(step * 0.25)) / 3.0
+    var x0 = x
+    var y0 = y
+    var t = start
+    for j in 0..count {
+        let ax = x0 - tangent * (cs * w * math.sin(t) + sn * h * math.cos(t))
+        let ay = y0 + tangent * (cs * h * math.cos(t) - sn * w * math.sin(t))
+        t += step
+        let ct = math.cos(t)
+        let st = math.sin(t)
+        let x1 = if j + 1 == count { u } else { ox + cs * w * ct - sn * h * st }
+        let y1 = if j + 1 == count { v } else { oy + sn * w * ct + cs * h * st }
+        let bx = x1 + tangent * (cs * w * st + sn * h * ct)
+        let by = y1 - tangent * (cs * h * ct - sn * w * st)
+        if path.cubic_to(p, ax, ay, bx, by, x1, y1).is_err() { return Err(Error.PathLimit) }
+        x0 = x1
+        y0 = y1
+    }
+    Ok(())
+}
+
+// Append SVG path data, including implicit repeats and smooth controls.
+pub fn data(p: &mut Path, s: &[u8]) -> Result<(), Error> {
+    var i: usize = 0
+    var cmd: u8 = 0
+    var prev: u8 = 0
+    var x: f32 = 0.0
+    var y: f32 = 0.0
+    var sx = x
+    var sy = y
+    var cx = x
+    var cy = y
+    loop {
+        skip(s, &mut i)
+        if i == s.len() { break }
+        if str.is_alpha(s[i]) {
+            cmd = s[i]
+            i += 1
+        }
+        let op = str.upper(cmd)
+        if cmd == 0 || (prev == 0 && op != b'M') { return Err(Error.Syntax) }
+        let ox: f32 = if cmd == op { 0.0 } else { x }
+        let oy: f32 = if cmd == op { 0.0 } else { y }
+        if op == b'Z' {
+            if path.close(p).is_err() { return Err(Error.PathLimit) }
+            x = sx
+            y = sy
+            cmd = 0
+        } else if op == b'A' {
+            let rx = number(s, &mut i)?
+            let ry = number(s, &mut i)?
+            let angle = number(s, &mut i)?
+            let large = flag(s, &mut i)?
+            let sweep = flag(s, &mut i)?
+            let u = ox + number(s, &mut i)?
+            let v = oy + number(s, &mut i)?
+            arc(p, x, y, rx, ry, angle, large, sweep, u, v)?
+            x = u
+            y = v
+        } else if op == b'Q' || op == b'T' || op == b'C' || op == b'S' {
+            var ax = x
+            var ay = y
+            if op == b'C' || op == b'Q' {
+                ax = ox + number(s, &mut i)?
+                ay = oy + number(s, &mut i)?
+            } else if (op == b'S' && (prev == b'C' || prev == b'S')) || (op == b'T' && (prev == b'Q' || prev == b'T')) {
+                ax = 2.0 * x - cx
+                ay = 2.0 * y - cy
+            }
+            if op == b'C' || op == b'S' {
+                cx = ox + number(s, &mut i)?
+                cy = oy + number(s, &mut i)?
+                x = ox + number(s, &mut i)?
+                y = oy + number(s, &mut i)?
+                if path.cubic_to(p, ax, ay, cx, cy, x, y).is_err() { return Err(Error.PathLimit) }
+            } else {
+                cx = ax
+                cy = ay
+                x = ox + number(s, &mut i)?
+                y = oy + number(s, &mut i)?
+                if path.quad_to(p, cx, cy, x, y).is_err() { return Err(Error.PathLimit) }
+            }
+        } else if op == b'M' || op == b'L' || op == b'H' || op == b'V' {
+            if op != b'V' { x = ox + number(s, &mut i)? }
+            if op != b'H' { y = oy + number(s, &mut i)? }
+            if op == b'M' {
+                if path.move_to(p, x, y).is_err() { return Err(Error.PathLimit) }
+                sx = x
+                sy = y
+                cmd = if cmd == op { b'L' } else { b'l' }
+            } else if path.line_to(p, x, y).is_err() { return Err(Error.PathLimit) }
+        } else { return Err(Error.Unsupported) }
+        prev = op
+    }
+    Ok(())
+}
+
+fn tag(s: &[u8], at: &mut usize) -> Result<&[u8], Error> {
+    loop {
+        while at < s.len() && str.is_blank(s[at]) { at += 1 }
+        if at >= s.len() || s[at] != b'<' { return Err(Error.Syntax) }
+        at += 1
+        let start = at
+        while at < s.len() && s[at] != b'>' { at += 1 }
+        if at == s.len() { return Err(Error.Syntax) }
+        let t = str.trim(&s[start..at])
+        at += 1
+        if !str.starts_with(t, "?xml") && !str.starts_with(t, "!--") { return Ok(t) }
+    }
+}
+
+fn name(t: &[u8]) -> &[u8] {
+    var i: usize = 0
+    while i < t.len() && !str.is_blank(t[i]) { i += 1 }
+    &t[0..i]
+}
+
+fn attr(t: &[u8], key: &[u8]) -> Result<Option<&[u8]>, Error> {
+    var i = name(t).len()
+    while i < t.len() {
+        while i < t.len() && str.is_blank(t[i]) { i += 1 }
+        if i == t.len() || t[i] == b'/' { break }
+        let start = i
+        while i < t.len() && !str.is_blank(t[i]) && t[i] != b'=' { i += 1 }
+        let k = &t[start..i]
+        while i < t.len() && str.is_blank(t[i]) { i += 1 }
+        if i == t.len() || t[i] != b'=' { return Err(Error.Syntax) }
+        i += 1
+        while i < t.len() && str.is_blank(t[i]) { i += 1 }
+        if i == t.len() || (t[i] != 34 && t[i] != 39) { return Err(Error.Syntax) }
+        let q = t[i]
+        i += 1
+        let value = i
+        while i < t.len() && t[i] != q { i += 1 }
+        if i == t.len() { return Err(Error.Syntax) }
+        if str.eq(k, key) { return Ok(Some(&t[value..i])) }
+        i += 1
+    }
+    Ok(None)
+}
+
+fn num(t: &[u8], key: &[u8], default: f32) -> Result<f32, Error> {
+    if let Some(s) = attr(t, key)? {
+        var i: usize = 0
+        let v = number(s, &mut i)?
+        if i != s.len() && !str.eq(&s[i..s.len()], "px") { return Err(Error.Unsupported) }
+        return Ok(v)
+    }
+    Ok(default)
+}
+
+fn color(t: &[u8], key: &[u8], default: Option<u32>) -> Result<Option<u32>, Error> {
+    if let Some(s) = attr(t, key)? {
+        if str.eq(s, "none") { return Ok(None) }
+        if str.eq(s, "black") { return Ok(Some(0)) }
+        if str.eq(s, "white") { return Ok(Some(0xFFFFFF)) }
+        if s.len() == 0 || s[0] != 35 { return Err(Error.Unsupported) }
+        let h = str.parse_hex(&s[1..s.len()]).ok_or(Error.Syntax)?
+        if s.len() == 7 { return Ok(Some(h)) }
+        if s.len() == 4 { return Ok(Some(((h & 0xF00) << 8 | (h & 0xF0) << 4 | (h & 15)) * 17)) }
+        return Err(Error.Unsupported)
+    }
+    Ok(default)
+}
+
+fn paint(t: &[u8], base: &Paint) -> Result<Paint, Error> {
+    if attr(t, "transform")?.is_some() || attr(t, "style")?.is_some() || attr(t, "fill-rule")?.is_some() { return Err(Error.Unsupported) }
+    Ok(Paint { fill: color(t, "fill", base.fill)?, stroke: color(t, "stroke", base.stroke)?, width: num(t, "stroke-width", base.width)?, opacity: base.opacity * num(t, "opacity", 1.0)?.max(0.0).min(1.0) })
+}
+
+pub fn open(s: &[u8]) -> Result<Reader, Error> {
+    var at: usize = 0
+    let t = tag(s, &mut at)?
+    if !str.eq(name(t), "svg") { return Err(Error.Syntax) }
+    let base = paint(t, &Paint { fill: Some(0), stroke: None, width: 1.0, opacity: 1.0 })?
+    var x: f32 = 0.0
+    var y: f32 = 0.0
+    var w: f32 = 0.0
+    var h: f32 = 0.0
+    if let Some(v) = attr(t, "viewBox")? {
+        var i: usize = 0
+        x = number(v, &mut i)?
+        y = number(v, &mut i)?
+        w = number(v, &mut i)?
+        h = number(v, &mut i)?
+    } else {
+        w = num(t, "width", 0.0)?
+        h = num(t, "height", 0.0)?
+    }
+    if !(w > 0.0 && h > 0.0) { return Err(Error.Number) }
+    Ok(Reader { data: s, at: at, x: x, y: y, width: w, height: h, base: base, done: false })
+}
+
+fn ellipse(p: &mut Path, x: f32, y: f32, w: f32, h: f32) -> Result<(), Error> {
+    let a = w * 0.55228475
+    let b = h * 0.55228475
+    if path.move_to(p, x + w, y).is_err() ||
+        path.cubic_to(p, x + w, y + b, x + a, y + h, x, y + h).is_err() ||
+        path.cubic_to(p, x - a, y + h, x - w, y + b, x - w, y).is_err() ||
+        path.cubic_to(p, x - w, y - b, x - a, y - h, x, y - h).is_err() ||
+        path.cubic_to(p, x + a, y - h, x + w, y - b, x + w, y).is_err() { return Err(Error.PathLimit) }
+    Ok(())
+}
+
+pub fn next(r: &mut Reader, p: &mut Path) -> Result<Option<Paint>, Error> {
+    if r.done { return Ok(None) }
+    let t = tag(r.data, &mut r.at)?
+    let k = name(t)
+    if str.eq(k, "/svg") {
+        r.done = true
+        return Ok(None)
+    }
+    let style = paint(t, &r.base)?
+    path.clear(p)
+    if str.eq(k, "path") {
+        let d = attr(t, "d")?.ok_or(Error.Syntax)?
+        data(p, d)?
+    } else if str.eq(k, "rect") {
+        let x = num(t, "x", 0.0)?
+        let y = num(t, "y", 0.0)?
+        let w = num(t, "width", 0.0)?
+        let h = num(t, "height", 0.0)?
+        if w < 0.0 || h < 0.0 { return Err(Error.Number) }
+        if path.move_to(p, x, y).is_err() || path.line_to(p, x + w, y).is_err() || path.line_to(p, x + w, y + h).is_err() || path.line_to(p, x, y + h).is_err() || path.close(p).is_err() { return Err(Error.PathLimit) }
+    } else if str.eq(k, "circle") || str.eq(k, "ellipse") {
+        let x = num(t, "cx", 0.0)?
+        let y = num(t, "cy", 0.0)?
+        let rad = num(t, "r", 0.0)?
+        let w = num(t, "rx", rad)?
+        let h = num(t, "ry", rad)?
+        if w < 0.0 || h < 0.0 { return Err(Error.Number) }
+        ellipse(p, x, y, w, h)?
+    } else if str.eq(k, "line") {
+        let x = num(t, "x1", 0.0)?
+        let y = num(t, "y1", 0.0)?
+        let u = num(t, "x2", 0.0)?
+        let v = num(t, "y2", 0.0)?
+        if path.move_to(p, x, y).is_err() || path.line_to(p, u, v).is_err() { return Err(Error.PathLimit) }
+    } else if str.eq(k, "polyline") || str.eq(k, "polygon") {
+        let pts = attr(t, "points")?.ok_or(Error.Syntax)?
+        var i: usize = 0
+        var first = true
+        loop {
+            skip(pts, &mut i)
+            if i == pts.len() { break }
+            let x = number(pts, &mut i)?
+            let y = number(pts, &mut i)?
+            let ok = if first { path.move_to(p, x, y) } else { path.line_to(p, x, y) }
+            if ok.is_err() { return Err(Error.PathLimit) }
+            first = false
+        }
+        if first { return Err(Error.Syntax) }
+        if str.eq(k, "polygon") && path.close(p).is_err() { return Err(Error.PathLimit) }
+    } else { return Err(Error.Unsupported) }
+    if !str.ends_with(t, "/") {
+        let end = tag(r.data, &mut r.at)?
+        if !str.starts_with(end, "/") || !str.eq(&end[1..end.len()], k) { return Err(Error.Syntax) }
+    }
+    Ok(Some(style))
+}

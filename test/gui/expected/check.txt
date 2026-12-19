@@ -85,3 +85,6 @@ gui.check inspector_clear at 194 4: 128 128 128 255
 gui.check selection 0 2 of "HH" label 8.0 8.0 96.0 44.0
 gui.check selection_wash at 20 49: 11 38 77 255
 gui.check selection_clear at 68 49: 0 0 0 255
+gui.check workspace 18 boxes 41 quads 0 drops 0 true
+gui.check tree 0.0 64.0 97.0 28.0 inspector 103.0 36.0 97.0 80.0
+gui.check tree highlight 8 27 55 255 inspector fill 12 15 21 255

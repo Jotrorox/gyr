@@ -1,0 +1,46 @@
+// SVG draw calls live apart from the CPU reader so that svg can also
+// be used under gyr test. Each element draws into the current batch.
+use gfx
+use gfx.path
+use gfx.svg
+use gfx.xform
+
+pub enum Error { Parse(svg.Error), Render(gfx.Error) }
+
+fn elements(r: &mut gfx.Renderer, reader: &mut svg.Reader) -> Result<(), Error> {
+    var p = path.new()
+    loop {
+        let paint = match svg.next(reader, &mut p) {
+            Ok(Some(paint)) => paint,
+            Ok(None) => return Ok(()),
+            Err(e) => return Err(Error.Parse(e)),
+        }
+        if let Some(rgb) = paint.fill {
+            if let Err(e) = gfx.fill_path(r, &p, 0.0, 0.0, gfx.rgba(rgb, paint.opacity)) {
+                return Err(Error.Render(e))
+            }
+        }
+        if let Some(rgb) = paint.stroke {
+            gfx.stroke_path(r, &p, 0.0, 0.0, paint.width, gfx.rgba(rgb, paint.opacity))
+        }
+    }
+}
+
+// Fit and centre the viewBox without changing its aspect ratio. Restore
+// the previous camera even when a later element cannot be drawn.
+pub fn icon(r: &mut gfx.Renderer, s: &[u8], x: f32, y: f32, w: f32, h: f32) -> Result<(), Error> {
+    var reader = match svg.open(s) {
+        Ok(v) => v,
+        Err(e) => return Err(Error.Parse(e)),
+    }
+    if !(w > 0.0 && h > 0.0) { return Ok(()) }
+    let old = gfx.camera_of(r)
+    let factor = (w / reader.width).min(h / reader.height)
+    let ox = x + (w - reader.width * factor) * 0.5 - reader.x * factor
+    let oy = y + (h - reader.height * factor) * 0.5 - reader.y * factor
+    let fit = xform.then(&xform.translate(ox, oy), &xform.scale(factor, factor))
+    gfx.camera(r, &xform.then(&old, &fit))
+    let result = elements(r, &mut reader)
+    gfx.camera(r, &old)
+    result
+}

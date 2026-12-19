@@ -1,0 +1,21 @@
+// The renderer borrows the device. Keep it separate from the window's
+// event state so drawing can borrow the UI and renderer independently.
+use gui
+use gui.draw
+use gfx
+use gfx.font.Font
+use gpu
+use win
+
+pub fn init(dev: &mut gpu.Gpu, w: &win.Window) -> Result<(gui.Ui, gui.Host, gfx.Renderer), gfx.Error> {
+    let r = gfx.new(dev)?
+    Ok((gui.new(), gui.host(w), r))
+}
+
+// Wait until a redraw is due and begin both the renderer and GUI frames.
+// Finish with draw.end or draw.end_editor.
+pub async fn begin(ui: &mut gui.Ui, h: &mut gui.Host, r: &mut gfx.Renderer, w: &mut win.Window, font: &Font) -> bool {
+    if !await gui.wait(h, ui, w) { return false }
+    draw.begin(ui, r, h, font)
+    true
+}

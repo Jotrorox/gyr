@@ -1,0 +1,76 @@
+use game.assets
+use game.maps as tilemap
+use encoding.json
+use os.file
+use os.temp
+use str
+
+#[test]
+fn cached_bytes_reclaim_and_reject_stale_handles() {
+    var cache = assets.new()
+    assert(assets.set_budget(&mut cache, 8))
+    let a = assets.add(&mut cache, "a", "abc").unwrap()
+    let b = assets.add(&mut cache, "b", "def").unwrap()
+    assert(assets.add(&mut cache, "full", "").is_err())
+    let a2 = assets.add(&mut cache, "a", "x").unwrap()
+    assert(assets.release(&mut cache, a))
+    assert(str.eq(assets.get(&cache, a2).unwrap(), "abc"))
+    assert(assets.release(&mut cache, a2))
+    let c = assets.add(&mut cache, "c", "ghi").unwrap()
+    assert(!assets.release(&mut cache, a))
+    assert(assets.get(&cache, a).is_none())
+    assert(str.eq(assets.get(&cache, b).unwrap(), "def"))
+    assert(assets.release(&mut cache, c))
+    assert(assets.used(&cache) == 4)
+}
+
+#[test]
+fn cached_files_are_shared() {
+    var path: [u8; >..] = []
+    var f = temp.create_file("gyr-assets-", &mut path).unwrap()
+    file.write(&mut f, "image").unwrap()
+    file.close(f).unwrap()
+    var c = assets.new()
+    let a = assets.load(&mut c, &path).unwrap()
+    file.remove(&path).unwrap()
+    let b = assets.load(&mut c, &path).unwrap()
+    assert(assets.release(&mut c, a))
+    assert(str.eq(assets.get(&c, b).unwrap(), "image"))
+    assert(assets.release(&mut c, b) && assets.used(&c) == 0)
+    assert(assets.load(&mut c, &path).is_err())
+}
+
+#[test]
+fn tile_import_remaps_and_rejects_mixed_tilesets() {
+    let text = "{\"orientation\":\"orthogonal\",\"tilewidth\":8,\"tileheight\":16,\"tilesets\":[{\"firstgid\":1},{\"firstgid\":10}],\"layers\":[{\"type\":\"tilelayer\",\"width\":3,\"height\":1,\"data\":[0,10,12]}]}"
+    var nodes = [json.NODE; 64]
+    let map = json.parse(text, &mut nodes).unwrap()
+    var out: [u16; 3] = [42; 3]
+    assert(tilemap.tiled(map, 0, 0, &mut out).is_err())
+    assert(out[0] == 42)
+    let m = tilemap.tiled(map, 0, 1, &mut out).unwrap()
+    assert(m.tile_h == 16.0 && out[0] == 0 && out[1] == 1 && out[2] == 3)
+}
+
+#[test]
+fn ldtk_sparse_grid() {
+    let text = "{\"layerInstances\":[{\"__type\":\"Tiles\",\"__cWid\":2,\"__cHei\":2,\"__gridSize\":8,\"gridTiles\":[{\"px\":[8,0],\"t\":3},{\"px\":[0,8],\"t\":1}]}]}"
+    var nodes = [json.NODE; 64]
+    let level = json.parse(text, &mut nodes).unwrap()
+    var out: [u16; 4] = [42; 4]
+    assert(tilemap.ldtk(level, 0, &mut out[0..3]).is_err())
+    let m = tilemap.ldtk(level, 0, &mut out).unwrap()
+    assert(m.tile_w == 8.0 && out[0] == 0 && out[1] == 4 && out[2] == 2 && out[3] == 0)
+}
+
+#[test]
+fn ldtk_int_grid_and_unsupported_tiles_are_atomic() {
+    let text = "{\"layerInstances\":[{\"__type\":\"IntGrid\",\"__cWid\":2,\"__cHei\":1,\"__gridSize\":16,\"intGridCsv\":[3,4]},{\"__type\":\"AutoLayer\",\"__cWid\":2,\"__cHei\":1,\"__gridSize\":16,\"autoLayerTiles\":[{\"px\":[0,0],\"t\":1},{\"px\":[16,0],\"t\":1,\"f\":1}]}]}"
+    var nodes = [json.NODE; 96]
+    let level = json.parse(text, &mut nodes).unwrap()
+    var out: [u16; 2] = [0; 2]
+    let _ = tilemap.ldtk(level, 0, &mut out).unwrap()
+    assert(out[0] == 3 && out[1] == 4)
+    assert(tilemap.ldtk(level, 1, &mut out).is_err())
+    assert(out[0] == 3 && out[1] == 4)
+}

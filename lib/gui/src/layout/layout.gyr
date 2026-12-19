@@ -29,6 +29,7 @@ use gfx.font
 use gfx.font.Font
 use gfx.layout as text_layout
 use gfx.mono
+use gfx.grapheme
 use gfx.shape
 use gui.state
 use gui.theme
@@ -418,7 +419,13 @@ const FREE: Box = Box {
 
 // A frame's boxes: the flat array, the labels they hold, the containers
 // that are open, and what the frame is drawn into.
+// One entry per distinct (parent, key), never more than NODES_MAX.
+// Zero means empty (index 0 is the root). Half full at the frame cap.
+const ID_SLOTS: usize = NODES_MAX * 2
+
 pub struct Tree {
+    first_id: [u16; ID_SLOTS],
+    occurrences: [u16; ID_SLOTS],
     pub nodes: [Box; ..NODES_MAX],
     pub texts: [u8; ..TEXT_MAX],
     pub overlays: [u16; ..OVERLAYS_MAX],
@@ -453,6 +460,8 @@ pub struct Tree {
 }
 
 pub const EMPTY: Tree = Tree {
+    first_id: [0; ID_SLOTS],
+    occurrences: [0; ID_SLOTS],
     nodes: [],
     texts: [],
     overlays: [],
@@ -496,6 +505,7 @@ pub fn new() -> Tree { EMPTY }
 // `fonts` gives another (and its own fallback, the text fallback when it
 // has none).
 pub fn begin(t: &mut Tree, face: &Font, width: f32, height: f32, scale: f32, font_size: f32) {
+    t.first_id = [0; ID_SLOTS]
     t.nodes.clear()
     t.texts.clear()
     t.overlays.clear()
@@ -566,15 +576,18 @@ pub fn next_id(t: &Tree, kind: Kind, label: &[u8]) -> u32 {
         return 0
     }
     let key = key_of(t.seeds[t.open_len - 1], kind, label)
-    var same: u32 = 0
-    var c = t.nodes[t.open[t.open_len - 1] as usize].first
-    while c != NONE {
-        if t.nodes[c as usize].key == key {
-            same += 1
-        }
-        c = t.nodes[c as usize].next
+    let slot = id_slot(t, t.open[t.open_len - 1], key)
+    id_from(key, if t.first_id[slot] == 0 { 0 } else { t.occurrences[slot] as u32 })
+}
+
+fn id_slot(t: &Tree, parent: u16, key: u32) -> usize {
+    var slot = key as usize % ID_SLOTS
+    while t.first_id[slot] != 0 {
+        let b = &t.nodes[t.first_id[slot] as usize]
+        if b.parent == parent && b.key == key { break }
+        slot = (slot + 1) % ID_SLOTS
     }
-    id_from(key, same)
+    slot
 }
 
 // The id of a box whose key `same` boxes before it in its container
@@ -655,15 +668,13 @@ pub fn add(t: &mut Tree, kind: Kind, style: &Style, label: &[u8]) -> u16 {
     b.layer = t.nodes[p].layer
     b.ordinal = ordinal
     b.key = key_of(t.seeds[t.open_len - 1], kind, label)
-    var same: u32 = 0
-    var c = t.nodes[p].first
-    while c != NONE {
-        if t.nodes[c as usize].key == b.key {
-            same += 1
-        }
-        c = t.nodes[c as usize].next
+    let slot = id_slot(t, b.parent, b.key)
+    if t.first_id[slot] == 0 {
+        t.first_id[slot] = i as u16
+        t.occurrences[slot] = 0
     }
-    b.id = id_from(b.key, same)
+    b.id = id_from(b.key, t.occurrences[slot] as u32)
+    t.occurrences[slot] += 1
     b.clip = t.nodes[p].clip
     if t.nodes[p].first == NONE {
         t.nodes[p].first = i as u16
@@ -2051,4 +2062,32 @@ fn clip_children(t: &mut Tree, i: usize) {
         }
         c = t.nodes[ci].next
     }
+}
+
+// Editable text uses the same full shaped line for drawing, hit testing,
+// caret placement, and selections. Measuring a prefix changes ligatures
+// and loses the direction and placement of the surrounding runs.
+pub fn field_run(t: &Tree, s: &[u8], size: f32, run: &mut [shape.Glyph; >..]) {
+    match (&t.font, &t.fallback) {
+        (Some(f), Some(b)) => { let _ = shape.line(f, b, size, s, shape.Dir.Auto, run) }
+        (Some(f), None) => { let _ = shape.line(f, f, size, s, shape.Dir.Auto, run) }
+        _ => {}
+    }
+}
+
+pub fn field_x(t: &Tree, s: &[u8], size: f32, at: usize) -> f32 {
+    var run: [shape.Glyph; >..] = []
+    field_run(t, s, size, &mut run)
+    shape.caret_x(&run, s, at)
+}
+
+pub fn field_hit(t: &Tree, s: &[u8], size: f32, x: f32) -> usize {
+    var run: [shape.Glyph; >..] = []
+    field_run(t, s, size, &mut run)
+    let at = shape.offset_at(&run, s, x)
+    if at == 0 || at >= s.len() { return at }
+    let a = grapheme.prev(s, at)
+    let b = grapheme.next(s, a)
+    if b == at { return at }
+    if (shape.caret_x(&run, s, a) - x).abs() < (shape.caret_x(&run, s, b) - x).abs() { a } else { b }
 }

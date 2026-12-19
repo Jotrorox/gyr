@@ -166,3 +166,19 @@ fn utf8_to_utf16_keeps_room_for_the_terminator() {
     var none: [u16; 0] = []
     assert(win.utf16_of_utf8(&s, &mut none, false) == 0)
 }
+
+#[test]
+fn sdl_physical_keys_and_modifiers() {
+    assert(same_key(win.usb_key(4), Key.A))
+    assert(same_key(win.usb_key(29), Key.Z))
+    assert(same_key(win.usb_key(39), Key.Num0))
+    assert(same_key(win.usb_key(41), Key.Escape))
+    assert(same_key(win.usb_key(80), Key.Left))
+    assert(same_key(win.usb_key(88), Key.PadEnter))
+    assert(same_key(win.usb_key(228), Key.RightCtrl))
+    assert(same_key(win.usb_key(511), Key.Unknown(511)))
+    let m = win.sdl_mods(0x2242)
+    assert(m.shift && m.ctrl && m.alt && !m.cmd && m.caps)
+    let n = win.sdl_mods(0x800)
+    assert(!n.shift && !n.ctrl && !n.alt && n.cmd && !n.caps)
+}

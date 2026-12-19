@@ -1,0 +1,117 @@
+// A cache for source bytes shared by textures, sounds, maps and fonts.
+// The cache owns the bytes. Keep handles across mutations, never slices.
+// GPU and audio handles retain their ordinary explicit lifetimes.
+use os.file
+use str
+use collections.vec
+
+pub enum Error { Io, TooMany, Budget, RefCount }
+pub const ASSETS_MAX: usize = 1024
+pub struct Handle { slot: usize, generation: u64 }
+struct Entry {
+    generation: u64,
+    refs: u32,
+    start: usize,
+    data: usize,
+    end: usize,
+}
+pub struct Cache {
+    entries: [Entry; >..<],
+    bytes: [u8; >..<],
+    budget: usize,
+    generation: u64,
+}
+
+pub fn new() -> Cache { Cache { entries: [], bytes: [], budget: 64 * 1024 * 1024, generation: 0 } }
+pub fn set_budget(c: &mut Cache, bytes: usize) -> bool {
+    if bytes < used(c) { return false }
+    c.budget = bytes
+    true
+}
+
+pub fn used(c: &Cache) -> usize { c.bytes.len() }
+
+fn find(c: &Cache, key: &[u8]) -> Option<usize> {
+    for k in 0..c.entries.len() {
+        let e = c.entries[k]
+        if e.refs > 0 && str.eq(&c.bytes[e.start..e.data], key) { return Some(k) }
+    }
+    None
+}
+
+fn valid(c: &Cache, h: Handle) -> bool {
+    h.slot < c.entries.len() && c.entries[h.slot].generation == h.generation && c.entries[h.slot].refs > 0
+}
+
+pub fn get(c: &Cache, h: Handle) -> Option<&[u8]> {
+    if !valid(c, h) { return None }
+    let e = c.entries[h.slot]
+    Some(&c.bytes[e.data..e.end])
+}
+
+fn retain(c: &mut Cache, k: usize) -> Result<Handle, Error> {
+    if c.entries[k].refs == 0xFFFF_FFFF { return Err(Error.RefCount) }
+    c.entries[k].refs += 1
+    Ok(Handle { slot: k, generation: c.entries[k].generation })
+}
+
+// First load wins until the final release.
+pub fn add(c: &mut Cache, key: &[u8], data: &[u8]) -> Result<Handle, Error> {
+    if let Some(k) = find(c, key) { return retain(c, k) }
+    let left = c.budget - used(c)
+    if key.len() > left || data.len() > left - key.len() { return Err(Error.Budget) }
+    var slot = c.entries.len()
+    for i in 0..slot {
+        if c.entries[i].refs == 0 { slot = i; break }
+    }
+    if slot == ASSETS_MAX { return Err(Error.TooMany) }
+    c.generation += 1
+    let start = used(c)
+    c.bytes.extend(key)
+    let off = used(c)
+    c.bytes.extend(data)
+    let entry = Entry { generation: c.generation, refs: 1, start: start, data: off, end: used(c) }
+    if slot == c.entries.len() { c.entries.push(entry) } else { c.entries[slot] = entry }
+    Ok(Handle { slot: slot, generation: c.generation })
+}
+
+// Limit even the temporary read by the cache budget.
+pub fn load(c: &mut Cache, path: &[u8]) -> Result<Handle, Error> {
+    if let Some(k) = find(c, path) { return retain(c, k) }
+    let left = c.budget - used(c)
+    if path.len() > left { return Err(Error.Budget) }
+    var f = match file.open(path) { Ok(fd) => fd, Err(_) => return Err(Error.Io) }
+    var buf: [u8; >..] = []
+    var page: [u8; 8192] = [0; 8192]
+    loop {
+        let n = match file.read(&mut f, &mut page) {
+            Ok(n) => n,
+            Err(_) => { let _ = file.close(f); return Err(Error.Io) }
+        }
+        if n == 0 { break }
+        if n > left - path.len() - buf.len() { let _ = file.close(f); return Err(Error.Budget) }
+        buf.extend(&page[0..n])
+    }
+    let _ = file.close(f)
+    add(c, path, &buf)
+}
+
+pub fn release(c: &mut Cache, h: Handle) -> bool {
+    if !valid(c, h) { return false }
+    c.entries[h.slot].refs -= 1
+    let e = c.entries[h.slot]
+    if e.refs == 0 {
+        let size = e.end - e.start
+        for i in e.end..c.bytes.len() { c.bytes[i - size] = c.bytes[i] }
+        let len = c.bytes.len() - size
+        vec.truncate(&mut c.bytes, len)
+        for k in 0..c.entries.len() {
+            if c.entries[k].refs > 0 && c.entries[k].start >= e.end {
+                c.entries[k].start -= size
+                c.entries[k].data -= size
+                c.entries[k].end -= size
+            }
+        }
+    }
+    true
+}

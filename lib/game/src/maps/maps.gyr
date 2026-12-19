@@ -1,0 +1,84 @@
+// Finite orthogonal Tiled JSON and LDtk levels. Output IDs use the same
+// convention as game.draw_tilemap. Unsupported transforms are errors.
+// Validate before committing, so a failed import leaves the old level live.
+use encoding.json
+use game.sprite
+
+pub enum Error { Layer, Size, Buffer, Unsupported, Tile }
+
+fn check(w: u32, h: u32, tw: u32, th: u32, tiles: &[u16]) -> Result<sprite.Tilemap, Error> {
+    if w == 0 || h == 0 || tw == 0 || th == 0 { return Err(Error.Size) }
+    if (w as u64) * (h as u64) > tiles.len() as u64 { return Err(Error.Buffer) }
+    Ok(sprite.tilemap(w, h, tw as f32, th as f32))
+}
+
+fn dense(data: json.Value, first: u32, last: u32, n: usize, tiles: &mut [u16]) -> Result<(), Error> {
+    if !data.is_array() || data.len() != n { return Err(Error.Size) }
+    var it = data.iter()
+    while let Some(v) = it.next() {
+        let gid = v.as_u32().unwrap_or(0xFFFF_FFFF)
+        if gid != 0 && (gid < first || gid >= last || gid - first >= 65535) { return Err(Error.Tile) }
+    }
+    var k: usize = 0
+    var items = data.iter()
+    while let Some(v) = items.next() {
+        let gid = v.as_u32().unwrap()
+        tiles[k] = if gid == 0 { 0 } else { (gid - first + 1) as u16 }
+        k += 1
+    }
+    Ok(())
+}
+
+pub fn tiled(root: json.Value, layer: usize, tileset: usize, tiles: &mut [u16]) -> Result<sprite.Tilemap, Error> {
+    if !root.get("orientation").eq("orthogonal") || root.get("infinite").as_bool().unwrap_or(false) { return Err(Error.Unsupported) }
+    let l = root.get("layers").at(layer)
+    if !l.get("type").eq("tilelayer") { return Err(Error.Layer) }
+    let sets = root.get("tilesets")
+    let first = sets.at(tileset).get("firstgid").as_u32().unwrap_or(0)
+    if first == 0 || first >= 0x1000_0000 { return Err(Error.Tile) }
+    let last = sets.at(tileset + 1).get("firstgid").as_u32().unwrap_or(0x1000_0000).min(0x1000_0000)
+    let w = l.get("width").as_u32().unwrap_or(0)
+    let h = l.get("height").as_u32().unwrap_or(0)
+    let m = check(w, h, root.get("tilewidth").as_u32().unwrap_or(0), root.get("tileheight").as_u32().unwrap_or(0), tiles)?
+    dense(l.get("data"), first, last, (w as usize) * (h as usize), tiles)?
+    Ok(m)
+}
+
+fn sparse(layer: json.Value, m: &sprite.Tilemap, grid: u32, work: &mut [u16]) -> Result<(), Error> {
+    if !layer.is_array() { return Err(Error.Layer) }
+    var it = layer.iter()
+    while let Some(tile) = it.next() {
+        if tile.get("f").as_u32().unwrap_or(0) != 0 { return Err(Error.Unsupported) }
+        let px = tile.get("px")
+        let x = px.at(0).as_u32().unwrap_or(0xFFFF_FFFF)
+        let y = px.at(1).as_u32().unwrap_or(0xFFFF_FFFF)
+        let id = tile.get("t").as_u32().unwrap_or(65535)
+        if x % grid != 0 || y % grid != 0 || x / grid >= m.width || y / grid >= m.height || id >= 65535 { return Err(Error.Tile) }
+        let i = (y / grid) as usize * (m.width as usize) + (x / grid) as usize
+        if work[i] != 0 { return Err(Error.Unsupported) }
+        work[i] = (id + 1) as u16
+    }
+    Ok(())
+}
+
+// Pass a level object, either levels[i] or an external .ldtkl document.
+pub fn ldtk(level: json.Value, index: usize, tiles: &mut [u16]) -> Result<sprite.Tilemap, Error> {
+    let l = level.get("layerInstances").at(index)
+    if !l.is_object() { return Err(Error.Layer) }
+    let w = l.get("__cWid").as_u32().unwrap_or(0)
+    let h = l.get("__cHei").as_u32().unwrap_or(0)
+    let grid = l.get("__gridSize").as_u32().unwrap_or(0)
+    let m = check(w, h, grid, grid, tiles)?
+    let n = (w as usize) * (h as usize)
+    let kind = l.get("__type")
+    if kind.eq("IntGrid") {
+        dense(l.get("intGridCsv"), 1, 65536, n, tiles)?
+    } else {
+        let data = if kind.eq("Tiles") { l.get("gridTiles") } else if kind.eq("AutoLayer") { l.get("autoLayerTiles") } else { return Err(Error.Layer) }
+        var work: [u16; >..] = []
+        for _ in 0..n { work.push(0) }
+        sparse(data, &m, grid, &mut work)?
+        for k in 0..n { tiles[k] = work[k] }
+    }
+    Ok(m)
+}

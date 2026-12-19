@@ -1,0 +1,56 @@
+name: Desktop Vulkan smoke
+on:
+  workflow_dispatch:
+    inputs:
+      windows_hardware:
+        description: Run on provisioned Intel, AMD and NVIDIA Windows desktops
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+# Opt-in native smoke on isolated virtual displays. Physical Windows
+# runners can run the same suite from a desktop via test/desktop/run.sh.
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/meson
+      - uses: libsdl-org/setup-sdl@afd98199e97f9c2aa739474be7e0886d149a5e47
+        with:
+          version: 3.2.28
+          install-linux-dependencies: true
+          add-to-environment: true
+      - run: sudo apt-get install -y xvfb xauth weston mesa-vulkan-drivers
+      - run: meson setup build && meson compile -C build
+      - run: SDL_VIDEO_DRIVER=x11 GYR_DESKTOP_SMOKE=1 GYR_BUILT=1 OUT=build xvfb-run -a ./test/run.sh desktop
+      - run: sh test/desktop/wayland.sh "$PWD/build/gyr"
+
+  windows:
+    if: inputs.windows_hardware && github.ref_name == github.event.repository.default_branch
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: vulkan-amd, vendor: '4098' }
+          - { label: vulkan-nvidia, vendor: '4318' }
+          - { label: vulkan-intel, vendor: '32902' }
+    runs-on: [self-hosted, Windows, X64, "${{ matrix.label }}"]
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/meson
+      - run: meson setup build --vsenv && meson compile -C build
+      - name: Validate selected Vulkan adapter, native window and captured frames
+        env:
+          GYR_GPU_VENDOR: ${{ matrix.vendor }}
+          GYR_DESKTOP_SMOKE: '1'
+        run: sh test/desktop/run.sh "$PWD/build/gyr.exe" "$PWD"

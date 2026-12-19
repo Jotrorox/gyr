@@ -400,6 +400,7 @@ pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
 // program ends.
 pub fn close(w: Window) {
     let Window { slot, window, view, layer, delegate } = w
+    ax_clear(slot as usize)
     let s = slot as usize
     if SLOTS[s].locked {
         SLOTS[s].locked = false
@@ -1724,4 +1725,17 @@ fn gyr_win_perform_drag(this: usize, op: usize, sender: usize) -> bool {
         }
     }
     delivered
+}
+
+// Current pointer, even while another window owns the mouse drag.
+pub fn pointer_in(w: &Window) -> Option<(f32, f32)> {
+    let sl = &SLOTS[w.slot as usize]
+    let screen = objc.msg_point(class("NSEvent\0"), sel("mouseLocation\0"))
+    let front = objc.msg_window_at(class("NSWindow\0"), sel("windowNumberAtPoint:belowWindowWithWindowNumber:\0"), screen, 0)
+    if front != msg(w.window, sel("windowNumber\0")) { return None }
+    let at = objc.msg_point(w.window, sel("mouseLocationOutsideOfEventStream\0"))
+    let p = objc.msg_convert(w.view, sel("convertPoint:fromView:\0"), at, 0)
+    let y = sl.ph - p.y
+    if p.x < 0.0 || p.x >= sl.pw || y < 0.0 || y >= sl.ph { return None }
+    Some(((p.x * sl.scale) as f32, (y * sl.scale) as f32))
 }

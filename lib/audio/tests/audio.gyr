@@ -160,6 +160,10 @@ fn device_open_play_close() {
         Ok(a) => {
             var a = a
             let silence: [f32; 64] = [0.0; 64]
+            assert(audio.queue_pcm(&mut a, &silence) == silence.len())
+            assert(audio.queued(&a) <= silence.len())
+            audio.clear_queue(&mut a)
+            assert(audio.queued(&a) == 0)
             for _ in 0..8 {
                 let tmp = audio.load_pcm(&mut a, 44100, 2, &silence).unwrap()
                 audio.unload(&mut a, tmp)

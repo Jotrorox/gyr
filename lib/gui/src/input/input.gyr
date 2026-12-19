@@ -19,6 +19,7 @@
 use win
 use win.{Button, Event, Key, Mods}
 use game.input as game_input
+use gfx.grapheme
 
 // The bytes of committed text a frame keeps.
 pub const TEXT_MAX: usize = 256
@@ -243,19 +244,15 @@ pub fn is_shortcut(m: Mods) -> bool {
 
 // Committed text (UTF-8) as one op, as much of it as the frame keeps.
 fn push_text(i: &mut Input, t: &[u8]) {
-    var skip: usize = 0
-    if t.len() > TEXT_MAX {
-        skip = t.len() - TEXT_MAX
-        count_drop(i, DROP_TEXT)
-    }
-    let at = i.texts.len()
-    for k in skip..t.len() {
-        let _ = i.texts.push(t[k])
-    }
     if i.ops_len >= OPS_MAX {
         count_drop(i, DROP_OPS)
         return
     }
+    let at = i.texts.len()
+    let n = grapheme.prefix(t, TEXT_MAX - at)
+    if n < t.len() { count_drop(i, DROP_TEXT) }
+    if n == 0 { return }
+    for k in 0..n { let _ = i.texts.push(t[k]) }
     let _ = i.ops.push(Op.Text { at: at as u16, len: (i.texts.len() - at) as u16 })
     i.ops_len += 1
 }

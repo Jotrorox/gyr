@@ -1,0 +1,152 @@
+// A workspace consists of caller-arranged split panes. Each pane is a
+// group of tabs. A tab can be dragged onto a pane or before another tab.
+use gui
+use gui.theme
+use gui.layout
+use gui.interact
+use win
+
+pub const PANELS_MAX: usize = 32
+pub const PANES_MAX: usize = 8
+pub struct Workspace {
+    order: [u32; ..PANELS_MAX],
+    group: [usize; PANELS_MAX],
+    active: [u32; PANES_MAX],
+    targets: [u32; PANES_MAX],
+    handles: [u32; PANELS_MAX],
+}
+pub const EMPTY: Workspace = Workspace { order: [], group: [0; PANELS_MAX], active: [0; PANES_MAX], targets: [0; PANES_MAX], handles: [0; PANELS_MAX] }
+
+fn index(ws: &Workspace, id: u32) -> usize {
+    for k in 0..ws.order.len() {
+        if ws.order[k] == id { return k }
+    }
+    ws.order.len()
+}
+
+pub fn add(ws: &mut Workspace, id: u32, pane: usize) -> bool {
+    let n = ws.order.len()
+    if id == 0 || pane >= PANES_MAX || n == PANELS_MAX || index(ws, id) != n { return false }
+    let _ = ws.order.push(id)
+    ws.group[n] = pane
+    if ws.active[pane] == 0 { ws.active[pane] = id }
+    true
+}
+
+pub fn selected(ws: &Workspace, pane: usize) -> u32 {
+    if pane < PANES_MAX { ws.active[pane] } else { 0 }
+}
+
+// Move before the named tab, or to the end of the destination (before=0).
+pub fn relocate(ws: &mut Workspace, id: u32, pane: usize, before: u32) -> bool {
+    let n = ws.order.len()
+    var i = index(ws, id)
+    var dst = index(ws, before)
+    if pane >= PANES_MAX || i == n || id == before { return false }
+    if before != 0 && (dst == n || ws.group[dst] != pane) { return false }
+    let old = ws.group[i]
+    if dst > i { dst -= 1 }
+    while i < dst {
+        ws.order[i] = ws.order[i + 1]
+        ws.group[i] = ws.group[i + 1]
+        i += 1
+    }
+    while i > dst {
+        ws.order[i] = ws.order[i - 1]
+        ws.group[i] = ws.group[i - 1]
+        i -= 1
+    }
+    ws.order[i] = id
+    ws.group[i] = pane
+    if ws.active[old] == id {
+        ws.active[old] = 0
+        for k in 0..n {
+            if ws.group[k] == old {
+                ws.active[old] = ws.order[k]
+                break
+            }
+        }
+    }
+    ws.active[pane] = id
+    true
+}
+
+pub fn begin(ws: &mut Workspace) {
+    ws.targets = [0; PANES_MAX]
+    ws.handles = [0; PANELS_MAX]
+}
+
+// title[id-1] names panel id. Always close the pane with gui.end.
+pub fn pane(ui: &mut gui.Ui, ws: &mut Workspace, group: usize, title: &[&[u8]]) -> u32 {
+    let zone = gui.drop_zone(ui, &layout.col(ui.theme.gap).grow().clipped())
+    if group >= PANES_MAX { return 0 }
+    ws.targets[group] = zone
+    let bar = gui.flow(ui, ui.theme.gap)
+    for k in 0..ws.order.len() {
+        let id = ws.order[k]
+        if ws.group[k] != group || id as usize > title.len() { continue }
+        gui.push_id(ui, id)
+        let tab = gui.button(ui, title[id as usize - 1])
+        gui.make_draggable(ui, tab, id)
+        gui.make_drop_target(ui, tab)
+        if ws.active[group] == id { gui.with_border(ui, theme.accent(&ui.theme), ui.theme.border_w) }
+        ws.handles[k] = tab
+        gui.pop_id(ui)
+    }
+    gui.end_of(ui, bar)
+    ws.active[group]
+}
+
+// After interaction, resolve only drops originating at this workspace.
+pub fn finish(ws: &mut Workspace, ui: &gui.Ui) -> bool {
+    for k in 0..ws.order.len() {
+        let tab = ws.handles[k]
+        if tab != 0 && gui.clicked(ui, tab) {
+            ws.active[ws.group[k]] = ws.order[k]
+            return true
+        }
+    }
+    if !gui.drop_accepted(ui) { return false }
+    let id = gui.drop_payload(ui)
+    let k = index(ws, id)
+    if k == ws.order.len() || ws.handles[k] != gui.drop_source(ui) { return false }
+    let target = gui.drop_target(ui)
+    for i in 0..ws.order.len() {
+        if ws.handles[i] == target { return relocate(ws, id, ws.group[i], ws.order[i]) }
+    }
+    for i in 0..PANES_MAX {
+        if ws.targets[i] == target { return relocate(ws, id, i, 0) }
+    }
+    false
+}
+
+// A drag is captured by the source window. Before its release is consumed,
+// offer it to other windows in front-to-back order using their last layout.
+// Deliver once, to the first recipient. No pointers cross window lifetimes.
+pub struct Transfer {
+    pub source: u32,
+    pub payload: u32,
+    pub target: u32,
+}
+
+pub fn release_at(src: &mut gui.Ui, dest: &gui.Ui, x: f32, y: f32) -> Option<Transfer> {
+    if !src.inp.released || src.drag_src == 0 || !dest.laid_out { return None }
+    let target = interact.drop_hit(dest, x, y)
+    if target == 0 { return None }
+    let transfer = Transfer { source: src.drag_src, payload: src.drag_payload, target: target }
+    src.drag_src = 0
+    src.drag_pending = 0
+    src.drag_over = 0
+    src.active = 0
+    src.changed = true
+    Some(transfer)
+}
+
+pub fn release(src: &mut gui.Ui, dest: &gui.Ui, w: &win.Window) -> Option<Transfer> {
+    if src.inp.released && src.drag_src != 0 {
+        if let Some((x, y)) = win.pointer_in(w) { return release_at(src, dest, x, y) }
+    }
+    None
+}
+
+pub fn panels(ws: &Workspace) -> &[u32] { &ws.order[0..ws.order.len()] }

@@ -378,6 +378,14 @@ pub fn create_instance(wsi: &Wsi) -> Result<u64, Error> {
     Ok(inst)
 }
 
+// The adapter actually selected for this device. A machine can have
+// multiple ICDs and a window can choose a different GPU than compute.
+pub fn adapter(d: &Device) -> (u32, u32, u32) {
+    var props: vk.VkPhysicalDeviceProperties = undefined
+    vk.vkGetPhysicalDeviceProperties(d.phys, host.addr_of(&props))
+    (props.vendorID, props.deviceID, props.driverVersion)
+}
+
 // The device of instance (and surface, 0 for none): the first physical
 // device with a queue family that has graphics and compute (and can
 // present to the surface), discrete GPUs before integrated ones before

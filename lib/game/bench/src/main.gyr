@@ -1,0 +1,68 @@
+// gyr: check
+// A moving 256 x 128 grid of 4 px sprites, no window. The two cases use
+// one sheet and two sheets alternating each row. Time CPU recording and
+// submission (including the GPU wait) separately.
+use game
+use game.sprite
+use gfx
+use gpu
+use fmt
+use os.clock
+use hal.host
+
+const FRAMES: usize = 60
+const WARM: usize = 10
+
+async fn run(g: &mut game.Game, a: &gpu.Texture, b: &gpu.Texture, alternate: bool) -> bool {
+    let sheet = sprite.sheet(2, 2, 1.0, 1.0)
+    let white = game.rgb(0xFFFFFF)
+    var cpu: u64 = 0
+    var submit: u64 = 0
+    for frame in 0..WARM + FRAMES {
+        let start = clock.monotonic_ns()
+        let _ = game.begin(g)
+        game.clear_background(g, game.rgb(0))
+        for y in 0..128 {
+            let tex = if alternate && y % 2 == 1 { b } else { a }
+            for x in 0..256 {
+                let dst = game.rect(((x + frame) % 256) as f32 * 4.0, y as f32 * 4.0, 4.0, 4.0)
+                game.draw_sprite_frame(g, tex, &sheet, ((x + y) % 4) as u32, dst, (0.0, 0.0), 0.0, white)
+            }
+        }
+        gfx.end(game.renderer(g))
+        let ready = clock.monotonic_ns()
+        await game.end(g)
+        let end = clock.monotonic_ns()
+        if frame >= WARM {
+            cpu += ready - start
+            submit += end - ready
+        }
+    }
+    let s = gfx.stats(game.renderer(g))
+    let divisor = (FRAMES as f32) * 1000.0
+    fmt.println("sprites {} draws {} dropped {} mean CPU {:.1} us submit {:.1} us", s.quads, s.draws, s.dropped, (cpu as f32) / divisor, (submit as f32) / divisor)
+    s.quads == 32768 && s.dropped == 0 && s.draws == (if alternate { 128 } else { 1 })
+}
+
+async fn main() -> u8 {
+    var dev = match gpu.open_compute() {
+        Ok(d) => d,
+        Err(_) => { fmt.println("sprite_bench: no device"); host.end(2) }
+    }
+    let target = gpu.texture(&dev, 1024, 512, gpu.Format.U8x4).unwrap()
+    let a = gpu.texture(&dev, 2, 2, gpu.Format.U8x4).unwrap()
+    let b = gpu.texture(&dev, 2, 2, gpu.Format.U8x4).unwrap()
+    let pixels: [u8; 16] = [255, 64, 32, 255, 32, 255, 64, 255, 64, 32, 255, 255, 255, 255, 255, 255]
+    gpu.fill(&a, &mut dev, &pixels)
+    gpu.fill(&b, &mut dev, &pixels)
+    let r = gfx.new_offscreen(&mut dev).unwrap()
+    var g = game.headless(r, &target)
+    let first = await run(&mut g, &a, &b, false)
+    let second = await run(&mut g, &a, &b, true)
+    game.close(g)
+    a.release_texture()
+    b.release_texture()
+    target.release_texture()
+    dev.close()
+    if first && second { 0 } else { 1 }
+}

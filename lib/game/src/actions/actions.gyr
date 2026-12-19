@@ -1,0 +1,116 @@
+// Named action slots. Sample once per frame after game.begin, consume once
+// per simulation step. A buffered press survives frames without a step.
+use game.input
+use win.{Key, Button, GamepadButton, GamepadAxis}
+use win
+
+pub const ACTIONS_MAX: usize = 64
+pub const BINDINGS_MAX: usize = 128
+
+enum Source {
+    Keyboard(Key),
+    Mouse(Button),
+    Pad(usize, GamepadButton),
+    Axis(usize, GamepadAxis, bool, f32),
+}
+
+struct Binding {
+    id: usize,
+    src: Source,
+}
+
+pub struct Map {
+    bindings: [Binding; ..BINDINGS_MAX],
+    values: [f32; ACTIONS_MAX],
+    hits: u64,
+    ups: u64,
+    pending: u64,
+}
+
+pub fn new() -> Map {
+    Map { bindings: [], values: [0.0; ACTIONS_MAX], hits: 0, ups: 0, pending: 0 }
+}
+
+fn bit(id: usize) -> u64 { if id < ACTIONS_MAX { (1 as u64) << (id as u32) } else { 0 } }
+
+fn bind(m: &mut Map, id: usize, src: Source) -> bool {
+    if id >= ACTIONS_MAX || m.bindings.len() >= BINDINGS_MAX {
+        return false
+    }
+    let _ = m.bindings.push(Binding { id: id, src: src })
+    true
+}
+
+pub fn bind_key(m: &mut Map, id: usize, k: Key) -> bool { bind(m, id, Source.Keyboard(k)) }
+pub fn bind_mouse(m: &mut Map, id: usize, b: Button) -> bool { bind(m, id, Source.Mouse(b)) }
+pub fn bind_gamepad(m: &mut Map, id: usize, pad: usize, b: GamepadButton) -> bool {
+    pad < win.GAMEPADS_MAX && bind(m, id, Source.Pad(pad, b))
+}
+
+// One direction of an axis. The part outside the dead zone maps to 0..1.
+pub fn bind_axis(m: &mut Map, id: usize, pad: usize, axis: GamepadAxis, negative: bool, dead: f32) -> bool {
+    pad < win.GAMEPADS_MAX && dead >= 0.0 && dead < 1.0 && bind(m, id, Source.Axis(pad, axis, negative, dead))
+}
+
+pub fn unbind(m: &mut Map, id: usize) {
+    if id >= ACTIONS_MAX { return }
+    var n: usize = 0
+    for i in 0..m.bindings.len() {
+        if m.bindings[i].id != id {
+            m.bindings[n] = m.bindings[i]
+            n += 1
+        }
+    }
+    while m.bindings.len() > n { let _ = m.bindings.pop() }
+    m.values[id] = 0.0
+    m.pending = m.pending & ~bit(id)
+    m.hits = m.hits & ~bit(id)
+    m.ups = m.ups & ~bit(id)
+}
+
+fn digital(active: bool) -> f32 { if active { 1.0 } else { 0.0 } }
+
+pub fn update(m: &mut Map, i: &input.Input) {
+    let prev = m.values
+    m.values = [0.0; ACTIONS_MAX]
+    m.hits = 0
+    m.ups = 0
+    var tapped: u64 = 0
+    for b in &m.bindings {
+        let v = match b.src {
+            Source.Keyboard(k) => {
+                if input.key_hit(i, k) { tapped = tapped | bit(b.id) }
+                digital(input.is_key_down(i, k))
+            }
+            Source.Mouse(btn) => {
+                if input.mouse_hit(i, btn) { tapped = tapped | bit(b.id) }
+                digital(input.is_mouse_button_down(i, btn))
+            }
+            Source.Pad(pad, btn) => digital(input.is_gamepad_button_down(i, pad, btn)),
+            Source.Axis(pad, axis, neg, dz) => {
+                let x = input.gamepad_axis(i, pad, axis)
+                let y = if neg { -x } else { x }
+                ((y - dz) / (1.0 - dz)).min(1.0).max(0.0)
+            }
+        }
+        m.values[b.id] = v.max(m.values[b.id])
+    }
+    for k in 0..ACTIONS_MAX {
+        let tap = tapped & bit(k) != 0
+        if prev[k] == 0.0 && (m.values[k] > 0.0 || tap) { m.hits = m.hits | bit(k) }
+        if m.values[k] == 0.0 && (prev[k] > 0.0 || tap) { m.ups = m.ups | bit(k) }
+    }
+    m.pending = m.pending | m.hits
+}
+
+pub fn value(m: &Map, id: usize) -> f32 { if id < ACTIONS_MAX { m.values[id] } else { 0.0 } }
+pub fn down(m: &Map, id: usize) -> bool { value(m, id) > 0.0 }
+pub fn pressed(m: &Map, id: usize) -> bool { m.hits & bit(id) != 0 }
+pub fn released(m: &Map, id: usize) -> bool { m.ups & bit(id) != 0 }
+pub fn consume(m: &mut Map, id: usize) -> bool {
+    let hit = m.pending & bit(id) != 0
+    m.pending = m.pending & ~bit(id)
+    hit
+}
+
+pub fn discard_pending(m: &mut Map) { m.pending = 0 }

@@ -70,6 +70,9 @@ use gpu
 use gpu.{Buffer, Texture, Sampler, Usage}
 pub use gpu.Blend
 use gfx.font
+use gfx.path
+use gfx.sprites
+use fmt.float
 use gfx.font.Font
 use gfx.raster
 use gfx.atlas
@@ -94,7 +97,7 @@ pub const CLIPS_MAX: usize = 64
 
 pub enum Error {
     Gpu,                  // the device, a buffer or a texture could not be made
-    Window(win.Error),    // open_window: no window (another host than macOS, no window server)
+    Window(win.Error),    // open_window: no window (unsupported host, no window server)
     Font(font.Error),
     Raster(raster.Error),
     Atlas(atlas.Error),
@@ -106,7 +109,7 @@ pub fn describe(e: Error) -> &flash [u8] {
     match e {
         Error.Gpu => "the GPU refused the device, the window's sRGB images, a buffer or a texture",
         Error.Window(w) => match w {
-            win.Error.Unsupported => "this host has no windows in std.win yet (macOS and Windows have)",
+            win.Error.Unsupported => "this host has no window backend in std.win",
             win.Error.TooMany => "win.WINDOWS_MAX windows are open already",
             win.Error.System => "the window system refused (no window server for this session?)",
         },
@@ -281,7 +284,7 @@ shader ui {
         }
         if q.params.x > 0.5 {
             // a glyph: the atlas texel under this pixel's centre
-            let t = simd(q.uv.x + l.x - q.rect.x, q.uv.y + l.y - q.rect.y)
+            let t = simd(q.uv.x + (l.x - q.rect.x) * q.params.y, q.uv.y + (l.y - q.rect.y) * q.params.y)
             let c = sample(atlas, near, t * view.texel)
             let a = c.x + view.contrast * c.x * (1.0 - c.x)
             return simd(q.color.x, q.color.y, q.color.z, q.color.w * a)
@@ -345,7 +348,21 @@ pub fn rgba(hex: u32, a: f32) -> Color {
 
 // ---- the renderer --------------------------------------------------------------------
 
+pub struct Stats {
+    pub quads: usize,
+    pub draws: u32,
+    pub dropped: u32,
+    pub largest_batch: u32,
+    pub texture_changes: u32,
+    pub cache_hits: u32,
+    pub cache_misses: u32,
+    pub uploaded_bytes: usize,
+}
+
+const ZERO_STATS: Stats = Stats { quads: 0, draws: 0, dropped: 0, largest_batch: 0, texture_changes: 0, cache_hits: 0, cache_misses: 0, uploaded_bytes: 0 }
+
 pub affine struct Renderer {
+    counters: Stats,
     dev: &mut gpu.Gpu,
     sh: Shader<ui, Loaded>,
     qa: Buffer<Quad>,
@@ -520,15 +537,16 @@ fn make(dev: &mut gpu.Gpu, srgb: bool) -> Result<Renderer, Error> {
         dropped: 0,
         error: None,
         draws: 0,
+        counters: ZERO_STATS,
     })
 }
 
 pub fn close(r: Renderer) {
-    let Renderer { dev, sh, qa, qb, tex, blank, smp, lin, atlas: at, view, which, n, first, width, height, xf, img, blend_mode, clips, over, contrast, dropped, error, draws } = r
+    let Renderer { dev, sh, qa, qb, tex, blank, smp, lin, atlas: at, view, which, n, first, width, height, xf, img, blend_mode, clips, over, contrast, dropped, error, draws, counters } = r
     let _ = dev
     let _ = sh
     let _ = at
-    let _ = (view, which, n, first, width, height, xf, img, blend_mode, clips, over, contrast, dropped, error, draws)
+    let _ = (view, which, n, first, width, height, xf, img, blend_mode, clips, over, contrast, dropped, error, draws, counters)
     qa.release()
     qb.release()
     tex.release_texture()
@@ -566,6 +584,7 @@ pub fn begin(r: &mut Renderer) {
     r.which = 1 - r.which
     r.n = 0
     r.first = 0
+    r.counters = ZERO_STATS
     r.draws = 0
     r.dropped = 0
     r.error = None
@@ -708,6 +727,7 @@ fn flush(r: &mut Renderer) {
         Blend.Additive => r.sh.draw(corner, shade, instances = n, vertices = 4, topology = TriangleStrip, blend = gpu.Blend.Additive),
         Blend.Premultiplied => r.sh.draw(corner, shade, instances = n, vertices = 4, topology = TriangleStrip, blend = gpu.Blend.Premultiplied),
     }
+    if n > r.counters.largest_batch { r.counters.largest_batch = n }
     r.draws += 1
     r.first = r.n
 }
@@ -734,6 +754,7 @@ pub fn texture(r: &mut Renderer, t: &Texture) {
         }
     }
     flush(r)
+    r.counters.texture_changes += 1
     r.img = Some(t)
 }
 
@@ -1094,16 +1115,22 @@ pub fn sprite_linear(r: &mut Renderer, t: &Texture, x: f32, y: f32, w: f32, h: f
 fn cached(r: &mut Renderer, f: &Font, size: f32, g: u32, sub: u32) -> Result<u32, Error> {
     let key = Key { font: f.id, glyph: g, size: (size * 64.0 + 0.5) as u32, sub: sub }
     if let Some(i) = atlas.find(&mut r.atlas, &key) {
+        r.counters.cache_hits += 1
         return Ok(i)
     }
+    r.counters.cache_misses += 1
     if let Err(e) = font.outline(f, g, &mut OUTLINE) {
         return Err(Error.Font(e))
     }
-    let bm = match raster.glyph(&OUTLINE, font.scale(f, size), raster.offset(sub), &mut COV) {
+    cache_outline(r, &key, &OUTLINE, font.scale(f, size), raster.offset(sub))
+}
+
+fn cache_outline(r: &mut Renderer, key: &Key, o: &font.Outline, scale: f32, dx: f32) -> Result<u32, Error> {
+    let bm = match raster.glyph(o, scale, dx, &mut COV) {
         Ok(b) => b,
         Err(e) => return Err(Error.Raster(e)),
     }
-    let i = match atlas.insert(&mut r.atlas, &key, bm.w, bm.h, bm.x, bm.y) {
+    let i = match atlas.insert(&mut r.atlas, key, bm.w, bm.h, bm.x, bm.y) {
         Ok(i) => i,
         Err(e) => return Err(Error.Atlas(e)),
     }
@@ -1111,6 +1138,7 @@ fn cached(r: &mut Renderer, f: &Font, size: f32, g: u32, sub: u32) -> Result<u32
     if n > 0 {
         let e = atlas.entry(&r.atlas, i)
         let (ex, ey) = (e.x, e.y)
+        r.counters.uploaded_bytes += n
         gpu.fill_region(&r.tex, r.dev, ex, ey, bm.w, bm.h, &COV[0..n])
     }
     Ok(i)
@@ -1136,14 +1164,37 @@ pub fn glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, x: f32, y: f32, c: C
             return
         }
     }
+    mask(r, i, ix as f32, iy, 1.0, c)
+}
+
+// Rasterised vector icons share the glyph cache. A caller-supplied content
+// key and raster scale identify one mask. Glyph subpixel keys use only 0..3.
+fn outline_mask(r: &mut Renderer, o: &font.Outline, id: u64, scale_bits: u32, scale: f32, x: f32, y: f32, c: Color) -> Result<(), Error> {
+    if !(scale > 0.0) { return Err(Error.Raster(raster.Error.BadOutline)) }
+    let key = Key { font: (id >> 32) as u32, glyph: (id & 0xFFFF_FFFF) as u32, size: scale_bits, sub: raster.SUBPIXELS }
+    let i = match atlas.find(&mut r.atlas, &key) {
+        Some(i) => {
+            r.counters.cache_hits += 1
+            i
+        }
+        None => {
+            r.counters.cache_misses += 1
+            cache_outline(r, &key, o, scale, 0.0)?
+        }
+    }
+    mask(r, i, x, y, scale, c)
+    Ok(())
+}
+
+fn mask(r: &mut Renderer, i: u32, x: f32, y: f32, density: f32, c: Color) {
     let e = atlas.entry(&r.atlas, i)
     if e.w == 0 {
         return
     }
-    let x0 = (ix + e.bx) as f32
-    let y0 = iy + e.by as f32
-    let x1 = x0 + e.w as f32
-    let y1 = y0 + e.h as f32
+    let x0 = x + e.bx as f32 / density
+    let y0 = y + e.by as f32 / density
+    let x1 = x0 + e.w as f32 / density
+    let y1 = y0 + e.h as f32 / density
     // wholly outside the clip: not drawn at all. The quad's corners, in
     // the target's pixels whatever the camera.
     let cl = clip_rect(r)
@@ -1162,7 +1213,7 @@ pub fn glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, x: f32, y: f32, c: C
         rect: v4(x0, y0, x1, y1),
         uv: v4(e.x as f32, e.y as f32, 0.0, 0.0),
         color: rgba_of(&c),
-        params: v4(1.0, 0.0, 0.0, 0.0),
+        params: v4(1.0, density, 0.0, 0.0),
         clip: clip_of(r),
         shape: v4(1.0, 0.0, 0.0, 0.0),
         color2: v4(0.0, 0.0, 0.0, 0.0),
@@ -1350,3 +1401,82 @@ pub fn end(r: &mut Renderer) { flush(r) }
 
 // How many quads this frame holds so far.
 pub fn quads(r: &Renderer) -> usize { r.n }
+
+// Snapshot since begin(). Draw and batch counts include flushed batches
+// only, so call after end() for the complete frame.
+pub fn stats(r: &Renderer) -> Stats {
+    var s = r.counters
+    s.quads = r.n
+    s.draws = r.draws
+    s.dropped = r.dropped
+    s
+}
+
+// One quad per fill. At high zoom, reduce mask resolution to fit DIM_MAX.
+pub fn fill_path(r: &mut Renderer, p: &path.Path, x: f32, y: f32, c: Color) -> Result<(), Error> {
+    let o = path.outline(p)
+    if font.empty(o) { return Ok(()) }
+    let extent = (o.xmax - o.xmin).max(o.ymax - o.ymin).max(1.0)
+    let scale = stretch(&r.xf).min((raster.DIM_MAX - 2) as f32 / extent)
+    outline_mask(r, o, path.id(p), float.f32_bits(scale), scale, x, y, c)
+}
+
+// Flatten the curves in screen space, using the same second difference
+// bound as raster, then stroke with round caps and joins.
+pub fn stroke_path(r: &mut Renderer, p: &path.Path, x: f32, y: f32, width: f32, c: Color) {
+    if !(width > 0.0) { return }
+    let scale = stretch(&r.xf)
+    let o = path.outline(p)
+    var k: usize = 0
+    var x0 = x
+    var y0 = y
+    for v in o.verbs {
+        let n: usize = if v == font.CUBIC { 3 } else if v == font.QUAD { 2 } else { 1 }
+        let x1 = x + o.xs[k + n - 1]
+        let y1 = y - o.ys[k + n - 1]
+        if v == font.LINE {
+            line(r, x0, y0, x1, y1, width, c)
+        } else if n > 1 {
+            var ax = x + o.xs[k]
+            var ay = y - o.ys[k]
+            var bx = x + o.xs[k + 1]
+            var by = y - o.ys[k + 1]
+            if n == 2 {
+                bx = (2.0 * ax + x1) / 3.0
+                by = (2.0 * ay + y1) / 3.0
+                ax = (2.0 * ax + x0) / 3.0
+                ay = (2.0 * ay + y0) / 3.0
+            }
+            let dx = (x0 - 2.0 * ax + bx).abs().max((ax - 2.0 * bx + x1).abs())
+            let dy = (y0 - 2.0 * ay + by).abs().max((ay - 2.0 * by + y1).abs())
+            let m = ((dx + dy) * scale * 5.0).sqrt().ceil().max(1.0).min(raster.CURVE_SEGMENTS_MAX as f32) as usize
+            var px = x0
+            var py = y0
+            for j in 1..m + 1 {
+                let t = j as f32 / m as f32
+                let u = 1.0 - t
+                let qx = u * u * u * x0 + 3.0 * u * u * t * ax + 3.0 * u * t * t * bx + t * t * t * x1
+                let qy = u * u * u * y0 + 3.0 * u * u * t * ay + 3.0 * u * t * t * by + t * t * t * y1
+                line(r, px, py, qx, qy, width, c)
+                px = qx
+                py = qy
+            }
+        }
+        k += n
+        x0 = x1
+        y0 = y1
+    }
+}
+
+pub fn draw_region(r: &mut Renderer, tex: &gpu.Texture, region: &sprites.Region, x: f32, y: f32, w: f32, h: f32, tint: Color) {
+    sprite_part(r, tex, x, y, w, h, region.x as f32, region.y as f32, region.w as f32, region.h as f32, tint)
+}
+
+// Draw a line with an ordered list of fallback fonts. None if the list
+// is empty or exceeds shaper.FACES_MAX. Returns the pen after the line.
+pub fn text_fonts(r: &mut Renderer, faces: &[&Font], size: f32, x: f32, y: f32, s: &[u8], c: Color) -> Option<f32> {
+    var run: [shaper.Glyph; >..] = []
+    let w = match shaper.line_fonts(faces, size, s, shaper.Dir.Auto, &mut run) { Some(w) => w, None => return None }
+    for g in run { glyph(r, faces[g.face as usize], size, g.id, x + g.x, y, c) }
+    Some(x + w)
+}

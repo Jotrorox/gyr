@@ -14,6 +14,10 @@
 #                 GSUB ligatures, and carets and clicks on the line
 #   gfx.layout    proportional layout: measure_text and word wrapping
 #   gfx.xform     2D affine transforms (a camera) and their sin and cos
+#   gfx.path      reusable lines and Bezier contours, CPU coverage
+#   gfx.svg       streaming SVG icon reader, gfx.svg.draw for rendering
+#   gfx.sprites   RGBA8 row packer and sprite regions
+#   gfx.post      separable blur and premultiplied composition
 #   gfx           the renderer: begin / shapes / sprites / text / end, with
 #                 a clip stack and a camera
 #   gfx.testfont  small fonts built in code, for tests and golden dumps

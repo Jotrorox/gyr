@@ -1,0 +1,80 @@
+// CPU emitters with deterministic bursts, rate accumulation and linear
+// colour/radius curves. Reuses dead slots. One buffer can hold many emitters.
+use math
+use math.vec2.Vec2
+use math.rng.Rng
+use collections.vec
+
+pub struct Color { pub r: f32, pub g: f32, pub b: f32, pub a: f32 }
+
+pub struct Emitter {
+    pub origin: Vec2,
+    pub angle: f32,
+    pub spread: f32,
+    pub speed: (f32, f32),
+    pub life: (f32, f32),
+    pub radius: (f32, f32),
+    pub start: Color,
+    pub end: Color,
+    pub gravity: Vec2,
+    pub rate: f32,
+    carry: f32,
+    rand: Rng,
+}
+
+pub struct Particle {
+    pub pos: Vec2,
+    pub velocity: Vec2,
+    gravity: Vec2,
+    life: f32,
+    age: f32,
+    radius: (f32, f32),
+    start: Color,
+    end: Color,
+}
+
+pub fn emitter(seed: u64) -> Emitter {
+    Emitter { origin: math.vec2(0.0, 0.0), angle: 0.0, spread: math.TAU, speed: (20.0, 50.0), life: (0.25, 0.5), radius: (4.0, 0.0), start: Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, end: Color { r: 1.0, g: 1.0, b: 1.0, a: 0.0 }, gravity: math.vec2(0.0, 0.0), rate: 0.0, carry: 0.0, rand: math.rng(seed) }
+}
+
+pub fn burst(e: &mut Emitter, out: &mut [Particle; >..], count: usize, limit: usize) -> usize {
+    if out.len() >= limit { return 0 }
+    let n = count.min(limit - out.len())
+    for _ in 0..n {
+        let a = e.angle + e.rand.range_f32(-0.5, 0.5) * e.spread
+        let v = e.rand.range_f32(e.speed.0, e.speed.1)
+        let life = e.rand.range_f32(e.life.0, e.life.1).max(0.0001)
+        out.push(Particle { pos: e.origin, velocity: math.vec2(math.cos(a), math.sin(a)).scale(v), gravity: e.gravity, life: life, age: 0.0, radius: e.radius, start: e.start, end: e.end })
+    }
+    n
+}
+
+pub fn emit(e: &mut Emitter, out: &mut [Particle; >..], dt: f32, limit: usize) -> usize {
+    e.carry += dt.max(0.0) * e.rate.max(0.0)
+    let count = e.carry.floor()
+    e.carry -= count
+    burst(e, out, count.min(limit as f32) as usize, limit)
+}
+
+pub fn step(ps: &mut [Particle; >..<], dt: f32) {
+    if !(dt > 0.0) { return }
+    var n: usize = 0
+    for i in 0..ps.len() {
+        var p = ps[i]
+        p.age += dt
+        if p.age < p.life {
+            p.pos = p.pos.add(p.velocity.scale(dt)).add(p.gravity.scale(0.5 * dt * dt))
+            p.velocity = p.velocity.add(p.gravity.scale(dt))
+            ps[n] = p
+            n += 1
+        }
+    }
+    vec.truncate(ps, n)
+}
+
+pub fn appearance(p: &Particle) -> (f32, Color) {
+    let t = p.age / p.life
+    let a = p.start
+    let b = p.end
+    (math.lerp(p.radius.0, p.radius.1, t), Color { r: math.lerp(a.r, b.r, t), g: math.lerp(a.g, b.g, t), b: math.lerp(a.b, b.b, t), a: math.lerp(a.a, b.a, t) })
+}

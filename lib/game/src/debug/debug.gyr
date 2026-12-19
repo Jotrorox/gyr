@@ -1,0 +1,64 @@
+// Take one sample after game.end (all batches flushed). Draw the previous
+// history in screen space, after the camera and before game.end.
+use game
+use game.physics2d
+use gfx
+use fmt
+use math.vec2.Vec2
+
+pub const HISTORY: usize = 120
+pub struct Monitor {
+    pub latest: gfx.Stats,
+    pub dropped: u32,
+    pub fps: u32,
+    ms: [f32; HISTORY],
+    next: usize,
+    count: usize,
+}
+
+pub fn monitor(g: &mut game.Game) -> Monitor {
+    Monitor { latest: gfx.stats(game.renderer(g)), dropped: 0, fps: 0, ms: [0.0; HISTORY], next: 0, count: 0 }
+}
+pub fn sample(m: &mut Monitor, g: &mut game.Game) {
+    m.latest = gfx.stats(game.renderer(g))
+    m.dropped = g.dropped + m.latest.dropped
+    m.fps = game.fps(g)
+    m.ms[m.next] = game.dt(g) * 1000.0
+    m.next = (m.next + 1) % HISTORY
+    m.count = (m.count + 1).min(HISTORY)
+}
+
+// A 40 ms range, with a guide at the 60 Hz frame budget.
+pub fn overlay(m: &Monitor, g: &mut game.Game, x: f32, y: f32, scale: f32) {
+    var text: [u8; 128] = [0; 128]
+    let n = fmt.write(&mut text, "{} fps  {} quads  {} draws  {} lost", m.fps, m.latest.quads, m.latest.draws, m.dropped).unwrap_or(0)
+    game.draw_rect(g, x, y, 390.0 * scale, 70.0 * scale, game.rgba(0x05131E, 0.88))
+    game.draw_text(g, &text[0..n], x + 8.0 * scale, y + 5.0 * scale, 13.0 * scale, game.rgb(0xFFFFFF))
+    let base = y + 64.0 * scale
+    let budget: f32 = 1000.0 / 60.0
+    for i in 0..m.count {
+        let v = m.ms[(m.next + HISTORY - m.count + i) % HISTORY]
+        let h = v.min(40.0) * scale
+        let color = if v > budget { 0xFFA85F as u32 } else { 0x6BDBB9 as u32 }
+        game.draw_rect(g, x + (8.0 + (i as f32) * 3.0) * scale, base - h, 2.0 * scale, h, game.rgb(color))
+    }
+    game.draw_line(g, x + 8.0 * scale, base - budget * scale, x + 368.0 * scale, base - budget * scale, scale, game.rgba(0xFFFFFF, 0.5))
+}
+
+pub fn collider(g: &mut game.Game, pos: Vec2, shape: physics2d.Shape, c: game.Color) {
+    match shape {
+        physics2d.Shape.Circle(r) => game.draw_circle_lines(g, pos.x, pos.y, r, 1.5, c),
+        physics2d.Shape.Box(h) => game.draw_rect_lines(g, pos.x - h.x, pos.y - h.y, h.x * 2.0, h.y * 2.0, 1.5, c),
+    }
+}
+
+// Call with the world's camera active. Green for dynamic bodies, blue for
+// static geometry, orange for sensors. White lines show 100 ms of motion.
+pub fn bodies(g: &mut game.Game, items: &[physics2d.Body]) {
+    for b in items {
+        let c = if b.sensor { game.rgb(0xFFA85F) } else if b.inv_mass == 0.0 { game.rgb(0x52BAFF) } else { game.rgb(0x6BDBB9) }
+        collider(g, b.pos, b.shape, c)
+        let tip = b.pos.add(b.velocity.scale(0.1))
+        game.draw_line(g, b.pos.x, b.pos.y, tip.x, tip.y, 1.0, game.rgb(0xFFFFFF))
+    }
+}

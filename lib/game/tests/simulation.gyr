@@ -1,0 +1,88 @@
+use game.physics2d as physics
+use game.physics2d.Shape
+use game.particles
+use math
+
+#[test]
+fn sensors_masks_and_response() {
+    let zero = math.vec2(0.0, 0.0)
+    var ball = physics.body(Shape.Circle(1.0), zero, 1.0)
+    ball.velocity.x = 2.0
+    ball.bounce = 1.0
+    var wall = physics.body(Shape.Box(math.vec2(1.0, 3.0)), math.vec2(3.0, 0.0), 0.0)
+    wall.bounce = 1.0
+    var a = [wall, ball]
+    var hits: [physics.Hit; >..<] = []
+    physics.step(&mut a, zero, 0.75, &mut hits)
+    assert(hits.len() == 1 && a[1].velocity.x == -2.0 && a[1].pos.x == 1.0)
+    assert(a[0].pos.x == 3.0)
+    a[1] = ball
+    a[0].sensor = true
+    physics.step(&mut a, zero, 0.75, &mut hits)
+    assert(hits.len() == 1 && a[1].velocity.x == 2.0)
+    a[0].mask = 0
+    physics.step(&mut a, zero, 0.25, &mut hits)
+    assert(hits.len() == 0)
+}
+
+#[test]
+fn contained_circle_and_glancing_corner() {
+    let b = physics.body(Shape.Box(math.vec2(2.0, 3.0)), math.vec2(0.0, 0.0), 0.0)
+    var a = physics.body(Shape.Circle(1.0), math.vec2(1.0, 0.0), 2.0)
+    let c = physics.contact(&b, &a).unwrap()
+    assert(c.normal.x == 1.0 && c.depth == 2.0)
+    a.pos = math.vec2(2.8, 3.8)
+    assert(physics.contact(&a, &b).is_none())
+    a.pos = math.vec2(2.3, 3.4)
+    let corner = physics.contact(&a, &b).unwrap()
+    assert((corner.depth - 0.5).abs() < 0.001 && corner.normal.x < 0.0 && corner.normal.y < 0.0)
+}
+
+#[test]
+fn emitter_handles_rate_caps_age_and_gravity() {
+    var e = particles.emitter(42)
+    e.speed = (10.0, 10.0)
+    e.spread = 0.0
+    e.rate = 2.0
+    e.life = (1.0, 1.0)
+    e.gravity.y = 8.0
+    var ps: [particles.Particle; >..<] = []
+    assert(particles.emit(&mut e, &mut ps, 0.25, 4) == 0)
+    assert(particles.emit(&mut e, &mut ps, 0.25, 4) == 1)
+    particles.step(&mut ps, 0.5)
+    assert(ps[0].pos.x == 5.0 && ps[0].pos.y == 1.0)
+    let (r, c) = particles.appearance(&ps[0])
+    assert(r == 2.0 && c.a == 0.5)
+    assert(particles.burst(&mut e, &mut ps, 10, 4) == 3)
+    particles.step(&mut ps, 0.5)
+    assert(ps.len() == 3)
+    particles.step(&mut ps, 0.5)
+    assert(ps.len() == 0)
+}
+
+#[test]
+fn equal_mass_elastic_impulse_swaps_normal_speeds() {
+    let zero = math.vec2(0.0, 0.0)
+    var a = physics.body(Shape.Circle(1.0), zero, 1.0)
+    var b = physics.body(Shape.Circle(1.0), math.vec2(1.5, 0.0), 1.0)
+    a.velocity = math.vec2(2.0, 0.0)
+    b.velocity = math.vec2(-1.0, 1.0)
+    a.bounce = 1.0
+    b.bounce = 1.0
+    let c = physics.contact(&a, &b).unwrap()
+    physics.resolve(&mut a, &mut b, c)
+    assert(a.velocity.x == -1.0 && b.velocity.x == 2.0)
+    assert(a.velocity.y == 0.5 && b.velocity.y == 0.5)
+    assert(physics.contact(&a, &b).is_none())
+}
+
+#[test]
+fn a_box_lands_on_a_static_platform() {
+    var items = [
+        physics.body(Shape.Box(math.vec2(1.0, 1.0)), math.vec2(0.0, 0.0), 1.0),
+        physics.body(Shape.Box(math.vec2(4.0, 1.0)), math.vec2(0.0, 3.0), 0.0),
+    ]
+    var hits: [physics.Hit; >..<] = []
+    physics.step(&mut items, math.vec2(0.0, 6.0), 0.5, &mut hits)
+    assert(hits.len() == 1 && items[0].pos.y == 1.0 && items[0].velocity.y == 0.0)
+}

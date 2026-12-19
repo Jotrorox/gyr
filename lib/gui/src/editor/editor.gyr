@@ -55,6 +55,7 @@
 // A paste reads the clipboard straight into the text's array.
 use gfx.mono
 use gfx.mono.Mono
+use gfx.grapheme
 use gui
 use gui.input as gin
 use gui.layout
@@ -320,25 +321,11 @@ pub fn lines(t: &[u8], st: &mut State) -> u32 {
 
 // The byte offset of the character before `at`, and of the one after it.
 pub fn prev_char(t: &[u8], at: usize) -> usize {
-    if at == 0 {
-        return 0
-    }
-    var i = at - 1
-    while i > 0 && (t[i] & 0xC0) == 0x80 {
-        i -= 1
-    }
-    i
+    grapheme.prev(t, at)
 }
 
 pub fn next_char(t: &[u8], at: usize) -> usize {
-    if at >= t.len() {
-        return t.len()
-    }
-    var i = at + 1
-    while i < t.len() && (t[i] & 0xC0) == 0x80 {
-        i += 1
-    }
-    i
+    grapheme.next(t, at)
 }
 
 fn is_word_byte(c: u8) -> bool {
@@ -438,14 +425,11 @@ pub fn offset_at(m: &Mono, line: &[u8], x: f32) -> usize {
     var col: u32 = 0
     var at: usize = 0
     while at < line.len() {
-        let (cp, k) = mono.decode(line, at)
-        let cells = cells_of(m, cp, col)
-        let mid = (col as f32 + cells as f32 * 0.5) * m.cell
-        if x < mid {
-            return at
-        }
-        col += cells
-        at += k
+        let end = grapheme.next(line, at)
+        let (_, after) = advance_cols(m, line, at, col, end)
+        if x < (col as f32 + after as f32) * 0.5 * m.cell { return at }
+        col = after
+        at = end
     }
     line.len()
 }
@@ -545,13 +529,14 @@ fn row_end(m: &Mono, t: &[u8], s: usize, le: usize, wrap: u32) -> usize {
     var at: usize = 0
     var brk: usize = 0
     while at < line.len() {
-        let (cp, k) = mono.decode(line, at)
-        let c = cells_of(m, cp, col)
-        if col + c > wrap && at > 0 && cp != 0x20 {
+        let (cp, _) = mono.decode(line, at)
+        let end = grapheme.next(line, at)
+        let (_, after) = advance_cols(m, line, at, col, end)
+        if after > wrap && at > 0 && cp != 0x20 {
             return s + if brk > 0 { brk } else { at }
         }
-        col += c
-        at += k
+        col = after
+        at = end
         if cp == 0x20 || cp == 0x09 {
             brk = at
         }

@@ -495,7 +495,7 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# machine has them), glyph coverage as text against its golden on each
 	# host that runs here, and the renderer through std.gpu's frame capture
 	# against a reference image on msl and spirv (a Mac).
-	run gyr_test:gfx "$OUT/gyr" test "$root/lib/gfx/tests"
+	run gyr_test:gfx "$OUT/gyr" test --until 60s "$root/lib/gfx/tests"
 	run gfx sh "$root/test/gfx/run.sh" "$OUT/gyr" "$root"
 	# lib/canvas, the shader-in-a-window layer outside std: its #[test]s
 	# natively (a frame's input and clock, no window and no GPU), its three
@@ -531,6 +531,8 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# loopback + CLI integration tests for examples/mqtt_server and mqtt_client.
 	run gyr_test:mqtt "$OUT/gyr" test "$root/lib/mqtt/tests"
 	run mqtt sh "$root/test/mqtt/run.sh" "$OUT/gyr" "$root"
+	# Cross-build desktop programs and optionally run native smoke tests.
+	run desktop sh "$root/test/desktop/run.sh" "$OUT/gyr" "$root"
 	# tools/macapp.sh: a macOS binary wrapped in a NAME.app bundle (its
 	# Info.plist, executable, resources and ad-hoc signature); a Mac only.
 	run macapp sh "$root/test/macapp/run.sh" "$OUT/gyr" "$root"

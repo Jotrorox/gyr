@@ -1,0 +1,7 @@
+// The host may have no native adapter. Programs can still export the
+// semantic snapshot to a different accessibility service or a test.
+pub const ACCESSIBILITY: bool = false
+
+pub fn accessibility(w: &Window, items: &[Accessible], text: &[u8]) {
+    let _ = (w, items, text)
+}

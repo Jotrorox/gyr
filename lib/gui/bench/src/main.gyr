@@ -63,7 +63,7 @@ const P_SUBMIT: usize = 5
 
 // The cases: the studio's tab each shows, and whether the state table is
 // full of other widgets' entries before it starts.
-const CASES: usize = 5
+const CASES: usize = 7
 
 // The table's rows, as the studio makes them.
 const PEOPLE: usize = 200
@@ -433,7 +433,9 @@ fn case_name(c: usize) -> &flash [u8] {
         1 => "scene-full",
         2 => "text",
         3 => "list",
-        _ => "table",
+        4 => "table",
+        5 => "dense",
+        _ => "document",
     }
 }
 
@@ -456,6 +458,14 @@ async fn run_case(r: &mut gfx.Renderer, f: &Font, c: usize, frames: usize, order
             let _ = state.slot(&mut ui.st, 0x7E00_0000 | k as u32)
         }
     }
+    // Build the 100k-line source once. Measure scrolling, layout and painting.
+    var doc: [u8; >..<] = []
+    if c == 6 {
+        for _ in 0..100000 {
+            for b in "let position = camera.to_world(x, y)\n" { doc.push(b) }
+        }
+    }
+    var editor = gui.editor_state_of(&doc)
     let tab = case_tab(c)
     var quads: usize = 0
     var owed: usize = 0
@@ -468,20 +478,38 @@ async fn run_case(r: &mut gfx.Renderer, f: &Font, c: usize, frames: usize, order
         gui.feed(&mut ui, mv)
         let t0 = clock.monotonic_ns()
         gui.frame_dt(&mut ui, f, W, H, SCALE, 1.0 / 60.0)
-        declare(&mut ui, &mut st, tab, order, names, ages, roles)
+        var ed: u32 = 0
+        if c == 5 {
+            let grid = gui.grid(&mut ui, 30, 1.0)
+            for i in 0..1500 {
+                gui.push_id(&mut ui, i as u32)
+                gui.label(&mut ui, "42")
+                gui.pop_id(&mut ui)
+            }
+            gui.end_of(&mut ui, grid)
+        } else if c == 6 {
+            editor.scroll_y = (k as f32) * 32.0
+            ed = gui.editor(&mut ui, &mut doc, &mut editor, &gui.editor_opts())
+        } else {
+            declare(&mut ui, &mut st, tab, order, names, ages, roles)
+        }
         let t1 = clock.monotonic_ns()
         gui.arrange(&mut ui)
         let t2 = clock.monotonic_ns()
-        gui.interact_with(&mut ui, no_clip_get, no_clip_set)
+        gui.interact_begin_with(&mut ui, no_clip_get, no_clip_set)
+        if ed != 0 { gui.editor_input_with(&mut ui, ed, &mut doc, &mut editor, no_clip_get, no_clip_set) }
+        gui.interact_end(&mut ui)
         let t3 = clock.monotonic_ns()
         gfx.begin(r)
         gfx.target_size(r, W, H)
         let t4 = clock.monotonic_ns()
         draw.render_main(&ui, r)
+        if ed != 0 { draw.editor(&ui, r, ed, &doc, &editor) }
         draw.render_overlays(&ui, r)
         let t5 = clock.monotonic_ns()
         gfx.end(r)
         let t6 = clock.monotonic_ns()
+        if c >= 5 { assert(gui.dropped(&ui) == 0 && r.dropped == 0) }
         quads = gfx.quads(r)
         await gpu.submit(gfx.device(r))
         let t7 = clock.monotonic_ns()
@@ -536,7 +564,7 @@ async fn main() -> u8 {
             }
         }
         if only == CASES {
-            fmt.println("gui_bench: no case {} (scene, scene-full, text, list, table)", &buf[0..n])
+            fmt.println("gui_bench: no case {} (scene, scene-full, text, list, table, dense, document)", &buf[0..n])
             host.end(2)
         }
     }

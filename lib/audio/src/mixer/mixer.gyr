@@ -57,7 +57,14 @@ const EMPTY_VOICE: VoiceSlot = VoiceSlot {
     pan: 0.0,
 }
 
+// One interleaved stereo queue alongside the voices. The producer owns
+// decoding and resampling. Rendering never waits for disk or allocates.
+pub const QUEUE_SAMPLES: usize = 16384
+
 pub struct Mixer {
+    queue: [f32; QUEUE_SAMPLES],
+    head: usize,
+    used: usize,
     pub output_rate: u32,
     pub master_volume: f32,
     pub music_voice: Voice,
@@ -67,6 +74,9 @@ pub struct Mixer {
 }
 
 pub const DEFAULT: Mixer = Mixer {
+    queue: [0.0; QUEUE_SAMPLES],
+    head: 0,
+    used: 0,
     output_rate: 44100,
     master_volume: 1.0,
     music_voice: NO_VOICE,
@@ -217,6 +227,7 @@ pub fn stop_all(m: &mut Mixer) {
         m.voices[i].active = false
     }
     m.music_voice = NO_VOICE
+    clear_queue(m)
 }
 
 pub fn pause(m: &mut Mixer, v: Voice) {
@@ -271,13 +282,34 @@ pub fn active_voices(m: &Mixer) -> u32 {
     n
 }
 
+// All counts in samples. No partial stereo frames.
+pub fn queue_pcm(m: &mut Mixer, samples: &[f32]) -> usize {
+    let n = samples.len().min(QUEUE_SAMPLES - m.used) / 2 * 2
+    for i in 0..n {
+        m.queue[(m.head + m.used + i) % QUEUE_SAMPLES] = samples[i]
+    }
+    m.used += n
+    n
+}
+
+pub fn queued(m: &Mixer) -> usize { m.used }
+
+pub fn clear_queue(m: &mut Mixer) {
+    m.head = 0
+    m.used = 0
+}
+
 // Mixes out_stereo.len() / 2 interleaved stereo f32 frames into out_stereo.
 pub fn render(m: &mut Mixer, pool: &[f32], out_stereo: &mut [f32]) {
     let frames = out_stereo.len() / 2
-    for i in 0..frames * 2 {
-        out_stereo[i] = 0.0
-    }
     let master = m.master_volume
+    let take = m.used.min(frames * 2)
+    for i in 0..take {
+        out_stereo[i] = master * m.queue[(m.head + i) % QUEUE_SAMPLES]
+    }
+    for i in take..frames * 2 { out_stereo[i] = 0.0 }
+    m.head = (m.head + take) % QUEUE_SAMPLES
+    m.used -= take
     let out_rate = m.output_rate as f64
 
     for vi in 0..VOICES_MAX {

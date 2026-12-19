@@ -1,0 +1,67 @@
+// gyr: check --host linux-x86_64
+// Real SDL3 Linux desktop smoke test. Run on a disposable X11 or Wayland
+// desktop with a Vulkan ICD and SDL_AUDIO_DRIVER=dummy for silent output.
+use audio
+use fmt
+use gpu
+use hal.host
+use win
+use win.sdl
+use os.clock
+
+fn audio_test() {
+    var a = audio.open().unwrap()
+    let silence: [f32; 4096] = [0.0; 4096]
+    assert(audio.queue_pcm(&mut a, &silence) == 4096)
+    for _ in 0..100 {
+        if audio.queued(&a) == 0 { break }
+        clock.sleep(10.ms())
+    }
+    assert(audio.queued(&a) == 0)
+    audio.close(a)
+}
+
+// Inject the actual SDL_EVENT_KEY_DOWN ABI via the SDL queue.
+fn key_test(w: &mut win.Window) {
+    var e = sdl.Raw { words: [0; 16] }
+    e.words[0] = 768
+    var count: i32 = 0
+    let list = sdl.SDL_GetWindows(&mut count)
+    assert(list != 0 && count == 1)
+    e.words[2] = sdl.SDL_GetWindowID(host.mem_word(list)) as u64
+    sdl.SDL_free(list)
+    e.words[3] = 4
+    e.words[4] = 0x01010040
+    assert(e.words[2] != 0)
+    assert(sdl.SDL_PushEvent(&mut e))
+    var seen = false
+    while let Some(ev) = win.poll(w) {
+        if let win.Event.KeyDown { key: win.Key.A, mods, repeat } = ev {
+            seen = mods.ctrl && repeat
+        }
+    }
+    assert(seen)
+}
+
+async fn main() {
+    var w = win.open("Gyr smoke", 320, 240).unwrap()
+    var dev = (await gpu.open(&w)).unwrap()
+    audio_test()
+    dev.clear_color(1.0, 0.0, 1.0, 1.0)
+    for i in 0..5 {
+        if i == 2 { let _ = gpu.capture(&mut dev) }
+        await dev.present()
+        while let Some(ev) = win.poll(&mut w) { let _ = ev }
+    }
+    let bytes = gpu.captured(&dev).unwrap()
+    let sz = gpu.size(&dev)
+    let k = 4 * ((sz.height as usize / 2) * sz.width as usize + sz.width as usize / 2)
+    assert(bytes[k] == 255 && bytes[k + 1] == 0 && bytes[k + 2] == 255 && bytes[k + 3] == 255)
+    key_test(&mut w)
+    win.set_cursor(&w, win.Cursor.IBeam)
+    win.set_ime_rect(&w, 10.0, 10.0, 2.0, 16.0)
+    dev.close()
+    w.close()
+    fmt.println("Linux SDL3 Vulkan, key translation and audio stream OK")
+    host.end(0)
+}

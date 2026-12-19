@@ -228,6 +228,8 @@ extern "C" {
     pub fn msg_window(obj: usize, sel: usize, r: CGRect, style: usize, backing: usize, later: u32) -> usize
     // a CGPoint result (an event's locationInWindow)
     pub fn msg_point(obj: usize, sel: usize) -> CGPoint
+    // windowNumberAtPoint:belowWindowWithWindowNumber:
+    pub fn msg_window_at(obj: usize, sel: usize, p: CGPoint, below: usize) -> usize
     // convertPoint:fromView: (a point between a window and a view)
     pub fn msg_convert(obj: usize, sel: usize, p: CGPoint, view: usize) -> CGPoint
     // convertRect:toView: (a rectangle between a window and a view)

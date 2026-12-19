@@ -62,6 +62,9 @@ extern "C" {
     fn DefWindowProcW(h: usize, m: u32, w: usize, l: isize) -> isize
     fn SetWindowTextW(h: usize, text: usize) -> i32
     fn GetClientRect(h: usize, r: &mut Rect) -> i32
+    fn GetCursorPos(point: &mut [i32; 2]) -> i32
+    fn WindowFromPoint(point: u64) -> usize
+    fn GetAncestor(hwnd: usize, flags: u32) -> usize
     fn MapWindowPoints(src: usize, dst: usize, pts: usize, n: u32) -> i32
     fn AdjustWindowRectExForDpi(r: &mut Rect, style: u32, menu: i32, ex: u32, dpi: u32) -> i32
     fn GetDpiForWindow(h: usize) -> u32
@@ -2195,4 +2198,17 @@ fn gyr_win_proc(h: usize, m: u32, w: usize, l: isize) -> isize {
         return 0
     }
     DefWindowProcW(h, m, w, l)
+}
+
+pub fn pointer_in(w: &Window) -> Option<(f32, f32)> {
+    var p: [i32; 2] = [0; 2]
+    if GetCursorPos(&mut p) == 0 { return None }
+    let slot = &SLOTS[w.slot as usize]
+    // Win64 passes POINT by value in one register. Compare the top-level
+    // window (GA_ROOT), including a hit on any of its child controls.
+    let point = (p[0] as u32) as u64 | (((p[1] as u32) as u64) << 32)
+    if GetAncestor(WindowFromPoint(point), 2) != slot.hwnd { return None }
+    let _ = MapWindowPoints(0, slot.hwnd, host.addr_of(&p), 1)
+    if p[0] < 0 || p[1] < 0 || p[0] as u32 >= slot.pw || p[1] as u32 >= slot.ph { return None }
+    Some((p[0] as f32, p[1] as f32))
 }

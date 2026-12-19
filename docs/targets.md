@@ -59,6 +59,8 @@ Run `gyr host list` to print all installed host manifests.
 | `macos-aarch64` | Ad hoc signed Mach-O 64 | `libSystem` | `kqueue` (AppKit's run loop with `std.win`) | `msl` (Metal; optional `spirv` via MoltenVK) |
 | `windows-x86_64` | PE32+ with `.pdata` | `kernel32`, `ntdll`, `ws2_32` | IOCP (the thread's message queue with `std.win`) | `spirv` (Vulkan, `vulkan-1.dll`) |
 
+Both Linux hosts use SDL 3.2+ for desktop windows and audio. Install `libSDL3.so.0` for these applications and a Vulkan loader and driver for GPU rendering. See [desktop backends](desktop.md) for Wayland and X11 setup.
+
 A host manifest's `MODULE_LIBS` names the libraries an image loads only when it keeps code of a module: on macOS, `std.win` brings in `objc`, Foundation, CoreFoundation, QuartzCore, and AppKit, and `os.runloop` the same without QuartzCore, as std.gpu's engine brings in its own. `hal.host.app_loop()` is a build-time constant that is true on macOS and Windows when the program uses `std.win`; under it the executor's idle wait is AppKit's run loop on macOS and the thread's message queue on Windows (`os.msgloop`: `MsgWaitForMultipleObjectsEx` on the IOCP handle, which is signalled while the port holds a packet), and an idle program with windows does not end. On Windows a std module's `extern` functions bind to the DLL its `#[link]` names (through `LIBS`), and std.gpu's to its engine's library.
 
 ### Cross-host execution and containers

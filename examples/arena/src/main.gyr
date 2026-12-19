@@ -10,6 +10,7 @@
 //   V                                      Toggle VSync
 //   M                                      Mute / unmute music
 //   R                                      Restart
+//   F3                                     Frame graph and collision shapes
 //   Esc                                    Quit
 use audio
 use audio.{Audio, Sound}
@@ -18,6 +19,9 @@ use fmt
 use game
 use game.{Anim, Blend, Button, Camera2D, Color, Game, GamepadAxis, GamepadButton, Key, Sheet, Tilemap}
 use game.sprite
+use game.actions
+use game.debug as inspect
+use game.physics2d.Shape
 use gfx
 use gfx.sysfont
 use gpu
@@ -1030,7 +1034,7 @@ fn draw_ship(g: &mut Game, pos: Vec2, angle: f32, body_col: Color, core_col: Col
     game.draw_triangle(g, c0.x, c0.y, c1.x, c1.y, c2.x, c2.y, core_col)
 }
 
-fn draw_world(g: &mut Game, w: &World, sheet_tex: &gpu.Texture, sh: &Sheet, tm: &Tilemap) {
+fn draw_world(g: &mut Game, w: &World, show_bounds: bool, sheet_tex: &gpu.Texture, sh: &Sheet, tm: &Tilemap) {
     let cam = world_camera(g, w, true)
 
     game.clear_background(g, game.rgb(0x090C14))
@@ -1111,6 +1115,16 @@ fn draw_world(g: &mut Game, w: &World, sheet_tex: &gpu.Texture, sh: &Sheet, tm: 
         game.draw_circle_lines(g, rg.pos.x, rg.pos.y, rg.radius, 3.0 * a + 1.0, game.rgba(rg.hex, a * 0.8))
     }
     game.end_blend_mode(g)
+    if show_bounds {
+        let ink = game.rgb(0x6BDBB9)
+        inspect.collider(g, w.pos, Shape.Circle(13.0), ink)
+        for e in &w.enemies {
+            if e.alive { inspect.collider(g, e.pos, Shape.Circle(e.radius), ink) }
+        }
+        for b in &w.bullets {
+            if b.alive { inspect.collider(g, b.pos, Shape.Circle(5.0), ink) }
+        }
+    }
     game.end_mode_2d(g)
 }
 
@@ -1232,7 +1246,23 @@ async fn run_game(g: &mut Game, aud: &mut Option<&mut Audio>, sheet_tex: &gpu.Te
     let tm = sprite.tilemap(MAP_W as u32, MAP_H as u32, TILE_PX, TILE_PX)
     reset_world(&mut WORLD, PHASE_TITLE)
 
+    var monitor = inspect.monitor(g)
+    var show_bounds = false
+    let start: usize = 0
+    let dash: usize = 1
+    var controls = actions.new()
+    let _ = actions.bind_key(&mut controls, start, Key.Space)
+    let _ = actions.bind_key(&mut controls, start, Key.Return)
+    let _ = actions.bind_mouse(&mut controls, start, Button.Left)
+    let _ = actions.bind_gamepad(&mut controls, start, 0, GamepadButton.Start)
+    let _ = actions.bind_gamepad(&mut controls, start, 0, GamepadButton.South)
+    let _ = actions.bind_key(&mut controls, dash, Key.Space)
+    let _ = actions.bind_mouse(&mut controls, dash, Button.Right)
+    let _ = actions.bind_gamepad(&mut controls, dash, 0, GamepadButton.LeftShoulder)
+
     while game.begin(g) {
+        actions.update(&mut controls, &g.input)
+        if game.is_key_pressed(g, Key.F3) { show_bounds = !show_bounds }
         if game.is_key_pressed(g, Key.Escape) {
             break
         }
@@ -1249,7 +1279,7 @@ async fn run_game(g: &mut Game, aud: &mut Option<&mut Audio>, sheet_tex: &gpu.Te
             }
         }
 
-        let start_hit = game.is_key_pressed(g, Key.Space) || game.is_key_pressed(g, Key.Return) || game.is_mouse_button_pressed(g, Button.Left) || game.is_gamepad_button_pressed(g, 0, GamepadButton.Start) || game.is_gamepad_button_pressed(g, 0, GamepadButton.South)
+        let start_hit = actions.pressed(&controls, start)
         if WORLD.phase == PHASE_TITLE && start_hit {
             reset_world(&mut WORLD, PHASE_PLAYING)
         } else if WORLD.phase == PHASE_OVER && (start_hit || game.is_key_pressed(g, Key.R)) {
@@ -1257,7 +1287,7 @@ async fn run_game(g: &mut Game, aud: &mut Option<&mut Audio>, sheet_tex: &gpu.Te
         } else if WORLD.phase == PHASE_PLAYING && game.is_key_pressed(g, Key.R) {
             reset_world(&mut WORLD, PHASE_PLAYING)
         } else if WORLD.phase == PHASE_PLAYING {
-            let want_dash = game.is_key_pressed(g, Key.Space) || game.is_mouse_button_pressed(g, Button.Right) || game.is_gamepad_button_pressed(g, 0, GamepadButton.LeftShoulder)
+            let want_dash = actions.pressed(&controls, dash)
             if want_dash {
                 WORLD.dash_buffer = 0.15
             }
@@ -1269,10 +1299,12 @@ async fn run_game(g: &mut Game, aud: &mut Option<&mut Audio>, sheet_tex: &gpu.Te
         if WORLD.phase == PHASE_PLAYING {
             let _ = update_aim(&mut WORLD, g)
         }
-        draw_world(g, &WORLD, sheet_tex, &sh, &tm)
+        draw_world(g, &WORLD, show_bounds, sheet_tex, &sh, &tm)
         draw_minimap(g, &WORLD, map_tex)
         draw_hud(g, &WORLD)
+        if show_bounds { inspect.overlay(&monitor, g, 8.0, 64.0 * game.scale(g), game.scale(g)) }
         await game.end(g)
+        inspect.sample(&mut monitor, g)
     }
 }
 

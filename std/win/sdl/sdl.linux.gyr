@@ -1,0 +1,60 @@
+// SDL 3.2 Linux ABI. Keep the externs in their own module: MODULE_LIBS
+// adds libSDL3.so.0 only to images that actually call SDL. The two Linux
+// targets are little-endian LP64. Events are 128 bytes, aligned as u64.
+pub struct Raw c {
+    pub words: [u64; 16],
+}
+
+pub struct Rect c {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+extern "C" {
+    pub fn SDL_InitSubSystem(flags: u32) -> bool
+    pub fn SDL_QuitSubSystem(flags: u32)
+    pub fn SDL_CreateWindow(title: usize, w: i32, h: i32, flags: u64) -> usize
+    pub fn SDL_DestroyWindow(w: usize)
+    pub fn SDL_GetWindowID(w: usize) -> u32
+    pub fn SDL_SetWindowTitle(w: usize, title: usize) -> bool
+    pub fn SDL_GetWindowSizeInPixels(w: usize, x: &mut i32, y: &mut i32) -> bool
+    pub fn SDL_GetWindowDisplayScale(w: usize) -> f32
+    pub fn SDL_GetWindowPixelDensity(w: usize) -> f32
+    pub fn SDL_SetWindowFullscreen(w: usize, enabled: bool) -> bool
+    pub fn SDL_GetWindowFlags(w: usize) -> u64
+    pub fn SDL_SetWindowSize(w: usize, x: i32, y: i32) -> bool
+    pub fn SDL_SetWindowMinimumSize(w: usize, x: i32, y: i32) -> bool
+    pub fn SDL_SetWindowMaximumSize(w: usize, x: i32, y: i32) -> bool
+    pub fn SDL_GetSystemTheme() -> i32
+    pub fn SDL_CreateSurfaceFrom(w: i32, h: i32, format: u32, data: usize, pitch: i32) -> usize
+    pub fn SDL_SetWindowIcon(w: usize, surface: usize) -> bool
+    pub fn SDL_DestroySurface(surface: usize)
+    pub fn SDL_Vulkan_GetInstanceExtensions(count: &mut u32) -> usize
+    pub fn SDL_Vulkan_CreateSurface(window: usize, instance: u64, allocator: usize, surface: &mut u64) -> bool
+    pub fn SDL_PollEvent(e: &mut Raw) -> bool
+    pub fn SDL_WaitEventTimeout(e: &mut Raw, ms: i32) -> bool
+    pub fn SDL_PushEvent(e: &mut Raw) -> bool
+    pub fn SDL_GetModState() -> u16
+    pub fn SDL_StartTextInput(w: usize) -> bool
+    pub fn SDL_SetTextInputArea(w: usize, r: &Rect, cursor: i32) -> bool
+    pub fn SDL_SetClipboardText(s: usize) -> bool
+    pub fn SDL_GetClipboardText() -> usize
+    pub fn SDL_free(p: usize)
+    pub fn SDL_strlen(p: usize) -> usize
+    pub fn SDL_CreateSystemCursor(id: i32) -> usize
+    pub fn SDL_SetCursor(c: usize) -> bool
+    pub fn SDL_DestroyCursor(c: usize)
+    pub fn SDL_ShowCursor() -> bool
+    pub fn SDL_HideCursor() -> bool
+    pub fn SDL_GetMouseState(x: &mut f32, y: &mut f32) -> u32
+    pub fn SDL_GetMouseFocus() -> usize
+    pub fn SDL_GetWindows(count: &mut i32) -> usize
+    pub fn SDL_SetWindowRelativeMouseMode(w: usize, on: bool) -> bool
+    pub fn SDL_GetWindowRelativeMouseMode(w: usize) -> bool
+    pub fn SDL_OpenGamepad(id: u32) -> usize
+    pub fn SDL_CloseGamepad(p: usize)
+    pub fn SDL_GetGamepadButton(p: usize, b: i32) -> bool
+    pub fn SDL_GetGamepadAxis(p: usize, axis: i32) -> i16
+}

@@ -1,0 +1,71 @@
+use audio.stream
+use audio.wav
+use os.file
+use os.temp
+use audio.mixer
+
+#[test]
+fn stream_wraps_mixes_and_drains() {
+    var m = mixer.new(44100)
+    var samples: [f32; mixer.QUEUE_SAMPLES] = [0.25; mixer.QUEUE_SAMPLES]
+    let tail: [f32; 3] = [0.75, -0.5, 0.0]
+    var block: [f32; 4] = [0.0; 4]
+    assert(mixer.queue_pcm(&mut m, &samples) == samples.len())
+    assert(mixer.queue_pcm(&mut m, &tail) == 0)
+    mixer.render(&mut m, &tail, &mut block)
+    assert(block[0] == 0.25)
+    assert(mixer.queue_pcm(&mut m, &tail) == 2)
+    mixer.render(&mut m, &tail, &mut samples[0..samples.len() - 4])
+    assert(mixer.queued(&m) == 2)
+    let s = mixer.add_clip(&mut m, 44100, 1, 0, 1).unwrap()
+    let _ = mixer.play_sound(&mut m, s)
+    mixer.render(&mut m, &tail, &mut block)
+    assert(block[0] == 1.0 && block[1] == 0.25 && block[2] == 0.0)
+    assert(mixer.queue_pcm(&mut m, &tail) == 2)
+    mixer.stop_all(&mut m)
+    assert(mixer.queued(&m) == 0)
+}
+
+#[test]
+fn wav_stream_resamples_across_reads_and_loops() {
+    var path: [u8; >..] = []
+    var f = temp.create_file("gyr-stream-", &mut path).unwrap()
+    var b: [u8; >..] = []
+    let tone: [f32; 2] = [0.0, 1.0]
+    wav.encode_pcm16(22050, 1, &tone, &mut b).unwrap()
+    file.write(&mut f, &b).unwrap()
+    var t = stream.wav(&f).unwrap()
+    var buf: [f32; 6] = [0.0; 6]
+    assert(stream.read(&mut t, &f, &mut buf).unwrap() == 6)
+    assert(buf[0] == 0.0 && buf[2] > 0.49 && buf[2] < 0.51 && buf[5] > 0.99)
+    assert(stream.read(&mut t, &f, &mut buf).unwrap() == 2)
+    assert(stream.finished(&t))
+    stream.rewind(&mut t)
+    t.looping = true
+    let _ = stream.read(&mut t, &f, &mut buf).unwrap()
+    assert(stream.read(&mut t, &f, &mut buf).unwrap() == 6)
+    assert(buf[0] > 0.49 && buf[0] < 0.51 && buf[2] == 0.0)
+    file.close(f).unwrap()
+    file.remove(&path).unwrap()
+}
+
+#[test]
+fn stereo_stream_crosses_read_block_and_rejects_truncation() {
+    var path: [u8; >..] = []
+    var f = temp.create_file("gyr-stereo-", &mut path).unwrap()
+    var b: [u8; >..] = []
+    var pcm: [f32; 4100] = [0.0; 4100]
+    pcm[4096] = 0.5
+    pcm[4097] = -0.5
+    wav.encode_pcm16(44100, 2, &pcm, &mut b).unwrap()
+    file.write(&mut f, &b).unwrap()
+    var t = stream.wav(&f).unwrap()
+    var buf: [f32; 4100] = [0.0; 4100]
+    assert(stream.read(&mut t, &f, &mut buf).unwrap() == 4100)
+    assert(buf[4096] > 0.49 && buf[4097] < -0.49)
+    assert(stream.finished(&t))
+    file.truncate(&mut f, 128).unwrap()
+    assert(stream.wav(&f).is_err())
+    file.close(f).unwrap()
+    file.remove(&path).unwrap()
+}

@@ -1,0 +1,85 @@
+use game.actions
+use game.input
+use game.scene
+use win
+use win.{Event, Key}
+
+#[test]
+fn tap_buffers_once_and_unbind_invalidates() {
+    var m = actions.new()
+    var i = input.new(100, 100, 1.0)
+    assert(actions.bind_key(&mut m, 0, Key.Space))
+    assert(!actions.bind_key(&mut m, 64, Key.Space))
+    input.feed(&mut i, Event.KeyDown { key: Key.Space, mods: win.NO_MODS, repeat: false })
+    input.feed(&mut i, Event.KeyUp { key: Key.Space, mods: win.NO_MODS })
+    actions.update(&mut m, &i)
+    assert(actions.pressed(&m, 0) && actions.released(&m, 0) && !actions.down(&m, 0))
+    input.begin(&mut i)
+    actions.update(&mut m, &i)
+    assert(!actions.pressed(&m, 0) && actions.consume(&mut m, 0))
+    assert(!actions.consume(&mut m, 0))
+    assert(actions.bind_axis(&mut m, 0, 0, win.GamepadAxis.LeftX, false, 0.25))
+    input.set_gamepad(&mut i, 0, win.GamepadState { connected: true, buttons: 0, axes: [0.625, 0.0, 0.0, 0.0, 0.0, 0.0] })
+    actions.update(&mut m, &i)
+    assert(actions.value(&m, 0) == 0.5)
+    actions.unbind(&mut m, 0)
+    actions.update(&mut m, &i)
+    assert(!actions.down(&m, 0) && !actions.consume(&mut m, 0))
+}
+
+#[test]
+fn scene_stack_pauses_and_restarts() {
+    var s = scene.new(5)
+    assert(!scene.request(&mut s, scene.Command.Pop))
+    let _ = scene.step(&mut s, 1.0)
+    assert(scene.request(&mut s, scene.Command.Push(7)))
+    assert(!scene.request(&mut s, scene.Command.Restart))
+    assert(scene.step(&mut s, 3.0).is_some())
+    assert(scene.top(&s).id == 7 && scene.layers(&s)[0].time == 1.0)
+    assert(scene.request(&mut s, scene.Command.Pop))
+    let _ = scene.step(&mut s, 2.0)
+    assert(scene.top(&s).time == 3.0)
+    assert(scene.request(&mut s, scene.Command.Restart))
+    let _ = scene.step(&mut s, 0.0)
+    assert(scene.top(&s).time == 0.0)
+}
+
+#[test]
+fn aggregate_edges_survive_switching_controls() {
+    var m = actions.new()
+    var i = input.new(100, 100, 1.0)
+    assert(actions.bind_key(&mut m, 3, Key.Space))
+    assert(actions.bind_gamepad(&mut m, 3, 0, win.GamepadButton.South))
+    input.feed(&mut i, Event.KeyDown { key: Key.Space, mods: win.NO_MODS, repeat: false })
+    actions.update(&mut m, &i)
+    assert(actions.down(&m, 3) && actions.pressed(&m, 3))
+    input.begin(&mut i)
+    input.feed(&mut i, Event.KeyUp { key: Key.Space, mods: win.NO_MODS })
+    input.set_gamepad(&mut i, 0, win.GamepadState { connected: true, buttons: win.gamepad_button_bit(win.GamepadButton.South), axes: [0.0; 6] })
+    actions.update(&mut m, &i)
+    assert(actions.down(&m, 3) && !actions.pressed(&m, 3) && !actions.released(&m, 3))
+    input.begin(&mut i)
+    input.set_gamepad(&mut i, 0, win.EMPTY_GAMEPAD)
+    actions.update(&mut m, &i)
+    assert(!actions.down(&m, 3) && actions.released(&m, 3))
+    actions.discard_pending(&mut m)
+    assert(!actions.consume(&mut m, 3))
+}
+
+#[test]
+fn bounded_bindings_and_scene_stack() {
+    var m = actions.new()
+    for _ in 0..actions.BINDINGS_MAX { assert(actions.bind_key(&mut m, 1, Key.Left)) }
+    assert(!actions.bind_mouse(&mut m, 0, win.Button.Left))
+    actions.unbind(&mut m, 1)
+    assert(actions.bind_mouse(&mut m, 0, win.Button.Left))
+    var s = scene.new(7)
+    for k in 1..scene.DEPTH_MAX {
+        assert(scene.request(&mut s, scene.Command.Push(k as u32)))
+        let _ = scene.step(&mut s, 0.0)
+    }
+    assert(!scene.request(&mut s, scene.Command.Push(7)))
+    assert(scene.request(&mut s, scene.Command.Replace(8)))
+    let _ = scene.step(&mut s, 0.125)
+    assert(scene.top(&s).id == 8 && scene.depth(&s) == scene.DEPTH_MAX)
+}

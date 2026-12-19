@@ -2,16 +2,8 @@
 # lib/gui at run time (golden cases cannot skip by platform, so this is a
 # script step):
 #
-#   the examples    examples/widgets (event-driven),
-#                   examples/hud (a debug panel inside lib/game's
-#                   loop), examples/studio (full desktop app
-#                   showcase) and examples/windows (two windows of
-#                   one application), type-checked on every machine (and
-#                   studio and windows built/linked on macOS to catch
-#                   framework/symbol/events regressions; their windows need
-#                   a Mac's window server, which CI has not);
-#                   (the editor itself is driven against a document in
-#                   lib/gui/tests, with no window and no GPU);
+#   the examples    check every GUI example, link the desktop demos on
+#                   macOS and exercise the workspace with no window
 #   test/gui/debug  frames left unbalanced, past a cap and asked too early, built with
 #                   --debug (gui's report on stderr, held to
 #                   expected/debug.txt) and without (stderr empty);
@@ -42,7 +34,7 @@ fail=0
 ran=0
 
 # the examples and the benchmark, type-checked on every machine
-for dir in examples/widgets examples/hud examples/studio examples/windows examples/code examples/charts lib/gui/bench; do
+for dir in examples/widgets examples/workspace examples/hud examples/studio examples/windows examples/code examples/charts lib/gui/bench; do
 	ex=${dir##*/}
 	ran=$((ran + 1))
 	if (cd "$root/$dir" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
@@ -65,8 +57,8 @@ if [ "$native" != macos-aarch64 ]; then
 	exit
 fi
 
-# build and link the full studio, windows, code and charts demos into $tmp to catch regressions
-for ex in studio windows code charts; do
+# build and link the desktop demos into $tmp to catch regressions
+for ex in studio windows code charts workspace; do
 	ran=$((ran + 1))
 	if bounded 300 "$gyr" build --host macos-aarch64 "$root/examples/$ex" -o "$tmp/$ex" >"$tmp/$ex.build" 2>&1; then
 		echo "ok    gui $ex: examples/$ex builds and links"
@@ -77,19 +69,28 @@ for ex in studio windows code charts; do
 	fi
 done
 
+# Drive the workspace without opening a native window.
+ran=$((ran + 1))
+if bounded 30 "$tmp/workspace" --headless; then
+    echo "ok    gui workspace interactions"
+else
+    echo "FAIL  gui workspace interactions"
+    fail=$((fail + 1))
+fi
+
 # the frame benchmark, a few frames of each case
 ran=$((ran + 1))
 if ! bounded 300 "$gyr" build --host macos-aarch64 "$root/lib/gui/bench" -o "$tmp/bench" >"$tmp/bench.build" 2>&1; then
 	sed 's/^/  /' "$tmp/bench.build"
 	echo "FAIL  gui bench: lib/gui/bench does not build"
 	fail=$((fail + 1))
-elif bounded 120 "$tmp/bench" 20 >"$tmp/bench.out" 2>&1 && [ "$(grep -c 'mouse moves owe a frame' "$tmp/bench.out")" = 5 ]; then
-	echo "ok    gui bench: lib/gui/bench runs its five cases"
+elif bounded 120 "$tmp/bench" 20 >"$tmp/bench.out" 2>&1 && [ "$(grep -c 'mouse moves owe a frame' "$tmp/bench.out")" = 7 ]; then
+	echo "ok    gui bench: lib/gui/bench runs its seven cases"
 elif grep -q 'no device' "$tmp/bench.out"; then
 	echo "skip  gui bench: this Mac has no Metal device"
 else
 	sed 's/^/  /' "$tmp/bench.out"
-	echo "FAIL  gui bench: lib/gui/bench did not run its five cases"
+	echo "FAIL  gui bench: lib/gui/bench did not run its seven cases"
 	fail=$((fail + 1))
 fi
 

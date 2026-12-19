@@ -1,0 +1,107 @@
+use gui
+use gui.desktop
+use gui.dock
+use gui.test
+use gui.layout
+use gfx.font
+use gfx.testfont
+use win
+use win.{Key, Event}
+
+#[test]
+fn rearrange_panels() {
+    var ws = dock.EMPTY
+    assert(dock.add(&mut ws, 1, 0) && dock.add(&mut ws, 2, 1) && dock.add(&mut ws, 3, 0))
+    assert(!dock.add(&mut ws, 3, 1))
+    assert(dock.relocate(&mut ws, 1, 1, 2))
+    assert(dock.selected(&ws, 0) == 3 && dock.selected(&ws, 1) == 1)
+    assert(dock.relocate(&mut ws, 1, 1, 0))
+    assert(dock.panels(&ws)[2] == 1)
+    assert(!dock.relocate(&mut ws, 2, 1, 3))
+}
+
+#[test]
+fn grid_filter_and_stable_sort() {
+    let cells: [&[u8]; 8] = ["A", "90", "B", "30", "A", "30", "C", "31"]
+    var ids: [u32; >..<] = []
+    desktop.order_rows(&mut ids, &cells, 2, "", 1, true)
+    assert(ids.len() == 4 && ids[0] == 1 && ids[1] == 2 && ids[3] == 0)
+    desktop.order_rows(&mut ids, &cells, 2, "A", 1, false)
+    assert(ids.len() == 2 && ids[0] == 0 && ids[1] == 2)
+}
+
+#[test]
+fn focus_shortcuts_precede_global_shortcuts() {
+    var ui = gui.new()
+    let global = desktop.shortcut(1, Key.S, test.cmd())
+    let scoped = desktop.Command { id: 2, scope: 7, ..global }
+    let list = [global, scoped]
+    gui.set_focus(&mut ui, 7)
+    gui.feed(&mut ui, Event.KeyDown { key: Key.S, mods: test.cmd(), repeat: false })
+    assert(desktop.route(&mut ui, &list).unwrap() == 2)
+    assert(ui.inp.ops_len == 0)
+}
+
+#[test]
+fn transfer_between_independent_windows() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var src = gui.new()
+    var dst = gui.new()
+    gui.frame(&mut dst, &f, 200.0, 100.0, 1.0)
+    let zone = gui.drop_zone(&mut dst, &layout.col(0.0).grow())
+    gui.end(&mut dst)
+    gui.arrange(&mut dst)
+    src.inp.released = true
+    src.drag_src = 17
+    src.drag_payload = 99
+    assert(dock.release_at(&mut src, &dst, -1.0, 2.0).is_none())
+    let t = dock.release_at(&mut src, &dst, 4.0, 4.0).unwrap()
+    assert(t.target == zone && t.payload == 99 && t.source == 17)
+    assert(dock.release_at(&mut src, &dst, 4.0, 4.0).is_none())
+}
+
+#[test]
+fn tab_drop_moves_the_panel_and_selects_it() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    var ws = dock.EMPTY
+    let titles: [&[u8]; 2] = ["left", "right"]
+    assert(dock.add(&mut ws, 1, 0) && dock.add(&mut ws, 2, 1))
+    gui.frame(&mut ui, &f, 600.0, 300.0, 1.0)
+    let split = gui.split(&mut ui, &layout.row(0.0).grow())
+    dock.begin(&mut ws)
+    for i in 0..2 {
+        let _ = dock.pane(&mut ui, &mut ws, i, &titles)
+        gui.end(&mut ui)
+    }
+    gui.end_of(&mut ui, split)
+    gui.arrange(&mut ui)
+    assert(test.drag(&mut ui, "left", "right"))
+    assert(dock.finish(&mut ws, &ui))
+    assert(dock.selected(&ws, 1) == 1 && dock.selected(&ws, 0) == 0)
+}
+
+#[test]
+fn dense_sibling_ids_match_predictions_after_rebuilding() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    var ids: [u32; 1500] = [0; 1500]
+    for pass in 0..2 {
+        gui.frame(&mut ui, &f, 600.0, 300.0, 1.0)
+        for k in 0..1500 {
+            gui.push_id(&mut ui, (k % 700) as u32)
+            let expected = layout.next_id(&ui.tree, layout.Kind.Label, "x")
+            gui.label(&mut ui, "x")
+            assert(gui.last(&ui) == expected)
+            if pass == 0 { ids[k] = expected } else { assert(ids[k] == expected) }
+            gui.pop_id(&mut ui)
+        }
+    }
+    assert(ids[0] != ids[700] && ids[700] != ids[1400])
+}

@@ -230,3 +230,20 @@ fn a_right_to_left_paragraph_wraps_by_shaped_width() {
     assert(layout.wrap(&f, 1000.0, s, 3000.0, &mut one) == 1)
     assert(one[0].width == whole)
 }
+
+#[test]
+fn fallback_chain_and_variation_selectors() {
+    var primary: [u8; >..] = []
+    var symbols: [u8; >..] = []
+    testfont.ttf(&mut primary)
+    testfont.shaping(&mut symbols, true)
+    let a = font.parse(&primary, 0).unwrap()
+    let b = font.parse(&symbols, 0).unwrap()
+    let chain: [&Font; 3] = [&a, &a, &b]
+    var run: [Glyph; >..] = []
+    let w = shape.line_fonts(&chain, 16.0, "A\u{FE0F}א", Dir.Auto, &mut run).unwrap()
+    assert(run.len() == 2 && run[0].face == 0 && run[0].end == 4 && run[1].face == 2)
+    assert(w == shape.width(&a, &b, 16.0, "Aא", Dir.Auto))
+    assert(shape.offset_at(&run, "A\u{FE0F}א", run[0].adv * 0.6) == 4)
+    assert(shape.line_fonts(&chain[0..0], 16.0, "A", Dir.Auto, &mut run).is_none())
+}

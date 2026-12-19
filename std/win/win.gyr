@@ -23,8 +23,8 @@
 //
 // The host's windowing is its file of this module: app.macos.gyr talks to
 // AppKit through the Objective-C runtime (gpu.objc), app.windows.gyr to
-// Win32 through user32, each with no library but the system's; Linux gets
-// app.host.gyr and a part app.gyr, whose `open` says so.
+// Win32 through user32, app.host.gyr to SDL3 on Linux. A part gets
+// app.gyr, whose `open` returns Unsupported.
 // This file and keys.gyr are the parts every target shares, and what
 // `gyr test std` checks (std/win/tests): the events, the key codes and
 // modifier flags as macOS gives them, the committed text cut into events,
@@ -57,7 +57,7 @@ pub const TEXT_MAX: usize = 32
 pub const DROP_PATH_MAX: usize = 1024
 
 pub enum Error {
-    Unsupported,    // this target has no windows in std.win yet (macOS and Windows have)
+    Unsupported,    // this target has no window system
     TooMany,        // WINDOWS_MAX windows are open
     System,         // the window system refused (no window server, no class)
 }
@@ -338,4 +338,19 @@ pub fn push_preedit(q: &mut Queue, text: &[u8], cursor: usize) -> u32 {
     }
     push(q, Event.Preedit { text: chunk, cursor: c as u8 })
     1
+}
+
+// A semantic child of a single custom-drawn view. The label is a slice
+// of the frame's text bytes. Coordinates are clipped content pixels.
+pub enum AccessRole { Button, Checkbox, StaticText, Radio, TextField, TextArea, Slider, MenuItem, Progress, Popup }
+
+pub struct Accessible {
+    pub id: u32,
+    pub role: AccessRole,
+    pub start: usize,
+    pub len: usize,
+    pub frame: [f32; 4],
+    pub enabled: bool,
+    pub focused: bool,
+    pub checked: bool,
 }

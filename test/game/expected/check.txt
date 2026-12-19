@@ -21,3 +21,4 @@ game.check ellipse 255 0 0 255 out 0 0 0 255
 game.check triangle 0 255 0 255 poly 0 0 255 255
 game.check additive 128 0 0 255
 game.check png_tilemap 255 0 0 255 / 0 255 0 255
+game.check particle 255 255 255 255 collider true dropped 0

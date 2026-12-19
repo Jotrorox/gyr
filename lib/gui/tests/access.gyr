@@ -1,0 +1,50 @@
+use gui
+use gui.test
+use win
+use gfx.font
+use gfx.testfont
+
+#[test]
+fn semantic_snapshot_maps_visible_controls_and_focus() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 600.0, 130.0, 1.0)
+    let id = gui.checkbox(&mut ui, "Auto")
+    let name = gui.text_input(&mut ui, "Name")
+    for _ in 0..8 { gui.label(&mut ui, "row") }
+    gui.arrange(&mut ui)
+    let _ = test.click(&mut ui, "Auto")
+    gui.set_focus(&mut ui, name)
+    var items: [win.Accessible; >..] = []
+    gui.accessibility_snapshot(&ui, &mut items)
+    assert(items.len() >= 2 && items.len() < 10)
+    assert(items[0].role == win.AccessRole.Checkbox && items[0].id == id && items[0].checked)
+    assert(items[1].role == win.AccessRole.TextField && items[1].id == name && items[1].focused)
+    assert(items[1].len == 4 && ui.tree.texts[items[1].start] == b'N')
+    for item in items { assert(item.frame[1] + item.frame[3] <= 130.0) }
+}
+
+#[test]
+fn popup_blocks_press_on_covered_button() {
+    var bytes: [u8; >..] = []
+    testfont.ttc(&mut bytes)
+    let f = font.parse(&bytes, 0).unwrap()
+    var ui = gui.new()
+    gui.open_popup(&mut ui, 4242)
+    gui.frame(&mut ui, &f, 400.0, 300.0, 1.0)
+    let behind = gui.button(&mut ui, "Behind")
+    assert(gui.popup_begin(&mut ui, 4242, 0.0, 0.0))
+    let front = gui.button(&mut ui, "Overlay")
+    gui.popup_end(&mut ui)
+    gui.arrange(&mut ui)
+    var items: [win.Accessible; >..] = []
+    gui.accessibility_snapshot(&ui, &mut items)
+    var found = false
+    for item in items {
+        assert(item.id != behind)
+        if item.id == front { found = true }
+    }
+    assert(found)
+}

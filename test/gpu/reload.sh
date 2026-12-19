@@ -50,14 +50,16 @@ grep -q '^gpu: reload: damaged shader file' trace
 [ "$(grep -c '^gpu: frame ' trace)" = 2 ]
 # The manual capture on frame two must coexist with continuous tracing.
 # The inspector runs from outside the source tree, with spaces in both paths.
-export GYR_GPU_FRAME=all
+export GYR_GPU_FRAME=all GYR_GPU_VISUAL=1
 if ! bounded 120 "./app$ext" >out 2>"live capture"; then cat "live capture" out; exit 1; fi
 diff -u expected out
 grep '^gpu: frame ' "live capture" >frames
 printf 'gpu: frame 1\ngpu: frame 2\ngpu: frame 3\ngpu: frame 4\n' >expected
 diff -u expected frames
 [ "$(grep -c '^gpu: end frame ' "live capture")" = 4 ]
-unset GYR_GPU_FRAME GYR_GPU_RESOURCES
+[ "$(grep -c '^gpu: rgba ff0000ff$' "live capture")" = 2 ]
+[ "$(grep -c '^gpu: rgba 00ff00ff$' "live capture")" = 2 ]
+unset GYR_GPU_FRAME GYR_GPU_RESOURCES GYR_GPU_VISUAL
 bounded 180 "$gyr" gpu inspect --shader-engine "$engine" "live capture" --headless "frame view.png" || exit 1
 printf '\211PNG\r\n\032\n' >signature
 dd if="frame view.png" of=actual bs=8 count=1 2>/dev/null

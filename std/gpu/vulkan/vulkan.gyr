@@ -112,12 +112,14 @@ pub affine struct Device {
     family: u32,
     host_type: u32,    // the memory type every buffer uses: host-visible and coherent
     ubo_align: u64,
+    ts_mask: u64,
     ts_period: f32,    // ns per timestamp tick
     sample_counts: u32,
     ts_ok: bool,
     surface: u64,
     vsync: bool,       // the swapchain presents in step with the display (FIFO)
     swapchain: u64,
+    can_copy_window: bool,
     format: u32,
     width: u32,
     height: u32,
@@ -250,6 +252,7 @@ pub struct Prog {
     ranges: [u64; 16],
     offs: [u32; 16],
     views: [u64; 16],
+    storage_images: [StorageImage; 16],
     samplers: [u64; 16],
     set: u64,                // the descriptor set of what is bound, 0 when a binding changed since
     frame_no: u64,           // the frame the set was allocated in
@@ -437,6 +440,7 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
     let _ = vk.vkEnumeratePhysicalDevices(instance, &mut n, host.addr_of(&devs))
     var best: u64 = 0
     var best_family: u32 = 0
+    var ts_bits: u32 = 0
     var best_rank: u32 = 0
     for i in 0..n {
         let pd = devs[i as usize]
@@ -458,6 +462,7 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
                 if present != 0 && rank > best_rank {
                     best = pd
                     best_family = f
+                    ts_bits = fams[f as usize].timestampValidBits
                     best_rank = rank
                 }
             }
@@ -561,11 +566,11 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         pNext: 0,
         flags: 0,
         queryType: vk.VK_QUERY_TYPE_TIMESTAMP,
-        queryCount: QUERIES * FRAMES as u32,
+        queryCount: VISUAL_QUERY + 2,
         pipelineStatistics: 0,
     }
     var qpool: u64 = 0
-    let ts_ok = props.limits.timestampComputeAndGraphics != 0 && props.limits.timestampPeriod > 0.0
+    let ts_ok = ts_bits != 0 && props.limits.timestampComputeAndGraphics != 0 && props.limits.timestampPeriod > 0.0
     if ts_ok {
         check(vk.vkCreateQueryPool(device, &qinfo2, 0, &mut qpool))
     }
@@ -582,12 +587,14 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         family: best_family,
         host_type: host_type,
         ubo_align: props.limits.minUniformBufferOffsetAlignment,
+        ts_mask: if ts_bits == 0 { 0 } else { (0xFFFF_FFFF_FFFF_FFFF as u64) >> (64 - ts_bits) },
         ts_period: props.limits.timestampPeriod,
         sample_counts: props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts & 7,
         ts_ok: ts_ok,
         surface: surface,
         vsync: surface_sync(surface),
         swapchain: 0,
+        can_copy_window: false,
         format: 0,
         width: 0,
         height: 0,
@@ -1051,6 +1058,10 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
     d.width = w
     d.height = h
     d.format = format
+    // Captures require both transfer support and a known four-byte pixel.
+    let rgba = format == vk.VK_FORMAT_R8G8B8A8_UNORM || format == FORMAT_R8G8B8A8_SRGB
+    let bgra = format == vk.VK_FORMAT_B8G8R8A8_UNORM || format == FORMAT_B8G8R8A8_SRGB
+    d.can_copy_window = usage & vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT != 0 && (rgba || bgra)
     let wfmts: [u32; 4] = [format, 0, 0, 0]
     d.pass = pass_for(d, 1, &wfmts, 1, false, false, true, false)?
     // the window's depth attachment (docs/gpu.md §10.8), the swapchain's size
@@ -1423,6 +1434,7 @@ fn build_program(d: &Device, words: &[u32], stages: &[Stage], bkinds: &[u8], pus
         ranges: [0; 16],
         offs: [0; 16],
         views: [0; 16],
+        storage_images: [StorageImage { image: 0, width: 0, height: 0, format: 0 }; 16],
         samplers: [0; 16],
         set: 0,
         frame_no: 0,
@@ -1801,6 +1813,9 @@ pub fn bind_texture(p: &mut Prog, slot: u32, t: &Tex) {
         p.set = 0
     }
     p.views[k] = t.view
+    if host.gpu_debug() && p.bkinds[k] == K_STORAGE_TEXTURE {
+        p.storage_images[k] = StorageImage { image: t.image, width: t.width, height: t.height, format: t.format }
+    }
 }
 
 pub fn bind_sampler(p: &mut Prog, slot: u32, smp: u64) {
@@ -1910,6 +1925,7 @@ pub fn begin(d: &mut Device) {
     if d.ts_ok {
         vk.vkCmdResetQueryPool(f.cmd, d.qpool, k as u32 * QUERIES, QUERIES)
     }
+    reset_visual(d)
     timestamp(d, 0)
 }
 
@@ -1959,9 +1975,12 @@ pub fn dispatch(d: &mut Device, p: &mut Prog, stage: u32, gx: u32, gy: u32, gz: 
     let cmd = d.frames[d.cur].cmd
     vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_COMPUTE, p.pipes[stage as usize])
     bind_set(d, p, vk.VK_PIPELINE_BIND_POINT_COMPUTE)
+    if d.trace.visual { visual_start(d) }
     vk.vkCmdDispatch(cmd, gx, gy, gz)
+    if d.trace.visual { visual_stop(d) }
     d.wrote = true
     timestamp(d, p.mark + stage as u8)
+    if d.trace.visual { visual_compute(d, p) }
 }
 
 fn pass_formats(d: &Device) -> (u32, [u32; 4]) {
@@ -1993,6 +2012,12 @@ pub fn save_pass(d: &Device) -> PassState {
 }
 
 pub fn restore_pass(d: &mut Device, s: PassState) {
+    // A draw has already flushed its pass for readback. An open pass
+    // here can still contain an explicit clear without any draws.
+    if d.trace.visual && d.in_pass {
+        flush(d)
+        preview_targets(d)
+    }
     target_window(d)
     d.clear = s.clear
     d.vp = s.vp
@@ -2042,7 +2067,9 @@ pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vert
     let cmd = d.frames[d.cur].cmd
     vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe)
     bind_set(d, p, vk.VK_PIPELINE_BIND_POINT_GRAPHICS)
+    if d.trace.visual { visual_start(d) }
     vk.vkCmdDraw(cmd, vertices, instances, 0, 0)
+    if d.trace.visual { visual_draw(d) }
     if evicted != 0 { retire(d, Retired.Pipeline(evicted)) }
 }
 
@@ -2059,7 +2086,9 @@ pub fn draw_indexed(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u
     vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe)
     bind_set(d, p, vk.VK_PIPELINE_BIND_POINT_GRAPHICS)
     vk.vkCmdBindIndexBuffer(cmd, b.buffer, 4 * first as u64, vk.VK_INDEX_TYPE_UINT32)
+    if d.trace.visual { visual_start(d) }
     vk.vkCmdDrawIndexed(cmd, count, instances, 0, base as i32, 0)
+    if d.trace.visual { visual_draw(d) }
     if evicted != 0 { retire(d, Retired.Pipeline(evicted)) }
 }
 
@@ -2495,6 +2524,11 @@ fn end_submit(d: &mut Device, present: bool) -> bool {
         d.custom_depth = 0
         if begin_pass(d) {
             end_pass(d)
+            if d.trace.visual {
+                inspect.clear(&mut d.trace)
+                flush(d)
+                preview_targets(d)
+            }
         }
         d.ntgts = saved_ntgts
         d.depth_only = saved_depth_only
@@ -2593,6 +2627,7 @@ pub fn flush(d: &mut Device) {
     }
     check(vk.vkBeginCommandBuffer(next, &binfo))
     d.frames[k].cmd = next
+    reset_visual(d)
 }
 
 // The command buffers a flush submitted in frame k, once they finished:
@@ -2620,7 +2655,14 @@ pub fn texture_read(d: &mut Device, t: &Tex, dst: usize, n: u64) {
         }
     }
     let cmd = once_begin(d)
-    let aspect = if t.format == vk.VK_FORMAT_D32_SFLOAT { vk.VK_IMAGE_ASPECT_DEPTH_BIT } else { vk.VK_IMAGE_ASPECT_COLOR_BIT }
+    copy_texture(cmd, t.image, t.width, t.height, t.format, stage.buffer)
+    once_end(d, cmd)
+    read(&stage, 0, dst, n)
+    destroy_buffer(d.device, stage)
+}
+
+fn copy_texture(cmd: u64, image: u64, width: u32, height: u32, format: u32, dst: u64) {
+    let aspect = if format == vk.VK_FORMAT_D32_SFLOAT { vk.VK_IMAGE_ASPECT_DEPTH_BIT } else { vk.VK_IMAGE_ASPECT_COLOR_BIT }
     let range = vk.VkImageSubresourceRange { aspectMask: aspect, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 }
     let before = vk.VkImageMemoryBarrier {
         sType: vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -2631,7 +2673,7 @@ pub fn texture_read(d: &mut Device, t: &Tex, dst: usize, n: u64) {
         newLayout: vk.VK_IMAGE_LAYOUT_GENERAL,
         srcQueueFamilyIndex: vk.VK_QUEUE_FAMILY_IGNORED,
         dstQueueFamilyIndex: vk.VK_QUEUE_FAMILY_IGNORED,
-        image: t.image,
+        image: image,
         subresourceRange: range,
     }
     vk.vkCmdPipelineBarrier(cmd, vk.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, vk.VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, host.addr_of(&before))
@@ -2641,12 +2683,9 @@ pub fn texture_read(d: &mut Device, t: &Tex, dst: usize, n: u64) {
         bufferImageHeight: 0,
         imageSubresource: vk.VkImageSubresourceLayers { aspectMask: aspect, mipLevel: 0, baseArrayLayer: 0, layerCount: 1 },
         imageOffset: vk.VkOffset3D { x: 0, y: 0, z: 0 },
-        imageExtent: vk.VkExtent3D { width: t.width, height: t.height, depth: 1 },
+        imageExtent: vk.VkExtent3D { width: width, height: height, depth: 1 },
     }
-    vk.vkCmdCopyImageToBuffer(cmd, t.image, vk.VK_IMAGE_LAYOUT_GENERAL, stage.buffer, 1, host.addr_of(&region))
-    once_end(d, cmd)
-    read(&stage, 0, dst, n)
-    destroy_buffer(d.device, stage)
+    vk.vkCmdCopyImageToBuffer(cmd, image, vk.VK_IMAGE_LAYOUT_GENERAL, dst, 1, host.addr_of(&region))
 }
 
 // A command buffer for work done on the spot (a texture's copy in or out,
@@ -2791,7 +2830,7 @@ pub fn frame_done(d: &mut Device) {
     let period = d.ts_period
     for i in 0..n {
         let t = i as usize
-        d.last_ns[t] = ((raw[t] - raw[0]) as f32 * period) as u64
+        d.last_ns[t] = (((raw[t] - raw[0]) & d.ts_mask) as f32 * period) as u64
         d.last_marks[t] = d.frames[k].marks[t]
     }
     d.last_n = n
@@ -2965,6 +3004,7 @@ fn drop_capture(d: &mut Device) {
 // width x height pixels of 4 bytes in the swapchain's format (B, G, R, A
 // for B8G8R8A8). False when the swapchain images cannot be copied from.
 pub fn capture(d: &mut Device) -> bool {
+    if !d.can_copy_window { return false }
     if d.cap.buffer == 0 {
         match buffer(d, 4 * d.width as u64 * d.height as u64, 0) {
             Ok(b) => {
@@ -2980,7 +3020,13 @@ pub fn capture(d: &mut Device) -> bool {
 }
 
 fn copy_out(d: &mut Device) {
-    let cmd = d.frames[d.cur].cmd
+    copy_window(d, d.frames[d.cur].cmd, d.cap.buffer)
+    d.cap_want = false
+    d.cap_done = true
+    d.cap_frame = d.cur
+}
+
+fn copy_window(d: &Device, cmd: u64, dst: u64) {
     let img = d.images[d.image as usize]
     let range = vk.VkImageSubresourceRange { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 }
     let to_src = vk.VkImageMemoryBarrier {
@@ -3004,7 +3050,7 @@ fn copy_out(d: &mut Device) {
         imageOffset: vk.VkOffset3D { x: 0, y: 0, z: 0 },
         imageExtent: vk.VkExtent3D { width: d.width, height: d.height, depth: 1 },
     }
-    vk.vkCmdCopyImageToBuffer(cmd, img, vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, d.cap.buffer, 1, host.addr_of(&region))
+    vk.vkCmdCopyImageToBuffer(cmd, img, vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, 1, host.addr_of(&region))
     let back = vk.VkImageMemoryBarrier {
         sType: vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         pNext: 0,
@@ -3018,9 +3064,6 @@ fn copy_out(d: &mut Device) {
         subresourceRange: range,
     }
     vk.vkCmdPipelineBarrier(cmd, vk.VK_PIPELINE_STAGE_TRANSFER_BIT, vk.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, 0, 0, 0, 1, host.addr_of(&back))
-    d.cap_want = false
-    d.cap_done = true
-    d.cap_frame = d.cur
 }
 
 // The captured frame's pixels once its fence has passed (after the

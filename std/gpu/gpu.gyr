@@ -407,6 +407,7 @@ pub fn fill(t: &Texture, g: &mut Gpu, bytes: &[u8]) {
     }
     if g.d.trace.active { inspect.upload(&mut g.d.trace, t.t.image, 0, 0, t.t.width, t.t.height, want as u64, false) }
     backend.texture_write(&mut g.d, &t.t, host.addr(bytes), want as u64)
+    if g.d.trace.visual { backend.preview_texture(&mut g.d, &t.t) }
 }
 
 // The texels of the w x h rectangle at (x, y), rows from the top, packed
@@ -424,6 +425,7 @@ pub fn fill_region(t: &Texture, g: &mut Gpu, x: u32, y: u32, w: u32, h: u32, byt
     if want > 0 {
         if g.d.trace.active { inspect.upload(&mut g.d.trace, t.t.image, x, y, w, h, want as u64, false) }
         backend.texture_write_region(&mut g.d, &t.t, x, y, w, h, host.addr(bytes), want as u64)
+        if g.d.trace.visual { backend.preview_texture(&mut g.d, &t.t) }
     }
 }
 
@@ -441,6 +443,7 @@ pub fn upload_region(t: &Texture, g: &mut Gpu, x: u32, y: u32, w: u32, h: u32, b
     if want > 0 {
         if g.d.trace.active { inspect.upload(&mut g.d.trace, t.t.image, x, y, w, h, want as u64, true) }
         backend.upload_region(&mut g.d, &t.t, x, y, w, h, host.addr(bytes), want as u64)
+        if g.d.trace.visual { backend.preview_texture(&mut g.d, &t.t) }
     }
 }
 
@@ -712,5 +715,6 @@ pub fn trace_texture(g: &mut Gpu, name: &[u8], t: &Texture) {
     if g.d.trace.active {
         g.d.trace.bindings += 1
         inspect.texture(&mut g.d.trace, name, t.t.image, t.t.width, t.t.height, t.t.format)
+        if g.d.trace.visual { backend.preview_texture(&mut g.d, &t.t) }
     }
 }

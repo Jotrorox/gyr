@@ -114,13 +114,23 @@ fn save(path: &[u8], m: &trace.Model, a: &App, assets: &Assets) -> bool {
             return false
         }
     }
+    let sampled = match gpu.texture(gfx.device(&mut r), trace.MAX_WIDTH as u32, trace.MAX_HEIGHT as u32, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            gfx.close(r)
+            gpu.release_texture(tex)
+            gpu.close(dev)
+            return false
+        }
+    }
     assert(gpu.target(gfx.device(&mut r), &tex))
-    paint(&mut r, assets, a, m)
+    paint(&mut r, assets, a, m, &sampled)
     let ok = r.dropped == 0
     gpu.finish(gfx.device(&mut r))
     gpu.target_window(gfx.device(&mut r))
     gpu.read_texture(&tex, gfx.device(&mut r), &mut PIXELS)
     gfx.close(r)
+    gpu.release_texture(sampled)
     gpu.release_texture(tex)
     gpu.close(dev)
     ok && img.save_png(path, WIDTH, HEIGHT, &PIXELS).is_ok()
@@ -143,6 +153,15 @@ async fn window(path: &[u8], t: &mut Tail, m: &mut trace.Model, a: &mut App, ass
             host.end(3)
         }
     }
+    let sampled = match gpu.texture(gfx.device(&mut r), trace.MAX_WIDTH as u32, trace.MAX_HEIGHT as u32, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            gfx.close(r)
+            gfx.close_window(dev, w)
+            stdio.err("GPU Inspector could not allocate its preview texture\n")
+            host.end(3)
+        }
+    }
     var i = input.new()
     let size = win.size(&w)
     input.size(&mut i, size.width as f32, size.height as f32, win.scale(&w))
@@ -158,13 +177,14 @@ async fn window(path: &[u8], t: &mut Tail, m: &mut trace.Model, a: &mut App, ass
         a.error = t.failed
         if dirty && i.width > 0.0 && i.height > 0.0 {
             interact(a, m, &i)
-            paint(&mut r, assets, a, m)
+            paint(&mut r, assets, a, m, &sampled)
             await gfx.device(&mut r).present()
         }
         dirty = false
         let _ = win.wait_event(100000)
     }
     gfx.close(r)
+    gpu.retire_texture(&mut dev, sampled)
     gfx.close_window(dev, w)
     0
 }
@@ -200,6 +220,7 @@ async fn main() -> u8 {
     var a = app(&path[start..n], snapshot)
     if HISTORY.frames.len() == 0 && HISTORY.resources.len() > 0 { a.resources = true }
     if snapshot {
+        trace.sync_preview(&mut a, &HISTORY)
         if str.eq(&path[0..n], &out[0..len]) {
             stdio.err("Choose a PNG output separate from the trace\n")
             return 2

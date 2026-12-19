@@ -17,6 +17,8 @@ struct Counts {
 pub struct Trace {
     baseline: Option<Counts>,
     pub active: bool,
+    pub visual: bool,
+    pub want_visual: bool,
     automatic: u64,
     continuous: bool,
     pending: u64,
@@ -28,9 +30,10 @@ pub struct Trace {
 }
 
 pub fn new() -> Trace {
-    var t = Trace { baseline: None, active: false, automatic: 0, continuous: false, pending: 0, uploaded_bytes: 0, passes: 0, draws: 0, dispatches: 0, bindings: 0 }
+    var t = Trace { baseline: None, active: false, visual: false, want_visual: false, automatic: 0, continuous: false, pending: 0, uploaded_bytes: 0, passes: 0, draws: 0, dispatches: 0, bindings: 0 }
     if host.gpu_debug() {
         var buf: [u8; 21] = undefined
+        t.want_visual = env.get("GYR_GPU_VISUAL", &mut buf).unwrap_or(0) == 1 && buf[0] == b'1'
         if let Some(n) = env.get("GYR_GPU_FRAME", &mut buf) {
             if str.eq(&buf[0..n], "all") {
                 t.continuous = true
@@ -39,6 +42,9 @@ pub fn new() -> Trace {
                 t.automatic = str.parse_u64(&buf[0..n]).unwrap_or(0)
                 if t.automatic == 1 { begin(&mut t, 1) }
             }
+        } else if t.want_visual {
+            t.continuous = true
+            arm(&mut t, 1)
         }
     }
     t
@@ -72,6 +78,7 @@ fn arm(t: &mut Trace, frame: u64) {
     t.draws = 0
     t.dispatches = 0
     t.bindings = 0
+    t.visual = t.want_visual
     t.active = true
 }
 
@@ -112,6 +119,7 @@ fn end(t: &mut Trace) -> Trace {
     if t.active {
         header(t)
         t.active = false
+        t.visual = false
         var e = stdio.stderr()
         let _ = sink.print(&mut e, "gpu: end frame passes={} draws={} dispatches={} bindings={} uploaded_bytes={}\n", t.passes, t.draws, t.dispatches, t.bindings, t.uploaded_bytes)
     }
@@ -119,7 +127,12 @@ fn end(t: &mut Trace) -> Trace {
 }
 
 fn snapshot(t: &Trace) -> Trace {
-    Trace { baseline: None, active: false, automatic: 0, continuous: false, pending: 0, uploaded_bytes: t.uploaded_bytes, passes: t.passes, draws: t.draws, dispatches: t.dispatches, bindings: t.bindings }
+    Trace { baseline: None, active: false, visual: false, want_visual: false, automatic: 0, continuous: false, pending: 0, uploaded_bytes: t.uploaded_bytes, passes: t.passes, draws: t.draws, dispatches: t.dispatches, bindings: t.bindings }
+}
+
+pub fn clear(t: &mut Trace) {
+    header(t)
+    stdio.err("gpu: clear\n")
 }
 
 pub fn pass_begin(t: &mut Trace, name: &[u8], colors: usize, samples: u32) {

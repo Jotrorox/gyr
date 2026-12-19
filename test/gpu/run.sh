@@ -124,6 +124,8 @@ extras() {
 	if [ "$1" != cpu_lanes ]; then
 		ran=$((ran + 1))
 		sh "$here/reload.sh" "$gyr" "$root" "$native" "$1" || fail=$((fail + 1))
+		ran=$((ran + 1))
+		sh "$here/visual.sh" "$gyr" "$root" "$native" "$1" || fail=$((fail + 1))
 	fi
 }
 if [ -n "$native" ]; then extras cpu_lanes; fi

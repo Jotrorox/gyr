@@ -21,38 +21,59 @@ Use `--gpu-debug` with `build` or `run` to check buffer usage, index ranges, dev
 
 ### Inspect a frame
 
-Try the first 11 frames of the Metal draw test with shortened resource IDs.
+Open the bundled capture to step through two frames of a sunset.
 
 ```sh
 build/gyr gpu inspect lib/gpu_inspector/demo.trace
 ```
 
-Frame 11 shows a 64-byte texture upload and a draw. Select the draw to inspect its arguments. Press Tab to see the six live resources, or press Left to compare the previous frame.
+The inspector opens on the water draw in frame 2. Press `[` three times to remove the water, mountains and sun. Press `]` to add each layer back. Press `T` to see the gradient texture sampled by the sky shader. The demo comes from a Metal run of `test/gpu/visual`, with shortened resource IDs and the trace stopped before teardown.
 
-To capture your own frames, run an application with tracing enabled. In a second terminal, open the log while the app runs or reopen it later.
+| Control | Action |
+| --- | --- |
+| Click a row or scrub the strip | Inspect that command and the latest available output at that point |
+| Up / Down | Step through commands |
+| `[` / `]` or the preview arrows | Step through rendered snapshots or browse texture versions available at the selected command |
+| `T` | Switch between Frame and Textures |
+| Left / Right | Move between frames |
+| Tab | Switch between commands and live resources. Select a texture to inspect its latest captured contents |
+| Ctrl+F or Cmd+F, Escape | Filter the list, then clear the filter |
+| Space | Pause or resume reading a live capture |
+
+To record your own visual trace, choose one frame of a debug build. Each device counts from one. The inspector can follow an open log or reopen a completed file without the original application.
+
+```sh
+GYR_GPU_VISUAL=1 GYR_GPU_FRAME=2 GYR_GPU_RESOURCES=1 build/gyr run --gpu-debug test/gpu/visual 2>build/sunset.log
+build/gyr gpu inspect build/sunset.log
+```
+
+Omit `GYR_GPU_FRAME` or set it to `all` to capture every frame with `GYR_GPU_VISUAL=1`. Pixel readback synchronizes the GPU and can greatly slow the program and grow the log. A visual trace contains the actual rendered content, including texture data. To follow only the commands and resource counters, leave visual capture off.
 
 ```sh
 GYR_GPU_FRAME=all GYR_GPU_RESOURCES=1 build/gyr run --gpu-debug examples/plasma 2>build/plasma.log
-```
-
-```sh
+# In another terminal
 build/gyr gpu inspect build/plasma.log
 ```
 
-The inspector follows new commands and resets when the file is truncated. Use Left and Right to pause on a frame, Space to resume live updates, and Tab to switch between commands and live resources. Select a row to see its arguments. Ctrl+F or Cmd+F filters the current list. Escape clears the filter. The command strip shows event order and type. Segment widths do not measure time.
-
-For a reproducible snapshot without opening a window, render one frame to PNG. This still requires a working Metal or Vulkan device.
+Use `--headless` to export the inspector view as a PNG. Rendering the UI requires a working Metal or Vulkan device.
 
 ```sh
-GYR_GPU_FRAME=2 GYR_GPU_RESOURCES=1 build/gyr run --gpu-debug test/gpu/advanced 2>build/advanced.log
-build/gyr gpu inspect build/advanced.log --headless build/advanced.png
+build/gyr gpu inspect build/sunset.log --headless build/sunset.png
 ```
 
-The viewer keeps the latest 32 frames, up to 192 commands per frame, 224 bytes of text per command and 4,096 live resources. Check the status bar for dropped records, malformed lines and evicted frames. A dropped resource record can make memory totals incomplete. The file itself keeps growing during capture. Prefer a single frame when tracing a long session.
+### Reading the capture
 
-With `--gpu-debug`, set `GYR_GPU_FRAME` to `all` or a positive frame number. Each device counts from one. The trace goes to stderr, including named shader bindings, dispatch sizes, draw arguments, texture handles and sizes, attachment formats, pass boundaries and upload bytes. Format numbers are native to the backend. The summary counts explicit passes. For example, the second frame of the advanced test includes a depth-only pass, a clear of two color targets and a clipped draw. Use `gyr prof --gpu` separately to measure timings, since printing a trace affects CPU performance.
+The Frame pane shows the primary attachment or window after a draw or captured clear. Its caption identifies the source command. Textures shows uploads, bindings, compute texture results and additional attachments. The viewer steps through recorded images. It never re-executes the shader. Older command-only logs remain readable.
 
-For a smaller region in any build, call `gpu.inspect_begin(&mut dev)` before recording and `let stats = gpu.inspect_end(&mut dev)` after the last command of interest. The returned counters are `passes`, `draws`, `dispatches`, `bindings` and `uploaded_bytes`. The trace describes CPU commands. Use `gpu.read_texture` after completion or `gpu.capture` for pixels.
+GPU time covers individual draws, indexed draws and compute dispatches where the driver supplies timing data. Select a row for nanoseconds. Vulkan uses GPU timestamp queries. Metal measures an isolated command buffer, including its pass and attachment work. Readback and trace encoding happen afterward. Splitting passes changes scheduling and may add overhead. Use a separate `gyr prof --gpu` run for representative throughput. The colored strip encodes command order and type, with equal widths independent of time.
+
+Images are embedded as RGBA8 rows sampled from the base mip level, up to 256 × 160 pixels with the source dimensions recorded. Floating-point colors are clamped to 0–1. Single-channel data and depth appear in grayscale. Readback skips unsupported surfaces and images larger than 64 MiB. Use `gpu.read_texture` or `gpu.capture` for full-resolution pixels.
+
+The viewer keeps the latest 32 frames, up to 192 commands per frame, 224 bytes of text per command, the latest 64 decoded images and 4,096 live resources. The status bar reports dropped records, malformed lines and evictions. Dropped resource records can make memory totals incomplete. The viewer resets when the file is truncated.
+
+The trace goes to stderr and includes named shader bindings, dispatch sizes, draw arguments, texture handles and sizes, attachment formats, pass boundaries and upload bytes. Format numbers are native to the backend. The summary counts explicit passes. For example, the second frame of `test/gpu/advanced` includes a depth-only pass, a clear of two color targets and a clipped draw.
+
+For a smaller region in any build, call `gpu.inspect_begin(&mut dev)` before recording and `let stats = gpu.inspect_end(&mut dev)` after the last command of interest. The returned counters are `passes`, `draws`, `dispatches`, `bindings` and `uploaded_bytes`.
 
 With `GYR_GPU_RESOURCES=1` and `--gpu-debug`, stderr also records public buffer, texture and sampler ownership events by device and handle across frames. Sizes describe buffer storage and logical texture payloads including mip levels. Samplers report zero. The dashboard shows live and peak bytes since the start of the log, and charts the last 256 ownership changes. Releasing or retiring a resource removes it from the live total. The resource view reflects the last record read, even when viewing an earlier frame. Internal allocations, driver padding and the delay from retirement to physical reclamation are excluded.
 

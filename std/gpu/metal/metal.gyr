@@ -658,6 +658,7 @@ pub fn generate_mipmaps(d: &mut Device, t: &Tex) {
     let blit = msg(cmd, sel("blitCommandEncoder\0"))
     let _ = msg1(blit, sel("generateMipmapsForTexture:\0"), t.image as usize)
     let _ = msg(blit, sel("endEncoding\0"))
+    if d.trace.visual { flush(d) }
 }
 
 pub fn texture_write(d: &mut Device, t: &Tex, src: usize, n: u64) {
@@ -1239,6 +1240,7 @@ pub fn dispatch(d: &mut Device, p: &mut Prog, stage: u32, gx: u32, gy: u32, gz: 
         return
     }
     begin(d)
+    if d.trace.visual && (d.enc != 0 || d.upload_enc != 0) { flush(d) }
     end_pass(d)
     let cmd = d.frames[d.cur].cmd
     var enc: usize = 0
@@ -1261,6 +1263,7 @@ pub fn dispatch(d: &mut Device, p: &mut Prog, stage: u32, gx: u32, gy: u32, gz: 
     let threads = MTLSize { width: p.wg_x[s] as u64, height: p.wg_y[s] as u64, depth: p.wg_z[s] as u64 }
     let _ = objc.msg_dispatch(enc, sel("dispatchThreadgroups:threadsPerThreadgroup:\0"), groups, threads)
     let _ = msg(enc, sel("endEncoding\0"))
+    if d.trace.visual { preview_compute(d, p) }
 }
 
 fn pass_formats(d: &Device) -> (u32, [u32; 4]) {
@@ -1292,6 +1295,8 @@ pub fn save_pass(d: &Device) -> PassState {
 }
 
 pub fn restore_pass(d: &mut Device, s: PassState) {
+    // When no draw was encoded the pass can still have cleared its targets.
+    if d.trace.visual && d.enc != 0 { preview_draw(d) }
     target_window(d)
     d.clear = s.clear
     d.vp = s.vp
@@ -1320,7 +1325,9 @@ fn ensure_pass(d: &mut Device) -> bool {
         }
     }
     begin(d)
-    if d.upload_enc != 0 { end_pass(d) }
+    if d.upload_enc != 0 {
+        if d.trace.visual { flush(d) } else { end_pass(d) }
+    }
     d.enc != 0 || begin_pass(d)
 }
 
@@ -1343,6 +1350,7 @@ pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vert
         set_all(enc, p, 2)
     }
     let _ = msg4(enc, sel("drawPrimitives:vertexStart:vertexCount:instanceCount:\0"), topology as usize, 0, vertices as usize, instances as usize)
+    if d.trace.visual { preview_draw(d) }
 }
 
 pub fn draw_indexed(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, count: u32, first: u32, base: u32, topology: u32, blend: u32, depth: u32, cull: u32, b: &Buf) {
@@ -1364,6 +1372,7 @@ pub fn draw_indexed(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u
         set_all(enc, p, 2)
     }
     let _ = objc.msg_draw_indexed(enc, sel("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:\0"), topology as usize, count as usize, 1, b.buffer as usize, 4 * first as usize, instances as usize, base as usize, 0)
+    if d.trace.visual { preview_draw(d) }
 }
 
 // Ensures an MSAA colour texture for attachment idx matching (fmt, w, h, samples).
@@ -1574,6 +1583,10 @@ fn end_submit(d: &mut Device, present: bool) -> bool {
         d.depth_only = false
         d.custom_depth = 0
         if begin_pass(d) {
+            if d.trace.visual {
+                inspect.clear(&mut d.trace)
+                preview_draw(d)
+            }
             end_pass(d)
         }
         d.ntgts = saved_ntgts

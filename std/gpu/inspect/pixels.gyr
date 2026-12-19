@@ -1,0 +1,105 @@
+// Optional synchronous capture. Rows travel with the commands in the same
+// trace, so opening a capture never requires resolving external paths.
+use fmt.sink
+use hal.host
+use os.stdio
+
+pub const MAX_BYTES: u64 = 67108864
+const MAX_WIDTH: u32 = 256
+const MAX_HEIGHT: u32 = 160
+
+pub fn time(ns: u64) {
+    var e = stdio.stderr()
+    let _ = sink.print(&mut e, "gpu: time ns={}\n", ns)
+}
+
+// Native VkFormat and MTLPixelFormat values for Gyr textures, plus the
+// BGRA and sRGB variants used by drawables.
+pub fn bytes_per_pixel(format: u32) -> u32 {
+    match format {
+        9 | 10 => 1,
+        25 | 76 => 2,
+        37 | 43 | 44 | 50 | 53 | 55 | 70 | 80 | 81 | 98 | 100 | 126 | 252 => 4,
+        97 | 115 => 8,
+        109 | 125 => 16,
+        _ => 0,
+    }
+}
+
+// Saturate positive binary16/32 to the display range, rounding once.
+// Negative values, NaNs and subnormals display as black.
+fn normalized(bits: u32, fraction: u32, bias: u32) -> u8 {
+    let exponent = bits >> fraction
+    let one: u32 = 1 << fraction
+    let mantissa = bits & (one - 1)
+    if exponent > bias * 2 + 1 || (exponent == bias * 2 + 1 && mantissa != 0) { return 0 }
+    if exponent >= bias { return 255 }
+    if exponent + 8 < bias { return 0 }
+    let shift = fraction + bias - exponent
+    ((((one + mantissa) as u64 * 255) + ((1 as u64) << (shift - 1))) >> shift) as u8
+}
+
+fn half(addr: usize) -> u8 {
+    normalized(host.mem_u8(addr) as u32 | ((host.mem_u8(addr + 1) as u32) << 8), 10, 15)
+}
+
+fn pixel(addr: usize, format: u32) -> (u8, u8, u8, u8) {
+    match format {
+        37 | 43 | 70 => (host.mem_u8(addr), host.mem_u8(addr + 1), host.mem_u8(addr + 2), host.mem_u8(addr + 3)),
+        44 | 50 | 80 | 81 => (host.mem_u8(addr + 2), host.mem_u8(addr + 1), host.mem_u8(addr), host.mem_u8(addr + 3)),
+        97 | 115 => (half(addr), half(addr + 2), half(addr + 4), half(addr + 6)),
+        109 | 125 => (normalized(host.mem_u32(addr), 23, 127), normalized(host.mem_u32(addr + 4), 23, 127), normalized(host.mem_u32(addr + 8), 23, 127), normalized(host.mem_u32(addr + 12), 23, 127)),
+        _ => {
+            let v = match format {
+                9 | 10 => host.mem_u8(addr),
+                25 | 76 => half(addr),
+                53 | 98 => host.mem_u32(addr).min(255) as u8,
+                _ => normalized(host.mem_u32(addr), 23, 127),
+            }
+            (v, v, v, 255)
+        }
+    }
+}
+
+fn hex_byte(row: &mut [u8], i: usize, v: u8) {
+    let digits = "0123456789abcdef"
+    row[i] = digits[(v >> 4) as usize]
+    row[i + 1] = digits[(v & 15) as usize]
+}
+
+// Sample texel centers, keeping aspect ratio and never upscaling here.
+// The caller owns a tightly packed, readable mapping for the entire call.
+pub fn pixels(role: &[u8], image: u64, width: u32, height: u32, format: u32, addr: usize, bytes: u64) {
+    let stride = bytes_per_pixel(format)
+    if addr == 0 || width == 0 || height == 0 || stride == 0 || bytes > MAX_BYTES { return }
+    if width as u64 * height as u64 > bytes / stride as u64 { return }
+    var w = width.min(MAX_WIDTH)
+    var h = height.min(MAX_HEIGHT)
+    if w * height > h * width {
+        w = ((h * width + height / 2) / height).max(1)
+    } else {
+        h = ((w * height + width / 2) / width).max(1)
+    }
+    var e = stdio.stderr()
+    let _ = stdio.write(&mut e, "gpu: preview role=")
+    let _ = stdio.write(&mut e, role)
+    let _ = sink.print(&mut e, " image={} width={} height={} w={} h={}\n", image, width, height, w, h)
+    var row: [u8; 2059] = undefined
+    let prefix = "gpu: rgba "
+    for i in 0..prefix.len() { row[i] = prefix[i] }
+    let end = prefix.len() + w as usize * 8
+    row[end] = 10
+    for y in 0..h {
+        let sy = ((2 * y + 1) as u64 * height as u64 / (2 * h) as u64) as usize
+        for x in 0..w {
+            let sx = ((2 * x + 1) as u64 * width as u64 / (2 * w) as u64) as usize
+            let (r, g, b, a) = pixel(addr + (sy * width as usize + sx) * stride as usize, format)
+            let i = prefix.len() + x as usize * 8
+            hex_byte(&mut row, i, r)
+            hex_byte(&mut row, i + 2, g)
+            hex_byte(&mut row, i + 4, b)
+            hex_byte(&mut row, i + 6, a)
+        }
+        if !stdio.write(&mut e, &row[0..end + 1]) { return }
+    }
+}

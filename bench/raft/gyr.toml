@@ -1,0 +1,12 @@
+[project]
+name = "raft_bench"
+
+[target]
+host = "native"
+opt = "speed"
+
+[memory]
+data = "256 MB"
+
+[deps]
+raft = { path = "../../lib/raft" }

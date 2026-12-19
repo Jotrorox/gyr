@@ -1,0 +1,118 @@
+Windows 11 window and offscreen GPU verification, 2026-12-19
+
+Environment
+  Parallels Desktop 27.1.0 (58756), Windows 11 ARM64 build 10.0.26300.10251
+  Gyr windows-x86_64 PE executables running under Windows x64 emulation
+  Parallels Display Adapter (WDDM), driver 20.18.2710.58756
+
+The system Vulkan loader reported "vkCreateInstance: Found no drivers!".
+The successful runs used software Vulkan, including a Win32 swapchain.
+Physical Windows GPU drivers, clipboard and manual input were not tested.
+
+Reproduction
+  Build on macOS, then copy binaries to a temporary directory in the guest.
+  Substitute each input below for INPUT and a local executable name for OUT.
+
+    build/gyr build --host windows-x86_64 --shader-engine spirv --gpu-debug INPUT -o OUT.exe
+
+  Use cpu_lanes instead of spirv for the CPU comparison. Build the inspector
+  without --gpu-debug. Copy just vulkan-1.dll, vk_swiftshader.dll and
+  vk_swiftshader_icd.json from the win64 Chrome for Testing headless archive
+  into the same directory. The archive used here was
+  https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/win64/chrome-headless-shell-win64.zip
+
+  In a PowerShell process in that directory, select the local driver.
+
+    $env:VK_DRIVER_FILES = "$PWD\vk_swiftshader_icd.json"
+    $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
+
+  Execute the tests, capturing stdout and stderr separately.
+  The original run used prlctl exec and a temporary directory, removed
+  before graceful guest shutdown. No driver installation was needed.
+
+Device probe (std/gpu/info/main.gyr)
+  backend: Vulkan (spirv)
+  device: SwiftShader Device (Subzero)
+  vendor: 6880 device: 49374 driver: 20971520
+  device-local heaps: 2147483648 bytes
+  max storage buffer range: 1073741824 bytes
+  max 2D texture dimension: 16384
+  max workgroup invocations: 256
+  color targets: 4
+  sample counts: 1 4
+  timestamps: yes
+  texture formats: U8x4 R8 F32 F32x4 F16 F16x4 U32 Depth32F
+
+Results
+  test/gpu/lanes (cpu_lanes and spirv)   166 lines per engine passed
+  test/gpu/draw                           41 lines passed
+  test/gpu/advanced                        9 lines passed
+  test/canvas/check                        6 lines matched
+  test/game/check                         24 lines matched
+  test/gui/check                          90 lines matched
+  test/gfx/dump                          125 lines matched
+  examples/workspace --headless          workspace interactions passed
+  examples/workspace --smoke             workspace smoke passed
+  test/gpu/diagnostics.gyr               rejected invalid attachments and MSAA
+  test/gpu/bad_index.gyr                 expected assert, exit 135
+
+  All other processes above exited 0. The Vulkan runs including reload
+  and inspection passed again after rebuilding with per-device shader
+  cleanup. The CPU lanes and glyph dump results are from the first run.
+
+  GPU comparisons used
+    awk -f test/gpu/compare.awk test/gpu/expected/NAME.txt NAME.out
+  Canvas, game and GUI used byte comparisons against test/NAME/expected/check.txt.
+  The glyph dump including the exit marker matched test/gfx/dump/src/main.native.expected.
+  The standalone test/gfx/render fixture requires Objective-C and QuartzCore,
+  so this run used the offscreen graphics exercised by canvas, game and GUI.
+
+Window presentation
+  Run the workspace binary in the Windows desktop session using
+  prlctl exec "Windows 11" --current-user with the driver variables above.
+
+    $env:GYR_GPU_FRAME = 'all'
+    .\workspace.exe --smoke
+
+  The application opened a Win32 window, presented three frames and closed
+  with "workspace smoke passed" and exit 0. Both runs emitted the same
+  counts. Each frame used one draw and six bindings. The uploads were
+  15567, 13630 and 195 bytes. This checks the native window loop and the
+  workspace's assertions. The application does not compare displayed pixels.
+
+Reload and inspection
+  Build test/gpu/reload/src/main.gyr as app.exe. Prepare paint.gsh, original.gsh,
+  renamed.gsh, incompatible.gsh and damaged.gsh with the edits in test/gpu/reload.sh,
+  using check --host windows-x86_64 --shader-engine spirv --emit-shaders .
+  Build lib/gpu_inspector as inspector.exe. From the guest test directory run
+
+    $env:GYR_GPU_FRAME = 'all'
+    $env:GYR_GPU_RESOURCES = '1'
+    cmd.exe /c '.\app.exe >app.out 2>app.err'
+    Remove-Item Env:GYR_GPU_FRAME, Env:GYR_GPU_RESOURCES
+    .\inspector.exe app.err --headless frame.png
+
+  Both exited 0. The compute result and red/green channels in app.out were
+    17 255 0
+    32 0 255
+    32 0 255
+    17 255 0
+  The trace had four frame headers and four matching ends, plus messages
+  for a stale handle, two changed interfaces and a damaged shader.
+  The inspector produced a 1240 by 780 RGB PNG. Visual review confirmed
+  frame four's binding, dispatch, target, pass, draw and end, with eight
+  peak resource bytes and zero live after release.
+
+Failures investigated
+  Initial SwiftShader draw and advanced runs terminated with 0xC0000005.
+  Vulkan now omits absent descriptors when building a set. SPIR-V now loads
+  storage images with the declared image type, requests the extended-format
+  capability for R8/R16F and uses storage descriptors. The final SwiftShader
+  results above include these fixes. The draw fixture's peek, peek8 and
+  store SPIR-V modules and the new storage_image fixture also passed
+  spirv-val --target-env vulkan1.2 on the host.
+
+  An additional trial with Mesa 26.3.2 MSVC Lavapipe for x64 under Windows
+  emulation was inconclusive. The probe worked, but rendering encountered
+  illegal instructions and a timeout, and lanes differed from its golden.
+  That driver was not used for the passing results or retested after all fixes.

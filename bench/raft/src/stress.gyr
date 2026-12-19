@@ -1,0 +1,254 @@
+use os.clock
+use raft
+use raft.wire
+use std.bytes
+use std.fmt
+
+struct Observed {
+    term: u64,
+    command: u64,
+    sum: u64,
+    config: raft.Config,
+}
+
+struct History {
+    commits: [Observed; >..],
+    leaders: [usize; >..],
+    terms: [u64; 4],
+    applied: [u64; 4],
+    elections: usize,
+    changes: usize,
+    last_leader: usize,
+    snapshots: usize,
+    transitions: usize,
+}
+
+// Re-read the retained prefix before compaction or after healing, in
+// case a later append rewrote an already applied entry.
+fn audit(h: &History, n: &raft.Node) {
+    let base = if let Some(s) = raft.snapshot(n) { s.index } else { 0 }
+    for i in base..raft.committed(n) {
+        let e = raft.entry(n, i + 1).unwrap()
+        let expected = h.commits[i as usize]
+        assert(e.term == expected.term && e.noop == (expected.command == 0 && expected.config.voters == 0))
+        assert(e.config.voters == expected.config.voters && e.config.outgoing == expected.config.outgoing)
+        if e.noop || e.config.voters != 0 {
+            assert(e.data.len() == 0)
+        } else {
+            assert(e.data.len() == 8 && bytes.get_u64le(e.data, 0) == expected.command)
+        }
+    }
+}
+
+// Each command is a unique nonzero increment. Keep the first committed
+// value at every index for comparison across compactions and restarts.
+fn check(h: &mut History, n: &raft.Node, id: usize) {
+    let term = raft.term(n)
+    let commit = raft.committed(n)
+    assert(term >= h.terms[id] && commit >= h.applied[id] && commit <= raft.last_index(n))
+    h.terms[id] = term
+    if raft.role(n) == raft.Role.Leader {
+        assert(raft.leader(n) == id)
+        while h.leaders.len() <= term as usize { h.leaders.push(0) }
+        if h.leaders[term as usize] == 0 {
+            h.leaders[term as usize] = id
+            h.elections += 1
+            if h.last_leader != 0 && h.last_leader != id { h.changes += 1 }
+            h.last_leader = id
+        }
+        assert(h.leaders[term as usize] == id)
+    }
+    if let Some(s) = raft.snapshot(n) {
+        let expected = h.commits[s.index as usize - 1]
+        assert(s.term == expected.term && s.data.len() == 8 && bytes.get_u64le(s.data, 0) == expected.sum)
+        if s.index > h.applied[id] {
+            h.applied[id] = s.index
+            h.snapshots += 1
+        }
+    }
+    while h.applied[id] < commit {
+        let i = h.applied[id] as usize
+        let e = raft.entry(n, h.applied[id] + 1).unwrap()
+        let internal = e.noop || e.config.voters != 0
+        let command = if internal { 0 } else { bytes.get_u64le(e.data, 0) }
+        assert((internal && e.data.len() == 0) || (!internal && command > 0 && e.data.len() == 8))
+        if i == h.commits.len() {
+            let prev: u64 = if i == 0 { 0 } else { h.commits[i - 1].sum }
+            if e.config.voters != 0 && e.config.outgoing == 0 { h.transitions += 1 }
+            h.commits.push(Observed { term: e.term, command: command, sum: prev +% command, config: e.config })
+        }
+        assert(h.commits[i].term == e.term && h.commits[i].command == command)
+        assert(e.config.voters == h.commits[i].config.voters && e.config.outgoing == h.commits[i].config.outgoing)
+        h.applied[id] += 1
+    }
+}
+
+struct Packet {
+    sender: usize,
+    to: usize,
+    reply: bool,
+    len: usize,
+    data: [u8; 96],
+}
+
+const EMPTY: Packet = Packet { sender: 0, to: 0, reply: false, len: 0, data: [0; 96] }
+
+struct Network {
+    queue: [Packet; 32],
+    seed: u64,
+    isolated: usize,
+    proposals: u64,
+    dynamic: bool,
+}
+
+fn random(net: &mut Network) -> usize {
+    net.seed = net.seed *% 6364136223846793005 +% 1
+    (net.seed >> 32) as usize
+}
+
+// Randomly overwrite an in-flight packet. Delivery can also leave a
+// packet in its slot, producing duplicates and out-of-order replies.
+fn enqueue(net: &mut Network, p: Packet) {
+    if net.isolated == p.sender || net.isolated == p.to { return }
+    let i = random(net) % 32
+    net.queue[i] = p
+}
+
+fn step(net: &mut Network, h: &mut History, n: &mut raft.Node) {
+    raft.tick(n).unwrap()
+    if net.dynamic && raft.role(n) == raft.Role.Leader && random(net) % 32 == 0 {
+        let mask = (random(net) % 7 + 1) as u32
+        if mask != raft.config(n).voters {
+            if let Err(e) = raft.reconfigure(n, mask) { assert(e == raft.Error.Busy || e == raft.Error.Lagging) }
+        }
+    }
+    if raft.role(n) == raft.Role.Leader && !raft.changing(n) && random(net) % 5 == 0 {
+        net.proposals += 1
+        var data: [u8; 8] = [0; 8]
+        bytes.set_u64le(&mut data, 0, net.proposals)
+        _ = raft.propose(n, &data).unwrap()
+    }
+    if net.dynamic { check(h, n, raft.id(n)) }
+    let base = if let Some(s) = raft.snapshot(n) { s.index } else { 0 }
+    let commit = raft.committed(n)
+    if commit - base >= 12 {
+        audit(h, n)
+        var image: [u8; 8] = [0; 8]
+        bytes.set_u64le(&mut image, 0, h.commits[commit as usize - 1].sum)
+        raft.compact(n, commit, &image).unwrap()
+    }
+    while let Some(r) = raft.poll(n) {
+        var p = EMPTY
+        p.sender = r.sender
+        p.to = r.target
+        p.len = wire.encode_request(&r, &mut p.data).unwrap()
+        enqueue(net, p)
+    }
+}
+
+fn accept(net: &mut Network, h: &mut History, n: &mut raft.Node, p: &Packet) {
+    let frame = &p.data[0..p.len]
+    if p.reply {
+        raft.respond(n, wire.decode_reply(frame).unwrap()).unwrap()
+    } else {
+        let request = wire.decode_request(frame).unwrap()
+        let reply = raft.receive(n, &request).unwrap()
+        var out = EMPTY
+        out.reply = true
+        out.sender = reply.sender
+        out.to = reply.target
+        out.len = wire.encode_reply(&reply, &mut out.data).unwrap()
+        enqueue(net, out)
+    }
+    check(h, n, p.to)
+}
+
+fn recover(n: &mut raft.Node, h: &mut History, id: usize, seed: u64, saved: &[u8]) {
+    if saved.len() == 0 {
+        raft.init(n, id, 3, seed).unwrap()
+    } else {
+        raft.restore(n, id, 3, seed, saved).unwrap()
+        assert(raft.term(n) == h.terms[id] && raft.committed(n) == h.applied[id])
+        // Replay the snapshot and every unpruned committed record.
+        h.applied[id] = 0
+        check(h, n, id)
+    }
+}
+
+fn epoch(net: &mut Network, h: &mut History, a_buf: &mut [u8; >..<], b_buf: &mut [u8; >..<], c_buf: &mut [u8; >..<], heal: bool) {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    recover(&mut a, h, 1, random(net) as u64, a_buf)
+    recover(&mut b, h, 2, random(net) as u64, b_buf)
+    recover(&mut c, h, 3, random(net) as u64, c_buf)
+    net.isolated = 0
+    for tick in 0..192 {
+        if tick == 48 { net.isolated = h.last_leader }
+        if tick == 144 { net.isolated = 0 }
+        step(net, h, &mut a)
+        step(net, h, &mut b)
+        step(net, h, &mut c)
+        for _ in 0..28 {
+            let i = random(net) % 32
+            let p = net.queue[i]
+            if random(net) % 4 != 0 { net.queue[i] = EMPTY }
+            if p.to == net.isolated || p.sender == net.isolated { continue }
+            match p.to {
+                1 => accept(net, h, &mut a, &p),
+                2 => accept(net, h, &mut b, &p),
+                3 => accept(net, h, &mut c, &p),
+                _ => {}
+            }
+        }
+        check(h, &a, 1)
+        check(h, &b, 2)
+        check(h, &c, 3)
+    }
+    if heal {
+        for _ in 0..100 {
+            raft.tick(&mut a).unwrap()
+            raft.tick(&mut b).unwrap()
+            raft.tick(&mut c).unwrap()
+            drain(&mut a, &mut b, &mut c, 2)
+            drain(&mut b, &mut a, &mut c, 1)
+            drain(&mut c, &mut a, &mut b, 1)
+            check(h, &a, 1)
+            check(h, &b, 2)
+            check(h, &c, 3)
+        }
+        assert(raft.leader(&a) != 0 && raft.leader(&a) == raft.leader(&b) && raft.leader(&b) == raft.leader(&c))
+        assert(raft.committed(&a) == raft.committed(&b) && raft.committed(&a) == raft.committed(&c))
+        assert(raft.term(&a) == raft.term(&b) && raft.term(&a) == raft.term(&c))
+        let committed = h.commits.len() as u64
+        assert(raft.committed(&a) == committed)
+        assert(raft.last_index(&a) == committed && raft.last_index(&b) == committed && raft.last_index(&c) == committed)
+        audit(h, &a)
+        audit(h, &b)
+        audit(h, &c)
+    }
+    raft.save(&a, a_buf).unwrap()
+    raft.save(&b, b_buf).unwrap()
+    raft.save(&c, c_buf).unwrap()
+}
+
+fn stress(epochs: usize, seed: u64, dynamic: bool) {
+    var net = Network { queue: [EMPTY; 32], seed: seed, isolated: 0, proposals: 0, dynamic: dynamic }
+    var h = History {
+        commits: [], leaders: [], terms: [0; 4], applied: [0; 4],
+        elections: 0, changes: 0, last_leader: 0, snapshots: 0, transitions: 0,
+    }
+    var a: [u8; >..<] = []
+    var b: [u8; >..<] = []
+    var c: [u8; >..<] = []
+    let start = clock.monotonic_ns()
+    for i in 1..epochs + 1 {
+        epoch(&mut net, &mut h, &mut a, &mut b, &mut c, i % 8 == 0 || i == epochs)
+    }
+    let elapsed = clock.monotonic_ns() - start
+    assert(h.elections > 0 && h.commits.len() > 0)
+    if epochs >= 32 { assert(h.changes > 0 && h.snapshots > 0 && h.commits.len() > epochs) }
+    if dynamic { fmt.println("{} completed voter changes", h.transitions) }
+    fmt.println("Seed {}, {} lossy ticks, {} cluster restarts in {} ms", seed, 192 * epochs, epochs - 1, elapsed / 1000000)
+    fmt.println("{} proposals, {} committed log entries, {} elections, {} leader changes, {} snapshot replays", net.proposals, h.commits.len(), h.elections, h.changes, h.snapshots)
+}

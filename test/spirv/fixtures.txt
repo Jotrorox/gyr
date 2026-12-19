@@ -13,5 +13,6 @@ ints.gyr run 1069 f8e0ac61 valid
 particles.gyr step 546 4ca55cdb valid
 particles.gyr corner 381 d419617f valid
 particles.gyr shade 80 8b698f43 valid
+storage_image.gyr mix_pixel 313 e71260f4 valid
 textured.gyr place 1819 13e16fd4 valid
 textured.gyr paint 360 d96da4d2 valid

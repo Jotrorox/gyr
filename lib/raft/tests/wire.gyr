@@ -1,0 +1,84 @@
+use raft
+use raft.wire
+use std.str
+
+fn wire_command(data: &[u8]) -> raft.Request {
+    raft.Request {
+        kind: raft.Kind.Command,
+        sender: raft.MEMBERS_MAX,
+        target: 1,
+        term: 0xA102030405060708,
+        index: 0x100000001,
+        log_term: 101,
+        commit: 77,
+        entry_term: 102,
+        voters: 0, outgoing: 0, data: data,
+    }
+}
+
+#[test]
+fn request_round_trip() {
+    var frame: [u8; 64] = [0; 64]
+    let r = wire_command(&[0xFF, 0, 42])
+    let n = wire.encode_request(&r, &mut frame).unwrap()
+    assert(n == wire.REQUEST_HEADER + 3)
+    assert(str.eq(&frame[0..4], "GRF2"))
+    assert(frame[8] == 0xA1 && frame[15] == 8 && frame[51] == 3)
+    let got = wire.decode_request(&frame[0..n]).unwrap()
+    assert(got.kind == r.kind && got.sender == r.sender && got.target == r.target)
+    assert(got.term == r.term && got.index == r.index && got.log_term == r.log_term)
+    assert(got.entry_term == r.entry_term && got.commit == r.commit && str.eq(got.data, r.data))
+}
+
+#[test]
+fn reject_bad_request() {
+    var frame: [u8; 64] = [0; 64]
+    var r = wire_command("abc")
+    let n = wire.encode_request(&r, &mut frame).unwrap()
+    for cut in 0..n {
+        assert(wire.decode_request(&frame[0..cut]).is_err())
+        assert(wire.encode_request(&r, &mut frame[0..cut]) == Err(wire.Error.ShortBuffer))
+    }
+    assert(wire.decode_request(&frame).is_err())
+    assert(wire.decode_reply(&frame[0..wire.REPLY_SIZE]).is_err())
+    let offsets: [usize; 7] = [3, 4, 5, 6, 7, 48, 51]
+    for i in offsets {
+        let saved = frame[i]
+        frame[i] = 255
+        assert(wire.decode_request(&frame[0..n]).is_err())
+        frame[i] = saved
+    }
+    r.sender = 257
+    assert(wire.encode_request(&r, &mut frame) == Err(wire.Error.Malformed))
+}
+
+#[test]
+fn reply_round_trip() {
+    var frame: [u8; 25] = [0; 25]
+    for k in [raft.Kind.Vote, raft.Kind.Heartbeat, raft.Kind.Command, raft.Kind.Noop, raft.Kind.Snapshot, raft.Kind.Config] {
+        for success in [true, false] {
+            let r = raft.Reply { kind: k, sender: 1, target: 2, term: 0x100000003, index: 0x300000001, success: success }
+            let n = wire.encode_reply(&r, &mut frame).unwrap()
+            assert(n == wire.REPLY_SIZE)
+            let got = wire.decode_reply(&frame[0..n]).unwrap()
+            assert(got.kind == k && got.sender == 1 && got.target == 2)
+            assert(got.term == r.term && got.index == r.index && got.success == success)
+            assert(wire.encode_reply(&r, &mut frame[0..n - 1]) == Err(wire.Error.ShortBuffer))
+        }
+    }
+    for cut in 0..wire.REPLY_SIZE { assert(wire.decode_reply(&frame[0..cut]).is_err()) }
+    assert(wire.decode_reply(&frame).is_err())
+    frame[4] = 3
+    assert(wire.decode_reply(&frame[0..wire.REPLY_SIZE]).is_err())
+}
+
+#[test]
+fn empty_request_payload() {
+    var frame: [u8; wire.REQUEST_HEADER] = [0; wire.REQUEST_HEADER]
+    var r = wire_command("")
+    r.kind = raft.Kind.Heartbeat
+    r.entry_term = 0
+    assert(wire.encode_request(&r, &mut frame).unwrap() == frame.len())
+    let got = wire.decode_request(&frame).unwrap()
+    assert(got.kind == raft.Kind.Heartbeat && got.data.len() == 0)
+}

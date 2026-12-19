@@ -393,6 +393,7 @@ struct program {
 	/* gyr prof --gpu (docs/gpu.md §7): hal.host.prof_gpu() is true, and
 	 * std.gpu writes each frame's timestamps on stderr */
 	uint8_t prof_gpu;
+	uint8_t gpu_debug;  /* host.gpu_debug(): --gpu-debug */
 	/* The core blocks of the root module (docs/cores.md §1), by core
 	 * number, set by cores_check(): each one's function (N_FN, op
 	 * TOK_KW_CORE) is the entry of a program of its own. */

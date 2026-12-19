@@ -27,6 +27,10 @@
 // drained when the frame is committed.
 
 use hal.host
+use gpu.inspect
+use gpu.hot
+use gpu.caps as gpu_caps
+use gpu.caps.{Capabilities}
 use os.stdio
 use fmt.sink
 use gpu.objc
@@ -110,6 +114,7 @@ pub struct Frame {
 }
 
 pub affine struct Device {
+    pub trace: inspect.Trace,
     dev: usize,
     queue: usize,
     layer: usize,        // the CAMetalLayer, 0 for a device with no window
@@ -120,11 +125,13 @@ pub affine struct Device {
     cur: usize,
     recording: bool,
     pool: usize,         // the frame's autorelease pool
+    upload_enc: usize,   // shared by consecutive buffer-to-texture blits
     enc: usize,          // the render encoder open, 0 none
     drawable: usize,     // this frame's drawable, 0 before its first draw
     cleared: bool,       // this frame's drawable was cleared
     frame_no: u64,
-    nprogs: u8,
+    generations: [u64; 256],
+    nprogs: u32,
     pass_mark: u8,
     prof: bool,
     ts_ok: bool,         // the GPU samples timestamps at stage boundaries
@@ -199,6 +206,7 @@ pub struct Stage {
 }
 
 pub struct Prog {
+    revision: hot.Revision,
     lib: usize,
     fns: [usize; 8],
     kinds: [u8; 8],
@@ -274,6 +282,7 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         return Err(Error.NoDevice)
     }
     var d = Device {
+        trace: inspect.new(),
         dev: dev,
         queue: queue,
         layer: surface as usize,
@@ -285,9 +294,11 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         recording: false,
         pool: 0,
         enc: 0,
+        upload_enc: 0,
         drawable: 0,
         cleared: false,
         frame_no: 0,
+        generations: [0; 256],
         nprogs: 0,
         pass_mark: 0xFF,
         prof: prof,
@@ -406,6 +417,9 @@ fn timestamp_set(dev: usize) -> usize {
 
 pub fn close(d: Device) {
     var d = d
+    // Discard pending recordings. A command buffer that was never
+    // committed cannot complete, even if earlier flushes are in flight.
+    if d.recording { end_pass(&mut d) }
     // the frames in flight first
     for k in 0..FRAMES {
         let f = &mut d.frames[k]
@@ -415,7 +429,7 @@ pub fn close(d: Device) {
         }
         f.nearly = 0
         if f.cmd != 0 {
-            let _ = msg(f.cmd, sel("waitUntilCompleted\0"))
+            if f.submitted { let _ = msg(f.cmd, sel("waitUntilCompleted\0")) }
             objc.release(f.cmd)
             f.cmd = 0
         }
@@ -574,6 +588,10 @@ pub fn read(b: &Buf, off: u64, dst: usize, n: u64) {
     let _ = memcpy(dst, b.addr + off as usize, n as usize)
 }
 
+pub fn retire_buffer(d: &mut Device, b: Buf) { buffer_free_on(device_handle(d), b) }
+pub fn retire_texture(d: &mut Device, t: Tex) { texture_free_on(device_handle(d), t) }
+pub fn retire_sampler(d: &mut Device, s: u64) { sampler_free_on(device_handle(d), s) }
+
 // ---- textures and samplers -------------------------------------------------------------
 
 // std.gpu names a texture's format by its VkFormat (gpu.vulkan's): the
@@ -640,6 +658,7 @@ pub fn generate_mipmaps(d: &mut Device, t: &Tex) {
     let blit = msg(cmd, sel("blitCommandEncoder\0"))
     let _ = msg1(blit, sel("generateMipmapsForTexture:\0"), t.image as usize)
     let _ = msg(blit, sel("endEncoding\0"))
+    if d.trace.visual { flush(d) }
 }
 
 pub fn texture_write(d: &mut Device, t: &Tex, src: usize, n: u64) {
@@ -656,6 +675,24 @@ pub fn texture_write_region(d: &mut Device, t: &Tex, x: u32, y: u32, w: u32, h: 
     let _ = n
     let r = MTLRegion { origin: MTLOrigin { x: x as u64, y: y as u64, z: 0 }, size: MTLSize { width: w as u64, height: h as u64, depth: 1 } }
     let _ = objc.msg_replace(t.image as usize, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:\0"), r, 0, src, (w * t.texel) as usize)
+}
+
+// Metal command buffers retain their resources through completion.
+// A blit from the frame's ring orders the copy relative to draws and
+// compute work, including earlier frames still reading the same texels.
+pub fn upload_region(d: &mut Device, t: &Tex, x: u32, y: u32, w: u32, h: u32, src: usize, n: u64) {
+    assert(t.format != PIXEL_DEPTH32F_U32)
+    let off = stage_bytes(d, src, n)
+    if d.upload_enc == 0 {
+        end_pass(d)
+        d.upload_enc = msg(d.frames[d.cur].cmd, sel("blitCommandEncoder\0"))
+        if d.upload_enc == 0 { fail(-4) }
+    }
+    let f = &d.frames[d.cur]
+    let row = (w * t.texel) as usize
+    let size = MTLSize { width: w as u64, height: h as u64, depth: 1 }
+    let origin = MTLOrigin { x: x as u64, y: y as u64, z: 0 }
+    let _ = objc.msg_upload(d.upload_enc, sel("copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:\0"), f.ring, off as usize, row, n as usize, size, t.image as usize, 0, 0, origin)
 }
 
 // The texels into dst, rows from the top: directly via getBytes for shared
@@ -701,7 +738,7 @@ fn clear_targets(d: &mut Device) {
 // Draws render into t from here on (std.gpu's target, docs/gpu.md §10.8),
 // retained while it is the target; u32 and depth textures are refused.
 pub fn target(d: &mut Device, t: &Tex) -> bool {
-    if t.format == PIXEL_R32UINT || t.format == PIXEL_DEPTH32F_U32 {
+    if !color_format(t) {
         return false
     }
     end_pass(d)
@@ -721,8 +758,13 @@ pub fn target_add(d: &mut Device, t: &Tex) -> bool {
     if d.ntgts == 0 || d.ntgts as usize >= MAX_MRT {
         return false
     }
-    if t.format == PIXEL_R32UINT || t.format == PIXEL_DEPTH32F_U32 {
+    if !color_format(t) {
         return false
+    }
+    if host.gpu_debug() {
+        for i in 0..d.ntgts {
+            if d.tgts[i as usize] as u64 == t.image { return false }
+        }
     }
     if t.width != d.tgt_w || t.height != d.tgt_h {
         return false
@@ -774,13 +816,55 @@ pub fn target_depth_reset(d: &mut Device) {
     d.depth_only = false
 }
 
+pub fn adapters(d: &Device) -> Result<gpu_caps.Adapters, Error> {
+    Ok(gpu_caps.single(&capabilities(d)))
+}
+
+pub fn capabilities(d: &Device) -> Capabilities {
+    var c = gpu_caps.empty()
+    let pool = objc.pool()
+    let ptr = msg(msg(d.dev, sel("name\0")), sel("UTF8String\0"))
+    if ptr != 0 {
+        for i in 0..255 {
+            let b = host.mem_u8(ptr + i as usize)
+            if b == 0 { break }
+            c.name[i as usize] = b
+        }
+    }
+    c.memory_bytes = msg(d.dev, sel("recommendedMaxWorkingSetSize\0")) as u64
+    c.max_buffer_bytes = msg(d.dev, sel("maxBufferLength\0")) as u64
+    c.max_color_targets = MAX_MRT as u32
+    c.sample_counts = 1
+    if supports_samples(d, 2) { c.sample_counts |= 2 }
+    if supports_samples(d, 4) { c.sample_counts |= 4 }
+    c.timestamps = timestamp_set(d.dev) != 0
+    objc.drain(pool)
+    c
+}
+
+// Probe with the exact usage and storage mode of a Gyr texture.
+pub fn supports_format(d: &Device, format: u32, texel: u32) -> bool {
+    let pool = objc.pool()
+    let supported = match texture(d, 1, 1, format, texel) {
+        Ok(t) => {
+            objc.release(t.image as usize)
+            true
+        }
+        Err(_) => false,
+    }
+    objc.drain(pool)
+    supported
+}
+
+pub fn supports_samples(d: &Device, samples: u32) -> bool {
+    samples == 1 || ((samples == 2 || samples == 4) && objc.yes(objc.msg1_bool(d.dev, sel("supportsTextureSampleCount:\0"), samples as usize)))
+}
+
+pub fn color_format(t: &Tex) -> bool { t.format != PIXEL_R32UINT && !depth_format(t) }
+pub fn depth_format(t: &Tex) -> bool { t.format == PIXEL_DEPTH32F_U32 }
+
 pub fn msaa(d: &mut Device, samples: u32) -> bool {
-    if samples != 1 && samples != 2 && samples != 4 {
-        return false
-    }
-    if samples > 1 && !objc.yes(objc.msg1_bool(d.dev, sel("supportsTextureSampleCount:\0"), samples as usize)) {
-        return false
-    }
+    if !supports_samples(d, samples) { return false }
     if d.samples != samples {
         end_pass(d)
         d.samples = samples
@@ -866,7 +950,8 @@ pub fn prog_load(d: &mut Device, src: &[u8], names: &[u8], stages: &[Stage], bki
         offs: [0; 16],
         lens: [0; 16],
         push_data: [0; 4096],
-        mark: 1 + 8 * (d.nprogs % 31),
+        revision: hot.initial(d.nprogs),
+        mark: 1 + 8 * (d.nprogs % 31) as u8,
     }
     d.nprogs += 1
     for i in 0..bkinds.len() {
@@ -878,6 +963,7 @@ pub fn prog_load(d: &mut Device, src: &[u8], names: &[u8], stages: &[Stage], bki
         let f = msg1(lib, sel("newFunctionWithName:\0"), name)
         objc.release(name)
         if f == 0 {
+            free_program(d, &p)
             return Err(Error.Pipeline)
         }
         p.fns[s] = f
@@ -893,6 +979,7 @@ pub fn prog_load(d: &mut Device, src: &[u8], names: &[u8], stages: &[Stage], bki
             p.pipes[s] = msg2(d.dev, sel("newComputePipelineStateWithFunction:error:\0"), f, host.addr_of(&e2))
             if p.pipes[s] == 0 {
                 say(msg(e2, sel("localizedDescription\0")))
+                free_program(d, &p)
                 return Err(Error.Pipeline)
             }
             let total = wx * wy * wz
@@ -900,6 +987,7 @@ pub fn prog_load(d: &mut Device, src: &[u8], names: &[u8], stages: &[Stage], bki
             if most < total {
                 var e = stdio.stderr()
                 let _ = sink.print(&mut e, "gyr: gpu.metal: stage {} has a workgroup of {}, and this device runs at most {} threads a threadgroup of it\n", s, total, most)
+                free_program(d, &p)
                 return Err(Error.Pipeline)
             }
         }
@@ -907,7 +995,34 @@ pub fn prog_load(d: &mut Device, src: &[u8], names: &[u8], stages: &[Stage], bki
     Ok(p)
 }
 
-pub fn prog_free(d: &Device, p: Prog) {
+// Only replace a program between frames. Shader handles can be copied,
+// so reject any subsequent draw from a copy of the retired generation.
+pub fn prog_reload(d: &mut Device, p: &Prog, path: &[u8], id: u64, names: &[u8], stages: &[Stage], kinds: &[u8], push: u32) -> Option<Prog> {
+    if d.recording || !hot.current(&p.revision, &d.generations) { return None }
+    var data: [u8; 65593] = undefined
+    let n = hot.read(path, ENGINE, id, stages.len(), &p.revision, &mut data)
+    if n == 0 { return None }
+    let count = d.nprogs
+    let candidate = prog_load(d, &data[hot.HEADER..hot.HEADER + n + 1], names, stages, kinds, push)
+    d.nprogs = count
+    var next = match candidate {
+        Ok(prog) => prog,
+        Err(_) => {
+            hot.warn("driver rejected shader, keeping previous version")
+            return None
+        }
+    }
+    next.mark = p.mark
+    let slot = p.revision.slot
+    d.generations[slot as usize] += 1
+    next.revision = hot.Revision { slot: slot, generation: d.generations[slot as usize], checksum: hot.word(&data, 20) }
+    free_program(d, p)
+    Some(next)
+}
+
+pub fn prog_free(d: &Device, p: Prog) { free_program(d, &p) }
+
+fn free_program(d: &Device, p: &Prog) {
     let _ = d
     for s in 0..p.nstages {
         objc.release(p.pipes[s as usize])
@@ -989,9 +1104,8 @@ fn gpipe(d: &Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32, 
 
 // ---- binding ---------------------------------------------------------------------------
 
-// A uniform's n bytes at src into the frame's ring, at an offset of its own.
-// Grows the ring on demand when a heavy frame exceeds its current capacity.
-pub fn bind_uniform(d: &mut Device, p: &mut Prog, slot: u32, src: usize, n: u64) {
+// Uniforms and texture blits use disjoint regions of the same frame ring.
+fn stage_bytes(d: &mut Device, src: usize, n: u64) -> u64 {
     begin(d)
     let f = &mut d.frames[d.cur]
     var off = (f.uoff + UBO_ALIGN - 1) / UBO_ALIGN * UBO_ALIGN
@@ -1015,7 +1129,12 @@ pub fn bind_uniform(d: &mut Device, p: &mut Prog, slot: u32, src: usize, n: u64)
     }
     let _ = memcpy(f.ring_addr + off as usize, src, n as usize)
     f.uoff = off + n
-    p.bufs[slot as usize] = f.ring
+    off
+}
+
+pub fn bind_uniform(d: &mut Device, p: &mut Prog, slot: u32, src: usize, n: u64) {
+    let off = stage_bytes(d, src, n)
+    p.bufs[slot as usize] = d.frames[d.cur].ring
     p.offs[slot as usize] = off
 }
 
@@ -1116,7 +1235,12 @@ fn first_sample(d: &mut Device) -> usize {
 // A dispatch: a compute encoder of its own (so that what one dispatch
 // writes, the next reads), sampled at its end.
 pub fn dispatch(d: &mut Device, p: &mut Prog, stage: u32, gx: u32, gy: u32, gz: u32) {
+    if !hot.current(&p.revision, &d.generations) {
+        hot.warn("stale shader handle, use the reloaded handle")
+        return
+    }
     begin(d)
+    if d.trace.visual && (d.enc != 0 || d.upload_enc != 0) { flush(d) }
     end_pass(d)
     let cmd = d.frames[d.cur].cmd
     var enc: usize = 0
@@ -1139,6 +1263,7 @@ pub fn dispatch(d: &mut Device, p: &mut Prog, stage: u32, gx: u32, gy: u32, gz: 
     let threads = MTLSize { width: p.wg_x[s] as u64, height: p.wg_y[s] as u64, depth: p.wg_z[s] as u64 }
     let _ = objc.msg_dispatch(enc, sel("dispatchThreadgroups:threadsPerThreadgroup:\0"), groups, threads)
     let _ = msg(enc, sel("endEncoding\0"))
+    if d.trace.visual { preview_compute(d, p) }
 }
 
 fn pass_formats(d: &Device) -> (u32, [u32; 4]) {
@@ -1151,11 +1276,67 @@ fn pass_formats(d: &Device) -> (u32, [u32; 4]) {
     }
 }
 
-pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vertices: u32, topology: u32, blend: u32, depth: u32, cull: u32) {
+// State scoped to an explicit render pass. Attachments are detached on
+// end, just like target_window, so they can be sampled immediately.
+pub struct PassState {
+    clear: MTLClearColor,
+    vp: [f32; 4],
+    vp_set: bool,
+    sc: [u32; 4],
+    sc_set: bool,
+    samples: u32,
+    keep: bool,
+}
+
+pub fn has_window(d: &Device) -> bool { d.layer != 0 }
+
+pub fn save_pass(d: &Device) -> PassState {
+    PassState { clear: d.clear, vp: d.vp, vp_set: d.vp_set, sc: d.sc, sc_set: d.sc_set, samples: d.samples, keep: d.keep }
+}
+
+pub fn restore_pass(d: &mut Device, s: PassState) {
+    // When no draw was encoded the pass can still have cleared its targets.
+    if d.trace.visual && d.enc != 0 { preview_draw(d) }
+    target_window(d)
+    d.clear = s.clear
+    d.vp = s.vp
+    d.vp_set = s.vp_set
+    d.sc = s.sc
+    d.sc_set = s.sc_set
+    d.samples = s.samples
+    d.keep = s.keep
+}
+
+pub fn start_pass(d: &mut Device) -> bool {
+    // An explicit clear also applies to a second pass on the same drawable.
+    if d.ntgts == 0 && !d.depth_only {
+        d.cleared = false
+    }
+    ensure_pass(d)
+}
+
+fn ensure_pass(d: &mut Device) -> bool {
+    if host.gpu_debug() && d.custom_depth != 0 && !d.depth_only {
+        let w = if d.ntgts > 0 { d.tgt_w } else { d.width }
+        let h = if d.ntgts > 0 { d.tgt_h } else { d.height }
+        if w != d.custom_depth_w || h != d.custom_depth_h {
+            stdio.err("gyr: gpu-debug: draw: color and depth dimensions must match\n")
+            assert(false)
+        }
+    }
     begin(d)
-    if d.enc == 0 && !begin_pass(d) {
+    if d.upload_enc != 0 {
+        if d.trace.visual { flush(d) } else { end_pass(d) }
+    }
+    d.enc != 0 || begin_pass(d)
+}
+
+pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vertices: u32, topology: u32, blend: u32, depth: u32, cull: u32) {
+    if !hot.current(&p.revision, &d.generations) {
+        hot.warn("stale shader handle, use the reloaded handle")
         return
     }
+    if !ensure_pass(d) { return }
     let (ncolors, fmts) = pass_formats(d)
     let pipe = gpipe(d, p, vs, fs, topology, blend, ncolors, &fmts, d.pass_samples)
     d.pass_mark = p.mark + vs as u8
@@ -1169,13 +1350,15 @@ pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vert
         set_all(enc, p, 2)
     }
     let _ = msg4(enc, sel("drawPrimitives:vertexStart:vertexCount:instanceCount:\0"), topology as usize, 0, vertices as usize, instances as usize)
+    if d.trace.visual { preview_draw(d) }
 }
 
 pub fn draw_indexed(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, count: u32, first: u32, base: u32, topology: u32, blend: u32, depth: u32, cull: u32, b: &Buf) {
-    begin(d)
-    if d.enc == 0 && !begin_pass(d) {
+    if !hot.current(&p.revision, &d.generations) {
+        hot.warn("stale shader handle, use the reloaded handle")
         return
     }
+    if !ensure_pass(d) { return }
     let (ncolors, fmts) = pass_formats(d)
     let pipe = gpipe(d, p, vs, fs, topology, blend, ncolors, &fmts, d.pass_samples)
     d.pass_mark = p.mark + vs as u8
@@ -1189,6 +1372,7 @@ pub fn draw_indexed(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u
         set_all(enc, p, 2)
     }
     let _ = objc.msg_draw_indexed(enc, sel("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:\0"), topology as usize, count as usize, 1, b.buffer as usize, 4 * first as usize, instances as usize, base as usize, 0)
+    if d.trace.visual { preview_draw(d) }
 }
 
 // Ensures an MSAA colour texture for attachment idx matching (fmt, w, h, samples).
@@ -1365,6 +1549,10 @@ fn begin_pass(d: &mut Device) -> bool {
 
 // Ends the render encoder open, its end sample marked with its last draw's stage.
 fn end_pass(d: &mut Device) {
+    if d.upload_enc != 0 {
+        let _ = msg(d.upload_enc, sel("endEncoding\0"))
+        d.upload_enc = 0
+    }
     if d.enc == 0 {
         return
     }
@@ -1395,6 +1583,10 @@ fn end_submit(d: &mut Device, present: bool) -> bool {
         d.depth_only = false
         d.custom_depth = 0
         if begin_pass(d) {
+            if d.trace.visual {
+                inspect.clear(&mut d.trace)
+                preview_draw(d)
+            }
             end_pass(d)
         }
         d.ntgts = saved_ntgts

@@ -1,0 +1,49 @@
+Fedora Linux GPU verification, 2026-12-19
+
+Environment
+  Parallels Desktop 27.1.0 (58756), Apple Silicon
+  Fedora Cloud Base Generic 45-1.4 aarch64, 2 CPUs, 3 GiB RAM
+  Linux 7.2.11-300.fc45.aarch64, GCC 16.2.1, SDL 3.4.22
+  Mesa 26.3.2 llvmpipe (LLVM 23.1.6, 128 bits), Vulkan 1.4.363
+  Xvfb 1600x1000, SDL dummy audio, Vulkan validation layers 1.4.363.0
+
+The Gyr compiler and the Linux test programs were built and executed in
+the ARM64 guest. Vulkan used Mesa software rendering. No physical GPU,
+Wayland compositor, or physical audio device was tested.
+
+Reproduction from a checkout in the guest
+  meson setup build
+  meson compile -C build -j 2 gyr
+  build/gyr gpu info
+  build/gyr test lib/gpu_inspector/tests
+  GYR_DESKTOP_SMOKE=1 SDL_AUDIO_DRIVER=dummy xvfb-run -a -s '-screen 0 1600x1000x24' \
+    sh test/desktop/run.sh "$PWD/build/gyr" "$PWD"
+
+  GYR_GPU_FRAME=all GYR_GPU_RESOURCES=1 build/gyr run --gpu-debug test/gpu/draw 2>draw.log
+  build/gyr gpu inspect draw.log --headless draw.png
+
+Results
+  The desktop smoke suite exited 0. The SDL window presented and read back
+  pixels before and after an increase in window size. Keyboard modifiers,
+  key repeat, audio drain and workspace smoke passed. The game matched
+  exactly. Two blended GUI channels differed from Metal by one step
+  (ghost blue 30 vs 31, selection red 10 vs 11). The Linux comparison
+  allows a single step on those channels only. Other values matched.
+
+  Offscreen GPU suite, 6 runs, 0 failures
+    CPU lanes, CPU diagnostics, Vulkan diagnostics
+    shader reload and inspector PNG export
+    Vulkan draw and advanced pixel comparisons
+
+  Inspector parser and interaction tests, 8 passed
+  The inspector window was opened on an empty file under Xvfb. Screens
+  changed after a partial write, the rest of the capture and Tab to show
+  the resource list. The window resized to 900x600 and handled truncation
+  and WM_DELETE_WINDOW. The process exited 0.
+
+  Additional runs with VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+  reported no validation errors on draw, advanced, the inspector window,
+  the workspace or the final SDL resize and capture test. These runs
+  caught storage descriptor mismatches, an undefined depth attachment
+  and shader and capture objects left alive at device destruction before
+  the fixes in this change.

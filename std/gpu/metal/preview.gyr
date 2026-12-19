@@ -1,0 +1,84 @@
+// In visual inspection mode only, isolate a draw or dispatch in a command
+// buffer. Its GPU start/end exclude the later readback and trace encoding.
+// Flush leaves the drawable, ring offsets and the frame number intact.
+use gpu.inspect
+use gpu.objc
+use gpu.objc.{MTLOrigin, MTLSize, msg, msg2, sel}
+
+fn measure(d: &mut Device) {
+    let cmd = d.frames[d.cur].cmd
+    flush(d)
+    let _ = msg(cmd, sel("waitUntilCompleted\0"))
+    check_done(cmd)
+    let start = objc.msg_f64(cmd, sel("GPUStartTime\0"))
+    let end = objc.msg_f64(cmd, sel("GPUEndTime\0"))
+    if start > 0.0 && end >= start {
+        inspect.time(((end - start) * 1000000000.0 + 0.5) as u64)
+    }
+}
+
+// A drawable or a private depth attachment needs a blit, just like capture.
+// Keep this command separate from the application's own readback buffer.
+fn preview(d: &Device, role: &[u8], image: u64, tex: usize, w: u32, h: u32, format: u32) {
+    let row = w as u64 * inspect.bytes_per_pixel(format) as u64
+    if tex == 0 || row == 0 || h == 0 || row > inspect.MAX_BYTES / h as u64 { return }
+    let bytes = row * h as u64
+    let pool = objc.pool()
+    let buf = msg2(d.dev, sel("newBufferWithLength:options:\0"), bytes as usize, 0)
+    if buf != 0 {
+        let cmd = msg(d.queue, sel("commandBuffer\0"))
+        let enc = msg(cmd, sel("blitCommandEncoder\0"))
+        if enc != 0 {
+            let origin = MTLOrigin { x: 0, y: 0, z: 0 }
+            let size = MTLSize { width: w as u64, height: h as u64, depth: 1 }
+            let _ = objc.msg_blit(enc, sel("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:\0"), tex, 0, 0, origin, size, buf, 0, row as usize, bytes as usize)
+            let _ = msg(enc, sel("endEncoding\0"))
+            let _ = msg(cmd, sel("commit\0"))
+            let _ = msg(cmd, sel("waitUntilCompleted\0"))
+            if msg(cmd, sel("status\0")) == STATUS_COMPLETED {
+                inspect.pixels(role, image, w, h, format, msg(buf, sel("contents\0")), bytes)
+            }
+        }
+        objc.release(buf)
+    }
+    objc.drain(pool)
+}
+
+pub fn preview_texture(d: &mut Device, t: &Tex) {
+    if d.upload_enc != 0 { flush(d) }
+    preview(d, "texture", t.image, t.image as usize, t.width, t.height, t.format)
+}
+
+// Metal uses the same slot kind for readable and writable textures.
+// Capture each bound texture after compute, including in-place changes.
+fn preview_compute(d: &mut Device, p: &Prog) {
+    measure(d)
+    for i in 0..p.nbind {
+        let k = i as usize
+        let tex = p.bufs[k]
+        if p.bkinds[k] == K_TEXTURE && tex != 0 {
+            preview(d, "texture", tex as u64, tex, msg(tex, sel("width\0")) as u32, msg(tex, sel("height\0")) as u32, msg(tex, sel("pixelFormat\0")) as u32)
+        }
+    }
+}
+
+fn preview_draw(d: &mut Device) {
+    let primary = d.pass_tex
+    let w = d.pass_w
+    let h = d.pass_h
+    measure(d)
+    if d.depth_only {
+        preview(d, "frame", primary as u64, primary, w, h, PIXEL_DEPTH32F_U32)
+    } else if d.ntgts == 0 {
+        preview(d, "frame", 0, primary, w, h, d.format)
+    } else {
+        for j in 0..d.ntgts {
+            let i = j as usize
+            let tex = d.tgts[i]
+            preview(d, if i == 0 { "frame" } else { "texture" }, tex as u64, tex, w, h, d.tgt_fmts[i])
+        }
+    }
+    if !d.depth_only && d.custom_depth != 0 {
+        preview(d, "texture", d.custom_depth as u64, d.custom_depth, w, h, PIXEL_DEPTH32F_U32)
+    }
+}

@@ -1,0 +1,219 @@
+// Device-local command trace. Stream directly so even a failed frame leaves
+// a useful prefix, without retaining references to application resources.
+use fmt.sink
+use os.stdio
+use os.env
+use hal.host
+use str
+
+struct Counts {
+    bytes: u64,
+    passes: u32,
+    draws: u32,
+    dispatches: u32,
+    bindings: u32,
+}
+
+pub struct Trace {
+    baseline: Option<Counts>,
+    pub active: bool,
+    pub visual: bool,
+    pub want_visual: bool,
+    automatic: u64,
+    continuous: bool,
+    pending: u64,
+    pub uploaded_bytes: u64,
+    pub passes: u32,
+    pub draws: u32,
+    pub dispatches: u32,
+    pub bindings: u32,
+}
+
+pub fn new() -> Trace {
+    var t = Trace { baseline: None, active: false, visual: false, want_visual: false, automatic: 0, continuous: false, pending: 0, uploaded_bytes: 0, passes: 0, draws: 0, dispatches: 0, bindings: 0 }
+    if host.gpu_debug() {
+        var buf: [u8; 21] = undefined
+        t.want_visual = env.get("GYR_GPU_VISUAL", &mut buf).unwrap_or(0) == 1 && buf[0] == b'1'
+        if let Some(n) = env.get("GYR_GPU_FRAME", &mut buf) {
+            if str.eq(&buf[0..n], "all") {
+                t.continuous = true
+                arm(&mut t, 1)
+            } else {
+                t.automatic = str.parse_u64(&buf[0..n]).unwrap_or(0)
+                if t.automatic == 1 { begin(&mut t, 1) }
+            }
+        } else if t.want_visual {
+            t.continuous = true
+            arm(&mut t, 1)
+        }
+    }
+    t
+}
+
+// Backend frame numbers increment at first recording. Arm the trace before
+// any of the next frame's bindings, even those before its first draw.
+pub fn submitted(t: &mut Trace, frame: u64) {
+    if t.continuous {
+        if t.pending > frame { return }
+        let _ = end(t)
+        arm(t, frame + 1)
+        return
+    }
+    if t.automatic == 0 { return }
+    if frame >= t.automatic {
+        let _ = end(t)
+        t.automatic = 0
+    } else if frame + 1 == t.automatic {
+        begin(t, frame + 1)
+    }
+}
+
+// Defer the header until a command arrives so closing an application
+// after its last submission does not leave a phantom incomplete frame.
+fn arm(t: &mut Trace, frame: u64) {
+    t.pending = frame
+    t.baseline = None
+    t.uploaded_bytes = 0
+    t.passes = 0
+    t.draws = 0
+    t.dispatches = 0
+    t.bindings = 0
+    t.visual = t.want_visual
+    t.active = true
+}
+
+fn header(t: &mut Trace) {
+    if t.pending == 0 { return }
+    let frame = t.pending
+    t.pending = 0
+    var e = stdio.stderr()
+    let _ = sink.print(&mut e, "gpu: frame {}\n", frame)
+}
+
+pub fn begin(t: &mut Trace, frame: u64) {
+    // A manual region inside a continuous capture shares the open frame.
+    // Keep its counter deltas separate from the submission totals.
+    if t.continuous {
+        t.baseline = Some(Counts { bytes: t.uploaded_bytes, passes: t.passes, draws: t.draws, dispatches: t.dispatches, bindings: t.bindings })
+        return
+    }
+    arm(t, frame)
+    header(t)
+}
+
+pub fn end_region(t: &mut Trace) -> Trace {
+    if !t.continuous { return end(t) }
+    var stats = snapshot(t)
+    if let Some(b) = t.baseline {
+        stats.uploaded_bytes -= b.bytes
+        stats.passes -= b.passes
+        stats.draws -= b.draws
+        stats.dispatches -= b.dispatches
+        stats.bindings -= b.bindings
+        t.baseline = None
+    }
+    stats
+}
+
+fn end(t: &mut Trace) -> Trace {
+    if t.active {
+        header(t)
+        t.active = false
+        t.visual = false
+        var e = stdio.stderr()
+        let _ = sink.print(&mut e, "gpu: end frame passes={} draws={} dispatches={} bindings={} uploaded_bytes={}\n", t.passes, t.draws, t.dispatches, t.bindings, t.uploaded_bytes)
+    }
+    snapshot(t)
+}
+
+fn snapshot(t: &Trace) -> Trace {
+    Trace { baseline: None, active: false, visual: false, want_visual: false, automatic: 0, continuous: false, pending: 0, uploaded_bytes: t.uploaded_bytes, passes: t.passes, draws: t.draws, dispatches: t.dispatches, bindings: t.bindings }
+}
+
+pub fn clear(t: &mut Trace) {
+    header(t)
+    stdio.err("gpu: clear\n")
+}
+
+pub fn pass_begin(t: &mut Trace, name: &[u8], colors: usize, samples: u32) {
+    if t.active {
+        header(t)
+        t.passes += 1
+        var e = stdio.stderr()
+        let _ = stdio.write(&mut e, "gpu: pass ")
+        let _ = stdio.write(&mut e, name)
+        let _ = sink.print(&mut e, " colors={} samples={}\n", colors, samples)
+    }
+}
+
+pub fn pass_end(t: &Trace) {
+    if t.active {
+        var e = stdio.stderr()
+        let _ = stdio.write(&mut e, "gpu: end pass\n")
+    }
+}
+
+pub fn draw(t: &mut Trace, name: &[u8], indexed: bool, instances: u32, count: u32, topology: u32, blend: u32, depth: bool, cull: u32) {
+    if t.active {
+        header(t)
+        t.draws += 1
+        var e = stdio.stderr()
+        let _ = stdio.write(&mut e, if indexed { "gpu: draw_indexed " } else { "gpu: draw " })
+        let _ = stdio.write(&mut e, name)
+        let _ = sink.print(&mut e, " instances={} count={} topology={} blend={} depth={} cull={}\n", instances, count, topology, blend, depth, cull)
+    }
+}
+
+pub fn dispatch(t: &mut Trace, name: &[u8], x: u32, y: u32, z: u32) {
+    if t.active {
+        header(t)
+        t.dispatches += 1
+        var e = stdio.stderr()
+        let _ = stdio.write(&mut e, "gpu: dispatch ")
+        let _ = stdio.write(&mut e, name)
+        let _ = sink.print(&mut e, " groups={}x{}x{}\n", x, y, z)
+    }
+}
+
+pub fn binding(t: &mut Trace, name: &[u8], bytes: u64) {
+    if t.active {
+        header(t)
+        t.bindings += 1
+        var e = stdio.stderr()
+        let _ = stdio.write(&mut e, "gpu: bind ")
+        let _ = stdio.write(&mut e, name)
+        let _ = sink.print(&mut e, " bytes={}\n", bytes)
+    }
+}
+
+pub fn texture(t: &mut Trace, role: &[u8], image: u64, w: u32, h: u32, format: u32) {
+    if t.active {
+        header(t)
+        var e = stdio.stderr()
+        let _ = stdio.write(&mut e, "gpu: ")
+        let _ = stdio.write(&mut e, role)
+        let _ = sink.print(&mut e, " image={} size={}x{} format={}\n", image, w, h, format)
+    }
+}
+
+pub fn upload(t: &mut Trace, image: u64, x: u32, y: u32, w: u32, h: u32, bytes: u64, queued: bool) {
+    if t.active {
+        header(t)
+        t.uploaded_bytes += bytes
+        var e = stdio.stderr()
+        let _ = sink.print(&mut e, "gpu: upload image={} x={} y={} size={}x{} bytes={} queued={}\n", image, x, y, w, h, bytes, queued)
+    }
+}
+
+// Log ownership events on request, including releases outside a frame.
+// "retire" marks the last application use, before physical reclamation.
+pub fn resource(device: u64, op: &[u8], kind: &[u8], id: u64, bytes: u64) {
+    var flag: [u8; 2] = undefined
+    if env.get("GYR_GPU_RESOURCES", &mut flag).unwrap_or(0) != 1 || flag[0] != b'1' { return }
+    var e = stdio.stderr()
+    let _ = stdio.write(&mut e, "gpu: resource ")
+    let _ = stdio.write(&mut e, op)
+    let _ = stdio.write(&mut e, " ")
+    let _ = stdio.write(&mut e, kind)
+    let _ = sink.print(&mut e, " device={} id={} bytes={}\n", device, id, bytes)
+}

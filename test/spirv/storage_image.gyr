@@ -1,0 +1,24 @@
+// gyr: check --shaders --host macos-aarch64 --shader-engine spirv
+// Storage reads and writes have a formatted OpTypeImage at declaration
+// and load, and a storage-image descriptor even when read-only. R8 also
+// requires StorageImageExtendedFormats. Exercise a sampler in the same set.
+use gpu
+
+shader convert {
+    texture mask: texture<u8>
+    texture source: texture<u8x4>
+    sampler smp
+    texture result: texture<f32x4>
+
+    compute mix_pixel(id: u32) workgroup 1 {
+        let p = simd(id, id)
+        let c = sample(source, smp, simd(0.5, 0.5))
+        result.write(p, c * mask.read(p))
+    }
+}
+
+fn main() {
+    var dev = gpu.open_compute().unwrap()
+    let _ = convert.load(&mut dev)
+    gpu.close(dev)
+}

@@ -1,0 +1,237 @@
+use raft
+use raft.wire
+
+fn group(a: &mut raft.Node, b: &mut raft.Node, c: &mut raft.Node, voters: u32) {
+    raft.init_group(a, 1, 3, 10, voters).unwrap()
+    raft.init_group(b, 2, 3, 20, voters).unwrap()
+    raft.init_group(c, 3, 3, 30, voters).unwrap()
+    raft.campaign(a).unwrap()
+    deliver(a, b, c, 2, 0)
+    assert(raft.committed(a) == 1)
+}
+
+#[test]
+fn promotion_requires_catchup_and_both_majorities() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    group(&mut a, &mut b, &mut c, 3)
+    assert(raft.member(1) == 1 && raft.member(31) == 0x40000000 && raft.member(32) == 0)
+    assert(raft.campaign(&mut c) == Err(raft.Error.Learner))
+    for _ in 0..50 { raft.tick(&mut c).unwrap() }
+    assert(raft.term(&c) == 1)
+    assert(raft.reconfigure(&mut a, 0) == Err(raft.Error.InvalidConfig))
+    assert(raft.reconfigure(&mut a, 8) == Err(raft.Error.InvalidConfig))
+    assert(raft.reconfigure(&mut a, 3) == Err(raft.Error.InvalidConfig))
+    _ = raft.propose(&mut a, "before").unwrap()
+    deliver(&mut a, &mut b, &mut c, 2, 3)
+    assert(raft.reconfigure(&mut a, 5) == Err(raft.Error.Lagging))
+    advance(&mut a, &mut b, &mut c, 0, 2)
+    assert(raft.reconfigure(&mut a, 5).unwrap() == 3)
+    assert(raft.reconfigure(&mut a, 7) == Err(raft.Error.Busy))
+    assert(raft.propose(&mut a, "during") == Err(raft.Error.Busy))
+    deliver(&mut a, &mut b, &mut c, 2, 3)
+    assert(raft.committed(&a) == 2 && raft.changing(&a))
+    assert(raft.config(&b).outgoing == 3)
+    advance(&mut a, &mut b, &mut c, 0, 4)
+    assert(!raft.changing(&a) && raft.committed(&a) == 4)
+    assert(!raft.is_voter(&b, 2) && raft.is_voter(&c, 3))
+    match raft.next_committed(&c, 3).unwrap() {
+        raft.Update.Config(e) => assert(e.config.voters == 5 && e.config.outgoing == 0),
+        _ => assert(false),
+    }
+    _ = raft.propose(&mut a, "after").unwrap()
+    deliver(&mut a, &mut b, &mut c, 2, 3)
+    assert(raft.committed(&a) == 4)
+    advance(&mut a, &mut b, &mut c, 2, 2)
+    assert(raft.committed(&a) == 5 && raft.committed(&c) == 5)
+}
+
+#[test]
+fn disjoint_replacement_and_leader_removal() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    group(&mut a, &mut b, &mut c, 3)
+    _ = raft.reconfigure(&mut a, 4).unwrap()
+    deliver(&mut a, &mut b, &mut c, 2, 2)
+    assert(raft.committed(&a) == 1 && raft.config(&c).outgoing == 3)
+    advance(&mut a, &mut b, &mut c, 0, 6)
+    assert(raft.role(&a) == raft.Role.Follower && raft.committed(&a) == 3)
+    assert(raft.campaign(&mut a) == Err(raft.Error.Learner))
+    raft.campaign(&mut c).unwrap()
+    assert(raft.role(&c) == raft.Role.Leader)
+    assert(raft.propose(&mut c, "new").unwrap() == 5)
+    assert(raft.committed(&c) == 5)
+    deliver(&mut c, &mut a, &mut b, 1, 0)
+    assert(raft.committed(&b) == 5 && !raft.is_voter(&b, 2))
+}
+
+#[test]
+fn joint_election_after_restart() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    group(&mut a, &mut b, &mut c, 3)
+    _ = raft.reconfigure(&mut a, 5).unwrap()
+    deliver(&mut a, &mut b, &mut c, 2, 3)
+    var buf: [u8; >..<] = []
+    raft.save(&b, &mut buf).unwrap()
+    var restarted = raft.new()
+    raft.restore(&mut restarted, 2, 3, 12, &buf).unwrap()
+    assert(raft.config(&restarted).outgoing == 3 && raft.config(&restarted).voters == 5)
+    raft.campaign(&mut restarted).unwrap()
+    deliver(&mut restarted, &mut a, &mut c, 1, 3)
+    assert(raft.role(&restarted) == raft.Role.Candidate)
+    raft.campaign(&mut a).unwrap()
+    deliver(&mut a, &mut restarted, &mut c, 2, 0)
+    assert(raft.role(&a) == raft.Role.Leader && !raft.changing(&a))
+    assert(raft.committed(&a) == 4 && raft.config(&a).voters == 5)
+}
+
+#[test]
+fn rollback_uncommitted_membership() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    group(&mut a, &mut b, &mut c, 7)
+    _ = raft.reconfigure(&mut a, 1).unwrap()
+    raft.campaign(&mut b).unwrap()
+    deliver(&mut b, &mut a, &mut c, 1, 1)
+    assert(raft.committed(&b) == 2)
+    advance(&mut a, &mut b, &mut c, 0, 4)
+    assert(raft.config(&a).voters == 7 && !raft.changing(&a))
+    assert(raft.entry(&a, 2).unwrap().noop)
+}
+
+#[test]
+fn snapshot_in_middle_of_transition() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    group(&mut a, &mut b, &mut c, 7)
+    _ = raft.reconfigure(&mut a, 3).unwrap()
+    deliver(&mut a, &mut b, &mut c, 2, 3)
+    assert(raft.committed(&a) == 3)
+    raft.compact(&mut a, 2, "state").unwrap()
+    var buf: [u8; >..<] = []
+    raft.save(&a, &mut buf).unwrap()
+    var restored = raft.new()
+    raft.restore(&mut restored, 1, 3, 10, &buf).unwrap()
+    assert(raft.config(&restored).outgoing == 0 && raft.config(&restored).voters == 3)
+    assert(raft.snapshot(&restored).unwrap().config.outgoing == 7)
+    for _ in 0..2 { raft.tick(&mut a).unwrap() }
+    var frame: [u8; 128] = [0; 128]
+    for _ in 0..2 {
+        let r = raft.poll(&mut a).unwrap()
+        if r.target != 3 { continue }
+        let len = wire.encode_request(&r, &mut frame).unwrap()
+        let req = wire.decode_request(&frame[0..len]).unwrap()
+        assert(req.kind == raft.Kind.Snapshot && req.voters == 3 && req.outgoing == 7 && req.commit == 2)
+        let ack = raft.receive(&mut c, &req).unwrap()
+        assert(raft.config(&c).outgoing == 7 && raft.changing(&c))
+        raft.respond(&mut a, ack).unwrap()
+        break
+    }
+    assert(raft.committed(&c) == 2)
+    deliver(&mut a, &mut b, &mut c, 2, 0)
+    assert(raft.committed(&c) == 3 && !raft.changing(&c) && !raft.is_voter(&c, 3))
+}
+
+#[test]
+fn crash_before_sending_final_configuration() {
+    var a = raft.new()
+    var b = raft.new()
+    raft.init_group(&mut a, 1, 2, 0, 1).unwrap()
+    raft.init_group(&mut b, 2, 2, 0, 1).unwrap()
+    raft.campaign(&mut a).unwrap()
+    let ack = raft.receive(&mut b, &raft.poll(&mut a).unwrap()).unwrap()
+    raft.respond(&mut a, ack).unwrap()
+    _ = raft.reconfigure(&mut a, 2).unwrap()
+    let joint = raft.receive(&mut b, &raft.poll(&mut a).unwrap()).unwrap()
+    raft.respond(&mut a, joint).unwrap()
+    assert(raft.committed(&a) == 2 && raft.last_index(&a) == 3 && !raft.is_voter(&a, 1))
+    var buf: [u8; >..<] = []
+    raft.save(&a, &mut buf).unwrap()
+    var restarted = raft.new()
+    raft.restore(&mut restarted, 1, 2, 42, &buf).unwrap()
+    for _ in 0..100 {
+        raft.tick(&mut restarted).unwrap()
+        raft.tick(&mut b).unwrap()
+        if let Some(r) = raft.poll(&mut restarted) {
+            let reply = raft.receive(&mut b, &r).unwrap()
+            raft.respond(&mut restarted, reply).unwrap()
+        }
+        if let Some(r) = raft.poll(&mut b) {
+            let reply = raft.receive(&mut restarted, &r).unwrap()
+            raft.respond(&mut b, reply).unwrap()
+        }
+    }
+    assert(raft.role(&b) == raft.Role.Leader && raft.committed(&b) >= 4)
+    assert(raft.config(&b).voters == 2 && !raft.changing(&b))
+    assert(raft.campaign(&mut restarted) == Err(raft.Error.Learner))
+}
+
+#[test]
+fn disconnected_former_voter_cannot_interrupt_new_group() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    group(&mut a, &mut b, &mut c, 7)
+    _ = raft.reconfigure(&mut a, 3).unwrap()
+    deliver(&mut a, &mut b, &mut c, 2, 3)
+    for _ in 0..4 {
+        raft.campaign(&mut c).unwrap()
+        deliver(&mut c, &mut a, &mut b, 1, 0)
+    }
+    assert(raft.role(&a) == raft.Role.Leader && raft.term(&a) == 1 && raft.term(&b) == 1)
+    assert(raft.propose(&mut a, "ok").unwrap() == 4)
+    deliver(&mut a, &mut b, &mut c, 2, 3)
+    assert(raft.committed(&a) == 4)
+}
+
+#[test]
+fn obsolete_rejection_does_not_backtrack_new_leader() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    group(&mut a, &mut b, &mut c, 7)
+    raft.campaign(&mut b).unwrap()
+    deliver(&mut b, &mut a, &mut c, 1, 0)
+    raft.campaign(&mut a).unwrap()
+    deliver(&mut a, &mut b, &mut c, 2, 0)
+    assert(raft.committed(&a) == 3 && raft.term(&a) == 3)
+    // An obsolete request from A's old, longer log is delivered
+    // after C has learned term 3. The reply belongs to no current probe.
+    let old = raft.Request {
+        kind: raft.Kind.Command, sender: 1, target: 3, term: 1, index: 5, log_term: 1,
+        entry_term: 1, commit: 1, data: "old", voters: 0, outgoing: 0,
+    }
+    let rejection = raft.receive(&mut c, &old).unwrap()
+    assert(!rejection.success && rejection.term == 3 && rejection.index == 0)
+    raft.respond(&mut a, rejection).unwrap()
+    assert(raft.matched(&a, 3) == 3 && raft.poll(&mut a).is_none())
+}
+
+#[test]
+fn committed_retry_is_stable_under_later_writes() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    group(&mut a, &mut b, &mut c, 7)
+    _ = raft.propose(&mut a, "first").unwrap()
+    deliver(&mut a, &mut b, &mut c, 2, 3)
+    for _ in 0..4 {
+        _ = raft.propose(&mut a, "later").unwrap()
+        deliver(&mut a, &mut b, &mut c, 2, 3)
+        for _ in 0..2 { raft.tick(&mut a).unwrap() }
+        var seen = false
+        while let Some(r) = raft.poll(&mut a) {
+            if r.target == 3 {
+                assert(r.kind == raft.Kind.Command && r.commit == 2 && r.index == 1)
+                seen = true
+            }
+        }
+        assert(seen)
+    }
+}

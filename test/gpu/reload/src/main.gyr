@@ -1,0 +1,69 @@
+// gyr: check --host macos-aarch64
+use gpu
+use fmt
+
+shader paint {
+    storage out: [u32]
+
+    compute change(id: u32) workgroup 1 {
+        if id < out.len() { out[id] = 17 }
+    }
+
+    vertex corner(id: u32, v: u32) -> Position {
+        var x: f32 = -1.0
+        var y: f32 = -1.0
+        if v == 1 { x = 3.0 }
+        if v == 2 { y = 3.0 }
+        Position { clip: simd(x, y, 0.0, 1.0) }
+    }
+
+    fragment color() -> simd<f32, 4> {
+        simd(1.0, 0.0, 0.0, 1.0)
+    }
+}
+
+fn main() {
+    var dev = gpu.open_compute().unwrap()
+    var sh = paint.load(&mut dev)
+    var buf = gpu.buffer<u32>(&dev, 1, gpu.Usage.Storage).unwrap()
+    let target = gpu.texture(&dev, 1, 1, gpu.Format.U8x4).unwrap()
+    let colors: [&gpu.Texture; 1] = [&target]
+    var stale = sh
+    for i in 0..4 {
+        if i == 1 {
+            assert(sh.reload("paint.gsh"))
+            assert(!sh.reload("paint.gsh"))
+            // A copy cannot replace or dispatch the retired generation.
+            assert(!stale.reload("original.gsh"))
+            stale.bind(out = &mut buf)
+            stale.dispatch(change, groups = 1)
+            gpu.inspect_begin(&mut dev)
+        }
+        if i == 2 {
+            assert(!sh.reload("incompatible.gsh"))
+            assert(!sh.reload("renamed.gsh"))
+            assert(!sh.reload("damaged.gsh"))
+        }
+        if i == 3 { assert(sh.reload("original.gsh")) }
+        sh.bind(out = &mut buf)
+        sh.dispatch(change, groups = 1)
+        if i == 1 { assert(!sh.reload("original.gsh")) }
+        let pass = gpu.begin_pass(&mut dev, gpu.color_pass("scene", &colors)).unwrap()
+        // The lazy graphics pipeline is created through a temporary
+        // copy. Reload and device teardown must still reclaim it once.
+        var drawing = sh
+        drawing.draw(corner, color, vertices = 3)
+        gpu.end_pass(pass)
+        if i == 1 {
+            let stats = gpu.inspect_end(&mut dev)
+            assert(stats.dispatches == 1 && stats.bindings == 1 && stats.draws == 1 && stats.passes == 1)
+        }
+        gpu.finish(&mut dev)
+        var pixel: [u8; 4] = undefined
+        gpu.read_texture(&target, &mut dev, &mut pixel)
+        fmt.println("{} {} {}", gpu.values(&buf)[0], pixel[0], pixel[1])
+    }
+    gpu.release_texture(target)
+    gpu.release(buf)
+    gpu.close(dev)
+}

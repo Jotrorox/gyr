@@ -1,0 +1,148 @@
+use raft
+use raft.disk
+use std.os.temp
+use std.os.path
+use std.os.file
+use std.os.dir
+use std.str
+
+#[test]
+fn disk_lock_publish_recover() {
+    if !disk.SUPPORTED { return }
+    var root: [u8; >..] = []
+    temp.create_dir("raft-disk-", &mut root).unwrap()
+    var store = disk.open(&root, 91, 1, 1).unwrap()
+    assert(disk.id(&store) == 1 && disk.members(&store) == 1 && disk.cluster(&store) == 91)
+    var a = raft.new()
+    assert(disk.flush(&mut store, &mut a) == Err(disk.Error.InvalidState))
+    disk.start(&mut store, &mut a, 1, true).unwrap()
+    assert(disk.ready(&store))
+    raft.campaign(&mut a).unwrap()
+    _ = raft.propose(&mut a, "one").unwrap()
+    disk.flush(&mut store, &mut a).unwrap()
+    assert(!raft.dirty(&a))
+    match disk.open(&root, 91, 1, 1) {
+        Ok(other) => {
+            disk.close(other).unwrap()
+            assert(false)
+        }
+        Err(e) => assert(e == disk.Error.Busy),
+    }
+    raft.compact(&mut a, 2, "state").unwrap()
+    _ = raft.propose(&mut a, "two").unwrap()
+    disk.flush(&mut store, &mut a).unwrap()
+    disk.close(store).unwrap()
+    var b = raft.new()
+    var next = disk.open(&root, 91, 1, 1).unwrap()
+    disk.start(&mut next, &mut b, 2, false).unwrap()
+    assert(raft.role(&b) == raft.Role.Follower && raft.term(&b) == 1)
+    assert(raft.committed(&b) == 3 && !raft.dirty(&b))
+    assert(str.eq(raft.snapshot(&b).unwrap().data, "state"))
+    assert(str.eq(raft.entry(&b, 3).unwrap().data, "two"))
+    disk.close(next).unwrap()
+    dir.remove_all(&root).unwrap()
+}
+
+fn expect_failure(root: &[u8], cluster: u64, id: usize, bootstrap: bool, err: disk.Error) {
+    var s = disk.open(root, cluster, id, 3).unwrap()
+    var n = raft.new()
+    assert(disk.start(&mut s, &mut n, 0, bootstrap) == Err(err))
+    assert(!disk.ready(&s))
+    assert(disk.start(&mut s, &mut n, 0, true) == Err(disk.Error.InvalidState))
+    disk.close(s).unwrap()
+}
+
+#[test]
+fn disk_fail_closed() {
+    if !disk.SUPPORTED { return }
+    var root: [u8; >..] = []
+    temp.create_dir("raft-disk-", &mut root).unwrap()
+    expect_failure(&root, 34, 1, false, disk.Error.Missing)
+    var store = disk.open(&root, 34, 1, 3).unwrap()
+    var n = raft.new()
+    disk.start(&mut store, &mut n, 9, true).unwrap()
+    disk.close(store).unwrap()
+    expect_failure(&root, 34, 1, true, disk.Error.Exists)
+    expect_failure(&root, 34, 2, false, disk.Error.InvalidConfig)
+    expect_failure(&root, 35, 1, false, disk.Error.InvalidConfig)
+    var name: [u8; >..] = []
+    path.join(&mut name, &root, "raft.state")
+    var image: [u8; >..] = []
+    let size = file.read_to(&name, &mut image).unwrap()
+    image[size - 5] ^= 1
+    file.write_all(&name, &image).unwrap()
+    expect_failure(&root, 34, 1, false, disk.Error.Corrupt)
+    file.write_all(&name, &image[0..4]).unwrap()
+    expect_failure(&root, 34, 1, false, disk.Error.Corrupt)
+    file.remove(&name).unwrap()
+    expect_failure(&root, 34, 1, false, disk.Error.Missing)
+    expect_failure(&root, 34, 1, true, disk.Error.Exists)
+    dir.remove_all(&root).unwrap()
+}
+
+#[test]
+fn disk_write_failure_poisons_store() {
+    if !disk.SUPPORTED { return }
+    var root: [u8; >..] = []
+    temp.create_dir("raft-disk-", &mut root).unwrap()
+    var store = disk.open(&root, 11, 1, 1).unwrap()
+    var n = raft.new()
+    disk.start(&mut store, &mut n, 0, true).unwrap()
+    raft.campaign(&mut n).unwrap()
+    var name: [u8; >..] = []
+    path.join(&mut name, &root, "raft.state")
+    file.remove(&name).unwrap()
+    dir.create_all(&name).unwrap()
+    assert(disk.flush(&mut store, &mut n).is_err())
+    assert(raft.dirty(&n) && !disk.ready(&store))
+    assert(disk.flush(&mut store, &mut n) == Err(disk.Error.InvalidState))
+    disk.close(store).unwrap()
+    dir.remove_all(&root).unwrap()
+}
+
+#[test]
+fn disk_group_recovers_learner() {
+    if !disk.SUPPORTED { return }
+    var root: [u8; >..] = []
+    temp.create_dir("raft-disk-", &mut root).unwrap()
+    var store = disk.open(&root, 87, 3, 3).unwrap()
+    var n = raft.new()
+    let voters = raft.member(1) | raft.member(2)
+    disk.start_group(&mut store, &mut n, 0, voters).unwrap()
+    var wrong = raft.new()
+    raft.init(&mut wrong, 2, 3, 1).unwrap()
+    assert(disk.flush(&mut store, &mut wrong) == Err(disk.Error.InvalidConfig))
+    disk.close(store).unwrap()
+    var restored = disk.open(&root, 87, 3, 3).unwrap()
+    var m = raft.new()
+    disk.start(&mut restored, &mut m, 1, false).unwrap()
+    assert(raft.config(&m).voters == voters)
+    assert(raft.campaign(&mut m) == Err(raft.Error.Learner))
+    disk.close(restored).unwrap()
+    dir.remove_all(&root).unwrap()
+}
+
+#[test]
+fn disk_store_cannot_flush_another_cluster() {
+    if !disk.SUPPORTED { return }
+    var left: [u8; >..] = []
+    var right: [u8; >..] = []
+    temp.create_dir("raft-left-", &mut left).unwrap()
+    temp.create_dir("raft-right-", &mut right).unwrap()
+    var s = disk.open(&left, 11, 1, 1).unwrap()
+    var t = disk.open(&right, 12, 1, 1).unwrap()
+    var a = raft.new()
+    var b = raft.new()
+    disk.start(&mut s, &mut a, 11, true).unwrap()
+    disk.start(&mut t, &mut b, 12, true).unwrap()
+    raft.campaign(&mut a).unwrap()
+    assert(disk.flush(&mut t, &mut a) == Err(disk.Error.InvalidConfig))
+    raft.persisted(&mut a)
+    assert(raft.dirty(&a))
+    disk.flush(&mut s, &mut a).unwrap()
+    assert(!raft.dirty(&a))
+    disk.close(s).unwrap()
+    disk.close(t).unwrap()
+    dir.remove_all(&left).unwrap()
+    dir.remove_all(&right).unwrap()
+}

@@ -1,0 +1,23 @@
+fn make(%0 ret: &mut ram Pair sret, %1 x: u32) -> Pair {
+bb0:
+  %2: &mut ram u32 = field %0, x
+  store.ram %2, %1
+  %3: &mut ram u32 = field %0, y
+  store.ram %3, 1
+  ret
+}
+
+fn write(%0 owner: &mut ram u8, %1 address: usize, %2 x: u32) {
+  slot $0 _: Pair
+bb0:
+  %3: &mut mapped [Pair; 1] = cast %1
+  %4: &mut mapped [Pair] = mkslice %3, 0, 1
+  %5: usize = len %4
+  check_lt 0, %5 @11:5
+  %6: &mut mapped Pair = elem %4, 0
+  %7: &mut ram Pair = addr $0
+  call @make(%2) -> [%7]
+  memcpy.ram %6, %7 : Pair
+  ret
+}
+--- exit 0

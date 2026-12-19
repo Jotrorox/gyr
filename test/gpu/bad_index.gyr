@@ -1,0 +1,22 @@
+// gyr: check --host macos-aarch64
+// The generated draw must reject an overrun before opening a pass or
+// touching the backend. Run only with --gpu-debug (diagnostics.sh).
+use gpu
+
+shader basic {
+    vertex tri(id: u32, v: u32) -> Position {
+        Position { clip: simd(0.0, 0.0, 0.0, 1.0) }
+    }
+    fragment color() -> simd<f32, 4> {
+        simd(1.0, 0.0, 0.0, 1.0)
+    }
+}
+
+fn main() {
+    var dev = gpu.open_compute().unwrap()
+    let indices = gpu.buffer<u32>(&dev, 3, gpu.Usage.Index).unwrap()
+    var sh = basic.load(&mut dev)
+    sh.draw_indexed(tri, color, indices = &indices, first = 1, count = 3, topology = TriangleList)
+    gpu.release(indices)
+    gpu.close(dev)
+}

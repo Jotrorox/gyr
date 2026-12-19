@@ -3,8 +3,8 @@ stack of main: 12 bytes
      12  hal.devices.rp2040.core_launch 12 pushed
 stack of __bad_interrupt (unused vectors): 36 bytes
      36  __bad_interrupt 36 exception frame (4 of them realignment)
-stack of executor high (PENDSV, vector 13, core 1): 64 bytes
-     60  core1.exec.full.run_high 36 exception frame (4 of them realignment), 24 pushed
+stack of executor high (PENDSV, vector 13, core 1): 72 bytes
+     68  core1.exec.full.run_high 36 exception frame (4 of them realignment), 24 pushed, 8 locals
       4  core1.exec.event.remove 4 pushed
 stack of isr TIMER_IRQ_0 (vector 15): 36 bytes
      36  hal.timer.tick.alarm 36 exception frame (4 of them realignment)
@@ -17,7 +17,7 @@ stack of core 1: 8 bytes
       0  __core1         no frame
       4  core1.exec.full.run 4 locals
       4  core1.exec.event.remove 4 pushed
-worst case of core 1 108 bytes: core 1 8 + its interrupt entries 100 (2 levels)
+worst case of core 1 116 bytes: core 1 8 + its interrupt entries 108 (2 levels)
 core 0: 48 bytes, stack from 0x20041ff8 down to 0x20041fc8; the next core's stack at 0x20041000, 4040 bytes spare
-core 1: 108 bytes, stack from 0x20041000 down to 0x20040f94; statics end at 0x2000005c, 266040 bytes spare
+core 1: 116 bytes, stack from 0x20041000 down to 0x20040f8c; statics end at 0x20000054, 266040 bytes spare
 --- exit 0

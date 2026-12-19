@@ -491,6 +491,7 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# held to the CPU-lanes engine's lines; draws into textures and Metal's
 	# window path with a layer in no window, on the Mac's GPU.
 	run gpu sh "$root/test/gpu/run.sh" "$OUT/gyr" "$root"
+	run gyr_test:gpu "$OUT/gyr" test "$root/lib/gpu_inspector/tests"
 	# lib/gfx, the 2D and text layer outside std (docs/stdlib.md): its
 	# #[test]s natively (font parsing, the fuzzing of truncated and
 	# corrupted fonts, the rasteriser, the atlas; system fonts where the
@@ -532,6 +533,9 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	run gui sh "$root/test/gui/run.sh" "$OUT/gyr" "$root"
 	# WAL replay, corruption detection and torn-tail recovery.
 	run gyr_test:wal "$OUT/gyr" test "$root/lib/wal/tests"
+	run gyr_test:raft "$OUT/gyr" test --locked "$root/lib/raft/tests"
+	run stress:raft "$OUT/gyr" run --locked "$root/bench/raft" -- 32 1024 1 1
+	posix "requires directory sync and POSIX process control" raft sh "$root/test/raft/run.sh" "$OUT/gyr" "$root"
 	run gyr_test:search "$OUT/gyr" test --locked "$root/lib/search/tests"
 	# PostgreSQL protocol tests, plus a private cluster when the server
 	# tools are installed. QUIC runs on loopback with a temporary certificate.

@@ -1,0 +1,5 @@
+[package]
+name = "gpu_bench"
+
+[target]
+host = "native"

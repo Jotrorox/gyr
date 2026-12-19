@@ -1,0 +1,43 @@
+use os.env
+use raft
+use std.str
+
+fn argument(i: usize, fallback: u64) -> u64 {
+    var buf: [u8; 32] = [0; 32]
+    if i >= env.count() { return fallback }
+    let len = env.arg(i, &mut buf).unwrap()
+    str.parse_u64(&buf[0..len]).unwrap()
+}
+
+// Lossless direct delivery for the recovery phase and baseline timing.
+// Cap the work so repeated negative replies cannot stall the harness.
+fn drain(src: &mut raft.Node, first: &mut raft.Node, second: &mut raft.Node, first_id: usize) {
+    // A partitioned leader can have a long uncommitted tail. Each
+    // follower may need a full backward probe, a forward replay and
+    // commit notifications as the other peer catches up.
+    let base = if let Some(s) = raft.snapshot(src) { s.index } else { 0 }
+    let entries = raft.last_index(src) - base
+    for _ in 0..(16 + 8 * entries) {
+        let r = match raft.poll(src) {
+            Some(x) => x,
+            None => return,
+        }
+        let reply = if r.target == first_id {
+            raft.receive(first, &r).unwrap()
+        } else {
+            raft.receive(second, &r).unwrap()
+        }
+        raft.respond(src, reply).unwrap()
+    }
+    assert(false)
+}
+
+fn main() {
+    let epochs = argument(1, 1000)
+    let commands = argument(2, 100000)
+    let seed = argument(3, 1)
+    let dynamic = argument(4, 0)
+    assert(dynamic <= 1 && env.count() <= 5 && epochs <= 25000 && commands <= 10000000)
+    if epochs > 0 { stress(epochs as usize, seed, dynamic != 0) }
+    if commands > 0 { measure(commands as usize) }
+}

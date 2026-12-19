@@ -1,0 +1,24 @@
+// Both GPU engines generate the same device-local inspection hooks. Names
+// come from the Gyr source, so no driver reflection or label table is needed.
+#[comptime]
+fn emit_text(o: &mut [u8; ..196608], text: &[u8]) {
+    for ch in text { o.push(ch) }
+}
+
+#[comptime]
+pub fn trace_call(o: &mut [u8; ..196608], h: &Header, call: &[u8], name: &[u8], second: &[u8], args: &[u8]) {
+    emit_text(o, &h.name)
+    emit_text(o, "__gpu.trace_")
+    emit_text(o, call)
+    emit_text(o, "(h.dev, \"")
+    emit_text(o, &h.name)
+    emit_text(o, ".")
+    emit_text(o, name)
+    if second.len() != 0 {
+        emit_text(o, "/")
+        emit_text(o, second)
+    }
+    emit_text(o, "\", ")
+    emit_text(o, args)
+    emit_text(o, "); ")
+}

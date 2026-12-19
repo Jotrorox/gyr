@@ -230,10 +230,13 @@ async fn main() -> u8 {
     await dev.present()
     fmt.println("exact render.frame {} quads in {} draws, {} dropped, {} glyphs cached", quads, draws, dropped, r.atlas.len())
     var status: u8 = 0
-    // the scene's batches: the shapes and text, the first texture's
-    // sprites, the second texture's, and the camera's
-    if draws != 4 {
-        fmt.println("render: {} draws, not the 4 the scene's batches take", draws)
+    // Shapes and text share the first sprite's batch. Clip changes
+    // remain per quad, and the final empty end() emits nothing.
+    let scene_stats = gfx.stats(&r)
+    assert(scene_stats.batches.texture == 1 && scene_stats.batches.camera == 2)
+    assert(scene_stats.clip_changes == 6 && scene_stats.batches.end == 0)
+    if draws != 3 {
+        fmt.println("render: {} draws, expected 3", draws)
         status = 1
     }
     match dev.captured() {
@@ -337,7 +340,9 @@ async fn main() -> u8 {
     gfx.end(&mut r)
     let stats = gfx.stats(&r)
     assert(stats.cache_hits == 1 && stats.cache_misses == 1 && stats.uploaded_bytes == 16)
-    assert(stats.largest_batch == 6 && stats.texture_changes == 1 && stats.quads == 7)
+    assert(stats.largest_batch == 7 && stats.texture_changes == 1 && stats.quads == 7)
+    assert(stats.draws == 1 && stats.batches.end == 1 && stats.batches.texture == 0)
+    assert(stats.clip_changes == 0 && stats.batches.camera == 0)
     svg.icon(&mut r, "<svg viewBox='0 0 8 8'><rect width='8' height='8' fill='#00f'/></svg>", 12.0, 12.0, 4.0, 4.0).unwrap()
     assert(svg.icon(&mut r, "<svg viewBox='0 0 8 8'><g/></svg>", 12.0, 12.0, 4.0, 4.0).is_err())
     assert(gfx.camera_of(&r).a == 1.0)
@@ -353,11 +358,28 @@ async fn main() -> u8 {
     assert(pixels[4 * (5 * 16 + 5)] > 225 && pixels[4 * (5 * 16 + 11) + 1] > 225)
     assert(pixels[4 * (11 * 16 + 10)] > 190)
     assert(pixels[4 * (14 * 16 + 14) + 2] > 220)
+    // Redundant state changes and empty flushes never count as draws.
+    gfx.begin(&mut r)
+    assert(gpu.target(&mut dev, &src))
+    gfx.target_size(&mut r, 16.0, 16.0)
+    gfx.rect(&mut r, 0.0, 0.0, 4.0, 4.0, gfx.rgb(0))
+    gfx.blend(&mut r, gfx.Blend.Opaque)
+    gfx.rect(&mut r, 4.0, 4.0, 4.0, 4.0, gfx.rgb(0))
+    gfx.blend(&mut r, gfx.Blend.Opaque)
+    gfx.target_size(&mut r, 8.0, 8.0)
+    gfx.end(&mut r)
+    let causes = gfx.stats(&r)
+    assert(causes.draws == 2 && causes.batches.blend == 1 && causes.batches.target_size == 1 && causes.batches.end == 0)
+    gpu.target_window(&mut dev)
+    // Renderer resources survive until the pending draws complete.
+    gfx.close(r)
+    await gpu.submit(&mut dev)
+    gpu.read_texture(&src, &mut dev, &mut pixels)
+    assert(pixels[3] == 255)
     src.release_texture()
     tmp.release_texture()
     dst.release_texture()
     smp.release_sampler()
-    gfx.close(r)
     ta.release_texture()
     tb2.release_texture()
     dev.close()

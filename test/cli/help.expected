@@ -25,6 +25,7 @@ analysis:
            spread of each over [bench] runs (--runs N, --diff, --json;
            docs/toolchain.md)
   prof     sample a running host program
+  gpu      info | inspect TRACE [--headless PNG]   query the GPU or view a capture
 
 hardware and images:
   sim      run on a model of the part
@@ -118,6 +119,8 @@ options:
   --mpu           size: the guards' region table and the MPU's registers
   --driver NAME   size: build a driver's examples for each part of its [size]
                   table and check its bytes against the budget
+  --emit-shaders DIR  check: export reloadable shaders into an existing directory
+  --gpu-debug     run, build: diagnose invalid GPU operations
   --format F      doc: html (default) or md (also selected by -o FILE.md)
   --private       doc: include private declarations and fields
   --prune         clean: remove only what the cache's size and age limits

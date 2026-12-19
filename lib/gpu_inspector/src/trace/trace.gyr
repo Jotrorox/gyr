@@ -1,0 +1,535 @@
+// Incremental reader for the stderr records emitted by std.gpu.inspect.
+// No references into a read buffer survive feed(). A frame can be shown
+// while still being recorded, even if the producer never writes its end.
+use str
+
+pub const MAX_FRAMES: usize = 32
+pub const MAX_EVENTS: usize = 192
+pub const MAX_TEXT: usize = 224
+pub const MAX_RESOURCES: usize = 4096
+pub const MAX_SAMPLES: usize = 256
+pub const MAX_PREVIEWS: usize = 64
+pub const MAX_WIDTH: usize = 256
+pub const MAX_HEIGHT: usize = 160
+pub const MAX_RGBA: usize = MAX_WIDTH * MAX_HEIGHT * 4
+const MAX_LINE: usize = MAX_WIDTH * 8 + 16   // prefix and optional CR
+
+pub struct Preview {
+    pub image: u64,
+    pub frame: bool,
+    pub number: u64,
+    pub event: usize,
+    pub width: u32,
+    pub height: u32,
+    pub w: u32,
+    pub h: u32,
+    pub rgba: [u8; ..MAX_RGBA],
+    session: u64,
+    sequence: u64,
+    pub ticket: u64,
+}
+
+const NO_PREVIEW: Preview = Preview { image: 0, frame: false, number: 0, event: 0, width: 0, height: 0, w: 0, h: 0, rgba: [], session: 0, sequence: 0, ticket: 0 }
+
+// The single-threaded viewer shares a zero-initialized image ring among
+// all traces. A session id separates models, including after a file reset.
+// A frame sequence distinguishes wrapped indices and repeated frame numbers.
+static var IMAGES: [Preview; MAX_PREVIEWS] = [NO_PREVIEW; MAX_PREVIEWS]
+static var NEXT: usize = 0
+static var TICKET: u64 = 0
+
+pub enum Kind { Pass, EndPass, Draw, Dispatch, Bind, Texture, Upload, Resource, Other }
+pub enum ResourceKind { Buffer, Texture, Sampler }
+
+pub struct Event {
+    pub kind: Kind,
+    pub image: u64,
+    pub time_ns: u64,
+    pub has_time: bool,
+    pub text: [u8; ..MAX_TEXT],
+}
+
+pub struct Resource {
+    pub kind: ResourceKind,
+    pub device: u64,
+    pub handle: u64,
+    created_after: u64,
+    pub bytes: u64,
+}
+
+pub struct Frame {
+    pub number: u64,
+    pub events: [Event; ..MAX_EVENTS],
+    pub draws: u32,
+    pub dispatches: u32,
+    pub passes: u32,
+    pub bindings: u32,
+    pub uploaded_bytes: u64,
+    pub bytes: u64,
+    pub peak: u64,
+    pub complete: bool,
+}
+
+pub struct Model {
+    pub frames: [Frame; ..MAX_FRAMES],
+    pub selected: usize,
+    pub following: bool,
+    pub resources: [Resource; ..MAX_RESOURCES],
+    pub history: [u64; ..MAX_SAMPLES],
+    pub bytes: u64,
+    pub peak: u64,
+    pub dropped: u64,
+    pub malformed: u64,
+    pub evicted: u64,
+    pub preview_evictions: u64,
+    session: u64,
+    attach: bool,
+    dropped_event: bool,
+    decoding: bool,
+    pending: Preview,
+    first: usize,
+    oldest: usize,
+    open: bool,
+    line: [u8; ..MAX_LINE],
+    skip: bool,
+}
+
+pub const EMPTY: Model = Model {
+    frames: [],
+    selected: 0,
+    following: true,
+    resources: [],
+    history: [],
+    bytes: 0,
+    peak: 0,
+    dropped: 0,
+    malformed: 0,
+    evicted: 0,
+    preview_evictions: 0,
+    session: 0,
+    attach: false,
+    dropped_event: false,
+    decoding: false,
+    pending: NO_PREVIEW,
+    first: 0,
+    oldest: 0,
+    open: false,
+    line: [],
+    skip: false,
+}
+
+pub fn new() -> Model { EMPTY }
+
+pub fn reset(m: &mut Model) {
+    m.frames.clear()
+    m.resources.clear()
+    m.history.clear()
+    m.line.clear()
+    m.selected = 0
+    m.first = 0
+    m.oldest = 0
+    m.bytes = 0
+    m.peak = 0
+    m.dropped = 0
+    m.malformed = 0
+    m.evicted = 0
+    m.preview_evictions = 0
+    m.session = 0
+    m.attach = false
+    m.dropped_event = false
+    m.decoding = false
+    m.pending.rgba.clear()
+    m.open = false
+    m.skip = false
+    m.following = true
+}
+
+// Ring positions are private. Public indices always run oldest to newest.
+pub fn frame(m: &Model, index: usize) -> &Frame {
+    assert(index < m.frames.len())
+    &m.frames[(m.first + index) % MAX_FRAMES]
+}
+
+pub fn sample(m: &Model, index: usize) -> u64 {
+    assert(index < m.history.len())
+    m.history[(m.oldest + index) % MAX_SAMPLES]
+}
+
+pub fn select_frame(m: &mut Model, index: usize) {
+    if index < m.frames.len() {
+        m.selected = index
+        m.following = false
+    }
+}
+
+pub fn follow(m: &mut Model) {
+    m.following = true
+    if m.frames.len() > 0 { m.selected = m.frames.len() - 1 }
+}
+
+fn current(m: &mut Model) -> &mut Frame {
+    let i = (m.first + m.frames.len() - 1) % MAX_FRAMES
+    &mut m.frames[i]
+}
+
+fn start(m: &mut Model, n: u64) {
+    let f = Frame { number: n, events: [], draws: 0, dispatches: 0, passes: 0, bindings: 0, uploaded_bytes: 0, bytes: m.bytes, peak: m.bytes, complete: false }
+    if m.frames.len() == MAX_FRAMES {
+        m.frames[m.first] = f
+        m.first = (m.first + 1) % MAX_FRAMES
+        m.evicted += 1
+        if m.selected > 0 { m.selected -= 1 }
+    } else {
+        m.frames.push(f)
+    }
+    m.attach = false
+    m.dropped_event = false
+    m.open = true
+    if m.following { follow(m) }
+}
+
+fn field(s: &[u8], key: &[u8]) -> Option<u64> {
+    var words = str.fields(s)
+    while let Some(w) = words.next() {
+        if let Some(v) = str.strip_prefix(w, key) { return str.parse_u64(v) }
+    }
+    None
+}
+
+enum ParseError { InvalidRecord }
+
+fn count(s: &[u8], key: &[u8]) -> Result<u32, ParseError> {
+    let v = field(s, key).ok_or(ParseError.InvalidRecord)?
+    if v > 0xFFFF_FFFF { return Err(ParseError.InvalidRecord) }
+    Ok(v as u32)
+}
+
+fn summary(f: &mut Frame, s: &[u8]) -> Result<(), ParseError> {
+    let passes = count(s, "passes=")?
+    let draws = count(s, "draws=")?
+    let dispatches = count(s, "dispatches=")?
+    let bindings = count(s, "bindings=")?
+    let uploaded = field(s, "uploaded_bytes=").ok_or(ParseError.InvalidRecord)?
+    f.passes = passes
+    f.draws = draws
+    f.dispatches = dispatches
+    f.bindings = bindings
+    f.uploaded_bytes = uploaded
+    f.complete = true
+    Ok(())
+}
+
+fn resource(m: &mut Model, s: &[u8]) -> Result<(), ParseError> {
+    var words = str.fields(s)
+    let op = words.next().ok_or(ParseError.InvalidRecord)?
+    let tag = words.next().ok_or(ParseError.InvalidRecord)?
+    let kind = if str.eq(tag, "buffer") { ResourceKind.Buffer } else if str.eq(tag, "texture") { ResourceKind.Texture } else if str.eq(tag, "sampler") { ResourceKind.Sampler } else { return Err(ParseError.InvalidRecord) }
+    let device = field(s, "device=").ok_or(ParseError.InvalidRecord)?
+    let id = field(s, "id=").ok_or(ParseError.InvalidRecord)?
+    let bytes = field(s, "bytes=").ok_or(ParseError.InvalidRecord)?
+    if str.eq(op, "create") {
+        // Several sampler allocations can have the same native handle.
+        // Keep one ownership entry per create and remove one per release.
+        if m.resources.len() == MAX_RESOURCES {
+            m.dropped += 1
+            return Ok(())
+        }
+        let total = (m.bytes +? bytes).ok_or(ParseError.InvalidRecord)?
+        m.resources.push(Resource { kind: kind, device: device, handle: id, bytes: bytes, created_after: TICKET })
+        m.bytes = total
+        m.peak = m.peak.max(total)
+    } else if str.eq(op, "release") || str.eq(op, "retire") {
+        var i: usize = 0
+        while i < m.resources.len() {
+            let r = m.resources[i]
+            if r.kind == kind && r.device == device && r.handle == id { break }
+            i += 1
+        }
+        if i == m.resources.len() { return Err(ParseError.InvalidRecord) }
+        m.bytes -= m.resources[i].bytes
+        let last = m.resources.pop().unwrap()
+        if i < m.resources.len() { m.resources[i] = last }
+    } else {
+        return Err(ParseError.InvalidRecord)
+    }
+    if m.history.len() == MAX_SAMPLES {
+        m.history[m.oldest] = m.bytes
+        m.oldest = (m.oldest + 1) % MAX_SAMPLES
+    } else {
+        m.history.push(m.bytes)
+    }
+    if m.open {
+        let total = m.bytes
+        let f = current(m)
+        f.bytes = total
+        f.peak = f.peak.max(total)
+    }
+    Ok(())
+}
+
+fn classify(s: &[u8]) -> Kind {
+    if str.starts_with(s, "pass ") { return Kind.Pass }
+    if str.eq(s, "end pass") { return Kind.EndPass }
+    if str.starts_with(s, "draw ") || str.starts_with(s, "draw_indexed ") { return Kind.Draw }
+    if str.starts_with(s, "dispatch ") { return Kind.Dispatch }
+    if str.starts_with(s, "bind ") { return Kind.Bind }
+    if str.starts_with(s, "upload ") { return Kind.Upload }
+    if str.starts_with(s, "resource ") { return Kind.Resource }
+    if str.find_str(s, " image=").is_some() { return Kind.Texture }
+    Kind.Other
+}
+
+fn append(f: &mut Frame, s: &[u8], kind: Kind) -> Result<bool, ParseError> {
+    match kind {
+        Kind.Pass => { f.passes += 1 }
+        Kind.Draw => { f.draws += 1 }
+        Kind.Dispatch => { f.dispatches += 1 }
+        Kind.Bind => { f.bindings += 1 }
+        Kind.Texture => {
+            if !str.starts_with(s, "target ") && !str.starts_with(s, "target_add ") &&
+                !str.starts_with(s, "target_depth ") && !str.starts_with(s, "target_depth_only ") {
+                f.bindings += 1
+            }
+        }
+        Kind.Upload => {
+            let bytes = field(s, "bytes=").ok_or(ParseError.InvalidRecord)?
+            f.uploaded_bytes = (f.uploaded_bytes +? bytes).ok_or(ParseError.InvalidRecord)?
+        }
+        _ => {}
+    }
+    if f.events.len() == MAX_EVENTS { return Ok(false) }
+    let id = if kind == Kind.Resource { field(s, "id=") } else { field(s, "image=") }
+    var e = Event { kind: kind, image: id.unwrap_or(0), time_ns: 0, has_time: false, text: [] }
+    // Preserve a UTF-8 boundary when shortening a user-defined pass name.
+    var n = s.len().min(MAX_TEXT)
+    while n > 0 && n < s.len() && s[n] & 0xC0 == 0x80 { n -= 1 }
+    for i in 0..n { e.text.push(s[i]) }
+    f.events.push(e)
+    Ok(n == s.len())
+}
+
+// A returned image is valid until the next feed. Lookups only expose
+// completed images. Never step ahead of the selected command.
+enum Lookup { Output, Image, Attachment, Thumbnail, Resource }
+
+fn lookup(m: &Model, fi: usize, event: usize, mode: Lookup, image: u64, ordinal: usize) -> Option<&Preview> {
+    if m.session == 0 || fi >= m.frames.len() { return None }
+    let seq = m.evicted + fi as u64
+    var skip = ordinal
+    for i in 0..MAX_PREVIEWS {
+        let k = (NEXT + MAX_PREVIEWS - i - 1) % MAX_PREVIEWS
+        let p = &IMAGES[k]
+        if p.session != m.session || p.sequence < m.evicted || p.sequence > seq { continue }
+        if p.sequence == seq && p.event > event { continue }
+        if p.sequence != seq && mode != Lookup.Resource && mode != Lookup.Image { continue }
+        match mode {
+            Lookup.Output => { if !p.frame { continue } }
+            Lookup.Attachment => { if p.event != event { continue } }
+            Lookup.Thumbnail => { if p.frame { continue } }
+            Lookup.Image | Lookup.Resource => { if p.image != image { continue } }
+        }
+        if skip == 0 { return Some(p) }
+        skip -= 1
+    }
+    None
+}
+
+pub fn preview(m: &Model, fi: usize, event: usize) -> Option<&Preview> {
+    lookup(m, fi, event, Lookup.Output, 0, 0)
+}
+
+pub fn texture(m: &Model, fi: usize, event: usize, image: u64) -> Option<&Preview> {
+    lookup(m, fi, event, Lookup.Image, image, 0)
+}
+
+pub fn latest_texture(m: &Model, image: u64) -> Option<&Preview> {
+    if m.frames.len() == 0 { return None }
+    let candidate = lookup(m, m.frames.len() - 1, MAX_EVENTS, Lookup.Resource, image, 0)
+    if let Some(p) = candidate {
+        // A texture created after this snapshot can reuse a native id.
+        // Never show its predecessor in the current live resource list.
+        for r in m.resources {
+            if r.kind == ResourceKind.Texture && r.handle == image && r.created_after >= p.ticket { return None }
+        }
+    }
+    candidate
+}
+
+// Exact event attachments, most recently received first.
+pub fn attachment(m: &Model, fi: usize, event: usize, ordinal: usize) -> Option<&Preview> {
+    lookup(m, fi, event, Lookup.Attachment, 0, ordinal)
+}
+
+pub fn thumbnail(m: &Model, fi: usize, event: usize, ordinal: usize) -> Option<&Preview> {
+    lookup(m, fi, event, Lookup.Thumbnail, 0, ordinal)
+}
+
+pub fn latest(m: &Model, fi: usize) -> Option<&Preview> {
+    if let Some(output) = preview(m, fi, MAX_EVENTS) { return Some(output) }
+    thumbnail(m, fi, MAX_EVENTS, 0)
+}
+
+// A header does not allocate or evict a published image. Stage its rows
+// privately and publish only when the last expected pixel has arrived.
+fn header(m: &mut Model, s: &[u8]) -> Result<(), ParseError> {
+    let output = if str.starts_with(s, "preview role=frame ") { true } else if str.starts_with(s, "preview role=texture ") { false } else { return Err(ParseError.InvalidRecord) }
+    let image = field(s, "image=").ok_or(ParseError.InvalidRecord)?
+    let width = count(s, "width=")?
+    let height = count(s, "height=")?
+    let w = count(s, "w=")?
+    let h = count(s, "h=")?
+    if width == 0 || height == 0 || w == 0 || h == 0 || w as usize > MAX_WIDTH || h as usize > MAX_HEIGHT {
+        return Err(ParseError.InvalidRecord)
+    }
+    let f = current(m)
+    let number = f.number
+    let event = f.events.len() - 1
+    m.pending.number = number
+    m.pending.sequence = m.evicted + m.frames.len() as u64 - 1
+    m.pending.event = event
+    m.pending.frame = output
+    m.pending.image = image
+    m.pending.width = width
+    m.pending.height = height
+    m.pending.w = w
+    m.pending.h = h
+    m.pending.rgba.clear()
+    m.decoding = true
+    Ok(())
+}
+
+fn digit(c: u8) -> u8 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    255
+}
+
+fn row(m: &mut Model, hex: &[u8]) -> bool {
+    if !m.decoding || hex.len() != m.pending.w as usize * 8 { return false }
+    for i in 0..hex.len() / 2 {
+        let a = digit(hex[2 * i])
+        let b = digit(hex[2 * i + 1])
+        if a > 15 || b > 15 { return false }
+        m.pending.rgba.push(a * 16 + b)
+    }
+    if m.pending.rgba.len() == m.pending.w as usize * m.pending.h as usize * 4 {
+        TICKET += 1
+        if m.session == 0 { m.session = TICKET }
+        m.pending.session = m.session
+        m.pending.ticket = TICKET
+        if IMAGES[NEXT].session == m.session && IMAGES[NEXT].sequence >= m.evicted {
+            m.preview_evictions += 1
+        }
+        IMAGES[NEXT] = m.pending
+        NEXT = (NEXT + 1) % MAX_PREVIEWS
+        m.decoding = false
+    }
+    true
+}
+
+fn interrupt(m: &mut Model) {
+    if m.decoding {
+        m.decoding = false
+        m.malformed += 1
+    }
+}
+
+fn timing(m: &mut Model, s: &[u8]) -> Result<(), ParseError> {
+    let ns = field(s, "ns=").ok_or(ParseError.InvalidRecord)?
+    let f = current(m)
+    let i = f.events.len() - 1
+    let e = &mut f.events[i]
+    e.time_ns = (e.time_ns +? ns).ok_or(ParseError.InvalidRecord)?
+    e.has_time = true
+    Ok(())
+}
+
+fn record(m: &mut Model, raw: &[u8]) {
+    let line = str.trim_end(raw)
+    // An event beyond the per-frame limit and all of its metadata are a
+    // single dropped record. Do not charge every valid pixel row as corrupt.
+    if m.dropped_event && (str.starts_with(line, "gpu: rgba ") || str.starts_with(line, "gpu: preview ") || str.starts_with(line, "gpu: time ")) { return }
+    if let Some(hex) = str.strip_prefix(line, "gpu: rgba ") {
+        if !row(m, hex) {
+            m.decoding = false
+            m.malformed += 1
+        }
+        return
+    }
+    interrupt(m)
+    let s = match str.strip_prefix(line, "gpu: ") {
+        Some(s) => s,
+        None => return,
+    }
+    if str.starts_with(s, "preview ") || str.eq(s, "preview") {
+        if !m.attach || header(m, s).is_err() { m.malformed += 1 }
+        return
+    }
+    if str.starts_with(s, "time ") || str.eq(s, "time") {
+        if !m.attach || timing(m, s).is_err() { m.malformed += 1 }
+        return
+    }
+    if str.eq(s, "rgba") { m.malformed += 1; return }
+    m.attach = false
+    m.dropped_event = false
+    if let Some(number) = str.strip_prefix(s, "frame ") {
+        if let Some(n) = str.parse_u64(number) {
+            start(m, n)
+        } else {
+            m.malformed += 1
+        }
+        return
+    }
+    if str.starts_with(s, "end frame") {
+        if !m.open || summary(current(m), s).is_err() { m.malformed += 1 }
+        m.open = false
+        return
+    }
+    if let Some(payload) = str.strip_prefix(s, "resource ") {
+        if resource(m, payload).is_err() {
+            m.malformed += 1
+            return
+        }
+    }
+    if m.open {
+        let room = current(m).events.len() < MAX_EVENTS
+        match append(current(m), s, classify(s)) {
+            Ok(full) => {
+                m.attach = room
+                m.dropped_event = !room
+                if !full { m.dropped += 1 }
+            }
+            Err(_) => { m.malformed += 1 }
+        }
+    }
+}
+
+fn consume(m: &mut Model) {
+    if !m.skip && m.line.len() > 0 {
+        let line = m.line
+        record(m, &line)
+    } else {
+        interrupt(m)
+    }
+    m.line.clear()
+    m.skip = false
+}
+
+pub fn feed(m: &mut Model, chunk: &[u8]) {
+    for c in chunk {
+        if c == 10 {
+            consume(m)
+        } else if !m.skip {
+            if m.line.len() == MAX_LINE {
+                if str.starts_with(&m.line, "gpu: ") { m.dropped += 1; m.attach = false; m.dropped_event = true }
+                m.skip = true
+            } else {
+                m.line.push(c)
+            }
+        }
+    }
+}
+
+// Only at permanent EOF. A temporary end of a tailed file can split a line.
+pub fn finish(m: &mut Model) { consume(m); interrupt(m) }

@@ -1,0 +1,177 @@
+shader convert @7:8
+  texture mask: texture<u8>                  set 0 binding 0, storage, used by mix_pixel (read)
+  texture source: texture<u8x4>              set 0 binding 1, sampled, used by mix_pixel (read)
+  sampler smp                                set 0 binding 2, used by mix_pixel (read)
+  texture result: texture<f32x4>             set 0 binding 3, storage, used by mix_pixel (write)
+  compute mix_pixel(id: u32 = global id) workgroup 1 @13:13
+    @14:9     let p: simd<u32, 2> = simd(id, id)
+    @15:9     let c: simd<f32, 4> = sample(source, smp, simd(0.5, 0.5))
+    @16:9     result.write(p, c * splat(mask.read(p)))
+  spirv mix_pixel: 313 words, fnv1a e71260f4
+    ; SPIR-V
+    ; Version: 1.3
+    ; Generator: Khronos; 0
+    ; Bound: 50
+    ; Schema: 0
+                   OpCapability Shader
+                   OpCapability StorageImageExtendedFormats
+                   OpMemoryModel Logical GLSL450
+                   OpEntryPoint GLCompute %21 "main" %19
+                   OpExecutionMode %21 LocalSize 1 1 1
+                   OpName %7 "mask"
+                   OpName %10 "source"
+                   OpName %13 "smp"
+                   OpName %16 "result"
+                   OpName %21 "mix_pixel"
+                   OpDecorate %7 DescriptorSet 0
+                   OpDecorate %7 Binding 0
+                   OpDecorate %7 NonWritable
+                   OpDecorate %10 DescriptorSet 0
+                   OpDecorate %10 Binding 1
+                   OpDecorate %13 DescriptorSet 0
+                   OpDecorate %13 Binding 2
+                   OpDecorate %16 DescriptorSet 0
+                   OpDecorate %16 Binding 3
+                   OpDecorate %19 BuiltIn GlobalInvocationId
+                   OpDecorate %43 NoContraction
+              %1 = OpTypeVoid
+              %2 = OpTypeFunction %1
+              %3 = OpTypeFloat 32
+              %4 = OpTypeInt 32 0
+              %5 = OpTypeImage %3 2D 0 0 0 2 R8
+              %6 = OpTypePointer UniformConstant %5
+              %7 = OpVariable %6 UniformConstant
+              %8 = OpTypeImage %3 2D 0 0 0 1 Unknown
+              %9 = OpTypePointer UniformConstant %8
+             %10 = OpVariable %9 UniformConstant
+             %11 = OpTypeSampler
+             %12 = OpTypePointer UniformConstant %11
+             %13 = OpVariable %12 UniformConstant
+             %14 = OpTypeImage %3 2D 0 0 0 2 Rgba32f
+             %15 = OpTypePointer UniformConstant %14
+             %16 = OpVariable %15 UniformConstant
+             %17 = OpTypeVector %4 3
+             %18 = OpTypePointer Input %17
+             %19 = OpVariable %18 Input
+             %20 = OpTypeVector %3 4
+             %23 = OpTypePointer Input %4
+             %24 = OpConstant %4 0
+             %27 = OpTypeVector %4 2
+             %31 = OpTypeVector %3 2
+             %32 = OpConstant %3 0.5
+             %34 = OpTypeSampledImage %8
+             %36 = OpConstant %3 0
+             %45 = OpConstantComposite %20 %36 %36 %36 %36
+             %46 = OpTypeBool
+             %47 = OpTypeVector %46 4
+             %21 = OpFunction %1 None %2
+             %22 = OpLabel
+             %25 = OpAccessChain %23 %19 %24
+             %26 = OpLoad %4 %25
+             %28 = OpCompositeConstruct %27 %26 %26
+             %29 = OpLoad %8 %10
+             %30 = OpLoad %11 %13
+             %33 = OpCompositeConstruct %31 %32 %32
+             %35 = OpSampledImage %34 %29 %30
+             %37 = OpImageSampleExplicitLod %20 %35 %33 Lod %36
+             %38 = OpLoad %14 %16
+             %39 = OpLoad %5 %7
+             %40 = OpImageRead %20 %39 %28
+             %41 = OpCompositeExtract %3 %40 0
+             %42 = OpCompositeConstruct %20 %41 %41 %41 %41
+             %43 = OpFMul %20 %37 %42
+             %44 = OpFMul %20 %37 %42
+             %48 = OpFOrdEqual %47 %43 %45
+             %49 = OpSelect %20 %48 %44 %43
+                   OpImageWrite %38 %28 %49
+                   OpReturn
+                   OpFunctionEnd
+  engine spirv: <shader convert>, 86 lines of Gyr
+// hal.engines.spirv: shader convert (docs/stdlib.md), as its lower wrote it
+use hal.host as convert__host
+use gpu as convert__gpu
+use gpu.vulkan as convert__vk
+
+const convert__SPV: [u32; 313] = [
+    0x07230203, 0x00010300, 0x00000000, 0x00000032, 0x00000000, 0x00020011, 0x00000001, 0x00020011,
+    0x00000031, 0x0003000e, 0x00000000, 0x00000001, 0x0006000f, 0x00000005, 0x00000015, 0x6e69616d,
+    0x00000000, 0x00000013, 0x00060010, 0x00000015, 0x00000011, 0x00000001, 0x00000001, 0x00000001,
+    0x00040005, 0x00000007, 0x6b73616d, 0x00000000, 0x00040005, 0x0000000a, 0x72756f73, 0x00006563,
+    0x00030005, 0x0000000d, 0x00706d73, 0x00040005, 0x00000010, 0x75736572, 0x0000746c, 0x00050005,
+    0x00000015, 0x5f78696d, 0x65786970, 0x0000006c, 0x00040047, 0x00000007, 0x00000022, 0x00000000,
+    0x00040047, 0x00000007, 0x00000021, 0x00000000, 0x00030047, 0x00000007, 0x00000018, 0x00040047,
+    0x0000000a, 0x00000022, 0x00000000, 0x00040047, 0x0000000a, 0x00000021, 0x00000001, 0x00040047,
+    0x0000000d, 0x00000022, 0x00000000, 0x00040047, 0x0000000d, 0x00000021, 0x00000002, 0x00040047,
+    0x00000010, 0x00000022, 0x00000000, 0x00040047, 0x00000010, 0x00000021, 0x00000003, 0x00040047,
+    0x00000013, 0x0000000b, 0x0000001c, 0x00030047, 0x0000002b, 0x0000002a, 0x00020013, 0x00000001,
+    0x00030021, 0x00000002, 0x00000001, 0x00030016, 0x00000003, 0x00000020, 0x00040015, 0x00000004,
+    0x00000020, 0x00000000, 0x00090019, 0x00000005, 0x00000003, 0x00000001, 0x00000000, 0x00000000,
+    0x00000000, 0x00000002, 0x0000000f, 0x00040020, 0x00000006, 0x00000000, 0x00000005, 0x0004003b,
+    0x00000006, 0x00000007, 0x00000000, 0x00090019, 0x00000008, 0x00000003, 0x00000001, 0x00000000,
+    0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x00040020, 0x00000009, 0x00000000, 0x00000008,
+    0x0004003b, 0x00000009, 0x0000000a, 0x00000000, 0x0002001a, 0x0000000b, 0x00040020, 0x0000000c,
+    0x00000000, 0x0000000b, 0x0004003b, 0x0000000c, 0x0000000d, 0x00000000, 0x00090019, 0x0000000e,
+    0x00000003, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000001, 0x00040020,
+    0x0000000f, 0x00000000, 0x0000000e, 0x0004003b, 0x0000000f, 0x00000010, 0x00000000, 0x00040017,
+    0x00000011, 0x00000004, 0x00000003, 0x00040020, 0x00000012, 0x00000001, 0x00000011, 0x0004003b,
+    0x00000012, 0x00000013, 0x00000001, 0x00040017, 0x00000014, 0x00000003, 0x00000004, 0x00040020,
+    0x00000017, 0x00000001, 0x00000004, 0x0004002b, 0x00000004, 0x00000018, 0x00000000, 0x00040017,
+    0x0000001b, 0x00000004, 0x00000002, 0x00040017, 0x0000001f, 0x00000003, 0x00000002, 0x0004002b,
+    0x00000003, 0x00000020, 0x3f000000, 0x0003001b, 0x00000022, 0x00000008, 0x0004002b, 0x00000003,
+    0x00000024, 0x00000000, 0x0007002c, 0x00000014, 0x0000002d, 0x00000024, 0x00000024, 0x00000024,
+    0x00000024, 0x00020014, 0x0000002e, 0x00040017, 0x0000002f, 0x0000002e, 0x00000004, 0x00050036,
+    0x00000001, 0x00000015, 0x00000000, 0x00000002, 0x000200f8, 0x00000016, 0x00050041, 0x00000017,
+    0x00000019, 0x00000013, 0x00000018, 0x0004003d, 0x00000004, 0x0000001a, 0x00000019, 0x00050050,
+    0x0000001b, 0x0000001c, 0x0000001a, 0x0000001a, 0x0004003d, 0x00000008, 0x0000001d, 0x0000000a,
+    0x0004003d, 0x0000000b, 0x0000001e, 0x0000000d, 0x00050050, 0x0000001f, 0x00000021, 0x00000020,
+    0x00000020, 0x00050056, 0x00000022, 0x00000023, 0x0000001d, 0x0000001e, 0x00070058, 0x00000014,
+    0x00000025, 0x00000023, 0x00000021, 0x00000002, 0x00000024, 0x0004003d, 0x0000000e, 0x00000026,
+    0x00000010, 0x0004003d, 0x00000005, 0x00000027, 0x00000007, 0x00050062, 0x00000014, 0x00000028,
+    0x00000027, 0x0000001c, 0x00050051, 0x00000003, 0x00000029, 0x00000028, 0x00000000, 0x00070050,
+    0x00000014, 0x0000002a, 0x00000029, 0x00000029, 0x00000029, 0x00000029, 0x00050085, 0x00000014,
+    0x0000002b, 0x00000025, 0x0000002a, 0x00050085, 0x00000014, 0x0000002c, 0x00000025, 0x0000002a,
+    0x000500b4, 0x0000002f, 0x00000030, 0x0000002b, 0x0000002d, 0x000600a9, 0x00000014, 0x00000031,
+    0x00000030, 0x0000002c, 0x0000002b, 0x00040063, 0x00000026, 0x0000001c, 0x00000031, 0x000100fd,
+    0x00010038,
+]
+const convert__STAGES: [convert__vk.Stage; 1] = [
+    convert__vk.Stage { kind: 1, first: 0, len: 313 },
+]
+const convert__KINDS: [u8; 4] = [5, 3, 4, 5]
+const convert__TOP_PointList: u32 = 0
+const convert__TOP_LineList: u32 = 1
+const convert__TOP_LineStrip: u32 = 2
+const convert__TOP_TriangleList: u32 = 3
+const convert__TOP_TriangleStrip: u32 = 4
+const convert__INSTANCES: u32 = 1
+const convert__VERTICES: u32 = 3
+const convert__FIRST: u32 = 0
+const convert__BASE: u32 = 0
+const convert__BLEND: convert__gpu.Blend = convert__gpu.Blend.Opaque
+const convert__CULL: convert__gpu.Cull = convert__gpu.Cull.None
+
+pub struct convert__Lanes {
+    dev: &mut convert__gpu.Gpu,
+    prog: convert__vk.Prog,
+}
+
+fn convert__load(dev: &mut convert__gpu.Gpu) -> convert__Lanes {
+    let p = convert__vk.prog_load(convert__gpu.device(dev), &convert__SPV, &convert__STAGES, &convert__KINDS, 0).unwrap()
+    convert__gpu.name_stage(convert__vk.stage_mark(&p, 0), "convert.mix_pixel")
+    convert__Lanes { dev: dev, prog: p }
+}
+
+fn convert__reload(h: &mut convert__Lanes, path: &[u8]) -> bool {
+    if let Some(next) = convert__vk.prog_reload(convert__gpu.device(h.dev), &h.prog, path, 5713144759437869485, &convert__STAGES, &convert__KINDS, 0) { h.prog = next; return true }
+    false
+}
+
+fn convert__bind_mask(h: &mut convert__Lanes, v: &convert__gpu.Texture) { if convert__host.gpu_debug() { convert__gpu.debug_texture(h.dev, v) }; convert__gpu.trace_texture(h.dev, "convert.mask", v); convert__vk.bind_texture(&mut h.prog, 0, convert__gpu.raw_texture(v)) }
+fn convert__bind_source(h: &mut convert__Lanes, v: &convert__gpu.Texture) { if convert__host.gpu_debug() { convert__gpu.debug_texture(h.dev, v) }; convert__gpu.trace_texture(h.dev, "convert.source", v); convert__vk.bind_texture(&mut h.prog, 1, convert__gpu.raw_texture(v)) }
+fn convert__bind_smp(h: &mut convert__Lanes, v: &convert__gpu.Sampler) { if convert__host.gpu_debug() { convert__gpu.debug_sampler(h.dev, v) }; convert__gpu.trace_binding(h.dev, "convert.smp", 0); convert__vk.bind_sampler(&mut h.prog, 2, convert__gpu.raw_sampler(v)) }
+fn convert__bind_result(h: &mut convert__Lanes, v: &convert__gpu.Texture) { if convert__host.gpu_debug() { convert__gpu.debug_texture(h.dev, v) }; convert__gpu.trace_texture(h.dev, "convert.result", v); convert__vk.bind_texture(&mut h.prog, 3, convert__gpu.raw_texture(v)) }
+fn convert__run_mix_pixel(h: &mut convert__Lanes, groups: u32) { convert__gpu.trace_dispatch(h.dev, "convert.mix_pixel", groups, 1, 1); convert__vk.dispatch(convert__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
+fn convert__submit(h: &mut convert__Lanes) { convert__gpu.flush(h.dev) }
+async fn convert__readback(h: &mut convert__Lanes) { await convert__gpu.submit(h.dev) }
+  end of <shader convert>
+--- exit 0

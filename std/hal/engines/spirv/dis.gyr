@@ -247,6 +247,7 @@ fn enum_name(o: &mut Text, kind: u8, v: u32) {
             10 => "Float64",
             11 => "Int64",
             22 => "Int16",
+            49 => "StorageImageExtendedFormats",
             56 => "StorageImageWriteWithoutFormat",
             61 => "GroupNonUniform",
             63 => "GroupNonUniformArithmetic",

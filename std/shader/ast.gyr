@@ -133,6 +133,7 @@ pub struct Varying {
 }
 
 pub struct Header {
+    pub interface_id: u64,   // binding and stage ABI, independent of body source positions
     pub name: [u8; ..40],
     pub sp: Span,
     pub fpu32: bool,       // the target computes in f32 (its CAPS.fpu32; a host does)

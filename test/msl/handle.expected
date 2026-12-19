@@ -66,7 +66,7 @@ shader s @15:8
             if (gyr_gid.x < n_items) b_items[gyr_gid.x].v = t6;
         }
     }
-  engine msl: <shader s>, 40 lines of Gyr
+  engine msl: <shader s>, 45 lines of Gyr
 // hal.engines.msl: shader s (docs/stdlib.md), as its lower wrote it
 use hal.host as s__host
 use gpu as s__gpu
@@ -101,10 +101,15 @@ fn s__load(dev: &mut s__gpu.Gpu) -> s__Lanes {
     s__Lanes { dev: dev, prog: p }
 }
 
-fn s__bind_frame(h: &mut s__Lanes, v: &Frame) { s__mtl.bind_uniform(s__gpu.device(h.dev), &mut h.prog, 0, s__host.addr_of(v), 8) }
-fn s__bind_items(h: &mut s__Lanes, v: &mut s__gpu.Buffer<Item>) { s__mtl.bind_storage(&mut h.prog, 1, s__gpu.raw(v)) }
-fn s__bind_seen(h: &mut s__Lanes, v: &s__gpu.Buffer<u32>) { s__mtl.bind_storage(&mut h.prog, 2, s__gpu.raw(v)) }
-fn s__run_run(h: &mut s__Lanes, groups: u32) { s__mtl.dispatch(s__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
+fn s__reload(h: &mut s__Lanes, path: &[u8]) -> bool {
+    if let Some(next) = s__mtl.prog_reload(s__gpu.device(h.dev), &h.prog, path, 7792977539044268944, &s__NAMES, &s__STAGES, &s__KINDS, 0) { h.prog = next; return true }
+    false
+}
+
+fn s__bind_frame(h: &mut s__Lanes, v: &Frame) { s__gpu.trace_binding(h.dev, "s.frame", 8); s__mtl.bind_uniform(s__gpu.device(h.dev), &mut h.prog, 0, s__host.addr_of(v), 8) }
+fn s__bind_items(h: &mut s__Lanes, v: &mut s__gpu.Buffer<Item>) { if s__host.gpu_debug() { s__gpu.debug_storage(h.dev, v) }; s__gpu.trace_binding(h.dev, "s.items", s__gpu.raw(v).bytes); s__mtl.bind_storage(&mut h.prog, 1, s__gpu.raw(v)) }
+fn s__bind_seen(h: &mut s__Lanes, v: &s__gpu.Buffer<u32>) { if s__host.gpu_debug() { s__gpu.debug_storage(h.dev, v) }; s__gpu.trace_binding(h.dev, "s.seen", s__gpu.raw(v).bytes); s__mtl.bind_storage(&mut h.prog, 2, s__gpu.raw(v)) }
+fn s__run_run(h: &mut s__Lanes, groups: u32) { s__gpu.trace_dispatch(h.dev, "s.run", groups, 1, 1); s__mtl.dispatch(s__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
 fn s__submit(h: &mut s__Lanes) { s__gpu.flush(h.dev) }
 async fn s__readback(h: &mut s__Lanes) { await s__gpu.submit(h.dev) }
   end of <shader s>

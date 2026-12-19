@@ -4,8 +4,8 @@ stack of main: 100 bytes
 worst case 100 bytes: main (no interrupts)
 stack of core 1: 240 bytes
       0  __core1         no frame
-    164  core.1          28 pushed, 136 locals
-     76  core1.sync.pop<Frame, 2>.poll 28 pushed, 48 locals
+    136  core.1          28 pushed, 108 locals
+    104  core1.sync.pop<Frame, 2>.poll 28 pushed, 76 locals
 core 0: 100 bytes, stack from 0x20082000 down to 0x20081f9c; the next core's stack at 0x20081000, 3996 bytes spare
 core 1: 240 bytes, stack from 0x20081000 down to 0x20080f10; statics end at 0x2000003c, 528084 bytes spare
 --- exit 0

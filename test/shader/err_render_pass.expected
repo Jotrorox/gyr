@@ -1,0 +1,6 @@
+--- stderr
+err_render_pass.gyr:8:18: error: 'pass' is used after it was consumed
+   8 |     gpu.end_pass(pass) // error@+0: 'pass' is used after it was consumed
+     |                  ^~~~
+1 error generated.
+--- exit 1

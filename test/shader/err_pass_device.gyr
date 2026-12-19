@@ -1,0 +1,12 @@
+// gyr: check --host macos-aarch64
+// Closing the device invalidates a render pass that borrows it.
+use gpu
+
+fn after_close(dev: gpu.Gpu) {
+    var g = dev
+    let pass = gpu.begin_pass(&mut g, gpu.window_pass("scene")).unwrap()
+    gpu.close(g)
+    gpu.end_pass(pass) // error@+0: 'pass' is used after local 'g' was moved on line 8, which ends the references into it
+}
+
+fn main() {}

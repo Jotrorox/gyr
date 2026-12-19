@@ -1,0 +1,235 @@
+// The same inspector is rendered into a window or an offscreen PNG.
+use fmt
+use gfx
+use gfx.path as vector_path
+use gfx.svg
+use gfx.sysfont
+use gpu
+use gui.input
+use hal.host
+use img
+use os.env
+use os.file
+use os.stdio
+use str
+use trace
+use trace.{App, app, interact}
+use win
+
+const WIDTH: u32 = 1240
+const HEIGHT: u32 = 780
+const CHUNK: usize = 32768
+const PATH_MAX: usize = 4096
+
+struct Tail {
+    offset: u64,
+    modified: u64,
+    suffix: [u8; 128],
+    suffix_len: usize,
+    failed: bool,
+}
+
+// Check the old boundary in case an application restarted and rewrote
+// the capture before we polled. Feed complete chunks, including a split
+// line. Only a snapshot treats the last byte as a line terminator.
+fn read_tail(t: &mut Tail, m: &mut trace.Model, f: &file.File, snapshot: bool) -> bool {
+    let n = match file.size(f) {
+        Ok(k) => k,
+        Err(_) => {
+            t.failed = true
+            return false
+        }
+    }
+    let mod = file.mtime(f).unwrap_or(0)
+    var reset = n < t.offset || (n == t.offset && mod != t.modified)
+    if !reset && n == t.offset { return false }
+    if !reset && t.suffix_len != 0 {
+        var prev: [u8; 128] = undefined
+        let k = t.suffix_len
+        reset = file.read_at(f, &mut prev[0..k], t.offset - k as u64).unwrap_or(0) != k || !str.eq(&t.suffix[0..k], &prev[0..k])
+    }
+    if reset {
+        trace.reset(m)
+        t.offset = 0
+        t.suffix_len = 0
+    }
+    var buf: [u8; CHUNK] = undefined
+    var read: usize = 0
+    while t.offset < n && (snapshot || read < 16 * CHUNK) {
+        let left = n - t.offset
+        let limit = if left > CHUNK as u64 { CHUNK } else { left as usize }
+        let got = file.read_at(f, &mut buf[0..limit], t.offset).unwrap_or(0)
+        if got == 0 {
+            t.failed = true
+            break
+        }
+        trace.feed(m, &buf[0..got])
+        t.suffix_len = if got > 128 { 128 } else { got }
+        for i in 0..t.suffix_len { t.suffix[i] = buf[got - t.suffix_len + i] }
+        read += got
+        t.offset += got as u64
+    }
+    t.modified = mod
+    if snapshot { trace.finish(m) }
+    reset || read > 0
+}
+
+fn refresh(path: &[u8], t: &mut Tail, m: &mut trace.Model, snapshot: bool) -> bool {
+    let before = t.failed
+    t.failed = false
+    let f = match file.open(path) {
+        Ok(f) => f,
+        Err(_) => {
+            t.failed = true
+            return !before
+        }
+    }
+    let changed = read_tail(t, m, &f, snapshot)
+    let _ = file.close(f)
+    changed || before != t.failed
+}
+
+// Keep the frame history and PNG readback outside native thread stacks.
+static var HISTORY: trace.Model = trace.EMPTY
+const PIXEL_BYTES: usize = WIDTH as usize * HEIGHT as usize * 4
+static var PIXELS: [u8; PIXEL_BYTES] = [0; PIXEL_BYTES]
+
+fn save(path: &[u8], m: &trace.Model, a: &App, assets: &Assets) -> bool {
+    var dev = match gpu.open_compute() {
+        Ok(d) => d,
+        Err(_) => { return false }
+    }
+    let tex = match gpu.texture(&dev, WIDTH, HEIGHT, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            gpu.close(dev)
+            return false
+        }
+    }
+    var r = match gfx.new_offscreen(&mut dev) {
+        Ok(r) => r,
+        Err(_) => {
+            gpu.release_texture(tex)
+            gpu.close(dev)
+            return false
+        }
+    }
+    let sampled = match gpu.texture(gfx.device(&mut r), trace.MAX_WIDTH as u32, trace.MAX_HEIGHT as u32, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            gfx.close(r)
+            gpu.release_texture(tex)
+            gpu.close(dev)
+            return false
+        }
+    }
+    assert(gpu.target(gfx.device(&mut r), &tex))
+    paint(&mut r, assets, a, m, &sampled)
+    let ok = r.dropped == 0
+    gpu.finish(gfx.device(&mut r))
+    gpu.target_window(gfx.device(&mut r))
+    gpu.read_texture(&tex, gfx.device(&mut r), &mut PIXELS)
+    gfx.close(r)
+    gpu.release_texture(sampled)
+    gpu.release_texture(tex)
+    gpu.close(dev)
+    ok && img.save_png(path, WIDTH, HEIGHT, &PIXELS).is_ok()
+}
+
+async fn window(path: &[u8], t: &mut Tail, m: &mut trace.Model, a: &mut App, assets: &Assets) -> u8 {
+    var (w, dev) = match await gfx.open_window("Gyr GPU Inspector", WIDTH, HEIGHT) {
+        Ok(pair) => pair,
+        Err(e) => {
+            fmt.println("GPU Inspector: {}", gfx.describe(e))
+            host.end(2)
+        }
+    }
+    win.set_min_size(&w, 820, 560)
+    var r = match gfx.new(&mut dev) {
+        Ok(r) => r,
+        Err(e) => {
+            fmt.println("GPU Inspector: {}", gfx.describe(e))
+            gfx.close_window(dev, w)
+            host.end(3)
+        }
+    }
+    let sampled = match gpu.texture(gfx.device(&mut r), trace.MAX_WIDTH as u32, trace.MAX_HEIGHT as u32, gpu.Format.U8x4) {
+        Ok(t) => t,
+        Err(_) => {
+            gfx.close(r)
+            gfx.close_window(dev, w)
+            stdio.err("GPU Inspector could not allocate its preview texture\n")
+            host.end(3)
+        }
+    }
+    var i = input.new()
+    let size = win.size(&w)
+    input.size(&mut i, size.width as f32, size.height as f32, win.scale(&w))
+    var dirty = true
+    loop {
+        input.clear(&mut i)
+        while let Some(e) = win.poll(&mut w) {
+            input.feed(&mut i, e)
+            dirty = true
+        }
+        if i.closed { break }
+        if !a.paused && refresh(path, t, m, false) { dirty = true }
+        a.error = t.failed
+        if dirty && i.width > 0.0 && i.height > 0.0 {
+            interact(a, m, &i)
+            paint(&mut r, assets, a, m, &sampled)
+            await gfx.device(&mut r).present()
+        }
+        dirty = false
+        let _ = win.wait_event(100000)
+    }
+    gfx.close(r)
+    gpu.retire_texture(&mut dev, sampled)
+    gfx.close_window(dev, w)
+    0
+}
+
+async fn main() -> u8 {
+    var path: [u8; PATH_MAX] = undefined
+    var out: [u8; PATH_MAX] = undefined
+    var flag: [u8; 16] = undefined
+    let n = env.arg(1, &mut path).unwrap_or(0)
+    let snapshot = env.arg_len(2).is_some()
+    let len = env.arg(3, &mut out).unwrap_or(0)
+    let k = env.arg(2, &mut flag).unwrap_or(0)
+    if n == 0 || env.arg_len(1).unwrap_or(0) > PATH_MAX || env.arg_len(3).unwrap_or(0) > PATH_MAX || (snapshot && (!str.eq(&flag[0..k], "--headless") || len == 0 || env.arg_len(4).is_some())) {
+        stdio.err("usage: gyr gpu inspect FILE [--headless PNG]\n")
+        return 2
+    }
+    var t = Tail { offset: 0, modified: 0, suffix: [0; 128], suffix_len: 0, failed: false }
+    let _ = refresh(&path[0..n], &mut t, &mut HISTORY, snapshot)
+    if t.failed {
+        stdio.err("GPU Inspector could not read the trace file\n")
+        return 2
+    }
+    var text: [u8; >..] = []
+    var mono: [u8; >..] = []
+    let f = sysfont.text(&mut text)
+    let code = sysfont.mono(&mut mono)
+    // The 28 × 28 Gyr mark from src/doc.c. Parse once for both render targets.
+    var logo = vector_path.new()
+    svg.data(&mut logo, "M9 2h19l-3 6H6zm-4 9h10l-3 6H2zm12 0h7l-7 15H0l3-6h10z").unwrap()
+    let assets = Assets { logo: &logo, body: &f, code: &code }
+    var start: usize = 0
+    for j in 0..n { if path[j] == 47 || path[j] == 92 { start = j + 1 } }
+    var a = app(&path[start..n], snapshot)
+    if HISTORY.frames.len() == 0 && HISTORY.resources.len() > 0 { a.resources = true }
+    if snapshot {
+        trace.sync_preview(&mut a, &HISTORY)
+        if str.eq(&path[0..n], &out[0..len]) {
+            stdio.err("Choose a PNG output separate from the trace\n")
+            return 2
+        }
+        if !save(&out[0..len], &HISTORY, &a, &assets) {
+            stdio.err("GPU Inspector could not render the PNG\n")
+            return 3
+        }
+        return 0
+    }
+    await window(&path[0..n], &mut t, &mut HISTORY, &mut a, &assets)
+}

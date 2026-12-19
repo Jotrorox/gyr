@@ -6,3 +6,4 @@ mrt: 1 64 128 191 | 0 255 0
 depth_read: 1 128
 msaa4: 1 0 255 128
 mipmap_tri: 1
+uploads: 19 37 61 1 6 61

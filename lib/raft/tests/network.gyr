@@ -1,0 +1,100 @@
+// A bounded, reproducible lossy network. Encode requests before queuing
+// so that later mutations at the sender cannot affect packets in flight.
+use raft
+use raft.wire
+
+struct Packet {
+    reply: bool,
+    target: usize,
+    len: usize,
+    bytes: [u8; 64],
+}
+
+const EMPTY_PACKET: Packet = Packet { reply: false, target: 0, len: 0, bytes: [0; 64] }
+
+struct Network {
+    seed: u64,
+    queue: [Packet; 32],
+}
+
+fn random(net: &mut Network) -> usize {
+    net.seed = net.seed *% 6364136223846793005 +% 1
+    (net.seed >> 32) as usize
+}
+
+// Collisions discard packets. Packets left in a slot can arrive twice.
+fn enqueue(net: &mut Network, p: Packet) {
+    let i = random(net) % 32
+    net.queue[i] = p
+}
+
+fn send(net: &mut Network, src: &mut raft.Node, step: usize) {
+    raft.tick(src).unwrap()
+    if raft.role(src) == raft.Role.Leader && random(net) % 9 == 0 {
+        let data = [raft.leader(src) as u8, (step >> 8) as u8, step as u8]
+        _ = raft.propose(src, &data).unwrap()
+    }
+    for _ in 0..2 {
+        let r = match raft.poll(src) {
+            Some(x) => x,
+            None => return,
+        }
+        var p = EMPTY_PACKET
+        p.target = r.target
+        p.len = wire.encode_request(&r, &mut p.bytes).unwrap()
+        enqueue(net, p)
+    }
+}
+
+fn accept(net: &mut Network, dst: &mut raft.Node, p: &Packet) {
+    let frame = &p.bytes[0..p.len]
+    if p.reply {
+        raft.respond(dst, wire.decode_reply(frame).unwrap()).unwrap()
+    } else {
+        let r = wire.decode_request(frame).unwrap()
+        let reply = raft.receive(dst, &r).unwrap()
+        var out = EMPTY_PACKET
+        out.target = reply.target
+        out.reply = true
+        out.len = wire.encode_reply(&reply, &mut out.bytes).unwrap()
+        enqueue(net, out)
+    }
+}
+
+#[test]
+fn reordered_network_eventually_heals() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    raft.init(&mut a, 1, 3, 10).unwrap()
+    raft.init(&mut b, 2, 3, 10).unwrap()
+    raft.init(&mut c, 3, 3, 10).unwrap()
+    var net = Network { seed: 11, queue: [EMPTY_PACKET; 32] }
+    for step in 0..1000 {
+        let ca = raft.committed(&a)
+        let cb = raft.committed(&b)
+        let cc = raft.committed(&c)
+        send(&mut net, &mut a, step)
+        send(&mut net, &mut b, step)
+        send(&mut net, &mut c, step)
+        for _ in 0..24 {
+            let i = random(&mut net) % 32
+            let p = net.queue[i]
+            if random(&mut net) % 4 != 0 { net.queue[i] = EMPTY_PACKET }
+            match p.target {
+                1 => accept(&mut net, &mut a, &p),
+                2 => accept(&mut net, &mut b, &p),
+                3 => accept(&mut net, &mut c, &p),
+                _ => {}
+            }
+        }
+        assert(raft.committed(&a) >= ca && raft.committed(&b) >= cb && raft.committed(&c) >= cc)
+        agree(&a, &b)
+        agree(&a, &c)
+        agree(&b, &c)
+    }
+    assert(raft.committed(&a) > 10)
+    advance(&mut a, &mut b, &mut c, 0, 60)
+    assert(raft.committed(&a) == raft.committed(&b) && raft.committed(&b) == raft.committed(&c))
+    assert(raft.leader(&a) != 0 && raft.leader(&a) == raft.leader(&b) && raft.leader(&a) == raft.leader(&c))
+}

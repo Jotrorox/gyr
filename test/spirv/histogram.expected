@@ -242,7 +242,7 @@ shader histogram @14:8
             %129 = OpLabel
                    OpReturn
                    OpFunctionEnd
-  engine spirv: <shader histogram>, 145 lines of Gyr
+  engine spirv: <shader histogram>, 150 lines of Gyr
 // hal.engines.spirv: shader histogram (docs/stdlib.md), as its lower wrote it
 use hal.host as histogram__host
 use gpu as histogram__gpu
@@ -381,11 +381,16 @@ fn histogram__load(dev: &mut histogram__gpu.Gpu) -> histogram__Lanes {
     histogram__Lanes { dev: dev, prog: p }
 }
 
-fn histogram__bind_setup(h: &mut histogram__Lanes, v: &Setup) { histogram__vk.bind_uniform(histogram__gpu.device(h.dev), &mut h.prog, 0, histogram__host.addr_of(v), 8) }
-fn histogram__bind_values(h: &mut histogram__Lanes, v: &histogram__gpu.Buffer<u32>) { histogram__vk.bind_storage(&mut h.prog, 1, histogram__gpu.raw(v)) }
-fn histogram__bind_bins(h: &mut histogram__Lanes, v: &mut histogram__gpu.Buffer<Bin>) { histogram__vk.bind_storage(&mut h.prog, 2, histogram__gpu.raw(v)) }
-fn histogram__bind_sums(h: &mut histogram__Lanes, v: &mut histogram__gpu.Buffer<f32>) { histogram__vk.bind_storage(&mut h.prog, 3, histogram__gpu.raw(v)) }
-fn histogram__run_count(h: &mut histogram__Lanes, groups: u32) { histogram__vk.dispatch(histogram__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
+fn histogram__reload(h: &mut histogram__Lanes, path: &[u8]) -> bool {
+    if let Some(next) = histogram__vk.prog_reload(histogram__gpu.device(h.dev), &h.prog, path, 6753123455148505766, &histogram__STAGES, &histogram__KINDS, 0) { h.prog = next; return true }
+    false
+}
+
+fn histogram__bind_setup(h: &mut histogram__Lanes, v: &Setup) { histogram__gpu.trace_binding(h.dev, "histogram.setup", 8); histogram__vk.bind_uniform(histogram__gpu.device(h.dev), &mut h.prog, 0, histogram__host.addr_of(v), 8) }
+fn histogram__bind_values(h: &mut histogram__Lanes, v: &histogram__gpu.Buffer<u32>) { if histogram__host.gpu_debug() { histogram__gpu.debug_storage(h.dev, v) }; histogram__gpu.trace_binding(h.dev, "histogram.values", histogram__gpu.raw(v).bytes); histogram__vk.bind_storage(&mut h.prog, 1, histogram__gpu.raw(v)) }
+fn histogram__bind_bins(h: &mut histogram__Lanes, v: &mut histogram__gpu.Buffer<Bin>) { if histogram__host.gpu_debug() { histogram__gpu.debug_storage(h.dev, v) }; histogram__gpu.trace_binding(h.dev, "histogram.bins", histogram__gpu.raw(v).bytes); histogram__vk.bind_storage(&mut h.prog, 2, histogram__gpu.raw(v)) }
+fn histogram__bind_sums(h: &mut histogram__Lanes, v: &mut histogram__gpu.Buffer<f32>) { if histogram__host.gpu_debug() { histogram__gpu.debug_storage(h.dev, v) }; histogram__gpu.trace_binding(h.dev, "histogram.sums", histogram__gpu.raw(v).bytes); histogram__vk.bind_storage(&mut h.prog, 3, histogram__gpu.raw(v)) }
+fn histogram__run_count(h: &mut histogram__Lanes, groups: u32) { histogram__gpu.trace_dispatch(h.dev, "histogram.count", groups, 1, 1); histogram__vk.dispatch(histogram__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
 fn histogram__submit(h: &mut histogram__Lanes) { histogram__gpu.flush(h.dev) }
 async fn histogram__readback(h: &mut histogram__Lanes) { await histogram__gpu.submit(h.dev) }
   end of <shader histogram>

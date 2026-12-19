@@ -1,0 +1,10 @@
+[package]
+name = "gpu_inspector"
+
+[target]
+host = "native"
+
+[deps]
+gfx = { lib = "gfx" }
+gui = { lib = "gui" }
+img = { lib = "img" }

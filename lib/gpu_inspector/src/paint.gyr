@@ -1,0 +1,565 @@
+use fmt
+use gfx
+use gpu
+use gfx.font.Font
+use gfx.path.Path
+use gfx.xform
+use str
+use trace
+use trace.{Kind, Event, App, TOP, LIST, ROW, STATUS, split, inside, resource_kind, hit_row, rows, Rows}
+
+// VS Code Min Dark (miguelsolorio/min-theme, themes/min-dark.json).
+const BASE: u32 = 0x1F1F1F
+const PANEL: u32 = 0x1A1A1A
+const HEAD: u32 = 0x242424
+const LINE: u32 = 0x303030
+const CONTROL: u32 = 0x333333
+const INPUT: u32 = 0x2A2A2A
+const HOVER: u32 = 0x262626
+const SELECTED: u32 = 0x212121
+const ACTIVE: u32 = 0xF5F5F5
+const TEXT: u32 = 0xD4D4D4
+const MUTED: u32 = 0x9E9E9E
+const DIM: u32 = 0x888888
+const ACCENT: u32 = 0x79B8FF
+const PURPLE: u32 = 0xB392F0
+const PEACH: u32 = 0xFFAB70
+const PINK: u32 = 0xF97583
+const STEEL: u32 = 0x9DB1C5
+const MEMORY_FILL: u32 = 0x273342
+
+struct Assets {
+    logo: &Path,
+    body: &Font,
+    code: &Font,
+}
+
+struct View {
+    r: &mut gfx.Renderer,
+    assets: &Assets,
+    a: &App,
+}
+
+// The offscreen target stores plain RGBA8 bytes. Supply display values
+// directly for PNG export. The native window blends in linear light.
+fn color(v: &View, c: u32) -> gfx.Color {
+    if !v.a.snapshot { return gfx.rgb(c) }
+    gfx.Color { r: ((c >> 16) & 255) as f32 / 255.0, g: ((c >> 8) & 255) as f32 / 255.0, b: (c & 255) as f32 / 255.0, a: 1.0 }
+}
+
+fn box(v: &mut View, x: f32, y: f32, w: f32, h: f32, c: u32, radius: f32 = 0.0) {
+    gfx.round_rect(v.r, x, y, w, h, radius, color(v, c))
+}
+
+fn stroke(v: &mut View, x: f32, y: f32, x1: f32, y1: f32, c: u32, thickness: f32 = 1.5) {
+    gfx.line(v.r, x, y, x1, y1, thickness, color(v, c))
+}
+
+fn dot(v: &mut View, x: f32, y: f32, radius: f32, c: u32) {
+    gfx.circle(v.r, x, y, radius, color(v, c))
+}
+
+fn clip(v: &mut View, x: f32, y: f32, w: f32, h: f32) {
+    let z = v.a.zoom
+    gfx.push_clip(v.r, x * z, y * z, w * z, h * z)
+}
+
+fn label(v: &mut View, x: f32, y: f32, s: &[u8], c: u32, size: f32 = 14.0) {
+    let _ = gfx.text(v.r, v.assets.body, size, x, y, s, color(v, c))
+}
+
+fn code(v: &mut View, x: f32, y: f32, s: &[u8], c: u32, size: f32 = 13.0) {
+    let _ = gfx.text(v.r, v.assets.code, size, x, y, s, color(v, c))
+}
+
+fn number(v: &mut View, x: f32, y: f32, n: u64, c: u32, size: f32 = 13.0) {
+    var b: [u8; 32] = undefined
+    let k = fmt.write(&mut b, "{}", n).unwrap_or(0)
+    code(v, x, y, &b[0..k], c, size)
+}
+
+fn bytes(v: &mut View, x: f32, y: f32, n: u64, c: u32, size: f32 = 13.0) {
+    var b: [u8; 48] = undefined
+    var u: usize = 0
+    var d: u64 = 1
+    let units: [&[u8]; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
+    while n / d >= 1024 && u < 5 {
+        u += 1
+        d *= 1024
+    }
+    let k = if u == 0 {
+        fmt.write(&mut b, "{} B", n).unwrap_or(0)
+    } else {
+        fmt.write(&mut b, "{}.{} {}", n / d, (n % d) * 10 / d, units[u]).unwrap_or(0)
+    }
+    code(v, x, y, &b[0..k], c, size)
+}
+
+fn kind_color(k: Kind) -> u32 {
+    match k {
+        Kind.Pass | Kind.EndPass => PEACH,
+        Kind.Draw => ACCENT,
+        Kind.Dispatch => PURPLE,
+        Kind.Bind => STEEL,
+        Kind.Upload => PINK,
+        Kind.Texture => 0xFF9800,
+        Kind.Resource => 0xBBBBBB,
+        Kind.Other => DIM,
+    }
+}
+
+fn kind_name(k: Kind) -> &flash [u8] {
+    match k {
+        Kind.Pass => "Begin pass",
+        Kind.EndPass => "End pass",
+        Kind.Draw => "Draw",
+        Kind.Dispatch => "Dispatch",
+        Kind.Bind => "Bind",
+        Kind.Texture => "Texture",
+        Kind.Upload => "Upload",
+        Kind.Resource => "Resource",
+        Kind.Other => "Event",
+    }
+}
+
+fn toolbar(v: &mut View, m: &trace.Model) {
+    let a = v.a
+    let w = a.w
+    box(v, 0.0, 0.0, w, 56.0, PANEL)
+    box(v, 0.0, 55.0, w, 1.0, LINE)
+    let _ = gfx.fill_path(v.r, v.assets.logo, 21.0, 14.0, color(v, ACCENT))
+    label(v, 62.0, 35.0, "GPU Inspector", ACTIVE, 20.0)
+    box(v, 209.0, 18.0, 1.0, 20.0, LINE)
+    clip(v, 228.0, 0.0, w - 549.0, 55.0)
+    code(v, 228.0, 33.0, a.name, MUTED)
+    gfx.pop_clip(v.r)
+    var b: [u8; 80] = undefined
+    let n = fmt.write(&mut b, "{} frames", m.frames.len()).unwrap_or(0)
+    if m.frames.len() == 1 {
+        code(v, w - 216.0, 33.0, "1 frame", MUTED)
+    } else {
+        code(v, w - 216.0, 33.0, &b[0..n], MUTED)
+    }
+    let x = w - 118.0
+    let action = if a.snapshot { "Snapshot" } else if a.paused { "Resume" } else { "Pause" }
+    box(v, x, 12.0, 98.0, 32.0, if inside(a, x, 12.0, 98.0, 32.0) { 0x3A3A3A } else { CONTROL }, 7.0)
+    if a.snapshot {
+        dot(v, x + 15.0, 28.0, 3.5, ACCENT)
+    } else if a.paused {
+        gfx.triangle(v.r, x + 15.0, 22.0, x + 15.0, 34.0, x + 24.0, 28.0, color(v, ACCENT))
+    } else {
+        box(v, x + 20.0, 23.0, 3.0, 10.0, TEXT)
+        box(v, x + 26.0, 23.0, 3.0, 10.0, TEXT)
+    }
+    label(v, x + (if a.snapshot { 27.0 } else { 35.0 }), 33.0, action, TEXT)
+}
+
+fn arrow(v: &mut View, x: f32, delta: f32, on: bool, top: f32 = 73.0) {
+    let hovered = on && inside(v.a, x, top, 32.0, 32.0)
+    box(v, x, top, 32.0, 32.0, if hovered { CONTROL } else { INPUT }, 6.0)
+    let ink = if on { TEXT } else { 0x727272 }
+    stroke(v, x + 16.0 - delta, top + 11.0, x + 16.0 + delta, top + 16.0, ink, 2.0)
+    stroke(v, x + 16.0 + delta, top + 16.0, x + 16.0 - delta, top + 21.0, ink, 2.0)
+}
+
+fn duration(v: &mut View, x: f32, y: f32, ns: u64, c: u32) {
+    var b: [u8; 40] = undefined
+    let n = if ns < 1000 {
+        fmt.write(&mut b, "{} ns", ns).unwrap_or(0)
+    } else {
+        fmt.write(&mut b, "{}.{} µs", ns / 1000, (ns % 1000) / 100).unwrap_or(0)
+    }
+    code(v, x, y, &b[0..n], c, 12.0)
+}
+
+fn image_rect(a: &App, p: &trace.Preview) -> (f32, f32, f32, f32) {
+    let x = split(a) + 22.0
+    let w = a.w - x - 22.0
+    let h = trace.preview_end(a) - 148.0
+    let scale = (w / p.width as f32).min(h / p.height as f32)
+    let sw = scale * p.width as f32
+    let sh = scale * p.height as f32
+    let left = x + (w - sw) * 0.5
+    let top = 106.0 + (h - sh) * 0.5
+    (left, top, sw, sh)
+}
+
+fn preview(v: &mut View, m: &trace.Model, selected: usize, list: &Rows) {
+    let a = v.a
+    let x = split(a) + 22.0
+    let w = a.w - x - 22.0
+    let bottom = trace.preview_end(a)
+    let h = bottom - 148.0
+    if a.resources {
+        label(v, x, 86.0, "Texture preview", TEXT, 16.0)
+    } else {
+        label(v, x, 85.0, "Frame", if a.textures { MUTED } else { ACTIVE }, 16.0)
+        label(v, x + 80.0, 85.0, "Textures", if a.textures { ACTIVE } else { MUTED }, 16.0)
+        box(v, x + (if a.textures { 80.0 } else { 0.0 }), 95.0, if a.textures { 64.0 } else { 45.0 }, 2.0, ACCENT)
+        arrow(v, a.w - 90.0, -2.5, trace.neighbor(a, m, list, true).is_some(), 64.0)
+        arrow(v, a.w - 54.0, 2.5, trace.neighbor(a, m, list, false).is_some(), 64.0)
+    }
+    box(v, x, 106.0, w, h, 0x111111, 5.0)
+    if let Some(p) = trace.picture(a, m, selected) {
+        // Preserve the original image's aspect ratio independently of
+        // downsampling. Checkerboard shows transparency in texture captures.
+        let (left, top, sw, sh) = image_rect(a, p)
+        if !p.frame {
+            let checker: f32 = 12.0
+            clip(v, left, top, sw, sh)
+            for yi in 0..((sh / checker) as usize + 1) {
+                for xi in 0..((sw / checker) as usize + 1) {
+                    let light = (xi + yi) % 2 == 0
+                    box(v, left + xi as f32 * checker, top + yi as f32 * checker, checker, checker, if light { LINE } else { HEAD })
+                }
+            }
+            gfx.pop_clip(v.r)
+        }
+        var b: [u8; 96] = undefined
+        let n = if a.resources {
+            fmt.write(&mut b, "{} × {}    frame {}   #{}", p.width, p.height, p.number, p.event + 1).unwrap_or(0)
+        } else if p.frame {
+            fmt.write(&mut b, "{} × {}    after #{}", p.width, p.height, p.event + 1).unwrap_or(0)
+        } else {
+            fmt.write(&mut b, "{} × {}    #{}    image {}", p.width, p.height, p.event + 1, p.image).unwrap_or(0)
+        }
+        clip(v, x, bottom - 40.0, w, 38.0)
+        code(v, x, bottom - 17.0, &b[0..n], MUTED, 12.0)
+        gfx.pop_clip(v.r)
+    } else {
+        label(v, x + 15.0, 111.0 + h * 0.5, if a.textures || a.resources { "No texture at this step" } else { "No frame output yet" }, DIM)
+    }
+    box(v, split(a), bottom, w + 44.0, 1.0, LINE)
+}
+
+fn metric(v: &mut View, x: f32, name: &[u8], value: u32, c: u32) {
+    dot(v, x + 4.0, 132.0, 3.5, c)
+    label(v, x + 16.0, 137.0, name, MUTED)
+    number(v, x, 169.0, value as u64, TEXT, 23.0)
+}
+
+fn overview(v: &mut View, m: &trace.Model, selected: usize) {
+    let edge = split(v.a)
+    arrow(v, 20.0, -2.5, m.selected > 0)
+    arrow(v, 56.0, 2.5, m.selected + 1 < m.frames.len())
+    if m.frames.len() == 0 {
+        label(v, 104.0, 96.0, "No captured frames", MUTED, 19.0)
+        label(v, 22.0, 159.0, "Waiting for a frame record in the trace.", MUTED, 16.0)
+        return
+    }
+    let f = trace.frame(m, m.selected)
+    var b: [u8; 64] = undefined
+    let n = fmt.write(&mut b, "Frame {}", f.number).unwrap_or(0)
+    label(v, 104.0, 96.0, &b[0..n], TEXT, 21.0)
+    if edge > 630.0 {
+        let k = fmt.write(&mut b, "{} {}", f.events.len(), if f.events.len() == 1 { "command" } else { "commands" }).unwrap_or(0)
+        if f.complete {
+            code(v, edge - 143.0, 94.0, &b[0..k], MUTED)
+        } else {
+            code(v, edge - 143.0, 94.0, "In progress", MUTED)
+        }
+    }
+    let step = (edge - 44.0) / 5.0
+    metric(v, 22.0, "Draws", f.draws, kind_color(Kind.Draw))
+    metric(v, 22.0 + step, "Passes", f.passes, kind_color(Kind.Pass))
+    metric(v, 22.0 + step * 2.0, "Bindings", f.bindings, kind_color(Kind.Bind))
+    metric(v, 22.0 + step * 3.0, "Dispatches", f.dispatches, kind_color(Kind.Dispatch))
+    dot(v, 26.0 + step * 4.0, 132.0, 3.5, kind_color(Kind.Upload))
+    label(v, 38.0 + step * 4.0, 137.0, "Uploads", MUTED)
+    bytes(v, 22.0 + step * 4.0, 168.0, f.uploaded_bytes, TEXT, if step > 150.0 { 18.0 } else { 13.0 })
+    if f.events.len() > 0 {
+        let dx = (edge - 44.0) / f.events.len() as f32
+        for j in 0..f.events.len() {
+            let x = 22.0 + j as f32 * dx
+            let active = !v.a.resources && j == selected
+            let c = kind_color(f.events[j].kind)
+            box(v, x, 190.0, dx - (if dx > 8.0 { 2.0 } else { 0.5 }), 16.0, c, if dx > 8.0 { 2.0 } else { 0.0 })
+            if v.a.visual && trace.attachment(m, m.selected, j, 0).is_some() {
+                box(v, x, 185.0, dx - 0.5, 2.0, TEXT, 1.0)
+            }
+            if active {
+                box(v, x, 210.0, dx - 1.0, 3.0, ACTIVE, 1.0)
+                let cx = x + dx * 0.5
+                gfx.triangle(v.r, cx - 4.0, 222.0, cx + 4.0, 222.0, cx, 216.0, color(v, ACTIVE))
+            }
+        }
+    }
+}
+
+fn memory(v: &mut View, m: &trace.Model) {
+    let a = v.a
+    let x = split(a) + 22.0
+    let w = a.w - x - 22.0
+    let y = trace.memory_y(a)
+    let h = if a.visual { a.h - STATUS - y } else { TOP - y }
+    let low = y + h - 17.0
+    let mid = y + (if a.visual { 67.0 } else { 86.0 })
+    let graph = low - mid
+    box(v, x - 22.0, y, w + 44.0, 1.0, LINE)
+    label(v, x, y + 26.0, "Live memory", TEXT, 16.0)
+    if m.history.len() == 0 {
+        label(v, x, y + 54.0, "No resource samples", MUTED)
+        code(v, x, y + 79.0, "GYR_GPU_RESOURCES=1", ACCENT)
+        return
+    }
+    bytes(v, x, y + 52.0, m.bytes, ACCENT, if w > 300.0 { 19.0 } else { 15.0 })
+    label(v, x + w - 98.0, y + 26.0, "Peak", MUTED, 13.0)
+    bytes(v, x + w - 98.0, y + 52.0, m.peak, TEXT, 13.0)
+    for j in 0..3 {
+        box(v, x, mid + j as f32 * graph * 0.5, w, 1.0, LINE)
+    }
+    let count = m.history.len()
+    let dx = w / count as f32
+    let denom = (m.peak as f32).max(1.0)
+    var last: f32 = low
+    for j in 0..count {
+        let next = low - graph * (trace.sample(m, j) as f32 / denom)
+        let at = x + j as f32 * dx
+        box(v, at, next, dx + 0.25, low - next, MEMORY_FILL)
+        stroke(v, at, last, at, next, ACCENT)
+        stroke(v, at, next, at + dx, next, ACCENT)
+        last = next
+    }
+    dot(v, x + w, last, 3.5, ACCENT)
+    if inside(a, x, mid - 4.0, w, graph + 8.0) {
+        let j = ((a.mx - x) / dx) as usize
+        if j < count {
+            stroke(v, a.mx, mid, a.mx, low, TEXT, 1.0)
+            let left = (a.mx + 6.0).min(x + w - 111.0)
+            box(v, left, mid, 111.0, 26.0, HEAD, 4.0)
+            bytes(v, left + 6.0, mid + 18.0, trace.sample(m, j), TEXT)
+        }
+    }
+}
+
+fn tabs(v: &mut View, n: usize) {
+    let a = v.a
+    let edge = split(a)
+    label(v, 22.0, TOP + 33.0, "Commands", if !a.resources { TEXT } else { MUTED }, 16.0)
+    label(v, 142.0, TOP + 33.0, "Resources", if a.resources { TEXT } else { MUTED }, 16.0)
+    box(v, if a.resources { 138.0 } else { 20.0 }, TOP + 49.0, 90.0, 3.0, ACCENT, 1.0)
+    let x = edge - 243.0
+    box(v, x, TOP + 10.0, 222.0, 32.0, INPUT, 6.0)
+    gfx.border(v.r, x, TOP + 10.0, 222.0, 32.0, 6.0, 1.0, color(v, if a.search { ACCENT } else { LINE }))
+    gfx.ring(v.r, x + 15.0, TOP + 24.0, 5.0, 1.5, color(v, MUTED))
+    stroke(v, x + 19.0, TOP + 28.0, x + 23.0, TOP + 32.0, MUTED)
+    clip(v, x + 30.0, TOP + 10.0, 163.0, 31.0)
+    if a.query.len() == 0 {
+        label(v, x + 33.0, TOP + 31.0, if a.resources { "Filter resources" } else { "Filter commands" }, DIM)
+    } else {
+        code(v, x + 33.0, TOP + 31.0, &a.query, TEXT)
+    }
+    gfx.pop_clip(v.r)
+    if a.query.len() > 0 {
+        stroke(v, x + 201.0, TOP + 22.0, x + 209.0, TOP + 30.0, MUTED)
+        stroke(v, x + 201.0, TOP + 30.0, x + 209.0, TOP + 22.0, MUTED)
+    }
+    box(v, 0.0, TOP + 52.0, edge, 34.0, HEAD)
+    label(v, 22.0, LIST - 11.0, "#", DIM, 13.0)
+    label(v, 82.0, LIST - 11.0, "Type", MUTED, 13.0)
+    label(v, 214.0, LIST - 11.0, if a.resources { "Handle" } else { "Command" }, MUTED, 13.0)
+    label(v, edge - 120.0, LIST - 11.0, if a.resources { "Size" } else { "GPU time" }, MUTED, 13.0)
+    if n == 0 {
+        label(v, 22.0, LIST + 48.0, if a.query.len() > 0 { "No results for this filter." } else if a.resources { "No live resources in this trace." } else { "No commands in this frame." }, MUTED, 16.0)
+    }
+}
+
+fn payload(e: &Event) -> &[u8] {
+    if e.kind == Kind.EndPass || e.kind == Kind.Texture || e.kind == Kind.Other { return &e.text }
+    if let Some((_, rest)) = str.split_once(&e.text, 32) { return rest }
+    &e.text
+}
+
+fn table(v: &mut View, m: &trace.Model, list: &Rows) {
+    let a = v.a
+    let edge = split(a)
+    let n = list.index.len()
+    tabs(v, n)
+    let h = a.h - LIST - STATUS
+    let hover = hit_row(a, n)
+    clip(v, 0.0, LIST, edge - 2.0, h)
+    let first = (a.scroll / ROW) as usize
+    for i in first..n {
+        let y = LIST + i as f32 * ROW - a.scroll
+        if y >= LIST + h { break }
+        let j = list.index[i]
+        if i == a.row {
+            box(v, 0.0, y, edge, ROW, SELECTED)
+            box(v, 0.0, y, 3.0, ROW, ACCENT)
+        } else if i == hover {
+            box(v, 0.0, y, edge, ROW, HOVER)
+        }
+        number(v, 22.0, y + 22.0, j as u64 + 1, if i == a.row { ACTIVE } else { DIM })
+        if a.resources {
+            let item = &m.resources[j]
+            label(v, 82.0, y + 22.0, resource_kind(item), ACCENT)
+            number(v, 214.0, y + 22.0, item.handle, TEXT)
+            bytes(v, edge - 121.0, y + 22.0, item.bytes, MUTED)
+        } else {
+            let e = &trace.frame(m, m.selected).events[j]
+            let c = kind_color(e.kind)
+            box(v, 82.0, y + 13.0, 8.0, 8.0, c, 2.0)
+            label(v, 100.0, y + 22.0, kind_name(e.kind), c)
+            clip(v, 210.0, y, edge - 346.0, ROW)
+            let data = payload(e)
+            let max_chars = ((edge - 355.0) / 8.0) as usize
+            var end = if data.len() > max_chars { max_chars - 1 } else { data.len() }
+            while end > 0 && end < data.len() && data[end] & 0xC0 == 0x80 { end -= 1 }
+            let k = str.find(&data[0..end], 32).unwrap_or(end)
+            let base = if i == a.row { ACTIVE } else { TEXT }
+            let x = gfx.text(v.r, v.assets.code, 13.0, 214.0, y + 22.0, &data[0..k], color(v, base))
+            let tail = gfx.text(v.r, v.assets.code, 13.0, x, y + 22.0, &data[k..end], color(v, MUTED))
+            if end < data.len() { code(v, tail, y + 22.0, "…", MUTED) }
+            gfx.pop_clip(v.r)
+            if e.has_time {
+                duration(v, edge - 120.0, y + 22.0, e.time_ns, ACCENT)
+            } else if e.kind == Kind.Draw || e.kind == Kind.Dispatch {
+                code(v, edge - 120.0, y + 22.0, "—", DIM)
+            }
+        }
+    }
+    gfx.pop_clip(v.r)
+    let total = n as f32 * ROW
+    if total > h {
+        let thumb = (h * h / total).max(22.0)
+        box(v, edge - 6.0, LIST + a.scroll * (h - thumb) / (total - h), 4.0, thumb, 0x5C5C5C, 2.0)
+    }
+}
+
+fn details(v: &mut View, m: &trace.Model, j: usize) {
+    let a = v.a
+    let x = split(a) + 22.0
+    let width = a.w - x - 22.0
+    let val = x + (width * 0.37).min(128.0)
+    let top = if a.visual { trace.preview_end(a) } else { TOP }
+    let bottom = if a.visual { trace.memory_y(a) } else { a.h - STATUS }
+    clip(v, x, top, width, bottom - top)
+    let origin = top - a.detail_scroll
+    label(v, x, origin + 26.0, if a.resources { "Resource details" } else { "Command details" }, TEXT, 16.0)
+    if j == trace.MAX_RESOURCES {
+        label(v, x, origin + 56.0, "Nothing selected", DIM)
+    } else if a.resources {
+        let item = &m.resources[j]
+        code(v, x, origin + 54.0, resource_kind(item), ACCENT, 17.0)
+        label(v, x, origin + 82.0, "Handle", MUTED)
+        number(v, val, origin + 82.0, item.handle, TEXT, 12.0)
+        label(v, x, origin + 108.0, "Device", MUTED)
+        number(v, val, origin + 108.0, item.device, TEXT, 12.0)
+        label(v, x, origin + 134.0, "Bytes", MUTED)
+        number(v, val, origin + 134.0, item.bytes, TEXT, 12.0)
+    } else {
+        let e = &trace.frame(m, m.selected).events[j]
+        let c = kind_color(e.kind)
+        if e.has_time {
+            var b: [u8; 36] = undefined
+            let k = fmt.write(&mut b, "{} ns", e.time_ns).unwrap_or(0)
+            code(v, x + width - 98.0, origin + 25.0, &b[0..k], ACCENT, 12.0)
+        }
+        code(v, x, origin + 49.0, kind_name(e.kind), c, 14.0)
+        let data = payload(e)
+        let max = (width / 7.9) as usize
+        var y = origin + 68.0
+        var fields = str.fields(data)
+        while let Some(field) = str.next(&mut fields) {
+            if let Some((key, value)) = str.split_once(field, 61) {
+                box(v, x, y - 11.0, width, 1.0, LINE)
+                label(v, x, y + 5.0, key, MUTED)
+                code(v, val, y + 5.0, value, TEXT, 12.0)
+                y += 21.0
+            } else {
+                code(v, x, y, field, TEXT)
+                y += 21.0
+            }
+        }
+        if max > 0 {
+            label(v, x, y + 15.0, "Trace record", DIM, 13.0)
+            var lo: usize = 0
+            while lo < e.text.len() {
+                let hi = if lo + max > e.text.len() { e.text.len() } else { lo + max }
+                code(v, x, y + 39.0, &e.text[lo..hi], MUTED, 12.0)
+                lo = hi
+                y += 19.0
+            }
+        }
+    }
+    gfx.pop_clip(v.r)
+    let room = bottom - top
+    let total = trace.detail_height(a, m, j)
+    if total > room {
+        let thumb = (room * room / total).max(18.0)
+        box(v, a.w - 6.0, top + a.detail_scroll * (room - thumb) / (total - room), 4.0, thumb, 0x5C5C5C, 2.0)
+    }
+}
+
+fn status(v: &mut View, m: &trace.Model, n: usize) {
+    let a = v.a
+    let y = a.h - STATUS
+    box(v, 0.0, y, a.w, STATUS, PANEL)
+    box(v, 0.0, y, a.w, 1.0, LINE)
+    let warning = a.error || m.dropped > 0 || m.malformed > 0
+    dot(v, 24.0, y + 16.5, 3.5, if warning { PEACH } else if a.paused { DIM } else { ACCENT })
+    var b: [u8; 144] = undefined
+    let k = if warning {
+        fmt.write(&mut b, "{} dropped    {} malformed", m.dropped, m.malformed).unwrap_or(0)
+    } else if m.preview_evictions > 0 {
+        fmt.write(&mut b, "{} shown     {} live     Evicted {} frames, {} images", n, m.resources.len(), m.evicted, m.preview_evictions).unwrap_or(0)
+    } else {
+        fmt.write(&mut b, "{} shown     {} live resources     {} evicted frames", n, m.resources.len(), m.evicted).unwrap_or(0)
+    }
+    label(v, 37.0, y + 21.0, if a.error { "Trace unavailable, retrying" } else if a.snapshot { "Captured" } else if a.paused { "Paused" } else { "Following" }, if warning { PEACH } else { MUTED }, 13.0)
+    if !a.error { label(v, 129.0, y + 21.0, &b[0..k], MUTED, 13.0) }
+    if !a.snapshot {
+        if a.visual {
+            label(v, a.w - 335.0, y + 21.0, "↑ ↓  Step      [ ]  Image      T  Texture      Space  Pause", DIM, 12.0)
+        } else {
+            label(v, a.w - 317.0, y + 21.0, "Left / Right   Frame       Tab   View       Space   Pause", DIM, 12.0)
+        }
+    }
+}
+
+// This process has one window (or one headless renderer) and one
+// reusable texture. Hover, filter and scroll frames never re-upload it.
+static var LAST_TICKET: u64 = 0
+
+fn paint(r: &mut gfx.Renderer, assets: &Assets, a: &App, m: &trace.Model, sampled: &gpu.Texture) {
+    gfx.begin(r)
+    gfx.target_size(r, a.w * a.zoom, a.h * a.zoom)
+    gfx.camera(r, &xform.scale(a.zoom, a.zoom))
+    var v = View { r: r, assets: assets, a: a }
+    let list = rows(a, m)
+    let selected = if a.row < list.index.len() { list.index[a.row] } else { trace.MAX_RESOURCES }
+    let edge = split(a)
+    if a.visual {
+        if let Some(p) = trace.picture(a, m, selected) {
+            if LAST_TICKET != p.ticket {
+                gpu.upload_region(sampled, gfx.device(r), 0, 0, p.w, p.h, &p.rgba)
+                LAST_TICKET = p.ticket
+            }
+        }
+    }
+    box(&mut v, 0.0, 0.0, a.w, a.h, BASE)
+    box(&mut v, edge, 56.0, a.w - edge, a.h - 56.0, PANEL)
+    toolbar(&mut v, m)
+    overview(&mut v, m, selected)
+    if a.visual {
+        preview(&mut v, m, selected, &list)
+        if let Some(p) = trace.picture(a, m, selected) {
+            let (left, top, sw, sh) = image_rect(a, p)
+            let white = gfx.rgb(0xFFFFFF)
+            // The trace uses sRGB bytes. Export passes them through unchanged
+            // to RGBA8. The window needs the renderer's sRGB-to-linear sampling.
+            if a.snapshot {
+                gfx.sprite_linear_turned(r, sampled, left, top, sw, sh, 0.0, 0.0, p.w as f32, p.h as f32, left, top, 0.0, white)
+            } else {
+                gfx.sprite_part(r, sampled, left, top, sw, sh, 0.0, 0.0, p.w as f32, p.h as f32, white)
+            }
+        }
+    }
+    memory(&mut v, m)
+    box(&mut v, 0.0, TOP, if a.visual { edge } else { a.w }, 1.0, LINE)
+    table(&mut v, m, &list)
+    details(&mut v, m, selected)
+    box(&mut v, edge, 56.0, 1.0, a.h - 56.0, LINE)
+    status(&mut v, m, list.index.len())
+    gfx.end(r)
+}

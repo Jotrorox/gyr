@@ -1,0 +1,167 @@
+// One pending bit per peer coalesces proposals, retries and commit
+// notifications. Construct the request from current state at send time.
+pub fn poll(n: &mut Node) -> Option<Request> {
+    for _ in 0..n.members {
+        n.cursor = n.cursor % n.members + 1
+        let id = n.cursor
+        if !n.peers[id].pending { continue }
+        n.peers[id].pending = false
+        let last = last_index(n)
+        var r = Request {
+            kind: Kind.Vote, sender: n.id, target: id, term: n.term,
+            index: last, log_term: term_at(n, last), commit: n.commit, entry_term: 0, voters: 0, outgoing: 0, data: "",
+        }
+        if n.role == Role.Candidate { return Some(r) }
+        let next = n.peers[id].next
+        if next <= n.base {
+            r.kind = Kind.Snapshot
+            r.commit = n.base
+            r.index = n.base
+            r.log_term = n.base_term
+            r.voters = n.base_config.voters
+            r.outgoing = n.base_config.outgoing
+            r.data = &n.image
+        } else if next <= last {
+            let e = entry(n, next).unwrap()
+            r.commit = n.commit.min(next)
+            r.kind = if e.noop { Kind.Noop } else { Kind.Command }
+            if e.config.voters != 0 {
+                r.kind = Kind.Config
+                r.voters = e.config.voters
+                r.outgoing = e.config.outgoing
+            }
+            r.index = next - 1
+            r.log_term = term_at(n, r.index)
+            r.entry_term = e.term
+            r.data = e.data
+        } else {
+            r.kind = Kind.Heartbeat
+        }
+        return Some(r)
+    }
+    None
+}
+
+fn addressed(n: &Node, sender: usize, target: usize) -> bool {
+    target == n.id && sender != n.id && sender > 0 && sender <= n.members
+}
+
+fn valid(n: &Node, r: &Request) -> bool {
+    if !addressed(n, r.sender, r.target) || r.term == 0 || r.index > MAX_INDEX || r.commit > MAX_INDEX { return false }
+    if (r.index == 0) != (r.log_term == 0) || r.log_term > r.term { return false }
+    if r.kind != Kind.Command && r.kind != Kind.Snapshot && r.data.len() != 0 { return false }
+    if r.kind == Kind.Config || r.kind == Kind.Snapshot {
+        if !valid_config(Config { voters: r.voters, outgoing: r.outgoing }, n.members) { return false }
+    } else if r.voters != 0 || r.outgoing != 0 { return false }
+    if r.kind == Kind.Command || r.kind == Kind.Noop || r.kind == Kind.Config {
+        return r.index < MAX_INDEX && r.entry_term > 0 && r.entry_term >= r.log_term && r.entry_term <= r.term
+    }
+    if r.entry_term != 0 { return false }
+    if r.kind == Kind.Snapshot { return r.index > 0 && r.index <= r.commit }
+    r.commit <= r.index
+}
+
+fn up_to_date(n: &Node, r: &Request) -> bool {
+    let last = last_index(n)
+    let term = term_at(n, last)
+    r.log_term > term || (r.log_term == term && r.index >= last)
+}
+
+fn grant(n: &mut Node, r: &Request) -> bool {
+    if n.vote != 0 && n.vote != r.sender { return false }
+    if !up_to_date(n, r) { return false }
+    if n.vote == 0 {
+        n.vote = r.sender
+        n.dirty = true
+    }
+    reset_timeout(n)
+    true
+}
+
+// Persist changes before sending the reply, including rejections in
+// a newer term. A successful append acknowledges only the proven prefix.
+pub fn receive(n: &mut Node, r: &Request) -> Result<Reply, Error> {
+    if !valid(n, r) { return Err(Error.InvalidMessage) }
+    var reply = Reply {
+        kind: r.kind, sender: n.id, target: r.sender, term: n.term, success: false, index: r.index,
+    }
+    // A disconnected former voter can repeatedly time out under an
+    // obsolete configuration. A promoted or departing candidate with
+    // an up-to-date log still needs to be able to finish the transition.
+    if r.kind == Kind.Vote && !is_voter(n, r.sender) && !up_to_date(n, r) { return Ok(reply) }
+    if r.term < n.term {
+        // Report the higher term without rejecting a probe in that
+        // term. A delayed packet can refer to an entirely different log.
+        reply.index = 0
+        return Ok(reply)
+    }
+    if r.term > n.term { follow(n, r.term) }
+    reply.term = n.term
+    if r.kind == Kind.Vote {
+        reply.success = grant(n, r)
+        return Ok(reply)
+    }
+    if n.role != Role.Follower { follow(n, r.term) }
+    n.leader = r.sender
+    reset_timeout(n)
+    let c = Config { voters: r.voters, outgoing: r.outgoing }
+    if r.kind == Kind.Snapshot {
+        if r.index > n.commit { install(n, r.index, r.log_term, c, r.data)? }
+        reply.success = true
+        return Ok(reply)
+    }
+    // The reply to the entry at the snapshot boundary may have been
+    // lost before compaction removed its predecessor.
+    if r.index < n.base {
+        if r.index + 1 == n.base && r.entry_term == n.base_term {
+            reply.index = n.base
+            reply.success = true
+        }
+        return Ok(reply)
+    }
+    if r.index > last_index(n) || term_at(n, r.index) != r.log_term {
+        return Ok(reply)
+    }
+    var matched = r.index
+    if r.kind != Kind.Heartbeat {
+        matched += 1
+        // A delayed duplicate must leave any later entries alone.
+        if matched > last_index(n) || term_at(n, matched) != r.entry_term {
+            if matched <= n.commit { return Ok(reply) }
+            append_after(n, r.index, r.entry_term, r.kind == Kind.Noop, c, r.data)?
+        }
+    }
+    commit_to(n, if r.commit < matched { r.commit } else { matched })
+    reply.index = matched
+    reply.success = true
+    Ok(reply)
+}
+
+pub fn respond(n: &mut Node, r: Reply) -> Result<(), Error> {
+    if !addressed(n, r.sender, r.target) || r.term == 0 || r.index > MAX_INDEX { return Err(Error.InvalidMessage) }
+    if r.term > n.term { follow(n, r.term) }
+    if r.term != n.term { return Ok(()) }
+    let id = r.sender
+    if r.kind == Kind.Vote {
+        if n.role == Role.Candidate && r.success {
+            n.peers[id].voted = true
+            elect(n)?
+        }
+        return Ok(())
+    }
+    if n.role != Role.Leader { return Ok(()) }
+    if r.index > last_index(n) { return Err(Error.InvalidMessage) }
+    if r.success {
+        if r.index <= n.peers[id].matched { return Ok(()) }
+        n.peers[id].matched = r.index
+        n.peers[id].next = r.index + 1
+        if r.index < last_index(n) { n.peers[id].pending = true }
+        advance(n)?
+    } else if r.index == n.peers[id].next - 1 && r.index > n.peers[id].matched {
+        // Only backtrack the probe that failed. Old failures cannot
+        // undo a more recent success or skip over an untried prefix.
+        n.peers[id].next = r.index
+        n.peers[id].pending = true
+    }
+    Ok(())
+}

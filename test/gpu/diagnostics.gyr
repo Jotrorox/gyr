@@ -1,0 +1,44 @@
+// gyr: check --host macos-aarch64
+// Opaque device selection and optional diagnostics, including CPU lanes.
+use gpu
+use hal.host
+use os.env
+
+fn main() {
+    var dev = gpu.open_compute().unwrap()
+    let info = gpu.capabilities(&dev)
+    assert(info.name[0] != 0)
+    let list = gpu.adapters(&dev).unwrap()
+    let selected = list.selected.unwrap()
+    assert(selected < list.count)
+    assert(list.names[selected as usize][0] == info.name[0])
+    assert(gpu.supports_samples(&dev, 1))
+    assert((info.sample_counts & 1) != 0)
+    assert(!gpu.supports_samples(&dev, 0))
+    assert(gpu.supports_format(&dev, gpu.Format.U8x4))
+    assert(!gpu.supports_samples(&dev, 3))
+    assert(!gpu.msaa(&mut dev, 3))
+    let color = gpu.texture(&dev, 1, 1, gpu.Format.U8x4).unwrap()
+    let repeated: [&gpu.Texture; 2] = [&color, &color]
+    match gpu.begin_pass(&mut dev, gpu.color_pass("twice", &repeated)) {
+        Err(e) => { assert(e == gpu.PassError.DuplicateColor) }
+        Ok(pass) => {
+            gpu.end_pass(pass)
+            assert(false)
+        }
+    }
+    if host.gpu_debug() {
+        assert(!gpu.target_depth(&mut dev, &color))
+        let depth = gpu.texture(&dev, 1, 1, gpu.Format.Depth32F).unwrap()
+        assert(!gpu.target(&mut dev, &depth))
+        gpu.release_texture(depth)
+        if gpu.engine() != gpu.ENGINE_CPU {
+            assert(gpu.target(&mut dev, &color))
+            assert(!gpu.target_add(&mut dev, &color))
+            gpu.target_window(&mut dev)
+        }
+    }
+    if env.arg_len(1).is_some() { gpu.fill(&color, &mut dev, &[0]) }
+    gpu.release_texture(color)
+    gpu.close(dev)
+}

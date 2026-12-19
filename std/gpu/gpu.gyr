@@ -28,6 +28,7 @@ use fmt.sink
 use os.clock
 use os.stdio
 use gpu.backend
+use gpu.inspect
 use gpu.backend.{Wsi, Buf, Tex}
 
 pub use gpu.backend.Error
@@ -67,6 +68,7 @@ pub struct Size {
 pub affine struct Gpu {
     d: backend.Device,
     w: Waiter,
+    pass_active: bool,
 }
 
 pub enum Usage {
@@ -126,6 +128,7 @@ pub fn cull_bits(c: Cull) -> u32 {
 pub affine struct Buffer<T> {
     b: Buf,
     n: usize,
+    usage: Usage,
     device: u64,
 }
 
@@ -150,7 +153,7 @@ pub async fn open<S: Surface>(win: &S) -> Result<Gpu, Error> {
         backend.close(d)
         return Err(e)
     }
-    Ok(Gpu { d: d, w: waiter() })
+    Ok(Gpu { d: d, w: waiter(), pass_active: false })
 }
 
 // Whether a window's surface (the one its vk_surface made) presents in
@@ -164,11 +167,12 @@ pub fn open_compute() -> Result<Gpu, Error> {
     let wsi = Wsi { ext_addr: 0, ext_count: 0 }
     let inst = backend.create_instance(&wsi)?
     let d = backend.open(inst, 0, profiling())?
-    Ok(Gpu { d: d, w: waiter() })
+    Ok(Gpu { d: d, w: waiter(), pass_active: false })
 }
 
 pub fn close(g: Gpu) {
-    let Gpu { d, w } = g
+    let Gpu { d, w, pass_active } = g
+    assert(!pass_active)
     stop(w)
     backend.close(d)
 }
@@ -202,7 +206,10 @@ pub fn load(g: &mut Gpu, l: Load) { backend.load(&mut g.d, l == Load.Keep) }
 // bottom left, (1, 1) its top right. The whole target until one is set;
 // viewport_reset gives it back. It stays until it is set again, whatever
 // the target and across frames.
-pub fn viewport(g: &mut Gpu, x: f32, y: f32, w: f32, h: f32) { backend.viewport(&mut g.d, x, y, w, h) }
+pub fn viewport(g: &mut Gpu, x: f32, y: f32, w: f32, h: f32) {
+    if host.gpu_debug() { assert((w > 0.0 && h > 0.0) || reject("viewport: width and height must be positive")) }
+    backend.viewport(&mut g.d, x, y, w, h)
+}
 
 // The whole target again.
 pub fn viewport_reset(g: &mut Gpu) { backend.viewport_reset(&mut g.d) }
@@ -257,7 +264,8 @@ pub fn buffer<T>(g: &Gpu, n: usize, usage: Usage) -> Result<Buffer<T>, Error> {
     }
     let bytes = (n * host.size_of<T>()) as u64
     let b = backend.buffer(&g.d, if bytes == 0 { 16 } else { bytes }, bits)?
-    Ok(Buffer { b: b, n: n, device: backend.device_handle(&g.d) })
+    if host.gpu_debug() { inspect.resource(backend.device_handle(&g.d), "create", "buffer", b.buffer, b.bytes) }
+    Ok(Buffer { b: b, n: n, usage: usage, device: backend.device_handle(&g.d) })
 }
 
 pub fn len<T>(b: &Buffer<T>) -> usize { b.n }
@@ -268,6 +276,7 @@ pub fn len<T>(b: &Buffer<T>) -> usize { b.n }
 pub fn set<T>(b: &mut Buffer<T>, i: usize, v: &T) {
     let n = host.size_of<T>()
     if i >= b.n {
+        if host.gpu_debug() { let _ = reject("set: index exceeds buffer length") }
         let e: Option<u8> = None
         let _ = e.unwrap()
     }
@@ -277,6 +286,7 @@ pub fn set<T>(b: &mut Buffer<T>, i: usize, v: &T) {
 pub fn get<T>(b: &Buffer<T>, i: usize, out: &mut T) {
     let n = host.size_of<T>()
     if i >= b.n {
+        if host.gpu_debug() { let _ = reject("get: index exceeds buffer length") }
         let e: Option<u8> = None
         let _ = e.unwrap()
     }
@@ -300,9 +310,20 @@ pub fn values_mut<T>(b: &mut Buffer<T>) -> &mut mapped [T] {
 pub fn raw<T>(b: &Buffer<T>) -> &Buf { &b.b }
 
 pub fn release<T>(b: Buffer<T>) {
-    let Buffer { b, n, device } = b
-    let _ = n
+    let Buffer { b, n, usage, device } = b
+    let _ = (n, usage)
+    if host.gpu_debug() { inspect.resource(device, "release", "buffer", b.buffer, b.bytes) }
     backend.buffer_free_on(device, b)
+}
+
+// Give up the buffer after its last recorded use. Unlike release, this
+// can be done before submitting the frame that references it.
+pub fn retire<T>(g: &mut Gpu, b: Buffer<T>) {
+    let Buffer { b, n, usage, device } = b
+    let _ = (n, usage)
+    assert(device == backend.device_handle(&g.d))
+    if host.gpu_debug() { inspect.resource(device, "retire", "buffer", b.buffer, b.bytes) }
+    backend.retire_buffer(&mut g.d, b)
 }
 
 // ---- textures and samplers ----------------------------------------------------------
@@ -333,9 +354,26 @@ fn format_spec(format: Format) -> (u32, u32) {
     }
 }
 
+// Logical payload across the mip chain. Driver padding and internal
+// attachments are excluded from the resource log.
+fn texture_bytes(t: &Tex) -> u64 {
+    var w = t.width
+    var h = t.height
+    var bytes: u64 = 0
+    for level in 0..t.mip_levels {
+        let _ = level
+        bytes += w as u64 * h as u64 * t.texel as u64
+        if w > 1 { w /= 2 }
+        if h > 1 { h /= 2 }
+    }
+    bytes
+}
+
 pub fn texture(g: &Gpu, width: u32, height: u32, format: Format) -> Result<Texture, Error> {
+    if host.gpu_debug() { assert((width > 0 && height > 0) || reject("texture: width and height must be positive")) }
     let (vf, texel) = format_spec(format)
     let t = backend.texture(&g.d, width, height, vf, texel)?
+    if host.gpu_debug() { inspect.resource(backend.device_handle(&g.d), "create", "texture", t.image, texture_bytes(&t)) }
     Ok(Texture { t: t, device: backend.device_handle(&g.d) })
 }
 
@@ -343,24 +381,33 @@ pub fn texture(g: &Gpu, width: u32, height: u32, format: Format) -> Result<Textu
 // levels). Populate level 0 with `fill` or render into it, then call
 // `generate_mipmaps` and sample with `Filter.Trilinear`.
 pub fn texture_mipmapped(g: &Gpu, width: u32, height: u32, format: Format) -> Result<Texture, Error> {
+    if host.gpu_debug() { assert((width > 0 && height > 0) || reject("texture: width and height must be positive")) }
     let (vf, texel) = format_spec(format)
     let t = backend.texture_mipmapped(&g.d, width, height, vf, texel)?
+    if host.gpu_debug() { inspect.resource(backend.device_handle(&g.d), "create", "texture", t.image, texture_bytes(&t)) }
     Ok(Texture { t: t, device: backend.device_handle(&g.d) })
 }
 
 // Generates all mipmap levels of t from level 0 on the GPU. A no-op on a
 // texture without mipmaps.
-pub fn generate_mipmaps(t: &Texture, g: &mut Gpu) { backend.generate_mipmaps(&mut g.d, &t.t) }
+pub fn generate_mipmaps(t: &Texture, g: &mut Gpu) {
+    if host.gpu_debug() { debug_texture(g, t) }
+    backend.generate_mipmaps(&mut g.d, &t.t)
+}
 
 // The texels, width x height of them, rows from the top, copied in on the
 // spot.
 pub fn fill(t: &Texture, g: &mut Gpu, bytes: &[u8]) {
+    if host.gpu_debug() { debug_upload(g, t) }
     let want = t.t.width as usize * t.t.height as usize * t.t.texel as usize
     if bytes.len() != want {
+        if host.gpu_debug() { let _ = reject("fill: expected exactly width * height * bytes per texel") }
         let e: Option<u8> = None
         let _ = e.unwrap()
     }
+    if g.d.trace.active { inspect.upload(&mut g.d.trace, t.t.image, 0, 0, t.t.width, t.t.height, want as u64, false) }
     backend.texture_write(&mut g.d, &t.t, host.addr(bytes), want as u64)
+    if g.d.trace.visual { backend.preview_texture(&mut g.d, &t.t) }
 }
 
 // The texels of the w x h rectangle at (x, y), rows from the top, packed
@@ -368,13 +415,35 @@ pub fn fill(t: &Texture, g: &mut Gpu, bytes: &[u8]) {
 // of the texture is not touched, so draws already submitted that read
 // other texels are not disturbed.
 pub fn fill_region(t: &Texture, g: &mut Gpu, x: u32, y: u32, w: u32, h: u32, bytes: &[u8]) {
+    if host.gpu_debug() { debug_upload(g, t) }
     let want = w as usize * h as usize * t.t.texel as usize
     if bytes.len() != want || x as u64 + w as u64 > t.t.width as u64 || y as u64 + h as u64 > t.t.height as u64 {
+        if host.gpu_debug() { let _ = reject("fill_region: rectangle outside texture or wrong packed byte count") }
         let e: Option<u8> = None
         let _ = e.unwrap()
     }
     if want > 0 {
+        if g.d.trace.active { inspect.upload(&mut g.d.trace, t.t.image, x, y, w, h, want as u64, false) }
         backend.texture_write_region(&mut g.d, &t.t, x, y, w, h, host.addr(bytes), want as u64)
+        if g.d.trace.visual { backend.preview_texture(&mut g.d, &t.t) }
+    }
+}
+
+// Record a packed region upload in command order. The bytes are copied
+// before returning. Subsequent draws see the update, earlier draws keep
+// their old contents. Submit and wait before reading or releasing the
+// texture, or retire_texture it immediately after its last recorded use.
+// Depth textures cannot be uploaded. Empty rectangles are no-ops.
+pub fn upload_region(t: &Texture, g: &mut Gpu, x: u32, y: u32, w: u32, h: u32, bytes: &[u8]) {
+    if host.gpu_debug() { debug_upload(g, t) }
+    assert(t.device == backend.device_handle(&g.d))
+    assert(x as u64 + w as u64 <= t.t.width as u64 && y as u64 + h as u64 <= t.t.height as u64)
+    let want = w as usize * h as usize * t.t.texel as usize
+    assert(bytes.len() == want)
+    if want > 0 {
+        if g.d.trace.active { inspect.upload(&mut g.d.trace, t.t.image, x, y, w, h, want as u64, true) }
+        backend.upload_region(&mut g.d, &t.t, x, y, w, h, host.addr(bytes), want as u64)
+        if g.d.trace.visual { backend.preview_texture(&mut g.d, &t.t) }
     }
 }
 
@@ -383,8 +452,10 @@ pub fn fill_region(t: &Texture, g: &mut Gpu, x: u32, y: u32, w: u32, h: u32, byt
 // or a present finished wrote (a storage texture a stage wrote, a render
 // target drawn into; docs/gpu.md §10.8).
 pub fn read_texture(t: &Texture, g: &mut Gpu, out: &mut [u8]) {
+    if host.gpu_debug() { debug_texture(g, t) }
     let want = t.t.width as usize * t.t.height as usize * t.t.texel as usize
     if out.len() != want {
+        if host.gpu_debug() { let _ = reject("read_texture: expected exactly width * height * bytes per texel") }
         let e: Option<u8> = None
         let _ = e.unwrap()
     }
@@ -401,30 +472,79 @@ pub fn read_texture(t: &Texture, g: &mut Gpu, out: &mut [u8]) {
 // texture, and nothing changes. A target stays the device's until
 // target_window or another target; release a texture after that. The
 // viewport and the scissor are the device's, whatever the target.
-pub fn target(g: &mut Gpu, t: &Texture) -> bool { backend.target(&mut g.d, &t.t) }
+pub fn target(g: &mut Gpu, t: &Texture) -> bool {
+    if !pass_closed(g) { return false }
+    if host.gpu_debug() {
+        if !validate_device(g, t.device) { return false }
+        if !backend.color_format(&t.t) { return reject("target: expected a color texture (neither U32 nor Depth32F)") }
+    }
+    let ok = backend.target(&mut g.d, &t.t)
+    if ok && g.d.trace.active { inspect.texture(&mut g.d.trace, "target", t.t.image, t.t.width, t.t.height, t.t.format) }
+    ok
+}
 
 // Appends an additional colour target (MRT, up to 4 colour attachments)
 // after `target`. All targets in a pass must share the same dimensions.
-pub fn target_add(g: &mut Gpu, t: &Texture) -> bool { backend.target_add(&mut g.d, &t.t) }
+pub fn target_add(g: &mut Gpu, t: &Texture) -> bool {
+    if !pass_closed(g) { return false }
+    if host.gpu_debug() {
+        if !validate_device(g, t.device) { return false }
+        if !backend.color_format(&t.t) { return reject("target_add: expected a color texture (neither U32 nor Depth32F)") }
+    }
+    let ok = backend.target_add(&mut g.d, &t.t)
+    if ok && g.d.trace.active { inspect.texture(&mut g.d.trace, "target_add", t.t.image, t.t.width, t.t.height, t.t.format) }
+    if host.gpu_debug() && !ok { return reject("target_add: use target first and attach up to four distinct, equally sized colors") }
+    ok
+}
 
 // Sets a readable depth texture (Format.Depth32F) as the depth attachment
 // for subsequent passes, alongside the current colour target(s). After the
 // pass ends, the depth texture can be sampled in a later pass.
-pub fn target_depth(g: &mut Gpu, depth: &Texture) -> bool { backend.target_depth(&mut g.d, &depth.t) }
+pub fn target_depth(g: &mut Gpu, depth: &Texture) -> bool {
+    if !pass_closed(g) { return false }
+    if host.gpu_debug() {
+        if !validate_device(g, depth.device) { return false }
+        if !backend.depth_format(&depth.t) { return reject("target_depth: expected Format.Depth32F") }
+    }
+    let ok = backend.target_depth(&mut g.d, &depth.t)
+    if ok && g.d.trace.active { inspect.texture(&mut g.d.trace, "target_depth", depth.t.image, depth.t.width, depth.t.height, depth.t.format) }
+    ok
+}
 
 // Renders depth only into a readable depth texture (Format.Depth32F), with
 // no colour attachment (shadow maps, depth prepasses).
-pub fn target_depth_only(g: &mut Gpu, depth: &Texture) -> bool { backend.target_depth_only(&mut g.d, &depth.t) }
+pub fn target_depth_only(g: &mut Gpu, depth: &Texture) -> bool {
+    if !pass_closed(g) { return false }
+    if host.gpu_debug() {
+        if !validate_device(g, depth.device) { return false }
+        if !backend.depth_format(&depth.t) { return reject("target_depth_only: expected Format.Depth32F") }
+    }
+    let ok = backend.target_depth_only(&mut g.d, &depth.t)
+    if ok && g.d.trace.active { inspect.texture(&mut g.d.trace, "target_depth_only", depth.t.image, depth.t.width, depth.t.height, depth.t.format) }
+    ok
+}
 
 // Restores the device's automatic internal depth buffer.
-pub fn target_depth_reset(g: &mut Gpu) { backend.target_depth_reset(&mut g.d) }
+pub fn target_depth_reset(g: &mut Gpu) {
+    assert(pass_closed(g))
+    backend.target_depth_reset(&mut g.d)
+}
 
 // Sets multisample anti-aliasing sample count (1 = off, 2, or 4) for
 // subsequent render passes, automatically resolving into the target.
-pub fn msaa(g: &mut Gpu, samples: u32) -> bool { backend.msaa(&mut g.d, samples) }
+pub fn msaa(g: &mut Gpu, samples: u32) -> bool {
+    if !pass_closed(g) { return false }
+    if host.gpu_debug() && !supports_samples(g, samples) {
+        return reject("msaa: unsupported sample count, check gpu.supports_samples")
+    }
+    backend.msaa(&mut g.d, samples)
+}
 
 // Draws render into the window's next image again (and resets custom depth).
-pub fn target_window(g: &mut Gpu) { backend.target_window(&mut g.d) }
+pub fn target_window(g: &mut Gpu) {
+    assert(pass_closed(g))
+    backend.target_window(&mut g.d)
+}
 
 // The commands recorded so far start on the GPU now, without waiting for
 // them (the handle's submit(), docs/shader.md §4): a later present, submit
@@ -435,7 +555,16 @@ pub fn raw_texture(t: &Texture) -> &Tex { &t.t }
 
 pub fn release_texture(t: Texture) {
     let Texture { t, device } = t
+    if host.gpu_debug() { inspect.resource(device, "release", "texture", t.image, texture_bytes(&t)) }
     backend.texture_free_on(device, t)
+}
+
+// Retire after switching away from this target and recording its last use.
+pub fn retire_texture(g: &mut Gpu, t: Texture) {
+    let Texture { t, device } = t
+    assert(device == backend.device_handle(&g.d))
+    if host.gpu_debug() { inspect.resource(device, "retire", "texture", t.image, texture_bytes(&t)) }
+    backend.retire_texture(&mut g.d, t)
 }
 
 // How a shader's sample reads a texture: its filter (nearest or linear)
@@ -458,6 +587,7 @@ pub fn sampler(g: &Gpu, filter: Filter, wrap: Wrap) -> Result<Sampler, Error> {
         Wrap.Mirror => 2,
     }
     let s = backend.sampler(&g.d, f, w)?
+    if host.gpu_debug() { inspect.resource(backend.device_handle(&g.d), "create", "sampler", s, 0) }
     Ok(Sampler { s: s, device: backend.device_handle(&g.d) })
 }
 
@@ -465,7 +595,15 @@ pub fn raw_sampler(s: &Sampler) -> u64 { s.s }
 
 pub fn release_sampler(s: Sampler) {
     let Sampler { s, device } = s
+    if host.gpu_debug() { inspect.resource(device, "release", "sampler", s, 0) }
     backend.sampler_free_on(device, s)
+}
+
+pub fn retire_sampler(g: &mut Gpu, s: Sampler) {
+    let Sampler { s, device } = s
+    assert(device == backend.device_handle(&g.d))
+    if host.gpu_debug() { inspect.resource(device, "retire", "sampler", s, 0) }
+    backend.retire_sampler(&mut g.d, s)
 }
 
 // ---- the frame ---------------------------------------------------------------------
@@ -475,6 +613,7 @@ pub fn release_sampler(s: Sampler) {
 // the frame before it has finished on the GPU, so the next frame may be
 // recorded into its resources.
 pub async fn present(g: &mut Gpu) {
+    assert(pass_closed(g))
     backend.present_begin(&mut g.d)
     await settle(g)
 }
@@ -482,6 +621,7 @@ pub async fn present(g: &mut Gpu) {
 // Submits what is recorded without presenting (compute), and waits until
 // the GPU has finished it: a buffer's get then reads what it wrote.
 pub async fn submit(g: &mut Gpu) {
+    assert(pass_closed(g))
     if backend.submit_begin(&mut g.d) {
         await settle(g)
     }
@@ -489,11 +629,13 @@ pub async fn submit(g: &mut Gpu) {
 
 // The same, waiting on the spot: for a program with no executor.
 pub fn finish(g: &mut Gpu) {
+    assert(pass_closed(g))
     if backend.submit_begin(&mut g.d) {
         let f = backend.frame_fence(&g.d)
         wait_here(&mut g.w, backend.device_handle(&g.d), f)
         backend.frame_done(&mut g.d)
         report(&g.d)
+        inspected(g)
     }
 }
 
@@ -504,6 +646,14 @@ async fn settle(g: &mut Gpu) {
     }
     backend.frame_done(&mut g.d)
     report(&g.d)
+    inspected(g)
+}
+
+fn inspected(g: &mut Gpu) {
+    if host.gpu_debug() {
+        let n = backend.frame_number(&g.d)
+        inspect.submitted(&mut g.d.trace, n)
+    }
 }
 
 // ---- gyr prof --gpu (docs/gpu.md §7) ------------------------------------------------
@@ -534,5 +684,37 @@ fn report(d: &backend.Device) {
             let _ = sink.print(&mut e, " {}:{}", marks[i as usize] as u32, ns[i as usize])
         }
         let _ = stdio.write(&mut e, "\n")
+    }
+}
+
+// Capture the following commands synchronously on stderr. Use after
+// acquiring a device and before submitting the frame of interest.
+pub fn inspect_begin(g: &mut Gpu) {
+    let n = backend.frame_number(&g.d)
+    inspect.begin(&mut g.d.trace, n + 1)
+}
+
+pub fn inspect_end(g: &mut Gpu) -> inspect.Trace { inspect.end_region(&mut g.d.trace) }
+
+// Generated shader handles name their bindings and entry points here.
+pub fn trace_draw(g: &mut Gpu, name: &[u8], indexed: bool, instances: u32, count: u32, topology: u32, blend: Blend, depth: bool, cull: Cull) {
+    if g.d.trace.active {
+        inspect.draw(&mut g.d.trace, name, indexed, instances, count, topology, blend_bits(blend), depth, cull_bits(cull))
+    }
+}
+
+pub fn trace_dispatch(g: &mut Gpu, name: &[u8], x: u32, y: u32, z: u32) {
+    if g.d.trace.active { inspect.dispatch(&mut g.d.trace, name, x, y, z) }
+}
+
+pub fn trace_binding(g: &mut Gpu, name: &[u8], bytes: u64) {
+    if g.d.trace.active { inspect.binding(&mut g.d.trace, name, bytes) }
+}
+
+pub fn trace_texture(g: &mut Gpu, name: &[u8], t: &Texture) {
+    if g.d.trace.active {
+        g.d.trace.bindings += 1
+        inspect.texture(&mut g.d.trace, name, t.t.image, t.t.width, t.t.height, t.t.format)
+        if g.d.trace.visual { backend.preview_texture(&mut g.d, &t.t) }
     }
 }

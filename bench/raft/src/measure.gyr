@@ -1,0 +1,66 @@
+use os.clock
+use raft
+use std.bytes
+use std.collections.vec
+use std.fmt
+
+const BATCH: usize = 256
+// A single in-memory proposal can finish below the host clock resolution.
+// Take the mean per proposal for each short window, excluding maintenance.
+const WINDOW: usize = 32
+
+fn measure(count: usize) {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    raft.init(&mut a, 1, 3, 1).unwrap()
+    raft.init(&mut b, 2, 3, 2).unwrap()
+    raft.init(&mut c, 3, 3, 3).unwrap()
+    raft.campaign(&mut a).unwrap()
+    drain(&mut a, &mut b, &mut c, 2)
+    var samples: [u64; >..] = []
+    var checkpoint: [u8; >..<] = []
+    var payload: [u8; 128] = [0; 128]
+    var save_ns: u64 = 0
+    var restore_ns: u64 = 0
+    var compact_ns: u64 = 0
+    var total_bytes: usize = 0
+    let start = clock.monotonic_ns()
+    var before = start
+    for i in 1..count + 1 {
+        if (i - 1) % WINDOW == 0 { before = clock.monotonic_ns() }
+        bytes.set_u64le(&mut payload, 0, i as u64)
+        let index = raft.propose(&mut a, &payload).unwrap()
+        drain(&mut a, &mut b, &mut c, 2)
+        assert(raft.committed(&a) == index && raft.committed(&b) == index && raft.committed(&c) == index)
+        if i % WINDOW == 0 || i == count {
+            samples.push((clock.monotonic_ns() - before) / ((i - 1) % WINDOW + 1) as u64)
+        }
+        if i % BATCH == 0 || i == count {
+            let t0 = clock.monotonic_ns()
+            raft.save(&a, &mut checkpoint).unwrap()
+            let t1 = clock.monotonic_ns()
+            var recovered = raft.new()
+            raft.restore(&mut recovered, 1, 3, 99, &checkpoint).unwrap()
+            let t2 = clock.monotonic_ns()
+            assert(raft.committed(&recovered) == index)
+            assert(bytes.get_u64le(raft.entry(&recovered, index).unwrap().data, 0) == i as u64)
+            let t3 = clock.monotonic_ns()
+            raft.compact(&mut a, index, &payload[0..8]).unwrap()
+            raft.compact(&mut b, index, &payload[0..8]).unwrap()
+            raft.compact(&mut c, index, &payload[0..8]).unwrap()
+            compact_ns += clock.monotonic_ns() - t3
+            save_ns += t1 - t0
+            restore_ns += t2 - t1
+            total_bytes += checkpoint.len()
+        }
+    }
+    let elapsed = clock.monotonic_ns() - start
+    let batches = (count + BATCH - 1) / BATCH
+    let n = samples.len()
+    vec.sort(&mut samples) { a, b => a < b }
+    fmt.println("{} proposals, {} proposals/s including maintenance", count, count as u64 * 1000000000 / elapsed.max(1))
+    fmt.println("Replication ns/proposal ({}-proposal windows) p50 {}, p95 {}, p99 {}", WINDOW, samples[(n - 1) / 2], samples[(n * 95 - 1) / 100], samples[(n * 99 - 1) / 100])
+    fmt.println("{} batches, mean {} bytes, encode {} ns, restore {} ns, compact {} ns per replica",
+        batches, total_bytes / batches, save_ns / batches as u64, restore_ns / batches as u64, compact_ns / (3 * batches as u64))
+}

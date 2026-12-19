@@ -1,0 +1,132 @@
+// One process per peer, with its own working directory and durable state.
+// The shell controls crashes and barriers only. All Raft RPCs use UDP.
+use raft
+use raft.disk
+use raft.transport
+use std.fmt
+use std.os.clock
+use std.os.env
+use std.os.file
+use std.os.socket
+use std.str
+
+fn read_number(path: &[u8]) -> u16 {
+    while !file.exists(path) { clock.sleep(5.ms()) }
+    var buf: [u8; >..] = []
+    _ = file.read_to(path, &mut buf).unwrap()
+    str.parse_u32(&buf).unwrap() as u16
+}
+
+fn main() {
+    var arg: [u8; 8] = [0; 8]
+    let len = env.arg(1, &mut arg).unwrap()
+    let id = str.parse_u32(&arg[0..len]).unwrap() as usize
+    let bootstrap = env.count() == 2
+    let cold = env.count() == 4
+    var key: [u8; 32] = [0; 32]
+    var f = file.open("../key").unwrap()
+    assert(file.read_all(&mut f, &mut key).unwrap() == key.len())
+    file.close(f).unwrap()
+    var store = disk.open(".", 77, id, 3).unwrap()
+    var n = raft.new()
+    disk.start(&mut store, &mut n, clock.monotonic_ns(), bootstrap).unwrap()
+    if cold {
+        let snap = raft.snapshot(&n).unwrap()
+        assert(snap.config.voters == 7 && snap.config.outgoing == 0)
+        assert(str.eq(snap.data, "one+large"))
+    } else if !bootstrap {
+        // Validate the recovered command before a socket can repair it.
+        var restored = false
+        for i in 0..raft.committed(&n) {
+            let e = raft.entry(&n, i + 1).unwrap()
+            if !e.noop && str.eq(e.data, "one") { restored = true }
+        }
+        assert(restored)
+    }
+    let port = if bootstrap { 0 } else { read_number("port") }
+    var t = transport.bind(&store, socket.localhost(port), &key).unwrap()
+    var buf: [u8; 32] = [0; 32]
+    let size = fmt.write(&mut buf, "{}", transport.local_addr(&t).unwrap().port).unwrap()
+    file.write_atomic("port", &buf[0..size]).unwrap()
+    for i in 1..4 {
+        if i != id {
+            let k = fmt.write(&mut buf, "../{}/port", i).unwrap()
+            transport.set_peer(&mut t, i, socket.localhost(read_number(&buf[0..k]))).unwrap()
+        }
+    }
+
+    var large: [u8; transport.PAYLOAD_MAX] = [0; transport.PAYLOAD_MAX]
+    for i in 0..large.len() { large[i] = (i ^ (i >> 8)) as u8 }
+    var applied: u64 = 0
+    var stage: usize = 0
+    var compacted = cold
+    var next = clock.monotonic_ns()
+    while !file.exists("../stop") {
+        let now = clock.monotonic_ns()
+        if now >= next {
+            next = now + 50000000
+            raft.tick(&mut n).unwrap()
+        }
+        _ = transport.pump(&mut t, &mut store, &mut n).unwrap()
+        assert(!raft.dirty(&n))
+        while let Some(u) = raft.next_committed(&n, applied) {
+            match u {
+                raft.Update.Noop(i) => { applied = i }
+                raft.Update.Command(e) => {
+                    applied = e.index
+                    if stage == 0 {
+                        assert(str.eq(e.data, "one"))
+                    } else if stage == 1 {
+                        assert(str.eq(e.data, &large))
+                    } else {
+                        assert(stage == 4 && str.eq(e.data, "after full restart"))
+                    }
+                    stage += 1
+                    fmt.println("applied {}", stage)
+                }
+                raft.Update.Config(e) => {
+                    applied = e.index
+                    if e.config.outgoing == 0 {
+                        assert(stage == 2 || stage == 3)
+                        assert((e.config.voters == 7) == (stage == 3))
+                        stage += 1
+                        fmt.println("applied {}", stage)
+                    }
+                }
+                raft.Update.Snapshot(s) => {
+                    assert(cold && stage == 0 && str.eq(s.data, "one+large"))
+                    applied = s.index
+                    stage = 4
+                }
+            }
+        }
+        if stage == 4 && !compacted && file.exists("../compact") {
+            transport.compact(&mut store, &mut n, applied, "one+large").unwrap()
+            compacted = true
+            fmt.println("applied snapshot")
+        }
+        if raft.role(&n) == raft.Role.Leader && !raft.changing(&n) && applied == raft.last_index(&n) {
+            if stage == 0 {
+                _ = transport.propose(&mut store, &mut n, "one").unwrap()
+                fmt.println("leader")
+            } else if stage == 1 && file.exists("../failover") {
+                _ = transport.propose(&mut store, &mut n, &large).unwrap()
+            } else if stage == 2 && file.exists("../demote") {
+                let retired = read_number("../demote") as usize
+                _ = transport.reconfigure(&mut store, &mut n, 7 ^ raft.member(retired)).unwrap()
+            } else if stage == 3 && file.exists("../promote") {
+                let learner = read_number("../demote") as usize
+                if raft.matched(&n, learner) == applied {
+                    _ = transport.reconfigure(&mut store, &mut n, 7).unwrap()
+                }
+            } else if stage == 4 && cold {
+                _ = transport.propose(&mut store, &mut n, "after full restart").unwrap()
+            }
+        }
+        clock.sleep(2.ms())
+    }
+    assert(stage == 5)
+    assert(transport.stats(&t).received > 0)
+    transport.close(t)
+    disk.close(store).unwrap()
+}

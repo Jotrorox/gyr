@@ -1,0 +1,99 @@
+// gyr: check --host macos-aarch64
+// A small, windowless scene for stepping through actual GPU output.
+use gpu
+
+struct Light gpu { height: f32 }
+
+shader lake {
+    texture gradient: texture<u8x4>
+    sampler nearest
+    push light: Light
+
+    vertex triangle(id: u32, v: u32) -> Position {
+        var x: f32 = -1.0
+        var y: f32 = -1.0
+        if v == 1 { x = 3.0 }
+        if v == 2 { y = 3.0 }
+        Position { clip: simd(x, y, 0.0, 1.0) }
+    }
+
+    fragment sky(pixel: simd<f32, 4>) -> simd<f32, 4> {
+        sample(gradient, nearest, simd(pixel.x / 80.0, pixel.y / 48.0))
+    }
+
+    fragment sun(pixel: simd<f32, 4>) -> simd<f32, 4> {
+        let x = pixel.x - 52.0
+        let y = pixel.y - light.height
+        if x * x + y * y < 90.0 && y != 3.5 && y != 6.5 {
+            return simd(1.0, 0.88 - y * 0.012, 0.56 - y * 0.026, 1.0)
+        }
+        simd(0.0, 0.0, 0.0, 0.0)
+    }
+
+    fragment mountains(pixel: simd<f32, 4>) -> simd<f32, 4> {
+        let x = pixel.x
+        let y = pixel.y
+        if y > 16.0 + abs(x - 9.0) * 0.52 || y > 18.0 + abs(x - 78.0) * 0.58 {
+            return simd(0.15, 0.12, 0.29, 1.0)
+        }
+        if y > 12.0 + abs(x - 25.0) * 0.72 || y > 20.0 + abs(x - 42.0) * 0.65 || y > 14.0 + abs(x - 69.0) * 0.8 {
+            return simd(0.39, 0.23, 0.48, 1.0)
+        }
+        if y > 18.0 + abs(x - 36.0) * 0.4 || y > 22.0 + abs(x - 59.0) * 0.47 {
+            return simd(0.66, 0.32, 0.5, 1.0)
+        }
+        simd(0.0, 0.0, 0.0, 0.0)
+    }
+
+    fragment water(pixel: simd<f32, 4>) -> simd<f32, 4> {
+        let x = pixel.x
+        let y = pixel.y - 30.0
+        if y < 0.0 { return simd(0.0, 0.0, 0.0, 0.0) }
+        if y > 6.0 + x * 0.35 || y > 9.0 + (80.0 - x) * 0.41 {
+            return simd(0.063, 0.063, 0.17, 1.0)
+        }
+        let wave = sin(y * 2.4)
+        if abs(x - 52.0 + 3.0 * wave) < 8.0 - y * 0.32 + 4.0 * sin(y * 4.2) {
+            return simd(1.0, 0.77 - y * 0.02, 0.47, 1.0)
+        }
+        simd(0.71 - y * 0.035 + wave * 0.05, 0.33 - y * 0.011, 0.52, 1.0)
+    }
+}
+
+fn main() {
+    var dev = gpu.open_compute().unwrap()
+    let target = gpu.texture(&dev, 80, 48, gpu.Format.U8x4).unwrap()
+    let ramp = gpu.texture(&dev, 40, 24, gpu.Format.U8x4).unwrap()
+    let sampler_ = gpu.sampler(&dev, gpu.Filter.Nearest, gpu.Wrap.Clamp).unwrap()
+    var pixels: [u8; 3840] = undefined
+    for i in 0..960 {
+        let y = (i as usize / 40).min(14)
+        let star = y < 7 && (i * 197 + i / 40 * 43) % 103 == 7
+        pixels[i * 4] = if star { 255 } else { (44 + y * 15) as u8 }
+        pixels[i * 4 + 1] = if star { 230 } else { (35 + y * 7) as u8 }
+        pixels[i * 4 + 2] = if star { 191 } else { (104 + y * (15 - y)) as u8 }
+        pixels[i * 4 + 3] = 255
+    }
+    gpu.fill(&ramp, &mut dev, &pixels)
+    let colors: [&gpu.Texture; 1] = [&target]
+    let lights = [Light { height: 12.0 }, Light { height: 17.0 }]
+    var sh = lake.load(&mut dev)
+    for i in 0..2 {
+        let pass = gpu.begin_pass(&mut dev, gpu.color_pass("Twilight", &colors)).unwrap()
+        sh.bind(gradient = &ramp, nearest = &sampler_, light = &lights[i])
+        sh.draw(triangle, sky, vertices = 3)
+        sh.draw(triangle, sun, vertices = 3, blend = gpu.Blend.Alpha)
+        sh.draw(triangle, mountains, vertices = 3, blend = gpu.Blend.Alpha)
+        sh.draw(triangle, water, vertices = 3, blend = gpu.Blend.Alpha)
+        gpu.end_pass(pass)
+        gpu.finish(&mut dev)
+    }
+    var result: [u8; 15360] = undefined
+    gpu.read_texture(&target, &mut dev, &mut result)
+    assert(result[0] == 44 && result[1] == 35 && result[2] == 104)
+    assert(result[4 * (47 * 80)] == 16)
+    gpu.release_sampler(sampler_)
+    gpu.release_texture(ramp)
+    gpu.release_texture(target)
+    gpu.close(dev)
+}

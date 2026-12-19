@@ -1,0 +1,299 @@
+use std.collections.vec
+
+// Fixed peer pool, with server IDs 1 through members. Zero means unknown.
+pub const MEMBERS_MAX: usize = 31
+
+pub enum Role { Follower, Candidate, Leader }
+pub enum Kind { Vote, Heartbeat, Command, Noop, Snapshot, Config }
+
+// For votes, index and log_term describe the candidate's last entry.
+// For append RPCs they name the preceding entry, and for snapshots the
+// last included entry. Command, Noop and Config carry an entry_term.
+pub struct Request {
+    pub kind: Kind,
+    pub sender: usize,
+    pub target: usize,
+    pub term: u64,
+    pub index: u64,
+    pub log_term: u64,
+    pub commit: u64,
+    pub entry_term: u64,
+    pub voters: u32,
+    pub outgoing: u32,
+    pub data: &[u8],
+}
+
+pub struct Reply {
+    pub kind: Kind,
+    pub sender: usize,
+    pub target: usize,
+    pub term: u64,
+    pub success: bool,
+    // Last matched index on success, rejected predecessor on failure.
+    pub index: u64,
+}
+
+pub enum Error {
+    InvalidConfig,
+    Busy,
+    Lagging,
+    Learner,
+    InvalidMessage,
+    NotLeader,
+    InvalidIndex,
+    Exhausted,
+    NoSpace,
+    Corrupt,
+}
+
+pub struct Entry {
+    pub index: u64,
+    pub term: u64,
+    pub noop: bool,
+    pub config: Config,
+    pub data: &[u8],
+}
+
+pub enum Update { Snapshot(Entry), Command(Entry), Config(Entry), Noop(u64) }
+
+// The state machine owns the cursor. Advance it only after applying
+// the update, so a failed application can retry the same operation.
+pub fn next_committed(n: &Node, applied: u64) -> Option<Update> {
+    if applied >= n.commit { return None }
+    if applied < n.base { return Some(Update.Snapshot(snapshot(n).unwrap())) }
+    let e = entry(n, applied + 1).unwrap()
+    if e.noop { return Some(Update.Noop(e.index)) }
+    if e.config.voters != 0 { return Some(Update.Config(e)) }
+    Some(Update.Command(e))
+}
+
+struct Record {
+    term: u64,
+    noop: bool,
+    config: Config,
+    end: usize,
+}
+
+struct Peer {
+    pending: bool,
+    voted: bool,
+    matched: u64,
+    next: u64,
+}
+
+const EMPTY: Peer = Peer { pending: false, voted: false, matched: 0, next: 1 }
+const SLOTS: usize = MEMBERS_MAX + 1
+// Leave room for the nextIndex cursor one past the end.
+const MAX_INDEX: u64 = 0xFFFFFFFFFFFFFFFE
+const MAX_TERM: u64 = 0xFFFFFFFFFFFFFFFF
+
+pub struct Node {
+    id: usize,
+    members: usize,
+    term: u64,
+    vote: usize,
+    commit: u64,
+    base: u64,
+    base_term: u64,
+    base_config: Config,
+    active: Config,
+    config_index: u64,
+    image: [u8; >..<],
+    log: [Record; >..<],
+    data: [u8; >..<],
+    dirty: bool,
+    storage: u64,
+
+    role: Role,
+    leader: usize,
+    peers: [Peer; SLOTS],
+    random: u64,
+    remaining: usize,
+    cursor: usize,
+}
+
+pub fn new() -> Node {
+    Node {
+        id: 0, members: 0, term: 0, vote: 0, commit: 0,
+        base: 0, base_term: 0, base_config: NONE, active: NONE, config_index: 0, image: [], log: [], data: [], dirty: false, storage: 0,
+        role: Role.Follower, leader: 0, peers: [EMPTY; SLOTS], random: 0, remaining: 0, cursor: 0,
+    }
+}
+
+pub fn id(n: &Node) -> usize { n.id }
+pub fn members(n: &Node) -> usize { n.members }
+pub fn role(n: &Node) -> Role { n.role }
+pub fn term(n: &Node) -> u64 { n.term }
+pub fn leader(n: &Node) -> usize { n.leader }
+pub fn committed(n: &Node) -> u64 { n.commit }
+pub fn last_index(n: &Node) -> u64 { n.base + n.log.len() as u64 }
+pub fn dirty(n: &Node) -> bool { n.dirty }
+pub fn persisted(n: &mut Node) {
+    if n.storage == 0 { n.dirty = false }
+}
+
+// Optional, process-local pairing for storage adapters. Hold the
+// handle for the life of this node. Never serialize it in a checkpoint.
+pub fn attach(n: &mut Node, handle: u64) -> bool {
+    if n.storage != 0 || handle == 0 || n.id == 0 { return false }
+    n.storage = handle
+    true
+}
+
+pub fn attached(n: &Node, handle: u64) -> bool { handle != 0 && n.storage == handle }
+
+pub fn synced(n: &mut Node, handle: u64) {
+    if attached(n, handle) { n.dirty = false }
+}
+
+fn term_at(n: &Node, index: u64) -> u64 {
+    if index == n.base { return n.base_term }
+    n.log[(index - n.base - 1) as usize].term
+}
+
+fn data_end(n: &Node, count: usize) -> usize {
+    if count == 0 { return 0 }
+    n.log[count - 1].end
+}
+
+pub fn entry(n: &Node, index: u64) -> Option<Entry> {
+    if index <= n.base || index > last_index(n) { return None }
+    let i = (index - n.base - 1) as usize
+    let r = n.log[i]
+    Some(Entry { index: index, term: r.term, noop: r.noop, config: r.config, data: &n.data[data_end(n, i)..r.end] })
+}
+
+pub fn snapshot(n: &Node) -> Option<Entry> {
+    if n.base == 0 { return None }
+    Some(Entry { index: n.base, term: n.base_term, noop: false, config: n.base_config, data: &n.image })
+}
+
+// Re-draw on every election and every valid contact with a leader.
+fn reset_timeout(n: &mut Node) {
+    var x = n.random
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    n.random = x
+    n.remaining = 10 + (x % 10) as usize
+}
+
+pub fn init(n: &mut Node, id: usize, members: usize, seed: u64) -> Result<(), Error> {
+    if members > MEMBERS_MAX { return Err(Error.InvalidConfig) }
+    init_group(n, id, members, seed, ((1 as u32) << members) - 1)
+}
+
+pub fn init_group(n: &mut Node, id: usize, members: usize, seed: u64, voters: u32) -> Result<(), Error> {
+    let initial = Config { voters: voters, outgoing: 0 }
+    if n.id != 0 || id == 0 || id > members || !valid_config(initial, members) { return Err(Error.InvalidConfig) }
+    n.base_config = initial
+    n.active = initial
+    n.id = id
+    n.members = members
+    n.random = seed +% (id as u64 *% 0x9E3779B97F4A7C15)
+    if n.random == 0 { n.random = 1 }
+    reset_timeout(n)
+    Ok(())
+}
+
+fn follow(n: &mut Node, term: u64) {
+    if term > n.term {
+        n.term = term
+        n.vote = 0
+        n.dirty = true
+    }
+    if n.role == Role.Leader { reset_timeout(n) }
+    n.role = Role.Follower
+    n.leader = 0
+    n.peers = [EMPTY; SLOTS]
+}
+
+fn broadcast(n: &mut Node) {
+    for id in 1..n.members + 1 {
+        if id != n.id { n.peers[id].pending = true }
+    }
+}
+
+fn commit_to(n: &mut Node, index: u64) {
+    if index > n.commit {
+        n.commit = index
+        n.dirty = true
+    }
+}
+
+// Preflight growth before removing a conflicting suffix. A failed
+// reservation leaves every existing entry intact.
+fn append_after(n: &mut Node, prev: u64, term: u64, noop: bool, c: Config, data: &[u8]) -> Result<(), Error> {
+    if prev >= MAX_INDEX { return Err(Error.Exhausted) }
+    let keep = (prev - n.base) as usize
+    let end = data_end(n, keep)
+    let reuse = n.data.len() - end
+    if keep == n.log.len() && !n.log.try_reserve(1) { return Err(Error.NoSpace) }
+    if data.len() > reuse && !n.data.try_reserve(data.len() - reuse) { return Err(Error.NoSpace) }
+    if c.voters != 0 || prev < n.config_index {
+        let (before, index) = config_at(n, prev)
+        if c.voters != 0 && !follows(before, c) { return Err(Error.InvalidConfig) }
+        n.active = if c.voters == 0 { before } else { c }
+        n.config_index = if c.voters == 0 { index } else { prev + 1 }
+    }
+    vec.truncate(&mut n.data, end)
+    vec.truncate(&mut n.log, keep)
+    n.data.extend(data)
+    n.log.push(Record { term: term, noop: noop, config: c, end: n.data.len() })
+    n.dirty = true
+    Ok(())
+}
+
+fn elect(n: &mut Node) -> Result<(), Error> {
+    if !won(n, n.active.voters) || (n.active.outgoing != 0 && !won(n, n.active.outgoing)) { return Ok(()) }
+    let prev = last_index(n)
+    append_after(n, prev, n.term, true, NONE, "")?
+    n.role = Role.Leader
+    n.leader = n.id
+    n.remaining = 2
+    for id in 1..n.members + 1 {
+        n.peers[id].next = prev + 1
+    }
+    broadcast(n)
+    advance(n)
+}
+
+pub fn campaign(n: &mut Node) -> Result<(), Error> {
+    if n.id == 0 { return Err(Error.InvalidConfig) }
+    if n.role == Role.Leader { return Ok(()) }
+    if !can_campaign(n) { return Err(Error.Learner) }
+    if n.term == MAX_TERM { return Err(Error.Exhausted) }
+    n.term += 1
+    n.vote = n.id
+    n.dirty = true
+    n.role = Role.Candidate
+    n.leader = 0
+    n.peers = [EMPTY; SLOTS]
+    reset_timeout(n)
+    broadcast(n)
+    elect(n)
+}
+
+pub fn tick(n: &mut Node) -> Result<(), Error> {
+    if n.id == 0 { return Err(Error.InvalidConfig) }
+    if n.role != Role.Leader && !can_campaign(n) { return Ok(()) }
+    if n.remaining > 1 {
+        n.remaining -= 1
+    } else if n.role == Role.Leader {
+        broadcast(n)
+        n.remaining = 2
+    } else {
+        campaign(n)?
+    }
+    Ok(())
+}
+
+pub fn propose(n: &mut Node, data: &[u8]) -> Result<u64, Error> {
+    if n.role != Role.Leader { return Err(Error.NotLeader) }
+    if changing(n) { return Err(Error.Busy) }
+    let prev = last_index(n)
+    append_after(n, prev, n.term, false, NONE, data)?
+    broadcast(n)
+    advance(n)?
+    Ok(prev + 1)
+}

@@ -1,0 +1,88 @@
+// The bundled probe for gyr gpu info. Open without a surface so it can also
+// run on a build worker or a machine with no desktop session.
+use gpu
+use fmt.sink
+use os.stdio
+
+fn show_format(dev: &gpu.Gpu, format: gpu.Format, name: &[u8]) {
+    if gpu.supports_format(dev, format) {
+        stdio.out(" ")
+        stdio.out(name)
+    }
+}
+
+fn print_name(name: &[u8]) {
+    var n: usize = 0
+    while n < name.len() && name[n] != 0 { n += 1 }
+    stdio.out(&name[0..n])
+    stdio.out("\n")
+}
+
+fn main() -> u8 {
+    if gpu.engine() == gpu.ENGINE_SPIRV {
+        stdio.out("backend: Vulkan (spirv)\n")
+    } else if gpu.engine() == gpu.ENGINE_MSL {
+        stdio.out("backend: Metal (msl)\n")
+    } else {
+        stdio.out("backend: CPU (cpu_lanes, compute only)\n")
+    }
+    let dev = match gpu.open_compute() {
+        Ok(d) => d,
+        Err(e) => {
+            match e {
+                gpu.Error.NoLoader => stdio.err("gpu info: no GPU driver available\n"),
+                gpu.Error.NoDevice => stdio.err("gpu info: no compatible GPU queue available\n"),
+                gpu.Error.NoMemory => stdio.err("gpu info: GPU allocation failed\n"),
+                gpu.Error.Vulkan(code) => {
+                    var err = stdio.stderr()
+                    let _ = sink.print(&mut err, "gpu info: Vulkan error {}\n", code)
+                }
+                _ => stdio.err("gpu info: cannot open device\n"),
+            }
+            return 1
+        }
+    }
+    let c = gpu.capabilities(&dev)
+    stdio.out("device: ")
+    print_name(&c.name)
+    if let Ok(list) = gpu.adapters(&dev) {
+        for i in 0..list.count {
+            if let Some(selected) = list.selected {
+                if i == selected { continue }
+            }
+            stdio.out("other adapter: ")
+            print_name(&list.names[i as usize])
+        }
+        if list.truncated { stdio.err("gpu info: adapter list truncated at ADAPTERS_MAX = 8\n") }
+    } else {
+        stdio.err("gpu info: could not enumerate adapters\n")
+    }
+    var out = stdio.stdout()
+    if gpu.engine() == gpu.ENGINE_SPIRV {
+        let _ = sink.print(&mut out, "vendor: {} device: {} driver: {}\n", c.vendor_id, c.device_id, c.driver_version)
+        let _ = sink.print(&mut out, "device-local heaps: {} bytes\n", c.memory_bytes)
+        let _ = sink.print(&mut out, "max storage buffer range: {} bytes\n", c.max_buffer_bytes)
+        let _ = sink.print(&mut out, "max 2D texture dimension: {}\nmax workgroup invocations: {}\n", c.max_texture_2d, c.max_workgroup_invocations)
+    } else if gpu.engine() == gpu.ENGINE_MSL {
+        let _ = sink.print(&mut out, "recommended working set: {} bytes\nmax buffer length: {} bytes\n", c.memory_bytes, c.max_buffer_bytes)
+    }
+    if gpu.engine() != gpu.ENGINE_CPU {
+        let _ = sink.print(&mut out, "color targets: {}\nsample counts:", c.max_color_targets)
+        if c.sample_counts & 1 != 0 { stdio.out(" 1") }
+        if c.sample_counts & 2 != 0 { stdio.out(" 2") }
+        if c.sample_counts & 4 != 0 { stdio.out(" 4") }
+        stdio.out(if c.timestamps { "\ntimestamps: yes\n" } else { "\ntimestamps: no\n" })
+    }
+    stdio.out("texture formats:")
+    show_format(&dev, gpu.Format.U8x4, "U8x4")
+    show_format(&dev, gpu.Format.R8, "R8")
+    show_format(&dev, gpu.Format.F32, "F32")
+    show_format(&dev, gpu.Format.F32x4, "F32x4")
+    show_format(&dev, gpu.Format.F16, "F16")
+    show_format(&dev, gpu.Format.F16x4, "F16x4")
+    show_format(&dev, gpu.Format.U32, "U32")
+    show_format(&dev, gpu.Format.Depth32F, "Depth32F")
+    stdio.out("\n")
+    gpu.close(dev)
+    0
+}

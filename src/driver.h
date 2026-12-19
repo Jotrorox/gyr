@@ -29,6 +29,7 @@ enum cmd {
 	CMD_TIMING,
 	CMD_BENCH,
 	CMD_PROF,
+	CMD_GPU,
 	/* hardware and images */
 	CMD_SIM,
 	CMD_FLASH,
@@ -85,6 +86,7 @@ struct opts {
 	int manifest;        /* --manifest: gyr check prints the device table */
 	int logs;            /* --logs: gyr check prints the log table (docs/fmt.md §5) */
 	int programs;        /* --programs: gyr check prints program bodies (docs/program.md §6) */
+	const char *emit_shaders;
 	int shaders;         /* --shaders: gyr check prints shaders' lane ASTs (docs/shader.md §6) */
 	int cores;           /* --cores: gyr check prints the programs and their statics (docs/cores.md §7) */
 	const char *after;   /* --after STAGE: gyr ir prints the IR after it */
@@ -197,6 +199,7 @@ struct opts {
 	const char *samples; /* --samples FILE: no run, the samples from FILE */
 	int raw;             /* --raw: the image's sample lines as they came */
 	int prof_image;      /* --prof: gyr build makes a profiling image (docs/prof.md §1.1) */
+	int gpu_debug;       /* run/build --gpu-debug: validate GPU calls */
 	int prof_gpu;        /* gyr prof --gpu: the frame timestamps (docs/gpu.md §7) */
 	const char *shader;  /* --shader NAME: shader entry / target */
 	int no_root_check;   /* --no-root-check: test-only: root inference reports none of its

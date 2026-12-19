@@ -1,0 +1,108 @@
+// Visual inspection is deliberately synchronous. Two timestamps outside
+// the frame profiler's ranges are reused only after the queue has drained.
+use gpu.inspect
+use gpu.vk
+use hal.host
+
+const VISUAL_QUERY: u32 = QUERIES * FRAMES as u32
+
+// Resets must be recorded outside a render pass. A manual region can
+// begin partway through the command buffer, so check the user's opt-in.
+fn reset_visual(d: &Device) {
+    if d.trace.want_visual && d.ts_ok {
+        vk.vkCmdResetQueryPool(d.frames[d.cur].cmd, d.qpool, VISUAL_QUERY, 2)
+    }
+}
+
+fn visual_start(d: &Device) {
+    if d.ts_ok {
+        vk.vkCmdWriteTimestamp(d.frames[d.cur].cmd, vk.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, d.qpool, VISUAL_QUERY)
+    }
+}
+
+fn visual_stop(d: &Device) {
+    if d.ts_ok {
+        vk.vkCmdWriteTimestamp(d.frames[d.cur].cmd, vk.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, d.qpool, VISUAL_QUERY + 1)
+    }
+}
+
+fn visual_result(d: &mut Device) {
+    // Submit without presenting or advancing the frame. The next draw
+    // loads the stored attachments, including MSAA samples and depth.
+    flush(d)
+    if d.ts_ok {
+        check(vk.vkQueueWaitIdle(d.queue))
+        var raw: [u64; 2] = [0; 2]
+        let r = vk.vkGetQueryPoolResults(d.device, d.qpool, VISUAL_QUERY, 2, 16, host.addr_of(&raw), 8, vk.VK_QUERY_RESULT_64_BIT)
+        if r == vk.VK_SUCCESS {
+            inspect.time((((raw[1] - raw[0]) & d.ts_mask) as f32 * d.ts_period) as u64)
+        }
+    }
+}
+
+// A descriptor contains a view, but a post-dispatch copy needs its
+// backing image. Retain the same metadata as long as that view is bound.
+struct StorageImage {
+    image: u64,
+    width: u32,
+    height: u32,
+    format: u32,
+}
+
+fn visual_compute(d: &mut Device, p: &Prog) {
+    visual_result(d)
+    for i in 0..p.nbind {
+        let t = p.storage_images[i as usize]
+        if t.image != 0 { preview(d, "texture", t.image, t.width, t.height, t.format) }
+    }
+}
+
+fn visual_draw(d: &mut Device) {
+    visual_stop(d)
+    visual_result(d)
+    preview_targets(d)
+}
+
+fn preview_targets(d: &Device) {
+    if d.depth_only {
+        preview(d, "frame", d.custom_depth, d.custom_depth_w, d.custom_depth_h, vk.VK_FORMAT_D32_SFLOAT)
+    } else if d.ntgts == 0 {
+        if d.acquired && d.can_copy_window { preview(d, "frame", 0, d.width, d.height, d.format) }
+    } else {
+        for i in 0..d.ntgts {
+            let k = i as usize
+            preview(d, if i == 0 { "frame" } else { "texture" }, d.tgts[k], d.tgt_w, d.tgt_h, d.tgt_fmts[k])
+        }
+    }
+    if !d.depth_only && d.custom_depth != 0 {
+        preview(d, "texture", d.custom_depth, d.custom_depth_w, d.custom_depth_h, vk.VK_FORMAT_D32_SFLOAT)
+    }
+}
+
+pub fn preview_texture(d: &mut Device, t: &Tex) {
+    if !d.trace.visual { return }
+    flush(d)
+    preview(d, "texture", t.image, t.width, t.height, t.format)
+}
+
+// Use a separate staging buffer so a pending gpu.capture remains intact.
+// Image zero denotes the acquired drawable, in PRESENT_SRC_KHR at rest.
+fn preview(d: &Device, role: &[u8], image: u64, width: u32, height: u32, format: u32) {
+    let stride = inspect.bytes_per_pixel(format) as u64
+    let count = width as u64 * height as u64
+    if stride == 0 || count == 0 || count > inspect.MAX_BYTES / stride { return }
+    let bytes = count * stride
+    let stage = match buffer(d, bytes, 0) {
+        Ok(b) => b,
+        Err(_) => return,
+    }
+    let cmd = once_begin(d)
+    if image == 0 {
+        copy_window(d, cmd, stage.buffer)
+    } else {
+        copy_texture(cmd, image, width, height, format, stage.buffer)
+    }
+    once_end(d, cmd)
+    inspect.pixels(role, image, width, height, format, stage.addr, bytes)
+    destroy_buffer(d.device, stage)
+}

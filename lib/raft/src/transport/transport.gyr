@@ -1,0 +1,310 @@
+// Hosted nonblocking UDP transport. One dedicated 32-byte group key,
+// unique cluster ID and fixed ID-to-address mapping per trusted cluster.
+// HMAC authenticates, but does not encrypt data or prevent replay.
+use hal.host.Fd
+use raft
+use raft.disk
+use raft.wire
+use std.bytes
+use std.os.socket
+use std.os.sys
+use std.str
+use std.tls
+
+pub enum Error {
+    Config,
+    Io(i32),
+    Storage(disk.Error),
+    Raft(raft.Error),
+    TooLarge,
+    Backpressure,
+}
+
+// Bound outstanding commands on an isolated leader even if the
+// application keeps accepting work. Keep driving pump on backpressure.
+pub const PENDING_MAX: u64 = 256
+
+// Every datagram fits within the IPv6 minimum MTU including UDP and
+// IPv6 headers. Fragment numbers fit a u64 presence bitmap.
+pub const PAYLOAD_MAX: usize = 60 * 1024
+const FRAME: usize = PAYLOAD_MAX + wire.REQUEST_HEADER
+const MAGIC: u32 = 0x47525531 // GRU1
+const CHUNK: usize = 1100
+const TAG: usize = 32
+const HEADER: usize = 17 + TAG
+const PACKET: usize = HEADER + CHUNK + TAG
+const SLOTS: usize = raft.MEMBERS_MAX + 1
+
+pub struct Stats {
+    pub sent: u64,
+    pub received: u64,
+    pub dropped: u64,
+    pub send_errors: u64,
+    pub last_errno: i32,
+}
+
+struct Peer {
+    addr: [u8; 28],
+    first: usize,
+}
+
+const UNSET: Peer = Peer { addr: [0; 28], first: 0 }
+
+// Only a leader can send large frames. A single reassembly slot per
+// receiver bounds memory independently of peer count. Small frames
+// (including votes and replies) do not evict a partial transfer.
+struct Assembly {
+    digest: [u8; TAG],
+    mask: u64,
+    frame: [u8; FRAME],
+}
+
+pub affine struct Transport {
+    fd: Fd,
+    id: usize,
+    members: usize,
+    cluster: u64,
+    key: [u8; 32],
+    addr_len: usize,
+    peers: [Peer; SLOTS],
+    rx: Assembly,
+    stats: Stats,
+}
+
+pub fn stats(t: &Transport) -> Stats { t.stats }
+
+pub fn bind(s: &disk.Store, addr: socket.SocketAddr, key: &[u8; 32]) -> Result<Transport, Error> {
+    let zero: [u8; 32] = [0; 32]
+    if tls.ct_eq(key, &zero) { return Err(Error.Config) }
+    var sa: [u8; 28] = [0; 28]
+    let len = socket.encode(addr, &mut sa)
+    let fd = match sys.udp_socket(len == 28) {
+        Ok(v) => v,
+        Err(e) => return Err(Error.Io(e.code)),
+    }
+    if let Err(e) = sys.bind(&fd, &sa[0..len]) {
+        _ = sys.close(fd)
+        return Err(Error.Io(e.code))
+    }
+    var secret: [u8; 32] = [0; 32]
+    for i in 0..32 { secret[i] = key[i] }
+    Ok(Transport {
+        fd: fd, id: disk.id(s), members: disk.members(s), cluster: disk.cluster(s), key: secret,
+        addr_len: len, peers: [UNSET; SLOTS],
+        rx: Assembly { digest: [0; TAG], mask: 0, frame: [0; FRAME] },
+        stats: Stats { sent: 0, received: 0, dropped: 0, send_errors: 0, last_errno: 0 },
+    })
+}
+
+pub fn close(t: Transport) {
+    let Transport { fd, id: _, members: _, cluster: _, key: _, addr_len: _, peers: _, rx: _, stats: _ } = t
+    _ = sys.close(fd)
+}
+
+pub fn local_addr(t: &Transport) -> Result<socket.SocketAddr, Error> {
+    var addr: [u8; 28] = [0; 28]
+    if let Err(e) = sys.local_addr(&t.fd, &mut addr) { return Err(Error.Io(e.code)) }
+    Ok(socket.decode(&addr))
+}
+
+pub fn set_peer(t: &mut Transport, id: usize, addr: socket.SocketAddr) -> Result<(), Error> {
+    if id == 0 || id == t.id || id > t.members || addr.port == 0 { return Err(Error.Config) }
+    var sa: [u8; 28] = [0; 28]
+    if socket.encode(addr, &mut sa) != t.addr_len { return Err(Error.Config) }
+    for i in 1..t.members + 1 {
+        if i != id && str.eq(&t.peers[i].addr, &sa) { return Err(Error.Config) }
+    }
+    t.peers[id] = Peer { addr: sa, first: 0 }
+    t.rx.mask = 0
+    Ok(())
+}
+
+fn flush(s: &mut disk.Store, n: &mut raft.Node) -> Result<(), Error> {
+    if let Err(e) = disk.flush(s, n) { return Err(Error.Storage(e)) }
+    Ok(())
+}
+
+pub fn propose(s: &mut disk.Store, n: &mut raft.Node, data: &[u8]) -> Result<u64, Error> {
+    if !disk.paired(s, n) { return Err(Error.Config) }
+    if data.len() > PAYLOAD_MAX { return Err(Error.TooLarge) }
+    if raft.role(n) == raft.Role.Leader && raft.last_index(n) - raft.committed(n) >= PENDING_MAX {
+        return Err(Error.Backpressure)
+    }
+    let index = match raft.propose(n, data) {
+        Ok(v) => v,
+        Err(e) => return Err(Error.Raft(e)),
+    }
+    flush(s, n)?
+    Ok(index)
+}
+
+pub fn reconfigure(s: &mut disk.Store, n: &mut raft.Node, voters: u32) -> Result<u64, Error> {
+    if !disk.paired(s, n) { return Err(Error.Config) }
+    let index = match raft.reconfigure(n, voters) {
+        Ok(v) => v,
+        Err(e) => return Err(Error.Raft(e)),
+    }
+    flush(s, n)?
+    Ok(index)
+}
+
+pub fn compact(s: &mut disk.Store, n: &mut raft.Node, index: u64, data: &[u8]) -> Result<(), Error> {
+    if !disk.paired(s, n) { return Err(Error.Config) }
+    if data.len() > PAYLOAD_MAX { return Err(Error.TooLarge) }
+    if let Err(e) = raft.compact(n, index, data) { return Err(Error.Raft(e)) }
+    flush(s, n)
+}
+
+fn fragments(size: usize) -> usize { (size + CHUNK - 1) / CHUNK }
+
+// GRU1, cluster, source, destination, part number, total length,
+// whole-frame digest, chunk, HMAC-SHA256 of all preceding fields.
+// Rotate the first chunk so repeated UDP queue overflow cannot always
+// lose the tail. Heartbeat retries fill gaps in any order.
+fn send(t: &mut Transport, id: usize, frame: &[u8]) {
+    var pkt: [u8; PACKET] = [0; PACKET]
+    bytes.set_u32be(&mut pkt, 0, MAGIC)
+    bytes.set_u64be(&mut pkt, 4, t.cluster)
+    pkt[12] = t.id as u8
+    pkt[13] = id as u8
+    bytes.set_u16be(&mut pkt, 15, frame.len() as u16)
+    let count = fragments(frame.len())
+    if count > 1 {
+        let digest = tls.sha256_of(frame)
+        for i in 0..TAG { pkt[17 + i] = digest[i] }
+    }
+    let first = t.peers[id].first
+    // Choose a stride coprime to every possible count (2..56) so even
+    // a queue admitting just one chunk per burst eventually sees all
+    // parts. Single-datagram probes must not reset the offset.
+    if count > 1 {
+        let step: usize = if count % 13 == 0 { 11 } else { 13 }
+        t.peers[id].first = (first + step) % count
+    }
+    for part in 0..count {
+        let j = (first + part) % count
+        pkt[14] = j as u8
+        let start = j * CHUNK
+        let size = CHUNK.min(frame.len() - start)
+        for i in 0..size { pkt[HEADER + i] = frame[start + i] }
+        let end = HEADER + size
+        let tag = tls.hmac_sha256(&t.key, &pkt[0..end])
+        for i in 0..TAG { pkt[end + i] = tag[i] }
+        match sys.send_to(&t.fd, &pkt[0..end + TAG], &t.peers[id].addr[0..t.addr_len]) {
+            Ok(_) => { t.stats.sent +%= 1 }
+            Err(e) => {
+                t.stats.send_errors +%= 1
+                t.stats.last_errno = e.code
+            }
+        }
+    }
+}
+
+fn deliver(t: &mut Transport, s: &mut disk.Store, n: &mut raft.Node, id: usize, frame: &[u8]) -> Result<bool, Error> {
+    if frame.len() == wire.REPLY_SIZE {
+        let r = match wire.decode_reply(frame) {
+            Ok(v) => v,
+            Err(_) => return Ok(false),
+        }
+        if r.sender != id || r.target != t.id { return Ok(false) }
+        if let Err(e) = raft.respond(n, r) { return Err(Error.Raft(e)) }
+        flush(s, n)?
+    } else {
+        let r = match wire.decode_request(frame) {
+            Ok(v) => v,
+            Err(_) => return Ok(false),
+        }
+        if r.sender != id || r.target != t.id { return Ok(false) }
+        let reply = match raft.receive(n, &r) {
+            Ok(v) => v,
+            Err(e) => return Err(Error.Raft(e)),
+        }
+        flush(s, n)?
+        var buf: [u8; wire.REPLY_SIZE] = [0; wire.REPLY_SIZE]
+        _ = wire.encode_reply(&reply, &mut buf).unwrap()
+        send(t, id, &buf)
+    }
+    Ok(true)
+}
+
+fn accept(t: &mut Transport, s: &mut disk.Store, n: &mut raft.Node, addr: &[u8; 28], pkt: &[u8]) -> Result<bool, Error> {
+    if pkt.len() <= HEADER + TAG || pkt.len() > PACKET || bytes.get_u32be(pkt, 0) != MAGIC ||
+        bytes.get_u64be(pkt, 4) != t.cluster || pkt[13] as usize != t.id { return Ok(false) }
+    let id = pkt[12] as usize
+    if id == 0 || id > t.members || id == t.id { return Ok(false) }
+    // Some kernels return IPv6 flow information in addition to the IP
+    // and port. Compare only the endpoint fields used for routing.
+    var src: [u8; 28] = [0; 28]
+    if socket.encode(socket.decode(addr), &mut src) != t.addr_len ||
+        !str.eq(&t.peers[id].addr, &src) { return Ok(false) }
+    let end = pkt.len() - TAG
+    let tag = tls.hmac_sha256(&t.key, &pkt[0..end])
+    if !tls.ct_eq(&tag, &pkt[end..pkt.len()]) { return Ok(false) }
+    let part = pkt[14] as usize
+    let size = bytes.get_u16be(pkt, 15) as usize
+    let start = part * CHUNK
+    if size > FRAME || start >= size || end != HEADER + CHUNK.min(size - start) { return Ok(false) }
+    if size <= CHUNK { return deliver(t, s, n, id, &pkt[HEADER..end]) }
+    if t.rx.mask == 0 || !tls.ct_eq(&t.rx.digest, &pkt[17..HEADER]) {
+        for i in 0..TAG { t.rx.digest[i] = pkt[17 + i] }
+        t.rx.mask = 0
+    }
+    for i in HEADER..end { t.rx.frame[start + (i - HEADER)] = pkt[i] }
+    t.rx.mask |= (1 as u64) << part
+    if t.rx.mask != ((1 as u64) << fragments(size)) - 1 { return Ok(true) }
+    t.rx.mask = 0
+    let frame = &t.rx.frame[0..size]
+    if !tls.ct_eq(&t.rx.digest, &tls.sha256_of(frame)) { return Ok(false) }
+    deliver(t, s, n, id, frame)
+}
+
+// Call after ticks, proposals and at regular short intervals. The receive
+// budget lets timers run even when the UDP queue never empties. Always
+// stop serving this node on a disk or Raft error.
+pub fn pump(t: &mut Transport, s: &mut disk.Store, n: &mut raft.Node) -> Result<usize, Error> {
+    if disk.id(s) != t.id || disk.members(s) != t.members || disk.cluster(s) != t.cluster { return Err(Error.Config) }
+    for id in 1..t.members + 1 {
+        if id != t.id && t.peers[id].addr[2] == 0 && t.peers[id].addr[3] == 0 { return Err(Error.Config) }
+    }
+    flush(s, n)?
+    var pkt: [u8; PACKET + 1] = [0; PACKET + 1]
+    var accepted: usize = 0
+    for _ in 0..128 {
+        var addr: [u8; 28] = [0; 28]
+        let len = match sys.recv_from(&t.fd, &mut pkt, &mut addr) {
+            Ok(size) => size,
+            Err(e) => {
+                if e.code == sys.EAGAIN || e.code == sys.EINTR { break }
+                return Err(Error.Io(e.code))
+            }
+        }
+        t.stats.received +%= 1
+        if accept(t, s, n, &addr, &pkt[0..len])? {
+            accepted += 1
+        } else {
+            t.stats.dropped +%= 1
+        }
+    }
+    while let Some(r) = raft.poll(n) {
+        var frame: [u8; FRAME] = [0; FRAME]
+        if r.data.len() > PAYLOAD_MAX { return Err(Error.TooLarge) }
+        // A follower missing some chunks still needs leader contact.
+        // Probe only the command's predecessor or the committed snapshot
+        // boundary. A positive reply proves exactly that prefix.
+        if r.data.len() + wire.REQUEST_HEADER > CHUNK {
+            let probe = raft.Request {
+                kind: raft.Kind.Heartbeat, sender: r.sender, target: r.target, term: r.term,
+                index: r.index, log_term: r.log_term, commit: r.commit.min(r.index),
+                entry_term: 0, voters: 0, outgoing: 0, data: "",
+            }
+            let size = wire.encode_request(&probe, &mut frame).unwrap()
+            send(t, r.target, &frame[0..size])
+        }
+        let len = match wire.encode_request(&r, &mut frame) {
+            Ok(size) => size,
+            Err(_) => return Err(Error.TooLarge),
+        }
+        send(t, r.target, &frame[0..len])
+    }
+    Ok(accepted)
+}

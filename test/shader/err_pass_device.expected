@@ -1,0 +1,9 @@
+--- stderr
+err_pass_device.gyr:9:18: error: 'pass' is used after local 'g' was moved on line 8, which ends the references into it
+   9 |     gpu.end_pass(pass) // error@+0: 'pass' is used after local 'g' was moved on line 8, which ends the references into it
+     |                  ^~~~
+err_pass_device.gyr:8:15: note: local 'g' is moved here
+   8 |     gpu.close(g)
+     |               ^
+1 error generated.
+--- exit 1

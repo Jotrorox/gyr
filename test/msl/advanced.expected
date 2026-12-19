@@ -134,7 +134,7 @@ shader adv @12:8
         gyr_out.c1 = t22.normal;
         return gyr_out;
     }
-  engine msl: <shader adv>, 51 lines of Gyr
+  engine msl: <shader adv>, 57 lines of Gyr
 // hal.engines.msl: shader adv (docs/stdlib.md), as its lower wrote it
 use hal.host as adv__host
 use gpu as adv__gpu
@@ -173,16 +173,22 @@ fn adv__load(dev: &mut adv__gpu.Gpu) -> adv__Lanes {
     adv__Lanes { dev: dev, prog: p }
 }
 
-fn adv__bind_out(h: &mut adv__Lanes, v: &mut adv__gpu.Buffer<u32>) { adv__mtl.bind_storage(&mut h.prog, 0, adv__gpu.raw(v)) }
-fn adv__bind_hdr(h: &mut adv__Lanes, v: &adv__gpu.Texture) { adv__mtl.bind_texture(&mut h.prog, 1, adv__gpu.raw_texture(v)) }
-fn adv__bind_lum(h: &mut adv__Lanes, v: &adv__gpu.Texture) { adv__mtl.bind_texture(&mut h.prog, 2, adv__gpu.raw_texture(v)) }
-fn adv__bind_smp(h: &mut adv__Lanes, v: &adv__gpu.Sampler) { adv__mtl.bind_sampler(&mut h.prog, 3, adv__gpu.raw_sampler(v)) }
-fn adv__run_fill2d(h: &mut adv__Lanes, gx: u32, gy: u32, gz: u32) { adv__mtl.dispatch(adv__gpu.device(h.dev), &mut h.prog, 0, gx, gy, gz) }
+fn adv__reload(h: &mut adv__Lanes, path: &[u8]) -> bool {
+    if let Some(next) = adv__mtl.prog_reload(adv__gpu.device(h.dev), &h.prog, path, 1130721427418824942, &adv__NAMES, &adv__STAGES, &adv__KINDS, 0) { h.prog = next; return true }
+    false
+}
+
+fn adv__bind_out(h: &mut adv__Lanes, v: &mut adv__gpu.Buffer<u32>) { if adv__host.gpu_debug() { adv__gpu.debug_storage(h.dev, v) }; adv__gpu.trace_binding(h.dev, "adv.out", adv__gpu.raw(v).bytes); adv__mtl.bind_storage(&mut h.prog, 0, adv__gpu.raw(v)) }
+fn adv__bind_hdr(h: &mut adv__Lanes, v: &adv__gpu.Texture) { if adv__host.gpu_debug() { adv__gpu.debug_texture(h.dev, v) }; adv__gpu.trace_texture(h.dev, "adv.hdr", v); adv__mtl.bind_texture(&mut h.prog, 1, adv__gpu.raw_texture(v)) }
+fn adv__bind_lum(h: &mut adv__Lanes, v: &adv__gpu.Texture) { if adv__host.gpu_debug() { adv__gpu.debug_texture(h.dev, v) }; adv__gpu.trace_texture(h.dev, "adv.lum", v); adv__mtl.bind_texture(&mut h.prog, 2, adv__gpu.raw_texture(v)) }
+fn adv__bind_smp(h: &mut adv__Lanes, v: &adv__gpu.Sampler) { if adv__host.gpu_debug() { adv__gpu.debug_sampler(h.dev, v) }; adv__gpu.trace_binding(h.dev, "adv.smp", 0); adv__mtl.bind_sampler(&mut h.prog, 3, adv__gpu.raw_sampler(v)) }
+fn adv__run_fill2d(h: &mut adv__Lanes, gx: u32, gy: u32, gz: u32) { adv__gpu.trace_dispatch(h.dev, "adv.fill2d", gx, gy, gz); adv__mtl.dispatch(adv__gpu.device(h.dev), &mut h.prog, 0, gx, gy, gz) }
 fn adv__draw_tri_gbuf(h: &mut adv__Lanes, instances: u32, vertices: u32, topology: u32, blend: adv__gpu.Blend, depth: bool, cull: adv__gpu.Cull) {
-    adv__mtl.draw(adv__gpu.device(h.dev), &mut h.prog, 1, 2, instances, vertices, topology, adv__gpu.blend_bits(blend), if depth { 1 } else { 0 }, adv__gpu.cull_bits(cull))
+    adv__gpu.trace_draw(h.dev, "adv.tri/gbuf", false, instances, vertices, topology, blend, depth, cull); adv__mtl.draw(adv__gpu.device(h.dev), &mut h.prog, 1, 2, instances, vertices, topology, adv__gpu.blend_bits(blend), if depth { 1 } else { 0 }, adv__gpu.cull_bits(cull))
 }
 fn adv__draw_indexed_tri_gbuf(h: &mut adv__Lanes, instances: u32, count: u32, first: u32, base: u32, topology: u32, blend: adv__gpu.Blend, depth: bool, cull: adv__gpu.Cull, idx: &adv__gpu.Buffer<u32>) {
-    adv__mtl.draw_indexed(adv__gpu.device(h.dev), &mut h.prog, 1, 2, instances, count, first, base, topology, adv__gpu.blend_bits(blend), if depth { 1 } else { 0 }, adv__gpu.cull_bits(cull), adv__gpu.raw(idx))
+    if adv__host.gpu_debug() { adv__gpu.debug_indices(h.dev, idx, first, count) }
+    adv__gpu.trace_draw(h.dev, "adv.tri/gbuf", true, instances, count, topology, blend, depth, cull); adv__mtl.draw_indexed(adv__gpu.device(h.dev), &mut h.prog, 1, 2, instances, count, first, base, topology, adv__gpu.blend_bits(blend), if depth { 1 } else { 0 }, adv__gpu.cull_bits(cull), adv__gpu.raw(idx))
 }
 fn adv__submit(h: &mut adv__Lanes) { adv__gpu.flush(h.dev) }
 async fn adv__readback(h: &mut adv__Lanes) { await adv__gpu.submit(h.dev) }

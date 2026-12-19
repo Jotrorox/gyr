@@ -1,0 +1,279 @@
+use raft
+use std.str
+
+fn init_cluster(a: &mut raft.Node, b: &mut raft.Node, c: &mut raft.Node, members: usize) {
+    raft.init(a, 1, members, 11).unwrap()
+    raft.init(b, 2, members, 22).unwrap()
+    raft.init(c, 3, members, 33).unwrap()
+}
+
+// Deliver one server's pending RPCs, dropping both directions of the
+// isolated server's link. Bound the work so a reply loop fails the test.
+fn deliver(src: &mut raft.Node, first: &mut raft.Node, second: &mut raft.Node, first_id: usize, isolated: usize) {
+    for _ in 0..64 {
+        let req = match raft.poll(src) {
+            Some(r) => r,
+            None => return,
+        }
+        assert(req.target != req.sender && req.target >= 1 && req.target <= 3)
+        if req.sender == isolated || req.target == isolated { continue }
+        let reply = if req.target == first_id {
+            raft.receive(first, &req).unwrap()
+        } else {
+            raft.receive(second, &req).unwrap()
+        }
+        raft.respond(src, reply).unwrap()
+    }
+    assert(false)
+}
+
+fn agree(a: &raft.Node, b: &raft.Node) {
+    if raft.term(a) == raft.term(b) {
+        assert(raft.role(a) != raft.Role.Leader || raft.role(b) != raft.Role.Leader)
+    }
+    let common = raft.committed(a).min(raft.committed(b))
+    for i in 0..common {
+        let x = raft.entry(a, i + 1).unwrap()
+        let y = raft.entry(b, i + 1).unwrap()
+        assert(x.term == y.term && x.noop == y.noop && str.eq(x.data, y.data))
+        assert(x.config.voters == y.config.voters && x.config.outgoing == y.config.outgoing)
+    }
+}
+
+fn advance(a: &mut raft.Node, b: &mut raft.Node, c: &mut raft.Node, isolated: usize, ticks: usize) {
+    for _ in 0..ticks {
+        let ca = raft.committed(a)
+        let cb = raft.committed(b)
+        let cc = raft.committed(c)
+        raft.tick(a).unwrap()
+        raft.tick(b).unwrap()
+        raft.tick(c).unwrap()
+        deliver(a, b, c, 2, isolated)
+        deliver(b, a, c, 1, isolated)
+        deliver(c, a, b, 1, isolated)
+        assert(raft.committed(a) >= ca && raft.committed(b) >= cb && raft.committed(c) >= cc)
+        agree(a, b)
+        agree(b, c)
+        agree(c, a)
+    }
+}
+
+#[test]
+fn election_and_heartbeats() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    init_cluster(&mut a, &mut b, &mut c, 3)
+    advance(&mut a, &mut b, &mut c, 0, 60)
+    let id = raft.leader(&a)
+    let term = raft.term(&a)
+    assert(id != 0 && raft.leader(&b) == id && raft.leader(&c) == id)
+    assert((raft.role(&a) == raft.Role.Leader) == (id == 1))
+    assert((raft.role(&b) == raft.Role.Leader) == (id == 2))
+    assert((raft.role(&c) == raft.Role.Leader) == (id == 3))
+
+    // Run for many election timeouts without any proposals.
+    advance(&mut a, &mut b, &mut c, 0, 120)
+    assert(raft.term(&a) == term && raft.term(&b) == term && raft.term(&c) == term)
+    assert(raft.committed(&a) == 1 && raft.committed(&b) == 1 && raft.committed(&c) == 1)
+    assert(raft.entry(&a, 1).unwrap().noop)
+}
+
+#[test]
+fn failover_repairs_both_followers() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    init_cluster(&mut a, &mut b, &mut c, 3)
+    raft.campaign(&mut a).unwrap()
+    advance(&mut a, &mut b, &mut c, 0, 3)
+    assert(raft.propose(&mut a, "keep").unwrap() == 2)
+    advance(&mut a, &mut b, &mut c, 2, 3)
+    assert(raft.committed(&a) == 2 && raft.last_index(&b) == 1)
+
+    // A can still accept proposals while cut off. C must backtrack to
+    // bring B up to date before the new majority can commit anything.
+    assert(raft.propose(&mut a, "discard").unwrap() == 3)
+    assert(raft.propose(&mut a, "also discard").unwrap() == 4)
+    advance(&mut a, &mut b, &mut c, 1, 60)
+    assert(raft.committed(&a) == 2)
+    assert(raft.role(&c) == raft.Role.Leader && raft.committed(&c) == 3)
+    assert(raft.propose(&mut c, "replace").unwrap() == 4)
+    advance(&mut a, &mut b, &mut c, 1, 3)
+    assert(raft.committed(&b) == 4 && raft.committed(&a) == 2)
+
+    advance(&mut a, &mut b, &mut c, 0, 8)
+    assert(raft.role(&a) == raft.Role.Follower && raft.leader(&a) == 3)
+    assert(raft.last_index(&a) == 4 && raft.committed(&a) == 4)
+    assert(str.eq(raft.entry(&a, 2).unwrap().data, "keep"))
+    assert(raft.entry(&a, 3).unwrap().noop)
+    assert(str.eq(raft.entry(&a, 4).unwrap().data, "replace"))
+}
+
+#[test]
+fn previous_term_needs_current_term_commit() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    init_cluster(&mut a, &mut b, &mut c, 3)
+    raft.campaign(&mut a).unwrap()
+    advance(&mut a, &mut b, &mut c, 0, 3)
+    assert(raft.propose(&mut a, "old term").unwrap() == 2)
+    // B cannot win A's vote with its shorter log, but its higher term
+    // causes A to step down. C is unreachable for the next two elections.
+    raft.campaign(&mut b).unwrap()
+    deliver(&mut b, &mut a, &mut c, 1, 3)
+    assert(raft.role(&a) == raft.Role.Follower && raft.term(&a) == 2)
+    raft.campaign(&mut a).unwrap()
+    var copied = false
+    for _ in 0..16 {
+        let req = raft.poll(&mut a).unwrap()
+        if req.target == 3 { continue }
+        let reply = raft.receive(&mut b, &req).unwrap()
+        if req.kind == raft.Kind.Command && reply.success {
+            let duplicate = raft.receive(&mut b, &req).unwrap()
+            assert(duplicate.success && raft.last_index(&b) == 2)
+            raft.respond(&mut a, duplicate).unwrap()
+            // The old entry is now on two of three servers. The leader
+            // may only advance commit through a current-term entry.
+            assert(raft.committed(&a) == 1)
+            advance(&mut a, &mut b, &mut c, 3, 3)
+            assert(raft.committed(&a) == 3)
+            // The original acknowledgment arrives after the no-op's.
+            raft.respond(&mut a, reply).unwrap()
+            assert(raft.committed(&a) == 3)
+            copied = true
+            break
+        }
+        raft.respond(&mut a, reply).unwrap()
+    }
+    assert(copied)
+    advance(&mut a, &mut b, &mut c, 0, 6)
+    assert(raft.committed(&c) == 3)
+    assert(str.eq(raft.entry(&c, 2).unwrap().data, "old term"))
+}
+
+// Servers 4 and 5 are offline. B replies twice before C's reply arrives.
+fn duplicate_round(a: &mut raft.Node, b: &mut raft.Node, c: &mut raft.Node, kind: raft.Kind) {
+    var held: Option<raft.Reply> = None
+    for _ in 0..4 {
+        let req = raft.poll(a).unwrap()
+        assert(req.kind == kind)
+        if req.target == 2 {
+            let reply = raft.receive(b, &req).unwrap()
+            assert(reply.success)
+            raft.respond(a, reply).unwrap()
+            raft.respond(a, reply).unwrap()
+        }
+        if req.target == 3 { held = Some(raft.receive(c, &req).unwrap()) }
+    }
+    assert(raft.committed(a) == 0)
+    if kind == raft.Kind.Vote { assert(raft.role(a) == raft.Role.Candidate) }
+    raft.respond(a, held.unwrap()).unwrap()
+}
+
+#[test]
+fn duplicates_do_not_count_towards_quorum() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    init_cluster(&mut a, &mut b, &mut c, 5)
+    raft.campaign(&mut a).unwrap()
+    duplicate_round(&mut a, &mut b, &mut c, raft.Kind.Vote)
+    assert(raft.role(&a) == raft.Role.Leader)
+    duplicate_round(&mut a, &mut b, &mut c, raft.Kind.Noop)
+    assert(raft.committed(&a) == 1)
+}
+
+#[test]
+fn retry_after_follower_compacts_before_ack() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    init_cluster(&mut a, &mut b, &mut c, 3)
+    raft.campaign(&mut a).unwrap()
+    advance(&mut a, &mut b, &mut c, 0, 3)
+    assert(raft.propose(&mut a, "first").unwrap() == 2)
+    advance(&mut a, &mut b, &mut c, 3, 3)
+    // C receives the already committed entry. Its reply is lost, and
+    // it compacts away the predecessor before A retries the append.
+    raft.tick(&mut a).unwrap()
+    raft.tick(&mut a).unwrap()
+    for _ in 0..2 {
+        let req = raft.poll(&mut a).unwrap()
+        if req.target == 3 { assert(raft.receive(&mut c, &req).unwrap().success) }
+    }
+    raft.compact(&mut c, 2, "first").unwrap()
+    assert(raft.propose(&mut a, "second").unwrap() == 3)
+    for _ in 0..6 {
+        raft.tick(&mut a).unwrap()
+        deliver(&mut a, &mut b, &mut c, 2, 0)
+    }
+    assert(raft.committed(&c) == 3)
+    assert(str.eq(raft.entry(&c, 3).unwrap().data, "second"))
+}
+
+#[test]
+fn snapshot_catches_up_lagging_replica() {
+    var a = raft.new()
+    var b = raft.new()
+    var c = raft.new()
+    raft.init(&mut a, 1, 3, 0).unwrap()
+    raft.init(&mut b, 2, 3, 0).unwrap()
+    raft.init(&mut c, 3, 3, 0).unwrap()
+    raft.campaign(&mut a).unwrap()
+    advance(&mut a, &mut b, &mut c, 3, 3)
+    _ = raft.propose(&mut a, "one").unwrap()
+    _ = raft.propose(&mut a, "two").unwrap()
+    _ = raft.propose(&mut a, "three").unwrap()
+    deliver(&mut a, &mut b, &mut c, 2, 3)
+    assert(raft.committed(&a) == 4 && raft.last_index(&c) == 0)
+    raft.compact(&mut a, 3, "one+two").unwrap()
+    raft.tick(&mut a).unwrap()
+    raft.tick(&mut a).unwrap()
+    deliver(&mut a, &mut b, &mut c, 2, 0)
+    let snap = raft.snapshot(&c).unwrap()
+    assert(snap.index == 3 && snap.term == 1 && str.eq(snap.data, "one+two"))
+    assert(raft.committed(&c) == 4 && raft.entry(&c, 3).is_none())
+    assert(str.eq(raft.entry(&c, 4).unwrap().data, "three"))
+    // C can now win an election and replicate without the old leader.
+    raft.campaign(&mut c).unwrap()
+    deliver(&mut c, &mut a, &mut b, 1, 1)
+    assert(raft.committed(&c) == 5 && raft.committed(&b) == 5)
+    assert(raft.role(&c) == raft.Role.Leader)
+}
+
+#[test]
+fn split_vote_requires_a_new_term() {
+    var a = raft.new()
+    var b = raft.new()
+    raft.init(&mut a, 1, 2, 0).unwrap()
+    raft.init(&mut b, 2, 2, 0).unwrap()
+    raft.campaign(&mut a).unwrap()
+    raft.campaign(&mut b).unwrap()
+    let x = raft.receive(&mut b, &raft.poll(&mut a).unwrap()).unwrap()
+    let y = raft.receive(&mut a, &raft.poll(&mut b).unwrap()).unwrap()
+    assert(!x.success && !y.success)
+    raft.respond(&mut a, x).unwrap()
+    raft.respond(&mut b, y).unwrap()
+    assert(raft.role(&a) == raft.Role.Candidate && raft.role(&b) == raft.Role.Candidate)
+
+    raft.campaign(&mut a).unwrap()
+    let vote = raft.receive(&mut b, &raft.poll(&mut a).unwrap()).unwrap()
+    raft.respond(&mut a, vote).unwrap()
+    assert(raft.term(&a) == 2 && raft.role(&a) == raft.Role.Leader)
+    assert(raft.committed(&a) == 0)
+    let ack = raft.receive(&mut b, &raft.poll(&mut a).unwrap()).unwrap()
+    raft.respond(&mut a, ack).unwrap()
+    assert(raft.committed(&a) == 1)
+
+    // B times out while the heartbeat is in flight. Its rejection
+    // carries the higher term back to A before any new vote request.
+    let heartbeat = raft.poll(&mut a).unwrap()
+    raft.campaign(&mut b).unwrap()
+    let rejection = raft.receive(&mut b, &heartbeat).unwrap()
+    assert(!rejection.success && rejection.term == 3)
+    raft.respond(&mut a, rejection).unwrap()
+    assert(raft.role(&a) == raft.Role.Follower && raft.term(&a) == 3)
+    assert(raft.leader(&a) == 0 && raft.poll(&mut a).is_none())
+}

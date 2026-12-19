@@ -1,0 +1,199 @@
+use gpu_inspector.trace
+use str
+use fmt
+
+#[test]
+fn commands_across_arbitrary_read_boundaries() {
+    var m = trace.new()
+    trace.feed(&mut m, "application log\ngpu: fra")
+    assert(m.frames.len() == 0)
+    let stream = "me 1\r\ngpu: target image=33 size=8x8 format=37\ngpu: pass scene colors=1 samples=1\ngpu: bind paint.u bytes=16\ngpu: paint.src image=34 size=8x8 format=37\ngpu: upload image=34 x=0 y=0 size=8x8 bytes=256 queued=true\ngpu: draw_indexed paint.color instances=1 count=3\ngpu: end pass\ngpu: dispatch paint.blur groups=1x1x1\n"
+    for i in 0..stream.len() { trace.feed(&mut m, &stream[i..i + 1]) }
+    {
+        let f = trace.frame(&m, 0)
+        assert(f.number == 1 && !f.complete && f.events.len() == 8)
+        assert(f.draws == 1 && f.bindings == 2 && f.passes == 1 && f.dispatches == 1 && f.uploaded_bytes == 256)
+        assert(f.events[0].kind == trace.Kind.Texture && f.events[1].kind == trace.Kind.Pass)
+        assert(f.events[2].kind == trace.Kind.Bind && f.events[3].kind == trace.Kind.Texture)
+        assert(f.events[4].kind == trace.Kind.Upload && f.events[5].kind == trace.Kind.Draw)
+        assert(f.events[6].kind == trace.Kind.EndPass && f.events[7].kind == trace.Kind.Dispatch)
+        assert(str.eq(&f.events[1].text, "pass scene colors=1 samples=1"))
+    }
+    trace.feed(&mut m, "gpu: end frame passes=1 draws=1 dispatches=1 bindings=2 uploaded_bytes=256")
+    assert(!trace.frame(&m, 0).complete)
+    trace.finish(&mut m)
+    trace.finish(&mut m)
+    assert(trace.frame(&m, 0).complete && m.dropped == 0 && m.malformed == 0)
+}
+
+#[test]
+fn resource_identity_and_peaks_across_frames() {
+    var m = trace.new()
+    trace.feed(&mut m, "gpu: resource create buffer device=1 id=2 bytes=8\ngpu: frame 11\ngpu: resource create texture device=1 id=2 bytes=32\ngpu: resource create buffer device=2 id=2 bytes=16\n")
+    assert(m.resources.len() == 3 && m.bytes == 56 && m.peak == 56)
+    trace.feed(&mut m, "gpu: resource retire texture device=1 id=2 bytes=32\ngpu: resource release buffer device=2 id=2 bytes=16\ngpu: end frame passes=0 draws=0 dispatches=0 bindings=0 uploaded_bytes=0\n")
+    assert(m.resources.len() == 1 && m.bytes == 8 && m.peak == 56)
+    assert(m.resources[0].device == 1 && m.resources[0].handle == 2 && m.resources[0].kind == trace.ResourceKind.Buffer)
+    assert(trace.frame(&m, 0).peak == 56 && trace.frame(&m, 0).bytes == 8)
+    trace.feed(&mut m, "gpu: resource release buffer device=1 id=2 bytes=8\ngpu: frame 12\n")
+    assert(m.bytes == 0 && m.resources.len() == 0 && m.history.len() == 6)
+    assert(trace.sample(&m, 0) == 8 && trace.sample(&m, 2) == 56 && trace.sample(&m, 5) == 0)
+    assert(trace.frame(&m, 1).peak == 0 && trace.frame(&m, 0).bytes == 8)
+    trace.feed(&mut m, "gpu: resource create sampler device=1 id=9 bytes=0\ngpu: resource create sampler device=1 id=9 bytes=0\ngpu: resource retire sampler device=1 id=9 bytes=0\n")
+    assert(m.resources.len() == 1 && m.resources[0].kind == trace.ResourceKind.Sampler)
+    assert(m.malformed == 0)
+}
+
+#[test]
+fn pinned_frames_follow_until_eviction_then_clamp() {
+    var m = trace.new()
+    var buf: [u8; 64] = [0; 64]
+    for i in 0..trace.MAX_FRAMES {
+        let n = fmt.write(&mut buf, "gpu: frame {}\n", i).unwrap()
+        trace.feed(&mut m, &buf[0..n])
+    }
+    assert(m.following && m.selected == trace.MAX_FRAMES - 1)
+    trace.select_frame(&mut m, 2)
+    trace.feed(&mut m, "gpu: frame 98\ngpu: frame 99\n")
+    assert(m.frames.len() == trace.MAX_FRAMES && m.evicted == 2)
+    assert(!m.following && m.selected == 0 && trace.frame(&m, m.selected).number == 2)
+    trace.feed(&mut m, "gpu: frame 100\n")
+    assert(m.selected == 0 && trace.frame(&m, m.selected).number == 3)
+    trace.follow(&mut m)
+    assert(m.following && trace.frame(&m, m.selected).number == 100)
+    trace.feed(&mut m, "gpu: frame 101\n")
+    assert(trace.frame(&m, m.selected).number == 101)
+}
+
+#[test]
+fn truncated_and_malformed_input_stays_bounded() {
+    var m = trace.new()
+    trace.feed(&mut m, "gpu: frame 18446744073709551616\ngpu: resource release texture device=1 id=2 bytes=1\ngpu: resource create texture device=1 id=bad bytes=55\n")
+    assert(m.malformed == 3 && m.frames.len() == 0 && m.resources.len() == 0)
+    trace.feed(&mut m, "gpu: frame 1\ngpu: draw ")
+    let too_long: [u8; 4096] = [65; 4096]
+    trace.feed(&mut m, &too_long)
+    trace.feed(&mut m, "\ngpu: draw ")
+    trace.feed(&mut m, &too_long[0..trace.MAX_TEXT])
+    trace.feed(&mut m, "\n")
+    for _ in 0..trace.MAX_EVENTS { trace.feed(&mut m, "gpu: draw xy\n") }
+    assert(m.dropped == 3 && trace.frame(&m, 0).events.len() == trace.MAX_EVENTS)
+    assert(trace.frame(&m, 0).draws == (trace.MAX_EVENTS + 1) as u32)
+    trace.feed(&mut m, "gpu: end frame passes=1 draws=4294967296 dispatches=0 bindings=1 uploaded_bytes=0\n")
+    assert(m.malformed == 4 && !trace.frame(&m, 0).complete && trace.frame(&m, 0).passes == 0)
+    trace.feed(&mut m, "gpu: resource create buffer device=1 id=3 bytes=18446744073709551615\ngpu: resource create buffer device=1 id=4 bytes=1\n")
+    assert(m.resources.len() == 1 && m.malformed == 5 && m.bytes == 0xFFFF_FFFF_FFFF_FFFF)
+    trace.feed(&mut m, "gpu: frame 99")
+    trace.reset(&mut m)
+    trace.feed(&mut m, "9\n")
+    assert(m.following && m.frames.len() == 0 && m.resources.len() == 0 && m.history.len() == 0)
+    assert(m.malformed == 0 && m.dropped == 0 && m.bytes == 0 && m.peak == 0)
+}
+
+#[test]
+fn memory_history_wraps_without_losing_current_totals() {
+    var m = trace.new()
+    var buf: [u8; 100] = [0; 100]
+    for i in 0..trace.MAX_RESOURCES + 1 {
+        let n = fmt.write(&mut buf, "gpu: resource create buffer device=9 id={} bytes=4\n", i).unwrap()
+        trace.feed(&mut m, &buf[0..n])
+    }
+    assert(m.history.len() == trace.MAX_SAMPLES && m.resources.len() == trace.MAX_RESOURCES && m.dropped == 1)
+    assert(trace.sample(&m, 0) == ((trace.MAX_RESOURCES - trace.MAX_SAMPLES + 1) * 4) as u64)
+    assert(trace.sample(&m, trace.MAX_SAMPLES - 1) == m.peak)
+    trace.feed(&mut m, "gpu: resource retire buffer device=9 id=8 bytes=4\n")
+    assert(m.bytes + 4 == m.peak && trace.sample(&m, trace.MAX_SAMPLES - 1) == m.bytes)
+}
+
+#[test]
+fn utf8_names_and_invalid_uploads() {
+    var m = trace.new()
+    trace.feed(&mut m, "gpu: frame 1\ngpu: pass ")
+    let padding: [u8; 224] = [65; 224]
+    trace.feed(&mut m, &padding[0..trace.MAX_TEXT - 6])
+    trace.feed(&mut m, "水\ngpu: upload bytes=bogus\ngpu: target_shader.source image=44 size=2x2 format=37\n")
+    let f = trace.frame(&m, 0)
+    assert(f.events.len() == 2 && f.events[0].text.len() == trace.MAX_TEXT - 1)
+    assert(m.dropped == 1 && m.malformed == 1 && f.bindings == 1)
+}
+
+#[test]
+fn command_metadata_and_previews_arriving_in_chunks() {
+    var m = trace.new()
+    trace.feed(&mut m, "gpu: frame 4\ngpu: upload image=13 bytes=4\ngpu: time ns=0\ngpu: preview role=texture image=13 width=64 height=32 w=1 h=1\ngpu: rgba ff0102")
+    assert(trace.latest(&m, 0).is_none())
+    trace.feed(&mut m, "ff\ngpu: draw foo\ngpu: time ns=450\ngpu: preview role=frame image=0 width=640 height=480 w=2 h=2\n")
+    trace.feed(&mut m, "gpu: rgba 010203ff040506ff\n")
+    assert(trace.preview(&m, 0, 1).is_none())
+    let row = "gpu: rgba 070809ff0a0b0cff\n"
+    for i in 0..row.len() { trace.feed(&mut m, &row[i..i + 1]) }
+    trace.feed(&mut m, "gpu: preview role=texture image=14 width=32 height=32 w=1 h=1\ngpu: rgba 00ff00ff\ngpu: bind brush bytes=64\n")
+    let f = trace.frame(&m, 0)
+    assert(f.events.len() == 3 && f.events[0].has_time && f.events[0].time_ns == 0)
+    assert(f.events[0].image == 13 && f.events[1].time_ns == 450 && !f.events[2].has_time)
+    assert(trace.preview(&m, 0, 0).is_none())
+    let output = trace.preview(&m, 0, 2).unwrap()
+    assert(output.frame && output.image == 0 && output.event == 1 && output.number == 4)
+    assert(output.width == 640 && output.height == 480 && output.w == 2 && output.h == 2)
+    assert(output.rgba.len() == 16 && output.rgba[0] == 1 && output.rgba[14] == 12 && output.rgba[15] == 255)
+    assert(trace.attachment(&m, 0, 1, 0).unwrap().image == 14)
+    assert(trace.attachment(&m, 0, 1, 1).unwrap().ticket == output.ticket)
+    assert(trace.attachment(&m, 0, 1, 2).is_none() && trace.attachment(&m, 0, 2, 0).is_none())
+    assert(trace.latest(&m, 0).unwrap().ticket == output.ticket)
+    assert(trace.thumbnail(&m, 0, 1, 0).unwrap().image == 14)
+    assert(trace.thumbnail(&m, 0, 1, 1).unwrap().image == 13)
+    assert(trace.texture(&m, 0, 0, 14).is_none() && trace.latest_texture(&m, 13).unwrap().rgba[1] == 1)
+    assert(m.dropped == 0 && m.malformed == 0)
+}
+
+#[test]
+fn preview_eviction_and_reused_native_handles() {
+    var m = trace.new()
+    trace.feed(&mut m, "gpu: frame 5\ngpu: upload image=99 bytes=4\n")
+    for _ in 0..trace.MAX_PREVIEWS + 2 {
+        trace.feed(&mut m, "gpu: preview role=texture image=99 width=1 height=1 w=1 h=1\ngpu: rgba 010101ff\n")
+    }
+    assert(m.preview_evictions == 2 && trace.attachment(&m, 0, 0, trace.MAX_PREVIEWS).is_none())
+    assert(trace.latest(&m, 0).unwrap().image == 99)
+    trace.feed(&mut m, "gpu: frame 5\ngpu: shader.image image=99 size=1x1 format=37\n")
+    assert(trace.texture(&m, 1, 0, 99).is_some() && trace.attachment(&m, 1, 0, 0).is_none())
+    trace.feed(&mut m, "gpu: resource create texture device=7 id=99 bytes=4\n")
+    assert(trace.latest_texture(&m, 99).is_none())
+    for _ in 0..trace.MAX_FRAMES { trace.feed(&mut m, "gpu: frame 5\n") }
+    assert(trace.texture(&m, 0, 0, 99).is_none())
+    trace.reset(&mut m)
+    trace.feed(&mut m, "gpu: frame 5\ngpu: draw test\n")
+    assert(trace.latest(&m, 0).is_none() && m.preview_evictions == 0)
+}
+
+#[test]
+fn broken_metadata_never_advances_the_command_or_publishes_partial_pixels() {
+    var m = trace.new()
+    trace.feed(&mut m, "gpu: time ns=5\ngpu: frame 2\ngpu: draw foo\ngpu: preview role=frame image=0 width=4 height=1 w=257 h=1\n")
+    trace.feed(&mut m, "gpu: preview role=frame image=0 width=1 height=1 w=1 h=1\ngpu: rgba aabbzzdd\n")
+    trace.feed(&mut m, "gpu: preview role=frame image=0 width=2 height=2 w=1 h=2\ngpu: rgba 001122ff\ngpu: draw next\n")
+    trace.feed(&mut m, "gpu: preview role=texture image=8 width=9 height=3 w=1 h=1\ngpu: rgba 10ff\n")
+    trace.feed(&mut m, "gpu: preview role=frame image=0 width=1 height=1 w=1 h=1\n")
+    trace.finish(&mut m)
+    assert(trace.latest(&m, 0).is_none() && m.malformed == 6)
+    assert(trace.frame(&m, 0).events.len() == 2)
+    for _ in 0..trace.MAX_EVENTS { trace.feed(&mut m, "gpu: draw foo\n") }
+    trace.feed(&mut m, "gpu: time ns=99\ngpu: preview role=frame image=0 width=2 height=1 w=1 h=1\ngpu: rgba 112233ff\n")
+    assert(m.malformed == 6 && m.dropped == 2)
+    assert(!trace.frame(&m, 0).events[trace.MAX_EVENTS - 1].has_time && trace.latest(&m, 0).is_none())
+}
+
+#[test]
+fn maximum_preview_fits_including_crlf() {
+    var m = trace.new()
+    trace.feed(&mut m, "gpu: frame 7\ngpu: draw square\ngpu: preview role=frame image=0 width=256 height=160 w=256 h=160\n")
+    let pixels: [u8; 2048] = [97; 2048]
+    for _ in 0..trace.MAX_HEIGHT {
+        trace.feed(&mut m, "gpu: rgba ")
+        trace.feed(&mut m, &pixels)
+        trace.feed(&mut m, "\r\n")
+    }
+    let p = trace.latest(&m, 0).unwrap()
+    assert(p.rgba.len() == trace.MAX_RGBA && p.rgba[trace.MAX_RGBA - 1] == 170)
+    assert(m.dropped == 0 && m.malformed == 0)
+}

@@ -52,6 +52,9 @@ int shader_any(const struct program *p);
 struct ct_ev;
 void shader_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out);
 
+/* Atomic export of checked Metal and SPIR-V images for shader reload. */
+void shader_emit(struct program *p, const char *dir);
+
 /* Chooses the engine every shader of the program runs on (docs/shader.md
  * §11.1): "cpu_lanes", "spirv", or "" for none; and loads its module.
  * Called by the driver before the program is resolved. */

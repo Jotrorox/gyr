@@ -63,13 +63,25 @@ For native testing use a disposable, logged-in desktop with a working
 GPU. The macOS and Windows smoke programs open a window, post native
 events and temporarily change clipboard contents. Avoid using them with
 valued clipboard data. The Linux smoke opens a Vulkan window, reads back
-a known pixel, injects a physical key event and verifies that the audio
-callback drains the mixer queue. Linux and Windows also compare
+pixels before and after a resize, injects an SDL keyboard event and
+verifies that the audio callback drains the mixer queue. Linux and Windows also compare
 offscreen GUI and game frames against the same expected output as macOS.
+The Linux desktop comparison allows one step of rounding on the drag
+ghost's blue channel and the selection overlay's red channel. It checks
+all other values exactly.
+Both runs include native Vulkan diagnostics, draw and render pass checks,
+ordered texture uploads, shader reload and [inspector PNG export](graphics.md#inspect-a-frame). To exercise only
+the offscreen GPU suite on either platform, use
+`GYR_GPU_SPIRV=1 ./test/run.sh gpu` with a working Vulkan driver.
 
 ```sh
 GYR_DESKTOP_SMOKE=1 ./test/run.sh desktop
 ```
+
+For the results and limitations of guest runs on Apple Silicon, see the
+[Fedora ARM64 report](../test/hw/gpu/linux-aarch64-fedora-parallels.report.txt)
+and [Windows 11 report](../test/hw/gpu/windows-parallels.report.txt).
+Both guests used software Vulkan.
 
 On Windows use Git Bash, with symlinks enabled at checkout and a
 Visual Studio build of Gyr. The test reports the Vulkan device IDs

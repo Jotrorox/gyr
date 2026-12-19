@@ -1,0 +1,29 @@
+// gyr: check --host linux-aarch64
+use std.mem
+
+fn free(b: mem.Buffer<u8>) { mem.release(b).unwrap() }
+
+fn named() -> u8 {
+    let a = mem.empty<u8>()
+    let x = mem.values(&a)
+    mem.release(b = a).unwrap()
+    // error@+1: 'x' is used after local 'a' was moved on line 9, which ends the references into it
+    x[0]
+}
+
+fn indirect() -> u8 {
+    let b = mem.empty<u8>()
+    let y = mem.values(&b)
+    let f = free
+    f(b)
+    // error@+1: 'y' is used after local 'b' was moved on line 18, which ends the references into it
+    y[0]
+}
+
+fn main() -> u8 {
+    let c = mem.empty<u8>()
+    let z = &c
+    free(c)
+    // error@+1: 'z' is used after local 'c' was moved on line 26, which ends the references into it
+    mem.values(z)[0] + named() + indirect()
+}

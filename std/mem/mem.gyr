@@ -1,0 +1,145 @@
+// Host-owned, movable columns. Only the affine owner may publish a view
+// or free its Storage. Storage is also the private descriptor in a Rows
+// directory, so moving a row never copies its elements.
+use hal.host
+use hal.host.Errno
+use os.sys
+
+struct Storage {
+    addr: usize,
+    len: usize,
+    cap: usize,
+}
+
+pub affine struct Buffer<T> { data: Storage }
+
+pub fn empty<T>() -> Buffer<T> {
+    let _ = host.plain_align<T>()
+    Buffer { data: Storage { addr: 0, len: 0, cap: 0 } }
+}
+
+pub fn buffer<T>(capacity: usize) -> Result<Buffer<T>, Errno> {
+    let _ = host.plain_align<T>()
+    let bytes = match capacity *? host.size_of<T>() {
+        Some(n) => n,
+        None => return Err(Errno { code: sys.ENOMEM }),
+    }
+    if bytes == 0 { return Ok(empty<T>()) }
+    let addr = sys.map_anon(bytes)?
+    Ok(Buffer { data: Storage { addr: addr, len: 0, cap: capacity } })
+}
+
+pub fn len<T>(b: &Buffer<T>) -> usize { b.data.len }
+pub fn capacity<T>(b: &Buffer<T>) -> usize { b.data.cap }
+
+pub fn values<T>(b: &Buffer<T>) -> &mapped [T] {
+    host.view_as<T, Buffer<T>>(b, b.data.addr, b.data.len)
+}
+
+pub fn values_mut<T>(b: &mut Buffer<T>) -> &mut mapped [T] {
+    let s = b.data
+    host.view_mut_as<T, Buffer<T>>(b, s.addr, s.len)
+}
+
+fn free_storage(s: Storage, stride: usize) -> Result<(), Errno> {
+    if s.cap == 0 { return Ok(()) }
+    sys.unmap_anon(s.addr, s.cap * stride)
+}
+
+// Grow geometrically, keeping the old mapping intact on error. Any call
+// that might move a buffer ends outstanding slices, even when it fails.
+pub fn try_reserve<T>(b: &mut Buffer<T>, additional: usize) -> Result<(), Errno> {
+    let old = b.data
+    if additional <= old.cap - old.len { return Ok(()) }
+    let need = match old.len +? additional {
+        Some(n) => n,
+        None => return Err(Errno { code: sys.ENOMEM }),
+    }
+    let stride = host.size_of<T>()
+    let twice = (old.cap *? 2).unwrap_or(need)
+    let cap = if twice > need && (twice *? stride).is_some() { twice } else { need }
+    let bytes = match cap *? stride {
+        Some(n) => n,
+        None => return Err(Errno { code: sys.ENOMEM }),
+    }
+    let addr = sys.map_anon(bytes)?
+    let src = values(b)
+    let dst = host.view_mut_as<T, Buffer<T>>(b, addr, old.len)
+    for i in 0..old.len { dst[i] = src[i] }
+    host.invalidate(b)
+    if let Err(e) = free_storage(old, stride) {
+        let _ = sys.unmap_anon(addr, bytes)
+        return Err(e)
+    }
+    b.data = Storage { addr: addr, len: old.len, cap: cap }
+    Ok(())
+}
+
+pub fn try_push<T>(b: &mut Buffer<T>, value: T) -> Result<(), Errno> {
+    try_reserve(b, 1)?
+    let s = b.data
+    let dst = host.view_mut_as<T, Buffer<T>>(b, s.addr, s.len + 1)
+    dst[s.len] = value
+    b.data.len += 1
+    Ok(())
+}
+
+pub fn pop<T>(b: &mut Buffer<T>) -> Option<T> {
+    if b.data.len == 0 { return None }
+    host.invalidate(b)
+    b.data.len -= 1
+    let s = b.data
+    Some(host.view_as<T, Buffer<T>>(b, s.addr, s.len + 1)[s.len])
+}
+
+pub fn clear<T>(b: &mut Buffer<T>) {
+    host.invalidate(b)
+    b.data.len = 0
+}
+
+pub fn release<T>(b: Buffer<T>) -> Result<(), Errno> {
+    let Buffer { data } = b
+    free_storage(data, host.size_of<T>())
+}
+
+// A dynamically sized directory owns every row. Take a row out to grow
+// it as an ordinary Buffer and swap it back without allocating or copying.
+pub affine struct Rows<T> { slots: Buffer<Storage> }
+
+pub fn rows<T>() -> Rows<T> {
+    let _ = host.plain_align<T>()
+    Rows { slots: empty<Storage>() }
+}
+
+pub fn count<T>(r: &Rows<T>) -> usize { len(&r.slots) }
+
+pub fn add_row<T>(r: &mut Rows<T>) -> Result<(), Errno> {
+    try_push(&mut r.slots, Storage { addr: 0, len: 0, cap: 0 })
+}
+
+pub fn row<T>(r: &Rows<T>, index: usize) -> &mapped [T] {
+    let s = values(&r.slots)[index]
+    host.view_as<T, Rows<T>>(r, s.addr, s.len)
+}
+
+pub fn swap_row<T>(r: &mut Rows<T>, index: usize, b: &mut Buffer<T>) {
+    host.invalidate(r)
+    host.invalidate(b)
+    let slots = values_mut(&mut r.slots)
+    let old = slots[index]
+    slots[index] = b.data
+    b.data = old
+}
+
+// The async cancellation pass looks for close or release in this module.
+fn close<T>(r: Rows<T>) -> Result<(), Errno> { release_rows(r) }
+
+pub fn release_rows<T>(r: Rows<T>) -> Result<(), Errno> {
+    let Rows { slots } = r
+    var result: Result<(), Errno> = Ok(())
+    for s in values(&slots) {
+        if let Err(e) = free_storage(s, host.size_of<T>()) { result = Err(e) }
+    }
+    release(slots)?
+    result
+}

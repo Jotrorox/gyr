@@ -1,0 +1,6 @@
+--- stderr
+err_plain_data.gyr:8:5: error: cannot map Flags as plain data; use a nonempty fixed layout of numbers, arrays or records that fits in 32 bits
+   8 |     host.plain_align<Flags>()
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

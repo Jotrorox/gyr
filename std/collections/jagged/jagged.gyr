@@ -23,6 +23,19 @@
 // compiler places them apart. They are the caller's: build appends to
 // empty ones.
 
+#[noinline]
+fn can_index(offsets: &mut [u32; >..], rows: usize) -> bool {
+    let n = rows +% 1
+    n != 0 && offsets.try_reserve(n)
+}
+
+// Check both arrays before writing either one.
+pub fn try_build<T>(offsets: &mut [u32; >..], items: &mut [T; >..], pairs: &[(u32, T)], rows: usize) -> bool {
+    if !can_index(offsets, rows) || !items.try_reserve(pairs.len()) { return false }
+    build(offsets, items, pairs, rows)
+    true
+}
+
 // Fills offsets (rows + 1 entries) and items (one per pair) from pairs of
 // (row, value), every row below `rows` (a larger one is a trap). Both
 // arrays must be empty.

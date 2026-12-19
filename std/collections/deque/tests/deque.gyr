@@ -117,3 +117,25 @@ fn interleaved() {
         i += 1
     }
 }
+
+#[test]
+fn fallible_growth() {
+    var q: [deque.Slot<u32>; >..] = [] max = 17
+    var i: u32 = 0
+    while i < 8 {
+        assert(deque.try_push_back(&mut q, i))
+        i += 1
+    }
+    assert(deque.pop_front(&mut q) == Some(0))
+    assert(deque.try_push_back(&mut q, 8))
+    assert(!deque.try_push_front(&mut q, 0))
+    assert(!deque.try_push_back(&mut q, 9))
+    assert(q.len() == 10 && deque.len(&q) == 8)
+    assert(deque.pop_front(&mut q) == Some(1))
+    assert(deque.try_push_front(&mut q, 1))
+    i = 1
+    while i <= 8 {
+        assert(deque.pop_front(&mut q) == Some(i))
+        i += 1
+    }
+}

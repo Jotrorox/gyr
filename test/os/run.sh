@@ -78,7 +78,7 @@ else
 fi
 
 # the programs, each run on each host
-cases="idle ticks sleep echo files mmap pipe dir udp netudp wall sigint sigexec sigterm watch"
+cases="idle ticks sleep echo files mmap memory pipe dir udp netudp wall sigint sigexec sigterm watch"
 for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 	# how h runs here: natively, in GYR_CONTAINER (Linux on AArch64) or in
 	# GYR_CONTAINER_AMD64 (Linux on x86-64, under QEMU: no io_uring there,
@@ -133,7 +133,7 @@ if [ -n "${GYR_WINDOWS:-}" ]; then
 	for c in dir mmap watch; do
 		sed 's|"/tmp/gyr-os|"gyr-os|' "$here/$c.gyr" >"$tmp/win/$c.gyr"
 	done
-	for c in idle ticks sleep echo udp netudp wall sigint; do
+	for c in idle ticks sleep echo udp netudp wall sigint memory; do
 		golden "$c.$h.expected" "$here" "$gyr" run --host "$h" --until 20s "$c.gyr"
 	done
 	for c in dir mmap watch; do

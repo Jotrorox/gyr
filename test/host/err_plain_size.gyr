@@ -1,0 +1,8 @@
+// gyr: ir --host linux-aarch64
+// The full element size exceeds the compiler's 32-bit layout size.
+use hal.host
+
+fn main() -> usize {
+    // error@+1: cannot map [[u64; 32768]; 16385] as plain data; use a nonempty fixed layout of numbers, arrays or records that fits in 32 bits
+    host.plain_align<[[u64; 32768]; 16385]>()
+}

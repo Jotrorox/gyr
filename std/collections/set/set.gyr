@@ -14,6 +14,7 @@
 // insertion order until the first remove, which moves the last member into
 // the hole. The array never shrinks.
 
+use collections
 use collections.map
 
 // A set's slot: a map's, its value the bool that is always true. A set is
@@ -23,6 +24,11 @@ pub type Slot<K> = map.Slot<K, bool>
 // Adds k: true when it was not there.
 pub fn insert<K: map.Key>(s: &mut [Slot<K>; >..], k: K) -> bool {
     map.insert(s, k, true).is_none()
+}
+
+pub fn try_insert<K: map.Key>(s: &mut [Slot<K>; >..], k: K) -> Result<bool, collections.Error> {
+    let old = map.try_insert(s, k, true)?
+    Ok(old.is_none())
 }
 
 pub fn contains<K: map.Key>(s: &[Slot<K>; >..], k: K) -> bool { map.contains(s, k) }
@@ -43,6 +49,14 @@ pub fn capacity<K: map.Key>(s: &[Slot<K>; >..]) -> usize { map.capacity(s) }
 // Ensures room for at least `additional` more members without reindexing.
 pub fn reserve<K: map.Key>(s: &mut [Slot<K>; >..], additional: usize) {
     map.reserve(s, additional)
+}
+
+pub fn try_reserve<K: map.Key>(s: &mut [Slot<K>; >..], additional: usize) -> bool {
+    map.try_reserve(s, additional)
+}
+
+pub fn try_set_seed<K: map.Key>(s: &mut [Slot<K>; >..], seed: u32) -> bool {
+    map.try_set_seed(s, seed)
 }
 
 // Sets the set's hash seed (for collision resistance on untrusted keys).

@@ -3,8 +3,8 @@
 
 /* Internals shared by types.c (types, layouts, declarations, signatures)
  * and check.c (bodies), by comptime.c, which evaluates type expressions
- * as values, and by ir_lower.c, which substitutes and builds types while
- * lowering. Not for other passes. */
+ * as values, and by affine.c and ir_lower.c, which substitute concrete
+ * types during specialization. */
 
 #include "types.h"
 

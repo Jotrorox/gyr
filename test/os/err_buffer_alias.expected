@@ -1,0 +1,21 @@
+--- stderr
+err_buffer_alias.gyr:11:5: error: 'x' is used after local 'a' was moved on line 9, which ends the references into it
+  11 |     x[0]
+     |     ^
+err_buffer_alias.gyr:9:21: note: local 'a' is moved here
+   9 |     mem.release(b = a).unwrap()
+     |                     ^
+err_buffer_alias.gyr:20:5: error: 'y' is used after local 'b' was moved on line 18, which ends the references into it
+  20 |     y[0]
+     |     ^
+err_buffer_alias.gyr:18:7: note: local 'b' is moved here
+  18 |     f(b)
+     |       ^
+err_buffer_alias.gyr:28:16: error: 'z' is used after local 'c' was moved on line 26, which ends the references into it
+  28 |     mem.values(z)[0] + named() + indirect()
+     |                ^
+err_buffer_alias.gyr:26:10: note: local 'c' is moved here
+  26 |     free(c)
+     |          ^
+3 errors generated.
+--- exit 1

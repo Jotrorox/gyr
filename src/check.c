@@ -3688,6 +3688,15 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 			return t_usize;
 		if (!strcmp(m, "is_empty") && argc_is(x, 0, m))
 			return t_bool;
+		if (!strcmp(m, "try_reserve") && (t->sub == ARR_GROW || t->sub == ARR_SHRINK)) {
+			if (rt->kind != TY_REF)
+				check_writable(c, recv, "reserve");
+			else if (!(rt->sub & REF_MUT))
+				error_at(recv->sp, "cannot reserve through a & reference; it needs &mut");
+			if (argc_is(x, 1, m))
+				expect(c, x->list[0], t_usize);
+			return t_bool;
+		}
 		if (!strcmp(m, "push") || !strcmp(m, "pop") || !strcmp(m, "clear")) {
 			int push = m[1] == 'u', pop = m[1] == 'o';
 			if (t->sub == ARR_FIXED || t->sub == ARR_FROZEN) {

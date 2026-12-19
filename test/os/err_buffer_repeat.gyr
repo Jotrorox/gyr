@@ -1,0 +1,15 @@
+// gyr: check --host linux-aarch64
+use std.mem
+
+struct Box<T> { value: T }
+
+fn main() {
+    let a = mem.empty<u8>()
+    // error@+1: cannot repeat an affine value; construct each element separately
+    let [x, y] = [a; 2]
+    mem.release(x).unwrap()
+    mem.release(y).unwrap()
+    let b = mem.empty<u32>()
+    // error@+1: field 'value' holds an affine value; declare 'Box' affine
+    let _boxed = Box { value: b }
+}

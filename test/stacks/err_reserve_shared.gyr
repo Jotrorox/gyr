@@ -1,0 +1,9 @@
+// gyr: check
+fn enough(xs: &[u16; >..]) -> bool {
+    // error@+1: cannot reserve through a & reference; it needs &mut
+    xs.try_reserve(1)
+}
+fn main() {
+    var xs: [u16; >..] = []
+    assert(enough(&xs))
+}

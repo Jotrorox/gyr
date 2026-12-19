@@ -97,3 +97,28 @@ fn seeded_reserve_and_clear() {
     assert(pool.intern("fresh") == 0)
     assert(str.eq(pool.get(0), "fresh"))
 }
+
+#[test]
+fn fallible_growth() {
+    var p = intern.new()
+    p.set_seed(42)
+    assert(!p.try_reserve(0 -% 1))
+    assert(!p.try_reserve(65536))
+    assert(p.try_reserve(2) && p.is_empty())
+    var block: [u8; 1024] = [0; 1024]
+    var n: u32 = 0
+    loop {
+        block[0] = n as u8
+        let r = p.try_intern(&block)
+        if r.is_err() { break }
+        assert(r.unwrap() == n && n < 32)
+        n += 1
+    }
+    assert(n > 0 && p.len() == n as usize && p.byte_len() == n as usize * 1024)
+    assert(!p.contains(&block) && p.seed() == 42)
+    block[0] = 0
+    assert(p.try_intern(&block).unwrap() == 0)
+    assert(str.eq(p.get(0), &block) && p.len() == n as usize)
+    p.clear()
+    assert(p.try_intern("again").unwrap() == 0)
+}

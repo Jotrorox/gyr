@@ -1707,7 +1707,8 @@ static uint32_t sroa(struct inl *S, struct ir_func *f)
 						struct ir_insn x = mk(IR_STORE, sp);
 						struct ir_opnd o[2] = {{IRO_REG, a, 0},
 								       {IRO_REG, ts->reg[nsrc->lo + l], 0}};
-						x.space = IRS_RAM;
+						int dst_space = ir_space_of(f->regs[a].ty->name);
+						x.space = (uint8_t)(dst_space ? dst_space : IRS_RAM);
 						x.a = o;
 						x.n = 2;
 						seq_add(&S->ir->a, &q, &x, 2);

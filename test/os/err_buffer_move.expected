@@ -1,0 +1,9 @@
+--- stderr
+err_buffer_move.gyr:9:17: error: 'a' is used after it moved into 'b', which holds it now; it is not there to use until 'b' gives it back
+   9 |     mem.release(a).unwrap()
+     |                 ^
+err_buffer_move.gyr:6:13: note: 'a' moves into 'b' here
+   6 |     let b = a
+     |             ^
+1 error generated.
+--- exit 1

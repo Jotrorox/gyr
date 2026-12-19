@@ -256,6 +256,7 @@ int type_is_affine(const struct type *t);
  * when fn is the program's async fn main (its once-run spawns, §6 of
  * docs/async.md). */
 void affine_check_fn(struct node *fn, int async_main);
+void affine_check_instance(struct node *fn, struct type **args, uint32_t n);
 
 /* affine.c, for calls_check() (docs/calls.md §5): the same check, where
  * each of the n calls may also return early through a `return … from`

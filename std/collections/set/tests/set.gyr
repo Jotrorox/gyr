@@ -143,3 +143,13 @@ fn reserve_retain_and_seed() {
     set.retain(&mut s) { k => k % 2 == 0 }
     assert(set.len(&s) == 10 && set.contains(&s, 0) && !set.contains(&s, 1) && set.contains(&s, 18))
 }
+
+#[test]
+fn fallible_growth() {
+    var s: [set.Slot<u32>; >..] = [] max = 9
+    assert(set.try_set_seed(&mut s, 33))
+    assert(set.try_insert(&mut s, 5).unwrap())
+    assert(!set.try_reserve(&mut s, 6))
+    assert(!set.try_insert(&mut s, 5).unwrap())
+    assert(set.contains(&s, 5) && set.len(&s) == 1 && set.seed(&s) == 33)
+}

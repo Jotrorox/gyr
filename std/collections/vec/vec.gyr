@@ -18,6 +18,31 @@
 
 // ---- growing ---------------------------------------------------------------
 
+// Checks room for additional elements without changing the array.
+pub fn try_reserve<T>(xs: &mut [T; >..], additional: usize) -> bool {
+    xs.try_reserve(additional)
+}
+
+pub fn try_push<T>(xs: &mut [T; >..], v: T) -> bool {
+    if !xs.try_reserve(1) { return false }
+    xs.push(v)
+    true
+}
+
+pub fn try_insert<T>(xs: &mut [T; >..], i: usize, v: T) -> bool {
+    assert(i <= xs.len())
+    if !try_push(xs, v) { return false }
+    last_to(xs, i)
+    true
+}
+
+// Appends all of s or leaves xs unchanged.
+pub fn try_append<T>(xs: &mut [T; >..], s: &[T]) -> bool {
+    if !xs.try_reserve(s.len()) { return false }
+    append(xs, s)
+    true
+}
+
 // Puts v at index i, moving xs[i..] one place up; i == len appends, i past
 // it is a trap (bounds).
 pub fn insert<T>(xs: &mut [T; >..], i: usize, v: T) {

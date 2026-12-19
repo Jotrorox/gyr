@@ -1,0 +1,6 @@
+--- stderr
+err_reserve_shared.gyr:4:5: error: cannot reserve through a & reference; it needs &mut
+   4 |     xs.try_reserve(1)
+     |     ^~
+1 error generated.
+--- exit 1

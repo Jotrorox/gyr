@@ -10,6 +10,7 @@ fn contents(f: &file.File) -> &mapped [u8] {
     let m = mmap.map(f).unwrap()
     let b = mmap.bytes(&m)
     m.leak()
+    // error@+2: 'b' is used after local 'm' was moved on line 12, which ends the references into it
     // error@+1: cannot return a reference to local 'm' from 'contents': it ends when 'contents' returns
     b
 }

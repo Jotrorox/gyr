@@ -1,0 +1,14 @@
+// gyr: ir --host linux-aarch64
+use std.mem
+
+fn twice<T>(x: T, take: fn(T)) {
+    take(x)
+    // error@+1: 'x' is used after it was consumed
+    take(x)
+}
+
+fn free(b: mem.Buffer<u8>) { mem.release(b).unwrap() }
+
+fn main() {
+    twice(mem.empty<u8>(), free)
+}

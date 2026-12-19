@@ -218,3 +218,47 @@ fn randomized_against_oracle() {
     }
     assert(btree.next(&m, &mut cur).is_none())
 }
+
+#[test]
+fn fallible_growth() {
+    // One slot left at the first split, but both sibling and root are needed.
+    var t: [btree.Node<u32, u32>; >..] = [] max = 3
+    var i: u32 = 0
+    while i < 11 {
+        assert(btree.try_insert(&mut t, i, i, asc_u32).unwrap().is_none())
+        i += 1
+    }
+    assert(btree.try_insert(&mut t, 11, 11, asc_u32).is_err())
+    assert(t.len() == 2 && btree.len(&t) == 11)
+    i = 0
+    while i < 11 {
+        assert(btree.get(&t, i, asc_u32) == Some(i))
+        i += 1
+    }
+    assert(btree.try_insert(&mut t, 10, 42, asc_u32).unwrap() == Some(10))
+    assert(btree.remove(&mut t, 10, asc_u32) == Some(42))
+    assert(btree.try_insert(&mut t, 11, 11, asc_u32).unwrap().is_none())
+    btree.clear(&mut t)
+    assert(btree.try_insert(&mut t, 12, 12, asc_u32).unwrap().is_none())
+}
+
+#[test]
+fn fallible_reuse() {
+    var t: [btree.Node<u32, u32>; >..] = [] max = 4
+    var i: u32 = 0
+    while i < 12 {
+        assert(btree.try_insert(&mut t, i, i, asc_u32).unwrap().is_none())
+        i += 1
+    }
+    assert(t.len() == 4)
+    while i > 0 {
+        i -= 1
+        assert(btree.remove(&mut t, i, asc_u32) == Some(i))
+    }
+    // Both the old root and the old siblings can be reused at the limit.
+    while i < 12 {
+        assert(btree.try_insert(&mut t, i, i, asc_u32).unwrap().is_none())
+        i += 1
+    }
+    assert(t.len() == 4 && btree.len(&t) == 12)
+}

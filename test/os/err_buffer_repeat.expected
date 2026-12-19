@@ -1,0 +1,9 @@
+--- stderr
+err_buffer_repeat.gyr:9:18: error: cannot repeat an affine value; construct each element separately
+   9 |     let [x, y] = [a; 2]
+     |                  ^~~~~~
+err_buffer_repeat.gyr:14:24: error: field 'value' holds an affine value; declare 'Box' affine
+  14 |     let _boxed = Box { value: b }
+     |                        ^~~~~~~~
+2 errors generated.
+--- exit 1

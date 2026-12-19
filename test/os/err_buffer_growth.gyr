@@ -1,0 +1,13 @@
+// gyr: check --host linux-aarch64
+use std.mem
+
+fn main() -> u8 {
+    var b = mem.empty<u8>()
+    mem.try_push(&mut b, 7).unwrap()
+    let old = mem.values(&b)
+    mem.try_push(&mut b, 8).unwrap()
+    // error@+1: 'old' is used after local 'b' was truncated on line 8
+    let x = old[0]
+    mem.release(b).unwrap()
+    x
+}

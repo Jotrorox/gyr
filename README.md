@@ -2,7 +2,7 @@
 
 Gyr is a systems programming language for bare-metal microcontrollers and desktop hosts. Source files use the `.gyr` extension and project manifests use `gyr.toml`. The compiler is written in C11 with no dependencies beyond libc. It builds to a single 4.2 MB binary and includes five native code generators for AVR, Thumb-2, RV32, AArch64, and x86-64.
 
-Gyr has no heap allocator, no garbage collector, no exceptions, and no runtime. The compiler places dynamic data on data stacks, and nested data stays inline. The compiler sees the whole program and the target manifest at once. It eliminates dead code, infers reference roots, checks pin and peripheral ownership, and reports exact static RAM and call-stack depth.
+Gyr has no heap allocator, no garbage collector, no exceptions, and no runtime. The compiler places growing arrays on data stacks. Hosted programs can also own [memory regions and resizable buffers](docs/stdlib.md#stdmem-and-stdmemregion) backed by OS mappings. The compiler sees the whole program and the target manifest at once. It eliminates dead code, infers reference roots, checks pin and peripheral ownership, and reports exact static RAM and call-stack depth.
 
 ## Measured binary sizes
 

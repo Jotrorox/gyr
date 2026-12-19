@@ -51,3 +51,14 @@ fn max_heap() {
     heap.push(&mut q, 1) { a, b => a > b }
     assert(heap.peek(&q) == Some(9))
 }
+
+#[test]
+fn fallible_growth() {
+    var q: [u16; >..<] = [] max = 2
+    assert(heap.try_push(&mut q, 5, less))
+    assert(heap.try_push(&mut q, 3, less))
+    assert(!heap.try_push(&mut q, 1, less))
+    assert(q.len() == 2 && heap.pop(&mut q, less) == Some(3))
+    assert(heap.try_push(&mut q, 2, less))
+    assert(heap.pop(&mut q, less) == Some(2) && heap.pop(&mut q, less) == Some(5))
+}

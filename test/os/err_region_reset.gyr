@@ -1,0 +1,12 @@
+// gyr: check --host linux-aarch64
+use std.mem.region
+
+fn main() -> u8 {
+    var r = region.create(16).unwrap()
+    let old = region.alloc<u8>(&mut r, 1).unwrap()
+    region.reset(&mut r)
+    // error@+1: 'old' is used after local 'r' was truncated on line 7
+    let x = old[0]
+    region.release(r).unwrap()
+    x
+}

@@ -201,13 +201,17 @@ Key syntax rules:
 
 ### Memory model
 
-Gyr has no heap allocator on any tier. Every program uses three kinds of memory, namely static storage, the native call stack, and zero or more compiler-assigned data stacks.
+Gyr has no heap allocator on any tier. Every program has static storage, a native call stack and zero or more compiler-assigned data stacks. Hosted programs can also request explicit mappings from the operating system.
 
 **Static storage.** Long-lived state uses `static` or `static var`. The compiler sums all static allocations and rejects a build that exceeds the device's RAM. A static's or constant's value may hold references to constant values, as in a table of names (`static NAMES: [&[u8]; 3] = ["alpha", "beta", "gamma"]`) or `&[2, 3, 5]`. Each value referred to is placed in flash, and its address is written into the table. On a host, the table goes in `.data`, with a Mach-O rebase or a PE base relocation for each address. AVR, a part's `--lib` and a host's relocatable object or ELF library do not take such statics yet, and the compiler reports that.
 
 **Call stack.** Local fixed-size values are stored on the call stack. Recursion is rejected unless annotated with `#[recursive(max_depth = N)]`, and a recursive function may not hold a growable value across a recursive call. Because of this restriction, `gyr stack` computes exact worst-case call-stack depth across `main`, interrupts, cores, and threads.
 
 **Data stacks.** A data stack is a contiguous region with a bump pointer. On Tier 1 and Tier 2 devices, the project declares one RAM budget in `gyr.toml` (`[memory] data = "4 KB"`), and the compiler splits it across the data stacks the program needs. On Tier 3 hosts, each data stack is a virtual address space reservation (256 MiB by default) committed on demand by the operating system with a guard page at the top. At most one resizable value is active on a given data stack, and it is always on top. Growing that value advances the bump pointer without moving elements, so references into the value stay valid. Freeing a value at scope exit is a single store to the stack pointer. `gyr size --stacks` reports each data stack and whether its bound is statically proven or runtime checked. Tier 0 parts do not have data stacks and use `[T; N]` or `[T; ..N]`.
+
+**Fallible growth.** On a mutable growing array, `xs.try_reserve(n)` checks whether another `n` elements fit in the assigned stack and the array’s length bound. It returns a boolean and leaves the array unchanged. The compiler tracks the destination through calls just as it does for a push. The fallible operations in `std.collections` use this check before writing.
+
+**Explicit host storage.** [Regions and buffers](stdlib.md#stdmem-and-stdmemregion) use private OS mappings outside the data-stack budget. A region can be reset and released independently. A buffer owns a resizable column, and a row directory owns a variable number of such columns. Their affine handles can move between functions. Root inference ends outstanding views when the owner moves or its storage can be replaced.
 
 **Growing fields.** A named local can own growing arrays in a default-layout struct, including nested structs. The fixed part stores one address per growing field. Each field has its own length and elements on a compiler-assigned data stack. The same scope, one-on-top rule, target capabilities and bounds apply as for separate locals. `gyr size --stacks` lists each allocation by path, such as `doc.text` or `pages[1].lines`.
 

@@ -1,0 +1,14 @@
+// gyr: check --host linux-aarch64
+// Even through Result and a generic helper, the view ends at unmap.
+use os.file
+use os.mmap
+
+fn main() -> u32 {
+    let f = file.open("snapshot").unwrap()
+    let m = mmap.map(&f).unwrap()
+    file.close(f).unwrap()
+    let rows = mmap.values<u32>(&m).unwrap()
+    mmap.unmap(m).unwrap()
+    // error@+1: 'rows' is used after local 'm' was moved on line 11, which ends the references into it
+    rows[0]
+}

@@ -229,6 +229,14 @@ pub struct Timespec c {
 // mapped buffer, docs/gpu.md §5.3). T has a fixed size.
 #[intrinsic] pub fn size_of<T>() -> usize
 
+// Like size_of, but requires fixed, nonempty data for which every bit
+// pattern is valid. For views of untrusted bytes and anonymous storage.
+#[intrinsic] pub fn plain_align<T>() -> usize
+
+// The owner is about to reuse or release its storage. End all interior
+// borrows, including those held by callers. Emits no runtime operation.
+#[intrinsic] pub fn invalidate<T>(owner: &mut T)
+
 // len bytes the OS mapped at addr (os.mmap's maps, docs/os.md §9), as a
 // slice: a cast and a slice, no built-in. The slice is rooted at what
 // owner points to, interior (docs/roots.md §5): the handle that owns the

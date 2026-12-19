@@ -45,7 +45,7 @@
  *   - a Busy partly consumed at an await or a select (its cancel glue could not tell
  *     which fields to close). */
 
-#include "types.h"
+#include "types_impl.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -67,6 +67,9 @@ struct floop {
 };
 
 struct af {
+	const struct node *gens;
+	struct type **args;
+	uint32_t nargs;
 	struct decl *d[MAX_TRACKED];
 	int16_t fld[MAX_TRACKED];  /* -1: the whole value; k: field k of a Busy */
 	uint8_t reported[MAX_TRACKED];
@@ -135,9 +138,14 @@ static const char *cell_name(struct af *A, int i)
 	return buf[k];
 }
 
+static struct type *concrete(struct af *A, struct type *t)
+{
+	return A->nargs ? subst(t, A->gens, A->args, A->nargs) : t;
+}
+
 static struct type *cell_ty(struct af *A, int i)
 {
-	return A->fld[i] < 0 ? A->d[i]->ty : A->d[i]->ty->list[A->fld[i]];
+	return concrete(A, A->fld[i] < 0 ? A->d[i]->ty : A->d[i]->ty->list[A->fld[i]]);
 }
 
 /* Does t mention a generic parameter, so that an instance of the
@@ -158,9 +166,9 @@ static int has_generic(const struct type *t, int depth)
 
 /* affine_suspensions() also follows generic values: an instance of the
  * function may be affine there, which its caller tells. */
-static int followed(struct af *A, const struct type *t)
+static int followed(struct af *A, struct type *t)
 {
-	return t && (type_is_affine(t) || (A->quiet && has_generic(t, 0)));
+	return t && (type_is_affine(concrete(A, t)) || (A->quiet && has_generic(t, 0)));
 }
 
 static void track_cell(struct af *A, struct decl *d, int k, struct state *st)
@@ -276,10 +284,10 @@ static void discard(struct af *A, struct node *x, const struct state *st)
 {
 	while (x && x->kind == N_PAREN)
 		x = x->a;
-	if (!x || !x->ty || !st->live || A->quiet || !type_is_affine(x->ty))
+	if (!x || !x->ty || !st->live || A->quiet || !type_is_affine(concrete(A, x->ty)))
 		return;
 	char buf[160];
-	type_str(x->ty, buf, sizeof buf);
+	type_str(concrete(A, x->ty), buf, sizeof buf);
 	if (x->kind == N_SPAWN && x->ty->kind == TY_RESULT && type_is_busy(x->ty->b) &&
 	    always_ok(A, x))
 		return;
@@ -318,7 +326,7 @@ static void let_drops(struct af *A, struct node *cnd, const struct state *st)
 	int ok = !strcmp(p->a->decl->name, "Ok");
 	if (!ok && strcmp(p->a->decl->name, "Err"))
 		return;
-	struct type *other = ok ? e->ty->b : e->ty->a;
+	struct type *other = concrete(A, ok ? e->ty->b : e->ty->a);
 	if (!type_is_affine(other))
 		return;
 	char buf[160];
@@ -411,6 +419,8 @@ static void use_cell(struct af *A, int i, struct node *x, struct state *st, int 
 		return;
 	}
 	if (mode == M_VALUE) {
+		if (!A->quiet && !A->nargs && x->kind == N_IDENT)
+			x->moved = 1;
 		st->s[i] = S_MOVED;
 		A->mv_at[i] = x;
 		A->mv_into[i] = A->into;
@@ -590,9 +600,9 @@ static int consumes_receiver(struct node *callee)
  * container would be left holding a value that was already consumed, and
  * the per-local state could not tell. Destructuring consumes the whole
  * container and binds each part, so that is the way to take parts out. */
-static void move_out(struct node *x, int mode, const char *what)
+static void move_out(struct af *A, struct node *x, int mode, const char *what)
 {
-	if (mode != M_VALUE || !x->ty || !type_is_affine(x->ty))
+	if (mode != M_VALUE || !x->ty || !type_is_affine(concrete(A, x->ty)))
 		return;
 	if (x->kind == N_INDEX)
 		error_at(x->sp, "cannot move an affine value out of %s; take the array apart "
@@ -620,12 +630,12 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 		return;
 	case N_MEMBER:
 		if (!x->decl && !use_busy_field(A, x, st, mode)) {
-			move_out(x, mode, "a field");
+			move_out(A, x, mode, "a field");
 			flow(A, x->a, st, M_PLACE);
 		}
 		return;
 	case N_INDEX:
-		move_out(x, mode, "an element");
+		move_out(A, x, mode, "an element");
 		flow(A, x->a, st, M_PLACE);
 		flow(A, x->b, st, M_VALUE);
 		return;
@@ -703,7 +713,7 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 		struct node *pat = x->a;
 		while (pat && pat->kind == N_PAREN)
 			pat = pat->a;
-		A->into = pat && pat->kind == N_IDENT && x->c && x->c->ty && type_is_affine(x->c->ty)
+		A->into = pat && pat->kind == N_IDENT && x->c && x->c->ty && type_is_affine(concrete(A, x->c->ty))
 			? pat->name : NULL;
 		flow(A, x->c, st, M_VALUE);
 		A->into = outer;
@@ -804,9 +814,20 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 		*st = out;
 		return;
 	}
+	case N_ARRAY_REPEAT:
+		if (!A->quiet && x->a && type_is_affine(concrete(A, x->a->ty)))
+			error_at(x->sp, "cannot repeat an affine value; construct each element separately");
+		flow(A, x->a, st, M_VALUE);
+		return;
 	case N_STRUCT_LIT:
-		for (uint32_t i = 0; i < x->n; i++)
-			flow(A, x->list[i]->a, st, M_VALUE);
+		for (uint32_t i = 0; i < x->n; i++) {
+			struct node *f = x->list[i];
+			if (!A->quiet && f->kind == N_FIELD_INIT && x->ty && x->ty->kind == TY_STRUCT &&
+			    !type_is_affine(x->ty) && type_is_affine(concrete(A, f->ty)))
+				error_at(f->sp, "field '%s' holds an affine value; declare '%s' affine",
+					 f->name, x->ty->decl->name);
+			flow(A, f->a, st, M_VALUE);
+		}
 		return;
 	case N_FIELD_INIT: case N_NAMED_ARG:
 		flow(A, x->a, st, M_VALUE);
@@ -824,11 +845,15 @@ static void flow(struct af *A, struct node *x, struct state *st, int mode)
 
 static void run(struct node *fn, int quiet, int async_main,
 		void (*at)(void *, struct node *, struct decl **, int), void *ctx,
-		struct node *const *unw, const char *const *how, uint32_t nunw)
+		struct node *const *unw, const char *const *how, uint32_t nunw,
+		struct type **args, uint32_t nargs)
 {
 	struct af A;
 	struct state st;
 	memset(&A, 0, sizeof A);
+	A.gens = fn->a;
+	A.args = args;
+	A.nargs = nargs;
 	A.unw = unw;
 	A.unw_how = how;
 	A.nunw = nunw;
@@ -849,17 +874,22 @@ static void run(struct node *fn, int quiet, int async_main,
 
 void affine_check_fn(struct node *fn, int async_main)
 {
-	run(fn, 0, async_main, NULL, NULL, NULL, NULL, 0);
+	run(fn, 0, async_main, NULL, NULL, NULL, NULL, 0, NULL, 0);
+}
+
+void affine_check_instance(struct node *fn, struct type **args, uint32_t n)
+{
+	run(fn, 0, 0, NULL, NULL, NULL, NULL, 0, args, n);
 }
 
 void affine_check_unwind(struct node *fn, int async_main, struct node *const *calls,
 			 const char *const *how, uint32_t n)
 {
-	run(fn, 0, async_main, NULL, NULL, calls, how, n);
+	run(fn, 0, async_main, NULL, NULL, calls, how, n, NULL, 0);
 }
 
 void affine_suspensions(struct node *fn,
 			void (*at)(void *ctx, struct node *x, struct decl **d, int n), void *ctx)
 {
-	run(fn, 1, 0, at, ctx, NULL, NULL, 0);
+	run(fn, 1, 0, at, ctx, NULL, NULL, 0, NULL, 0);
 }

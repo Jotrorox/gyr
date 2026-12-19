@@ -48,6 +48,35 @@ pub fn map_copy(f: &file.File) -> Result<Mmap, Errno> { map_with(f, true) }
 // The mapped bytes.
 pub fn bytes(m: &Mmap) -> &mapped [u8] { host.view(m, m.addr, m.len) }
 
+pub enum ViewError {
+    OutOfBounds,
+    Misaligned,
+    PartialElement,
+}
+
+// Read count elements starting at a byte offset. Check the range without
+// forming offset + count * stride, which can overflow for untrusted sizes.
+pub fn view<T>(m: &Mmap, offset: usize, count: usize) -> Result<&mapped [T], ViewError> {
+    let alignment = host.plain_align<T>()
+    if offset > m.len || count > (m.len - offset) / host.size_of<T>() {
+        return Err(ViewError.OutOfBounds)
+    }
+    let addr = m.addr + offset
+    if addr % alignment != 0 {
+        return Err(ViewError.Misaligned)
+    }
+    Ok(host.view_as<T, Mmap>(m, addr, count))
+}
+
+// The entire file as native-layout elements, with no trailing bytes.
+pub fn values<T>(m: &Mmap) -> Result<&mapped [T], ViewError> {
+    let stride = host.size_of<T>()
+    if m.len % stride != 0 {
+        return Err(ViewError.PartialElement)
+    }
+    view<T>(m, 0, m.len / stride)
+}
+
 // The mapped bytes, writable: a copy-on-write map's; None for a read-only
 // one, whose pages would fault.
 pub fn bytes_mut(m: &mut Mmap) -> Option<&mut mapped [u8]> {

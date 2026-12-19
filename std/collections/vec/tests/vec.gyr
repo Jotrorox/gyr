@@ -232,3 +232,23 @@ fn chunks_and_windows() {
     var ew = vec.windows(&empty, 1)
     assert(ec.next().is_none() && ew.next().is_none())
 }
+
+#[test]
+fn fallible_growth() {
+    var xs: [u32; >..<] = [] max = 4
+    let pair: [u32; 2] = [11, 12]
+    assert(vec.try_reserve(&mut xs, 3) && xs.len() == 0)
+    assert(vec.try_append(&mut xs, &pair))
+    assert(vec.try_insert(&mut xs, 1, 13))
+    assert(xs[0] == 11 && xs[1] == 13 && xs[2] == 12)
+    assert(vec.try_push(&mut xs, 14))
+    assert(!vec.try_push(&mut xs, 15))
+    let n = xs.len()
+    assert(!vec.try_insert(&mut xs, 0, 15))
+    assert(xs.len() == n && xs[0] == 11 && xs[n - 1] == 14)
+    assert(xs.pop() == Some(14))
+    assert(!vec.try_append(&mut xs, &pair))
+    assert(xs.len() == n - 1 && xs[n - 2] == 12)
+    assert(vec.try_push(&mut xs, 16))
+    assert(xs.len() == n && xs[n - 1] == 16)
+}

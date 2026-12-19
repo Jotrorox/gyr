@@ -1,0 +1,12 @@
+// gyr: ir --host linux-aarch64
+use std.mem
+
+// error@+1: 'x' is used after it was consumed
+fn duplicate<T>(x: T) -> (T, T) { (x, x) }
+
+fn main() {
+    let a = mem.empty<u8>()
+    let (b, c) = duplicate(a)
+    mem.release(b).unwrap()
+    mem.release(c).unwrap()
+}

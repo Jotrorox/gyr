@@ -1,0 +1,9 @@
+--- stderr
+err_buffer_inline.gyr:7:10: error: 'x' is used after it was consumed
+   7 |     take(x)
+     |          ^
+err_buffer_inline.gyr:13:5: note: in this instance of 'twice'
+  13 |     twice(mem.empty<u8>(), free)
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,22 @@
+(component
+  (core module $m
+    (type $s (array i8))
+    (func (export "echo") (param (ref $s)) (result (ref $s)) local.get 0)
+    (func (export "many") (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)
+      (result i32) local.get 16))
+  (core instance $i (instantiate $m))
+  (func $echo async (param "s" string) (result string) (canon lift (core func $i "echo") gc async))
+  (core type $text (array i8))
+  (core type $sig (func (param (ref $text)) (result (ref $text))))
+  (core func $wrap (canon lower (func $echo) gc async (core-type $sig)))
+  (core module $app
+    (type $s (array i8))
+    (import "env" "echo" (func $go (param (ref $s)) (result (ref $s))))
+    (func (export "go") (param (ref $s)) (result (ref $s)) local.get 0 call $go))
+  (core instance $a (instantiate $app (with "env" (instance (export "echo" (func $wrap))))))
+  (func (export "go") (param "s" string) (result string) (canon lift (core func $a "go") gc))
+  (func (export "many")
+    (param "a" u32) (param "b" u32) (param "c" u32) (param "d" u32) (param "e" u32) (param "f" u32)
+    (param "g" u32) (param "h" u32) (param "i" u32) (param "j" u32) (param "k" u32) (param "l" u32)
+    (param "m" u32) (param "n" u32) (param "o" u32) (param "p" u32) (param "q" u32)
+    (result u32) (canon lift (core func $i "many") gc)))

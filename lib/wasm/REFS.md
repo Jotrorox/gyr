@@ -63,8 +63,8 @@ nested indirect call to another instance.
   function preserves preceding writes, including newly stored functions.
 * The host growth methods take a count and initial reference. They return
   the old size or `Error.Limit`. Guest `table.grow` returns the old size
-  or `0xffffffff`. Aliases use the same allocation and count once against
-  the store's slot budget.
+  or `-1` in the table's index type. Aliases use the same allocation and
+  count once against the store's slot budget.
 
 ## Tables from Gyr
 
@@ -97,7 +97,8 @@ named `handler` and a compatible function table named `handlers`.
   resolve an exported table by name. Invalid indices return
   `Error.Bounds`. Setters check reference type, nullability and
   function signature before modifying a slot.
-* Host import signatures use `FUNCREF` and `EXTERNREF`. A typed
+* Host import signatures can use `FUNCREF`, `EXTERNREF`, `STRUCTREF`,
+  `ARRAYREF` and abstract heap types. A typed
   function reference appears as `FUNCREF` in a host callback.
   The interpreter checks the declared guest type when values return.
 
@@ -106,8 +107,10 @@ named `handler` and a compatible function table named `handlers`.
 Functions, block parameters, results, typed selects, globals, locals,
 tables and element expressions accept nullable and non-null references.
 The validator checks that non-defaultable locals have been assigned
-before use. It recognizes function signatures in recursive groups and
-allows forward references within a group.
+before use. It recognizes recursive groups of function, struct and array types
+and allows forward references within a group. An indexed type retains
+its position within the group. Declared supertypes must precede their
+subtypes. Immutable fields are covariant and mutable fields invariant.
 
 The interpreter implements `ref.null`, `ref.is_null`, `ref.func`,
 `ref.as_non_null`, `ref.eq`, `br_on_null`, `br_on_non_null`, direct,
@@ -118,23 +121,89 @@ callee's signature and traps on a null or mismatched target.
 Table instructions include `get`, `set`, `size`, `grow`, `fill`,
 `copy`, `init` and `elem.drop`. All eight element segment encodings
 are supported, including passive and declarative segments. Range checks
-precede writes. Overlapping copies preserve the source entries. Growth
-above a declared or runtime limit returns the Wasm failure value
-`0xffffffff`. Bulk operations charge fuel per slot, including existing
-slots moved during growth.
+precede writes. Overlapping copies preserve the source entries. Bulk
+operations charge fuel per slot, including existing slots moved during
+growth.
+
+Use `bind_table64` for i64-indexed imports and `bind_table` for i32.
+`table_address_type(&vm, instance, name)` reports the index type of an
+exported table. Links and VM joins must match index types. Table64 uses
+i64 indices for active element offsets, table instructions and indirect
+calls. The source and length of `table.init` remain i32. A mixed-width
+`table.copy` takes each table's own index type and an i32 length.
 
 Workers keep independent tables. At the end of a threaded run the main
 instance retains its changes, growth, function identity and dropped
 element state.
 
+## Garbage-collected objects
+
+The guest can allocate structs and arrays in functions and constant
+expressions. It can read and write mutable fields, sign-extend or
+zero-extend packed fields, fill and copy arrays, and initialize arrays
+from passive data and element segments. The interpreter supports
+`ref.i31`, both i31 extraction modes, `ref.test`, `ref.cast`, both
+cast branches and conversion between internal and external references.
+A failed cast or null dereference traps with `Error.IndirectCall`.
+Array bounds failures return `Error.Bounds`.
+
+A host can construct values for a specific guest signature. For example,
+this helper builds an array of two i32 values for the first parameter of
+an exported function. The caller owns the returned root.
+
+```gyr
+use wasm
+
+fn pair(vm: &mut wasm.VM, name: &[u8]) -> Result<wasm.Value, wasm.Error> {
+    let f = wasm.canonical_index(vm, name)?
+    let kind = wasm.gc_param(vm, f, 0)?
+    return wasm.gc_new(vm, kind, &[wasm.i32_value(7), wasm.i32_value(9)])
+}
+```
+
+* `gc_param` and `gc_result` return the declared kind at a zero-based
+  index. For a suspended import use `gc_import(vm, wire)` to resolve its
+  function index. `gc_wire` looks up a host function by ID from a chosen
+  starting index. `gc_arity` returns the parameter and result counts.
+  Kind codes and object tokens belong to one store.
+* `gc_shape(vm, kind)` returns a form and field count. Structs have
+  form `0x5f`. Arrays have form `0x5e` and a single element declaration.
+  `gc_field` returns the storage type. Packed i8 and i16 have codes
+  `0x78` and `0x77`. Pass i32 values to initialize either packed type.
+* `gc_new` checks the field count and each value against the concrete
+  type. `gc_len` reports the number of fields or array elements.
+  `gc_get` reads one by index and zero-extends packed integers.
+  `gc_dynamic` returns the concrete non-null object kind. `gc_is`
+  checks whether a value matches a requested reference type.
+* `gc_new_numeric` constructs a numeric array from whole elements in
+  little-endian byte order. `gc_numeric` borrows the raw bytes of such an
+  array. Both reject reference elements.
+* Canonical adapters use `gc_case` for a variant subtype declared
+  immediately after its base and earlier cases. `gc_array_type` looks
+  up a packed array for compact strings, using i16 when `wide` is true.
+* Ordinary host calls retain returned objects and host callback arguments.
+  Use `gc_unpin` when the host no longer needs them. Use `gc_pin` to
+  retain a value read from a table, global or field before the guest can
+  overwrite that location. Pins are idempotent. During a canonical call,
+  construction and conversion create temporary roots. `canonical_close`
+  releases them, leaving explicit pins intact.
+* Collection traces the guest stack, globals, tables, element data,
+  parked canonical tasks and host roots. Stack scanning is conservative.
+  An object reachable through another live object survives collection.
+  Retaining a token after releasing its last root is invalid.
+
 ## Profile and limits
 
 A store can have 64 tables, 1,048,576 combined table slots, 1,048,576
-passive element entries and 96 distinct indexed function reference
-types. These limits are independent of linear memory. Tables have i32
-indices. Abstract reference types can hold null and opaque tokens.
-GC allocation, declared subtype hierarchies, exception handling and
-table64 are outside this profile.
+passive element entries and 96 indexed heap reference codes. A struct
+has at most 128 fields. The object directory holds 4,096 entries with a
+32 MiB payload budget. The collector reuses free extents. A request
+that cannot fit returns `Error.Limit`. Guest allocation, collection
+and bulk operations consume fuel. These limits are independent of linear
+memory. Exception handling is outside this profile.
+
+Run `build/gyr test --locked lib/wasm/test_gc/tests` for object,
+type, collection and cross-instance regressions.
 
 Run `build/gyr test --locked lib/wasm/test_refs/tests` for the
 reference, tail-call and table regressions.

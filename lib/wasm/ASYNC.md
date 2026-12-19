@@ -62,9 +62,10 @@ The start runs before later initializers consume its return value.
   message across component boundaries.
 * Component threads share the task and store. Each has two context slots.
   Thread creation through a core table, resume, suspend, yield and the
-  combined resume and promote operations use the same scheduler. The
-  runtime runs one guest thread at a time. It does not implement the
-  separate shared-everything thread-spawn proposal.
+  combined resume and promote operations use the same scheduler.
+* [Shared-everything workers](THREADS.md#component-workers) start with
+  `thread.spawn-ref` or `thread.spawn-indirect`. A busy loop in the
+  spawning guest can observe a worker's writes without an explicit yield.
 
 ## Bounds and verification
 
@@ -78,15 +79,17 @@ records, 4,096 waitable handles and 8,192 saved stack entries across
 parked jobs. Each frame, label or operand takes one entry. A session
 retains issued waitable indices to reject stale handles. The
 [component graph](GRAPH.md#bounds-and-tests) and [stream](STREAMS.md)
-limits also apply. The host uses wasm32 linear memory. Canonical GC and
-64-bit memory options are outside this profile.
+limits also apply. An adapter uses the address width of its selected
+memory. This applies to stream buffers, error contexts, waitable events
+and indirect results. [GC adapters](GC.md) can return a typed reference
+directly or through `task.return`.
 
 Run the regressions with the following command.
 
 ```sh
 build/gyr test --locked --until 60s lib/wasm/test_async/tests \
     lib/wasm/test_async_lower/tests lib/wasm/test_tasks/tests \
-    lib/wasm/test_streams/tests lib/wasm/test_values/tests
+    lib/wasm/test_streams/tests lib/wasm/test_values/tests lib/wasm/test_spawn/tests
 ```
 
 Each binary fixture has a WAT source beside it. From a fixture directory,

@@ -1,0 +1,56 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[dep]]
+name = "wasm"
+path = "../.."
+
+[[read]]
+path = "async.wasm"
+size = 173
+sha256 = "6d297c1b69a73798d1974fa9af2543872e34d0ebf0fe74d6ad5416e608968f99"
+
+[[read]]
+path = "bridge.wasm"
+size = 235
+sha256 = "451174b375a7e382f75214acb57806decad5e86af42e75fe56ccdcf798cd28fd"
+
+[[read]]
+path = "compact.wasm"
+size = 174
+sha256 = "6e8d00c1b081d86f0211f8df720217587fba0a7e67a15afe993b339e117a904a"
+
+[[read]]
+path = "direct.wasm"
+size = 356
+sha256 = "5d817cd3e971816f3c74e987f478a88f71a80e83b18550243d3a224545117806"
+
+[[read]]
+path = "groups.wasm"
+size = 233
+sha256 = "78bf375ac76094ed6d93132ba5b7c9d4055f851914d3454ab44d31a55b37e243"
+
+[[read]]
+path = "host.wasm"
+size = 242
+sha256 = "6655e819e0b79be182bdea6e38654c960cfce95dac5be2c2e58b514b47387040"
+
+[[read]]
+path = "invalid.wasm"
+size = 104
+sha256 = "b085b32a9887455044479efb552a25eadc7d5baa17d0a49616b4863459a51ff4"
+
+[[read]]
+path = "mixed.wasm"
+size = 302
+sha256 = "bc46f1eed04fd78774295979d60e947c1c9259c9cd2c4f068ae42aaffec383ba"
+
+[[read]]
+path = "objects.wasm"
+size = 512
+sha256 = "2c87d407251de5298867cde17fa641deb9d7b08cf663fd409593d771c2dc7438"
+
+[[read]]
+path = "variants.wasm"
+size = 235
+sha256 = "387802b7d6172c0e3352047e0c5b2ded874f80c80789a72636fe6af782d80ec6"

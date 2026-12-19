@@ -1,0 +1,137 @@
+use wasm
+use wasm.wasi
+use str
+
+const SPAWN: [u8] = comptime io.read_bytes("spawn.wasm")
+
+fn spawn_workers(slot: u8) -> Result<(), wasm.Error> { spawn_component(&SPAWN, slot) }
+
+fn spawn_component(binary: &[u8], slot: u8) -> Result<(), wasm.Error> {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let args: [u8; 4] = [slot, 0, 0, 0]
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, binary, &wasm.DEFAULT_LIMITS, &deps, "", "run", &args, &mut out)?
+    assert(str.eq(&out, "*\0\0\0"))
+    Ok(())
+}
+
+#[test]
+fn preemptive_spin_loop() {
+    spawn_workers(0).unwrap()
+}
+
+#[test]
+fn invalid_shared_entries() {
+    let actions: [u8; 4] = [1, 2, 3, 5]
+    for action in actions {
+        assert(match spawn_workers(action) { Err(e) => e == wasm.Error.IndirectCall, _ => false })
+    }
+}
+
+#[test]
+fn validate_canonical_worker_type_and_table() {
+    var bytes: [u8; >..] = []
+    bytes.extend(&SPAWN)
+    // The core type must be a shared (i32) -> () entry.
+    assert(bytes[0x0e] == wasm.I32)
+    bytes[0x0e] = wasm.I64
+    assert(match spawn_component(&bytes, 0) { Err(e) => e == wasm.Error.Invalid, _ => false })
+    bytes[0x0e] = wasm.I32
+    // A private table containing shared entries still fails spawn-indirect.
+    // Change both declarations so that normal import matching succeeds.
+    assert(bytes[0x1f] == 2 && bytes[0xb0] == 2)
+    bytes[0x1f] = 0
+    bytes[0xb0] = 0
+    assert(match spawn_component(&bytes, 0) { Err(e) => e == wasm.Error.Signature, _ => false })
+}
+
+#[test]
+fn shared_wait_and_notify_after_memory_growth() {
+    spawn_workers(4).unwrap()
+}
+
+#[test]
+fn nested_spawning_and_timeout() {
+    spawn_workers(7).unwrap()
+    spawn_workers(8).unwrap()
+}
+
+#[test]
+fn worker_traps_propagate() {
+    assert(match spawn_workers(6) { Err(e) => e == wasm.Error.Unreachable, _ => false })
+}
+
+#[test]
+fn shared_wait_and_execution_limits() {
+    assert(match spawn_workers(9) { Err(e) => e == wasm.Error.WaitLimit, _ => false })
+    assert(match spawn_workers(10) { Err(e) => e == wasm.Error.Fuel, _ => false })
+}
+
+const OBJECTS: [u8] = comptime io.read_bytes("objects.wasm")
+
+#[test]
+fn shared_object_and_table_atomics() {
+    var vm = wasm.create()
+    wasm.init(&mut vm, &OBJECTS, &wasm.DEFAULT_LIMITS).unwrap()
+    let args: [wasm.Value; ..1] = []
+    assert(wasm.call(&mut vm, "test", &args).unwrap().bits == 42)
+}
+
+fn reject_object(offset: usize, old: u8, replacement: u8) {
+    var bytes: [u8; >..] = []
+    bytes.extend(&OBJECTS)
+    assert(bytes[offset] == old)
+    bytes[offset] = replacement
+    var vm = wasm.create()
+    assert(match wasm.init(&mut vm, &bytes, &wasm.DEFAULT_LIMITS) { Err(e) => e == wasm.Error.Invalid, _ => false })
+}
+
+#[test]
+fn check_shared_declarations_and_atomic_ordering() {
+    reject_object(0x24, 2, 0) // private table in a shared function
+    reject_object(0x2a, 3, 1) // private global in a shared function
+    reject_object(0x57, 1, 2) // invalid atomic ordering
+}
+
+const IMPORTS: [u8] = comptime io.read_bytes("imports.wasm")
+
+fn host_imports(shared_global: bool, shared_table: bool, wide: bool) -> Result<(), wasm.Error> {
+    var vm = wasm.create()
+    var store = wasm.global_store()
+    if shared_global {
+        wasm.define_shared_global(&mut store, "env", "n", wasm.i32_value(40), true)?
+    } else { wasm.define_global(&mut store, "env", "n", wasm.i32_value(40), true)? }
+    let slots = [wasm.null_func()]
+    var bytes: [u8; >..] = []
+    bytes.extend(&IMPORTS)
+    if wide {
+        // Use the same module with a table64 import and i64.const index.
+        assert(bytes[0x25] == 2 && bytes[0x45] == 0x41)
+        bytes[0x25] = 6
+        bytes[0x45] = 0x42
+        wasm.bind_shared_table64(&mut vm, "env", "t", wasm.SHARED_FUNCREF, &slots, 4)?
+    } else if shared_table {
+        wasm.bind_shared_table(&mut vm, "env", "t", wasm.SHARED_FUNCREF, &slots, 4)?
+    } else { wasm.bind_table(&mut vm, "env", "t", wasm.SHARED_FUNCREF, &slots, 4)? }
+    wasm.init_globals(&mut vm, &bytes, &wasm.DEFAULT_LIMITS, &mut store)?
+    let args: [wasm.Value; ..1] = []
+    assert(wasm.call_globals(&mut vm, &mut store, "set", &args)?.bits == 42)
+    assert(wasm.read_global(&store, "env", "n")?.bits == 42)
+    Ok(())
+}
+
+#[test]
+fn shared_imports_match_exactly() {
+    host_imports(true, true, false).unwrap()
+    host_imports(true, true, true).unwrap()
+    assert(match host_imports(false, true, false) { Err(e) => e == wasm.Error.Signature, _ => false })
+    assert(match host_imports(true, false, false) { Err(e) => e == wasm.Error.Signature, _ => false })
+}
+
+const LINKED: [u8] = comptime io.read_bytes("linked.wasm")
+
+#[test]
+fn spawn_reference_from_linked_global() {
+    spawn_component(&LINKED, 42).unwrap()
+}

@@ -3,11 +3,11 @@ use str
 
 // Keep all name spans relative to the original component. Import
 // descriptors are resolved before any guest initializer can run.
-struct Wire { module: Span, field: Span, target: Link, params: [u8; ..17], results: [u8; ..1] }
+struct Wire { module: Span, field: Span, target: Link, params: [u8; ..wasm.MAX_PARAMS], results: [u8; ..1] }
 struct Unit { id: usize, module: Span, start: usize, end: usize }
 struct Catalogue { units: [Unit; >..], wires: [Wire; >..], layouts: [Abi; >..] }
 struct Graph {
-    bytes: &[u8], labels: &[Span], tables: &[Link], shapes: &[Shape], parts: &[usize], resources: &[ResourceDef],
+    bytes: &[u8], maps: &[Mapping], labels: &[Span], tables: &[Link], shapes: &[Shape], parts: &[usize], resources: &[ResourceDef],
     values: &[ValueSource], operands: &[usize],
     funcs: &[Link], lifts: &[Link], starts: &[Start], layouts: &[Abi], units: &[Unit], wires: &[Wire],
 }
@@ -15,10 +15,10 @@ struct Runtime {
     jobs: [Job; ..64], pool: wasm.StackPool, cursor: usize, nesting: usize,
     tasks: [Task; ..2048], waitables: [Waitable; ..4096], pressure: [Pressure; ..1024], current: usize,
     ends: [AsyncEnd; ..ASYNC_END_LIMIT], messages: [u8; ..MESSAGE_LIMIT],
-    saved: [u8; >..<], handles: [GuestHandle; >..], depth: usize }
-fn runtime() -> Runtime { Runtime { jobs: [], pool: wasm.EMPTY_POOL, cursor: 0, nesting: 0, tasks: [], waitables: [], pressure: [], current: NONE, ends: [], messages: [], saved: [], handles: [], depth: 0 } }
+    sums: [SumValue; ..4096], saved: [u8; >..<], handles: [GuestHandle; >..], depth: usize }
+fn runtime() -> Runtime { Runtime { jobs: [], pool: wasm.EMPTY_POOL, cursor: 0, nesting: 0, tasks: [], waitables: [], pressure: [], current: NONE, ends: [], messages: [], sums: [], saved: [], handles: [], depth: 0 } }
 fn graph(g: &Plan, b: &[u8], cat: &Catalogue) -> Graph {
-    Graph { bytes: b, labels: &g.labels, tables: &g.tables, values: &g.values, operands: &g.operands, shapes: &g.shapes, parts: &g.parts, resources: &g.resources, funcs: &g.funcs, lifts: &g.lifts, starts: &g.starts, layouts: &cat.layouts, units: &cat.units, wires: &cat.wires }
+    Graph { bytes: b, maps: &g.maps, labels: &g.labels, tables: &g.tables, values: &g.values, operands: &g.operands, shapes: &g.shapes, parts: &g.parts, resources: &g.resources, funcs: &g.funcs, lifts: &g.lifts, starts: &g.starts, layouts: &cat.layouts, units: &cat.units, wires: &cat.wires }
 }
 fn host_name(b: &[u8], t: Link) -> Result<[u8; ..256], wasm.Error> {
     var name: [u8; ..256] = []
@@ -29,8 +29,14 @@ fn host_name(b: &[u8], t: Link) -> Result<[u8; ..256], wasm.Error> {
     Ok(name)
 }
 fn wire_sig(g: &Plan, layouts: &[Abi], b: &[u8], t: Link) -> Result<P2Sig, wasm.Error> {
+    if t.gc {
+        if t.op == 0 || t.op == 9 { return gc_signature(g, b, t) }
+        let sig = async_sig(g, layouts, t)?
+        check_core_sig(b, t.core_sig, sig)?
+        return Ok(sig)
+    }
     if t.op != 0 || t.is_async { return async_sig(g, layouts, t) }
-    if t.lift != NONE { return abi_sig(&g.shapes, layouts, t.ty, true) }
+    if t.lift != NONE || (t.wide && t.ty != NONE) { return abi_sig(&g.shapes, layouts, t.ty, true, t.wide) }
     if t.iface.end != 0 {
         let name = host_name(b, t)?
         let iface = p2_iface(part(b, t.iface))?
@@ -59,7 +65,14 @@ fn read_imports(g: &Plan, cat: &mut Catalogue, i: usize, q: &mut Cursor, first: 
         var wire = Wire { module: module, field: field, target: target, params: [], results: [] }
         if target.owner == NONE {
             if kind != 0 { return Err(wasm.Error.Signature) }
-            let sig = wire_sig(g, &cat.layouts, b, target)?
+            let start = if target.wide { g.shapes.len() } else { 0 }
+            let sig = wire_sig(g, &cat.layouts[start..cat.layouts.len()], b, target)?
+            if target.gc && (target.op == 0 || target.op == 9) {
+                wire.target.resource_id = cat.wires.len()
+                // Explicit GC function types return values directly, including
+                // for a lower of an async component function.
+                wire.target.is_async = false
+            }
             wire.params = sig.params
             if sig.result != wasm.VOID { wire.results.push(sig.result) }
         }
@@ -69,9 +82,12 @@ fn read_imports(g: &Plan, cat: &mut Catalogue, i: usize, q: &mut Cursor, first: 
     Ok(())
 }
 fn compile_graph(g: &Plan, b: &[u8], cat: &mut Catalogue, bare: bool) -> Result<(), wasm.Error> {
-    for shape in g.shapes {
-        let layout = abi_layout(g, &cat.layouts, shape)?
-        cat.layouts.push(layout)
+    for width in 0..2 {
+        let base = cat.layouts.len()
+        for shape in g.shapes {
+            let layout = abi_layout(g, &cat.layouts[base..cat.layouts.len()], shape, width == 1)?
+            cat.layouts.push(layout)
+        }
     }
     var budget = 4 * wasm.MAX_MODULE_BYTES
     var count: usize = 0
@@ -117,6 +133,24 @@ fn instantiate_unit(vm: &mut wasm.VM, r: &mut Runtime, g: &Graph, u: Unit, limit
         }
     }
     let (id, start) = wasm.instantiate_deferred(vm, part(g.bytes, u.module), limits, &links, &imports)?
+    for j in u.start..u.end {
+        let target = g.wires[j].target
+        if target.gc && (target.op == 0 || target.op == 9) {
+            var next: usize = 0
+            while let Some(f) = wasm.gc_wire(vm, j, next) {
+                check_gc_func(vm, g, target, f)?
+                match_gc_wire(vm, g, target.core_map, f)?
+                next = f + 1
+            }
+        }
+        if target.op >= 64 && target.op <= 66 {
+            wasm.canonical_spawn_import(vm, j, target.op)?
+            if target.op == 65 {
+                let t = g.tables[target.resource_id]
+                wasm.canonical_spawn_table(vm, store_id(g, t.owner)?, part(g.bytes, t.name))?
+            }
+        }
+    }
     if id != u.id { return Err(wasm.Error.State) }
     Ok(start)
 }
@@ -148,32 +182,31 @@ fn bare_plan(g: &mut Plan, b: &[u8]) -> Result<(), wasm.Error> {
     if g.run.name.end == 0 { return Err(wasm.Error.MissingExport) }
     Ok(())
 }
-fn execute_world(c: &mut Context, p: &mut Preview, g: &Graph, entry: Link, args: &[wasm.Value], limits: &wasm.Limits) -> Result<u32, wasm.Error> {
-    var vm = wasm.create()
+fn execute_world(vm: &mut wasm.VM, c: &mut Context, p: &mut Preview, g: &Graph, entry: Link, args: &[wasm.Value], limits: &wasm.Limits) -> Result<(), wasm.Error> {
     var r = runtime()
-    boot(c, p, &mut vm, g, &mut r, limits)?
-    let f = select_func(&mut vm, g, &r, entry.owner, entry.name)?
+    boot(c, p, vm, g, &mut r, limits)?
+    let f = select_func(vm, g, &r, entry.owner, entry.name)?
     var x = blank()
-    if entry.is_async {
-        let target = guest(&mut vm, g, &r, entry)?
+    if entry.is_async || entry.gc {
+        let target = guest(vm, g, &r, entry)?
         if g.layouts[entry.ty].size != args.len() * 4 { return Err(wasm.Error.Signature) }
         for a in args {
             let at = reserve_image(&mut x, 4, 4)?
             put(&mut x.data, at, 4, a.bits as usize)
         }
-        _ = launch(c, p, &mut vm, g, &mut r, target, &mut x)?
+        _ = launch(c, p, vm, g, &mut r, target, &mut x)?
         if args.len() == 0 {
             if x.data.len() != 1 || x.data[0] > 1 { return Err(wasm.Error.Signature) }
             c.code = x.data[0] as u32
         } else if x.data.len() != 0 { return Err(wasm.Error.Signature) }
-        return Ok(c.code)
+        return Ok(())
     }
     for a in args { x.flat.push(a) }
     let target = Guest { index: f, result: if args.len() == 0 { wasm.I32 } else { wasm.VOID }, target: Link { ty: NONE, ..entry } }
-    let v = launch(c, p, &mut vm, g, &mut r, target, &mut x)?
+    let v = launch(c, p, vm, g, &mut r, target, &mut x)?
     if v.bits > 1 { return Err(wasm.Error.Signature) }
     c.code = v.bits as u32
-    Ok(c.code)
+    Ok(())
 }
 pub fn run_preview2(c: &mut Context, binary: &[u8], limits: &wasm.Limits) -> Result<u32, wasm.Error> {
     var p = preview()
@@ -192,9 +225,12 @@ fn run_world(c: &mut Context, p: &mut Preview, binary: &[u8], limits: &wasm.Limi
     compile_graph(&g, binary, &mut cat, bare)?
     if bare { for i in 0..cat.wires.len() { cat.wires[i].target.alloc = g.run.alloc; cat.wires[i].target.alloc_owner = g.run.alloc_owner } }
     let view = graph(&g, binary, &cat)
-    match execute_world(c, p, &view, g.run, args, limits) {
+    let session = ComponentSession { graph: &view, interfaces: &g.interfaces, members: &g.members, root: NONE }
+    var unused: [u8; >..] = []
+    match run_session(p, Some(g.run), args, c, &session, None, &mut unused, limits, ignore_values, done_start) {
         Err(wasm.Error.Exit) => Ok(c.code),
-        v => v,
+        Err(e) => Err(e),
+        Ok(_) => Ok(c.code),
     }
 }
 // Deliver one explicit incoming request to a proxy component. The
@@ -209,29 +245,10 @@ pub fn handle_preview2(c: &mut Context, binary: &[u8], limits: &wasm.Limits, req
 }
 
 pub struct Component { pub name: &[u8], pub binary: &[u8] }
-fn apply_component(c: &mut Context, g: &Graph, limits: &wasm.Limits, target: Link, args: &[u8], out: &mut [u8; >..]) -> Result<(), wasm.Error> {
-    var vm = wasm.create()
-    var r = runtime()
-    var p = preview()
-    boot(c, &mut p, &mut vm, g, &mut r, limits)?
-    var x = blank()
-    x.data.extend(args)
-    let entry = guest(&mut vm, g, &r, target)?
-    _ = launch(c, &mut p, &mut vm, g, &mut r, entry, &mut x)?
-    out.extend(&x.data)
-    Ok(())
-}
 pub fn call_component(c: &mut Context, binary: &[u8], limits: &wasm.Limits, deps: &[Component], iface: &[u8], name: &[u8], args: &[u8], out: &mut [u8; >..]) -> Result<(), wasm.Error> {
     if c.exited { return Err(wasm.Error.State) }
     if binary.len() > wasm.MAX_MODULE_BYTES || args.len() > MAX_IO || deps.len() > wasm.MAX_INSTANCES { return Err(wasm.Error.Limit) }
-    ensure(c)
-    var g = plan()
-    var b: [u8; >..] = []
-    let root = dependencies(&mut g, &mut b, binary, deps)?
-    let group = if iface.len() == 0 { root } else { export_instance(&g, &b, root, iface)? }
-    let target = export_link(&g, &b, group, name)?
-    var cat = Catalogue { units: [], wires: [], layouts: [] }
-    compile_graph(&g, &b, &mut cat, false)?
-    let view = graph(&g, &b, &cat)
-    apply_component(c, &view, limits, target, args, out)
+    let inputs: [ComponentValue; ..1] = []
+    let call = ComponentCall { iface: iface, name: name, args: args }
+    component_session(c, binary, limits, deps, &inputs, ignore_values, done_start, Some(call), out)
 }

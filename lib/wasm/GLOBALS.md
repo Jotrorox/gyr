@@ -29,7 +29,9 @@ import name differ from the original export.
 * `init_globals` accepts global imports. `init_globals_with` additionally takes
   a slice of `MultiImport` function bindings and a start-function handler.
   The store must contain each requested module and field with matching
-  value type and mutability. Missing and mismatched imports return
+  value type, mutability and shared attribute. Use `define_shared_global`
+  for imports declared `(shared ...)`. The argument list matches
+  `define_global`. Missing and mismatched imports return
   `Error.MissingImport` and `Error.Signature` respectively.
 * `call_globals` returns a single value or `UNIT`. `call_many_globals` returns
   every result, and `call_globals_with` additionally takes a host function
@@ -42,7 +44,9 @@ import name differ from the original export.
 * Mutable aliases and re-exports reference one slot. The store is borrowed
   exclusively during execution. Updates are visible across calls, including
   writes made before a trap. The VM retains no addresses into the store.
-  Threaded instances have independent globals and share linear memory.
+  Preview 1 native workers have independent globals. In a component,
+  [shared-everything workers](THREADS.md#component-workers) access the
+  same shared globals and can use atomic read-modify-write instructions.
 
 The store supports i32, i64, f32, f64, both lanes of v128, externref tokens
 and null funcref. Use [linked instances](LINKING.md) to share globals

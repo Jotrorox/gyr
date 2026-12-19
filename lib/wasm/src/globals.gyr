@@ -6,7 +6,7 @@ use str
 // globals, so every other slot is a one-based index into the store.
 struct GlobalEntry {
     module: [u8; ..256], name: [u8; ..256],
-    slot: usize, value: Value, writable: bool,
+    slot: usize, value: Value, writable: bool, is_shared: bool,
 }
 pub struct GlobalStore {
     entries: [GlobalEntry; >..],
@@ -25,17 +25,17 @@ fn global_slot(entries: &[GlobalEntry], module: &[u8], name: &[u8]) -> Result<us
 // A standalone GlobalStore has no owner for a non-null function. Linked
 // instances use a common function space and share these globals directly.
 fn shareable(v: Value) -> bool {
-    (v.kind >= V128 && v.kind <= I32) || v.kind == EXTERNREF || (v.kind == FUNCREF && v.bits == 0)
+    (v.kind >= V128 && v.kind <= I32) || v.kind == EXTERNREF || v.kind == SHARED_EXTERNREF || (is_func_kind(v.kind) && v.bits == 0)
 }
 
-fn register_global(store: &mut GlobalStore, module: &[u8], name: &[u8], value: Value, writable: bool, alias: usize) -> Result<usize, Error> {
+fn register_global(store: &mut GlobalStore, module: &[u8], name: &[u8], value: Value, writable: bool, alias: usize, is_shared: bool) -> Result<usize, Error> {
     if store.busy { return Err(Error.State) }
     if store.identity == 0 { return Err(Error.Limit) }
     if store.entries.len() >= MAX_IMPORTS || module.len() > 256 || name.len() > 256 { return Err(Error.Limit) }
     if global_slot(&store.entries, module, name).is_ok() { return Err(Error.State) }
     if !shareable(value) || !fits(value, value.kind) { return Err(Error.Signature) }
     let slot = if alias == 0 { store.entries.len() + 1 } else { alias }
-    var entry = GlobalEntry { module: [], name: [], slot: slot, value: value, writable: writable }
+    var entry = GlobalEntry { module: [], name: [], slot: slot, value: value, writable: writable, is_shared: is_shared }
     entry.module.extend(module)
     entry.name.extend(name)
     store.entries.push(entry)
@@ -44,7 +44,15 @@ fn register_global(store: &mut GlobalStore, module: &[u8], name: &[u8], value: V
 
 // Define a host-provided global. Only an exact type and mutability match links.
 pub fn define_global(store: &mut GlobalStore, module: &[u8], name: &[u8], value: Value, writable: bool) -> Result<(), Error> {
-    _ = register_global(store, module, name, value, writable, 0)?
+    _ = register_global(store, module, name, value, writable, 0, false)?
+    Ok(())
+}
+
+// Supply a shared global to a standalone core module. Module links
+// preserve the shared attribute automatically, including re-exports.
+pub fn define_shared_global(store: &mut GlobalStore, module: &[u8], name: &[u8], value: Value, writable: bool) -> Result<(), Error> {
+    if is_ref(value.kind) && !shared_abstract(value.kind) { return Err(Error.Signature) }
+    _ = register_global(store, module, name, value, writable, 0, true)?
     Ok(())
 }
 
@@ -89,7 +97,7 @@ pub fn export_global_as(m: &mut VM, store: &mut GlobalStore, export_name: &[u8],
     let index = lookup(m, export_name, 3)?
     connect_globals(m, store)?
     let g = m.globals[index]
-    let s = register_global(store, module, name, g.value, g.writable, g.binding)?
+    let s = register_global(store, module, name, g.value, g.writable, g.binding, g.is_shared)?
     if g.writable {
         m.global_entries.push(store.entries[store.entries.len() - 1])
         m.globals[index].binding = s
@@ -169,33 +177,32 @@ fn put_global(m: &mut VM, i: usize, value: Value) -> Result<(), Error> {
 fn link_global(m: &mut VM, r: &mut Reader, module: &[u8], name: &[u8]) -> Result<(), Error> {
     let kind = value_type(m, r)?
     let flags = byte(r)?
-    if flags > 1 { return Err(Error.Invalid) }
+    if flags > 3 || (flags >= 2 && !shared_type(m, kind)) { return Err(Error.Invalid) }
     if m.linking {
         let g = match find_grant(m, module, name) { Some(v) => v, None => return Err(Error.MissingImport) }
-        if g.kind != 3 || g.writable != (flags == 1) || (ref_kind(g.value.kind) != ref_kind(kind) && (g.writable || !subtype(g.value.kind, kind))) { return Err(Error.Signature) }
+        if g.kind != 3 || g.is_shared != (flags >= 2) || g.writable != ((flags & 1) == 1) || (g.value.kind != kind && (!is_ref(g.value.kind) || !is_ref(kind))) { return Err(Error.Signature) }
         // Indexed reference signatures are checked once the type maps exist.
-        m.globals.push(Global { value: Value { kind: kind, ..g.value }, writable: g.writable, binding: g.index + 1 })
+        m.globals.push(Global { is_shared: g.is_shared, value: Value { kind: kind, ..g.value }, writable: g.writable, binding: g.index + 1 })
         return Ok(())
     }
     if !m.globals_active || m.team != 0 { return Err(Error.MissingImport) }
     let s = global_slot(&m.global_entries, module, name)?
     let e = m.global_entries[s - 1]
-    if e.writable != (flags == 1) || e.value.kind != kind || !value_fits(m, e.value, kind) { return Err(Error.Signature) }
+    if e.is_shared != (flags >= 2) || e.writable != ((flags & 1) == 1) || e.value.kind != kind || !value_fits(m, e.value, kind) { return Err(Error.Signature) }
     if e.writable { m.shared_globals = true }
-    m.globals.push(Global { value: e.value, writable: e.writable, binding: if e.writable { s } else { 0 } })
+    m.globals.push(Global { is_shared: e.is_shared, value: e.value, writable: e.writable, binding: if e.writable { s } else { 0 } })
     Ok(())
 }
 
 // Constant expressions are checked as they are evaluated. A global.get
 // may refer only to an earlier immutable global, including imported values.
 fn initial_value(m: &mut VM, r: &mut Reader, kind: u8) -> Result<Value, Error> {
-    if is_ref(kind) { return ref_initializer(m, r, kind) }
     var stack: [Value; ..256] = []
     loop {
         let code = byte(r)?
         if code == 11 {
-            if stack.len() != 1 || stack[0].kind != kind { return Err(Error.Invalid) }
-            return Ok(stack[0])
+            if stack.len() != 1 || !subtype(&m.hierarchy, stack[0].kind, kind) { return Err(Error.Invalid) }
+            return Ok(Value { kind: kind, ..stack[0] })
         }
         if (code >= 0x6a && code <= 0x6c) || (code >= 0x7c && code <= 0x7e) {
             if stack.len() < 2 { return Err(Error.Invalid) }
@@ -208,6 +215,17 @@ fn initial_value(m: &mut VM, r: &mut Reader, kind: u8) -> Result<Value, Error> {
             stack.push(a)
             continue
         }
+        if code == 0xfe {
+            if index(r)? != 0x72 || stack.len() == 0 { return Err(Error.Invalid) }
+            let value = stack.pop().unwrap()
+            if value.kind != I32 { return Err(Error.Invalid) }
+            stack.push(Value { kind: (I31REF - 8) | NONNULL, bits: SHARED_I31_TAG | (value.bits & 0x7fffffff), hi: 0 })
+            continue
+        }
+        if code == 0xfb {
+            const_gc(m, r, &mut stack)?
+            continue
+        }
         if stack.len() == 256 { return Err(Error.Limit) }
         if code == 0x23 {
             let g = m.globals[checked_index(r, m.globals.len())?]
@@ -216,6 +234,13 @@ fn initial_value(m: &mut VM, r: &mut Reader, kind: u8) -> Result<Value, Error> {
         } else if code >= 0x41 && code <= 0x44 {
             let t = I32 - (code - 0x41)
             stack.push(Value { kind: t, bits: immediate(r, t)?, hi: 0 })
+        } else if code == 0xd0 {
+            stack.push(Value { kind: heap_type(m, r)?, bits: 0, hi: 0 })
+        } else if code == 0xd2 {
+            let f = checked_index(r, m.funcs.len())?
+            m.funcs[f].declared = true
+            let t = ref_type(m, m.funcs[f].sig)?
+            stack.push(Value { kind: t | NONNULL, bits: func_token(m, f), hi: 0 })
         } else if code == 0xfd {
             if index(r)? != 12 { return Err(Error.Invalid) }
             let lo = immediate(r, F64)?

@@ -1,0 +1,193 @@
+use wasm
+use str.utf8
+
+// Earlier cm-gc encodings use an empty struct as an opaque sum. Keep
+// its canonical payload private and key it by object identity.
+struct SumValue { token: u64, ty: usize, payload: Span }
+fn gc_opaque(c: &mut Context, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, ty: usize, at: usize, kind: u8, value: wasm.Value) -> Result<wasm.Value, wasm.Error> {
+    if x.lower {
+        if r.sums.len() == 4096 { return Err(wasm.Error.Limit) }
+        var image = blank()
+        _ = reserve_image(&mut image, g.layouts[ty].size, g.layouts[ty].align)?
+        copy_value(c, g, &mut image, &x.data, ty, at, 0, 0)?
+        let span = save_image(r, &image)?
+        let obj = wasm.gc_new(vm, kind, &[])?
+        wasm.gc_pin(vm, obj)
+        r.sums.push(SumValue { token: obj.bits, ty: ty, payload: span })
+        return Ok(obj)
+    }
+    for item in r.sums {
+        if item.token == value.bits {
+            var budget = LINK_LIMIT
+            same_end_type(g, item.ty, ty, 0, &mut budget)?
+            copy_value(c, g, x, part(&r.saved, item.payload), ty, 0, at, 0)?
+            return Ok(value)
+        }
+    }
+    return Err(wasm.Error.Invalid)
+}
+
+fn push_word(bytes: &mut [u8; >..], cp: u32) {
+    bytes.push(cp as u8)
+    bytes.push((cp >> 8) as u8)
+}
+fn gc_text(c: &mut Context, vm: &mut wasm.VM, x: &mut Image, at: usize, encoding: u8, kind: u8, value: wasm.Value) -> Result<wasm.Value, wasm.Error> {
+    let compact = encoding == 2 && (kind & 127) == wasm.ARRAYREF
+    var wide = encoding == 1
+    var target = kind
+    if compact {
+        if x.lower {
+            let start = get(&x.data, at, 4)
+            let n = get(&x.data, at + 4, 4)
+            p2_check(&x.data, start, n)?
+            var chars = utf8.chars(&x.data[start..start + n])
+            while let Some(cp) = utf8.next(&mut chars) { if cp > 255 { wide = true; break } }
+            target = wasm.gc_array_type(vm, wide)?
+        } else {
+            target = wasm.gc_dynamic(vm, value)?
+            wide = wasm.gc_field(vm, target, 0)? == 0x77
+        }
+    }
+    let (form, _) = wasm.gc_shape(vm, target)?
+    if form != 0x5e || wasm.gc_field(vm, target, 0)? != if wide { 0x77 } else { 0x78 } { return Err(wasm.Error.Signature) }
+    if x.lower {
+        let start = get(&x.data, at, 4)
+        let n = get(&x.data, at + 4, 4)
+        p2_check(&x.data, start, n)?
+        p2_spend(c, n)?
+        let text = &x.data[start..start + n]
+        if !utf8.valid(text) { return Err(wasm.Error.Host) }
+        if !wide && !compact { return wasm.gc_new_numeric(vm, target, text) }
+        var units: [u8; >..] = []
+        var chars = utf8.chars(text)
+        while let Some(cp) = utf8.next(&mut chars) {
+            if !wide { units.push(cp as u8) } else if cp <= 65535 { push_word(&mut units, cp) } else {
+                push_word(&mut units, 0xd800 + ((cp - 65536) >> 10))
+                push_word(&mut units, 0xdc00 + (cp & 1023))
+            }
+        }
+        return wasm.gc_new_numeric(vm, target, &units)
+    }
+    let bytes = wasm.gc_numeric(vm, value)?
+    let start = x.data.len()
+    let mode: u8 = if wide { 1 } else if compact { 2 } else { 0 }
+    decode_text(c, mode, false, bytes, 0, if wide { bytes.len() / 2 } else { bytes.len() }, &mut x.data)?
+    if x.data.len() > MAX_IO { return Err(wasm.Error.Limit) }
+    let size = x.data.len() - start
+    put(&mut x.data, at, 4, start)
+    put(&mut x.data, at + 4, 4, size)
+    Ok(value)
+}
+
+#[recursive(max_depth = 40)]
+fn gc_value(fields: &mut [wasm.Value; >..<], c: &mut Context, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, ty: usize, at: usize, encoding: u8, kind: u8, value: wasm.Value, depth: usize) -> Result<wasm.Value, wasm.Error> {
+    if depth >= 32 { return Err(wasm.Error.Limit) }
+    p2_spend(c, 1)?
+    let s = g.shapes[ty]
+    let l = g.layouts[ty]
+    p2_check(&x.data, at, l.size)?
+    let expected = gc_kind(s.tag, depth > 0)
+    if s.tag == 0x73 { return gc_text(c, vm, x, at, encoding, kind, value) }
+    if expected == wasm.ARRAYREF || expected == wasm.STRUCTREF {
+        let (form, count) = wasm.gc_shape(vm, kind)?
+        if (form == 0x5e) != (expected == wasm.ARRAYREF) { return Err(wasm.Error.Signature) }
+        if !x.lower && !wasm.gc_is(vm, value, kind) { return Err(wasm.Error.Signature) }
+        let base = fields.len()
+        var target = kind
+        if variant(s.tag) {
+            if count == 0 { return gc_opaque(c, vm, g, r, x, ty, at, kind, value) }
+            let width = discriminant(s.end - s.start)
+            if count != 1 || wasm.gc_field(vm, kind, 0)? != if width == 1 { 0x78 } else if width == 2 { 0x77 } else { wasm.I32 } { return Err(wasm.Error.Signature) }
+            let tag = if x.lower { get(&x.data, at, width) } else { wasm.gc_get(vm, value, 0)?.bits as usize }
+            if tag >= s.end - s.start { return Err(wasm.Error.Invalid) }
+            target = wasm.gc_case(vm, kind, tag)?
+            if !x.lower && !wasm.gc_is(vm, value, target) { return Err(wasm.Error.Invalid) }
+            let child = g.parts[s.start + tag]
+            let (_, arity) = wasm.gc_shape(vm, target)?
+            if arity != if child == NONE { 1 } else { 2 } { return Err(wasm.Error.Signature) }
+            if x.lower { fields.push(wasm.i32_value(tag as i32)) } else { put(&mut x.data, at, width, tag) }
+            if child != NONE {
+                let v = if x.lower { wasm.UNIT } else { wasm.gc_get(vm, value, 1)? }
+                let field = wasm.gc_field(vm, target, 1)?
+                let payload = gc_value(fields, c, vm, g, r, x, child, at + l.offset, encoding, field, v, depth + 1)?
+                if x.lower { fields.push(payload) }
+            }
+        } else if s.tag == 0x70 {
+            let child = g.parts[s.start]
+            let item = g.layouts[child]
+            let field = wasm.gc_field(vm, kind, 0)?
+            let n = if x.lower { get(&x.data, at + 4, 4) } else { wasm.gc_len(vm, value)? }
+            if n > MAX_IO { return Err(wasm.Error.Limit) }
+            let start = if x.lower { get(&x.data, at, 4) } else { reserve_image(x, item.size * n, item.align)? }
+            if start % item.align != 0 { return Err(wasm.Error.Bounds) }
+            p2_check(&x.data, start, n * item.size)?
+            if !x.lower { put(&mut x.data, at, 4, start); put(&mut x.data, at + 4, 4, n) }
+            let tag = g.shapes[child].tag
+            if tag >= 0x75 && tag <= 0x7e {
+                p2_spend(c, item.size * n)?
+                if x.lower { return wasm.gc_new_numeric(vm, kind, &x.data[start..start + item.size * n]) }
+                let bytes = wasm.gc_numeric(vm, value)?
+                if bytes.len() != item.size * n { return Err(wasm.Error.Signature) }
+                copy(&mut x.data, start, bytes)
+                return Ok(value)
+            }
+            for i in 0..n {
+                let v = if x.lower { wasm.UNIT } else { wasm.gc_get(vm, value, i)? }
+                let elem = gc_value(fields, c, vm, g, r, x, child, start + item.size * i, encoding, field, v, depth + 1)?
+                if x.lower { fields.push(elem) }
+            }
+        } else {
+            if count != s.end - s.start { return Err(wasm.Error.Signature) }
+            var pos = at
+            for i in 0..count {
+                let child = g.parts[s.start + i]
+                pos = aligned(pos, g.layouts[child].align)
+                let v = if x.lower { wasm.UNIT } else { wasm.gc_get(vm, value, i)? }
+                let field = wasm.gc_field(vm, kind, i)?
+                let elem = gc_value(fields, c, vm, g, r, x, child, pos, encoding, field, v, depth + 1)?
+                if x.lower { fields.push(elem) }
+                pos += g.layouts[child].size
+            }
+        }
+        if x.lower {
+            let ref_value = wasm.gc_new(vm, target, &fields[base..fields.len()])?
+            while fields.len() > base { _ = fields.pop() }
+            return Ok(ref_value)
+        }
+        return Ok(value)
+    }
+    if (kind & 127) != expected { return Err(wasm.Error.Signature) }
+    var n = if x.lower { get(&x.data, at, l.size) } else { value.bits as usize }
+    if expected == wasm.EXTERNREF {
+        if !x.lower {
+            if n == 0 || n > 0x100000000 { return Err(wasm.Error.Invalid) }
+            n -= 1
+        }
+        if s.tag == 0x68 || s.tag == 0x69 { n = transfer_resource(g, r, x.scope, s.result, n, s.tag == 0x68, x.lower)? } else { n = transfer_end(g, r, x.scope, ty, n, x.lower)? }
+        if x.lower { return Ok(wasm.externref((n + 1) as u64)) }
+    }
+    if (s.tag == 0x7f && n > 1) || (s.tag == 0x6d && n >= s.end - s.start) || (s.tag == 0x74 && (n > 0x10ffff || (n >= 0xd800 && n < 0xe000))) { return Err(wasm.Error.Invalid) }
+    if s.tag == 0x6e && s.end - s.start < 32 { n &= (1 << (s.end - s.start)) - 1 }
+    if !x.lower { put(&mut x.data, at, l.size, n); return Ok(value) }
+    if s.tag == 0x7e && n >= 128 { n |= 0xffffff00 }
+    if s.tag == 0x7c && n >= 32768 { n |= 0xffff0000 }
+    Ok(wasm.Value { kind: gc_kind(s.tag, false), bits: n as u64, hi: 0 })
+}
+fn gc_convert(c: &mut Context, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, t: Link, result: bool, args: &[wasm.Value]) -> Result<(), wasm.Error> {
+    let f = if t.owner != NONE { select_func(vm, g, r, t.owner, t.name)? } else { wasm.gc_import(vm, t.resource_id as u32)? }
+    let s = g.shapes[t.ty]
+    let n = if result || t.op == 9 { 1 } else { s.end - s.start }
+    if n > wasm.MAX_PARAMS || (!x.lower && args.len() != n) { return Err(wasm.Error.Signature) }
+    var fields: [wasm.Value; >..<] = []
+    var pos: usize = 0
+    for i in 0..n {
+        let ty = if result { s.result } else if t.op == 9 { t.ty } else { g.parts[s.start + i] }
+        let kind = if result { wasm.gc_result(vm, f, 0)? } else { wasm.gc_param(vm, f, i)? }
+        let arg = if x.lower { wasm.UNIT } else { args[i] }
+        pos = aligned(pos, g.layouts[ty].align)
+        let v = gc_value(&mut fields, c, vm, g, r, x, ty, pos, t.encoding, kind, arg, 0)?
+        if x.lower { x.flat.push(v) }
+        pos += g.layouts[ty].size
+    }
+    Ok(())
+}

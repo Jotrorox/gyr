@@ -1,0 +1,21 @@
+(component
+  (core module $provider
+    (memory (export "memory") i64 1)
+    (func (export "alloc") (param i64 i64 i64 i64) (result i64) i64.const 64)
+    (func (export "echo") (param i64 i64) (result i64)
+      (i64.store (i64.const 8) (local.get 0))
+      (i64.store (i64.const 16) (local.get 1))
+      i64.const 8))
+  (core instance $i (instantiate $provider))
+  (func $echo (param "s" string) (result string)
+    (canon lift (core func $i "echo") (memory (core memory $i "memory"))
+      (realloc (core func $i "alloc")) string-encoding=utf16))
+  (core type $s (array i8))
+  (core type $ty (func (param (ref $s)) (result (ref $s))))
+  (core func $go (canon lower (func $echo) gc (core-type $ty)))
+  (core module $consumer
+    (type $s (array i8))
+    (import "f" "go" (func $go (param (ref $s)) (result (ref $s))))
+    (func (export "test") (param (ref $s)) (result (ref $s)) local.get 0 call $go))
+  (core instance $c (instantiate $consumer (with "f" (instance (export "go" (func $go))))))
+  (func (export "test") (param "s" string) (result string) (canon lift (core func $c "test") gc)))

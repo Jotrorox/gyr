@@ -4,7 +4,7 @@ const UNKNOWN: u8 = 0
 const MAX_OPS: usize = 1048576
 const MAX_CONTROLS: usize = 65536
 struct Control { initialized: usize, op: u8, pc: usize, height: usize, sig: Signature, dead: bool }
-struct Check { assigned: [bool; >..], changes: [usize; >..<], locals: [u8; >..], types: [u8; >..<], controls: [Control; >..<] }
+struct Check { hierarchy: &Hierarchy, assigned: [bool; >..], changes: [usize; >..<], locals: [u8; >..], types: [u8; >..<], controls: [Control; >..<] }
 
 fn require(c: &mut Check, t: u8) -> Result<u8, Error> {
     let block = c.controls[c.controls.len() - 1]
@@ -13,7 +13,7 @@ fn require(c: &mut Check, t: u8) -> Result<u8, Error> {
         return Err(Error.Invalid)
     }
     let got = c.types.pop().unwrap()
-    if !subtype(got, t) { return Err(Error.Invalid) }
+    if !subtype(c.hierarchy, got, t) { return Err(Error.Invalid) }
     Ok(got)
 }
 fn consume(c: &mut Check, t: u8) -> Result<(), Error> {
@@ -41,12 +41,12 @@ fn branch_types(c: &Check, depth: usize) -> &[u8] {
 // 33-bit index names a type with arbitrary parameters and results.
 fn block_type(m: &mut VM, r: &mut Reader) -> Result<Signature, Error> {
     let t = byte(r)?
-    var sig = Signature { params: [], results: [] }
+    var sig = FUNCTION_TYPE
     if t == VOID { return Ok(sig) }
     r.pos -= 1
     if (t >= V128 && t <= I32) || abstract_ref(t) || t == 0x63 || t == 0x64 { sig.results.push(value_type(m, r)?); return Ok(sig) }
     let i = leb(r, 33, true)? as usize
-    if i >= m.signatures.len() { return Err(Error.Invalid) }
+    if i >= m.signatures.len() || m.signatures[i].form != 0x60 { return Err(Error.Invalid) }
     Ok(m.signatures[i])
 }
 fn control_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), Error> {
@@ -74,7 +74,7 @@ fn control_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<
             c.types.extend(&b.sig.params)
         } else {
             // An omitted else is an identity function on the input tuple.
-            if b.op == 4 && !tuple_fits(&b.sig.params, &b.sig.results) { return Err(Error.Invalid) }
+            if b.op == 4 && !tuple_fits(c.hierarchy, &b.sig.params, &b.sig.results) { return Err(Error.Invalid) }
             if b.op != 0 {
                 if b.op == 5 { m.ops[m.ops[b.pc].target].target = m.ops.len() } else { m.ops[b.pc].target = m.ops.len() }
             }
@@ -144,17 +144,22 @@ fn memory_op(m: &VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), E
         if sub == 9 { return Ok(()) }
         op.mem = checked_index(r, m.layout.count)?
         if sub == 10 { op.arg = checked_index(r, m.layout.count)? as u64 }
-        consume(c, I32)?
-        consume(c, I32)?
-        consume(c, I32)?
+        let dst = m.layout.regions[op.mem].addr
+        let src = if sub == 10 { m.layout.regions[op.arg as usize].addr } else { I32 }
+        // Segments use i32. Mixed-width copies use the narrower count.
+        let length = if sub == 11 || (sub == 10 && src == I64) { dst } else { I32 }
+        consume(c, length)?
+        consume(c, src)?
+        consume(c, dst)?
     } else if code >= 0x3f {
         op.mem = checked_index(r, m.layout.count)?
-        if code == 0x40 { consume(c, I32)? }
-        produce(c, I32)
+        let addr = m.layout.regions[op.mem].addr
+        if code == 0x40 { consume(c, addr)? }
+        produce(c, addr)
     } else {
         memarg(m, r, op, mem_align(code), false)?
         if code >= 0x36 { consume(c, mem_type(code))? }
-        consume(c, I32)?
+        consume(c, m.layout.regions[op.mem].addr)?
         if code < 0x36 { produce(c, mem_type(code)) }
     }
     Ok(())
@@ -184,7 +189,8 @@ fn numeric_op(c: &mut Check, code: u8) -> Result<(), Error> {
 }
 fn compile(m: &mut VM, r: &mut Reader, f: usize) -> Result<(), Error> {
     let sig = m.signatures[m.funcs[f].sig]
-    var c = Check { assigned: [], changes: [], locals: [], types: [], controls: [] }
+    if sig.form != 0x60 { return Err(Error.Invalid) }
+    var c = Check { hierarchy: &m.hierarchy, assigned: [], changes: [], locals: [], types: [], controls: [] }
     c.locals.extend(&sig.params)
     let groups = count(r, 65536)?
     for _i in 0..groups {
@@ -241,6 +247,8 @@ fn compile(m: &mut VM, r: &mut Reader, f: usize) -> Result<(), Error> {
             let kind = I32 - (code - 0x41)
             op.arg = immediate(r, kind)?
             produce(&mut c, kind)
+        } else if code == 0xfb {
+            gc_op(m, &mut c, r, &mut op)?
         } else if code == 0xfd {
             simd_op(m, &mut c, r, &mut op)?
         } else if code == 0xfe {
@@ -249,6 +257,7 @@ fn compile(m: &mut VM, r: &mut Reader, f: usize) -> Result<(), Error> {
             numeric_op(&mut c, code)?
         } else { return Err(Error.Unsupported) }
         if c.types.len() > MAX_LIMITS.stack { return Err(Error.Limit) }
+        if sig.is_shared { check_shared(m, op)? }
         m.ops.push(op)
     }
     if r.pos != r.data.len() { return Err(Error.Invalid) }

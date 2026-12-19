@@ -1,0 +1,65 @@
+// Canonical adapters need the concrete type behind each wire, including
+// the element type of an array with no elements to inspect.
+pub fn gc_wire(m: &VM, wire: usize, first: usize) -> Option<usize> {
+    for f in first..m.funcs.len() {
+        if is_host(m, f) && m.funcs[f].id as usize == wire { return Some(f) }
+    }
+    None
+}
+pub fn gc_arity(m: &VM, f: usize) -> Result<(usize, usize), Error> {
+    if f >= m.funcs.len() { return Err(Error.Signature) }
+    let sig = m.signatures[m.funcs[f].sig]
+    Ok((sig.params.len(), sig.results.len()))
+}
+
+// For flat numeric arrays the canonical little-endian image is already
+// the VM's storage representation. Never expose reference payloads here.
+fn numeric_width(m: &VM, kind: u8) -> Result<usize, Error> {
+    let sig = m.signatures[gc_signature(m, kind)?]
+    if sig.form != ARRAY_TYPE || is_ref(sig.params[0]) { return Err(Error.Signature) }
+    Ok(field_width(sig.params[0]))
+}
+pub fn gc_new_numeric(m: &mut VM, kind: u8, bytes: &[u8]) -> Result<Value, Error> {
+    let width = numeric_width(m, kind)?
+    if bytes.len() % width != 0 { return Err(Error.Signature) }
+    let id = reserve_object(m, kind, bytes.len() / width, true)?
+    let start = m.heap.objects[id].start
+    for i, b in bytes { m.data[start + i] = b }
+    Ok(Value { kind: kind, bits: object_token(m, id), hi: 0 })
+}
+pub fn gc_numeric(m: &VM, value: Value) -> Result<&[u8], Error> {
+    let obj = m.heap.objects[host_object(m, value)?]
+    let width = numeric_width(m, obj.kind)?
+    Ok(&m.data[obj.start..obj.start + obj.count * width])
+}
+
+// A lower's explicit core type and the importing function must agree
+// on recursive group identity, nullability, mutability and subtyping.
+// Reuse the core reader and the linker's cross-store type comparison.
+pub fn gc_match(m: &VM, f: usize, binary: &[u8], groups: &[usize]) -> Result<(), Error> {
+    if groups.len() == 0 || f >= m.funcs.len() { return Err(Error.Signature) }
+    var declarations = create()
+    let last = groups.len() - 1
+    while declarations.signatures.len() <= last {
+        let i = declarations.signatures.len()
+        let at = groups[i]
+        if at == 0 {
+            // A component module type occupies an index but cannot be
+            // referenced as a heap type.
+            declarations.signatures.push(Signature { form: 0x50, ..FUNCTION_TYPE })
+            continue
+        }
+        if at >= binary.len() { return Err(Error.Invalid) }
+        var reader = Reader { data: binary, pos: at }
+        type_group(&mut declarations, &mut reader)?
+        if declarations.signatures.len() == i { return Err(Error.Invalid) }
+    }
+    let imports = view(m)
+    var actual = last
+    while !same_heap(&declarations, actual, &imports, m.funcs[f].sig) {
+        let parent = declarations.signatures[actual].parent
+        if parent == 0 { return Err(Error.Signature) }
+        actual = declarations.ref_types[heap_index(parent)]
+    }
+    Ok(())
+}

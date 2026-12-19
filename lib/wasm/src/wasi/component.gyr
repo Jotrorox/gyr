@@ -81,12 +81,12 @@ fn p2_iface(name: &[u8]) -> Result<&[u8], wasm.Error> {
 // Runtime indices always point into the flattened plan. A local index in
 // a binary must first be resolved in its lexical scope and sort.
 struct Link {
-    op: u8, is_async: bool, callback_id: usize,
+    op: u8, is_async: bool, wide: bool, gc: bool, core_sig: usize, core_map: usize, callback_id: usize,
     name: Span, iface: Span, owner: usize, encoding: u8, alloc: Span, mem: Span, post: Span, drop: bool,
     lift: usize, ty: usize, mem_owner: usize, alloc_owner: usize, post_owner: usize,
     resource: u8, resource_id: usize, scope: usize,
 }
-const UNBOUND_LINK: Link = Link { op: 0, is_async: false, callback_id: NONE, name: EMPTY, iface: EMPTY, owner: NONE, encoding: 0, alloc: EMPTY, mem: EMPTY, post: EMPTY, drop: false,
+const UNBOUND_LINK: Link = Link { op: 0, is_async: false, wide: false, gc: false, core_sig: NONE, core_map: NONE, callback_id: NONE, name: EMPTY, iface: EMPTY, owner: NONE, encoding: 0, alloc: EMPTY, mem: EMPTY, post: EMPTY, drop: false,
     lift: NONE, ty: NONE, mem_owner: NONE, alloc_owner: NONE, post_owner: NONE, resource: 0, resource_id: NONE, scope: NONE }
 struct Instance { module: usize, start: usize, end: usize }
 struct Named { name: Span, index: usize, kind: u8 }
@@ -97,7 +97,7 @@ struct Definition { source: Span, parent: usize, contract: usize }
 struct Interface { head: usize, wasi: Span, count: usize }
 struct Member { item: Named, next: usize }
 struct Scope { parent: usize, heads: [usize; 19], inputs: usize, outputs: usize, imported: usize, started: bool, imports: usize }
-struct Mapping { depth: usize, jumps: [usize; 15], index: usize, consumed: bool }
+struct Mapping { group: usize, origin: usize, depth: usize, jumps: [usize; 15], index: usize, consumed: bool }
 struct Plan {
     modules: [Span; >..], instances: [Instance; >..], fields: [Named; >..],
     funcs: [Link; >..], memories: [Link; >..], tables: [Link; >..], globals: [Link; >..],
@@ -151,7 +151,7 @@ fn new_scope(g: &mut Plan, parent: usize, inputs: usize) -> usize {
 fn declare(g: &mut Plan, scope: usize, k: u8, index: usize) -> Result<(), wasm.Error> {
     if g.maps.len() >= LINK_LIMIT { return Err(wasm.Error.Limit) }
     let head = g.scopes[scope].heads[k as usize]
-    var m = Mapping { depth: 0, jumps: [0; 15], index: index, consumed: false }
+    var m = Mapping { group: 0, origin: g.maps.len(), depth: 0, jumps: [0; 15], index: index, consumed: false }
     if head != 0 {
         m.depth = g.maps[head - 1].depth + 1
         m.jumps[0] = head
@@ -213,14 +213,6 @@ fn export_link(g: &Plan, b: &[u8], iface: usize, name: &[u8]) -> Result<Link, wa
     }
     Err(wasm.Error.MissingExport)
 }
-fn export_instance(g: &Plan, b: &[u8], iface: usize, name: &[u8]) -> Result<usize, wasm.Error> {
-    if name.len() == 0 && iface < g.interfaces.len() { return Ok(iface) }
-    if let Some(item) = member(g, b, iface, name) {
-        if item.kind != C_INSTANCE { return Err(wasm.Error.Signature) }
-        return Ok(item.index)
-    }
-    Err(wasm.Error.MissingExport)
-}
 fn provision(g: &mut Plan, name: Span, iface: usize) -> Result<(), wasm.Error> {
     if iface >= g.interfaces.len() { return Err(wasm.Error.State) }
     if g.provisions.len() >= LINK_LIMIT { return Err(wasm.Error.Limit) }
@@ -265,10 +257,11 @@ fn core_export(g: &Plan, b: &[u8], owner: usize, name: &[u8], kind: u8) -> Resul
         for _ in 0..n {
             let field = symbol(&mut q)?
             let sort = octet(&mut q)?
-            _ = number(&mut q)?
+            let index = number(&mut q)?
             if str.eq(name, part(b, field)) {
                 if sort != kind { return Err(wasm.Error.Signature) }
-                return Ok(Link { owner: owner, name: field, ..UNBOUND_LINK })
+                let wide = kind == 2 && memory_width(b, src, index)?
+                return Ok(Link { owner: owner, name: field, wide: wide, ..UNBOUND_LINK })
             }
         }
         break

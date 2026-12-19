@@ -1,0 +1,59 @@
+use str
+use wasm
+use wasm.wasi
+
+// Fixtures are built with wasm-tools parse followed by wasm-tools strip -a.
+const NESTED: [u8] = comptime io.read_bytes("nested.wasm")
+const MIXED: [u8] = comptime io.read_bytes("mixed.wasm")
+const HOST: [u8] = comptime io.read_bytes("host.wasm")
+
+fn invoke(binary: &[u8], name: &[u8], args: &[u8], expected: &[u8]) -> Result<(), wasm.Error> {
+    var c = wasi.create()
+    wasi.arg(&mut c, "cmd").unwrap()
+    wasi.arg(&mut c, "🍏").unwrap()
+    var out: [u8; >..] = []
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, binary, &wasm.DEFAULT_LIMITS, &deps, "", name, args, &mut out)?
+    assert(str.eq(&out, expected))
+    Ok(())
+}
+
+#[test]
+fn memory64_nested_strings() {
+    // The host uses 12-byte option records. The guest uses 24-byte records
+    // and a 64-bit length with the compact UTF-16 flag in its high bit.
+    var names: [u8; >..] = []
+    names.extend("\x08\0\0\0\x03\0\0\0")
+    names.extend("\x01\0\0\0\x2c\0\0\0\x02\0\0\0")
+    names.extend("\0\0\0\0\0\0\0\0\0\0\0\0")
+    names.extend("\x01\0\0\0\x2e\0\0\0\x04\0\0\0")
+    names.extend("é🍏")
+    invoke(&NESTED, "names", &names, &names).unwrap()
+}
+
+#[test]
+fn memory64_mixed_lowerings() {
+    let image = "\x08\0\0\0\x07\0\0\0A🍏é"
+    invoke(&MIXED, "invoke", image, image).unwrap()
+    invoke(&MIXED, "reverse", image, image).unwrap()
+}
+
+#[test]
+fn memory64_preview2_environment() {
+    let args = "\x08\0\0\0\x02\0\0\0\x18\0\0\0\x03\0\0\0\x1b\0\0\0\x04\0\0\0cmd🍏"
+    invoke(&HOST, "get", "", args).unwrap()
+}
+
+#[test]
+fn memory64_high_pointer_bounds() {
+    assert(invoke(&NESTED, "bad-pointer", "", "") == Err(wasm.Error.Bounds))
+    assert(invoke(&NESTED, "bad-string", "", "") == Err(wasm.Error.Bounds))
+    assert(invoke(&HOST, "bad", "", "") == Err(wasm.Error.Bounds))
+}
+
+const ASYNC: [u8] = comptime io.read_bytes("async.wasm")
+#[test]
+fn memory64_async_stream_and_error_context() {
+    invoke(&ASYNC, "run", "", "\x08\0\0\0\x03\0\0\0abc").unwrap()
+    assert(invoke(&ASYNC, "bad", "", "") == Err(wasm.Error.Bounds))
+}

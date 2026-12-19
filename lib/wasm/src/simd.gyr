@@ -122,7 +122,7 @@ fn simd_op(m: &VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), Err
             op.hi = at as u64
         }
         if vec_store(code) || vec_lane_memory(code) { consume(c, V128)? }
-        consume(c, I32)?
+        consume(c, m.layout.regions[op.mem].addr)?
         if !vec_store(code) { produce(c, V128) }
         return Ok(())
     }
@@ -168,7 +168,7 @@ fn vec_access(m: &mut VM, op: Op) -> Result<(), Error> {
     let size = vec_mem_size(code)
     let at = op.hi as usize
     var v = if vec_store(code) || vec_lane_memory(code) { pop_slot(m) } else { ZERO_VECTOR }
-    let pos = (pop(m) + op.arg) as usize
+    let pos = effective_address(pop(m), op.arg)?
     let mem = linear_at(m, op.mem)
     check_range(mem.len(), pos, size)?
     if vec_store(code) {

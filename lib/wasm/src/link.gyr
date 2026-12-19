@@ -6,7 +6,7 @@ use hal.host
 pub const MAX_INSTANCES: usize = 1024
 pub struct Link { pub module: &[u8], pub name: &[u8], pub instance: usize, pub field: &[u8] }
 struct Namespace { start: usize, end: usize }
-struct Grant { module: Segment, name: Segment, kind: u8, index: usize, value: Value, writable: bool }
+struct Grant { is_shared: bool, module: Segment, name: Segment, kind: u8, index: usize, value: Value, writable: bool }
 
 // Real code ends below MAX_OPS. These sentinels only exist in decoded
 // instructions and cannot be supplied by a guest binary.
@@ -71,10 +71,11 @@ fn stage_link(dst: &LinkView, ns: Namespace, src: &mut VM, link: &Link) -> Resul
         if !str.eq(&e.name, link.field) { continue }
         let a = table_name(src, link.module)
         let b = table_name(src, link.name)
-        var g = Grant { module: a, name: b, kind: e.kind, index: e.index, value: UNIT, writable: false }
+        var g = Grant { is_shared: false, module: a, name: b, kind: e.kind, index: e.index, value: UNIT, writable: false }
         if e.kind == 1 { stage_table(dst, src, link, e.index)? } else if e.kind == 2 { stage_memory(dst, src, link, e.index)? } else if e.kind == 3 {
             let global = dst.globals[e.index]
             g.value = if global.binding == 0 { global.value } else { dst.entries[global.binding - 1].value }
+            g.is_shared = global.is_shared
             g.writable = global.writable
         }
         src.grants.push(g)
@@ -110,7 +111,7 @@ pub fn instantiate_deferred(m: &mut VM, binary: &[u8], limits: &Limits, links: &
     for item in imports { if find_grant(&src, item.module, item.name).is_some() { return Err(Error.Signature) } }
     prepare(&mut src, binary, limits, &bindings)?
     let first = m.exports.len()
-    var map = Relocation { source: src.ref_owner, owner: m.ref_owner, previous: m.funcs.len(), joining: false,
+    var map = Relocation { source: src.ref_owner, owner: m.ref_owner, objects: m.heap.objects.len(), previous: m.funcs.len(), joining: false,
         funcs: [], globals: [], tables: [], memories: [], elems: m.elems.len(), kinds: [0; 128], added: [] }
     plan_relocation(&view(m), &mut src, &mut map)?
     let start = relocate(m, &view(&src), &mut map)?
@@ -138,6 +139,7 @@ pub fn instantiate(m: &mut VM, binary: &[u8], limits: &Limits, links: &[Link], i
 // Only one side of the transaction mutates growable arrays at a time.
 // Borrow a read-only view of its counterpart. No view outlives that step.
 struct LinkView {
+    hierarchy: &Hierarchy, objects: &[Object], heap_bytes: usize,
     signatures: &[Signature],
     funcs: &[Function],
     globals: &[Global], entries: &[GlobalEntry],
@@ -157,6 +159,7 @@ struct LinkView {
 }
 fn view(m: &VM) -> LinkView {
     LinkView {
+        hierarchy: &m.hierarchy, objects: &m.heap.objects, heap_bytes: m.heap.bytes,
         signatures: &m.signatures,
         funcs: &m.funcs,
         globals: &m.globals, entries: &m.global_entries,

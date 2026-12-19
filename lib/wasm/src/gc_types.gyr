@@ -1,0 +1,125 @@
+// Composite types reuse the store's structural signature index space.
+// For structs and arrays params holds storage types, results the mutability
+// byte for each field. Packed storage expands to i32 on the operand stack.
+const STRUCT_TYPE: u8 = 0x5f
+const ARRAY_TYPE: u8 = 0x5e
+const PACK8: u8 = 0x78
+const PACK16: u8 = 0x77
+
+fn function_type(m: &VM, r: &mut Reader) -> Result<usize, Error> {
+    let i = checked_index(r, m.signatures.len())?
+    if m.signatures[i].form != 0x60 { return Err(Error.Invalid) }
+    Ok(i)
+}
+fn record_type(m: &mut VM, i: usize) {
+    let n = m.ref_types[i]
+    if n >= m.signatures.len() { return }
+    let sig = m.signatures[n]
+    let h = heap_code(i) as usize
+    m.hierarchy.family[h] = if sig.form == STRUCT_TYPE { STRUCTREF } else if sig.form == ARRAY_TYPE { ARRAYREF } else if sig.is_shared { SHARED_FUNCREF } else { FUNCREF }
+    if sig.is_shared && sig.form != 0x60 { m.hierarchy.family[h] -= 8 }
+    m.hierarchy.parent[h] = sig.parent
+}
+fn read_composite(m: &mut VM, r: &mut Reader) -> Result<(), Error> {
+    var sig = FUNCTION_TYPE
+    var tag = byte(r)?
+    if tag == 0x4f || tag == 0x50 {
+        sig.sealed = tag == 0x4f
+        let n = index(r)?
+        if n > 1 { return Err(Error.Invalid) }
+        if n == 1 {
+            let i = checked_index(r, m.signatures.len())?
+            if m.signatures[i].sealed { return Err(Error.Invalid) }
+            sig.parent = ref_type(m, i)?
+        }
+        tag = byte(r)?
+    }
+    if tag == 0x65 { sig.is_shared = true; tag = byte(r)? }
+    sig.form = tag
+    if tag == 0x60 {
+        let params = count(r, MAX_PARAMS)?
+        for _ in 0..params { sig.params.push(value_type(m, r)?) }
+        let results = count(r, MAX_RESULTS)?
+        for _ in 0..results { sig.results.push(value_type(m, r)?) }
+    } else if tag == STRUCT_TYPE || tag == ARRAY_TYPE {
+        let fields = if tag == STRUCT_TYPE { count(r, MAX_PARAMS)? } else { 1 }
+        for _ in 0..fields {
+            var t = byte(r)?
+            if t != PACK8 && t != PACK16 { r.pos -= 1; t = value_type(m, r)? }
+            let flags = byte(r)?
+            if flags > 1 { return Err(Error.Invalid) }
+            sig.params.push(t)
+            sig.results.push(flags)
+        }
+    } else { return Err(Error.Unsupported) }
+    m.signatures.push(sig)
+    Ok(())
+}
+fn validate_composite(m: &VM, i: usize) -> Result<(), Error> {
+    let s = m.signatures[i]
+    if s.parent == 0 { return Ok(()) }
+    let p = m.signatures[m.ref_types[heap_index(s.parent)]]
+    if p.form != s.form || p.is_shared != s.is_shared { return Err(Error.Invalid) }
+    if p.form == 0x60 {
+        if !tuple_fits(&m.hierarchy, &p.params, &s.params) || !tuple_fits(&m.hierarchy, &s.results, &p.results) { return Err(Error.Invalid) }
+    } else {
+        if p.params.len() > s.params.len() { return Err(Error.Invalid) }
+        for j, t in p.params {
+            if s.results[j] != p.results[j] || (p.results[j] == 1 && s.params[j] != t) || !subtype(&m.hierarchy, s.params[j], t) { return Err(Error.Invalid) }
+        }
+    }
+    Ok(())
+}
+fn gc_signature(m: &VM, kind: u8) -> Result<usize, Error> {
+    let h = kind & 127
+    if !is_ref(h) || abstract_ref(h) { return Err(Error.Signature) }
+    let i = heap_index(h)
+    if i >= m.ref_types.len() { return Err(Error.Signature) }
+    let n = m.ref_types[i]
+    if n >= m.signatures.len() || m.signatures[n].form == 0x60 { return Err(Error.Signature) }
+    Ok(n)
+}
+pub fn gc_shape(m: &VM, kind: u8) -> Result<(u8, usize), Error> {
+    let sig = m.signatures[gc_signature(m, kind)?]
+    Ok((sig.form, sig.params.len()))
+}
+pub fn gc_field(m: &VM, kind: u8, index: usize) -> Result<u8, Error> {
+    let sig = m.signatures[gc_signature(m, kind)?]
+    if index >= sig.params.len() { return Err(Error.Bounds) }
+    Ok(sig.params[index])
+}
+pub fn gc_import(m: &VM, wire: u32) -> Result<usize, Error> {
+    if m.awaiting == 0 || m.awaiting > m.funcs.len() || !m.suspend || m.funcs[m.awaiting - 1].id != wire { return Err(Error.State) }
+    Ok(m.awaiting - 1)
+}
+pub fn gc_param(m: &VM, f: usize, index: usize) -> Result<u8, Error> {
+    if f >= m.funcs.len() { return Err(Error.Signature) }
+    let sig = m.signatures[m.funcs[f].sig]
+    if index >= sig.params.len() { return Err(Error.Signature) }
+    Ok(sig.params[index])
+}
+pub fn gc_result(m: &VM, f: usize, index: usize) -> Result<u8, Error> {
+    if f >= m.funcs.len() { return Err(Error.Signature) }
+    let sig = m.signatures[m.funcs[f].sig]
+    if index >= sig.results.len() { return Err(Error.Signature) }
+    Ok(sig.results[index])
+}
+pub fn gc_case(m: &mut VM, kind: u8, index: usize) -> Result<u8, Error> {
+    let n = gc_signature(m, kind)?
+    if m.signatures[n].form != STRUCT_TYPE || index >= m.signatures.len() - n - 1 { return Err(Error.Signature) }
+    let i = n + 1 + index
+    if m.signatures[i].form != STRUCT_TYPE || m.signatures[i].parent != (kind & 127) { return Err(Error.Signature) }
+    Ok(ref_type(m, i)? | NONNULL)
+}
+pub fn gc_is(m: &VM, v: Value, kind: u8) -> bool { is_ref(kind) && gc_fits(m, v, kind) }
+pub fn gc_array_type(m: &mut VM, wide: bool) -> Result<u8, Error> {
+    for i, s in m.signatures {
+        if s.form == ARRAY_TYPE && !s.is_shared && s.params[0] == (if wide { PACK16 } else { PACK8 }) {
+            return Ok(ref_type(m, i)? | NONNULL)
+        }
+    }
+    Err(Error.Signature)
+}
+pub fn gc_dynamic(m: &VM, v: Value) -> Result<u8, Error> {
+    Ok(m.heap.objects[host_object(m, v)?].kind | NONNULL)
+}

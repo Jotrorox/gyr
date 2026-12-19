@@ -59,13 +59,17 @@ pub struct Callback {
     pub results: [Value; ..MAX_RESULTS],
     pub memory: &mut mapped [u8],
 }
-struct Signature { params: [u8; ..MAX_PARAMS], results: [u8; ..MAX_RESULTS] }
+struct Signature {
+    group_offset: usize, group_pos: usize, group_size: usize, form: u8, parent: u8, sealed: bool, is_shared: bool,
+    params: [u8; ..MAX_PARAMS], results: [u8; ..MAX_RESULTS],
+}
+const FUNCTION_TYPE: Signature = Signature { group_offset: 0, group_pos: 0, group_size: 1, form: 0x60, parent: 0, sealed: true, is_shared: false, params: [], results: [] }
 // Validation fixes each slot's type. Vector lanes occupy the low bits first.
 struct Slot { bits: u64, hi: u64 }
-fn typed(v: Slot, t: u8) -> Value { Value { kind: ref_kind(t), bits: v.bits, hi: v.hi } }
+fn typed(m: &VM, v: Slot, t: u8) -> Value { Value { kind: exposed_type(m, t), bits: v.bits, hi: v.hi } }
 fn slot(v: Value) -> Slot { Slot { bits: v.bits, hi: v.hi } }
 struct Function { declared: bool, sig: usize, pc: usize, end: usize, locals: usize, id: u32 }
-struct Global { value: Value, writable: bool, binding: usize }
+struct Global { is_shared: bool, value: Value, writable: bool, binding: usize }
 struct Export { name: [u8; ..256], kind: u8, index: usize }
 struct Op { code: u8, mem: usize, arg: u64, hi: u64, target: usize }
 struct Frame { base: usize, label: usize, pc: usize, results: usize }
@@ -87,10 +91,10 @@ pub struct VM {
     linking: bool, grants: [Grant; >..], link_memories: [usize; ..MAX_MEMORIES],
     imports: usize, expanded_locals: usize,
     start: Option<usize>,
-    shared_memory: bool, team: usize, allow_shared_import: bool,
+    preempt: Preemption, shared_memory: bool, team: usize, allow_shared_import: bool,
     layout: Layout, memory: [u8; >..], memory_bindings: [MemoryBinding; ..MAX_MEMORIES],
     team_main: bool, env_slot: usize,
-    pending_types: usize, ref_owner: u64, ref_types: [usize; ..REF_TYPES],
+    heap: Heap, hierarchy: Hierarchy, pending_types: usize, ref_owner: u64, ref_types: [usize; ..REF_TYPES],
     tables: [Table; ..MAX_TABLES], table: [usize; >..],
     elems: [Elem; >..], elem_data: [usize; >..], table_imports: [TableGrant; ..MAX_TABLES],
     data_count: usize, data: [u8; >..], segments: [DataSegment; >..],
@@ -105,8 +109,8 @@ pub fn create() -> VM {
         instances: [], selected: 0, linking: false, grants: [], link_memories: [],
         suspend: false, awaiting: 0, resume_pc: 0,
         signatures: [], funcs: [], globals: [], global_entries: [], globals_active: false, shared_globals: false, global_identity: 0, exports: [], imports: 0, expanded_locals: 0, start: None,
-        shared_memory: false, team: 0, allow_shared_import: false,
-        layout: EMPTY_LAYOUT, memory: [], memory_bindings: [], team_main: false, env_slot: MAX_MEMORIES, pending_types: 0, ref_owner: 0, ref_types: [], tables: [], table: [], elems: [], elem_data: [], table_imports: [],
+        preempt: NO_PREEMPTION, shared_memory: false, team: 0, allow_shared_import: false,
+        layout: EMPTY_LAYOUT, memory: [], memory_bindings: [], team_main: false, env_slot: MAX_MEMORIES, heap: Heap { objects: [], bytes: 0, next_free: 0 }, hierarchy: EMPTY_HIERARCHY, pending_types: 0, ref_owner: 0, ref_types: [], tables: [], table: [], elems: [], elem_data: [], table_imports: [],
         data_count: 0, data: [], segments: [],
         ops: [], branches: [], fuel: 0, frames: [], labels: [], values: [] }
 }
@@ -200,7 +204,7 @@ pub fn global(m: &VM, name: &[u8]) -> Result<Value, Error> {
     let i = lookup(m, name, 3)?
     if m.globals[i].binding != 0 && !m.globals_active { return Err(Error.State) }
     let v = global_value(m, i)
-    Ok(Value { kind: ref_kind(v.kind), bits: v.bits, hi: v.hi })
+    Ok(Value { kind: exposed_type(m, v.kind), bits: v.bits, hi: v.hi })
 }
 
 // Set a mutable exported global of the same type.

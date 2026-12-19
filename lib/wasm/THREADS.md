@@ -3,7 +3,8 @@
 The interpreter runs guest functions on native Gyr workers on macOS, Linux
 and Windows. It implements the [WebAssembly threads instructions](https://github.com/WebAssembly/threads/blob/main/proposals/threads/Overview.md)
 and the [legacy WASI Preview 1 thread-spawn ABI](https://github.com/WebAssembly/wasi-threads/blob/main/README.md).
-The component model's shared-everything threads proposal is outside this API.
+[Component workers](#component-workers) run on the component scheduler
+and share one store.
 
 ## Launch from Gyr
 
@@ -103,3 +104,54 @@ execution costs independently. The linear memory limit applies once to
 the group.
 
 Run the tests with `build/gyr test --locked lib/wasm/test_threads/tests`.
+
+## Component workers
+
+The [component fixture](test_spawn/tests/spawn.wat) starts workers by
+reference and by table index. Both run in the calling component store
+and receive an i32 argument. This follows the shared-everything
+instructions encoded by `wasm-tools` 1.263.0.
+
+```wat
+(core type $start (shared (func (param i32))))
+(core func $direct (canon thread.spawn-ref $start))
+(core func $indexed (canon thread.spawn-indirect $start (core table $s "t")))
+(core func $count (canon thread.available_parallelism))
+```
+
+The core module imports each intrinsic as a shared function. Direct
+spawning accepts a nullable reference of the declared worker type.
+Indirect spawning reads a live slot from a shared 32-bit table of
+`(ref null (shared func))`. The table may be exported by another
+instance. The [linked fixture](test_spawn/tests/linked.wat) obtains
+its worker from a typed global exported by a separate instance. A
+null reference, out-of-range slot or signature mismatch
+traps. Both forms return a positive worker ID and immediately make the
+new worker runnable. Workers can spawn other workers. Traps propagate
+to the enclosing component call.
+
+The scheduler executes one guest at a time on the host's calling
+thread, so `thread.available_parallelism` reports 1. While workers are
+live, the interpreter can switch jobs after 256 core instructions.
+Each worker has a separate operand stack, locals and control frames.
+Shared memories, tables, globals and GC objects retain their identities
+across a switch. Both sequentially consistent and acquire-release
+atomics complete in one interpreter instruction. The [object fixture](test_spawn/tests/objects.wat)
+exercises shared struct and array fields, table exchange, global
+compare-exchange and shared i31 values.
+
+An atomic wait parks only the waiting guest. Notification uses the
+memory identity and byte address. If every guest is blocked, the
+scheduler can sleep until the next finite deadline. An indefinite
+wait with no possible progress returns `Error.WaitLimit`. The
+[component scheduler limits](ASYNC.md#bounds-and-verification) apply
+to the entire invocation, including its fuel and 64 active jobs.
+
+For a standalone core module, `bind_shared_table` and
+`bind_shared_table64` supply 32-bit and 64-bit shared table imports.
+Use `SHARED_FUNCREF` with initially null slots, or `SHARED_EXTERNREF`
+with shared external tokens. The [import fixture](test_spawn/tests/imports.wat)
+also imports a mutable global supplied by [`define_shared_global`](GLOBALS.md).
+
+Run the shared-everything tests with
+`build/gyr test --locked --until 60s lib/wasm/test_spawn/tests`.

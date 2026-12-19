@@ -1,0 +1,126 @@
+// Validation resolves type indices to store-local heap codes. Keep the
+// static type in the instruction so linking can relocate it independently
+// of the signature index space.
+fn gc_top(m: &VM, t: u8) -> u8 {
+    let k = ref_category(m, t)
+    if k >= ARRAYREF && k <= ANYREF { return ANYREF }
+    if k >= ARRAYREF - 8 && k <= ANYREF - 8 { return ANYREF - 8 }
+    k
+}
+fn cast_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), Error> {
+    let sub = op.target
+    if sub <= 23 {
+        let dst = heap_type(m, r)? | (if sub % 2 == 0 { NONNULL } else { 0 })
+        op.arg = dst as u64
+        consume(c, gc_top(m, dst))?
+        produce(c, if sub <= 21 { I32 } else { dst })
+    } else {
+        let flags = byte(r)?
+        if flags > 3 { return Err(Error.Invalid) }
+        op.target = checked_index(r, c.controls.len())?
+        let src = heap_type(m, r)? | (if flags & 1 == 0 { NONNULL } else { 0 })
+        let dst = heap_type(m, r)? | (if flags & 2 == 0 { NONNULL } else { 0 })
+        if !subtype(&m.hierarchy, dst, src) || branch_types(c, op.target).len() == 0 { return Err(Error.Invalid) }
+        let other = if nullable(dst) { src | NONNULL } else { src }
+        consume(c, src)?
+        produce(c, if sub == 24 { dst } else { other })
+        let dest = c.controls[c.controls.len() - op.target - 1]
+        let labels = if dest.op == 3 { dest.sig.params } else { dest.sig.results }
+        consume_all(c, &labels)?
+        c.types.extend(&labels[0..labels.len() - 1])
+        produce(c, if sub == 24 { other } else { dst })
+        op.code = if sub == 24 { 0xe7 } else { 0xe8 }
+        op.arg = dst as u64
+    }
+    Ok(())
+}
+fn gc_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), Error> {
+    let sub = index(r)?
+    op.target = sub
+    if sub == 15 || sub == 29 || sub == 30 {
+        let t = require(c, UNKNOWN)?
+        let expected = if sub == 15 { ARRAYREF } else { I31REF }
+        if !subtype(c.hierarchy, t, expected) && !subtype(c.hierarchy, t, expected - 8) { return Err(Error.Invalid) }
+        produce(c, I32)
+        return Ok(())
+    }
+    if sub >= 20 && sub <= 25 { return cast_op(m, c, r, op) }
+    if sub == 26 || sub == 27 {
+        let t = require(c, if sub == 26 { EXTERNREF } else { ANYREF })?
+        produce(c, (if sub == 26 { ANYREF } else { EXTERNREF }) | (if t == UNKNOWN { NONNULL } else { t & NONNULL }))
+        return Ok(())
+    }
+    if sub == 28 { consume(c, I32)?; produce(c, I31REF | NONNULL); return Ok(()) }
+    if sub >= 20 { return Err(Error.Unsupported) }
+    let i = checked_index(r, m.signatures.len())?
+    let s = m.signatures[i]
+    if s.form != (if sub < 6 { STRUCT_TYPE } else { ARRAY_TYPE }) { return Err(Error.Invalid) }
+    let kind = ref_type(m, i)?
+    op.arg = kind as u64
+    if sub == 0 || sub == 1 || sub == 7 {
+        for j in (0..s.params.len()).rev() {
+            if sub == 0 { consume(c, unpacked(s.params[j]))? } else if !nullable(s.params[j]) { return Err(Error.Invalid) }
+        }
+        if sub == 7 { consume(c, I32)? }
+        produce(c, kind | NONNULL)
+        return Ok(())
+    }
+    let field = if sub < 6 { checked_index(r, s.params.len())? } else { 0 }
+    let t = s.params[field]
+    op.hi = field as u64
+    if sub == 5 || sub == 14 || sub >= 16 { if s.results[field] == 0 { return Err(Error.Invalid) } }
+    if sub <= 5 || (sub >= 11 && sub <= 14) {
+        let get = if sub < 6 { sub - 2 } else { sub - 11 }
+        if get == 3 { consume(c, unpacked(t))? } else if (get != 0) != (t == PACK8 || t == PACK16) { return Err(Error.Invalid) }
+        if sub >= 11 { consume(c, I32)? }
+        consume(c, kind)?
+        if get != 3 { produce(c, unpacked(t)) }
+    } else if sub == 6 { consume(c, I32)?; consume(c, unpacked(t))? } else if sub == 8 {
+        let n = count(r, MAX_LIMITS.stack)?
+        op.hi = n as u64
+        for _ in 0..n { consume(c, unpacked(t))? }
+    } else {
+        consume(c, I32)?
+        if sub == 16 { consume(c, unpacked(t))? } else {
+            consume(c, I32)?
+            if sub == 17 {
+                let j = checked_index(r, m.signatures.len())?
+                let src = m.signatures[j]
+                if src.form != ARRAY_TYPE || !subtype(&m.hierarchy, src.params[0], t) { return Err(Error.Invalid) }
+                let h = ref_type(m, j)?
+                op.hi = h as u64
+                consume(c, h)?
+            } else if sub == 9 || sub == 18 {
+                if is_ref(t) { return Err(Error.Invalid) }
+                op.hi = checked_index(r, m.data_count)? as u64
+            } else {
+                let j = checked_index(r, m.elems.len())?
+                if !subtype(&m.hierarchy, m.elems[j].kind, t) { return Err(Error.Invalid) }
+                op.hi = j as u64
+            }
+        }
+        if sub >= 16 { consume(c, I32)?; consume(c, kind)? }
+    }
+    if sub >= 6 && sub <= 10 { produce(c, kind | NONNULL) }
+    Ok(())
+}
+
+// Constant expressions use the same validation and operand order as the
+// instruction stream. Only constructor instructions are constant.
+fn const_gc(m: &mut VM, r: &mut Reader, stack: &mut [Value; ..256]) -> Result<(), Error> {
+    var c = Check { hierarchy: &m.hierarchy, assigned: [], changes: [], locals: [], types: [], controls: [] }
+    c.controls.push(Control { initialized: 0, op: 0, pc: 0, height: 0, sig: FUNCTION_TYPE, dead: false })
+    for v in stack { produce(&mut c, v.kind) }
+    var op = Op { code: 0xfb, mem: 0, target: 0, arg: 0, hi: 0 }
+    gc_op(m, &mut c, r, &mut op)?
+    let sub = op.target
+    if op.code != 0xfb || !(sub <= 1 || (sub >= 6 && sub <= 8) || (sub >= 26 && sub <= 28)) { return Err(Error.Invalid) }
+    if c.types.len() > 256 { return Err(Error.Limit) }
+    let base = c.types.len() - 1
+    for v in stack[base..] { push_slot(m, slot(v))? }
+    while stack.len() > base { let _ = stack.pop() }
+    gc_exec(m, op)?
+    let v = pop_slot(m)
+    stack.push(Value { kind: c.types[base], bits: v.bits, hi: v.hi })
+    Ok(())
+}

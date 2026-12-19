@@ -1,0 +1,27 @@
+(component
+  (import "wasi:cli/environment@0.2.0" (instance $env
+    (export "get-arguments" (func (result (list string))))))
+  (alias export $env "get-arguments" (func $get))
+  (core module $heap
+    (memory 1)
+    (memory (export "m") i64 1 4)
+    (global $next (mut i64) (i64.const 512))
+    (func (export "realloc") (param i64 i64 i64 i64) (result i64)
+      (global.get $next)
+      (global.set $next (i64.add (global.get $next) (i64.const 512)))))
+  (core instance $h (instantiate $heap))
+  (core func $args (canon lower (func $get) (memory (core memory $h "m"))
+    (realloc (core func $h "realloc")) string-encoding=utf16))
+  (core module $consumer
+    (import "e" "args" (func $args (param i64)))
+    (import "h" "m" (memory $m i64 1))
+    (export "reexport" (memory $m))
+    (func (export "get") (result i64)
+      (call $args (i64.const 32))
+      (i64.const 32))
+    (func (export "bad") (call $args (i64.const 4294967328))))
+  (core instance $i (instantiate $consumer (with "h" (instance $h))
+    (with "e" (instance (export "args" (func $args))))))
+  (func (export "get") (result (list string))
+    (canon lift (core func $i "get") (memory (core memory $i "reexport")) string-encoding=utf16))
+  (func (export "bad") (canon lift (core func $i "bad"))))

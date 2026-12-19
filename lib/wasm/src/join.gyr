@@ -37,6 +37,10 @@ fn stage_peer(s: &mut VM, p: &LinkView) {
     // scratch arrays so a rejected join leaves both machines executable.
     s.ref_owner = p.ref_owner
     s.ref_types.extend(p.ref_types)
+    s.hierarchy = Hierarchy { canonical: p.hierarchy.canonical, family: p.hierarchy.family, parent: p.hierarchy.parent }
+    for o in p.objects { s.heap.objects.push(o) }
+    s.heap.bytes = p.heap_bytes
+    if p.objects.len() != 0 { s.data.extend(p.data) }
     s.limits = p.limits
     s.layout = p.layout
     s.imports = p.imports
@@ -58,7 +62,7 @@ fn share_peer_table(s: &mut VM, m: &LinkView, source: usize, target: usize) -> R
     let old = s.tables[source]
     let t = m.tables[target]
     if old.identity < MAX_TABLES { return Err(Error.State) }
-    if t.size < old.size || t.max > old.max { return Err(Error.Signature) }
+    if !table_limits_match(t, old) { return Err(Error.Signature) }
     for i, x in s.tables {
         if x.identity == old.identity { s.tables[i].identity = target }
     }
@@ -96,12 +100,12 @@ pub fn join_vms(m: &mut VM, peer: Peer, shares: &[TableShare]) -> Result<JoinedV
         let target = instance_export(m, b.instance, b.field, 1)?
         share_peer_table(&mut s, &view(m), source, target)?
     }
-    var map = Relocation { source: peer.src.ref_owner, owner: m.ref_owner, previous: m.funcs.len(),
+    var map = Relocation { source: peer.src.ref_owner, owner: m.ref_owner, objects: m.heap.objects.len(), previous: m.funcs.len(),
         funcs: [], globals: [], tables: [], memories: [], elems: m.elems.len(), kinds: [0; 128], added: [], joining: true }
     plan_relocation(&view(m), &mut s, &mut map)?
     let base = m.exports.len()
     let no_memory = m.instances.len() == 0 && m.layout.count == 0
-    let src = LinkView { data: peer.src.data, ..view(&s) }
+    let src = LinkView { data: if s.heap.objects.len() != 0 { &s.data } else { peer.src.data }, ..view(&s) }
     _ = relocate(m, &src, &mut map)?
     for i in 0..peer.src.layout.count {
         let r = peer.src.layout.regions[i]

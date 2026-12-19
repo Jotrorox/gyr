@@ -5,11 +5,12 @@ use hal.host
 // The immediate alignment is an exponent, and must be exactly natural.
 const ATOMIC_ALIGN: [usize; 7] = [2, 3, 0, 1, 0, 1, 2]
 const ATOMIC_TYPE: [u8; 7] = [I32, I64, I32, I32, I64, I64, I64]
-fn atomic_op(m: &VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), Error> {
+fn atomic_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), Error> {
     let sub = index(r)?
     op.target = sub
     if sub == 3 { return expect(r, 0) }
-    if sub > 0x4e || (sub > 3 && sub < 0x10) { return Err(Error.Unsupported) }
+    if sub > 0x4e { return shared_atomic_op(m, c, r, op) }
+    if sub > 3 && sub < 0x10 { return Err(Error.Unsupported) }
     let variant: usize = if sub < 3 { if sub == 2 { 1 } else { 0 } } else { (sub - 16) % 7 }
     let align = ATOMIC_ALIGN[variant]
     memarg(m, r, op, align, true)?
@@ -18,13 +19,13 @@ fn atomic_op(m: &VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), E
     if sub < 3 {
         if sub != 0 { consume(c, I64)? }
         consume(c, ty)?
-        consume(c, I32)?
+        consume(c, m.layout.regions[op.mem].addr)?
         produce(c, I32)
     } else {
         let group = (sub - 16) / 7
         if group == 8 { consume(c, ty)? }
         if group != 0 { consume(c, ty)? }
-        consume(c, I32)?
+        consume(c, m.layout.regions[op.mem].addr)?
         if group != 1 { produce(c, ty) }
     }
     Ok(())
@@ -38,6 +39,7 @@ const QUANTUM_NS: u64 = 100000
 // ordinary loads and stores. Each notification consumes a particular slot
 // exactly once, even if its owner has yet to resume.
 fn notify_waiters(m: &mut VM, pos: usize, count: u64) -> u64 {
+    if m.suspend && m.preempt.enabled { return notify_atomic(m, pos, count) }
     if m.team == 0 { return 0 }
     let addr = m.team
     let team = host.view_mut_as<Team, usize>(&mut m.team, addr, 1)
@@ -53,6 +55,7 @@ fn notify_waiters(m: &mut VM, pos: usize, count: u64) -> u64 {
 }
 fn park(m: &mut VM, pos: usize, timeout: u64) -> Result<u64, Error> {
     if timeout == 0 { return Ok(2) }
+    if m.suspend && m.preempt.enabled { park_atomic(m, pos, timeout); return Ok(0) }
     let deadline = timeout.min(WAIT_NS)
     let addr = m.team
     var i: usize = 0
@@ -91,13 +94,16 @@ fn park(m: &mut VM, pos: usize, timeout: u64) -> Result<u64, Error> {
 fn atomic_inner(m: &mut VM, op: Op) -> Result<(), Error> {
     let sub = op.target
     if sub == 3 { return Ok(()) }
+    if sub >= 0x4f { return shared_atomic_exec(m, op) }
     let group: usize = if sub < 3 { 0 } else { (sub - 16) / 7 }
     let extra: u64 = if sub == 1 || sub == 2 || group == 8 { pop(m) } else { 0 }
     let value: u64 = if sub < 3 || group != 0 { pop(m) } else { 0 }
-    let pos = (pop(m) + op.arg) as usize
+    let pos = effective_address(pop(m), op.arg)?
     let n = op.hi as usize
     check_range(linear_size_at(m, op.mem), pos, n)?
     let region = m.layout.regions[op.mem]
+    // A previous memory can grow and move this region while a guest waits.
+    // Aliases share a stable slot and guest-relative byte offset.
     let key = (region.slot << 32) | pos
     if pos % n != 0 { return Err(Error.Unaligned) }
     if sub == 0 {

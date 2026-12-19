@@ -21,16 +21,25 @@ fn dependencies(g: &mut Plan, b: &mut [u8; >..], binary: &[u8], deps: &[Componen
 }
 struct ComponentSession { graph: &Graph, interfaces: &[Interface], members: &[Member], root: usize }
 pub struct ComponentCall { pub iface: &[u8], pub name: &[u8], pub args: &[u8] }
-fn run_session(c: &mut Context, s: &ComponentSession, limits: &wasm.Limits, ready: fn(&ComponentValues) -> Result<(), wasm.Error>, next: fn(&[u8]) -> Result<Option<ComponentCall>, wasm.Error>) -> Result<(), wasm.Error> {
+fn run_session(p: &mut Preview, command: Option<Link>, args: &[wasm.Value], c: &mut Context, s: &ComponentSession, once: Option<ComponentCall>, out: &mut [u8; >..], limits: &wasm.Limits, ready: fn(&ComponentValues) -> Result<(), wasm.Error>, next: fn(&[u8]) -> Result<Option<ComponentCall>, wasm.Error>) -> Result<(), wasm.Error> {
     var vm = wasm.create()
+    if let Some(entry) = command { return execute_world(&mut vm, c, p, s.graph, entry, args, limits) }
     var r = runtime()
-    var p = preview()
     fn visit(images: StartImages) -> Result<(), wasm.Error> {
         ready(&ComponentValues { session: s, images: images })
     }
+    var initial = UNBOUND_LINK
+    if let Some(call) = once { initial = session_target(s, call.iface, call.name)? }
     check_inputs(c, s.graph)?
-    boot_values(c, &mut p, &mut vm, s.graph, &mut r, limits, visit)?
+    boot_values(c, p, &mut vm, s.graph, &mut r, limits, visit)?
     var x = blank()
+    if let Some(call) = once {
+        x.data.extend(call.args)
+        let entry = guest(&mut vm, s.graph, &r, initial)?
+        _ = launch(c, p, &mut vm, s.graph, &mut r, entry, &mut x)?
+        out.extend(&x.data)
+        return Ok(())
+    }
     var input: [u8; >..<] = []
     while let Some(call) = next(&x.data)? {
         if call.args.len() > MAX_IO { return Err(wasm.Error.Limit) }
@@ -40,7 +49,7 @@ fn run_session(c: &mut Context, s: &ComponentSession, limits: &wasm.Limits, read
         x.data.clear()
         x.data.extend(&input)
         let entry = guest(&mut vm, s.graph, &r, target)?
-        _ = launch(c, &mut p, &mut vm, s.graph, &mut r, entry, &mut x)?
+        _ = launch(c, p, &mut vm, s.graph, &mut r, entry, &mut x)?
     }
     Ok(())
 }
@@ -49,6 +58,11 @@ pub fn with_component(c: &mut Context, binary: &[u8], limits: &wasm.Limits, deps
     with_component_values(c, binary, limits, deps, &empty, ignore_values, next)
 }
 pub fn with_component_values(c: &mut Context, binary: &[u8], limits: &wasm.Limits, deps: &[Component], inputs: &[ComponentValue], ready: fn(&ComponentValues) -> Result<(), wasm.Error>, next: fn(&[u8]) -> Result<Option<ComponentCall>, wasm.Error>) -> Result<(), wasm.Error> {
+    var unused: [u8; >..] = []
+    component_session(c, binary, limits, deps, inputs, ready, next, None, &mut unused)
+}
+// A single planner keeps one-shot calls and sessions on the same path.
+fn component_session(c: &mut Context, binary: &[u8], limits: &wasm.Limits, deps: &[Component], inputs: &[ComponentValue], ready: fn(&ComponentValues) -> Result<(), wasm.Error>, next: fn(&[u8]) -> Result<Option<ComponentCall>, wasm.Error>, once: Option<ComponentCall>, out: &mut [u8; >..]) -> Result<(), wasm.Error> {
     if c.exited { return Err(wasm.Error.State) }
     ensure(c)
     var g = plan()
@@ -59,7 +73,8 @@ pub fn with_component_values(c: &mut Context, binary: &[u8], limits: &wasm.Limit
     compile_graph(&g, &b, &mut cat, false)?
     let view = graph(&g, &b, &cat)
     let session = ComponentSession { graph: &view, interfaces: &g.interfaces, members: &g.members, root: root }
-    run_session(c, &session, limits, ready, next)
+    var p = preview()
+    run_session(&mut p, None, &[], c, &session, once, out, limits, ready, next)
 }
 fn session_member(s: &ComponentSession, i: usize, name: &[u8], kind: u8) -> Result<usize, wasm.Error> {
     if i >= s.interfaces.len() { return Err(wasm.Error.State) }

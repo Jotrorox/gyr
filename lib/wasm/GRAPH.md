@@ -49,7 +49,11 @@ A list uses an element count. For example, one string parameter containing
 parameters takes `""`. A function with no result appends no bytes.
 
 The runtime converts between this representation and the guest's core
-signature. It handles indirect parameters and results, variants, records,
+signature. It computes layout independently for each memory. In a
+[memory64 adapter](test_cm64/tests/nested.wat), strings and lists occupy
+two aligned 64-bit words. The discriminator of a variant still has its
+usual width, and padding aligns the active payload. A [GC adapter](GC.md)
+uses typed core references instead of guest offsets. It handles indirect parameters and results, variants, records,
 lists, tuples, flags, options, results and guest resource handles. Strings
 can cross components using UTF-8, UTF-16 or compact UTF-16. The
 [echo example](test_abi/tests/echo.wat) grows one guest's memory during
@@ -156,8 +160,9 @@ depth to 32 each. The parser limits nested type
 declarations to 24. A plan allows 16,384 sections and declarations,
 counting nested instantiations and argument bindings. The cumulative
 component decoding budget is 64 MiB, counting repeated instantiations.
-The [core instance limits](LINKING.md) also apply. The parser targets
-wasm32 components. The runtime resolves concrete imports as it instantiates
+The [core instance limits](LINKING.md) also apply. A single graph
+can mix wasm32, memory64 and GC adapters. The runtime resolves concrete
+imports as it instantiates
 modules. It does not statically validate unused definitions.
 
 Run `build/gyr test --locked lib/wasm/test_graph/tests` to exercise these

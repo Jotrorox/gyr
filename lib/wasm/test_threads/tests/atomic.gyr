@@ -94,7 +94,8 @@ fn checks_and_fence() {
     assert(error(eval(mem, "\x7f", b"\x41\0\xfe\x10\x03\0", 10)) == wasm.Error.Invalid)
     assert(error(eval(mem, "\x7f", b"\x41\0\xfe\x10\x02\x01", 10)) == wasm.Error.Unaligned)
     assert(error(eval(mem, "\x7e", b"\x41\0\xfe\x11\x03\x80\x80\x04", 10)) == wasm.Error.Bounds)
-    assert(error(eval(mem, "", b"\xfe\x4f", 10)) == wasm.Error.Unsupported)
+    assert(error(eval(mem, "", b"\xfe\x4f", 10)) == wasm.Error.Invalid)
+    assert(error(eval(mem, "", b"\xfe\x73", 10)) == wasm.Error.Unsupported)
     assert(error(eval(mem, "", b"\xfe\x04", 10)) == wasm.Error.Unsupported)
     assert(error(eval(mem, "\x7f", b"\x41\0\x41\x01\xfe\x48\x02\0", 10)) == wasm.Error.Invalid)
 }

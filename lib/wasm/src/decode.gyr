@@ -75,6 +75,7 @@ fn link(m: &mut VM, r: &mut Reader, imports: &Bindings) -> Result<(), Error> {
     if kind == 2 { return memory_decl(m, r, true, module, field) }
     if kind != 0 { return Err(Error.Unsupported) }
     let sig = checked_index(r, m.signatures.len())?
+    if m.signatures[sig].form != 0x60 { return Err(Error.Invalid) }
     if m.team != 0 { return link_worker(m, sig) }
     if m.linking {
         if let Some(grant) = find_grant(m, module, field) {
@@ -88,7 +89,7 @@ fn link(m: &mut VM, r: &mut Reader, imports: &Bindings) -> Result<(), Error> {
     for entry in imports.single {
         if str.eq(entry.module, module) && str.eq(entry.name, field) {
             let result = if ty.results.len() == 0 { VOID } else { ty.results[0] }
-            if !host_types(entry.params, &ty.params) || ty.results.len() > 1 || entry.result != ref_kind(result) { return Err(Error.Signature) }
+            if !host_types(m, entry.params, &ty.params) || ty.results.len() > 1 || entry.result != ref_category(m, result) { return Err(Error.Signature) }
             m.funcs.push(Function { declared: false, sig: sig, pc: 0, end: 0, locals: 0, id: entry.id })
             m.imports += 1
             return Ok(())
@@ -96,7 +97,7 @@ fn link(m: &mut VM, r: &mut Reader, imports: &Bindings) -> Result<(), Error> {
     }
     for entry in imports.multi {
         if str.eq(entry.module, module) && str.eq(entry.name, field) {
-            if !host_types(entry.params, &ty.params) || !host_types(entry.results, &ty.results) { return Err(Error.Signature) }
+            if !host_types(m, entry.params, &ty.params) || !host_types(m, entry.results, &ty.results) { return Err(Error.Signature) }
             m.funcs.push(Function { declared: false, sig: sig, pc: 0, end: 0, locals: 0, id: entry.id })
             m.imports += 1
             return Ok(())
@@ -139,14 +140,14 @@ fn section(m: &mut VM, id: u8, r: &mut Reader, imports: &Bindings) -> Result<(),
         match id {
             1 => type_group(m, r)?,
             2 => link(m, r, imports)?,
-            3 => m.funcs.push(Function { declared: false, sig: checked_index(r, m.signatures.len())?, pc: 0, end: 0, locals: 0, id: 0 }),
+            3 => m.funcs.push(Function { declared: false, sig: function_type(m, r)?, pc: 0, end: 0, locals: 0, id: 0 }),
             4 => table_decl(m, r)?, 5 => memory_decl(m, r, false, "", "")?,
             6 => {
                 let t = value_type(m, r)?
                 let flags = byte(r)?
-                if flags > 1 { return Err(Error.Invalid) }
+                if flags > 3 || (flags >= 2 && !shared_type(m, t)) { return Err(Error.Invalid) }
                 let value = initial_value(m, r, t)?
-                m.globals.push(Global { value: value, writable: flags == 1, binding: 0 })
+                m.globals.push(Global { is_shared: flags >= 2, value: value, writable: (flags & 1) == 1, binding: 0 })
             }
             7 => export_entry(m, r)?,
             9 => element(m, r)?,
@@ -158,7 +159,7 @@ fn section(m: &mut VM, id: u8, r: &mut Reader, imports: &Bindings) -> Result<(),
                 let flags = index(r)?
                 if flags > 2 || (flags == 0 && m.layout.count == 0) { return Err(Error.Invalid) }
                 let mem = if flags == 2 { checked_index(r, m.layout.count)? } else { 0 }
-                let start: usize = if flags == 1 { 0 } else { initializer(m, r, I32)? as usize }
+                let start: usize = if flags == 1 { 0 } else { initializer(m, r, m.layout.regions[mem].addr)? as usize }
                 let bytes = vector(r)?
                 if flags == 1 || m.linking {
                     if flags != 1 { check_range(linear_size_at(m, mem), start, bytes.len())? }

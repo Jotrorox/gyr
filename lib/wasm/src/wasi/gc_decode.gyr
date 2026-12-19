@@ -1,0 +1,168 @@
+use wasm
+
+fn core_group(r: &mut Cursor) -> Result<usize, wasm.Error> {
+    if octet(r)? == 0x4e { return arity(r) }
+    r.pos -= 1
+    Ok(1)
+}
+// Return the position of the composite itself, after optional subtyping.
+fn core_composite(r: &mut Cursor) -> Result<usize, wasm.Error> {
+    var tag = octet(r)?
+    if tag == 0x4f || tag == 0x50 {
+        let count = arity(r)?
+        if count > 1 { return Err(wasm.Error.Invalid) }
+        if count != 0 { _ = number(r)? }
+        tag = octet(r)?
+    }
+    let at = r.pos - 1
+    if tag == 0x65 { tag = octet(r)? }
+    if tag == 0x60 {
+        r.pos -= 1
+        core_signature(r)?
+    } else if tag == 0x5e || tag == 0x5f {
+        let n = if tag == 0x5e { 1 } else { arity(r)? }
+        for _ in 0..n {
+            let code = octet(r)?
+            if code != 0x78 && code != 0x77 { r.pos -= 1; core_val(r)? }
+            _ = optional(r)?
+        }
+    } else { return Err(wasm.Error.Invalid) }
+    Ok(at)
+}
+fn gc_kind(tag: u8, field: bool) -> u8 {
+    if tag == 0x73 || tag == 0x70 { return wasm.ARRAYREF }
+    if tag == 0x72 || tag == 0x6f || variant(tag) { return wasm.STRUCTREF }
+    if tag == 0x68 || tag == 0x69 || (tag >= 0x64 && tag <= 0x66) { return wasm.EXTERNREF }
+    if field && tag >= 0x7d { return 0x78 }
+    if field && tag >= 0x7b { return 0x77 }
+    if tag == 0x78 || tag == 0x77 { return wasm.I64 }
+    if tag == 0x76 { return wasm.F32 }
+    if tag == 0x75 { return wasm.F64 }
+    wasm.I32
+}
+#[recursive(max_depth = 40)]
+fn gc_declaration(g: &Plan, r: &mut Cursor, t: Link, ty: usize, depth: usize, budget: &mut usize) -> Result<u8, wasm.Error> {
+    if depth >= 32 || budget == 0 { return Err(wasm.Error.Limit) }
+    budget -= 1
+    let s = g.shapes[ty]
+    let expected = gc_kind(s.tag, depth > 0)
+    let k = octet(r)?
+    if k == expected && s.tag == 0x73 && t.encoding == 2 { return Ok(expected) }
+    if k == expected && k != wasm.STRUCTREF && k != wasm.ARRAYREF { return Ok(expected) }
+    if k != 0x63 && k != 0x64 { return Err(wasm.Error.Signature) }
+    if expected == wasm.EXTERNREF { expect_byte(r, wasm.EXTERNREF)?; return Ok(expected) }
+    if s.tag == 0x73 && t.encoding == 2 && r.pos < r.end && r.data[r.pos] == wasm.ARRAYREF { r.pos += 1; return Ok(expected) }
+    let at = read_id(g, t.scope, r, CORE_TYPE)?
+    var q = Cursor { data: r.data, pos: at, end: r.data.len() }
+    if expected == wasm.ARRAYREF {
+        expect_byte(&mut q, 0x5e)?
+        if s.tag == 0x73 { expect_byte(&mut q, if t.encoding == 1 { 0x77 } else { 0x78 })? } else { _ = gc_declaration(g, &mut q, t, g.parts[s.start], depth + 1, budget)? }
+    } else if expected == wasm.STRUCTREF {
+        expect_byte(&mut q, 0x5f)?
+        let n = arity(&mut q)?
+        if variant(s.tag) {
+            if n > 1 { return Err(wasm.Error.Signature) }
+        } else {
+            if n != s.end - s.start { return Err(wasm.Error.Signature) }
+            for i in s.start..s.end {
+                _ = gc_declaration(g, &mut q, t, g.parts[i], depth + 1, budget)?
+                _ = optional(&mut q)?
+            }
+        }
+    } else { return Err(wasm.Error.Signature) }
+    Ok(expected)
+}
+fn gc_signature(g: &Plan, b: &[u8], t: Link) -> Result<P2Sig, wasm.Error> {
+    var budget = LINK_LIMIT
+    var q = Cursor { data: b, pos: t.core_sig, end: b.len() }
+    expect_byte(&mut q, 0x60)?
+    var sig = P2Sig { params: [], result: wasm.VOID }
+    let n = arity(&mut q)?
+    if n > wasm.MAX_PARAMS { return Err(wasm.Error.Limit) }
+    if t.op == 9 {
+        if n != if t.ty == NONE { 0 } else { 1 } { return Err(wasm.Error.Signature) }
+        if n == 1 { sig.params.push(gc_declaration(g, &mut q, t, t.ty, 0, &mut budget)?) }
+        expect_byte(&mut q, 0)?
+        return Ok(sig)
+    }
+    if t.ty >= g.shapes.len() { return Err(wasm.Error.Signature) }
+    let s = g.shapes[t.ty]
+    if n != s.end - s.start { return Err(wasm.Error.Signature) }
+    for i in s.start..s.end { sig.params.push(gc_declaration(g, &mut q, t, g.parts[i], 0, &mut budget)?) }
+    let results = arity(&mut q)?
+    if results != if s.result == NONE { 0 } else { 1 } { return Err(wasm.Error.Signature) }
+    if results == 1 { sig.result = gc_declaration(g, &mut q, t, s.result, 0, &mut budget)? }
+    Ok(sig)
+}
+
+// Validate the guest type tree separately from the value traversal.
+// Empty arrays and inactive cases must satisfy the contract too.
+#[recursive(max_depth = 40)]
+fn gc_check(vm: &mut wasm.VM, g: &Graph, ty: usize, kind: u8, encoding: u8, depth: usize, budget: &mut usize) -> Result<(), wasm.Error> {
+    if depth >= 32 || budget == 0 { return Err(wasm.Error.Limit) }
+    budget -= 1
+    let s = g.shapes[ty]
+    let k = gc_kind(s.tag, depth > 0)
+    if k == wasm.ARRAYREF {
+        if s.tag == 0x73 && encoding == 2 && (kind & 127) == wasm.ARRAYREF { return Ok(()) }
+        let (form, _) = wasm.gc_shape(vm, kind)?
+        if form != 0x5e { return Err(wasm.Error.Signature) }
+        let field = wasm.gc_field(vm, kind, 0)?
+        if s.tag == 0x73 {
+            if field != if encoding == 1 { 0x77 } else { 0x78 } { return Err(wasm.Error.Signature) }
+        } else { gc_check(vm, g, g.parts[s.start], field, encoding, depth + 1, budget)? }
+    } else if k == wasm.STRUCTREF {
+        let (form, n) = wasm.gc_shape(vm, kind)?
+        if form != 0x5f { return Err(wasm.Error.Signature) }
+        if variant(s.tag) {
+            if n == 0 { return Ok(()) }
+            let width = discriminant(s.end - s.start)
+            if n != 1 || wasm.gc_field(vm, kind, 0)? != if width == 1 { 0x78 } else if width == 2 { 0x77 } else { wasm.I32 } { return Err(wasm.Error.Signature) }
+            for i in s.start..s.end {
+                let child = wasm.gc_case(vm, kind, i - s.start)?
+                let (_, size) = wasm.gc_shape(vm, child)?
+                if size != if g.parts[i] == NONE { 1 } else { 2 } { return Err(wasm.Error.Signature) }
+                if size == 2 { gc_check(vm, g, g.parts[i], wasm.gc_field(vm, child, 1)?, encoding, depth + 1, budget)? }
+            }
+        } else {
+            if n != s.end - s.start { return Err(wasm.Error.Signature) }
+            for i in 0..n { gc_check(vm, g, g.parts[s.start + i], wasm.gc_field(vm, kind, i)?, encoding, depth + 1, budget)? }
+        }
+    } else if (if k == wasm.EXTERNREF { kind & 127 } else { kind }) != k { return Err(wasm.Error.Signature) }
+    Ok(())
+}
+fn check_gc_func(vm: &mut wasm.VM, g: &Graph, t: Link, f: usize) -> Result<(), wasm.Error> {
+    var budget = LINK_LIMIT
+    let (params, results) = wasm.gc_arity(vm, f)?
+    if t.op == 9 {
+        if t.ty != NONE { gc_check(vm, g, t.ty, wasm.gc_param(vm, f, 0)?, t.encoding, 0, &mut budget)? }
+        return Ok(())
+    }
+    let s = g.shapes[t.ty]
+    if params != s.end - s.start { return Err(wasm.Error.Signature) }
+    for i in 0..params {
+        let param = wasm.gc_param(vm, f, i)?
+        gc_check(vm, g, g.parts[s.start + i], param, t.encoding, 0, &mut budget)?
+    }
+    if !t.is_async {
+        if results != if s.result == NONE { 0 } else { 1 } { return Err(wasm.Error.Signature) }
+        if results != 0 {
+            let result = wasm.gc_result(vm, f, 0)?
+            gc_check(vm, g, s.result, result, t.encoding, 0, &mut budget)?
+        }
+    }
+    Ok(())
+}
+
+fn match_gc_wire(vm: &wasm.VM, g: &Graph, index: usize, f: usize) -> Result<(), wasm.Error> {
+    if index >= g.maps.len() { return Err(wasm.Error.Signature) }
+    let n = g.maps[index].depth + 1
+    var groups: [usize; LINK_LIMIT] = [0; LINK_LIMIT]
+    var head = index + 1
+    while head != 0 {
+        let entry = g.maps[head - 1]
+        groups[entry.depth] = entry.group
+        head = entry.jumps[0]
+    }
+    wasm.gc_match(vm, f, g.bytes, &groups[0..n])
+}

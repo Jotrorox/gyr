@@ -2,7 +2,10 @@ use str
 
 pub const MAX_TABLES: usize = 64
 pub const MAX_TABLE_SLOTS: usize = 1048576
-struct Table { identity: usize, kind: u8, start: usize, size: usize, max: usize }
+struct Table {
+    identity: usize, kind: u8, start: usize, size: usize, max: usize,
+    addr: u8, is_shared: bool, bounded: bool,
+}
 struct Elem { kind: u8, start: usize, size: usize }
 struct TableGrant { module: Segment, name: Segment, table: Table }
 
@@ -18,14 +21,26 @@ fn matches(m: &VM, name: Segment, s: &[u8]) -> bool {
 // Supply a private copy of a table to a future import. Function indices
 // are instance-relative, so initial funcref entries must be null.
 pub fn bind_table(m: &mut VM, module: &[u8], name: &[u8], kind: u8, values: &[Value], max: usize) -> Result<(), Error> {
+    bind_table_at(m, module, name, kind, values, max, I32, false)
+}
+pub fn bind_table64(m: &mut VM, module: &[u8], name: &[u8], kind: u8, values: &[Value], max: usize) -> Result<(), Error> {
+    bind_table_at(m, module, name, kind, values, max, I64, false)
+}
+pub fn bind_shared_table(m: &mut VM, module: &[u8], name: &[u8], kind: u8, values: &[Value], max: usize) -> Result<(), Error> {
+    bind_table_at(m, module, name, kind, values, max, I32, true)
+}
+pub fn bind_shared_table64(m: &mut VM, module: &[u8], name: &[u8], kind: u8, values: &[Value], max: usize) -> Result<(), Error> {
+    bind_table_at(m, module, name, kind, values, max, I64, true)
+}
+fn bind_table_at(m: &mut VM, module: &[u8], name: &[u8], kind: u8, values: &[Value], max: usize, addr: u8, is_shared: bool) -> Result<(), Error> {
     if m.used { return Err(Error.State) }
     if m.table_imports.len() == MAX_TABLES || module.len() > 256 || name.len() > 256 || values.len() > MAX_TABLE_SLOTS - m.table.len() { return Err(Error.Limit) }
-    if (kind != EXTERNREF && kind != FUNCREF) || values.len() > max || max > 0xffffffff { return Err(Error.Signature) }
+    if (kind != EXTERNREF && kind != FUNCREF && kind != SHARED_EXTERNREF && kind != SHARED_FUNCREF) || (is_shared && !shared_abstract(kind)) || values.len() > max || max > grow_failure(addr) as usize { return Err(Error.Signature) }
     for g in m.table_imports {
         if matches(m, g.module, module) && matches(m, g.name, name) { return Err(Error.State) }
     }
-    for v in values { if v.kind != kind || v.hi != 0 || (kind == FUNCREF && v.bits != 0) { return Err(Error.Signature) } }
-    let table = Table { identity: m.table_imports.len(), kind: kind, start: m.table.len(), size: values.len(), max: max }
+    for v in values { if (v.kind != kind && !(kind == SHARED_FUNCREF && v.kind == FUNCREF)) || v.hi != 0 || (is_func_kind(kind) && v.bits != 0) { return Err(Error.Signature) } }
+    let table = Table { identity: m.table_imports.len(), kind: kind, start: m.table.len(), size: values.len(), max: max, addr: addr, is_shared: is_shared, bounded: true }
     for v in values { m.table.push(v.bits as usize) }
     let a = table_name(m, module)
     let b = table_name(m, name)
@@ -37,17 +52,25 @@ fn table_type(m: &mut VM, r: &mut Reader) -> Result<Table, Error> {
     let kind = value_type(m, r)?
     if !is_ref(kind) { return Err(Error.Invalid) }
     let flags = byte(r)?
-    if flags > 1 { return Err(Error.Unsupported) }
-    let initial = index(r)?
-    let max: usize = if flags == 1 { index(r)? } else { 0xffffffff }
+    if flags > 7 { return Err(Error.Invalid) }
+    let addr = if flags & 4 != 0 { I64 } else { I32 }
+    let is_shared = flags & 2 != 0
+    if is_shared && !shared_type(m, kind) { return Err(Error.Invalid) }
+    let bounded = flags & 1 != 0
+    let initial = read_limit(r, addr)?
+    let max = if bounded { read_limit(r, addr)? } else { grow_failure(addr) as usize }
     if initial > max { return Err(Error.Invalid) }
-    Ok(Table { identity: MAX_TABLES + m.tables.len(), kind: kind, start: m.table.len(), size: initial, max: max })
+    Ok(Table { identity: MAX_TABLES + m.tables.len(), kind: kind, start: m.table.len(), size: initial, max: max, addr: addr, is_shared: is_shared, bounded: bounded })
+}
+fn table_limits_match(t: Table, expected: Table) -> bool {
+    t.addr == expected.addr && t.is_shared == expected.is_shared &&
+        t.size >= expected.size && (!expected.bounded || (t.bounded && t.max <= expected.max))
 }
 fn table_link(m: &mut VM, r: &mut Reader, module: &[u8], name: &[u8]) -> Result<(), Error> {
     let t = table_type(m, r)?
     for g in m.table_imports {
         if matches(m, g.module, module) && matches(m, g.name, name) {
-            if g.table.size < t.size || g.table.max > t.max { return Err(Error.Signature) }
+            if !table_limits_match(g.table, t) { return Err(Error.Signature) }
             // In a link, indexed heap types are local to the importing
             // module. Check equality after signatures have been relocated.
             if !m.linking && g.table.kind != t.kind { return Err(Error.Signature) }
@@ -63,7 +86,7 @@ fn table_decl(m: &mut VM, r: &mut Reader) -> Result<(), Error> {
     let t = table_type(m, r)?
     if t.size > MAX_TABLE_SLOTS - m.table.len() { return Err(Error.Limit) }
     if !init && !nullable(t.kind) { return Err(Error.Invalid) }
-    let v: usize = if init { ref_initializer(m, r, t.kind)?.bits as usize } else { 0 }
+    let v: usize = if init { initial_value(m, r, t.kind)?.bits as usize } else { 0 }
     for _i in 0..t.size { m.table.push(v) }
     m.tables.push(t)
     Ok(())
@@ -78,14 +101,14 @@ fn element(m: &mut VM, r: &mut Reader) -> Result<(), Error> {
     let passive = flags % 4 == 1
     let id: usize = if flags % 4 == 2 { index(r)? } else { 0 }
     if active && id >= m.tables.len() { return Err(Error.Invalid) }
-    let pos: usize = if active { initializer(m, r, I32)? as usize } else { 0 }
+    let pos: usize = if active { initializer(m, r, m.tables[id].addr)? as usize } else { 0 }
     var kind = if flags < 4 { FUNCREF | NONNULL } else { FUNCREF }
     if flags >= 5 { kind = value_type(m, r)? } else if flags != 0 && flags != 4 { expect(r, 0)? }
     if !is_ref(kind) { return Err(Error.Invalid) }
     let n = count(r, MAX_TABLE_SLOTS)?
     if active {
         let t = m.tables[id]
-        if !subtype(kind, t.kind) { return Err(Error.Invalid) }
+        if !subtype(&m.hierarchy, kind, t.kind) { return Err(Error.Invalid) }
         check_range(t.size, pos, n)?
     }
     if passive && n > MAX_TABLE_SLOTS - m.elem_data.len() { return Err(Error.Limit) }
@@ -93,7 +116,7 @@ fn element(m: &mut VM, r: &mut Reader) -> Result<(), Error> {
     for j in 0..n {
         var value: usize = 0
         if flags >= 4 {
-            value = ref_initializer(m, r, kind)?.bits as usize
+            value = initial_value(m, r, kind)?.bits as usize
         } else {
             let f = checked_index(r, m.funcs.len())?
             m.funcs[f].declared = true
@@ -105,13 +128,19 @@ fn element(m: &mut VM, r: &mut Reader) -> Result<(), Error> {
     Ok(())
 }
 
+pub fn table_address_type(m: &VM, instance: usize, name: &[u8]) -> Result<u8, Error> {
+    Ok(m.tables[instance_export(m, instance, name, 1)?].addr)
+}
+pub fn table_shared(m: &VM, instance: usize, name: &[u8]) -> Result<bool, Error> {
+    Ok(m.tables[instance_export(m, instance, name, 1)?].is_shared)
+}
 pub fn table_size(m: &VM, name: &[u8]) -> Result<usize, Error> {
     if !m.ready || m.busy { return Err(Error.State) }
     Ok(m.tables[lookup(m, name, 1)?].size)
 }
 fn read_slot(m: &VM, t: Table, pos: usize) -> Result<Value, Error> {
     if pos >= t.size { return Err(Error.Bounds) }
-    Ok(Value { kind: ref_kind(t.kind), bits: m.table[t.start + pos] as u64, hi: 0 })
+    Ok(Value { kind: exposed_type(m, t.kind), bits: m.table[t.start + pos] as u64, hi: 0 })
 }
 fn write_slot(m: &mut VM, t: Table, pos: usize, v: Value) -> Result<(), Error> {
     if pos >= t.size { return Err(Error.Bounds) }
@@ -143,22 +172,28 @@ fn table_op(m: &VM, c: &mut Check, r: &mut Reader, op: &mut Op, sub: usize) -> R
     let id = checked_index(r, m.tables.len())?
     op.arg = id as u64
     let t = m.tables[id].kind
-    if sub == 12 && !subtype(m.elems[op.hi as usize].kind, t) { return Err(Error.Invalid) }
+    let addr = m.tables[id].addr
+    if sub == 12 && !subtype(&m.hierarchy, m.elems[op.hi as usize].kind, t) { return Err(Error.Invalid) }
     if sub == 14 {
         let src = checked_index(r, m.tables.len())?
-        if !subtype(m.tables[src].kind, t) { return Err(Error.Invalid) }
+        if !subtype(&m.hierarchy, m.tables[src].kind, t) { return Err(Error.Invalid) }
         op.hi = src as u64
     }
     if sub == 37 || sub == 38 {
         if sub == 38 { consume(c, t)? }
-        consume(c, I32)?
+        consume(c, addr)?
         if sub == 37 { produce(c, t) }
     } else if sub == 16 {
-        produce(c, I32)
+        produce(c, addr)
+    } else if sub == 12 || sub == 14 {
+        let src = if sub == 12 { I32 } else { m.tables[op.hi as usize].addr }
+        consume(c, if src == I32 { I32 } else { addr })?
+        consume(c, src)?
+        consume(c, addr)?
     } else {
-        consume(c, I32)?
-        consume(c, if sub >= 15 { t } else { I32 })?
-        if sub == 15 { produce(c, I32) } else { consume(c, I32)? }
+        consume(c, addr)?
+        consume(c, t)?
+        if sub == 15 { produce(c, addr) } else { consume(c, addr)? }
     }
     Ok(())
 }
@@ -184,7 +219,7 @@ fn extend_table(m: &mut VM, t: Table, n: usize, v: Value) -> Result<usize, Error
     Ok(t.size)
 }
 fn grow_table(m: &mut VM, t: Table, n: usize, value: usize) -> Result<(), Error> {
-    if !room_in_table(m, t, n) { return push(m, 0xffffffff) }
+    if !room_in_table(m, t, n) { return push(m, grow_failure(t.addr)) }
     if n != 0 { charge(m, (n + m.table.len() - t.start - t.size) as u64)? }
     insert_slots(m, t, n, value)
     push(m, t.size as u64)

@@ -5,7 +5,7 @@ It is written in Gyr and needs no external engine, JIT, JavaScript runtime
 or platform SDK. The default host gives a guest private linear memory
 and no imports. Hosts can opt into [WASI Preview 1](WASI.md),
 [WASI Preview 2](PREVIEW2.md), [shared memory and native threads](THREADS.md),
-or their own import allowlist. [SIMD](SIMD.md), [multiple memories](MEMORY.md),
+or their own import allowlist. [SIMD](SIMD.md), [multiple memories and memory64](MEMORY.md),
 [reference types](REFS.md) and multiple results work without configuration.
 
 ## Link guests
@@ -196,12 +196,17 @@ loops, branches, direct, indirect, reference and tail calls, mutable tables,
 active, passive and declarative elements, global imports and exports, active
 and passive data, numeric conversions including saturating truncation,
 sign extension, bulk memory, fixed and relaxed SIMD, shared memory and
-atomics. Each instance can use up to 64 wasm32 memories and 64 tables.
+atomics. Each store supports up to 64 memories and 64 tables, with
+32-bit or 64-bit addressing. [Core GC](REFS.md#garbage-collected-objects)
+provides typed structs, arrays and reference casts.
 
 [Preview 2](PREVIEW2.md) supports command and HTTP proxy components,
 [async canonical calls](ASYNC.md), [streams and futures](STREAMS.md) and
-[component starts with values](GRAPH.md#component-starts-and-values). Memory64, table64, GC objects and exception handling are
-outside the core profile. The loader rejects unsupported instructions
+[component starts with values](GRAPH.md#component-starts-and-values).
+Adapters can use [GC objects](GC.md) or either linear memory width.
+[Shared-everything workers](THREADS.md#component-workers) run on a
+preemptive single-lane scheduler. Exception handling remains outside
+the core profile. The loader rejects unsupported instructions
 even in unused functions. The tests cover the supported profile and
 selected malformed inputs. They do not constitute a formal conformance
 or security audit.

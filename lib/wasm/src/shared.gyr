@@ -1,0 +1,128 @@
+// Shared code can observe only shared state. Check the original indices
+// while they still refer to the current module, before link relocation.
+fn check_shared(m: &VM, op: Op) -> Result<(), Error> {
+    let code = op.code
+    let sub = op.target
+    if code == 16 || code == 18 {
+        if !m.signatures[m.funcs[sub].sig].is_shared { return Err(Error.Invalid) }
+    } else if code == 0xe2 {
+        if !m.signatures[m.funcs[(op.arg & FUNC_MASK) as usize - 1].sig].is_shared { return Err(Error.Invalid) }
+    } else if code >= 17 && code <= 21 {
+        if !m.signatures[sub].is_shared { return Err(Error.Invalid) }
+        if (code == 17 || code == 19) && !m.tables[op.arg as usize].is_shared { return Err(Error.Invalid) }
+    } else if code == 35 || code == 36 {
+        if !m.globals[sub].is_shared { return Err(Error.Invalid) }
+    } else if code == 37 || code == 38 || (code == 0xfc && sub >= 12) {
+        if sub != 13 && !m.tables[op.arg as usize].is_shared { return Err(Error.Invalid) }
+        if sub == 14 && !m.tables[op.hi as usize].is_shared { return Err(Error.Invalid) }
+    } else if code == 0xfe && sub >= 0x4f {
+        if sub <= 0x57 {
+            if !m.globals[op.arg as usize].is_shared { return Err(Error.Invalid) }
+        } else if sub <= 0x5b {
+            if !m.tables[op.arg as usize].is_shared { return Err(Error.Invalid) }
+        } else if sub < 0x72 && !shared_type(m, op.arg as u8) { return Err(Error.Invalid) }
+    } else if (code >= 0x28 && code <= 0x40) || (code == 0xfd && vec_memory(sub)) || (code == 0xfe && sub != 3) || (code == 0xfc && sub != 9) {
+        if m.layout.regions[op.mem].shared_flag == 0 { return Err(Error.Invalid) }
+        if code == 0xfc && sub == 10 && m.layout.regions[op.arg as usize].shared_flag == 0 { return Err(Error.Invalid) }
+    } else if code == 0xfb && sub < 20 && sub != 15 {
+        if !shared_type(m, op.arg as u8) || (sub == 17 && !shared_type(m, op.hi as u8)) { return Err(Error.Invalid) }
+    }
+    Ok(())
+}
+
+// Normalize the global, table, struct and array instruction families to
+// get, set, add, sub, and, or, xor, exchange, compare-exchange.
+fn atomic_action(sub: usize) -> usize {
+    if sub <= 0x57 { return sub - 0x4f }
+    if sub <= 0x5b { return if sub < 0x5a { sub - 0x58 } else { sub - 0x5a + 7 } }
+    let i = (sub - 0x5c) % 11
+    if i < 3 { 0 } else { i - 2 }
+}
+fn shared_atomic_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), Error> {
+    let sub = op.target
+    if sub > 0x72 { return Err(Error.Unsupported) }
+    if sub == 0x72 { consume(c, I32)?; produce(c, (I31REF - 8) | NONNULL); return Ok(()) }
+    if byte(r)? > 1 { return Err(Error.Invalid) }
+    let action = atomic_action(sub)
+    var t = I32
+    if sub <= 0x57 {
+        let i = checked_index(r, m.globals.len())?
+        op.arg = i as u64
+        if action != 0 && !m.globals[i].writable { return Err(Error.Invalid) }
+        t = m.globals[i].value.kind
+    } else if sub <= 0x5b {
+        let i = checked_index(r, m.tables.len())?
+        op.arg = i as u64
+        t = m.tables[i].kind
+    } else {
+        let i = checked_index(r, m.signatures.len())?
+        let sig = m.signatures[i]
+        if sig.form != if sub < 0x67 { STRUCT_TYPE } else { ARRAY_TYPE } { return Err(Error.Invalid) }
+        let field = if sub < 0x67 { checked_index(r, sig.params.len())? } else { 0 }
+        if action != 0 && sig.results[field] == 0 { return Err(Error.Invalid) }
+        t = sig.params[field]
+        let packed = t == PACK8 || t == PACK16
+        if action == 0 && packed != ((sub - 0x5c) % 11 != 0) { return Err(Error.Invalid) }
+        if packed && action > 1 { return Err(Error.Invalid) }
+        t = unpacked(t)
+        op.arg = ref_type(m, i)? as u64
+        op.hi = field as u64
+    }
+    if t != I32 && t != I64 {
+        let top = if action == 8 { EQREF } else { ANYREF }
+        if action >= 2 && action <= 6 { return Err(Error.Invalid) }
+        if !subtype(&m.hierarchy, t, top) && !subtype(&m.hierarchy, t, top - 8) { return Err(Error.Invalid) }
+    }
+    if action != 0 { consume(c, t)? }
+    if action == 8 { consume(c, t)? }
+    if sub >= 0x5c {
+        if sub >= 0x67 { consume(c, I32)? }
+        consume(c, op.arg as u8)?
+    } else if sub >= 0x58 { consume(c, m.tables[op.arg as usize].addr)? }
+    if action != 1 { produce(c, t) }
+    Ok(())
+}
+fn atomic_update(action: usize, old: u64, operand: u64, replacement: u64) -> u64 {
+    match action {
+        2 => old +% operand, 3 => old -% operand, 4 => old & operand,
+        5 => old | operand, 6 => old ^ operand,
+        8 => if old == operand { replacement } else { old },
+        _ => operand,
+    }
+}
+fn shared_atomic_exec(m: &mut VM, op: Op) -> Result<(), Error> {
+    let sub = op.target
+    if sub == 0x72 { return push(m, SHARED_I31_TAG | (pop(m) & 0x7fffffff)) }
+    let action = atomic_action(sub)
+    let replacement: u64 = if action == 8 { pop(m) } else { 0 }
+    let operand: u64 = if action != 0 { pop(m) } else { 0 }
+    var old: u64 = 0
+    let id = op.arg as usize
+    if sub <= 0x57 {
+        var v = global_value(m, id)
+        old = v.bits
+        if action != 0 {
+            v.bits = atomic_update(action, old, operand, replacement)
+            if v.kind == I32 { v.bits &= 0xffffffff }
+            put_global(m, id, v)?
+        }
+    } else if sub <= 0x5b {
+        let t = m.tables[id]
+        let index = pop(m) as usize
+        if index >= t.size { return Err(Error.Bounds) }
+        old = m.table[t.start + index] as u64
+        if action != 0 { m.table[t.start + index] = atomic_update(action, old, operand, replacement) as usize }
+    } else {
+        let i = if sub >= 0x67 { pop(m) as usize } else { op.hi as usize }
+        let o = get_object(m)?
+        if i >= o.count { return Err(Error.Bounds) }
+        old = object_read(m, o, i).bits
+        if (sub - 0x5c) % 11 == 1 {
+            let (t, _) = object_field(m, o, i)
+            old = (if t == PACK8 { old as i8 as i32 } else { old as i16 as i32 }) as u32 as u64
+        }
+        if action != 0 { object_write(m, o, i, Slot { bits: atomic_update(action, old, operand, replacement), hi: 0 }) }
+    }
+    if action != 1 { push(m, old)? }
+    Ok(())
+}

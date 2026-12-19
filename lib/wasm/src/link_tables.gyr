@@ -61,16 +61,16 @@ fn plan_tables(dst: &LinkView, src: &mut VM, map: &mut Relocation) -> Result<(),
         let id = map.tables[i]
         if seen[id] { continue }
         seen[id] = true
-        if ref_kind(t.kind) == FUNCREF {
+        if is_ref(t.kind) {
             for j in t.start..t.start + t.size {
-                src.table[j] = remap_token(map, src.table[j] as u64)? as usize
+                src.table[j] = remap_value(src, map, t.kind, src.table[j] as u64)? as usize
             }
         }
     }
     for e in src.elems {
-        if ref_kind(e.kind) == FUNCREF {
+        if is_ref(e.kind) {
             for j in e.start..e.start + e.size {
-                src.elem_data[j] = remap_token(map, src.elem_data[j] as u64)? as usize
+                src.elem_data[j] = remap_value(src, map, e.kind, src.elem_data[j] as u64)? as usize
             }
         }
     }

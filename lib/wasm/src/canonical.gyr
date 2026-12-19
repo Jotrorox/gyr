@@ -1,7 +1,6 @@
 // Canonical ABI calls suspend at an import. A host may allocate guest
 // results with the guest allocator, then resume at the next instruction.
 // The allocator shares the argument stack, call depth and fuel budget.
-use str
 
 pub fn canonical_memory(m: &mut VM, memory: usize) -> &mut mapped [u8] {
     if memory >= memory_count(m) { return &mut linear(m)[0..0] }
@@ -14,7 +13,9 @@ pub fn canonical_alloc(m: &mut VM, name: &[u8], memory: usize, align: usize, siz
     if size == 0 { return Ok(align) }
     let f = lookup(m, name, 0)?
     let sig = m.signatures[m.funcs[f].sig]
-    if is_host(m, f) || !str.eq(&sig.params, "\x7f\x7f\x7f\x7f") || !str.eq(&sig.results, "\x7f") { return Err(Error.Signature) }
+    let addr = memory_address_type(m, memory)?
+    if is_host(m, f) || sig.params.len() != 4 || sig.results.len() != 1 || sig.results[0] != addr { return Err(Error.Signature) }
+    for t in sig.params { if t != addr { return Err(Error.Signature) } }
     let depth = m.frames.len()
     push(m, 0)?
     push(m, 0)?
@@ -30,7 +31,6 @@ pub fn canonical_alloc(m: &mut VM, name: &[u8], memory: usize, align: usize, siz
     m.awaiting = paused
     let pos = pop(m) as usize
     if pos == 0 || pos % align != 0 { return Err(Error.Bounds) }
-    if memory >= memory_count(m) { return Err(Error.Bounds) }
     check_range(linear_size_at(m, memory), pos, size)?
     Ok(pos)
 }
@@ -47,16 +47,17 @@ fn step(m: &mut VM, pc: usize, call: &Boundary) -> Result<CanonicalStep, Error> 
     if m.awaiting == 0 {
         let n: usize = if call.result == VOID { 0 } else { 1 }
         if m.values.len() != call.base + n { return Err(Error.Signature) }
-        let result = if call.result == VOID { UNIT } else { typed(pop_slot(m), call.result) }
+        let result = if call.result == VOID { UNIT } else { expose(m, pop_slot(m), call.result) }
         m.awaiting = call.paused
         m.resume_pc = call.pc
         return Ok(CanonicalStep { done: true, id: 0, args: [], value: result })
     }
+    if m.awaiting == TIMESLICE { return Ok(CanonicalStep { done: false, id: TIMESLICE as u32, args: [], value: UNIT }) }
     let callee = m.funcs[m.awaiting - 1]
     let sig = m.signatures[callee.sig]
     let base = m.values.len() - sig.params.len()
     var request = CanonicalStep { done: false, id: callee.id, args: [], value: UNIT }
-    for i, t in sig.params { request.args.push(typed(m.values[base + i], t)) }
+    for i, t in sig.params { request.args.push(expose(m, m.values[base + i], t)) }
     trim(m, base, 0)
     Ok(request)
 }
@@ -69,11 +70,17 @@ pub fn canonical_open(m: &mut VM) -> Result<(), Error> {
     m.busy = true
     m.suspend = true
     m.awaiting = 0
+    m.preempt = NO_PREEMPTION
     m.fuel = m.limits.fuel
     Ok(())
 }
 pub fn canonical_close(m: &mut VM) {
-    if m.suspend { m.busy = false; m.suspend = false; m.awaiting = 0 }
+    if m.suspend {
+        for i in 0..m.heap.objects.len() { m.heap.objects[i].temporary = false }
+        m.busy = false
+        m.suspend = false
+        m.awaiting = 0
+    }
 }
 pub fn canonical_index(m: &VM, name: &[u8]) -> Result<usize, Error> { lookup(m, name, 0) }
 pub fn canonical_enter(m: &mut VM, call: &mut Boundary, f: usize, args: &[Value], result: u8) -> Result<CanonicalStep, Error> {
@@ -93,6 +100,11 @@ pub fn canonical_enter(m: &mut VM, call: &mut Boundary, f: usize, args: &[Value]
 
 pub fn canonical_reply(m: &mut VM, call: &Boundary, result: Value) -> Result<CanonicalStep, Error> {
     if !m.suspend || m.awaiting == 0 { return Err(Error.State) }
+    if m.awaiting == TIMESLICE {
+        resume_atomic(m)?
+        m.awaiting = 0
+        return step(m, m.resume_pc, call)
+    }
     let ty = m.signatures[m.funcs[m.awaiting - 1].sig]
     if ty.results.len() == 0 {
         if result.kind != VOID { return Err(Error.Signature) }

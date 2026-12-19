@@ -1,6 +1,33 @@
 use str
 use thread
 
+// Internal shared heap codes are distinct from the on-wire 0x65 prefix.
+// 0x62..0x68 follow the concrete heap index space, 0x77/78 are packed.
+pub const SHARED_FUNCREF: u8 = 0x68
+pub const SHARED_EXTERNREF: u8 = 0x67
+const SHARED_NOFUNC: u8 = 0x75
+const SHARED_NOEXTERN: u8 = 0x76
+const SHARED_NONE: u8 = 0x79
+const SHARED_EXN: u8 = 0x7a
+fn is_func_kind(kind: u8) -> bool { kind == FUNCREF || kind == SHARED_FUNCREF }
+fn shared_abstract(h: u8) -> bool {
+    (h >= 0x62 && h <= SHARED_FUNCREF) || h == SHARED_NOFUNC || h == SHARED_NOEXTERN || h == SHARED_NONE || h == SHARED_EXN
+}
+fn shared_heap(r: &mut Reader) -> Result<u8, Error> {
+    let h = byte(r)?
+    if h >= ARRAYREF && h <= FUNCREF { return Ok(h - 8) }
+    if h == NOFUNC { return Ok(SHARED_NOFUNC) }
+    if h == NOEXTERN { return Ok(SHARED_NOEXTERN) }
+    if h == NONE_REF { return Ok(SHARED_NONE) }
+    if h == EXNREF { return Ok(SHARED_EXN) }
+    Err(Error.Invalid)
+}
+fn shared_type(m: &VM, t: u8) -> bool {
+    if !is_ref(t) { return true }
+    let h = t & 127
+    if abstract_ref(h) { return shared_abstract(h) }
+    m.signatures[m.ref_types[heap_index(h)]].is_shared
+}
 // A function reference carries a store ID and index. An externref is a
 // host-chosen token. Neither can address host memory. Zero denotes null.
 pub const FUNCREF: u8 = 0x70
@@ -40,7 +67,7 @@ pub fn function_ref(m: &VM, name: &[u8]) -> Result<Value, Error> {
     Ok(Value { kind: FUNCREF, bits: func_token(m, i), hi: 0 })
 }
 fn abstract_ref(t: u8) -> bool {
-    t >= EXNREF && t <= NOEXN
+    (t >= EXNREF && t <= NOEXN) || shared_abstract(t)
 }
 fn is_ref(t: u8) -> bool {
     let h = t & 127
@@ -50,37 +77,117 @@ fn nullable(t: u8) -> bool { (t & NONNULL) == 0 }
 fn ref_kind(t: u8) -> u8 {
     if !is_ref(t) { return t }
     let h = t & 127
+    if h == SHARED_NOFUNC || h == SHARED_FUNCREF { return FUNCREF }
+    if h == SHARED_NOEXTERN { return SHARED_EXTERNREF }
+    if h == SHARED_NONE { return ANYREF - 8 }
     if h == NOEXTERN { return EXTERNREF }
     if h == NOEXN { return EXNREF }
     if h == NONE_REF { return ANYREF }
     if h == NOFUNC || !abstract_ref(h) { return FUNCREF }
     h
 }
-fn subtype(src: u8, dst: u8) -> bool {
+struct Hierarchy { canonical: [u8; 128], family: [u8; 128], parent: [u8; 128] }
+const EMPTY_HIERARCHY: Hierarchy = Hierarchy { canonical: [0; 128], family: [FUNCREF; 128], parent: [0; 128] }
+fn family(types: &Hierarchy, t: u8) -> u8 {
+    if (t & 127) == SHARED_FUNCREF || (t & 127) == SHARED_NOFUNC { return SHARED_FUNCREF }
+    if !is_ref(t) || abstract_ref(t & 127) { return ref_kind(t) }
+    types.family[(t & 127) as usize]
+}
+fn ref_category(m: &VM, t: u8) -> u8 { family(&m.hierarchy, t) }
+fn exposed_type(m: &VM, t: u8) -> u8 {
+    let k = ref_category(m, t)
+    if k == SHARED_FUNCREF { return FUNCREF }
+    if k == STRUCTREF || k == ARRAYREF || k == STRUCTREF - 8 || k == ARRAYREF - 8 { return t }
+    k
+}
+fn subtype(types: &Hierarchy, src: u8, dst: u8) -> bool {
     if src == dst || src == UNKNOWN || dst == UNKNOWN { return true }
     if !is_ref(src) || !is_ref(dst) || (nullable(src) && !nullable(dst)) { return false }
-    let a = src & 127
-    let b = dst & 127
+    var a = canonical_type(types, src & 127)
+    let b = canonical_type(types, dst & 127)
     if a == b { return true }
+    if a == SHARED_NOFUNC { return family(types, b) == SHARED_FUNCREF }
+    if a == SHARED_NOEXTERN { return b == SHARED_EXTERNREF }
+    if a == SHARED_NONE { return family(types, b) >= ARRAYREF - 8 && family(types, b) <= ANYREF - 8 }
     if a == NOEXN { return b == EXNREF }
     if a == NOEXTERN { return b == EXTERNREF }
-    if a == NOFUNC { return ref_kind(b) == FUNCREF }
-    if b == FUNCREF { return ref_kind(a) == FUNCREF }
-    if a == NONE_REF { return b >= ARRAYREF && b <= ANYREF }
+    if a == NOFUNC { return family(types, b) == FUNCREF }
+    if a == NONE_REF { return family(types, b) >= ARRAYREF && family(types, b) <= ANYREF }
+    if !abstract_ref(b) {
+        while a != 0 && !abstract_ref(a) {
+            a = canonical_type(types, types.parent[a as usize])
+            if a == b { return true }
+        }
+        return false
+    }
+    a = family(types, a)
+    if b == ANYREF - 8 { return a >= ARRAYREF - 8 && a <= EQREF - 8 }
+    if b == EQREF - 8 { return a >= ARRAYREF - 8 && a <= I31REF - 8 }
     if b == ANYREF { return a >= ARRAYREF && a <= EQREF }
-    b == EQREF && a >= ARRAYREF && a <= I31REF
+    a == b || (b == EQREF && a >= ARRAYREF && a <= I31REF)
 }
-fn tuple_fits(src: &[u8], dst: &[u8]) -> bool {
+fn tuple_fits(types: &Hierarchy, src: &[u8], dst: &[u8]) -> bool {
     if src.len() != dst.len() { return false }
-    for i, t in src { if !subtype(t, dst[i]) { return false } }
+    for i, t in src { if !subtype(types, t, dst[i]) { return false } }
     true
 }
-fn sig_eq(m: &VM, a: usize, b: usize) -> bool {
+fn same_header(x: &Signature, y: &Signature) -> bool {
+    x.is_shared == y.is_shared && x.form == y.form && x.sealed == y.sealed
+}
+fn canonical_type(types: &Hierarchy, t: u8) -> u8 {
+    let code = types.canonical[t as usize]
+    if code == 0 { t } else { code }
+}
+// A reference inside a recursive group is identified by its position
+// within that group. A reference outside it names an earlier type.
+fn group_tuple(m: &VM, x: &[u8], y: &[u8], a: usize, b: usize, size: usize) -> bool {
+    if x.len() != y.len() { return false }
+    for i, t in x {
+        let u = y[i]
+        if !is_ref(t) || abstract_ref(t & 127) { if t != u { return false }; continue }
+        if !is_ref(u) || abstract_ref(u & 127) || nullable(t) != nullable(u) { return false }
+        let p = m.ref_types[heap_index(t)]
+        let q = m.ref_types[heap_index(u)]
+        let left = p >= a && p < a + size
+        let right = q >= b && q < b + size
+        if left != right { return false }
+        if left {
+            if p - a != q - b { return false }
+        } else if canonical_type(&m.hierarchy, t & 127) != canonical_type(&m.hierarchy, u & 127) { return false }
+    }
+    true
+}
+fn sig_eq(m: &VM, x_index: usize, y_index: usize) -> bool {
+    if x_index == y_index { return true }
+    if x_index >= m.signatures.len() || y_index >= m.signatures.len() { return false }
+    let a = x_index - m.signatures[x_index].group_offset
+    let b = y_index - m.signatures[y_index].group_offset
     if a == b { return true }
-    if a >= m.signatures.len() || b >= m.signatures.len() { return false }
-    let x = m.signatures[a]
-    let y = m.signatures[b]
-    str.eq(&x.params, &y.params) && str.eq(&x.results, &y.results)
+    let pos = m.signatures[a].group_pos
+    let size = m.signatures[a].group_size
+    if m.signatures[b].group_pos != pos || m.signatures[b].group_size != size { return false }
+    let start = a - pos
+    let other = b - pos
+    if start + size > m.signatures.len() || other + size > m.signatures.len() { return false }
+    for i in 0..size {
+        let x = m.signatures[start + i]
+        let y = m.signatures[other + i]
+        if !same_header(&x, &y) || !group_tuple(m, &[x.parent], &[y.parent], start, other, size) ||
+            !group_tuple(m, &x.params, &y.params, start, other, size) { return false }
+        if x.form == 0x60 {
+            if !group_tuple(m, &x.results, &y.results, start, other, size) { return false }
+        } else if !str.eq(&x.results, &y.results) { return false }
+    }
+    true
+}
+fn sig_subtype(m: &VM, a: usize, b: usize) -> bool {
+    var i = a
+    while !sig_eq(m, i, b) {
+        let parent = m.signatures[i].parent
+        if parent == 0 { return false }
+        i = m.ref_types[heap_index(parent)]
+    }
+    true
 }
 // Intern structural signatures used as heap types. Reserve 0 for UNKNOWN
 // and 0x40 for VOID. The high bit records the non-null refinement.
@@ -89,19 +196,22 @@ fn ref_type(m: &mut VM, sig: usize) -> Result<u8, Error> {
     var i: usize = 0
     while i < m.ref_types.len() && !sig_eq(m, m.ref_types[i], sig) { i += 1 }
     if i == REF_TYPES { return Err(Error.Limit) }
-    if i == m.ref_types.len() { m.ref_types.push(sig) }
+    if i == m.ref_types.len() { m.ref_types.push(sig); record_type(m, i) }
     Ok((i + (if i >= 63 { 2 } else { 1 })) as u8)
 }
 fn heap_type(m: &mut VM, r: &mut Reader) -> Result<u8, Error> {
     let n = leb(r, 33, true)?
     if n <= 0xffffffff { return ref_type(m, n as usize) }
     let h = (n & 127) as u8
-    if !abstract_ref(h) || (n as i64) < -64 { return Err(Error.Unsupported) }
+    // Signed LEB33 encodes the shared heap prefix 0x65 as -27.
+    if n as i64 == -27 { return shared_heap(r) }
+    if h < EXNREF || h > NOEXN || (n as i64) < -64 { return Err(Error.Unsupported) }
     Ok(h)
 }
 fn value_type(m: &mut VM, r: &mut Reader) -> Result<u8, Error> {
     let t = byte(r)?
-    if (t >= V128 && t <= I32) || abstract_ref(t) { return Ok(t) }
+    if t == 0x65 { return shared_heap(r) }
+    if (t >= V128 && t <= I32) || (t >= EXNREF && t <= NOEXN) { return Ok(t) }
     if t == 0x63 || t == 0x64 {
         let h = heap_type(m, r)?
         return Ok(if t == 0x64 { h | NONNULL } else { h })
@@ -110,37 +220,19 @@ fn value_type(m: &mut VM, r: &mut Reader) -> Result<u8, Error> {
 }
 fn value_fits(m: &VM, v: Value, t: u8) -> bool {
     if !is_ref(t) { return fits(v, t) }
-    if v.hi != 0 || (v.kind != ref_kind(t) && v.kind != t) { return false }
+    let category = ref_category(m, t)
+    if (category >= ARRAYREF && category <= ANYREF) || (category >= ARRAYREF - 8 && category <= ANYREF - 8) { return gc_fits(m, v, t) }
+    if v.hi != 0 || (v.kind != category && v.kind != t && !(category == SHARED_FUNCREF && v.kind == FUNCREF)) { return false }
     if v.bits == 0 { return nullable(t) }
     let h = t & 127
+    if h == SHARED_EXTERNREF { return true }
+    if h == SHARED_NOFUNC || h == SHARED_NONE || h == SHARED_NOEXTERN { return false }
     if h == EXTERNREF || (h >= EXNREF && h <= ANYREF) { return true }
     if h == NOFUNC || h == NOEXTERN || h == NOEXN || h == NONE_REF || !local_func(m, v.bits) { return false }
-    if h == FUNCREF { return true }
+    if is_func_kind(h) { return m.signatures[m.funcs[(v.bits & FUNC_MASK) as usize - 1].sig].is_shared == (h == SHARED_FUNCREF) }
     let i = h as usize - (if h > VOID { 2 } else { 1 })
-    i < m.ref_types.len() && sig_eq(m, m.funcs[(v.bits & FUNC_MASK) as usize - 1].sig, m.ref_types[i])
+    i < m.ref_types.len() && sig_subtype(m, m.funcs[(v.bits & FUNC_MASK) as usize - 1].sig, m.ref_types[i])
 }
-fn ref_initializer(m: &mut VM, r: &mut Reader, kind: u8) -> Result<Value, Error> {
-    let code = byte(r)?
-    var v = Value { kind: kind, bits: 0, hi: 0 }
-    if code == 0xd0 {
-        if !subtype(heap_type(m, r)?, kind) { return Err(Error.Invalid) }
-    } else if code == 0xd2 {
-        if ref_kind(kind) != FUNCREF { return Err(Error.Invalid) }
-        let f = checked_index(r, m.funcs.len())?
-        m.funcs[f].declared = true
-        v.bits = func_token(m, f)
-    } else if code == 0x23 {
-        let g = m.globals[checked_index(r, m.globals.len())?]
-        if g.writable || !subtype(g.value.kind, kind) { return Err(Error.Invalid) }
-        v.bits = g.value.bits
-    } else { return Err(Error.Invalid) }
-    expect(r, 11)?
-    // A linked global may refer to a function outside the staging VM.
-    // Its signature is checked when the module's types are relocated.
-    if !(code == 0x23 && m.linking) && !value_fits(m, v, kind) { return Err(Error.Invalid) }
-    Ok(v)
-}
-
 // A br_table arm accepts the actual operand types, which may be
 // subtypes of several distinct labels with the same arity.
 fn branch_ok(c: &Check, depth: usize) -> bool {
@@ -149,7 +241,7 @@ fn branch_ok(c: &Check, depth: usize) -> bool {
     let available = c.types.len() - top.height
     for i in 0..labels.len() {
         if i >= available { return top.dead }
-        if !subtype(c.types[c.types.len() - i - 1], labels[labels.len() - i - 1]) { return false }
+        if !subtype(c.hierarchy, c.types[c.types.len() - i - 1], labels[labels.len() - i - 1]) { return false }
     }
     true
 }
@@ -165,8 +257,10 @@ fn ref_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), 
         op.arg = func_token(m, f)
         produce(c, ref_type(m, m.funcs[f].sig)? | NONNULL)
     } else if code == 0xd3 {
-        consume(c, EQREF)?
-        consume(c, EQREF)?
+        let t = require(c, UNKNOWN)?
+        let u = require(c, UNKNOWN)?
+        if !(subtype(c.hierarchy, t, EQREF) && subtype(c.hierarchy, u, EQREF)) &&
+            !(subtype(c.hierarchy, t, EQREF - 8) && subtype(c.hierarchy, u, EQREF - 8)) { return Err(Error.Invalid) }
         produce(c, I32)
     } else {
         let t = require(c, UNKNOWN)?
@@ -197,17 +291,18 @@ fn call_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(),
         op.target = sig
         if code == 17 || code == 19 {
             let id = checked_index(r, m.tables.len())?
-            if ref_kind(m.tables[id].kind) != FUNCREF { return Err(Error.Invalid) }
+            if !is_func_kind(ref_category(m, m.tables[id].kind)) { return Err(Error.Invalid) }
             op.arg = id as u64
-            consume(c, I32)?
+            consume(c, m.tables[id].addr)?
         } else {
             consume(c, ref_type(m, sig)?)?
         }
     }
     let ty = m.signatures[sig]
+    if ty.form != 0x60 { return Err(Error.Invalid) }
     consume_all(c, &ty.params)?
     if code == 18 || code == 19 || code == 21 {
-        if !tuple_fits(&ty.results, &c.controls[0].sig.results) { return Err(Error.Invalid) }
+        if !tuple_fits(&m.hierarchy, &ty.results, &c.controls[0].sig.results) { return Err(Error.Invalid) }
         dead(c)
     } else { c.types.extend(&ty.results) }
     Ok(())
@@ -222,13 +317,13 @@ fn call_target(m: &mut VM, op: Op) -> Result<usize, Error> {
     }
     if !local_func(m, token as u64) { return Err(Error.IndirectCall) }
     let f = ((token as u64) & FUNC_MASK) as usize - 1
-    if !sig_eq(m, m.funcs[f].sig, op.target) { return Err(Error.IndirectCall) }
+    if !sig_subtype(m, m.funcs[f].sig, op.target) { return Err(Error.IndirectCall) }
     Ok(f)
 }
 
-fn host_types(types: &[u8], signature: &[u8]) -> bool {
+fn host_types(m: &VM, types: &[u8], signature: &[u8]) -> bool {
     if types.len() != signature.len() { return false }
-    for i, t in types { if t != ref_kind(signature[i]) { return false } }
+    for i, t in types { if t != ref_category(m, signature[i]) && !(t == FUNCREF && ref_category(m, signature[i]) == SHARED_FUNCREF) { return false } }
     true
 }
 
@@ -239,19 +334,30 @@ fn type_group(m: &mut VM, r: &mut Reader) -> Result<(), Error> {
     if byte(r)? == 0x4e { n = count(r, 65536)? } else { r.pos -= 1 }
     if n > 65536 - m.signatures.len() { return Err(Error.Limit) }
     m.pending_types = m.signatures.len() + n
-    for _i in 0..n {
-        let form = byte(r)?
-        if form == 0x4f {
-            if index(r)? != 0 { return Err(Error.Unsupported) }
-            expect(r, 0x60)?
-        } else if form != 0x60 { return Err(Error.Unsupported) }
-        var sig = Signature { params: [], results: [] }
-        let params = count(r, MAX_PARAMS)?
-        for _j in 0..params { sig.params.push(value_type(m, r)?) }
-        let results = count(r, MAX_RESULTS)?
-        for _j in 0..results { sig.results.push(value_type(m, r)?) }
-        m.signatures.push(sig)
+    let first = m.signatures.len()
+    let saved = m.ref_types.len()
+    for i in 0..n {
+        read_composite(m, r)?
+        m.signatures[first + i].group_pos = i
+        m.signatures[first + i].group_size = n
     }
     m.pending_types = 0
+    for i in saved..m.ref_types.len() {
+        record_type(m, i)
+        for j in 0..saved {
+            if sig_eq(m, m.ref_types[i], m.ref_types[j]) {
+                m.hierarchy.canonical[heap_code(i) as usize] = heap_code(j)
+                break
+            }
+        }
+    }
+    for i in first..m.signatures.len() {
+        let sig = m.signatures[i]
+        if sig.is_shared {
+            for t in sig.params { if !shared_type(m, t) { return Err(Error.Invalid) } }
+            if sig.form == 0x60 { for t in sig.results { if !shared_type(m, t) { return Err(Error.Invalid) } } }
+        }
+        validate_composite(m, i)?
+    }
     Ok(())
 }

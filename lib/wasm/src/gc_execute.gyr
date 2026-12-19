@@ -1,0 +1,128 @@
+fn cast_matches(m: &VM, bits: u64, t: u8) -> bool {
+    if bits == 0 { return nullable(t) }
+    value_fits(m, Value { bits: bits, hi: 0, kind: t }, t)
+}
+fn pin_object(m: &mut VM, bits: u64) {
+    let i = object_index(m, bits)
+    if i == OBJECT_LIMIT { return }
+    if m.suspend { m.heap.objects[i].temporary = true } else { m.heap.objects[i].pinned = true }
+}
+fn expose(m: &mut VM, v: Slot, t: u8) -> Value {
+    if is_ref(t) { pin_object(m, v.bits) }
+    typed(m, v, t)
+}
+fn convert_ref(m: &mut VM, internalize: bool) -> Result<(), Error> {
+    let token = pop(m)
+    if token == 0 || (token & 0xffffffff80000000) == I31_TAG { return push(m, token) }
+    let i = object_index(m, token)
+    if i != OBJECT_LIMIT {
+        let o = m.heap.objects[i]
+        if !internalize && o.kind == ANYREF { return push(m, object_read(m, o, 0).bits) }
+        pin_object(m, token)
+        return push(m, token)
+    }
+    if !internalize { return Err(Error.Invalid) }
+    for j, o in m.heap.objects {
+        if o.kind == ANYREF && object_read(m, o, 0).bits == token { return push(m, object_token(m, j)) }
+    }
+    let id = reserve_object(m, ANYREF, 1, false)?
+    object_write(m, m.heap.objects[id], 0, Slot { bits: token, hi: 0 })
+    push(m, object_token(m, id))
+}
+fn get_object(m: &mut VM) -> Result<Object, Error> {
+    let bits = pop(m)
+    Ok(m.heap.objects[checked_object(m, bits)?])
+}
+fn gc_segment(m: &mut VM, op: Op) -> Result<(), Error> {
+    let n = pop(m) as usize
+    let src = pop(m) as usize
+    let init = op.target >= 18
+    let dst = if init { pop(m) as usize } else { 0 }
+    let t = gc_field(m, op.arg as u8, 0)?
+    let width = field_width(t)
+    let data = op.target == 9 || op.target == 18
+    let seg = op.hi as usize
+    if data { check_range(m.segments[seg].size, src, n * width)? } else { check_range(m.elems[seg].size, src, n)? }
+    charge(m, n as u64)?
+    let id = if init { checked_object(m, pop(m))? } else { reserve_object(m, op.arg as u8, n, false)? }
+    let o = m.heap.objects[id]
+    check_range(o.count, dst, n)?
+    if data {
+        let start = m.segments[seg].start + src
+        for i in 0..n * width { m.data[o.start + dst * width + i] = m.data[start + i] }
+    } else {
+        let start = m.elems[seg].start + src
+        for i in 0..n { object_write(m, o, dst + i, Slot { bits: m.elem_data[start + i] as u64, hi: 0 }) }
+    }
+    if !init { push(m, object_token(m, id))? }
+    Ok(())
+}
+fn gc_construct(m: &mut VM, op: Op) -> Result<(), Error> {
+    let sub = op.target
+    let kind = op.arg as u8
+    let n = if sub <= 1 { m.signatures[gc_signature(m, kind)?].params.len() } else if sub == 8 { op.hi as usize } else { pop(m) as usize }
+    if m.busy { charge(m, n as u64)? }
+    let id = reserve_object(m, kind, n, false)?
+    let o = m.heap.objects[id]
+    if sub == 0 || sub == 8 {
+        for j in (0..n).rev() { object_write(m, o, j, pop_slot(m)) }
+    } else if sub == 6 {
+        let v = pop_slot(m)
+        for j in 0..n { object_write(m, o, j, v) }
+    }
+    push(m, object_token(m, id))
+}
+fn gc_exec(m: &mut VM, op: Op) -> Result<(), Error> {
+    let sub = op.target
+    if sub <= 1 || (sub >= 6 && sub <= 8) { return gc_construct(m, op) }
+    if sub == 9 || sub == 10 || sub == 18 || sub == 19 { return gc_segment(m, op) }
+    if sub == 15 { return push(m, get_object(m)?.count as u64) }
+    if sub == 16 {
+        let n = pop(m) as usize
+        let v = pop_slot(m)
+        let dst = pop(m) as usize
+        let o = get_object(m)?
+        check_range(o.count, dst, n)?
+        charge(m, n as u64)?
+        for i in 0..n { object_write(m, o, dst + i, v) }
+    } else if sub == 17 {
+        let n = pop(m) as usize
+        let src = pop(m) as usize
+        let a = get_object(m)?
+        let dst = pop(m) as usize
+        let b = get_object(m)?
+        check_range(a.count, src, n)?
+        check_range(b.count, dst, n)?
+        charge(m, n as u64)?
+        for i in 0..n {
+            let j = if a.start == b.start && dst > src { n - i - 1 } else { i }
+            object_write(m, b, dst + j, object_read(m, a, src + j))
+        }
+    } else if sub < 15 {
+        let get = if sub < 6 { sub - 2 } else { sub - 11 }
+        let value = if get == 3 { pop_slot(m) } else { Slot { bits: 0, hi: 0 } }
+        let i = if sub < 6 { op.hi as usize } else { pop(m) as usize }
+        let o = get_object(m)?
+        if i >= o.count { return Err(Error.Bounds) }
+        if get == 3 { object_write(m, o, i, value) } else {
+            var v = object_read(m, o, i)
+            if get == 1 {
+                let (t, _) = object_field(m, o, i)
+                v.bits = (if t == PACK8 { v.bits as i8 as i32 } else { v.bits as i16 as i32 }) as u32 as u64
+            }
+            push_slot(m, v)?
+        }
+    } else if sub <= 23 {
+        let v = pop(m)
+        let ok = cast_matches(m, v, op.arg as u8)
+        if sub <= 21 { push(m, if ok { 1 } else { 0 })? } else if ok { push(m, v)? } else { return Err(Error.IndirectCall) }
+    } else if sub <= 27 { convert_ref(m, sub == 26)? } else if sub == 28 {
+        push(m, I31_TAG | (pop(m) & 0x7fffffff))?
+    } else {
+        let bits = pop(m)
+        if bits == 0 { return Err(Error.IndirectCall) }
+        let n = (bits & 0x7fffffff) as u32
+        push(m, (if sub == 29 { ((n << 1) as i32 >> 1) as u32 } else { n }) as u64)?
+    }
+    Ok(())
+}

@@ -1,0 +1,133 @@
+use wasm
+
+// Fixtures are built with wasm-tools parse followed by wasm-tools strip -a.
+const WIDE: [u8] = comptime io.read_bytes("wide.wasm")
+const TABLE: [u8] = comptime io.read_bytes("table.wasm")
+const IMPORT: [u8] = comptime io.read_bytes("import.wasm")
+const EMPTY: [wasm.Value; ..1] = []
+
+#[test]
+fn memory64_mixed_bulk_atomic_simd_and_growth() {
+    var m = wasm.create()
+    wasm.init(&mut m, &WIDE, &wasm.DEFAULT_LIMITS).unwrap()
+    assert(wasm.memory_address_type(&m, 0) == Ok(wasm.I64))
+    assert(wasm.memory_address_type(&m, 1) == Ok(wasm.I32))
+    assert(wasm.memory_address_type(&m, 2) == Ok(wasm.I64))
+    assert(wasm.memory_address_type(&m, 3) == Err(wasm.Error.Bounds))
+    let res = wasm.call_many(&mut m, "bulk", &EMPTY).unwrap()
+    assert(res.values[0].bits == 0x64636261 && res.values[1].bits == 0x7f7f6261)
+    assert(wasm.call(&mut m, "vector", &EMPTY).unwrap().bits == 0x64636261)
+    assert(wasm.call(&mut m, "grow", &[wasm.i64_value(1)]) == Ok(wasm.i64_value(1)))
+    assert(wasm.call(&mut m, "size", &EMPTY) == Ok(wasm.i64_value(2)))
+    assert(wasm.call(&mut m, "grow", &[wasm.i64_value(-1)]) == Ok(wasm.i64_value(-1)))
+    assert(wasm.call(&mut m, "grow", &[wasm.i64_value(4294967296)]) == Ok(wasm.i64_value(-1)))
+    assert(wasm.call(&mut m, "atomic", &EMPTY) == Ok(wasm.i64_value(46)))
+}
+
+#[test]
+fn memory64_parallel_growth() {
+    var m = wasm.create()
+    wasm.init(&mut m, &WIDE, &wasm.DEFAULT_LIMITS).unwrap()
+    var results = [wasm.UNIT; 4]
+    wasm.parallel(&mut m, &WIDE, "worker", &[1, 2, 3, 4], &mut results).unwrap()
+    var mask: u64 = 0
+    for v in results {
+        assert(v.kind == wasm.I64 && v.bits >= 1 && v.bits <= 4)
+        mask = mask | (1 << v.bits)
+    }
+    assert(mask == 30)
+    assert(wasm.memory_size_at(&m, 2) == Ok(5 * wasm.PAGE_SIZE))
+    var data: [u8; 1] = [0]
+    wasm.read_at(&m, 2, wasm.PAGE_SIZE, &mut data).unwrap()
+    assert(data[0] == 10)
+}
+
+#[test]
+fn memory64_effective_address_checks() {
+    var m = wasm.create()
+    wasm.init(&mut m, &WIDE, &wasm.DEFAULT_LIMITS).unwrap()
+    for name in ["large", "wrap", "simd-wrap", "atomic-wrap", "bulk-wrap"] {
+        assert(wasm.call(&mut m, name, &EMPTY) == Err(wasm.Error.Bounds))
+    }
+    assert(wasm.call(&mut m, "get", &[wasm.i64_value(4294967298)]) == Err(wasm.Error.Bounds))
+    assert(wasm.call(&mut m, "get", &[wasm.i64_value(2)]) == Ok(wasm.i32_value(97)))
+}
+
+#[test]
+fn table64_mixed_bulk_growth_and_calls() {
+    var m = wasm.create()
+    wasm.init(&mut m, &TABLE, &wasm.DEFAULT_LIMITS).unwrap()
+    assert(wasm.table_address_type(&m, 0, "wide") == Ok(wasm.I64))
+    assert(wasm.table_address_type(&m, 0, "narrow") == Ok(wasm.I32))
+    assert(wasm.table_shared(&m, 0, "wide") == Ok(false))
+    let res = wasm.call_many(&mut m, "bulk", &EMPTY).unwrap()
+    assert(res.values[0].bits == 42 && res.values[1].bits == 7)
+    assert(wasm.call(&mut m, "tail", &[wasm.i64_value(0)]) == Ok(wasm.i32_value(42)))
+    assert(wasm.call(&mut m, "tail", &[wasm.i64_value(4294967296)]) == Err(wasm.Error.IndirectCall))
+    assert(wasm.call(&mut m, "grow", &[wasm.i64_value(1)]) == Ok(wasm.i64_value(4)))
+    assert(wasm.call(&mut m, "grow", &[wasm.i64_value(-1)]) == Ok(wasm.i64_value(-1)))
+    assert(wasm.call(&mut m, "size", &EMPTY) == Ok(wasm.i64_value(5)))
+}
+
+fn bind(m: &mut wasm.VM, wide_memory: bool, wide_table: bool) -> Result<(), wasm.Error> {
+    let b = wasm.MemoryImport { module: "h", name: "mem", initial: 1, maximum: Some(4), is_shared: false, data: "abc" }
+    if wide_memory { wasm.provide_memory64(m, &b)? } else { wasm.provide_memory(m, &b)? }
+    let slots = [wasm.null_func()]
+    if wide_table {
+        wasm.bind_table64(m, "h", "tab", wasm.FUNCREF, &slots, 4)?
+    } else {
+        wasm.bind_table(m, "h", "tab", wasm.FUNCREF, &slots, 4)?
+    }
+    wasm.init(m, &IMPORT, &wasm.DEFAULT_LIMITS)
+}
+
+#[test]
+fn memory64_import_types_and_aliases() {
+    for pair in [[false, true], [true, false], [true, true]] {
+        var m = wasm.create()
+        let result = bind(&mut m, pair[0], pair[1])
+        if !pair[0] || !pair[1] {
+            assert(result == Err(wasm.Error.Signature))
+        } else {
+            result.unwrap()
+            let res = wasm.call_many(&mut m, "run", &EMPTY).unwrap()
+            assert(res.values[0].bits == 2 && res.values[1].bits == 2 && res.values[2].bits == 99)
+            assert(wasm.memory_size_at(&m, 0) == wasm.memory_size_at(&m, 1))
+        }
+    }
+}
+
+#[test]
+fn memory64_linked_growth() {
+    var m = wasm.create()
+    wasm.init(&mut m, &WIDE, &wasm.DEFAULT_LIMITS).unwrap()
+    let links = [
+        wasm.Link { module: "h", name: "mem", instance: 0, field: "wide" },
+        wasm.Link { module: "h", name: "tab", instance: 0, field: "t" },
+    ]
+    let imports: [wasm.MultiImport; ..1] = []
+    _ = wasm.instantiate_deferred(&mut m, &IMPORT, &wasm.DEFAULT_LIMITS, &links, &imports).unwrap()
+    let res = wasm.call_many(&mut m, "run", &EMPTY).unwrap()
+    assert(res.values[0].bits == 2 && res.values[1].bits == 2 && res.values[2].bits == 97)
+    wasm.select_instance(&mut m, 0).unwrap()
+    assert(wasm.memory_size(&m) == 2 * wasm.PAGE_SIZE && wasm.table_size(&m, "t") == Ok(2))
+}
+
+fn decode(bytes: &[u8]) -> Result<(), wasm.Error> {
+    var m = wasm.create()
+    wasm.init(&mut m, bytes, &wasm.DEFAULT_LIMITS)
+}
+
+#[test]
+fn memory64_validation() {
+    // Limit encodings, including 2^48 + 1 and an unrepresentable LEB.
+    assert(decode(b"\0asm\x01\0\0\0\x05\x0a\x01\x05\0\x81\x80\x80\x80\x80\x80\x40") == Err(wasm.Error.Invalid))
+    assert(decode(b"\0asm\x01\0\0\0\x05\x0c\x01\x04\x80\x80\x80\x80\x80\x80\x80\x80\x80\x02") == Err(wasm.Error.Invalid))
+    assert(decode(b"\0asm\x01\0\0\0\x05\x07\x01\x04\x80\x80\x80\x80\x10") == Err(wasm.Error.Limit))
+    assert(decode(b"\0asm\x01\0\0\0\x05\x03\x01\x06\0") == Err(wasm.Error.Invalid))
+    // Active data and element offsets must have the declared index type.
+    assert(decode(b"\0asm\x01\0\0\0\x05\x03\x01\x04\0\x0b\x06\x01\0\x41\0\x0b\0") == Err(wasm.Error.Invalid))
+    assert(decode(b"\0asm\x01\0\0\0\x04\x04\x01\x70\x04\0\x09\x06\x01\0\x41\0\x0b\0") == Err(wasm.Error.Invalid))
+    // i32.const 0 followed by i32.load on memory64.
+    assert(decode(b"\0asm\x01\0\0\0\x01\x05\x01\x60\0\x01\x7f\x03\x02\x01\0\x05\x03\x01\x04\x01\x0a\x09\x01\x07\0\x41\0\x28\x02\0\x0b") == Err(wasm.Error.Invalid))
+}

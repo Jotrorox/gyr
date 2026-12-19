@@ -1,0 +1,55 @@
+// Canonical pointers are local to a memory. Host images always use the
+// existing 32-bit layout, including for a call between two 64-bit guests.
+use wasm
+
+fn address_kind(wide: bool) -> u8 { if wide { wasm.I64 } else { wasm.I32 } }
+fn address_value(wide: bool, v: usize) -> wasm.Value {
+    if wide { wasm.i64_value(v as i64) } else { wasm.i32_value(v as i32) }
+}
+fn guest_layouts(g: &Graph, wide: bool) -> &[Abi] {
+    if wide { return &g.layouts[g.shapes.len()..g.layouts.len()] }
+    &g.layouts[0..g.shapes.len()]
+}
+fn skip_limit(r: &mut Cursor, wide: bool) -> Result<(), wasm.Error> {
+    if !wide { _ = number(r)?; return Ok(()) }
+    for i in 0..10 {
+        let v = octet(r)?
+        if i == 9 && v > 1 { return Err(wasm.Error.Invalid) }
+        if v < 128 { return Ok(()) }
+    }
+    Err(wasm.Error.Invalid)
+}
+fn wide_limits(r: &mut Cursor) -> Result<bool, wasm.Error> {
+    let flags = octet(r)?
+    if flags > 7 { return Err(wasm.Error.Unsupported) }
+    let wide = flags & 4 != 0
+    skip_limit(r, wide)?
+    if flags & 1 != 0 { skip_limit(r, wide)? }
+    Ok(wide)
+}
+
+// Scan imports first. A re-export retains its type even when its memory
+// originated in another module, or two names alias the same memory.
+fn memory_width(b: &[u8], src: Span, index: usize) -> Result<bool, wasm.Error> {
+    var r = Cursor { data: b, pos: src.start + 8, end: src.end }
+    var n: usize = 0
+    while r.pos < r.end {
+        let section = octet(&mut r)?
+        let payload = blob(&mut r)?
+        if section != 2 && section != 5 { continue }
+        var q = Cursor { data: b, pos: payload.start, end: payload.end }
+        let count = arity(&mut q)?
+        for _ in 0..count {
+            if section == 2 {
+                _ = symbol(&mut q)?
+                _ = symbol(&mut q)?
+                let kind = octet(&mut q)?
+                if kind != 2 { q.pos -= 1; core_description(&mut q)?; continue }
+            }
+            let wide = wide_limits(&mut q)?
+            if n == index { return Ok(wide) }
+            n += 1
+        }
+    }
+    Err(wasm.Error.Invalid)
+}

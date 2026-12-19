@@ -1,0 +1,168 @@
+// Objects use store-local opaque tokens. The payload is a private region
+// of the VM's byte arena, never linear memory. Each object owns an extent
+// that remains stable even if a later link appends more passive segments.
+const OBJECT_LIMIT: usize = 4096
+const HEAP_LIMIT: usize = 32 * 1024 * 1024
+const OBJ_TAG: u64 = 0x8000000000000000
+const SHARED_I31_TAG: u64 = 0x6000000000000000
+const I31_TAG: u64 = 0x4000000000000000
+struct Object { start: usize, capacity: usize, count: usize, kind: u8, pinned: bool, temporary: bool, marked: bool }
+struct Heap { objects: [Object; ..OBJECT_LIMIT], bytes: usize, next_free: usize }
+fn object_token(m: &VM, i: usize) -> u64 { OBJ_TAG | (m.ref_owner << 16) | ((i + 1) as u64) }
+fn object_index(m: &VM, bits: u64) -> usize {
+    let n = (bits & 65535) as usize
+    if bits >> 16 != (OBJ_TAG >> 16) | m.ref_owner || n == 0 || n > m.heap.objects.len() || m.heap.objects[n - 1].kind == 0 { return OBJECT_LIMIT }
+    n - 1
+}
+fn checked_object(m: &VM, bits: u64) -> Result<usize, Error> {
+    let i = object_index(m, bits)
+    if i == OBJECT_LIMIT { return Err(Error.IndirectCall) }
+    Ok(i)
+}
+fn gc_fits(m: &VM, v: Value, t: u8) -> bool {
+    if v.hi != 0 || !is_ref(v.kind) || (gc_top(m, v.kind) != ANYREF && gc_top(m, v.kind) != ANYREF - 8) { return false }
+    if v.bits == 0 { return nullable(t) && subtype(&m.hierarchy, v.kind & 127, t) }
+    if (v.bits & 0xffffffff80000000) == SHARED_I31_TAG { return subtype(&m.hierarchy, (I31REF - 8) | NONNULL, t) }
+    if (v.bits & 0xffffffff80000000) == I31_TAG { return subtype(&m.hierarchy, I31REF | NONNULL, t) }
+    let i = object_index(m, v.bits)
+    if i == OBJECT_LIMIT { return false }
+    subtype(&m.hierarchy, m.heap.objects[i].kind | NONNULL, t)
+}
+fn field_width(t: u8) -> usize {
+    if t == PACK8 { 1 } else if t == PACK16 { 2 } else if t == I32 || t == F32 { 4 } else if t == V128 { 16 } else { 8 }
+}
+fn unpacked(t: u8) -> u8 { if t == PACK8 || t == PACK16 { I32 } else { t } }
+fn object_field(m: &VM, o: Object, i: usize) -> (u8, usize) {
+    if o.kind == ANYREF { return (EXTERNREF, o.start) }
+    let s = m.signatures[m.ref_types[heap_index(o.kind)]]
+    if s.form == STRUCT_TYPE { return (s.params[i], o.start + 16 * i) }
+    (s.params[0], o.start + field_width(s.params[0]) * i)
+}
+fn heap_load(bytes: &[u8], pos: usize, n: usize) -> u64 {
+    var v: u64 = 0
+    for i in 0..n { v |= (bytes[pos + i] as u64) << (8 * i) }
+    v
+}
+fn heap_store(bytes: &mut [u8], pos: usize, n: usize, v: u64) {
+    for i in 0..n { bytes[pos + i] = (v >> (8 * i)) as u8 }
+}
+fn object_read(m: &VM, o: Object, i: usize) -> Slot {
+    let (t, pos) = object_field(m, o, i)
+    Slot { bits: heap_load(&m.data, pos, field_width(t).min(8)), hi: if t == V128 { heap_load(&m.data, pos + 8, 8) } else { 0 } }
+}
+fn object_write(m: &mut VM, o: Object, i: usize, v: Slot) {
+    let (t, pos) = object_field(m, o, i)
+    heap_store(&mut m.data, pos, field_width(t).min(8), v.bits)
+    if t == V128 { heap_store(&mut m.data, pos + 8, 8, v.hi) }
+}
+fn mark_one(m: &mut VM, work: &mut [usize; ..OBJECT_LIMIT], bits: u64) {
+    let i = object_index(m, bits)
+    if i == OBJECT_LIMIT || m.heap.objects[i].marked { return }
+    m.heap.objects[i].marked = true
+    work.push(i)
+}
+fn collect_heap(m: &mut VM) -> Result<(), Error> {
+    if !m.busy {
+        if !m.ready { return Err(Error.Limit) }
+        m.fuel = m.limits.fuel
+    }
+    var work: [usize; ..OBJECT_LIMIT] = []
+    charge(m, (m.heap.objects.len() + m.values.len() + m.globals.len() + m.table.len() + m.elem_data.len()) as u64)?
+    for i in 0..m.heap.objects.len() { m.heap.objects[i].marked = false }
+    for i, o in m.heap.objects { if o.pinned || o.temporary { mark_one(m, &mut work, object_token(m, i)) } }
+    for v in m.values { mark_one(m, &mut work, v.bits) }
+    for i in 0..m.globals.len() { mark_one(m, &mut work, global_value(m, i).bits) }
+    for v in m.table { mark_one(m, &mut work, v as u64) }
+    for v in m.elem_data { mark_one(m, &mut work, v as u64) }
+    while let Some(i) = work.pop() {
+        let o = m.heap.objects[i]
+        charge(m, o.count as u64)?
+        for j in 0..o.count {
+            let (t, _) = object_field(m, o, j)
+            if is_ref(t) { mark_one(m, &mut work, object_read(m, o, j).bits) }
+        }
+    }
+    m.heap.next_free = 0
+    for i, o in m.heap.objects {
+        if !o.marked { m.heap.objects[i].kind = 0 }
+        m.heap.objects[i].marked = false
+    }
+    Ok(())
+}
+fn free_object(m: &VM, size: usize) -> usize {
+    var first = m.heap.objects.len()
+    for i in m.heap.next_free..m.heap.objects.len() {
+        let o = m.heap.objects[i]
+        if o.kind != 0 { continue }
+        if o.capacity >= size { return i }
+        if first == m.heap.objects.len() { first = i }
+    }
+    first
+}
+fn reserve_object(m: &mut VM, kind: u8, n: usize, pin: bool) -> Result<usize, Error> {
+    var width: usize = 8
+    if kind != ANYREF {
+        let sig = m.signatures[gc_signature(m, kind)?]
+        if sig.form == STRUCT_TYPE && n != sig.params.len() { return Err(Error.Signature) }
+        width = if sig.form == STRUCT_TYPE { 16 } else { field_width(sig.params[0]) }
+    }
+    if n > HEAP_LIMIT / width { return Err(Error.Limit) }
+    let size = n * width
+    var i = free_object(m, size)
+    if i == OBJECT_LIMIT || (size > HEAP_LIMIT - m.heap.bytes && (i == m.heap.objects.len() || m.heap.objects[i].capacity < size)) {
+        collect_heap(m)?
+        i = free_object(m, size)
+    }
+    if i == OBJECT_LIMIT { return Err(Error.Limit) }
+    m.heap.next_free = i + 1
+    var o = Object { start: m.data.len(), capacity: size, count: n, kind: kind & 127, pinned: pin && !m.suspend, temporary: pin && m.suspend, marked: false }
+    if i < m.heap.objects.len() && m.heap.objects[i].capacity >= size {
+        o.start = m.heap.objects[i].start
+        o.capacity = m.heap.objects[i].capacity
+        for j in 0..size { m.data[o.start + j] = 0 }
+    } else {
+        if size > HEAP_LIMIT - m.heap.bytes { return Err(Error.Limit) }
+        m.heap.bytes += size
+        for _ in 0..size { m.data.push(0) }
+    }
+    if i == m.heap.objects.len() { m.heap.objects.push(o) } else { m.heap.objects[i] = o }
+    Ok(i)
+}
+pub fn gc_new(m: &mut VM, kind: u8, values: &[Value]) -> Result<Value, Error> {
+    let s = m.signatures[gc_signature(m, kind)?]
+    if s.form == STRUCT_TYPE && values.len() != s.params.len() { return Err(Error.Signature) }
+    for i, v in values {
+        let t = s.params[if s.form == ARRAY_TYPE { 0 } else { i }]
+        if !value_fits(m, v, unpacked(t)) { return Err(Error.Signature) }
+    }
+    let id = reserve_object(m, kind, values.len(), true)?
+    let o = m.heap.objects[id]
+    for i, v in values { object_write(m, o, i, slot(v)) }
+    Ok(Value { kind: kind, bits: object_token(m, id), hi: 0 })
+}
+fn host_object(m: &VM, v: Value) -> Result<usize, Error> {
+    let i = checked_object(m, v.bits)?
+    if !gc_fits(m, v, v.kind) { return Err(Error.Signature) }
+    Ok(i)
+}
+pub fn gc_len(m: &VM, v: Value) -> Result<usize, Error> {
+    Ok(m.heap.objects[host_object(m, v)?].count)
+}
+pub fn gc_get(m: &VM, v: Value, index: usize) -> Result<Value, Error> {
+    let o = m.heap.objects[host_object(m, v)?]
+    if index >= o.count { return Err(Error.Bounds) }
+    let (t, _) = object_field(m, o, index)
+    Ok(typed(m, object_read(m, o, index), unpacked(t)))
+}
+
+// The canonical ABI owns temporary roots until the outermost call closes.
+// A host may retain an object across calls, or release its explicit root.
+// These operations are idempotent and do not alter guest references.
+pub fn gc_pin(m: &mut VM, v: Value) {
+    let i = object_index(m, v.bits)
+    if i != OBJECT_LIMIT { m.heap.objects[i].pinned = true }
+}
+pub fn gc_unpin(m: &mut VM, v: Value) {
+    let i = object_index(m, v.bits)
+    if i != OBJECT_LIMIT { m.heap.objects[i].pinned = false }
+}

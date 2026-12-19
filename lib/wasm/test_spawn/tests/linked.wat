@@ -1,0 +1,26 @@
+(component
+  (core type $start (shared (func (param i32))))
+  (core func $spawn (canon thread.spawn-ref $start))
+  (core module $provider
+    (type $unused (func))
+    (type $start (shared (func (param i32))))
+    ;; Give the worker different heap indices in the linked modules.
+    (global (ref null $unused) (ref.null $unused))
+    (global $answer (export "answer") (shared mut i32) (i32.const 0))
+    (global (export "entry") (shared (ref $start)) (ref.func $worker))
+    (func $worker (type $start)
+      (global.atomic.set seqcst $answer (local.get 0))))
+  (core instance $p (instantiate $provider))
+  (core module $client
+    (type $start (shared (func (param i32))))
+    (type $spawn (shared (func (param (ref null $start) i32) (result i32))))
+    (import "p" "entry" (global $entry (shared (ref $start))))
+    (import "p" "answer" (global $answer (shared mut i32)))
+    (import "c" "spawn" (func $spawn (type $spawn)))
+    (func (export "run") (param i32) (result i32)
+      (drop (call $spawn (global.get $entry) (local.get 0)))
+      (loop $spin (br_if $spin (i32.eqz (global.atomic.get seqcst $answer))))
+      (global.atomic.get seqcst $answer)))
+  (core instance $client (instantiate $client (with "p" (instance $p))
+    (with "c" (instance (export "spawn" (func $spawn))))))
+  (func (export "run") (param "value" u32) (result u32) (canon lift (core func $client "run"))))

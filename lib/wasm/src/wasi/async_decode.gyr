@@ -6,25 +6,30 @@ fn canon_options(g: &Plan, scope: usize, r: &mut Cursor, initial: Link, lift: bo
     var seen: usize = 0
     for _ in 0..n {
         let opt = octet(r)?
-        if opt > 7 { return Err(wasm.Error.Unsupported) }
+        if opt > 9 { return Err(wasm.Error.Unsupported) }
         if (seen & (1 << opt)) != 0 || (opt < 3 && seen & 7 != 0) { return Err(wasm.Error.Invalid) }
         seen = seen | (1 << opt)
-        if opt < 3 { t.encoding = opt } else if opt == 6 { t.is_async = true } else {
+        if opt == 9 { t.gc = true } else if opt == 8 {
+            let decl = g.maps[local_mapping(g, scope, CORE_TYPE, number(r)?)?]
+            t.core_sig = decl.index
+            t.core_map = decl.origin
+        } else if opt < 3 { t.encoding = opt } else if opt == 6 { t.is_async = true } else {
             if !lift && (opt == 5 || opt == 7) { return Err(wasm.Error.Invalid) }
             let index = read_id(g, scope, r, if opt == 3 { 2 } else { 0 })?
             let source = if opt == 3 { g.memories[index] } else { g.funcs[index] }
             if source.owner == NONE { return Err(wasm.Error.Unsupported) }
-            if opt == 3 { t.mem = source.name; t.mem_owner = source.owner } else if opt == 4 {
+            if opt == 3 { t.mem = source.name; t.mem_owner = source.owner; t.wide = source.wide } else if opt == 4 {
                 t.alloc = source.name
                 t.alloc_owner = source.owner
             } else if opt == 5 { t.post = source.name; t.post_owner = source.owner } else { t.callback_id = index }
         }
     }
+    if (t.core_sig != NONE) != (t.gc && !lift) { return Err(wasm.Error.Invalid) }
     if (t.callback_id != NONE && !t.is_async) || (t.post_owner != NONE && t.is_async) { return Err(wasm.Error.Invalid) }
     if t.is_async && t.op != 0 && t.op != 15 && t.op != 16 && t.op != 22 && t.op != 23 { return Err(wasm.Error.Invalid) }
     if t.op == 9 {
         if t.alloc_owner != NONE { return Err(wasm.Error.Invalid) }
-        if t.ty != NONE && (g.shapes[t.ty].borrowed || (g.shapes[t.ty].pointer && t.mem_owner == NONE)) { return Err(wasm.Error.Invalid) }
+        if t.ty != NONE && (g.shapes[t.ty].borrowed || (g.shapes[t.ty].pointer && t.mem_owner == NONE && !t.gc)) { return Err(wasm.Error.Invalid) }
     }
     Ok(t)
 }
@@ -61,8 +66,14 @@ fn intrinsic(g: &mut Plan, scope: usize, r: &mut Cursor, op: u8) -> Result<(), w
         let m = g.memories[read_id(g, scope, r, 2)?]
         t.mem = m.name
         t.mem_owner = m.owner
+        t.wide = m.wide
     } else if op == 6 { t.is_async = optional(r)? } else if op == 12 || (op >= 41 && op <= 45) {
         expect_byte(r, 0)?
+    } else if op == 64 || op == 65 {
+        let at = read_id(g, scope, r, CORE_TYPE)?
+        if r.data[at] != 0x65 { return Err(wasm.Error.Signature) }
+        check_core_sig(r.data, at + 1, P2Sig { params: [wasm.I32], result: wasm.VOID })?
+        if op == 65 { t.resource_id = read_id(g, scope, r, 1)? }
     } else if op == 39 {
         let at = read_id(g, scope, r, CORE_TYPE)?
         check_core_sig(r.data, at, P2Sig { params: [wasm.I32], result: wasm.VOID })?
@@ -81,10 +92,10 @@ fn async_sig(g: &Plan, layouts: &[Abi], t: Link) -> Result<P2Sig, wasm.Error> {
     if op == 0 || op == 9 {
         if t.ty != NONE {
             let l = layouts[t.ty]
-            if l.flat.len() > if op == 0 { 4 } else { 16 } { sig.params.push(wasm.I32) } else { sig.params.extend(&l.flat) }
+            if l.flat.len() > if op == 0 { 4 } else { 16 } { sig.params.push(address_kind(t.wide)) } else { sig.params.extend(&l.flat) }
             if op == 0 {
                 let ret = g.shapes[t.ty].result
-                if ret != NONE && layouts[ret].flat.len() > 0 { sig.params.push(wasm.I32) }
+                if ret != NONE && layouts[ret].flat.len() > 0 { sig.params.push(address_kind(t.wide)) }
                 sig.result = wasm.I32
                 if (l.flat.len() > 4 || g.shapes[t.ty].pointer || (ret != NONE && layouts[ret].flat.len() > 0)) && t.mem_owner == NONE { return Err(wasm.Error.Invalid) }
                 if ret != NONE && g.shapes[ret].pointer && t.alloc_owner == NONE { return Err(wasm.Error.Invalid) }
@@ -92,6 +103,8 @@ fn async_sig(g: &Plan, layouts: &[Abi], t: Link) -> Result<P2Sig, wasm.Error> {
         }
         return Ok(sig)
     }
+    if op == 64 { return Ok(P2Sig { params: [wasm.FUNCREF, wasm.I32], result: wasm.I32 }) }
+    if op == 65 { return Ok(P2Sig { params: [wasm.I32, wasm.I32], result: wasm.I32 }) }
     if op == 10 { sig.result = t.ty as u8; return Ok(sig) }
     if op == 11 { sig.params.push(t.ty as u8); return Ok(sig) }
     let n: usize = match op {
@@ -105,6 +118,16 @@ fn async_sig(g: &Plan, layouts: &[Abi], t: Link) -> Result<P2Sig, wasm.Error> {
         14 | 21 => wasm.I64,
         5 | 13 | 19 | 20 | 26 | 27 | 29 | 30 | 34 | 35 | 36 | 37 | 40 | 46 | 47 => wasm.VOID,
         _ => wasm.I32,
+    }
+    if t.wide {
+        if op == 15 || op == 16 {
+            sig.params[1] = wasm.I64
+            sig.params[2] = wasm.I64
+            sig.result = wasm.I64
+        } else if op == 28 {
+            sig.params[0] = wasm.I64
+            sig.params[1] = wasm.I64
+        } else if op == 22 || op == 23 || op == 29 || op == 32 || op == 33 { sig.params[1] = wasm.I64 }
     }
     Ok(sig)
 }

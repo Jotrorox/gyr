@@ -12,6 +12,14 @@ fn alias_entry(g: &mut Plan, scope: usize, r: &mut Cursor, types: bool) -> Resul
             parent = g.scopes[parent].parent
             if parent == NONE { return Err(wasm.Error.Invalid) }
         }
+        if kind == CORE_TYPE {
+            let outer = g.maps[local_mapping(g, parent, kind, number(r)?)?]
+            declare(g, scope, kind, outer.index)?
+            let last = g.maps.len() - 1
+            g.maps[last].origin = outer.origin
+            g.maps[last].group = outer.group
+            return Ok(())
+        }
         let idx = read_id(g, parent, r, kind)?
         return declare(g, scope, kind, idx)
     }
@@ -76,6 +84,7 @@ fn canon(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
     target.scope = scope
     target = canon_options(g, scope, r, target, form == 0)?
     if form == 0 { target.ty = read_id(g, scope, r, C_TYPE)? }
+    if target.gc && form == 1 { _ = gc_signature(g, r.data, target)? }
     if target.is_async && g.shapes[target.ty].tag != 0x43 { return Err(wasm.Error.Invalid) }
     if form == 0 {
         if g.shapes[target.ty].tag != 0x40 && g.shapes[target.ty].tag != 0x43 { return Err(wasm.Error.Invalid) }

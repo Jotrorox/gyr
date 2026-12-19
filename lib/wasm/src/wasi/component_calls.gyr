@@ -5,6 +5,7 @@ fn select_func(vm: &mut wasm.VM, g: &Graph, r: &Runtime, owner: usize, name: Spa
 }
 fn configure(p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &Runtime, t: Link) -> Result<(), wasm.Error> {
     p.encoding = t.encoding
+    p.wide = t.wide
     p.memory = NONE
     if t.mem_owner != NONE { p.memory = wasm.instance_memory(vm, store_id(g, t.mem_owner)?, part(g.bytes, t.mem))? } else if t.scope == NONE { p.memory = 0 }
     p.allocator.clear()
@@ -24,12 +25,14 @@ fn from_guest(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: 
     x.flat.clear()
     let ty = if result { g.shapes[t.ty].result } else { t.ty }
     if ty == NONE { return Ok(()) }
-    let l = g.layouts[ty]
-    _ = reserve_image(x, l.size, l.align)?
+    let l = guest_layouts(g, t.wide)[ty]
+    _ = reserve_image(x, g.layouts[ty].size, g.layouts[ty].align)?
+    if t.gc { return gc_convert(c, vm, g, r, x, t, result, args) }
     var ptr = NONE
     if l.flat.len() > if result { 1 } else if t.is_async && t.op != 9 { 4 } else { 16 } {
-        if args.len() == 0 || args[0].kind != wasm.I32 { return Err(wasm.Error.Signature) }
+        if args.len() == 0 || args[0].kind != address_kind(t.wide) { return Err(wasm.Error.Signature) }
         ptr = args[0].bits as usize
+        if ptr == NONE { return Err(wasm.Error.Bounds) }
     } else {
         if args.len() < l.flat.len() { return Err(wasm.Error.Signature) }
         for a in &args[0..l.flat.len()] { x.flat.push(a) }
@@ -43,7 +46,8 @@ fn into_guest(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: 
     x.flat.clear()
     let ty = if result { g.shapes[t.ty].result } else { t.ty }
     if ty == NONE { return Ok(()) }
-    let l = g.layouts[ty]
+    if t.gc { return gc_convert(c, vm, g, r, x, t, result, &[]) }
+    let l = guest_layouts(g, t.wide)[ty]
     var ptr = NONE
     if l.flat.len() > if result { if t.is_async { 0 } else { 1 } } else { 16 } {
         if result {
@@ -51,7 +55,7 @@ fn into_guest(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: 
             if ptr == NONE { return Err(wasm.Error.Bounds) }
         } else {
             ptr = p2_alloc(p, vm, l.align, l.size)?
-            x.flat.push(wasm.i32_value(ptr as i32))
+            x.flat.push(address_value(t.wide, ptr))
         }
     } else {
         for kind in l.flat { x.flat.push(wasm.Value { kind: kind, bits: 0, hi: 0 }) }
@@ -61,9 +65,16 @@ fn into_guest(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: 
 
 struct Guest { index: usize, result: u8, target: Link }
 fn guest(vm: &mut wasm.VM, g: &Graph, r: &Runtime, t: Link) -> Result<Guest, wasm.Error> {
-    let sig = abi_sig(g.shapes, g.layouts, t.ty, false)?
+    let sig = abi_sig(g.shapes, guest_layouts(g, t.wide), t.ty, false, t.wide)?
     let f = select_func(vm, g, r, t.owner, t.name)?
-    Ok(Guest { index: f, result: if t.is_async { if t.callback_id == NONE { wasm.VOID } else { wasm.I32 } } else { sig.result }, target: t })
+    var target = t
+    if t.gc {
+        let (_, results) = wasm.gc_arity(vm, f)?
+        if t.is_async && t.callback_id == NONE && results == 1 && g.shapes[t.ty].result != NONE { target.is_async = false }
+        check_gc_func(vm, g, target, f)?
+    }
+    let ret = if t.gc && !target.is_async && g.shapes[t.ty].result != NONE { wasm.gc_result(vm, f, 0)? } else { sig.result }
+    Ok(Guest { index: f, result: if target.is_async { if t.callback_id == NONE { wasm.VOID } else { wasm.I32 } } else { ret }, target: target })
 }
 fn raw_guest(f: usize, result: u8) -> Guest { Guest { index: f, result: result, target: UNBOUND_LINK } }
 
@@ -99,6 +110,13 @@ fn boot_values(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r:
                 _ = launch(c, p, vm, g, r, raw_guest(f, wasm.VOID), &mut x)?
             }
         }
+    }
+    // A declared indirect spawner also needs a valid table when no
+    // module imports that spawner. Wired imports are checked before start.
+    for target in g.funcs {
+        if target.op != 65 { continue }
+        let table = g.tables[target.resource_id]
+        wasm.canonical_spawn_table(vm, store_id(g, table.owner)?, part(g.bytes, table.name))?
     }
     visit(StartImages { spans: &bank.spans, bytes: &bank.bytes })
 }

@@ -47,6 +47,7 @@ pub fn canonical_park(m: &mut VM, pool: &mut StackPool, call: &Boundary) -> Resu
     }
     while m.values.len() > call.base {
         let v = pop_slot(m)
+        pin_object(m, v.bits)
         save_cell(pool, &mut p, v.bits as usize, v.hi as usize, 0, 0)?
     }
     m.awaiting = call.paused
@@ -78,11 +79,48 @@ pub fn canonical_unpark(m: &mut VM, pool: &mut StackPool, p: &mut Pause) -> Resu
 pub fn canonical_thread(m: &VM, id: usize, name: &[u8], slot: usize) -> Result<usize, Error> {
     let index = instance_export(m, id, name, 1)?
     let t = m.tables[index]
-    if ref_kind(t.kind) != FUNCREF || slot >= t.size { return Err(Error.IndirectCall) }
+    if ref_category(m, t.kind) != FUNCREF || slot >= t.size { return Err(Error.IndirectCall) }
     let token = m.table[t.start + slot] as u64
     if !local_func(m, token) { return Err(Error.IndirectCall) }
     let f = (token & FUNC_MASK) as usize - 1
     let sig = m.signatures[m.funcs[f].sig]
-    if sig.params.len() != 1 || sig.params[0] != I32 || sig.results.len() != 0 { return Err(Error.IndirectCall) }
+    if sig.is_shared || sig.params.len() != 1 || sig.params[0] != I32 || sig.results.len() != 0 { return Err(Error.IndirectCall) }
     Ok(f)
+}
+
+fn thread_signature(sig: Signature) -> bool {
+    sig.form == 0x60 && sig.is_shared && sig.params.len() == 1 && sig.params[0] == I32 && sig.results.len() == 0
+}
+// Host imports expose a function token. Validate the original concrete
+// parameter too before flattening any value into a host callback.
+pub fn canonical_spawn_import(m: &VM, wire: usize, op: u8) -> Result<(), Error> {
+    for f, target in m.funcs {
+        if !is_host(m, f) || target.id as usize != wire { continue }
+        let sig = m.signatures[target.sig]
+        if !sig.is_shared { return Err(Error.Signature) }
+        if op == 64 {
+            if sig.params.len() != 2 { return Err(Error.Signature) }
+            let t = sig.params[0]
+            if !nullable(t) || !is_ref(t) || abstract_ref(t) { return Err(Error.Signature) }
+            if !thread_signature(m.signatures[m.ref_types[heap_index(t)]]) { return Err(Error.Signature) }
+        }
+    }
+    Ok(())
+}
+pub fn canonical_spawn_table(m: &VM, id: usize, name: &[u8]) -> Result<(), Error> {
+    let t = m.tables[instance_export(m, id, name, 1)?]
+    if !t.is_shared || t.kind != SHARED_FUNCREF || t.addr != I32 { return Err(Error.Signature) }
+    Ok(())
+}
+pub fn canonical_spawn_ref(m: &VM, v: Value) -> Result<usize, Error> {
+    if v.kind != FUNCREF || v.hi != 0 || !local_func(m, v.bits) { return Err(Error.IndirectCall) }
+    let f = (v.bits & FUNC_MASK) as usize - 1
+    if !thread_signature(m.signatures[m.funcs[f].sig]) { return Err(Error.IndirectCall) }
+    Ok(f)
+}
+pub fn canonical_spawn_indirect(m: &VM, id: usize, name: &[u8], slot: usize) -> Result<usize, Error> {
+    canonical_spawn_table(m, id, name)?
+    let t = m.tables[instance_export(m, id, name, 1)?]
+    if slot >= t.size { return Err(Error.IndirectCall) }
+    canonical_spawn_ref(m, Value { kind: FUNCREF, bits: m.table[t.start + slot] as u64, hi: 0 })
 }

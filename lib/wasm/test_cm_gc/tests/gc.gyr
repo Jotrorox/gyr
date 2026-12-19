@@ -1,0 +1,106 @@
+use wasm
+use wasm.wasi
+use str
+
+const OBJECTS: [u8] = comptime io.read_bytes("objects.wasm")
+const BRIDGE: [u8] = comptime io.read_bytes("bridge.wasm")
+const VARIANTS: [u8] = comptime io.read_bytes("variants.wasm")
+
+fn check(bytes: &[u8], name: &[u8], input: &[u8], expected: &[u8]) -> Result<(), wasm.Error> {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, bytes, &wasm.DEFAULT_LIMITS, &deps, "", name, input, &mut out)?
+    assert(str.eq(&out, expected))
+    Ok(())
+}
+#[test]
+fn gc_string() {
+    assert(check(&OBJECTS, "make", "", "\x08\0\0\0\x03\0\0\0GC!") == Ok(()))
+    assert(check(&OBJECTS, "size", "\x08\0\0\0\x03\0\0\0GC!", "\x03\0\0\0") == Ok(()))
+    assert(check(&OBJECTS, "bad", "", "") == Err(wasm.Error.Host))
+    assert(check(&OBJECTS, "missing", "", "").is_err())
+}
+#[test]
+fn nested_gc_arrays() {
+    let rows = "\x08\0\0\0\x01\0\0\0\x07\0\x7f\x01\x14\0\0\0\x04\0\0\0🌍"
+    assert(check(&OBJECTS, "echo", rows, rows) == Ok(()))
+}
+#[test]
+fn opaque_options() {
+    let some = "\x01\0\0\0\x0c\0\0\0\x03\0\0\0yes"
+    assert(check(&OBJECTS, "option", some, some) == Ok(()))
+}
+#[test]
+fn typed_options() {
+    let some = "\x01\0\0\0\x2a\0\0\0"
+    assert(check(&VARIANTS, "make", "", some) == Ok(()))
+    assert(check(&VARIANTS, "echo", some, some) == Ok(()))
+    assert(check(&VARIANTS, "bad", "", "") == Err(wasm.Error.Invalid))
+}
+#[test]
+fn lower_across_encodings() {
+    let arg = "\x08\0\0\0\x06\0\0\0ü🌍"
+    assert(check(&BRIDGE, "test", arg, arg) == Ok(()))
+}
+
+const ARGS: [u8] = comptime io.read_bytes("host.wasm")
+const ASYNC: [u8] = comptime io.read_bytes("async.wasm")
+const DIRECT: [u8] = comptime io.read_bytes("direct.wasm")
+const INVALID: [u8] = comptime io.read_bytes("invalid.wasm")
+
+#[test]
+fn gc_environment() {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let deps: [wasi.Component; ..1] = []
+    wasi.arg(&mut c, "🌍").unwrap()
+    wasi.call_component(&mut c, &ARGS, &wasm.DEFAULT_LIMITS, &deps, "", "get", "", &mut out).unwrap()
+    assert(str.eq(&out, "\x08\0\0\0\x01\0\0\0\x10\0\0\0\x04\0\0\0🌍"))
+}
+#[test]
+fn gc_async() {
+    let arg = "\x08\0\0\0\x06\0\0\0ü🌍"
+    assert(check(&ASYNC, "run", arg, arg) == Ok(()))
+    assert(check(&DIRECT, "go", arg, arg) == Ok(()))
+}
+#[test]
+fn direct_parameters() {
+    var data: [u8; 68] = [0; 68]
+    data[64] = 42
+    assert(check(&DIRECT, "many", &data, "*\0\0\0") == Ok(()))
+}
+#[test]
+fn invalid_array_type() {
+    assert(check(&INVALID, "empty", "", "") == Err(wasm.Error.Signature))
+}
+
+const COMPACT: [u8] = comptime io.read_bytes("compact.wasm")
+const MIXED: [u8] = comptime io.read_bytes("mixed.wasm")
+
+#[test]
+fn compact_text() {
+    let latin = "\x08\0\0\0\x02\0\0\0ü"
+    let wide = "\x08\0\0\0\x04\0\0\0🌍"
+    assert(check(&COMPACT, "echo", latin, latin) == Ok(()))
+    assert(check(&COMPACT, "echo", wide, wide) == Ok(()))
+    assert(check(&COMPACT, "length", latin, "\x01\0\0\0") == Ok(()))
+    assert(check(&COMPACT, "length", wide, "\x02\0\0\0") == Ok(()))
+}
+#[test]
+fn packed_words() {
+    let image = b"\x08\0\0\0\x02\0\0\0\xff\xfe\x01\x02"
+    assert(check(&OBJECTS, "words", image, image) == Ok(()))
+}
+#[test]
+fn gc_memory64() {
+    let arg = "\x08\0\0\0\x06\0\0\0ü🌍"
+    assert(check(&MIXED, "test", arg, arg) == Ok(()))
+}
+
+const GROUPS: [u8] = comptime io.read_bytes("groups.wasm")
+#[test]
+fn incompatible_recursive_groups() {
+    let arg = "\x08\0\0\0\x06\0\0\0ü🌍"
+    assert(check(&GROUPS, "test", arg, arg) == Err(wasm.Error.Signature))
+}

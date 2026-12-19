@@ -4,8 +4,8 @@ use str
 // A single backing allocation keeps all guest pages under one host budget.
 // Slots are in declaration order. Duplicate imports share their first slot.
 pub const MAX_MEMORIES: usize = 64
-struct Region { start: usize, size: usize, maximum: usize, slot: usize, shared_flag: usize }
-const EMPTY_REGION: Region = Region { start: 0, size: 0, maximum: 0, slot: 0, shared_flag: 0 }
+struct Region { start: usize, size: usize, maximum: usize, slot: usize, shared_flag: usize, addr: u8 }
+const EMPTY_REGION: Region = Region { start: 0, size: 0, maximum: 0, slot: 0, shared_flag: 0, addr: I32 }
 struct Layout {
     regions: [Region; MAX_MEMORIES], count: usize, used: usize, shared_bytes: usize,
 }
@@ -19,7 +19,7 @@ pub struct MemoryImport {
 }
 struct MemoryBinding {
     module: usize, name: usize, data: usize, end: usize,
-    initial: usize, maximum: usize, shared_flag: usize, slot: usize,
+    initial: usize, maximum: usize, shared_flag: usize, slot: usize, addr: u8,
 }
 
 fn memory_binding(m: &VM, module: &[u8], field: &[u8]) -> Option<usize> {
@@ -29,14 +29,29 @@ fn memory_binding(m: &VM, module: &[u8], field: &[u8]) -> Option<usize> {
     None
 }
 
+// A maximum of 2^48 pages is valid even though the corresponding byte
+// count cannot be represented in u64. Compare in pages, never multiply
+// an unchecked guest limit by PAGE_SIZE. One past the limit denotes no max.
+fn page_limit(addr: u8) -> usize {
+    if addr == I64 { 0x1000000000000 } else { 65536 }
+}
+fn read_limit(r: &mut Reader, addr: u8) -> Result<usize, Error> {
+    Ok(leb(r, if addr == I64 { 64 } else { 32 }, false)? as usize)
+}
 pub fn provide_memory(m: &mut VM, binding: &MemoryImport) -> Result<(), Error> {
+    provision(m, binding, I32)
+}
+pub fn provide_memory64(m: &mut VM, binding: &MemoryImport) -> Result<(), Error> {
+    provision(m, binding, I64)
+}
+fn provision(m: &mut VM, binding: &MemoryImport, addr: u8) -> Result<(), Error> {
     if m.used { return Err(Error.State) }
     if m.memory_bindings.len() == MAX_MEMORIES || binding.module.len() > 256 || binding.name.len() > 256 ||
         binding.initial > MAX_LIMITS.pages { return Err(Error.Limit) }
     if memory_binding(m, binding.module, binding.name).is_some() { return Err(Error.Signature) }
-    var maximum: usize = 65537
+    var maximum = page_limit(addr) + 1
     if let Some(cap) = binding.maximum {
-        if cap < binding.initial || cap > 65536 { return Err(Error.Signature) }
+        if cap < binding.initial || cap > page_limit(addr) { return Err(Error.Signature) }
         maximum = cap
     } else if binding.is_shared { return Err(Error.Signature) }
     if binding.data.len() > binding.initial * PAGE_SIZE { return Err(Error.Bounds) }
@@ -48,11 +63,15 @@ pub fn provide_memory(m: &mut VM, binding: &MemoryImport) -> Result<(), Error> {
     let data = m.data.len()
     m.data.extend(binding.data)
     m.memory_bindings.push(MemoryBinding { module: module, name: name, data: data, end: m.data.len(),
-        initial: binding.initial, maximum: maximum, shared_flag: if binding.is_shared { 1 } else { 0 }, slot: MAX_MEMORIES })
+        initial: binding.initial, maximum: maximum, addr: addr, shared_flag: if binding.is_shared { 1 } else { 0 }, slot: MAX_MEMORIES })
     Ok(())
 }
 
 pub fn memory_count(m: &VM) -> usize { m.layout.count }
+pub fn memory_address_type(m: &VM, index: usize) -> Result<u8, Error> {
+    if index >= m.layout.count { return Err(Error.Bounds) }
+    Ok(m.layout.regions[index].addr)
+}
 pub fn memory_index(m: &VM, name: &[u8]) -> Result<usize, Error> {
     if !m.ready || m.busy { return Err(Error.State) }
     lookup(m, name, 2)
@@ -79,18 +98,19 @@ fn memory_decl(m: &mut VM, r: &mut Reader, imported: bool, module: &[u8], field:
     let i = m.layout.count
     if i == MAX_MEMORIES { return Err(Error.Limit) }
     let flags = byte(r)?
-    if flags == 2 { return Err(Error.Invalid) }
-    if flags > 3 { return Err(Error.Unsupported) }
-    var initial = index(r)?
-    var maximum: usize = if flags == 0 { 65537 } else { index(r)? }
-    if initial > 65536 || initial > maximum || (flags != 0 && maximum > 65536) { return Err(Error.Invalid) }
-    let flag: usize = if flags == 3 { 1 } else { 0 }
+    if flags > 7 || flags & 3 == 2 { return Err(Error.Invalid) }
+    let addr = if flags & 4 != 0 { I64 } else { I32 }
+    let limit = page_limit(addr)
+    var initial = read_limit(r, addr)?
+    var maximum = if flags & 1 == 0 { limit + 1 } else { read_limit(r, addr)? }
+    if initial > limit || initial > maximum || (flags & 1 != 0 && maximum > limit) { return Err(Error.Invalid) }
+    let flag = ((flags >> 1) & 1) as usize
     var begin: usize = 0
     var end: usize = 0
     if imported {
         if let Some(id) = memory_binding(m, module, field) {
             let b = m.memory_bindings[id]
-            if b.initial < initial || b.maximum > maximum || b.shared_flag != flag { return Err(Error.Signature) }
+            if b.addr != addr || b.initial < initial || b.maximum > maximum || b.shared_flag != flag { return Err(Error.Signature) }
             initial = b.initial
             maximum = b.maximum
             begin = b.data
@@ -118,7 +138,7 @@ fn memory_decl(m: &mut VM, r: &mut Reader, imported: bool, module: &[u8], field:
             if flag == 0 { return Err(Error.Signature) }
             if m.env_slot != MAX_MEMORIES {
                 let first = m.layout.regions[m.env_slot]
-                if first.size < initial * PAGE_SIZE || first.maximum > maximum { return Err(Error.Signature) }
+                if first.addr != addr || first.size / PAGE_SIZE < initial || first.maximum > maximum { return Err(Error.Signature) }
                 m.layout.regions[i] = first
                 m.layout.count += 1
                 return Ok(())
@@ -128,7 +148,7 @@ fn memory_decl(m: &mut VM, r: &mut Reader, imported: bool, module: &[u8], field:
     }
     if initial > m.limits.pages { return Err(Error.Limit) }
     let bytes = initial * PAGE_SIZE
-    m.layout.regions[i] = Region { start: m.layout.used, size: bytes, maximum: maximum, slot: i, shared_flag: flag }
+    m.layout.regions[i] = Region { start: m.layout.used, size: bytes, maximum: maximum, slot: i, shared_flag: flag, addr: addr }
     m.layout.count += 1
     if flag != 0 { m.shared_memory = true }
     if remote_memory(m, i) { return verify_team(m, i) }
@@ -155,14 +175,25 @@ fn grow(m: &mut VM, pages: usize) {
 }
 
 // Bit 6 of the alignment flags introduces a memory index before the
-// wasm32 offset. Atomic accesses require the exact natural alignment.
+// u64 offset. Atomic accesses require the exact natural alignment.
 fn memarg(m: &VM, r: &mut Reader, op: &mut Op, natural: usize, atomic: bool) -> Result<(), Error> {
     let flags = index(r)?
     if flags >= 128 || (flags & 63) > natural || (atomic && (flags & 63) != natural) { return Err(Error.Invalid) }
     if m.layout.count == 0 { return Err(Error.Invalid) }
     if flags >= 64 { op.mem = checked_index(r, m.layout.count)? }
-    op.arg = index(r)? as u64
+    op.arg = leb(r, 64, false)?
+    if m.layout.regions[op.mem].addr == I32 && op.arg > 0xffffffff { return Err(Error.Invalid) }
     Ok(())
+}
+
+// The spec computes an effective address in 65 bits. Reject overflow
+// before adding, then check the entire access against current memory.
+fn effective_address(base: u64, offset: u64) -> Result<usize, Error> {
+    if offset > 0xffffffffffffffff - base { return Err(Error.Bounds) }
+    Ok((base + offset) as usize)
+}
+fn grow_failure(addr: u8) -> u64 {
+    if addr == I64 { 0xffffffffffffffff } else { 0xffffffff }
 }
 
 // The entry worker operates on the owner's complete mapping. Other
@@ -202,7 +233,7 @@ fn verify_team(m: &mut VM, i: usize) -> Result<(), Error> {
     lock_memory(m)
     let team = host.view_as<Team, usize>(&m.team, m.team, 1)
     let actual = team[0].layout.regions[i]
-    let valid = i < team[0].layout.count && actual.slot == i && actual.shared_flag == want.shared_flag &&
+    let valid = i < team[0].layout.count && actual.slot == i && actual.addr == want.addr && actual.shared_flag == want.shared_flag &&
         actual.size >= want.size && actual.maximum <= want.maximum
     unlock_memory(m)
     if !valid { return Err(Error.Signature) }
@@ -240,7 +271,7 @@ fn grow_memory(m: &mut VM, index: usize, pages: usize) -> Result<bool, Error> {
         let at = m.team
         let team = host.view_mut_as<Team, usize>(&mut m.team, at, 1)
         let region = team[0].layout.regions[i]
-        if region.size + n > region.maximum * PAGE_SIZE || team[0].layout.used + n > budget { return Ok(false) }
+        if region.size / PAGE_SIZE + pages > region.maximum || team[0].layout.used + n > budget { return Ok(false) }
         if region.shared_flag != 0 && team[0].private_peak + team[0].layout.shared_bytes + n > budget { return Ok(false) }
         charge(m, (n + team[0].layout.used - region.start - region.size) as u64)?
         var base = team[0].base
@@ -248,7 +279,7 @@ fn grow_memory(m: &mut VM, index: usize, pages: usize) -> Result<bool, Error> {
         insert_pages(&mut team[0].layout, bytes, i, n)
     } else {
         let region = m.layout.regions[i]
-        if region.size + n > region.maximum * PAGE_SIZE || m.layout.used + n > budget { return Ok(false) }
+        if region.size / PAGE_SIZE + pages > region.maximum || m.layout.used + n > budget { return Ok(false) }
         if m.team != 0 && !reserve_private(m, m.layout.used + n) { return Ok(false) }
         charge(m, (n + m.layout.used - region.start - region.size) as u64)?
         grow(m, pages)

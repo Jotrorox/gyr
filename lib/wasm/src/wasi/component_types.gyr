@@ -148,12 +148,20 @@ fn type_definition(g: &mut Plan, scope: usize, r: &mut Cursor, depth: usize) -> 
 // A component may accept a core module as a parameter. Parse its type
 // declarations here. The core linker checks concrete import signatures
 // and limits when the module is instantiated.
+fn shared_heap_tag(r: &mut Cursor) -> Result<(), wasm.Error> {
+    let heap = octet(r)?
+    if heap < 0x69 || heap > 0x74 { return Err(wasm.Error.Invalid) }
+    Ok(())
+}
 fn core_val(r: &mut Cursor) -> Result<(), wasm.Error> {
     let tag = octet(r)?
-    if tag == 0x63 || tag == 0x64 { _ = number(r)? } else if tag < 0x69 || tag > 0x7f { return Err(wasm.Error.Unsupported) }
+    if tag == 0x63 || tag == 0x64 {
+        if octet(r)? == 0x65 { shared_heap_tag(r)? } else { r.pos -= 1; _ = number(r)? }
+    } else if tag == 0x65 { shared_heap_tag(r)? } else if tag < 0x69 || tag > 0x7f { return Err(wasm.Error.Unsupported) }
     Ok(())
 }
 fn core_signature(r: &mut Cursor) -> Result<(), wasm.Error> {
+    if octet(r)? != 0x65 { r.pos -= 1 }
     expect_byte(r, 0x60)?
     for _ in 0..2 {
         let n = arity(r)?
@@ -165,16 +173,14 @@ fn core_description(r: &mut Cursor) -> Result<(), wasm.Error> {
     let tag = octet(r)?
     if tag == 0 { _ = number(r)? } else if tag == 1 || tag == 2 {
         if tag == 1 { core_val(r)? }
-        let flags = octet(r)?
-        if flags > 3 { return Err(wasm.Error.Unsupported) }
-        _ = number(r)?
-        if flags & 1 != 0 { _ = number(r)? }
-    } else if tag == 3 { core_val(r)?; _ = optional(r)? } else { return Err(wasm.Error.Unsupported) }
+        _ = wide_limits(r)?
+    } else if tag == 3 { core_val(r)?; if octet(r)? > 3 { return Err(wasm.Error.Invalid) } } else { return Err(wasm.Error.Unsupported) }
     Ok(())
 }
 fn core_definition(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
     let offset = r.pos
-    if octet(r)? == 0x50 {
+    let first = octet(r)?
+    if first == 0x50 {
         let n = arity(r)?
         spend_graph(g, n)?
         for _ in 0..n {
@@ -183,15 +189,30 @@ fn core_definition(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), was
                 if kind == 0 { _ = symbol(r)? }
                 _ = symbol(r)?
                 core_description(r)?
-            } else if kind == 1 { core_signature(r)? } else if kind == 2 {
+            } else if kind == 1 {
+                let count = core_group(r)?
+                for _ in 0..count { _ = core_composite(r)? }
+            } else if kind == 2 {
                 expect_byte(r, 16)?
                 expect_byte(r, 1)?
                 _ = number(r)?
                 _ = number(r)?
             } else { return Err(wasm.Error.Invalid) }
         }
-    } else { r.pos -= 1; core_signature(r)? }
-    declare(g, scope, CORE_TYPE, offset)
+        return declare(g, scope, CORE_TYPE, offset)
+    }
+    if first == 0 { expect_byte(r, 0x50)? }
+    r.pos -= 1
+    let group = r.pos
+    let count = core_group(r)?
+    spend_graph(g, count)?
+    for _ in 0..count {
+        let start = core_composite(r)?
+        declare(g, scope, CORE_TYPE, start)?
+        let last = g.maps.len() - 1
+        g.maps[last].group = group
+    }
+    Ok(())
 }
 
 struct ShapePair { left: usize, right: usize }

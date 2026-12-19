@@ -5,8 +5,8 @@ fn stage_memory(dst: &LinkView, src: &mut VM, link: &Link, index: usize) -> Resu
     let i = dst.layout.regions[index].slot
     let r = dst.layout.regions[i]
     var cap: Option<usize> = None
-    if r.maximum <= 65536 { cap = Some(r.maximum) }
-    provide_memory(src, &MemoryImport { module: link.module, name: link.name, initial: r.size / PAGE_SIZE, maximum: cap, is_shared: r.shared_flag != 0, data: "" })?
+    if r.maximum <= page_limit(r.addr) { cap = Some(r.maximum) }
+    provision(src, &MemoryImport { module: link.module, name: link.name, initial: r.size / PAGE_SIZE, maximum: cap, is_shared: r.shared_flag != 0, data: "" }, r.addr)?
     src.link_memories.push(i)
     Ok(())
 }

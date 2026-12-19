@@ -1,0 +1,74 @@
+use os.sys
+
+// A component has one store and up to 64 scheduled jobs. A wait belongs
+// to the job whose operand stack contains the pending wait result.
+const TIMESLICE: usize = 0xffffffff
+const THREAD_LIMIT: usize = 64
+struct AtomicWait { key: usize, since: u64, timeout: u64 }
+const NO_WAIT: AtomicWait = AtomicWait { key: 0, since: 0, timeout: 0 }
+struct Preemption { owner: usize, remaining: [usize; THREAD_LIMIT], enabled: bool, waits: [AtomicWait; THREAD_LIMIT] }
+const NO_PREEMPTION: Preemption = Preemption { owner: 0, remaining: [0; THREAD_LIMIT], enabled: false, waits: [NO_WAIT; THREAD_LIMIT] }
+
+// A single interpreter lane executes bounded slices. Switching only between
+// instructions preserves sequential consistency for atomic RMW operations.
+pub fn canonical_quantum(m: &mut VM, job: usize, enabled: bool, fresh: bool) -> Result<(), Error> {
+    if !m.suspend || job >= THREAD_LIMIT { return Err(Error.State) }
+    m.preempt.owner = job
+    m.preempt.enabled = enabled
+    // Nested component calls and repeated host calls cannot refill the caller's slice.
+    if fresh { m.preempt.remaining[job] = 256 }
+    Ok(())
+}
+fn park_atomic(m: &mut VM, pos: usize, timeout: u64) {
+    m.preempt.waits[m.preempt.owner] = AtomicWait { key: pos + 1, since: sys.clock_ns(sys.CLOCK_MONOTONIC), timeout: timeout }
+    m.preempt.remaining[m.preempt.owner] = 0
+}
+fn notify_atomic(m: &mut VM, pos: usize, count: u64) -> u64 {
+    var n: u64 = 0
+    let now = sys.clock_ns(sys.CLOCK_MONOTONIC)
+    for i, w in m.preempt.waits {
+        if n == count { break }
+        if w.key == pos + 1 && (now -% w.since) < w.timeout.min(WAIT_NS) {
+            m.preempt.waits[i].key = WOKEN
+            n += 1
+        }
+    }
+    n
+}
+pub fn canonical_runnable(m: &VM, job: usize) -> bool {
+    if job >= THREAD_LIMIT { return false }
+    let w = m.preempt.waits[job]
+    w.key == 0 || w.key == WOKEN || (sys.clock_ns(sys.CLOCK_MONOTONIC) -% w.since) >= w.timeout.min(WAIT_NS)
+}
+// With no runnable jobs the next finite deadline is the only possible
+// source of progress. Never block the store on an infinite guest wait.
+pub fn canonical_timeout(m: &mut VM) -> Result<usize, Error> {
+    let now = sys.clock_ns(sys.CLOCK_MONOTONIC)
+    var delay = WAIT_NS
+    var index = THREAD_LIMIT
+    for i, w in m.preempt.waits {
+        if w.key == 0 || w.key == WOKEN || w.timeout > WAIT_NS { continue }
+        let elapsed = now -% w.since
+        if elapsed >= w.timeout { return Ok(i) }
+        if w.timeout - elapsed <= delay {
+            delay = w.timeout - elapsed
+            index = i
+        }
+    }
+    if index == THREAD_LIMIT { return Err(Error.WaitLimit) }
+    charge(m, (delay + 999) / 1000)?
+    sys.sleep_ns(delay)
+    Ok(index)
+}
+fn resume_atomic(m: &mut VM) -> Result<(), Error> {
+    let w = m.preempt.waits[m.preempt.owner]
+    if w.key != 0 {
+        m.preempt.waits[m.preempt.owner] = NO_WAIT
+        if w.key != WOKEN {
+            if w.timeout > WAIT_NS { return Err(Error.WaitLimit) }
+            _ = pop(m)
+            push(m, 2)?
+        }
+    }
+    Ok(())
+}

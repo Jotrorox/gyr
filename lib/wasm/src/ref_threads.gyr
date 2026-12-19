@@ -23,7 +23,7 @@ fn worker_tables(m: &mut VM) {
 fn table_words(m: &VM) -> usize {
     let mutators = 1 + 2 * m.tables.len() + m.elems.len()
     var cap = m.table.len()
-    for t in m.tables { cap = (cap + t.max - t.size).min(MAX_TABLE_SLOTS) }
+    for t in m.tables { cap = (cap + (t.max - t.size).min(MAX_TABLE_SLOTS)).min(MAX_TABLE_SLOTS) }
     mutators + cap
 }
 fn save_tables(m: &VM, ptr: usize) {

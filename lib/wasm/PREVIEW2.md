@@ -1,8 +1,11 @@
 # WASI Preview 2
 
-`wasm.wasi` runs wasm32 commands and HTTP proxies using the
+`wasm.wasi` runs commands and HTTP proxies using the
 WASI 0.2 interfaces. The interpreter, component loader and host are Gyr
 code. Neither the host nor the tests need a separate Wasm runtime.
+Component adapters can use [memory64](MEMORY.md), wasm32 or
+[GC references](GC.md). The host uses a private, bounded wasm32 image
+when adapting a Preview 2 import to another representation.
 
 ## Run a command
 

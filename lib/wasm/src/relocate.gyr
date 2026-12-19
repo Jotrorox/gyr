@@ -3,7 +3,7 @@ use str
 // Local indices refer to the staging module. Store indices never change,
 // even if later instantiations grow and move the backing allocations.
 struct Relocation {
-    source: u64, owner: u64, previous: usize, joining: bool,
+    source: u64, owner: u64, objects: usize, previous: usize, joining: bool,
     funcs: [usize; >..], globals: [usize; >..],
     tables: [usize; ..MAX_TABLES], memories: [usize; ..MAX_MEMORIES],
     elems: usize, kinds: [u8; 128], added: [usize; ..REF_TYPES],
@@ -15,6 +15,15 @@ fn remap_token(map: &Relocation, v: u64) -> Result<u64, Error> {
     if v >> 17 == map.owner && i <= map.previous { return Ok(v) }
     if v >> 17 != map.source || i > map.funcs.len() { return Err(Error.Signature) }
     Ok((map.owner << 17) | ((map.funcs[i - 1] + 1) as u64))
+}
+fn remap_value(src: &VM, map: &Relocation, kind: u8, bits: u64) -> Result<u64, Error> {
+    if !is_ref(kind) || bits == 0 { return Ok(bits) }
+    let category = ref_category(src, kind)
+    if is_func_kind(category) { return remap_token(map, bits) }
+    if category == EXTERNREF || category == SHARED_EXTERNREF { return Ok(bits) }
+    let i = object_index(src, bits)
+    if i == OBJECT_LIMIT { return Ok(bits) }
+    Ok(OBJ_TAG | (map.owner << 16) | ((map.objects + i + 1) as u64))
 }
 fn remap_kind(map: &Relocation, t: u8) -> u8 {
     if !is_ref(t) || abstract_ref(t & 127) { return t }
@@ -29,32 +38,65 @@ fn heap_code(i: usize) -> u8 {
 }
 // Compare recursive function types with a worklist. Each pair is visited
 // once, independent of how each module numbered its signature groups.
-struct Pairs { seen: [bool; REF_TYPES * REF_TYPES], todo: [usize; >..<] }
+struct Pairs { left: &[usize], right: &[usize], first: usize, second: usize, size: usize, seen: [bool; REF_TYPES * REF_TYPES], todo: [usize; >..<] }
 fn same_tuple(p: &mut Pairs, x: &[u8], y: &[u8]) -> bool {
     if x.len() != y.len() { return false }
     for i, a in x {
         let b = y[i]
         if !is_ref(a) || abstract_ref(a & 127) { if a != b { return false }; continue }
         if !is_ref(b) || abstract_ref(b & 127) || nullable(a) != nullable(b) { return false }
+        let n = p.left[heap_index(a)]
+        let m = p.right[heap_index(b)]
+        let local = n >= p.first && n < p.first + p.size
+        if local != (m >= p.second && m < p.second + p.size) { return false }
+        if local { if n - p.first != m - p.second { return false }; continue }
         let pair = heap_index(a) * REF_TYPES + heap_index(b)
         if !p.seen[pair] { p.seen[pair] = true; p.todo.push(pair) }
     }
     true
 }
+fn compare_group(p: &mut Pairs, src: &VM, x_index: usize, dst: &LinkView, y_index: usize) -> bool {
+    let i = x_index - src.signatures[x_index].group_offset
+    let j = y_index - dst.signatures[y_index].group_offset
+    let a = src.signatures[i]
+    let b = dst.signatures[j]
+    if a.group_pos != b.group_pos || a.group_size != b.group_size { return false }
+    p.first = i - a.group_pos
+    p.second = j - b.group_pos
+    p.size = a.group_size
+    for k in 0..p.size {
+        let x = src.signatures[p.first + k]
+        let y = dst.signatures[p.second + k]
+        if !same_header(&x, &y) || !same_tuple(p, &x.params, &y.params) || !same_tuple(p, &[x.parent], &[y.parent]) { return false }
+        if x.form == 0x60 {
+            if !same_tuple(p, &x.results, &y.results) { return false }
+        } else if !str.eq(&x.results, &y.results) { return false }
+    }
+    true
+}
 fn same_heap(src: &VM, i: usize, dst: &LinkView, j: usize) -> bool {
-    var p = Pairs { seen: [false; REF_TYPES * REF_TYPES], todo: [] }
-    p.todo.push(i * REF_TYPES + j)
+    var p = Pairs { left: &src.ref_types, right: dst.ref_types, first: 0, second: 0, size: 0, seen: [false; REF_TYPES * REF_TYPES], todo: [] }
+    if !compare_group(&mut p, src, i, dst, j) { return false }
     while let Some(pair) = p.todo.pop() {
-        let x = src.signatures[src.ref_types[pair / REF_TYPES]]
-        let y = dst.signatures[dst.ref_types[pair % REF_TYPES]]
-        if !same_tuple(&mut p, &x.params, &y.params) || !same_tuple(&mut p, &x.results, &y.results) { return false }
+        if !compare_group(&mut p, src, src.ref_types[pair / REF_TYPES], dst, dst.ref_types[pair % REF_TYPES]) { return false }
     }
     true
 }
 fn map_types(dst: &LinkView, src: &mut VM, map: &mut Relocation) -> Result<(), Error> {
+    for f in src.funcs {
+        if f.end != LINK_IMPORT { continue }
+        var actual = dst.funcs[f.pc].sig
+        while !same_heap(src, f.sig, dst, actual) {
+            let parent = dst.signatures[actual].parent
+            if parent == 0 { return Err(Error.Signature) }
+            actual = dst.ref_types[heap_index(parent)]
+        }
+    }
     for i, sig in src.ref_types {
+        let alias = src.hierarchy.canonical[heap_code(i) as usize]
+        if alias != 0 { map.kinds[heap_code(i) as usize] = map.kinds[alias as usize]; continue }
         var j: usize = 0
-        while j < dst.ref_types.len() && !same_heap(src, i, dst, j) { j += 1 }
+        while j < dst.ref_types.len() && !same_heap(src, sig, dst, dst.ref_types[j]) { j += 1 }
         if j == dst.ref_types.len() {
             j += map.added.len()
             if j >= REF_TYPES { return Err(Error.Limit) }
@@ -62,9 +104,20 @@ fn map_types(dst: &LinkView, src: &mut VM, map: &mut Relocation) -> Result<(), E
         }
         map.kinds[heap_code(i) as usize] = heap_code(j)
     }
+    // If a whole group is already interned, its recursive references now
+    // point at the first copy. Preserve the group's identity for subsequent
+    // comparisons, including a later join of this store into another.
+    for i, sig in src.ref_types {
+        let target = heap_index(map.kinds[heap_code(i) as usize])
+        if target >= dst.ref_types.len() { continue }
+        let first = sig - src.signatures[sig].group_pos
+        let offset = dst.signatures.len() + sig - dst.ref_types[target]
+        for j in first..first + src.signatures[sig].group_size { src.signatures[j].group_offset = offset }
+    }
     for i, s in src.signatures {
         for j, t in s.params { src.signatures[i].params[j] = remap_kind(map, t) }
-        for j, t in s.results { src.signatures[i].results[j] = remap_kind(map, t) }
+        src.signatures[i].parent = remap_kind(map, s.parent)
+        if s.form == 0x60 { for j, t in s.results { src.signatures[i].results[j] = remap_kind(map, t) } }
     }
     Ok(())
 }
@@ -72,9 +125,6 @@ fn map_definitions(dst: &LinkView, src: &mut VM, map: &mut Relocation) -> Result
     var count = dst.funcs.len()
     for f in src.funcs {
         if f.end == LINK_IMPORT {
-            let x = src.signatures[f.sig]
-            let y = dst.signatures[dst.funcs[f.pc].sig]
-            if !str.eq(&x.params, &y.params) || !str.eq(&x.results, &y.results) { return Err(Error.Signature) }
             map.funcs.push(f.pc)
         } else {
             if count >= 65536 + MAX_IMPORTS { return Err(Error.Limit) }
@@ -88,14 +138,14 @@ fn map_definitions(dst: &LinkView, src: &mut VM, map: &mut Relocation) -> Result
         if g.binding != 0 {
             let index = g.binding - 1
             let actual = dst.globals[index].value.kind
-            if actual != t && (g.writable || !subtype(actual, t)) { return Err(Error.Signature) }
+            if actual != t && (g.writable || !subtype(dst.hierarchy, actual, t)) { return Err(Error.Signature) }
             map.globals.push(index)
         } else {
             if n >= 65536 { return Err(Error.Limit) }
             map.globals.push(n)
             n += 1
             src.globals[i].value.kind = t
-            if ref_kind(t) == FUNCREF { src.globals[i].value.bits = remap_token(map, g.value.bits)? }
+            src.globals[i].value.bits = remap_value(src, map, g.value.kind, g.value.bits)?
         }
     }
     for i, op in src.ops {
@@ -113,6 +163,17 @@ fn relocate_op(dst: &Bases, op: &mut Op, map: &Relocation) {
         if op.target == 8 || op.target == 9 { op.arg += dst.segments as u64 }
         if op.target == 10 { op.arg = map.memories[op.arg as usize] as u64 }
         if op.target != 9 { op.mem = map.memories[op.mem] }
+    } else if code == 0xfe && op.target >= 0x4f {
+        if op.target <= 0x57 { op.arg = map.globals[op.arg as usize] as u64 } else if op.target <= 0x5b {
+            op.arg = map.tables[op.arg as usize] as u64
+        } else if op.target < 0x72 { op.arg = remap_kind(map, op.arg as u8) as u64 }
+    } else if code == 0xe7 || code == 0xe8 || code == 0xfb {
+        op.arg = remap_kind(map, op.arg as u8) as u64
+        if code == 0xfb {
+            if op.target == 9 || op.target == 18 { op.hi += dst.segments as u64 }
+            if op.target == 10 || op.target == 19 { op.hi += map.elems as u64 }
+            if op.target == 17 { op.hi = remap_kind(map, op.hi as u8) as u64 }
+        }
     } else if (code >= 0x28 && code <= 0x40) || (code == 0xfd && vec_memory(op.target)) || (code == 0xfe && op.target != 3) {
         op.mem = map.memories[op.mem]
     }
@@ -136,7 +197,13 @@ fn append_code(dst: &mut VM, src: &LinkView, map: &Relocation) {
     dst.expanded_locals += src.expanded_locals
     for s in src.signatures { dst.signatures.push(s) }
     dst.ref_types.extend(&map.added)
+    for i in 0..dst.ref_types.len() { record_type(dst, i) }
     for g in src.globals { if g.binding == 0 { dst.globals.push(g) } }
+    for o in src.objects {
+        dst.heap.objects.push(Object { start: dst.data.len(), kind: remap_kind(map, o.kind), ..o })
+        dst.data.extend(&src.data[o.start..o.start + o.capacity])
+        dst.heap.bytes += o.capacity
+    }
     // Only passive segments remain addressable after instantiation.
     for s in src.segments {
         if s.memory != MAX_MEMORIES { dst.segments.push(DROPPED); continue }
@@ -156,8 +223,23 @@ fn plan_relocation(dst: &LinkView, src: &mut VM, map: &mut Relocation) -> Result
     var size = dst.data.len()
     for s in src.segments { if s.memory == MAX_MEMORIES { size += s.size } }
     if size > MAX_LIMITS.pages * PAGE_SIZE + MAX_MODULE_BYTES { return Err(Error.Limit) }
+    if src.heap.objects.len() > OBJECT_LIMIT - dst.objects.len() || src.heap.bytes > HEAP_LIMIT - dst.heap_bytes { return Err(Error.Limit) }
     map_types(dst, src, map)?
     map_definitions(dst, src, map)?
+    var original: [u8; 128] = [0; 128]
+    for i, t in map.kinds { if t != 0 { original[t as usize] = i as u8 } }
+    for o in src.heap.objects {
+        if o.kind == 0 || o.kind == ANYREF { continue }
+        for i in 0..o.count {
+            let (t, pos) = object_field(src, o, i)
+            if !is_ref(t) { continue }
+            // Field types have already been mapped to the destination.
+            var old = t & 127
+            if !abstract_ref(old) { old = original[old as usize] }
+            let v = remap_value(src, map, old, heap_load(&src.data, pos, 8))?
+            heap_store(&mut src.data, pos, 8, v)
+        }
+    }
     plan_tables(dst, src, map)
 }
 fn relocate(dst: &mut VM, src: &LinkView, map: &mut Relocation) -> Result<Option<usize>, Error> {

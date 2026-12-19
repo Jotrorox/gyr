@@ -1,0 +1,126 @@
+use wasm
+const OBJECTS: [u8] = comptime io.read_bytes("objects.wasm")
+const EMPTY: [wasm.Value; ..1] = []
+
+#[test]
+fn dynamic_dispatch() {
+    var m = wasm.create()
+    wasm.init(&mut m, &OBJECTS, &wasm.DEFAULT_LIMITS).unwrap()
+    let v = wasm.call(&mut m, "new", &EMPTY).unwrap()
+    let child = wasm.gc_case(&mut m, v.kind, 0).unwrap()
+    assert(wasm.gc_dynamic(&m, v).unwrap() == child)
+    assert(wasm.gc_is(&m, v, child))
+    assert(wasm.call(&mut m, "mutate", &[v]).unwrap().bits == 42)
+    assert(wasm.gc_get(&m, v, 0).unwrap().bits == 43)
+    assert(wasm.call(&mut m, "cast", &[v]).unwrap().bits == 255)
+    assert(wasm.call(&mut m, "cast_fail", &[v]).unwrap().bits == 255)
+    assert(wasm.call(&mut m, "cast_null", &EMPTY).unwrap().bits == 1)
+    let base = wasm.gc_new(&mut m, v.kind, &[wasm.i32_value(7)]).unwrap()
+    assert(wasm.call(&mut m, "cast_fail", &[base]).unwrap().bits == 0)
+    assert(wasm.call(&mut m, "mutate", &[base]) == Err(wasm.Error.IndirectCall))
+    assert(wasm.gc_new(&mut m, child, &[wasm.i32_value(7)]).is_err())
+    assert(wasm.call(&mut m, "burn", &[wasm.i32_value(4100)]).is_ok())
+    assert(wasm.call(&mut m, "cast", &[v]).unwrap().bits == 255)
+}
+#[test]
+fn arrays() {
+    var m = wasm.create()
+    wasm.init(&mut m, &OBJECTS, &wasm.DEFAULT_LIMITS).unwrap()
+    assert(wasm.call(&mut m, "arrays", &EMPTY).unwrap().bits == 42)
+    assert(wasm.call(&mut m, "segments", &EMPTY).unwrap().bits == 42)
+    let vec = wasm.call(&mut m, "vectors", &EMPTY).unwrap()
+    assert(vec.bits == 37 && vec.hi == 42)
+    assert(wasm.call(&mut m, "bounds", &EMPTY) == Err(wasm.Error.Bounds))
+    assert(wasm.call(&mut m, "null", &EMPTY) == Err(wasm.Error.IndirectCall))
+    let kind = wasm.gc_array_type(&mut m, true).unwrap()
+    let a = wasm.gc_new(&mut m, kind, &[wasm.i32_value(-1), wasm.i32_value(7)]).unwrap()
+    assert(wasm.gc_len(&m, a).unwrap() == 2)
+    assert(wasm.gc_get(&m, a, 0).unwrap().bits == 65535)
+    assert(wasm.gc_get(&m, wasm.i64_value(a.bits as i64), 0).is_err())
+    // Host allocations can reclaim unpinned objects between guest calls.
+    for _ in 0..4100 {
+        let v = wasm.gc_new(&mut m, kind, &[wasm.i32_value(7)]).unwrap()
+        wasm.gc_unpin(&mut m, v)
+    }
+    assert(wasm.gc_get(&m, a, 1).unwrap().bits == 7)
+}
+#[test]
+fn references() {
+    var m = wasm.create()
+    wasm.init(&mut m, &OBJECTS, &wasm.DEFAULT_LIMITS).unwrap()
+    assert(wasm.call(&mut m, "identity", &EMPTY).unwrap().bits == 1)
+    assert(wasm.call(&mut m, "i31", &EMPTY).unwrap().bits == 4294967295)
+    let token = wasm.externref(370)
+    assert(wasm.call(&mut m, "box", &[token]).unwrap().bits == token.bits)
+}
+
+const RECURSION: [u8] = comptime io.read_bytes("recursion.wasm")
+const INITIALIZERS: [u8] = comptime io.read_bytes("initializers.wasm")
+#[test]
+fn group_identity() {
+    var m = wasm.create()
+    wasm.init(&mut m, &RECURSION, &wasm.DEFAULT_LIMITS).unwrap()
+    assert(wasm.call(&mut m, "ok", &EMPTY).unwrap().bits == 1)
+    assert(wasm.call(&mut m, "other", &EMPTY).unwrap().bits == 0)
+    assert(wasm.call(&mut m, "subtype", &EMPTY).unwrap().bits == 42)
+}
+#[test]
+fn link_and_join_objects() {
+    var m = wasm.create()
+    wasm.init(&mut m, &OBJECTS, &wasm.DEFAULT_LIMITS).unwrap()
+    let owner = wasm.call(&mut m, "new", &EMPTY).unwrap()
+    let links: [wasm.Link; ..1] = []
+    let imports: [wasm.MultiImport; ..1] = []
+    _ = wasm.instantiate_deferred(&mut m, &INITIALIZERS, &wasm.DEFAULT_LIMITS, &links, &imports).unwrap()
+    assert(wasm.call(&mut m, "go", &EMPTY).unwrap().bits == 42)
+    assert(wasm.call(&mut m, "table", &EMPTY).unwrap().bits == 43)
+    let v = wasm.global(&m, "v").unwrap()
+    let a = wasm.gc_get(&m, v, 0).unwrap()
+    assert(wasm.gc_len(&m, a).unwrap() == 2)
+    var peer = wasm.create()
+    wasm.init(&mut peer, &INITIALIZERS, &wasm.DEFAULT_LIMITS).unwrap()
+    assert(wasm.gc_get(&peer, v, 0).is_err())
+    let shares: [wasm.TableShare; ..1] = []
+    _ = wasm.join_vms(&mut m, wasm.peer(&mut peer), &shares).unwrap()
+    assert(wasm.call(&mut m, "go", &EMPTY).unwrap().bits == 42)
+    assert(wasm.call(&mut m, "table", &EMPTY).unwrap().bits == 43)
+    assert(wasm.gc_get(&m, owner, 0).unwrap().bits == 5)
+    assert(wasm.gc_len(&m, a).unwrap() == 2)
+}
+
+fn rejects_byte(pos: usize, code: u8) -> bool {
+    var m = wasm.create()
+    var bytes: [u8; >..] = []
+    bytes.extend(&OBJECTS)
+    bytes[pos] = code
+    wasm.init(&mut m, &bytes, &wasm.DEFAULT_LIMITS) == Err(wasm.Error.Invalid)
+}
+#[test]
+fn invalid_declarations() {
+    // Sealing the base forbids the child. Inherited mutable fields must
+    // retain both mutability and storage type. The array is written.
+    assert(rejects_byte(11, 0x4f))
+    assert(rejects_byte(22, wasm.I64))
+    assert(rejects_byte(23, 0))
+    assert(rejects_byte(28, 0))
+    // The recursive node's first field must be defaultable.
+    assert(rejects_byte(36, 0x64))
+}
+#[test]
+fn canonical_roots() {
+    var m = wasm.create()
+    wasm.init(&mut m, &OBJECTS, &wasm.DEFAULT_LIMITS).unwrap()
+    let f = wasm.canonical_index(&m, "new").unwrap()
+    let result = wasm.gc_result(&m, f, 0).unwrap()
+    let burn = wasm.canonical_index(&m, "burn").unwrap()
+    var boundary = wasm.BOUNDARY
+    wasm.canonical_open(&mut m).unwrap()
+    let value = wasm.canonical_enter(&mut m, &mut boundary, f, &EMPTY, result).unwrap().value
+    _ = wasm.canonical_enter(&mut m, &mut boundary, burn, &[wasm.i32_value(4200)], wasm.VOID).unwrap()
+    assert(wasm.gc_get(&m, value, 0).unwrap().bits == 5)
+    wasm.gc_pin(&mut m, value)
+    wasm.canonical_close(&mut m)
+    _ = wasm.call(&mut m, "burn", &[wasm.i32_value(4200)]).unwrap()
+    assert(wasm.gc_get(&m, value, 0).unwrap().bits == 5)
+    wasm.gc_unpin(&mut m, value)
+}

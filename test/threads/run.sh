@@ -73,6 +73,13 @@ sed -E "s|^(const MAXITER: i64 = )[0-9]+( // BENCH_N)$|\\1$small\\2|" "$root/ben
 	>"$tmp/mandel.gyr"
 grep -q "= $small // BENCH_N" "$tmp/mandel.gyr" || { echo "FAIL mandel.gyr has no BENCH_N line"; exit 1; }
 
+# Exercise the separate program graphs even on a host without an x86-64
+# runner. The early dump links unresolved queries, the checked build
+# resolves them before laying out each thread's data stacks.
+"$gyr" ir --host linux-x86_64 --after reach --verify "$here/stacks.gyr" >"$tmp/stacks.ir" &&
+	"$gyr" build --host linux-x86_64 --check-roots "$here/stacks.gyr" -o "$tmp/stacks" ||
+	{ echo "FAIL stacks.gyr cross-build for linux-x86_64"; exit 1; }
+
 cases="spawn supervisor blocking async stacks proj contend"
 for h in macos-aarch64 linux-aarch64 linux-x86_64 windows-x86_64; do
 	if [ "$h" = "$native" ]; then

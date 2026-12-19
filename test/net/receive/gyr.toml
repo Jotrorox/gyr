@@ -1,0 +1,5 @@
+[project]
+name = "receive"
+
+[target]
+device = "rp2350"

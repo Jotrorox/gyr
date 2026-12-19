@@ -169,3 +169,54 @@ fn udp_sockets() {
     let c = net.udp(5000)
     assert(c.is_ok())
 }
+
+#[test]
+fn udp_wraps_header_and_payload() {
+    let dev = device()
+    start(dev)
+    var u = net.udp(5000).unwrap()
+    // Leave the next header at byte 125 of the 128-byte queue.
+    udp(&MAC, PEER, 1, US, 5000, &DATA[0..117])
+    feed(dev, 1)
+    assert(u.try_recv_from(&mut DATA[0..0]).unwrap().len == 0)
+    udp(&MAC, PEER, 0x1234, US, 5000, "wrapped")
+    feed(dev, 2)
+    // Fill the rest exactly and check both ends of the second payload.
+    DATA[0] = 4
+    DATA[104] = 5
+    udp(&MAC, PEER, 2, US, 5000, &DATA[0..105])
+    feed(dev, 3)
+    let first = u.try_recv_from(&mut DATA[120..]).unwrap()
+    assert(first.addr == PEER && first.port == 0x1234 && first.len == 7)
+    assert(same(&DATA[120..127], "wrapped"))
+    // Reuse the released space before reading the other datagram.
+    udp(&MAC, PEER, 3, US, 5000, "")
+    feed(dev, 4)
+    DATA[0] = 0
+    DATA[104] = 0
+    let next = u.try_recv_from(&mut DATA[0..105]).unwrap()
+    assert(next.port == 2 && next.len == 105 && DATA[0] == 4 && DATA[104] == 5)
+    let empty = u.try_recv_from(&mut DATA).unwrap()
+    assert(empty.port == 3 && empty.len == 0)
+    assert(u.try_recv_from(&mut DATA).err() == Some(net.Error.Again))
+}
+
+#[test]
+fn udp_wraps_truncated_data() {
+    let dev = device()
+    start(dev)
+    var u = net.udp(5000).unwrap()
+    // Header at 117, payload starts at 125. Read across the end and
+    // skip the final two bytes without losing the following datagram.
+    udp(&MAC, PEER, 1, US, 5000, &DATA[0..109])
+    feed(dev, 1)
+    assert(u.try_recv_from(&mut DATA).unwrap().len == 109)
+    udp(&MAC, PEER, 2, US, 5000, "abcdefg")
+    feed(dev, 2)
+    udp(&MAC, PEER, 3, US, 5000, "next")
+    feed(dev, 3)
+    assert(u.try_recv_from(&mut DATA[0..5]).unwrap().len == 5)
+    assert(same(&DATA[0..5], "abcde"))
+    assert(u.try_recv_from(&mut DATA).unwrap().port == 3)
+    assert(same(&DATA[0..4], "next"))
+}

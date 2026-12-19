@@ -275,18 +275,17 @@ pub const QUEUES: usize = 8
 // Queue i: its ring in the heap at off[i] - 1 (alloc's offset plus one;
 // 0: the entry is free), len[i] slots of item[i] bytes (each at most
 // 0xFFFF, so a slot's offset in the ring, below len * item, fits a u32),
-// the oldest item in slot rd[i], the next send's slot wr[i], count[i]
-// items.
+// count[i] items from rd[i]. The tail is derived, including after
+// a send to the front. Neither cursor needs a division.
 pub struct Queues {
     pub off: [u32; QUEUES],
     pub item: [u32; QUEUES],
     pub len: [u32; QUEUES],
     pub rd: [u32; QUEUES],
-    pub wr: [u32; QUEUES],
     pub count: [u32; QUEUES],
 }
 
-pub const NO_QUEUES: Queues = Queues { off: [0; QUEUES], item: [0; QUEUES], len: [0; QUEUES], rd: [0; QUEUES], wr: [0; QUEUES], count: [0; QUEUES] }
+pub const NO_QUEUES: Queues = Queues { off: [0; QUEUES], item: [0; QUEUES], len: [0; QUEUES], rd: [0; QUEUES], count: [0; QUEUES] }
 
 // A queue of len items of item bytes, its ring from h: its id, or 0 (no
 // queue left, no room in the heap, or a size of 0).
@@ -314,7 +313,6 @@ pub fn queue_new(t: &mut Queues, h: &mut Heap, len: u32, item: u32) -> u32 {
             t.item[i] = item
             t.len[i] = len
             t.rd[i] = 0
-            t.wr[i] = 0
             t.count[i] = 0
             return i as u32 + 1
         }
@@ -351,19 +349,20 @@ pub fn queue_item(t: &Queues, id: u32) -> u32 {
 // receive an item. queue_done then counts the item in or out.
 pub fn queue_slot(t: &Queues, id: u32, recv: bool) -> Option<u32> {
     let i = queue_index(id)
-    if i < QUEUES {
-        let off = t.off[i]
-        if off != 0 {
-            if recv {
-                if t.count[i] != 0 {
-                    return Some((off - 1) +% t.rd[i] *% t.item[i])
-                }
-            } else if t.count[i] != t.len[i] {
-                return Some((off - 1) +% t.wr[i] *% t.item[i])
-            }
-        }
+    if i >= QUEUES { return None }
+    let off = t.off[i]
+    if off == 0 { return None }
+    let count = t.count[i]
+    var pos = t.rd[i]
+    if recv {
+        if count == 0 { return None }
+    } else {
+        let len = t.len[i]
+        if count == len { return None }
+        pos +%= count       // both below len <= 65535
+        if pos >= len { pos -%= len }
     }
-    None
+    Some((off - 1) +% pos *% t.item[i])
 }
 
 // The slot a send to the front writes: the one before the oldest item,
@@ -420,10 +419,6 @@ pub fn queue_done(t: &mut Queues, id: u32, recv: bool) {
                 }
                 t.count[i] -%= 1
             } else {
-                t.wr[i] +%= 1
-                if t.wr[i] == t.len[i] {
-                    t.wr[i] = 0
-                }
                 t.count[i] +%= 1
             }
         }

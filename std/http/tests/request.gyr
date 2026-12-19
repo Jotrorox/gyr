@@ -188,3 +188,19 @@ fn a_reset_stream_is_closed() {
     let req = http.read_request(&mut conn, &mut buf).block()
     assert(is(req.method, Invalid) && why(req.error) == 0)
 }
+
+#[test]
+fn pipelined_offsets_and_partial_body() {
+    // The second request fits behind the first. The third needs the
+    // consumed space back to complete its body. The previous body's CR
+    // must not be interpreted as part of the next request's line ending.
+    var p: pipe.Pipe<8> = pipe.new("POST /a HTTP/1.0\r\nContent-Length: 1\r\n\r\n\rGET /b?q HTTP/1.0\r\nX: y\r\n\r\nPOST /c HTTP/1.0\r\nContent-Length: 8\r\n\r\n12345678")
+    var buf: [u8; ..112] = []
+    let a = http.read_request(&mut p, &mut buf).block()
+    assert(str.eq(a.body, "\r"))
+    let b = http.read_request(&mut p, &mut buf).block()
+    assert(str.eq(b.path, "/b") && str.eq(b.query, "q") && str.eq(b.headers.get("x").unwrap(), "y"))
+    assert(p.reads == 1 && buf[0] == 80)
+    let c = http.read_request(&mut p, &mut buf).block()
+    assert(str.eq(c.path, "/c") && str.eq(c.body, "12345678") && p.reads == 2)
+}

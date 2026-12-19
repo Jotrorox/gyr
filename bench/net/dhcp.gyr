@@ -1,0 +1,10 @@
+use hal.netdev
+use net
+
+async fn main() {
+    let dev = netdev.open()
+    net.init(netdev.mac())
+    let _ = spawn net.run(dev)
+    net.dhcp()
+    let _ = await net.up()
+}

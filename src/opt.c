@@ -2433,12 +2433,43 @@ static int mconst_run(struct ir_program *ir, int final, struct opt_fold *st, are
 	return w->errors;
 }
 
+/* Snapshot the graph after ordinary constant branches are pruned, before
+ * inlining or async conversion can erase a real use. All queries see the
+ * same graph (even a query guarding a call to its own target). */
+static void resolve_queries(struct ir_program *ir, arena *a)
+{
+	uint8_t *live = arena_alloc(a, ir->nqueries);
+	for (uint32_t k = 0; k < ir->nqueries; k++) {
+		for (uint32_t i = 0; i < ir->nfuncs; i++)
+			if (ir->funcs[i]->decl == ir->queries[k]) {
+				live[k] = 1;
+				break;
+			}
+		vlog(ir, "mconst: is_reachable(%s) = %s\n", ir->queries[k]->name,
+		     live[k] ? "true" : "false");
+	}
+	for (uint32_t i = 0; i < ir->nfuncs; i++) {
+		struct ir_func *f = ir->funcs[i];
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t j = 0; j < f->blocks[b].n; j++) {
+				struct ir_insn *in = &f->blocks[b].ins[j];
+				if (in->op == IR_INTRINSIC && in->aux == IRI_REACHABLE)
+					become_copy(ir, in, live[in->k]);
+			}
+	}
+}
+
 int pass_mconst(struct ir_program *ir)
 {
 	arena a = {0};
 	struct opt_fold m;
 	struct walk w;
 	int errors = mconst_run(ir, 0, &m, &a, &w);
+	if (!errors && ir->nqueries) {
+		resolve_queries(ir, &a);
+		arena_free(&a);
+		errors = mconst_run(ir, 0, &m, &a, &w);
+	}
 	vlog(ir, "mconst: folded %u %s of constants, %u %s, %u %s, %u %s and %u %s; deleted %u "
 	     "%s on constants; %u register %s became field_rmw; dropped %u %s and %u %s\n",
 	     m.loads, plural(m.loads, "load", "loads"), m.ops, plural(m.ops, "operation", "operations"),

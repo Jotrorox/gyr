@@ -126,6 +126,7 @@ fn arp_learn(ip: u32, mac: &[u8], now: u32, add: bool) {
 // A packet came from ip at mac: a valid entry that says the same is
 // confirmed. Nothing is learned from an IP packet.
 fn arp_confirm(ip: u32, mac: &[u8], now: u32) {
+    if !needs_arp_cache() { return }
     let k = arp_find(ip)
     if k == ARP_ENTRIES || ARP[k].state != A_VALID {
         return
@@ -156,18 +157,18 @@ fn arp_packet(out: &mut [u8; ..1514], op: u16, tha: &[u8], tpa: u32) {
 fn arp_input(f: &[u8], now: u32, out: &mut [u8; ..1514]) -> usize {
     if f.len() < ETH_HDR + 28 || get16(f, 14) != 1 || get16(f, 16) != ETH_IP || f[18] != 6 ||
         f[19] != 4 {
-        STATS.drop_arp +%= 1
+        if is_reachable(stats) { STATS.drop_arp +%= 1 }
         return 0
     }
     let op = get16(f, 20)
     let spa = get32(f, 28)
     let tpa = get32(f, 38)
     if op != 1 && op != 2 {
-        STATS.drop_arp +%= 1
+        if is_reachable(stats) { STATS.drop_arp +%= 1 }
         return 0
     }
     let ours = ADDR != 0 && tpa == ADDR
-    arp_learn(spa, &f[22..28], now, ours)
+    if needs_arp_cache() { arp_learn(spa, &f[22..28], now, ours) }
     if op == 1 && ours {
         eth_begin(out, &f[22..28], ETH_ARP)
         arp_packet(out, 2, &f[22..28], spa)

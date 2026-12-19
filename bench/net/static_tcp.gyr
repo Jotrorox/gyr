@@ -1,0 +1,18 @@
+use hal.netdev
+use net
+
+async fn main() {
+    let dev = netdev.open()
+    net.init(netdev.mac())
+    let _ = spawn net.run(dev)
+    net.set_addr(0x0A00_0002, 0xFFFF_FF00, 0)
+    var l = net.listen(7, 1).unwrap()
+    loop {
+        var s = await l.accept()
+        var b: [u8; 64] = [0; 64]
+        if let Ok(n) = await s.read(&mut b) {
+            let _ = await s.write(&b[0..n])
+        }
+        s.close()
+    }
+}

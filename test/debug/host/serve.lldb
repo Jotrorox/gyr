@@ -1,5 +1,5 @@
 breakpoint delete --force
-breakpoint set --file http.gyr --line 32
+breakpoint set --file http.gyr --line 39
 run
 thread backtrace --count 2
 gyr-str req.path

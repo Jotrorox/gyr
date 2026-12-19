@@ -19,6 +19,8 @@ struct Sum {
 }
 
 #[thread] fn summer() {
+    // Each thread has its own entry point and reachability graph.
+    assert(is_reachable(summer) && !is_reachable(main))
     loop {
         let a = thread.qget<Ask>()
         if a.n == 0 {
@@ -37,6 +39,7 @@ struct Sum {
 }
 
 fn main() -> u8 {
+    assert(is_reachable(main) && !is_reachable(summer))
     var out = stdio.stdout()
     var ids: [thread.Thread; ..3] = []
     for _ in 0..3 {

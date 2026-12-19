@@ -1,0 +1,14 @@
+// gyr: ir -v --after mono --target esp32c3
+// The same literal in two address-space instances has one backing
+// object. On mapped flash their nested futures can therefore merge.
+async fn consume(s: &[u8]) -> u8 { s[0] }
+async fn first(s: &[u8]) -> u8 {
+    if s.len() == 0 { return await consume("empty") }
+    await consume(s)
+}
+fn main() -> never {
+    var a: [u8; 1] = [1]
+    let _ = first(&a).block()
+    let _ = first("hello").block()
+    loop {}
+}

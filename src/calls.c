@@ -295,6 +295,8 @@ static void walk_call(struct cg *g, struct cfn *F, struct node *x, int depth)
 		base = unparen(base->a);
 	struct decl *d = base && (base->kind == N_IDENT || base->kind == N_MEMBER)
 		? real(base->decl) : NULL;
+	if (d && d->kind == DK_BUILTIN && !strcmp(d->name, "is_reachable"))
+		return;  /* the argument is a declaration, not a function value */
 	if (d && d->kind == DK_FN && d->node) {
 		add_fn_site(g, F, S_CALL, d, x->sp, x);
 		F->s[F->ns - 1].spawn = (uint8_t)spawn;

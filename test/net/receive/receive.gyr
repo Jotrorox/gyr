@@ -1,0 +1,33 @@
+// gyr: sim --until 100ms
+// Without timers, statistics or a sender the task just waits for
+// frames. A corrupt datagram must not wake the reader with bad data.
+use fmt
+use hal.{timer, uart}
+use net
+use std.test.net as mock
+
+// From 10.0.0.1:7777 to 10.0.0.2:5000, IPv4 and UDP checksums included.
+const PACKET: [u8; 47] = [
+    2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0xAA, 8, 0,
+    0x45, 0, 0, 33, 0x12, 0x34, 0, 0, 64, 17, 0x54, 0x96,
+    10, 0, 0, 1, 10, 0, 0, 2,
+    0x1E, 0x61, 0x13, 0x88, 0, 13, 0x76, 0x16,
+    0x68, 0x65, 0x6C, 0x6C, 0x6F]
+
+async fn main() {
+    var log = fmt.logger(uart.tx(GPIO0, baud = 115200))
+    var dev = mock.mock_net<128>()
+    var bad = PACKET
+    bad[46] = 0
+    dev.put(&bad)
+    dev.put(&PACKET)
+    net.init([2, 0, 0, 0, 0, 1])
+    net.set_addr(0x0A00_0002, 0xFFFF_FF00, 0)
+    var u = net.udp(5000).unwrap()
+    let _ = spawn net.run(dev)
+    var b: [u8; 5] = [0; 5]
+    let r = (await u.recv_from(&mut b)).unwrap()
+    assert(r.addr == 0x0A00_0001 && r.port == 7777 && r.len == 5 && b[4] == 0x6F)
+    log.info("received only the valid packet")
+    loop { await timer.after(10.s()) }
+}

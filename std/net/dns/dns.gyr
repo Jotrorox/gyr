@@ -79,12 +79,20 @@ fn equal(a: &[u8; 255], b: &[u8; 255]) -> bool {
 
 // Only records for the question or its CNAME chain, in the answer section.
 pub fn answers(q: &[u8], b: &[u8], out: &mut [IpAddr]) -> usize {
+    if q.len() < 18 { return 0 }
+    answers_for(q, b, word(q, q.len() - 4) == 28, out)
+}
+
+// Keep the requested family visible to constant propagation, and check
+// it against both wire questions before decoding records.
+pub fn answers_for(q: &[u8], b: &[u8], v6: bool, out: &mut [IpAddr]) -> usize {
     if q.len() < 18 || b.len() < q.len() || word(q, 0) != word(b, 0) || b[2] & 0xfa != 0x80 || b[3] & 15 != 0 || word(b, 4) != 1 { return 0 }
     var wanted: [u8; 255] = [0; 255]
     var owner: [u8; 255] = [0; 255]
     let end = expand(q, 12, &mut wanted)
     var pos = expand(b, 12, &mut owner)
     if end == 0 || end + 4 != q.len() || pos == 0 || pos + 4 > b.len() || !equal(&wanted, &owner) || word(b, pos) != word(q, end) || word(b, pos + 2) != 1 { return 0 }
+    if word(q, end) != (if v6 { 28 } else { 1 }) { return 0 }
     pos += 4
     var n: usize = 0
     for _ in 0..word(b, 6) {
@@ -99,10 +107,10 @@ pub fn answers(q: &[u8], b: &[u8], out: &mut [IpAddr]) -> usize {
             if kind == 5 {
                 if expand(b, pos, &mut wanted) != pos + len { return 0 }
             } else if kind == word(q, end) && n < out.len() {
-                if kind == 1 && len == 4 {
+                if !v6 && len == 4 {
                     out[n] = IpAddr.V4([b[pos], b[pos + 1], b[pos + 2], b[pos + 3]])
                     n += 1
-                } else if kind == 28 && len == 16 {
+                } else if v6 && len == 16 {
                     var v: [u8; 16] = [0; 16]
                     for i in 0..16 { v[i] = b[pos + i] }
                     out[n] = IpAddr.V6(v)

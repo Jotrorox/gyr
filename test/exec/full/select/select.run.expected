@@ -1,5 +1,5 @@
 stop      until (asleep, wfi)
-time      25000000 cycles (200.000 ms), 44982 executed, 24815927 asleep (198.527 ms)
+time      25000000 cycles (200.000 ms), 45090 executed, 24815819 asleep (198.526 ms)
 core 1    held
 stack     core 0: 88 bytes (lowest MSP 0x20041fa0)
 exception core 0: 8 taken, 0 tail-chained, nested 1 deep
@@ -13,6 +13,6 @@ log       0.038061 info  joined 4
 log       0.039085 info  select3 2
 log       0.039345 info  select5 9
 log       0.039605 info  guard released
-log       0.041175 info  select5 2
-log       0.041435 info  guard released
+log       0.041176 info  select5 2
+log       0.041436 info  guard released
 --- exit 0

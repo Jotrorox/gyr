@@ -11,6 +11,17 @@ fn crc8_check_value() {
 }
 
 #[test]
+fn crc8_every_feedback_byte() {
+    for i in 0..256 {
+        var c = i as u8
+        for _ in 0..8 {
+            c = if c & 0x80 != 0 { (c << 1) ^ 7 } else { c << 1 }
+        }
+        assert(bytes.crc8_update(0x55, (i as u8) ^ 0x55) == c)
+    }
+}
+
+#[test]
 fn crc8_appended_checks_to_zero() {
     var all: [u8; 10] = [0; 10]
     for i in 0..9 {

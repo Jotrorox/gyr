@@ -27,23 +27,27 @@ rv_gate  4096   std/drivers/ws2812/examples/two_cores.gyr
 # The ESP32-C3's line (Phase 3 task 61, docs/beacon.md §3): the BLE beacon,
 # Gyr's bytes of flash beside the BLE blob (gyr size's "gyr code" line,
 # docs/link.md §8.1: the image's flash less the C objects' code and data).
-# The original 6144-byte goal is still open. See bench/esp32c3.md
-# for attribution and the opt = "size" measurements.
+# Historical goal 6144. Current architecture goal 10752. The measured
+# regression ceiling fell from 11638 via 11381 after CRC folding and OSI sharing (bench/esp32c3.md).
 # Raised once, 12410 -> 12666 (2026-11-20): the 12410-byte build never
 # advertised on a board; its 256 bytes are what made the controller run on
 # silicon (the BT module's clock, the coexistence priorities, the VHCI
 # callbacks registered after the controller's task has run: docs/blob_osi.md
 # §6.1). test/hw/esp32c3/beacon.sh enforces it.
-c3_beacon 11638 test/hw/esp32c3/beacon
+c3_beacon 11125 test/hw/esp32c3/beacon
 
 # The web-server gate's line (Phase 3 task 64, docs/wifi.md §8): Gyr's bytes
-# of flash beside the Wi-Fi blob, the same "gyr code" line. The plan's line
-# is 12288 bytes; the server does not meet it (std.net, std.http, std.wpa
-# and the blob's binding are each larger than a third of it: bench/esp32c3.md
-# says where the bytes are and what would close the gap), so its line is its
-# size, which only tightens until it does. test/hw/esp32c3/http.sh and
-# bench/size.sh enforce it.
-http 58618 test/hw/esp32c3/web
+# of flash beside the Wi-Fi blob. Historical goal 12288. Current
+# architecture goal 53248. The 58618 ceiling tightened via 55466 to the full
+# measured image's Gyr bytes. bench/esp32c3.md records both baselines.
+http 55210 test/hw/esp32c3/web
+
+# Separate ceilings for static RAM including C data, heaps and pools,
+# and the reported stack bound. bench/size.sh enforces all four.
+c3_beacon_ram   55024 test/hw/esp32c3/beacon
+c3_beacon_stack  3856 test/hw/esp32c3/beacon
+http_ram       243632 test/hw/esp32c3/web
+http_stack      48144 test/hw/esp32c3/web
 
 # The hosts' hello (Phase 4, docs/host.md §10): the bytes of the file gyr
 # build writes, which gyr size's image line says too. A static ELF at most

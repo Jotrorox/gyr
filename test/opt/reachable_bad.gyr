@@ -1,0 +1,9 @@
+// gyr: check
+fn main() {
+    // error@+1: is_reachable expects one function name
+    let _ = is_reachable(42)
+    // error@+1: is_reachable expects one function name
+    let _ = is_reachable(main())
+    // error@+1: is_reachable needs a function name, as in is_reachable(start)
+    let _ = is_reachable
+}

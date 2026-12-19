@@ -1,9 +1,9 @@
 function                                    bytes    frame
 _start                                         26        0
-main.poll                                    3641      352
+main.poll                                    3613      368
 exec.full.run                                1305       96
-server.poll                                  4619      496
-os.socket.tcp.read.poll                       473       96
+server.poll                                  4657      528
+os.socket.tcp.read.poll                       468       80
 std.fmt.add_str[ram,flash]                     99       48
 std.fmt.add_u64                               178       64
 os.stdio.out                                  201       64
@@ -50,18 +50,18 @@ os.wake.RES                                 49152      bss
 str.6                                         123   rodata
 os.wake.FD_READY                                1      bss
 main.slots                                    328      bss
-server.slots                                  280      bss
+server.slots                                  264      bss
 exec.ready                                      1      bss
 exec.tq_when                                    8      bss
 exec.tq_who                                     2      bss
 
-text 16246, rodata 514, data 96, bss 94752, imports 0; image 20576 bytes
+text 16251, rodata 514, data 96, bss 94736, imports 0; image 20576 bytes
 
 linux-x86_64 image: ELF64, static, 20576 bytes
 wake source: io_uring
 ELF64 EXEC, x86-64, entry 0x4000f0, 3 program headers, 0 section headers
   type         offset     vaddr              filesz     memsz      flags align
   LOAD         0x00000000 0x0000000000400000 0x00004272 0x00004272 R E   0x1000
-  LOAD         0x00005000 0x0000000000405000 0x00000060 0x00017280 RW    0x1000
+  LOAD         0x00005000 0x0000000000405000 0x00000060 0x00017270 RW    0x1000
   GNU_STACK    0x00000000 0x0000000000000000 0x00000000 0x00000000 RW    0x10
 --- exit 0

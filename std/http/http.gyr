@@ -435,22 +435,16 @@ fn good(e: Error) -> bool {
     }
 }
 
-// The reader's state at the end of b: the bytes read beyond the last
-// message, moved to the front. Returns how many.
-fn carry<n: usize>(b: &mut [u8; ..n]) -> usize {
+// The unread range in the buffer, from the trailer of the last read.
+fn carry<n: usize>(b: &[u8; ..n]) -> (usize, usize) {
     var used = b[n - 4] as usize | (b[n - 3] as usize) << 8
     var total = b[n - 2] as usize | (b[n - 1] as usize) << 8
     if n > 65535 {
         used = used | (b[n - 8] as usize) << 16 | (b[n - 7] as usize) << 24
         total = total | (b[n - 6] as usize) << 16 | (b[n - 5] as usize) << 24
     }
-    if total < used || total > n - trailer(n) { return 0 }
-    var i: usize = 0
-    while used + i < total {
-        b[i] = b[used + i]
-        i += 1
-    }
-    i
+    if total <= used || total > n - trailer(n) { return (0, 0) }
+    (used, total)
 }
 
 fn keep<n: usize>(b: &mut [u8; ..n], used: usize, total: usize) {
@@ -484,25 +478,43 @@ pub async fn read_request<T: Stream, N: usize>(conn: &mut T, buf: &mut [u8; ..N]
     var end: usize = 0
     if N >= 16 {
         let cap = N - trailer(N)
-        have = carry(buf)
+        let (used, total) = carry(buf)
+        var base = used
+        have = total
         var scan: usize = 0
         h.error = Error.None
         loop {
             if end == 0 {
                 // is the head all there?
-                at = blank_lines(&buf[0..have])
+                let pending = &buf[base..have]
+                at = blank_lines(pending)
                 if scan < at { scan = at }
-                match head_end(&buf[0..have], scan) {
-                    Ok(0) => { scan = if have > at + 3 { have - 3 } else { at } }
+                match head_end(pending, scan) {
+                    Ok(0) => { scan = if pending.len() > at + 3 { pending.len() - 3 } else { at } }
                     Ok(e) => {
-                        end = e
-                        h = parse_head(&buf[0..e], at, e, false)
+                        end = base + e
+                        h = parse_head(&buf[0..end], base + at, end, false)
                         if h.length > cap - e && good(h.error) { h.error = Error.BodyTooLarge }
                     }
                     Err(e) => { h.error = e }
                 }
             }
             if !good(h.error) || (end > 0 && have >= end + h.length) { break }
+            // Complete pipelined requests stay in place. Compact a
+            // partial request once, before reading more, and recompute
+            // offsets relative to the beginning of the buffer.
+            if base != 0 {
+                have -= base
+                var i: usize = 0
+                while i < have {
+                    buf[i] = buf[base + i]
+                    i += 1
+                }
+                base = 0
+                scan = 0
+                end = 0
+                continue
+            }
             if have == cap {
                 h.error = too_large(&buf[0..have])
                 break
@@ -642,10 +654,11 @@ async fn send<T: Stream>(conn: &mut T, status: u16, ctype: &[u8], chunked: bool,
     var n = head(&mut h, status, ctype, chunked, lines, body.len())
     if n == 0 {
         _ = await conn.write("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-    } else if n + body.len() <= HEAD_MAX {
-        n = append(&mut h, n, body)
-        _ = await conn.write(&h[0..n])
-    } else if (await conn.write(&h[0..n])).is_ok() {
+        return
+    }
+    let split = body.len() > HEAD_MAX - n
+    if !split { n = append(&mut h, n, body) }
+    if (await conn.write(&h[0..n])).is_ok() && split {
         _ = await conn.write(body)
     }
 }

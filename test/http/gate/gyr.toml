@@ -16,7 +16,7 @@ exec = "full"
 
 [memory]
 net = { connections = 64, rx = "536 B", tx = "536 B" }
-stacks = { conns = "64512 B" }
+stacks = { conns = "39936 B" }
 
 [build]
 mono_budget = 4096

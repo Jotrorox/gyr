@@ -133,7 +133,10 @@ pub fn init(mac: [u8; 6]) {
 // A fixed address: the host's, its network mask and the gateway (0: none,
 // only the local network is reached). Turns the DHCP client off.
 pub fn set_addr(addr: u32, mask: u32, gateway: u32) {
-    DHCP.state = D_OFF
+    if is_reachable(dhcp) {
+        DHCP.state = D_OFF
+        DHCP.send = false
+    }
     configure(addr, mask, gateway)
 }
 
@@ -141,7 +144,7 @@ fn configure(addr: u32, mask: u32, gateway: u32) {
     ADDR = addr
     MASK = mask
     GATEWAY = gateway
-    if addr != 0 {
+    if is_reachable(up) && addr != 0 {
         let w = UPW
         UPW = 0
         event.wake_set(w)
@@ -185,6 +188,20 @@ fn sooner(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
 // this often.
 const IDLE_MS: u32 = 30_000
 
+// These roots are called by applications, never by the packet pump.
+// Only protocols which originate packets need neighbour resolution.
+// An ARP or echo reply can go straight to the incoming station.
+fn uses_tcp() -> bool {
+    if is_reachable(listen) { return true }
+    is_reachable(try_connect)
+}
+
+fn needs_arp_cache() -> bool {
+    if is_reachable(dhcp) { return true }
+    if is_reachable(try_send_to) { return true }
+    uses_tcp()
+}
+
 // ---- the core ---------------------------------------------------------------
 
 // One received frame. What it changes (a connection's state, a socket's
@@ -196,9 +213,9 @@ const IDLE_MS: u32 = 30_000
 // is counted in stats() and dropped.
 pub fn input(frame: &[u8], now: u32, out: &mut [u8; ..1514]) -> usize {
     out.clear()
-    STATS.rx +%= 1
+    if is_reachable(stats) { STATS.rx +%= 1 }
     if frame.len() < ETH_HDR || frame.len() > 1514 {
-        STATS.drop_eth +%= 1
+        if is_reachable(stats) { STATS.drop_eth +%= 1 }
         return 0
     }
     // for this station, or for all (a multicast group is nobody here)
@@ -211,7 +228,7 @@ pub fn input(frame: &[u8], now: u32, out: &mut [u8; ..1514]) -> usize {
         i += 1
     }
     if !mine && !all {
-        STATS.drop_eth +%= 1
+        if is_reachable(stats) { STATS.drop_eth +%= 1 }
         return 0
     }
     let ty = get16(frame, 12)
@@ -221,7 +238,7 @@ pub fn input(frame: &[u8], now: u32, out: &mut [u8; ..1514]) -> usize {
     if ty == ETH_IP {
         return ip_input(frame, now, out, mine)
     }
-    STATS.drop_eth +%= 1
+    if is_reachable(stats) { STATS.drop_eth +%= 1 }
     0
 }
 
@@ -231,14 +248,21 @@ pub fn input(frame: &[u8], now: u32, out: &mut [u8; ..1514]) -> usize {
 // turn, one segment each, so none starves the others.
 pub fn output(now: u32, out: &mut [u8; ..1514]) -> usize {
     out.clear()
+    if !needs_arp_cache() { return 0 }
     var n = arp_output(now, out)
     if n > 0 { return n }
-    n = dhcp_output(now, out)
-    if n > 0 { return n }
-    n = udp_output(now, out)
-    if n > 0 { return n }
-    n = tcp_output_any(now, out)
-    if n > 0 { return n }
+    if is_reachable(dhcp) {
+        n = dhcp_output(now, out)
+        if n > 0 { return n }
+    }
+    if is_reachable(try_send_to) {
+        n = udp_output(now, out)
+        if n > 0 { return n }
+    }
+    if uses_tcp() {
+        n = tcp_output_any(now, out)
+        if n > 0 { return n }
+    }
     // what found no station for its packet just now asked for one
     arp_output(now, out)
 }
@@ -248,10 +272,10 @@ pub fn output(now: u32, out: &mut [u8; ..1514]) -> usize {
 // output().
 pub fn poll(now: u32) -> u32 {
     var wait = IDLE_MS
-    wait = sooner(wait, arp_poll(now))
-    wait = sooner(wait, dhcp_poll(now))
-    wait = sooner(wait, udp_poll(now))
-    wait = sooner(wait, tcp_poll(now))
+    if needs_arp_cache() { wait = sooner(wait, arp_poll(now)) }
+    if is_reachable(dhcp) { wait = sooner(wait, dhcp_poll(now)) }
+    if is_reachable(try_send_to) { wait = sooner(wait, udp_poll(now)) }
+    if uses_tcp() { wait = sooner(wait, tcp_poll(now)) }
     wait
 }
 
@@ -324,18 +348,26 @@ enum Woke { Frame, Time, Kick }
 // recv must be safe to cancel: a frame is handed over whole or stays with
 // the device (docs/net.md §4).
 pub async fn run<D: NetDevice>(var dev: D) {
-    CLOCK_TICKS = event.now()
+    // With only direct replies there are no timers or queued sends.
+    // Keep ticking if the application observes the stack clock.
+    if needs_arp_cache() || is_reachable(now) {
+        CLOCK_TICKS = event.now()
+        loop {
+            let wait = await drain(&mut dev, clock())
+            let w: Woke = select {
+                _ = dev.recv(&mut RXF) => Woke.Frame,
+                _ = timeout_wait(wait.ms()) => Woke.Time,
+                _ = KICK.wait() => Woke.Kick,
+            }
+            match w {
+                Woke.Frame => await deliver(&mut dev, clock()),
+                Woke.Time => {}
+                Woke.Kick => {}
+            }
+        }
+    }
     loop {
-        let wait = await drain(&mut dev, clock())
-        let w: Woke = select {
-            _ = dev.recv(&mut RXF) => Woke.Frame,
-            _ = timeout_wait(wait.ms()) => Woke.Time,
-            _ = KICK.wait() => Woke.Kick,
-        }
-        match w {
-            Woke.Frame => await deliver(&mut dev, clock()),
-            Woke.Time => {}
-            Woke.Kick => {}
-        }
+        let _ = await dev.recv(&mut RXF)
+        await deliver(&mut dev, 0)
     }
 }

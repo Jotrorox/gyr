@@ -26,10 +26,10 @@ only, the blink the RP2040's (whose registers the part has).
 | `echo` | UART echo with ring buffer, on the full executor, the parts' default (`test/hw/echo`; docs/hw.md §13) | — (soft UART over USI, line 400: not built) | 1076 | **864** | 824 | 812 | 900 | 824 | `gyr size test/hw/echo --target rp2350` | `test/rp2350/run.sh` |
 | `echo_micro` | the same echo on the micro executor (two cooperative tasks and one interrupt: the micro executor's kind of program) | — | 1008 | 820 | 816 | 812 | — | — | `gyr size test/hw/echo --target rp2350 --exec micro` | — |
 | `three` | 3 cooperative tasks + 2 ISRs, on the full executor (`test/exec/full/three/three.gyr`) | — (line 400, micro executor) | 2412 | **2200** | 2512 | 2752 | 3072 | 3072 | `gyr size --target rp2350 three.gyr` in `test/exec/full/three` | `test/exec/full/run.sh` |
-| `gate` | WS2812 on 2 cores, 16 LEDs: the Phase 2 gate (task 42, docs/hw.md §14), the concept's two-core example `std/drivers/ws2812/examples/two_cores.gyr`: core 1 drives the strip through the ws2812 driver (PIO) from the `Spsc` core 0's animate task fills and logs each frame, core 0's console task echoes UART0; per core on the RP2350: core 0 1680, core 1 840, shared 428; on the RP2040: core 0 1692, core 1 832, shared 636; on the Hazard3 cores: core 0 1824, core 1 1022, shared 406 | — | 3160 | **2948** | 3252 | - | 4096 | 4096 | `gyr size std/drivers/ws2812/examples/two_cores.gyr` | `test/rp2350/run.sh`, `test/drivers/ws2812/run.sh` |
+| `gate` | WS2812 on 2 cores, 16 LEDs: the Phase 2 gate (task 42, docs/hw.md §14), the concept's two-core example `std/drivers/ws2812/examples/two_cores.gyr`: core 1 drives the strip through the ws2812 driver (PIO) from the `Spsc` core 0's animate task fills and logs each frame, core 0's console task echoes UART0; per core on the RP2350: core 0 1680, core 1 840, shared 428; on the RP2040: core 0 1692, core 1 828, shared 636; on the Hazard3 cores: core 0 1824, core 1 1022, shared 406 | — | 3156 | **2948** | 3252 | - | 4096 | 4096 | `gyr size std/drivers/ws2812/examples/two_cores.gyr` | `test/rp2350/run.sh`, `test/drivers/ws2812/run.sh` |
 | `rehearsal` | the gate's first rehearsal `test/rp2040/gate` (one core, the micro executor, a data stack, a log) | — | 1876 | 1560 | - | - | 4096 | - | `gyr size test/rp2040/gate --target rp2350` | `test/rp2350/run.sh` |
 | `rehearsal_full` | the rehearsal on the full executor | — | 2176 | 1876 | - | - | 4096 | - | `gyr size test/rp2040/gate --target rp2350 --exec full` | `test/rp2350/run.sh` |
-| `two_cores` | the rehearsal on two cores (`test/rp2350/two_cores`, docs/cores.md §10): core 0 an animate and a console task on the full executor, core 1 driving 16 WS2812 pixels by PIO from the `Spsc` ring core 0 fills; line per core in `gyr size` | — | 3040 | **2824** | - | - | 4096 | - | `gyr size test/rp2350/two_cores --target rp2350` | `test/rp2350/run.sh` |
+| `two_cores` | the rehearsal on two cores (`test/rp2350/two_cores`, docs/cores.md §10): core 0 an animate and a console task on the full executor, core 1 driving 16 WS2812 pixels by PIO from the `Spsc` ring core 0 fills; line per core in `gyr size` | — | 3036 | **2824** | - | - | 4096 | - | `gyr size test/rp2350/two_cores --target rp2350` | `test/rp2350/run.sh` |
 
 Where the Hazard3 cores' image is larger than the M33s' (one line a row):
 
@@ -79,14 +79,14 @@ held to `bench/gates.txt`'s `c3_beacon` line; the others are recorded.
 | `c3_echo` | UART echo with ring buffer, the receiver asleep on its interrupt | 1112 | 66720 | `gyr size --target esp32c3 echo.gyr` |
 | `c3_sensor` | log_temp: the SHT40 driver on I2C0, the log on the USB-Serial-JTAG console | 1988 | 67600 | `gyr size --target esp32c3 sht40.gyr` |
 | `c3_tasks` | 3 cooperative tasks + 2 ISRs on the full executor | 3433 | 69040 | `gyr size --target esp32c3 --exec full three.gyr` |
-| `c3_beacon` | The BLE beacon (Phase 3 gate): the SHT40, a Sample advertised over Espressif's controller and COBS-framed on the console; Gyr's bytes beside the blob | 11638 | 396400 | `gyr size` of `test/hw/esp32c3/beacon`, its `gyr code` line |
+| `c3_beacon` | The BLE beacon (Phase 3 gate): the SHT40, a Sample advertised over Espressif's controller and COBS-framed on the console; Gyr's bytes beside the blob | 11125 | 396144 | `gyr size` of `test/hw/esp32c3/beacon`, its `gyr code` line |
 
-The beacon's 11638 bytes are 6630 of the program (the executor, drivers.ble,
+The beacon's 11125 bytes are 6263 of the program (the executor, drivers.ble,
 the SHT40 driver, the I2C and console HAL, std.bytes, the startup and runtime)
-and 5008 of the modules that bind the blob (the blob OS layer, the controller's
+and 4862 of the modules that bind the blob (the blob OS layer, the controller's
 binding and its generated `c.esp_ble`); the blob itself, Espressif's archives
 and the layer's C half, is on `gyr size`'s `linked C objects` line, about
-320 KB. The original 6144-byte target is still open.
+320 KB. The current goal is 10752 bytes. The original was 6144.
 
 ## The web-server gate
 
@@ -97,12 +97,12 @@ columns are `gyr size`'s lines: the Gyr code (`gyr code`, the image less the
 linked C objects), the stack's RAM at 64 connections (`net`), the blob's flash
 (`linked C objects`: Espressif's archives and the layer's C halves) and its
 heap (`blob heap`); the whole image's flash beside
-them. The original 12288-byte target is still open and
+them. The current goal is 53248 bytes. The original was 12288.
 `bench/gates.txt`'s `http` line holds the number, which only tightens.
 
-| | program | Gyr code | line | stack's RAM | blob | blob heap | flash | measured by |
+| | program | Gyr code | ceiling | network RAM | blob | blob heap | flash | measured by |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 58618 | 12288 (not met) | 79137 | 378126 | 98304 | 444100 | `gyr size web.gyr` in `test/hw/esp32c3/web` |
+| `http` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | 55210 | 55210 | 77271 | 378126 | 98304 | 440692 | `gyr size web.gyr` in `test/hw/esp32c3/web` |
 
 ## The hosts
 

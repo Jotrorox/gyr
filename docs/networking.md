@@ -25,6 +25,74 @@ Use `net.listen_addr`, `net.udp_addr`, `net.send_addr` and `net.try_send_addr` f
 
 On both tiers, `await net.lookup(name, false, &mut ips)` asks for A records and `true` asks for AAAA. The default `await net.resolve(name, &mut ips)` uses both families on hosts and A on devices.
 
+## Keeping device images small
+
+The device stack selects features from the functions the program reaches.
+There are no feature switches to keep in sync with your imports. For
+example, after starting the device, a static IPv4 server can use
+
+```gyr
+net.init(mac)
+net.set_addr(net.ip(10, 0, 0, 2), net.ip(255, 255, 255, 0), 0)
+let _ = spawn net.run(dev)
+var listener = net.listen(80, 1).unwrap()
+```
+
+A gateway of zero restricts this example to the local network. For DHCP
+use `net.dhcp()` in place of `set_addr` and wait for `net.up()`. If both
+modes are reachable, the image supports both. Setting a fixed address
+cancels any queued DHCP transmission. Calling `net.dhcp()` can start it again.
+
+| Application use | Device storage and code |
+|---|---|
+| `listen` or `try_connect` (including async wrappers) | TCP connection table, timers and the relevant passive or active open path. Only listeners need a listener table. |
+| TCP reads and writes | Separate rings per enabled direction. Without a reader TCP still tracks occupied window space and unread data on close. |
+| DHCP | Lease state, retries, renewal, rebinding and UDP framing on port 68. No general UDP socket or datagram queue is needed. |
+| UDP receive or send | One receive queue per configured socket for reads, one shared packet and a deadline for sends. A stats reader can observe queue overflow even without reads. |
+| `resolve`, `lookup` or `connect_host` | DNS packet parsing and UDP sockets. A-only queries can drop AAAA decoding. Reading `dns()` alone keeps the server address without a resolver. |
+| `stats()` | Counters and the validation paths needed to distinguish malformed frames, bad checksums, closed ports and drops. |
+
+ARP replies and ICMP echo use the incoming station address. A receive-only
+UDP application can answer them without keeping a neighbour cache.
+It waits directly for frames unless the application reads `net.now()`,
+which keeps the periodic clock update. TCP,
+UDP sends and unicast DHCP renewal require the cache. An image without TCP
+or statistics ignores TCP traffic. A TCP endpoint still handles closed
+ports, retransmissions and resets. Hosts continue to use OS sockets.
+
+Size the enabled tables in `gyr.toml`. For one full-duplex TCP connection
+and one UDP socket capable of queuing a 512-byte DNS answer, use
+
+```toml
+[memory]
+net = { connections = 1, rx = "536 B", tx = "536 B", sockets = 1, udp = "520 B" }
+```
+
+The receive queue uses eight bytes of metadata per datagram. The default
+512-byte queue fits a single 504-byte payload. It is a byte ring. Reading
+a short prefix discards the rest of that datagram without shifting later
+packets. Headers can wrap, so no padding reduces capacity. Concurrent lookups need
+separate sockets while outstanding. A listener's backlog limit does not
+resize the global table. Count connections in closing states too. On RV32,
+each TCP slot costs 84 bytes plus its retained rings. A full-size frame
+pair costs 3,032 bytes independently of socket counts. Keep synchronous
+formatting scratch out of async handlers and size a dynamic pool from
+`gyr size --tasks`, including alignment and every simultaneous handler.
+
+The C3 example uses a 32-byte text buffer for the longest possible JSON
+reading, including the sign and three fractional digits. If you expand
+the schema, check the longest encoded value and increase the buffer as
+needed. The request buffer is separate. Keep it across calls so the
+reader can parse a complete pipelined request in place. A partial
+request moves to the front before the next read. Views into the buffer
+are valid only until it is reused.
+
+Use `gyr size -v` for the final statics and source costs. The `net` RAM
+line excludes the separately listed driver task. Check `gyr ir --after
+mconst` for handler names before inlining. The [size matrix](../bench/net.sh)
+checks both views. The [C3 report](../bench/esp32c3.md) includes measured
+costs for each example.
+
 ## Verifying a TLS server
 
 Enable TLS in the project's `gyr.toml`.

@@ -253,7 +253,7 @@ fn tcp_port_in_use(port: u16) -> bool {
         i += 1
     }
     i = 0
-    while i < LISTENERS {
+    while is_reachable(listen) && i < LISTENERS {
         if LISTEN[i].port == port { return true }
         i += 1
     }
@@ -305,7 +305,7 @@ fn tcp_end(out: &mut [u8; ..1514], dst: u32) -> usize {
 // The reset that answers a segment nothing here has a use for (RFC 9293
 // §3.10.7.1), to the station it came from.
 fn tcp_refuse(f: &[u8], s: &Seg, out: &mut [u8; ..1514]) -> usize {
-    STATS.resets +%= 1
+    if is_reachable(stats) { STATS.resets +%= 1 }
     if s.fl & T_ACK != 0 {
         tcp_begin(out, &f[6..12], s.src, s.dport, s.sport, s.ack, 0, T_RST, 0, 0, 0)
     } else {
@@ -326,7 +326,7 @@ fn tcp_output(i: usize, now: u32, out: &mut [u8; ..1514]) -> usize {
         let r = arp_resolve(t.raddr, now, &mut mac)
         var n: usize = 0
         if r == R_OK {
-            STATS.resets +%= 1
+            if is_reachable(stats) { STATS.resets +%= 1 }
             tcp_begin(out, &mac, t.raddr, t.lport, t.rport, t.snd_nxt, t.rcv_nxt, T_RST | T_ACK, 0,
                 0, 0)
             n = tcp_end(out, t.raddr)
@@ -363,7 +363,7 @@ fn tcp_output(i: usize, now: u32, out: &mut [u8; ..1514]) -> usize {
         }
         // Nagle (RFC 896), when asked for: less than a segment waits
         // while anything is unacknowledged
-        if has(t, F_NAGLE) && len > 0 && len < t.mss as usize && sent > 0 { len = 0 }
+        if is_reachable(set_nagle) && has(t, F_NAGLE) && len > 0 && len < t.mss as usize && sent > 0 { len = 0 }
         // the FIN follows the last byte, the first time (ESTABLISHED,
         // CLOSE-WAIT) and again until it is acknowledged
         fin = has(t, F_FIN) && sent <= buffered && len == avail && t.state != FIN_WAIT_2 &&
@@ -391,14 +391,16 @@ fn tcp_output(i: usize, now: u32, out: &mut [u8; ..1514]) -> usize {
     let seq = t.snd_nxt
     let ack = if fl & T_ACK != 0 { t.rcv_nxt } else { 0 }
     tcp_begin(out, &mac, t.raddr, t.lport, t.rport, seq, ack, fl, window(t), mss, len)
-    let ring = mem.tx(i)
-    var at = (t.tx_head as usize + sent) % mem.TX
-    var k: usize = 0
-    while k < len {
-        out.push(ring[at])
-        at += 1
-        if at == mem.TX { at = 0 }
-        k += 1
+    if is_reachable(try_write) {
+        let ring = mem.tx(i)
+        var at = (t.tx_head as usize + sent) % mem.TX
+        var k: usize = 0
+        while k < len {
+            out.push(ring[at])
+            at += 1
+            if at == mem.TX { at = 0 }
+            k += 1
+        }
     }
     var n = len as u32
     if fin { n += 1 }
@@ -547,16 +549,16 @@ fn peer_mss(asked: u16) -> u16 {
 fn tcp_input(f: &[u8], end: usize, src: u32, now: u32, out: &mut [u8; ..1514]) -> usize {
     let total = end - L4
     if total < 20 {
-        STATS.drop_tcp +%= 1
+        if is_reachable(stats) { STATS.drop_tcp +%= 1 }
         return 0
     }
     let doff = (f[L4 + 12] >> 4) as usize * 4
     if doff < 20 || doff > total {
-        STATS.drop_tcp +%= 1
+        if is_reachable(stats) { STATS.drop_tcp +%= 1 }
         return 0
     }
     if sum_fold(sum_add(sum_pseudo(src, ADDR, P_TCP, total), f, L4, end)) != 0 {
-        STATS.drop_sum +%= 1
+        if is_reachable(stats) { STATS.drop_sum +%= 1 }
         return 0
     }
     let s = Seg {
@@ -564,18 +566,18 @@ fn tcp_input(f: &[u8], end: usize, src: u32, now: u32, out: &mut [u8; ..1514]) -
         ack: get32(f, L4 + 8), fl: f[L4 + 13], wnd: get16(f, L4 + 14),
         mss: tcp_mss_option(f, L4 + 20, L4 + doff), data: L4 + doff, len: total - doff,
     }
-    let i = tcp_find(src, s.sport, s.dport)
-    if i < mem.CONNECTIONS {
-        if mem.tcb(i).state == SYN_SENT {
+    let i = if uses_tcp() { tcp_find(src, s.sport, s.dport) } else { mem.CONNECTIONS }
+    if uses_tcp() && i < mem.CONNECTIONS {
+        if is_reachable(try_connect) && mem.tcb(i).state == SYN_SENT {
             return tcp_syn_sent(i, f, &s, now, out)
         }
         return tcp_segment(i, f, &s, now, out)
     }
     if s.fl & T_RST != 0 {
-        STATS.drop_tcp +%= 1
+        if is_reachable(stats) { STATS.drop_tcp +%= 1 }
         return 0
     }
-    if s.fl & (T_SYN | T_ACK) == T_SYN {
+    if is_reachable(listen) && s.fl & (T_SYN | T_ACK) == T_SYN {
         var l: usize = 0
         while l < LISTENERS {
             if s.dport != 0 && LISTEN[l].port == s.dport {
@@ -593,12 +595,12 @@ fn tcp_input(f: &[u8], end: usize, src: u32, now: u32, out: &mut [u8; ..1514]) -
 // peer's retransmission tries again.
 fn tcp_passive(l: usize, s: &Seg, now: u32) {
     if listener_count((l + 1) as u8) >= LISTEN[l].limit as usize {
-        STATS.drop_syn +%= 1
+        if is_reachable(stats) { STATS.drop_syn +%= 1 }
         return
     }
     let i = tcp_slot(true)
     if i == mem.CONNECTIONS {
-        STATS.drop_syn +%= 1
+        if is_reachable(stats) { STATS.drop_syn +%= 1 }
         return
     }
     let t = mem.tcb(i)
@@ -627,7 +629,7 @@ fn tcp_syn_sent(i: usize, f: &[u8], s: &Seg, now: u32, out: &mut [u8; ..1514]) -
     if acks && (!before(t.snd_una, s.ack) || before(t.snd_max, s.ack)) {
         // an ACK of something never sent
         if s.fl & T_RST != 0 {
-            STATS.drop_tcp +%= 1
+            if is_reachable(stats) { STATS.drop_tcp +%= 1 }
             return 0
         }
         return tcp_refuse(f, s, out)
@@ -636,12 +638,12 @@ fn tcp_syn_sent(i: usize, f: &[u8], s: &Seg, now: u32, out: &mut [u8; ..1514]) -
         if acks {
             tcp_drop(i, E_REFUSED)
         } else {
-            STATS.drop_tcp +%= 1
+            if is_reachable(stats) { STATS.drop_tcp +%= 1 }
         }
         return 0
     }
     if s.fl & T_SYN == 0 {
-        STATS.drop_tcp +%= 1
+        if is_reachable(stats) { STATS.drop_tcp +%= 1 }
         return 0
     }
     t.rcv_nxt = s.seq +% 1
@@ -684,7 +686,7 @@ fn tcp_segment(i: usize, f: &[u8], s: &Seg, now: u32, out: &mut [u8; ..1514]) ->
             if (s.seq -% t.rcv_nxt) < room as u32 {
                 set(t, F_ACK_NOW)
             }
-            STATS.drop_tcp +%= 1
+            if is_reachable(stats) { STATS.drop_tcp +%= 1 }
         }
         return 0
     }
@@ -714,7 +716,7 @@ fn tcp_segment(i: usize, f: &[u8], s: &Seg, now: u32, out: &mut [u8; ..1514]) ->
             }
             if (s.seq -% t.rcv_nxt) > room as u32 {
                 set(t, F_ACK_NOW)
-                STATS.drop_tcp +%= 1
+                if is_reachable(stats) { STATS.drop_tcp +%= 1 }
                 return 0
             }
             len = 0
@@ -725,7 +727,7 @@ fn tcp_segment(i: usize, f: &[u8], s: &Seg, now: u32, out: &mut [u8; ..1514]) ->
             if t.state == TIME_WAIT {
                 timer_start(t, now +% TIME_WAIT_MS)
             }
-            STATS.drop_tcp +%= 1
+            if is_reachable(stats) { STATS.drop_tcp +%= 1 }
             return 0
         } else if off as usize >= len {
             // only its FIN is new
@@ -737,7 +739,7 @@ fn tcp_segment(i: usize, f: &[u8], s: &Seg, now: u32, out: &mut [u8; ..1514]) ->
         }
     }
     if s.fl & T_ACK == 0 {
-        STATS.drop_tcp +%= 1
+        if is_reachable(stats) { STATS.drop_tcp +%= 1 }
         return 0
     }
     // The acknowledgment.
@@ -755,7 +757,7 @@ fn tcp_segment(i: usize, f: &[u8], s: &Seg, now: u32, out: &mut [u8; ..1514]) ->
             rtt_sample(t, now -% t.rtt_at)
         }
         clr(t, F_TIMER | F_RTT)
-        if t.listener != 0 && !has(t, F_OWNED) {
+        if is_reachable(listen) && t.listener != 0 && !has(t, F_OWNED) {
             set(t, F_ACCEPT)
             let l = &mut LISTEN[t.listener as usize - 1]
             let w = l.aw
@@ -767,7 +769,7 @@ fn tcp_segment(i: usize, f: &[u8], s: &Seg, now: u32, out: &mut [u8; ..1514]) ->
         if before(t.snd_max, s.ack) {
             // an ACK of what was never sent
             set(t, F_ACK_NOW)
-            STATS.drop_tcp +%= 1
+            if is_reachable(stats) { STATS.drop_tcp +%= 1 }
             return 0
         }
         if before(t.snd_una, s.ack) {
@@ -846,14 +848,18 @@ fn tcp_segment(i: usize, f: &[u8], s: &Seg, now: u32, out: &mut [u8; ..1514]) ->
                 return 0
             }
             let take = if len < room { len } else { room }
-            let ring = mem.rx(i)
-            var at = (t.rx_head as usize + t.rx_len as usize) % mem.RX
-            var k: usize = 0
-            while k < take {
-                ring[at] = f[data + k]
-                at += 1
-                if at == mem.RX { at = 0 }
-                k += 1
+            // Even without a reader, account for the occupied window and
+            // unread bytes on close. Only their storage is optional.
+            if is_reachable(try_read) {
+                let ring = mem.rx(i)
+                var at = (t.rx_head as usize + t.rx_len as usize) % mem.RX
+                var k: usize = 0
+                while k < take {
+                    ring[at] = f[data + k]
+                    at += 1
+                    if at == mem.RX { at = 0 }
+                    k += 1
+                }
             }
             t.rx_len += take as u16
             t.rcv_nxt = t.rcv_nxt +% take as u32

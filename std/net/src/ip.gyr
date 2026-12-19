@@ -5,27 +5,27 @@
 // address, not to all.
 fn ip_input(f: &[u8], now: u32, out: &mut [u8; ..1514], mine: bool) -> usize {
     if f.len() < L4 {
-        STATS.drop_ip +%= 1
+        if is_reachable(stats) { STATS.drop_ip +%= 1 }
         return 0
     }
     // version 4 and a header of five words: a header with options is not
     // parsed, the packet is dropped
     if f[ETH_HDR] != 0x45 {
-        STATS.drop_ip +%= 1
+        if is_reachable(stats) { STATS.drop_ip +%= 1 }
         return 0
     }
     let total = get16(f, ETH_HDR + 2) as usize
     if total < IP_HDR || total > f.len() - ETH_HDR {
-        STATS.drop_ip +%= 1
+        if is_reachable(stats) { STATS.drop_ip +%= 1 }
         return 0
     }
     // a fragment: more to come, or not the first
     if get16(f, ETH_HDR + 6) & 0x3FFF != 0 {
-        STATS.drop_ip +%= 1
+        if is_reachable(stats) { STATS.drop_ip +%= 1 }
         return 0
     }
     if sum_fold(sum_add(0, f, ETH_HDR, L4)) != 0 {
-        STATS.drop_sum +%= 1
+        if is_reachable(stats) { STATS.drop_sum +%= 1 }
         return 0
     }
     let src = get32(f, ETH_HDR + 12)
@@ -34,7 +34,7 @@ fn ip_input(f: &[u8], now: u32, out: &mut [u8; ..1514], mine: bool) -> usize {
     let proto = f[ETH_HDR + 9]
     let host = ADDR != 0 && dst == ADDR
     let all = dst == 0xFFFF_FFFF || (ADDR != 0 && dst == (ADDR | (MASK ^ 0xFFFF_FFFF)))
-    if proto == P_UDP {
+    if (is_reachable(dhcp) || is_reachable(try_recv_from) || is_reachable(stats)) && proto == P_UDP {
         // a host without an address takes what its station is sent: the
         // DHCP server's answer is addressed to the address it offers
         if host || all || (ADDR == 0 && mine) {
@@ -47,11 +47,11 @@ fn ip_input(f: &[u8], now: u32, out: &mut [u8; ..1514], mine: bool) -> usize {
         if proto == P_ICMP {
             return icmp_input(f, end, src, out)
         }
-        if proto == P_TCP {
+        if (uses_tcp() || is_reachable(stats)) && proto == P_TCP {
             return tcp_input(f, end, src, now, out)
         }
     }
-    STATS.drop_ip +%= 1
+    if is_reachable(stats) { STATS.drop_ip +%= 1 }
     0
 }
 
@@ -59,15 +59,15 @@ fn ip_input(f: &[u8], now: u32, out: &mut [u8; ..1514], mine: bool) -> usize {
 // sent it; no other ICMP message is acted on, and none is sent.
 fn icmp_input(f: &[u8], end: usize, src: u32, out: &mut [u8; ..1514]) -> usize {
     if end - L4 < 8 {
-        STATS.drop_icmp +%= 1
+        if is_reachable(stats) { STATS.drop_icmp +%= 1 }
         return 0
     }
     if sum_fold(sum_add(0, f, L4, end)) != 0 {
-        STATS.drop_sum +%= 1
+        if is_reachable(stats) { STATS.drop_sum +%= 1 }
         return 0
     }
     if f[L4] != 8 || f[L4 + 1] != 0 {
-        STATS.drop_icmp +%= 1
+        if is_reachable(stats) { STATS.drop_icmp +%= 1 }
         return 0
     }
     ip_begin(out, &f[6..12], P_ICMP, ADDR, src, end - L4)

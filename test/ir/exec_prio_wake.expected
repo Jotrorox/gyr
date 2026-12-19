@@ -6,9 +6,8 @@ task 1 control: 1 slot from 1 in @control.slots, poll @control.poll, executor hi
 state main.state: 1 byte {
   0 tag: u8
 }
-state control.state: 3 bytes {
+state control.state: 1 byte {
   0 tag: u8
-  1 s0: Option<u8>
 }
 
 static var @KICK: Signal<u8> in ram
@@ -80,6 +79,7 @@ fn exec.full.run_high() isr(PENDSV) {
   var %37 m: u8
   var %39 full: bool
   var %42 v: u8
+  slot $0 _: Option<u8>
 bb0:
   isr_enter
   %6: &mut ram u8 = global @exec.event.CURRENT
@@ -121,7 +121,7 @@ bb7:
   %35: u8 = load.ram %34
   %36: u8 = add %35, 1
   intrinsic atomic_store(%33, %36)
-  %27: &mut ram Option<u8> = field %20, s0
+  %27: &mut ram Option<u8> = addr $0
   %37: u8 = intrinsic mask()
   %40: &mut ram bool = field %25, full
   %39: bool = load.ram %40
@@ -148,8 +148,8 @@ bb11:
   %25: &ram Signal<u8> = copy %23
   br bb7
 bb12:
-  %53: &mut ram u8 = field %20, tag
-  store.ram %53, 2
+  %52: &mut ram u8 = field %20, tag
+  store.ram %52, 2
   br bb1
 }
 

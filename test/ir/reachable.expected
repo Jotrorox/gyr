@@ -1,0 +1,10 @@
+fn main() -> never main {
+bb0:
+  %0: bool = intrinsic is_reachable.optional()
+  cbr %0, bb1, bb2
+bb1:
+  br bb1
+bb2:
+  br bb2
+}
+--- exit 0

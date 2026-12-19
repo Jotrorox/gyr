@@ -1,0 +1,12 @@
+[project]
+name = "net_size"
+
+[target]
+device = "esp32c3"
+opt = "size"
+
+[std]
+exec = "full"
+
+[memory]
+net = { connections = 1, rx = "536 B", tx = "536 B", sockets = 1, udp = "520 B" }

@@ -469,8 +469,10 @@ pub fn write_zigzag64(w: &mut Writer, v: i64) -> Result<(), Error> { write_varin
 // CRC-8 with polynomial 0x07, initial value 0, no reflection and no final
 // XOR (the catalogue's CRC-8/SMBUS; check value 0xF4 for "123456789").
 // Appending a CRC to its data makes the CRC of the whole 0, which is how a
-// frame is checked. The table is built by the comptime interpreter and
-// lives in flash.
+// frame is checked.
+
+// On 16-bit address targets (AVR), one flash lookup costs considerably
+// less than the shifts below. Wider targets drop the entire table.
 fn crc8_table(poly: u8) -> [u8; 256] {
     var table: [u8; 256] = [0; 256]
     for i in 0..256 {
@@ -489,9 +491,18 @@ fn crc8_table(poly: u8) -> [u8; 256] {
 
 const CRC8: [u8; 256] in flash = comptime crc8_table(0x07)
 
-// One byte through the CRC.
+// Multiply by x^8 modulo x^8 + x^2 + x + 1. First fold the two
+// bits that would spill from the shifts, then multiply by x^2 + x + 1.
+// The folded bits are low enough that this step needs no further fold.
 pub fn crc8_update(crc: u8, b: u8) -> u8 {
-    CRC8[(crc ^ b) as usize]
+    if (0 as usize -% 1) == 65535 {
+        return CRC8[(crc ^ b) as usize]
+    }
+    let v = crc ^ b
+    let high = v >> 6
+    let folded = v ^ high ^ (high >> 1)
+    let twice = folded << 1
+    folded ^ twice ^ (twice << 1)
 }
 
 // The CRC-8 of data.

@@ -13,7 +13,7 @@ The standard library is stored in `std/` and ships alongside the `gyr` binary. B
 - `bytes.reader(&data)` is a zero-copy cursor: `read_u8`, `read_u16be`/`le` ... `read_u64be`/`le` and their `i` counterparts, `read_bytes(n)` (a view), `read_into`, `read_until(b)`, `read_varint`/`read_varint64`, `read_zigzag`/`read_zigzag64`, `skip`, `peek`, `remaining`, `rest`, `is_done`. Each returns `Err(bytes.Error.Short)` and moves nowhere when too few bytes are left, so `?` ends a parse at the first short field and nothing traps. `bytes.writer(&mut buf)` is its mirror (`write_*`, `write_bytes`, `write_frame`, `reserve` plus `written_mut` for a length known only at the end, `written`, `room`).
 - `get_u16le(&b, at)` ... `get_i64be` and `set_u16le(&mut b, at, v)` ... `set_i64be` read and write one integer at an offset of any buffer.
 - `put_varint`/`get_varint` (32 bits), `put_varint64`/`get_varint64` (64 bits, protobuf's `uint64`) and `zigzag`/`unzigzag`/`zigzag64`/`unzigzag64` (`sint32`, `sint64`) code LEB128 varints, refusing overlong and non-shortest codings.
-- `frame`, `Writer.write_frame` (for data whose length is known only at run time), `Framed` and `Deframer` apply COBS framing with a CRC-8 check, so streams resynchronize on zero delimiters and drop corrupted frames. `Framed(&mut rx, max = N)` reads frames from a UART-like source with `await framed.next()`; a `Deframer` (`bytes.deframer(max = N)`) takes bytes from anywhere, one at a time: `if d.feed(b) { use(d.received()) }`.
+- `frame`, `Writer.write_frame` (for data whose length is known only at run time), `Framed` and `Deframer` apply COBS framing with a CRC-8 check, so streams resynchronize on zero delimiters and drop corrupted frames. AVR uses a 256-byte flash lookup for speed. Wider targets fold the two CRC feedback bits directly and omit the table. `Framed(&mut rx, max = N)` reads frames from a UART-like source with `await framed.next()`; a `Deframer` (`bytes.deframer(max = N)`) takes bytes from anywhere, one at a time: `if d.feed(b) { use(d.received()) }`.
 
 ### `std.mem` and `std.mem.region`
 
@@ -133,7 +133,7 @@ The error is `collections.Error.OutOfMemory`. Replacing a value or interning an 
 
 See [Networking and HTTPS](networking.md) for a runnable client, migration notes and platform limits.
 
-- `std.net` provides hostname resolution, TCP and UDP. Tier 2 uses the Gyr IPv4 stack with ARP, ICMP, DHCP and asynchronous A and AAAA queries. Tier 3 uses OS sockets with IPv4, IPv6 and the system resolver.
+- `std.net` provides hostname resolution, TCP and UDP. Tier 2 uses the Gyr IPv4 stack with ARP, ICMP, DHCP and asynchronous A and AAAA queries. Tier 3 uses OS sockets with IPv4, IPv6 and the system resolver. [Device feature selection](networking.md#keeping-device-images-small) drops unused transports, rings and counters at compile time.
 - `std.http` provides HTTP/1.1 request and response views, streaming bodies, custom headers, chunked transfers and keep-alive. A request's `path` and `query` are as sent. Use `std.encoding.url` to decode them.
 - `std.tls` adds TLS 1.3 behind `[std] features = { net = ["tls"] }`, with X25519, ChaCha20-Poly1305, AES-128-GCM, ALPN and certificate verification. Hosts can load system roots or a PEM bundle.
 - `std.wpa` implements WPA2-PSK key exchange for ESP32-C3 Wi-Fi connections.

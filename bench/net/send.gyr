@@ -1,0 +1,11 @@
+use hal.netdev
+use net
+
+async fn main() {
+    let dev = netdev.open()
+    net.init(netdev.mac())
+    let _ = spawn net.run(dev)
+    net.set_addr(0x0A00_0002, 0xFFFF_FF00, 0)
+    var u = net.udp(7).unwrap()
+    let _ = await u.send_to(0x0A00_0001, 7, "hello")
+}

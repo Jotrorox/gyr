@@ -355,6 +355,17 @@ fn dhcp_renewal_goes_again_then_rebinds() {
 }
 
 #[test]
+fn static_address_cancels_pending_discovery() {
+    let dev = device()
+    net.dhcp()
+    let _ = net.poll(0)
+    net.set_addr(LEASED, 0xFFFF_FF00, 0)
+    tick(dev, 10_000)
+    assert(quiet(dev) && net.lease() == 0 && net.addr() == LEASED)
+    net.unbind(net.udp(68).unwrap())
+}
+
+#[test]
 fn dhcp_lease_runs_out() {
     let dev = device()
     bound(dev)

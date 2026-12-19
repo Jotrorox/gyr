@@ -1,0 +1,5 @@
+# gyr: sim temporary.gyr
+# Two successes around a timeout. The first element of each pair
+# must survive suspension while the second element is computed.
+until 30ms
+expect stop sleep

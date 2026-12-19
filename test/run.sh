@@ -407,6 +407,7 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# std.net (docs/net.md §10, §11): the stack's RAM at 16 connections <= 30 KB,
 	# the echo server over the loopback device, a lossy one, the malformed frames.
 	run net sh "$root/test/net/run.sh" "$OUT/gyr" "$root"
+	run net:size env GYR="$OUT/gyr" sh "$root/bench/net.sh"
 	# The simulator's network device (docs/sim_net.md §7): test/net/netclient.c's
 	# DHCP server, pings, a TCP echo over 32 connections, 60 s of malformed frames,
 	# over --net fd:3; the stack's RAM at 16 connections on the RISC-V cores.

@@ -78,7 +78,6 @@ task main: 128 bytes x 1 slot = 128 bytes (@main.slots, poll main.poll)
           72   1  tag: u8
           73   1  ret: u8
           76   4  s: &ram Signal<u8>
-          73   2  s0: Option<u8>  (shares bytes with ret)
  80  40  fut12: guarded.state  (shares bytes with fut5)
           80   1  tag: u8
           81   1  ret: u8
@@ -96,7 +95,6 @@ task main: 128 bytes x 1 slot = 128 bytes (@main.slots, poll main.poll)
          120   1  tag: u8
          121   1  ret: u8
          124   4  c: &ram Channel<u8, 4>
-         121   2  s0: Option<u8>  (shares bytes with ret)
  24  24  fut14: hal.timer.after.state  (shares bytes with fut0, fut1, fut2, fut3, fut4, fut6, fut9)
           24   1  tag: u8
           32   8  d: Duration
@@ -115,7 +113,6 @@ task main: 128 bytes x 1 slot = 128 bytes (@main.slots, poll main.poll)
           72   1  tag: u8
           73   1  ret: u8
           76   4  s: &ram Signal<u8>
-          73   2  s0: Option<u8>  (shares bytes with ret)
  80  40  fut17: guarded.state  (shares bytes with fut5, fut12)
           80   1  tag: u8
           81   1  ret: u8
@@ -133,6 +130,5 @@ task main: 128 bytes x 1 slot = 128 bytes (@main.slots, poll main.poll)
          120   1  tag: u8
          121   1  ret: u8
          124   4  c: &ram Channel<u8, 4>
-         121   2  s0: Option<u8>  (shares bytes with ret)
 1 task, 1 slot, 1 of 32 wakers (the full executor), 128 bytes
 --- exit 0

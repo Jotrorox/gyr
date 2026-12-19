@@ -1,0 +1,33 @@
+// gyr: size --tasks
+// The Result of with_timeout is built after the select, even on a
+// back edge. Its storage and the tuple used to inspect it are local to
+// one poll. The second tuple already holds a value when the task sleeps.
+use exec.full.with_timeout
+use fmt
+use hal.{timer, uart}
+
+async fn value(n: u8) -> u8 {
+    await timer.after(2.ms())
+    n
+}
+
+async fn main() {
+    var log = fmt.logger(uart.tx(GPIO0, baud = 115200))
+    var n: u8 = 0
+    while n < 3 {
+        let delay = if n == 1 { 1.ms() } else { 5.ms() }
+        match await with_timeout(delay, value(n)) {
+            Ok(v) => {
+                match (v, n) {
+                    (0, 0) => log.info("first"),
+                    _ => log.info("value {}", v),
+                }
+            }
+            Err(_) => log.info("timeout"),
+        }
+        let (before, after) = (n, await value(n + 1))
+        log.info("pair {} {}", before, after)
+        n += 1
+    }
+    fmt.close(log).leak()
+}

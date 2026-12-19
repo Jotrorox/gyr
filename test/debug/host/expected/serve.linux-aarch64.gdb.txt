@@ -1,16 +1,18 @@
 Breakpoint 1 at 0x…: main. (4 locations)
-Breakpoint 2 at 0x…: file ROOT/test/os/http/http.gyr, line 32.
+Breakpoint 2 at 0x…: file ROOT/test/os/http/http.gyr, line 39.
 
-Breakpoint 2, serve (conn=...) at ROOT/test/os/http/http.gyr:32
-32	        match (req.method, req.path) {
-#0  serve (conn=...) at ROOT/test/os/http/http.gyr:32
-#1  serve.poll (s=0x…) at ROOT/test/os/http/http.gyr:29
+Breakpoint 2, serve (conn=...) at ROOT/test/os/http/http.gyr:39
+39	        match (req.method, req.path) {
+#0  serve (conn=...) at ROOT/test/os/http/http.gyr:39
+#1  serve.poll (s=0x…) at ROOT/test/os/http/http.gyr:35
 "/temp"
 $1 = {fd = {raw = 6}}
 type = struct TcpStream
 fd 6
+keep = false
 buf = {len = 384, items = "GET /temp HTTP/1.1\r\nHost: gyr.local\r\n\r\nGET / HTTP/1.1\r\nHost: gyr.local\r\nConnection: close\r\n\r\n", '\000' <repeats 287 times>...}
+body = {bytes = '\000' <repeats 31 times>, len = 0, full = false}
+w = 0x…
+t = 0x…
 req = {method = Get, path = {ptr = 0x… "/temp HTTP/1.1\r\nHost: gyr.local\r\n\r\nGET / HTTP/1.1\r\nHost: gyr.local\r\nConnection: close\r\n\r\n", len = 5}, query = {ptr = 0x… " HTTP/1.1\r\nHost: gyr.local\r\n\r\nGET / HTTP/1.1\r\nHost: gyr.local\r\nConnection: close\r\n\r\n", len = 0}, headers = {lines = {ptr = 0x… "Host: gyr.local\r\n\r\nGET / HTTP/1.1\r\nHost: gyr.local\r\nConnection: close\r\n\r\n", len = 17}}, body = {ptr = 0x… "GET / HTTP/1.1\r\nHost: gyr.local\r\nConnection: close\r\n\r\n", len = 0}, content_length = 0, keep_alive = true, minor = 1 '\001', error = None}
-t = {bytes = '\000' <repeats 127 times>, len = 0, full = false}
-w = {buf = {ptr = 0x…, len = 0}, n = 0}
 [Inferior 1 (process N) killed]

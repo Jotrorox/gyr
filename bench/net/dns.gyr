@@ -1,0 +1,12 @@
+use hal.netdev
+use net
+
+async fn main() {
+    let dev = netdev.open()
+    net.init(netdev.mac())
+    let _ = spawn net.run(dev)
+    net.set_addr(0x0A00_0002, 0xFFFF_FF00, 0)
+    net.set_dns(0x0A00_0001)
+    var ips: [net.IpAddr; 1] = [net.IpAddr.V4([0; 4])]
+    let _ = await net.resolve("gyr.test", &mut ips)
+}

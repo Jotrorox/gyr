@@ -475,11 +475,39 @@ There is no separate system linker step for Gyr code. The compiler emits Intel H
 7. Manifest values propagate as compile-time constants.
 8. Overflow and bounds checks are proven away when possible, and remaining checks jump to a shared trap handler.
 
+**Conditional library paths.** In a function body, `is_reachable(f)`
+is a boolean query about a named function declaration, including an
+imported function or any instance of a generic function. It creates no
+call or function pointer. All queries in one core or thread program see
+the same graph after monomorphization and ordinary constant folding,
+before async lowering and inlining. Entry points, callbacks and calls on
+runtime branches count. Functions expanded entirely during source lowering
+have no separate IR body to query. Queries cannot be evaluated in a
+`comptime` initializer.
+
+For example, `if is_reachable(start) { poll_device() }` drops polling when
+nothing calls `start`. Query an independent entry point. A call to
+`start` inside the guarded path itself can keep the path enabled. The
+compiler resolves all queries together and runs constant propagation and
+reachability again. This conservative rule avoids circular decisions.
+Both branches must type-check. Use `gyr ir -v --after mconst` to see the
+decisions. [Device networking](networking.md#keeping-device-images-small)
+uses this mechanism.
+
+**Async storage.** An expression temporary begins a new lifetime each
+time its creation executes. In a loop, the previous iteration's result
+cannot make the next result live across an earlier suspension. This
+matters for tuples and timeout results built one field at a time.
+Escaped addresses, partly initialized values that span an await, and
+affine values needed for cancellation retain their storage. Compare
+`gyr size --tasks` with the stack bound in `gyr size`. Moving a temporary
+into the poll function can increase stack use even as the pool shrinks.
+
 ### Measured sizes against targets
 
 All measurements below come from `bench/sizes_gate.txt`, `bench/sizes.txt`, `test/uring/results.txt`, and `test/windows/echo.results.txt`.
 
-| Program | Target | Original concept target | Current measured size | Status |
+| Program | Target | Engineering goal | Current measured size | Status |
 |---|---|---:|---:|---|
 | Blink LED | ATtiny85 | At most 120 B | 26 B (avr-gcc: 80 B) | Met |
 | Blink LED | RP2350 (Cortex-M33) | At most 400 B | 268 B (arm-gcc: 276 B) | Met |
@@ -490,8 +518,8 @@ All measurements below come from `bench/sizes_gate.txt`, `bench/sizes.txt`, `tes
 | 3 tasks plus 2 ISRs | RP2350 (Hazard3 RV32) | At most 3072 B | 2512 B | Met |
 | Two-core WS2812 plus UART console | RP2350 (Cortex-M33) | At most 4096 B | 2948 B | Met |
 | Two-core WS2812 plus UART console | RP2350 (Hazard3 RV32) | At most 4096 B | 3252 B | Met |
-| BLE temperature beacon (Gyr code beside blob) | ESP32-C3 | At most 6144 B | 11638 B | Not yet met |
-| HTTP server, 64 connections (Gyr code beside blob) | ESP32-C3 | At most 12288 B | 58618 B | Not yet met |
+| BLE temperature beacon (Gyr code beside blob) | ESP32-C3 | At most 10752 B | 11125 B | 373 B over goal |
+| HTTP server, 64 connections (Gyr code beside blob) | ESP32-C3 | At most 53248 B | 55210 B | 1962 B over goal |
 | Hello world (static ELF) | Linux x86-64 | At most 1024 B | 336 B | Met |
 | Hello world (static ELF) | Linux AArch64 | At most 1024 B | 349 B | Met |
 | Hello world (signed Mach-O) | macOS AArch64 | At most 20480 B | 16768 B | Met |
@@ -499,6 +527,11 @@ All measurements below come from `bench/sizes_gate.txt`, `bench/sizes.txt`, `tes
 | TCP echo, 10000 connections (`io_uring`) | Linux AArch64 | At most 32768 B, at most 4 MB RAM | 19720 B, 2480 KB RSS, 0% idle CPU | Met |
 | TCP echo, 10000 connections (`kqueue`) | macOS AArch64 | At most 32768 B, at most 4 MB RAM | 15880 B, 3104 KB RSS, 0% idle CPU | Met |
 | TCP echo, 10000 connections (IOCP) | Windows x86-64 | At most 32768 B | 28525 B, 10744 KB RSS, 0% idle CPU | Met |
+
+The [ESP32-C3 investigation](../bench/esp32c3.md) records the original
+6,144 and 12,288 byte goals, replacement budgets and unchanged radio
+accounting. [Regression ceilings](../bench/gates.txt) lock today's
+measured results separately from the next engineering goals.
 
 Build speed on a synthetic 190-module, 100516-line project:
 
@@ -630,7 +663,7 @@ Phases 1 through 4 of the original roadmap are largely implemented in this repos
 
 - **Phase 1, core language and AVR.** Complete. Front end, root inference, `comptime`, IR, whole-program passes, micro executor, `std.bytes`, `std.fmt`, AVR backend, AVR simulator, and ATtiny85/ATmega328P manifests all pass CI.
 - **Phase 2, Arm Cortex-M and tasks.** Complete. Thumb-2 backend, Cortex-M simulator with PIO model, full and priority executors, static data stacks, `core` blocks, affine DMA, MPU guards, UF2 and CMSIS-DAP flashing, `gyr debug`, `gyr lsp`, and the RP2040/RP2350 two-core WS2812 gate all pass.
-- **Phase 3, RISC-V, C interop, and networking.** Implemented, with two ESP32-C3 size gates still above their original targets. RV32IMAC/E backend, RV32 and ESP32 simulators, bundled C parser and `gyr bindgen`, archive relocation linker, ESP32 image writer and flasher, Secure Boot V2 signing, `std.net`, `std.http`, `std.tls`, `std.wpa`, ESP32-C3 BLE beacon, ESP32-C3 Wi-Fi web server, and ESP32-C6 LP core boot all run. Reducing Gyr code size on the ESP32-C3 BLE beacon, currently 11638 B against a 6144 B target, and the Wi-Fi web server, currently 58618 B against a 12288 B target, remains open.
+- **Phase 3, RISC-V, C interop, and networking.** Implemented. The RV32IMAC/E backend, simulators, bundled C parser, bindgen, archive linker, ESP image tools, Secure Boot V2, C6 LP core boot and C3 radio applications run. Device networking selects transport paths and buffers from application use. The 64-client Wi-Fi server uses 55,210 bytes of Gyr flash and 243,632 bytes of static RAM. The beacon uses 11,125 and 55,024 bytes respectively. Both share radio queue and wake logic. Next measure receive frame ownership, TCP ring usage and repeated resume code against the [component budgets](../bench/esp32c3.md).
 - **Phase 4, hosted platforms and GPUs.** Implemented. AArch64 and x86-64 backends, ELF64, Mach-O with ad hoc signing, and PE32+ image writers, reserved-address-space data stacks, `std.os`, `#[thread]` workers, `std.simd` and `#[dispatch]`, `hal.linux`, `gyr run`, `gyr bench`, `gyr prof`, `gyr build --lib`, `std.collections`, `std.encoding`, and `shader` blocks over Metal, Vulkan SPIR-V, and CPU lanes all run.
 - **Phase 5, ecosystem and 1.0.** Remaining work before a 1.0 language freeze includes expanding `std/drivers/` and `std/hal/devices/`, shrinking the ESP32-C3 radio gate images, adding hardware-in-the-loop verification for untested drivers, and finalizing reserved keywords (`dyn`, `unsafe`, `defer`, `yield`, `impl`, `where`, `mesh`, `raygen`, `union`, `move`) before freezing the grammar.
 

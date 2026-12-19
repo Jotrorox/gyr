@@ -29,17 +29,17 @@ pub const UDP: usize = 512
 // machine is net's (tcp.gyr); the fields are public so that it can be.
 pub struct Tcb {
     pub state: u8,       // tcp.gyr's CLOSED … TIME_WAIT
-    pub flags: u16,      // tcp.gyr's F_*
     pub err: u8,         // why it closed: tcp.gyr's E_*
     pub listener: u8,    // the listener it came in on, plus one; 0: connect()
     pub retries: u8,     // retransmissions of the segment at snd_una
+    pub flags: u16,      // tcp.gyr's F_*
     pub lport: u16,
     pub rport: u16,
+    pub snd_wnd: u16,    // the peer's window
     pub raddr: u32,
     pub snd_una: u32,    // oldest sequence number not acknowledged
     pub snd_nxt: u32,    // next to send
     pub snd_max: u32,    // highest sent so far (snd_nxt goes back on a timeout)
-    pub snd_wnd: u16,    // the peer's window
     pub snd_wl1: u32,    // segment sequence number of the last window update
     pub snd_wl2: u32,    // segment acknowledgment number of the last window update
     pub rcv_nxt: u32,    // next sequence number expected

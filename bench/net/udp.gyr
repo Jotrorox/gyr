@@ -1,0 +1,15 @@
+use hal.netdev
+use net
+
+async fn main() {
+    let dev = netdev.open()
+    net.init(netdev.mac())
+    let _ = spawn net.run(dev)
+    net.set_addr(0x0A00_0002, 0xFFFF_FF00, 0)
+    var u = net.udp(7).unwrap()
+    var buf: [u8; 64] = [0; 64]
+    if let Ok(d) = await u.recv_from(&mut buf) {
+        let _ = await u.send_addr(d.peer, &buf[0..d.len])
+    }
+    net.unbind(u)
+}

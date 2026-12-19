@@ -9,12 +9,12 @@ pub async fn resolve(name: &[u8], out: &mut [IpAddr]) -> Result<usize, Error> {
 }
 
 pub async fn lookup(name: &[u8], v6: bool, out: &mut [IpAddr]) -> Result<usize, Error> {
-    if DNS == 0 || out.len() == 0 { return Err(Error.NoRoute) }
+    if dns() == 0 || out.len() == 0 { return Err(Error.NoRoute) }
     var q: [u8; 272] = [0; 272]
     let n = resolver.query(name, v6, random() as u16, &mut q)
     if n == 0 { return Err(Error.NoRoute) }
     var u = udp(0)?
-    let result = await with_timeout(5.s(), exchange(&mut u, DNS, &q[0..n], out))
+    let result = await with_timeout(5.s(), exchange(&mut u, dns(), &q[0..n], v6, out))
     unbind(u)
     match result {
         Ok(r) => r,
@@ -22,13 +22,13 @@ pub async fn lookup(name: &[u8], v6: bool, out: &mut [IpAddr]) -> Result<usize, 
     }
 }
 
-async fn exchange(u: &mut Udp, server: u32, q: &[u8], out: &mut [IpAddr]) -> Result<usize, Error> {
+async fn exchange(u: &mut Udp, server: u32, q: &[u8], v6: bool, out: &mut [IpAddr]) -> Result<usize, Error> {
     (await send_to(u, server, 53, q))?
     var b: [u8; 512] = [0; 512]
     loop {
         let r = (await recv_from(u, &mut b))?
         if r.addr == server && r.port == 53 && r.len >= 2 && b[0] == q[0] && b[1] == q[1] {
-            let n = resolver.answers(q, &b[0..r.len], out)
+            let n = resolver.answers_for(q, &b[0..r.len], v6, out)
             if n == 0 { return Err(Error.NoRoute) }
             return Ok(n)
         }

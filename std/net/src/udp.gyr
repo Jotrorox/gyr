@@ -7,11 +7,12 @@ use net.mem
 
 struct UdpSock {
     port: u16,       // 0: free
+    head: u16,       // first header in the byte ring (UDP <= 1472)
     len: usize,      // bytes queued: per datagram 8 of header, then its data
     rw: u32,         // tasks waiting to receive
 }
 
-static var SOCKS: [UdpSock; mem.SOCKETS] = [UdpSock { port: 0, len: 0, rw: 0 }; mem.SOCKETS]
+static var SOCKS: [UdpSock; mem.SOCKETS] = [UdpSock { port: 0, head: 0, len: 0, rw: 0 }; mem.SOCKETS]
 static var UQ: [u8; mem.SOCKETS * mem.UDP] = [0; mem.SOCKETS * mem.UDP]
 
 // The datagram to send, if UTX_FULL: given up when its station has not
@@ -61,13 +62,13 @@ pub fn udp(port: u16) -> Result<Udp, Error> {
         while port_in_use(p) {
             p = 49152 + (random() & 0x3FFF) as u16
         }
-    } else if port_in_use(p) || (p == 68 && DHCP.state != D_OFF) {
+    } else if port_in_use(p) || (is_reachable(dhcp) && p == 68 && DHCP.state != D_OFF) {
         return Err(Error.InUse)
     }
     var i: usize = 0
     while i < mem.SOCKETS {
         if SOCKS[i].port == 0 {
-            SOCKS[i] = UdpSock { port: p, len: 0, rw: 0 }
+            SOCKS[i] = UdpSock { port: p, head: 0, len: 0, rw: 0 }
             return Ok(Udp { i: i as u8 })
         }
         i += 1
@@ -83,7 +84,7 @@ pub fn port(u: &Udp) -> u16 { SOCKS[u.i as usize].port }
 pub fn unbind(u: Udp) {
     let i = u.i
     let w = SOCKS[i as usize].rw
-    SOCKS[i as usize] = UdpSock { port: 0, len: 0, rw: 0 }
+    SOCKS[i as usize] = UdpSock { port: 0, head: 0, len: 0, rw: 0 }
     event.wake_set(w)
 }
 
@@ -125,30 +126,31 @@ pub async fn send_to(u: &mut Udp, addr: u32, port: u16, data: &[u8]) -> Result<(
     }
 }
 
-// The next datagram queued, its data copied into buf (what does not fit
-// is cut off; len is what was copied), or Again.
+// At most one revolution: a header and its data fit in the queue.
+fn udp_at(pos: usize) -> usize {
+    pos % mem.UDP
+}
+
+// Consume one datagram, even if the caller truncates it. The remaining
+// datagrams never move. Both headers and payloads may straddle the end.
 pub fn try_recv_from(u: &mut Udp, buf: &mut [u8]) -> Result<From, Error> {
     let s = &mut SOCKS[u.i as usize]
-    if s.len == 0 {
-        return Err(Error.Again)
-    }
-    let q = &mut UQ[u.i as usize * mem.UDP..(u.i as usize + 1) * mem.UDP]
-    let n = get16(q, 6) as usize
-    let d = From { peer: SocketAddr { ip: IpAddr.V4([q[0], q[1], q[2], q[3]]), port: get16(q, 4) }, addr: get32(q, 0), port: get16(q, 4), len: if n < buf.len() { n } else { buf.len() } }
+    if s.len == 0 { return Err(Error.Again) }
+    let q = &UQ[u.i as usize * mem.UDP..(u.i as usize + 1) * mem.UDP]
+    let at = s.head as usize
+    var h: [u8; 8] = [0; 8]
+    for i in 0..8 { h[i] = q[udp_at(at + i)] }
+    let n = get16(&h, 6) as usize
+    let size = if n < buf.len() { n } else { buf.len() }
     var i: usize = 0
-    while i < d.len {
-        buf[i] = q[8 + i]
+    while i < size {
+        buf[i] = q[udp_at(at + 8 + i)]
         i += 1
     }
-    // the rest of the queue moves down
-    let used = 8 + n
-    i = used
-    while i < s.len {
-        q[i - used] = q[i]
-        i += 1
-    }
-    s.len -= used
-    Ok(d)
+    s.head = udp_at(at + 8 + n) as u16
+    s.len -= 8 + n
+    let port = get16(&h, 4)
+    Ok(From { peer: SocketAddr { ip: IpAddr.V4([h[0], h[1], h[2], h[3]]), port: port }, addr: get32(&h, 0), port: port, len: size })
 }
 
 // Waits for a datagram and copies its data into the caller's buffer.
@@ -167,48 +169,55 @@ pub async fn recv_from(u: &mut Udp, buf: &mut [u8]) -> Result<From, Error> {
 // A datagram in the IPv4 packet f[ETH_HDR..end).
 fn udp_input(f: &[u8], end: usize, src: u32, dst: u32) {
     if end - L4 < 8 {
-        STATS.drop_udp +%= 1
+        if is_reachable(stats) { STATS.drop_udp +%= 1 }
         return
     }
     let ulen = get16(f, L4 + 4) as usize
     if ulen < 8 || ulen > end - L4 {
-        STATS.drop_udp +%= 1
+        if is_reachable(stats) { STATS.drop_udp +%= 1 }
         return
     }
     let uend = L4 + ulen
     // a checksum of zero is "none"
     if get16(f, L4 + 6) != 0 &&
         sum_fold(sum_add(sum_pseudo(src, dst, P_UDP, ulen), f, L4, uend)) != 0 {
-        STATS.drop_sum +%= 1
+        if is_reachable(stats) { STATS.drop_sum +%= 1 }
         return
     }
     let dport = get16(f, L4 + 2)
-    if dport == 68 && DHCP.state != D_OFF {
+    if is_reachable(dhcp) && dport == 68 && DHCP.state != D_OFF {
         dhcp_input(f, L4 + 8, uend)
         return
     }
-    let n = ulen - 8
+    if !is_reachable(try_recv_from) {
+        if !is_reachable(stats) { return }
+        if !is_reachable(udp) {
+            STATS.drop_udp +%= 1
+            return
+        }
+    }
+    enqueue(f, src, dport, ulen - 8)
+}
+
+// Socket delivery is independent of DHCP. A stats reader can observe
+// queue overflow even when the program never dequeues a packet.
+fn enqueue(f: &[u8], src: u32, dport: u16, n: usize) {
     var i: usize = 0
     while i < mem.SOCKETS {
         let s = &mut SOCKS[i]
         if dport != 0 && s.port == dport {
             if n + 8 > mem.UDP - s.len {
-                STATS.drop_udp +%= 1
+                if is_reachable(stats) { STATS.drop_udp +%= 1 }
                 return
             }
             let q = &mut UQ[i * mem.UDP..(i + 1) * mem.UDP]
-            let at = s.len
-            q[at] = (src >> 24) as u8
-            q[at + 1] = (src >> 16) as u8
-            q[at + 2] = (src >> 8) as u8
-            q[at + 3] = src as u8
-            q[at + 4] = f[L4]
-            q[at + 5] = f[L4 + 1]
-            q[at + 6] = (n >> 8) as u8
-            q[at + 7] = n as u8
+            let at = udp_at(s.head as usize + s.len)
+            let h = [(src >> 24) as u8, (src >> 16) as u8, (src >> 8) as u8, src as u8,
+                f[L4], f[L4 + 1], (n >> 8) as u8, n as u8]
+            for j in 0..8 { q[udp_at(at + j)] = h[j] }
             var k: usize = 0
             while k < n {
-                q[at + 8 + k] = f[L4 + 8 + k]
+                q[udp_at(at + 8 + k)] = f[L4 + 8 + k]
                 k += 1
             }
             s.len += 8 + n
@@ -219,7 +228,7 @@ fn udp_input(f: &[u8], end: usize, src: u32, dst: u32) {
         }
         i += 1
     }
-    STATS.drop_udp +%= 1
+    if is_reachable(stats) { STATS.drop_udp +%= 1 }
 }
 
 // Starts a datagram of len bytes of data in out; udp_end checksums it.

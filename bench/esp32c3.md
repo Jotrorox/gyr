@@ -1,5 +1,253 @@
 # ESP32-C3 flash investigation
 
+## December 2026 network feature selection
+
+I rebuilt the release compiler at `8f2b750a` and measured the hardware
+programs before editing. The HTTP starting point is 256 bytes smaller
+than the preceding report. Only savings from the fresh baseline count
+here. Both builds use the same radio archives, ROM symbols, heap sizes,
+`opt = "size"`, page, SHT40, logging and security configuration.
+
+| Bytes, except function counts | BLE before | BLE after | HTTP before | HTTP after |
+|---|---:|---:|---:|---:|
+| Gyr flash | 11,638 | 11,125 | 58,362 | 55,210 |
+| Whole flash | 332,724 | 332,211 | 443,844 | 440,692 |
+| Static RAM including C and pools | 55,056 | 55,024 | 270,096 | 243,632 |
+| Worst-case stack bound | 3,856 | 3,856 | 48,144 | 48,144 |
+| Network statics | 0 | 0 | 79,137 | 77,271 |
+| Standalone function rows including runtime and stubs | 78 | 78 | 202 | 194 |
+| Of which net and net.mem | 0 | 0 | 49 | 44 |
+
+HTTP saves **3,152 bytes of flash and 26,464 bytes of static RAM**.
+BLE saves **513 bytes of flash and 32 bytes of static RAM**. The C deductions are unchanged at
+378,126 + 7,356 for HTTP and 319,671 + 1,415 for BLE. Whole flash includes
+the C initializers. The padded application file can stay the same size
+when flash shrinks. The beacon file went from 396,400 to 396,144 bytes.
+
+[Full function and module inventory](esp32c3.tsv) gives bytes by name,
+with zero for an absent row. Function sizes include inlined callees.
+Module sizes use original source locations and constants and sum to Gyr
+flash with the runtime remainder. Do not add the two views together.
+For example, `net.tcp_input` lost its separate 3,542-byte row when it
+inlined. `net.run<Wifi>.poll` grew from 4,094 to 6,258 bytes, and the
+whole TCP source shrank by only 392 bytes.
+
+| HTTP source | Before | After |
+|---|---:|---:|
+| TCP | 6,188 | 5,796 |
+| Socket operations | 1,922 | 1,684 |
+| DHCP | 2,568 | 2,296 |
+| UDP including DHCP framing | 1,222 | 294 |
+| ARP | 1,708 | 1,660 |
+| IPv4 and ICMP | 802 | 628 |
+| Core | 1,702 | 1,574 |
+| Wire | 1,170 | 1,144 |
+| Connection memory | 886 | 842 |
+| **Network subtotal** | **18,168** | **15,918** |
+| HTTP | 7,766 | 7,098 |
+| Wi-Fi, OS bindings and interrupts | 10,488 | 10,294 |
+| WPA and AES | 10,052 | 10,052 |
+| Main, including page | 3,014 | 2,988 |
+| Executor and events | 1,974 | 1,904 |
+| Formatting | 816 | 832 |
+| HAL, device and sensor | 2,776 | 2,776 |
+| Runtime, initial values and unattributed bytes | 3,308 | 3,348 |
+
+### Experiments and constraints
+
+* The old dispatcher tested packet bytes and mutable global state. An
+  incoming protocol number is unknown at build time. Every branch
+  appeared callable, including writes to queues and counters. Removing
+  just an unused public API could not remove those writes. The new
+  [reachability query](../docs/concept.md#how-gyr-keeps-binaries-small)
+  observes independent API calls after ordinary constant propagation.
+  A second fold drops the paths before async lowering. The HTTP image
+  retains UDP length and checksum validation, DHCP and ARP for renewal.
+  It drops enqueue, socket send, the UDP hold timer, active TCP open,
+  unused counters and the DNS option value. The general resolver and
+  IPv6 transport were already absent. This step measured 56,314 bytes.
+* Two generated HTTP send machines differed in the mapped address space
+  of the body and in the identity of one identical error literal.
+  Giving each source literal a single flash backing allowed the existing
+  representation checks to merge them. This measured 55,726 bytes.
+  Distinct source sites remain distinct, and the existing rules for
+  spawned tasks and separate address spaces still apply. The final HTTP
+  build kept 40 instances and merged 12, previously 42 and 11.
+* Combining the short and long response head writes, avoiding the nested
+  write-some future and grouping equally aligned control fields took the
+  image to 55,466 bytes. The write state went from 52 to 28 bytes. The
+  response still fits head and body into one write when possible and
+  stops on a failed head write.
+* Removing 1,582 bytes of UDP sockets, queues and send state, 24 bytes of
+  counters and four bytes of DNS state cut fixed network RAM to 3,287.
+  Control blocks fell from 88 to 84 bytes. Both 536-byte rings stay on
+  every connection. The driver task rose from 80 to 96 bytes. The
+  separately reported net total excludes this task and alignment.
+* Per-client state fell from 1,008 to 984 bytes after the write changes.
+  The original formatted call kept formatter scratch and a by-value
+  text argument across suspension. Formatting one sensor snapshot
+  synchronously and lending the same capacity text to the response
+  reduced the state to 832. Keeping just the keep-alive decision after
+  routing brought it to 792. This last pair of changes saved no further
+  aligned flash. At that point the pool used 64 × 792 = 50,688 bytes, down
+  from 64,512.
+* BLE never linked the IP stack. A 16-entry CRC-8 table measured 11,398
+  bytes. Folding the two high feedback bits with shifts and XOR instead
+  reached 11,381. Framing fell from 558 to 322 bytes and the remainder
+  from 1,258 to 1,237. The other modules did not change. All 256
+  feedback inputs are checked against bitwise polynomial division.
+  The first table-free AVR build raised cursor simulation from 10,275
+  to 10,805 cycles and seeded fuzz from 401,521 to 414,471.
+
+### Follow-up measurements
+
+* AVR now selects the original flash lookup at compile time. The two
+  simulations are back to 10,275 and 401,521 cycles, with the original
+  5,596 and 3,744 flash bytes. The table-free builds took 5,368 and
+  3,494 bytes. Reusing the high shift brought cursor to 10,658 cycles,
+  still slower than the lookup. The C3 keeps the table-free form.
+* The radio queues derive their tail from head and count. Normal and
+  front insertion preserve that invariant. A shared routine releases
+  semaphore, queue and group waiters after the protected update.
+  The two images each shed 32 bytes of queue RAM and one 256-byte
+  flash alignment unit. Binding code fell by 146 bytes on BLE and 192
+  on HTTP. Narrowing four more fields saved 64 bytes of RAM at the cost
+  of 256 flash bytes on BLE, so the final layout keeps word accesses.
+* The server's JSON body needs at most 29 bytes with the largest u16
+  sequence and the longest signed q<8,8> reading. Reserving 32 in place
+  of 128 reduced each handler to 696 bytes. The request buffer remains
+  384 bytes, with the same 764-byte page, routes and ten-second timeout.
+* The compiler previously treated a field-wise result on a loop back
+  edge as if the previous result were still live. Tracking fresh
+  temporaries removed the 48-byte timeout result, 12-byte match tuple
+  and four-byte sample from persistent state. Nested reads shrank too.
+  With alignment the final handler takes 624 bytes. The 64 slots use
+  39,936 bytes, saving 10,752 more than the intermediate build.
+  Poll-local temporaries still count toward stack bounds. The AVR stream
+  fixture, for example, trades 14 bytes of static RAM for 14 on the stack.
+* Dequeuing UDP no longer copies every remaining packet. In a full
+  520-byte queue a zero-length first datagram used to move 512 bytes.
+  The head cursor fits the RV32 socket's alignment gap. The HTTP reader
+  now consumes complete pipelined requests in place and compacts partial
+  ones before reading more. This cost 110 bytes in the HTTP module versus
+  the preceding build and fit the same aligned image. The driver still
+  copies frames out of the Wi-Fi ring. A cancelled receive leaves a whole
+  frame available to the next poll.
+
+### Device feature matrix
+
+[bench/net.sh](net.sh) builds the same small programs for the C3 with
+the simulator NIC, one TCP slot, 536-byte rings, one UDP socket and a
+520-byte queue. Each uses the full executor and network task. The rows
+give whole-image values, then the subset of RAM in network statics.
+The baseline uses the new fixtures with the unmodified compiler and
+standard library at `8f2b750a`. These controls do not replace either
+hardware gate.
+
+| Program | Flash before → after | Static RAM before → after | Stack before → after | Net RAM before → after |
+|---|---:|---:|---:|---:|
+| TCP connect and close | 19,394 → 13,758 | 5,660 → 3,388 | 496 → 400 | 5,549 → 3,287 |
+| Static TCP echo | 20,930 → 15,550 | 5,772 → 4,576 | 544 → 496 | 5,549 → 4,391 |
+| DHCP TCP echo | 20,930 → 18,622 | 5,772 → 4,628 | 544 → 512 | 5,549 → 4,443 |
+| UDP echo | 20,420 → 10,346 | 5,840 → 4,504 | 656 → 512 | 5,549 → 4,273 |
+| UDP send only | 19,148 → 8,306 | 5,676 → 3,876 | 464 → 288 | 5,549 → 3,753 |
+| UDP receive only | 19,396 → 5,988 | 5,840 → 3,772 | 512 → 304 | 5,549 → 3,588 |
+| UDP receive, clock and stats | 19,396 → 8,548 | 5,840 → 3,848 | 512 → 368 | 5,549 → 3,627 |
+| DHCP only | 18,628 → 10,090 | 5,656 → 3,348 | 464 → 304 | 5,549 → 3,251 |
+| DNS A | 23,500 → 13,170 | 6,684 → 5,356 | 1,216 → 1,088 | 5,549 → 4,277 |
+| DHCP, DNS, UDP and TCP | 26,826 → 25,542 | 6,812 → 6,728 | 1,360 → 1,376 | 5,549 → 5,521 |
+
+The stack column includes poll-local scratch. For UDP echo this added 48
+bytes to the bound while static RAM fell by a further 60. The two TCP
+echo servers isolate a 3,072-byte flash and 52-byte RAM cost
+for DHCP including the address waiter. The combined program still needs
+almost all its tables. The [locked matrix](net/sizes.txt) also checks
+the actual handlers before inlining and final storage. See the
+[user guide](../docs/networking.md#keeping-device-images-small) for sizing.
+
+The order of the guards matters. A runtime test on the packet type
+followed by a constant used to leave two definitions of the same
+short-circuit result in the IR. The constant pass conservatively joins
+them. Testing the feature first removed the remaining UDP input branch
+from static TCP and an otherwise unreachable 520-byte receive queue
+from send-only UDP. With no timers or clock reader, waiting directly
+for a frame saved another 1,280 bytes of flash and 52 bytes of RAM in
+the receive-only case. Its driver task fell from 56 to 20 bytes.
+The RP2350 echo driver now uses 16,216 bytes, within a tightened
+16 KiB package budget (previously 28 KiB).
+
+### Goals and regression limits
+
+| Gyr flash | Historical goal | Next engineering goal | Enforced ceiling |
+|---|---:|---:|---:|
+| BLE | 6,144 | 10,752 | 11,125 |
+| HTTP | 12,288 | 53,248 | 55,210 |
+
+The historical BLE goal leaves 1,282 bytes after 4,862 bytes of bindings.
+The driver alone needs 1,973, and I2C and the sensor another 1,344.
+Even the 5,323-byte stub build plus bindings far exceeds the goal.
+HTTP needs 20,346 bytes just for WPA, AES and bindings, before TCP/IP
+or HTTP. Its simulator counterpart still needs 31,879 bytes. Neither
+original goal is credible with these interfaces. They remain historical
+reference points. No code moved across the C boundary.
+
+The engineering goals stay fixed. BLE is now 373 bytes away. Saving
+7% across the remaining 4,862 bytes of bindings and 1,973 of driver
+would yield about 478 bytes, leaving 105 for alignment and variation.
+HTTP needs 1,962 bytes. A 10% cut across networking and HTTP would save
+about 2,302, leaving 340. These estimates include no changes to the
+radio archives or the workload. Look next at repeated resume sequences
+in the 7,232-byte server poll and the 6,258-byte driver poll.
+The [ceilings](gates.txt) tighten from 11,638 via 11,381 for BLE and
+from 58,618 via 55,466 for HTTP. Static RAM and stack remain separately
+checked. Both stack bounds include C-call allowances.
+
+TCP rings still take 68,608 bytes. Every further 16-byte reduction in a
+handler saves 1,024 bytes. Eliminating the 1,516-byte receive frame
+requires a way to lend a contiguous packet across the device interface
+while preserving cancellation and handling wraparound. Shrinking windows
+or serving fewer connections would change the workload.
+
+### Verification on the development machine
+
+The initial feature selection passed all 168 release and sanitizer
+groups on Apple silicon, including 2,746 golden cases. Coverage was
+90.92% overall with 71.80% minimum per file. The follow-up added two
+golden cases for async lifetimes. Separate Linux debugger checks used
+an AArch64 guest and x86-64 emulation.
+
+The simulator NIC served 256 successful responses across 64 connections,
+128 for each route. All 64 idle connections closed after 9,998–10,000 ms.
+The host client also passed against its stand-in. The BLE simulator
+emitted the same payloads as before for 120 regular frames and 19
+sleep-cycle frames over two 600-second simulations.
+
+### Physical ESP32-C3 verification
+
+A USB-connected C3 revision 0.4 joined WPA2 and acquired an IPv4 address
+by DHCP. On the final networking build, the 600-second client checked
+37,898 responses on 64 persistent connections (18,941 pages and 18,957
+JSON responses). All 64 idle closes arrived in 9,993–10,010 ms. Separate
+three-request pipelines passed both in a single send and with the last
+request split across sends.
+
+An earlier run checked 37,912 responses but eight closes fell below the
+9,500 ms lower bound, down to 9,469 ms from the last response. The
+client measures from receipt, while the server starts waiting after
+it queues the response. The test window is unchanged. Two subsequent
+starts reported no access point and one reported reason 4. A reset
+of the same flashed image led to the passing run.
+
+No sensor was connected. The physical JSON responses carried the
+initial zero sample. The sensor-dependent beacon emitted no frames.
+A separate diagnostic initialized the BLE controller and confirmed nine
+payload updates through HCI. This checks controller acceptance only.
+Changing readings and framed beacon output were exercised in simulation.
+Radio reception by a second device, physical stack high-water marks
+and sleep current remain unverified.
+
+## Historical investigation at b3f2f8d2
+
 The same beacon and 64-connection web server from [the size table](sizes_gate.txt)
 were built at `b3f2f8d2` and with explicit RV32 `opt = "size"`. The applications,
 radio archives, protocol features and original goals are unchanged. The tighter
@@ -133,7 +381,7 @@ and timed out all 64 idle connections. The linked images reach the same
 unmodeled radio accesses as before. Radio operation, throughput and power
 on physical boards remain unverified.
 
-## Where to invest next
+## Earlier recommendations
 
 1. **Network feature selection.** The 18,168-byte network total includes
    TCP 6,188, DHCP 2,568, socket operations 1,922, ARP 1,708, core logic
@@ -170,11 +418,17 @@ root=$PWD
 g=$root/build/gyr
 (cd test/hw/esp32c3/beacon/src && "$g" size -v --std "$root/std" main.gyr)
 (cd test/hw/esp32c3/web && "$g" size -v --std "$root/std" web.gyr)
+(cd test/hw/esp32c3/web && "$g" size --tasks --std "$root/std" web.gyr)
+GYR="$g" sh bench/net.sh
 GYR="$g" bench/size.sh
-GYR="$g" test/hw/esp32c3/beacon.sh --dry-run
-GYR="$g" test/hw/esp32c3/http.sh --dry-run
+GYR="$g" sh test/hw/esp32c3/beacon.sh --dry-run
+GYR="$g" sh test/hw/esp32c3/beacon.sh --dry-run --sleep
+GYR="$g" sh test/hw/esp32c3/http.sh --dry-run
 ```
 
-For a control, remove the explicit `opt` setting in temporary copies of
-the projects with their relative paths preserved. The intermediate
-experiments used local compiler builds with individual changes enabled.
+For the network baseline, use the compiler and library at `8f2b750a`
+with that revision's hardware programs. Copy the new `bench/net` sources
+and manifest into the old tree and run `gyr size` on each source there.
+The symbol checks intentionally fail on that revision. To reproduce the
+older optimization-level comparison, remove the explicit `opt` setting
+in temporary project copies with their relative paths preserved.

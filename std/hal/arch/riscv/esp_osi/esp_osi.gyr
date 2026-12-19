@@ -236,10 +236,12 @@ pub fn gyr_osi_sem_take(id: u32, ms: u32) -> i32 {
 pub fn gyr_osi_sem_give(id: u32) -> i32 {
     gyr_osi_mask()
     let ok = o.sem_give(&mut SEMS, id)
-    let bits = if ok { o.waiters(&mut THREADS, o.W_SEM, id) } else { 0 }
-    gyr_osi_unmask()
-    wake(bits)
-    if ok { 1 } else { 0 }
+    if !ok {
+        gyr_osi_unmask()
+        return 0
+    }
+    release_waiters(o.W_SEM, id)
+    1
 }
 
 // ---- queues ---------------------------------------------------------------------------
@@ -287,7 +289,14 @@ fn gyr_osi_queue_slot(id: u32, recv: u32, ms: u32) -> i32 {
 #[c_callback]
 fn gyr_osi_queue_done(id: u32, recv: u32) {
     o.queue_done(&mut QUEUES, id, recv != 0)
-    let bits = o.waiters(&mut THREADS, if recv != 0 { o.W_SEND } else { o.W_RECV }, id)
+    release_waiters(if recv != 0 { o.W_SEND } else { o.W_RECV }, id)
+}
+
+// Detach all matching waiters inside the critical section. Resuming a
+// thread can re-enter the binding, so always unmask before waking it.
+#[noinline]
+fn release_waiters(kind: u8, id: u32) {
+    let bits = o.waiters(&mut THREADS, kind, id)
     gyr_osi_unmask()
     wake(bits)
 }
@@ -509,9 +518,7 @@ fn gyr_osi_queue_front(id: u32, ms: u32) -> i32 {
 #[c_callback]
 fn gyr_osi_queue_front_done(id: u32) {
     o.queue_front_done(&mut QUEUES, id)
-    let bits = o.waiters(&mut THREADS, o.W_RECV, id)
-    gyr_osi_unmask()
-    wake(bits)
+    release_waiters(o.W_RECV, id)
 }
 
 #[c_callback]
@@ -538,9 +545,7 @@ fn gyr_osi_group_free(id: u32) {
 fn gyr_osi_group_set(id: u32, bits: u32) -> u32 {
     gyr_osi_mask()
     let v = o.group_change(&mut GROUPS, id, bits, 0)
-    let w = o.waiters(&mut THREADS, o.W_GROUP, id)
-    gyr_osi_unmask()
-    wake(w)
+    release_waiters(o.W_GROUP, id)
     v
 }
 

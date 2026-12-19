@@ -341,6 +341,12 @@ static int same_by_decl(const struct ir_static *s)
 void ir_link(struct ir_program *ir, struct ir_program *k)
 {
 	uint32_t core = k->core, th = k->thread;
+	/* IR dumps can link before mconst resolves declaration queries. */
+	uint32_t query_base = ir->nqueries;
+	for (uint32_t i = 0; i < k->nqueries; i++) {
+		ir->queries = grow(&ir->a, ir->queries, ir->nqueries, &ir->capqueries, sizeof *ir->queries);
+		ir->queries[ir->nqueries++] = k->queries[i];
+	}
 	/* each static of k: one of ir's (by declaration, or by name for the
 	 * compiler's own), or a static of its own, appended; a thread
 	 * program's data stacks are its own (docs/threads.md §2), and the
@@ -394,6 +400,8 @@ void ir_link(struct ir_program *ir, struct ir_program *k)
 		for (uint32_t b = 0; b < f->nblocks; b++)
 			for (uint32_t n = 0; n < f->blocks[b].n; n++) {
 				struct ir_insn *in = &f->blocks[b].ins[n];
+				if (in->op == IR_INTRINSIC && in->aux == IRI_REACHABLE)
+					in->k += query_base;
 				if (in->glob && in->glob->id < k->nstatic_ids && map[in->glob->id] &&
 				    in->glob != map[in->glob->id])
 					in->glob = map[in->glob->id];
@@ -2023,6 +2031,9 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 			return in->n == 2 ? want_opnd(v, 1, p->a->list[0], "the value")
 					  : fail(v, "the atomic and a value are needed");
 		}
+		case IRI_REACHABLE:
+			return !in->n && in->k < ir->nqueries && (d = dst_type(v)) && d->kind == TY_BOOL ? 0
+				: fail(v, "invalid is_reachable query");
 		case IRI_FITS:
 			if (!(d = dst_type(v)))
 				return -1;

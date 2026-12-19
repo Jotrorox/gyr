@@ -110,3 +110,22 @@ fn mac_from_the_efuse_words() {
     assert(mac[0] == 0x11 && mac[1] == 0x22 && mac[2] == 0x33)
     assert(mac[3] == 0x44 && mac[4] == 0x55 && mac[5] == 0x66)
 }
+
+#[test]
+fn queue_front_preserves_tail() {
+    o.heap_init(&mut H, 1024)
+    Q = o.NO_QUEUES
+    let q = o.queue_new(&mut Q, &mut H, 3, 12)
+    assert(o.queue_front_slot(&Q, q).unwrap() == 24)
+    o.queue_front_done(&mut Q, q)
+    assert(o.queue_slot(&Q, q, false).unwrap() == 0)
+    o.queue_done(&mut Q, q, false)
+    assert(o.queue_front_slot(&Q, q).unwrap() == 12)
+    o.queue_front_done(&mut Q, q)
+    assert(o.queue_slot(&Q, q, false).is_none())
+    assert(o.queue_front_slot(&Q, q).is_none())
+    assert(o.queue_slot(&Q, q, true).unwrap() == 12)
+    o.queue_done(&mut Q, q, true)
+    assert(o.queue_slot(&Q, q, false).unwrap() == 12)
+    assert(o.queue_slot(&Q, q, true).unwrap() == 24)
+}

@@ -75,7 +75,7 @@ pub fn dhcp() {
 }
 
 // Seconds of the lease left (0 without one; 0xFFFF_FFFF: for ever).
-pub fn lease() -> u32 { if DHCP.state >= D_BOUND { DHCP.lease } else { 0 } }
+pub fn lease() -> u32 { if is_reachable(dhcp) && DHCP.state >= D_BOUND { DHCP.lease } else { 0 } }
 
 fn dhcp_restart() {
     configure(0, 0, 0)
@@ -86,13 +86,13 @@ fn dhcp_input(f: &[u8], lo: usize, to: usize) {
     let now = CLOCK_MS
     if to - lo < DHCP_FIXED || f[lo] != 2 || get32(f, lo + 4) != DHCP.xid ||
         get32(f, lo + 236) != 0x6382_5363 {
-        STATS.drop_dhcp +%= 1
+        if is_reachable(stats) { STATS.drop_dhcp +%= 1 }
         return
     }
     var i: usize = 0
     while i < 6 {
         if f[lo + 28 + i] != MAC[i] {
-            STATS.drop_dhcp +%= 1
+            if is_reachable(stats) { STATS.drop_dhcp +%= 1 }
             return
         }
         i += 1
@@ -102,7 +102,7 @@ fn dhcp_input(f: &[u8], lo: usize, to: usize) {
     var lease: u32 = 0
     var mask: u32 = 0
     var router: u32 = 0
-    var dns: u32 = 0
+    var nameserver: u32 = 0
     var t1: u32 = 0
     var t2: u32 = 0
     var p = lo + DHCP_FIXED
@@ -117,7 +117,7 @@ fn dhcp_input(f: &[u8], lo: usize, to: usize) {
             // an option that says it is longer than the message: not a
             // message to act on
             if to - p < 2 || f[p + 1] as usize > to - p - 2 {
-                STATS.drop_dhcp +%= 1
+                if is_reachable(stats) { STATS.drop_dhcp +%= 1 }
                 return
             }
             let n = f[p + 1] as usize
@@ -133,8 +133,8 @@ fn dhcp_input(f: &[u8], lo: usize, to: usize) {
                     mask = v
                 } else if code == 3 {
                     router = v
-                } else if code == 6 {
-                    dns = v
+                } else if is_reachable(dns) && code == 6 {
+                    nameserver = v
                 } else if code == 58 {
                     t1 = v
                 } else if code == 59 {
@@ -174,12 +174,12 @@ fn dhcp_input(f: &[u8], lo: usize, to: usize) {
             d.tick = now
             d.state = D_BOUND
             d.send = false
-            DNS = dns
+            if is_reachable(dns) { DNS = nameserver }
             configure(yiaddr, if mask != 0 { mask } else { 0xFFFF_FF00 }, router)
             return
         }
     }
-    STATS.drop_dhcp +%= 1
+    if is_reachable(stats) { STATS.drop_dhcp +%= 1 }
 }
 
 fn dhcp_option32(out: &mut [u8; ..1514], code: u8, v: u32) {

@@ -1,0 +1,12 @@
+--- stderr
+reachable_bad.gyr:4:13: error: is_reachable expects one function name
+   4 |     let _ = is_reachable(42)
+     |             ^~~~~~~~~~~~~~~~
+reachable_bad.gyr:6:13: error: is_reachable expects one function name
+   6 |     let _ = is_reachable(main())
+     |             ^~~~~~~~~~~~~~~~~~~~
+reachable_bad.gyr:8:13: error: is_reachable needs a function name, as in is_reachable(start)
+   8 |     let _ = is_reachable
+     |             ^~~~~~~~~~~~
+3 errors generated.
+--- exit 1

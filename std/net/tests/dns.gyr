@@ -20,6 +20,7 @@ fn dns_packets() {
         b[n + 11] = if k == 1 { 16 } else { 4 }
         let end = n + 12 + b[n + 11] as usize
         b[end - 1] = 9
+        assert(resolver.answers_for(&q[0..n], &b[0..end], k == 0, &mut out) == 0)
         assert(resolver.answers(&q[0..n], &b[0..end], &mut out) == 1)
         assert(match out[0] { net.IpAddr.V4(a) => k == 0 && a[3] == 9, net.IpAddr.V6(a) => k == 1 && a[15] == 9 })
         assert(resolver.answers(&q[0..n], &b[0..end - 1], &mut out) == 0)

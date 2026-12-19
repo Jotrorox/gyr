@@ -94,7 +94,7 @@ static const char *const builtin_names[] = {
 	/* A shader's handle as a type, Shader<S, Loaded> (docs/shader.md §4). */
 	"Shader",
 	/* assert(c): traps when c is false (docs/tools.md §2.3). */
-	"assert",
+	"assert", "is_reachable",
 };
 
 static void add_builtins(struct program *p)

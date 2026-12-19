@@ -105,7 +105,7 @@ fn eth_end(out: &mut [u8; ..1514]) -> usize {
     while out.len() < ETH_MIN {
         out.push(0)
     }
-    STATS.tx +%= 1
+    if is_reachable(stats) { STATS.tx +%= 1 }
     out.len()
 }
 

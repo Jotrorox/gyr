@@ -9,20 +9,15 @@ version = "0.1.0"
 tier = 2
 requires = ["hal.NetDevice", "ram >= 64 KB"]
 
-# The stack's own code in the echo server (examples/echo.gyr): ARP, IPv4,
-# ICMP echo, TCP with its handles, and what of UDP and the DHCP client a
-# program that uses neither still reaches. Measured: 25 394 B on the
-# RP2350 (test/net/expected/echo.txt has the number of the day); the
-# budget leaves a little room.
+# The stack's code in the static-IP TCP echo example (ARP, IPv4,
+# ICMP and TCP). Measured 16216 bytes, down from a 28 KB budget.
 [size]
-rp2350 = "28 KB"
+rp2350 = "16 KB"
 
 [examples]
 echo = ["rp2350"]
 
-# No board run: no part in the tree has a network device yet. The stack
-# runs in the simulator against std.test.net's mock devices (docs/net.md
-# §10); the Wi-Fi driver of the ESP32-C3 will be its first hardware.
+# The echo example uses loopback. The ESP32-C3 web gate uses Wi-Fi.
 [hardware]
 tested_on = []
 boards = []

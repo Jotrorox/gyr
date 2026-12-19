@@ -157,7 +157,7 @@ enum ir_trap {
 	X(SIMD, "simd") X(CPU, "cpu") X(CALL_PTR, "call_ptr")          \
 	X(THREAD_START, "thread_start") X(THREAD_REAP, "thread_reap")  \
 	X(THREAD_EXIT, "thread_exit")                                \
-	X(FSQRT, "fsqrt")
+	X(FSQRT, "fsqrt") X(REACHABLE, "is_reachable")
 
 enum ir_intrinsic {
 #define X(name, s) IRI_##name,
@@ -182,7 +182,8 @@ struct ir_insn {
 	uint8_t space;         /* LOAD, STORE, MEMCPY (source), GET_TAG, NEXT_VARIANT,
 				* FIELD_RMW */
 	uint8_t aux;           /* checks, TRAP: enum ir_trap; INTRINSIC: enum
-				* ir_intrinsic; SPAWN: 1 = wait for a slot */
+				* ir_intrinsic; SPAWN: 1 = wait for a slot;
+				 * ADDR: 1 = starts a fresh temporary */
 	uint32_t dst;          /* result register, or IR_NONE */
 	struct type *ty;       /* checks: the checked type; MEMCPY, FILL: the
 				* aggregate; others: unused (the dst's type) */
@@ -458,6 +459,8 @@ struct ir_program {
 	uint32_t nthreads;
 	struct ir_func **funcs;
 	uint32_t nfuncs, capfuncs;
+	struct decl **queries;  /* IRI_REACHABLE: indexed by in.k, no call edge */
+	uint32_t nqueries, capqueries;
 	struct ir_static **statics;
 	uint32_t nstatics, capstatics;
 	uint32_t nsites;       /* spawn sites */

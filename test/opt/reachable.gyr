@@ -1,0 +1,18 @@
+// gyr: ir --after mconst -v
+// Neither a query nor a call behind a constant false edge keeps a
+// feature alive. A query of the caller is not recursion.
+static var dropped: u8 = 0
+static var kept: u8 = 0
+
+fn unused() { dropped = 1 }
+fn feature<T>(x: T) { if is_reachable(main) { kept = 1 } }
+fn configure(enabled: bool) {
+    if enabled { unused() }
+}
+fn main() -> never {
+    configure(false)
+    feature(1 as u8)
+    if is_reachable(unused) { dropped = 2 }
+    if is_reachable(feature) { kept = 2 }
+    loop {}
+}

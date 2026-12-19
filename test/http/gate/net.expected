@@ -4,14 +4,13 @@ task main: 2 bytes x 1 slot = 2 bytes (@main.slots, poll main.poll)
 task net.run<NetDev>: 56 bytes x 1 slot = 56 bytes (@net.run<NetDev>.slots, poll net.run<NetDev>.poll)
   0   1  tag: u8
   4   8  dev: NetDev
- 12  32  fut0: net.drain<NetDev>.state
+ 12  24  fut0: net.drain<NetDev>.state
           12   1  tag: u8
           16   4  ret: u32
           16   4  dev: &mut ram NetDev  (shares bytes with ret)
           20   4  now: u32
           24   6  mac.4: [u8; 6]
-          30   6  mac.5: [u8; 6]
-          36   6  mac: [u8; 6]
+          30   6  mac: [u8; 6]
  12  12  fut1: hal.netdev.recv.state  (shares bytes with fut0)
           12   1  tag: u8
           16   4  ret: usize
@@ -28,11 +27,11 @@ task net.run<NetDev>: 56 bytes x 1 slot = 56 bytes (@net.run<NetDev>.slots, poll
           48   1  tag: u8
           49   1  ret: u8
           52   4  s: &ram Signal<u8>
-          49   2  s0: Option<u8>  (shares bytes with ret)
- 12  12  fut4: net.deliver<NetDev>.state  (shares bytes with fut0, fut1)
+ 12  44  fut4: net.deliver<NetDev>.state  (shares bytes with fut0, fut1, fut2, fut3)
           12   1  tag: u8
           16   4  dev: &mut ram NetDev
           20   4  now: u32
+          24  32  s: Seg
 task server: 12 bytes x 1 slot = 12 bytes (@server.slots, poll server.poll)
   0   1  tag: u8
   1   1  listener: TcpListener
@@ -41,7 +40,6 @@ task server: 12 bytes x 1 slot = 12 bytes (@server.slots, poll server.poll)
            4   1  tag: u8
            5   1  ret: TcpStream
            8   4  l: &mut ram TcpListener
-           6   2  s0: Option<TcpStream>
 task sensor: 32 bytes x 1 slot = 32 bytes (@sensor.slots, poll sensor.poll)
   0   1  tag: u8
   2   2  seq: u16
@@ -57,293 +55,174 @@ task sensor: 32 bytes x 1 slot = 32 bytes (@sensor.slots, poll sensor.poll)
           12   4  d: &mut ram Dev<I2c>
           16   6  raw: [u8; 6]
            5   1  cmd: [u8; 1]
-task serve: 1008 bytes, up to 64 instances of 1008 bytes in data stack 0 (#[pool(dynamic)], waker 4, poll serve.poll)
+task serve: 624 bytes, up to 64 instances of 624 bytes in data stack 0 (#[pool(dynamic)], waker 4, poll serve.poll)
   0   1  tag: u8
   1   1  conn: TcpStream
-  2 386  buf: [u8; ..384]
-388  48  s1: Result<Request, Timeout>
-436  44  req: Request
-480  12  s3: (Method, &[u8])
-492 136  t: Text<128>
-628  12  w: Writer
-640 164  fut0: std.http.read_request<TcpStream, 384>.state
-         640   1  tag: u8
-         644  44  ret: Request
-         688   4  conn: &mut ram TcpStream
-         692   4  buf: &mut ram [u8; ..384]
-         696   4  have: usize
-         700   4  at: usize
-         704   4  end: usize
-         708   4  scan: usize
-         712  44  h: Parsed
-         756   8  s3: Result<usize, Error>
-         641   2  s12: Result<u8, Error>
-         764   8  s14: Option<usize>
-         772  32  fut0: net.read.state
-                  772   1  tag: u8
-                  776   8  ret: Result<usize, Error>
-                  784   4  s: &mut ram TcpStream
-                  788   8  buf: &mut ram [u8]
-                  796   8  s0: Result<usize, Error>
-440  24  fut1: exec.full.timeout_wait.state  (shares bytes with req)
-         440   1  tag: u8
-         448   8  d: Duration
-         444   4  at.2: u32
-         448   8  left: u64  (shares bytes with d)
-         456   8  step: u64
-         444   4  at: u32  (shares bytes with at.2)
-640 216  fut2: std.http.respond<TcpStream>[ram,flash,flash,flash].state  (shares bytes with fut0)
-         640   1  tag: u8
-         644   4  conn: &mut ram TcpStream
-         642   2  status: u16
-         648   8  ctype: &flash [u8]
-         656   8  body: &flash [u8]
-         664   8  lines: &flash [u8]
-         644 212  fut0: std.http.send<TcpStream>[ram,flash,flash,flash].state  (shares bytes with conn, ctype, body, lines)
-                  644   1  tag: u8
-                  648   4  conn: &mut ram TcpStream
-                  646   2  status: u16
-                  652   8  ctype: &flash [u8]
-                  660   8  lines: &flash [u8]
-                  668   8  body: &flash [u8]
-                  676 128  h: [u8; 128]
-                  804  52  fut0: net.write.state
-                           804   1  tag: u8
-                           805   2  ret: Result<(), Error>
-                           808   4  s: &mut ram TcpStream
-                           812   8  data: &ram [u8]
-                           820   4  done: usize
-                           824  32  fut0: net.write_some.state
-                                    824   1  tag: u8
-                                    828   8  ret: Result<usize, Error>
-                                    836   4  s: &mut ram TcpStream
-                                    840   8  data: &ram [u8]
-                                    848   8  s0: Result<usize, Error>
-                  804  52  fut1: net.write.state  (shares bytes with fut0)
-                           804   1  tag: u8
-                           805   2  ret: Result<(), Error>
-                           808   4  s: &mut ram TcpStream
-                           812   8  data: &ram [u8]
-                           820   4  done: usize
-                           824  32  fut0: net.write_some.state
-                                    824   1  tag: u8
-                                    828   8  ret: Result<usize, Error>
-                                    836   4  s: &mut ram TcpStream
-                                    840   8  data: &ram [u8]
-                                    848   8  s0: Result<usize, Error>
-                  804  52  fut2: net.write.state  (shares bytes with fut0, fut1)
-                           804   1  tag: u8
-                           805   2  ret: Result<(), Error>
-                           808   4  s: &mut ram TcpStream
-                           812   8  data: &ram [u8]
-                           820   4  done: usize
-                           824  32  fut0: net.write_some.state
-                                    824   1  tag: u8
-                                    828   8  ret: Result<usize, Error>
-                                    836   4  s: &mut ram TcpStream
-                                    840   8  data: &ram [u8]
-                                    848   8  s0: Result<usize, Error>
-                  804  52  fut3: net.write.state  (shares bytes with fut0, fut1, fut2)
-                           804   1  tag: u8
-                           805   2  ret: Result<(), Error>
-                           808   4  s: &mut ram TcpStream
-                           812   8  data: &ram [u8]
-                           820   4  done: usize
-                           824  32  fut0: net.write_some.state
-                                    824   1  tag: u8
-                                    828   8  ret: Result<usize, Error>
-                                    836   4  s: &mut ram TcpStream
-                                    840   8  data: &ram [u8]
-                                    848   8  s0: Result<usize, Error>
-640 364  fut3: std.http.respond_fmt<TcpStream>[ram,flash].state  (shares bytes with fut0, fut2)
-         640   1  tag: u8
-         644   4  conn: &mut ram TcpStream
-         648   8  ctype: &flash [u8]
-         656 136  body: Text<128>
-         792 212  fut0: std.http.send<TcpStream>[ram,flash,flash,ram].state
-                  792   1  tag: u8
-                  796   4  conn: &mut ram TcpStream
-                  800   8  ctype: &flash [u8]
-                  808   8  lines: &flash [u8]
-                  816   8  body: &ram [u8]
-                  824 128  h: [u8; 128]
-                  952  52  fut0: net.write.state
-                           952   1  tag: u8
-                           953   2  ret: Result<(), Error>
-                           956   4  s: &mut ram TcpStream
-                           960   8  data: &ram [u8]
-                           968   4  done: usize
-                           972  32  fut0: net.write_some.state
-                                    972   1  tag: u8
-                                    976   8  ret: Result<usize, Error>
-                                    984   4  s: &mut ram TcpStream
-                                    988   8  data: &ram [u8]
-                                    996   8  s0: Result<usize, Error>
-                  952  52  fut1: net.write.state  (shares bytes with fut0)
-                           952   1  tag: u8
-                           953   2  ret: Result<(), Error>
-                           956   4  s: &mut ram TcpStream
-                           960   8  data: &ram [u8]
-                           968   4  done: usize
-                           972  32  fut0: net.write_some.state
-                                    972   1  tag: u8
-                                    976   8  ret: Result<usize, Error>
-                                    984   4  s: &mut ram TcpStream
-                                    988   8  data: &ram [u8]
-                                    996   8  s0: Result<usize, Error>
-                  952  52  fut2: net.write.state  (shares bytes with fut0, fut1)
-                           952   1  tag: u8
-                           953   2  ret: Result<(), Error>
-                           956   4  s: &mut ram TcpStream
-                           960   8  data: &ram [u8]
-                           968   4  done: usize
-                           972  32  fut0: net.write_some.state
-                                    972   1  tag: u8
-                                    976   8  ret: Result<usize, Error>
-                                    984   4  s: &mut ram TcpStream
-                                    988   8  data: &ram [u8]
-                                    996   8  s0: Result<usize, Error>
-                  952  52  fut3: net.write.state  (shares bytes with fut0, fut1, fut2)
-                           952   1  tag: u8
-                           953   2  ret: Result<(), Error>
-                           956   4  s: &mut ram TcpStream
-                           960   8  data: &ram [u8]
-                           968   4  done: usize
-                           972  32  fut0: net.write_some.state
-                                    972   1  tag: u8
-                                    976   8  ret: Result<usize, Error>
-                                    984   4  s: &mut ram TcpStream
-                                    988   8  data: &ram [u8]
-                                    996   8  s0: Result<usize, Error>
-640 220  fut4: std.http.refuse<TcpStream>.state  (shares bytes with fut0, fut2, fut3)
-         640   1  tag: u8
-         644   4  conn: &mut ram TcpStream
-         641   1  e: Error
-         644 216  fut0: std.http.respond_with<TcpStream>[ram,flash,flash,flash].state  (shares bytes with conn)
-                  644   1  tag: u8
-                  648   4  conn: &mut ram TcpStream
-                  646   2  status: u16
-                  652   8  ctype: &flash [u8]
-                  660   8  lines: &flash [u8]
-                  668   8  body: &flash [u8]
-                  648 212  fut0: std.http.send<TcpStream>[ram,flash,flash,flash].state  (shares bytes with conn, ctype, lines, body)
-                           648   1  tag: u8
-                           652   4  conn: &mut ram TcpStream
-                           650   2  status: u16
-                           656   8  ctype: &flash [u8]
-                           664   8  lines: &flash [u8]
-                           672   8  body: &flash [u8]
-                           680 128  h: [u8; 128]
-                           808  52  fut0: net.write.state
-                                    808   1  tag: u8
-                                    809   2  ret: Result<(), Error>
-                                    812   4  s: &mut ram TcpStream
-                                    816   8  data: &ram [u8]
-                                    824   4  done: usize
-                                    828  32  fut0: net.write_some.state
-                                             828   1  tag: u8
-                                             832   8  ret: Result<usize, Error>
-                                             840   4  s: &mut ram TcpStream
-                                             844   8  data: &ram [u8]
-                                             852   8  s0: Result<usize, Error>
-                           808  52  fut1: net.write.state  (shares bytes with fut0)
-                                    808   1  tag: u8
-                                    809   2  ret: Result<(), Error>
-                                    812   4  s: &mut ram TcpStream
-                                    816   8  data: &ram [u8]
-                                    824   4  done: usize
-                                    828  32  fut0: net.write_some.state
-                                             828   1  tag: u8
-                                             832   8  ret: Result<usize, Error>
-                                             840   4  s: &mut ram TcpStream
-                                             844   8  data: &ram [u8]
-                                             852   8  s0: Result<usize, Error>
-                           808  52  fut2: net.write.state  (shares bytes with fut0, fut1)
-                                    808   1  tag: u8
-                                    809   2  ret: Result<(), Error>
-                                    812   4  s: &mut ram TcpStream
-                                    816   8  data: &ram [u8]
-                                    824   4  done: usize
-                                    828  32  fut0: net.write_some.state
-                                             828   1  tag: u8
-                                             832   8  ret: Result<usize, Error>
-                                             840   4  s: &mut ram TcpStream
-                                             844   8  data: &ram [u8]
-                                             852   8  s0: Result<usize, Error>
-                           808  52  fut3: net.write.state  (shares bytes with fut0, fut1, fut2)
-                                    808   1  tag: u8
-                                    809   2  ret: Result<(), Error>
-                                    812   4  s: &mut ram TcpStream
-                                    816   8  data: &ram [u8]
-                                    824   4  done: usize
-                                    828  32  fut0: net.write_some.state
-                                             828   1  tag: u8
-                                             832   8  ret: Result<usize, Error>
-                                             840   4  s: &mut ram TcpStream
-                                             844   8  data: &ram [u8]
-                                             852   8  s0: Result<usize, Error>
-640 216  fut5: std.http.respond<TcpStream>[ram,flash,flash,flash].state  (shares bytes with fut0, fut2, fut3, fut4)
-         640   1  tag: u8
-         644   4  conn: &mut ram TcpStream
-         642   2  status: u16
-         648   8  ctype: &flash [u8]
-         656   8  body: &flash [u8]
-         664   8  lines: &flash [u8]
-         644 212  fut0: std.http.send<TcpStream>[ram,flash,flash,flash].state  (shares bytes with conn, ctype, body, lines)
-                  644   1  tag: u8
-                  648   4  conn: &mut ram TcpStream
-                  646   2  status: u16
-                  652   8  ctype: &flash [u8]
-                  660   8  lines: &flash [u8]
-                  668   8  body: &flash [u8]
-                  676 128  h: [u8; 128]
-                  804  52  fut0: net.write.state
-                           804   1  tag: u8
-                           805   2  ret: Result<(), Error>
-                           808   4  s: &mut ram TcpStream
-                           812   8  data: &ram [u8]
-                           820   4  done: usize
-                           824  32  fut0: net.write_some.state
-                                    824   1  tag: u8
-                                    828   8  ret: Result<usize, Error>
-                                    836   4  s: &mut ram TcpStream
-                                    840   8  data: &ram [u8]
-                                    848   8  s0: Result<usize, Error>
-                  804  52  fut1: net.write.state  (shares bytes with fut0)
-                           804   1  tag: u8
-                           805   2  ret: Result<(), Error>
-                           808   4  s: &mut ram TcpStream
-                           812   8  data: &ram [u8]
-                           820   4  done: usize
-                           824  32  fut0: net.write_some.state
-                                    824   1  tag: u8
-                                    828   8  ret: Result<usize, Error>
-                                    836   4  s: &mut ram TcpStream
-                                    840   8  data: &ram [u8]
-                                    848   8  s0: Result<usize, Error>
-                  804  52  fut2: net.write.state  (shares bytes with fut0, fut1)
-                           804   1  tag: u8
-                           805   2  ret: Result<(), Error>
-                           808   4  s: &mut ram TcpStream
-                           812   8  data: &ram [u8]
-                           820   4  done: usize
-                           824  32  fut0: net.write_some.state
-                                    824   1  tag: u8
-                                    828   8  ret: Result<usize, Error>
-                                    836   4  s: &mut ram TcpStream
-                                    840   8  data: &ram [u8]
-                                    848   8  s0: Result<usize, Error>
-                  804  52  fut3: net.write.state  (shares bytes with fut0, fut1, fut2)
-                           804   1  tag: u8
-                           805   2  ret: Result<(), Error>
-                           808   4  s: &mut ram TcpStream
-                           812   8  data: &ram [u8]
-                           820   4  done: usize
-                           824  32  fut0: net.write_some.state
-                                    824   1  tag: u8
-                                    828   8  ret: Result<usize, Error>
-                                    836   4  s: &mut ram TcpStream
-                                    840   8  data: &ram [u8]
-                                    848   8  s0: Result<usize, Error>
+  2   1  keep: bool
+  4 386  buf: [u8; ..384]
+392  40  body: Text<32>
+432 144  fut0: std.http.read_request<TcpStream, 384>.state
+         432   1  tag: u8
+         436  44  ret: Request
+         480   4  conn: &mut ram TcpStream
+         484   4  buf: &mut ram [u8; ..384]
+         488   4  have: usize
+         492   4  at: usize
+         496   4  end: usize
+         500   4  base: usize
+         504   4  scan: usize
+         508  44  h: Parsed
+         552  24  fut0: net.read.state
+                  552   1  tag: u8
+                  556   8  ret: Result<usize, Error>
+                  564   4  s: &mut ram TcpStream
+                  568   8  buf: &mut ram [u8]
+576  24  fut1: exec.full.timeout_wait.state
+         576   1  tag: u8
+         584   8  d: Duration
+         580   4  at.2: u32
+         584   8  left: u64  (shares bytes with d)
+         592   8  step: u64
+         580   4  at: u32  (shares bytes with at.2)
+432 184  fut2: std.http.respond<TcpStream>[ram,flash,ram,flash].state  (shares bytes with fut0, fut1)
+         432   1  tag: u8
+         436   4  conn: &mut ram TcpStream
+         434   2  status: u16
+         440   8  ctype: &flash [u8]
+         448   8  body: &ram [u8]
+         456   8  lines: &flash [u8]
+         436 180  fut0: std.http.send<TcpStream>[ram,flash,flash,ram].state  (shares bytes with conn, ctype, body, lines)
+                  436   1  tag: u8
+                  440   4  conn: &mut ram TcpStream
+                  438   2  status: u16
+                  444   8  ctype: &flash [u8]
+                  452   8  lines: &flash [u8]
+                  460   8  body: &ram [u8]
+                  437   1  split: bool
+                  468 128  h: [u8; 128]
+                  440  20  fut0: net.write.state  (shares bytes with conn, ctype, lines)
+                           440   1  tag: u8
+                           441   2  ret: Result<(), Error>
+                           444   4  s: &mut ram TcpStream
+                           448   8  data: &ram [u8]
+                           456   4  done: usize
+                  596  20  fut1: net.write.state
+                           596   1  tag: u8
+                           597   2  ret: Result<(), Error>
+                           600   4  s: &mut ram TcpStream
+                           604   8  data: &ram [u8]
+                           612   4  done: usize
+                  440  20  fut2: net.write.state  (shares bytes with conn, ctype, lines, fut0)
+                           440   1  tag: u8
+                           441   2  ret: Result<(), Error>
+                           444   4  s: &mut ram TcpStream
+                           448   8  data: &ram [u8]
+                           456   4  done: usize
+432 184  fut3: std.http.respond<TcpStream>[ram,flash,ram,flash].state  (shares bytes with fut0, fut1, fut2)
+         432   1  tag: u8
+         436   4  conn: &mut ram TcpStream
+         434   2  status: u16
+         440   8  ctype: &flash [u8]
+         448   8  body: &ram [u8]
+         456   8  lines: &flash [u8]
+         436 180  fut0: std.http.send<TcpStream>[ram,flash,flash,ram].state  (shares bytes with conn, ctype, body, lines)
+                  436   1  tag: u8
+                  440   4  conn: &mut ram TcpStream
+                  438   2  status: u16
+                  444   8  ctype: &flash [u8]
+                  452   8  lines: &flash [u8]
+                  460   8  body: &ram [u8]
+                  437   1  split: bool
+                  468 128  h: [u8; 128]
+                  440  20  fut0: net.write.state  (shares bytes with conn, ctype, lines)
+                           440   1  tag: u8
+                           441   2  ret: Result<(), Error>
+                           444   4  s: &mut ram TcpStream
+                           448   8  data: &ram [u8]
+                           456   4  done: usize
+                  596  20  fut1: net.write.state
+                           596   1  tag: u8
+                           597   2  ret: Result<(), Error>
+                           600   4  s: &mut ram TcpStream
+                           604   8  data: &ram [u8]
+                           612   4  done: usize
+                  440  20  fut2: net.write.state  (shares bytes with conn, ctype, lines, fut0)
+                           440   1  tag: u8
+                           441   2  ret: Result<(), Error>
+                           444   4  s: &mut ram TcpStream
+                           448   8  data: &ram [u8]
+                           456   4  done: usize
+432 188  fut4: std.http.refuse<TcpStream>.state  (shares bytes with fut0, fut1, fut2, fut3)
+         432   1  tag: u8
+         436   4  conn: &mut ram TcpStream
+         433   1  e: Error
+         436 184  fut0: std.http.respond_with<TcpStream>[ram,flash,flash,flash].state  (shares bytes with conn)
+                  436   1  tag: u8
+                  440   4  conn: &mut ram TcpStream
+                  438   2  status: u16
+                  444   8  ctype: &flash [u8]
+                  452   8  lines: &flash [u8]
+                  460   8  body: &flash [u8]
+                  440 180  fut0: std.http.send<TcpStream>[ram,flash,flash,ram].state  (shares bytes with conn, ctype, lines, body)
+                           440   1  tag: u8
+                           444   4  conn: &mut ram TcpStream
+                           442   2  status: u16
+                           448   8  ctype: &flash [u8]
+                           456   8  lines: &flash [u8]
+                           464   8  body: &ram [u8]
+                           441   1  split: bool
+                           472 128  h: [u8; 128]
+                           444  20  fut0: net.write.state  (shares bytes with conn, ctype, lines)
+                                    444   1  tag: u8
+                                    445   2  ret: Result<(), Error>
+                                    448   4  s: &mut ram TcpStream
+                                    452   8  data: &ram [u8]
+                                    460   4  done: usize
+                           600  20  fut1: net.write.state
+                                    600   1  tag: u8
+                                    601   2  ret: Result<(), Error>
+                                    604   4  s: &mut ram TcpStream
+                                    608   8  data: &ram [u8]
+                                    616   4  done: usize
+                           444  20  fut2: net.write.state  (shares bytes with conn, ctype, lines, fut0)
+                                    444   1  tag: u8
+                                    445   2  ret: Result<(), Error>
+                                    448   4  s: &mut ram TcpStream
+                                    452   8  data: &ram [u8]
+                                    460   4  done: usize
+432 184  fut5: std.http.respond<TcpStream>[ram,flash,ram,flash].state  (shares bytes with fut0, fut1, fut2, fut3, fut4)
+         432   1  tag: u8
+         436   4  conn: &mut ram TcpStream
+         434   2  status: u16
+         440   8  ctype: &flash [u8]
+         448   8  body: &ram [u8]
+         456   8  lines: &flash [u8]
+         436 180  fut0: std.http.send<TcpStream>[ram,flash,flash,ram].state  (shares bytes with conn, ctype, body, lines)
+                  436   1  tag: u8
+                  440   4  conn: &mut ram TcpStream
+                  438   2  status: u16
+                  444   8  ctype: &flash [u8]
+                  452   8  lines: &flash [u8]
+                  460   8  body: &ram [u8]
+                  437   1  split: bool
+                  468 128  h: [u8; 128]
+                  440  20  fut0: net.write.state  (shares bytes with conn, ctype, lines)
+                           440   1  tag: u8
+                           441   2  ret: Result<(), Error>
+                           444   4  s: &mut ram TcpStream
+                           448   8  data: &ram [u8]
+                           456   4  done: usize
+                  596  20  fut1: net.write.state
+                           596   1  tag: u8
+                           597   2  ret: Result<(), Error>
+                           600   4  s: &mut ram TcpStream
+                           604   8  data: &ram [u8]
+                           612   4  done: usize
+                  440  20  fut2: net.write.state  (shares bytes with conn, ctype, lines, fut0)
+                           440   1  tag: u8
+                           441   2  ret: Result<(), Error>
+                           444   4  s: &mut ram TcpStream
+                           448   8  data: &ram [u8]
+                           456   4  done: usize
 5 tasks, 4 slots, 5 of 32 wakers (the full executor), 102 bytes
 --- exit 0

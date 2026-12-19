@@ -533,6 +533,18 @@ if [ -z "$n" ] || [ -z "$b" ]; then
 	exit 2
 fi
 check_modules "$n" "$bbind"
+check_memory() {
+	first=$(sed -n 1p)
+	for metric in ram stack; do
+		limit=$(lim "${1}_$metric")
+		used=$(printf '%s\n' "$first" | awk -v m="$metric" '{for (i=1; i<NF; i++) if ($i==m) print $(i+1)}')
+		if ! awk -v n="$used" -v max="$limit" 'BEGIN {exit !(n ~ /^[0-9]+$/ && max ~ /^[0-9]+$/ && n+0 <= max+0)}'; then
+			echo "size.sh: $1 $metric ${used:-missing}, ceiling ${limit:-missing}"
+			fail=1
+		fi
+	done
+}
+check_memory c3_beacon <"$tmp/beacon"
 line=$(lim c3_beacon)
 was=$(oldmd c3_beacon 4)
 if [ -n "$line" ] && [ "$n" -gt "$line" ]; then
@@ -566,6 +578,8 @@ if [ -z "$http_gyr" ] || [ -z "$http_blob" ] || [ -z "$http_heap" ] || [ -z "$ht
 	exit 2
 fi
 check_modules "$http_gyr" "$(printf '%s\n' "$web" | awk '$1 == "gyr" && $2 == "code" { print $16 }')"
+printf '%s\n' "$web" >"$tmp/web"
+check_memory http <"$tmp/web"
 line=$(lim http)
 was=$(oldmd http 4)
 if [ -n "$line" ] && [ "$http_gyr" -gt "$line" ]; then
@@ -781,7 +795,7 @@ if [ "$update" = 1 ]; then
 		echo "and $(c3 beacon 5) of the modules that bind the blob (the blob OS layer, the controller's"
 		echo "binding and its generated \`c.esp_ble\`); the blob itself, Espressif's archives"
 		echo "and the layer's C half, is on \`gyr size\`'s \`linked C objects\` line, about"
-		echo "320 KB. The original 6144-byte target is still open."
+		echo "320 KB. The current goal is 10752 bytes. The original was 6144."
 		h() { awk -v c="$1" '$1 == "http" { print $c }' "$tmp/c3rows"; }
 		echo
 		echo "## The web-server gate"
@@ -793,12 +807,12 @@ if [ "$update" = 1 ]; then
 		echo "linked C objects), the stack's RAM at 64 connections (\`net\`), the blob's flash"
 		echo "(\`linked C objects\`: Espressif's archives and the layer's C halves) and its"
 		echo "heap (\`blob heap\`); the whole image's flash beside"
-		echo "them. The original 12288-byte target is still open and"
+		echo "them. The current goal is 53248 bytes. The original was 12288."
 		echo "\`bench/gates.txt\`'s \`http\` line holds the number, which only tightens."
 		echo
-		echo "| | program | Gyr code | line | stack's RAM | blob | blob heap | flash | measured by |"
+		echo "| | program | Gyr code | ceiling | network RAM | blob | blob heap | flash | measured by |"
 		echo "|---|---|---:|---:|---:|---:|---:|---:|---|"
-		echo "| \`http\` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | $(h 2) | 12288 (not met) | $(h 3) | $(h 4) | $(h 5) | $(h 6) | \`gyr size web.gyr\` in \`test/hw/esp32c3/web\` |"
+		echo "| \`http\` | the web server: 64 connections, / from flash, /temp the SHT40 as JSON, keep-alive, the 10 s timeout | $(h 2) | $(lim http) | $(h 3) | $(h 4) | $(h 5) | $(h 6) | \`gyr size web.gyr\` in \`test/hw/esp32c3/web\` |"
 		hr() { awk -v k="$1" -v c="$2" '$1 == k { print $c }' "$tmp/hostrows"; }
 		echo
 		echo "## The hosts"
@@ -832,6 +846,7 @@ if [ "$update" = 1 ]; then
 	} >"$md"
 	echo "size.sh: wrote $md"
 fi
+GYR="$GYR" UPDATE="$update" sh bench/net.sh || fail=1
 cat "$tmp/gaterows"
 cat "$tmp/c3rows"
 cat "$tmp/hostrows"

@@ -1,0 +1,35 @@
+static var @kept: u8 in ram = 0
+
+fn main() -> never main {
+bb0:
+  call @configure(0)
+  call @feature<u8>(1)
+  %3: &mut ram u8 = global @kept
+  store.ram %3, 2
+  br bb1
+bb1:
+  br bb1
+}
+
+fn configure(%0 enabled: bool) {
+bb0:
+  ret
+}
+
+fn feature<u8>(%0 x: u8) {
+bb0:
+  %2: &mut ram u8 = global @kept
+  store.ram %2, 1
+  ret
+}
+--- stderr
+reach: entry points: main
+reach: kept 4 functions (1 instance pending) and 2 statics
+mono: instantiated feature<u8>
+mono: 1 instance kept, 0 merged
+mono: sizes (IR instructions): feature<u8> 6
+mconst: is_reachable(unused) = false
+mconst: is_reachable(feature) = true
+mconst: is_reachable(main) = true
+mconst: folded 0 loads of constants, 0 operations, 3 branches, 2 parameters and 0 results; deleted 0 checks on constants; 0 register writes became field_rmw; dropped 0 functions and 1 static
+--- exit 0

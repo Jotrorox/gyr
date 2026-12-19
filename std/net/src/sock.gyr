@@ -300,7 +300,13 @@ pub async fn write_some(s: &mut TcpStream, data: &[u8]) -> Result<usize, Error> 
 pub async fn write(s: &mut TcpStream, data: &[u8]) -> Result<(), Error> {
     var done: usize = 0
     while done < data.len() {
-        done += (await s.write_some(&data[done..]))?
+        let t = mem.tcb(s.i as usize)
+        t.txw = t.txw | event.me()
+        match try_write(s, &data[done..]) {
+            Ok(n) => { done += n }
+            Err(Error.Again) => await event.pending(),
+            Err(e) => return Err(e),
+        }
     }
     Ok(())
 }

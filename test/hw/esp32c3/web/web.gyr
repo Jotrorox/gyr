@@ -31,18 +31,26 @@ struct Sample {
 static latest: Watch<Sample> = Watch.new()
 
 // ---- serve: the same lines in web/web.gyr and test/http/gate/net.gyr (http.sh checks)
+// At most 29 bytes including a five-digit sequence and -128.000.
+fn json(s: Sample) -> fmt.Text<32> {
+    fmt.text(n = 32, "{{\"seq\": {}, \"c\": {}}}", s.seq, s.temp)
+}
+
 #[pool(dynamic, stack = conns)]
 async fn serve(var conn: net.TcpStream) {
     var buf: [u8; ..384] = []
     while let Ok(req) = await with_timeout(10.s(), http.read_request(&mut conn, &mut buf)) {
+        let keep = req.keep_alive
         match (req.method, req.path) {
             (Get, "/") => await http.respond(&mut conn, 200, "text/html", &PAGE),
-            (Get, "/temp") => await http.respond_fmt(&mut conn, 200, "application/json",
-                "{{\"seq\": {}, \"c\": {}}}", latest.get().seq, latest.get().temp),
+            (Get, "/temp") => {
+                let body = json(latest.get())
+                await http.respond(&mut conn, 200, "application/json", body.bytes())
+            }
             (Invalid, _) => await http.refuse(&mut conn, req.error),
             _ => await http.respond(&mut conn, 404, "text/plain", "not found"),
         }
-        if !req.keep_alive {
+        if !keep {
             break
         }
     }

@@ -1,0 +1,8 @@
+// gyr: ir --after reach --verify
+// A query has a target but no call edge. The referenced function can
+// disappear before the optimizer resolves the boolean.
+fn optional() {}
+fn main() -> never {
+    if is_reachable(optional) { loop {} }
+    loop {}
+}

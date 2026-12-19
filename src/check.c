@@ -348,7 +348,8 @@ static struct type *named_type(struct tc *c, struct node *x)
 	case DK_BUILTIN: {
 		const char *s = d->name;
 		if (!strcmp(s, "Some") || !strcmp(s, "None") || !strcmp(s, "Ok") || !strcmp(s, "Err") ||
-		    !strcmp(s, "core") || !strcmp(s, "io") || !strcmp(s, "assert"))
+		    !strcmp(s, "core") || !strcmp(s, "io") || !strcmp(s, "assert") ||
+		    !strcmp(s, "is_reachable"))
 			return NULL;
 		return t_type;
 	}
@@ -391,6 +392,10 @@ static struct type *ident(struct tc *c, struct node *x, struct type *want)
 		}
 		if (!strcmp(d->name, "core") || !strcmp(d->name, "io"))
 			return t_error;
+		if (!strcmp(d->name, "is_reachable")) {
+			error_at(x->sp, "is_reachable needs a function name, as in is_reachable(start)");
+			return t_error;
+		}
 		if (!strcmp(d->name, "assert")) {
 			error_at(x->sp, "'assert' is called with the condition, as in assert(x == 1)");
 			return t_error;
@@ -4571,6 +4576,19 @@ static struct type *call(struct tc *c, struct node *x, struct type *want)
 	if (cd && cd->kind == DK_BUILTIN &&
 	    (!strcmp(cd->name, "Some") || !strcmp(cd->name, "Ok") || !strcmp(cd->name, "Err")))
 		return constructor(c, x, cd->name, want);
+
+	/* A declaration query, never a call or a function pointer. */
+	if (cd && cd->kind == DK_BUILTIN && !strcmp(cd->name, "is_reachable")) {
+		struct node *arg = x->n == 1 ? x->list[0] : NULL;
+		struct decl *d = arg && (arg->kind == N_IDENT || arg->kind == N_MEMBER) ? arg->decl : NULL;
+		while (d && d->kind == DK_IMPORT)
+			d = d->target;
+		if (!d || d->kind != DK_FN || x->b)
+			error_at(x->sp, "is_reachable expects one function name");
+		else
+			arg->ty = t_type;
+		return t_bool;
+	}
 
 	/* assert(c): c is a bool; a false one traps (docs/tools.md §2.3). */
 	if (cd && cd->kind == DK_BUILTIN && !strcmp(cd->name, "assert")) {

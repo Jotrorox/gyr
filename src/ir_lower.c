@@ -137,7 +137,7 @@ struct frame {
 };
 
 struct glob {
-	struct decl *d;
+	const void *key;   /* a declaration or a string literal node */
 	struct ir_static *s;
 };
 
@@ -677,6 +677,7 @@ static uint32_t temp(struct lower *L, struct type *t, const char *name, span sp)
 	struct ir_insn in = mk(IR_ADDR, sp);
 	in.dst = new_reg(L, ref_to(L, t, IRS_RAM, 1), NULL);
 	in.k = s;
+	in.aux = name == NULL;   /* a new temporary on every evaluation */
 	emit(L, &in);
 	return in.dst;
 }
@@ -1008,18 +1009,18 @@ static struct ir_func *instance(struct lower *L, struct decl *fd, struct type **
 
 /* ---- 5. statics and constants -------------------------------------------- */
 
-static struct ir_static *find_glob(struct lower *L, struct decl *d)
+static struct ir_static *find_glob(struct lower *L, const void *key)
 {
 	for (uint32_t i = 0; i < L->ngl; i++)
-		if (L->gl[i].d == d)
+		if (L->gl[i].key == key)
 			return L->gl[i].s;
 	return NULL;
 }
 
-static void add_glob(struct lower *L, struct decl *d, struct ir_static *s)
+static void add_glob(struct lower *L, const void *key, struct ir_static *s)
 {
 	L->gl = grow(&L->ir->a, L->gl, L->ngl, &L->capgl, sizeof *L->gl);
-	L->gl[L->ngl].d = d;
+	L->gl[L->ngl].key = key;
 	L->gl[L->ngl].s = s;
 	L->ngl++;
 }
@@ -1130,14 +1131,22 @@ static struct cval *text_cval(struct lower *L, struct node *x, uint32_t *len)
 	return v;
 }
 
-/* A string literal as a flash static. */
+/* A literal has one backing static across all instantiations of its
+ * source node. Distinct globals would prevent otherwise identical
+ * instances from merging, including their nested async machines. */
 static struct ir_static *string_static(struct lower *L, struct node *x, uint32_t *len)
 {
+	struct ir_static *old = find_glob(L, x);
+	if (old) {
+		*len = old->init->u.agg.n;
+		return old;
+	}
 	struct cval *v = text_cval(L, x, len);
 	struct ir_static *s = ir_static_new(L->ir, aprintf(L, "str.%u", L->ir->nstrings++),
 					    v->ty, IRS_FLASH);
 	s->init = v;
 	s->sp = x->sp;
+	add_glob(L, x, s);
 	return s;
 }
 
@@ -7720,6 +7729,24 @@ static struct val call(struct lower *L, struct node *x, struct dest *d, int mode
 	if (x->n > IR_MAX_ARGS) {
 		error_at(sp, "a call with more than IR_MAX_ARGS (%d) arguments", IR_MAX_ARGS);
 		stop(L);
+	}
+	if (is_builtin(callee, "is_reachable")) {
+		struct ir_program *ir = L->ir;
+		struct decl *target = real(x->list[0]->decl);
+		uint32_t k = 0;
+		while (k < ir->nqueries && ir->queries[k] != target)
+			k++;
+		if (k == ir->nqueries) {
+			ir->queries = grow(&ir->a, ir->queries, k, &ir->capqueries, sizeof *ir->queries);
+			ir->queries[ir->nqueries++] = target;
+		}
+		struct ir_insn in = mk(IR_INTRINSIC, sp);
+		in.aux = IRI_REACHABLE;
+		in.k = k;
+		in.name = target->name;
+		in.dst = new_reg(L, t_bool, NULL);
+		emit(L, &in);
+		return deliver(L, vreg(in.dst, t_bool), d, sp);
 	}
 	if (cd && cd->kind == DK_BUILTIN && !strcmp(cd->name, "assert") && x->n == 1) {
 		/* assert(c): a false c traps with reason assert at the call

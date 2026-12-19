@@ -1,4 +1,4 @@
-task main: 400 bytes x 1 slot = 400 bytes (@main.slots, poll main.poll)
+task main: 384 bytes x 1 slot = 384 bytes (@main.slots, poll main.poll)
   0   1  tag: u8
   8   8  cpu: u64
   4   4  at: u32
@@ -11,129 +11,121 @@ task main: 400 bytes x 1 slot = 400 bytes (@main.slots, poll main.poll)
 216  24  w: Writer
 240  16  ts.10: Timespec
 256  16  ts: Timespec
-272  96  fut0: os.socket.accept.state
+272  88  fut0: os.socket.accept.state
          272   1  tag: u8
          276   8  ret: Result<TcpStream, Errno>
          288   8  l: &mut ram TcpListener
-         296   8  s0: Result<Fd, Errno>
-         304  64  fut0: os.wake.accept.state
-                  304   1  tag: u8
-                  308   8  ret: Result<Fd, Errno>
-                  320   8  fd: &ram Fd
-                  320  48  fut0: os.wake.io.state  (shares bytes with fd)
-                           320   1  tag: u8
-                           324   4  ret: i32
-                           328  40  c: Io
-                           328   8  o.ud: u64  (shares bytes with c)
-                           324   4  o.fd: i32  (shares bytes with ret)
-                           321   1  o.kind: u8
-272  88  fut1: os.socket.tcp.read.state  (shares bytes with fut0)
+         296  64  fut0: os.wake.accept.state
+                  296   1  tag: u8
+                  300   8  ret: Result<Fd, Errno>
+                  312   8  fd: &ram Fd
+                  312  48  fut0: os.wake.io.state  (shares bytes with fd)
+                           312   1  tag: u8
+                           316   4  ret: i32
+                           320  40  c: Io
+                           320   8  o.ud: u64  (shares bytes with c)
+                           316   4  o.fd: i32  (shares bytes with ret)
+                           313   1  o.kind: u8
+272  72  fut1: os.socket.tcp.read.state  (shares bytes with fut0)
          272   1  tag: u8
          280  16  ret: Result<usize, Error>
          296   8  s: &mut ram TcpStream
          304  16  buf: &mut ram [u8]
-         320  16  s0: Result<usize, Errno>
-         336  24  fut0: os.wake.ready.state
-                  336   1  tag: u8
-                  340   8  ret: Result<(), Errno>
-                  352   8  fd: &ram Fd
-                  337   1  interest: Interest
-                  352   8  o.ud: u64  (shares bytes with fd)
-                  348   4  o.fd: i32
-                  337   1  o.kind: u8  (shares bytes with interest)
-272 128  fut3: os.socket.tcp.write.state  (shares bytes with fut0, fut1)
+         320  24  fut0: os.wake.ready.state
+                  320   1  tag: u8
+                  324   8  ret: Result<(), Errno>
+                  336   8  fd: &ram Fd
+                  321   1  interest: Interest
+                  336   8  o.ud: u64  (shares bytes with fd)
+                  332   4  o.fd: i32
+                  321   1  o.kind: u8  (shares bytes with interest)
+272 112  fut3: os.socket.tcp.write.state  (shares bytes with fut0, fut1)
          272   1  tag: u8
          273   2  ret: Result<(), Error>
          280   8  s: &mut ram TcpStream
          288  16  data: &ram [u8]
          304   8  at: usize
-         312  16  s1: Result<usize, Errno>
-         328  72  fut0: os.wake.send.state
-                  328   1  tag: u8
-                  336  16  ret: Result<usize, Errno>
-                  352   8  fd: &ram Fd
-                  360  16  data: &ram [u8]
-                  352  48  fut0: os.wake.io.state  (shares bytes with fd, data)
-                           352   1  tag: u8
-                           356   4  ret: i32
-                           360  40  c: Io
-                           360   8  o.ud: u64  (shares bytes with c)
-                           356   4  o.fd: i32  (shares bytes with ret)
-                           353   1  o.kind: u8
-         328  24  fut1: os.wake.ready.state  (shares bytes with fut0)
-                  328   1  tag: u8
-                  332   8  ret: Result<(), Errno>
-                  344   8  fd: &ram Fd
-                  329   1  interest: Interest
-                  344   8  o.ud: u64  (shares bytes with fd)
-                  340   4  o.fd: i32
-                  329   1  o.kind: u8  (shares bytes with interest)
-task server: 120 bytes x 1 slot = 120 bytes (@server.slots, poll server.poll)
+         312  72  fut0: os.wake.send.state
+                  312   1  tag: u8
+                  320  16  ret: Result<usize, Errno>
+                  336   8  fd: &ram Fd
+                  344  16  data: &ram [u8]
+                  336  48  fut0: os.wake.io.state  (shares bytes with fd, data)
+                           336   1  tag: u8
+                           340   4  ret: i32
+                           344  40  c: Io
+                           344   8  o.ud: u64  (shares bytes with c)
+                           340   4  o.fd: i32  (shares bytes with ret)
+                           337   1  o.kind: u8
+         312  24  fut1: os.wake.ready.state  (shares bytes with fut0)
+                  312   1  tag: u8
+                  316   8  ret: Result<(), Errno>
+                  328   8  fd: &ram Fd
+                  313   1  interest: Interest
+                  328   8  o.ud: u64  (shares bytes with fd)
+                  324   4  o.fd: i32
+                  313   1  o.kind: u8  (shares bytes with interest)
+task server: 104 bytes x 1 slot = 104 bytes (@server.slots, poll server.poll)
   0   1  tag: u8
   4   4  listener: TcpListener
   8   4  l: TcpListener
- 12   4  s2: TcpStream
- 16   8  s4: Result<u32, Errno>
- 24  96  fut0: os.socket.accept.state
-          24   1  tag: u8
-          28   8  ret: Result<TcpStream, Errno>
-          40   8  l: &mut ram TcpListener
-          48   8  s0: Result<Fd, Errno>
-          56  64  fut0: os.wake.accept.state
-                   56   1  tag: u8
-                   60   8  ret: Result<Fd, Errno>
-                   72   8  fd: &ram Fd
-                   72  48  fut0: os.wake.io.state  (shares bytes with fd)
-                            72   1  tag: u8
-                            76   4  ret: i32
-                            80  40  c: Io
-                            80   8  o.ud: u64  (shares bytes with c)
-                            76   4  o.fd: i32  (shares bytes with ret)
-                            73   1  o.kind: u8
-task serve: 200 bytes, up to 11796 instances of 200 bytes in data stack 0 (#[pool(dynamic)], waker 2, poll serve.poll)
+ 16  88  fut0: os.socket.accept.state
+          16   1  tag: u8
+          20   8  ret: Result<TcpStream, Errno>
+          32   8  l: &mut ram TcpListener
+          40  64  fut0: os.wake.accept.state
+                   40   1  tag: u8
+                   44   8  ret: Result<Fd, Errno>
+                   56   8  fd: &ram Fd
+                   56  48  fut0: os.wake.io.state  (shares bytes with fd)
+                            56   1  tag: u8
+                            60   4  ret: i32
+                            64  40  c: Io
+                            64   8  o.ud: u64  (shares bytes with c)
+                            60   4  o.fd: i32  (shares bytes with ret)
+                            57   1  o.kind: u8
+task serve: 184 bytes, up to 12822 instances of 184 bytes in data stack 0 (#[pool(dynamic)], waker 2, poll serve.poll)
   0   1  tag: u8
   4   4  c: TcpStream
   8  64  b: [u8; 64]
- 72  88  fut0: os.socket.tcp.read.state
+ 72  72  fut0: os.socket.tcp.read.state
           72   1  tag: u8
           80  16  ret: Result<usize, Error>
           96   8  s: &mut ram TcpStream
          104  16  buf: &mut ram [u8]
-         120  16  s0: Result<usize, Errno>
-         136  24  fut0: os.wake.ready.state
-                  136   1  tag: u8
-                  140   8  ret: Result<(), Errno>
-                  152   8  fd: &ram Fd
-                  137   1  interest: Interest
-                  152   8  o.ud: u64  (shares bytes with fd)
-                  148   4  o.fd: i32
-                  137   1  o.kind: u8  (shares bytes with interest)
- 72 128  fut1: os.socket.tcp.write.state  (shares bytes with fut0)
+         120  24  fut0: os.wake.ready.state
+                  120   1  tag: u8
+                  124   8  ret: Result<(), Errno>
+                  136   8  fd: &ram Fd
+                  121   1  interest: Interest
+                  136   8  o.ud: u64  (shares bytes with fd)
+                  132   4  o.fd: i32
+                  121   1  o.kind: u8  (shares bytes with interest)
+ 72 112  fut1: os.socket.tcp.write.state  (shares bytes with fut0)
           72   1  tag: u8
           73   2  ret: Result<(), Error>
           80   8  s: &mut ram TcpStream
           88  16  data: &ram [u8]
          104   8  at: usize
-         112  16  s1: Result<usize, Errno>
-         128  72  fut0: os.wake.send.state
-                  128   1  tag: u8
-                  136  16  ret: Result<usize, Errno>
-                  152   8  fd: &ram Fd
-                  160  16  data: &ram [u8]
-                  152  48  fut0: os.wake.io.state  (shares bytes with fd, data)
-                           152   1  tag: u8
-                           156   4  ret: i32
-                           160  40  c: Io
-                           160   8  o.ud: u64  (shares bytes with c)
-                           156   4  o.fd: i32  (shares bytes with ret)
-                           153   1  o.kind: u8
-         128  24  fut1: os.wake.ready.state  (shares bytes with fut0)
-                  128   1  tag: u8
-                  132   8  ret: Result<(), Errno>
-                  144   8  fd: &ram Fd
-                  129   1  interest: Interest
-                  144   8  o.ud: u64  (shares bytes with fd)
-                  140   4  o.fd: i32
-                  129   1  o.kind: u8  (shares bytes with interest)
-3 tasks, 2 slots, 3 of 32 wakers (the full executor), 520 bytes
+         112  72  fut0: os.wake.send.state
+                  112   1  tag: u8
+                  120  16  ret: Result<usize, Errno>
+                  136   8  fd: &ram Fd
+                  144  16  data: &ram [u8]
+                  136  48  fut0: os.wake.io.state  (shares bytes with fd, data)
+                           136   1  tag: u8
+                           140   4  ret: i32
+                           144  40  c: Io
+                           144   8  o.ud: u64  (shares bytes with c)
+                           140   4  o.fd: i32  (shares bytes with ret)
+                           137   1  o.kind: u8
+         112  24  fut1: os.wake.ready.state  (shares bytes with fut0)
+                  112   1  tag: u8
+                  116   8  ret: Result<(), Errno>
+                  128   8  fd: &ram Fd
+                  113   1  interest: Interest
+                  128   8  o.ud: u64  (shares bytes with fd)
+                  124   4  o.fd: i32
+                  113   1  o.kind: u8  (shares bytes with interest)
+3 tasks, 2 slots, 3 of 32 wakers (the full executor), 488 bytes
 --- exit 0

@@ -6,6 +6,14 @@ use net
 fn main() -> never {
     net.init([0x02, 0, 0, 0, 0, 0x01])
     net.set_addr(net.ip(10, 0, 0, 2), net.ip(255, 255, 255, 0), 0)
+    var l = net.listen(7, 4).unwrap()
+    if let Some(conn) = l.try_accept() {
+        var s = conn
+        var b: [u8; 1] = [0; 1]
+        let _ = s.try_read(&mut b)
+        let _ = s.try_write(&b)
+        s.close()
+    }
     var frame: [u8; ..1514] = []
     var out: [u8; ..1514] = []
     let _ = net.input(&frame, 0, &mut out)

@@ -895,6 +895,7 @@ static void find_slots(struct ctx *C, struct mach *M, uint8_t *in_state)
 	}
 	/* Per block: touched (any access), gen (read before written whole)
 	 * and kill (written whole); escapes go straight in. */
+	uint64_t *fresh = arena_alloc(&C->a, (size_t)nb * sw * sizeof *fresh);
 	uint64_t *acc = arena_alloc(&C->a, (size_t)nb * sw * sizeof *acc);
 	uint64_t *gen = arena_alloc(&C->a, (size_t)nb * sw * sizeof *gen);
 	uint64_t *kill = arena_alloc(&C->a, (size_t)nb * sw * sizeof *kill);
@@ -903,6 +904,16 @@ static void find_slots(struct ctx *C, struct mach *M, uint8_t *in_state)
 		uint64_t *kb = kill + (size_t)b * sw;
 		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
 			const struct ir_insn *in = &f->blocks[b].ins[i];
+			/* A fresh expression temporary (unlike a new address of a
+			 * local) cannot carry bytes from a previous loop iteration.
+			 * Its result may be assembled field by field after a select.
+			 * Discard earlier touches as well as incoming liveness. An
+			 * escaped address or owned value still forces the slot. */
+			if (in->op == IR_ADDR && in->aux) {
+				setbit(fresh + (size_t)b * sw, in->k);
+				ab[in->k / 64] &= ~(UINT64_C(1) << (in->k % 64));
+				setbit(kb, in->k);
+			}
 			uint32_t kk, ks = kills(M, in, &kk);
 			for (uint32_t k = 0; k <= in->n; k++) {
 				uint32_t r = k < in->n ? (in->a[k].kind == IRO_REG ? in->a[k].reg : IR_NONE)
@@ -934,7 +945,7 @@ static void find_slots(struct ctx *C, struct mach *M, uint8_t *in_state)
 	uint64_t *cur = arena_alloc(&C->a, sw * sizeof *cur);
 	for (int changed = 1; changed;) {
 		changed = 0;
-		for (uint32_t b = 0; b < nb; b++) {  /* forward: out = in | acc */
+		for (uint32_t b = 0; b < nb; b++) {  /* forward: out = (in & ~fresh) | acc */
 			uint64_t *o = bo + (size_t)b * sw;
 			for (uint32_t w = 0; w < sw; w++)
 				if ((o[w] | acc[(size_t)b * sw + w]) != o[w]) {
@@ -944,9 +955,10 @@ static void find_slots(struct ctx *C, struct mach *M, uint8_t *in_state)
 			const struct ir_insn *t = &f->blocks[b].ins[f->blocks[b].n - 1];
 			for (uint32_t k = 0; k < t->nsucc; k++) {
 				uint64_t *so = bo + (size_t)t->succ[k] * sw;
+				const uint64_t *reset = fresh + (size_t)t->succ[k] * sw;
 				for (uint32_t w = 0; w < sw; w++)
-					if (o[w] & ~so[w]) {
-						so[w] |= o[w];
+					if (o[w] & ~reset[w] & ~so[w]) {
+						so[w] |= o[w] & ~reset[w];
 						changed = 1;
 					}
 			}

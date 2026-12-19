@@ -1,0 +1,242 @@
+// Adapted from libjxl's enc_ac_strategy.cc. Search the aligned
+// partitions of each 64x64 region from smaller transforms to larger
+// ones, comparing a square with both pairs of rectangular children.
+// Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+use img.jxl.transform
+use std.math.scalar
+
+const COST: [f32; 21] = [
+    1.0, 1.30344281, 1.1875, 1.35, 1.34, 1.48, 1.21, 1.21, 2.26139, 2.26139, 1.49, 1.49,
+    1.07414547, 1.07414547, 1.02224362, 1.02224362, 1.02224362, 1.02224362, 2.25, 2.25, 2.25,
+]
+
+// Test rate against perceptual error. The inverse of the quantization
+// residual reconstructs the spatial error, whose eighth norm penalizes
+// ringing even when mean error over the whole rectangle is low.
+fn estimate(cache: &mut BlockCache, t: &Tile, q: &Quant, field: &[i32], pitch: usize, x: usize, y: usize, kind: usize, best: f32) -> f32 {
+    let base = prepare_strategy(cache, q, kind)
+    let (w, h) = transform.dims(kind)
+    let n = w * h
+    let area = n / 64
+    let quant = estimate_quant(field, pitch, y * pitch + x, w / 8, h / 8)
+    var entropy: f32 = 0.0
+    var loss: f32 = 0.0
+    let weight: [f32; 3] = [8.2, 1.0, 1.03]
+    let offset: [f32; 3] = [12.0, 0.0, 4.0]
+    var bias = COST[kind]
+    if (kind == 1 || kind == 2) && cache.distance < 5.0 {
+        let amount = 1.0 - 0.2 * cache.distance
+        bias -= 0.4 * amount * amount
+    } else if area == 1 && kind != 0 && cache.distance > 4.0 {
+        bias += 0.5 * (8.0 / (cache.distance - 4.0)).max(1.0)
+    }
+    let factor: f32 = if area == 1 { 1.0 - 0.4 / (cache.distance + 1.4) } else { 1.0 }
+    let penalty: f32 = if area > 1 { 1.0 + (area as f32 / 8.0).min(3.0) } else { 1.0 }
+    let tile = ((y - t.y) * t.w + x - t.x) * 192
+    // Estimate luma first. Its larger energy often rules out a shape
+    // before either chroma transform is needed. Apply X's penalty
+    // before adding Y to preserve the original score exactly.
+    let channels: [usize; 3] = [1, 0, 2]
+    for c in channels {
+        if area == 1 {
+            let at = tile + 64 * c
+            transform.forward_ac(kind, &t.planes[at..at + 64], &mut cache.coeff)
+        } else {
+            block_plane(t, x, y, c, w, h, &mut cache.input)
+            transform.forward_ac(kind, &cache.input, &mut cache.coeff)
+        }
+        var nonzero: u32 = 0
+        var energy: f32 = 0.0
+        let scale = 3 * base + c * n
+        // Quantize contiguous lanes, then read the magnitudes in scan
+        // order for reproducible energy sums. Search can borrow yhat
+        // until the actual encoding pass writes its luma residuals.
+        let zero = Cone.splat(0.0)
+        for i in (0..n).step_by(4) {
+            let gain = Cone.load(&cache.scales, scale + i) * quant
+            let v = Cone.load(&cache.coeff, i) * gain
+            let mag = v.max(zero - v)
+            // The interval [2^23, 2^24) has unit spacing in f32.
+            // Correct ties rounded down to match round() away from zero.
+            // At or above 2^23 the magnitude is already integral.
+            let nearest = (mag + 8388608.0) - 8388608.0
+            let corrected = ((mag - nearest) == 0.5).select(nearest + 1.0, nearest)
+            let rounded = (mag >= 8388608.0).select(mag, corrected)
+            rounded.store(&mut cache.input, i)
+            let r = (v < 0.0).select(zero - rounded, rounded)
+            ((v - r) / gain).store(&mut cache.coeff, i)
+        }
+        for j in base + area..base + n {
+            let r = cache.input[cache.order[j]]
+            if r != 0.0 { nonzero += 1; energy += r.sqrt() }
+        }
+        let bits = 33 - nonzero.leading_zeros() as u32
+        let cost = cache.delta * energy + cache.zeros * (bits + 32 - (bits + 16).leading_zeros() as u32) as f32
+        entropy += if c == 0 { cost * penalty } else { cost }
+        // Even a zero channel costs six units (one count bit plus five
+        // for its context). All remaining energy and error contributions
+        // are nonnegative. Preserve the final score's order of operations
+        // so rounding cannot cause a winning candidate to be discarded.
+        var lower = entropy
+        if c == 1 { lower += cache.zeros * 6.0 * penalty }
+        if c < 2 { lower += cache.zeros * 6.0 }
+        let partial = lower * bias + cache.loss * (loss / n as f32).sqrt().sqrt().sqrt() * n as f32
+        if partial * factor >= best { return best }
+        for i in 0..area { cache.coeff[cache.order[base + i]] = 0.0 }
+        transform.inverse_ac(kind, &mut cache.coeff, &mut cache.input, w)
+        let offset_mask = Cone.splat(offset[c])
+        var sum = Cone.splat(0.0)
+        let pitch = t.w * 8
+        for j in 0..h {
+            let at = ((y - t.y) * 8 + j) * pitch + (x - t.x) * 8
+            for i in (0..w).step_by(4) {
+                let mul = (Cone.load(&t.mask, at + i) + offset_mask) * weight[c]
+                var v = Cone.load(&cache.input, w * j + i) * mul
+                v = v * v
+                v = v * v
+                sum += v * v
+            }
+        }
+        let error = sum.lane(0) + sum.lane(1) + sum.lane(2) + sum.lane(3)
+        loss += if c == 0 { error * penalty } else { error }
+        if c < 2 {
+            let bound = lower * bias + cache.loss * (loss / n as f32).sqrt().sqrt().sqrt() * n as f32
+            if bound * factor >= best { return best }
+        }
+    }
+    (entropy * bias + cache.loss * (loss / n as f32).sqrt().sqrt().sqrt() * n as f32) * factor
+}
+
+fn cover(map: &mut [u8], pitch: usize, x: usize, y: usize, kind: usize) {
+    let (w, h) = transform.dims(kind)
+    for j in 0..h / 8 {
+        for i in 0..w / 8 { map[(y + j) * pitch + x + i] = 27 }
+    }
+    map[y * pitch + x] = kind as u8
+}
+
+fn choose_blocks(cache: &mut BlockCache, t: &Tile, q: &Quant, field: &[i32], map: &mut [u8], pitch: usize, height: usize, gx: usize, gy: usize) {
+    let cols = (pitch - gx).min(32)
+    let rows = (height - gy).min(32)
+    var cost: [f32; 1024] = [0.0; 1024]
+    let small: [usize; 10] = [0, 3, 2, 12, 13, 1, 14, 15, 16, 17]
+    for y in 0..rows {
+        for x in 0..cols {
+            var best: f32 = 1000000000000.0
+            for kind in small {
+                let score = estimate(cache, t, q, field, pitch, gx + x, gy + y, kind, best)
+                if score < best {
+                    best = score
+                    map[(gy + y) * pitch + gx + x] = kind as u8
+                }
+            }
+            cost[32 * y + x] = best
+        }
+    }
+    let square: [usize; 3] = [4, 5, 18]
+    let tall: [usize; 3] = [6, 10, 19]
+    for level in 0..3 {
+        let half: usize = 1 << level
+        let step = 2 * half
+        for y in (0..rows).step_by(step) {
+            for x in (0..cols).step_by(step) {
+                let pos = 32 * y + x
+                let mx = (cols - x).min(step)
+                let my = (rows - y).min(step)
+                if mx < half || my < half || (mx < step && my < step) { continue }
+                let tx = gx + x
+                let ty = gy + y
+                var sums: [f32; 4] = [0.0; 4]
+                for j in 0..my {
+                    for i in 0..mx { sums[2 * (j / half) + i / half] += cost[pos + 32 * j + i] }
+                }
+                var totals: [f32; 2] = [0.0; 2]
+                var take: [bool; 4] = [false; 4]
+                for axis in 0..2 {
+                    let kind = tall[level] + axis
+                    let (dx, dy) = transform.dims(kind)
+                    for k in 0..2 {
+                        let ix = k * (1 - axis)
+                        let iy = k * axis
+                        var score = if axis == 0 { sums[k] + sums[k + 2] } else { sums[2 * k] + sums[2 * k + 1] }
+                        if ix * half + dx / 8 <= mx && iy * half + dy / 8 <= my {
+                            let rate = estimate(cache, t, q, field, pitch, tx + ix * half, ty + iy * half, kind, score)
+                            if rate < score { take[axis * 2 + k] = true; score = rate }
+                        }
+                        totals[axis] += score
+                    }
+                }
+                let axis: usize = if totals[0] < totals[1] { 0 } else { 1 }
+                var winner = totals[axis]
+                var whole = false
+                if mx == step && my == step {
+                    let score = estimate(cache, t, q, field, pitch, tx, ty, square[level], winner)
+                    if score < winner { whole = true; winner = score }
+                }
+                if whole { cover(map, pitch, tx, ty, square[level]) } else {
+                    for k in 0..2 {
+                        if take[2 * axis + k] { cover(map, pitch, tx + k * half * (1 - axis), ty + k * half * axis, tall[level] + axis) }
+                    }
+                }
+                for j in 0..my { for i in 0..mx { cost[pos + 32 * j + i] = 0.0 } }
+                cost[pos] = winner
+            }
+        }
+    }
+}
+
+// Blur1x1Masking from enc_adaptive_quantization.cc. The scalar field
+// has already consumed the pooled mask, so recycle that storage for
+// per-pixel masking before inverse Gaborish overwrites the luma plane.
+fn prepare_mask(t: &mut Tile) {
+    let width = t.w * 8
+    let height = t.h * 8
+    let pitch = width + 4
+    t.mask.clear()
+    for y in 0..height {
+        let row = y * width
+        let up = (y.max(1) - 1) * width
+        let down = (y + 1).min(height - 1) * width
+        let i = y * pitch
+        t.mask.push(0.0)
+        t.mask.push(0.0)
+        for x in 0..width {
+            let v = t.luma[row + x]
+            let a = t.luma[row + x.max(1) - 1] + t.luma[row + (x + 1).min(width - 1)]
+            let avg = (a + t.luma[up + x] + t.luma[down + x]) * 0.25
+            let diff = (v - avg).abs() / derivative(v + 0.019)
+            t.mask.push(1.0 / (0.01 + scalar.log(1.0 + diff)))
+        }
+        t.mask[i] = t.mask[i + 3]
+        t.mask[i + 1] = t.mask[i + 2]
+        let right = t.mask[i + width + 1]
+        let last = t.mask[i + width]
+        t.mask.push(right)
+        t.mask.push(last)
+    }
+    let a: f32 = 0.364911248
+    let b: f32 = 0.05
+    let d: f32 = 0.1688888021
+    let e: f32 = 0.221069183
+    let f: f32 = 0.306563504
+    let scale = 1.0 / (1.0 + 4.0 * (a + b + d + e * 2.0 + f))
+    for y in 0..height {
+        let north = (y.max(1) - 1) * pitch + 2
+        let south = (y + 1).min(height - 1) * pitch + 2
+        let top = (if y < 2 { 1 - y } else { y - 2 }) * pitch + 2
+        let bottom = (if y + 2 >= height { 2 * height - y - 3 } else { y + 2 }) * pitch + 2
+        let src = &t.mask
+        for x in (0..width).step_by(4) {
+            let i = y * pitch + x + 2
+            let side = pair(src, i, 1) + Cone.load(src, north + x) + Cone.load(src, south + x)
+            let far = pair(src, i, 2) + Cone.load(src, top + x) + Cone.load(src, bottom + x)
+            let corner = pair(src, north + x, 1) + pair(src, south + x, 1)
+            let outer = pair(src, top + x, 2) + pair(src, bottom + x, 2)
+            let knight = pair(src, top + x, 1) + pair(src, bottom + x, 1) + pair(src, north + x, 2) + pair(src, south + x, 2)
+            let v = Cone.load(src, i) + side * a + corner * b + far * d + knight * e + outer * f
+            (v * scale).store(&mut t.luma, y * width + x)
+        }
+    }
+    t.mask.clear()
+    t.mask.extend(&t.luma)
+}

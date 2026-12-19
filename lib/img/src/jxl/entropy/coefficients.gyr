@@ -1,0 +1,130 @@
+// JPEG XL AC coefficient streams, based on libjxl dec_group and
+// ac_context. Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+use img.common.Error
+use img.jxl.bits
+use img.jxl.bits.{Reader, unpack}
+
+const FREQUENCY: [usize; 64] = [
+    0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+    15, 15, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 22, 22,
+    23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 25, 26, 26, 26, 26,
+    27, 27, 27, 27, 28, 28, 28, 28, 29, 29, 29, 29, 30, 30, 30, 30,
+]
+
+const NONZERO: [usize; 64] = [
+    0, 0, 31, 62, 62, 93, 93, 93, 93, 123, 123, 123, 123, 152, 152, 152,
+    152, 152, 152, 152, 152, 180, 180, 180, 180, 180, 180, 180, 180, 180, 180, 180,
+    180, 206, 206, 206, 206, 206, 206, 206, 206, 206, 206, 206, 206, 206, 206, 206,
+    206, 206, 206, 206, 206, 206, 206, 206, 206, 206, 206, 206, 206, 206, 206, 206,
+]
+
+// Shared by VarDCT symbol coding in both directions. Both inputs
+// are normalized to a single 8x8 block, with the DC positions skipped.
+pub fn density_context(remaining: usize, position: usize) -> usize {
+    NONZERO[remaining] + FREQUENCY[position]
+}
+
+pub fn coefficients(r: &mut Reader, e: &mut Decoder, offset: usize, order: &[usize], covered: usize, shift: u32, nonzero: usize, out: &mut [i32], pairs: &mut [u64], sparse: bool) -> Result<(), Error> {
+    let size = order.len()
+    var left = nonzero
+    var prev: usize = if left > size / 16 { 0 } else { 1 }
+    if offset + 458 > e.map.len() { return Err(Error.Corrupt) }
+    var k = covered
+    // Single-pass output packs the scan position in the upper 32 bits
+    // and the unsigned coefficient in the lower 32. Write the next slot
+    // speculatively, advancing only on nonzero. Dequantization handles
+    // the sign, so zeros never need to be unpacked.
+    // Keep the ANS dependency chain in registers. Stop before a symbol
+    // that needs the general reader, retaining its original ANS state.
+    // Five whole bytes cover a 16-bit refill plus 17 bits of payload at
+    // any starting bit offset. HybridUint(4,2,0) needs at most 17 payload
+    // bits for tokens through 79.
+    if sparse && e.fixed.ac_config {
+        let bias = covered - 1
+        var state = e.fixed.state
+        var pos = r.pos
+        let data = r.data
+        while k < size {
+            let density = NONZERO[(left +% bias) >> shift] +% FREQUENCY[k >> shift]
+            let context = offset +% (density << 1) +% prev
+            let cluster = e.map[context] as usize
+            let entry = e.table[(cluster << 12) | (state & 4095) as usize]
+            var v = entry & 255
+            if v >= 80 || (pos >> 3) + 5 > data.len() { break }
+            let at = nonzero -% left
+            prev = (v != 0) as usize
+            left -%= prev
+            state = ((entry >> 20) + 1) * (state >> 12) + ((entry >> 8) & 4095)
+            if state < 65536 {
+                let i = pos >> 3
+                let word = data[i] as u32 | ((data[i + 1] as u32) << 8) | ((data[i + 2] as u32) << 16)
+                state = (state << 16) | ((word >> ((pos & 7) as u32)) & 65535)
+                pos +%= 16
+            }
+            if v >= 16 {
+                let i = pos >> 3
+                let word = data[i] as u32 | ((data[i + 1] as u32) << 8) | ((data[i + 2] as u32) << 16)
+                let raw = word >> ((pos & 7) as u32)
+                let n = (v >> 2) -% 2
+                pos +%= n as usize
+                v = ((4 | (v & 3)) << n) | (raw & ((1 << n) -% 1))
+            }
+            pairs[at] = (order[k] as u64 << 32) | v as u64
+            k +%= 1
+            if left == 0 { break }
+            if left > size -% k { return Err(Error.Corrupt) }
+        }
+        r.pos = pos
+        e.fixed.state = state
+        if left == 0 { return Ok(()) }
+    }
+
+    // General HybridUint, progressive and JPEG reconstruction streams.
+    // Resume exactly at the first unread symbol, including near the
+    // section boundary. Prefix and LZ77 streams need the full reader.
+    let direct = !e.fixed.prefix && e.fixed.min_length == 0
+    var state = e.fixed.state
+    // The nonzero class only changes after a nonzero token. Keep
+    // its contribution to the context live across zero runs.
+    var base = offset + 2 * NONZERO[(left + covered - 1) >> shift]
+    for i in k..size {
+        let context = base + 2 * FREQUENCY[i >> shift] + prev
+        var v: u32 = 0
+        if direct {
+            let cluster = e.map[context] as usize
+            let entry = e.table[(cluster << 12) | (state & 4095) as usize]
+            state = ((entry >> 20) + 1) * (state >> 12) + ((entry >> 8) & 4095)
+            if state < 65536 {
+                if (r.pos >> 3) + 3 <= r.data.len() {
+                    state = (state << 16) | (lookahead(r.data, r.pos) & 65535)
+                    r.pos += 16
+                } else {
+                    state = (state << 16) | bits.read(r, 16)
+                    if r.failed { return Err(Error.Truncated) }
+                }
+            }
+            v = entry & 255
+            if v >= 1 && v >= e.fixed.codes[cluster].config.split {
+                v = hybrid(r, &e.fixed.codes[cluster].config, v)?
+                if r.failed { return Err(Error.Truncated) }
+            }
+        } else { v = read(r, e, context)? }
+        if v != 0 {
+            let index = order[i]
+            if sparse {
+                pairs[nonzero - left] = (index as u64 << 32) | v as u64
+            } else { out[index] = unpack(v) }
+            prev = 1
+            left -= 1
+            if left == 0 {
+                if direct { e.fixed.state = state }
+                return Ok(())
+            }
+            base = offset + 2 * NONZERO[(left + covered - 1) >> shift]
+        } else {
+            prev = 0
+            if left >= size - i { return Err(Error.Corrupt) }
+        }
+    }
+    Err(Error.Corrupt)
+}

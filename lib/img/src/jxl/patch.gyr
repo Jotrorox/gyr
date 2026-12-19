@@ -1,0 +1,170 @@
+// JPEG XL patch dictionary, based on libjxl's dec_patch_dictionary.cc,
+// blending.cc and alpha.cc. Copyright (c) the JPEG XL Project Authors.
+// See LICENSE. Patches are applied before the colour transform.
+use img.common.{Error, DIM_MAX}
+use img.jxl.bits.{Reader, unpack}
+use img.jxl.entropy
+use img.jxl.header.{Metadata, EXTRA_MAX}
+
+// Each patch records a source rectangle and how many placements follow.
+// Positions are delta-coded relative to the preceding placement only
+// within that rectangle. Blend and clamp are independent for RGB and A.
+struct SourcePatch {
+    slot: u32,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    count: u32,
+}
+struct Placement {
+    x: u16,
+    y: u16,
+}
+struct PatchBlend {
+    mode: u8,
+    weight: u8,
+    clamp: bool,
+}
+struct Patches {
+    blends: [PatchBlend; >..],
+    sources: [SourcePatch; >..],
+    positions: [Placement; >..],
+}
+
+fn patches() -> Patches { Patches { sources: [], positions: [], blends: [] } }
+
+fn read_patches(p: &mut Patches, r: &mut Reader, f: &Frame, m: &Metadata) -> Result<(), Error> {
+    if m.extra as usize > EXTRA_MAX { return Err(Error.Limit) }
+    var e = entropy.empty()
+    entropy.histograms(r, &mut e, 10)?
+    entropy.start(r, &mut e, 0)?
+    let n = entropy.read(r, &mut e, 0)? as usize
+    // VarDCT dictionary positions may extend into the padded last block.
+    // The renderer below intersects each placement with the actual frame.
+    let gx: u32 = if f.modular { 1 } else { 8 << f.sx[0].max(f.sx[1]).max(f.sx[2]) }
+    let gy: u32 = if f.modular { 1 } else { 8 << f.sy[0].max(f.sy[1]).max(f.sy[2]) }
+    let cols = (f.width + gx - 1) / gx * gx
+    let rows = (f.height + gy - 1) / gy * gy
+    let limit = 1024 + cols as usize * rows as usize / 4
+    if n > limit { return Err(Error.Corrupt) }
+    if !p.sources.try_reserve(n) { return Err(Error.Limit) }
+    for _ in 0..n {
+        let slot = entropy.read(r, &mut e, 1)?
+        let sx = entropy.read(r, &mut e, 3)?
+        let sy = entropy.read(r, &mut e, 3)?
+        let width = entropy.read(r, &mut e, 2)?
+        let height = entropy.read(r, &mut e, 2)?
+        if slot >= 4 || width >= cols || height >= rows || sx >= DIM_MAX || sy >= DIM_MAX { return Err(Error.Corrupt) }
+        let count = 1 + entropy.read(r, &mut e, 7)? as usize
+        if p.positions.len() + count > limit * 4 { return Err(Error.Corrupt) }
+        let blends = count * (m.extra as usize + 1)
+        if p.blends.len() + blends > limit * 16 { return Err(Error.Corrupt) }
+        if !p.positions.try_reserve(count) || !p.blends.try_reserve(blends) { return Err(Error.Limit) }
+        p.sources.push(SourcePatch { slot: slot, x: sx as u16, y: sy as u16, w: (width + 1) as u16, h: (height + 1) as u16, count: count as u32 })
+        var x: i64 = 0
+        var y: i64 = 0
+        for i in 0..count {
+            if i == 0 {
+                x = entropy.read(r, &mut e, 4)? as i64
+                y = entropy.read(r, &mut e, 4)? as i64
+            } else {
+                x += unpack(entropy.read(r, &mut e, 6)?) as i64
+                y += unpack(entropy.read(r, &mut e, 6)?) as i64
+            }
+            if x < 0 || y < 0 || x + width as i64 >= cols as i64 || y + height as i64 >= rows as i64 { return Err(Error.Corrupt) }
+            let pos = Placement { x: x as u16, y: y as u16 }
+            for _ in 0..(1 + m.extra as usize) {
+                let mode = entropy.read(r, &mut e, 5)?
+                if mode > 7 { return Err(Error.Corrupt) }
+                var weight: u32 = 0
+                if mode >= 4 && m.extra > 1 {
+                    weight = entropy.read(r, &mut e, 8)?
+                    if weight >= m.extra { return Err(Error.Corrupt) }
+                }
+                let clamp = mode >= 3 && entropy.read(r, &mut e, 9)? != 0
+                p.blends.push(PatchBlend { mode: mode as u8, weight: weight as u8, clamp: clamp })
+            }
+            p.positions.push(pos)
+        }
+    }
+    entropy.finish(r, &e)
+}
+
+// Modes 5 and 7 place the patch below the original image, reversing
+// both the sample and alpha operands. A channel that supplies its own
+// alpha is composited as opacity, or retained for weighted addition.
+fn patch_sample(blend: PatchBlend, old: f32, src: f32, a: f32, b: f32, self_alpha: bool, associated: bool, has_alpha: bool) -> f32 {
+    if blend.mode == 0 { return old }
+    if blend.mode == 1 { return src }
+    if blend.mode == 2 { return old + src }
+    if blend.mode == 3 { return old * bounded(src, blend.clamp) }
+    if !has_alpha { return if blend.mode < 6 { src } else { old + src } }
+    let below = blend.mode == 5 || blend.mode == 7
+    let fg = if below { old } else { src }
+    let bg = if below { src } else { old }
+    let top = bounded(if below { a } else { b }, blend.clamp)
+    let bottom = if below { b } else { a }
+    if blend.mode >= 6 { return if self_alpha { bg } else { bg + fg * top } }
+    let opacity = over_alpha(top, bottom)
+    if self_alpha { return opacity }
+    if associated { return fg + bg * (1.0 - top) }
+    if opacity <= 0.0 { return 0.0 }
+    (fg * top + bg * bottom * (1.0 - top)) * (1.0 / opacity)
+}
+
+// Apply whole rectangles in codestream order. This preserves the order
+// of overlapping patches without the interval index needed by row-based
+// renderers. Colour and alpha must both see the original opacity.
+fn apply_patches(p: &Patches, refs: &References, m: &Metadata, f: &Frame, planes: &mut [f32], w: usize, h: usize, alpha: &mut [f32]) -> Result<(), Error> {
+    if p.sources.len() == 0 { return Ok(()) }
+    let stride = f.width as usize
+    let has_alpha = m.alpha_depth != 0
+    let n = stride * f.height as usize
+    let channels = m.extra as usize
+    let pixel = stride_for(m)
+    var scratch: [f32; 16] = [0.0; 16]
+    if stride > w || f.height as usize > h || 3 * w * h > planes.len() || alpha.len() < channels * n { return Err(Error.Corrupt) }
+    var i: usize = 0
+    for j in 0..p.sources.len() {
+        let src = p.sources[j]
+        let slot = src.slot as usize
+        let rw = refs.width[slot]
+        if refs.at[slot] == 0 || !refs.before[slot] || src.x as usize + src.w as usize > rw || src.y as usize + src.h as usize > refs.height[slot] { return Err(Error.Corrupt) }
+        let base = refs.at[slot] - 1 + pixel * (src.x as usize + src.y as usize * rw)
+        for _ in 0..src.count {
+            let pos = p.positions[i]
+            let first = i * (1 + channels)
+            let color = p.blends[first]
+            let weight = color.weight as usize
+            i += 1
+            if pos.x as usize >= stride || pos.y as u32 >= f.height { continue }
+            let rows = (src.h as usize).min(f.height as usize - pos.y as usize)
+            let cols = (src.w as usize).min(stride - pos.x as usize)
+            for y in 0..rows {
+                let row = (pos.y as usize + y) * w + pos.x as usize
+                let side = (pos.y as usize + y) * stride + pos.x as usize
+                for x in 0..cols {
+                    let k = base + pixel * (y * rw + x)
+                    let ai = side + x
+                    for c in 0..channels {
+                        let ec = p.blends[first + 1 + c]
+                        let wc = ec.weight as usize
+                        scratch[c] = patch_sample(ec, alpha[ai + c * n], refs.data[k + 3 + c], alpha[ai + wc * n], refs.data[k + 3 + wc], wc == c, m.channels[wc].associated, true)
+                    }
+                    let a = if has_alpha { alpha[ai + weight * n] } else { 1.0 }
+                    let b = if has_alpha { refs.data[k + 3 + weight] } else { 1.0 }
+                    if has_alpha && (color.mode == 4 || color.mode == 5) {
+                        scratch[weight] = patch_sample(color, a, b, a, b, true, false, true)
+                    }
+                    for c in 0..3 {
+                        let at = row + x + c * w * h
+                        planes[at] = patch_sample(color, planes[at], refs.data[k + c], a, b, false, m.channels[weight].associated, has_alpha)
+                    }
+                    for c in 0..channels { alpha[ai + c * n] = scratch[c] }
+                }
+            }
+        }
+    }
+    Ok(())
+}

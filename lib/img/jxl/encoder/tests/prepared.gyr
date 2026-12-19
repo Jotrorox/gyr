@@ -1,0 +1,39 @@
+use img.jxl
+use img.jxl.writer
+use std.str
+
+// Both dimensions cross a group boundary, and the final transform in
+// each direction includes padded pixels. Quantizer gains change on every
+// other block. Reusing the filtered tile must preserve every coded bit.
+#[test]
+fn jxl_cached_refinement_across_groups() {
+    var rgba: [u8; >..] = []
+    for y in 0..353 {
+        for x in 0..265 {
+            rgba.push((x * y) as u8)
+            rgba.push((3 * x + y) as u8)
+            rgba.push((5 * y + x) as u8)
+            rgba.push((x ^ y) as u8)
+        }
+    }
+    var initial: [f32; >..] = []
+    var map: [u8; >..] = []
+    var first: [u8; >..] = []
+    var ref: [u8; >..] = []
+    var trial: [u8; >..] = []
+    var gains: [f32; >..] = []
+    for _ in 0..34 * 45 { gains.push(1.0) }
+    var source = writer.prepared()
+    writer.encode_trial(265, 353, &rgba, &mut first, 1.0, &gains, &mut map, &mut initial, &mut source).unwrap()
+    for i in (0..gains.len()).step_by(2) { gains[i] = 1.25 }
+    writer.encode_fixed(265, 353, &rgba, &mut ref, 1.0, &gains, &map).unwrap()
+    assert(writer.encode_trial(265, 353, &rgba, &mut trial, 0.5, &gains, &mut map, &mut initial, &mut source).is_err())
+    assert(trial.len() == 0)
+    writer.encode_trial(265, 353, &rgba, &mut trial, 1.0, &gains, &mut map, &mut initial, &mut source).unwrap()
+    assert(str.eq(&ref, &trial))
+    assert(!str.eq(&trial, &first))
+    var pixels: [u8; >..] = []
+    let info = jxl.decode(&trial, &mut pixels).unwrap()
+    assert(info.width == 265 && info.height == 353 && pixels.len() == rgba.len())
+    for i in (3..rgba.len()).step_by(4) { assert(rgba[i] == pixels[i]) }
+}

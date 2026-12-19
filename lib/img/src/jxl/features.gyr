@@ -1,0 +1,325 @@
+// Noise synthesis and spline reconstruction, based on libjxl dec_noise,
+// xorshift128plus, stage_noise, splines and fast_math. See LICENSE.
+// Copyright (c) the JPEG XL Project Authors. All rights reserved.
+use img.common.Error
+use img.jxl.bits.{Reader, read, unpack}
+use img.jxl.entropy
+use std.math.scalar
+
+struct Point {
+    x: f32,
+    y: f32,
+}
+
+struct Curve {
+    first: usize,
+    end: usize,
+}
+
+struct Features {
+    noise: bool,
+    lut: [f32; 8],
+    curves: [Curve; >..],
+    points: [Point; >..],
+    dct: [f32; >..],
+}
+
+fn features() -> Features {
+    Features { noise: false, lut: [0.0; 8], curves: [], points: [], dct: [] }
+}
+
+fn read_features(fx: &mut Features, r: &mut Reader, f: &Frame) -> Result<(), Error> {
+    if (f.flags & 16) != 0 { read_splines(fx, r, f.width as usize * f.height as usize)? }
+    if (f.flags & 1) != 0 {
+        for i in 0..8 {
+            let v = read(r, 10)
+            fx.lut[i] = v as f32 / 1024.0
+            if v > 1 { fx.noise = true }
+        }
+    }
+    if r.failed { return Err(Error.Truncated) }
+    Ok(())
+}
+
+// The random stream is defined in batches of eight independent
+// xorshift128+ lanes. Each group has separate frame and position seeds.
+fn split_mix(v: u64) -> u64 {
+    let a = (v ^ (v >> 30)) *% 0xbf58476d1ce4e5b9
+    let b = (a ^ (a >> 27)) *% 0x94d049bb133111eb
+    b ^ (b >> 31)
+}
+
+fn random_group(random: &mut [f32], w: usize, h: usize, x0: usize, y0: usize, dim: usize, visible: usize, hidden: usize) {
+    var a: [u64; 8] = [0; 8]
+    var b: [u64; 8] = [0; 8]
+    a[0] = split_mix((((visible as u64) << 32) | hidden as u64) +% 0x9e3779b97f4a7c15)
+    b[0] = split_mix((((x0 as u64) << 32) | y0 as u64) +% 0x9e3779b97f4a7c15)
+    for i in 1..8 {
+        a[i] = split_mix(a[i - 1])
+        b[i] = split_mix(b[i - 1])
+    }
+    let right = (x0 + dim).min(w)
+    for c in 0..3 {
+        for y in y0..(y0 + dim).min(h) {
+            let row = (c * h + y) * w
+            for x in (x0..right).step_by(16) {
+                for i in 0..8 {
+                    let sum = a[i] +% b[i]
+                    let t = a[i] ^ (a[i] << 23)
+                    a[i] = b[i]
+                    b[i] = t ^ b[i] ^ (t >> 18) ^ (b[i] >> 5)
+                    let j = x + 2 * i
+                    if j < right { random[row + j] = 1.0 + ((sum as u32 >> 9) as f32) / 8388608.0 }
+                    if j + 1 < right { random[row + j + 1] = 1.0 + ((sum >> 41) as f32) / 8388608.0 }
+                }
+            }
+        }
+    }
+}
+
+fn strength(fx: &Features, v: f32) -> f32 {
+    if !(v > 0.0) { return fx.lut[0] }
+    let scaled = 3.0 * v
+    if scaled >= 7.0 { return fx.lut[7] }
+    let start = scaled as usize
+    fx.lut[start] + (scaled - start as f32) * (fx.lut[start + 1] - fx.lut[start])
+}
+
+fn add_noise(fx: &Features, planes: &mut [f32], w: usize, h: usize, width: usize, height: usize, dim: usize, ytox: f32, ytob: f32, visible: usize, hidden: usize) -> Result<(), Error> {
+    if !fx.noise { return Ok(()) }
+    let n = width * height
+    let plane = w * h
+    var random: [f32; >..] = []
+    if !random.try_reserve(3 * n) { return Err(Error.Limit) }
+    for _ in 0..3 * n { random.push(0.0) }
+    for y in (0..height).step_by(dim) {
+        for x in (0..width).step_by(dim) { random_group(&mut random, width, height, x, y, dim, visible, hidden) }
+    }
+    // A mirrored 5x5 Laplacian creates high-frequency noise. The red
+    // and green perturbations share 127/128 of their random component.
+    for y in 0..height {
+        var row: [usize; 5] = [0; 5]
+        for j in 0..5 { row[j] = mirrored(y + j + 1, height) * width }
+        for x in 0..width {
+            var col: [usize; 5] = [0; 5]
+            for i in 0..5 { col[i] = mirrored(x + i + 1, width) }
+            var lap: [f32; 3] = [0.0; 3]
+            for c in 0..3 {
+                let base = c * n
+                var sum: f32 = 0.0
+                for i in 0..5 {
+                    let p = base + col[i]
+                    sum += random[p + row[0]]
+                    sum += random[p + row[1]]
+                    sum += random[p + row[3]]
+                    sum += random[p + row[4]]
+                }
+                for i in 0..5 {
+                    if i != 2 { sum += random[base + row[2] + col[i]] }
+                }
+                lap[c] = 0.22 * (0.16 * sum - 3.84 * random[base + row[2] + x])
+            }
+            let p = y * w + x
+            let a = planes[p]
+            let b = planes[p + plane]
+            let red = strength(fx, b + a) * (0.0078125 * lap[0] + 0.9921875 * lap[2])
+            let green = strength(fx, b - a) * (0.0078125 * lap[1] + 0.9921875 * lap[2])
+            let sum = red + green
+            planes[p] += red - green + ytox * sum
+            planes[p + plane] += sum
+            planes[p + 2 * plane] += ytob * sum
+        }
+    }
+    Ok(())
+}
+
+const SPLINE_WEIGHTS: [f32; 4] = [0.0042, 0.075, 0.07, 0.3333]
+
+fn valid_point(x: i64, y: i64) -> bool { x.abs() < 8388608 && y.abs() < 8388608 }
+
+fn read_splines(fx: &mut Features, r: &mut Reader, n: usize) -> Result<(), Error> {
+    var e = entropy.empty()
+    entropy.histograms(r, &mut e, 6)?
+    entropy.start(r, &mut e, 0)?
+    let count = entropy.read(r, &mut e, 2)? as usize + 1
+    let limit = (n / 2).min(1 << 20)
+    if count > limit { return Err(Error.Corrupt) }
+    if !fx.dct.try_reserve(count * 128) { return Err(Error.Limit) }
+    var starts: [Point; >..] = []
+    var x: i64 = 0
+    var y: i64 = 0
+    for i in 0..count {
+        let u = entropy.read(r, &mut e, 1)?
+        let v = entropy.read(r, &mut e, 1)?
+        x += if i == 0 { u as i64 } else { unpack(u) as i64 }
+        y += if i == 0 { v as i64 } else { unpack(v) as i64 }
+        if !valid_point(x, y) { return Err(Error.Corrupt) }
+        starts.push(Point { x: x as f32, y: y as f32 })
+    }
+    let q = unpack(entropy.read(r, &mut e, 0)?) as f32 * 0.125
+    let scale = if q >= 0.0 { 1.0 / (1.0 + q) } else { 1.0 - q }
+    var total = count
+    for i in 0..count {
+        let first = fx.points.len()
+        fx.points.push(starts[i])
+        let length = entropy.read(r, &mut e, 3)? as usize
+        total += length
+        if total > limit { return Err(Error.Corrupt) }
+        x = starts[i].x as i64
+        y = starts[i].y as i64
+        var dx: i64 = 0
+        var dy: i64 = 0
+        for _ in 0..length {
+            dx += unpack(entropy.read(r, &mut e, 4)?) as i64
+            dy += unpack(entropy.read(r, &mut e, 4)?) as i64
+            x += dx
+            y += dy
+            if !valid_point(x, y) || !valid_point(dx, dy) || (dx == 0 && dy == 0) { return Err(Error.Corrupt) }
+            fx.points.push(Point { x: x as f32, y: y as f32 })
+        }
+        fx.curves.push(Curve { first: first, end: fx.points.len() })
+        for c in 0..4 {
+            for j in 0..32 {
+                let raw = entropy.read(r, &mut e, 5)?
+                if raw == 0xffffffff { return Err(Error.Corrupt) }
+                let factor: f32 = if j == 0 { 0.70710678118 } else { 1.0 }
+                fx.dct.push(unpack(raw) as f32 * factor * SPLINE_WEIGHTS[c] * scale)
+            }
+        }
+    }
+    entropy.finish(r, &e)
+}
+
+fn lerp(a: Point, b: Point, t: f32) -> Point {
+    Point { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) }
+}
+
+fn distance(a: Point, b: Point) -> f32 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    (dx * dx + dy * dy).sqrt()
+}
+
+// Centripetal Catmull-Rom interpolation. Each pair of control points
+// produces 16 line segments, with reflected endpoints for the two ends.
+fn interpolate(control: &[Point], poly: &mut [Point; >..]) {
+    for i in 0..control.len() - 1 {
+        let p = control[i]
+        let q = control[i + 1]
+        let a = if i == 0 { lerp(p, q, -1.0) } else { control[i - 1] }
+        let b = if i + 2 == control.len() { lerp(q, p, -1.0) } else { control[i + 2] }
+        let d0 = distance(a, p).sqrt()
+        let d1 = distance(p, q).sqrt()
+        let d2 = distance(q, b).sqrt()
+        poly.push(p)
+        for k in 1..16 {
+            let t = d0 + (k as f32 * 0.0625) * d1
+            let u = (t - d0) / d1
+            let a0 = lerp(a, p, t / d0)
+            let a1 = lerp(p, q, u)
+            let a2 = lerp(q, b, (t - (d0 + d1)) / d2)
+            let b0 = lerp(a0, a1, t / (d0 + d1))
+            let b1 = lerp(a1, a2, (t - d0) / (d1 + d2))
+            poly.push(lerp(b0, b1, u))
+        }
+    }
+    poly.push(control[control.len() - 1])
+}
+
+// Sample the polyline at unit arc length, retaining the fractional
+// distance that weights the final point.
+fn spaced(poly: &[Point], points: &mut [Point; >..]) -> Result<f32, Error> {
+    var p = poly[0]
+    points.push(p)
+    var arc: f32 = 0.0
+    for i in 1..poly.len() {
+        let q = poly[i]
+        var d = distance(p, q)
+        while arc + d >= 1.0 {
+            let next = lerp(p, q, (1.0 - arc) / d)
+            if !points.try_reserve(1) { return Err(Error.Limit) }
+            if next.x == p.x && next.y == p.y { return Err(Error.Corrupt) }
+            points.push(next)
+            p = next
+            arc = 0.0
+            d = distance(p, q)
+        }
+        arc += d
+        p = q
+    }
+    if !points.try_reserve(1) { return Err(Error.Limit) }
+    points.push(p)
+    Ok(arc)
+}
+
+fn spline_erf(v: f32) -> f32 {
+    let x = v.abs()
+    let a = 0.0777394369 * x + 0.000205260015
+    let b = (a * x + 0.232120216) * x + 0.277820801
+    let d = b * x + 1.0
+    let r = 1.0 / (d * d)
+    let result = 1.0 - r * r
+    if v < 0.0 { -result } else { result }
+}
+
+fn paint(planes: &mut [f32], w: usize, h: usize, width: usize, height: usize, p: Point, color: &[f32; 4], multiplier: f32, budget: &mut usize) -> Result<(), Error> {
+    let sigma = color[3]
+    if sigma == 0.0 || multiplier == 0.0 { return Ok(()) }
+    var largest: f32 = 0.01
+    for c in 0..3 { largest = largest.max((color[c] * multiplier).abs()) }
+    let radius = (2.0 * sigma * sigma * (11.512925465 + scalar.log(largest))).sqrt()
+    let x0 = (p.x - radius).round().max(0.0).min(width as f32) as usize
+    let x1 = ((p.x + radius).round() + 1.0).max(0.0).min(width as f32) as usize
+    let y0 = (p.y - radius).round().max(0.0).min(height as f32) as usize
+    let y1 = ((p.y + radius).round() + 1.0).max(0.0).min(height as f32) as usize
+    if x0 >= x1 || y0 >= y1 { return Ok(()) }
+    let area = (x1 - x0) * (y1 - y0)
+    if area > budget { return Err(Error.Limit) }
+    budget -= area
+    let inv = 1.0 / sigma
+    let scale = 0.25 * sigma * multiplier
+    let n = w * h
+    for y in y0..y1 {
+        let dy = y as f32 - p.y
+        for x in x0..x1 {
+            let dx = x as f32 - p.x
+            let d = 0.5 * (dx * dx + dy * dy).sqrt()
+            let v = spline_erf((d + 0.353553391) * inv) - spline_erf((d - 0.353553391) * inv)
+            let intensity = scale * (v * v)
+            for c in 0..3 { planes[c * n + y * w + x] += color[c] * intensity }
+        }
+    }
+    Ok(())
+}
+
+fn draw_splines(fx: &Features, planes: &mut [f32], w: usize, h: usize, width: usize, height: usize, ytox: f32, ytob: f32) -> Result<(), Error> {
+    // Limit actual work (splat area and point count) for hostile curves.
+    var budget: usize = 1024 * width * height + ((1 as usize) << 32)
+    for i in 0..fx.curves.len() {
+        let curve = fx.curves[i]
+        if curve.end - curve.first < 2 { continue }
+        var poly: [Point; >..] = []
+        interpolate(&fx.points[curve.first..curve.end], &mut poly)
+        var points: [Point; >..] = []
+        let tail = spaced(&poly, &mut points)?
+        let length = (points.len() - 2) as f32 + tail
+        if length <= 0.0 { continue }
+        if points.len() > budget / 32 { return Err(Error.Limit) }
+        budget -= points.len() * 32
+        let inverse = 1.0 / length
+        // Continuous 32-point inverse DCT along normalized arc length.
+        for k in 0..points.len() {
+            let t = (k as f32 * inverse).min(1.0) * 31.0 + 0.5
+            var values: [f32; 4] = [0.0; 4]
+            for j in 0..32 {
+                let v = scalar.cos((0.098174770424681 * j as f32) * t) * 1.41421356237
+                for c in 0..4 { values[c] += v * fx.dct[i * 128 + c * 32 + j] }
+            }
+            values[0] += ytox * values[1]
+            values[2] += ytob * values[1]
+            let multiplier: f32 = if k + 1 == points.len() { tail } else { 1.0 }
+            paint(planes, w, h, width, height, points[k], &values, multiplier, &mut budget)?
+        }
+    }
+    Ok(())
+}

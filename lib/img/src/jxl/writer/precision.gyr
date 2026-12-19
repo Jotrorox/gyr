@@ -1,0 +1,86 @@
+// Lossless Modular RGBA16 and binary32. Preserve the sample words
+// directly, including negative values and IEEE subnormals.
+use img.common
+use img.common.Error
+use hal.host
+
+fn depth(s: &mut Stream, out: &mut [u8; >..], fp: bool) {
+    // Either binary32 with eight exponent bits or explicit 16-bit integers.
+    if fp { put(s, out, 7, 57) } else { put(s, out, 9, 126) }
+}
+
+fn precise_header(s: &mut Stream, out: &mut [u8; >..], w: u32, h: u32, fp: bool) {
+    put(s, out, 17, 0x0aff)
+    dimension(s, out, h)
+    put(s, out, 3, 0)
+    dimension(s, out, w)
+    put(s, out, 2, 0)
+    depth(s, out, fp)
+    put(s, out, 1, 0) // 32-bit Modular arithmetic
+    put(s, out, 5, 1) // one explicit alpha channel
+    depth(s, out, fp)
+    put(s, out, 5, 0) // full resolution, unnamed, unassociated
+    put(s, out, 5, 18) // original sRGB, no extensions, default transform
+    align(s, out)
+    frame_header(s, out, true, false, 0, true)
+}
+
+fn precise(w: u32, h: u32, integer: &[u16], floats: &[f32], fp: bool, out: &mut [u8; >..]) -> Result<(), Error> {
+    common.check_dims(w, h)?
+    let width = w as usize
+    let height = h as usize
+    if (if fp { floats.len() } else { integer.len() }) < width * height * 4 { return Err(Error.BadHeader) }
+    var head = Stream { bits: 0, count: 0 }
+    precise_header(&mut head, out, w, h, fp)
+    var s = Stream { bits: 0, count: 0 }
+    var data: [u8; >..] = []
+    put(&mut s, &mut data, 2, 1) // default LF weights, local trees
+    let nx = (width + 255) / 256
+    let ny = (height + 255) / 256
+    let single = nx * ny == 1
+    if !single {
+        put(&mut s, &mut data, 4, 2) // no global samples
+        align(&mut s, &mut data)
+        toc(&mut head, out, data.len() as u32)
+        for _ in 0..((nx + 7) / 8) * ((ny + 7) / 8) + 1 { toc(&mut head, out, 0) }
+    }
+    var samples: [i32; >..<] = []
+    for gy in 0..ny {
+        for gx in 0..nx {
+            let start = data.len()
+            let tw = (width - gx * 256).min(256)
+            let th = (height - gy * 256).min(256)
+            samples.clear()
+            for c in 0..4 {
+                for j in 0..th {
+                    let p = ((gy * 256 + j) * width + gx * 256) * 4 + c
+                    for i in 0..tw {
+                        let at = p + i * 4
+                        if fp {
+                            let v = floats[at]
+                            samples.push(host.view_as<i32, f32>(&v, host.addr_of(&v), 1)[0])
+                        } else { samples.push(integer[at] as i32) }
+                    }
+                }
+            }
+            let widths: [usize; 4] = [tw; 4]
+            let heights: [usize; 4] = [th; 4]
+            write_planes(&mut s, &mut data, &widths, &heights, &samples)
+            align(&mut s, &mut data)
+            toc(&mut head, out, (data.len() - start) as u32)
+        }
+    }
+    align(&mut head, out)
+    out.extend(&data)
+    Ok(())
+}
+
+pub fn encode_u16(width: u32, height: u32, rgba: &[u16], out: &mut [u8; >..]) -> Result<(), Error> {
+    let empty: [f32; 1] = [0.0]
+    precise(width, height, rgba, &empty[0..0], false, out)
+}
+
+pub fn encode_float(width: u32, height: u32, rgba: &[f32], out: &mut [u8; >..]) -> Result<(), Error> {
+    let empty: [u16; 1] = [0]
+    precise(width, height, &empty[0..0], rgba, true, out)
+}

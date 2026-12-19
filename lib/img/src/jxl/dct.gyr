@@ -1,0 +1,506 @@
+// VarDCT reconstruction. Based on libjxl dec_frame, dec_modular,
+// compressed_dc and dec_group. Copyright (c) the JPEG XL Project Authors.
+// See LICENSE.
+use img.common.Error
+use img.jxl.bits
+use img.jxl.bits.{Reader, half, field, read, flag}
+use img.jxl.header.{Metadata, Span}
+use img.jxl.modular
+use img.jxl.vardct
+use img.jxl.transform
+use img.jxl.jbrd
+use std.simd
+
+type Coefficients = simd.Simd(f32, 4)
+
+struct Block {
+    kind: usize,
+    ctx: usize,
+    qf: u32,
+    x: f32,
+    b: f32,
+}
+
+struct Correlation {
+    factor: f32,
+    x: f32,
+    b: f32,
+    dcx: f32,
+    dcb: f32,
+}
+
+fn correlation(r: &mut Reader) -> Result<Correlation, Error> {
+    // The default blue-from-luma factor is one even in a non-XYB frame.
+    // JPEG recompression explicitly signals zero correlation instead.
+    let blue: f32 = 1.0
+    var c = Correlation { factor: 84.0, x: 0.0, b: blue, dcx: 0.0, dcb: blue }
+    if !flag(r) {
+        c.factor = field(r, 84, 0, 256, 0, 2, 8, 258, 16) as f32
+        c.x = half(r)?
+        c.b = half(r)?
+        if c.x.abs() > 4.0 || c.b.abs() > 4.0 { return Err(Error.Corrupt) }
+        c.dcx = c.x + (read(r, 8) as f32 - 128.0) / c.factor
+        c.dcb = c.b + (read(r, 8) as f32 - 128.0) / c.factor
+    }
+    Ok(c)
+}
+
+fn smooth(dc: &mut [f32], w: usize, h: usize, steps: &[f32; 3]) {
+    if w < 3 || h < 3 { return }
+    let n = w * h
+    var prev: [f32; >..] = []
+    prev.extend(dc)
+    for y in 1..h - 1 {
+        // The three planes share a single limit on smoothing strength.
+        // Overlap the last vector with its predecessor on short tails.
+        // Every read comes from the immutable, unfiltered DC grid.
+        if w >= 6 {
+            for start in (1..w - 1).step_by(4) {
+                let origin = y * w + start.min(w - 5)
+                var gap = Coefficients.splat(0.5)
+                var delta: [Coefficients; 3] = undefined
+                for c in 0..3 {
+                    let p = c *% n +% origin
+                    let a = p -% w
+                    let b = p +% w
+                    let side = Coefficients.load(&prev, a) + Coefficients.load(&prev, b) + Coefficients.load(&prev, p -% 1) + Coefficients.load(&prev, p +% 1)
+                    let corner = Coefficients.load(&prev, a -% 1) + Coefficients.load(&prev, a +% 1) + Coefficients.load(&prev, b -% 1) + Coefficients.load(&prev, b +% 1)
+                    let center = Coefficients.load(&prev, p) * 4.0
+                    delta[c] = (side - center) * 0.20345139757 + (corner - center) * 0.03348291860
+                    let diff = delta[c] / steps[c]
+                    gap = gap.max(diff).max(Coefficients.splat(0.0) - diff)
+                }
+                let strength = Coefficients.splat(3.0) - gap * 4.0
+                for c in 0..3 {
+                    let p = c *% n +% origin
+                    let v = Coefficients.load(&prev, p)
+                    (gap < 0.75).select(v + delta[c] * strength, v).store(dc, p)
+                }
+            }
+            continue
+        }
+        for x in 1..w - 1 {
+            var gap: f32 = 0.5
+            var delta: [f32; 3] = [0.0; 3]
+            for c in 0..3 {
+                let p = c * n + y * w + x
+                let side = prev[p - w] + prev[p + w] + prev[p - 1] + prev[p + 1]
+                let corner = prev[p - w - 1] + prev[p - w + 1] + prev[p + w - 1] + prev[p + w + 1]
+                delta[c] = 0.20345139757 * (side - 4.0 * prev[p]) + 0.03348291860 * (corner - 4.0 * prev[p])
+                let diff = (delta[c] / steps[c]).abs()
+                if diff > gap { gap = diff }
+            }
+            if gap < 0.75 {
+                for c in 0..3 { dc[c * n + y * w + x] += delta[c] * (3.0 - 4.0 * gap) }
+            }
+        }
+    }
+}
+
+fn lf_group(r: &mut Reader, d: &mut modular.Decoder, s: &vardct.State, index: usize, groups_dc: usize, depth: u32, c: &Correlation, steps: &[f32; 3], f: &Frame, w: usize, h: usize, dc: &mut [f32], blocks: &mut [Block], sigma: &mut [f32]) -> Result<(), Error> {
+    let cols = (w + 255) / 256
+    let x0 = index % cols * 256
+    let y0 = index / cols * 256
+    let xs = (w - x0).min(256)
+    let ys = (h - y0).min(256)
+    let n = xs * ys
+    if (f.flags & 32) == 0 {
+        let scale: f32 = 1.0 / (((1 as u32) << read(r, 2)) as f32)
+        var values: [i32; >..] = []
+        var ws: [u32; 3] = [0; 3]
+        var hs: [u32; 3] = [0; 3]
+        var at: [usize; 3] = [0; 3]
+        var total: usize = 0
+        // Modular stores Y, Cb, Cr whereas shifts and planes index Cb, Y, Cr.
+        for i in 0..3 {
+            let ch: usize = if i < 2 { i ^ 1 } else { 2 }
+            ws[i] = (xs >> f.sx[ch]) as u32
+            hs[i] = (ys >> f.sy[ch]) as u32
+            at[ch] = total
+            total += ws[i] as usize * hs[i] as usize
+        }
+        modular.stream(d, r, 1 + index, &ws, &hs, depth, &mut values)?
+        if values.len() != total { return Err(Error.Corrupt) }
+        for y in 0..ys {
+            for x in 0..xs {
+                let p = (y0 + y) * w + x0 + x
+                var raw: [i32; 3] = [0; 3]
+                for ch in 0..3 {
+                    let ix = x >> f.sx[ch]
+                    let iy = y >> f.sy[ch]
+                    raw[ch] = values[at[ch] + iy * (xs >> f.sx[ch]) + ix]
+                    if (ix << f.sx[ch]) == x && (iy << f.sy[ch]) == y {
+                        let j = ((y0 + y) >> f.sy[ch]) * w + ((x0 + x) >> f.sx[ch])
+                        dc[ch * w * h + j] = raw[ch] as f32 * steps[ch] * scale
+                    }
+                }
+                if !f.sub {
+                    let luma = dc[p + w * h]
+                    dc[p] += c.dcx * luma
+                    dc[p + 2 * w * h] += c.dcb * luma
+                }
+                blocks[p].ctx = vardct.dc_context(s, raw[1], raw[0], raw[2])
+            }
+        }
+    }
+    modular.dc(d, r, index)?
+    let count = 1 + read(r, 32 - ((n - 1) as u32).leading_zeros() as u32) as usize
+    if count > n { return Err(Error.Corrupt) }
+    let tx = (xs + 7) / 8
+    let ty = (ys + 7) / 8
+    let tile = tx * ty
+    let widths: [u32; 4] = [tx as u32, tx as u32, count as u32, xs as u32]
+    let heights: [u32; 4] = [ty as u32, ty as u32, 2, ys as u32]
+    var meta: [i32; >..] = []
+    modular.stream(d, r, 1 + 2 * groups_dc + index, &widths, &heights, depth, &mut meta)?
+    if meta.len() != tile * 2 + count * 2 + n { return Err(Error.Corrupt) }
+    var k: usize = 0
+    for y in 0..ys {
+        for x in 0..xs {
+            let p = (y0 + y) * w + x0 + x
+            if blocks[p].qf != 0 { continue }
+            if k >= count { return Err(Error.Corrupt) }
+            let kind = meta[tile * 2 + k] as u32 as usize
+            if kind >= 27 { return Err(Error.Corrupt) }
+            let qf = meta[tile * 2 + count + k].max(0).min(255) as u32 + 1
+            k += 1
+            let (bw, bh) = transform.dims(kind)
+            if f.sub && (bw != 8 || bh != 8) { return Err(Error.Corrupt) }
+            if x + bw / 8 > xs || y + bh / 8 > ys || x % 32 + bw / 8 > 32 || y % 32 + bh / 8 > 32 { return Err(Error.Corrupt) }
+            let t = y / 8 * tx + x / 8
+            blocks[p].kind = kind
+            blocks[p].x = c.x + meta[t].max(-128).min(127) as f32 / c.factor
+            blocks[p].b = c.b + meta[t + tile].max(-128).min(127) as f32 / c.factor
+            for j in 0..bh / 8 {
+                for i in 0..bw / 8 {
+                    let u = p + j * w + i
+                    if blocks[u].qf != 0 { return Err(Error.Corrupt) }
+                    blocks[u].qf = qf
+                    let sharp = meta[2 * (tile + count) + (y + j) * xs + x + i]
+                    if sharp < 0 || sharp > 7 { return Err(Error.Corrupt) }
+                    let scale: f32 = f.quant_mul * f.sharp[sharp as usize] * 65536.0 / (-1.17157287525 * (s.global_scale as f32) * (qf as f32))
+                    sigma[u] = 1.0 / scale.min(-0.0001)
+                }
+            }
+        }
+    }
+    if k != count { return Err(Error.Corrupt) }
+    Ok(())
+}
+
+const SCALE: [f32; 8] = [1.5625, 1.25, 1.0, 0.8, 0.64, 0.512, 0.4096, 0.32768]
+
+fn adjust(v: i32, c: usize, bias: &[f32; 4]) -> f32 {
+    if v >= -1 && v <= 1 { return v as f32 * bias[c] }
+    v as f32 - bias[3] / (v as f32)
+}
+
+struct Cache {
+    dequant: [[f32; 256]; 3],
+    at: [usize; 27],
+    weights: [f32; >..],
+    quant: [i32; >..],
+    pairs: [u64; >..],
+    coeff: [f32; >..],
+}
+
+fn prepare(cache: &mut Cache, kind: usize, size: usize) {
+    while cache.coeff.len() < 3 * size { cache.coeff.push(0.0) }
+    if cache.at[kind] != 0 { return }
+    let base = cache.weights.len()
+    cache.at[kind] = base + 1
+    for _ in 0..3 * size { cache.weights.push(0.0) }
+    for c in 0..3 {
+        let start = base + c * size
+        transform.weights(kind, c, &mut cache.weights[start..start + size])
+    }
+}
+
+fn hf_group(m: &Metadata, r: &mut Reader, s: &mut vardct.State, f: &Frame, index: usize, w: usize, h: usize, dc: &[f32], blocks: &[Block], cache: &mut Cache, planes: &mut [f32], pass: usize, saved: &mut [i32], jpeg: &mut jbrd.Coefficients) -> Result<(), Error> {
+    let cols = (w + 31) / 32
+    let x0 = index % cols * 32
+    let y0 = index / cols * 32
+    var nz: [usize; 3072] = [0; 3072]
+    let mul: [f32; 3] = [SCALE[f.xqm as usize], 1.0, SCALE[f.bqm as usize]]
+    let channels: [usize; 3] = [1, 0, 2]
+    // A group occupies 32 rows of blocks (or the remaining bottom strip).
+    // Within it the planes of each transform follow in raster order.
+    var cursor = 192 * (y0 * w + x0 * (h - y0).min(32))
+    let sparse = f.passes == 1 && jpeg.count == 0
+    vardct.start(s, r)?
+    for y in 0..(h - y0).min(32) {
+        for x in 0..(w - x0).min(32) {
+            let p = (y0 + y) * w + x0 + x
+            let block = blocks[p]
+            if block.kind == 27 { continue }
+            if jpeg.count != 0 && block.kind != 0 { return Err(Error.Corrupt) }
+            let (bw, bh) = transform.dims(block.kind)
+            let size = bw * bh
+            if cache.at[block.kind] == 0 || cache.coeff.len() < 3 * size {
+                prepare(cache, block.kind, size)
+                // The representation stays fixed across the frame.
+                if sparse {
+                    while cache.pairs.len() < size { cache.pairs.push(0) }
+                } else {
+                    while cache.quant.len() < size { cache.quant.push(0) }
+                }
+            }
+            let matrix = cache.at[block.kind] - 1
+            var has_ac: [bool; 3] = [!sparse; 3]
+            if sparse {
+                let zero = Coefficients.splat(0.0)
+                // Every strategy covers an integral number of 8x8 blocks.
+                for i in (0..3 * size).step_by(16) {
+                    zero.store(&mut cache.coeff, i)
+                    zero.store(&mut cache.coeff, i +% 4)
+                    zero.store(&mut cache.coeff, i +% 8)
+                    zero.store(&mut cache.coeff, i +% 12)
+                }
+            }
+            let scale: f32 = 65536.0 / (s.global_scale as f32 * block.qf as f32)
+            for k in 0..3 {
+                let c = channels[k]
+                let bx = x >> f.sx[c]
+                let by = y >> f.sy[c]
+                if (bx << f.sx[c]) != x || (by << f.sy[c]) != y {
+                    // A missing Y block contributes no AC colour prediction.
+                    if c == 1 { for i in 0..size { cache.coeff[size + i] = 0.0 } }
+                    continue
+                }
+                let off = c * 1024 + by * 32 + bx
+                let pred: usize = if bx == 0 { if by == 0 { 32 } else { nz[off - 32] } } else if by == 0 { nz[off - 1] } else { (nz[off - 1] + nz[off - 32] + 1) / 2 }
+                // The entropy context uses the channel's horizontal block
+                // position, while dequantization uses the full grid.
+                let qf = if f.sub { blocks[(y0 + y) * w + x0 + bx].qf } else { block.qf }
+                let (count, nonzero) = vardct.block(s, r, block.kind, c, qf, block.ctx, pred, &mut cache.quant, &mut cache.pairs, sparse)?
+                if size == 64 { nz[off] = count } else {
+                    for j in 0..bh / 8 {
+                        for i in 0..bw / 8 { nz[off + j * 32 + i] = count }
+                    }
+                }
+                if f.passes > 1 {
+                    for i in 0..size {
+                        let j = cursor + c * size + i
+                        saved[j] = saved[j] +% (cache.quant[i] << f.shift[pass])
+                        cache.quant[i] = saved[j]
+                    }
+                    if pass + 1 < f.passes { continue }
+                }
+                if jpeg.count != 0 {
+                    let ix = (x0 + x) >> f.sx[c]
+                    let iy = (y0 + y) >> f.sy[c]
+                    let raw_dc = dc[c * w * h + iy * w + ix]
+                    let ratio: f32 = if f.sub || c == 1 { 0.0 } else if c == 0 { block.x } else { block.b }
+                    jbrd.block(jpeg, c, ix, iy, raw_dc, &cache.quant, (ratio * 84.0).round() as i32, f.ycbcr)?
+                    continue
+                }
+                let factor = scale * mul[c]
+                has_ac[c] = !sparse || nonzero != 0
+                let base = c * size
+                if sparse {
+                    // Y comes first. Seed X and B only at nonzero Y
+                    // positions, then add each decoded chroma residual
+                    // to that prediction. This avoids scanning all three
+                    // dense spectra again on single-pass images.
+                    let bias = &cache.dequant[c]
+                    let at = matrix + base
+                    for j in 0..nonzero {
+                        let pair = cache.pairs[j]
+                        let i = (pair >> 32) as usize
+                        let token = pair as u32
+                        let value = if token < 256 { bias[token as usize] } else {
+                            let v = bits.unpack(token) as f32
+                            v - m.quant[3] / v
+                        }
+                        let coeff = value * factor * cache.weights[at +% i]
+                        if c == 1 {
+                            cache.coeff[size +% i] = coeff
+                            cache.coeff[i] = coeff * block.x
+                            cache.coeff[(size << 1) +% i] = coeff * block.b
+                        } else { cache.coeff[base +% i] += coeff }
+                    }
+                } else {
+                    for i in 0..size {
+                        cache.coeff[base + i] = adjust(cache.quant[i], c, &m.quant) * factor * cache.weights[matrix + base + i]
+                    }
+                }
+            }
+            cursor += 3 * size
+            if jpeg.count != 0 || pass + 1 < f.passes { continue }
+            if has_ac[1] {
+                if block.x != 0.0 { has_ac[0] = true }
+                if block.b != 0.0 { has_ac[2] = true }
+                if !sparse {
+                    for i in (0..size).step_by(4) {
+                        let luma = Coefficients.load(&cache.coeff, size + i)
+                        let a = Coefficients.load(&cache.coeff, i) + luma * block.x
+                        let b = Coefficients.load(&cache.coeff, 2 * size + i) + luma * block.b
+                        a.store(&mut cache.coeff, i)
+                        b.store(&mut cache.coeff, 2 * size + i)
+                    }
+                }
+            }
+            for c in 0..3 {
+                let bx = (x0 + x) >> f.sx[c]
+                let by = (y0 + y) >> f.sy[c]
+                if (bx << f.sx[c]) != x0 + x || (by << f.sy[c]) != y0 + y { continue }
+                let src = c * w * h + by * w + bx
+                let to = (c * w * h + by * w) * 64 + bx * 8
+                if block.kind == 0 && !has_ac[c] {
+                    let v = Coefficients.splat(dc[src])
+                    for j in 0..8 {
+                        v.store(planes, to + j * 8 * w)
+                        v.store(planes, to + j * 8 * w + 4)
+                    }
+                    continue
+                }
+                transform.inverse(block.kind, &mut cache.coeff[c * size..(c + 1) * size], &dc[src..dc.len()], w, &mut planes[to..planes.len()], 8 * w)
+            }
+        }
+    }
+    vardct.finish(s, r)
+}
+
+fn dct(b: &[u8], m: &Metadata, f: &Frame, sections: &[Span], first: &Reader, q: &[f32; 3], out: &mut [u8; >..], linear_out: &mut [f32; >..], refs: &References, p: &Patches, fx: &Features) -> Result<(), Error> {
+    var jpeg = jbrd.coefficients()
+    decode_dct(b, m, f, sections, first, q, out, linear_out, refs, p, fx, &mut jpeg)
+}
+
+fn decode_dct(b: &[u8], m: &Metadata, f: &Frame, sections: &[Span], first: &Reader, q: &[f32; 3], out: &mut [u8; >..], linear_out: &mut [f32; >..], refs: &References, p: &Patches, fx: &Features, jpeg: &mut jbrd.Coefficients) -> Result<(), Error> {
+    var r = bits.reader(first.data)
+    r.pos = first.pos
+    let sx = f.max_sx
+    let sy = f.max_sy
+    let w = ((f.width as usize + (8 << sx) - 1) >> (3 + sx)) << sx
+    let h = ((f.height as usize + (8 << sy) - 1) >> (3 + sy)) << sy
+    let n = w * h
+    let single = sections.len() == 1
+    let ng = groups(f, 2048)
+    let ac = groups(f, 256)
+    var s = vardct.new()
+    vardct.lf(&mut s, &mut r)?
+    let c = correlation(&mut r)?
+    var steps: [f32; 3] = [0.0; 3]
+    for i in 0..3 { steps[i] = q[i] * 65536.0 / (s.global_scale as f32 * s.quant_dc as f32) }
+    if jpeg.count != 0 {
+        if c.factor != 84.0 || c.x != 0.0 || c.b != 0.0 || c.dcx != 0.0 || c.dcb != 0.0 { return Err(Error.Corrupt) }
+        steps = [1.0; 3]
+    }
+    var d = modular.new()
+    modular.global_subsampled(&mut d, &mut r, f.width, f.height, 0, m.depth, 256, &f.sx, &f.sy, &f.extra_shift[0..m.extra as usize])?
+    var dc: [f32; >..] = []
+    var blocks: [Block; >..] = []
+    var sigma: [f32; >..] = []
+    if !blocks.try_reserve(n) || !sigma.try_reserve(n) || !dc.try_reserve(3 * n) { return Err(Error.Limit) }
+    for _ in 0..n {
+        blocks.push(Block { kind: 27, ctx: 0, qf: 0, x: 0.0, b: 0.0 })
+        sigma.push(0.0)
+        for _ in 0..3 { dc.push(0.0) }
+    }
+    if (f.flags & 32) != 0 {
+        let level = f.dc_level as usize
+        if level >= 4 || refs.dc_at[level] == 0 || refs.dc_width[level] != w || refs.dc_height[level] != h { return Err(Error.Corrupt) }
+        let start = refs.dc_at[level] - 1
+        for i in 0..n {
+            for channel in 0..3 { dc[channel * n + i] = refs.data[start + i * stride_for(m) + channel] }
+        }
+    }
+    for i in 0..ng {
+        if !single {
+            end_section(&mut r)?
+            r = section(b, sections[i + 1])
+        }
+        lf_group(&mut r, &mut d, &s, i, ng, m.depth, &c, &steps, f, w, h, &mut dc, &mut blocks, &mut sigma)?
+    }
+    if jpeg.count == 0 && !f.sub && (f.flags & 160) == 0 { smooth(&mut dc, w, h, &steps) }
+    if !single {
+        end_section(&mut r)?
+        r = section(b, sections[ng + 1])
+    }
+    var cache = Cache { dequant: [[0.0; 256]; 3], at: [0; 27], weights: [], quant: [], pairs: [], coeff: [] }
+    if jpeg.count == 0 {
+        // Index by the unsigned HybridUint symbol so the lookup
+        // also handles the sign. Scale and weights depend on the block.
+        for channel in 0..3 {
+            for i in 0..256 { cache.dequant[channel][i] = adjust(bits.unpack(i as u32), channel, &m.quant) }
+        }
+        transform.custom(&mut r, &mut d, ng, &mut cache.weights, &mut cache.at)?
+    } else {
+        transform.custom_raw(&mut r, &mut d, ng, &mut cache.weights, &mut cache.at, &mut jpeg.quant)?
+        jbrd.prepare(jpeg, w, h, f.ycbcr)?
+    }
+    vardct.hf_sets(&mut s, &mut r, ac)?
+    var planes: [f32; >..] = []
+    if jpeg.count == 0 {
+        if !planes.try_reserve(192 * n) { return Err(Error.Limit) }
+        let zero: [f32; 192] = [0.0; 192]
+        for _ in 0..n { planes.extend(&zero) }
+    }
+    var saved: [i32; >..] = []
+    if f.passes > 1 {
+        if !saved.try_reserve(192 * n) { return Err(Error.Limit) }
+        let zero: [i32; 192] = [0; 192]
+        for _ in 0..n { saved.extend(&zero) }
+    }
+    var high: usize = 3
+    for pass in 0..f.passes {
+        vardct.pass(&mut s, &mut r)?
+        let low = f.minimum[pass]
+        for i in 0..ac {
+            if single {
+                hf_group(m, &mut r, &mut s, f, i, w, h, &dc, &blocks, &mut cache, &mut planes, pass, &mut saved, jpeg)?
+                modular.ac(&mut d, &mut r, i, pass, 0, 2)?
+            } else {
+                var group = section(b, sections[ng + 2 + ac * pass + i])
+                hf_group(m, &mut group, &mut s, f, i, w, h, &dc, &blocks, &mut cache, &mut planes, pass, &mut saved, jpeg)?
+                if low < high { modular.ac(&mut d, &mut group, i, pass, low, high - 1)? }
+                end_section(&mut group)?
+            }
+        }
+        high = low
+    }
+    end_section(&mut r)?
+    let alpha = modular.finish_view(&mut d)?
+    if jpeg.count != 0 { return Ok(()) }
+    if f.sub { upsample_chroma(f, &mut planes, 8 * w, 8 * h) }
+    finish_color(m, f, &mut planes, w * 8, h * 8, alpha, &sigma, out, linear_out, refs, p, fx, c.x, c.b)
+}
+
+// Separable quarter-pixel interpolation from stage_chroma_upsampling.
+// Expand backwards in place. Carry the original next sample since the
+// right or bottom half of the source may already have been overwritten.
+fn upsample_chroma(f: &Frame, planes: &mut [f32], w: usize, h: usize) {
+    let width = f.width as usize
+    let height = f.height as usize
+    for c in 0..3 {
+        let base = c * w * h
+        let rows = if f.sy[c] == 0 { height } else { (height + 1) / 2 }
+        if f.sx[c] > 0 {
+            let cols = (width + 1) / 2
+            for y in 0..rows {
+                let row = base + y * w
+                var next = planes[row + cols - 1]
+                for x in (0..cols).rev() {
+                    let current = planes[row + x]
+                    let prev = if x == 0 { current } else { planes[row + x - 1] }
+                    planes[row + 2 * x] = current * 0.75 + prev * 0.25
+                    if 2 * x + 1 < width { planes[row + 2 * x + 1] = current * 0.75 + next * 0.25 }
+                    next = current
+                }
+            }
+        }
+        if f.sy[c] > 0 {
+            for x in 0..width {
+                let col = base + x
+                var next = planes[col + (rows - 1) * w]
+                for y in (0..rows).rev() {
+                    let current = planes[col + y * w]
+                    let prev = if y == 0 { current } else { planes[col + (y - 1) * w] }
+                    planes[col + 2 * y * w] = current * 0.75 + prev * 0.25
+                    if 2 * y + 1 < height { planes[col + (2 * y + 1) * w] = current * 0.75 + next * 0.25 }
+                    next = current
+                }
+            }
+        }
+    }
+}

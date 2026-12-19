@@ -1,0 +1,78 @@
+// ISO/IEC 18181-2 signature, file type and level indicator. Level 10
+// allows the complete set of features accepted by this reader.
+use img.common.{Error, push_be32}
+use img.jxl.header
+
+const CONTAINER: [u8; 41] = [
+    0, 0, 0, 12, 74, 88, 76, 32, 13, 10, 135, 10,
+    0, 0, 0, 20, 102, 116, 121, 112, 106, 120, 108, 32,
+    0, 0, 0, 0, 106, 120, 108, 32,
+    0, 0, 0, 9, 106, 120, 108, 108, 10,
+]
+
+// Wrap a raw codestream in a container. Exif starts at the TIFF header,
+// XMP is an XML packet, and an empty slice omits that box. Only the
+// codestream header is inspected. No pixels are re-encoded.
+pub fn wrap(codestream: &[u8], exif: &[u8], xmp: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    if !header.sniff(codestream) || codestream[0] != 255 { return Err(Error.BadSignature) }
+    let _ = basic(codestream)?
+    if exif.len() > 0xfffffff3 || xmp.len() > 0xfffffff7 || codestream.len() > 0xfffffff7 { return Err(Error.Limit) }
+    let size = 49 + codestream.len() + (if exif.len() == 0 { 0 } else { 12 + exif.len() }) + (if xmp.len() == 0 { 0 } else { 8 + xmp.len() })
+    if !out.try_reserve(size) { return Err(Error.Limit) }
+    out.extend(&CONTAINER)
+    if exif.len() != 0 {
+        push_be32(out, 12 + exif.len() as u32)
+        out.extend("Exif")
+        push_be32(out, 0)
+        out.extend(exif)
+    }
+    if xmp.len() != 0 {
+        push_be32(out, 8 + xmp.len() as u32)
+        out.extend("xml ")
+        out.extend(xmp)
+    }
+    push_be32(out, 8 + codestream.len() as u32)
+    out.extend("jxlc")
+    out.extend(codestream)
+    Ok(())
+}
+
+use img.jxl.brotli
+use img.common.be32
+
+// Recheck the descriptor against the original box header, including the
+// extended-size and end-of-file encodings, before using a caller's range.
+fn matches_box(data: &[u8], item: header.Box) -> bool {
+    if item.start < 8 || item.start > item.end || item.end > data.len() { return false }
+    let off = item.start - 8
+    let size = be32(data, off)
+    let tag = be32(&item.tag, 0)
+    if be32(data, off + 4) == tag {
+        if size == 0 && item.end == data.len() { return true }
+        if size as usize == item.end - off { return true }
+    }
+    if off < 8 || be32(data, off - 8) != 1 || be32(data, off - 4) != tag { return false }
+    let extended = ((size as u64) << 32) | be32(data, off + 4) as u64
+    extended == (item.end - (off - 8)) as u64
+}
+
+// Append a box's payload and return its logical type. A brob stores
+// this type in the first four bytes followed by a single Brotli stream.
+// The type restrictions follow JxlEncoderAddBox in libjxl.
+pub fn box_payload(data: &[u8], item: header.Box, out: &mut [u8; >..]) -> Result<[u8; 4], Error> {
+    if !header.sniff(data) || data[0] == 255 { return Err(Error.BadSignature) }
+    if !matches_box(data, item) { return Err(Error.BadHeader) }
+    let body = &data[item.start..item.end]
+    if be32(&item.tag, 0) != be32("brob", 0) {
+        if !out.try_reserve(body.len()) { return Err(Error.Limit) }
+        out.extend(body)
+        return Ok(item.tag)
+    }
+    if body.len() < 4 { return Err(Error.BadHeader) }
+    let kind = be32(body, 0)
+    if (kind >> 8) == 0x6a786c || kind == be32("jbrd", 0) || kind == be32("brob", 0) {
+        return Err(Error.BadHeader)
+    }
+    brotli.decode(&body[4..body.len()], out)?
+    Ok([body[0], body[1], body[2], body[3]])
+}

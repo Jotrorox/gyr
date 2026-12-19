@@ -1,0 +1,124 @@
+// Adapter for the JPEG XL Project conformance runner. Its NumPy output
+// applies the stored orientation and includes each auxiliary channel.
+use img.jxl
+use img.jxl.header.Metadata
+use os.env
+use os.file
+use hal.host
+use std.bytes
+use std.fmt
+use std.str
+use std.encoding.json.write
+
+fn npy(path: &[u8], m: &Metadata, samples: &[f32], frames: usize) {
+    let o = m.image.orientation
+    let sw = m.image.width as usize
+    let sh = m.image.height as usize
+    let w = if o >= 5 { sh } else { sw }
+    let h = if o >= 5 { sw } else { sh }
+    let n = (if m.image.channels <= 2 { 1 as usize } else { 3 }) + m.extra as usize
+    assert(samples.len() == n * w * h * frames)
+    var head: [u8; 128] = [32; 128]
+    head[0] = 147
+    let _ = fmt.write(&mut head[1..6], "NUMPY").unwrap()
+    head[6] = 1
+    head[7] = 0
+    head[8] = 118
+    head[9] = 0
+    let _ = fmt.write(&mut head[10..127], "{{'descr': '<f4', 'fortran_order': False, 'shape': ({}, {}, {}, {}), }}", frames, h, w, n).unwrap()
+    head[127] = 10
+    var dst = file.create(path).unwrap()
+    file.write(&mut dst, &head).unwrap()
+    var buf: [u8; 65536] = undefined
+    var pos: usize = 0
+    for i in 0..frames {
+        for y in 0..h {
+            for x in 0..w {
+                let col = if o >= 5 { y } else { x }
+                let row = if o >= 5 { x } else { y }
+                let sx = if o == 2 || o == 3 || o == 7 || o == 8 { sw - 1 - col } else { col }
+                let sy = if o == 3 || o == 4 || o == 6 || o == 7 { sh - 1 - row } else { row }
+                let base = ((i * sh + sy) * sw + sx) * n
+                for c in 0..n {
+                    let v = samples[base + c]
+                    bytes.set_u32le(&mut buf, pos, host.view_as<u32, f32>(&v, host.addr_of(&v), 1)[0])
+                    pos += 4
+                    if pos == buf.len() { file.write(&mut dst, &buf).unwrap(); pos = 0 }
+                }
+            }
+        }
+    }
+    file.write(&mut dst, &buf[0..pos]).unwrap()
+    file.close(dst).unwrap()
+}
+
+fn channel(t: u32) -> &flash [u8] {
+    match t {
+        0 => "Alpha", 1 => "Depth", 2 => "SpotColor", 3 => "SelectionMask", 4 => "Black", 5 => "CFA", 6 => "Thermal", _ => "Optional",
+    }
+}
+
+fn metadata(path: &[u8], m: &Metadata, frames: &[jxl.FrameInfo]) {
+    var buf: [u8; >..] = []
+    for _ in 0..2048 + frames.len() * 128 { buf.push(0) }
+    for frame in frames { for _ in 0..frame.name.len() * 6 { buf.push(0) } }
+    var w = write.writer(&mut buf)
+    w.begin_object().key("frames").begin_array()
+    for frame in frames {
+        w.begin_object().key("name").str(&frame.name)
+        if m.animation { w.key("duration").float(frame.duration as f64 * m.ticks_den as f64 / m.ticks_num as f64) }
+        if m.timecodes { w.key("timecode").uint(frame.timecode as u64) }
+        w.end()
+    }
+    w.end().key("intensity_target").float(m.intensity as f64)
+    w.key("min_nits").float(m.minimum as f64)
+    w.key("relative_to_max_display").uint(if m.relative { 1 } else { 0 })
+    w.key("linear_below").float(m.linear_below as f64)
+    w.key("extra_channel_type").begin_array()
+    for i in 0..m.extra as usize { w.str(channel(m.channels[i].kind)) }
+    w.end().key("bits_per_sample").begin_array().uint(m.depth as u64)
+    for i in 0..m.extra as usize { w.uint(m.channels[i].bits as u64) }
+    w.end().key("exp_bits_per_sample").begin_array().uint(m.exponent as u64)
+    for i in 0..m.extra as usize { w.uint(m.channels[i].exponent as u64) }
+    let n = w.finish().unwrap()
+    file.write_all(path, &buf[0..n]).unwrap()
+}
+
+fn main() -> u8 {
+    var src: [u8; 4096] = undefined
+    var dst: [u8; 4096] = undefined
+    let sn = env.arg(1, &mut src).unwrap()
+    let dn = env.arg(2, &mut dst).unwrap()
+    var data: [u8; >..] = []
+    file.read_to(&src[0..sn], &mut data).unwrap()
+    if str.ends_with(&dst[0..dn], ".jpg") {
+        var jpeg: [u8; >..] = []
+        jxl.reconstruct_jpeg(&data, &mut jpeg).unwrap()
+        file.write_all(&dst[0..dn], &jpeg).unwrap()
+        return 0
+    }
+    var samples: [f32; >..] = []
+    var frames: [jxl.FrameInfo; >..] = []
+    let m = jxl.decode_float(&data, &mut samples, &mut frames).unwrap()
+    npy(&dst[0..dn], &m, &samples, frames.len())
+    var i: usize = 3
+    while i < env.count() {
+        let n = env.arg(i, &mut src).unwrap()
+        let key = &src[0..n]
+        i += 1
+        if str.eq(key, "--norender_spotcolors") { continue }
+        let len = env.arg(i, &mut dst).unwrap()
+        let path = &dst[0..len]
+        i += 1
+        if str.eq(key, "--metadata_out") { metadata(path, &m, &frames) } else if str.eq(key, "--preview_out") {
+            var preview: [f32; >..] = []
+            let pm = jxl.preview_float(&data, &mut preview).unwrap().unwrap()
+            npy(path, &pm, &preview, 1)
+        } else if str.eq(key, "--orig_icc_out") || str.eq(key, "--icc_out") {
+            var profile: [u8; >..] = []
+            jxl.color_profile(&data, str.eq(key, "--orig_icc_out"), &mut profile).unwrap()
+            file.write_all(path, &profile).unwrap()
+        } else { return 1 }
+    }
+    0
+}

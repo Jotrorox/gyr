@@ -1,0 +1,112 @@
+use img.jxl.butteraugli
+
+// Reference peaks and pixel samples from libjxl 0.13 butteraugli_main
+// --rawdistmap on an RGB or RGB_ALPHA pair generated below. Tolerate
+// rounding in the color conversion and SIMD multiply-adds.
+fn check(w: usize, h: usize, stride: usize, peak: f32, probes: [f32; 4]) {
+    var rgba: [u8; >..] = []
+    var decoded: [f32; >..] = []
+    for i in 0..w * h * 4 {
+        let v = 20 + i * 177 % 216
+        rgba.push(if stride == 3 && i % 4 == 3 { 255 } else { v as u8 })
+        if i % 4 < stride { decoded.push((v + i * 73 % 15 - 7) as f32 / 255.0) }
+    }
+    var map: [f32; >..] = []
+    map.push(-1.0)
+    let score = butteraugli.compare(w, h, &rgba, &decoded, stride, &mut map).unwrap()
+    assert(map.len() == w * h + 1 && map[0] == -1.0)
+    assert((score - peak).abs() < 0.00025)
+    let indices: [usize; 4] = [0, w - 1, w * h / 2, w * h - 1]
+    for i in 0..4 { assert((map[1 + indices[i]] - probes[i]).abs() < 0.00025) }
+    if w == 515 {
+        assert((map[1 + 8 * w + 511] - 0.25097126).abs() < 0.00025)
+        assert((map[1 + 8 * w + 512] - 0.30279085).abs() < 0.00025)
+    }
+}
+
+#[test]
+fn jxl_butteraugli_scales() {
+    check(8, 8, 3, 0.3067823, [0.25100449, 0.1768226, 0.25758061, 0.1704206])
+    check(37, 27, 3, 0.5091684, [0.23171684, 0.26411721, 0.27468064, 0.26278713])
+    check(515, 17, 3, 0.43230593, [0.23943484, 0.18420941, 0.21864042, 0.35127094])
+    check(2, 5, 3, 0.0, [0.0; 4])
+}
+
+#[test]
+fn jxl_butteraugli_alpha() {
+    check(23, 19, 4, 0.70655227, [0.25398591, 0.38051072, 0.32045743, 0.35507378])
+    let original: [u8; 256] = [0; 256]
+    var pixels: [f32; 256] = [0.0; 256]
+    var map: [f32; >..] = []
+    pixels[0] = 0.5
+    assert(butteraugli.compare(8, 8, &original, &pixels, 4, &mut map).unwrap() == 0.0)
+    assert(butteraugli.compare_rgb(8, 8, &original, &pixels, 4, &mut map).unwrap() > 0.0)
+}
+
+#[test]
+fn jxl_butteraugli_identity_and_errors() {
+    let original: [u8; 256] = [42; 256]
+    let pixels: [f32; 256] = [42.0 / 255.0; 256]
+    var map: [f32; >..] = []
+    assert(butteraugli.compare(8, 8, &original, &pixels, 2, &mut map).is_err())
+    assert(butteraugli.compare(8, 8, &original, &pixels[0..255], 4, &mut map).is_err())
+    assert(butteraugli.compare(8193, 1, &original, &pixels, 4, &mut map).is_err())
+    assert(butteraugli.compare(0, 8, &original, &pixels, 4, &mut map).is_err())
+    assert(map.len() == 0)
+    assert(butteraugli.compare(8, 8, &original, &pixels, 4, &mut map).unwrap() == 0.0)
+    for v in map { assert(v == 0.0) }
+}
+
+// Odd dimensions cross a tile boundary at both scales. Changing only
+// the reconstruction must reuse the reference without changing any score.
+#[test]
+fn jxl_butteraugli_reuse() {
+    var rgba: [u8; >..] = []
+    var samples: [f32; >..] = []
+    for i in 0..1025 * 19 {
+        for c in 0..3 {
+            let v = (i * 17 + c * 59) as u8
+            rgba.push(v)
+            samples.push(v as f32 / 255.0)
+        }
+        rgba.push(255)
+    }
+    var cache: [f32; >..] = []
+    var map: [f32; >..] = []
+    assert(butteraugli.compare_rgb_cached(1025, 19, &rgba, &samples, 3, &mut map, &mut cache).unwrap() == 0.0)
+    let size = cache.len()
+    assert(size > 0)
+    samples[3 * 512] = 0.5
+    samples[3 * 1024 + 1] = 0.125
+    var expected: [f32; >..] = []
+    let score = butteraugli.compare_rgb(1025, 19, &rgba, &samples, 3, &mut expected).unwrap()
+    assert(score > 0.0)
+    assert(butteraugli.compare_rgb_cached(1025, 19, &rgba, &samples, 3, &mut map, &mut cache).unwrap() == score)
+    assert(map.len() == expected.len() * 2 && cache.len() == size)
+    for i in 0..expected.len() {
+        assert(map[i] == 0.0 && map[expected.len() + i] == expected[i])
+    }
+}
+
+// The final row is a one-row tile at both scales. A crop starting on
+// an even row keeps the same 2x2 groups. Once the full halo fits, the
+// crop and the tiled image must produce identical composited scores.
+#[test]
+fn jxl_butteraugli_vertical_alpha_tail() {
+    let w: usize = 19
+    let h: usize = 1025
+    let start: usize = 832
+    var rgba: [u8; >..] = []
+    var samples: [f32; >..] = []
+    for i in 0..w * h * 4 {
+        let v = (i * 177 + i / 7) as u8
+        rgba.push(v)
+        samples.push((v +% ((i * 113) % 7) as u8) as f32 / 255.0)
+    }
+    var full: [f32; >..] = []
+    var crop: [f32; >..] = []
+    let pos = 4 * w * start
+    let _ = butteraugli.compare(w, h, &rgba, &samples, 4, &mut full).unwrap()
+    let _ = butteraugli.compare(w, h - start, &rgba[pos..rgba.len()], &samples[pos..samples.len()], 4, &mut crop).unwrap()
+    for i in 970 * w..w * h { assert(full[i] == crop[i - w * start]) }
+}

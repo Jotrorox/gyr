@@ -1,0 +1,159 @@
+use img.jxl
+use img.jxl.bits
+use img.jxl.entropy
+use img.jxl.modular
+
+// libjxl 0.13 cjxl -d 0 -e 7, and cjxl -d 0 -e 5 -p. Exercise
+// palette restoration and progressive squeeze on odd-sized RGB planes.
+
+#[test]
+fn jxl_modular_palette() {
+    let data: [u8; 50] = [
+        255, 10, 32, 0, 4, 128, 128, 226, 66, 8, 0, 1, 0, 140, 0, 75,
+        24, 139, 21, 10, 21, 225, 198, 44, 125, 129, 120, 0, 176, 239, 24, 223,
+        49, 190, 31, 134, 56, 197, 17, 77, 98, 104, 12, 45, 231, 109, 154, 14,
+        26, 1,
+    ]
+    var pixels: [u8; >..] = []
+    let info = jxl.decode(&data, &mut pixels).unwrap()
+    assert(info.width == 3 && info.height == 5 && info.channels == 3)
+    for y in 0..5 {
+        for x in 0..3 {
+            let i = (y * 3 + x) * 4
+            for c in 0..3 { assert(pixels[i + c] == ((x * 13 + y * y + c * 2) % 256) as u8) }
+            assert(pixels[i + 3] == 255)
+        }
+    }
+}
+
+#[test]
+fn jxl_modular_squeeze() {
+    let data: [u8; 303] = [
+        255, 10, 144, 0, 40, 128, 128, 226, 66, 8, 168, 2, 1, 40, 1, 96,
+        4, 0, 0, 0, 0, 0, 0, 41, 0, 16, 9, 165, 70, 214, 75, 167,
+        46, 0, 0, 160, 228, 16, 137, 0, 156, 195, 24, 17, 131, 2, 49, 198,
+        40, 1, 103, 196, 198, 8, 89, 34, 66, 35, 2, 53, 238, 98, 212, 196,
+        76, 84, 144, 90, 129, 55, 243, 63, 5, 144, 1, 92, 160, 208, 178, 161,
+        157, 127, 40, 7, 90, 22, 248, 255, 157, 132, 236, 128, 240, 1, 143, 23,
+        32, 80, 78, 79, 188, 255, 207, 39, 30, 89, 28, 8, 255, 182, 200, 87,
+        193, 115, 196, 111, 0, 211, 11, 68, 201, 74, 121, 141, 211, 197, 157, 43,
+        38, 70, 19, 53, 51, 106, 77, 101, 155, 115, 174, 223, 170, 158, 70, 31,
+        226, 212, 68, 192, 23, 44, 112, 78, 25, 243, 240, 27, 226, 188, 19, 243,
+        118, 95, 18, 204, 209, 41, 7, 98, 39, 123, 64, 155, 145, 9, 206, 181,
+        116, 157, 218, 77, 193, 85, 194, 243, 221, 43, 145, 135, 197, 101, 132, 209,
+        12, 65, 23, 244, 165, 164, 73, 221, 40, 70, 45, 161, 36, 81, 214, 30,
+        79, 66, 93, 54, 102, 206, 0, 252, 140, 249, 31, 237, 7, 61, 6, 142,
+        102, 129, 171, 141, 223, 87, 74, 142, 227, 250, 189, 146, 54, 210, 70, 142,
+        239, 37, 107, 35, 39, 145, 150, 53, 32, 228, 145, 75, 70, 35, 47, 107,
+        119, 108, 203, 26, 121, 203, 178, 6, 201, 182, 172, 197, 38, 182, 54, 206,
+        80, 32, 225, 139, 218, 92, 214, 150, 42, 41, 75, 1, 4, 38, 62, 137,
+        153, 35, 218, 255, 226, 5, 83, 86, 0, 26, 94, 63, 100, 34, 0,
+    ]
+    var pixels: [u8; >..] = []
+    let info = jxl.decode(&data, &mut pixels).unwrap()
+    assert(info.width == 21 && info.height == 19 && info.channels == 3)
+    for y in 0..19 {
+        for x in 0..21 {
+            let i = (y * 21 + x) * 4
+            for c in 0..3 { assert(pixels[i + c] == ((x * 13 + y * y + c * 2) % 256) as u8) }
+            assert(pixels[i + 3] == 255)
+        }
+    }
+}
+
+// Counts [1,1,1,1,1,4091]. RLE may follow the largest population
+// seen so far, as long as a larger (omitted) population follows it.
+#[test]
+fn jxl_ans_repeated_populations() {
+    let data: [u8; 5] = [80, 204, 13, 10, 0]
+    var r = bits.reader(&data)
+    var code = entropy.empty()
+    entropy.histograms(&mut r, &mut code, 1).unwrap()
+    assert(r.pos == 34)
+    var count: [usize; 6] = [0; 6]
+    for i in 0..4096 { count[(code.table[i] & 255) as usize] += 1 }
+    for i in 0..5 { assert(count[i] == 1) }
+    assert(count[5] == 4091)
+}
+
+// The single-leaf tree has no global samples since width > group size.
+// Older encoders include a 32-bit ANS initial state at bit 25 here.
+#[test]
+fn jxl_modular_empty_global_stream() {
+    var data: [u8; 8] = [229, 131, 102, 0, 0, 38, 0, 0]
+    var r = bits.reader(&data)
+    var d = modular.new()
+    modular.global(&mut d, &mut r, 257, 1, 1, 8, 256).unwrap()
+    assert(r.pos == 57)
+    data[5] = 37
+    var bad = bits.reader(&data)
+    var other = modular.new()
+    assert(modular.global(&mut other, &mut bad, 257, 1, 1, 8, 256).is_err())
+}
+
+// Two cjxl -d 0 RGBA streams, repacked as a reference-only frame
+// followed by a frame with one 1x1 patch placed eight times. The
+// colour blend mode counts up from 0 to 7, alpha counts down from 7.
+#[test]
+fn jxl_patch_blends() {
+    var data: [u8; 80] = [
+        255, 10, 0, 0, 14, 128, 5, 197, 133, 12, 8, 1, 0, 76, 0, 75,
+        24, 139, 21, 194, 73, 3, 90, 62, 128, 24, 0, 48, 0, 56, 4, 32,
+        1, 0, 88, 128, 0, 1, 0, 156, 0, 18, 198, 38, 39, 0, 15, 188,
+        193, 53, 228, 12, 117, 12, 99, 13, 103, 194, 106, 120, 89, 194, 88, 172,
+        16, 78, 26, 174, 242, 1, 156, 112, 64, 223, 4, 8, 7, 28, 0, 0,
+    ]
+    // djxl --bits_per_sample=8 dithers the output by at most one.
+    let reference: [u8; 32] = [
+        60, 42, 120, 65, 200, 64, 80, 128, 255, 106, 200, 161, 47, 11, 38, 160,
+        117, 51, 103, 160, 88, 47, 112, 161, 111, 58, 140, 65, 230, 85, 140, 128,
+    ]
+    var pixels: [u8; >..] = []
+    let info = jxl.decode(&data, &mut pixels).unwrap()
+    assert(info.width == 8 && info.height == 1 && pixels.len() == 32)
+    for i in 0..32 {
+        let delta = pixels[i] as i32 - reference[i] as i32
+        assert(delta >= -1 && delta <= 1)
+    }
+    // Reference 0 becomes unavailable if the frame saves to slot 1.
+    data[10] |= 64
+    assert(jxl.decode(&data, &mut pixels).is_err())
+    assert(pixels.len() == 32)
+
+    // A second alpha channel weights the RGB blend and the first
+    // alpha's weighted addition. djxl outputs [168,72,100,116,124].
+    let multi: [u8; 61] = [
+        255, 10, 0, 0, 0, 128, 194, 18, 12, 32, 4, 0, 64, 0, 75, 24,
+        155, 28, 0, 194, 73, 195, 97, 154, 33, 133, 66, 10, 133, 4, 88, 0,
+        2, 16, 0, 96, 0, 18, 198, 38, 39, 0, 192, 232, 42, 75, 24, 155,
+        28, 0, 194, 73, 195, 97, 26, 161, 33, 67, 134, 20, 2,
+    ]
+    let _ = jxl.decode(&multi, &mut pixels).unwrap()
+    assert(pixels.len() == 36)
+    assert(pixels[32] >= 167 && pixels[32] <= 169)
+    assert(pixels[33] >= 71 && pixels[33] <= 73)
+    assert(pixels[34] == 100 && pixels[35] == 116)
+}
+
+// A zero-predictor Modular stream, one 3x3 Y plane between two
+// 2x2 chroma planes and a separately upsampled 2x2 alpha plane.
+// Odd edges exercise both last-column and last-row handling.
+#[test]
+fn jxl_modular_chroma_and_alpha_subsampling() {
+    let data: [u8; 32] = [
+        255, 10, 16, 0, 4, 128, 149, 72, 130, 2, 4, 0, 72, 0, 75, 24,
+        155, 28, 0, 194, 216, 228, 230, 155, 253, 171, 100, 246, 103, 175, 75, 6,
+    ]
+    let reference: [u8; 36] = [
+        127, 124, 116, 3, 128, 124, 119, 2, 130, 125, 121, 1,
+        128, 127, 122, 3, 129, 128, 124, 2, 131, 128, 127, 1,
+        128, 132, 130, 1, 129, 132, 131, 2, 123, 125, 126, 2,
+    ]
+    var pixels: [u8; >..] = []
+    let info = jxl.decode(&data, &mut pixels).unwrap()
+    assert(info.width == 3 && info.height == 3 && pixels.len() == 36)
+    for i in 0..36 {
+        let delta = pixels[i] as i32 - reference[i] as i32
+        assert(delta >= -1 && delta <= 1)
+    }
+}

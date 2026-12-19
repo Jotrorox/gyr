@@ -1,5 +1,5 @@
 # img: pure Gyr image decoding (QOI, PNG over std.encoding.flate, BMP,
-# TGA and baseline or progressive JPEG) and encoding (all five formats), zero
+# TGA, baseline or progressive JPEG and JPEG XL) and encoding, zero
 # external dependencies. Decodes into caller-owned RGBA8 byte arrays so
 # images upload straight into std.gpu textures; img.orient turns
 # EXIF-rotated photos upright.
@@ -11,9 +11,12 @@
 #   img.bmp      BMP decoder (core/INFO/V2-V5, palettes, bit fields, RLE) and V4 writer
 #   img.tga      TGA decoder (mapped, true-colour, grey; raw and RLE) and writer
 #   img.jpeg     baseline and progressive JPEG decoder, baseline encoder
+#   img.jxl      JPEG XL Modular and VarDCT, stills, animations and containers
+#                RGBA8/16/float, ICC conversion, lossless JPEG transcoding,
+#                adaptive transforms and Butteraugli-guided encoding
 #   img.ops      resize, thumbnail, crop, transform, alpha and channel operations
 #   img          detect(), info(), atomic decode() / decode_as(), load(path)
-#                orient(), encoders, save_png() and save_qoi()
+#                orient(), encoders, save_png(), save_qoi() and save_jxl()
 [package]
 name = "img"
 version = "0.1.0"

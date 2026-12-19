@@ -1,0 +1,73 @@
+use img.jxl
+use img.jxl.bits
+use img.jxl.entropy
+use img.jxl.modular
+
+// Global section from a cjxl -d 0 -e 7 frame. None of its four
+// planes fits in a 256x256 group. It still carries a local tree.
+#[test]
+fn jxl_empty_local_modular_model() {
+    let section: [u8; 7] = [137, 36, 81, 44, 88, 72, 2]
+    var r = bits.reader(&section)
+    assert(bits.flag(&mut r)) // default LF dequantization
+    var d = modular.new()
+    modular.global(&mut d, &mut r, 1024, 1024, 4, 8, 256).unwrap()
+    assert(r.pos == 54)
+}
+
+// Equal-length prefix codes with HybridUint(0,0,0). The first alphabet
+// fits four small values in a lookup, the second has longer literals,
+// and the last mixes short entries with 14-bit literals requiring fallback.
+#[test]
+fn jxl_prefix_rows_match_scalar() {
+    let headers: [[u8; 5]; 6] = [
+        [194, 216, 228, 0, 0],
+        [194, 73, 79, 97, 2],
+        [194, 105, 11, 97, 3],
+        // The same three prefix tables with HybridUint(3,0,0).
+        [14, 140, 77, 14, 0],
+        [14, 156, 244, 20, 38],
+        [14, 156, 182, 16, 54],
+    ]
+    var code = entropy.empty()
+    for header in headers {
+        var data: [u8; 517] = undefined
+        for i in 0..5 { data[i] = header[i] }
+        for i in 0..512 { data[5 + i] = (i * 43 + i * i * 7 + 23) as u8 }
+        var a = bits.reader(&data)
+        entropy.histograms(&mut a, &mut code, 1).unwrap()
+        entropy.start(&mut a, &mut code, 17).unwrap()
+        var b = a
+        var values: [u32; 256] = undefined
+        for n in 1..22 {
+            entropy.read_row(&mut a, &mut code, 0, &mut values[0..n]).unwrap()
+            for i in 0..n {
+                assert(values[i] == entropy.read(&mut b, &mut code, 0).unwrap())
+            }
+            assert(a.pos == b.pos)
+        }
+        // A lookahead reaching the last byte cannot consume padding.
+        a.pos = data.len() * 8 - 1
+        assert(entropy.read_row(&mut a, &mut code, 0, &mut values).is_err())
+    }
+}
+
+// 8x8 YCbCr frame with default colour correlation, one nonzero Y AC
+// coefficient and a DC offset. Check both ends of a row against djxl.
+#[test]
+fn jxl_default_correlation_ycbcr() {
+    let stream: [u8; 70] = [
+        0xff, 0x0a, 0x38, 0x00, 0x0e, 0x80, 0x48, 0xe0, 0x5b, 0x00, 0x10, 0x00, 0xe0, 0x00,
+        0x08, 0x70, 0x08, 0x70, 0x08, 0x70, 0xfe, 0xff, 0x0e, 0x0c, 0x91, 0x30, 0x16, 0x1b,
+        0x84, 0x72, 0xe1, 0x21, 0x44, 0xc2, 0x58, 0x6c, 0x10, 0x38, 0x01, 0x84, 0x48, 0x18,
+        0x8b, 0x0d, 0x07, 0x00, 0x00, 0x2b, 0x40, 0x38, 0x8e, 0xe9, 0x50, 0x43, 0xf6, 0x90,
+        0x3d, 0x64, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x28, 0xa1, 0x98, 0x88, 0x33, 0x02,
+    ]
+    var pixels: [u8; >..] = []
+    let _ = jxl.decode(&stream, &mut pixels).unwrap()
+    let expected: [u8; 8] = [255, 148, 195, 255, 157, 131, 140, 255]
+    for i in 0..8 {
+        let j: usize = if i < 4 { i } else { i + 24 }
+        assert((pixels[j] as i32 - expected[i] as i32).abs() <= 1)
+    }
+}

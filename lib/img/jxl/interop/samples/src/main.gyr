@@ -1,0 +1,91 @@
+use img
+use img.jxl
+use img.jxl.transform
+use img.jxl.writer
+use os.file
+
+// Assign one full AC group to each strategy. This also tests the
+// context model on mixed transform sizes across a DC group boundary.
+fn write_strategies() {
+    var rgba: [u8; >..] = []
+    var map: [u8; >..] = []
+    var gains: [f32; >..] = []
+    for y in 0..768 {
+        for x in 0..2304 {
+            rgba.push((3 * x + y) as u8)
+            rgba.push((x + 2 * y) as u8)
+            rgba.push((x + 5 * y) as u8)
+            rgba.push(255)
+            if (x | y) % 8 != 0 { continue }
+            let kind = (y / 256) * 9 + x / 256
+            let (w, h) = transform.dims(kind)
+            map.push(if x % w == 0 && y % h == 0 { kind as u8 } else { 27 })
+            gains.push(1.0)
+        }
+    }
+    var out: [u8; >..] = []
+    writer.encode_fixed(2304, 768, &rgba, &mut out, 1.0, &gains, &map).unwrap()
+    file.write_all("strategies.jxl", &out).unwrap()
+}
+
+// Exercise odd-sized edge blocks, both group boundaries, transparent
+// colours and multiple displayed frames. The shell runs in a temp dir.
+fn main() -> u8 {
+    write_strategies()
+    var rgba: [u8; >..] = []
+    for y in 0..259 {
+        for x in 0..513 {
+            rgba.push((5 * x + y) as u8)
+            rgba.push((x + 3 * y) as u8)
+            rgba.push((x + 7 * y) as u8)
+            rgba.push((x ^ y) as u8)
+        }
+    }
+    var stream: [u8; >..<] = []
+    var container: [u8; >..] = []
+    jxl.encode_lossy(513, 259, &rgba, &mut stream, 1.0).unwrap()
+    jxl.wrap(&stream, "", "<x:xmpmeta xmlns:x='adobe:ns:meta/'/>", &mut container).unwrap()
+    file.write_all("vardct.jxl", &container).unwrap()
+    stream.clear()
+    let _ = img.encode_jxl_perceptual(513, 67, &rgba, &mut stream, 1.0, 2).unwrap()
+    file.write_all("perceptual.jxl", &stream).unwrap()
+    stream.clear()
+    jxl.encode_lossy(2049, 13, &rgba, &mut stream, 0.1).unwrap()
+    file.write_all("wide.jxl", &stream).unwrap()
+    stream.clear()
+    let ticks: [u32; 3] = [16, 18, 19]
+    jxl.encode_animation(257, 99, &rgba, &ticks, 1000, 1, 2, &mut stream).unwrap()
+    file.write_all("animation.jxl", &stream).unwrap()
+    var words: [u16; >..] = []
+    var floats: [f32; >..] = []
+    for i in 0..4 * 257 * 7 {
+        words.push((i * 3791) as u16)
+        floats.push(if i % 4 == 3 { (i % 251) as f32 / 250.0 } else { ((i * 197) % 997) as f32 / 511.0 - 0.5 })
+    }
+    stream.clear()
+    jxl.encode_u16(257, 7, &words, &mut stream).unwrap()
+    file.write_all("rgba16.jxl", &stream).unwrap()
+    stream.clear()
+    jxl.encode_float(257, 7, &floats, &mut stream).unwrap()
+    file.write_all("float.jxl", &stream).unwrap()
+    var profile: [u8; >..<] = []
+    jxl.color_profile(&stream, true, &mut profile).unwrap()
+    file.write_all("original.icc", &profile).unwrap()
+    stream.clear()
+    jxl.encode_icc(513, 259, &rgba, &profile, &mut stream).unwrap()
+    file.write_all("profile.jxl", &stream).unwrap()
+    var mono: [u8; >..] = []
+    for i in 0..257 {
+        for _ in 0..3 { mono.push(i as u8) }
+        mono.push(255)
+    }
+    stream.clear()
+    jxl.encode(257, 1, &mono, &mut stream).unwrap()
+    profile.clear()
+    jxl.color_profile(&stream, true, &mut profile).unwrap()
+    file.write_all("gray.icc", &profile).unwrap()
+    stream.clear()
+    jxl.encode_icc(257, 1, &mono, &profile, &mut stream).unwrap()
+    file.write_all("gray.jxl", &stream).unwrap()
+    0
+}

@@ -1,0 +1,196 @@
+// ICC.1 multiProcessElementsType for floating point device-to-PCS
+// transforms. Adapted from Little CMS cmstypes.c and cmsgamma.c.
+// Copyright (c) Marti Maria Saguer. See LICENSE.
+use img.common.{Error, be16, be32}
+use std.math.scalar
+
+// Read a finite IEEE binary32 without depending on a host bit-cast.
+// All table entries and parameters are checked before pixel processing.
+fn real(p: &[u8], at: usize) -> f32 {
+    let v = be32(p, at)
+    let e = (v >> 23) & 255
+    let m = (v & 0x7fffff) as f32
+    let x = if e == 0 { m * scalar.exp2(-149.0) } else { (1.0 + m / 8388608.0) * scalar.exp2(e as f32 - 127.0) }
+    if (v >> 31) != 0 { -x } else { x }
+}
+
+fn finite(p: &[u8], offset: usize, n: usize, end: usize) -> Result<(), Error> {
+    if offset > end || n > (end - offset) / 4 { return Err(Error.Corrupt) }
+    for i in 0..n {
+        if (be32(p, offset + 4 * i) & 0x7f800000) == 0x7f800000 { return Err(Error.Corrupt) }
+    }
+    Ok(())
+}
+
+struct Segment {
+    lower: f32,
+    upper: f32,
+    formula: usize,
+    params: [f32; 5],
+    offset: usize,
+    samples: usize,
+}
+
+struct Element {
+    kind: u32,
+    inputs: usize,
+    outputs: usize,
+    grid: Grid,
+    matrix: [f32; 20],
+    bounds: [usize; 5],
+}
+
+struct Program {
+    stages: [Element; >..],
+    segments: [Segment; >..],
+}
+
+fn segment_value(p: &[u8], s: &Segment, x: f32) -> f32 {
+    let v = &s.params
+    if s.formula == 0 {
+        let t = v[1] * x + v[2]
+        if v[0] == 1.0 { return t + v[3] }
+        if t < 0.0 { return v[3] }
+        return scalar.pow(t, v[0]) + v[3]
+    }
+    if s.formula == 1 {
+        let t = v[2] * scalar.pow(x, v[0]) + v[3]
+        if !(t > 0.0) { return v[4] }
+        return v[1] * scalar.log10(t) + v[4]
+    }
+    if s.formula == 2 { return v[0] * scalar.pow(v[1], v[2] * x + v[3]) + v[4] }
+    let pos = unit((x - s.lower) / (s.upper - s.lower)) * s.samples as f32
+    let i = (pos as usize).min(s.samples - 1)
+    let a = if i == 0 { v[0] } else { real(p, s.offset + (i - 1) * 4) }
+    let b = real(p, s.offset + i * 4)
+    a + (b - a) * (pos - i as f32)
+}
+
+// Element offsets are relative to the tag. Curve offsets are relative
+// to their containing curve set. Neither may point back into its table.
+fn position(p: &[u8], owner: Tag, header: usize, count: usize, i: usize) -> Result<Tag, Error> {
+    if count > (owner.end - owner.start - header) / 8 { return Err(Error.Corrupt) }
+    let pos = owner.start + header + 8 * i
+    let relative = be32(p, pos) as usize
+    let size = be32(p, pos + 4) as usize
+    if relative < header + 8 * count || relative > owner.end - owner.start || (relative & 3) != 0 {
+        return Err(Error.Corrupt)
+    }
+    let start = owner.start + relative
+    if size < 12 || size > owner.end - start { return Err(Error.Corrupt) }
+    Ok(Tag { start: start, end: start + size })
+}
+
+fn segmented(p: &[u8], tag: Tag, segments: &mut [Segment; >..]) -> Result<(), Error> {
+    let start = tag.start
+    if be32(p, start) != be32("curf", 0) { return Err(Error.Corrupt) }
+    let count = be16(p, start + 8) as usize
+    if count == 0 { return Err(Error.Corrupt) }
+    finite(p, start + 12, count - 1, tag.end)?
+    // Bound repeated references to shared curves. Each element has at
+    // most four inputs and ordinary segmented curves have few segments.
+    if count > 262144 - segments.len() || !segments.try_reserve(count) { return Err(Error.Limit) }
+    var lower: f32 = 0.0
+    var pos = start + 12 + 4 * (count - 1)
+    for i in 0..count {
+        if tag.end - pos < 12 { return Err(Error.Corrupt) }
+        let upper: f32 = if i + 1 == count { 0.0 } else { real(p, start + 12 + 4 * i) }
+        if i != 0 && i + 1 < count && upper <= lower { return Err(Error.Corrupt) }
+        let kind = be32(p, pos)
+        var s = Segment { lower: lower, upper: upper, formula: 3, params: [0.0; 5], offset: pos + 12, samples: 0 }
+        if kind == be32("parf", 0) {
+            s.formula = be16(p, pos + 8) as usize
+            if s.formula > 2 { return Err(Error.Unsupported) }
+            let n: usize = if s.formula == 0 { 4 } else { 5 }
+            finite(p, s.offset, n, tag.end)?
+            for j in 0..n { s.params[j] = real(p, s.offset + 4 * j) }
+            pos = s.offset + 4 * n
+        } else if kind == be32("samf", 0) {
+            if i == 0 || i + 1 == count { return Err(Error.Corrupt) }
+            s.samples = be32(p, pos + 8) as usize
+            if s.samples == 0 { return Err(Error.Corrupt) }
+            finite(p, s.offset, s.samples, tag.end)?
+            // The first sample is implicit at the previous segment's endpoint.
+            s.params[0] = segment_value(p, &segments[segments.len() - 1], lower)
+            pos = s.offset + s.samples * 4
+        } else { return Err(Error.Unsupported) }
+        segments.push(s)
+        lower = upper
+    }
+    Ok(())
+}
+
+fn compile_mpe(p: &[u8], tag: Tag, inputs: usize, outputs: usize, prog: &mut Program) -> Result<(), Error> {
+    let start = tag.start
+    if tag.end - start < 16 || be32(p, start) != be32("mpet", 0) { return Err(Error.Corrupt) }
+    if be16(p, start + 8) as usize != inputs || be16(p, start + 10) as usize != outputs { return Err(Error.Corrupt) }
+    let count = be32(p, start + 12) as usize
+    if count == 0 { return Err(Error.Corrupt) }
+    if count > 50 || !prog.stages.try_reserve(count) { return Err(Error.Limit) }
+    var channels = inputs
+    // Limit validation work if many elements alias the same large CLUT
+    // or nested set of sampled curves.
+    var budget = 4 * (tag.end - tag.start).max(1048576)
+    for i in 0..count {
+        let part = position(p, tag, 16, count, i)?
+        let off = part.start
+        let kind = be32(p, off)
+        if kind == be32("bACS", 0) || kind == be32("eACS", 0) { continue }
+        let n = be16(p, off + 8) as usize
+        let m = be16(p, off + 10) as usize
+        if n != channels || m == 0 { return Err(Error.Corrupt) }
+        if m > 4 { return Err(Error.Unsupported) }
+        var stage = Element { kind: kind, inputs: n, outputs: m, grid: NO_GRID, matrix: [0.0; 20], bounds: [0; 5] }
+        if kind == be32("matf", 0) {
+            let total = (n + 1) * m
+            finite(p, off + 12, total, part.end)?
+            for j in 0..total { stage.matrix[j] = real(p, off + 12 + 4 * j) }
+        } else if kind == be32("clut", 0) {
+            if part.end - off < 28 { return Err(Error.Corrupt) }
+            let end = grid(&mut stage.grid, off + 28, part.end, 4, &p[off + 12..off + 12 + n], n, m)?
+            if end - off > budget { return Err(Error.Limit) }
+            budget -= end - off
+            finite(p, off + 28, (end - off - 28) / 4, part.end)?
+        } else if kind == be32("cvst", 0) {
+            if n != m { return Err(Error.Corrupt) }
+            stage.bounds[0] = prog.segments.len()
+            for j in 0..n {
+                let t = position(p, part, 12, n, j)?
+                if t.end - t.start > budget { return Err(Error.Limit) }
+                budget -= t.end - t.start
+                segmented(p, t, &mut prog.segments)?
+                stage.bounds[j + 1] = prog.segments.len()
+            }
+        } else { return Err(Error.Unsupported) }
+        channels = m
+        prog.stages.push(stage)
+    }
+    if channels != outputs || prog.stages.len() == 0 { return Err(Error.Corrupt) }
+    Ok(())
+}
+
+fn run_mpe(p: &[u8], prog: &Program, x: &mut Color) {
+    for s in prog.stages {
+        if s.kind == be32("matf", 0) {
+            var y: Color = [0.0; 4]
+            for i in 0..s.outputs {
+                var value = s.matrix[s.inputs * s.outputs + i]
+                for j in 0..s.inputs { value += s.matrix[i * s.inputs + j] * x[j] }
+                y[i] = value
+            }
+            x = y
+        } else if s.kind == be32("clut", 0) {
+            interpolate(p, &s.grid, x)
+        } else {
+            for i in 0..s.inputs {
+                var lo = s.bounds[i]
+                var hi = s.bounds[i + 1] - 1
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    if x[i] > prog.segments[mid].upper { lo = mid + 1 } else { hi = mid }
+                }
+                x[i] = segment_value(p, &prog.segments[lo], x[i])
+            }
+        }
+    }
+}

@@ -1,0 +1,80 @@
+// Profile prediction and command stream as in libjxl's enc_icc_codec.
+// Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+use img.common
+use img.common.Error
+use img.jxl.icc
+
+fn varint(out: &mut [u8; ..32], n: usize) {
+    var v = n
+    while v >= 128 {
+        out.push((v as u8) | 128)
+        v >>= 7
+    }
+    out.push(v as u8)
+}
+
+fn profile_size(s: &mut Stream, out: &mut [u8; >..], size: u32) {
+    if size <= 272 { put(s, out, 10, 2 + 4 * (size - 17)); return }
+    put(s, out, 14, 3 + 4 * (size & 4095))
+    var rest = size >> 12
+    while rest != 0 {
+        put(s, out, 9, 1 + 2 * (rest & 255))
+        rest >>= 8
+    }
+    put(s, out, 1, 0)
+}
+
+fn write_icc(s: &mut Stream, out: &mut [u8; >..], profile: &[u8]) {
+    // Preserve the supplied table and tags verbatim in an Insert command.
+    var cmd: [u8; ..32] = []
+    cmd.push(0)
+    cmd.push(1)
+    varint(&mut cmd, profile.len() - 128)
+    var start: [u8; ..32] = []
+    varint(&mut start, profile.len())
+    varint(&mut start, cmd.len())
+    start.extend(&cmd)
+    var residual: [u8; 128] = undefined
+    icc.header_residuals(profile, &mut residual)
+    profile_size(s, out, (start.len() + profile.len()) as u32)
+    put(s, out, 4, 2) // no LZ77, all 41 contexts use the same prefix code
+    var freq: [u32; TOKENS] = [0; TOKENS]
+    let body = &profile[128..profile.len()]
+    for b in start { freq[token(b as u32)] += 1 }
+    for b in residual { freq[token(b as u32)] += 1 }
+    for b in body { freq[token(b as u32)] += 1 }
+    let code = write_code(s, out, &freq, false)
+    var entries: [u32; 256] = undefined
+    for v in 0..256 {
+        let t = token(v as u32)
+        let n = code.len[t]
+        let extra = (t as u32).max(1) - 1
+        let bits = (v as u32) & (((1 as u32) << extra) - 1)
+        entries[v] = ((code.bits[t] | (bits << n)) << 5) | (n + extra)
+    }
+    for b in start { let e = entries[b as usize]; put(s, out, e & 31, e >> 5) }
+    for b in residual { let e = entries[b as usize]; put(s, out, e & 31, e >> 5) }
+    for b in body { let e = entries[b as usize]; put(s, out, e & 31, e >> 5) }
+}
+
+// RGBA8 samples are already expressed in the supplied profile. Force
+// three colour channels for RGB profiles, even for neutral pixels.
+pub fn encode_icc(width: u32, height: u32, rgba: &[u8], profile: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    common.check_rgba(width, height, rgba)?
+    if profile.len() > 268435440 { return Err(Error.Limit) }
+    if profile.len() < 132 || common.be32(profile, 0) as usize != profile.len() || common.be32(profile, 36) != 0x61637370 { return Err(Error.BadHeader) }
+    let color = common.be32(profile, 16)
+    let w = width as usize
+    let h = height as usize
+    var channels = count_channels(rgba, w * h)
+    if color == 0x52474220 {
+        if channels <= 2 { channels += 2 }
+    } else if color == 0x47524159 {
+        if channels > 2 { return Err(Error.BadHeader) }
+    } else { return Err(Error.Unsupported) }
+    var s = Stream { bits: 0, count: 0 }
+    header(&mut s, out, width, height, channels, 0, 0, 0, profile, 1)
+    var data: [u8; >..<] = []
+    encode_frame(w, h, rgba, channels, false, 0, true, &mut data, out)
+    Ok(())
+}

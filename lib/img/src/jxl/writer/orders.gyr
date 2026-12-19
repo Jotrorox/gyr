@@ -1,0 +1,130 @@
+// Adaptive coefficient orders, based on libjxl's enc_coeff_order.cc.
+// Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+use img.jxl.vardct
+use std.collections.vec
+
+// Orders through DCT32. The two orientations of a rectangle share
+// one order. Offsets and lengths are in units of 64 coefficients.
+const ORDER_AT: [usize; 8] = [0, 1, 2, 6, 22, 24, 28, 36]
+const ORDER_SIZE: usize = 36 * 3 * 64
+
+struct Scan {
+    count: [u32; 7],
+    values: [u32; ORDER_SIZE],
+    mask: u32,
+}
+
+// Tokens within a transform contain a nonzero count and a prefix
+// ending at its last nonzero. Visit blocks in AC group order, both
+// to collect counts and to permute the coded prefixes.
+fn scan_group(scan: &mut Scan, tokens: &[u32], kinds: &[u8], w: usize, h: usize, index: usize, train: bool, out: &mut [u32; >..]) {
+    let cols = (w + 31) / 32
+    let x0 = index % cols * 32
+    let y0 = index / cols * 32
+    var i: usize = 0
+    for y in y0..(y0 + 32).min(h) {
+        for x in x0..(x0 + 32).min(w) {
+            let kind = kinds[y * w + x] as usize
+            if kind == 27 { continue }
+            let ord = vardct.STRATEGY[kind] as usize
+            let active = ord < 7 && (train || (scan.mask & (1 << ord as u32)) != 0)
+            if train && active { scan.count[ord] += 1 }
+            for c in [1 as usize, 0, 2] {
+                let at = i
+                var left = tokens[i]
+                i += 1
+                while left != 0 {
+                    if tokens[i] != 0 { left -= 1 }
+                    i += 1
+                }
+                if !active || i == at + 1 {
+                    if !train { out.extend(&tokens[at..i]) }
+                    continue
+                }
+                let skip = ORDER_AT[ord + 1] - ORDER_AT[ord]
+                let start = (ORDER_AT[ord] * 3 + c * skip) * 64
+                if train {
+                    for j in at + 1..i {
+                        if tokens[j] != 0 { scan.values[start + skip + j - (at + 1)] += 1 }
+                    }
+                } else {
+                    left = tokens[at]
+                    out.push(left)
+                    for k in skip..skip * 64 {
+                        let j = at + 1 + scan.values[start + k] as usize - skip
+                        let v = if j < i { tokens[j] } else { 0 }
+                        out.push(v)
+                        if v != 0 {
+                            left -= 1
+                            if left == 0 { break }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert(i == tokens.len())
+}
+
+// Sort by quantized zero count, breaking ties in natural scan order.
+// Encode ranks among remaining positions (Lehmer code) and omit the
+// trailing identity. The decoder reads orders in X, Y, B order.
+fn choose_orders(s: &mut Stream, data: &mut [u8; >..], scan: &mut Scan) {
+    var ranks: [u32; ORDER_SIZE] = undefined
+    var used: usize = 0
+    for ord in 0..7 {
+        let skip = ORDER_AT[ord + 1] - ORDER_AT[ord]
+        let n = 64 * skip
+        if scan.count[ord] < 128 { continue }
+        let first = used
+        let scale = 1.0 / (n as f32).sqrt()
+        for c in 0..3 {
+            let start = ORDER_AT[ord] * 192 + c * n
+            var keys: [u64; 1024] = undefined
+            for k in skip..n {
+                let zeros = scan.count[ord] - scan.values[start + k]
+                keys[k] = (((zeros as f32 * scale + 0.1) as u64) << 16) | k as u64
+            }
+            vec.sort(&mut keys[skip..n], fn(a: u64, b: u64) -> bool { a < b })
+            var available: [u64; 16] = [~(0 as u64); 16]
+            let count = used
+            ranks[count] = 0
+            used += 1
+            for k in skip..n {
+                let pos = (keys[k] & 65535) as usize
+                scan.values[start + k] = pos as u32
+                let bit: u64 = 1 << (pos & 63) as u32
+                let word = pos >> 6
+                var rank = (available[word] & (bit - 1)).count_ones() as usize
+                for j in 0..word { rank += available[j].count_ones() as usize }
+                available[word] ^= bit
+                ranks[used] = (rank - skip) as u32
+                used += 1
+                if rank != skip { ranks[count] = (k + 1 - skip) as u32 }
+            }
+            used = count + 1 + ranks[count] as usize
+        }
+        if used > first + 3 { scan.mask |= 1 << ord as u32 } else { used = first }
+    }
+    if scan.mask == 0 { put(s, data, 2, 2); return }
+    if scan.mask == 95 { put(s, data, 2, 0) } else if scan.mask == 19 { put(s, data, 2, 1) } else { put(s, data, 15, 3 + 4 * scan.mask) }
+    put(s, data, 4, 2)
+    let code = write_histogram(s, data, &ranks[0..used])
+    write_tokens(s, data, &ranks[0..used], &code)
+}
+
+fn scan_orders(s: &mut Stream, data: &mut [u8; >..], frame: &Candidate, kinds: &[u8], w: usize, h: usize, scan: &mut Scan, out: &mut [u32; >..]) {
+    // Bound the temporary scan buffer to one AC group. A dense
+    // group takes at most 3 * 256 * 256 tokens including counts.
+    // The natural order needs no additional workspace.
+    if w * h < 1024 || !out.try_reserve(196608) {
+        put(s, data, 2, 2)
+        return
+    }
+    var offset: usize = 0
+    for i, end in frame.ends {
+        scan_group(scan, &frame.tokens[offset..end], kinds, w, h, i, true, out)
+        offset = end
+    }
+    choose_orders(s, data, scan)
+}

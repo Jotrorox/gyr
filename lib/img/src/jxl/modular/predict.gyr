@@ -1,0 +1,533 @@
+// Context-tree properties and predictors from libjxl modular/encoding.
+// Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+use img.common.Error
+use img.jxl.bits.{Reader, unpack}
+use img.jxl.entropy
+use std.simd
+use std.encoding.num
+
+// The tree is signalled breadth first. A branch's two children are
+// consecutive, with the greater-than branch first. Leaves get consecutive
+// contexts in transmission order. prop is stored one-based (0 for a leaf).
+fn read_model(r: &mut Reader, model: &mut Model, limit: usize) -> Result<(), Error> {
+    var e = entropy.empty()
+    entropy.histograms(r, &mut e, 6)?
+    entropy.start(r, &mut e, 0)?
+    var total: usize = 1
+    var leaves: usize = 0
+    while model.tree.len() < total {
+        let p = entropy.read(r, &mut e, 1)? as usize
+        if p > 256 { return Err(Error.Corrupt) }
+        if p == 0 {
+            let pred = entropy.read(r, &mut e, 2)?
+            let offset = unpack(entropy.read(r, &mut e, 3)?)
+            let shift = entropy.read(r, &mut e, 4)?
+            let mul = entropy.read(r, &mut e, 5)?
+            if pred > 13 || shift >= 31 || mul >= ((1 as u32) << (31 - shift)) - 1 { return Err(Error.Corrupt) }
+            model.tree.push(Node { prop: 0, value: offset, next: leaves, pred: pred, mul: ((mul + 1) << shift) as i32 })
+            leaves += 1
+            if pred == 6 { model.weighted = true }
+        } else {
+            if total + 2 > limit + 1 { return Err(Error.Corrupt) }
+            let split = unpack(entropy.read(r, &mut e, 0)?)
+            model.tree.push(Node { prop: p, value: split, next: total, pred: 0, mul: 0 })
+            total += 2
+            if p == 16 { model.weighted = true }
+            if p > 16 { model.refs = model.refs.max((p - 13) / 4) }
+        }
+    }
+    entropy.finish(r, &e)?
+    validate_tree(&model.tree)?
+    entropy.histograms(r, &mut model.code, leaves)
+}
+
+struct Branch {
+    node: usize,
+    lo: i32,
+    hi: i32,
+    right: bool,
+}
+
+// Check path-dependent ranges with a bounded depth-first walk.
+fn validate_tree(tree: &[Node]) -> Result<(), Error> {
+    var lower: [i32; 257] = [-2147483648; 257]
+    var upper: [i32; 257] = [2147483647; 257]
+    var path: [Branch; >..<] = []
+    var i: usize = 0
+    loop {
+        if path.len() >= 2047 { return Err(Error.Corrupt) }
+        let n = tree[i]
+        let p = n.prop
+        if p > 0 {
+            if n.value < lower[p] || n.value >= upper[p] { return Err(Error.Corrupt) }
+            path.push(Branch { node: i, lo: lower[p], hi: upper[p], right: false })
+            lower[p] = n.value + 1
+            i = n.next
+            continue
+        }
+        loop {
+            if path.len() == 0 { return Ok(()) }
+            let k = path.len() - 1
+            let b = path[k]
+            let a = tree[b.node]
+            lower[a.prop] = b.lo
+            if !b.right {
+                upper[a.prop] = a.value
+                path[k].right = true
+                i = a.next + 1
+                break
+            }
+            upper[a.prop] = b.hi
+            _ = path.pop()
+        }
+    }
+}
+
+struct Neighbors {
+    w: i32,
+    n: i32,
+    nw: i32,
+    ne: i32,
+    nn: i32,
+    ww: i32,
+    nee: i32,
+}
+
+fn neighbors(a: &[i32], i: usize, x: usize, y: usize, width: usize) -> Neighbors {
+    let w = if x > 0 { a[i - 1] } else if y > 0 { a[i - width] } else { 0 }
+    let n = if y > 0 { a[i - width] } else { w }
+    let ne = if y > 0 && x + 1 < width { a[i - width + 1] } else { n }
+    Neighbors {
+        w: w, n: n, ne: ne,
+        nw: if x > 0 && y > 0 { a[i - width - 1] } else { w },
+        nn: if y > 1 { a[i - 2 * width] } else { n },
+        ww: if x > 1 { a[i - 2] } else { w },
+        nee: if y > 0 && x + 2 < width { a[i - width + 2] } else { ne },
+    }
+}
+
+fn gradient(w: i32, n: i32, nw: i32) -> i32 {
+    (w +% n) -% nw.clamp(w.min(n), w.max(n))
+}
+
+fn magnitude(v: i64) -> i64 { (v ^ (v >> 63)) -% (v >> 63) }
+
+fn predict(b: &Neighbors, mode: u32, wp: i32) -> i32 {
+    let w = b.w as i64
+    let n = b.n as i64
+    let nw = b.nw as i64
+    match mode {
+        0 => 0,
+        1 => b.w,
+        2 => b.n,
+        3 => ((w + n) / 2) as i32,
+        4 => if magnitude(n - nw) < magnitude(w - nw) { b.w } else { b.n },
+        5 => gradient(b.w, b.n, b.nw),
+        6 => wp,
+        7 => b.ne,
+        8 => b.nw,
+        9 => b.ww,
+        10 => ((w + nw) / 2) as i32,
+        11 => ((nw + n) / 2) as i32,
+        12 => ((n + b.ne as i64) / 2) as i32,
+        _ => ((6 * n - 2 * b.nn as i64 + 7 * w + b.ww as i64 + b.nee as i64 + 3 * b.ne as i64 + 8) / 16) as i32,
+    }
+}
+
+type Packed = simd.Simd(u32, 4)
+
+// The weighted predictor tracks the four errors of the previous row.
+// A column's accumulated errors also include the previous pixel's errors.
+struct Errors {
+    combined: i32,
+    delta: [u32; 4],
+}
+struct Weighted {
+    rows: [Errors; >..],
+    estimate: [i64; 4],
+    blend: i64,
+    prop: i32,
+}
+
+fn empty_weighted() -> Weighted { Weighted { rows: [], estimate: [0; 4], blend: 0, prop: 0 } }
+
+fn prepare(s: &mut Weighted, w: usize) {
+    for _ in 0..2 * (w + 2) { s.rows.push(Errors { combined: 0, delta: [0; 4] }) }
+}
+
+// JPEG XL uses floor(2^24 / k) for k = 1..64, both when computing
+// predictor weights and when combining the predictions.
+const RECIPROCAL: [u32; 64] = [
+    16777216, 8388608, 5592405, 4194304, 3355443, 2796202, 2396745, 2097152,
+    1864135, 1677721, 1525201, 1398101, 1290555, 1198372, 1118481, 1048576,
+    986895, 932067, 883011, 838860, 798915, 762600, 729444, 699050,
+    671088, 645277, 621378, 599186, 578524, 559240, 541200, 524288,
+    508400, 493447, 479349, 466033, 453438, 441505, 430185, 419430,
+    409200, 399457, 390167, 381300, 372827, 364722, 356962, 349525,
+    342392, 335544, 328965, 322638, 316551, 310689, 305040, 299593,
+    294337, 289262, 284359, 279620, 275036, 270600, 266305, 262144,
+]
+
+// Combine the reciprocal and the final right shift for small errors.
+// Up to 1022 the shift is at most four, and 15 * (2^24 << 4) fits u32.
+fn small_weights() -> [u32; 1023] {
+    var table: [u32; 1023] = [0; 1023]
+    for i in 0..1023 {
+        var shift: u32 = 0
+        while i + 1 >= 64 << shift { shift += 1 }
+        table[i] = RECIPROCAL[i >> shift] << (4 - shift)
+    }
+    table
+}
+
+const SMALL_WEIGHT: [u32; 1023] in flash = comptime small_weights()
+
+fn larger_error(a: i64, b: i64) -> i64 {
+    let mask = 0 -% ((magnitude(b) > magnitude(a)) as i64)
+    (a & ~mask) | (b & mask)
+}
+
+fn weighted(s: &mut Weighted, h: &[i64; 11], b: &Neighbors, x: usize, y: usize, width: usize) -> i32 {
+    let north = x + (y & 1) * (width + 2)
+    let current = x + (1 - (y & 1)) * (width + 2)
+    let nw = if x > 0 { north - 1 } else { north }
+    let ne = if x + 1 < width { north + 1 } else { north }
+    let ew = if x == 0 { 0 as i64 } else { s.rows[current - 1].combined as i64 }
+    let en = s.rows[north].combined as i64
+    let enw = s.rows[nw].combined as i64
+    let ene = s.rows[ne].combined as i64
+    // Keep the first error on ties in W, N, NW, NE order.
+    let left = larger_error(ew, en)
+    let diagonal = larger_error(enw, ene)
+    s.prop = larger_error(left, diagonal) as i32
+    // Samples and combined errors are i32 and each coefficient is at
+    // most 31. The estimates and their weighted sum fit comfortably in
+    // i64. The final reciprocal multiplication wraps as in libjxl.
+    let n = 8 *% b.n as i64
+    let w = 8 *% b.w as i64
+    let right = 8 *% b.ne as i64
+    s.estimate[0] = w +% right -% n
+    s.estimate[1] = n -% (((en +% ew +% ene) *% h[0]) >> 5)
+    s.estimate[2] = w -% (((en +% ew +% enw) *% h[1]) >> 5)
+    s.estimate[3] = n -% ((enw *% h[2] +% en *% h[3] +% ene *% h[4] +% (8 *% b.nn as i64 -% n) *% h[5] +% (8 *% b.nw as i64 -% w) *% h[6]) >> 5)
+    var weights: [u32; 4] = [0; 4]
+    var total: u32 = 0
+    let errors = (Packed.load(&s.rows[north].delta, 0) +% Packed.load(&s.rows[nw].delta, 0) +% Packed.load(&s.rows[ne].delta, 0)).to_array()
+    for j in 0..4 {
+        let v = errors[j]
+        let max_weight = h[7 + j] as u32
+        if v < 1023 {
+            weights[j] = 4 +% ((max_weight *% SMALL_WEIGHT[v as usize]) >> 4)
+        } else {
+            // Conversion of v + 1 to binary64 is exact for every u32.
+            let shift = (num.to_bits((v as u64 + 1) as f64) >> 52) as u32 -% 1028
+            weights[j] = 4 +% ((max_weight *% RECIPROCAL[(v >> shift) as usize]) >> shift)
+        }
+        total +%= weights[j]
+    }
+    // The four minimum weights are 4, so the sum is at least 16.
+    let shift = (num.to_bits(total as f64) >> 52) as u32 -% 1027
+    let weights_scaled = Packed.from(weights) >> shift
+    total = weights_scaled.reduce_add()
+    let w0 = weights_scaled.lane(0) as i64
+    let w1 = weights_scaled.lane(1) as i64
+    let w2 = weights_scaled.lane(2) as i64
+    let w3 = weights_scaled.lane(3) as i64
+    var sum = (total >> 1) as i64 -% 1
+    sum +%= w0 *% s.estimate[0] +% w1 *% s.estimate[1]
+    sum +%= w2 *% s.estimate[2] +% w3 *% s.estimate[3]
+    var blend = (sum *% (RECIPROCAL[total as usize -% 1] as i64)) >> 24
+    if ((en ^ ew) | (en ^ enw)) <= 0 { blend = blend.clamp(n.min(w).min(right), n.max(w).max(right)) }
+    s.blend = blend
+    ((blend + 3) >> 3) as i32
+}
+
+fn update(s: &mut Weighted, v: i32, x: usize, y: usize, width: usize) {
+    let current = x + (1 - (y & 1)) * (width + 2)
+    let next = x + 1 + (y & 1) * (width + 2)
+    let scaled = 8 * v as i64
+    s.rows[current].combined = (s.blend - scaled) as i32
+    var errors: [u32; 4] = undefined
+    for j in 0..4 {
+        errors[j] = ((magnitude(s.estimate[j] -% scaled) +% 3) >> 3) as u32
+    }
+    let fresh = Packed.from(errors)
+    fresh.store(&mut s.rows[current].delta, 0)
+    let old = Packed.load(&s.rows[next].delta, 0)
+    (old +% fresh).store(&mut s.rows[next].delta, 0)
+}
+
+fn same(a: Channel, b: Channel) -> bool {
+    a.w == b.w && a.h == b.h && a.sx == b.sx && a.sy == b.sy
+}
+
+fn channel_root(tree: &[Node], id: usize, c: usize) -> usize {
+    var i: usize = 0
+    while tree[i].prop > 0 && tree[i].prop <= 2 {
+        let n = tree[i]
+        let value = if n.prop == 1 { c } else { id }
+        i = n.next + if value as i32 <= n.value { 1 } else { 0 }
+    }
+    i
+}
+
+fn reconstruct(prev: &[i32], row: &mut [i32], residual: &[u32], left: i32, corner: i32, offset: i32, multiplier: i32) {
+    var w = left
+    var nw = corner
+    for j in 0..row.len() {
+        let n = prev[j]
+        // Subtract the median of west, north and northwest from
+        // west + north. The middle sample has opposite signs in
+        // its two comparisons, including a consistent tie break.
+        let order = (w < n) as i32
+        let mid_w = 0 -% (order ^ ((w < nw) as i32))
+        let not_mid_n = 0 -% (order ^ ((n < nw) as i32))
+        let pred = w +% ((n -% nw) & not_mid_n) -% ((w -% nw) & mid_w)
+        w = pred +% (offset +% unpack(residual[j]) *% multiplier)
+        row[j] = w
+        nw = n
+    }
+}
+
+// Fixed-context prefix streams can decode a row of residuals at a time.
+// The predictor is serial along each row, but when the incoming west and
+// northwest agree a run of zero residuals copies the preceding row.
+fn gradient_channel(r: &mut Reader, e: &mut entropy.Decoder, a: &mut [i32], width: usize, height: usize, stride: usize, leaf: Node) -> Result<(), Error> {
+    var raw: [u32; 256] = undefined
+    for y in 0..height {
+        let start = y * stride
+        var west = if y > 0 { a[start - stride] } else { 0 }
+        var nw = west
+        var x: usize = 0
+        while x < width {
+            let count = (width - x).min(256)
+            entropy.read_row(r, e, leaf.next, &mut raw[0..count])?
+            let row = start + x
+            if y == 0 {
+                for j in 0..count {
+                    west = west +% leaf.value +% unpack(raw[j]) *% leaf.mul
+                    a[row + j] = west
+                }
+            } else {
+                let above = row - stride
+                var i: usize = 0
+                if west == nw && leaf.value == 0 {
+                    while i + 4 <= count {
+                        if (Packed.load(&raw, i) != 0).any() { break }
+                        let v = Samples.load(a, above + i)
+                        v.store(a, row + i)
+                        i += 4
+                    }
+                    if i != 0 {
+                        west = a[row + i - 1]
+                        nw = west
+                    }
+                }
+                if i < count {
+                    reconstruct(&a[above + i..above + count], &mut a[row + i..row + count], &raw[i..count], west, nw, leaf.value, leaf.mul)
+                    west = a[row + count - 1]
+                    nw = a[above + count - 1]
+                }
+            }
+            x += count
+        }
+    }
+    Ok(())
+}
+
+// A single leaf after resolving the channel and group is common with
+// fast lossless encoders. Keep the west and northwest samples in registers
+// and read no other planes, even if a different branch needs them.
+fn simple_channel(r: &mut Reader, e: &mut entropy.Decoder, a: &mut [i32], width: usize, height: usize, stride: usize, leaf: Node) -> Result<(), Error> {
+    // Amortize building the literal table over at least one 64x64 plane.
+    if leaf.pred == 5 && width * height >= 4096 && entropy.fast(e, leaf.next) {
+        return gradient_channel(r, e, a, width, height, stride, leaf)
+    }
+    if leaf.pred == 0 {
+        var i: usize = 0
+        while i < a.len() {
+            let v = leaf.value +% unpack(entropy.read(r, e, leaf.next)?) *% leaf.mul
+            let end = i + 1 + entropy.repeated(e, a.len() - 1 - i)
+            while i < end {
+                a[i] = v
+                i += 1
+            }
+        }
+        return Ok(())
+    }
+    for y in 0..height {
+        let row = y * stride
+        var west = if y > 0 { a[row - stride] } else { 0 }
+        var nw = west
+        var repeat: usize = 0
+        var delta: i32 = 0
+        for x in 0..width {
+            let i = row + x
+            if repeat == 0 {
+                delta = leaf.value +% unpack(entropy.read(r, e, leaf.next)?) *% leaf.mul
+                repeat = entropy.repeated(e, width - x - 1)
+            } else { repeat -= 1 }
+            var prediction = west
+            if y > 0 && leaf.pred != 1 {
+                let north = a[i - stride]
+                prediction = if leaf.pred == 2 { north } else { gradient(west, north, nw) }
+                nw = north
+            }
+            west = prediction +% delta
+            a[i] = west
+        }
+    }
+    Ok(())
+}
+
+// A common DC tree only tests the signed weighted-prediction error.
+// If every split is covered by the lookup and all leaves use the same
+// predictor, the error selects the entropy context directly. Saturating
+// outside the split interval is exact, including at the endpoints.
+fn error_contexts(tree: &[Node], table: &mut [u8; 1025]) -> bool {
+    if tree.len() > 511 { return false }
+    for t in tree {
+        if t.prop == 0 {
+            if t.pred != 6 || t.value != 0 || t.mul != 1 { return false }
+        } else if t.prop != 16 || t.value < -512 || t.value >= 512 { return false }
+    }
+    for i in 0..1025 {
+        var k: usize = 0
+        while tree[k].prop != 0 {
+            k = tree[k].next +% (((i as i32 - 512) <= tree[k].value) as usize)
+        }
+        table[i] = tree[k].next as u8
+    }
+    true
+}
+
+fn weighted_channel(r: &mut Reader, e: &mut entropy.Decoder, a: &mut [i32], width: usize, height: usize, h: &[i64; 11], table: &[u8; 1025]) -> Result<(), Error> {
+    var state = empty_weighted()
+    prepare(&mut state, width)
+    for y in 0..height {
+        let start = y * width
+        var west = if y > 0 { a[start - width] } else { 0 }
+        var corner = west
+        for x in 0..width {
+            let at = start + x
+            let n = if y > 0 { a[at - width] } else { west }
+            let ne = if y > 0 && x + 1 < width { a[at - width + 1] } else { n }
+            let nn = if y > 1 { a[at - 2 * width] } else { n }
+            let b = Neighbors { w: west, n: n, ne: ne, nw: if y == 0 { west } else { corner }, nn: nn, ww: 0, nee: 0 }
+            let guess = weighted(&mut state, h, &b, x, y, width)
+            let ctx = table[(state.prop.clamp(-512, 512) + 512) as usize] as usize
+            let v = guess +% unpack(entropy.read(r, e, ctx)?)
+            a[at] = v
+            update(&mut state, v, x, y, width)
+            west = v
+            corner = n
+        }
+    }
+    Ok(())
+}
+
+fn channel(r: &mut Reader, model: &mut Model, image: &mut Planes, id: usize, c: usize) -> Result<(), Error> {
+    let ch = image.ch[c]
+    if ch.w == 0 || ch.h == 0 { return Ok(()) }
+    var p: [i32; 257] = [0; 257]
+    p[1] = c as i32
+    p[2] = id as i32
+    let first = channel_root(&model.tree, id, c)
+    let root = model.tree[first]
+    if root.prop == 0 && (root.pred <= 2 || root.pred == 5) {
+        return simple_channel(r, &mut model.code, &mut image.data[ch.at..ch.at + ch.w * ch.h], ch.w, ch.h, ch.w, root)
+    }
+    if model.weighted && first == 0 && ch.w * ch.h >= 4096 {
+        var table: [u8; 1025] = undefined
+        if error_contexts(&model.tree, &mut table) {
+            return weighted_channel(r, &mut model.code, &mut image.data[ch.at..ch.at + ch.w * ch.h], ch.w, ch.h, &image.wp, &table)
+        }
+    }
+    var refs: [usize; 60] = [0; 60]
+    var nr: usize = 0
+    for j in (0..c).rev() {
+        if nr >= model.refs { break }
+        if same(image.ch[j], ch) {
+            refs[nr] = image.ch[j].at
+            nr += 1
+        }
+    }
+    var state = empty_weighted()
+    if model.weighted { prepare(&mut state, ch.w) }
+    for y in 0..ch.h {
+        p[3] = y as i32
+        p[10] = 0
+        for x in 0..ch.w {
+            let at = y * ch.w + x
+            let i = ch.at + at
+            let b = neighbors(&image.data, i, x, y, ch.w)
+            if root.prop > 0 {
+                p[4] = x as i32
+                p[5] = magnitude(b.n as i64) as i32
+                p[6] = magnitude(b.w as i64) as i32
+                p[7] = b.n
+                p[8] = b.w
+                p[9] = b.w -% p[10]
+                p[10] = b.w +% b.n -% b.nw
+                p[11] = b.w -% b.nw
+                p[12] = b.nw -% b.n
+                p[13] = b.n -% b.ne
+                p[14] = b.n -% b.nn
+                p[15] = b.w -% b.ww
+                for j in 0..nr {
+                    let k = refs[j] + at
+                    let a = image.data[k]
+                    let w = if x > 0 { image.data[k - 1] } else { 0 }
+                    let n = if y > 0 { image.data[k - ch.w] } else { w }
+                    let nw = if x > 0 && y > 0 { image.data[k - ch.w - 1] } else { w }
+                    let d = a as i64 - gradient(w, n, nw) as i64
+                    p[17 + 4 * j] = magnitude(a as i64) as i32
+                    p[18 + 4 * j] = a
+                    p[19 + 4 * j] = magnitude(d) as i32
+                    p[20 + 4 * j] = d as i32
+                }
+            }
+            var wp: i32 = 0
+            if model.weighted {
+                wp = weighted(&mut state, &image.wp, &b, x, y, ch.w)
+                p[16] = state.prop
+            }
+            var k = first
+            while model.tree[k].prop != 0 {
+                let t = model.tree[k]
+                k = t.next +% ((p[t.prop] <= t.value) as usize)
+            }
+            let n = model.tree[k]
+            let d = unpack(entropy.read(r, &mut model.code, n.next)?)
+            let v = predict(&b, n.pred, wp) +% n.value +% d *% n.mul
+            image.data[i] = v
+            if model.weighted { update(&mut state, v, x, y, ch.w) }
+        }
+    }
+    Ok(())
+}
+
+// The lossy writer predicts and quantizes DC values in raster order,
+// independently per channel and LF group. Keep the same error history
+// and edge rules here as when reading a Modular stream.
+pub struct DcPredictor {
+    state: Weighted,
+}
+
+pub fn dc_predictor() -> DcPredictor {
+    DcPredictor { state: Weighted { rows: [], estimate: [0; 4], blend: 0, prop: 0 } }
+}
+
+pub fn dc_prediction(s: &mut DcPredictor, pixels: &[i32], pos: usize, x: usize, y: usize, width: usize, stride: usize) -> i32 {
+    if s.state.rows.len() == 0 { prepare(&mut s.state, width) }
+    let h: [i64; 11] = [16, 10, 7, 7, 7, 0, 0, 13, 12, 12, 12]
+    var b = neighbors(pixels, pos, x, y, stride)
+    if x + 1 == width { b.ne = b.n }
+    weighted(&mut s.state, &h, &b, x, y, width)
+}
+
+pub fn dc_update(s: &mut DcPredictor, v: i32, x: usize, y: usize, width: usize) {
+    update(&mut s.state, v, x, y, width)
+}
+
+pub fn dc_property(s: &DcPredictor) -> i32 { s.state.prop }

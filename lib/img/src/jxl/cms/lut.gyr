@@ -1,0 +1,204 @@
+// ICC v2 and v4 device-to-PCS tables. Interpolation follows Little CMS
+// cmsintrp.c. Copyright (c) Marti Maria Saguer. See LICENSE.
+use img.common.{Error, be16, be32}
+
+type Color = [f32; 4]
+type Matrix = [f32; 12]
+const EYE: Matrix = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+
+fn apply_matrix(m: &Matrix, x: &mut Color) {
+    let a = x[0]
+    let b = x[1]
+    let c = x[2]
+    for i in 0..3 {
+        x[i] = m[3 * i] * a + m[3 * i + 1] * b + m[3 * i + 2] * c + m[9 + i]
+    }
+}
+
+struct Grid {
+    offset: usize,
+    bytes: usize,
+    domain: [usize; 4],
+    step: [usize; 4],
+    inputs: usize,
+    outputs: usize,
+}
+
+const NO_GRID: Grid = Grid { offset: 0, bytes: 0, domain: [0; 4], step: [0; 4], inputs: 0, outputs: 0 }
+
+// The last input channel varies fastest. Store all strides in bytes,
+// validating every product before it is used for addressing.
+fn grid(g: &mut Grid, offset: usize, end: usize, bytes: usize, dims: &[u8], inputs: usize, outputs: usize) -> Result<usize, Error> {
+    if offset > end || (bytes != 1 && bytes != 2 && bytes != 4) { return Err(Error.Corrupt) }
+    g.offset = offset
+    g.bytes = bytes
+    g.inputs = inputs
+    g.outputs = outputs
+    var length = outputs * bytes
+    for i in 0..inputs {
+        let c = inputs - 1 - i
+        let n = dims[c] as usize
+        if n < 2 || n > (end - offset) / length { return Err(Error.Corrupt) }
+        g.step[c] = length
+        g.domain[c] = n - 1
+        length *= n
+    }
+    Ok(offset + length)
+}
+
+// The sorted fractional parts select one of six tetrahedra. One input
+// reduces to a line segment, two to bilinear interpolation. For CMYK
+// interpolate between tetrahedra on either side of the first input's
+// grid coordinate.
+fn interpolate(p: &[u8], g: &Grid, x: &mut Color) {
+    var base = g.offset
+    var f: Color = [0.0; 4]
+    var step = g.step
+    let first: usize = if g.inputs == 4 || g.inputs == 2 { 1 } else { 0 }
+    for i in 0..g.inputs {
+        let v = unit(x[i]) * g.domain[i] as f32
+        let cell = v as usize
+        base += cell * step[i]
+        if cell == g.domain[i] { step[i] = 0 }
+        f[i] = v - cell as f32
+        var j = i
+        while j > first && f[j] > f[j - 1] {
+            let frac = f[j]
+            f[j] = f[j - 1]
+            f[j - 1] = frac
+            let delta = step[j]
+            step[j] = step[j - 1]
+            step[j - 1] = delta
+            j -= 1
+        }
+    }
+    for c in 0..g.outputs {
+        var result: f32 = 0.0
+        for plane in 0..first + 1 {
+            var pos = base + plane * step[0] + c * g.bytes
+            var a = sample(p, pos, g.bytes)
+            var v = a
+            for i in first..g.inputs {
+                pos += step[i]
+                let b = sample(p, pos, g.bytes)
+                v += f[i] * (b - a)
+                a = b
+            }
+            if plane == 0 { result = v } else { result += f[0] * (v - result) }
+        }
+        x[c] = result
+    }
+}
+
+struct Pipeline {
+    inputs: usize,
+    outputs: usize,
+    initial: Matrix,
+    before: [Curve; 4],
+    grid: Grid,
+    middle: [Curve; 4],
+    matrix: Matrix,
+    after: [Curve; 4],
+    reverse: bool,
+    legacy_lab: bool,
+}
+
+const EMPTY: Pipeline = Pipeline {
+    inputs: 0, outputs: 0, initial: EYE, before: [IDENTITY; 4], grid: NO_GRID,
+    middle: [IDENTITY; 4], matrix: EYE, after: [IDENTITY; 4], reverse: false, legacy_lab: false,
+}
+
+fn evaluate(p: &[u8], q: &Pipeline, x: &mut Color) {
+    if q.inputs == 3 { apply_matrix(&q.initial, x) }
+    for i in 0..q.inputs { x[i] = tone(p, &q.before[i], x[i]) }
+    if q.reverse {
+        apply_matrix(&q.matrix, x)
+        for i in 0..3 { x[i] = tone(p, &q.middle[i], x[i]) }
+    }
+    if q.grid.inputs > 0 { interpolate(p, &q.grid, x) }
+    if !q.reverse {
+        for i in 0..3 { x[i] = tone(p, &q.middle[i], x[i]) }
+        apply_matrix(&q.matrix, x)
+    }
+    for i in 0..q.outputs { x[i] = tone(p, &q.after[i], x[i]) }
+}
+
+fn tables(c: &mut [Curve; 4], n: usize, pos: usize, end: usize, count: usize, bytes: usize) -> Result<usize, Error> {
+    if count == 0 { return Ok(pos) }
+    let stride = bytes * count
+    if count == 1 || stride * n > end - pos { return Err(Error.Corrupt) }
+    for i in 0..n { c[i] = table_curve(pos + i * stride, count, bytes) }
+    Ok(pos + stride * n)
+}
+
+fn curves(p: &[u8], offset: usize, end: usize, c: &mut [Curve; 4], n: usize) -> Result<(), Error> {
+    if offset == 0 { return Ok(()) }
+    var pos = offset
+    for i in 0..n {
+        let (value, next) = curve(p, pos, end)?
+        c[i] = value
+        pos = (next + 3) & ~3
+    }
+    Ok(())
+}
+
+fn lut(p: &[u8], start: usize, end: usize, inputs: usize, outputs: usize, reverse: bool) -> Result<Pipeline, Error> {
+    if end - start < 32 || p[start + 8] as usize != inputs || p[start + 9] as usize != outputs {
+        return Err(Error.Corrupt)
+    }
+    var q = EMPTY
+    q.inputs = inputs
+    q.outputs = outputs
+    let tag = be32(p, start)
+    if tag == be32("mft1", 0) || tag == be32("mft2", 0) {
+        let wide = tag == be32("mft2", 0)
+        q.legacy_lab = wide
+        let header: usize = if wide { 52 } else { 48 }
+        if end - start < header { return Err(Error.Corrupt) }
+        let bytes: usize = if wide { 2 } else { 1 }
+        let ni: usize = if wide { be16(p, start + 48) as usize } else { 256 }
+        let no: usize = if wide { be16(p, start + 50) as usize } else { 256 }
+        if inputs == 3 {
+            for i in 0..9 { q.initial[i] = fixed(p, start + 12 + 4 * i) }
+        }
+        var pos = tables(&mut q.before, inputs, start + header, end, ni, bytes)?
+        let dims = [p[start + 10]; 4]
+        if dims[0] != 0 {
+            pos = grid(&mut q.grid, pos, end, bytes, &dims, inputs, outputs)?
+        } else if inputs != outputs { return Err(Error.Corrupt) }
+        let _ = tables(&mut q.after, outputs, pos, end, no, bytes)?
+        return Ok(q)
+    }
+    if (!reverse && tag != be32("mAB ", 0)) || (reverse && tag != be32("mBA ", 0)) {
+        return Err(Error.Unsupported)
+    }
+    q.reverse = reverse
+    var offsets: [usize; 5] = [0; 5]
+    for i in 0..5 {
+        let off = be32(p, start + 12 + 4 * i) as usize
+        if off == 0 { continue }
+        if off < 32 || off >= end - start || (off & 3) != 0 { return Err(Error.Corrupt) }
+        offsets[i] = start + off
+    }
+    // ICC.1 requires B curves and pairs A with its CLUT and M with
+    // its matrix. Each set may use identity curves.
+    if offsets[0] == 0 || (offsets[1] == 0) != (offsets[2] == 0) || (offsets[3] == 0) != (offsets[4] == 0) {
+        return Err(Error.Corrupt)
+    }
+    let a = if reverse { offsets[0] } else { offsets[4] }
+    let b = if reverse { offsets[4] } else { offsets[0] }
+    curves(p, a, end, &mut q.before, inputs)?
+    let clut = offsets[3]
+    if clut != 0 {
+        if end - clut < 20 || p[clut + 16] > 2 { return Err(Error.Corrupt) }
+        let _ = grid(&mut q.grid, clut + 20, end, p[clut + 16] as usize, &p[clut..clut + inputs], inputs, outputs)?
+    } else if inputs != outputs { return Err(Error.Corrupt) }
+    curves(p, offsets[2], end, &mut q.middle, 3)?
+    let mat = offsets[1]
+    if mat != 0 {
+        if end - mat < 48 { return Err(Error.Corrupt) }
+        for i in 0..12 { q.matrix[i] = fixed(p, mat + 4 * i) }
+    }
+    curves(p, b, end, &mut q.after, outputs)?
+    Ok(q)
+}

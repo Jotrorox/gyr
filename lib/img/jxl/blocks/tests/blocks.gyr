@@ -1,0 +1,98 @@
+use img.jxl
+use img.jxl.writer
+use img.jxl.transform
+
+// Every strategy has an independent low-frequency rectangle, AC scan
+// layout and dequantization table. Verify emission as well as transforms.
+#[test]
+fn jxl_encode_all_strategies() {
+    var rgba: [u8; >..] = []
+    var gains: [f32; 1024] = [1.0; 1024]
+    var map: [u8; 1024] = [27; 1024]
+    for i in 0..65536 {
+        let v = ((i % 8) * 5 + (i / 8) % 8) as u8
+        rgba.push(v + 60)
+        rgba.push(v + 50)
+        rgba.push(v + 70)
+        rgba.push(i as u8)
+    }
+    for kind in 0..27 {
+        let (w, h) = transform.dims(kind)
+        let n = w * h / 64
+        map[0] = kind as u8
+        var stream: [u8; >..] = []
+        writer.encode_fixed(w as u32, h as u32, &rgba, &mut stream, 0.5, &gains[0..n], &map[0..n]).unwrap()
+        var pixels: [u8; >..] = []
+        let result = jxl.decode(&stream, &mut pixels).unwrap()
+        assert(result.width as usize == w && result.height as usize == h)
+        assert(pixels.len() == 4 * w * h)
+        var error: usize = 0
+        for i in 0..pixels.len() {
+            if i % 4 == 3 { assert(pixels[i] == rgba[i]) }
+            error += (pixels[i] as i32 - rgba[i] as i32).abs() as usize
+        }
+        assert(error < pixels.len() * 5)
+    }
+}
+
+#[test]
+fn jxl_adaptive_partition() {
+    var rgba: [u8; >..] = []
+    var gains: [f32; >..] = []
+    for _ in 0..33 * 9 { gains.push(1.0) }
+    for y in 0..67 {
+        for x in 0..257 {
+            let v = (3 * x + 5 * y) as u8
+            rgba.push(v)
+            rgba.push(v +% 4)
+            rgba.push(v)
+            rgba.push(255)
+        }
+    }
+    var stream: [u8; >..] = []
+    var map: [u8; >..] = []
+    var initial: [f32; >..] = []
+    map.push(123)
+    initial.push(777.0)
+    writer.encode_pass(257, 67, &rgba, &mut stream, 1.0, &gains, &mut map, &mut initial).unwrap()
+    assert(map[0] == 123 && initial[0] == 777.0)
+    assert(map.len() == 1 + 33 * 9 && initial.len() == map.len())
+    var rectangular = false
+    var square = false
+    var total: usize = 0
+    for i in 1..map.len() {
+        assert(initial[i] >= 1.0 && initial[i] <= 256.0)
+        if map[i] == 27 { continue }
+        let (w, h) = transform.dims(map[i] as usize)
+        total += w * h / 64
+        if w != h { rectangular = true }
+        if w == h && w > 8 { square = true }
+    }
+    assert(rectangular && square && total == 33 * 9)
+    var fixed: [u8; >..] = []
+    writer.encode_fixed(257, 67, &rgba, &mut fixed, 1.0, &gains, &map[1..map.len()]).unwrap()
+    assert(fixed.len() == stream.len())
+    for i in 0..stream.len() { assert(fixed[i] == stream[i]) }
+    var decoded: [u8; >..] = []
+    let _ = jxl.decode(&fixed, &mut decoded).unwrap()
+    assert(decoded.len() == rgba.len())
+}
+
+#[test]
+fn jxl_invalid_partition() {
+    let rgba: [u8; 16 * 16 * 4] = [196; 16 * 16 * 4]
+    let gains: [f32; 4] = [1.0; 4]
+    let bad: [f32; 4] = [1.0, 1.0, 0.0, 1.0]
+    var out: [u8; >..] = []
+    var map: [u8; >..] = []
+    var initial: [f32; >..] = []
+    out.push(99)
+    assert(writer.encode_pass(16, 16, &rgba, &mut out, 1.0, &bad, &mut map, &mut initial).is_err())
+    assert(writer.encode_pass(16, 16, &rgba, &mut out, 1.0, &gains[0..3], &mut map, &mut initial).is_err())
+    // Overlap, uncovered cell, absent marker, oversized strategy.
+    let bad_maps: [[u8; 4]; 4] = [[4, 27, 0, 27], [0, 27, 0, 0], [6, 0, 0, 0], [28, 0, 0, 0]]
+    for m in bad_maps {
+        assert(writer.encode_fixed(16, 16, &rgba, &mut out, 1.0, &gains, &m).is_err())
+    }
+    assert(out.len() == 1 && out[0] == 99 && map.len() == 0 && initial.len() == 0)
+}

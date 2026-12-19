@@ -1,0 +1,98 @@
+use img
+use std.encoding.num
+use img.jxl
+use img.jxl.butteraugli
+
+#[test]
+fn jxl_feedback_uses_selected_stream() {
+    var rgba: [u8; >..] = []
+    for y in 0..67 {
+        for x in 0..65 {
+            rgba.push((5 * x + y) as u8)
+            rgba.push((x + 3 * y) as u8)
+            rgba.push((x + 7 * y) as u8)
+            rgba.push((x ^ y) as u8)
+        }
+    }
+    // Include each loop-filter configuration. The direct round trip
+    // must score exactly like decoding the selected bytes, including
+    // alpha, the padded edge and the scalar tail after a SIMD row.
+    var improved = false
+    var smaller = false
+    for d in [0.3 as f32, 0.4, 0.5, 0.75, 0.8, 1.0, 1.5, 4.0, 5.0] {
+        var out: [u8; >..] = []
+        out.push(123)
+        let report = img.encode_jxl_perceptual(65, 67, &rgba, &mut out, d, 2).unwrap()
+        assert(out[0] == 123 && report.passes == 3)
+        if report.initial_distance > d && report.distance < report.initial_distance { improved = true }
+        assert(report.distance <= report.initial_distance || report.distance <= d)
+        let stream = &out[1..out.len()]
+        var samples: [f32; >..] = []
+        var frames: [jxl.FrameInfo; >..] = []
+        let m = jxl.decode_float(stream, &mut samples, &mut frames).unwrap()
+        assert(m.extra == 1 && samples.len() == rgba.len() && frames.len() == 1)
+        for i in 0..65 * 67 { assert((samples[4 * i + 3] * 255.0).round() as u8 == rgba[4 * i + 3]) }
+        var map: [f32; >..] = []
+        let score = butteraugli.compare_rgb(65, 67, &rgba, &samples, 4, &mut map).unwrap()
+        assert(score == report.distance)
+        var first: [u8; >..] = []
+        let initial = jxl.encode_perceptual(65, 67, &rgba, &mut first, d, 0).unwrap()
+        assert(initial.passes == 1 && initial.distance == report.initial_distance)
+        if initial.distance <= d {
+            assert(stream.len() <= first.len())
+            if stream.len() < first.len() { smaller = true }
+        }
+    }
+    assert(improved && smaller)
+}
+
+#[test]
+fn jxl_feedback_short_side() {
+    let rgba: [u8; 28] = [190; 28]
+    var out: [u8; >..] = []
+    let report = img.encode_jxl_perceptual(1, 7, &rgba, &mut out, 0.1, 4).unwrap()
+    assert(report.passes == 1 && report.distance == 0.0)
+    var pixels: [u8; >..] = []
+    let image = img.decode(&out, &mut pixels).unwrap()
+    assert(image.width == 1 && image.height == 7 && pixels.len() == rgba.len())
+}
+
+#[test]
+fn jxl_feedback_rejects_bad_options_atomically() {
+    let rgba: [u8; 4] = [134, 200, 17, 211]
+    var out: [u8; >..] = []
+    out.push(99)
+    for distance in [0.0 as f32, 15.1, num.from_bits(0x7ff8000000000000) as f32] {
+        assert(img.encode_jxl_perceptual(1, 1, &rgba, &mut out, distance, 1).is_err())
+    }
+    assert(img.encode_jxl_perceptual(1, 1, &rgba, &mut out, 1.0, 5).is_err())
+    assert(img.encode_jxl_perceptual(2, 1, &rgba, &mut out, 1.0, 2).is_err())
+    assert(out.len() == 1 && out[0] == 99)
+}
+
+// Nonuniform frequency counts exercise the transmitted scan order.
+// Scoring before the permutation must agree with the decoder even
+// when the last AC group in both directions has only one pixel.
+#[test]
+fn jxl_feedback_adaptive_orders() {
+    // A 65x65 DC grid exercises the weighted-error lookup as well as
+    // partial groups and the final overlapping vector in DC smoothing.
+    var rgba: [u8; >..] = []
+    for y in 0..513 {
+        for x in 0..513 {
+            rgba.push((3 * x + 17 * (y & 1)) as u8)
+            rgba.push((x * y) as u8)
+            rgba.push((5 * y + x) as u8)
+            rgba.push(255)
+        }
+    }
+    var data: [u8; >..] = []
+    let report = jxl.encode_perceptual(513, 513, &rgba, &mut data, 1.0, 1).unwrap()
+    var samples: [f32; >..] = []
+    var frames: [jxl.FrameInfo; >..] = []
+    let m = jxl.decode_float(&data, &mut samples, &mut frames).unwrap()
+    assert(m.extra == 0 && samples.len() == 513 * 513 * 3 && frames.len() == 1)
+    var map: [f32; >..] = []
+    let score = butteraugli.compare_rgb(513, 513, &rgba, &samples, 3, &mut map).unwrap()
+    assert(score == report.distance)
+}

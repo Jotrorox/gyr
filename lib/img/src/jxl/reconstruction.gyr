@@ -1,0 +1,72 @@
+// Reconstruct the original JPEG from jbrd metadata and the quantized
+// VarDCT data. Based on libjxl decode_to_jpeg.cc and dec_frame.cc.
+// Copyright (c) the JPEG XL Project Authors. See LICENSE.
+use img.common.{Error, be32}
+use img.jxl.bits
+use img.jxl.header
+use img.jxl.header.Span
+use img.jxl.icc
+use img.jxl.jbrd
+
+fn jpeg_coefficients(data: &[u8], jpeg: &mut jbrd.Coefficients, profile: &mut [u8; >..]) -> Result<(), Error> {
+    var r = bits.reader(data)
+    let m = header.parse(&mut r)?
+    if m.xyb || m.animation || m.extra != 0 { return Err(Error.Corrupt) }
+    if m.icc { icc.decode(&mut r, profile)? }
+    align(&mut r)?
+    if m.preview_width != 0 {
+        let preview = frame_header(&mut r, &m, m.preview_width, m.preview_height, true)?
+        var entries: [Span; >..] = []
+        toc(&mut r, &preview, &mut entries)?
+    }
+    let f = frame_header(&mut r, &m, m.image.width, m.image.height, false)?
+    if f.modular || f.up != 1 || !f.last || f.width != m.image.width || f.height != m.image.height || (f.flags & 51) != 0 { return Err(Error.Corrupt) }
+    var sections: [Span; >..] = []
+    toc(&mut r, &f, &mut sections)?
+    var first = section(data, sections[0])
+    let q = read_dc_quant(&mut first)?
+    jpeg.width = f.width as usize
+    jpeg.height = f.height as usize
+    for c in 0..3 {
+        jpeg.horizontal[c] = 1 << (f.max_sx - f.sx[c])
+        jpeg.vertical[c] = 1 << (f.max_sy - f.sy[c])
+    }
+    let refs = References { at: [0; 4], data: [], width: [0; 4], height: [0; 4], capacity: [0; 4], before: [false; 4], dc_at: [0; 4], dc_width: [0; 4], dc_height: [0; 4] }
+    let p = patches()
+    let fx = features()
+    var pixels: [u8; >..] = []
+    var linear: [f32; >..] = []
+    decode_dct(data, &m, &f, &sections, &first, &q, &mut pixels, &mut linear, &refs, &p, &fx, jpeg)
+}
+
+// Append the byte-exact JPEG that was losslessly transcoded into this
+// container. A codestream without a reconstruction record has no original
+// JPEG to extract. In that case return Unsupported without changing out.
+pub fn reconstruct_jpeg(data: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    var items: [header.Box; >..] = []
+    header.boxes(data, &mut items)?
+    var j = jbrd.record()
+    for item in items {
+        if be32(&item.tag, 0) == be32("jbrd", 0) {
+            if j.count != 0 { return Err(Error.Corrupt) }
+            jbrd.parse(&data[item.start..item.end], &mut j)?
+        }
+    }
+    if j.count == 0 { return Err(Error.Unsupported) }
+    var exif: [u8; >..] = []
+    var xmp: [u8; >..] = []
+    for item in items {
+        var tag = be32(&item.tag, 0)
+        if tag == be32("brob", 0) { tag = be32(data, item.start) }
+        if j.has_exif && tag == be32("Exif", 0) && exif.len() == 0 { let _ = box_payload(data, item, &mut exif)? }
+        if j.has_xmp && tag == be32("xml ", 0) && xmp.len() == 0 { let _ = box_payload(data, item, &mut xmp)? }
+    }
+    var parts: [u8; >..] = []
+    let s = header.unbox(data, &mut parts, false)?
+    var profile: [u8; >..<] = []
+    var jpeg = jbrd.coefficients()
+    jpeg.count = j.count
+    if s.start == 0 && s.end == 0 { jpeg_coefficients(&parts, &mut jpeg, &mut profile)? } else { jpeg_coefficients(&data[s.start..s.end], &mut jpeg, &mut profile)? }
+    if j.icc == 0 { profile.clear() }
+    jbrd.write(&j, &jpeg, &profile, &exif, &xmp, out)
+}

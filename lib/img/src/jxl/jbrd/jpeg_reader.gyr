@@ -1,0 +1,236 @@
+// JPEG marker parsing for JPEG XL reconstruction. Based on libjxl's
+// jpeg/enc_jpeg_data_reader.cc. Copyright (c) the JPEG XL Project Authors.
+// See ../LICENSE.
+use img.common
+use img.common.{Error, be16}
+use std.str
+
+struct Source {
+    progressive: bool,
+    jfif: bool,
+    adobe: bool,
+    rgb: bool,
+    factors: [u8; 3],
+    tables: [DecodeTable; 8],
+    quant: [i32; 192],
+    level: [u8; 192],
+}
+
+fn jpeg_frame(j: &mut Record, q: &mut Coefficients, d: &mut Source, p: &[u8]) -> Result<(), Error> {
+    if j.count != 0 || p.len() < 6 { return Err(Error.Corrupt) }
+    if p[0] != 8 { return Err(Error.Unsupported) }
+    let count = p[5] as usize
+    if count != 1 && count != 3 { return Err(Error.Unsupported) }
+    if p.len() != 6 + 3 * count { return Err(Error.Corrupt) }
+    j.count = count
+    q.count = count
+    q.width = be16(p, 3) as usize
+    q.height = be16(p, 1) as usize
+    common.check_dims(q.width as u32, q.height as u32)?
+    for i in 0..count {
+        let start = 6 + 3 * i
+        let id = p[start]
+        for k in 0..i { if id == j.ids[k] { return Err(Error.Corrupt) } }
+        j.ids[i] = id
+        d.factors[i] = p[start + 1]
+        j.indices[i] = p[start + 2] as usize
+    }
+    Ok(())
+}
+
+fn allocate(j: &Record, q: &mut Coefficients, d: &Source) -> Result<(), Error> {
+    let rgb = !d.jfif && (if d.adobe { d.rgb } else { j.ids[0] == 82 && j.ids[1] == 71 && j.ids[2] == 66 })
+    if q.count == 1 { q.order = [1, 1, 1] } else if !rgb { q.order = [1, 0, 2] }
+    var mx: usize = 1
+    var my: usize = 1
+    for i in 0..q.count {
+        let c = q.order[i]
+        let x = (d.factors[i] >> 4) as usize
+        let y = (d.factors[i] & 15) as usize
+        if x == 0 || y == 0 { return Err(Error.Corrupt) }
+        if x > 2 || y > 2 || (rgb && (x != 1 || y != 1)) { return Err(Error.Unsupported) }
+        mx = mx.max(x)
+        my = my.max(y)
+        q.horizontal[c] = x
+        q.vertical[c] = y
+    }
+    q.stride = ((q.width + 8 * mx - 1) / (8 * mx)) * mx
+    q.rows = ((q.height + 8 * my - 1) / (8 * my)) * my
+    let size = 192 * q.stride * q.rows
+    if !q.data.try_reserve(size) { return Err(Error.Limit) }
+    if !q.last.try_reserve(size / 64) { return Err(Error.Limit) }
+    for _ in 0..size / 64 { q.last.push(0) }
+    let blank: [i16; 192] = [0; 192]
+    for _ in 0..q.stride * q.rows { q.data.extend(&blank) }
+    Ok(())
+}
+
+fn jpeg_quant(j: &mut Record, d: &mut Source, p: &[u8]) -> Result<(), Error> {
+    if p.len() == 0 { return Err(Error.Corrupt) }
+    var cursor: usize = 0
+    while cursor < p.len() {
+        if j.nq == 3 { return Err(Error.Unsupported) }
+        let info = p[cursor]
+        cursor += 1
+        let wide = info >> 4
+        let id = info & 15
+        if wide > 1 || id > 3 { return Err(Error.Corrupt) }
+        for i in 0..j.nq { if j.tables[i].id == id { return Err(Error.Unsupported) } }
+        let width = 1 + wide as usize
+        if p.len() - cursor < 64 * width { return Err(Error.Corrupt) }
+        for k in ZIG {
+            let v = if wide != 0 { be16(p, cursor) as i32 } else { p[cursor] as i32 }
+            if v == 0 { return Err(Error.Corrupt) }
+            d.quant[64 * j.nq + (k % 8) * 8 + k / 8] = v
+            cursor += width
+        }
+        j.tables[j.nq] = Quant { id: id, wide: wide != 0, last: cursor == p.len() }
+        j.nq += 1
+    }
+    Ok(())
+}
+
+fn bind_quant(j: &mut Record, q: &mut Coefficients, d: &Source) -> Result<(), Error> {
+    var used: [bool; 3] = [false; 3]
+    for i in 0..j.count {
+        let id = j.indices[i]
+        var ix: usize = 0
+        while ix < j.nq && j.tables[ix].id as usize != id { ix += 1 }
+        if ix == j.nq { return Err(Error.Corrupt) }
+        j.indices[i] = ix
+        used[ix] = true
+        let c = q.order[i]
+        for k in 0..64 {
+            let value = d.quant[ix * 64 + k]
+            q.quant[64 * c + k] = value
+            if j.count == 1 { q.quant[k] = value; q.quant[128 + k] = value }
+        }
+    }
+    for i in 0..j.nq {
+        if used[i] { continue }
+        if i == 0 { return Err(Error.Unsupported) }
+        for k in 0..64 {
+            if d.quant[i * 64 + k] != d.quant[(i - 1) * 64 + k] { return Err(Error.Unsupported) }
+        }
+    }
+    Ok(())
+}
+
+fn jpeg_codes(j: &mut Record, d: &mut Source, p: &[u8]) -> Result<(), Error> {
+    var at: usize = 0
+    loop {
+        if j.codes.len() >= 89 { return Err(Error.Limit) }
+        var code = Huffman { slot: 0, last: true, count: [0; 17], symbols: [0; 256], n: 0 }
+        if p.len() == 0 { j.codes.push(code); break }
+        if p.len() - at < 17 || p[at] >> 4 > 1 || (p[at] & 15) > 3 { return Err(Error.Corrupt) }
+        code.slot = ((p[at] >> 4) * 4 + (p[at] & 3)) as usize
+        var last: usize = 0
+        for n in 1..17 {
+            code.count[n] = p[at + n]
+            if code.count[n] != 0 { last = n }
+            code.n += code.count[n] as usize
+        }
+        at += 17
+        if code.n == 0 || code.n > 256 || code.n > p.len() - at { return Err(Error.Corrupt) }
+        if code.count[last] == 255 { return Err(Error.Unsupported) }
+        var used: [bool; 256] = [false; 256]
+        for i in 0..code.n {
+            let v = p[at + i]
+            if used[v as usize] || (code.slot < 4 && v >= 12) { return Err(Error.Corrupt) }
+            code.symbols[i] = v
+            used[v as usize] = true
+        }
+        at += code.n
+        code.last = at == p.len()
+        d.tables[code.slot] = lookup(&code, j.codes.len())?
+        j.codes.push(code)
+        if at == p.len() { break }
+    }
+    Ok(())
+}
+
+fn scan_header(j: &Record, d: &mut Source, p: &[u8]) -> Result<Scan, Error> {
+    if p.len() < 6 { return Err(Error.Corrupt) }
+    let n = p[0] as usize
+    if n == 0 || n > j.count || p.len() != 4 + 2 * n { return Err(Error.Corrupt) }
+    let tail = 1 + 2 * n
+    var s = Scan { count: n, component: [0; 3], dc: [0; 3], ac: [0; 3], ss: p[tail] as usize, se: p[tail + 1] as usize, al: (p[tail + 2] & 15) as u32, ah: (p[tail + 2] >> 4) as u32, reset: 0, extra: 0, end: 0 }
+    if s.ss > 63 || s.se > 63 { return Err(Error.Corrupt) }
+    if d.progressive {
+        if s.ss > s.se || (s.ss == 0 && s.se != 0) || (s.ss != 0 && n != 1) || s.al > 10 || (s.ah != 0 && s.ah != s.al + 1) { return Err(Error.Corrupt) }
+    }
+    for i in 0..n {
+        let id = p[1 + 2 * i]
+        var c: usize = 0
+        while c < j.count && j.ids[c] != id { c += 1 }
+        if c == j.count { return Err(Error.Corrupt) }
+        let selectors = p[2 + 2 * i]
+        if (selectors >> 4) > 3 || (selectors & 15) > 3 { return Err(Error.Corrupt) }
+        s.component[i] = c
+        s.ac[i] = 4 + (selectors & 15) as usize
+        s.dc[i] = (selectors >> 4) as usize
+        let start: usize = if d.progressive { s.ss } else { 0 }
+        let end: usize = if d.progressive { s.se } else { 63 }
+        for k in start..end + 1 {
+            let previous = d.level[64 * c + k]
+            if (s.ah == 0 && previous != 255) || (s.ah != 0 && previous != s.ah as u8) { return Err(Error.Corrupt) }
+            d.level[64 * c + k] = s.al as u8
+        }
+    }
+    Ok(s)
+}
+
+// Each APP/COM marker's payload includes the marker byte and length,
+// excluding the FF prefix. Inter-marker data uses the synthetic FF code.
+fn read_jpeg(data: &[u8], j: &mut Record, q: &mut Coefficients) -> Result<(), Error> {
+    if data.len() < 2 || data[0] != 255 || data[1] != 0xd8 { return Err(Error.BadSignature) }
+    var d = Source { progressive: false, jfif: false, adobe: false, rgb: false, factors: [0; 3], tables: [NO_TABLE; 8], quant: [0; 192], level: [255; 192] }
+    var pos: usize = 2
+    var has_dri = false
+    loop {
+        if j.markers.len() >= 16383 { return Err(Error.Limit) }
+        let gap = pos
+        while pos + 1 < data.len() && !(data[pos] == 255 && data[pos + 1] >= 192 && data[pos + 1] < 255) { pos += 1 }
+        if pos + 1 >= data.len() { return Err(Error.Truncated) }
+        if pos != gap {
+            if pos - gap > 65535 { return Err(Error.Limit) }
+            j.markers.push(Marker { code: 255, kind: 0, start: gap, size: pos - gap })
+        }
+        let code = data[pos + 1]
+        pos += 2
+        if code == 0xd9 {
+            if j.scans.len() == 0 { return Err(Error.Corrupt) }
+            if data.len() - pos >= 65793 + (1 << 22) { return Err(Error.Limit) }
+            j.markers.push(Marker { code: code, kind: 0, start: pos, size: data.len() - pos })
+            break
+        }
+        if code >= 0xd0 && code <= 0xd8 { return Err(Error.Corrupt) }
+        if pos + 2 > data.len() { return Err(Error.Truncated) }
+        let len = be16(data, pos) as usize
+        if len < 2 { return Err(Error.Corrupt) }
+        if len > data.len() - pos { return Err(Error.Truncated) }
+        let p = &data[pos + 2..pos + len]
+        j.markers.push(Marker { code: code, kind: 0, start: pos - 1, size: len + 1 })
+        pos += len
+        if code == 0xc0 || code == 0xc1 || code == 0xc2 {
+            d.progressive = code == 0xc2
+            jpeg_frame(j, q, &mut d, p)?
+        } else if code == 0xc4 { jpeg_codes(j, &mut d, p)? } else if code == 0xdb { jpeg_quant(j, &mut d, p)? } else if code == 0xdd {
+            if p.len() != 2 { return Err(Error.Corrupt) }
+            let interval = be16(p, 0) as usize
+            if has_dri && interval != j.restart { return Err(Error.Unsupported) }
+            j.restart = interval
+            has_dri = true
+        } else if code == 0xda {
+            var s = scan_header(j, &mut d, p)?
+            if j.scans.len() == 0 { allocate(j, q, &d)? }
+            pos = read_mcu_scan(j, q, &mut s, &d.tables, data, pos, d.progressive)?
+            j.scans.push(s)
+        } else if code >= 0xe0 && code <= 0xef {
+            if code == 0xe0 && str.starts_with(p, "JFIF\0") { d.jfif = true }
+            if code == 0xee && p.len() >= 12 && str.starts_with(p, "Adobe") { d.adobe = true; d.rgb = p[11] == 0 }
+        } else if code != 0xfe { return Err(Error.Unsupported) }
+    }
+    for i in 0..j.count { if d.level[64 * i] == 255 { return Err(Error.Corrupt) } }
+    bind_quant(j, q, &d)
+}

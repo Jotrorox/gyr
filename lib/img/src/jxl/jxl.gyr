@@ -1,0 +1,164 @@
+// JPEG XL (ISO/IEC 18181). Based on the JPEG XL Project reference
+// implementation, libjxl. See LICENSE in this directory.
+use img.common.{Image, Error}
+use img.jxl.bits
+use img.jxl.header
+use img.jxl.bits.{Reader, flag}
+use img.jxl.header.{Metadata, Span}
+use img.jxl.icc
+use img.jxl.modular
+
+pub use img.jxl.header.{sniff, boxes, Box}
+pub use img.jxl.writer.{encode, encode_icc, encode_animation, encode_float, encode_u16}
+
+fn basic(data: &[u8]) -> Result<Image, Error> {
+    var r = bits.reader(data)
+    let m = header.parse(&mut r)?
+    Ok(m.image)
+}
+
+pub fn info(data: &[u8]) -> Result<Image, Error> {
+    var parts: [u8; >..] = []
+    let s = header.unbox(data, &mut parts, true)?
+    if s.start == 0 && s.end == 0 { return basic(&parts) }
+    basic(&data[s.start..s.end])
+}
+
+fn profile_bytes(data: &[u8], out: &mut [u8; >..]) -> Result<bool, Error> {
+    var r = bits.reader(data)
+    let m = header.parse(&mut r)?
+    if !m.icc { return Ok(false) }
+    var bytes: [u8; >..] = []
+    icc.decode(&mut r, &mut bytes)?
+    align(&mut r)?
+    if !out.try_reserve(bytes.len()) { return Err(Error.Limit) }
+    out.extend(&bytes)
+    Ok(true)
+}
+
+// Append the embedded ICC profile, if present. An enumerated colour
+// encoding has no embedded bytes and returns false.
+pub fn icc_profile(data: &[u8], out: &mut [u8; >..]) -> Result<bool, Error> {
+    var parts: [u8; >..] = []
+    let s = header.unbox(data, &mut parts, true)?
+    if s.start == 0 && s.end == 0 { return profile_bytes(&parts, out) }
+    profile_bytes(&data[s.start..s.end], out)
+}
+
+fn section(b: &[u8], s: Span) -> Reader { bits.reader(&b[s.start..s.end]) }
+
+fn end_section(r: &mut Reader) -> Result<(), Error> {
+    align(r)?
+    if r.pos / 8 != r.data.len() { return Err(Error.Corrupt) }
+    Ok(())
+}
+
+fn read_dc_quant(r: &mut Reader) -> Result<[f32; 3], Error> {
+    var q: [f32; 3] = [0.000244140625, 0.001953125, 0.00390625]
+    if !flag(r) {
+        for c in 0..3 {
+            q[c] = bits.half(r)? / 128.0
+            if q[c] <= 0.0 { return Err(Error.Corrupt) }
+        }
+    }
+    Ok(q)
+}
+
+fn decode_frame(b: &[u8], m: &Metadata, full: Frame, sections: &[Span], out: &mut [u8; >..], linear_out: &mut [f32; >..], refs: &References) -> Result<(), Error> {
+    var scaled = full
+    scaled.target_w = full.width
+    scaled.target_h = full.height
+    scaled.width = (full.width + full.up - 1) / full.up
+    scaled.height = (full.height + full.up - 1) / full.up
+    let f = &scaled
+    let single = sections.len() == 1
+    let dc = groups(f, f.dim * 8)
+    let ac = groups(f, f.dim)
+    var r = section(b, sections[0])
+    var p = patches()
+    if (f.flags & 2) != 0 { read_patches(&mut p, &mut r, f, m)? }
+    var fx = features()
+    read_features(&mut fx, &mut r, f)?
+    let q = read_dc_quant(&mut r)?
+    if !f.modular { return dct(b, m, f, sections, &r, &q, out, linear_out, refs, &p, &fx) }
+    let colors: u32 = if m.image.channels <= 2 && !m.xyb && !f.ycbcr { 1 } else { 3 }
+    var dec = modular.new()
+    modular.global_subsampled(&mut dec, &mut r, f.width, f.height, colors, m.depth, f.dim, &f.sx, &f.sy, &f.extra_shift[0..m.extra as usize])?
+    for i in 0..dc {
+        if !single {
+            end_section(&mut r)?
+            r = section(b, sections[i + 1])
+        }
+        modular.dc(&mut dec, &mut r, i)?
+    }
+    if !single {
+        end_section(&mut r)?
+        r = section(b, sections[dc + 1])
+    }
+    var high: usize = 3
+    for pass in 0..f.passes {
+        let low = f.minimum[pass]
+        for j in 0..ac {
+            if !single {
+                end_section(&mut r)?
+                r = section(b, sections[dc + 2 + pass * ac + j])
+            }
+            if low < high { modular.ac(&mut dec, &mut r, j, pass, low, high - 1)? }
+        }
+        high = low
+    }
+    end_section(&mut r)?
+    let samples = modular.finish_view(&mut dec)?
+    render(m, f, samples, &q, out, linear_out, refs, &p, &fx)
+}
+
+fn begin(r: &mut Reader, want_preview: bool) -> Result<Metadata, Error> {
+    var m = header.parse(r)?
+    if m.extra as usize > header.EXTRA_MAX { return Err(Error.Limit) }
+    if m.icc {
+        var bytes: [u8; >..] = []
+        icc.decode(r, &mut bytes)?
+    }
+    align(r)?
+    if want_preview {
+        m.image.width = m.preview_width
+        m.image.height = m.preview_height
+    } else if m.preview_width != 0 {
+        let preview = frame_header(r, &m, m.preview_width, m.preview_height, true)?
+        var entries: [Span; >..] = []
+        toc(r, &preview, &mut entries)?
+    }
+    Ok(m)
+}
+
+fn pixels(data: &[u8], out: &mut [u8; >..], preview: bool) -> Result<Option<Image>, Error> {
+    var r = bits.reader(data)
+    let m = begin(&mut r, preview)?
+    if preview && m.preview_width == 0 { return Ok(None) }
+    var timing: [Timing; >..] = []
+    var samples: [f32; >..] = []
+    var names: [FrameInfo; >..] = []
+    sequence(data, &mut r, &m, false, preview, out, &mut timing, false, &mut samples, &mut names)?
+    Ok(Some(m.image))
+}
+
+fn first(data: &[u8], out: &mut [u8; >..], preview: bool) -> Result<Option<Image>, Error> {
+    var parts: [u8; >..] = []
+    let s = header.unbox(data, &mut parts, false)?
+    if s.start == 0 && s.end == 0 { return pixels(&parts, out, preview) }
+    pixels(&data[s.start..s.end], out, preview)
+}
+
+// Decode just the first displayed canvas, leaving orientation to img.orient.
+pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
+    match first(data, out, false)? {
+        Some(image) => Ok(image),
+        None => Err(Error.Corrupt),
+    }
+}
+
+// Decode the embedded preview at its own dimensions. Files without a
+// preview return None and leave the destination unchanged.
+pub fn decode_preview(data: &[u8], out: &mut [u8; >..]) -> Result<Option<Image>, Error> {
+    first(data, out, true)
+}

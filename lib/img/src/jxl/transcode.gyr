@@ -1,0 +1,31 @@
+// Recompress a T.81 JPEG without pixel conversion. The VarDCT data
+// stores quantized coefficients, the jbrd box carries the original scan
+// layout, coding tables, nonstandard padding and marker order.
+use img.common.{Error, push_be32}
+use img.jxl.jbrd
+use img.jxl.writer
+
+fn transcode_box(out: &mut [u8; >..], tag: &[u8], payload: &[u8]) {
+    push_be32(out, 8 + payload.len() as u32)
+    out.extend(tag)
+    out.extend(payload)
+}
+
+pub fn transcode_jpeg(data: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    var q = jbrd.coefficients()
+    var icc: [u8; >..] = []
+    var exif: [u8; >..] = []
+    var xmp: [u8; >..] = []
+    var record: [u8; >..] = []
+    let orientation = jbrd.transcode(data, &mut q, &mut icc, &mut exif, &mut xmp, &mut record)?
+    var stream: [u8; >..] = []
+    writer.encode_jpeg_coefficients(&q, &icc, orientation, &mut stream)?
+    if record.len() > 0xfffffff7 || stream.len() > 0xfffffff7 { return Err(Error.Limit) }
+    if !out.try_reserve(CONTAINER.len() + 32 + record.len() + exif.len() + xmp.len() + stream.len()) { return Err(Error.Limit) }
+    out.extend(&CONTAINER)
+    transcode_box(out, "jbrd", &record)
+    if exif.len() != 0 { transcode_box(out, "Exif", &exif) }
+    if xmp.len() != 0 { transcode_box(out, "xml ", &xmp) }
+    transcode_box(out, "jxlc", &stream)
+    Ok(())
+}

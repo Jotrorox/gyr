@@ -1,0 +1,26 @@
+// Modular YCbCr has tightly packed planes with per-channel dimensions.
+// Expand each into the upper left of a full-size plane before applying
+// the same horizontal and vertical filters as VarDCT.
+use img.common.Error
+use img.jxl.header.Metadata
+
+fn render_subsampled(m: &Metadata, f: &Frame, s: &[i32], planes: &mut [f32; >..]) -> Result<usize, Error> {
+    let w = f.width as usize
+    let h = f.height as usize
+    let start = planes.len()
+    if !planes.try_reserve(3 * w * h) { return Err(Error.Limit) }
+    var at: usize = 0
+    for c in 0..3 {
+        let width = (w + f.sx[c] as usize) >> f.sx[c]
+        let height = (h + f.sy[c] as usize) >> f.sy[c]
+        if width * height > s.len() - at { return Err(Error.Corrupt) }
+        for _ in 0..height {
+            for x in 0..width { planes.push(sample(s[at + x], m.depth, m.exponent)) }
+            at += width
+            for _ in width..w { planes.push(0.0) }
+        }
+        for _ in height * w..h * w { planes.push(0.0) }
+    }
+    upsample_chroma(f, &mut planes[start..planes.len()], w, h)
+    Ok(at)
+}

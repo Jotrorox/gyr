@@ -1,0 +1,114 @@
+// Adapted from libjxl's MaskPsychoImage and CombineChannelsToDiffmap.
+// Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+
+fn mask(p: &[f32], w: usize, h: usize, out: &mut [f32], work: &mut [f32], temp: &mut [f32]) {
+    let n = w * h
+    let mul: f32 = 6.19424080439
+    let bias = mul * 12.61050594197
+    let offset = bias.sqrt()
+    for i in 0..n {
+        let x = (p[6 * n + i] + p[8 * n + i]) * 2.5
+        let y = p[7 * n + i] * 0.4 + p[9 * n + i] * 0.4
+        work[i] = (mul * (x * x + y * y).sqrt() + bias).sqrt() - offset
+    }
+    blur(work, out, w, h, 2.7, temp)
+}
+
+// Fuzzy erosion samples the three smallest nearby masking responses.
+fn erode(m: &[f32], w: usize, h: usize, x: usize, y: usize) -> f32 {
+    var a = m[y * w + x]
+    var b = 2.0 * a
+    var c = b
+    for j in 0..3 {
+        let r = y + 3 * j
+        if r < 3 || r >= h + 3 { continue }
+        for k in 0..3 {
+            let t = x + 3 * k
+            if t < 3 || t >= w + 3 || (j == 1 && k == 1) { continue }
+            let v = m[(r - 3) * w + (t - 3)]
+            let p = v.max(a)
+            a = v.min(a)
+            c = c.min(p.max(b))
+            b = p.min(b)
+        }
+    }
+    0.45 * a + 0.3 * b + 0.25 * c
+}
+
+// Interior lanes share all eight neighbours. Keep the three smallest
+// responses in registers, seeded exactly as at a truncated border.
+fn erode4(m: &[f32], w: usize, i: usize) -> Vec {
+    var a = Vec.load(m, i)
+    var b = a * 2.0
+    var c = b
+    let r = 3 *% w
+    let taps: [usize; 8] = [i -% r -% 3, i -% r, i -% r +% 3, i -% 3, i +% 3, i +% r -% 3, i +% r, i +% r +% 3]
+    for j in taps {
+        let v = Vec.load(m, j)
+        let p = v.max(a)
+        a = v.min(a)
+        c = c.min(p.max(b))
+        b = p.min(b)
+    }
+    a * 0.45 + b * 0.3 + c * 0.25
+}
+
+fn difference(a: &[f32], b: &[f32], w: usize, h: usize, ac: &mut [f32], mask0: &[f32], mask1: &mut [f32], work: &mut [f32], temp: &mut [f32], region: Region) {
+    let n = w * h
+    for i in 0..n { ac[i] = 0.0 }
+    let channels: [usize; 6] = [9, 8, 7, 6, 1, 0]
+    let weights: [f32; 6] = [1.10039032555, 173.5, 18.7237414387, 6923.99476109, 37.0819870399, 8246.75321353]
+    let norms: [f32; 6] = [71.7800275169, 5.0, 4498534.45232, 8051.15833247, 130262059.556, 1009002.70582]
+    for j in 0..6 {
+        let o = channels[j] * n
+        malta(&a[o..o + n], &b[o..o + n], w, h, weights[j], norms[j], j < 2, work, ac, region)
+    }
+    mask(b, w, h, mask1, work, temp)
+    let hf_weight: [f32; 2] = [400.0, 1.50815703118]
+    let mf_weight: [f32; 3] = [2150.0, 10.6195433239, 16.2176043152]
+    let lf_weight: [f32; 3] = [29.2353797994, 0.844626970982, 0.703646627719]
+    let scale: f32 = 1.0 / (17.83 * 0.79079917404)
+    for y in region.y..region.bottom {
+        var x = region.x
+        while x < region.right {
+            let i = y * w + x
+            var high_energy = Vec.load(ac, i)
+            let md = Vec.load(mask0, i) - Vec.load(mask1, i)
+            high_energy += (md * md) * 10.0
+            var low_energy = Vec.splat(0.0)
+            for c in 0..2 {
+                let j = (6 + c) * n + i
+                let v = Vec.load(a, j)
+                let u = Vec.load(b, j)
+                let lo = v.min(v * 0.4)
+                let hi = v.max(v * 0.4)
+                let d = v - u
+                let e = u.min(hi).max(lo) - u
+                high_energy += (d * d + e * e) * (0.8 * hf_weight[c])
+            }
+            for c in 0..3 {
+                let j = c * n + i
+                let mid = Vec.load(a, j) - Vec.load(b, j)
+                high_energy += (mid * mid) * mf_weight[c]
+                let low = Vec.load(a, 3 * n + j) - Vec.load(b, 3 * n + j)
+                low_energy += (low * low) * lf_weight[c]
+            }
+            var delta = Vec.splat(0.0)
+            if x >= 3 && x + 7 <= w && y >= 3 && y + 3 < h {
+                delta = erode4(mask0, w, i)
+            } else {
+                var values: [f32; 4] = undefined
+                for k in 0..4 { values[k] = erode(mask0, w, h, x + k, y) }
+                delta = Vec.load(&values, 0)
+            }
+            let high_mask = (Vec.splat(1.0) + Vec.splat(2.5485944793) / (delta * 0.451936922203 + 0.829591754942)) * scale
+            let low_mask = (Vec.splat(1.0) + Vec.splat(0.505054525019) / (delta * 3.87449418804 + 0.20025578522)) * scale
+            let lanes = (high_energy * (high_mask * high_mask) + low_energy * (low_mask * low_mask)).to_array()
+            // Leave four unmodified energies for the last SIMD load.
+            // Every compared plane has at least eight columns.
+            let count = if x + 4 == region.right { 4 as usize } else { (region.right - x - 4).min(4) }
+            for k in 0..count { ac[i + k] = lanes[k].sqrt() }
+            x += count
+        }
+    }
+}

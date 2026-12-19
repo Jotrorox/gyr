@@ -1,0 +1,276 @@
+// Butteraugli SDR distance, adapted from the JPEG XL Project reference
+// butteraugli.cc and enc_comparator.cc. See ../LICENSE.
+// Copyright (c) the JPEG XL Project Authors. All rights reserved.
+use img.common
+use img.common.Error
+
+const TILE: usize = 512
+// Maximum influence radius: opsin 2, LF 16, MF 7, HF 3, masking 6,
+// erosion 3. The Malta line kernels need only 4 after the HF split.
+const HALO: usize = 37
+
+// TF_SRGB::DisplayFromEncoded. Preserve signed out-of-gamut samples.
+fn linear(v: f32) -> f32 {
+    let x = v.abs()
+    if x <= 0.04045 { return v * (1.0 / 12.92) }
+    let p = (((0.8210152774 * x + 0.7961564959) * x + 0.1624820318) * x + 0.01043637593) * x + 0.0002200248328
+    let q = (((0.006521209011 * x - 0.05512498495) * x + 0.4987528350) * x + 1.076976492) * x + 0.2631846970
+    if v < 0.0 { -p / q } else { p / q }
+}
+
+struct Source {
+    w: usize,
+    h: usize,
+    step: usize,
+    original: &[u8],
+    decoded: &[f32],
+    lut: [f32; 256],
+}
+
+// The fourth lane is ignored. The final RGB pixel may have only
+// three available samples, so use a bounded load there.
+fn linear_rgb(src: &Source, p: usize) -> Vec {
+    let i = src.step *% p
+    let v = if i +% 4 <= src.decoded.len() { Vec.load(src.decoded, i) } else { Vec.from([src.decoded[i], src.decoded[i + 1], src.decoded[i + 2], 0.0]) }
+    linear_samples(v)
+}
+
+fn linear_samples(v: Vec) -> Vec {
+    let zero = Vec.splat(0.0)
+    let x = v.max(zero - v)
+    let num = (((x * 0.8210152774 + 0.7961564959) * x + 0.1624820318) * x + 0.01043637593) * x + 0.0002200248328
+    let den = (((x * 0.006521209011 - 0.05512498495) * x + 0.4987528350) * x + 1.076976492) * x + 0.2631846970
+    let nonlinear = (v < 0.0).select(zero - num, num) / den
+    (x <= 0.04045).select(v * (1.0 / 12.92), nonlinear)
+}
+
+// Encoded sRGB compositing precedes linearization. Preserve overshoot
+// in fully opaque reconstructions as in the direct RGB comparison.
+fn composite(rgba: Vec, bg: f32) -> Vec {
+    let a = rgba.lane(3)
+    if a >= 1.0 { return linear_samples(rgba) }
+    if a <= 0.0 { return Vec.splat(bg) }
+    linear_samples(rgba.min(Vec.splat(1.0)).max(Vec.splat(0.0)) * a + (1.0 - a) * bg)
+}
+
+fn pixels(src: &Source, ox: usize, oy: usize, w: usize, h: usize, scale: usize, bg: f32, a: &mut [f32], b: &mut [f32], cached: bool) {
+    let n = w * h
+    if scale == 1 && bg < 0.0 {
+        for y in 0..h {
+            let at = (oy + y) * src.w + ox
+            for x in 0..w {
+                let i = y * w + x
+                let p = at + x
+                if !cached {
+                    a[i] = src.lut[src.original[4 * p] as usize]
+                    a[i + n] = src.lut[src.original[4 * p + 1] as usize]
+                    a[i + 2 * n] = src.lut[src.original[4 * p + 2] as usize]
+                }
+                let rgb = linear_rgb(src, p)
+                b[i] = rgb.lane(0)
+                b[i + n] = rgb.lane(1)
+                b[i + 2 * n] = rgb.lane(2)
+            }
+        }
+        return
+    }
+    if bg < 0.0 {
+        for y in 0..h {
+            let v = 2 * (oy + y)
+            let top = v * src.w
+            let bottom = (v + 1).min(src.h - 1) * src.w
+            for x in 0..w {
+                let left = 2 * (ox + x)
+                let right = (left + 1).min(src.w - 1)
+                let i = y * w + x
+                let rgb = (linear_rgb(src, top + left) + linear_rgb(src, top + right) + linear_rgb(src, bottom + left) + linear_rgb(src, bottom + right)) * 0.25
+                b[i] = rgb.lane(0)
+                b[i + n] = rgb.lane(1)
+                b[i + 2 * n] = rgb.lane(2)
+                if !cached {
+                    for c in 0..3 {
+                        let ul = src.lut[src.original[4 * (top + left) + c] as usize]
+                        let ur = src.lut[src.original[4 * (top + right) + c] as usize]
+                        let dl = src.lut[src.original[4 * (bottom + left) + c] as usize]
+                        let dr = src.lut[src.original[4 * (bottom + right) + c] as usize]
+                        a[c * n + i] = (ul + ur + dl + dr) * 0.25
+                    }
+                }
+            }
+        }
+        return
+    }
+    let weight: f32 = if scale == 1 { 1.0 } else { 0.25 }
+    for y in 0..h {
+        for x in 0..w {
+            var left = Vec.splat(0.0)
+            var right = Vec.splat(0.0)
+            // Duplicate the last column/row for odd dimensions when subsampling.
+            for j in 0..scale {
+                let v = ((oy + y) * scale + j).min(src.h - 1)
+                for k in 0..scale {
+                    let u = ((ox + x) * scale + k).min(src.w - 1)
+                    let p = 4 * (v * src.w + u)
+                    let rgba = Vec.from([src.original[p] as f32, src.original[p + 1] as f32, src.original[p + 2] as f32, src.original[p + 3] as f32]) / 255.0
+                    left += composite(rgba, bg)
+                    right += composite(Vec.load(src.decoded, p), bg)
+                }
+            }
+            let i = y * w + x
+            a[i] = weight * left.lane(0)
+            a[i + n] = weight * left.lane(1)
+            a[i + 2 * n] = weight * left.lane(2)
+            b[i] = weight * right.lane(0)
+            b[i + n] = weight * right.lane(1)
+            b[i + 2 * n] = weight * right.lane(2)
+        }
+    }
+}
+
+// Only the inner rectangle contributes to the final score. Retain at
+// least four adjacent columns for the final SIMD load on narrow tails.
+struct Region {
+    x: usize,
+    y: usize,
+    right: usize,
+    bottom: usize,
+}
+
+fn tile(src: &Source, tx: usize, ty: usize, scale: usize, bg: f32, memory: &mut [f32], part: &mut [f32], cache: &mut [f32; >..], offset: usize, budget: usize) -> usize {
+    let width = (src.w + scale - 1) / scale
+    let height = (src.h + scale - 1) / scale
+    let x = tx / scale
+    let y = ty / scale
+    let pw = TILE.min(width - x)
+    let ph = TILE.min(height - y)
+    let ox = x.max(HALO) - HALO
+    let oy = y.max(HALO) - HALO
+    let w = (x + pw + HALO).min(width) - ox
+    let h = (y + ph + HALO).min(height) - oy
+    let n = w * h
+    let a = &mut memory[0..10 * n]
+    let b = &mut memory[10 * n..20 * n]
+    let ac = &mut memory[20 * n..21 * n]
+    let mask0 = &mut memory[21 * n..22 * n]
+    let mask1 = &mut memory[22 * n..23 * n]
+    let temp = &mut memory[23 * n..24 * n]
+    let work = &mut memory[24 * n..memory.len()]
+    // The encoder varies only the reconstructed image. Cache complete
+    // tiles in traversal order, including their convolution halos. Limit
+    // retention to 64 MiB. Remaining tiles are recomputed normally.
+    let end = offset + 11 * n
+    let cached = end <= cache.len()
+    let region = Region { x: (x - ox).min(w - 4), y: y - oy, right: x - ox + pw, bottom: y - oy + ph }
+    pixels(src, ox, oy, w, h, scale, bg, a, b, cached)
+    separate(b, w, h, work, temp)
+    if cached {
+        difference(&cache[offset..offset + 10 * n], b, w, h, ac, &cache[offset + 10 * n..end], mask1, work, temp, region)
+    } else {
+        separate(a, w, h, work, temp)
+        mask(a, w, h, mask0, work, temp)
+        if offset == cache.len() && end <= budget && cache.try_reserve(11 * n) {
+            cache.extend(a)
+            cache.extend(mask0)
+        }
+        difference(a, b, w, h, ac, mask0, mask1, work, temp, region)
+    }
+    for row in 0..ph {
+        let start = (y - oy + row) * w + x - ox
+        for col in 0..pw { part[row * pw + col] = ac[start + col] }
+    }
+    end
+}
+
+fn compare_impl(w: usize, h: usize, original: &[u8], decoded: &[f32], stride: usize, map: &mut [f32; >..], alpha: bool, cache: &mut [f32; >..], reuse: bool) -> Result<f32, Error> {
+    if w > common.DIM_MAX as usize || h > common.DIM_MAX as usize { return Err(Error.Limit) }
+    common.check_rgba(w as u32, h as u32, original)?
+    if (stride != 3 && stride != 4) || decoded.len() < w * h * stride { return Err(Error.BadHeader) }
+    // ButteraugliComparator only scores images with a complete 8x8 window.
+    if w < 8 || h < 8 {
+        if !map.try_reserve(w * h) { return Err(Error.Limit) }
+        for _ in 0..w * h { map.push(0.0) }
+        return Ok(0.0)
+    }
+    // Also score the subsampled pair when it has a full 8x8 window.
+    let sub = w >= 15 && h >= 15
+    let tw = w.min(TILE + 2 * HALO)
+    let th = h.min(TILE + 2 * HALO)
+    let n = tw * th
+    let size = 24 * n + (tw + 11) * (th + 8)
+    var memory: [f32; >..] = []
+    var part: [f32; >..] = []
+    if !memory.try_reserve(size) || !part.try_reserve(2 * n) || !map.try_reserve(w * h) { return Err(Error.Limit) }
+    let zeros: [f32; 256] = [0.0; 256]
+    while memory.len() < size { memory.extend(&zeros[0..(size - memory.len()).min(256)]) }
+    while part.len() < 2 * n { part.extend(&zeros[0..(2 * n - part.len()).min(256)]) }
+    let start = map.len()
+    for _ in 0..w * h { map.push(0.0) }
+    var src = Source { w: w, h: h, step: stride, original: original, decoded: decoded, lut: [0.0; 256] }
+    for i in 0..256 { src.lut[i] = linear(i as f32 / 255.0) }
+    var composite = false
+    if alpha && stride == 4 {
+        for i in 0..w * h {
+            if original[4 * i + 3] != 255 || decoded[4 * i + 3] < 1.0 {
+                composite = true
+                break
+            }
+        }
+    }
+    let count: usize = if composite { 2 } else { 1 }
+    var score: f32 = 0.0
+    var offset: usize = 0
+    let budget: usize = if reuse { 16 * 1024 * 1024 } else { 0 }
+    // A tile at half resolution covers four full-resolution tiles.
+    // Keep its distance map while visiting those four children so that
+    // adjacent children share the coarse convolutions and their halos.
+    for sy in (0..h).step_by(2 * TILE) {
+        for sx in (0..w).step_by(2 * TILE) {
+            let right = (sx + 2 * TILE).min(w)
+            let bottom = (sy + 2 * TILE).min(h)
+            let pitch = (right - sx + 1) / 2
+            for pass in 0..count {
+                let bg: f32 = if composite { pass as f32 } else { -1.0 }
+                if sub { offset = tile(&src, sx, sy, 2, bg, &mut memory, &mut part[n..2 * n], cache, offset, budget) }
+                for ty in (sy..bottom).step_by(TILE) {
+                    for tx in (sx..right).step_by(TILE) {
+                        let width = (right - tx).min(TILE)
+                        let height = (bottom - ty).min(TILE)
+                        offset = tile(&src, tx, ty, 1, bg, &mut memory, &mut part[0..n], cache, offset, budget)
+                        for y in ty..ty + height {
+                            let coarse = n + ((y - sy) / 2) * pitch
+                            for x in tx..tx + width {
+                                let i = start + y * w + x
+                                let fine = part[(y - ty) * width + x - tx]
+                                let v = if sub { 0.85 * fine + 0.5 * part[coarse + (x - sx) / 2] } else { fine }
+                                map[i] = map[i].max(v)
+                                score = score.max(v)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(score)
+}
+
+// Compare straight sRGB RGBA8 with normalized floating-point sRGB.
+// For decoded RGBA, take the larger distance over black and white at
+// each pixel. Append the map in row-major order and return its peak.
+pub fn compare(w: usize, h: usize, original: &[u8], decoded: &[f32], stride: usize, map: &mut [f32; >..]) -> Result<f32, Error> {
+    var unused: [f32; >..] = []
+    compare_impl(w, h, original, decoded, stride, map, true, &mut unused, false)
+}
+
+// Encoder comparison, as in JxlButteraugliComparator. Ignore alpha.
+pub fn compare_rgb(w: usize, h: usize, original: &[u8], decoded: &[f32], stride: usize, map: &mut [f32; >..]) -> Result<f32, Error> {
+    var unused: [f32; >..] = []
+    compare_impl(w, h, original, decoded, stride, map, false, &mut unused, false)
+}
+
+// Reuse reference frequency bands and masking across encoder trials.
+// Start with an empty cache. Every call using the same cache must have
+// the same dimensions and unchanged original pixels.
+pub fn compare_rgb_cached(w: usize, h: usize, original: &[u8], decoded: &[f32], stride: usize, map: &mut [f32; >..], cache: &mut [f32; >..]) -> Result<f32, Error> {
+    compare_impl(w, h, original, decoded, stride, map, false, cache, true)
+}

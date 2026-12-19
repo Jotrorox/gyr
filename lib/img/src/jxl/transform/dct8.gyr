@@ -1,0 +1,169 @@
+// Eight-point DCT and IDCT kernels for both the common 8x8 strategy
+// and the leaves of larger transforms.
+// Four columns share each butterfly. JPEG XL's square transforms are
+// transposed on input, so only the intermediate block needs transposing.
+use std.math
+use std.simd
+
+type Lanes = simd.Simd(f32, 4)
+
+// Receive the frequencies in registers. This lets the first pass
+// load directly from the spectrum, and lets the second pass consume
+// the transpose without spilling it to a temporary matrix.
+fn inverse_columns8(v0: Lanes, v1: Lanes, v2: Lanes, v3: Lanes, v4: Lanes, v5: Lanes, v6: Lanes, v7: Lanes, values: &mut [Lanes; 8]) {
+    let root = Lanes.splat(math.SQRT_2)
+    let c2 = WC[2]
+    let c3 = WC[3]
+    let e0 = v0 + v4
+    let e1 = v0 - v4
+    let e2 = v2 * root
+    let e3 = v6 + v2
+    let ec = (e2 + e3) * c2
+    let ed = (e2 - e3) * c3
+
+    let a = v1 * root
+    let b = v3 + v1
+    let c = v5 + v3
+    let d = v7 + v5
+    let o0 = a + c
+    let o1 = a - c
+    let o2 = b * root
+    let o3 = d + b
+    let oc = (o2 + o3) * c2
+    let od = (o2 - o3) * c3
+
+    let r0 = (o0 + oc) * WC[4]
+    let r1 = (o1 + od) * WC[5]
+    let r2 = (o1 - od) * WC[6]
+    let r3 = (o0 - oc) * WC[7]
+
+    let p = e0 + ec
+    let q = e1 + ed
+    let r = e1 - ed
+    let u = e0 - ec
+    values[0] = p + r0
+    values[1] = q + r1
+    values[2] = r + r2
+    values[3] = u + r3
+    values[4] = u - r3
+    values[5] = r - r2
+    values[6] = q - r1
+    values[7] = p - r0
+}
+
+// Forward counterpart of columns above. Factor the 8-point DCT into
+// two 4-point transforms and interleave their even and odd outputs.
+fn forward_columns8(values: &mut [Lanes]) {
+    let v0 = values[0]
+    let v1 = values[1]
+    let v2 = values[2]
+    let v3 = values[3]
+    let v4 = values[4]
+    let v5 = values[5]
+    let v6 = values[6]
+    let v7 = values[7]
+    let a = v0 + v7
+    let b = v1 + v6
+    let c = v2 + v5
+    let d = v3 + v4
+    let ad = (a - d) * WC[2]
+    let bc = (b - c) * WC[3]
+    values[0] = (a + d) + (b + c)
+    values[2] = (ad + bc) * math.SQRT_2 + (ad - bc)
+    values[4] = (a + d) - (b + c)
+    values[6] = ad - bc
+
+    let e = (v0 - v7) * WC[4]
+    let f = (v1 - v6) * WC[5]
+    let g = (v2 - v5) * WC[6]
+    let h = (v3 - v4) * WC[7]
+    let eh = (e - h) * WC[2]
+    let fg = (f - g) * WC[3]
+    let o0 = (e + h) + (f + g)
+    let o1 = (eh + fg) * math.SQRT_2 + (eh - fg)
+    let o2 = (e + h) - (f + g)
+    let o3 = eh - fg
+    values[1] = o0 * math.SQRT_2 + o1
+    values[3] = o1 + o2
+    values[5] = o2 + o3
+    values[7] = o3
+}
+
+// Two four-column batches cover the entire block. The second pass
+// consumes the transposed batches as rows, with no intermediate copy.
+fn transform8(src: &[f32], dst: &mut [f32], pitch: usize, inverse: bool) {
+    var left: [Lanes; 8] = undefined
+    var right: [Lanes; 8] = undefined
+    if inverse {
+        inverse_columns8(
+            Lanes.load(src, 0), Lanes.load(src, 8), Lanes.load(src, 16), Lanes.load(src, 24),
+            Lanes.load(src, 32), Lanes.load(src, 40), Lanes.load(src, 48), Lanes.load(src, 56), &mut left,
+        )
+        inverse_columns8(
+            Lanes.load(src, 4), Lanes.load(src, 12), Lanes.load(src, 20), Lanes.load(src, 28),
+            Lanes.load(src, 36), Lanes.load(src, 44), Lanes.load(src, 52), Lanes.load(src, 60), &mut right,
+        )
+    } else {
+        for i in 0..8 {
+            left[i] = Lanes.load(src, 8 * i)
+            right[i] = Lanes.load(src, 8 * i + 4)
+        }
+        forward_columns8(&mut left)
+        forward_columns8(&mut right)
+    }
+    for i in (0..8).step_by(4) {
+        var cols: [Lanes; 8] = undefined
+        // Transpose two 4x4 squares in registers. First interleave
+        // adjacent rows, then exchange pairs of lanes. Each resulting
+        // vector is one frequency across four neighbouring pixels.
+        let alt = Lanes.from([1.0, 0.0, 1.0, 0.0]) > 0.0
+        let half = Lanes.from([1.0, 1.0, 0.0, 0.0]) > 0.0
+
+        let v0 = left[i]
+        let v1 = left[i + 1]
+        let v2 = left[i + 2]
+        let v3 = left[i + 3]
+        let left_b = v1.shuffle([1, 0, 3, 2])
+        let left_d = v3.shuffle([1, 0, 3, 2])
+        let left_x = alt.select(v0, left_b)
+        let left_y = alt.select(left_b, v0).shuffle([1, 0, 3, 2])
+        let left_z = alt.select(v2, left_d).shuffle([2, 3, 0, 1])
+        let left_w = alt.select(left_d, v2).shuffle([3, 2, 1, 0])
+        let c0 = half.select(left_x, left_z)
+        let c1 = half.select(left_y, left_w)
+        let c2 = half.select(left_z, left_x).shuffle([2, 3, 0, 1])
+        let c3 = half.select(left_w, left_y).shuffle([2, 3, 0, 1])
+
+        let v4 = right[i]
+        let v5 = right[i + 1]
+        let v6 = right[i + 2]
+        let v7 = right[i + 3]
+        let right_b = v5.shuffle([1, 0, 3, 2])
+        let right_d = v7.shuffle([1, 0, 3, 2])
+        let right_x = alt.select(v4, right_b)
+        let right_y = alt.select(right_b, v4).shuffle([1, 0, 3, 2])
+        let right_z = alt.select(v6, right_d).shuffle([2, 3, 0, 1])
+        let right_w = alt.select(right_d, v6).shuffle([3, 2, 1, 0])
+        let c4 = half.select(right_x, right_z)
+        let c5 = half.select(right_y, right_w)
+        let c6 = half.select(right_z, right_x).shuffle([2, 3, 0, 1])
+        let c7 = half.select(right_w, right_y).shuffle([2, 3, 0, 1])
+
+        if inverse {
+            inverse_columns8(c0, c1, c2, c3, c4, c5, c6, c7, &mut cols)
+            for y in 0..8 { cols[y].store(dst, y * pitch + i) }
+        } else {
+            cols = [c0, c1, c2, c3, c4, c5, c6, c7]
+            forward_columns8(&mut cols)
+            for y in 0..8 { (cols[y] * 0.015625).store(dst, y * 8 + i) }
+        }
+    }
+}
+
+fn idct8(coeff: &mut [f32], out: &mut [f32], pitch: usize) {
+    transform8(coeff, out, pitch, true)
+}
+
+pub fn forward8(src: &[f32], dst: &mut [f32; 64]) {
+    transform8(src, dst, 8, false)
+}

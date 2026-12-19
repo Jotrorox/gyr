@@ -1,0 +1,110 @@
+// Explicit VarDCT quantization tables (libjxl quant_weights.cc and
+// dec_modular.cc). Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+use img.common.Error
+use img.jxl.bits.{Reader, flag, read, half}
+use img.jxl.modular
+
+fn read_bands(r: &mut Reader, p: &mut [Params; 3], corner: bool) -> Result<(), Error> {
+    let n = 1 + read(r, 4) as usize
+    for c in 0..3 {
+        var b = ZERO_BANDS
+        b.n = n
+        for i in 0..n { b.value[i] = half(r)? }
+        if b.value[0] <= 0.0 { return Err(Error.Corrupt) }
+        b.value[0] *= 64.0
+        expand(&mut b)
+        for i in 0..n {
+            if !(b.value[i] >= 0.00000001 && b.value[i] < 100000000.0) { return Err(Error.Corrupt) }
+        }
+        if corner { p[c].corner = b } else { p[c].main = b }
+    }
+    Ok(())
+}
+
+const SPECIAL: [usize; 7] = [0, 3, 6, 2, 1, 9, 0]
+
+fn read_matrix(r: &mut Reader, mode: usize, w: usize, h: usize, out: &mut [f32]) -> Result<(), Error> {
+    var p: [Params; 3] = [ZERO_PARAMS; 3]
+    for c in 0..3 {
+        for i in 0..SPECIAL[mode] {
+            var v = half(r)?
+            if i < 6 {
+                if v <= 0.0 { return Err(Error.Corrupt) }
+                if mode == 1 || mode == 2 || mode == 5 { v *= 64.0 }
+            }
+            p[c].special[i] = v
+        }
+    }
+    if mode >= 3 { read_bands(r, &mut p, false)? }
+    if mode == 5 { read_bands(r, &mut p, true)? }
+    for c in 0..3 {
+        matrix(mode, &p[c], w, h, &mut out[c * w * h..(c + 1) * w * h])
+    }
+    Ok(())
+}
+
+fn read_raw(r: &mut Reader, d: &mut modular.Decoder, id: usize, w: usize, h: usize, out: &mut [f32], raw: &mut [i32]) -> Result<(), Error> {
+    let factor = half(r)?
+    if factor <= 0.0 { return Err(Error.Corrupt) }
+    // Raw tables are Modular images, with the short axis as image width.
+    let widths: [u32; 3] = [w as u32; 3]
+    let heights: [u32; 3] = [h as u32; 3]
+    var values: [i32; >..] = []
+    modular.stream(d, r, id, &widths, &heights, 8, &mut values)?
+    if values.len() != out.len() { return Err(Error.Corrupt) }
+    if raw.len() != 0 {
+        if raw.len() != values.len() || (factor - 1.0 / 2040.0).abs() > 0.00000001 { return Err(Error.Corrupt) }
+        for i in 0..raw.len() { raw[i] = values[i] }
+    }
+    for i in 0..values.len() {
+        if values[i] <= 0 { return Err(Error.Corrupt) }
+        out[i] = factor * (values[i] as f32)
+    }
+    Ok(())
+}
+
+// Table entries in the HF global stream are shared by all strategies
+// with that shape. A zero offset leaves the default matrix lazy.
+pub fn custom(r: &mut Reader, d: &mut modular.Decoder, ng: usize, weights: &mut [f32; >..], at: &mut [usize; 27]) -> Result<(), Error> {
+    var raw: [i32; 1] = [0]
+    custom_raw(r, d, ng, weights, at, &mut raw[0..0])
+}
+
+// A nonempty raw slice requests JPEG's original 3 x 8 x 8 integer
+// quantization tables. Extract them before multiplying by the F16 scale.
+pub fn custom_raw(r: &mut Reader, d: &mut modular.Decoder, ng: usize, weights: &mut [f32; >..], at: &mut [usize; 27], raw: &mut [i32]) -> Result<(), Error> {
+    if flag(r) {
+        if raw.len() != 0 { return Err(Error.Corrupt) }
+        return Ok(())
+    }
+    for table in 0..17 {
+        let mode = read(r, 3) as usize
+        if r.failed { return Err(Error.Truncated) }
+        if table == 0 && raw.len() != 0 && mode != 7 { return Err(Error.Corrupt) }
+        if mode == 0 { continue }
+        let base = weights.len()
+        var w: usize = 0
+        var h: usize = 0
+        for k in 0..27 {
+            if TABLE[k] == table {
+                at[k] = base + 1
+                w = WIDTH[k].min(HEIGHT[k])
+                h = WIDTH[k].max(HEIGHT[k])
+            }
+        }
+        if mode < 6 && w * h != 64 { return Err(Error.Corrupt) }
+        let size = 3 * w * h
+        if !weights.try_reserve(size) { return Err(Error.Limit) }
+        for _ in 0..size { weights.push(0.0) }
+        if mode == 7 {
+            let n = if table == 0 { raw.len() } else { 0 }
+            read_raw(r, d, 1 + 3 * ng + table, w, h, &mut weights[base..base + size], &mut raw[0..n])?
+        } else {
+            read_matrix(r, mode, w, h, &mut weights[base..base + size])?
+        }
+        for i in base..base + size {
+            if !(weights[i] > 0.00000001 && weights[i] <= 100000000.0) { return Err(Error.Corrupt) }
+        }
+    }
+    Ok(())
+}

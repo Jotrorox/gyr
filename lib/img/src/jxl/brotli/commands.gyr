@@ -1,0 +1,158 @@
+// RFC 7932 sections 4-6 and 9-10. The three block streams advance at
+// independent rates. The distance history persists across meta-blocks.
+use img.common.Error
+use img.jxl.bits.{Reader, read}
+
+const BLOCK_BASE: [usize; 26] = [
+    1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305,
+    369, 497, 753, 1265, 2289, 4337, 8433, 16625,
+]
+const BLOCK_BITS: [u32; 26] = [
+    2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24,
+]
+
+struct Blocks {
+    count: usize,
+    types: usize,
+    lengths: usize,
+    left: usize,
+    prev: usize,
+    current: usize,
+}
+
+fn block_length(r: &mut Reader, table: &[u32], code: usize) -> usize {
+    let v = symbol(r, table, code)
+    BLOCK_BASE[v] + read(r, BLOCK_BITS[v]) as usize
+}
+
+fn blocks(r: &mut Reader, table: &mut [u32; >..]) -> Result<Blocks, Error> {
+    let count = tree_count(r)
+    var b = Blocks { count: count, types: 0, lengths: 0, left: 0, prev: 1, current: 0 }
+    if count > 1 {
+        b.types = tree(r, count + 2, table)?
+        b.lengths = tree(r, 26, table)?
+        b.left = block_length(r, table, b.lengths)
+    }
+    Ok(b)
+}
+
+fn next_type(r: &mut Reader, table: &[u32], b: &mut Blocks) -> usize {
+    if b.count == 1 { return 0 }
+    if b.left == 0 {
+        let v = symbol(r, table, b.types)
+        b.left = block_length(r, table, b.lengths)
+        let next = if v == 0 { b.prev } else if v == 1 { (b.current + 1) % b.count } else { v - 2 }
+        b.prev = b.current
+        b.current = next
+    }
+    b.left -= 1
+    b.current
+}
+
+// The 704 commands occupy eleven 8 by 8 cells in the length-code grid.
+// Cells zero and one implicitly reuse the most recent distance.
+const CELLS: [usize; 11] = [0, 1, 0, 1, 8, 9, 2, 16, 10, 17, 18]
+const INSERT_BASE: [usize; 24] = [
+    0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594,
+]
+const COPY_BASE: [usize; 24] = [
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118,
+]
+const INSERT_BITS: [u32; 24] = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24]
+const COPY_BITS: [u32; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24]
+
+fn context(out: &[u8], mode: u8) -> usize {
+    let n = out.len()
+    let a: usize = if n == 0 { 0 } else { out[n - 1] as usize }
+    if mode == 0 { return a & 63 }
+    if mode == 1 { return a >> 2 }
+    let b: usize = if n < 2 { 0 } else { out[n - 2] as usize }
+    let base: usize = if mode == 2 { 0 } else { 512 }
+    (CONTEXT[base + a] | CONTEXT[base + 256 + b]) as usize
+}
+
+fn distance(r: &mut Reader, code: usize, recent: &[usize; 4], direct: usize, postfix: u32) -> usize {
+    if code < 4 { return recent[code] }
+    if code < 16 {
+        let offset = code - 4
+        let d = recent[offset / 6]
+        let delta = (offset % 6) / 2 + 1
+        if (offset & 1) != 0 { return d + delta }
+        if d <= delta { return 0 }
+        return d - delta
+    }
+    if code < 16 + direct { return code - 15 }
+    let x = code - 16 - direct
+    let low = x & ((1 << postfix) - 1)
+    let high = x >> postfix
+    let n = 1 + (high >> 1) as u32
+    let base = ((2 + (high & 1)) << n) - 4
+    direct + 1 + ((base + read(r, n) as usize) << postfix) + low
+}
+
+fn compressed(r: &mut Reader, count: usize, window: usize, recent: &mut [usize; 4], out: &mut [u8; >..]) -> Result<(), Error> {
+    var table: [u32; >..] = []
+    var literals = blocks(r, &mut table)?
+    var commands = blocks(r, &mut table)?
+    var distances = blocks(r, &mut table)?
+    let postfix = read(r, 2)
+    let direct = read(r, 4) as usize << postfix
+    var modes: [u8; 256] = [0; 256]
+    for i in 0..literals.count { modes[i] = read(r, 2) as u8 }
+    var lit_map: [u8; 16384] = [0; 16384]
+    var dist_map: [u8; 1024] = [0; 1024]
+    let nl = context_map(r, &mut table, &mut lit_map[0..64 * literals.count])?
+    let nd = context_map(r, &mut table, &mut dist_map[0..4 * distances.count])?
+    var lit: [usize; 256] = [0; 256]
+    var cmd: [usize; 256] = [0; 256]
+    var dist: [usize; 256] = [0; 256]
+    for i in 0..nl { lit[i] = tree(r, 256, &mut table)? }
+    for i in 0..commands.count { cmd[i] = tree(r, 704, &mut table)? }
+    for i in 0..nd { dist[i] = tree(r, 16 + direct + (48 << postfix), &mut table)? }
+    if !out.try_reserve(count) { return Err(Error.Limit) }
+    let end = out.len() + count
+    while out.len() < end {
+        let kind = next_type(r, &table, &mut commands)
+        let v = symbol(r, &table, cmd[kind])
+        let cell = CELLS[v >> 6]
+        let ins = (cell & 24) + ((v >> 3) & 7)
+        let copy = ((cell << 3) & 24) + (v & 7)
+        let insert = INSERT_BASE[ins] + read(r, INSERT_BITS[ins]) as usize
+        let length = COPY_BASE[copy] + read(r, COPY_BITS[copy]) as usize
+        if r.failed { return Err(Error.Truncated) }
+        if insert > end - out.len() { return Err(Error.Corrupt) }
+        for _ in 0..insert {
+            let block = next_type(r, &table, &mut literals)
+            let index: usize = if nl == 1 { 0 } else { lit_map[64 * block + context(out, modes[block])] as usize }
+            let byte = symbol(r, &table, lit[index])
+            if r.failed { return Err(Error.Truncated) }
+            out.push(byte as u8)
+        }
+        if out.len() == end { break }
+        var code: usize = 0
+        if v >= 128 {
+            let block = next_type(r, &table, &mut distances)
+            let index = dist_map[block * 4 + (length - 2).min(3)] as usize
+            code = symbol(r, &table, dist[index])
+        }
+        let d = distance(r, code, recent, direct, postfix)
+        if r.failed { return Err(Error.Truncated) }
+        if d == 0 { return Err(Error.Corrupt) }
+        let history = window.min(out.len())
+        if d > history {
+            dictionary(out, end - out.len(), length, d - history - 1)?
+        } else {
+            if length > end - out.len() { return Err(Error.Corrupt) }
+            if code != 0 {
+                recent[3] = recent[2]
+                recent[2] = recent[1]
+                recent[1] = recent[0]
+                recent[0] = d
+            }
+            // An overlapping reference repeats the source period.
+            let start = out.len() - d
+            for i in 0..length { out.push(out[start + i]) }
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,263 @@
+// JPEG XL frame composition, following libjxl's stage_blending.cc,
+// blending.cc and alpha.cc. Copyright (c) the JPEG XL Project Authors.
+// See LICENSE. The references hold unrounded colour and alpha samples,
+// including values outside [0,1] until a blend explicitly clamps them.
+use img.common.{Image, Error}
+use img.jxl.bits.{Reader, reader}
+use img.jxl.header
+use img.jxl.header.{Metadata, Span}
+
+pub struct Timing {
+    pub duration: u32,
+    pub timecode: u32,
+}
+
+pub struct Animation {
+    pub image: Image,
+    pub ticks_num: u32,
+    pub ticks_den: u32,
+    pub loops: u32,
+    pub timecodes: bool,
+}
+
+fn bounded(x: f32, clamp: bool) -> f32 {
+    if clamp { x.max(0.0).min(1.0) } else { x }
+}
+
+fn over_alpha(a: f32, b: f32) -> f32 { 1.0 - (1.0 - a) * (1.0 - b) }
+
+// Keep each auxiliary channel until the last layer. A blend may select
+// any of them as its opacity, independently of the display alpha.
+fn stride_for(m: &Metadata) -> usize { 3 + (m.extra as usize).max(1) }
+
+fn combine(m: &Metadata, f: &Frame, fg: &[f32], at: usize, px: &mut [f32; 19]) {
+    var old: [f32; 19] = [0.0; 19]
+    for i in 0..stride_for(m) { old[i] = px[i] }
+    for c in 0..3 + m.extra as usize {
+        let j: usize = if c < 3 { 0 } else { c - 2 }
+        let mode = f.blend[j]
+        let top = fg[at + c]
+        let bottom = old[c]
+        let weight = f.weight[j]
+        let k = 3 + weight
+        let a: f32 = if m.extra == 0 { 1.0 } else { bounded(fg[at + k], f.clamp[j]) }
+        let b = old[k]
+        let opacity = over_alpha(a, b)
+        px[c] = match mode {
+            0 => top,
+            1 => top + bottom,
+            2 => if m.extra == 0 { top } else if c == k { opacity } else if m.channels[weight].associated { top + bottom * (1.0 - a) } else if opacity > 0.0 { (top * a + bottom * b * (1.0 - a)) / opacity } else { 0.0 },
+            3 => if c == k { bottom } else { bottom + top * a },
+            _ => bottom * bounded(top, f.clamp[j]),
+        }
+    }
+    if f.blend[0] == 2 && m.extra != 0 {
+        let k = 3 + f.weight[0]
+        px[k] = over_alpha(bounded(fg[at + k], f.clamp[0]), old[k])
+    }
+}
+
+// As in img.jpeg, inverted CMYK is converted with the black multiplier.
+// Spot inks composite in file order after the frame blend.
+fn display_pixel(m: &Metadata, px: &[f32; 19], out: &mut [u8; >..]) {
+    let a: f32 = if m.alpha_depth == 0 { 1.0 } else { px[3 + m.alpha] }
+    let mul: f32 = if m.associated && a > 0.0 { 1.0 / a } else { 1.0 }
+    for c in 0..3 {
+        var v = px[c]
+        for j in 0..m.extra as usize {
+            if m.channels[j].kind == 4 { v *= px[3 + j] }
+            if m.channels[j].kind == 2 {
+                let mix = m.channels[j].spot[3] * px[3 + j]
+                v = mix * m.channels[j].spot[c] + (1.0 - mix) * v
+            }
+        }
+        out.push(byte(v * mul))
+    }
+    out.push(byte(a))
+}
+
+// Offset plus one, with zero denoting a reference that is still empty.
+// A frame may save into its source: pixels have no interdependencies.
+struct References {
+    at: [usize; 4],
+    width: [usize; 4],
+    height: [usize; 4],
+    before: [bool; 4],
+    capacity: [usize; 4],
+    dc_at: [usize; 4],
+    dc_width: [usize; 4],
+    dc_height: [usize; 4],
+    data: [f32; >..],
+}
+
+fn reserve_slot(stride: usize, refs: &mut References, slot: usize, w: usize, h: usize, before: bool) -> Result<(), Error> {
+    let n = stride * w * h
+    if n > refs.capacity[slot] {
+        // Geometric growth bounds storage even for many different crops.
+        let size = n.max(refs.capacity[slot] * 2)
+        if !refs.data.try_reserve(size) { return Err(Error.Limit) }
+        refs.at[slot] = refs.data.len() + 1
+        refs.capacity[slot] = size
+        for _ in 0..size { refs.data.push(0.0) }
+    }
+    refs.width[slot] = w
+    refs.height[slot] = h
+    refs.before[slot] = before
+    Ok(())
+}
+
+fn remember(m: &Metadata, f: &Frame, refs: &mut References, fg: &[f32]) -> Result<(), Error> {
+    let w = f.width as usize
+    let h = f.height as usize
+    if fg.len() != w * h * stride_for(m) { return Err(Error.Corrupt) }
+    var start: usize = 0
+    if f.dc_level != 0 {
+        let i = f.dc_level as usize - 1
+        if refs.dc_at[i] == 0 {
+            if !refs.data.try_reserve(fg.len()) { return Err(Error.Limit) }
+            refs.dc_at[i] = refs.data.len() + 1
+            refs.dc_width[i] = w
+            refs.dc_height[i] = h
+            refs.data.extend(fg)
+            return Ok(())
+        }
+        if refs.dc_width[i] != w || refs.dc_height[i] != h { return Err(Error.Corrupt) }
+        start = refs.dc_at[i] - 1
+    } else {
+        reserve_slot(stride_for(m), refs, f.save, w, h, f.before)?
+        start = refs.at[f.save] - 1
+    }
+    for i in 0..fg.len() { refs.data[start + i] = fg[i] }
+    Ok(())
+}
+
+fn compose(m: &Metadata, f: &Frame, fg: &[f32], refs: &mut References, save: bool, display: bool, out: &mut [u8; >..], samples: &mut [f32; >..]) -> Result<(), Error> {
+    let w = m.image.width as usize
+    let h = m.image.height as usize
+    let size = w * h * 4
+    let colors: usize = if m.image.channels <= 2 { 1 } else { 3 }
+    if display {
+        if f.native {
+            if !samples.try_reserve(w * h * (colors + m.extra as usize)) { return Err(Error.Limit) }
+        } else if !out.try_reserve(size) { return Err(Error.Limit) }
+    }
+    let stride = stride_for(m)
+    if fg.len() != stride * f.width as usize * f.height as usize { return Err(Error.Corrupt) }
+    let complete = f.x <= 0 && f.y <= 0 && f.x + f.width as i32 >= w as i32 && f.y + f.height as i32 >= h as i32
+    var src: [usize; 19] = [0; 19]
+    var widths: [usize; 19] = [0; 19]
+    for c in 0..3 + m.extra as usize {
+        let j: usize = if c < 3 { 0 } else { c - 2 }
+        let slot = f.source[j]
+        if complete && f.blend[j] == 0 && (c < 3 || f.blend[0] != 2) { continue }
+        src[c] = refs.at[slot]
+        widths[c] = refs.width[slot]
+        if src[c] != 0 && (widths[c] < w || refs.height[slot] < h || (c < 3 && refs.before[slot])) { return Err(Error.Corrupt) }
+    }
+    if save { reserve_slot(stride, refs, f.save, w, h, false)? }
+    for y in 0..h {
+        let iy = y as i32 - f.y
+        for x in 0..w {
+            let ix = x as i32 - f.x
+            var px: [f32; 19] = [0.0; 19]
+            if m.extra == 0 { px[3] = 1.0 }
+            for c in 0..stride {
+                if src[c] != 0 { px[c] = refs.data[src[c] - 1 + (y * widths[c] + x) * stride + c] }
+            }
+            if ix >= 0 && ix < f.width as i32 && iy >= 0 && iy < f.height as i32 {
+                let j = stride * (iy as usize * f.width as usize + ix as usize)
+                if f.before {
+                    let (r, g, b) = convert(m, f, fg[j], fg[j + 1], fg[j + 2])
+                    var values: [f32; 19] = [0.0; 19]
+                    values[0] = r
+                    values[1] = g
+                    values[2] = b
+                    for c in 3..stride { values[c] = fg[j + c] }
+                    combine(m, f, &values, 0, &mut px)
+                } else { combine(m, f, fg, j, &mut px) }
+            }
+            if save {
+                let j = refs.at[f.save] - 1 + (y * w + x) * stride
+                for c in 0..stride { refs.data[j + c] = px[c] }
+            }
+            if display {
+                if f.native {
+                    for c in 0..colors { samples.push(px[c]) }
+                    for c in 0..m.extra as usize { samples.push(px[3 + c]) }
+                } else { display_pixel(m, &px, out) }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sequence(data: &[u8], r: &mut Reader, m: &Metadata, all: bool, preview: bool, out: &mut [u8; >..], timing: &mut [Timing; >..], native: bool, samples: &mut [f32; >..], frames: &mut [FrameInfo; >..]) -> Result<(), Error> {
+    var refs = References { at: [0; 4], data: [], width: [0; 4], height: [0; 4], capacity: [0; 4], before: [false; 4], dc_at: [0; 4], dc_width: [0; 4], dc_height: [0; 4] }
+    var visible: usize = 0
+    var invisible: usize = 0
+    loop {
+        var f = frame_header(r, m, m.image.width, m.image.height, preview)?
+        var entries: [Span; >..] = []
+        toc(r, &f, &mut entries)?
+        let display = preview || f.duration != 0 || f.last
+        if display {
+            visible += 1
+            invisible = 0
+        } else { invisible += 1 }
+        f.visible_index = visible
+        f.invisible_index = invisible
+        let save = !f.last && (!display || (all && f.save != 0))
+        f.native = native
+        f.composite = (!native && (m.extra > 1 || (m.extra == 1 && m.alpha_depth == 0))) || save || f.before || f.width != m.image.width || f.height != m.image.height || f.x != 0 || f.y != 0 || f.blend[0] != 0 || f.blend[1] != 0
+        for i in 0..m.extra as usize {
+            if f.blend[i + 1] != 0 { f.composite = true }
+        }
+        var fg: [f32; >..] = []
+        if native && !f.composite {
+            decode_frame(data, m, f, &entries, out, samples, &refs)?
+        } else { decode_frame(data, m, f, &entries, out, &mut fg, &refs)? }
+        if f.composite {
+            if f.before || f.reference_only {
+                if display { compose(m, &f, &fg, &mut refs, false, true, out, samples)? }
+                if save { remember(m, &f, &mut refs, &fg)? }
+            } else {
+                compose(m, &f, &fg, &mut refs, save, display, out, samples)?
+            }
+        }
+        if display {
+            if native {
+                if !frames.try_reserve(1) { return Err(Error.Limit) }
+                frames.push(frame_info(data, &f)?)
+            } else if all {
+                if !timing.try_reserve(1) { return Err(Error.Limit) }
+                timing.push(Timing { duration: f.duration, timecode: f.timecode })
+            }
+            if !all { return Ok(()) }
+        }
+        if f.last { return Ok(()) }
+    }
+}
+
+fn all_frames(data: &[u8], out: &mut [u8; >..], timing: &mut [Timing; >..]) -> Result<Animation, Error> {
+    var r = reader(data)
+    let m = begin(&mut r, false)?
+    var pixels: [u8; >..] = []
+    var frames: [Timing; >..] = []
+    var samples: [f32; >..] = []
+    var names: [FrameInfo; >..] = []
+    sequence(data, &mut r, &m, true, false, &mut pixels, &mut frames, false, &mut samples, &mut names)?
+    if !out.try_reserve(pixels.len()) || !timing.try_reserve(frames.len()) { return Err(Error.Limit) }
+    out.extend(&pixels)
+    for frame in frames { timing.push(frame) }
+    Ok(Animation { image: m.image, ticks_num: m.ticks_num, ticks_den: m.ticks_den, loops: m.loops, timecodes: m.timecodes })
+}
+
+// Append full, composited RGBA8 canvases and one Timing per displayed
+// frame. Duration is in ticks, with ticks_num / ticks_den ticks per second.
+// A still image yields one frame. On failure neither output is changed.
+pub fn decode_animation(data: &[u8], out: &mut [u8; >..], timing: &mut [Timing; >..]) -> Result<Animation, Error> {
+    var parts: [u8; >..] = []
+    let s = header.unbox(data, &mut parts, false)?
+    if s.start == 0 && s.end == 0 { return all_frames(&parts, out, timing) }
+    all_frames(&data[s.start..s.end], out, timing)
+}

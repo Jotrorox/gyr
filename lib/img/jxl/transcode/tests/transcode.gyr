@@ -1,0 +1,217 @@
+use img
+use img.jxl
+use img.Subsampling
+use std.str
+
+fn check(src: &[u8]) {
+    var encoded: [u8; >..] = []
+    encoded.push(42)
+    img.transcode_jpeg_to_jxl(src, &mut encoded).unwrap()
+    assert(encoded[0] == 42)
+    let stream = &encoded[1..encoded.len()]
+    let original = img.info(src).unwrap()
+    let info = img.info(stream).unwrap()
+    assert(original.width == info.width && original.height == info.height && original.orientation == info.orientation)
+    var restored: [u8; >..] = []
+    jxl.reconstruct_jpeg(stream, &mut restored).unwrap()
+    assert(str.eq(src, &restored))
+}
+
+#[test]
+fn jxl_transcode_baseline() {
+    var pixels: [u8; >..] = []
+    for i in 0..257 * 13 {
+        pixels.push((i * 39) as u8)
+        pixels.push((i * 17) as u8)
+        pixels.push((i * 211) as u8)
+        pixels.push(255)
+    }
+    for sampling in [Subsampling.Yuv444, Subsampling.Yuv422, Subsampling.Yuv420] {
+        var src: [u8; >..] = []
+        img.encode_jpeg(257, 13, &pixels, &mut src, 92, sampling).unwrap()
+        check(&src)
+    }
+}
+
+// 128 x 128 luma blocks select the larger JPEG AC context map.
+// The brightness ramp spans all four luminance ranges.
+#[test]
+fn jxl_transcode_dc_contexts() {
+    var pixels: [u8; >..] = []
+    var line: [u8; 4096] = [255; 4096]
+    for y in 0..1024 {
+        for x in 0..1024 {
+            line[4 * x] = (x / 4) as u8
+            line[4 * x + 1] = (y / 4) as u8
+            line[4 * x + 2] = ((x + y) / 8) as u8
+        }
+        pixels.extend(&line)
+    }
+    var src: [u8; >..] = []
+    img.encode_jpeg(1024, 1024, &pixels, &mut src, 90, Subsampling.Yuv420).unwrap()
+    check(&src)
+}
+
+#[test]
+fn jxl_transcode_metadata() {
+    let pixel: [u8; 4] = [45, 31, 190, 255]
+    var jpeg: [u8; >..] = []
+    img.encode_jpeg(1, 1, &pixel, &mut jpeg, 84, Subsampling.Yuv444).unwrap()
+    var plain: [u8; >..] = []
+    jxl.encode(1, 1, &pixel, &mut plain).unwrap()
+    var profile: [u8; >..] = []
+    jxl.color_profile(&plain, true, &mut profile).unwrap()
+    var src: [u8; >..] = []
+    src.extend(&jpeg[0..2])
+    // Two APP2 chunks and an APP1 with EXIF orientation 6.
+    for i in 0..2 {
+        let start = profile.len() * i / 2
+        let end = profile.len() * (i + 1) / 2
+        let n = end - start + 16
+        src.push(255)
+        src.push(226)
+        src.push((n >> 8) as u8)
+        src.push(n as u8)
+        src.extend("ICC_PROFILE\0")
+        src.push((i + 1) as u8)
+        src.push(2)
+        src.extend(&profile[start..end])
+    }
+    src.extend(b"\xff\xe1\0\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0")
+    src.extend(b"\xff\xe1\0\x25http://ns.adobe.com/xap/1.0/\0<xmp/>")
+    src.extend(b"\xff\xfe\0\x09comment\xff\xff")
+    src.extend(&jpeg[2..jpeg.len()])
+    src.extend("tail")
+    check(&src)
+    var encoded: [u8; >..] = []
+    jxl.transcode_jpeg(&src, &mut encoded).unwrap()
+    assert(img.info(&encoded).unwrap().orientation == 6)
+    var retrieved: [u8; >..] = []
+    assert(jxl.icc_profile(&encoded, &mut retrieved).unwrap())
+    assert(str.eq(&profile, &retrieved))
+    var boxes: [jxl.Box; >..] = []
+    jxl.boxes(&encoded, &mut boxes).unwrap()
+    var exif = false
+    var xmp = false
+    for b in boxes {
+        if str.eq(&b.tag, "Exif") { exif = true }
+        if str.eq(&b.tag, "xml ") { xmp = true }
+    }
+    assert(exif && xmp)
+}
+
+#[test]
+fn jxl_transcode_reject_truncation() {
+    let pixel: [u8; 4] = [34, 99, 245, 0]
+    var src: [u8; >..] = []
+    img.encode_jpeg(1, 1, &pixel, &mut src, 50, Subsampling.Yuv420).unwrap()
+    var encoded: [u8; >..] = []
+    encoded.push(17)
+    for n in 0..src.len() {
+        assert(jxl.transcode_jpeg(&src[0..n], &mut encoded).is_err())
+        assert(encoded.len() == 1 && encoded[0] == 17)
+    }
+}
+
+// cjpeg -grayscale -sample 2x2 -optimize on a 1x1 gradient.
+// Last fill bit cleared to force explicit padding information.
+#[test]
+fn jxl_transcode_gray() {
+    let src: [u8; 160] = [
+        255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1,
+        0, 1, 0, 0, 255, 219, 0, 67, 0, 8, 6, 6, 7, 6, 5, 8,
+        7, 7, 7, 9, 9, 8, 10, 12, 20, 13, 12, 11, 11, 12, 25, 18,
+        19, 15, 20, 29, 26, 31, 30, 29, 26, 28, 28, 32, 36, 46, 39, 32,
+        34, 44, 35, 28, 28, 40, 55, 41, 44, 48, 49, 52, 52, 52, 31, 39,
+        57, 61, 56, 50, 60, 46, 51, 52, 50, 255, 192, 0, 11, 8, 0, 1,
+        0, 1, 1, 1, 34, 0, 255, 196, 0, 20, 0, 1, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 255, 196, 0, 20,
+        16, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 255, 218, 0, 8, 1, 1, 0, 0, 63, 0, 40, 126, 255, 217,
+    ]
+    check(&src)
+    // The scan's last byte contains one EOB bit and seven padding bits.
+    // The two-byte refill must put back the first byte of this gap.
+    var gap: [u8; >..] = []
+    gap.extend(&src[0..158])
+    gap.extend("gap")
+    gap.extend(&src[158..160])
+    check(&gap)
+}
+
+// One progressive block with 63 significant ACs. The refinement
+// EOB carries 63 alternating correction bits, ending in a stuffed FF.
+#[test]
+fn jxl_transcode_dense_refinement() {
+    var src: [u8; >..] = []
+    src.extend(b"\xff\xd8\xff\xdb\0\x43\0")
+    for _ in 0..64 { src.push(1) }
+    src.extend(b"\xff\xc2\0\x0b\x08\0\x08\0\x08\x01\x01\x11\0")
+    // DC category zero has code 0. AC category one and EOB have 0 and 10.
+    src.extend(b"\xff\xc4\0\x14\0\x01")
+    for _ in 0..16 { src.push(0) }
+    src.extend(b"\xff\xc4\0\x15\x10\x01\x01")
+    for _ in 0..14 { src.push(0) }
+    src.extend(b"\x01\0")
+    src.extend(b"\xff\xda\0\x08\x01\x01\0\0\0\0\x7f")
+    src.extend(b"\xff\xda\0\x08\x01\x01\0\x01\x3f\x01")
+    for _ in 0..15 { src.push(0x55) }
+    src.push(0x57)
+    src.extend(b"\xff\xda\0\x08\x01\x01\0\x01\x3f\x10")
+    for _ in 0..8 { src.push(0xaa) }
+    src.extend(b"\xff\0\xff\xd9")
+    check(&src)
+}
+
+// cjpeg -progressive -restart 1B -sample 2x2 on a 17x9 gradient.
+#[test]
+fn jxl_transcode_progressive() {
+    let src: [u8; 711] = [
+        255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1,
+        0, 1, 0, 0, 255, 219, 0, 67, 0, 8, 6, 6, 7, 6, 5, 8,
+        7, 7, 7, 9, 9, 8, 10, 12, 20, 13, 12, 11, 11, 12, 25, 18,
+        19, 15, 20, 29, 26, 31, 30, 29, 26, 28, 28, 32, 36, 46, 39, 32,
+        34, 44, 35, 28, 28, 40, 55, 41, 44, 48, 49, 52, 52, 52, 31, 39,
+        57, 61, 56, 50, 60, 46, 51, 52, 50, 255, 219, 0, 67, 1, 9, 9,
+        9, 12, 11, 12, 24, 13, 13, 24, 50, 33, 28, 33, 50, 50, 50, 50,
+        50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50,
+        50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50,
+        50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 255, 194,
+        0, 17, 8, 0, 9, 0, 17, 3, 1, 34, 0, 2, 17, 1, 3, 17,
+        1, 255, 196, 0, 24, 0, 0, 3, 1, 1, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 3, 4, 2, 5, 255, 196, 0, 22, 1,
+        1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        4, 0, 1, 255, 221, 0, 4, 0, 1, 255, 218, 0, 12, 3, 1, 0,
+        2, 16, 3, 16, 0, 0, 1, 83, 183, 5, 159, 255, 208, 226, 21, 142,
+        23, 255, 196, 0, 26, 16, 0, 2, 2, 3, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 4, 1, 2, 18, 50, 52, 255, 218, 0,
+        8, 1, 1, 0, 1, 5, 2, 74, 135, 255, 208, 126, 243, 7, 255, 209,
+        192, 255, 210, 83, 95, 255, 211, 119, 167, 255, 212, 63, 255, 196, 0, 26,
+        17, 0, 1, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 1, 2, 4, 18, 33, 81, 255, 218, 0, 8, 1, 3, 1, 1,
+        63, 1, 137, 151, 127, 16, 255, 208, 63, 255, 196, 0, 25, 17, 0, 2,
+        3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+        3, 4, 34, 129, 255, 218, 0, 8, 1, 2, 1, 1, 63, 1, 159, 86,
+        17, 58, 127, 255, 208, 63, 255, 196, 0, 27, 16, 0, 2, 1, 5, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 17, 49,
+        97, 113, 177, 255, 218, 0, 8, 1, 1, 0, 6, 63, 2, 131, 255, 208,
+        85, 197, 110, 127, 255, 209, 63, 255, 210, 63, 255, 211, 109, 199, 15, 255,
+        212, 63, 255, 196, 0, 26, 16, 0, 2, 2, 3, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 17, 33, 145, 161, 177, 255, 218,
+        0, 8, 1, 1, 0, 1, 63, 33, 23, 255, 208, 91, 122, 200, 110, 181,
+        7, 255, 209, 63, 255, 210, 224, 127, 255, 211, 39, 255, 212, 63, 255, 218,
+        0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 0, 16, 47, 255, 208, 59,
+        255, 196, 0, 24, 17, 0, 3, 1, 1, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 1, 49, 113, 193, 255, 218, 0, 8, 1, 3,
+        1, 1, 63, 16, 153, 90, 214, 206, 159, 255, 208, 63, 255, 196, 0, 26,
+        17, 0, 2, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 1, 33, 49, 129, 145, 193, 255, 218, 0, 8, 1, 2, 1, 1,
+        63, 16, 149, 82, 79, 40, 93, 123, 63, 255, 208, 63, 255, 196, 0, 29,
+        16, 0, 2, 2, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 1, 17, 81, 177, 33, 49, 97, 113, 240, 255, 218, 0, 8, 1,
+        1, 0, 1, 63, 16, 164, 127, 255, 208, 80, 99, 78, 177, 25, 45, 52,
+        180, 102, 159, 47, 99, 255, 209, 234, 127, 255, 210, 204, 193, 255, 211, 244,
+        40, 127, 255, 212, 63, 255, 217,
+    ]
+    check(&src)
+}

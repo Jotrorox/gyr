@@ -1,0 +1,455 @@
+use img.common.Error
+use img.jxl.header.Metadata
+use std.math.scalar
+use std.simd
+use hal.host
+
+type ColorLanes = simd.Simd(i32, 4)
+
+fn clamped(s: &[i32], i: usize) -> ColorLanes {
+    ColorLanes.load(s, i).max(ColorLanes.splat(0)).min(ColorLanes.splat(255))
+}
+
+fn sample(v: i32, n: u32, e: u32) -> f32 {
+    if e == 0 { return (v as f32) / ((((1 as u32) << n) - 1) as f32) }
+    if n == 32 && e == 8 {
+        let word = v
+        return host.view_as<f32, i32>(&word, host.addr_of(&word), 1)[0]
+    }
+    let raw = v as u32
+    let k = n - e - 1
+    let unit = (1 as u32) << k
+    let fraction = ((raw & (unit - 1)) as f32) / (unit as f32)
+    let exp = (raw >> k) & (((1 as u32) << e) - 1)
+    let bias = ((1 as i32) << (e - 1)) - 1
+    let mantissa = if exp == 0 { fraction } else { 1.0 + fraction }
+    let value = mantissa * scalar.exp2((exp.max(1) as i32 - bias) as f32)
+    if ((raw >> (n - 1)) & 1) == 0 { value } else { -value }
+}
+
+fn byte(v: f32) -> u8 {
+    if !(v > 0.0) { return 0 }
+    if v >= 1.0 { return 255 }
+    (v * 255.0 + 0.5) as u8
+}
+
+fn srgb(v: f32) -> f32 {
+    if v <= 0.0031308 { return v * 12.92 }
+    // libjxl TF_SRGB::EncodedFromDisplay, rational fit in sqrt(v).
+    // Extended float output may exceed the interval of the fit.
+    if v > 1.0 { return 1.055 * scalar.pow(v, 0.4166666666666667) - 0.055 }
+    let x = v.sqrt()
+    let p = (((0.735262962 * x + 1.474205315) * x + 0.3903842876) * x + 0.005287254571) * x - 0.0005135152395
+    let q = (((0.02424867759 * x + 0.9258482155) * x + 1.340816930) * x + 0.3036675394) * x + 0.01004519624
+    p / q
+}
+
+fn linear(m: &Metadata, c: usize, v: f32) -> f32 {
+    let x = v - m.roots[c]
+    x * x * x + m.bias[c]
+}
+
+fn rgb(m: &Metadata, x: f32, y: f32, b: f32, native: bool) -> (f32, f32, f32) {
+    let a = linear(m, 0, y + x)
+    let d = linear(m, 1, y - x)
+    let e = linear(m, 2, b)
+    let scale = 255.0 / m.intensity
+    let r = (m.matrix[0] * a + m.matrix[1] * d + m.matrix[2] * e) * scale
+    let g = (m.matrix[3] * a + m.matrix[4] * d + m.matrix[5] * e) * scale
+    let blue = (m.matrix[6] * a + m.matrix[7] * d + m.matrix[8] * e) * scale
+    if m.image.channels <= 2 {
+        let v = transfer(m, 0.2126 * r + 0.7152 * g + 0.0722 * blue, native)
+        return (v, v, v)
+    }
+    (transfer(m, r, native), transfer(m, g, native), transfer(m, blue, native))
+}
+
+fn render(m: &Metadata, f: &Frame, s: &[i32], q: &[f32; 3], out: &mut [u8; >..], linear_out: &mut [f32; >..], refs: &References, p: &Patches, fx: &Features) -> Result<(), Error> {
+    let n = f.width as usize * f.height as usize
+    let grey = m.image.channels <= 2 && !m.xyb && !f.ycbcr
+    let colors: usize = if grey { 1 } else { 3 }
+    if !f.sub && s.len() < n * colors { return Err(Error.Corrupt) }
+    if f.extra_shift[0] != 0 || f.up != 1 || (f.flags & 19) != 0 || f.epf != 0 || f.gab || f.ycbcr || f.composite || f.native {
+        var planes: [f32; >..] = []
+        if !planes.try_reserve(3 * n) { return Err(Error.Limit) }
+        var used = colors * n
+        if f.sub { used = render_subsampled(m, f, s, &mut planes)? } else {
+            for c in 0..3 {
+                for i in 0..n {
+                    if m.xyb {
+                        let v = if c == 2 { s[i] +% s[2 * n + i] } else { s[(1 - c) * n + i] }
+                        planes.push(v as f32 * q[c])
+                    } else {
+                        let j = if grey { i } else { c * n + i }
+                        planes.push(sample(s[j], m.depth, m.exponent))
+                    }
+                }
+            }
+        }
+        let empty: [f32; 1] = [0.0]
+        return finish_color(m, f, &mut planes, f.width as usize, f.height as usize, &s[used..s.len()], &empty[0..0], out, linear_out, refs, p, fx, 0.0, if m.xyb { 1.0 } else { 0.0 })
+    }
+    if s.len() != n * (colors + m.extra as usize) { return Err(Error.Corrupt) }
+    if !out.try_reserve(4 * n) { return Err(Error.Limit) }
+    if m.depth == 8 && (m.alpha_depth == 8 || m.extra == 0) && !m.associated && !m.xyb {
+        let g = if grey { 0 } else { n }
+        var i: usize = 0
+        while i + 4 <= n {
+            let r = clamped(s, i)
+            let green = clamped(s, g + i)
+            let b = clamped(s, 2 * g + i)
+            let a = if m.extra == 0 { ColorLanes.splat(255) } else { clamped(s, colors * n + i) }
+            let packed = (r | (green << 8) | (b << 16) | (a << 24)).to_array()
+            out.extend(&packed.to_bytes())
+            i += 4
+        }
+        while i < n {
+            out.push(s[i].max(0).min(255) as u8)
+            out.push(s[g + i].max(0).min(255) as u8)
+            out.push(s[2 * g + i].max(0).min(255) as u8)
+            out.push(if m.extra == 0 { 255 } else { s[colors * n + i].max(0).min(255) as u8 })
+            i += 1
+        }
+        return Ok(())
+    }
+    for i in 0..n {
+        let alpha: f32 = if m.extra == 0 { 1.0 } else { sample(s[colors * n + i], m.alpha_depth, m.alpha_exponent) }
+        let mul: f32 = if m.associated && alpha > 0.0 { 1.0 / alpha } else { 1.0 }
+        if m.xyb {
+            let (r, g, b) = rgb(m, s[n + i] as f32 * q[0], s[i] as f32 * q[1], (s[i] +% s[2 * n + i]) as f32 * q[2], false)
+            out.push(byte(r * mul))
+            out.push(byte(g * mul))
+            out.push(byte(b * mul))
+        } else {
+            for c in 0..3 {
+                let j = if grey { i } else { i + c * n }
+                out.push(byte(sample(s[j], m.depth, m.exponent) * mul))
+            }
+        }
+        out.push(byte(alpha))
+    }
+    Ok(())
+}
+
+fn convert(m: &Metadata, f: &Frame, x: f32, y: f32, b: f32) -> (f32, f32, f32) {
+    if m.xyb { return rgb(m, x, y, b, f.native) }
+    if f.ycbcr {
+        let luma = y + 128.0 / 255.0
+        return (luma + 1.402 * b, luma - 0.344136286 * x - 0.714136286 * b, luma + 1.772 * x)
+    }
+    (x, y, b)
+}
+
+fn finish_color(m: &Metadata, f: &Frame, planes: &mut [f32], w: usize, h: usize, alpha: &[i32], sigma: &[f32], out: &mut [u8; >..], linear_out: &mut [f32; >..], refs: &References, p: &Patches, fx: &Features, ytox: f32, ytob: f32) -> Result<(), Error> {
+    let width = f.width as usize
+    let height = f.height as usize
+    filter(f, planes, w, h, sigma)?
+    var opacity: [f32; >..] = []
+    var start: usize = 0
+    for c in 0..m.extra as usize {
+        let ratio: usize = 1 << f.extra_shift[c]
+        let aw = (width + ratio - 1) / ratio
+        let ah = (height + ratio - 1) / ratio
+        let count = aw * ah
+        if start + count > alpha.len() { return Err(Error.Corrupt) }
+        let info = m.channels[c]
+        if ratio == 1 && (f.up == 1 || (f.flags & 2) != 0) {
+            for i in 0..count { opacity.push(sample(alpha[start + i], info.bits, info.exponent)) }
+        } else {
+            if (f.flags & 2) != 0 && f.up > 1 { return Err(Error.Corrupt) }
+            var plane: [f32; >..] = []
+            for i in 0..count { plane.push(sample(alpha[start + i], info.bits, info.exponent)) }
+            upsample(m, f, &plane, aw, &mut opacity, ratio)?
+        }
+        start += count
+    }
+    if start != alpha.len() { return Err(Error.Corrupt) }
+    if (f.flags & 2) != 0 { apply_patches(p, refs, m, f, planes, w, h, &mut opacity)? }
+    if (f.flags & 16) != 0 { draw_splines(fx, planes, w, h, width, height, ytox, ytob)? }
+    if f.up == 1 { return emit_pixels(m, f, planes, w, h, &opacity, out, linear_out, fx, ytox, ytob) }
+    var large: [f32; >..] = []
+    for c in 0..3 { upsample(m, f, &planes[c * w * h..(c + 1) * w * h], w, &mut large, 1)? }
+    if (f.flags & 2) != 0 && m.extra != 0 {
+        var enlarged: [f32; >..] = []
+        for c in 0..m.extra as usize {
+            let at = c * width * height
+            upsample(m, f, &opacity[at..at + width * height], width, &mut enlarged, 1)?
+        }
+        return emit_pixels(m, f, &mut large, f.target_w as usize, f.target_h as usize, &enlarged, out, linear_out, fx, ytox, ytob)
+    }
+    emit_pixels(m, f, &mut large, f.target_w as usize, f.target_h as usize, &opacity, out, linear_out, fx, ytox, ytob)
+}
+
+fn emit_pixels(m: &Metadata, f: &Frame, planes: &mut [f32], w: usize, h: usize, alpha: &[f32], out: &mut [u8; >..], linear_out: &mut [f32; >..], fx: &Features, ytox: f32, ytob: f32) -> Result<(), Error> {
+    let width = f.target_w as usize
+    let height = f.target_h as usize
+    let n = w * h
+    if (f.flags & 1) != 0 { add_noise(fx, planes, w, h, width, height, f.dim as usize, ytox, ytob, f.visible_index, f.invisible_index)? }
+    let colors: usize = if m.image.channels <= 2 { 1 } else { 3 }
+    if f.composite || f.native {
+        let stride = if f.composite { stride_for(m) } else { colors + m.extra as usize }
+        if !linear_out.try_reserve(width * height * stride) { return Err(Error.Limit) }
+    } else if !out.try_reserve(width * height * 4) { return Err(Error.Limit) }
+    if m.xyb && colors == 3 && !f.before && !f.composite && f.native && m.extra == 0 {
+        for y in 0..height { render_float_row(m, planes, w, n, width, y, linear_out) }
+        return Ok(())
+    }
+    let packed = m.xyb && colors == 3 && !f.before && !f.composite && !f.native && !m.associated
+    // Amortize building the transfer table across large opaque images.
+    let lookup = packed && m.extra == 0 && width * height >= 65536 && width >= 4
+    var table: [u32; 2048] = [0; 2048]
+    if lookup { byte_table(&mut table) }
+    let end = if packed { (width >> 2) << 2 } else { 0 as usize }
+    for y in 0..height {
+        if lookup { opaque_row(m, planes, w, n, y, end, &table, out) } else if packed { render_row(m, planes, alpha, w, n, width, y, end, out) }
+        for x in end..width {
+            let i = y * w + x
+            let a: f32 = if m.extra == 0 { 1.0 } else { alpha[y * width + x] }
+            let mul: f32 = if m.associated && a > 0.0 { 1.0 / a } else { 1.0 }
+            let (r, g, b) = if f.before { (planes[i], planes[n + i], planes[2 * n + i]) } else { convert(m, f, planes[i], planes[n + i], planes[2 * n + i]) }
+            if f.composite {
+                linear_out.push(r)
+                linear_out.push(g)
+                linear_out.push(b)
+                if m.extra == 0 { linear_out.push(a) }
+                for c in 0..m.extra as usize { linear_out.push(alpha[(c * height + y) * width + x]) }
+            } else if f.native {
+                linear_out.push(r)
+                if colors == 3 { linear_out.push(g); linear_out.push(b) }
+                for c in 0..m.extra as usize { linear_out.push(alpha[(c * height + y) * width + x]) }
+            } else {
+                out.push(byte(r * mul))
+                out.push(byte(g * mul))
+                out.push(byte(b * mul))
+                out.push(byte(a))
+            }
+        }
+    }
+    Ok(())
+}
+
+// Expand the symmetric 5x5 kernels once for each phase. The filter is
+// bounded by the sample range of its support (stage_upsampling.cc).
+fn upsample(m: &Metadata, f: &Frame, src: &[f32], stride: usize, out: &mut [f32; >..], ratio: usize) -> Result<(), Error> {
+    let scale = f.up as usize * ratio
+    let base: usize = if scale == 2 { 0 } else if scale == 4 { 15 } else { 70 }
+    let width = f.target_w as usize
+    let height = f.target_h as usize
+    if !out.try_reserve(width * height) { return Err(Error.Limit) }
+    var kernel: [f32; 1600] = [0.0; 1600]
+    for phase in 0..scale * scale {
+        let x = phase % scale
+        let y = phase / scale
+        for j in 0..5 {
+            for i in 0..5 {
+                let col = if x < scale / 2 { x * 5 + i } else { (scale - x) * 5 - 1 - i }
+                let row = if y < scale / 2 { y * 5 + j } else { (scale - y) * 5 - 1 - j }
+                let lo = col.min(row)
+                let hi = col.max(row)
+                kernel[phase * 25 + j * 5 + i] = m.weights[base + 5 * (scale / 2) * lo + hi - lo * (lo + 1) / 2]
+            }
+        }
+    }
+    for y in 0..height {
+        for x in 0..width {
+            let at = (y % scale * scale + x % scale) * 25
+            var lo = src[(y / scale) * stride + x / scale]
+            var hi = lo
+            var v: f32 = 0.0
+            for j in 0..5 {
+                let row = mirrored(y / scale + j + 1, (f.height as usize + ratio - 1) / ratio) * stride
+                for i in 0..5 {
+                    let s = src[row + mirrored(x / scale + i + 1, (f.width as usize + ratio - 1) / ratio)]
+                    lo = lo.min(s)
+                    hi = hi.max(s)
+                    v += s * kernel[at + 5 * j + i]
+                }
+            }
+            out.push(v.max(lo).min(hi))
+        }
+    }
+    Ok(())
+}
+
+// Four simultaneous inverse XYB transforms for straight-alpha sRGB8.
+// The float path preserves the full range of the inverse matrix.
+type Linear = simd.Simd(f32, 4)
+
+fn transfer4(a: Linear) -> Linear {
+    let x = Linear.from([a.lane(0).sqrt(), a.lane(1).sqrt(), a.lane(2).sqrt(), a.lane(3).sqrt()])
+    let p = (((x * 0.735262962 + 1.474205315) * x + 0.3903842876) * x + 0.005287254571) * x - 0.0005135152395
+    let q = (((x * 0.02424867759 + 0.9258482155) * x + 1.340816930) * x + 0.3036675394) * x + 0.01004519624
+    (a > 0.0031308).select(p / q, a * 12.92)
+}
+
+fn display4(v: Linear) -> Linear {
+    transfer4(v.max(Linear.splat(0.0)).min(Linear.splat(1.0))) * 255.0 + 0.5
+}
+
+fn inverse4(m: &Metadata, planes: &[f32], i: usize, n: usize, scale: f32) -> (Linear, Linear, Linear) {
+    let xx = Linear.load(planes, i)
+    let yy = Linear.load(planes, n + i)
+    let bb = Linear.load(planes, 2 * n + i)
+    let l = yy + xx - m.roots[0]
+    let u = yy - xx - m.roots[1]
+    let s = bb - m.roots[2]
+    let a = l * l * l + m.bias[0]
+    let d = u * u * u + m.bias[1]
+    let e = s * s * s + m.bias[2]
+    let red = (a * m.matrix[0] + d * m.matrix[1] + e * m.matrix[2]) * scale
+    let green = (a * m.matrix[3] + d * m.matrix[4] + e * m.matrix[5]) * scale
+    let blue = (a * m.matrix[6] + d * m.matrix[7] + e * m.matrix[8]) * scale
+    (red, green, blue)
+}
+
+// Native sRGB is signed and may exceed the interval of the rational
+// approximation. Evaluate the original power law only on those lanes.
+fn extended4(v: Linear) -> Linear {
+    let zero = Linear.splat(0.0)
+    let mag = (v < 0.0).select(zero - v, v)
+    let encoded = transfer4(mag)
+    let result = (v < 0.0).select(zero - encoded, encoded)
+    if !(mag > 1.0).any() { return result }
+    var lanes = result.to_array()
+    let x = v.to_array()
+    for i in 0..4 {
+        if x[i] > 1.0 { lanes[i] = srgb(x[i]) }
+        if x[i] < -1.0 { lanes[i] = -srgb(-x[i]) }
+    }
+    Linear.load(&lanes, 0)
+}
+
+// Native RGB triples without auxiliary channels, shared with the
+// encoder's direct reconstruction. Other curves use scalar transfer.
+fn render_float_row(m: &Metadata, planes: &[f32], w: usize, n: usize, width: usize, y: usize, out: &mut [f32; >..]) {
+    let scale = 255.0 / m.intensity
+    let direct = linear_output(m) || m.color.tf == 8
+    let vector = direct || (m.color.tf != 1 && m.color.tf != 17 && m.color.gamma == 0)
+    let end = if vector { width & ~3 } else { 0 as usize }
+    for x in (0..end).step_by(4) {
+        let (r, g, b) = inverse4(m, planes, y * w + x, n, scale)
+        let red = (if direct { r } else { extended4(r) }).to_array()
+        let green = (if direct { g } else { extended4(g) }).to_array()
+        let blue = (if direct { b } else { extended4(b) }).to_array()
+        var samples: [f32; 12] = undefined
+        for j in 0..4 {
+            samples[j * 3] = red[j]
+            samples[j * 3 + 1] = green[j]
+            samples[j * 3 + 2] = blue[j]
+        }
+        out.extend(&samples)
+    }
+    for x in end..width {
+        let i = y * w + x
+        let (red, green, blue) = rgb(m, planes[i], planes[n + i], planes[2 * n + i], true)
+        out.push(red)
+        out.push(green)
+        out.push(blue)
+    }
+}
+
+type PackedRgba = simd.Simd(u32, 4)
+
+// At 2^23 a single-precision ULP is one. The low byte contains
+// the nearest integer. Correct upward rounding to implement the
+// same truncation as the scalar cast after the half-unit bias.
+fn byte_lanes(v: Linear) -> PackedRgba {
+    let a = display4(v)
+    let biased = a + 8388608.0
+    let bits = ((biased - 8388608.0) > a).select(biased - 1.0, biased)
+    host.view_as<PackedRgba, Linear>(&bits, host.addr_of(&bits), 1)[0] & 255
+}
+
+fn render_row(m: &Metadata, planes: &[f32], alpha: &[f32], w: usize, n: usize, width: usize, y: usize, end: usize, out: &mut [u8; >..]) {
+    let scale = 255.0 / m.intensity
+    for x in (0..end).step_by(4) {
+        let i = y * w + x
+        let (r, g, b) = inverse4(m, planes, i, n, scale)
+        if m.extra == 0 {
+            let rgba = byte_lanes(r) | (byte_lanes(g) << 8) | (byte_lanes(b) << 16) | 0xff000000
+            out.extend(host.view_as<u8, PackedRgba>(&rgba, host.addr_of(&rgba), 16))
+            continue
+        }
+        let red = display4(r).to_array()
+        let green = display4(g).to_array()
+        let blue = display4(b).to_array()
+        var bytes: [u8; 16] = undefined
+        for j in 0..4 {
+            bytes[j * 4] = red[j] as u8
+            bytes[j * 4 + 1] = green[j] as u8
+            bytes[j * 4 + 2] = blue[j] as u8
+            bytes[j * 4 + 3] = byte(alpha[y * width + x + j])
+        }
+        out.extend(&bytes)
+    }
+}
+
+// Use the exponent and seven leading mantissa bits of a positive
+// binary32 sample as an index. The 1665 buckets between 2^-13 (still
+// black) and 1 map to distinct slots modulo 2048. Each bucket covers
+// at most one sRGB rounding boundary. Even at white, 1/128 of the
+// sample value changes the encoded value by less than 0.88 byte.
+//
+// Find those 255 transitions using the same rational fit as display4.
+// Encode each boundary as a bias so adding the raw float bits gives
+// the byte above bit 16. Leave 256 ulps on either side for rounding
+// reversals in the fit. When the next transition is far away, cap the
+// distance at 1.5 buckets to keep the whole bucket on the lower byte.
+fn byte_table(table: &mut [u32; 2048]) {
+    var next: u32 = 1
+    var edge: u32 = 0
+    for i in 0..1665 {
+        let start = 0x39000000 + (i as u32 << 16) - 256
+        if edge < start {
+            if edge != 0 { next += 1 }
+            if next <= 255 {
+                var lo = start
+                var hi: u32 = 0x3f800000
+                while lo < hi {
+                    let mid = (lo + hi) >> 1
+                    let v = host.view_as<f32, u32>(&mid, host.addr_of(&mid), 1)[0]
+                    if (byte(srgb(v)) as u32) < next { lo = mid + 1 } else { hi = mid }
+                }
+                edge = lo
+            } else { edge = 0x40000000 }
+        }
+        table[((start +% 256) >> 16) & 2047] = (next << 17) -% edge.min(start + 98304)
+    }
+}
+
+fn biased_srgb(v: Linear, table: &[u32; 2048]) -> PackedRgba {
+    let low = Linear.splat(0.0001220703125)
+    let a = (v > low).select(v, low).min(Linear.splat(1.0))
+    let raw = host.view_as<PackedRgba, Linear>(&a, host.addr_of(&a), 1)[0]
+    // Mask each scalar index before loading to keep the table bounds
+    // visible to the compiler even on targets without vector gathers.
+    let entry = PackedRgba.from([
+        table[((raw.lane(0) >> 16) & 2047) as usize],
+        table[((raw.lane(1) >> 16) & 2047) as usize],
+        table[((raw.lane(2) >> 16) & 2047) as usize],
+        table[((raw.lane(3) >> 16) & 2047) as usize],
+    ])
+    entry +% raw
+}
+
+fn opaque_row(m: &Metadata, planes: &[f32], w: usize, n: usize, y: usize, end: usize, table: &[u32; 2048], out: &mut [u8; >..]) {
+    let scale = 255.0 / m.intensity
+    let row = y * w
+    for x in (0..end).step_by(4) {
+        let (r, g, b) = inverse4(m, planes, row + x, n, scale)
+        let red = biased_srgb(r, table)
+        let green = biased_srgb(g, table)
+        let blue = biased_srgb(b, table)
+        // The low 17 bits give distance from the transition modulo
+        // 2^17. Use the original expression inside the rounding band.
+        let dr = (red +% 256) & 131071
+        let dg = (green +% 256) & 131071
+        let db = (blue +% 256) & 131071
+        let rgba = if (dr.min(dg).min(db) < 512).any() {
+            byte_lanes(r) | (byte_lanes(g) << 8) | (byte_lanes(b) << 16) | 0xff000000
+        } else {
+            (red >> 17) | ((green >> 17) << 8) | ((blue >> 17) << 16) | 0xff000000
+        }
+        out.extend(host.view_as<u8, PackedRgba>(&rgba, host.addr_of(&rgba), 16))
+    }
+}

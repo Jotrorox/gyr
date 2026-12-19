@@ -1,0 +1,194 @@
+// ICC v4 display profiles for JPEG XL enumerated colour descriptions.
+// Based on libjxl's cms/jxl_cms_internal.h. Copyright (c) the JPEG XL
+// Project Authors. See ../LICENSE.
+use img.common.{Error, push_be32}
+use img.jxl.header.Color
+use std.bytes
+use std.math.scalar
+
+fn tag(b: &mut [u8], pos: usize, s: &[u8]) {
+    for i in 0..4 { b[pos + i] = s[i] }
+}
+
+fn record(b: &mut [u8], index: usize, key: &[u8], pos: usize) {
+    let offset = 132 + index * 12
+    tag(b, offset, key)
+    bytes.set_u32be(b, offset + 4, pos as u32)
+    bytes.set_u32be(b, offset + 8, (b.len() - pos) as u32)
+}
+
+fn fixed(b: &mut [u8; >..], v: f32) -> Result<(), Error> {
+    if !(v >= -32767.995 && v <= 32767.995) { return Err(Error.BadHeader) }
+    push_be32(b, (v * 65536.0).round() as i32 as u32)
+    Ok(())
+}
+
+fn text(b: &mut [u8; >..], s: &[u8]) {
+    b.extend("mluc")
+    push_be32(b, 0)
+    push_be32(b, 1)
+    push_be32(b, 12)
+    b.extend("enUS")
+    push_be32(b, s.len() as u32 * 2)
+    push_be32(b, 28)
+    for c in s { b.push(0); b.push(c) }
+    while b.len() % 4 != 0 { b.push(0) }
+}
+
+fn fraction(out: &mut [u8; >..], v: u32) {
+    out.push(b'0' + (v / 10000000) as u8)
+    var rem = v % 10000000
+    if rem == 0 { return }
+    out.push(b'.')
+    var denom: u32 = 1000000
+    while rem != 0 {
+        out.push(b'0' + (rem / denom) as u8)
+        rem %= denom
+        denom /= 10
+    }
+}
+fn description(c: &Color, out: &mut [u8; >..]) {
+    if c.space == 1 { out.extend("Gra_") } else { out.extend("RGB_") }
+    match c.white {
+        1 => out.extend("D65"), 10 => out.extend("E"), 11 => out.extend("DCI"),
+        _ => { fraction(out, (c.xy[0] * 10000000.0).round() as u32); out.push(b';'); fraction(out, (c.xy[1] * 10000000.0).round() as u32) }
+    }
+    if c.space != 1 {
+        match c.primaries {
+            1 => out.extend("_SRG"), 9 => out.extend("_202"), 11 => out.extend("_DCI"),
+            _ => {
+                for i in 2..8 {
+                    out.push(if i == 2 { b'_' } else { b';' })
+                    if c.xy[i] < 0.0 { out.push(b'-') }
+                    fraction(out, (c.xy[i].abs() * 10000000.0).round() as u32)
+                }
+            }
+        }
+    }
+    match c.intent { 0 => out.extend("_Per_"), 1 => out.extend("_Rel_"), 2 => out.extend("_Sat_"), _ => out.extend("_Abs_") }
+    match c.tf {
+        0 => { out.push(b'g'); fraction(out, c.gamma) }
+        1 => out.extend("709"), 8 => out.extend("Lin"), 13 => out.extend("SRG"), 16 => out.extend("PeQ"), 17 => out.extend("DCI"), _ => out.extend("HLG"),
+    }
+}
+
+// Decode ST 2084 and ARIB STD-B67 to relative linear light.
+fn hdr(tf: u32, v: f32) -> f32 {
+    if tf == 16 {
+        let x = scalar.pow(v, 0.0126833135)
+        return scalar.pow((x - 0.8359375).max(0.0) / (18.8515625 - 18.6875 * x), 6.277394636)
+    }
+    if v <= 0.5 { v * v / 3.0 } else { (scalar.exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12.0 }
+}
+
+fn curve(b: &mut [u8; >..], c: &Color) -> Result<(), Error> {
+    if c.tf == 16 || c.tf == 18 {
+        b.extend("curv")
+        push_be32(b, 0)
+        push_be32(b, 4096)
+        for i in 0..4096 {
+            let v = (65535.0 * hdr(c.tf, i as f32 / 4095.0).min(1.0)).round() as u32
+            b.push((v >> 8) as u8)
+            b.push(v as u8)
+        }
+        return Ok(())
+    }
+    b.extend("para")
+    push_be32(b, 0)
+    if c.gamma != 0 {
+        push_be32(b, 0)
+        return fixed(b, 10000000.0 / c.gamma as f32)
+    }
+    push_be32(b, 3 << 16)
+    let params: [f32; 5] = match c.tf {
+        1 => [2.22222222, 0.909918107, 0.090081893, 0.22222222, 0.081],
+        8 => [1.0, 1.0, 0.0, 1.0, 0.0],
+        13 => [2.4, 0.947867299, 0.052132701, 0.077399381, 0.04045],
+        17 => [2.6, 1.0, 0.0, 1.0, 0.0],
+        _ => { return Err(Error.Unsupported) }
+    }
+    for p in params { fixed(b, p)? }
+    Ok(())
+}
+
+fn xyz(b: &mut [u8; >..], point: &[f32]) -> Result<(), Error> {
+    b.extend("XYZ ")
+    push_be32(b, 0)
+    for c in point { fixed(b, c)? }
+    Ok(())
+}
+
+pub fn create(c: &Color, out: &mut [u8; >..]) -> Result<(), Error> {
+    if c.space > 1 { return Err(Error.Unsupported) }
+    if c.xy[1] <= 0.0 || c.xy[1] > 1.0 || c.xy[0] < 0.0 || c.xy[0] > 1.0 { return Err(Error.BadHeader) }
+    let white: [f32; 3] = [c.xy[0] / c.xy[1], 1.0, (1.0 - c.xy[0] - c.xy[1]) / c.xy[1]]
+    let grey = c.space == 1
+    let cicp = !grey && c.tf != 0 && c.primaries != 2 && (c.white == 1 || (c.white == 11 && c.primaries == 11))
+    let count: usize = if grey { 4 } else if cicp { 11 } else { 10 }
+    var b: [u8; >..] = []
+    for _ in 0..132 + 12 * count { b.push(0) }
+    tag(&mut b, 4, "jxl ")
+    bytes.set_u32be(&mut b, 8, 0x04400000)
+    tag(&mut b, 12, "mntr")
+    if grey { tag(&mut b, 16, "GRAY") } else { tag(&mut b, 16, "RGB ") }
+    tag(&mut b, 20, "XYZ ")
+    bytes.set_u32be(&mut b, 24, (2019 << 16) + 12)
+    bytes.set_u32be(&mut b, 28, 1 << 16)
+    tag(&mut b, 36, "acsp")
+    tag(&mut b, 40, "APPL")
+    bytes.set_u32be(&mut b, 68, 0xF6D6)
+    bytes.set_u32be(&mut b, 72, 65536)
+    bytes.set_u32be(&mut b, 76, 0xD32D)
+    tag(&mut b, 80, "jxl ")
+    bytes.set_u32be(&mut b, 128, count as u32)
+    var name: [u8; >..] = []
+    description(c, &mut name)
+    var p = b.len()
+    text(&mut b, &name)
+    record(&mut b, 0, "desc", p)
+    p = b.len()
+    text(&mut b, "CC0")
+    record(&mut b, 1, "cprt", p)
+    p = b.len()
+    if grey { xyz(&mut b, &white)? } else { let pcs: [f32; 3] = [0.964203, 1.0, 0.824905]; xyz(&mut b, &pcs)? }
+    record(&mut b, 2, "wtpt", p)
+    if !grey {
+        let chad = adapt(&white)?
+        let matrix = primaries(c, &white, &chad)?
+        p = b.len()
+        b.extend("sf32")
+        push_be32(&mut b, 0)
+        for v in chad { fixed(&mut b, v)? }
+        record(&mut b, 3, "chad", p)
+        if cicp {
+            p = b.len()
+            b.extend("cicp")
+            push_be32(&mut b, 0)
+            b.push(if c.primaries == 11 && c.white == 1 { 12 } else { c.primaries as u8 })
+            b.push(c.tf as u8)
+            b.push(0)
+            b.push(1)
+            record(&mut b, 4, "cicp", p)
+        }
+        for j in 0..3 {
+            p = b.len()
+            xyz(&mut b, &matrix[3 * j..3 * j + 3])?
+            if j == 0 { record(&mut b, count - 6, "rXYZ", p) }
+            if j == 1 { record(&mut b, count - 5, "gXYZ", p) }
+            if j == 2 { record(&mut b, count - 4, "bXYZ", p) }
+        }
+    }
+    p = b.len()
+    curve(&mut b, c)?
+    if grey { record(&mut b, 3, "kTRC", p) } else {
+        record(&mut b, count - 3, "rTRC", p)
+        record(&mut b, count - 2, "gTRC", p)
+        record(&mut b, count - 1, "bTRC", p)
+    }
+    let size = b.len() as u32
+    bytes.set_u32be(&mut b, 0, size)
+    identify(&mut b)
+    bytes.set_u32be(&mut b, 64, c.intent)
+    out.extend(&b)
+    Ok(())
+}

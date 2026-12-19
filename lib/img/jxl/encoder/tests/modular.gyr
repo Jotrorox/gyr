@@ -1,0 +1,112 @@
+use img
+use std.str
+
+// Exercise the high-entropy leaf and the centred signed-byte transform.
+// Both a single bit-packed section and a tile with a partial vector must
+// preserve byte order and the prefix already present in the caller's data.
+#[test]
+fn jxl_modular_high_entropy() {
+    for width in [191 as u32, 259] {
+        let height: u32 = 151
+        var rgba: [u8; >..] = []
+        var seed: u32 = 91019
+        for _ in 0..width * height {
+            seed ^= seed << 13
+            seed ^= seed >> 17
+            seed ^= seed << 5
+            for i in 0..4 { rgba.push((seed >> (8 * i)) as u8) }
+        }
+        var encoded: [u8; >..] = []
+        encoded.push(93)
+        img.encode_jxl(width, height, &rgba, &mut encoded).unwrap()
+        assert(encoded[0] == 93 && encoded.len() <= rgba.len() + 128)
+        var decoded: [u8; >..] = []
+        let _ = img.decode(&encoded[1..encoded.len()], &mut decoded).unwrap()
+        assert(str.eq(&rgba, &decoded))
+    }
+}
+
+// Long horizontal ramps wrapping through zero in different channels.
+#[test]
+fn jxl_modular_horizontal_runs() {
+    var rgba: [u8; >..] = []
+    for y in 0..257 {
+        for x in 0..511 {
+            rgba.push((x + y) as u8)
+            rgba.push(x as u8)
+            rgba.push((y + x / 256) as u8)
+            rgba.push((y / 2) as u8)
+        }
+    }
+    var encoded: [u8; >..] = []
+    img.encode_jxl(511, 257, &rgba, &mut encoded).unwrap()
+    assert(encoded.len() < rgba.len() / 20)
+    var decoded: [u8; >..] = []
+    let _ = img.decode(&encoded, &mut decoded).unwrap()
+    assert(str.eq(&rgba, &decoded))
+}
+
+// A solid frame stores its samples in the tree. Test every channel
+// layout in single and multiple group frames, including a partial tile.
+#[test]
+fn jxl_modular_solid() {
+    for width in [13 as u32, 267] {
+        for pixel in [0xff000000 as u32, 0x7f353535, 0xff5478ad, 0x005478ad] {
+            var rgba: [u8; >..] = []
+            for _ in 0..width * 9 {
+                for i in 0..4 { rgba.push((pixel >> (8 * i)) as u8) }
+            }
+            var encoded: [u8; >..] = []
+            img.encode_jxl(width, 9, &rgba, &mut encoded).unwrap()
+            assert(encoded.len() <= 64)
+            var decoded: [u8; >..] = []
+            let _ = img.decode(&encoded, &mut decoded).unwrap()
+            assert(str.eq(&rgba, &decoded))
+        }
+    }
+}
+
+// The partial tile can be solid too, yet have a different colour.
+#[test]
+fn jxl_modular_distinct_solid_groups() {
+    var rgba: [u8; >..] = []
+    for _ in 0..15 {
+        for x in 0..257 {
+            rgba.push(if x < 256 { 10 } else { 190 })
+            rgba.push(87)
+            rgba.push(31)
+            rgba.push(255)
+        }
+    }
+    var encoded: [u8; >..] = []
+    img.encode_jxl(257, 15, &rgba, &mut encoded).unwrap()
+    var decoded: [u8; >..] = []
+    let _ = img.decode(&encoded, &mut decoded).unwrap()
+    assert(str.eq(&rgba, &decoded))
+}
+
+// Byte-offset RGBA slices use the scalar predictor tail for the full
+// row. The same image aligned and unaligned must yield identical codes.
+#[test]
+fn jxl_modular_unaligned_source() {
+    var rgba: [u8; >..] = []
+    var shifted: [u8; >..] = []
+    shifted.push(91)
+    for y in 0..79 {
+        for x in 0..277 {
+            rgba.push((x * y) as u8)
+            rgba.push((x + y) as u8)
+            rgba.push((x / 8 + y * 3) as u8)
+            rgba.push(255)
+        }
+    }
+    shifted.extend(&rgba)
+    var expected: [u8; >..] = []
+    var actual: [u8; >..] = []
+    img.encode_jxl(277, 79, &rgba, &mut expected).unwrap()
+    img.encode_jxl(277, 79, &shifted[1..shifted.len()], &mut actual).unwrap()
+    assert(str.eq(&expected, &actual))
+    var decoded: [u8; >..] = []
+    let _ = img.decode(&actual, &mut decoded).unwrap()
+    assert(str.eq(&rgba, &decoded))
+}

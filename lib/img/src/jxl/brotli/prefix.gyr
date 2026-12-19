@@ -1,0 +1,133 @@
+// Canonical prefix codes and context maps, RFC 7932 sections 3 and 7.
+// Copyright (c) the Brotli Authors. See LICENSE.
+use img.common.Error
+use img.jxl.bits.{Reader, peek, skip, read, flag}
+use img.jxl.entropy.prefix_lengths
+
+// The first eight bits index a root table. Each root slot is either
+// (length << 16 | symbol) or a secondary table offset and extra width.
+// All 776 possible trees in a meta-block share one allocation.
+fn tree(r: &mut Reader, alphabet: usize, table: &mut [u32; >..]) -> Result<usize, Error> {
+    var lengths: [u8; 704] = [0; 704]
+    prefix_lengths(r, &mut lengths[0..alphabet])?
+    if r.failed { return Err(Error.Truncated) }
+    var counts: [u32; 16] = [0; 16]
+    var last: u32 = 0
+    var used: usize = 0
+    for i in 0..alphabet {
+        let n = lengths[i] as usize
+        if n == 0 { continue }
+        counts[n] += 1
+        used += 1
+        last = i as u32
+    }
+    let base = table.len()
+    if !table.try_reserve(256) { return Err(Error.Limit) }
+    if used == 1 {
+        for _ in 0..256 { table.push(last) }
+        return Ok(base)
+    }
+    var next: [u32; 16] = [0; 16]
+    for i in 1..16 { next[i] = (next[i - 1] + counts[i - 1]) << 1 }
+    if next[15] + counts[15] != 32768 { return Err(Error.Corrupt) }
+    var keys: [usize; 704] = [0; 704]
+    var widths: [u32; 256] = [0; 256]
+    for i in 0..alphabet {
+        let n = lengths[i] as usize
+        if n == 0 { continue }
+        var code = next[n]
+        next[n] += 1
+        var key: usize = 0
+        for _ in 0..n {
+            key = (key << 1) | (code & 1) as usize
+            code >>= 1
+        }
+        keys[i] = key
+        if n > 8 { widths[key & 255] = widths[key & 255].max(n as u32 - 8) }
+    }
+    for _ in 0..256 { table.push(0) }
+    for i in 0..256 {
+        let n = widths[i]
+        if n == 0 { continue }
+        let offset = table.len()
+        let count: usize = 1 << n
+        if offset > 0xffffff || !table.try_reserve(count) { return Err(Error.Limit) }
+        table[base + i] = 0x80000000 | (n << 24) | offset as u32
+        for _ in 0..count { table.push(0) }
+    }
+    for i in 0..alphabet {
+        let n = lengths[i] as u32
+        if n == 0 { continue }
+        var key = keys[i]
+        var start = base
+        var size: usize = 256
+        var step: usize = 1 << n
+        if n > 8 {
+            let slot = key & 255
+            start = (table[base + slot] & 0xffffff) as usize
+            size = 1 << widths[slot]
+            step >>= 8
+            key >>= 8
+        }
+        while key < size {
+            table[start + key] = (n << 16) | i as u32
+            key += step
+        }
+    }
+    Ok(base)
+}
+
+fn symbol(r: &mut Reader, table: &[u32], base: usize) -> usize {
+    let v = peek(r, 15)
+    var entry = table[base + (v & 255) as usize]
+    if (entry & 0x80000000) != 0 {
+        let mask: u32 = (1 << ((entry >> 24) & 7)) - 1
+        entry = table[((entry & 0xffffff) + ((v >> 8) & mask)) as usize]
+    }
+    skip(r, entry >> 16)
+    (entry & 65535) as usize
+}
+
+// Variable-length unsigned byte plus one, used for all tree counts.
+fn tree_count(r: &mut Reader) -> usize {
+    if !flag(r) { return 1 }
+    let n = read(r, 3)
+    1 + ((1 as usize) << n) + read(r, n) as usize
+}
+
+// The caller starts with a zeroed map. Runs represent zeroes before
+// applying the optional inverse move-to-front transform.
+fn context_map(r: &mut Reader, table: &mut [u32; >..], map: &mut [u8]) -> Result<usize, Error> {
+    let count = tree_count(r)
+    if count == 1 { return Ok(1) }
+    let runs: usize = if flag(r) { read(r, 4) as usize + 1 } else { 0 }
+    let code = tree(r, count + runs, table)?
+    var i: usize = 0
+    while i < map.len() {
+        let v = symbol(r, table, code)
+        if v > runs {
+            map[i] = (v - runs) as u8
+            i += 1
+        } else {
+            let n = ((1 as usize) << v as u32) + read(r, v as u32) as usize
+            if n > map.len() - i { return Err(Error.Corrupt) }
+            i += n
+        }
+    }
+    if flag(r) {
+        var list: [u8; 256] = [0; 256]
+        for j in 0..count { list[j] = j as u8 }
+        for j in 0..map.len() {
+            var k = map[j] as usize
+            let value = list[k]
+            while k != 0 {
+                list[k] = list[k - 1]
+                k -= 1
+            }
+            list[0] = value
+            map[j] = value
+        }
+    }
+    if r.failed { return Err(Error.Truncated) }
+    Ok(count)
+}

@@ -1,0 +1,167 @@
+// Entropy streams generated independently with libjxl 191cf7e1
+// (BuildAndEncodeHistograms and WriteTokens). Check both the decoded
+// values and the exact bit position at header and stream boundaries.
+use img.jxl.entropy
+use img.jxl.bits
+
+fn jxl_prefix_lengths() {
+    var e = entropy.empty()
+    let data: [u8; 21] = [
+        146, 76, 225, 118, 5, 201, 53, 207, 230, 83, 30, 198, 43, 173, 7, 199,
+        230, 83, 30, 198, 43,
+    ]
+    var r = bits.reader(&data)
+    assert(entropy.histograms(&mut r, &mut e, 1).is_ok())
+    assert(r.pos == 60)
+    assert(entropy.start(&mut r, &mut e, 0).is_ok())
+    for i in 0..32 {
+        let expected: usize = (i * i * 13 + i * 17 + 1) % 19
+        assert(entropy.read(&mut r, &mut e, 0).unwrap() == expected as u32)
+    }
+    assert(r.pos == 167)
+    assert(entropy.finish(&r, &e).is_ok())
+
+    // Truncation must still be detected when the last prefix or its
+    // extra bits cross from the lookahead window into the checked tail.
+    for end in 8..data.len() {
+        var short = bits.reader(&data[0..end])
+        short.pos = 60
+        entropy.start(&mut short, &mut e, 0).unwrap()
+        var failed = false
+        for _ in 0..32 {
+            if entropy.read(&mut short, &mut e, 0).is_err() {
+                failed = true
+                break
+            }
+        }
+        assert(failed && short.failed && short.pos == end * 8)
+        assert(entropy.finish(&short, &e).is_err())
+    }
+}
+
+fn jxl_ans_state() {
+    var e = entropy.empty()
+    let data: [u8; 41] = [
+        48, 97, 198, 48, 134, 33, 196, 41, 66, 2, 22, 191, 109, 132, 41, 204,
+        74, 210, 146, 175, 189, 235, 243, 37, 130, 55, 149, 58, 207, 83, 190, 177,
+        103, 141, 240, 123, 67, 191, 0, 36, 0,
+    ]
+    var r = bits.reader(&data)
+    assert(entropy.histograms(&mut r, &mut e, 1).is_ok())
+    assert(r.pos == 49)
+    assert(entropy.start(&mut r, &mut e, 0).is_ok())
+    for i in 0..124 {
+        let expected: usize = (i * i * 13 + i * 17 + 1) % 7
+        assert(entropy.read(&mut r, &mut e, 0).unwrap() == expected as u32)
+    }
+    assert(r.pos == 321)
+    assert(entropy.finish(&r, &e).is_ok())
+
+    // Restart a group with the same histogram and a truncated payload.
+    var short = bits.reader(&data[0..40])
+    short.pos = 49
+    assert(entropy.start(&mut short, &mut e, 0).is_ok())
+    assert(entropy.finish(&short, &e).is_err())
+    var failed = false
+    for _ in 0..124 {
+        if entropy.read(&mut short, &mut e, 0).is_err() {
+            failed = true
+            break
+        }
+    }
+    assert(failed)
+}
+
+fn jxl_prefix_lz77() {
+    var e = entropy.empty()
+    let data: [u8; 32] = [
+        1, 18, 158, 26, 230, 112, 224, 244, 169, 228, 229, 203, 32, 185, 18, 54,
+        76, 15, 88, 219, 196, 129, 179, 23, 244, 169, 212, 247, 109, 250, 189, 3,
+    ]
+    var r = bits.reader(&data)
+    assert(entropy.histograms(&mut r, &mut e, 32).is_ok())
+    assert(r.pos == 90)
+    assert(entropy.start(&mut r, &mut e, 19).is_ok())
+    for i in 0..1000 {
+        let x = i % 19
+        var expected: usize = (x * x * 13 + x * 17 + 1) % 17
+        if (i % 32) % 2 == 1 { expected %= 2 }
+        assert(entropy.read(&mut r, &mut e, i % 32).unwrap() == expected as u32)
+    }
+    assert(r.pos == 254)
+    assert(entropy.finish(&r, &e).is_ok())
+}
+
+fn jxl_ans_lz77_contexts() {
+    var e = entropy.empty()
+    let data: [u8; 117] = [
+        1, 6, 0, 0, 64, 104, 176, 148, 254, 216, 136, 49, 86, 173, 27, 131,
+        63, 133, 195, 241, 224, 24, 60, 35, 6, 55, 54, 6, 247, 52, 6, 215,
+        132, 49, 40, 140, 193, 157, 213, 11, 232, 202, 185, 142, 136, 43, 118, 240,
+        64, 121, 164, 209, 0, 124, 59, 194, 116, 165, 27, 20, 159, 242, 0, 219,
+        148, 30, 102, 176, 8, 81, 22, 114, 193, 16, 244, 120, 28, 244, 64, 128,
+        214, 102, 200, 201, 181, 186, 201, 201, 77, 123, 202, 201, 9, 243, 205, 201,
+        9, 25, 222, 201, 201, 207, 233, 201, 201, 233, 123, 201, 73, 0, 250, 136,
+        147, 19, 240, 180, 59,
+    ]
+    var r = bits.reader(&data)
+    assert(entropy.histograms(&mut r, &mut e, 31).is_ok())
+    assert(r.pos == 307)
+    assert(entropy.start(&mut r, &mut e, 7).is_ok())
+    for i in 0..700 {
+        let x = i % 19
+        var expected: usize = (x * x * 13 + x * 17 + 1) % 683
+        if (i % 31) % 2 == 1 { expected %= 2 }
+        assert(entropy.read(&mut r, &mut e, i % 31).unwrap() == expected as u32)
+    }
+    assert(r.pos == 934)
+    assert(entropy.finish(&r, &e).is_ok())
+}
+
+#[test]
+fn jxl_reference_entropy_streams() {
+    jxl_prefix_lengths()
+    jxl_ans_state()
+    jxl_prefix_lz77()
+    jxl_ans_lz77_contexts()
+}
+
+// A singleton ANS histogram makes the state invariant. The first
+// payload starts at bit offset seven. Token 79 takes all 17 bits
+// available in the window, while token 80 needs the general reader.
+#[test]
+fn jxl_coefficient_payload_boundaries() {
+    let streams: [[u8; 20]; 2] = [
+        [32, 164, 168, 31, 0, 128, 9, 128, 230, 85, 255, 255, 1, 0, 4, 0, 80, 1, 0, 0],
+        [32, 164, 168, 33, 0, 128, 9, 128, 230, 85, 254, 255, 3, 0, 32, 0, 0, 21, 0, 0],
+    ]
+    let extra: [u32; 5] = [0xabcd, 0x1ffff, 0, 1, 0x2a]
+    var order: [usize; 64] = undefined
+    for i in 0..64 { order[i] = 63 - i }
+    for j in 0..2 {
+        var e = entropy.empty()
+        var r = bits.reader(&streams[j])
+        r.pos = 4
+        entropy.histograms(&mut r, &mut e, 458).unwrap()
+        assert(r.pos == 31)
+        let end = 63 + 5 * (17 + j)
+        for size in 0..2 {
+            var values: [i32; 64] = [0; 64]
+            var pairs: [u64; 64] = [0; 64]
+            var group = bits.reader(&streams[j][0..(end + 7) / 8 - size])
+            group.pos = r.pos
+            entropy.start(&mut group, &mut e, 0).unwrap()
+            let result = entropy.coefficients(&mut group, &mut e, 0, &order, 1, 0, 5, &mut values, &mut pairs, true)
+            if size == 1 {
+                assert(result.is_err() && group.failed)
+                continue
+            }
+            assert(result.is_ok() && group.pos == end)
+            entropy.finish(&group, &e).unwrap()
+            for i in 0..5 {
+                let top: u32 = if j == 0 { 7 << 17 } else { 4 << 18 }
+                assert((pairs[i] >> 32) == (62 - i) as u64 && pairs[i] as u32 == (top | extra[i]))
+            }
+        }
+    }
+}

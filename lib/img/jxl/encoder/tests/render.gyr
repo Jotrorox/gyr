@@ -1,0 +1,33 @@
+use img.jxl
+
+// Large enough for the sRGB transfer table. The last three columns use
+// the scalar tail. Both paths must round exactly as the float decoder.
+#[test]
+fn jxl_opaque_srgb_rounding() {
+    var rgba: [u8; >..] = []
+    for y in 0..257 {
+        for x in 0..259 {
+            rgba.push((x + 3 * y) as u8)
+            rgba.push((x * y) as u8)
+            rgba.push((y ^ x) as u8)
+            rgba.push(255)
+        }
+    }
+    var data: [u8; >..] = []
+    jxl.encode_lossy(259, 257, &rgba, &mut data, 1.0).unwrap()
+    var samples: [f32; >..] = []
+    var frames: [jxl.FrameInfo; >..] = []
+    let m = jxl.decode_float(&data, &mut samples, &mut frames).unwrap()
+    assert(m.extra == 0 && samples.len() == 259 * 257 * 3)
+    var pixels: [u8; >..] = []
+    pixels.push(42)
+    let _ = jxl.decode(&data, &mut pixels).unwrap()
+    assert(pixels.len() == rgba.len() + 1 && pixels[0] == 42)
+    for i in 0..259 * 257 {
+        for c in 0..3 {
+            let v = samples[3 * i + c].max(0.0).min(1.0)
+            assert(pixels[1 + 4 * i + c] == (v * 255.0 + 0.5) as u8)
+        }
+        assert(pixels[1 + 4 * i + 3] == 255)
+    }
+}

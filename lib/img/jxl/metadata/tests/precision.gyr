@@ -1,0 +1,114 @@
+use img.jxl
+
+#[test]
+fn jxl_float_words() {
+    var samples: [f32; >..] = []
+    for i in 0..257 * 3 {
+        samples.push((i as f32 - 50.0) / 123.0)
+        samples.push((i % 7) as f32 / 23.0)
+        samples.push(0.0)
+        samples.push((i % 8) as f32 / 7.0)
+    }
+    var data: [u8; >..] = []
+    jxl.encode_float(257, 3, &samples, &mut data).unwrap()
+    var dst: [f32; >..] = []
+    var frames: [jxl.FrameInfo; >..] = []
+    let m = jxl.decode_float(&data, &mut dst, &mut frames).unwrap()
+    assert(m.depth == 32 && m.exponent == 8 && m.alpha_depth == 32)
+    assert(frames.len() == 1 && frames[0].name.len() == 0)
+    assert(dst.len() == samples.len())
+    for i in 0..dst.len() { assert(dst[i] == samples[i]) }
+}
+
+#[test]
+fn jxl_sixteen_bit() {
+    let rgba: [u16; 8] = [65535, 0, 9, 21845, 1234, 32768, 33269, 1]
+    var data: [u8; >..] = []
+    jxl.encode_u16(2, 1, &rgba, &mut data).unwrap()
+    var dst: [f32; >..] = []
+    var frames: [jxl.FrameInfo; >..] = []
+    assert(jxl.decode_float(&data[0..data.len() - 1], &mut dst, &mut frames).is_err())
+    assert(dst.len() == 0 && frames.len() == 0)
+    let m = jxl.decode_float(&data, &mut dst, &mut frames).unwrap()
+    assert(m.depth == 16 && m.exponent == 0 && m.alpha_depth == 16)
+    assert(dst.len() == 8 && frames.len() == 1)
+    for i in 0..8 { assert((dst[i] * 65535.0).round() as u16 == rgba[i]) }
+}
+
+#[test]
+fn jxl_srgb_display() {
+    let rgba: [u16; 8] = [65535, 0, 9, 21845, 1234, 32768, 33269, 1]
+    var data: [u8; >..] = []
+    jxl.encode_u16(2, 1, &rgba, &mut data).unwrap()
+    var dst: [u16; >..] = []
+    let _ = jxl.decode_u16(&data, &mut dst).unwrap()
+    assert(dst.len() == 8)
+    for i in 0..8 { assert(dst[i] == rgba[i]) }
+    var out: [u8; >..] = []
+    let _ = jxl.decode_srgb(&data, &mut out).unwrap()
+    for i in 0..8 { assert(out[i] == ((rgba[i] as u32 + 128) / 257) as u8) }
+    var icc: [u8; >..] = []
+    jxl.color_profile(&data, true, &mut icc).unwrap()
+    assert(icc.len() == 536 && icc[36] == b'a')
+}
+
+#[test]
+fn jxl_constant_simd_alpha() {
+    var pixels: [u8; 112] = [0; 112]
+    let pixel: [u8; 4] = [141, 92, 163, 244]
+    for i in 0..112 { pixels[i] = pixel[i % 4] }
+    var data: [u8; >..] = []
+    jxl.encode(4, 7, &pixels, &mut data).unwrap()
+    var dst: [u8; >..] = []
+    let m = jxl.decode(&data, &mut dst).unwrap()
+    assert(m.width == 4 && m.height == 7 && dst.len() == 112)
+    for i in 0..112 { assert(dst[i] == pixels[i]) }
+}
+
+// A neutral pixel still needs three colour samples when the source
+// profile is RGB. Exercise embedding, extraction and display conversion.
+#[test]
+fn jxl_write_icc() {
+    let source: [u8; 4] = [18, 31, 77, 122]
+    var plain: [u8; >..] = []
+    jxl.encode(1, 1, &source, &mut plain).unwrap()
+    var profile: [u8; >..] = []
+    jxl.color_profile(&plain, true, &mut profile).unwrap()
+    let gray: [u8; 4] = [143, 143, 143, 37]
+    var encoded: [u8; >..] = []
+    assert(jxl.encode_icc(1, 1, &gray, &profile[0..128], &mut encoded).is_err())
+    assert(encoded.len() == 0)
+    jxl.encode_icc(1, 1, &gray, &profile, &mut encoded).unwrap()
+    var copied: [u8; >..] = []
+    assert(jxl.icc_profile(&encoded, &mut copied).unwrap())
+    assert(copied.len() == profile.len())
+    for i in 0..copied.len() { assert(copied[i] == profile[i]) }
+    var pixels: [u8; >..] = []
+    let m = jxl.decode_srgb(&encoded, &mut pixels).unwrap()
+    assert(m.channels == 4)
+    for i in 0..4 { assert(pixels[i] == gray[i]) }
+}
+
+// The encoder reflects both inverse filter taps at an image boundary,
+// including in a single partial DCT block. Exercise each filter setting.
+#[test]
+fn jxl_quantized_edges() {
+    var rgba: [u8; >..] = []
+    for i in 0..257 {
+        rgba.push((i * 3) as u8)
+        rgba.push((i * 5) as u8)
+        rgba.push(80)
+        rgba.push(i as u8)
+    }
+    for d in [0.5 as f32, 0.6, 0.7, 1.5, 4.0] {
+        for w in [1 as u32, 257] {
+            var data: [u8; >..] = []
+            let h = 257 / w
+            jxl.encode_lossy(w, h, &rgba, &mut data, d).unwrap()
+            var decoded: [u8; >..] = []
+            let m = jxl.decode(&data, &mut decoded).unwrap()
+            assert(m.width == w && m.height == h && decoded.len() == rgba.len())
+            for i in 0..257 { assert(decoded[4 * i + 3] == rgba[4 * i + 3]) }
+        }
+    }
+}

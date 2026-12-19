@@ -1,0 +1,114 @@
+use img.jxl.bits
+use img.jxl.modular
+use img.jxl.transform
+use std.math
+
+// The lowest frequencies of a VarDCT block come from the means of its
+// constituent 8x8 blocks, even when the transform is rectangular.
+#[test]
+fn jxl_low_frequency_reconstruction() {
+    var coeff: [f32; >..] = []
+    var out: [f32; >..] = []
+    for _ in 0..65536 {
+        coeff.push(0.0)
+        out.push(0.0)
+    }
+    var dc: [f32; 1024] = [0.0; 1024]
+    for i in 0..1024 { dc[i] = ((i * 11) % 23) as f32 / 32.0 }
+    for kind in 0..27 {
+        let (w, h) = transform.dims(kind)
+        for i in 0..w * h { coeff[i] = 0.0 }
+        transform.inverse(kind, &mut coeff, &dc, 32, &mut out, 256)
+        for y in 0..h / 8 {
+            for x in 0..w / 8 {
+                var sum: f32 = 0.0
+                for j in 0..8 {
+                    for i in 0..8 { sum += out[256 * (8 * y + j) + 8 * x + i] }
+                }
+                assert((sum / 64.0 - dc[y * 32 + x]).abs() < 0.00002)
+            }
+        }
+    }
+}
+
+#[test]
+fn jxl_ac_order() {
+    // All ordinary DCT shapes store the longer frequency axis first.
+    // The first horizontal AC outside the low frequency rectangle has
+    // period 16 in every shape.
+    var a: [f32; 512] = [0.0; 512]
+    var out: [f32; 1024] = [0.0; 1024]
+    let dc: [f32; 16] = [0.0; 16]
+    for kind in [0 as usize, 4, 6, 7, 8, 9, 10, 11] {
+        let (w, h) = transform.dims(kind)
+        for i in 0..w * h { a[i] = 0.0 }
+        let dx: usize = if w > h { 1 } else { h }
+        a[dx * (w / 8)] = 1.0
+        transform.inverse(kind, &mut a, &dc, 4, &mut out, 32)
+        for y in 0..h {
+            for x in 0..w {
+                let v = math.SQRT_2 * math.cos((x as f32 + 0.5) * math.PI / 8.0)
+                assert((out[32 * y + x] - v).abs() < 0.00001)
+            }
+        }
+    }
+}
+
+#[test]
+fn jxl_afv_corner() {
+    var a: [f32; 64] = [0.0; 64]
+    a[2] = 1.0
+    let dc: [f32; 1] = [0.0]
+    var out: [f32; 64] = [0.0; 64]
+    for i in 0..4 {
+        transform.inverse(14 + i, &mut a, &dc, 1, &mut out, 8)
+        let corner: usize = 7 * (i % 2) + 56 * (i / 2)
+        assert((out[corner] - 0.87690293).abs() < 0.000001)
+        assert(out[63 - corner] == 0.0)
+    }
+}
+
+#[test]
+fn jxl_default_dequantization() {
+    var weights: [f32; 64] = [0.0; 64]
+    transform.weights(0, 0, &mut weights)
+    assert((weights[1] * 3150.0 - 1.0).abs() < 0.00001)
+    assert((weights[63] * 3150.0 - 8.232).abs() < 0.0001)
+    transform.weights(14, 2, &mut weights)
+    assert(weights[1] == 1.0 / 384.0)
+    assert(weights[2] == 1.0 / 12.0)
+}
+
+#[test]
+fn jxl_explicit_dequantization() {
+    // All default except table 6 (both orientations of DCT8x16).
+    // Mode 6, one radial band per channel, half floats 1.0, 2.0, 0.5.
+    let stream: [u8; 13] = [0, 0, 48, 0, 240, 0, 0, 1, 224, 0, 0, 0, 0]
+    var r = bits.reader(&stream)
+    var d = modular.new()
+    var at: [usize; 27] = [0; 27]
+    var weights: [f32; >..] = []
+    transform.custom(&mut r, &mut d, 1, &mut weights, &mut at).unwrap()
+    assert(!r.failed && r.pos == 104)
+    assert(at[0] == 0 && at[6] == 1 && at[7] == 1)
+    assert(weights.len() == 384)
+    for i in 0..128 {
+        assert(weights[i] == 1.0 / 64.0)
+        assert(weights[i + 128] == 1.0 / 128.0)
+        assert(weights[i + 256] == 1.0 / 32.0)
+    }
+    var short = bits.reader(&stream[0..11])
+    assert(transform.custom(&mut short, &mut d, 1, &mut weights, &mut at).is_err())
+}
+
+#[test]
+fn jxl_forward_inverse_8x8() {
+    var src: [f32; 64] = undefined
+    var coeff: [f32; 64] = undefined
+    var dst: [f32; 64] = undefined
+    for i in 0..64 { src[i] = ((i * 37 + i * i * 9) % 71) as f32 / 71.0 }
+    transform.forward8(&src, &mut coeff)
+    let dc: [f32; 1] = [coeff[0]]
+    transform.inverse(0, &mut coeff, &dc, 1, &mut dst, 8)
+    for i in 0..64 { assert((src[i] - dst[i]).abs() < 0.000002) }
+}

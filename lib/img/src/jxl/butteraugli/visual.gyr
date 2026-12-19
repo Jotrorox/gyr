@@ -1,0 +1,250 @@
+// Adapted from libjxl's OpsinDynamicsImage and SeparateFrequencies.
+// Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+use std.math.scalar
+use std.simd
+use hal.host
+
+type Vec = simd.Simd(f32, 4)
+type Exponents = simd.Simd(i32, 4)
+
+// A separable Gaussian. The five-tap adaptation filter mirrors samples
+// at the two ends. All other kernels renormalize their truncated support.
+fn convolve(src: &[f32], dst: &mut [f32], w: usize, h: usize, k: &[f32; 17], radius: usize, vertical: bool) {
+    // All coordinates are bounded by TILE+2*HALO. The interior interval
+    // excludes radius pixels at both ends of the convolution axis.
+    let stride: usize = if vertical { w } else { 1 }
+    let length = if vertical { h } else { w }
+    let count = if vertical { w } else { h }
+    let step: usize = if vertical { 1 } else { w }
+    let right = length.max(radius) - radius
+    // Vertical neighbours have constant offsets across row breaks.
+    // Combine all complete rows into a single run in this direction.
+    let rows = if vertical { 1 as usize } else { h }
+    let left = radius * stride
+    let end = right * stride
+    for y in 0..rows {
+        let start = y *% w
+        var x = left
+        // Four independent accumulators share each kernel coefficient.
+        while x +% 16 <= end {
+            let i = start +% x
+            var a = Vec.load(src, i) * k[0]
+            var b = Vec.load(src, i +% 4) * k[0]
+            var c = Vec.load(src, i +% 8) * k[0]
+            var f = Vec.load(src, i +% 12) * k[0]
+            for r in 1..radius + 1 {
+                let d = r *% stride
+                let l = i -% d
+                let h = i +% d
+                let m = k[r]
+                a += (Vec.load(src, l) + Vec.load(src, h)) * m
+                b += (Vec.load(src, l +% 4) + Vec.load(src, h +% 4)) * m
+                c += (Vec.load(src, l +% 8) + Vec.load(src, h +% 8)) * m
+                f += (Vec.load(src, l +% 12) + Vec.load(src, h +% 12)) * m
+            }
+            a.store(dst, i)
+            b.store(dst, i +% 4)
+            c.store(dst, i +% 8)
+            f.store(dst, i +% 12)
+            x +%= 16
+        }
+        while x +% 4 <= end {
+            let i = start +% x
+            var total = Vec.load(src, i) * k[0]
+            for r in 1..radius + 1 {
+                let d = r *% stride
+                total += (Vec.load(src, i -% d) + Vec.load(src, i +% d)) * k[r]
+            }
+            total.store(dst, i)
+            x +%= 4
+        }
+        while x < end {
+            let i = start + x
+            var total = src[i] * k[0]
+            for r in 1..radius + 1 {
+                let d = r * stride
+                total += (src[i - d] + src[i + d]) * k[r]
+            }
+            dst[i] = total
+            x += 1
+        }
+    }
+    for j in 0..(2 * radius).min(length) {
+        let x = if j < radius || length <= 2 * radius { j } else { length - 2 * radius + j }
+        let center = x * stride
+        if radius == 2 {
+            let left = (x.max(1) - 1) * stride
+            let right1 = (x + 1).min(length - 1) * stride
+            let far_left = (if x < 2 { 1 - x } else { x - 2 }) * stride
+            let far_right = (if x + 2 >= length { 2 * length - 3 - x } else { x + 2 }) * stride
+            for t in 0..count {
+                let i = t *% step
+                dst[i +% center] = src[i +% center] * k[0] + (src[i +% left] + src[i +% right1]) * k[1] + (src[i +% far_left] + src[i +% far_right]) * k[2]
+            }
+        } else {
+            let begin = x.max(radius) - radius
+            let to = (x + radius + 1).min(length)
+            var weight: f32 = 0.0
+            for q in begin..to { weight += k[x.max(q) - x.min(q)] }
+            let scale = 1.0 / weight
+            var coeff: [f32; 33] = undefined
+            for q in begin..to { coeff[q - begin] = k[x.max(q) - x.min(q)] }
+            var t: usize = 0
+            if vertical {
+                while t +% 4 <= count {
+                    var total = Vec.splat(0.0)
+                    for q in begin..to { total += Vec.load(src, t +% q *% stride) * coeff[q -% begin] }
+                    (total * scale).store(dst, t +% center)
+                    t +%= 4
+                }
+            }
+            while t < count {
+                let i = t *% step
+                var total: f32 = 0.0
+                for q in begin..to { total += src[i +% q *% stride] * coeff[q -% begin] }
+                dst[i +% center] = total * scale
+                t +%= 1
+            }
+        }
+    }
+}
+
+fn blur(src: &[f32], dst: &mut [f32], w: usize, h: usize, sigma: f32, temp: &mut [f32]) {
+    let radius = (2.25 * sigma) as usize
+    var kernel: [f32; 17] = [0.0; 17]
+    for i in 0..radius + 1 { kernel[i] = scalar.exp(-0.5 * (i * i) as f32 / (sigma * sigma)) }
+    var sum: f32 = 0.0
+    for i in 0..2 * radius + 1 { sum += kernel[i.max(radius) - i.min(radius)] }
+    let scale = 1.0 / sum
+    for i in 0..radius + 1 { kernel[i] *= scale }
+    convolve(src, temp, w, h, &kernel, radius, false)
+    convolve(temp, dst, w, h, &kernel, radius, true)
+}
+
+// Range reduction and 2/2 rational approximation from FastLog2f.
+fn gamma(v: Vec) -> Vec {
+    let biased = v + 9.9710635769299145
+    let bits = host.view_as<Exponents, Vec>(&biased, host.addr_of(&biased), 1)[0]
+    let exponent = (bits -% 0x3f2aaaab) >> 23
+    let shifted = bits -% (exponent << 23)
+    let m = host.view_as<Vec, Exponents>(&shifted, host.addr_of(&shifted), 1)[0] - 1.0
+    // biased >= 9.97, so each non-negative exponent fits exactly
+    // in the mantissa of the interval [2^23,2^24) with unit spacing.
+    let encoded = exponent +% 0x4b000000
+    let e = host.view_as<Vec, Exponents>(&encoded, host.addr_of(&encoded), 1)[0] - 8388608.0
+    let p = (m * 0.74245873327820566 + 1.4287160470083755) * m - 0.000001850383340051831
+    let q = (m * 0.17409343003366853 + 1.0096718572241148) * m + 0.99032814277590719
+    (p / q + e) * (19.245013259874995 * 0.6931471805599453) - 23.16046239805755
+}
+
+fn adapt(l: Vec, blurred: Vec, bias: f32) -> Vec {
+    let floor = Vec.splat(bias)
+    let v = blurred.max(floor)
+    (l * (gamma(v) / v).max(Vec.splat(0.0001))).max(floor)
+}
+
+fn absorb(r: Vec, g: Vec, b: Vec) -> (Vec, Vec, Vec) {
+    let l = r * 0.29956550340058319 + (g * 0.63373087833825936 + (b * 0.077705617820981968 + 1.7557483643287353))
+    let m = r * 0.22158691104574774 + (g * 0.69391388044116142 + (b * 0.0987313588422 + 1.7557483643287353))
+    let s = r * 0.02 + (g * 0.02 + (b * 0.20480129041026129 + 12.226454707163354))
+    (l, m, s)
+}
+
+fn soften(v: Vec, limit: f32) -> Vec {
+    let p = v.max(Vec.splat(-limit)).min(Vec.splat(limit))
+    p + (v - p) * 0.724216145665
+}
+fn remove(v: Vec, limit: f32) -> Vec { v - v.max(Vec.splat(-limit)).min(Vec.splat(limit)) }
+fn amplify(v: Vec, limit: f32) -> Vec { v + v.max(Vec.splat(-limit)).min(Vec.splat(limit)) }
+
+// End of a plane with a non-multiple of four pixels.
+fn tail(p: &mut [f32], i: usize, count: usize, v: Vec) {
+    let lanes = v.to_array()
+    for k in 0..count { p[i + k] = lanes[k] }
+}
+
+// Each psycho-visual image contains ten planes. Planes 0..3 hold
+// middle frequencies, 3..6 low, 6..8 high, 8..10 ultra-high. Blue
+// contributes only to the middle and low bands.
+fn separate(p: &mut [f32], w: usize, h: usize, work: &mut [f32], temp: &mut [f32]) {
+    let n = w * h
+    for c in 0..3 {
+        blur(&p[c * n..(c + 1) * n], &mut p[(3 + c) * n..(4 + c) * n], w, h, 1.2, temp)
+    }
+    // Six contiguous planes are followed by four writable bands. Any
+    // unused lanes of the last load stay within this same allocation.
+    for i in (0..n).step_by(4) {
+        let (l0, m0, s0) = absorb(Vec.load(p, i) * 80.0, Vec.load(p, n + i) * 80.0, Vec.load(p, 2 * n + i) * 80.0)
+        let (lb, mb, sb) = absorb(Vec.load(p, 3 * n + i) * 80.0, Vec.load(p, 4 * n + i) * 80.0, Vec.load(p, 5 * n + i) * 80.0)
+        let l = adapt(l0, lb, 1.7557483643287353)
+        let m = adapt(m0, mb, 1.7557483643287353)
+        let blue = adapt(s0, sb, 12.226454707163354)
+        if i + 4 <= n {
+            (l - m).store(p, i)
+            (l + m).store(p, n + i)
+            blue.store(p, 2 * n + i)
+        } else {
+            tail(p, i, n - i, l - m)
+            tail(p, n + i, n - i, l + m)
+            tail(p, 2 * n + i, n - i, blue)
+        }
+    }
+    for c in 0..3 {
+        let o = c * n
+        blur(&p[o..o + n], &mut p[o + 3 * n..o + 4 * n], w, h, 7.15593339443, temp)
+        for i in (0..n).step_by(4) {
+            let v = Vec.load(p, o + i) - Vec.load(p, o + 3 * n + i)
+            if i + 4 <= n { v.store(p, o + i) } else { tail(p, o + i, n - i, v) }
+        }
+        blur(&p[o..o + n], work, w, h, 3.22489901262, temp)
+        for i in (0..n).step_by(4) {
+            let mid = Vec.load(work, i)
+            let high = Vec.load(p, o + i) - mid
+            let band = if c == 0 { remove(mid, 0.29) } else if c == 1 { amplify(mid, 0.1) } else { mid }
+            if i + 4 <= n {
+                if c < 2 { high.store(p, 6 * n + o + i) }
+                band.store(p, o + i)
+            } else {
+                if c < 2 { tail(p, 6 * n + o + i, n - i, high) }
+                tail(p, o + i, n - i, band)
+            }
+        }
+    }
+    for i in (0..n).step_by(4) {
+        let y = Vec.load(p, 4 * n + i)
+        let blue = (Vec.load(p, 5 * n + i) - y * 0.362267051518) * 49.87984651440
+        let red = Vec.load(p, 3 * n + i) * 33.832837186260
+        let green = y * 14.458268100570
+        let hy = Vec.load(p, 7 * n + i)
+        let hx = Vec.load(p, 6 * n + i) * ((Vec.splat(46.0) / (hy * hy + 46.0)) * 0.346979443743 + 0.653020556257)
+        if i + 4 <= n {
+            blue.store(p, 5 * n + i)
+            red.store(p, 3 * n + i)
+            green.store(p, 4 * n + i)
+            hx.store(p, 6 * n + i)
+        } else {
+            tail(p, 5 * n + i, n - i, blue)
+            tail(p, 3 * n + i, n - i, red)
+            tail(p, 4 * n + i, n - i, green)
+            tail(p, 6 * n + i, n - i, hx)
+        }
+    }
+    for c in 0..2 {
+        let o = (6 + c) * n
+        blur(&p[o..o + n], work, w, h, 1.56416327805, temp)
+        for i in (0..n).step_by(4) {
+            let v = Vec.load(work, i)
+            let hf = if c == 0 { v } else { soften(v, 28.4691806922) }
+            let d = Vec.load(p, o + i) - hf
+            let upper = if c == 0 { remove(d, 0.04) } else { soften(d, 5.19175294647) * 2.69313763794 }
+            let lower = if c == 0 { remove(hf, 1.5) } else { amplify(hf * 2.155, 0.132) }
+            if i + 4 <= n {
+                upper.store(p, o + 2 * n + i)
+                lower.store(p, o + i)
+            } else {
+                tail(p, o + 2 * n + i, n - i, upper)
+                tail(p, o + i, n - i, lower)
+            }
+        }
+    }
+}

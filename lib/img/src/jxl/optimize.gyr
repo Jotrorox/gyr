@@ -1,0 +1,192 @@
+// Butteraugli feedback for VarDCT. Adapted from FindBestQuantization
+// and TileDistMap in libjxl's enc_adaptive_quantization.cc.
+// Copyright (c) the JPEG XL Project Authors. See LICENSE.
+use img.common
+use img.common.Error
+use img.jxl.butteraugli
+use img.jxl.transform
+use img.jxl.writer
+use std.math.scalar
+use std.collections.vec
+
+pub struct Optimization {
+    pub initial_distance: f32,
+    pub distance: f32,
+    pub passes: u32,
+}
+
+// Combine the 8x8 field over each selected transform. Retain the raw
+// initial values to convert the resulting field back to encoder gains.
+fn initial_field(kinds: &[u8], raw: &[f32], pitch: usize, distance: f32, field: &mut [f32]) -> (f32, f32) {
+    let mix = (1.0 - (distance - 1.54138) * 0.56391).max(0.0).min(1.0)
+    var lo: f32 = 256.0
+    var hi: f32 = 1.0
+    for p, k in kinds {
+        if k == 27 { continue }
+        let (w, h) = transform.dims(k as usize)
+        var peak: f32 = 0.0
+        var sum: f32 = 0.0
+        for y in 0..h / 8 {
+            for x in 0..w / 8 {
+                let v = raw[p + y * pitch + x]
+                peak = peak.max(v)
+                sum += v
+            }
+        }
+        let count = w * h / 64
+        let q = if count < 4 { peak } else { mix * peak + (1.0 - mix) * sum / count as f32 }
+        for y in 0..h / 8 { for x in 0..w / 8 { field[p + y * pitch + x] = q } }
+        lo = lo.min(q)
+        hi = hi.max(q)
+    }
+    let spread = (250.0 * lo / hi).sqrt()
+    let asymmetry = spread.min(2.0)
+    ((lo / (asymmetry * spread)).max(1.0), (hi * spread / asymmetry).min(256.0))
+}
+
+fn refine(w: usize, h: usize, kinds: &[u8], raw: &[f32], initial: &[f32], gains: &mut [f32], map: &[f32], distance: f32, iteration: u32, lo: f32, hi: f32, step: f32) -> bool {
+    let pitch = (w + 7) / 8
+    var changed = false
+    for p, k in kinds {
+        if k == 27 { continue }
+        let (bw, bh) = transform.dims(k as usize)
+        // Include the EPF cross in the first correction so a peak
+        // straddling a boundary reaches both transforms. Subsequent
+        // corrections measure only the pixels owned by this transform.
+        let margin: usize = if iteration == 0 && distance >= 0.7 { 2 } else { 0 }
+        let x0 = ((p % pitch) * 8).max(margin) - margin
+        let y0 = ((p / pitch) * 8).max(margin) - margin
+        let x1 = ((p % pitch) * 8 + bw + margin).min(w)
+        let y1 = ((p / pitch) * 8 + bh + margin).min(h)
+        // The sixteenth norm emphasizes the largest local distortions.
+        // Partial blocks only contribute their visible pixels.
+        var sum: f64 = 0.0
+        var pixels: f64 = 0.0
+        for y in y0..y1 {
+            let edge = margin != 0 && (y == y0 || y + 1 == y1)
+            for x in x0..x1 {
+                var v = map[y * w + x] as f64
+                v *= v
+                v *= v
+                v *= v
+                // TileDistMap discounts the outer edge and corners.
+                let side = margin != 0 && (x == x0 || x + 1 == x1)
+                let weight: f64 = if side && edge { 0.7 } else if side || edge { 0.98 } else { 1.0 }
+                sum += v * v * weight
+                pixels += weight
+            }
+        }
+        let mean = sum / pixels
+        let ratio = 1.2 * mean.sqrt().sqrt().sqrt().sqrt() as f32 / distance
+        var old = if iteration == 0 { initial[p] } else { raw[p] * gains[p] }
+        if iteration == 1 { old = old.max(0.4 * old + 0.6 * initial[p]) }
+        var next = old
+        if ratio > 1.0 {
+            next *= ratio
+            if (next / step).round() == (old / step).round() { next = old + step }
+        } else if iteration < 2 {
+            next = if ratio == 0.0 { lo } else { old * scalar.pow(ratio, 0.2) }
+        }
+        next = next.max(lo).min(hi)
+        if next.round() != (if iteration == 0 { initial[p] } else { raw[p] * gains[p] }).round() { changed = true }
+        for y in 0..bh / 8 { for x in 0..bw / 8 {
+            let at = p + y * pitch + x
+            gains[at] = next / raw[at]
+        } }
+    }
+    changed
+}
+
+// Quantizer::SetQuantField chooses the median minus the median
+// absolute deviation so that a broad field retains fine resolution.
+fn refined_scale(raw: &[f32], gains: &[f32], distance: f32) -> u32 {
+    var data: [f32; >..] = []
+    for p, q in raw { data.push(q * gains[p]) }
+    vec.sort(&mut data, fn(a: f32, b: f32) -> bool { a < b })
+    let mid = data[data.len() / 2]
+    for i in 0..data.len() { data[i] = (data[i] - mid).abs() }
+    vec.sort(&mut data, fn(a: f32, b: f32) -> bool { a < b })
+    let estimate = (mid - data[data.len() / 2]) * writer.default_scale(distance) as f32 / 5.0
+    let target = (0.3 * scalar.pow(distance / 0.3, 0.83)).min(distance).max(0.5 * distance)
+    let dc = 1.09592405 / target
+    let limit = (dc * 4096.0 * 1.6).min(32768.0)
+    estimate.min(limit).max(dc + 1.0) as u32
+}
+
+// iterations is the number of refinements after the initial search.
+// The reference defaults to two and uses four for its slowest tier.
+// Select the smallest candidate meeting the target. When none does,
+// preserve the closest measured result, including the first attempt.
+pub fn encode_perceptual(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], distance: f32, iterations: u32) -> Result<Optimization, Error> {
+    common.check_rgba(width, height, rgba)?
+    if !(distance >= 0.1 && distance <= 15.0) || iterations > 4 { return Err(Error.BadHeader) }
+    let w = width as usize
+    let h = height as usize
+    let pitch = (w + 7) / 8
+    let n = pitch * ((h + 7) / 8)
+    var gains: [f32; >..] = []
+    var initial: [f32; >..] = []
+    var raw: [f32; >..] = []
+    var kinds: [u8; >..] = []
+    for _ in 0..n { gains.push(1.0); initial.push(0.0) }
+    var trial: [u8; >..<] = []
+    var best: [u8; >..<] = []
+    var map: [f32; >..<] = []
+    let reuse = iterations > 0 && w >= 8 && h >= 8
+    var source = writer.prepared()
+    var cache: [f32; >..] = []
+    var sharpness: [u8; >..] = []
+    var frame = writer.candidate()
+    writer.prepare_frame(width, height, rgba, distance, &gains, "", &mut kinds, &mut raw, true, &mut source, &mut frame)?
+    let (lo, hi) = initial_field(&kinds, &raw, pitch, distance, &mut initial)
+    var result = Optimization { initial_distance: 0.0, distance: 0.0, passes: 0 }
+    for i in 0..iterations + 1 {
+        if i != 0 {
+            trial.clear()
+            frame.requested = refined_scale(&raw, &gains, distance)
+            writer.prepare_frame(width, height, rgba, distance, &gains, "", &mut kinds, &mut raw, false, &mut source, &mut frame)?
+        }
+        map.clear()
+        var samples: [f32; >..] = []
+        roundtrip(&frame, &kinds, width, height, distance, rgba, &mut sharpness, true, &mut samples)?
+        let score = if reuse { butteraugli.compare_rgb_cached(w, h, rgba, &samples, 3, &mut map, &mut cache)? } else { butteraugli.compare_rgb(w, h, rgba, &samples, 3, &mut map)? }
+        // Only a candidate eligible to replace the current best needs
+        // entropy coding. Equal scores are resolved by the true size.
+        if i == 0 || score <= result.distance || score <= distance {
+            writer.emit_frame(&frame, width, height, rgba, &mut trial, distance, &kinds, &sharpness)?
+        }
+        result.passes += 1
+        if i == 0 { result.initial_distance = score }
+        let smaller = trial.len() < best.len()
+        let better = if result.distance > distance {
+            score < result.distance || (score == result.distance && smaller)
+        } else { score <= distance && (smaller || (trial.len() == best.len() && score < result.distance)) }
+        if i == 0 || better {
+            best.clear()
+            if !best.try_reserve(trial.len()) { return Err(Error.Limit) }
+            best.extend(&trial)
+            result.distance = score
+        }
+        if i == iterations || w < 8 || h < 8 || !refine(w, h, &kinds, &raw, &initial, &mut gains, &map, distance, i, lo, hi, frame.global as f32 / writer.default_scale(distance) as f32) { break }
+    }
+    if !out.try_reserve(best.len()) { return Err(Error.Limit) }
+    out.extend(&best)
+    Ok(result)
+}
+
+// Single quantization pass with local filter choices. The perceptual
+// search also regularizes these choices across adjacent blocks.
+pub fn encode_lossy(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], distance: f32) -> Result<(), Error> {
+    var kinds: [u8; >..] = []
+    var raw: [f32; >..] = []
+    var sharpness: [u8; >..] = []
+    var source = writer.prepared()
+    var frame = writer.candidate()
+    let empty: [f32; 1] = [1.0]
+    writer.prepare_frame(width, height, rgba, distance, &empty[0..0], "", &mut kinds, &mut raw, false, &mut source, &mut frame)?
+    if distance >= 0.7 {
+        var unused: [f32; >..] = []
+        roundtrip(&frame, &kinds, width, height, distance, rgba, &mut sharpness, false, &mut unused)?
+    }
+    writer.emit_frame(&frame, width, height, rgba, out, distance, &kinds, &sharpness)
+}

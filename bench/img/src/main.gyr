@@ -14,6 +14,7 @@ fn main() -> u8 {
     var cmd: [u8; 16] = [0; 16]
     let _ = env.arg(1, &mut cmd)
     let mode = cmd[0]
+    if mode == b'j' { return jxl_bench(cmd[1]) }
     let large = mode == b'0' || mode == b'6'
     let side: u32 = if large { 4096 } else { 1024 }
     let n = (side as usize) * (side as usize)

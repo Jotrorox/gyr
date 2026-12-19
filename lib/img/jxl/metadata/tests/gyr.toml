@@ -1,0 +1,8 @@
+[project]
+name = "jxl_metadata_tests"
+
+[target]
+host = "native"
+
+[deps]
+img = { path = "../../.." }

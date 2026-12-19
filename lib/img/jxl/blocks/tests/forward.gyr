@@ -1,0 +1,82 @@
+use img.jxl.transform
+
+#[test]
+fn jxl_forward_inverse_all_strategies() {
+    var src: [f32; >..] = []
+    var coeff: [f32; >..] = []
+    var out: [f32; >..] = []
+    var dc: [f32; 1024] = undefined
+    var seed: u32 = 1
+    for _ in 0..65536 {
+        seed = seed *% 1664525 +% 1013904223
+        src.push((seed >> 8) as f32 / 16777216.0 - 0.5)
+        coeff.push(0.0)
+        out.push(0.0)
+    }
+    for kind in 0..27 {
+        let (w, h) = transform.dims(kind)
+        transform.forward(kind, &src, &mut coeff, &mut dc)
+        transform.inverse(kind, &mut coeff, &dc, w / 8, &mut out, w)
+        for i in 0..w * h { assert((src[i] - out[i]).abs() < 0.00005) }
+    }
+}
+
+// Search uses only the AC quantization error. Confirm that bypassing the
+// zero LF transform gives the full inverse with zero DC, also when the
+// caller supplies padded rows, as a group decoder does at tile borders.
+#[test]
+fn jxl_ac_error_with_padded_stride() {
+    var src: [f32; >..] = []
+    var coeff: [f32; >..] = []
+    var ref: [f32; >..] = []
+    var padded: [f32; >..] = []
+    let dc: [f32; 1024] = [0.0; 1024]
+    for i in 0..65536 {
+        src.push(((i * 97) % 113) as f32 * 0.0078125)
+        coeff.push(0.0)
+        ref.push(0.0)
+    }
+    for _ in 0..256 * 259 { padded.push(123.0) }
+    for kind in 0..27 {
+        let (w, h) = transform.dims(kind)
+        transform.forward_ac(kind, &src, &mut coeff)
+        transform.inverse(kind, &mut coeff, &dc, w / 8, &mut ref, w)
+        transform.forward_ac(kind, &src, &mut coeff)
+        let dim = w.max(h)
+        for y in 0..w.min(h) / 8 {
+            for x in 0..dim / 8 { coeff[y * dim + x] = 0.0 }
+        }
+        let pitch = w + 3
+        for i in 0..pitch * h { padded[i] = 123.0 }
+        transform.inverse_ac(kind, &mut coeff, &mut padded, pitch)
+        for y in 0..h {
+            for x in 0..w { assert(padded[y * pitch + x] == ref[y * w + x]) }
+            for x in w..pitch { assert(padded[y * pitch + x] == 123.0) }
+        }
+    }
+}
+
+// The decoder supplies a full image stride for its DC grid and an
+// independent stride for output. Exercise both rectangular orientations
+// and the transposed 2x2 grid with distinct values and poisoned padding.
+#[test]
+fn jxl_inverse_strided_dc() {
+    var src: [f32; 256] = undefined
+    var coeff: [f32; 256] = undefined
+    var dc: [f32; 4] = undefined
+    for kind in [0 as usize, 1, 2, 3, 4, 6, 7] {
+        let (w, h) = transform.dims(kind)
+        for i in 0..w * h { src[i] = ((3 * (i / w) + 7 * (i % w)) % 113) as f32 * 0.0078125 }
+        transform.forward(kind, &src, &mut coeff, &mut dc)
+        var grid: [f32; 10] = [123.0; 10]
+        for y in 0..h / 8 {
+            for x in 0..w / 8 { grid[5 * y + x] = dc[y * (w / 8) + x] }
+        }
+        var padded: [f32; 304] = [123.0; 304]
+        transform.inverse(kind, &mut coeff, &grid, 5, &mut padded, 19)
+        for y in 0..h {
+            for x in 0..w { assert((padded[y * 19 + x] - src[y * w + x]).abs() < 0.00005) }
+            for x in w..19 { assert(padded[y * 19 + x] == 123.0) }
+        }
+    }
+}

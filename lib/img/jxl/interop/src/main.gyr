@@ -1,0 +1,177 @@
+// Compare every displayed frame with djxl's float output, avoiding the
+// dithering and colour conversions introduced by an intermediate PNG.
+use img
+use img.jxl
+use img.jxl.bits
+use img.jxl.header
+use os.env
+use os.file
+use os.mmap
+use std.bytes
+use std.fmt
+use std.str
+use hal.host
+
+fn metadata(data: &[u8]) -> header.Metadata {
+    var parts: [u8; >..] = []
+    let s = header.unbox(data, &mut parts, false).unwrap()
+    if s.start == 0 && s.end == 0 {
+        var r = bits.reader(&parts)
+        return header.parse(&mut r).unwrap()
+    }
+    var r = bits.reader(&data[s.start..s.end])
+    header.parse(&mut r).unwrap()
+}
+
+// djxl writes NumPy v1 arrays with axes frame, row, column, channel.
+// Validate the shape and payload independently of their aggregate length.
+fn payload(data: &[u8], frames: usize, image: img.Image, channels: usize) -> usize {
+    if data.len() < 10 || data[0] != 147 || !str.starts_with(&data[1..10], "NUMPY") || data[6] != 1 { return 0 }
+    let off = 10 + bytes.get_u16le(data, 8) as usize
+    if off > data.len() || data.len() - off != frames * image.width as usize * image.height as usize * channels * 4 { return 0 }
+    let h = &data[10..off]
+    var shape: [u8; 128] = undefined
+    let n = fmt.write(&mut shape, "'shape': ({}, {}, {}, {})", frames, image.height, image.width, channels).unwrap()
+    if !str.contains(h, "'descr': '<f4'") || !str.contains(h, "'fortran_order': False") || !str.contains(h, &shape[0..n]) { return 0 }
+    off
+}
+
+// The .npy header can end at an unaligned offset.
+fn sample(data: &[u8], i: usize) -> f32 {
+    let v = bytes.get_u32le(data, i * 4)
+    host.view_as<f32, u32>(&v, host.addr_of(&v), 1)[0]
+}
+
+fn byte(v: f32) -> u8 {
+    if !(v > 0.0) { return 0 }
+    if v >= 1.0 { return 255 }
+    (v * 255.0 + 0.5) as u8
+}
+
+fn compare(data: &[u8], m: &header.Metadata, reference: &[u8]) -> u8 {
+    var rgba: [u8; >..] = []
+    var timing: [jxl.Timing; >..] = []
+    let anim = match jxl.decode_animation(data, &mut rgba, &mut timing) {
+        Ok(v) => v,
+        Err(e) => {
+            fmt.println("decode failed with {}", img.describe(e))
+            return 1
+        }
+    }
+    let size = anim.image.width as usize * anim.image.height as usize * 4
+    if timing.len() == 0 || rgba.len() != size * timing.len() {
+        fmt.println("invalid frame buffer length")
+        return 1
+    }
+    var upright = anim.image
+    for i in 0..timing.len() {
+        upright = img.orient(anim.image, &mut rgba[i * size..(i + 1) * size])
+    }
+    let colors: usize = if upright.channels <= 2 { 1 } else { 3 }
+    let channels = colors + m.extra as usize
+    let off = payload(reference, timing.len(), upright, channels)
+    if off == 0 {
+        fmt.println("expected djxl float32 shape ({}, {}, {}, {})", timing.len(), upright.height, upright.width, channels)
+        return 1
+    }
+    let raw = &reference[off..reference.len()]
+    var black = channels
+    for j in 0..m.extra as usize {
+        if m.channels[j].kind == 4 { black = colors + j }
+    }
+    var peak: u8 = 0
+    var changed: usize = 0
+    var large: usize = 0
+    var squared: u64 = 0
+    var failed = false
+    for i in 0..rgba.len() / 4 {
+        let p = i * channels
+        let a: f32 = if m.alpha_depth == 0 { 1.0 } else { sample(raw, p + colors + m.alpha) }
+        var scale: f32 = if m.associated && a > 0.0 { 1.0 / a } else { 1.0 }
+        if black < channels { scale *= sample(raw, p + black) }
+        for c in 0..4 {
+            let expected = byte(if c == 3 { a } else { sample(raw, p + c.min(colors - 1)) * scale })
+            let actual = rgba[4 * i + c]
+            let d = actual.max(expected) - actual.min(expected)
+            if d == 0 { continue }
+            peak = peak.max(d)
+            changed += 1
+            squared += d as u64 * d as u64
+            if d > 1 {
+                large += 1
+                // Dividing by an almost zero alpha amplifies rounding.
+                if !failed && (d > 2 || !m.associated || c == 3 || byte(a) != 0) {
+                    fmt.println("frame {} pixel {} channel {} expected {} got {}", 4 * i / size, i % (size / 4), c, expected, actual)
+                    failed = true
+                }
+            }
+        }
+    }
+    fmt.println("{} {} {} {} {} {}", timing.len(), rgba.len(), changed, large, peak, squared)
+    // RMS <= 0.1 in RGBA8 units, using the squared error to avoid rounding.
+    if squared * 100 > rgba.len() as u64 {
+        fmt.println("RMS error exceeds 0.1")
+        return 1
+    }
+    if failed { 1 } else { 0 }
+}
+
+// Open the high-precision files through djxl and compare its output
+// directly to the inputs. RGBA8 comparisons cannot detect lost low bits.
+fn verify_precision(data: &[u8], m: &header.Metadata, reference: &[u8]) -> u8 {
+    let off = payload(reference, 1, m.image, 4)
+    if off == 0 { return 1 }
+    let raw = &reference[off..reference.len()]
+    var samples: [f32; >..] = []
+    var frames: [jxl.FrameInfo; >..] = []
+    let _ = jxl.decode_float(data, &mut samples, &mut frames).unwrap()
+    if samples.len() != 4 * 257 * 7 || frames.len() != 1 { return 1 }
+    for i in 0..samples.len() {
+        let v = sample(raw, i)
+        if m.depth == 16 {
+            let word = ((i * 3791) as u16) as f32
+            if (v * 65535.0).round() != word || (samples[i] * 65535.0).round() != word { return 1 }
+        } else {
+            let x = if i % 4 == 3 { (i % 251) as f32 / 250.0 } else { ((i * 197) % 997) as f32 / 511.0 - 0.5 }
+            if v != x || samples[i] != x { return 1 }
+        }
+    }
+    fmt.println("{} exact samples in both decoders", samples.len())
+    0
+}
+
+fn main() -> u8 {
+    var path: [u8; 4096] = undefined
+    let n = env.arg(1, &mut path).unwrap()
+    var data: [u8; >..] = []
+    if str.eq(&path[0..n], "--transcode") {
+        let src = env.arg(2, &mut path).unwrap()
+        file.read_to(&path[0..src], &mut data).unwrap()
+        var encoded: [u8; >..] = []
+        img.transcode_jpeg_to_jxl(&data, &mut encoded).unwrap()
+        var jpeg: [u8; >..] = []
+        jxl.reconstruct_jpeg(&encoded, &mut jpeg).unwrap()
+        if !str.eq(&data, &jpeg) { return 1 }
+        let dest = env.arg(3, &mut path).unwrap()
+        file.write_all(&path[0..dest], &encoded).unwrap()
+        fmt.println("{} JPEG bytes, {} JPEG XL bytes", data.len(), encoded.len())
+        return 0
+    }
+    file.read_to(&path[0..n], &mut data).unwrap()
+    let m = metadata(&data)
+    if env.count() == 2 {
+        // Request sRGB for XYB only. Other streams retain their encoding.
+        if !m.xyb { fmt.println("native") } else if m.image.channels <= 2 { fmt.println("Gra_D65_Rel_SRG") } else { fmt.println("RGB_D65_SRG_Rel_SRG") }
+        return 0
+    }
+    var option: [u8; 32] = undefined
+    let len = if env.count() == 4 { env.arg(3, &mut option).unwrap() } else { 0 as usize }
+    let precise = str.eq(&option[0..len], "--verify-precision")
+    let rn = env.arg(2, &mut path).unwrap()
+    let f = file.open(&path[0..rn]).unwrap()
+    let map = mmap.map(&f).unwrap()
+    file.close(f).unwrap()
+    let status = if precise { verify_precision(&data, &m, mmap.bytes(&map)) } else { compare(&data, &m, mmap.bytes(&map)) }
+    mmap.unmap(map).unwrap()
+    status
+}

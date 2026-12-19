@@ -1,0 +1,80 @@
+// AC chroma from luma. Adapted from FindBestMultiplier and ComputeTile
+// in libjxl's enc_chroma_from_luma.cc. Copyright (c) the JPEG XL Project
+// Authors. See ../LICENSE.
+use img.jxl.transform
+
+// Minimize the robust residual penalty with the reference's regularized
+// Newton iteration. For v = ax+b the derivative is proportional to
+// a*(v+sign(v)). In the central difference the v terms cancel, leaving
+// 2*eps*a plus a sign change only where the interval crosses zero.
+fn multiplier(slope: &[f32], color: &[f32]) -> i8 {
+    var x: f32 = 0.0
+    let zero = Cone.splat(0.0)
+    let one = Cone.splat(1.0)
+    let norm = 0.000000002 * slope.len() as f32
+    for _ in 0..20 {
+        var grad = zero
+        var diff = zero
+        for i in (0..slope.len()).step_by(4) {
+            let a = Cone.load(slope, i)
+            let v = a * x - Cone.load(color, i)
+            let ab = v.max(zero - v)
+            let span = a * 100.0
+            let pos = (v + span < zero).select(zero - one, one)
+            let neg = (v - span < zero).select(zero - one, one)
+            let weight = (ab < 100.0).select(a * 0.66666667, zero)
+            grad += weight * (v + (v < zero).select(zero - one, one))
+            diff += weight * (span * 2.0 + pos - neg)
+        }
+        let step = (grad.reduce_add() + norm * x) / (diff.reduce_add() * 0.005 + norm + 0.85)
+        x -= step.min(20.0).max(-20.0)
+        if step.abs() < 0.003 { break }
+    }
+    let mag = (x.abs() - 2.6).max(0.0).round()
+    (if x < 0.0 { -mag } else { mag }).max(-128.0).min(127.0) as i8
+}
+
+// Each 64x64 region has two signed corrections in 1/84 units. B-Y
+// is already centered at the default correlation. Exclude LF terms,
+// which have an independent, frame-wide predictor.
+fn chroma_tile(cache: &mut BlockCache, t: &Tile, q: &Quant, kinds: &[u8], field: &[i32], pitch: usize, x0: usize, y0: usize, w: usize, h: usize) -> (i8, i8) {
+    var ax: [f32; 4096] = undefined
+    var ab: [f32; 4096] = undefined
+    var color_x: [f32; 4096] = undefined
+    var color_b: [f32; 4096] = undefined
+    var count: usize = 0
+    for y in y0..y0 + h {
+        for x in x0..x0 + w {
+            let p = y * pitch + x
+            let kind = kinds[p] as usize
+            if kind == 27 { continue }
+            let (dx, dy) = transform.dims(kind)
+            if x + dx / 8 > x0 + w || y + dy / 8 > y0 + h { continue }
+            let n = dx * dy
+            let base = prepare_strategy(cache, q, kind)
+            for c in 0..3 {
+                let out = &mut cache.coeff[c * n..c * n + n]
+                if n == 64 {
+                    let i = ((y - t.y) * t.w + x - t.x) * 192 + c * 64
+                    transform.forward_ac(kind, &t.planes[i..i + 64], out)
+                } else {
+                    block_plane(t, x, y, c, dx, dy, &mut cache.input)
+                    transform.forward_ac(kind, &cache.input, out)
+                }
+                for k in 0..n / 64 { out[cache.order[base + k]] = 0.0 }
+            }
+            let gain = 128.0 * shared_quant(field, pitch, p, dx / 8, dy / 8, cache.distance)
+            for i in (0..n).step_by(4) {
+                let yv = Cone.load(&cache.coeff, n + i) * (1.0 / 84.0)
+                let wx = Cone.load(&cache.scales, 3 * base + i) * (gain / 1.25)
+                let wb = Cone.load(&cache.scales, 3 * base + 2 * n + i) * gain
+                (yv * wx).store(&mut ax, count + i)
+                (yv * wb).store(&mut ab, count + i)
+                (Cone.load(&cache.coeff, i) * wx).store(&mut color_x, count + i)
+                (Cone.load(&cache.coeff, 2 * n + i) * wb).store(&mut color_b, count + i)
+            }
+            count += n
+        }
+    }
+    (multiplier(&ax[0..count], &color_x[0..count]), multiplier(&ab[0..count], &color_b[0..count]))
+}

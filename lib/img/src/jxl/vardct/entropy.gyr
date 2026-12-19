@@ -1,0 +1,210 @@
+// VarDCT histogram selection, scan orders and coefficient decoding,
+// adapted from libjxl's ac_context, ac_strategy, coeff_order, dec_group,
+// quantizer and entropy_coder. See ../LICENSE.
+// Copyright (c) the JPEG XL Project Authors. All rights reserved.
+use img.common.Error
+use img.jxl.bits.{Reader, read, field, flag, unpack}
+use img.jxl.entropy
+
+const DEFAULT_MAP: [u8; 39] = [
+    0, 1, 2, 2, 3, 3, 4, 5, 6, 6, 6, 6, 6,
+    7, 8, 9, 9, 10, 11, 12, 13, 14, 14, 14, 14, 14,
+    7, 8, 9, 9, 10, 11, 12, 13, 14, 14, 14, 14, 14,
+]
+
+pub struct State {
+    pub global_scale: u32,
+    pub quant_dc: u32,
+    thresholds: [i32; 45],
+    counts: [usize; 3],
+    dc_count: usize,
+    qf: [u32; 15],
+    qf_count: usize,
+    contexts: [u8; 2496],
+    clusters: usize,
+    sets: usize,
+    offset: usize,
+    code: entropy.Decoder,
+    indices: [usize; 39],
+    order: [usize; >..<],
+}
+
+pub fn new() -> State {
+    State {
+        global_scale: 1, quant_dc: 1, thresholds: [0; 45], counts: [0; 3],
+        dc_count: 1, qf: [0; 15], qf_count: 0, contexts: [0; 2496],
+        clusters: 15, sets: 1, offset: 0,
+        code: entropy.Decoder { map: [], table: [], history: [], fixed: entropy.INIT },
+        indices: [0; 39], order: [],
+    }
+}
+
+pub fn lf(s: &mut State, r: &mut Reader) -> Result<(), Error> {
+    s.global_scale = field(r, 1, 11, 2049, 11, 4097, 12, 8193, 16)
+    s.quant_dc = field(r, 16, 0, 1, 5, 1, 8, 1, 16)
+    if flag(r) {
+        for i in 0..39 { s.contexts[i] = DEFAULT_MAP[i] }
+        return Ok(())
+    }
+    for c in 0..3 {
+        let n = read(r, 4) as usize
+        s.counts[c] = n
+        s.dc_count *= n + 1
+        for i in 0..n {
+            let v: u32 = match read(r, 2) {
+                0 => read(r, 4),
+                1 => 16 + read(r, 8),
+                2 => 272 + read(r, 16),
+                _ => 65808 +% read(r, 32),
+            }
+            s.thresholds[c * 15 + i] = unpack(v)
+        }
+    }
+    s.qf_count = read(r, 4) as usize
+    for i in 0..s.qf_count { s.qf[i] = field(r, 1, 2, 5, 3, 13, 5, 45, 8) }
+    let stride = s.dc_count * (s.qf_count + 1)
+    if stride > 64 { return Err(Error.Corrupt) }
+    s.clusters = entropy.clusters(r, &mut s.code, 39 * stride)?
+    if s.clusters > 16 { return Err(Error.Corrupt) }
+    for i in 0..39 * stride { s.contexts[i] = s.code.map[i] }
+    Ok(())
+}
+
+fn bucket(s: &State, c: usize, v: i32) -> usize {
+    var count: usize = 0
+    for i in 0..s.counts[c] {
+        if v > s.thresholds[15 * c + i] { count += 1 }
+    }
+    count
+}
+
+// The modular LF planes are Y, X, B. The threshold lists are X, Y, B,
+// with Y varying fastest in the combined context.
+pub fn dc_context(s: &State, y: i32, x: i32, b: i32) -> usize {
+    if s.dc_count == 1 { return 0 }
+    let xb = bucket(s, 0, x) * (s.counts[2] + 1) + bucket(s, 2, b)
+    xb * (s.counts[1] + 1) + bucket(s, 1, y)
+}
+
+pub const STRATEGY: [u8; 27] = [
+    0, 1, 1, 1, 2, 3, 4, 4, 5, 5, 6, 6, 1, 1, 1, 1, 1, 1,
+    7, 8, 8, 9, 10, 10, 11, 12, 12,
+]
+const W: [usize; 13] = [1, 1, 2, 4, 2, 4, 4, 8, 8, 16, 16, 32, 32]
+const H: [usize; 13] = [1, 1, 2, 4, 1, 1, 2, 8, 4, 16, 8, 32, 16]
+
+// Generalized zigzag. Coefficients always use the longer side as the
+// stride. Thin rectangles keep only every w/h-th row of a square scan.
+// The first w*h positions are reserved for the low-frequency image.
+fn natural(s: &mut State, ord: usize) -> usize {
+    let w = W[ord]
+    let h = H[ord]
+    let dim = 8 * w
+    let ratio = w / h
+    let base = s.order.len()
+    for y in 0..h {
+        for x in 0..w { s.order.push(y * dim + x) }
+    }
+    for d in 0..(2 * dim - 1) {
+        let lo = if d < dim { 0 } else { d + 1 - dim }
+        let hi = d.min(dim - 1)
+        for t in lo..hi + 1 {
+            let x = if (d & 1) == 0 { t } else { d - t }
+            let y = d - x
+            if y % ratio == 0 && (x >= w || y / ratio >= h) {
+                s.order.push(y / ratio * dim + x)
+            }
+        }
+    }
+    base
+}
+
+// A transmitted order permutes the AC positions of the natural order.
+// Untouched orders are created lazily and shared across all three planes.
+fn custom_orders(s: &mut State, r: &mut Reader, mask: u32) -> Result<(), Error> {
+    entropy.histograms(r, &mut s.code, 8)?
+    entropy.start(r, &mut s.code, 0)?
+    for ord in 0..13 {
+        if (mask & (1 << ord as u32)) == 0 { continue }
+        let base = natural(s, ord)
+        let skip = W[ord] * H[ord]
+        for c in 0..3 {
+            let start = s.order.len()
+            entropy.permutation(r, &mut s.code, 64 * skip, skip, &mut s.order)?
+            for i in start..s.order.len() {
+                s.order[i] = s.order[base + s.order[i]]
+            }
+            s.indices[3 * ord + c] = start + 1
+        }
+    }
+    entropy.finish(r, &s.code)
+}
+
+fn selector(n: usize) -> u32 { 32 - ((n - 1) as u32).leading_zeros() as u32 }
+
+pub fn hf_sets(s: &mut State, r: &mut Reader, groups: usize) -> Result<(), Error> {
+    if groups == 0 || groups > 65536 { return Err(Error.Corrupt) }
+    s.sets = 1 + read(r, selector(groups)) as usize
+    if r.failed { return Err(Error.Truncated) }
+    Ok(())
+}
+
+// The number of histogram sets is frame-wide. Each pass has its own
+// scan orders and histograms, shared by that pass's groups.
+pub fn pass(s: &mut State, r: &mut Reader) -> Result<(), Error> {
+    s.order.clear()
+    s.indices = [0; 39]
+    let mask = field(r, 95, 0, 19, 0, 0, 0, 0, 13)
+    if mask != 0 { custom_orders(s, r, mask)? }
+    entropy.histograms(r, &mut s.code, s.sets * 495 * s.clusters)
+}
+
+pub fn start(s: &mut State, r: &mut Reader) -> Result<(), Error> {
+    let index = read(r, selector(s.sets)) as usize
+    if index >= s.sets { return Err(Error.Corrupt) }
+    s.offset = index * s.clusters * 495
+    entropy.start(r, &mut s.code, 0)
+}
+
+pub use img.jxl.entropy.density_context
+
+// Decode one plane of a transform. Return the number of nonzero AC
+// coefficients per covered 8x8 block, rounded up for the next predictor,
+// and the exact nonzero count. Sparse output packs the scan position
+// above the unsigned HybridUint value in each pair.
+pub fn block(s: &mut State, r: &mut Reader, kind: usize, channel: usize, qf: u32, dc: usize, predicted: usize, out: &mut [i32], pairs: &mut [u64], sparse: bool) -> Result<(usize, usize), Error> {
+    if kind >= 27 || channel > 2 || dc >= s.dc_count { return Err(Error.Corrupt) }
+    let ord = STRATEGY[kind] as usize
+    let covered = W[ord] * H[ord]
+    let size = covered * 64
+    if (!sparse && out.len() < size) || (sparse && pairs.len() < size) { return Err(Error.Limit) }
+    // Single-pass dequantization reads just the nonzero positions.
+    // Progressive accumulation and JPEG reconstruction read a dense block.
+    if !sparse { for i in 0..size { out[i] = 0 } }
+    var q: usize = 0
+    for i in 0..s.qf_count {
+        if qf > s.qf[i] { q += 1 }
+    }
+    let c = if channel < 2 { channel ^ 1 } else { 2 }
+    let idx = (13 * c + ord) * (s.qf_count + 1) + q
+    let ctx = s.contexts[idx * s.dc_count + dc] as usize
+    let pred = if predicted < 8 { predicted } else { 4 + predicted.min(64) / 2 }
+    let left = entropy.read(r, &mut s.code, s.offset + pred * s.clusters + ctx)? as usize
+    if left > size - covered { return Err(Error.Corrupt) }
+    if left == 0 { return Ok((0, 0)) }
+    let nonzero = left
+    // Transform dimensions are powers of two. Normalize the
+    // frequency and nonzero count with one shift for the whole block.
+    let shift = covered.trailing_zeros() as u32
+    let count = (left + covered - 1) >> shift
+    if s.indices[3 * ord + channel] == 0 {
+        let first = natural(s, ord) + 1
+        for j in 0..3 { s.indices[3 * ord + j] = first }
+    }
+    let base = s.indices[3 * ord + channel] - 1
+    let offset = s.offset + 37 * s.clusters + 458 * ctx
+    entropy.coefficients(r, &mut s.code, offset, &s.order[base..base + size], covered, shift, left, out, pairs, sparse)?
+    Ok((count, nonzero))
+}
+
+pub fn finish(s: &State, r: &Reader) -> Result<(), Error> { entropy.finish(r, &s.code) }

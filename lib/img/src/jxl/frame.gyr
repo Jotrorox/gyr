@@ -1,0 +1,263 @@
+// Frame headers and table of contents, following libjxl's frame_header,
+// loop_filter, toc and coeff_order. The LF global, LF groups, HF global,
+// and HF groups share a reader only in the single-section representation.
+use img.common.{Error, check_dims}
+use img.jxl.header
+use img.jxl.header.{Metadata, Span}
+use img.jxl.bits.{Reader, read, flag, field, uint64, skip, name, unpack, half}
+use img.jxl.entropy
+
+struct Frame {
+    modular: bool,
+    flags: u64,
+    ycbcr: bool,
+    max_sx: u32,
+    max_sy: u32,
+    sx: [u32; 3],
+    sy: [u32; 3],
+    sub: bool,
+    up: u32,
+    extra_shift: [u32; 16],
+    weight: [usize; 17],
+    target_w: u32,
+    target_h: u32,
+    dim: u32,
+    passes: usize,
+    minimum: [usize; 11],
+    shift: [u32; 11],
+    xqm: u32,
+    bqm: u32,
+    gab: bool,
+    epf: u32,
+    sigma: f32,
+    gab_edge: [f32; 3],
+    gab_corner: [f32; 3],
+    sharp: [f32; 8],
+    scales: [f32; 3],
+    quant_mul: f32,
+    pass_scale: [f32; 3],
+    border: f32,
+    last: bool,
+    duration: u32,
+    timecode: u32,
+    composite: bool,
+    native: bool,
+    name_at: usize,
+    before: bool,
+    reference_only: bool,
+    dc_level: u32,
+    visible_index: usize,
+    invisible_index: usize,
+    clamp: [bool; 17],
+    save: usize,
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    blend: [u32; 17],
+    source: [usize; 17],
+}
+
+fn align(r: &mut Reader) -> Result<(), Error> {
+    let n = ((8 - (r.pos & 7)) & 7) as u32
+    if read(r, n) != 0 { return Err(Error.Corrupt) }
+    if r.failed { return Err(Error.Truncated) }
+    Ok(())
+}
+
+fn passes(r: &mut Reader, f: &mut Frame) -> Result<(), Error> {
+    f.passes = field(r, 1, 0, 2, 0, 3, 0, 4, 3) as usize
+    if f.passes == 1 { return Ok(()) }
+    let n = field(r, 0, 0, 1, 0, 2, 0, 3, 1) as usize
+    if n >= f.passes { return Err(Error.Corrupt) }
+    for i in 0..f.passes - 1 { f.shift[i] = read(r, 2) }
+    var shifts: [usize; 4] = [0; 4]
+    for i in 0..n {
+        shifts[i] = read(r, 2) as usize
+        if i > 0 && shifts[i] >= shifts[i - 1] { return Err(Error.Corrupt) }
+    }
+    var start: usize = 0
+    var prev: usize = 3
+    for i in 0..n {
+        let p = field(r, 0, 0, 1, 0, 2, 0, 0, 3) as usize
+        if p >= f.passes || p < start { return Err(Error.Corrupt) }
+        for j in start..p { f.minimum[j] = prev }
+        start = p
+        prev = shifts[i]
+        f.minimum[p] = prev
+        start += 1
+    }
+    for j in start..f.passes { f.minimum[j] = prev }
+    f.minimum[f.passes - 1] = 0
+    Ok(())
+}
+
+fn crop_field(r: &mut Reader) -> u32 { field(r, 0, 8, 256, 11, 2304, 14, 18688, 30) }
+
+fn frame_header(r: &mut Reader, m: &Metadata, w: u32, h: u32, preview: bool) -> Result<Frame, Error> {
+    var f = Frame { modular: false, flags: 0, ycbcr: false, max_sx: 0, max_sy: 0, sx: [0; 3], sy: [0; 3], sub: false, up: 1, extra_shift: [0; 16], weight: [0; 17], target_w: 0, target_h: 0, dim: 256, passes: 1, minimum: [0; 11], shift: [0; 11], xqm: 3, bqm: 2, gab: true, epf: 2, sigma: 1.0,
+        gab_edge: [0.115169525; 3], gab_corner: [0.061248592; 3],
+        sharp: [0.0, 0.14285714, 0.28571429, 0.42857143, 0.57142857, 0.71428571, 0.85714286, 1.0],
+        scales: [40.0, 5.0, 3.5], quant_mul: 0.46, pass_scale: [0.9, 1.0, 6.5],
+        border: 0.66666667, last: true, duration: 0, timecode: 0, composite: false, native: false, name_at: 0, before: false, reference_only: false, dc_level: 0, visible_index: 0, invisible_index: 0, clamp: [false; 17], save: 0, width: w, height: h, x: 0, y: 0, blend: [0; 17], source: [0; 17] }
+    if m.extra as usize > header.EXTRA_MAX { return Err(Error.Limit) }
+    if !m.xyb { f.xqm = 2 }
+    if flag(r) { return Ok(f) }
+    let typ = read(r, 2)
+    if preview && typ != 0 { return Err(Error.Corrupt) }
+    f.reference_only = typ == 2
+    f.modular = flag(r)
+    f.flags = uint64(r)
+    f.ycbcr = !m.xyb && flag(r)
+    if (f.flags & 32) == 0 {
+        if f.ycbcr {
+            var max_x: u32 = 0
+            var max_y: u32 = 0
+            for c in 0..3 {
+                let mode = read(r, 2)
+                if mode == 1 || mode == 2 { f.sx[c] = 1; max_x = 1 }
+                if mode == 1 || mode == 3 { f.sy[c] = 1; max_y = 1 }
+            }
+            f.max_sx = max_x
+            f.max_sy = max_y
+            for c in 0..3 {
+                f.sx[c] = max_x - f.sx[c]
+                f.sy[c] = max_y - f.sy[c]
+                if f.sx[c] != 0 || f.sy[c] != 0 { f.sub = true }
+            }
+        }
+        let up = read(r, 2)
+        f.up = 1 << up
+        for i in 0..m.extra as usize {
+            let shift = read(r, 2) + m.channels[i].shift
+            if shift > 3 || shift < up { return Err(Error.Corrupt) }
+            f.extra_shift[i] = shift - up
+        }
+    }
+    if f.modular { f.dim = 128 << read(r, 2) } else if m.xyb {
+        f.xqm = read(r, 3)
+        f.bqm = read(r, 3)
+    }
+    if !f.reference_only { passes(r, &mut f)? }
+    var partial = false
+    if typ == 1 {
+        f.dc_level = 1 + read(r, 2)
+        if f.dc_level == 4 && (f.flags & 32) != 0 { return Err(Error.Corrupt) }
+        let scale: u32 = 1 << (3 * f.dc_level)
+        f.width = (w + scale - 1) / scale
+        f.height = (h + scale - 1) / scale
+        f.before = true
+    } else if flag(r) {
+        if preview { return Err(Error.Corrupt) }
+        if !f.reference_only {
+            f.x = unpack(crop_field(r))
+            f.y = unpack(crop_field(r))
+        }
+        f.width = crop_field(r)
+        f.height = crop_field(r)
+        check_dims(f.width, f.height)?
+        partial = f.x > 0 || f.y > 0 || f.x + (f.width as i32) < w as i32 || f.y + (f.height as i32) < h as i32
+    }
+
+    f.last = false
+    if typ == 0 || typ == 3 {
+        for c in 0..(m.extra as usize + 1) {
+            let mode = field(r, 0, 0, 1, 0, 2, 0, 3, 2)
+            if mode > 4 { return Err(Error.Corrupt) }
+            f.blend[c] = mode
+            if m.extra != 0 && (mode == 2 || mode == 3) {
+                f.weight[c] = field(r, 0, 0, 1, 0, 2, 0, 3, 3) as usize
+                if f.weight[c] >= m.extra as usize { return Err(Error.Corrupt) }
+                f.clamp[c] = flag(r)
+            } else if mode == 4 { f.clamp[c] = flag(r) }
+            if mode != 0 || partial { f.source[c] = read(r, 2) as usize }
+        }
+        if m.animation && !preview {
+            f.duration = field(r, 0, 0, 1, 0, 0, 8, 0, 32)
+            if m.timecodes { f.timecode = read(r, 32) }
+        }
+        f.last = flag(r)
+        if preview && (f.blend[0] != 0 || f.blend[1] != 0) { return Err(Error.Corrupt) }
+    }
+    if typ != 1 && !f.last {
+        f.save = read(r, 2) as usize
+        if f.reference_only || ((f.duration == 0 || f.save != 0) && f.blend[0] == 0 && !partial) {
+            f.before = flag(r)
+        }
+        if f.reference_only && !f.before && partial { return Err(Error.Corrupt) }
+    }
+    f.name_at = r.pos
+    name(r)
+    if !flag(r) {
+        f.gab = flag(r)
+        if f.gab && flag(r) {
+            for c in 0..3 {
+                f.gab_edge[c] = half(r)?
+                f.gab_corner[c] = half(r)?
+                if (1.0 + 4.0 * (f.gab_edge[c] + f.gab_corner[c])).abs() < 0.00000001 {
+                    return Err(Error.Corrupt)
+                }
+            }
+        }
+        f.epf = read(r, 2)
+        if f.epf != 0 {
+            if !f.modular && flag(r) {
+                for i in 0..8 { f.sharp[i] = half(r)? }
+            }
+            if flag(r) {
+                for c in 0..3 { f.scales[c] = half(r)? }
+                // The two legacy zero-flush fields no longer affect weights.
+                let _ = half(r)?
+                let _ = half(r)?
+            }
+            if flag(r) {
+                if !f.modular { f.quant_mul = half(r)? }
+                f.pass_scale[0] = half(r)?
+                f.pass_scale[2] = half(r)?
+                f.border = half(r)?
+            }
+            if f.modular {
+                f.sigma = half(r)?
+                if f.sigma < 0.00000001 { return Err(Error.Corrupt) }
+            }
+        }
+        header.extensions(r)?
+    }
+    header.extensions(r)?
+    Ok(f)
+}
+
+fn groups(f: &Frame, dim: u32) -> usize {
+    (((f.width + dim - 1) / dim) * ((f.height + dim - 1) / dim)) as usize
+}
+
+fn toc(r: &mut Reader, f: &Frame, sections: &mut [Span; >..]) -> Result<(), Error> {
+    let ac = groups(f, f.dim * f.up)
+    let dc = groups(f, f.dim * 8 * f.up)
+    let n: usize = if ac == 1 && f.passes == 1 { 1 } else { 2 + dc + ac * f.passes }
+    var order: [usize; >..] = []
+    if flag(r) {
+        var e = entropy.empty()
+        entropy.histograms(r, &mut e, 8)?
+        entropy.start(r, &mut e, 0)?
+        entropy.permutation(r, &mut e, n, 0, &mut order)?
+        entropy.finish(r, &e)?
+    }
+    align(r)?
+    var sizes: [usize; >..] = []
+    for _ in 0..n { sizes.push(field(r, 0, 10, 1024, 14, 17408, 22, 4211712, 30) as usize) }
+    align(r)?
+    var off = r.pos / 8
+    var spans: [Span; >..] = []
+    for i in 0..n {
+        if sizes[i] > r.data.len() - off { return Err(Error.Truncated) }
+        spans.push(Span { start: off, end: off + sizes[i] })
+        off += sizes[i]
+    }
+    for i in 0..n {
+        let j = if order.len() == 0 { i } else { order[i] }
+        sections.push(spans[j])
+    }
+    r.pos = off * 8
+    Ok(())
+}

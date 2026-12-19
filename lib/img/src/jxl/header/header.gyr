@@ -1,0 +1,365 @@
+// ISO/IEC 18181-2 boxes and 18181-1 image metadata. See libjxl's
+// headers.cc, image_metadata.cc and color_encoding_internal.cc.
+use img.common
+use img.common.{Image, Format, Error, be32}
+use img.jxl.bits.{Reader, read, flag, skip, uint64, field, kind, name, half, unpack}
+use std.math.scalar
+
+pub fn sniff(b: &[u8]) -> bool {
+    (b.len() >= 2 && b[0] == 255 && b[1] == 10) ||
+        (b.len() >= 12 && be32(b, 0) == 12 && be32(b, 4) == 0x4A584C20 && be32(b, 8) == 0x0D0A870A)
+}
+
+pub struct Span { pub start: usize, pub end: usize }
+
+pub struct Box {
+    pub tag: [u8; 4],
+    pub start: usize,
+    pub end: usize,
+}
+
+fn read_box(b: &[u8], off: usize, header_only: bool) -> Result<Box, Error> {
+    let remain = b.len() - off
+    if remain < 8 { return Err(Error.Truncated) }
+    let size = be32(b, off)
+    let tag = be32(b, off + 4)
+    var len = size as u64
+    var head: usize = 8
+    if size == 1 {
+        if remain < 16 { return Err(Error.Truncated) }
+        len = ((be32(b, off + 8) as u64) << 32) | (be32(b, off + 12) as u64)
+        head = 16
+    }
+    if size == 0 { len = remain as u64 }
+    if len < head as u64 { return Err(Error.BadHeader) }
+    if len > remain as u64 {
+        if !header_only || (tag != 0x6A786C63 && tag != 0x6A786C70) { return Err(Error.Truncated) }
+        len = remain as u64
+    }
+    let start = off + head
+    let end = off + len as usize
+    if tag == 0x62726f62 && end - start < 4 { return Err(Error.BadHeader) }
+    Ok(Box { tag: [b[off + 4], b[off + 5], b[off + 6], b[off + 7]], start: start, end: end })
+}
+
+// List payload ranges, including unknown and compressed boxes, without
+// copying the codestream. Raw codestreams have no boxes.
+pub fn boxes(data: &[u8], out: &mut [Box; >..]) -> Result<(), Error> {
+    if !sniff(data) { return Err(Error.BadSignature) }
+    if data[0] == 255 { return Ok(()) }
+    var off: usize = 0
+    var items: [Box; >..] = []
+    while off < data.len() {
+        let item = read_box(data, off, false)?
+        if !items.try_reserve(1) { return Err(Error.Limit) }
+        items.push(item)
+        off = item.end
+    }
+    if !out.try_reserve(items.len()) { return Err(Error.Limit) }
+    for item in items { out.push(item) }
+    Ok(())
+}
+
+// A raw stream or single jxlc stays in the caller's memory. Only jxlp
+// needs reassembly. Unknown boxes (including compressed metadata) are
+// skipped by length and never interpreted as codestream bytes.
+pub fn unbox(b: &[u8], parts: &mut [u8; >..], header_only: bool) -> Result<Span, Error> {
+    if !sniff(b) { return Err(Error.BadSignature) }
+    if b[0] == 255 { return Ok(Span { start: 0, end: b.len() }) }
+    var off: usize = 12
+    var span = Span { start: 0, end: 0 }
+    var index: u32 = 0
+    var last = false
+    while off < b.len() {
+        let item = read_box(b, off, header_only)?
+        let start = item.start
+        let end = item.end
+        let tag = be32(b, off + 4)
+        if off == 12 {
+            if tag != 0x66747970 || end - start < 12 || (end - start) % 4 != 0 || be32(b, start) != 0x6A786C20 { return Err(Error.BadHeader) }
+            var compatible = false
+            var p = start + 8
+            while p < end {
+                if be32(b, p) == 0x6A786C20 { compatible = true }
+                p += 4
+            }
+            if !compatible { return Err(Error.Unsupported) }
+        } else if tag == 0x6A786C63 {
+            if index != 0 || last { return Err(Error.BadHeader) }
+            span = Span { start: start, end: end }
+            last = true
+        } else if tag == 0x6A786C70 {
+            if last || end - start < 4 { return Err(Error.BadHeader) }
+            let sequence = be32(b, start)
+            if (sequence & 0x7FFFFFFF) != index { return Err(Error.BadHeader) }
+            last = (sequence >> 31) != 0
+            index += 1
+            if !parts.try_reserve(end - start - 4) { return Err(Error.Limit) }
+            parts.extend(&b[start + 4..end])
+        } else if tag == 0x66747970 || tag == 0x4A584C20 { return Err(Error.BadHeader) }
+        off = end
+        if header_only && last { break }
+    }
+    if !last && (!header_only || index == 0) { return Err(Error.Truncated) }
+    Ok(span)
+}
+
+// Level 10 permits more auxiliary planes than this RGBA reader can hold.
+pub const EXTRA_MAX: usize = 16
+pub struct Extra {
+    pub kind: u32,
+    pub bits: u32,
+    pub exponent: u32,
+    pub shift: u32,
+    pub associated: bool,
+    pub spot: [f32; 4],
+}
+const EMPTY: Extra = Extra { kind: 0, bits: 8, exponent: 0, shift: 0, associated: false, spot: [0.0; 4] }
+
+// JPEG XL enumerated colour encoding. Custom coordinates use CIE xy.
+pub struct Color {
+    pub space: u32,
+    pub white: u32,
+    pub primaries: u32,
+    pub tf: u32,
+    pub gamma: u32,
+    pub intent: u32,
+    pub xy: [f32; 8],
+}
+
+pub const SRGB: Color = Color { space: 0, white: 1, primaries: 1, tf: 13, gamma: 0, intent: 1,
+    xy: [0.3127, 0.329, 0.639998686, 0.330010138, 0.300003784, 0.600003357, 0.150002046, 0.059997204] }
+
+pub struct Metadata {
+    pub color: Color,
+    pub minimum: f32,
+    pub relative: bool,
+    pub linear_below: f32,
+    pub image: Image,
+    pub matrix: [f32; 9],
+    pub bias: [f32; 3],
+    pub roots: [f32; 3],
+    pub quant: [f32; 4],
+    pub intensity: f32,
+    pub weights: [f32; 280],
+    pub depth: u32,
+    pub exponent: u32,
+    pub alpha_depth: u32,
+    pub alpha_exponent: u32,
+    pub associated: bool,
+    pub extra: u32,
+    pub channels: [Extra; 16],
+    pub alpha: usize,
+    pub xyb: bool,
+    pub icc: bool,
+    pub animation: bool,
+    pub ticks_num: u32,
+    pub ticks_den: u32,
+    pub loops: u32,
+    pub timecodes: bool,
+    pub preview_width: u32,
+    pub preview_height: u32,
+}
+
+fn dimension(r: &mut Reader, small: bool, preview: bool) -> u32 {
+    if preview {
+        if small { return field(r, 16, 0, 32, 0, 1, 5, 33, 9) * 8 }
+        return field(r, 1, 6, 65, 8, 321, 10, 1345, 12)
+    }
+    if small { return 8 * (read(r, 5) + 1) }
+    field(r, 1, 9, 1, 13, 1, 18, 1, 30)
+}
+
+fn size(r: &mut Reader, preview: bool) -> (u32, u32) {
+    let small = flag(r)
+    let h = dimension(r, small, preview)
+    let ratio = read(r, 3) as usize
+    if ratio == 0 { return (dimension(r, small, preview), h) }
+    let num: [u64; 8] = [0, 1, 12, 4, 3, 16, 5, 2]
+    let den: [u64; 8] = [1, 1, 10, 3, 2, 9, 4, 1]
+    ((h as u64 * num[ratio] / den[ratio]) as u32, h)
+}
+
+fn depth(r: &mut Reader) -> Result<(u32, u32), Error> {
+    if flag(r) {
+        let n = field(r, 32, 0, 16, 0, 24, 0, 1, 6)
+        let e = read(r, 4) + 1
+        if e < 2 || e > 8 || n < e + 3 || n > e + 24 { return Err(Error.BadHeader) }
+        return Ok((n, e))
+    }
+    let n = field(r, 8, 0, 10, 0, 12, 0, 1, 6)
+    if n > 31 { return Err(Error.BadHeader) }
+    Ok((n, 0))
+}
+
+fn extra_channel(r: &mut Reader, m: &mut Metadata, i: usize) -> Result<(), Error> {
+    var t: u32 = 0
+    var n: u32 = 8
+    var e: u32 = 0
+    var associated = false
+    if !flag(r) {
+        t = kind(r)
+        if t > 6 && t != 16 { return Err(Error.BadHeader) }
+        let (bits, exp) = depth(r)?
+        n = bits
+        e = exp
+        let shift = field(r, 0, 0, 3, 0, 4, 0, 1, 3)
+        if shift > 3 { return Err(Error.BadHeader) }
+        if i < EXTRA_MAX { m.channels[i].shift = shift }
+        name(r)
+        if t == 0 { associated = flag(r) }
+        if t == 2 {
+            for j in 0..4 {
+                let v = half(r)?
+                if i < EXTRA_MAX { m.channels[i].spot[j] = v }
+            }
+        }
+        if t == 5 { let _ = field(r, 1, 0, 0, 2, 3, 4, 19, 8) }
+    }
+    if i < EXTRA_MAX {
+        m.channels[i].kind = t
+        m.channels[i].bits = n
+        m.channels[i].exponent = e
+        m.channels[i].associated = associated
+    }
+    if t == 0 && m.alpha_depth == 0 {
+        m.alpha = i
+        m.alpha_depth = n
+        m.alpha_exponent = e
+        m.associated = associated
+    }
+    Ok(())
+}
+
+fn chromaticity(r: &mut Reader, xy: &mut [f32; 8], start: usize) {
+    for i in 0..2 { xy[start + i] = unpack(field(r, 0, 19, 524288, 19, 1048576, 20, 2097152, 21)) as f32 * 0.000001 }
+}
+fn color(r: &mut Reader, m: &mut Metadata) -> Result<(), Error> {
+    if flag(r) { return Ok(()) }
+    m.icc = flag(r)
+    let space = kind(r)
+    if space > 3 || (space == 3 && !m.icc) { return Err(Error.BadHeader) }
+    m.color.space = space
+    if space == 1 { m.image.channels = 1 }
+    if m.icc { return Ok(()) }
+    if space != 2 {
+        let wp = kind(r)
+        m.color.white = wp
+        if wp == 2 { chromaticity(r, &mut m.color.xy, 0) }
+        if wp == 10 { m.color.xy[0] = 0.3333333333; m.color.xy[1] = 0.3333333333 }
+        if wp == 11 { m.color.xy[0] = 0.314; m.color.xy[1] = 0.351 }
+        if wp != 1 && wp != 2 && wp != 10 && wp != 11 { return Err(Error.BadHeader) }
+        if space != 1 {
+            let prim = kind(r)
+            m.color.primaries = prim
+            if prim == 2 { for i in 0..3 { chromaticity(r, &mut m.color.xy, 2 + i * 2) } }
+            if prim == 9 { m.color.xy = [m.color.xy[0], m.color.xy[1], 0.708, 0.292, 0.170, 0.797, 0.131, 0.046] }
+            if prim == 11 { m.color.xy = [m.color.xy[0], m.color.xy[1], 0.68, 0.32, 0.265, 0.69, 0.15, 0.06] }
+            if prim != 1 && prim != 2 && prim != 9 && prim != 11 { return Err(Error.BadHeader) }
+        }
+        if flag(r) {
+            let gamma = read(r, 24)
+            m.color.gamma = gamma
+            m.color.tf = 0
+            if gamma < 1221 || gamma > 10000000 { return Err(Error.BadHeader) }
+        } else {
+            let tf = kind(r)
+            m.color.tf = tf
+            if tf != 1 && tf != 8 && tf != 13 && tf != 16 && tf != 17 && tf != 18 { return Err(Error.BadHeader) }
+        }
+    }
+    m.color.intent = kind(r)
+    if m.color.intent > 3 { return Err(Error.BadHeader) }
+    Ok(())
+}
+
+pub fn extensions(r: &mut Reader) -> Result<(), Error> {
+    var mask = uint64(r)
+    var total: u64 = 0
+    while mask != 0 {
+        if (mask & 1) != 0 {
+            let length = uint64(r)
+            if length > (r.data.len() as u64) * 8 - total { return Err(Error.Truncated) }
+            total += length
+        }
+        mask = mask >> 1
+    }
+    if total as usize > r.data.len() * 8 - r.pos || r.failed { return Err(Error.Truncated) }
+    r.pos += total as usize
+    Ok(())
+}
+
+pub fn parse(r: &mut Reader) -> Result<Metadata, Error> {
+    if read(r, 16) != 0x0AFF { return Err(Error.BadSignature) }
+    let (w, h) = size(r, false)
+    if r.failed { return Err(Error.Truncated) }
+    common.check_dims(w, h)?
+    var m = Metadata { color: SRGB, minimum: 0.0, relative: false, linear_below: 0.0,
+        matrix: [11.0315669, -9.86694392, -0.164623, -3.25414738, 4.41877039, -0.164623, -3.65885129, 2.71292305, 1.94592824],
+        bias: [-0.0037930732552754493; 3], roots: [-0.15595420054924863; 3], quant: [0.94534992669, 0.92994550108, 0.95006489666, 0.145], intensity: 255.0, weights: WEIGHTS,
+        image: Image { width: w, height: h, channels: 3, format: Format.Jxl, orientation: 1 }, depth: 8, exponent: 0, alpha_depth: 0, alpha_exponent: 0, associated: false, extra: 0, channels: [EMPTY; 16], alpha: EXTRA_MAX, xyb: true, icc: false, animation: false, ticks_num: 100, ticks_den: 1, loops: 0, timecodes: false, preview_width: 0, preview_height: 0 }
+    if !flag(r) {
+        let more = flag(r)
+        if more {
+            m.image.orientation = 1 + read(r, 3) as u8
+            if flag(r) { let _ = size(r, false) }
+            if flag(r) {
+                let (pw, ph) = size(r, true)
+                common.check_dims(pw, ph)?
+                m.preview_width = pw
+                m.preview_height = ph
+            }
+            m.animation = flag(r)
+            if m.animation {
+                m.ticks_num = field(r, 100, 0, 1000, 0, 1, 10, 1, 30)
+                m.ticks_den = field(r, 1, 0, 1001, 0, 1, 8, 1, 10)
+                m.loops = field(r, 0, 0, 0, 3, 0, 16, 0, 32)
+                m.timecodes = flag(r)
+            }
+        }
+        let (n, e) = depth(r)?
+        m.depth = n
+        m.exponent = e
+        skip(r, 1)
+        m.extra = field(r, 0, 0, 1, 0, 2, 4, 1, 12)
+        for i in 0..m.extra as usize {
+            extra_channel(r, &mut m, i)?
+            if r.failed { return Err(Error.Truncated) }
+        }
+        m.xyb = flag(r)
+        color(r, &mut m)?
+        if m.alpha_depth != 0 { m.image.channels += 1 }
+        if more && !flag(r) {
+            m.intensity = half(r)?
+            let minimum = half(r)?
+            let relative = flag(r)
+            let linear = half(r)?
+            m.minimum = minimum
+            m.relative = relative
+            m.linear_below = linear
+            if m.intensity <= 0.0 || minimum < 0.0 || minimum > m.intensity || linear < 0.0 || (relative && linear > 1.0) { return Err(Error.BadHeader) }
+        }
+        extensions(r)?
+    }
+    if !flag(r) {
+        if m.xyb && !flag(r) {
+            for i in 0..9 { m.matrix[i] = half(r)? }
+            for i in 0..3 {
+                let v = half(r)?
+                m.bias[i] = v
+                let t = scalar.pow(v.abs(), 0.3333333333)
+                m.roots[i] = if v < 0.0 { -t } else { t }
+            }
+            for i in 0..4 { m.quant[i] = half(r)? }
+        }
+        let mask = read(r, 3)
+        let ends: [usize; 4] = [0, 15, 70, 280]
+        for j in 0..3 {
+            if (mask & (1 << j as u32)) != 0 {
+                for i in ends[j]..ends[j + 1] { m.weights[i] = half(r)? }
+            }
+        }
+    }
+    if r.failed { return Err(Error.Truncated) }
+    Ok(m)
+}

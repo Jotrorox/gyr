@@ -1,0 +1,338 @@
+// Reversible transforms from libjxl modular/transform.
+// Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+use img.common.{Error, PIXELS_MAX}
+use img.jxl.bits.{Reader, field, read, flag}
+use std.collections.vec
+use std.simd
+
+type Samples = simd.Simd(i32, 4)
+
+fn begin_channel(r: &mut Reader) -> usize {
+    field(r, 0, 3, 8, 6, 72, 10, 1096, 13) as usize
+}
+
+// Plane offsets stay stable: a squeeze subdivides its input span and a
+// palette reserves only its table after the existing planes. Record the
+// offsets of the planes hidden by a palette for the inverse operation.
+fn transform(p: &mut Planes, r: &mut Reader, total: usize) -> Result<usize, Error> {
+    let kind = read(r, 2)
+    if kind == 3 { return Err(Error.Corrupt) }
+    if kind == 2 {
+        let n = field(r, 0, 0, 1, 4, 9, 6, 41, 8)
+        if n == 0 { defaults(p)? }
+        for _ in 0..n {
+            let horiz = flag(r)
+            let inplace = flag(r)
+            let first = begin_channel(r)
+            let count = field(r, 1, 0, 2, 0, 3, 0, 4, 4) as usize
+            squeeze(p, first, count, horiz, inplace)?
+        }
+        return Ok(total)
+    }
+    let first = begin_channel(r)
+    let count = if kind == 0 { 3 as usize } else { field(r, 1, 0, 3, 0, 4, 0, 1, 13) as usize }
+    if first + count > p.ch.len() || (first < p.meta && first + count > p.meta) { return Err(Error.Corrupt) }
+    for j in 1..count {
+        if !same(p.ch[first], p.ch[first + j]) { return Err(Error.Corrupt) }
+    }
+    if kind == 0 {
+        let rct = field(r, 6, 0, 0, 2, 2, 4, 10, 6)
+        if rct >= 42 { return Err(Error.Corrupt) }
+        p.transforms.push(Transform { kind: kind, first: first, count: count, param: rct as usize, pred: 0 })
+        return Ok(total)
+    }
+    let colors = field(r, 0, 8, 256, 10, 1280, 12, 5376, 16) as usize
+    let deltas = field(r, 0, 0, 1, 8, 257, 10, 1281, 16) as usize
+    let pred = read(r, 4)
+    if pred > 13 { return Err(Error.Corrupt) }
+    let end = total + (colors + deltas) * count
+    if end > 5 * PIXELS_MAX { return Err(Error.Limit) }
+    for _ in 1..count {
+        let removed = vec.remove(&mut p.ch, first + 1)
+        p.transforms.push(Transform { kind: 4, first: 0, count: 0, param: removed.at, pred: 0 })
+    }
+    var table = plane(colors + deltas, count)
+    table.at = total
+    table.sx = 32
+    table.sy = 32
+    vec.insert(&mut p.ch, 0, table)
+    p.transforms.push(Transform { kind: kind, first: first, count: count, param: deltas, pred: pred })
+    if first < p.meta { p.meta = p.meta + 2 - count } else { p.meta += 1 }
+    Ok(end)
+}
+
+fn inverse(p: &mut Planes) -> Result<(), Error> {
+    for k in (0..p.transforms.len()).rev() {
+        let t = p.transforms[k]
+        if t.kind == 0 { rct(p, t) }
+        if t.kind == 1 { palette(p, k, t) }
+        if t.kind == 2 || t.kind == 3 { unsqueeze(p, t)? }
+    }
+    Ok(())
+}
+
+fn rct(p: &mut Planes, t: Transform) {
+    let c = t.first
+    let x = p.ch[c]
+    let y = p.ch[c + 1].at
+    let z = p.ch[c + 2].at
+    let perm = t.param / 7
+    let op = t.param % 7
+    let a = p.ch[c + perm % 3].at
+    let b = p.ch[c + (perm + 1 + perm / 3) % 3].at
+    let d = p.ch[c + (perm + 2 - perm / 3) % 3].at
+    var start: usize = 0
+    let size = x.w * x.h
+    if op == 6 {
+        while start + 4 <= size {
+            let luma = Samples.load(&p.data, x.at + start)
+            let co = Samples.load(&p.data, y + start)
+            let cg = Samples.load(&p.data, z + start)
+            let tmp = luma -% (cg >> 1)
+            let blue = tmp -% (co >> 1)
+            (blue +% co).store(&mut p.data, a + start)
+            (cg +% tmp).store(&mut p.data, b + start)
+            blue.store(&mut p.data, d + start)
+            start += 4
+        }
+    }
+    for i in start..size {
+        var u = p.data[x.at + i]
+        var v = p.data[y + i]
+        var w = p.data[z + i]
+        if op == 6 {
+            let tmp = u -% (w >> 1)
+            w = tmp -% (v >> 1)
+            u = w +% v
+            v = p.data[z + i] +% tmp
+        } else {
+            if op & 1 != 0 { w = w +% u }
+            if op >> 1 == 1 { v = v +% u }
+            if op >> 1 == 2 { v = v +% ((u +% w) >> 1) }
+        }
+        p.data[a + i] = u
+        p.data[b + i] = v
+        p.data[d + i] = w
+    }
+}
+
+const DELTA: [i32; 216] = [
+    0, 0, 0, 4, 4, 4, 11, 0, 0, 0, 0, -13,
+    0, -12, 0, -10, -10, -10, -18, -18, -18, -27, -27, -27,
+    -18, -18, 0, 0, 0, -32, -32, 0, 0, -37, -37, -37,
+    0, -32, -32, 24, 24, 45, 50, 50, 50, -45, -24, -24,
+    -24, -45, -45, 0, -24, -24, -34, -34, 0, -24, 0, -24,
+    -45, -45, -24, 64, 64, 64, -32, 0, -32, 0, -32, 0,
+    -32, 0, 32, -24, -45, -24, 45, 24, 45, 24, -24, -45,
+    -45, -24, 24, 80, 80, 80, 64, 0, 0, 0, 0, -64,
+    0, -64, -64, -24, -24, 45, 96, 96, 96, 64, 64, 0,
+    45, -24, -24, 34, -34, 0, 112, 112, 112, 24, -45, -45,
+    45, 45, -24, 0, -32, 32, 24, -24, 45, 0, 96, 96,
+    45, -24, 24, 24, -45, -24, -24, -45, 24, 0, -64, 0,
+    96, 0, 0, 128, 128, 128, 64, 0, 64, 144, 144, 144,
+    96, 96, 0, -36, -36, 36, 45, -24, -45, 45, -45, -24,
+    0, 0, -96, 0, 128, 128, 0, 96, 0, 45, 24, -45,
+    -128, 0, 0, 24, -45, 24, -45, 24, -45, 64, 0, -64,
+    64, -64, -64, 96, 0, 96, 45, -45, 24, 24, 45, -45,
+    64, 64, -64, 128, 128, 0, 0, 0, -128, -24, 45, -45,
+]
+
+fn entry(p: &Planes, table: Channel, index: i32, c: usize) -> i32 {
+    if index >= 0 && (index as usize) < table.w { return p.data[table.at + c * table.w + index as usize] }
+    if c >= 3 { return 0 }
+    let depth = p.depth.min(24)
+    if index < 0 {
+        let i = (-(index + 1) as usize) % 143
+        let v = DELTA[((i + 1) / 2) * 3 + c] << (depth.max(8) - 8)
+        return if i & 1 == 0 { -v } else { v }
+    }
+    let i = index as u32 - table.w as u32
+    let scale = ((1 as u32) << depth) - 1
+    if i < 64 {
+        let value = (i >> (2 * c as u32)) & 3
+        return (((value * scale) >> 2) + ((1 as u32) << (depth.max(3) - 3))) as i32
+    }
+    let divisor: u32 = if c == 0 { 1 } else if c == 1 { 5 } else { 25 }
+    (((((i - 64) / divisor) % 5) * scale) >> 2) as i32
+}
+
+fn constant_index(a: &[i32]) -> bool {
+    let v = Samples.splat(a[0])
+    var i: usize = 0
+    while i + 4 <= a.len() {
+        if (Samples.load(a, i) != v).any() { return false }
+        i += 4
+    }
+    for k in i..a.len() {
+        if a[k] != a[0] { return false }
+    }
+    true
+}
+
+fn fill(a: &mut [i32], value: i32) {
+    let v = Samples.splat(value)
+    var i: usize = 0
+    while i + 4 <= a.len() {
+        v.store(a, i)
+        i += 4
+    }
+    for k in i..a.len() { a[k] = value }
+}
+
+fn palette(p: &mut Planes, k: usize, t: Transform) {
+    let table = vec.remove(&mut p.ch, 0)
+    let indices = p.ch[t.first]
+    for j in 1..t.count {
+        var plane = indices
+        plane.at = p.transforms[k + j - t.count].param
+        vec.insert(&mut p.ch, t.first + j, plane)
+    }
+    // In a constant explicit palette plane one index supplies each output
+    // channel. Delta indices can depend on neighbours, so keep those scalar.
+    let size = indices.w * indices.h
+    if size != 0 {
+        let v = p.data[indices.at]
+        if v >= t.param as i32 && v < table.w as i32 && constant_index(&p.data[indices.at..indices.at + size]) {
+            for c in 0..t.count {
+                let start = p.ch[t.first + c].at
+                let value = p.data[table.at + c * table.w + v as usize]
+                fill(&mut p.data[start..start + size], value)
+            }
+            return
+        }
+    }
+    for c in (0..t.count).rev() {
+        let ch = p.ch[t.first + c]
+        var state = empty_weighted()
+        if t.pred == 6 { prepare(&mut state, ch.w) }
+        for y in 0..ch.h {
+            for x in 0..ch.w {
+                let i = y * ch.w + x
+                var index = p.data[indices.at + i]
+                if t.count == 1 && t.param == 0 && t.pred == 0 && table.w > 0 {
+                    index = index.clamp(0, table.w as i32 - 1)
+                }
+                var v = entry(p, table, index, c)
+                if t.pred != 0 && (t.pred == 6 || index < (t.param as i32)) {
+                    let b = neighbors(&p.data, ch.at + i, x, y, ch.w)
+                    var wp: i32 = 0
+                    if t.pred == 6 { wp = weighted(&mut state, &p.wp, &b, x, y, ch.w) }
+                    if index < (t.param as i32) { v = v +% predict(&b, t.pred, wp) }
+                    if t.pred == 6 { update(&mut state, v, x, y, ch.w) }
+                }
+                p.data[ch.at + i] = v
+            }
+        }
+    }
+}
+
+fn squeeze(p: &mut Planes, first: usize, count: usize, horiz: bool, inplace: bool) -> Result<(), Error> {
+    if count == 0 || first + count > p.ch.len() { return Err(Error.Corrupt) }
+    if p.ch.len() + count > 16384 { return Err(Error.Limit) }
+    if first < p.meta {
+        if first + count > p.meta || !inplace { return Err(Error.Corrupt) }
+        p.meta += count
+    }
+    let at = if inplace { first + count } else { p.ch.len() }
+    for j in 0..count {
+        var a = p.ch[first + j]
+        if a.w == 0 || a.h == 0 || a.sx == 31 || a.sy == 31 { return Err(Error.Corrupt) }
+        if horiz {
+            a.w = (a.w + 1) / 2
+            if a.sx < 32 { a.sx += 1 }
+        } else {
+            a.h = (a.h + 1) / 2
+            if a.sy < 32 { a.sy += 1 }
+        }
+        var residual = a
+        residual.at += a.w * a.h
+        if horiz { residual.w = p.ch[first + j].w / 2 } else { residual.h = p.ch[first + j].h / 2 }
+        p.ch[first + j] = a
+        vec.insert(&mut p.ch, at + j, residual)
+    }
+    p.transforms.push(Transform { kind: if horiz { 2 } else { 3 }, first: first, count: count, param: at, pred: 0 })
+    Ok(())
+}
+
+fn defaults(p: &mut Planes) -> Result<(), Error> {
+    let i = p.meta
+    let n = p.ch.len() - i
+    if n == 0 { return Err(Error.Corrupt) }
+    var w = p.ch[i].w
+    var h = p.ch[i].h
+    if n > 2 && p.ch[i + 1].w == w && p.ch[i + 1].h == h {
+        squeeze(p, i + 1, 2, true, false)?
+        squeeze(p, i + 1, 2, false, false)?
+    }
+    if w <= h && h > 8 {
+        squeeze(p, i, n, false, true)?
+        h = (h + 1) / 2
+    }
+    while w > 8 || h > 8 {
+        if w > 8 {
+            squeeze(p, i, n, true, true)?
+            w = (w + 1) / 2
+        }
+        if h > 8 {
+            squeeze(p, i, n, false, true)?
+            h = (h + 1) / 2
+        }
+    }
+    Ok(())
+}
+
+fn tendency(left: i64, average: i64, next: i64) -> i64 {
+    let d = 4 * left - 3 * next - average
+    if left >= average && average >= next {
+        return ((d + 6) / 12).min(2 * (left - average) + 1).min(2 * (average - next))
+    }
+    if left <= average && average <= next {
+        return ((d - 6) / 12).max(2 * (left - average) - 1).max(2 * (average - next))
+    }
+    0
+}
+
+// Inverse horizontal and vertical squeezes differ only in their strides.
+fn unsqueeze(p: &mut Planes, t: Transform) -> Result<(), Error> {
+    let horiz = t.kind == 2
+    var scratch: [i32; >..] = []
+    for j in 0..t.count {
+        let avg = p.ch[t.first + j]
+        let diff = vec.remove(&mut p.ch, t.param)
+        var dst = avg
+        if horiz {
+            dst.w += diff.w
+            if dst.sx < 32 { dst.sx -= 1 }
+        } else {
+            dst.h += diff.h
+            if dst.sy < 32 { dst.sy -= 1 }
+        }
+        let size = dst.w * dst.h
+        if size > scratch.len() {
+            if !scratch.try_reserve(size - scratch.len()) { return Err(Error.Limit) }
+            while scratch.len() < size { scratch.push(0) }
+        }
+        let rows = if horiz { dst.h } else { dst.w }
+        let length = if horiz { dst.w } else { dst.h }
+        let step = if horiz { 1 as usize } else { dst.w }
+        for row in 0..rows {
+            let a = avg.at + if horiz { row * avg.w } else { row }
+            let b = diff.at + if horiz { row * diff.w } else { row }
+            let z = if horiz { row * dst.w } else { row }
+            var prev = p.data[a] as i64
+            for i in 0..length / 2 {
+                let v = p.data[a + i * step] as i64
+                let next = if 2 * i + 2 < length { p.data[a + (i + 1) * step] as i64 } else { v }
+                let d = p.data[b + i * step] as i64 + tendency(prev, v, next)
+                let left = v + d / 2
+                scratch[z + 2 * i * step] = left as i32
+                prev = (left - d) as i32 as i64
+                scratch[z + (2 * i + 1) * step] = prev as i32
+            }
+            if length & 1 != 0 { scratch[z + (length - 1) * step] = p.data[a + (length / 2) * step] }
+        }
+        for k in 0..size { p.data[dst.at + k] = scratch[k] }
+        p.ch[t.first + j] = dst
+    }
+    Ok(())
+}

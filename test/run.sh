@@ -520,6 +520,12 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# frame, camera, render texture and input held to a golden on msl and
 	# spirv (a Mac).
 	run gyr_test:img "$OUT/gyr" test "$root/lib/img/tests"
+	run gyr_test:jxl:img "$OUT/gyr" test "$root/lib/img/jxl/tests"
+	run gyr_test:jxl_metadata:img "$OUT/gyr" test "$root/lib/img/jxl/metadata/tests"
+	run gyr_test:jxl_blocks:img "$OUT/gyr" test "$root/lib/img/jxl/blocks/tests"
+	run gyr_test:jxl_butteraugli:img "$OUT/gyr" test "$root/lib/img/jxl/butteraugli/tests"
+	run gyr_test:jxl_encoder:img "$OUT/gyr" test "$root/lib/img/jxl/encoder/tests"
+	run gyr_test:jxl_transcode:img "$OUT/gyr" test "$root/lib/img/jxl/transcode/tests"
 	run gyr_test:audio "$OUT/gyr" test "$root/lib/audio/tests"
 	run gyr_test:game "$OUT/gyr" test "$root/lib/game/tests"
 	run game sh "$root/test/game/run.sh" "$OUT/gyr" "$root"

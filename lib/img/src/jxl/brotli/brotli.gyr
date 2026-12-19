@@ -1,0 +1,79 @@
+// RFC 7932 Brotli streams. Adapted from Google Brotli c/dec/decode.c,
+// c/dec/prefix.c and c/common/constants.c. See LICENSE.
+use img.common.Error
+use img.jxl.bits.{Reader, reader, read, flag}
+
+// JPEG XL's compressed metadata shares the ICC output limit. A caller
+// with an exact size from a reconstruction record can use a tighter limit.
+const LIMIT: usize = 268435456
+
+pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    decode_limit(data, LIMIT, out)
+}
+
+pub fn decode_limit(data: &[u8], limit: usize, out: &mut [u8; >..]) -> Result<(), Error> {
+    var r = reader(data)
+    var bytes: [u8; >..] = []
+    stream(&mut r, limit.min(LIMIT), &mut bytes)?
+    align(&mut r)?
+    if r.pos / 8 != data.len() { return Err(Error.Corrupt) }
+    if !out.try_reserve(bytes.len()) { return Err(Error.Limit) }
+    out.extend(&bytes)
+    Ok(())
+}
+
+fn align(r: &mut Reader) -> Result<(), Error> {
+    if read(r, ((8 - (r.pos & 7)) & 7) as u32) != 0 { return Err(Error.Corrupt) }
+    if r.failed { return Err(Error.Truncated) }
+    Ok(())
+}
+
+fn window_bits(r: &mut Reader) -> Result<u32, Error> {
+    if !flag(r) { return Ok(16) }
+    let high = read(r, 3)
+    if high != 0 { return Ok(17 + high) }
+    let low = read(r, 3)
+    if low == 1 { return Err(Error.Corrupt) }
+    if low == 0 { return Ok(17) }
+    Ok(8 + low)
+}
+
+fn stream(r: &mut Reader, limit: usize, out: &mut [u8; >..]) -> Result<(), Error> {
+    let window: usize = (1 << window_bits(r)?) - 16
+    var recent: [usize; 4] = [4, 11, 15, 16]
+    var last = false
+    while !last {
+        last = flag(r)
+        if last && flag(r) { break }
+        let nibbles = read(r, 2) + 4
+        if nibbles == 7 {
+            // Metadata does not enter the sliding window.
+            if flag(r) { return Err(Error.Corrupt) }
+            let n = read(r, 2)
+            let raw = read(r, n * 8)
+            if n > 1 && (raw >> (8 * (n - 1))) == 0 { return Err(Error.Corrupt) }
+            let count: usize = if n == 0 { 0 } else { raw as usize + 1 }
+            align(r)?
+            if count > r.data.len() - r.pos / 8 { return Err(Error.Truncated) }
+            r.pos += count * 8
+            continue
+        }
+        let raw = read(r, nibbles * 4)
+        if nibbles > 4 && (raw >> (4 * (nibbles - 1))) == 0 { return Err(Error.Corrupt) }
+        let count = raw as usize + 1
+        let plain = !last && flag(r)
+        if r.failed { return Err(Error.Truncated) }
+        if count > limit - out.len() { return Err(Error.Limit) }
+        if plain {
+            align(r)?
+            let start = r.pos / 8
+            if count > r.data.len() - start { return Err(Error.Truncated) }
+            if !out.try_reserve(count) { return Err(Error.Limit) }
+            out.extend(&r.data[start..start + count])
+            r.pos += count * 8
+        } else {
+            compressed(r, count, window, &mut recent, out)?
+        }
+    }
+    Ok(())
+}

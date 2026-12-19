@@ -1,0 +1,603 @@
+// One-pass VarDCT encoder. libjxl's opsin_params, enc_xyb, quant_weights
+// and InitialQuantDC define the colour transform and quantization units.
+// Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+use img.common
+use img.common.Error
+use img.jxl.transform
+use std.math.scalar
+use std.simd
+use hal.host
+
+type Cone = simd.Simd(f32, 4)
+type Exponents = simd.Simd(i32, 4)
+
+struct Quant {
+    dc: [f32; 3],
+    ac: [f32; 192],
+    linear: [f32; 256],
+    blue_scale: [f32; 64],
+    quant_dc: u32,
+    global: u32,
+    scale: f32,
+}
+
+pub fn default_scale(distance: f32) -> u32 {
+    (65536.0 * (0.39 / distance) / 5.0).min(32768.0) as u32
+}
+
+fn quantizer(distance: f32, requested: u32) -> Quant {
+    // ComputeGlobalScaleAndQuant with the one-pass 0.39/distance
+    // estimate and a target median of five. The additive adjustments
+    // in AdjustQuantBlockAC operate in units of this scale.
+    let global = if requested > 0 { requested } else { default_scale(distance) }
+    let scale = 65536.0 / global as f32
+    let target = (0.3 * scalar.pow(distance / 0.3, 0.83)).min(distance).max(0.5 * distance)
+    let dc = (scale * 1.09592405 / target).round().max(1.0)
+    var q = Quant { dc: [4096.0 * dc / scale, 512.0 * dc / scale, 256.0 * dc / scale], ac: [0.0; 192], linear: [0.0; 256], blue_scale: [0.0; 64], quant_dc: dc as u32, global: global, scale: scale }
+    for c in 0..3 {
+        transform.weights(0, c, &mut q.ac[c * 64..c * 64 + 64])
+        let gain: f32 = if c == 0 { 1.25 } else { 1.0 }
+        for k in 1..64 {
+            let i = c * 64 + k
+            q.ac[i] = gain / (scale * q.ac[i])
+        }
+    }
+    for i in 1..64 { q.blue_scale[i] = q.ac[128 + i] / q.ac[64 + i] }
+    for i in 0..256 {
+        let v = i as f32 / 255.0
+        q.linear[i] = if v <= 0.04045 { v / 12.92 } else { scalar.pow((v + 0.055) / 1.055, 2.4) }
+    }
+    q
+}
+
+const OPSIN_BIAS: f32 = 0.0037930732552754493
+
+// CubeRootAndAdd from libjxl's fast_math-inl.h. The bias makes all
+// absorbances positive, so an exponent-only seed works for black too.
+fn opsin(v: Cone) -> Cone {
+    let x = v + OPSIN_BIAS
+    let bits = host.view_as<Exponents, Cone>(&x, host.addr_of(&x), 1)[0]
+    let seed = Exponents.splat(0x54800000) -% (bits >> 23) *% 0x002aaaaa
+    var r = host.view_as<Cone, Exponents>(&seed, host.addr_of(&seed), 1)[0]
+    let third = x * 0.3333333333333333
+    for _ in 0..3 {
+        let rr = r * r
+        r = r * 1.3333333333333333 - third * (rr * rr)
+    }
+    let rr = r * r
+    r += (r - x * (rr * rr)) * 0.3333333333333333
+    x * (r * r) - 0.15595420054924863
+}
+
+fn load_block(q: &Quant, rgba: &[u8], w: usize, h: usize, bx: usize, by: usize, planes: &mut [f32; 192]) {
+    for y in 0..8 {
+        let row = (by * 8 + y).min(h - 1) * w
+        for x in (0..8).step_by(4) {
+            var values: [f32; 12] = undefined
+            for k in 0..4 {
+                let p = 4 * (row + (bx * 8 + x + k).min(w - 1))
+                values[k] = q.linear[rgba[p] as usize]
+                values[k + 4] = q.linear[rgba[p + 1] as usize]
+                values[k + 8] = q.linear[rgba[p + 2] as usize]
+            }
+            let r = Cone.load(&values, 0)
+            let g = Cone.load(&values, 4)
+            let b = Cone.load(&values, 8)
+            let l = opsin(r * 0.30 + g * 0.622 + b * 0.078)
+            let m = opsin(r * 0.23 + g * 0.692 + b * 0.078)
+            let s = opsin(r * 0.2434226892 + g * 0.2047674442 + b * 0.5518098665)
+            let i = y * 8 + x
+            let luma = (l + m) * 0.5
+            ((l - m) * 0.5).store(planes, i)
+            luma.store(planes, 64 + i)
+            // Default B-from-Y correlation is one for DC and AC.
+            (s - luma).store(planes, 128 + i)
+        }
+    }
+}
+
+// The DCT8 case of AdjustQuantBlockAC in libjxl's enc_group.cc.
+// Measure sparsity in the four frequency quadrants and protect isolated
+// high frequencies. Shared block precision is the highest requested by
+// any of the three channels. Only luma uses the adjusted dead zones.
+fn adjust_block(values: &[f32; 64], initial: u32, c: usize, thresholds: &mut [f32; 4]) -> u32 {
+    var nonzero: [f32; 4] = [0.0; 4]
+    var error: [f32; 4] = [0.0; 4]
+    var border: f32 = 0.0
+    for k in 1..64 {
+        let q = (k >> 5) * 2 + ((k >> 2) & 1)
+        let v = values[k].abs() * initial as f32
+        if v < (if q == 0 { 0.58 as f32 } else { 0.64 }) {
+            if c == 1 { error[q] = error[q].max(v) }
+        } else {
+            nonzero[q] += v.round()
+            if q == 3 && (k >= 56 || k % 8 == 7) { border += v }
+        }
+    }
+    let sum = nonzero[0] + nonzero[1] + nonzero[2] + nonzero[3]
+    var quant = initial
+    if c == 1 && sum == 0.0 {
+        let side = error[1].max(error[2])
+        if error[3] > 0.46 || side > 0.46 { quant += 1 }
+        let scale = 0.9999 * quant as f32 / initial as f32
+        if error[3] > 0.46 { thresholds[3] = error[3] * scale } else if side > 0.46 { thresholds[1] = side * scale; thresholds[2] = thresholds[1] } else if error[0] > 0.46 { thresholds[0] = error[0] * scale }
+    }
+    let boost: [f32; 3] = [70.0, 30.0, 60.0]
+    quant = (quant + (boost[c] * border / (sum + 1.0)) as u32).min(255)
+    if sum < 11.0 { quant = (quant + 1).min(255) }
+    let activity = nonzero[0].min(nonzero[1]).min(nonzero[2]).min(nonzero[3]).min(15.0) as u32
+    if c == 1 {
+        for i in 1..4 { thresholds[i] += 0.01 * activity as f32 }
+    }
+    (quant.max(activity) - activity).max(4).max(quant / 2)
+}
+
+fn fdct(q: &Quant, src: &[f32], c: usize, values: &mut [f32; 64]) {
+    transform.forward8(src, values)
+    values[0] *= q.dc[c]
+    let dc = values[0]
+    for k in (0..64).step_by(4) {
+        (Cone.load(values, k) * Cone.load(&q.ac, c * 64 + k)).store(values, k)
+    }
+    values[0] = dc
+}
+
+// Natural zigzag order for an 8x8 transform. Quantize directly into
+// the token stream so trailing zeros never need to be written or read.
+const AC8: [usize; 63] = [
+    1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+    12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+fn tokenize8(q: &Quant, values: &mut [[f32; 64]; 3], c: usize, qf: f32, cx: f32, cb: f32, thresholds: &[f32; 4], tokens: &mut [u32; >..]) {
+    let count = tokens.len()
+    tokens.push(0)
+    var zeros: usize = 0
+    var nonzero: u32 = 0
+    for i in AC8 {
+        let quad = (i >> 5) * 2 + ((i >> 2) & 1)
+        let limit = if c == 1 { thresholds[quad] } else if quad == 0 { 0.58 } else { 0.62 }
+        let v = values[c][i] * qf
+        if v.abs() < limit { zeros += 1; continue }
+        let rounded = v.round()
+        if rounded == 0.0 { zeros += 1; continue }
+        if c == 1 {
+            // QuantizeRoundtripYBlockAC with the default Y bias.
+            let yhat = if rounded.abs() == 1.0 { rounded * 0.92994550108 } else { rounded - 0.145 / rounded }
+            let decoded = yhat / (q.ac[64 + i] * qf)
+            values[0][i] -= decoded * cx * q.ac[i]
+            values[2][i] -= decoded * (1.0 + cb) * q.ac[128 + i]
+        }
+        let r = rounded as i32
+        for _ in 0..zeros { tokens.push(0) }
+        zeros = 0
+        tokens.push(((r as u32) << 1) ^ ((r >> 31) as u32))
+        nonzero += 1
+    }
+    tokens[count] = nonzero
+}
+
+fn alpha_group(s: &mut Stream, data: &mut [u8; >..], rgba: &[u8], w: usize, h: usize, x: usize, y: usize) {
+    let width = (w - x).min(256)
+    let height = (h - y).min(256)
+    var alpha: [i32; >..] = []
+    for j in 0..height {
+        for i in 0..width { alpha.push(rgba[4 * ((y + j) * w + x + i) + 3] as i32) }
+    }
+    let ws: [usize; 1] = [width]
+    let hs: [usize; 1] = [height]
+    write_planes(s, data, &ws, &hs, &alpha)
+}
+
+fn lf_section(s: &mut Stream, data: &mut [u8; >..], dc: &[i32], qf: &[i32], strategies: &[u8], correlations: &[i8], sharpness: &[u8], w: usize, h: usize, x: usize, y: usize) {
+    let width = (w - x).min(256)
+    let height = (h - y).min(256)
+    let n = width * height
+    put(s, data, 2, 1)
+    var values: [i32; >..<] = []
+    for c in 0..3 {
+        for j in 0..height {
+            let p = (c * h + y + j) * w + x
+            values.extend(&dc[p..p + width])
+        }
+    }
+    let ws: [usize; 3] = [width; 3]
+    let hs: [usize; 3] = [height; 3]
+    write_dc(s, data, &ws, &hs, &values, true)
+    values.clear()
+    // Metadata contains one strategy and quantizer per transform,
+    // but sharpness is still sampled on the complete 8x8 grid.
+    let tx = (width + 7) / 8
+    let ty = (height + 7) / 8
+    let tile = tx * ty
+    for c in 0..2 {
+        for j in 0..ty {
+            let start = (y / 8 + j) * ((w + 7) / 8) + x / 8
+            for i in start..start + tx { values.push(correlations[2 * i + c] as i32) }
+        }
+    }
+    for j in 0..height {
+        let start = (y + j) * w + x
+        for p in start..start + width {
+            if strategies[p] != 27 { values.push(strategies[p] as i32) }
+        }
+    }
+    let count = values.len() - 2 * tile
+    put(s, data, 32 - ((n - 1) as u32).leading_zeros() as u32, (count - 1) as u32)
+    let mw: [usize; 4] = [tx, tx, count, width]
+    let mh: [usize; 4] = [ty, ty, 2, height]
+    for j in 0..height {
+        let start = (y + j) * w + x
+        for p in start..start + width {
+            if strategies[p] != 27 { values.push(qf[p]) }
+        }
+    }
+    if sharpness.len() != 0 {
+        for j in 0..height {
+            let start = (y + j) * w + x
+            for i in start..start + width { values.push(sharpness[i] as i32) }
+        }
+    }
+    if count >= 512 {
+        write_metadata(s, data, &values, count, 2 * tile, width)
+        return
+    }
+    if sharpness.len() == 0 { for _ in 0..n { values.push(4) } }
+    write_planes(s, data, &mw, &mh, &values)
+}
+
+fn lossy_header(s: &mut Stream, out: &mut [u8; >..], w: u32, h: u32, alpha: bool, distance: f32) {
+    put(s, out, 17, 0x0aff)
+    dimension(s, out, h)
+    put(s, out, 3, 0)
+    dimension(s, out, w)
+    if alpha {
+        put(s, out, 6, 32)
+        put(s, out, 3, 5)
+        put(s, out, 4, 3) // XYB, sRGB, no extensions
+    } else { put(s, out, 1, 1) }
+    put(s, out, 1, 1)
+    align(s, out)
+    put(s, out, 8, 0) // VarDCT, regular frame, no flags, no upsampling
+    if alpha { put(s, out, 2, 0) }
+    put(s, out, 6, 19) // X and B quant matrix scales
+    put(s, out, 5, 0)
+    if alpha { put(s, out, 2, 0) }
+    put(s, out, 3, 1) // final, no name
+    // SetLoopFilter from enc_frame.cc. Use the same quality thresholds
+    // for the inverse filter and the signaled forward filter.
+    put(s, out, 1, 0)
+    if distance > 0.5 { put(s, out, 2, 1) } else { put(s, out, 1, 0) }
+    let passes: u32 = if distance < 0.7 { 0 } else if distance < 1.5 { 1 } else if distance < 4.0 { 2 } else { 3 }
+    put(s, out, 2, passes)
+    if passes != 0 { put(s, out, 3, 0) }
+    put(s, out, 5, 0) // no extensions or TOC permutation
+    align(s, out)
+}
+
+// Keep the initial quantizer and filtered opsin samples for each group
+// during perceptual refinement. A group never uses pixels outside its
+// bounds once the inverse filter has consumed its halo.
+pub struct Prepared {
+    enabled: bool,
+    width: u32,
+    height: u32,
+    distance: f32,
+    samples: [f32; >..],
+}
+
+pub fn prepared() -> Prepared {
+    Prepared { enabled: true, width: 0, height: 0, distance: 0.0, samples: [] }
+}
+
+pub fn encode_pass(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], distance: f32, adjustments: &[f32], strategies: &mut [u8; >..], initial: &mut [f32; >..]) -> Result<(), Error> {
+    var source = prepared()
+    source.enabled = false
+    encode_blocks(width, height, rgba, out, distance, adjustments, "", strategies, initial, true, &mut source)
+}
+
+pub fn encode_fixed(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], distance: f32, adjustments: &[f32], strategies: &[u8]) -> Result<(), Error> {
+    if strategies.len() == 0 { return Err(Error.BadHeader) }
+    var kinds: [u8; >..] = []
+    var initial: [f32; >..] = []
+    var source = prepared()
+    source.enabled = false
+    encode_blocks(width, height, rgba, out, distance, adjustments, strategies, &mut kinds, &mut initial, false, &mut source)
+}
+
+// Start with an empty partition and quantizer field. Keep both arrays
+// and the source pixels unchanged on subsequent trials with new gains.
+pub fn encode_trial(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], distance: f32, adjustments: &[f32], strategies: &mut [u8; >..], initial: &mut [f32; >..], source: &mut Prepared) -> Result<(), Error> {
+    let first = source.width == 0
+    if first && (strategies.len() != 0 || initial.len() != 0) { return Err(Error.BadHeader) }
+    encode_blocks(width, height, rgba, out, distance, adjustments, "", strategies, initial, first, source)
+}
+
+fn encode_blocks(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], distance: f32, adjustments: &[f32], fixed: &[u8], strategies: &mut [u8; >..], initial: &mut [f32; >..], search: bool, source: &mut Prepared) -> Result<(), Error> {
+    var frame = candidate()
+    let start = if !search && source.width != 0 { 0 as usize } else { strategies.len() }
+    prepare_frame(width, height, rgba, distance, adjustments, fixed, strategies, initial, search, source, &mut frame)?
+    emit_frame(&frame, width, height, rgba, out, distance, &strategies[start..strategies.len()], "")
+}
+
+// Intermediate representation shared by the entropy writer and the
+// in-process reconstruction used to evaluate a candidate.
+pub struct Candidate {
+    pub dc: [i32; >..<],
+    pub field: [i32; >..<],
+    pub tokens: [u32; >..<],
+    ends: [usize; >..<],
+    pub correlations: [i8; 32768],
+    pub global: u32,
+    pub quant_dc: u32,
+    pub requested: u32,
+    alpha: bool,
+}
+
+pub fn candidate() -> Candidate {
+    Candidate { dc: [], field: [], tokens: [], ends: [], correlations: [0; 32768], global: 0, quant_dc: 0, requested: 0, alpha: false }
+}
+
+pub fn prepare_frame(width: u32, height: u32, rgba: &[u8], distance: f32, adjustments: &[f32], fixed: &[u8], strategies: &mut [u8; >..], initial: &mut [f32; >..], search: bool, source: &mut Prepared, frame: &mut Candidate) -> Result<(), Error> {
+    common.check_rgba(width, height, rgba)?
+    if !(distance >= 0.1 && distance <= 15.0) { return Err(Error.BadHeader) }
+    let w = width as usize
+    let h = height as usize
+    frame.dc.clear()
+    frame.field.clear()
+    frame.tokens.clear()
+    frame.ends.clear()
+    frame.alpha = count_channels(rgba, w * h) % 2 == 0
+    let bw = (w + 7) / 8
+    let bh = (h + 7) / 8
+    let n = bw * bh
+    if adjustments.len() != 0 && adjustments.len() != n { return Err(Error.BadHeader) }
+    for gain in adjustments {
+        if !(gain > 0.0 && gain - gain == 0.0) { return Err(Error.BadHeader) }
+    }
+    if fixed.len() != 0 && !valid_partition(fixed, bw, bh) { return Err(Error.BadHeader) }
+    // 48 MiB maximum for samples. If a larger image or allocation
+    // pressure prevents reuse, compute each tile locally as usual.
+    if search && source.enabled {
+        source.width = width
+        source.height = height
+        source.distance = distance
+        source.enabled = n <= 65536 && source.samples.try_reserve(n * 192)
+    }
+    let refinement = !search && source.width != 0
+    let reuse = refinement && source.enabled
+    if refinement && (width != source.width || height != source.height || distance != source.distance || initial.len() != n || !valid_partition(strategies, bw, bh)) { return Err(Error.BadHeader) }
+    if reuse && source.samples.len() != 192 * n { return Err(Error.BadHeader) }
+    var cursor: usize = 0
+    let start_kind: usize = if refinement { 0 } else { strategies.len() }
+    let start_q = initial.len()
+    if !refinement {
+        if !strategies.try_reserve(n) || (search && !initial.try_reserve(n)) { return Err(Error.Limit) }
+        if fixed.len() != 0 { strategies.extend(fixed) } else { for _ in 0..n { strategies.push(0) } }
+        if search { for _ in 0..n { initial.push(0.0) } }
+    }
+    let kinds = &mut strategies[start_kind..start_kind + n]
+    let ratio = (distance + 0.13731743) / 1.13731743
+    var cache = BlockCache { at: [0; 27], order: [], scales: [], input: [], coeff: [], distance: distance,
+        delta: 10.8332733 * scalar.pow(ratio, 0.367029407),
+        zeros: 9.3089059 * scalar.pow(ratio, 0.509909267),
+        loss: 1.2 * scalar.pow(ratio, 0.336778067) }
+    let nx = (bw + 31) / 32
+    let ny = (bh + 31) / 32
+    let q = quantizer(distance, frame.requested)
+    let rescale = default_scale(distance) as f32 / q.global as f32
+    let reuse_chroma = refinement && frame.global != 0
+    frame.global = q.global
+    frame.quant_dc = q.quant_dc
+    var dc: [f32; >..] = []
+    for _ in 0..3 * bw * bh { dc.push(0.0) }
+    let field = &mut frame.field
+    for _ in 0..bw * bh { field.push(0) }
+    var tile = Tile { planes: [], luma: [], mask: [], x: 0, y: 0, w: 0, h: 0 }
+    let tokens = &mut frame.tokens
+    let ends = &mut frame.ends
+    // DIM_MAX permits at most 128 tiles per axis.
+    let correlations = &mut frame.correlations
+    let pitch = (bw + 7) / 8
+    let channels: [usize; 3] = [1, 0, 2]
+    for gy in 0..ny {
+        for gx in 0..nx {
+            if reuse {
+                tile.x = gx * 32
+                tile.y = gy * 32
+                tile.w = (bw - tile.x).min(32)
+                tile.h = (bh - tile.y).min(32)
+                let end = cursor + tile.w * tile.h * 192
+                tile.planes.clear()
+                tile.planes.extend(&source.samples[cursor..end])
+                cursor = end
+            } else { prepare_tile(&mut tile, &q, rgba, w, h, gx, gy) }
+            for y in gy * 32..(gy * 32 + 32).min(bh) {
+                for x in gx * 32..(gx * 32 + 32).min(bw) {
+                    let p = y * bw + x
+                    let v = if refinement { initial[p] } else { quant_field(&tile, x - tile.x, y - tile.y, if distance <= 0.5 { distance * 0.62 } else { distance }, q.scale) }
+                    if search { initial[start_q + p] = v }
+                    let gain: f32 = if adjustments.len() == 0 { 1.0 } else { adjustments[p] }
+                    field[p] = (v * gain * rescale).min(256.0).max(1.0).round() as i32
+                }
+            }
+            if !refinement && fixed.len() == 0 { prepare_mask(&mut tile) }
+            if !reuse && distance > 0.5 { inverse_gaborish(&mut tile) }
+            if search && source.enabled {
+                let width = (bw - gx * 32).min(32) * 192
+                for y in gy * 32..(gy * 32 + 32).min(bh) {
+                    let i = ((y - tile.y) * tile.w + gx * 32 - tile.x) * 192
+                    source.samples.extend(&tile.planes[i..i + width])
+                }
+            }
+            if !refinement && fixed.len() == 0 { choose_blocks(&mut cache, &tile, &q, field, kinds, bw, bh, gx * 32, gy * 32) }
+            if !reuse_chroma {
+                for y in (gy * 32..(gy * 32 + 32).min(bh)).step_by(8) {
+                    for x in (gx * 32..(gx * 32 + 32).min(bw)).step_by(8) {
+                        let i = 2 * (y / 8 * pitch + x / 8)
+                        let (a, b) = chroma_tile(&mut cache, &tile, &q, kinds, field, bw, x, y, (bw - x).min(8), (bh - y).min(8))
+                        correlations[i] = a
+                        correlations[i + 1] = b
+                    }
+                }
+            }
+            for y in gy * 32..(gy * 32 + 32).min(bh) {
+                for x in gx * 32..(gx * 32 + 32).min(bw) {
+                    let kind = kinds[y * bw + x] as usize
+                    if kind == 27 { continue }
+                    let pos = 2 * (y / 8 * pitch + x / 8)
+                    let cx = correlations[pos] as f32 / 84.0
+                    let cb = correlations[pos + 1] as f32 / 84.0
+                    if kind != 0 {
+                        encode_variable(&mut cache, &tile, &q, field, &mut dc, tokens, bw, bh, x, y, kind, cx, cb)
+                        continue
+                    }
+                    let bx = x - tile.x
+                    let by = y - tile.y
+                    let base = (by * tile.w + bx) * 192
+                    let planes = &tile.planes[base..base + 192]
+                    let initial = field[y * bw + x] as u32
+                    var values: [[f32; 64]; 3] = undefined
+                    var thresholds: [f32; 4] = [0.58, 0.64, 0.64, 0.64]
+                    var qf: u32 = 0
+                    for c in 0..3 {
+                        fdct(&q, &planes[c * 64..c * 64 + 64], c, &mut values[c])
+                        // The tile stores B-Y. Measure masking on the original B
+                        // before subtracting the luma the decoder will recover.
+                        if c == 2 {
+                            for i in (0..64).step_by(4) {
+                                let color = Cone.load(&values[2], i) + Cone.load(&values[1], i) * Cone.load(&q.blue_scale, i)
+                                color.store(&mut values[2], i)
+                            }
+                        }
+                        qf = qf.max(adjust_block(&values[c], initial, c, &mut thresholds))
+                    }
+                    field[y * bw + x] = qf as i32 - 1
+                    for k in 0..3 {
+                        let c = channels[k]
+                        dc[(k * bh + y) * bw + x] = values[c][0]
+                        tokenize8(&q, &mut values, c, qf as f32, cx, cb, &thresholds, tokens)
+                    }
+                }
+            }
+            ends.push(tokens.len())
+        }
+    }
+    quantize_dc(&dc, bw, bh, &mut frame.dc)
+    Ok(())
+}
+
+pub fn candidate_header(width: u32, height: u32, distance: f32, out: &mut [u8; >..]) {
+    var head = Stream { bits: 0, count: 0 }
+    lossy_header(&mut head, out, width, height, false, distance)
+}
+
+pub fn emit_frame(frame: &Candidate, width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], distance: f32, kinds: &[u8], sharpness: &[u8]) -> Result<(), Error> {
+    let w = width as usize
+    let h = height as usize
+    let bw = (w + 7) / 8
+    let bh = (h + 7) / 8
+    let n = bw * bh
+    let nx = (bw + 31) / 32
+    let ny = (bh + 31) / 32
+    let single = nx * ny == 1
+    let alpha = frame.alpha
+    var head = Stream { bits: 0, count: 0 }
+    lossy_header(&mut head, out, width, height, alpha, distance)
+    var s = Stream { bits: 0, count: 0 }
+    var data: [u8; >..] = []
+    put(&mut s, &mut data, 1, 1)
+    if frame.global <= 2048 { put(&mut s, &mut data, 13, 4 * (frame.global - 1)) } else if frame.global <= 4096 { put(&mut s, &mut data, 13, 1 + 4 * (frame.global - 2049)) } else if frame.global <= 8192 { put(&mut s, &mut data, 14, 2 + 4 * (frame.global - 4097)) } else { put(&mut s, &mut data, 18, 3 + 4 * (frame.global - 8193)) }
+    if frame.quant_dc <= 256 { put(&mut s, &mut data, 10, 2 + 4 * (frame.quant_dc - 1)) } else { put(&mut s, &mut data, 18, 3 + 4 * (frame.quant_dc - 1)) }
+    let modeled = n >= 16
+    var groups = Groups { count: 2, cut: 256 }
+    if modeled {
+        groups = block_groups(&mut s, &mut data, kinds, &frame.field)
+        put(&mut s, &mut data, 2, 1) // default correlation, local trees
+    } else { put(&mut s, &mut data, 3, 3) }
+    if alpha {
+        if single { alpha_group(&mut s, &mut data, rgba, w, h, 0, 0) } else { put(&mut s, &mut data, 4, 2) }
+    }
+    var start: usize = 0
+    if !single {
+        align(&mut s, &mut data)
+        toc(&mut head, out, data.len() as u32)
+        start = data.len()
+    }
+    for gy in 0..(bh + 255) / 256 {
+        for gx in 0..(bw + 255) / 256 {
+            lf_section(&mut s, &mut data, &frame.dc, &frame.field, kinds, &frame.correlations, sharpness, bw, bh, gx * 256, gy * 256)
+            if !single {
+                align(&mut s, &mut data)
+                toc(&mut head, out, (data.len() - start) as u32)
+                start = data.len()
+            }
+        }
+    }
+    put(&mut s, &mut data, 1, 1)
+    put(&mut s, &mut data, 32 - ((nx * ny - 1) as u32).leading_zeros() as u32, 0)
+    var reordered: [u32; >..<] = []
+    var scan = Scan { count: [0; 7], values: [0; ORDER_SIZE], mask: 0 }
+    scan_orders(&mut s, &mut data, frame, kinds, bw, bh, &mut scan, &mut reordered)
+    let tokens = &frame.tokens
+    let ends = &frame.ends
+    var model = ac_model()
+    var code = EMPTY
+    var contexts: [u16; >..] = []
+    let limit = if scan.mask == 0 { tokens.len() } else { n * 192 }
+    let save_contexts = modeled && !single && limit <= 4194304 && contexts.try_reserve(limit)
+    if modeled {
+        for v in tokens { if v >= 65536 { model.coding = Coding.Wide; break } }
+        var offset: usize = 0
+        for i, end in ends {
+            let input = &tokens[offset..end]
+            if scan.mask != 0 {
+                reordered.clear()
+                scan_group(&mut scan, input, kinds, bw, bh, i, false, &mut reordered)
+            }
+            let group: &[u32] = if scan.mask == 0 { input } else { &reordered[0..reordered.len()] }
+            ac_contexts(&mut model, group, kinds, bw, bh, i, &groups, &frame.field, true)
+            if save_contexts { contexts.extend(&model.contexts) }
+            offset = end
+        }
+        ans_tables(&mut model, &mut s, &mut data, 495 * groups.count)
+    } else {
+        put(&mut s, &mut data, 4, 2) // one shared prefix histogram
+        code = write_histogram(&mut s, &mut data, tokens)
+    }
+    if !single {
+        align(&mut s, &mut data)
+        toc(&mut head, out, (data.len() - start) as u32)
+        start = data.len()
+    }
+    var begin: usize = 0
+    var at: usize = 0
+    for i in 0..ends.len() {
+        let input = &tokens[begin..ends[i]]
+        if scan.mask != 0 && !single {
+            reordered.clear()
+            scan_group(&mut scan, input, kinds, bw, bh, i, false, &mut reordered)
+        }
+        let group: &[u32] = if scan.mask == 0 { input } else { &reordered[0..reordered.len()] }
+        if modeled {
+            if save_contexts {
+                model.contexts.clear()
+                model.contexts.extend(&contexts[at..at + group.len()])
+                at += group.len()
+            } else if !single {
+                ac_contexts(&mut model, group, kinds, bw, bh, i, &groups, &frame.field, false)
+            }
+            ac_write(&mut model, &mut s, &mut data, group)
+        } else { write_tokens(&mut s, &mut data, group, &code) }
+        begin = ends[i]
+        if alpha && !single { alpha_group(&mut s, &mut data, rgba, w, h, i % nx * 256, i / nx * 256) }
+        align(&mut s, &mut data)
+        toc(&mut head, out, (data.len() - start) as u32)
+        start = data.len()
+    }
+    align(&mut head, out)
+    out.extend(&data)
+    Ok(())
+}

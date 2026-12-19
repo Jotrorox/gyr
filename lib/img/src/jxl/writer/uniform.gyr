@@ -1,0 +1,90 @@
+// Fixed-width Modular coding for high-entropy images. A zero predictor
+// with offset 128 maps the entire 8-bit range onto symbols 0..255.
+// The canonical prefix codes all have length eight, so in LSB-first
+// transmission order each byte is the bit reversal of its symbol.
+fn uniform_header(s: &mut Stream, data: &mut [u8; >..]) {
+    put(s, data, 2, 3) // default LF dequantisation, global tree
+    put(s, data, 4, 2) // no LZ77, one cluster for tree tokens
+    let tree: [u32; 5] = [0, 0, 256, 0, 0]
+    let code = write_histogram(s, data, &tree)
+    write_tokens(s, data, &tree, &code)
+    put(s, data, 14, 34) // no LZ77, prefix, HybridUint(8,0,0)
+    put(s, data, 12, 15 | (127 << 5)) // alphabet 256
+    // Length alphabet uses 8 and 16 (repeat previous) only.
+    put(s, data, 2, 0)
+    for i in 0..11 {
+        if ORDER[i] == 8 || ORDER[i] == 16 { put(s, data, 4, 7) } else { put(s, data, 2, 0) }
+    }
+    // The initial previous length is eight. Repetitions follow
+    // count = (count - 2) * 4 + 3 + extra, giving 5, 17, 65, 256.
+    put(s, data, 3, 5)
+    put(s, data, 3, 5)
+    put(s, data, 3, 5)
+    put(s, data, 3, 3)
+    put(s, data, 4, 3) // global tree, no transforms
+}
+
+fn uniform_group(s: &mut Stream, data: &mut [u8; >..], g: &Group, rgba: &[u8], lut: &[u32; 256]) {
+    var words: [u32; 64] = undefined
+    for c in 0..g.channels {
+        let ch = if c == 1 && g.channels == 2 { 3 as usize } else { c }
+        for y in 0..g.height {
+            let at = g.start + y * g.stride
+            let src = &rgba[at..at + g.width * 4]
+            let n = g.width >> 2
+            let shift = s.count
+            var bits = s.bits
+            for i in 0..n {
+                let p = (i << 4) +% ch
+                let v = lut[src[p] as usize] | (lut[src[p +% 4] as usize] << 8) | (lut[src[p +% 8] as usize] << 16) | (lut[src[p +% 12] as usize] << 24)
+                bits |= (v as u64) << shift
+                words[i] = bits as u32
+                bits >>= 32
+            }
+            s.bits = bits
+            let bytes = words.to_bytes()
+            data.extend(&bytes[0..n * 4])
+            for i in n * 4..g.width { put(s, data, 8, lut[src[4 * i + ch] as usize]) }
+        }
+    }
+}
+
+fn uniform_frame(head: &mut Stream, data: &mut [u8; >..], out: &mut [u8; >..], w: usize, h: usize, channels: usize, rgba: &[u8]) {
+    var lut: [u32; 256] = undefined
+    for i in 0..256 {
+        let v = i as i32 - 128
+        lut[i] = reverse(((v << 1) ^ (v >> 31)) as u32, 8)
+    }
+    let nx = (w + 255) / 256
+    let ny = (h + 255) / 256
+    let single = nx * ny == 1
+    var s = Stream { bits: 0, count: 0 }
+    uniform_header(&mut s, data)
+    // A group has a four-bit header and exactly one byte per sample.
+    // The full table of contents is therefore known before encoding.
+    // Emit directly into out, avoiding a frame-sized temporary.
+    if single {
+        toc(head, out, data.len() as u32 + (s.count + 7) / 8 + (w * h * channels) as u32)
+    } else {
+        align(&mut s, data)
+        toc(head, out, data.len() as u32)
+        for _ in 0..((nx + 7) / 8) * ((ny + 7) / 8) + 1 { toc(head, out, 0) }
+        for y in 0..ny {
+            for x in 0..nx {
+                let g = group(w, h, channels, x, y)
+                toc(head, out, 1 + (g.width * g.height * channels) as u32)
+            }
+        }
+    }
+    align(head, out)
+    let _ = out.try_reserve(data.len() + w * h * channels + nx * ny + 4)
+    out.extend(data)
+    for y in 0..ny {
+        for x in 0..nx {
+            if !single { put(&mut s, out, 4, 3) }
+            let g = group(w, h, channels, x, y)
+            uniform_group(&mut s, out, &g, rgba, &lut)
+            align(&mut s, out)
+        }
+    }
+}

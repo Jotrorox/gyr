@@ -1,0 +1,296 @@
+// T.81 scan decoding for coefficient-preserving transcoding. Adapted
+// from libjxl jpeg/enc_jpeg_data_reader.cc and img.jpeg.
+// Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+use img.common.Error
+
+struct DecodeTable {
+    first: [u32; 17],
+    base: [usize; 17],
+    index: usize,
+    fast: [u16; 256],
+    combined: [u32; 1024],
+}
+const NO_TABLE: DecodeTable = DecodeTable { first: [0; 17], base: [0; 17], index: 0, fast: [0; 256], combined: [0; 1024] }
+
+fn lookup(code: &Huffman, index: usize) -> Result<DecodeTable, Error> {
+    var t = NO_TABLE
+    t.index = index + 1
+    var next: u32 = 0
+    var sym: usize = 0
+    for n in 1..17 {
+        next <<= 1
+        t.first[n] = next
+        t.base[n] = sym
+        if next + code.count[n] as u32 >= (1 as u32) << (n as u32) { return Err(Error.Corrupt) }
+        for _ in 0..code.count[n] {
+            if n <= 8 {
+                let left = 8 - n as u32
+                for i in (next << left)..((next + 1) << left) {
+                    t.fast[i as usize] = ((n as u16) << 8) | code.symbols[sym] as u16
+                }
+            }
+            // Decode common AC and DC symbols and their magnitude bits
+            // together. The high byte holds the total bits consumed, the
+            // next byte holds the run and the low half holds a signed value.
+            let symbol = code.symbols[sym]
+            let size = (symbol & 15) as u32
+            let length = n as u32 + size
+            if length <= 10 && (size != 0 || symbol == 0) {
+                let left = 10 - n as u32
+                let range = (1 as u32) << size
+                for i in (next << left)..((next + 1) << left) {
+                    let v = (i >> (10 - length)) & (range - 1)
+                    let level = if v < range / 2 { v -% (range - 1) } else { v }
+                    t.combined[i as usize] = (length << 24) | ((symbol as u32 >> 4) << 16) | (level & 65535)
+                }
+            }
+            sym += 1
+            next += 1
+        }
+    }
+    Ok(t)
+}
+
+struct Input {
+    pos: usize,
+    value: u32,
+    bits: u32,
+    last: [i32; 3],
+    eob: i32,
+}
+
+// Consume one byte, checking for stuffing and rejecting markers.
+fn octet(r: &mut Input, data: &[u8]) -> Result<(), Error> {
+    if r.pos >= data.len() { return Err(Error.Truncated) }
+    let b = data[r.pos]
+    r.pos += 1
+    if b == 255 {
+        if r.pos >= data.len() { return Err(Error.Truncated) }
+        if data[r.pos] != 0 { return Err(Error.Corrupt) }
+        r.pos += 1
+    }
+    r.value = (r.value << 8) | b as u32
+    r.bits += 8
+    Ok(())
+}
+
+fn take(r: &mut Input, data: &[u8], n: u32) -> Result<u32, Error> {
+    while r.bits < n { octet(r, data)? }
+    r.bits -= n
+    Ok((r.value >> r.bits) & (((1 as u32) << n) - 1))
+}
+
+fn receive(r: &mut Input, data: &[u8], n: u32) -> Result<i32, Error> {
+    if n == 0 { return Ok(0) }
+    let x = take(r, data, n)? as i32
+    let range = (1 as i32) << n
+    Ok(if x < range / 2 { x - range + 1 } else { x })
+}
+
+fn decode_symbol(r: &mut Input, data: &[u8], t: &DecodeTable, h: &Huffman) -> Result<u8, Error> {
+    // Peek across a byte boundary without consuming a possible marker.
+    // Fetch and unstuff the next byte only if the symbol actually needs it.
+    let next: u32 = if r.pos < data.len() { data[r.pos] as u32 } else { 0 }
+    let key = (if r.bits >= 8 { r.value >> (r.bits - 8) } else { ((r.value << 8) | next) >> r.bits }) & 255
+    let entry = t.fast[key as usize]
+    let length = (entry >> 8) as u32
+    if length != 0 {
+        if length > r.bits { octet(r, data)? }
+        r.bits -= length
+        return Ok(entry as u8)
+    }
+    var word = take(r, data, 8)?
+    for n in 9..17 {
+        word = (word << 1) | take(r, data, 1)?
+        let delta = word -% t.first[n]
+        if delta < h.count[n] as u32 { return Ok(h.symbols[t.base[n] + delta as usize]) }
+    }
+    Err(Error.Corrupt)
+}
+
+fn padding(r: &mut Input, j: &mut Record) -> Result<(), Error> {
+    if r.eob > 0 { return Err(Error.Corrupt) }
+    // Only the two-byte fast refill can leave unread whole bytes,
+    // and it never consumes a stuffed byte or a marker.
+    let unread = r.bits / 8
+    r.pos -= unread as usize
+    r.value >>= unread * 8
+    r.bits &= 7
+    while r.bits != 0 {
+        r.bits -= 1
+        if j.pad.len() >= 16777215 { return Err(Error.Limit) }
+        j.pad.push(((r.value >> r.bits) & 1) as u8)
+    }
+    Ok(())
+}
+
+// The end-of-band run state distinguishes a run that just ended (0)
+// from an ordinary block (-1). Two consecutive runs need an explicit
+// flush point in the reconstruction record to prevent coalescing.
+fn read_ac(r: &mut Input, data: &[u8], s: &Scan, t: &DecodeTable, h: &Huffman, block: &mut [i16], previous: usize) -> Result<(bool, usize, usize), Error> {
+    var k = s.ss.max(1)
+    var reset = false
+    var extra: usize = 0
+    let unit = (1 as i32) << s.al
+    if r.eob <= 0 {
+        while k <= s.se {
+            // Peek only into unstuffed runs. At most 25 bits are live.
+            if r.bits < 10 && data.len() - r.pos >= 2 {
+                let a = data[r.pos]
+                let b = data[r.pos + 1]
+                if a != 255 && b != 255 {
+                    r.value = (r.value << 16) | (a as u32 << 8) | b as u32
+                    r.bits += 16
+                    r.pos += 2
+                }
+            }
+            let entry: u32 = if r.bits < 10 { 0 } else { t.combined[((r.value >> (r.bits - 10)) & 1023) as usize] }
+            var run: usize = 0
+            var level: i32 = 0
+            if entry != 0 {
+                r.bits -= entry >> 24
+                if entry as i16 == 0 {
+                    reset = k == s.ss && r.eob == 0
+                    r.eob = 1
+                    break
+                }
+                run = ((entry >> 16) & 255) as usize
+                level = entry as i16 as i32
+            } else {
+                let code = decode_symbol(r, data, t, h)?
+                run = (code >> 4) as usize
+                let n = (code & 15) as u32
+                if n == 0 {
+                    if run != 15 {
+                        if s.ss == 0 && run != 0 { return Err(Error.Corrupt) }
+                        reset = k == s.ss && r.eob == 0
+                        r.eob = ((1 as i32) << run as u32) + take(r, data, run as u32)? as i32
+                        break
+                    }
+                    if s.ah == 0 {
+                        k += 16
+                        extra += 1
+                        if k > s.se + 1 { return Err(Error.Corrupt) }
+                        continue
+                    }
+                } else {
+                    if n + s.al >= 12 { return Err(Error.Corrupt) }
+                    level = receive(r, data, n)?
+                }
+            }
+            if s.ah == 0 {
+                k += run
+                let scaled = level * unit
+                if k > s.se || scaled < -2047 || scaled > 2047 { return Err(Error.Corrupt) }
+                block[ZIG[k]] = scaled as i16
+                extra = 0
+                k += 1
+            } else {
+                if level < -1 || level > 1 { return Err(Error.Corrupt) }
+                let new_value = (level * unit) as i16
+                loop {
+                    if k > s.se { return Err(Error.Corrupt) }
+                    let z = ZIG[k]
+                    k += 1
+                    if block[z] != 0 { correct(r, data, block, z, unit as i16)? } else if run != 0 { run -= 1 } else { block[z] = new_value; break }
+                }
+            }
+        }
+    }
+    // A refinement EOB can only correct previously nonzero terms.
+    // Remember the furthest symbol from this scan before skipping them.
+    let last: usize = if k > s.ss { previous.max(k - 1) } else { previous }
+    if r.eob > 0 && s.ah != 0 {
+        while k <= previous.min(s.se) {
+            let z = ZIG[k]
+            if block[z] != 0 { correct(r, data, block, z, unit as i16)? }
+            k += 1
+        }
+    }
+    r.eob -= 1
+    Ok((reset, extra, last))
+}
+
+fn correct(r: &mut Input, data: &[u8], block: &mut [i16], z: usize, unit: i16) -> Result<(), Error> {
+    if r.bits == 0 { octet(r, data)? }
+    r.bits -= 1
+    if ((r.value >> r.bits) & 1) != 0 && (block[z] & unit) == 0 {
+        let v = block[z]
+        block[z] = if v < 0 { v - unit } else { v + unit }
+    }
+    Ok(())
+}
+
+fn read_mcu_scan(j: &mut Record, q: &mut Coefficients, s: &mut Scan, tables: &[DecodeTable; 8], data: &[u8], pos: usize, progressive: bool) -> Result<usize, Error> {
+    var r = Input { pos: pos, value: 0, bits: 0, last: [0; 3], eob: -1 }
+    let interleaved = s.count > 1
+    let mx = q.horizontal[0].max(q.horizontal[1]).max(q.horizontal[2])
+    let my = q.vertical[0].max(q.vertical[1]).max(q.vertical[2])
+    let base = q.order[s.component[0]]
+    let gx = if interleaved { 1 } else { q.horizontal[base] }
+    let gy = if interleaved { 1 } else { q.vertical[base] }
+    let cols = (q.width * gx + 8 * mx - 1) / (8 * mx)
+    let rows = (q.height * gy + 8 * my - 1) / (8 * my)
+    var effective = Scan { count: s.count, component: s.component, ac: s.ac, dc: s.dc, ss: s.ss, se: s.se, al: s.al, ah: s.ah, reset: 0, extra: 0, end: 0 }
+    if !progressive { effective.ss = 0; effective.se = 63; effective.al = 0; effective.ah = 0 }
+    var index: usize = 0
+    var rst: u8 = 0
+    var extra: [Point; >..] = []
+    s.reset = j.points.len()
+    for y in 0..rows {
+        for x in 0..cols {
+            if j.restart != 0 && index != 0 && (y * cols + x) % j.restart == 0 {
+                padding(&mut r, j)?
+                if r.pos + 2 > data.len() { return Err(Error.Truncated) }
+                if data[r.pos] != 255 || data[r.pos + 1] != 208 + rst { return Err(Error.Corrupt) }
+                r.pos += 2
+                rst = (rst + 1) & 7
+                r.last = [0; 3]
+                r.eob = -1
+            }
+            for i in 0..s.count {
+                let c = q.order[s.component[i]]
+                let nx = if interleaved { q.horizontal[c] } else { 1 }
+                let ny = if interleaved { q.vertical[c] } else { 1 }
+                let td = &tables[s.dc[i]]
+                let ta = &tables[s.ac[i]]
+                for dy in 0..ny {
+                    for dx in 0..nx {
+                        let at = 64 * ((c * q.rows + y * ny + dy) * q.stride + x * nx + dx)
+                        let block = &mut q.data[at..at + 64]
+                        if effective.ss == 0 {
+                            if effective.ah == 0 {
+                                if td.index == 0 { return Err(Error.Corrupt) }
+                                let entry: u32 = if r.bits < 10 { 0 } else { td.combined[((r.value >> (r.bits - 10)) & 1023) as usize] }
+                                if entry != 0 {
+                                    r.bits -= entry >> 24
+                                    r.last[c] += entry as i16 as i32
+                                } else {
+                                    let n = decode_symbol(&mut r, data, td, &j.codes[td.index - 1])? as u32
+                                    r.last[c] += receive(&mut r, data, n)?
+                                }
+                                let dc = r.last[c] * ((1 as i32) << effective.al)
+                                if dc < -2047 || dc > 2047 { return Err(Error.Corrupt) }
+                                block[0] = dc as i16
+                            } else if take(&mut r, data, 1)? != 0 { block[0] |= (1 as i16) << effective.al }
+                        }
+                        if effective.se != 0 {
+                            if ta.index == 0 { return Err(Error.Corrupt) }
+                            let previous = q.last[at / 64] as usize
+                            let (reset, runs, last) = read_ac(&mut r, data, &effective, ta, &j.codes[ta.index - 1], block, previous)?
+                            q.last[at / 64] = last as u8
+                            if reset { j.points.push(Point { index: index, runs: 0 }) }
+                            if runs != 0 { extra.push(Point { index: index, runs: runs }) }
+                        }
+                        index += 1
+                    }
+                }
+            }
+        }
+    }
+    padding(&mut r, j)?
+    s.extra = j.points.len()
+    for p in extra { j.points.push(p) }
+    s.end = j.points.len()
+    Ok(r.pos)
+}

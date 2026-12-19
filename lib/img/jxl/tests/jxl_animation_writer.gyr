@@ -1,0 +1,62 @@
+use img.jxl
+use img.common.Error
+
+// The first canvas is opaque gray. The next requires color, and a later
+// canvas introduces alpha. All frames share the same channel metadata.
+#[test]
+fn jxl_encode_animation() {
+    var src: [u8; >..] = []
+    for frame in 0..4 {
+        for x in 0..257 {
+            src.push(x as u8)
+            src.push(if frame == 0 { x as u8 } else { 77 })
+            src.push(if frame == 0 { x as u8 } else { frame as u8 })
+            src.push(if frame < 2 { 255 } else { x as u8 })
+        }
+    }
+    let duration: [u32; 4] = [1, 255, 256, 0]
+    var stream: [u8; >..] = []
+    stream.push(99)
+    jxl.encode_animation(257, 1, &src, &duration, 30000, 1001, 4, &mut stream).unwrap()
+    assert(stream[0] == 99)
+    var pixels: [u8; >..] = []
+    var timing: [jxl.Timing; >..] = []
+    let a = jxl.decode_animation(&stream[1..stream.len()], &mut pixels, &mut timing).unwrap()
+    assert(a.image.width == 257 && a.image.height == 1 && a.image.channels == 4)
+    assert(a.ticks_num == 30000 && a.ticks_den == 1001 && a.loops == 4 && !a.timecodes)
+    assert(timing.len() == 4 && pixels.len() == src.len())
+    for i in 0..4 { assert(timing[i].duration == duration[i]) }
+    for i in 0..src.len() { assert(pixels[i] == src[i]) }
+}
+
+#[test]
+fn jxl_animation_timing_fields() {
+    let num: [u32; 4] = [100, 1000, 24, 1073741824]
+    let den: [u32; 4] = [1, 1001, 256, 1024]
+    let loops: [u32; 4] = [0, 7, 65535, 4294967295]
+    for i in 0..4 {
+        var stream: [u8; >..] = []
+        jxl.encode_animation(1, 1, &[7, 7, 7, 255], &[4294967295], num[i], den[i], loops[i], &mut stream).unwrap()
+        var pixels: [u8; >..] = []
+        var timing: [jxl.Timing; >..] = []
+        let a = jxl.decode_animation(&stream, &mut pixels, &mut timing).unwrap()
+        assert(a.ticks_num == num[i] && a.ticks_den == den[i] && a.loops == loops[i])
+        assert(timing.len() == 1 && timing[0].duration == 4294967295)
+        assert(a.image.channels == 1 && pixels.len() == 4 && pixels[0] == 7)
+    }
+}
+
+#[test]
+fn jxl_invalid_animation_is_atomic() {
+    let src: [u8; 8] = [0; 8]
+    var out: [u8; >..] = []
+    out.push(42)
+    assert(jxl.encode_animation(1, 1, &src, &[], 10, 1, 0, &mut out) == Err(Error.BadHeader))
+    assert(jxl.encode_animation(1, 1, &src, &[0, 1], 10, 1, 0, &mut out) == Err(Error.BadHeader))
+    assert(jxl.encode_animation(1, 1, &src, &[1, 1, 1], 10, 1, 0, &mut out) == Err(Error.BadHeader))
+    assert(jxl.encode_animation(1, 1, &src, &[1], 0, 1, 0, &mut out) == Err(Error.BadHeader))
+    assert(jxl.encode_animation(1, 1, &src, &[1], 10, 0, 0, &mut out) == Err(Error.BadHeader))
+    assert(jxl.encode_animation(1, 1, &src, &[1], 1073741825, 1, 0, &mut out) == Err(Error.Limit))
+    assert(jxl.encode_animation(1, 1, &src, &[1], 1, 1025, 0, &mut out) == Err(Error.Limit))
+    assert(out.len() == 1 && out[0] == 42)
+}

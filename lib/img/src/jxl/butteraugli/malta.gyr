@@ -1,0 +1,185 @@
+// Adapted from libjxl's MaltaUnit and MaltaDiffMapT. Copyright (c) the
+// JPEG XL Project Authors. See ../LICENSE.
+//
+// Integrate the signed error along sixteen short lines in a 9x9 window.
+// Each noncentral tap is paired with its reflection through the center.
+// The last four dense lines intentionally repeat earlier directions.
+// p2L1, for example, sums pixels two rows down and one left,
+// and two rows up and one right. Padding bounds every offset.
+fn low(p: &[f32], i: usize, s: usize) -> Vec {
+    let center = Vec.load(p, i)
+    let p0R4 = Vec.load(p, i -% (4)) + Vec.load(p, i +% (4))
+    let p0R2 = Vec.load(p, i -% (2)) + Vec.load(p, i +% (2))
+    let l0 = center + p0R4 + p0R2
+    var energy = l0 * l0
+    let p4R0 = Vec.load(p, i -% (4 *% s)) + Vec.load(p, i +% (4 *% s))
+    let p2R0 = Vec.load(p, i -% (2 *% s)) + Vec.load(p, i +% (2 *% s))
+    let l1 = center + p4R0 + p2R0
+    energy += l1 * l1
+    let p3R3 = Vec.load(p, i -% (3 *% s +% 3)) + Vec.load(p, i +% (3 *% s +% 3))
+    let p2R2 = Vec.load(p, i -% (2 *% s +% 2)) + Vec.load(p, i +% (2 *% s +% 2))
+    let l2 = center + p3R3 + p2R2
+    energy += l2 * l2
+    let p3L3 = Vec.load(p, i -% (3 *% s -% 3)) + Vec.load(p, i +% (3 *% s -% 3))
+    let p2L2 = Vec.load(p, i -% (2 *% s -% 2)) + Vec.load(p, i +% (2 *% s -% 2))
+    let l3 = center + p3L3 + p2L2
+    energy += l3 * l3
+    let p4L1 = Vec.load(p, i -% (4 *% s -% 1)) + Vec.load(p, i +% (4 *% s -% 1))
+    let p2L1 = Vec.load(p, i -% (2 *% s -% 1)) + Vec.load(p, i +% (2 *% s -% 1))
+    let l4 = center + p4L1 + p2L1
+    energy += l4 * l4
+    let p4R1 = Vec.load(p, i -% (4 *% s +% 1)) + Vec.load(p, i +% (4 *% s +% 1))
+    let p2R1 = Vec.load(p, i -% (2 *% s +% 1)) + Vec.load(p, i +% (2 *% s +% 1))
+    let l5 = center + p4R1 + p2R1
+    energy += l5 * l5
+    let p1R4 = Vec.load(p, i -% (s +% 4)) + Vec.load(p, i +% (s +% 4))
+    let p1R2 = Vec.load(p, i -% (s +% 2)) + Vec.load(p, i +% (s +% 2))
+    let l6 = center + p1R4 + p1R2
+    energy += l6 * l6
+    let p1L4 = Vec.load(p, i -% (s -% 4)) + Vec.load(p, i +% (s -% 4))
+    let p1L2 = Vec.load(p, i -% (s -% 2)) + Vec.load(p, i +% (s -% 2))
+    let l7 = center + p1L4 + p1L2
+    energy += l7 * l7
+    let p3R2 = Vec.load(p, i -% (3 *% s +% 2)) + Vec.load(p, i +% (3 *% s +% 2))
+    let l8 = center + p3R2 + p2R1
+    energy += l8 * l8
+    let p3L2 = Vec.load(p, i -% (3 *% s -% 2)) + Vec.load(p, i +% (3 *% s -% 2))
+    let l9 = center + p3L2 + p2L1
+    energy += l9 * l9
+    let p2R3 = Vec.load(p, i -% (2 *% s +% 3)) + Vec.load(p, i +% (2 *% s +% 3))
+    let l10 = center + p2R3 + p1R2
+    energy += l10 * l10
+    let p2L3 = Vec.load(p, i -% (2 *% s -% 3)) + Vec.load(p, i +% (2 *% s -% 3))
+    let l11 = center + p2L3 + p1L2
+    energy += l11 * l11
+    let p2L4 = Vec.load(p, i -% (2 *% s -% 4)) + Vec.load(p, i +% (2 *% s -% 4))
+    let l12 = center + p2L4 + p1L2
+    energy += l12 * l12
+    let p2R4 = Vec.load(p, i -% (2 *% s +% 4)) + Vec.load(p, i +% (2 *% s +% 4))
+    let l13 = center + p2R4 + p1R2
+    energy += l13 * l13
+    let p4R2 = Vec.load(p, i -% (4 *% s +% 2)) + Vec.load(p, i +% (4 *% s +% 2))
+    let l14 = center + p4R2 + p2R1
+    energy += l14 * l14
+    let p4L2 = Vec.load(p, i -% (4 *% s -% 2)) + Vec.load(p, i +% (4 *% s -% 2))
+    let l15 = center + p4L2 + p2L1
+    energy += l15 * l15
+    energy
+}
+
+fn high(p: &[f32], i: usize, s: usize) -> Vec {
+    let center = Vec.load(p, i)
+    let p0R4 = Vec.load(p, i -% (4)) + Vec.load(p, i +% (4))
+    let p0R3 = Vec.load(p, i -% (3)) + Vec.load(p, i +% (3))
+    let p0R2 = Vec.load(p, i -% (2)) + Vec.load(p, i +% (2))
+    let p0R1 = Vec.load(p, i -% (1)) + Vec.load(p, i +% (1))
+    let l0 = center + p0R4 + p0R3 + p0R2 + p0R1
+    var energy = l0 * l0
+    let p4R0 = Vec.load(p, i -% (4 *% s)) + Vec.load(p, i +% (4 *% s))
+    let p3R0 = Vec.load(p, i -% (3 *% s)) + Vec.load(p, i +% (3 *% s))
+    let p2R0 = Vec.load(p, i -% (2 *% s)) + Vec.load(p, i +% (2 *% s))
+    let p1R0 = Vec.load(p, i -% (s)) + Vec.load(p, i +% (s))
+    let l1 = center + p4R0 + p3R0 + p2R0 + p1R0
+    energy += l1 * l1
+    let p3R3 = Vec.load(p, i -% (3 *% s +% 3)) + Vec.load(p, i +% (3 *% s +% 3))
+    let p2R2 = Vec.load(p, i -% (2 *% s +% 2)) + Vec.load(p, i +% (2 *% s +% 2))
+    let p1R1 = Vec.load(p, i -% (s +% 1)) + Vec.load(p, i +% (s +% 1))
+    let l2 = center + p3R3 + p2R2 + p1R1
+    energy += l2 * l2
+    let p3L3 = Vec.load(p, i -% (3 *% s -% 3)) + Vec.load(p, i +% (3 *% s -% 3))
+    let p2L2 = Vec.load(p, i -% (2 *% s -% 2)) + Vec.load(p, i +% (2 *% s -% 2))
+    let p1L1 = Vec.load(p, i -% (s -% 1)) + Vec.load(p, i +% (s -% 1))
+    let l3 = center + p3L3 + p2L2 + p1L1
+    energy += l3 * l3
+    let p4L1 = Vec.load(p, i -% (4 *% s -% 1)) + Vec.load(p, i +% (4 *% s -% 1))
+    let p3L1 = Vec.load(p, i -% (3 *% s -% 1)) + Vec.load(p, i +% (3 *% s -% 1))
+    let p2L1 = Vec.load(p, i -% (2 *% s -% 1)) + Vec.load(p, i +% (2 *% s -% 1))
+    let l4 = center + p4L1 + p3L1 + p2L1 + p1R0
+    energy += l4 * l4
+    let p4R1 = Vec.load(p, i -% (4 *% s +% 1)) + Vec.load(p, i +% (4 *% s +% 1))
+    let p3R1 = Vec.load(p, i -% (3 *% s +% 1)) + Vec.load(p, i +% (3 *% s +% 1))
+    let p2R1 = Vec.load(p, i -% (2 *% s +% 1)) + Vec.load(p, i +% (2 *% s +% 1))
+    let l5 = center + p4R1 + p3R1 + p2R1 + p1R0
+    energy += l5 * l5
+    let p1R4 = Vec.load(p, i -% (s +% 4)) + Vec.load(p, i +% (s +% 4))
+    let p1R3 = Vec.load(p, i -% (s +% 3)) + Vec.load(p, i +% (s +% 3))
+    let p1R2 = Vec.load(p, i -% (s +% 2)) + Vec.load(p, i +% (s +% 2))
+    let l6 = center + p1R4 + p1R3 + p1R2 + p0R1
+    energy += l6 * l6
+    let p1L4 = Vec.load(p, i -% (s -% 4)) + Vec.load(p, i +% (s -% 4))
+    let p1L3 = Vec.load(p, i -% (s -% 3)) + Vec.load(p, i +% (s -% 3))
+    let p1L2 = Vec.load(p, i -% (s -% 2)) + Vec.load(p, i +% (s -% 2))
+    let l7 = center + p1L4 + p1L3 + p1L2 + p0R1
+    energy += l7 * l7
+    let p3R2 = Vec.load(p, i -% (3 *% s +% 2)) + Vec.load(p, i +% (3 *% s +% 2))
+    let l8 = center + p3R2 + p2R1 + p1R1
+    energy += l8 * l8
+    let p3L2 = Vec.load(p, i -% (3 *% s -% 2)) + Vec.load(p, i +% (3 *% s -% 2))
+    let l9 = center + p3L2 + p2L1 + p1L1
+    energy += l9 * l9
+    let p2R3 = Vec.load(p, i -% (2 *% s +% 3)) + Vec.load(p, i +% (2 *% s +% 3))
+    let l10 = center + p2R3 + p1R2 + p1R1
+    energy += l10 * l10
+    let p2L3 = Vec.load(p, i -% (2 *% s -% 3)) + Vec.load(p, i +% (2 *% s -% 3))
+    let l11 = center + p2L3 + p1L2 + p1L1
+    energy += l11 * l11
+    energy += l7 * l7
+    energy += l6 * l6
+    energy += l5 * l5
+    energy += l4 * l4
+    energy
+}
+
+fn malta(a: &[f32], b: &[f32], w: usize, h: usize, weight: f32, norm: f32, dense: bool, padded: &mut [f32], energy: &mut [f32], region: Region) {
+    let stride = w + 11
+    let scale = if dense { 0.39905817637 as f32 } else { 0.611612573796 }
+    let mix1 = scale * (0.5 * weight).sqrt() * norm / 8.5
+    let mix2 = scale * (0.33 * weight).sqrt() * norm / 8.5
+    // Three extra columns keep the final SIMD load within the row.
+    for i in 0..4 * stride {
+        padded[i] = 0.0
+        padded[(h + 4) * stride + i] = 0.0
+    }
+    // The longest Malta line extends four samples beyond the center.
+    let left = region.x.max(4) - 4
+    let right = (region.right + 4).min(w)
+    let end = left + ((right - left) & ~3)
+    for y in region.y.max(4) - 4..(region.bottom + 4).min(h) {
+        let start = (y + 4) * stride
+        for x in 0..4 { padded[start + x] = 0.0 }
+        for x in 4 + w..stride { padded[start + x] = 0.0 }
+        let zero = Vec.splat(0.0)
+        for x in (left..end).step_by(4) {
+            let i = y * w + x
+            let u = Vec.load(a, i)
+            let v = Vec.load(b, i)
+            let base = (u.max(zero - u) + v.max(zero - v)) * 0.5 + norm
+            let lo = (u * 0.55).min(u * 1.05)
+            let hi = (u * 0.55).max(u * 1.05)
+            let impact = v.min(hi).max(lo) - v
+            let diff = (Vec.splat(mix1) / base) * (u - v) + (Vec.splat(mix2) / base) * impact
+            diff.store(padded, start + 4 + x)
+        }
+        for x in end..right {
+            let i = y * w + x
+            let u = a[i]
+            let v = b[i]
+            let base = norm + 0.5 * (u.abs() + v.abs())
+            let lo = (0.55 * u).min(1.05 * u)
+            let hi = (0.55 * u).max(1.05 * u)
+            let impact = v.min(hi).max(lo) - v
+            padded[start + 4 + x] = mix1 / base * (u - v) + mix2 / base * impact
+        }
+    }
+    for y in region.y..region.bottom {
+        for x in (region.x..region.right).step_by(4) {
+            let i = (y + 4) * stride + 4 + x
+            let delta = if dense { high(padded, i, stride) } else { low(padded, i, stride) }
+            let j = y * w + x
+            if x + 4 <= w { (Vec.load(energy, j) + delta).store(energy, j) } else {
+                let lanes = delta.to_array()
+                for k in 0..w - x { energy[j + k] += lanes[k] }
+            }
+        }
+    }
+}

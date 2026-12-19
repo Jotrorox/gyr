@@ -1,0 +1,107 @@
+// Displayed frames in the file's orientation. Float samples retain
+// associated alpha, out-of-range values and all auxiliary planes.
+use img.common.Error
+use img.jxl.bits.{reader, field, read}
+use img.jxl.header
+use img.jxl.profile
+use img.jxl.header.Metadata
+use std.math.scalar
+
+pub struct FrameInfo {
+    pub duration: u32,
+    pub timecode: u32,
+    pub name: [u8; ..1071],
+}
+
+fn frame_info(data: &[u8], f: &Frame) -> Result<FrameInfo, Error> {
+    var info = FrameInfo { duration: f.duration, timecode: f.timecode, name: [] }
+    if f.name_at != 0 {
+        var r = reader(data)
+        r.pos = f.name_at
+        let n = field(&mut r, 0, 0, 0, 4, 16, 5, 48, 10)
+        for _ in 0..n as usize { info.name.push(read(&mut r, 8) as u8) }
+        if r.failed { return Err(Error.Truncated) }
+    }
+    Ok(info)
+}
+
+// XYB is defined over linear sRGB. For original ICC profiles or a
+// different gamut, preserve extended linear values in that basis.
+fn linear_output(m: &Metadata) -> bool {
+    m.xyb && (m.icc || m.color.white != 1 || m.color.primaries != 1 || m.color.space == 2 || m.color.tf == 16 || m.color.tf == 18)
+}
+
+fn transfer(m: &Metadata, x: f32, native: bool) -> f32 {
+    if !native { return srgb(x) }
+    if linear_output(m) || m.color.tf == 8 { return x }
+    if m.color.tf == 1 {
+        return if x < 0.018 { 4.5 * x } else { 1.099 * scalar.pow(x, 0.45) - 0.099 }
+    }
+    if m.color.tf == 17 {
+        let v = scalar.pow(x.abs(), 0.3846153846)
+        return if x < 0.0 { -v } else { v }
+    }
+    if m.color.gamma != 0 {
+        let v = scalar.pow(x.abs(), m.color.gamma as f32 * 0.0000001)
+        return if x < 0.0 { -v } else { v }
+    }
+    if x < 0.0 { -srgb(-x) } else { srgb(x) }
+}
+
+fn floating(data: &[u8], preview: bool, out: &mut [f32; >..], frames: &mut [FrameInfo; >..]) -> Result<Metadata, Error> {
+    var r = reader(data)
+    let m = begin(&mut r, preview)?
+    if preview && m.preview_width == 0 { return Ok(m) }
+    var pixels: [u8; >..] = []
+    var times: [Timing; >..] = []
+    var samples: [f32; >..] = []
+    var items: [FrameInfo; >..] = []
+    sequence(data, &mut r, &m, !preview, preview, &mut pixels, &mut times, true, &mut samples, &mut items)?
+    if !out.try_reserve(samples.len()) || !frames.try_reserve(items.len()) { return Err(Error.Limit) }
+    out.extend(&samples)
+    for item in items { frames.push(item) }
+    Ok(m)
+}
+
+// Interleaved grey or RGB followed by all extra channels in file order.
+// Return one FrameInfo per canvas. No display conversion or spot rendering.
+pub fn decode_float(data: &[u8], out: &mut [f32; >..], frames: &mut [FrameInfo; >..]) -> Result<Metadata, Error> {
+    var parts: [u8; >..] = []
+    let s = header.unbox(data, &mut parts, false)?
+    if s.start == 0 && s.end == 0 { return floating(&parts, false, out, frames) }
+    floating(&data[s.start..s.end], false, out, frames)
+}
+
+pub fn preview_float(data: &[u8], out: &mut [f32; >..]) -> Result<Option<Metadata>, Error> {
+    var parts: [u8; >..] = []
+    var frames: [FrameInfo; >..] = []
+    let s = header.unbox(data, &mut parts, false)?
+    let m = if s.start == 0 && s.end == 0 { floating(&parts, true, out, &mut frames)? } else { floating(&data[s.start..s.end], true, out, &mut frames)? }
+    if m.preview_width == 0 { return Ok(None) }
+    Ok(Some(m))
+}
+
+// The original profile describes the source before encoding. The data
+// profile describes the samples returned by decode_float.
+pub fn color_profile(data: &[u8], original: bool, out: &mut [u8; >..]) -> Result<(), Error> {
+    var parts: [u8; >..] = []
+    let s = header.unbox(data, &mut parts, true)?
+    if s.start == 0 && s.end == 0 { return stream_profile(&parts, original, out) }
+    stream_profile(&data[s.start..s.end], original, out)
+}
+
+fn stream_profile(data: &[u8], original: bool, out: &mut [u8; >..]) -> Result<(), Error> {
+    var r = reader(data)
+    let m = header.parse(&mut r)?
+    if m.icc && (original || !m.xyb) {
+        let _ = profile_bytes(data, out)?
+        return Ok(())
+    }
+    var c = m.color
+    if !original && linear_output(&m) {
+        c = header.SRGB
+        c.tf = 8
+        if m.image.channels <= 2 { c.space = 1 }
+    }
+    profile.create(&c, out)
+}

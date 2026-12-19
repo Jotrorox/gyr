@@ -1,0 +1,83 @@
+use img.common.Error
+
+pub struct Reader {
+    pub data: &[u8],
+    pub pos: usize,
+    pub failed: bool,
+}
+pub fn reader(data: &[u8]) -> Reader { Reader { data: data, pos: 0, failed: false } }
+
+// JPEG XL reads low bits first. Lookahead pads with zero at the end of
+// the section. Only consuming those bits sets the sticky failure flag.
+pub fn peek(r: &Reader, n: u32) -> u32 {
+    let i = r.pos >> 3
+    let b = r.data
+    var word: u64 = 0
+    if i + 5 <= b.len() {
+        word = (b[i] as u64) | ((b[i + 1] as u64) << 8) | ((b[i + 2] as u64) << 16) | ((b[i + 3] as u64) << 24) | ((b[i + 4] as u64) << 32)
+    } else {
+        for j in i..b.len() {
+            word |= (b[j] as u64) << ((j - i) as u32 * 8)
+        }
+    }
+    ((word >> ((r.pos & 7) as u32)) & (((1 as u64) << n) - 1)) as u32
+}
+
+pub fn skip(r: &mut Reader, n: u32) {
+    if n as usize > r.data.len() * 8 - r.pos {
+        r.failed = true
+        r.pos = r.data.len() * 8
+    } else {
+        r.pos += n as usize
+    }
+}
+
+pub fn read(r: &mut Reader, n: u32) -> u32 {
+    let value = peek(r, n)
+    skip(r, n)
+    value
+}
+
+pub fn unpack(v: u32) -> i32 {
+    ((v >> 1) ^ ((0 as u32) -% (v & 1))) as i32
+}
+
+pub fn flag(r: &mut Reader) -> bool { read(r, 1) != 0 }
+
+pub fn uint64(r: &mut Reader) -> u64 {
+    let selector = read(r, 2)
+    if selector == 0 { return 0 }
+    if selector == 1 { return 1 + read(r, 4) as u64 }
+    if selector == 2 { return 17 + read(r, 8) as u64 }
+    var v = read(r, 12) as u64
+    var shift: u32 = 12
+    while flag(r) {
+        if shift == 60 { return v | ((read(r, 4) as u64) << 60) }
+        v |= (read(r, 8) as u64) << shift
+        shift += 8
+    }
+    v
+}
+
+// A U32 distribution consists of four (base, extra bit count) pairs.
+pub fn field(r: &mut Reader, a: u32, na: u32, b: u32, nb: u32, c: u32, nc: u32, d: u32, nd: u32) -> u32 {
+    let code = read(r, 2)
+    if code == 0 { return a + read(r, na) }
+    if code == 1 { return b + read(r, nb) }
+    if code == 2 { return c + read(r, nc) }
+    d + read(r, nd)
+}
+pub fn kind(r: &mut Reader) -> u32 { field(r, 0, 0, 1, 0, 2, 4, 18, 6) }
+pub fn name(r: &mut Reader) {
+    let length = field(r, 0, 0, 0, 4, 16, 5, 48, 10)
+    skip(r, length * 8)
+}
+
+pub fn half(r: &mut Reader) -> Result<f32, Error> {
+    let v = read(r, 16)
+    let e = (v >> 10) & 31
+    if e == 31 { return Err(Error.Corrupt) }
+    let base = (v & 1023) as f32
+    let x = if e == 0 { base } else { (1024.0 + base) * (((1 as u32) << (e - 1)) as f32) }
+    Ok(if (v & 32768) != 0 { -x / 16777216.0 } else { x / 16777216.0 })
+}

@@ -1,0 +1,191 @@
+// Public JPEG XL API, ISO BMFF box boundaries and encoder regression tests.
+use img
+use img.jxl
+use img.common.{Error, Format, push_be32}
+
+fn roundtrip(w: u32, h: u32, channels: u8, noise: bool) {
+    var src: [u8; >..] = []
+    var seed: u32 = 567
+    for _ in 0..w as usize * h as usize {
+        if noise {
+            seed ^= seed << 13
+            seed ^= seed >> 17
+            seed ^= seed << 5
+        }
+        let v = seed as u8
+        src.push(v)
+        src.push(if channels > 2 { (seed >> 8) as u8 } else { v })
+        src.push(if channels > 2 { (seed >> 16) as u8 } else { v })
+        src.push(if channels % 2 == 0 { (seed >> 24) as u8 } else { 255 })
+    }
+    var buf: [u8; >..] = []
+    buf.push(17)
+    img.encode_jxl(w, h, &src, &mut buf).unwrap()
+    assert(buf[0] == 17)
+    let stream = &buf[1..buf.len()]
+    assert(img.detect(stream) == Some(Format.Jxl))
+    let info = img.info(stream).unwrap()
+    assert(info.width == w && info.height == h && info.channels == channels && info.orientation == 1)
+    var pixels: [u8; >..] = []
+    pixels.push(93)
+    let image = img.decode_as(stream, Format.Jxl, &mut pixels).unwrap()
+    assert(image.format == Format.Jxl && image.width == w && image.height == h && image.channels == channels)
+    assert(pixels.len() == src.len() + 1 && pixels[0] == 93)
+    for i in 0..src.len() { assert(pixels[i + 1] == src[i]) }
+}
+
+#[test]
+fn jxl_channels_groups_and_runs() {
+    for c in 1..5 { roundtrip(13, 17, c as u8, true) }
+    roundtrip(1, 1, 4, false)
+    roundtrip(257, 257, 4, false)
+    roundtrip(259, 257, 4, true)
+    roundtrip(2051, 2, 3, true)
+    roundtrip(8192, 1, 1, true)
+}
+
+const BOXES: [u8; 32] = [
+    0, 0, 0, 12, 74, 88, 76, 32, 13, 10, 135, 10,
+    0, 0, 0, 20, 102, 116, 121, 112, 106, 120, 108, 32, 0, 0, 0, 0, 106, 120, 108, 32,
+]
+fn part(b: &mut [u8; >..], id: u32, payload: &[u8]) {
+    push_be32(b, payload.len() as u32 + 12)
+    b.extend("jxlp")
+    push_be32(b, id)
+    b.extend(payload)
+}
+fn rejected(data: &[u8]) {
+    var out: [u8; >..] = []
+    out.push(88)
+    assert(img.decode(data, &mut out).is_err())
+    assert(out.len() == 1 && out[0] == 88)
+}
+
+#[test]
+fn jxl_boxes_and_truncation() {
+    let source: [u8; 8] = [12, 34, 56, 0, 82, 19, 250, 134]
+    var stream: [u8; >..] = []
+    jxl.encode(2, 1, &source, &mut stream).unwrap()
+    for i in 0..stream.len() { rejected(&stream[0..i]) }
+    var b: [u8; >..<] = []
+    b.extend(&BOXES)
+    part(&mut b, 0, &stream[0..1])
+    push_be32(&mut b, 8)
+    b.extend("free")
+    part(&mut b, 0x80000001, &stream[1..stream.len()])
+    assert(img.info(&b).unwrap().channels == 4)
+    var pixels: [u8; >..] = []
+    assert(img.decode(&b, &mut pixels).unwrap().width == 2)
+    for i in 0..8 { assert(pixels[i] == source[i]) }
+    for i in 0..b.len() { rejected(&b[0..i]) }
+    b[43] = 1
+    rejected(&b)
+    b.clear()
+    b.extend(&BOXES)
+    push_be32(&mut b, 1)
+    b.extend("jxlc")
+    push_be32(&mut b, 0)
+    push_be32(&mut b, 16 + stream.len() as u32)
+    b.extend(&stream)
+    assert(img.info(&b[0..b.len() - 1]).unwrap().height == 1)
+    assert(img.decode(&b, &mut pixels).unwrap().width == 2)
+    b[40] = 255
+    rejected(&b)
+    b.clear()
+    b.extend(&BOXES)
+    push_be32(&mut b, 0)
+    b.extend("jxlc")
+    b.extend(&stream)
+    assert(img.decode(&b, &mut pixels).unwrap().height == 1)
+}
+
+#[test]
+fn jxl_invalid_input_is_atomic() {
+    var out: [u8; >..] = []
+    out.push(21)
+    assert(img.encode_jxl(0, 1, "", &mut out) == Err(Error.BadHeader))
+    assert(img.encode_jxl(1, 1, "abc", &mut out) == Err(Error.BadHeader))
+    assert(img.encode_jxl(8193, 1, "", &mut out) == Err(Error.Limit))
+    assert(img.encode_jxl(8192, 2049, "", &mut out) == Err(Error.Limit))
+    assert(img.decode_as("bad", Format.Jxl, &mut out).is_err())
+    assert(out.len() == 1 && out[0] == 21)
+    let bad: [u8; 6] = [255, 10, 250, 255, 255, 255]
+    rejected(&bad)
+}
+
+// A varying RGB group with constant nonopaque alpha followed by a
+// seven-pixel group whose last alpha differs only at its final pixel.
+#[test]
+fn jxl_constant_alpha_group_and_tail() {
+    var src: [u8; >..] = []
+    for y in 0..9 {
+        for x in 0..263 {
+            src.push(if x < 256 { x as u8 } else { 1 })
+            src.push(54)
+            src.push(219)
+            src.push(if y == 8 && x == 262 { 17 } else { 183 })
+        }
+    }
+    var buf: [u8; >..] = []
+    jxl.encode(263, 9, &src, &mut buf).unwrap()
+    var out: [u8; >..] = []
+    let m = jxl.decode(&buf, &mut out).unwrap()
+    assert(m.channels == 4 && out.len() == src.len())
+    for i in 0..src.len() { assert(out[i] == src[i]) }
+}
+
+#[test]
+fn jxl_embedded_preview() {
+    // ISO 18181-1 image metadata for a rotated 2x1 canvas, 1x1 preview.
+    // Append two independently encoded RGB frames without their headers.
+    let header: [u8; 10] = [255, 10, 0, 0, 2, 88, 1, 4, 98, 2]
+    let thumb: [u8; 4] = [17, 86, 149, 255]
+    let red: [u8; 8] = [255, 0, 0, 255, 255, 0, 0, 255]
+    var small: [u8; >..] = []
+    var large: [u8; >..] = []
+    jxl.encode(1, 1, &thumb, &mut small).unwrap()
+    jxl.encode(2, 1, &red, &mut large).unwrap()
+    var data: [u8; >..] = []
+    data.extend(&header)
+    data.extend(&small[7..small.len()])
+    var out: [u8; >..] = []
+    assert(jxl.decode_preview(&large, &mut out).unwrap().is_none())
+    assert(!jxl.icc_profile(&small, &mut out).unwrap())
+    assert(out.len() == 0)
+    let preview = jxl.decode_preview(&data, &mut out).unwrap().unwrap()
+    assert(preview.orientation == 6 && preview.width == 1 && preview.height == 1)
+    assert(out.len() == 4)
+    for i in 0..4 { assert(out[i] == thumb[i]) }
+    data.extend(&large[7..large.len()])
+    let h = img.decode(&data, &mut out).unwrap()
+    assert(h.orientation == 6 && h.width == 2 && h.height == 1)
+    assert(out.len() == 12)
+    for i in 0..8 { assert(out[i + 4] == red[i]) }
+}
+
+#[test]
+fn jxl_container_metadata() {
+    let tiff: [u8; 14] = [73, 73, 42, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let rgb: [u8; 4] = [34, 91, 251, 255]
+    var codestream: [u8; >..] = []
+    img.encode_jxl(1, 1, &rgb, &mut codestream).unwrap()
+    var boxes: [jxl.Box; >..] = []
+    jxl.boxes(&codestream, &mut boxes).unwrap()
+    assert(boxes.len() == 0)
+    var data: [u8; >..] = []
+    jxl.wrap(&codestream, &tiff, "<x/>", &mut data).unwrap()
+    assert(jxl.boxes(&data[0..data.len() - 1], &mut boxes).is_err())
+    assert(boxes.len() == 0)
+    jxl.boxes(&data, &mut boxes).unwrap()
+    assert(boxes.len() == 6)
+    let exif = boxes[3]
+    assert(exif.tag[0] == b'E' && exif.end - exif.start == 18)
+    for i in 0..14 { assert(data[exif.start + 4 + i] == tiff[i]) }
+    let xmp = boxes[4]
+    assert(xmp.tag[0] == b'x' && xmp.end - xmp.start == 4 && data[xmp.start + 1] == b'x')
+    var out: [u8; >..] = []
+    assert(jxl.wrap(&data, "", "", &mut out).is_err())
+    assert(out.len() == 0)
+    img.decode(&data, &mut out).unwrap()
+    for i in 0..4 { assert(out[i] == rgb[i]) }
+}

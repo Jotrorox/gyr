@@ -1,0 +1,345 @@
+// JPEG XL VarDCT reconstruction. Based on libjxl's dct-inl.h and
+// dec_transforms-inl.h. Copyright (c) the JPEG XL Project Authors.
+// See ../LICENSE.
+use std.math
+
+const WIDTH: [usize; 27] = [8, 8, 8, 8, 16, 32, 8, 16, 8, 32, 16, 32, 8, 8, 8, 8, 8, 8, 64, 32, 64, 128, 64, 128, 256, 128, 256]
+const HEIGHT: [usize; 27] = [8, 8, 8, 8, 16, 32, 16, 8, 32, 8, 32, 16, 8, 8, 8, 8, 8, 8, 64, 64, 32, 128, 128, 64, 256, 256, 128]
+
+pub fn dims(kind: usize) -> (usize, usize) { (WIDTH[kind], HEIGHT[kind]) }
+
+// Radix-2 scaled DCT-III, using two alternating rows of scratch.
+// The first two stages are shared with the 4x4 and 4x8 sub-transforms.
+fn idct4(a: &mut [f32]) {
+    let a0 = a[0] + a[2]
+    let a1 = a[0] - a[2]
+    let b0 = a[1] * math.SQRT_2
+    let b1 = a[3] + a[1]
+    let c0 = (b0 + b1) * WC[2]
+    let c1 = (b0 - b1) * WC[3]
+    a[0] = a0 + c0
+    a[1] = a1 + c1
+    a[2] = a1 - c1
+    a[3] = a0 - c0
+}
+
+#[recursive(max_depth = 7)]
+fn idct(a: &mut [f32], b: &mut [f32], n: usize) {
+    if n == 4 {
+        idct4(a)
+        return
+    }
+    let half = n / 2
+    for i in 0..half {
+        b[i] = a[2 * i]
+        b[half + i] = a[2 * i + 1]
+    }
+    for i in (1..half).rev() { b[half + i] += b[half + i - 1] }
+    b[half] *= math.SQRT_2
+    idct(&mut b[0..half], &mut a[0..half], half)
+    idct(&mut b[half..n], &mut a[half..n], half)
+    for i in 0..half {
+        let v = b[half + i] * WC[half + i]
+        a[i] = b[i] + v
+        a[n - 1 - i] = b[i] - v
+    }
+}
+
+// Four independent inverse transforms share the same twiddle factors.
+// The four-point leaves account for every sub-block transform and
+// the last levels of the larger transforms.
+#[recursive(max_depth = 7)]
+fn inverse_columns_n(a: &mut [Lanes], b: &mut [Lanes], n: usize) {
+    if n == 4 {
+        let v0 = a[0] + a[2]
+        let v1 = a[0] - a[2]
+        let v2 = a[1] * math.SQRT_2
+        let v3 = a[3] + a[1]
+        let c0 = (v2 + v3) * WC[2]
+        let c1 = (v2 - v3) * WC[3]
+        a[0] = v0 + c0
+        a[1] = v1 + c1
+        a[2] = v1 - c1
+        a[3] = v0 - c0
+        return
+    }
+    if n == 8 {
+        var block: [Lanes; 8] = undefined
+        inverse_columns8(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], &mut block)
+        for k in 0..8 { a[k] = block[k] }
+        return
+    }
+    // Give each eight-point kernel the corresponding frequencies
+    // directly. This removes two recursive calls and the split into
+    // a pair of scratch slices at the bottom of every larger IDCT.
+    if n == 16 {
+        var even: [Lanes; 8] = undefined
+        var odd: [Lanes; 8] = undefined
+        inverse_columns8(a[0], a[2], a[4], a[6], a[8], a[10], a[12], a[14], &mut even)
+        inverse_columns8(a[1] * math.SQRT_2, a[3] + a[1], a[5] + a[3], a[7] + a[5], a[9] + a[7], a[11] + a[9], a[13] + a[11], a[15] + a[13], &mut odd)
+        for i in 0..8 {
+            let v = odd[i] * WC[8 + i]
+            a[i] = even[i] + v
+            a[15 - i] = even[i] - v
+        }
+        return
+    }
+    let half = n / 2
+    b[0] = a[0]
+    b[half] = a[1] * math.SQRT_2
+    for i in 1..half {
+        b[i] = a[2 * i]
+        b[half + i] = a[2 * i + 1] + a[2 * i - 1]
+    }
+    inverse_columns_n(&mut b[0..half], &mut a[0..half], half)
+    inverse_columns_n(&mut b[half..n], &mut a[half..n], half)
+    for i in 0..half {
+        let v = b[half + i] * WC[half + i]
+        a[i] = b[i] + v
+        a[n - 1 - i] = b[i] - v
+    }
+}
+
+// JPEG XL stores the longer frequency axis contiguously, using vertical
+// frequencies for square blocks. Write the horizontal reconstruction
+// into the caller's rows, then transform the columns in place.
+fn spatial(w: usize, h: usize, coeff: &[f32], out: &mut [f32], pitch: usize) {
+    var a: [Lanes; 256] = undefined
+    var b: [Lanes; 256] = undefined
+    for y in (0..h).step_by(4) {
+        if h >= w {
+            for x in 0..w { a[x] = Lanes.load(coeff, x * h + y) }
+        } else {
+            for x in 0..w {
+                let i = y * w + x
+                a[x] = Lanes.from([coeff[i], coeff[i + w], coeff[i + 2 * w], coeff[i + 3 * w]])
+            }
+        }
+        inverse_columns_n(&mut a, &mut b, w)
+        for x in 0..w {
+            let i = y * pitch + x
+            let v = a[x]
+            out[i] = v.lane(0)
+            out[i + pitch] = v.lane(1)
+            out[i + 2 * pitch] = v.lane(2)
+            out[i + 3 * pitch] = v.lane(3)
+        }
+    }
+    for x in (0..w).step_by(4) {
+        for y in 0..h { a[y] = Lanes.load(out, y * pitch + x) }
+        inverse_columns_n(&mut a, &mut b, h)
+        for y in 0..h { a[y].store(out, y * pitch + x) }
+    }
+}
+
+// Scaled DCT-II of the grid of 8x8 DC values. The division by n is
+// deferred until the end of each axis.
+#[recursive(max_depth = 6)]
+fn dct(a: &mut [f32], b: &mut [f32], n: usize) {
+    if n == 1 { return }
+    let half = n / 2
+    for i in 0..half {
+        b[i] = a[i] + a[n - 1 - i]
+        b[half + i] = (a[i] - a[n - 1 - i]) * WC[half + i]
+    }
+    if n > 2 {
+        dct(&mut b[0..half], &mut a[0..half], half)
+        dct(&mut b[half..n], &mut a[half..n], half)
+        b[half] *= math.SQRT_2
+        for i in half..n - 1 { b[i] += b[i + 1] }
+    }
+    for i in 0..half {
+        a[2 * i] = b[i]
+        a[2 * i + 1] = b[half + i]
+    }
+}
+
+fn lowest(w: usize, h: usize, coeff: &mut [f32], dc: &[f32], stride: usize) {
+    // Expand 1x2, 2x1 and 2x2 DC grids with two-point butterflies.
+    // The longer axis is contiguous, with vertical coefficients first
+    // for the square transform.
+    if w <= 2 && h <= 2 {
+        let a = dc[0]
+        if w == 1 || h == 1 {
+            let b = dc[if w == 1 { stride } else { 1 }]
+            coeff[0] = (a + b) * 0.5
+            coeff[1] = (a - b) * 0.5 * RESCALE[16]
+        } else {
+            let b = dc[1]
+            let c = dc[stride]
+            let d = dc[stride + 1]
+            let ac = (a + c) * 0.5
+            let bd = (b + d) * 0.5
+            let ca = (a - c) * 0.5
+            let db = (b - d) * 0.5
+            coeff[0] = (ac + bd) * 0.5
+            coeff[1] = (ca + db) * 0.5 * RESCALE[16]
+            coeff[16] = (ac - bd) * 0.5 * RESCALE[16]
+            coeff[17] = (ca - db) * 0.5 * RESCALE[16] * RESCALE[16]
+        }
+        return
+    }
+    var a: [f32; 32] = undefined
+    var b: [f32; 32] = undefined
+    let dx: usize = if w > h { 1 } else { 8 * h }
+    let dy: usize = if w > h { 8 * w } else { 1 }
+    for x in 0..w {
+        for y in 0..h { a[y] = dc[y * stride + x] }
+        dct(&mut a, &mut b, h)
+        for y in 0..h { coeff[y * dy + x * dx] = a[y] / (h as f32) }
+    }
+    for y in 0..h {
+        for x in 0..w { a[x] = coeff[y * dy + x * dx] }
+        dct(&mut a, &mut b, w)
+        for x in 0..w {
+            coeff[y * dy + x * dx] = a[x] / (w as f32) * RESCALE[32 * y / h] * RESCALE[32 * x / w]
+        }
+    }
+}
+
+// Four Haar butterflies at once. Preserve the addition order of
+// each output, including when large terms nearly cancel.
+fn haar_rows(a: Lanes, b: Lanes, c: Lanes, d: Lanes) -> (Lanes, Lanes, Lanes, Lanes) {
+    let plus = a + b
+    let minus = a - b
+    let even = plus + c + d
+    let odd = plus - c - d
+    let lower_even = minus + c - d
+    let lower_odd = minus - c + d
+    let mask = Lanes.from([1.0, 0.0, 1.0, 0.0]) > 0.0
+    let top0 = mask.select(even.shuffle([0, 0, 1, 1]), odd.shuffle([0, 0, 1, 1]))
+    let top1 = mask.select(even.shuffle([2, 2, 3, 3]), odd.shuffle([2, 2, 3, 3]))
+    let bottom0 = mask.select(lower_even.shuffle([0, 0, 1, 1]), lower_odd.shuffle([0, 0, 1, 1]))
+    let bottom1 = mask.select(lower_even.shuffle([2, 2, 3, 3]), lower_odd.shuffle([2, 2, 3, 3]))
+    (top0, top1, bottom0, bottom1)
+}
+
+fn quarter(kind: usize, a: &mut [f32], out: &mut [f32], pitch: usize) {
+    let plus = a[0] + a[1]
+    let minus = a[0] - a[1]
+    let c = a[8]
+    let d = a[9]
+    a[0] = plus + c + d
+    a[1] = plus - c - d
+    a[8] = minus + c - d
+    a[9] = minus - c + d
+    if kind == 2 {
+        // The middle stage packs two adjacent 2x2 rows in each
+        // vector. Expand the resulting four rows directly into the
+        // output plane, with no intermediate 8x8 copy.
+        let (r0, r2, r1, r3) = haar_rows(
+            Lanes.from([a[0], a[1], a[8], a[9]]),
+            Lanes.from([a[2], a[3], a[10], a[11]]),
+            Lanes.from([a[16], a[17], a[24], a[25]]),
+            Lanes.from([a[18], a[19], a[26], a[27]]),
+        )
+        let rows: [Lanes; 4] = [r0, r1, r2, r3]
+        for y in 0..4 {
+            let i = y * 8
+            let j = y * 2 * pitch
+            let (left, right, lower_left, lower_right) = haar_rows(rows[y], Lanes.load(a, i + 4), Lanes.load(a, i + 32), Lanes.load(a, i + 36))
+            left.store(out, j)
+            right.store(out, j + 4)
+            lower_left.store(out, j + pitch)
+            lower_right.store(out, j + pitch + 4)
+        }
+        return
+    }
+    for y in 0..2 {
+        for x in 0..2 {
+            var block: [f32; 16] = undefined
+            for i in 0..16 { block[i] = a[(y + 2 * (i / 4)) * 8 + x + 2 * (i % 4)] }
+            let start = 4 * (y * pitch + x)
+            if kind == 3 {
+                spatial(4, 4, &mut block, &mut out[start..out.len()], pitch)
+            } else {
+                // Identity stores residuals from the sample at (1,1).
+                var sum: f32 = 0.0
+                for i in 1..16 { sum += block[i] }
+                let base = block[0] - sum / 16.0
+                block[0] = block[5]
+                block[5] = 0.0
+                for i in 0..16 { out[start + (i / 4) * pitch + i % 4] = base + block[i] }
+            }
+        }
+    }
+}
+
+fn half_blocks(kind: usize, a: &[f32], out: &mut [f32], pitch: usize) {
+    let w: usize = if kind == 12 { 8 } else { 4 }
+    for i in 0..2 {
+        var block: [f32; 32] = undefined
+        for j in 0..32 { block[j] = a[(i + 2 * (j / 8)) * 8 + j % 8] }
+        block[0] = if i == 0 { a[0] + a[8] } else { a[0] - a[8] }
+        let start = if w == 8 { 4 * i * pitch } else { 4 * i }
+        spatial(w, 32 / w, &mut block, &mut out[start..out.len()], pitch)
+    }
+}
+
+// Accumulate sixteen independent dot products together, sharing the
+// input broadcast and walking the rows of the basis matrix once.
+fn afv_product(block: &[f32; 32], basis: &[f32; 256]) -> [Lanes; 4] {
+    var a = Lanes.splat(0.0)
+    var b = Lanes.splat(0.0)
+    var c = Lanes.splat(0.0)
+    var d = Lanes.splat(0.0)
+    for i in 0..16 {
+        let v = block[i]
+        a += Lanes.load(basis, 16 * i) * v
+        b += Lanes.load(basis, 16 * i + 4) * v
+        c += Lanes.load(basis, 16 * i + 8) * v
+        d += Lanes.load(basis, 16 * i + 12) * v
+    }
+    [a, b, c, d]
+}
+
+fn afv(kind: usize, a: &[f32], out: &mut [f32], pitch: usize) {
+    let x = kind % 2
+    let y = kind / 2
+    var block: [f32; 32] = undefined
+    for i in 0..16 { block[i] = a[(i / 4) * 16 + (i % 4) * 2] }
+    block[0] = (a[0] + a[8] + a[1]) * 4.0
+    let products = afv_product(&block, &AFV_BASIS)
+    for i in (0..16).step_by(4) {
+        let v = products[i / 4]
+        let iy: usize = if y == 0 { i / 4 } else { 7 - i / 4 }
+        if x == 0 { v.store(out, iy * pitch) } else { v.shuffle([3, 2, 1, 0]).store(out, iy * pitch + 4) }
+    }
+    for i in 0..16 { block[i] = a[(i / 4) * 16 + (i % 4) * 2 + 1] }
+    block[0] = a[0] + a[8] - a[1]
+    let side = y * 4 * pitch + (1 - x) * 4
+    spatial(4, 4, &mut block, &mut out[side..out.len()], pitch)
+    for i in 0..32 { block[i] = a[(i / 8) * 16 + (i % 8) + 8] }
+    block[0] = a[0] - a[8]
+    let opposite = (1 - y) * 4 * pitch
+    spatial(8, 4, &mut block, &mut out[opposite..out.len()], pitch)
+}
+
+pub fn inverse(kind: usize, coeff: &mut [f32], dc: &[f32], stride: usize, out: &mut [f32], pitch: usize) {
+    // The usual DCT8 needs neither a dimension lookup nor LF resampling.
+    if kind == 0 {
+        coeff[0] = dc[0]
+        idct8(coeff, out, pitch)
+        return
+    }
+    let (w, h) = dims(kind)
+    if w == 8 && h == 8 { coeff[0] = dc[0] } else { lowest(w / 8, h / 8, coeff, dc, stride) }
+    inverse_ac(kind, coeff, out, pitch)
+}
+
+// In transform search the LF rectangle is already zero, because
+// the candidate quantization error measures only AC coefficients.
+pub fn inverse_ac(kind: usize, coeff: &mut [f32], out: &mut [f32], pitch: usize) {
+    if kind == 0 {
+        idct8(coeff, out, pitch)
+    } else if kind >= 1 && kind <= 3 {
+        quarter(kind, coeff, out, pitch)
+    } else if kind == 12 || kind == 13 {
+        half_blocks(kind, coeff, out, pitch)
+    } else if kind >= 14 && kind <= 17 {
+        afv(kind - 14, coeff, out, pitch)
+    } else {
+        let (w, h) = dims(kind)
+        spatial(w, h, coeff, out, pitch)
+    }
+}

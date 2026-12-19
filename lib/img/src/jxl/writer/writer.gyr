@@ -1,0 +1,939 @@
+// Lossless Modular JPEG XL. The group layout, colour transform and
+// gradient-prediction model follow libjxl's enc_fast_lossless.cc.
+// Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+// The prefix codes are trained independently for each channel. LZ77 uses
+// the previous residual as the source, including for nonzero runs.
+use img.common
+use img.common.Error
+use std.simd
+use std.encoding.num.to_bits
+use hal.host
+
+struct Stream {
+    bits: u64,
+    count: u32,
+}
+
+fn put(s: &mut Stream, out: &mut [u8; >..], n: u32, v: u32) {
+    s.bits |= (v as u64) << s.count
+    s.count += n
+    if s.count >= 32 {
+        common.push_le32(out, s.bits as u32)
+        s.bits >>= 32
+        s.count -= 32
+    }
+}
+
+fn align(s: &mut Stream, out: &mut [u8; >..]) {
+    while s.count > 0 {
+        out.push(s.bits as u8)
+        s.bits >>= 8
+        s.count = s.count.max(8) - 8
+    }
+}
+
+fn dimension(s: &mut Stream, out: &mut [u8; >..], size: u32) {
+    if size <= 512 {
+        put(s, out, 11, (size - 1) << 2)
+    } else {
+        put(s, out, 15, ((size - 1) << 2) | 1)
+    }
+}
+
+// AnimationHeader in libjxl's headers.cc. Ticks per second are a rational
+// number. Each component has two shortcuts and two offset representations.
+fn animation_header(s: &mut Stream, out: &mut [u8; >..], num: u32, den: u32, loops: u32) {
+    if num == 100 {
+        put(s, out, 2, 0)
+    } else if num == 1000 {
+        put(s, out, 2, 1)
+    } else if num <= 1024 {
+        put(s, out, 12, 2 | ((num - 1) << 2))
+    } else {
+        put(s, out, 32, 3 | ((num - 1) << 2))
+    }
+    if den == 1 {
+        put(s, out, 2, 0)
+    } else if den == 1001 {
+        put(s, out, 2, 1)
+    } else if den <= 256 {
+        put(s, out, 10, 2 | ((den - 1) << 2))
+    } else {
+        put(s, out, 12, 3 | ((den - 1) << 2))
+    }
+    if loops == 0 {
+        put(s, out, 2, 0)
+    } else if loops < 8 {
+        put(s, out, 5, 1 | (loops << 2))
+    } else if loops < 65536 {
+        put(s, out, 18, 2 | (loops << 2))
+    } else {
+        put(s, out, 2, 3)
+        put(s, out, 32, loops)
+    }
+    put(s, out, 1, 0) // no timecodes
+}
+
+fn header(s: &mut Stream, out: &mut [u8; >..], width: u32, height: u32, channels: usize, num: u32, den: u32, loops: u32, profile: &[u8], orientation: u8) {
+    let alpha = channels % 2 == 0
+    put(s, out, 16, 0x0aff)
+    put(s, out, 1, 0) // dimensions in pixels
+    dimension(s, out, height)
+    put(s, out, 3, 0) // explicit width
+    dimension(s, out, width)
+    if num != 0 {
+        put(s, out, 8, 0x82) // extra fields, identity orientation, no intrinsic size or preview, animation
+        animation_header(s, out, num, den, loops)
+    } else if orientation != 1 {
+        put(s, out, 8, 2 + 4 * (orientation as u32 - 1))
+    } else {
+        put(s, out, 2, 0)
+    }
+    put(s, out, 3, 0) // integer depth 8
+    put(s, out, 1, 1) // modular 16-bit buffers suffice
+    if alpha {
+        put(s, out, 3, 5) // one default extra channel
+    } else {
+        put(s, out, 2, 0)
+    }
+    put(s, out, 1, 0) // original colour space
+    if profile.len() != 0 {
+        put(s, out, 4, if channels > 2 { 2 } else { 6 }) // embedded ICC, RGB or grey
+    } else if channels > 2 {
+        put(s, out, 1, 1) // sRGB
+    } else {
+        put(s, out, 2, 0) // explicit colour, no ICC
+        put(s, out, 2, 1) // grey
+        put(s, out, 2, 1) // D65
+        put(s, out, 1, 0) // enumerated transfer function
+        put(s, out, 6, 46) // sRGB
+        put(s, out, 2, 1) // relative rendering intent
+    }
+    if num != 0 || orientation != 1 {
+        put(s, out, 1, 1)
+    } // default tone mapping
+    put(s, out, 2, 0) // no extensions
+    put(s, out, 1, 1) // default transform data
+    if profile.len() != 0 { write_icc(s, out, profile) }
+    align(s, out)
+}
+
+fn frame_header(s: &mut Stream, out: &mut [u8; >..], alpha: bool, animated: bool, duration: u32, last: bool) {
+    put(s, out, 4, 8) // regular Modular frame
+    put(s, out, 5, 0) // no flags, YCbCr or upsampling
+    if alpha {
+        put(s, out, 2, 0)
+    }
+    put(s, out, 2, 1) // 256x256 groups
+    put(s, out, 5, 0) // one pass, no crop, replace
+    if alpha {
+        put(s, out, 2, 0)
+    }
+    if animated {
+        if duration <= 1 {
+            put(s, out, 2, duration)
+        } else if duration <= 255 {
+            put(s, out, 10, 2 | (duration << 2))
+        } else {
+            put(s, out, 2, 3)
+            put(s, out, 32, duration)
+        }
+    }
+    if last {
+        put(s, out, 1, 1)
+    } else {
+        put(s, out, 3, 0) // more frames, no saved reference
+    }
+    put(s, out, 2, 0) // no name
+    put(s, out, 6, 0) // no Gaborish, EPF or filter extensions
+    put(s, out, 3, 0) // no frame extensions or TOC permutation
+    align(s, out)
+}
+
+// The largest section contains one group of four 8-bit channels.
+// Even 24 bits per residual stays within the third TOC bucket.
+fn toc(s: &mut Stream, out: &mut [u8; >..], size: u32) {
+    if size < 1024 {
+        put(s, out, 12, size << 2)
+    } else if size < 17408 {
+        put(s, out, 16, ((size - 1024) << 2) | 1)
+    } else {
+        put(s, out, 24, ((size - 17408) << 2) | 2)
+    }
+}
+
+// HybridUint(3,0,0) codes the first eight zigzag values directly.
+// Larger literals use bit length + 4 followed by all but the top bit.
+// Signed differences in [-510,510] use tokens 0..14. HybridUint(0,0,0)
+// repeat lengths in one group need at most 16 bits, starting at symbol 15.
+const SYMBOLS: usize = 32
+const LENGTH: usize = 15
+// A standalone HybridUint(0,0,0) stream can use all 32 bit lengths and zero.
+const TOKENS: usize = 33
+
+struct Code {
+    len: [u32; TOKENS],
+    bits: [u32; TOKENS],
+}
+
+const EMPTY: Code = Code { len: [0; TOKENS], bits: [0; TOKENS] }
+
+fn reverse(v: u32, n: u32) -> u32 {
+    var r: u32 = 0
+    for i in 0..n { r = (r << 1) | ((v >> i) & 1) }
+    r
+}
+
+// Huffman lengths, raising the weight floor if a tree exceeds the limit.
+// Unseen literals and lengths remain encodable even with sampled counts.
+fn huffman(freq: &[u32], limit: u32, include_all: bool) -> Code {
+    var floor: u32 = 1
+    loop {
+        var weight: [u32; 2 * TOKENS] = [0; 2 * TOKENS]
+        var parent: [usize; 2 * TOKENS] = [0; 2 * TOKENS]
+        for i in 0..freq.len() {
+            if include_all || freq[i] > 0 { weight[i] = freq[i].max(floor) }
+        }
+        var end = freq.len()
+        loop {
+            var a = end
+            var b = end
+            for i in 0..end {
+                if weight[i] == 0 { continue }
+                if a == end || weight[i] < weight[a] {
+                    b = a
+                    a = i
+                } else if b == end || weight[i] < weight[b] {
+                    b = i
+                }
+            }
+            if b == end { break }
+            weight[end] = weight[a] + weight[b]
+            weight[a] = 0
+            weight[b] = 0
+            parent[a] = end
+            parent[b] = end
+            end += 1
+        }
+        var code = EMPTY
+        var longest: u32 = 0
+        for i in 0..freq.len() {
+            var j = i
+            while parent[j] != 0 {
+                code.len[i] += 1
+                j = parent[j]
+            }
+            longest = longest.max(code.len[i])
+        }
+        if longest > limit {
+            floor *= 2
+            continue
+        }
+        var next: u32 = 0
+        for n in 1..longest + 1 {
+            next <<= 1
+            for i in 0..freq.len() {
+                if code.len[i] == n {
+                    code.bits[i] = reverse(next, n)
+                    next += 1
+                }
+            }
+        }
+        return code
+    }
+}
+
+const ORDER: [usize; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+const CL_LEN: [u32; 6] = [2, 4, 3, 2, 2, 4]
+const CL_BITS: [u32; 6] = [0, 7, 3, 2, 1, 15]
+
+// Complex prefix code. A second Huffman tree describes the lengths.
+fn histogram(s: &mut Stream, out: &mut [u8; >..], code: &Code, alphabet: usize) {
+    var freq: [u32; 18] = [0; 18]
+    for i in 0..alphabet { freq[code.len[i] as usize] += 1 }
+    // A perfectly balanced tree can have only one length. Include the
+    // unused zero length to keep the second tree complete in this case.
+    if freq[code.len[0] as usize] == alphabet as u32 { freq[0] = 1 }
+    let cl = huffman(&freq, 5, false)
+    put(s, out, 2, 0)
+    var space: u32 = 32
+    for i in 0..18 {
+        let n = cl.len[ORDER[i]]
+        put(s, out, CL_LEN[n as usize], CL_BITS[n as usize])
+        if n != 0 { space -= (32 as u32) >> n }
+        if space == 0 { break }
+    }
+    for i in 0..alphabet {
+        let symbol = code.len[i] as usize
+        put(s, out, cl.len[symbol], cl.bits[symbol])
+    }
+}
+
+fn global(s: &mut Stream, out: &mut [u8; >..], channels: usize, codes: &[Code], horizontal: bool) {
+    put(s, out, 2, 3) // default LF dequantisation, global tree
+    put(s, out, 1, 0) // no LZ77 for the tree
+    put(s, out, 3, 1) // all tree contexts share a histogram
+    put(s, out, 5, 1) // prefix, HybridUint(0,0,0)
+    put(s, out, 6, 35) // alphabet size 4
+    put(s, out, 4, 13) // simple prefix code, four symbols
+    put(s, out, 8, 0xe4) // 0,1,2,3
+    put(s, out, 1, 0) // all two bits
+
+    // Breadth first, splitting off the highest numbered channel first.
+    // Property 0 is the channel index, signed split thresholds 2,1,0.
+    var remaining = channels
+    while remaining > 0 {
+        if remaining > 1 {
+            put(s, out, 2, 2) // property + 1
+            if remaining == 4 { put(s, out, 4, 3) }
+            if remaining == 3 { put(s, out, 3, 1) }
+            if remaining == 2 { put(s, out, 2, 0) }
+        }
+        put(s, out, 2, 0) // leaf
+        if horizontal { put(s, out, 2, 2) } else { put(s, out, 4, 7) } // west or gradient
+        put(s, out, 6, 0) // offset zero, multiplier one
+        remaining -= 1
+    }
+
+    put(s, out, 3, 7) // LZ77 with explicit threshold
+    put(s, out, 15, 7) // first length symbol 8 + 7
+    put(s, out, 2, 0) // minimum length 3
+    put(s, out, 4, 0) // HybridUint(0,0,0) for lengths
+    put(s, out, 3, 7) // simple context map, three bits per entry
+    for i in 0..channels { put(s, out, 3, (channels - i) as u32) }
+    put(s, out, 3, 0) // distance histogram
+    put(s, out, 1, 1) // prefix codes
+    put(s, out, 4, 0) // distance
+    for _ in 0..channels { put(s, out, 8, 3) } // HybridUint(3,0,0)
+    put(s, out, 5, 1) // distance alphabet size 2
+    for _ in 0..channels {
+        put(s, out, 5, 9) // var16: four payload bits
+        put(s, out, 4, 15) // alphabet size 1 + 16 + 15
+    }
+    put(s, out, 5, 17) // simple distance tree, only symbol 1 (one to the left)
+    for c in 0..channels { histogram(s, out, &codes[c], SYMBOLS) }
+    put(s, out, 2, 3) // global tree, default weighted predictor
+    if channels > 2 && !horizontal {
+        put(s, out, 2, 1) // one transform
+        put(s, out, 9, 0) // RCT starting at channel 0, YCoCg
+    } else {
+        put(s, out, 2, 0)
+    }
+}
+
+struct Group {
+    start: usize,
+    stride: usize,
+    width: usize,
+    height: usize,
+    channels: usize,
+    horizontal: bool,
+}
+
+// One guard element holds the first sample of the preceding row. With
+// a zero initial row the clamped gradient reduces to west on row zero.
+// Values and predictions stay in [-255, 255], so the wrapping operations
+// below are exact. Evaluate four signed residuals per vector.
+type V = simd.Simd(i32, 4)
+
+fn row(g: &Group, rgba: &[u8], c: usize, y: usize, prev: &mut [i32; 257], cur: &mut [i32; 257], residual: &mut [i32; 256]) {
+    let line = g.start + y * g.stride
+    let src = &rgba[line..line + 4 * g.width]
+    // Each group row has exactly four bytes per pixel. All supported
+    // hosts store i32 little endian. Respect the alignment requirement
+    // for a typed view even when callers supply a byte-offset slice.
+    let address = host.addr(src)
+    if (address & 3) == 0 {
+        let packed = host.view_as<i32, u8>(&src[0], address, g.width)
+        row_pixels(g, src, packed, c, prev, cur, residual)
+    } else {
+        // Treat the entire row as a scalar tail.
+        let empty: [i32; 0] = []
+        row_pixels(g, src, &empty, c, prev, cur, residual)
+    }
+}
+
+fn row_pixels(g: &Group, src: &[u8], packed: &[i32], c: usize, prev: &mut [i32; 257], cur: &mut [i32; 257], residual: &mut [i32; 256]) {
+    cur[0] = prev[1]
+    prev[0] = prev[1]
+    let vectors = packed.len() >> 2
+    if g.horizontal {
+        // Only the first sample is carried between rows. Subtract
+        // neighbouring bytes directly from the packed source vectors.
+        let ch = if c == 1 && g.channels == 2 { 3 as usize } else { c }
+        let shift = (ch << 3) as u32 & 31
+        cur[1] = src[ch] as i32
+        if vectors > 0 {
+            let first = (V.load(packed, 0) >> shift) & 255
+            let diff = first -% first.shuffle([0, 0, 1, 2])
+            ((diff << 1) ^ (diff >> 31)).store(residual, 0)
+            for k in 1..vectors {
+                let x = k << 2
+                let here = (V.load(packed, x) >> shift) & 255
+                let left = (V.load(packed, x -% 1) >> shift) & 255
+                let d = here -% left
+                ((d << 1) ^ (d >> 31)).store(residual, x)
+            }
+        }
+        let origin = cur[1] -% prev[1]
+        residual[0] = (origin << 1) ^ (origin >> 31)
+        for x in (vectors << 2).max(1)..g.width {
+            let at = (x << 2) + ch
+            let d = src[at] as i32 -% src[at - 4] as i32
+            residual[x] = (d << 1) ^ (d >> 31)
+        }
+        return
+    }
+    if c == 3 || (g.channels == 2 && c == 1) {
+        for k in 0..vectors {
+            let x = k << 2
+            ((V.load(packed, x) >> 24) & 255).store(cur, x +% 1)
+        }
+    } else if g.channels <= 2 {
+        for k in 0..vectors {
+            let x = k << 2
+            (V.load(packed, x) & 255).store(cur, x +% 1)
+        }
+    } else if c == 1 {
+        for k in 0..vectors {
+            let x = k << 2
+            let pixels = V.load(packed, x)
+            ((pixels & 255) -% ((pixels >> 16) & 255)).store(cur, x +% 1)
+        }
+    } else {
+        for k in 0..vectors {
+            let x = k << 2
+            let pixels = V.load(packed, x)
+            let t = ((pixels & 255) +% ((pixels >> 16) & 255)) >> 1
+            let green = (pixels >> 8) & 255
+            let v = if c == 0 { (green +% t) >> 1 } else { green -% t }
+            v.store(cur, x +% 1)
+        }
+    }
+    var i = vectors << 2
+    while i < g.width {
+        let p = 4 * i
+        let r = src[p] as i32
+        let green = src[p + 1] as i32
+        let b = src[p + 2] as i32
+        let t = (r + b) >> 1
+        cur[i + 1] = if c == 3 || (g.channels == 2 && c == 1) { src[p + 3] as i32 } else if g.channels <= 2 { r } else if c == 1 { r - b } else if c == 0 { (green + t) >> 1 } else { green - t }
+        i += 1
+    }
+    for k in 0..vectors {
+        let x = k << 2
+        let west = V.load(cur, x)
+        let north = V.load(prev, x +% 1)
+        let corner = V.load(prev, x)
+        let pred = west +% north -% corner.max(west.min(north)).min(west.max(north))
+        let diff = V.load(cur, x +% 1) -% pred
+        ((diff << 1) ^ (diff >> 31)).store(residual, x)
+    }
+    var x = vectors << 2
+    while x < g.width {
+        let west = cur[x]
+        let n = prev[x + 1]
+        let pred = (west +% n -% prev[x]).max(west.min(n)).min(west.max(n))
+        let diff = cur[x + 1] -% pred
+        residual[x] = (diff << 1) ^ (diff >> 31)
+        x += 1
+    }
+}
+
+// HybridUint bit length, including zero for the zero token.
+// All u32 values are exactly representable in binary64, so the
+// exponent gives floor(log2(v)) without scanning for the first bit.
+fn token(v: u32) -> usize {
+    if v == 0 { return 0 }
+    (to_bits(v as f64) >> 52) as usize -% 1022
+}
+
+// Train on a central strip. Cover up to eight rows on each tile,
+// with one extra row above the strip to initialise the predictor.
+fn training_rows(height: usize) -> usize { height.min(8) }
+
+fn sample(g: &Group, rgba: &[u8], c: usize, freq: &mut [u32; SYMBOLS], lengths: &[u8; 1024]) {
+    var prev: [i32; 257] = [0; 257]
+    var cur: [i32; 257] = undefined
+    var residual: [i32; 256] = [0; 256]
+    let rows = training_rows(g.height)
+    let start = (g.height - rows) / 2
+    let top = if start == 0 { 0 } else { start - 1 }
+    for y in top..start + rows {
+        if ((y - top) & 1) == 0 {
+            row(g, rgba, c, y, &mut prev, &mut cur, &mut residual)
+        } else {
+            row(g, rgba, c, y, &mut cur, &mut prev, &mut residual)
+        }
+        if y < start { continue }
+        var x: usize = 0
+        while x < g.width {
+            let v = residual[x]
+            var end = x + 1
+            while end < g.width && residual[end] == v { end += 1 }
+            let n = (end - x) as u32
+            if n >= 4 {
+                freq[lengths[v as usize] as usize] += 1
+                freq[LENGTH + token(n - 4)] += 1
+            } else {
+                freq[lengths[v as usize] as usize] += n
+            }
+            x = end
+        }
+    }
+}
+
+// Include the payload in a literal lookup. Packed entries store the bit
+// count in the low five bits, followed by at most 15 + 9 bits of data.
+fn literals(code: &Code, lut: &mut [u32; 1024], lengths: &[u8; 1024]) {
+    for i in 0..1024 {
+        let v = i as u32
+        let t = lengths[i] as usize
+        let n = code.len[t]
+        let extra = if t < 8 { 0 as u32 } else { t as u32 - 5 }
+        let bits = v & (((1 as u32) << extra) - 1)
+        lut[i] = (n + extra) | ((code.bits[t] | (bits << n)) << 5)
+    }
+}
+
+fn repeat(s: &mut Stream, out: &mut [u8; >..], code: &Code, value: u32, count: u32) {
+    if count == 0 { return }
+    let nbits = value & 31
+    if count >= 3 {
+        let encoded = run_entry(code, count)
+        if (encoded & 31) < (nbits as u64) * (count as u64) {
+            put(s, out, (encoded & 31) as u32, (encoded >> 5) as u32)
+            return
+        }
+    }
+    for _ in 0..count { put(s, out, nbits, value >> 5) }
+}
+
+type Pixels = simd.Simd(u8, 16)
+const ALPHA_MASK: [u8; 16] = [0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]
+
+// Detect solid groups and constant alpha independently. One SIMD load
+// checks four pixels. Stop at the first mismatch on both tests.
+fn constant_group(g: &Group, rgba: &[u8]) -> (bool, bool) {
+    if g.width < 4 {
+        for y in 0..g.height {
+            let at = g.start + y * g.stride
+            for i in 0..g.width * 4 {
+                if rgba[at + i] != rgba[g.start + (i & 3)] { return (false, false) }
+            }
+        }
+        return (true, true)
+    }
+    let first = Pixels.load(rgba, g.start).shuffle([0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3])
+    let alpha = Pixels.from(ALPHA_MASK)
+    let check_alpha = (g.channels & 1) == 0
+    var solid = true
+    var same_alpha = true
+    for y in 0..g.height {
+        let start = g.start + y * g.stride
+        var diff = Pixels.splat(0)
+        var x: usize = 0
+        while x +% 16 <= g.width {
+            let p = start +% (x << 2)
+            let a = (Pixels.load(rgba, p) ^ first) | (Pixels.load(rgba, p +% 16) ^ first)
+            let b = (Pixels.load(rgba, p +% 32) ^ first) | (Pixels.load(rgba, p +% 48) ^ first)
+            diff = diff | (a | b)
+            x +%= 16
+        }
+        while x +% 4 <= g.width {
+            diff = diff | (Pixels.load(rgba, start +% 4 *% x) ^ first)
+            x +%= 4
+        }
+        if x < g.width {
+            diff = diff | (Pixels.load(rgba, start + 4 * (g.width - 4)) ^ first)
+        }
+        if (diff != 0).any() { solid = false }
+        if !check_alpha || ((diff & alpha) != 0).any() { same_alpha = false }
+        if !solid && !same_alpha { return (false, false) }
+    }
+    (solid, same_alpha)
+}
+
+// A constant plane has at most one nonzero residual, at its origin.
+fn constant_channel(s: &mut Stream, out: &mut [u8; >..], g: &Group, rgba: &[u8], c: usize, code: &Code, lut: &[u32; 1024]) {
+    var prev: [i32; 257] = [0; 257]
+    var cur: [i32; 257] = undefined
+    var residual: [i32; 256] = [0; 256]
+    row(g, rgba, c, 0, &mut prev, &mut cur, &mut residual)
+    var count = (g.width * g.height) as u32
+    if residual[0] != 0 {
+        let first = lut[residual[0] as usize]
+        put(s, out, first & 31, first >> 5)
+        count -= 1
+    }
+    if count > 0 {
+        put(s, out, lut[0] & 31, lut[0] >> 5)
+        repeat(s, out, code, lut[0], count - 1)
+    }
+}
+
+fn run_entry(code: &Code, count: u32) -> u64 {
+    let v = count - 3
+    let t = token(v)
+    let n = code.len[LENGTH + t]
+    let extra = (t as u32).max(1) - 1
+    let bits = v & (((1 as u32) << extra) - 1)
+    (((code.bits[LENGTH + t] | (bits << n)) as u64) << 5) | (n + extra) as u64
+}
+
+fn channel(s: &mut Stream, out: &mut [u8; >..], g: &Group, rgba: &[u8], c: usize, code: &Code, lut: &[u32; 1024]) {
+    var prev: [i32; 257] = [0; 257]
+    var cur: [i32; 257] = undefined
+    var residual: [i32; 256] = undefined
+    // Each literal takes at most 24 bits. Even with a 30-bit repeat
+    // crossing a row boundary and 31 pending bits, 256 words suffice.
+    var words: [u32; 256] = undefined
+    var last: u32 = 0
+    var run: u32 = 0
+    var bits = s.bits
+    var pending = s.count
+    for y in 0..g.height {
+        if (y & 1) == 0 {
+            row(g, rgba, c, y, &mut prev, &mut cur, &mut residual)
+        } else {
+            row(g, rgba, c, y, &mut cur, &mut prev, &mut residual)
+        }
+        var used: usize = 0
+        var x: usize = 0
+        while x < g.width {
+            // Inspect a vector for a repeat before packing up to eight groups of
+            // four literals. A repeat starting inside the packet may be
+            // emitted literally until the next check. Keep the final
+            // literal as the possible source of a copy across packets.
+            if !g.horizontal && x +% 4 <= g.width && run == 0 && (V.load(&residual, x) != residual[x]).any() {
+                let start = x
+                let end = (x +% 32).min(g.width -% 3)
+                while x < end {
+                    let a = lut[(residual[x] & 1023) as usize]
+                    let b = lut[(residual[x +% 1] & 1023) as usize]
+                    let c = lut[(residual[x +% 2] & 1023) as usize]
+                    let d = lut[(residual[x +% 3] & 1023) as usize]
+                    let n1 = (a & 31) +% (b & 31)
+                    let n2 = (c & 31) +% (d & 31)
+                    let total = n1 +% n2
+                    // Each pair fits in 48 bits. Limit the combined
+                    // packet to a single 32-bit flush.
+                    if total +% pending >= 64 { break }
+                    let lo = ((a >> 5) as u64) | (((b >> 5) as u64) << (a & 31))
+                    let hi = ((c >> 5) as u64) | (((d >> 5) as u64) << (c & 31))
+                    bits |= (lo | (hi << (n1 & 63))) << (pending & 31)
+                    pending +%= total
+                    words[used] = bits as u32
+                    used +%= (pending >> 5) as usize
+                    bits >>= pending & 32
+                    pending &= 31
+                    x +%= 4
+                    last = d
+                }
+                if x != start { continue }
+            }
+            let residual_value = residual[x]
+            let entry = lut[residual_value as usize]
+            x +%= 1
+            if entry == last {
+                run +%= 1
+                if x +% 4 <= g.width && residual[x] == residual_value {
+                    while x +% 16 <= g.width {
+                        let a = (V.load(&residual, x) ^ residual_value) | (V.load(&residual, x +% 4) ^ residual_value)
+                        let b = (V.load(&residual, x +% 8) ^ residual_value) | (V.load(&residual, x +% 12) ^ residual_value)
+                        if ((a | b) != 0).any() { break }
+                        x +%= 16
+                        run +%= 16
+                    }
+                    while x +% 4 <= g.width && (V.load(&residual, x) == residual_value).all() {
+                        x +%= 4
+                        run +%= 4
+                    }
+                }
+                continue
+            }
+            if run != 0 {
+                var value = last as u64
+                if run >= 3 {
+                    let encoded = run_entry(code, run)
+                    if (encoded & 31) < (last & 31) as u64 *% run as u64 {
+                        value = encoded
+                        run = 1
+                    }
+                }
+                for _ in 0..run {
+                    bits |= (value >> 5) << pending
+                    pending +%= value as u32 & 31
+                    if pending >= 32 {
+                        words[used] = bits as u32
+                        bits >>= 32
+                        pending -%= 32
+                        used +%= 1
+                    }
+                }
+                run = 0
+            }
+            // Combine two literals when they fit one flush. Preserve the
+            // start of every run, including runs straddling a row boundary.
+            last = entry
+            var value = (entry >> 5) as u64
+            var n = entry & 31
+            if x < g.width {
+                let b = lut[residual[x] as usize]
+                let total = n +% (b & 31)
+                if total <= 32 && (b != entry || (x +% 1 < g.width && residual[x +% 1] != residual_value)) {
+                    x +%= 1
+                    value |= ((b >> 5) as u64) << n
+                    n = total
+                    last = b
+                }
+            }
+            bits |= value << pending
+            pending +%= n
+            // Tentatively store the low word. Advance only for a complete
+            // word, keeping the rest in registers for the next pair.
+            words[used] = bits as u32
+            used +%= (pending >> 5) as usize
+            bits >>= pending & 32
+            pending &= 31
+        }
+        if used > 0 {
+            let data = host.view<[u32; 256]>(&words, host.addr_of(&words), 1024)
+            out.extend(&data[0..used * 4])
+        }
+    }
+    s.bits = bits
+    s.count = pending
+    repeat(s, out, code, last, run)
+}
+
+fn count_channels(rgba: &[u8], n: usize) -> usize {
+    var grey = true
+    var i: usize = 0
+    var acc = Pixels.splat(255)
+    let alpha = Pixels.from(ALPHA_MASK)
+    while i +% 4 <= n {
+        // After the first chromatic pixel only alpha needs checking.
+        if !grey && i +% 32 <= n {
+            let at = i << 2
+            let a = Pixels.load(rgba, at) & Pixels.load(rgba, at +% 16)
+            let b = Pixels.load(rgba, at +% 32) & Pixels.load(rgba, at +% 48)
+            let c = Pixels.load(rgba, at +% 64) & Pixels.load(rgba, at +% 80)
+            let d = Pixels.load(rgba, at +% 96) & Pixels.load(rgba, at +% 112)
+            acc = acc & ((a & b) & (c & d))
+            if ((acc & alpha) != alpha).any() { return 4 }
+            i +%= 32
+            continue
+        }
+        let v = Pixels.load(rgba, i << 2)
+        acc = acc & v
+        if grey {
+            let g = v.shuffle([0, 0, 0, 3, 4, 4, 4, 7, 8, 8, 8, 11, 12, 12, 12, 15])
+            if (v != g).any() { grey = false }
+        }
+        i +%= 4
+        if (i & 255) == 0 && !grey && ((acc & alpha) != alpha).any() { return 4 }
+    }
+    var opaque = ((acc & alpha) == alpha).all()
+    for k in i..n {
+        let p = k * 4
+        if rgba[p] != rgba[p + 1] || rgba[p] != rgba[p + 2] { grey = false }
+        if rgba[p + 3] != 255 { opaque = false }
+        if !grey && !opaque { return 4 }
+    }
+    if grey { if opaque { 1 } else { 2 } } else if opaque { 3 } else { 4 }
+}
+
+fn group(w: usize, h: usize, channels: usize, x: usize, y: usize) -> Group {
+    Group { start: 4 * (y * 256 * w + x * 256), stride: w * 4, width: (w - x * 256).min(256), height: (h - y * 256).min(256), channels: channels, horizontal: false }
+}
+
+const GROUPS_PER_SIDE: usize = (common.DIM_MAX as usize + 255) / 256
+
+fn train(w: usize, h: usize, channels: usize, rgba: &[u8], constant: &[u8], lengths: &[u8; 1024], horizontal: bool, codes: &mut [Code; 4]) -> u64 {
+    let nx = (w + 255) / 256
+    let ny = (h + 255) / 256
+    var estimate: u64 = 0
+    for c in 0..channels {
+        var freq: [u32; SYMBOLS] = [0; SYMBOLS]
+        for y in 0..ny {
+            for x in 0..nx {
+                var g = group(w, h, channels, x, y)
+                g.horizontal = horizontal
+                let rows = training_rows(g.height)
+                // A constant plane has one run spanning the whole group.
+                // Train its full length, including the high length tokens
+                // absent from a row sample. Allow one nonzero origin.
+                if c >= constant[y * nx + x] as usize && g.height >= rows + 2 {
+                    freq[0] += 1
+                    freq[LENGTH + token((g.width * g.height - 5) as u32)] += 1
+                } else {
+                    sample(&g, rgba, c, &mut freq, lengths)
+                }
+            }
+        }
+        codes[c] = huffman(&freq, 15, true)
+        for i in 0..SYMBOLS {
+            let extra = if i >= LENGTH { (i - LENGTH).max(1) - 1 } else if i < 8 { 0 } else { i - 5 }
+            estimate += (codes[c].len[i] as u64 + extra as u64) * freq[i] as u64
+        }
+    }
+    estimate
+}
+
+// On a solid frame each leaf can predict its channel exactly with
+// predictor zero and an additive offset. The one-symbol alphabet then
+// needs no residual bits, even when there are many independent groups.
+fn solid_header(s: &mut Stream, data: &mut [u8; >..], channels: usize, rgba: &[u8]) {
+    put(s, data, 2, 3) // default LF dequantisation, global tree
+    put(s, data, 4, 2) // no LZ77, one cluster for tree tokens
+    var tree: [u32; 26] = [0; 26]
+    var pos: usize = 0
+    var remaining = channels
+    while remaining > 0 {
+        if remaining > 1 {
+            tree[pos] = 1 // split by channel index
+            tree[pos + 1] = (remaining as u32 - 2) << 1
+            pos += 2
+        }
+        remaining -= 1
+        let c = if channels == 2 && remaining == 1 { 3 as usize } else { remaining }
+        tree[pos + 2] = (rgba[c] as u32) << 1
+        pos += 5 // leaf, zero predictor, signed offset, unit multiplier
+    }
+    let code = write_histogram(s, data, &tree[0..pos])
+    write_tokens(s, data, &tree[0..pos], &code)
+    put(s, data, 1, 0) // no LZ77
+    if channels > 1 { put(s, data, 3, 1) } // shared context
+    put(s, data, 6, 1) // prefix, split exponent zero, implicit zero
+    put(s, data, 4, 3) // global tree, no transforms
+}
+
+fn encode_frame(w: usize, h: usize, rgba: &[u8], channels: usize, animated: bool, duration: u32, last: bool, data: &mut [u8; >..<], out: &mut [u8; >..]) {
+    let nx = (w + 255) / 256
+    let ny = (h + 255) / 256
+    let single = nx * ny == 1
+    // Map each possible zigzag value to its literal token.
+    var lengths: [u8; 1024] = undefined
+    for i in 0..8 { lengths[i] = i as u8 }
+    for i in 4..11 {
+        for j in (1 << (i - 1))..(1 << i) { lengths[j] = i as u8 + 4 }
+    }
+    // Check solid samples before histogram training as well as encoding.
+    // Store the first constant channel, or the channel count for none.
+    var constant: [u8; GROUPS_PER_SIDE * GROUPS_PER_SIDE] = undefined
+    var solid_frame = true
+    for y in 0..ny {
+        for x in 0..nx {
+            let g = group(w, h, channels, x, y)
+            let (solid, alpha) = constant_group(&g, rgba)
+            if solid_frame {
+                solid_frame = solid && rgba[g.start] == rgba[0] && rgba[g.start + 1] == rgba[1] && rgba[g.start + 2] == rgba[2] && rgba[g.start + 3] == rgba[3]
+            }
+            constant[y * nx + x] = if solid { 0 } else if alpha { (channels - 1) as u8 } else { channels as u8 }
+        }
+    }
+    var samples: u64 = 0
+    for y in 0..ny {
+        let height = (h - y * 256).min(256)
+        samples += (training_rows(height) * w * channels) as u64
+    }
+    var codes: [Code; 4] = [EMPTY; 4]
+    let estimate = if solid_frame { 0 as u64 } else { train(w, h, channels, rgba, &constant, &lengths, false, &mut codes) }
+    // Only test a horizontal predictor when the sample has many
+    // repeated differences. Direct RGB preserves runs in smooth ramps.
+    var horizontal = false
+    if w >= 16 && estimate < 2 * samples && estimate * 10 > samples {
+        var alternate: [Code; 4] = [EMPTY; 4]
+        if train(w, h, channels, rgba, &constant, &lengths, true, &mut alternate) < estimate {
+            horizontal = true
+            codes = alternate
+        }
+    }
+    var s = Stream { bits: 0, count: 0 }
+    frame_header(&mut s, out, channels % 2 == 0, animated, duration, last)
+    data.clear()
+    // Compare sampled bit cost against an eight-bit literal baseline.
+    // Avoid switching on tiny samples with an unrepresentative border.
+    if samples >= 4096 && estimate > 8 * samples {
+        uniform_frame(&mut s, data, out, w, h, channels, rgba)
+        return
+    }
+    var lut: [[u32; 1024]; 4] = [[0; 1024]; 4]
+    var payload = Stream { bits: 0, count: 0 }
+    if solid_frame {
+        solid_header(&mut payload, data, channels, rgba)
+    } else {
+        for c in 0..channels { literals(&codes[c], &mut lut[c], &lengths) }
+        // Scale the training estimate to the full frame. This is a
+        // reservation only, so inaccurate samples do not limit output.
+        let _ = data.try_reserve((estimate * (w * h * channels) as u64 / samples / 8) as usize)
+        global(&mut payload, data, channels, &codes, horizontal)
+    }
+    if !single {
+        align(&mut payload, data)
+        toc(&mut s, out, data.len() as u32)
+        // Empty LF groups and HF global section.
+        let lf = ((nx + 7) / 8) * ((ny + 7) / 8)
+        for _ in 0..lf + 1 { toc(&mut s, out, 0) }
+    }
+    for y in 0..ny {
+        for x in 0..nx {
+            let start = if single { 0 } else { data.len() }
+            if !single { put(&mut payload, data, 4, 3) }
+            var g = group(w, h, channels, x, y)
+            g.horizontal = horizontal
+            if !solid_frame {
+                for c in 0..channels {
+                    if c >= constant[y * nx + x] as usize {
+                        constant_channel(&mut payload, data, &g, rgba, c, &codes[c], &lut[c])
+                    } else {
+                        channel(&mut payload, data, &g, rgba, c, &codes[c], &lut[c])
+                    }
+                }
+            }
+            align(&mut payload, data)
+            toc(&mut s, out, (data.len() - start) as u32)
+        }
+    }
+    align(&mut s, out)
+    out.extend(data)
+}
+
+pub fn encode(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    common.check_rgba(width, height, rgba)?
+    let w = width as usize
+    let h = height as usize
+    let channels = count_channels(rgba, w * h)
+    var s = Stream { bits: 0, count: 0 }
+    header(&mut s, out, width, height, channels, 0, 0, 0, "", 1)
+    var data: [u8; >..<] = []
+    encode_frame(w, h, rgba, channels, false, 0, true, &mut data, out)
+    Ok(())
+}
+
+// Append a lossless animation from consecutive full RGBA8 canvases, one
+// per duration. Each frame replaces the previous canvas. Timing is in ticks
+// at ticks_num / ticks_den per second. Zero loops means infinite repetition.
+// A zero duration is only visible on the last frame.
+pub fn encode_animation(width: u32, height: u32, rgba: &[u8], durations: &[u32], ticks_num: u32, ticks_den: u32, loops: u32, out: &mut [u8; >..]) -> Result<(), Error> {
+    common.check_dims(width, height)?
+    let w = width as usize
+    let h = height as usize
+    let size = w * h * 4
+    let frames = durations.len()
+    if frames == 0 || frames > rgba.len() / size || ticks_num == 0 || ticks_den == 0 { return Err(Error.BadHeader) }
+    if ticks_num > (1 << 30) || ticks_den > 1024 { return Err(Error.Limit) }
+    for i in 0..frames - 1 {
+        if durations[i] == 0 { return Err(Error.BadHeader) }
+    }
+    let channels = count_channels(rgba, frames * w * h)
+    var s = Stream { bits: 0, count: 0 }
+    header(&mut s, out, width, height, channels, ticks_num, ticks_den, loops, "", 1)
+    var data: [u8; >..<] = []
+    for i in 0..frames {
+        let start = i * size
+        encode_frame(w, h, &rgba[start..start + size], channels, true, durations[i], i + 1 == frames, &mut data, out)
+    }
+    Ok(())
+}

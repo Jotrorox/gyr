@@ -1,4 +1,4 @@
-// img: pure Gyr image decoding (QOI, PNG, BMP, TGA and JPEG) with zero
+// img: pure Gyr image decoding (QOI, PNG, BMP, TGA, JPEG and JPEG XL) with zero
 // external libraries. Every decoder writes packed RGBA8 (4 bytes per pixel,
 // top-to-bottom rows) into a caller-owned growing byte array, ready for
 // gpu.fill.
@@ -9,7 +9,7 @@
 //     let tex = gpu.texture(&dev, info.width, info.height, gpu.Format.U8x4)?
 //     gpu.fill(&tex, &mut dev, &pixels)
 //
-// All five encoders accept packed RGBA8. JPEG ignores alpha.
+// All six encoders accept packed RGBA8. JPEG ignores alpha.
 //
 // decode, decode_as and load are atomic: on error they append nothing to out.
 // They report a photo's EXIF orientation but keep the stored pixel order;
@@ -22,13 +22,15 @@ use img.png
 use img.bmp
 use img.tga
 use img.jpeg
+use img.jxl
 pub use img.jpeg.Subsampling
+pub use img.jxl.Optimization
 pub use img.common.{Error, Format, Image, DIM_MAX, PIXELS_MAX}
 
 pub fn describe(e: Error) -> &flash [u8] {
     match e {
         Error.Truncated => "image data ended early",
-        Error.BadSignature => "not a QOI, PNG, BMP, TGA or JPEG image",
+        Error.BadSignature => "not a QOI, PNG, BMP, TGA, JPEG or JPEG XL image",
         Error.BadHeader => "invalid image header",
         Error.Unsupported => "unsupported image encoding",
         Error.Corrupt => "corrupt image data",
@@ -48,6 +50,7 @@ pub fn format_name(f: Format) -> &flash [u8] {
         Format.Bmp => "BMP",
         Format.Tga => "TGA",
         Format.Jpeg => "JPEG",
+        Format.Jxl => "JPEG XL",
     }
 }
 
@@ -63,6 +66,7 @@ pub fn detect(data: &[u8]) -> Option<Format> {
     if jpeg.sniff(data) {
         return Some(Format.Jpeg)
     }
+    if jxl.sniff(data) { return Some(Format.Jxl) }
     if bmp.sniff(data) {
         return Some(Format.Bmp)
     }
@@ -80,10 +84,11 @@ pub fn decode_as(data: &[u8], f: Format, out: &mut [u8; >..]) -> Result<Image, E
         Format.Bmp => bmp.decode(data, out),
         Format.Tga => tga.decode(data, out),
         Format.Jpeg => jpeg.decode(data, out),
+        Format.Jxl => jxl.decode(data, out),
     }
 }
 
-// Decodes QOI, PNG, BMP, TGA or JPEG bytes (see detect) into RGBA8 pixels in out.
+// Decodes QOI, PNG, BMP, TGA, JPEG or JPEG XL bytes (see detect) into RGBA8 pixels in out.
 pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     match detect(data) {
         Some(f) => decode_as(data, f, out),
@@ -105,6 +110,7 @@ pub fn info(data: &[u8]) -> Result<Image, Error> {
         Some(Format.Bmp) => bmp.info(data),
         Some(Format.Tga) => tga.info(data),
         Some(Format.Jpeg) => jpeg.info(data),
+        Some(Format.Jxl) => jxl.info(data),
         None => Err(Error.BadSignature),
     }
 }
@@ -198,4 +204,32 @@ pub fn save_png_bgra(path: &[u8], width: u32, height: u32, bgra: &[u8]) -> Resul
 
 pub fn encode_jpeg(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], quality: u8, sampling: Subsampling) -> Result<(), Error> {
     jpeg.encode(width, height, rgba, out, quality, sampling)
+}
+
+// Encodes RGBA8 as a lossless JPEG XL Modular codestream.
+pub fn encode_jxl(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    jxl.encode(width, height, rgba, out)
+}
+
+pub fn save_jxl(path: &[u8], width: u32, height: u32, rgba: &[u8]) -> Result<(), Error> {
+    var bytes: [u8; >..] = []
+    encode_jxl(width, height, rgba, &mut bytes)?
+    save(path, &bytes)
+}
+
+// Encodes an XYB VarDCT image. Distance 0.1..15 sets quantization,
+// smaller distances retain more detail. Alpha is encoded losslessly.
+pub fn encode_jxl_lossy(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], distance: f32) -> Result<(), Error> {
+    jxl.encode_lossy(width, height, rgba, out, distance)
+}
+
+// Search transform partitions and run 0–4 Butteraugli refinement passes.
+// The returned distances describe the initial and selected encodings.
+pub fn encode_jxl_perceptual(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], distance: f32, iterations: u32) -> Result<Optimization, Error> {
+    jxl.encode_perceptual(width, height, rgba, out, distance, iterations)
+}
+
+// Preserve the JPEG coefficients and the data needed for byte-exact reconstruction.
+pub fn transcode_jpeg_to_jxl(data: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    jxl.transcode_jpeg(data, out)
 }

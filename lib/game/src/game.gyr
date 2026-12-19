@@ -383,7 +383,7 @@ pub fn gamepad_axis(g: &Game, pad: usize, axis: GamepadAxis) -> f32 { input.game
 
 // ---- textures & blending -----------------------------------------------------------
 
-// Decodes QOI, PNG, BMP, TGA or JPEG image bytes and uploads them into a new GPU RGBA8 texture,
+// Decodes QOI, PNG, BMP, TGA, JPEG or JPEG XL image bytes and uploads them into a new GPU RGBA8 texture,
 // turned upright by the image's EXIF orientation (img.orient).
 pub fn load_texture_bytes(g: &mut Game, bytes: &[u8]) -> Result<Texture, img.Error> {
     var pixels: [u8; >..] = []
@@ -398,7 +398,7 @@ pub fn load_texture_bytes(g: &mut Game, bytes: &[u8]) -> Result<Texture, img.Err
     Ok(tex)
 }
 
-// Loads a QOI, PNG, BMP, TGA or JPEG image file from disk into a new GPU RGBA8 texture,
+// Loads a QOI, PNG, BMP, TGA, JPEG or JPEG XL image file from disk into a new GPU RGBA8 texture,
 // turned upright by the image's EXIF orientation (img.orient).
 pub fn load_texture(g: &mut Game, path: &[u8]) -> Result<Texture, img.Error> {
     var pixels: [u8; >..] = []

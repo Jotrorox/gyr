@@ -24,6 +24,7 @@ pub enum Format {
     Bmp,
     Tga,
     Jpeg,
+    Jxl,
 }
 
 // What a decoder produced: always width * height packed RGBA8 pixels, top

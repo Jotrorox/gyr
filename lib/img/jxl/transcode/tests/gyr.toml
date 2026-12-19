@@ -1,0 +1,8 @@
+[project]
+name = "jxl_transcode_tests"
+
+[target]
+host = "native"
+
+[deps]
+img = { path = "../../.." }

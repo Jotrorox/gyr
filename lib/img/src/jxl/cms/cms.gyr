@@ -1,0 +1,190 @@
+// Device profiles to sRGB via the ICC D50 profile connection space.
+// Relative colorimetric intent and black point compensation follow the
+// libjxl Little CMS path. Based on Little CMS cmsio1.c, cmscnvrt.c and
+// cmssamp.c. Copyright (c) Marti Maria Saguer. See LICENSE.
+use img.common.{Error, be32}
+use std.math.scalar
+
+struct Tag {
+    start: usize,
+    end: usize,
+}
+
+const MISSING: Tag = Tag { start: 0, end: 0 }
+const D50: [f32; 3] = [0.9642, 1.0, 0.8249]
+
+// Inverse of the sRGB primary matrix after Bradford adaptation to D50.
+const SRGB: Matrix = [
+    3.1341863642, -1.6172089590, -0.4906940640,
+    -0.9787485042, 1.9161300968, 0.0334333992,
+    0.0719639278, -0.2289938735, 1.4057537329,
+    0.0, 0.0, 0.0,
+]
+
+fn lab_inverse(t: f32) -> f32 {
+    if t > 0.2068965517 { return t * t * t }
+    (t - 0.1379310345) * 0.1284185493
+}
+
+fn lab_to_xyz(x: &mut Color, legacy: bool) {
+    // v2 lut16 uses 0xff00 for the top of the Lab range. lut8 and
+    // lutAtoB use the full unsigned range.
+    let scale: f32 = if legacy { 65535.0 / 65280.0 } else { 1.0 }
+    let y = (100.0 * x[0] * scale + 16.0) / 116.0
+    let a = 255.0 * x[1] * scale - 128.0
+    let b = 255.0 * x[2] * scale - 128.0
+    x[0] = D50[0] * lab_inverse(y + a / 500.0)
+    x[1] = lab_inverse(y)
+    x[2] = D50[2] * lab_inverse(y - b / 200.0)
+}
+
+fn encode_srgb(v: f32) -> f32 {
+    if v <= 0.0031308 { return v * 12.92 }
+    1.055 * scalar.pow(v, 0.4166666666666667) - 0.055
+}
+
+struct Profile {
+    q: Pipeline,
+    lab: bool,
+    matrix: bool,
+    black: f32,
+}
+
+fn to_xyz(p: &[u8], src: &Profile, prog: &Program, x: &mut Color) {
+    if prog.stages.len() > 0 {
+        run_mpe(p, prog, x)
+        if src.lab {
+            // Floating-point PCS values have physical units.
+            x[0] /= 100.0
+            x[1] = (x[1] + 128.0) / 255.0
+            x[2] = (x[2] + 128.0) / 255.0
+            lab_to_xyz(x, false)
+        }
+        return
+    }
+    if src.matrix && src.q.inputs == 1 {
+        let v = tone(p, &src.q.before[0], x[0])
+        let y = if src.lab { lab_inverse((100.0 * v + 16.0) / 116.0) } else { v }
+        for i in 0..3 { x[i] = D50[i] * y }
+        return
+    }
+    evaluate(p, &src.q, x)
+    if src.matrix { return }
+    if src.lab {
+        lab_to_xyz(x, src.q.legacy_lab)
+    } else {
+        for i in 0..3 { x[i] *= 1.999969482421875 }
+    }
+}
+
+// For output CMYK profiles, the deepest printable black is constrained
+// by the ink limit. Map perceptual Lab black to inks via B2A0, then back
+// through the relative colorimetric input pipeline and neutralize it.
+fn black_point(p: &[u8], src: &Profile, prog: &Program, reverse: Tag, floating: Tag) -> Result<f32, Error> {
+    var x: Color = [0.0; 4]
+    if src.q.inputs == 4 {
+        if be32(p, 12) == be32("prtr", 0) {
+            if floating.start != 0 {
+                var back = Program { stages: [], segments: [] }
+                compile_mpe(p, floating, 3, 4, &mut back)?
+                run_mpe(p, &back, &mut x)
+            } else {
+                if reverse.start == 0 { return Ok(0.0) }
+                let back = lut(p, reverse.start, reverse.end, 3, 4, true)?
+                if src.lab {
+                    x[1] = if back.legacy_lab { 32768.0 / 65535.0 } else { 128.0 / 255.0 }
+                    x[2] = x[1]
+                }
+                evaluate(p, &back, &mut x)
+            }
+        } else { x = [1.0; 4] }
+    }
+    to_xyz(p, src, prog, &mut x)
+    if !(x[1] > 0.0) || x[1] > 0.8761833 { return Ok(0.0) }
+    Ok(x[1].min(0.18418652))
+}
+
+fn parse(p: &[u8], prog: &mut Program) -> Result<Profile, Error> {
+    if p.len() > 268435456 { return Err(Error.Limit) }
+    if p.len() < 132 || be32(p, 36) != be32("acsp", 0) { return Err(Error.BadHeader) }
+    let size = be32(p, 0) as usize
+    if size < 132 || size > p.len() { return Err(Error.Corrupt) }
+    let count = be32(p, 128) as usize
+    if count > (size - 132) / 12 { return Err(Error.Corrupt) }
+    let space = be32(p, 16)
+    let pcs = be32(p, 20)
+    let lab = pcs == be32("Lab ", 0)
+    if !lab && pcs != be32("XYZ ", 0) { return Err(Error.Unsupported) }
+    var n: usize = 3
+    if space == be32("GRAY", 0) { n = 1 } else if space == be32("CMYK", 0) { n = 4 } else if space != be32("RGB ", 0) { return Err(Error.Unsupported) }
+    var tags: [Tag; 13] = [MISSING; 13]
+    for i in 0..count {
+        let pos = 132 + 12 * i
+        let name = be32(p, pos)
+        let offset = be32(p, pos + 4) as usize
+        let len = be32(p, pos + 8) as usize
+        for j in 0..13 {
+            if name != be32("rTRCgTRCbTRCrXYZgXYZbXYZkTRCA2B0A2B1B2A0D2B1D2B0B2D0", 4 * j) { continue }
+            if offset < 132 + 12 * count || offset > size || len > size - offset { return Err(Error.Corrupt) }
+            tags[j] = Tag { start: offset, end: offset + len }
+        }
+    }
+    let input = if tags[8].start != 0 { tags[8] } else { tags[7] }
+    var src = Profile { q: EMPTY, lab: lab, matrix: input.start == 0, black: 0.0 }
+    let floating = if tags[10].start != 0 { tags[10] } else if input.start == 0 { tags[11] } else { MISSING }
+    if floating.start != 0 {
+        compile_mpe(p, floating, n, 3, prog)?
+        src.matrix = false
+        src.q.inputs = n
+        src.q.outputs = 3
+    } else if !src.matrix {
+        src.q = lut(p, input.start, input.end, n, 3, false)?
+    } else {
+        if n == 4 { return Err(Error.Unsupported) }
+        src.q.inputs = n
+        src.q.outputs = 3
+        for c in 0..n {
+            let trc = if n == 1 { tags[6] } else { tags[c] }
+            if trc.start == 0 { return Err(Error.Unsupported) }
+            let (fnc, _) = curve(p, trc.start, trc.end)?
+            src.q.before[c] = fnc
+            if n == 3 {
+                let t = tags[c + 3]
+                if t.start == 0 { return Err(Error.Unsupported) }
+                if t.end - t.start < 20 || be32(p, t.start) != be32("XYZ ", 0) { return Err(Error.Corrupt) }
+                for j in 0..3 { src.q.matrix[3 * j + c] = fixed(p, t.start + 8 + 4 * j) }
+            }
+        }
+    }
+    if src.matrix || tags[8].start != 0 || tags[10].start != 0 || n == 4 { src.black = black_point(p, &src, prog, tags[9], tags[12])? }
+    Ok(src)
+}
+
+// Replace the first three samples of each interleaved pixel. The black
+// channel index is outside the stride when absent. Inverted CMYK uses one
+// for no ink. Auxiliary channels are preserved, including alpha.
+pub fn to_srgb(profile: &[u8], pixels: &mut [f32], stride: usize, black: usize) -> Result<(), Error> {
+    if stride < 3 || pixels.len() % stride != 0 || black < 3 { return Err(Error.BadHeader) }
+    var prog = Program { stages: [], segments: [] }
+    let src = parse(profile, &mut prog)?
+    if (src.q.inputs == 4) != (black < stride) { return Err(Error.BadHeader) }
+    let gain = 1.0 / (1.0 - src.black)
+    for i in 0..pixels.len() / stride {
+        let idx = i * stride
+        var x: Color = [pixels[idx], pixels[idx + 1], pixels[idx + 2], 0.0]
+        if black < stride {
+            x[3] = pixels[idx + black]
+            for j in 0..4 { x[j] = 1.0 - x[j] }
+        }
+        to_xyz(profile, &src, &prog, &mut x)
+        for c in 0..3 { x[c] = (x[c] - D50[c] * src.black) * gain }
+        apply_matrix(&SRGB, &mut x)
+        if src.q.inputs == 1 && src.matrix {
+            let grey = encode_srgb(x[1])
+            for c in 0..3 { pixels[idx + c] = grey }
+        } else {
+            for c in 0..3 { pixels[idx + c] = encode_srgb(x[c]) }
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,72 @@
+use img.jxl
+use img.jxl.brotli
+use img.common.{be32, push_be32, Error}
+
+// Google Brotli -q 11 on twelve copies of the XML below. Exercises
+// static dictionary transforms and overlapping copies.
+const XML: [u8; 50] = [
+    31, 227, 3, 224, 197, 109, 108, 62, 253, 33, 173, 223, 104, 10, 141, 134,
+    176, 1, 7, 142, 169, 39, 20, 24, 207, 62, 108, 140, 189, 167, 80, 52,
+    91, 43, 21, 159, 247, 167, 71, 225, 85, 112, 20, 36, 91, 32, 194, 95,
+    234, 1,
+]
+
+#[test]
+fn jxl_brotli_blocks() {
+    var out: [u8; >..] = []
+    out.push(77)
+    // An uncompressed block followed by a last, empty block.
+    brotli.decode(&[11, 1, 128, 97, 98, 99, 3], &mut out).unwrap()
+    assert(out.len() == 4 && out[0] == 77 && out[1] == 97 && out[3] == 99)
+    brotli.decode(&[59], &mut out).unwrap()
+    assert(out.len() == 4)
+    for i in 0..XML.len() {
+        assert(brotli.decode(&XML[0..i], &mut out).is_err())
+    }
+    assert(brotli.decode_limit(&XML, 100, &mut out) == Err(Error.Limit))
+    assert(brotli.decode(&[59, 0], &mut out) == Err(Error.Corrupt))
+    assert(brotli.decode(&[187], &mut out) == Err(Error.Corrupt))
+    assert(out.len() == 4 && out[0] == 77 && out[3] == 99)
+}
+
+fn check_xml(bytes: &[u8], line: &[u8]) {
+    assert(bytes.len() == 12 * line.len())
+    for i in 0..bytes.len() { assert(bytes[i] == line[i % line.len()]) }
+}
+
+#[test]
+fn jxl_box_payload() {
+    var data: [u8; >..] = [0, 0, 0, 12, 74, 88, 76, 32, 13, 10, 135, 10]
+    push_be32(&mut data, 1)
+    data.extend("brob")
+    push_be32(&mut data, 0)
+    push_be32(&mut data, 20 + XML.len() as u32)
+    data.extend("xml ")
+    data.extend(&XML)
+    push_be32(&mut data, 0)
+    data.extend("note")
+    data.extend("test")
+    var items: [jxl.Box; >..] = []
+    jxl.boxes(&data, &mut items).unwrap()
+    assert(items.len() == 3)
+    var out: [u8; >..] = []
+    let tag = jxl.box_payload(&data, items[1], &mut out).unwrap()
+    assert(be32(&tag, 0) == be32("xml ", 0))
+    check_xml(&out, "<x:xmpmeta>Information about the international community and the world.</x:xmpmeta>")
+    let next = jxl.box_payload(&data, items[2], &mut out).unwrap()
+    assert(be32(&next, 0) == be32("note", 0))
+    let n = out.len()
+    assert(be32(&out, n - 4) == be32("test", 0))
+    var bad = items[1]
+    bad.tag[0] = 0
+    assert(jxl.box_payload(&data, bad, &mut out).is_err())
+    bad = items[2]
+    bad.end += 1
+    assert(jxl.box_payload(&data, bad, &mut out).is_err())
+    let tags: [[u8; 4]; 3] = ["brob", "jbrd", "jxlc"]
+    for entry in tags {
+        for j in 0..4 { data[28 + j] = entry[j] }
+        assert(jxl.box_payload(&data, items[1], &mut out).is_err())
+    }
+    assert(out.len() == n && be32(&out, n - 4) == be32("test", 0))
+}

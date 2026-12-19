@@ -1,0 +1,119 @@
+// The same RGBA input for both encoders and the same encoded input for
+// both decoders. No file I/O or pixel comparisons in the timed region.
+use img
+use img.ops
+use os.clock
+use os.file
+use os.process
+use std.fmt
+
+// cjxl omits its internal throughput for JPEG reconstruction. Time
+// individual processes including startup and file I/O on both sides.
+fn transcode_bench() -> u8 {
+    var src: [u8; >..] = []
+    file.read_to("source.jpg", &mut src).unwrap()
+    let info = img.info(&src).unwrap()
+    let pixels = info.width as u64 * info.height as u64
+    var gyr = process.command("./bench")
+    process.arg(&mut gyr, "jx")
+    var ref = process.command("cjxl")
+    process.args(&mut ref, &["source.jpg", "reference.jxl", "--lossless_jpeg=1", "-e", "7", "--num_threads=0", "--quiet"])
+    for i in 0..6 {
+        let start = clock.monotonic_ns()
+        let a = process.run(&gyr).unwrap()
+        let middle = clock.monotonic_ns()
+        let b = process.run(&ref).unwrap()
+        let end = clock.monotonic_ns()
+        if !process.success(&a) || !process.success(&b) { return 1 }
+        if i > 0 { fmt.println("{} {} {}", pixels, middle - start, end - middle) }
+    }
+    0
+}
+
+fn jxl_bench(mode: u8) -> u8 {
+    if mode == b't' { return transcode_bench() }
+    var src: [u8; >..] = []
+    var buf: [u8; >..] = []
+    var encoded: [u8; >..] = []
+    var width: u32 = 1024
+    var height: u32 = 1024
+    let encode = mode != b'd' && mode != b'v'
+    let photo = mode == b'p' || mode == b'l' || mode == b'o'
+    if mode == b'x' {
+        file.read_to("source.jpg", &mut src).unwrap()
+        img.transcode_jpeg_to_jxl(&src, &mut buf).unwrap()
+        file.write_all("gyr.jxl", &buf).unwrap()
+        return 0
+    }
+    if encode {
+        if photo {
+            var pixels: [u8; >..] = []
+            let info = img.load("photo.png", &mut pixels).unwrap()
+            ops.crop(info.width, info.height, &pixels, 0, 0, 1024, 1024, &mut src).unwrap()
+            var rgb: [u8; >..] = []
+            for i in 0..1024 * 1024 { rgb.extend(&src[i * 4..i * 4 + 3]) }
+            file.write_all("source.rgb", &rgb).unwrap()
+        } else {
+            var seed: u32 = if mode == b'f' { 0x78b2a6f1 } else { 1 }
+            for i in 0..1024 * 1024 {
+                if mode == b'n' {
+                    seed ^= seed << 13
+                    seed ^= seed >> 17
+                    seed ^= seed << 5
+                } else if mode == b'g' {
+                    seed = ((i / 1024) * 65537 + (i % 1024) * 257) as u32
+                }
+                for k in 0..4 { src.push((seed >> (8 * k)) as u8) }
+            }
+        }
+        var pam: [u8; >..] = []
+        pam.extend("P7\nWIDTH 1024\nHEIGHT 1024\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n")
+        pam.extend(&src)
+        file.write_all("source.pam", &pam).unwrap()
+        file.write_all("source.rgba", &src).unwrap()
+    } else {
+        file.read_to("reference.jxl", &mut encoded).unwrap()
+        if mode == b'v' {
+            let frame = img.info(&encoded).unwrap()
+            width = frame.width
+            height = frame.height
+        } else { file.read_to("source.rgba", &mut src).unwrap() }
+    }
+    var elapsed: [u64; 5] = [0; 5]
+    var size: usize = 0
+    for i in 0..6 {
+        var out: [u8; >..] = []
+        let start = clock.monotonic_ns()
+        if mode == b'o' {
+            let _ = img.encode_jxl_perceptual(1024, 1024, &src, &mut out, 1.0, 2).unwrap()
+        } else if mode == b'l' {
+            img.encode_jxl_lossy(1024, 1024, &src, &mut out, 1.0).unwrap()
+        } else if encode {
+            img.encode_jxl(1024, 1024, &src, &mut out).unwrap()
+        } else {
+            let frame = img.decode(&encoded, &mut out).unwrap()
+            assert(frame.width == width && frame.height == height)
+        }
+        let ns = clock.monotonic_ns() - start
+        if i != 0 { elapsed[i - 1] = ns }
+        size = out.len()
+        if i == 5 { buf.extend(&out) }
+    }
+    for ns in elapsed { fmt.println("{} {}", ns, size) }
+    if encode {
+        file.write_all("gyr.jxl", &buf).unwrap()
+    } else {
+        assert(buf.len() == width as usize * height as usize * 4)
+        if mode == b'v' {
+            // djxl writes a dithered PNG. Compare after the clock stops.
+            var expected: [u8; >..] = []
+            let ref = img.load("reference.png", &mut expected).unwrap()
+            assert(ref.width == width && ref.height == height)
+            assert(expected.len() == buf.len())
+            for i in 0..buf.len() { assert((buf[i] as i32 - expected[i] as i32).abs() <= 2) }
+        } else {
+            for i in 0..src.len() { assert(buf[i] == src[i]) }
+        }
+    }
+    0
+}

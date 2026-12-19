@@ -1,0 +1,469 @@
+// VarDCT context modeling and range ANS. Based on libjxl's enc_ans,
+// enc_entropy_coder, ans_common and ac_context. See ../LICENSE.
+// Copyright (c) the JPEG XL Project Authors. All rights reserved.
+use img.jxl.transform
+use img.jxl.vardct
+use std.math.scalar
+use std.collections.vec
+
+// Each block group has 37 predicted nonzero counts and 458
+// zero-density contexts. The frame and JPEG writers share this cap.
+const MAX_CONTEXTS: usize = 495 * 5
+const ALPHABET: usize = 64
+const CLUSTERS: usize = 48
+// DC residuals can use two low bits to model the parity of the
+// quantization grid. Metadata uses direct symbols for strategy and
+// filter strength, which are both bounded below 64 after zigzag.
+enum Coding { Ac, Wide, Dc, Metadata }
+
+struct ACModel {
+    coding: Coding,
+    counts: [u32; >..],
+    contexts: [u16; >..<],
+    slots: [u16; >..],
+    renorm: [u32; >..<],
+    map: [u32; MAX_CONTEXTS],
+    freq: [[u32; ALPHABET]; CLUSTERS],
+    base: [[usize; ALPHABET]; CLUSTERS],
+    reciprocal: [[u64; ALPHABET]; CLUSTERS],
+}
+
+fn ac_model() -> ACModel {
+    ACModel { coding: Coding.Ac, counts: [], contexts: [], slots: [], renorm: [], map: [0; MAX_CONTEXTS], freq: [[0; ALPHABET]; CLUSTERS], base: [[0; ALPHABET]; CLUSTERS], reciprocal: [[0; ALPHABET]; CLUSTERS] }
+}
+
+fn ac_context_map(s: &mut Stream, data: &mut [u8; >..]) {
+    put(s, data, 17, 0) // custom mapping without DC or quantizer thresholds
+    put(s, data, 16, 3) // one-bit map, first thirteen strategies are Y
+    put(s, data, 26, (1 << 26) - 1)
+}
+
+// HybridUint(4,2,0) sends small coefficients literally and models
+// the two leading fractional bits of larger magnitudes. Use the
+// wider HybridUint(2,1,0) when a symbol would exceed the alphabet.
+fn ac_symbol(v: u32) -> usize {
+    if v < 16 { return v as usize }
+    let n = token(v) - 1
+    n * 4 + ((v >> (n as u32 - 2)) & 3) as usize
+}
+
+fn wide_symbol(v: u32) -> usize { if v < 4 { v as usize } else { let n = token(v) - 1; n * 2 + ((v >> (n as u32 - 1)) & 1) as usize } }
+
+fn dc_symbol(v: u32) -> usize {
+    if v < 4 { v as usize } else { (token(v) - 2) * 4 + (v as usize & 3) }
+}
+
+// Use separate probability models for DCT8 and the other luma
+// transforms when there are enough samples to amortize a context map.
+// For large images split the DCT8 model at the median coded quantizer.
+struct Groups {
+    count: usize,
+    cut: i32,
+}
+
+fn block_groups(s: &mut Stream, data: &mut [u8; >..], kinds: &[u8], field: &[i32]) -> Groups {
+    var histogram: [usize; 256] = [0; 256]
+    var blocks: usize = 0
+    var others: usize = 0
+    for p, k in kinds {
+        if k == 0 { histogram[field[p] as usize] += 1; blocks += 1 } else if k != 27 { others += 1 }
+    }
+    if blocks + others < 2048 || others < 64 || blocks < 64 {
+        ac_context_map(s, data)
+        return Groups { count: 2, cut: 256 }
+    }
+    var cut: usize = 0
+    var sum: usize = 0
+    while sum + histogram[cut] < blocks / 2 { sum += histogram[cut]; cut += 1 }
+    let split = blocks >= 8192 && sum + histogram[cut] < 7 * blocks / 8
+    put(s, data, 17, if split { 1 << 13 } else { 0 })
+    if split {
+        if cut < 4 { put(s, data, 4, cut as u32 * 4) } else if cut < 12 { put(s, data, 5, (cut as u32 - 4) * 4 + 1) } else if cut < 44 { put(s, data, 7, (cut as u32 - 12) * 4 + 2) } else { put(s, data, 10, (cut as u32 - 44) * 4 + 3) }
+    }
+    put(s, data, 3, 5)
+    let count: usize = if split { 4 } else { 3 }
+    for i in 0..39 {
+        for k in 0..count - 2 {
+            let ctx = if i == 0 { k } else if i < 13 { count - 2 } else { count - 1 }
+            put(s, data, 2, ctx as u32)
+        }
+    }
+    Groups { count: count, cut: if split { cut as i32 } else { 256 } }
+}
+
+// Recompute the context from the same causal neighbours as the decoder.
+fn ac_contexts(m: &mut ACModel, tokens: &[u32], kinds: &[u8], w: usize, h: usize, index: usize, groups: &Groups, field: &[i32], training: bool) {
+    let cols = (w + 31) / 32
+    let x0 = index % cols * 32
+    let y0 = index / cols * 32
+    var nz: [usize; 3072] = [0; 3072]
+    let channels: [usize; 3] = [1, 0, 2]
+    m.contexts.clear()
+    let _ = m.contexts.try_reserve(tokens.len())
+    if training && m.counts.len() == 0 {
+        let empty: [u32; ALPHABET] = [0; ALPHABET]
+        let _ = m.counts.try_reserve(495 * groups.count * ALPHABET)
+        for _ in 0..495 * groups.count { m.counts.extend(&empty) }
+    }
+    for y in 0..(h - y0).min(32) {
+        for x in 0..(w - x0).min(32) {
+            let pos = (y + y0) * w + x + x0
+            let kind = kinds[pos] as usize
+            if kind == 27 { continue }
+            let (bw, bh) = transform.dims(kind)
+            let covered = bw * bh / 64
+            let shift = covered.trailing_zeros() as u32
+            for c in channels {
+                let bx = x
+                let by = y
+                let off = c * 1024 + by * 32 + bx
+                let pred: usize = if bx == 0 { if by == 0 { 32 } else { nz[off - 32] } } else if by == 0 { nz[off - 1] } else { (nz[off - 1] + nz[off - 32] + 1) / 2 }
+                let ctx: usize = if c != 1 { groups.count - 1 } else if kind != 0 { groups.count - 2 } else if field[pos] > groups.cut { 1 } else { 0 }
+                let p = if pred < 8 { pred } else { 4 + pred.min(64) / 2 }
+                var left = tokens[m.contexts.len()] as usize
+                let nzctx = groups.count * p + ctx
+                m.contexts.push(nzctx as u16)
+                if training { m.counts[nzctx * ALPHABET + (if m.coding == Coding.Wide { wide_symbol(left as u32) } else { ac_symbol(left as u32) })] += 1 }
+                let count = (left + covered - 1) >> shift
+                for j in 0..bh / 8 { for k in 0..bw / 8 { nz[off + j * 32 + k] = count } }
+                let start = 37 * groups.count + ctx * 458
+                var prev: usize = if left > covered * 4 { 0 } else { 1 }
+                var k = covered
+                while left > 0 {
+                    let density = vardct.density_context((left + covered - 1) >> shift, k >> shift)
+                    let v = tokens[m.contexts.len()]
+                    let context = start + 2 * density + prev
+                    m.contexts.push(context as u16)
+                    if training { m.counts[context * ALPHABET + (if m.coding == Coding.Wide { wide_symbol(v) } else { ac_symbol(v) })] += 1 }
+                    prev = if v != 0 { 1 } else { 0 }
+                    left -= prev
+                    k += 1
+                }
+            }
+        }
+    }
+    assert(tokens.len() == m.contexts.len())
+}
+
+// Cluster histograms by the extra bits needed to code each distribution
+// with an existing model. Start with the most populated contexts and add
+// a model only when its estimated saving pays for another histogram.
+fn cluster_ac(m: &mut ACModel, contexts: usize) -> usize {
+    var keys: [u64; MAX_CONTEXTS] = undefined
+    var costs: [[f32; ALPHABET]; CLUSTERS] = [[0.0; ALPHABET]; CLUSTERS]
+    var sizes: [u32; CLUSTERS] = [0; CLUSTERS]
+    var norms: [f32; CLUSTERS] = [0.0; CLUSTERS]
+    var n: usize = 0
+    var used: usize = 0
+    // Sort populated contexts once. Low bits break ties by index.
+    for i in 0..contexts {
+        var total: u32 = 0
+        for j in 0..ALPHABET { total += m.counts[i * ALPHABET + j] }
+        if total == 0 { continue }
+        keys[used] = (total as u64 << 16) | (65535 - i) as u64
+        used += 1
+    }
+    vec.sort(&mut keys[0..used], fn(a: u64, b: u64) -> bool { a > b })
+    for pass in 0..2 {
+        for k in 0..used {
+            let p = 65535 - (keys[k] & 65535) as usize
+            let total = (keys[k] >> 16) as u32
+            let hist = &m.counts[p * ALPHABET..(p + 1) * ALPHABET]
+            var active: [usize; ALPHABET] = undefined
+            var length: usize = 0
+            for j in 0..ALPHABET {
+                if hist[j] != 0 { active[length] = j; length += 1 }
+            }
+            var best: usize = 0
+            var price: f32 = 10000000000.0
+            for c in 0..n {
+                var bits = total as f32 * norms[c]
+                for i in 0..length {
+                    let j = active[i]
+                    bits -= hist[j] as f32 * costs[c][j]
+                }
+                if bits < price { price = bits; best = c }
+            }
+            if pass == 0 && n < CLUSTERS {
+                var own = total as f32 * scalar.log2(total as f32)
+                for x in hist { if x > 1 { own -= x as f32 * scalar.log2(x as f32) } }
+                if n == 0 || price - own > 128.0 {
+                    best = n
+                    for j in 0..ALPHABET { costs[n][j] = -5.0 }
+                    n += 1
+                }
+            }
+            // Re-evaluate the initial assignments after all clusters
+            // have formed. Keep each signalled histogram populated.
+            if pass != 0 {
+                let old = m.map[p] as usize
+                if best == old || sizes[old] == total { continue }
+                sizes[old] -= total
+                norms[old] = scalar.log2(sizes[old] as f32 + 1.0)
+                for i in 0..length {
+                    let j = active[i]
+                    m.freq[old][j] -= hist[j]
+                    costs[old][j] = scalar.log2(m.freq[old][j] as f32 + 0.03125)
+                }
+            }
+            m.map[p] = best as u32
+            sizes[best] += total
+            norms[best] = scalar.log2(sizes[best] as f32 + 1.0)
+            for i in 0..length {
+                let j = active[i]
+                m.freq[best][j] += hist[j]
+                costs[best][j] = scalar.log2(m.freq[best][j] as f32 + 0.03125)
+            }
+        }
+    }
+    n
+}
+
+fn ans_var(s: &mut Stream, data: &mut [u8; >..], v: u32) {
+    if v == 0 { put(s, data, 1, 0); return }
+    let n = token(v) as u32 - 1
+    put(s, data, 4, 1 + 2 * n)
+    put(s, data, n, v - ((1 as u32) << n))
+}
+
+// A log population is followed by a variable number of mantissa
+// bits. The omitted symbol absorbs the residual, so compare the actual
+// code lengths of the quantized distributions, including the header.
+const LOG_BITS: [u32; 13] = [17, 11, 15, 3, 9, 7, 4, 2, 5, 6, 0, 33, 1]
+const LOG_WIDTHS: [u32; 13] = [5, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 6, 7]
+
+fn population_precision(exponent: u32, shift: u32) -> u32 {
+    let bias = (12 - exponent) >> 1
+    shift.max(bias).min(bias + exponent) - bias
+}
+
+fn normalized(hist: &mut [u32; ALPHABET], end: usize, total: u32, peak: usize) -> u32 {
+    var best: [u32; ALPHABET] = [0; ALPHABET]
+    var trial: [u32; ALPHABET] = [0; ALPHABET]
+    var lowest: f32 = 10000000000.0
+    var selected: u32 = 11
+    let scale = 4096.0 / total as f32
+    for shift in [0 as u32, 2, 4, 6, 8, 11] {
+        let log = token(shift + 1) - 1
+        var cost = (log + (log + 1).min(3)) as f32
+        var sum: u32 = 0
+        for i in 0..end {
+            if i == peak || hist[i] == 0 { continue }
+            let target = (hist[i] as f32 * scale).max(1.0).min(2047.0)
+            let exp = token(target as u32) as u32 - 1
+            let step: u32 = 1 << (exp - population_precision(exp, shift))
+            // The omitted position must be the first maximum log.
+            let v = ((target / step as f32 + 0.5) as u32 * step).min(2048 - step)
+            let bits = token(v)
+            cost += (LOG_WIDTHS[bits] + population_precision(bits as u32 - 1, shift)) as f32
+            cost -= hist[i] as f32 * scalar.log2(v as f32)
+            trial[i] = v
+            sum += v
+        }
+        if sum >= 4096 { continue }
+        trial[peak] = 4096 - sum
+        cost -= hist[peak] as f32 * scalar.log2(trial[peak] as f32)
+        if cost < lowest {
+            lowest = cost
+            selected = shift
+            best = trial
+        }
+    }
+    // A broad, nearly uniform histogram with many singleton tails can
+    // oversubscribe every rounded trial. Reserve one slot per token.
+    if best[peak] == 0 {
+        var rest: u32 = 4096
+        for i in 0..end {
+            if i == peak || hist[i] == 0 { continue }
+            best[i] = 1 + (hist[i] as u64 * (4096 - end) as u64 / total as u64) as u32
+            rest -= best[i]
+        }
+        best[peak] = rest
+    }
+    for i in 0..end { hist[i] = best[i] }
+    selected
+}
+
+fn ans_histogram(s: &mut Stream, data: &mut [u8; >..], hist: &mut [u32; ALPHABET]) {
+    var total: u32 = 0
+    var peak: usize = 0
+    var end: usize = 0
+    var used: u32 = 0
+    for i, v in hist {
+        if v == 0 { continue }
+        total += v
+        end = i + 1
+        used += 1
+        if v > hist[peak] { peak = i }
+    }
+    if used <= 2 {
+        put(s, data, 2, if used == 1 { 1 } else { 3 })
+        ans_var(s, data, peak as u32)
+        if used == 2 {
+            let other = if peak == end - 1 {
+                var j: usize = 0
+                while hist[j] == 0 { j += 1 }
+                j
+            } else { end - 1 }
+            let f = ((hist[other] as u64 * 4096 + total as u64 / 2) / total as u64) as u32
+            hist[other] = f.max(1)
+            hist[peak] = 4096 - hist[other]
+            ans_var(s, data, other as u32)
+            put(s, data, 12, hist[peak])
+        } else { hist[peak] = 4096 }
+        return
+    }
+    let shift = normalized(hist, end, total, peak)
+    let log = token(shift + 1) as u32 - 1
+    let base: u32 = (1 << log) - 1
+    put(s, data, 2 + (log + 1).min(3), base << 2)
+    put(s, data, log, shift - base)
+    ans_var(s, data, (end - 3) as u32)
+    for i in 0..end {
+        let log: usize = if i == peak { 12 } else { token(hist[i]) }
+        put(s, data, LOG_WIDTHS[log], LOG_BITS[log])
+    }
+    for i in 0..end {
+        if hist[i] < 2 || i == peak { continue }
+        let log = token(hist[i]) as u32 - 1
+        let n = population_precision(log, shift)
+        put(s, data, n, (hist[i] - ((1 as u32) << log)) >> (log - n))
+    }
+}
+
+// Invert the decoder's alias lookup. Each symbol owns a consecutive
+// slice containing one slot for each possible ANS remainder.
+fn ans_slots(m: &mut ACModel, c: usize) {
+    let start = m.slots.len()
+    for _ in 0..4096 { m.slots.push(0) }
+    var under: [usize; 64] = undefined
+    var over: [usize; 64] = undefined
+    var cutoff: [usize; 64] = [0; 64]
+    var nu: usize = 0
+    var no: usize = 0
+    var base = start
+    for i in 0..64 {
+        if i < ALPHABET {
+            m.base[c][i] = base
+            cutoff[i] = m.freq[c][i] as usize
+            base += cutoff[i]
+            if cutoff[i] == 4096 {
+                for j in 0..4096 { m.slots[start + j] = j as u16 }
+                return
+            }
+        }
+        if cutoff[i] < 64 { under[nu] = i; nu += 1 }
+        if cutoff[i] > 64 { over[no] = i; no += 1 }
+    }
+    while no > 0 {
+        no -= 1
+        nu -= 1
+        let a = over[no]
+        let b = under[nu]
+        cutoff[a] -= 64 - cutoff[b]
+        for j in cutoff[b]..64 {
+            m.slots[m.base[c][a] + cutoff[a] + j - cutoff[b]] = (64 * b + j) as u16
+        }
+        if cutoff[a] < 64 { under[nu] = a; nu += 1 } else if cutoff[a] > 64 { over[no] = a; no += 1 }
+    }
+    for i in 0..ALPHABET { for j in 0..cutoff[i] { m.slots[m.base[c][i] + j] = (64 * i + j) as u16 } }
+}
+
+fn ans_tables(m: &mut ACModel, s: &mut Stream, data: &mut [u8; >..], contexts: usize) {
+    let count = cluster_ac(m, contexts)
+    send_tables(m, s, data, contexts, count)
+}
+
+fn send_tables(m: &mut ACModel, s: &mut Stream, data: &mut [u8; >..], contexts: usize, count: usize) {
+    let map = &m.map[0..contexts]
+    // A singleton context map needs no entries. Small maps fit in a
+    // few raw bits and do not warrant the overhead of a prefix tree.
+    if count == 1 || (contexts <= 8 && count <= 8) {
+        let n = token((count - 1) as u32) as u32
+        put(s, data, 4, 2 + 4 * n)
+        if n > 0 { for v in map { put(s, data, n, v) } }
+    } else {
+        // Move-to-front keeps runs of identical context assignments
+        // at symbol zero even if a large cluster index was selected.
+        var order: [u32; CLUSTERS] = undefined
+        for i in 0..count { order[i] = i as u32 }
+        var indices: [u32; MAX_CONTEXTS] = undefined
+        for i, v in map {
+            var j: usize = 0
+            while order[j] != v { j += 1 }
+            indices[i] = j as u32
+            while j != 0 { order[j] = order[j - 1]; j -= 1 }
+            order[0] = v
+        }
+        put(s, data, 4, 4) // coded map, MTF, neither layer uses LZ77
+        let code = write_histogram(s, data, &indices[0..contexts])
+        write_tokens(s, data, &indices[0..contexts], &code)
+    }
+    put(s, data, 3, 2) // ANS, 64 symbols
+    for i in 0..count {
+        // DC uses HybridUint(2,0,2).
+        if m.coding == Coding.Dc { put(s, data, 7, 66) } else if m.coding == Coding.Metadata && i != 0 && i != 5 { put(s, data, 3, 6) } else if m.coding == Coding.Wide { put(s, data, 6, 10) } else { put(s, data, 8, 20) }
+    }
+    for c in 0..count {
+        ans_histogram(s, data, &mut m.freq[c])
+        ans_slots(m, c)
+        for t, f in m.freq[c] {
+            if f != 0 { m.reciprocal[c][t] = (((1 as u64) << 44) + f as u64 - 1) / f as u64 }
+        }
+    }
+}
+
+// ANS encodes in reverse. Prepend the extra bits and normalization words
+// directly into a backwards bitstream, keeping just the partial word live.
+fn ac_write(m: &mut ACModel, s: &mut Stream, data: &mut [u8; >..], tokens: &[u32]) {
+    var state: u32 = 0x130000
+    var buffer: u64 = 0
+    var bits: u32 = 0
+    m.renorm.clear()
+    let split: u32 = if m.coding == Coding.Dc || m.coding == Coding.Wide { 4 } else { 16 }
+    for i in (0..tokens.len()).rev() {
+        let c = m.map[m.contexts[i] as usize] as usize
+        let v = tokens[i]
+        var t = v as usize
+        if v >= split && !(m.coding == Coding.Metadata && c != 0 && c != 5) {
+            var n: u32 = 0
+            var raw = v
+            if m.coding == Coding.Dc {
+                t = dc_symbol(v)
+                n = t as u32 / 4 - 1
+                raw = v >> 2
+            } else if m.coding == Coding.Wide {
+                t = wide_symbol(v)
+                n = t as u32 / 2 - 1
+            } else {
+                t = ac_symbol(v)
+                n = t as u32 / 4 - 2
+            }
+            buffer = (buffer << n) | (raw & (((1 as u32) << n) - 1)) as u64
+            bits += n
+            if bits >= 32 {
+                bits -= 32
+                m.renorm.push((buffer >> bits) as u32)
+            }
+        }
+        let freq = m.freq[c][t]
+        if (state >> 20) >= freq {
+            buffer = (buffer << 16) | (state & 65535) as u64
+            bits += 16
+            if bits >= 32 {
+                bits -= 32
+                m.renorm.push((buffer >> bits) as u32)
+            }
+            state >>= 16
+        }
+        // state < freq * 2^20. Rounding the reciprocal upward at bit 44
+        // changes the quotient by less than 1/4096, hence never by a
+        // full remainder step. The product still fits in 64 bits.
+        let quotient = ((state as u64 * m.reciprocal[c][t]) >> 44) as u32
+        let slot = m.slots[m.base[c][t] + (state - quotient * freq) as usize]
+        state = (quotient << 12) | slot as u32
+    }
+    put(s, data, 32, state)
+    put(s, data, bits, (buffer as u32) & (((1 as u32) << bits) - 1))
+    for i in (0..m.renorm.len()).rev() { put(s, data, 32, m.renorm[i]) }
+}

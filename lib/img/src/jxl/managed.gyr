@@ -1,0 +1,94 @@
+// Display conversion is optional. The ordinary decoder retains source
+// values, consistent with the other img codecs.
+use img.common.{Image, Error}
+use img.jxl.bits.reader
+use img.jxl.header
+use img.jxl.header.Metadata
+use img.jxl.cms
+use img.jxl.profile
+
+fn managed(data: &[u8], out: &mut [u8; >..], wide: &mut [u16; >..], sixteen: bool) -> Result<Image, Error> {
+    var r = reader(data)
+    let m = begin(&mut r, false)?
+    let width = m.image.width as usize
+    let height = m.image.height as usize
+    let count = width * height
+    let colors: usize = if m.image.channels <= 2 { 1 } else { 3 }
+    let stride = colors + m.extra as usize
+    var samples: [f32; >..] = []
+    var timing: [Timing; >..] = []
+    var info: [FrameInfo; >..] = []
+    var scratch: [u8; >..] = []
+    sequence(data, &mut r, &m, false, false, &mut scratch, &mut timing, true, &mut samples, &mut info)?
+    if samples.len() != stride * count { return Err(Error.Corrupt) }
+    var black = stride
+    for i in 0..m.extra as usize {
+        if m.channels[i].kind == 4 { black = colors + i }
+    }
+    let ink = black < stride
+    let pitch: usize = if ink { 4 } else { 3 }
+    var rgb_values: [f32; >..] = []
+    if !rgb_values.try_reserve(count * pitch) { return Err(Error.Limit) }
+    for i in 0..count {
+        let p = i * stride
+        let a: f32 = if m.alpha_depth != 0 { samples[p + colors + m.alpha] } else { 1.0 }
+        let scale: f32 = if m.associated && a > 0.0 { 1.0 / a } else { 1.0 }
+        for c in 0..3 {
+            rgb_values.push(samples[p + c.min(colors - 1)] * scale)
+        }
+        if ink { rgb_values.push(samples[p + black] * scale) }
+    }
+    if linear_output(&m) || (!m.icc && m.color.tf == 8 && m.color.white == 1 && m.color.primaries == 1) {
+        for i in 0..rgb_values.len() { rgb_values[i] = srgb(rgb_values[i]) }
+    } else if m.icc || m.color.tf != 13 || m.color.white != 1 || m.color.primaries != 1 {
+        var icc: [u8; >..] = []
+        if m.icc { let _ = profile_bytes(data, &mut icc)? } else { profile.create(&m.color, &mut icc)? }
+        cms.to_srgb(&icc, &mut rgb_values, pitch, 3)?
+    } else if ink {
+        for i in 0..count {
+            let k = rgb_values[4 * i + 3]
+            for c in 0..3 { rgb_values[4 * i + c] *= k }
+        }
+    }
+    if sixteen {
+        if !wide.try_reserve(4 * count) { return Err(Error.Limit) }
+    } else if !out.try_reserve(4 * count) { return Err(Error.Limit) }
+    for i in 0..count {
+        let start = i * stride + colors
+        for c in 0..4 {
+            var v: f32 = 1.0
+            if c == 3 {
+                if m.alpha_depth != 0 { v = samples[start + m.alpha] }
+            } else {
+                v = rgb_values[i * pitch + c]
+                for ec in 0..m.extra as usize {
+                    if m.channels[ec].kind != 2 { continue }
+                    let mix = m.channels[ec].spot[3] * samples[start + ec]
+                    v = mix * m.channels[ec].spot[c] + (1.0 - mix) * v
+                }
+            }
+            if sixteen {
+                wide.push(if !(v > 0.0) { 0 } else if v >= 1.0 { 65535 } else { (v * 65535.0 + 0.5) as u16 })
+            } else { out.push(byte(v)) }
+        }
+    }
+    Ok(m.image)
+}
+
+fn display(data: &[u8], out: &mut [u8; >..], wide: &mut [u16; >..], sixteen: bool) -> Result<Image, Error> {
+    var parts: [u8; >..] = []
+    let s = header.unbox(data, &mut parts, false)?
+    if s.start == 0 && s.end == 0 { return managed(&parts, out, wide, sixteen) }
+    managed(&data[s.start..s.end], out, wide, sixteen)
+}
+
+// Decode the first displayed frame to straight-alpha sRGB.
+pub fn decode_srgb(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
+    var wide: [u16; >..] = []
+    display(data, out, &mut wide, false)
+}
+
+pub fn decode_u16(data: &[u8], out: &mut [u16; >..]) -> Result<Image, Error> {
+    var small: [u8; >..] = []
+    display(data, &mut small, out, true)
+}

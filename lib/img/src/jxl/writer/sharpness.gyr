@@ -1,0 +1,99 @@
+// Adaptive EPF control, from libjxl's enc_heuristics.cc.
+// Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+use std.math.scalar
+
+// Compare the unfiltered and filtered reconstructions in opsin space,
+// weighting each pixel by the masking field used for transform search.
+fn block_errors(tile: &Tile, x: usize, y: usize, width: usize, height: usize, stride: usize, base: &[f32], filtered: &[f32], rows: usize, start: usize, choices: usize, errors: &mut [f32]) {
+    let source = ((y - tile.y) * tile.w + x - tile.x) * 192
+    let mask = ((y - tile.y) * tile.w * 8 + x - tile.x) * 8
+    let area = stride * rows
+    let full = stride * ((height + 7) / 8 * 8)
+    var loss: [Cone; 3] = [Cone.splat(0.0); 3]
+    for j in 0..(height - 8 * y).min(8) {
+        let row = (y * 8 + j) * stride + x * 8
+        for i in (0..(width - 8 * x).min(8)).step_by(4) {
+            let at = source + j * 8 + i
+            let a = Cone.load(&tile.planes, at)
+            let l = Cone.load(&tile.planes, at + 64)
+            let b = Cone.load(&tile.planes, at + 128) + l
+            let w = Cone.load(&tile.mask, mask + j * tile.w * 8 + i)
+            let visible = (width - 8 * x - i).min(4)
+            var weight = w * w
+            if visible != 4 {
+                weight = Cone.from([weight.lane(0), if visible >= 2 { weight.lane(1) } else { 0.0 }, if visible >= 3 { weight.lane(2) } else { 0.0 }, 0.0])
+            }
+            for k in 0..choices {
+                let src = if k == 0 { base } else { filtered }
+                let index = if k == 0 { row + i } else { (k - 1) * 3 * area + row + i - start * stride }
+                let n = if k == 0 { full } else { area }
+                let dx = a - Cone.load(src, index)
+                let dy = l - Cone.load(src, index + n)
+                let db = b - Cone.load(src, index + 2 * n)
+                loss[k] += weight * (dx * dx * 12.3394453 + dy * dy + db * db * 0.2)
+            }
+        }
+    }
+    for k in 0..choices { errors[k] = loss[k].reduce_add() }
+}
+
+pub fn stripe_errors(rgba: &[u8], width: usize, height: usize, distance: f32, base: &[f32], filtered: &[f32], rows: usize, start: usize, gy: usize, choices: usize, errors: &mut [f32]) {
+    let q = quantizer(distance, 0)
+    let pitch = (width + 7) / 8
+    var tile = Tile { planes: [], luma: [], mask: [], x: 0, y: 0, w: 0, h: 0 }
+    for gx in 0..(pitch + 31) / 32 {
+        prepare_tile(&mut tile, &q, rgba, width, height, gx, gy)
+        prepare_mask(&mut tile)
+        for y in gy * 32..(gy * 32 + 32).min((height + 7) / 8) {
+            for x in gx * 32..(gx * 32 + 32).min(pitch) {
+                let at = (y * pitch + x) * 3
+                block_errors(&tile, x, y, width, height, pitch * 8, base, filtered, rows, start, choices, &mut errors[at..at + 3])
+            }
+        }
+    }
+}
+
+// Train a prior conditioned on the top and left decisions. The second
+// pass uses that prior to discourage expensive isolated changes.
+pub fn select_sharpness(pitch: usize, distance: f32, choices: usize, regularize: bool, errors: &[f32], steps: &[u8; 3], out: &mut [u8; >..]) {
+    var freq: [usize; 27] = [0; 27]
+    var total: [usize; 9] = [1; 9]
+    var cost: [f32; 27] = [1.0; 27]
+    for _ in 0..errors.len() / 3 { out.push(0) }
+    let d = distance.min(5.0)
+    let favor = scalar.pow(0.98017199, d).max(0.85970339)
+    // The single-pass reference uses integer histogram ratios with
+    // a pseudocount in the denominator. Those ratios all truncate to
+    // zero. Only refinement uses a fractional context prior.
+    for j in 0..9 { cost[3 * j] = if regularize { 0.99 } else { favor } }
+    let first: usize = if regularize { 0 } else { 1 }
+    for pass in first..2 {
+        for p in 0..out.len() {
+            let left: usize = if p % pitch == 0 { 0 } else { out[p - 1] as usize }
+            let top: usize = if p < pitch { 0 } else { out[p - pitch] as usize }
+            let ctx = 3 * top + left
+            var best: usize = 0
+            var loss = errors[3 * p] * cost[3 * ctx]
+            for k in 1..choices {
+                let v = errors[3 * p + k] * cost[3 * ctx + k]
+                if v < loss { best = k; loss = v }
+            }
+            if pass == 0 {
+                let a = errors[3 * p + top]
+                let b = errors[3 * p + left]
+                if loss >= a.min(b) { best = if a < b { top } else { left } }
+                freq[3 * ctx + best] += 1
+                total[ctx] += 1
+            }
+            out[p] = best as u8
+        }
+        if pass == 0 {
+            for i in 0..27 {
+                let ratio = freq[i] as f32 / total[i / 3] as f32
+                cost[i] = 1.0 / (1.0 + 0.10876904 * scalar.log(1.0 + ratio) / d)
+                if i % 3 == 0 { cost[i] *= favor }
+            }
+        }
+    }
+    for p in 0..out.len() { out[p] = steps[out[p] as usize] }
+}

@@ -1,0 +1,9 @@
+[project]
+name = "jxl_interop"
+
+[target]
+host = "native"
+opt = "speed"
+
+[deps]
+img = { path = "../.." }

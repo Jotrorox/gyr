@@ -1,0 +1,252 @@
+// Variable block layout and encoding, based on libjxl's enc_group,
+// enc_ac_strategy and coeff_order. Copyright (c) the JPEG XL Project
+// Authors. See ../LICENSE.
+use img.jxl.transform
+
+// Reject overlap, missing coverage or transforms spanning AC groups.
+// A single row of end coordinates tracks every open vertical span.
+fn valid_partition(map: &[u8], w: usize, h: usize) -> bool {
+    if map.len() != w * h { return false }
+    var ends: [usize; 1024] = [0; 1024]
+    for y in 0..h {
+        for x in 0..w {
+            let kind = map[y * w + x] as usize
+            if ends[x] > y {
+                if kind != 27 { return false }
+                continue
+            }
+            if kind >= 27 { return false }
+            let (dx, dy) = transform.dims(kind)
+            let bw = dx / 8
+            let bh = dy / 8
+            if x + bw > w || y + bh > h || x % 32 + bw > 32 || y % 32 + bh > 32 { return false }
+            for k in x..x + bw {
+                if ends[k] > y { return false }
+                ends[k] = y + bh
+            }
+        }
+    }
+    true
+}
+
+struct BlockCache {
+    at: [usize; 27],
+    order: [usize; >..],
+    scales: [f32; >..],
+    input: [f32; >..],
+    coeff: [f32; >..],
+    distance: f32,
+    delta: f32,
+    zeros: f32,
+    loss: f32,
+}
+
+// Precompute AC weights and the natural frequency order once per
+// strategy. LF positions belong to the separate DC image.
+fn prepare_strategy(cache: &mut BlockCache, q: &Quant, kind: usize) -> usize {
+    if cache.at[kind] != 0 { return cache.at[kind] - 1 }
+    let (width, height) = transform.dims(kind)
+    let dim = width.max(height)
+    let rows = width.min(height)
+    let n = dim * rows
+    let base = cache.order.len()
+    cache.at[kind] = base + 1
+    while cache.input.len() < n { cache.input.push(0.0); cache.coeff.push(0.0); cache.coeff.push(0.0); cache.coeff.push(0.0) }
+    for _ in 0..3 * n { cache.scales.push(0.0) }
+    for c in 0..3 {
+        let pos = 3 * base + c * n
+        let scale: f32 = if c == 0 { 1.25 } else { 1.0 }
+        transform.weights(kind, c, &mut cache.scales[pos..pos + n])
+        for i in pos..pos + n { cache.scales[i] = scale / (q.scale * cache.scales[i]) }
+    }
+    append_order(&mut cache.order, width, height)
+    base
+}
+
+pub fn append_order(order: &mut [usize; >..], width: usize, height: usize) {
+    let dim = width.max(height)
+    let rows = width.min(height)
+    let ratio = dim / rows
+    for y in 0..rows / 8 {
+        for x in 0..dim / 8 { order.push(y * dim + x) }
+    }
+    for d in 0..2 * dim - 1 {
+        let lo = if d < dim { 0 } else { d + 1 - dim }
+        for t in lo..d.min(dim - 1) + 1 {
+            let x = if (d & 1) == 0 { t } else { d - t }
+            let y = d - x
+            if y % ratio == 0 && (x >= dim / 8 || y / ratio >= rows / 8) { order.push((y / ratio) * dim + x) }
+        }
+    }
+}
+
+fn block_plane(t: &Tile, x: usize, y: usize, c: usize, w: usize, h: usize, src: &mut [f32]) {
+    for by in 0..h / 8 {
+        for bx in 0..w / 8 {
+            let off = ((y - t.y + by) * t.w + x - t.x + bx) * 192 + c * 64
+            for j in 0..8 {
+                let p = (8 * by + j) * w + 8 * bx
+                Cone.load(&t.planes, off + 8 * j).store(src, p)
+                Cone.load(&t.planes, off + 8 * j + 4).store(src, p + 4)
+            }
+        }
+    }
+}
+
+// Aggregating in the sixteenth norm limits ringing in the least
+// masked part of a large transform. Use maximum for two-block spans.
+fn estimate_quant(field: &[i32], pitch: usize, start: usize, bw: usize, bh: usize) -> f32 {
+    let n = bw * bh
+    if n == 1 { return field[start] as f32 }
+    if n == 2 { return field[start].max(field[start + if bw == 2 { 1 } else { pitch }]) as f32 }
+    var sum: f32 = 0.0
+    for y in 0..bh {
+        for x in 0..bw {
+            var v = field[start + y * pitch + x] as f32 / 256.0
+            v *= v
+            v *= v
+            v *= v
+            sum += v * v
+        }
+    }
+    (sum / (n as f32)).sqrt().sqrt().sqrt().sqrt() * 256.0
+}
+
+// AdjustQuantField from libjxl's enc_adaptive_quantization.cc.
+// Preserve the most precise quantizer at small distances. At larger
+// distances, blend towards the mean on spans of at least four blocks.
+fn shared_quant(field: &[i32], pitch: usize, start: usize, bw: usize, bh: usize, distance: f32) -> f32 {
+    var high: i32 = 0
+    var sum: i32 = 0
+    for j in 0..bh {
+        for i in 0..bw {
+            let v = field[start + j * pitch + i]
+            high = high.max(v)
+            sum += v
+        }
+    }
+    if bw * bh < 4 { return high as f32 }
+    let mix = (1.0 - (distance - 1.54138) * 0.56391).min(1.0).max(0.0)
+    (mix * high as f32 + (1.0 - mix) * (sum as f32 / (bw * bh) as f32)).round()
+}
+
+fn encode_variable(cache: &mut BlockCache, t: &Tile, q: &Quant, field: &mut [i32], dc: &mut [f32], tokens: &mut [u32; >..], bw: usize, bh: usize, x: usize, y: usize, kind: usize, cx: f32, cb: f32) {
+    let base = prepare_strategy(cache, q, kind)
+    let (w, h) = transform.dims(kind)
+    let n = w * h
+    let covered = n / 64
+    let start = y * bw + x
+    let initial = shared_quant(field, bw, start, w / 8, h / 8, cache.distance)
+    var quant = initial as u32
+    var thresholds: [f32; 4] = [0.58, 0.64, 0.64, 0.64]
+    let channels: [usize; 3] = [1, 0, 2]
+    let dim = w.max(h)
+    for k in 0..3 {
+        let c = channels[k]
+        var low: [f32; 1024] = undefined
+        block_plane(t, x, y, c, w, h, &mut cache.input)
+        transform.forward(kind, &cache.input, &mut cache.coeff[c * n..c * n + n], &mut low)
+        for j in 0..h / 8 {
+            for i in 0..w / 8 {
+                let pos = start + j * bw + i
+                let idx = j * (w / 8) + i
+                dc[k * bw * bh + pos] = low[idx] * q.dc[c]
+            }
+        }
+    }
+    for i in (0..n).step_by(4) {
+        let b = Cone.load(&cache.coeff, 2 * n + i) + Cone.load(&cache.coeff, n + i)
+        b.store(&mut cache.coeff, 2 * n + i)
+    }
+    if covered > 1 {
+        quant = 0
+        for c in channels {
+            let at = 3 * base + c * n
+            let v = adjust_large(&cache.coeff[c * n..c * n + n], &cache.scales[at..at + n], dim, n / dim, initial as u32, kind, c, &mut thresholds)
+            quant = quant.max(v)
+        }
+    }
+    field[start] = quant as i32 - 1
+    let adjustment: f32 = if covered >= 4 { 0.00744 * covered as f32 } else { 0.0 }
+    for c in channels {
+        let scale = 3 * base + c * n
+        let count = tokens.len()
+        tokens.push(0)
+        var zeros: usize = 0
+        for j in base + covered..base + n {
+            let i = cache.order[j]
+            let multiplier = quant as f32 * cache.scales[scale + i]
+            let v = cache.coeff[c * n + i] * multiplier
+            let quad = (i / (n / 2)) * 2 + (i % dim) / (dim / 2)
+            let dead: f32 = if quad == 0 { 0.58 } else { 0.62 }
+            let threshold = if c == 1 { thresholds[quad] } else { (dead - adjustment).max(0.5) }
+            let r: f32 = if v.abs() < threshold { 0.0 } else { v.round() }
+            if c == 1 && r != 0.0 {
+                let yhat = (if r.abs() == 1.0 { r * 0.92994550108 } else { r - 0.145 / r }) / multiplier
+                cache.coeff[i] -= cx * yhat
+                cache.coeff[2 * n + i] -= (1.0 + cb) * yhat
+            }
+            if r == 0.0 { zeros += 1; continue }
+            let signed = r as i32
+            for _ in 0..zeros { tokens.push(0) }
+            zeros = 0
+            tokens.push(((signed as u32) << 1) ^ ((signed >> 31) as u32))
+            tokens[count] += 1
+        }
+    }
+}
+
+// AdjustQuantBlockAC for multi-block DCTs. Protect sparse detail and
+// correct systematic underquantization at the largest transform sizes.
+fn adjust_large(values: &[f32], weights: &[f32], w: usize, h: usize, initial: u32, kind: usize, c: usize, thresholds: &mut [f32; 4]) -> u32 {
+    let area = w * h / 64
+    var limits: [f32; 4] = [0.58, 0.64, 0.64, 0.64]
+    for i in 0..4 { limits[i] = (limits[i] - (0.003 * area as f32).min(0.08)).max(0.54) }
+    var sums: [f32; 4] = [0.0; 4]
+    var errors: [f32; 4] = [0.0; 4]
+    var edge: f32 = 0.0
+    var loss: f32 = 0.0
+    for y in 0..h {
+        let start = if y < h / 8 { w / 8 } else { 0 as usize }
+        for x in start..w {
+            let i = y * w + x
+            let v = (values[i] * weights[i] * initial as f32).abs()
+            let k = 2 * (y / (h / 2)) + x / (w / 2)
+            if v < limits[k] {
+                loss += v
+                errors[k] = errors[k].max(v)
+            } else {
+                let r = v.round()
+                loss += (v - r).abs()
+                sums[k] += r
+                if k == 3 && ((x >= 7 * w / 8 && y >= 7 * h / 8) || x + 1 == w || y + 1 == h) { edge += v }
+            }
+        }
+    }
+    let sum = sums[0] + sums[1] + sums[2] + sums[3]
+    var q = initial
+    if c == 1 && sum * 8.0 < area as f32 {
+        let high = sums[3] == 0.0 && errors[3] > 0.46
+        let side = (sums[1] == 0.0 && errors[1] > 0.46) || (sums[2] == 0.0 && errors[2] > 0.46)
+        if high || side { q += 1 }
+        let mul = 0.9999 * q as f32 / initial as f32
+        if high { limits[3] = errors[3] * mul } else if side {
+            limits[1] = errors[1].max(errors[2]) * mul
+            limits[2] = limits[1]
+        } else if sums[0] == 0.0 && errors[0] > 0.46 { limits[0] = errors[0] * mul }
+    }
+    let boost: [f32; 3] = [70.0, 30.0, 60.0]
+    q = (q + (boost[c] * edge / (sum + 1.0)) as u32).min(255)
+    let mul1: [f32; 12] = [0.22080616, 0.4579748, 0.29859235, 0.70109487, 0.16185281, 0.14387692, 0.11498596, 0.4465684, 0.10587658, 0.46849665, 0.41239078, 0.08866741]
+    let mul2: [f32; 12] = [0.27450282, 1.12557665, 0.98950459, 0.46521687, 0.40945808, 0.365819, 0.28034972, 0.91826532, 1.55815315, 0.26873118, 0.68863712, 1.20821854]
+    let index = c + if kind == 4 { 0 } else if kind == 10 || kind == 11 { 3 } else if kind == 5 { 6 } else { 9 }
+    let ratio = loss * 2.29427083 / (mul1[index] * (w * h) as f32 + mul2[index] * sum * 2.29427083)
+    q = (q + ratio.min(2.0) as u32).min(255)
+    let minimum = sums[0].min(sums[1]).min(sums[2]).min(sums[3])
+    let activity = ((minimum as usize + area / 2) / area).min(15) as u32
+    if c == 1 {
+        thresholds[0] = limits[0]
+        for i in 1..4 { thresholds[i] = limits[i] + 0.01 * activity as f32 }
+    }
+    (q.max(activity) - activity).max(4).max(q / 2)
+}

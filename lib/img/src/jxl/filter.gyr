@@ -1,0 +1,338 @@
+// JPEG XL loop filters. Adapted from libjxl's stage_gaborish and
+// stage_epf. Copyright (c) the JPEG XL Project Authors. See LICENSE.
+use img.common.Error
+use std.simd
+
+type FilterVec = simd.Simd(f32, 4)
+
+// Three extra lanes after the mirrored samples allow the last vector
+// to extend past the row. Only the displayed lanes are written back.
+fn filter_store(v: FilterVec, dst: &mut [f32], i: usize, left: usize) {
+    if left >= 4 { v.store(dst, i); return }
+    dst[i] = v.lane(0)
+    if left >= 2 { dst[i + 1] = v.lane(1) }
+    if left >= 3 { dst[i + 2] = v.lane(2) }
+}
+
+// i is a coordinate biased by 3. Reflection repeats the boundary sample,
+// even on images narrower or shorter than the radius of the filter.
+fn mirrored(i: usize, n: usize) -> usize {
+    let v = if i < 3 { 2 - i } else { i - 3 }
+    if v < n { return v }
+    let j = v % (n * 2)
+    if j < n { j } else { n * 2 - 1 - j }
+}
+
+// A seven-row ring keeps all inputs to the widest EPF pass alive while
+// writing the result in place. Store three mirrored pixels on each side.
+fn cache_line(f: &Frame, planes: &[f32], cache: &mut [f32], w: usize, h: usize, y: usize) {
+    let pitch = f.width as usize + 9
+    for c in 0..3 {
+        let start = (c * h + y) * w
+        let off = (3 * (y % 7) + c) * pitch
+        let n = f.width as usize
+        let full = (n >> 2) << 2
+        let wide = (n >> 4) << 4
+        let at = off + 3
+        for x in (0..wide).step_by(16) {
+            let src_at = start +% x
+            let to = at +% x
+            FilterVec.load(planes, src_at).store(cache, to)
+            FilterVec.load(planes, src_at +% 4).store(cache, to +% 4)
+            FilterVec.load(planes, src_at +% 8).store(cache, to +% 8)
+            FilterVec.load(planes, src_at +% 12).store(cache, to +% 12)
+        }
+        for x in (wide..full).step_by(4) {
+            FilterVec.load(planes, start +% x).store(cache, at +% x)
+        }
+        for x in full..n { cache[off + 3 + x] = planes[start + x] }
+        for x in 0..3 {
+            cache[off + x] = planes[start + mirrored(x, f.width as usize)]
+            cache[off + f.width as usize + 3 + x] = planes[start + mirrored(f.width as usize + 3 + x, f.width as usize)]
+        }
+    }
+}
+
+// Four rows share six vectors of horizontal sums. Keep the output
+// in the ring as the first EPF input, without overwriting any of the
+// source rows the next four-row strip will need.
+fn gaborish(f: &Frame, src: &[f32], dst: &mut [f32], w: usize, h: usize, y: usize) {
+    let count = (f.height as usize - y).min(4)
+    let n = f.width as usize
+    let stride = 3 * (n + 9)
+    var rows: [usize; 6] = undefined
+    for i in 0..6 { rows[i] = mirrored(y + i + 2, f.height as usize) * w }
+    for c in 0..3 {
+        let mul = 1.0 / (1.0 + 4.0 * (f.gab_edge[c] + f.gab_corner[c]))
+        let edge = f.gab_edge[c] * mul
+        let corner = f.gab_corner[c] * mul
+        let base = c * w * h
+        let start = (y % 12) * stride + c * (n + 9) + 3
+        let end: usize = if count == 4 && n >= 6 { ((n - 2) & ~3) + 1 } else { 1 }
+        let p0 = rows[0] +% base
+        let p1 = rows[1] +% base
+        let p2 = rows[2] +% base
+        let p3 = rows[3] +% base
+        let p4 = rows[4] +% base
+        let p5 = rows[5] +% base
+        for x in (1..end).step_by(4) {
+            let v0 = FilterVec.load(src, p0 +% x)
+            let h0 = FilterVec.load(src, p0 +% x -% 1) + FilterVec.load(src, p0 +% x +% 1)
+            let v1 = FilterVec.load(src, p1 +% x)
+            let h1 = FilterVec.load(src, p1 +% x -% 1) + FilterVec.load(src, p1 +% x +% 1)
+            let v2 = FilterVec.load(src, p2 +% x)
+            let h2 = FilterVec.load(src, p2 +% x -% 1) + FilterVec.load(src, p2 +% x +% 1)
+            (v1 * mul + (h1 + (v0 + v2)) * edge + (h0 + h2) * corner).store(dst, start +% x)
+            let v3 = FilterVec.load(src, p3 +% x)
+            let h3 = FilterVec.load(src, p3 +% x -% 1) + FilterVec.load(src, p3 +% x +% 1)
+            (v2 * mul + (h2 + (v1 + v3)) * edge + (h1 + h3) * corner).store(dst, start +% x +% stride)
+            let v4 = FilterVec.load(src, p4 +% x)
+            let h4 = FilterVec.load(src, p4 +% x -% 1) + FilterVec.load(src, p4 +% x +% 1)
+            (v3 * mul + (h3 + (v2 + v4)) * edge + (h2 + h4) * corner).store(dst, start +% x +% 2 *% stride)
+            let v5 = FilterVec.load(src, p5 +% x)
+            let h5 = FilterVec.load(src, p5 +% x -% 1) + FilterVec.load(src, p5 +% x +% 1)
+            (v4 * mul + (h4 + (v3 + v5)) * edge + (h3 + h5) * corner).store(dst, start +% x +% 3 *% stride)
+        }
+        // Complete strips leave one column on the left and at most four
+        // on the right. Handle a partial bottom strip here as well.
+        for k in 0..count {
+            let a = base + rows[k]
+            let b = base + rows[k + 1]
+            let d = base + rows[k + 2]
+            let to = start + k * stride
+            for i in 0..n - end + 1 {
+                let x = if i == 0 { 0 as usize } else { end + i - 1 }
+                let l = x.max(1) - 1
+                let r = (x + 1).min(n - 1)
+                let sides = (src[b + l] + src[b + r]) + (src[a + x] + src[d + x])
+                let corners = (src[a + l] + src[a + r]) + (src[d + l] + src[d + r])
+                dst[to + x] = src[b + x] * mul + sides * edge + corners * corner
+            }
+            for x in 0..3 {
+                dst[to + x - 3] = dst[to + mirrored(x, n)]
+                dst[to + n + x] = dst[to + mirrored(n + 3 + x, n)]
+            }
+        }
+    }
+}
+
+// Candidate neighbours indexed relative to the 7x7 filter footprint.
+// Pass zero takes the full diamond, passes one and two take the cross.
+const EPF_X: [usize; 12] = [3, 2, 3, 4, 1, 2, 4, 5, 2, 3, 4, 3]
+const EPF_Y: [usize; 12] = [1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 5]
+
+fn gap(a: FilterVec, b: FilterVec) -> FilterVec {
+    let v = a - b
+    v.max(FilterVec.splat(0.0) - v)
+}
+
+// The four crosses in the second pass share their inner differences.
+// Read a diamond of 13 samples once per channel, retaining the original
+// centre, north, west, south, east accumulation order. The last pass
+// uses just the four differences touching the centre.
+fn cross_differences(f: &Frame, src: &[f32], rows: &[usize; 7], x: usize, pitch: usize, wide: bool) -> (FilterVec, FilterVec, FilterVec, FilterVec) {
+    let zero = FilterVec.splat(0.0)
+    var up = zero
+    var leftward = zero
+    var rightward = zero
+    var down = zero
+    for c in 0..3 {
+        let col = x +% 3 +% c *% pitch
+        let above = rows[2] +% col
+        let middle = rows[3] +% col
+        let below = rows[4] +% col
+        let n = FilterVec.load(src, above)
+        let w = FilterVec.load(src, middle -% 1)
+        let center = FilterVec.load(src, middle)
+        let e = FilterVec.load(src, middle +% 1)
+        let s = FilterVec.load(src, below)
+        let north = gap(center, n)
+        let west = gap(center, w)
+        let east = gap(center, e)
+        let south = gap(center, s)
+        if !wide {
+            up += north * f.scales[c]
+            leftward += west * f.scales[c]
+            rightward += east * f.scales[c]
+            down += south * f.scales[c]
+            continue
+        }
+        let nw = FilterVec.load(src, above -% 1)
+        let ne = FilterVec.load(src, above +% 1)
+        let sw = FilterVec.load(src, below -% 1)
+        let se = FilterVec.load(src, below +% 1)
+        up += (north + gap(n, FilterVec.load(src, rows[1] +% col)) + gap(w, nw) + south + gap(e, ne)) * f.scales[c]
+        leftward += (west + gap(n, nw) + gap(w, FilterVec.load(src, middle -% 2)) + gap(s, sw) + east) * f.scales[c]
+        rightward += (east + gap(n, ne) + west + gap(s, se) + gap(e, FilterVec.load(src, middle +% 2))) * f.scales[c]
+        down += (south + north + gap(w, sw) + gap(s, FilterVec.load(src, rows[5] +% col)) + gap(e, se)) * f.scales[c]
+    }
+    (up, leftward, rightward, down)
+}
+
+fn epf(f: &Frame, src: &[f32], rows: &[usize; 7], dst: &mut [f32], w: usize, h: usize, y: usize, pass: usize, sigma: &[f32], write_skipped: bool) {
+    let pitch = f.width as usize + 9
+    let size = w * h
+    let scale = f.pass_scale[pass] * 1.65
+    let uniform = -1.17157287525 / f.sigma
+    let by = (y >> 3) * ((w + 7) >> 3)
+    let border = scale * f.border
+    let row_edge = (y & 7) == 0 || (y & 7) == 7
+    let left = if row_edge { FilterVec.splat(border) } else { FilterVec.from([border, scale, scale, scale]) }
+    let right = if row_edge { left } else { FilterVec.from([scale, scale, scale, border]) }
+    let one = FilterVec.splat(1.0)
+    let zero = FilterVec.splat(0.0)
+    let n = f.width as usize
+    var x: usize = 0
+    while x < n {
+        let inv = if f.modular { uniform } else { sigma[by +% (x >> 3)] }
+        if inv < -3.90524292 {
+            // Sigma is constant across the entire 8x8 block. When
+            // Gaborish supplied the ring, the destination still holds
+            // unfiltered input and needs copying even for a skipped block.
+            if write_skipped {
+                let pos = rows[3] +% x +% 3
+                let to = y *% w +% x
+                if x + 8 <= n {
+                    FilterVec.load(src, pos).store(dst, to)
+                    FilterVec.load(src, pos +% 4).store(dst, to +% 4)
+                    FilterVec.load(src, pos +% pitch).store(dst, to +% size)
+                    FilterVec.load(src, pos +% pitch +% 4).store(dst, to +% size +% 4)
+                    FilterVec.load(src, pos +% 2 *% pitch).store(dst, to +% 2 *% size)
+                    FilterVec.load(src, pos +% 2 *% pitch +% 4).store(dst, to +% 2 *% size +% 4)
+                } else {
+                    for c in 0..3 {
+                        for i in (0..n - x).step_by(4) {
+                            filter_store(FilterVec.load(src, pos + c * pitch + i), dst, to + c * size + i, n - x - i)
+                        }
+                    }
+                }
+            }
+            x +%= 8
+            continue
+        }
+        let factor = (if (x & 4) == 0 { left } else { right }) * inv
+        let center = rows[3] + x + 3
+        var sx = FilterVec.load(src, center)
+        var sy = FilterVec.load(src, center + pitch)
+        var sb = FilterVec.load(src, center + 2 * pitch)
+        var total = one
+        if pass != 0 {
+            let (up, leftward, rightward, down) = cross_differences(f, src, rows, x, pitch, pass == 1)
+            let a = (one + factor * up).max(zero)
+            let b = (one + factor * leftward).max(zero)
+            let c = (one + factor * rightward).max(zero)
+            let d = (one + factor * down).max(zero)
+            total = one + a + b + c + d
+            let u = rows[2] +% x +% 3
+            let v = rows[4] +% x +% 3
+            sx += a * FilterVec.load(src, u)
+            sx += b * FilterVec.load(src, center -% 1)
+            sx += c * FilterVec.load(src, center +% 1)
+            sx += d * FilterVec.load(src, v)
+            sy += a * FilterVec.load(src, u +% pitch)
+            sy += b * FilterVec.load(src, center -% 1 +% pitch)
+            sy += c * FilterVec.load(src, center +% 1 +% pitch)
+            sy += d * FilterVec.load(src, v +% pitch)
+            sb += a * FilterVec.load(src, u +% 2 *% pitch)
+            sb += b * FilterVec.load(src, center -% 1 +% 2 *% pitch)
+            sb += c * FilterVec.load(src, center +% 1 +% 2 *% pitch)
+            sb += d * FilterVec.load(src, v +% 2 *% pitch)
+        } else {
+            for i in 0..12 {
+                let row = EPF_Y[i]
+                let col = x +% EPF_X[i]
+                let other = rows[row] +% col
+                var sad = zero
+                for c in 0..3 {
+                    let shift = c *% pitch
+                    let a = center +% shift
+                    let b = other +% shift
+                    var diff = gap(FilterVec.load(src, a), FilterVec.load(src, b))
+                    diff += gap(FilterVec.load(src, rows[2] +% x +% 3 +% shift), FilterVec.load(src, rows[row -% 1] +% col +% shift))
+                    diff += gap(FilterVec.load(src, a -% 1), FilterVec.load(src, b -% 1))
+                    diff += gap(FilterVec.load(src, rows[4] +% x +% 3 +% shift), FilterVec.load(src, rows[row +% 1] +% col +% shift))
+                    diff += gap(FilterVec.load(src, a +% 1), FilterVec.load(src, b +% 1))
+                    sad += diff * f.scales[c]
+                }
+                let weight = (one + factor * sad).max(zero)
+                total += weight
+                sx += weight * FilterVec.load(src, other)
+                sy += weight * FilterVec.load(src, other +% pitch)
+                sb += weight * FilterVec.load(src, other +% 2 *% pitch)
+            }
+        }
+        let mul = one / total
+        let j = y * w + x
+        if x + 4 <= f.width as usize {
+            (sx * mul).store(dst, j)
+            (sy * mul).store(dst, j + size)
+            (sb * mul).store(dst, j + 2 * size)
+        } else {
+            filter_store(sx * mul, dst, j, f.width as usize - x)
+            filter_store(sy * mul, dst, j + size, f.width as usize - x)
+            filter_store(sb * mul, dst, j + 2 * size, f.width as usize - x)
+        }
+        x +%= 4
+    }
+}
+
+fn filter(f: &Frame, planes: &mut [f32], width: usize, height: usize, sigma: &[f32]) -> Result<(), Error> {
+    if !f.gab && f.epf == 0 { return Ok(()) }
+    if width == 0 || height == 0 || planes.len() < 3 * width * height { return Err(Error.Corrupt) }
+    if !f.modular && f.epf != 0 && sigma.len() < ((width + 7) >> 3) * ((height + 7) >> 3) {
+        return Err(Error.Corrupt)
+    }
+    // VarDCT stores full 8x8 blocks, but reflection starts at the
+    // displayed image edge, not at the last padded column or row.
+    let xsize = f.width as usize
+    let ysize = f.height as usize
+    if xsize == 0 || ysize == 0 || xsize > width || ysize > height { return Err(Error.Corrupt) }
+    var cache: [f32; >..] = []
+    let stride = 3 * (xsize + 9)
+    // A fused strip retains the three outstanding rows and their
+    // three predecessors, plus four newly filtered rows. Round ten
+    // up to twelve so a four-row write never wraps the ring.
+    let capacity: usize = if f.gab { 12 } else { 7 }
+    if !cache.try_reserve(capacity * stride) { return Err(Error.Limit) }
+    for _ in 0..capacity * stride { cache.push(0.0) }
+    let first_pass: usize = if f.epf == 3 { 0 } else { 1 }
+    if f.gab {
+        var done: usize = 0
+        for y in (0..ysize).step_by(4) {
+            gaborish(f, planes, &mut cache, width, height, y)
+            // The widest EPF reads three rows ahead. Once the final
+            // strip is present its mirrored rows are available too.
+            let end = if y + 4 >= ysize { ysize } else { y + 1 }
+            for line in done..end {
+                var rows: [usize; 7] = [0; 7]
+                for j in 0..7 { rows[j] = (mirrored(line + j, ysize) % 12) * stride }
+                if f.epf != 0 {
+                    epf(f, &cache, &rows, planes, width, height, line, first_pass, sigma, true)
+                } else {
+                    for c in 0..3 {
+                        let at = rows[3] + c * (xsize + 9) + 3
+                        let to = (c * height + line) * width
+                        for x in (0..xsize).step_by(4) {
+                            let v = FilterVec.load(&cache, at +% x)
+                            if x + 4 <= xsize { v.store(planes, to +% x) } else { filter_store(v, planes, to + x, xsize - x) }
+                        }
+                    }
+                }
+            }
+            done = end
+        }
+    }
+    if f.epf == 0 { return Ok(()) }
+    let end: usize = if f.epf == 1 { 2 } else { 3 }
+    let start = first_pass + (f.gab as usize)
+    for pass in start..end {
+        for j in 0..ysize.min(3) { cache_line(f, planes, &mut cache, width, height, j) }
+        for y in 0..ysize {
+            if y + 3 < ysize { cache_line(f, planes, &mut cache, width, height, y + 3) }
+            var rows: [usize; 7] = [0; 7]
+            for j in 0..7 { rows[j] = (mirrored(y + j, ysize) % 7) * 3 * (xsize + 9) }
+            epf(f, &cache, &rows, planes, width, height, y, pass, sigma, false)
+        }
+    }
+    Ok(())
+}

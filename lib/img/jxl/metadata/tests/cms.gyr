@@ -1,0 +1,204 @@
+use img.jxl.cms
+use img.common.push_be32
+
+fn profile_header(p: &mut [u8; >..], size: u32, space: &[u8], pcs: &[u8], tags: u32) {
+    push_be32(p, size)
+    push_be32(p, 0)
+    push_be32(p, 0x04000000)
+    p.extend("prtr")
+    p.extend(space)
+    p.extend(pcs)
+    for _ in 0..3 { push_be32(p, 0) }
+    p.extend("acsp")
+    for _ in 0..7 { push_be32(p, 0) }
+    push_be32(p, 63190)
+    push_be32(p, 65536)
+    push_be32(p, 54061)
+    for _ in 0..12 { push_be32(p, 0) }
+    push_be32(p, tags)
+}
+
+fn record(p: &mut [u8; >..], name: &[u8], offset: u32, size: u32) {
+    p.extend(name)
+    push_be32(p, offset)
+    push_be32(p, size)
+}
+
+#[test]
+fn jxl_cms_matrix_trc() {
+    var p: [u8; >..] = []
+    profile_header(&mut p, 280, "RGB ", "XYZ ", 6)
+    record(&mut p, "rTRC", 204, 16)
+    record(&mut p, "gTRC", 204, 16)
+    record(&mut p, "bTRC", 204, 16)
+    record(&mut p, "rXYZ", 220, 20)
+    record(&mut p, "gXYZ", 240, 20)
+    record(&mut p, "bXYZ", 260, 20)
+    record(&mut p, "para", 0, 0)
+    push_be32(&mut p, 131072) // gamma 2
+    let d50: [u32; 9] = [28576, 14581, 912, 25239, 46983, 6361, 9375, 3972, 46787]
+    for i in 0..3 {
+        p.extend("XYZ ")
+        push_be32(&mut p, 0)
+        for j in 0..3 { push_be32(&mut p, d50[i * 3 + j]) }
+    }
+    var pix: [f32; 4] = [0.5, 0.25, 0.75, 0.42]
+    cms.to_srgb(&p, &mut pix, 4, 4).unwrap()
+    assert((pix[0] - 0.53710).abs() < 0.0001)
+    assert((pix[1] - 0.27730).abs() < 0.0001)
+    assert((pix[2] - 0.77511).abs() < 0.0001)
+    assert(pix[3] == 0.42)
+    p[136] = 255 // invalid rTRC offset
+    let saved = pix
+    assert(cms.to_srgb(&p, &mut pix, 4, 4).is_err())
+    for i in 0..4 { assert(pix[i] == saved[i]) }
+}
+
+#[test]
+fn jxl_cms_gray() {
+    var p: [u8; >..] = []
+    profile_header(&mut p, 160, "GRAY", "XYZ ", 1)
+    record(&mut p, "kTRC", 144, 16)
+    record(&mut p, "curv", 0, 2)
+    push_be32(&mut p, 65535)
+    var pix: [f32; 3] = [0.5, 0.0, 0.0]
+    cms.to_srgb(&p, &mut pix, 3, 3).unwrap()
+    assert((pix[0] - 0.735357).abs() < 0.00001)
+    assert(pix[0] == pix[1] && pix[1] == pix[2])
+}
+
+fn linear_table(p: &mut [u8; >..], wide: bool) {
+    if wide { push_be32(p, 65535) } else {
+        for i in 0..256 { p.push(i as u8) }
+    }
+}
+
+// Encode the same 2x2x2x2 Lab CLUT three ways. Reference RGB values
+// were calculated with Little CMS, relative colorimetric intent.
+fn cmyk_table(mode: usize) {
+    var p: [u8; >..] = []
+    let sizes: [u32; 3] = [1888, 176, 184]
+    profile_header(&mut p, 144 + sizes[mode], "CMYK", "Lab ", 1)
+    record(&mut p, "A2B1", 144, sizes[mode])
+    let wide = mode == 1
+    if mode == 2 {
+        record(&mut p, "mAB ", 0, 0x04030000)
+        push_be32(&mut p, 32)
+        push_be32(&mut p, 0)
+        push_be32(&mut p, 0)
+        push_be32(&mut p, 116)
+        push_be32(&mut p, 68)
+        for _ in 0..7 { record(&mut p, "curv", 0, 0) }
+        push_be32(&mut p, 0x02020202)
+        for _ in 0..3 { push_be32(&mut p, 0) }
+        push_be32(&mut p, 0x01000000)
+    } else {
+        if wide { p.extend("mft2") } else { p.extend("mft1") }
+        push_be32(&mut p, 0)
+        push_be32(&mut p, 0x04030200)
+        for i in 0..9 { push_be32(&mut p, if i % 4 == 0 { 65536 } else { 0 }) }
+        if wide { push_be32(&mut p, 0x00020002) }
+        for _ in 0..4 { linear_table(&mut p, wide) }
+    }
+    for i in 0..16 {
+        let c: i32 = i >> 3
+        let m: i32 = (i >> 2) & 1
+        let y: i32 = (i >> 1) & 1
+        let k: i32 = i & 1
+        let lab: [i32; 3] = [255 - 35 * c - 43 * m - 53 * y - 124 * k, 128 + 34 * (m - c), 128 + 32 * (y - m)]
+        for v in lab {
+            p.push(v as u8)
+            if wide { p.push(0) }
+        }
+    }
+    if mode != 2 {
+        for _ in 0..3 { linear_table(&mut p, wide) }
+    }
+    let raw: [u8; 16] = [240, 220, 180, 90, 90, 56, 88, 160, 40, 30, 225, 164, 9, 147, 204, 85]
+    let rgb: [f32; 12] = [
+        0.58949, 0.55287, 0.52571,
+        0.45066, 0.42009, 0.45633,
+        0.43764, 0.50544, 0.66887,
+        0.21937, 0.43375, 0.44241,
+    ]
+    var pixels: [f32; 16] = [0.0; 16]
+    for i in 0..16 { pixels[i] = raw[i] as f32 / 255.0 }
+    cms.to_srgb(&p, &mut pixels, 4, 3).unwrap()
+    for i in 0..4 {
+        for c in 0..3 { assert((pixels[i * 4 + c] - rgb[i * 3 + c]).abs() < 0.0001) }
+        assert(pixels[i * 4 + 3] == raw[i * 4 + 3] as f32 / 255.0)
+    }
+}
+
+#[test]
+fn jxl_cms_cmyk_lut() {
+    for mode in 0..3 { cmyk_table(mode) }
+}
+
+// A D2B1 floating-point pipeline. The segmented green curve samples
+// (0,0), (0.5,0.25), (1,1) with an implicit first point. The CLUT is
+// identity, followed by an sRGB-to-D50 matrix. Checked with Little CMS.
+fn power_curve(p: &mut [u8; >..], gamma: u32) {
+    record(p, "parf", 0, 0)
+    push_be32(p, gamma)
+    push_be32(p, 0x3f800000)
+    push_be32(p, 0)
+    push_be32(p, 0)
+}
+
+#[test]
+fn jxl_cms_float_elements() {
+    var p: [u8; >..] = []
+    profile_header(&mut p, 580, "RGB ", "XYZ ", 1)
+    record(&mut p, "D2B1", 144, 436)
+    record(&mut p, "mpet", 0, 0x00030003)
+    let directory: [u32; 7] = [3, 40, 212, 252, 124, 376, 60]
+    for v in directory { push_be32(&mut p, v) }
+    record(&mut p, "cvst", 0, 0x00030003)
+    let curves: [u32; 6] = [36, 40, 76, 96, 172, 40]
+    for v in curves { push_be32(&mut p, v) }
+    record(&mut p, "curf", 0, 0x00010000)
+    power_curve(&mut p, 0x3fd9999a)
+    record(&mut p, "curf", 0, 0x00030000)
+    push_be32(&mut p, 0)
+    push_be32(&mut p, 0x3f800000)
+    power_curve(&mut p, 0x3f800000)
+    record(&mut p, "samf", 0, 2)
+    push_be32(&mut p, 0x3e800000)
+    push_be32(&mut p, 0x3f800000)
+    power_curve(&mut p, 0x3f800000)
+    record(&mut p, "curf", 0, 0x00010000)
+    power_curve(&mut p, 0x3fd9999a)
+    record(&mut p, "clut", 0, 0x00030003)
+    push_be32(&mut p, 0x02020200)
+    for _ in 0..3 { push_be32(&mut p, 0) }
+    for i in 0..8 {
+        for j in 0..3 {
+            push_be32(&mut p, if (i & (4 >> j)) == 0 { 0 } else { 0x3f800000 })
+        }
+    }
+    record(&mut p, "matf", 0, 0x00030003)
+    let d50: [u32; 12] = [
+        0x3edf40cc, 0x3ec52d85, 0x3e127a9c,
+        0x3e63d2fd, 0x3f378717, 0x3d784297,
+        0x3c641182, 0x3dc6cb30, 0x3f36c2f9,
+        0x00000000, 0x00000000, 0x00000000,
+    ]
+    for v in d50 { push_be32(&mut p, v) }
+    assert(p.len() == 580)
+    var pixels: [f32; 3] = [240.0 / 255.0, 220.0 / 255.0, 180.0 / 255.0]
+    cms.to_srgb(&p, &mut pixels, 3, 3).unwrap()
+    assert((pixels[0] - 0.955655).abs() < 0.00001)
+    assert((pixels[1] - 0.903380).abs() < 0.00001)
+    assert((pixels[2] - 0.769336).abs() < 0.00001)
+    let saved = pixels
+    // NaN in the CLUT, then an invalid offset into the element table.
+    p[424] = 127
+    p[425] = 192
+    assert(cms.to_srgb(&p, &mut pixels, 3, 3).is_err())
+    p[424] = 0
+    p[425] = 0
+    p[163] = 20
+    assert(cms.to_srgb(&p, &mut pixels, 3, 3).is_err())
+    for i in 0..3 { assert(pixels[i] == saved[i]) }
+}

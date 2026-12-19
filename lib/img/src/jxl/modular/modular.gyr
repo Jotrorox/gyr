@@ -1,0 +1,283 @@
+// JPEG XL Modular coding, based on libjxl's dec_modular and modular/.
+// Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+use img.common.{Error, PIXELS_MAX}
+use img.jxl.bits.{Reader, read, flag, field, peek, skip}
+use img.jxl.entropy
+
+struct Node {
+    prop: usize,
+    value: i32,
+    next: usize,
+    pred: u32,
+    mul: i32,
+}
+
+struct Model {
+    tree: [Node; >..],
+    code: entropy.Decoder,
+    weighted: bool,
+    refs: usize,
+}
+
+fn empty_model() -> Model { Model { tree: [], code: entropy.Decoder { map: [], table: [], history: [], fixed: entropy.INIT }, weighted: false, refs: 0 } }
+
+struct Channel {
+    w: usize,
+    h: usize,
+    sx: u32,
+    sy: u32,
+    at: usize,
+}
+
+struct Transform {
+    kind: u32,
+    first: usize,
+    count: usize,
+    param: usize,
+    pred: u32,
+}
+
+struct Planes {
+    ch: [Channel; >..<],
+    data: [i32; >..],
+    transforms: [Transform; >..],
+    meta: usize,
+    count: usize,
+    depth: u32,
+    wp: [i64; 11],
+}
+
+fn empty_planes() -> Planes {
+    Planes { ch: [], data: [], transforms: [], meta: 0, count: 0, depth: 0, wp: [16, 10, 7, 7, 7, 0, 0, 13, 12, 12, 12] }
+}
+
+pub struct Decoder {
+    model: Model,
+    planes: Planes,
+    width: usize,
+    height: usize,
+    dim: usize,
+}
+
+pub fn new() -> Decoder { Decoder { model: Model { tree: [], code: entropy.Decoder { map: [], table: [], history: [], fixed: entropy.INIT }, weighted: false, refs: 0 }, planes: Planes { ch: [], data: [], transforms: [], meta: 0, count: 0, depth: 0, wp: [16, 10, 7, 7, 7, 0, 0, 13, 12, 12, 12] }, width: 0, height: 0, dim: 0 } }
+
+fn plane(w: usize, h: usize) -> Channel { Channel { w: w, h: h, sx: 0, sy: 0, at: 0 } }
+
+const ZEROES: [i32; 1024] = [0; 1024]
+
+fn grow(data: &mut [i32; >..], total: usize) -> Result<(), Error> {
+    if !data.try_reserve(total) { return Err(Error.Limit) }
+    var left = total
+    while left >= 1024 {
+        data.extend(&ZEROES)
+        left -= 1024
+    }
+    data.extend(&ZEROES[0..left])
+    Ok(())
+}
+
+fn samples(image: &mut Planes, model: &mut Model, r: &mut Reader, id: usize, distance: usize) -> Result<(), Error> {
+    if model.tree.len() == 0 { return Err(Error.Corrupt) }
+    entropy.start(r, &mut model.code, distance)?
+    for c in 0..image.count { channel(r, model, image, id, c)? }
+    entropy.finish(r, &model.code)
+}
+
+// The global stream stops at the first non-meta plane too large for
+// a single group. Subsequent planes are filled tile by tile by dc/ac.
+fn decode(image: &mut Planes, model: &mut Model, r: &mut Reader, id: usize, dim: usize) -> Result<(), Error> {
+    if image.ch.len() == 0 { return Ok(()) }
+    let use_global = flag(r)
+    if !flag(r) {
+        for j in 0..11 { image.wp[j] = read(r, if j < 7 { 5 } else { 4 }) as i64 }
+    }
+    var total: usize = 0
+    for i in 0..image.ch.len() {
+        image.ch[i].at = total
+        total += image.ch[i].w * image.ch[i].h
+        if total > 5 * PIXELS_MAX { return Err(Error.Limit) }
+    }
+    let n = field(r, 0, 0, 1, 0, 2, 4, 18, 8)
+    for _ in 0..n { total = transform(image, r, total)? }
+    if r.failed { return Err(Error.Truncated) }
+    var distance: usize = 0
+    var local_size: usize = 0
+    for i in 0..image.ch.len() {
+        let c = image.ch[i]
+        if i == image.count && (i < image.meta || (c.w <= dim && c.h <= dim)) {
+            image.count += 1
+            if c.h > 0 { distance = distance.max(c.w) }
+            local_size += c.w * c.h
+        }
+    }
+    grow(&mut image.data, total)?
+    if distance == 0 {
+        // Earlier libjxl writers emitted the initial ANS state even for
+        // a global stream with no samples. These four bytes precede the
+        // section alignment bits (e.g. the delta_palette test vector).
+        if id == 0 && use_global && model.tree.len() != 0 && (r.pos + 7) / 8 + 4 == r.data.len() {
+            entropy.start(r, &mut model.code, 0)?
+            entropy.finish(r, &model.code)?
+        }
+        // The same old layout with a local tree includes its complete
+        // entropy model even if all samples belong to subsequent groups.
+        if id == 0 && !use_global && (r.pos + 7) / 8 < r.data.len() {
+            var local = empty_model()
+            read_model(r, &mut local, 1024)?
+            entropy.start(r, &mut local.code, 0)?
+            entropy.finish(r, &local.code)?
+        }
+        return Ok(())
+    }
+    if use_global { return samples(image, model, r, id, distance) }
+    var local = empty_model()
+    read_model(r, &mut local, (1024 + local_size).min(1 << 20))?
+    samples(image, &mut local, r, id, distance)
+}
+
+// Channel shifts are relative to the coded frame dimensions. The
+// width and height round up independently, including at the last tile.
+fn shifted(width: u32, height: u32, sx: u32, sy: u32) -> Channel {
+    Channel { w: (1 + ((width - 1) >> sx)) as usize, h: (1 + ((height - 1) >> sy)) as usize, sx: sx, sy: sy, at: 0 }
+}
+
+pub fn global_subsampled(m: &mut Decoder, r: &mut Reader, width: u32, height: u32, colors: u32, depth: u32, group_dim: u32, sx: &[u32], sy: &[u32], extra_shifts: &[u32]) -> Result<(), Error> {
+    if m.dim != 0 || width == 0 || height == 0 || group_dim == 0 || depth > 32 { return Err(Error.BadHeader) }
+    if colors as usize > sx.len() || colors as usize > sy.len() { return Err(Error.BadHeader) }
+    let pixels = width as usize * height as usize
+    if pixels > PIXELS_MAX || colors > 256 || colors as usize + extra_shifts.len() > 256 { return Err(Error.Limit) }
+    m.width = width as usize
+    m.height = height as usize
+    m.dim = group_dim as usize
+    m.planes.depth = depth
+    if flag(r) {
+        let count = colors.max(3) as usize + extra_shifts.len()
+        read_model(r, &mut m.model, (1024 + pixels * count / 16).min(1 << 22))?
+    }
+    for i in 0..colors as usize {
+        if sx[i] > 1 || sy[i] > 1 { return Err(Error.BadHeader) }
+        m.planes.ch.push(shifted(width, height, sx[i], sy[i]))
+    }
+    for shift in extra_shifts {
+        if shift > 3 { return Err(Error.BadHeader) }
+        m.planes.ch.push(shifted(width, height, shift, shift))
+    }
+    decode(&mut m.planes, &mut m.model, r, 0, m.dim)
+}
+
+pub fn global(m: &mut Decoder, r: &mut Reader, width: u32, height: u32, channels: u32, depth: u32, group_dim: u32) -> Result<(), Error> {
+    let shifts: [u32; 256] = [0; 256]
+    global_subsampled(m, r, width, height, channels, depth, group_dim, &shifts, &shifts, &shifts[0..0])
+}
+
+fn groups(m: &Decoder, size: usize) -> usize {
+    ((m.width + size - 1) / size) * ((m.height + size - 1) / size)
+}
+
+// A transform-free group with a single static predictor per channel can
+// decode directly into the destination planes. Prediction still resets at
+// the group boundary. Resolve all branches before consuming the header.
+fn direct_tile(m: &mut Decoder, r: &mut Reader, id: usize, x: usize, y: usize, channels: &[Channel], targets: &[usize]) -> Result<bool, Error> {
+    if peek(r, 4) != 3 || m.model.tree.len() == 0 { return Ok(false) }
+    var distance: usize = 0
+    for j in 0..channels.len() {
+        let leaf = m.model.tree[channel_root(&m.model.tree, id, j)]
+        if leaf.prop != 0 || leaf.pred != 5 { return Ok(false) }
+        distance = distance.max(channels[j].w)
+    }
+    skip(r, 4)
+    entropy.start(r, &mut m.model.code, distance)?
+    for j in 0..channels.len() {
+        let leaf = m.model.tree[channel_root(&m.model.tree, id, j)]
+        let dest = m.planes.ch[targets[j]]
+        let c = channels[j]
+        let start = dest.at + (y >> dest.sy) * dest.w + (x >> dest.sx)
+        let end = start + (c.h - 1) * dest.w + c.w
+        simple_channel(r, &mut m.model.code, &mut m.planes.data[start..end], c.w, c.h, dest.w, leaf)?
+    }
+    entropy.finish(r, &m.model.code)?
+    Ok(true)
+}
+
+fn tile(m: &mut Decoder, r: &mut Reader, id: usize, index: usize, size: usize, low: usize, high: usize) -> Result<(), Error> {
+    if size == 0 || index >= groups(m, size) { return Err(Error.BadHeader) }
+    let stride = (m.width + size - 1) / size
+    let x = index % stride * size
+    let y = index / stride * size
+    var t = empty_planes()
+    t.depth = m.planes.depth
+    var targets: [usize; >..] = []
+    for i in m.planes.count..m.planes.ch.len() {
+        let c = m.planes.ch[i]
+        let shift = c.sx.min(c.sy) as usize
+        if shift < low || shift > high || c.w == 0 || c.h == 0 { continue }
+        if (size >> c.sx.max(c.sy)) == 0 { return Err(Error.Corrupt) }
+        let x0 = x >> c.sx
+        let y0 = y >> c.sy
+        if x0 >= c.w || y0 >= c.h { continue }
+        let w = (size >> c.sx).min(c.w - x0)
+        let h = (size >> c.sy).min(c.h - y0)
+        t.ch.push(Channel { w: w, h: h, sx: c.sx, sy: c.sy, at: 0 })
+        targets.push(i)
+    }
+    if targets.len() == 0 { return Ok(()) }
+    if direct_tile(m, r, id, x, y, &t.ch, &targets)? { return Ok(()) }
+    decode(&mut t, &mut m.model, r, id, PIXELS_MAX)?
+    inverse(&mut t)?
+    for j in 0..targets.len() {
+        let c = m.planes.ch[targets[j]]
+        let a = t.ch[j]
+        let base = c.at + (y >> c.sy) * c.w + (x >> c.sx)
+        for row in 0..a.h {
+            for col in 0..a.w {
+                m.planes.data[base + row * c.w + col] = t.data[a.at + row * a.w + col]
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn dc(m: &mut Decoder, r: &mut Reader, index: usize) -> Result<(), Error> {
+    if m.dim == 0 { return Err(Error.BadHeader) }
+    let id = 1 + groups(m, m.dim * 8) + index
+    tile(m, r, id, index, m.dim * 8, 3, 31)
+}
+
+pub fn ac(m: &mut Decoder, r: &mut Reader, index: usize, pass: usize, min_shift: usize, max_shift: usize) -> Result<(), Error> {
+    if m.dim == 0 || pass > 255 { return Err(Error.BadHeader) }
+    // DC coefficients, DC Modular, AC metadata, and the 17 quant tables precede AC.
+    let id = 1 + 3 * groups(m, m.dim * 8) + 17 + groups(m, m.dim) * pass + index
+    tile(m, r, id, index, m.dim, min_shift, max_shift)
+}
+
+fn plane_samples(image: &Planes) -> usize {
+    var end: usize = 0
+    for i in 0..image.ch.len() { end += image.ch[i].w * image.ch[i].h }
+    end
+}
+
+// Every original plane occupies a fixed span. Once transforms have
+// been reversed, the leading samples are directly consumable by the
+// renderer. Only the palette metadata, at the end, is excluded.
+pub fn finish_view(m: &mut Decoder) -> Result<&[i32], Error> {
+    inverse(&mut m.planes)?
+    Ok(&m.planes.data[0..plane_samples(&m.planes)])
+}
+
+// Standalone Modular stream for VarDCT DC, AC metadata or quant tables.
+pub fn stream(m: &mut Decoder, r: &mut Reader, id: usize, widths: &[u32], heights: &[u32], depth: u32, out: &mut [i32; >..]) -> Result<(), Error> {
+    if widths.len() != heights.len() || widths.len() > 256 || depth > 32 { return Err(Error.BadHeader) }
+    var t = empty_planes()
+    t.depth = depth
+    for j in 0..widths.len() {
+        let c = plane(widths[j] as usize, heights[j] as usize)
+        if c.w > PIXELS_MAX || c.h > PIXELS_MAX || c.w * c.h > PIXELS_MAX { return Err(Error.Limit) }
+        t.ch.push(c)
+    }
+    decode(&mut t, &mut m.model, r, id, PIXELS_MAX)?
+    inverse(&mut t)?
+    let n = plane_samples(&t)
+    if !out.try_reserve(n) { return Err(Error.Limit) }
+    out.extend(&t.data[0..n])
+    Ok(())
+}

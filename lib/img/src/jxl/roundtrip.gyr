@@ -1,0 +1,166 @@
+// VarDCT encoder round trip. Like libjxl's DecodeGroupForRoundtrip,
+// consume quantized symbols directly and share the decoder's bias,
+// inverse transforms and loop filters. No intermediate entropy decoder
+// or alpha plane is needed for an RGB-only comparison.
+use img.common.Error
+use img.jxl.bits.{reader, unpack}
+use img.jxl.header.Metadata
+use img.jxl.transform
+use img.jxl.writer
+
+fn reconstruct(frame: &writer.Candidate, kinds: &[u8], m: &Metadata, f: &Frame, planes: &mut [f32; >..], sigma: &mut [f32; >..]) -> Result<(), Error> {
+    let bw = (f.width as usize + 7) / 8
+    let bh = (f.height as usize + 7) / 8
+    let n = bw * bh
+    if !planes.try_reserve(192 * n) || !sigma.try_reserve(n) { return Err(Error.Limit) }
+    var dc: [f32; >..] = []
+    let denom = frame.global as f32 * frame.quant_dc as f32
+    let steps: [f32; 3] = [16.0 / denom, 128.0 / denom, 256.0 / denom]
+    let channels: [usize; 3] = [1, 0, 2]
+    for c in 0..3 {
+        for p in 0..n {
+            var v = frame.dc[channels[c] * n + p] as f32 * steps[c] * 0.5
+            if c == 2 { v += dc[n + p] }
+            dc.push(v)
+        }
+    }
+    smooth(&mut dc, bw, bh, &steps)
+    for _ in 0..n { sigma.push(0.0) }
+    for _ in 0..192 * n { planes.push(0.0) }
+    var cache = Cache { dequant: [[0.0; 256]; 3], at: [0; 27], weights: [], quant: [], pairs: [], coeff: [] }
+    var order: [usize; >..] = []
+    var at: [usize; 27] = [0; 27]
+    let mul: [f32; 3] = [SCALE[f.xqm as usize], 1.0, SCALE[f.bqm as usize]]
+    var cursor: usize = 0
+    for gy in (0..bh).step_by(32) {
+        for gx in (0..bw).step_by(32) {
+            for y in gy..(gy + 32).min(bh) {
+                for x in gx..(gx + 32).min(bw) {
+                    let p = y * bw + x
+                    let kind = kinds[p] as usize
+                    if kind == 27 { continue }
+                    let (dx, dy) = transform.dims(kind)
+                    let size = dx * dy
+                    if cache.at[kind] == 0 {
+                        at[kind] = order.len() + size / 64
+                        writer.append_order(&mut order, dx, dy)
+                        prepare(&mut cache, kind, size)
+                    }
+                    let matrix = cache.at[kind] - 1
+                    let scale = frame.global as f32 * (frame.field[p] + 1) as f32
+                    for j in 0..dy / 8 { for i in 0..dx / 8 { sigma[p + j * bw + i] = -1.17157287525 * frame.global as f32 * (frame.field[p] + 1) as f32 } }
+                    let t = 2 * (y / 8 * ((bw + 7) / 8) + x / 8)
+                    let cx = frame.correlations[t] as f32 / 84.0
+                    let cb = 1.0 + frame.correlations[t + 1] as f32 / 84.0
+                    let zero = Coefficients.splat(0.0)
+                    for i in (0..size * 3).step_by(4) { zero.store(&mut cache.coeff, i) }
+                    for c in channels {
+                        let factor = (65536.0 / scale) * mul[c]
+                        var left = frame.tokens[cursor]
+                        cursor += 1
+                        var k = at[kind]
+                        while left > 0 {
+                            let token = frame.tokens[cursor]
+                            cursor += 1
+                            if token != 0 {
+                                let i = c * size + order[k]
+                                cache.coeff[i] = adjust(unpack(token), c, &m.quant) * factor * cache.weights[matrix + i]
+                                left -= 1
+                            }
+                            k += 1
+                        }
+                    }
+                    for i in (0..size).step_by(4) {
+                        let luma = Coefficients.load(&cache.coeff, size + i)
+                        let a = Coefficients.load(&cache.coeff, i) + luma * cx
+                        let b = Coefficients.load(&cache.coeff, 2 * size + i) + luma * cb
+                        a.store(&mut cache.coeff, i)
+                        b.store(&mut cache.coeff, 2 * size + i)
+                    }
+                    for c in 0..3 {
+                        let src = c * n + p
+                        let to = (c * n + y * bw) * 64 + x * 8
+                        transform.inverse(kind, &mut cache.coeff[c * size..(c + 1) * size], &dc[src..dc.len()], bw, &mut planes[to..planes.len()], 8 * bw)
+                    }
+                }
+            }
+        }
+    }
+    assert(cursor == frame.tokens.len())
+    Ok(())
+}
+
+fn filter_strength(f: &Frame, scale: f32, sharp: usize) -> f32 {
+    1.0 / (f.quant_mul * f.sharp[sharp] * 65536.0 / scale).min(-0.0001)
+}
+
+fn roundtrip(frame: &writer.Candidate, kinds: &[u8], width: u32, height: u32, distance: f32, rgba: &[u8], sharpness: &mut [u8; >..], measure: bool, samples: &mut [f32; >..]) -> Result<(), Error> {
+    var header: [u8; >..] = []
+    writer.candidate_header(width, height, distance, &mut header)
+    let w = (width as usize + 7) / 8 * 8
+    let h = (height as usize + 7) / 8 * 8
+    var r = reader(&header)
+    let m = begin(&mut r, false)?
+    var f = frame_header(&mut r, &m, width, height, false)?
+    var planes: [f32; >..] = []
+    var sigma: [f32; >..] = []
+    reconstruct(frame, kinds, &m, &f, &mut planes, &mut sigma)?
+    if f.epf != 0 && sharpness.len() == 0 {
+        let passes = f.epf
+        f.epf = 0
+        filter(&f, &mut planes, w, h, &sigma)?
+        f.gab = false
+        f.epf = passes
+        adaptive_filter(&f, rgba, distance, &planes, &sigma, measure, sharpness)?
+    }
+    if !measure { return Ok(()) }
+    if f.epf != 0 {
+        for p in 0..sigma.len() { sigma[p] = filter_strength(&f, sigma[p], sharpness[p] as usize) }
+    }
+    filter(&f, &mut planes, w, h, &sigma)?
+    if !samples.try_reserve(width as usize * height as usize * 3) { return Err(Error.Limit) }
+    for y in 0..height as usize {
+        render_float_row(&m, &planes, w, w * h, width as usize, y, samples)
+    }
+    Ok(())
+}
+
+// The maximum cumulative radius of the three EPF passes is six.
+// Reconstruct alternatives in 256-row stripes with an eight-row halo
+// so that block alignment and the mirrored image edges are unchanged.
+fn adaptive_filter(f: &Frame, rgba: &[u8], distance: f32, base: &[f32], scale: &[f32], regularize: bool, out: &mut [u8; >..]) -> Result<(), Error> {
+    let width = f.width as usize
+    let height = f.height as usize
+    let pitch = (width + 7) / 8
+    let w = pitch * 8
+    let h = (height + 7) / 8 * 8
+    let n = scale.len()
+    let steps: [u8; 3] = if distance > 4.5 { [0, 4, 0] } else { [0, 2, 7] }
+    let choices: usize = if distance > 4.5 { 2 } else { 3 }
+    var errors: [f32; >..] = []
+    for _ in 0..3 * n { errors.push(0.0) }
+    var buf: [f32; >..<] = []
+    var sigma: [f32; >..<] = []
+    var group: Frame = f
+    for gy in 0..(h + 255) / 256 {
+        let start = (gy * 256).max(8) - 8
+        let rows = (gy * 256 + 264).min(h) - start
+        let area = w * rows
+        group.height = (height - start).min(rows) as u32
+        buf.clear()
+        if !buf.try_reserve(3 * area * (choices - 1)) { return Err(Error.Limit) }
+        for k in 1..choices {
+            sigma.clear()
+            for p in start / 8 * pitch..(start + rows) / 8 * pitch { sigma.push(filter_strength(f, scale[p], steps[k] as usize)) }
+            let offset = buf.len()
+            for c in 0..3 {
+                let i = (c * h + start) * w
+                buf.extend(&base[i..i + area])
+            }
+            filter(&group, &mut buf[offset..offset + 3 * area], w, rows, &sigma)?
+        }
+        writer.stripe_errors(rgba, width, height, distance, base, &buf, rows, start, gy, choices, &mut errors)
+    }
+    writer.select_sharpness(pitch, distance, choices, regularize, &errors, &steps, out)
+    Ok(())
+}

@@ -1,0 +1,901 @@
+// JPEG XL entropy-coded streams. Adapted from libjxl's dec_ans,
+// ans_common, dec_huffman and dec_context_map. See ../LICENSE.
+// Copyright (c) the JPEG XL Project Authors. All rights reserved.
+use std.simd
+use img.common.Error
+use img.jxl.bits
+use img.jxl.bits.Reader
+
+const SIGNATURE: u32 = 0x130000
+const WINDOW: usize = 1 << 20
+
+struct Config {
+    split: u32,
+    extra: u32,
+    msb: u32,
+    lsb: u32,
+}
+
+const ZERO: Config = Config { split: 1, extra: 0, msb: 0, lsb: 0 }
+
+struct Code {
+    config: Config,
+    base: usize,
+    width: u32,
+    literal: u32,
+}
+
+const EMPTY: Code = Code { config: ZERO, base: 0, width: 0, literal: 0 }
+
+// The histograms and their map can be shared by multiple groups. Each
+// group starts with a new ANS state and an empty LZ77 history.
+pub struct Decoder {
+    pub map: [u8; >..<],
+    pub table: [u32; >..<],
+    pub history: [u32; >..<],
+    pub fixed: Fixed,
+}
+
+pub struct Fixed {
+    codes: [Code; 256],
+    prefix: bool,
+    ac_config: bool,
+    state: u32,
+    min_symbol: u32,
+    min_length: u32,
+    length: Config,
+    stride: usize,
+    written: usize,
+    distance: usize,
+    left: usize,
+    rle: bool,
+    previous: u32,
+}
+
+pub const INIT: Fixed = Fixed {
+    codes: [EMPTY; 256], prefix: false, ac_config: false, state: SIGNATURE,
+    min_symbol: 0, min_length: 0, length: ZERO, stride: 0,
+    written: 0, distance: 0, left: 0, rle: false, previous: 0,
+}
+
+pub fn empty() -> Decoder {
+    Decoder { map: [], table: [], history: [], fixed: INIT }
+}
+
+fn variable(r: &mut Reader, width: u32) -> u32 {
+    if bits.read(r, 1) == 0 { return 0 }
+    let n = bits.read(r, width)
+    ((1 as u32) << n) | bits.read(r, n)
+}
+
+fn width(v: u32) -> u32 { 32 - v.leading_zeros() as u32 }
+
+fn config(r: &mut Reader, log_alpha: u32) -> Result<Config, Error> {
+    let exponent = bits.read(r, width(log_alpha))
+    if exponent > log_alpha { return Err(Error.Corrupt) }
+    var high: u32 = 0
+    var low: u32 = 0
+    if exponent != log_alpha {
+        high = bits.read(r, width(exponent))
+        if high > exponent { return Err(Error.Corrupt) }
+        low = bits.read(r, width(exponent - high))
+        if high + low > exponent { return Err(Error.Corrupt) }
+    }
+    Ok(Config { split: 1 << exponent, extra: exponent - high - low, msb: high, lsb: low })
+}
+
+// A token gives either the entire integer or its exponent, leading bits
+// and trailing bits. The middle part follows as raw bits.
+fn hybrid(r: &mut Reader, c: &Config, token: u32) -> Result<u32, Error> {
+    if token < c.split { return Ok(token) }
+    let n = c.extra + ((token - c.split) >> (c.msb + c.lsb))
+    if n + c.msb + c.lsb >= 32 { return Err(Error.Corrupt) }
+    let low = token & ((1 << c.lsb) - 1)
+    let top: u32 = 1 << c.msb
+    let high = top | ((token >> c.lsb) & (top - 1))
+    Ok((((high << n) | bits.read(r, n)) << c.lsb) | low)
+}
+
+// ---- Prefix codes -----------------------------------------------------------
+
+// Build a complete lookup table, with a zero-bit entry for a singleton.
+// Kraft space is counted in units of 2^-15. Reverse the canonical code
+// for the little-endian bit reader.
+fn prefix_table(lengths: &[u8], table: &mut [u32]) -> Result<u32, Error> {
+    var counts: [u32; 16] = [0; 16]
+    var last: u32 = 0
+    var longest: u32 = 0
+    var used: u32 = 0
+    for i, l in lengths {
+        if l == 0 { continue }
+        counts[l as usize] += 1
+        used += 1
+        last = i as u32
+        longest = longest.max(l as u32)
+    }
+    if used == 1 {
+        table[0] = last
+        return Ok(0)
+    }
+    var next: [u32; 16] = [0; 16]
+    for i in 1..16 {
+        next[i] = (next[i - 1] + counts[i - 1]) << 1
+    }
+    if next[15] + counts[15] != 32768 { return Err(Error.Corrupt) }
+    let size: usize = 1 << longest
+    for i, l in lengths {
+        if l == 0 { continue }
+        var c = next[l as usize]
+        next[l as usize] += 1
+        var key: usize = 0
+        for _ in 0..l {
+            key = (key << 1) | ((c & 1) as usize)
+            c = c >> 1
+        }
+        let entry = ((l as u32) << 16) | i as u32
+        while key < size {
+            table[key] = entry
+            key += 1 << (l as u32)
+        }
+    }
+    Ok(longest)
+}
+
+fn simple_lengths(r: &mut Reader, lengths: &mut [u8]) -> Result<(), Error> {
+    let count = bits.read(r, 2) as usize + 1
+    let n = width(lengths.len() as u32 - 1)
+    var symbols: [usize; 4] = [0; 4]
+    for i in 0..count {
+        let s = bits.read(r, n) as usize
+        if s >= lengths.len() || lengths[s] != 0 { return Err(Error.Corrupt) }
+        lengths[s] = if count < 3 { 1 } else { 2 }
+        symbols[i] = s
+    }
+    if count == 3 || (count == 4 && bits.read(r, 1) != 0) {
+        lengths[symbols[0]] = 1
+        if count == 4 {
+            lengths[symbols[2]] = 3
+            lengths[symbols[3]] = 3
+        }
+    }
+    Ok(())
+}
+
+const ORDER: [u8; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+const CL_VALUES: [u8; 16] = [0, 4, 3, 2, 0, 4, 3, 1, 0, 4, 3, 2, 0, 4, 3, 5]
+const CL_BITS: [u8; 16] = [2, 2, 2, 3, 2, 2, 2, 4, 2, 2, 2, 3, 2, 2, 2, 4]
+
+// Decode into a zero-initialized array with one entry per symbol.
+pub fn prefix_lengths(r: &mut Reader, lengths: &mut [u8]) -> Result<(), Error> {
+    if lengths.len() == 0 || lengths.len() > 32768 { return Err(Error.Corrupt) }
+    if lengths.len() == 1 {
+        lengths[0] = 1
+        return Ok(())
+    }
+    let offset = bits.read(r, 2) as usize
+    if offset == 1 { return simple_lengths(r, lengths) }
+    var cl: [u8; 18] = [0; 18]
+    var space: i32 = 32
+    for i in offset..18 {
+        let index = bits.peek(r, 4) as usize
+        bits.skip(r, CL_BITS[index] as u32)
+        let l = CL_VALUES[index]
+        cl[ORDER[i] as usize] = l
+        if l != 0 { space -= 32 >> (l as u32) }
+        if space <= 0 { break }
+    }
+    var table: [u32; 32] = [0; 32]
+    let n = prefix_table(&cl, &mut table)?
+    var prev: u32 = 8
+    var repeated: u32 = 0
+    var run: usize = 0
+    var i: usize = 0
+    space = 32768
+    while i < lengths.len() && space > 0 {
+        let entry = table[bits.peek(r, n) as usize]
+        bits.skip(r, entry >> 16)
+        var l = entry & 65535
+        var count: usize = 1
+        if l < 16 {
+            run = 0
+            if l > 0 { prev = l }
+        } else {
+            let extra = l - 14
+            l = if l == 16 { prev } else { 0 }
+            if l != repeated {
+                repeated = l
+                run = 0
+            }
+            // Consecutive repetitions encode increasingly long runs.
+            let old = run
+            if old != 0 { run = (run - 2) << extra }
+            run += 3 + bits.read(r, extra) as usize
+            count = run - old
+        }
+        if count > lengths.len() - i { return Err(Error.Corrupt) }
+        if l != 0 {
+            space -= (count as i32) << (15 - l)
+            for k in 0..count { lengths[i + k] = l as u8 }
+        }
+        i += count
+    }
+    if space != 0 { return Err(Error.Corrupt) }
+    Ok(())
+}
+
+fn prefix(r: &mut Reader, e: &mut Decoder, index: usize, alphabet: usize) -> Result<(), Error> {
+    var lengths: [u8; 32768] = [0; 32768]
+    prefix_lengths(r, &mut lengths[0..alphabet])?
+    var longest: u32 = 0
+    for i in 0..alphabet { longest = longest.max(lengths[i] as u32) }
+    let base = e.table.len()
+    let size: usize = 1 << longest
+    for _ in 0..size { e.table.push(0) }
+    e.fixed.codes[index].literal = 0
+    e.fixed.codes[index].width = prefix_table(&lengths[0..alphabet], &mut e.table[base..base + size])?
+    Ok(())
+}
+
+// ---- Range ANS --------------------------------------------------------------
+
+// Static Huffman code for log populations, including zero and repeat.
+// Only the branch starting with 0001 needs more than four bits.
+const POPULATION: [u8; 16] = [10, 0, 7, 3, 6, 8, 9, 5, 10, 4, 7, 1, 6, 8, 9, 2]
+
+fn population(r: &mut Reader) -> u32 {
+    let v = bits.peek(r, 4)
+    if v == 1 {
+        bits.skip(r, 4)
+        if bits.flag(r) { return 0 }
+        if bits.flag(r) { return 11 }
+        return 12 + bits.read(r, 1)
+    }
+    bits.skip(r, if (v & 1) == 0 || (v & 7) == 5 { 3 } else { 4 })
+    POPULATION[v as usize] as u32
+}
+
+fn frequencies(r: &mut Reader, freq: &mut [u32]) -> Result<(), Error> {
+    if bits.flag(r) {
+        let two = bits.flag(r)
+        let a = variable(r, 3) as usize
+        if a >= freq.len() { return Err(Error.Corrupt) }
+        freq[a] = 4096
+        if two {
+            let b = variable(r, 3) as usize
+            if a == b || b >= freq.len() { return Err(Error.Corrupt) }
+            freq[a] = bits.read(r, 12)
+            freq[b] = 4096 - freq[a]
+        }
+        return Ok(())
+    }
+    if bits.flag(r) {
+        let n = variable(r, 3) + 1
+        if n as usize > freq.len() { return Err(Error.Corrupt) }
+        for i in 0..n {
+            freq[i as usize] = 4096 / n + if i < 4096 % n { 1 } else { 0 }
+        }
+        return Ok(())
+    }
+
+    var log: u32 = 0
+    while log < 3 && bits.flag(r) { log += 1 }
+    let shift = ((1 as u32) << log) - 1 + bits.read(r, log)
+    let n = variable(r, 3) as usize + 3
+    if n > freq.len() || shift > 13 { return Err(Error.Corrupt) }
+    var logs: [u32; 256] = [0; 256]
+    var omit = n
+    var largest: u32 = 0
+    var i: usize = 0
+    while i < n {
+        let p = population(r)
+        if p == 13 {
+            let run = variable(r, 3) as usize + 4
+            for j in i..(i + run).min(n) { logs[j] = 13 }
+            i += run
+        } else {
+            if p > largest {
+                largest = p
+                omit = i
+            }
+            logs[i] = p
+            i += 1
+        }
+    }
+    if omit == n || (omit + 1 < n && logs[omit + 1] == 13) { return Err(Error.Corrupt) }
+    var sum: u32 = 0
+    for j in 0..n {
+        if j == omit || logs[j] == 0 { continue }
+        if logs[j] == 13 {
+            if j != 0 { freq[j] = freq[j - 1] }
+        } else {
+            let exponent = logs[j] - 1
+            let bias = (12 - exponent) >> 1
+            let precision = if shift > bias { (shift - bias).min(exponent) } else { 0 }
+            freq[j] = (1 << exponent) | (bits.read(r, precision) << (exponent - precision))
+        }
+        sum += freq[j]
+    }
+    if sum >= 4096 { return Err(Error.Corrupt) }
+    freq[omit] = 4096 - sum
+    Ok(())
+}
+
+// The alias method pairs underfull and overfull buckets in stack order.
+// Expand each bucket at construction time so decoding is a single lookup.
+// Entries pack (frequency - 1, offset, symbol) into 12 + 12 + 8 bits.
+type Slots = simd.Simd(u32, 4)
+
+// Within either side of an alias bucket the offset increases by one
+// at each slot. Generate sixteen packed entries from one base word.
+fn ans_range(table: &mut [u32; >..], start: u32, length: u32) {
+    var word = start
+    var remaining = length
+    if remaining >= 16 {
+        var row: [u32; 16] = undefined
+        var v = Slots.splat(start) +% Slots.from([0, 256, 512, 768])
+        while remaining >= 16 {
+            v.store(&mut row, 0)
+            (v +% 1024).store(&mut row, 4)
+            (v +% 2048).store(&mut row, 8)
+            (v +% 3072).store(&mut row, 12)
+            table.extend(&row)
+            remaining -= 16
+            v = v +% 4096
+            word +%= 4096
+        }
+    }
+    for _ in 0..remaining {
+        table.push(word)
+        word +%= 256
+    }
+}
+
+fn ans(r: &mut Reader, e: &mut Decoder, n: usize) -> Result<(), Error> {
+    var freq: [u32; 256] = [0; 256]
+    frequencies(r, &mut freq[0..n])?
+    let size = 4096 / n as u32
+    var under: [usize; 256] = [0; 256]
+    var over: [usize; 256] = [0; 256]
+    var nu: usize = 0
+    var no: usize = 0
+    var cutoff = freq
+    var alias: [usize; 256] = [0; 256]
+    var offset: [u32; 256] = [0; 256]
+    for i in 0..n {
+        if freq[i] == 4096 {
+            ans_range(&mut e.table, 0xfff00000 | i as u32, 4096)
+            return Ok(())
+        }
+        if freq[i] < size {
+            under[nu] = i
+            nu += 1
+        } else if freq[i] > size {
+            over[no] = i
+            no += 1
+        }
+    }
+    while no > 0 {
+        if nu == 0 { return Err(Error.Corrupt) }
+        no -= 1
+        nu -= 1
+        let a = over[no]
+        let b = under[nu]
+        cutoff[a] -= size - cutoff[b]
+        alias[b] = a
+        offset[b] = cutoff[a] - cutoff[b]
+        if cutoff[a] < size {
+            under[nu] = a
+            nu += 1
+        } else if cutoff[a] > size {
+            over[no] = a
+            no += 1
+        }
+    }
+    for i in 0..n {
+        let k = cutoff[i]
+        if k != 0 { ans_range(&mut e.table, ((freq[i] - 1) << 20) | i as u32, k) }
+        if k != size {
+            let a = alias[i]
+            let start = ((freq[a] - 1) << 20) | ((k + offset[i]) << 8) | a as u32
+            ans_range(&mut e.table, start, size - k)
+        }
+    }
+    Ok(())
+}
+
+// A three-byte window contains at least 17 usable bits at any bit
+// offset. The caller checks the extent before looking up a prefix
+// or renormalizing an ANS state.
+fn lookahead(data: &[u8], pos: usize) -> u32 {
+    let i = pos >> 3
+    ((data[i] as u32) | ((data[i + 1] as u32) << 8) | ((data[i + 2] as u32) << 16)) >> ((pos & 7) as u32)
+}
+
+fn symbol(r: &mut Reader, e: &mut Decoder, cluster: usize) -> u32 {
+    let code = &e.fixed.codes[cluster]
+    if e.fixed.prefix {
+        let entry = e.table[code.base + bits.peek(r, code.width) as usize]
+        bits.skip(r, entry >> 16)
+        return entry & 65535
+    }
+    let state = e.fixed.state
+    let entry = e.table[code.base + (state & 4095) as usize]
+    var next = ((entry >> 20) + 1) * (state >> 12) + ((entry >> 8) & 4095)
+    if next < 65536 {
+        if (r.pos >> 3) + 3 <= r.data.len() {
+            next = (next << 16) | (lookahead(r.data, r.pos) & 65535)
+            r.pos += 16
+        } else { next = (next << 16) | bits.read(r, 16) }
+    }
+    e.fixed.state = next
+    entry & 255
+}
+
+// ---- Hybrid integers and LZ77 ----------------------------------------------
+
+// Special distances are relative to the image row stride.
+const DX: [i8; 120] = [
+    0, 1, 1, -1, 0, 2, 1, -1, 2, -2, 2, -2, 0, 3, 1, -1,
+    3, -3, 2, -2, 3, -3, 0, 4, 1, -1, 4, -4, 3, -3, 2, -2,
+    4, -4, 0, 3, -3, 4, -4, 5, 1, -1, 5, -5, 2, -2, 5, -5,
+    4, -4, 3, -3, 5, -5, 0, 6, 1, -1, 6, -6, 2, -2, 6, -6,
+    4, -4, 5, -5, 3, -3, 6, -6, 0, 7, 1, -1, 5, -5, 7, -7,
+    4, -4, 6, -6, 2, -2, 7, -7, 3, -3, 7, -7, 5, -5, 6, -6,
+    8, 4, -4, 7, -7, 8, 8, 6, -6, 8, 5, -5, 7, -7, 8, 6,
+    -6, 7, -7, 8, 7, -7, 8, 8,
+]
+const DY: [i8; 120] = [
+    1, 0, 1, 1, 2, 0, 2, 2, 1, 1, 2, 2, 3, 0, 3, 3,
+    1, 1, 3, 3, 2, 2, 4, 0, 4, 4, 1, 1, 3, 3, 4, 4,
+    2, 2, 5, 4, 4, 3, 3, 0, 5, 5, 1, 1, 5, 5, 2, 2,
+    4, 4, 5, 5, 3, 3, 6, 0, 6, 6, 1, 1, 6, 6, 2, 2,
+    5, 5, 4, 4, 6, 6, 3, 3, 7, 0, 7, 7, 5, 5, 1, 1,
+    6, 6, 4, 4, 7, 7, 2, 2, 7, 7, 3, 3, 6, 6, 5, 5,
+    0, 7, 7, 4, 4, 1, 2, 6, 6, 3, 7, 7, 5, 5, 4, 7,
+    7, 6, 6, 5, 7, 7, 6, 7,
+]
+
+fn distance(code: usize, stride: usize) -> usize {
+    if stride == 0 { return code + 1 }
+    if code >= 120 { return code - 119 }
+    let d = DY[code] as i32 * stride as i32 + DX[code] as i32
+    d.max(1) as usize
+}
+
+pub fn start(r: &mut Reader, e: &mut Decoder, stride: usize) -> Result<(), Error> {
+    if stride > 1 << 26 { return Err(Error.Limit) }
+    e.fixed.state = if e.fixed.prefix { SIGNATURE } else { bits.read(r, 32) }
+    e.fixed.stride = stride
+    e.fixed.written = 0
+    e.fixed.left = 0
+    e.history.clear()
+    // A one-symbol prefix code for distance 1 turns LZ77 into run
+    // length coding. No history window or distance bits are needed.
+    e.fixed.rle = false
+    e.fixed.previous = 0
+    if stride > 0 && e.fixed.min_length != 0 && e.fixed.prefix {
+        let d = e.fixed.codes[e.map[e.map.len() - 1] as usize]
+        e.fixed.rle = d.width == 0 && e.table[d.base] == 1
+    }
+    if r.failed { return Err(Error.Truncated) }
+    Ok(())
+}
+
+pub fn read(r: &mut Reader, e: &mut Decoder, context: usize) -> Result<u32, Error> {
+    if context >= e.map.len() { return Err(Error.Corrupt) }
+    if e.fixed.min_length != 0 { return read_lz(r, e, context) }
+    if r.failed { return Err(Error.Truncated) }
+    let cluster = e.map[context] as usize
+    let code = &e.fixed.codes[cluster]
+    let cfg = &code.config
+    var token: u32 = 0
+    if e.fixed.ac_config && (r.pos >> 3) + 5 <= r.data.len() {
+        let state = e.fixed.state
+        let entry = e.table[code.base + (state & 4095) as usize]
+        var next = ((entry >> 20) + 1) * (state >> 12) + ((entry >> 8) & 4095)
+        if next < 65536 {
+            next = (next << 16) | (lookahead(r.data, r.pos) & 65535)
+            r.pos += 16
+        }
+        e.fixed.state = next
+        token = entry & 255
+        if token < 16 { return Ok(token) }
+        if token < 80 {
+            let n = (token >> 2) - 2
+            let raw = lookahead(r.data, r.pos)
+            r.pos += n as usize
+            return Ok(((4 | (token & 3)) << n) | (raw & ((1 << n) - 1)))
+        }
+    } else if e.fixed.prefix && (r.pos >> 3) + 3 <= r.data.len() {
+        let word = lookahead(r.data, r.pos)
+        let entry = e.table[code.base + ((word & ((1 << code.width) - 1)) as usize)]
+        let width = entry >> 16
+        r.pos += width as usize
+        token = entry & 65535
+        if token < cfg.split { return Ok(token) }
+        // With HybridUint(k, 0, 0), the low bits immediately follow
+        // the prefix. Reuse the same window if it contains them all.
+        if cfg.msb == 0 && cfg.lsb == 0 {
+            let n = cfg.extra + (token - cfg.split)
+            if n + width <= 17 {
+                let top: u32 = 1 << n
+                r.pos += n as usize
+                return Ok(top | ((word >> width) & (top - 1)))
+            }
+        }
+    } else {
+        token = symbol(r, e, cluster)
+        if r.failed { return Err(Error.Truncated) }
+        if token < cfg.split { return Ok(token) }
+    }
+    let value = hybrid(r, cfg, token)?
+    if r.failed { return Err(Error.Truncated) }
+    Ok(value)
+}
+
+fn read_lz(r: &mut Reader, e: &mut Decoder, context: usize) -> Result<u32, Error> {
+    let f = &mut e.fixed
+    var value: u32 = 0
+    if f.left == 0 {
+        let cluster = e.map[context] as usize
+        let t = symbol(r, e, cluster)
+        if t < f.min_symbol {
+            value = hybrid(r, &f.codes[cluster].config, t)?
+        } else {
+            f.left = hybrid(r, &f.length, t - f.min_symbol)? as usize + f.min_length as usize
+            if !f.rle {
+                let dc = e.map[e.map.len() - 1] as usize
+                let token = symbol(r, e, dc)
+                let d = hybrid(r, &f.codes[dc].config, token)?
+                f.distance = distance(d as usize, f.stride).min(f.written).min(WINDOW)
+            }
+        }
+        if r.failed { return Err(Error.Truncated) }
+    }
+    if f.rle {
+        if f.left == 0 { f.previous = value } else { f.left -= 1 }
+        return Ok(f.previous)
+    }
+    if f.left > 0 {
+        // A copy from an empty window yields a string of zeroes.
+        if f.distance != 0 {
+            value = e.history[(f.written - f.distance) & (WINDOW - 1)]
+        }
+        f.left -= 1
+    }
+    if f.written < WINDOW {
+        e.history.push(value)
+    } else {
+        e.history[f.written & (WINDOW - 1)] = value
+    }
+    f.written += 1
+    Ok(value)
+}
+
+// A single predictor leaf uses the same prefix table for the whole row.
+// With HybridUint(k,0,0), a small token stands for itself. Larger
+// tokens need a leading one and the bits following the prefix.
+// General LZ77 still needs a history update per symbol.
+pub fn fast(e: &Decoder, context: usize) -> bool {
+    if !e.fixed.prefix || (!e.fixed.rle && e.fixed.min_length != 0) || context >= e.map.len() { return false }
+    let cfg = e.fixed.codes[e.map[context] as usize].config
+    cfg.msb == 0 && cfg.lsb == 0
+}
+
+// A 13-bit lookahead can cover both the variable-length prefix and
+// the raw low bits of most residuals. Append a table to the existing
+// prefix tables once per active cluster. Entry zero defers to the full
+// decoder for long literals and LZ77 copies. A table offset always fits
+// in u32 (at most 256 clusters of 32768 + 8192 entries).
+const SLOT_BITS: u32 = 13
+const SLOTS: usize = 1 << SLOT_BITS
+const KEY_MASK: usize = SLOTS - 1
+
+fn prepare_literals(e: &mut Decoder, cluster: usize) -> usize {
+    let code = e.fixed.codes[cluster]
+    if code.literal != 0 { return code.literal as usize }
+    let base = e.table.len()
+    let mask: usize = (1 << code.width) - 1
+    let threshold = e.fixed.min_symbol
+    let split = code.config.split
+    // If the shortest code gives a small literal, pack up to four.
+    // The fields in each entry are 4 bits of total width, a 10-bit
+    // value, three 5-bit values and a 3-bit count. Otherwise store one
+    // literal above the width with no count. Key zero always decodes
+    // at least one literal in the grouped case, so it tags the format.
+    let shortest = e.table[code.base]
+    let grouped = (shortest & 65535) <= 2 && (shortest >> 16) <= 2 && code.width != 0
+    for i in 0..SLOTS {
+        var word = i
+        var values: u32 = 0
+        var count: u32 = 0
+        var width: u32 = 0
+        loop {
+            let entry = e.table[code.base + (word & mask)]
+            let t = entry & 65535
+            let prefix = entry >> 16
+            let extra = if t < split { 0 } else { code.config.extra + (t - split) }
+            let n = prefix + extra
+            if width + n > SLOT_BITS || t >= threshold { break }
+            let top: u32 = 1 << extra
+            let v = if t < split { t } else { top | ((word as u32 >> prefix) & (top - 1)) }
+            if grouped && v > (if count == 0 { 1023 } else { 31 }) { break }
+            let shift = if count == 0 { 4 } else { 9 + count * 5 }
+            values |= v << shift
+            width += n
+            if !grouped { break }
+            count += 1
+            if count == 4 { break }
+            word >>= n
+        }
+        e.table.push(values | width | (count << 29))
+    }
+    e.fixed.codes[cluster].literal = base as u32
+    base
+}
+
+pub fn read_row(r: &mut Reader, e: &mut Decoder, context: usize, out: &mut [u32]) -> Result<(), Error> {
+    if !fast(e, context) { return Err(Error.Corrupt) }
+    let base = prepare_literals(e, e.map[context] as usize)
+    let table = &e.table[base..base + SLOTS]
+    let grouped = (table[0] >> 29) != 0
+    let data = r.data
+    var i: usize = 0
+    var pos = r.pos
+    while i < out.len() {
+        if e.fixed.left == 0 {
+            if grouped {
+                // Write four slots, then advance only by the encoded count.
+                // Any unused slots are overwritten by the next iteration.
+                while i + 4 <= out.len() && (pos >> 3) + 4 <= data.len() {
+                    let p = pos >> 3
+                    let word = ((data[p] as u32) | ((data[p + 1] as u32) << 8) | ((data[p + 2] as u32) << 16) | ((data[p + 3] as u32) << 24)) >> ((pos & 7) as u32)
+                    let v = table[(word as usize) & KEY_MASK]
+                    if v == 0 { break }
+                    out[i] = (v >> 4) & 1023
+                    out[i + 1] = (v >> 14) & 31
+                    out[i + 2] = (v >> 19) & 31
+                    out[i + 3] = (v >> 24) & 31
+                    i +%= (v >> 29) as usize
+                    pos +%= (v & 15) as usize
+                }
+            } else {
+                // Eight bytes leave at least 57 bits after alignment. Four
+                // consecutive lookups consume at most 52 bits in total.
+                while i + 4 <= out.len() && (pos >> 3) + 8 <= data.len() {
+                    let p = pos >> 3
+                    let word = ((data[p] as u64) | ((data[p + 1] as u64) << 8) | ((data[p + 2] as u64) << 16) | ((data[p + 3] as u64) << 24) | ((data[p + 4] as u64) << 32) | ((data[p + 5] as u64) << 40) | ((data[p + 6] as u64) << 48) | ((data[p + 7] as u64) << 56)) >> ((pos & 7) as u32)
+                    let a = table[(word as usize) & KEY_MASK]
+                    if a == 0 { break }
+                    let next = word >> (a & 15)
+                    let b = table[(next as usize) & KEY_MASK]
+                    out[i] = a >> 4
+                    pos +%= (a & 15) as usize
+                    i += 1
+                    if b == 0 { break }
+                    let third = next >> (b & 15)
+                    let c = table[(third as usize) & KEY_MASK]
+                    out[i] = b >> 4
+                    pos +%= (b & 15) as usize
+                    i += 1
+                    if c == 0 { break }
+                    let d = table[((third >> (c & 15)) as usize) & KEY_MASK]
+                    out[i] = c >> 4
+                    pos +%= (c & 15) as usize
+                    i += 1
+                    if d == 0 { break }
+                    out[i] = d >> 4
+                    pos +%= (d & 15) as usize
+                    i += 1
+                }
+            }
+            if i != 0 { e.fixed.previous = out[i - 1] }
+            if i == out.len() { break }
+        }
+        r.pos = pos
+        let v = read(r, e, context)?
+        pos = r.pos
+        let end = i + 1 + repeated(e, out.len() - i - 1)
+        while i < end {
+            out[i] = v
+            i += 1
+        }
+    }
+    r.pos = pos
+    Ok(())
+}
+
+// Consume up to limit further copies of the symbol just returned by
+// read. A run can continue into the next row or even the next channel.
+pub fn repeated(e: &mut Decoder, limit: usize) -> usize {
+    if !e.fixed.rle { return 0 }
+    let n = limit.min(e.fixed.left)
+    e.fixed.left -= n
+    n
+}
+
+pub fn finish(r: &Reader, e: &Decoder) -> Result<(), Error> {
+    if r.failed { return Err(Error.Truncated) }
+    if e.fixed.state != SIGNATURE { return Err(Error.Corrupt) }
+    Ok(())
+}
+
+// ---- Histogram sets and context clustering ----------------------------------
+
+fn parameters(r: &mut Reader, e: &mut Decoder, contexts: usize, allow_lz: bool) -> Result<(), Error> {
+    e.map.clear()
+    e.table.clear()
+    e.fixed.min_symbol = 65536
+    e.fixed.min_length = 0
+    if bits.flag(r) {
+        if !allow_lz { return Err(Error.Corrupt) }
+        e.fixed.min_symbol = match bits.read(r, 2) {
+            0 => 224,
+            1 => 512,
+            2 => 4096,
+            _ => 8 + bits.read(r, 15),
+        }
+        e.fixed.min_length = match bits.read(r, 2) {
+            0 => 3,
+            1 => 4,
+            2 => 5 + bits.read(r, 2),
+            _ => 9 + bits.read(r, 8),
+        }
+        e.fixed.length = config(r, 8)?
+        e.map.push(0)
+    }
+    for _ in 0..contexts { e.map.push(0) }
+    Ok(())
+}
+
+fn cluster_count(e: &Decoder) -> Result<usize, Error> {
+    var seen: [bool; 256] = [false; 256]
+    var count: usize = 0
+    for i in 0..e.map.len() {
+        let c = e.map[i] as usize
+        seen[c] = true
+        count = count.max(c + 1)
+    }
+    for c in 0..count {
+        if !seen[c] { return Err(Error.Corrupt) }
+    }
+    Ok(count)
+}
+
+fn tables(r: &mut Reader, e: &mut Decoder) -> Result<(), Error> {
+    let count = cluster_count(e)?
+    e.fixed.prefix = bits.flag(r)
+    e.fixed.ac_config = !e.fixed.prefix && e.fixed.min_length == 0
+    let log_alpha: u32 = if e.fixed.prefix { 15 } else { 5 + bits.read(r, 2) }
+    for c in 0..count {
+        let cfg = config(r, log_alpha)?
+        e.fixed.codes[c].config = cfg
+        if cfg.split != 16 || cfg.msb != 2 || cfg.lsb != 0 { e.fixed.ac_config = false }
+    }
+    // Every ANS cluster expands to exactly 4096 entries. Reserve
+    // the whole table before filling any of the per-cluster ranges.
+    if !e.fixed.prefix && !e.table.try_reserve(count * 4096) { return Err(Error.Limit) }
+    var alphabet: [usize; 256] = [0; 256]
+    if e.fixed.prefix {
+        for c in 0..count {
+            alphabet[c] = 1 + variable(r, 4) as usize
+            if alphabet[c] > 32768 { return Err(Error.Corrupt) }
+        }
+    }
+    for c in 0..count {
+        e.fixed.codes[c].base = e.table.len()
+        if e.fixed.prefix {
+            prefix(r, e, c, alphabet[c])?
+        } else {
+            ans(r, e, 1 << log_alpha)?
+        }
+        if r.failed { return Err(Error.Truncated) }
+    }
+    Ok(())
+}
+
+fn simple_map(r: &mut Reader, e: &mut Decoder) -> bool {
+    if e.map.len() == 1 { return true }
+    if !bits.flag(r) { return false }
+    let n = bits.read(r, 2)
+    if n > 0 {
+        for i in 0..e.map.len() { e.map[i] = bits.read(r, n) as u8 }
+    }
+    true
+}
+
+fn coded_map(r: &mut Reader, e: &mut Decoder, sub: &mut Decoder, mtf: bool) -> Result<(), Error> {
+    tables(r, sub)?
+    start(r, sub, 0)?
+    var list: [u8; 256] = [0; 256]
+    if mtf {
+        for i in 0..256 { list[i] = i as u8 }
+    }
+    for i in 0..e.map.len() {
+        let s = read(r, sub, 0)? as usize
+        if s >= 256 { return Err(Error.Corrupt) }
+        if mtf {
+            let item = list[s]
+            for j in (1..s + 1).rev() { list[j] = list[j - 1] }
+            list[0] = item
+            e.map[i] = item
+        } else {
+            e.map[i] = s as u8
+        }
+    }
+    finish(r, sub)
+}
+
+// A coded map has just one context, plus a possible LZ77 distance
+// context. Its own two-entry map must not use LZ77. This bounds nesting
+// without recursion, even for malformed streams.
+fn context_map(r: &mut Reader, e: &mut Decoder) -> Result<(), Error> {
+    let mtf = bits.flag(r)
+    var sub = empty()
+    parameters(r, &mut sub, 1, e.map.len() > 2)?
+    if !simple_map(r, &mut sub) {
+        let nested_mtf = bits.flag(r)
+        var nested = empty()
+        parameters(r, &mut nested, 1, false)?
+        coded_map(r, &mut sub, &mut nested, nested_mtf)?
+    }
+    coded_map(r, e, &mut sub, mtf)
+}
+
+pub fn histograms(r: &mut Reader, e: &mut Decoder, contexts: usize) -> Result<(), Error> {
+    if contexts == 0 { return Err(Error.Corrupt) }
+    if contexts > 1 << 24 { return Err(Error.Limit) }
+    parameters(r, e, contexts, true)?
+    if !simple_map(r, e) { context_map(r, e)? }
+    tables(r, e)
+}
+
+fn context(v: u32) -> usize { (32 - v.leading_zeros() as usize).min(7) }
+
+// Select the k-th remaining index and erase it in O(log n) with a
+// Fenwick tree. The initial tree covers an array containing only ones.
+pub fn permutation(r: &mut Reader, e: &mut Decoder, n: usize, first: usize, order: &mut [usize; >..]) -> Result<(), Error> {
+    if first > n || n > 65536 { return Err(Error.Corrupt) }
+    let count = read(r, e, context(n as u32))? as usize
+    if count > n - first { return Err(Error.Corrupt) }
+    var tree: [usize; >..] = []
+    tree.push(0)
+    var step: usize = 1
+    for i in 1..n + 1 {
+        tree.push(i & ((0 as usize) -% i))
+        if step * 2 <= i { step *= 2 }
+    }
+    var last: u32 = 0
+    for i in 0..n {
+        if i >= first && i < first + count { last = read(r, e, context(last))? } else { last = 0 }
+        var k = last as usize
+        if k >= n - i { return Err(Error.Corrupt) }
+        var index: usize = 0
+        var bit = step
+        while bit != 0 {
+            let p = index + bit
+            if p <= n && tree[p] <= k {
+                k -= tree[p]
+                index = p
+            }
+            bit = bit >> 1
+        }
+        order.push(index)
+        index += 1
+        while index <= n {
+            tree[index] -= 1
+            index += index & ((0 as usize) -% index)
+        }
+    }
+    Ok(())
+}
+
+// Block context maps use the same syntax without an outer histogram set.
+pub fn clusters(r: &mut Reader, e: &mut Decoder, n: usize) -> Result<usize, Error> {
+    if n == 0 || n > 1 << 24 { return Err(Error.Limit) }
+    e.map.clear()
+    for _ in 0..n { e.map.push(0) }
+    if !simple_map(r, e) { context_map(r, e)? }
+    if r.failed { return Err(Error.Truncated) }
+    return cluster_count(e)
+}

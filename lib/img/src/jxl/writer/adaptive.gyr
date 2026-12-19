@@ -1,0 +1,163 @@
+// InitialQuantField from libjxl's enc_adaptive_quantization.cc.
+// Copyright (c) the JPEG XL Project Authors. See ../LICENSE.
+// Work one 256x256 group at a time with a block of overlap so the
+// Laplacian and the following erosion see across group boundaries.
+use std.math.scalar
+
+struct Tile {
+    planes: [f32; >..<],
+    luma: [f32; >..<],
+    mask: [f32; >..<],
+    w: usize,
+    h: usize,
+    x: usize,
+    y: usize,
+}
+
+fn prepare_tile(t: &mut Tile, q: &Quant, rgba: &[u8], w: usize, h: usize, gx: usize, gy: usize) {
+    t.x = (32 * gx).max(1) - 1
+    t.y = (32 * gy).max(1) - 1
+    t.w = (32 * gx + 33).min((w + 7) / 8) - t.x
+    t.h = (32 * gy + 33).min((h + 7) / 8) - t.y
+    let size = t.w * t.h
+    t.planes.clear()
+    t.luma.clear()
+    t.mask.clear()
+    for _ in 0..size * 64 { t.luma.push(0.0) }
+    let stride = t.w * 8
+    for by in 0..t.h {
+        for bx in 0..t.w {
+            var planes: [f32; 192] = undefined
+            load_block(q, rgba, w, h, t.x + bx, t.y + by, &mut planes)
+            t.planes.extend(&planes)
+            for y in 0..8 {
+                let p = (8 * by + y) * stride + 8 * bx
+                for x in 0..8 { t.luma[p + x] = planes[64 + y * 8 + x] }
+            }
+        }
+    }
+    for y in 0..t.h * 2 {
+        for x in 0..t.w * 2 {
+            var sum: f32 = 0.0
+            for j in 4 * y..4 * y + 4 {
+                let top = (j.max(1) - 1) * stride
+                let bottom = (j + 1).min(t.h * 8 - 1) * stride
+                for i in 4 * x..4 * x + 4 {
+                    let p = j * stride + i
+                    let v = t.luma[p]
+                    let west = if i == 0 { v } else { t.luma[p - 1] }
+                    let east = if i + 1 == stride { v } else { t.luma[p + 1] }
+                    let delta = (v - 0.25 * (west + east + t.luma[top + i] + t.luma[bottom + i])) / derivative(v + 0.019)
+                    sum += ((delta * delta).min(0.2) * 145487.3464 + 27.505837).sqrt()
+                }
+            }
+            t.mask.push(sum * 0.0625)
+        }
+    }
+}
+
+// Ratio of the log-gamma and cube-root derivatives on a cone response.
+fn derivative(v: f32) -> f32 {
+    let square = v * v
+    (119.90657 * square + 0.01) / (157.18648 * square * v + 5.404487)
+}
+
+fn eroded(t: &Tile, x: usize, y: usize, k: f32) -> f32 {
+    var values: [f32; 4] = [1000000000.0; 4]
+    let stride = 2 * t.w
+    for j in 0..3 {
+        let start = ((y + j).max(1) - 1).min(2 * t.h - 1) * stride
+        for i in 0..3 {
+            var a = t.mask[start + ((x + i).max(1) - 1).min(stride - 1)]
+            for n in 0..4 {
+                let b = values[n]
+                values[n] = a.min(b)
+                a = a.max(b)
+            }
+        }
+    }
+    (0.125 * values[0] + k * (0.1 * values[1] + 0.09 * values[2] + 0.06 * values[3])) * 0.29959706 / (0.125 + 0.25 * k)
+}
+
+fn quant_field(t: &Tile, bx: usize, by: usize, distance: f32, scale: f32) -> f32 {
+    let k = (distance * 0.5).min(1.0)
+    var activity: f32 = 0.0
+    for y in 0..2 {
+        for x in 0..2 { activity += eroded(t, bx * 2 + x, by * 2 + y, k) }
+    }
+    let v = (activity * 0.80061763).max(0.001)
+    let mask = -0.7647 + 9.47087356 / (v * v + 0.92949089) + 17.3503656 / (v + 302.595878) + 6.794325 / (v * v + 3.71796356)
+    var gamma: f32 = 0.0
+    var blue: f32 = 0.0
+    var hf: f32 = 0.0
+    let base = (by * t.w + bx) * 192
+    for j in 0..8 {
+        for i in 0..8 {
+            let p = base + j * 8 + i
+            let x = t.planes[p]
+            let y = t.planes[p + 64]
+            gamma += derivative(y + 0.16 - x) + derivative(y + 0.16 + x)
+            // t.planes already stores B-Y.
+            blue += (t.planes[p + 128] - 0.003199477 - x.abs()).max(0.0).min(0.010474085)
+            if i < 7 { hf += (y - t.planes[p + 65]).abs().min(0.0206) }
+            if j < 7 { hf += (y - t.planes[p + 72]).abs().min(0.0206) }
+        }
+    }
+    let mod_blue = blue.min(0.67034144 - blue).min(0.161965) * 0.90590805
+    let exponent = mask + 0.10056133 * scalar.log2(gamma / 128.0) + (0.42 - 0.38 * hf).min(mod_blue)
+    let damp = ((14.0 - distance) / 12.0).max(0.0).min(1.0)
+    let quant = 0.765 / distance * (damp * scalar.exp(exponent) + (1.0 - damp) * 0.48)
+    (quant * scale).max(1.0).min(256.0)
+}
+
+// Inverse Gaborish from libjxl's enc_gaborish.cc. Symmetric 5x5
+// convolution on each opsin plane. The filter is linear, so B-Y may
+// be filtered directly. The tile halo covers both taps at group seams.
+fn inverse_gaborish(t: &mut Tile) {
+    let width = t.w * 8
+    let height = t.h * 8
+    let pitch = width + 4
+    let a: f32 = -0.09495815671340026
+    let b: f32 = -0.041031725066768575
+    let d: f32 = 0.013710004822696948
+    let e: f32 = 0.006510206083837737
+    let f: f32 = -0.0014789063378272242
+    let norm = 1.0 / (1.0 + 4.0 * (a + b + d + e * 2.0 + f))
+    while t.luma.len() < height * pitch { t.luma.push(0.0) }
+    for c in 0..3 {
+        for y in 0..height {
+            let at = y * pitch
+            let src = (y / 8) * t.w * 192 + c * 64 + (y % 8) * 8
+            for bx in 0..t.w {
+                Cone.load(&t.planes, src + bx * 192).store(&mut t.luma, at + 2 + bx * 8)
+                Cone.load(&t.planes, src + bx * 192 + 4).store(&mut t.luma, at + 6 + bx * 8)
+            }
+            t.luma[at] = t.luma[at + 3]
+            t.luma[at + 1] = t.luma[at + 2]
+            t.luma[at + width + 2] = t.luma[at + width + 1]
+            t.luma[at + width + 3] = t.luma[at + width]
+        }
+        let src = &t.luma
+        for y in 0..height {
+            let north = (y.max(1) - 1) * pitch + 2
+            let south = (y + 1).min(height - 1) * pitch + 2
+            let top = (if y < 2 { 1 - y } else { y - 2 }) * pitch + 2
+            let bottom = (if y + 2 >= height { 2 * height - y - 3 } else { y + 2 }) * pitch + 2
+            let dst = (y / 8) * t.w * 192 + c * 64 + (y % 8) * 8
+            for x in (0..width).step_by(4) {
+                let i = y * pitch + x + 2
+                let side = Cone.load(src, i - 1) + Cone.load(src, i + 1) + Cone.load(src, north + x) + Cone.load(src, south + x)
+                let far = Cone.load(src, i - 2) + Cone.load(src, i + 2) + Cone.load(src, top + x) + Cone.load(src, bottom + x)
+                let corner = pair(src, north + x, 1) + pair(src, south + x, 1)
+                let outer = pair(src, top + x, 2) + pair(src, bottom + x, 2)
+                let knight = pair(src, top + x, 1) + pair(src, bottom + x, 1) + pair(src, north + x, 2) + pair(src, south + x, 2)
+                let v = Cone.load(src, i) + side * a + corner * b + far * d + knight * e + outer * f
+                (v * norm).store(&mut t.planes, dst + (x / 8) * 192 + (x % 8))
+            }
+        }
+    }
+}
+
+fn pair(src: &[f32], i: usize, step: usize) -> Cone {
+    Cone.load(src, i - step) + Cone.load(src, i + step)
+}

@@ -1,0 +1,281 @@
+// ICC profile reconstruction from libjxl's icc_codec.cc and
+// icc_codec_common.cc. Copyright (c) the JPEG XL Project Authors.
+// See ../LICENSE.
+use img.common.{Error, be16, be32, push_be32}
+use img.jxl.bits.{Reader, uint64}
+use img.jxl.entropy
+
+const LIMIT: usize = 268435456
+
+fn byte_kind(v: u32, previous: bool) -> usize {
+    if (v >= 65 && v <= 90) || (v >= 97 && v <= 122) { return 0 }
+    if (v >= 48 && v <= 57) || v == 44 || v == 46 { return 1 }
+    if previous {
+        if v < 16 { return 2 }
+        if v > 240 { return 3 }
+        return 4
+    }
+    if v == 0 { return 2 }
+    if v == 1 { return 3 }
+    if v < 16 { return 4 }
+    if v == 255 { return 6 }
+    if v > 240 { return 5 }
+    7
+}
+
+// ICC uses base-128 byte varints, distinct from JPEG XL's bit-packed U64.
+// Only bit 63 can be set by the final byte of a ten-byte varint.
+fn varint(bytes: &[u8], pos: &mut usize) -> Result<u64, Error> {
+    var v: u64 = 0
+    for i in 0..10 {
+        if pos >= bytes.len() { return Err(Error.Corrupt) }
+        let b = bytes[pos]
+        pos += 1
+        if i == 9 && b > 1 { return Err(Error.Corrupt) }
+        v |= ((b & 127) as u64) << (7 * i as u32)
+        if b < 128 { return Ok(v) }
+    }
+    Err(Error.Corrupt)
+}
+
+const HEADER: [u8; 128] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 109, 110, 116, 114,
+    82, 71, 66, 32, 88, 89, 90, 32, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 97, 99, 115, 112, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 246, 214, 0, 1, 0, 0, 0, 0, 211, 45,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+
+// The profile header predictor depends only on previously decoded
+// bytes. The writer subtracts the same prediction the reader adds.
+fn predict_header(i: usize, size: usize, original: &[u8], prediction: &mut [u8; 128]) -> u8 {
+    if i < 4 { return (size >> (24 - 8 * i as u32)) as u8 }
+    if i == 8 {
+        for j in 0..4 { prediction[j + 80] = original[j + 4] }
+    } else if i == 41 {
+        if original[40] == 65 { prediction[41] = 80; prediction[42] = 80; prediction[43] = 76 }     // APPL
+        if original[40] == 77 { prediction[41] = 83; prediction[42] = 70; prediction[43] = 84 }     // MSFT
+    } else if i == 42 && original[40] == 83 {
+        if original[41] == 71 { prediction[42] = 73; prediction[43] = 32 }     // SGI
+        if original[41] == 85 { prediction[42] = 78; prediction[43] = 87 }     // SUNW
+    }
+    prediction[i]
+}
+
+pub fn header_residuals(original: &[u8], out: &mut [u8; 128]) {
+    var prediction = HEADER
+    for i in 0..original.len().min(128) {
+        out[i] = original[i] -% predict_header(i, original.len(), original, &mut prediction)
+    }
+}
+
+fn header(data: &[u8], size: usize, out: &mut [u8; >..]) -> Result<(), Error> {
+    let n = size.min(128)
+    if n > data.len() { return Err(Error.Corrupt) }
+    var prediction = HEADER
+    for i in 0..n {
+        let v = predict_header(i, size, out, &mut prediction)
+        out.push(data[i] +% v)
+    }
+    Ok(())
+}
+
+fn tag_name(i: usize) -> u32 {
+    be32("cprtwtptbkptrXYZgXYZbXYZkXYZrTRCgTRCbTRCkTRCchaddescchrmdmnddmddlumi", 4 * i)
+}
+
+// White and black points, the four colorants and luminance default
+// to one 20-byte XYZ tag even for a literal tag name.
+fn xyz_tag(name: u32) -> bool {
+    for i in 1..7 {
+        if name == tag_name(i) { return true }
+    }
+    name == tag_name(16)
+}
+
+fn tag_record(out: &mut [u8; >..], name: u32, offset: u64, size: u64) {
+    push_be32(out, name)
+    push_be32(out, offset as u32)
+    push_be32(out, size as u32)
+}
+
+// Commands and literal bytes occupy two disjoint streams. TRC expands
+// to three records sharing one curve, XYZ to three consecutive values.
+fn tags(cmd: &[u8], c: &mut usize, data: &[u8], pos: &mut usize, size: usize, out: &mut [u8; >..]) -> Result<(), Error> {
+    let count = varint(cmd, c)?
+    if count == 0 { return Ok(()) }
+    if count - 1 > 0xffffffff || size - out.len() < 4 { return Err(Error.Corrupt) }
+    push_be32(out, (count - 1) as u32)
+    var offset = 128 + (count - 1) * 12
+    var length: u64 = 0
+    while c < cmd.len() {
+        let v = cmd[c]
+        c += 1
+        let code = v & 63
+        if code == 0 { break }
+        var name: u32 = 0
+        if code == 1 {
+            if data.len() - pos < 4 { return Err(Error.Corrupt) }
+            name = be32(data, pos)
+            pos += 4
+        } else if code == 2 {
+            name = tag_name(7)
+        } else if code == 3 {
+            name = tag_name(3)
+        } else if code < 21 {
+            name = tag_name((code - 4) as usize)
+        } else { return Err(Error.Corrupt) }
+        if (v & 64) != 0 { offset = varint(cmd, c)? } else { offset += length }
+        if (v & 128) != 0 {
+            length = varint(cmd, c)?
+        } else if xyz_tag(name) {
+            length = 20
+        }
+        if offset > 0xffffffff || length > 0xffffffff || size - out.len() < 12 { return Err(Error.Corrupt) }
+        tag_record(out, name, offset, length)
+        if code == 2 || code == 3 {
+            if size - out.len() < 24 { return Err(Error.Corrupt) }
+            let index: usize = if code == 2 { 7 } else { 3 }
+            let step: u64 = if code == 2 { 0 } else { length }
+            if offset + 2 * step > 0xffffffff { return Err(Error.Corrupt) }
+            tag_record(out, tag_name(index + 1), offset + step, length)
+            tag_record(out, tag_name(index + 2), offset + 2 * step, length)
+        }
+    }
+    Ok(())
+}
+
+fn value(bytes: &[u8], p: usize, width: usize) -> u32 {
+    if width == 1 { return bytes[p] as u32 }
+    if width == 2 { return be16(bytes, p) as u32 }
+    be32(bytes, p)
+}
+
+fn predict(bytes: &[u8], stride: usize, width: usize, order: u8) -> u32 {
+    let p = bytes.len()
+    let a = value(bytes, p - stride, width)
+    if order == 0 { return a }
+    let b = value(bytes, p - 2 * stride, width)
+    if order == 1 { return 2 *% a -% b }
+    let c = value(bytes, p - 3 * stride, width)
+    3 *% (a -% b) +% c
+}
+
+// Interleave shuffled bytes directly into the destination, allowing a
+// partial last word. Predict multibyte values in big-endian order, then
+// add each byte of the residual independently, without carrying.
+fn interleave(src: &[u8], width: usize, stride: usize, order: u8, out: &mut [u8; >..]) {
+    let height = (src.len() + width - 1) / width
+    var column: usize = 0
+    var j: usize = 0
+    var word: u32 = 0
+    for i in 0..src.len() {
+        if stride != 0 && i % width == 0 { word = predict(out, stride, width, order) }
+        let shift = 8 * (width - 1 - i % width) as u32
+        out.push(src[j] +% (word >> shift) as u8)
+        j += height
+        if j >= src.len() { column += 1; j = column }
+    }
+}
+
+fn reconstruct(cmd: &[u8], data: &[u8], size: usize, out: &mut [u8; >..]) -> Result<(), Error> {
+    header(data, size, out)?
+    if size <= 128 {
+        if cmd.len() != 0 || data.len() != size { return Err(Error.Corrupt) }
+        return Ok(())
+    }
+    var pos: usize = 128
+    var c: usize = 0
+    tags(cmd, &mut c, data, &mut pos, size, out)?
+    while c < cmd.len() {
+        let v = cmd[c]
+        c += 1
+        if v >= 1 && v <= 4 {
+            var width: usize = 1
+            var stride: usize = 0
+            var order: u8 = 0
+            if v == 2 { width = 2 }
+            if v == 3 { width = 4 }
+            if v == 4 {
+                if c >= cmd.len() { return Err(Error.Corrupt) }
+                let flags = cmd[c]
+                c += 1
+                width = (flags & 3) as usize + 1
+                order = (flags >> 2) & 3
+                if width == 3 || order == 3 { return Err(Error.Corrupt) }
+                var step = width as u64
+                if (flags & 16) != 0 { step = varint(cmd, &mut c)? }
+                if step < width as u64 || step > ((out.len() - 1) / 4) as u64 { return Err(Error.Corrupt) }
+                stride = step as usize
+            }
+            let n = varint(cmd, &mut c)?
+            if n > (data.len() - pos) as u64 || n > (size - out.len()) as u64 { return Err(Error.Corrupt) }
+            let end = pos + n as usize
+            if v == 1 { out.extend(&data[pos..end]) } else { interleave(&data[pos..end], width, stride, order, out) }
+            pos = end
+        } else if v == 10 || (v >= 16 && v < 24) {
+            if size - out.len() < 8 { return Err(Error.Corrupt) }
+            let i: usize = if v == 10 { 0 } else { (v - 16) as usize }
+            push_be32(out, be32("XYZ desctextmlucparacurvsf32gbd ", 4 * i))
+            push_be32(out, 0)
+            if v == 10 {
+                if size - out.len() < 12 || data.len() - pos < 12 { return Err(Error.Corrupt) }
+                out.extend(&data[pos..pos + 12])
+                pos += 12
+            }
+        } else { return Err(Error.Corrupt) }
+    }
+    if pos != data.len() || size != out.len() { return Err(Error.Corrupt) }
+    Ok(())
+}
+
+// The caller supplies an empty scratch buffer. Validate the preamble
+// before expanding a large stream and cap entropy expansion as in ICCReader.
+pub fn decode(r: &mut Reader, out: &mut [u8; >..]) -> Result<(), Error> {
+    if out.len() != 0 { return Err(Error.BadHeader) }
+    let start = r.pos
+    let n = uint64(r)
+    if r.failed { return Err(Error.Truncated) }
+    if n > LIMIT as u64 { return Err(Error.Limit) }
+    if n < 2 { return Err(Error.Corrupt) }
+    let count = n as usize
+    var e = entropy.empty()
+    entropy.histograms(r, &mut e, 41)?
+    entropy.start(r, &mut e, 0)?
+    var bytes: [u8; >..] = []
+    var a: u32 = 0
+    var b: u32 = 0
+    for _ in 0..count.min(20) {
+        let v = entropy.read(r, &mut e, 0)?
+        if v > 255 { return Err(Error.Corrupt) }
+        bytes.push(v as u8)
+        b = a
+        a = v
+    }
+    var pos: usize = 0
+    let size = varint(&bytes, &mut pos)?
+    let commands = varint(&bytes, &mut pos)?
+    if size > LIMIT as u64 { return Err(Error.Limit) }
+    if commands > (count - pos) as u64 || n > size + 65536 { return Err(Error.Corrupt) }
+    let split = pos + commands as usize
+    // The largest expansion per command is three 12-byte tag records.
+    if size > 36 * commands + (count - split) as u64 { return Err(Error.Corrupt) }
+    for i in bytes.len()..count {
+        if (i & 65535) == 0 {
+            if i / 32 > r.pos - start { return Err(Error.Corrupt) }
+            if !bytes.try_reserve((count - i).min(65536)) { return Err(Error.Limit) }
+        }
+        let ctx: usize = if i <= 128 { 0 } else { 1 + byte_kind(a, false) + 8 * byte_kind(b, true) }
+        let v = entropy.read(r, &mut e, ctx)?
+        if v > 255 { return Err(Error.Corrupt) }
+        bytes.push(v as u8)
+        b = a
+        a = v
+    }
+    entropy.finish(r, &e)?
+    if !out.try_reserve(size as usize) { return Err(Error.Limit) }
+    reconstruct(&bytes[pos..split], &bytes[split..count], size as usize, out)
+}

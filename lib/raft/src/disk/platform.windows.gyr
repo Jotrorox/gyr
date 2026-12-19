@@ -1,0 +1,2 @@
+// std.os.file lacks a write-through rename on this host.
+pub const SUPPORTED: bool = false

@@ -1,0 +1,40 @@
+use std.collections.vec
+
+// The snapshot replaces a prefix. Keep a suffix only if its predecessor
+// agrees with the snapshot's last included index and term.
+fn install(n: &mut Node, index: u64, term: u64, c: Config, data: &[u8]) -> Result<(), Error> {
+    if data.len() > n.image.len() && !n.image.try_reserve(data.len() - n.image.len()) {
+        return Err(Error.NoSpace)
+    }
+    if index <= last_index(n) && term_at(n, index) == term {
+        let drop = (index - n.base) as usize
+        let offset = data_end(n, drop)
+        for i in drop..n.log.len() {
+            var r = n.log[i]
+            r.end -= offset
+            n.log[i - drop] = r
+        }
+        for i in offset..n.data.len() { n.data[i - offset] = n.data[i] }
+        vec.truncate(&mut n.log, n.log.len() - drop)
+        vec.truncate(&mut n.data, n.data.len() - offset)
+    } else {
+        n.log.clear()
+        n.data.clear()
+    }
+    n.image.clear()
+    n.image.extend(data)
+    n.base = index
+    n.base_term = term
+    n.base_config = c
+    refresh(n)
+    commit_to(n, index)
+    n.dirty = true
+    Ok(())
+}
+
+// The caller supplies the state machine image after applying index.
+pub fn compact(n: &mut Node, index: u64, data: &[u8]) -> Result<(), Error> {
+    if index <= n.base || index > n.commit { return Err(Error.InvalidIndex) }
+    let (c, _) = config_at(n, index)
+    install(n, index, term_at(n, index), c, data)
+}

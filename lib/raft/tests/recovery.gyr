@@ -1,0 +1,169 @@
+use raft
+use std.bytes
+use std.math.crc32c
+use std.str
+
+fn vote(id: usize, term: u64) -> raft.Request {
+    raft.Request {
+        kind: raft.Kind.Vote, sender: id, target: 1, term: term, index: 0,
+        log_term: 0, commit: 0, entry_term: 0, voters: 0, outgoing: 0, data: "",
+    }
+}
+
+#[test]
+fn restart_preserves_vote() {
+    var original = raft.new()
+    raft.init(&mut original, 1, 3, 0).unwrap()
+    let a = vote(2, 7)
+    assert(raft.receive(&mut original, &a).unwrap().success)
+    var buf: [u8; >..<] = []
+    raft.save(&original, &mut buf).unwrap()
+    var n = raft.new()
+    assert(raft.restore(&mut n, 2, 3, 0, &buf) == Err(raft.Error.InvalidConfig))
+    assert(raft.restore(&mut n, 1, 5, 0, &buf) == Err(raft.Error.InvalidConfig))
+    raft.restore(&mut n, 1, 3, 0, &buf).unwrap()
+    assert(raft.receive(&mut n, &a).unwrap().success)
+    let b = vote(3, 7)
+    assert(!raft.receive(&mut n, &b).unwrap().success)
+    assert(!raft.dirty(&n))
+    let c = vote(3, 8)
+    assert(raft.receive(&mut n, &c).unwrap().success)
+    assert(raft.dirty(&n))
+    let stale = raft.receive(&mut n, &a).unwrap()
+    assert(!stale.success && stale.term == 8)
+}
+
+#[test]
+fn reject_torn_or_corrupt_state() {
+    var a = raft.new()
+    raft.init(&mut a, 1, 1, 9).unwrap()
+    raft.campaign(&mut a).unwrap()
+    _ = raft.propose(&mut a, "hello").unwrap()
+    var buf: [u8; >..<] = []
+    raft.save(&a, &mut buf).unwrap()
+    var b = raft.new()
+    for cut in 0..buf.len() {
+        assert(raft.restore(&mut b, 1, 1, 0, &buf[0..cut]) == Err(raft.Error.Corrupt))
+        buf[cut] ^= 1
+        assert(raft.restore(&mut b, 1, 1, 0, &buf) == Err(raft.Error.Corrupt))
+        buf[cut] ^= 1
+    }
+    // Even an image with a matching checksum must have valid log
+    // bounds, terms, record lengths and flags.
+    let offsets: [usize; 9] = [6, 16, 24, 32, 40, 48, 56, 64, 72]
+    for i in offsets {
+        buf[i] ^= 255
+        let end = buf.len() - 4
+        let crc = crc32c.of(&buf[0..end])
+        bytes.set_u32le(&mut buf, end, crc)
+        assert(raft.restore(&mut b, 1, 1, 0, &buf) == Err(raft.Error.Corrupt))
+        buf[i] ^= 255
+    }
+    raft.save(&a, &mut buf).unwrap()
+    raft.restore(&mut b, 1, 1, 0, &buf).unwrap()
+    assert(raft.entry(&b, 1).unwrap().noop)
+    assert(str.eq(raft.entry(&b, 2).unwrap().data, "hello"))
+}
+
+#[test]
+fn invalid_inputs_and_term_exhaustion() {
+    var n = raft.new()
+    assert(raft.tick(&mut n) == Err(raft.Error.InvalidConfig))
+    assert(raft.init(&mut n, 0, 3, 0) == Err(raft.Error.InvalidConfig))
+    assert(raft.init(&mut n, 4, 3, 0) == Err(raft.Error.InvalidConfig))
+    assert(raft.init(&mut n, 1, raft.MEMBERS_MAX + 1, 0) == Err(raft.Error.InvalidConfig))
+    raft.init(&mut n, 1, 3, 0).unwrap()
+    assert(raft.init(&mut n, 2, 3, 0) == Err(raft.Error.InvalidConfig))
+    var r = vote(1, 42)
+    assert(raft.receive(&mut n, &r).is_err())
+    r.sender = 4
+    assert(raft.receive(&mut n, &r).is_err())
+    r.sender = 2
+    r.target = 3
+    assert(raft.receive(&mut n, &r).is_err())
+    r.target = 1
+    r.kind = raft.Kind.Command
+    assert(raft.receive(&mut n, &r).is_err())
+    assert(raft.term(&n) == 0 && !raft.dirty(&n))
+    let max = vote(2, 0xFFFFFFFFFFFFFFFF)
+    assert(raft.receive(&mut n, &max).unwrap().success)
+    for _ in 0..25 { _ = raft.tick(&mut n) }
+    assert(raft.campaign(&mut n) == Err(raft.Error.Exhausted))
+}
+
+fn command(index: u64, data: &[u8]) -> raft.Request {
+    raft.Request {
+        kind: raft.Kind.Command, sender: 2, target: 1, term: 1, index: index,
+        log_term: if index == 0 { 0 } else { 1 }, commit: 0, entry_term: 1, voters: 0, outgoing: 0, data: data,
+    }
+}
+
+#[test]
+fn only_commit_proven_prefix() {
+    var n = raft.new()
+    raft.init(&mut n, 1, 3, 0).unwrap()
+    var a = command(0, "a")
+    let b = command(1, "b")
+    assert(raft.receive(&mut n, &a).unwrap().success)
+    assert(raft.receive(&mut n, &b).unwrap().success)
+    a.commit = 2
+    let duplicate = raft.receive(&mut n, &a).unwrap()
+    assert(duplicate.success && duplicate.index == 1)
+    assert(raft.committed(&n) == 1 && raft.last_index(&n) == 2)
+    a.term = 2
+    a.entry_term = 2
+    assert(!raft.receive(&mut n, &a).unwrap().success)
+    assert(raft.term(&n) == 2 && raft.last_index(&n) == 2)
+    assert(raft.entry(&n, 1).unwrap().term == 1)
+    assert(raft.next_committed(&n, 1).is_none())
+}
+
+#[test]
+fn vote_compares_term_before_length() {
+    var n = raft.new()
+    raft.init(&mut n, 1, 3, 0).unwrap()
+    var a = command(0, "a")
+    a.term = 2
+    a.entry_term = 2
+    assert(raft.receive(&mut n, &a).unwrap().success)
+    var b = command(1, "b")
+    b.term = 2
+    b.log_term = 2
+    b.entry_term = 2
+    assert(raft.receive(&mut n, &b).unwrap().success)
+    var r = vote(3, 4)
+    r.index = 100
+    r.log_term = 1
+    assert(!raft.receive(&mut n, &r).unwrap().success)
+    r.index = 1
+    r.log_term = 2
+    assert(!raft.receive(&mut n, &r).unwrap().success)
+    r.log_term = 3
+    assert(raft.receive(&mut n, &r).unwrap().success)
+}
+
+#[test]
+fn snapshot_matches_or_discards_suffix() {
+    for term in 1..3 {
+        var n = raft.new()
+        raft.init(&mut n, 1, 3, 0).unwrap()
+        let a = command(0, "a")
+        let b = command(1, "b")
+        assert(raft.receive(&mut n, &a).unwrap().success)
+        assert(raft.receive(&mut n, &b).unwrap().success)
+        let r = raft.Request {
+            kind: raft.Kind.Snapshot, sender: 3, target: 1, term: 2, index: 1,
+            log_term: term as u64, commit: 2, entry_term: 0, voters: 7, outgoing: 0, data: "snapshot",
+        }
+        assert(raft.receive(&mut n, &r).unwrap().success)
+        assert(raft.committed(&n) == 1)
+        if term == 1 {
+            assert(str.eq(raft.entry(&n, 2).unwrap().data, "b"))
+        } else {
+            assert(raft.last_index(&n) == 1)
+        }
+        raft.persisted(&mut n)
+        assert(raft.receive(&mut n, &r).unwrap().success)
+        assert(!raft.dirty(&n))
+    }
+}

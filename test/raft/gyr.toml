@@ -1,0 +1,11 @@
+[project]
+name = "raft_integration"
+
+[target]
+host = "native"
+
+[std]
+features = { net = ["tls"] }
+
+[deps]
+raft = { path = "../../lib/raft" }

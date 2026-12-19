@@ -199,10 +199,11 @@ Projects name packages in `[deps]` with `search = { lib = "search" }` or a path 
 | Package | Use | Requirements |
 |---|---|---|
 | [`lib/search`](../lib/search/README.md) | Index UTF-8 documents with Unicode case folding. Find exact or approximate substrings and highlight matches in the original text. | Gyr data stacks |
+| [`lib/raft`](../lib/raft/README.md) | Replicate a log, change voters by joint consensus and recover from snapshots. | Gyr data stacks. Optional durable store and authenticated UDP adapter for Linux and macOS. Enable `features = { net = ["tls"] }` for UDP. |
 | [`lib/quic`](../lib/quic/README.md) | Exchange updates on independent streams, detect stalled replies and reconnect with an application checkpoint. | Linux or macOS with QUIC-enabled OpenSSL 3.5 or later |
 | [`lib/postgres`](../lib/postgres/README.md) | Reuse connections, bind parameters, stream rows and cancel running queries. | Enable `features = { net = ["tls"] }` under `[std]` for SCRAM-SHA-256 and TLS |
 
-Run `./test/run.sh search quic postgres` for the package tests. The QUIC test uses an ephemeral UDP port and a temporary certificate. The PostgreSQL test creates a disposable cluster if server tools are available. Set `PG_BINDIR` to the directory containing `initdb`, `postgres` and `pg_ctl` if they are outside `PATH`. No existing database is used.
+Run `./test/run.sh search raft quic postgres` for the package tests. The QUIC test uses an ephemeral UDP port and a temporary certificate. The PostgreSQL test creates a disposable cluster if server tools are available. Set `PG_BINDIR` to the directory containing `initdb`, `postgres` and `pg_ctl` if they are outside `PATH`. No existing database is used.
 
 Set `QUIC_GENERATIONS=10000` and `GYR_POSTGRES_REUSE=10000` for longer reconnect and session reuse runs. The [search benchmark](../bench/search/README.md) measures peak memory and query latency on a million synthetic shipment records and on repository text. Queries too short to retain a trigram at the chosen edit distance scan the live documents.
 

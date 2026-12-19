@@ -1,0 +1,240 @@
+// One exclusive store per server. The caller supplies an existing,
+// durably created private directory and keeps its path stable. The
+// permanent lock inode doubles as a marker against accidental rebootstrap.
+use raft
+use std.bytes
+use std.math.crc32c
+use std.os.file
+use std.os.path
+use std.os.sys
+use std.str
+use hal.host
+
+pub enum Error {
+    Io(i32),
+    Busy,
+    Unsupported,
+    InvalidConfig,
+    InvalidState,
+    Exists,
+    Missing,
+    Corrupt,
+    Consensus(raft.Error),
+}
+
+enum Phase { Open, Ready, Failed }
+
+pub affine struct Store {
+    lock: file.File,
+    root: [u8; sys.PATH_MAX],
+    len: usize,
+    cluster: u64,
+    id: usize,
+    members: usize,
+    phase: Phase,
+    handle: u64,
+}
+
+pub fn cluster(s: &Store) -> u64 { s.cluster }
+pub fn id(s: &Store) -> usize { s.id }
+pub fn members(s: &Store) -> usize { s.members }
+pub fn ready(s: &Store) -> bool { s.phase == Phase.Ready }
+
+fn io<T>(r: Result<T, host.Errno>) -> Result<T, Error> {
+    match r {
+        Ok(v) => Ok(v),
+        Err(e) => Err(Error.Io(e.code)),
+    }
+}
+
+fn check(r: Result<(), host.Errno>) -> Result<(), Error> {
+    match r {
+        Ok(_) => Ok(()),
+        Err(e) => Err(Error.Io(e.code)),
+    }
+}
+
+fn regular(name: &[u8]) -> Result<bool, Error> {
+    match file.lstat(name) {
+        Ok(m) => if m.kind == file.Kind.File { Ok(true) } else { Err(Error.Corrupt) },
+        Err(e) => if e.code == sys.ENOENT { Ok(false) } else { Err(Error.Io(e.code)) },
+    }
+}
+
+pub fn open(dir: &[u8], cluster: u64, id: usize, members: usize) -> Result<Store, Error> {
+    if !SUPPORTED { return Err(Error.Unsupported) }
+    if cluster == 0 || id == 0 || id > members || members > raft.MEMBERS_MAX { return Err(Error.InvalidConfig) }
+    var name: [u8; >..] = []
+    let len = io(path.canonicalize(&mut name, dir))?
+    // Reserve room for the name and write_atomic_mode's random suffix.
+    if len == 0 || len > sys.PATH_MAX - 40 || !file.is_dir(&name) { return Err(Error.InvalidConfig) }
+    var root: [u8; sys.PATH_MAX] = [0; sys.PATH_MAX]
+    for i, b in name { root[i] = b }
+    name.extend("/raft.lock")
+    _ = regular(&name)?
+    let lock = match file.open_with(&name, sys.O_RDWR | sys.O_CREAT, 0x180) {
+        Ok(f) => f,
+        Err(e) => return Err(Error.Io(e.code)),
+    }
+    match file.try_lock(&lock) {
+        Ok(true) => Ok(Store {
+            lock: lock, root: root, len: len, cluster: cluster, id: id, members: members, phase: Phase.Open, handle: 0,
+        }),
+        Ok(false) => {
+            _ = file.close(lock)
+            Err(Error.Busy)
+        }
+        Err(e) => {
+            _ = file.close(lock)
+            Err(Error.Io(e.code))
+        }
+    }
+}
+
+pub fn close(s: Store) -> Result<(), Error> {
+    let Store { lock, root: _, len: _, cluster: _, id: _, members: _, phase: _, handle: _ } = s
+    check(file.close(lock))
+}
+
+fn sync_dir(s: &Store) -> Result<(), Error> {
+    let d = match file.open_with(&s.root[0..s.len], sys.O_RDONLY | sys.O_DIRECTORY, 0) {
+        Ok(f) => f,
+        Err(e) => return Err(Error.Io(e.code)),
+    }
+    let r = file.sync(&d)
+    let c = file.close(d)
+    check(r)?
+    check(c)
+}
+
+fn state_path(s: &Store, name: &mut [u8; >..]) {
+    name.extend(&s.root[0..s.len])
+    name.extend("/raft.state")
+}
+
+// Bind the checkpoint to a cluster in addition to the member ID and
+// pool size checked by restore. The same identity lives in raft.lock.
+const ID_SIZE: usize = 14
+fn identity(s: &Store) -> [u8; ID_SIZE] {
+    var tag: [u8; ID_SIZE] = [0; ID_SIZE]
+    bytes.set_u32le(&mut tag, 0, 0x31445247) // GRD1
+    bytes.set_u64le(&mut tag, 4, s.cluster)
+    tag[12] = s.id as u8
+    tag[13] = s.members as u8
+    tag
+}
+
+fn publish(s: &Store, n: &raft.Node) -> Result<(), Error> {
+    var buf: [u8; >..<] = []
+    if let Err(e) = raft.save(n, &mut buf) { return Err(Error.Consensus(e)) }
+    if !buf.try_reserve(ID_SIZE + 4) { return Err(Error.Consensus(raft.Error.NoSpace)) }
+    let tag = identity(s)
+    buf.extend(&tag)
+    var crc: [u8; 4] = [0; 4]
+    bytes.set_u32le(&mut crc, 0, crc32c.of(&buf))
+    buf.extend(&crc)
+    var name: [u8; >..] = []
+    state_path(s, &mut name)
+    check(file.write_atomic_mode(&name, &buf, 0x180))?
+    sync_dir(s)
+}
+
+// Once a write or sync fails the durable state may be uncertain. Keep
+// dirty set and refuse further work until the store is closed and recovered.
+pub fn flush(s: &mut Store, n: &mut raft.Node) -> Result<(), Error> {
+    if !ready(s) { return Err(Error.InvalidState) }
+    if !paired(s, n) { return Err(Error.InvalidConfig) }
+    if !raft.dirty(n) { return Ok(()) }
+    s.phase = Phase.Failed
+    publish(s, n)?
+    raft.synced(n, s.handle)
+    s.phase = Phase.Ready
+    Ok(())
+}
+
+fn read_state(f: &mut file.File, buf: &mut [u8; >..]) -> Result<(), Error> {
+    let size = io(file.size(f))?
+    if size < (ID_SIZE + 4) as u64 { return Err(Error.Corrupt) }
+    if !buf.try_reserve(size as usize) { return Err(Error.Consensus(raft.Error.NoSpace)) }
+    var chunk: [u8; 4096] = [0; 4096]
+    while buf.len() < size as usize {
+        let n = (size as usize - buf.len()).min(chunk.len())
+        if io(file.read_all(f, &mut chunk[0..n]))? != n { return Err(Error.Corrupt) }
+        buf.extend(&chunk[0..n])
+    }
+    Ok(())
+}
+
+fn recover(s: &mut Store, n: &mut raft.Node, seed: u64) -> Result<(), Error> {
+    var name: [u8; >..] = []
+    state_path(s, &mut name)
+    if !regular(&name)? { return Err(Error.Missing) }
+    if io(file.size(&s.lock))? != ID_SIZE as u64 { return Err(Error.Corrupt) }
+    var marker: [u8; ID_SIZE] = [0; ID_SIZE]
+    if io(file.read_all(&mut s.lock, &mut marker))? != ID_SIZE { return Err(Error.Corrupt) }
+    let tag = identity(s)
+    if !str.eq(&marker, &tag) { return Err(Error.InvalidConfig) }
+    var f = match file.open(&name) {
+        Ok(v) => v,
+        Err(e) => return Err(Error.Io(e.code)),
+    }
+    var buf: [u8; >..] = []
+    let r = read_state(&mut f, &mut buf)
+    let c = file.close(f)
+    r?
+    check(c)?
+    let end = buf.len() - 4
+    if bytes.get_u32le(&buf, end) != crc32c.of(&buf[0..end]) { return Err(Error.Corrupt) }
+    if !str.eq(&buf[end - ID_SIZE..end], &tag) { return Err(Error.InvalidConfig) }
+    // A previous process may have died between rename and directory sync.
+    sync_dir(s)?
+    if let Err(e) = raft.restore(n, s.id, s.members, seed, &buf[0..end - ID_SIZE]) { return Err(Error.Consensus(e)) }
+    Ok(())
+}
+
+fn create(s: &mut Store, n: &mut raft.Node, seed: u64, voters: Option<u32>) -> Result<(), Error> {
+    var name: [u8; >..] = []
+    state_path(s, &mut name)
+    if regular(&name)? || io(file.size(&s.lock))? != 0 { return Err(Error.Exists) }
+    let r = match voters {
+        Some(mask) => raft.init_group(n, s.id, s.members, seed, mask),
+        None => raft.init(n, s.id, s.members, seed),
+    }
+    if let Err(e) = r { return Err(Error.Consensus(e)) }
+    let tag = identity(s)
+    check(file.write(&mut s.lock, &tag))?
+    check(file.sync(&s.lock))?
+    sync_dir(s)?
+    publish(s, n)?
+    raft.persisted(n)
+    Ok(())
+}
+
+pub fn paired(s: &Store, n: &raft.Node) -> bool {
+    ready(s) && raft.attached(n, s.handle)
+}
+
+fn pair(s: &mut Store, n: &mut raft.Node) -> Result<(), Error> {
+    var nonce: [u8; 8] = [0; 8]
+    sys.random(&mut nonce)
+    s.handle = bytes.get_u64le(&nonce, 0)
+    if !raft.attach(n, s.handle) { return Err(Error.InvalidState) }
+    s.phase = Phase.Ready
+    Ok(())
+}
+
+// Bootstrap requires a virgin directory. Recovery requires both files.
+// A failed start must be followed by close, never a fallback to bootstrap.
+pub fn start(s: &mut Store, n: &mut raft.Node, seed: u64, bootstrap: bool) -> Result<(), Error> {
+    if s.phase != Phase.Open { return Err(Error.InvalidState) }
+    s.phase = Phase.Failed
+    if bootstrap { create(s, n, seed, None)? } else { recover(s, n, seed)? }
+    pair(s, n)
+}
+
+pub fn start_group(s: &mut Store, n: &mut raft.Node, seed: u64, voters: u32) -> Result<(), Error> {
+    if s.phase != Phase.Open { return Err(Error.InvalidState) }
+    s.phase = Phase.Failed
+    create(s, n, seed, Some(voters))?
+    pair(s, n)
+}

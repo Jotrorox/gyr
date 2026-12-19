@@ -1,0 +1,130 @@
+// Bit zero names server 1. Slots outside the active voter sets are
+// learners. They receive the log but cannot campaign or form a quorum.
+pub struct Config {
+    pub voters: u32,
+    pub outgoing: u32,
+}
+
+const NONE: Config = Config { voters: 0, outgoing: 0 }
+
+pub fn member(id: usize) -> u32 {
+    if id == 0 || id > MEMBERS_MAX { return 0 }
+    (1 as u32) << (id - 1)
+}
+
+fn valid_config(c: Config, slots: usize) -> bool {
+    if slots == 0 || slots > MEMBERS_MAX { return false }
+    c.voters != 0 && c.voters != c.outgoing && (c.voters | c.outgoing) >> slots == 0
+}
+
+fn follows(old: Config, next: Config) -> bool {
+    if old.outgoing == 0 { return next.outgoing == old.voters }
+    next.outgoing == 0 && next.voters == old.voters
+}
+
+pub fn config(n: &Node) -> Config { n.active }
+pub fn is_voter(n: &Node, id: usize) -> bool { (n.active.voters | n.active.outgoing) & member(id) != 0 }
+
+pub fn matched(n: &Node, id: usize) -> u64 {
+    if n.role != Role.Leader || id == 0 || id > n.members { return 0 }
+    if id == n.id { return last_index(n) }
+    n.peers[id].matched
+}
+
+// Membership takes effect as soon as the log contains it. Reconstruct
+// from the retained prefix after a conflict, snapshot or restart.
+fn config_at(n: &Node, index: u64) -> (Config, u64) {
+    var i = index
+    while i > n.base {
+        let c = n.log[(i - n.base - 1) as usize].config
+        if c.voters != 0 { return (c, i) }
+        i -= 1
+    }
+    (n.base_config, n.base)
+}
+
+fn refresh(n: &mut Node) {
+    let (c, index) = config_at(n, last_index(n))
+    n.active = c
+    n.config_index = index
+}
+
+fn won(n: &Node, mask: u32) -> bool {
+    var votes: usize = 0
+    var count: usize = 0
+    for id in 1..n.members + 1 {
+        if mask & member(id) == 0 { continue }
+        count += 1
+        if id == n.id || n.peers[id].voted { votes += 1 }
+    }
+    votes > count / 2
+}
+
+// Bound work by the voter count even after a long partition.
+fn quorum_index(n: &Node, mask: u32) -> u64 {
+    var matches: [u64; MEMBERS_MAX] = [0; MEMBERS_MAX]
+    var count: usize = 0
+    for id in 1..n.members + 1 {
+        if mask & member(id) == 0 { continue }
+        let v = matched(n, id)
+        var j = count
+        while j > 0 && matches[j - 1] < v {
+            matches[j] = matches[j - 1]
+            j -= 1
+        }
+        matches[j] = v
+        count += 1
+    }
+    matches[count / 2]
+}
+
+// Both sides must agree on the joint entry. A new leader's no-op
+// completes any inherited joint change under the same quorum rule.
+fn advance(n: &mut Node) -> Result<(), Error> {
+    loop {
+        var index = quorum_index(n, n.active.voters)
+        if n.active.outgoing != 0 { index = index.min(quorum_index(n, n.active.outgoing)) }
+        if index <= n.commit || term_at(n, index) != n.term { return Ok(()) }
+        commit_to(n, index)
+        broadcast(n)
+        if index < n.config_index { return Ok(()) }
+        if n.active.outgoing == 0 {
+            if !is_voter(n, n.id) { follow(n, n.term) }
+            return Ok(())
+        }
+        let final = Config { voters: n.active.voters, outgoing: 0 }
+        append_after(n, last_index(n), n.term, false, final, "")?
+        // The new set may already have a majority of one.
+    }
+}
+
+pub fn changing(n: &Node) -> bool { n.active.outgoing != 0 || n.config_index > n.commit }
+
+// Return the joint entry's index. Wait for the final stable config
+// update before reporting the change as complete.
+pub fn reconfigure(n: &mut Node, voters: u32) -> Result<u64, Error> {
+    if n.role != Role.Leader { return Err(Error.NotLeader) }
+    if changing(n) || n.commit == 0 || term_at(n, n.commit) != n.term { return Err(Error.Busy) }
+    let joint = Config { voters: voters, outgoing: n.active.voters }
+    if !valid_config(joint, n.members) { return Err(Error.InvalidConfig) }
+    let prev = last_index(n)
+    if prev >= MAX_INDEX - 1 { return Err(Error.Exhausted) }
+    if !n.log.try_reserve(2) { return Err(Error.NoSpace) }
+    for id in 1..n.members + 1 {
+        if voters & member(id) != 0 && !is_voter(n, id) && matched(n, id) < prev { return Err(Error.Lagging) }
+    }
+    append_after(n, prev, n.term, false, joint, "")?
+    broadcast(n)
+    advance(n)?
+    Ok(prev + 1)
+}
+
+// A departing leader can crash with the only copy of the final entry.
+// Its shorter-log peers cannot win the joint election. Let it finish
+// the transition using only votes and acks from the new majority.
+fn can_campaign(n: &Node) -> bool {
+    if is_voter(n, n.id) { return true }
+    if n.active.outgoing != 0 || n.config_index <= n.commit { return false }
+    let (joint, _) = config_at(n, n.config_index - 1)
+    joint.outgoing & member(n.id) != 0
+}

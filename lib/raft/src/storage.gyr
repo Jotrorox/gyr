@@ -1,0 +1,124 @@
+use std.bytes
+use std.math.crc32c
+
+// GRS2, id, members, vote, reserved, then six little-endian u64s and two voter masks.
+// The record table holds (term, exclusive byte end, noop flag, voter masks).
+// Snapshot and log bytes follow the table, then a CRC32C of the whole body.
+const MAGIC: u32 = 0x32535247
+const HEADER: usize = 64
+const RECORD: usize = 25
+
+fn store(out: &mut [u8; >..], data: &[u8]) -> Result<(), Error> {
+    if !out.try_reserve(data.len()) { return Err(Error.NoSpace) }
+    out.extend(data)
+    Ok(())
+}
+
+// Replace the scratch buffer. Only call persisted after the resulting
+// bytes have reached stable storage. Discard the buffer on error.
+pub fn save(n: &Node, out: &mut [u8; >..<]) -> Result<(), Error> {
+    if n.id == 0 { return Err(Error.InvalidConfig) }
+    out.clear()
+    var header: [u8; HEADER] = [0; HEADER]
+    bytes.set_u32le(&mut header, 0, MAGIC)
+    header[4] = n.id as u8
+    header[5] = n.members as u8
+    header[6] = n.vote as u8
+    bytes.set_u64le(&mut header, 8, n.term)
+    bytes.set_u64le(&mut header, 16, n.commit)
+    bytes.set_u64le(&mut header, 24, n.base)
+    bytes.set_u64le(&mut header, 32, n.base_term)
+    bytes.set_u64le(&mut header, 40, n.image.len() as u64)
+    bytes.set_u64le(&mut header, 48, n.log.len() as u64)
+    bytes.set_u32le(&mut header, 56, n.base_config.voters)
+    bytes.set_u32le(&mut header, 60, n.base_config.outgoing)
+    store(out, &header)?
+    for r in n.log {
+        var row: [u8; RECORD] = [0; RECORD]
+        bytes.set_u64le(&mut row, 0, r.term)
+        bytes.set_u64le(&mut row, 8, r.end as u64)
+        if r.noop { row[16] = 1 }
+        bytes.set_u32le(&mut row, 17, r.config.voters)
+        bytes.set_u32le(&mut row, 21, r.config.outgoing)
+        store(out, &row)?
+    }
+    store(out, &n.image)?
+    store(out, &n.data)?
+    var tail: [u8; 4] = [0; 4]
+    bytes.set_u32le(&mut tail, 0, crc32c.of(out))
+    store(out, &tail)
+}
+
+fn record(buf: &[u8], i: usize) -> Record {
+    let at = HEADER + i * RECORD
+    Record {
+        term: bytes.get_u64le(buf, at),
+        end: bytes.get_u64le(buf, at + 8) as usize,
+        noop: buf[at + 16] == 1,
+        config: Config { voters: bytes.get_u32le(buf, at + 17), outgoing: bytes.get_u32le(buf, at + 21) },
+    }
+}
+
+// Validate the complete image before initializing the node. Never
+// silently start a fresh log if stable state is damaged or misdirected.
+pub fn restore(n: &mut Node, id: usize, members: usize, seed: u64, buf: &[u8]) -> Result<(), Error> {
+    if n.id != 0 { return Err(Error.InvalidConfig) }
+    if buf.len() < HEADER + 4 { return Err(Error.Corrupt) }
+    let end = buf.len() - 4
+    if bytes.get_u32le(buf, 0) != MAGIC || buf[7] != 0 || bytes.get_u32le(buf, end) != crc32c.of(&buf[0..end]) {
+        return Err(Error.Corrupt)
+    }
+    if id != buf[4] as usize || members != buf[5] as usize { return Err(Error.InvalidConfig) }
+    let vote = buf[6] as usize
+    let term = bytes.get_u64le(buf, 8)
+    let commit = bytes.get_u64le(buf, 16)
+    let base = bytes.get_u64le(buf, 24)
+    let base_term = bytes.get_u64le(buf, 32)
+    let size = bytes.get_u64le(buf, 40)
+    let count = bytes.get_u64le(buf, 48)
+    if vote > members || (vote != 0 && term == 0) || base_term > term || (base == 0) != (base_term == 0) ||
+        (base == 0 && size != 0) || base > MAX_INDEX || count > MAX_INDEX - base || commit < base ||
+        commit > base + count || count > ((end - HEADER) / RECORD) as u64 {
+        return Err(Error.Corrupt)
+    }
+    let image = HEADER + count as usize * RECORD
+    if size > (end - image) as u64 { return Err(Error.Corrupt) }
+    let data = image + size as usize
+    let initial = Config { voters: bytes.get_u32le(buf, 56), outgoing: bytes.get_u32le(buf, 60) }
+    if !valid_config(initial, members) || (base == 0 && initial.outgoing != 0) { return Err(Error.Corrupt) }
+    var prior = initial
+    var prev_term = base_term
+    var prev_end: usize = 0
+    for i in 0..count as usize {
+        let at = HEADER + i * RECORD
+        if bytes.get_u64le(buf, at + 8) > (end - data) as u64 || buf[at + 16] > 1 { return Err(Error.Corrupt) }
+        let r = record(buf, i)
+        if r.term == 0 || r.term < prev_term || r.term > term || r.end < prev_end || (r.noop && r.end != prev_end) {
+            return Err(Error.Corrupt)
+        }
+        if r.config.voters != 0 || r.config.outgoing != 0 {
+            if r.noop || r.end != prev_end || !valid_config(r.config, members) || !follows(prior, r.config) {
+                return Err(Error.Corrupt)
+            }
+            prior = r.config
+        }
+        prev_term = r.term
+        prev_end = r.end
+    }
+    if prev_end != end - data { return Err(Error.Corrupt) }
+    if !n.log.try_reserve(count as usize) || !n.image.try_reserve(size as usize) || !n.data.try_reserve(prev_end) {
+        return Err(Error.NoSpace)
+    }
+    init(n, id, members, seed)?
+    n.term = term
+    n.vote = vote
+    n.commit = commit
+    n.base = base
+    n.base_term = base_term
+    n.base_config = initial
+    n.image.extend(&buf[image..data])
+    n.data.extend(&buf[data..end])
+    for i in 0..count as usize { n.log.push(record(buf, i)) }
+    refresh(n)
+    Ok(())
+}

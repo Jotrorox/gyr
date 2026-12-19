@@ -1,0 +1,189 @@
+use raft
+use raft.disk
+use raft.transport
+use raft.wire
+use std.bytes
+use std.os.clock
+use std.os.dir
+use std.os.file
+use std.os.path
+use std.os.socket
+use std.os.socket.udp
+use std.os.sys
+use std.os.temp
+use std.str
+use std.tls
+
+fn exchange(cluster: u64, wrong_key: bool, wrong_source: bool, fail_write: bool = false) {
+    var p: [u8; >..] = []
+    var q: [u8; >..] = []
+    temp.create_dir("raft-a-", &mut p).unwrap()
+    temp.create_dir("raft-b-", &mut q).unwrap()
+    var sa = disk.open(&p, 41, 1, 2).unwrap()
+    var sb = disk.open(&q, cluster, 2, 2).unwrap()
+    var a = raft.new()
+    var b = raft.new()
+    disk.start(&mut sa, &mut a, 11, true).unwrap()
+    disk.start(&mut sb, &mut b, 22, true).unwrap()
+    var key: [u8; 32] = [0; 32]
+    sys.random(&mut key)
+    var sender = transport.bind(&sa, socket.localhost(0), &key).unwrap()
+    if wrong_key { key[0] ^= 1 }
+    var receiver = transport.bind(&sb, socket.localhost(0), &key).unwrap()
+    assert(transport.pump(&mut sender, &mut sa, &mut a) == Err(transport.Error.Config))
+    let dst = transport.local_addr(&receiver).unwrap()
+    let src = transport.local_addr(&sender).unwrap()
+    transport.set_peer(&mut sender, 2, dst).unwrap()
+    transport.set_peer(&mut receiver, 1, if wrong_source { dst } else { src }).unwrap()
+    raft.campaign(&mut a).unwrap()
+    _ = transport.pump(&mut sender, &mut sa, &mut a).unwrap()
+    assert(!raft.dirty(&a))
+    if fail_write {
+        var state: [u8; >..] = []
+        path.join(&mut state, &q, "raft.state")
+        file.remove(&state).unwrap()
+        dir.create_all(&state).unwrap()
+    }
+    for _ in 0..100 {
+        let r = transport.pump(&mut receiver, &mut sb, &mut b)
+        if r.is_err() { assert(fail_write) }
+        if transport.stats(&receiver).received > 0 { break }
+        clock.sleep(1.ms())
+    }
+    let stats = transport.stats(&receiver)
+    assert(stats.received == 1)
+    if fail_write {
+        assert(stats.sent == 0 && !disk.ready(&sb))
+        assert(raft.term(&b) == 1 && raft.dirty(&b))
+    } else if cluster != 41 || wrong_key || wrong_source {
+        assert(stats.dropped == 1 && stats.sent == 0)
+        assert(raft.term(&b) == 0)
+    } else {
+        assert(stats.dropped == 0 && stats.sent == 1)
+        assert(raft.term(&b) == 1 && !raft.dirty(&b))
+    }
+    transport.close(receiver)
+    transport.close(sender)
+    disk.close(sa).unwrap()
+    disk.close(sb).unwrap()
+    dir.remove_all(&p).unwrap()
+    dir.remove_all(&q).unwrap()
+}
+
+#[test]
+fn disk_error_prevents_vote_reply() {
+    exchange(41, false, false, true)
+}
+
+#[test]
+fn verify_cluster_key_and_source() {
+    exchange(41, false, false)
+    exchange(42, false, false)
+    exchange(41, true, false)
+    exchange(41, false, true)
+}
+
+#[test]
+fn payload_limits_precede_changes() {
+    var p: [u8; >..] = []
+    temp.create_dir("raft-limit-", &mut p).unwrap()
+    var s = disk.open(&p, 41, 1, 1).unwrap()
+    var n = raft.new()
+    disk.start(&mut s, &mut n, 22, true).unwrap()
+    raft.campaign(&mut n).unwrap()
+    let limit = transport.PAYLOAD_MAX
+    let data: [u8; transport.PAYLOAD_MAX + 1] = [42; transport.PAYLOAD_MAX + 1]
+    assert(transport.propose(&mut s, &mut n, &data) == Err(transport.Error.TooLarge))
+    assert(raft.last_index(&n) == 1)
+    let index = transport.propose(&mut s, &mut n, &data[0..limit]).unwrap()
+    assert(transport.compact(&mut s, &mut n, index, &data) == Err(transport.Error.TooLarge))
+    assert(raft.snapshot(&n).is_none())
+    transport.compact(&mut s, &mut n, index, &data[0..limit]).unwrap()
+    assert(raft.snapshot(&n).unwrap().data.len() == limit && !raft.dirty(&n))
+    disk.close(s).unwrap()
+    dir.remove_all(&p).unwrap()
+}
+
+// Construct two authenticated datagrams to force delivery in reverse
+// order, duplicating one and corrupting the other before its retry.
+#[test]
+fn out_of_order_fragments() {
+    var p: [u8; >..] = []
+    temp.create_dir("raft-fragment-", &mut p).unwrap()
+    var s = disk.open(&p, 41, 2, 2).unwrap()
+    var n = raft.new()
+    disk.start(&mut s, &mut n, 22, true).unwrap()
+    var key: [u8; 32] = [0; 32]
+    sys.random(&mut key)
+    var receiver = transport.bind(&s, socket.localhost(0), &key).unwrap()
+    var peer = udp.bind(socket.localhost(0)).unwrap()
+    transport.set_peer(&mut receiver, 1, udp.local_addr(&peer).unwrap()).unwrap()
+    let dst = transport.local_addr(&receiver).unwrap()
+    let data: [u8; 1792] = [7; 1792]
+    let r = raft.Request {
+        kind: raft.Kind.Command, sender: 1, target: 2, term: 1, index: 0, log_term: 0,
+        commit: 1, entry_term: 1, data: &data, voters: 0, outgoing: 0,
+    }
+    var frame: [u8; 2000] = [0; 2000]
+    let size = wire.encode_request(&r, &mut frame).unwrap()
+    let digest = tls.sha256_of(&frame[0..size])
+    var pkt: [u8; 1182] = [0; 1182]
+    bytes.set_u32be(&mut pkt, 0, 0x47525531)
+    bytes.set_u64be(&mut pkt, 4, 41)
+    pkt[12] = 1
+    pkt[13] = 2
+    bytes.set_u16be(&mut pkt, 15, size as u16)
+    for i in 0..32 { pkt[17 + i] = digest[i] }
+    for j in 0..5 {
+        let start: usize = if j < 2 { 1100 } else { 0 }
+        pkt[14] = (start / 1100) as u8
+        let len = (size - start).min(1100)
+        for i in 0..len { pkt[49 + i] = frame[start + i] }
+        let end = 49 + len
+        let tag = tls.hmac_sha256(&key, &pkt[0..end])
+        for i in 0..32 { pkt[end + i] = tag[i] }
+        if j == 2 { pkt[100] ^= 1 }
+        // A valid maximum-size datagram with an extra byte must be
+        // rejected even when the kernel truncates the incoming packet.
+        let extra: usize = if j == 3 { 1 } else { 0 }
+        udp.send_to(&mut peer, &pkt[0..end + 32 + extra], dst).block().unwrap()
+        for _ in 0..100 {
+            _ = transport.pump(&mut receiver, &mut s, &mut n).unwrap()
+            if transport.stats(&receiver).received > j as u64 { break }
+            clock.sleep(1.ms())
+        }
+        if j < 4 { assert(raft.last_index(&n) == 0 && transport.stats(&receiver).sent == 0) }
+    }
+    assert(transport.stats(&receiver).dropped == 2)
+    assert(raft.committed(&n) == 1 && str.eq(raft.entry(&n, 1).unwrap().data, &data))
+    assert(!raft.dirty(&n) && transport.stats(&receiver).sent == 1)
+    udp.close(peer)
+    transport.close(receiver)
+    disk.close(s).unwrap()
+    dir.remove_all(&p).unwrap()
+}
+
+#[test]
+fn isolated_leader_limits_pending_work() {
+    var p: [u8; >..] = []
+    temp.create_dir("raft-pressure-", &mut p).unwrap()
+    var store = disk.open(&p, 41, 1, 2).unwrap()
+    var a = raft.new()
+    var b = raft.new()
+    disk.start(&mut store, &mut a, 11, true).unwrap()
+    raft.init(&mut b, 2, 2, 22).unwrap()
+    raft.campaign(&mut a).unwrap()
+    disk.flush(&mut store, &mut a).unwrap()
+    let vote = raft.receive(&mut b, &raft.poll(&mut a).unwrap()).unwrap()
+    raft.respond(&mut a, vote).unwrap()
+    // Batch the setup on the core, leaving the last slot for the adapter.
+    for _ in 2..transport.PENDING_MAX { _ = raft.propose(&mut a, "a").unwrap() }
+    assert(transport.propose(&mut store, &mut a, "b").unwrap() == transport.PENDING_MAX)
+    assert(transport.propose(&mut store, &mut a, "c") == Err(transport.Error.Backpressure))
+    assert(!raft.dirty(&a) && raft.last_index(&a) == transport.PENDING_MAX)
+    let ack = raft.receive(&mut b, &raft.poll(&mut a).unwrap()).unwrap()
+    raft.respond(&mut a, ack).unwrap()
+    assert(transport.propose(&mut store, &mut a, "c").unwrap() == transport.PENDING_MAX + 1)
+    disk.close(store).unwrap()
+    dir.remove_all(&p).unwrap()
+}

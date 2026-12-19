@@ -1,0 +1,111 @@
+// One complete frame, big endian. Request data borrows the frame on decode.
+// The transport supplies integrity, peer identity and a receive size limit.
+use raft
+use raft.{Kind, Reply, Request}
+use std.bytes
+
+pub enum Error { ShortBuffer, TooLarge, Malformed }
+
+// GRF2, message type, kind, sender, target, term, index. A request adds
+// log_term, commit, entry_term, a u32 length, two voter masks and data.
+const MAGIC: u32 = 0x47524632
+const REQUEST: u8 = 0
+const REJECTED: u8 = 1
+const ACCEPTED: u8 = 2
+pub const REPLY_SIZE: usize = 24
+pub const REQUEST_HEADER: usize = 60
+
+fn tag(kind: Kind) -> u8 {
+    match kind {
+        Kind.Vote => 1,
+        Kind.Heartbeat => 2,
+        Kind.Command => 3,
+        Kind.Noop => 4,
+        Kind.Snapshot => 5,
+        Kind.Config => 6,
+    }
+}
+
+fn valid_id(id: usize) -> bool { id > 0 && id <= raft.MEMBERS_MAX }
+
+fn prefix(out: &mut [u8], ty: u8, kind: Kind, sender: usize, target: usize, term: u64, index: u64) -> Result<(), Error> {
+    if !valid_id(sender) || !valid_id(target) { return Err(Error.Malformed) }
+    bytes.set_u32be(out, 0, MAGIC)
+    out[4] = ty
+    out[5] = tag(kind)
+    out[6] = sender as u8
+    out[7] = target as u8
+    bytes.set_u64be(out, 8, term)
+    bytes.set_u64be(out, 16, index)
+    Ok(())
+}
+
+fn read_kind(frame: &[u8]) -> Result<Kind, Error> {
+    if bytes.get_u32be(frame, 0) != MAGIC || !valid_id(frame[6] as usize) || !valid_id(frame[7] as usize) {
+        return Err(Error.Malformed)
+    }
+    match frame[5] {
+        1 => Ok(Kind.Vote),
+        2 => Ok(Kind.Heartbeat),
+        3 => Ok(Kind.Command),
+        4 => Ok(Kind.Noop),
+        5 => Ok(Kind.Snapshot),
+        6 => Ok(Kind.Config),
+        _ => Err(Error.Malformed),
+    }
+}
+
+pub fn encode_request(r: &Request, out: &mut [u8]) -> Result<usize, Error> {
+    if r.data.len() as u64 > 0xFFFFFFFF { return Err(Error.TooLarge) }
+    if out.len() < REQUEST_HEADER || out.len() - REQUEST_HEADER < r.data.len() { return Err(Error.ShortBuffer) }
+    prefix(out, REQUEST, r.kind, r.sender, r.target, r.term, r.index)?
+    bytes.set_u64be(out, 24, r.log_term)
+    bytes.set_u64be(out, 32, r.commit)
+    bytes.set_u64be(out, 40, r.entry_term)
+    bytes.set_u32be(out, 48, r.data.len() as u32)
+    bytes.set_u32be(out, 52, r.voters)
+    bytes.set_u32be(out, 56, r.outgoing)
+    for i, b in r.data { out[REQUEST_HEADER + i] = b }
+    Ok(REQUEST_HEADER + r.data.len())
+}
+
+pub fn decode_request(frame: &[u8]) -> Result<Request, Error> {
+    if frame.len() < REQUEST_HEADER || frame[4] != REQUEST ||
+        bytes.get_u32be(frame, 48) as u64 != (frame.len() - REQUEST_HEADER) as u64 {
+        return Err(Error.Malformed)
+    }
+    Ok(Request {
+        kind: read_kind(frame)?,
+        sender: frame[6] as usize,
+        target: frame[7] as usize,
+        term: bytes.get_u64be(frame, 8),
+        index: bytes.get_u64be(frame, 16),
+        log_term: bytes.get_u64be(frame, 24),
+        commit: bytes.get_u64be(frame, 32),
+        entry_term: bytes.get_u64be(frame, 40),
+        voters: bytes.get_u32be(frame, 52),
+        outgoing: bytes.get_u32be(frame, 56),
+        data: &frame[REQUEST_HEADER..frame.len()],
+    })
+}
+
+pub fn encode_reply(r: &Reply, out: &mut [u8]) -> Result<usize, Error> {
+    if out.len() < REPLY_SIZE { return Err(Error.ShortBuffer) }
+    let ty = if r.success { ACCEPTED } else { REJECTED }
+    prefix(out, ty, r.kind, r.sender, r.target, r.term, r.index)?
+    Ok(REPLY_SIZE)
+}
+
+pub fn decode_reply(frame: &[u8]) -> Result<Reply, Error> {
+    if frame.len() != REPLY_SIZE || (frame[4] != ACCEPTED && frame[4] != REJECTED) {
+        return Err(Error.Malformed)
+    }
+    Ok(Reply {
+        kind: read_kind(frame)?,
+        sender: frame[6] as usize,
+        target: frame[7] as usize,
+        term: bytes.get_u64be(frame, 8),
+        index: bytes.get_u64be(frame, 16),
+        success: frame[4] == ACCEPTED,
+    })
+}

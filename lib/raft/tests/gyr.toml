@@ -1,0 +1,8 @@
+[project]
+name = "raft_tests"
+
+[target]
+host = "native"
+
+[deps]
+raft = { path = ".." }

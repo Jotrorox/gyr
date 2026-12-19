@@ -1,0 +1,7 @@
+// gyr: check --target rv32noa
+// error@+1: std.mem cannot be used on the rv32noa: it needs os, and the rv32noa does not have os (its CAPS, docs/toolchain.md)
+use std.mem
+// error@+1: std.mem.region cannot be used on the rv32noa: it needs os, and the rv32noa does not have os (its CAPS, docs/toolchain.md)
+use std.mem.region
+
+fn main() -> never { loop {} }

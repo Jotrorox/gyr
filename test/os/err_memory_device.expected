@@ -1,0 +1,9 @@
+--- stderr
+err_memory_device.gyr:3:9: error: std.mem cannot be used on the rv32noa: it needs os, and the rv32noa does not have os (its CAPS, docs/toolchain.md)
+   3 | use std.mem
+     |         ^~~
+err_memory_device.gyr:5:13: error: std.mem.region cannot be used on the rv32noa: it needs os, and the rv32noa does not have os (its CAPS, docs/toolchain.md)
+   5 | use std.mem.region
+     |             ^~~~~~
+2 errors generated.
+--- exit 1

@@ -2484,6 +2484,18 @@ static struct dest need_dest(struct lower *L, struct type *t, struct dest *d, sp
 	return r;
 }
 
+/* The result pointer in the call ABI is always in RAM. For a mapped
+ * destination, deliver() copies the completed temporary into place. */
+static struct dest call_dest(struct lower *L, struct type *r, struct dest *d, span sp)
+{
+	if (d && d->kind == D_MEM && !ir_is_scalar(norm(r)) && d->ty == r &&
+	    rsp(rty(L, d->reg)) == IRS_RAM)
+		return *d;
+	if (d && d->kind == D_REG && ir_is_scalar(norm(r)) && rty(L, d->reg) == norm(r))
+		return *d;
+	return need_dest(L, r, NULL, sp);
+}
+
 static struct val dest_val(struct dest *d)
 {
 	if (!d->kind)
@@ -6325,11 +6337,7 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 		if (mode == M_SPAWN) {  /* the Result, in place (§2, calls) */
 			if (!spawn_rt || spawn_rt->kind != TY_RESULT)
 				unsupported(L, sp, "this spawn");
-			struct dest dd;
-			if (d && d->kind == D_MEM && d->ty == spawn_rt)
-				dd = *d;
-			else
-				dd = need_dest(L, spawn_rt, NULL, sp);
+			struct dest dd = call_dest(L, spawn_rt, d, sp);
 			in.sret = dd.reg;
 			emit(L, &in);
 			return deliver(L, dest_val(&dd), d, sp);
@@ -6345,13 +6353,7 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 	if (rm)
 		return chain_call(L, &in, g, rm->target, fd->ty->a->kind == TY_NEVER, d, sp);
 	struct type *r = g->ret;
-	struct dest dd;
-	if (d && d->kind == D_MEM && !ir_is_scalar(norm(r)) && d->ty == r)
-		dd = *d;  /* in place (§2, calls) */
-	else if (d && d->kind == D_REG && ir_is_scalar(norm(r)) && rty(L, d->reg) == norm(r))
-		dd = *d;
-	else
-		dd = need_dest(L, r, NULL, sp);
+	struct dest dd = call_dest(L, r, d, sp);
 	if (dd.kind == D_REG)
 		in.dst = dd.reg;
 	else if (dd.kind == D_MEM)
@@ -6854,13 +6856,7 @@ static struct val program_call(struct lower *L, struct node *x, struct type *t, 
 		emit(L, &in);
 		return vnone();
 	}
-	struct dest dd;
-	if (d && d->kind == D_MEM && !ir_is_scalar(norm(r)) && d->ty == r)
-		dd = *d;
-	else if (d && d->kind == D_REG && ir_is_scalar(norm(r)) && rty(L, d->reg) == norm(r))
-		dd = *d;
-	else
-		dd = need_dest(L, r, NULL, sp);
+	struct dest dd = call_dest(L, r, d, sp);
 	if (dd.kind == D_REG)
 		in.dst = dd.reg;
 	else if (dd.kind == D_MEM)

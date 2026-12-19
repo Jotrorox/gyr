@@ -52,7 +52,7 @@ for f in $(find . -name '*.gyr' -type f | sort); do
 	case $first in '// gyr: check'*) ;; *) continue ;; esac
 	grep -q 'error@' "$f" && continue
 	args=$(printf '%s\n' "${first#// gyr: check}" |
-		sed 's/--layout//; s/--roots//; s/--comptime//; s/--manifest//')
+		sed 's/--layout//; s/--roots//; s/--comptime//; s/--manifest//; s/--pins//')
 	dir=${f%/*}
 	base=${f##*/}
 	# shellcheck disable=SC2086

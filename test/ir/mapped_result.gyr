@@ -1,0 +1,12 @@
+// gyr: ir --verify --host linux-aarch64 --after mono
+// A function writes an aggregate result through a RAM reference. The
+// caller then copies it into the mapped slice, as in GPU shader reload.
+use hal.host
+
+struct Pair { x: u32, y: u32 }
+
+fn make(x: u32) -> Pair { Pair { x: x, y: 1 } }
+
+fn write(owner: &mut u8, address: usize, x: u32) {
+    host.view_mut_as<Pair, u8>(owner, address, 1)[0] = make(x)
+}

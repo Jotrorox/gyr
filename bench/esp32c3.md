@@ -216,6 +216,17 @@ groups on Apple silicon, including 2,746 golden cases. Coverage was
 golden cases for async lifetimes. Separate Linux debugger checks used
 an AArch64 guest and x86-64 emulation.
 
+At `f3f5a7fa` all 176 release groups passed in one run, including
+2,786 golden cases. The full sanitizer run passed 173 groups. Three
+groups exposed a mapped-memory return destination in shader reload.
+The IR corpus, GPU and desktop groups passed on a new ASan/UBSan build
+with the fix in `0fc86dba`, as did the new regression case. The network
+test fed 5,244 damaged frames through the debug build without a trap
+or an unexpected write. The coverage run passed 174 groups and the
+Pico pseudo-terminal dry run passed separately with the same limits.
+The combined counters measured 91.09% of 165,632 lines, with a minimum
+of 72.06% per file.
+
 Moving temporary values out of the async state also changed code
 generation on the RP2040 and RP2350. Replacing just the async pass
 with its predecessor reproduced all 33 previous unguarded firmware

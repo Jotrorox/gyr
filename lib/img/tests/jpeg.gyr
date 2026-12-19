@@ -1951,3 +1951,15 @@ fn pjpeg_byte_flips_never_trap() {
         r[i] = r[i] ^ 0x5A
     }
 }
+
+#[test]
+fn jpeg_exif_between_frame_and_scan() {
+    let at = marker(&JPEG_GREY, 0xDA)
+    var bytes: [u8; >..] = []
+    bytes.extend(&JPEG_GREY[0..at])
+    bytes.extend(&EXIF_II_6)
+    bytes.extend(&JPEG_GREY[at..JPEG_GREY.len()])
+    var px: [u8; >..] = []
+    assert(img.info(&bytes).unwrap().orientation == 6)
+    assert(img.decode(&bytes, &mut px).unwrap().orientation == 6)
+}

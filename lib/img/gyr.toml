@@ -1,5 +1,5 @@
 # img: pure Gyr image decoding (QOI, PNG over std.encoding.flate, BMP,
-# TGA and baseline or progressive JPEG) and encoding (QOI, PNG), zero
+# TGA and baseline or progressive JPEG) and encoding (all five formats), zero
 # external dependencies. Decodes into caller-owned RGBA8 byte arrays so
 # images upload straight into std.gpu textures; img.orient turns
 # EXIF-rotated photos upright.
@@ -8,11 +8,12 @@
 #   img.qoi      Quite OK Image decoder and encoder
 #   img.png      PNG decoder (color types 0/2/3/4/6, depths 1..16, Adam7, eXIf)
 #                and encoder (smallest exact colour type, filtered, deflated)
-#   img.bmp      BMP decoder (core/INFO/V2-V5, palettes, bit fields, RLE)
-#   img.tga      TGA decoder (mapped, true-colour, grey; raw and RLE)
-#   img.jpeg     baseline and progressive JPEG decoder (libjpeg-exact output)
+#   img.bmp      BMP decoder (core/INFO/V2-V5, palettes, bit fields, RLE) and V4 writer
+#   img.tga      TGA decoder (mapped, true-colour, grey; raw and RLE) and writer
+#   img.jpeg     baseline and progressive JPEG decoder, baseline encoder
+#   img.ops      resize, thumbnail, crop, transform, alpha and channel operations
 #   img          detect(), info(), atomic decode() / decode_as(), load(path)
-#                and orient()
+#                orient(), encoders, save_png() and save_qoi()
 [package]
 name = "img"
 version = "0.1.0"

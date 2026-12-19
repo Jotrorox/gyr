@@ -1,0 +1,6 @@
+// PNG screenshots of RGBA or BGRA buffers, usable without a GPU.
+use img
+
+pub fn write_png(path: &[u8], w: u32, h: u32, pixels: &[u8], bgra: bool) -> bool {
+    if bgra { img.save_png_bgra(path, w, h, pixels).is_ok() } else { img.save_png(path, w, h, pixels).is_ok() }
+}

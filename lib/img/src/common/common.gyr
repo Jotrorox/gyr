@@ -146,3 +146,29 @@ pub fn push_be32(out: &mut [u8; >..], v: u32) {
     out.push(((v >> 8) & 0xFF) as u8)
     out.push((v & 0xFF) as u8)
 }
+
+// Validate the dimensions before multiplying, allowing a larger backing slice.
+pub fn check_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<(), Error> {
+    check_dims(width, height)?
+    if rgba.len() < width as usize * height as usize * 4 { return Err(Error.BadHeader) }
+    Ok(())
+}
+
+pub fn push_le16(out: &mut [u8; >..], v: u16) {
+    out.push(v as u8)
+    out.push((v >> 8) as u8)
+}
+
+pub fn push_le32(out: &mut [u8; >..], v: u32) {
+    push_le16(out, v as u16)
+    push_le16(out, (v >> 16) as u16)
+}
+
+pub fn push_bgra(out: &mut [u8; >..], rgba: &[u8], n: usize) {
+    for i in 0..n {
+        out.push(rgba[4 * i + 2])
+        out.push(rgba[4 * i + 1])
+        out.push(rgba[4 * i])
+        out.push(rgba[4 * i + 3])
+    }
+}

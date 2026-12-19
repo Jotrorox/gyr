@@ -8,7 +8,7 @@
 //
 // TGA has no magic number: sniff accepts only a fully consistent header.
 // The 16-bit attribute bit counts as alpha only when the descriptor declares
-// alpha bits, and an alpha that is 0 everywhere is decoded as opaque.
+// alpha bits. Undeclared all-zero alpha is treated as opaque.
 use img.common
 use img.common.{Error, Format, Image}
 
@@ -127,8 +127,7 @@ fn declares_alpha(kind: u8, depth: u8, es: u8, desc: u8) -> bool {
 }
 
 // Reads the 18-byte header: what decode would report, without decoding. TGA
-// keeps alpha only where pixels use it, so channels here counts a declared
-// alpha that decode drops (reporting one fewer) when every pixel's is 0.
+// may drop an all-zero spare channel when no alpha bits are declared.
 pub fn info(data: &[u8]) -> Result<Image, Error> {
     if data.len() < 18 {
         return Err(Error.Truncated)
@@ -148,7 +147,7 @@ pub fn info(data: &[u8]) -> Result<Image, Error> {
 }
 
 // Decodes TGA bytes into out (appending width * height * 4 RGBA8 bytes).
-// On error out may hold part of the image; img.decode never leaves it so.
+// All fallible input checks precede the first output write.
 pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     if data.len() < 18 {
         return Err(Error.Truncated)
@@ -198,20 +197,37 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     let psz = ((depth as usize) + 7) / 8
     let rtl = (desc & 0x10) != 0
     let top_down = (desc & 0x20) != 0
+    if !rle && pos + n * psz > data.len() { return Err(Error.Truncated) }
+    if rle || t.kind == MAPPED {
+        // Check packet lengths and palette references without writing.
+        var empty: [u8; ..1] = []
+        raster(data, pos, &t, &pal, rle, psz, w, h, rtl, top_down, &mut empty)?
+    }
     let base = out.len()
     for _ in 0..n * 4 {
         out.push(0)
     }
     let dst = &mut out[base..base + n * 4]
 
+    raster(data, pos, &t, &pal, rle, psz, w, h, rtl, top_down, dst)?
+
+    // Which channels the image can carry, and whether its alpha is real.
+    let has_alpha = declares_alpha(t.kind, depth, es, desc)
+    var ch: u8 = if t.kind == GREY { 1 } else { 3 }
+    if has_alpha && ((desc & 15) != 0 || common.alpha_or_opaque(dst)) {
+        ch += 1
+    }
+    Ok(Image { width: width, height: height, channels: ch, format: Format.Tga, orientation: 1 })
+}
+
+fn raster(data: &[u8], start: usize, t: &Header, pal: &[u8], rle: bool, psz: usize, w: usize, h: usize, rtl: bool, top_down: bool, dst: &mut [u8]) -> Result<(), Error> {
+    let n = w * h
+    var pos = start
     var px: [u8; 4] = [0; 4]
     if !rle {
-        if pos + n * psz > data.len() {
-            return Err(Error.Truncated)
-        }
         for i in 0..n {
-            pixel(data, pos + i * psz, &t, &pal, &mut px)?
-            place(dst, i, w, h, rtl, top_down, &px)
+            pixel(data, pos + i * psz, t, pal, &mut px)?
+            if dst.len() != 0 { place(dst, i, w, h, rtl, top_down, &px) }
         }
     } else {
         // Packets: a header byte, then one pixel repeated (bit 7 set) or
@@ -228,12 +244,10 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
                 if pos + psz > data.len() {
                     return Err(Error.Truncated)
                 }
-                pixel(data, pos, &t, &pal, &mut px)?
+                pixel(data, pos, t, pal, &mut px)?
                 pos += psz
                 for _ in 0..k {
-                    if i < n {
-                        place(dst, i, w, h, rtl, top_down, &px)
-                    }
+                    if i < n && dst.len() != 0 { place(dst, i, w, h, rtl, top_down, &px) }
                     i += 1
                 }
             } else {
@@ -242,8 +256,8 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
                 }
                 for j in 0..k {
                     if i < n {
-                        pixel(data, pos + j * psz, &t, &pal, &mut px)?
-                        place(dst, i, w, h, rtl, top_down, &px)
+                        pixel(data, pos + j * psz, t, pal, &mut px)?
+                        if dst.len() != 0 { place(dst, i, w, h, rtl, top_down, &px) }
                     }
                     i += 1
                 }
@@ -252,11 +266,20 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         }
     }
 
-    // Which channels the image can carry, and whether its alpha is real.
-    let has_alpha = declares_alpha(t.kind, depth, es, desc)
-    var ch: u8 = if t.kind == GREY { 1 } else { 3 }
-    if has_alpha && common.alpha_or_opaque(dst) {
-        ch += 1
-    }
-    Ok(Image { width: width, height: height, channels: ch, format: Format.Tga, orientation: 1 })
+    Ok(())
+}
+
+// Uncompressed true colour, upper-left origin, eight attribute bits.
+pub fn encode(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    common.check_rgba(width, height, rgba)?
+    out.push(0)
+    out.push(0)
+    out.push(TRUE)
+    for _ in 0..9 { out.push(0) }
+    common.push_le16(out, width as u16)
+    common.push_le16(out, height as u16)
+    out.push(32)
+    out.push(0x28)
+    common.push_bgra(out, rgba, (width * height) as usize)
+    Ok(())
 }

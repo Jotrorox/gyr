@@ -73,6 +73,14 @@ pub async fn present(o: &mut Offscreen) { await g.submit(canvas.gpu(&mut o.base)
 
 // Reads the offscreen target's pixels and writes them to `path` as a binary PPM (P6) file.
 pub fn screenshot_ppm(o: &mut Offscreen, path: &[u8]) -> bool {
+    screenshot(o, path, false)
+}
+
+pub fn screenshot_png(o: &mut Offscreen, path: &[u8]) -> bool {
+    screenshot(o, path, true)
+}
+
+fn screenshot(o: &mut Offscreen, path: &[u8], png: bool) -> bool {
     let (w, h) = canvas.size(&o.base)
     let n = w as usize * h as usize * 4
     if n == 0 {
@@ -87,7 +95,7 @@ pub fn screenshot_ppm(o: &mut Offscreen, path: &[u8]) -> bool {
     var tok: u8 = 0
     let buf = host.view_mut(&mut tok, addr, n)
     g.read_texture(&o.target, canvas.gpu(&mut o.base), buf)
-    let ok = canvas.write_ppm(path, w, h, buf, false)
+    let ok = if png { canvas.write_png(path, w, h, buf, false) } else { canvas.write_ppm(path, w, h, buf, false) }
     let _ = sys.unmap_anon(addr, sz)
     ok
 }

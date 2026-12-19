@@ -9,18 +9,20 @@
 //     let tex = gpu.texture(&dev, info.width, info.height, gpu.Format.U8x4)?
 //     gpu.fill(&tex, &mut dev, &pixels)
 //
-// encode_qoi and encode_png write packed RGBA8 back out as QOI or PNG.
+// All five encoders accept packed RGBA8. JPEG ignores alpha.
 //
 // decode, decode_as and load are atomic: on error they append nothing to out.
 // They report a photo's EXIF orientation but keep the stored pixel order;
 // orient turns the pixels upright.
 use os.file
 use std.encoding.flate
+use img.ops
 use img.qoi
 use img.png
 use img.bmp
 use img.tga
 use img.jpeg
+pub use img.jpeg.Subsampling
 pub use img.common.{Error, Format, Image, DIM_MAX, PIXELS_MAX}
 
 pub fn describe(e: Error) -> &flash [u8] {
@@ -32,7 +34,7 @@ pub fn describe(e: Error) -> &flash [u8] {
         Error.Corrupt => "corrupt image data",
         Error.Checksum => "image checksum mismatch",
         Error.Limit => "image larger than DIM_MAX (8192) per side or PIXELS_MAX (16M) in all",
-        Error.Io => "could not read image file",
+        Error.Io => "could not read or write image file",
     }
 }
 
@@ -72,17 +74,13 @@ pub fn detect(data: &[u8]) -> Option<Format> {
 
 // Decodes data as format f, appending RGBA8 pixels to out only on success.
 pub fn decode_as(data: &[u8], f: Format, out: &mut [u8; >..]) -> Result<Image, Error> {
-    var px: [u8; >..] = []
-    let r = match f {
-        Format.Qoi => qoi.decode(data, &mut px),
-        Format.Png => png.decode(data, &mut px),
-        Format.Bmp => bmp.decode(data, &mut px),
-        Format.Tga => tga.decode(data, &mut px),
-        Format.Jpeg => jpeg.decode(data, &mut px),
+    match f {
+        Format.Qoi => qoi.decode(data, out),
+        Format.Png => png.decode(data, out),
+        Format.Bmp => bmp.decode(data, out),
+        Format.Tga => tga.decode(data, out),
+        Format.Jpeg => jpeg.decode(data, out),
     }
-    let info = r?
-    out.extend(&px)
-    Ok(info)
 }
 
 // Decodes QOI, PNG, BMP, TGA or JPEG bytes (see detect) into RGBA8 pixels in out.
@@ -98,9 +96,8 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
 // pixels: to size a texture, refuse an image over DIM_MAX or PIXELS_MAX
 // (Error.Limit) before decoding it, or list files. It checks the headers as
 // decode does, but a file it accepts can still fail to decode. One field can
-// differ: BMP and TGA keep alpha only where pixels use it, so for them
-// channels counts the alpha the header declares and decode reports one
-// fewer when every pixel's alpha is 0.
+// differ. BMP and TGA drop an unused all-zero spare channel, and BMP
+// RLE only reports alpha when pixels were skipped.
 pub fn info(data: &[u8]) -> Result<Image, Error> {
     match detect(data) {
         Some(Format.Qoi) => qoi.info(data),
@@ -135,46 +132,11 @@ pub fn orient(info: Image, px: &mut [u8]) -> Image {
     if o < 2 || o > 8 {
         return up
     }
-    var src: [u8; >..] = []
-    src.extend(px)
-    let swap = o >= 5
-    let ow = if swap { h } else { w }
-    let oh = if swap { w } else { h }
-    for y in 0..oh {
-        for x in 0..ow {
-            // The stored pixel (sx, sy) shown at (x, y).
-            var sx = x
-            var sy = y
-            if o == 2 {
-                sx = w - 1 - x
-            } else if o == 3 {
-                sx = w - 1 - x
-                sy = h - 1 - y
-            } else if o == 4 {
-                sy = h - 1 - y
-            } else if o == 5 {
-                sx = y
-                sy = x
-            } else if o == 6 {
-                sx = y
-                sy = h - 1 - x
-            } else if o == 7 {
-                sx = w - 1 - y
-                sy = h - 1 - x
-            } else {
-                sx = w - 1 - y
-                sy = x
-            }
-            let d = (y * ow + x) * 4
-            let s = (sy * w + sx) * 4
-            px[d] = src[s]
-            px[d + 1] = src[s + 1]
-            px[d + 2] = src[s + 2]
-            px[d + 3] = src[s + 3]
-        }
+    ops.orient_rgba(info.width, info.height, px, o)
+    if o >= 5 {
+        up.width = h as u32
+        up.height = w as u32
     }
-    up.width = ow as u32
-    up.height = oh as u32
     up
 }
 
@@ -200,4 +162,40 @@ pub fn load(path: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         return Err(Error.Io)
     }
     decode(&bytes, out)
+}
+
+pub fn encode_bmp(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    bmp.encode(width, height, rgba, out)
+}
+
+pub fn encode_tga(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    tga.encode(width, height, rgba, out)
+}
+
+fn save(path: &[u8], bytes: &[u8]) -> Result<(), Error> {
+    if file.write_all(path, bytes).is_err() { return Err(Error.Io) }
+    Ok(())
+}
+
+pub fn save_png(path: &[u8], width: u32, height: u32, rgba: &[u8]) -> Result<(), Error> {
+    var bytes: [u8; >..] = []
+    encode_png(width, height, rgba, &mut bytes)?
+    save(path, &bytes)
+}
+
+pub fn save_qoi(path: &[u8], width: u32, height: u32, rgba: &[u8]) -> Result<(), Error> {
+    var bytes: [u8; >..] = []
+    encode_qoi(width, height, rgba, &mut bytes)?
+    save(path, &bytes)
+}
+
+// Save a GPU capture without allocating a separate RGBA copy.
+pub fn save_png_bgra(path: &[u8], width: u32, height: u32, bgra: &[u8]) -> Result<(), Error> {
+    var bytes: [u8; >..] = []
+    png.encode_pixels(&mut DEFLATER, width, height, bgra, &mut bytes, flate.LEVEL_DEFAULT, true)?
+    save(path, &bytes)
+}
+
+pub fn encode_jpeg(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], quality: u8, sampling: Subsampling) -> Result<(), Error> {
+    jpeg.encode(width, height, rgba, out, quality, sampling)
 }

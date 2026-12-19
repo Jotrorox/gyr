@@ -4,3 +4,7 @@ version = 1
 [[dep]]
 name = "canvas"
 path = ".."
+
+[[dep]]
+name = "img"
+path = "../../img"

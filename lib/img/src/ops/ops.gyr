@@ -1,0 +1,273 @@
+// img.ops: transforms on top-down packed RGBA8 pixels.
+use img.common
+use img.common.Error
+
+fn swap_pixel(px: &mut [u8], a: usize, b: usize) {
+    for k in 0..4 {
+        let v = px[a * 4 + k]
+        px[a * 4 + k] = px[b * 4 + k]
+        px[b * 4 + k] = v
+    }
+}
+
+// Move pixels along the cycles of the destination-to-source permutation.
+// Rectangular quarter turns and transposes need only one bit per pixel.
+pub fn orient_rgba(width: u32, height: u32, px: &mut [u8], o: u8) {
+    let w = width as usize
+    let h = height as usize
+    assert(px.len() == w * h * 4)
+    if o < 2 || o > 8 { return }
+    if o <= 4 {
+        if o == 2 {
+            for y in 0..h {
+                for x in 0..(w / 2) { swap_pixel(px, y * w + x, y * w + w - 1 - x) }
+            }
+        } else if o == 3 {
+            for i in 0..(w * h / 2) { swap_pixel(px, i, w * h - 1 - i) }
+        } else {
+            for y in 0..(h / 2) {
+                for x in 0..w { swap_pixel(px, y * w + x, (h - 1 - y) * w + x) }
+            }
+        }
+        return
+    }
+    if w == h {
+        // Square images have cycles of exactly two or four pixels.
+        if o == 5 || o == 7 {
+            for y in 0..h {
+                for x in 0..y {
+                    if o == 5 {
+                        swap_pixel(px, y * w + x, x * w + y)
+                    } else {
+                        swap_pixel(px, y * w + w - 1 - x, x * w + w - 1 - y)
+                    }
+                }
+            }
+        } else {
+            for y in 0..(h / 2) {
+                let far = w - 1 - y
+                for x in y..far {
+                    let top = (y * w + x) * 4
+                    let right = (x * w + far) * 4
+                    let bottom = (far * w + w - 1 - x) * 4
+                    let left = ((h - 1 - x) * w + y) * 4
+                    let a = if o == 6 { left } else { right }
+                    let b = if o == 6 { right } else { left }
+                    for k in 0..4 {
+                        let v = px[top + k]
+                        px[top + k] = px[a + k]
+                        px[a + k] = px[bottom + k]
+                        px[bottom + k] = px[b + k]
+                        px[b + k] = v
+                    }
+                }
+            }
+        }
+        return
+    }
+    let ow = h
+    var visited: [u8; >..] = []
+    for _ in 0..((w * h + 7) / 8) { visited.push(0) }
+    for i in 0..(w * h) {
+        if (visited[i / 8] & ((1 as u8) << (i % 8))) != 0 { continue }
+        let first = i * 4
+        let saved: [u8; 4] = [px[first], px[first + 1], px[first + 2], px[first + 3]]
+        var d = i
+        loop {
+            visited[d / 8] |= (1 as u8) << (d % 8)
+            let x = d % ow
+            let y = d / ow
+            let s = match o {
+                5 => x * w + y,
+                6 => (h - 1 - x) * w + y,
+                7 => (h - 1 - x) * w + (w - 1 - y),
+                _ => x * w + (w - 1 - y),
+            }
+            if s == i {
+                for k in 0..4 { px[d * 4 + k] = saved[k] }
+                break
+            }
+            for k in 0..4 { px[d * 4 + k] = px[s * 4 + k] }
+            d = s
+        }
+    }
+}
+
+pub enum Filter {
+    Nearest,
+    Bilinear,
+    Area,
+}
+
+pub enum Transform {
+    FlipHorizontal,
+    FlipVertical,
+    Rotate90,
+    Rotate180,
+    Rotate270,
+    Transpose,
+}
+
+pub struct Size {
+    pub width: u32,
+    pub height: u32,
+}
+
+// Rotations are clockwise. Return the new dimensions of the transformed slice.
+pub fn transform(w: u32, h: u32, px: &mut [u8], op: Transform) -> Result<Size, Error> {
+    common.check_rgba(w, h, px)?
+    let o: u8 = match op {
+        Transform.FlipHorizontal => 2,
+        Transform.FlipVertical => 4,
+        Transform.Rotate90 => 6,
+        Transform.Rotate180 => 3,
+        Transform.Rotate270 => 8,
+        Transform.Transpose => 5,
+    }
+    orient_rgba(w, h, &mut px[0..w as usize * h as usize * 4], o)
+    if o >= 5 { Ok(Size { width: h, height: w }) } else { Ok(Size { width: w, height: h }) }
+}
+
+pub fn crop(w: u32, h: u32, src: &[u8], x: u32, y: u32, width: u32, height: u32, out: &mut [u8; >..]) -> Result<(), Error> {
+    common.check_rgba(w, h, src)?
+    common.check_dims(width, height)?
+    if x > w || y > h || width > w - x || height > h - y { return Err(Error.BadHeader) }
+    for j in 0..height {
+        let start = (((y + j) * w + x) * 4) as usize
+        out.extend(&src[start..start + width as usize * 4])
+    }
+    Ok(())
+}
+
+// The source interval [lo, hi) in integer units of 1/unit pixels.
+// Bilinear uses a one-pixel box centred on the mapped pixel centre,
+// area uses the whole destination pixel footprint.
+struct Span {
+    lo: usize,
+    hi: usize,
+    unit: usize,
+}
+
+fn span(i: usize, n: usize, m: usize, f: Filter) -> Span {
+    if f == Filter.Area {
+        return Span { lo: i * n, hi: (i + 1) * n, unit: m }
+    }
+    let center = (2 * i + 1) * n
+    let unit = 2 * m
+    if f == Filter.Nearest {
+        let k = center / unit
+        return Span { lo: k, hi: k + 1, unit: 1 }
+    }
+    let lo = (center.max(m) - m).min((n - 1) * unit)
+    Span { lo: lo, hi: lo + unit, unit: unit }
+}
+
+fn weight(s: Span, i: usize) -> u64 {
+    (s.hi.min((i + 1) * s.unit) - s.lo.max(i * s.unit)) as u64
+}
+
+// Filter straight RGBA in premultiplied form so transparent colours do
+// not bleed. Single samples (including nearest) preserve hidden RGB.
+pub fn resize(w: u32, h: u32, src: &[u8], width: u32, height: u32, filter: Filter, out: &mut [u8; >..]) -> Result<(), Error> {
+    common.check_rgba(w, h, src)?
+    common.check_dims(width, height)?
+    let sw = w as usize
+    let sh = h as usize
+    let dw = width as usize
+    let dh = height as usize
+    for y in 0..dh {
+        let sy = span(y, sh, dh, filter)
+        let y0 = sy.lo / sy.unit
+        let y1 = (sy.hi - 1) / sy.unit
+        for x in 0..dw {
+            let sx = span(x, sw, dw, filter)
+            let x0 = sx.lo / sx.unit
+            let x1 = (sx.hi - 1) / sx.unit
+            if x0 == x1 && y0 == y1 {
+                let p = (y0 * sw + x0) * 4
+                out.extend(&src[p..p + 4])
+                continue
+            }
+            var sum: [u64; 4] = [0; 4]
+            for j in y0..y1 + 1 {
+                let wy = weight(sy, j)
+                for i in x0..x1 + 1 {
+                    let p = (j * sw + i) * 4
+                    let a = wy * weight(sx, i) * src[p + 3] as u64
+                    for k in 0..3 { sum[k] += a * src[p + k] as u64 }
+                    sum[3] += a
+                }
+            }
+            let total = ((sx.hi - sx.lo) * (sy.hi - sy.lo)) as u64
+            for k in 0..3 { out.push(((sum[k] + sum[3] / 2) / sum[3].max(1)) as u8) }
+            out.push(((sum[3] + total / 2) / total) as u8)
+        }
+    }
+    Ok(())
+}
+
+// Fit inside the box, preserving aspect ratio to the nearest pixel.
+// Never enlarge. Box dimensions are allowed to exceed the image limits.
+pub fn thumbnail(w: u32, h: u32, src: &[u8], max_w: u32, max_h: u32, out: &mut [u8; >..]) -> Result<Size, Error> {
+    common.check_rgba(w, h, src)?
+    if max_w == 0 || max_h == 0 { return Err(Error.BadHeader) }
+    var dw = w.min(max_w)
+    var dh = h.min(max_h)
+    if dw * h <= dh * w {
+        dh = ((dw * h + w / 2) / w).max(1)
+    } else {
+        dw = ((dh * w + h / 2) / h).max(1)
+    }
+    resize(w, h, src, dw, dh, Filter.Area, out)?
+    Ok(Size { width: dw, height: dh })
+}
+
+// Straight-alpha source over destination. Both slices cover the same region.
+pub fn over(dst: &mut [u8], src: &[u8]) -> Result<(), Error> {
+    if dst.len() != src.len() || dst.len() % 4 != 0 { return Err(Error.BadHeader) }
+    for i in 0..(src.len() / 4) {
+        let p = i * 4
+        let a = src[p + 3] as u32
+        if a == 0 { continue }
+        let b = dst[p + 3] as u32 * (255 - a)
+        let alpha = a * 255 + b
+        for k in 0..3 {
+            let sum = src[p + k] as u32 * a * 255 + dst[p + k] as u32 * b
+            dst[p + k] = ((sum + alpha / 2) / alpha) as u8
+        }
+        dst[p + 3] = ((alpha + 127) / 255) as u8
+    }
+    Ok(())
+}
+
+pub fn premultiply(px: &mut [u8]) -> Result<(), Error> {
+    if px.len() % 4 != 0 { return Err(Error.BadHeader) }
+    for i in 0..(px.len() / 4) {
+        let p = i * 4
+        for k in 0..3 { px[p + k] = ((px[p + k] as u32 * px[p + 3] as u32 + 127) / 255) as u8 }
+    }
+    Ok(())
+}
+
+// Convert between grey, grey-alpha, RGB and RGBA. Use BT.601 luma
+// rounded to nearest, dropping alpha or supplying opaque as needed.
+pub fn convert(src: &[u8], input_ch: u8, output_ch: u8, out: &mut [u8; >..]) -> Result<(), Error> {
+    if input_ch < 1 || input_ch > 4 || output_ch < 1 || output_ch > 4 || src.len() % input_ch as usize != 0 { return Err(Error.BadHeader) }
+    for i in 0..(src.len() / input_ch as usize) {
+        let p = i * input_ch as usize
+        let r = src[p]
+        let g = if input_ch >= 3 { src[p + 1] } else { r }
+        let b = if input_ch >= 3 { src[p + 2] } else { r }
+        if output_ch <= 2 {
+            out.push(((299 * r as u32 + 587 * g as u32 + 114 * b as u32 + 500) / 1000) as u8)
+        } else {
+            out.push(r)
+            out.push(g)
+            out.push(b)
+        }
+        if output_ch == 2 || output_ch == 4 {
+            out.push(if input_ch == 2 || input_ch == 4 { src[p + input_ch as usize - 1] } else { 255 })
+        }
+    }
+    Ok(())
+}

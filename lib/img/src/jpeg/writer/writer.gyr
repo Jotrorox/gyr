@@ -1,0 +1,314 @@
+// Baseline JFIF encoder. One interleaved YCbCr scan, edge replication
+// for partial MCUs and a box filter for subsampled chroma. Alpha is ignored.
+use img.common
+use img.common.Error
+
+pub enum Subsampling {
+    Yuv444,
+    Yuv422,
+    Yuv420,
+}
+
+// Natural (row-major) position of the k-th coefficient in zigzag order.
+pub const ZIGZAG: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+    12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+// Orthonormal DCT-II basis scaled by 16384. Row k, column x is
+// cos((2x+1)k*pi/16)/2, with a further 1/sqrt(2) for the DC row.
+const BASIS: [i32; 64] = [
+    5793, 5793, 5793, 5793, 5793, 5793, 5793, 5793,
+    8035, 6811, 4551, 1598, -1598, -4551, -6811, -8035,
+    7568, 3135, -3135, -7568, -7568, -3135, 3135, 7568,
+    6811, -1598, -8035, -4551, 4551, 8035, 1598, -6811,
+    5793, -5793, -5793, 5793, 5793, -5793, -5793, 5793,
+    4551, -8035, 1598, 6811, -6811, -1598, 8035, -4551,
+    3135, -7568, 7568, -3135, -3135, 7568, -7568, 3135,
+    1598, -4551, 6811, -8035, 8035, -6811, 4551, -1598,
+]
+
+// T.81 Annex K example quantisation tables in natural order.
+const QUANT: [u8; 128] = [
+    16, 11, 10, 16, 24, 40, 51, 61,
+    12, 12, 14, 19, 26, 58, 60, 55,
+    14, 13, 16, 24, 40, 57, 69, 56,
+    14, 17, 22, 29, 51, 87, 80, 62,
+    18, 22, 37, 58, 68, 109, 103, 77,
+    24, 35, 55, 64, 81, 104, 113, 92,
+    49, 64, 78, 87, 103, 121, 120, 101,
+    72, 92, 95, 98, 112, 100, 103, 99,
+    17, 18, 24, 47, 99, 99, 99, 99,
+    18, 21, 26, 66, 99, 99, 99, 99,
+    24, 26, 56, 99, 99, 99, 99, 99,
+    47, 66, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99,
+]
+
+// Annex K Huffman tables in DHT order (selector, 16 counts, symbols).
+const DC_Y: [u8; 29] = [
+    0, 0, 1, 5, 1, 1, 1, 1,
+    1, 1, 0, 0, 0, 0, 0, 0,
+    0, 0, 1, 2, 3, 4, 5, 6,
+    7, 8, 9, 10, 11,
+]
+
+const AC_Y: [u8; 179] = [
+    16, 0, 2, 1, 3, 3, 2, 4,
+    3, 5, 5, 4, 4, 0, 0, 1,
+    125, 1, 2, 3, 0, 4, 17, 5,
+    18, 33, 49, 65, 6, 19, 81, 97,
+    7, 34, 113, 20, 50, 129, 145, 161,
+    8, 35, 66, 177, 193, 21, 82, 209,
+    240, 36, 51, 98, 114, 130, 9, 10,
+    22, 23, 24, 25, 26, 37, 38, 39,
+    40, 41, 42, 52, 53, 54, 55, 56,
+    57, 58, 67, 68, 69, 70, 71, 72,
+    73, 74, 83, 84, 85, 86, 87, 88,
+    89, 90, 99, 100, 101, 102, 103, 104,
+    105, 106, 115, 116, 117, 118, 119, 120,
+    121, 122, 131, 132, 133, 134, 135, 136,
+    137, 138, 146, 147, 148, 149, 150, 151,
+    152, 153, 154, 162, 163, 164, 165, 166,
+    167, 168, 169, 170, 178, 179, 180, 181,
+    182, 183, 184, 185, 186, 194, 195, 196,
+    197, 198, 199, 200, 201, 202, 210, 211,
+    212, 213, 214, 215, 216, 217, 218, 225,
+    226, 227, 228, 229, 230, 231, 232, 233,
+    234, 241, 242, 243, 244, 245, 246, 247,
+    248, 249, 250,
+]
+
+const DC_C: [u8; 29] = [
+    1, 0, 3, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 0, 0, 0, 0,
+    0, 0, 1, 2, 3, 4, 5, 6,
+    7, 8, 9, 10, 11,
+]
+
+const AC_C: [u8; 179] = [
+    17, 0, 2, 1, 2, 4, 4, 3,
+    4, 7, 5, 4, 4, 0, 1, 2,
+    119, 0, 1, 2, 3, 17, 4, 5,
+    33, 49, 6, 18, 65, 81, 7, 97,
+    113, 19, 34, 50, 129, 8, 20, 66,
+    145, 161, 177, 193, 9, 35, 51, 82,
+    240, 21, 98, 114, 209, 10, 22, 36,
+    52, 225, 37, 241, 23, 24, 25, 26,
+    38, 39, 40, 41, 42, 53, 54, 55,
+    56, 57, 58, 67, 68, 69, 70, 71,
+    72, 73, 74, 83, 84, 85, 86, 87,
+    88, 89, 90, 99, 100, 101, 102, 103,
+    104, 105, 106, 115, 116, 117, 118, 119,
+    120, 121, 122, 130, 131, 132, 133, 134,
+    135, 136, 137, 138, 146, 147, 148, 149,
+    150, 151, 152, 153, 154, 162, 163, 164,
+    165, 166, 167, 168, 169, 170, 178, 179,
+    180, 181, 182, 183, 184, 185, 186, 194,
+    195, 196, 197, 198, 199, 200, 201, 202,
+    210, 211, 212, 213, 214, 215, 216, 217,
+    218, 226, 227, 228, 229, 230, 231, 232,
+    233, 234, 242, 243, 244, 245, 246, 247,
+    248, 249, 250,
+]
+
+struct Codes {
+    code: [u16; 256],
+    length: [u8; 256],
+}
+
+fn word(out: &mut [u8; >..], v: u32) {
+    out.push((v >> 8) as u8)
+    out.push(v as u8)
+}
+
+// Derive canonical codes from the same bytes we emit.
+fn table(out: &mut [u8; >..], spec: &[u8]) -> Codes {
+    word(out, 0xffc4)
+    word(out, spec.len() as u32 + 2)
+    out.extend(spec)
+    var codes = Codes { code: [0; 256], length: [0; 256] }
+    var next: u32 = 0
+    var i: usize = 17
+    for len in 1..17 {
+        for _ in 0..spec[len] {
+            let sym = spec[i] as usize
+            codes.code[sym] = next as u16
+            codes.length[sym] = len as u8
+            i += 1
+            next += 1
+        }
+        next <<= 1
+    }
+    codes
+}
+
+struct Stream {
+    bits: u32,
+    count: u32,
+}
+
+// MSB first. Stuff a zero byte after every FF in the entropy data.
+fn put(s: &mut Stream, out: &mut [u8; >..], v: u32, n: u32) {
+    s.bits = (s.bits << n) | v
+    s.count += n
+    while s.count >= 8 {
+        s.count -= 8
+        let b = (s.bits >> s.count) as u8
+        out.push(b)
+        if b == 255 { out.push(0) }
+    }
+}
+
+fn emit(s: &mut Stream, out: &mut [u8; >..], codes: &Codes, run: usize, v: i32) {
+    let magnitude = (if v < 0 { 0 - v } else { v }) as u32
+    var n: u32 = 0
+    var m = magnitude
+    while m > 0 {
+        m >>= 1
+        n += 1
+    }
+    let symbol = (run << 4) | n as usize
+    put(s, out, codes.code[symbol] as u32, codes.length[symbol] as u32)
+    if n > 0 {
+        let bits = if v < 0 { ((1 as u32) << n) - 1 - magnitude } else { magnitude }
+        put(s, out, bits, n)
+    }
+}
+
+// Separable fixed-point transform. The first pass fits in i32, the
+// second keeps both factors of 16384 until the quantisation division.
+fn block(s: &mut Stream, out: &mut [u8; >..], samples: &[i32; 64], q: &[u8], dc: &Codes, ac: &Codes, previous: i32) -> i32 {
+    var rows: [i32; 64] = [0; 64]
+    for y in 0..8 {
+        for u in 0..8 {
+            var sum: i32 = 0
+            for x in 0..8 { sum += samples[y * 8 + x] * BASIS[u * 8 + x] }
+            rows[y * 8 + u] = sum
+        }
+    }
+    var pred = previous
+    var zeros: usize = 0
+    for k in 0..64 {
+        let z = ZIGZAG[k] as usize
+        var sum: i64 = 0
+        for y in 0..8 {
+            sum += rows[y * 8 + z % 8] as i64 * BASIS[(z / 8) * 8 + y] as i64
+        }
+        let divisor = (q[z] as i64) << 28
+        let v = ((if sum < 0 { sum - divisor / 2 } else { sum + divisor / 2 }) / divisor) as i32
+        if k == 0 {
+            emit(s, out, dc, 0, v - pred)
+            pred = v
+        } else if v == 0 {
+            zeros += 1
+        } else {
+            while zeros >= 16 {
+                emit(s, out, ac, 15, 0)
+                zeros -= 16
+            }
+            emit(s, out, ac, zeros, v)
+            zeros = 0
+        }
+    }
+    if zeros > 0 { emit(s, out, ac, 0, 0) }
+    pred
+}
+
+// Average the chroma over each sampling cell before rounding. Saturate
+// to the range of an 8-bit sample centred on zero.
+fn sample(rgba: &[u8], w: usize, h: usize, x: usize, y: usize, dx: usize, dy: usize, c: usize) -> i32 {
+    var sum: i32 = 0
+    for j in 0..dy {
+        for i in 0..dx {
+            let p = ((y + j).min(h - 1) * w + (x + i).min(w - 1)) * 4
+            let r = rgba[p] as i32
+            let g = rgba[p + 1] as i32
+            let b = rgba[p + 2] as i32
+            if c == 0 {
+                sum += 19595 * r + 38470 * g + 7471 * b - 8388608
+            } else if c == 1 {
+                sum += 32768 * b - 11059 * r - 21709 * g
+            } else {
+                sum += 32768 * r - 27439 * g - 5329 * b
+            }
+        }
+    }
+    let scale = (dx * dy) as i32 * 65536
+    ((sum + 128 * scale + scale / 2) / scale - 128).min(127)
+}
+
+// Encode packed RGBA8 as a baseline JPEG. Quality 1..100 uses the
+// conventional IJG quantisation scale. Validation precedes all writes.
+pub fn encode(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], quality: u8, sampling: Subsampling) -> Result<(), Error> {
+    common.check_rgba(width, height, rgba)?
+    if quality == 0 || quality > 100 { return Err(Error.BadHeader) }
+    let w = width as usize
+    let h = height as usize
+    let mx: usize = if sampling == Subsampling.Yuv444 { 1 } else { 2 }
+    let my: usize = if sampling == Subsampling.Yuv420 { 2 } else { 1 }
+    let q = quality as u32
+    let scale = if q < 50 { 5000 / q } else { 200 - 2 * q }
+    var quant: [u8; 128] = [0; 128]
+    let jfif: [u8; 20] = [255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]
+    out.extend(&jfif)
+    word(out, 0xffdb)
+    word(out, 132)
+    for t in 0..2 {
+        out.push(t as u8)
+        for k in 0..64 {
+            let j = t * 64 + ZIGZAG[k] as usize
+            quant[j] = ((QUANT[j] as u32 * scale + 50) / 100).max(1).min(255) as u8
+            out.push(quant[j])
+        }
+    }
+    word(out, 0xffc0)
+    word(out, 17)
+    out.push(8)
+    word(out, height)
+    word(out, width)
+    let components: [u8; 10] = [3, 1, (mx * 16 + my) as u8, 0, 2, 17, 1, 3, 17, 1]
+    out.extend(&components)
+    let dy = table(out, &DC_Y)
+    let ay = table(out, &AC_Y)
+    let dc = table(out, &DC_C)
+    let ac = table(out, &AC_C)
+    let scan: [u8; 14] = [255, 218, 0, 12, 3, 1, 0, 2, 17, 3, 17, 0, 63, 0]
+    out.extend(&scan)
+    var stream = Stream { bits: 0, count: 0 }
+    var last: [i32; 3] = [0; 3]
+    var samples: [i32; 64] = [0; 64]
+    for row in 0..((h + 8 * my - 1) / (8 * my)) {
+        for col in 0..((w + 8 * mx - 1) / (8 * mx)) {
+            for c in 0..3 {
+                let sx = if c == 0 { 1 } else { mx }
+                let sy = if c == 0 { 1 } else { my }
+                for by in 0..(my / sy) {
+                    for bx in 0..(mx / sx) {
+                        for i in 0..64 {
+                            let x = (col * mx + bx) * 8 + (i % 8) * sx
+                            let y = (row * my + by) * 8 + (i / 8) * sy
+                            samples[i] = sample(rgba, w, h, x, y, sx, sy, c)
+                        }
+                        if c == 0 {
+                            last[c] = block(&mut stream, out, &samples, &quant[0..64], &dy, &ay, last[c])
+                        } else {
+                            last[c] = block(&mut stream, out, &samples, &quant[64..128], &dc, &ac, last[c])
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if stream.count != 0 {
+        let n = 8 - stream.count
+        put(&mut stream, out, ((1 as u32) << n) - 1, n)
+    }
+    word(out, 0xffd9)
+    Ok(())
+}

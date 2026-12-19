@@ -7,3 +7,4 @@ name = "check"
 
 [deps]
 canvas = { path = "../../../lib/canvas" }
+img = { path = "../../../lib/img" }

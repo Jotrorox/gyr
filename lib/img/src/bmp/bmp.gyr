@@ -5,7 +5,7 @@
 // RLE8 and RLE4; and bottom-up and top-down rows. Embedded JPEG and PNG
 // (BI_JPEG, BI_PNG) are refused as Unsupported.
 //
-// A 32-bit image whose alpha is 0 everywhere is decoded as opaque (writers
+// A 32-bit BI_RGB image whose alpha is 0 everywhere is decoded as opaque (writers
 // often leave the spare byte zero), and pixels an RLE image skips with a
 // delta or end-of-line code are transparent black.
 use img.common
@@ -80,7 +80,7 @@ fn put_index(dst: &mut [u8], o: usize, pal: &[u8; 768], count: usize, idx: usize
     if idx >= count {
         return Err(Error.Corrupt)
     }
-    put(dst, o, pal[idx * 3], pal[idx * 3 + 1], pal[idx * 3 + 2], 255)
+    if dst.len() != 0 { put(dst, o, pal[idx * 3], pal[idx * 3 + 1], pal[idx * 3 + 2], 255) }
     Ok(())
 }
 
@@ -186,7 +186,7 @@ pub fn info(data: &[u8]) -> Result<Image, Error> {
 }
 
 // Decodes BMP bytes into out (appending width * height * 4 RGBA8 bytes).
-// On error out may hold part of the image; img.decode never leaves it so.
+// All fallible input checks precede the first output write.
 pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     let hd = header(data)?
     let pix_off = hd.pix_off
@@ -259,6 +259,26 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     if pix_off > data.len() {
         return Err(Error.Truncated)
     }
+    // Preflight RLE and short palettes before appending. An empty
+    // destination checks the same indices without writing pixels.
+    let rle = comp == BI_RLE8 || comp == BI_RLE4
+    var empty: [u8; ..1] = []
+    if rle {
+        let _ = decode_rle(data, pix_off, comp == BI_RLE4, &pal, count, &mut empty, w, h)?
+    }
+    let row_bytes = (w * (bpp as usize) + 7) / 8
+    let stride = (row_bytes + 3) / 4 * 4
+    // The last row's padding may be missing.
+    if !rle && pix_off + stride * (h - 1) + row_bytes > data.len() {
+        return Err(Error.Truncated)
+    }
+    if !rle && bpp <= 8 && count < ((1 as usize) << bpp) {
+        for r in 0..h {
+            for x in 0..w {
+                if index_at(data, pix_off + r * stride, x, bpp) >= count { return Err(Error.Corrupt) }
+            }
+        }
+    }
     let base = out.len()
     let total = w * h * 4
     for _ in 0..total {
@@ -272,24 +292,13 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         return Ok(Image { width: width, height: height, channels: ch, format: Format.Bmp, orientation: 1 })
     }
 
-    let row_bytes = (w * (bpp as usize) + 7) / 8
-    let stride = (row_bytes + 3) / 4 * 4
-    // The last row's padding may be missing.
-    if pix_off + stride * (h - 1) + row_bytes > data.len() {
-        return Err(Error.Truncated)
-    }
     for r in 0..h {
         let y = if top_down { r } else { h - 1 - r }
         let row = pix_off + r * stride
         for x in 0..w {
             let o = (y * w + x) * 4
-            if bpp < 8 {
-                let ppb = (8 / bpp) as usize
-                let shift = (8 - bpp) - ((x % ppb) as u32) * bpp
-                let idx = ((data[row + x / ppb] as u32) >> shift) & (((1 as u32) << bpp) - 1)
-                put_index(dst, o, &pal, count, idx as usize)?
-            } else if bpp == 8 {
-                put_index(dst, o, &pal, count, data[row + x] as usize)?
+            if bpp <= 8 {
+                put_index(dst, o, &pal, count, index_at(data, row, x, bpp))?
             } else if bpp == 24 {
                 let p = row + x * 3
                 put(dst, o, data[p + 2], data[p + 1], data[p], 255)
@@ -301,7 +310,7 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     }
 
     var ch: u8 = 3
-    if fa.bits > 0 && common.alpha_or_opaque(dst) {
+    if fa.bits > 0 && (comp != BI_RGB || common.alpha_or_opaque(dst)) {
         ch = 4
     }
     Ok(Image { width: width, height: height, channels: ch, format: Format.Bmp, orientation: 1 })
@@ -364,4 +373,36 @@ fn decode_rle(data: &[u8], start: usize, rle4: bool, pal: &[u8; 768], count: usi
         }
     }
     Ok(written)
+}
+
+fn index_at(data: &[u8], row: usize, x: usize, bpp: u32) -> usize {
+    let ppb = (8 / bpp) as usize
+    let shift = (8 - bpp) - ((x % ppb) as u32) * bpp
+    (((data[row + x / ppb] as u32) >> shift) & (((1 as u32) << bpp) - 1)) as usize
+}
+
+// Top-down BITMAPV4HEADER with explicit RGBA masks and sRGB colour space.
+pub fn encode(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    common.check_rgba(width, height, rgba)?
+    let bytes = width * height * 4
+    out.extend("BM")
+    common.push_le32(out, 122 + bytes)
+    common.push_le32(out, 0)
+    common.push_le32(out, 122)
+    common.push_le32(out, 108)
+    common.push_le32(out, width)
+    common.push_le32(out, (0 - height as i32) as u32)
+    common.push_le16(out, 1)
+    common.push_le16(out, 32)
+    common.push_le32(out, BI_BITFIELDS)
+    common.push_le32(out, bytes)
+    for _ in 0..4 { common.push_le32(out, 0) }
+    common.push_le32(out, 0x00ff0000)
+    common.push_le32(out, 0x0000ff00)
+    common.push_le32(out, 0x000000ff)
+    common.push_le32(out, 0xff000000)
+    common.push_le32(out, 0x73524742)
+    for _ in 0..48 { out.push(0) }
+    common.push_bgra(out, rgba, (width * height) as usize)
+    Ok(())
 }

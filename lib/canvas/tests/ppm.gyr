@@ -1,6 +1,8 @@
 // Unit tests for canvas.write_ppm (binary P6 PPM screenshot writer).
 
 use canvas.ppm
+use canvas.png
+use img
 use os.clock
 use os.env
 use os.file
@@ -79,4 +81,35 @@ fn write_ppm_rgba_and_bgra() {
     assert(out2[want.len()] == 10 && out2[want.len() + 1] == 20 && out2[want.len() + 2] == 30)
     assert(out2[want.len() + 3] == 40 && out2[want.len() + 4] == 50 && out2[want.len() + 5] == 60)
     let _ = file.remove(&path_bgra)
+}
+
+#[test]
+fn png_capture_and_file_helpers() {
+    let path = unique_path("png")
+    let bgra: [u8; 8] = [30, 20, 10, 255, 60, 50, 40, 128]
+    assert(png.write_png(&path, 2, 1, &bgra, true))
+    var px: [u8; >..<] = []
+    let i = img.load(&path, &mut px).unwrap()
+    assert(i.format == img.Format.Png && px[0] == 10 && px[2] == 30 && px[7] == 128)
+    var rgba: [u8; >..] = []
+    for j in 0..300 {
+        rgba.push(j as u8)
+        rgba.push((j / 2) as u8)
+        rgba.push(17)
+        rgba.push(128)
+    }
+    assert(png.write_png(&path, 30, 10, &rgba, true))
+    px.clear()
+    img.load(&path, &mut px).unwrap()
+    assert(px[0] == 17 && px[2] == 0 && px[1198] == 43)
+    img.save_png(&path, 30, 10, &rgba).unwrap()
+    px.clear()
+    img.load(&path, &mut px).unwrap()
+    assert(px[0] == 0 && px[2] == 17 && px[1196] == 43)
+    img.save_qoi(&path, 30, 10, &rgba).unwrap()
+    assert(img.save_png(&path, 0, 10, &rgba).is_err())
+    px.clear()
+    assert(img.load(&path, &mut px).unwrap().format == img.Format.Qoi)
+    file.remove(&path).unwrap()
+    for j in 0..rgba.len() { assert(px[j] == rgba[j]) }
 }

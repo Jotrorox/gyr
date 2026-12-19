@@ -15,3 +15,6 @@
 name = "canvas"
 version = "0.1.0"
 tier = 3
+
+[deps]
+img = { path = "../img" }

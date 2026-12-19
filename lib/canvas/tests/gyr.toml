@@ -9,3 +9,4 @@ host = "native"
 
 [deps]
 canvas = { path = ".." }
+img = { path = "../../img" }

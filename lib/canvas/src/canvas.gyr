@@ -35,6 +35,7 @@ use win
 use win.Window
 use canvas.input
 use canvas.ppm
+pub use canvas.png.write_png
 // what a canvas's frame hands out and asks about, re-exported so that
 // `use canvas.{Key, Input, Cursor, ...}` is the one import a program needs for them
 pub use win.{Cursor, Event, Key}
@@ -271,18 +272,27 @@ pub async fn present(c: &mut Canvas) {
     }
 }
 
-// Requests the next presented frame to be captured for `screenshot_ppm`.
+// Requests the next presented frame to be captured for either screenshot writer.
 pub fn request_screenshot(c: &mut Canvas) -> bool { g.capture(&mut c.base.dev) }
 
 // Writes the last captured frame to `path` as a binary PPM (P6) file.
 // If no captured frame is ready yet, arms capture for the next frame and
 // returns false.
 pub fn screenshot_ppm(c: &mut Canvas, path: &[u8]) -> bool {
+    screenshot(c, path, false)
+}
+
+// Like screenshot_ppm, preserving the alpha channel.
+pub fn screenshot_png(c: &mut Canvas, path: &[u8]) -> bool {
+    screenshot(c, path, true)
+}
+
+fn screenshot(c: &mut Canvas, path: &[u8], png: bool) -> bool {
     let fmt = g.format(&c.base.dev)
     let bgra = fmt == 80 || fmt == 81 || fmt == 44 || fmt == 50
     let s = g.size(&c.base.dev)
     match g.captured(&c.base.dev) {
-        Some(px) => ppm.write_ppm(path, s.width, s.height, px, bgra),
+        Some(px) => if png { write_png(path, s.width, s.height, px, bgra) } else { ppm.write_ppm(path, s.width, s.height, px, bgra) },
         None => {
             let _ = g.capture(&mut c.base.dev)
             false

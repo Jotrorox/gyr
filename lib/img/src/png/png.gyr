@@ -143,7 +143,7 @@ fn sub_sample(row: &[u8], x: usize, depth: u8) -> u32 {
     (byte >> shift) & mask
 }
 
-fn decode_scanline(row: &[u8], ct: u8, depth: u8, pal: &Palette, out: &mut [u8], img_w: usize, pw: usize, x0: usize, dx: usize, y: usize) -> Result<(), Error> {
+fn decode_scanline(row: &[u8], ct: u8, depth: u8, pal: &Palette, out: &mut [u8], img_w: usize, pw: usize, x0: usize, dx: usize, y: usize) {
     for px in 0..pw {
         let x = x0 + px * dx
         if ct == 0 {
@@ -180,9 +180,6 @@ fn decode_scanline(row: &[u8], ct: u8, depth: u8, pal: &Palette, out: &mut [u8],
             }
         } else if ct == 3 {
             let idx = (if depth < 8 { sub_sample(row, px, depth) } else { row[px] as u32 }) as usize
-            if idx >= pal.count {
-                return Err(Error.Corrupt)
-            }
             let r = pal.rgb[idx * 3]
             let g = pal.rgb[idx * 3 + 1]
             let b = pal.rgb[idx * 3 + 2]
@@ -211,7 +208,6 @@ fn decode_scanline(row: &[u8], ct: u8, depth: u8, pal: &Palette, out: &mut [u8],
             }
         }
     }
-    Ok(())
 }
 
 const ADAM7_X0: [usize; 7] = [0, 4, 0, 2, 0, 1, 0]
@@ -299,6 +295,8 @@ pub fn info(data: &[u8]) -> Result<Image, Error> {
             orientation = exif_orientation(data, d_off, clen)
         } else if eq_tag(data, t_off, 73, 69, 78, 68) {
             break
+        } else if (data[t_off] & 32) == 0 && !eq_tag(data, t_off, 80, 76, 84, 69) && !eq_tag(data, t_off, 73, 68, 65, 84) {
+            return Err(Error.Unsupported)
         }
         pos = d_off + clen + 4
     }
@@ -319,7 +317,7 @@ fn exif_orientation(data: &[u8], d_off: usize, clen: usize) -> u8 {
 }
 
 // Decodes PNG bytes into out (appending width * height * 4 RGBA8 bytes).
-// On error out may hold part of the image; img.decode never leaves it so.
+// All fallible input checks precede the first output write.
 pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     if data.len() < 33 {
         return Err(Error.Truncated)
@@ -338,7 +336,9 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     var ct: u8 = 0
     var interlace: u8 = 0
     var pal = empty_palette()
-    var idat: [u8; >..] = []
+    var first: usize = 0
+    var size: usize = 0
+    var joined: [u8; >..] = []
     var orientation: u8 = 1
 
     while pos < data.len() {
@@ -412,12 +412,21 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
             if !seen_ihdr {
                 return Err(Error.BadHeader)
             }
-            if idat.len() + clen > PIXELS_MAX * 4 {
+            // A single IDAT borrows the input. Bound the concatenation
+            // separately from the exact inflated size (16-bit RGBA plus
+            // interlace, scanline and DEFLATE overhead).
+            if size + clen > PIXELS_MAX * 9 {
                 return Err(Error.Limit)
             }
-            for i in 0..clen {
-                idat.push(data[d_off + i])
+            if size == 0 {
+                first = d_off
+            } else if clen != 0 {
+                if joined.len() == 0 {
+                    joined.extend(&data[first..first + size])
+                }
+                joined.extend(&data[d_off..crc_off])
             }
+            size += clen
         } else if eq_tag(data, t_off, 101, 88, 73, 102) {
             // eXIf: EXIF data.
             orientation = exif_orientation(data, d_off, clen)
@@ -425,10 +434,12 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
             // IEND
             seen_iend = true
             break
+        } else if (data[t_off] & 32) == 0 {
+            return Err(Error.Unsupported)
         }
     }
 
-    if !seen_ihdr || !seen_iend || idat.len() == 0 {
+    if !seen_ihdr || !seen_iend || size == 0 {
         return Err(Error.Truncated)
     }
     if ct == 3 && pal.count == 0 {
@@ -458,11 +469,16 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     }
 
     var raw: [u8; >..] = []
-    let n = match flate.zlib_decompress(&idat, &mut raw, need_raw + 16) {
+    let inflated = if joined.len() == 0 {
+        flate.zlib_decompress(&data[first..first + size], &mut raw, need_raw)
+    } else {
+        flate.zlib_decompress(&joined, &mut raw, need_raw)
+    }
+    let n = match inflated {
         Ok(n) => n,
         Err(flate.Error.Truncated) => return Err(Error.Truncated),
         Err(flate.Error.Checksum) => return Err(Error.Checksum),
-        Err(flate.Error.Limit) => return Err(Error.Limit),
+        Err(flate.Error.Limit) => return Err(Error.Corrupt),
         Err(flate.Error.Unsupported) => return Err(Error.Unsupported),
         Err(_) => return Err(Error.Corrupt),
     }
@@ -470,46 +486,42 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         return Err(Error.Truncated)
     }
 
-    // Reserve output RGBA buffer
+    // Unfilter in place and validate palette references before publishing
+    // pixels. This also handles Adam7 without a second RGBA image.
     let base = out.len()
     let total_bytes = w * h * 4
-    for _ in 0..total_bytes {
-        out.push(0)
-    }
-
-    var cur: [u8; >..<] = []
-    var prev: [u8; >..<] = []
-    var rpos: usize = 0
-
     let npasses: usize = if interlace == 0 { 1 } else { 7 }
-    for pass in 0..npasses {
-        let x0 = if interlace == 0 { 0 } else { ADAM7_X0[pass] }
-        let y0 = if interlace == 0 { 0 } else { ADAM7_Y0[pass] }
-        let dx = if interlace == 0 { 1 } else { ADAM7_DX[pass] }
-        let dy = if interlace == 0 { 1 } else { ADAM7_DY[pass] }
-        let pw = if interlace == 0 { w } else { pass_size(w, x0, dx) }
-        let ph = if interlace == 0 { h } else { pass_size(h, y0, dy) }
-        if pw == 0 || ph == 0 {
-            continue
+    for phase in 0..2 {
+        if phase == 1 {
+            for _ in 0..total_bytes { out.push(0) }
         }
-        let rb = (pw * bits_per_px + 7) / 8
-        cur.clear()
-        prev.clear()
-        for _ in 0..rb {
-            cur.push(0)
-            prev.push(0)
-        }
-        for py in 0..ph {
-            let filter = raw[rpos]
-            rpos += 1
-            for i in 0..rb {
-                cur[i] = raw[rpos + i]
-            }
-            rpos += rb
-            unfilter_row(filter, &mut cur, &prev, bpp, py > 0)?
-            decode_scanline(&cur, ct, depth, &pal, &mut out[base..base + total_bytes], w, pw, x0, dx, y0 + py * dy)?
-            for i in 0..rb {
-                prev[i] = cur[i]
+        var rpos: usize = 0
+        for pass in 0..npasses {
+            let x0 = if interlace == 0 { 0 } else { ADAM7_X0[pass] }
+            let y0 = if interlace == 0 { 0 } else { ADAM7_Y0[pass] }
+            let dx = if interlace == 0 { 1 } else { ADAM7_DX[pass] }
+            let dy = if interlace == 0 { 1 } else { ADAM7_DY[pass] }
+            let pw = pass_size(w, x0, dx)
+            let ph = pass_size(h, y0, dy)
+            if pw == 0 || ph == 0 { continue }
+            let rb = (pw * bits_per_px + 7) / 8
+            for py in 0..ph {
+                let filter = raw[rpos]
+                rpos += 1
+                if phase == 0 {
+                    let start = if py == 0 { 0 } else { rpos - rb - 1 }
+                    unfilter_row(filter, &mut raw[rpos..rpos + rb], &raw[start..rpos], bpp, py != 0)?
+                    if ct == 3 && pal.count < ((1 as usize) << depth) {
+                        for x in 0..pw {
+                            if sub_sample(&raw[rpos..rpos + rb], x, depth) as usize >= pal.count {
+                                return Err(Error.Corrupt)
+                            }
+                        }
+                    }
+                } else {
+                    decode_scanline(&raw[rpos..rpos + rb], ct, depth, &pal, &mut out[base..base + total_bytes], w, pw, x0, dx, y0 + py * dy)
+                }
+                rpos += rb
             }
         }
     }
@@ -636,13 +648,18 @@ fn chunk_end(out: &mut [u8; >..], data_at: usize) {
 // or rgba shorter than width * height * 4, Limit past DIM_MAX or
 // PIXELS_MAX) append nothing.
 pub fn encode<W: usize>(z: &mut flate.Deflater<W>, width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], level: u8) -> Result<(), Error> {
-    common.check_dims(width, height)?
+    encode_pixels(z, width, height, rgba, out, level, false)
+}
+
+// As encode, with a red/blue swap for BGRA capture buffers.
+pub fn encode_pixels<W: usize>(z: &mut flate.Deflater<W>, width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..], level: u8, bgra: bool) -> Result<(), Error> {
+    if level > flate.LEVEL_MAX { return Err(Error.BadHeader) }
+    let red: usize = if bgra { 2 } else { 0 }
+    let blue = 2 - red
+    common.check_rgba(width, height, rgba)?
     let w = width as usize
     let h = height as usize
     let npx = w * h
-    if rgba.len() < npx * 4 {
-        return Err(Error.BadHeader)
-    }
 
     var opaque = true
     var grey = true
@@ -666,9 +683,12 @@ pub fn encode<W: usize>(z: &mut flate.Deflater<W>, width: u32, height: u32, rgba
     let stride = (w * spp * (depth as usize) + 7) / 8
     let bpp = if spp == 0 { 1 } else { spp }
 
-    // The unfiltered scanlines, one after another.
-    var raw: [u8; >..] = []
+    // Keep only the previous and current unfiltered rows.
+    var raw: [u8; >..<] = []
+    var prev: [u8; >..<] = []
+    var filtered: [u8; >..] = []
     for y in 0..h {
+        raw.clear()
         if indexed {
             let ppb = (8 / depth) as usize
             var acc: u32 = 0
@@ -692,26 +712,27 @@ pub fn encode<W: usize>(z: &mut flate.Deflater<W>, width: u32, height: u32, rgba
                 if grey {
                     raw.push(rgba[o])
                 } else {
-                    raw.push(rgba[o])
+                    raw.push(rgba[o + red])
                     raw.push(rgba[o + 1])
-                    raw.push(rgba[o + 2])
+                    raw.push(rgba[o + blue])
                 }
                 if !opaque {
                     raw.push(rgba[o + 3])
                 }
             }
         }
-    }
-
-    // Each line behind its filter byte.
-    var filtered: [u8; >..] = []
-    for y in 0..h {
-        let row = &raw[y * stride..(y + 1) * stride]
-        let prev = if y > 0 { &raw[(y - 1) * stride..y * stride] } else { row }
-        let f = if indexed { 0 } else { pick_filter(row, prev, bpp, y > 0) }
+        let f = if indexed { 0 } else { pick_filter(&raw, &prev, bpp, y > 0) }
         filtered.push(f)
-        for i in 0..stride {
-            filtered.push(filter_byte(f, row, prev, i, bpp, y > 0))
+        if f == 0 {
+            filtered.extend(&raw)
+        } else {
+            for i in 0..stride {
+                filtered.push(filter_byte(f, &raw, &prev, i, bpp, y > 0))
+            }
+        }
+        if !indexed {
+            prev.clear()
+            prev.extend(&raw)
         }
     }
 
@@ -734,9 +755,9 @@ pub fn encode<W: usize>(z: &mut flate.Deflater<W>, width: u32, height: u32, rgba
         var last_alpha: usize = 0
         for i in 0..colors.count {
             let c = colors.pal[i]
-            out.push((c >> 24) as u8)
+            out.push((c >> (24 - 8 * red)) as u8)
             out.push((c >> 16) as u8)
-            out.push((c >> 8) as u8)
+            out.push((c >> (24 - 8 * blue)) as u8)
             if (c & 0xFF) != 255 {
                 last_alpha = i + 1
             }

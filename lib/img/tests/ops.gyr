@@ -1,0 +1,73 @@
+use img
+use img.ops
+use img.ops.{Filter, Transform}
+
+const PAIR: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 0]
+
+#[test]
+fn resize_filters_and_transparency() {
+    var px: [u8; >..<] = []
+    ops.resize(2, 1, &PAIR, 4, 1, Filter.Nearest, &mut px).unwrap()
+    for i in 0..4 {
+        for k in 0..4 { assert(px[4 * i + k] == PAIR[4 * (i / 2) + k]) }
+    }
+    px.clear()
+    ops.resize(2, 1, &PAIR, 3, 1, Filter.Bilinear, &mut px).unwrap()
+    assert(px[0] == 255 && px[3] == 255 && px[4] == 255 && px[6] == 0 && px[7] == 128 && px[11] == 0)
+    px.clear()
+    let ramp: [u8; 12] = [0, 0, 0, 255, 90, 90, 90, 255, 240, 240, 240, 255]
+    ops.resize(1, 3, &ramp, 1, 2, Filter.Area, &mut px).unwrap()
+    assert(px.len() == 8 && px[0] == 30 && px[4] == 190)
+    px.clear()
+    ops.resize(1, 3, &ramp, 1, 2, Filter.Bilinear, &mut px).unwrap()
+    assert(px[0] == 23 && px[4] == 203)
+}
+
+#[test]
+fn crop_transform_thumbnail() {
+    var src: [u8; 48] = [0; 48]
+    for i in 0..12 {
+        src[4 * i] = i
+        src[4 * i + 3] = 255
+    }
+    var px: [u8; >..<] = []
+    ops.crop(4, 3, &src, 1, 1, 2, 2, &mut px).unwrap()
+    assert(px.len() == 16 && px[0] == 5 && px[4] == 6 && px[8] == 9 && px[12] == 10)
+    let size = ops.transform(4, 3, &mut src, Transform.Rotate90).unwrap()
+    assert(size.width == 3 && size.height == 4 && src[0] == 8 && src[44] == 3)
+    let _ = ops.transform(3, 4, &mut src, Transform.Rotate270).unwrap()
+    for i in 0..12 { assert(src[4 * i] == i) }
+    px.clear()
+    let thumb = ops.thumbnail(4, 3, &src, 2, 5, &mut px).unwrap()
+    assert(thumb.width == 2 && thumb.height == 2 && px.len() == 16)
+    px.clear()
+    let same = ops.thumbnail(4, 3, &src, 20, 20, &mut px).unwrap()
+    assert(same.width == 4 && same.height == 3 && px.len() == 48)
+}
+
+#[test]
+fn alpha_and_channels() {
+    var dst: [u8; 8] = [0, 0, 255, 255, 1, 2, 3, 0]
+    let src: [u8; 8] = [255, 0, 0, 128, 20, 40, 60, 128]
+    ops.over(&mut dst, &src).unwrap()
+    assert(dst[0] == 128 && dst[2] == 127 && dst[3] == 255 && dst[4] == 20 && dst[7] == 128)
+    ops.premultiply(&mut dst).unwrap()
+    assert(dst[4] == 10 && dst[5] == 20 && dst[6] == 30)
+    var ga: [u8; >..] = []
+    ops.convert(&PAIR, 4, 2, &mut ga).unwrap()
+    assert(ga.len() == 4 && ga[0] == 76 && ga[1] == 255 && ga[2] == 29 && ga[3] == 0)
+    var rgb: [u8; >..] = []
+    ops.convert(&ga, 2, 3, &mut rgb).unwrap()
+    assert(rgb.len() == 6 && rgb[0] == 76 && rgb[2] == 76 && rgb[5] == 29)
+}
+
+#[test]
+fn invalid_ops_preserve_output() {
+    var px: [u8; >..] = []
+    px.push(42)
+    assert(ops.crop(2, 1, &PAIR, 0xffffffff, 0, 1, 1, &mut px).is_err())
+    assert(ops.thumbnail(2, 1, &PAIR, 0, 1, &mut px).is_err())
+    assert(ops.resize(2, 1, &PAIR, img.DIM_MAX + 1, 1, Filter.Area, &mut px) == Err(img.Error.Limit))
+    assert(ops.convert(&PAIR, 0, 3, &mut px).is_err())
+    assert(px.len() == 1 && px[0] == 42)
+}

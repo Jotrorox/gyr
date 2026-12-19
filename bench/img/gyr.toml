@@ -1,0 +1,9 @@
+[project]
+name = "img_bench"
+opt = "speed"
+
+[target]
+host = "native"
+
+[deps]
+img = { path = "../../lib/img" }

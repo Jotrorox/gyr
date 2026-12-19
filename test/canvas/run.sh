@@ -72,7 +72,7 @@ run() {
 		fail=$((fail + 1))
 		return 1
 	fi
-	bounded 120 "$tmp/check-$eng" >"$tmp/check-$eng.out" 2>"$tmp/check-$eng.err"
+	bounded 120 "$tmp/check-$eng" "$tmp/$eng.png" >"$tmp/check-$eng.out" 2>"$tmp/check-$eng.err"
 	st=$?
 	if [ "$st" != 0 ]; then
 		cat "$tmp/check-$eng.err"

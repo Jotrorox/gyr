@@ -31,13 +31,8 @@
 use img.common
 use img.common.{Error, Format, Image}
 
-// Natural (row-major) position of the k-th coefficient in zigzag order.
-const ZIGZAG: [u8; 64] = [
-    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
-    12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
-    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
-    58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
-]
+use img.jpeg.writer.ZIGZAG
+pub use img.jpeg.writer.{Subsampling, encode}
 
 // Reports whether data starts with SOI followed by another marker.
 pub fn sniff(data: &[u8]) -> bool {
@@ -971,13 +966,16 @@ fn markers(d: &mut Dec, data: &[u8], header_only: bool, planes: &mut [u8; >..], 
     }
     var pos: usize = 2
     loop {
+        // A complete SOF suffices for a prefix. On a longer input keep
+        // looking for APP1 until the first scan, without decoding it.
+        let have_header = header_only && d.frame
         let mp = match next_marker(data, pos) {
             Some(p) => p,
-            None => return Err(Error.Truncated),
+            None => return if have_header { Ok(()) } else { Err(Error.Truncated) },
         }
         let m = data[mp]
         pos = mp + 1
-        if m == 0xD9 {
+        if m == 0xD9 || (have_header && m == 0xDA) {
             break
         }
         if m == 0xD8 {
@@ -988,26 +986,25 @@ fn markers(d: &mut Dec, data: &[u8], header_only: bool, planes: &mut [u8; >..], 
             continue
         }
         if pos + 2 > data.len() {
-            return Err(Error.Truncated)
+            return if have_header { Ok(()) } else { Err(Error.Truncated) }
         }
         let len = common.be16(data, pos) as usize
         if len < 2 {
             return Err(Error.Corrupt)
         }
         if pos + len > data.len() {
-            return Err(Error.Truncated)
+            return if have_header { Ok(()) } else { Err(Error.Truncated) }
         }
         let s = pos + 2
         let e = pos + len
         if m == 0xC0 || m == 0xC1 || m == 0xC2 {
             d.progressive = m == 0xC2
             let n = frame(d, data, s, e)?
-            if header_only {
-                return Ok(())
-            }
-            grow(planes, n)
-            if d.progressive {
-                grow16(coefs, d.ncoef)
+            if !header_only {
+                grow(planes, n)
+                if d.progressive {
+                    grow16(coefs, d.ncoef)
+                }
             }
         } else if m == 0xC4 {
             dht(d, data, s, e)?
@@ -1052,7 +1049,7 @@ fn image_of(d: &Dec) -> Image {
 }
 
 // Reads what decode would report (size, channels, orientation) from the
-// headers up to the frame header, without decoding: a file it accepts can
+// headers before the first scan, without decoding: a file it accepts can
 // still fail to decode later on.
 pub fn info(data: &[u8]) -> Result<Image, Error> {
     var d = new_dec()
@@ -1096,7 +1093,7 @@ fn cmyk_channel(v: i32, nk: i32) -> u8 {
 }
 
 // Decodes JPEG bytes into out (appending width * height * 4 RGBA8 bytes).
-// On error out may hold part of the image; img.decode never leaves it so.
+// All fallible input checks precede the first output write.
 pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     var d = new_dec()
     var planes: [u8; >..] = []

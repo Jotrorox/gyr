@@ -32,7 +32,7 @@ pub fn info(data: &[u8]) -> Result<Image, Error> {
 }
 
 // Decodes QOI bytes into out (appending width * height * 4 RGBA8 bytes).
-// On error out may hold part of the image; img.decode never leaves it so.
+// All fallible input checks precede the first output write.
 pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
     if data.len() < 22 {
         return Err(Error.Truncated)
@@ -52,6 +52,29 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         return Err(Error.Corrupt)
     }
 
+    // Check chunk boundaries and count pixels before appending anything.
+    var cursor: usize = 14
+    var left = total_px
+    while left > 0 {
+        if cursor >= end_limit { return Err(Error.Truncated) }
+        let tag = data[cursor]
+        cursor += 1
+        var n: usize = 1
+        if tag == 0xFE {
+            cursor += 3
+        } else if tag == 0xFF {
+            cursor += 4
+        } else if tag >= 0xC0 {
+            n += (tag & 63) as usize
+        } else if tag >= 0x80 {
+            cursor += 1
+        }
+        if n > left { return Err(Error.Corrupt) }
+        left -= n
+    }
+    if cursor > end_limit { return Err(Error.Truncated) }
+    if cursor != end_limit { return Err(Error.Corrupt) }
+
     var index: [u8; 256] = [0; 256]
     var r: u8 = 0
     var g: u8 = 0
@@ -64,23 +87,14 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
         if run > 0 {
             run -= 1
         } else {
-            if pos >= end_limit {
-                return Err(Error.Truncated)
-            }
             let tag = data[pos]
             pos += 1
             if tag == 0xFE {
-                if pos + 3 > end_limit {
-                    return Err(Error.Truncated)
-                }
                 r = data[pos]
                 g = data[pos + 1]
                 b = data[pos + 2]
                 pos += 3
             } else if tag == 0xFF {
-                if pos + 4 > end_limit {
-                    return Err(Error.Truncated)
-                }
                 r = data[pos]
                 g = data[pos + 1]
                 b = data[pos + 2]
@@ -99,9 +113,6 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
                     g = g +% (((tag >> 2) & 3) -% 2)
                     b = b +% ((tag & 3) -% 2)
                 } else if op == 0x80 {
-                    if pos >= end_limit {
-                        return Err(Error.Truncated)
-                    }
                     let b2 = data[pos]
                     pos += 1
                     let dg = (tag & 0x3F) -% 32
@@ -128,11 +139,8 @@ pub fn decode(data: &[u8], out: &mut [u8; >..]) -> Result<Image, Error> {
 
 // Encodes packed RGBA8 pixels into QOI bytes appended to out.
 pub fn encode(width: u32, height: u32, rgba: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
-    common.check_dims(width, height)?
+    common.check_rgba(width, height, rgba)?
     let total_px = (width as usize) * (height as usize)
-    if rgba.len() < total_px * 4 {
-        return Err(Error.BadHeader)
-    }
     // Header: "qoif", width, height, channels=4, colorspace=0 (sRGB + linear alpha)
     out.push(0x71)
     out.push(0x6F)

@@ -98,3 +98,25 @@ fn png_exif_orientation() {
     var qp: [u8; >..] = []
     assert(img.decode(&q, &mut qp).unwrap().orientation == 1)
 }
+
+#[test]
+fn orient_square_cycles() {
+    // Includes both a fixed centre and an even-sized inner ring.
+    for side in 3..5 {
+        for o in 2..9 {
+            var px: [u8; >..] = []
+            let w = side as usize
+            for i in 0..(w * w * 4) { px.push(i as u8) }
+            let _ = img.orient(Image { width: side, height: side, channels: 4, format: Format.Png, orientation: o }, &mut px)
+            for y in 0..w {
+                for x in 0..w {
+                    let sx = if o >= 5 { y } else { x }
+                    let sy = if o >= 5 { x } else { y }
+                    let a = if o == 2 || o == 3 || o == 7 || o == 8 { w - 1 - sx } else { sx }
+                    let b = if o == 3 || o == 4 || o == 6 || o == 7 { w - 1 - sy } else { sy }
+                    for k in 0..4 { assert(px[(y * w + x) * 4 + k] == ((b * w + a) * 4 + k) as u8) }
+                }
+            }
+        }
+    }
+}

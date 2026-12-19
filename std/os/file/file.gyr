@@ -552,7 +552,7 @@ fn atomic_impl(path: &[u8], data: &[u8], mode: Option<u32>) -> Result<(), Errno>
         tmp.clear()
         tmp.extend(path)
         tmp.extend(".tmp-")
-        sibling_suffix(&mut tmp)
+        sibling_suffix(&mut tmp)?
         match open_with(&tmp, sys.O_WRONLY | sys.O_CREAT | sys.O_EXCL, if mode.is_some() { 0x180 } else { MODE }) {
             Ok(f) => {
                 var w = f
@@ -590,7 +590,7 @@ fn atomic_impl(path: &[u8], data: &[u8], mode: Option<u32>) -> Result<(), Errno>
 }
 
 // PID-XXXXXXXX: this process's id and 32 random bits in hex.
-fn sibling_suffix(out: &mut [u8; >..]) {
+fn sibling_suffix(out: &mut [u8; >..]) -> Result<(), Errno> {
     var pid = sys.getpid() as u32
     var d: [u8; 10] = [0; 10]
     var k: usize = 0
@@ -606,11 +606,12 @@ fn sibling_suffix(out: &mut [u8; >..]) {
     }
     out.push(45)
     var r: [u8; 4] = [0; 4]
-    sys.random(&mut r)
+    sys.try_random(&mut r)?
     for b in r {
         out.push(hex(b >> 4))
         out.push(hex(b & 15))
     }
+    Ok(())
 }
 
 fn hex(v: u8) -> u8 { if v < 10 { 48 + v } else { 87 + v } }

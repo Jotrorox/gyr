@@ -1,0 +1,213 @@
+// Preview 1 resources are private to the context. No guest number is an OS
+// descriptor. Inodes survive unlink and renumber until the context is dropped.
+use str
+
+const AGAIN: i32 = 6
+const BADF: i32 = 8
+const EXIST: i32 = 20
+const FAULT: i32 = 21
+const FBIG: i32 = 22
+const INVAL: i32 = 28
+const IO: i32 = 29
+const ISDIR: i32 = 31
+const LOOP: i32 = 32
+const MFILE: i32 = 33
+const NAMETOOLONG: i32 = 37
+const NOENT: i32 = 44
+const NOSPC: i32 = 51
+const NOTCONN: i32 = 53
+const NOTDIR: i32 = 54
+const NOTEMPTY: i32 = 55
+const NOTSOCK: i32 = 57
+const OVERFLOW: i32 = 61
+const PIPE: i32 = 64
+const SPIPE: i32 = 70
+const XDEV: i32 = 75
+const DENIED: i32 = 76
+
+const CHAR: u8 = 2
+const DIR: u8 = 3
+const FILE: u8 = 4
+const SOCKET: u8 = 6
+const SYMLINK: u8 = 7
+
+pub const RIGHT_FD_DATASYNC: u64 = 1 << 0
+pub const RIGHT_FD_READ: u64 = 1 << 1
+pub const RIGHT_FD_SEEK: u64 = 1 << 2
+pub const RIGHT_FD_FDSTAT_SET_FLAGS: u64 = 1 << 3
+pub const RIGHT_FD_SYNC: u64 = 1 << 4
+pub const RIGHT_FD_TELL: u64 = 1 << 5
+pub const RIGHT_FD_WRITE: u64 = 1 << 6
+pub const RIGHT_FD_ADVISE: u64 = 1 << 7
+pub const RIGHT_FD_ALLOCATE: u64 = 1 << 8
+pub const RIGHT_PATH_CREATE_DIRECTORY: u64 = 1 << 9
+pub const RIGHT_PATH_CREATE_FILE: u64 = 1 << 10
+pub const RIGHT_PATH_LINK_SOURCE: u64 = 1 << 11
+pub const RIGHT_PATH_LINK_TARGET: u64 = 1 << 12
+pub const RIGHT_PATH_OPEN: u64 = 1 << 13
+pub const RIGHT_FD_READDIR: u64 = 1 << 14
+pub const RIGHT_PATH_READLINK: u64 = 1 << 15
+pub const RIGHT_PATH_RENAME_SOURCE: u64 = 1 << 16
+pub const RIGHT_PATH_RENAME_TARGET: u64 = 1 << 17
+pub const RIGHT_PATH_FILESTAT_GET: u64 = 1 << 18
+pub const RIGHT_PATH_FILESTAT_SET_SIZE: u64 = 1 << 19
+pub const RIGHT_PATH_FILESTAT_SET_TIMES: u64 = 1 << 20
+pub const RIGHT_FD_FILESTAT_GET: u64 = 1 << 21
+pub const RIGHT_FD_FILESTAT_SET_SIZE: u64 = 1 << 22
+pub const RIGHT_FD_FILESTAT_SET_TIMES: u64 = 1 << 23
+pub const RIGHT_PATH_SYMLINK: u64 = 1 << 24
+pub const RIGHT_PATH_REMOVE_DIRECTORY: u64 = 1 << 25
+pub const RIGHT_PATH_UNLINK_FILE: u64 = 1 << 26
+pub const RIGHT_POLL_FD_READWRITE: u64 = 1 << 27
+pub const RIGHT_SOCK_SHUTDOWN: u64 = 1 << 28
+pub const RIGHT_SOCK_ACCEPT: u64 = 1 << 29
+
+const FILE_RIGHTS: u64 = 511 | RIGHT_FD_FILESTAT_GET | RIGHT_FD_FILESTAT_SET_SIZE | RIGHT_FD_FILESTAT_SET_TIMES | RIGHT_POLL_FD_READWRITE
+// Directory and path operations occupy bits 9..26 except FD_FILESTAT_SET_SIZE.
+const DIR_RIGHTS: u64 = 0x07bffe00 | RIGHT_FD_FDSTAT_SET_FLAGS | RIGHT_POLL_FD_READWRITE | RIGHT_FD_SYNC | RIGHT_FD_DATASYNC
+const STREAM_RIGHTS: u64 = RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_SOCK_SHUTDOWN | RIGHT_POLL_FD_READWRITE | RIGHT_FD_FDSTAT_SET_FLAGS | RIGHT_FD_FILESTAT_GET
+const NONE: usize = 0xffffffff
+pub const MAX_FDS: usize = 128
+pub const MAX_NODES: usize = 1024
+pub const MAX_STORAGE: usize = 16 * 1024 * 1024
+pub const MAX_IO: usize = 64 * 1024 * 1024
+const PATH_MAX: usize = 4096
+
+struct Node {
+    kind: u8, base: usize, len: usize, capacity: usize, links: usize,
+    accessed: u64, changed: u64, modified: u64,
+    peer: usize, pending: usize, shutdown: u8,
+}
+struct Entry { parent: usize, ino: usize, name: [u8; ..255] }
+struct Fd { ino: usize, pos: u64, rights: u64, child: u64, flags: u16, preopen: bool }
+const CLOSED: Fd = Fd { ino: NONE, pos: 0, rights: 0, child: 0, flags: 0, preopen: false }
+
+pub struct Context {
+    sockets: [P2Socket; >..], packets: [P2Packet; >..],
+    http_messages: [HttpMessage; >..], http_fields: [HttpEntry; >..], http_groups: usize,
+    args: [u8; >..], env: [u8; >..], argc: usize, envc: usize,
+    fds: [Fd; 128], nodes: [Node; >..], entries: [Entry; >..], data: [u8; >..],
+    io: usize, now: u64, exited: bool, code: u32, pub signal: u32,
+}
+
+fn node(kind: u8, now: u64) -> Node {
+    Node { kind: kind, base: 0, len: 0, capacity: 0, links: 1,
+        accessed: now, modified: now, changed: now, peer: NONE, pending: NONE, shutdown: 0 }
+}
+fn handle(ino: usize, rights: u64) -> Fd { Fd { ino: ino, rights: rights, ..CLOSED } }
+
+pub fn create() -> Context {
+    Context { sockets: [], packets: [], http_messages: [], http_fields: [], http_groups: 0, args: [], env: [], argc: 0, envc: 0, fds: [CLOSED; 128], nodes: [], entries: [], data: [],
+        io: MAX_IO, now: 1, exited: false, code: 0, signal: 0 }
+}
+fn ensure(c: &mut Context) {
+    if c.nodes.len() != 0 { return }
+    for i in 0..3 {
+        c.nodes.push(node(CHAR, 0))
+        c.fds[i] = handle(i, RIGHT_FD_FILESTAT_GET | RIGHT_POLL_FD_READWRITE | RIGHT_FD_FDSTAT_SET_FLAGS | if i == 0 { RIGHT_FD_READ } else { RIGHT_FD_WRITE })
+    }
+}
+
+fn valid(c: &Context, fd: usize) -> bool { fd < MAX_FDS && c.fds[fd].ino != NONE }
+// Preview 1 defines FD_SEEK to include FD_TELL.
+fn effective(rights: u64) -> u64 {
+    if rights & RIGHT_FD_SEEK != 0 { rights | RIGHT_FD_TELL } else { rights }
+}
+fn need(c: &Context, fd: usize, rights: u64) -> Result<usize, i32> {
+    if !valid(c, fd) { return Err(BADF) }
+    if (effective(c.fds[fd].rights) & rights) != rights { return Err(DENIED) }
+    Ok(c.fds[fd].ino)
+}
+
+fn free_fd(c: &Context) -> Result<usize, i32> {
+    for i in 3..MAX_FDS { if c.fds[i].ino == NONE { return Ok(i) } }
+    Err(MFILE)
+}
+fn spend(c: &mut Context, n: usize) -> Result<(), i32> {
+    if n > c.io { return Err(NOSPC) }
+    c.io -= n
+    Ok(())
+}
+fn bytes(c: &Context, i: usize) -> &[u8] {
+    if i >= c.nodes.len() { return &c.data[0..0] }
+    let n = c.nodes[i]
+    &c.data[n.base..n.base + n.len]
+}
+
+// Each allocation doubles until it fits. The cumulative limit includes all
+// superseded extents. A truncated file always reads back zeroes on re-growth.
+fn resize(c: &mut Context, i: usize, size: usize) -> Result<(), i32> {
+    if size > MAX_STORAGE { return Err(FBIG) }
+    let n = c.nodes[i]
+    if size > n.capacity {
+        let cap = size.max((n.capacity * 2).max(64)).min(MAX_STORAGE)
+        let base = c.data.len()
+        if cap > MAX_STORAGE - base { return Err(NOSPC) }
+        for j in 0..n.len { let b = c.data[n.base + j]; c.data.push(b) }
+        for _ in n.len..cap { c.data.push(0) }
+        c.nodes[i].base = base
+        c.nodes[i].capacity = cap
+    } else if size > n.len {
+        for j in n.len..size { c.data[n.base + j] = 0 }
+    }
+    c.nodes[i].len = size
+    c.nodes[i].modified = c.now
+    c.nodes[i].changed = c.now
+    Ok(())
+}
+fn append(c: &mut Context, i: usize, data: &[u8]) -> Result<(), i32> {
+    let start = c.nodes[i].len
+    if data.len() > MAX_STORAGE - start { return Err(NOSPC) }
+    resize(c, i, start + data.len())?
+    let base = c.nodes[i].base + start
+    for j, b in data { c.data[base + j] = b }
+    Ok(())
+}
+
+pub fn stdin(c: &mut Context, data: &[u8]) -> Result<(), i32> { ensure(c); append(c, 0, data) }
+pub fn stdout(c: &Context) -> &[u8] { bytes(c, 1) }
+pub fn stderr(c: &Context) -> &[u8] { bytes(c, 2) }
+
+fn text(out: &mut [u8; >..], s: &[u8]) -> Result<(), i32> {
+    if str.find(s, 0).is_some() { return Err(INVAL) }
+    if s.len() >= 1048576 - out.len() { return Err(NOSPC) }
+    out.extend(s)
+    out.push(0)
+    Ok(())
+}
+pub fn arg(c: &mut Context, s: &[u8]) -> Result<(), i32> {
+    text(&mut c.args, s)?
+    c.argc += 1
+    Ok(())
+}
+pub fn envir(c: &mut Context, s: &[u8]) -> Result<(), i32> {
+    if s.len() == 0 || s[0] == 61 || str.find(s, 61).is_none() { return Err(INVAL) }
+    text(&mut c.env, s)?
+    c.envc += 1
+    Ok(())
+}
+
+pub fn preopen(c: &mut Context, name: &[u8]) -> Result<usize, i32> {
+    ensure(c)
+    if name.len() == 0 || name.len() > 255 || str.find(name, 0).is_some() { return Err(INVAL) }
+    let fd = free_fd(c)?
+    let ino = c.nodes.len()
+    if ino >= MAX_NODES || c.entries.len() >= MAX_NODES { return Err(NOSPC) }
+    for e in c.entries { if e.parent == NONE && e.ino != NONE && str.eq(&e.name, name) { return Err(EXIST) } }
+    var entry = Entry { parent: NONE, ino: ino, name: [] }
+    entry.name.extend(name)
+    c.entries.push(entry)
+    c.nodes.push(node(DIR, c.now))
+    c.fds[fd] = Fd { ino: ino, rights: DIR_RIGHTS, child: DIR_RIGHTS | FILE_RIGHTS, preopen: true, ..CLOSED }
+    Ok(fd)
+}
+
+// Restrict existing and inheritable rights without changing any other handle.
+pub fn restrict(c: &mut Context, fd: usize, rights: u64, child: u64) -> Result<(), i32> {
+    ensure(c)
+    _ = need(c, fd, rights)?
+    if effective(c.fds[fd].child) & child != child { return Err(DENIED) }
+    c.fds[fd].rights = rights
+    c.fds[fd].child = child
+    Ok(())
+}

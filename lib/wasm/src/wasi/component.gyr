@@ -1,0 +1,297 @@
+// The command linker follows indices, not section order or debug names.
+// All spans point into the caller's immutable component bytes. Distinct
+// index spaces are used for component values and core declarations.
+use str
+use str.utf8
+use wasm
+
+const COMPONENT_HEADER: &[u8] = "\0asm\x0d\0\x01\0"
+const CORE_HEADER: &[u8] = "\0asm\x01\0\0\0"
+const LINK_LIMIT: usize = 16384
+struct Span { start: usize, end: usize }
+const EMPTY: Span = Span { start: 0, end: 0 }
+struct Cursor { data: &[u8], pos: usize, end: usize }
+fn part(b: &[u8], s: Span) -> &[u8] { &b[s.start..s.end] }
+fn octet(r: &mut Cursor) -> Result<u8, wasm.Error> {
+    if r.pos >= r.end { return Err(wasm.Error.Invalid) }
+    let b = r.data[r.pos]
+    r.pos += 1
+    Ok(b)
+}
+fn expect_byte(r: &mut Cursor, t: u8) -> Result<(), wasm.Error> {
+    if octet(r)? != t { return Err(wasm.Error.Invalid) }
+    Ok(())
+}
+fn number(r: &mut Cursor) -> Result<usize, wasm.Error> {
+    var n: usize = 0
+    for i in 0..5 {
+        let b = octet(r)?
+        if i == 4 && b >= 16 { return Err(wasm.Error.Invalid) }
+        n = n | (((b & 127) as usize) << (i * 7))
+        if b < 128 { return Ok(n) }
+    }
+    Err(wasm.Error.Invalid)
+}
+fn ref_index(r: &mut Cursor, n: usize) -> Result<usize, wasm.Error> {
+    let i = number(r)?
+    if i >= n { return Err(wasm.Error.Invalid) }
+    Ok(i)
+}
+fn blob(r: &mut Cursor) -> Result<Span, wasm.Error> {
+    let n = number(r)?
+    if n > r.end - r.pos { return Err(wasm.Error.Invalid) }
+    let start = r.pos
+    r.pos += n
+    Ok(Span { start: start, end: r.pos })
+}
+fn symbol(r: &mut Cursor) -> Result<Span, wasm.Error> {
+    let s = blob(r)?
+    if !utf8.valid(part(r.data, s)) { return Err(wasm.Error.Invalid) }
+    Ok(s)
+}
+fn external(r: &mut Cursor) -> Result<Span, wasm.Error> {
+    if octet(r)? > 1 { return Err(wasm.Error.Unsupported) }
+    symbol(r)
+}
+fn arity(r: &mut Cursor) -> Result<usize, wasm.Error> {
+    let n = number(r)?
+    if n > LINK_LIMIT { return Err(wasm.Error.Limit) }
+    Ok(n)
+}
+fn optional(r: &mut Cursor) -> Result<bool, wasm.Error> {
+    let tag = octet(r)?
+    if tag > 1 { return Err(wasm.Error.Invalid) }
+    Ok(tag == 1)
+}
+fn skip_external_type(r: &mut Cursor) -> Result<(), wasm.Error> {
+    let kind = octet(r)?
+    if kind == 3 && optional(r)? { return Ok(()) }
+    if kind == 0 { expect_byte(r, 17)? }
+    if kind > 5 || kind == 2 { return Err(wasm.Error.Unsupported) }
+    _ = number(r)?
+    Ok(())
+}
+// Consume value, function and interface type declarations. Reject
+// asynchronous and extended forms that this synchronous ABI cannot run.
+#[recursive(max_depth = 32)]
+fn component_type(r: &mut Cursor, depth: usize) -> Result<u8, wasm.Error> {
+    if depth >= 24 { return Err(wasm.Error.Limit) }
+    let t = octet(r)?
+    if t >= 0x73 && t <= 0x7f { return Ok(t) }
+    if t == 0x42 || t == 0x41 {
+        let n = arity(r)?
+        for _ in 0..n {
+            let tag = octet(r)?
+            if tag == 1 { _ = component_type(r, depth + 1)? } else if tag == 2 {
+                let kind = octet(r)?
+                if kind == 0 { _ = octet(r)? }
+                let origin = octet(r)?
+                _ = number(r)?
+                if origin == 2 { _ = number(r)? } else if origin < 2 { _ = symbol(r)? } else { return Err(wasm.Error.Invalid) }
+            } else if tag == 4 || (tag == 3 && t == 0x41) { _ = external(r)?; skip_external_type(r)? } else { return Err(wasm.Error.Unsupported) }
+        }
+    } else if t == 0x40 || (t >= 0x6d && t <= 0x6f) || t == 0x71 || t == 0x72 {
+        let n = arity(r)?
+        for _ in 0..n {
+            if t != 0x6f { _ = symbol(r)? }
+            if t == 0x71 { if optional(r)? { _ = number(r)? }; expect_byte(r, 0)? } else if t != 0x6d && t != 0x6e { _ = number(r)? }
+        }
+        if t == 0x40 {
+            if optional(r)? { expect_byte(r, 0)? } else { _ = number(r)? }
+        }
+    } else if t == 0x70 || t == 0x6b || t == 0x69 || t == 0x68 { _ = number(r)? } else if t == 0x6a {
+        if optional(r)? { _ = number(r)? }
+        if optional(r)? { _ = number(r)? }
+    } else if t == 0x3f { expect_byte(r, 0x7f)?; if optional(r)? { _ = number(r)? } } else { return Err(wasm.Error.Unsupported) }
+    Ok(t)
+}
+
+struct Link { name: Span, iface: Span, owner: usize, encoding: u8, alloc: Span, mem: Span, post: Span, drop: bool }
+const UNBOUND_LINK: Link = Link { name: EMPTY, iface: EMPTY, owner: NONE, encoding: 0, alloc: EMPTY, mem: EMPTY, post: EMPTY, drop: false }
+struct Instance { module: usize, start: usize, end: usize }
+struct Named { name: Span, index: usize, kind: u8 }
+struct Plan {
+    modules: [Span; >..], instances: [Instance; >..], fields: [Named; >..],
+    funcs: [Link; >..], memories: [Link; >..], types: [Link; >..],
+    interfaces: [Link; >..], lifts: [Link; >..], wrappers: [Span; >..], run: Link, proxy: bool,
+}
+fn plan() -> Plan {
+    Plan { modules: [], instances: [], fields: [], funcs: [], memories: [], types: [], interfaces: [], lifts: [], wrappers: [], run: UNBOUND_LINK, proxy: false }
+}
+fn core_instance(g: &mut Plan, r: &mut Cursor) -> Result<(), wasm.Error> {
+    let inline = optional(r)?
+    let module = if inline { NONE } else { ref_index(r, g.modules.len())? }
+    let start = g.fields.len()
+    let n = arity(r)?
+    if n + start > LINK_LIMIT { return Err(wasm.Error.Limit) }
+    for _ in 0..n {
+        let name = symbol(r)?
+        let kind = octet(r)?
+        let i = number(r)?
+        if !inline {
+            if kind != 18 || i >= g.instances.len() { return Err(wasm.Error.Invalid) }
+        } else if (kind == 0 && i >= g.funcs.len()) || (kind == 2 && i >= g.memories.len()) || kind > 4 { return Err(wasm.Error.Invalid) }
+        g.fields.push(Named { name: name, index: i, kind: kind })
+    }
+    g.instances.push(Instance { module: module, start: start, end: g.fields.len() })
+    Ok(())
+}
+fn alias_entry(g: &mut Plan, r: &mut Cursor) -> Result<(), wasm.Error> {
+    let kind = octet(r)?
+    if kind == 0 {
+        let sort = octet(r)?
+        expect_byte(r, 1)?
+        let i = ref_index(r, g.instances.len())?
+        let target = Link { name: symbol(r)?, owner: i, ..UNBOUND_LINK }
+        if sort == 0 { g.funcs.push(target) } else if sort == 2 { g.memories.push(target) } else if sort != 1 && sort != 3 { return Err(wasm.Error.Unsupported) }
+    } else {
+        expect_byte(r, 0)?
+        let item = g.interfaces[ref_index(r, g.interfaces.len())?]
+        let n = symbol(r)?
+        let target = Link { name: n, iface: item.iface, ..UNBOUND_LINK }
+        if kind == 1 { g.lifts.push(target) } else if kind == 3 { g.types.push(target) } else { return Err(wasm.Error.Unsupported) }
+    }
+    Ok(())
+}
+fn canon(g: &mut Plan, r: &mut Cursor) -> Result<(), wasm.Error> {
+    let form = octet(r)?
+    if form == 3 {
+        let t = g.types[ref_index(r, g.types.len())?]
+        if t.iface.end == 0 { return Err(wasm.Error.Unsupported) }
+        g.funcs.push(Link { drop: true, ..t })
+        return Ok(())
+    }
+    if form > 1 { return Err(wasm.Error.Unsupported) }
+    expect_byte(r, 0)?
+    var target = if form == 0 { g.funcs[ref_index(r, g.funcs.len())?] } else { g.lifts[ref_index(r, g.lifts.len())?] }
+    if (form == 0 && target.owner == NONE) || (form == 1 && target.iface.end == 0) { return Err(wasm.Error.Unsupported) }
+    let n = arity(r)?
+    var seen: usize = 0
+    for _ in 0..n {
+        let opt = octet(r)?
+        if opt > 5 { return Err(wasm.Error.Unsupported) }
+        if (seen & (1 << opt)) != 0 || (opt < 3 && seen & 7 != 0) { return Err(wasm.Error.Invalid) }
+        seen = seen | (1 << opt)
+        if opt < 3 { target.encoding = opt } else {
+            if form == 1 && opt == 5 { return Err(wasm.Error.Invalid) }
+            let source = if opt == 3 { g.memories[ref_index(r, g.memories.len())?] } else { g.funcs[ref_index(r, g.funcs.len())?] }
+            if source.owner == NONE || (target.owner != NONE && source.owner != target.owner) { return Err(wasm.Error.Unsupported) }
+            target.owner = source.owner
+            if opt == 3 { target.mem = source.name } else if opt == 4 { target.alloc = source.name } else { target.post = source.name }
+        }
+    }
+    if form == 0 {
+        _ = ref_index(r, g.types.len())?
+        g.lifts.push(target)
+    } else { g.funcs.push(target) }
+    Ok(())
+}
+
+// wit-component wraps the lifted run function in a nested component
+// which imports it, ascribes its public type and exports it as "run".
+fn wrapper(b: &[u8], s: Span, proxy: bool) -> Result<Span, wasm.Error> {
+    if !str.starts_with(part(b, s), COMPONENT_HEADER) { return Err(wasm.Error.Invalid) }
+    var r = Cursor { data: b, pos: s.start + 8, end: s.end }
+    var source = EMPTY
+    var run = false
+    while r.pos < r.end {
+        let id = octet(&mut r)?
+        let sec = blob(&mut r)?
+        var q = Cursor { data: b, pos: sec.start, end: sec.end }
+        if id == 0 { _ = symbol(&mut q)?; continue }
+        let n = arity(&mut q)?
+        for _ in 0..n {
+            if id == 7 { _ = component_type(&mut q, 0)? } else if id == 10 {
+                let label = external(&mut q)?
+                let kind = octet(&mut q)?
+                if kind == 3 {
+                    if !optional(&mut q)? { _ = number(&mut q)? }
+                } else if kind == 1 && source.end == 0 {
+                    source = label
+                    _ = number(&mut q)?
+                } else { return Err(wasm.Error.Unsupported) }
+            } else if id == 11 {
+                let label = part(b, external(&mut q)?)
+                let kind = octet(&mut q)?
+                let idx = number(&mut q)?
+                if optional(&mut q)? { skip_external_type(&mut q)? }
+                if kind == 3 { continue }
+                if kind != 1 || idx != 0 || !str.eq(label, if proxy { "handle" } else { "run" }) { return Err(wasm.Error.Unsupported) }
+                run = true
+            } else { return Err(wasm.Error.Unsupported) }
+        }
+        if q.pos != q.end { return Err(wasm.Error.Invalid) }
+    }
+    if source.end == 0 || !run { return Err(wasm.Error.MissingExport) }
+    Ok(source)
+}
+fn component_instance(g: &mut Plan, r: &mut Cursor) -> Result<(), wasm.Error> {
+    let inline = optional(r)?
+    let source = if inline { EMPTY } else { g.wrappers[ref_index(r, g.wrappers.len())?] }
+    let n = arity(r)?
+    var target = UNBOUND_LINK
+    for _ in 0..n {
+        let name = if inline { external(r)? } else { symbol(r)? }
+        let kind = octet(r)?
+        if kind == 3 { _ = ref_index(r, g.types.len())?; continue }
+        if kind != 1 { return Err(wasm.Error.Unsupported) }
+        let i = ref_index(r, g.lifts.len())?
+        if (inline && str.eq(part(r.data, name), if g.proxy { "handle" } else { "run" })) || (!inline && str.eq(part(r.data, name), part(r.data, source))) {
+            target = g.lifts[i]
+        }
+    }
+    g.interfaces.push(target)
+    Ok(())
+}
+
+fn p2_iface(name: &[u8]) -> Result<&[u8], wasm.Error> {
+    if !str.starts_with(name, "wasi:") { return Err(wasm.Error.MissingImport) }
+    let end = match str.find(name, 64) { Some(i) => i, None => return Err(wasm.Error.MissingImport) }
+    if !str.starts_with(&name[end..name.len()], "@0.2.") || name.len() <= end + 5 { return Err(wasm.Error.MissingImport) }
+    for x in &name[end + 5..name.len()] { if x < 48 || x > 57 { return Err(wasm.Error.MissingImport) } }
+    Ok(&name[5..end])
+}
+fn component_plan(g: &mut Plan, b: &[u8]) -> Result<(), wasm.Error> {
+    var r = Cursor { data: b, pos: 8, end: b.len() }
+    var budget = LINK_LIMIT
+    while r.pos < r.end {
+        let id = octet(&mut r)?
+        let sec = blob(&mut r)?
+        var q = Cursor { data: b, pos: sec.start, end: sec.end }
+        if id == 0 { _ = symbol(&mut q)?; continue }
+        if budget == 0 { return Err(wasm.Error.Limit) }
+        budget -= 1
+        if id == 1 {
+            if !str.starts_with(part(b, sec), CORE_HEADER) { return Err(wasm.Error.Invalid) }
+            g.modules.push(sec)
+            continue
+        }
+        if id == 4 { g.wrappers.push(wrapper(b, sec, g.proxy)?); continue }
+        let n = arity(&mut q)?
+        if n > budget { return Err(wasm.Error.Limit) }
+        budget -= n
+        for _ in 0..n {
+            if id == 2 { core_instance(g, &mut q)? } else if id == 5 { component_instance(g, &mut q)? } else if id == 6 { alias_entry(g, &mut q)? } else if id == 7 { _ = component_type(&mut q, 0)?; g.types.push(UNBOUND_LINK) } else if id == 8 { canon(g, &mut q)? } else if id == 10 {
+                let field = external(&mut q)?
+                _ = p2_iface(part(b, field))?
+                expect_byte(&mut q, 5)?
+                _ = ref_index(&mut q, g.types.len())?
+                g.interfaces.push(Link { iface: field, ..UNBOUND_LINK })
+            } else if id == 11 {
+                let field = external(&mut q)?
+                let iface = p2_iface(part(b, field))?
+                expect_byte(&mut q, 5)?
+                let item = g.interfaces[ref_index(&mut q, g.interfaces.len())?]
+                if optional(&mut q)? { skip_external_type(&mut q)? }
+                if str.eq(iface, if g.proxy { "http/incoming-handler" } else { "cli/run" }) {
+                    if g.run.owner != NONE { return Err(wasm.Error.Invalid) }
+                    g.run = item
+                }
+                g.interfaces.push(item)
+            } else { return Err(wasm.Error.Unsupported) }
+        }
+        if q.pos != q.end { return Err(wasm.Error.Invalid) }
+    }
+    if g.run.owner == NONE || g.instances[g.run.owner].module == NONE { return Err(wasm.Error.MissingExport) }
+    Ok(())
+}

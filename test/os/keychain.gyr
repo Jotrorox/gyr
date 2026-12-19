@@ -1,0 +1,109 @@
+// gyr: check --host macos-aarch64
+// GYR_TEST_KEYCHAIN=1 gyr run test/os/keychain.gyr additionally tests
+// the current user's store with one newly generated disposable account.
+use os.env
+use os.stdio
+use os.file
+use os.temp
+use os.vault
+use os.keychain
+use os.sys
+use std.encoding.hex
+use std.str
+
+fn invalid_inputs() {
+    var out: [u8; 2] = [9; 2]
+    let long: [u8; 129] = [97; 129]
+    let big: [u8; 2561] = [42; 2561]
+    assert(keychain.store("", "a", "secret").is_err())
+    assert(keychain.store("s", "", "secret").is_err())
+    assert(keychain.store("s", "a", "").is_err())
+    assert(keychain.store("s", "a", &big).is_err())
+    assert(keychain.load("s", &long, &mut out).is_err())
+    assert(keychain.load(&long, "a", &mut out).is_err())
+    assert(keychain.delete("s\0x", "a").is_err())
+    assert(keychain.delete("s", "a\0x").is_err())
+    assert(vault.provision("", "a").is_err())
+    assert(vault.save("", "a", "", "", "", &mut out).is_err())
+    assert(vault.load("", "a", "", "", &mut out).is_err())
+    assert(out[0] == 9 && out[1] == 9)
+}
+
+fn vault_round_trip(service: &[u8], account: &[u8], path: &[u8]) -> Result<(), vault.Error> {
+    var work: [u8; 100] = [0; 100]
+    match vault.save(service, account, path, "prefs", "my settings", &mut work) {
+        Err(vault.Error.Keychain(keychain.Error.NotFound)) => {}
+        _ => return Err(vault.Error.Exists),
+    }
+    vault.provision(service, account)?
+    vault.save(service, account, path, "prefs", "my settings", &mut work)?
+    match vault.provision(service, account) {
+        Err(vault.Error.Exists) => {}
+        _ => return Err(vault.Error.WrongKeySize),
+    }
+    let n = vault.load(service, account, path, "prefs", &mut work)?
+    if !str.eq(&work[0..n], "my settings") { return Err(vault.Error.WrongKeySize) }
+    if vault.load(service, account, path, "other", &mut work).is_ok() { return Err(vault.Error.WrongKeySize) }
+    Ok(())
+}
+
+fn round_trip(service: &[u8], account: &[u8]) -> Result<(), keychain.Error> {
+    let binary: [u8; 4] = [0, 0xFF, 10, 0]
+    keychain.store(service, account, &binary)?
+    var out: [u8; 32] = [9; 32]
+    match vault.load(service, account, "", "", &mut out) {
+        Err(vault.Error.WrongKeySize) => {}
+        _ => return Err(keychain.Error.Invalid),
+    }
+    match keychain.load(service, account, &mut out[0..3]) {
+        Err(keychain.Error.TooSmall) => {}
+        _ => return Err(keychain.Error.Invalid),
+    }
+    for b in out { if b != 9 { return Err(keychain.Error.Invalid) } }
+    let n = keychain.load(service, account, &mut out)?
+    if !str.eq(&out[0..n], &binary) { return Err(keychain.Error.Invalid) }
+    let replacement: [u8; 32] = [0xAA; 32]
+    keychain.store(service, account, &replacement)?
+    let m = keychain.load(service, account, &mut out)?
+    if m != 32 || !str.eq(&out, &replacement) { return Err(keychain.Error.Invalid) }
+    var full: [u8; 2560] = [0; 2560]
+    for i in 0..full.len() { full[i] = i as u8 }
+    keychain.store(service, account, &full)?
+    var read: [u8; 2560] = [0; 2560]
+    let size = keychain.load(service, account, &mut read)?
+    if size != full.len() || !str.eq(&read, &full) { return Err(keychain.Error.Invalid) }
+    Ok(())
+}
+
+fn main() {
+    invalid_inputs()
+    var flag: [u8; 2] = [0; 2]
+    if env.get("GYR_TEST_KEYCHAIN", &mut flag).is_none() || flag[0] != 49 || flag[1] != 0 { return }
+    var raw: [u8; 16] = [0; 16]
+    sys.random(&mut raw)
+    var account: [u8; 32] = [0; 32]
+    let _ = hex.encode(&raw, &mut account).unwrap()
+    let service = "org.gyr.KeychainTest"
+    var out: [u8; 32] = [0; 32]
+    match keychain.load(service, &account, &mut out) {
+        Err(keychain.Error.NotFound) => {}
+        _ => { assert(false)
+            return
+        }
+    }
+    var path: [u8; >..] = []
+    let f = temp.create_file("gyr-vault-", &mut path).unwrap()
+    file.close(f).unwrap()
+    let saved = vault_round_trip(service, &account, &path)
+    let removed = file.remove(&path)
+    let result = round_trip(service, &account)
+    keychain.delete(service, &account).unwrap()
+    removed.unwrap()
+    saved.unwrap()
+    result.unwrap()
+    match keychain.load(service, &account, &mut out) {
+        Err(keychain.Error.NotFound) => {}
+        _ => assert(false),
+    }
+    stdio.out("keychain: vault and binary round trips passed, disposable entry removed\n")
+}

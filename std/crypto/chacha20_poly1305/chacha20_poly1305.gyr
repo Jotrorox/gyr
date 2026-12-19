@@ -1,5 +1,6 @@
 // RFC 8439 ChaCha20 stream cipher, Poly1305 one-time authenticator,
-// and AEAD_CHACHA20_POLY1305 for TLS 1.3 (TLS_CHACHA20_POLY1305_SHA256).
+// and AEAD_CHACHA20_POLY1305.
+use std.crypto.hkdf.ct_eq
 
 fn cc_rotl(v: u32, n: u8) -> u32 {
     (v << (n & 31)) | (v >> ((32 -% n) & 31))

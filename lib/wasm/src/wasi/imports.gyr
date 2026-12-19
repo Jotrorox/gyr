@@ -1,0 +1,101 @@
+use wasm
+
+const WASI: &[u8] = "wasi_snapshot_preview1"
+
+const ARGS_GET: u32 = 0
+const ARGS_SIZES_GET: u32 = 1
+const CLOCK_RES_GET: u32 = 2
+const CLOCK_TIME_GET: u32 = 3
+const ENVIRON_GET: u32 = 4
+const ENVIRON_SIZES_GET: u32 = 5
+const FD_ADVISE: u32 = 6
+const FD_ALLOCATE: u32 = 7
+const FD_CLOSE: u32 = 8
+const FD_DATASYNC: u32 = 9
+const FD_FDSTAT_GET: u32 = 10
+const FD_FDSTAT_SET_FLAGS: u32 = 11
+const FD_FDSTAT_SET_RIGHTS: u32 = 12
+const FD_FILESTAT_GET: u32 = 13
+const FD_FILESTAT_SET_SIZE: u32 = 14
+const FD_FILESTAT_SET_TIMES: u32 = 15
+const FD_PREAD: u32 = 16
+const FD_PRESTAT_GET: u32 = 17
+const FD_PRESTAT_DIR_NAME: u32 = 18
+const FD_PWRITE: u32 = 19
+const FD_READ: u32 = 20
+const FD_READDIR: u32 = 21
+const FD_RENUMBER: u32 = 22
+const FD_SEEK: u32 = 23
+const FD_SYNC: u32 = 24
+const FD_TELL: u32 = 25
+const FD_WRITE: u32 = 26
+const PATH_CREATE_DIRECTORY: u32 = 27
+const PATH_FILESTAT_GET: u32 = 28
+const PATH_FILESTAT_SET_TIMES: u32 = 29
+const PATH_LINK: u32 = 30
+const PATH_OPEN: u32 = 31
+const PATH_READLINK: u32 = 32
+const PATH_REMOVE_DIRECTORY: u32 = 33
+const PATH_RENAME: u32 = 34
+const PATH_SYMLINK: u32 = 35
+const PATH_UNLINK_FILE: u32 = 36
+const POLL_ONEOFF: u32 = 37
+const PROC_EXIT: u32 = 38
+const PROC_RAISE: u32 = 39
+const RANDOM_GET: u32 = 40
+const SCHED_YIELD: u32 = 41
+const SOCK_ACCEPT: u32 = 42
+const SOCK_RECV: u32 = 43
+const SOCK_SEND: u32 = 44
+const SOCK_SHUTDOWN: u32 = 45
+
+const TABLE: [wasm.Import; 46] = [
+    wasm.Import { module: WASI, name: "args_get", params: "\x7f\x7f", result: wasm.I32, id: ARGS_GET },
+    wasm.Import { module: WASI, name: "args_sizes_get", params: "\x7f\x7f", result: wasm.I32, id: ARGS_SIZES_GET },
+    wasm.Import { module: WASI, name: "clock_res_get", params: "\x7f\x7f", result: wasm.I32, id: CLOCK_RES_GET },
+    wasm.Import { module: WASI, name: "clock_time_get", params: "\x7f\x7e\x7f", result: wasm.I32, id: CLOCK_TIME_GET },
+    wasm.Import { module: WASI, name: "environ_get", params: "\x7f\x7f", result: wasm.I32, id: ENVIRON_GET },
+    wasm.Import { module: WASI, name: "environ_sizes_get", params: "\x7f\x7f", result: wasm.I32, id: ENVIRON_SIZES_GET },
+    wasm.Import { module: WASI, name: "fd_advise", params: "\x7f\x7e\x7e\x7f", result: wasm.I32, id: FD_ADVISE },
+    wasm.Import { module: WASI, name: "fd_allocate", params: "\x7f\x7e\x7e", result: wasm.I32, id: FD_ALLOCATE },
+    wasm.Import { module: WASI, name: "fd_close", params: "\x7f", result: wasm.I32, id: FD_CLOSE },
+    wasm.Import { module: WASI, name: "fd_datasync", params: "\x7f", result: wasm.I32, id: FD_DATASYNC },
+    wasm.Import { module: WASI, name: "fd_fdstat_get", params: "\x7f\x7f", result: wasm.I32, id: FD_FDSTAT_GET },
+    wasm.Import { module: WASI, name: "fd_fdstat_set_flags", params: "\x7f\x7f", result: wasm.I32, id: FD_FDSTAT_SET_FLAGS },
+    wasm.Import { module: WASI, name: "fd_fdstat_set_rights", params: "\x7f\x7e\x7e", result: wasm.I32, id: FD_FDSTAT_SET_RIGHTS },
+    wasm.Import { module: WASI, name: "fd_filestat_get", params: "\x7f\x7f", result: wasm.I32, id: FD_FILESTAT_GET },
+    wasm.Import { module: WASI, name: "fd_filestat_set_size", params: "\x7f\x7e", result: wasm.I32, id: FD_FILESTAT_SET_SIZE },
+    wasm.Import { module: WASI, name: "fd_filestat_set_times", params: "\x7f\x7e\x7e\x7f", result: wasm.I32, id: FD_FILESTAT_SET_TIMES },
+    wasm.Import { module: WASI, name: "fd_pread", params: "\x7f\x7f\x7f\x7e\x7f", result: wasm.I32, id: FD_PREAD },
+    wasm.Import { module: WASI, name: "fd_prestat_get", params: "\x7f\x7f", result: wasm.I32, id: FD_PRESTAT_GET },
+    wasm.Import { module: WASI, name: "fd_prestat_dir_name", params: "\x7f\x7f\x7f", result: wasm.I32, id: FD_PRESTAT_DIR_NAME },
+    wasm.Import { module: WASI, name: "fd_pwrite", params: "\x7f\x7f\x7f\x7e\x7f", result: wasm.I32, id: FD_PWRITE },
+    wasm.Import { module: WASI, name: "fd_read", params: "\x7f\x7f\x7f\x7f", result: wasm.I32, id: FD_READ },
+    wasm.Import { module: WASI, name: "fd_readdir", params: "\x7f\x7f\x7f\x7e\x7f", result: wasm.I32, id: FD_READDIR },
+    wasm.Import { module: WASI, name: "fd_renumber", params: "\x7f\x7f", result: wasm.I32, id: FD_RENUMBER },
+    wasm.Import { module: WASI, name: "fd_seek", params: "\x7f\x7e\x7f\x7f", result: wasm.I32, id: FD_SEEK },
+    wasm.Import { module: WASI, name: "fd_sync", params: "\x7f", result: wasm.I32, id: FD_SYNC },
+    wasm.Import { module: WASI, name: "fd_tell", params: "\x7f\x7f", result: wasm.I32, id: FD_TELL },
+    wasm.Import { module: WASI, name: "fd_write", params: "\x7f\x7f\x7f\x7f", result: wasm.I32, id: FD_WRITE },
+    wasm.Import { module: WASI, name: "path_create_directory", params: "\x7f\x7f\x7f", result: wasm.I32, id: PATH_CREATE_DIRECTORY },
+    wasm.Import { module: WASI, name: "path_filestat_get", params: "\x7f\x7f\x7f\x7f\x7f", result: wasm.I32, id: PATH_FILESTAT_GET },
+    wasm.Import { module: WASI, name: "path_filestat_set_times", params: "\x7f\x7f\x7f\x7f\x7e\x7e\x7f", result: wasm.I32, id: PATH_FILESTAT_SET_TIMES },
+    wasm.Import { module: WASI, name: "path_link", params: "\x7f\x7f\x7f\x7f\x7f\x7f\x7f", result: wasm.I32, id: PATH_LINK },
+    wasm.Import { module: WASI, name: "path_open", params: "\x7f\x7f\x7f\x7f\x7f\x7e\x7e\x7f\x7f", result: wasm.I32, id: PATH_OPEN },
+    wasm.Import { module: WASI, name: "path_readlink", params: "\x7f\x7f\x7f\x7f\x7f\x7f", result: wasm.I32, id: PATH_READLINK },
+    wasm.Import { module: WASI, name: "path_remove_directory", params: "\x7f\x7f\x7f", result: wasm.I32, id: PATH_REMOVE_DIRECTORY },
+    wasm.Import { module: WASI, name: "path_rename", params: "\x7f\x7f\x7f\x7f\x7f\x7f", result: wasm.I32, id: PATH_RENAME },
+    wasm.Import { module: WASI, name: "path_symlink", params: "\x7f\x7f\x7f\x7f\x7f", result: wasm.I32, id: PATH_SYMLINK },
+    wasm.Import { module: WASI, name: "path_unlink_file", params: "\x7f\x7f\x7f", result: wasm.I32, id: PATH_UNLINK_FILE },
+    wasm.Import { module: WASI, name: "poll_oneoff", params: "\x7f\x7f\x7f\x7f", result: wasm.I32, id: POLL_ONEOFF },
+    wasm.Import { module: WASI, name: "proc_exit", params: "\x7f", result: wasm.VOID, id: PROC_EXIT },
+    wasm.Import { module: WASI, name: "proc_raise", params: "\x7f", result: wasm.I32, id: PROC_RAISE },
+    wasm.Import { module: WASI, name: "random_get", params: "\x7f\x7f", result: wasm.I32, id: RANDOM_GET },
+    wasm.Import { module: WASI, name: "sched_yield", params: "", result: wasm.I32, id: SCHED_YIELD },
+    wasm.Import { module: WASI, name: "sock_accept", params: "\x7f\x7f\x7f", result: wasm.I32, id: SOCK_ACCEPT },
+    wasm.Import { module: WASI, name: "sock_recv", params: "\x7f\x7f\x7f\x7f\x7f\x7f", result: wasm.I32, id: SOCK_RECV },
+    wasm.Import { module: WASI, name: "sock_send", params: "\x7f\x7f\x7f\x7f\x7f", result: wasm.I32, id: SOCK_SEND },
+    wasm.Import { module: WASI, name: "sock_shutdown", params: "\x7f\x7f", result: wasm.I32, id: SOCK_SHUTDOWN },
+]
+
+pub fn imports() -> &[wasm.Import] { &TABLE }

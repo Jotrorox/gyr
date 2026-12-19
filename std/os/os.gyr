@@ -4,6 +4,9 @@
 //   os.file          File: open, create, read, write, read_at, size, close;
 //                    seek, truncate, stat and lstat, chmod, symlink and
 //                    readlink, locks, write_atomic
+//   os.storage       authenticated file replacement and bounded reads
+//   os.keychain      store, load and delete native user credentials
+//   os.vault         encrypted files with keys held by os.keychain
 //   os.dir           Dir: a directory's entries; create, remove;
 //                    create_all, remove_all, Walker (a tree, depth first)
 //   os.path          paths as text (join, clean, with_ext, relative_to)

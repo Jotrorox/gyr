@@ -1,0 +1,162 @@
+use wasm
+use str
+
+// wasm-as fixtures with source shown before each module.
+// (module
+//   (type $math (func (param i32) (result i32)))
+//   (table 3 funcref)
+//   (elem (i32.const 0) $inc $start)
+//   (memory (export "memory") 1 2)
+//   (data (i32.const 0) "abcde")
+//   (global $n (export "counter") (mut i32) (i32.const 5))
+//   (start $start)
+//   (func $inc (type $math) (param $v i32) (result i32)
+//      (global.set $n (i32.add (global.get $n) (local.get $v)))
+//      (global.get $n))
+//   (func $start (drop (call $inc (i32.const 7))))
+//   (func (export "apply") (param i32 i32) (result i32)
+//     (call_indirect (type $math) (local.get 0) (local.get 1)))
+//   (func (export "grow") (param i32) (result i32) (memory.grow (local.get 0)))
+//   (func (export "copy") (param i32 i32 i32) (memory.copy (local.get 0) (local.get 1) (local.get 2)))
+//   (func (export "fill") (param i32 i32 i32) (memory.fill (local.get 0) (local.get 1) (local.get 2)))
+//   (func (export "s") (param i32 i32) (result i32)
+//     (i32.store16 offset=1 (local.get 0) (local.get 1))
+//     (i32.load16_s offset=1 (local.get 0))))
+const STATE: [u8; 225] = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x15, 0x04, 0x60,
+    0x01, 0x7f, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f, 0x60, 0x03,
+    0x7f, 0x7f, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x03, 0x08, 0x07, 0x00, 0x03,
+    0x01, 0x00, 0x02, 0x02, 0x01, 0x04, 0x04, 0x01, 0x70, 0x00, 0x03, 0x05,
+    0x04, 0x01, 0x01, 0x01, 0x02, 0x06, 0x06, 0x01, 0x7f, 0x01, 0x41, 0x05,
+    0x0b, 0x07, 0x35, 0x07, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02,
+    0x00, 0x07, 0x63, 0x6f, 0x75, 0x6e, 0x74, 0x65, 0x72, 0x03, 0x00, 0x05,
+    0x61, 0x70, 0x70, 0x6c, 0x79, 0x00, 0x02, 0x04, 0x67, 0x72, 0x6f, 0x77,
+    0x00, 0x03, 0x04, 0x63, 0x6f, 0x70, 0x79, 0x00, 0x04, 0x04, 0x66, 0x69,
+    0x6c, 0x6c, 0x00, 0x05, 0x01, 0x73, 0x00, 0x06, 0x08, 0x01, 0x01, 0x09,
+    0x08, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x02, 0x00, 0x01, 0x0c, 0x01, 0x01,
+    0x0a, 0x4e, 0x07, 0x0b, 0x00, 0x23, 0x00, 0x20, 0x00, 0x6a, 0x24, 0x00,
+    0x23, 0x00, 0x0b, 0x07, 0x00, 0x41, 0x07, 0x10, 0x00, 0x1a, 0x0b, 0x09,
+    0x00, 0x20, 0x00, 0x20, 0x01, 0x11, 0x00, 0x00, 0x0b, 0x06, 0x00, 0x20,
+    0x00, 0x40, 0x00, 0x0b, 0x0c, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02,
+    0xfc, 0x0a, 0x00, 0x00, 0x0b, 0x0b, 0x00, 0x20, 0x00, 0x20, 0x01, 0x20,
+    0x02, 0xfc, 0x0b, 0x00, 0x0b, 0x0e, 0x00, 0x20, 0x00, 0x20, 0x01, 0x3b,
+    0x01, 0x01, 0x20, 0x00, 0x2e, 0x01, 0x01, 0x0b, 0x0b, 0x0b, 0x01, 0x00,
+    0x41, 0x00, 0x0b, 0x05, 0x61, 0x62, 0x63, 0x64, 0x65,
+]
+// (module
+//   (import "host" "tick" (func $tick (param i32) (result i32)))
+//   (func (export "run") (param i32) (result i32) (call $tick (local.get 0))))
+const LINK: [u8; 54] = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60,
+    0x01, 0x7f, 0x01, 0x7f, 0x02, 0x0d, 0x01, 0x04, 0x68, 0x6f, 0x73, 0x74,
+    0x04, 0x74, 0x69, 0x63, 0x6b, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07,
+    0x07, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x01, 0x0a, 0x08, 0x01, 0x06,
+    0x00, 0x20, 0x00, 0x10, 0x00, 0x0b,
+]
+// (module
+//   (memory 1)
+//   (data $d "hello")
+//   (func (export "init") (memory.init $d (i32.const 5) (i32.const 1) (i32.const 4)) (data.drop $d)))
+const PASSIVE: [u8; 65] = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60,
+    0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07,
+    0x08, 0x01, 0x04, 0x69, 0x6e, 0x69, 0x74, 0x00, 0x00, 0x0c, 0x01, 0x01,
+    0x0a, 0x11, 0x01, 0x0f, 0x00, 0x41, 0x05, 0x41, 0x01, 0x41, 0x04, 0xfc,
+    0x08, 0x00, 0x00, 0xfc, 0x09, 0x00, 0x0b, 0x0b, 0x08, 0x01, 0x01, 0x05,
+    0x68, 0x65, 0x6c, 0x6c, 0x6f,
+]
+
+#[test]
+fn start_and_table() {
+    var m = wasm.create()
+    wasm.init(&mut m, &STATE, &wasm.DEFAULT_LIMITS).unwrap()
+    assert(wasm.global(&m, "counter").unwrap().bits == 12)
+    let args = [wasm.i32_value(8), wasm.i32_value(0)]
+    assert(wasm.call(&mut m, "apply", &args).unwrap().bits == 20)
+    assert(wasm.global(&m, "counter").unwrap().bits == 20)
+    wasm.set_global(&mut m, "counter", wasm.i32_value(0)).unwrap()
+    assert(wasm.call(&mut m, "apply", &args).unwrap().bits == 8)
+    for i in 1..4 {
+        assert(wasm.call(&mut m, "apply", &[args[0], wasm.i32_value(i)]) == Err(wasm.Error.IndirectCall))
+    }
+    assert(wasm.call(&mut m, "counter", &args) == Err(wasm.Error.MissingExport))
+}
+
+#[test]
+fn memory_and_segments() {
+    var m = wasm.create()
+    wasm.init(&mut m, &STATE, &wasm.DEFAULT_LIMITS).unwrap()
+    var buf: [u8; 5] = [0; 5]
+    wasm.read(&m, 0, &mut buf).unwrap()
+    assert(str.eq(&buf, "abcde"))
+    let args = [wasm.i32_value(1), wasm.i32_value(0), wasm.i32_value(4)]
+    assert(wasm.call(&mut m, "copy", &args).unwrap().kind == wasm.VOID)
+    wasm.read(&m, 0, &mut buf).unwrap()
+    assert(str.eq(&buf, "aabcd"))
+    _ = wasm.call(&mut m, "fill", &[args[0], wasm.i32_value(120), args[2]]).unwrap()
+    wasm.read(&m, 0, &mut buf).unwrap()
+    assert(str.eq(&buf, "axxxx"))
+    assert(wasm.call(&mut m, "s", &[args[1], wasm.i32_value(65535)]).unwrap().bits == 0xffffffff)
+    assert(wasm.call(&mut m, "s", &[wasm.i32_value(-1), args[1]]) == Err(wasm.Error.Bounds))
+    assert(wasm.memory_size(&m) == 65536)
+    assert(wasm.call(&mut m, "grow", &[args[0]]).unwrap().bits == 1)
+    assert(wasm.memory_size(&m) == 131072)
+    assert(wasm.call(&mut m, "grow", &[args[0]]).unwrap().bits == 0xffffffff)
+    wasm.read(&m, 65536, &mut buf).unwrap()
+    assert(str.eq(&buf, "\0\0\0\0\0"))
+    assert(wasm.write(&mut m, 131071, "xx") == Err(wasm.Error.Bounds))
+    assert(wasm.read(&m, 18446744073709551615, &mut buf) == Err(wasm.Error.Bounds))
+}
+
+#[test]
+fn passive_segment() {
+    var m = wasm.create()
+    wasm.init(&mut m, &PASSIVE, &wasm.DEFAULT_LIMITS).unwrap()
+    let args: [wasm.Value; ..1] = []
+    _ = wasm.call(&mut m, "init", &args).unwrap()
+    var buf: [u8; 4] = [0; 4]
+    wasm.read(&m, 5, &mut buf).unwrap()
+    assert(str.eq(&buf, "ello"))
+    assert(wasm.call(&mut m, "init", &args) == Err(wasm.Error.Bounds))
+}
+
+#[test]
+fn capabilities() {
+    var denied = wasm.create()
+    assert(wasm.init(&mut denied, &LINK, &wasm.DEFAULT_LIMITS) == Err(wasm.Error.MissingImport))
+    let imports = [wasm.Import { module: "host", name: "tick", params: "\x7f", result: wasm.I32, id: 33 }]
+    var seen: usize = 0
+    fn tick(c: &mut wasm.Callback) -> Result<wasm.Value, wasm.Error> {
+        assert(c.id == 33 && c.args.len() == 1 && c.args[0].kind == wasm.I32)
+        seen += 1
+        Ok(wasm.i32_value(c.args[0].bits as i32 + 1))
+    }
+    fn wrong(c: &mut wasm.Callback) -> Result<wasm.Value, wasm.Error> { Ok(wasm.UNIT) }
+    var m = wasm.create()
+    wasm.init_with(&mut m, &LINK, &wasm.DEFAULT_LIMITS, &imports, tick).unwrap()
+    let args = [wasm.i32_value(41)]
+    assert(wasm.call(&mut m, "run", &args) == Err(wasm.Error.Host))
+    assert(wasm.call_with(&mut m, "run", &args, wrong) == Err(wasm.Error.Signature))
+    assert(wasm.call_with(&mut m, "run", &args, tick).unwrap().bits == 42)
+    assert(seen == 1)
+}
+
+#[test]
+fn single_bit_changes() {
+    // A changed program may still be valid. Parsing and executing it
+    // must return normally, even when Start now traps or loops.
+    var limits = wasm.DEFAULT_LIMITS
+    limits.pages = 2
+    limits.fuel = 100
+    let args = [wasm.i32_value(0), wasm.i32_value(0)]
+    for i in 0..STATE.len() {
+        for j in 0..8 {
+            var bytes = STATE
+            bytes[i] = bytes[i] ^ (1 << j)
+            var vm = wasm.create()
+            if wasm.init(&mut vm, &bytes, &limits).is_ok() {
+                let _ = wasm.call(&mut vm, "apply", &args)
+            }
+        }
+    }
+}

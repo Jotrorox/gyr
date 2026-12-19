@@ -505,6 +505,9 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# against a golden on msl and spirv (a Mac).
 	run gyr_test:canvas "$OUT/gyr" test "$root/lib/canvas/tests"
 	run canvas sh "$root/test/canvas/run.sh" "$OUT/gyr" "$root"
+	# Sandboxed WebAssembly execution and validation, with no external engine.
+	run wasm sh "$root/test/wasm/run.sh" "$OUT/gyr" "$root"
+	run gyr_test:wasm "$OUT/gyr" test --locked --until 60s "$root/lib/wasm"
 	# lib/lua, pure Gyr Lua 5.5 interpreter outside std: its #[test]s and
 	# adapted Lua.org scripts run through examples/lua_cli.
 	run gyr_test:lua "$OUT/gyr" test "$root/lib/lua/tests"
@@ -601,6 +604,10 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# signals through #[isr(SIG)], the Phase 3 web server on std.net's host
 	# implementation, std.os's tests.
 	run os sh "$root/test/os/run.sh" "$OUT/gyr" "$root"
+	# Authenticated local files and per-user credential storage. Live changes
+	# to a disposable keychain account require GYR_TEST_KEYCHAIN=1.
+	run os:keychain sh "$root/test/os/keychain.sh" "$OUT/gyr" "$root"
+	run gyr_test:storage "$OUT/gyr" test "$root/test/crypto/storage"
 	run os:dx sh "$root/test/os/dx/run.sh" "$OUT/gyr" "$root"
 	# gyr new (docs/toolchain.md): a project made, run, refused over, built for devices.
 	run new sh "$root/test/new/run.sh" "$OUT/gyr" "$root"

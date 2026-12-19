@@ -1,0 +1,163 @@
+use wasm
+use str
+
+fn stream_sig(name: &[u8]) -> Option<P2Sig> {
+    if str.eq(name, "[resource-drop]input-stream") || str.eq(name, "[resource-drop]output-stream") { return p2_sig("i", wasm.VOID) }
+    let input = str.starts_with(name, "[method]input-stream.")
+    if !input && !str.starts_with(name, "[method]output-stream.") { return None }
+    let pos: usize = if input { 21 } else { 22 }
+    let op = &name[pos..name.len()]
+    if str.eq(op, "subscribe") { return p2_sig("i", wasm.I32) }
+    if input {
+        if str.eq(op, "read") || str.eq(op, "blocking-read") || str.eq(op, "skip") || str.eq(op, "blocking-skip") { return p2_sig("ili", wasm.VOID) }
+    } else {
+        if str.eq(op, "check-write") || str.eq(op, "flush") || str.eq(op, "blocking-flush") { return p2_sig("ii", wasm.VOID) }
+        if str.eq(op, "write") || str.eq(op, "blocking-write-and-flush") { return p2_sig("iiii", wasm.VOID) }
+        if str.eq(op, "write-zeroes") || str.eq(op, "blocking-write-zeroes-and-flush") { return p2_sig("ili", wasm.VOID) }
+        if str.eq(op, "splice") || str.eq(op, "blocking-splice") { return p2_sig("iili", wasm.VOID) }
+    }
+    None
+}
+
+fn p2_poll(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, name: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    if !str.eq(name, "poll") {
+        let slot = p2_handle(p, a[0], P2_POLL)?
+        let t = p.handles[slot].pos
+        if str.eq(name, "[method]pollable.ready") { return Ok(wasm.i32_value(if t <= c.now { 1 } else { 0 })) }
+        if str.eq(name, "[method]pollable.block") { c.now = c.now.max(t) } else { p.handles[slot].kind = 0 }
+        return Ok(wasm.UNIT)
+    }
+    let count = a[1]
+    if count == 0 || count > 65536 { return Err(wasm.Error.Limit) }
+    p2_spend(c, count * 8)?
+    var first: u64 = 0xffffffffffffffff
+    var times: [u64; >..] = []
+    let input = p2_mem(p, vm)
+    p2_check(input, a[0], 4 * count)?
+    p2_check(input, a[2], 8)?
+    for j in 0..count {
+        let i = p2_handle(p, get(input, a[0] + 4 * j, 4), P2_POLL)?
+        let at = p.handles[i].pos.max(c.now)
+        times.push(at)
+        first = first.min(at)
+    }
+    c.now = first
+    var n: usize = 0
+    for t in times { if t == first { n += 1 } }
+    let start = p2_alloc(p, vm, 4, 4 * n)?
+    let m = p2_mem(p, vm)
+    var pos = start
+    for i, t in times { if t == first { put(m, pos, 4, i); pos += 4 } }
+    put(m, a[2], 4, start)
+    put(m, a[2] + 4, 4, n)
+    Ok(wasm.UNIT)
+}
+
+// stream-error is a nested variant. In result<u64,stream-error> its
+// discriminant starts at byte 8. In the other stream results it is at 4.
+fn stream_failure(p: &mut Preview, m: &mut [u8], out: usize, wide: bool, closed: bool) -> Result<wasm.Value, wasm.Error> {
+    let tag = out + if wide { 8 } else { 4 }
+    m[out] = 1
+    if closed { m[tag] = 1 } else {
+        m[tag] = 0
+        let err = p2_resource(p, P2_ERROR, IO as usize, 0)?
+        put(m, tag + 4, 4, err.bits as usize)
+    }
+    Ok(wasm.UNIT)
+}
+fn stream_offset(c: &Context, h: &P2Handle) -> usize {
+    if h.flags == 1 { h.pos as usize } else { c.fds[h.fd].pos as usize }
+}
+fn stream_consume(c: &mut Context, p: &mut Preview, i: usize, n: usize) {
+    let h = p.handles[i]
+    if h.flags == 1 { p.handles[i].pos += n as u64 } else { c.fds[h.fd].pos += n as u64 }
+    c.nodes[c.fds[h.fd].ino].accessed = c.now
+}
+fn p2_stream(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, name: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    let input = str.starts_with(name, "[method]input-") || str.ends_with(name, "]input-stream")
+    let slot = p2_handle(p, a[0], if input { P2_INPUT } else { P2_OUTPUT })?
+    let h = p.handles[slot]
+    if str.starts_with(name, "[resource-drop]") {
+        for poll in p.handles { if poll.kind == P2_POLL && poll.fd == a[0] { return Err(wasm.Error.Host) } }
+        p.handles[slot].kind = 0
+        if h.flags != 0 { p2_release_fd(c, p, h.fd) }
+        return Ok(wasm.UNIT)
+    }
+    if str.ends_with(name, ".subscribe") { return p2_resource(p, P2_POLL, a[0], 0) }
+    let skip = str.ends_with(name, "skip")
+    let splice = str.ends_with(name, "splice")
+    let check_write = str.ends_with(name, ".check-write")
+    let wide = skip || splice || check_write
+    let zeroes = str.ends_with(name, "zeroes") || str.ends_with(name, "zeroes-and-flush")
+    let flush = str.ends_with(name, ".flush") || str.ends_with(name, ".blocking-flush")
+    let out = if check_write || flush { a[1] } else if input || zeroes { a[2] } else { a[3] }
+    let mem = p2_mem(p, vm)
+    p2_check(mem, out, if wide { 16 } else { 12 })?
+    if !valid(c, h.fd) { return stream_failure(p, mem, out, wide, true) }
+    let ino = c.fds[h.fd].ino
+    let node = c.nodes[ino]
+    if node.shutdown & (if input { 1 } else { 2 }) != 0 { return stream_failure(p, mem, out, wide, true) }
+    if input {
+        let off = stream_offset(c, &h)
+        let n = a[1].min(node.len - off.min(node.len))
+        if off >= node.len { return stream_failure(p, mem, out, wide, true) }
+        p2_spend(c, n)?
+        if skip {
+            mem[out] = 0
+            put(mem, out + 8, 8, n)
+        } else {
+            let dst = p2_alloc(p, vm, 1, n)?
+            let m = p2_mem(p, vm)
+            copy(m, dst, &c.data[node.base + off..node.base + off + n])
+            m[out] = 0
+            put(m, out + 4, 4, dst)
+            put(m, out + 8, 4, n)
+        }
+        stream_consume(c, p, slot, n)
+        return Ok(wasm.UNIT)
+    }
+    if flush { mem[out] = 0; return Ok(wasm.UNIT) }
+    let dest = if h.flags == 3 { node.peer } else { ino }
+    if dest >= c.nodes.len() { return stream_failure(p, mem, out, wide, true) }
+    let size = c.nodes[dest].len
+    let off = if h.flags == 1 { h.pos as usize } else { size }
+    let room = MAX_STORAGE - off.min(MAX_STORAGE)
+    if check_write {
+        if room == 0 { return stream_failure(p, mem, out, true, false) }
+        let permit = room.min(65536)
+        p.handles[slot].extra = permit
+        mem[out] = 0
+        put(mem, out + 8, 8, permit)
+        return Ok(wasm.UNIT)
+    }
+    var n = if zeroes { a[1] } else { a[2] }
+    var source: usize = 0
+    var src: usize = 0
+    if splice {
+        source = p2_handle(p, a[1], P2_INPUT)?
+        let source_handle = p.handles[source]
+        if !valid(c, source_handle.fd) { return stream_failure(p, mem, out, true, true) }
+        let source_node = c.nodes[c.fds[source_handle.fd].ino]
+        let pos = stream_offset(c, &source_handle)
+        if pos >= source_node.len { return stream_failure(p, mem, out, true, true) }
+        n = n.min(source_node.len - pos)
+        src = source_node.base + pos
+    } else if !zeroes { p2_check(mem, a[1], n)? }
+    if !splice && !str.starts_with(name, "[method]output-stream.blocking-") && n > h.extra { return Err(wasm.Error.Host) }
+    p.handles[slot].extra = 0
+    if n > room { return stream_failure(p, mem, out, wide, false) }
+    if n != 0 {
+        p2_spend(c, n + off - off.min(size))?
+        if off + n > size && resize(c, dest, off + n).is_err() { return stream_failure(p, mem, out, wide, false) }
+        let base = c.nodes[dest].base + off
+        if splice {
+            if base > src { for j in (0..n).rev() { c.data[base + j] = c.data[src + j] } } else { for j in 0..n { c.data[base + j] = c.data[src + j] } }
+            stream_consume(c, p, source, n)
+        } else if zeroes { zero(mutable_bytes(c), base, n) } else { copy(mutable_bytes(c), base, &mem[a[1]..a[1] + n]) }
+        if h.flags == 1 { p.handles[slot].pos += n as u64 }
+        c.nodes[dest].modified = c.now
+    }
+    mem[out] = 0
+    if splice { put(mem, out + 8, 8, n) }
+    Ok(wasm.UNIT)
+}

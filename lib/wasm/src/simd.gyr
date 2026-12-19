@@ -1,0 +1,236 @@
+// Fixed-width SIMD and deterministic choices for Relaxed SIMD. Use two
+// little-endian u64 words on every host, independent of host vector ISA.
+const ZERO_VECTOR: Slot = Slot { bits: 0, hi: 0 }
+
+fn lane_mask(width: usize) -> u64 { 0xffffffffffffffff >> (64 - width) }
+
+fn lane(v: Slot, i: usize, width: usize) -> u64 {
+    let pos = i * width
+    let word = if pos < 64 { v.bits } else { v.hi }
+    (word >> (pos & 63)) & lane_mask(width)
+}
+
+fn sign_lane(x: u64, width: usize) -> i64 {
+    let shift = 64 - width
+    ((x << shift) as i64) >> shift
+}
+
+fn set_lane(v: &mut Slot, i: usize, width: usize, x: u64) {
+    let pos = i * width
+    let shift = pos & 63
+    let mask = lane_mask(width)
+    let keep = (mask << shift) ^ 0xffffffffffffffff
+    let val = (x & mask) << shift
+    if pos < 64 {
+        v.bits = (v.bits & keep) | val
+    } else {
+        v.hi = (v.hi & keep) | val
+    }
+}
+
+fn splat(x: u64, width: usize) -> Slot {
+    var v = ZERO_VECTOR
+    for i in 0..(128 / width) { set_lane(&mut v, i, width, x) }
+    v
+}
+
+// Widths are in bits for lanes, bytes for memory transfers.
+fn lane_width(code: usize) -> usize {
+    if code <= 0x17 { return 8 }
+    if code <= 0x1a { return 16 }
+    if code <= 0x1c || (code >= 0x1f && code <= 0x20) { return 32 }
+    64
+}
+
+fn replace_lane(code: usize) -> bool {
+    code == 0x17 || code == 0x1a || code == 0x1c || code == 0x1e || code == 0x20 || code == 0x22
+}
+
+fn vec_mem_size(code: usize) -> usize {
+    if code == 0 || code == 11 { return 16 }
+    if code < 7 { return 8 }
+    if code <= 10 { return 1 << (code - 7) }
+    if code <= 0x5b { return 1 << (code & 3) }
+    if code == 0x5c { 4 } else { 8 }
+}
+
+fn vec_memory(code: usize) -> bool { code <= 11 || (code >= 0x54 && code <= 0x5d) }
+
+fn vec_store(code: usize) -> bool { code == 11 || (code >= 0x58 && code <= 0x5b) }
+
+fn vec_lane_memory(code: usize) -> bool { code >= 0x54 && code <= 0x5b }
+
+// The fixed forms are allowed implementations of these relaxed operations.
+fn normalized_simd(code: usize) -> usize {
+    if code == 0x100 { return 0x0e }
+    if code <= 0xff { return code }
+    if code <= 0x104 {
+        let ops: [usize; 4] = [0xf8, 0xf9, 0xfc, 0xfd]
+        return ops[code - 0x101]
+    }
+    if code >= 0x109 && code <= 0x10c { return 0x52 }
+    if code >= 0x10d && code <= 0x110 {
+        let ops: [usize; 4] = [0xe8, 0xe9, 0xf4, 0xf5]
+        return ops[code - 0x10d]
+    }
+    if code == 0x111 { return 0x82 }
+    code
+}
+
+fn vec_reduce(code: usize) -> bool {
+    code == 0x53 || (code >= 0x60 && code < 0xe0 && (code % 32 == 3 || code % 32 == 4))
+}
+
+fn vec_shift(code: usize) -> bool {
+    code >= 0x60 && code < 0xe0 && code % 32 >= 11 && code % 32 <= 13
+}
+
+// After immediates, splats, lane operations and memory are handled, all
+// remaining arguments are vectors except the i32 shift count. Zero denotes
+// a reserved opcode. Both validation and evaluation use the same arity.
+fn vec_arity(code: usize) -> usize {
+    if code > 0x113 { return 0 }
+    if code == 0x52 || (code >= 0x105 && code <= 0x108) || code == 0x113 { return 3 }
+    if code >= 0xe0 && code <= 0xff {
+        if code >= 0xf8 { return 1 }
+        let op = (code - 0xe0) % 12
+        if op == 2 { return 0 }
+        return if op <= 3 { 1 } else { 2 }
+    }
+    if code >= 0x60 && code < 0xe0 {
+        let op = code % 32
+        if op == 2 && code >= 0xa0 { return 0 }
+        if code == 0x9a || code == 0xbb { return 0 }
+        if code >= 0xa0 && (op == 5 || op == 6 || op == 15 || op == 16 || (op >= 18 && op <= 20)) { return 0 }
+        if op == 0 || op == 1 || op == 3 || op == 4 || (op >= 7 && op <= 10) { return 1 }
+        if code == 0x62 || code == 0x74 || code == 0x75 || code == 0x7a || code == 0x94 || (code >= 0x7c && code <= 0x7f) { return 1 }
+        return 2
+    }
+    if code == 0x4d || code == 0x53 || code == 0x5e || code == 0x5f { return 1 }
+    2
+}
+
+fn simd_op(m: &VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), Error> {
+    let code = normalized_simd(index(r)?)
+    op.target = code
+    if vec_memory(code) {
+        let size = vec_mem_size(code)
+        memarg(m, r, op, size.trailing_zeros() as usize, false)?
+        if vec_lane_memory(code) {
+            let at = byte(r)? as usize
+            if at >= 16 / size { return Err(Error.Invalid) }
+            op.hi = at as u64
+        }
+        if vec_store(code) || vec_lane_memory(code) { consume(c, V128)? }
+        consume(c, I32)?
+        if !vec_store(code) { produce(c, V128) }
+        return Ok(())
+    }
+    if code == 0x0c || code == 0x0d {
+        var imm = ZERO_VECTOR
+        for i in 0..16 {
+            let b = byte(r)?
+            if code == 0x0d && b >= 32 { return Err(Error.Invalid) }
+            set_lane(&mut imm, i, 8, b as u64)
+        }
+        op.arg = imm.bits
+        op.hi = imm.hi
+        if code == 0x0c { produce(c, V128); return Ok(()) }
+    }
+    if code >= 0x0f && code <= 0x14 {
+        let kinds = [I32, I32, I32, I64, F32, F64]
+        consume(c, kinds[code - 0x0f])?
+        produce(c, V128)
+        return Ok(())
+    }
+    if code >= 0x15 && code <= 0x22 {
+        let at = byte(r)? as usize
+        if at >= 128 / lane_width(code) { return Err(Error.Invalid) }
+        op.arg = at as u64
+        let t = if code <= 0x1c { I32 } else if code <= 0x1e { I64 } else if code <= 0x20 { F32 } else { F64 }
+        let replace = replace_lane(code)
+        if replace { consume(c, t)? }
+        consume(c, V128)?
+        produce(c, if replace { V128 } else { t })
+        return Ok(())
+    }
+    let arity = vec_arity(code)
+    if arity == 0 { return Err(Error.Unsupported) }
+    for i in 0..arity {
+        consume(c, if i == 0 && vec_shift(code) { I32 } else { V128 })?
+    }
+    produce(c, if vec_reduce(code) { I32 } else { V128 })
+    Ok(())
+}
+
+fn vec_access(m: &mut VM, op: Op) -> Result<(), Error> {
+    let code = op.target
+    let size = vec_mem_size(code)
+    let at = op.hi as usize
+    var v = if vec_store(code) || vec_lane_memory(code) { pop_slot(m) } else { ZERO_VECTOR }
+    let pos = (pop(m) + op.arg) as usize
+    let mem = linear_at(m, op.mem)
+    check_range(mem.len(), pos, size)?
+    if vec_store(code) {
+        for i in 0..size { mem[pos + i] = lane(v, at * size + i, 8) as u8 }
+        return Ok(())
+    }
+    for i in 0..size { set_lane(&mut v, at * size + i, 8, mem[pos + i] as u64) }
+    if code >= 1 && code <= 6 {
+        let width: usize = 8 << ((code - 1) / 2)
+        // Expand in reverse so a widened lane never overwrites unread input.
+        for i in (0..(64 / width)).rev() {
+            let x = lane(v, i, width)
+            set_lane(&mut v, i, width * 2, if code % 2 == 1 { sign_lane(x, width) as u64 } else { x })
+        }
+    } else if code >= 7 && code <= 10 {
+        v = splat(v.bits, size * 8)
+    }
+    push_slot(m, v)
+}
+
+fn simd_exec(m: &mut VM, op: Op) -> Result<(), Error> {
+    let code = op.target
+    if vec_memory(code) { return vec_access(m, op) }
+    let imm = Slot { bits: op.arg, hi: op.hi }
+    if code == 0x0c { return push_slot(m, imm) }
+    if code >= 0x0f && code <= 0x14 {
+        let widths: [usize; 6] = [8, 16, 32, 64, 32, 64]
+        return push_slot(m, splat(pop(m), widths[code - 0x0f]))
+    }
+    if code >= 0x15 && code <= 0x22 {
+        let width = lane_width(code)
+        if replace_lane(code) {
+            let x = pop(m)
+            var v = pop_slot(m)
+            set_lane(&mut v, op.arg as usize, width, x)
+            return push_slot(m, v)
+        }
+        let x = lane(pop_slot(m), op.arg as usize, width)
+        if code == 0x15 || code == 0x18 { return push(m, (sign_lane(x, width) as u32) as u64) }
+        return push(m, x)
+    }
+    let arity = vec_arity(code)
+    let c = if arity == 3 { pop_slot(m) } else { ZERO_VECTOR }
+    let b = if arity >= 2 { pop_slot(m) } else { ZERO_VECTOR }
+    let a = pop_slot(m)
+    if vec_reduce(code) { return push(m, vec_reduction(code, a)) }
+    if code == 0x0d || code == 0x0e {
+        var out = ZERO_VECTOR
+        for i in 0..16 {
+            let j = lane(if code == 0x0d { imm } else { b }, i, 8) as usize
+            if j < 16 { set_lane(&mut out, i, 8, lane(a, j, 8)) } else if code == 0x0d { set_lane(&mut out, i, 8, lane(b, j - 16, 8)) }
+        }
+        return push_slot(m, out)
+    }
+    if code >= 0x4d && code <= 0x52 {
+        return push_slot(m, Slot { bits: vec_logic(code, a.bits, b.bits, c.bits), hi: vec_logic(code, a.hi, b.hi, c.hi) })
+    }
+    if code <= 0x4c || (code >= 0xd6 && code <= 0xdb) { return push_slot(m, vec_compare(code, a, b)) }
+    if code == 0x5e || code == 0x5f || (code >= 0xf8 && code <= 0xff) { return push_slot(m, vec_convert(code, a)?) }
+    if code == 0xba || code >= 0x112 { return push_slot(m, vec_dot(code, a, b, c)) }
+    if code >= 0xe0 || (code >= 0x67 && code <= 0x6a) || code == 0x74 || code == 0x75 || code == 0x7a || code == 0x94 {
+        return push_slot(m, vec_float(code, a, b, c))
+    }
+    push_slot(m, vec_integer(code, a, b))
+}

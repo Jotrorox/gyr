@@ -1,0 +1,5 @@
+[project]
+name = "storage_tests"
+
+[target]
+host = "native"

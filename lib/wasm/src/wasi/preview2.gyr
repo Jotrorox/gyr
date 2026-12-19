@@ -1,0 +1,270 @@
+// Canonical ABI resources live for one command. No resource index names a
+// native handle. Index zero is reserved and stale handles never get reused.
+use wasm
+use str
+use str.utf8
+use os.sys
+
+const P2_INPUT: u8 = 1
+const P2_OUTPUT: u8 = 2
+const P2_POLL: u8 = 3
+const P2_ERROR: u8 = 4
+const P2_DESCRIPTOR: u8 = 5
+const P2_DIRECTORY: u8 = 6
+struct P2Handle { kind: u8, fd: usize, pos: u64, flags: usize, extra: usize }
+struct Preview {
+    handles: [P2Handle; >..],
+    allocator: [u8; ..256],
+    seed: [u8; 16],
+    seeded: bool,
+    memory: usize, encoding: u8,
+}
+fn preview() -> Preview {
+    Preview { handles: [], allocator: [], seed: [0; 16], seeded: false, memory: 0, encoding: 0 }
+}
+fn p2_check(m: &[u8], addr: usize, n: usize) -> Result<(), wasm.Error> {
+    if addr > m.len() || n > m.len() - addr { return Err(wasm.Error.Bounds) }
+    Ok(())
+}
+fn p2_alloc(p: &Preview, vm: &mut wasm.VM, align: usize, n: usize) -> Result<usize, wasm.Error> {
+    wasm.canonical_alloc(vm, &p.allocator, p.memory, align, n)
+}
+fn p2_mem(p: &Preview, vm: &mut wasm.VM) -> &mut mapped [u8] {
+    wasm.canonical_memory(vm, p.memory)
+}
+fn p2_resource(p: &mut Preview, kind: u8, fd: usize, pos: u64) -> Result<wasm.Value, wasm.Error> {
+    if p.handles.len() >= 65536 { return Err(wasm.Error.Limit) }
+    p.handles.push(P2Handle { kind: kind, fd: fd, pos: pos, flags: 0, extra: 0 })
+    Ok(wasm.i32_value(p.handles.len() as i32))
+}
+fn p2_handle(p: &Preview, h: usize, kind: u8) -> Result<usize, wasm.Error> {
+    if h == 0 || h > p.handles.len() || p.handles[h - 1].kind != kind { return Err(wasm.Error.Host) }
+    Ok(h - 1)
+}
+struct P2Sig { params: [u8; ..16], result: u8 }
+fn p2_sig(params: &[u8], result: u8) -> Option<P2Sig> {
+    var t = P2Sig { params: [], result: result }
+    for b in params { t.params.push(if b == 105 { wasm.I32 } else { wasm.I64 }) }
+    Some(t)
+}
+fn p2_signature(iface: &[u8], name: &[u8]) -> Option<P2Sig> {
+    if str.starts_with(iface, "http/") { return p2_http_signature(iface, name) }
+    if str.starts_with(iface, "filesystem/") { return p2_file_signature(iface, name) }
+    if str.starts_with(iface, "sockets/") { return p2_socket_signature(iface, name) }
+    if str.eq(iface, "io/streams") { return stream_sig(name) }
+    if str.eq(iface, "cli/environment") {
+        if str.eq(name, "get-arguments") || str.eq(name, "get-environment") || str.eq(name, "initial-cwd") { return p2_sig("i", wasm.VOID) }
+    } else if str.eq(iface, "cli/exit") {
+        if str.eq(name, "exit") || str.eq(name, "exit-with-code") { return p2_sig("i", wasm.VOID) }
+    } else if (str.eq(iface, "cli/stdin") && str.eq(name, "get-stdin")) || (str.eq(iface, "cli/stdout") && str.eq(name, "get-stdout")) || (str.eq(iface, "cli/stderr") && str.eq(name, "get-stderr")) {
+        return p2_sig("", wasm.I32)
+    } else if str.starts_with(iface, "cli/terminal-") {
+        if (str.eq(iface, "cli/terminal-stdin") && str.eq(name, "get-terminal-stdin")) || (str.eq(iface, "cli/terminal-stdout") && str.eq(name, "get-terminal-stdout")) || (str.eq(iface, "cli/terminal-stderr") && str.eq(name, "get-terminal-stderr")) || (str.eq(iface, "cli/terminal-input") && str.eq(name, "[resource-drop]terminal-input")) || (str.eq(iface, "cli/terminal-output") && str.eq(name, "[resource-drop]terminal-output")) { return p2_sig("i", wasm.VOID) }
+    } else if str.eq(iface, "io/error") {
+        if str.eq(name, "[resource-drop]error") { return p2_sig("i", wasm.VOID) }
+        if str.eq(name, "[method]error.to-debug-string") { return p2_sig("ii", wasm.VOID) }
+    } else if str.eq(iface, "io/poll") {
+        if str.eq(name, "poll") { return p2_sig("iii", wasm.VOID) }
+        if str.eq(name, "[method]pollable.ready") { return p2_sig("i", wasm.I32) }
+        if str.eq(name, "[method]pollable.block") || str.eq(name, "[resource-drop]pollable") { return p2_sig("i", wasm.VOID) }
+    } else if str.eq(iface, "clocks/monotonic-clock") {
+        if str.eq(name, "now") || str.eq(name, "resolution") { return p2_sig("", wasm.I64) }
+        if str.eq(name, "subscribe-instant") || str.eq(name, "subscribe-duration") { return p2_sig("l", wasm.I32) }
+    } else if str.eq(iface, "clocks/wall-clock") {
+        if str.eq(name, "now") || str.eq(name, "resolution") { return p2_sig("i", wasm.VOID) }
+    } else if str.eq(iface, "random/random") || str.eq(iface, "random/insecure") {
+        let secure = str.eq(iface, "random/random")
+        if (secure && str.eq(name, "get-random-u64")) || (!secure && str.eq(name, "get-insecure-random-u64")) { return p2_sig("", wasm.I64) }
+        if (secure && str.eq(name, "get-random-bytes")) || (!secure && str.eq(name, "get-insecure-random-bytes")) { return p2_sig("li", wasm.VOID) }
+    } else if str.eq(iface, "random/insecure-seed") && str.eq(name, "insecure-seed") { return p2_sig("i", wasm.VOID) }
+    None
+}
+
+fn p2_spend(c: &mut Context, n: usize) -> Result<(), wasm.Error> {
+    if spend(c, n).is_err() { return Err(wasm.Error.Limit) }
+    Ok(())
+}
+fn lower_text(p: &Preview, vm: &mut wasm.VM, dst: usize, s: &[u8]) -> Result<(), wasm.Error> {
+    if !utf8.valid(s) { return Err(wasm.Error.Host) }
+    var units = s.len()
+    var align: usize = 1
+    var tag: usize = 0
+    if p.encoding != 0 {
+        var chars = utf8.chars(s)
+        units = 0
+        var latin = p.encoding == 2
+        while let Some(cp) = utf8.next(&mut chars) {
+            if cp > 255 { latin = false }
+            units += 1
+            if cp > 65535 { units += 1 }
+        }
+        // Compact UTF-16 uses the high bit of the code-unit count to
+        // distinguish wide strings from Latin-1. Both are 2-byte aligned.
+        align = 2
+        if !latin && p.encoding == 2 { tag = 0x80000000 }
+    }
+    let wide = p.encoding == 1 || tag != 0
+    let size = if wide { 2 * units } else { units }
+    let start = p2_alloc(p, vm, align, size)?
+    let mem = p2_mem(p, vm)
+    p2_check(mem, dst, 8)?
+    if p.encoding == 0 { copy(mem, start, s) } else {
+        var chars = utf8.chars(s)
+        var at = start
+        while let Some(cp) = utf8.next(&mut chars) {
+            let x = cp as usize
+            if !wide { mem[at] = x as u8; at += 1 } else if cp <= 65535 { put(mem, at, 2, x); at += 2 } else {
+                put(mem, at, 2, 0xd800 + ((x - 65536) >> 10))
+                put(mem, at + 2, 2, 0xdc00 + (x & 1023))
+                at += 4
+            }
+        }
+    }
+    put(mem, dst, 4, start)
+    put(mem, dst + 4, 4, units | tag)
+    Ok(())
+}
+fn lower_strings(p: &Preview, vm: &mut wasm.VM, dst: usize, s: &[u8], count: usize, env: bool) -> Result<(), wasm.Error> {
+    let size: usize = if env { 16 } else { 8 }
+    let list = p2_alloc(p, vm, 4, size * count)?
+    var j: usize = 0
+    var next = list
+    for i, b in s {
+        if b == 0 {
+            if env {
+                let eq = str.find(&s[j..i], 61).unwrap() + j
+                lower_text(p, vm, next, &s[j..eq])?
+                j = eq + 1
+                next += 8
+            }
+            lower_text(p, vm, next, &s[j..i])?
+            next += 8
+            j = i + 1
+        }
+    }
+    let mem = p2_mem(p, vm)
+    p2_check(mem, dst, 8)?
+    put(mem, dst, 4, list)
+    put(mem, dst + 4, 4, count)
+    Ok(())
+}
+fn p2_random(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, name: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    if str.eq(name, "insecure-seed") {
+        let mem = p2_mem(p, vm)
+        p2_check(mem, a[0], 16)?
+        if !p.seeded {
+            if sys.try_random(&mut p.seed).is_err() { return Err(wasm.Error.Host) }
+            p.seeded = true
+        }
+        copy(mem, a[0], &p.seed)
+    } else if str.ends_with(name, "-u64") {
+        var buf: [u8; 8] = [0; 8]
+        if sys.try_random(&mut buf).is_err() { return Err(wasm.Error.Host) }
+        return Ok(wasm.i64_value(get(&buf, 0, 8) as i64))
+    } else {
+        let n = a[0]
+        p2_spend(c, n)?
+        let dst = p2_alloc(p, vm, 1, n)?
+        let mem = p2_mem(p, vm)
+        p2_check(mem, a[1], 8)?
+        if sys.try_random(&mut mem[dst..dst + n]).is_err() { return Err(wasm.Error.Host) }
+        put(mem, a[1], 4, dst)
+        put(mem, a[1] + 4, 4, n)
+    }
+    Ok(wasm.UNIT)
+}
+
+fn p2_call(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, iface: &[u8], name: &[u8], args: &[wasm.Value]) -> Result<wasm.Value, wasm.Error> {
+    if c.exited { return Err(wasm.Error.Exit) }
+    let sig = match p2_signature(iface, name) { Some(v) => v, None => return Err(wasm.Error.MissingImport) }
+    if args.len() != sig.params.len() { return Err(wasm.Error.Signature) }
+    var a: [usize; 16] = [0; 16]
+    for i, v in args {
+        if v.kind != sig.params[i] { return Err(wasm.Error.Signature) }
+        a[i] = v.bits as usize
+    }
+    c.now = advance(c.now, 1000)
+    if str.starts_with(iface, "http/") { return p2_http(c, p, vm, iface, name, &a) }
+    if str.starts_with(iface, "filesystem/") { return p2_files(c, p, vm, iface, name, &a) }
+    if str.starts_with(iface, "sockets/") { return p2_sockets(c, p, vm, iface, name, &a) }
+    if str.starts_with(iface, "random/") { return p2_random(c, p, vm, name, &a) }
+    if str.eq(iface, "io/streams") { return p2_stream(c, p, vm, name, &a) }
+    if str.eq(iface, "io/poll") { return p2_poll(c, p, vm, name, &a) }
+    if str.eq(iface, "cli/exit") {
+        if str.eq(name, "exit") && a[0] > 1 { return Err(wasm.Error.Host) }
+        c.exited = true
+        c.code = a[0] as u32
+        return Err(wasm.Error.Exit)
+    }
+    if str.eq(iface, "io/error") {
+        let i = p2_handle(p, a[0], P2_ERROR)?
+        if str.starts_with(name, "[resource-drop]") { p.handles[i].kind = 0 } else { lower_text(p, vm, a[1], "WASI I/O error")? }
+    } else if str.eq(iface, "cli/environment") {
+        if str.eq(name, "initial-cwd") {
+            let mem = p2_mem(p, vm)
+            p2_check(mem, a[0], 12)?
+            zero(mem, a[0], 12)
+        } else if str.eq(name, "get-arguments") {
+            p2_spend(c, c.args.len() + 8 * c.argc)?
+            lower_strings(p, vm, a[0], &c.args, c.argc, false)?
+        } else {
+            p2_spend(c, c.env.len() + 16 * c.envc)?
+            lower_strings(p, vm, a[0], &c.env, c.envc, true)?
+        }
+    } else if str.starts_with(iface, "cli/terminal-") {
+        if str.starts_with(name, "[resource-drop]") { return Err(wasm.Error.Host) }
+        let mem = p2_mem(p, vm)
+        p2_check(mem, a[0], 8)?
+        zero(mem, a[0], 8)
+    } else if str.eq(iface, "clocks/wall-clock") {
+        let t: u64 = if str.eq(name, "now") { c.now } else { 1 }
+        let mem = p2_mem(p, vm)
+        p2_check(mem, a[0], 16)?
+        put(mem, a[0], 8, (t / 1000000000) as usize)
+        put(mem, a[0] + 8, 4, (t % 1000000000) as usize)
+    } else if str.eq(iface, "clocks/monotonic-clock") {
+        if str.eq(name, "now") { return Ok(wasm.i64_value(c.now as i64)) }
+        if str.eq(name, "resolution") { return Ok(wasm.i64_value(1)) }
+        let t = if str.eq(name, "subscribe-duration") { advance(c.now, a[0] as u64) } else { a[0] as u64 }
+        return p2_resource(p, P2_POLL, NONE, t)
+    } else {
+        let fd: usize = if str.eq(name, "get-stdin") { 0 } else if str.eq(name, "get-stdout") { 1 } else { 2 }
+        return p2_resource(p, if fd == 0 { P2_INPUT } else { P2_OUTPUT }, fd, 0)
+    }
+    Ok(wasm.UNIT)
+}
+
+// Lift a canonical string into host-owned UTF-8 before a possible call
+// to the guest allocator. Byte lists always bypass text conversion.
+fn lift_text(c: &mut Context, p: &Preview, m: &[u8], ptr: usize, length: usize, out: &mut [u8; >..]) -> Result<(), wasm.Error> {
+    let compact = p.encoding == 2
+    let units = if compact { length & 0x7fffffff } else { length }
+    let wide = p.encoding == 1 || (compact && units != length)
+    let size = if wide { 2 * units } else { units }
+    if p.encoding != 0 && ptr % 2 != 0 { return Err(wasm.Error.Bounds) }
+    p2_check(m, ptr, size)?
+    p2_spend(c, size)?
+    if p.encoding == 0 {
+        let text = &m[ptr..ptr + size]
+        if !utf8.valid(text) { return Err(wasm.Error.Host) }
+        out.extend(text)
+        return Ok(())
+    }
+    var i = ptr
+    while i < ptr + size {
+        var cp = m[i] as usize
+        if !wide { i += 1 } else {
+            cp = get(m, i, 2)
+            i += 2
+            if cp >= 0xd800 && cp < 0xdc00 {
+                if i == ptr + size { return Err(wasm.Error.Host) }
+                let low = get(m, i, 2)
+                if low < 0xdc00 || low >= 0xe000 { return Err(wasm.Error.Host) }
+                cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00)
+                i += 2
+            }
+        }
+        if !utf8.push(out, cp as u32) { return Err(wasm.Error.Host) }
+    }
+    Ok(())
+}

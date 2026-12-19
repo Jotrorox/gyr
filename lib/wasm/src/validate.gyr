@@ -1,0 +1,257 @@
+// Validation follows the operand and control stack algorithm. UNKNOWN
+// matches any type at the bottom of an unreachable instruction sequence.
+const UNKNOWN: u8 = 0
+const MAX_OPS: usize = 1048576
+const MAX_CONTROLS: usize = 65536
+struct Control { initialized: usize, op: u8, pc: usize, height: usize, sig: Signature, dead: bool }
+struct Check { assigned: [bool; >..], changes: [usize; >..<], locals: [u8; >..], types: [u8; >..<], controls: [Control; >..<] }
+
+fn require(c: &mut Check, t: u8) -> Result<u8, Error> {
+    let block = c.controls[c.controls.len() - 1]
+    if c.types.len() == block.height {
+        if block.dead { return Ok(UNKNOWN) }
+        return Err(Error.Invalid)
+    }
+    let got = c.types.pop().unwrap()
+    if !subtype(got, t) { return Err(Error.Invalid) }
+    Ok(got)
+}
+fn consume(c: &mut Check, t: u8) -> Result<(), Error> {
+    if t != VOID { let _ = require(c, t)? }
+    Ok(())
+}
+fn produce(c: &mut Check, t: u8) {
+    if t != VOID { c.types.push(t) }
+}
+fn dead(c: &mut Check) {
+    let i = c.controls.len() - 1
+    c.controls[i].dead = true
+    while c.types.len() > c.controls[i].height { let _ = c.types.pop() }
+}
+fn consume_all(c: &mut Check, types: &[u8]) -> Result<(), Error> {
+    for j in (0..types.len()).rev() { consume(c, types[j])? }
+    Ok(())
+}
+fn branch_types(c: &Check, depth: usize) -> &[u8] {
+    let i = c.controls.len() - 1 - depth
+    if c.controls[i].op == 3 { return &c.controls[i].sig.params }
+    &c.controls[i].sig.results
+}
+// Inline empty or one-result types take one byte. A nonnegative signed
+// 33-bit index names a type with arbitrary parameters and results.
+fn block_type(m: &mut VM, r: &mut Reader) -> Result<Signature, Error> {
+    let t = byte(r)?
+    var sig = Signature { params: [], results: [] }
+    if t == VOID { return Ok(sig) }
+    r.pos -= 1
+    if (t >= V128 && t <= I32) || abstract_ref(t) || t == 0x63 || t == 0x64 { sig.results.push(value_type(m, r)?); return Ok(sig) }
+    let i = leb(r, 33, true)? as usize
+    if i >= m.signatures.len() { return Err(Error.Invalid) }
+    Ok(m.signatures[i])
+}
+fn control_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), Error> {
+    let code = op.code
+    if code == 0 { dead(c) } else if code >= 2 && code <= 4 {
+        if c.controls.len() >= MAX_CONTROLS { return Err(Error.Limit) }
+        let sig = block_type(m, r)?
+        if code == 4 { consume(c, I32)? }
+        consume_all(c, &sig.params)?
+        c.controls.push(Control { initialized: c.changes.len(), op: code, pc: m.ops.len(), height: c.types.len(), sig: sig, dead: false })
+        c.types.extend(&sig.params)
+        op.arg = sig.params.len() as u64
+        op.hi = sig.results.len() as u64
+    } else if code == 5 || code == 11 {
+        let top = c.controls.len() - 1
+        let b = c.controls[top]
+        while c.changes.len() > b.initialized { c.assigned[c.changes.pop().unwrap()] = false }
+        consume_all(c, &b.sig.results)?
+        if c.types.len() != b.height { return Err(Error.Invalid) }
+        if code == 5 {
+            if b.op != 4 { return Err(Error.Invalid) }
+            m.ops[b.pc].target = m.ops.len()
+            c.controls[top].op = 5
+            c.controls[top].dead = false
+            c.types.extend(&b.sig.params)
+        } else {
+            // An omitted else is an identity function on the input tuple.
+            if b.op == 4 && !tuple_fits(&b.sig.params, &b.sig.results) { return Err(Error.Invalid) }
+            if b.op != 0 {
+                if b.op == 5 { m.ops[m.ops[b.pc].target].target = m.ops.len() } else { m.ops[b.pc].target = m.ops.len() }
+            }
+            let _ = c.controls.pop()
+            c.types.extend(&b.sig.results)
+        }
+    } else if code >= 12 && code <= 15 {
+        if code == 13 || code == 14 { consume(c, I32)? }
+        var depth = c.controls.len() - 1
+        if code == 14 {
+            let n = count(r, MAX_OPS)?
+            if m.branches.len() + n + 1 > MAX_OPS { return Err(Error.Limit) }
+            op.target = m.branches.len()
+            op.arg = n as u64
+            for j in 0..(n + 1) {
+                let d = checked_index(r, c.controls.len())?
+                if (j != 0 && branch_types(c, depth).len() != branch_types(c, d).len()) || !branch_ok(c, d) { return Err(Error.Invalid) }
+                depth = d
+                m.branches.push(d)
+            }
+        } else if code != 15 {
+            depth = checked_index(r, c.controls.len())?
+            op.target = depth
+        }
+        let dest = c.controls[c.controls.len() - 1 - depth]
+        let kept = if dest.op == 3 { dest.sig.params } else { dest.sig.results }
+        consume_all(c, &kept)?
+        if code == 13 { c.types.extend(&kept) } else { dead(c) }
+    } else if code >= 16 && code <= 21 {
+        call_op(m, c, r, op)?
+    } else if code != 1 { return Err(Error.Unsupported) }
+    Ok(())
+}
+
+// The memory opcodes encode the value type separately from the access width.
+fn mem_type(code: u8) -> u8 {
+    if code <= 0x2b { return I32 - (code - 0x28) }
+    if code <= 0x2f { return I32 }
+    if code <= 0x35 { return I64 }
+    if code <= 0x39 { return I32 - (code - 0x36) }
+    if code <= 0x3b { return I32 }
+    I64
+}
+fn mem_align(code: u8) -> usize {
+    if code <= 0x2b { return 2 + ((code - 0x28) % 2) as usize }
+    if code <= 0x2f { return ((code - 0x2c) / 2) as usize }
+    if code <= 0x35 { return ((code - 0x30) / 2) as usize }
+    if code <= 0x39 { return 2 + ((code - 0x36) % 2) as usize }
+    if code <= 0x3b { return (code - 0x3a) as usize }
+    (code - 0x3c) as usize
+}
+fn memory_op(m: &VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), Error> {
+    let code = op.code
+    if code == 0xfc {
+        let sub = index(r)?
+        if sub < 8 {
+            // Internal codes for trunc_sat, never accepted on the wire.
+            op.code = 0xd0 + sub as u8
+            consume(c, if sub % 4 < 2 { F32 } else { F64 })?
+            produce(c, if sub < 4 { I32 } else { I64 })
+            return Ok(())
+        }
+        if sub >= 12 && sub <= 17 { return table_op(m, c, r, op, sub) }
+        if sub > 11 { return Err(Error.Unsupported) }
+        op.target = sub
+        if sub == 8 || sub == 9 { op.arg = checked_index(r, m.data_count)? as u64 }
+        if sub == 9 { return Ok(()) }
+        op.mem = checked_index(r, m.layout.count)?
+        if sub == 10 { op.arg = checked_index(r, m.layout.count)? as u64 }
+        consume(c, I32)?
+        consume(c, I32)?
+        consume(c, I32)?
+    } else if code >= 0x3f {
+        op.mem = checked_index(r, m.layout.count)?
+        if code == 0x40 { consume(c, I32)? }
+        produce(c, I32)
+    } else {
+        memarg(m, r, op, mem_align(code), false)?
+        if code >= 0x36 { consume(c, mem_type(code))? }
+        consume(c, I32)?
+        if code < 0x36 { produce(c, mem_type(code)) }
+    }
+    Ok(())
+}
+fn binary(code: u8) -> bool {
+    (code >= 0x46 && code <= 0x4f) || (code >= 0x51 && code <= 0x66) ||
+        (code >= 0x6a && code <= 0x78) || (code >= 0x7c && code <= 0x8a) ||
+        (code >= 0x92 && code <= 0x98) || (code >= 0xa0 && code <= 0xa6)
+}
+fn numeric_op(c: &mut Check, code: u8) -> Result<(), Error> {
+    var src = I32
+    var dst = I32
+    if code <= 0x66 {
+        if code >= 0x61 { src = F64 } else if code >= 0x5b { src = F32 } else if code >= 0x50 { src = I64 }
+    } else if code <= 0xa6 {
+        if code >= 0x99 { src = F64 } else if code >= 0x8b { src = F32 } else if code >= 0x79 { src = I64 }
+        dst = src
+    } else if code <= 0xc4 {
+        let inputs = [I64, F32, F32, F64, F64, I32, I32, F32, F32, F64, F64, I32, I32, I64, I64, F64, I32, I32, I64, I64, F32, F32, F64, I32, I64, I32, I32, I64, I64, I64]
+        src = inputs[(code - 0xa7) as usize]
+        if code <= 0xab { dst = I32 } else if code <= 0xb1 { dst = I64 } else if code <= 0xb6 { dst = F32 } else if code <= 0xbb { dst = F64 } else if code <= 0xbf { dst = I32 - (code - 0xbc) } else { dst = src }
+    } else { return Err(Error.Unsupported) }
+    consume(c, src)?
+    if binary(code) { consume(c, src)? }
+    produce(c, dst)
+    Ok(())
+}
+fn compile(m: &mut VM, r: &mut Reader, f: usize) -> Result<(), Error> {
+    let sig = m.signatures[m.funcs[f].sig]
+    var c = Check { assigned: [], changes: [], locals: [], types: [], controls: [] }
+    c.locals.extend(&sig.params)
+    let groups = count(r, 65536)?
+    for _i in 0..groups {
+        let n = count(r, 65536)?
+        if c.locals.len() + n > 65536 || m.expanded_locals + n > MAX_OPS { return Err(Error.Limit) }
+        m.expanded_locals += n
+        let t = value_type(m, r)?
+        for _j in 0..n { c.locals.push(t) }
+    }
+    for i, t in c.locals { c.assigned.push(i < sig.params.len() || !is_ref(t) || nullable(t)) }
+    m.funcs[f].locals = c.locals.len() - sig.params.len()
+    m.funcs[f].pc = m.ops.len()
+    c.controls.push(Control { initialized: 0, op: 0, pc: 0, height: 0, sig: sig, dead: false })
+    while c.controls.len() > 0 {
+        if m.ops.len() >= MAX_OPS { return Err(Error.Limit) }
+        let code = byte(r)?
+        var op = Op { code: code, mem: 0, arg: 0, hi: 0, target: 0 }
+        if code <= 21 { control_op(m, &mut c, r, &mut op)? } else if code == 26 { consume(&mut c, UNKNOWN)? } else if code == 27 {
+            consume(&mut c, I32)?
+            let a = require(&mut c, UNKNOWN)?
+            let b = require(&mut c, a)?
+            if is_ref(a) || is_ref(b) { return Err(Error.Invalid) }
+            produce(&mut c, if a == UNKNOWN { b } else { a })
+        } else if code == 28 {
+            if index(r)? != 1 { return Err(Error.Invalid) }
+            let t = value_type(m, r)?
+            consume(&mut c, I32)?
+            consume(&mut c, t)?
+            consume(&mut c, t)?
+            produce(&mut c, t)
+            op.code = 27
+        } else if code >= 32 && code <= 34 {
+            op.target = checked_index(r, c.locals.len())?
+            let t = c.locals[op.target]
+            if !c.assigned[op.target] {
+                if code == 32 { return Err(Error.Invalid) }
+                c.assigned[op.target] = true
+                c.changes.push(op.target)
+            }
+            if code != 32 { consume(&mut c, t)? }
+            if code != 33 { produce(&mut c, t) }
+        } else if code == 35 || code == 36 {
+            op.target = checked_index(r, m.globals.len())?
+            let g = m.globals[op.target]
+            if code == 35 { produce(&mut c, g.value.kind) } else {
+                if !g.writable { return Err(Error.Invalid) }
+                consume(&mut c, g.value.kind)?
+            }
+        } else if code == 37 || code == 38 {
+            table_op(m, &mut c, r, &mut op, code as usize)?
+        } else if code >= 0xd0 && code <= 0xd6 {
+            ref_op(m, &mut c, r, &mut op)?
+        } else if (code >= 0x28 && code <= 0x40) || code == 0xfc { memory_op(m, &mut c, r, &mut op)? } else if code >= 0x41 && code <= 0x44 {
+            let kind = I32 - (code - 0x41)
+            op.arg = immediate(r, kind)?
+            produce(&mut c, kind)
+        } else if code == 0xfd {
+            simd_op(m, &mut c, r, &mut op)?
+        } else if code == 0xfe {
+            atomic_op(m, &mut c, r, &mut op)?
+        } else if code >= 0x45 {
+            numeric_op(&mut c, code)?
+        } else { return Err(Error.Unsupported) }
+        if c.types.len() > MAX_LIMITS.stack { return Err(Error.Limit) }
+        m.ops.push(op)
+    }
+    if r.pos != r.data.len() { return Err(Error.Invalid) }
+    m.funcs[f].end = m.ops.len() - 1
+    Ok(())
+}

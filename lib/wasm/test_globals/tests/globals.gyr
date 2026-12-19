@@ -1,0 +1,119 @@
+use wasm
+use str
+const OWNER: &[u8] = b"\x00asm\x01\x00\x00\x00\x01\x05\x01`\x00\x01\x7f\x03\x02\x01\x00\x06\x06\x01\x7f\x01A\x08\x0b\x07\x0f\x03\x03get\x00\x00\x01g\x03\x00\x01h\x03\x00\x0a\x06\x01\x04\x00#\x00\x0b"
+const CLIENT: &[u8] = b"\x00asm\x01\x00\x00\x00\x01\x05\x01`\x00\x01\x7f\x02\x13\x02\x03env\x01g\x03\x7f\x01\x03env\x01h\x03\x7f\x01\x03\x03\x02\x00\x00\x07\x16\x03\x03get\x00\x00\x03set\x00\x01\x06shared\x03\x00\x0a\x12\x02\x04\x00#\x00\x0b\x0b\x00#\x00A\x01j$\x01#\x00\x0b"
+const INIT: &[u8] = b"\x00asm\x01\x00\x00\x00\x02\x0f\x01\x03env\x06offset\x03\x7f\x00\x05\x03\x01\x00\x01\x06\x09\x01\x7f\x00#\x00A\x02j\x0b\x07\x07\x01\x03sum\x03\x01\x0b\x0b\x01\x00#\x00\x0b\x05hello"
+const BAD: &[u8] = b"\x00asm\x01\x00\x00\x00\x02\x0a\x01\x03env\x01g\x03\x7f\x01\x06\x06\x01\x7f\x00#\x00\x0b"
+const TRAP: &[u8] = b"\x00asm\x01\x00\x00\x00\x01\x04\x01`\x00\x00\x02\x0a\x01\x03env\x01g\x03\x7f\x01\x03\x02\x01\x00\x07\x08\x01\x04trap\x00\x00\x0a\x09\x01\x07\x00A-$\x00\x00\x0b"
+const SIMD_SOURCE: &[u8] = b"\x00asm\x01\x00\x00\x00\x06+\x02{\x00\xfd\x0c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x0b{\x01\xfd\x0c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x0b\x07\x14\x02\x06g-v128\x03\x00\x07mg-v128\x03\x01"
+const SIMD_IMPORT: &[u8] = b"\x00asm\x01\x00\x00\x00\x02\x12\x01\x05Mv128\x07mg-v128\x03{\x01"
+
+// The two modules in simd_linking.wast. The second imports a mutable
+// v128 global by module and export name.
+#[test]
+fn simd_linking() {
+    var store = wasm.global_store()
+    var source = wasm.create()
+    var importer = wasm.create()
+    wasm.init(&mut source, SIMD_SOURCE, &wasm.DEFAULT_LIMITS).unwrap()
+    wasm.export_global(&mut source, &mut store, "Mv128", "g-v128").unwrap()
+    wasm.export_global(&mut source, &mut store, "Mv128", "mg-v128").unwrap()
+    wasm.init_globals(&mut importer, SIMD_IMPORT, &wasm.DEFAULT_LIMITS, &mut store).unwrap()
+    let v = wasm.v128_value(42, 0xfedcba9876543210)
+    wasm.write_global(&mut store, "Mv128", "mg-v128", v).unwrap()
+    let got = wasm.shared_global(&mut source, &mut store, "mg-v128").unwrap()
+    assert(got.bits == v.bits && got.hi == v.hi)
+    assert(wasm.write_global(&mut store, "Mv128", "g-v128", v).is_err())
+}
+
+#[test]
+fn globals_aliased() {
+    var store = wasm.global_store()
+    var owner = wasm.create()
+    var client = wasm.create()
+    wasm.init(&mut owner, OWNER, &wasm.DEFAULT_LIMITS).unwrap()
+    wasm.export_global(&mut owner, &mut store, "env", "g").unwrap()
+    wasm.export_global(&mut owner, &mut store, "env", "h").unwrap()
+    wasm.init_globals(&mut client, CLIENT, &wasm.DEFAULT_LIMITS, &mut store).unwrap()
+    assert(wasm.call(&mut client, "get", &[]).is_err())
+    assert(wasm.call_globals(&mut client, &mut store, "set", &[]).unwrap().bits == 9)
+    assert(wasm.call_globals(&mut owner, &mut store, "get", &[]).unwrap().bits == 9)
+    wasm.export_global(&mut client, &mut store, "consumer", "shared").unwrap()
+    wasm.write_global(&mut store, "consumer", "shared", wasm.i32_value(90)).unwrap()
+    assert(wasm.call_globals(&mut owner, &mut store, "get", &[]).unwrap().bits == 90)
+    assert(wasm.call_globals(&mut client, &mut store, "get", &[]).unwrap().bits == 90)
+}
+
+#[test]
+fn globals_constant() {
+    var store = wasm.global_store()
+    wasm.define_global(&mut store, "env", "offset", wasm.i32_value(12), false).unwrap()
+    var vm = wasm.create()
+    wasm.init_globals(&mut vm, INIT, &wasm.DEFAULT_LIMITS, &mut store).unwrap()
+    assert(wasm.global(&vm, "sum").unwrap().bits == 14)
+    var out: [u8; 5] = [0; 5]
+    wasm.read(&vm, 12, &mut out).unwrap()
+    assert(str.eq(&out, "hello"))
+}
+
+#[test]
+fn globals_errors() {
+    var store = wasm.global_store()
+    var missing = wasm.create()
+    assert(wasm.init_globals(&mut missing, TRAP, &wasm.DEFAULT_LIMITS, &mut store) == Err(wasm.Error.MissingImport))
+    wasm.define_global(&mut store, "env", "g", wasm.i32_value(3), true).unwrap()
+    var vm = wasm.create()
+    wasm.init_globals(&mut vm, TRAP, &wasm.DEFAULT_LIMITS, &mut store).unwrap()
+    assert(wasm.call_globals(&mut vm, &mut store, "trap", &[]).is_err())
+    assert(wasm.read_global(&store, "env", "g").unwrap().bits == 45)
+}
+#[test]
+fn globals_invalid() {
+    var store = wasm.global_store()
+    wasm.define_global(&mut store, "env", "g", wasm.i32_value(3), true).unwrap()
+    var bad = wasm.create()
+    assert(wasm.init_globals(&mut bad, BAD, &wasm.DEFAULT_LIMITS, &mut store) == Err(wasm.Error.Invalid))
+    var mismatch = wasm.create()
+    wasm.define_global(&mut store, "env", "offset", wasm.i32_value(3), true).unwrap()
+    assert(wasm.init_globals(&mut mismatch, INIT, &wasm.DEFAULT_LIMITS, &mut store) == Err(wasm.Error.Signature))
+    assert(wasm.write_global(&mut store, "env", "g", wasm.i64_value(22)).is_err())
+}
+
+fn host(cb: &mut wasm.Callback) -> Result<wasm.Value, wasm.Error> {
+    cb.results.push(wasm.i32_value(7))
+    cb.results.push(wasm.i64_value(9))
+    Ok(wasm.UNIT)
+}
+
+#[test]
+fn globals_start_and_tuple() {
+    // The start function writes 5 into an imported global. The exported
+    // function forwards the two results of a host call.
+    let binary = b"\x00asm\x01\x00\x00\x00\x01\x09\x02`\x00\x02\x7f~`\x00\x00\x02\x1b\x02\x03env\x04host\x00\x00\x03env\x07counter\x03\x7f\x01\x03\x03\x02\x01\x00\x06\x06\x01~\x00B\x7f\x0b\x07\x1a\x03\x05local\x03\x01\x07counter\x03\x00\x04both\x00\x02\x08\x01\x01\x0a\x0d\x02\x06\x00A\x05$\x00\x0b\x04\x00\x10\x00\x0b\x00!\x04name\x01\x0e\x02\x00\x04host\x01\x05start\x07\x0a\x01\x00\x07counter"
+    let imp = wasm.MultiImport { module: "env", name: "host", params: "", results: "\x7f\x7e", id: 2 }
+    var store = wasm.global_store()
+    wasm.define_global(&mut store, "env", "counter", wasm.i32_value(2), true).unwrap()
+    var vm = wasm.create()
+    wasm.init_globals_with(&mut vm, binary, &wasm.DEFAULT_LIMITS, &mut store, &[imp], host).unwrap()
+    assert(wasm.read_global(&store, "env", "counter").unwrap().bits == 5)
+    wasm.set_shared_global(&mut vm, &mut store, "counter", wasm.i32_value(3)).unwrap()
+    assert(wasm.read_global(&store, "env", "counter").unwrap().bits == 3)
+    let out = wasm.call_globals_with(&mut vm, &mut store, "both", &[], host).unwrap()
+    assert(out.values.len() == 2 && out.values[0].bits == 7 && out.values[1].bits == 9)
+    assert(wasm.global(&vm, "local").unwrap().bits == 0xffffffffffffffff)
+}
+
+#[test]
+fn globals_wrong_store() {
+    var first = wasm.global_store()
+    var other = wasm.global_store()
+    wasm.define_global(&mut first, "env", "g", wasm.i32_value(7), true).unwrap()
+    wasm.define_global(&mut other, "env", "g", wasm.i32_value(7), true).unwrap()
+    var vm = wasm.create()
+    wasm.init_globals(&mut vm, TRAP, &wasm.DEFAULT_LIMITS, &mut first).unwrap()
+    assert(wasm.call_globals(&mut vm, &mut other, "trap", &[]).is_err())
+    assert(wasm.read_global(&other, "env", "g").unwrap().bits == 7)
+    assert(wasm.read_global(&first, "env", "g").unwrap().bits == 7)
+    assert(wasm.call_globals(&mut vm, &mut first, "trap", &[]).is_err())
+    assert(wasm.read_global(&first, "env", "g").unwrap().bits == 45)
+}

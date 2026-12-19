@@ -1,0 +1,53 @@
+use hal.host
+
+// Tables are per instance even when the linear memory is shared. Carry
+// explicit table grants into the newly decoded workers. All source
+// addresses belong to the caller, which joins the workers before return.
+fn worker_tables(m: &mut VM) {
+    let team = host.view_as<Team, usize>(&m.team, m.team, 1)
+    if team[0].grant_count == 0 { return }
+    let grants = host.view_as<TableGrant, usize>(&m.team, team[0].grants, team[0].grant_count)
+    let data = team[0].binding_data
+    for g in grants {
+        let module = table_name(m, host.view(&data, data + g.module.start, g.module.size))
+        let name = table_name(m, host.view(&data, data + g.name.start, g.name.size))
+        m.table_imports.push(TableGrant { module: module, name: name, table: g.table })
+        let pos = team[0].initial_table + g.table.start * host.size_of<usize>()
+        for v in host.view_as<usize, usize>(&pos, pos, g.table.size) { m.table.push(v) }
+    }
+}
+
+// Save only the main worker's table mutations and element drops. Reserve
+// enough space for every allowed grow, without pinning a guest-sized
+// native stack frame or copying the contents of passive elements.
+fn table_words(m: &VM) -> usize {
+    let mutators = 1 + 2 * m.tables.len() + m.elems.len()
+    var cap = m.table.len()
+    for t in m.tables { cap = (cap + t.max - t.size).min(MAX_TABLE_SLOTS) }
+    mutators + cap
+}
+fn save_tables(m: &VM, ptr: usize) {
+    var owner = ptr
+    let words = host.view_mut_as<usize, usize>(&mut owner, ptr, table_words(m))
+    words[0] = m.table.len()
+    var pos: usize = 1
+    for t in m.tables {
+        words[pos] = t.start
+        words[pos + 1] = t.size
+        pos += 2
+    }
+    for e in m.elems { words[pos] = e.size; pos += 1 }
+    for v in m.table { words[pos] = v; pos += 1 }
+}
+fn restore_tables(m: &mut VM, ptr: usize) {
+    let words = host.view_as<usize, usize>(&ptr, ptr, table_words(m))
+    var pos: usize = 1
+    for i in 0..m.tables.len() {
+        m.tables[i].start = words[pos]
+        m.tables[i].size = words[pos + 1]
+        pos += 2
+    }
+    for i in 0..m.elems.len() { m.elems[i].size = words[pos]; pos += 1 }
+    while m.table.len() < words[0] { m.table.push(0) }
+    for i in 0..m.table.len() { m.table[i] = words[pos + i] }
+}

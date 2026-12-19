@@ -1,0 +1,60 @@
+// A small copyable handle to a process-wide blocking mutex. The owning
+// thread reserves it before handing copies to workers, and releases the
+// slot only after all users have joined. The lock itself never moves.
+pub struct Mutex { index: usize }
+
+const MUTEX_COUNT: usize = 2 * MAX
+#[sync]
+struct MutexSlot { used: Atomic<u32>, word: Atomic<u32> }
+#[sync]
+struct MutexPool { slots: [MutexSlot; MUTEX_COUNT] }
+static MUTEXES: shared MutexPool = MutexPool.new()
+
+pub fn mutex() -> Option<Mutex> {
+    for i in 0..MUTEX_COUNT {
+        if MUTEXES.slots[i].used.swap(1) == 0 { return Some(Mutex { index: i }) }
+    }
+    None
+}
+pub fn acquire(m: &Mutex) { lock(&MUTEXES.slots[m.index].word) }
+pub fn relinquish(m: &Mutex) { unlock(&MUTEXES.slots[m.index].word) }
+pub fn release_mutex(m: Mutex) { MUTEXES.slots[m.index].used.store(0) }
+
+// Pair a worker with its first queue message even when independent
+// callers launch the same worker concurrently. The worker must begin
+// with receive_start<T>(), using a queue type reserved for that worker.
+#[sync]
+struct Handoff { word: Atomic<u32> }
+static HANDOFF: shared Handoff = Handoff.new()
+struct Accepted { ok: u32 }
+pub fn handoff<T>(launch: fn() -> Result<Thread, Full>, arg: T) -> Result<Thread, Full> {
+    lock(&HANDOFF.word)
+    let handle = launch()
+    if handle.is_ok() {
+        qput(arg)
+        let _ = qget<Accepted>()
+    }
+    unlock(&HANDOFF.word)
+    handle
+}
+pub fn receive_start<T>() -> T {
+    let arg = qget<T>()
+    qput(Accepted { ok: 1 })
+    arg
+}
+
+// Process-wide identities for handles that may be copied between workers.
+// Zero reports exhaustion. These are sequence numbers, never secrets.
+#[sync]
+struct IdentitySource { lock: Atomic<u32>, next: u64 }
+static IDENTITIES: shared IdentitySource = IdentitySource.new()
+pub fn next_identity() -> u64 {
+    lock(&IDENTITIES.lock)
+    var id: u64 = 0
+    if IDENTITIES.next < 0xffffffffffffffff {
+        IDENTITIES.next = IDENTITIES.next + 1
+        id = IDENTITIES.next
+    }
+    unlock(&IDENTITIES.lock)
+    id
+}

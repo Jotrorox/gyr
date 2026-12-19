@@ -1,0 +1,13 @@
+(module
+  (import "wasi:filesystem/preopens@0.2.8" "get-directories" (func $get (param i32)))
+  (import "wasi:filesystem/types@0.2.8" "[method]descriptor.create-directory-at" (func $mkdir (param i32 i32 i32 i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "\3c\d8\4f\df")
+  (global $next (mut i32) (i32.const 128))
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (global.get $next)
+    (global.set $next (i32.add (global.get $next) (local.get 3))))
+  (func (export "wasi:cli/run@0.2.8#run") (result i32)
+    (call $get (i32.const 0))
+    (call $mkdir (i32.load (i32.load (i32.const 0))) (i32.const 16) (i32.const 2) (i32.const 32))
+    (i32.load8_u (i32.const 32))))

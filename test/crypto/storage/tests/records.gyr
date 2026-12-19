@@ -1,0 +1,103 @@
+use std.crypto.storage
+use std.str
+
+// Independent v1 record generated with Node's crypto.hkdfSync("sha256",
+// key, salt, "GYR\x01", 44) and createCipheriv("chacha20-poly1305", ...).
+// Key bytes 00..1f, salt 20..3f, context "notes".
+const VECTOR: [u8; 67] = [
+    0x47, 0x59, 0x52, 0x01,
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+    0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
+    0x6d, 0xb0, 0xe3, 0xa5, 0x84, 0xd5, 0x65, 0xa5, 0xbf, 0x57, 0x08, 0x02, 0xf7, 0xbf, 0x8a,
+    0x76, 0x4e, 0x7a, 0x77, 0xcf, 0xc3, 0x2e, 0x25, 0x35, 0xf4, 0x10, 0xcb, 0x7e, 0xee, 0xb4, 0xce,
+]
+
+fn vector_key() -> [u8; 32] {
+    var key: [u8; 32] = [0; 32]
+    for i in 0..32 { key[i] = i as u8 }
+    key
+}
+
+#[test]
+fn interop() {
+    var record = VECTOR
+    let n = storage.open_in_place(&vector_key(), "notes", &mut record).unwrap()
+    assert(str.eq(&record[0..n], "my\0private note"))
+    for i in n..record.len() { assert(record[i] == 0) }
+}
+
+fn rejected(key: &[u8; 32], context: &[u8], data: &mut [u8]) {
+    match storage.open_in_place(key, context, data) {
+        Err(storage.Error.Invalid) => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn authentication() {
+    let key = vector_key()
+    let other: [u8; 32] = [7; 32]
+    var record = VECTOR
+    rejected(&other, "notes", &mut record)
+    rejected(&key, "noteS", &mut record)
+    assert(str.eq(&record, &VECTOR))
+    for i in 0..record.len() {
+        record[i] = record[i] ^ 1
+        rejected(&key, "notes", &mut record)
+        record[i] = record[i] ^ 1
+        rejected(&key, "notes", &mut record[0..i])
+        assert(str.eq(&record, &VECTOR))
+    }
+    var longer: [u8; 68] = [0; 68]
+    for i in 0..record.len() { longer[i] = record[i] }
+    rejected(&key, "notes", &mut longer)
+}
+
+#[test]
+fn random_salt() {
+    let key = storage.generate_key().unwrap()
+    let other = storage.generate_key().unwrap()
+    assert(!str.eq(&key, &other))
+    var a: [u8; 57] = [0; 57]
+    var b: [u8; 57] = [0; 57]
+    assert(storage.seal(&key, "", "hello", &mut a).unwrap() == a.len())
+    assert(storage.seal(&key, "", "hello", &mut b).unwrap() == b.len())
+    assert(!str.eq(&a[4..storage.HEADER], &b[4..storage.HEADER]))
+    assert(storage.open_in_place(&key, "", &mut a).unwrap() == 5)
+    assert(storage.open_in_place(&key, "", &mut b).unwrap() == 5)
+    assert(str.eq(&a[0..5], "hello") && str.eq(&a, &b))
+}
+
+#[test]
+fn record_boundaries() {
+    let key = storage.generate_key().unwrap()
+    var plain: [u8; 257] = [0; 257]
+    for i in 0..plain.len() { plain[i] = i as u8 }
+    var out: [u8; 310] = [99; 310]
+    match storage.seal(&key, "ctx", &plain, &mut out[0..308]) {
+        Err(storage.Error.NoSpace) => {}
+        _ => assert(false),
+    }
+    for i in 0..out.len() { assert(out[i] == 99) }
+    for n in 0..258 {
+        let written = storage.seal(&key, "ctx", &plain[0..n], &mut out).unwrap()
+        assert(written == n + storage.OVERHEAD && out[written] == 99)
+        let size = storage.open_in_place(&key, "ctx", &mut out[0..written]).unwrap()
+        assert(size == n && str.eq(&out[0..size], &plain[0..n]))
+        for i in n..written { assert(out[i] == 0) }
+    }
+}
+
+#[test]
+fn overlapping_plaintext() {
+    let key = storage.generate_key().unwrap()
+    var buf: [u8; 148] = [0; 148]
+    // Sources before, at and after the start of the ciphertext.
+    for start in 0..53 {
+        for i in 0..96 { buf[start + i] = i as u8 }
+        let n = storage.seal(&key, "", &buf[start..start + 96], &mut buf).unwrap()
+        assert(n == buf.len())
+        assert(storage.open_in_place(&key, "", &mut buf).unwrap() == 96)
+        for i in 0..96 { assert(buf[i] == i as u8) }
+    }
+}

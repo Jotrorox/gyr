@@ -1,0 +1,297 @@
+use thread
+use thread.Thread
+use hal.host
+use os.sys
+use str
+
+const SPAWN: u32 = 0xffffffff
+const MAIN: usize = 0
+const CHILD: usize = 1
+const PARALLEL: usize = 2
+struct Job {
+    team: usize, binary: usize, size: usize, name: usize, length: usize,
+    limits: Limits, mode: usize, tid: usize, arg: i32,
+}
+fn launch(handles: &mut [Thread; ..AGENTS], job: Job) -> bool {
+    fn start() -> Result<Thread, thread.Full> { thread.spawn(guest_worker) }
+    let handle = thread.handoff(start, job)
+    if let Ok(h) = handle { handles.push(h) }
+    handle.is_ok()
+}
+
+// One outstanding import is possible per team. The worker holds its
+// memory lock until the host has finished with the borrowed memory.
+fn relay(at: usize, cb: &mut Callback) -> Result<Value, Error> {
+    var owner = at
+    let team = host.view_mut_as<Team, usize>(&mut owner, at, 1)
+    thread.acquire(&team[0].control)
+    team[0].callback_base = host.addr(cb.memory)
+    team[0].callback_size = cb.memory.len()
+    team[0].call_id = cb.id
+    team[0].argc = cb.args.len()
+    for i, v in cb.args { team[0].args[i] = v }
+    team[0].request = 1
+    while team[0].request != 0 {
+        thread.relinquish(&team[0].control)
+        sys.sleep_ns(50000)
+        thread.acquire(&team[0].control)
+    }
+    let failure = team[0].call_error
+    let response = team[0].response
+    for i in 0..team[0].response_count { cb.results.push(team[0].responses[i]) }
+    thread.relinquish(&team[0].control)
+    if failure != 0 { return Err(ERRORS[failure - 1]) }
+    Ok(response)
+}
+fn run_job(m: &mut VM, job: &Job) -> Result<Value, Error> {
+    m.team = job.team
+    m.team_main = job.mode == MAIN
+    copy_memory_imports(m)
+    let at = job.team
+    fn handler(cb: &mut Callback) -> Result<Value, Error> { relay(at, cb) }
+    var module: [u8; >..] = []
+    module.extend(host.view(job, job.binary, job.size))
+    let imports: [Import; ..1] = []
+    if job.mode == MAIN { m.ref_owner = host.view_as<Team, usize>(&at, at, 1)[0].main_owner }
+    worker_tables(m)
+    init_with(m, &module, &job.limits, &imports, handler)?
+    if !m.shared_memory { return Err(Error.Signature) }
+    if job.mode == CHILD {
+        let args = [i32_value(job.tid as i32), i32_value(job.arg)]
+        let result = call_with(m, "wasi_thread_start", &args, handler)?
+        if result.kind != VOID { return Err(Error.Signature) }
+        return Ok(result)
+    }
+    let name = host.view(job, job.name, job.length)
+    if job.mode == PARALLEL { return call(m, name, &[i32_value(job.arg)]) }
+    let team = host.view_as<Team, usize>(&at, at, 1)
+    var args: [Value; ..MAX_PARAMS] = []
+    for i in 0..team[0].entry_argc { args.push(team[0].entry_args[i]) }
+    let results = dispatch(m, name, &args, handler, team[0].single != 0)?
+    var owner = at
+    let dest = host.view_mut_as<Team, usize>(&mut owner, at, 1)
+    dest[0].result_count = results.values.len()
+    for i, v in results.values { dest[0].tuple[i] = v }
+    Ok(UNIT)
+}
+
+#[thread]
+fn guest_worker() {
+    let job = thread.receive_start<Job>()
+    var m = create()
+    let result = run_job(&mut m, &job)
+    var owner = job.team
+    let team = host.view_mut_as<Team, usize>(&mut owner, job.team, 1)
+    if job.mode == MAIN && m.ready {
+        var addr = team[0].state
+        let state = host.view_mut_as<Value, usize>(&mut addr, addr, m.globals.len() + m.segments.len())
+        for i, g in m.globals { state[i] = g.value }
+        for i, s in m.segments { state[m.globals.len() + i].bits = s.size as u64 }
+        save_tables(&m, addr + state.len() * host.size_of<Value>())
+        team[0].fuel = m.fuel
+        team[0].ready = 1
+    }
+    thread.acquire(&team[0].control)
+    match result {
+        Ok(v) => { team[0].results[job.tid] = v }
+        Err(e) => { if team[0].failure == 0 { team[0].failure = failure_code(e) } }
+    }
+    team[0].completed += 1
+    thread.relinquish(&team[0].control)
+}
+
+fn team_create(m: &VM, save: bool) -> Result<Team, Error> {
+    let size = m.limits.pages * PAGE_SIZE
+    let extra: usize = if save { (m.globals.len() + m.segments.len()) * host.size_of<Value>() + table_words(m) * host.size_of<usize>() } else { 0 }
+    let control = match thread.mutex() {
+        Some(mutex) => mutex,
+        None => return Err(Error.Limit),
+    }
+    let memory_lock = match thread.mutex() {
+        Some(mutex) => mutex,
+        None => { thread.release_mutex(control); return Err(Error.Limit) }
+    }
+    let base = match sys.map_anon((size + extra).max(1)) {
+        Ok(a) => a,
+        Err(_) => {
+            thread.release_mutex(control)
+            thread.release_mutex(memory_lock)
+            return Err(Error.Limit)
+        }
+    }
+    var owner = base
+    let memory = host.view_mut(&mut owner, base, m.memory.len())
+    for i, b in m.memory { memory[i] = b }
+    let bindings: usize = if m.memory_bindings.len() > 0 { host.addr_of(&m.memory_bindings[0]) } else { 0 }
+    let grants: usize = if save && m.table_imports.len() != 0 { host.addr_of(&m.table_imports[0]) } else { 0 }
+    let initial_table: usize = if grants != 0 && m.table.len() != 0 { host.addr_of(&m.table[0]) } else { 0 }
+    Ok(Team {
+        control: control, memory_lock: memory_lock, base: base, pages: m.limits.pages,
+        layout: m.layout, private_peak: m.layout.used - m.layout.shared_bytes,
+        main_owner: m.ref_owner, grants: grants, grant_count: if save { m.table_imports.len() } else { 0 }, initial_table: initial_table,
+        bindings: bindings, binding_count: m.memory_bindings.len(), binding_data: host.addr(&m.data),
+        callback_base: 0, callback_size: 0, waiting: [0; AGENTS], results: [UNIT; AGENTS],
+        linked: 0, ids: [0; MAX_IMPORTS], failure: 0, completed: 0, ready: 0, fuel: 0,
+        request: 0, call_id: 0, argc: 0, args: [UNIT; MAX_PARAMS],
+        response: UNIT, call_error: 0, state: base + size,
+        response_count: 0, responses: [UNIT; MAX_RESULTS],
+        single: 0, result_count: 0, tuple: [UNIT; MAX_RESULTS],
+        entry_argc: 0, entry_args: [UNIT; MAX_PARAMS],
+    })
+}
+fn team_finish(m: &mut VM, team: &Team, handles: &[Thread], save: bool) -> Result<(), Error> {
+    for h in handles { thread.join(h) }
+    m.layout = team.layout
+    grow(m, (team.layout.used - m.memory.len()) / PAGE_SIZE)
+    let bytes = host.view(team, team.base, team.layout.used)
+    for i, b in bytes { m.memory[i] = b }
+    let n: usize = if save { m.globals.len() + m.segments.len() } else { 0 }
+    let extra: usize = if save { table_words(m) * host.size_of<usize>() } else { 0 }
+    if save && team.ready == 1 {
+        let state = host.view_as<Value, Team>(team, team.state, n)
+        for i in 0..m.globals.len() { m.globals[i].value = state[i] }
+        for i in 0..m.segments.len() { m.segments[i].size = state[m.globals.len() + i].bits as usize }
+        restore_tables(m, team.state + n * host.size_of<Value>())
+        m.fuel = team.fuel
+        m.ready = true
+    }
+    thread.release_mutex(team.control)
+    thread.release_mutex(team.memory_lock)
+    let _ = sys.unmap_anon(team.base, (team.pages * PAGE_SIZE + n * host.size_of<Value>() + extra).max(1))
+    if team.failure != 0 { return Err(ERRORS[team.failure - 1]) }
+    Ok(())
+}
+fn job_for(m: &VM, team: &Team, binary: &[u8], name: &[u8], mode: usize) -> Job {
+    Job { team: host.addr_of(team), binary: host.addr(binary), size: binary.len(), name: host.addr(name), length: name.len(), limits: m.limits, mode: mode, tid: 0, arg: 0 }
+}
+
+// Invoke the named (i32) export in independent instances sharing only
+// the supplied VM's memory. Results are ordered by input, not completion.
+pub fn parallel(m: &mut VM, binary: &[u8], name: &[u8], inputs: &[i32], out: &mut [Value]) -> Result<(), Error> {
+    if !m.ready || m.busy || !m.shared_memory { return Err(Error.State) }
+    if inputs.len() != out.len() { return Err(Error.Signature) }
+    if binary.len() > MAX_MODULE_BYTES || inputs.len() > MAX_THREADS { return Err(Error.Limit) }
+    let team = team_create(m, false)?
+    var job = job_for(m, &team, binary, name, PARALLEL)
+    var handles: [Thread; ..AGENTS] = []
+    for i, arg in inputs {
+        job.tid = i
+        job.arg = arg
+        if !launch(&mut handles, job) { break }
+    }
+    team_finish(m, &team, &handles, false)?
+    if handles.len() != inputs.len() { return Err(Error.Limit) }
+    for i in 0..out.len() { out[i] = team.results[i] }
+    Ok(())
+}
+
+// This function runs only on the caller's thread, so a captured handler
+// and its resources (e.g. Preview 1 descriptors) stay on their owner.
+fn serve(team: &mut Team, handles: &mut [Thread; ..AGENTS], job: &mut Job, limit: usize, handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<Value, Error> {
+    team.response_count = 0
+    if team.failure != 0 { return Err(ERRORS[team.failure - 1]) }
+    if team.call_id == SPAWN {
+        if handles.len() > limit { return Ok(i32_value(-1)) }
+        job.mode = CHILD
+        job.tid = handles.len()
+        job.arg = team.args[0].bits as i32
+        if !launch(handles, job) { return Ok(i32_value(-1)) }
+        return Ok(i32_value(job.tid as i32))
+    }
+    var owner = team.base
+    var cb = Callback { id: team.call_id, args: [], results: [], memory: host.view_mut(&mut owner, team.callback_base, team.callback_size) }
+    for i in 0..team.argc { cb.args.push(team.args[i]) }
+    let result = handler(&mut cb)?
+    team.response_count = cb.results.len()
+    for i, v in cb.results { team.responses[i] = v }
+    Ok(result)
+}
+fn coordinate(team: &mut Team, handles: &mut [Thread; ..AGENTS], job: &mut Job, limit: usize, handler: fn(&mut Callback) -> Result<Value, Error>) {
+    loop {
+        thread.acquire(&team.control)
+        if team.completed == handles.len() {
+            thread.relinquish(&team.control)
+            break
+        }
+        if team.request == 0 {
+            thread.relinquish(&team.control)
+            sys.sleep_ns(50000)
+            continue
+        }
+        match serve(team, handles, job, limit, handler) {
+            Ok(v) => { team.response = v; team.call_error = 0 }
+            Err(e) => {
+                team.call_error = failure_code(e)
+                if team.failure == 0 { team.failure = team.call_error }
+            }
+        }
+        team.request = 0
+        thread.relinquish(&team.control)
+    }
+}
+
+// Explicitly opt in to wasi.thread-spawn, sharing the shared memories and a
+// serialized import handler. Each guest has its own stacks, globals,
+// tables and fuel. max_threads counts children in addition to the entry.
+pub fn run_threaded_with(m: &mut VM, binary: &[u8], limits: &Limits, name: &[u8], args: &[Value], max_threads: usize, imports: &[Import], handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<Value, Error> {
+    let empty: [MultiImport; ..1] = []
+    let results = run_team(m, binary, limits, name, args, max_threads, &Bindings { single: imports, multi: &empty }, handler, true)?
+    if results.values.len() == 0 { return Ok(UNIT) }
+    Ok(results.values[0])
+}
+
+fn run_team(m: &mut VM, binary: &[u8], limits: &Limits, name: &[u8], args: &[Value], max_threads: usize, imports: &Bindings, handler: fn(&mut Callback) -> Result<Value, Error>, single: bool) -> Result<Results, Error> {
+    if m.used { return Err(Error.State) }
+    if args.len() > MAX_PARAMS || max_threads > MAX_THREADS || imports.single.len() + imports.multi.len() >= MAX_IMPORTS || binary.len() > MAX_MODULE_BYTES { return Err(Error.Limit) }
+    var bindings: [Import; ..MAX_IMPORTS] = []
+    for entry in imports.multi {
+        if entry.id == SPAWN || (str.eq(entry.module, "wasi") && str.eq(entry.name, "thread-spawn")) { return Err(Error.Signature) }
+    }
+    for entry in imports.single {
+        if entry.id == SPAWN || (str.eq(entry.module, "wasi") && str.eq(entry.name, "thread-spawn")) { return Err(Error.Signature) }
+        bindings.push(entry)
+    }
+    bindings.push(Import { module: "wasi", name: "thread-spawn", params: "\x7f", result: I32, id: SPAWN })
+    // Keep an immutable copy even if a callback mutates the caller's input.
+    var module: [u8; >..] = []
+    module.extend(binary)
+    m.allow_shared_import = true
+    prepare(m, &module, limits, &Bindings { single: &bindings, multi: imports.multi })?
+    if !m.shared_memory { return Err(Error.Signature) }
+    for i in 0..m.imports {
+        if m.funcs[i].id == SPAWN {
+            let start = lookup(m, "wasi_thread_start", 0)?
+            let ty = m.signatures[m.funcs[start].sig]
+            if !str.eq(&ty.params, "\x7f\x7f") || ty.results.len() != 0 { return Err(Error.Signature) }
+            break
+        }
+    }
+    var team = team_create(m, true)?
+    team.single = if single { 1 } else { 0 }
+    team.linked = m.imports
+    for i in 0..m.imports { team.ids[i] = m.funcs[i].id }
+    team.entry_argc = args.len()
+    for i, v in args { team.entry_args[i] = v }
+    var job = job_for(m, &team, &module, name, MAIN)
+    var handles: [Thread; ..AGENTS] = []
+    if launch(&mut handles, job) { coordinate(&mut team, &mut handles, &mut job, max_threads, handler) }
+    team_finish(m, &team, &handles, true)?
+    if handles.len() == 0 { return Err(Error.Limit) }
+    var results = Results { values: [] }
+    for i in 0..team.result_count { results.values.push(team.tuple[i]) }
+    Ok(results)
+}
+pub fn run_threaded(m: &mut VM, binary: &[u8], limits: &Limits, name: &[u8], args: &[Value], max_threads: usize) -> Result<Value, Error> {
+    let empty: [Import; ..1] = []
+    run_threaded_with(m, binary, limits, name, args, max_threads, &empty, deny)
+}
+
+// Preserve an arbitrary result tuple on the main export and imports.
+pub fn run_threaded_many_with(m: &mut VM, binary: &[u8], limits: &Limits, name: &[u8], args: &[Value], max_threads: usize, imports: &[MultiImport], handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<Results, Error> {
+    let empty: [Import; ..1] = []
+    run_team(m, binary, limits, name, args, max_threads, &Bindings { single: &empty, multi: imports }, handler, false)
+}
+pub fn run_threaded_many(m: &mut VM, binary: &[u8], limits: &Limits, name: &[u8], args: &[Value], max_threads: usize) -> Result<Results, Error> {
+    let empty: [MultiImport; ..1] = []
+    run_threaded_many_with(m, binary, limits, name, args, max_threads, &empty, deny)
+}

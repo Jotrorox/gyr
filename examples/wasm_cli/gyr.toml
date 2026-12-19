@@ -1,0 +1,8 @@
+[project]
+name = "wasm_cli"
+
+[target]
+host = "native"
+
+[deps]
+wasm = { path = "../../lib/wasm" }

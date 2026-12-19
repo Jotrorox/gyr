@@ -1,0 +1,196 @@
+// The integer instruction groups start at 0x60 and repeat every 32
+// opcodes. Only the shifts take a scalar right operand.
+fn int_width(code: usize) -> usize { 8 << ((code - 0x60) / 32) }
+
+fn vec_logic(code: usize, a: u64, b: u64, c: u64) -> u64 {
+    match code {
+        0x4d => a ^ 0xffffffffffffffff,
+        0x4e => a & b,
+        0x4f => a & (b ^ 0xffffffffffffffff),
+        0x50 => a | b,
+        0x51 => a ^ b,
+        _ => b ^ ((a ^ b) & c),
+    }
+}
+
+fn vec_reduction(code: usize, a: Slot) -> u64 {
+    if code == 0x53 { return bit((a.bits | a.hi) != 0) }
+    let width = int_width(code)
+    let all = code % 32 == 3
+    var mask: u64 = 0
+    for i in 0..(128 / width) {
+        let v = lane(a, i, width)
+        if all && v == 0 { return 0 }
+        mask = mask | ((v >> (width - 1)) << i)
+    }
+    if all { 1 } else { mask }
+}
+
+fn vec_compare(code: usize, a: Slot, b: Slot) -> Slot {
+    var out = ZERO_VECTOR
+    let floating = code >= 0x41 && code <= 0x4c
+    var width: usize = 64
+    var op: u8 = 0
+    if floating {
+        if code < 0x47 { width = 32 }
+        op = ((code - 0x41) % 6) as u8
+    } else if code >= 0xd6 {
+        let ops: [u8; 6] = [1, 2, 3, 5, 7, 9]
+        op = ops[code - 0xd6]
+    } else {
+        width = 8 << ((code - 0x23) / 10)
+        op = (1 + (code - 0x23) % 10) as u8
+    }
+    for i in 0..(128 / width) {
+        let x = lane(a, i, width)
+        let y = lane(b, i, width)
+        let yes = if floating {
+            float_compare(op, unpack(x, width == 32), unpack(y, width == 32))
+        } else {
+            // Sign extending both operands preserves unsigned ordering too.
+            compare(op, sign_lane(x, width) as u64, sign_lane(y, width) as u64, false)
+        }
+        if yes { set_lane(&mut out, i, width, lane_mask(width)) }
+    }
+    out
+}
+
+// Saturating arithmetic and narrowing target 8 or 16 bits. Even unsigned
+// narrowing interprets the input lanes as signed before clamping.
+fn saturate_lane(x: i64, width: usize, signed: bool) -> u64 {
+    let n: i64 = 1 << width
+    let lo: i64 = if signed { -(n / 2) } else { 0 }
+    let hi = lo + n - 1
+    if x < lo { lo as u64 } else if x > hi { hi as u64 } else { x as u64 }
+}
+
+fn int_lane(op: usize, width: usize, x: u64, y: u64) -> u64 {
+    let sx = sign_lane(x, width)
+    let sy = sign_lane(y, width)
+    let shift = y & (width as u64 - 1)
+    match op {
+        0 => if sx < 0 { 0 -% x } else { x },
+        1 => 0 -% x,
+        2 => if width == 8 { x.count_ones() as u64 } else { saturate_lane((sx * sy + 0x4000) >> 15, 16, true) },
+        11 => x << shift,
+        12 => (sx >> shift) as u64,
+        13 => x >> shift,
+        14 => x +% y,
+        15 => saturate_lane(sx + sy, width, true),
+        16 => saturate_lane((x + y) as i64, width, false),
+        17 => x -% y,
+        18 => saturate_lane(sx - sy, width, true),
+        19 => saturate_lane((x as i64) - (y as i64), width, false),
+        21 => x *% y,
+        22 => if sx < sy { x } else { y },
+        23 => if x < y { x } else { y },
+        24 => if sx > sy { x } else { y },
+        25 => if x > y { x } else { y },
+        _ => (x + y + 1) >> 1,
+    }
+}
+
+fn wide_lane(a: Slot, i: usize, width: usize, signed: bool) -> u64 {
+    let x = lane(a, i, width)
+    if signed { sign_lane(x, width) as u64 } else { x }
+}
+
+fn vec_integer(code: usize, a: Slot, b: Slot) -> Slot {
+    let op = code % 32
+    let pairwise = code >= 0x7c && code <= 0x7f
+    let width: usize = if pairwise { if code < 0x7e { 16 } else { 32 } } else { int_width(code) }
+    let count = 128 / width
+    var out = ZERO_VECTOR
+    for i in 0..count {
+        var value: u64 = 0
+        if pairwise {
+            let signed = code % 2 == 0
+            value = wide_lane(a, i * 2, width / 2, signed) +% wide_lane(a, i * 2 + 1, width / 2, signed)
+        } else if op == 5 || op == 6 {
+            let v = if i < count / 2 { a } else { b }
+            let x = lane(v, i % (count / 2), width * 2)
+            value = saturate_lane(sign_lane(x, width * 2), width, op == 5)
+        } else if (op >= 7 && op <= 10) || op >= 28 {
+            // Widening extension and multiplication use the same four
+            // combinations of low/high half and signed/unsigned lanes.
+            let mode = if op >= 28 { op - 28 } else { op - 7 }
+            let j = i + count * (mode % 2)
+            value = wide_lane(a, j, width / 2, mode < 2)
+            if op >= 28 { value = value *% wide_lane(b, j, width / 2, mode < 2) }
+        } else {
+            let rhs = if vec_shift(code) { b.bits } else { lane(b, i, width) }
+            value = int_lane(op, width, lane(a, i, width), rhs)
+        }
+        set_lane(&mut out, i, width, value)
+    }
+    out
+}
+
+fn dot_pair(a: Slot, b: Slot, i: usize, width: usize) -> i64 {
+    let x = sign_lane(lane(a, i, width), width) * sign_lane(lane(b, i, width), width)
+    let y = sign_lane(lane(a, i + 1, width), width) * sign_lane(lane(b, i + 1, width), width)
+    x + y
+}
+
+fn vec_dot(code: usize, a: Slot, b: Slot, c: Slot) -> Slot {
+    var out = ZERO_VECTOR
+    if code == 0xba {
+        for i in 0..4 { set_lane(&mut out, i, 32, dot_pair(a, b, 2 * i, 16) as u64) }
+        return out
+    }
+    // Relaxed dot products choose signed byte inputs and wrapping sums.
+    for i in 0..8 { set_lane(&mut out, i, 16, dot_pair(a, b, 2 * i, 8) as u64) }
+    if code == 0x112 { return out }
+    var acc = ZERO_VECTOR
+    for i in 0..4 {
+        let x = sign_lane(lane(out, 2 * i, 16), 16)
+        let y = sign_lane(lane(out, 2 * i + 1, 16), 16)
+        set_lane(&mut acc, i, 32, lane(c, i, 32) +% ((x + y) as u64))
+    }
+    acc
+}
+
+fn vec_convert(code: usize, a: Slot) -> Result<Slot, Error> {
+    // All conversions have 32- or 64-bit lanes. Reuse scalar conversion
+    // semantics and leave the other 64 bits zero for narrowing conversions.
+    let src: usize = if code == 0x5e || code == 0xfc || code == 0xfd { 64 } else { 32 }
+    let dst: usize = if code == 0x5f || code == 0xfe || code == 0xff { 64 } else { 32 }
+    let conversions: [u8; 8] = [0xd0, 0xd1, 0xb2, 0xb3, 0xd2, 0xd3, 0xb7, 0xb8]
+    let op: u8 = if code == 0x5e { 0xb6 } else if code == 0x5f { 0xbb } else { conversions[code - 0xf8] }
+    var out = ZERO_VECTOR
+    for i in 0..(128 / src.max(dst)) { set_lane(&mut out, i, dst, convert(op, lane(a, i, src))?) }
+    Ok(out)
+}
+
+fn vec_float(code: usize, a: Slot, b: Slot, c: Slot) -> Slot {
+    let narrow = code <= 0x6a || (code >= 0xe0 && code <= 0xeb) || code == 0x105 || code == 0x106
+    let width: usize = if narrow { 32 } else { 64 }
+    var out = ZERO_VECTOR
+    for i in 0..(128 / width) {
+        let x = lane(a, i, width)
+        let y = lane(b, i, width)
+        var v: u64 = 0
+        if code >= 0x105 {
+            // Relaxed madd and nmadd permit separately rounded mul and add.
+            let lhs = if code % 2 == 0 { real(1, x, 0, narrow) } else { x }
+            v = real(7, real(9, lhs, y, narrow), lane(c, i, width), narrow)
+        } else if code < 0xe0 {
+            let op: u8 = if code <= 0x6a { (code - 0x65) as u8 } else if code <= 0x75 { (code - 0x72) as u8 } else if code == 0x7a { 4 } else { 5 }
+            v = real(op, x, y, narrow)
+        } else {
+            let op = ((code - 0xe0) % 12) as u8
+            if op >= 10 {
+                // Pseudo-min/max preserve the left operand, including its
+                // exact zero sign or NaN payload, on unordered or equal inputs.
+                let first = unpack(x, narrow)
+                let second = unpack(y, narrow)
+                let choose_y = if op == 10 { second < first } else { first < second }
+                v = if choose_y { y } else { x }
+            } else {
+                v = real(if op < 2 { op } else { op + 3 }, x, y, narrow)
+            }
+        }
+        set_lane(&mut out, i, width, v)
+    }
+    out
+}

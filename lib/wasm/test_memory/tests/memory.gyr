@@ -1,0 +1,173 @@
+use wasm
+
+// Build a small one-function module with memory exports a and b. Its two
+// memories each start at one page and may grow to three pages.
+fn setup(m: &mut wasm.VM, body: &[u8], results: &[u8], pages: usize) -> Result<(), wasm.Error> {
+    var bytes: [u8; >..] = []
+    bytes.extend("\0asm\x01\0\0\0\x01")
+    bytes.push(4 + results.len() as u8)
+    bytes.extend("\x01\x60\0")
+    bytes.push(results.len() as u8)
+    bytes.extend(results)
+    bytes.extend("\x03\x02\x01\0\x05\x07\x02\x01\x01\x03\x01\x01\x03")
+    bytes.extend("\x07\x0d\x03\x01f\0\0\x01a\x02\0\x01b\x02\x01")
+    bytes.extend("\x0c\x01\x02\x0a")
+    bytes.push(4 + body.len() as u8)
+    bytes.push(1)
+    bytes.push(2 + body.len() as u8)
+    bytes.push(0)
+    bytes.extend(body)
+    bytes.push(11)
+    // An active segment in memory 1 and a passive segment.
+    bytes.extend("\x0b\x10\x02\x02\x01\x41\0\x0b\x03xyz\x01\x04ABCD")
+    var limits = wasm.DEFAULT_LIMITS
+    limits.pages = pages
+    wasm.init(m, &bytes, &limits)
+}
+fn run(m: &mut wasm.VM) -> Result<wasm.Results, wasm.Error> {
+    let args: [wasm.Value; ..1] = []
+    wasm.call_many(m, "f", &args)
+}
+
+#[test]
+fn memory_exports_and_data() {
+    var m = wasm.create()
+    setup(&mut m, "\x41\0\x28\x42\x01\0\x41\0\x28\x02\0", "\x7f\x7f", 2).unwrap()
+    assert(wasm.memory_count(&m) == 2)
+    assert(wasm.memory_index(&m, "a").unwrap() == 0)
+    assert(wasm.memory_index(&m, "b").unwrap() == 1)
+    assert(wasm.memory_index(&m, "f") == Err(wasm.Error.MissingExport))
+    assert(wasm.memory_size(&m) == wasm.PAGE_SIZE)
+    assert(wasm.memory_size_at(&m, 1).unwrap() == wasm.PAGE_SIZE)
+    assert(wasm.memory_size_at(&m, 2) == Err(wasm.Error.Bounds))
+    wasm.write(&mut m, 0, "a").unwrap()
+    let results = run(&mut m).unwrap()
+    assert(results.values[0].bits == 0x7a7978 && results.values[1].bits == 97)
+    wasm.write_at(&mut m, 1, 1, "Q").unwrap()
+    var data: [u8; 3] = [0; 3]
+    wasm.read_at(&m, 1, 0, &mut data).unwrap()
+    assert(data[0] == 120 && data[1] == 81 && data[2] == 122)
+    assert(wasm.write(&mut m, 65535, "ab") == Err(wasm.Error.Bounds))
+    assert(wasm.read_at(&m, 1, 65536, &mut data) == Err(wasm.Error.Bounds))
+}
+
+#[test]
+fn memory_growth_and_aggregate_limit() {
+    // Grow a, then b, then ask for one additional page over the budget.
+    var m = wasm.create()
+    setup(&mut m, "\x41\x01\x40\0\x41\x01\x40\x01\x41\x01\x40\0\x3f\0\x3f\x01", "\x7f\x7f\x7f\x7f\x7f", 4).unwrap()
+    let v = run(&mut m).unwrap()
+    assert(v.values[0].bits == 1 && v.values[1].bits == 1 && v.values[2].bits == 0xffffffff)
+    assert(v.values[3].bits == 2 && v.values[4].bits == 2)
+    var data: [u8; 3] = [0; 3]
+    wasm.read_at(&m, 1, 0, &mut data).unwrap()
+    assert(data[0] == 120 && data[1] == 121 && data[2] == 122)
+    wasm.read_at(&m, 0, 65536, &mut data).unwrap()
+    assert(data[0] == 0 && data[1] == 0 && data[2] == 0)
+    wasm.read_at(&m, 1, 65536, &mut data).unwrap()
+    assert(data[0] == 0 && data[1] == 0 && data[2] == 0)
+}
+
+#[test]
+fn memory_bulk_operations() {
+    var m = wasm.create()
+    // Initialize b from data[1], copy b to a, fill b and read back.
+    setup(&mut m, b"\x41\0\x41\0\x41\x04\xfc\x08\x01\x01\x41\x02\x41\0\x41\x04\xfc\x0a\0\x01\x41\0\x41\x07\x41\x03\xfc\x0b\x01\x41\0\x28\x02\x02\x41\0\x28\x42\x01\0", "\x7f\x7f", 2).unwrap()
+    let v = run(&mut m).unwrap()
+    assert(v.values[0].bits == 0x44434241 && v.values[1].bits == 0x44070707)
+}
+
+#[test]
+fn memory_simd() {
+    var m = wasm.create()
+    // Load a full vector from b and store its low i32 in a.
+    setup(&mut m, b"\x41\0\x41\0\xfd\0\x44\x01\0\xfd\x5a\x42\0\0\0\x41\0\x28\x02\0", "\x7f", 2).unwrap()
+    assert(run(&mut m).unwrap().values[0].bits == 0x7a7978)
+}
+
+fn reject(body: &[u8], pages: usize) -> wasm.Error {
+    var m = wasm.create()
+    match setup(&mut m, body, "\x7f", pages) {
+        Ok(_) => { assert(false); wasm.Error.Host }
+        Err(e) => e,
+    }
+}
+
+#[test]
+fn memory_validation() {
+    assert(reject("\x3f\0", 1) == wasm.Error.Limit)
+    assert(reject("\x3f\x02", 2) == wasm.Error.Invalid)
+    assert(reject("\x41\0\x28\x42\x02\0", 2) == wasm.Error.Invalid)
+    assert(reject("\x41\0\x28\x43\x01\0", 2) == wasm.Error.Invalid)
+    assert(reject(b"\x41\0\x28\x82\x01\0", 2) == wasm.Error.Invalid)
+    assert(reject(b"\x41\0\xfe\x10\x41\x01\0", 2) == wasm.Error.Invalid)
+    assert(reject(b"\x41\0\xfe\x10\x42\x02\0", 2) == wasm.Error.Invalid)
+    assert(reject(b"\x41\0\x41\0\x41\0\xfc\x0a\x01\x02\x41\0", 2) == wasm.Error.Invalid)
+    assert(reject(b"\x41\0\x41\0\x41\0\xfc\x0a\x02\x01\x41\0", 2) == wasm.Error.Invalid)
+}
+
+fn provide(vm: &mut wasm.VM, is_shared: bool) {
+    wasm.provide_memory(vm, &wasm.MemoryImport {
+        module: "test", name: "mem", initial: 1, maximum: Some(2), is_shared: is_shared, data: "abcd",
+    }).unwrap()
+}
+
+#[test]
+fn memory_import_aliases() {
+    // Import test.mem twice. Grow via the second index then copy four
+    // overlapping bytes to offset 1 via the first index.
+    let bytes = b"\0asm\x01\0\0\0\x01\x05\x01\x60\0\x01\x7f\x02\x1b\x02\x04test\x03mem\x02\x01\x01\x03\x04test\x03mem\x02\x01\x01\x02\x03\x02\x01\0\x07\x05\x01\x01\x66\0\0\x0a\x18\x01\x16\0\x41\x01\x40\x01\x1a\x41\x01\x41\0\x41\x04\xfc\x0a\x01\0\x41\x01\x28\x02\0\x0b"
+    var m = wasm.create()
+    provide(&mut m, false)
+    var limits = wasm.DEFAULT_LIMITS
+    limits.pages = 2
+    wasm.init(&mut m, bytes, &limits).unwrap()
+    assert(run(&mut m).unwrap().values[0].bits == 0x64636261)
+    assert(wasm.memory_size(&m) == 2 * wasm.PAGE_SIZE)
+    assert(wasm.memory_size_at(&m, 1).unwrap() == 2 * wasm.PAGE_SIZE)
+}
+
+#[test]
+fn memory_import_mismatch() {
+    var m = wasm.create()
+    provide(&mut m, true)
+    assert(wasm.init(&mut m, b"\0asm\x01\0\0\0\x01\x05\x01\x60\0\x01\x7f\x02\x1b\x02\x04test\x03mem\x02\x01\x01\x03\x04test\x03mem\x02\x01\x01\x02\x03\x02\x01\0\x07\x05\x01\x01\x66\0\0\x0a\x18\x01\x16\0\x41\x01\x40\x01\x1a\x41\x01\x41\0\x41\x04\xfc\x0a\x01\0\x41\x01\x28\x02\0\x0b", &wasm.DEFAULT_LIMITS) == Err(wasm.Error.Signature))
+}
+
+#[test]
+fn memory_parallel() {
+    // Each worker increments a private word and adds that value to
+    // shared memory 1. Its input is added atomically to shared memory 2.
+    let bytes = b"\0asm\x01\0\0\0\x01\x06\x01\x60\x01\x7f\x01\x7f\x03\x02\x01\0\x05\x0a\x03\x01\x01\x02\x03\x01\x02\x03\x01\x02\x07\x05\x01\x01\x66\0\0\x0a\x27\x01\x25\0\x41\0\x41\0\x28\x02\0\x41\x01\x6a\x36\x02\0\x41\0\x20\0\xfe\x1e\x42\x02\0\x1a\x41\0\x41\0\x28\x02\0\xfe\x1e\x42\x01\0\x0b"
+    var m = wasm.create()
+    wasm.init(&mut m, bytes, &wasm.DEFAULT_LIMITS).unwrap()
+    var results = [wasm.UNIT; 4]
+    wasm.parallel(&mut m, bytes, "f", &[1, 2, 3, 4], &mut results).unwrap()
+    var mask: u64 = 0
+    for v in results { mask = mask | (1 << v.bits) }
+    assert(mask == 15)
+    var data: [u8; 1] = [0]
+    wasm.read_at(&m, 0, 0, &mut data).unwrap()
+    assert(data[0] == 0)
+    wasm.read_at(&m, 1, 0, &mut data).unwrap()
+    assert(data[0] == 4)
+    wasm.read_at(&m, 2, 0, &mut data).unwrap()
+    assert(data[0] == 10)
+}
+
+#[test]
+fn memory_threaded_growth() {
+    // An imported shared memory, a private memory and a second shared
+    // memory each grow. Main's private memory survives the join.
+    let bytes = b"\0asm\x01\0\0\0\x01\x05\x01\x60\0\x01\x7f\x02\x0e\x01\x04test\x03mem\x02\x03\x01\x02\x03\x02\x01\0\x05\x07\x02\x01\x01\x02\x03\x01\x02\x07\x05\x01\x01\x66\0\0\x0a\x2d\x01\x2b\0\x41\x01\x40\0\x1a\x41\x01\x40\x01\x1a\x41\x01\x40\x02\x1a\x41\x80\x80\x04\x41\x21\x36\x42\x01\0\x41\x80\x80\x04\x41\x2a\xfe\x17\x42\x02\0\x41\0\x28\x02\0\x0b"
+    var m = wasm.create()
+    provide(&mut m, true)
+    let args: [wasm.Value; ..1] = []
+    assert(wasm.run_threaded(&mut m, bytes, &wasm.DEFAULT_LIMITS, "f", &args, 1).unwrap().bits == 0x64636261)
+    for i in 0..3 { assert(wasm.memory_size_at(&m, i).unwrap() == 2 * wasm.PAGE_SIZE) }
+    var data: [u8; 1] = [0]
+    wasm.read_at(&m, 1, 65536, &mut data).unwrap()
+    assert(data[0] == 33)
+    wasm.read_at(&m, 2, 65536, &mut data).unwrap()
+    assert(data[0] == 42)
+}

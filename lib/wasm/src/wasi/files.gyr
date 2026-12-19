@@ -1,0 +1,332 @@
+use str
+
+struct Location { parent: usize, ino: usize, entry: usize, name: [u8; ..255], trailing: bool }
+
+fn directory(c: &Context, fd: usize, rights: u64) -> Result<usize, i32> {
+    let i = need(c, fd, rights)?
+    if c.nodes[i].kind != DIR { return Err(NOTDIR) }
+    Ok(i)
+}
+fn parent(c: &Context, i: usize) -> usize {
+    for e in c.entries { if e.ino == i { return e.parent } }
+    NONE
+}
+fn root(c: &mut Context, i: usize) -> Result<usize, i32> {
+    var here = i
+    loop {
+        spend(c, c.entries.len())?
+        let p = parent(c, here)
+        if p == NONE { return Ok(here) }
+        here = p
+    }
+}
+fn child(c: &Context, dir: usize, name: &[u8]) -> usize {
+    for j, e in c.entries {
+        if e.parent == dir && e.ino != NONE && str.eq(&e.name, name) { return j }
+    }
+    NONE
+}
+fn empty(c: &Context, i: usize) -> bool {
+    for e in c.entries { if e.ino != NONE && e.parent == i { return false } }
+    true
+}
+// Resolve relative to the starting descriptor. Even a symlink substitution
+// must stay below it. A missing final component is useful to creation calls.
+fn resolve(c: &mut Context, base: usize, path: &[u8], follow: bool) -> Result<Location, i32> {
+    var budget = c.io
+    let result = walk(c, base, path, follow, &mut budget)
+    c.io = budget
+    result
+}
+fn walk(c: &Context, base: usize, path: &[u8], follow: bool, budget: &mut usize) -> Result<Location, i32> {
+    if path.len() == 0 { return Err(NOENT) }
+    if path.len() > PATH_MAX { return Err(NAMETOOLONG) }
+    if path.len() > budget { return Err(NOSPC) }
+    budget -= path.len()
+    if str.find(path, 0).is_some() { return Err(INVAL) }
+    if path[0] == 47 { return Err(DENIED) }
+    var pending: [u8; ..4096] = []
+    pending.extend(path)
+    var dir = base
+    var i: usize = 0
+    var hops: usize = 0
+    while i < pending.len() {
+        if pending[i] == 47 { i += 1; continue }
+        let at = i
+        while i < pending.len() && pending[i] != 47 { i += 1 }
+        if i - at > 255 { return Err(NAMETOOLONG) }
+        let part = &pending[at..i]
+        let suffix = i
+        while i < pending.len() && pending[i] == 47 { i += 1 }
+        if str.eq(part, ".") { continue }
+        if c.entries.len() >= budget { return Err(NOSPC) }
+        budget -= c.entries.len() + 1
+        if str.eq(part, "..") {
+            if dir == base { return Err(DENIED) }
+            dir = parent(c, dir)
+            if dir == NONE { return Err(DENIED) }
+            continue
+        }
+        let entry = child(c, dir, part)
+        let last = i == pending.len()
+        let ino = if entry == NONE { NONE } else { c.entries[entry].ino }
+        if ino == NONE && !last { return Err(NOENT) }
+        if ino != NONE && c.nodes[ino].kind == SYMLINK && (!last || follow) {
+            hops += 1
+            if hops > 40 { return Err(LOOP) }
+            let target = bytes(c, ino)
+            if target.len() == 0 { return Err(NOENT) }
+            if target[0] == 47 { return Err(DENIED) }
+            if target.len() + pending.len() - suffix > PATH_MAX { return Err(NAMETOOLONG) }
+            let work = target.len() + pending.len() - suffix
+            if work > budget { return Err(NOSPC) }
+            budget -= work
+            var next: [u8; ..4096] = []
+            next.extend(target)
+            next.extend(&pending[suffix..pending.len()])
+            pending = next
+            i = 0
+            continue
+        }
+        if ino != NONE && suffix != pending.len() && c.nodes[ino].kind != DIR { return Err(NOTDIR) }
+        if last {
+            var loc = Location { parent: dir, ino: ino, entry: entry, name: [], trailing: i != suffix }
+            loc.name.extend(part)
+            return Ok(loc)
+        }
+        dir = ino
+    }
+    Ok(Location { parent: dir, ino: dir, entry: NONE, name: [], trailing: false })
+}
+fn existing(loc: &Location) -> Result<usize, i32> {
+    if loc.ino == NONE { return Err(NOENT) }
+    Ok(loc.ino)
+}
+fn link(c: &mut Context, loc: &Location, ino: usize) -> Result<(), i32> {
+    if loc.ino != NONE { return Err(EXIST) }
+    if c.nodes[loc.parent].links == 0 { return Err(NOENT) }
+    if c.entries.len() >= MAX_NODES { return Err(NOSPC) }
+    if loc.trailing && c.nodes[ino].kind != DIR { return Err(NOENT) }
+    c.entries.push(Entry { parent: loc.parent, ino: ino, name: loc.name })
+    c.nodes[ino].links += 1
+    c.nodes[ino].changed = c.now
+    c.nodes[loc.parent].modified = c.now
+    Ok(())
+}
+fn make(c: &mut Context, loc: &Location, kind: u8, data: &[u8]) -> Result<usize, i32> {
+    if loc.ino != NONE { return Err(EXIST) }
+    if loc.trailing && kind != DIR { return Err(NOENT) }
+    let i = c.nodes.len()
+    if i >= MAX_NODES || c.entries.len() >= MAX_NODES || data.len().max(64) > MAX_STORAGE - c.data.len() { return Err(NOSPC) }
+    if c.nodes[loc.parent].links == 0 { return Err(NOENT) }
+    c.nodes.push(node(kind, c.now))
+    c.nodes[i].links = 0
+    append(c, i, data)?
+    link(c, loc, i)?
+    Ok(i)
+}
+fn unlink(c: &mut Context, loc: &Location) {
+    c.entries[loc.entry].ino = NONE
+    c.nodes[loc.ino].links -= 1
+    c.nodes[loc.ino].changed = c.now
+    c.nodes[loc.parent].modified = c.now
+}
+
+fn listing(c: &mut Context, i: usize, m: &mut [u8], p: usize, n: usize, cookie: usize, out: usize) -> Result<(), i32> {
+    check(m, p, n)?
+    check(m, out, 4)?
+    spend(c, c.entries.len() + n.min(280 * MAX_NODES))?
+    var used: usize = 0
+    for j, e in c.entries {
+        if j < cookie || e.ino == NONE || e.parent != i { continue }
+        var head: [u8; 24] = [0; 24]
+        put(&mut head, 0, 8, j + 1)
+        put(&mut head, 8, 8, e.ino + 1)
+        put(&mut head, 16, 4, e.name.len())
+        head[20] = c.nodes[e.ino].kind
+        let k = (n - used).min(24)
+        copy(m, p + used, &head[0..k])
+        used += k
+        let l = (n - used).min(e.name.len())
+        copy(m, p + used, &e.name[0..l])
+        used += l
+        if used == n { break }
+    }
+    put(m, out, 4, used)
+    Ok(())
+}
+
+fn open_at(c: &mut Context, a: &[usize; 9], m: &mut [u8]) -> Result<(), i32> {
+    let fd = a[0]
+    let flags = a[4]
+    let fdflags = a[7]
+    if flags > 15 || a[1] > 1 || fdflags > 31 { return Err(INVAL) }
+    let create = flags & 1 != 0
+    let excl = flags & 4 != 0 && create
+    let truncate = flags & 8 != 0
+    let is_dir = flags & 2 != 0
+    if create && is_dir { return Err(INVAL) }
+    var required: u64 = RIGHT_PATH_OPEN
+    if create { required |= RIGHT_PATH_CREATE_FILE }
+    if truncate { required |= RIGHT_PATH_FILESTAT_SET_SIZE }
+    if fdflags & 2 != 0 { required |= RIGHT_FD_DATASYNC }
+    if fdflags & 24 != 0 { required |= RIGHT_FD_SYNC }
+    let base = directory(c, fd, required)?
+    let rights = a[5] as u64
+    let child_rights = a[6] as u64
+    let want = rights | child_rights
+    if want & effective(c.fds[fd].child) != want { return Err(DENIED) }
+    check(m, a[2], a[3])?
+    check(m, a[8], 4)?
+    let fresh = free_fd(c)?
+    let loc = resolve(c, base, &m[a[2]..a[2] + a[3]], a[1] == 1 && !excl)?
+    var i = loc.ino
+    if i == NONE {
+        if !create { return Err(NOENT) }
+        i = make(c, &loc, FILE, "")?
+    } else if excl { return Err(EXIST) }
+    let k = c.nodes[i].kind
+    if k == SYMLINK { return Err(LOOP) }
+    if is_dir && k != DIR { return Err(NOTDIR) }
+    if k == DIR && (truncate || rights & RIGHT_FD_WRITE != 0) { return Err(ISDIR) }
+    if truncate { resize(c, i, 0)? }
+    c.fds[fresh] = Fd { ino: i, flags: fdflags as u16, rights: rights & (if k == DIR { DIR_RIGHTS } else { FILE_RIGHTS }),
+        child: if k == DIR { child_rights } else { 0 }, ..CLOSED }
+    put(m, a[8], 4, fresh)
+    Ok(())
+}
+
+fn two_paths(c: &mut Context, id: u32, a: &[usize; 9], m: &[u8]) -> Result<(), i32> {
+    let rename = id == PATH_RENAME
+    let j: usize = if rename { 1 } else { 2 }
+    if !rename && a[1] > 1 { return Err(INVAL) }
+    let base = directory(c, a[0], if rename { RIGHT_PATH_RENAME_SOURCE } else { RIGHT_PATH_LINK_SOURCE })?
+    let dest = directory(c, a[j + 2], if rename { RIGHT_PATH_RENAME_TARGET } else { RIGHT_PATH_LINK_TARGET })?
+    check(m, a[j], a[j + 1])?
+    check(m, a[j + 3], a[j + 4])?
+    let src = resolve(c, base, &m[a[j]..a[j] + a[j + 1]], !rename && a[1] == 1)?
+    let i = existing(&src)?
+    let dst = resolve(c, dest, &m[a[j + 3]..a[j + 3] + a[j + 4]], false)?
+    let source_root = root(c, base)?
+    if source_root != root(c, dest)? { return Err(XDEV) }
+    let dir = c.nodes[i].kind == DIR
+    if !rename {
+        if dir { return Err(DENIED) }
+        return link(c, &dst, i)
+    }
+    if src.entry == NONE || dst.name.len() == 0 { return Err(INVAL) }
+    if i == dst.ino { return Ok(()) }
+    if c.nodes[dst.parent].links == 0 { return Err(NOENT) }
+    if dir {
+        var p = dst.parent
+        while p != NONE {
+            if p == i { return Err(INVAL) }
+            spend(c, c.entries.len())?
+            p = parent(c, p)
+        }
+    } else if dst.trailing { return Err(NOTDIR) }
+    if dst.ino != NONE {
+        let target_dir = c.nodes[dst.ino].kind == DIR
+        if dir && !target_dir { return Err(NOTDIR) }
+        if !dir && target_dir { return Err(ISDIR) }
+        if target_dir && !empty(c, dst.ino) { return Err(NOTEMPTY) }
+        unlink(c, &dst)
+    }
+    c.entries[src.entry].name = dst.name
+    c.entries[src.entry].parent = dst.parent
+    c.nodes[src.parent].modified = c.now
+    c.nodes[dst.parent].modified = c.now
+    c.nodes[i].changed = c.now
+    Ok(())
+}
+
+fn path_right(id: u32) -> u64 {
+    if id == PATH_CREATE_DIRECTORY { return RIGHT_PATH_CREATE_DIRECTORY }
+    if id == PATH_FILESTAT_GET { return RIGHT_PATH_FILESTAT_GET }
+    if id == PATH_FILESTAT_SET_TIMES { return RIGHT_PATH_FILESTAT_SET_TIMES }
+    if id == PATH_READLINK { return RIGHT_PATH_READLINK }
+    if id == PATH_REMOVE_DIRECTORY { return RIGHT_PATH_REMOVE_DIRECTORY }
+    RIGHT_PATH_UNLINK_FILE
+}
+
+fn paths(c: &mut Context, id: u32, a: &[usize; 9], m: &mut [u8]) -> Result<(), i32> {
+    if id == PATH_OPEN { return open_at(c, a, m) }
+    if id == PATH_RENAME || id == PATH_LINK { return two_paths(c, id, a, m) }
+    if id == PATH_SYMLINK {
+        let base = directory(c, a[2], RIGHT_PATH_SYMLINK)?
+        check(m, a[0], a[1])?
+        check(m, a[3], a[4])?
+        if a[1] > PATH_MAX { return Err(NAMETOOLONG) }
+        let target = &m[a[0]..a[0] + a[1]]
+        if target.len() == 0 || str.find(target, 0).is_some() { return Err(INVAL) }
+        let loc = resolve(c, base, &m[a[3]..a[3] + a[4]], false)?
+        _ = make(c, &loc, SYMLINK, target)?
+        return Ok(())
+    }
+    let file_stat = id == PATH_FILESTAT_GET || id == PATH_FILESTAT_SET_TIMES
+    if file_stat && a[1] > 1 { return Err(INVAL) }
+    let j: usize = if file_stat { 2 } else { 1 }
+    let base = directory(c, a[0], path_right(id))?
+    check(m, a[j], a[j + 1])?
+    let loc = resolve(c, base, &m[a[j]..a[j] + a[j + 1]], file_stat && a[1] == 1)?
+    if id == PATH_CREATE_DIRECTORY {
+        _ = make(c, &loc, DIR, "")?
+        return Ok(())
+    }
+    let i = existing(&loc)?
+    let k = c.nodes[i].kind
+    if id == PATH_FILESTAT_GET { return stat(c, i, m, a[4]) }
+    if id == PATH_FILESTAT_SET_TIMES { return times(c, i, a[4], a[5], a[6]) }
+    if id == PATH_READLINK {
+        if k != SYMLINK { return Err(INVAL) }
+        check(m, a[3], a[4])?
+        check(m, a[5], 4)?
+        let n = a[4].min(c.nodes[i].len)
+        copy(m, a[3], &bytes(c, i)[0..n])
+        put(m, a[5], 4, n)
+        return Ok(())
+    }
+    if loc.entry == NONE { return Err(INVAL) }
+    if id == PATH_REMOVE_DIRECTORY {
+        if k != DIR { return Err(NOTDIR) }
+        if !empty(c, i) { return Err(NOTEMPTY) }
+    } else if k == DIR { return Err(ISDIR) }
+    unlink(c, &loc)
+    Ok(())
+}
+
+pub fn seed_dir(c: &mut Context, fd: usize, path: &[u8]) -> Result<(), i32> {
+    let base = directory(c, fd, RIGHT_PATH_CREATE_DIRECTORY)?
+    let loc = resolve(c, base, path, false)?
+    _ = make(c, &loc, DIR, "")?
+    Ok(())
+}
+
+pub fn seed_file(c: &mut Context, fd: usize, path: &[u8], data: &[u8]) -> Result<(), i32> {
+    let base = directory(c, fd, RIGHT_PATH_CREATE_FILE)?
+    let loc = resolve(c, base, path, false)?
+    _ = make(c, &loc, FILE, data)?
+    Ok(())
+}
+pub fn read_file(c: &mut Context, fd: usize, path: &[u8]) -> Result<&[u8], i32> {
+    let base = directory(c, fd, RIGHT_PATH_OPEN)?
+    let loc = resolve(c, base, path, true)?
+    let i = existing(&loc)?
+    if c.nodes[i].kind != FILE { return Err(ISDIR) }
+    Ok(bytes(c, i))
+}
+
+// A host can collect output even after a guest closes, renumbers, or
+// restricts its preopen, or exhausts its own I/O budget.
+pub fn output_file(c: &Context, mount: &[u8], path: &[u8]) -> Result<&[u8], i32> {
+    for e in c.entries {
+        if e.parent == NONE && str.eq(&e.name, mount) {
+            var budget = MAX_IO
+            let loc = walk(c, e.ino, path, true, &mut budget)?
+            let i = existing(&loc)?
+            if c.nodes[i].kind != FILE { return Err(ISDIR) }
+            return Ok(bytes(c, i))
+        }
+    }
+    Err(NOENT)
+}

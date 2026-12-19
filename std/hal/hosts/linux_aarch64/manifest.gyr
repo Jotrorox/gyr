@@ -40,7 +40,7 @@ pub const HOST: Host = Host {
 // The shared libraries [c] shared names by a short name (docs/host.md
 // §19.1): their sonames, as glibc installs them; musl's loader takes the
 // same names for its one libc.
-pub const LIBS: [SharedLib; 8] = [
+pub const LIBS: [SharedLib; 10] = [
     SharedLib { name: "c", file: "libc.so.6" },
     SharedLib { name: "m", file: "libm.so.6" },
     SharedLib { name: "dl", file: "libdl.so.2" },
@@ -49,10 +49,13 @@ pub const LIBS: [SharedLib; 8] = [
     SharedLib { name: "z", file: "libz.so.1" },
     SharedLib { name: "vulkan", file: "libvulkan.so.1" },
     SharedLib { name: "SDL3", file: "libSDL3.so.0" },
+    SharedLib { name: "secret", file: "libsecret-1.so.0" },
+    SharedLib { name: "glib", file: "libglib-2.0.so.0" },
 ]
 
 // Keep pure win.Queue and key operations independent of the desktop.
-pub const MODULE_LIBS: [ModuleLibs; 1] = [
+pub const MODULE_LIBS: [ModuleLibs; 2] = [
+    ModuleLibs { module: "os.keychain", libs: "secret glib" },
     ModuleLibs { module: "win.sdl", libs: "SDL3" },
 ]
 

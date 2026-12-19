@@ -1,0 +1,67 @@
+use hal.host
+
+// Windows Credential Manager, generic credentials for this computer.
+// CREDENTIALW from wincred.h. The blob is binary, without a terminator.
+struct Credential c {
+    flags: u32,
+    kind: u32,
+    target: usize,
+    comment: usize,
+    written: u64,
+    size: u32,
+    blob: usize,
+    persist: u32,
+    count: u32,
+    attributes: usize,
+    alias: usize,
+    username: usize,
+}
+
+const GENERIC: u32 = 1
+const LOCAL_MACHINE: u32 = 2
+
+#[link("advapi32")]
+extern "C" {
+    fn CredWriteW(cred: &Credential, flags: u32) -> i32
+    fn CredReadW(target: &u16, kind: u32, flags: u32, result: &mut usize) -> i32
+    fn CredDeleteW(target: &u16, kind: u32, flags: u32) -> i32
+    fn CredFree(ptr: usize)
+}
+
+fn last_error() -> Error {
+    let e = sys_GetLastError()
+    if e == 1168 { Error.NotFound } else if e == 5 { Error.Denied } else { Error.Unavailable }
+}
+
+fn target(k: &Key) -> [u16; 518] {
+    var wide: [u16; 518] = [0; 518]
+    for i in 0..k.len { wide[i] = k.text[i] as u16 }
+    wide
+}
+
+fn put(k: &Key, secret: &[u8]) -> Result<(), Error> {
+    let name = target(k)
+    let c = Credential {
+        flags: 0, kind: GENERIC, target: host.addr_of(&name), comment: 0,
+        written: 0, size: secret.len() as u32, blob: host.addr(secret),
+        persist: LOCAL_MACHINE, count: 0, attributes: 0, alias: 0, username: 0,
+    }
+    if CredWriteW(&c, 0) == 0 { return Err(last_error()) }
+    Ok(())
+}
+
+fn get(k: &Key, out: &mut [u8]) -> Result<usize, Error> {
+    let name = target(k)
+    var ptr: usize = 0
+    if CredReadW(&name[0], GENERIC, 0, &mut ptr) == 0 { return Err(last_error()) }
+    // CredentialBlobSize and CredentialBlob in the Win64 layout.
+    let result = copy_secret(host.mem_word(ptr + 40), host.mem_u32(ptr + 32) as usize, out)
+    CredFree(ptr)
+    result
+}
+
+fn remove(k: &Key) -> Result<(), Error> {
+    let name = target(k)
+    if CredDeleteW(&name[0], GENERIC, 0) == 0 { return Err(last_error()) }
+    Ok(())
+}

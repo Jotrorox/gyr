@@ -1,0 +1,135 @@
+// Default to a freestanding guest. WASI commands receive only explicit inputs.
+use fmt
+use os.env
+use os.file
+use os.path
+use os.stdio
+use str
+use wasm
+use wasm.wasi
+
+fn read_module(f: &mut file.File, out: &mut [u8; >..]) -> bool {
+    var chunk: [u8; 8192] = [0; 8192]
+    loop {
+        let n = match file.read(f, &mut chunk) {
+            Ok(v) => v,
+            Err(_) => return false,
+        }
+        if n == 0 { return true }
+        if out.len() + n > wasm.MAX_MODULE_BYTES { return false }
+        out.extend(&chunk[0..n])
+    }
+}
+
+fn fail(e: wasm.Error) -> u8 {
+    match e {
+        wasm.Error.MissingExport => fmt.eprintln("wasm: no such exported function"),
+        wasm.Error.Signature => fmt.eprintln("wasm: argument types or count do not match"),
+        wasm.Error.MissingImport => fmt.eprintln("wasm: import not enabled by this host"),
+        wasm.Error.Unsupported => fmt.eprintln("wasm: unsupported feature"),
+        wasm.Error.Invalid => fmt.eprintln("wasm: malformed module"),
+        wasm.Error.Fuel => fmt.eprintln("wasm: execution budget exhausted"),
+        wasm.Error.Stack => fmt.eprintln("wasm: stack limit exceeded"),
+        wasm.Error.Limit => fmt.eprintln("wasm: module exceeds limits"),
+        wasm.Error.Unaligned => fmt.eprintln("wasm: unaligned atomic operation"),
+        wasm.Error.WaitLimit => fmt.eprintln("wasm: atomic wait limit exceeded"),
+        wasm.Error.Bounds => fmt.eprintln("wasm: out of bounds"),
+        _ => fmt.eprintln("wasm: execution trapped"),
+    }
+    1
+}
+
+fn command(bytes: &[u8], module: &[u8], input: bool, threaded: bool, preview2: bool) -> u8 {
+    var ctx = wasi.create()
+    if wasi.arg(&mut ctx, path.basename(module)).is_err() { return 2 }
+    for i in 3..env.count() {
+        var arg: [u8; >..] = []
+        if env.arg_to(i, &mut arg).is_none() || wasi.arg(&mut ctx, &arg).is_err() {
+            fmt.eprintln("wasm: invalid argument or argument limit exceeded")
+            return 2
+        }
+    }
+    if input {
+        var buf: [u8; 8192] = [0; 8192]
+        loop {
+            let n = match stdio.read_in(&mut buf) {
+                Ok(v) => v,
+                Err(_) => { fmt.eprintln("wasm: cannot read stdin"); return 1 }
+            }
+            if n == 0 { break }
+            if wasi.stdin(&mut ctx, &buf[0..n]).is_err() {
+                fmt.eprintln("wasm: stdin exceeds WASI storage limit")
+                return 1
+            }
+        }
+    }
+    var limits = wasm.DEFAULT_LIMITS
+    limits.fuel = 50000000
+    let status = if preview2 {
+        wasi.run_preview2(&mut ctx, bytes, &limits)
+    } else if threaded {
+        wasi.run_threaded(&mut ctx, bytes, &limits, 4)
+    } else { wasi.run(&mut ctx, bytes, &limits) }
+    var err = stdio.stderr()
+    if stdio.write_out(wasi.stdout(&ctx)).is_err() || !stdio.write(&mut err, wasi.stderr(&ctx)) { return 1 }
+    match status {
+        Ok(code) => code as u8,
+        Err(e) => fail(e),
+    }
+}
+
+fn main() -> u8 {
+    let count = env.count()
+    if count < 3 {
+        fmt.eprintln("usage: wasm_cli MODULE.wasm EXPORT [I32 ...]")
+        fmt.eprintln("       wasm_cli --wasi|--wasi2|--wasi-stdin|--wasi-threads MODULE.wasm [ARG ...]")
+        return 2
+    }
+    var first: [u8; >..] = []
+    var second: [u8; >..] = []
+    _ = env.arg_to(1, &mut first)
+    _ = env.arg_to(2, &mut second)
+    let input = str.eq(&first, "--wasi-stdin")
+    let threaded = str.eq(&first, "--wasi-threads")
+    let preview2 = str.eq(&first, "--wasi2")
+    let wasi_mode = preview2 || input || threaded || str.eq(&first, "--wasi")
+    let module = if wasi_mode { &second[0..second.len()] } else { &first[0..first.len()] }
+    var f = match file.open(module) {
+        Ok(v) => v,
+        Err(_) => { fmt.eprintln("wasm: cannot open module"); return 1 }
+    }
+    var bytes: [u8; >..] = []
+    let ok = read_module(&mut f, &mut bytes)
+    if file.close(f).is_err() || !ok {
+        fmt.eprintln("wasm: cannot read module within 16 MiB")
+        return 1
+    }
+    if wasi_mode { return command(&bytes, module, input, threaded, preview2) }
+    if count > 3 + wasm.MAX_PARAMS { fmt.eprintln("wasm: too many arguments"); return 2 }
+    var args: [wasm.Value; ..wasm.MAX_PARAMS] = []
+    for i in 3..count {
+        var arg: [u8; >..] = []
+        _ = env.arg_to(i, &mut arg)
+        match str.parse_i32(&arg) {
+            Some(x) => args.push(wasm.i32_value(x)),
+            None => {
+                fmt.eprintln("wasm: expected a signed i32")
+                return 2
+            }
+        }
+    }
+    var vm = wasm.create()
+    if let Err(e) = wasm.init(&mut vm, &bytes, &wasm.DEFAULT_LIMITS) { return fail(e) }
+    let results = match wasm.call_many(&mut vm, &second, &args) {
+        Ok(result) => result,
+        Err(e) => return fail(e),
+    }
+    for v in results.values {
+        if v.kind == wasm.I32 { fmt.println("{}", v.bits as i32) }
+        if v.kind == wasm.I64 { fmt.println("{}", v.bits as i64) }
+        if v.kind == wasm.F32 { fmt.println("{}", wasm.as_f32(v)) }
+        if v.kind == wasm.F64 { fmt.println("{}", wasm.as_f64(v)) }
+        if v.kind == wasm.V128 { fmt.println("0x{:016x}{:016x}", v.hi, v.bits) }
+    }
+    0
+}

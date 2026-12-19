@@ -1,0 +1,205 @@
+use str
+
+pub const MAX_TABLES: usize = 64
+pub const MAX_TABLE_SLOTS: usize = 1048576
+struct Table { identity: usize, kind: u8, start: usize, size: usize, max: usize }
+struct Elem { kind: u8, start: usize, size: usize }
+struct TableGrant { module: Segment, name: Segment, table: Table }
+
+fn table_name(m: &mut VM, s: &[u8]) -> Segment {
+    let pos = m.data.len()
+    m.data.extend(s)
+    Segment { start: pos, size: s.len() }
+}
+fn matches(m: &VM, name: Segment, s: &[u8]) -> bool {
+    str.eq(&m.data[name.start..name.start + name.size], s)
+}
+
+// Supply a private copy of a table to a future import. Function indices
+// are instance-relative, so initial funcref entries must be null.
+pub fn bind_table(m: &mut VM, module: &[u8], name: &[u8], kind: u8, values: &[Value], max: usize) -> Result<(), Error> {
+    if m.used { return Err(Error.State) }
+    if m.table_imports.len() == MAX_TABLES || module.len() > 256 || name.len() > 256 || values.len() > MAX_TABLE_SLOTS - m.table.len() { return Err(Error.Limit) }
+    if (kind != EXTERNREF && kind != FUNCREF) || values.len() > max || max > 0xffffffff { return Err(Error.Signature) }
+    for g in m.table_imports {
+        if matches(m, g.module, module) && matches(m, g.name, name) { return Err(Error.State) }
+    }
+    for v in values { if v.kind != kind || v.hi != 0 || (kind == FUNCREF && v.bits != 0) { return Err(Error.Signature) } }
+    let table = Table { identity: m.table_imports.len(), kind: kind, start: m.table.len(), size: values.len(), max: max }
+    for v in values { m.table.push(v.bits as usize) }
+    let a = table_name(m, module)
+    let b = table_name(m, name)
+    m.table_imports.push(TableGrant { module: a, name: b, table: table })
+    Ok(())
+}
+fn table_type(m: &mut VM, r: &mut Reader) -> Result<Table, Error> {
+    if m.tables.len() == MAX_TABLES { return Err(Error.Limit) }
+    let kind = value_type(m, r)?
+    if !is_ref(kind) { return Err(Error.Invalid) }
+    let flags = byte(r)?
+    if flags > 1 { return Err(Error.Unsupported) }
+    let initial = index(r)?
+    let max: usize = if flags == 1 { index(r)? } else { 0xffffffff }
+    if initial > max { return Err(Error.Invalid) }
+    Ok(Table { identity: MAX_TABLES + m.tables.len(), kind: kind, start: m.table.len(), size: initial, max: max })
+}
+fn table_link(m: &mut VM, r: &mut Reader, module: &[u8], name: &[u8]) -> Result<(), Error> {
+    let t = table_type(m, r)?
+    for g in m.table_imports {
+        if matches(m, g.module, module) && matches(m, g.name, name) {
+            if g.table.kind != t.kind || g.table.size < t.size || g.table.max > t.max { return Err(Error.Signature) }
+            m.tables.push(g.table)
+            return Ok(())
+        }
+    }
+    Err(Error.MissingImport)
+}
+fn table_decl(m: &mut VM, r: &mut Reader) -> Result<(), Error> {
+    let init = byte(r)? == 0x40
+    if init { expect(r, 0)? } else { r.pos -= 1 }
+    let t = table_type(m, r)?
+    if t.size > MAX_TABLE_SLOTS - m.table.len() { return Err(Error.Limit) }
+    if !init && !nullable(t.kind) { return Err(Error.Invalid) }
+    let v: usize = if init { ref_initializer(m, r, t.kind)?.bits as usize } else { 0 }
+    for _i in 0..t.size { m.table.push(v) }
+    m.tables.push(t)
+    Ok(())
+}
+
+// The low two flag bits select an implicit/explicit active table,
+// passive storage, or a declaration. Bit 2 selects reference expressions.
+fn element(m: &mut VM, r: &mut Reader) -> Result<(), Error> {
+    let flags = index(r)?
+    if flags > 7 { return Err(Error.Invalid) }
+    let active = flags % 2 == 0
+    let passive = flags % 4 == 1
+    let id: usize = if flags % 4 == 2 { index(r)? } else { 0 }
+    if active && id >= m.tables.len() { return Err(Error.Invalid) }
+    let pos: usize = if active { initializer(m, r, I32)? as usize } else { 0 }
+    var kind = if flags < 4 { FUNCREF | NONNULL } else { FUNCREF }
+    if flags >= 5 { kind = value_type(m, r)? } else if flags != 0 && flags != 4 { expect(r, 0)? }
+    if !is_ref(kind) { return Err(Error.Invalid) }
+    let n = count(r, MAX_TABLE_SLOTS)?
+    if active {
+        let t = m.tables[id]
+        if !subtype(kind, t.kind) { return Err(Error.Invalid) }
+        check_range(t.size, pos, n)?
+    }
+    if passive && n > MAX_TABLE_SLOTS - m.elem_data.len() { return Err(Error.Limit) }
+    m.elems.push(Elem { kind: kind, start: m.elem_data.len(), size: if passive { n } else { 0 } })
+    for j in 0..n {
+        var value: usize = 0
+        if flags >= 4 {
+            value = ref_initializer(m, r, kind)?.bits as usize
+        } else {
+            let f = checked_index(r, m.funcs.len())?
+            m.funcs[f].declared = true
+            value = func_token(m, f) as usize
+        }
+        if active { m.table[m.tables[id].start + pos + j] = value }
+        if passive { m.elem_data.push(value) }
+    }
+    Ok(())
+}
+
+pub fn table_size(m: &VM, name: &[u8]) -> Result<usize, Error> {
+    if !m.ready || m.busy { return Err(Error.State) }
+    Ok(m.tables[lookup(m, name, 1)?].size)
+}
+pub fn table_get(m: &VM, name: &[u8], pos: usize) -> Result<Value, Error> {
+    if !m.ready || m.busy { return Err(Error.State) }
+    let t = m.tables[lookup(m, name, 1)?]
+    if pos >= t.size { return Err(Error.Bounds) }
+    Ok(Value { kind: ref_kind(t.kind), bits: m.table[t.start + pos] as u64, hi: 0 })
+}
+pub fn table_set(m: &mut VM, name: &[u8], pos: usize, v: Value) -> Result<(), Error> {
+    if !m.ready || m.busy { return Err(Error.State) }
+    let t = m.tables[lookup(m, name, 1)?]
+    if pos >= t.size { return Err(Error.Bounds) }
+    if !value_fits(m, v, t.kind) { return Err(Error.Signature) }
+    m.table[t.start + pos] = v.bits as usize
+    Ok(())
+}
+
+fn table_op(m: &VM, c: &mut Check, r: &mut Reader, op: &mut Op, sub: usize) -> Result<(), Error> {
+    op.target = sub
+    if sub == 12 || sub == 13 {
+        op.hi = checked_index(r, m.elems.len())? as u64
+        if sub == 13 { return Ok(()) }
+    }
+    let id = checked_index(r, m.tables.len())?
+    op.arg = id as u64
+    let t = m.tables[id].kind
+    if sub == 12 && !subtype(m.elems[op.hi as usize].kind, t) { return Err(Error.Invalid) }
+    if sub == 14 {
+        let src = checked_index(r, m.tables.len())?
+        if !subtype(m.tables[src].kind, t) { return Err(Error.Invalid) }
+        op.hi = src as u64
+    }
+    if sub == 37 || sub == 38 {
+        if sub == 38 { consume(c, t)? }
+        consume(c, I32)?
+        if sub == 37 { produce(c, t) }
+    } else if sub == 16 {
+        produce(c, I32)
+    } else {
+        consume(c, I32)?
+        consume(c, if sub >= 15 { t } else { I32 })?
+        if sub == 15 { produce(c, I32) } else { consume(c, I32)? }
+    }
+    Ok(())
+}
+
+fn grow_table(m: &mut VM, t: Table, n: usize, value: usize) -> Result<(), Error> {
+    if n > t.max - t.size || n > MAX_TABLE_SLOTS - m.table.len() { return push(m, 0xffffffff) }
+    if n != 0 {
+        let pos = t.start + t.size
+        let end = m.table.len()
+        charge(m, (n + end - pos) as u64)?
+        for _ in 0..n { m.table.push(value) }
+        for j in (pos..end).rev() { m.table[j + n] = m.table[j] }
+        for j in 0..n { m.table[pos + j] = value }
+        for i in 0..m.tables.len() {
+            if m.tables[i].identity == t.identity { m.tables[i].size += n } else if m.tables[i].start >= pos { m.tables[i].start += n }
+        }
+    }
+    push(m, t.size as u64)
+}
+fn table_exec(m: &mut VM, op: Op) -> Result<(), Error> {
+    let sub = op.target
+    if sub == 13 { m.elems[op.hi as usize].size = 0; return Ok(()) }
+    let t = m.tables[op.arg as usize]
+    if sub == 16 { return push(m, t.size as u64) }
+    if sub == 37 || sub == 38 {
+        let value: usize = if sub == 38 { pop(m) as usize } else { 0 }
+        let pos = pop(m) as usize
+        if pos >= t.size { return Err(Error.Bounds) }
+        if sub == 37 { return push(m, m.table[t.start + pos] as u64) }
+        m.table[t.start + pos] = value
+        return Ok(())
+    }
+    let n = pop(m) as usize
+    let src = pop(m) as usize
+    if sub == 15 { return grow_table(m, t, n, src) }
+    let pos = pop(m) as usize
+    check_range(t.size, pos, n)?
+    let dst = t.start + pos
+    charge(m, n as u64)?
+    if sub == 12 {
+        let segment = m.elems[op.hi as usize]
+        check_range(segment.size, src, n)?
+        for i in 0..n { m.table[dst + i] = m.elem_data[segment.start + src + i] }
+    } else if sub == 14 {
+        let other = m.tables[op.hi as usize]
+        check_range(other.size, src, n)?
+        let source = other.start + src
+        if dst > source {
+            for i in (0..n).rev() { m.table[dst + i] = m.table[source + i] }
+        } else {
+            for i in 0..n { m.table[dst + i] = m.table[source + i] }
+        }
+    } else {
+        for i in 0..n { m.table[dst + i] = src }
+    }
+    Ok(())
+}

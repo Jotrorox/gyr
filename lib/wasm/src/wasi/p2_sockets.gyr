@@ -1,0 +1,392 @@
+use wasm
+use str
+
+// The network capability is a loopback namespace private to the context.
+// Wildcard binds are local to it as well. There is no host DNS or network.
+const P2_TCP: u8 = 10
+const P2_UDP: u8 = 11
+const P2_NET: u8 = 12
+const P2_RESOLVE: u8 = 13
+const P2_DGRAM_IN: u8 = 14
+const P2_DGRAM_OUT: u8 = 15
+const SOCK_UNBOUND: u8 = 0
+const BINDING: u8 = 1
+const BOUND: u8 = 2
+const LISTENING: u8 = 3
+const ACCEPTING: u8 = 4
+const CONNECTING: u8 = 5
+const CONNECTED: u8 = 6
+struct Pending { fd: usize, port: usize }
+struct P2Socket {
+    kind: u8, family: usize, state: u8, port: usize, wildcard: bool, remote: usize,
+    pending: [Pending; ..16], backlog: usize, opts: [u64; 7],
+}
+struct P2Packet { socket: usize, source: usize, base: usize, len: usize }
+
+fn sock_method(name: &[u8]) -> &[u8] {
+    if let Some(i) = str.find(name, 46) { return &name[i + 1..name.len()] }
+    name
+}
+fn p2_socket_signature(iface: &[u8], name: &[u8]) -> Option<P2Sig> {
+    if str.eq(iface, "sockets/instance-network") && str.eq(name, "instance-network") { return p2_sig("", wasm.I32) }
+    if str.eq(iface, "sockets/network") {
+        if str.eq(name, "[resource-drop]network") { return p2_sig("i", wasm.VOID) }
+        if str.eq(name, "network-error-code") { return p2_sig("ii", wasm.VOID) }
+        return None
+    }
+    if str.eq(iface, "sockets/ip-name-lookup") {
+        if str.eq(name, "resolve-addresses") { return p2_sig("iiii", wasm.VOID) }
+        if str.eq(name, "[resource-drop]resolve-address-stream") { return p2_sig("i", wasm.VOID) }
+        if str.eq(name, "[method]resolve-address-stream.resolve-next-address") { return p2_sig("ii", wasm.VOID) }
+        if str.eq(name, "[method]resolve-address-stream.subscribe") { return p2_sig("i", wasm.I32) }
+        return None
+    }
+    if (str.eq(iface, "sockets/tcp-create-socket") && str.eq(name, "create-tcp-socket")) || (str.eq(iface, "sockets/udp-create-socket") && str.eq(name, "create-udp-socket")) { return p2_sig("ii", wasm.VOID) }
+    let tcp = str.eq(iface, "sockets/tcp")
+    let udp = str.eq(iface, "sockets/udp")
+    if !tcp && !udp { return None }
+    if tcp && str.eq(name, "[resource-drop]tcp-socket") { return p2_sig("i", wasm.VOID) }
+    if udp {
+        if str.eq(name, "[resource-drop]udp-socket") || str.eq(name, "[resource-drop]incoming-datagram-stream") || str.eq(name, "[resource-drop]outgoing-datagram-stream") { return p2_sig("i", wasm.VOID) }
+        if str.eq(name, "[method]incoming-datagram-stream.receive") { return p2_sig("ili", wasm.VOID) }
+        if str.eq(name, "[method]outgoing-datagram-stream.check-send") { return p2_sig("ii", wasm.VOID) }
+        if str.eq(name, "[method]outgoing-datagram-stream.send") { return p2_sig("iiii", wasm.VOID) }
+        if str.eq(name, "[method]outgoing-datagram-stream.subscribe") || str.eq(name, "[method]incoming-datagram-stream.subscribe") { return p2_sig("i", wasm.I32) }
+    }
+    if !str.starts_with(name, if tcp { "[method]tcp-socket." } else { "[method]udp-socket." }) { return None }
+    let op = sock_method(name)
+    if str.eq(op, "address-family") || str.eq(op, "subscribe") || (tcp && str.eq(op, "is-listening")) { return p2_sig("i", wasm.I32) }
+    if str.eq(op, "start-bind") || (tcp && str.eq(op, "start-connect")) || (udp && str.eq(op, "stream")) { return p2_sig("iiiiiiiiiiiiiii", wasm.VOID) }
+    if str.eq(op, "finish-bind") || str.eq(op, "local-address") || str.eq(op, "remote-address") || str.eq(op, "receive-buffer-size") || str.eq(op, "send-buffer-size") { return p2_sig("ii", wasm.VOID) }
+    if str.eq(op, "set-receive-buffer-size") || str.eq(op, "set-send-buffer-size") { return p2_sig("ili", wasm.VOID) }
+    if udp {
+        if str.eq(op, "unicast-hop-limit") { return p2_sig("ii", wasm.VOID) }
+        if str.eq(op, "set-unicast-hop-limit") { return p2_sig("iii", wasm.VOID) }
+        return None
+    }
+    if str.eq(op, "finish-connect") || str.eq(op, "start-listen") || str.eq(op, "finish-listen") || str.eq(op, "accept") || str.eq(op, "keep-alive-enabled") || str.eq(op, "keep-alive-idle-time") || str.eq(op, "keep-alive-interval") || str.eq(op, "keep-alive-count") || str.eq(op, "hop-limit") { return p2_sig("ii", wasm.VOID) }
+    if str.eq(op, "set-listen-backlog-size") || str.eq(op, "set-keep-alive-idle-time") || str.eq(op, "set-keep-alive-interval") { return p2_sig("ili", wasm.VOID) }
+    if str.eq(op, "set-keep-alive-enabled") || str.eq(op, "set-keep-alive-count") || str.eq(op, "set-hop-limit") || str.eq(op, "shutdown") { return p2_sig("iii", wasm.VOID) }
+    None
+}
+
+fn new_socket(c: &mut Context, p: &mut Preview, kind: u8, family: usize) -> Result<wasm.Value, wasm.Error> {
+    if family > 1 { return Err(wasm.Error.Host) }
+    if c.sockets.len() >= MAX_NODES { return Err(wasm.Error.Limit) }
+    let value = p2_resource(p, kind, NONE, 0)?
+    p.handles[value.bits as usize - 1].extra = c.sockets.len()
+    c.sockets.push(P2Socket { kind: kind, family: family, state: SOCK_UNBOUND, port: 0, wildcard: false, remote: 0, pending: [], backlog: 16, opts: [0, 7200000000000, 75000000000, 9, 64, 65536, 65536] })
+    Ok(value)
+}
+fn local_port(c: &Context, kind: u8, family: usize, port: usize) -> usize {
+    for i, s in c.sockets {
+        if kind == s.kind && family == s.family && s.port == port && s.state != CONNECTED { return i }
+    }
+    NONE
+}
+fn ephemeral(c: &Context, kind: u8, family: usize) -> usize {
+    // At most MAX_NODES sockets can exist, so a free port always remains.
+    var taken: [bool; 1025] = [false; 1025]
+    for s in c.sockets {
+        if s.kind == kind && s.family == family && s.port >= 49152 && s.port < 49152 + taken.len() { taken[s.port - 49152] = true }
+    }
+    for i, used in taken { if !used { return i + 49152 } }
+    0
+}
+fn socket_address(m: &mut [u8], pos: usize, family: usize, port: usize, wildcard: bool) {
+    zero(m, pos, 32)
+    m[pos] = family as u8
+    put(m, pos + 4, 2, port)
+    if wildcard { return }
+    if family == 0 { m[pos + 6] = 127; m[pos + 9] = 1 } else { m[pos + 26] = 1 }
+}
+fn parse_address(a: &[usize; 16], family: usize) -> usize {
+    if a[2] != family || a[3] > 65535 { return 3 }
+    if family == 0 {
+        if a[4] == 0 && a[5] == 0 && a[6] == 0 && a[7] == 0 { return 2 }
+        if a[4] == 127 && a[5] == 0 && a[6] == 0 && a[7] == 1 { return 0 }
+    } else {
+        for j in 5..12 { if a[j] != 0 { return 1 } }
+        if a[13] != 0 { return 1 }
+        if a[12] == 0 { return 2 }
+        if a[12] == 1 { return 0 }
+    }
+    1
+}
+fn p2_dns(c: &mut Context, p: &mut Preview, m: &mut [u8], op: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    if str.eq(op, "resolve-addresses") {
+        _ = p2_handle(p, a[0], P2_NET)?
+        var buf: [u8; >..] = []
+        lift_text(c, p, m, a[1], a[2], &mut buf)?
+        let name = &buf[0..buf.len()]
+        let both = str.eq(name, "localhost") || str.eq(name, "localhost.")
+        let v6 = str.eq(name, "::1") || str.eq(name, "[::1]")
+        if !both && !v6 && !str.eq(name, "127.0.0.1") { return p2_fail(m, a[3], 4, 18) }
+        let h = p2_resource(p, P2_RESOLVE, if both { 2 } else { 1 }, 0)?
+        if v6 { p.handles[h.bits as usize - 1].flags = 1 }
+        return p2_return_handle(m, a[3], h)
+    }
+    let i = p2_handle(p, a[0], P2_RESOLVE)?
+    let h = p.handles[i]
+    p2_ok(m, a[1], 22)?
+    if h.pos < h.fd as u64 {
+        m[a[1] + 2] = 1
+        if h.flags == 1 || h.pos == 1 { m[a[1] + 4] = 1; m[a[1] + 20] = 1 } else { m[a[1] + 6] = 127; m[a[1] + 9] = 1 }
+        p.handles[i].pos += 1
+    }
+    Ok(wasm.UNIT)
+}
+fn p2_sockets(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, iface: &[u8], name: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    if str.eq(name, "instance-network") { return p2_resource(p, P2_NET, NONE, 0) }
+    let m = p2_mem(p, vm)
+    if str.eq(name, "network-error-code") {
+        _ = p2_handle(p, a[0], P2_ERROR)?
+        p2_ok(m, a[1], 2)?
+        return Ok(wasm.UNIT)
+    }
+    let tcp = str.starts_with(iface, "sockets/tcp")
+    let udp = str.starts_with(iface, "sockets/udp")
+    let kind = if tcp { P2_TCP } else if udp { P2_UDP } else if str.eq(iface, "sockets/network") { P2_NET } else { P2_RESOLVE }
+    if str.starts_with(name, "create-") {
+        if c.sockets.len() >= MAX_NODES { return p2_fail(m, a[1], 4, 10) }
+        return p2_return_handle(m, a[1], new_socket(c, p, kind, a[0])?)
+    }
+    if str.eq(name, "resolve-addresses") { return p2_dns(c, p, m, name, a) }
+    let input = str.starts_with(name, "[method]incoming-") || str.starts_with(name, "[resource-drop]incoming-")
+    let output = str.starts_with(name, "[method]outgoing-") || str.starts_with(name, "[resource-drop]outgoing-")
+    let i = p2_handle(p, a[0], if input { P2_DGRAM_IN } else if output { P2_DGRAM_OUT } else { kind })?
+    let h = p.handles[i]
+    let id = h.extra
+    if str.starts_with(name, "[resource-drop]") {
+        p2_spend(c, p.handles.len())?
+        for child in p.handles {
+            if child.kind == P2_POLL && child.fd == a[0] { return Err(wasm.Error.Host) }
+            if h.kind == P2_UDP && (child.kind == P2_DGRAM_IN || child.kind == P2_DGRAM_OUT) && child.extra == id { return Err(wasm.Error.Host) }
+        }
+        p.handles[i].kind = 0
+        if h.kind == P2_TCP || h.kind == P2_UDP {
+            c.sockets[id].kind = 0
+            for pending in c.sockets[id].pending { c.fds[pending.fd] = CLOSED }
+            p2_release_fd(c, p, h.fd)
+        }
+        return Ok(wasm.UNIT)
+    }
+    let op = sock_method(name)
+    if str.eq(op, "subscribe") { return p2_resource(p, P2_POLL, a[0], 0) }
+    if kind == P2_RESOLVE { return p2_dns(c, p, m, op, a) }
+    if input || output { return udp_transfer(c, p, vm, i, op, a) }
+    let s = c.sockets[id]
+    if str.eq(op, "address-family") { return Ok(wasm.i32_value(s.family as i32)) }
+    if str.eq(op, "is-listening") { return Ok(wasm.i32_value(if s.state == ACCEPTING { 1 } else { 0 })) }
+    if str.eq(op, "start-bind") || str.eq(op, "start-connect") {
+        _ = p2_handle(p, a[1], P2_NET)?
+        let dst = a[14]
+        p2_ok(m, dst, 2)?
+        let bind = str.eq(op, "start-bind")
+        if s.state != SOCK_UNBOUND && (bind || s.state != BOUND) { return p2_fail(m, dst, 1, 9) }
+        let addr = parse_address(a, s.family)
+        if addr == 3 || (!bind && (addr == 2 || a[3] == 0)) { return p2_fail(m, dst, 1, 3) }
+        if addr == 1 { return p2_fail(m, dst, 1, 1) }
+        let port = if bind && a[3] != 0 { a[3] } else if s.port != 0 { s.port } else { ephemeral(c, kind, s.family) }
+        if bind && local_port(c, kind, s.family, port) != NONE { return p2_fail(m, dst, 1, 12) }
+        c.sockets[id].port = port
+        c.sockets[id].wildcard = addr == 2
+        if bind { c.sockets[id].state = BINDING } else { c.sockets[id].state = CONNECTING; c.sockets[id].remote = a[3] }
+        return Ok(wasm.UNIT)
+    }
+    let dst = a[1]
+    if str.eq(op, "finish-bind") || str.eq(op, "start-listen") || str.eq(op, "finish-listen") {
+        let start = if str.eq(op, "finish-bind") { BINDING } else if str.eq(op, "start-listen") { BOUND } else { LISTENING }
+        if s.state != start { return p2_fail(m, dst, 1, if start == BOUND { 9 } else { 7 }) }
+        p2_ok(m, dst, 2)?
+        c.sockets[id].state = start + 1
+        return Ok(wasm.UNIT)
+    }
+    if str.eq(op, "local-address") || str.eq(op, "remote-address") {
+        let remote = str.eq(op, "remote-address")
+        if s.state < BOUND || (remote && (s.remote == 0 || s.state == CONNECTING)) { return p2_fail(m, dst, 4, 9) }
+        p2_ok(m, dst, 36)?
+        socket_address(m, dst + 4, s.family, if remote { s.remote } else { s.port }, !remote && s.wildcard)
+        return Ok(wasm.UNIT)
+    }
+    if str.eq(op, "stream") { return udp_stream(c, p, m, id, a) }
+    if str.eq(op, "accept") || str.eq(op, "finish-connect") { return tcp_pair(c, p, m, i, dst, str.eq(op, "accept")) }
+    if str.eq(op, "shutdown") {
+        if s.state != CONNECTED { return p2_fail(m, a[2], 1, 9) }
+        if a[1] > 2 { return Err(wasm.Error.Host) }
+        c.nodes[c.fds[h.fd].ino].shutdown |= (a[1] + 1) as u8
+        p2_ok(m, a[2], 2)?
+        return Ok(wasm.UNIT)
+    }
+    socket_option(c, m, id, op, a)
+}
+
+fn socket_option(c: &mut Context, m: &mut [u8], id: usize, op: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    let set = str.starts_with(op, "set-")
+    let dst = if set { a[2] } else { a[1] }
+    if str.eq(op, "set-listen-backlog-size") {
+        if a[1] == 0 { return p2_fail(m, dst, 1, 3) }
+        c.sockets[id].backlog = a[1].min(16)
+        p2_ok(m, dst, 2)?
+        return Ok(wasm.UNIT)
+    }
+    let k: usize = if str.ends_with(op, "enabled") { 0 } else if str.ends_with(op, "idle-time") { 1 } else if str.ends_with(op, "interval") { 2 } else if str.ends_with(op, "count") { 3 } else if str.ends_with(op, "hop-limit") { 4 } else if str.ends_with(op, "receive-buffer-size") { 5 } else { 6 }
+    if set {
+        if (k == 0 && a[1] > 1) || (k == 4 && a[1] > 255) || (k != 0 && a[1] == 0) { return p2_fail(m, dst, 1, 3) }
+        c.sockets[id].opts[k] = a[1] as u64
+        p2_ok(m, dst, 2)?
+    } else {
+        let n: usize = if k == 0 || k == 4 { 1 } else if k == 3 { 4 } else { 8 }
+        p2_ok(m, dst, 2 * n)?
+        put(m, dst + n, n, c.sockets[id].opts[k] as usize)
+    }
+    Ok(wasm.UNIT)
+}
+
+fn tcp_pair(c: &mut Context, p: &mut Preview, m: &mut [u8], i: usize, dst: usize, accept: bool) -> Result<wasm.Value, wasm.Error> {
+    let id = p.handles[i].extra
+    let s = c.sockets[id]
+    var fd: usize = NONE
+    var payload = dst + 4
+    p2_ok(m, dst, if accept { 16 } else { 12 })?
+    if accept {
+        if s.state != ACCEPTING { return p2_fail(m, dst, 4, 9) }
+        if s.pending.len() == 0 { return p2_fail(m, dst, 4, 8) }
+        let req = s.pending[0]
+        let client = new_socket(c, p, P2_TCP, s.family)?
+        let j = client.bits as usize - 1
+        let child = p.handles[j].extra
+        c.sockets[child].port = s.port
+        c.sockets[child].remote = req.port
+        c.sockets[child].state = CONNECTED
+        c.sockets[child].opts = s.opts
+        for n in 1..s.pending.len() { c.sockets[id].pending[n - 1] = s.pending[n] }
+        _ = c.sockets[id].pending.pop()
+        fd = req.fd
+        p.handles[j].fd = fd
+        put(m, payload, 4, client.bits as usize)
+        payload += 4
+    } else {
+        if s.state != CONNECTING { return p2_fail(m, dst, 4, 7) }
+        let listener = local_port(c, P2_TCP, s.family, s.remote)
+        if listener == NONE || c.sockets[listener].state != ACCEPTING || c.sockets[listener].pending.len() >= c.sockets[listener].backlog {
+            c.sockets[id].state = BOUND
+            c.sockets[id].remote = 0
+            return p2_fail(m, dst, 4, 14)
+        }
+        let ep = match stream(c, "") { Ok(v) => v, Err(_) => return p2_fail(m, dst, 4, 10) }
+        fd = ep.fd
+        let server = match free_fd(c) { Ok(v) => v, Err(_) => { c.fds[fd] = CLOSED; return p2_fail(m, dst, 4, 10) } }
+        c.nodes[ep.response].peer = c.fds[fd].ino
+        c.fds[server] = handle(ep.response, STREAM_RIGHTS)
+        c.sockets[listener].pending.push(Pending { fd: server, port: s.port })
+        c.sockets[id].state = CONNECTED
+        p.handles[i].fd = fd
+    }
+    let rx = p2_resource(p, P2_INPUT, fd, 0)?
+    let tx = p2_resource(p, P2_OUTPUT, fd, 0)?
+    p.handles[rx.bits as usize - 1].flags = 3
+    p.handles[tx.bits as usize - 1].flags = 3
+    put(m, payload, 4, rx.bits as usize)
+    put(m, payload + 4, 4, tx.bits as usize)
+    Ok(wasm.UNIT)
+}
+
+fn udp_stream(c: &mut Context, p: &mut Preview, m: &mut [u8], id: usize, a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    let s = c.sockets[id]
+    let dst = a[14]
+    if s.state != BOUND { return p2_fail(m, dst, 4, 9) }
+    p2_spend(c, p.handles.len())?
+    for h in p.handles {
+        if (h.kind == P2_DGRAM_IN || h.kind == P2_DGRAM_OUT) && h.extra == id { return p2_fail(m, dst, 4, 6) }
+    }
+    if a[1] > 1 { return Err(wasm.Error.Host) }
+    if a[1] == 1 {
+        let addr = parse_address(a, s.family)
+        if addr == 1 { return p2_fail(m, dst, 4, 1) }
+        if addr != 0 || a[3] == 0 { return p2_fail(m, dst, 4, 3) }
+    }
+    c.sockets[id].remote = if a[1] == 1 { a[3] } else { 0 }
+    let rx = p2_resource(p, P2_DGRAM_IN, NONE, 0)?
+    let tx = p2_resource(p, P2_DGRAM_OUT, NONE, 0)?
+    p.handles[rx.bits as usize - 1].extra = id
+    p.handles[tx.bits as usize - 1].extra = id
+    p2_ok(m, dst, 12)?
+    put(m, dst + 4, 4, rx.bits as usize)
+    put(m, dst + 8, 4, tx.bits as usize)
+    Ok(wasm.UNIT)
+}
+
+fn udp_transfer(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, i: usize, op: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    let id = p.handles[i].extra
+    let s = c.sockets[id]
+    let m = p2_mem(p, vm)
+    if str.eq(op, "check-send") {
+        p2_ok(m, a[1], 16)?
+        let n = (4096 - c.packets.len()).min(64)
+        p.handles[i].pos = n as u64
+        put(m, a[1] + 8, 8, n)
+        return Ok(wasm.UNIT)
+    }
+    if str.eq(op, "send") {
+        if a[2] > p.handles[i].pos as usize { return Err(wasm.Error.Host) }
+        p.handles[i].pos = 0
+        p2_check(m, a[1], 44 * a[2])?
+        p2_check(m, a[3], 16)?
+        var sent: usize = 0
+        for j in 0..a[2] {
+            let at = a[1] + 44 * j
+            let src = get(m, at, 4)
+            let n = get(m, at + 4, 4)
+            p2_check(m, src, n)?
+            if n > 65507 { if sent > 0 { break }; return p2_fail(m, a[3], 8, 17) }
+            var port = s.remote
+            if m[at + 8] == 1 {
+                let addr = at + 12
+                if m[addr] as usize != s.family { return p2_fail(m, a[3], 8, 3) }
+                port = get(m, addr + 4, 2)
+                var expected: [u8; 32] = [0; 32]
+                socket_address(&mut expected, 0, s.family, port, false)
+                let first: usize = if s.family == 0 { 6 } else { 12 }
+                let last: usize = if s.family == 0 { 10 } else { 28 }
+                if !str.eq(&m[addr + first..addr + last], &expected[first..last]) { return p2_fail(m, a[3], 8, 1) }
+                if s.remote != 0 && port != s.remote { return p2_fail(m, a[3], 8, 3) }
+            } else if m[at + 8] != 0 { return Err(wasm.Error.Host) }
+            if port == 0 { return p2_fail(m, a[3], 8, 3) }
+            let target = local_port(c, P2_UDP, s.family, port)
+            if target != NONE && (c.sockets[target].remote == 0 || c.sockets[target].remote == s.port) {
+                if n > MAX_STORAGE - c.data.len() || c.packets.len() >= 4096 { if sent > 0 { break }; return p2_fail(m, a[3], 8, 4) }
+                p2_spend(c, n)?
+                c.packets.push(P2Packet { socket: target, source: s.port, base: c.data.len(), len: n })
+                c.data.extend(&m[src..src + n])
+            }
+            sent += 1
+        }
+        p2_ok(m, a[3], 16)?
+        put(m, a[3] + 8, 8, sent)
+        return Ok(wasm.UNIT)
+    }
+    var available: [usize; ..64] = []
+    p2_spend(c, c.packets.len())?
+    for j, d in c.packets {
+        if available.len() == a[1].min(64) { break }
+        if d.socket == id && (s.remote == 0 || s.remote == d.source) { available.push(j) }
+    }
+    let base = p2_alloc(p, vm, 4, available.len() * 40)?
+    for j, index in available {
+        let packet = c.packets[index]
+        p2_spend(c, packet.len)?
+        let ptr = p2_alloc(p, vm, 1, packet.len)?
+        let mem = p2_mem(p, vm)
+        copy(mem, ptr, &c.data[packet.base..packet.base + packet.len])
+        put(mem, base + 40 * j, 4, ptr)
+        put(mem, base + 40 * j + 4, 4, packet.len)
+        socket_address(mem, base + 40 * j + 8, s.family, packet.source, false)
+        c.packets[index].socket = NONE
+    }
+    let mem = p2_mem(p, vm)
+    p2_ok(mem, a[2], 12)?
+    put(mem, a[2] + 4, 4, base)
+    put(mem, a[2] + 8, 4, available.len())
+    Ok(wasm.UNIT)
+}

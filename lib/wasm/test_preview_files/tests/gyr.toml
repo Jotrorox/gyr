@@ -1,0 +1,8 @@
+[project]
+name = "wasm_preview_files_tests"
+
+[target]
+host = "native"
+
+[deps]
+wasm = { path = "../.." }

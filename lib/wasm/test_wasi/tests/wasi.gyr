@@ -1,0 +1,280 @@
+use str
+use wasm
+use wasm.wasi
+#[test]
+fn wasi_table() { assert(wasi.imports().len() == 46) }
+#[test]
+fn wasi_setup() {
+    var c = wasi.create()
+    wasi.arg(&mut c, "prog").unwrap()
+    wasi.envir(&mut c, "A=B").unwrap()
+    wasi.stdin(&mut c, "input").unwrap()
+    assert(wasi.preopen(&mut c, "/").unwrap() == 3)
+    assert(wasi.stdout(&c).len() == 0)
+}
+#[test]
+fn wasi_empty() {
+    var c = wasi.create()
+    assert(wasi.run(&mut c, b"\0asm\x01\0\0\0", &wasm.DEFAULT_LIMITS) == Err(wasm.Error.MissingExport))
+}
+
+fn call(c: &mut wasi.Context, m: &mut [u8], name: &[u8], args: &[usize]) -> i32 {
+    for imp in wasi.imports() {
+        if str.eq(imp.name, name) {
+            var values: [wasm.Value; ..9] = []
+            for i, v in args {
+                if imp.params[i] == wasm.I32 { values.push(wasm.i32_value(v as i32)) } else { values.push(wasm.i64_value(v as i64)) }
+            }
+            return wasi.syscall(c, imp.id, &values, m).unwrap().bits as i32
+        }
+    }
+    -1
+}
+fn write(m: &mut [u8], p: usize, s: &[u8]) { for i, b in s { m[p + i] = b } }
+fn num(m: &[u8], p: usize) -> usize {
+    var out: usize = 0
+    for i in 0..8 { out |= (m[p + i] as usize) << (8 * i) }
+    out
+}
+#[test]
+fn wasi_arguments() {
+    var c = wasi.create()
+    var m: [u8; 256] = [0; 256]
+    wasi.arg(&mut c, "prog").unwrap()
+    wasi.arg(&mut c, "a").unwrap()
+    wasi.envir(&mut c, "hello=world").unwrap()
+    assert(wasi.arg(&mut c, "b\0c").is_err())
+    assert(wasi.envir(&mut c, "KEY").is_err())
+    assert(call(&mut c, &mut m, "args_sizes_get", &[0, 4]) == 0)
+    assert(m[0] == 2 && m[4] == 7)
+    assert(call(&mut c, &mut m, "args_get", &[0, 8]) == 0)
+    assert(m[0] == 8 && m[4] == 13 && str.eq(&m[8..15], "prog\0a\0"))
+    assert(call(&mut c, &mut m, "environ_sizes_get", &[0, 4]) == 0)
+    assert(m[0] == 1 && m[4] == 12)
+    assert(call(&mut c, &mut m, "environ_get", &[0, 8]) == 0)
+    assert(m[0] == 8 && str.eq(&m[8..20], "hello=world\0"))
+    assert(call(&mut c, &mut m, "random_get", &[252, 5]) == 21)
+    assert(call(&mut c, &mut m, "random_get", &[20, 16]) == 0)
+    assert(call(&mut c, &mut m, "sched_yield", &[]) == 0)
+}
+
+#[test]
+fn wasi_vectors() {
+    var c = wasi.create()
+    var m: [u8; 256] = [0; 256]
+    wasi.stdin(&mut c, "data!").unwrap()
+    // The first vector overwrites the second. Its original destination wins.
+    m[0] = 8
+    m[4] = 4
+    m[8] = 20
+    m[12] = 1
+    assert(call(&mut c, &mut m, "fd_read", &[0, 0, 2, 24]) == 0)
+    assert(str.eq(&m[8..12], "data") && m[20] == 33 && m[24] == 5)
+    assert(call(&mut c, &mut m, "fd_write", &[1, 0, 2, 24]) == 21)
+    assert(wasi.stdout(&c).len() == 0)
+    assert(call(&mut c, &mut m, "fd_write", &[1, 0, 1, 24]) == 0)
+    assert(str.eq(wasi.stdout(&c), "data"))
+    assert(call(&mut c, &mut m, "fd_renumber", &[2, 10]) == 0)
+    assert(call(&mut c, &mut m, "fd_write", &[2, 0, 1, 24]) == 8)
+    assert(call(&mut c, &mut m, "fd_write", &[10, 0, 1, 24]) == 0)
+    assert(str.eq(wasi.stderr(&c), "data"))
+    assert(call(&mut c, &mut m, "fd_fdstat_set_rights", &[10, 0, 0]) == 0)
+    assert(call(&mut c, &mut m, "fd_fdstat_set_rights", &[10, 64, 0]) == 76)
+    assert(call(&mut c, &mut m, "fd_write", &[10, 0, 1, 24]) == 76)
+    assert(call(&mut c, &mut m, "fd_close", &[10]) == 0)
+    assert(call(&mut c, &mut m, "fd_close", &[10]) == 8)
+}
+
+#[test]
+fn wasi_files() {
+    var c = wasi.create()
+    var m: [u8; 256] = [0; 256]
+    assert(wasi.preopen(&mut c, "/data").unwrap() == 3)
+    wasi.seed_file(&mut c, 3, "a", "abc").unwrap()
+    assert(call(&mut c, &mut m, "fd_prestat_get", &[3, 0]) == 0 && m[4] == 5)
+    assert(call(&mut c, &mut m, "fd_prestat_dir_name", &[3, 0, 5]) == 0 && str.eq(&m[0..5], "/data"))
+    write(&mut m, 8, "a")
+    assert(call(&mut c, &mut m, "path_open", &[3, 0, 8, 1, 0, 0xffffff, 0, 0, 0]) == 0 && m[0] == 4)
+    assert(call(&mut c, &mut m, "fd_fdstat_get", &[4, 32]) == 0 && m[32] == 4)
+    assert(call(&mut c, &mut m, "fd_fdstat_set_flags", &[4, 1]) == 0)
+    assert(call(&mut c, &mut m, "fd_advise", &[4, 0, 1, 0]) == 0)
+    assert(call(&mut c, &mut m, "fd_allocate", &[4, 1, 4]) == 0)
+    assert(call(&mut c, &mut m, "fd_seek", &[4, 0xffffffffffffffff, 2, 32]) == 0 && num(&m, 32) == 4)
+    m[16] = 100
+    m[20] = 2
+    write(&mut m, 100, "hi")
+    assert(call(&mut c, &mut m, "fd_pwrite", &[4, 16, 1, 1, 32]) == 0 && m[32] == 2)
+    assert(call(&mut c, &mut m, "fd_pread", &[4, 16, 1, 0, 32]) == 0 && str.eq(&m[100..102], "ah"))
+    assert(call(&mut c, &mut m, "fd_tell", &[4, 32]) == 0 && num(&m, 32) == 4)
+    assert(call(&mut c, &mut m, "fd_write", &[4, 16, 1, 32]) == 0)
+    assert(str.eq(wasi.read_file(&mut c, 3, "a").unwrap(), "ahi\0\0ah"))
+    assert(call(&mut c, &mut m, "fd_filestat_set_size", &[4, 2]) == 0)
+    assert(call(&mut c, &mut m, "fd_filestat_set_size", &[4, 5]) == 0)
+    assert(str.eq(wasi.read_file(&mut c, 3, "a").unwrap(), "ah\0\0\0"))
+    assert(call(&mut c, &mut m, "fd_filestat_set_times", &[4, 123, 456, 5]) == 0)
+    assert(call(&mut c, &mut m, "fd_filestat_get", &[4, 32]) == 0)
+    assert(num(&m, 64) == 5 && num(&m, 72) == 123 && num(&m, 80) == 456)
+    assert(call(&mut c, &mut m, "fd_datasync", &[4]) == 0)
+    assert(call(&mut c, &mut m, "fd_sync", &[4]) == 0)
+    assert(call(&mut c, &mut m, "fd_readdir", &[3, 32, 100, 0, 12]) == 0)
+    assert(m[12] == 25 && m[52] == 4 && m[56] == 97)
+    let cookie = num(&m, 32)
+    assert(call(&mut c, &mut m, "fd_readdir", &[3, 32, 100, cookie, 12]) == 0 && m[12] == 0)
+    assert(call(&mut c, &mut m, "path_unlink_file", &[3, 8, 1]) == 0)
+    assert(wasi.read_file(&mut c, 3, "a").is_err())
+    assert(call(&mut c, &mut m, "fd_filestat_get", &[4, 32]) == 0 && num(&m, 56) == 0)
+}
+
+// _start writes "hello" via fd_write then exits with 7 before unreachable.
+#[test]
+fn wasi_guest() {
+    let binary = b"\x00asm\x01\x00\x00\x00\x01\x15\x04`\x04\x7f\x7f\x7f\x7f\x01\x7f`\x01\x7f\x00`\x00\x00`\x02\x7f\x7f\x00\x02F\x02\x16wasi_snapshot_preview1\x08fd_write\x00\x00\x16wasi_snapshot_preview1\x09proc_exit\x00\x01\x03\x02\x01\x02\x05\x04\x01\x03\x01\x01\x07\x0a\x01\x06_start\x00\x02\x0a\x14\x01\x12\x00A\x01A\x00A\x01A\x14\x10\x00\x1aA\x07\x10\x01\x00\x0b\x0b\x13\x01\x00A\x00\x0b\x0d\x08\x00\x00\x00\x05\x00\x00\x00hello"
+    var c = wasi.create()
+    assert(wasi.run(&mut c, binary, &wasm.DEFAULT_LIMITS) == Ok(7))
+    assert(wasi.exit_code(&c) == 7)
+    assert(str.eq(wasi.stdout(&c), "hello"))
+    var d = wasi.create()
+    assert(wasi.run_threaded(&mut d, binary, &wasm.DEFAULT_LIMITS, 1) == Ok(7))
+    assert(str.eq(wasi.stdout(&d), "hello"))
+}
+// _start calls wasi.thread-spawn. Only wasi_thread_start writes "hello".
+#[test]
+fn wasi_worker() {
+    let binary = b"\x00asm\x01\x00\x00\x00\x01\x16\x04`\x04\x7f\x7f\x7f\x7f\x01\x7f`\x01\x7f\x01\x7f`\x00\x00`\x02\x7f\x7f\x00\x027\x02\x16wasi_snapshot_preview1\x08fd_write\x00\x00\x04wasi\x0cthread-spawn\x00\x01\x03\x03\x02\x02\x03\x05\x04\x01\x03\x01\x01\x07\x1e\x02\x06_start\x00\x02\x11wasi_thread_start\x00\x03\x0a\x17\x02\x07\x00A\x09\x10\x01\x1a\x0b\x0d\x00A\x01A\x00A\x01A\x14\x10\x00\x1a\x0b\x0b\x13\x01\x00A\x00\x0b\x0d\x08\x00\x00\x00\x05\x00\x00\x00hello"
+    var c = wasi.create()
+    assert(wasi.run_threaded(&mut c, binary, &wasm.DEFAULT_LIMITS, 1) == Ok(0))
+    assert(str.eq(wasi.stdout(&c), "hello"))
+}
+
+#[test]
+fn wasi_paths() {
+    var c = wasi.create()
+    var m: [u8; 256] = [0; 256]
+    assert(wasi.preopen(&mut c, "/data").unwrap() == 3)
+    assert(wasi.preopen(&mut c, "/other").unwrap() == 4)
+    write(&mut m, 8, "d/a")
+    write(&mut m, 16, "b")
+    write(&mut m, 24, "c")
+    write(&mut m, 32, "../b")
+    write(&mut m, 40, "d/x")
+    assert(call(&mut c, &mut m, "path_create_directory", &[3, 8, 1]) == 0)
+    assert(call(&mut c, &mut m, "path_open", &[3, 0, 8, 3, 5, 66, 0, 0, 0]) == 0)
+    assert(call(&mut c, &mut m, "path_open", &[3, 0, 8, 3, 5, 66, 0, 0, 0]) == 20)
+    assert(call(&mut c, &mut m, "path_remove_directory", &[3, 8, 1]) == 55)
+    assert(call(&mut c, &mut m, "path_link", &[3, 0, 8, 3, 4, 16, 1]) == 75)
+    assert(call(&mut c, &mut m, "path_link", &[3, 0, 8, 3, 3, 16, 1]) == 0)
+    assert(call(&mut c, &mut m, "path_filestat_set_times", &[3, 0, 16, 1, 1, 2, 5]) == 0)
+    assert(call(&mut c, &mut m, "path_filestat_get", &[3, 0, 8, 3, 64]) == 0)
+    assert(num(&m, 88) == 2 && num(&m, 104) == 1 && num(&m, 112) == 2)
+    assert(call(&mut c, &mut m, "path_rename", &[3, 8, 3, 3, 24, 1]) == 0)
+    assert(call(&mut c, &mut m, "path_rename", &[3, 8, 1, 3, 40, 3]) == 28)
+    assert(call(&mut c, &mut m, "path_symlink", &[32, 4, 3, 40, 3]) == 0)
+    assert(call(&mut c, &mut m, "path_readlink", &[3, 40, 3, 48, 8, 0]) == 0)
+    assert(m[0] == 4 && str.eq(&m[48..52], "../b"))
+    assert(call(&mut c, &mut m, "path_open", &[3, 1, 40, 3, 0, 2, 0, 0, 0]) == 0)
+    assert(call(&mut c, &mut m, "path_open", &[3, 0, 40, 3, 0, 2, 0, 0, 0]) == 32)
+    assert(call(&mut c, &mut m, "path_open", &[3, 0, 8, 1, 2, 8192, 2, 0, 0]) == 0)
+    let fd = m[0] as usize
+    assert(call(&mut c, &mut m, "path_open", &[fd, 1, 42, 1, 0, 2, 0, 0, 0]) == 76)
+    assert(call(&mut c, &mut m, "path_open", &[fd, 1, 32, 4, 0, 2, 0, 0, 0]) == 76)
+    assert(call(&mut c, &mut m, "path_open", &[3, 1, 9, 2, 0, 2, 0, 0, 0]) == 76)
+    assert(call(&mut c, &mut m, "path_unlink_file", &[3, 40, 3]) == 0)
+    assert(call(&mut c, &mut m, "path_remove_directory", &[3, 8, 1]) == 0)
+}
+
+#[test]
+fn wasi_network() {
+    var c = wasi.create()
+    var m: [u8; 256] = [0; 256]
+    let listener = wasi.listen(&mut c, "hello").unwrap()
+    assert(call(&mut c, &mut m, "sock_accept", &[listener.fd, 4, 0]) == 0)
+    let fd = m[0] as usize
+    assert(call(&mut c, &mut m, "sock_accept", &[listener.fd, 0, 0]) == 6)
+    m[8] = 40
+    m[12] = 5
+    assert(call(&mut c, &mut m, "sock_recv", &[fd, 8, 1, 1, 16, 24]) == 0 && m[16] == 5)
+    assert(call(&mut c, &mut m, "sock_recv", &[fd, 8, 1, 2, 16, 24]) == 0 && m[16] == 5)
+    assert(str.eq(&m[40..45], "hello"))
+    assert(call(&mut c, &mut m, "sock_send", &[fd, 8, 1, 0, 16]) == 0)
+    assert(str.eq(wasi.reply(&c, &listener), "hello"))
+    assert(call(&mut c, &mut m, "sock_shutdown", &[fd, 3]) == 0)
+    assert(call(&mut c, &mut m, "sock_recv", &[fd, 8, 1, 0, 16, 24]) == 0 && m[16] == 0)
+    assert(call(&mut c, &mut m, "sock_send", &[fd, 8, 1, 0, 16]) == 64)
+    assert(call(&mut c, &mut m, "sock_shutdown", &[1, 3]) == 57)
+}
+
+#[test]
+fn wasi_poll() {
+    var c = wasi.create()
+    var m: [u8; 256] = [0; 256]
+    wasi.stdin(&mut c, "ok").unwrap()
+    assert(call(&mut c, &mut m, "clock_res_get", &[1, 208]) == 0 && num(&m, 208) == 1)
+    assert(call(&mut c, &mut m, "clock_time_get", &[1, 0, 208]) == 0)
+    let before = num(&m, 208)
+    assert(before > 0)
+    m[0] = 7
+    m[16] = 1
+    m[26] = 9
+    m[48] = 10
+    m[56] = 1
+    m[96] = 11
+    m[104] = 2
+    m[112] = 80
+    assert(call(&mut c, &mut m, "poll_oneoff", &[0, 144, 3, 252]) == 0 && m[252] == 2)
+    assert(m[144] == 10 && m[154] == 1 && num(&m, 160) == 2 && m[176] == 11 && m[184] == 8)
+    assert(call(&mut c, &mut m, "poll_oneoff", &[0, 0, 1, 252]) == 0 && m[252] == 1 && m[0] == 7)
+    assert(call(&mut c, &mut m, "clock_time_get", &[1, 0, 208]) == 0)
+    assert(num(&m, 208) >= before + 9 * 65536)
+    assert(call(&mut c, &mut m, "poll_oneoff", &[0, 0, 0, 252]) == 28)
+    assert(call(&mut c, &mut m, "poll_oneoff", &[0, 240, 1, 252]) == 21)
+    assert(call(&mut c, &mut m, "proc_raise", &[0]) == 0)
+    assert(call(&mut c, &mut m, "proc_raise", &[31]) == 28)
+}
+
+#[test]
+fn wasi_restricted_mount() {
+    var c = wasi.create()
+    var m: [u8; 128] = [0; 128]
+    let fd = wasi.preopen(&mut c, ".").unwrap()
+    wasi.seed_file(&mut c, fd, "file", "123").unwrap()
+    write(&mut m, 8, "file")
+    assert(call(&mut c, &mut m, "path_open", &[fd, 1, 8, 4, 0, 4, 0, 0, 0]) == 0)
+    let f = m[0] as usize
+    assert(call(&mut c, &mut m, "fd_tell", &[f, 16]) == 0)
+    assert(call(&mut c, &mut m, "fd_fdstat_set_rights", &[fd, 8192, 2]) == 0)
+    assert(call(&mut c, &mut m, "path_open", &[fd, 1, 8, 4, 0, 64, 0, 0, 0]) == 76)
+    assert(call(&mut c, &mut m, "path_open", &[fd, 1, 8, 4, 8, 2, 0, 0, 0]) == 76)
+    assert(call(&mut c, &mut m, "path_open", &[fd, 1, 8, 4, 0, 2, 0, 0, 0]) == 0)
+    assert(call(&mut c, &mut m, "fd_close", &[fd]) == 0)
+    assert(str.eq(wasi.output_file(&c, ".", "file").unwrap(), "123"))
+    assert(wasi.output_file(&c, ".", "../file").is_err())
+}
+
+#[test]
+fn wasi_signals() {
+    var c = wasi.create()
+    var m: [u8; 1] = [0]
+    for entry in wasi.imports() {
+        if str.eq(entry.name, "proc_raise") {
+            assert(wasi.syscall(&mut c, entry.id, &[wasm.i64_value(15)], &mut m).is_err())
+            assert(wasi.syscall(&mut c, entry.id, &[wasm.i32_value(15)], &mut m).is_err())
+            assert(c.signal == 15 && wasi.exit_code(&c) == 143)
+        }
+    }
+}
+
+#[test]
+fn wasi_host_grant() {
+    var c = wasi.create()
+    var m: [u8; 128] = [0; 128]
+    let fd = wasi.preopen(&mut c, "data").unwrap()
+    wasi.seed_dir(&mut c, fd, "dir").unwrap()
+    wasi.seed_file(&mut c, fd, "dir/input", "input").unwrap()
+    wasi.restrict(&mut c, fd, wasi.RIGHT_PATH_OPEN, wasi.RIGHT_FD_READ).unwrap()
+    assert(wasi.seed_dir(&mut c, fd, "extra").is_err())
+    write(&mut m, 8, "dir/input")
+    assert(call(&mut c, &mut m, "path_open", &[fd, 1, 8, 9, 0, 2, 0, 0, 0]) == 0)
+    assert(call(&mut c, &mut m, "path_open", &[fd, 1, 8, 9, 0, 64, 0, 0, 0]) == 76)
+    assert(call(&mut c, &mut m, "path_unlink_file", &[fd, 8, 9]) == 76)
+    assert(str.eq(wasi.output_file(&c, "data", "dir/input").unwrap(), "input"))
+}

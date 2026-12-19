@@ -1,0 +1,218 @@
+use thread
+use str
+
+// A store is an append-only name table. Alias entries point at the same
+// canonical slot as the original export. Slot zero is reserved for local
+// globals, so every other slot is a one-based index into the store.
+struct GlobalEntry {
+    module: [u8; ..256], name: [u8; ..256],
+    slot: usize, value: Value, writable: bool,
+}
+pub struct GlobalStore {
+    entries: [GlobalEntry; >..],
+    busy: bool, identity: u64,
+}
+
+pub fn global_store() -> GlobalStore { GlobalStore { entries: [], busy: false, identity: thread.next_identity() } }
+
+fn global_slot(entries: &[GlobalEntry], module: &[u8], name: &[u8]) -> Result<usize, Error> {
+    for e in entries {
+        if str.eq(&e.module, module) && str.eq(&e.name, name) { return Ok(e.slot) }
+    }
+    Err(Error.MissingImport)
+}
+
+// Non-null function indices are meaningful only in their defining instance.
+fn shareable(v: Value) -> bool {
+    (v.kind >= V128 && v.kind <= I32) || v.kind == EXTERNREF || (v.kind == FUNCREF && v.bits == 0)
+}
+
+fn register_global(store: &mut GlobalStore, module: &[u8], name: &[u8], value: Value, writable: bool, alias: usize) -> Result<usize, Error> {
+    if store.busy { return Err(Error.State) }
+    if store.identity == 0 { return Err(Error.Limit) }
+    if store.entries.len() >= MAX_IMPORTS || module.len() > 256 || name.len() > 256 { return Err(Error.Limit) }
+    if global_slot(&store.entries, module, name).is_ok() { return Err(Error.State) }
+    if !shareable(value) || !fits(value, value.kind) { return Err(Error.Signature) }
+    let slot = if alias == 0 { store.entries.len() + 1 } else { alias }
+    var entry = GlobalEntry { module: [], name: [], slot: slot, value: value, writable: writable }
+    entry.module.extend(module)
+    entry.name.extend(name)
+    store.entries.push(entry)
+    Ok(slot)
+}
+
+// Define a host-provided global. Only an exact type and mutability match links.
+pub fn define_global(store: &mut GlobalStore, module: &[u8], name: &[u8], value: Value, writable: bool) -> Result<(), Error> {
+    _ = register_global(store, module, name, value, writable, 0)?
+    Ok(())
+}
+
+pub fn read_global(store: &GlobalStore, module: &[u8], name: &[u8]) -> Result<Value, Error> {
+    if store.busy { return Err(Error.State) }
+    let s = global_slot(&store.entries, module, name)?
+    Ok(store.entries[s - 1].value)
+}
+
+pub fn write_global(store: &mut GlobalStore, module: &[u8], name: &[u8], value: Value) -> Result<(), Error> {
+    if store.busy { return Err(Error.State) }
+    let s = global_slot(&store.entries, module, name)?
+    let e = store.entries[s - 1]
+    if !e.writable || !shareable(value) || !fits(value, e.value.kind) { return Err(Error.Signature) }
+    store.entries[s - 1].value = value
+    Ok(())
+}
+
+// A VM never retains a pointer into another instance or into host data.
+// Exclusive access lasts through the start function and each invocation.
+// Rebinding must retain the exact slot identities this VM imported.
+fn connect_globals(m: &mut VM, store: &GlobalStore) -> Result<(), Error> {
+    if m.busy || store.busy || m.globals_active { return Err(Error.State) }
+    if store.identity == 0 { return Err(Error.Limit) }
+    if m.shared_globals && m.global_identity != store.identity { return Err(Error.State) }
+    if m.global_identity != store.identity {
+        m.global_entries.clear()
+        m.global_identity = store.identity
+    }
+    for i, e in store.entries {
+        if i >= m.global_entries.len() { m.global_entries.push(e) } else { m.global_entries[i].value = e.value }
+    }
+    Ok(())
+}
+
+pub fn export_global(m: &mut VM, store: &mut GlobalStore, module: &[u8], name: &[u8]) -> Result<(), Error> {
+    export_global_as(m, store, name, module, name)
+}
+
+pub fn export_global_as(m: &mut VM, store: &mut GlobalStore, export_name: &[u8], module: &[u8], name: &[u8]) -> Result<(), Error> {
+    if !m.ready { return Err(Error.State) }
+    let index = lookup(m, export_name, 3)?
+    connect_globals(m, store)?
+    let g = m.globals[index]
+    let s = register_global(store, module, name, g.value, g.writable, g.binding)?
+    if g.writable {
+        m.global_entries.push(store.entries[store.entries.len() - 1])
+        m.globals[index].binding = s
+        m.shared_globals = true
+    }
+    Ok(())
+}
+
+// The store is exclusively borrowed during execution. Commit writes even on a trap.
+fn begin_globals(m: &mut VM, store: &mut GlobalStore) -> Result<(), Error> {
+    connect_globals(m, store)?
+    m.globals_active = true
+    store.busy = true
+    Ok(())
+}
+fn end_globals(m: &mut VM, store: &mut GlobalStore) {
+    for i, e in store.entries {
+        if e.writable && e.slot == i + 1 { store.entries[i].value = m.global_entries[i].value }
+    }
+    store.busy = false
+    m.globals_active = false
+}
+pub fn init_globals(m: &mut VM, binary: &[u8], limits: &Limits, store: &mut GlobalStore) -> Result<(), Error> {
+    begin_globals(m, store)?
+    let result = init(m, binary, limits)
+    end_globals(m, store)
+    result
+}
+pub fn call_globals(m: &mut VM, store: &mut GlobalStore, name: &[u8], args: &[Value]) -> Result<Value, Error> {
+    begin_globals(m, store)?
+    let result = call(m, name, args)
+    end_globals(m, store)
+    result
+}
+
+pub fn init_globals_with(m: &mut VM, binary: &[u8], limits: &Limits, store: &mut GlobalStore, imports: &[MultiImport], handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<(), Error> {
+    begin_globals(m, store)?
+    let result = init_multi(m, binary, limits, imports, handler)
+    end_globals(m, store)
+    result
+}
+pub fn call_many_globals(m: &mut VM, store: &mut GlobalStore, name: &[u8], args: &[Value]) -> Result<Results, Error> {
+    call_globals_with(m, store, name, args, deny)
+}
+pub fn call_globals_with(m: &mut VM, store: &mut GlobalStore, name: &[u8], args: &[Value], handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<Results, Error> {
+    begin_globals(m, store)?
+    let result = call_many_with(m, name, args, handler)
+    end_globals(m, store)
+    result
+}
+pub fn shared_global(m: &mut VM, store: &mut GlobalStore, name: &[u8]) -> Result<Value, Error> {
+    begin_globals(m, store)?
+    let result = global(m, name)
+    end_globals(m, store)
+    result
+}
+pub fn set_shared_global(m: &mut VM, store: &mut GlobalStore, name: &[u8], value: Value) -> Result<(), Error> {
+    begin_globals(m, store)?
+    let result = set_global(m, name, value)
+    end_globals(m, store)
+    result
+}
+fn global_value(m: &VM, i: usize) -> Value {
+    let g = m.globals[i]
+    if g.binding == 0 { return g.value }
+    m.global_entries[g.binding - 1].value
+}
+fn put_global(m: &mut VM, i: usize, value: Value) -> Result<(), Error> {
+    let s = m.globals[i].binding
+    if s == 0 { m.globals[i].value = Value { kind: m.globals[i].value.kind, bits: value.bits, hi: value.hi } } else {
+        if !shareable(value) { return Err(Error.Unsupported) }
+        m.global_entries[s - 1].value = value
+    }
+    Ok(())
+}
+
+fn link_global(m: &mut VM, r: &mut Reader, module: &[u8], name: &[u8]) -> Result<(), Error> {
+    let kind = value_type(m, r)?
+    let flags = byte(r)?
+    if flags > 1 { return Err(Error.Invalid) }
+    if !m.globals_active || m.team != 0 { return Err(Error.MissingImport) }
+    let s = global_slot(&m.global_entries, module, name)?
+    let e = m.global_entries[s - 1]
+    if e.writable != (flags == 1) || e.value.kind != kind || !value_fits(m, e.value, kind) { return Err(Error.Signature) }
+    if e.writable { m.shared_globals = true }
+    m.globals.push(Global { value: e.value, writable: e.writable, binding: if e.writable { s } else { 0 } })
+    Ok(())
+}
+
+// Constant expressions are checked as they are evaluated. A global.get
+// may refer only to an earlier immutable global, including imported values.
+fn initial_value(m: &mut VM, r: &mut Reader, kind: u8) -> Result<Value, Error> {
+    if is_ref(kind) { return ref_initializer(m, r, kind) }
+    var stack: [Value; ..256] = []
+    loop {
+        let code = byte(r)?
+        if code == 11 {
+            if stack.len() != 1 || stack[0].kind != kind { return Err(Error.Invalid) }
+            return Ok(stack[0])
+        }
+        if (code >= 0x6a && code <= 0x6c) || (code >= 0x7c && code <= 0x7e) {
+            if stack.len() < 2 { return Err(Error.Invalid) }
+            let b = stack.pop().unwrap()
+            var a = stack.pop().unwrap()
+            let t = if code < 0x7c { I32 } else { I64 }
+            if a.kind != t || b.kind != t { return Err(Error.Invalid) }
+            if code == 0x6a || code == 0x7c { a.bits = a.bits +% b.bits } else if code == 0x6b || code == 0x7d { a.bits = a.bits -% b.bits } else { a.bits = a.bits *% b.bits }
+            if t == I32 { a.bits &= 0xffffffff }
+            stack.push(a)
+            continue
+        }
+        if stack.len() == 256 { return Err(Error.Limit) }
+        if code == 0x23 {
+            let g = m.globals[checked_index(r, m.globals.len())?]
+            if g.writable { return Err(Error.Invalid) }
+            stack.push(g.value)
+        } else if code >= 0x41 && code <= 0x44 {
+            let t = I32 - (code - 0x41)
+            stack.push(Value { kind: t, bits: immediate(r, t)?, hi: 0 })
+        } else if code == 0xfd {
+            if index(r)? != 12 { return Err(Error.Invalid) }
+            let lo = immediate(r, F64)?
+            let hi = immediate(r, F64)?
+            stack.push(v128_value(lo, hi))
+        } else { return Err(Error.Invalid) }
+    }
+}

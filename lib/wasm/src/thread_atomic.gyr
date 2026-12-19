@@ -1,0 +1,137 @@
+use os.sys
+use hal.host
+
+// The seven widths repeat for each instruction family from load to cmpxchg.
+// The immediate alignment is an exponent, and must be exactly natural.
+const ATOMIC_ALIGN: [usize; 7] = [2, 3, 0, 1, 0, 1, 2]
+const ATOMIC_TYPE: [u8; 7] = [I32, I64, I32, I32, I64, I64, I64]
+fn atomic_op(m: &VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), Error> {
+    let sub = index(r)?
+    op.target = sub
+    if sub == 3 { return expect(r, 0) }
+    if sub > 0x4e || (sub > 3 && sub < 0x10) { return Err(Error.Unsupported) }
+    let variant: usize = if sub < 3 { if sub == 2 { 1 } else { 0 } } else { (sub - 16) % 7 }
+    let align = ATOMIC_ALIGN[variant]
+    memarg(m, r, op, align, true)?
+    op.hi = 1 << align
+    let ty = ATOMIC_TYPE[variant]
+    if sub < 3 {
+        if sub != 0 { consume(c, I64)? }
+        consume(c, ty)?
+        consume(c, I32)?
+        produce(c, I32)
+    } else {
+        let group = (sub - 16) / 7
+        if group == 8 { consume(c, ty)? }
+        if group != 0 { consume(c, ty)? }
+        consume(c, I32)?
+        if group != 1 { produce(c, ty) }
+    }
+    Ok(())
+}
+
+const WOKEN: usize = 0xffffffffffffffff
+const WAIT_NS: u64 = 5000000000
+const QUANTUM_NS: u64 = 100000
+
+// The compare, registration and notification all use the same lock as
+// ordinary loads and stores. Each notification consumes a particular slot
+// exactly once, even if its owner has yet to resume.
+fn notify_waiters(m: &mut VM, pos: usize, count: u64) -> u64 {
+    if m.team == 0 { return 0 }
+    let addr = m.team
+    let team = host.view_mut_as<Team, usize>(&mut m.team, addr, 1)
+    var n: u64 = 0
+    for i in 0..AGENTS {
+        if n == count { break }
+        if team[0].waiting[i] == pos + 1 {
+            team[0].waiting[i] = WOKEN
+            n += 1
+        }
+    }
+    n
+}
+fn park(m: &mut VM, pos: usize, timeout: u64) -> Result<u64, Error> {
+    if timeout == 0 { return Ok(2) }
+    let deadline = timeout.min(WAIT_NS)
+    let addr = m.team
+    var i: usize = 0
+    if addr != 0 {
+        let team = host.view_mut_as<Team, usize>(&mut m.team, addr, 1)
+        while i < AGENTS && team[0].waiting[i] != 0 { i += 1 }
+        if i == AGENTS { return Err(Error.Limit) }
+        team[0].waiting[i] = pos + 1
+    }
+    let start = sys.clock_ns(sys.CLOCK_MONOTONIC)
+    var elapsed: u64 = 0
+    var notified = false
+    var exhausted = false
+    while elapsed < deadline {
+        let ns = (deadline - elapsed).min(QUANTUM_NS).min(m.fuel.min(100) * 1000)
+        if ns == 0 { exhausted = true; break }
+        m.fuel -= (ns + 999) / 1000
+        unlock_memory(m)
+        sys.sleep_ns(ns)
+        lock_memory(m)
+        if addr != 0 && thread_check(m).is_err() { break }
+        if addr != 0 && host.view_as<Team, usize>(&m.team, addr, 1)[0].waiting[i] == WOKEN {
+            notified = true
+            break
+        }
+        let now = sys.clock_ns(sys.CLOCK_MONOTONIC)
+        elapsed = now -% start
+    }
+    if addr != 0 { host.view_mut_as<Team, usize>(&mut m.team, addr, 1)[0].waiting[i] = 0 }
+    if addr != 0 { thread_check(m)? }
+    if notified { return Ok(0) }
+    if exhausted { return Err(Error.Fuel) }
+    if timeout > WAIT_NS { return Err(Error.WaitLimit) }
+    Ok(2)
+}
+fn atomic_inner(m: &mut VM, op: Op) -> Result<(), Error> {
+    let sub = op.target
+    if sub == 3 { return Ok(()) }
+    let group: usize = if sub < 3 { 0 } else { (sub - 16) / 7 }
+    let extra: u64 = if sub == 1 || sub == 2 || group == 8 { pop(m) } else { 0 }
+    let value: u64 = if sub < 3 || group != 0 { pop(m) } else { 0 }
+    let pos = (pop(m) + op.arg) as usize
+    let n = op.hi as usize
+    check_range(linear_size_at(m, op.mem), pos, n)?
+    let region = m.layout.regions[op.mem]
+    let key = (region.slot << 32) | pos
+    if pos % n != 0 { return Err(Error.Unaligned) }
+    if sub == 0 {
+        let count = notify_waiters(m, key, value)
+        return push(m, count)
+    }
+    let data = linear_at(m, op.mem)
+    var old: u64 = 0
+    for j in 0..n { old = old | ((data[pos + j] as u64) << (j * 8)) }
+    if sub < 3 {
+        if region.shared_flag == 0 { return Err(Error.State) }
+        if old != value { return push(m, 1) }
+        let result = park(m, key, extra)?
+        return push(m, result)
+    }
+    if group != 0 {
+        let mask: u64 = 0xffffffffffffffff >> (64 - n * 8)
+        let new_value: u64 = match group {
+            2 => old +% value,
+            3 => old -% value,
+            4 => old & value,
+            5 => old | value,
+            6 => old ^ value,
+            8 => if old == (value & mask) { extra } else { old },
+            _ => value,
+        }
+        for j in 0..n { data[pos + j] = (new_value >> (j * 8)) as u8 }
+    }
+    if group != 1 { push(m, old)? }
+    Ok(())
+}
+fn atomic_exec(m: &mut VM, op: Op) -> Result<(), Error> {
+    lock_memory(m)
+    let result = atomic_inner(m, op)
+    unlock_memory(m)
+    result
+}

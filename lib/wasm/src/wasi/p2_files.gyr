@@ -1,0 +1,366 @@
+use wasm
+use str
+use str.utf8
+
+fn p2_file_signature(iface: &[u8], name: &[u8]) -> Option<P2Sig> {
+    if str.eq(iface, "filesystem/preopens") && str.eq(name, "get-directories") { return p2_sig("i", wasm.VOID) }
+    if !str.eq(iface, "filesystem/types") { return None }
+    if str.eq(name, "[resource-drop]descriptor") || str.eq(name, "[resource-drop]directory-entry-stream") { return p2_sig("i", wasm.VOID) }
+    if str.eq(name, "filesystem-error-code") || str.eq(name, "[method]directory-entry-stream.read-directory-entry") { return p2_sig("ii", wasm.VOID) }
+    if !str.starts_with(name, "[method]descriptor.") { return None }
+    let op = &name[19..name.len()]
+    if str.eq(op, "is-same-object") { return p2_sig("ii", wasm.I32) }
+    if str.eq(op, "read-via-stream") || str.eq(op, "write-via-stream") || str.eq(op, "set-size") { return p2_sig("ili", wasm.VOID) }
+    if str.eq(op, "advise") { return p2_sig("illii", wasm.VOID) }
+    if str.eq(op, "set-times") { return p2_sig("iiliilii", wasm.VOID) }
+    if str.eq(op, "set-times-at") { return p2_sig("iiiiiliilii", wasm.VOID) }
+    if str.eq(op, "read") { return p2_sig("illi", wasm.VOID) }
+    if str.eq(op, "write") { return p2_sig("iiili", wasm.VOID) }
+    if str.eq(op, "append-via-stream") || str.eq(op, "sync-data") || str.eq(op, "sync") || str.eq(op, "get-flags") || str.eq(op, "get-type") || str.eq(op, "read-directory") || str.eq(op, "stat") || str.eq(op, "metadata-hash") { return p2_sig("ii", wasm.VOID) }
+    if str.eq(op, "create-directory-at") || str.eq(op, "readlink-at") || str.eq(op, "remove-directory-at") || str.eq(op, "unlink-file-at") { return p2_sig("iiii", wasm.VOID) }
+    if str.eq(op, "stat-at") || str.eq(op, "metadata-hash-at") { return p2_sig("iiiii", wasm.VOID) }
+    if str.eq(op, "link-at") { return p2_sig("iiiiiiii", wasm.VOID) }
+    if str.eq(op, "rename-at") || str.eq(op, "open-at") { return p2_sig("iiiiiii", wasm.VOID) }
+    if str.eq(op, "symlink-at") { return p2_sig("iiiiii", wasm.VOID) }
+    None
+}
+
+fn p2_release_fd(c: &mut Context, p: &mut Preview, fd: usize) {
+    if !valid(c, fd) || fd < 3 || c.fds[fd].preopen { return }
+    for h in p.handles {
+        if h.fd == fd && (h.kind == P2_DESCRIPTOR || h.kind == P2_DIRECTORY || h.kind == P2_INPUT || h.kind == P2_OUTPUT || h.kind == P2_TCP) { return }
+    }
+    c.fds[fd] = CLOSED
+}
+fn fs_type(k: u8) -> u8 {
+    if k == FILE { 6 } else if k == SYMLINK { 5 } else if k == SOCKET { 7 } else { k }
+}
+fn fs_code(e: i32) -> u8 {
+    match e {
+        6 => 1, 8 => 3, 20 => 7, 22 => 8, 25 => 9, 28 => 12, 31 => 14, 32 => 15, 33 => 6,
+        37 => 18, 44 => 20, 51 => 23, 54 => 24, 55 => 25, 58 => 27, 61 => 30, 64 => 32, 69 => 33, 70 => 34,
+        75 => 36, 76 => 31, _ => 13,
+    }
+}
+fn p2_fail(m: &mut [u8], dst: usize, align: usize, code: u8) -> Result<wasm.Value, wasm.Error> {
+    p2_check(m, dst, align + 1)?
+    m[dst] = 1
+    m[dst + align] = code
+    Ok(wasm.UNIT)
+}
+fn fs_err(m: &mut [u8], dst: usize, align: usize, errno: i32) -> Result<wasm.Value, wasm.Error> {
+    p2_fail(m, dst, align, fs_code(errno))
+}
+fn p2_ok(m: &mut [u8], dst: usize, size: usize) -> Result<(), wasm.Error> {
+    p2_check(m, dst, size)?
+    zero(m, dst, size)
+    Ok(())
+}
+fn p2_return_handle(m: &mut [u8], dst: usize, v: wasm.Value) -> Result<wasm.Value, wasm.Error> {
+    p2_ok(m, dst, 8)?
+    put(m, dst + 4, 4, v.bits as usize)
+    Ok(wasm.UNIT)
+}
+fn p2_preopens(c: &Context, p: &mut Preview, vm: &mut wasm.VM, dst: usize) -> Result<wasm.Value, wasm.Error> {
+    var count: usize = 0
+    for d in c.fds { if d.preopen { count += 1 } }
+    let start = p2_alloc(p, vm, 4, count * 12)?
+    var pos = start
+    for i, d in c.fds {
+        if !d.preopen { continue }
+        let resource = p2_resource(p, P2_DESCRIPTOR, i, 0)?
+        let flags: usize = if d.rights & (RIGHT_PATH_CREATE_FILE | RIGHT_PATH_CREATE_DIRECTORY | RIGHT_PATH_UNLINK_FILE | RIGHT_PATH_FILESTAT_SET_TIMES) != 0 { 33 } else { 1 }
+        p.handles[resource.bits as usize - 1].flags = flags
+        put(p2_mem(p, vm), pos, 4, resource.bits as usize)
+        for e in c.entries {
+            if e.ino == d.ino { lower_text(p, vm, pos + 4, &e.name)?; break }
+        }
+        pos += 12
+    }
+    let mem = p2_mem(p, vm)
+    p2_check(mem, dst, 8)?
+    put(mem, dst, 4, start)
+    put(mem, dst + 4, 4, count)
+    Ok(wasm.UNIT)
+}
+fn p2_files(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, iface: &[u8], name: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    if str.eq(iface, "filesystem/preopens") { return p2_preopens(c, p, vm, a[0]) }
+    if str.eq(name, "filesystem-error-code") {
+        let i = p2_handle(p, a[0], P2_ERROR)?
+        let mem = p2_mem(p, vm)
+        p2_ok(mem, a[1], 2)?
+        if p.handles[i].fd == IO as usize { mem[a[1]] = 1; mem[a[1] + 1] = fs_code(IO) }
+        return Ok(wasm.UNIT)
+    }
+    let directory_stream = str.ends_with(name, "directory-entry-stream") || str.ends_with(name, "read-directory-entry")
+    let i = p2_handle(p, a[0], if directory_stream { P2_DIRECTORY } else { P2_DESCRIPTOR })?
+    let h = p.handles[i]
+    if str.starts_with(name, "[resource-drop]") {
+        p2_spend(c, p.handles.len())?
+        p.handles[i].kind = 0
+        p2_release_fd(c, p, h.fd)
+        return Ok(wasm.UNIT)
+    }
+    if !valid(c, h.fd) { return Err(wasm.Error.Host) }
+    let op = &name[19..name.len()]
+    let ino = c.fds[h.fd].ino
+    if str.eq(op, "is-same-object") {
+        let j = p2_handle(p, a[1], P2_DESCRIPTOR)?
+        return Ok(wasm.i32_value(if c.fds[p.handles[j].fd].ino == ino { 1 } else { 0 }))
+    }
+    if str.eq(op, "get-type") || str.eq(op, "get-flags") {
+        let mem = p2_mem(p, vm)
+        p2_ok(mem, a[1], 2)?
+        mem[a[1] + 1] = if str.eq(op, "get-flags") { h.flags as u8 } else { fs_type(c.nodes[ino].kind) }
+        return Ok(wasm.UNIT)
+    }
+    if directory_stream { return directory_item(c, p, vm, i, a[1]) }
+    if str.ends_with(op, "-at") { return fs_at(c, p, vm, h, op, a) }
+    if str.eq(op, "read") { return fs_read(c, p, vm, h.fd, a) }
+    let m = p2_mem(p, vm)
+    if str.eq(op, "write") { return fs_write(c, m, h.fd, a) }
+    if str.ends_with(op, "-via-stream") || str.eq(op, "read-directory") { return fs_stream(c, p, m, h, op, a) }
+    if str.eq(op, "stat") || str.eq(op, "metadata-hash") {
+        if need(c, h.fd, RIGHT_FD_FILESTAT_GET).is_err() { return fs_err(m, a[1], 8, DENIED) }
+        return fs_stat(c, m, ino, a[1], str.eq(op, "metadata-hash"))
+    }
+    if str.eq(op, "set-times") {
+        if need(c, h.fd, RIGHT_FD_FILESTAT_SET_TIMES).is_err() { return fs_err(m, a[7], 1, 69) }
+        return fs_result(m, a[7], fs_times(c, ino, a, 1))
+    }
+    var args: [usize; 9] = [0; 9]
+    args[0] = h.fd
+    let id = if str.eq(op, "advise") { FD_ADVISE } else if str.eq(op, "set-size") { FD_FILESTAT_SET_SIZE } else if str.eq(op, "sync-data") { FD_DATASYNC } else { FD_SYNC }
+    let out: usize = if id == FD_ADVISE { 4 } else if id == FD_FILESTAT_SET_SIZE { 2 } else { 1 }
+    for j in 1..out { args[j] = a[j] }
+    fs_result(m, a[out], descriptor(c, id, &args, m))
+}
+
+fn directory_item(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, i: usize, dst: usize) -> Result<wasm.Value, wasm.Error> {
+    let d = p.handles[i]
+    let ino = c.fds[d.fd].ino
+    p2_ok(p2_mem(p, vm), dst, 20)?
+    for j in (d.pos as usize)..c.entries.len() {
+        p2_spend(c, 1)?
+        p.handles[i].pos = (j + 1) as u64
+        let e = c.entries[j]
+        if e.parent != ino || e.ino == NONE { continue }
+        if !utf8.valid(&e.name) { return fs_err(p2_mem(p, vm), dst, 4, 25) }
+        lower_text(p, vm, dst + 12, &e.name)?
+        let mem = p2_mem(p, vm)
+        mem[dst + 4] = 1
+        mem[dst + 8] = fs_type(c.nodes[e.ino].kind)
+        break
+    }
+    Ok(wasm.UNIT)
+}
+
+fn fs_stream(c: &Context, p: &mut Preview, m: &mut [u8], d: P2Handle, op: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    let dir = str.eq(op, "read-directory")
+    let append = str.eq(op, "append-via-stream")
+    let input = str.eq(op, "read-via-stream")
+    let dst = if dir || append { a[1] } else { a[2] }
+    let kind = if dir { P2_DIRECTORY } else if input { P2_INPUT } else { P2_OUTPUT }
+    let right = if dir { RIGHT_FD_READDIR } else if input { RIGHT_FD_READ } else { RIGHT_FD_WRITE }
+    let fd = d.fd
+    if dir && c.nodes[c.fds[fd].ino].kind != DIR { return fs_err(m, dst, 4, NOTDIR) }
+    if !dir && c.nodes[c.fds[fd].ino].kind != FILE { return fs_err(m, dst, 4, ISDIR) }
+    if need(c, fd, right).is_err() { return fs_err(m, dst, 4, BADF) }
+    let handle = p2_resource(p, kind, fd, if dir || append { 0 } else { a[1] as u64 })?
+    p.handles[handle.bits as usize - 1].flags = if dir { 0 } else if append { 2 } else { 1 }
+    p2_return_handle(m, dst, handle)
+}
+fn fs_read(c: &mut Context, p: &Preview, vm: &mut wasm.VM, fd: usize, a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    let dst = a[3]
+    let i = c.fds[fd].ino
+    if c.nodes[i].kind != FILE { return fs_err(p2_mem(p, vm), dst, 4, ISDIR) }
+    if need(c, fd, RIGHT_FD_READ).is_err() { return fs_err(p2_mem(p, vm), dst, 4, BADF) }
+    let n = c.nodes[i]
+    let off = a[2].min(n.len)
+    let len = a[1].min(n.len - off)
+    p2_spend(c, len)?
+    let ptr = p2_alloc(p, vm, 1, len)?
+    let m = p2_mem(p, vm)
+    p2_ok(m, dst, 16)?
+    copy(m, ptr, &c.data[n.base + off..n.base + off + len])
+    put(m, dst + 4, 4, ptr)
+    put(m, dst + 8, 4, len)
+    if off + len == n.len { m[dst + 12] = 1 }
+    c.nodes[i].accessed = c.now
+    Ok(wasm.UNIT)
+}
+fn fs_write(c: &mut Context, m: &mut [u8], fd: usize, a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    let dst = a[4]
+    let i = c.fds[fd].ino
+    p2_check(m, dst, 16)?
+    p2_check(m, a[1], a[2])?
+    if c.nodes[i].kind != FILE { return fs_err(m, dst, 8, ISDIR) }
+    if need(c, fd, RIGHT_FD_WRITE).is_err() { return fs_err(m, dst, 8, BADF) }
+    let off = a[3]
+    let len = a[2]
+    if off > MAX_STORAGE || len > MAX_STORAGE - off { return fs_err(m, dst, 8, FBIG) }
+    if len != 0 {
+        let size = c.nodes[i].len
+        p2_spend(c, len + off - off.min(size))?
+        if size < off + len {
+            if let Err(e) = resize(c, i, off + len) { return fs_err(m, dst, 8, e) }
+        }
+        let start = c.nodes[i].base + off
+        copy(mutable_bytes(c), start, &m[a[1]..a[1] + len])
+        c.nodes[i].modified = c.now
+        c.nodes[i].changed = c.now
+    }
+    p2_ok(m, dst, 16)?
+    put(m, dst + 8, 8, len)
+    Ok(wasm.UNIT)
+}
+fn fs_datetime(m: &mut [u8], dst: usize, t: u64) {
+    m[dst] = 1
+    put(m, dst + 8, 8, (t / 1000000000) as usize)
+    put(m, dst + 16, 4, (t % 1000000000) as usize)
+}
+fn fs_stat(c: &Context, m: &mut [u8], i: usize, dst: usize, hash: bool) -> Result<wasm.Value, wasm.Error> {
+    let n = c.nodes[i]
+    if hash {
+        p2_ok(m, dst, 24)?
+        put(m, dst + 8, 8, i + 1)
+        put(m, dst + 16, 8, (n.modified ^ n.changed << 1 ^ n.len as u64 ^ n.links as u64 << 32) as usize)
+    } else {
+        p2_ok(m, dst, 104)?
+        m[dst + 8] = fs_type(n.kind)
+        put(m, dst + 16, 8, n.links)
+        put(m, dst + 24, 8, n.len)
+        fs_datetime(m, dst + 32, n.accessed)
+        fs_datetime(m, dst + 56, n.modified)
+        fs_datetime(m, dst + 80, n.changed)
+    }
+    Ok(wasm.UNIT)
+}
+fn fs_times(c: &mut Context, i: usize, a: &[usize; 16], j: usize) -> Result<(), i32> {
+    var t: [u64; 2] = [c.nodes[i].accessed, c.nodes[i].modified]
+    for k in 0..2 {
+        let pos = j + k * 3
+        let action = a[pos]
+        if action == 1 { t[k] = c.now } else if action == 2 {
+            let sec = a[pos + 1] as u64
+            let ns = a[pos + 2] as u64
+            if ns >= 1000000000 { return Err(INVAL) }
+            if sec > (0xffffffffffffffff - ns) / 1000000000 { return Err(OVERFLOW) }
+            t[k] = sec * 1000000000 + ns
+        } else if action != 0 { return Err(INVAL) }
+    }
+    times(c, i, t[0] as usize, t[1] as usize, 5)
+}
+
+fn fs_open_at(c: &mut Context, d: P2Handle, a: &[usize; 16], path: &[u8]) -> Result<usize, i32> {
+    let oflag = a[4]
+    let mode = a[5]
+    if oflag > 15 || mode > 63 || a[1] > 1 { return Err(INVAL) }
+    let create = oflag & 1 != 0
+    let excl = create && oflag & 4 != 0
+    let truncate = oflag & 8 != 0
+    let dir = oflag & 2 != 0
+    if dir && create { return Err(INVAL) }
+    if (create || truncate || mode & 34 != 0) && d.flags & 32 == 0 { return Err(69) }
+    var needed = RIGHT_PATH_OPEN
+    if create { needed |= RIGHT_PATH_CREATE_FILE }
+    if truncate { needed |= RIGHT_PATH_FILESTAT_SET_SIZE }
+    let base = directory(c, d.fd, needed)?
+    let loc = resolve(c, base, path, a[1] != 0 && !excl)?
+    let fd = free_fd(c)?
+    let child = c.fds[d.fd].child
+    var i = loc.ino
+    let exists = i != NONE
+    if !exists && !create { return Err(NOENT) }
+    if exists && excl { return Err(EXIST) }
+    let k = if exists { c.nodes[i].kind } else { FILE }
+    if k == SYMLINK { return Err(LOOP) }
+    if dir && k != DIR { return Err(NOTDIR) }
+    if k == DIR && (mode & 2 != 0 || truncate) { return Err(ISDIR) }
+    var rights = RIGHT_FD_FILESTAT_GET | RIGHT_FD_SYNC | RIGHT_FD_DATASYNC | RIGHT_FD_ADVISE
+    if k == DIR {
+        rights |= RIGHT_PATH_OPEN | RIGHT_FD_READDIR | RIGHT_PATH_FILESTAT_GET | RIGHT_PATH_READLINK
+        if mode & 32 != 0 { rights |= DIR_RIGHTS }
+    } else {
+        if mode & 1 != 0 { rights |= RIGHT_FD_READ }
+        if mode & 2 != 0 { rights |= RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_SET_SIZE | RIGHT_FD_FILESTAT_SET_TIMES }
+        if rights & child & (RIGHT_FD_READ | RIGHT_FD_WRITE) != rights & (RIGHT_FD_READ | RIGHT_FD_WRITE) { return Err(DENIED) }
+    }
+    if !exists { i = make(c, &loc, FILE, "")? }
+    if truncate { resize(c, i, 0)? }
+    c.fds[fd] = Fd { ino: i, rights: rights & child, child: if k == DIR { child } else { 0 }, ..CLOSED }
+    Ok(fd)
+}
+fn fs_result(m: &mut [u8], dst: usize, result: Result<(), i32>) -> Result<wasm.Value, wasm.Error> {
+    if let Err(e) = result { return fs_err(m, dst, 1, e) }
+    p2_ok(m, dst, 2)?
+    Ok(wasm.UNIT)
+}
+
+fn fs_at(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, d: P2Handle, op: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    let m = p2_mem(p, vm)
+    let fd = d.fd
+    let stat = str.eq(op, "stat-at") || str.eq(op, "metadata-hash-at")
+    let times = str.eq(op, "set-times-at")
+    let link = str.eq(op, "link-at")
+    let open = str.eq(op, "open-at")
+    let readlink = str.eq(op, "readlink-at")
+    let rename = str.eq(op, "rename-at")
+    let j: usize = if stat || times || link || open { 2 } else { 1 }
+    var names: [u8; >..] = []
+    lift_text(c, p, m, a[j], a[j + 1], &mut names)?
+    let path = &names[0..names.len()]
+    if open {
+        p2_check(m, a[6], 8)?
+        let fresh = match fs_open_at(c, d, a, path) { Ok(v) => v, Err(e) => return fs_err(m, a[6], 4, e) }
+        let h = p2_resource(p, P2_DESCRIPTOR, fresh, 0)?
+        p.handles[h.bits as usize - 1].flags = if c.nodes[c.fds[fresh].ino].kind == DIR { a[5] } else { a[5] & 31 }
+        return p2_return_handle(m, a[6], h)
+    }
+    if stat || times || readlink {
+        let dst = if readlink { a[3] } else if times { a[10] } else { a[4] }
+        let align: usize = if readlink { 4 } else if times { 1 } else { 8 }
+        if !readlink && a[1] > 1 { return Err(wasm.Error.Host) }
+        if times && d.flags & 32 == 0 { return fs_err(m, dst, 1, 69) }
+        let need = if times { RIGHT_PATH_FILESTAT_SET_TIMES } else if readlink { RIGHT_PATH_READLINK } else { RIGHT_PATH_FILESTAT_GET }
+        let base = match directory(c, fd, need) { Ok(v) => v, Err(e) => return fs_err(m, dst, align, e) }
+        let loc = match resolve(c, base, path, !readlink && a[1] == 1) { Ok(v) => v, Err(e) => return fs_err(m, dst, align, e) }
+        if loc.ino == NONE { return fs_err(m, dst, align, NOENT) }
+        if stat { return fs_stat(c, m, loc.ino, dst, str.eq(op, "metadata-hash-at")) }
+        if times { return fs_result(m, dst, fs_times(c, loc.ino, a, 4)) }
+        if c.nodes[loc.ino].kind != SYMLINK { return fs_err(m, dst, 4, INVAL) }
+        let data = bytes(c, loc.ino)
+        if !utf8.valid(data) { return fs_err(m, dst, 4, 25) }
+        p2_ok(m, dst, 12)?
+        lower_text(p, vm, dst + 4, data)?
+        return Ok(wasm.UNIT)
+    }
+    var args: [usize; 9] = [0; 9]
+    args[0] = fd
+    for i in 1..8 { args[i] = a[i] }
+    args[j] = 0
+    args[j + 1] = names.len()
+    if link || rename {
+        let other = p.handles[p2_handle(p, a[j + 2], P2_DESCRIPTOR)?]
+        args[j + 2] = other.fd
+        args[j + 3] = names.len()
+        lift_text(c, p, m, a[j + 3], a[j + 4], &mut names)?
+        args[j + 4] = names.len() - args[j + 3]
+        let dst = a[j + 5]
+        if d.flags & 32 == 0 || other.flags & 32 == 0 { return fs_err(m, dst, 1, 69) }
+        return fs_result(m, dst, two_paths(c, if link { PATH_LINK } else { PATH_RENAME }, &args, &names))
+    }
+    if str.eq(op, "symlink-at") {
+        args[3] = names.len()
+        lift_text(c, p, m, a[3], a[4], &mut names)?
+        args[4] = names.len() - args[3]
+        if d.flags & 32 == 0 { return fs_err(m, a[5], 1, 69) }
+        args[0] = 0
+        args[1] = args[3]
+        args[2] = fd
+        return fs_result(m, a[5], paths(c, PATH_SYMLINK, &args, &mut names))
+    }
+    if d.flags & 32 == 0 { return fs_err(m, a[3], 1, 69) }
+    let id = if str.eq(op, "create-directory-at") { PATH_CREATE_DIRECTORY } else if str.eq(op, "remove-directory-at") { PATH_REMOVE_DIRECTORY } else { PATH_UNLINK_FILE }
+    fs_result(m, a[3], paths(c, id, &args, &mut names))
+}

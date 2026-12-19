@@ -1,0 +1,121 @@
+// Security.framework's SecItem API. Generic passwords use a service and
+// an account, with a binary CFData value. No synchronizable attribute.
+use hal.host
+
+extern "C" {
+    fn dlsym(handle: isize, name: usize) -> usize
+    fn CFDictionaryCreateMutable(allocator: usize, capacity: usize, keys: usize, values: usize) -> usize
+    fn CFDictionarySetValue(dict: usize, key_name: usize, value: usize)
+    fn CFStringCreateWithBytes(allocator: usize, bytes: usize, len: usize, encoding: u32, external: u8) -> usize
+    fn CFDataCreateWithBytesNoCopy(allocator: usize, bytes: usize, len: usize, deallocator: usize) -> usize
+    fn CFDataGetLength(data: usize) -> usize
+    fn CFDataGetBytePtr(data: usize) -> usize
+    fn CFRelease(obj: usize)
+    fn SecItemAdd(attributes: usize, result: usize) -> i32
+    fn SecItemUpdate(query: usize, attributes: usize) -> i32
+    fn SecItemCopyMatching(query: usize, result: &mut usize) -> i32
+    fn SecItemDelete(query: usize) -> i32
+}
+
+// dlsym(RTLD_DEFAULT, ...) gives the address of a framework global.
+// Object constants contain a pointer, dictionary callbacks are structs.
+fn symbol(name: &[u8]) -> usize { dlsym(-2, host.addr(name)) }
+
+fn object(name: &[u8]) -> usize {
+    let p = symbol(name)
+    if p == 0 { return 0 }
+    host.mem_word(p)
+}
+
+fn dictionary() -> usize {
+    let keys = symbol("kCFTypeDictionaryKeyCallBacks\0")
+    let values = symbol("kCFTypeDictionaryValueCallBacks\0")
+    if keys == 0 || values == 0 { return 0 }
+    CFDictionaryCreateMutable(0, 0, keys, values)
+}
+
+fn string(s: &[u8]) -> usize {
+    CFStringCreateWithBytes(0, host.addr(s), s.len(), 0x0800_0100, 0)
+}
+
+fn query(k: &Key) -> Result<usize, Error> {
+    let class_key = object("kSecClass\0")
+    let password = object("kSecClassGenericPassword\0")
+    let service = object("kSecAttrService\0")
+    let account = object("kSecAttrAccount\0")
+    if class_key == 0 || password == 0 || service == 0 || account == 0 { return Err(Error.Unavailable) }
+    let dict = dictionary()
+    if dict == 0 { return Err(Error.Unavailable) }
+    let app = string("org.gyr.Keychain")
+    let name = string(&k.text[0..k.len])
+    if app == 0 || name == 0 {
+        if app != 0 { CFRelease(app) }
+        if name != 0 { CFRelease(name) }
+        CFRelease(dict)
+        return Err(Error.Unavailable)
+    }
+    CFDictionarySetValue(dict, class_key, password)
+    CFDictionarySetValue(dict, service, app)
+    CFDictionarySetValue(dict, account, name)
+    CFRelease(app)
+    CFRelease(name)
+    Ok(dict)
+}
+
+fn status(code: i32) -> Result<(), Error> {
+    if code == 0 { return Ok(()) }
+    if code == -25300 { return Err(Error.NotFound) }
+    if code == -25293 || code == -25308 || code == -128 { return Err(Error.Denied) }
+    Err(Error.Unavailable)
+}
+
+fn put(k: &Key, secret: &[u8]) -> Result<(), Error> {
+    let attr = object("kSecValueData\0")
+    let no_free = object("kCFAllocatorNull\0")
+    if attr == 0 || no_free == 0 { return Err(Error.Unavailable) }
+    let q = query(k)?
+    let data = CFDataCreateWithBytesNoCopy(0, host.addr(secret), secret.len(), no_free)
+    if data == 0 {
+        CFRelease(q)
+        return Err(Error.Unavailable)
+    }
+    let update = dictionary()
+    if update == 0 {
+        CFRelease(data)
+        CFRelease(q)
+        return Err(Error.Unavailable)
+    }
+    CFDictionarySetValue(update, attr, data)
+    var code = SecItemUpdate(q, update)
+    if code == -25300 {
+        CFDictionarySetValue(q, attr, data)
+        code = SecItemAdd(q, 0)
+    }
+    CFRelease(update)
+    CFRelease(data)
+    CFRelease(q)
+    status(code)
+}
+
+fn get(k: &Key, out: &mut [u8]) -> Result<usize, Error> {
+    let attr = object("kSecReturnData\0")
+    let yes = object("kCFBooleanTrue\0")
+    if attr == 0 || yes == 0 { return Err(Error.Unavailable) }
+    let q = query(k)?
+    CFDictionarySetValue(q, attr, yes)
+    var data: usize = 0
+    let code = SecItemCopyMatching(q, &mut data)
+    CFRelease(q)
+    status(code)?
+    if data == 0 { return Err(Error.Unavailable) }
+    let result = copy_secret(CFDataGetBytePtr(data), CFDataGetLength(data), out)
+    CFRelease(data)
+    result
+}
+
+fn remove(k: &Key) -> Result<(), Error> {
+    let q = query(k)?
+    let code = SecItemDelete(q)
+    CFRelease(q)
+    status(code)
+}

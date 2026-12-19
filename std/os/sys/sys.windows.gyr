@@ -252,11 +252,21 @@ pub fn read(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno> {
     sys_read(fd, buf)
 }
 
-// buf filled from the system's random number generator (BCryptGenRandom
-// with the system's preferred one, which cannot fail): std.tls's keys.
-pub fn random(buf: &mut [u8]) {
-    let _ = sys_BCryptGenRandom(0, buf, 2)   // BCRYPT_USE_SYSTEM_PREFERRED_RNG
+// BCryptGenRandom takes a 32-bit byte count. Use the system-preferred RNG.
+pub fn try_random(buf: &mut [u8]) -> Result<(), Errno> {
+    var at: usize = 0
+    while at < buf.len() {
+        let end = if buf.len() - at > 0xFFFFFFFF { at + 0xFFFFFFFF } else { buf.len() }
+        if sys_BCryptGenRandom(0, &mut buf[at..end], 2) != 0 {
+            return Err(Errno { code: EIO })
+        }
+        at = end
+    }
+    Ok(())
 }
+
+// Callers without an error channel must never continue with unfilled bytes.
+pub fn random(buf: &mut [u8]) { try_random(buf).unwrap() }
 
 pub fn write(fd: &Fd, data: &[u8]) -> Result<usize, Errno> {
     let n = sys_send(fd, data, 0)

@@ -1,0 +1,211 @@
+fn charge(m: &mut VM, units: u64) -> Result<(), Error> {
+    if units > m.fuel { m.fuel = 0; return Err(Error.Fuel) }
+    m.fuel -= units
+    Ok(())
+}
+fn push_slot(m: &mut VM, v: Slot) -> Result<(), Error> {
+    if m.values.len() >= m.limits.stack { return Err(Error.Stack) }
+    m.values.push(v)
+    Ok(())
+}
+fn push(m: &mut VM, v: u64) -> Result<(), Error> { push_slot(m, Slot { bits: v, hi: 0 }) }
+fn pop_slot(m: &mut VM) -> Slot { m.values.pop().unwrap() }
+fn pop(m: &mut VM) -> u64 { pop_slot(m).bits }
+
+// Preserve the ordered tuple on top, discarding the intervening operands
+// (or a function's parameters and locals). Copy forward for overlap.
+fn trim(m: &mut VM, height: usize, keep: usize) {
+    let src = m.values.len() - keep
+    for i in 0..keep { m.values[height + i] = m.values[src + i] }
+    while m.values.len() > height + keep { let _ = pop_slot(m) }
+}
+fn label(m: &mut VM, dest: usize, params: usize, keep: usize) -> Result<(), Error> {
+    if m.labels.len() >= m.limits.stack { return Err(Error.Stack) }
+    m.labels.push(Label { base: m.values.len() - params, dest: dest, keep: keep })
+    Ok(())
+}
+fn host_call(m: &mut VM, base: usize, id: u32, sig: &Signature, handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<(), Error> {
+    var cb = Callback { id: id, args: [], results: [], memory: linear(m) }
+    for i, t in sig.params { cb.args.push(typed(m.values[base + i], t)) }
+    trim(m, base, 0)
+    let response = handler(&mut cb)?
+    if response.kind != VOID {
+        if cb.results.len() != 0 { return Err(Error.Signature) }
+        cb.results.push(response)
+    }
+    if cb.results.len() != sig.results.len() { return Err(Error.Signature) }
+    for i, t in sig.results {
+        if !value_fits(m, cb.results[i], t) { return Err(Error.Signature) }
+        push_slot(m, slot(cb.results[i]))?
+    }
+    Ok(())
+}
+fn enter(m: &mut VM, index: usize, pc: &mut usize, handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<(), Error> {
+    if m.frames.len() >= m.limits.calls { return Err(Error.Stack) }
+    let f = m.funcs[index]
+    let sig = m.signatures[f.sig]
+    let base = m.values.len() - sig.params.len()
+    if index < m.imports {
+        charge(m, 1)?
+        // Canonical ABI imports run outside the interpreter loop. This
+        // leaves room for cabi_realloc on the same guest stacks.
+        if m.suspend {
+            m.awaiting = index + 1
+            m.resume_pc = pc
+            return Ok(())
+        }
+        lock_memory(m)
+        let result = host_call(m, base, f.id, &sig, handler)
+        unlock_memory(m)
+        return result
+    }
+    charge(m, f.locals as u64)?
+    for _i in 0..f.locals { push(m, 0)? }
+    m.frames.push(Frame { base: base, label: m.labels.len(), pc: pc, results: sig.results.len() })
+    label(m, f.end, 0, sig.results.len())?
+    pc = f.pc
+    Ok(())
+}
+fn access(m: &mut VM, op: Op) -> Result<(), Error> {
+    let code = op.code
+    if code == 0xfc {
+        if op.target == 9 { m.segments[op.arg as usize].size = 0; return Ok(()) }
+        let n = pop(m) as usize
+        let src = pop(m) as usize
+        let dst = pop(m) as usize
+        let mem = linear_at(m, op.mem)
+        check_range(mem.len(), dst, n)?
+        charge(m, n as u64)?
+        if op.target == 8 {
+            let segment = m.segments[op.arg as usize]
+            check_range(segment.size, src, n)?
+            for j in 0..n { mem[dst + j] = m.data[segment.start + src + j] }
+        } else if op.target == 10 {
+            let source = linear_at(m, op.arg as usize)
+            check_range(source.len(), src, n)?
+            if dst > src {
+                for j in (0..n).rev() { mem[dst + j] = source[src + j] }
+            } else {
+                for j in 0..n { mem[dst + j] = source[src + j] }
+            }
+        } else {
+            for j in 0..n { mem[dst + j] = src as u8 }
+        }
+        return Ok(())
+    }
+    if code >= 0x3f {
+        let size = linear_size_at(m, op.mem) / PAGE_SIZE
+        if code == 0x40 {
+            let pages = pop(m) as usize
+            if !grow_memory(m, op.mem, pages)? { return push(m, 0xffffffff) }
+        }
+        return push(m, size as u64)
+    }
+    let mem = linear_at(m, op.mem)
+    let store = code >= 0x36
+    var value: u64 = if store { pop(m) } else { 0 }
+    let pos = (pop(m) + op.arg) as usize
+    let size: usize = 1 << mem_align(code)
+    check_range(mem.len(), pos, size)?
+    if store {
+        for j in 0..size { mem[pos + j] = (value >> (j * 8)) as u8 }
+    } else {
+        for j in 0..size { value = value | ((mem[pos + j] as u64) << (j * 8)) }
+        if code >= 0x2c && (code & 1) == 0 && value >> (size * 8 - 1) != 0 {
+            value = value | (0xffffffffffffffff << (size * 8))
+            if mem_type(code) == I32 { value = value & 0xffffffff }
+        }
+        push(m, value)?
+    }
+    Ok(())
+}
+fn invoke(m: &mut VM, index: usize, args: &[Value], handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<Results, Error> {
+    m.values.clear()
+    m.frames.clear()
+    m.labels.clear()
+    m.fuel = m.limits.fuel
+    let sig = m.signatures[m.funcs[index].sig]
+    if sig.params.len() != args.len() { return Err(Error.Signature) }
+    for i, arg in args {
+        if !value_fits(m, arg, sig.params[i]) { return Err(Error.Signature) }
+        push_slot(m, slot(arg))?
+    }
+    var pc: usize = 0
+    enter(m, index, &mut pc, handler)?
+    execute(m, pc, 0, handler)?
+    var out = Results { values: [] }
+    for i, t in sig.results { out.values.push(typed(m.values[i], t)) }
+    Ok(out)
+}
+
+fn execute(m: &mut VM, start: usize, depth: usize, handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<(), Error> {
+    var pc = start
+    while m.frames.len() > depth && m.awaiting == 0 {
+        if m.team != 0 { thread_check(m)? }
+        charge(m, 1)?
+        let frame = m.frames[m.frames.len() - 1]
+        let op = m.ops[pc]
+        let code = op.code
+        pc += 1
+        if code == 0 { return Err(Error.Unreachable) } else if code == 1 { continue } else if code <= 4 {
+            let skip = code == 4 && pop(m) == 0
+            let has_else = code == 4 && m.ops[op.target].code == 5
+            let end = if has_else { m.ops[op.target].target } else { op.target }
+            label(m, if code == 3 { pc } else { end }, op.arg as usize, if code == 3 { op.arg as usize } else { op.hi as usize })?
+            if skip { pc = op.target; if has_else { pc += 1 } }
+        } else if code == 5 { pc = op.target } else if code == 11 {
+            let _ = m.labels.pop()
+            if m.labels.len() == frame.label {
+                trim(m, frame.base, frame.results)
+                pc = frame.pc
+                let _ = m.frames.pop()
+            }
+        } else if code <= 15 || code == 0xe5 || code == 0xe6 {
+            if code == 0xe5 || code == 0xe6 {
+                let v = pop(m)
+                if v != 0 { push(m, v)? }
+                if (code == 0xe5) == (v != 0) { continue }
+            }
+            if code == 13 && pop(m) == 0 { continue }
+            var depth = op.target
+            if code == 14 { depth = m.branches[op.target + pop(m).min(op.arg) as usize] }
+            if code == 15 { depth = m.labels.len() - frame.label - 1 }
+            for _i in 0..depth { let _ = m.labels.pop() }
+            let target = m.labels[m.labels.len() - 1]
+            trim(m, target.base, target.keep)
+            pc = target.dest
+        } else if code <= 21 {
+            let f = call_target(m, op)?
+            if code == 18 || code == 19 || code == 21 {
+                let n = m.signatures[m.funcs[f].sig].params.len()
+                trim(m, frame.base, n)
+                while m.labels.len() > frame.label { let _ = m.labels.pop() }
+                let _ = m.frames.pop()
+                pc = frame.pc
+            }
+            enter(m, f, &mut pc, handler)?
+        } else if code == 26 { let _ = pop_slot(m) } else if code == 27 {
+            let test = pop(m)
+            let b = pop_slot(m)
+            let a = pop_slot(m)
+            push_slot(m, if test != 0 { a } else { b })?
+        } else if code == 32 { push_slot(m, m.values[frame.base + op.target])? } else if code == 33 { m.values[frame.base + op.target] = pop_slot(m) } else if code == 34 { m.values[frame.base + op.target] = m.values[m.values.len() - 1] } else if code == 35 { push_slot(m, slot(global_value(m, op.target)))? } else if code == 36 { let value = typed(pop_slot(m), m.globals[op.target].value.kind); put_global(m, op.target, value)? } else if code == 37 || code == 38 || (code == 0xfc && op.target >= 12) {
+            table_exec(m, op)?
+        } else if code <= 0x40 || code == 0xfc {
+            lock_memory(m)
+            let result = access(m, op)
+            unlock_memory(m)
+            result?
+        } else if code <= 0x44 { push(m, op.arg)? } else if code == 0xe0 || code == 0xe2 { push(m, op.arg)? } else if code == 0xe1 { let v = pop(m); push(m, if v == 0 { 1 } else { 0 })? } else if code == 0xe3 { let b = pop(m); let a = pop(m); push(m, if a == b { 1 } else { 0 })? } else if code == 0xe4 { if m.values[m.values.len() - 1].bits == 0 { return Err(Error.IndirectCall) } } else if code == 0xfd {
+            if vec_memory(op.target) { lock_memory(m) }
+            let result = simd_exec(m, op)
+            if vec_memory(op.target) { unlock_memory(m) }
+            result?
+        } else if code == 0xfe { atomic_exec(m, op)? } else {
+            let b: u64 = if binary(code) { pop(m) } else { 0 }
+            let a = pop(m)
+            push(m, calculate(code, a, b)?)?
+        }
+    }
+    Ok(())
+}

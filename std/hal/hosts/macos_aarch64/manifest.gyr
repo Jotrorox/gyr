@@ -82,7 +82,8 @@ pub const GPU: [GpuEngine; 2] = [
 // for cursor lock/icon, and GameController for gamepads; the executor
 // of a program with windows waits in the AppKit run loop (os.runloop),
 // with the kqueue as a CoreFoundation run loop source.
-pub const MODULE_LIBS: [ModuleLibs; 3] = [
+pub const MODULE_LIBS: [ModuleLibs; 4] = [
+    ModuleLibs { module: "os.keychain", libs: "Security CoreFoundation" },
     ModuleLibs { module: "os.roots", libs: "Security CoreFoundation" },
     ModuleLibs { module: "win", libs: "objc Foundation CoreFoundation QuartzCore AppKit CoreGraphics GameController" },
     ModuleLibs { module: "os.runloop", libs: "objc Foundation CoreFoundation AppKit" },

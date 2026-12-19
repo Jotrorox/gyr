@@ -1,0 +1,726 @@
+// The CLI host serves a finite set of pre-provisioned HTTP responses.
+// No guest URL is passed to the OS. Bodies use ordinary WASI streams.
+use wasm
+use str
+
+const HTTP_FIELDS: u8 = 40
+const HTTP_REQUEST: u8 = 41
+const HTTP_INCOMING: u8 = 42
+const HTTP_RESPONSE: u8 = 43
+const HTTP_OUTGOING: u8 = 44
+const HTTP_OPTIONS: u8 = 45
+const HTTP_FUTURE: u8 = 46
+const HTTP_INPUT: u8 = 47
+const HTTP_OUTPUT: u8 = 48
+const HTTP_TRAILERS: u8 = 49
+const HTTP_PARAM: u8 = 50
+const HTTP_SENT: u8 = 51
+const MAX_HTTP_FIELDS: usize = 4096
+const MAX_HTTP_MESSAGES: usize = 1024
+const ABSENT: Span = Span { start: NONE, end: NONE }
+
+pub struct HttpField { pub name: &[u8], pub value: &[u8] }
+pub struct HttpResponse {
+    pub method: &[u8], pub scheme: &[u8], pub authority: &[u8], pub path: &[u8],
+    pub status: u16, pub headers: &[HttpField], pub trailers: &[HttpField], pub body: &[u8],
+}
+struct HttpEntry { owner: usize, key: Span, value: Span }
+struct HttpMessage {
+    method: usize, custom: Span, scheme: usize, other: Span, authority: Span, path: Span,
+    headers: usize, trailers: usize, ino: usize, status: usize, available: bool, aborted: bool,
+    timeouts: [u64; 3], present: [bool; 3], error_code: Option<u8>, error_number: Option<u64>, error_text: Span,
+}
+const HTTP_EMPTY: HttpMessage = HttpMessage {
+    method: 0, custom: ABSENT, scheme: NONE, other: ABSENT, authority: ABSENT, path: ABSENT,
+    error_code: None, error_number: None, error_text: ABSENT,
+    headers: 0, trailers: 0, ino: NONE, status: 200, available: false, aborted: false, timeouts: [0; 3], present: [false; 3],
+}
+
+fn http_kind(s: &[u8]) -> u8 {
+    if str.eq(s, "fields") { return HTTP_FIELDS }
+    if str.eq(s, "outgoing-request") { return HTTP_REQUEST }
+    if str.eq(s, "incoming-request") { return HTTP_INCOMING }
+    if str.eq(s, "incoming-response") { return HTTP_RESPONSE }
+    if str.eq(s, "outgoing-response") { return HTTP_OUTGOING }
+    if str.eq(s, "request-options") { return HTTP_OPTIONS }
+    if str.eq(s, "future-incoming-response") { return HTTP_FUTURE }
+    if str.eq(s, "incoming-body") { return HTTP_INPUT }
+    if str.eq(s, "outgoing-body") { return HTTP_OUTPUT }
+    if str.eq(s, "future-trailers") { return HTTP_TRAILERS }
+    if str.eq(s, "response-outparam") { return HTTP_PARAM }
+    0
+}
+
+fn p2_http_signature(iface: &[u8], name: &[u8]) -> Option<P2Sig> {
+    if str.eq(iface, "http/outgoing-handler") && str.eq(name, "handle") { return p2_sig("iiii", wasm.VOID) }
+    if !str.eq(iface, "http/types") { return None }
+    if str.starts_with(name, "[resource-drop]") && http_kind(&name[15..name.len()]) != 0 { return p2_sig("i", wasm.VOID) }
+    if str.eq(name, "http-error-code") ||
+        str.eq(name, "[method]fields.entries") ||
+        str.eq(name, "[method]incoming-request.method") ||
+        str.eq(name, "[method]incoming-request.path-with-query") ||
+        str.eq(name, "[method]incoming-request.scheme") ||
+        str.eq(name, "[method]incoming-request.authority") ||
+        str.eq(name, "[method]incoming-request.consume") ||
+        str.eq(name, "[method]outgoing-request.body") ||
+        str.eq(name, "[method]outgoing-request.method") ||
+        str.eq(name, "[method]outgoing-request.path-with-query") ||
+        str.eq(name, "[method]outgoing-request.scheme") ||
+        str.eq(name, "[method]outgoing-request.authority") ||
+        str.eq(name, "[method]request-options.connect-timeout") ||
+        str.eq(name, "[method]request-options.first-byte-timeout") ||
+        str.eq(name, "[method]request-options.between-bytes-timeout") ||
+        str.eq(name, "[method]incoming-response.consume") ||
+        str.eq(name, "[method]incoming-body.stream") ||
+        str.eq(name, "[method]future-trailers.get") ||
+        str.eq(name, "[method]outgoing-response.body") ||
+        str.eq(name, "[method]outgoing-body.write") ||
+        str.eq(name, "[method]future-incoming-response.get") { return p2_sig("ii", wasm.VOID) }
+    if str.eq(name, "[constructor]fields") ||
+        str.eq(name, "[constructor]request-options") { return p2_sig("", wasm.I32) }
+    if str.eq(name, "[static]fields.from-list") { return p2_sig("iii", wasm.VOID) }
+    if str.eq(name, "[method]fields.get") ||
+        str.eq(name, "[method]fields.delete") ||
+        str.eq(name, "[static]outgoing-body.finish") { return p2_sig("iiii", wasm.VOID) }
+    if str.eq(name, "[method]fields.has") { return p2_sig("iii", wasm.I32) }
+    if str.eq(name, "[method]fields.set") ||
+        str.eq(name, "[method]fields.append") { return p2_sig("iiiiii", wasm.VOID) }
+    if str.eq(name, "[method]fields.clone") ||
+        str.eq(name, "[method]incoming-request.headers") ||
+        str.eq(name, "[constructor]outgoing-request") ||
+        str.eq(name, "[method]outgoing-request.headers") ||
+        str.eq(name, "[method]incoming-response.status") ||
+        str.eq(name, "[method]incoming-response.headers") ||
+        str.eq(name, "[static]incoming-body.finish") ||
+        str.eq(name, "[method]future-trailers.subscribe") ||
+        str.eq(name, "[constructor]outgoing-response") ||
+        str.eq(name, "[method]outgoing-response.status-code") ||
+        str.eq(name, "[method]outgoing-response.headers") ||
+        str.eq(name, "[method]future-incoming-response.subscribe") { return p2_sig("i", wasm.I32) }
+    if str.eq(name, "[method]outgoing-request.set-method") ||
+        str.eq(name, "[method]outgoing-request.set-path-with-query") ||
+        str.eq(name, "[method]outgoing-request.set-authority") { return p2_sig("iiii", wasm.I32) }
+    if str.eq(name, "[method]outgoing-request.set-scheme") { return p2_sig("iiiii", wasm.I32) }
+    if str.eq(name, "[method]request-options.set-connect-timeout") ||
+        str.eq(name, "[method]request-options.set-first-byte-timeout") ||
+        str.eq(name, "[method]request-options.set-between-bytes-timeout") { return p2_sig("iil", wasm.I32) }
+    if str.eq(name, "[static]response-outparam.set") { return p2_sig("iiiiliiii", wasm.VOID) }
+    if str.eq(name, "[method]outgoing-response.set-status-code") { return p2_sig("ii", wasm.I32) }
+    None
+}
+
+fn http_token(s: &[u8]) -> bool {
+    if s.len() == 0 { return false }
+    for b in s {
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { continue }
+        if str.find("!#$%&'*+-.^_`|~", b).is_none() { return false }
+    }
+    true
+}
+fn http_value(s: &[u8]) -> bool {
+    for b in s { if (b < 32 && b != 9) || b == 127 { return false } }
+    true
+}
+fn http_scheme(s: &[u8]) -> bool {
+    for i, b in s {
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { continue }
+        if i == 0 || !((b >= 48 && b <= 57) || b == 43 || b == 45 || b == 46) { return false }
+    }
+    s.len() != 0
+}
+fn http_uri(s: &[u8], authority: bool) -> bool {
+    if authority && s.len() == 0 { return false }
+    if !authority && s.len() != 0 && s[0] != 47 && !str.eq(s, "*") { return false }
+    var bracket = false
+    var port = false
+    var digits: usize = 0
+    var number: usize = 0
+    for i, b in s {
+        if b <= 32 || b >= 127 || str.find("\"#<>\\^`{|}", b).is_some() { return false }
+        if b == 37 && (i + 2 >= s.len() || str.find("0123456789abcdefABCDEF", s[i + 1]).is_none() || str.find("0123456789abcdefABCDEF", s[i + 2]).is_none()) { return false }
+        if !authority { continue }
+        if b == 47 || b == 63 || b == 64 { return false }
+        if port {
+            if b < 48 || b > 57 { return false }
+            number = number * 10 + (b - 48) as usize
+            if number > 65535 { return false }
+            digits += 1
+        } else if b == 91 { if i != 0 { return false }; bracket = true } else if b == 93 { if !bracket || i < 2 || (i + 1 < s.len() && s[i + 1] != 58) { return false }; bracket = false } else if b == 58 && !bracket { if i == 0 { return false }; port = true }
+    }
+    !bracket && (!port || digits != 0)
+}
+fn http_store(c: &mut Context, s: &[u8]) -> Result<Span, wasm.Error> {
+    let pos = c.data.len()
+    if s.len() > MAX_STORAGE - pos { return Err(wasm.Error.Limit) }
+    c.data.extend(s)
+    Ok(Span { start: pos, end: c.data.len() })
+}
+fn http_group(c: &mut Context) -> usize { c.http_groups += 1; c.http_groups }
+fn http_append(c: &mut Context, group: usize, key: &[u8], value: &[u8]) -> Result<(), wasm.Error> {
+    if c.http_fields.len() >= MAX_HTTP_FIELDS { return Err(wasm.Error.Limit) }
+    let name = http_store(c, key)?
+    let data = http_store(c, value)?
+    c.http_fields.push(HttpEntry { owner: group, key: name, value: data })
+    Ok(())
+}
+fn http_headers(c: &mut Context, entries: &[HttpField]) -> Result<usize, wasm.Error> {
+    let group = http_group(c)
+    for e in entries {
+        if !http_token(e.name) || !http_value(e.value) { return Err(wasm.Error.Signature) }
+        http_append(c, group, e.name, e.value)?
+    }
+    Ok(group)
+}
+fn http_node(c: &mut Context, body: &[u8]) -> Result<usize, wasm.Error> {
+    ensure(c)
+    if c.nodes.len() >= MAX_NODES { return Err(wasm.Error.Limit) }
+    let ino = c.nodes.len()
+    let data = http_store(c, body)?
+    var n = node(FILE, c.now)
+    n.base = data.start
+    n.capacity = body.len()
+    n.len = body.len()
+    c.nodes.push(n)
+    Ok(ino)
+}
+
+// A matching outgoing request consumes exactly one response. Repeated
+// registrations for the same target are served in registration order.
+pub fn http_response(c: &mut Context, r: &HttpResponse) -> Result<(), wasm.Error> {
+    if c.http_messages.len() >= MAX_HTTP_MESSAGES { return Err(wasm.Error.Limit) }
+    if !http_token(r.method) || !http_scheme(r.scheme) || !http_uri(r.authority, true) ||
+        !http_uri(r.path, false) || r.status < 100 || r.status > 599 { return Err(wasm.Error.Signature) }
+    var msg = HTTP_EMPTY
+    msg.custom = http_store(c, r.method)?
+    msg.other = http_store(c, r.scheme)?
+    msg.authority = http_store(c, r.authority)?
+    msg.path = http_store(c, if r.path.len() == 0 { "/" } else { r.path })?
+    msg.headers = http_headers(c, r.headers)?
+    if r.trailers.len() != 0 { msg.trailers = http_headers(c, r.trailers)? }
+    msg.ino = http_node(c, r.body)?
+    msg.status = r.status as usize
+    msg.available = true
+    c.http_messages.push(msg)
+    Ok(())
+}
+
+fn http_view(m: &mapped [u8], ptr: usize, n: usize) -> Result<&mapped [u8], wasm.Error> {
+    p2_check(m, ptr, n)?
+    Ok(&m[ptr..ptr + n])
+}
+fn http_pair(m: &mapped [u8], ptr: usize) -> Result<&mapped [u8], wasm.Error> {
+    p2_check(m, ptr, 8)?
+    http_view(m, get(m, ptr, 4), get(m, ptr + 4, 4))
+}
+fn http_error(m: &mut [u8], out: usize, tag: u8) -> Result<wasm.Value, wasm.Error> {
+    p2_check(m, out, 2)?
+    m[out] = 1
+    m[out + 1] = tag
+    Ok(wasm.UNIT)
+}
+fn http_result(m: &mut [u8], out: usize, value: wasm.Value) -> Result<wasm.Value, wasm.Error> {
+    p2_check(m, out, 8)?
+    m[out] = if value.kind == wasm.VOID { 1 } else { 0 }
+    put(m, out + 4, 4, value.bits as usize)
+    Ok(wasm.UNIT)
+}
+fn http_bytes(p: &Preview, vm: &mut wasm.VM, out: usize, s: &[u8]) -> Result<(), wasm.Error> {
+    let pos = p2_alloc(p, vm, 1, s.len())?
+    let m = p2_mem(p, vm)
+    p2_check(m, out, 8)?
+    copy(m, pos, s)
+    put(m, out, 4, pos)
+    put(m, out + 4, 4, s.len())
+    Ok(())
+}
+
+fn http_list(c: &mut Context, p: &Preview, vm: &mut wasm.VM, group: usize, all: bool, key: &[u8], out: usize) -> Result<wasm.Value, wasm.Error> {
+    // Resolve the selection before invoking the guest allocator, which can
+    // relocate guest memory and invalidate a borrowed input key.
+    var indices: [usize; >..] = []
+    var size: usize = 0
+    for i, e in c.http_fields {
+        if e.owner == group && (all || str.eq_ignore_case(part(&c.data, e.key), key)) {
+            indices.push(i)
+            size += e.value.end - e.value.start
+            if all { size += e.key.end - e.key.start }
+        }
+    }
+    let stride: usize = if all { 16 } else { 8 }
+    p2_spend(c, size + indices.len() * stride)?
+    let list = p2_alloc(p, vm, 4, indices.len() * stride)?
+    for i, j in indices {
+        let e = c.http_fields[j]
+        let pos = list + i * stride
+        if all { lower_text(p, vm, pos, part(&c.data, e.key))? }
+        http_bytes(p, vm, pos + stride - 8, part(&c.data, e.value))?
+    }
+    let m = p2_mem(p, vm)
+    p2_check(m, out, 8)?
+    put(m, out, 4, list)
+    put(m, out + 4, 4, indices.len())
+    Ok(wasm.UNIT)
+}
+fn http_fields(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, name: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    let mem = p2_mem(p, vm)
+    p2_spend(c, c.http_fields.len())?
+    if str.eq(name, "[constructor]fields") { return p2_resource(p, HTTP_FIELDS, http_group(c), 0) }
+    if str.eq(name, "[static]fields.from-list") {
+        if a[1] > MAX_HTTP_FIELDS { return Err(wasm.Error.Limit) }
+        p2_check(mem, a[0], a[1] * 16)?
+        p2_check(mem, a[2], 8)?
+        let group = http_group(c)
+        for i in 0..a[1] {
+            let entry = a[0] + 16 * i
+            var header: [u8; >..] = []
+            lift_text(c, p, mem, get(mem, entry, 4), get(mem, entry + 4, 4), &mut header)?
+            let k = &header[0..header.len()]
+            let v = http_pair(mem, a[0] + 16 * i + 8)?
+            p2_spend(c, v.len())?
+            if !http_token(k) || !http_value(v) { return http_error(mem, a[2], 0) }
+            http_append(c, group, k, v)?
+        }
+        return http_result(mem, a[2], p2_resource(p, HTTP_FIELDS, group, 0)?)
+    }
+    let h = p.handles[p2_handle(p, a[0], HTTP_FIELDS)?]
+    if str.ends_with(name, ".clone") {
+        let group = http_group(c)
+        let n = c.http_fields.len()
+        for i in 0..n {
+            var e = c.http_fields[i]
+            if e.owner != h.fd { continue }
+            if c.http_fields.len() == MAX_HTTP_FIELDS { return Err(wasm.Error.Limit) }
+            e.owner = group
+            c.http_fields.push(e)
+        }
+        return p2_resource(p, HTTP_FIELDS, group, 0)
+    }
+    if str.ends_with(name, ".entries") { return http_list(c, p, vm, h.fd, true, "", a[1]) }
+    var header: [u8; >..] = []
+    lift_text(c, p, mem, a[1], a[2], &mut header)?
+    let key = &header[0..header.len()]
+    if str.ends_with(name, ".has") {
+        for e in c.http_fields { if e.owner == h.fd && str.eq_ignore_case(part(&c.data, e.key), key) { return Ok(wasm.i32_value(1)) } }
+        return Ok(wasm.i32_value(0))
+    }
+    if str.ends_with(name, ".get") { return http_list(c, p, vm, h.fd, false, key, a[3]) }
+    let del = str.ends_with(name, ".delete")
+    let append = str.ends_with(name, ".append")
+    let out = if del { a[3] } else { a[5] }
+    p2_check(mem, out, 2)?
+    if h.pos != 0 { return http_error(mem, out, 2) }
+    if !http_token(key) { return http_error(mem, out, 0) }
+    if append {
+        let v = http_view(mem, a[3], a[4])?
+        p2_spend(c, v.len())?
+        if !http_value(v) { return http_error(mem, out, 0) }
+        http_append(c, h.fd, key, v)?
+    } else {
+        // Validate every replacement first. An invalid entry leaves the
+        // previous field values intact.
+        let n: usize = if del { 0 } else { a[4] }
+        if n > MAX_HTTP_FIELDS - c.http_fields.len() { return Err(wasm.Error.Limit) }
+        if !del { p2_check(mem, a[3], 8 * n)? }
+        for i in 0..n {
+            let v = http_pair(mem, a[3] + 8 * i)?
+            p2_spend(c, v.len() + key.len())?
+            if !http_value(v) { return http_error(mem, out, 0) }
+        }
+        for i in 0..c.http_fields.len() {
+            let e = c.http_fields[i]
+            if e.owner == h.fd && str.eq_ignore_case(part(&c.data, e.key), key) { c.http_fields[i].owner = 0 }
+        }
+        for i in 0..n { http_append(c, h.fd, key, http_pair(mem, a[3] + 8 * i)?)? }
+    }
+    mem[out] = 0
+    Ok(wasm.UNIT)
+}
+
+fn http_release(p: &mut Preview, slot: usize) -> Result<(), wasm.Error> {
+    let h = p.handles[slot]
+    if h.extra != 0 && p.handles[h.extra - 1].kind != 0 { return Err(wasm.Error.Host) }
+    if h.kind != HTTP_FIELDS {
+        for child in p.handles {
+            if (child.kind == P2_POLL && child.fd == slot + 1) || (child.kind == HTTP_FIELDS && child.pos == (slot + 1) as u64) { return Err(wasm.Error.Host) }
+        }
+    }
+    p.handles[slot].kind = 0
+    Ok(())
+}
+fn http_new(c: &mut Context, p: &mut Preview, kind: u8, fields: usize) -> Result<wasm.Value, wasm.Error> {
+    if c.http_messages.len() >= MAX_HTTP_MESSAGES { return Err(wasm.Error.Limit) }
+    var msg = HTTP_EMPTY
+    if kind != HTTP_OPTIONS {
+        let slot = p2_handle(p, fields, HTTP_FIELDS)?
+        msg.headers = p.handles[slot].fd
+        http_release(p, slot)?
+    }
+    let id = c.http_messages.len()
+    c.http_messages.push(msg)
+    p2_resource(p, kind, id, 0)
+}
+fn http_option(c: &mut Context, p: &Preview, vm: &mut wasm.VM, id: usize, op: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    let idx: usize = if str.ends_with(op, "connect-timeout") { 0 } else if str.ends_with(op, "first-byte-timeout") { 1 } else { 2 }
+    if str.starts_with(op, "set-") {
+        if a[1] > 1 { return Err(wasm.Error.Host) }
+        c.http_messages[id].present[idx] = a[1] == 1
+        c.http_messages[id].timeouts[idx] = a[2] as u64
+        return Ok(wasm.i32_value(0))
+    }
+    let m = p2_mem(p, vm)
+    p2_check(m, a[1], 16)?
+    m[a[1]] = if c.http_messages[id].present[idx] { 1 } else { 0 }
+    put(m, a[1] + 8, 8, c.http_messages[id].timeouts[idx] as usize)
+    Ok(wasm.UNIT)
+}
+
+fn http_success(ok: bool) -> Result<wasm.Value, wasm.Error> { Ok(wasm.i32_value(if ok { 0 } else { 1 })) }
+fn http_set(c: &mut Context, p: &Preview, m: &mapped [u8], id: usize, op: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    if str.eq(op, "set-status-code") {
+        if a[1] < 100 || a[1] > 599 { return http_success(false) }
+        c.http_messages[id].status = a[1]
+        return http_success(true)
+    }
+    if str.eq(op, "set-method") {
+        if a[1] > 9 { return Err(wasm.Error.Host) }
+        var custom = ABSENT
+        if a[1] == 9 {
+            var text_bytes: [u8; >..] = []
+            lift_text(c, p, m, a[2], a[3], &mut text_bytes)?
+            let s = &text_bytes[0..text_bytes.len()]
+            if !http_token(s) { return http_success(false) }
+            custom = http_store(c, s)?
+        }
+        c.http_messages[id].method = a[1]
+        c.http_messages[id].custom = custom
+        return http_success(true)
+    }
+    if a[1] > 1 { return Err(wasm.Error.Host) }
+    if str.eq(op, "set-scheme") {
+        if a[1] == 1 && a[2] > 2 { return Err(wasm.Error.Host) }
+        var other = ABSENT
+        if a[1] == 1 && a[2] == 2 {
+            var text_bytes: [u8; >..] = []
+            lift_text(c, p, m, a[3], a[4], &mut text_bytes)?
+            let s = &text_bytes[0..text_bytes.len()]
+            if !http_scheme(s) { return http_success(false) }
+            other = http_store(c, s)?
+        }
+        c.http_messages[id].scheme = if a[1] == 0 { NONE } else { a[2] }
+        c.http_messages[id].other = other
+        return http_success(true)
+    }
+    let authority = str.eq(op, "set-authority")
+    var span = ABSENT
+    if a[1] == 1 {
+        var text_bytes: [u8; >..] = []
+        lift_text(c, p, m, a[2], a[3], &mut text_bytes)?
+        let s = &text_bytes[0..text_bytes.len()]
+        if !http_uri(s, authority) { return http_success(false) }
+        span = http_store(c, s)?
+    }
+    if authority { c.http_messages[id].authority = span } else { c.http_messages[id].path = span }
+    http_success(true)
+}
+fn http_get(c: &mut Context, p: &Preview, vm: &mut wasm.VM, id: usize, op: &[u8], out: usize) -> Result<wasm.Value, wasm.Error> {
+    let msg = c.http_messages[id]
+    let m = p2_mem(p, vm)
+    var payload = ABSENT
+    var dest = out + 4
+    if str.eq(op, "method") {
+        p2_check(m, out, 12)?
+        m[out] = msg.method as u8
+        payload = msg.custom
+    } else if str.eq(op, "scheme") {
+        p2_check(m, out, 16)?
+        m[out] = if msg.scheme == NONE { 0 } else { 1 }
+        m[out + 4] = msg.scheme as u8
+        payload = msg.other
+        dest = out + 8
+    } else {
+        p2_check(m, out, 12)?
+        payload = if str.eq(op, "authority") { msg.authority } else { msg.path }
+        m[out] = if payload.start == NONE { 0 } else { 1 }
+    }
+    if payload.start != NONE {
+        p2_spend(c, payload.end - payload.start)?
+        lower_text(p, vm, dest, part(&c.data, payload))?
+    }
+    Ok(wasm.UNIT)
+}
+fn http_method(s: &[u8], msg: &HttpMessage) -> &[u8] {
+    match msg.method {
+        0 => "GET", 1 => "HEAD", 2 => "POST", 3 => "PUT", 4 => "DELETE", 5 => "CONNECT", 6 => "OPTIONS", 7 => "TRACE", 8 => "PATCH",
+        _ => part(s, msg.custom),
+    }
+}
+fn http_destination(c: &mut Context, msg: &HttpMessage) -> Result<usize, wasm.Error> {
+    if msg.authority.start == NONE { return Ok(NONE) }
+    p2_spend(c, c.http_messages.len())?
+    let method = http_method(&c.data, msg)
+    let scheme: &[u8] = if msg.scheme == 0 { "http" } else if msg.scheme == 2 { part(&c.data, msg.other) } else { "https" }
+    let authority = part(&c.data, msg.authority)
+    let path: &[u8] = if msg.path.start == NONE || msg.path.start == msg.path.end { "/" } else { part(&c.data, msg.path) }
+    for i, r in c.http_messages {
+        if !r.available { continue }
+        if str.eq(method, part(&c.data, r.custom)) && str.eq_ignore_case(scheme, part(&c.data, r.other)) &&
+            str.eq_ignore_case(authority, part(&c.data, r.authority)) && str.eq(path, part(&c.data, r.path)) { return Ok(i) }
+    }
+    Ok(NONE)
+}
+fn http_handle(c: &mut Context, p: &mut Preview, m: &mut [u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    p2_check(m, a[3], 40)?
+    if a[1] > 1 { return Err(wasm.Error.Host) }
+    if a[1] == 1 { http_release(p, p2_handle(p, a[2], HTTP_OPTIONS)?)? }
+    let slot = p2_handle(p, a[0], HTTP_REQUEST)?
+    let req = p.handles[slot].fd
+    let msg = c.http_messages[req]
+    http_release(p, slot)?
+    let id = http_destination(c, &msg)?
+    zero(m, a[3], 40)
+    if id == NONE || msg.aborted {
+        m[a[3]] = 1
+        // HTTP-request-URI-invalid, HTTP-protocol-error or HTTP-request-denied.
+        m[a[3] + 8] = if msg.authority.start == NONE { 19 } else if msg.aborted { 35 } else { 15 }
+    } else {
+        c.http_messages[id].available = false
+        let v = p2_resource(p, HTTP_FUTURE, id, req as u64)?
+        put(m, a[3] + 8, 4, v.bits as usize)
+    }
+    Ok(wasm.UNIT)
+}
+fn http_future(c: &Context, p: &mut Preview, m: &mut [u8], slot: usize, op: &[u8], out: usize) -> Result<wasm.Value, wasm.Error> {
+    if str.eq(op, "subscribe") { return p2_resource(p, P2_POLL, slot + 1, 0) }
+    let h = p.handles[slot]
+    p2_check(m, out, 56)?
+    zero(m, out, 56)
+    // option<result<result<T, error-code>>> has 8-byte aligned payloads.
+    m[out] = 1
+    if h.flags != 0 { m[out + 8] = 1; return Ok(wasm.UNIT) }
+    p.handles[slot].flags = 1
+    if h.kind == HTTP_FUTURE {
+        if c.http_messages[h.pos as usize].aborted { m[out + 16] = 1; m[out + 24] = 35; return Ok(wasm.UNIT) }
+        let response = p2_resource(p, HTTP_RESPONSE, h.fd, 0)?
+        put(m, out + 24, 4, response.bits as usize)
+    } else {
+        let fields = c.http_messages[h.fd].trailers
+        if fields != 0 {
+            let t = p2_resource(p, HTTP_FIELDS, fields, (slot + 1) as u64)?
+            m[out + 24] = 1
+            put(m, out + 28, 4, t.bits as usize)
+        }
+    }
+    Ok(wasm.UNIT)
+}
+fn http_length(c: &Context, id: usize) -> bool {
+    let msg = c.http_messages[id]
+    if msg.headers == 0 { return true }
+    let n: usize = if msg.ino == NONE { 0 } else { c.nodes[msg.ino].len }
+    for e in c.http_fields {
+        if e.owner != msg.headers || !str.eq_ignore_case(part(&c.data, e.key), "content-length") { continue }
+        let value = part(&c.data, e.value)
+        if value.len() == 0 { return false }
+        var size: usize = 0
+        for b in value {
+            if b < 48 || b > 57 { return false }
+            size = size * 10 + (b - 48) as usize
+            if size > n { return false }
+        }
+        if size != n { return false }
+    }
+    true
+}
+fn http_body(c: &mut Context, p: &mut Preview, m: &mut [u8], slot: usize, op: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    let h = p.handles[slot]
+    if str.eq(op, "finish") {
+        http_release(p, slot)?
+        if h.kind == HTTP_INPUT { return p2_resource(p, HTTP_TRAILERS, h.fd, 0) }
+        if a[1] > 1 { return Err(wasm.Error.Host) }
+        if a[1] == 1 {
+            let trailer = p2_handle(p, a[2], HTTP_FIELDS)?
+            c.http_messages[h.fd].trailers = p.handles[trailer].fd
+            http_release(p, trailer)?
+        }
+        p2_check(m, a[3], 40)?
+        zero(m, a[3], 40)
+        if !http_length(c, h.fd) {
+            c.http_messages[h.fd].aborted = true
+            m[a[3]] = 1
+            m[a[3] + 8] = if h.pos == HTTP_OUTGOING as u64 { 28 } else { 17 }
+        }
+        return Ok(wasm.UNIT)
+    }
+    if h.flags != 0 { return http_result(m, a[1], wasm.UNIT) }
+    p.handles[slot].flags = 1
+    if h.kind != HTTP_INPUT && h.kind != HTTP_OUTPUT {
+        let kind = if str.eq(op, "consume") { HTTP_INPUT } else { HTTP_OUTPUT }
+        return http_result(m, a[1], p2_resource(p, kind, h.fd, h.kind as u64)?)
+    }
+    let input = h.kind == HTTP_INPUT
+    let fd = match free_fd(c) { Ok(v) => v, Err(_) => return Err(wasm.Error.Limit) }
+    if c.http_messages[h.fd].ino == NONE {
+        let ino = http_node(c, "")?
+        c.http_messages[h.fd].ino = ino
+    }
+    c.fds[fd] = handle(c.http_messages[h.fd].ino, if input { RIGHT_FD_READ } else { RIGHT_FD_WRITE })
+    let stream = p2_resource(p, if input { P2_INPUT } else { P2_OUTPUT }, fd, 0)?
+    p.handles[(stream.bits as usize) - 1].flags = 1
+    p.handles[slot].extra = stream.bits as usize
+    http_result(m, a[1], stream)
+}
+
+fn p2_http(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, iface: &[u8], name: &[u8], a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    let mem = p2_mem(p, vm)
+    if str.eq(iface, "http/outgoing-handler") { return http_handle(c, p, mem, a) }
+    if str.starts_with(name, "[resource-drop]") {
+        let kind = http_kind(&name[15..name.len()])
+        let slot = p2_handle(p, a[0], kind)?
+        http_release(p, slot)?
+        if kind == HTTP_OUTPUT { c.http_messages[p.handles[slot].fd].aborted = true }
+        return Ok(wasm.UNIT)
+    }
+    if str.eq(name, "http-error-code") {
+        _ = p2_handle(p, a[0], P2_ERROR)?
+        p2_check(mem, a[1], 40)?
+        mem[a[1]] = 0
+        return Ok(wasm.UNIT)
+    }
+    if str.eq(name, "[constructor]fields") || str.starts_with(name, "[static]fields.") || str.starts_with(name, "[method]fields.") { return http_fields(c, p, vm, name, a) }
+    if str.starts_with(name, "[constructor]") { return http_new(c, p, http_kind(&name[13..name.len()]), a[0]) }
+    let dot = match str.find(name, 46) { Some(v) => v, None => return Err(wasm.Error.MissingImport) }
+    let kind = http_kind(&name[8..dot])
+    let op = &name[dot + 1..name.len()]
+    let slot = p2_handle(p, a[0], kind)?
+    let id = p.handles[slot].fd
+    if kind == HTTP_PARAM { return http_send(c, p, mem, slot, a) }
+    if kind == HTTP_OPTIONS { return http_option(c, p, vm, id, op, a) }
+    if kind == HTTP_FUTURE || kind == HTTP_TRAILERS { return http_future(c, p, mem, slot, op, a[1]) }
+    if kind == HTTP_INPUT || kind == HTTP_OUTPUT || str.eq(op, "body") || str.eq(op, "consume") { return http_body(c, p, mem, slot, op, a) }
+    if str.eq(op, "headers") { return p2_resource(p, HTTP_FIELDS, c.http_messages[id].headers, a[0] as u64) }
+    if str.eq(op, "status") || str.eq(op, "status-code") { return Ok(wasm.i32_value(c.http_messages[id].status as i32)) }
+    if str.starts_with(op, "set-") { return http_set(c, p, mem, id, op, a) }
+    http_get(c, p, vm, id, op, a[1])
+}
+
+// An incoming handler owns the request and a single-use response outparam.
+// The returned result refers to data owned by the originating Context.
+pub struct HttpRequest {
+    pub method: &[u8], pub scheme: &[u8], pub authority: &[u8], pub path: &[u8],
+    pub headers: &[HttpField], pub trailers: &[HttpField], pub body: &[u8],
+}
+pub struct HttpResult { pub status: u16, pub error_code: Option<u8>, pub error_number: Option<u64>, id: usize }
+pub fn http_response_body(c: &Context, result: &HttpResult) -> &[u8] {
+    if result.id >= c.http_messages.len() { return &c.data[0..0] }
+    bytes(c, c.http_messages[result.id].ino)
+}
+pub fn http_response_field(c: &Context, result: &HttpResult, trailers: bool, index: usize) -> Option<HttpField> {
+    if result.id >= c.http_messages.len() { return None }
+    let msg = c.http_messages[result.id]
+    let group = if trailers { msg.trailers } else { msg.headers }
+    if group == 0 { return None }
+    var i: usize = 0
+    for e in c.http_fields {
+        if e.owner != group { continue }
+        if i == index { return Some(HttpField { name: part(&c.data, e.key), value: part(&c.data, e.value) }) }
+        i += 1
+    }
+    None
+}
+pub fn http_response_error(c: &Context, result: &HttpResult) -> Option<&[u8]> {
+    if result.id >= c.http_messages.len() { return None }
+    let s = c.http_messages[result.id].error_text
+    if s.start == NONE || s.end > c.data.len() { return None }
+    Some(part(&c.data, s))
+}
+
+fn p2_http_incoming(c: &mut Context, p: &mut Preview, request: &HttpRequest) -> Result<[wasm.Value; 2], wasm.Error> {
+    if c.http_messages.len() >= MAX_HTTP_MESSAGES { return Err(wasm.Error.Limit) }
+    if !http_token(request.method) || !http_uri(request.path, false) { return Err(wasm.Error.Signature) }
+    var msg = HTTP_EMPTY
+    msg.method = 9
+    for i in 0..9 {
+        let probe = HttpMessage { method: i, ..HTTP_EMPTY }
+        if str.eq(request.method, http_method(&c.data, &probe)) { msg.method = i; break }
+    }
+    if msg.method == 9 { msg.custom = http_store(c, request.method)? }
+    if request.scheme.len() != 0 {
+        if !http_scheme(request.scheme) { return Err(wasm.Error.Signature) }
+        if str.eq_ignore_case(request.scheme, "http") { msg.scheme = 0 } else if str.eq_ignore_case(request.scheme, "https") { msg.scheme = 1 } else { msg.scheme = 2; msg.other = http_store(c, request.scheme)? }
+    }
+    if request.authority.len() != 0 {
+        if !http_uri(request.authority, true) { return Err(wasm.Error.Signature) }
+        msg.authority = http_store(c, request.authority)?
+    }
+    if request.path.len() != 0 { msg.path = http_store(c, request.path)? }
+    msg.headers = http_headers(c, request.headers)?
+    if request.trailers.len() != 0 { msg.trailers = http_headers(c, request.trailers)? }
+    msg.ino = http_node(c, request.body)?
+    let id = c.http_messages.len()
+    c.http_messages.push(msg)
+    let input = p2_resource(p, HTTP_INCOMING, id, 0)?
+    let out = p2_resource(p, HTTP_PARAM, NONE, 0)?
+    Ok([input, out])
+}
+
+// Decode the flattened error-code variants. The numeric payload is a
+// size, TLS alert identifier or DNS code. Strings must be copied before
+// returning control to a guest that may grow or overwrite its memory.
+fn http_lift_error(c: &mut Context, p: &Preview, m: &mapped [u8], a: &[usize; 16]) -> Result<usize, wasm.Error> {
+    if c.http_messages.len() >= MAX_HTTP_MESSAGES { return Err(wasm.Error.Limit) }
+    let tag = a[2]
+    if tag > 38 { return Err(wasm.Error.Host) }
+    var msg = HTTP_EMPTY
+    msg.status = 0
+    msg.error_code = Some(tag as u8)
+    var text: usize = 0
+    var number: usize = 0
+    if tag == 1 || tag == 24 || tag == 27 || tag == 30 { text = 3; number = 6 } else if tag == 14 { text = 5; number = 3 } else if tag == 22 {
+        if a[3] > 1 { return Err(wasm.Error.Host) }
+        if a[3] == 1 { text = 4; number = 7 }
+    } else if tag == 17 || tag == 21 || tag == 23 || tag == 26 || tag == 28 || tag == 29 { number = 3 } else if tag == 31 || tag == 32 || tag == 38 { text = 3 }
+    if number != 0 {
+        if a[number] > 1 { return Err(wasm.Error.Host) }
+        if a[number] == 1 {
+            let value = a[number + 1]
+            if (tag == 1 && value > 65535) || (tag == 14 && value > 255) || (tag != 17 && tag != 28 && value > 0xffffffff) { return Err(wasm.Error.Host) }
+            msg.error_number = Some(value as u64)
+        }
+    }
+    if text != 0 {
+        if a[text] > 1 { return Err(wasm.Error.Host) }
+        if a[text] == 1 {
+            var text_bytes: [u8; >..] = []
+            lift_text(c, p, m, a[text + 1], a[text + 2], &mut text_bytes)?
+            let s = &text_bytes[0..text_bytes.len()]
+            msg.error_text = http_store(c, s)?
+        }
+    }
+    let id = c.http_messages.len()
+    c.http_messages.push(msg)
+    Ok(id)
+}
+fn http_send(c: &mut Context, p: &mut Preview, m: &mapped [u8], slot: usize, a: &[usize; 16]) -> Result<wasm.Value, wasm.Error> {
+    if a[1] > 1 { return Err(wasm.Error.Host) }
+    var id: usize = 0
+    if a[1] == 0 {
+        let response = p2_handle(p, a[2], HTTP_OUTGOING)?
+        id = p.handles[response].fd
+        http_release(p, response)?
+    } else { id = http_lift_error(c, p, m, a)? }
+    p.handles[slot].kind = HTTP_SENT
+    p.handles[slot].fd = id
+    Ok(wasm.UNIT)
+}
+
+fn p2_http_result(c: &Context, p: &Preview) -> Result<HttpResult, wasm.Error> {
+    for h in p.handles {
+        if h.kind != HTTP_SENT { continue }
+        let msg = c.http_messages[h.fd]
+        if msg.aborted || !http_length(c, h.fd) { return Err(wasm.Error.Host) }
+        for child in p.handles {
+            if child.kind == HTTP_OUTPUT && child.fd == h.fd { return Err(wasm.Error.Host) }
+        }
+        return Ok(HttpResult { status: msg.status as u16, error_code: msg.error_code, error_number: msg.error_number, id: h.fd })
+    }
+    Err(wasm.Error.Host)
+}

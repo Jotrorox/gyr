@@ -1,0 +1,195 @@
+fn stat(c: &Context, i: usize, m: &mut [u8], p: usize) -> Result<(), i32> {
+    check(m, p, 64)?
+    let n = c.nodes[i]
+    zero(m, p, 64)
+    put(m, p, 8, 1)
+    put(m, p + 8, 8, i + 1)
+    m[p + 16] = n.kind
+    put(m, p + 24, 8, n.links)
+    if n.kind == FILE || n.kind == SYMLINK { put(m, p + 32, 8, n.len) }
+    put(m, p + 40, 8, n.accessed as usize)
+    put(m, p + 48, 8, n.modified as usize)
+    put(m, p + 56, 8, n.changed as usize)
+    Ok(())
+}
+fn times(c: &mut Context, i: usize, at: usize, mt: usize, flags: usize) -> Result<(), i32> {
+    if flags > 15 || (flags & 3) == 3 || (flags & 12) == 12 { return Err(INVAL) }
+    if (flags & 3) != 0 { c.nodes[i].accessed = if flags & 2 != 0 { c.now } else { at as u64 } }
+    if (flags & 12) != 0 { c.nodes[i].modified = if flags & 8 != 0 { c.now } else { mt as u64 } }
+    c.nodes[i].changed = c.now
+    Ok(())
+}
+fn pre(c: &Context, fd: usize, i: usize, m: &mut [u8], p: usize, size: usize, info: bool) -> Result<(), i32> {
+    if !c.fds[fd].preopen { return Err(BADF) }
+    for e in c.entries {
+        if e.ino == i {
+            if info {
+                check(m, p, 8)?
+                put(m, p, 4, 0)
+                put(m, p + 4, 4, e.name.len())
+            } else {
+                if size < e.name.len() { return Err(NAMETOOLONG) }
+                check(m, p, size)?
+                copy(m, p, &e.name)
+            }
+            return Ok(())
+        }
+    }
+    Err(BADF)
+}
+
+fn descriptor(c: &mut Context, id: u32, a: &[usize; 9], m: &mut [u8]) -> Result<(), i32> {
+    let fd = a[0]
+    let i = need(c, fd, 0)?
+    let d = c.fds[fd]
+    let n = c.nodes[i]
+    let p = a[1]
+    if id == FD_CLOSE || id == FD_RENUMBER {
+        if id == FD_RENUMBER {
+            if p >= MAX_FDS { return Err(BADF) }
+            if fd == p { return Ok(()) }
+            c.fds[p] = d
+        }
+        c.fds[fd] = CLOSED
+        return Ok(())
+    }
+    if id == FD_FDSTAT_GET {
+        check(m, p, 24)?
+        zero(m, p, 24)
+        m[p] = n.kind
+        put(m, p + 2, 2, d.flags as usize)
+        put(m, p + 8, 8, d.rights as usize)
+        put(m, p + 16, 8, d.child as usize)
+        return Ok(())
+    }
+    if id == FD_FDSTAT_SET_FLAGS {
+        _ = need(c, fd, RIGHT_FD_FDSTAT_SET_FLAGS)?
+        if p > 31 { return Err(INVAL) }
+        c.fds[fd].flags = p as u16
+        return Ok(())
+    }
+    if id == FD_FDSTAT_SET_RIGHTS {
+        return restrict(c, fd, p as u64, a[2] as u64)
+    }
+    if id == FD_PRESTAT_GET || id == FD_PRESTAT_DIR_NAME { return pre(c, fd, i, m, p, a[2], id == FD_PRESTAT_GET) }
+    if id == FD_FILESTAT_GET { _ = need(c, fd, RIGHT_FD_FILESTAT_GET)?; return stat(c, i, m, p) }
+    if id == FD_FILESTAT_SET_TIMES { _ = need(c, fd, RIGHT_FD_FILESTAT_SET_TIMES)?; return times(c, i, p, a[2], a[3]) }
+    if id == FD_READDIR {
+        _ = need(c, fd, RIGHT_FD_READDIR)?
+        if n.kind != DIR { return Err(NOTDIR) }
+        return listing(c, i, m, p, a[2], a[3], a[4])
+    }
+    if id == FD_SYNC || id == FD_DATASYNC {
+        _ = need(c, fd, if id == FD_SYNC { RIGHT_FD_SYNC } else { RIGHT_FD_DATASYNC })?
+        return Ok(())
+    }
+    if id == FD_READ || id == FD_WRITE || id == FD_PREAD || id == FD_PWRITE {
+        return transfer(c, id, a, m)
+    }
+    if n.kind == DIR { return Err(ISDIR) }
+    if n.kind != FILE { return Err(SPIPE) }
+    if id == FD_ADVISE {
+        _ = need(c, fd, RIGHT_FD_ADVISE)?
+        if a[3] > 5 { return Err(INVAL) }
+        return Ok(())
+    }
+    if id == FD_ALLOCATE || id == FD_FILESTAT_SET_SIZE {
+        _ = need(c, fd, if id == FD_ALLOCATE { RIGHT_FD_ALLOCATE } else { RIGHT_FD_FILESTAT_SET_SIZE })?
+        if p > MAX_STORAGE || a[2] > MAX_STORAGE - p { return Err(FBIG) }
+        let size = p + a[2]
+        if size > n.len { spend(c, size - n.len)? }
+        if id == FD_ALLOCATE && size < n.len { return Ok(()) }
+        return resize(c, i, size)
+    }
+    if id == FD_TELL || id == FD_SEEK {
+        let tell = id == FD_TELL || (p == 0 && a[2] == 1 && d.rights & RIGHT_FD_TELL != 0)
+        _ = need(c, fd, if tell { RIGHT_FD_TELL } else { RIGHT_FD_SEEK })?
+        let out = if id == FD_TELL { p } else { a[3] }
+        check(m, out, 8)?
+        var pos = d.pos
+        if !tell {
+            if a[2] > 2 { return Err(INVAL) }
+            let base: u64 = if a[2] == 0 { 0 } else if a[2] == 1 { d.pos } else { n.len as u64 }
+            pos = base +% p as u64
+            if (p as i64) < 0 && pos > base { return Err(INVAL) }
+            if pos > 0x7fffffffffffffff { return Err(OVERFLOW) }
+            c.fds[fd].pos = pos
+        }
+        put(m, out, 8, pos as usize)
+        return Ok(())
+    }
+    Err(INVAL)
+}
+
+struct Vector { p: usize, len: usize }
+// Snapshot the iovecs before writing any guest bytes. A read may legally
+// overwrite its own iovec array, including the next pointer and length.
+fn transfer(c: &mut Context, id: u32, a: &[usize; 9], m: &mut [u8]) -> Result<(), i32> {
+    let fd = a[0]
+    let write = id == FD_WRITE || id == FD_PWRITE || id == SOCK_SEND
+    let at = id == FD_PREAD || id == FD_PWRITE
+    let socket = id == SOCK_SEND || id == SOCK_RECV
+    let i = need(c, fd, if write { RIGHT_FD_WRITE } else { RIGHT_FD_READ })?
+    let d = c.fds[fd]
+    let n = c.nodes[i]
+    if n.kind == DIR { return Err(ISDIR) }
+    if socket && n.kind != SOCKET { return Err(NOTSOCK) }
+    if at {
+        if n.kind != FILE { return Err(SPIPE) }
+        _ = need(c, fd, RIGHT_FD_SEEK)?
+    }
+    if socket && (a[3] > 3 || (write && a[3] != 0)) { return Err(INVAL) }
+    if n.kind == SOCKET && n.peer == NONE { return Err(NOTCONN) }
+    if write && n.shutdown & 2 != 0 { return Err(PIPE) }
+    let out = if at || socket { a[4] } else { a[3] }
+    check(m, out, 4)?
+    if id == SOCK_RECV { check(m, a[5], 2)? }
+    if a[2] > 1024 { return Err(INVAL) }
+    check(m, a[1], a[2] * 8)?
+    var vec: [Vector; ..1024] = []
+    var count: usize = 0
+    for j in 0..a[2] {
+        let slot = a[1] + j * 8
+        let p = get(m, slot, 4)
+        let len = get(m, slot + 4, 4)
+        check(m, p, len)?
+        if len > MAX_IO - count { return Err(NOSPC) }
+        vec.push(Vector { p: p, len: len })
+        count += len
+    }
+    var off = if at { a[3] } else { d.pos as usize }
+    if write {
+        let dest = if n.kind == SOCKET { n.peer } else { i }
+        let size = c.nodes[dest].len
+        if n.kind != FILE || (!at && d.flags & 1 != 0) { off = size }
+        if count > 0 {
+            if off > MAX_STORAGE || count > MAX_STORAGE - off { return Err(FBIG) }
+            spend(c, count + off - off.min(size))?
+            if off + count > size { resize(c, dest, off + count)? }
+            c.nodes[dest].modified = c.now
+            c.nodes[dest].changed = c.now
+            var pos = c.nodes[dest].base + off
+            for v in vec { copy(mutable_bytes(c), pos, &m[v.p..v.p + v.len]); pos += v.len }
+        }
+    } else {
+        count = count.min(n.len - off.min(n.len))
+        if n.shutdown & 1 != 0 { count = 0 }
+        spend(c, count)?
+        var used: usize = 0
+        for v in vec {
+            if used >= count { break }
+            let len = v.len.min(count - used)
+            let start = n.base + off + used
+            copy(m, v.p, &c.data[start..start + len])
+            used += len
+        }
+        c.nodes[i].accessed = c.now
+    }
+    if !at && !(id == SOCK_RECV && a[3] & 1 != 0) && !(write && n.kind == SOCKET) && count != 0 {
+        c.fds[fd].pos = (off + count) as u64
+    }
+    if id == SOCK_RECV { put(m, a[5], 2, 0) }
+    put(m, out, 4, count)
+    Ok(())
+}
+fn mutable_bytes(c: &mut Context) -> &mut [u8] { &mut c.data[0..c.data.len()] }

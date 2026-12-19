@@ -1,0 +1,69 @@
+use hal.host
+
+// Secret Service via libsecret 0.19 or later. These Linux variadic
+// interfaces take exactly one string attribute followed by a NULL pointer.
+// SecretValue carries the length so NULs and non-UTF-8 bytes survive.
+extern "C" {
+    fn secret_schema_new(name: usize, flags: u32, attr: usize, kind: u32, end: usize) -> usize
+    fn secret_schema_unref(schema: usize)
+    fn secret_value_new(bytes: usize, len: usize, mime: usize) -> usize
+    fn secret_value_get(value: usize, len: &mut usize) -> usize
+    fn secret_value_unref(value: usize)
+    fn secret_password_store_binary_sync(schema: usize, collection: usize, label: usize, value: usize, cancel: usize, error: &mut usize, attr: usize, key_name: usize, end: usize) -> i32
+    fn secret_password_lookup_binary_sync(schema: usize, cancel: usize, error: &mut usize, attr: usize, key_name: usize, end: usize) -> usize
+    fn secret_password_clear_sync(schema: usize, cancel: usize, error: &mut usize, attr: usize, key_name: usize, end: usize) -> i32
+    fn g_error_free(error: usize)
+}
+
+fn schema() -> Result<usize, Error> {
+    let s = secret_schema_new(host.addr("org.gyr.Keychain\0"), 0, host.addr("target\0"), 0, 0)
+    if s == 0 { return Err(Error.Unavailable) }
+    Ok(s)
+}
+
+fn put(k: &Key, secret: &[u8]) -> Result<(), Error> {
+    let s = schema()?
+    let v = secret_value_new(host.addr(secret), secret.len(), host.addr("application/octet-stream\0"))
+    if v == 0 {
+        secret_schema_unref(s)
+        return Err(Error.Unavailable)
+    }
+    var e: usize = 0
+    let name = host.addr(&k.text)
+    let ok = secret_password_store_binary_sync(s, 0, name, v, 0, &mut e, host.addr("target\0"), name, 0)
+    secret_value_unref(v)
+    secret_schema_unref(s)
+    if e != 0 { g_error_free(e) }
+    if ok == 0 { return Err(Error.Unavailable) }
+    Ok(())
+}
+
+fn get(k: &Key, out: &mut [u8]) -> Result<usize, Error> {
+    let s = schema()?
+    var e: usize = 0
+    let v = secret_password_lookup_binary_sync(s, 0, &mut e, host.addr("target\0"), host.addr(&k.text), 0)
+    secret_schema_unref(s)
+    if e != 0 {
+        g_error_free(e)
+        return Err(Error.Unavailable)
+    }
+    if v == 0 { return Err(Error.NotFound) }
+    var n: usize = 0
+    let ptr = secret_value_get(v, &mut n)
+    let result = copy_secret(ptr, n, out)
+    secret_value_unref(v)
+    result
+}
+
+fn remove(k: &Key) -> Result<(), Error> {
+    let s = schema()?
+    var e: usize = 0
+    let ok = secret_password_clear_sync(s, 0, &mut e, host.addr("target\0"), host.addr(&k.text), 0)
+    secret_schema_unref(s)
+    if e != 0 {
+        g_error_free(e)
+        return Err(Error.Unavailable)
+    }
+    if ok == 0 { return Err(Error.NotFound) }
+    Ok(())
+}

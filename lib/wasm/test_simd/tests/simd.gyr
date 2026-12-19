@@ -1,0 +1,195 @@
+use wasm
+
+// Export one function, optionally with one page of linear memory.
+fn run_simd(params: &[u8], result: u8, body: &[u8], args: &[wasm.Value], memory: bool) -> Result<wasm.Value, wasm.Error> {
+    var bytes: [u8; >..] = []
+    bytes.extend("\0asm\x01\0\0\0\x01")
+    bytes.push(5 + (params.len() as u8))
+    bytes.extend("\x01\x60")
+    bytes.push(params.len() as u8)
+    bytes.extend(params)
+    bytes.push(1)
+    bytes.push(result)
+    bytes.extend("\x03\x02\x01\0")
+    if memory { bytes.extend("\x05\x03\x01\0\x01") }
+    bytes.extend("\x07\x05\x01\x01f\0\0\x0a")
+    bytes.push(4 + (body.len() as u8))
+    bytes.push(1)
+    bytes.push(2 + (body.len() as u8))
+    bytes.push(0)
+    bytes.extend(body)
+    bytes.push(11)
+    var vm = wasm.create()
+    wasm.init(&mut vm, &bytes, &wasm.DEFAULT_LIMITS)?
+    wasm.call(&mut vm, "f", args)
+}
+
+fn eval(params: &[u8], result: u8, body: &[u8], args: &[wasm.Value]) -> Result<wasm.Value, wasm.Error> {
+    run_simd(params, result, body, args, false)
+}
+
+fn simd_memory(body: &[u8], v: wasm.Value) -> Result<wasm.Value, wasm.Error> {
+    run_simd("\x7b", wasm.V128, body, &[v], true)
+}
+
+fn same_vector(a: wasm.Value, b: wasm.Value) -> bool {
+    a.kind == wasm.V128 && b.kind == wasm.V128 && a.bits == b.bits && a.hi == b.hi
+}
+
+fn simd_unary(op: &[u8], v: wasm.Value) -> wasm.Value {
+    var body: [u8; >..] = []
+    body.extend(b"\x20\0\xfd")
+    body.extend(op)
+    eval(b"\x7b", wasm.V128, &body, &[v]).unwrap()
+}
+
+fn simd_binary(op: &[u8], a: wasm.Value, b: wasm.Value) -> wasm.Value {
+    var body: [u8; >..] = []
+    body.extend(b"\x20\0\x20\x01\xfd")
+    body.extend(op)
+    eval(b"\x7b\x7b", wasm.V128, &body, &[a, b]).unwrap()
+}
+
+#[test]
+fn simd_lanes() {
+    let none: [wasm.Value; ..1] = []
+    let a = eval("", wasm.V128, b"\xfd\x0c\0\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f", &none).unwrap()
+    assert(same_vector(a, wasm.v128_value(0x0706050403020100, 0x0f0e0d0c0b0a0908)))
+    let b = eval(b"\x7f", wasm.V128, b"\x20\0\xfd\x0f", &[wasm.i32_value(-2)]).unwrap()
+    assert(same_vector(b, wasm.v128_value(0xfefefefefefefefe, 0xfefefefefefefefe)))
+    assert(eval(b"\x7b", wasm.I32, b"\x20\0\xfd\x15\x0f", &[b]).unwrap().bits == 0xfffffffe)
+    assert(eval(b"\x7b", wasm.I32, b"\x20\0\xfd\x16\x0f", &[b]).unwrap().bits == 254)
+    let replaced = eval(b"\x7b\x7c", wasm.V128, b"\x20\0\x20\x01\xfd\x22\x01", &[a, wasm.f64_value(-1.0)]).unwrap()
+    assert(same_vector(replaced, wasm.v128_value(a.bits, 0xbff0000000000000)))
+    let shuffle = "\x0d\x0f\x10\x0e\x11\x0d\x12\x0c\x13\x1c\x03\x1d\x02\x1e\x01\x1f\0"
+    assert(same_vector(simd_binary(shuffle, a, b), wasm.v128_value(0xfe0cfe0dfe0efe0f, 0x00fe01fe02fe03fe)))
+    let indices = wasm.v128_value(0xff801f100f080701, 0)
+    assert(same_vector(simd_binary(b"\x0e", a, indices), wasm.v128_value(0x0f080701, 0)))
+    assert(same_vector(simd_binary(b"\x80\x02", a, indices), simd_binary(b"\x0e", a, indices)))
+}
+
+#[test]
+fn simd_integer() {
+    let a = wasm.v128_value(0x7f80, 0xff01)
+    let b = wasm.v128_value(0x01ff, 0x01ff)
+    assert(same_vector(simd_binary(b"\x6e", a, b), wasm.v128_value(0x807f, 0)))
+    assert(same_vector(simd_binary(b"\x6f", a, b), wasm.v128_value(0x7f80, 0)))
+    assert(same_vector(simd_binary(b"\x70", a, b), wasm.v128_value(0x80ff, 0xffff)))
+    assert(same_vector(simd_unary(b"\x62", a), wasm.v128_value(0x0701, 0x0801)))
+    // Shift counts are reduced modulo the lane width.
+    let shifted = eval(b"\x7b\x7f", wasm.V128, b"\x20\0\x20\x01\xfd\x6c", &[a, wasm.i32_value(9)]).unwrap()
+    assert(same_vector(shifted, wasm.v128_value(0x3fc0, 0xff00)))
+    assert(eval(b"\x7b", wasm.I32, b"\x20\0\xfd\x64", &[a]).unwrap().bits == 0x201)
+    assert(eval(b"\x7b", wasm.I32, b"\x20\0\xfd\xc3\x01", &[a]).unwrap().bits == 1)
+    let min = wasm.v128_value(0x8000000000000000, 0xffffffffffffffff)
+    assert(same_vector(simd_unary(b"\xc0\x01", min), wasm.v128_value(min.bits, 1)))
+    assert(same_vector(simd_binary(b"\xd5\x01", min, min), wasm.v128_value(0, 1)))
+    assert(same_vector(simd_binary(b"\xd8\x01", min, a), wasm.v128_value(min.hi, min.hi)))
+}
+
+#[test]
+fn simd_widen_and_narrow() {
+    let a = wasm.v128_value(0x00ff0100ffff8000, 0x7fff000200010000)
+    assert(same_vector(simd_binary(b"\x66", a, a), wasm.v128_value(0xff020100ffff0000, 0xff020100ffff0000)))
+    assert(same_vector(simd_unary(b"\xa8\x01", a), wasm.v128_value(0x0000000100000000, 0x00007fff00000002)))
+    assert(same_vector(simd_unary(b"\x7c", wasm.v128_value(0xff01, 0x8080)), wasm.v128_value(0, 0xff00)))
+    let pair = wasm.v128_value(0x80008000, 0x0002ffff)
+    assert(same_vector(simd_binary(b"\xba\x01", pair, pair), wasm.v128_value(0x80000000, 5)))
+    assert(same_vector(simd_binary(b"\xbd\x01", pair, pair), wasm.v128_value(0x0000000400000001, 0)))
+    let rounded = wasm.v128_value(0x7fff7fff, 0)
+    assert(same_vector(simd_binary(b"\x82\x01", pair, pair), rounded))
+    assert(same_vector(simd_binary(b"\x91\x02", pair, pair), rounded))
+}
+
+#[test]
+fn simd_float_and_convert() {
+    let a = wasm.v128_value(0xbf00000040200000, 0x3f80000040600000)
+    assert(same_vector(simd_unary(b"\x6a", a), wasm.v128_value(0x8000000040000000, 0x3f80000040800000)))
+    let wide = wasm.v128_value(0x4004000000000000, 0xbfe0000000000000)
+    assert(same_vector(simd_unary(b"\x5f", a), wide))
+    assert(same_vector(simd_unary(b"\x5e", wide), wasm.v128_value(a.bits, 0)))
+    let inf = wasm.v128_value(0xff8000007f800000, 0x7fc00000bfc00000)
+    assert(same_vector(simd_unary(b"\xf8\x01", inf), wasm.v128_value(0x800000007fffffff, 0xffffffff)))
+    assert(same_vector(simd_unary(b"\x82\x02", inf), wasm.v128_value(0xffffffff, 0)))
+    let b = wasm.v128_value(0x7ff8000000000012, 0)
+    let c = wasm.v128_value(0, 0x8000000000000000)
+    assert(same_vector(simd_binary(b"\xf6\x01", b, c), b))
+    assert(simd_binary(b"\xf4\x01", b, c).hi == c.hi)
+    // The four f64x2 rounding instructions must quiet signalling NaNs.
+    let signalling = wasm.v128_value(0x7ff0000000000001, 0xfff0000000000001)
+    let quiet: u64 = 0x7ff8000000000000
+    for op in b"\x74\x75\x7a\x94" {
+        let encoding: [u8; 2] = [op, 1]
+        let n: usize = if op == 0x94 { 2 } else { 1 }
+        let rounded = simd_unary(&encoding[0..n], signalling)
+        assert((rounded.bits & quiet) == quiet && (rounded.hi & quiet) == quiet)
+    }
+}
+
+#[test]
+fn simd_relaxed_ternary() {
+    let ops = "\x7b\x7b\x7b"
+    let one = wasm.v128_value(0x3f800000, 0x40000000)
+    let values = [one, one, one]
+    assert(same_vector(eval(ops, wasm.V128, b"\x20\0\x20\x01\x20\x02\xfd\x85\x02", &values).unwrap(), wasm.v128_value(0x40000000, 0x40c00000)))
+    let ints = [wasm.v128_value(0x01020304, 0xffff), wasm.v128_value(0x01010101, 0x0101), wasm.v128_value(5, 1)]
+    assert(same_vector(eval(ops, wasm.V128, b"\x20\0\x20\x01\x20\x02\xfd\x93\x02", &ints).unwrap(), wasm.v128_value(15, 0xffffffff)))
+    assert(same_vector(eval(ops, wasm.V128, b"\x20\0\x20\x01\x20\x02\xfd\x89\x02", &ints).unwrap(), wasm.v128_value(0x01010104, 0x0101)))
+}
+
+#[test]
+fn simd_load_store() {
+    let a = wasm.v128_value(0x0102030480ff007f, 0x1122334455667788)
+    // An unaligned store at 1 + 2 and a load at 3.
+    assert(same_vector(simd_memory(b"\x41\x01\x20\0\xfd\x0b\x04\x02\x41\x03\xfd\0\x04\0", a).unwrap(), a))
+    assert(same_vector(simd_memory(b"\x41\0\x20\0\xfd\x0b\0\0\x41\0\xfd\x01\0\0", a).unwrap(), wasm.v128_value(0xff80ffff0000007f, 0x0001000200030004)))
+    assert(same_vector(simd_memory(b"\x41\0\x20\0\xfd\x5a\x02\0\x03\x41\0\xfd\x5c\0\0", a).unwrap(), wasm.v128_value(0x11223344, 0)))
+    // The last byte can be accessed by lane operations and splats.
+    assert(same_vector(simd_memory(b"\x41\xff\xff\x03\x20\0\xfd\x58\0\0\x0f\x41\xff\xff\x03\x20\0\xfd\x54\0\0\0", a).unwrap(), wasm.v128_value(0x0102030480ff0011, a.hi)))
+    assert(same_vector(simd_memory(b"\x41\0\x20\0\xfd\x0b\0\0\x41\0\xfd\x07\0\x02", a).unwrap(), wasm.v128_value(0xffffffffffffffff, 0xffffffffffffffff)))
+    assert(simd_memory(b"\x41\xff\xff\x03\xfd\0\0\0", a) == Err(wasm.Error.Bounds))
+    assert(simd_memory(b"\x41\x7f\x20\0\xfd\x0b\0\x01\x20\0", a) == Err(wasm.Error.Bounds))
+}
+
+#[test]
+fn simd_reject_invalid() {
+    let a = wasm.v128_value(0, 0)
+    assert(eval(b"\x7b", wasm.V128, b"\x20\0\xfd\x9a\x01", &[a]) == Err(wasm.Error.Unsupported))
+    assert(eval(b"\x7b", wasm.V128, b"\x20\0\xfd\x94\x02", &[a]) == Err(wasm.Error.Unsupported))
+    assert(eval(b"\x7b", wasm.I32, b"\x20\0\xfd\x1b\x04", &[a]) == Err(wasm.Error.Invalid))
+    assert(eval(b"\x7b", wasm.V128, b"\x20\0\x20\0\xfd\x0d\x20\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", &[a]) == Err(wasm.Error.Invalid))
+    assert(eval(b"\x7b", wasm.V128, b"\x20\0\x20\0\xfd\x6b", &[a]).is_err())
+    assert(eval(b"\x7b", wasm.V128, b"\x41\0\xfd\0\0\0", &[a]).is_err())
+    assert(simd_memory(b"\x41\0\xfd\0\x05\0", a) == Err(wasm.Error.Invalid))
+    assert(simd_memory(b"\x41\0\x20\0\xfd\x57\0\0\x02", a) == Err(wasm.Error.Invalid))
+}
+
+#[test]
+fn simd_indirect_call() {
+    // (elem (table 0) (i32.const 0) func $invert)
+    // f(v128) -> v128 dispatches to $invert with call_indirect.
+    let code = b"\0asm\x01\0\0\0\x01\x06\x01\x60\x01\x7b\x01\x7b\x03\x03\x02\0\0\x04\x04\x01\x70\0\x01\x07\x05\x01\x01f\0\x01\x09\x09\x01\x02\0\x41\0\x0b\0\x01\0\x0a\x12\x02\x06\0\x20\0\xfd\x4d\x0b\x09\0\x20\0\x41\0\x11\0\0\x0b"
+    var vm = wasm.create()
+    wasm.init(&mut vm, code, &wasm.DEFAULT_LIMITS).unwrap()
+    let x = wasm.v128_value(0xf, 0xffffffffffffffff)
+    let v = wasm.call(&mut vm, "f", &[x]).unwrap()
+    assert(same_vector(v, wasm.v128_value(0xfffffffffffffff0, 0)))
+}
+
+#[test]
+fn simd_global_and_trapping_store() {
+    // f(address, value) stores the vector, swaps it into a mutable global,
+    // and returns the previous global, initially i64x2(1, -2).
+    let code = b"\0asm\x01\0\0\0\x01\x07\x01\x60\x02\x7f\x7b\x01\x7b\x03\x02\x01\0\x05\x03\x01\0\x01\x06\x16\x01\x7b\x01\xfd\x0c\x01\0\0\0\0\0\0\0\xfe\xff\xff\xff\xff\xff\xff\xff\x0b\x07\x05\x01\x01f\0\0\x0a\x12\x01\x10\0\x20\0\x20\x01\xfd\x0b\x04\0\x23\0\x20\x01\x24\0\x0b"
+    var vm = wasm.create()
+    wasm.init(&mut vm, code, &wasm.DEFAULT_LIMITS).unwrap()
+    let x = wasm.v128_value(2, 0x1122334455667788)
+    let y = wasm.v128_value(0, 0)
+    let original = wasm.call(&mut vm, "f", &[wasm.i32_value(65520), x]).unwrap()
+    assert(same_vector(original, wasm.v128_value(1, 0xfffffffffffffffe)))
+    assert(wasm.call(&mut vm, "f", &[wasm.i32_value(65528), y]) == Err(wasm.Error.Bounds))
+    var tail: [u8; 8] = [0; 8]
+    wasm.read(&vm, 65528, &mut tail).unwrap()
+    for i, b in tail { assert(b == (x.hi >> (8 * i)) as u8) }
+    assert(same_vector(wasm.call(&mut vm, "f", &[wasm.i32_value(0), y]).unwrap(), x))
+}

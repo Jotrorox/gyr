@@ -1,0 +1,75 @@
+use wasm
+use str
+use wasm.wasi
+
+// A CLI guest requests https://example.test/api, checks status, headers
+// and one-shot future semantics, reads the stream and finishes trailers.
+// cabi_realloc grows memory to exercise relocation during the stream read.
+// An unprovisioned request must return HTTP-request-denied and exit 1.
+const REQUEST: &[u8] = b"\0asm\x01\0\0\0\x01/\x08`\0\x01\x7f`\x01\x7f\x01\x7f`\x04\x7f\x7f\x7f\x7f\x01\x7f`\x04\x7f\x7f\x7f\x7f\0`\x02\x7f\x7f\0`\x03\x7f\x7f\x7f\x01\x7f`\x03\x7f~\x7f\0`\x01\x7f\0\x02\xb3\x06\x0f\x15wasi:http/types@0.2.0\x13[constructor]fields\0\0\x15wasi:http/types@0.2.0\x1d[constructor]outgoing-request\0\x01\x15wasi:http/types@0.2.0&[method]outgoing-request.set-authority\0\x02\x15wasi:http/types@0.2.0,[method]outgoing-request.set-path-with-query\0\x02 wasi:http/outgoing-handler@0.2.0\x06handle\0\x03\x15wasi:http/types@0.2.0$[method]future-incoming-response.get\0\x04\x15wasi:http/types@0.2.0 [method]incoming-response.status\0\x01\x15wasi:http/types@0.2.0![method]incoming-response.headers\0\x01\x15wasi:http/types@0.2.0\x12[method]fields.has\0\x05\x15wasi:http/types@0.2.0![method]incoming-response.consume\0\x04\x15wasi:http/types@0.2.0\x1c[method]incoming-body.stream\0\x04\x15wasi:io/streams@0.2.0\x22[method]input-stream.blocking-read\0\x06\x15wasi:io/streams@0.2.0\x1b[resource-drop]input-stream\0\x07\x15wasi:http/types@0.2.0\x1c[static]incoming-body.finish\0\x01\x15wasi:http/types@0.2.0\x1b[method]future-trailers.get\0\x04\x03\x03\x02\x02\0\x05\x03\x01\0\x01\x07\x1f\x03\x06memory\x02\0\x0ccabi_realloc\0\x0f\x03run\0\x10\x0a\xf7\x01\x02\x0a\0A\x01@\0\x1aA\x80 \x0b\xe9\x01\x01\x05\x7f\x10\0\x10\x01\x22\0A\x01A\0A\x0c\x10\x02\x04@\0\x0b \0A\x01A\x0cA\x04\x10\x03\x04@\0\x0b \0A\0A\0A\xc0\0\x10\x04A\xc0\0-\0\0\x04@A\xc8\0-\0\0A\x0fG\x04@\0\x0bA\x01\x0f\x0bA\xc8\0(\x02\0\x22\x01A\xc0\0\x10\x05A\xd8\0(\x02\0\x22\x02\x10\x06A\xc9\x01G\x04@\0\x0b \x01A\xc0\0\x10\x05A\xc8\0-\0\0A\x01G\x04@\0\x0b \x02\x10\x07A\x10A\x04\x10\x08E\x04@\0\x0b \x02A\xc0\0\x10\x09A\xc4\0(\x02\0\x22\x03A\xc0\0\x10\x0aA\xc4\0(\x02\0\x22\x04B\xc0\0A\xc0\0\x10\x0bA\xc8\0(\x02\0A\x04G\x04@\0\x0bA\xc4\0(\x02\0(\x02\0A\xe1\xc4\x8d\xa3\x06G\x04@\0\x0b \x04\x10\x0c \x03\x10\x0dA\xc0\0\x10\x0eA\xdc\0(\x02\0A\x14A\x06\x10\x08E\x0b\x0b \x01\0A\0\x0b\x1aexample.test/apiX-IdX-Tail\0\xa3\x01\x04name\x01w\x0f\0\x06fields\x01\x07request\x02\x04auth\x03\x04path\x04\x06handle\x05\x03get\x06\x06status\x07\x07headers\x08\x03has\x09\x07consume\x0a\x06stream\x0b\x04read\x0c\x0bdrop-stream\x0d\x06finish\x0e\x08trailers\x02#\x01\x10\x05\0\x03req\x01\x06future\x02\x04resp\x03\x04body\x04\x05input"
+
+#[test]
+fn http_grants() {
+    var c = wasi.create()
+    assert(wasi.run_preview2(&mut c, REQUEST, &wasm.DEFAULT_LIMITS) == Ok(1))
+    let headers = [wasi.HttpField { name: "x-id", value: "1" }]
+    let trailers = [wasi.HttpField { name: "x-tail", value: "2" }]
+    wasi.http_response(&mut c, &wasi.HttpResponse {
+        method: "GET", scheme: "https", authority: "Example.Test", path: "/api", status: 201,
+        headers: &headers, trailers: &trailers, body: "abcd",
+    }).unwrap()
+    assert(wasi.run_preview2(&mut c, REQUEST, &wasm.DEFAULT_LIMITS) == Ok(0))
+    assert(wasi.run_preview2(&mut c, REQUEST, &wasm.DEFAULT_LIMITS) == Ok(1))
+}
+
+#[test]
+fn http_fields() {
+    // Append two case-insensitive values, reject a newline, delete from
+    // a clone and check the original list, then try immutable headers.
+    let bytes = b"\0asm\x01\0\0\0\x01\x22\x05`\0\x01\x7f`\x06\x7f\x7f\x7f\x7f\x7f\x7f\0`\x04\x7f\x7f\x7f\x7f\0`\x01\x7f\x01\x7f`\x04\x7f\x7f\x7f\x7f\x01\x7f\x02\xd2\x02\x07\x15wasi:http/types@0.2.0\x13[constructor]fields\0\0\x15wasi:http/types@0.2.0\x15[method]fields.append\0\x01\x15wasi:http/types@0.2.0\x12[method]fields.get\0\x02\x15wasi:http/types@0.2.0\x14[method]fields.clone\0\x03\x15wasi:http/types@0.2.0\x15[method]fields.delete\0\x02\x15wasi:http/types@0.2.0\x1e[constructor]outgoing-response\0\x03\x15wasi:http/types@0.2.0![method]outgoing-response.headers\0\x03\x03\x03\x02\x04\0\x05\x03\x01\0\x01\x06\x07\x01\x7f\x01A\x80\x08\x0b\x07\x16\x02\x0ccabi_realloc\0\x07\x03run\0\x08\x0a\xb6\x01\x02\x0c\0#\0#\0A\xc0\0j$\0\x0b\xa6\x01\x01\x02\x7f\x10\0!\0 \0A\0A\x03A\x06A\x01A\xc0\0\x10\x01 \0A\x03A\x03A\x07A\x01A\xc0\0\x10\x01 \0A\x03A\x03A\x08A\x01A\xc0\0\x10\x01A\xc0\0/\x01\0A\x01G\x04@\0\x0b \0\x10\x03A\0A\x03A\xc0\0\x10\x04 \0A\x03A\x03A\xc0\0\x10\x02A\xc4\0(\x02\0A\x02G\x04@\0\x0bA\xc0\0(\x02\0\x22\x01(\x02\0-\0\0A\xe1\0G\x04@\0\x0b \x01(\x02\x08-\0\0A\xe2\0G\x04@\0\x0b \0\x10\x05\x10\x06A\0A\x03A\xc0\0\x10\x04A\xc0\0/\x01\0A\x81\x04G\x0b\x0b\x0f\x01\0A\0\x0b\x09KEYkeyab\x0a\0V\x04name\x018\x07\0\x06fields\x01\x06append\x02\x03get\x03\x05clone\x04\x06delete\x05\x08response\x06\x07headers\x02\x0c\x01\x08\x02\0\x01h\x01\x04list\x07\x07\x01\0\x04next"
+    var c = wasi.create()
+    assert(wasi.run_preview2(&mut c, bytes, &wasm.DEFAULT_LIMITS) == Ok(0))
+}
+
+fn incoming(c: &mut wasi.Context, b: &[u8]) -> Result<wasi.HttpResult, wasm.Error> {
+    let empty: [wasi.HttpField; ..1] = []
+    let req = wasi.HttpRequest {
+        method: "POST", scheme: "https", authority: "server.test", path: "/echo", body: "echo this",
+        headers: &empty, trailers: &empty,
+    }
+    wasi.handle_preview2(c, b, &wasm.DEFAULT_LIMITS, &req)
+}
+
+#[test]
+fn http_incoming_echo() {
+    // The guest transfers the response outparam before splicing the request
+    // stream into its output stream. Finishing the body adds a trailer.
+    let bytes = b"\0asm\x01\0\0\0\x01<\x09`\x02\x7f\x7f\0`\0\x01\x7f`\x06\x7f\x7f\x7f\x7f\x7f\x7f\0`\x01\x7f\x01\x7f`\x02\x7f\x7f\x01\x7f`\x04\x7f\x7f\x7f\x7f\0`\x09\x7f\x7f\x7f\x7f~\x7f\x7f\x7f\x7f\0`\x04\x7f\x7f~\x7f\0`\x01\x7f\0\x02\xc3\x05\x0d\x15wasi:http/types@0.2.0\x1f[method]incoming-request.method\0\0\x15wasi:http/types@0.2.0 [method]incoming-request.consume\0\0\x15wasi:http/types@0.2.0\x1c[method]incoming-body.stream\0\0\x15wasi:http/types@0.2.0\x13[constructor]fields\0\x01\x15wasi:http/types@0.2.0\x15[method]fields.append\0\x02\x15wasi:http/types@0.2.0\x1e[constructor]outgoing-response\0\x03\x15wasi:http/types@0.2.0)[method]outgoing-response.set-status-code\0\x04\x15wasi:http/types@0.2.0\x1e[method]outgoing-response.body\0\0\x15wasi:http/types@0.2.0\x1b[method]outgoing-body.write\0\0\x15wasi:http/types@0.2.0\x1c[static]outgoing-body.finish\0\x05\x15wasi:http/types@0.2.0\x1d[static]response-outparam.set\0\x06\x15wasi:io/streams@0.2.0%[method]output-stream.blocking-splice\0\x07\x15wasi:io/streams@0.2.0\x1c[resource-drop]output-stream\0\x08\x03\x02\x01\0\x05\x03\x01\0\x01\x074\x02\x06memory\x02\0'wasi:http/incoming-handler@0.2.0#handle\0\x0d\x0a\xba\x01\x01\xb7\x01\x01\x05\x7f \0A\xc0\0\x10\0A\xc0\0-\0\0A\x02G\x04@\0\x0b \0A\xc0\0\x10\x01A\xc4\0(\x02\0A\xc0\0\x10\x02A\xc4\0(\x02\0!\x02\x10\x03\x22\x03A\0A\x06A\x06A\x03A\xc0\0\x10\x04 \x03\x10\x05\x22\x04A\xca\x01\x10\x06\x04@\0\x0b \x04A\xc0\0\x10\x07A\xc4\0(\x02\0!\x05 \x01A\0 \x04A\0B\0A\0A\0A\0A\0\x10\x0a \x05A\xc0\0\x10\x08A\xc4\0(\x02\0\x22\x06 \x02B A\xc0\0\x10\x0bA\xc0\0-\0\0\x04@\0\x0b \x06\x10\x0c\x10\x03\x22\x03A\0A\x06A\x06A\x03A\xc0\0\x10\x04 \x05A\x01 \x03A\xc0\0\x10\x09\x0b\x0b\x0f\x01\0A\0\x0b\x09X-Testyes\0\xa2\x01\x04name\x01f\x0d\0\x06method\x01\x07consume\x02\x06stream\x03\x03new\x04\x06append\x05\x08response\x06\x0aset-status\x07\x04body\x08\x05write\x09\x06finish\x0a\x04send\x0b\x06splice\x0c\x04drop\x023\x01\x0d\x07\0\x03req\x01\x05param\x02\x05input\x03\x06fields\x04\x08response\x05\x04body\x06\x03out"
+    var c = wasi.create()
+    let r = incoming(&mut c, bytes).unwrap()
+    assert(r.status == 202 && r.error_code.is_none())
+    assert(str.eq(wasi.http_response_body(&c, &r), "echo this"))
+    let field = wasi.http_response_field(&c, &r, false, 0).unwrap()
+    assert(str.eq(field.name, "X-Test") && str.eq(field.value, "yes"))
+    assert(wasi.http_response_field(&c, &r, false, 1).is_none())
+    assert(str.eq(wasi.http_response_field(&c, &r, true, 0).unwrap().value, "yes"))
+}
+
+#[test]
+fn http_incoming_error() {
+    let bytes = b"\0asm\x01\0\0\0\x01\x12\x02`\x09\x7f\x7f\x7f\x7f~\x7f\x7f\x7f\x7f\0`\x02\x7f\x7f\0\x027\x01\x15wasi:http/types@0.2.0\x1d[static]response-outparam.set\0\0\x03\x02\x01\x01\x05\x03\x01\0\x01\x07\x0a\x01\x06handle\0\x01\x0a\x18\x01\x16\0 \x01A\x01A&A\x01B\x08A\x04A\0A\0A\0\x10\0\x0b\x0b\x0a\x01\0A\x08\x0b\x04fail\0\x0e\x04name\x01\x07\x01\0\x04send"
+    var c = wasi.create()
+    let r = incoming(&mut c, bytes).unwrap()
+    assert(r.error_code == Some(38) && r.status == 0)
+    assert(str.eq(wasi.http_response_error(&c, &r).unwrap(), "fail"))
+}
+
+// Same guest linked to wasi:http/proxy@0.2.8 with wasm-tools component
+// embed, component new and strip -a. This also exercises indirect imports.
+const PROXY: [u8] = comptime io.read_bytes("proxy.wasm")
+#[test]
+fn http_component_echo() {
+    var c = wasi.create()
+    let r = incoming(&mut c, &PROXY).unwrap()
+    assert(r.status == 202 && str.eq(wasi.http_response_body(&c, &r), "echo this"))
+}

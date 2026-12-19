@@ -1,0 +1,54 @@
+// One authenticated record per file. The caller bounds both allocation
+// and input with a workspace of plaintext length + storage.OVERHEAD.
+use crypto.storage as record
+use hal.host.Errno
+use os.file
+use os.temp
+
+pub const OVERHEAD: usize = record.OVERHEAD
+
+pub enum Error {
+    Io(i32),
+    Crypto(record.Error),
+}
+
+// Seal before opening any file, then publish only ciphertext, atomically.
+pub fn save(path: &[u8], key: &[u8; 32], context: &[u8], data: &[u8], work: &mut [u8]) -> Result<(), Error> {
+    let n = match record.seal(key, context, data, work) {
+        Ok(v) => v,
+        Err(e) => return Err(Error.Crypto(e)),
+    }
+    match file.write_atomic_mode(path, &work[0..n], temp.FILE_MODE) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(Error.Io(e.code)),
+    }
+}
+
+// Read through EOF on the same descriptor. An extra byte after a valid
+// record that exactly fills the workspace must not be silently ignored.
+fn read_record(f: &mut file.File, work: &mut [u8]) -> Result<usize, Errno> {
+    let n = file.read_all(f, work)?
+    if n < work.len() { return Ok(n) }
+    var extra: [u8; 1] = [0; 1]
+    Ok(n + file.read(f, &mut extra)?)
+}
+
+// On success work[0..n] is authenticated plaintext. Discard work on error.
+pub fn load(path: &[u8], key: &[u8; 32], context: &[u8], work: &mut [u8]) -> Result<usize, Error> {
+    var f = match file.open(path) {
+        Ok(value) => value,
+        Err(e) => return Err(Error.Io(e.code)),
+    }
+    let read = read_record(&mut f, work)
+    let closed = file.close(f)
+    let n = match read {
+        Ok(value) => value,
+        Err(e) => return Err(Error.Io(e.code)),
+    }
+    if let Err(e) = closed { return Err(Error.Io(e.code)) }
+    if n > work.len() { return Err(Error.Crypto(record.Error.NoSpace)) }
+    match record.open_in_place(key, context, &mut work[0..n]) {
+        Ok(size) => Ok(size),
+        Err(e) => Err(Error.Crypto(e)),
+    }
+}

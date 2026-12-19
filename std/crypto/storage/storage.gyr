@@ -1,0 +1,96 @@
+// Authenticated records for local storage on hosts. Use a random 32-byte
+// master key (generate_key), kept separately from the records. The caller
+// supplies the same context on seal and open, e.g. a stable record name.
+// It is authenticated but never written. Replaying a previous record for
+// that context cannot be detected without independent state.
+use std.bytes
+use std.crypto.chacha20_poly1305 as aead
+use std.crypto.hkdf
+use hal.host
+use os.sys
+
+// GYR, version 1, 32 random salt bytes, ciphertext, 16-byte Poly1305 tag.
+const MAGIC: [u8; 4] = "GYR\x01"
+pub const HEADER: usize = 36
+pub const OVERHEAD: usize = HEADER + 16
+// RFC 8439 §2.8 reserves ChaCha20 block zero for Poly1305.
+pub const MAX_PLAINTEXT: usize = 274_877_906_880
+
+pub enum Error {
+    NoSpace,   // output shorter than plaintext.len() + OVERHEAD
+    TooLarge,  // ChaCha20 block counter would wrap
+    Invalid,   // malformed, unsupported or unauthenticated record
+    Random,    // OS entropy unavailable
+}
+
+pub fn generate_key() -> Result<[u8; 32], Error> {
+    var key: [u8; 32] = [0; 32]
+    match sys.try_random(&mut key) {
+        Ok(_) => Ok(key),
+        Err(_) => Err(Error.Random),
+    }
+}
+
+// One key and nonce per record, from RFC 5869 HKDF-SHA256 with the
+// versioned magic as info. Only the salt must be generated and stored.
+struct Material wire {
+    key: [u8; 32],
+    nonce: [u8; 12],
+}
+
+fn derive(key: &[u8; 32], salt: &[u8]) -> Material {
+    let prk = hkdf.hkdf_extract(salt, key)
+    var okm: [u8; 44] = [0; 44]
+    let _ = hkdf.hkdf_expand(&prk, &MAGIC, &mut okm)
+    bytes.from_bytes<Material>(&okm).unwrap()
+}
+
+// Writes a complete record into out and returns the byte count.
+// The plaintext may overlap out (including starting at out[0]). Keep
+// the key and context separate from out. Leaves out untouched on error.
+pub fn seal(key: &[u8; 32], context: &[u8], plaintext: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    let n = plaintext.len()
+    if n > MAX_PLAINTEXT { return Err(Error.TooLarge) }
+    if out.len() < n + OVERHEAD { return Err(Error.NoSpace) }
+    let salt = generate_key()?
+    let m = derive(key, &salt)
+    // Move the payload before writing the header. Gyr permits aliases.
+    let dest = host.addr(out) + HEADER
+    let src = host.addr(plaintext)
+    if dest > src && dest - src < n {
+        var i = n
+        while i != 0 {
+            i -= 1
+            out[HEADER + i] = plaintext[i]
+        }
+    } else {
+        for i in 0..n { out[HEADER + i] = plaintext[i] }
+    }
+    for i in 0..4 { out[i] = MAGIC[i] }
+    for i in 0..32 { out[4 + i] = salt[i] }
+    let end = HEADER + n
+    let tag = aead.aead_seal_in_place(&m.key, &m.nonce, context, &mut out[HEADER..end])
+    for i in 0..16 { out[end + i] = tag[i] }
+    Ok(n + OVERHEAD)
+}
+
+// On success, record[0..n] is the plaintext and the rest is cleared.
+// Authentication precedes decryption. Any failure leaves record intact.
+pub fn open_in_place(key: &[u8; 32], context: &[u8], record: &mut [u8]) -> Result<usize, Error> {
+    if record.len() < OVERHEAD { return Err(Error.Invalid) }
+    let n = record.len() - OVERHEAD
+    if n > MAX_PLAINTEXT { return Err(Error.TooLarge) }
+    for i in 0..4 {
+        if record[i] != MAGIC[i] { return Err(Error.Invalid) }
+    }
+    let m = derive(key, &record[4..HEADER])
+    let end = HEADER + n
+    var tag: [u8; 16] = [0; 16]
+    for i in 0..16 { tag[i] = record[end + i] }
+    if !aead.aead_open_in_place(&m.key, &m.nonce, context, &mut record[HEADER..end], &tag) {
+        return Err(Error.Invalid)
+    }
+    for i in 0..n { record[i] = record[HEADER + i] }
+    for i in n..record.len() { record[i] = 0 }
+    Ok(n)
+}

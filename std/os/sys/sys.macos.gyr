@@ -118,9 +118,14 @@ pub fn open(path: &u8, flags: i32, mode: u32) -> Result<Fd, Errno> {
 
 pub fn read(fd: &Fd, buf: &mut [u8]) -> Result<usize, Errno> { sys_read(fd, buf) }
 
-// buf filled from the system's random number generator (arc4random_buf(3),
-// which cannot fail): std.tls's keys.
-pub fn random(buf: &mut [u8]) { sys_arc4random_buf(buf) }
+// arc4random_buf has no failure return.
+pub fn try_random(buf: &mut [u8]) -> Result<(), Errno> {
+    sys_arc4random_buf(buf)
+    Ok(())
+}
+
+// Callers without an error channel must never continue with unfilled bytes.
+pub fn random(buf: &mut [u8]) { try_random(buf).unwrap() }
 
 pub fn write(fd: &Fd, data: &[u8]) -> Result<usize, Errno> { sys_write(fd, data) }
 

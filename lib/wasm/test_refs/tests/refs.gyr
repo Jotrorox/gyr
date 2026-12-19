@@ -1,0 +1,129 @@
+use wasm
+
+// run grows table a next to b, initializes it from a passive segment,
+// drops the segment, copies overlapping entries and transfers between
+// tables. It then fills a and sets a[3] from b[2]. Indirect calls to
+// b[0], b[1], a[3] and table.size a produce the result tuple.
+const TABLES: [u8] = b"\0asm\x01\0\0\0\x01\x0f\x03`\0\x01\x7f`\0\x04\x7f\x7f\x7f\x7f`\0\0\x03\x07\x06\0\0\x01\x02\0\x02\x04\x09\x02p\x01\x01\x05p\x01\x03\x03\x05\x04\x01\x03\x01\x01\x07/\x07\x01a\x01\0\x01b\x01\x01\x05three\0\0\x03run\0\x02\x05again\0\x03\x04fail\0\x04\x06bounds\0\x05\x09\x12\x02\x05p\x02\xd2\0\x0b\xd2\x01\x0b\x02\x01A\x02\x0b\0\x01\x01\x0a}\x06\x04\0A\x03\x0b\x04\0A\x04\x0bN\0\xd0pA\x03\xfc\x0f\0\x1aA\0A\0A\x02\xfc\x0c\0\0\xfc\x0d\0A\x01A\0A\x02\xfc\x0e\0\0A\0A\x01A\x02\xfc\x0e\x01\0A\0\xd2\0A\x03\xfc\x11\0A\x03A\x02%\x01&\0A\0\x11\0\x01A\x01\x11\0\x01A\x03\x11\0\0\xfc\x10\0\x0b\x0c\0A\0A\0A\x01\xfc\x0c\0\0\x0b\x09\0\xd0pA\x02\xfc\x0f\0\x0b\x0b\0A\x02\xd0pA\x03\xfc\x11\0\x0b\0,\x04name\x01\x0e\x02\0\x05three\x01\x04four\x04\x06\x01\0\x03sig\x05\x07\x02\0\x01a\x01\x01b\x08\x04\x01\0\x01p"
+fn exercise_tables(threaded: bool) {
+    var m = wasm.create()
+    let args: [wasm.Value; ..1] = []
+    let r = if threaded {
+        wasm.run_threaded_many(&mut m, &TABLES, &wasm.DEFAULT_LIMITS, "run", &args, 1).unwrap()
+    } else {
+        wasm.init(&mut m, &TABLES, &wasm.DEFAULT_LIMITS).unwrap()
+        wasm.call_many(&mut m, "run", &args).unwrap()
+    }
+    assert(r.values.len() == 4)
+    assert(r.values[0].bits == 3 && r.values[1].bits == 4)
+    assert(r.values[2].bits == 4 && r.values[3].bits == 4)
+    assert(wasm.table_size(&m, "a").unwrap() == 4)
+    assert(wasm.table_size(&m, "b").unwrap() == 3)
+    assert(wasm.call(&mut m, "again", &args) == Err(wasm.Error.Bounds))
+    assert(wasm.call(&mut m, "fail", &args).unwrap().bits == 0xffffffff)
+    assert(wasm.call(&mut m, "bounds", &args) == Err(wasm.Error.Bounds))
+    assert(wasm.table_get(&m, "a", 2).unwrap().bits == wasm.function_ref(&m, "three").unwrap().bits)
+    assert(wasm.table_get(&m, "a", 4) == Err(wasm.Error.Bounds))
+}
+#[test]
+fn table_operations() { exercise_tables(false) }
+#[test]
+fn threaded_tables() { exercise_tables(true) }
+
+#[test]
+fn typed_function_calls() {
+    // Two structurally identical signatures, an initialized non-null
+    // local, call_ref, return_call_ref and a nullable typed table.
+    let bytes = b"\0asm\x01\0\0\0\x01\x18\x05`\x01\x7f\x01\x7f`\x01\x7f\x01\x7f`\0\0`\x01d\0\x01\x7f`\0\x01\x7f\x03\x07\x06\0\x02\0\0\x03\x04\x04\x05\x01c\0\0\x02\x07,\x07\x03inc\0\0\x03bad\0\x01\x01t\x01\0\x03run\0\x02\x04tail\0\x03\x04take\0\x04\x04null\0\x05\x09\x0c\x01\x06\0A\0\x0bd\0\x01\xd2\0\x0b\x0a<\x06\x07\0 \0A\x01j\x0b\x02\0\x0b\x12\x01\x01d\x01A\0%\0\xd4!\x01 \0 \x01\x14\x01\x0b\x08\0 \0\xd2\0\x15\0\x0b\x08\0A\x08 \0\x14\0\x0b\x0a\0A\0A\x01%\0\x14\0\x0b\00\x04name\x01\x0b\x02\0\x03inc\x01\x03bad\x02\x06\x01\x02\x01\x01\x01f\x04\x0e\x02\0\x05unary\x01\x04same\x05\x04\x01\0\x01t"
+    var m = wasm.create()
+    wasm.init(&mut m, bytes, &wasm.DEFAULT_LIMITS).unwrap()
+    let args = [wasm.i32_value(6)]
+    assert(wasm.call(&mut m, "run", &args).unwrap().bits == 7)
+    assert(wasm.call(&mut m, "tail", &args).unwrap().bits == 7)
+    let ok = wasm.function_ref(&m, "inc").unwrap()
+    let bad = wasm.function_ref(&m, "bad").unwrap()
+    assert(wasm.call(&mut m, "take", &[ok]).unwrap().bits == 9)
+    assert(wasm.call(&mut m, "take", &[bad]) == Err(wasm.Error.Signature))
+    assert(wasm.call(&mut m, "take", &[wasm.null_func()]) == Err(wasm.Error.Signature))
+    let none: [wasm.Value; ..1] = []
+    assert(wasm.call(&mut m, "null", &none) == Err(wasm.Error.IndirectCall))
+    assert(wasm.table_set(&mut m, "t", 1, bad) == Err(wasm.Error.Signature))
+    wasm.table_set(&mut m, "t", 1, ok).unwrap()
+    assert(wasm.call(&mut m, "null", &none).unwrap().bits == 1)
+}
+
+#[test]
+fn imported_table_aliases() {
+    // Import the same externref table twice, grow through the second
+    // index and observe the newly inserted token through the first.
+    let bytes = b"\0asm\x01\0\0\0\x01\x08\x01`\x01o\x03oo\x7f\x02\x1d\x02\x04test\x03ids\x01o\x01\x01\x05\x04test\x03ids\x01o\x01\x01\x05\x03\x02\x01\0\x07\x0d\x02\x03ids\x01\0\x03run\0\0\x0a\x17\x01\x15\0A\0%\0 \0A\x01\xfc\x0f\x01\x1aA\x01%\0 \0\xd1\x0b\0\x0e\x04name\x05\x07\x02\0\x01a\x01\x01b"
+    var m = wasm.create()
+    wasm.bind_table(&mut m, "test", "ids", wasm.EXTERNREF, &[wasm.externref(17)], 5).unwrap()
+    wasm.init(&mut m, bytes, &wasm.DEFAULT_LIMITS).unwrap()
+    let r = wasm.call_many(&mut m, "run", &[wasm.externref(19)]).unwrap()
+    assert(r.values[0].bits == 17 && r.values[1].bits == 19 && r.values[2].bits == 0)
+    assert(wasm.table_size(&m, "ids").unwrap() == 2)
+    assert(wasm.table_set(&mut m, "ids", 0, wasm.null_func()) == Err(wasm.Error.Signature))
+}
+
+#[test]
+fn branch_refinement() {
+    // br_on_null and br_on_non_null choose opposite control paths.
+    let bytes = b"\0asm\x01\0\0\0\x01\x06\x01`\x01o\x01\x7f\x03\x03\x02\0\0\x07\x14\x02\x06branch\0\0\x07branch2\0\x01\x0a\x22\x02\x0f\0\x02@ \0\xd5\0\x1aA\x01\x0f\x0bA\0\x0b\x10\0\x02do \0\xd6\0A\0\x0f\x0b\x1aA\x01\x0b\0\x16\x04name\x03\x0f\x02\0\x01\0\x03end\x01\x01\0\x03end"
+    var m = wasm.create()
+    wasm.init(&mut m, bytes, &wasm.DEFAULT_LIMITS).unwrap()
+    for i in 0..2 {
+        let v = wasm.externref(i as u64)
+        assert(wasm.call(&mut m, "branch", &[v]).unwrap().bits == v.bits)
+        assert(wasm.call(&mut m, "branch2", &[v]).unwrap().bits == v.bits)
+    }
+}
+#[test]
+fn tail_call_reuses_frame() {
+    // Count down by alternating return_call and return_call_indirect.
+    let bytes = b"\0asm\x01\0\0\0\x01\x06\x01`\x01\x7f\x01\x7f\x03\x02\x01\0\x04\x04\x01p\0\x01\x07\x07\x01\x03run\0\0\x09\x07\x01\0A\0\x0b\x01\0\x0a&\x01$\0 \0E\x04@A\x07\x0f\x0b \0A\x01q\x04@ \0A\x01k\x12\0\x0b \0A\x01kA\0\x13\0\0\x0b\0\x13\x04name\x01\x06\x01\0\x03run\x04\x04\x01\0\x01t"
+    var m = wasm.create()
+    var limits = wasm.DEFAULT_LIMITS
+    limits.calls = 1
+    wasm.init(&mut m, bytes, &limits).unwrap()
+    assert(wasm.call(&mut m, "run", &[wasm.i32_value(2000)]).unwrap().bits == 7)
+}
+
+fn rejects(bytes: &[u8]) -> bool {
+    var m = wasm.create()
+    wasm.init(&mut m, bytes, &wasm.DEFAULT_LIMITS).is_err()
+}
+#[test]
+fn invalid_refs() {
+    // Non-defaultable table without initializer, an invalid heap type,
+    // a ref.func missing its declaration and an uninitialized local.
+    assert(rejects("\0asm\x01\0\0\0\x04\x05\x01\x64\x70\0\x01"))
+    assert(rejects("\0asm\x01\0\0\0\x04\x05\x01\x63\0\0\x01"))
+    assert(rejects(b"\0asm\x01\0\0\0\x01\x05\x01\x60\0\x01\x70\x03\x02\x01\0\x0a\x06\x01\x04\0\xd2\0\x0b"))
+    assert(rejects("\0asm\x01\0\0\0\x01\x05\x01\x60\0\x01\x70\x03\x02\x01\0\x0a\x09\x01\x07\x01\x01\x64\x70\x20\0\x0b"))
+}
+
+#[test]
+fn function_identity() {
+    var a = wasm.create()
+    var b = wasm.create()
+    wasm.init(&mut a, &TABLES, &wasm.DEFAULT_LIMITS).unwrap()
+    wasm.init(&mut b, &TABLES, &wasm.DEFAULT_LIMITS).unwrap()
+    let f = wasm.function_ref(&a, "three").unwrap()
+    let g = wasm.function_ref(&b, "three").unwrap()
+    assert(f.bits != g.bits)
+    assert(wasm.table_set(&mut b, "a", 0, f) == Err(wasm.Error.Signature))
+    wasm.table_set(&mut b, "a", 0, g).unwrap()
+}
+
+#[test]
+fn recursive_type_scope() {
+    // Two mutually recursive function signatures can use each other
+    // within the same rec group. Outside that group a forward use fails.
+    var m = wasm.create()
+    let bytes = "\0asm\x01\0\0\0\x01\x0d\x01\x4e\x02\x60\x01\x63\x01\0\x60\x01\x63\0\0"
+    wasm.init(&mut m, bytes, &wasm.DEFAULT_LIMITS).unwrap()
+    assert(rejects("\0asm\x01\0\0\0\x01\x0b\x02\x60\x01\x63\x01\0\x60\x01\x63\0\0"))
+    // ref.func cannot initialize an externref global.
+    assert(rejects(b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x06\x06\x01\x6f\0\xd2\0\x0b\x0a\x04\x01\x02\0\x0b"))
+}

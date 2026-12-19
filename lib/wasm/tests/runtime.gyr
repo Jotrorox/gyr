@@ -1,0 +1,183 @@
+use wasm
+#[test]
+fn empty_module() {
+    var m = wasm.create()
+    wasm.init(&mut m, "\0asm\x01\0\0\0", &wasm.DEFAULT_LIMITS).unwrap()
+}
+
+fn module_bytes(out: &mut [u8; >..], params: &[u8], result: u8, body: &[u8]) {
+    // One exported function named f, with one result and no declared locals.
+    out.extend("\0asm\x01\0\0\0\x01")
+    out.push(5 + (params.len() as u8))
+    out.extend("\x01\x60")
+    out.push(params.len() as u8)
+    out.extend(params)
+    out.push(1)
+    out.push(result)
+    out.extend("\x03\x02\x01\0\x07\x05\x01\x01f\0\0\x0a")
+    out.push(4 + (body.len() as u8))
+    out.push(1)
+    out.push(2 + (body.len() as u8))
+    out.push(0)
+    out.extend(body)
+    out.push(11)
+}
+
+fn eval(params: &[u8], result: u8, body: &[u8], args: &[wasm.Value]) -> Result<wasm.Value, wasm.Error> {
+    var bytes: [u8; >..] = []
+    module_bytes(&mut bytes, params, result, body)
+    var vm = wasm.create()
+    wasm.init(&mut vm, &bytes, &wasm.DEFAULT_LIMITS)?
+    wasm.call(&mut vm, "f", args)
+}
+fn i32_op(code: u8, x: i32, y: i32) -> Result<wasm.Value, wasm.Error> {
+    let code_bytes: [u8; 5] = [32, 0, 32, 1, code]
+    eval("\x7f\x7f", wasm.I32, &code_bytes, &[wasm.i32_value(x), wasm.i32_value(y)])
+}
+fn unary(code: u8, result: u8, v: wasm.Value) -> Result<wasm.Value, wasm.Error> {
+    let body: [u8; 3] = [32, 0, code]
+    eval(&[v.kind], result, &body, &[v])
+}
+#[test]
+fn arithmetic_and_traps() {
+    assert(i32_op(0x6a, -1, 1).unwrap().bits == 0)
+    assert(i32_op(0x6b, 0, 1).unwrap().bits == 0xffffffff)
+    assert(i32_op(0x6c, 0x40000000, 4).unwrap().bits == 0)
+    assert(i32_op(0x6d, -5, 2).unwrap().bits == 0xfffffffe)
+    assert(i32_op(0x6d, -2147483648, -1) == Err(wasm.Error.Overflow))
+    assert(i32_op(0x6e, -1, 0) == Err(wasm.Error.DivisionByZero))
+    assert(i32_op(0x6f, -2147483648, -1).unwrap().bits == 0)
+    assert(i32_op(0x75, -2, 33).unwrap().bits == 0xffffffff)
+    assert(i32_op(0x76, -2, 33).unwrap().bits == 0x7fffffff)
+    assert(i32_op(0x77, -2147483648, 1).unwrap().bits == 1)
+    assert(i32_op(0x78, 1, 1).unwrap().bits == 0x80000000)
+    assert(unary(0x67, wasm.I32, wasm.i32_value(0)).unwrap().bits == 32)
+    assert(unary(0x68, wasm.I32, wasm.i32_value(0)).unwrap().bits == 32)
+    assert(unary(0x69, wasm.I32, wasm.i32_value(-1)).unwrap().bits == 32)
+    assert(unary(0xac, wasm.I64, wasm.i32_value(-1)).unwrap().bits == 0xffffffffffffffff)
+    assert(unary(0xc0, wasm.I32, wasm.i32_value(128)).unwrap().bits == 0xffffff80)
+    assert(unary(0xc3, wasm.I64, wasm.i64_value(65535)).unwrap().bits == 0xffffffffffffffff)
+    let none: [wasm.Value; ..1] = []
+    assert(eval("", wasm.I64, b"\x42\x80\x80\x80\x80\x80\x80\x80\x80\x80\x7f", &none).unwrap().bits == 0x8000000000000000)
+    assert(eval("", wasm.I32, b"\x41\xff\xff\xff\xff\x7f", &none).unwrap().bits == 0xffffffff)
+}
+
+#[test]
+fn floats_and_conversions() {
+    assert(wasm.as_f32(unary(0x91, wasm.F32, wasm.f32_value(9.0)).unwrap()) == 3.0)
+    assert(wasm.as_f64(unary(0x9e, wasm.F64, wasm.f64_value(2.5)).unwrap()) == 2.0)
+    assert(wasm.as_f64(unary(0x9e, wasm.F64, wasm.f64_value(-3.5)).unwrap()) == -4.0)
+    assert(unary(0x9e, wasm.F64, wasm.f64_value(-0.5)).unwrap().bits == 0x8000000000000000)
+    assert(unary(0xaa, wasm.I32, wasm.f64_value(-1234.99)).unwrap().bits == 0xfffffb2e)
+    assert(unary(0xab, wasm.I32, wasm.f64_value(4294967296.0)) == Err(wasm.Error.Overflow))
+    assert(unary(0xb1, wasm.I64, wasm.f64_value(9223372036854775808.0)).unwrap().bits == 0x8000000000000000)
+    let signaling = wasm.Value { hi: 0, kind: wasm.F64, bits: 0x7ff0000000000001 }
+    for op in 0x9b..0x9f {
+        assert((unary(op as u8, wasm.F64, signaling).unwrap().bits & 0x7ff8000000000000) == 0x7ff8000000000000)
+    }
+    let nan = wasm.Value { hi: 0, kind: wasm.F32, bits: 0x7fc00000 }
+    assert(unary(0xa8, wasm.I32, nan) == Err(wasm.Error.Conversion))
+    let zeros = [wasm.f32_value(0.0), wasm.Value { hi: 0, kind: wasm.F32, bits: 0x80000000 }]
+    assert(eval("\x7d\x7d", wasm.F32, b"\x20\0\x20\x01\x96", &zeros).unwrap().bits == 0x80000000)
+    assert(eval("\x7d\x7d", wasm.F32, b"\x20\0\x20\x01\x97", &zeros).unwrap().bits == 0)
+}
+
+#[test]
+fn control() {
+    let yes = [wasm.i32_value(1)]
+    let no = [wasm.i32_value(0)]
+    let branch = "\x20\0\x04\x7f\x41\x07\x05\x41\x09\x0b"
+    assert(eval("\x7f", wasm.I32, branch, &yes).unwrap().bits == 7)
+    assert(eval("\x7f", wasm.I32, branch, &no).unwrap().bits == 9)
+    // Select between the enclosing block and the function label.
+    let table = "\x02\x7f\x41\x07\x20\0\x0e\x01\0\x01\x0b\x41\x01\x6a"
+    assert(eval("\x7f", wasm.I32, table, &yes).unwrap().bits == 7)
+    assert(eval("\x7f", wasm.I32, table, &no).unwrap().bits == 8)
+    assert(eval("\x7f", wasm.I32, b"\0", &yes) == Err(wasm.Error.Unreachable))
+    assert(eval("\x7f", wasm.I32, b"\x20\0", &[wasm.i64_value(1)]) == Err(wasm.Error.Signature))
+    assert(eval("\x7f", wasm.I32, b"\x20\0", &[wasm.Value { hi: 0, kind: wasm.I32, bits: 0x100000000 }]) == Err(wasm.Error.Signature))
+}
+
+#[test]
+fn invalid_bodies() {
+    let args: [wasm.Value; ..1] = []
+    assert(eval("", wasm.I32, b"\x41\xff\xff\xff\xff\x08", &args).is_err())
+    assert(eval("", wasm.I64, b"\x42\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01", &args).is_err())
+    assert(eval("", wasm.I32, b"\x6a", &args).is_err())
+    assert(eval("", wasm.I32, b"\x42\x01", &args).is_err())
+    assert(eval("", wasm.I32, b"\x41\0\x41\0", &args).is_err())
+    assert(eval("", wasm.I32, b"\x20\0", &args).is_err())
+    assert(eval("", wasm.I32, b"\x0c\x01", &args).is_err())
+    assert(eval("", wasm.I32, b"\x41\0\x28\0\0", &args).is_err())
+    assert(eval("", wasm.I32, b"\x41\x01\x04\x7f\x41\0\x05\x42\0\x0b", &args).is_err())
+    assert(eval("", wasm.I32, b"\x41\x01\x04\x7f\x41\0\x0b", &args).is_err())
+    assert(eval("", wasm.I32, b"\x41\x01\x0b", &args).is_err())
+    assert(eval("", wasm.I32, b"\x41\x01\x05", &args).is_err())
+}
+
+fn limited(body: &[u8], limits: &wasm.Limits) -> Result<wasm.Value, wasm.Error> {
+    var bytes: [u8; >..] = []
+    module_bytes(&mut bytes, "", wasm.I32, body)
+    var vm = wasm.create()
+    wasm.init(&mut vm, &bytes, limits)?
+    let args: [wasm.Value; ..1] = []
+    wasm.call(&mut vm, "f", &args)
+}
+
+#[test]
+fn budget() {
+    var limits = wasm.DEFAULT_LIMITS
+    limits.fuel = 100
+    limits.calls = 12
+    assert(limited("\x03\x40\x0c\0\x0b\x41\0", &limits) == Err(wasm.Error.Fuel))
+    assert(limited("\x10\0", &limits) == Err(wasm.Error.Stack))
+    limits.stack = 1
+    assert(limited("\x41\0\x41\0\x6a", &limits) == Err(wasm.Error.Stack))
+    limits.pages = 0
+    var m = wasm.create()
+    assert(wasm.init(&mut m, "\0asm\x01\0\0\0\x05\x03\x01\0\x01", &limits) == Err(wasm.Error.Limit))
+    assert(wasm.init(&mut m, "\0asm\x01\0\0\0", &limits) == Err(wasm.Error.State))
+}
+
+#[test]
+fn saturating_conversions() {
+    let signaling = wasm.Value { hi: 0, kind: wasm.F64, bits: 0x7ff0000000000001 }
+    for op in 0x9b..0x9f {
+        assert((unary(op as u8, wasm.F64, signaling).unwrap().bits & 0x7ff8000000000000) == 0x7ff8000000000000)
+    }
+    let nan = wasm.Value { hi: 0, kind: wasm.F32, bits: 0x7fc00000 }
+    assert(eval("\x7d", wasm.I32, b"\x20\0\xfc\0", &[nan]).unwrap().bits == 0)
+    assert(eval("\x7c", wasm.I32, b"\x20\0\xfc\x02", &[wasm.f64_value(-2147483649.0)]).unwrap().bits == 0x80000000)
+    let inf = wasm.Value { hi: 0, kind: wasm.F64, bits: 0x7ff0000000000000 }
+    assert(eval("\x7c", wasm.I64, b"\x20\0\xfc\x07", &[inf]).unwrap().bits == 0xffffffffffffffff)
+}
+
+fn rejects(input: &[u8]) {
+    var vm = wasm.create()
+    assert(wasm.init(&mut vm, input, &wasm.DEFAULT_LIMITS).is_err())
+}
+
+#[test]
+fn malformed_sections() {
+    rejects("\0asm\x01\0\0\0\x01\x01\0\x01\x01\0")
+    rejects("\0asm\x01\0\0\0\x03\x01\0\x01\x01\0")
+    rejects("\0asm\x01\0\0\0\x0c\x01\x01")
+    rejects(b"\0asm\x01\0\0\0\0\x02\x01\xff")
+    rejects(b"\0asm\x01\0\0\0\0\x80\x80\x80\x80\x80\0")
+    rejects(b"\0asm\x01\0\0\0\0\x81\x80\x80\x80\x10\0")
+    rejects("\0asm\x01\0\0\0\x05\x04\x01\x01\x02\x01")
+    rejects("\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0")
+}
+
+#[test]
+fn expanded_locals_limit() {
+    // Seventeen functions with one group of 65536 locals apiece. The
+    // input stays tiny even for an unreasonable total number of locals.
+    var bytes: [u8; >..] = []
+    bytes.extend("\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x12\x11")
+    for _i in 0..17 { bytes.push(0) }
+    bytes.extend("\x0a\x78\x11")
+    for _i in 0..17 { bytes.extend(b"\x06\x01\x80\x80\x04\x7f\x0b") }
+    var vm = wasm.create()
+    assert(wasm.init(&mut vm, &bytes, &wasm.DEFAULT_LIMITS) == Err(wasm.Error.Limit))
+}

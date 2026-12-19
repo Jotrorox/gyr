@@ -1,0 +1,135 @@
+use wasm
+#[test]
+fn increments() {
+    // (memory 1 2 shared) (func (export "f") (param i32) (result i32)
+    //   (i32.atomic.rmw.add (i32.const 0) (local.get 0)))
+    let bytes = b"\0asm\x01\0\0\0\x01\x06\x01\x60\x01\x7f\x01\x7f\x03\x02\x01\0\x05\x04\x01\x03\x01\x02\x07\x05\x01\x01f\0\0\x0a\x0c\x01\x0a\0\x41\0\x20\0\xfe\x1e\x02\0\x0b"
+    var vm = wasm.create()
+    wasm.init(&mut vm, bytes, &wasm.DEFAULT_LIMITS).unwrap()
+    var out = [wasm.UNIT; 4]
+    wasm.parallel(&mut vm, bytes, "f", &[1, 1, 1, 1], &mut out).unwrap()
+    var seen: u64 = 0
+    for v in out { seen = seen | (1 << v.bits) }
+    assert(seen == 15)
+    assert(wasm.call(&mut vm, "f", &[wasm.i32_value(0)]).unwrap().bits == 4)
+}
+#[test]
+fn single() {
+    let bytes = b"\0asm\x01\0\0\0\x01\x06\x01\x60\x01\x7f\x01\x7f\x03\x02\x01\0\x05\x04\x01\x03\x01\x02\x07\x05\x01\x01f\0\0\x0a\x0c\x01\x0a\0\x41\0\x20\0\xfe\x1e\x02\0\x0b"
+    var vm = wasm.create()
+    let v = wasm.run_threaded(&mut vm, bytes, &wasm.DEFAULT_LIMITS, "f", &[wasm.i32_value(7)], 1).unwrap()
+    assert(v.bits == 0)
+    assert(wasm.call(&mut vm, "f", &[wasm.i32_value(0)]).unwrap().bits == 7)
+}
+
+#[test]
+fn notify_once() {
+    // One guest waits for zero at address 0. Another notifies until it
+    // wakes exactly one waiter, then attempts a second notification.
+    let bytes = b"\0asm\x01\0\0\0\x01\x06\x01`\x01\x7f\x01\x7f\x03\x02\x01\0\x05\x04\x01\x03\x01\x01\x07\x05\x01\x01f\0\0\x0a+\x01)\0 \0E\x04@A\0B\0B\x7f\xfe\x02\x03\0\x0f\x0b\x03@A\0A\x01\xfe\0\x02\0E\x0d\0\x0bA\0A\x01\xfe\0\x02\0\x0b"
+    var vm = wasm.create()
+    wasm.init(&mut vm, bytes, &wasm.DEFAULT_LIMITS).unwrap()
+    var out = [wasm.UNIT; 2]
+    wasm.parallel(&mut vm, bytes, "f", &[0, 1], &mut out).unwrap()
+    assert(out[0].bits == 0 && out[1].bits == 0)
+}
+
+#[test]
+fn wasi_spawn_and_grow() {
+    // The parent sets its own global to 6 and spawns with argument 42.
+    // The child grows the shared memory and writes its private global
+    // to the new page, then stores tid + argument and notifies the parent.
+    let bytes = b"\0asm\x01\0\0\0\x01\x0f\x03`\x01\x7f\x01\x7f`\0\x01\x7f`\x02\x7f\x7f\0\x02$\x02\x03env\x06memory\x02\x03\x01\x02\x04wasi\x0cthread-spawn\0\0\x03\x03\x02\x01\x02\x06\x06\x01\x7f\x01A\x05\x0b\x07\x1f\x03\x01g\x03\0\x03run\0\x01\x11wasi_thread_start\0\x02\x0aL\x02$\0A\x06$\0A*\x10\0A\0H\x04@A\x7f\x0f\x0bA\0A\0B\x7f\xfe\x01\x02\0\x1aA\0\xfe\x10\x02\0\x0b%\0A\x01@\0\x1aA\x80\x80\x04#\0\xfe\x17\x02\0A\0 \x01 \0j\xfe\x17\x02\0A\0A\x01\xfe\0\x02\0\x1a\x0b"
+    let args: [wasm.Value; ..1] = []
+    var vm = wasm.create()
+    let v = wasm.run_threaded(&mut vm, bytes, &wasm.DEFAULT_LIMITS, "run", &args, 1).unwrap()
+    assert(v.bits == 43)
+    assert(wasm.global(&vm, "g").unwrap().bits == 6)
+    assert(wasm.memory_size(&vm) == 2 * wasm.PAGE_SIZE)
+    var data: [u8; 4] = [0; 4]
+    wasm.read(&vm, wasm.PAGE_SIZE, &mut data).unwrap()
+    assert(data[0] == 5)
+    var limited = wasm.create()
+    let denied = wasm.run_threaded(&mut limited, bytes, &wasm.DEFAULT_LIMITS, "run", &args, 0).unwrap()
+    assert(denied.bits == 0xffffffff)
+}
+
+#[test]
+fn trap_cancels_wait() {
+    // The child traps while the parent waits indefinitely.
+    let bytes = b"\0asm\x01\0\0\0\x01\x0f\x03`\x01\x7f\x01\x7f`\0\x01\x7f`\x02\x7f\x7f\0\x02$\x02\x03env\x06memory\x02\x03\x01\x02\x04wasi\x0cthread-spawn\0\0\x03\x03\x02\x01\x02\x07\x1b\x02\x03run\0\x01\x11wasi_thread_start\0\x02\x0a\x17\x02\x11\0A*\x10\0\x1aA\0A\0B\x7f\xfe\x01\x02\0\x0b\x03\0\0\x0b"
+    var vm = wasm.create()
+    let args: [wasm.Value; ..1] = []
+    let r = wasm.run_threaded(&mut vm, bytes, &wasm.DEFAULT_LIMITS, "run", &args, 1)
+    assert(r == Err(wasm.Error.Unreachable))
+}
+
+#[test]
+fn nested_host_call() {
+    // The child calls test.double(21) and stores the result.
+    let bytes = b"\0asm\x01\0\0\0\x01\x0f\x03`\x01\x7f\x01\x7f`\0\x01\x7f`\x02\x7f\x7f\0\x022\x03\x03env\x06memory\x02\x03\x01\x02\x04wasi\x0cthread-spawn\0\0\x04test\x06double\0\0\x03\x03\x02\x01\x02\x07\x1b\x02\x03run\0\x02\x11wasi_thread_start\0\x03\x0a\x15\x02\x06\0A\x15\x10\0\x0b\x0c\0A\0 \x01\x10\x01\xfe\x17\x02\0\x0b"
+    var vm = wasm.create()
+    let args: [wasm.Value; ..1] = []
+    let imports = [wasm.Import { module: "test", name: "double", params: "\x7f", result: wasm.I32, id: 8 }]
+    var calls: usize = 0
+    fn handler(cb: &mut wasm.Callback) -> Result<wasm.Value, wasm.Error> {
+        calls += 1
+        assert(cb.id == 8)
+        cb.memory[4] = 9
+        Ok(wasm.i32_value((cb.args[0].bits * 2) as i32))
+    }
+    let v = wasm.run_threaded_with(&mut vm, bytes, &wasm.DEFAULT_LIMITS, "run", &args, 1, &imports, handler).unwrap()
+    assert(v.bits == 1 && calls == 1)
+    var data: [u8; 5] = [0; 5]
+    wasm.read(&vm, 0, &mut data).unwrap()
+    assert(data[0] == 42 && data[4] == 9)
+}
+
+#[test]
+fn tuple_and_vector_import() {
+    // run calls the host split(5) and forwards all three results.
+    let bytes = b"\0asm\x01\0\0\0\x01\x0e\x02`\x01\x7f\x03\x7f~{`\0\x03\x7f~{\x02\x0e\x01\x04test\x05split\0\0\x03\x02\x01\x01\x05\x04\x01\x03\x01\x01\x07\x07\x01\x03run\0\x01\x0a\x08\x01\x06\0A\x05\x10\0\x0b"
+    let args: [wasm.Value; ..1] = []
+    let imports = [wasm.MultiImport { module: "test", name: "split", params: "\x7f", results: "\x7f\x7e\x7b", id: 8 }]
+    fn handler(cb: &mut wasm.Callback) -> Result<wasm.Value, wasm.Error> {
+        cb.results.push(cb.args[0])
+        cb.results.push(wasm.i64_value(-2))
+        cb.results.push(wasm.v128_value(8, 9))
+        Ok(wasm.UNIT)
+    }
+    var vm = wasm.create()
+    let tuple = wasm.run_threaded_many_with(&mut vm, bytes, &wasm.DEFAULT_LIMITS, "run", &args, 1, &imports, handler).unwrap()
+    assert(tuple.values.len() == 3)
+    assert(tuple.values[0].bits == 5 && tuple.values[1].bits == 0xfffffffffffffffe)
+    assert(tuple.values[2].kind == wasm.V128 && tuple.values[2].bits == 8 && tuple.values[2].hi == 9)
+}
+
+fn check_memory(bytes: &[u8], allow: bool) -> Result<(), wasm.Error> {
+    var vm = wasm.create()
+    if allow { return wasm.init_shared(&mut vm, bytes, &wasm.DEFAULT_LIMITS) }
+    wasm.init(&mut vm, bytes, &wasm.DEFAULT_LIMITS)
+}
+
+#[test]
+fn shared_memory_opt_in() {
+    // Shared memories require an explicit maximum. Importing one also
+    // requires an explicit host grant and the name env.memory.
+    let bytes = "\0asm\x01\0\0\0\x02\x10\x01\x03env\x06memory\x02\x03\x01\x02"
+    assert(check_memory(bytes, false) == Err(wasm.Error.MissingImport))
+    var vm = wasm.create()
+    wasm.init_shared(&mut vm, bytes, &wasm.DEFAULT_LIMITS).unwrap()
+    assert(wasm.memory_size(&vm) == wasm.PAGE_SIZE)
+    assert(check_memory("\0asm\x01\0\0\0\x05\x03\x01\x02\0", false) == Err(wasm.Error.Invalid))
+    var both: [u8; >..] = []
+    both.extend(bytes)
+    both.extend("\x05\x04\x01\x03\0\x01")
+    check_memory(&both, true).unwrap()
+}
+
+#[test]
+fn memory_import_rejects_mismatches() {
+    let unshared = "\0asm\x01\0\0\0\x02\x10\x01\x03env\x06memory\x02\x01\x01\x02"
+    assert(check_memory(unshared, true) == Err(wasm.Error.Signature))
+    let unknown = "\0asm\x01\0\0\0\x02\x10\x01\x03bad\x06memory\x02\x03\x01\x02"
+    assert(check_memory(unknown, true) == Err(wasm.Error.MissingImport))
+}

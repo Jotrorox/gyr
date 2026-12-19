@@ -1,0 +1,140 @@
+use wasm
+use os.sys
+use str
+
+// Use these two functions with wasm.init_with and wasm.call_with to compose
+// Preview 1 operations with other explicitly authorized imports.
+pub fn dispatch(c: &mut Context, cb: &mut wasm.Callback) -> Result<wasm.Value, wasm.Error> {
+    syscall(c, cb.id, &cb.args, cb.memory)
+}
+
+// Direct entry for embedders managing their own linear memory.
+pub fn syscall(c: &mut Context, id: u32, args: &[wasm.Value], memory: &mut [u8]) -> Result<wasm.Value, wasm.Error> {
+    if c.exited { return Err(wasm.Error.Exit) }
+    if id as usize >= TABLE.len() { return Err(wasm.Error.Host) }
+    let params = TABLE[id as usize].params
+    if args.len() != params.len() { return Err(wasm.Error.Signature) }
+    var a: [usize; 9] = [0; 9]
+    for i, v in args {
+        if v.kind != params[i] || (v.kind == wasm.I32 && v.bits > 0xffffffff) { return Err(wasm.Error.Signature) }
+        a[i] = v.bits as usize
+    }
+    ensure(c)
+    c.now = advance(c.now, 1000)
+    if id == PROC_EXIT || (id == PROC_RAISE && a[0] > 0 && a[0] <= 30) {
+        c.exited = true
+        c.code = a[0] as u32
+        if id == PROC_RAISE { c.signal = c.code; c.code += 128 }
+        return Err(wasm.Error.Exit)
+    }
+    let status: i32 = match perform(c, id, &a, memory) {
+        Ok(_) => 0,
+        Err(e) => e,
+    }
+    Ok(wasm.i32_value(status))
+}
+
+// Execute a Preview 1 core command or a Preview 2 component. Guest exit
+// never terminates the host.
+pub fn run(c: &mut Context, binary: &[u8], limits: &wasm.Limits) -> Result<u32, wasm.Error> {
+    if str.starts_with(binary, COMPONENT_HEADER) { return run_preview2(c, binary, limits) }
+    var vm = wasm.create()
+    fn handler(cb: &mut wasm.Callback) -> Result<wasm.Value, wasm.Error> {
+        dispatch(c, cb)
+    }
+    ensure(c)
+    if c.exited { return Err(wasm.Error.State) }
+    match wasm.init_with(&mut vm, binary, limits, imports(), handler) {
+        Err(wasm.Error.Exit) => return Ok(c.code),
+        Err(e) => return Err(e),
+        Ok(_) => {}
+    }
+    let args: [wasm.Value; ..1] = []
+    match wasm.call_with(&mut vm, "_start", &args, handler) {
+        Err(wasm.Error.Exit) => Ok(c.code),
+        Err(e) => Err(e),
+        Ok(v) => if v.kind == wasm.VOID { Ok(0) } else { Err(wasm.Error.Signature) },
+    }
+}
+
+fn check(mem: &[u8], p: usize, n: usize) -> Result<(), i32> {
+    if p > mem.len() || n > mem.len() - p { return Err(FAULT) }
+    Ok(())
+}
+fn get(m: &[u8], p: usize, n: usize) -> usize {
+    var out: usize = 0
+    for i in 0..n { out = out | ((m[p + i] as usize) << (i * 8)) }
+    out
+}
+fn put(m: &mut [u8], p: usize, n: usize, v: usize) {
+    for i in 0..n { m[p + i] = (v >> (i * 8)) as u8 }
+}
+fn zero(m: &mut [u8], p: usize, n: usize) { for i in 0..n { m[p + i] = 0 } }
+fn copy(m: &mut [u8], p: usize, s: &[u8]) { for i, b in s { m[p + i] = b } }
+
+fn strings(m: &mut [u8], p: usize, base: usize, s: &[u8], n: usize, sizes: bool) -> Result<(), i32> {
+    if sizes {
+        check(m, p, 4)?
+        check(m, base, 4)?
+        put(m, p, 4, n)
+        put(m, base, 4, s.len())
+        return Ok(())
+    }
+    check(m, p, 4 * n)?
+    check(m, base, s.len())?
+    var next = p
+    for i, b in s {
+        if i == 0 || s[i - 1] == 0 {
+            put(m, next, 4, base + i)
+            next += 4
+        }
+        m[base + i] = b
+    }
+    Ok(())
+}
+
+fn perform(c: &mut Context, id: u32, a: &[usize; 9], m: &mut [u8]) -> Result<(), i32> {
+    if id <= ARGS_SIZES_GET {
+        if id == ARGS_GET { spend(c, c.args.len())? }
+        return strings(m, a[0], a[1], &c.args, c.argc, id == ARGS_SIZES_GET)
+    }
+    if id == ENVIRON_GET || id == ENVIRON_SIZES_GET {
+        if id == ENVIRON_GET { spend(c, c.env.len())? }
+        return strings(m, a[0], a[1], &c.env, c.envc, id == ENVIRON_SIZES_GET)
+    }
+    if id == CLOCK_RES_GET || id == CLOCK_TIME_GET {
+        if a[0] > 3 { return Err(INVAL) }
+        let p = if id == CLOCK_RES_GET { a[1] } else { a[2] }
+        check(m, p, 8)?
+        put(m, p, 8, if id == CLOCK_RES_GET { 1 } else { c.now as usize })
+        return Ok(())
+    }
+    if id == RANDOM_GET {
+        check(m, a[0], a[1])?
+        spend(c, a[1])?
+        if sys.try_random(&mut m[a[0]..a[0] + a[1]]).is_err() { return Err(IO) }
+        return Ok(())
+    }
+    if id == SCHED_YIELD { return Ok(()) }
+    if id == PROC_RAISE { if a[0] != 0 { return Err(INVAL) }; return Ok(()) }
+    if id >= PATH_CREATE_DIRECTORY && id <= PATH_UNLINK_FILE { return paths(c, id, a, m) }
+    if id == POLL_ONEOFF { return poll(c, a, m) }
+    if id >= SOCK_ACCEPT { return socket_op(c, id, a, m) }
+    descriptor(c, id, a, m)
+}
+
+pub fn exit_code(c: &Context) -> u32 { c.code }
+
+// Worker callbacks reach the same context on the coordinating thread.
+pub fn run_threaded(c: &mut Context, binary: &[u8], limits: &wasm.Limits, max_threads: usize) -> Result<u32, wasm.Error> {
+    var vm = wasm.create()
+    fn handler(cb: &mut wasm.Callback) -> Result<wasm.Value, wasm.Error> { dispatch(c, cb) }
+    ensure(c)
+    if c.exited { return Err(wasm.Error.State) }
+    let args: [wasm.Value; ..1] = []
+    match wasm.run_threaded_with(&mut vm, binary, limits, "_start", &args, max_threads, imports(), handler) {
+        Err(wasm.Error.Exit) => Ok(c.code),
+        Err(e) => Err(e),
+        Ok(v) => if v.kind == wasm.VOID { Ok(0) } else { Err(wasm.Error.Signature) },
+    }
+}

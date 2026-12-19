@@ -1,0 +1,46 @@
+use std.crypto.storage as record
+use std.os.file
+use std.os.storage
+use std.os.sys
+use std.os.temp
+use std.str
+
+#[test]
+fn encrypted_file() {
+    var path: [u8; >..] = []
+    let f = temp.create_file("gyr-storage-", &mut path).unwrap()
+    file.close(f).unwrap()
+    let key = record.generate_key().unwrap()
+    var work: [u8; 128] = [0; 128]
+    storage.save(&path, &key, "account:1", "secret contents", &mut work).unwrap()
+    let stamp = file.stat(&path).unwrap()
+    assert(stamp.size == (15 + storage.OVERHEAD) as u64)
+    if !sys.ENV_FOLD { assert(stamp.mode == temp.FILE_MODE) }
+    var disk: [u8; >..] = []
+    _ = file.read_to(&path, &mut disk).unwrap()
+    assert(!str.contains(&disk, "secret contents"))
+    assert(str.eq(&disk, &work[0..disk.len()]))
+    // A failed save must leave the previous version readable.
+    assert(storage.save(&path, &key, "account:1", "other", &mut work[0..5]).is_err())
+    assert(storage.load(&path, &key, "account:2", &mut work).is_err())
+    assert(storage.load(&path, &key, "account:1", &mut work[0..disk.len() - 1]).is_err())
+    let n = storage.load(&path, &key, "account:1", &mut work[0..disk.len()]).unwrap()
+    assert(str.eq(&work[0..n], "secret contents"))
+    file.append_all(&path, "x").unwrap()
+    assert(storage.load(&path, &key, "account:1", &mut work[0..disk.len()]).is_err())
+    assert(storage.load(&path, &key, "account:1", &mut work).is_err())
+    storage.save(&path, &key, "account:1", "", &mut work).unwrap()
+    assert(storage.load(&path, &key, "account:1", &mut work).unwrap() == 0)
+    file.remove(&path).unwrap()
+    assert(storage.load(&path, &key, "account:1", &mut work).is_err())
+}
+
+#[test]
+fn random_slices() {
+    var a: [u8; 4098] = [0; 4098]
+    sys.try_random(&mut a[0..0]).unwrap()
+    sys.try_random(&mut a[1..4097]).unwrap()
+    assert(a[0] == 0 && a[4097] == 0)
+    let zeros: [u8; 256] = [0; 256]
+    assert(!str.eq(&a[1..257], &zeros) && !str.eq(&a[3841..4097], &zeros))
+}

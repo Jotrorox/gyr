@@ -1,0 +1,192 @@
+use str
+use str.utf8
+
+// Each body, section and name is bounded before a child reader sees it.
+struct Reader { data: &[u8], pos: usize }
+fn take(r: &mut Reader, count: usize) -> Result<&[u8], Error> {
+    let pos = r.pos
+    if count > r.data.len() - pos { return Err(Error.Invalid) }
+    r.pos += count
+    Ok(&r.data[pos..r.pos])
+}
+fn byte(r: &mut Reader) -> Result<u8, Error> { Ok(take(r, 1)?[0]) }
+fn expect(r: &mut Reader, b: u8) -> Result<(), Error> {
+    if byte(r)? != b { return Err(Error.Invalid) }
+    Ok(())
+}
+// Accept padded LEBs (common in linked code), checking unused high bits
+// in the last byte even when the value occupies its entire width.
+fn leb(r: &mut Reader, width: u32, signed: bool) -> Result<u64, Error> {
+    var n: u64 = 0
+    var shift: u32 = 0
+    loop {
+        let b = byte(r)?
+        let bits = b & 127
+        if width - shift <= 7 {
+            let sign: u8 = 1 << (width - shift - 1)
+            let mask = 0x7f & (0 -% (if signed { sign } else { sign << 1 }))
+            if b >= 128 || ((bits & mask) != 0 && (!signed || (bits & mask) != mask)) { return Err(Error.Invalid) }
+        }
+        n = n | ((bits as u64) << shift)
+        shift += 7
+        if b < 128 {
+            if signed && bits >= 64 && shift < 64 { n = n | (0xffffffffffffffff << shift) }
+            return Ok(if width == 32 { n & 0xffffffff } else { n })
+        }
+    }
+}
+fn index(r: &mut Reader) -> Result<usize, Error> { Ok(leb(r, 32, false)? as usize) }
+fn count(r: &mut Reader, cap: usize) -> Result<usize, Error> {
+    let n = index(r)?
+    if n > cap { return Err(Error.Limit) }
+    Ok(n)
+}
+fn vector(r: &mut Reader) -> Result<&[u8], Error> {
+    let n = index(r)?
+    take(r, n)
+}
+fn name(r: &mut Reader) -> Result<&[u8], Error> {
+    let s = vector(r)?
+    if !utf8.valid(s) { return Err(Error.Invalid) }
+    Ok(s)
+}
+fn checked_index(r: &mut Reader, end: usize) -> Result<usize, Error> {
+    let i = index(r)?
+    if i >= end { return Err(Error.Invalid) }
+    Ok(i)
+}
+fn immediate(r: &mut Reader, kind: u8) -> Result<u64, Error> {
+    if kind == I32 || kind == I64 { return leb(r, if kind == I32 { 32 } else { 64 }, true) }
+    var v: u64 = 0
+    let size: usize = if kind == F32 { 4 } else { 8 }
+    for i, b in take(r, size)? { v = v | ((b as u64) << (8 * i)) }
+    Ok(v)
+}
+fn initializer(m: &mut VM, r: &mut Reader, kind: u8) -> Result<u64, Error> {
+    Ok(initial_value(m, r, kind)?.bits)
+}
+
+fn link(m: &mut VM, r: &mut Reader, imports: &Bindings) -> Result<(), Error> {
+    let module = name(r)?
+    let field = name(r)?
+    let kind = byte(r)?
+    if kind == 1 { return table_link(m, r, module, field) }
+    if kind == 3 { return link_global(m, r, module, field) }
+    if kind == 2 { return memory_decl(m, r, true, module, field) }
+    if kind != 0 { return Err(Error.Unsupported) }
+    let sig = checked_index(r, m.signatures.len())?
+    if m.team != 0 { return link_worker(m, sig) }
+    let ty = m.signatures[sig]
+    for entry in imports.single {
+        if str.eq(entry.module, module) && str.eq(entry.name, field) {
+            let result = if ty.results.len() == 0 { VOID } else { ty.results[0] }
+            if !host_types(entry.params, &ty.params) || ty.results.len() > 1 || entry.result != ref_kind(result) { return Err(Error.Signature) }
+            m.funcs.push(Function { declared: false, sig: sig, pc: 0, end: 0, locals: 0, id: entry.id })
+            m.imports += 1
+            return Ok(())
+        }
+    }
+    for entry in imports.multi {
+        if str.eq(entry.module, module) && str.eq(entry.name, field) {
+            if !host_types(entry.params, &ty.params) || !host_types(entry.results, &ty.results) { return Err(Error.Signature) }
+            m.funcs.push(Function { declared: false, sig: sig, pc: 0, end: 0, locals: 0, id: entry.id })
+            m.imports += 1
+            return Ok(())
+        }
+    }
+    Err(Error.MissingImport)
+}
+fn export_entry(m: &mut VM, r: &mut Reader) -> Result<(), Error> {
+    let s = name(r)?
+    if s.len() > 256 { return Err(Error.Limit) }
+    for old in m.exports { if str.eq(&old.name, s) { return Err(Error.Invalid) } }
+    let kind = byte(r)?
+    let n: usize = match kind {
+        0 => m.funcs.len(),
+        1 => m.tables.len(),
+        2 => m.layout.count,
+        3 => m.globals.len(),
+        _ => return Err(Error.Unsupported),
+    }
+    var e = Export { name: [], kind: kind, index: checked_index(r, n)? }
+    if kind == 0 { m.funcs[e.index].declared = true }
+    e.name.extend(s)
+    m.exports.push(e)
+    Ok(())
+}
+fn section(m: &mut VM, id: u8, r: &mut Reader, imports: &Bindings) -> Result<(), Error> {
+    if id == 0 { let _ = name(r)?; r.pos = r.data.len(); return Ok(()) }
+    if id == 8 {
+        let f = checked_index(r, m.funcs.len())?
+        let sig = m.signatures[m.funcs[f].sig]
+        if sig.params.len() != 0 || sig.results.len() != 0 { return Err(Error.Invalid) }
+        m.start = Some(f)
+        return Ok(())
+    }
+    let n = count(r, 65536)?
+    if id == 12 { m.data_count = n; return Ok(()) }
+    if id == 10 && n != m.funcs.len() - m.imports { return Err(Error.Invalid) }
+    if (id == 7 && n > 1024) || (id == 2 && n > MAX_IMPORTS) { return Err(Error.Limit) }
+    for i in 0..n {
+        match id {
+            1 => type_group(m, r)?,
+            2 => link(m, r, imports)?,
+            3 => m.funcs.push(Function { declared: false, sig: checked_index(r, m.signatures.len())?, pc: 0, end: 0, locals: 0, id: 0 }),
+            4 => table_decl(m, r)?, 5 => memory_decl(m, r, false, "", "")?,
+            6 => {
+                let t = value_type(m, r)?
+                let flags = byte(r)?
+                if flags > 1 { return Err(Error.Invalid) }
+                let value = initial_value(m, r, t)?
+                m.globals.push(Global { value: value, writable: flags == 1, binding: 0 })
+            }
+            7 => export_entry(m, r)?,
+            9 => element(m, r)?,
+            10 => {
+                var body = Reader { data: vector(r)?, pos: 0 }
+                compile(m, &mut body, i + m.imports)?
+            }
+            11 => {
+                let flags = index(r)?
+                if flags > 2 || (flags == 0 && m.layout.count == 0) { return Err(Error.Invalid) }
+                let mem = if flags == 2 { checked_index(r, m.layout.count)? } else { 0 }
+                let start: usize = if flags == 1 { 0 } else { initializer(m, r, I32)? as usize }
+                let bytes = vector(r)?
+                if flags == 1 {
+                    m.segments.push(Segment { start: m.data.len(), size: bytes.len() })
+                    m.data.extend(bytes)
+                } else {
+                    init_data(m, mem, start, bytes)?
+                    m.segments.push(Segment { start: 0, size: 0 })
+                }
+            }
+            _ => return Err(Error.Unsupported),
+        }
+    }
+    Ok(())
+}
+fn decode(m: &mut VM, binary: &[u8], imports: &Bindings) -> Result<(), Error> {
+    var r = Reader { data: binary, pos: 0 }
+    if !str.eq(take(&mut r, 8)?, "\0asm\x01\0\0\0") { return Err(Error.Invalid) }
+    var last: u8 = 0
+    var code = false
+    var counted = false
+    while r.pos < binary.len() {
+        let id = byte(&mut r)?
+        if id > 12 { return Err(Error.Unsupported) }
+        if id != 0 {
+            // DataCount precedes Code in wire order.
+            let order = if id == 12 { 10 } else if id >= 10 { id + 1 } else { id }
+            if order <= last { return Err(Error.Invalid) }
+            last = order
+        }
+        if id == 12 { counted = true }
+        if id == 10 { code = true }
+        var part = Reader { data: vector(&mut r)?, pos: 0 }
+        section(m, id, &mut part, imports)?
+        if part.pos != part.data.len() { return Err(Error.Invalid) }
+    }
+    if !code && m.funcs.len() != m.imports { return Err(Error.Invalid) }
+    if counted && m.data_count != m.segments.len() { return Err(Error.Invalid) }
+    Ok(())
+}

@@ -1,0 +1,227 @@
+// A VM owns its decoded module, linear memory and explicit execution stacks.
+// No guest-controlled address or function index is ever a native pointer.
+use str
+use hal.host
+use encoding.num
+
+pub const I32: u8 = 0x7f
+pub const I64: u8 = 0x7e
+pub const F32: u8 = 0x7d
+pub const F64: u8 = 0x7c
+pub const V128: u8 = 0x7b
+pub const VOID: u8 = 0x40
+pub const PAGE_SIZE: usize = 65536
+pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024
+pub const MAX_IMPORTS: usize = 256
+pub const MAX_PARAMS: usize = 128
+pub const MAX_RESULTS: usize = 128
+
+// Fuel resets per invocation. Stack bounds both value and label counts.
+pub struct Limits { pub pages: usize, pub fuel: u64, pub calls: usize, pub stack: usize }
+pub const DEFAULT_LIMITS: Limits = Limits { pages: 256, fuel: 1000000, calls: 256, stack: 65536 }
+pub const MAX_LIMITS: Limits = Limits { pages: 1024, fuel: 18446744073709551615, calls: 65536, stack: 1048576 }
+
+pub enum Error {
+    Invalid, Unsupported, Limit, MissingImport, MissingExport, Signature, State,
+    Fuel, Stack, Bounds, Unreachable, IndirectCall, DivisionByZero, Overflow, Conversion, Host, Exit, Unaligned, WaitLimit,
+}
+
+pub struct Value { pub kind: u8, pub bits: u64, pub hi: u64 }
+pub const UNIT: Value = Value { hi: 0, kind: VOID, bits: 0 }
+pub fn i32_value(v: i32) -> Value { Value { hi: 0, kind: I32, bits: (v as u32) as u64 } }
+pub fn i64_value(v: i64) -> Value { Value { hi: 0, kind: I64, bits: v as u64 } }
+pub fn f32_value(v: f32) -> Value {
+    let x = v
+    Value { hi: 0, kind: F32, bits: host.view_as<u32, f32>(&x, host.addr_of(&x), 1)[0] as u64 }
+}
+pub fn f64_value(v: f64) -> Value { Value { hi: 0, kind: F64, bits: num.to_bits(v) } }
+pub fn v128_value(bits: u64, hi: u64) -> Value { Value { kind: V128, bits: bits, hi: hi } }
+pub fn as_f32(v: Value) -> f32 {
+    let x = v.bits as u32
+    host.view_as<f32, u32>(&x, host.addr_of(&x), 1)[0]
+}
+pub fn as_f64(v: Value) -> f64 { num.from_bits(v.bits) }
+fn fits(v: Value, kind: u8) -> bool {
+    v.kind == kind && (kind == V128 || v.hi == 0) && ((kind != I32 && kind != F32) || v.bits <= 0xffffffff)
+}
+
+// Only explicitly linked function imports can call the host.
+pub struct Import { pub module: &[u8], pub name: &[u8], pub params: &[u8], pub result: u8, pub id: u32 }
+pub struct MultiImport { pub module: &[u8], pub name: &[u8], pub params: &[u8], pub results: &[u8], pub id: u32 }
+struct Bindings { single: &[Import], multi: &[MultiImport] }
+pub struct Results { pub values: [Value; ..MAX_RESULTS] }
+
+// Guest memory is borrowed only for the duration of a host call. For a
+// multi-result function put all results in order in results and return UNIT.
+pub struct Callback {
+    pub id: u32,
+    pub args: [Value; ..MAX_PARAMS],
+    pub results: [Value; ..MAX_RESULTS],
+    pub memory: &mut mapped [u8],
+}
+struct Signature { params: [u8; ..MAX_PARAMS], results: [u8; ..MAX_RESULTS] }
+// Validation fixes each slot's type. Vector lanes occupy the low bits first.
+struct Slot { bits: u64, hi: u64 }
+fn typed(v: Slot, t: u8) -> Value { Value { kind: ref_kind(t), bits: v.bits, hi: v.hi } }
+fn slot(v: Value) -> Slot { Slot { bits: v.bits, hi: v.hi } }
+struct Function { declared: bool, sig: usize, pc: usize, end: usize, locals: usize, id: u32 }
+struct Global { value: Value, writable: bool, binding: usize }
+struct Export { name: [u8; ..256], kind: u8, index: usize }
+struct Op { code: u8, mem: usize, arg: u64, hi: u64, target: usize }
+struct Frame { base: usize, label: usize, pc: usize, results: usize }
+struct Label { base: usize, dest: usize, keep: usize }
+struct Segment { start: usize, size: usize }
+pub struct VM {
+    limits: Limits,
+    used: bool, ready: bool, busy: bool,
+    suspend: bool, awaiting: usize, resume_pc: usize,
+    signatures: [Signature; >..],
+    funcs: [Function; >..],
+    globals: [Global; >..], global_entries: [GlobalEntry; >..<], globals_active: bool, shared_globals: bool, global_identity: u64,
+    exports: [Export; >..],
+    imports: usize, expanded_locals: usize,
+    start: Option<usize>,
+    shared_memory: bool, team: usize, allow_shared_import: bool,
+    layout: Layout, memory: [u8; >..], memory_bindings: [MemoryBinding; ..MAX_MEMORIES],
+    team_main: bool, env_slot: usize,
+    pending_types: usize, ref_owner: u64, ref_types: [usize; ..REF_TYPES],
+    tables: [Table; ..MAX_TABLES], table: [usize; >..],
+    elems: [Elem; >..], elem_data: [usize; >..], table_imports: [TableGrant; ..MAX_TABLES],
+    data_count: usize, data: [u8; >..], segments: [Segment; >..],
+    ops: [Op; >..], branches: [usize; >..],
+    fuel: u64,
+    frames: [Frame; >..<], labels: [Label; >..<], values: [Slot; >..<],
+}
+
+// An empty instance. Allocate a fresh VM for every independent guest.
+pub fn create() -> VM {
+    VM { limits: DEFAULT_LIMITS, used: false, ready: false, busy: false,
+        suspend: false, awaiting: 0, resume_pc: 0,
+        signatures: [], funcs: [], globals: [], global_entries: [], globals_active: false, shared_globals: false, global_identity: 0, exports: [], imports: 0, expanded_locals: 0, start: None,
+        shared_memory: false, team: 0, allow_shared_import: false,
+        layout: EMPTY_LAYOUT, memory: [], memory_bindings: [], team_main: false, env_slot: MAX_MEMORIES, pending_types: 0, ref_owner: 0, ref_types: [], tables: [], table: [], elems: [], elem_data: [], table_imports: [],
+        data_count: 0, data: [], segments: [],
+        ops: [], branches: [], fuel: 0, frames: [], labels: [], values: [] }
+}
+
+fn deny(c: &mut Callback) -> Result<Value, Error> { Err(Error.Host) }
+
+// Validate the full module and run its start function with no imports.
+// Initialization consumes the opportunity to load code even on failure.
+pub fn init(m: &mut VM, binary: &[u8], limits: &Limits) -> Result<(), Error> {
+    let empty: [Import; ..1] = []
+    init_with(m, binary, limits, &empty, deny)
+}
+
+// Only listed imports with a matching signature are accepted. This handler
+// is used by the start function. Use call_with for later invocations.
+pub fn init_with(m: &mut VM, binary: &[u8], limits: &Limits, imports: &[Import], handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<(), Error> {
+    let empty: [MultiImport; ..1] = []
+    initialize(m, binary, limits, &Bindings { single: imports, multi: &empty }, handler)
+}
+
+// Declare the full result vector of every import, including empty vectors.
+pub fn init_multi(m: &mut VM, binary: &[u8], limits: &Limits, imports: &[MultiImport], handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<(), Error> {
+    let empty: [Import; ..1] = []
+    initialize(m, binary, limits, &Bindings { single: &empty, multi: imports }, handler)
+}
+
+fn prepare(m: &mut VM, binary: &[u8], limits: &Limits, imports: &Bindings) -> Result<(), Error> {
+    if m.used { return Err(Error.State) }
+    m.used = true
+    if limits.pages > MAX_LIMITS.pages || limits.calls > MAX_LIMITS.calls || limits.stack > MAX_LIMITS.stack || binary.len() > MAX_MODULE_BYTES || imports.single.len() + imports.multi.len() > MAX_IMPORTS { return Err(Error.Limit) }
+    m.limits = limits
+    assign_owner(m)?
+    decode(m, binary, imports)
+}
+
+fn initialize(m: &mut VM, binary: &[u8], limits: &Limits, imports: &Bindings, handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<(), Error> {
+    prepare(m, binary, limits, imports)?
+    if let Some(index) = m.start {
+        let args: [Value; ..1] = []
+        let _ = invoke(m, index, &args, handler)?
+    }
+    m.ready = true
+    Ok(())
+}
+
+// Invoke an exported function. Calling a host import traps.
+pub fn call(m: &mut VM, name: &[u8], args: &[Value]) -> Result<Value, Error> {
+    call_with(m, name, args, deny)
+}
+
+// Invoke with host dispatch enabled. A trap leaves prior side effects in
+// place. A later call begins with fresh execution stacks and fuel.
+pub fn call_with(m: &mut VM, name: &[u8], args: &[Value], handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<Value, Error> {
+    let result = dispatch(m, name, args, handler, true)?
+    if result.values.len() == 0 { return Ok(UNIT) }
+    Ok(result.values[0])
+}
+
+// Receive every result in WebAssembly stack order, including zero results.
+pub fn call_many(m: &mut VM, name: &[u8], args: &[Value]) -> Result<Results, Error> {
+    dispatch(m, name, args, deny, false)
+}
+
+pub fn call_many_with(m: &mut VM, name: &[u8], args: &[Value], handler: fn(&mut Callback) -> Result<Value, Error>) -> Result<Results, Error> {
+    dispatch(m, name, args, handler, false)
+}
+
+fn dispatch(m: &mut VM, name: &[u8], args: &[Value], handler: fn(&mut Callback) -> Result<Value, Error>, single: bool) -> Result<Results, Error> {
+    if !m.ready || m.busy { return Err(Error.State) }
+    if m.shared_globals && !m.globals_active { return Err(Error.State) }
+    let index = lookup(m, name, 0)?
+    // Refuse to discard results before any guest instructions run.
+    if single && m.signatures[m.funcs[index].sig].results.len() > 1 { return Err(Error.Signature) }
+    m.busy = true
+    let r = invoke(m, index, args, handler)
+    m.busy = false
+    r
+}
+
+fn lookup(m: &VM, name: &[u8], kind: u8) -> Result<usize, Error> {
+    for e in m.exports {
+        if e.kind == kind && str.eq(&e.name, name) { return Ok(e.index) }
+    }
+    Err(Error.MissingExport)
+}
+
+// Read an exported global.
+pub fn global(m: &VM, name: &[u8]) -> Result<Value, Error> {
+    if !m.ready || m.busy { return Err(Error.State) }
+    let i = lookup(m, name, 3)?
+    if m.globals[i].binding != 0 && !m.globals_active { return Err(Error.State) }
+    let v = global_value(m, i)
+    Ok(Value { kind: ref_kind(v.kind), bits: v.bits, hi: v.hi })
+}
+
+// Set a mutable exported global of the same type.
+pub fn set_global(m: &mut VM, name: &[u8], v: Value) -> Result<(), Error> {
+    if !m.ready || m.busy { return Err(Error.State) }
+    let i = lookup(m, name, 3)?
+    if !m.globals[i].writable || !value_fits(m, v, m.globals[i].value.kind) { return Err(Error.Signature) }
+    if m.globals[i].binding != 0 && !m.globals_active { return Err(Error.State) }
+    put_global(m, i, Value { kind: m.globals[i].value.kind, bits: v.bits, hi: v.hi })?
+    Ok(())
+}
+
+// Current linear memory size in bytes.
+pub fn memory_size(m: &VM) -> usize { linear_size(m) }
+pub fn remaining_fuel(m: &VM) -> u64 { m.fuel }
+
+fn check_range(size: usize, pos: usize, count: usize) -> Result<(), Error> {
+    if pos > size || count > size - pos { return Err(Error.Bounds) }
+    Ok(())
+}
+
+// Copy from guest memory between calls. Check the full range first.
+pub fn read(m: &VM, pos: usize, dst: &mut [u8]) -> Result<(), Error> {
+    if m.layout.count == 0 { return Err(Error.State) }
+    read_at(m, 0, pos, dst)
+}
+
+// Copy into guest memory between calls. Check the full range first.
+pub fn write(m: &mut VM, pos: usize, src: &[u8]) -> Result<(), Error> {
+    if m.layout.count == 0 { return Err(Error.State) }
+    write_at(m, 0, pos, src)
+}

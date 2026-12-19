@@ -1,0 +1,76 @@
+// Encrypted files using a dedicated key in the user's credential store.
+// Provision once during setup, serialized by the application. Reads and
+// writes never create or replace a missing key.
+use crypto.storage as record
+use os.keychain
+use os.storage
+
+pub enum Error {
+    Keychain(keychain.Error),
+    File(storage.Error),
+    Exists,
+    WrongKeySize,
+    Random,
+}
+
+fn wipe(key: &mut [u8; 32]) {
+    for i in 0..32 { key[i] = 0 }
+}
+
+// Refuse to overwrite any existing credential, even one of the wrong size.
+// Native stores do not all support atomic insert-if-absent. Serialize setup.
+pub fn provision(service: &[u8], account: &[u8]) -> Result<(), Error> {
+    var probe: [u8; 0] = []
+    match keychain.load(service, account, &mut probe) {
+        Err(keychain.Error.NotFound) => {}
+        Err(keychain.Error.TooSmall) => return Err(Error.Exists),
+        Err(e) => return Err(Error.Keychain(e)),
+        Ok(_) => return Err(Error.Exists),
+    }
+    var key = match record.generate_key() {
+        Ok(v) => v,
+        Err(_) => return Err(Error.Random),
+    }
+    let stored = keychain.store(service, account, &key)
+    wipe(&mut key)
+    match stored {
+        Ok(_) => Ok(()),
+        Err(e) => Err(Error.Keychain(e)),
+    }
+}
+
+fn lookup(service: &[u8], account: &[u8], key: &mut [u8; 32]) -> Result<(), Error> {
+    match keychain.load(service, account, key) {
+        Ok(32) => Ok(()),
+        Ok(_) => {
+            wipe(key)
+            Err(Error.WrongKeySize)
+        }
+        Err(keychain.Error.TooSmall) => Err(Error.WrongKeySize),
+        Err(e) => Err(Error.Keychain(e)),
+    }
+}
+
+// Context should identify the logical record independently of its path.
+pub fn save(service: &[u8], account: &[u8], path: &[u8], context: &[u8], data: &[u8], work: &mut [u8]) -> Result<(), Error> {
+    var key: [u8; 32] = [0; 32]
+    lookup(service, account, &mut key)?
+    let result = storage.save(path, &key, context, data, work)
+    wipe(&mut key)
+    match result {
+        Ok(_) => Ok(()),
+        Err(e) => Err(Error.File(e)),
+    }
+}
+
+// Returns the length of the plaintext at the beginning of work.
+pub fn load(service: &[u8], account: &[u8], path: &[u8], context: &[u8], work: &mut [u8]) -> Result<usize, Error> {
+    var key: [u8; 32] = [0; 32]
+    lookup(service, account, &mut key)?
+    let result = storage.load(path, &key, context, work)
+    wipe(&mut key)
+    match result {
+        Ok(n) => Ok(n),
+        Err(e) => Err(Error.File(e)),
+    }
+}

@@ -1,0 +1,77 @@
+use thread
+use thread.Mutex
+use hal.host
+
+pub const MAX_THREADS: usize = 64
+const AGENTS: usize = MAX_THREADS + 1
+
+// A team exists for one synchronous call only. The owner joins every
+// worker before releasing the fixed mapping or the descriptor. Memory
+// growth updates region offsets under the memory lock.
+struct Team {
+    control: Mutex, memory_lock: Mutex,
+    base: usize,
+    layout: Layout, private_peak: usize,
+    main_owner: u64, grants: usize, grant_count: usize, initial_table: usize,
+    bindings: usize, binding_count: usize, binding_data: usize,
+    callback_base: usize, callback_size: usize,
+    pages: usize,
+    waiting: [usize; AGENTS],
+    results: [Value; AGENTS],
+    linked: usize, ids: [u32; MAX_IMPORTS],
+    failure: usize, completed: usize, ready: usize, fuel: u64,
+    request: usize, call_id: u32, argc: usize, args: [Value; MAX_PARAMS],
+    response: Value, call_error: usize, state: usize,
+    response_count: usize, responses: [Value; MAX_RESULTS],
+    single: usize, result_count: usize, tuple: [Value; MAX_RESULTS],
+    entry_argc: usize, entry_args: [Value; MAX_PARAMS],
+}
+
+// Serializing access also covers mixed-width and non-atomic accesses.
+// The lock is dropped while a guest is parked in memory.atomic.wait.
+fn lock_memory(m: &VM) {
+    if m.team != 0 { thread.acquire(&host.view_as<Team, usize>(&m.team, m.team, 1)[0].memory_lock) }
+}
+fn unlock_memory(m: &VM) {
+    if m.team != 0 { thread.relinquish(&host.view_as<Team, usize>(&m.team, m.team, 1)[0].memory_lock) }
+}
+// Permit the shared env.memory import, provisioned from the module's limits.
+pub fn init_shared(m: &mut VM, binary: &[u8], limits: &Limits) -> Result<(), Error> {
+    if m.used { return Err(Error.State) }
+    m.allow_shared_import = true
+    init(m, binary, limits)
+}
+
+// Per-team status is independent of the memory lock so the host can
+// respond while the worker holds its exclusive borrow of linear memory.
+// Mapped storage requires plain data, so use zero for success and the
+// following one-based indices to transfer trap kinds between threads.
+const ERRORS: [Error; 19] = [
+    Error.Host, Error.Invalid, Error.Unsupported, Error.Limit, Error.MissingImport, Error.MissingExport,
+    Error.Signature, Error.State, Error.Fuel, Error.Stack, Error.Bounds, Error.Unreachable,
+    Error.IndirectCall, Error.DivisionByZero, Error.Overflow, Error.Conversion,
+    Error.Exit, Error.Unaligned, Error.WaitLimit,
+]
+fn failure_code(err: Error) -> usize {
+    for i, e in ERRORS { if err == e { return i + 1 } }
+    return 1
+}
+fn thread_check(m: &VM) -> Result<(), Error> {
+    let control = host.view_as<Team, usize>(&m.team, m.team, 1)[0].control
+    thread.acquire(&control)
+    let failure = host.view_as<Team, usize>(&m.team, m.team, 1)[0].failure
+    thread.relinquish(&control)
+    if failure != 0 { return Err(ERRORS[failure - 1]) }
+    Ok(())
+}
+
+// The coordinator validates these exact immutable module bytes with the
+// caller's allowlist before launch. Only the resolved ids cross threads.
+fn link_worker(m: &mut VM, sig: usize) -> Result<(), Error> {
+    let team = host.view_as<Team, usize>(&m.team, m.team, 1)
+    if m.imports >= team[0].linked { return Err(Error.MissingImport) }
+    let id = team[0].ids[m.imports]
+    m.funcs.push(Function { declared: false, sig: sig, pc: 0, end: 0, locals: 0, id: id })
+    m.imports += 1
+    Ok(())
+}

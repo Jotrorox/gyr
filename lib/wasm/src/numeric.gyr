@@ -1,0 +1,181 @@
+use encoding.num
+
+fn bit(v: bool) -> u64 { if v { 1 } else { 0 } }
+fn signed_value(x: u64, narrow: bool) -> i64 {
+    if narrow { (x as i32) as i64 } else { x as i64 }
+}
+fn compare(op: u8, a: u64, b: u64, narrow: bool) -> bool {
+    let x = signed_value(a, narrow)
+    let y = signed_value(b, narrow)
+    match op {
+        0 => a == 0,
+        1 => a == b,
+        2 => a != b,
+        3 => x < y,
+        4 => a < b,
+        5 => x > y,
+        6 => a > b,
+        7 => x <= y,
+        8 => a <= b,
+        9 => x >= y,
+        _ => a >= b,
+    }
+}
+fn integer(op: u8, a: u64, b: u64, narrow: bool) -> Result<u64, Error> {
+    let width: u32 = if narrow { 32 } else { 64 }
+    let shift = (b as u32) & (width - 1)
+    let back = (width - shift) & (width - 1)
+    let x = signed_value(a, narrow)
+    let y = signed_value(b, narrow)
+    if op >= 6 && op <= 9 && b == 0 { return Err(Error.DivisionByZero) }
+    if (op == 6 || op == 8) && y == -1 && a == (1 << (width - 1)) {
+        if op == 8 { return Ok(0) }
+        return Err(Error.Overflow)
+    }
+    let result: u64 = match op {
+        0 => (a.leading_zeros() - (64 - width)) as u64,
+        1 => a.trailing_zeros().min(width) as u64,
+        2 => a.count_ones() as u64,
+        3 => a +% b,
+        4 => a -% b,
+        5 => a *% b,
+        6 => (x / y) as u64,
+        7 => a / b,
+        8 => (x % y) as u64,
+        9 => a % b,
+        10 => a & b,
+        11 => a | b,
+        12 => a ^ b,
+        13 => a << shift,
+        14 => (x >> shift) as u64,
+        15 => a >> shift,
+        16 => (a << shift) | (a >> back),
+        _ => (a >> shift) | (a << back),
+    }
+    Ok(if narrow { result & 0xffffffff } else { result })
+}
+fn unpack(x: u64, narrow: bool) -> f64 {
+    if narrow { as_f32(Value { hi: 0, kind: F32, bits: x }) as f64 } else { num.from_bits(x) }
+}
+fn pack(x: f64, narrow: bool) -> u64 {
+    if narrow { f32_value(x as f32).bits } else { num.to_bits(x) }
+}
+fn float_compare(op: u8, a: f64, b: f64) -> bool {
+    match op {
+        0 => a == b,
+        1 => a != b,
+        2 => a < b,
+        3 => a > b,
+        4 => a <= b,
+        _ => a >= b,
+    }
+}
+fn nearest(x: f64) -> f64 {
+    if x.abs() >= 4503599627370496.0 { return x }
+    let n = x.trunc()
+    let diff = (x - n).abs()
+    if diff < 0.5 || (diff == 0.5 && ((n as i64) & 1) == 0) { return n }
+    if x > 0.0 { n + 1.0 } else { n - 1.0 }
+}
+fn real(op: u8, a: u64, b: u64, narrow: bool) -> u64 {
+    let sign: u64 = if narrow { 0x80000000 } else { 0x8000000000000000 }
+    if op == 0 { return a & (sign - 1) }
+    if op == 1 { return a ^ sign }
+    if op == 13 { return (a & (sign - 1)) | (b & sign) }
+    let x = unpack(a, narrow)
+    let y = unpack(b, narrow)
+    // Rounding must quiet a signaling NaN even if the native operation
+    // leaves non-finite inputs unchanged.
+    if op <= 5 && x != x { return pack(x + x, narrow) }
+    if op == 11 || op == 12 {
+        if x != x || y != y { return pack(x + y, narrow) }
+        if x == y { return if op == 11 { a | b } else { a & b } }
+        return if (x < y) == (op == 11) { a } else { b }
+    }
+    if narrow && op >= 6 {
+        let p = x as f32
+        let q = y as f32
+        let v = match op {
+            6 => p.sqrt(),
+            7 => p + q,
+            8 => p - q,
+            9 => p * q,
+            _ => p / q,
+        }
+        return f32_value(v).bits
+    }
+    let v = match op {
+        2 => x.ceil(),
+        3 => x.floor(),
+        4 => x.trunc(),
+        5 => nearest(x),
+        6 => x.sqrt(),
+        7 => x + y,
+        8 => x - y,
+        9 => x * y,
+        _ => x / y,
+    }
+    pack(v, narrow)
+}
+// Validate against half-open ranges before a native float-to-int cast.
+// In particular, 2^64 cannot be represented as a u64.
+fn truncate_float(v: f64, narrow: bool, signed: bool) -> Result<u64, Error> {
+    if v != v { return Err(Error.Conversion) }
+    let x = v.trunc()
+    let limit: f64 = if narrow { 2147483648.0 } else { 9223372036854775808.0 }
+    if signed {
+        if x < -limit || x >= limit { return Err(Error.Overflow) }
+        return Ok(if narrow { ((x as i32) as u32) as u64 } else { (x as i64) as u64 })
+    }
+    if x < 0.0 || x >= limit * 2.0 { return Err(Error.Overflow) }
+    Ok(x as u64)
+}
+fn convert(code: u8, a: u64) -> Result<u64, Error> {
+    if code >= 0xd0 {
+        let x = unpack(a, code % 4 < 2)
+        let narrow = code < 0xd4
+        let signed = (code & 1) == 0
+        if x != x { return Ok(0) }
+        if let Ok(v) = truncate_float(x, narrow, signed) { return Ok(v) }
+        let sign: u64 = if narrow { 0x80000000 } else { 0x8000000000000000 }
+        if signed { return Ok(if x < 0.0 { sign } else { sign - 1 }) }
+        return Ok(if x < 0.0 { 0 } else { (sign - 1) | sign })
+    }
+    if code == 0xa7 { return Ok(a & 0xffffffff) }
+    if code == 0xac { return Ok(((a as i32) as i64) as u64) }
+    if code == 0xad || (code >= 0xbc && code <= 0xbf) { return Ok(a) }
+    if code <= 0xb1 {
+        let op = if code <= 0xab { code - 0xa8 } else { code - 0xae }
+        return truncate_float(unpack(a, op < 2), code <= 0xab, (op & 1) == 0)
+    }
+    if code == 0xb6 { return Ok(pack(unpack(a, false), true)) }
+    if code == 0xbb { return Ok(pack(unpack(a, true), false)) }
+    if code <= 0xba {
+        let narrow = code <= 0xb5
+        let op = if narrow { code - 0xb2 } else { code - 0xb7 }
+        if (op & 1) == 0 {
+            let x = signed_value(a, op < 2)
+            return Ok(if narrow { f32_value(x as f32).bits } else { num.to_bits(x as f64) })
+        }
+        return Ok(if narrow { f32_value(a as f32).bits } else { num.to_bits(a as f64) })
+    }
+    let s: i64 = match code {
+        0xc0 => (a as i8) as i64,
+        0xc1 => (a as i16) as i64,
+        0xc2 => (a as i8) as i64,
+        0xc3 => (a as i16) as i64,
+        _ => (a as i32) as i64,
+    }
+    Ok(if code < 0xc2 { (s as u32) as u64 } else { s as u64 })
+}
+fn calculate(code: u8, a: u64, b: u64) -> Result<u64, Error> {
+    if code <= 0x4f { return Ok(bit(compare(code - 0x45, a, b, true))) }
+    if code <= 0x5a { return Ok(bit(compare(code - 0x50, a, b, false))) }
+    if code <= 0x60 { return Ok(bit(float_compare(code - 0x5b, unpack(a, true), unpack(b, true)))) }
+    if code <= 0x66 { return Ok(bit(float_compare(code - 0x61, unpack(a, false), unpack(b, false)))) }
+    if code <= 0x78 { return integer(code - 0x67, a, b, true) }
+    if code <= 0x8a { return integer(code - 0x79, a, b, false) }
+    if code <= 0x98 { return Ok(real(code - 0x8b, a, b, true)) }
+    if code <= 0xa6 { return Ok(real(code - 0x99, a, b, false)) }
+    convert(code, a)
+}

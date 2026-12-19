@@ -1,0 +1,166 @@
+use wasm
+use str
+
+fn binding(g: &Plan, b: &[u8], instance: usize, name: &[u8], kind: u8) -> Result<usize, wasm.Error> {
+    if instance >= g.instances.len() { return Err(wasm.Error.Invalid) }
+    let i = g.instances[instance]
+    for j in i.start..i.end {
+        let field = g.fields[j]
+        if field.kind == kind && str.eq(part(b, field.name), name) { return Ok(field.index) }
+    }
+    Err(wasm.Error.MissingImport)
+}
+
+// A lowering that needs the instance's memory or realloc cannot be
+// constructed until after instantiation. wit-component connects these
+// imports through a numbered shim table and an "actual" fixup instance.
+// Resolve that indirection once, before entering the guest.
+fn lowering(g: &Plan, b: &[u8], module: Span, name: Span) -> Result<Link, wasm.Error> {
+    if g.run.owner == NONE { return Ok(Link { name: name, iface: module, ..UNBOUND_LINK }) }
+    let group = binding(g, b, g.run.owner, part(b, module), 18)?
+    let sym = g.funcs[binding(g, b, group, part(b, name), 0)?]
+    if sym.iface.end != 0 { return Ok(sym) }
+    if sym.owner == NONE { return Err(wasm.Error.MissingImport) }
+    for i, inst in g.instances {
+        if inst.module == NONE { continue }
+        if let Ok(shim) = binding(g, b, i, "shim", 18) {
+            if shim != sym.owner { continue }
+            let actual = binding(g, b, i, "actual", 18)?
+            let v = g.funcs[binding(g, b, actual, part(b, sym.name), 0)?]
+            if v.iface.end != 0 { return Ok(v) }
+        }
+    }
+    Err(wasm.Error.Unsupported)
+}
+
+struct Bound { module: Span, field: Span, iface: Span, name: [u8; ..256], sig: P2Sig, encoding: u8, alloc: Span, mem: Span, index: usize }
+struct Program { calls: [Bound; >..], entry: Span, post: Span, realloc: Span }
+fn bind_call(g: &Plan, prog: &mut Program, b: &[u8], module: Span, field: Span) -> Result<(), wasm.Error> {
+    let target = lowering(g, b, module, field)?
+    if target.owner != NONE && target.owner != g.run.owner { return Err(wasm.Error.Unsupported) }
+    let iface = p2_iface(part(b, target.iface))?
+    var name: [u8; ..256] = []
+    if target.drop { name.extend("[resource-drop]") }
+    let s = part(b, target.name)
+    if s.len() > 256 - name.len() { return Err(wasm.Error.Limit) }
+    name.extend(s)
+    let sig = match p2_signature(iface, &name) { Some(v) => v, None => return Err(wasm.Error.MissingImport) }
+    if prog.calls.len() >= wasm.MAX_IMPORTS { return Err(wasm.Error.Limit) }
+    prog.calls.push(Bound { module: module, field: field, iface: target.iface, name: name, sig: sig, encoding: target.encoding, alloc: target.alloc, mem: target.mem, index: if g.run.owner == NONE { 0 } else { NONE } })
+    Ok(())
+}
+fn core_program(g: &Plan, prog: &mut Program, b: &[u8], s: Span) -> Result<(), wasm.Error> {
+    var r = Cursor { data: b, pos: s.start + 8, end: s.end }
+    while r.pos < r.end {
+        let id = octet(&mut r)?
+        let sec = blob(&mut r)?
+        if id != 2 && id != 7 { continue }
+        var q = Cursor { data: b, pos: sec.start, end: sec.end }
+        let n = arity(&mut q)?
+        for _ in 0..n {
+            let field = symbol(&mut q)?
+            if id == 2 {
+                let name = symbol(&mut q)?
+                expect_byte(&mut q, 0)?
+                _ = number(&mut q)?
+                bind_call(g, prog, b, field, name)?
+            } else {
+                let kind = octet(&mut q)?
+                _ = number(&mut q)?
+                if kind != 0 { continue }
+                let name = part(b, field)
+                if g.run.owner == NONE {
+                    if str.eq(name, "cabi_realloc") || str.eq(name, "canonical_abi_realloc") { prog.realloc = field }
+                    if g.proxy {
+                        if str.eq(name, "handle") || (str.starts_with(name, "wasi:http/incoming-handler@0.2.") && str.ends_with(name, "#handle")) { prog.entry = field }
+                        if str.starts_with(name, "cabi_post_wasi:http/incoming-handler@0.2.") && str.ends_with(name, "#handle") { prog.post = field }
+                        continue
+                    }
+                    if str.eq(name, "run") || str.eq(name, "wasi:cli/run#run") || (str.starts_with(name, "wasi:cli/run@0.2.") && str.ends_with(name, "#run")) { prog.entry = field }
+                    if str.starts_with(name, "cabi_post_wasi:cli/run@0.2.") && str.ends_with(name, "#run") { prog.post = field }
+                }
+            }
+        }
+        if q.pos != q.end { return Err(wasm.Error.Invalid) }
+    }
+    if prog.entry.end == 0 { return Err(wasm.Error.MissingExport) }
+    Ok(())
+}
+
+fn p2_deny(cb: &mut wasm.Callback) -> Result<wasm.Value, wasm.Error> { Err(wasm.Error.Host) }
+fn execute_command(c: &mut Context, p: &mut Preview, args: &[wasm.Value], b: &[u8], module: Span, prog: &mut Program, limits: &wasm.Limits) -> Result<u32, wasm.Error> {
+    var vm = wasm.create()
+    var imports: [wasm.Import; ..wasm.MAX_IMPORTS] = []
+    for i in 0..prog.calls.len() {
+        imports.push(wasm.Import { module: part(b, prog.calls[i].module), name: part(b, prog.calls[i].field), params: &prog.calls[i].sig.params, result: prog.calls[i].sig.result, id: i as u32 })
+    }
+    wasm.init_with(&mut vm, part(b, module), limits, &imports, p2_deny)?
+    for i in 0..prog.calls.len() {
+        let mem = prog.calls[i].mem
+        if mem.end != 0 { prog.calls[i].index = wasm.memory_index(&vm, part(b, mem))? }
+    }
+    var request = wasm.canonical_begin(&mut vm, part(b, prog.entry), args)?
+    while !request.done {
+        let id = request.id
+        if id as usize >= prog.calls.len() { return Err(wasm.Error.MissingImport) }
+        let target = prog.calls[id as usize]
+        p.memory = target.index
+        p.encoding = target.encoding
+        let alloc = if target.alloc.end != 0 { target.alloc } else { prog.realloc }
+        if alloc.end - alloc.start > 256 { return Err(wasm.Error.Limit) }
+        p.allocator.clear()
+        p.allocator.extend(part(b, alloc))
+        let reply = match p2_call(c, p, &mut vm, p2_iface(part(b, target.iface))?, &target.name, &request.args) {
+            Ok(v) => v,
+            Err(wasm.Error.Exit) => return Ok(c.code),
+            Err(e) => return Err(e),
+        }
+        request = wasm.canonical_resume(&mut vm, reply)?
+    }
+    let result = request.value
+    if args.len() == 0 && (result.kind != wasm.I32 || result.bits > 1) { return Err(wasm.Error.Signature) }
+    if prog.post.end != 0 {
+        var post_args: [wasm.Value; ..1] = []
+        if result.kind != wasm.VOID { post_args.push(result) }
+        let cleanup = wasm.call(&mut vm, part(b, prog.post), &post_args)?
+        if cleanup.kind != wasm.VOID { return Err(wasm.Error.Signature) }
+    }
+    c.code = result.bits as u32
+    Ok(c.code)
+}
+
+// Accept either a Preview 2 command component or its directly linked
+// wasm32 core module with versioned imports and a run() -> i32 export.
+pub fn run_preview2(c: &mut Context, binary: &[u8], limits: &wasm.Limits) -> Result<u32, wasm.Error> {
+    var p = preview()
+    let empty: [wasm.Value; ..1] = []
+    run_world(c, &mut p, binary, limits, &empty)
+}
+
+fn run_world(c: &mut Context, p: &mut Preview, binary: &[u8], limits: &wasm.Limits, args: &[wasm.Value]) -> Result<u32, wasm.Error> {
+    if binary.len() > wasm.MAX_MODULE_BYTES { return Err(wasm.Error.Limit) }
+    if c.exited { return Err(wasm.Error.State) }
+    ensure(c)
+    var g = plan()
+    g.proxy = args.len() != 0
+    var module = Span { start: 0, end: binary.len() }
+    if str.starts_with(binary, COMPONENT_HEADER) {
+        component_plan(&mut g, binary)?
+        adapters(&g, binary)?
+        module = g.modules[g.instances[g.run.owner].module]
+    } else if !str.starts_with(binary, CORE_HEADER) { return Err(wasm.Error.Invalid) }
+    var prog = Program { calls: [], entry: g.run.name, post: g.run.post, realloc: EMPTY }
+    core_program(&g, &mut prog, binary, module)?
+    execute_command(c, p, args, binary, module, &mut prog, limits)
+}
+
+// Deliver one explicit incoming request to a proxy component. The
+// response is retained in the context, without binding a host socket.
+pub fn handle_preview2(c: &mut Context, binary: &[u8], limits: &wasm.Limits, request: &HttpRequest) -> Result<HttpResult, wasm.Error> {
+    if c.exited { return Err(wasm.Error.State) }
+    ensure(c)
+    var p = preview()
+    let args = p2_http_incoming(c, &mut p, request)?
+    _ = run_world(c, &mut p, binary, limits, &args)?
+    p2_http_result(c, &p)
+}

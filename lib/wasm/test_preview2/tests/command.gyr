@@ -1,0 +1,121 @@
+use wasm
+use wasm.wasi
+use str
+
+// A wit-component command with a memory-dependent get-arguments import.
+// Its core allocator grows the memory at each allocation. The module
+// expects two arguments and checks the first byte of the second string.
+const ARGS: &[u8] = b"\0asm\x0d\0\x01\0\x07\x1d\x01B\x03\x01ps\x01@\0\0\0\x04\0\x0dget-arguments\x01\x01\x0a\x1f\x01\0\x1awasi:cli/environment@0.2.0\x05\0\x01\xd8\x01\0asm\x01\0\0\0\x01\x11\x03`\x01\x7f\0`\x04\x7f\x7f\x7f\x7f\x01\x7f`\0\x01\x7f\x02,\x01\x1awasi:cli/environment@0.2.0\x0dget-arguments\0\0\x03\x03\x02\x01\x02\x05\x04\x01\x01\x01\x04\x06\x06\x01\x7f\x01A\x10\x0b\x072\x03\x06memory\x02\0\x0ccabi_realloc\0\x01\x16wasi:cli/run@0.2.0#run\0\x02\x0a.\x02\x10\0A\x01@\0\x1a#\0#\0 \x03j$\0\x0b\x1b\0A\0\x10\0A\x04(\x02\0A\x02GA\x18(\x02\0-\0\0A\xc1\0Gr\x0b\0\x16\x04name\x01\x06\x01\0\x03get\x07\x07\x01\0\x04next\x01\x8b\x01\0asm\x01\0\0\0\x01\x05\x01`\x01\x7f\0\x03\x02\x01\0\x04\x05\x01p\x01\x01\x01\x07\x10\x02\x010\0\0\x08$imports\x01\0\x0a\x0b\x01\x09\0 \0A\0\x11\0\0\x0b\0P\x04name\0\x13\x12wit-component:shim\x014\x01\01indirect-wasi:cli/environment@0.2.0-get-arguments\x02\x04\x01\0\x01\0\x06\x07\x01\0\0\x01\0\x010\x023\x02\x01\x01\x0dget-arguments\0\0\0\0\x01\x1awasi:cli/environment@0.2.0\x12\x01\x06\x0c\x01\0\x02\x01\x02\x06memory\x01]\0asm\x01\0\0\0\x01\x05\x01`\x01\x7f\0\x02\x1f\x02\x06actual\x010\0\0\x04shim\x08$imports\x01p\x01\x01\x01\x09\x07\x01\0A\0\x0b\x01\0\0\x22\x04name\0\x15\x14wit-component:fixups\x01\x04\x01\0\x010\x06#\x02\x01\0\0\x0dget-arguments\0\0\x01\x02\x0ccabi_realloc\x08\x0a\x01\x01\0\0\x03\x03\0\x04\x01\0\x02\x1a\x02\x01\x01\x010\0\x02\0\x02\x02\x06actual\x12\x03\x04shim\x12\0\x07\x08\x02j\0\0@\0\0\x01\x06\x1c\x01\0\0\x01\x02\x16wasi:cli/run@0.2.0#run\x08\x06\x01\0\0\x03\0\x02\x04?\0asm\x0d\0\x01\0\x07\x08\x02j\0\0@\0\0\0\x0a\x14\x01\0\x0fimport-func-run\x01\x01\x07\x08\x02j\0\0@\0\0\x02\x0b\x0b\x01\0\x03run\x01\0\x01\x01\x03\x05\x16\x01\0\0\x01\x0fimport-func-run\x01\x01\x0b\x18\x01\0\x12wasi:cli/run@0.2.0\x05\x01\0"
+
+fn run_args(s: &[u8], limits: &wasm.Limits) -> Result<u32, wasm.Error> {
+    var c = wasi.create()
+    wasi.arg(&mut c, "cmd").unwrap()
+    wasi.arg(&mut c, s).unwrap()
+    wasi.run_preview2(&mut c, ARGS, limits)
+}
+#[test]
+fn command_arguments() {
+    assert(run_args("Apple", &wasm.DEFAULT_LIMITS) == Ok(0))
+    assert(run_args("pear", &wasm.DEFAULT_LIMITS) == Ok(1))
+    var limits = wasm.DEFAULT_LIMITS
+    limits.fuel = 1000
+    assert(run_args("Apple", &limits) == Err(wasm.Error.Fuel))
+}
+
+#[test]
+fn component_graph() {
+    // The exported component instance lifts "run-main", not a core function
+    // called "run". Altering the export or truncating its graph must fail.
+    let bytes = b"\0asm\x0d\0\x01\0\x014\0asm\x01\0\0\0\x01\x05\x01`\0\x01\x7f\x03\x02\x01\0\x07\x0c\x01\x08run-main\0\0\x0a\x06\x01\x04\0A\0\x0b\0\x09\x04name\0\x02\x01M\x02\x04\x01\0\0\0\x06\x0e\x01\0\0\x01\0\x08run-main\x07\x08\x02j\0\0@\0\0\0\x08\x06\x01\0\0\0\0\x01\x05\x0a\x01\x01\x01\0\x03run\x01\0\x0b\x18\x01\0\x12wasi:cli/run@0.2.0\x05\0\0"
+    var c = wasi.create()
+    assert(wasi.run_preview2(&mut c, bytes, &wasm.DEFAULT_LIMITS) == Ok(0))
+    for i in 0..bytes.len() {
+        assert(wasi.run_preview2(&mut c, &bytes[0..i], &wasm.DEFAULT_LIMITS).is_err())
+    }
+    var changed: [u8; >..] = []
+    changed.extend(bytes)
+    changed[changed.len() - 5] = 51
+    assert(wasi.run_preview2(&mut c, &changed, &wasm.DEFAULT_LIMITS).is_err())
+}
+
+#[test]
+fn stream_echo() {
+    // get-stdin, blocking-read(128), drop stream, then forward the list
+    // to blocking-write-and-flush. The error branch returns err(()).
+    let bytes = b"\0asm\x01\0\0\0\x01\x1e\x05`\0\x01\x7f`\x03\x7f~\x7f\0`\x04\x7f\x7f\x7f\x7f\0`\x01\x7f\0`\x04\x7f\x7f\x7f\x7f\x01\x7f\x02\xfb\x01\x05\x14wasi:cli/stdin@0.2.0\x09get-stdin\0\0\x15wasi:cli/stdout@0.2.0\x0aget-stdout\0\0\x15wasi:io/streams@0.2.0\x22[method]input-stream.blocking-read\0\x01\x15wasi:io/streams@0.2.0.[method]output-stream.blocking-write-and-flush\0\x02\x15wasi:io/streams@0.2.0\x1b[resource-drop]input-stream\0\x03\x03\x03\x02\x04\0\x05\x03\x01\0\x01\x07\x1f\x03\x06memory\x02\0\x0ccabi_realloc\0\x05\x03run\0\x06\x0a;\x02\x05\0A\xc0\0\x0b3\x01\x01\x7f\x10\0\x22\0B\x80\x01A\0\x10\x02 \0\x10\x04A\0-\0\0\x04@A\x01\x0f\x0b\x10\x01A\x04(\x02\0A\x08(\x02\0A\x10\x10\x03A\x10-\0\0\x0b\0*\x04name\x01#\x05\0\x05input\x01\x06output\x02\x04read\x03\x05write\x04\x04drop"
+    var c = wasi.create()
+    wasi.stdin(&mut c, "input\0bytes").unwrap()
+    assert(wasi.run_preview2(&mut c, bytes, &wasm.DEFAULT_LIMITS) == Ok(0))
+    assert(str.eq(wasi.stdout(&c), "input\0bytes"))
+    var empty = wasi.create()
+    assert(wasi.run_preview2(&mut empty, bytes, &wasm.DEFAULT_LIMITS) == Ok(1))
+}
+#[test]
+fn stream_double_drop() {
+    let bytes = b"\0asm\x01\0\0\0\x01\x09\x02`\0\x01\x7f`\x01\x7f\0\x02V\x02\x14wasi:cli/stdin@0.2.0\x09get-stdin\0\0\x15wasi:io/streams@0.2.0\x1b[resource-drop]input-stream\0\x01\x03\x02\x01\0\x07\x07\x01\x03run\0\x02\x0a\x12\x01\x10\x01\x01\x7f\x10\0\x22\0\x10\x01 \0\x10\x01A\0\x0b\0\x14\x04name\x01\x0d\x02\0\x04make\x01\x04drop"
+    var c = wasi.create()
+    assert(wasi.run_preview2(&mut c, bytes, &wasm.DEFAULT_LIMITS) == Err(wasm.Error.Host))
+}
+#[test]
+fn environment_and_exit() {
+    // Check the list contains one tuple, exit with its value's first byte.
+    let bytes = b"\0asm\x01\0\0\0\x01\x11\x03`\x01\x7f\0`\x04\x7f\x7f\x7f\x7f\x01\x7f`\0\x01\x7f\x02S\x02\x1awasi:cli/environment@0.2.1\x0fget-environment\0\0\x13wasi:cli/exit@0.2.1\x0eexit-with-code\0\0\x03\x03\x02\x01\x02\x05\x03\x01\0\x01\x06\x07\x01\x7f\x01A\xc0\0\x0b\x07\x1f\x03\x06memory\x02\0\x0ccabi_realloc\0\x02\x03run\0\x03\x0a,\x02\x0b\0#\0#\0 \x03j$\0\x0b\x1e\0A\0\x10\0A\x04(\x02\0A\x01G\x04@\0\x0bA\xc8\0(\x02\0-\0\0\x10\x01\0\x0b\0\x19\x04name\x01\x0c\x02\0\x03env\x01\x04exit\x07\x04\x01\0\x01n"
+    var c = wasi.create()
+    wasi.envir(&mut c, "X=ok").unwrap()
+    assert(wasi.run_preview2(&mut c, bytes, &wasm.DEFAULT_LIMITS) == Ok(111))
+    assert(wasi.exit_code(&c) == 111)
+}
+#[test]
+fn resources_and_clocks() {
+    // Poll two subscriptions, check index 1 wins, then request 16 random bytes.
+    let bytes = b"\0asm\x01\0\0\0\x01!\x06`\0\x01~`\x01~\x01\x7f`\x03\x7f\x7f\x7f\0`\x02~\x7f\0`\x04\x7f\x7f\x7f\x7f\x01\x7f`\0\x01\x7f\x02\xa6\x01\x04!wasi:clocks/monotonic-clock@0.2.0\x03now\0\0!wasi:clocks/monotonic-clock@0.2.0\x12subscribe-duration\0\x01\x12wasi:io/poll@0.2.0\x04poll\0\x02\x18wasi:random/random@0.2.0\x10get-random-bytes\0\x03\x03\x03\x02\x04\x05\x05\x03\x01\0\x01\x07\x1f\x03\x06memory\x02\0\x0ccabi_realloc\0\x04\x03run\0\x05\x0aV\x02\x05\0A\xc0\0\x0bN\0A\0B\x80\xa8\xd6\xb9\x07\x10\x016\x02\0A\x04B\x80\x94\xeb\xdc\x03\x10\x016\x02\0A\0A\x02A\x08\x10\x02A\x08(\x02\0(\x02\0A\x01G\x04@\0\x0b\x10\0B\x80\x94\xeb\xdc\x03T\x04@\0\x0bB\x10A\x18\x10\x03A\x1c(\x02\0A\x10G\x0b\0\x1d\x04name\x01\x16\x04\0\x03now\x01\x03sub\x02\x04poll\x03\x03rng"
+    var c = wasi.create()
+    assert(wasi.run_preview2(&mut c, bytes, &wasm.DEFAULT_LIMITS) == Ok(0))
+}
+
+#[test]
+fn command_encodings() {
+    var component: [u8; >..] = []
+    component.extend(ARGS)
+    // The string option in the canonical lowering of get-arguments.
+    assert(component[658] == 0)
+    for encoding in 1..3 {
+        var c = wasi.create()
+        wasi.arg(&mut c, "tool").unwrap()
+        wasi.arg(&mut c, "A🍏").unwrap()
+        component[658] = encoding as u8
+        assert(wasi.run_preview2(&mut c, &component, &wasm.DEFAULT_LIMITS) == Ok(0))
+    }
+}
+
+#[test]
+fn altered_adapter() {
+    var component: [u8; >..] = []
+    component.extend(ARGS)
+    // Replace the shim's local.get 0 with i32.const 0. Both are well
+    // typed, but only the original forwards its parameter unchanged.
+    assert(component[343] == 0x20)
+    component[343] = 0x41
+    var c = wasi.create()
+    assert(wasi.run_preview2(&mut c, &component, &wasm.DEFAULT_LIMITS).is_err())
+}
+
+// A wasm-tools command encoded with --encoding utf16. The guest passes
+// a surrogate pair to descriptor.create-directory-at.
+const UNICODE: [u8] = comptime io.read_bytes("unicode.wasm")
+#[test]
+fn utf16_path() {
+    var c = wasi.create()
+    let fd = wasi.preopen(&mut c, "/").unwrap()
+    assert(wasi.run_preview2(&mut c, &UNICODE, &wasm.DEFAULT_LIMITS) == Ok(0))
+    wasi.seed_file(&mut c, fd, "🍏/child", "hello").unwrap()
+
+    var broken: [u8; >..] = []
+    broken.extend(&UNICODE)
+    // An unpaired high surrogate is not a Unicode scalar.
+    assert(broken[968] == 0xdf)
+    broken[968] = 0
+    var fresh = wasi.create()
+    _ = wasi.preopen(&mut fresh, "/").unwrap()
+    assert(wasi.run_preview2(&mut fresh, &broken, &wasm.DEFAULT_LIMITS) == Err(wasm.Error.Host))
+}

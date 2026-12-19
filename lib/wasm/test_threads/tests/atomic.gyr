@@ -1,0 +1,116 @@
+use wasm
+
+// Small fixture with one exported function f and a caller-selected
+// memory declaration. Keep the lengths below the one-byte LEB limit.
+fn eval(memory: &[u8], results: &[u8], body: &[u8], fuel: u64) -> Result<wasm.Results, wasm.Error> {
+    var bytes: [u8; >..] = []
+    bytes.extend("\0asm\x01\0\0\0\x01")
+    bytes.push(4 + results.len() as u8)
+    bytes.extend("\x01\x60\0")
+    bytes.push(results.len() as u8)
+    bytes.extend(results)
+    bytes.extend("\x03\x02\x01\0")
+    bytes.extend(memory)
+    bytes.extend("\x07\x05\x01\x01f\0\0\x0a")
+    bytes.push(4 + body.len() as u8)
+    bytes.push(1)
+    bytes.push(2 + body.len() as u8)
+    bytes.push(0)
+    bytes.extend(body)
+    bytes.push(11)
+    var vm = wasm.create()
+    var limits = wasm.DEFAULT_LIMITS
+    limits.fuel = fuel
+    wasm.init(&mut vm, &bytes, &limits)?
+    let args: [wasm.Value; ..1] = []
+    wasm.call_many(&mut vm, "f", &args)
+}
+
+fn error(r: Result<wasm.Results, wasm.Error>) -> wasm.Error {
+    match r {
+        Ok(_) => { assert(false); wasm.Error.Host }
+        Err(e) => e,
+    }
+}
+
+fn insn(body: &mut [u8; >..], sub: u8, align: u8) {
+    body.push(0xfe)
+    body.push(sub)
+    body.push(align)
+    body.push(8)
+}
+
+fn check_family(group: u8, variant: usize) {
+    let aligns: [u8; 7] = [2, 3, 0, 1, 0, 1, 2]
+    let types: [u8; 7] = [wasm.I32, wasm.I64, wasm.I32, wasm.I32, wasm.I64, wasm.I64, wasm.I64]
+    let align = aligns[variant]
+    let ty = types[variant]
+    let code: u8 = if ty == wasm.I32 { 0x41 } else { 0x42 }
+    let mask: u64 = 0xffffffffffffffff >> (64 - (8 << align))
+    let old = mask - 1
+    let expected: u64 = match group {
+        0 => old,
+        2 => 1,
+        3 => old - 3,
+        4 => 2,
+        5 => mask,
+        6 => mask - 2,
+        _ => 3,
+    }
+    var body: [u8; >..] = []
+    // Store -2, execute the operation with operand 3, then load again.
+    body.extend("\x41\0")
+    body.push(code)
+    body.push(0x7e)
+    insn(&mut body, 0x17 + variant as u8, align)
+    body.extend("\x41\0")
+    if group == 8 { body.push(code); body.push(0x7e) }
+    if group > 0 { body.push(code); body.push(3) }
+    insn(&mut body, 0x10 + 7 * group + variant as u8, align)
+    body.extend("\x41\0")
+    insn(&mut body, 0x10 + variant as u8, align)
+    var results: [u8; ..2] = []
+    if group != 1 { results.push(ty) }
+    results.push(ty)
+    let values = eval("\x05\x04\x01\x03\x01\x01", &results, &body, 100).unwrap()
+    if group != 1 { assert(values.values[0].bits == old) }
+    assert(values.values[results.len() - 1].bits == expected)
+}
+
+#[test]
+fn all_atomic_widths() {
+    for group in 0..9 {
+        for variant in 0..7 { check_family(group as u8, variant) }
+    }
+}
+
+#[test]
+fn checks_and_fence() {
+    let mem = "\x05\x04\x01\x03\x01\x01"
+    assert(eval("", "", b"\xfe\x03\0", 10).is_ok())
+    assert(error(eval("", "", b"\xfe\x03\x01", 10)) == wasm.Error.Invalid)
+    assert(error(eval("", "\x7f", b"\x41\0\xfe\x10\x02\0", 10)) == wasm.Error.Invalid)
+    assert(error(eval(mem, "\x7f", b"\x41\0\xfe\x10\x01\0", 10)) == wasm.Error.Invalid)
+    assert(error(eval(mem, "\x7f", b"\x41\0\xfe\x10\x03\0", 10)) == wasm.Error.Invalid)
+    assert(error(eval(mem, "\x7f", b"\x41\0\xfe\x10\x02\x01", 10)) == wasm.Error.Unaligned)
+    assert(error(eval(mem, "\x7e", b"\x41\0\xfe\x11\x03\x80\x80\x04", 10)) == wasm.Error.Bounds)
+    assert(error(eval(mem, "", b"\xfe\x4f", 10)) == wasm.Error.Unsupported)
+    assert(error(eval(mem, "", b"\xfe\x04", 10)) == wasm.Error.Unsupported)
+    assert(error(eval(mem, "\x7f", b"\x41\0\x41\x01\xfe\x48\x02\0", 10)) == wasm.Error.Invalid)
+}
+
+#[test]
+fn waits_and_notify() {
+    let shm = "\x05\x04\x01\x03\x01\x01"
+    let private = "\x05\x04\x01\x01\x01\x01"
+    let same = b"\x41\0\x41\0\x42\0\xfe\x01\x02\0"
+    let different = b"\x41\0\x42\x01\x42\x7f\xfe\x02\x03\0"
+    let notify = b"\x41\0\x41\x7f\xfe\0\x02\0"
+    assert(eval(shm, "\x7f", same, 20).unwrap().values[0].bits == 2)
+    assert(eval(shm, "\x7f", different, 20).unwrap().values[0].bits == 1)
+    assert(error(eval(private, "\x7f", same, 20)) == wasm.Error.State)
+    assert(eval(private, "\x7f", notify, 20).unwrap().values[0].bits == 0)
+    assert(eval(shm, "\x7f", notify, 20).unwrap().values[0].bits == 0)
+    assert(error(eval(shm, "\x7f", b"\x41\0\x41\0\x42\x7f\xfe\x01\x02\0", 20)) == wasm.Error.Fuel)
+    assert(eval(shm, "\x7f", b"\x41\0\x41\0\x42\x01\xfe\x01\x02\0", 20).unwrap().values[0].bits == 2)
+}

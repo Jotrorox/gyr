@@ -1,0 +1,139 @@
+// PostgreSQL protocol 3.0. All length words include themselves, but
+// exclude the one-byte tag. Build the whole request before writing.
+use std.bytes
+
+fn finish(w: &mut bytes.Writer, offset: usize) -> Result<usize, bytes.Error> {
+    let n = w.written().len()
+    if n - offset > 2147483647 { return Err(bytes.Error.Length) }
+    bytes.set_u32be(w.written_mut(), offset, (n - offset) as u32)
+    Ok(n)
+}
+
+fn startup(buf: &mut [u8], user: &[u8], database: &[u8]) -> Result<usize, bytes.Error> {
+    var w = bytes.writer(buf)
+    let _ = w.reserve(4)?
+    w.write_u32be(196608)?
+    w.write_bytes("user\0")?
+    w.write_bytes(user)?
+    w.write_bytes("\0database\0")?
+    w.write_bytes(database)?
+    w.write_bytes("\0client_encoding\0UTF8\0\0")?
+    finish(&mut w, 0)
+}
+
+fn request(buf: &mut [u8], sql: &[u8], params: &[Option<&[u8]>]) -> Result<usize, bytes.Error> {
+    var w = bytes.writer(buf)
+    // Unnamed statement and portal, infer parameter types, text I/O.
+    w.write_u8(b'P')?
+    let parse = w.reserve(4)?
+    w.write_u8(0)?
+    w.write_bytes(sql)?
+    w.write_bytes("\0\0\0")?
+    let _ = finish(&mut w, parse)?
+    w.write_u8(b'B')?
+    let bind = w.reserve(4)?
+    w.write_bytes("\0\0\0\0")?
+    w.write_u16be(params.len() as u16)?
+    for param in params {
+        match param {
+            Some(data) => {
+                w.write_u32be(data.len() as u32)?
+                w.write_bytes(data)?
+            }
+            None => w.write_i32be(-1)?,
+        }
+    }
+    w.write_u16be(0)?
+    let _ = finish(&mut w, bind)?
+    // Describe portal, execute all rows and synchronize even on error.
+    w.write_bytes("D\0\0\0\x06P\0E\0\0\0\x09\0\0\0\0\0S\0\0\0\x04")?
+    Ok(w.written().len())
+}
+
+pub struct Column {
+    pub name: &[u8],
+    pub type_oid: u32,
+}
+
+pub struct Columns {
+    pub count: usize,
+    data: &[u8],
+}
+
+pub struct Row {
+    pub count: usize,
+    data: &[u8],
+}
+
+fn read_column(r: &mut bytes.Reader) -> Result<Column, bytes.Error> {
+    let name = r.read_until(0)?
+    let _ = r.read_bytes(6)?
+    let oid = r.read_u32be()?
+    let _ = r.read_bytes(6)?
+    if r.read_u16be()? != 0 { return Err(bytes.Error.Tag) }
+    Ok(Column { name: name, type_oid: oid })
+}
+
+fn read_field(r: &mut bytes.Reader) -> Result<Option<&[u8]>, bytes.Error> {
+    let n = r.read_u32be()?
+    if n == 0xFFFFFFFF { return Ok(None) }
+    if n > 2147483647 { return Err(bytes.Error.Length) }
+    Ok(Some(r.read_bytes(n as usize)?))
+}
+
+// Validate the complete payload before exposing any views into it.
+fn describe(data: &[u8]) -> Result<Columns, bytes.Error> {
+    var r = bytes.reader(data)
+    let n = r.read_u16be()? as usize
+    for _ in 0..n { let _ = read_column(&mut r)? }
+    if r.remaining() != 0 { return Err(bytes.Error.Length) }
+    Ok(Columns { count: n, data: &data[2..data.len()] })
+}
+
+fn row(data: &[u8], count: usize) -> Result<Row, bytes.Error> {
+    var r = bytes.reader(data)
+    if r.read_u16be()? as usize != count { return Err(bytes.Error.Length) }
+    for _ in 0..count { let _ = read_field(&mut r)? }
+    if r.remaining() != 0 { return Err(bytes.Error.Length) }
+    Ok(Row { count: count, data: &data[2..data.len()] })
+}
+
+pub fn column(cols: &Columns, index: usize) -> Result<Column, Error> {
+    var r = bytes.reader(cols.data)
+    if index >= cols.count { return Err(Error.Index) }
+    for _ in 0..index { let _ = decode(read_column(&mut r))? }
+    decode(read_column(&mut r))
+}
+
+// None means SQL NULL. Some("") is an empty string.
+pub fn get(record: &Row, index: usize) -> Result<Option<&[u8]>, Error> {
+    var r = bytes.reader(record.data)
+    if index >= record.count { return Err(Error.Index) }
+    for _ in 0..index { let _ = decode(read_field(&mut r))? }
+    decode(read_field(&mut r))
+}
+
+pub struct ServerError {
+    pub code: [u8; 5],
+    pub message: [u8; ..256],
+}
+
+fn server_error(data: &[u8]) -> Result<ServerError, bytes.Error> {
+    var r = bytes.reader(data)
+    var error = ServerError { code: [0; 5], message: [] }
+    loop {
+        let tag = r.read_u8()?
+        if tag == 0 { break }
+        let value = r.read_until(0)?
+        if tag == b'C' {
+            if value.len() != 5 { return Err(bytes.Error.Length) }
+            for i in 0..5 { error.code[i] = value[i] }
+        } else if tag == b'M' {
+            for b in value {
+                if error.message.len() < 256 { error.message.push(b) }
+            }
+        }
+    }
+    if r.remaining() != 0 || error.code[0] == 0 { return Err(bytes.Error.Tag) }
+    Ok(error)
+}

@@ -1,0 +1,11 @@
+[project]
+name = "postgres_integration"
+
+[target]
+host = "native"
+
+[std]
+features = { net = ["tls"] }
+
+[deps]
+postgres = { path = ".." }

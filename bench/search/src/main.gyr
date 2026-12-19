@@ -1,0 +1,114 @@
+// Run with gyr run bench/search -- 1000000 docs/*.md.
+// Pass 0 to skip the synthetic workload. Time only search.find calls.
+use search
+use os.clock
+use os.env
+use os.file
+use std.collections.vec
+use std.fmt
+use std.str
+
+const QUERIES: usize = 500
+
+// Permute the numbers so neighboring records have different prefixes.
+// The IDs all have eight digits and a trailing delimiter in the text.
+fn ticket(i: usize) -> usize { 10000000 + (i * 7919) % 90000000 }
+
+fn report(samples: &mut [u64], edits: usize, hits: usize) {
+    vec.sort(samples) { a, b => a < b }
+    let n = samples.len()
+    let mean = vec.sum(samples) / n as u64
+    fmt.println("{} queries, {} edits, {} hits, mean {} ns, p50 {} ns, p95 {} ns", n, edits, hits, mean, samples[(n - 1) / 2], samples[(95 * n - 1) / 100])
+}
+
+fn measure(index: &search.Index, edits: usize) {
+    var hits: [search.Hit; >..<] = []
+    var query: [u8; 32] = [0; 32]
+    var samples: [u64; QUERIES] = [0; QUERIES]
+    var count: usize = 0
+    for i in 0..QUERIES {
+        let id = (i * 101) % search.len(index)
+        let n = fmt.write(&mut query, "#{} ", ticket(id)).unwrap()
+        // Introduce one wrong character in the middle of the number.
+        if edits == 1 { query[4] = b'x' }
+        let start = clock.monotonic_ns()
+        search.find(index, &query[0..n], edits, &mut hits).unwrap()
+        samples[i] = clock.monotonic_ns() - start
+        assert(hits.len() >= 1)
+        assert(hits[0].id == id as u64 && hits[0].edits == edits)
+        count += hits.len()
+    }
+    report(&mut samples, edits, count)
+}
+
+fn shipments(docs: usize) {
+    var index = search.new()
+    var text: [u8; 128] = [0; 128]
+    var bytes: usize = 0
+    let start = clock.monotonic_ns()
+    for i in 0..docs {
+        let n = fmt.write(&mut text, "Shipment #{} received at warehouse {} for dispatch", ticket(i), i % 100).unwrap()
+        search.put(&mut index, i as u64, &text[0..n]).unwrap()
+        bytes += n
+    }
+    let elapsed = clock.monotonic_ns() - start
+    fmt.println("{} shipments ({} bytes) generated and indexed in {} ms", search.len(&index), bytes, elapsed / 1000000)
+    measure(&index, 0)
+    measure(&index, 1)
+}
+
+fn terms(index: &search.Index, edits: usize) {
+    let words: [&[u8]; 10] = [
+        "expression", "allocation", "compiler", "instruction", "register",
+        "parser", "target", "function", "return", "error",
+    ]
+    var samples: [u64; 100] = [0; 100]
+    var count: usize = 0
+    var query: [u8; >..<] = []
+    var hits: [search.Hit; >..<] = []
+    for i in 0..100 {
+        query.clear()
+        query.extend(words[i % words.len()])
+        if edits == 1 { query[query.len() / 2] = b'z' }
+        let start = clock.monotonic_ns()
+        search.find(index, &query, edits, &mut hits).unwrap()
+        samples[i] = clock.monotonic_ns() - start
+        count += hits.len()
+    }
+    report(&mut samples, edits, count)
+}
+
+fn corpus() {
+    var index = search.new()
+    var path: [u8; 4096] = [0; 4096]
+    var buf: [u8; >..<] = []
+    var bytes: usize = 0
+    let start = clock.monotonic_ns()
+    for i in 2..env.count() {
+        assert(env.arg_len(i).unwrap() <= path.len())
+        let n = env.arg(i, &mut path).unwrap()
+        buf.clear()
+        _ = file.read_to(&path[0..n], &mut buf).unwrap()
+        var lines = str.lines(&buf)
+        while let Some(line) = lines.next() {
+            if line.len() == 0 { continue }
+            let id = search.len(&index) as u64
+            search.put(&mut index, id, line).unwrap()
+            bytes += line.len()
+        }
+    }
+    let elapsed = clock.monotonic_ns() - start
+    fmt.println("{} nonempty lines ({} bytes) read and indexed in {} ms", search.len(&index), bytes, elapsed / 1000000)
+    terms(&index, 0)
+    terms(&index, 1)
+}
+
+fn main() {
+    var docs: usize = 1000000
+    var arg: [u8; 16] = [0; 16]
+    if let Some(n) = env.arg(1, &mut arg) {
+        docs = str.parse_u32(&arg[0..n]).unwrap() as usize
+    }
+    if docs > 0 { shipments(docs) }
+    if env.count() > 2 { corpus() }
+}

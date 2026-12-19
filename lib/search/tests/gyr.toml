@@ -1,0 +1,8 @@
+[project]
+name = "search_tests"
+
+[target]
+host = "native"
+
+[deps]
+search = { path = ".." }

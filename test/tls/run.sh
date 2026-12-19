@@ -172,12 +172,13 @@ else
 	"$openssl" x509 -in "$tmp/p384.pem" -outform DER -out "$tmp/p384.der" &&
 	"$openssl" pkey -in "$tmp/ec.key" -outform DER -out "$tmp/p384.key.der" || bad "creating temporary P-384 certificate"
 	k=0
-	for run in "p256 p256 - ok" "ed25519 ed25519 - ok" "leaf ca ca.pem ok" "leaf p256 - refused" "rsa rsa - ok" "rsa rsa other.pem refused" "p384 p384 - ok"; do
+	for run in "p256 p256 - ok" "p256 ecdh - ok" "ed25519 ed25519 - ok" "leaf ca ca.pem ok" "leaf p256 - refused" "rsa rsa - ok" "rsa rsa other.pem refused" "p384 p384 - ok"; do
 		set -- $run
 		k=$((k + 1))
 		port=$((20000 + ($$ % 20000) + k))
 		chain=
 		[ "$3" = - ] || chain="-cert_chain $c/$3"
+		[ "$2" != ecdh ] || chain="-groups P-256"
 		root_file=$tmp/ca.pem
 		if [ "$1" = rsa ] || [ "$1" = p384 ]; then
 			[ "$1" = p384 ] && root_file=$tmp/p384.pem

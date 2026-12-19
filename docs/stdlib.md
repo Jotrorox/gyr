@@ -142,7 +142,7 @@ See [Networking and HTTPS](networking.md) for a runnable client, migration notes
 
 - `std.net` provides hostname resolution, TCP and UDP. Tier 2 uses the Gyr IPv4 stack with ARP, ICMP, DHCP and asynchronous A and AAAA queries. Tier 3 uses OS sockets with IPv4, IPv6 and the system resolver. [Device feature selection](networking.md#keeping-device-images-small) drops unused transports, rings and counters at compile time.
 - `std.http` provides HTTP/1.1 request and response views, streaming bodies, custom headers, chunked transfers and keep-alive. A request's `path` and `query` are as sent. Use `std.encoding.url` to decode them.
-- `std.tls` adds TLS 1.3 behind `[std] features = { net = ["tls"] }`, with X25519, ChaCha20-Poly1305, AES-128-GCM, ALPN and certificate verification. Hosts can load system roots or a PEM bundle.
+- `std.tls` adds TLS 1.3 behind `[std] features = { net = ["tls"] }`, with X25519, optional P-256 client key exchange, ChaCha20-Poly1305, AES-128-GCM, ALPN and certificate verification. Hosts can load system roots or a PEM bundle.
 - `std.wpa` implements WPA2-PSK key exchange for ESP32-C3 Wi-Fi connections.
 - `std.stream` defines the async `Stream` trait (`read`, `write`, `close`) used across pipes, sockets and TLS, and its halves `Source` and `Sink`. `stream.read_exact(&mut s, &mut buf)` fills a buffer (`Err(Closed)` if the peer stops first) and `stream.copy(&mut a, &mut b, &mut chunk)` pumps one stream into another. `Reader<T, n>` (`stream.reader(&mut conn)`) reads through an n-byte buffer: `read_line` (cutting `\n` or `\r\n`), `read_until`, `read_byte`, `read`, `fill`, `buffered` and `consume`, each line a view into the buffer, `Err(TooLong)` when one does not fit. `Writer<T, n>` (`stream.writer(&mut conn)`) gathers small writes until the buffer fills or `flush`. A `Reader` is a `Source` and a `Writer` a `Sink`, so the helpers take either.
 
@@ -190,7 +190,19 @@ Use plain data such as a struct of fixed-width integers and fixed arrays. The co
 
 ## Packages outside std (`lib/`)
 
-`std` stays toolkit-free: what a GUI program needs above `std.gpu` and `std.win` lives in path packages under `lib/`, which a project names in `[deps]` (`gfx = { lib = "gfx" }`, or from inside the source tree `gfx = { path = "../lib/gfx" }`, docs/toolchain.md). `meson install` puts them in `share/gyr/lib` beside `share/gyr/std`.
+Projects name packages in `[deps]` with `search = { lib = "search" }` or a path relative to the project manifest, such as `search = { path = "../lib/search" }`. `meson install` puts them in `share/gyr/lib` beside `share/gyr/std`. See the [toolchain guide](toolchain.md).
+
+### Search, synchronization and reporting
+
+| Package | Use | Requirements |
+|---|---|---|
+| [`lib/search`](../lib/search/README.md) | Index UTF-8 documents with Unicode case folding. Find exact or approximate substrings and highlight matches in the original text. | Gyr data stacks |
+| [`lib/quic`](../lib/quic/README.md) | Exchange updates on independent streams, detect stalled replies and reconnect with an application checkpoint. | Linux or macOS with QUIC-enabled OpenSSL 3.5 or later |
+| [`lib/postgres`](../lib/postgres/README.md) | Reuse connections, bind parameters, stream rows and cancel running queries. | Enable `features = { net = ["tls"] }` under `[std]` for SCRAM-SHA-256 and TLS |
+
+Run `./test/run.sh search quic postgres` for the package tests. The QUIC test uses an ephemeral UDP port and a temporary certificate. The PostgreSQL test creates a disposable cluster if server tools are available. Set `PG_BINDIR` to the directory containing `initdb`, `postgres` and `pg_ctl` if they are outside `PATH`. No existing database is used.
+
+Set `QUIC_GENERATIONS=10000` and `GYR_POSTGRES_REUSE=10000` for longer reconnect and session reuse runs. The [search benchmark](../bench/search/README.md) measures peak memory and query latency on a million synthetic shipment records and on repository text. Queries too short to retain a trigram at the chosen edit distance scan the live documents.
 
 ### `lib/gfx`
 

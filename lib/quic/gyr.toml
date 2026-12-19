@@ -1,0 +1,11 @@
+[package]
+name = "quic"
+version = "0.1.0"
+tier = 3
+
+# OpenSSL >= 3.5 with QUIC enabled.
+[c.macos]
+shared = ["/opt/homebrew/opt/openssl/lib/libssl.dylib", "/opt/homebrew/opt/openssl/lib/libcrypto.dylib"]
+
+[c.linux]
+shared = ["libssl.so", "libcrypto.so"]

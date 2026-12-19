@@ -1,0 +1,227 @@
+// An opt-in reconnecting client. Never replay stream bytes implicitly.
+// A fresh connection must first exchange an application checkpoint.
+use os.clock
+use os.socket.SocketAddr
+use time
+
+pub struct RetryPolicy {
+    pub retries: u8,
+    pub initial: Duration,
+    pub maximum: Duration,
+    pub handshake: Duration,
+    pub resync: Duration,
+}
+
+pub const DEFAULT_RETRY: RetryPolicy = RetryPolicy {
+    retries: 5,
+    initial: 100.ms(),
+    maximum: 3.s(),
+    handshake: 10.s(),
+    resync: 30.s(),
+}
+
+pub enum State {
+    Connecting,
+    Backoff,
+    Resync(u64),
+    Online(u64),
+    Failed,
+}
+
+struct Recovery {
+    peer: SocketAddr,
+    dns: [u8; 254],
+    dns_len: usize,
+    ca: [u8; 4096],
+    ca_len: usize,
+    policy: RetryPolicy,
+    started: clock.Instant,
+    delay: Duration,
+    peer_timeout: Duration,
+    retries: u8,
+    generation: u64,
+    state: State,
+    cause: Error,
+}
+
+pub affine struct Client {
+    conn: Connection,
+    recovery: Recovery,
+}
+
+pub fn client(addr: SocketAddr, name: &[u8], ca_file: &[u8] = "", policy: RetryPolicy = DEFAULT_RETRY) -> Result<Client, Error> {
+    if policy.initial == 0.ns() || policy.maximum < policy.initial ||
+        policy.handshake == 0.ns() || policy.resync == 0.ns() {
+        return Err(Error.Invalid)
+    }
+    var r = Recovery {
+        peer: addr,
+        dns: [0; 254], dns_len: name.len(),
+        ca: [0; 4096], ca_len: ca_file.len(),
+        policy: policy, started: clock.now(), delay: 0.ns(), peer_timeout: 0.ns(), retries: 0,
+        generation: 0, state: State.Connecting, cause: Error.NotReady,
+    }
+    zstr(name, &mut r.dns)?
+    if ca_file.len() > 0 { zstr(ca_file, &mut r.ca)? }
+    let conn = connect(addr, name, ca_file)?
+    r.started = clock.now()
+    Ok(Client { conn: conn, recovery: r })
+}
+
+pub fn close_client(c: Client) {
+    let Client { conn, recovery: _ } = c
+    close(conn)
+}
+
+pub fn retries(c: &Client) -> u8 { c.recovery.retries }
+
+pub fn retry_after(c: &Client) -> Duration {
+    if let State.Backoff = c.recovery.state {
+        return time.saturating_sub(c.recovery.delay, clock.elapsed(&c.recovery.started))
+    }
+    0.ns()
+}
+
+fn retry(c: &mut Client, cause: Error) -> Result<State, Error> {
+    release_connection(c.conn.ssl, c.conn.ready)
+    c.conn.ssl = 0
+    c.conn.ready = false
+    let r = &mut c.recovery
+    r.cause = cause
+    r.state = State.Failed
+    // A verification failure or protocol mismatch requires intervention.
+    if let Error.Verify(_) = cause { return Err(cause) }
+    if let Error.Protocol = cause { return Err(cause) }
+    if r.retries >= r.policy.retries { return Err(cause) }
+    let delay = if r.retries == 0 { r.policy.initial } else { time.saturating_add(r.delay, r.delay) }
+    r.delay = if delay > r.policy.maximum { r.policy.maximum } else { delay }
+    r.started = clock.now()
+    r.retries += 1
+    r.state = State.Backoff
+    Ok(r.state)
+}
+
+// A stalled application exchange can time out before QUIC's idle timer.
+// Repeated requests during backoff cannot bypass or extend the wait.
+pub fn reconnect(c: &mut Client) -> Result<State, Error> {
+    match c.recovery.state {
+        State.Failed => Err(c.recovery.cause),
+        State.Backoff => Ok(State.Backoff),
+        _ => retry(c, Error.Closed),
+    }
+}
+
+fn redial(c: &mut Client) -> Result<State, Error> {
+    let r = &mut c.recovery
+    match connect(r.peer, &r.dns[0..r.dns_len], &r.ca[0..r.ca_len]) {
+        Ok(fresh) => {
+            let Connection { ssl, ready } = fresh
+            c.conn.ssl = ssl
+            c.conn.ready = ready
+            r.started = clock.now()
+            r.state = State.Connecting
+            Ok(r.state)
+        }
+        Err(e) => retry(c, e),
+    }
+}
+
+// One nonblocking step. The retry budget is replenished only by a
+// successful application resync, never by a TLS handshake alone.
+pub fn drive(c: &mut Client) -> Result<State, Error> {
+    match c.recovery.state {
+        State.Failed => return Err(c.recovery.cause),
+        State.Backoff => {
+            if retry_after(c) > 0.ns() { return Ok(State.Backoff) }
+            return redial(c)
+        }
+        State.Connecting => {
+            if clock.elapsed(&c.recovery.started) >= c.recovery.policy.handshake {
+                return retry(c, Error.Timeout)
+            }
+        }
+        State.Resync(_) => {
+            if clock.elapsed(&c.recovery.started) >= c.recovery.policy.resync {
+                return retry(c, Error.Timeout)
+            }
+        }
+        State.Online(_) => {
+            if expired(&c.recovery) { return retry(c, Error.Timeout) }
+        }
+    }
+    match poll(&mut c.conn) {
+        Ok(ready) => {
+            if ready {
+                if let State.Connecting = c.recovery.state {
+                    c.recovery.generation += 1
+                    c.recovery.state = State.Resync(c.recovery.generation)
+                    c.recovery.started = clock.now()
+                }
+            }
+            Ok(c.recovery.state)
+        }
+        Err(e) => retry(c, e),
+    }
+}
+
+// A generation is local to this Client. QUIC stream IDs may be reused
+// after reconnect. Never accept a stale checkpoint acknowledgment.
+fn check_generation(c: &Client, generation: u64) -> Result<(), Error> {
+    if let State.Resync(current) = c.recovery.state {
+        if current == generation {
+            if clock.elapsed(&c.recovery.started) >= c.recovery.policy.resync {
+                return Err(Error.Timeout)
+            }
+            return Ok(())
+        }
+    }
+    Err(Error.NotReady)
+}
+
+pub fn resync_stream(c: &mut Client, generation: u64) -> Result<Stream, Error> {
+    check_generation(c, generation)?
+    open_stream(&mut c.conn)
+}
+
+pub fn synced(c: &mut Client, generation: u64) -> Result<(), Error> {
+    check_generation(c, generation)?
+    c.recovery.state = State.Online(generation)
+    c.recovery.retries = 0
+    c.recovery.peer_timeout = 0.ns()
+    Ok(())
+}
+
+fn expired(r: &Recovery) -> bool {
+    r.peer_timeout != 0.ns() && clock.elapsed(&r.started) >= r.peer_timeout
+}
+
+// A close datagram can be lost. Bound the time to the next application
+// response, even if transport acknowledgments are still flowing. Refresh
+// on peer progress only. A zero interval disarms the timer.
+pub fn watch_peer(c: &mut Client, generation: u64, interval: Duration) -> Result<(), Error> {
+    if let State.Online(current) = c.recovery.state {
+        if generation == current {
+            if expired(&c.recovery) { return Err(Error.Timeout) }
+            c.recovery.started = clock.now()
+            c.recovery.peer_timeout = interval
+            return Ok(())
+        }
+    }
+    Err(Error.NotReady)
+}
+
+pub fn open_update(c: &mut Client) -> Result<Stream, Error> {
+    if let State.Online(_) = c.recovery.state {
+        if expired(&c.recovery) { return Err(Error.Timeout) }
+        return open_stream(&mut c.conn)
+    }
+    Err(Error.NotReady)
+}
+
+pub fn accept_update(c: &mut Client) -> Result<Stream, Error> {
+    if let State.Online(_) = c.recovery.state {
+        if expired(&c.recovery) { return Err(Error.Timeout) }
+        return accept_stream(&mut c.conn)
+    }
+    Err(Error.NotReady)
+}

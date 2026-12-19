@@ -73,6 +73,29 @@ jobs:
           add-to-environment: true
       - run: CC=${{ matrix.cc }} DEBUG=${{ matrix.debug }} SHARD=${{ matrix.shard }} ./test/run.sh
 
+  # The ordinary suite skips live peers when host dependencies are absent.
+  # Use a distribution with QUIC-enabled OpenSSL and an isolated PostgreSQL
+  # cluster here. initdb requires a non-root account.
+  live-libraries:
+    runs-on: ubuntu-latest
+    container: debian:trixie-slim
+    timeout-minutes: 15
+    steps:
+      - run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git gcc libc6-dev meson ninja-build pkg-config \
+            libssl-dev openssl postgresql-17
+      - uses: actions/checkout@v4
+      - run: |
+          meson setup build
+          meson compile -C build gyr
+          chown postgres build
+          runuser -u postgres -- env GYR_BUILT=1 OUT=build PG_BINDIR=/usr/lib/postgresql/17/bin \
+            QUIC_GENERATIONS=1000 GYR_POSTGRES_REUSE=1000 ./test/run.sh search quic postgres
+          grep '^ok .*reconnect_and_resync' build/quic.log
+          grep '^ok .*postgres TLS upgrade and report' build/postgres.log
+
   # The MSVC build on Windows x86-64 (docs/toolchain.md, "Building on
   # Windows"): gyr, tools/ and the unit tests Windows builds.
   windows:
@@ -279,7 +302,7 @@ jobs:
 
   ci-finished:
     if: always()
-    needs: [build, build-debug, test, windows, windows-test, fuzz, fuzz-bytes, coverage, size, fmt, check-speed, lsp-speed, debuggers, net-tap, hal-linux]
+    needs: [build, build-debug, test, live-libraries, windows, windows-test, fuzz, fuzz-bytes, coverage, size, fmt, check-speed, lsp-speed, debuggers, net-tap, hal-linux]
     runs-on: ubuntu-latest
     steps:
       - run: |

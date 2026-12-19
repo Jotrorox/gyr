@@ -1,0 +1,428 @@
+// An in-memory inverted index of overlapping Unicode trigrams.
+// Each posting names one document version. Replacing or removing a
+// document marks that version dead, so no posting list needs a scan.
+use std.collections.map
+use std.collections.set
+use std.collections.vec
+use std.str.utf8
+
+pub enum Error {
+    InvalidUtf8,
+    TooLarge,
+}
+
+// One best substring per document. start..end is a byte range in the
+// original UTF-8 input, edits counts Unicode scalar insertions, deletions
+// and substitutions.
+pub struct Hit {
+    pub id: u64,
+    pub start: usize,
+    pub end: usize,
+    pub edits: usize,
+}
+
+struct Document {
+    id: u64,
+    lo: u32,
+    hi: u32, // hi < lo denotes a dead document
+    ascii: bool,
+}
+
+// Posting lists grow in blocks. Each starts with an absolute document
+// number followed by unsigned LEB128 deltas. A common trigram in a
+// million consecutive documents needs about a megabyte of postings.
+const BLOCK: usize = 64
+struct Block {
+    next: usize, // one-based, zero ends the list
+    used: usize,
+    data: [u8; BLOCK],
+}
+
+struct List {
+    head: usize,
+    last: u32,
+    count: u32,
+}
+
+pub struct Index {
+    ids: [map.Slot<u64, u32>; >..],
+    docs: [Document; >..<],
+    text: [u8; >..<],
+    grams: [map.Slot<u64, List>; >..],
+    posts: [Block; >..<],
+}
+
+pub fn new() -> Index {
+    Index { ids: [], docs: [], text: [], grams: [], posts: [] }
+}
+
+pub fn len(idx: &Index) -> usize { map.len(&idx.ids) }
+
+pub fn clear(idx: &mut Index) {
+    map.clear(&mut idx.ids)
+    idx.docs.clear()
+    idx.text.clear()
+    map.clear(&mut idx.grams)
+    idx.posts.clear()
+}
+
+// Decode into scratch space, shared by all candidates in a query.
+// Returns true if every input scalar was ASCII.
+fn fold(text: &[u8], out: &mut [u32; >..<]) -> bool {
+    out.clear()
+    var ascii = true
+    var i: usize = 0
+    while i < text.len() {
+        let c = text[i]
+        if c < 128 {
+            out.push(if c >= 65 && c <= 90 { c as u32 + 32 } else { c as u32 })
+            i += 1
+        } else {
+            ascii = false
+            let (cp, n) = utf8.decode(&text[i..text.len()]).unwrap()
+            let (a, b, d) = mapping(cp)
+            out.push(a)
+            if b != 0 { out.push(b) }
+            if d != 0 { out.push(d) }
+            i += n
+        }
+    }
+    ascii
+}
+
+// Each scalar fits in 21 bits.
+fn gram(text: &[u32], i: usize) -> u64 {
+    (text[i] as u64 << 42) | (text[i + 1] as u64 << 21) | text[i + 2] as u64
+}
+
+fn post(blocks: &mut [Block; >..], list: &mut List, doc: u32) {
+    // All occurrences of a repeated trigram in this document share one posting.
+    if list.count != 0 && list.last == doc { return }
+    var v = doc - list.last
+    // A u32 fits in five bytes. Start a block before the next value
+    // could straddle the boundary, keeping each block self-contained.
+    if list.head == 0 || blocks[list.head - 1].used > BLOCK - 5 {
+        blocks.push(Block { next: list.head, used: 0, data: [0; BLOCK] })
+        list.head = blocks.len()
+        v = doc
+    }
+    let b = &mut blocks[list.head - 1]
+    while v >= 128 {
+        b.data[b.used] = v as u8 | 128
+        b.used += 1
+        v >>= 7
+    }
+    b.data[b.used] = v as u8
+    b.used += 1
+    list.count += 1
+    list.last = doc
+}
+
+fn next_delta(b: &Block, at: &mut usize) -> u32 {
+    var v: u32 = 0
+    var shift: u32 = 0
+    loop {
+        let c = b.data[at]
+        at += 1
+        v |= ((c & 127) as u32) << shift
+        if c < 128 { return v }
+        shift += 7
+    }
+}
+
+fn index_doc(idx: &mut Index, doc: usize) {
+    let d = idx.docs[doc]
+    var text: [u32; >..<] = []
+    let ascii = fold(&idx.text[(d.lo as usize)..(d.hi as usize)], &mut text)
+    idx.docs[doc].ascii = ascii
+    // ASCII folding preserves byte offsets. Store it once so queries
+    // can run directly on each document without decoding to scalars.
+    if ascii {
+        var j: usize = 0
+        while j < text.len() {
+            idx.text[d.lo as usize + j] = text[j] as u8
+            j += 1
+        }
+    }
+    var i: usize = 0
+    while i + 2 < text.len() {
+        let key = gram(&text, i)
+        let list = map.entry(&mut idx.grams, key, List { head: 0, last: 0, count: 0 })
+        post(&mut idx.posts, list, doc as u32)
+        i += 1
+    }
+}
+
+fn discard(idx: &mut Index, doc: u32) {
+    idx.docs[doc as usize].lo = 1
+    idx.docs[doc as usize].hi = 0
+}
+
+// Insert or replace, copying the text. An invalid replacement leaves
+// the previous version intact.
+pub fn put(idx: &mut Index, id: u64, text: &[u8]) -> Result<(), Error> {
+    if !utf8.valid(text) { return Err(Error.InvalidUtf8) }
+    let lo = idx.text.len()
+    let doc = idx.docs.len()
+    if doc >= 0xFFFFFFFF || text.len() > 0xFFFFFFFF - lo { return Err(Error.TooLarge) }
+    idx.text.extend(text)
+    idx.docs.push(Document { id: id, lo: lo as u32, hi: idx.text.len() as u32, ascii: false })
+    if let Some(old) = map.insert(&mut idx.ids, id, doc as u32) { discard(idx, old) }
+    index_doc(idx, doc)
+    Ok(())
+}
+
+pub fn remove(idx: &mut Index, id: u64) -> bool {
+    if let Some(doc) = map.remove(&mut idx.ids, id) {
+        discard(idx, doc)
+        return true
+    }
+    false
+}
+
+// Reclaim deleted text and postings for reuse. Live spans are in
+// insertion order, so their destination never overtakes unread data.
+pub fn compact(idx: &mut Index) {
+    if len(idx) == idx.docs.len() { return }
+    map.clear(&mut idx.grams)
+    idx.posts.clear()
+    var dst: usize = 0
+    var write: usize = 0
+    var read: usize = 0
+    while read < idx.docs.len() {
+        let d = idx.docs[read]
+        if d.hi >= d.lo {
+            let lo = dst
+            var src = d.lo as usize
+            while src < d.hi as usize {
+                idx.text[dst] = idx.text[src]
+                dst += 1
+                src += 1
+            }
+            idx.docs[write] = Document { id: d.id, lo: lo as u32, hi: dst as u32, ascii: d.ascii }
+            _ = map.insert(&mut idx.ids, d.id, write as u32)
+            index_doc(idx, write)
+            write += 1
+        }
+        read += 1
+    }
+    vec.truncate(&mut idx.docs, write)
+    vec.truncate(&mut idx.text, dst)
+}
+
+// For an exact match we only need the rarest trigram of the query.
+// With k edits, split the query into k+1 disjoint pieces. Each edit
+// disrupts at most one piece, so at least one piece survives intact.
+// Take the union of their rarest lists, then verify every candidate.
+fn rarest(idx: &Index, piece: &[u32]) -> usize {
+    var best = List { head: 0, last: 0, count: 0 }
+    var i: usize = 0
+    while i + 2 < piece.len() {
+        let list = match map.get(&idx.grams, gram(piece, i)) {
+            Some(v) => v,
+            None => return 0,
+        }
+        if i == 0 || list.count < best.count { best = list }
+        i += 1
+    }
+    best.head
+}
+
+// KMP prefix lengths keep exact verification linear even for repetitive
+// queries. Compute once, then reuse for every candidate.
+fn prefixes(q: &[u32], table: &mut [usize; >..]) {
+    table.push(0)
+    var i: usize = 1
+    var n: usize = 0
+    while i < q.len() {
+        while n > 0 && q[n] != q[i] { n = table[n - 1] }
+        if q[n] == q[i] { n += 1 }
+        table.push(n)
+        i += 1
+    }
+}
+
+struct Span {
+    start: usize,
+    end: usize,
+    edits: usize,
+}
+
+fn exact<T: Int>(doc: &[T], cp: fn(T) -> u32, q: &[u32], table: &[usize]) -> Option<Span> {
+    var n: usize = 0
+    var i: usize = 0
+    while i < doc.len() {
+        while n > 0 && q[n] != cp(doc[i]) { n = table[n - 1] }
+        if q[n] == cp(doc[i]) { n += 1 }
+        i += 1
+        if n == q.len() { return Some(Span { start: i - n, end: i, edits: 0 }) }
+    }
+    None
+}
+
+struct Cell {
+    edits: usize,
+    start: usize,
+}
+
+fn better(a: Cell, b: Cell) -> bool {
+    a.edits < b.edits || (a.edits == b.edits && a.start < b.start)
+}
+
+// Levenshtein distance to any substring. Row zero starts free at each
+// new character. A cell carries the start of its best alignment so the
+// caller can highlight the match without keeping a full traceback.
+fn fuzzy<T: Int>(doc: &[T], cp: fn(T) -> u32, q: &[u32], k: usize) -> Option<Span> {
+    var row: [Cell; >..] = []
+    while row.len() <= q.len() { row.push(Cell { edits: row.len(), start: 0 }) }
+    var best = Cell { edits: k + 1, start: 0 }
+    var end: usize = 0
+    var i: usize = 0
+    while i < doc.len() {
+        var diag = row[0]
+        row[0] = Cell { edits: 0, start: i + 1 }
+        var j: usize = 1
+        while j <= q.len() {
+            var next = diag
+            if cp(doc[i]) != q[j - 1] { next.edits += 1 }
+            diag = row[j]
+            let ins = Cell { edits: diag.edits + 1, start: diag.start }
+            if better(ins, next) { next = ins }
+            let del = Cell { edits: row[j - 1].edits + 1, start: row[j - 1].start }
+            if better(del, next) { next = del }
+            row[j] = next
+            j += 1
+        }
+        i += 1
+        let last = row[q.len()]
+        if better(last, best) {
+            best = last
+            end = i
+            if best.edits == 0 { break }
+        }
+    }
+    if best.edits > k { return None }
+    Some(Span { start: best.start, end: end, edits: best.edits })
+}
+
+// A match can begin or end inside an expansion such as ß -> ss.
+// Round both boundaries outward to include the original scalar.
+fn highlight(id: u64, raw: &[u8], h: Span, ascii: bool) -> Hit {
+    if ascii { return Hit { id: id, start: h.start, end: h.end, edits: h.edits } }
+    var chars = utf8.chars(raw)
+    var start: usize = 0
+    var pos: usize = 0
+    while pos < h.end {
+        if pos <= h.start { start = chars.offset() }
+        let (_, b, c) = mapping(chars.next().unwrap())
+        pos += 1
+        if b != 0 { pos += 1 }
+        if c != 0 { pos += 1 }
+    }
+    Hit { id: id, start: start, end: chars.offset(), edits: h.edits }
+}
+
+struct Pattern {
+    q: &[u32],
+    k: usize,
+    seed: &[u32],
+    table: &[usize],
+}
+
+// For a 4- or 5-scalar query with one typo, either the first or the
+// last pair must survive. No trigram is guaranteed to survive, but
+// this test still avoids computing most distance rows during the scan.
+fn has_pair<T: Int>(text: &[T], cp: fn(T) -> u32, q: &[u32]) -> bool {
+    let n = q.len()
+    var i: usize = 1
+    while i < text.len() {
+        let c = cp(text[i])
+        if (c == q[1] && cp(text[i - 1]) == q[0]) ||
+            (c == q[n - 1] && cp(text[i - 1]) == q[n - 2]) { return true }
+        i += 1
+    }
+    false
+}
+
+fn check_doc<T: Int>(text: &[T], cp: fn(T) -> u32, p: Pattern, doc: u32, seen: &mut [set.Slot<u32>; >..]) -> Option<Span> {
+    if text.len() < p.q.len() - p.k { return None }
+    if p.k == 0 { return exact(text, cp, p.q, p.table) }
+    // A posting proves only a trigram occurs. Check its whole piece
+    // before paying for the dynamic program, once per surviving ID.
+    if p.seed.len() != 0 {
+        if exact(text, cp, p.seed, p.table).is_none() || !set.insert(seen, doc) { return None }
+    } else if p.k == 1 && p.q.len() >= 4 && !has_pair(text, cp, p.q) {
+        return None
+    }
+    fuzzy(text, cp, p.q, p.k)
+}
+
+fn from_byte(c: u8) -> u32 { c as u32 }
+fn from_scalar(c: u32) -> u32 { c }
+
+fn verify(idx: &Index, doc: u32, p: Pattern, text: &mut [u32; >..<], seen: &mut [set.Slot<u32>; >..], out: &mut [Hit; >..]) {
+    let d = idx.docs[doc as usize]
+    if d.hi < d.lo { return }
+    let raw = &idx.text[(d.lo as usize)..(d.hi as usize)]
+    let hit = if d.ascii {
+        check_doc(raw, from_byte, p, doc, seen)
+    } else {
+        _ = fold(raw, text)
+        check_doc(text, from_scalar, p, doc, seen)
+    }
+    if let Some(h) = hit { out.push(highlight(d.id, raw, h, d.ascii)) }
+}
+
+fn rank(a: Hit, b: Hit) -> bool {
+    if a.edits != b.edits { return a.edits < b.edits }
+    if a.start != b.start { return a.start < b.start }
+    a.id < b.id
+}
+
+// Replaces out with one hit per matching ID, best first. Zero edits
+// requests exact substring search. An empty query matches nothing.
+// Require at least one matching scalar even for a very high budget.
+pub fn find(idx: &Index, query: &[u8], max_edits: usize, out: &mut [Hit; >..<]) -> Result<(), Error> {
+    out.clear()
+    if !utf8.valid(query) { return Err(Error.InvalidUtf8) }
+    if query.len() == 0 || len(idx) == 0 { return Ok(()) }
+    var q: [u32; >..<] = []
+    _ = fold(query, &mut q)
+    let k = if max_edits >= q.len() { q.len() - 1 } else { max_edits }
+    var table: [usize; >..<] = []
+    var text: [u32; >..<] = []
+    var seen: [set.Slot<u32>; >..] = []
+    let width = q.len() / (k + 1)
+    if width < 3 {
+        // A short piece might survive without any intact trigram.
+        if k == 0 { prefixes(&q, &mut table) }
+        let p = Pattern { q: &q, k: k, seed: &q[0..0], table: &table }
+        for e in map.entries(&idx.ids) {
+            verify(idx, e.val, p, &mut text, &mut seen, out)
+        }
+    } else {
+        var piece: usize = 0
+        while piece <= k {
+            let lo = piece * width
+            let hi = if piece == k { q.len() } else { lo + width }
+            let seed = &q[lo..hi]
+            var head = rarest(idx, seed)
+            table.clear()
+            prefixes(seed, &mut table)
+            let p = Pattern { q: &q, k: k, seed: seed, table: &table }
+            while head != 0 {
+                let b = &idx.posts[head - 1]
+                var at: usize = 0
+                var doc: u32 = 0
+                while at < b.used {
+                    doc += next_delta(b, &mut at)
+                    verify(idx, doc, p, &mut text, &mut seen, out)
+                }
+                head = b.next
+            }
+            piece += 1
+        }
+    }
+    vec.sort(out, rank)
+    Ok(())
+}

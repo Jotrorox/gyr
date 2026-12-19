@@ -1,0 +1,212 @@
+use postgres
+use std.bytes
+use std.str
+use std.stream
+use std.test.pipe
+
+const LOGIN: [u8] = "R\0\0\0\x08\0\0\0\0S\0\0\0\x0Akey\0x\0Z\0\0\0\x05I"
+// ParseComplete, BindComplete, RowDescription (int8, text, text).
+const COLS: [u8] = b"1\0\0\0\x042\0\0\0\x04T\0\0\0N\0\x03sum\0\0\0\0\0\0\0\0\0\0\x14\xFF\xFF\xFF\xFF\xFF\xFF\0\0name\0\0\0\0\0\0\0\0\0\0\x19\xFF\xFF\xFF\xFF\xFF\xFF\0\0optional\0\0\0\0\0\0\0\0\0\0\x19\xFF\xFF\xFF\xFF\xFF\xFF\0\0"
+
+#[test]
+fn fragmented_rows_and_parameters() {
+    var s: pipe.Pipe<512> = pipe.new(&LOGIN, chunk = 1)
+    var c = postgres.new()
+    var buf: [u8; 512] = [0; 512]
+    postgres.connect(&mut c, &mut s, &mut buf, "reports", "postgres").block().unwrap()
+    assert(postgres.ready(&c) && postgres.transaction(&c) == b'I')
+    assert(bytes.get_u32be(s.output(), 0) as usize == s.sent)
+    assert(str.eq(&s.output()[4..s.sent], "\0\x03\0\0user\0reports\0database\0postgres\0client_encoding\0UTF8\0\0"))
+    s.clear()
+    let params: [Option<&[u8]>; 3] = [Some("O'Brien"), Some(""), None]
+    postgres.query(&mut c, &mut s, &mut buf, "SELECT $1, $2, $3", &params).block().unwrap()
+    assert(!postgres.ready(&c))
+    let out = s.output()
+    let bind = 1 + bytes.get_u32be(out, 1) as usize
+    assert(str.eq(&out[5..bind], "\0SELECT $1, $2, $3\0\0\0"))
+    let end = bind + 1 + bytes.get_u32be(out, bind + 1) as usize
+    assert(str.eq(&out[bind + 5..end], b"\0\0\0\0\0\x03\0\0\0\x07O'Brien\0\0\0\0\xFF\xFF\xFF\xFF\0\0"))
+    assert(str.eq(&out[end..out.len()], "D\0\0\0\x06P\0E\0\0\0\x09\0\0\0\0\0S\0\0\0\x04"))
+    s.feed(&COLS)
+    match postgres.next(&mut c, &mut s, &mut buf).block().unwrap() {
+        postgres.Event.Columns(cols) => {
+            assert(cols.count == 3)
+            assert(str.eq(postgres.column(&cols, 1).unwrap().name, "name"))
+            assert(postgres.column(&cols, 0).unwrap().type_oid == 20)
+            assert(postgres.column(&cols, 3).is_err())
+        }
+        _ => assert(false),
+    }
+    s.feed(b"D\0\0\0\x14\0\x03\0\0\0\x0242\0\0\0\0\xFF\xFF\xFF\xFFC\0\0\0\x0DSELECT 1\0Z\0\0\0\x05I")
+    match postgres.next(&mut c, &mut s, &mut buf).block().unwrap() {
+        postgres.Event.Row(row) => {
+            assert(row.count == 3)
+            assert(str.eq(postgres.get(&row, 0).unwrap().unwrap(), "42"))
+            assert(postgres.get(&row, 1).unwrap().unwrap().len() == 0)
+            assert(postgres.get(&row, 2).unwrap().is_none())
+            assert(postgres.get(&row, 3).is_err())
+        }
+        _ => assert(false),
+    }
+    match postgres.next(&mut c, &mut s, &mut buf).block().unwrap() {
+        postgres.Event.Command(tag) => assert(str.eq(tag, "SELECT 1")),
+        _ => assert(false),
+    }
+    match postgres.next(&mut c, &mut s, &mut buf).block().unwrap() {
+        postgres.Event.Ready => assert(postgres.ready(&c)),
+        _ => assert(false),
+    }
+    s.clear()
+    postgres.terminate(&mut c, &mut s).block().unwrap()
+    assert(str.eq(s.output(), "X\0\0\0\x04") && !postgres.ready(&c))
+}
+
+#[test]
+fn recover_after_sql_error() {
+    var s: pipe.Pipe<256> = pipe.new(&LOGIN)
+    var c = postgres.new()
+    var buf: [u8; 256] = [0; 256]
+    postgres.connect(&mut c, &mut s, &mut buf, "r", "db").block().unwrap()
+    postgres.query(&mut c, &mut s, &mut buf, "SELECT 1 / 0").block().unwrap()
+    s.feed("E\0\0\0%SERROR\0C22012\0Mdivision by zero\0\0Z\0\0\0\x05E")
+    match postgres.next(&mut c, &mut s, &mut buf).block() {
+        Err(postgres.Error.Server(e)) => {
+            assert(str.eq(&e.code, "22012") && str.eq(&e.message, "division by zero"))
+        }
+        _ => assert(false),
+    }
+    assert(postgres.ready(&c) && postgres.transaction(&c) == b'E')
+    s.feed("1\0\0\0\x042\0\0\0\x04n\0\0\0\x04C\0\0\0\x0DROLLBACK\0Z\0\0\0\x05I")
+    postgres.query(&mut c, &mut s, &mut buf, "ROLLBACK").block().unwrap()
+    match postgres.next(&mut c, &mut s, &mut buf).block().unwrap() {
+        postgres.Event.Command(tag) => assert(str.eq(tag, "ROLLBACK")),
+        _ => assert(false),
+    }
+    let _ = postgres.next(&mut c, &mut s, &mut buf).block().unwrap()
+    assert(postgres.ready(&c) && postgres.transaction(&c) == b'I')
+}
+
+#[test]
+fn reject_invalid_or_overlapping_requests() {
+    var s: pipe.Pipe<256> = pipe.new(&LOGIN)
+    var c = postgres.new()
+    var buf: [u8; 256] = [0; 256]
+    assert(postgres.query(&mut c, &mut s, &mut buf, "SELECT 1").block().is_err())
+    assert(postgres.connect(&mut c, &mut s, &mut buf, "r\0", "db").block().is_err())
+    assert(s.sent == 0)
+    postgres.connect(&mut c, &mut s, &mut buf, "r", "db").block().unwrap()
+    s.clear()
+    let bad: [Option<&[u8]>; 1] = [Some("a\0b")]
+    assert(postgres.query(&mut c, &mut s, &mut buf, "SELECT $1", &bad).block().is_err())
+    assert(postgres.query(&mut c, &mut s, &mut buf, "SELECT \0").block().is_err())
+    assert(postgres.query(&mut c, &mut s, &mut buf[0..16], "SELECT 1").block().is_err())
+    assert(s.sent == 0 && postgres.ready(&c))
+    postgres.query(&mut c, &mut s, &mut buf, "SELECT 1").block().unwrap()
+    assert(postgres.query(&mut c, &mut s, &mut buf, "SELECT 2").block().is_err())
+    assert(s.writes == 2)
+    // An unexpected EOF makes the transport unusable.
+    assert(postgres.next(&mut c, &mut s, &mut buf).block().is_err())
+    assert(!postgres.ready(&c))
+}
+
+#[test]
+fn reject_bad_frames() {
+    var buf: [u8; 256] = [0; 256]
+    var c = postgres.new()
+    var short: pipe.Pipe<128> = pipe.new("R\0\0\0\x03")
+    match postgres.connect(&mut c, &mut short, &mut buf, "r", "db").block() {
+        Err(postgres.Error.Protocol) => {}
+        _ => assert(false),
+    }
+    c = postgres.new()
+    var big: pipe.Pipe<128> = pipe.new("R\0\0\x01\x05")
+    match postgres.connect(&mut c, &mut big, &mut buf, "r", "db").block() {
+        Err(postgres.Error.TooLarge) => {}
+        _ => assert(false),
+    }
+    c = postgres.new()
+    var s: pipe.Pipe<128> = pipe.new(&LOGIN)
+    postgres.connect(&mut c, &mut s, &mut buf, "r", "db").block().unwrap()
+    postgres.query(&mut c, &mut s, &mut buf, "SELECT 1").block().unwrap()
+    s.feed(&COLS)
+    let _ = postgres.next(&mut c, &mut s, &mut buf).block().unwrap()
+    // Field claims more bytes than remain in this DataRow.
+    s.feed("D\0\0\0\x0A\0\x03\0\0\0\x07")
+    match postgres.next(&mut c, &mut s, &mut buf).block() {
+        Err(postgres.Error.Protocol) => {}
+        _ => assert(false),
+    }
+    assert(!postgres.ready(&c))
+}
+
+#[test]
+fn tls_negotiation_and_authentication_fail_closed() {
+    var s: pipe.Pipe<256> = pipe.new("N")
+    assert(postgres.request_tls(&mut s).block().is_err())
+    assert(str.eq(s.output(), b"\0\0\0\x08\x04\xD2\x16\x2F"))
+    s.feed("S")
+    postgres.request_tls(&mut s).block().unwrap()
+    var c = postgres.new()
+    var buf: [u8; 256] = [0; 256]
+    s.feed("R\0\0\0\x08\0\0\0\x03")
+    match postgres.connect(&mut c, &mut s, &mut buf, "r", "db", "secret").block() {
+        Err(postgres.Error.UnsupportedAuth) => {}
+        _ => assert(false),
+    }
+    assert(!str.contains(s.output(), "secret"))
+    c = postgres.new()
+    s.clear()
+    s.feed("R\0\0\0*\0\0\0\x0ASCRAM-SHA-256-PLUS\0SCRAM-SHA-256\0\0R\0\0\0!\0\0\0\x0Br=wrong,s=c2FsdA==,i=4096")
+    match postgres.connect(&mut c, &mut s, &mut buf, "r", "db", "secret").block() {
+        Err(postgres.Error.Authentication) => {}
+        _ => assert(false),
+    }
+    assert(str.contains(s.output(), "SCRAM-SHA-256\0\0\0\0 n,,n=,r="))
+    assert(!str.contains(s.output(), "secret") && !postgres.ready(&c))
+}
+
+// Echo the random client nonce in a valid challenge, then send a
+// well-formed server signature that does not verify.
+struct Peer {
+    input: pipe.Pipe<1>,
+    nonce: [u8; 24],
+    replies: usize,
+}
+
+async fn write(p: &mut Peer, data: &[u8]) -> Result<(), stream.Error> {
+    if data[0] == b'p' {
+        if p.replies == 0 {
+            for i in 0..24 { p.nonce[i] = data[data.len() - 24 + i] }
+        } else {
+            assert(str.contains(data, ",p="))
+        }
+        p.replies += 1
+    }
+    Ok(())
+}
+
+async fn read(p: &mut Peer, buf: &mut [u8]) -> Result<usize, stream.Error> {
+    let n = await p.input.read(buf)?
+    if n > 30 && bytes.get_u32be(buf, 0) == 11 {
+        for i in 0..24 { buf[i + 6] = p.nonce[i] }
+    }
+    Ok(n)
+}
+
+fn close(var p: Peer) { p.input.close() }
+
+#[test]
+fn verify_server_signature_before_accepting() {
+    var p = Peer {
+        input: pipe.new("R\0\0\0\x17\0\0\0\x0ASCRAM-SHA-256\0\0R\0\0\0\x37\0\0\0\x0Br=xxxxxxxxxxxxxxxxxxxxxxxxsrv,s=c2FsdA==,i=4096R\0\0\0\x36\0\0\0\x0Cv=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I"),
+        nonce: [0; 24],
+        replies: 0,
+    }
+    var c = postgres.new()
+    var buf: [u8; 256] = [0; 256]
+    match postgres.connect(&mut c, &mut p, &mut buf, "r", "db", "secret").block() {
+        Err(postgres.Error.Authentication) => {}
+        _ => assert(false),
+    }
+    assert(p.replies == 2 && !postgres.ready(&c))
+}

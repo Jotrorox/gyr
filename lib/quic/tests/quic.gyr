@@ -1,0 +1,565 @@
+use quic
+use os.socket
+use os.clock
+use os.env
+use str
+use os.sys
+use hal.host
+
+fn accept(l: &mut quic.Listener, c: &mut quic.Connection) -> quic.Connection {
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 5.s())
+        let _ = quic.poll(c).unwrap()
+        match quic.accept(l) {
+            Ok(server) => return server,
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+}
+
+fn handshake(l: &mut quic.Listener, c: &mut quic.Connection) -> quic.Connection {
+    var s = accept(l, c)
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 5.s())
+        let client_ready = quic.poll(c).unwrap()
+        let server_ready = quic.poll(&mut s).unwrap()
+        if client_ready && server_ready { return s }
+    }
+}
+
+fn accept_stream(c: &mut quic.Connection, s: &mut quic.Connection) -> quic.Stream {
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 5.s())
+        assert(quic.poll(c).unwrap())
+        assert(quic.poll(s).unwrap())
+        match quic.accept_stream(s) {
+            Ok(stream) => return stream,
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+}
+
+fn read_fin(c: &mut quic.Connection, s: &mut quic.Connection, stream: &mut quic.Stream) {
+    var buf: [u8; 1] = [0; 1]
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 5.s())
+        assert(quic.poll(c).unwrap() && quic.poll(s).unwrap())
+        match quic.read(stream, &mut buf) {
+            Ok(n) => {
+                assert(n == 0)
+                return
+            }
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+}
+
+#[test]
+fn loopback() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
+    assert(quic.local_addr(&l).port != 0)
+    var c = quic.connect(quic.local_addr(&l), "localhost", "cert.pem").unwrap()
+    var s = handshake(&mut l, &mut c)
+    let start = clock.now()
+    match quic.accept_stream(&mut s) {
+        Ok(unexpected) => {
+            quic.close_stream(unexpected)
+            assert(false)
+        }
+        Err(quic.Error.Again) => {}
+        Err(_) => assert(false),
+    }
+    var a = quic.open_stream(&mut c).unwrap()
+    var b = quic.open_stream(&mut c).unwrap()
+    assert(quic.id(&a) != quic.id(&b))
+    assert(quic.write(&mut a, "a").unwrap() == 1)
+    var x = accept_stream(&mut c, &mut s)
+    assert(quic.write(&mut b, "b").unwrap() == 1)
+    quic.finish(&mut b).unwrap()
+    var y = accept_stream(&mut c, &mut s)
+    assert(quic.id(&x) == quic.id(&a))
+    assert(quic.id(&y) == quic.id(&b))
+    var buf: [u8; 8] = [0; 8]
+    assert(quic.read(&mut x, &mut buf).unwrap() == 1 && buf[0] == 97)
+    assert(quic.read(&mut y, &mut buf).unwrap() == 1 && buf[0] == 98)
+    read_fin(&mut c, &mut s, &mut y)
+    // The second stream can complete and carry a reply while the first
+    // remains open. Check both directions over split reads.
+    assert(quic.write(&mut y, "ok\0").unwrap() == 3)
+    quic.finish(&mut y).unwrap()
+    var i: usize = 0
+    while i < 3 {
+        assert(clock.elapsed(&start) < 5.s())
+        assert(quic.poll(&mut s).unwrap() && quic.poll(&mut c).unwrap())
+        match quic.read(&mut b, &mut buf[i..i + 1]) {
+            Ok(n) => {
+                assert(n == 1)
+                i += n
+            }
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+    assert(buf[0] == 111 && buf[1] == 107 && buf[2] == 0)
+    read_fin(&mut s, &mut c, &mut b)
+    match quic.read(&mut a, &mut buf) {
+        Err(quic.Error.Again) => {}
+        _ => assert(false),
+    }
+    quic.close_stream(x)
+    quic.close_stream(y)
+    quic.close_stream(a)
+    quic.close_stream(b)
+    quic.close(s)
+    quic.close(c)
+    quic.close_listener(l)
+}
+
+fn rejected(c: &mut quic.Client) -> bool {
+    match quic.drive(c) {
+        Ok(quic.State.Connecting) => false,
+        Ok(_) => {
+            assert(false)
+            false
+        }
+        Err(quic.Error.Verify(_)) => true,
+        Err(_) => {
+            assert(false)
+            false
+        }
+    }
+}
+
+#[test]
+fn rejects_wrong_hostname() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
+    var c = quic.client(quic.local_addr(&l), "other.example", "cert.pem").unwrap()
+    let start = clock.now()
+    // OpenSSL may deliver a server connection before or after handshake.
+    while !rejected(&mut c) {
+        assert(clock.elapsed(&start) < 5.s())
+        match quic.accept(&mut l) {
+            Ok(session) => {
+                var s = session
+                while !rejected(&mut c) {
+                    assert(clock.elapsed(&start) < 5.s())
+                    let _ = quic.poll(&mut s)
+                }
+                quic.close(s)
+                break
+            }
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+    assert(quic.retries(&c) == 0)
+    assert(quic.reconnect(&mut c).is_err())
+    quic.close_client(c)
+    quic.close_listener(l)
+}
+
+#[test]
+fn rejects_invalid_inputs() {
+    let addr = socket.localhost(443)
+    for i in 0..4 {
+        let name: &[u8] = match i as u32 {
+            0 => "",
+            1 => ".example",
+            2 => "localhost\0other",
+            _ => "localhost",
+        }
+        let ca: &[u8] = if i == 3 { "cert.pem\0other" } else { "" }
+        match quic.connect(addr, name, ca) {
+            Ok(c) => {
+                quic.close(c)
+                assert(false)
+            }
+            Err(quic.Error.Invalid) => {}
+            Err(_) => assert(false),
+        }
+    }
+}
+
+// A loopback UDP relay drops actual encrypted datagrams without
+// intercepting QUIC's acknowledgments or participating in the handshake.
+struct Relay {
+    server: socket.SocketAddr,
+    client: socket.SocketAddr,
+    dropping: bool,
+    packets: usize,
+    dropped: usize,
+}
+
+fn forward(fd: &host.Fd, relay: &mut Relay) {
+    var buf: [u8; 65536] = [0; 65536]
+    var sa: [u8; 28] = [0; 28]
+    for _ in 0..64 {
+        let n = match sys.recv_from(fd, &mut buf, &mut sa) {
+            Ok(n) => n,
+            Err(e) => {
+                assert(e.code == sys.EAGAIN || e.code == sys.EINTR)
+                return
+            }
+        }
+        let peer = socket.decode(&sa)
+        var dest = relay.client
+        if peer.port != relay.server.port {
+            relay.client = peer
+            dest = relay.server
+            if relay.dropping && n > 500 {
+                relay.packets += 1
+                if relay.packets % 13 == 1 && relay.dropped < 12 {
+                    relay.dropped += 1
+                    continue
+                }
+            }
+        }
+        let len = socket.encode(dest, &mut sa)
+        assert(sys.send_to(fd, &buf[0..n], &sa[0..len]).unwrap() == n)
+    }
+}
+
+fn relay_socket() -> host.Fd {
+    let fd = sys.udp_socket().unwrap()
+    var sa: [u8; 28] = [0; 28]
+    let n = socket.encode(socket.localhost(0), &mut sa)
+    sys.bind(&fd, &sa[0..n]).unwrap()
+    fd
+}
+
+fn address(fd: &host.Fd) -> socket.SocketAddr {
+    var sa: [u8; 28] = [0; 28]
+    sys.local_addr(fd, &mut sa).unwrap()
+    socket.decode(&sa)
+}
+
+fn relay_accept(l: &mut quic.Listener, c: &mut quic.Connection, fd: &host.Fd, relay: &mut Relay) -> quic.Connection {
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 5.s())
+        let _ = quic.poll(c).unwrap()
+        forward(fd, relay)
+        match quic.accept(l) {
+            Ok(server) => return server,
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+}
+
+fn relay_stream(c: &mut quic.Connection, s: &mut quic.Connection, fd: &host.Fd, relay: &mut Relay) -> quic.Stream {
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 5.s())
+        assert(quic.poll(c).unwrap())
+        forward(fd, relay)
+        assert(quic.poll(s).unwrap())
+        match quic.accept_stream(s) {
+            Ok(stream) => return stream,
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+}
+
+#[test]
+fn packet_loss_and_flow_control() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
+    let fd = relay_socket()
+    var relay = Relay { server: quic.local_addr(&l), client: socket.localhost(0), dropping: false, packets: 0, dropped: 0 }
+    var c = quic.connect(address(&fd), "localhost", "cert.pem").unwrap()
+    var s = relay_accept(&mut l, &mut c, &fd, &mut relay)
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 5.s())
+        forward(&fd, &mut relay)
+        let client_ready = quic.poll(&mut c).unwrap()
+        let server_ready = quic.poll(&mut s).unwrap()
+        if client_ready && server_ready { break }
+    }
+    var tx = quic.open_stream(&mut c).unwrap()
+    var data: [u8; 65536] = [0; 65536]
+    for i in 0..data.len() { data[i] = (i % 251) as u8 }
+    // Establish the stream before dropping large data packets.
+    var sent = quic.write(&mut tx, &data[0..1]).unwrap()
+    var rx = relay_stream(&mut c, &mut s, &fd, &mut relay)
+    relay.dropping = true
+    var buf: [u8; 4096] = [0; 4096]
+    var received: usize = 0
+    let total = 16 * data.len()
+    while received < total {
+        assert(clock.elapsed(&start) < 10.s())
+        forward(&fd, &mut relay)
+        assert(quic.poll(&mut c).unwrap() && quic.poll(&mut s).unwrap())
+        if sent < total {
+            match quic.write(&mut tx, &data[sent % data.len()..data.len()]) {
+                Ok(n) => { sent += n }
+                Err(quic.Error.Again) => {}
+                Err(_) => assert(false),
+            }
+        }
+        match quic.read(&mut rx, &mut buf) {
+            Ok(n) => {
+                assert(n > 0 && received + n <= sent)
+                for i in 0..n { assert(buf[i] == data[(received + i) % data.len()]) }
+                received += n
+            }
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+    assert(relay.dropped == 12)
+    quic.finish(&mut tx).unwrap()
+    loop {
+        assert(clock.elapsed(&start) < 10.s())
+        forward(&fd, &mut relay)
+        assert(quic.poll(&mut c).unwrap() && quic.poll(&mut s).unwrap())
+        match quic.read(&mut rx, &mut buf) {
+            Ok(n) => {
+                assert(n == 0)
+                break
+            }
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+    sys.close(fd).unwrap()
+    quic.close_stream(rx)
+    quic.close_stream(tx)
+    quic.close(s)
+    quic.close(c)
+    quic.close_listener(l)
+}
+
+fn next_server(l: &mut quic.Listener, c: &mut quic.Client) -> quic.Connection {
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 5.s())
+        let _ = quic.drive(c).unwrap()
+        match quic.accept(l) {
+            Ok(s) => return s,
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+}
+
+fn next_generation(s: &mut quic.Connection, c: &mut quic.Client) -> u64 {
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 5.s())
+        let ready = quic.poll(s).unwrap()
+        if let quic.State.Resync(n) = quic.drive(c).unwrap() {
+            if ready { return n }
+        }
+    }
+}
+
+fn receive_update(s: &mut quic.Connection, c: &mut quic.Client) -> quic.Stream {
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 5.s())
+        let _ = quic.drive(c).unwrap()
+        assert(quic.poll(s).unwrap())
+        match quic.accept_stream(s) {
+            Ok(stream) => return stream,
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+}
+
+fn checkpoint(s: &mut quic.Connection, c: &mut quic.Client, generation: u64, cursor: u8) {
+    match quic.open_update(c) {
+        Ok(stream) => {
+            quic.close_stream(stream)
+            assert(false)
+        }
+        Err(quic.Error.NotReady) => {}
+        Err(_) => assert(false),
+    }
+    assert(quic.synced(c, generation - 1).is_err())
+    var tx = quic.resync_stream(c, generation).unwrap()
+    let record: [u8; 1] = [cursor]
+    assert(quic.write(&mut tx, &record).unwrap() == 1)
+    quic.finish(&mut tx).unwrap()
+    var rx = receive_update(s, c)
+    var buf: [u8; 1] = [0; 1]
+    assert(quic.read(&mut rx, &mut buf).unwrap() == 1 && buf[0] == cursor)
+    assert(quic.write(&mut rx, &buf).unwrap() == 1)
+    quic.finish(&mut rx).unwrap()
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 5.s())
+        let _ = quic.drive(c).unwrap()
+        assert(quic.poll(s).unwrap())
+        match quic.read(&mut tx, &mut buf) {
+            Ok(n) => {
+                assert(n == 1 && buf[0] == cursor)
+                break
+            }
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+    quic.close_stream(rx)
+    quic.close_stream(tx)
+    quic.synced(c, generation).unwrap()
+    assert(quic.retries(c) == 0)
+    match quic.drive(c).unwrap() {
+        quic.State.Online(n) => assert(n == generation),
+        _ => assert(false),
+    }
+}
+
+fn generations() -> usize {
+    var buf: [u8; 16] = [0; 16]
+    if let Some(n) = env.get("QUIC_GENERATIONS", &mut buf) {
+        assert(n < buf.len())
+        let count = str.parse_u32(&buf[0..n]).unwrap()
+        assert(count > 0 && count <= 1000000)
+        return count as usize
+    }
+    16
+}
+
+#[test]
+fn reconnect_and_resync() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
+    var policy = quic.DEFAULT_RETRY
+    policy.initial = 1.ms()
+    policy.retries = 1
+    var c = quic.client(quic.local_addr(&l), "localhost", "cert.pem", policy).unwrap()
+    for i in 0..generations() {
+        var s = next_server(&mut l, &mut c)
+        let generation = next_generation(&mut s, &mut c)
+        assert(generation == (i as u64) + 1)
+        checkpoint(&mut s, &mut c, generation, (i % 256) as u8)
+        var tx = quic.open_update(&mut c).unwrap()
+        assert(quic.write(&mut tx, "x").unwrap() == 1)
+        var rx = receive_update(&mut s, &mut c)
+        var buf: [u8; 1] = [0; 1]
+        assert(quic.read(&mut rx, &mut buf).unwrap() == 1 && buf[0] == 120)
+        quic.close_stream(rx)
+        quic.watch_peer(&mut c, generation, 500.ms()).unwrap()
+        // Simulate a remote shutdown while the client still owns a stream.
+        quic.close(s)
+        let start = clock.now()
+        while quic.retries(&c) == 0 {
+            assert(clock.elapsed(&start) < 5.s())
+            let _ = quic.drive(&mut c).unwrap()
+        }
+        quic.close_stream(tx)
+        assert(quic.synced(&mut c, generation).is_err())
+    }
+    quic.close_client(c)
+    quic.close_listener(l)
+}
+
+#[test]
+fn silent_peer() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
+    var c = quic.client(quic.local_addr(&l), "localhost", "cert.pem").unwrap()
+    var s = next_server(&mut l, &mut c)
+    let g = next_generation(&mut s, &mut c)
+    checkpoint(&mut s, &mut c, g, 1)
+    assert(quic.watch_peer(&mut c, g - 1, 1.s()).is_err())
+    quic.watch_peer(&mut c, g, 1.s()).unwrap()
+    quic.watch_peer(&mut c, g, 0.ns()).unwrap()
+    // The peer stops responding without sending a close packet.
+    quic.watch_peer(&mut c, g, 20.ms()).unwrap()
+    clock.sleep(30.ms())
+    match quic.watch_peer(&mut c, g, 1.s()) {
+        Err(quic.Error.Timeout) => {}
+        _ => assert(false),
+    }
+    match quic.drive(&mut c).unwrap() {
+        quic.State.Backoff => assert(quic.retries(&c) == 1),
+        _ => assert(false),
+    }
+    quic.close(s)
+    var next = next_server(&mut l, &mut c)
+    let fresh = next_generation(&mut next, &mut c)
+    assert(fresh == g + 1)
+    checkpoint(&mut next, &mut c, fresh, 2)
+    clock.sleep(30.ms())
+    match quic.drive(&mut c).unwrap() {
+        quic.State.Online(n) => assert(n == fresh),
+        _ => assert(false),
+    }
+    quic.close(next)
+    quic.close_client(c)
+    quic.close_listener(l)
+}
+
+#[test]
+fn bounded_retry() {
+    // Bind a black hole so the kernel cannot send port-unreachable.
+    let fd = relay_socket()
+    var policy = quic.DEFAULT_RETRY
+    policy.retries = 3
+    policy.handshake = 5.ms()
+    policy.initial = 3.ms()
+    policy.maximum = 5.ms()
+    var c = quic.client(address(&fd), "localhost", "cert.pem", policy).unwrap()
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 2.s())
+        match quic.drive(&mut c) {
+            Ok(quic.State.Backoff) => {
+                assert(quic.retry_after(&c) <= policy.maximum)
+                let n = quic.retries(&c)
+                let _ = quic.reconnect(&mut c).unwrap()
+                assert(quic.retries(&c) == n)
+            }
+            Ok(quic.State.Connecting) => {}
+            Err(quic.Error.Timeout) => break,
+            _ => assert(false),
+        }
+    }
+    assert(clock.elapsed(&start) >= 33.ms())
+    assert(quic.retries(&c) == 3)
+    assert(quic.drive(&mut c).is_err())
+    assert(quic.reconnect(&mut c).is_err())
+    quic.close_client(c)
+    sys.close(fd).unwrap()
+}
+
+#[test]
+fn resync_timeout_is_bounded() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
+    var policy = quic.DEFAULT_RETRY
+    policy.retries = 1
+    policy.initial = 1.ms()
+    policy.resync = 200.ms()
+    var c = quic.client(quic.local_addr(&l), "localhost", "cert.pem", policy).unwrap()
+    var first = next_server(&mut l, &mut c)
+    assert(next_generation(&mut first, &mut c) == 1)
+    // An application timeout explicitly requests a fresh transport.
+    let _ = quic.reconnect(&mut c).unwrap()
+    quic.close(first)
+    var second = next_server(&mut l, &mut c)
+    assert(next_generation(&mut second, &mut c) == 2)
+    assert(quic.retries(&c) == 1)
+    clock.sleep(210.ms())
+    // A late acknowledgment cannot bypass expiry between drive calls.
+    match quic.synced(&mut c, 2) {
+        Err(quic.Error.Timeout) => {}
+        _ => assert(false),
+    }
+    match quic.drive(&mut c) {
+        Err(quic.Error.Timeout) => {}
+        _ => assert(false),
+    }
+    assert(quic.synced(&mut c, 2).is_err())
+    quic.close(second)
+    quic.close_client(c)
+    quic.close_listener(l)
+}

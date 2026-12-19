@@ -1,0 +1,8 @@
+[project]
+name = "quic_tests"
+
+[target]
+host = "native"
+
+[deps]
+quic = { path = ".." }

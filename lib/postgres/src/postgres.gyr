@@ -1,0 +1,242 @@
+// A PostgreSQL session over a caller-owned Stream. Only ReadyForQuery
+// permits another request. A cancelled write/read leaves the client
+// unusable, since we cannot know how many bytes crossed the wire.
+use std.stream
+use std.stream.Stream
+use std.bytes
+use std.str
+
+pub enum Error {
+    Io(stream.Error),
+    Protocol,
+    TooLarge,
+    InvalidInput,
+    State,
+    Index,
+    UnsupportedAuth,
+    Authentication,
+    TlsRefused,
+    Server(ServerError),
+    PoolBusy,
+    NoCancelKey,
+}
+
+enum Phase { Fresh, Ready, Parse, Bind, Describe, Rows, NoData, Complete, Failed }
+
+pub struct Client {
+    phase: Phase,
+    columns: usize,
+    transaction: u8,
+    key: Option<[u8; 8]>,
+}
+
+pub fn new() -> Client { Client { phase: Phase.Fresh, columns: 0, transaction: 0, key: None } }
+
+pub fn ready(c: &Client) -> bool {
+    if let Phase.Ready = c.phase { return true }
+    false
+}
+
+// The last ReadyForQuery status. I = idle, T = in a transaction,
+// E = failed transaction. Zero until the startup handshake finishes.
+pub fn transaction(c: &Client) -> u8 { c.transaction }
+
+pub enum Event {
+    Columns(Columns),
+    Row(Row),
+    Command(&[u8]),
+    Ready,
+}
+
+fn io(r: Result<(), stream.Error>) -> Result<(), Error> {
+    match r {
+        Ok(_) => Ok(()),
+        Err(e) => Err(Error.Io(e)),
+    }
+}
+
+// Request an upgrade before calling tls.connect on this same stream.
+// Refusal always fails. The application owns the transport and TLS policy.
+pub async fn request_tls<T: Stream>(s: &mut T) -> Result<(), Error> {
+    io(await s.write(b"\0\0\0\x08\x04\xD2\x16\x2F"))?
+    var reply: [u8; 1] = [0]
+    io(await stream.read_exact(s, &mut reply))?
+    if reply[0] != b'S' { return Err(Error.TlsRefused) }
+    Ok(())
+}
+
+async fn receive<T: Stream>(s: &mut T, buf: &mut [u8]) -> Result<(u8, usize), Error> {
+    var header: [u8; 5] = [0; 5]
+    io(await stream.read_exact(s, &mut header))?
+    let n = bytes.get_u32be(&header, 1) as usize
+    if n < 4 || n > 2147483647 { return Err(Error.Protocol) }
+    if n - 4 > buf.len() { return Err(Error.TooLarge) }
+    io(await stream.read_exact(s, &mut buf[0..n - 4]))?
+    Ok((header[0], n - 4))
+}
+
+fn decode<T>(r: Result<T, bytes.Error>) -> Result<T, Error> {
+    match r {
+        Ok(v) => Ok(v),
+        Err(_) => Err(Error.Protocol),
+    }
+}
+
+fn size(r: Result<usize, bytes.Error>) -> Result<usize, Error> {
+    match r {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Error.TooLarge),
+    }
+}
+
+fn mark_ready(c: &mut Client, data: &[u8]) -> Result<(), Error> {
+    if data.len() != 1 || str.find("ITE", data[0]).is_none() { return Err(Error.Protocol) }
+    c.transaction = data[0]
+    c.phase = Phase.Ready
+    Ok(())
+}
+
+pub async fn connect<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], user: &[u8], database: &[u8], password: &[u8] = "") -> Result<(), Error> {
+    if let Phase.Fresh = c.phase {} else { return Err(Error.State) }
+    if user.len() == 0 || database.len() == 0 || str.find(user, 0).is_some() || str.find(database, 0).is_some() || str.find(password, 0).is_some() {
+        return Err(Error.InvalidInput)
+    }
+    let n = size(startup(buf, user, database))?
+    c.phase = Phase.Failed
+    io(await s.write(&buf[0..n]))?
+    var auth = new_auth()
+    loop {
+        let (tag, len) = await receive(s, buf)?
+        let data = &buf[0..len]
+        if tag == b'E' { return Err(Error.Server(decode(server_error(data))?)) }
+        if tag == b'N' { continue }
+        if !auth.done {
+            if tag != b'R' { return Err(Error.Protocol) }
+            await authenticate(&mut auth, s, password, data)?
+        } else if tag == b'Z' {
+            return mark_ready(c, data)
+        } else if tag == b'K' {
+            // Protocol 3.0 BackendKeyData contains a PID and four secret bytes.
+            if len != 8 || c.key.is_some() { return Err(Error.Protocol) }
+            var key: [u8; 8] = [0; 8]
+            for i in 0..8 { key[i] = data[i] }
+            c.key = Some(key)
+        } else if tag != b'S' {
+            return Err(Error.Protocol)
+        }
+    }
+}
+
+// One extended-protocol statement per call. Never interpolate parameters.
+pub async fn query<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], sql: &[u8], params: &[Option<&[u8]>] = &[]) -> Result<(), Error> {
+    if !ready(c) { return Err(Error.State) }
+    if str.find(sql, 0).is_some() || params.len() > 65535 { return Err(Error.InvalidInput) }
+    for p in params {
+        if let Some(value) = p {
+            if str.find(value, 0).is_some() { return Err(Error.InvalidInput) }
+        }
+    }
+    let n = size(request(buf, sql, params))?
+    c.phase = Phase.Failed
+    io(await s.write(&buf[0..n]))?
+    c.phase = Phase.Parse
+    Ok(())
+}
+
+pub async fn next<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8]) -> Result<Event, Error> {
+    var phase = c.phase
+    match phase {
+        Phase.Fresh | Phase.Ready | Phase.Failed => return Err(Error.State),
+        _ => {}
+    }
+    c.phase = Phase.Failed
+    var failure: Option<ServerError> = None
+    loop {
+        let (tag, len) = await receive(s, buf)?
+        let data = &buf[0..len]
+        // Asynchronous notices, settings and notifications.
+        if tag == b'N' || tag == b'S' || tag == b'A' { continue }
+        if let Some(e) = failure {
+            if tag != b'Z' { return Err(Error.Protocol) }
+            mark_ready(c, data)?
+            return Err(Error.Server(e))
+        }
+        if tag == b'E' {
+            failure = Some(decode(server_error(data))?)
+            continue
+        }
+        match phase {
+            Phase.Parse => {
+                if tag != b'1' || len != 0 { return Err(Error.Protocol) }
+                phase = Phase.Bind
+            }
+            Phase.Bind => {
+                if tag != b'2' || len != 0 { return Err(Error.Protocol) }
+                phase = Phase.Describe
+            }
+            Phase.Describe => {
+                if tag == b'T' {
+                    let cols = decode(describe(data))?
+                    c.columns = cols.count
+                    c.phase = Phase.Rows
+                    return Ok(Event.Columns(cols))
+                }
+                if tag != b'n' || len != 0 { return Err(Error.Protocol) }
+                phase = Phase.NoData
+            }
+            Phase.Rows | Phase.NoData => {
+                if tag == b'D' {
+                    if let Phase.NoData = phase { return Err(Error.Protocol) }
+                    let record = decode(row(data, c.columns))?
+                    c.phase = Phase.Rows
+                    return Ok(Event.Row(record))
+                }
+                if tag == b'I' && len == 0 {
+                    phase = Phase.Complete
+                    continue
+                }
+                if tag != b'C' || len == 0 || data[len - 1] != 0 || str.find(&data[0..len - 1], 0).is_some() { return Err(Error.Protocol) }
+                c.phase = Phase.Complete
+                return Ok(Event.Command(&data[0..len - 1]))
+            }
+            Phase.Complete => {
+                if tag != b'Z' { return Err(Error.Protocol) }
+                mark_ready(c, data)?
+                return Ok(Event.Ready)
+            }
+            _ => return Err(Error.State),
+        }
+    }
+}
+
+pub async fn terminate<T: Stream>(c: &mut Client, s: &mut T) -> Result<(), Error> {
+    if !ready(c) { return Err(Error.State) }
+    c.phase = Phase.Failed
+    io(await s.write("X\0\0\0\x04"))
+}
+
+// Use a fresh connection to the same endpoint, with the same transport
+// security as the query. Wait for EOF so a late cancel cannot target a
+// subsequent statement. The original response must still be drained.
+pub async fn cancel<T: Stream>(c: &mut Client, control: &mut T) -> Result<(), Error> {
+    let phase = c.phase
+    match phase {
+        Phase.Parse | Phase.Rows => {}
+        _ => return Err(Error.State),
+    }
+    let key = match c.key { Some(k) => k, None => return Err(Error.NoCancelKey) }
+    var packet: [u8; 16] = [0; 16]
+    bytes.set_u32be(&mut packet, 0, 16)
+    bytes.set_u32be(&mut packet, 4, 80877102)
+    for i in 0..8 { packet[8 + i] = key[i] }
+    c.phase = Phase.Failed
+    io(await control.write(&packet))?
+    var reply: [u8; 1] = [0]
+    match await control.read(&mut reply) {
+        Ok(0) => {}
+        Ok(_) => return Err(Error.Protocol),
+        Err(e) => return Err(Error.Io(e)),
+    }
+    c.phase = phase
+    Ok(())
+}

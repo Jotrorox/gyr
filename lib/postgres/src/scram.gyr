@@ -1,0 +1,145 @@
+// PostgreSQL SCRAM-SHA-256 (RFC 5802 and RFC 7677). PostgreSQL uses
+// the startup user and ignores the SCRAM username. The password must
+// already be in the form used by the server (SASLprep for UTF-8).
+use os.sys
+use std.bytes
+use std.str
+use std.stream.Stream
+use std.encoding.base64
+use std.tls
+
+enum Step { Initial, Challenge, Verify, Accepted }
+struct Auth {
+    step: Step,
+    nonce: [u8; 24],
+    signature: [u8; 32],
+    done: bool,
+}
+
+fn new_auth() -> Auth {
+    Auth { step: Step.Initial, nonce: [0; 24], signature: [0; 32], done: false }
+}
+
+fn offered(mechanisms: &[u8]) -> bool {
+    var r = bytes.reader(mechanisms)
+    var found = false
+    loop {
+        let name = match r.read_until(0) { Ok(v) => v, Err(_) => return false }
+        if name.len() == 0 { return found && r.remaining() == 0 }
+        if str.eq(name, "SCRAM-SHA-256") { found = true }
+    }
+}
+
+fn initial(a: &mut Auth, buf: &mut [u8]) -> Result<usize, bytes.Error> {
+    var random: [u8; 18] = [0; 18]
+    sys.random(&mut random)
+    let _ = base64.encode(&random, &mut a.nonce).unwrap()
+    var w = bytes.writer(buf)
+    w.write_u8(b'p')?
+    let offset = w.reserve(4)?
+    w.write_bytes("SCRAM-SHA-256\0")?
+    w.write_u32be(32)?
+    w.write_bytes("n,,n=,r=")?
+    w.write_bytes(&a.nonce)?
+    finish(&mut w, offset)
+}
+
+// SCRAM Hi() is the first 32-byte block of PBKDF2-HMAC-SHA-256.
+fn salted(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
+    var u = tls.hmac_sha256_2(password, salt, "\0\0\0\x01")
+    var key = u
+    let h = tls.hmac_new(password)
+    for _ in 1..rounds {
+        var next = h
+        tls.hmac_update(&mut next, &u)
+        u = tls.hmac_finish(&mut next)
+        for i in 0..32 { key[i] = key[i] ^ u[i] }
+    }
+    key
+}
+
+fn signature(key: &[u8], nonce: &[u8], challenge: &[u8], combined: &[u8]) -> [u8; 32] {
+    var h = tls.hmac_new(key)
+    tls.hmac_update(&mut h, "n=,r=")
+    tls.hmac_update(&mut h, nonce)
+    tls.hmac_update(&mut h, ",")
+    tls.hmac_update(&mut h, challenge)
+    tls.hmac_update(&mut h, ",c=biws,r=")
+    tls.hmac_update(&mut h, combined)
+    tls.hmac_finish(&mut h)
+}
+
+fn response(a: &mut Auth, password: &[u8], data: &[u8], buf: &mut [u8]) -> Result<usize, Error> {
+    let (r, rest) = match str.split_once(data, b',') { Some(v) => v, None => return Err(Error.Authentication) }
+    let (s, it) = match str.split_once(rest, b',') { Some(v) => v, None => return Err(Error.Authentication) }
+    if !str.starts_with(r, "r=") || !str.starts_with(s, "s=") || !str.starts_with(it, "i=") { return Err(Error.Authentication) }
+    let combined = &r[2..r.len()]
+    if !str.starts_with(combined, &a.nonce) || combined.len() <= a.nonce.len() || combined.len() > 256 { return Err(Error.Authentication) }
+    for ch in combined {
+        if ch < 33 || ch > 126 { return Err(Error.Authentication) }
+    }
+    var salt: [u8; 128] = [0; 128]
+    let n = match base64.decode(&s[2..s.len()], &mut salt) { Ok(v) => v, Err(_) => return Err(Error.Authentication) }
+    let rounds = match str.parse_u32(&it[2..it.len()]) { Some(v) => v, None => return Err(Error.Authentication) }
+    // Limit synchronous work even if the server advertises a huge count.
+    if n == 0 || rounds < 4096 || rounds > 1000000 { return Err(Error.Authentication) }
+    let key = salted(password, &salt[0..n], rounds)
+    let client = tls.hmac_sha256(&key, "Client Key")
+    let stored = tls.sha256_of(&client)
+    let server = tls.hmac_sha256(&key, "Server Key")
+    a.signature = signature(&server, &a.nonce, data, combined)
+    var proof = signature(&stored, &a.nonce, data, combined)
+    for i in 0..32 { proof[i] = proof[i] ^ client[i] }
+    var encoded: [u8; 44] = [0; 44]
+    let _ = base64.encode(&proof, &mut encoded).unwrap()
+    size(proof_packet(buf, combined, &encoded))
+}
+
+fn proof_packet(buf: &mut [u8], combined: &[u8], encoded: &[u8]) -> Result<usize, bytes.Error> {
+    var w = bytes.writer(buf)
+    w.write_u8(b'p')?
+    let offset = w.reserve(4)?
+    w.write_bytes("c=biws,r=")?
+    w.write_bytes(combined)?
+    w.write_bytes(",p=")?
+    w.write_bytes(encoded)?
+    finish(&mut w, offset)
+}
+
+async fn authenticate<T: Stream>(a: &mut Auth, s: &mut T, password: &[u8], data: &[u8]) -> Result<(), Error> {
+    if data.len() < 4 { return Err(Error.Protocol) }
+    let code = bytes.get_u32be(data, 0)
+    let body = &data[4..data.len()]
+    var buf: [u8; 384] = [0; 384]
+    match a.step {
+        Step.Initial => {
+            if code == 0 && body.len() == 0 && password.len() == 0 {
+                a.done = true
+                return Ok(())
+            }
+            if code != 10 || !offered(body) { return Err(Error.UnsupportedAuth) }
+            if password.len() == 0 { return Err(Error.Authentication) }
+            let n = size(initial(a, &mut buf))?
+            io(await s.write(&buf[0..n]))?
+            a.step = Step.Challenge
+        }
+        Step.Challenge => {
+            if code != 11 { return Err(Error.Authentication) }
+            let n = response(a, password, body, &mut buf)?
+            io(await s.write(&buf[0..n]))?
+            a.step = Step.Verify
+        }
+        Step.Verify => {
+            if code != 12 || !str.starts_with(body, "v=") { return Err(Error.Authentication) }
+            var value: [u8; 32] = [0; 32]
+            let n = match base64.decode(&body[2..body.len()], &mut value) { Ok(v) => v, Err(_) => return Err(Error.Authentication) }
+            if n != 32 || !tls.ct_eq(&value, &a.signature) { return Err(Error.Authentication) }
+            a.step = Step.Accepted
+        }
+        Step.Accepted => {
+            if code != 0 || body.len() != 0 { return Err(Error.Authentication) }
+            a.done = true
+        }
+    }
+    Ok(())
+}

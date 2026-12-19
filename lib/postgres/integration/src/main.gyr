@@ -1,0 +1,181 @@
+// Driven by test/postgres/run.sh against a temporary loopback cluster.
+use os.env
+use os.socket
+use os.socket.tcp
+use postgres
+use std.str
+use std.stream.Stream
+use std.tls
+
+async fn report<T: Stream>(c: &mut postgres.Client, s: &mut T) {
+    var buf: [u8; 8192] = [0; 8192]
+    // A server-side error must be drained through ReadyForQuery.
+    (await postgres.query(c, s, &mut buf, "SELECT 1 / 0")).unwrap()
+    loop {
+        match await postgres.next(c, s, &mut buf) {
+            Err(postgres.Error.Server(e)) => {
+                assert(str.eq(&e.code, "22012") && e.message.len() > 0)
+                break
+            }
+            Ok(postgres.Event.Columns(_)) => {}
+            _ => assert(false),
+        }
+    }
+    assert(postgres.ready(c))
+    let label: &[u8] = "O'Brien"
+    let limit: &[u8] = "2000"
+    let params: [Option<&[u8]>; 3] = [Some(label), Some(limit), None]
+    let sql = "SELECT $1::text AS label, i % 2 AS bucket, sum(i) AS total, $3::text FROM generate_series(1, $2::int) i GROUP BY bucket ORDER BY bucket"
+    (await postgres.query(c, s, &mut buf, sql, &params)).unwrap()
+    var rows: usize = 0
+    var completed = false
+    loop {
+        match (await postgres.next(c, s, &mut buf)).unwrap() {
+            postgres.Event.Columns(cols) => {
+                assert(cols.count == 4)
+                let total = postgres.column(&cols, 2).unwrap()
+                assert(str.eq(total.name, "total") && total.type_oid == 20)
+            }
+            postgres.Event.Row(row) => {
+                assert(str.eq(postgres.get(&row, 0).unwrap().unwrap(), label))
+                let sum = postgres.get(&row, 2).unwrap().unwrap()
+                if rows == 0 { assert(str.eq(sum, "1001000")) } else { assert(str.eq(sum, "1000000")) }
+                assert(postgres.get(&row, 3).unwrap().is_none())
+                rows += 1
+            }
+            postgres.Event.Command(tag) => {
+                assert(str.eq(tag, "SELECT 2"))
+                completed = true
+            }
+            postgres.Event.Ready => break,
+        }
+    }
+    assert(rows == 2 && completed && postgres.transaction(c) == b'I')
+}
+
+// Fill PostgreSQL's output buffer before pg_sleep so receipt of the
+// RowDescription proves the backend is already executing the query.
+async fn cancel_report<T: Stream>(c: &mut postgres.Client, s: &mut T, control: &mut T) {
+    var buf: [u8; 8192] = [0; 8192]
+    let sql = "SELECT repeat('x', 4096), pg_sleep(CASE WHEN i = 12 THEN 10 ELSE 0 END) FROM generate_series(1,12) i"
+    (await postgres.query(c, s, &mut buf, sql)).unwrap()
+    match (await postgres.next(c, s, &mut buf)).unwrap() {
+        postgres.Event.Columns(_) => {}
+        _ => assert(false),
+    }
+    (await postgres.cancel(c, control)).unwrap()
+    loop {
+        match await postgres.next(c, s, &mut buf) {
+            Err(postgres.Error.Server(e)) => {
+                assert(str.eq(&e.code, "57014"))
+                break
+            }
+            Ok(postgres.Event.Row(_)) => {}
+            _ => assert(false),
+        }
+    }
+    assert(postgres.ready(c))
+}
+
+async fn large_report<T: Stream>(c: &mut postgres.Client, s: &mut T) {
+    var buf: [u8; 256] = [0; 256]
+    let sql = "SELECT i, repeat('x', 128) FROM generate_series(1,50000) i"
+    (await postgres.query(c, s, &mut buf, sql)).unwrap()
+    var count: u32 = 0
+    loop {
+        match (await postgres.next(c, s, &mut buf)).unwrap() {
+            postgres.Event.Row(row) => {
+                count += 1
+                let value = postgres.get(&row, 0).unwrap().unwrap()
+                assert(str.parse_u32(value).unwrap() == count)
+                assert(postgres.get(&row, 1).unwrap().unwrap().len() == 128)
+            }
+            postgres.Event.Ready => break,
+            _ => {}
+        }
+    }
+    assert(count == 50000)
+}
+
+async fn execute<T: Stream>(c: &mut postgres.Client, s: &mut T, sql: &[u8], check: bool = false) {
+    var seen = false
+    var buf: [u8; 1024] = [0; 1024]
+    (await postgres.query(c, s, &mut buf, sql)).unwrap()
+    loop {
+        match (await postgres.next(c, s, &mut buf)).unwrap() {
+            postgres.Event.Row(row) => {
+                assert(check && !seen && str.eq(postgres.get(&row, 0).unwrap().unwrap(), "t"))
+                seen = true
+            }
+            postgres.Event.Ready => break,
+            _ => {}
+        }
+    }
+    assert(seen == check)
+}
+
+async fn exercise<T: Stream, n: usize>(streams: &mut [T; n], control: &mut T) {
+    var buf: [u8; 8192] = [0; 8192]
+    var pool = (await postgres.pool(streams, &mut buf, "reports", "postgres", "gyr-test")).unwrap()
+    let lease = postgres.acquire(&mut pool).unwrap()
+    let (c, s) = postgres.session(&mut pool, lease).unwrap()
+    await cancel_report(c, s, control)
+    await report(c, s)
+    await large_report(c, s)
+    (await postgres.release(&mut pool, lease, &mut buf)).unwrap()
+
+    // Each borrower gets the same backend with session defaults restored,
+    // even when a previous borrower left an open transaction.
+    var arg: [u8; 16] = [0; 16]
+    var iterations: u32 = 12
+    if let Some(len) = env.get("GYR_POSTGRES_REUSE", &mut arg) {
+        iterations = str.parse_u32(&arg[0..len]).unwrap()
+        assert(iterations > 0)
+    }
+    for _ in 0..iterations {
+        let ticket = postgres.acquire(&mut pool).unwrap()
+        let (client, stream) = postgres.session(&mut pool, ticket).unwrap()
+        assert(postgres.transaction(client) == b'I')
+        await execute(client, stream, "SELECT current_setting('application_name') <> 'borrower'", true)
+        await execute(client, stream, "SET application_name = 'borrower'")
+        await execute(client, stream, "BEGIN")
+        assert(postgres.transaction(client) == b'T')
+        (await postgres.release(&mut pool, ticket, &mut buf)).unwrap()
+    }
+    assert(postgres.available(&pool) == n)
+    (await postgres.shutdown(&mut pool)).unwrap()
+    postgres.close(pool)
+}
+
+fn secure(port: u16, cfg: &tls.ClientConfig) -> tls.Conn<tcp.TcpStream> {
+    var s = tcp.connect(socket.localhost(port)).block().unwrap()
+    postgres.request_tls(&mut s).block().unwrap()
+    tls.connect_p256(s, cfg).block().unwrap()
+}
+
+fn main() {
+    var arg: [u8; 8] = [0; 8]
+    let n = env.arg(1, &mut arg).unwrap()
+    let port = str.parse_u32(&arg[0..n]).unwrap() as u16
+    var path: [u8; 4096] = [0; 4096]
+    if let Some(len) = env.arg(2, &mut path) {
+        var root: [u8; 2048] = [0; 2048]
+        let size = tls.load_pem(&path[0..len], &mut root).unwrap()
+        let cfg = tls.ClientConfig { host: "localhost", anchors: &root[0..size], verify: true }
+        var streams = [secure(port, &cfg)]
+        var control = secure(port, &cfg)
+        exercise(&mut streams, &mut control).block()
+        control.close()
+        let [a] = streams
+        a.close()
+    } else {
+        let addr = socket.localhost(port)
+        var streams = [tcp.connect(addr).block().unwrap(), tcp.connect(addr).block().unwrap()]
+        var control = tcp.connect(addr).block().unwrap()
+        exercise(&mut streams, &mut control).block()
+        control.close()
+        let [a, b] = streams
+        a.close()
+        b.close()
+    }
+}

@@ -108,9 +108,11 @@ The host loader reads standard Linux PEM paths, macOS Security framework anchors
 
 `tls.connect` reads the host wall clock. On devices, use `tls.connect_at(stream, &cfg, unix_seconds, "http/1.1")` with trusted UTC time. Verification fails without a clock. Supply secure entropy for the device's random generator.
 
-The optional final argument to `connect`, `connect_at` and `accept` specifies one ALPN protocol. Check `tls.negotiated(&conn)` before using a protocol that requires explicit negotiation. The peer may omit ALPN.
+The optional final argument to `connect`, `connect_at`, `connect_p256` and `accept` specifies one ALPN protocol. Check `tls.negotiated(&conn)` before using a protocol that requires explicit negotiation. The peer may omit ALPN.
 
-The [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446) implementation uses X25519 and SHA-256 with ChaCha20-Poly1305 or AES-128-GCM. Servers sign with Ed25519 or P-256. Clients also verify P-384/SHA-384 and RSA with exponent 65537 and full-width 2048–4096-bit moduli in 32-bit increments. RSA supports PKCS#1 v1.5/SHA-256 certificate signatures and PSS/SHA-256 handshake signatures. The software AES implementation uses key-dependent table lookups and is vulnerable to timing side channels. This implementation has not received an independent security audit.
+`tls.connect` and `tls.connect_at` offer X25519 for key exchange. For a server requiring secp256r1, such as a [PostgreSQL](../lib/postgres/README.md) server configured with `ssl_ecdh_curve = 'prime256v1'`, use `tls.connect_p256(stream, &cfg)`. It offers P-256 and applies the same certificate checks.
+
+The [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446) implementation uses SHA-256 with ChaCha20-Poly1305 or AES-128-GCM. Servers sign with Ed25519 or P-256. Clients also verify P-384/SHA-384 and RSA with exponent 65537 and full-width 2048–4096-bit moduli in 32-bit increments. RSA supports PKCS#1 v1.5/SHA-256 certificate signatures and PSS/SHA-256 handshake signatures. The software AES implementation uses key-dependent table lookups and is vulnerable to timing side channels. This implementation has not received an independent security audit.
 
 ## Streaming HTTP/1.1
 

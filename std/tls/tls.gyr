@@ -1,5 +1,6 @@
 // std.tls: TLS 1.3 (RFC 8446) over a std.stream.Stream, as server and as
-// client (docs/networking.md). X25519 with ChaCha20-Poly1305 or AES-128-GCM.
+// client (docs/networking.md). X25519 (client also P-256) with
+// ChaCha20-Poly1305 or AES-128-GCM.
 // Servers sign with Ed25519 or P-256. Clients also verify P-384 and RSA.
 // No session resumption, 0-RTT or client credentials.
 // To enable TLS, a project names it in
@@ -107,7 +108,8 @@ const A_MISSING_EXTENSION: u8 = 109
 const AES: u16 = 0x1301
 const SIG_PSS: u16 = 0x0804
 const SUITE: u16 = 0x1303
-const GROUP_X25519: u16 = 0x001d
+const GROUP_X25519: usize = 0x001d
+const GROUP_P256: usize = 0x0017
 const SIG_P384: u16 = 0x0503
 const SIG_P256: u16 = 0x0403
 const SIG_ED25519: u16 = 0x0807
@@ -516,7 +518,7 @@ fn parse_client_hello(d: &[u8], start: usize, len: usize, alpn: &[u8]) -> Option
                 let g = r16(d, &mut x)
                 let kl = r16(d, &mut x)
                 let ka = rskip(&mut x, kl)
-                if !x.bad && g == GROUP_X25519 as usize && kl == 32 && !h.share {
+                if !x.bad && g == GROUP_X25519 && kl == 32 && !h.share {
                     for k in 0..32 {
                         h.key[k] = d[ka + k]
                     }
@@ -549,9 +551,9 @@ fn parse_client_hello(d: &[u8], start: usize, len: usize, alpn: &[u8]) -> Option
     Some(h)
 }
 
-// What a client takes from a ServerHello: the server's X25519 key; None
-// when it is not one this client can go on with.
-fn parse_server_hello(d: &[u8], start: usize, len: usize, sid: &[u8; 32]) -> Result<([u8; 32], bool), u8> {
+// Return the offset of the peer key only after checking its group and
+// complete length against the one share we offered.
+fn parse_server_hello(d: &[u8], start: usize, len: usize, sid: &[u8; 32], group: usize, size: usize) -> Result<(usize, bool), u8> {
     var r = Rd { pos: start, end: start + len, bad: false }
     let _ = r16(d, &mut r)
     let ra = rskip(&mut r, 32)
@@ -587,8 +589,7 @@ fn parse_server_hello(d: &[u8], start: usize, len: usize, sid: &[u8; 32]) -> Res
         return Err(A_ILLEGAL_PARAMETER)
     }
     var version = false
-    var key: [u8; 32] = [0; 32]
-    var share = false
+    var key: usize = 0
     while r.pos < r.end {
         let typ = r16(d, &mut r)
         let xl = r16(d, &mut r)
@@ -598,22 +599,20 @@ fn parse_server_hello(d: &[u8], start: usize, len: usize, sid: &[u8; 32]) -> Res
         }
         if typ == 0x002b && xl == 2 && d[xa] == 3 && d[xa + 1] == 4 {
             version = true
-        } else if typ == 0x0033 && xl == 36 {
+        } else if typ == 0x0033 {
+            if key != 0 || xl != size + 4 { return Err(A_ILLEGAL_PARAMETER) }
             let g = (d[xa] as usize) << 8 | d[xa + 1] as usize
             let kl = (d[xa + 2] as usize) << 8 | d[xa + 3] as usize
-            if g != GROUP_X25519 as usize || kl != 32 {
+            if g != group || kl != size {
                 return Err(A_ILLEGAL_PARAMETER)
             }
-            for k in 0..32 {
-                key[k] = d[xa + 4 + k]
-            }
-            share = true
+            key = xa + 4
         }
     }
     if !version {
         return Err(A_PROTOCOL_VERSION)
     }
-    if !share {
+    if key == 0 {
         return Err(A_MISSING_EXTENSION)
     }
     Ok((key, suite == AES as usize))
@@ -711,7 +710,7 @@ async fn server_handshake<T: Stream>(io: &mut T, slot: usize, cred: &Credentials
     w16(&mut m, &mut n, 0x0304)
     w16(&mut m, &mut n, 0x0033)
     w16(&mut m, &mut n, 36)
-    w16(&mut m, &mut n, GROUP_X25519 as usize)
+    w16(&mut m, &mut n, GROUP_X25519)
     w16(&mut m, &mut n, 32)
     wb(&mut m, &mut n, &public)
     var z: usize = 1
@@ -832,16 +831,22 @@ async fn server_handshake<T: Stream>(io: &mut T, slot: usize, cred: &Credentials
 // A TLS client's handshake on io (§2): the connection, or why not. The
 // stream is closed when it fails.
 pub async fn connect<T: Stream>(io: T, cfg: &ClientConfig, alpn: &[u8] = "") -> Result<Conn<T>, Error> {
-    await dial(io, cfg, wall_time(), alpn)
+    await dial<T, GROUP_X25519>(io, cfg, wall_time(), alpn)
+}
+
+// For peers configured to require a secp256r1 key share, including
+// PostgreSQL servers with ssl_ecdh_curve = prime256v1.
+pub async fn connect_p256<T: Stream>(io: T, cfg: &ClientConfig, alpn: &[u8] = "") -> Result<Conn<T>, Error> {
+    await dial<T, GROUP_P256>(io, cfg, wall_time(), alpn)
 }
 
 pub async fn connect_at<T: Stream>(io: T, cfg: &ClientConfig, now: i64, alpn: &[u8] = "") -> Result<Conn<T>, Error> {
-    await dial(io, cfg, Some(now), alpn)
+    await dial<T, GROUP_X25519>(io, cfg, Some(now), alpn)
 }
 
 pub fn negotiated<T: Stream>(c: &Conn<T>) -> bool { mem.STATE[c.slot].negotiated }
 
-async fn dial<T: Stream>(io: T, cfg: &ClientConfig, now: Option<i64>, alpn: &[u8]) -> Result<Conn<T>, Error> {
+async fn dial<T: Stream, group: usize>(io: T, cfg: &ClientConfig, now: Option<i64>, alpn: &[u8]) -> Result<Conn<T>, Error> {
     let slot = match claim() {
         Some(s) => s,
         None => {
@@ -850,7 +855,7 @@ async fn dial<T: Stream>(io: T, cfg: &ClientConfig, now: Option<i64>, alpn: &[u8
         }
     }
     var c: Conn<T> = Conn { io: io, slot: slot }
-    match await client_handshake(&mut c.io, slot, cfg, now, alpn) {
+    match await client_handshake<T, group>(&mut c.io, slot, cfg, now, alpn) {
         Ok(_) => Ok(c),
         Err(e) => {
             c.close()
@@ -859,7 +864,7 @@ async fn dial<T: Stream>(io: T, cfg: &ClientConfig, now: Option<i64>, alpn: &[u8
     }
 }
 
-async fn client_handshake<T: Stream>(io: &mut T, slot: usize, cfg: &ClientConfig, now: Option<i64>, alpn: &[u8]) -> Result<(), Error> {
+async fn client_handshake<T: Stream, group: usize>(io: &mut T, slot: usize, cfg: &ClientConfig, now: Option<i64>, alpn: &[u8]) -> Result<(), Error> {
     var rnd: [u8; 96] = [0; 96]
     await random(&mut rnd)
     var eph: [u8; 32] = [0; 32]
@@ -868,12 +873,13 @@ async fn client_handshake<T: Stream>(io: &mut T, slot: usize, cfg: &ClientConfig
         sid[i] = rnd[32 + i]
         eph[i] = rnd[64 + i]
     }
-    let public = x25519_base(&eph)
+    let size: usize = if group == GROUP_P256 { 65 } else { 32 }
     if cfg.host.len() > 255 || alpn.len() > 255 {
         return Err(Error.Unsupported)
     }
-    // ClientHello
-    var m: [u8; 704] = [0; 704]
+    // ClientHello with a 255-byte name, 255-byte ALPN and a P-256
+    // share takes 713 bytes.
+    var m: [u8; 720] = [0; 720]
     var n: usize = 0
     w8(&mut m, &mut n, HT_CLIENT_HELLO as usize)
     w24(&mut m, &mut n, 0)
@@ -888,7 +894,7 @@ async fn client_handshake<T: Stream>(io: &mut T, slot: usize, cfg: &ClientConfig
     w8(&mut m, &mut n, 0)
     let sni = if cfg.host.len() > 0 { 9 + cfg.host.len() } else { 0 }
     let extra = if alpn.len() > 0 { 7 + alpn.len() } else { 0 }
-    w16(&mut m, &mut n, sni + extra + 8 + 16 + 7 + 42)
+    w16(&mut m, &mut n, sni + extra + 8 + 16 + 7 + 10 + size)
     if extra > 0 { write_alpn(&mut m, &mut n, alpn) }
     if sni > 0 {
         w16(&mut m, &mut n, 0x0000)
@@ -898,10 +904,10 @@ async fn client_handshake<T: Stream>(io: &mut T, slot: usize, cfg: &ClientConfig
         w16(&mut m, &mut n, cfg.host.len())
         wb(&mut m, &mut n, cfg.host)
     }
-    w16(&mut m, &mut n, 0x000a)    // supported_groups: x25519
+    w16(&mut m, &mut n, 0x000a)    // supported_groups
     w16(&mut m, &mut n, 4)
     w16(&mut m, &mut n, 2)
-    w16(&mut m, &mut n, GROUP_X25519 as usize)
+    w16(&mut m, &mut n, group)
     w16(&mut m, &mut n, 0x000d)    // signature_algorithms
     w16(&mut m, &mut n, 12)
     w16(&mut m, &mut n, 10)
@@ -915,11 +921,23 @@ async fn client_handshake<T: Stream>(io: &mut T, slot: usize, cfg: &ClientConfig
     w8(&mut m, &mut n, 2)
     w16(&mut m, &mut n, 0x0304)
     w16(&mut m, &mut n, 0x0033)    // key_share
-    w16(&mut m, &mut n, 38)
-    w16(&mut m, &mut n, 36)
-    w16(&mut m, &mut n, GROUP_X25519 as usize)
-    w16(&mut m, &mut n, 32)
-    wb(&mut m, &mut n, &public)
+    w16(&mut m, &mut n, size + 6)
+    w16(&mut m, &mut n, size + 4)
+    w16(&mut m, &mut n, group)
+    w16(&mut m, &mut n, size)
+    if group == GROUP_P256 {
+        // A uniformly random 32-byte value can fall outside 1..n-1.
+        loop {
+            if let Some(key) = p256_public_key(&eph) {
+                wb(&mut m, &mut n, &key)
+                break
+            }
+            await random(&mut eph)
+        }
+    } else {
+        let public = x25519_base(&eph)
+        wb(&mut m, &mut n, &public)
+    }
     var z: usize = 1
     w24(&mut m, &mut z, n - 4)
     (await put_hs(io, slot, &m[0..n]))?
@@ -929,7 +947,7 @@ async fn client_handshake<T: Stream>(io: &mut T, slot: usize, cfg: &ClientConfig
     if typ != HT_SERVER_HELLO {
         return Err(await fail(io, slot, A_UNEXPECTED_MESSAGE, Error.Protocol))
     }
-    let (peer, aes) = match parse_server_hello(&mem.RXBUF[slot], start + 4, len, &sid) {
+    let (peer, aes) = match parse_server_hello(&mem.RXBUF[slot], start + 4, len, &sid, group, size) {
         Ok(k) => k,
         Err(a) => return Err(await fail(io, slot, a, if a == A_HANDSHAKE_FAILURE { Error.Unsupported } else { Error.Protocol })),
     }
@@ -939,9 +957,19 @@ async fn client_handshake<T: Stream>(io: &mut T, slot: usize, cfg: &ClientConfig
     }
     mem.STATE[slot].rd.aes = aes
     mem.STATE[slot].wr.aes = aes
-    let ecdhe = x25519(&eph, &peer)
-    if x25519_is_zero(&ecdhe) {
-        return Err(await fail(io, slot, A_ILLEGAL_PARAMETER, Error.Protocol))
+    let ecdhe = if group == GROUP_P256 {
+        match p256_ecdh(&eph, &mem.RXBUF[slot][peer..peer + size]) {
+            Some(secret) => secret,
+            None => return Err(await fail(io, slot, A_ILLEGAL_PARAMETER, Error.Protocol)),
+        }
+    } else {
+        var key: [u8; 32] = [0; 32]
+        for k in 0..32 { key[k] = mem.RXBUF[slot][peer + k] }
+        let secret = x25519(&eph, &key)
+        if x25519_is_zero(&secret) {
+            return Err(await fail(io, slot, A_ILLEGAL_PARAMETER, Error.Protocol))
+        }
+        secret
     }
     let hs = handshake_secret(&ecdhe)
     let th1 = th_digest(&mem.STATE[slot].transcript)

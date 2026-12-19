@@ -47,7 +47,12 @@ async fn main() {
             host.exit(1)
         }
     }
-    var c = match await tls.connect(s, &cfg, "http/1.1") {
+    let handshake = if str.eq(&a[0..k], "ecdh") {
+        await tls.connect_p256(s, &cfg, "http/1.1")
+    } else {
+        await tls.connect(s, &cfg, "http/1.1")
+    }
+    var c = match handshake {
         Ok(c) => c,
         Err(e) => {
             var b: [u8; 64] = [0; 64]

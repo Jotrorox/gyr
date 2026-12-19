@@ -1,0 +1,295 @@
+use search
+
+fn expect(hit: search.Hit, id: u64, start: usize, end: usize, edits: usize) {
+    assert(hit.id == id)
+    assert(hit.start == start && hit.end == end)
+    assert(hit.edits == edits)
+}
+
+#[test]
+fn replace_remove_and_compact() {
+    var idx = search.new()
+    var hits: [search.Hit; >..<] = []
+    search.put(&mut idx, 1, "old").unwrap()
+    search.put(&mut idx, 2, "one two three").unwrap()
+    search.put(&mut idx, 1, "one").unwrap()
+    search.put(&mut idx, 3, "one one").unwrap()
+    assert(search.len(&idx) == 3)
+    assert(search.remove(&mut idx, 3))
+    assert(!search.remove(&mut idx, 3))
+    for _ in 0..2 {
+        search.find(&idx, "old", 0, &mut hits).unwrap()
+        assert(hits.len() == 0)
+        search.find(&idx, "one", 0, &mut hits).unwrap()
+        assert(hits.len() == 2)
+        expect(hits[0], 1, 0, 3, 0)
+        expect(hits[1], 2, 0, 3, 0)
+        search.find(&idx, "two three", 0, &mut hits).unwrap()
+        assert(hits.len() == 1)
+        expect(hits[0], 2, 4, 13, 0)
+        search.compact(&mut idx)
+    }
+    assert(search.remove(&mut idx, 2))
+    search.put(&mut idx, 1, "new").unwrap()
+    search.find(&idx, "one", 0, &mut hits).unwrap()
+    assert(hits.len() == 0)
+    search.clear(&mut idx)
+    assert(search.len(&idx) == 0)
+    search.put(&mut idx, 0, "new").unwrap()
+    search.find(&idx, "new", 0, &mut hits).unwrap()
+    assert(hits.len() == 1)
+    expect(hits[0], 0, 0, 3, 0)
+}
+
+#[test]
+fn phrases_repeats_and_false_candidates() {
+    var idx = search.new()
+    var hits: [search.Hit; >..<] = []
+    search.put(&mut idx, 7, "the Quick brown fox, the quick brown dog").unwrap()
+    search.put(&mut idx, 9, "quick BROWN").unwrap()
+    search.put(&mut idx, 3, "quick brown").unwrap()
+    search.find(&idx, "QUICK Brown", 0, &mut hits).unwrap()
+    assert(hits.len() == 3)
+    expect(hits[0], 3, 0, 11, 0)
+    expect(hits[1], 9, 0, 11, 0)
+    expect(hits[2], 7, 4, 15, 0)
+    search.put(&mut idx, 1, "abc bcd cde def").unwrap()
+    search.find(&idx, "abcdef", 0, &mut hits).unwrap()
+    assert(hits.len() == 0)
+    search.put(&mut idx, 2, "aaaaaaaab").unwrap()
+    search.find(&idx, "aaaab", 0, &mut hits).unwrap()
+    assert(hits.len() == 1)
+    expect(hits[0], 2, 4, 9, 0)
+    search.find(&idx, "aaaaaa", 1, &mut hits).unwrap()
+    assert(hits.len() == 1)
+    expect(hits[0], 2, 0, 6, 0)
+}
+
+#[test]
+fn edit_kinds_and_ranking() {
+    var idx = search.new()
+    var hits: [search.Hit; >..<] = []
+    search.put(&mut idx, 1, "abcxdefghi").unwrap()
+    search.put(&mut idx, 2, "abcefghi").unwrap()
+    search.put(&mut idx, 3, "!abcdefghx").unwrap()
+    search.put(&mut idx, 4, "abcdefghi abcdefghi").unwrap()
+    search.put(&mut idx, 5, "abcxefghx").unwrap()
+    search.put(&mut idx, 6, "xbcdefghi then AbcdeFghI").unwrap()
+    search.find(&idx, "abcdefghi", 1, &mut hits).unwrap()
+    assert(hits.len() == 5)
+    expect(hits[0], 4, 0, 9, 0)
+    expect(hits[1], 6, 15, 24, 0)
+    expect(hits[2], 1, 0, 10, 1)
+    expect(hits[3], 2, 0, 8, 1)
+    expect(hits[4], 3, 1, 9, 1)
+    search.find(&idx, "abcdefghi", 2, &mut hits).unwrap()
+    assert(hits.len() == 6)
+    expect(hits[5], 5, 0, 8, 2)
+}
+
+#[test]
+fn utf8_spans_and_bad_input() {
+    var idx = search.new()
+    var hits: [search.Hit; >..<] = []
+    search.put(&mut idx, 1, "📚 caféine").unwrap()
+    search.find(&idx, "CAFé", 0, &mut hits).unwrap()
+    assert(hits.len() == 1)
+    expect(hits[0], 1, 5, 10, 0)
+    search.find(&idx, "CAFEINE", 1, &mut hits).unwrap()
+    assert(hits.len() == 1)
+    expect(hits[0], 1, 5, 13, 1)
+    let bad: [u8; 2] = [0xC0, 0x80]
+    assert(search.put(&mut idx, 1, &bad) == Err(search.Error.InvalidUtf8))
+    assert(search.find(&idx, &bad, 0, &mut hits) == Err(search.Error.InvalidUtf8))
+    assert(hits.len() == 0)
+    search.find(&idx, "📚 c", 0, &mut hits).unwrap()
+    assert(hits.len() == 1)
+    expect(hits[0], 1, 0, 6, 0)
+}
+
+#[test]
+fn short_and_empty_queries() {
+    var idx = search.new()
+    var hits: [search.Hit; >..<] = []
+    search.find(&idx, "missing", 0, &mut hits).unwrap()
+    assert(hits.len() == 0)
+    search.put(&mut idx, 1, "").unwrap()
+    search.put(&mut idx, 2, "a").unwrap()
+    search.put(&mut idx, 3, "be").unwrap()
+    search.find(&idx, "be", 0, &mut hits).unwrap()
+    assert(hits.len() == 1)
+    expect(hits[0], 3, 0, 2, 0)
+    search.find(&idx, "a", 99, &mut hits).unwrap()
+    assert(hits.len() == 1)
+    expect(hits[0], 2, 0, 1, 0)
+    search.find(&idx, "bee", 1, &mut hits).unwrap()
+    assert(hits.len() == 1)
+    expect(hits[0], 3, 0, 2, 1)
+    search.find(&idx, "", 0, &mut hits).unwrap()
+    assert(hits.len() == 0)
+}
+
+// Compare the indexed search against all possible 5-, 6- and 7-byte
+// substrings for every 6-letter query and 8-letter document over {a,b}.
+// The oracle consumes a single mismatch without using the library's DP.
+fn one_edit(q: &[u8], s: &[u8]) -> usize {
+    var i: usize = 0
+    var j: usize = 0
+    var edits: usize = 0
+    while i < q.len() && j < s.len() {
+        if q[i] == s[j] {
+            i += 1
+            j += 1
+        } else {
+            if edits == 1 { return 2 }
+            edits = 1
+            if q.len() >= s.len() { i += 1 }
+            if q.len() <= s.len() { j += 1 }
+        }
+    }
+    edits + (q.len() - i) + (s.len() - j)
+}
+
+fn binary_word(word: &mut [u8], bits: usize) {
+    var i: usize = 0
+    while i < word.len() {
+        word[i] = 97 + ((bits >> i) & 1) as u8
+        i += 1
+    }
+}
+
+#[test]
+fn indexed_matches_exhaustive_scan() {
+    var idx = search.new()
+    var hits: [search.Hit; >..<] = []
+    var doc: [u8; 8] = [0; 8]
+    var q: [u8; 6] = [0; 6]
+    for id in 0..256 {
+        binary_word(&mut doc, id)
+        search.put(&mut idx, id as u64, &doc).unwrap()
+    }
+    for query in 0..64 {
+        binary_word(&mut q, query)
+        search.find(&idx, &q, 1, &mut hits).unwrap()
+        var expected: [usize; 256] = [2; 256]
+        for id in 0..256 {
+            binary_word(&mut doc, id)
+            for start in 0..4 {
+                var end: usize = start + 5
+                while end <= 8 && end <= start + 7 {
+                    let distance = one_edit(&q, &doc[start..end])
+                    if distance < expected[id] { expected[id] = distance }
+                    end += 1
+                }
+            }
+        }
+        for h in &hits {
+            let id = h.id as usize
+            binary_word(&mut doc, id)
+            assert(h.edits < 2 && expected[id] == h.edits)
+            assert(one_edit(&q, &doc[h.start..h.end]) == h.edits)
+            expected[id] = 2
+        }
+        for distance in &expected { assert(distance == 2) }
+    }
+}
+
+#[test]
+fn full_case_folding() {
+    var idx = search.new()
+    var hits: [search.Hit; >..<] = []
+    search.put(&mut idx, 1, "K Straße ΣΙΓΜΑΣ").unwrap()
+    search.put(&mut idx, 2, "ﬃancé").unwrap()
+    search.put(&mut idx, 3, "İstanbul").unwrap()
+    search.put(&mut idx, 4, "ДОБРО").unwrap()
+    search.put(&mut idx, 5, "𐐀𐐁𐐂").unwrap()
+    search.find(&idx, "STRASSE", 0, &mut hits).unwrap()
+    assert(hits.len() == 1)
+    expect(hits[0], 1, 4, 11, 0)
+    search.find(&idx, "σΙγμας", 0, &mut hits).unwrap()
+    expect(hits[0], 1, 12, 24, 0)
+    search.find(&idx, "стра", 0, &mut hits).unwrap()
+    assert(hits.len() == 0)
+    search.find(&idx, "добро", 0, &mut hits).unwrap()
+    expect(hits[0], 4, 0, 10, 0)
+    search.find(&idx, "𐐨𐐩𐐪", 0, &mut hits).unwrap()
+    expect(hits[0], 5, 0, 12, 0)
+    search.find(&idx, "FFIANCÉ", 0, &mut hits).unwrap()
+    expect(hits[0], 2, 0, 8, 0)
+    // A hit inside a multi-scalar expansion highlights the entire glyph.
+    search.find(&idx, "fi", 0, &mut hits).unwrap()
+    expect(hits[0], 2, 0, 3, 0)
+    search.find(&idx, "FF", 0, &mut hits).unwrap()
+    expect(hits[0], 2, 0, 3, 0)
+    search.find(&idx, "i̇s", 0, &mut hits).unwrap()
+    expect(hits[0], 3, 0, 3, 0)
+    search.find(&idx, "ISTANBUL", 0, &mut hits).unwrap()
+    assert(hits.len() == 0)
+    search.find(&idx, "Straẞx", 1, &mut hits).unwrap()
+    expect(hits[0], 1, 4, 10, 1)
+}
+
+#[test]
+fn posting_blocks_and_large_deltas() {
+    var idx = search.new()
+    var hits: [search.Hit; >..<] = []
+    for id in 0..400 {
+        if id == 0 || id == 399 {
+            search.put(&mut idx, id as u64, "common rare").unwrap()
+        } else {
+            search.put(&mut idx, id as u64, "common common").unwrap()
+        }
+    }
+    search.find(&idx, "rare", 0, &mut hits).unwrap()
+    assert(hits.len() == 2)
+    expect(hits[1], 399, 7, 11, 0)
+    search.find(&idx, "common", 0, &mut hits).unwrap()
+    assert(hits.len() == 400)
+    for id in 0..400 { expect(hits[id], id as u64, 0, 6, 0) }
+    for id in 0..200 { assert(search.remove(&mut idx, (id * 2) as u64)) }
+    search.compact(&mut idx)
+    search.find(&idx, "commxn", 1, &mut hits).unwrap()
+    assert(hits.len() == 200)
+    for i in 0..200 { expect(hits[i], (i * 2 + 1) as u64, 0, 6, 1) }
+}
+
+#[test]
+fn short_typo_without_intact_trigrams() {
+    var idx = search.new()
+    var hits: [search.Hit; >..<] = []
+    search.put(&mut idx, 1, "abXde").unwrap()
+    search.put(&mut idx, 2, "aXcde").unwrap()
+    search.put(&mut idx, 3, "abcXe").unwrap()
+    search.put(&mut idx, 4, "aXcXe").unwrap()
+    search.find(&idx, "abcde", 1, &mut hits).unwrap()
+    assert(hits.len() == 3)
+    for i in 0..3 { expect(hits[i], (i + 1) as u64, 0, 5, 1) }
+}
+
+#[test]
+fn repeated_replace_and_compact() {
+    var idx = search.new()
+    var hits: [search.Hit; >..<] = []
+    for round in 0..256 {
+        for id in 0..16 {
+            if (round + id) % 2 == 0 {
+                search.put(&mut idx, id as u64, "K Straße").unwrap()
+            } else {
+                search.put(&mut idx, id as u64, "Temporary text").unwrap()
+            }
+        }
+        let removed = (round % 16) as u64
+        assert(search.remove(&mut idx, removed))
+        search.compact(&mut idx)
+        assert(search.len(&idx) == 15)
+        search.find(&idx, "STRASSE", 0, &mut hits).unwrap()
+        assert(hits.len() == 7)
+        for h in &hits {
+            assert(h.id != removed && h.id % 2 == removed % 2)
+            assert(h.start == 4 && h.end == 11)
+        }
+        search.find(&idx, "tempXrary", 1, &mut hits).unwrap()
+        assert(hits.len() == 8)
+        for h in &hits { assert(h.id % 2 != removed % 2) }
+    }
+}

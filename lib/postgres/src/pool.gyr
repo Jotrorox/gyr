@@ -1,0 +1,132 @@
+// Fixed-capacity pool of caller-owned streams. The pool authenticates
+// each stream once. Only a successful reset publishes a returned slot.
+use std.stream.Stream
+use std.str
+use os.sys
+
+enum Status { Idle, InUse, Retired }
+
+struct Slot {
+    state: Status,
+    client: Client,
+    generation: u64,
+}
+
+pub affine struct Pool<T, n: usize> {
+    streams: &mut [T; n],
+    slots: [Slot; n],
+    id: [u8; 16],
+}
+
+pub struct Lease {
+    index: usize,
+    generation: u64,
+    id: [u8; 16],
+}
+
+pub async fn pool<T: Stream, n: usize>(streams: &mut [T; n], buf: &mut [u8], user: &[u8], database: &[u8], password: &[u8] = "") -> Result<Pool<T, n>, Error> {
+    if n == 0 { return Err(Error.InvalidInput) }
+    var id: [u8; 16] = [0; 16]
+    sys.random(&mut id)
+    let empty = Slot { state: Status.Idle, client: new(), generation: 0 }
+    var slots: [Slot; n] = [empty; n]
+    for i in 0..n {
+        await connect(&mut slots[i].client, &mut streams[i], buf, user, database, password)?
+    }
+    Ok(Pool { streams: streams, slots: slots, id: id })
+}
+
+pub fn available<T: Stream, n: usize>(p: &Pool<T, n>) -> usize {
+    var count: usize = 0
+    for i in 0..n {
+        if let Status.Idle = p.slots[i].state { count += 1 }
+    }
+    count
+}
+
+pub fn acquire<T: Stream, n: usize>(p: &mut Pool<T, n>) -> Result<Lease, Error> {
+    for i in 0..n {
+        let slot = &mut p.slots[i]
+        if let Status.Idle = slot.state {
+            slot.state = Status.InUse
+            slot.generation += 1
+            return Ok(Lease { index: i, generation: slot.generation, id: p.id })
+        }
+    }
+    Err(Error.PoolBusy)
+}
+
+fn check_lease<T: Stream, n: usize>(p: &Pool<T, n>, lease: Lease) -> Result<usize, Error> {
+    let i = lease.index
+    if i >= n || !str.eq(&p.id, &lease.id) || p.slots[i].generation != lease.generation { return Err(Error.State) }
+    if let Status.InUse = p.slots[i].state { return Ok(i) }
+    Err(Error.State)
+}
+
+pub fn session<T: Stream, n: usize>(p: &mut Pool<T, n>, lease: Lease) -> Result<(&mut Client, &mut T), Error> {
+    let i = check_lease(p, lease)?
+    Ok((&mut p.slots[i].client, &mut p.streams[i]))
+}
+
+async fn reset_command<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], sql: &[u8]) -> Result<(), Error> {
+    await query(c, s, buf, sql)?
+    match await next(c, s, buf)? {
+        Event.Command(tag) => {
+            if !str.eq(tag, sql) { return Err(Error.Protocol) }
+        }
+        _ => return Err(Error.Protocol),
+    }
+    match await next(c, s, buf)? {
+        Event.Ready => {
+            if transaction(c) != b'I' { return Err(Error.Protocol) }
+        }
+        _ => return Err(Error.Protocol),
+    }
+    Ok(())
+}
+
+pub async fn release<T: Stream, n: usize>(p: &mut Pool<T, n>, lease: Lease, buf: &mut [u8]) -> Result<(), Error> {
+    let i = check_lease(p, lease)?
+    p.slots[i].state = Status.Retired
+    let c = &mut p.slots[i].client
+    let s = &mut p.streams[i]
+    if !ready(c) { return Err(Error.State) }
+    if transaction(c) != b'I' {
+        await reset_command(c, s, buf, "ROLLBACK")?
+    }
+    await reset_command(c, s, buf, "DISCARD ALL")?
+    p.slots[i].state = Status.Idle
+    Ok(())
+}
+
+// Do not attempt further I/O on an abandoned connection.
+pub fn retire<T: Stream, n: usize>(p: &mut Pool<T, n>, lease: Lease) -> Result<(), Error> {
+    let i = check_lease(p, lease)?
+    p.slots[i].state = Status.Retired
+    Ok(())
+}
+
+// Closing the underlying streams remains the owner's responsibility.
+// A checked-out lease must first be released or explicitly retired.
+pub async fn shutdown<T: Stream, n: usize>(p: &mut Pool<T, n>) -> Result<(), Error> {
+    for i in 0..n {
+        if let Status.InUse = p.slots[i].state { return Err(Error.PoolBusy) }
+    }
+    var failure: Option<Error> = None
+    for i in 0..n {
+        if let Status.Idle = p.slots[i].state {
+            p.slots[i].state = Status.Retired
+            if let Err(e) = await terminate(&mut p.slots[i].client, &mut p.streams[i]) {
+                failure = Some(e)
+            }
+        }
+    }
+    if let Some(e) = failure { return Err(e) }
+    Ok(())
+}
+
+// End the exclusive borrow of all streams, including retired slots.
+// Cancellation uses this nonblocking closer. The owner closes the sockets.
+pub fn close<T: Stream, n: usize>(p: Pool<T, n>) {
+    let Pool { streams: _, slots: _, id: _ } = p
+}

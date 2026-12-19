@@ -1,0 +1,127 @@
+use postgres
+use std.str
+use std.test.pipe
+
+const KEY_LOGIN: [u8] = b"R\0\0\0\x08\0\0\0\0K\0\0\0\x0C\0\0\x01\x02\xF0\x11\xFE\x09Z\0\0\0\x05I"
+const RESET: [u8] = "1\0\0\0\x042\0\0\0\x04n\0\0\0\x04C\0\0\0\x10DISCARD ALL\0Z\0\0\0\x05I"
+
+#[test]
+fn cancel_on_separate_connection() {
+    var s: pipe.Pipe<256> = pipe.new(&KEY_LOGIN, chunk = 1)
+    var c = postgres.new()
+    var control: pipe.Pipe<32> = pipe.new("")
+    var buf: [u8; 256] = [0; 256]
+    postgres.connect(&mut c, &mut s, &mut buf, "r", "db").block().unwrap()
+    assert(postgres.cancel(&mut c, &mut control).block().is_err() && control.sent == 0)
+    postgres.query(&mut c, &mut s, &mut buf, "SELECT pg_sleep(30)").block().unwrap()
+    s.clear()
+    postgres.cancel(&mut c, &mut control).block().unwrap()
+    assert(str.eq(control.output(), b"\0\0\0\x10\x04\xD2\x16\x2E\0\0\x01\x02\xF0\x11\xFE\x09"))
+    assert(control.reads == 1 && s.sent == 0 && !postgres.ready(&c))
+    s.feed("E\0\0\0\x17C57014\0Mcancelled\0\0Z\0\0\0\x05I")
+    match postgres.next(&mut c, &mut s, &mut buf).block() {
+        Err(postgres.Error.Server(e)) => assert(str.eq(&e.code, "57014")),
+        _ => assert(false),
+    }
+    assert(postgres.ready(&c))
+    postgres.query(&mut c, &mut s, &mut buf, "SELECT 1").block().unwrap()
+    // Unexpected control data leaves the primary session unsafe for reuse.
+    control.feed("!")
+    assert(postgres.cancel(&mut c, &mut control).block().is_err())
+    assert(postgres.next(&mut c, &mut s, &mut buf).block().is_err() && !postgres.ready(&c))
+}
+
+#[test]
+fn cancel_requires_valid_key() {
+    var s: pipe.Pipe<256> = pipe.new("R\0\0\0\x08\0\0\0\0K\0\0\0\x08\0\0\0\0Z\0\0\0\x05I")
+    var c = postgres.new()
+    var control: pipe.Pipe<32> = pipe.new("")
+    var buf: [u8; 256] = [0; 256]
+    match postgres.connect(&mut c, &mut s, &mut buf, "r", "db").block() {
+        Err(postgres.Error.Protocol) => {}
+        _ => assert(false),
+    }
+    c = postgres.new()
+    s.feed("R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I")
+    postgres.connect(&mut c, &mut s, &mut buf, "r", "db").block().unwrap()
+    postgres.query(&mut c, &mut s, &mut buf, "SELECT 1").block().unwrap()
+    match postgres.cancel(&mut c, &mut control).block() {
+        Err(postgres.Error.NoCancelKey) => {}
+        _ => assert(false),
+    }
+    assert(control.sent == 0)
+}
+
+#[test]
+fn bounded_pool_and_stale_leases() {
+    var streams: [pipe.Pipe<512>; 2] = [pipe.new(&KEY_LOGIN), pipe.new(&KEY_LOGIN)]
+    var other: [pipe.Pipe<512>; 1] = [pipe.new(&KEY_LOGIN)]
+    var buf: [u8; 256] = [0; 256]
+    var p = postgres.pool(&mut streams, &mut buf, "r", "db").block().unwrap()
+    var q = postgres.pool(&mut other, &mut buf, "r", "db").block().unwrap()
+    let a = postgres.acquire(&mut p).unwrap()
+    let b = postgres.acquire(&mut p).unwrap()
+    let x = postgres.acquire(&mut q).unwrap()
+    assert(postgres.session(&mut p, x).is_err())
+    assert(postgres.available(&p) == 0)
+    assert(postgres.acquire(&mut p).is_err())
+    assert(postgres.shutdown(&mut p).block().is_err())
+    let (_, s) = postgres.session(&mut p, a).unwrap()
+    s.feed(&RESET)
+    postgres.release(&mut p, a, &mut buf).block().unwrap()
+    assert(postgres.available(&p) == 1)
+    let fresh = postgres.acquire(&mut p).unwrap()
+    assert(postgres.session(&mut p, a).is_err())
+    assert(postgres.release(&mut p, a, &mut buf).block().is_err())
+    let (_, reused) = postgres.session(&mut p, fresh).unwrap()
+    assert(str.contains(reused.output(), "DISCARD ALL"))
+    reused.feed(&RESET)
+    postgres.release(&mut p, fresh, &mut buf).block().unwrap()
+    postgres.retire(&mut p, b).unwrap()
+    assert(postgres.available(&p) == 1)
+    postgres.shutdown(&mut p).block().unwrap()
+    assert(postgres.available(&p) == 0)
+    postgres.close(q)
+    postgres.close(p)
+    assert(str.ends_with(streams[0].output(), "X\0\0\0\x04"))
+}
+
+#[test]
+fn reset_failure_and_unread_results_retire_slots() {
+    var streams: [pipe.Pipe<512>; 2] = [pipe.new(&KEY_LOGIN), pipe.new(&KEY_LOGIN)]
+    var buf: [u8; 256] = [0; 256]
+    var p = postgres.pool(&mut streams, &mut buf, "r", "db").block().unwrap()
+    let first = postgres.acquire(&mut p).unwrap()
+    let second = postgres.acquire(&mut p).unwrap()
+    let (c, s) = postgres.session(&mut p, first).unwrap()
+    postgres.query(c, s, &mut buf, "SELECT 1").block().unwrap()
+    assert(postgres.release(&mut p, first, &mut buf).block().is_err())
+    let (_, broken) = postgres.session(&mut p, second).unwrap()
+    broken.feed("E\0\0\0\x17C57014\0Mcancelled\0\0Z\0\0\0\x05I")
+    assert(postgres.release(&mut p, second, &mut buf).block().is_err())
+    assert(postgres.available(&p) == 0 && postgres.acquire(&mut p).is_err())
+    postgres.shutdown(&mut p).block().unwrap()
+    postgres.close(p)
+    assert(!str.contains(streams[0].output(), "DISCARD ALL"))
+    assert(str.contains(streams[1].output(), "DISCARD ALL"))
+}
+
+#[test]
+fn failed_transaction_rolls_back_before_reset() {
+    var streams: [pipe.Pipe<512>; 1] = [pipe.new(&KEY_LOGIN)]
+    var buf: [u8; 256] = [0; 256]
+    var p = postgres.pool(&mut streams, &mut buf, "r", "db").block().unwrap()
+    let lease = postgres.acquire(&mut p).unwrap()
+    let (c, s) = postgres.session(&mut p, lease).unwrap()
+    postgres.query(c, s, &mut buf, "SELECT 1/0").block().unwrap()
+    s.feed("E\0\0\0%SERROR\0C22012\0Mdivision by zero\0\0Z\0\0\0\x05E")
+    assert(postgres.next(c, s, &mut buf).block().is_err() && postgres.transaction(c) == b'E')
+    s.clear()
+    s.feed("1\0\0\0\x042\0\0\0\x04n\0\0\0\x04C\0\0\0\x0DROLLBACK\0Z\0\0\0\x05I1\0\0\0\x042\0\0\0\x04n\0\0\0\x04C\0\0\0\x10DISCARD ALL\0Z\0\0\0\x05I")
+    postgres.release(&mut p, lease, &mut buf).block().unwrap()
+    let fresh = postgres.acquire(&mut p).unwrap()
+    let (reset, stream) = postgres.session(&mut p, fresh).unwrap()
+    assert(postgres.transaction(reset) == b'I')
+    assert(str.find_str(stream.output(), "ROLLBACK").unwrap() < str.find_str(stream.output(), "DISCARD ALL").unwrap())
+    postgres.close(p)
+}

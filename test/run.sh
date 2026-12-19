@@ -529,6 +529,12 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	run gui sh "$root/test/gui/run.sh" "$OUT/gyr" "$root"
 	# WAL replay, corruption detection and torn-tail recovery.
 	run gyr_test:wal "$OUT/gyr" test "$root/lib/wal/tests"
+	run gyr_test:search "$OUT/gyr" test --locked "$root/lib/search/tests"
+	# PostgreSQL protocol tests, plus a private cluster when the server
+	# tools are installed. QUIC runs on loopback with a temporary certificate.
+	run gyr_test:postgres "$OUT/gyr" test --locked "$root/lib/postgres/tests"
+	posix "uses initdb and pg_ctl" postgres sh "$root/test/postgres/run.sh" "$OUT/gyr" "$root"
+	posix "requires OpenSSL QUIC on a POSIX host" quic sh "$root/lib/quic/tests/run.sh" "$OUT/gyr"
 	# lib/mqtt, pure Gyr MQTT 3.1/3.1.1/5.0 library outside std: its #[test]s
 	# natively (wire, properties, all 15 packets, wildcards/shared subs, QoS
 	# 0/1/2 sessions, broker state machine, client over pipe) and live TCP

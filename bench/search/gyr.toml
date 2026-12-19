@@ -1,0 +1,12 @@
+[project]
+name = "search_bench"
+
+[target]
+host = "native"
+opt = "speed"
+
+[memory]
+data = "256 MB"
+
+[deps]
+search = { path = "../../lib/search" }

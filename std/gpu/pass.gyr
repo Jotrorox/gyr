@@ -1,0 +1,166 @@
+// Named, explicit render passes. Validation leaves the current target alone.
+// Unlike target(), begin_pass starts recording even for a clear with no draws.
+use gpu.backend
+use gpu.inspect
+use hal.host
+use os.stdio
+
+pub struct Pass {
+    pub name: &[u8],
+    pub colors: &[&Texture],
+    pub depth: Option<&Texture>,
+    pub load: Load,
+    pub clear: [f32; 4],
+    pub samples: u32,
+}
+
+pub enum PassError {
+    AlreadyActive,
+    NoWindow,
+    TooManyColors,
+    WrongDevice,
+    ColorFormat,
+    DepthFormat,
+    SizeMismatch,
+    DuplicateColor,
+    UnsupportedSamples,
+    MultisampleDepth,
+    MultisampleLoad,
+    Unavailable,
+}
+
+pub fn describe_pass(e: PassError) -> &flash [u8] {
+    match e {
+        PassError.AlreadyActive => "end the current render pass first",
+        PassError.NoWindow => "an offscreen device needs a color or depth attachment",
+        PassError.TooManyColors => "a pass takes at most four color attachments",
+        PassError.WrongDevice => "the attachment belongs to a different device",
+        PassError.ColorFormat => "a color attachment cannot be U32 or Depth32F",
+        PassError.DepthFormat => "the depth attachment must be Depth32F",
+        PassError.SizeMismatch => "all attachments must have the same dimensions",
+        PassError.DuplicateColor => "a texture can occupy only one color slot",
+        PassError.UnsupportedSamples => "unsupported sample count, check gpu.supports_samples",
+        PassError.MultisampleDepth => "an explicit depth texture requires one sample",
+        PassError.MultisampleLoad => "MSAA requires Load.Clear",
+        PassError.Unavailable => "the backend could not start a render pass",
+    }
+}
+
+fn pass_error(name: &[u8], e: PassError) -> PassError {
+    if host.gpu_debug() {
+        stdio.err("gyr: gpu-debug: pass ")
+        stdio.err(name)
+        stdio.err(": ")
+        stdio.err(describe_pass(e))
+        stdio.err("\n")
+    }
+    e
+}
+
+fn pass_closed(g: &Gpu) -> bool {
+    if !g.pass_active { return true }
+    if host.gpu_debug() { return reject("end the current render pass first") }
+    false
+}
+
+// No colours and a depth texture means a depth-only pass. No attachments
+// at all selects the window. An explicit depth attachment is single-sampled.
+pub fn color_pass(name: &[u8], colors: &[&Texture]) -> Pass {
+    Pass { name: name, colors: colors, depth: None, load: Load.Clear, clear: [0.0, 0.0, 0.0, 1.0], samples: 1 }
+}
+
+static NO_COLORS: [&Texture; 0] = []
+
+pub fn window_pass(name: &[u8]) -> Pass { color_pass(name, &NO_COLORS) }
+
+pub fn depth_pass(name: &[u8], depth: &Texture) -> Pass {
+    var p = color_pass(name, &NO_COLORS)
+    p.depth = Some(depth)
+    p
+}
+
+pub affine struct RenderPass {
+    dev: &mut Gpu,
+    saved: backend.PassState,
+}
+
+pub fn validate_pass(g: &Gpu, p: &Pass) -> Result<(), PassError> {
+    let n = p.colors.len()
+    if n > 4 { return Err(PassError.TooManyColors) }
+    let id = backend.device_handle(&g.d)
+    for i in 0..n {
+        let c = p.colors[i]
+        if c.device != id { return Err(PassError.WrongDevice) }
+        if !backend.color_format(&c.t) { return Err(PassError.ColorFormat) }
+        if c.t.width != p.colors[0].t.width || c.t.height != p.colors[0].t.height {
+            return Err(PassError.SizeMismatch)
+        }
+        for j in 0..i {
+            if p.colors[j].t.image == c.t.image { return Err(PassError.DuplicateColor) }
+        }
+    }
+    if let Some(depth) = p.depth {
+        if depth.device != id { return Err(PassError.WrongDevice) }
+        if !backend.depth_format(&depth.t) { return Err(PassError.DepthFormat) }
+        if n > 0 && (depth.t.width != p.colors[0].t.width || depth.t.height != p.colors[0].t.height) {
+            return Err(PassError.SizeMismatch)
+        }
+        if p.samples != 1 { return Err(PassError.MultisampleDepth) }
+    } else if n == 0 && !backend.has_window(&g.d) {
+        return Err(PassError.NoWindow)
+    }
+    if !backend.supports_samples(&g.d, p.samples) { return Err(PassError.UnsupportedSamples) }
+    // A resolve texture has one value per pixel. It cannot be used to
+    // initialise the individual samples in the temporary MSAA attachment.
+    if p.samples > 1 && p.load == Load.Keep { return Err(PassError.MultisampleLoad) }
+    Ok(())
+}
+
+fn configure_pass(g: &mut Gpu, p: &Pass) -> bool {
+    target_window(g)
+    let n = p.colors.len()
+    if n > 0 {
+        if !target(g, p.colors[0]) { return false }
+        for i in 1..n {
+            if !target_add(g, p.colors[i]) { return false }
+        }
+    }
+    if let Some(depth) = p.depth {
+        if n == 0 {
+            if !target_depth_only(g, depth) { return false }
+        } else if !target_depth(g, depth) { return false }
+    }
+    if !msaa(g, p.samples) { return false }
+    clear_color(g, p.clear[0], p.clear[1], p.clear[2], p.clear[3])
+    load(g, p.load)
+    viewport_reset(g)
+    scissor_reset(g)
+    backend.start_pass(&mut g.d)
+}
+
+pub fn begin_pass(g: &mut Gpu, p: Pass) -> Result<RenderPass, PassError> {
+    if g.pass_active { return Err(pass_error(p.name, PassError.AlreadyActive)) }
+    if let Err(e) = validate_pass(g, &p) { return Err(pass_error(p.name, e)) }
+    let saved = backend.save_pass(&g.d)
+    if !configure_pass(g, &p) {
+        backend.restore_pass(&mut g.d, saved)
+        return Err(pass_error(p.name, PassError.Unavailable))
+    }
+    g.pass_active = true
+    let n = p.colors.len()
+    inspect.pass_begin(&mut g.d.trace, p.name, if n == 0 && p.depth.is_none() { 1 } else { n }, p.samples)
+    Ok(RenderPass { dev: g, saved: saved })
+}
+
+pub fn pass_viewport(p: &mut RenderPass, x: f32, y: f32, w: f32, h: f32) { viewport(p.dev, x, y, w, h) }
+
+pub fn pass_scissor(p: &mut RenderPass, x: u32, y: u32, w: u32, h: u32) { scissor(p.dev, x, y, w, h) }
+
+// Close the encoder, return to the window and restore the caller's draw state.
+// No submission or wait. Keep textures alive until the frame completes.
+pub fn end_pass(p: RenderPass) {
+    let RenderPass { dev, saved } = p
+    dev.pass_active = false
+    backend.restore_pass(&mut dev.d, saved)
+    inspect.pass_end(&dev.d.trace)
+}

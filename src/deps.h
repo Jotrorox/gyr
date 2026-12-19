@@ -17,6 +17,9 @@ struct host_manifest;
 #define DEPS_MAX 32          /* packages in one program */
 #define DEPS_MAX_PATH 1024
 
+/* Locate the bundled packages beside std, honoring GYR_LIB. */
+int deps_lib_dir(const char *std, char *buf, size_t cap);
+
 struct deps_opts {
 	int locked;     /* --locked: refuse a dependency gyr.lock does not record */
 	int no_fetch;   /* gyr lsp: never run git (a missing cache entry is an error) */

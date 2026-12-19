@@ -540,19 +540,19 @@ static int is_name(const char *s)
 /* The directory of the packages kept beside the standard library
  * (lib = "NAME" in [deps]): $GYR_LIB, else the lib/ beside std/ (the
  * source tree's lib/, or share/gyr/lib beside share/gyr/std installed). */
-static int lib_dir(const struct program *p, char *buf, size_t cap)
+int deps_lib_dir(const char *std, char *buf, size_t cap)
 {
 	const char *env = getenv("GYR_LIB");
 	if (env && *env) {
 		snprintf(buf, cap, "%s", env);
-	} else if (p->std && *p->std) {
-		size_t n = strlen(p->std);
-		while (n > 1 && p->std[n - 1] == '/')
+	} else if (std && *std) {
+		size_t n = strlen(std);
+		while (n > 1 && std[n - 1] == '/')
 			n--;
-		if (n >= 3 && !strncmp(p->std + n - 3, "std", 3) && (n == 3 || p->std[n - 4] == '/'))
-			snprintf(buf, cap, "%.*slib", (int)(n - 3), p->std);
+		if (n >= 3 && !strncmp(std + n - 3, "std", 3) && (n == 3 || std[n - 4] == '/'))
+			snprintf(buf, cap, "%.*slib", (int)(n - 3), std);
 		else
-			snprintf(buf, cap, "%.*s/../lib", (int)n, p->std);
+			snprintf(buf, cap, "%.*s/../lib", (int)n, std);
 	} else {
 		return -1;
 	}
@@ -591,7 +591,7 @@ static void add_dep(struct resolver *r, const struct ct_dep *e, int parent, cons
 	char shown[DEPS_MAX_PATH * 2], entry[DEPS_MAX_PATH * 2], key[17] = "";
 	if (e->lib) {
 		char lib[DEPS_MAX_PATH];
-		if (lib_dir(p, lib, sizeof lib) != 0) {
+		if (deps_lib_dir(p->std, lib, sizeof lib) != 0) {
 			error_at(e->sp, "dependency '%s': no lib/ directory to find '%s' in (there is no "
 				 "standard library to find it beside: use --std DIR, GYR_STD or GYR_LIB)",
 				 e->name, e->src);

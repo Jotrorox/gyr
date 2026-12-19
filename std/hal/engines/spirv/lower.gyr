@@ -444,6 +444,9 @@ fn image_ty(c: &mut Cx, l: &Lanes, bd: &Binding) -> u32 {
         Format.F16x4 => FORMAT_RGBA16F,
         Format.F16 => FORMAT_R16F,
     }
+    if fmt == FORMAT_R8 || fmt == FORMAT_R16F {
+        capability(&mut c.m, CAP_STORAGE_IMAGE_EXTENDED_FORMATS)
+    }
     t_image(&mut c.m, comp, 2, fmt)
 }
 
@@ -676,6 +679,15 @@ fn field_index(l: &Lanes, sty: u16, f: u16) -> u32 {
 #[comptime]
 fn value(c: &mut Cx, l: &Lanes, e: u16) -> u32 {
     let x = l.exprs[e as usize]
+    // A texture's lane type gives its texels. Only the binding knows
+    // whether it needs a sampled image or a formatted storage image.
+    if let E.Bind(b) = x.e {
+        let bd = &l.bindings[b as usize]
+        if bd.kind == BindKind.Texture && !bd.sampled {
+            let image = image_ty(c, l, bd)
+            return emit(c, OP_LOAD, image, &[c.bvar[b as usize]])
+        }
+    }
     let t = ty(c, l, x.ty, x.sp)
     match x.e {
         E.Lit(k) => konst(c, l, x.ty, l.lits[k as usize].bits as u32, x.sp),

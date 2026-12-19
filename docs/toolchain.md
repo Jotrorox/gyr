@@ -198,6 +198,10 @@ A host program's shared trap handler writes one line to stderr and exits with st
 | `gyr timing [FN] FILE` | Estimates CPU cycle counts per function and checks interrupt handler budgets. Pass `--strict-timing` to treat an over-budget ISR or cached-flash ISR budget as an error. |
 | `gyr bench PATH --host HOST` | Runs `#[bench]` functions using the host cycle counter and prints median and spread over `[bench] runs`. Rejects noisy results above `[bench] tolerance`. Supports `--runs N`, `--diff`, `--check-regression PCT`, and `--json`. |
 | `gyr prof [--host HOST] FILE [-- ARGS...]` | Samples a running host program using `SIGPROF` timers (`--source timer`) or Linux `perf_event_open` (`--source perf`) and attributes samples to functions, tasks, and threads. Supports `--rate HZ`, `--until TIME`, `--flame [-o FILE]`, `--raw`, and `--samples FILE`. |
+| `gyr gpu info [--shader-engine ENGINE]` | Reports the selected adapter, limits, formats and sample counts. |
+| `gyr gpu inspect TRACE [--headless PNG]` | Browse a live or saved [GPU capture](graphics.md#inspect-a-frame) and its memory history, or save the view as a PNG. |
+| `gyr run --gpu-debug PROJECT` | Enables [GPU validation and frame tracing](graphics.md#gpu-diagnostics). Also available on `build`. |
+| `gyr check --emit-shaders DIR PROJECT` | Exports Metal or Vulkan images for [live shader editing](graphics.md#live-shader-editing). |
 | `gyr prof --gpu FILE [--until 20s]` | Reads GPU timestamp queries per frame and prints frame rate, frame interval percentiles, and mean GPU time per shader stage. |
 
 #### Checking benchmark regressions

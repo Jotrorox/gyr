@@ -1,0 +1,83 @@
+// GSH1 is a development artifact from gyr check --emit-shaders. Read only
+// trusted local compiler output. The checksum detects changes and incomplete
+// writes, it does not authenticate code.
+use os.file
+use os.stdio
+
+pub const SLOTS: usize = 256
+pub const HEADER: usize = 56
+
+pub struct Revision {
+    pub slot: u32,
+    pub generation: u64,
+    pub checksum: u32,
+}
+
+pub fn initial(slot: u32) -> Revision { Revision { slot: slot, generation: 0, checksum: 0 } }
+
+pub fn current(r: &Revision, generations: &[u64; 256]) -> bool {
+    r.slot as usize >= SLOTS || r.generation == generations[r.slot as usize]
+}
+
+pub fn warn(msg: &[u8]) {
+    var e = stdio.stderr()
+    let _ = stdio.write(&mut e, "gpu: reload: ")
+    let _ = stdio.write(&mut e, msg)
+    let _ = stdio.write(&mut e, "\n")
+}
+
+pub fn word(b: &[u8], at: usize) -> u32 {
+    b[at] as u32 | ((b[at + 1] as u32) << 8) | ((b[at + 2] as u32) << 16) | ((b[at + 3] as u32) << 24)
+}
+
+// Returns the payload size in bytes. Zero means absent, unchanged or
+// rejected. Reserve an extra byte for the Metal source terminator.
+pub fn read(path: &[u8], engine: u8, id: u64, stages: usize, r: &Revision, data: &mut [u8; 65593]) -> usize {
+    if r.slot as usize >= SLOTS {
+        warn("only the first 256 loaded shaders per device support reload")
+        return 0
+    }
+    var f = match file.open(path) {
+        Ok(f) => f,
+        Err(_) => return 0,
+    }
+    let result = file.read_all(&mut f, data)
+    let _ = file.close(f)
+    let n = match result {
+        Ok(n) => n,
+        Err(_) => return 0,
+    }
+    if n <= HEADER || n >= data.len() || word(data, 0) != 0x31485347 || word(data, 4) != engine as u32 {
+        warn("invalid file or wrong shader engine")
+        return 0
+    }
+    if word(data, 8) != id as u32 || word(data, 12) != (id >> 32) as u32 || word(data, 16) != stages as u32 {
+        warn("shader interface changed, rebuild the application")
+        return 0
+    }
+    let digest = word(data, 20)
+    var sum: u32 = 2166136261
+    var total: u64 = 0
+    for i in 0..8 {
+        let size = word(data, 24 + 4 * i)
+        sum = (sum ^ size) *% 16777619
+        if engine == 1 && (i < stages && size < 5 || i >= stages && size != 0) { return 0 }
+        if engine == 2 && i > 0 && size != 0 { return 0 }
+        total += size as u64
+    }
+    if engine == 1 { total *= 4 }
+    if total != (n - HEADER) as u64 {
+        warn("damaged shader file")
+        return 0
+    }
+    if r.generation != 0 && digest == r.checksum { return 0 }
+    for i in HEADER..n {
+        sum = (sum ^ data[i] as u32) *% 16777619
+    }
+    if sum != digest {
+        warn("damaged shader file")
+        return 0
+    }
+    data[n] = 0
+    n - HEADER
+}

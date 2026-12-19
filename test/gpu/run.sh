@@ -22,7 +22,8 @@
 # on linux-x86_64 in GYR_CONTAINER_AMD64 (`--wake epoll`: QEMU has no
 # io_uring), each skipped with a line where it cannot; msl on a Mac with a
 # Metal device; spirv on a Mac where Homebrew's Vulkan loader and MoltenVK
-# are (GYR_GPU_SPIRV=0 skips it). No window opens.
+# are (GYR_GPU_SPIRV=0 skips it), or native Linux/Windows Vulkan with
+# GYR_GPU_SPIRV=1 (the desktop workflow). No window opens.
 #
 # usage: sh test/gpu/run.sh GYR ROOT    (UPDATE=1 rewrites the goldens:
 # lanes.txt from cpu_lanes, draw.txt and layer.txt from msl, layer-spirv.txt
@@ -44,6 +45,7 @@ case "$(uname -s) $(uname -m)" in
 "Darwin arm64") native=macos-aarch64 ;;
 "Linux aarch64") native=linux-aarch64 ;;
 "Linux x86_64") native=linux-x86_64 ;;
+MINGW*|MSYS*|CYGWIN*) native=windows-x86_64 ;;
 esac
 
 # check NAME GOLDEN ENGINE: $tmp/NAME.out against expected/GOLDEN
@@ -68,20 +70,22 @@ run() {
 	wake=
 	[ "$h" = linux-x86_64 ] && wake="--wake epoll"
 	if [ "$h" = "$native" ]; then
+		exe=$tmp/$name
+		[ "$h" = windows-x86_64 ] && exe=$exe.exe
 		# shellcheck disable=SC2086
-		if ! bounded 300 "$gyr" build --host "$h" $wake --shader-engine "$eng" "$here/$proj" -o "$tmp/$name" >"$tmp/$name.build" 2>&1; then
+		if ! bounded 300 "$gyr" build --host "$h" $wake --shader-engine "$eng" "$here/$proj" -o "$exe" >"$tmp/$name.build" 2>&1; then
 			cat "$tmp/$name.build"
 			echo "FAIL  gpu $name: test/gpu/$proj does not build for $h on $eng"
 			fail=$((fail + 1))
 			return 1
 		fi
-		if [ "$eng" = msl ] && otool -L "$tmp/$name" | grep -q libvulkan; then
-			otool -L "$tmp/$name"
+		if [ "$eng" = msl ] && otool -L "$exe" | grep -q libvulkan; then
+			otool -L "$exe"
 			echo "FAIL  gpu $name: msl image loads libvulkan"
 			fail=$((fail + 1))
 			return 1
 		fi
-		bounded 120 "$tmp/$name" "$@" >"$tmp/$name.out" 2>"$tmp/$name.err"
+		bounded 120 "$exe" "$@" >"$tmp/$name.out" 2>"$tmp/$name.err"
 	else
 		# shellcheck disable=SC2086
 		bounded 600 "$gyr" run --host "$h" $wake --shader-engine "$eng" "$here/$proj" -- "$@" >"$tmp/$name.out" 2>"$tmp/$name.err"
@@ -113,8 +117,25 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 	run "lanes-cpu-$h" lanes "$h" cpu_lanes && check "lanes-cpu-$h" lanes.txt "cpu_lanes on $h" "$up"
 done
 
+# Device-independent diagnostics and reload tests after a device probe.
+extras() {
+	ran=$((ran + 1))
+	sh "$here/diagnostics.sh" "$gyr" "$root" "$1" || fail=$((fail + 1))
+	if [ "$1" != cpu_lanes ]; then
+		ran=$((ran + 1))
+		sh "$here/reload.sh" "$gyr" "$root" "$native" "$1" || fail=$((fail + 1))
+	fi
+}
+if [ -n "$native" ]; then extras cpu_lanes; fi
 if [ "$native" != macos-aarch64 ]; then
-	echo "skip  gpu msl and spirv: not a Mac (Linux CI has no GPU)"
+	if [ "${GYR_GPU_SPIRV:-0}" = 1 ] && [ -n "$native" ]; then
+		extras spirv
+		for proj in draw advanced; do
+			run "$proj-spirv" "$proj" "$native" spirv && check "$proj-spirv" "$proj.txt" "spirv on $native" 0
+		done
+	else
+		echo "skip  gpu native Vulkan (use GYR_GPU_SPIRV=1 on a Vulkan host)"
+	fi
 	echo "gpu: $ran runs, $fail failed"
 	[ "$fail" = 0 ]
 	exit
@@ -123,6 +144,7 @@ fi
 # Metal, when the Mac has a device
 if run probe-msl lanes macos-aarch64 msl; then
 	check probe-msl lanes.txt "msl" 0
+	extras msl
 	run draw-msl draw macos-aarch64 msl && check draw-msl draw.txt "msl" 1
 	run advanced-msl advanced macos-aarch64 msl && check advanced-msl advanced.txt "msl" 1
 	run layer-msl layer macos-aarch64 msl && check layer-msl layer.txt "msl" 1
@@ -148,6 +170,7 @@ if [ "${GYR_GPU_SPIRV:-1}" = 0 ]; then
 elif [ ! -f /opt/homebrew/lib/libvulkan.1.dylib ] || [ ! -f /opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json ]; then
 	echo "skip  gpu spirv: no Vulkan loader and MoltenVK in /opt/homebrew"
 else
+	extras spirv
 	run lanes-spirv lanes macos-aarch64 spirv && check lanes-spirv lanes.txt "spirv on MoltenVK" 0
 	run draw-spirv draw macos-aarch64 spirv && check draw-spirv draw.txt "spirv on MoltenVK" 0
 	run advanced-spirv advanced macos-aarch64 spirv && check advanced-spirv advanced.txt "spirv on MoltenVK" 0

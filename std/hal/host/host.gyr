@@ -216,6 +216,9 @@ pub struct Timespec c {
 // as wake_ring is. std.gpu then writes each frame's timestamps on stderr.
 #[intrinsic] pub fn prof_gpu() -> bool
 
+// Whether --gpu-debug enabled extra validation of GPU calls in this build.
+#[intrinsic] pub fn gpu_debug() -> bool
+
 // The address of b's first byte, as the OS takes it in an array of
 // pointers (posix_spawn's argv): a number, through which nothing can be
 // reached. b must not be empty.

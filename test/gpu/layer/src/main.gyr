@@ -119,7 +119,14 @@ async fn main() -> u8 {
     sh.bind(vs = &vb)
     // a frame captured as it is presented, read after the next present
     let _ = dev.capture()
+    // A second explicit clear must replace the first on the same drawable.
+    var first = gpu.window_pass("first")
+    first.clear = [0.0, 1.0, 0.0, 1.0]
+    let clear = gpu.begin_pass(&mut dev, first).unwrap()
+    gpu.end_pass(clear)
+    let scene = gpu.begin_pass(&mut dev, gpu.window_pass("scene")).unwrap()
     sh.draw(put, shade, vertices = 4, topology = TriangleStrip)
+    gpu.end_pass(scene)
     await dev.present()
     sh.draw(put, shade, vertices = 4, topology = TriangleStrip)
     await dev.present()

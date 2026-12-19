@@ -31,9 +31,11 @@ shader grid2d {
     }
 }
 
+// The solid draw binds u alone. Keep a texture before and after it to
+// exercise sparse Vulkan descriptor writes and the original binding index.
 shader render {
-    uniform u: Color
     texture src: texture<f32x4>
+    uniform u: Color
     texture dep: texture<f32>
     sampler smp
 
@@ -80,6 +82,106 @@ fn read_u8_pixel(t: &gpu.Texture, dev: &mut gpu.Gpu) -> (u8, u8, u8, u8) {
     (px[0], px[1], px[2], px[3])
 }
 
+// Named passes are eager, including clear-only passes. Validate all the
+// attachments before changing the current target or recording commands.
+fn passes(dev: &mut gpu.Gpu, a: &gpu.Texture, b: &gpu.Texture, small: &gpu.Texture, depth: &gpu.Texture) {
+    let none: [&gpu.Texture; 0] = []
+    let one: [&gpu.Texture; 1] = [a]
+    let pair: [&gpu.Texture; 2] = [a, b]
+    let dupe: [&gpu.Texture; 2] = [a, a]
+    let sizes: [&gpu.Texture; 2] = [a, small]
+    let wrong: [&gpu.Texture; 1] = [depth]
+    let too_many: [&gpu.Texture; 5] = [a, b, small, a, b]
+    assert(gpu.validate_pass(dev, &gpu.color_pass("window", &none)).is_err())
+    assert(gpu.validate_pass(dev, &gpu.color_pass("duplicate", &dupe)).is_err())
+    assert(gpu.validate_pass(dev, &gpu.color_pass("sizes", &sizes)).is_err())
+    assert(gpu.validate_pass(dev, &gpu.color_pass("wrong color", &wrong)).is_err())
+    assert(gpu.validate_pass(dev, &gpu.color_pass("too many", &too_many)).is_err())
+    var spec = gpu.color_pass("invalid", &one)
+    spec.depth = Some(b)
+    assert(gpu.validate_pass(dev, &spec).is_err())
+    spec.depth = Some(depth)
+    spec.samples = 4
+    assert(gpu.validate_pass(dev, &spec).is_err())
+    spec.depth = None
+    spec.load = gpu.Load.Keep
+    assert(gpu.validate_pass(dev, &spec).is_err())
+    spec.samples = 3
+    assert(gpu.validate_pass(dev, &spec).is_err())
+
+    let shadow = gpu.begin_pass(dev, gpu.depth_pass("shadow", depth)).unwrap()
+    gpu.end_pass(shadow)
+    gpu.scissor(dev, 2, 2, 2, 2)
+    var mrt = gpu.color_pass("green clear", &pair)
+    mrt.depth = Some(depth)
+    mrt.clear = [0.0, 1.0, 0.0, 1.0]
+    let clear = gpu.begin_pass(dev, mrt).unwrap()
+    match gpu.begin_pass(dev, mrt) {
+        Err(e) => { assert(e == gpu.PassError.AlreadyActive) }
+        Ok(nested) => {
+            gpu.end_pass(nested)
+            assert(false)
+        }
+    }
+    gpu.end_pass(clear)
+
+    var sh = render.load(dev)
+    var keep = gpu.color_pass("blue corner", &one)
+    keep.load = gpu.Load.Keep
+    var p = gpu.begin_pass(dev, keep).unwrap()
+    assert(!gpu.target(dev, b))
+    gpu.pass_viewport(&mut p, 0.0, 0.0, 4.0, 4.0)
+    gpu.pass_scissor(&mut p, 0, 0, 1, 1)
+    let blue = col(0.0, 0.0, 1.0, 0.0)
+    sh.bind(u = &blue)
+    // Keep the color from the MRT, but test against a fresh automatic depth attachment.
+    sh.draw(tri, solid, vertices = 3, depth = true)
+    gpu.end_pass(p)
+    gpu.finish(dev)
+    var px: [u8; 64] = [0; 64]
+    gpu.read_texture(a, dev, &mut px)
+    assert(px[2] == 255 && px[5] == 255)
+    gpu.read_texture(b, dev, &mut px)
+    assert(px[1] == 255 && px[61] == 255)
+
+    // The old scissor is back, and an invalid pass must not detach b.
+    assert(gpu.target(dev, b))
+    match gpu.begin_pass(dev, gpu.color_pass("bad", &dupe)) {
+        Err(e) => { assert(e == gpu.PassError.DuplicateColor) }
+        Ok(bad) => {
+            gpu.end_pass(bad)
+            assert(false)
+        }
+    }
+    sh.bind(u = &blue)
+    sh.draw(tri, solid, vertices = 3)
+    gpu.finish(dev)
+    gpu.read_texture(b, dev, &mut px)
+    assert(px[2] == 0 && px[62] == 255)
+    gpu.scissor_reset(dev)
+    gpu.target_window(dev)
+
+    // Resize the automatic MSAA attachments without submitting in between.
+    // The first framebuffer must stay alive through the second resolve.
+    var big = gpu.color_pass("red", &one)
+    big.samples = 4
+    big.clear = [1.0, 0.0, 0.0, 1.0]
+    let red = gpu.begin_pass(dev, big).unwrap()
+    gpu.end_pass(red)
+    let tiny: [&gpu.Texture; 1] = [small]
+    var little = gpu.color_pass("blue", &tiny)
+    little.samples = 4
+    little.clear = [0.0, 0.0, 1.0, 1.0]
+    let blue_pass = gpu.begin_pass(dev, little).unwrap()
+    gpu.end_pass(blue_pass)
+    gpu.finish(dev)
+    gpu.read_texture(a, dev, &mut px)
+    assert(px[0] == 255 && px[2] == 0)
+    var pixel: [u8; 4] = [0; 4]
+    gpu.read_texture(small, dev, &mut pixel)
+    assert(pixel[0] == 0 && pixel[2] == 255)
+}
+
 fn main() {
     var dev = match gpu.open_compute() {
         Ok(d) => d,
@@ -118,6 +220,8 @@ fn main() {
     let t_1x1 = gpu.texture(&dev, 1, 1, gpu.Format.U8x4).unwrap()
     let smp_near = gpu.sampler(&dev, gpu.Filter.Nearest, gpu.Wrap.Clamp).unwrap()
     let smp_tri = gpu.sampler(&dev, gpu.Filter.Trilinear, gpu.Wrap.Clamp).unwrap()
+
+    passes(&mut dev, &t_mrt0, &t_mrt1, &t_1x1, &t_dep)
 
     // 2. Uniform ring > 64 KB (300 uniform binds in one frame > 256 slots at 256B align)
     let _ = gpu.target(&mut dev, &t_out)
@@ -220,7 +324,7 @@ fn main() {
             checker[off + 3] = 255
         }
     }
-    gpu.fill(&t_mip, &mut dev, &checker)
+    gpu.upload_region(&t_mip, &mut dev, 0, 0, 4, 4, &checker)
     gpu.generate_mipmaps(&t_mip, &mut dev)
     let _ = gpu.target(&mut dev, &t_1x1)
     {
@@ -235,10 +339,49 @@ fn main() {
     let mip_ok = p1[0] >= 80 && p1[0] <= 120
     fmt.println("mipmap_tri: {}", if mip_ok { 1 } else { 0 })
 
+    // 8. Two uploads to the same source, with draws between them. The
+    // first draw must see the original bytes despite the CPU overwrite.
+    var pixel: [u8; 4] = [19, 0, 0, 255]
+    {
+        var sh = render.load(&mut dev)
+        let z0 = col(0.0, 0.0, 0.0, 0.0)
+        assert(gpu.target(&mut dev, &t_out))
+        gpu.upload_region(&t_1x1, &mut dev, 0, 0, 1, 1, &pixel)
+        sh.bind(u = &z0, src = &t_1x1, smp = &smp_near)
+        sh.draw(tri, sample_tex, vertices = 3)
+        pixel[0] = 37
+        gpu.upload_region(&t_1x1, &mut dev, 0, 0, 1, 1, &pixel)
+        gpu.flush(&mut dev)
+        assert(gpu.target(&mut dev, &t_mrt0))
+        sh.bind(u = &z0, src = &t_1x1, smp = &smp_near)
+        sh.draw(tri, sample_tex, vertices = 3)
+    }
     gpu.target_window(&mut dev)
-    gpu.release_sampler(smp_near)
+    gpu.retire_sampler(&mut dev, smp_near)
+    gpu.retire_texture(&mut dev, t_1x1)
+    // A full retirement queue must submit pending draws before reclaiming.
+    for i in 0..132 {
+        let _ = i
+        let scratch = gpu.buffer<u32>(&dev, 1, gpu.Usage.Storage).unwrap()
+        gpu.retire(&mut dev, scratch)
+    }
+    gpu.finish(&mut dev)
+    let (first, _, _, _) = read_u8_pixel(&t_out, &mut dev)
+    let (second, _, _, _) = read_u8_pixel(&t_mrt0, &mut dev)
+
+    // Force staging growth and reuse with packed R8 rows at odd offsets.
+    let atlas = gpu.texture(&dev, 256, 256, gpu.Format.R8).unwrap()
+    var mask: [u8; 65536] = [61; 65536]
+    for i in 0..18 {
+        let _ = i
+        gpu.upload_region(&atlas, &mut dev, 0, 0, 256, 256, &mask)
+    }
+    gpu.finish(&mut dev)
+    gpu.upload_region(&atlas, &mut dev, 1, 1, 3, 2, &[1, 2, 3, 4, 5, 6])
+    gpu.finish(&mut dev)
+    gpu.read_texture(&atlas, &mut dev, &mut mask)
+    fmt.println("uploads: {} {} {} {} {} {}", first, second, mask[256], mask[257], mask[515], mask[516])
     gpu.release_sampler(smp_tri)
-    gpu.release_texture(t_1x1)
     gpu.release_texture(t_mip)
     gpu.release_texture(t_dep)
     gpu.release_texture(t_mrt1)
@@ -246,5 +389,9 @@ fn main() {
     gpu.release_texture(t_r16)
     gpu.release_texture(t_hdr)
     gpu.release_texture(t_out)
+    // Closing discards a pending upload without waiting for an
+    // unsubmitted command buffer. The retired image is still released.
+    gpu.upload_region(&atlas, &mut dev, 0, 0, 1, 1, &[77])
+    gpu.retire_texture(&mut dev, atlas)
     gpu.close(dev)
 }

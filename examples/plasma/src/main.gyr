@@ -9,6 +9,7 @@
 // The mouse moves the swirl and its click brightens it; Esc or the close
 // button ends it.
 use canvas
+use os.env
 use canvas.FrameUniforms
 use win.Key
 
@@ -42,9 +43,16 @@ async fn main() -> u8 {
         Err(_) => return 1,
     }
     var sh = plasma.load(canvas.gpu(&mut c.base))
+    // Give the example a .gsh path to opt in to live edits. Poll before
+    // binding so the new program receives the current uniforms.
+    var path: [u8; 4096] = undefined
+    let n = env.arg(1, &mut path).unwrap_or(0)
     while canvas.frame(&mut c) {
         if canvas.hit(&c.base, Key.Escape) {
             break
+        }
+        if n > 0 && canvas.uniforms(&c.base).frame % 12 == 1 {
+            let _ = sh.reload(&path[0..n])
         }
         sh.bind(frame = canvas.uniforms(&c.base))
         sh.draw(tri, shade, vertices = canvas.FULLSCREEN_VERTICES)

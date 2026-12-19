@@ -12,6 +12,9 @@
 // (docs/shader.md §12.6), never a call here.
 
 use hal.host
+use gpu.inspect
+use gpu.caps as gpu_caps
+use gpu.caps.{Capabilities}
 use os.sys
 
 pub const ENGINE: u8 = 3             // gpu.ENGINE_CPU (docs/gpu.md §11)
@@ -33,6 +36,7 @@ pub struct Wsi {
 }
 
 pub affine struct Device {
+    pub trace: inspect.Trace,
     width: u32,
     height: u32,
     frame_no: u64,
@@ -78,11 +82,12 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
     let _ = instance
     let _ = surface
     let _ = prof
-    Ok(Device { width: 0, height: 0, frame_no: 0, recorded: false })
+    Ok(Device { trace: inspect.new(), width: 0, height: 0, frame_no: 0, recorded: false })
 }
 
 pub fn close(d: Device) {
-    let Device { width, height, frame_no, recorded } = d
+    let Device { trace, width, height, frame_no, recorded } = d
+    let _ = trace
     let _ = width
     let _ = height
     let _ = frame_no
@@ -193,6 +198,10 @@ fn copy(dst: usize, src: usize, n: usize) {
     }
 }
 
+pub fn retire_buffer(d: &mut Device, b: Buf) { buffer_free_on(device_handle(d), b) }
+pub fn retire_texture(d: &mut Device, t: Tex) { texture_free_on(device_handle(d), t) }
+pub fn retire_sampler(d: &mut Device, s: u64) { sampler_free_on(device_handle(d), s) }
+
 // ---- textures and samplers -------------------------------------------------------------
 
 pub fn texture(d: &Device, width: u32, height: u32, format: u32, texel: u32) -> Result<Tex, Error> {
@@ -225,6 +234,11 @@ pub fn texture_write_region(d: &mut Device, t: &Tex, x: u32, y: u32, w: u32, h: 
     for r in 0..h {
         copy(t.image as usize + (((y + r) * t.width + x) * t.texel) as usize, src + r as usize * row, row)
     }
+}
+
+pub fn upload_region(d: &mut Device, t: &Tex, x: u32, y: u32, w: u32, h: u32, src: usize, n: u64) {
+    assert(t.format != 126)
+    texture_write_region(d, t, x, y, w, h, src, n)
 }
 
 pub fn texture_read(d: &mut Device, t: &Tex, dst: usize, n: u64) {
@@ -278,10 +292,33 @@ pub fn target_depth_reset(d: &mut Device) {
     let _ = d
 }
 
-pub fn msaa(d: &mut Device, samples: u32) -> bool {
-    let _ = d
-    samples == 1 || samples == 2 || samples == 4
+pub fn adapters(d: &Device) -> Result<gpu_caps.Adapters, Error> {
+    Ok(gpu_caps.single(&capabilities(d)))
 }
+
+pub fn capabilities(d: &Device) -> Capabilities {
+    let _ = d
+    var c = gpu_caps.empty()
+    c.sample_counts = 1
+    let name = "CPU lanes"
+    for i in 0..name.len() { c.name[i] = name[i] }
+    c
+}
+
+pub fn supports_format(d: &Device, format: u32, texel: u32) -> bool {
+    let _ = (d, format, texel)
+    true
+}
+
+pub fn supports_samples(d: &Device, samples: u32) -> bool {
+    let _ = d
+    samples == 1
+}
+
+pub fn color_format(t: &Tex) -> bool { t.format != 98 && !depth_format(t) }
+pub fn depth_format(t: &Tex) -> bool { t.format == 126 }
+
+pub fn msaa(d: &mut Device, samples: u32) -> bool { supports_samples(d, samples) }
 
 pub fn target_window(d: &mut Device) {
     let _ = d
@@ -341,4 +378,24 @@ pub fn capture(d: &mut Device) -> bool {
 pub fn captured(d: &Device) -> usize {
     let _ = d
     0
+}
+
+// The CPU-lanes engine can validate pass descriptors but cannot draw.
+pub struct PassState {}
+
+pub fn has_window(d: &Device) -> bool {
+    let _ = d
+    false
+}
+
+pub fn save_pass(d: &Device) -> PassState {
+    let _ = d
+    PassState {}
+}
+
+pub fn restore_pass(d: &mut Device, s: PassState) { let _ = (d, s) }
+
+pub fn start_pass(d: &mut Device) -> bool {
+    let _ = d
+    false
 }

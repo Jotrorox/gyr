@@ -31,7 +31,8 @@ fn key_test(w: &mut win.Window) {
     e.words[2] = sdl.SDL_GetWindowID(host.mem_word(list)) as u64
     sdl.SDL_free(list)
     e.words[3] = 4
-    e.words[4] = 0x01010040
+    // SDL_Keymod at byte 32, raw scancode at 34, down at 36 and repeat at 37.
+    e.words[4] = 0x0101_0000_0040
     assert(e.words[2] != 0)
     assert(sdl.SDL_PushEvent(&mut e))
     var seen = false
@@ -57,6 +58,21 @@ async fn main() {
     let sz = gpu.size(&dev)
     let k = 4 * ((sz.height as usize / 2) * sz.width as usize + sz.width as usize / 2)
     assert(bytes[k] == 255 && bytes[k + 1] == 0 && bytes[k + 2] == 255 && bytes[k + 3] == 255)
+    // A larger swapchain must get its own correctly sized readback.
+    win.set_size(&w, 480, 320)
+    for _i in 0..20 {
+        while let Some(ev) = win.poll(&mut w) { let _ = ev }
+        await dev.present()
+        if gpu.size(&dev).width > sz.width { break }
+        clock.sleep(10.ms())
+    }
+    let large = gpu.size(&dev)
+    assert(large.width > sz.width && gpu.captured(&dev).is_none())
+    assert(gpu.capture(&mut dev))
+    for _i in 0..3 { await dev.present() }
+    let pixels = gpu.captured(&dev).unwrap()
+    assert(pixels.len() == 4 * large.width as usize * large.height as usize)
+    assert(pixels[pixels.len() - 1] == 255)
     key_test(&mut w)
     win.set_cursor(&w, win.Cursor.IBeam)
     win.set_ime_rect(&w, 10.0, 10.0, 2.0, 16.0)

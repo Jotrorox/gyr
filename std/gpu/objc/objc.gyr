@@ -217,6 +217,9 @@ extern "C" {
     // copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:
     // destinationOffset:destinationBytesPerRow:destinationBytesPerImage: (three on the stack)
     pub fn msg_blit(obj: usize, sel: usize, tex: usize, slice: usize, level: usize, origin: MTLOrigin, size: MTLSize, buf: usize, off: usize, row: usize, image: usize) -> usize
+    // copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:
+    // toTexture:destinationSlice:destinationLevel:destinationOrigin:
+    pub fn msg_upload(obj: usize, sel: usize, buf: usize, off: usize, row: usize, image: usize, size: MTLSize, tex: usize, slice: usize, level: usize, origin: MTLOrigin) -> usize
     // resolveCounterRange:
     pub fn msg_range(obj: usize, sel: usize, r: NSRange) -> usize
     // firstRectForCharacterRange:actualRange: (NSTextInputClient: a CGRect back)

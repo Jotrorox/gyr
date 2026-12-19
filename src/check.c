@@ -2748,6 +2748,12 @@ static struct type *shader_glue_call(struct tc *c, struct node *x, struct decl *
 		*x = *sh_call(c, fn, recv, 1, groups, x->sp);
 		return expr(c, x, want);
 	}
+	if (!strcmp(m, "reload")) {
+		if (!argc_is(x, 1, m) || !(fn = sh_glue(c, d, "reload", NULL, callee->nsp)))
+			return t_error;
+		*x = *sh_call(c, fn, recv, 1, x->list[0], x->sp);
+		return expr(c, x, want);
+	}
 	if (!strcmp(m, "readback")) {
 		if (!(fn = sh_glue(c, d, "readback", NULL, callee->nsp)))
 			return t_error;
@@ -2978,6 +2984,11 @@ static struct type *shader_method(struct tc *c, struct node *x, struct type *t)
 		}
 		return t_unit;
 	}
+	if (!strcmp(m, "reload")) {
+		if (argc_is(x, 1, m))
+			expr(c, x->list[0], NULL);
+		return t_bool;
+	}
 	if (!strcmp(m, "submit")) {
 		argc_is(x, 0, m);
 		return t_unit;
@@ -2992,7 +3003,7 @@ static struct type *shader_method(struct tc *c, struct node *x, struct type *t)
 		return t_wrap(TY_FUTURE, t_unit);
 	}
 	error_at(callee->nsp, "%s has no method '%s'; its methods are bind, dispatch, draw, "
-		 "draw_indexed, submit, readback", tys(t), m);
+		 "draw_indexed, submit, readback, reload", tys(t), m);
 	args_loose(c, x);
 	return t_error;
 }

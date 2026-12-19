@@ -491,6 +491,7 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# held to the CPU-lanes engine's lines; draws into textures and Metal's
 	# window path with a layer in no window, on the Mac's GPU.
 	run gpu sh "$root/test/gpu/run.sh" "$OUT/gyr" "$root"
+	run gyr_test:gpu "$OUT/gyr" test "$root/lib/gpu_inspector/tests"
 	# lib/gfx, the 2D and text layer outside std (docs/stdlib.md): its
 	# #[test]s natively (font parsing, the fuzzing of truncated and
 	# corrupted fonts, the rasteriser, the atlas; system fonts where the

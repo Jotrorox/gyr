@@ -80,6 +80,37 @@
 #define GYR_SH "/bin/sh"
 #endif
 
+/* Run the bundled tools like user projects, including native backend
+ * selection and argument passing. Their installation may be read-only. */
+static int cmd_gpu(const struct opts *o)
+{
+	int info = o->ninputs == 1 && !strcmp(o->inputs[0], "info");
+	int inspect = (o->ninputs == 2 || (o->ninputs == 4 && !strcmp(o->inputs[2], "--headless"))) &&
+		      !strcmp(o->inputs[0], "inspect");
+	if ((!info && !inspect) || o->dashdash || o->target) {
+		error_plain("gpu: expected 'gyr gpu info [--shader-engine ENGINE]' or "
+			    "'gyr gpu inspect TRACE [--headless PNG]'");
+		return EXIT_USAGE;
+	}
+	const char *std = driver_std_dir(o);
+	char path[4096], lib[4096];
+	if (inspect) {
+		if (deps_lib_dir(std, lib, sizeof lib) ||
+		    snprintf(path, sizeof path, "%s/gpu_inspector", lib) >= (int)sizeof path) {
+			error_plain("gpu inspect: cannot locate bundled libraries, set GYR_LIB");
+			return EXIT_USAGE;
+		}
+	} else if (!std || !*std || snprintf(path, sizeof path, "%s/gpu/info/main.gyr", std) >= (int)sizeof path) {
+		error_plain("gpu info: cannot locate the standard library, give --std DIR");
+		return EXIT_USAGE;
+	}
+	struct opts d = *o;
+	d.cmd = CMD_RUN;
+	d.inputs[0] = path;
+	d.no_cache = 1;
+	return driver_run(&d);
+}
+
 typedef int (*cmd_fn)(const struct opts *);
 
 static const struct {
@@ -91,6 +122,7 @@ static const struct {
 	[CMD_BUILD] = {"build", cmd_build},
 	[CMD_CHECK] = {"check", cmd_check},
 	[CMD_RUN] = {"run", cmd_run},
+	[CMD_GPU] = {"gpu", cmd_gpu},
 	[CMD_TEST] = {"test", cmd_test},
 	[CMD_FMT] = {"fmt", cmd_fmt},
 	[CMD_DOC] = {"doc", cmd_doc},
@@ -161,7 +193,7 @@ int driver_run(const struct opts *o)
 	for (int k = 0; k < d.ninputs; k++) {
 		struct stat st;
 		const char *in = d.inputs[k];
-		if ((o->cmd == CMD_RUN && k > 0) || o->cmd == CMD_SIGN || o->cmd == CMD_NEW)
+		if (o->cmd == CMD_GPU || (o->cmd == CMD_RUN && k > 0) || o->cmd == CMD_SIGN || o->cmd == CMD_NEW)
 			/* the program's arguments, a file, a new project's name */
 			continue;
 		if (o->cmd == CMD_LEX || o->cmd == CMD_PARSE || o->cmd == CMD_TEST ||
@@ -740,7 +772,9 @@ static const char *gpu_backend_of(struct program *p, const char *cli)
 	if (!uses)
 		return NULL;
 	const char *b;
-	(void)shader_pick_engine(p, cli, &b, 0);
+	/* Shader-free users of std.gpu have no later shader_engines_load to
+	 * diagnose a bad selection. Reject it before choosing linker libraries. */
+	(void)shader_pick_engine(p, cli, &b, !shader_any(p));
 	if (!b || !*b)
 		return NULL;
 	snprintf(back, sizeof back, "%s", b);
@@ -1076,6 +1110,7 @@ reload:;
 	 * family: its errors would be reported twice */
 	int before_load = diag_error_count();
 	rc = program_load_deps(p, o->inputs, o->ninputs, std && *std ? std : NULL, &dop);
+	p->gpu_debug = o->gpu_debug;
 	/* [c] blobs against gyr.lock (docs/esp.md §6) */
 	if (rc == 0 && shader_pass)
 		gen_add(p);
@@ -1109,7 +1144,7 @@ reload:;
 			target = toml_dev;
 		} else if (toml_host[0]) {
 			host = toml_host;
-		} else if (!o->fallback_target && o->cmd == CMD_BUILD && o->need_part &&
+		} else if (!o->fallback_target && ((o->cmd == CMD_BUILD && o->need_part) || o->emit_shaders) &&
 			   !has_device(p) && !has_host(p) && !uses_part_hal(p) &&
 			   host_native_name()) {
 			/* gyr build FILE that names no part or host and uses no part's
@@ -1432,6 +1467,8 @@ int cmd_check(const struct opts *o)
 			fmt_write(image_record(&p), stdout);
 		if (o->pins)
 			print_pins(p.manifest);
+		if (o->emit_shaders && !diag_error_count())
+			shader_emit(&p, o->emit_shaders);
 	}
 	types_reset();
 	program_free(&p);

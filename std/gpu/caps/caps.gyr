@@ -1,0 +1,45 @@
+// Device facts for the selected adapter. A zero numeric limit is unknown
+// or unavailable. sample_counts is a mask of the counts accepted by Gyr.
+// memory_bytes is the sum of Vulkan's device-local heaps, or Metal's
+// recommended working set. Neither value measures free memory.
+// max_buffer_bytes is the Vulkan storage binding range or the Metal
+// buffer length limit, in bytes. Vulkan driver_version is driver-specific.
+pub struct Capabilities {
+    pub name: [u8; 256],
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub driver_version: u32,
+    pub memory_bytes: u64,
+    pub max_buffer_bytes: u64,
+    pub max_texture_2d: u32,
+    pub max_workgroup_invocations: u32,
+    pub max_color_targets: u32,
+    pub sample_counts: u32,
+    pub timestamps: bool,
+}
+
+pub fn empty() -> Capabilities {
+    Capabilities {
+        name: [0; 256], vendor_id: 0, device_id: 0, driver_version: 0,
+        memory_bytes: 0, max_buffer_bytes: 0, max_texture_2d: 0,
+        max_workgroup_invocations: 0, max_color_targets: 0,
+        sample_counts: 0, timestamps: false,
+    }
+}
+
+// Vulkan's selection considers the first eight enumerated adapters. Keep
+// their native order and explicitly report when more devices are visible.
+pub const ADAPTERS_MAX: u32 = 8
+
+pub struct Adapters {
+    pub names: [[u8; 256]; 8],
+    pub count: u32,
+    pub selected: Option<u32>,
+    pub truncated: bool,
+}
+
+pub fn single(c: &Capabilities) -> Adapters {
+    var a = Adapters { names: [[0; 256]; 8], count: 1, selected: Some(0), truncated: false }
+    a.names[0] = c.name
+    a
+}

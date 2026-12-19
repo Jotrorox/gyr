@@ -1,0 +1,229 @@
+use fmt
+use gui.input
+use str
+use win.Key
+
+pub const TOP: f32 = 234.0
+pub const LIST: f32 = 320.0
+pub const ROW: f32 = 34.0
+pub const STATUS: f32 = 32.0
+const QUERY: usize = 96
+
+pub struct App {
+    pub name: &[u8],
+    pub snapshot: bool,
+    pub paused: bool,
+    pub error: bool,
+    pub resources: bool,
+    pub search: bool,
+    pub query: [u8; ..QUERY],
+    pub row: usize,
+    pub scroll: f32,
+    pub w: f32,
+    pub h: f32,
+    pub zoom: f32,
+    pub mx: f32,
+    pub my: f32,
+}
+
+pub fn app(name: &[u8], snapshot: bool) -> App {
+    App {
+        name: name,
+        snapshot: snapshot,
+        paused: false,
+        error: false,
+        resources: false,
+        search: false,
+        query: [],
+        row: 0,
+        scroll: 0.0,
+        w: 1240.0,
+        h: 780.0,
+        zoom: 1.0,
+        mx: -1.0,
+        my: -1.0,
+    }
+}
+
+pub fn split(a: &App) -> f32 { a.w - (a.w * 0.31).max(288.0).min(440.0) }
+
+pub fn inside(a: &App, x: f32, y: f32, w: f32, h: f32) -> bool {
+    a.mx >= x && a.mx < x + w && a.my >= y && a.my < y + h
+}
+
+pub fn resource_kind(r: &Resource) -> &flash [u8] {
+    match r.kind {
+        ResourceKind.Buffer => "Buffer",
+        ResourceKind.Texture => "Texture",
+        ResourceKind.Sampler => "Sampler",
+    }
+}
+
+fn matches(s: &[u8], q: &[u8]) -> bool {
+    if q.len() == 0 { return true }
+    if q.len() > s.len() { return false }
+    for i in 0..(s.len() - q.len() + 1) {
+        if str.eq_ignore_case(&s[i..i + q.len()], q) { return true }
+    }
+    false
+}
+
+// Only the visible range is drawn. Indices remain those of the source
+// frame when the user filters by shader, binding or argument.
+pub struct Rows { pub index: [usize; ..MAX_RESOURCES] }
+
+pub fn rows(a: &App, m: &Model) -> Rows {
+    var rows = Rows { index: [] }
+    if a.resources {
+        for j in 0..m.resources.len() {
+            let item = &m.resources[j]
+            var b: [u8; 128] = undefined
+            if a.query.len() > 0 {
+                let n = fmt.write(&mut b, "{} {} {} {}", resource_kind(item), item.handle, item.device, item.bytes).unwrap_or(0)
+                if !matches(&b[0..n], &a.query) { continue }
+            }
+            rows.index.push(j)
+        }
+    } else if m.frames.len() > 0 {
+        let f = frame(m, m.selected)
+        for j in 0..f.events.len() {
+            if matches(&f.events[j].text, &a.query) { rows.index.push(j) }
+        }
+    }
+    rows
+}
+
+fn reset_row(a: &mut App) {
+    a.row = 0
+    a.scroll = 0.0
+}
+
+fn tab(a: &mut App, resources: bool) {
+    a.resources = resources
+    a.query.clear()
+    a.search = false
+    reset_row(a)
+}
+
+fn step_frame(a: &mut App, m: &mut Model, back: bool) {
+    if back {
+        if m.selected == 0 { return }
+        select_frame(m, m.selected - 1)
+    } else {
+        if m.selected + 1 >= m.frames.len() { return }
+        select_frame(m, m.selected + 1)
+    }
+    a.paused = true
+    tab(a, false)
+}
+
+fn pause(a: &mut App, m: &mut Model) {
+    a.paused = !a.paused
+    if !a.paused {
+        follow(m)
+        reset_row(a)
+    }
+}
+
+pub fn hit_row(a: &App, n: usize) -> usize {
+    if !inside(a, 0.0, LIST, split(a), a.h - STATUS - LIST) { return n }
+    let i = ((a.my - LIST + a.scroll) / ROW) as usize
+    if i < n { i } else { n }
+}
+
+pub fn interact(a: &mut App, m: &mut Model, i: &input.Input) {
+    a.zoom = i.scale.max(1.0).min(i.width / 820.0).min(i.height / 560.0)
+    a.w = i.width / a.zoom
+    a.h = i.height / a.zoom
+    a.mx = i.x / a.zoom
+    a.my = i.y / a.zoom
+    let edge = split(a)
+    var reveal = false
+    if i.pressed {
+        a.search = inside(a, edge - 243.0, TOP + 10.0, 222.0, 32.0)
+        if inside(a, a.w - 118.0, 12.0, 98.0, 32.0) { pause(a, m) }
+        if inside(a, 0.0, TOP, 124.0, 52.0) { tab(a, false) }
+        if inside(a, 124.0, TOP, 124.0, 52.0) { tab(a, true) }
+        if inside(a, 20.0, 73.0, 32.0, 32.0) { step_frame(a, m, true) }
+        if inside(a, 56.0, 73.0, 32.0, 32.0) { step_frame(a, m, false) }
+        if inside(a, edge - 53.0, TOP + 10.0, 32.0, 32.0) {
+            a.query.clear()
+            reset_row(a)
+        }
+    }
+    let visible = a.h - LIST - STATUS
+    for op in i.ops {
+        match op {
+            input.Op.Key { key, mods, repeat } => {
+                match key {
+                    Key.F => if mods.cmd || mods.ctrl { a.search = true },
+                    Key.Escape => {
+                        a.search = false
+                        a.query.clear()
+                        reset_row(a)
+                    }
+                    Key.Return => { a.search = false }
+                    Key.Backspace => if a.search && a.query.len() > 0 {
+                        while let Some(b) = a.query.pop() {
+                            if b & 0xC0 != 0x80 { break }
+                        }
+                        reset_row(a)
+                    },
+                    Key.Tab => tab(a, !a.resources),
+                    Key.Space => if !a.search && !repeat { pause(a, m) },
+                    Key.Left => if !a.search { step_frame(a, m, true) },
+                    Key.Right => if !a.search { step_frame(a, m, false) },
+                    Key.Up | Key.PageUp => {
+                        let k: usize = if let Key.Up = key { 1 } else { (visible / ROW) as usize }
+                        a.row = if k < a.row { a.row - k } else { 0 }
+                        reveal = true
+                    }
+                    Key.Down | Key.PageDown => {
+                        a.row += if let Key.Down = key { 1 } else { (visible / ROW) as usize }
+                        reveal = true
+                    }
+                    Key.Home => {
+                        reset_row(a)
+                    }
+                    Key.End => {
+                        a.row = MAX_RESOURCES
+                        reveal = true
+                    }
+                    _ => {}
+                }
+            }
+            input.Op.Text { at, len } => if a.search {
+                let off = at as usize
+                if a.query.len() + len as usize <= QUERY {
+                    for b in &i.texts[off..off + len as usize] {
+                        if b >= 32 { a.query.push(b) }
+                    }
+                }
+                reset_row(a)
+            },
+        }
+    }
+    let list = rows(a, m)
+    let n = list.index.len()
+    if i.pressed {
+        let ix = hit_row(a, n)
+        if ix < n { a.row = ix }
+        if !a.resources && inside(a, 22.0, 186.0, edge - 44.0, 24.0) && m.frames.len() > 0 {
+            let f = frame(m, m.selected)
+            let j = ((a.mx - 22.0) / (edge - 44.0) * f.events.len() as f32) as usize
+            for k in 0..n {
+                if list.index[k] == j {
+                    a.row = k
+                    reveal = true
+                }
+            }
+        }
+    }
+    if a.row >= n { a.row = if n > 0 { n - 1 } else { 0 } }
+    a.scroll -= i.wheel_y / a.zoom
+    if reveal {
+        let y = a.row as f32 * ROW
+        a.scroll = a.scroll.min(y).max(y + ROW - visible)
+    }
+    a.scroll = a.scroll.min(n as f32 * ROW - visible).max(0.0)
+}

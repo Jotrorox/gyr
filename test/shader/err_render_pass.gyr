@@ -1,0 +1,11 @@
+// gyr: check --host macos-aarch64
+// A render pass must end only once.
+use gpu
+
+fn twice(dev: &mut gpu.Gpu) {
+    let pass = gpu.begin_pass(dev, gpu.window_pass("scene")).unwrap()
+    gpu.end_pass(pass)
+    gpu.end_pass(pass) // error@+0: 'pass' is used after it was consumed
+}
+
+fn main() {}

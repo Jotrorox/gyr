@@ -20,8 +20,13 @@
 // the program (`fail`), since no frame loop can go on from it.
 
 use hal.host
+use gpu.inspect
+use gpu.hot
+use gpu.caps as gpu_caps
+use gpu.caps.{Capabilities}
 use gpu.vk
 use os.stdio
+use os.sys
 
 pub const FRAMES: usize = 2
 pub const MAX_IMAGES: usize = 8
@@ -57,7 +62,20 @@ pub enum Error {
     Vulkan(i32),     // another vk.VkResult
 }
 
+// These objects may still be referenced by recorded or submitted commands.
+// The last command buffer's fence covers earlier flushes on the same queue.
+const MAX_RETIRED: usize = 128
+enum Retired {
+    Buffer(Buf),
+    Sampler(u64),
+    Image(Img),
+    Framebuffer(u64),
+    Pipeline(u64),
+}
+
 pub struct Frame {
+    retired: [Retired; 128],
+    nretired: usize,
     cmd: u64,
     fence: u64,
     acquire: u64,     // semaphore: the swapchain image is ready
@@ -79,7 +97,14 @@ pub struct Frame {
     nspare: u32,
 }
 
+const MAX_UPLOADS: usize = 64
+
 pub affine struct Device {
+    uploads: [vk.VkBufferImageCopy; 64],
+    nuploads: usize,
+    upload_src: u64,
+    upload_dst: u64,
+    pub trace: inspect.Trace,
     instance: u64,
     phys: u64,
     device: u64,
@@ -88,6 +113,7 @@ pub affine struct Device {
     host_type: u32,    // the memory type every buffer uses: host-visible and coherent
     ubo_align: u64,
     ts_period: f32,    // ns per timestamp tick
+    sample_counts: u32,
     ts_ok: bool,
     surface: u64,
     vsync: bool,       // the swapchain presents in step with the display (FIFO)
@@ -109,9 +135,12 @@ pub affine struct Device {
     recording: bool,
     in_pass: bool,
     acquired: bool,
+    recreate: bool,
     wrote: bool,       // a dispatch wrote storage since the last barrier
     frame_no: u64,
-    nprogs: u8,        // shaders loaded: each takes 8 timestamp marks (docs/gpu.md §7)
+    generations: [u64; 256],
+    programs: usize,    // head of the device-owned shader records
+    nprogs: u32,        // shaders loaded: each takes 8 timestamp marks (docs/gpu.md §7)
     pass_mark: u8,     // the mark of the render pass's last draw
     // the profile (docs/gpu.md §7): the last frame's GPU times, per mark
     prof: bool,
@@ -176,6 +205,7 @@ pub struct Img {
 
 // A cached framebuffer keyed by its attachments and sample count.
 pub struct Tfb {
+    views: [u64; 9],
     key: u64,
     fb: u64,
     depth: Img,
@@ -189,18 +219,29 @@ pub struct Buf {
     pub bytes: u64,
 }
 
-// A shader as the device holds it (docs/gpu.md §5.4).
-pub struct Prog {
+// Shader handles are copyable. The device owns the native objects even
+// after every copy goes out of scope. Share the lazy pipeline cache too:
+// a draw through a temporary copy must not lose the pipeline it creates.
+struct ProgramOwner {
+    next: usize,
     set_layout: u64,
     layout: u64,
     modules: [u64; 8],
-    kinds: [u8; 8],          // S_COMPUTE, S_VERTEX, S_FRAGMENT
-    pipes: [u64; 8],         // a compute stage's pipeline
+    pipes: [u64; 8],
     gkeys: [u64; 64],        // graphics pipeline key hash
     gpipes: [u64; 64],
     gframes: [u64; 64],      // the frame each was last drawn with
     ngpipes: u32,
-    nstages: u32,
+}
+
+// Per-handle bindings and non-owning references for recording commands.
+pub struct Prog {
+    owner: usize,
+    revision: hot.Revision,
+    set_layout: u64,
+    layout: u64,
+    modules: [u64; 8],
+    pipes: [u64; 8],         // a compute stage's pipeline
     bkinds: [u8; 16],
     nbind: u32,
     push: u32,               // the push range's bytes, 0: none
@@ -391,7 +432,7 @@ pub fn adapter(d: &Device) -> (u32, u32, u32) {
 // present to the surface), discrete GPUs before integrated ones before
 // the rest when `prefer` is 0, as std.gpu's manifest preference says.
 pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
-    var n: u32 = 8
+    var n = gpu_caps.ADAPTERS_MAX
     var devs: [u64; 8] = [0; 8]
     let _ = vk.vkEnumeratePhysicalDevices(instance, &mut n, host.addr_of(&devs))
     var best: u64 = 0
@@ -473,6 +514,8 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
     vk.vkGetPhysicalDeviceFeatures(best, host.addr_of(&sup))
     var want: [u32; 55] = [0; 55]
     want[0] = sup[0]
+    // shaderStorageImageExtendedFormats for R8 and R16F storage images.
+    want[29] = sup[29]
     // a uniform block is the gpu layout's std430 (docs/shader.md §3.2): a
     // matrix or an array of vec2 there has a stride of 8, which a uniform
     // block takes with uniformBufferStandardLayout (Vulkan 1.2), asked for
@@ -527,6 +570,11 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         check(vk.vkCreateQueryPool(device, &qinfo2, 0, &mut qpool))
     }
     var d = Device {
+        trace: inspect.new(),
+        uploads: [upload_rect(0, 0, 0, 0, 0); 64],
+        nuploads: 0,
+        upload_src: 0,
+        upload_dst: 0,
         instance: instance,
         phys: best,
         device: device,
@@ -535,6 +583,7 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         host_type: host_type,
         ubo_align: props.limits.minUniformBufferOffsetAlignment,
         ts_period: props.limits.timestampPeriod,
+        sample_counts: props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts & 7,
         ts_ok: ts_ok,
         surface: surface,
         vsync: surface_sync(surface),
@@ -556,8 +605,11 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         recording: false,
         in_pass: false,
         acquired: false,
+        recreate: false,
         wrote: false,
         frame_no: 0,
+        generations: [0; 256],
+        programs: 0,
         nprogs: 0,
         pass_mark: 0xFF,
         prof: prof,
@@ -596,7 +648,7 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
         msaa_w: 0,
         msaa_h: 0,
         msaa_samples: 0,
-        tfbs: [Tfb { key: 0, fb: 0, depth: no_img() }; 32],
+        tfbs: [Tfb { key: 0, fb: 0, depth: no_img(), views: [0; 9] }; 32],
         ntfbs: 0,
         clear: [0.0, 0.0, 0.0, 1.0],
         vp: [0.0, 0.0, 0.0, 0.0],
@@ -624,6 +676,8 @@ pub fn open(instance: u64, surface: u64, prof: bool) -> Result<Device, Error> {
 
 fn new_frame() -> Frame {
     Frame {
+        retired: [Retired.Sampler(0); 128],
+        nretired: 0,
         cmd: 0,
         fence: 0,
         acquire: 0,
@@ -745,9 +799,79 @@ pub fn buffer_free(d: &Device, b: Buf) { buffer_free_on(d.device, b) }
 // device waits for its queue first: a frame in flight may still use it.
 pub fn buffer_free_on(device: u64, b: Buf) {
     let _ = vk.vkDeviceWaitIdle(device)
+    destroy_buffer(device, b)
+}
+
+fn destroy_buffer(device: u64, b: Buf) {
     vk.vkUnmapMemory(device, b.memory)
     vk.vkDestroyBuffer(device, b.buffer, 0)
     vk.vkFreeMemory(device, b.memory, 0)
+}
+
+// Normally drained by frame_done. If a frame exhausts the bounded queue,
+// submit its recorded commands first, then wait once for the whole batch.
+// Waiting on the device alone would miss commands still being recorded.
+fn drain_retired(device: u64, f: &mut Frame) {
+    for i in 0..f.nretired {
+        match f.retired[i] {
+            Retired.Buffer(b) => destroy_buffer(device, b),
+            Retired.Image(img) => free_img(device, img),
+            Retired.Sampler(s) => vk.vkDestroySampler(device, s, 0),
+            Retired.Framebuffer(fb) => vk.vkDestroyFramebuffer(device, fb, 0),
+            Retired.Pipeline(pipe) => vk.vkDestroyPipeline(device, pipe, 0),
+        }
+    }
+    f.nretired = 0
+}
+
+fn retire(d: &mut Device, obj: Retired) {
+    begin(d)
+    if d.frames[d.cur].nretired == MAX_RETIRED {
+        flush(d)
+        check(vk.vkQueueWaitIdle(d.queue))
+        drain_retired(d.device, &mut d.frames[d.cur])
+    }
+    let f = &mut d.frames[d.cur]
+    f.retired[f.nretired] = obj
+    f.nretired += 1
+}
+
+pub fn retire_buffer(d: &mut Device, b: Buf) { retire(d, Retired.Buffer(b)) }
+
+pub fn retire_sampler(d: &mut Device, s: u64) { retire(d, Retired.Sampler(s)) }
+
+fn retire_fb(d: &mut Device, fb: Tfb) {
+    retire(d, Retired.Framebuffer(fb.fb))
+    if fb.depth.image != 0 { retire(d, Retired.Image(fb.depth)) }
+}
+
+// Detach cached framebuffers as soon as the view is retired so a recycled
+// handle cannot resurrect a framebuffer with a dead attachment.
+fn retire_img(d: &mut Device, img: Img) {
+    if img.image == 0 { return }
+    var i: usize = 0
+    while i < d.ntfbs as usize {
+        var found = false
+        for j in 0..9 {
+            if d.tfbs[i].views[j] == img.view { found = true; break }
+        }
+        if found {
+            let fb = d.tfbs[i]
+            d.ntfbs -= 1
+            d.tfbs[i] = d.tfbs[d.ntfbs as usize]
+            retire_fb(d, fb)
+        } else {
+            i += 1
+        }
+    }
+    retire(d, Retired.Image(img))
+}
+
+pub fn retire_texture(d: &mut Device, t: Tex) {
+    // A still-selected view could be referenced again in a later frame.
+    assert(d.custom_depth != t.image)
+    for i in 0..d.ntgts { assert(d.tgts[i as usize] != t.image) }
+    retire_img(d, Img { image: t.image, view: t.view, memory: t.memory, width: t.width, height: t.height })
 }
 
 // n bytes from src into the buffer at byte off.
@@ -873,6 +997,7 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
         w = caps.currentExtent.width
         h = caps.currentExtent.height
     }
+    if w == 0 || h == 0 { return Err(Error.Swapchain) }
     var count = caps.minImageCount + 1
     if caps.maxImageCount != 0 && count > caps.maxImageCount {
         count = caps.maxImageCount
@@ -919,6 +1044,9 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
     if old != 0 {
         vk.vkDestroySwapchainKHR(d.device, old, 0)
     }
+    // captured() exposes the current swapchain extent. Invalidate the
+    // old readback before publishing new dimensions, after the idle wait.
+    if d.width != w || d.height != h { drop_capture(d) }
     d.swapchain = sc
     d.width = w
     d.height = h
@@ -1213,6 +1341,37 @@ pub struct Stage {
 }
 
 pub fn prog_load(d: &mut Device, words: &[u32], stages: &[Stage], bkinds: &[u8], push: u32) -> Result<Prog, Error> {
+    var p = build_program(d, words, stages, bkinds, push)?
+    let addr = match sys.map_anon(host.size_of<ProgramOwner>()) {
+        Ok(addr) => addr,
+        Err(_) => {
+            destroy_program(d.device, owned(&p, 0))
+            return Err(Error.NoMemory)
+        }
+    }
+    let record = owned(&p, d.programs)
+    host.view_mut_as<ProgramOwner, Device>(d, addr, 1)[0] = record
+    d.programs = addr
+    p.owner = addr
+    d.nprogs += 1
+    Ok(p)
+}
+
+fn owned(p: &Prog, next: usize) -> ProgramOwner {
+    ProgramOwner {
+        next: next,
+        set_layout: p.set_layout,
+        layout: p.layout,
+        modules: p.modules,
+        pipes: p.pipes,
+        gkeys: [0; 64],
+        gpipes: [0; 64],
+        gframes: [0; 64],
+        ngpipes: 0,
+    }
+}
+
+fn build_program(d: &Device, words: &[u32], stages: &[Stage], bkinds: &[u8], push: u32) -> Result<Prog, Error> {
     var binds: [vk.VkDescriptorSetLayoutBinding; 16] = undefined
     let nb = bkinds.len()
     for i in 0..nb {
@@ -1248,19 +1407,15 @@ pub fn prog_load(d: &mut Device, words: &[u32], stages: &[Stage], bkinds: &[u8],
     }
     var layout: u64 = 0
     if vk.vkCreatePipelineLayout(d.device, &pinfo, 0, &mut layout) != vk.VK_SUCCESS {
+        vk.vkDestroyDescriptorSetLayout(d.device, set_layout, 0)
         return Err(Error.Pipeline)
     }
     var p = Prog {
+        owner: 0,
         set_layout: set_layout,
         layout: layout,
         modules: [0; 8],
-        kinds: [0; 8],
         pipes: [0; 8],
-        gkeys: [0; 64],
-        gpipes: [0; 64],
-        gframes: [0; 64],
-        ngpipes: 0,
-        nstages: stages.len() as u32,
         bkinds: [0; 16],
         nbind: nb as u32,
         push: push,
@@ -1272,9 +1427,9 @@ pub fn prog_load(d: &mut Device, words: &[u32], stages: &[Stage], bkinds: &[u8],
         set: 0,
         frame_no: 0,
         push_data: [0; 128],
-        mark: 1 + 8 * (d.nprogs % 31),
+        revision: hot.initial(d.nprogs),
+        mark: 1 + 8 * (d.nprogs % 31) as u8,
     }
-    d.nprogs += 1
     for i in 0..nb {
         p.bkinds[i] = bkinds[i]
     }
@@ -1287,10 +1442,12 @@ pub fn prog_load(d: &mut Device, words: &[u32], stages: &[Stage], bkinds: &[u8],
             codeSize: 4 * st.len as usize,
             pCode: host.addr_of(&words[st.first as usize]),
         }
-        if vk.vkCreateShaderModule(d.device, &minfo, 0, &mut p.modules[s]) != vk.VK_SUCCESS {
+        var module: u64 = 0
+        if vk.vkCreateShaderModule(d.device, &minfo, 0, &mut module) != vk.VK_SUCCESS {
+            destroy_program(d.device, owned(&p, 0))
             return Err(Error.Pipeline)
         }
-        p.kinds[s] = st.kind
+        p.modules[s] = module
         if st.kind == S_COMPUTE {
             let cinfo = vk.VkComputePipelineCreateInfo {
                 sType: vk.VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
@@ -1302,6 +1459,7 @@ pub fn prog_load(d: &mut Device, words: &[u32], stages: &[Stage], bkinds: &[u8],
                 basePipelineIndex: -1,
             }
             if vk.vkCreateComputePipelines(d.device, 0, 1, host.addr_of(&cinfo), 0, host.addr_of(&p.pipes[s])) != vk.VK_SUCCESS {
+                destroy_program(d.device, owned(&p, 0))
                 return Err(Error.Pipeline)
             }
         }
@@ -1309,20 +1467,70 @@ pub fn prog_load(d: &mut Device, words: &[u32], stages: &[Stage], bkinds: &[u8],
     Ok(p)
 }
 
-pub fn prog_free(d: &Device, p: Prog) {
-    let _ = vk.vkDeviceWaitIdle(d.device)
-    for s in 0..p.nstages {
-        let k = s as usize
-        if p.pipes[k] != 0 {
-            vk.vkDestroyPipeline(d.device, p.pipes[k], 0)
+// Only replace a program between frames. Shader handles can be copied,
+// so reject any subsequent draw from a copy of the retired generation.
+pub fn prog_reload(d: &mut Device, p: &Prog, path: &[u8], id: u64, stages: &[Stage], kinds: &[u8], push: u32) -> Option<Prog> {
+    if d.recording || !live_program(d, p) { return None }
+    var data: [u8; 65593] = undefined
+    let n = hot.read(path, ENGINE, id, stages.len(), &p.revision, &mut data)
+    if n == 0 { return None }
+    var words: [u32; 16384] = undefined
+    for i in 0..n / 4 {
+        words[i] = hot.word(&data, hot.HEADER + i * 4)
+    }
+    var parts: [Stage; 8] = undefined
+    var first: u32 = 0
+    for i in 0..stages.len() {
+        let size = hot.word(&data, 24 + i * 4)
+        if words[first as usize] != 0x07230203 { return None }
+        parts[i] = Stage { kind: stages[i].kind, first: first, len: size }
+        first += size
+    }
+    let candidate = build_program(d, &words[0..n / 4], &parts[0..stages.len()], kinds, push)
+    var next = match candidate {
+        Ok(prog) => prog,
+        Err(_) => {
+            hot.warn("driver rejected shader, keeping previous version")
+            return None
         }
-        vk.vkDestroyShaderModule(d.device, p.modules[k], 0)
+    }
+    next.mark = p.mark
+    let slot = p.revision.slot
+    d.generations[slot as usize] += 1
+    next.revision = hot.Revision { slot: slot, generation: d.generations[slot as usize], checksum: hot.word(&data, 20) }
+    // Keep the address stable for the new generation and leave no old
+    // entry for close() to destroy a second time.
+    next.owner = p.owner
+    let old = host.view_as<ProgramOwner, Device>(d, p.owner, 1)[0]
+    let _ = vk.vkDeviceWaitIdle(d.device)
+    destroy_program(d.device, old)
+    host.view_mut_as<ProgramOwner, Device>(d, p.owner, 1)[0] = owned(&next, old.next)
+    Some(next)
+}
+
+fn live_program(d: &Device, p: &Prog) -> bool {
+    hot.current(&p.revision, &d.generations) && host.view_as<ProgramOwner, Device>(d, p.owner, 1)[0].layout == p.layout
+}
+
+pub fn prog_free(d: &mut Device, p: Prog) {
+    if d.recording || !live_program(d, &p) { return }
+    let _ = vk.vkDeviceWaitIdle(d.device)
+    let old = host.view_as<ProgramOwner, Device>(d, p.owner, 1)[0]
+    destroy_program(d.device, old)
+    host.view_mut_as<ProgramOwner, Device>(d, p.owner, 1)[0].layout = 0
+}
+
+fn destroy_program(device: u64, p: ProgramOwner) {
+    if p.layout == 0 { return }
+    for k in 0..MAX_STAGES {
+        if p.pipes[k] != 0 { vk.vkDestroyPipeline(device, p.pipes[k], 0) }
+        if p.modules[k] != 0 { vk.vkDestroyShaderModule(device, p.modules[k], 0) }
     }
     for g in 0..p.ngpipes {
-        vk.vkDestroyPipeline(d.device, p.gpipes[g as usize], 0)
+        vk.vkDestroyPipeline(device, p.gpipes[g as usize], 0)
     }
-    vk.vkDestroyPipelineLayout(d.device, p.layout, 0)
-    vk.vkDestroyDescriptorSetLayout(d.device, p.set_layout, 0)
+    vk.vkDestroyPipelineLayout(device, p.layout, 0)
+    vk.vkDestroyDescriptorSetLayout(device, p.set_layout, 0)
 }
 
 fn descriptor_type(k: u8) -> u32 {
@@ -1353,7 +1561,7 @@ fn stage_info(stage: u32, module: u64) -> vk.VkPipelineShaderStageCreateInfo {
 
 // The graphics pipeline of stages vs and fs (indices into the shader's
 // stages), made at its first draw and kept (up to MAX_PIPES = 64).
-fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32, depth: u32, cull: u32, ncolors: u32, fmts: &[u32; 4], samples: u32) -> u64 {
+fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u32, depth: u32, cull: u32, ncolors: u32, fmts: &[u32; 4], samples: u32) -> (u64, u64) {
     var key: u64 = 0xCBF2_9CE4_8422_2325
     key = hash_u64(key, (vs as u64) | ((fs as u64) << 4) | ((topology as u64) << 8) | ((blend as u64) << 12) | ((depth as u64) << 14) | ((cull as u64) << 15) | ((ncolors as u64) << 18) | ((samples as u64) << 22))
     for i in 0..ncolors {
@@ -1366,10 +1574,13 @@ fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u
             0
         }
     }
-    for g in 0..p.ngpipes {
-        if p.gkeys[g as usize] == key {
-            p.gframes[g as usize] = d.frame_no
-            return p.gpipes[g as usize]
+    let frame = d.frame_no
+    let device = d.device
+    let cache = host.view_mut_as<ProgramOwner, Device>(d, p.owner, 1)
+    for g in 0..cache[0].ngpipes {
+        if cache[0].gkeys[g as usize] == key {
+            cache[0].gframes[g as usize] = frame
+            return (cache[0].gpipes[g as usize], 0)
         }
     }
     let stages: [vk.VkPipelineShaderStageCreateInfo; 2] = [
@@ -1498,45 +1709,33 @@ fn gpipe(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, topology: u32, blend: u
         basePipelineIndex: -1,
     }
     var pipe: u64 = 0
-    check(vk.vkCreateGraphicsPipelines(d.device, 0, 1, host.addr_of(&info), 0, host.addr_of(&pipe)))
-    if p.ngpipes < MAX_PIPES as u32 {
-        p.gkeys[p.ngpipes as usize] = key
-        p.gpipes[p.ngpipes as usize] = pipe
-        p.gframes[p.ngpipes as usize] = d.frame_no
-        p.ngpipes += 1
+    check(vk.vkCreateGraphicsPipelines(device, 0, 1, host.addr_of(&info), 0, host.addr_of(&pipe)))
+    var at = cache[0].ngpipes as usize
+    var evicted: u64 = 0
+    if at < MAX_PIPES {
+        cache[0].ngpipes += 1
     } else {
-        // The table is full (a program with more states than its MAX_PIPES
-        // slots). The oldest pipeline of an earlier frame makes room, the
-        // device waited for first so that nothing in flight uses it; one
-        // this frame's own command buffer still names is never freed, so a
-        // frame that alone uses more states than the table holds leaves its
-        // last ones uncached (and so unfreed) instead.
-        var at: u32 = MAX_PIPES as u32
-        var oldest: u64 = d.frame_no
-        for i in 0..p.ngpipes {
-            if p.gframes[i as usize] < oldest {
-                oldest = p.gframes[i as usize]
-                at = i
-            }
+        // Even a pipeline used earlier in this frame can be evicted if it
+        // survives until the frame fence. Retire only after recording the
+        // draw since a full retirement queue can flush the command buffer.
+        at = 0
+        for i in 1..MAX_PIPES {
+            if cache[0].gframes[i] < cache[0].gframes[at] { at = i }
         }
-        if at < MAX_PIPES as u32 {
-            let _ = vk.vkDeviceWaitIdle(d.device)
-            vk.vkDestroyPipeline(d.device, p.gpipes[at as usize], 0)
-            p.gkeys[at as usize] = key
-            p.gpipes[at as usize] = pipe
-            p.gframes[at as usize] = d.frame_no
-        }
+        evicted = cache[0].gpipes[at]
     }
-    pipe
+    cache[0].gkeys[at] = key
+    cache[0].gpipes[at] = pipe
+    cache[0].gframes[at] = frame
+    (pipe, evicted)
 }
 
 // ---- binding -------------------------------------------------------------------------
 
-// Binding slot of the shader gets n bytes at src: a uniform's bytes go into
-// the frame's ring, at the offset its dynamic descriptor names.
-pub fn bind_uniform(d: &mut Device, p: &mut Prog, slot: u32, src: usize, n: u64) {
+// The coherent per-frame ring is also a transfer source. Its previous
+// allocations survive growth and flush until the final frame fence.
+fn stage_bytes(d: &mut Device, src: usize, n: u64, a: u64) -> u64 {
     begin(d)
-    let a = d.ubo_align
     var off = (d.frames[d.cur].uoff + a - 1) / a * a
     if off + n > d.frames[d.cur].ucap {
         var next_cap = d.frames[d.cur].ucap * 2
@@ -1547,13 +1746,13 @@ pub fn bind_uniform(d: &mut Device, p: &mut Prog, slot: u32, src: usize, n: u64)
             Ok(b) => b,
             Err(_) => {
                 fail(-2)
-                return
+                return 0
             }
         }
         let f = &mut d.frames[d.cur]
         if f.nold_rings as usize >= 8 {
             fail(-2)
-            return
+            return 0
         }
         f.old_ubufs[f.nold_rings as usize] = f.ubuf
         f.old_umems[f.nold_rings as usize] = f.umem
@@ -1568,6 +1767,14 @@ pub fn bind_uniform(d: &mut Device, p: &mut Prog, slot: u32, src: usize, n: u64)
     let f = &mut d.frames[d.cur]
     let _ = memcpy(f.umap + off as usize, src, n as usize)
     f.uoff = off + n
+    off
+}
+
+// Binding slot of the shader gets n bytes at src in the frame's ring.
+pub fn bind_uniform(d: &mut Device, p: &mut Prog, slot: u32, src: usize, n: u64) {
+    let a = d.ubo_align
+    let off = stage_bytes(d, src, n, a)
+    let f = &d.frames[d.cur]
     let k = slot as usize
     if p.bufs[k] != f.ubuf || p.ranges[k] != n {
         p.set = 0
@@ -1625,13 +1832,25 @@ fn bind_set(d: &mut Device, p: &mut Prog, point: u32) {
         var infos: [vk.VkDescriptorBufferInfo; 16] = undefined
         var images: [vk.VkDescriptorImageInfo; 16] = undefined
         var writes: [vk.VkWriteDescriptorSet; 16] = undefined
+        // The layout covers every stage in the shader block. An unused
+        // binding can be absent on this draw. Writing a null descriptor
+        // requires a device feature we do not enable. Compact the writes
+        // while keeping the original binding indices for the active ones.
+        var used: u32 = 0
         for i in 0..p.nbind {
             let k = i as usize
             let kind = p.bkinds[k]
             let img = kind == K_TEXTURE || kind == K_SAMPLER || kind == K_STORAGE_TEXTURE
+            if kind == K_SAMPLER {
+                if p.samplers[k] == 0 { continue }
+            } else if img {
+                if p.views[k] == 0 { continue }
+            } else if p.bufs[k] == 0 {
+                continue
+            }
             infos[k] = vk.VkDescriptorBufferInfo { buffer: p.bufs[k], offset: 0, range: p.ranges[k] }
             images[k] = vk.VkDescriptorImageInfo { sampler: p.samplers[k], imageView: p.views[k], imageLayout: vk.VK_IMAGE_LAYOUT_GENERAL }
-            writes[k] = vk.VkWriteDescriptorSet {
+            writes[used as usize] = vk.VkWriteDescriptorSet {
                 sType: vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                 pNext: 0,
                 dstSet: set,
@@ -1643,8 +1862,9 @@ fn bind_set(d: &mut Device, p: &mut Prog, point: u32) {
                 pBufferInfo: if img { 0 } else { host.addr_of(&infos[k]) },
                 pTexelBufferView: 0,
             }
+            used += 1
         }
-        vk.vkUpdateDescriptorSets(d.device, p.nbind, host.addr_of(&writes), 0, 0)
+        vk.vkUpdateDescriptorSets(d.device, used, host.addr_of(&writes), 0, 0)
         p.set = set
         p.frame_no = d.frame_no
     }
@@ -1724,7 +1944,12 @@ fn barrier(d: &Device) {
 }
 
 pub fn dispatch(d: &mut Device, p: &mut Prog, stage: u32, gx: u32, gy: u32, gz: u32) {
+    if !live_program(d, p) {
+        hot.warn("stale shader handle, use the reloaded handle")
+        return
+    }
     begin(d)
+    encode_uploads(d)
     if d.in_pass {
         // a render pass is open: end it (what it drew is kept: the pass
         // stores) and dispatch after it; a later draw opens another
@@ -1749,56 +1974,105 @@ fn pass_formats(d: &Device) -> (u32, [u32; 4]) {
     }
 }
 
-pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vertices: u32, topology: u32, blend: u32, depth: u32, cull: u32) {
-    begin(d)
-    if !d.in_pass {
-        if d.wrote {
-            barrier(d)
-            d.wrote = false
-        }
-        if !begin_pass(d) {
-            return
+// State scoped to an explicit render pass. Attachments are detached on
+// end, just like target_window, so they can be sampled immediately.
+pub struct PassState {
+    clear: [f32; 4],
+    vp: [f32; 4],
+    vp_set: bool,
+    sc: [u32; 4],
+    sc_set: bool,
+    samples: u32,
+    keep: bool,
+}
+
+pub fn has_window(d: &Device) -> bool { d.swapchain != 0 }
+
+pub fn save_pass(d: &Device) -> PassState {
+    PassState { clear: d.clear, vp: d.vp, vp_set: d.vp_set, sc: d.sc, sc_set: d.sc_set, samples: d.samples, keep: d.keep }
+}
+
+pub fn restore_pass(d: &mut Device, s: PassState) {
+    target_window(d)
+    d.clear = s.clear
+    d.vp = s.vp
+    d.vp_set = s.vp_set
+    d.sc = s.sc
+    d.sc_set = s.sc_set
+    d.samples = s.samples
+    d.keep = s.keep
+}
+
+pub fn start_pass(d: &mut Device) -> bool {
+    // An explicit clear also applies to a second pass on the same drawable.
+    if d.ntgts == 0 && !d.depth_only {
+        d.win_cleared = false
+    }
+    ensure_pass(d)
+}
+
+fn ensure_pass(d: &mut Device) -> bool {
+    if host.gpu_debug() && d.custom_depth != 0 && !d.depth_only {
+        let w = if d.ntgts > 0 { d.tgt_w } else { d.width }
+        let h = if d.ntgts > 0 { d.tgt_h } else { d.height }
+        if w != d.custom_depth_w || h != d.custom_depth_h {
+            stdio.err("gyr: gpu-debug: draw: color and depth dimensions must match\n")
+            assert(false)
         }
     }
+    begin(d)
+    encode_uploads(d)
+    if d.in_pass { return true }
+    if d.wrote {
+        barrier(d)
+        d.wrote = false
+    }
+    begin_pass(d)
+}
+
+pub fn draw(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, vertices: u32, topology: u32, blend: u32, depth: u32, cull: u32) {
+    if !live_program(d, p) {
+        hot.warn("stale shader handle, use the reloaded handle")
+        return
+    }
+    if !ensure_pass(d) { return }
     let (ncolors, fmts) = pass_formats(d)
-    let pipe = gpipe(d, p, vs, fs, topology, blend, depth, cull, ncolors, &fmts, d.pass_samples)
+    let (pipe, evicted) = gpipe(d, p, vs, fs, topology, blend, depth, cull, ncolors, &fmts, d.pass_samples)
     d.pass_mark = p.mark + vs as u8
     let cmd = d.frames[d.cur].cmd
     vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe)
     bind_set(d, p, vk.VK_PIPELINE_BIND_POINT_GRAPHICS)
     vk.vkCmdDraw(cmd, vertices, instances, 0, 0)
+    if evicted != 0 { retire(d, Retired.Pipeline(evicted)) }
 }
 
 pub fn draw_indexed(d: &mut Device, p: &mut Prog, vs: u32, fs: u32, instances: u32, count: u32, first: u32, base: u32, topology: u32, blend: u32, depth: u32, cull: u32, b: &Buf) {
-    begin(d)
-    if !d.in_pass {
-        if d.wrote {
-            barrier(d)
-            d.wrote = false
-        }
-        if !begin_pass(d) {
-            return
-        }
+    if !live_program(d, p) {
+        hot.warn("stale shader handle, use the reloaded handle")
+        return
     }
+    if !ensure_pass(d) { return }
     let (ncolors, fmts) = pass_formats(d)
-    let pipe = gpipe(d, p, vs, fs, topology, blend, depth, cull, ncolors, &fmts, d.pass_samples)
+    let (pipe, evicted) = gpipe(d, p, vs, fs, topology, blend, depth, cull, ncolors, &fmts, d.pass_samples)
     d.pass_mark = p.mark + vs as u8
     let cmd = d.frames[d.cur].cmd
     vk.vkCmdBindPipeline(cmd, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe)
     bind_set(d, p, vk.VK_PIPELINE_BIND_POINT_GRAPHICS)
     vk.vkCmdBindIndexBuffer(cmd, b.buffer, 4 * first as u64, vk.VK_INDEX_TYPE_UINT32)
     vk.vkCmdDrawIndexed(cmd, count, instances, 0, base as i32, 0)
+    if evicted != 0 { retire(d, Retired.Pipeline(evicted)) }
 }
 
 fn ensure_msaa_vk(d: &mut Device, ncolors: u32, fmts: &[u32; 4], w: u32, h: u32, samples: u32) {
     if d.msaa_w != w || d.msaa_h != h || d.msaa_samples != samples {
-        let _ = vk.vkDeviceWaitIdle(d.device)
         for i in 0..MAX_MRT {
-            free_img(d.device, d.msaa_imgs[i])
+            let old = d.msaa_imgs[i]
+            retire_img(d, old)
             d.msaa_imgs[i] = no_img()
             d.msaa_fmts[i] = 0
         }
-        free_img(d.device, d.msaa_depth)
+        let old_depth = d.msaa_depth
+        retire_img(d, old_depth)
         d.msaa_depth = no_img()
         d.msaa_w = w
         d.msaa_h = h
@@ -1807,8 +2081,8 @@ fn ensure_msaa_vk(d: &mut Device, ncolors: u32, fmts: &[u32; 4], w: u32, h: u32,
     for i in 0..ncolors {
         let k = i as usize
         if d.msaa_imgs[k].image == 0 || d.msaa_fmts[k] != fmts[k] {
-            let _ = vk.vkDeviceWaitIdle(d.device)
-            free_img(d.device, d.msaa_imgs[k])
+            let old = d.msaa_imgs[k]
+            retire_img(d, old)
             d.msaa_imgs[k] = match make_img_ex(d, w, h, fmts[k], vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, vk.VK_IMAGE_ASPECT_COLOR_BIT, 1, samples) {
                 Ok(img) => img,
                 Err(_) => {
@@ -1830,7 +2104,7 @@ fn ensure_msaa_vk(d: &mut Device, ncolors: u32, fmts: &[u32; 4], w: u32, h: u32,
     }
 }
 
-fn cached_fb(d: &mut Device, pass: u64, ncolors: u32, color_views: &[u64; 4], fmts: &[u32; 4], w: u32, h: u32, samples: u32, custom_depth_view: u64) -> u64 {
+fn cached_fb(d: &mut Device, pass: u64, ncolors: u32, color_views: &[u64; 4], fmts: &[u32; 4], w: u32, h: u32, samples: u32, custom_depth_view: u64) -> (u64, bool) {
     var key: u64 = 0xCBF2_9CE4_8422_2325
     key = hash_u64(key, ncolors as u64)
     key = hash_u64(key, samples as u64)
@@ -1848,14 +2122,12 @@ fn cached_fb(d: &mut Device, pass: u64, ncolors: u32, color_views: &[u64; 4], fm
     }
     for i in 0..d.ntfbs {
         if d.tfbs[i as usize].key == key {
-            return d.tfbs[i as usize].fb
+            return (d.tfbs[i as usize].fb, false)
         }
     }
     if d.ntfbs as usize >= MAX_TFBS {
-        let _ = vk.vkDeviceWaitIdle(d.device)
         let o = d.tfbs[0]
-        vk.vkDestroyFramebuffer(d.device, o.fb, 0)
-        free_img(d.device, o.depth)
+        retire_fb(d, o)
         for i in 1..MAX_TFBS {
             d.tfbs[i - 1] = d.tfbs[i]
         }
@@ -1907,9 +2179,9 @@ fn cached_fb(d: &mut Device, pass: u64, ncolors: u32, color_views: &[u64; 4], fm
     }
     var fb: u64 = 0
     check(vk.vkCreateFramebuffer(d.device, &finfo, 0, &mut fb))
-    d.tfbs[d.ntfbs as usize] = Tfb { key: key, fb: fb, depth: own_depth }
+    d.tfbs[d.ntfbs as usize] = Tfb { key: key, fb: fb, depth: own_depth, views: att }
     d.ntfbs += 1
-    fb
+    (fb, own_depth.image != 0)
 }
 
 fn begin_pass(d: &mut Device) -> bool {
@@ -1956,6 +2228,9 @@ fn begin_pass(d: &mut Device) -> bool {
         if !d.acquired {
             var img: u32 = 0
             let r = vk.vkAcquireNextImageKHR(d.device, d.swapchain, 0xFFFF_FFFF_FFFF_FFFF, d.frames[d.cur].acquire, 0, &mut img)
+            // Some window systems signal a resize only on acquire. An
+            // out-of-date chain has no image to pass to vkQueuePresentKHR.
+            if r == vk.VK_SUBOPTIMAL_KHR || r == vk.VK_ERROR_OUT_OF_DATE_KHR { d.recreate = true }
             if r == vk.VK_ERROR_OUT_OF_DATE_KHR {
                 return false
             }
@@ -1992,7 +2267,20 @@ fn begin_pass(d: &mut Device) -> bool {
     if window && samples == 1 && d.custom_depth == 0 {
         fb = d.fbs[d.image as usize]
     } else {
-        fb = cached_fb(d, pass, ncolors, &cviews, &fmts, w, h, samples, d.custom_depth_view)
+        let (target_fb, fresh_depth) = cached_fb(d, pass, ncolors, &cviews, &fmts, w, h, samples, d.custom_depth_view)
+        fb = target_fb
+        // Keep preserves the existing color even when this attachment
+        // combination needs a new, undefined scratch depth image. Load
+        // operations do not affect render pass compatibility.
+        if fresh_depth && !dclear {
+            pass = match pass_for(d, ncolors, &fmts, samples, !clear, false, window, false) {
+                Ok(x) => x,
+                Err(_) => {
+                    fail(-3)
+                    0
+                }
+            }
+        }
     }
     let colour: [f32; 4] = d.clear
     let dval = vk.VkClearValue { color: [1.0, 0.0, 0.0, 0.0] }
@@ -2018,7 +2306,7 @@ fn begin_pass(d: &mut Device) -> bool {
 }
 
 pub fn target(d: &mut Device, t: &Tex) -> bool {
-    if t.format == vk.VK_FORMAT_R32_UINT || t.format == vk.VK_FORMAT_D32_SFLOAT {
+    if !color_format(t) {
         return false
     }
     if d.in_pass {
@@ -2039,8 +2327,13 @@ pub fn target_add(d: &mut Device, t: &Tex) -> bool {
     if d.ntgts == 0 || d.ntgts as usize >= MAX_MRT {
         return false
     }
-    if t.format == vk.VK_FORMAT_R32_UINT || t.format == vk.VK_FORMAT_D32_SFLOAT {
+    if !color_format(t) {
         return false
+    }
+    if host.gpu_debug() {
+        for i in 0..d.ntgts {
+            if d.tgts[i as usize] as u64 == t.image { return false }
+        }
     }
     if t.width != d.tgt_w || t.height != d.tgt_h {
         return false
@@ -2099,10 +2392,60 @@ pub fn target_depth_reset(d: &mut Device) {
     d.depth_only = false
 }
 
-pub fn msaa(d: &mut Device, samples: u32) -> bool {
-    if samples != 1 && samples != 2 && samples != 4 {
-        return false
+pub fn adapters(d: &Device) -> Result<gpu_caps.Adapters, Error> {
+    var n = gpu_caps.ADAPTERS_MAX
+    var devs: [u64; 8] = [0; 8]
+    let r = vk.vkEnumeratePhysicalDevices(d.instance, &mut n, host.addr_of(&devs))
+    if r != vk.VK_SUCCESS && r != vk.VK_INCOMPLETE { return Err(err(r)) }
+    var a = gpu_caps.Adapters { names: [[0; 256]; 8], count: n, selected: None, truncated: r == vk.VK_INCOMPLETE }
+    for i in 0..n {
+        let pd = devs[i as usize]
+        var props: vk.VkPhysicalDeviceProperties = undefined
+        vk.vkGetPhysicalDeviceProperties(pd, host.addr_of(&props))
+        a.names[i as usize] = props.deviceName
+        if pd == d.phys { a.selected = Some(i) }
     }
+    Ok(a)
+}
+
+pub fn capabilities(d: &Device) -> Capabilities {
+    var c = gpu_caps.empty()
+    var props: vk.VkPhysicalDeviceProperties = undefined
+    vk.vkGetPhysicalDeviceProperties(d.phys, host.addr_of(&props))
+    c.name = props.deviceName
+    c.vendor_id = props.vendorID
+    c.device_id = props.deviceID
+    c.driver_version = props.driverVersion
+    c.max_buffer_bytes = props.limits.maxStorageBufferRange as u64
+    c.max_texture_2d = props.limits.maxImageDimension2D
+    c.max_workgroup_invocations = props.limits.maxComputeWorkGroupInvocations
+    c.max_color_targets = MAX_MRT as u32
+    c.sample_counts = d.sample_counts
+    c.timestamps = d.ts_ok
+    var mem: vk.VkPhysicalDeviceMemoryProperties = undefined
+    vk.vkGetPhysicalDeviceMemoryProperties(d.phys, host.addr_of(&mem))
+    for i in 0..mem.memoryHeapCount {
+        let heap = &mem.memoryHeaps[i as usize]
+        if (heap.flags & vk.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0 { c.memory_bytes += heap.size }
+    }
+    c
+}
+
+pub fn supports_format(d: &Device, format: u32, texel: u32) -> bool {
+    let _ = texel
+    var props: vk.VkImageFormatProperties = undefined
+    vk.vkGetPhysicalDeviceImageFormatProperties(d.phys, format, vk.VK_IMAGE_TYPE_2D, vk.VK_IMAGE_TILING_OPTIMAL, texture_usage(format), 0, host.addr_of(&props)) == vk.VK_SUCCESS
+}
+
+pub fn supports_samples(d: &Device, samples: u32) -> bool {
+    (samples == 1 || samples == 2 || samples == 4) && (d.sample_counts & samples) != 0
+}
+
+pub fn color_format(t: &Tex) -> bool { t.format != vk.VK_FORMAT_R32_UINT && !depth_format(t) }
+pub fn depth_format(t: &Tex) -> bool { t.format == vk.VK_FORMAT_D32_SFLOAT }
+
+pub fn msaa(d: &mut Device, samples: u32) -> bool {
+    if !supports_samples(d, samples) { return false }
     if d.samples != samples {
         if d.in_pass {
             end_pass(d)
@@ -2139,6 +2482,7 @@ fn end_submit(d: &mut Device, present: bool) -> bool {
     if !d.recording {
         return false
     }
+    encode_uploads(d)
     if present && d.surface != 0 && !d.acquired {
         if d.in_pass {
             end_pass(d)
@@ -2196,6 +2540,7 @@ pub fn flush(d: &mut Device) {
     if !d.recording {
         return
     }
+    encode_uploads(d)
     if d.in_pass {
         end_pass(d)
     }
@@ -2301,7 +2646,7 @@ pub fn texture_read(d: &mut Device, t: &Tex, dst: usize, n: u64) {
     vk.vkCmdCopyImageToBuffer(cmd, t.image, vk.VK_IMAGE_LAYOUT_GENERAL, stage.buffer, 1, host.addr_of(&region))
     once_end(d, cmd)
     read(&stage, 0, dst, n)
-    buffer_free_on(d.device, stage)
+    destroy_buffer(d.device, stage)
 }
 
 // A command buffer for work done on the spot (a texture's copy in or out,
@@ -2369,19 +2714,20 @@ pub fn present_begin(d: &mut Device) {
         }
         let r = vk.vkQueuePresentKHR(d.queue, &pinfo)
         d.acquired = false
-        // a window's vsync changed: the swapchain made again in its mode
+        if r == vk.VK_ERROR_OUT_OF_DATE_KHR || r == vk.VK_SUBOPTIMAL_KHR {
+            d.recreate = true
+        } else {
+            check(r)
+        }
+    }
+    if d.surface != 0 {
         let sync = surface_sync(d.surface)
-        if r == vk.VK_ERROR_OUT_OF_DATE_KHR || r == vk.VK_SUBOPTIMAL_KHR || sync != d.vsync {
-            if r != vk.VK_ERROR_OUT_OF_DATE_KHR && r != vk.VK_SUBOPTIMAL_KHR {
-                check(r)
-            }
+        if d.recreate || sync != d.vsync {
             let _ = vk.vkDeviceWaitIdle(d.device)
             d.vsync = sync
             let w = d.width
             let h = d.height
-            let _ = swapchain(d, w, h)
-        } else {
-            check(r)
+            d.recreate = swapchain(d, w, h).is_err()
         }
     }
     d.cur = (d.cur + 1) % FRAMES
@@ -2421,6 +2767,7 @@ pub fn frame_done(d: &mut Device) {
         return
     }
     d.frames[k].submitted = false
+    drain_retired(d.device, &mut d.frames[k])
     for i in 0..d.frames[k].nold_rings {
         let m = d.frames[k].old_umems[i as usize]
         vk.vkUnmapMemory(d.device, m)
@@ -2551,7 +2898,9 @@ pub fn close(d: Device) {
     var d = d
     let _ = vk.vkDeviceWaitIdle(d.device)
     drop_images(&mut d)
+    drop_capture(&mut d)
     for k in 0..FRAMES {
+        drain_retired(d.device, &mut d.frames[k])
         let f = &d.frames[k]
         vk.vkDestroyFence(d.device, f.fence, 0)
         vk.vkDestroySemaphore(d.device, f.acquire, 0)
@@ -2574,6 +2923,13 @@ pub fn close(d: Device) {
         vk.vkDestroyQueryPool(d.device, d.qpool, 0)
     }
     vk.vkDestroyCommandPool(d.device, d.cmdpool, 0)
+    while d.programs != 0 {
+        let addr = d.programs
+        let record = host.view_as<ProgramOwner, Device>(&d, addr, 1)[0]
+        d.programs = record.next
+        destroy_program(d.device, record)
+        let _ = sys.unmap_anon(addr, host.size_of<ProgramOwner>())
+    }
     if d.swapchain != 0 {
         vk.vkDestroySwapchainKHR(d.device, d.swapchain, 0)
     }
@@ -2594,6 +2950,16 @@ pub fn close(d: Device) {
 }
 
 // ---- capture (docs/gpu.md §5.7) --------------------------------------------------------
+
+fn drop_capture(d: &mut Device) {
+    if d.cap.buffer != 0 {
+        destroy_buffer(d.device, d.cap)
+        d.cap = Buf { buffer: 0, memory: 0, addr: 0, bytes: 0 }
+    }
+    d.cap_done = false
+    d.cap_ready = false
+    d.cap_want = false
+}
 
 // The next presented frame is copied into host memory as it is presented:
 // width x height pixels of 4 bytes in the swapchain's format (B, G, R, A
@@ -2694,15 +3060,19 @@ fn calc_mips(w: u32, h: u32) -> u32 {
     levels
 }
 
-fn make_texture(d: &Device, width: u32, height: u32, format: u32, texel: u32, mipmapped: bool) -> Result<Tex, Error> {
-    let is_depth = format == vk.VK_FORMAT_D32_SFLOAT
-    let mips: u32 = if mipmapped && !is_depth { calc_mips(width, height) } else { 1 }
-    let usage = if is_depth {
+fn texture_usage(format: u32) -> u32 {
+    if format == vk.VK_FORMAT_D32_SFLOAT {
         vk.VK_IMAGE_USAGE_SAMPLED_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT | vk.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
     } else {
         vk.VK_IMAGE_USAGE_SAMPLED_BIT | vk.VK_IMAGE_USAGE_STORAGE_BIT | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT |
             vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT | vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
     }
+}
+
+fn make_texture(d: &Device, width: u32, height: u32, format: u32, texel: u32, mipmapped: bool) -> Result<Tex, Error> {
+    let is_depth = format == vk.VK_FORMAT_D32_SFLOAT
+    let mips: u32 = if mipmapped && !is_depth { calc_mips(width, height) } else { 1 }
+    let usage = texture_usage(format)
     let aspect = if is_depth { vk.VK_IMAGE_ASPECT_DEPTH_BIT } else { vk.VK_IMAGE_ASPECT_COLOR_BIT }
     let i = make_img_ex(d, width, height, format, usage, aspect, mips, vk.VK_SAMPLE_COUNT_1_BIT)?
     let cmd = once_begin(d)
@@ -2737,6 +3107,7 @@ pub fn generate_mipmaps(d: &mut Device, t: &Tex) {
         return
     }
     begin(d)
+    encode_uploads(d)
     if d.in_pass {
         end_pass(d)
     }
@@ -2807,6 +3178,61 @@ pub fn texture_write_region(d: &mut Device, t: &Tex, x: u32, y: u32, w: u32, h: 
     }
     write(&stage, 0, src, n)
     let cmd = once_begin(d)
+    let rect = upload_rect(0, x, y, w, h)
+    record_upload(cmd, stage.buffer, t.image, 1, host.addr_of(&rect))
+    once_end(d, cmd)
+    destroy_buffer(d.device, stage)
+}
+
+// One offset per update. No submit, wait or allocation per atlas miss.
+pub fn upload_region(d: &mut Device, t: &Tex, x: u32, y: u32, w: u32, h: u32, src: usize, n: u64) {
+    assert(t.format != vk.VK_FORMAT_D32_SFLOAT)
+    let off = stage_bytes(d, src, n, 16)
+    if d.in_pass { end_pass(d) }
+    let src_buf = d.frames[d.cur].ubuf
+    // A copy may contain many disjoint rectangles. Preserve ordering
+    // across overlaps, destinations and changes of the staging ring.
+    if d.nuploads == MAX_UPLOADS || d.upload_src != src_buf || d.upload_dst != t.image || overlaps_upload(d, x, y, w, h) {
+        encode_uploads(d)
+    }
+    d.upload_src = src_buf
+    d.upload_dst = t.image
+    d.uploads[d.nuploads] = upload_rect(off, x, y, w, h)
+    d.nuploads += 1
+}
+
+fn overlaps_upload(d: &Device, x: u32, y: u32, w: u32, h: u32) -> bool {
+    for i in 0..d.nuploads {
+        let r = &d.uploads[i]
+        let rx = r.imageOffset.x as u32
+        let ry = r.imageOffset.y as u32
+        if x < rx + r.imageExtent.width && rx < x + w && y < ry + r.imageExtent.height && ry < y + h {
+            return true
+        }
+    }
+    false
+}
+
+fn upload_rect(off: u64, x: u32, y: u32, w: u32, h: u32) -> vk.VkBufferImageCopy {
+    vk.VkBufferImageCopy {
+        bufferOffset: off,
+        bufferRowLength: 0,
+        bufferImageHeight: 0,
+        imageSubresource: vk.VkImageSubresourceLayers { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, mipLevel: 0, baseArrayLayer: 0, layerCount: 1 },
+        imageOffset: vk.VkOffset3D { x: x as i32, y: y as i32, z: 0 },
+        imageExtent: vk.VkExtent3D { width: w, height: h, depth: 1 },
+    }
+}
+
+// Called before draws, dispatch, mipmap generation and submission.
+fn encode_uploads(d: &mut Device) {
+    if d.nuploads > 0 {
+        record_upload(d.frames[d.cur].cmd, d.upload_src, d.upload_dst, d.nuploads as u32, host.addr_of(&d.uploads))
+        d.nuploads = 0
+    }
+}
+
+fn record_upload(cmd: u64, buf: u64, image: u64, count: u32, rects: usize) {
     let range = vk.VkImageSubresourceRange { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 }
     let to_dst = vk.VkImageMemoryBarrier {
         sType: vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -2817,34 +3243,24 @@ pub fn texture_write_region(d: &mut Device, t: &Tex, x: u32, y: u32, w: u32, h: 
         newLayout: vk.VK_IMAGE_LAYOUT_GENERAL,
         srcQueueFamilyIndex: vk.VK_QUEUE_FAMILY_IGNORED,
         dstQueueFamilyIndex: vk.VK_QUEUE_FAMILY_IGNORED,
-        image: t.image,
+        image: image,
         subresourceRange: range,
     }
     vk.vkCmdPipelineBarrier(cmd, vk.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, vk.VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, host.addr_of(&to_dst))
-    let region = vk.VkBufferImageCopy {
-        bufferOffset: 0,
-        bufferRowLength: 0,
-        bufferImageHeight: 0,
-        imageSubresource: vk.VkImageSubresourceLayers { aspectMask: vk.VK_IMAGE_ASPECT_COLOR_BIT, mipLevel: 0, baseArrayLayer: 0, layerCount: 1 },
-        imageOffset: vk.VkOffset3D { x: x as i32, y: y as i32, z: 0 },
-        imageExtent: vk.VkExtent3D { width: w, height: h, depth: 1 },
-    }
-    vk.vkCmdCopyBufferToImage(cmd, stage.buffer, t.image, vk.VK_IMAGE_LAYOUT_GENERAL, 1, host.addr_of(&region))
+    vk.vkCmdCopyBufferToImage(cmd, buf, image, vk.VK_IMAGE_LAYOUT_GENERAL, count, rects)
     let after = vk.VkImageMemoryBarrier {
         sType: vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         pNext: 0,
         srcAccessMask: vk.VK_ACCESS_TRANSFER_WRITE_BIT,
-        dstAccessMask: vk.VK_ACCESS_SHADER_READ_BIT | vk.VK_ACCESS_SHADER_WRITE_BIT,
+        dstAccessMask: vk.VK_ACCESS_MEMORY_READ_BIT | vk.VK_ACCESS_MEMORY_WRITE_BIT,
         oldLayout: vk.VK_IMAGE_LAYOUT_GENERAL,
         newLayout: vk.VK_IMAGE_LAYOUT_GENERAL,
         srcQueueFamilyIndex: vk.VK_QUEUE_FAMILY_IGNORED,
         dstQueueFamilyIndex: vk.VK_QUEUE_FAMILY_IGNORED,
-        image: t.image,
+        image: image,
         subresourceRange: range,
     }
     vk.vkCmdPipelineBarrier(cmd, vk.VK_PIPELINE_STAGE_TRANSFER_BIT, vk.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, 0, 0, 0, 1, host.addr_of(&after))
-    once_end(d, cmd)
-    buffer_free_on(d.device, stage)
 }
 
 pub fn texture_free_on(device: u64, t: Tex) {

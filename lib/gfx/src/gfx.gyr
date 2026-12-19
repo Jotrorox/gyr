@@ -41,15 +41,14 @@
 // one of four subpixel x offsets and lives in gfx.atlas's texture, a
 // gpu.Format.R8 texture of one byte a texel (a quarter of four bytes a
 // texel); a glyph is rasterised the first time it is drawn at a size and
-// offset, and copied to its place in the texture alone (gpu.fill_region).
+// offset, and copied to its place in the texture alone.
 //
 // Quads go into one of two buffers, the frames alternating: the frame the
 // GPU may still be drawing (std.gpu's present waits for the one before)
 // is never written. A frame holds at most QUADS_MAX quads; more are
 // dropped and counted. A batch (the quads of one draw call) is drawn
-// when the frame ends, when the sprite texture changes, or when the
-// camera does; the clip stack needs no batch of its own, as each quad
-// carries the clip it was pushed under.
+// on end, camera, blend or target-size changes, or when sprites need
+// different textures. Each quad carries its own clip rectangle.
 //
 // The quads go wherever the device's target is: the window's image, or a
 // texture (gpu.target). target_size says how large the target is when it
@@ -348,7 +347,20 @@ pub fn rgba(hex: u32, a: f32) -> Color {
 
 // ---- the renderer --------------------------------------------------------------------
 
+// Exactly one cause per nonempty flush. Clips live in the quads themselves.
+pub struct Batches {
+    pub texture: u32,
+    pub blend: u32,
+    pub camera: u32,
+    pub target_size: u32,
+    pub end: u32,
+}
+
+enum Cause { Texture, Blend, Camera, TargetSize, End }
+
 pub struct Stats {
+    pub batches: Batches,
+    pub clip_changes: u32,
     pub quads: usize,
     pub draws: u32,
     pub dropped: u32,
@@ -359,7 +371,18 @@ pub struct Stats {
     pub uploaded_bytes: usize,
 }
 
-const ZERO_STATS: Stats = Stats { quads: 0, draws: 0, dropped: 0, largest_batch: 0, texture_changes: 0, cache_hits: 0, cache_misses: 0, uploaded_bytes: 0 }
+const ZERO_STATS: Stats = Stats {
+    batches: Batches { texture: 0, blend: 0, camera: 0, target_size: 0, end: 0 },
+    clip_changes: 0,
+    quads: 0,
+    draws: 0,
+    dropped: 0,
+    largest_batch: 0,
+    texture_changes: 0,
+    cache_hits: 0,
+    cache_misses: 0,
+    uploaded_bytes: 0,
+}
 
 pub affine struct Renderer {
     counters: Stats,
@@ -379,7 +402,8 @@ pub affine struct Renderer {
     width: f32,
     height: f32,
     xf: Transform,       // the camera
-    img: Option<&Texture>,   // the batch's sprite texture
+    img: Option<&Texture>,   // pending batch's sprite texture, if needed
+    last_img: u64,           // track texture changes without retaining a borrow
     blend_mode: Blend,   // the batch's blend mode (default Blend.Alpha)
     clips: [[f32; 4]; ..CLIPS_MAX],   // the clip stack, innermost last
     over: usize,         // pushes past CLIPS_MAX, to be popped first
@@ -530,6 +554,7 @@ fn make(dev: &mut gpu.Gpu, srgb: bool) -> Result<Renderer, Error> {
         height: 1.0,
         xf: identity(),
         img: None,
+        last_img: 0,
         blend_mode: Blend.Alpha,
         clips: [],
         over: 0,
@@ -542,17 +567,18 @@ fn make(dev: &mut gpu.Gpu, srgb: bool) -> Result<Renderer, Error> {
 }
 
 pub fn close(r: Renderer) {
-    let Renderer { dev, sh, qa, qb, tex, blank, smp, lin, atlas: at, view, which, n, first, width, height, xf, img, blend_mode, clips, over, contrast, dropped, error, draws, counters } = r
-    let _ = dev
+    let Renderer { dev, sh, qa, qb, tex, blank, smp, lin, atlas: at, view, which, n, first, width, height, xf, img, last_img, blend_mode, clips, over, contrast, dropped, error, draws, counters } = r
     let _ = sh
     let _ = at
-    let _ = (view, which, n, first, width, height, xf, img, blend_mode, clips, over, contrast, dropped, error, draws, counters)
-    qa.release()
-    qb.release()
-    tex.release_texture()
-    blank.release_texture()
-    smp.release_sampler()
-    lin.release_sampler()
+    let _ = (view, which, n, first, width, height, xf, img, last_img, blend_mode, clips, over, contrast, dropped, error, draws, counters)
+    // A renderer may close before the caller submits its last draws or
+    // pending atlas uploads. The GPU owns these through that frame.
+    gpu.retire(dev, qa)
+    gpu.retire(dev, qb)
+    gpu.retire_texture(dev, tex)
+    gpu.retire_texture(dev, blank)
+    gpu.retire_sampler(dev, smp)
+    gpu.retire_sampler(dev, lin)
 }
 
 // The target's size in pixels, as the frame began.
@@ -564,7 +590,7 @@ pub fn size(r: &Renderer) -> (f32, f32) { (r.width, r.height) }
 // into. A batch drawn at the old size is drawn first, so the quads
 // already queued keep the size they were meant for.
 pub fn target_size(r: &mut Renderer, width: f32, height: f32) {
-    flush(r)
+    flush(r, Cause.TargetSize)
     r.width = width
     r.height = height
 }
@@ -576,7 +602,7 @@ pub fn target_size(r: &mut Renderer, width: f32, height: f32) {
 pub fn device(r: &mut Renderer) -> &mut gpu.Gpu { r.dev }
 
 // A new frame: no quads yet, the other buffer, no clip, and the camera
-// back to pixels. The sprite texture stays as it was set.
+// back to pixels. Count texture changes relative to the preceding frame.
 pub fn begin(r: &mut Renderer) {
     let s = gpu.size(r.dev)
     r.width = s.width as f32
@@ -584,6 +610,7 @@ pub fn begin(r: &mut Renderer) {
     r.which = 1 - r.which
     r.n = 0
     r.first = 0
+    r.img = None
     r.counters = ZERO_STATS
     r.draws = 0
     r.dropped = 0
@@ -614,6 +641,7 @@ pub fn push_clip(r: &mut Renderer, x: f32, y: f32, w: f32, h: f32) {
     let x1 = (x + w).min(cur[2])
     let y1 = (y + h).min(cur[3])
     r.clips.push([x0, y0, x1.max(x0), y1.max(y0)])
+    r.counters.clip_changes += 1
 }
 
 // Takes off the innermost clip; with none left, nothing is clipped.
@@ -622,7 +650,7 @@ pub fn pop_clip(r: &mut Renderer) {
         r.over -= 1
         return
     }
-    let _ = r.clips.pop()
+    if r.clips.pop().is_some() { r.counters.clip_changes += 1 }
 }
 
 // How many clips are on the stack.
@@ -655,7 +683,7 @@ pub fn camera(r: &mut Renderer, t: &Transform) {
     if same {
         return
     }
-    flush(r)
+    flush(r, Cause.Camera)
     r.xf = u
 }
 
@@ -697,7 +725,7 @@ fn push(r: &mut Renderer, q: Quad) -> bool {
 
 // The quads written since the last draw, drawn: one draw call, none for
 // an empty batch.
-fn flush(r: &mut Renderer) {
+fn flush(r: &mut Renderer, cause: Cause) {
     if r.n == r.first {
         return
     }
@@ -728,6 +756,14 @@ fn flush(r: &mut Renderer) {
         Blend.Premultiplied => r.sh.draw(corner, shade, instances = n, vertices = 4, topology = TriangleStrip, blend = gpu.Blend.Premultiplied),
     }
     if n > r.counters.largest_batch { r.counters.largest_batch = n }
+    match cause {
+        Cause.Texture => { r.counters.batches.texture += 1 }
+        Cause.Blend => { r.counters.batches.blend += 1 }
+        Cause.Camera => { r.counters.batches.camera += 1 }
+        Cause.TargetSize => { r.counters.batches.target_size += 1 }
+        Cause.End => { r.counters.batches.end += 1 }
+    }
+    r.img = None
     r.draws += 1
     r.first = r.n
 }
@@ -738,23 +774,23 @@ pub fn blend(r: &mut Renderer, b: Blend) {
     if r.blend_mode == b {
         return
     }
-    flush(r)
+    flush(r, Cause.Blend)
     r.blend_mode = b
 }
 
 pub fn blend_of(r: &Renderer) -> Blend { r.blend_mode }
 
-// The sprite texture of the quads from here on: a batch drawn from
-// another texture is drawn first, so each draw call has one texture. It
-// stays until another is set, frames after.
+// A batch of just shapes, text and paths can adopt the first sprite's
+// texture. Only a second, incompatible texture needs a separate draw.
 pub fn texture(r: &mut Renderer, t: &Texture) {
-    if let Some(cur) = r.img {
-        if gpu.raw_texture(cur).image == gpu.raw_texture(t).image {
-            return
-        }
+    let image = gpu.raw_texture(t).image
+    if r.img.is_some() && image != r.last_img {
+        flush(r, Cause.Texture)
     }
-    flush(r)
-    r.counters.texture_changes += 1
+    if image != r.last_img {
+        r.counters.texture_changes += 1
+        r.last_img = image
+    }
     r.img = Some(t)
 }
 
@@ -1139,7 +1175,13 @@ fn cache_outline(r: &mut Renderer, key: &Key, o: &font.Outline, scale: f32, dx: 
         let e = atlas.entry(&r.atlas, i)
         let (ex, ey) = (e.x, e.y)
         r.counters.uploaded_bytes += n
-        gpu.fill_region(&r.tex, r.dev, ex, ey, bm.w, bm.h, &COV[0..n])
+        // Vulkan uses the frame's staging ring. Metal writes disjoint
+        // atlas slots directly without interrupting the render encoder.
+        if gpu.engine() == gpu.ENGINE_SPIRV {
+            gpu.upload_region(&r.tex, r.dev, ex, ey, bm.w, bm.h, &COV[0..n])
+        } else {
+            gpu.fill_region(&r.tex, r.dev, ex, ey, bm.w, bm.h, &COV[0..n])
+        }
     }
     Ok(i)
 }
@@ -1397,7 +1439,7 @@ pub fn mono_line_painted(r: &mut Renderer, m: &Mono, a: &Font, b: &Font, x: f32,
 
 // The frame's quads, drawn: a draw call for each batch (none for an empty
 // frame). The caller presents (await dev.present()).
-pub fn end(r: &mut Renderer) { flush(r) }
+pub fn end(r: &mut Renderer) { flush(r, Cause.End) }
 
 // How many quads this frame holds so far.
 pub fn quads(r: &Renderer) -> usize { r.n }

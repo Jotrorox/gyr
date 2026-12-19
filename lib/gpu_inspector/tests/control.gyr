@@ -1,0 +1,55 @@
+use gpu_inspector.trace
+use gui.input
+use win
+use win.{Event, Key}
+
+fn press(i: &mut input.Input, key: Key) {
+    input.clear(i)
+    input.feed(i, Event.KeyDown { key: key, mods: win.NO_MODS, repeat: false })
+}
+
+#[test]
+fn frame_navigation_and_filter() {
+    var m = trace.new()
+    trace.feed(&mut m, "gpu: frame 11\ngpu: draw first\ngpu: frame 12\ngpu: bind brush\ngpu: draw second\n")
+    var a = trace.app("trace", false)
+    var i = input.new()
+    input.size(&mut i, 2480.0, 1560.0, 2.0)
+    press(&mut i, Key.Left)
+    trace.interact(&mut a, &mut m, &i)
+    assert(a.paused && m.selected == 0)
+    press(&mut i, Key.Space)
+    trace.interact(&mut a, &mut m, &i)
+    assert(!a.paused && m.selected == 1)
+    input.clear(&mut i)
+    input.feed(&mut i, Event.MouseDown { button: win.Button.Left, x: 90.0, y: 742.0, mods: win.NO_MODS, clicks: 1 })
+    trace.interact(&mut a, &mut m, &i)
+    assert(a.row == 1)
+    input.clear(&mut i)
+    input.feed(&mut i, Event.KeyDown { key: Key.F, mods: win.Mods { ctrl: true, ..win.NO_MODS }, repeat: false })
+    input.feed(&mut i, Event.Text([68, 82, 65, 87]))
+    trace.interact(&mut a, &mut m, &i)
+    assert(a.query.len() == 4 && a.row == 0)
+    press(&mut i, Key.Down)
+    trace.interact(&mut a, &mut m, &i)
+    assert(a.row == 0)
+    press(&mut i, Key.Tab)
+    trace.interact(&mut a, &mut m, &i)
+    assert(a.resources && a.query.len() == 0)
+}
+
+#[test]
+fn list_scroll_clamps_to_content() {
+    var m = trace.new()
+    trace.feed(&mut m, "gpu: frame 5\n")
+    for _ in 0..40 { trace.feed(&mut m, "gpu: draw main\n") }
+    var a = trace.app("trace", false)
+    var i = input.new()
+    input.size(&mut i, 820.0, 560.0, 1.0)
+    press(&mut i, Key.End)
+    trace.interact(&mut a, &mut m, &i)
+    assert(a.row == 39 && a.scroll > 0.0)
+    press(&mut i, Key.Home)
+    trace.interact(&mut a, &mut m, &i)
+    assert(a.row == 0 && a.scroll == 0.0)
+}

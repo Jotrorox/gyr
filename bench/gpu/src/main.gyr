@@ -1,0 +1,75 @@
+// gyr: check
+// Run with gyr run --shader-engine msl bench/gpu or the same with spirv.
+// Isolate atlas transfer costs from rasterization, then compare per-buffer
+// disposal with frame retirement. Both timings include completion.
+use fmt
+use gpu
+use os.clock
+
+const WARM: usize = 3
+const FRAMES: usize = 20
+
+fn stream(dev: &mut gpu.Gpu, tex: &gpu.Texture, queued: bool) {
+    var mask: [u8; 256] = [31; 256]
+    var cpu: u64 = 0
+    var total: u64 = 0
+    for frame in 0..WARM + FRAMES {
+        let start = clock.monotonic_ns()
+        for i in 0..256 {
+            let x = (i % 16) as u32 * 16
+            let y = (i / 16) as u32 * 16
+            mask[0] = i as u8
+            mask[255] = frame as u8
+            if queued {
+                gpu.upload_region(tex, dev, x, y, 16, 16, &mask)
+            } else {
+                gpu.fill_region(tex, dev, x, y, 16, 16, &mask)
+            }
+        }
+        let ready = clock.monotonic_ns()
+        gpu.finish(dev)
+        let end = clock.monotonic_ns()
+        if frame >= WARM {
+            cpu += ready - start
+            total += end - start
+        }
+    }
+    var out: [u8; 65536] = [0; 65536]
+    gpu.read_texture(tex, dev, &mut out)
+    for i in 0..256 {
+        let base = i / 16 * 4096 + i % 16 * 16
+        assert(out[base] == i as u8 && out[base + 3855] == (WARM + FRAMES - 1) as u8)
+    }
+    let scale = FRAMES as f32 * 1000.0
+    fmt.println("256 atlas updates queued={} CPU {:.1} us total {:.1} us", queued, cpu as f32 / scale, total as f32 / scale)
+}
+
+fn churn(dev: &mut gpu.Gpu, deferred: bool) {
+    var total: u64 = 0
+    for frame in 0..WARM + FRAMES {
+        let start = clock.monotonic_ns()
+        for i in 0..64 {
+            let b = gpu.buffer<u32>(dev, 1024 + i, gpu.Usage.Storage).unwrap()
+            if deferred {
+                gpu.retire(dev, b)
+            } else {
+                gpu.release(b)
+            }
+        }
+        gpu.finish(dev)
+        let end = clock.monotonic_ns()
+        if frame >= WARM { total += end - start }
+    }
+    fmt.println("64 transient buffers deferred={} total {:.1} us", deferred, total as f32 / (FRAMES as f32 * 1000.0))
+}
+
+fn main() {
+    var dev = gpu.open_compute().unwrap()
+    let atlas = gpu.texture(&dev, 256, 256, gpu.Format.R8).unwrap()
+    stream(&mut dev, &atlas, false)
+    stream(&mut dev, &atlas, true)
+    churn(&mut dev, false)
+    churn(&mut dev, true)
+    gpu.release_texture(atlas)
+    gpu.close(dev)
+}

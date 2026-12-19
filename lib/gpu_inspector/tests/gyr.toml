@@ -1,0 +1,8 @@
+[project]
+name = "gpu_inspector_tests"
+
+[target]
+host = "native"
+
+[deps]
+gpu_inspector = { path = ".." }

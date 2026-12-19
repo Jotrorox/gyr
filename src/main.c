@@ -40,6 +40,7 @@ static const char usage_text[] =
 	"           spread of each over [bench] runs (--runs N, --diff, --json;\n"
 	"           docs/toolchain.md)\n"
 	"  prof     sample a running host program\n"
+	"  gpu      info | inspect TRACE [--headless PNG]   query the GPU or view a capture\n"
 	"\n"
 	"hardware and images:\n"
 	"  sim      run on a model of the part\n"
@@ -195,12 +196,14 @@ static const char usage_opts2[] =
 	"  -h, --help      show this help\n"
 	"  --version       show version\n";
 
-/* More size options, then doc, clean and fuse. */
+/* More size options, then shaders, doc, clean and fuse. */
 static const char usage_opts3[] =
 	"  --accel         size: what each accelerated trait resolved to, and its bytes\n"
 	"  --mpu           size: the guards' region table and the MPU's registers\n"
 	"  --driver NAME   size: build a driver's examples for each part of its [size]\n"
 	"                  table and check its bytes against the budget\n"
+	"  --emit-shaders DIR  check: export reloadable shaders into an existing directory\n"
+	"  --gpu-debug     run, build: diagnose invalid GPU operations\n"
 	"  --format F      doc: html (default) or md (also selected by -o FILE.md)\n"
 	"  --private       doc: include private declarations and fields\n"
 	"  --prune         clean: remove only what the cache's size and age limits\n"
@@ -394,6 +397,10 @@ static int parse_args(int argc, char **argv, struct opts *o)
 	for (int i = 1; i < argc; i++) {
 		const char *a = argv[i];
 
+		/* Once the inspector has its trace, pass its output option through. */
+		if (o->cmd == CMD_GPU && o->ninputs == 2 && !strcmp(o->inputs[0], "inspect") &&
+		    !strcmp(a, "--headless"))
+			only_files = 1;
 		if (!only_files && a[0] == '-' && a[1] != '\0') {
 			if (strcmp(a, "--") == 0) {
 				only_files = 1;
@@ -611,6 +618,10 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->logs = 1;
 			} else if (strcmp(a, "--programs") == 0) {
 				o->programs = 1;
+			} else if (strcmp(a, "--emit-shaders") == 0) {
+				if (i + 1 >= argc || !argv[i + 1][0])
+					return bad_usage("missing argument for option", a);
+				o->emit_shaders = argv[++i];
 			} else if (strcmp(a, "--shaders") == 0) {
 				o->shaders = 1;
 			} else if (strcmp(a, "--cores") == 0) {
@@ -681,6 +692,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				const char **dst = a[3] == 'o' ? &o->source : a[2] == 'e' ? &o->event
 					: a[2] == 'r' ? &o->rate : &o->samples;
 				*dst = argv[++i];
+			} else if (strcmp(a, "--gpu-debug") == 0) {
+				o->gpu_debug = 1;
 			} else if (strcmp(a, "--gpu") == 0) {   /* docs/gpu.md §7 */
 				o->prof_gpu = 1;
 			} else if (strcmp(a, "--runs") == 0 || strcmp(a, "--shader") == 0) {
@@ -726,6 +739,8 @@ static int parse_args(int argc, char **argv, struct opts *o)
 		}
 	}
 
+	if (o->emit_shaders && o->cmd != CMD_CHECK)
+		return bad_usage("--emit-shaders requires", "check");
 	if (o->cmd == CMD_NONE) {
 		usage(stderr);
 		return EXIT_USAGE;

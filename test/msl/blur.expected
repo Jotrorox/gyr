@@ -127,7 +127,7 @@ shader blur @14:8
             }
         }
     }
-  engine msl: <shader blur>, 40 lines of Gyr
+  engine msl: <shader blur>, 45 lines of Gyr
 // hal.engines.msl: shader blur (docs/stdlib.md), as its lower wrote it
 use hal.host as blur__host
 use gpu as blur__gpu
@@ -162,10 +162,15 @@ fn blur__load(dev: &mut blur__gpu.Gpu) -> blur__Lanes {
     blur__Lanes { dev: dev, prog: p }
 }
 
-fn blur__bind_params(h: &mut blur__Lanes, v: &Params) { blur__mtl.bind_push(&mut h.prog, blur__host.addr_of(v), 12) }
-fn blur__bind_src(h: &mut blur__Lanes, v: &blur__gpu.Buffer<f32>) { blur__mtl.bind_storage(&mut h.prog, 0, blur__gpu.raw(v)) }
-fn blur__bind_dst(h: &mut blur__Lanes, v: &mut blur__gpu.Buffer<f32>) { blur__mtl.bind_storage(&mut h.prog, 1, blur__gpu.raw(v)) }
-fn blur__run_run(h: &mut blur__Lanes, groups: u32) { blur__mtl.dispatch(blur__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
+fn blur__reload(h: &mut blur__Lanes, path: &[u8]) -> bool {
+    if let Some(next) = blur__mtl.prog_reload(blur__gpu.device(h.dev), &h.prog, path, 1150544715044849686, &blur__NAMES, &blur__STAGES, &blur__KINDS, 12) { h.prog = next; return true }
+    false
+}
+
+fn blur__bind_params(h: &mut blur__Lanes, v: &Params) { blur__gpu.trace_binding(h.dev, "blur.params", 12); blur__mtl.bind_push(&mut h.prog, blur__host.addr_of(v), 12) }
+fn blur__bind_src(h: &mut blur__Lanes, v: &blur__gpu.Buffer<f32>) { if blur__host.gpu_debug() { blur__gpu.debug_storage(h.dev, v) }; blur__gpu.trace_binding(h.dev, "blur.src", blur__gpu.raw(v).bytes); blur__mtl.bind_storage(&mut h.prog, 0, blur__gpu.raw(v)) }
+fn blur__bind_dst(h: &mut blur__Lanes, v: &mut blur__gpu.Buffer<f32>) { if blur__host.gpu_debug() { blur__gpu.debug_storage(h.dev, v) }; blur__gpu.trace_binding(h.dev, "blur.dst", blur__gpu.raw(v).bytes); blur__mtl.bind_storage(&mut h.prog, 1, blur__gpu.raw(v)) }
+fn blur__run_run(h: &mut blur__Lanes, groups: u32) { blur__gpu.trace_dispatch(h.dev, "blur.run", groups, 1, 1); blur__mtl.dispatch(blur__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
 fn blur__submit(h: &mut blur__Lanes) { blur__gpu.flush(h.dev) }
 async fn blur__readback(h: &mut blur__Lanes) { await blur__gpu.submit(h.dev) }
   end of <shader blur>

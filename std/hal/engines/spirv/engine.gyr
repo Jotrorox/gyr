@@ -3,7 +3,7 @@
 // shader's handle, which the compiler compiles with the shader's module;
 // `dump` is what `gyr check --shaders` prints under the lane AST.
 
-use std.shader.{Header, Lanes, Stage, StageKind, BindKind, T, Scalar, msg, fail}
+use std.shader.{Header, Lanes, Stage, StageKind, BindKind, T, Scalar, msg, fail, trace_call}
 
 pub const MAX_SPV: usize = 16384     // the words of a shader's stages together
 
@@ -139,11 +139,11 @@ fn item(o: &mut [u8; ..196608], h: &Header, n: &[u8]) {
 }
 
 #[comptime]
-fn kind_of(k: BindKind) -> u8 {
+fn kind_of(k: BindKind, sampled: bool) -> u8 {
     match k {
         BindKind.Uniform => 1,
         BindKind.Storage => 2,
-        BindKind.Texture => 3,
+        BindKind.Texture => if sampled { 3 } else { 5 },
         BindKind.Sampler => 4,
         BindKind.Push => 6,
     }
@@ -224,7 +224,7 @@ fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
                     src(o, ", ")
                 }
                 first = false
-                srcn(o, kind_of(b.kind) as u64)
+                srcn(o, kind_of(b.kind, b.sampled) as u64)
             }
         }
     }
@@ -283,6 +283,17 @@ fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
     }
     src(o, "    ")
     item(o, h, "Lanes { dev: dev, prog: p }\n}\n\n")
+    src(o, "fn ")
+    item(o, h, "reload(h: &mut ")
+    item(o, h, "Lanes, path: &[u8]) -> bool {\n    if let Some(next) = ")
+    item(o, h, "vk.prog_reload(")
+    item(o, h, "gpu.device(h.dev), &h.prog, path, ")
+    srcn(o, h.interface_id)
+    src(o, ", &")
+    item(o, h, "STAGES, &")
+    item(o, h, "KINDS, ")
+    srcn(o, push as u64)
+    src(o, ") { h.prog = next; return true }\n    false\n}\n\n")
     for b in l.bindings {
         src(o, "fn ")
         item(o, h, "bind_")
@@ -293,6 +304,7 @@ fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
             BindKind.Uniform => {
                 struct_name(o, l, b.ty)
                 src(o, ") { ")
+                trace_call(o, h, "binding", &b.name, "", &dnum(l.types[b.ty as usize].size as u64))
                 item(o, h, "vk.bind_uniform(")
                 item(o, h, "gpu.device(h.dev), &mut h.prog, ")
                 srcn(o, b.slot as u64)
@@ -304,6 +316,7 @@ fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
             BindKind.Push => {
                 struct_name(o, l, b.ty)
                 src(o, ") { ")
+                trace_call(o, h, "binding", &b.name, "", &dnum(l.types[b.ty as usize].size as u64))
                 item(o, h, "vk.bind_push(&mut h.prog, ")
                 item(o, h, "host.addr_of(v), ")
                 srcn(o, l.types[b.ty as usize].size as u64)
@@ -318,6 +331,13 @@ fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
                     elem_name(o, l, e)
                 }
                 src(o, ">) { ")
+                src(o, "if ")
+                item(o, h, "host.gpu_debug() { ")
+                item(o, h, "gpu.debug_storage(h.dev, v) }; ")
+                var arg: [u8; ..64] = []
+                for ch in h.name { arg.push(ch) }
+                for ch in "__gpu.raw(v).bytes" { arg.push(ch) }
+                trace_call(o, h, "binding", &b.name, "", &arg)
                 item(o, h, "vk.bind_storage(&mut h.prog, ")
                 srcn(o, b.slot as u64)
                 src(o, ", ")
@@ -325,6 +345,10 @@ fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
             }
             BindKind.Texture => {
                 item(o, h, "gpu.Texture) { ")
+                src(o, "if ")
+                item(o, h, "host.gpu_debug() { ")
+                item(o, h, "gpu.debug_texture(h.dev, v) }; ")
+                trace_call(o, h, "texture", &b.name, "", "v")
                 item(o, h, "vk.bind_texture(&mut h.prog, ")
                 srcn(o, b.slot as u64)
                 src(o, ", ")
@@ -332,6 +356,10 @@ fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
             }
             BindKind.Sampler => {
                 item(o, h, "gpu.Sampler) { ")
+                src(o, "if ")
+                item(o, h, "host.gpu_debug() { ")
+                item(o, h, "gpu.debug_sampler(h.dev, v) }; ")
+                trace_call(o, h, "binding", &b.name, "", "0")
                 item(o, h, "vk.bind_sampler(&mut h.prog, ")
                 srcn(o, b.slot as u64)
                 src(o, ", ")
@@ -354,6 +382,7 @@ fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
             if is_3d {
                 src(o, "(h: &mut ")
                 item(o, h, "Lanes, gx: u32, gy: u32, gz: u32) { ")
+                trace_call(o, h, "dispatch", &st.name, "", "gx, gy, gz")
                 item(o, h, "vk.dispatch(")
                 item(o, h, "gpu.device(h.dev), &mut h.prog, ")
                 srcn(o, k as u64)
@@ -361,6 +390,7 @@ fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
             } else {
                 src(o, "(h: &mut ")
                 item(o, h, "Lanes, groups: u32) { ")
+                trace_call(o, h, "dispatch", &st.name, "", "groups, 1, 1")
                 item(o, h, "vk.dispatch(")
                 item(o, h, "gpu.device(h.dev), &mut h.prog, ")
                 srcn(o, k as u64)
@@ -382,6 +412,7 @@ fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
                 item(o, h, "Lanes, instances: u32, vertices: u32, topology: u32, blend: ")
                 item(o, h, "gpu.Blend, depth: bool, cull: ")
                 item(o, h, "gpu.Cull) {\n    ")
+                trace_call(o, h, "draw", &l.stages[v].name, &l.stages[f].name, "false, instances, vertices, topology, blend, depth, cull")
                 item(o, h, "vk.draw(")
                 item(o, h, "gpu.device(h.dev), &mut h.prog, ")
                 srcn(o, v as u64)
@@ -402,6 +433,10 @@ fn handle_source(h: &Header, l: &Lanes, img: &Image, o: &mut [u8; ..196608]) {
                 item(o, h, "gpu.Blend, depth: bool, cull: ")
                 item(o, h, "gpu.Cull, idx: &")
                 item(o, h, "gpu.Buffer<u32>) {\n    ")
+                src(o, "if ")
+                item(o, h, "host.gpu_debug() { ")
+                item(o, h, "gpu.debug_indices(h.dev, idx, first, count) }\n    ")
+                trace_call(o, h, "draw", &l.stages[v].name, &l.stages[f].name, "true, instances, count, topology, blend, depth, cull")
                 item(o, h, "vk.draw_indexed(")
                 item(o, h, "gpu.device(h.dev), &mut h.prog, ")
                 srcn(o, v as u64)

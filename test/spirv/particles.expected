@@ -287,7 +287,7 @@ shader particles @15:8
                    OpStore %8 %11
                    OpReturn
                    OpFunctionEnd
-  engine spirv: <shader particles>, 175 lines of Gyr
+  engine spirv: <shader particles>, 181 lines of Gyr
 // hal.engines.spirv: shader particles (docs/stdlib.md), as its lower wrote it
 use hal.host as particles__host
 use gpu as particles__gpu
@@ -452,14 +452,20 @@ fn particles__load(dev: &mut particles__gpu.Gpu) -> particles__Lanes {
     particles__Lanes { dev: dev, prog: p }
 }
 
-fn particles__bind_frame(h: &mut particles__Lanes, v: &Frame) { particles__vk.bind_uniform(particles__gpu.device(h.dev), &mut h.prog, 0, particles__host.addr_of(v), 24) }
-fn particles__bind_ps(h: &mut particles__Lanes, v: &mut particles__gpu.Buffer<Particle>) { particles__vk.bind_storage(&mut h.prog, 1, particles__gpu.raw(v)) }
-fn particles__run_step(h: &mut particles__Lanes, groups: u32) { particles__vk.dispatch(particles__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
+fn particles__reload(h: &mut particles__Lanes, path: &[u8]) -> bool {
+    if let Some(next) = particles__vk.prog_reload(particles__gpu.device(h.dev), &h.prog, path, 4138264162974658628, &particles__STAGES, &particles__KINDS, 0) { h.prog = next; return true }
+    false
+}
+
+fn particles__bind_frame(h: &mut particles__Lanes, v: &Frame) { particles__gpu.trace_binding(h.dev, "particles.frame", 24); particles__vk.bind_uniform(particles__gpu.device(h.dev), &mut h.prog, 0, particles__host.addr_of(v), 24) }
+fn particles__bind_ps(h: &mut particles__Lanes, v: &mut particles__gpu.Buffer<Particle>) { if particles__host.gpu_debug() { particles__gpu.debug_storage(h.dev, v) }; particles__gpu.trace_binding(h.dev, "particles.ps", particles__gpu.raw(v).bytes); particles__vk.bind_storage(&mut h.prog, 1, particles__gpu.raw(v)) }
+fn particles__run_step(h: &mut particles__Lanes, groups: u32) { particles__gpu.trace_dispatch(h.dev, "particles.step", groups, 1, 1); particles__vk.dispatch(particles__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
 fn particles__draw_corner_shade(h: &mut particles__Lanes, instances: u32, vertices: u32, topology: u32, blend: particles__gpu.Blend, depth: bool, cull: particles__gpu.Cull) {
-    particles__vk.draw(particles__gpu.device(h.dev), &mut h.prog, 1, 2, instances, vertices, topology, particles__gpu.blend_bits(blend), if depth { 1 } else { 0 }, particles__gpu.cull_bits(cull))
+    particles__gpu.trace_draw(h.dev, "particles.corner/shade", false, instances, vertices, topology, blend, depth, cull); particles__vk.draw(particles__gpu.device(h.dev), &mut h.prog, 1, 2, instances, vertices, topology, particles__gpu.blend_bits(blend), if depth { 1 } else { 0 }, particles__gpu.cull_bits(cull))
 }
 fn particles__draw_indexed_corner_shade(h: &mut particles__Lanes, instances: u32, count: u32, first: u32, base: u32, topology: u32, blend: particles__gpu.Blend, depth: bool, cull: particles__gpu.Cull, idx: &particles__gpu.Buffer<u32>) {
-    particles__vk.draw_indexed(particles__gpu.device(h.dev), &mut h.prog, 1, 2, instances, count, first, base, topology, particles__gpu.blend_bits(blend), if depth { 1 } else { 0 }, particles__gpu.cull_bits(cull), particles__gpu.raw(idx))
+    if particles__host.gpu_debug() { particles__gpu.debug_indices(h.dev, idx, first, count) }
+    particles__gpu.trace_draw(h.dev, "particles.corner/shade", true, instances, count, topology, blend, depth, cull); particles__vk.draw_indexed(particles__gpu.device(h.dev), &mut h.prog, 1, 2, instances, count, first, base, topology, particles__gpu.blend_bits(blend), if depth { 1 } else { 0 }, particles__gpu.cull_bits(cull), particles__gpu.raw(idx))
 }
 fn particles__submit(h: &mut particles__Lanes) { particles__gpu.flush(h.dev) }
 async fn particles__readback(h: &mut particles__Lanes) { await particles__gpu.submit(h.dev) }

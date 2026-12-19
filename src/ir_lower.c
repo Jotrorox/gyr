@@ -8563,7 +8563,7 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	    (strcmp(fd->name, "exec_full") && strcmp(fd->name, "prio") &&
 	     strcmp(fd->name, "executor") && strcmp(fd->name, "word_sized") &&
 	     strcmp(fd->name, "wake_ring") && strcmp(fd->name, "prof_gpu") &&
-	     strcmp(fd->name, "app_loop") &&
+	     strcmp(fd->name, "gpu_debug") && strcmp(fd->name, "app_loop") &&
 	     strcmp(fd->name, "key_str") && strcmp(fd->name, "key_flat")) ||
 	    !attr(fd->node, ATTR_INTRINSIC))
 		return -1;
@@ -8589,6 +8589,8 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	 * (docs/gpu.md §7): std.gpu's frame lines fold away otherwise */
 	if (!strcmp(fd->name, "prof_gpu"))
 		return L->p->prof_gpu != 0;
+	if (!strcmp(fd->name, "gpu_debug"))
+		return L->p->gpu_debug != 0;
 	/* exec.event.executor(): whether the program runs an executor at all;
 	 * sync.word_sized<T>(): whether T is an integer of at most 4 bytes,
 	 * which a Spsc carries in a FIFO word (docs/cores.md §4) */

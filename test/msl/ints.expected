@@ -145,7 +145,7 @@ shader ints @19:8
         c_0.ab = t36;
         if (gyr_gid.x < n_cases) b_cases[gyr_gid.x] = c_0;
     }
-  engine msl: <shader ints>, 38 lines of Gyr
+  engine msl: <shader ints>, 43 lines of Gyr
 // hal.engines.msl: shader ints (docs/stdlib.md), as its lower wrote it
 use hal.host as ints__host
 use gpu as ints__gpu
@@ -180,8 +180,13 @@ fn ints__load(dev: &mut ints__gpu.Gpu) -> ints__Lanes {
     ints__Lanes { dev: dev, prog: p }
 }
 
-fn ints__bind_cases(h: &mut ints__Lanes, v: &mut ints__gpu.Buffer<Case>) { ints__mtl.bind_storage(&mut h.prog, 0, ints__gpu.raw(v)) }
-fn ints__run_run(h: &mut ints__Lanes, groups: u32) { ints__mtl.dispatch(ints__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
+fn ints__reload(h: &mut ints__Lanes, path: &[u8]) -> bool {
+    if let Some(next) = ints__mtl.prog_reload(ints__gpu.device(h.dev), &h.prog, path, 819479746088897948, &ints__NAMES, &ints__STAGES, &ints__KINDS, 0) { h.prog = next; return true }
+    false
+}
+
+fn ints__bind_cases(h: &mut ints__Lanes, v: &mut ints__gpu.Buffer<Case>) { if ints__host.gpu_debug() { ints__gpu.debug_storage(h.dev, v) }; ints__gpu.trace_binding(h.dev, "ints.cases", ints__gpu.raw(v).bytes); ints__mtl.bind_storage(&mut h.prog, 0, ints__gpu.raw(v)) }
+fn ints__run_run(h: &mut ints__Lanes, groups: u32) { ints__gpu.trace_dispatch(h.dev, "ints.run", groups, 1, 1); ints__mtl.dispatch(ints__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
 fn ints__submit(h: &mut ints__Lanes) { ints__gpu.flush(h.dev) }
 async fn ints__readback(h: &mut ints__Lanes) { await ints__gpu.submit(h.dev) }
   end of <shader ints>

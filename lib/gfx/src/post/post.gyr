@@ -35,12 +35,16 @@ pub shader filter {
     }
 }
 
-fn pass(dev: &mut Gpu, var sh: Shader<filter, Loaded>, smp: &Sampler, src: &Texture, top: &Texture, dst: &Texture, dx: f32, dy: f32, opacity: f32) -> bool {
-    if !gpu.target(dev, dst) { return false }
+fn pass(name: &[u8], dev: &mut Gpu, var sh: Shader<filter, Loaded>, smp: &Sampler, src: &Texture, top: &Texture, dst: &Texture, dx: f32, dy: f32, opacity: f32) -> bool {
+    let colors: [&Texture; 1] = [dst]
+    let render = match gpu.begin_pass(dev, gpu.color_pass(name, &colors)) {
+        Ok(r) => r,
+        Err(_) => { return false }
+    }
     let p = Params { step: simd<f32, 2>.from([dx, dy]), opacity: opacity }
     sh.bind(params = &p, source = src, top = top, smp = smp)
     sh.draw(tri, process, vertices = 3, topology = TriangleList)
-    gpu.target_window(dev)
+    gpu.end_pass(render)
     true
 }
 
@@ -52,12 +56,12 @@ pub fn blur(dev: &mut Gpu, sh: Shader<filter, Loaded>, smp: &Sampler, src: &Text
     let c = gpu.raw_texture(dst)
     if a.image == b.image || b.image == c.image || !(spacing > 0.0) { return false }
     if a.width != b.width || a.height != b.height || b.width != c.width || b.height != c.height { return false }
-    if !pass(dev, sh, smp, src, src, tmp, spacing / a.width as f32, 0.0, -1.0) { return false }
-    pass(dev, sh, smp, tmp, tmp, dst, 0.0, spacing / b.height as f32, -1.0)
+    if !pass("blur horizontal", dev, sh, smp, src, src, tmp, spacing / a.width as f32, 0.0, -1.0) { return false }
+    pass("blur vertical", dev, sh, smp, tmp, tmp, dst, 0.0, spacing / b.height as f32, -1.0)
 }
 
 pub fn over(dev: &mut Gpu, sh: Shader<filter, Loaded>, smp: &Sampler, base: &Texture, layer: &Texture, dst: &Texture, opacity: f32) -> bool {
     let d = gpu.raw_texture(dst).image
     if d == gpu.raw_texture(base).image || d == gpu.raw_texture(layer).image { return false }
-    pass(dev, sh, smp, base, layer, dst, 0.0, 0.0, opacity.max(0.0).min(1.0))
+    pass("over", dev, sh, smp, base, layer, dst, 0.0, 0.0, opacity.max(0.0).min(1.0))
 }

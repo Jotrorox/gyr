@@ -12,6 +12,19 @@ trap 'rm -rf "$tmp"' EXIT
 
 run_bounded() { bounded "$@" || exit 1; }
 
+# Only the two translucent UI samples may round one channel differently.
+blend=$root/test/desktop/blend.awk
+printf '%s\n' 'gui.check ghost at 147 128: 17 21 31 255' 'gui.check selection_wash at 20 49: 11 38 77 255' >"$tmp/ref"
+sed 's/21 31/21 30/;s/11 38/10 38/' "$tmp/ref" >"$tmp/rounded"
+awk -f "$blend" "$tmp/ref" "$tmp/rounded" || exit 1
+for change in 's/21 31/21 29/' 's/11 38/11 37/' 's/147 128/147 127/' '1d'; do
+    sed "$change" "$tmp/ref" >"$tmp/wrong"
+    if awk -f "$blend" "$tmp/ref" "$tmp/wrong"; then
+        echo "FAIL  desktop accepted an unrelated pixel or layout change" >&2
+        exit 1
+    fi
+done
+
 for app in widgets arena code charts studio view plasma workspace windows; do
     run_bounded 300 "$gyr" build --host windows-x86_64 "$root/examples/$app" -o "$tmp/$app.exe"
 done
@@ -45,13 +58,23 @@ case "$(uname -s) $(uname -m)" in
     "Linux x86_64"|"Linux aarch64")
         native=linux-$(uname -m)
         ext=
-        export SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-dummy}
+        export SDL_AUDIO_DRIVER="${SDL_AUDIO_DRIVER:-dummy}"
         run_bounded 120 "$tmp/$native"
         run_bounded 120 "$tmp/workspace-$(uname -m)" --smoke ;;
     *) echo "unsupported desktop host" >&2; exit 1 ;;
 esac
+# Exercise the real Vulkan loader and driver for this desktop, including
+# explicit passes, queued uploads and the reload/inspection round trip.
+GYR_GPU_SPIRV=1 sh "$root/test/gpu/run.sh" "$gyr" "$root" || exit 1
 for lib in game gui; do
     run_bounded 300 "$gyr" build --host "$native" "$root/test/$lib/check" -o "$tmp/$lib$ext"
     run_bounded 120 "$tmp/$lib$ext" > "$tmp/$lib.out"
-    diff -u "$root/test/$lib/expected/check.txt" "$tmp/$lib.out" || exit 1
+    expected=$root/test/$lib/expected/check.txt
+    if [ "$lib" = gui ] && [ -z "$ext" ] && ! cmp -s "$expected" "$tmp/$lib.out"; then
+        if awk -f "$blend" "$expected" "$tmp/$lib.out"; then
+            echo "ok    Linux GUI matches within one step on blended samples"
+            continue
+        fi
+    fi
+    diff -u "$expected" "$tmp/$lib.out" || exit 1
 done

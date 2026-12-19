@@ -23,6 +23,7 @@ options:
   --locked        refuse a dependency that gyr.lock does not record
   --cache         print what the cache under .gyr/cache gave each module
   --no-cache      neither read nor write the cache (docs/toolchain.md)
+  --gpu-debug     run, build: diagnose invalid GPU operations
   --strict-timing an ISR over its cycle budget is an error, not a warning
   --strict-events a wait the two-waiters check cannot follow is an error
   --debug         build: also write the write hook's side table (.regions)

@@ -1,0 +1,67 @@
+gpu: resource create buffer device=1 id=101 bytes=2048
+gpu: resource create texture device=1 id=102 bytes=4096
+gpu: resource create texture device=1 id=103 bytes=4096
+gpu: frame 1
+gpu: target image=102 size=16x16 format=125
+gpu: bind paint.pk bytes=16
+gpu: bind paint.vs bytes=2048
+gpu: draw paint.put/solid instances=1 count=6 topology=3 blend=0 depth=false cull=0
+gpu: end frame passes=0 draws=1 dispatches=0 bindings=2 uploaded_bytes=0
+gpu: frame 2
+gpu: bind paint.pk bytes=16
+gpu: draw paint.put/where_ instances=1 count=4 topology=4 blend=0 depth=false cull=0
+gpu: end frame passes=0 draws=1 dispatches=0 bindings=1 uploaded_bytes=0
+gpu: frame 3
+gpu: bind paint.pk bytes=16
+gpu: draw paint.put/solid instances=1 count=4 topology=4 blend=0 depth=false cull=0
+gpu: end frame passes=0 draws=1 dispatches=0 bindings=1 uploaded_bytes=0
+gpu: frame 4
+gpu: bind paint.pk bytes=16
+gpu: draw paint.put/smooth instances=1 count=4 topology=4 blend=0 depth=false cull=0
+gpu: end frame passes=0 draws=1 dispatches=0 bindings=1 uploaded_bytes=0
+gpu: frame 5
+gpu: bind paint.pk bytes=16
+gpu: draw paint.put/solid instances=1 count=4 topology=0 blend=0 depth=false cull=0
+gpu: end frame passes=0 draws=1 dispatches=0 bindings=1 uploaded_bytes=0
+gpu: frame 6
+gpu: bind paint.pk bytes=16
+gpu: draw paint.put/solid instances=1 count=2 topology=1 blend=0 depth=false cull=0
+gpu: bind paint.pk bytes=16
+gpu: draw paint.put/solid instances=1 count=3 topology=2 blend=0 depth=false cull=0
+gpu: end frame passes=0 draws=2 dispatches=0 bindings=2 uploaded_bytes=0
+gpu: frame 7
+gpu: bind paint.pk bytes=16
+gpu: draw paint.put/solid instances=1 count=4 topology=4 blend=0 depth=false cull=0
+gpu: bind paint.pk bytes=16
+gpu: draw paint.put/solid instances=1 count=4 topology=4 blend=1 depth=false cull=0
+gpu: end frame passes=0 draws=2 dispatches=0 bindings=2 uploaded_bytes=0
+gpu: frame 8
+gpu: bind paint.pk bytes=16
+gpu: draw paint.put/solid instances=1 count=4 topology=4 blend=0 depth=true cull=0
+gpu: bind paint.pk bytes=16
+gpu: draw paint.put/solid instances=1 count=4 topology=4 blend=0 depth=true cull=0
+gpu: end frame passes=0 draws=2 dispatches=0 bindings=2 uploaded_bytes=0
+gpu: frame 9
+gpu: bind paint.pk bytes=16
+gpu: draw paint.put/solid instances=1 count=4 topology=4 blend=0 depth=true cull=0
+gpu: bind paint.pk bytes=16
+gpu: draw paint.put/solid instances=1 count=4 topology=4 blend=0 depth=true cull=0
+gpu: end frame passes=0 draws=2 dispatches=0 bindings=2 uploaded_bytes=0
+gpu: frame 10
+gpu: bind paint.pk bytes=16
+gpu: draw paint.put/solid instances=1 count=4 topology=4 blend=0 depth=false cull=0
+gpu: bind paint.pk bytes=16
+gpu: draw paint.put/solid instances=1 count=4 topology=4 blend=0 depth=false cull=0
+gpu: end frame passes=0 draws=2 dispatches=0 bindings=2 uploaded_bytes=0
+gpu: resource create texture device=1 id=104 bytes=64
+gpu: frame 11
+gpu: upload image=104 x=0 y=0 size=4x4 bytes=64 queued=false
+gpu: resource create texture device=1 id=105 bytes=256
+gpu: resource create sampler device=1 id=106 bytes=0
+gpu: target image=105 size=4x4 format=125
+gpu: bind look.pk bytes=16
+gpu: bind look.vs bytes=2048
+gpu: look.img image=104 size=4x4 format=70
+gpu: bind look.near bytes=0
+gpu: draw look.put/tex instances=1 count=4 topology=4 blend=0 depth=false cull=0
+gpu: end frame passes=0 draws=1 dispatches=0 bindings=4 uploaded_bytes=64

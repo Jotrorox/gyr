@@ -1,0 +1,59 @@
+// Optional development checks: hal.host.gpu_debug() is a build-time constant.
+// Calls returning a bool report and reject the operation. Infallible calls
+// diagnose and trap before sending invalid commands to the driver.
+use gpu.backend
+use os.stdio
+
+pub use gpu.caps.Capabilities
+pub use gpu.caps.Adapters
+
+// Vulkan lists physical devices. Metal exposes the system default, and
+// CPU lanes has a single software device. Opening a device picks as usual.
+pub fn adapters(g: &Gpu) -> Result<Adapters, Error> { backend.adapters(&g.d) }
+
+pub fn capabilities(g: &Gpu) -> Capabilities { backend.capabilities(&g.d) }
+
+// Checks the usage flags of gpu.texture. Metal probes with a temporary
+// one-pixel allocation, so query this at setup rather than per draw.
+pub fn supports_format(g: &Gpu, format: Format) -> bool {
+    let (vf, texel) = format_spec(format)
+    backend.supports_format(&g.d, vf, texel)
+}
+
+pub fn supports_samples(g: &Gpu, samples: u32) -> bool { backend.supports_samples(&g.d, samples) }
+
+fn reject(message: &[u8]) -> bool {
+    stdio.err("gyr: gpu-debug: ")
+    stdio.err(message)
+    stdio.err("\n")
+    false
+}
+
+fn validate_device(g: &Gpu, device: u64) -> bool {
+    backend.device_handle(&g.d) == device || reject("resource belongs to a different device")
+}
+
+// Called by the generated shader handles only when --gpu-debug is on.
+pub fn debug_storage<T>(g: &Gpu, b: &Buffer<T>) {
+    assert(validate_device(g, b.device))
+    if let Usage.Storage = b.usage { return }
+    assert(reject("storage binding requires a buffer created with Usage.Storage"))
+}
+
+pub fn debug_texture(g: &Gpu, t: &Texture) { assert(validate_device(g, t.device)) }
+
+pub fn debug_sampler(g: &Gpu, s: &Sampler) { assert(validate_device(g, s.device)) }
+
+pub fn debug_indices(g: &Gpu, b: &Buffer<u32>, first: u32, count: u32) {
+    assert(validate_device(g, b.device))
+    if let Usage.Index = b.usage {
+        assert(first as u64 + count as u64 <= b.n as u64 || reject("draw_indexed: first + count exceeds the index buffer length"))
+        return
+    }
+    assert(reject("draw_indexed requires a buffer created with Usage.Index"))
+}
+
+fn debug_upload(g: &Gpu, t: &Texture) {
+    debug_texture(g, t)
+    assert(!backend.depth_format(&t.t) || reject("depth textures cannot be uploaded, use a depth pass"))
+}

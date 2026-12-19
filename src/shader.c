@@ -11,6 +11,8 @@
 #include "comptime.h"
 
 #include <inttypes.h>
+#include <errno.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1415,6 +1417,34 @@ static struct sh_state *state_of(struct program *p)
 	return p->shaders;
 }
 
+/* The stable part of a shader's interface. Ignore source positions and
+ * the stage bodies' token ranges. Include nested field layouts, workgroup
+ * shape and the parser's sampled/storage texture decisions. */
+static uint64_t interface_hash(const struct cval *v, uint64_t h)
+{
+	h = (h ^ v->kind) * UINT64_C(1099511628211);
+	if (v->kind == CV_INT || v->kind == CV_BOOL)
+		return (h ^ (uint64_t)v->u.i) * UINT64_C(1099511628211);
+	if (v->kind != CV_STRUCT && v->kind != CV_ENUM && v->kind != CV_ARRAY)
+		return h;
+	h = (h ^ v->tag) * UINT64_C(1099511628211);
+	h = (h ^ v->u.agg.n) * UINT64_C(1099511628211);
+	const struct cval *sp = NULL, *first = NULL, *count = NULL;
+	if (v->kind == CV_STRUCT) {
+		sp = get(v, "sp");
+		if (get(v, "workgroup")) {
+			first = get(v, "first");
+			count = get(v, "count");
+		}
+	}
+	for (uint32_t i = 0; i < v->u.agg.n; i++) {
+		const struct cval *x = &v->u.agg.e[i];
+		if (x != sp && x != first && x != count)
+			h = interface_hash(x, h);
+	}
+	return h;
+}
+
 /* One shader: its Header and tokens to std.shader.parse; the Lanes it
  * returns onto x->val, the Header onto the declaration's val. */
 static void one_shader(struct lib *L, struct sh_use *u)
@@ -1447,6 +1477,10 @@ static void one_shader(struct lib *L, struct sh_use *u)
 				toks ? ct_ref(L->ev, toks, tref, x->sp) : NULL};
 	struct cval *lanes = args[0] && args[1] ? ct_call(L->ev, x->aux, parse->node, args, 2) : NULL;
 	if (!lanes || ct_failed(L->ev))
+		return;
+	uint64_t id = interface_hash(h, UINT64_C(14695981039346656037));
+	id = interface_hash(get(lanes, "bindings"), id);
+	if (set_int(L, h, "interface_id", id & INT64_MAX))
 		return;
 	u->lanes = x->val = ct_keep(L->ev, lanes, x->sp);
 	u->hdr = u->d->val = ct_keep(L->ev, h, x->sp);
@@ -1770,6 +1804,69 @@ const struct shader_source *shader_sources(const struct program *p, uint32_t *n)
 	const struct sh_state *st = p->shaders;
 	*n = st ? st->nsrc : 0;
 	return st ? st->src : NULL;
+}
+
+/* GSH1, little endian. Publish one complete file at a time. The runtime
+ * also checks the interface, lengths and checksum before calling a driver. */
+void shader_emit(struct program *p, const char *dir)
+{
+	const struct sh_state *st = p->shaders;
+	int emitted = 0;
+	for (uint32_t i = 0; st && i < st->n; i++) {
+		const struct sh_use *u = &st->v[i];
+		if (!u->img)
+			continue;
+		const struct cval *msl = get(u->img, "msl"), *words = get(u->img, "words");
+		const struct cval *lens = get(u->img, "len");
+		if (!msl && (!words || !lens))
+			continue;
+		char path[4096], tmp[4160];
+		int n = snprintf(path, sizeof path, "%s/%s%s%s.gsh", dir,
+				 u->mod == p->mods[0] ? "" : u->mod->name,
+				 u->mod == p->mods[0] ? "" : ".", u->x->name);
+		if (n < 0 || (size_t)n >= sizeof path) {
+			error_plain("--emit-shaders: output path exceeds 4095 bytes");
+			return;
+		}
+		uint64_t id = (uint64_t)get_int(u->hdr, "interface_id");
+		uint32_t head[14] = {0x31485347, msl ? 2 : 1, (uint32_t)id, (uint32_t)(id >> 32),
+				     arr_len(get(u->lanes, "stages")), 0};
+		uint32_t size = msl ? arr_len(msl) : 4 * arr_len(words);
+		if (msl)
+			head[6] = size;
+		else
+			for (uint32_t k = 0; k < arr_len(lens) && k < 8; k++)
+				head[6 + k] = (uint32_t)arr_at(lens, k)->u.i;
+		uint8_t *payload = arena_alloc(&p->a, size);
+		uint32_t sum = 2166136261u;
+		for (uint32_t k = 0; k < 8; k++)
+			sum = (sum ^ head[6 + k]) * 16777619u;
+		for (uint32_t k = 0; k < size; k++) {
+			payload[k] = msl ? (uint8_t)arr_at(msl, k)->u.i :
+				(uint8_t)((uint32_t)arr_at(words, k / 4)->u.i >> (8 * (k % 4)));
+			sum = (sum ^ payload[k]) * 16777619u;
+		}
+		head[5] = sum;
+		snprintf(tmp, sizeof tmp, "%s.tmp.%ld", path, (long)getpid());
+		FILE *f = fopen(tmp, "wbx");
+		if (!f) {
+			error_plain("cannot create %s: %s", tmp, strerror(errno));
+			return;
+		}
+		for (uint32_t k = 0; k < 14; k++)
+			for (unsigned j = 0; j < 4; j++)
+				fputc((uint8_t)(head[k] >> (8 * j)), f);
+		int bad = fwrite(payload, 1, size, f) != size || ferror(f);
+		if (fclose(f) || bad || rename(tmp, path)) {
+			error_plain("cannot publish %s: %s", path, strerror(errno));
+			remove(tmp);
+			return;
+		}
+		printf("shader %s (%s, %u bytes)\n", path, st->engine, size);
+		emitted++;
+	}
+	if (!emitted)
+		error_plain("--emit-shaders needs a loaded Metal or Vulkan shader");
 }
 
 int shader_print_size(const struct program *p, const char *name, shader_fn_size size, void *ctx,

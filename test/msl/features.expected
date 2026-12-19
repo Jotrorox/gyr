@@ -216,7 +216,7 @@ shader features @17:8
         const float4 t100 = b_img.sample(b_smp, gyr_in.v0);
         return t100;
     }
-  engine msl: <shader features>, 52 lines of Gyr
+  engine msl: <shader features>, 58 lines of Gyr
 // hal.engines.msl: shader features (docs/stdlib.md), as its lower wrote it
 use hal.host as features__host
 use gpu as features__gpu
@@ -255,17 +255,23 @@ fn features__load(dev: &mut features__gpu.Gpu) -> features__Lanes {
     features__Lanes { dev: dev, prog: p }
 }
 
-fn features__bind_cfg(h: &mut features__Lanes, v: &Cfg) { features__mtl.bind_uniform(features__gpu.device(h.dev), &mut h.prog, 0, features__host.addr_of(v), 24) }
-fn features__bind_vs(h: &mut features__Lanes, v: &mut features__gpu.Buffer<simd<f32, 4>>) { features__mtl.bind_storage(&mut h.prog, 1, features__gpu.raw(v)) }
-fn features__bind_us(h: &mut features__Lanes, v: &mut features__gpu.Buffer<simd<u32, 2>>) { features__mtl.bind_storage(&mut h.prog, 2, features__gpu.raw(v)) }
-fn features__bind_img(h: &mut features__Lanes, v: &features__gpu.Texture) { features__mtl.bind_texture(&mut h.prog, 3, features__gpu.raw_texture(v)) }
-fn features__bind_smp(h: &mut features__Lanes, v: &features__gpu.Sampler) { features__mtl.bind_sampler(&mut h.prog, 4, features__gpu.raw_sampler(v)) }
-fn features__run_run(h: &mut features__Lanes, groups: u32) { features__mtl.dispatch(features__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
+fn features__reload(h: &mut features__Lanes, path: &[u8]) -> bool {
+    if let Some(next) = features__mtl.prog_reload(features__gpu.device(h.dev), &h.prog, path, 1645920966131160660, &features__NAMES, &features__STAGES, &features__KINDS, 0) { h.prog = next; return true }
+    false
+}
+
+fn features__bind_cfg(h: &mut features__Lanes, v: &Cfg) { features__gpu.trace_binding(h.dev, "features.cfg", 24); features__mtl.bind_uniform(features__gpu.device(h.dev), &mut h.prog, 0, features__host.addr_of(v), 24) }
+fn features__bind_vs(h: &mut features__Lanes, v: &mut features__gpu.Buffer<simd<f32, 4>>) { if features__host.gpu_debug() { features__gpu.debug_storage(h.dev, v) }; features__gpu.trace_binding(h.dev, "features.vs", features__gpu.raw(v).bytes); features__mtl.bind_storage(&mut h.prog, 1, features__gpu.raw(v)) }
+fn features__bind_us(h: &mut features__Lanes, v: &mut features__gpu.Buffer<simd<u32, 2>>) { if features__host.gpu_debug() { features__gpu.debug_storage(h.dev, v) }; features__gpu.trace_binding(h.dev, "features.us", features__gpu.raw(v).bytes); features__mtl.bind_storage(&mut h.prog, 2, features__gpu.raw(v)) }
+fn features__bind_img(h: &mut features__Lanes, v: &features__gpu.Texture) { if features__host.gpu_debug() { features__gpu.debug_texture(h.dev, v) }; features__gpu.trace_texture(h.dev, "features.img", v); features__mtl.bind_texture(&mut h.prog, 3, features__gpu.raw_texture(v)) }
+fn features__bind_smp(h: &mut features__Lanes, v: &features__gpu.Sampler) { if features__host.gpu_debug() { features__gpu.debug_sampler(h.dev, v) }; features__gpu.trace_binding(h.dev, "features.smp", 0); features__mtl.bind_sampler(&mut h.prog, 4, features__gpu.raw_sampler(v)) }
+fn features__run_run(h: &mut features__Lanes, groups: u32) { features__gpu.trace_dispatch(h.dev, "features.run", groups, 1, 1); features__mtl.dispatch(features__gpu.device(h.dev), &mut h.prog, 0, groups, 1, 1) }
 fn features__draw_put_paint(h: &mut features__Lanes, instances: u32, vertices: u32, topology: u32, blend: features__gpu.Blend, depth: bool, cull: features__gpu.Cull) {
-    features__mtl.draw(features__gpu.device(h.dev), &mut h.prog, 1, 2, instances, vertices, topology, features__gpu.blend_bits(blend), if depth { 1 } else { 0 }, features__gpu.cull_bits(cull))
+    features__gpu.trace_draw(h.dev, "features.put/paint", false, instances, vertices, topology, blend, depth, cull); features__mtl.draw(features__gpu.device(h.dev), &mut h.prog, 1, 2, instances, vertices, topology, features__gpu.blend_bits(blend), if depth { 1 } else { 0 }, features__gpu.cull_bits(cull))
 }
 fn features__draw_indexed_put_paint(h: &mut features__Lanes, instances: u32, count: u32, first: u32, base: u32, topology: u32, blend: features__gpu.Blend, depth: bool, cull: features__gpu.Cull, idx: &features__gpu.Buffer<u32>) {
-    features__mtl.draw_indexed(features__gpu.device(h.dev), &mut h.prog, 1, 2, instances, count, first, base, topology, features__gpu.blend_bits(blend), if depth { 1 } else { 0 }, features__gpu.cull_bits(cull), features__gpu.raw(idx))
+    if features__host.gpu_debug() { features__gpu.debug_indices(h.dev, idx, first, count) }
+    features__gpu.trace_draw(h.dev, "features.put/paint", true, instances, count, topology, blend, depth, cull); features__mtl.draw_indexed(features__gpu.device(h.dev), &mut h.prog, 1, 2, instances, count, first, base, topology, features__gpu.blend_bits(blend), if depth { 1 } else { 0 }, features__gpu.cull_bits(cull), features__gpu.raw(idx))
 }
 fn features__submit(h: &mut features__Lanes) { features__gpu.flush(h.dev) }
 async fn features__readback(h: &mut features__Lanes) { await features__gpu.submit(h.dev) }

@@ -1,6 +1,6 @@
 # Component resources
 
-The synchronous component host supports guest-defined resources with
+The component host supports guest-defined resources with
 an i32 representation and an optional destructor. The
 [example component](test_resources/tests/handles.wat) defines a factory,
 two borrowers and a caller. The caller creates a resource, lends it to
@@ -15,7 +15,7 @@ to be destroyed.
 * Passing an `own` value invalidates the sender's handle. The receiver
   gets its own index. Moving a borrowed handle or lending and moving the
   same handle in one call traps.
-* Passing a `borrow` value keeps the lender alive until the call returns.
+* Passing a `borrow` value keeps the lender alive until the caller receives the result.
   The component implementing the resource receives its raw representation.
   Other components receive a temporary handle and must release it with
   `resource.drop` before returning. A borrower may lend the resource to a
@@ -23,6 +23,14 @@ to be destroyed.
 * Dropping an owning handle runs the destructor once if one was supplied.
   The handle is invalidated before the destructor runs. Dropping a borrow
   leaves the underlying resource alive.
+
+Asynchronous borrowers must drop their temporary handles before calling
+`task.return` or `task.cancel`. The caller must receive each subtask's
+completion before it can move or drop the owner. For example, the
+[concurrent borrowing test](test_async_lower/tests/loans.wat) starts two
+subtasks with the same resource. Receiving the first result frees one
+loan. The owner remains pinned until the second result arrives, even if
+the second subtask has already returned.
 
 All resource indices are opaque and local to the current component graph.
 A new `call_component` invocation creates a new graph. Use `with_component`

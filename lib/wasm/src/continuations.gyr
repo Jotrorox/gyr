@@ -1,0 +1,88 @@
+// Canonical tasks share one store. A suspended import owns only the
+// portion of each interpreter stack above its entry boundary. Store
+// relative offsets so a different task can be running when it resumes.
+const POOL_SIZE: usize = 8192
+struct Cell { a: usize, b: usize, c: usize, d: usize, next: usize }
+pub struct StackPool { cells: [Cell; ..POOL_SIZE], free: usize }
+pub const EMPTY_POOL: StackPool = StackPool { cells: [], free: 0 }
+pub struct Pause { top: usize, frames: usize, labels: usize, values: usize, awaiting: usize, pc: usize, result: u8, owner: u64 }
+pub const NO_PAUSE: Pause = Pause { top: 0, frames: 0, labels: 0, values: 0, awaiting: 0, pc: 0, result: VOID, owner: 0 }
+
+fn save_cell(pool: &mut StackPool, paused: &mut Pause, a: usize, b: usize, c: usize, d: usize) -> Result<(), Error> {
+    let v = Cell { a: a, b: b, c: c, d: d, next: paused.top }
+    if pool.free == 0 {
+        if pool.cells.len() == POOL_SIZE { return Err(Error.Stack) }
+        pool.cells.push(v)
+        paused.top = pool.cells.len()
+    } else {
+        let i = pool.free
+        pool.free = pool.cells[i - 1].next
+        pool.cells[i - 1] = v
+        paused.top = i
+    }
+    Ok(())
+}
+fn load_cell(pool: &mut StackPool, paused: &mut Pause) -> Result<Cell, Error> {
+    let i = paused.top
+    if i == 0 || i > pool.cells.len() { return Err(Error.State) }
+    let v = pool.cells[i - 1]
+    pool.cells[i - 1].next = pool.free
+    pool.free = i
+    paused.top = v.next
+    Ok(v)
+}
+pub fn canonical_park(m: &mut VM, pool: &mut StackPool, call: &Boundary) -> Result<Pause, Error> {
+    if !m.suspend || m.awaiting == 0 || m.frames.len() < call.depth || call.base > m.values.len() { return Err(Error.State) }
+    let floor = if m.frames.len() == call.depth { m.labels.len() } else { m.frames[call.depth].label }
+    var p = Pause { top: 0, frames: m.frames.len() - call.depth, labels: m.labels.len() - floor,
+        values: m.values.len() - call.base, awaiting: m.awaiting, pc: m.resume_pc, result: call.result, owner: m.ref_owner }
+    charge(m, (p.frames + p.labels + p.values) as u64)?
+    while m.frames.len() > call.depth {
+        let v = m.frames.pop().unwrap()
+        save_cell(pool, &mut p, v.base - call.base, v.label - floor, v.pc, v.results)?
+    }
+    while m.labels.len() > floor {
+        let v = m.labels.pop().unwrap()
+        save_cell(pool, &mut p, v.base - call.base, v.dest, v.keep, 0)?
+    }
+    while m.values.len() > call.base {
+        let v = pop_slot(m)
+        save_cell(pool, &mut p, v.bits as usize, v.hi as usize, 0, 0)?
+    }
+    m.awaiting = call.paused
+    m.resume_pc = call.pc
+    Ok(p)
+}
+pub fn canonical_unpark(m: &mut VM, pool: &mut StackPool, p: &mut Pause) -> Result<Boundary, Error> {
+    if !m.suspend || p.owner != m.ref_owner || p.awaiting == 0 { return Err(Error.State) }
+    let floor = m.labels.len()
+    let call = Boundary { depth: m.frames.len(), base: m.values.len(), paused: m.awaiting, pc: m.resume_pc, result: p.result }
+    if call.depth + p.frames > m.limits.calls || floor + p.labels > m.limits.stack || call.base + p.values > m.limits.stack { return Err(Error.Stack) }
+    for _ in 0..p.values {
+        let v = load_cell(pool, p)?
+        push_slot(m, Slot { bits: v.a as u64, hi: v.b as u64 })?
+    }
+    for _ in 0..p.labels {
+        let v = load_cell(pool, p)?
+        m.labels.push(Label { base: call.base + v.a, dest: v.b, keep: v.c })
+    }
+    for _ in 0..p.frames {
+        let v = load_cell(pool, p)?
+        m.frames.push(Frame { base: call.base + v.a, label: floor + v.b, pc: v.c, results: v.d })
+    }
+    m.awaiting = p.awaiting
+    m.resume_pc = p.pc
+    p = NO_PAUSE
+    Ok(call)
+}
+pub fn canonical_thread(m: &VM, id: usize, name: &[u8], slot: usize) -> Result<usize, Error> {
+    let index = instance_export(m, id, name, 1)?
+    let t = m.tables[index]
+    if ref_kind(t.kind) != FUNCREF || slot >= t.size { return Err(Error.IndirectCall) }
+    let token = m.table[t.start + slot] as u64
+    if !local_func(m, token) { return Err(Error.IndirectCall) }
+    let f = (token & FUNC_MASK) as usize - 1
+    let sig = m.signatures[m.funcs[f].sig]
+    if sig.params.len() != 1 || sig.params[0] != I32 || sig.results.len() != 0 { return Err(Error.IndirectCall) }
+    Ok(f)
+}

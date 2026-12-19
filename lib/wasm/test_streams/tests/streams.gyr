@@ -1,0 +1,67 @@
+use wasm
+use wasm.wasi
+
+// Rebuild each fixture with wasm-tools parse NAME.wat | wasm-tools strip -a -o NAME.wasm.
+const STREAMS: [u8] = comptime io.read_bytes("streams.wasm")
+
+fn run(binary: &[u8], scenario: u8) -> Result<(), wasm.Error> {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, binary, &wasm.DEFAULT_LIMITS, &deps, "", "run", &[scenario, 0, 0, 0], &mut out)
+}
+
+#[test]
+fn stream_events() {
+    run(&STREAMS, 0).unwrap()
+}
+
+#[test]
+fn stream_ownership() {
+    assert(run(&STREAMS, 1) == Err(wasm.Error.Host))
+    assert(run(&STREAMS, 3) == Err(wasm.Error.Host))
+    assert(run(&STREAMS, 4) == Err(wasm.Error.Host))
+    assert(run(&STREAMS, 5) == Err(wasm.Error.Host))
+    assert(run(&STREAMS, 7) == Err(wasm.Error.Signature))
+    assert(run(&STREAMS, 8) == Err(wasm.Error.Host))
+    assert(run(&STREAMS, 9) == Err(wasm.Error.Host))
+}
+
+#[test]
+fn stream_memory_checks() {
+    assert(run(&STREAMS, 2) == Err(wasm.Error.Bounds))
+    assert(run(&STREAMS, 6) == Err(wasm.Error.Bounds))
+}
+
+const TRANSFER: [u8] = comptime io.read_bytes("transfer.wasm")
+
+#[test]
+fn cross_component_future() {
+    run(&TRANSFER, 0).unwrap()
+    assert(run(&TRANSFER, 1) == Err(wasm.Error.Host))
+}
+
+const PARK: [u8] = comptime io.read_bytes("park.wasm")
+
+#[test]
+fn parked_future_reader() {
+    run(&PARK, 0).unwrap()
+    assert(run(&PARK, 1) == Err(wasm.Error.Host))
+}
+
+const UNIT: [u8] = comptime io.read_bytes("unit.wasm")
+
+#[test]
+fn empty_payload() {
+    run(&UNIT, 0).unwrap()
+    assert(run(&UNIT, 1) == Err(wasm.Error.Limit))
+}
+
+#[test]
+fn invalid_stream_types() {
+    // stream<char> and future<list<borrow<resource>>>.
+    let chars = b"\0asm\x0d\0\x01\0\x07\x04\x01\x66\x01\x74"
+    let borrow = b"\0asm\x0d\0\x01\0\x07\x0b\x04\x3f\x7f\0\x68\0\x70\x01\x65\x01\x02"
+    assert(run(chars, 0) == Err(wasm.Error.Invalid))
+    assert(run(borrow, 0) == Err(wasm.Error.Invalid))
+}

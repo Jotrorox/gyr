@@ -1,0 +1,26 @@
+use wasm
+use wasm.wasi
+use str
+
+const THREADS: [u8] = comptime io.read_bytes("threads.wasm")
+
+fn launch_worker(slot: u8) -> Result<(), wasm.Error> {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let args: [u8; 4] = [slot, 0, 0, 0]
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, &THREADS, &wasm.DEFAULT_LIMITS, &deps, "", "run", &args, &mut out)?
+    assert(str.eq(&out, "*\0\0\0"))
+    Ok(())
+}
+
+#[test]
+fn separate_thread_contexts() {
+    launch_worker(0).unwrap()
+}
+
+#[test]
+fn invalid_thread_entry() {
+    assert(launch_worker(1).is_err())
+    assert(launch_worker(2).is_err())
+}

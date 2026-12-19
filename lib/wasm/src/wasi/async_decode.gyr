@@ -1,0 +1,122 @@
+use wasm
+
+fn canon_options(g: &Plan, scope: usize, r: &mut Cursor, initial: Link, lift: bool) -> Result<Link, wasm.Error> {
+    var t = initial
+    let n = arity(r)?
+    var seen: usize = 0
+    for _ in 0..n {
+        let opt = octet(r)?
+        if opt > 7 { return Err(wasm.Error.Unsupported) }
+        if (seen & (1 << opt)) != 0 || (opt < 3 && seen & 7 != 0) { return Err(wasm.Error.Invalid) }
+        seen = seen | (1 << opt)
+        if opt < 3 { t.encoding = opt } else if opt == 6 { t.is_async = true } else {
+            if !lift && (opt == 5 || opt == 7) { return Err(wasm.Error.Invalid) }
+            let index = read_id(g, scope, r, if opt == 3 { 2 } else { 0 })?
+            let source = if opt == 3 { g.memories[index] } else { g.funcs[index] }
+            if source.owner == NONE { return Err(wasm.Error.Unsupported) }
+            if opt == 3 { t.mem = source.name; t.mem_owner = source.owner } else if opt == 4 {
+                t.alloc = source.name
+                t.alloc_owner = source.owner
+            } else if opt == 5 { t.post = source.name; t.post_owner = source.owner } else { t.callback_id = index }
+        }
+    }
+    if (t.callback_id != NONE && !t.is_async) || (t.post_owner != NONE && t.is_async) { return Err(wasm.Error.Invalid) }
+    if t.is_async && t.op != 0 && t.op != 15 && t.op != 16 && t.op != 22 && t.op != 23 { return Err(wasm.Error.Invalid) }
+    if t.op == 9 {
+        if t.alloc_owner != NONE { return Err(wasm.Error.Invalid) }
+        if t.ty != NONE && (g.shapes[t.ty].borrowed || (g.shapes[t.ty].pointer && t.mem_owner == NONE)) { return Err(wasm.Error.Invalid) }
+    }
+    Ok(t)
+}
+
+fn intrinsic(g: &mut Plan, scope: usize, r: &mut Cursor, op: u8) -> Result<(), wasm.Error> {
+    var t = Link { op: op, scope: scope, ..UNBOUND_LINK }
+    if op == 9 {
+        if optional(r)? { expect_byte(r, 0)? } else { t.ty = value_shape(g, scope, r)? }
+        t = canon_options(g, scope, r, t, false)?
+    } else if op == 10 || op == 11 {
+        t.ty = octet(r)? as usize
+        t.resource_id = number(r)?
+        if (t.ty != wasm.I32 as usize && t.ty != wasm.I64 as usize) || t.resource_id > 1 { return Err(wasm.Error.Invalid) }
+        for f in g.funcs {
+            if f.scope == scope && (f.op == 10 || f.op == 11) && f.ty != t.ty { return Err(wasm.Error.Invalid) }
+        }
+    } else if (op >= 14 && op <= 27) || op == 46 || op == 47 {
+        t.ty = read_id(g, scope, r, C_TYPE)?
+        let stream = op <= 20 || op == 46
+        if g.shapes[t.ty].tag != if stream { 0x66 } else { 0x65 } { return Err(wasm.Error.Invalid) }
+        if op == 15 || op == 16 || op == 22 || op == 23 {
+            t = canon_options(g, scope, r, t, false)?
+            let s = g.shapes[t.ty]
+            if s.start < s.end && g.parts[s.start] != NONE {
+                if t.mem_owner == NONE { return Err(wasm.Error.Invalid) }
+                if (op == 15 || op == 22) && g.shapes[g.parts[s.start]].pointer && t.alloc_owner == NONE { return Err(wasm.Error.Invalid) }
+            }
+        } else if op == 17 || op == 18 || op == 24 || op == 25 { t.is_async = optional(r)? }
+    } else if op == 28 || op == 29 {
+        t = canon_options(g, scope, r, t, false)?
+        if t.mem_owner == NONE || (op == 29 && t.alloc_owner == NONE) { return Err(wasm.Error.Invalid) }
+    } else if op == 32 || op == 33 {
+        expect_byte(r, 0)?
+        let m = g.memories[read_id(g, scope, r, 2)?]
+        t.mem = m.name
+        t.mem_owner = m.owner
+    } else if op == 6 { t.is_async = optional(r)? } else if op == 12 || (op >= 41 && op <= 45) {
+        expect_byte(r, 0)?
+    } else if op == 39 {
+        let at = read_id(g, scope, r, CORE_TYPE)?
+        check_core_sig(r.data, at, P2Sig { params: [wasm.I32], result: wasm.VOID })?
+        t.resource_id = read_id(g, scope, r, 1)?
+    } else if op != 5 && op != 13 && op != 30 && op != 31 && (op < 34 || op > 40) && op != 66 { return Err(wasm.Error.Unsupported) }
+    let i = g.funcs.len()
+    g.funcs.push(t)
+    declare(g, scope, 0, i)
+}
+
+// The async ABI lowers at most four direct parameters and always passes
+// nonempty results through caller-owned storage. The scalar is the status.
+fn async_sig(g: &Plan, layouts: &[Abi], t: Link) -> Result<P2Sig, wasm.Error> {
+    let op = t.op
+    var sig = P2Sig { params: [], result: wasm.VOID }
+    if op == 0 || op == 9 {
+        if t.ty != NONE {
+            let l = layouts[t.ty]
+            if l.flat.len() > if op == 0 { 4 } else { 16 } { sig.params.push(wasm.I32) } else { sig.params.extend(&l.flat) }
+            if op == 0 {
+                let ret = g.shapes[t.ty].result
+                if ret != NONE && layouts[ret].flat.len() > 0 { sig.params.push(wasm.I32) }
+                sig.result = wasm.I32
+                if (l.flat.len() > 4 || g.shapes[t.ty].pointer || (ret != NONE && layouts[ret].flat.len() > 0)) && t.mem_owner == NONE { return Err(wasm.Error.Invalid) }
+                if ret != NONE && g.shapes[ret].pointer && t.alloc_owner == NONE { return Err(wasm.Error.Invalid) }
+            }
+        }
+        return Ok(sig)
+    }
+    if op == 10 { sig.result = t.ty as u8; return Ok(sig) }
+    if op == 11 { sig.params.push(t.ty as u8); return Ok(sig) }
+    let n: usize = match op {
+        5 | 12 | 14 | 21 | 31 | 36 | 37 | 38 | 41 | 66 => 0,
+        15 | 16 => 3,
+        22 | 23 | 28 | 29 | 32 | 33 | 35 | 39 | 46 | 47 => 2,
+        _ => 1,
+    }
+    for _ in 0..n { sig.params.push(wasm.I32) }
+    sig.result = match op {
+        14 | 21 => wasm.I64,
+        5 | 13 | 19 | 20 | 26 | 27 | 29 | 30 | 34 | 35 | 36 | 37 | 40 | 46 | 47 => wasm.VOID,
+        _ => wasm.I32,
+    }
+    Ok(sig)
+}
+
+// A thread entry type names an earlier core declaration in the component.
+// Compare the full signature before exposing a worker constructor.
+fn check_core_sig(b: &[u8], at: usize, sig: P2Sig) -> Result<(), wasm.Error> {
+    var r = Cursor { data: b, pos: at, end: b.len() }
+    expect_byte(&mut r, 0x60)?
+    if arity(&mut r)? != sig.params.len() { return Err(wasm.Error.Signature) }
+    for kind in sig.params { expect_byte(&mut r, kind)? }
+    if arity(&mut r)? != if sig.result == wasm.VOID { 0 } else { 1 } { return Err(wasm.Error.Signature) }
+    if sig.result != wasm.VOID { expect_byte(&mut r, sig.result)? }
+    Ok(())
+}

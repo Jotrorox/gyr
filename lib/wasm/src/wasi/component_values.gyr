@@ -1,0 +1,160 @@
+// Component values have their own linear index space. Static sources point
+// to an input image or to one earlier start, never into guest linear memory.
+use wasm
+use str
+use str.utf8
+
+struct ValueSource { ty: usize, result: usize, host: Span }
+fn value_source(g: &mut Plan, ty: usize, result: usize, host: Span) -> Result<usize, wasm.Error> {
+    if g.values.len() >= LINK_LIMIT { return Err(wasm.Error.Limit) }
+    let id = g.values.len()
+    g.values.push(ValueSource { ty: ty, result: result, host: host })
+    Ok(id)
+}
+fn take_argument(g: &mut Plan, scope: usize, r: &mut Cursor, k: u8) -> Result<usize, wasm.Error> {
+    let i = local_mapping(g, scope, k, number(r)?)?
+    if k == C_VALUE {
+        if g.maps[i].consumed { return Err(wasm.Error.Invalid) }
+        g.maps[i].consumed = true
+    }
+    Ok(g.maps[i].index)
+}
+
+struct StartImages { spans: &[Span], bytes: &[u8] }
+fn ignore_starts(images: StartImages) -> Result<(), wasm.Error> { Ok(()) }
+struct StartBank { spans: [Span; >..], bytes: [u8; >..] }
+fn source_image(g: &Graph, bank: StartImages, id: usize) -> Result<&[u8], wasm.Error> {
+    let src = g.values[id]
+    if src.result == NONE { return Ok(part(g.bytes, src.host)) }
+    if src.result >= bank.spans.len() { return Err(wasm.Error.Invalid) }
+    Ok(part(bank.bytes, bank.spans[src.result]))
+}
+
+// Build one aligned tuple from independently rooted result images. Strings
+// and lists contain offsets relative to their original image, including
+// those nested inside lists and variants. Rebase only the active payload.
+#[recursive(max_depth = 40)]
+fn copy_value(c: &mut Context, g: &Graph, x: &mut Image, src: &[u8], ty: usize, at: usize, dst: usize, depth: usize) -> Result<(), wasm.Error> {
+    if depth >= 32 { return Err(wasm.Error.Limit) }
+    p2_spend(c, 1)?
+    let shape = g.shapes[ty]
+    let l = g.layouts[ty]
+    p2_check(src, at, l.size)?
+    p2_check(&x.data, dst, l.size)?
+    let t = shape.tag
+    if t == 0x72 || t == 0x6f {
+        var offset: usize = 0
+        for i in shape.start..shape.end {
+            let item = g.parts[i]
+            offset = aligned(offset, g.layouts[item].align)
+            copy_value(c, g, x, src, item, at + offset, dst + offset, depth + 1)?
+            offset += g.layouts[item].size
+        }
+    } else if variant(t) {
+        let n = shape.end - shape.start
+        let width = discriminant(n)
+        let tag = get(src, at, width)
+        if tag >= n { return Err(wasm.Error.Invalid) }
+        put(&mut x.data, dst, width, tag)
+        let item = g.parts[shape.start + tag]
+        if item != NONE { copy_value(c, g, x, src, item, at + l.offset, dst + l.offset, depth + 1)? }
+    } else if t == 0x70 || t == 0x73 {
+        let start = get(src, at, 4)
+        let count = get(src, at + 4, 4)
+        var pos = x.data.len()
+        if t == 0x73 {
+            p2_check(src, start, count)?
+            if count > MAX_IO - pos { return Err(wasm.Error.Limit) }
+            p2_spend(c, count)?
+            let text = &src[start..start + count]
+            if !utf8.valid(text) { return Err(wasm.Error.Invalid) }
+            x.data.extend(text)
+        } else {
+            let item = g.parts[shape.start]
+            let element = g.layouts[item]
+            if start % element.align != 0 { return Err(wasm.Error.Bounds) }
+            let size = count * element.size
+            p2_check(src, start, size)?
+            pos = reserve_image(x, size, element.align)?
+            for j in 0..count {
+                let offset = j * element.size
+                copy_value(c, g, x, src, item, start + offset, pos + offset, depth + 1)?
+            }
+        }
+        put(&mut x.data, dst, 4, pos)
+        put(&mut x.data, dst + 4, 4, count)
+    } else {
+        let v = get(src, at, l.size)
+        if (t == 0x7f && v > 1) || (t == 0x6d && v >= shape.end - shape.start) || (t == 0x74 && (v > 0x10ffff || (v >= 0xd800 && v < 0xe000))) { return Err(wasm.Error.Invalid) }
+        put(&mut x.data, dst, l.size, v)
+    }
+    Ok(())
+}
+
+fn start_tuple(c: &mut Context, g: &Graph, bank: StartImages, s: Start, x: &mut Image) -> Result<(), wasm.Error> {
+    let ty = s.target.ty
+    let sig = g.shapes[ty]
+    let layout = g.layouts[ty]
+    _ = reserve_image(x, layout.size, layout.align)?
+    var offset: usize = 0
+    for i in 0..sig.end - sig.start {
+        let arg = g.parts[sig.start + i]
+        let l = g.layouts[arg]
+        offset = aligned(offset, l.align)
+        let image = source_image(g, bank, g.operands[s.args + i])?
+        copy_value(c, g, x, image, arg, 0, offset, 0)?
+        offset += l.size
+    }
+    Ok(())
+}
+fn store_result(bank: &mut StartBank, result: &[u8]) -> Result<(), wasm.Error> {
+    let start = bank.bytes.len()
+    if result.len() > MAX_IO - start { return Err(wasm.Error.Limit) }
+    bank.bytes.extend(result)
+    bank.spans.push(Span { start: start, end: bank.bytes.len() })
+    Ok(())
+}
+
+// Host-supplied values are independent canonical images. Their types come
+// from the component import declarations, not from caller-provided tags.
+pub struct ComponentValue { pub name: &[u8], pub data: &[u8] }
+pub struct ComponentValues { session: &ComponentSession, images: StartImages }
+fn add_values(g: &mut Plan, b: &mut [u8; >..], inputs: &[ComponentValue]) -> Result<(), wasm.Error> {
+    if inputs.len() > LINK_LIMIT { return Err(wasm.Error.Limit) }
+    for input in inputs {
+        if input.name.len() > 256 || input.data.len() > MAX_IO || b.len() + input.name.len() + input.data.len() > MAX_IO { return Err(wasm.Error.Limit) }
+        for item in g.provisions {
+            if str.eq(part(b, item.name), input.name) { return Err(wasm.Error.Invalid) }
+        }
+        let start = b.len()
+        b.extend(input.name)
+        let at = b.len()
+        b.extend(input.data)
+        let id = value_source(g, NONE, NONE, Span { start: at, end: b.len() })?
+        g.provisions.push(Named { name: Span { start: start, end: at }, kind: C_VALUE, index: id })
+    }
+    Ok(())
+}
+fn check_inputs(c: &mut Context, g: &Graph) -> Result<(), wasm.Error> {
+    var x = blank()
+    for v in g.values {
+        if v.result != NONE || v.host.end == 0 { continue }
+        if v.ty == NONE { return Err(wasm.Error.MissingImport) }
+        let l = g.layouts[v.ty]
+        x.data.clear()
+        _ = reserve_image(&mut x, l.size, l.align)?
+        copy_value(c, g, &mut x, part(g.bytes, v.host), v.ty, 0, 0, 0)?
+    }
+    Ok(())
+}
+pub fn exported_value(values: &ComponentValues, iface: &[u8], name: &[u8]) -> Result<&[u8], wasm.Error> {
+    let s = values.session
+    let i = if iface.len() == 0 { s.root } else { session_member(s, s.root, iface, C_INSTANCE)? }
+    let id = session_member(s, i, name, C_VALUE)?
+    source_image(s.graph, values.images, id)
+}
+fn ignore_values(values: &ComponentValues) -> Result<(), wasm.Error> { Ok(()) }
+fn done_start(last: &[u8]) -> Result<Option<ComponentCall>, wasm.Error> { Ok(None) }
+pub fn start_component(c: &mut Context, binary: &[u8], limits: &wasm.Limits, deps: &[Component], inputs: &[ComponentValue], ready: fn(&ComponentValues) -> Result<(), wasm.Error>) -> Result<(), wasm.Error> {
+    with_component_values(c, binary, limits, deps, inputs, ready, done_start)
+}

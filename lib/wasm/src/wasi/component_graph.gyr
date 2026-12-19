@@ -38,7 +38,7 @@ fn alias_entry(g: &mut Plan, scope: usize, r: &mut Cursor, types: bool) -> Resul
         if kind == C_FUNC {
             let ty = g.lifts[i].ty
             i = g.lifts.len()
-            g.lifts.push(Link { name: field, iface: wasi, ty: ty, ..UNBOUND_LINK })
+            g.lifts.push(Link { name: field, iface: wasi, ty: ty, scope: scope, ..UNBOUND_LINK })
         } else if kind == C_TYPE {
             let shape = g.shapes[i]
             if shape.tag == 0x3f && g.resources[shape.result].iface.end == 0 {
@@ -62,7 +62,7 @@ fn canon(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
         g.funcs.push(Link { scope: scope, ty: ty, resource: form, resource_id: shape.result, name: def.name, iface: def.iface, drop: form == 3, ..UNBOUND_LINK })
         return declare(g, scope, 0, i)
     }
-    if form > 1 { return Err(wasm.Error.Unsupported) }
+    if form > 1 { return intrinsic(g, scope, r, form) }
     expect_byte(r, 0)?
     var target = UNBOUND_LINK
     if form == 0 {
@@ -74,23 +74,11 @@ fn canon(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
         target = Link { iface: guest.iface, name: guest.name, ty: guest.ty, lift: if guest.iface.end == 0 { i } else { NONE }, ..UNBOUND_LINK }
     }
     target.scope = scope
-    let n = arity(r)?
-    var seen: usize = 0
-    for _ in 0..n {
-        let opt = octet(r)?
-        if opt > 5 { return Err(wasm.Error.Unsupported) }
-        if (seen & (1 << opt)) != 0 || (opt < 3 && seen & 7 != 0) { return Err(wasm.Error.Invalid) }
-        seen = seen | (1 << opt)
-        if opt < 3 { target.encoding = opt } else {
-            if form == 1 && opt == 5 { return Err(wasm.Error.Invalid) }
-            let source = if opt == 3 { g.memories[read_id(g, scope, r, 2)?] } else { g.funcs[read_id(g, scope, r, 0)?] }
-            if source.owner == NONE { return Err(wasm.Error.Unsupported) }
-            if opt == 3 { target.mem = source.name; target.mem_owner = source.owner } else if opt == 4 { target.alloc = source.name; target.alloc_owner = source.owner } else { target.post = source.name; target.post_owner = source.owner }
-        }
-    }
+    target = canon_options(g, scope, r, target, form == 0)?
+    if form == 0 { target.ty = read_id(g, scope, r, C_TYPE)? }
+    if target.is_async && g.shapes[target.ty].tag != 0x43 { return Err(wasm.Error.Invalid) }
     if form == 0 {
-        target.ty = read_id(g, scope, r, C_TYPE)?
-        if g.shapes[target.ty].tag != 0x40 { return Err(wasm.Error.Invalid) }
+        if g.shapes[target.ty].tag != 0x40 && g.shapes[target.ty].tag != 0x43 { return Err(wasm.Error.Invalid) }
         let id = g.lifts.len()
         g.lifts.push(target)
         return declare(g, scope, C_FUNC, id)
@@ -115,7 +103,11 @@ fn component_import(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wa
         for supplied in g.provisions {
             if str.eq(name, part(r.data, supplied.name)) {
                 if id != NONE { return Err(wasm.Error.Invalid) }
-                if bound.kind == C_INSTANCE {
+                if supplied.kind == C_VALUE {
+                    if bound.kind != C_VALUE { return Err(wasm.Error.Signature) }
+                    id = supplied.index
+                    if g.values[id].ty == NONE { g.values[id].ty = bound.index }
+                } else if bound.kind == C_INSTANCE {
                     // A dependency may expose its interface directly, or
                     // export a world containing the named instance.
                     id = supplied.index
@@ -148,7 +140,7 @@ fn component_export(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wa
     let field = external(r)?
     let k = sort_kind(r)?
     if k < C_FUNC || k == CORE_TYPE || k == CORE_INSTANCE { return Err(wasm.Error.Invalid) }
-    let i = read_id(g, scope, r, k)?
+    let i = take_argument(g, scope, r, k)?
     if optional(r)? {
         let bound = type_bound(g, scope, r)?
         if bound.kind != k { return Err(wasm.Error.Signature) }
@@ -156,7 +148,10 @@ fn component_export(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wa
     }
     let outputs = g.scopes[scope].outputs
     add_member(g, r.data, outputs, Named { name: field, kind: k, index: i })?
-    declare(g, scope, k, i)
+    declare(g, scope, k, i)?
+    // An export appends a value index but transfers it to the caller.
+    if k == C_VALUE { g.maps[g.maps.len() - 1].consumed = true }
+    Ok(())
 }
 fn component_args(g: &mut Plan, scope: usize, r: &mut Cursor, inline: bool) -> Result<usize, wasm.Error> {
     let iface = new_interface(g, EMPTY)
@@ -166,7 +161,7 @@ fn component_args(g: &mut Plan, scope: usize, r: &mut Cursor, inline: bool) -> R
         let field = if inline { external(r)? } else { symbol(r)? }
         let k = sort_kind(r)?
         if k < C_FUNC || k == CORE_TYPE || k == CORE_INSTANCE { return Err(wasm.Error.Invalid) }
-        let i = read_id(g, scope, r, k)?
+        let i = take_argument(g, scope, r, k)?
         add_member(g, r.data, iface, Named { name: field, kind: k, index: i })?
     }
     Ok(iface)
@@ -174,12 +169,27 @@ fn component_args(g: &mut Plan, scope: usize, r: &mut Cursor, inline: bool) -> R
 fn component_start(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
     if g.scopes[scope].started { return Err(wasm.Error.Invalid) }
     let target = g.lifts[read_id(g, scope, r, C_FUNC)?]
-    if number(r)? != 0 || number(r)? != 0 { return Err(wasm.Error.Unsupported) }
     let sig = g.shapes[target.ty]
-    if sig.start != sig.end || sig.result != NONE { return Err(wasm.Error.Signature) }
+    let n = arity(r)?
+    if sig.end - sig.start != n { return Err(wasm.Error.Signature) }
+    spend_graph(g, n)?
+    let args = g.operands.len()
+    var bindings: [ShapePair; >..] = []
+    for i in sig.start..sig.end {
+        let id = take_argument(g, scope, r, C_VALUE)?
+        compare_shape(g, r.data, g.parts[i], g.values[id].ty, &mut bindings)?
+        g.operands.push(id)
+    }
+    let count = number(r)?
+    if count != if sig.result == NONE { 0 } else { 1 } { return Err(wasm.Error.Signature) }
+    if count == 1 {
+        let result = g.starts.len()
+        let id = value_source(g, sig.result, result, EMPTY)?
+        declare(g, scope, C_VALUE, id)?
+    }
     g.scopes[scope].started = true
     let before = g.instances.len()
-    g.starts.push(Start { before: before, target: target })
+    g.starts.push(Start { before: before, target: target, args: args })
     Ok(())
 }
 
@@ -233,6 +243,11 @@ fn instantiate(g: &mut Plan, b: &[u8], def: Definition, inputs: usize, depth: us
             } else if id == 6 { alias_entry(g, scope, &mut q, false)? } else if id == 7 { type_definition(g, scope, &mut q, 0)? } else if id == 8 { canon(g, scope, &mut q)? } else if id == 9 { component_start(g, scope, &mut q)? } else if id == 10 { component_import(g, scope, &mut q)? } else if id == 11 { component_export(g, scope, &mut q)? } else { return Err(wasm.Error.Unsupported) }
         }
         if q.pos != q.end { return Err(wasm.Error.Invalid) }
+    }
+    var h = g.scopes[scope].heads[C_VALUE as usize]
+    while h != 0 {
+        if !g.maps[h - 1].consumed { return Err(wasm.Error.Invalid) }
+        h = g.maps[h - 1].jumps[0]
     }
     if inputs != NONE && g.scopes[scope].imported != g.interfaces[inputs].count { return Err(wasm.Error.Invalid) }
     let outputs = g.scopes[scope].outputs

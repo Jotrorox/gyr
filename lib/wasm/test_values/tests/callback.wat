@@ -1,0 +1,18 @@
+(component
+  (import "arg" (value $arg u32))
+  (core func $done (canon task.return (result u32)))
+  (core module $m
+    (import "env" "done" (func $done (param i32)))
+    (global $n (mut i32) (i32.const 0))
+    (func (export "enter") (param i32) (result i32)
+      (global.set $n (local.get 0))
+      (i32.const 1))
+    (func (export "resume") (param i32 i32 i32) (result i32)
+      (if (local.get 0) (then unreachable))
+      (call $done (i32.add (global.get $n) (i32.const 1)))
+      (i32.const 0)))
+  (core instance $i (instantiate $m (with "env" (instance (export "done" (func $done))))))
+  (func $inc async (param "x" u32) (result u32)
+    (canon lift (core func $i "enter") async (callback (core func $i "resume"))))
+  (start $inc (value $arg) (result (value $result)))
+  (export "result" (value $result)))

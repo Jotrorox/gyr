@@ -1,0 +1,35 @@
+use wasm
+use wasm.wasi
+use str
+
+const CONTROL: [u8] = comptime io.read_bytes("control.wasm")
+
+fn control(action: u8) -> Result<(), wasm.Error> {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let args: [u8; 4] = [action, 0, 0, 0]
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, &CONTROL, &wasm.DEFAULT_LIMITS, &deps, "", "test", &args, &mut out)?
+    assert(str.eq(&out, "M\0\0\0"))
+    Ok(())
+}
+
+#[test]
+fn task_controls() {
+    control(0).unwrap()
+}
+
+#[test]
+fn invalid_task_state() {
+    // Decrement below zero, unsolicited task.cancel, set-as-waitable,
+    // use-after-drop and supplying a waitable set as a subtask handle.
+    for i in 1..5 { assert(control(i as u8) == Err(wasm.Error.Host)) }
+    assert(control(7) == Err(wasm.Error.Host))
+    assert(control(8) == Err(wasm.Error.Host))
+}
+
+#[test]
+fn invalid_event_address() {
+    assert(control(5) == Err(wasm.Error.Bounds))
+    assert(control(6) == Err(wasm.Error.Bounds))
+}

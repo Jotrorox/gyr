@@ -1,0 +1,45 @@
+use wasm
+use wasm.wasi
+
+const SUBTASK: [u8] = comptime io.read_bytes("subtask.wasm")
+
+fn exercise(mode: u8) -> Result<u8, wasm.Error> {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let args: [u8; 4] = [mode, 0, 0, 0]
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, &SUBTASK, &wasm.DEFAULT_LIMITS, &deps, "", "run", &args, &mut out)?
+    assert(out.len() == 4 && out[1] == 0 && out[2] == 0 && out[3] == 0)
+    Ok(out[0])
+}
+
+#[test]
+fn callback_subtask_result() {
+    assert(exercise(0) == Ok(42))
+}
+
+#[test]
+fn callback_subtask_cancel() {
+    assert(exercise(1) == Ok(4))
+}
+
+#[test]
+fn subtask_invalid_use() {
+    // Drop before delivery, drop a nonempty set and cancel a joined child.
+    for i in 2..5 { assert(exercise(i as u8) == Err(wasm.Error.Host)) }
+}
+
+#[test]
+fn blocking_subtask_cancel() {
+    assert(exercise(5) == Ok(4))
+}
+
+#[test]
+fn cancel_backpressured_subtask() {
+    assert(exercise(6) == Ok(42))
+}
+
+#[test]
+fn reassign_subtask() {
+    assert(exercise(7) == Ok(42))
+}

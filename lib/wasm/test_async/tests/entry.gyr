@@ -1,0 +1,74 @@
+use wasm
+use wasm.wasi
+use str
+
+const ENTRY: [u8] = comptime io.read_bytes("entry.wasm")
+const COMMAND: [u8] = comptime io.read_bytes("command.wasm")
+const STARTED: [u8] = comptime io.read_bytes("started.wasm")
+
+fn run(name: &[u8], arg: u8) -> Result<u8, wasm.Error> {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let deps: [wasi.Component; ..1] = []
+    let input: [u8; 4] = [arg, 0, 0, 0]
+    var limits = wasm.DEFAULT_LIMITS
+    limits.fuel = 500
+    wasi.call_component(&mut c, &ENTRY, &limits, &deps, "", name, &input, &mut out)?
+    assert(out.len() == 4 && out[1] == 0 && out[2] == 0 && out[3] == 0)
+    Ok(out[0])
+}
+#[test]
+fn callback_and_stackful() {
+    assert(run("plus", 41) == Ok(42))
+    assert(run("twice", 20) == Ok(42))
+}
+#[test]
+fn callback_protocol() {
+    assert(run("plus", 1) == Err(wasm.Error.Host))
+    assert(run("plus", 2) == Err(wasm.Error.WaitLimit))
+    assert(run("plus", 3) == Err(wasm.Error.Fuel))
+    assert(run("plus", 4) == Err(wasm.Error.Host))
+}
+#[test]
+fn async_cli() {
+    var c = wasi.create()
+    assert(wasi.run_preview2(&mut c, &COMMAND, &wasm.DEFAULT_LIMITS) == Ok(1))
+}
+#[test]
+fn suspended_start() {
+    var c = wasi.create()
+    let deps: [wasi.Component; ..1] = []
+    let inputs = [wasi.ComponentValue { name: "seed", data: "\x28\0\0\0" }]
+    fn ready(values: &wasi.ComponentValues) -> Result<(), wasm.Error> {
+        assert(str.eq(wasi.exported_value(values, "", "answer")?, "\x2a\0\0\0"))
+        Ok(())
+    }
+    wasi.start_component(&mut c, &STARTED, &wasm.DEFAULT_LIMITS, &deps, &inputs, ready).unwrap()
+}
+
+const WORKER: [u8] = comptime io.read_bytes("worker.wasm")
+const WAIT: [u8] = comptime io.read_bytes("wait.wasm")
+fn answer(b: &[u8]) {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, b, &wasm.DEFAULT_LIMITS, &deps, "", "run", "\x28\0\0\0", &mut out).unwrap()
+    assert(str.eq(&out, "\x2a\0\0\0"))
+}
+
+#[test]
+fn explicit_thread_return() { answer(&WORKER) }
+
+#[test]
+fn wait_for_indirect_call() { answer(&WAIT) }
+
+const HOST: [u8] = comptime io.read_bytes("host.wasm")
+#[test]
+fn lower_async_host() {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let deps: [wasi.Component; ..1] = []
+    wasi.arg(&mut c, "*").unwrap()
+    wasi.call_component(&mut c, &HOST, &wasm.DEFAULT_LIMITS, &deps, "", "run", "", &mut out).unwrap()
+    assert(str.eq(&out, "\x2a\0\0\0"))
+}

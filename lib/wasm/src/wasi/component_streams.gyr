@@ -1,0 +1,309 @@
+// Canonical streams and futures rendezvous in the store. A pending
+// operation retains offsets and ABI options, never guest memory slices.
+use wasm
+use str
+
+const ASYNC_END_LIMIT: usize = 1024
+const MESSAGE_LIMIT: usize = 262144
+const END_BASE: usize = 196608
+const END_IDLE: u8 = 0
+const END_COPY: u8 = 1
+const END_CANCEL: u8 = 2
+const END_DONE: u8 = 3
+struct AsyncEnd {
+    code: usize, handle: usize, other: usize, owner: usize, state: u8,
+    ty: usize, wire: usize, ptr: usize, count: usize, progress: usize, pending: bool,
+}
+const EMPTY_END: AsyncEnd = AsyncEnd {
+    code: 0, handle: 0, other: NONE, owner: NONE, state: END_IDLE,
+    ty: NONE, wire: NONE, ptr: 0, count: 0, progress: 0, pending: false,
+}
+
+// A type index is local to the defining component. Compare payloads
+// structurally, including labels and the identity of owned resources.
+#[recursive(max_depth = 40)]
+fn same_end_type(g: &Graph, x: usize, y: usize, depth: usize, budget: &mut usize) -> Result<(), wasm.Error> {
+    if depth >= 32 || budget == 0 { return Err(wasm.Error.Limit) }
+    budget -= 1
+    if x == y { return Ok(()) }
+    if x == NONE || y == NONE { return Err(wasm.Error.Signature) }
+    let a = g.shapes[x]
+    let b = g.shapes[y]
+    if a.tag != b.tag || a.end - a.start != b.end - b.start || a.result != b.result { return Err(wasm.Error.Signature) }
+    for j in 0..a.end - a.start {
+        if !str.eq(part(g.bytes, g.labels[a.start + j]), part(g.bytes, g.labels[b.start + j])) { return Err(wasm.Error.Signature) }
+        same_end_type(g, g.parts[a.start + j], g.parts[b.start + j], depth + 1, budget)?
+    }
+    Ok(())
+}
+
+fn append_end(r: &mut Runtime, e: AsyncEnd) -> Result<usize, wasm.Error> {
+    if r.ends.len() >= ASYNC_END_LIMIT { return Err(wasm.Error.Limit) }
+    let i = r.ends.len()
+    r.ends.push(e)
+    Ok(i)
+}
+fn end_handle(r: &mut Runtime, scope: usize, i: usize) -> Result<usize, wasm.Error> {
+    let h = wait_add(r, scope)?
+    r.waitables[h - WAIT_BASE - 1].payload = i
+    r.ends[i].owner = scope
+    r.ends[i].handle = h
+    if r.ends[i].other == NONE { wait_notify(r, h, r.ends[i].code, 0)? }
+    Ok(h)
+}
+fn new_ends(r: &mut Runtime, t: Link) -> Result<wasm.Value, wasm.Error> {
+    let code: usize = if t.op == 0x0e { 2 } else { 4 }
+    let i = append_end(r, AsyncEnd { code: code, ty: t.ty, ..EMPTY_END })?
+    let j = append_end(r, AsyncEnd { code: code + 1, ty: t.ty, other: i, ..EMPTY_END })?
+    r.ends[i].other = j
+    let reader = end_handle(r, t.scope, i)?
+    let writer = end_handle(r, t.scope, j)?
+    Ok(wasm.i64_value((reader | (writer << 32)) as i64))
+}
+fn end_index(g: &Graph, r: &Runtime, scope: usize, h: usize, ty: usize, writer: bool) -> Result<usize, wasm.Error> {
+    let w = wait_id(r, scope, h, END_WAIT)?
+    let i = r.waitables[w].payload
+    if i >= r.ends.len() { return Err(wasm.Error.Host) }
+    let e = r.ends[i]
+    if e.handle != h || (e.code & 1 != 0) != writer { return Err(wasm.Error.Host) }
+    var budget = LINK_LIMIT
+    same_end_type(g, ty, e.ty, 0, &mut budget)?
+    Ok(i)
+}
+fn context_index(r: &Runtime, scope: usize, h: usize) -> Result<usize, wasm.Error> {
+    if h <= END_BASE || h - END_BASE > r.ends.len() { return Err(wasm.Error.Host) }
+    let i = h - END_BASE - 1
+    let e = r.ends[i]
+    if e.owner != scope || e.code != 0 || e.state != END_IDLE { return Err(wasm.Error.Host) }
+    Ok(i)
+}
+fn transfer_end(g: &Graph, r: &mut Runtime, scope: usize, ty: usize, v: usize, lower: bool) -> Result<usize, wasm.Error> {
+    if scope == NONE { return Err(wasm.Error.Host) }
+    if g.shapes[ty].tag == 0x64 {
+        // Error contexts are copyable. Dropping the source handle cannot
+        // invalidate the immutable message referenced by another handle.
+        let i = context_index(r, if lower { NONE } else { scope }, v)?
+        let e = AsyncEnd { owner: if lower { scope } else { NONE }, ..r.ends[i] }
+        return Ok(END_BASE + 1 + append_end(r, e)?)
+    }
+    if lower {
+        if v <= END_BASE || v - END_BASE > r.ends.len() { return Err(wasm.Error.Host) }
+        let i = v - END_BASE - 1
+        let e = r.ends[i]
+        if e.owner != NONE || e.handle != 0 || (e.code != 2 && e.code != 4) || e.state != END_IDLE { return Err(wasm.Error.Host) }
+        var budget = LINK_LIMIT
+        same_end_type(g, ty, e.ty, 0, &mut budget)?
+        r.ends[i].ty = ty
+        return end_handle(r, scope, i)
+    }
+    let i = end_index(g, r, scope, v, ty, false)?
+    if r.ends[i].state != END_IDLE || wait_joined(r, v) { return Err(wasm.Error.Host) }
+    wait_remove(r, scope, v)?
+    // Give each move a fresh token. Returning a stream to a previous
+    // owner must not revive an old copy of that owner's handle.
+    let moved = AsyncEnd { owner: NONE, handle: 0, ..r.ends[i] }
+    let j = append_end(r, moved)?
+    if moved.other != NONE { r.ends[moved.other].other = j }
+    r.ends[i].state = END_DONE
+    Ok(END_BASE + 1 + j)
+}
+
+fn error_context_op(c: &mut Context, p: &Preview, vm: &mut wasm.VM, r: &mut Runtime, t: Link, args: &[wasm.Value]) -> Result<wasm.Value, wasm.Error> {
+    let h = args[0].bits as usize
+    if t.op == 0x1c {
+        let start = r.messages.len()
+        var message: [u8; >..<] = []
+        lift_text(c, p, p2_mem(p, vm), h, args[1].bits as usize, &mut message)?
+        if start + message.len() > MESSAGE_LIMIT { return Err(wasm.Error.Limit) }
+        r.messages.extend(&message)
+        let e = AsyncEnd { owner: t.scope, ptr: start, count: r.messages.len() - start, ..EMPTY_END }
+        return Ok(wasm.i32_value((END_BASE + 1 + append_end(r, e)?) as i32))
+    }
+    let i = context_index(r, t.scope, h)?
+    if t.op == 0x1d {
+        let ptr = args[1].bits as usize
+        if ptr % 4 != 0 { return Err(wasm.Error.Bounds) }
+        p2_check(p2_mem(p, vm), ptr, 8)?
+        let e = r.ends[i]
+        p2_spend(c, e.count)?
+        lower_text(p, vm, ptr, &r.messages[e.ptr..e.ptr + e.count])?
+    } else { r.ends[i].state = END_DONE }
+    Ok(wasm.UNIT)
+}
+
+// State transitions happen on delivery. A writer may have made more
+// progress, or have been dropped, between the first notification and now.
+fn end_payload(r: &mut Runtime, handle: usize) -> Result<usize, wasm.Error> {
+    if !wait_valid(r, handle) { return Err(wasm.Error.Host) }
+    let i = r.waitables[handle - WAIT_BASE - 1].payload
+    if i >= r.ends.len() { return Err(wasm.Error.Host) }
+    let e = r.ends[i]
+    if e.handle != handle || e.state == END_DONE { return Err(wasm.Error.Host) }
+    let future = e.code >= 4
+    var result: usize = 0
+    if future && e.progress == 1 { r.ends[i].state = END_DONE } else if e.other == NONE {
+        result = 1
+        r.ends[i].state = END_DONE
+    } else {
+        if e.state == END_CANCEL { result = 2 }
+        r.ends[i].state = END_IDLE
+    }
+    r.ends[i].pending = false
+    if !future { result |= e.progress << 4 }
+    Ok(result)
+}
+fn stream_resume(r: &mut Runtime, t: Link, handle: usize) -> Result<wasm.Value, wasm.Error> {
+    let w = wait_id(r, t.scope, handle, END_WAIT)?
+    if !wait_ready(r, handle) {
+        if !t.is_async { r.waitables[w].waiting = 1 }
+        return Ok(wasm.i32_value(-1))
+    }
+    r.waitables[w].waiting = 0
+    let payload = end_payload(r, handle)?
+    wait_clear(r, handle)?
+    Ok(wasm.i32_value(payload as i32))
+}
+fn end_notify(r: &mut Runtime, i: usize) -> Result<(), wasm.Error> {
+    let e = r.ends[i]
+    if e.owner != NONE && e.state != END_DONE && !wait_ready(r, e.handle) {
+        wait_notify(r, e.handle, e.code, 0)?
+    }
+    Ok(())
+}
+fn drop_end(r: &mut Runtime, i: usize) -> Result<(), wasm.Error> {
+    let e = r.ends[i]
+    wait_remove(r, e.owner, e.handle)?
+    r.ends[i].state = END_DONE
+    if e.other != NONE {
+        r.ends[e.other].other = NONE
+        end_notify(r, e.other)?
+    }
+    Ok(())
+}
+
+// Stage the whole batch before writing. Even identical numeric types can
+// have overlapping buffers in one memory. Values with pointers use the
+// source and destination's own memory, encoding and realloc function.
+fn transfer_batch(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, src: AsyncEnd, dst: AsyncEnd, n: usize) -> Result<(), wasm.Error> {
+    let a = g.parts[g.shapes[src.ty].start]
+    if a == NONE { return Ok(()) }
+    let b = g.parts[g.shapes[dst.ty].start]
+    let elem = g.layouts[a]
+    let bytes = n * elem.size
+    p2_spend(c, bytes)?
+    var x = blank()
+    _ = reserve_image(&mut x, bytes, elem.align)?
+    configure(p, vm, g, r, g.wires[src.wire].target)?
+    x.scope = src.owner
+    for j in 0..n {
+        convert(c, p, vm, g, r, &mut x, a, j * elem.size, src.ptr + (src.progress + j) * elem.size, 0, 0)?
+    }
+    configure(p, vm, g, r, g.wires[dst.wire].target)?
+    x.scope = dst.owner
+    x.lower = true
+    for j in 0..n {
+        convert(c, p, vm, g, r, &mut x, b, j * elem.size, dst.ptr + (dst.progress + j) * elem.size, 0, 0)?
+    }
+    Ok(())
+}
+
+fn rendezvous(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, i: usize, j: usize) -> Result<(), wasm.Error> {
+    let a = r.ends[i]
+    let b = r.ends[j]
+    let elem = g.parts[g.shapes[a.ty].start]
+    if a.owner == b.owner && elem != NONE {
+        let t = g.shapes[elem].tag
+        if t < 0x75 || t > 0x7e { return Err(wasm.Error.Host) }
+    }
+    let first = a.count - a.progress
+    let second = b.count - b.progress
+    let n = first.min(second)
+    let read = a.code & 1 == 0
+    if n != 0 {
+        if read { transfer_batch(c, p, vm, g, r, b, a, n)? } else { transfer_batch(c, p, vm, g, r, a, b, n)? }
+        r.ends[i].progress += n
+        r.ends[j].progress += n
+        // The arriving operation returns immediately, even for a partial
+        // copy. The pending one can continue until its event is consumed.
+        r.ends[i].pending = false
+        r.ends[j].pending = n < second
+        end_notify(r, i)?
+        end_notify(r, j)?
+    } else if first > 0 || (read && second == 0) {
+        // A zero-size operation asks only for readiness. When both sides
+        // probe, the writer receives the event and the reader stays pending.
+        r.ends[j].pending = false
+        end_notify(r, j)?
+    } else {
+        r.ends[i].pending = false
+        end_notify(r, i)?
+    }
+    Ok(())
+}
+fn forward_ends(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, i: usize, j: usize) -> Result<(), wasm.Error> {
+    let read = r.ends[i]
+    let write = r.ends[j]
+    if read.state != END_IDLE || write.state != END_IDLE || wait_joined(r, read.handle) || wait_joined(r, write.handle) { return Err(wasm.Error.Host) }
+    let a = read.other
+    let b = write.other
+    if a == j || a == NONE || b == NONE {
+        drop_end(r, i)?
+        drop_end(r, j)?
+        return Ok(())
+    }
+    r.ends[a].other = b
+    r.ends[b].other = a
+    r.ends[i].other = NONE
+    r.ends[j].other = NONE
+    drop_end(r, i)?
+    drop_end(r, j)?
+    let src = r.ends[a]
+    let dst = r.ends[b]
+    if src.pending && dst.pending {
+        if src.count - src.progress <= dst.count - dst.progress {
+            rendezvous(c, p, vm, g, r, a, b)?
+        } else { rendezvous(c, p, vm, g, r, b, a)? }
+    }
+    Ok(())
+}
+fn stream_op(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, wire: usize, args: &[wasm.Value]) -> Result<wasm.Value, wasm.Error> {
+    let t = g.wires[wire].target
+    if t.op >= 0x1c && t.op <= 0x1e { return error_context_op(c, p, vm, r, t, args) }
+    if t.op == 0x0e || t.op == 0x15 { return new_ends(r, t) }
+    let h = args[0].bits as usize
+    if t.op == 0x2e || t.op == 0x2f {
+        let a = end_index(g, r, t.scope, h, t.ty, false)?
+        let b = end_index(g, r, t.scope, args[1].bits as usize, t.ty, true)?
+        forward_ends(c, p, vm, g, r, a, b)?
+        return Ok(wasm.UNIT)
+    }
+    let future = t.op >= 0x15
+    let op = if future { t.op - 0x15 } else { t.op - 0x0e }
+    let i = end_index(g, r, t.scope, h, t.ty, op & 1 == 0)?
+    let e = r.ends[i]
+    if op >= 5 {
+        if e.state == END_COPY || e.state == END_CANCEL || (e.code == 5 && e.state != END_DONE) { return Err(wasm.Error.Host) }
+        drop_end(r, i)?
+        return Ok(wasm.UNIT)
+    }
+    if !t.is_async && wait_joined(r, h) { return Err(wasm.Error.Host) }
+    if op >= 3 {
+        if e.state != END_COPY || !g.wires[e.wire].target.is_async { return Err(wasm.Error.Host) }
+        r.ends[i].state = END_CANCEL
+        end_notify(r, i)?
+    } else {
+        if e.state != END_IDLE { return Err(wasm.Error.Host) }
+        let count = if future { 1 } else { args[2].bits as usize }
+        let ptr = args[1].bits as usize
+        if count > 0xfffffff { return Err(wasm.Error.Limit) }
+        let elem = g.parts[g.shapes[t.ty].start]
+        if elem != NONE {
+            let item = g.layouts[elem]
+            if ptr % item.align != 0 { return Err(wasm.Error.Bounds) }
+            p2_check(p2_mem(p, vm), ptr, count * item.size)?
+        }
+        r.ends[i] = AsyncEnd { state: END_COPY, pending: true, wire: wire, ptr: ptr, count: count, progress: 0, ..e }
+        if e.other != NONE && r.ends[e.other].pending { rendezvous(c, p, vm, g, r, i, e.other)? }
+    }
+    stream_resume(r, t, h)
+}

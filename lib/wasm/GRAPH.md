@@ -97,6 +97,58 @@ The host callback controls how many calls to request.
   with a resource and a constructor to a consumer. The constructor's
   result must be the same resource type the consumer imported.
 
+## Component starts and values
+
+A component start runs once for each instantiation, at its declaration
+in the component. It can take typed arguments and return a value. A later
+component can import that value or pass it to another start. Each local
+value index is consumed once by an instantiation, start or export.
+A core module's own start still has no parameters or results.
+
+Use `wasi.start_component` to instantiate a component and read exported
+values. The [increment example](test_values/tests/simple.wat) imports
+a `u32` named `arg`, adds one in its start function and exports the result.
+
+```gyr
+use wasm
+use wasm.wasi
+use str
+
+fn ready(values: &wasi.ComponentValues) -> Result<(), wasm.Error> {
+    let v = wasi.exported_value(values, "", "result")?
+    assert(str.eq(v, "\x2a\0\0\0"))
+    Ok(())
+}
+
+fn example(binary: &[u8]) -> Result<(), wasm.Error> {
+    var c = wasi.create()
+    let deps: [wasi.Component; ..1] = []
+    let inputs = [wasi.ComponentValue { name: "arg", data: "\x29\0\0\0" }]
+    wasi.start_component(&mut c, binary, &wasm.DEFAULT_LIMITS, &deps, &inputs, ready)
+}
+```
+
+Each input and result is a separate canonical memory image with its root
+at byte zero. The component import declares the type. Pass an empty
+interface name to read a direct export, or name an exported instance.
+Copy bytes you need after `ready` returns. Start results occupy at most
+64 MiB in total. The [mixed argument example](test_values/tests/mixed.wat)
+forwards a list of strings through another instance and combines it with
+a byte, a 64-bit integer and another string.
+
+Use `wasi.with_component_values` with the same arguments plus a `next`
+callback to make further calls in the same graph. The
+[session test](test_values/tests/start.gyr) supplies the initial value
+from a [dependency](test_values/tests/provider.wat), then uses the
+start result as the input to an exported function. A start can also call
+an [imported WASI function](test_values/tests/environment.wat) without
+any core module. An [asynchronous start](test_values/tests/callback.wat)
+can yield to its callback and finish with `task.return`. Its exported
+value becomes available once the start completes.
+
+Run `build/gyr test --locked lib/wasm/test_values/tests` for these fixtures.
+Validate them with `wasm-tools validate --features cm-values,cm-async`.
+
 ## Bounds and tests
 
 The runtime limits active instantiation, canonical call and value conversion
@@ -105,10 +157,8 @@ declarations to 24. A plan allows 16,384 sections and declarations,
 counting nested instantiations and argument bindings. The cumulative
 component decoding budget is 64 MiB, counting repeated instantiations.
 The [core instance limits](LINKING.md) also apply. The parser targets
-synchronous wasm32 components. Component starts with value arguments or
-results and asynchronous canonical operations are unsupported. The
-runtime resolves concrete imports as it instantiates modules. It is not
-a standalone validator for unused definitions.
+wasm32 components. The runtime resolves concrete imports as it instantiates
+modules. It does not statically validate unused definitions.
 
 Run `build/gyr test --locked lib/wasm/test_graph/tests` to exercise these
 fixtures. To regenerate one, use the following commands in the tests

@@ -7,13 +7,18 @@ struct Wire { module: Span, field: Span, target: Link, params: [u8; ..17], resul
 struct Unit { id: usize, module: Span, start: usize, end: usize }
 struct Catalogue { units: [Unit; >..], wires: [Wire; >..], layouts: [Abi; >..] }
 struct Graph {
-    bytes: &[u8], shapes: &[Shape], parts: &[usize], resources: &[ResourceDef],
+    bytes: &[u8], labels: &[Span], tables: &[Link], shapes: &[Shape], parts: &[usize], resources: &[ResourceDef],
+    values: &[ValueSource], operands: &[usize],
     funcs: &[Link], lifts: &[Link], starts: &[Start], layouts: &[Abi], units: &[Unit], wires: &[Wire],
 }
-struct Runtime { saved: [u8; >..<], handles: [GuestHandle; >..], depth: usize }
-fn runtime() -> Runtime { Runtime { saved: [], handles: [], depth: 0 } }
+struct Runtime {
+    jobs: [Job; ..64], pool: wasm.StackPool, cursor: usize, nesting: usize,
+    tasks: [Task; ..2048], waitables: [Waitable; ..4096], pressure: [Pressure; ..1024], current: usize,
+    ends: [AsyncEnd; ..ASYNC_END_LIMIT], messages: [u8; ..MESSAGE_LIMIT],
+    saved: [u8; >..<], handles: [GuestHandle; >..], depth: usize }
+fn runtime() -> Runtime { Runtime { jobs: [], pool: wasm.EMPTY_POOL, cursor: 0, nesting: 0, tasks: [], waitables: [], pressure: [], current: NONE, ends: [], messages: [], saved: [], handles: [], depth: 0 } }
 fn graph(g: &Plan, b: &[u8], cat: &Catalogue) -> Graph {
-    Graph { bytes: b, shapes: &g.shapes, parts: &g.parts, resources: &g.resources, funcs: &g.funcs, lifts: &g.lifts, starts: &g.starts, layouts: &cat.layouts, units: &cat.units, wires: &cat.wires }
+    Graph { bytes: b, labels: &g.labels, tables: &g.tables, values: &g.values, operands: &g.operands, shapes: &g.shapes, parts: &g.parts, resources: &g.resources, funcs: &g.funcs, lifts: &g.lifts, starts: &g.starts, layouts: &cat.layouts, units: &cat.units, wires: &cat.wires }
 }
 fn host_name(b: &[u8], t: Link) -> Result<[u8; ..256], wasm.Error> {
     var name: [u8; ..256] = []
@@ -24,6 +29,7 @@ fn host_name(b: &[u8], t: Link) -> Result<[u8; ..256], wasm.Error> {
     Ok(name)
 }
 fn wire_sig(g: &Plan, layouts: &[Abi], b: &[u8], t: Link) -> Result<P2Sig, wasm.Error> {
+    if t.op != 0 || t.is_async { return async_sig(g, layouts, t) }
     if t.lift != NONE { return abi_sig(&g.shapes, layouts, t.ty, true) }
     if t.iface.end != 0 {
         let name = host_name(b, t)?
@@ -148,6 +154,20 @@ fn execute_world(c: &mut Context, p: &mut Preview, g: &Graph, entry: Link, args:
     boot(c, p, &mut vm, g, &mut r, limits)?
     let f = select_func(&mut vm, g, &r, entry.owner, entry.name)?
     var x = blank()
+    if entry.is_async {
+        let target = guest(&mut vm, g, &r, entry)?
+        if g.layouts[entry.ty].size != args.len() * 4 { return Err(wasm.Error.Signature) }
+        for a in args {
+            let at = reserve_image(&mut x, 4, 4)?
+            put(&mut x.data, at, 4, a.bits as usize)
+        }
+        _ = launch(c, p, &mut vm, g, &mut r, target, &mut x)?
+        if args.len() == 0 {
+            if x.data.len() != 1 || x.data[0] > 1 { return Err(wasm.Error.Signature) }
+            c.code = x.data[0] as u32
+        } else if x.data.len() != 0 { return Err(wasm.Error.Signature) }
+        return Ok(c.code)
+    }
     for a in args { x.flat.push(a) }
     let target = Guest { index: f, result: if args.len() == 0 { wasm.I32 } else { wasm.VOID }, target: Link { ty: NONE, ..entry } }
     let v = launch(c, p, &mut vm, g, &mut r, target, &mut x)?

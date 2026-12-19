@@ -1,0 +1,27 @@
+use wasm
+use wasm.wasi
+
+const LOANS: [u8] = comptime io.read_bytes("loans.wasm")
+
+fn visit_twice(mode: u8) -> Result<(), wasm.Error> {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let args: [u8; 4] = [mode, 0, 0, 0]
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, &LOANS, &wasm.DEFAULT_LIMITS, &deps, "", "run", &args, &mut out)
+}
+
+#[test]
+fn concurrent_loans() {
+    visit_twice(0).unwrap()
+}
+
+#[test]
+fn undelivered_loan() {
+    assert(visit_twice(1) == Err(wasm.Error.Host))
+}
+
+#[test]
+fn release_after_return() {
+    assert(visit_twice(2) == Err(wasm.Error.Host))
+}

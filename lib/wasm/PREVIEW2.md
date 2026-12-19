@@ -1,6 +1,6 @@
 # WASI Preview 2
 
-`wasm.wasi` runs synchronous wasm32 commands and HTTP proxies using the
+`wasm.wasi` runs wasm32 commands and HTTP proxies using the
 WASI 0.2 interfaces. The interpreter, component loader and host are Gyr
 code. Neither the host nor the tests need a separate Wasm runtime.
 
@@ -82,8 +82,10 @@ memory zero, and `cabi_realloc` or `canonical_abi_realloc` for allocations.
 The host also recognizes the matching versioned post-return export.
 
 The per-binary input limit is 16 MiB. The [composition limits](GRAPH.md#bounds-and-tests)
-apply to all components in the graph. The runtime supports synchronous
-wasm32 calls. Preview 1 thread spawning remains a separate
+apply to all components in the graph. The runtime supports synchronous calls and
+[async lifts, lowerings and callbacks](ASYNC.md). See
+[component starts](GRAPH.md#component-starts-and-values) for passing
+typed inputs and reading values created during instantiation. Preview 1 thread spawning remains a separate
 [opt-in host mode](THREADS.md).
 
 ## Tests

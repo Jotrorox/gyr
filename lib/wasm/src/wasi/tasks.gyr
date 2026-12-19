@@ -1,0 +1,192 @@
+use wasm
+
+// These are internal callee states. Subtasks use the ABI's separate
+// caller-visible state codes 0..4 and may outlive their callee.
+const TASK_RUNNING: u8 = 0
+const TASK_REQUEST: u8 = 1
+const TASK_DELIVERED: u8 = 2
+const TASK_RETURN: u8 = 3
+const TASK_CANCEL: u8 = 4
+
+fn backpressured(r: &Runtime, scope: usize) -> bool {
+    scope / 16 < r.pressure.len() && r.pressure[scope / 16].counts[scope % 16] != 0
+}
+fn adjust_pressure(r: &mut Runtime, scope: usize, inc: bool) -> Result<(), wasm.Error> {
+    if scope >= LINK_LIMIT { return Err(wasm.Error.Limit) }
+    let i = scope / 16
+    let j = scope % 16
+    while r.pressure.len() <= i { r.pressure.push(Pressure { counts: [0; 16] }) }
+    let count = r.pressure[i].counts[j]
+    if inc {
+        if count == 65535 { return Err(wasm.Error.Host) }
+        r.pressure[i].counts[j] += 1
+    } else {
+        if count == 0 { return Err(wasm.Error.Host) }
+        r.pressure[i].counts[j] -= 1
+    }
+    Ok(())
+}
+
+fn subtask_new(r: &mut Runtime, scope: usize) -> Result<usize, wasm.Error> {
+    wait_new(r, scope, SUB_WAIT)
+}
+fn subtask_status(r: &Runtime, h: usize) -> Result<usize, wasm.Error> {
+    if !wait_valid(r, h) { return Err(wasm.Error.Host) }
+    let w = r.waitables[h - WAIT_BASE - 1]
+    if w.kind != SUB_WAIT { return Err(wasm.Error.Host) }
+    Ok(w.state)
+}
+fn subtask_resolve(r: &mut Runtime, h: usize, state: usize) -> Result<(), wasm.Error> {
+    let old = subtask_status(r, h)?
+    if old >= 2 || state < 2 || state > 4 || (state == 3 && old != 0) || (state == 4 && old == 0) { return Err(wasm.Error.State) }
+    r.waitables[h - WAIT_BASE - 1].state = state
+    wait_notify(r, h, 1, state)
+}
+fn subtask_take(r: &mut Runtime, h: usize) -> Result<usize, wasm.Error> {
+    let status = subtask_status(r, h)?
+    if !wait_ready(r, h) { return Err(wasm.Error.State) }
+    wait_clear(r, h)?
+    if status >= 2 {
+        let loans = r.waitables[h - WAIT_BASE - 1].loans
+        release_loans(r, loans)
+        r.waitables[h - WAIT_BASE - 1].loans = 0
+        r.waitables[h - WAIT_BASE - 1].delivered = true
+        r.waitables[h - WAIT_BASE - 1].waiting = 0
+    }
+    Ok(status)
+}
+
+fn task_push(r: &mut Runtime, scope: usize, sub: usize) -> Result<usize, wasm.Error> {
+    if r.tasks.len() >= 2048 { return Err(wasm.Error.Limit) }
+    let id = r.tasks.len()
+    if sub != NONE {
+        if subtask_status(r, sub)? != 0 { return Err(wasm.Error.State) }
+        let i = sub - WAIT_BASE - 1
+        r.waitables[i].payload = id
+        r.waitables[i].state = 1
+        wait_notify(r, sub, 1, 1)?
+    }
+    r.tasks.push(Task { scope: scope, parent: r.current, sub: sub, state: TASK_RUNNING, active: true, loans: 0 })
+    r.current = id
+    Ok(id)
+}
+fn task_restore(r: &mut Runtime, id: usize) -> Result<(), wasm.Error> {
+    if id != NONE && (id >= r.tasks.len() || !r.tasks[id].active) { return Err(wasm.Error.State) }
+    r.current = id
+    Ok(())
+}
+fn task_done(r: &Runtime) -> bool {
+    r.current != NONE && r.tasks[r.current].state >= TASK_RETURN
+}
+fn task_cancelled(r: &Runtime) -> bool {
+    r.current != NONE && r.tasks[r.current].state == TASK_CANCEL
+}
+fn task_cancel_pending(r: &Runtime) -> bool {
+    r.current != NONE && r.tasks[r.current].state == TASK_REQUEST
+}
+fn task_cancel_event(r: &mut Runtime) -> TaskEvent {
+    if !task_cancel_pending(r) { return NO_EVENT }
+    r.tasks[r.current].state = TASK_DELIVERED
+    TaskEvent { code: 6, p1: 0, p2: 0 }
+}
+fn task_finish(r: &mut Runtime, cancelled: bool) -> Result<(), wasm.Error> {
+    if r.current == NONE || task_done(r) { return Err(wasm.Error.Host) }
+    let task = r.tasks[r.current]
+    if cancelled && task.state != TASK_DELIVERED { return Err(wasm.Error.Host) }
+    end_borrows(r)?
+    if task.sub != NONE { subtask_resolve(r, task.sub, if cancelled { 4 } else { 2 })? }
+    r.tasks[r.current].state = if cancelled { TASK_CANCEL } else { TASK_RETURN }
+    Ok(())
+}
+fn task_returned(r: &mut Runtime) -> Result<(), wasm.Error> { task_finish(r, false) }
+fn task_pop(r: &mut Runtime) -> Result<(), wasm.Error> {
+    if r.current == NONE { return Err(wasm.Error.State) }
+    if !task_done(r) { task_returned(r)? }
+    r.tasks[r.current].active = false
+    r.current = r.tasks[r.current].parent
+    while r.tasks.len() != 0 && !r.tasks[r.tasks.len() - 1].active { _ = r.tasks.pop() }
+    Ok(())
+}
+
+// Cancellation of a queued task is immediate. A started child receives
+// the request at a callback boundary and can still elect to return.
+fn subtask_cancel(r: &mut Runtime, scope: usize, h: usize) -> Result<wasm.Value, wasm.Error> {
+    let i = wait_id(r, scope, h, SUB_WAIT)?
+    let w = r.waitables[i]
+    if w.delivered || w.cancelling || w.set != NONE { return Err(wasm.Error.Host) }
+    if w.state < 2 {
+        r.waitables[i].cancelling = true
+        if w.state == 0 { subtask_resolve(r, h, 3)? } else {
+            if w.payload >= r.tasks.len() || r.tasks[w.payload].state != TASK_RUNNING { return Err(wasm.Error.State) }
+            r.tasks[w.payload].state = TASK_REQUEST
+            return Ok(wasm.i32_value(-1))
+        }
+    }
+    Ok(wasm.i32_value(subtask_take(r, h)? as i32))
+}
+
+fn wait_event(r: &mut Runtime, scope: usize, set: usize, cancellable: bool) -> Result<TaskEvent, wasm.Error> {
+    if cancellable && task_cancel_pending(r) { return Ok(task_cancel_event(r)) }
+    let id = wait_id(r, scope, set, SET_WAIT)?
+    let i = r.waitables[id].next
+    if i == NONE { return Ok(NO_EVENT) }
+    let h = WAIT_BASE + i + 1
+    let w = r.waitables[i]
+    var payload = w.data
+    if w.code == 1 { payload = subtask_take(r, h)? } else {
+        payload = end_payload(r, h)?
+        wait_clear(r, h)?
+    }
+    Ok(TaskEvent { code: w.code, p1: h, p2: payload })
+}
+
+fn task_op(p: &Preview, vm: &mut wasm.VM, r: &mut Runtime, t: Link, args: &[wasm.Value]) -> Result<wasm.Value, wasm.Error> {
+    let a = if args.len() > 0 { args[0].bits as usize } else { 0 }
+    let b = if args.len() > 1 { args[1].bits as usize } else { 0 }
+    let scope = t.scope
+    match t.op {
+        5 => task_finish(r, true)?,
+        6 => {
+            let v = subtask_cancel(r, scope, a)?
+            if !t.is_async && v.bits == 0xffffffff { r.waitables[a - WAIT_BASE - 1].waiting = 1 }
+            return Ok(v)
+        }
+        10 | 11 => {
+            if r.current == NONE || r.depth == 0 || r.depth > r.jobs.len() || t.resource_id > 1 { return Err(wasm.Error.Host) }
+            if t.op == 10 {
+                let v = r.jobs[r.depth - 1].slots[t.resource_id]
+                return Ok(if t.ty == wasm.I64 as usize { wasm.i64_value(v as i64) } else { wasm.i32_value(v as i32) })
+            }
+            r.jobs[r.depth - 1].slots[t.resource_id] = a
+        }
+        12 | 0x29 => return Ok(wasm.i32_value(0)),
+        13 => {
+            let i = wait_id(r, scope, a, SUB_WAIT)?
+            if !r.waitables[i].delivered { return Err(wasm.Error.Host) }
+            wait_remove(r, scope, a)?
+        }
+        0x1f => return Ok(wasm.i32_value(wait_new(r, scope, SET_WAIT)? as i32)),
+        0x20 | 0x21 => {
+            let mem = p2_mem(p, vm)
+            if b % 4 != 0 { return Err(wasm.Error.Bounds) }
+            p2_check(mem, b, 8)?
+            let event = wait_event(r, scope, a, false)?
+            if t.op == 0x20 && event.code == 0 { return Err(wasm.Error.Host) }
+            put(mem, b, 4, event.p1)
+            put(mem, b + 4, 4, event.p2)
+            return Ok(wasm.i32_value(event.code as i32))
+        }
+        0x22 => {
+            _ = wait_id(r, scope, a, SET_WAIT)?
+            wait_remove(r, scope, a)?
+        }
+        0x23 => wait_join(r, scope, a, b)?,
+        0x24 | 0x25 => adjust_pressure(r, scope, t.op == 0x24)?,
+        0x26 => {
+            if r.current == NONE { return Err(wasm.Error.State) }
+            return Ok(wasm.i32_value((r.current + 1) as i32))
+        }
+        _ => return Err(wasm.Error.Unsupported),
+    }
+    Ok(wasm.UNIT)
+}

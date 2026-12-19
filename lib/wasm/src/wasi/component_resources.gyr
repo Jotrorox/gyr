@@ -11,11 +11,11 @@ const BORROWED: u8 = 4
 
 struct GuestHandle {
     kind: u8, scope: usize, id: usize, rep: usize,
-    lends: usize, source: usize, depth: usize, prev: usize,
+    lends: usize, source: usize, prev: usize,
 }
-const EMPTY_HANDLE: GuestHandle = GuestHandle { kind: 0, scope: NONE, id: NONE, rep: 0, lends: 0, source: 0, depth: 0, prev: 0 }
+const EMPTY_HANDLE: GuestHandle = GuestHandle { kind: 0, scope: NONE, id: NONE, rep: 0, lends: 0, source: 0, prev: 0 }
 
-// Record zero heads the stack of outstanding loans. Removed indices
+// Record zero terminates each task’s linked list of loans. Removed indices
 // are never reused, so a saved index cannot refer to a replacement.
 fn guest_add(r: &mut Runtime, h: GuestHandle) -> Result<usize, wasm.Error> {
     if r.handles.len() == 0 { r.handles.push(EMPTY_HANDLE) }
@@ -64,22 +64,36 @@ fn transfer_resource(g: &Graph, r: &mut Runtime, scope: usize, id: usize, v: usi
     // A borrow lowered into its implementation receives the raw rep.
     // Other components must explicitly drop their opaque borrow handles.
     let local = def.scope == scope
-    let prev = r.handles[0].prev
-    r.handles[i] = GuestHandle { kind: if local { 0 } else { BORROWED }, scope: scope, depth: r.depth, prev: prev, ..h }
-    r.handles[0].prev = i
+    if r.current == NONE || task_done(r) { return Err(wasm.Error.Host) }
+    let prev = r.tasks[r.current].loans
+    r.handles[i] = GuestHandle { kind: if local { 0 } else { BORROWED }, scope: scope, prev: prev, ..h }
+    r.tasks[r.current].loans = i
     Ok(if local { h.rep } else { v })
 }
 
-fn end_borrows(r: &mut Runtime, depth: usize) -> Result<(), wasm.Error> {
-    if r.handles.len() == 0 { return Ok(()) }
-    while r.handles[0].prev != 0 {
-        let i = r.handles[0].prev
+// Returning from one child must not touch the loans held by a sibling.
+// Validate at resolution, but keep the owner pinned until the caller
+// actually receives that resolution via wait, poll, cancel or eager return.
+fn release_loans(r: &mut Runtime, head: usize) {
+    var i = head
+    while i != 0 {
         let h = r.handles[i]
-        if h.depth < depth { break }
-        if h.kind != 0 || h.depth != depth { return Err(wasm.Error.Host) }
         r.handles[h.source].lends -= 1
-        r.handles[0].prev = h.prev
+        i = h.prev
     }
+}
+fn end_borrows(r: &mut Runtime) -> Result<(), wasm.Error> {
+    let task = r.tasks[r.current]
+    var i = task.loans
+    while i != 0 {
+        let h = r.handles[i]
+        if h.kind != 0 { return Err(wasm.Error.Host) }
+        i = h.prev
+    }
+    if task.sub == NONE { release_loans(r, task.loans) } else {
+        r.waitables[task.sub - WAIT_BASE - 1].loans = task.loans
+    }
+    r.tasks[r.current].loans = 0
     Ok(())
 }
 

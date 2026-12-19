@@ -4,6 +4,7 @@ use wasm
 use str
 use str.utf8
 use os.sys
+use hal.host
 
 const P2_INPUT: u8 = 1
 const P2_OUTPUT: u8 = 2
@@ -17,19 +18,27 @@ struct Preview {
     allocator: [u8; ..256],
     seed: [u8; 16],
     seeded: bool,
-    memory: usize, encoding: u8,
+    memory: usize, encoding: u8, scratch: usize, capacity: usize,
 }
 fn preview() -> Preview {
-    Preview { handles: [], allocator: [], seed: [0; 16], seeded: false, memory: 0, encoding: 0 }
+    Preview { handles: [], allocator: [], seed: [0; 16], seeded: false, memory: 0, encoding: 0, scratch: 0, capacity: 0 }
 }
 fn p2_check(m: &[u8], addr: usize, n: usize) -> Result<(), wasm.Error> {
     if addr > m.len() || n > m.len() - addr { return Err(wasm.Error.Bounds) }
     Ok(())
 }
 fn p2_alloc(p: &Preview, vm: &mut wasm.VM, align: usize, n: usize) -> Result<usize, wasm.Error> {
+    if p.capacity != 0 {
+        let m = p2_mem(p, vm)
+        let at = aligned(get(m, 0, 4), align)
+        p2_check(m, at, n)?
+        put(m, 0, 4, at + n)
+        return Ok(at)
+    }
     wasm.canonical_alloc(vm, &p.allocator, p.memory, align, n)
 }
 fn p2_mem(p: &Preview, vm: &mut wasm.VM) -> &mut mapped [u8] {
+    if p.capacity != 0 { return host.view_mut(wasm.canonical_memory(vm, p.memory), p.scratch, p.capacity) }
     wasm.canonical_memory(vm, p.memory)
 }
 fn p2_resource(p: &mut Preview, kind: u8, fd: usize, pos: u64) -> Result<wasm.Value, wasm.Error> {

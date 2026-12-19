@@ -1,0 +1,45 @@
+// An imported component function can run directly as a start. In that case
+// there need not be any core memory or guest allocator. Use a private,
+// bounded image to pass the same ABI checks as an ordinary lowered call.
+use wasm
+use str
+use os.sys
+
+fn call_host_image(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, t: Link) -> Result<(), wasm.Error> {
+    let iface = p2_iface(part(g.bytes, t.iface))?
+    let name = host_name(g.bytes, t)?
+    let declared = abi_sig(g.shapes, g.layouts, t.ty, true)?
+    let sig = match p2_signature(iface, &name) { Some(s) => s, None => return Err(wasm.Error.MissingImport) }
+    if declared.result != sig.result || !str.eq(&declared.params, &sig.params) { return Err(wasm.Error.Signature) }
+    into_guest(c, p, vm, g, r, x, t, false, NONE)?
+    let result = g.shapes[t.ty].result
+    var ptr = NONE
+    if result != NONE && g.layouts[result].flat.len() > 1 {
+        let layout = g.layouts[result]
+        ptr = p2_alloc(p, vm, layout.align, layout.size)?
+        x.flat.push(wasm.i32_value(ptr as i32))
+    }
+    let v = p2_call(c, p, vm, iface, &name, &x.flat)?
+    let reply = if ptr == NONE { v } else { wasm.i32_value(ptr as i32) }
+    from_guest(c, p, vm, g, r, x, t, true, &[reply])
+}
+
+fn invoke_host_image(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, target: Link, limit: usize) -> Result<(), wasm.Error> {
+    if p.capacity != 0 || target.ty >= g.shapes.len() { return Err(wasm.Error.State) }
+    let t = Link { iface: target.iface, name: target.name, scope: target.scope, ty: target.ty, ..UNBOUND_LINK }
+    let sig = g.shapes[t.ty]
+    if !sig.pointer && g.layouts[t.ty].flat.len() <= 16 && (sig.result == NONE || g.layouts[sig.result].flat.len() <= 1) {
+        return call_host_image(c, p, vm, g, r, x, t)
+    }
+    let cap = limit.min(MAX_IO)
+    if cap < 8 { return Err(wasm.Error.Limit) }
+    let addr = match sys.map_anon(cap) { Ok(a) => a, Err(_) => return Err(wasm.Error.Limit) }
+    p.scratch = addr
+    p.capacity = cap
+    put(p2_mem(p, vm), 0, 4, 8)
+    let result = call_host_image(c, p, vm, g, r, x, t)
+    p.scratch = 0
+    p.capacity = 0
+    if sys.unmap_anon(addr, cap).is_err() { return Err(wasm.Error.Host) }
+    result
+}

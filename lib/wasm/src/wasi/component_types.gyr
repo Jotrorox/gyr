@@ -6,7 +6,17 @@ use wasm
 fn put_shape(g: &mut Plan, t: u8, start: usize, result: usize) -> Result<usize, wasm.Error> {
     if g.shapes.len() >= LINK_LIMIT { return Err(wasm.Error.Limit) }
     let i = g.shapes.len()
-    g.shapes.push(Shape { tag: t, start: start, end: g.parts.len(), result: result })
+    var borrowed = t == 0x68
+    var pointer = t == 0x70 || t == 0x73
+    if t != 0x65 && t != 0x66 {
+        for j in start..g.parts.len() {
+            let child = g.parts[j]
+            if child == NONE { continue }
+            borrowed = borrowed || g.shapes[child].borrowed
+            pointer = pointer || g.shapes[child].pointer
+        }
+    }
+    g.shapes.push(Shape { tag: t, start: start, end: g.parts.len(), result: result, borrowed: borrowed, pointer: pointer })
     Ok(i)
 }
 fn resource_type(g: &mut Plan, scope: usize, dtor: usize) -> Result<usize, wasm.Error> {
@@ -17,7 +27,7 @@ fn resource_type(g: &mut Plan, scope: usize, dtor: usize) -> Result<usize, wasm.
 }
 fn value_shape(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<usize, wasm.Error> {
     let t = octet(r)?
-    if t >= 0x73 && t <= 0x7f {
+    if t == 0x64 || (t >= 0x73 && t <= 0x7f) {
         let at = g.parts.len()
         return put_shape(g, t, at, NONE)
     }
@@ -27,7 +37,7 @@ fn value_shape(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<usize, wasm
     let idx = number(r)?
     if r.data[r.pos - 1] & 64 != 0 { return Err(wasm.Error.Unsupported) }
     let id = local_id(g, scope, C_TYPE, idx)?
-    if g.shapes[id].tag < 0x68 { return Err(wasm.Error.Invalid) }
+    if g.shapes[id].tag < 0x64 { return Err(wasm.Error.Invalid) }
     Ok(id)
 }
 fn optional_shape(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<usize, wasm.Error> {
@@ -46,10 +56,14 @@ fn type_bound(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<Named, wasm.
         let i = read_id(g, scope, r, CORE_TYPE)?
         return Ok(Named { name: EMPTY, kind: k, index: i })
     }
+    if k == C_VALUE {
+        let ty = value_shape(g, scope, r)?
+        return Ok(Named { name: EMPTY, kind: k, index: ty })
+    }
     if k < C_FUNC || k > C_INSTANCE { return Err(wasm.Error.Invalid) }
     let ty = if k == C_TYPE && optional(r)? { resource_type(g, NONE, NONE)? } else { read_id(g, scope, r, C_TYPE)? }
     let t = g.shapes[ty].tag
-    if (k == C_FUNC && t != 0x40) || (k == C_INSTANCE && t != 0x42) || (k == C_COMPONENT && t != 0x41) { return Err(wasm.Error.Invalid) }
+    if (k == C_FUNC && t != 0x40 && t != 0x43) || (k == C_INSTANCE && t != 0x42) || (k == C_COMPONENT && t != 0x41) { return Err(wasm.Error.Invalid) }
     Ok(Named { name: EMPTY, kind: k, index: ty })
 }
 fn type_member(g: &mut Plan, scope: usize, r: &mut Cursor, export: bool) -> Result<(), wasm.Error> {
@@ -59,6 +73,8 @@ fn type_member(g: &mut Plan, scope: usize, r: &mut Cursor, export: bool) -> Resu
     if bound.kind == C_FUNC {
         id = g.lifts.len()
         g.lifts.push(Link { ty: bound.index, ..UNBOUND_LINK })
+    } else if bound.kind == C_VALUE {
+        id = value_source(g, bound.index, NONE, EMPTY)?
     } else if bound.kind == C_INSTANCE {
         id = g.shapes[id].result
     }
@@ -88,9 +104,9 @@ fn type_definition(g: &mut Plan, scope: usize, r: &mut Cursor, depth: usize) -> 
         let dtor = if optional(r)? { read_id(g, scope, r, 0)? } else { NONE }
         let id = resource_type(g, scope, dtor)?
         return declare(g, scope, C_TYPE, id)
-    } else if t == 0x40 || t == 0x72 || t == 0x71 || t == 0x6f || t == 0x6e || t == 0x6d {
+    } else if t == 0x43 || t == 0x40 || t == 0x72 || t == 0x71 || t == 0x6f || t == 0x6e || t == 0x6d {
         let count = arity(r)?
-        if t != 0x40 && count == 0 { return Err(wasm.Error.Invalid) }
+        if t != 0x40 && t != 0x43 && count == 0 { return Err(wasm.Error.Invalid) }
         if t == 0x6e && count > 32 { return Err(wasm.Error.Limit) }
         for _ in 0..count {
             let name = if t == 0x6f { EMPTY } else { symbol(r)? }
@@ -101,7 +117,7 @@ fn type_definition(g: &mut Plan, scope: usize, r: &mut Cursor, depth: usize) -> 
             } else if t != 0x6e && t != 0x6d { child = value_shape(g, scope, r)? }
             type_part(g, name, child)?
         }
-        if t == 0x40 {
+        if t == 0x43 || t == 0x40 {
             if optional(r)? { expect_byte(r, 0)? } else { result = value_shape(g, scope, r)? }
         }
     } else if t == 0x70 || t == 0x6b {
@@ -113,11 +129,18 @@ fn type_definition(g: &mut Plan, scope: usize, r: &mut Cursor, depth: usize) -> 
             let ty = optional_shape(g, scope, r)?
             type_part(g, EMPTY, ty)?
         }
+    } else if t == 0x65 || t == 0x66 {
+        let child = optional_shape(g, scope, r)?
+        if child != NONE {
+            let elem = g.shapes[child]
+            if elem.borrowed || (t == 0x66 && elem.tag == 0x74) { return Err(wasm.Error.Invalid) }
+        }
+        type_part(g, EMPTY, child)?
     } else if t == 0x69 || t == 0x68 {
         let shape = g.shapes[read_id(g, scope, r, C_TYPE)?]
         if shape.tag != 0x3f { return Err(wasm.Error.Invalid) }
         result = shape.result
-    } else if t < 0x73 || t > 0x7f { return Err(wasm.Error.Unsupported) }
+    } else if t != 0x64 && (t < 0x73 || t > 0x7f) { return Err(wasm.Error.Unsupported) }
     let id = put_shape(g, t, start, result)?
     declare(g, scope, C_TYPE, id)
 }
@@ -150,6 +173,7 @@ fn core_description(r: &mut Cursor) -> Result<(), wasm.Error> {
     Ok(())
 }
 fn core_definition(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
+    let offset = r.pos
     if octet(r)? == 0x50 {
         let n = arity(r)?
         spend_graph(g, n)?
@@ -167,7 +191,7 @@ fn core_definition(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), was
             } else { return Err(wasm.Error.Invalid) }
         }
     } else { r.pos -= 1; core_signature(r)? }
-    declare(g, scope, CORE_TYPE, 0)
+    declare(g, scope, CORE_TYPE, offset)
 }
 
 struct ShapePair { left: usize, right: usize }
@@ -203,7 +227,7 @@ fn compare_shape(g: &Plan, b: &[u8], left: usize, right: usize, substitutions: &
             continue
         }
         if queue.len() + a.end - a.start + 1 > LINK_LIMIT { return Err(wasm.Error.Limit) }
-        if a.tag == 0x40 { queue.push(ShapePair { left: a.result, right: d.result }) }
+        if a.tag == 0x43 || a.tag == 0x40 { queue.push(ShapePair { left: a.result, right: d.result }) }
         for i in 0..a.end - a.start {
             let first = a.start + i
             let second = d.start + i
@@ -218,6 +242,8 @@ fn check_bound(g: &Plan, b: &[u8], bound: Named, id: usize) -> Result<(), wasm.E
     if bound.kind == C_FUNC {
         let ty = g.lifts[id].ty
         return compare_shape(g, b, bound.index, ty, &mut substitutions)
+    } else if bound.kind == C_VALUE {
+        return compare_shape(g, b, bound.index, g.values[id].ty, &mut substitutions)
     } else if bound.kind == C_TYPE { return compare_shape(g, b, bound.index, id, &mut substitutions) } else if bound.kind == C_INSTANCE {
         var queue: [ShapePair; >..] = []
         queue.push(ShapePair { left: g.shapes[bound.index].result, right: id })
@@ -232,6 +258,8 @@ fn check_bound(g: &Plan, b: &[u8], bound: Named, id: usize) -> Result<(), wasm.E
                 let actual = required(g, b, pair.right, part(b, item.name), item.kind)?
                 if item.kind == C_FUNC {
                     compare_shape(g, b, g.lifts[item.index].ty, g.lifts[actual].ty, &mut substitutions)?
+                } else if item.kind == C_VALUE {
+                    compare_shape(g, b, g.values[item.index].ty, g.values[actual].ty, &mut substitutions)?
                 } else if item.kind == C_TYPE {
                     compare_shape(g, b, item.index, actual, &mut substitutions)?
                 } else if item.kind == C_INSTANCE {

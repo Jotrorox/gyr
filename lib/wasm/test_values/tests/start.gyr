@@ -1,0 +1,132 @@
+use wasm
+use wasm.wasi
+use str
+
+const SIMPLE: [u8] = comptime io.read_bytes("simple.wasm")
+const CALLBACK: [u8] = comptime io.read_bytes("callback.wasm")
+#[test]
+fn start_value() { increment(&SIMPLE) }
+#[test]
+fn start_async_callback() { increment(&CALLBACK) }
+fn increment(binary: &[u8]) {
+    var c = wasi.create()
+    let deps: [wasi.Component; ..1] = []
+    let inputs = [wasi.ComponentValue { name: "arg", data: "\x29\0\0\0" }]
+    var seen = false
+    fn ready(values: &wasi.ComponentValues) -> Result<(), wasm.Error> {
+        let v = wasi.exported_value(values, "", "result")?
+        assert(str.eq(v, "\x2a\0\0\0"))
+        seen = true
+        Ok(())
+    }
+    wasi.start_component(&mut c, binary, &wasm.DEFAULT_LIMITS, &deps, &inputs, ready).unwrap()
+    assert(seen)
+}
+
+const MIXED: [u8] = comptime io.read_bytes("mixed.wasm")
+#[test]
+fn start_nested_tuple() {
+    var c = wasi.create()
+    let deps: [wasi.Component; ..1] = []
+    let inputs = [
+        wasi.ComponentValue { name: "last", data: "\x08\0\0\0\x01\0\0\0M" },
+        wasi.ComponentValue { name: "first", data: "\x1d" },
+        wasi.ComponentValue { name: "second", data: b"\x88\x77\x66\x55\x44\x33\x22\x11" },
+    ]
+    fn ready(values: &wasi.ComponentValues) -> Result<(), wasm.Error> {
+        let v = wasi.exported_value(values, "", "result")?
+        let expected = "\x08\0\0\0\x02\0\0\0\x18\0\0\0\x03\0\0\0\x1b\0\0\0\x02\0\0\0abcxy"
+        assert(str.eq(v, expected))
+        assert(wasi.exported_value(values, "", "absent").is_err())
+        Ok(())
+    }
+    wasi.start_component(&mut c, &MIXED, &wasm.DEFAULT_LIMITS, &deps, &inputs, ready).unwrap()
+}
+
+fn unexpected(values: &wasi.ComponentValues) -> Result<(), wasm.Error> { Err(wasm.Error.Host) }
+fn reject(binary: &[u8], data: &[u8], expected: wasm.Error) {
+    var c = wasi.create()
+    let deps: [wasi.Component; ..1] = []
+    let inputs = [wasi.ComponentValue { name: "arg", data: data }]
+    assert(wasi.start_component(&mut c, binary, &wasm.DEFAULT_LIMITS, &deps, &inputs, unexpected) == Err(expected))
+}
+
+#[test]
+fn start_validation() {
+    reject(&SIMPLE, "\0", wasm.Error.Bounds)
+    var b: [u8; >..] = []
+    b.extend(&SIMPLE)
+    // An incompatible input type, bad argument count, unknown index,
+    // inconsistent result count and using a consumed index for an export.
+    assert(b[17] == 0x79 && b[95] == 9)
+    b[17] = 0x77
+    reject(&b, "\0\0\0\0", wasm.Error.Signature)
+    b[17] = 0x79
+    b[98] = 0
+    reject(&b, "\0\0\0\0", wasm.Error.Signature)
+    b[98] = 1
+    b[99] = 1
+    reject(&b, "\0\0\0\0", wasm.Error.Invalid)
+    b[99] = 0
+    b[100] = 0
+    reject(&b, "\0\0\0\0", wasm.Error.Signature)
+    b[100] = 1
+    b[113] = 0
+    reject(&b, "\0\0\0\0", wasm.Error.Invalid)
+    reject(&b[0..101], "\0\0\0\0", wasm.Error.Invalid)
+}
+
+#[test]
+fn malformed_start_string() {
+    var c = wasi.create()
+    let deps: [wasi.Component; ..1] = []
+    let inputs = [
+        wasi.ComponentValue { name: "last", data: b"\x08\0\0\0\x01\0\0\0\xff" },
+        wasi.ComponentValue { name: "first", data: "\x1d" },
+        wasi.ComponentValue { name: "second", data: b"\x88\x77\x66\x55\x44\x33\x22\x11" },
+    ]
+    assert(wasi.start_component(&mut c, &MIXED, &wasm.DEFAULT_LIMITS, &deps, &inputs, unexpected) == Err(wasm.Error.Invalid))
+}
+
+const ENV: [u8] = comptime io.read_bytes("environment.wasm")
+#[test]
+fn start_wasi_import() {
+    var c = wasi.create()
+    let deps: [wasi.Component; ..1] = []
+    let inputs: [wasi.ComponentValue; ..1] = []
+    wasi.arg(&mut c, "abc").unwrap()
+    wasi.arg(&mut c, "xy").unwrap()
+    fn ready(values: &wasi.ComponentValues) -> Result<(), wasm.Error> {
+        let v = wasi.exported_value(values, "", "result")?
+        let expected = "\x08\0\0\0\x02\0\0\0\x18\0\0\0\x03\0\0\0\x1b\0\0\0\x02\0\0\0abcxy"
+        assert(str.eq(v, expected))
+        Ok(())
+    }
+    wasi.start_component(&mut c, &ENV, &wasm.DEFAULT_LIMITS, &deps, &inputs, ready).unwrap()
+}
+
+const PROVIDER: [u8] = comptime io.read_bytes("provider.wasm")
+#[test]
+fn provisioned_start_value() {
+    var c = wasi.create()
+    let deps = [wasi.Component { name: "arg", binary: &PROVIDER }]
+    let inputs: [wasi.ComponentValue; ..1] = []
+    var result: [u8; 4] = [0; 4]
+    var done = false
+    fn ready(values: &wasi.ComponentValues) -> Result<(), wasm.Error> {
+        let v = wasi.exported_value(values, "", "result")?
+        assert(str.eq(v, "\x2a\0\0\0"))
+        for i in 0..4 { result[i] = v[i] }
+        Ok(())
+    }
+    fn next(last: &[u8]) -> Result<Option<wasi.ComponentCall>, wasm.Error> {
+        if done {
+            assert(str.eq(last, "\x2b\0\0\0"))
+            return Ok(None)
+        }
+        done = true
+        Ok(Some(wasi.ComponentCall { iface: "", name: "next", args: &result }))
+    }
+    wasi.with_component_values(&mut c, &SIMPLE, &wasm.DEFAULT_LIMITS, &deps, &inputs, ready, next).unwrap()
+    assert(done)
+}

@@ -198,8 +198,9 @@ and passive data, numeric conversions including saturating truncation,
 sign extension, bulk memory, fixed and relaxed SIMD, shared memory and
 atomics. Each instance can use up to 64 wasm32 memories and 64 tables.
 
-[Preview 2](PREVIEW2.md) supports synchronous command and HTTP proxy
-components. Memory64, table64, GC objects and exception handling are
+[Preview 2](PREVIEW2.md) supports command and HTTP proxy components,
+[async canonical calls](ASYNC.md), [streams and futures](STREAMS.md) and
+[component starts with values](GRAPH.md#component-starts-and-values). Memory64, table64, GC objects and exception handling are
 outside the core profile. The loader rejects unsupported instructions
 even in unused functions. The tests cover the supported profile and
 selected malformed inputs. They do not constitute a formal conformance

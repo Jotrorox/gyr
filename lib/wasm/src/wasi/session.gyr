@@ -21,11 +21,15 @@ fn dependencies(g: &mut Plan, b: &mut [u8; >..], binary: &[u8], deps: &[Componen
 }
 struct ComponentSession { graph: &Graph, interfaces: &[Interface], members: &[Member], root: usize }
 pub struct ComponentCall { pub iface: &[u8], pub name: &[u8], pub args: &[u8] }
-fn run_session(c: &mut Context, s: &ComponentSession, limits: &wasm.Limits, next: fn(&[u8]) -> Result<Option<ComponentCall>, wasm.Error>) -> Result<(), wasm.Error> {
+fn run_session(c: &mut Context, s: &ComponentSession, limits: &wasm.Limits, ready: fn(&ComponentValues) -> Result<(), wasm.Error>, next: fn(&[u8]) -> Result<Option<ComponentCall>, wasm.Error>) -> Result<(), wasm.Error> {
     var vm = wasm.create()
     var r = runtime()
     var p = preview()
-    boot(c, &mut p, &mut vm, s.graph, &mut r, limits)?
+    fn visit(images: StartImages) -> Result<(), wasm.Error> {
+        ready(&ComponentValues { session: s, images: images })
+    }
+    check_inputs(c, s.graph)?
+    boot_values(c, &mut p, &mut vm, s.graph, &mut r, limits, visit)?
     var x = blank()
     var input: [u8; >..<] = []
     while let Some(call) = next(&x.data)? {
@@ -41,16 +45,21 @@ fn run_session(c: &mut Context, s: &ComponentSession, limits: &wasm.Limits, next
     Ok(())
 }
 pub fn with_component(c: &mut Context, binary: &[u8], limits: &wasm.Limits, deps: &[Component], next: fn(&[u8]) -> Result<Option<ComponentCall>, wasm.Error>) -> Result<(), wasm.Error> {
+    let empty: [ComponentValue; ..1] = []
+    with_component_values(c, binary, limits, deps, &empty, ignore_values, next)
+}
+pub fn with_component_values(c: &mut Context, binary: &[u8], limits: &wasm.Limits, deps: &[Component], inputs: &[ComponentValue], ready: fn(&ComponentValues) -> Result<(), wasm.Error>, next: fn(&[u8]) -> Result<Option<ComponentCall>, wasm.Error>) -> Result<(), wasm.Error> {
     if c.exited { return Err(wasm.Error.State) }
     ensure(c)
     var g = plan()
     var b: [u8; >..] = []
+    add_values(&mut g, &mut b, inputs)?
     let root = dependencies(&mut g, &mut b, binary, deps)?
     var cat = Catalogue { units: [], wires: [], layouts: [] }
     compile_graph(&g, &b, &mut cat, false)?
     let view = graph(&g, &b, &cat)
     let session = ComponentSession { graph: &view, interfaces: &g.interfaces, members: &g.members, root: root }
-    run_session(c, &session, limits, next)
+    run_session(c, &session, limits, ready, next)
 }
 fn session_member(s: &ComponentSession, i: usize, name: &[u8], kind: u8) -> Result<usize, wasm.Error> {
     if i >= s.interfaces.len() { return Err(wasm.Error.State) }

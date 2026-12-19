@@ -1,0 +1,28 @@
+(component
+  (core type $worker (func (param i32)))
+  (core module $slots (table (export "t") 1 funcref))
+  (core instance $s (instantiate $slots))
+  (alias core export $s "t" (core table $t))
+  (core func $new (canon thread.new-indirect $worker $t))
+  (core func $wake (canon thread.resume-later))
+  (core func $yield (canon thread.yield))
+  (core func $return (canon task.return (result u32)))
+  (core module $jobs
+    (import "s" "t" (table 1 funcref))
+    (import "c" "new" (func $new (param i32 i32) (result i32)))
+    (import "c" "wake" (func $wake (param i32)))
+    (import "c" "yield" (func $yield (result i32)))
+    (import "c" "return" (func $return (param i32)))
+    (func $worker (param i32)
+      (drop (call $yield))
+      (call $return (i32.add (local.get 0) (i32.const 2))))
+    (elem (i32.const 0) $worker)
+    (func (export "run") (param i32)
+      (call $wake (call $new (i32.const 0) (local.get 0)))))
+  (core instance $j (instantiate $jobs
+    (with "s" (instance $s))
+    (with "c" (instance
+      (export "new" (func $new)) (export "wake" (func $wake))
+      (export "yield" (func $yield)) (export "return" (func $return))))))
+  (func (export "run") async (param "seed" u32) (result u32)
+    (canon lift (core func $j "run") async)))

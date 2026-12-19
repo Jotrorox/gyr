@@ -1,0 +1,16 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[dep]]
+name = "wasm"
+path = "../.."
+
+[[read]]
+path = "loans.wasm"
+size = 762
+sha256 = "b28e44a10e57c0529dae2024dd1efc5b29ee37f904ce45e7753169abd9ce1854"
+
+[[read]]
+path = "subtask.wasm"
+size = 965
+sha256 = "a1af0966cd3a0f0a2864c49a2b988253e49289c822654595fe15409cfa0045e7"

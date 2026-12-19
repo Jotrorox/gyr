@@ -20,7 +20,7 @@ fn abi_layout(g: &Plan, layouts: &[Abi], s: Shape) -> Result<Abi, wasm.Error> {
         l.size = 8
         l.align = 4
         l.flat.extend("\x7f\x7f")
-    } else if tag == 0x72 || tag == 0x6f || tag == 0x40 || variant(tag) {
+    } else if tag == 0x72 || tag == 0x6f || tag == 0x43 || tag == 0x40 || variant(tag) {
         let choice = variant(tag)
         if choice { l.flat.push(wasm.I32) }
         for j in s.start..s.end {
@@ -56,7 +56,7 @@ fn abi_layout(g: &Plan, layouts: &[Abi], s: Shape) -> Result<Abi, wasm.Error> {
     Ok(l)
 }
 fn abi_sig(shapes: &[Shape], layouts: &[Abi], ty: usize, lower: bool) -> Result<P2Sig, wasm.Error> {
-    if ty >= shapes.len() || shapes[ty].tag != 0x40 { return Err(wasm.Error.Signature) }
+    if ty >= shapes.len() || (shapes[ty].tag != 0x40 && shapes[ty].tag != 0x43) { return Err(wasm.Error.Signature) }
     let params = layouts[ty]
     var sig = P2Sig { params: [], result: wasm.VOID }
     if params.flat.len() > 16 { sig.params.push(wasm.I32) } else { sig.params.extend(&params.flat) }
@@ -144,7 +144,7 @@ fn convert(c: &mut Context, p: &Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Ru
         if guest % l.align != 0 { return Err(wasm.Error.Bounds) }
         p2_check(p2_mem(p, vm), guest, l.size)?
     }
-    if t == 0x40 || t == 0x72 || t == 0x6f {
+    if t == 0x43 || t == 0x40 || t == 0x72 || t == 0x6f {
         var offset: usize = 0
         var next = slot
         for j in s.start..s.end {
@@ -174,6 +174,7 @@ fn convert(c: &mut Context, p: &Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Ru
         if !x.lower { v = abi_word(p, vm, x, guest, slot, l.size, 0)? }
         if (t == 0x7f && v > 1) || (t == 0x6d && v >= s.end - s.start) || (t == 0x74 && (v > 0x10ffff || (v >= 0xd800 && v < 0xe000))) { return Err(wasm.Error.Invalid) }
         if t == 0x6e && s.end - s.start < 32 { v = v & ((1 << (s.end - s.start)) - 1) }
+        if t >= 0x64 && t <= 0x66 { v = transfer_end(g, r, x.scope, ty, v, x.lower)? }
         if t == 0x68 || t == 0x69 { v = transfer_resource(g, r, x.scope, s.result, v, t == 0x68, x.lower)? }
         if x.lower {
             if t == 0x7e && v >= 128 { v |= 0xffffff00 }

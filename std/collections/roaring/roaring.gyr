@@ -1,0 +1,302 @@
+// A set of u32 IDs. The sorted directory splits IDs on their high 16 bits.
+// A container in words is a sorted array of low halves until a 65536-bit
+// bitmap costs no more. Offsets, never pointers, survive data-stack growth.
+use collections
+use collections.vec
+
+const WORDS: usize = 4096
+
+struct Container {
+    key: u16,
+    dense: bool,
+    off: usize,
+    count: u32,
+}
+
+pub struct Bitmap {
+    dir: [Container; >..<],
+    words: [u16; >..<],
+    size: u64,
+}
+
+pub fn new() -> Bitmap { Bitmap { dir: [], words: [], size: 0 } }
+pub fn len(s: &Bitmap) -> u64 { s.size }
+pub fn is_empty(s: &Bitmap) -> bool { s.size == 0 }
+
+pub fn clear(s: &mut Bitmap) {
+    s.dir.clear()
+    s.words.clear()
+    s.size = 0
+}
+
+fn lower(s: &Bitmap, key: u16) -> usize {
+    var lo: usize = 0
+    var hi = s.dir.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if s.dir[mid].key < key { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+fn locate(s: &Bitmap, c: Container, low: u16) -> usize {
+    var lo = c.off
+    var hi = lo + c.count as usize
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if s.words[mid] < low { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+fn bit(low: u16) -> u16 { 1 << (low & 15) as u32 }
+fn word(c: Container, low: u16) -> usize { c.off + (low >> 4) as usize }
+
+fn has(s: &Bitmap, c: Container, low: u16) -> bool {
+    if c.dense { return s.words[word(c, low)] & bit(low) != 0 }
+    let at = locate(s, c, low)
+    at < c.off + c.count as usize && s.words[at] == low
+}
+
+pub fn contains(s: &Bitmap, id: u32) -> bool {
+    let key = (id >> 16) as u16
+    let i = lower(s, key)
+    i < s.dir.len() && s.dir[i].key == key && has(s, s.dir[i], (id & 65535) as u16)
+}
+
+// Conversion needs one temporary bitmap at the end of the same stack.
+// Reserve before touching the directory. All later offsets stay unchanged.
+fn promote(s: &mut Bitmap, i: usize) -> bool {
+    if !s.words.try_reserve(WORDS) { return false }
+    let tmp = s.words.len()
+    let off = s.dir[i].off
+    while s.words.len() < tmp + WORDS { s.words.push(0) }
+    for j in 0..WORDS {
+        let low = s.words[off + j]
+        let at = tmp + (low >> 4) as usize
+        s.words[at] = s.words[at] | bit(low)
+    }
+    for j in 0..WORDS { s.words[off + j] = s.words[tmp + j] }
+    vec.truncate(&mut s.words, tmp)
+    s.dir[i].dense = true
+    true
+}
+
+pub fn try_insert(s: &mut Bitmap, id: u32) -> Result<bool, collections.Error> {
+    let key = (id >> 16) as u16
+    let low = (id & 65535) as u16
+    let i = lower(s, key)
+    if i == s.dir.len() || s.dir[i].key != key {
+        if !s.dir.try_reserve(1) || !s.words.try_reserve(1) { return Err(collections.Error.OutOfMemory) }
+        let off = if i < s.dir.len() { s.dir[i].off } else { s.words.len() }
+        vec.insert(&mut s.dir, i, Container { key: key, dense: false, off: off, count: 0 })
+    }
+    let c = s.dir[i]
+    if !c.dense {
+        let at = locate(s, c, low)
+        if at < c.off + c.count as usize && s.words[at] == low { return Ok(false) }
+        if c.count < 4096 {
+            if !vec.try_insert(&mut s.words, at, low) { return Err(collections.Error.OutOfMemory) }
+            for j in i + 1..s.dir.len() { s.dir[j].off += 1 }
+        } else if !promote(s, i) {
+            return Err(collections.Error.OutOfMemory)
+        }
+    }
+    if s.dir[i].dense {
+        let at = word(c, low)
+        let mask = bit(low)
+        if s.words[at] & mask != 0 { return Ok(false) }
+        s.words[at] = s.words[at] | mask
+    }
+    s.dir[i].count += 1
+    s.size += 1
+    Ok(true)
+}
+
+pub fn insert(s: &mut Bitmap, id: u32) -> bool { try_insert(s, id).unwrap() }
+
+pub fn remove(s: &mut Bitmap, id: u32) -> bool {
+    let key = (id >> 16) as u16
+    let low = (id & 65535) as u16
+    let i = lower(s, key)
+    if i == s.dir.len() || s.dir[i].key != key { return false }
+    let c = s.dir[i]
+    if !has(s, c, low) { return false }
+    s.size -= 1
+    s.dir[i].count -= 1
+    if c.dense && c.count > 1 {
+        let at = word(c, low)
+        s.words[at] = s.words[at] & ~bit(low)
+        return true
+    }
+    let removed: usize = if c.dense { WORDS } else { 1 }
+    let at = if c.dense { c.off } else { locate(s, c, low) }
+    let end = s.words.len() - removed
+    for j in at..end { s.words[j] = s.words[j + removed] }
+    vec.truncate(&mut s.words, end)
+    for j in i + 1..s.dir.len() { s.dir[j].off -= removed }
+    if c.count == 1 { _ = vec.remove(&mut s.dir, i) }
+    true
+}
+
+// Smallest member at or above start, including the last possible u32.
+pub fn next(s: &Bitmap, start: u32) -> Option<u32> {
+    let key = (start >> 16) as u16
+    for i in lower(s, key)..s.dir.len() {
+        let c = s.dir[i]
+        let base = (c.key as u32) << 16
+        let low: u16 = if c.key == key { (start & 65535) as u16 } else { 0 }
+        if !c.dense {
+            let at = locate(s, c, low)
+            if at < c.off + c.count as usize { return Some(base | s.words[at] as u32) }
+        } else {
+            var mask: u16 = 65535 << (low & 15) as u32
+            for j in ((low >> 4) as usize)..WORDS {
+                var w = s.words[c.off + j] & mask
+                if w != 0 {
+                    var v = base | (j as u32 * 16)
+                    while w & 1 == 0 {
+                        v += 1
+                        w = w >> 1
+                    }
+                    return Some(v)
+                }
+                mask = 65535
+            }
+        }
+    }
+    None
+}
+
+fn pop(w: u16) -> u32 {
+    let a = w as u32 - ((w as u32 >> 1) & 0x5555)
+    let b = (a & 0x3333) + ((a >> 2) & 0x3333)
+    let c = (b + (b >> 4)) & 0x0F0F
+    (c + (c >> 8)) & 31
+}
+
+fn sparse_hits(a: &Bitmap, x: Container, b: &Bitmap, y: Container) -> u32 {
+    var n: u32 = 0
+    for k in 0..x.count as usize {
+        if has(b, y, a.words[x.off + k]) { n += 1 }
+    }
+    n
+}
+
+// Count matches without materializing another set. Skip disjoint high keys.
+pub fn intersection_len(a: &Bitmap, b: &Bitmap) -> u64 {
+    var i: usize = 0
+    var j: usize = 0
+    var total: u64 = 0
+    while i < a.dir.len() && j < b.dir.len() {
+        let x = a.dir[i]
+        let y = b.dir[j]
+        if x.key < y.key {
+            i += 1
+        } else if x.key > y.key {
+            j += 1
+        } else {
+            var n: u32 = 0
+            if x.dense && y.dense {
+                for k in 0..WORDS { n += pop(a.words[x.off + k] & b.words[y.off + k]) }
+            } else if y.dense || (!x.dense && x.count <= y.count) {
+                n = sparse_hits(a, x, b, y)
+            } else {
+                n = sparse_hits(b, y, a, x)
+            }
+            total += n as u64
+            i += 1
+            j += 1
+        }
+    }
+    total
+}
+
+// Set algebra writes a fresh result in key order. Containers present in
+// just one input can be copied without visiting each ID.
+enum Op { Union, Intersection, Difference }
+
+fn copy_container(out: &mut Bitmap, s: &Bitmap, c: Container) {
+    let n = if c.dense { WORDS } else { c.count as usize }
+    let off = out.words.len()
+    out.words.extend(&s.words[c.off..c.off + n])
+    out.dir.push(Container { key: c.key, off: off, dense: c.dense, count: c.count })
+    out.size += c.count as u64
+}
+
+fn dense_pair(out: &mut Bitmap, a: &Bitmap, x: Container, b: &Bitmap, y: Container, op: Op) {
+    let off = out.words.len()
+    var count: u32 = 0
+    for k in 0..WORDS {
+        let left = a.words[x.off + k]
+        let right = b.words[y.off + k]
+        let w = match op {
+            Op.Union => left | right,
+            Op.Intersection => left & right,
+            Op.Difference => left & ~right,
+        }
+        count += pop(w)
+        out.words.push(w)
+    }
+    if count == 0 {
+        vec.truncate(&mut out.words, off)
+    } else {
+        out.dir.push(Container { key: x.key, off: off, dense: true, count: count })
+        out.size += count as u64
+    }
+}
+
+// One or both containers are sparse. For union, start with the larger
+// container. For intersection test only the sparse side.
+fn pair(out: &mut Bitmap, a: &Bitmap, x: Container, b: &Bitmap, y: Container, op: Op) {
+    if x.dense && y.dense {
+        dense_pair(out, a, x, b, y, op)
+        return
+    }
+    let base = (x.key as u32) << 16
+    if op == Op.Union || (op == Op.Difference && x.dense) {
+        if y.dense || (!x.dense && x.count < y.count) {
+            copy_container(out, b, y)
+            for k in 0..x.count as usize { _ = insert(out, base | a.words[x.off + k] as u32) }
+        } else {
+            copy_container(out, a, x)
+            for k in 0..y.count as usize {
+                let v = base | b.words[y.off + k] as u32
+                if op == Op.Union { _ = insert(out, v) } else { _ = remove(out, v) }
+            }
+        }
+    } else if x.dense {
+        for k in 0..y.count as usize {
+            let v = b.words[y.off + k]
+            if has(a, x, v) { _ = insert(out, base | v as u32) }
+        }
+    } else {
+        for k in 0..x.count as usize {
+            let v = a.words[x.off + k]
+            if has(b, y, v) == (op == Op.Intersection) { _ = insert(out, base | v as u32) }
+        }
+    }
+}
+
+fn combine(a: &Bitmap, b: &Bitmap, out: &mut Bitmap, op: Op) {
+    clear(out)
+    var i: usize = 0
+    var j: usize = 0
+    while i < a.dir.len() || j < b.dir.len() {
+        if j == b.dir.len() || (i < a.dir.len() && a.dir[i].key < b.dir[j].key) {
+            if op != Op.Intersection { copy_container(out, a, a.dir[i]) }
+            i += 1
+        } else if i == a.dir.len() || b.dir[j].key < a.dir[i].key {
+            if op == Op.Union { copy_container(out, b, b.dir[j]) }
+            j += 1
+        } else {
+            pair(out, a, a.dir[i], b, b.dir[j], op)
+            i += 1
+            j += 1
+        }
+    }
+}
+
+pub fn intersection(a: &Bitmap, b: &Bitmap, out: &mut Bitmap) { combine(a, b, out, Op.Intersection) }
+pub fn union_into(a: &Bitmap, b: &Bitmap, out: &mut Bitmap) { combine(a, b, out, Op.Union) }
+pub fn difference(a: &Bitmap, b: &Bitmap, out: &mut Bitmap) { combine(a, b, out, Op.Difference) }

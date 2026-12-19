@@ -39,6 +39,7 @@ pub const SYS_exit: u32 = 60
 pub const SYS_wait4: u32 = 61
 pub const SYS_kill: u32 = 62
 pub const SYS_fcntl: u32 = 72
+pub const SYS_fdatasync: u32 = 75
 pub const SYS_fsync: u32 = 74
 pub const SYS_getcwd: u32 = 79
 pub const SYS_chdir: u32 = 80
@@ -49,6 +50,7 @@ pub const SYS_prctl: u32 = 157
 pub const SYS_arch_prctl: u32 = 158
 pub const SYS_gettid: u32 = 186
 pub const SYS_futex: u32 = 202
+pub const SYS_sched_setaffinity: u32 = 203
 pub const SYS_sched_getaffinity: u32 = 204
 pub const SYS_inotify_init1: u32 = 294
 pub const SYS_inotify_add_watch: u32 = 254
@@ -81,12 +83,13 @@ pub const SYS_fchmodat: u32 = 268
 pub const SYS_ppoll: u32 = 271
 pub const SYS_pidfd_open: u32 = 434
 
-pub const SYSCALLS: [Syscall; 77] = [
+pub const SYSCALLS: [Syscall; 79] = [
     Syscall { name: "read", nr: SYS_read, args: 3 },
     Syscall { name: "write", nr: SYS_write, args: 3 },
     Syscall { name: "open", nr: SYS_open, args: 3 },
     Syscall { name: "close", nr: SYS_close, args: 1 },
     Syscall { name: "fstat", nr: SYS_fstat, args: 2 },
+    Syscall { name: "fdatasync", nr: SYS_fdatasync, args: 1 },
     Syscall { name: "fsync", nr: SYS_fsync, args: 1 },
     Syscall { name: "getcwd", nr: SYS_getcwd, args: 2 },
     Syscall { name: "chdir", nr: SYS_chdir, args: 1 },
@@ -129,6 +132,7 @@ pub const SYSCALLS: [Syscall; 77] = [
     Syscall { name: "arch_prctl", nr: SYS_arch_prctl, args: 2 },
     Syscall { name: "gettid", nr: SYS_gettid, args: 0 },
     Syscall { name: "futex", nr: SYS_futex, args: 6 },
+    Syscall { name: "sched_setaffinity", nr: SYS_sched_setaffinity, args: 3 },
     Syscall { name: "sched_getaffinity", nr: SYS_sched_getaffinity, args: 3 },
     Syscall { name: "getdents64", nr: SYS_getdents64, args: 3 },
     Syscall { name: "inotify_init1", nr: SYS_inotify_init1, args: 1 },
@@ -229,6 +233,7 @@ pub fn epoll_data(e: &EpollEvent) -> u64 {
 #[intrinsic] pub fn sys_epoll_pwait(ep: &Fd, events: &mut [EpollEvent], timeout: i32, sigmask: usize, size: usize) -> Result<u32, Errno>
 // io_uring (docs/os.md §3.4): the same structures as on AArch64.
 #[intrinsic] pub fn sys_io_uring_setup(entries: u32, params: &mut [u8; 120]) -> Result<Fd, Errno>
+#[intrinsic] pub fn sys_io_uring_register(ring: &Fd, op: u32, arg: usize, count: u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_io_uring_enter(ring: &Fd, to_submit: u32, min_complete: u32, flags: u32, sig: usize, size: usize) -> Result<u32, Errno>
 
 // std.os's files, sockets, processes and signals (docs/os.md §2): what
@@ -236,6 +241,7 @@ pub fn epoll_data(e: &EpollEvent) -> u64 {
 // each argument is). x86-64's struct stat has st_size at 48 too; clone's
 // argument order differs from AArch64's after the stack (child_tid, then
 // tls), which a fork, all of them 0, does not see.
+#[intrinsic] pub fn sys_fdatasync(fd: &Fd) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_fsync(fd: &Fd) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_unlinkat(dirfd: i32, path: &u8, flags: i32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_mkdirat(dirfd: i32, path: &u8, mode: u32) -> Result<u32, Errno>
@@ -269,6 +275,7 @@ pub fn epoll_data(e: &EpollEvent) -> u64 {
 // (0: none).
 #[intrinsic] pub fn sys_futex(uaddr: usize, op: i32, val: u32, timeout: usize, uaddr2: usize, val3: u32) -> Result<i32, Errno>
 // the CPUs pid (0: this thread) may run on, a bit each, into mask's size bytes
+#[intrinsic] pub fn sys_sched_setaffinity(pid: i32, size: usize, mask: &[u64; 16]) -> Result<i32, Errno>
 #[intrinsic] pub fn sys_sched_getaffinity(pid: i32, size: usize, mask: &mut [u64; 16]) -> Result<i32, Errno>
 // hal.linux (docs/hal_linux.md §2): ioctl(fd, request, arg), arg the
 // address of the struct the request names (hal.host.addr_of: a number,

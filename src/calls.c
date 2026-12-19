@@ -1435,7 +1435,8 @@ static int thread_call(const struct node *call, const char *const *names, int n)
 		c = unparen(c->a);
 	struct decl *d = c && (c->kind == N_IDENT || c->kind == N_MEMBER) ? real(c->decl) : NULL;
 	if (!d || d->kind != DK_FN || !d->mod || !d->mod->std ||
-	    (strcmp(d->mod->name, "thread") && strcmp(d->mod->name, "thread.blocking")))
+	    (strcmp(d->mod->name, "thread") && strcmp(d->mod->name, "thread.blocking") &&
+	     strcmp(d->mod->name, "std.thread") && strcmp(d->mod->name, "std.thread.blocking")))
 		return 0;
 	for (int i = 0; i < n; i++)
 		if (!strcmp(d->name, names[i]))
@@ -1472,7 +1473,7 @@ static void check_thread_progs(struct cg *g)
 	static const char *const starts[] = {"spawn", "spawn_contained", "spawn_async", "start"};
 	static const char *const queues[] = {"qput", "qget", "qpoll"};
 	/* a thread fn is named as thread.spawn's argument and nowhere else (§1);
-	 * what crosses a queue is flat (§6) */
+	 * a queue copies a flat value or moves a host mapping (§6) */
 	for (uint32_t i = 0; i < g->n; i++) {
 		struct cfn *F = &g->f[i];
 		for (uint32_t j = 0; j < F->ns; j++) {
@@ -1490,8 +1491,14 @@ static void check_thread_progs(struct cg *g)
 			if (s->kind != S_CALL || !thread_call(s->call, queues, 3) || (F->mod && F->mod->std))
 				continue;
 			const char *q = s->d->name;
-			struct type *t = q[1] == 'g' ? s->call->ty
-				: s->call->n ? strip(s->call->list[0]->ty) : NULL;
+			int poll = !strcmp(q, "qpoll");
+			struct type *t = !strcmp(q, "qget") ? s->call->ty
+				: s->call->n ? s->call->list[0]->ty : NULL;
+			/* qpoll takes &mut T. Remove just this outer borrow. */
+			if (poll && t && t->kind == TY_REF)
+				t = t->a;
+			else if (!poll && threads_owner(t))
+				continue;
 			char path[192];
 			type_str(t, path, sizeof path);
 			const char *w = t ? cores_not_flat(t, path, sizeof path) : NULL;

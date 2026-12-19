@@ -1,0 +1,6 @@
+--- stderr
+err_generic_poll.gyr:8:5: error: qpoll cannot transfer Buffer<u8>: an affine value (a resource of one program)
+   8 |     thread.qpoll(out)
+     |     ^~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

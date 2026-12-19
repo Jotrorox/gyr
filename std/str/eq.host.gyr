@@ -1,11 +1,14 @@
 // std.str's eq on a host (docs/stacks.md §8.2): no byte loop. Two loads
 // from each side that overlap cover every length from 4 to 16: two words
 // from 8 to 16, two 32-bit loads from 4 to 7, the first, middle and last
-// byte under 4; past 16, two words at a time, the last two overlapping
+// byte under 4; full SIMD blocks of 64, then two words at a time overlapping
 // the ones before them, as an extend copies (§8.1). A host's loads take
 // any alignment, and no address computed here passes the end of either
 // slice, so the additions wrap (`+%`) without a check.
 use hal.host
+use simd
+
+type Compare = simd.Simd(u8, 64)
 
 // Whether a and b hold the same bytes.
 pub fn eq(a: &[u8], b: &[u8]) -> bool {
@@ -17,6 +20,11 @@ pub fn eq(a: &[u8], b: &[u8]) -> bool {
     if n >= 8 {
         if n > 16 {
             var i: usize = 0
+            while n -% i >= 64 {
+                if (Compare.load(a, i) != Compare.load(b, i)).any() { return false }
+                i +%= 64
+            }
+            if i == n { return true }
             while i +% 16 < n {
                 let d = (host.mem_word(pa +% i) ^ host.mem_word(pb +% i)) | (host.mem_word(pa +% i +% 8) ^ host.mem_word(pb +% i +% 8))
                 if d != 0 { return false }

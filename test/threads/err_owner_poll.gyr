@@ -1,0 +1,14 @@
+// gyr: check --host linux-aarch64
+use mem
+use thread
+
+#[thread] fn worker() {
+    var b = mem.empty<u8>()
+    // error@+1: qpoll's T crosses threads, and what crosses must be flat, with no reference at any depth: Buffer<u8> is an affine value (a resource of one program) (docs/stdlib.md)
+    let _ = thread.qpoll(&mut b)
+    mem.release(b).unwrap()
+}
+
+fn main() {
+    thread.join(thread.spawn(worker).unwrap())
+}

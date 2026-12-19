@@ -2,7 +2,7 @@
 // fn is the entry of a program of its own: its own statics (a block per
 // thread, addressed through the TLS base), its own data stacks, its own
 // executor when it is async. Programs share nothing but what crosses the
-// typed queues, qput and qget, by copy, and the slots below.
+// typed queues (flat copies or moves of host mappings) and slots below.
 //
 //     #[thread] fn worker() {
 //         loop {
@@ -315,4 +315,28 @@ fn unlock(l: &Atomic<u32>) {
     if l.swap(0) == 2 {
         unpark(l)
     }
+}
+
+// CPU numbers are OS indices, which need not be consecutive. Windows
+// numbers them within the calling thread's primary processor group.
+pub const CPU_MAX: u32 = 1024
+
+pub struct Affinity {
+    mask: [u64; 16],
+}
+
+// Test an OS CPU number in a mask returned by affinity().
+pub fn allows(a: &Affinity, cpu: u32) -> bool {
+    cpu < CPU_MAX && (a.mask[(cpu / 64) as usize] & ((1 as u64) << (cpu % 64))) != 0
+}
+
+// Restrict the calling thread to one CPU. Save affinity() before pin()
+// and pass it to set_affinity() to restore the previous mask.
+pub fn pin(cpu: u32) -> Result<(), host.Errno> {
+    if cpu >= CPU_MAX {
+        return Err(host.Errno { code: 22 })
+    }
+    var a = Affinity { mask: [0; 16] }
+    a.mask[(cpu / 64) as usize] = (1 as u64) << (cpu % 64)
+    set_affinity(&a)
 }

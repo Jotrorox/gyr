@@ -1,0 +1,11 @@
+// gyr: build --asm --host linux-aarch64
+// Even without virtual registers, a caller must save the incoming LR.
+static var OBSERVED: u32 = 0
+
+#[noinline]
+fn record(value: u32) { OBSERVED = value }
+
+fn main() {
+    record(1)
+    record(2)
+}

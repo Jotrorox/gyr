@@ -39,13 +39,19 @@ async fn files() {
     var f = file.open_with(path, sys.O_RDWR | sys.O_CREAT, file.MODE).unwrap()
     (await file.write_async(&f, "first ", 0)).unwrap()
     (await file.write_async(&f, "and then", 6)).unwrap()
-    (await file.write_async(&f, " the end", 14)).unwrap()
+    (await file.sync_data_async(&f)).unwrap()
+    (await file.write_sync_async(&f, " the end", 14)).unwrap()
+    (await file.write_sync_async(&f, "", 22, data_only = true)).unwrap()
+    (await file.sync_async(&f)).unwrap()
     var b: [u8; 32] = [0; 32]
     let n = (await file.read_async(&f, &mut b, 0)).unwrap()
     var w: [u8; 80] = [0; 80]
     let m = fmt.write(&mut w, "files: {} bytes back: {}\n", n, &b[0..n]).unwrap()
     line(&w[0..m])
     let _ = file.close(f)
+    let reader = file.open(path).unwrap()
+    assert((await file.write_sync_async(&reader, "denied", 0)).is_err())
+    let _ = file.close(reader)
     let _ = file.remove(path)
 }
 

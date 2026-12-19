@@ -402,6 +402,7 @@ struct program {
 	 * set by threads_check(): thread program K is threads[K - 1]'s. */
 	struct node *threads[THREADS_MAX_PROGS];
 	uint32_t nthreads;
+	struct owner_queue *owner_queues; /* type identities shared by all thread lowerings */
 	/* The priority levels each core block's program spawns tasks on (bit e
 	 * for executor e), set by calls_check (cores_exec). */
 	uint8_t core_levels[4];

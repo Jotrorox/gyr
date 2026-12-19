@@ -1,0 +1,32 @@
+// gyr: check --host macos-aarch64
+use std.mem
+use std.mem.region
+use std.thread
+
+#[thread] fn worker() {
+    var b = thread.qget<mem.Buffer<u32>>()
+    let r = thread.qget<region.Region>()
+    assert(mem.values(&b)[1023] == 1023)
+    assert(region.bytes(&r)[7] == 42)
+    mem.values_mut(&mut b)[0] = 77
+    thread.qput(b)
+    thread.qput(r)
+}
+
+fn main() {
+    let t = thread.spawn(worker).unwrap()
+    var b = mem.buffer<u32>(1024).unwrap()
+    for i in 0..1024 { mem.try_push(&mut b, i as u32).unwrap() }
+    var r = region.create(64).unwrap()
+    let data = region.alloc<u8>(&mut r, 8).unwrap()
+    data[7] = 42
+    thread.qput(b)
+    thread.qput(r)
+    thread.join(t)
+    let reply = thread.qget<mem.Buffer<u32>>()
+    let returned = thread.qget<region.Region>()
+    assert(mem.values(&reply)[0] == 77)
+    assert(region.used(&returned) == 8)
+    mem.release(reply).unwrap()
+    region.release(returned).unwrap()
+}

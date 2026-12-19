@@ -1,0 +1,163 @@
+// A single-writer, checksummed write-ahead log. Replay from the start
+// with next before appending. The caller supplies all payload storage.
+use std.bytes
+use std.math.crc32c
+use std.os.file
+use std.os.sys
+use hal.host
+
+pub enum Error {
+    Io(i32),
+    Busy,
+    Corrupt,
+    TornTail,
+    ShortBuffer(usize),
+    TooLarge,
+    ReplayRequired,
+    NoTornTail,
+    Poisoned,
+}
+
+// "GWL1", payload length, payload CRC32C, CRC32C of the preceding
+// twelve bytes. Verify the header before trusting the length.
+const MAGIC: u32 = 0x314C5747
+pub const HEADER_SIZE: usize = 16
+
+pub affine struct Log {
+    f: file.File,
+    cursor: u64,
+    end: u64,
+    torn: bool,
+    poisoned: bool,
+}
+
+fn io<T>(r: Result<T, host.Errno>) -> Result<T, Error> {
+    match r {
+        Ok(v) => Ok(v),
+        Err(e) => Err(Error.Io(e.code)),
+    }
+}
+
+fn checked(r: Result<(), host.Errno>) -> Result<(), Error> {
+    match r {
+        Ok(_) => Ok(()),
+        Err(e) => Err(Error.Io(e.code)),
+    }
+}
+
+// Hold the advisory lock through replay, writes and sync. The file's
+// position stays at the end while next uses positioned reads.
+fn prepare(f: &mut file.File) -> Result<u64, Error> {
+    if !io(file.try_lock(f))? { return Err(Error.Busy) }
+    io(file.seek(f, file.Seek.End(0)))
+}
+
+pub fn open(path: &[u8]) -> Result<Log, Error> {
+    var f = match file.open_with(path, sys.O_RDWR | sys.O_CREAT, file.MODE) {
+        Ok(v) => v,
+        Err(e) => return Err(Error.Io(e.code)),
+    }
+    match prepare(&mut f) {
+        Ok(end) => Ok(Log { f: f, cursor: 0, end: end, torn: false, poisoned: false }),
+        Err(e) => {
+            let _ = file.close(f)
+            Err(e)
+        }
+    }
+}
+
+pub fn close(log: Log) -> Result<(), Error> {
+    let Log { f, cursor: _, end: _, torn: _, poisoned: _ } = log
+    checked(file.close(f))
+}
+
+// The byte offset just past the last successfully checked or written record.
+pub fn position(log: &Log) -> u64 { log.cursor }
+
+fn read_exact(f: &file.File, buf: &mut [u8], offset: u64) -> Result<(), Error> {
+    var i: usize = 0
+    while i < buf.len() {
+        let n = io(file.read_at(f, &mut buf[i..buf.len()], offset + i as u64))?
+        // The size was sampled under the lock. A premature EOF here
+        // is not permission to truncate a file changed under us.
+        if n == 0 { return Err(Error.Io(sys.EIO)) }
+        i += n
+    }
+    Ok(())
+}
+
+// Some(n) exposes buf[0..n], None is clean EOF. No error advances the
+// cursor. A short buffer can be retried, a torn tail explicitly discarded.
+pub fn next(log: &mut Log, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+    if log.poisoned { return Err(Error.Poisoned) }
+    let left = log.end - log.cursor
+    if left == 0 { return Ok(None) }
+    if left < HEADER_SIZE as u64 {
+        log.torn = true
+        return Err(Error.TornTail)
+    }
+    var header: [u8; HEADER_SIZE] = [0; HEADER_SIZE]
+    read_exact(&log.f, &mut header, log.cursor)?
+    if bytes.get_u32le(&header, 0) != MAGIC || bytes.get_u32le(&header, 12) != crc32c.of(&header[0..12]) {
+        return Err(Error.Corrupt)
+    }
+    let n = bytes.get_u32le(&header, 4) as usize
+    if left < HEADER_SIZE as u64 + n as u64 {
+        log.torn = true
+        return Err(Error.TornTail)
+    }
+    if buf.len() < n { return Err(Error.ShortBuffer(n)) }
+    read_exact(&log.f, &mut buf[0..n], log.cursor + HEADER_SIZE as u64)?
+    if bytes.get_u32le(&header, 8) != crc32c.of(&buf[0..n]) { return Err(Error.Corrupt) }
+    log.cursor += HEADER_SIZE as u64 + n as u64
+    Ok(Some(n))
+}
+
+// After any write-side I/O error the on-disk state is uncertain.
+// Leave the log poisoned until closed and reopened for replay.
+pub fn repair_tail(log: &mut Log) -> Result<(), Error> {
+    if log.poisoned { return Err(Error.Poisoned) }
+    if !log.torn { return Err(Error.NoTornTail) }
+    log.poisoned = true
+    checked(file.truncate(&mut log.f, log.cursor))?
+    let _ = io(file.seek(&mut log.f, file.Seek.Start(log.cursor)))?
+    checked(file.sync(&log.f))?
+    log.end = log.cursor
+    log.torn = false
+    log.poisoned = false
+    Ok(())
+}
+
+// Append without syncing, for batching. A complete staged record can
+// survive a crash even if the caller has not yet acknowledged the batch.
+pub fn stage(log: &mut Log, data: &[u8]) -> Result<(), Error> {
+    if log.poisoned { return Err(Error.Poisoned) }
+    if log.cursor != log.end { return Err(Error.ReplayRequired) }
+    if data.len() > 0xFFFFFFFF { return Err(Error.TooLarge) }
+    var header: [u8; HEADER_SIZE] = [0; HEADER_SIZE]
+    bytes.set_u32le(&mut header, 0, MAGIC)
+    bytes.set_u32le(&mut header, 4, data.len() as u32)
+    bytes.set_u32le(&mut header, 8, crc32c.of(data))
+    let check = crc32c.of(&header[0..12])
+    bytes.set_u32le(&mut header, 12, check)
+    log.poisoned = true
+    checked(file.write(&mut log.f, &header))?
+    checked(file.write(&mut log.f, data))?
+    log.end += HEADER_SIZE as u64 + data.len() as u64
+    log.cursor = log.end
+    log.poisoned = false
+    Ok(())
+}
+
+pub fn sync(log: &mut Log) -> Result<(), Error> {
+    if log.poisoned { return Err(Error.Poisoned) }
+    log.poisoned = true
+    checked(file.sync(&log.f))?
+    log.poisoned = false
+    Ok(())
+}
+
+pub fn append(log: &mut Log, data: &[u8]) -> Result<(), Error> {
+    stage(log, data)?
+    sync(log)
+}

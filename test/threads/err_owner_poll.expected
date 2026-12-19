@@ -1,0 +1,6 @@
+--- stderr
+err_owner_poll.gyr:8:13: error: qpoll's T crosses threads, and what crosses must be flat, with no reference at any depth: Buffer<u8> is an affine value (a resource of one program) (docs/stdlib.md)
+   8 |     let _ = thread.qpoll(&mut b)
+     |             ^~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

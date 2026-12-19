@@ -1,0 +1,286 @@
+use gui.datagrid
+use gui
+use gui.layout.Kind
+use gfx.font
+use gfx.font.Font
+use gfx.testfont
+use win
+use win.Key
+
+struct GridRows {
+    reverse: bool,
+    rows: u32,
+    cols: u32,
+    edited: [u8; ..32],
+    key: u32,
+    col: u32,
+    writes: u32,
+}
+
+fn grid_rows() -> GridRows {
+    GridRows { reverse: false, rows: 1000000, cols: 1000000, edited: [], key: 0, col: 0, writes: 0 }
+}
+
+pub fn row_id(d: &GridRows, index: u32) -> u32 {
+    assert(index < d.rows)
+    if d.reverse { d.rows - index } else { index + 1 }
+}
+
+pub fn row_index(d: &GridRows, id: u32) -> Option<u32> {
+    if id > d.rows || id == 0 { return None }
+    Some(if d.reverse { d.rows - id } else { id - 1 })
+}
+
+pub fn cell_text(d: &GridRows, id: u32, col: u32) -> &[u8] {
+    assert(id > 0 && id <= d.rows && col < d.cols)
+    if d.key == id && d.col == col { return &d.edited }
+    "abc"
+}
+
+pub fn set_cell(d: &mut GridRows, id: u32, col: u32, value: &[u8]) -> bool {
+    if value.len() > 32 { return false }
+    d.writes += 1
+    d.key = id
+    d.col = col
+    d.edited.clear()
+    for b in value {
+        let _ = d.edited.push(b)
+    }
+    true
+}
+
+fn grid_frame(ui: &mut gui.Ui, f: &Font, g: &mut datagrid.Grid, d: &GridRows) {
+    gui.frame_dt(ui, f, 400.0, 200.0, 1.0, 0.0)
+    datagrid.show(ui, g, d, d.rows, d.cols, 400.0, 200.0, 100.0)
+    gui.arrange(ui)
+}
+
+fn with_grid_font(run: fn(&Font)) {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    run(&f)
+}
+
+#[test]
+fn grid_virtualizes_both_axes() {
+    with_grid_font() { f =>
+        var ui = gui.new()
+        var g = datagrid.new()
+        var d = grid_rows()
+        grid_frame(&mut ui, f, &mut g, &d)
+        assert(gui.boxes(&ui) < 200)
+        assert(gui.dropped(&ui) == 0)
+    }
+}
+
+fn grid_update(ui: &mut gui.Ui, g: &mut datagrid.Grid, d: &mut GridRows) -> usize {
+    gui.interact_begin_with(ui, clip_get, clip_set)
+    var scratch: [u8; 2048] = [0; 2048]
+    let n = datagrid.input_with(ui, g, d, &mut scratch, clip_get, clip_set).unwrap()
+    gui.interact_end(ui)
+    n
+}
+
+#[test]
+fn grid_edits_by_stable_id() {
+    with_grid_font() { f =>
+        var ui = gui.new()
+        var g = datagrid.new()
+        var d = grid_rows()
+        grid_frame(&mut ui, f, &mut g, &d)
+        press(&mut ui, 150.0, 10.0)
+        release(&mut ui, 150.0, 10.0)
+        grid_update(&mut ui, &mut g, &mut d)
+        assert(g.selected && g.cursor.id == 1 && g.cursor.col == 1)
+        grid_frame(&mut ui, f, &mut g, &d)
+        key(&mut ui, Key.Return, win.NO_MODS)
+        grid_update(&mut ui, &mut g, &mut d)
+        assert(g.editing)
+        grid_frame(&mut ui, f, &mut g, &d)
+        typed(&mut ui, "DEF")
+        grid_update(&mut ui, &mut g, &mut d)
+        d.reverse = true
+        grid_frame(&mut ui, f, &mut g, &d)
+        assert(g.cursor.row == 999999)
+        key(&mut ui, Key.Return, win.NO_MODS)
+        assert(grid_update(&mut ui, &mut g, &mut d) == 1)
+        assert(d.writes == 1 && d.key == 1 && d.col == 1)
+        assert(d.edited.len() == 6 && d.edited[5] == b'F')
+    }
+}
+
+#[test]
+fn grid_navigation_and_shift_selection_cross_viewports() {
+    with_grid_font() { f =>
+        var ui = gui.new()
+        var g = datagrid.new()
+        var d = grid_rows()
+        grid_frame(&mut ui, f, &mut g, &d)
+        gui.set_focus(&mut ui, g.scroll)
+        key(&mut ui, Key.End, cmd())
+        grid_update(&mut ui, &mut g, &mut d)
+        assert(g.cursor.id == 1000000 && g.cursor.col == 999999)
+        grid_frame(&mut ui, f, &mut g, &d)
+        var at_end = false
+        for i in 0..gui.boxes(&ui) {
+            let b = &ui.tree.nodes[i]
+            if let Kind.TableCell = b.kind {
+                if b.payload == 999999 && b.index == 999999 {
+                    assert(b.x > 0.0 && b.x + b.w <= 400.0)
+                    assert(b.y > 0.0 && b.y + b.h <= 200.0)
+                    at_end = true
+                }
+            }
+        }
+        assert(at_end)
+        assert(gui.boxes(&ui) < 200 && gui.dropped(&ui) == 0)
+        key(&mut ui, Key.Left, shift())
+        key(&mut ui, Key.Up, shift())
+        grid_update(&mut ui, &mut g, &mut d)
+        assert(datagrid.contains(&g, 999998, 999998))
+        assert(datagrid.contains(&g, 999999, 999999))
+        assert(!datagrid.contains(&g, 999997, 999999))
+        grid_frame(&mut ui, f, &mut g, &d)
+        key(&mut ui, Key.Home, cmd())
+        grid_update(&mut ui, &mut g, &mut d)
+        assert(g.cursor.row == 0 && g.left == 0 && gui.scroll_offset(&ui, g.scroll) == 0.0)
+        assert(!datagrid.contains(&g, 999999, 999999))
+    }
+}
+
+#[test]
+fn grid_double_click_edits_and_escape_or_filter_cancels() {
+    with_grid_font() { f =>
+        var ui = gui.new()
+        var g = datagrid.new()
+        var d = grid_rows()
+        grid_frame(&mut ui, f, &mut g, &d)
+        gui.feed(&mut ui, win.Event.MouseDown { button: win.Button.Left, x: 25.0, y: 10.0, clicks: 2, mods: win.NO_MODS })
+        release(&mut ui, 25.0, 10.0)
+        grid_update(&mut ui, &mut g, &mut d)
+        assert(g.editing)
+        grid_frame(&mut ui, f, &mut g, &d)
+        typed(&mut ui, "drop")
+        grid_update(&mut ui, &mut g, &mut d)
+        grid_frame(&mut ui, f, &mut g, &d)
+        key(&mut ui, Key.Escape, win.NO_MODS)
+        grid_update(&mut ui, &mut g, &mut d)
+        assert(!g.editing && d.writes == 0 && gui.focus(&ui) == g.scroll)
+        grid_frame(&mut ui, f, &mut g, &d)
+        key(&mut ui, Key.F2, win.NO_MODS)
+        grid_update(&mut ui, &mut g, &mut d)
+        assert(g.editing)
+        d.rows = 0
+        grid_frame(&mut ui, f, &mut g, &d)
+        assert(!g.editing && !g.selected && d.writes == 0)
+    }
+}
+
+#[test]
+fn grid_copies_and_pastes_rectangles_through_keyboard_shortcuts() {
+    with_grid_font() { f =>
+        var ui = gui.new()
+        var g = datagrid.new()
+        var d = grid_rows()
+        d.rows = 2
+        d.cols = 2
+        grid_frame(&mut ui, f, &mut g, &d)
+        gui.set_focus(&mut ui, g.scroll)
+        key(&mut ui, Key.Right, shift())
+        key(&mut ui, Key.Down, shift())
+        key(&mut ui, Key.C, cmd())
+        grid_update(&mut ui, &mut g, &mut d)
+        assert(CLIP_LEN == 15 && CLIP[3] == b'\t' && CLIP[7] == b'\n')
+        var small: [u8; 3] = [0; 3]
+        match datagrid.copy(&g, &d, &mut small, clip_set) {
+            Err(datagrid.Error.ClipboardFull) => {}
+            _ => assert(false),
+        }
+        assert(CLIP_LEN == 15)
+        match datagrid.paste(&g, &mut d, "1\t2\n3\t4\t5") {
+            Err(datagrid.Error.Outside) => {}
+            _ => assert(false),
+        }
+        assert(d.writes == 0)
+        clip_set("a\tb\r\nc\td\r\n")
+        grid_frame(&mut ui, f, &mut g, &d)
+        key(&mut ui, Key.V, cmd())
+        assert(grid_update(&mut ui, &mut g, &mut d) == 4)
+        assert(d.writes == 4 && d.key == 2 && d.col == 1 && d.edited[0] == b'd')
+    }
+}
+
+#[test]
+fn grid_scrollbar_remains_draggable_over_cells() {
+    with_grid_font() { f =>
+        var ui = gui.new()
+        var g = datagrid.new()
+        var d = grid_rows()
+        grid_frame(&mut ui, f, &mut g, &d)
+        press(&mut ui, 397.0, 10.0)
+        grid_update(&mut ui, &mut g, &mut d)
+        assert(!g.selected)
+        grid_frame(&mut ui, f, &mut g, &d)
+        move_to(&mut ui, 397.0, 150.0)
+        grid_update(&mut ui, &mut g, &mut d)
+        assert(gui.scroll_offset(&ui, g.scroll) > ui.theme.row_h * 500000.0)
+    }
+}
+
+#[test]
+fn grid_rejected_edit_keeps_the_draft_for_correction() {
+    with_grid_font() { f =>
+        var ui = gui.new()
+        var g = datagrid.new()
+        var d = grid_rows()
+        grid_frame(&mut ui, f, &mut g, &d)
+        gui.set_focus(&mut ui, g.scroll)
+        key(&mut ui, Key.Return, win.NO_MODS)
+        grid_update(&mut ui, &mut g, &mut d)
+        grid_frame(&mut ui, f, &mut g, &d)
+        typed(&mut ui, "01234567890123456789012345678901")
+        key(&mut ui, Key.Return, win.NO_MODS)
+        gui.interact_begin_with(&mut ui, clip_get, clip_set)
+        var scratch: [u8; 8] = [0; 8]
+        match datagrid.input_with(&mut ui, &mut g, &mut d, &mut scratch, clip_get, clip_set) {
+            Err(datagrid.Error.Rejected) => {}
+            _ => assert(false),
+        }
+        gui.interact_end(&mut ui)
+        assert(g.editing && d.writes == 0 && gui.text(&ui, gui.focus(&ui)).len() == 35)
+        grid_frame(&mut ui, f, &mut g, &d)
+        key(&mut ui, Key.A, cmd())
+        typed(&mut ui, "ok")
+        key(&mut ui, Key.Return, win.NO_MODS)
+        assert(grid_update(&mut ui, &mut g, &mut d) == 1)
+        assert(!g.editing && d.edited.len() == 2 && d.edited[0] == b'o')
+    }
+}
+
+#[test]
+fn grid_clipboard_does_not_apply_partial_text() {
+    with_grid_font() { f =>
+        var ui = gui.new()
+        var g = datagrid.new()
+        var d = grid_rows()
+        grid_frame(&mut ui, f, &mut g, &d)
+        gui.set_focus(&mut ui, g.scroll)
+        clip_set("hello")
+        key(&mut ui, Key.V, cmd())
+        gui.interact_begin_with(&mut ui, clip_get, clip_set)
+        var scratch: [u8; 8] = [0; 8]
+        match datagrid.input_with(&mut ui, &mut g, &mut d, &mut scratch, clip_get, clip_set) {
+            Err(datagrid.Error.ClipboardFull) => {}
+            _ => assert(false),
+        }
+        gui.interact_end(&mut ui)
+        assert(d.writes == 0)
+        let malformed: [u8; 3] = [b'a', b'\t', 0xFF]
+        match datagrid.paste(&g, &mut d, &malformed) {
+            Err(datagrid.Error.InvalidText) => {}
+            _ => assert(false),
+        }
+        assert(d.writes == 0)
+    }
+}

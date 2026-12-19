@@ -1,0 +1,16 @@
+// gyr: check --host linux-aarch64
+use std.thread
+
+#[thread] fn worker() {
+    let v: u32 = 1
+    var borrow = &v
+    // error@+1: qpoll's T crosses threads, and what crosses must be flat, with no reference at any depth: &ram u32 is a reference (docs/stdlib.md)
+    let _ = thread.qpoll(&mut borrow)
+}
+
+fn main() {
+    let v: u32 = 2
+    // error@+1: qput's T crosses threads, and what crosses must be flat, with no reference at any depth: &ram u32 is a reference (docs/stdlib.md)
+    thread.qput(&v)
+    thread.join(thread.spawn(worker).unwrap())
+}

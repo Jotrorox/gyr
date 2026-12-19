@@ -430,7 +430,7 @@ The executor sleeps in hardware wait-for-interrupt (`wfi`) on microcontrollers o
 
 ### Cores and threads
 
-A `core N` block on a multi-core microcontroller and a `#[thread]` worker on a host obey the same isolation rule. Each compiles as a separate program with its own statics, data stacks, and executor. Sharing a plain `static` across two programs is a compile error. Only `shared` queue types (`Spsc`, `Channel`, `Watch`) may be accessed across programs, and values crossing them must be flat with no references at any depth.
+A `core N` block on a multi-core microcontroller and a `#[thread]` worker on a host obey the same isolation rule. Each compiles as a separate program with its own statics, data stacks, and executor. Sharing a plain `static` across two programs is a compile error. The `shared` queue types (`Spsc`, `Channel`, `Watch`) only carry flat values with no references at any depth. Host `thread.qput` and `thread.qget` also support moving a standalone `mem.Buffer<T>` or `mem.region.Region`. The queue owns the mapping until a receiver takes it. Moving the descriptor ends all borrows on the sender and leaves the mapped bytes in place. Data stacks stay local to their program.
 
 On hosts, `[threads] max` sizes all worker tables statically at startup. `thread.spawn_contained(f)` isolates a worker so a trap ends only that worker and returns its error to a supervisor calling `thread.wait`. `thread.blocking(f)` offloads blocking C calls onto reserved threads and awaits their completion.
 

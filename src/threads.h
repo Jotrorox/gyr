@@ -10,10 +10,14 @@
  * CAPS.threads: it collects every #[thread] fn of the program's modules
  * into p->threads (thread program K is p->threads[K - 1]) and holds each
  * to its form (§1). calls_check then refuses a thread fn named other
- * than as thread.spawn's argument, a queue of a type that is not flat,
+ * than as thread.spawn's argument, an unsupported queue payload,
  * and a static two programs reach (docs/calls.md §7). Returns the number
  * of errors. */
 int threads_check(struct program *p);
+
+/* Only standalone owners of independent host mappings can move through
+ * qput/qget. qpoll would overwrite a live owner. */
+int threads_owner(const struct type *t);
 
 /* Whether fn node x is a #[thread] fn. */
 int threads_is_thread(const struct node *x);

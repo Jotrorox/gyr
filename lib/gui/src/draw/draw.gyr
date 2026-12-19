@@ -889,6 +889,12 @@ fn draw_table_row(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize) {
 fn draw_table_cell(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize) {
     let b = &ui.tree.nodes[i]
     let ink_w = ui.theme.border_w.max(1.0)
+    if b.bg.a > 0.0 {
+        gfx.rect(r, b.x, b.y, b.w, b.h, ink(&b.bg))
+    }
+    if b.border_w > 0.0 {
+        gfx.border(r, b.x, b.y, b.w, b.h, 0.0, b.border_w, ink(&b.border))
+    }
     gfx.rect(r, b.x + b.w - ink_w, b.y, ink_w, b.h, ink(&theme.rgba(ui.theme.divider_hex, 0.5)))
 }
 

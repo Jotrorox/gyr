@@ -37,3 +37,9 @@ pub fn cores() -> u32 {
     }
     if n == 0 { 1 } else { n }
 }
+
+// Darwin affinity tags only hint at sharing caches. They cannot express
+// CPU pinning, so report ENOTSUP instead of silently ignoring the mask.
+pub fn affinity() -> Result<Affinity, host.Errno> { Err(host.Errno { code: 45 }) }
+
+pub fn set_affinity(a: &Affinity) -> Result<(), host.Errno> { Err(host.Errno { code: 45 }) }

@@ -47,3 +47,6 @@ pub fn wait(s: &mut Linux, timeout_us: i64) {
 // on either build, so such a program makes no ring (and runs where a
 // seccomp profile refuses io_uring).
 pub fn wait_fd(s: &mut Linux, fd: i32, interest: Interest) -> Result<(), Errno> { epoll.wait_fd(&mut s.e, fd, interest) }
+
+// For os.wake's Linux-only linked file operations.
+pub fn ring(s: &mut Linux) -> &mut uring.Uring { &mut s.u }

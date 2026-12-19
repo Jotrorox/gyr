@@ -2044,6 +2044,13 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 				return -1;
 			return d->kind == TY_UNITQ && in->n == 1 ? 0
 				: fail(v, "unit takes an integer and gives a unit quantity");
+		case IRI_CRC32C64:
+			if (in->n != 2)
+				return fail(v, "crc32c64 takes a u32 register and a u64 word");
+			if (want_opnd(v, 0, t_uint_bits(32), "the checksum") ||
+			    want_opnd(v, 1, t_uint_bits(64), "the word"))
+				return -1;
+			return result_dst(v, t_uint_bits(32));
 		case IRI_FSQRT:
 			if (!(d = dst_type(v)))
 				return -1;

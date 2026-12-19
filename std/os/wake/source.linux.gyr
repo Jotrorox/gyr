@@ -2,8 +2,138 @@
 // or its fallback epoll (os.epoll), as the program was built
 // (os.wake.linux, hal.host.wake_ring).
 
+use exec.event
+use hal.host
+use hal.host.{Errno, Fd, fd_raw}
+use os.uring
 use os.wake.linux
 
 pub type Source = linux.Linux
 
 pub const EMPTY: Source = linux.EMPTY
+
+// Each write has its own completion and the final slot is the sync.
+// The affine owner drains every outstanding CQE before dropping either
+// registration, even when a timeout cancels the caller between polls.
+pub const BATCH_MAX: usize = 64
+const CHUNK_MAX: usize = 0x7FFF_0000
+
+affine struct Batch {
+    uds: [u64; 65],
+    count: usize,
+    submitted: bool,
+    fixed: bool,
+}
+
+fn finish_batch(b: Batch) -> Result<(), Errno> {
+    let Batch { uds, count, submitted, fixed } = b
+    for i in 0..count {
+        let ud = uds[i]
+        if submitted && in_flight(ud) {
+            cancel_on(&mut SOURCE, -1, Interest.Write, ud)
+        }
+        release_slot(ud)
+    }
+    if fixed {
+        return uring.unregister_batch(linux.ring(&mut SOURCE))
+    }
+    Ok(())
+}
+
+fn release(b: Batch) { let _ = finish_batch(b) }
+
+fn batch(fd: &Fd, count: usize) -> Result<Batch, Errno> {
+    var b = Batch { uds: [0; 65], count: 0, submitted: false, fixed: false }
+    while b.count < count {
+        match take(fd_raw(fd), 2) {
+            Ok(o) => {
+                let Op { ud, fd: _fd, kind: _kind } = o
+                b.uds[b.count] = ud
+                b.count += 1
+            }
+            Err(e) => {
+                release(b)
+                return Err(e)
+            }
+        }
+    }
+    Ok(b)
+}
+
+fn completed(b: &Batch) -> bool {
+    for k in 0..b.count {
+        if in_flight(b.uds[k]) { return false }
+    }
+    true
+}
+
+// Read completions in chain order. On a partial write the rest of the
+// chain is cancelled. Return the prefix written so the caller can retry.
+fn written(b: &Batch, len: usize, chunk: usize) -> Result<usize, Errno> {
+    var at: usize = 0
+    for i in 0..b.count {
+        let r = RES[((b.uds[i] >> 8) as usize) - 1]
+        if r < 0 { return Err(Errno { code: -r }) }
+        if i + 1 == b.count { break }
+        let n = if len - at < chunk { len - at } else { chunk }
+        if r == 0 || r as usize > n { return Err(Errno { code: 5 }) }
+        at += r as usize
+        if (r as usize) < n { break }
+    }
+    Ok(at)
+}
+
+async fn chain(fd: &Fd, data: &[u8], offset: u64, chunk: usize, data_only: bool, fixed: bool) -> Result<usize, Errno> {
+    let count = (data.len() - 1) / chunk + 2
+    var b = batch(fd, count)?
+    if fixed {
+        match uring.register_batch(linux.ring(&mut SOURCE), fd_raw(fd), host.addr(data), data.len()) {
+            Ok(_) => { b.fixed = true }
+            Err(e) => {
+                release(b)
+                return Err(e)
+            }
+        }
+    }
+    match uring.write_chain(linux.ring(&mut SOURCE), fd_raw(fd), host.addr(data), data.len(), offset, chunk, fixed, data_only, &b.uds[0..count]) {
+        Ok(_) => { b.submitted = true }
+        Err(e) => {
+            release(b)
+            return Err(e)
+        }
+    }
+    while !completed(&b) { await event.pending() }
+    let r = written(&b, data.len(), chunk)
+    let cleanup = finish_batch(b)
+    let n = r?
+    cleanup?
+    Ok(n)
+}
+
+pub async fn write_sync(fd: &Fd, data: &[u8], offset: u64, data_only: bool) -> Result<(), Errno> {
+    if !host.wake_ring() || !event.executor() { return no_ring() }
+    if data.len() == 0 || offset > 0x7FFF_FFFF_FFFF_FFFF - data.len() as u64 { return Err(Errno { code: 22 }) }
+    var at: usize = 0
+    while at < data.len() {
+        let end = if data.len() - at > CHUNK_MAX { at + CHUNK_MAX } else { data.len() }
+        let n = await chain(fd, &data[at..end], offset + at as u64, CHUNK_MAX, data_only, false)?
+        at += n
+    }
+    Ok(())
+}
+
+// Register once for the whole batch. A writable mapping is required by
+// Linux even though a WRITE_FIXED only reads from it.
+pub async fn write_registered(fd: &Fd, data: &mut [u8], offset: u64, chunk: usize, data_only: bool) -> Result<(), Errno> {
+    if !host.wake_ring() || !event.executor() { return no_ring() }
+    if chunk == 0 || chunk > CHUNK_MAX || data.len() == 0 || data.len() > BATCH_MAX * chunk || offset > 0x7FFF_FFFF_FFFF_FFFF - data.len() as u64 {
+        return Err(Errno { code: 22 })
+    }
+    var at: usize = 0
+    while at < data.len() {
+        let end = data.len()
+        let n = await chain(fd, &data[at..end], offset + at as u64, chunk, data_only, true)?
+        at += n
+    }
+    Ok(())
+}

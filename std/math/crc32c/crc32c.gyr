@@ -1,0 +1,25 @@
+// CRC-32C (Castagnoli), reflected. As in std.math.crc32, update takes
+// the raw register. Start at all ones and complement the final result.
+fn build_table() -> [u32; 256] {
+    var table: [u32; 256] = [0; 256]
+    for i in 0..256 {
+        var c = i as u32
+        for _ in 0..8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0x82F63B78 } else { c >> 1 }
+        }
+        table[i] = c
+    }
+    table
+}
+
+const TABLE: [u32; 256] in flash = comptime build_table()
+
+fn software(crc: u32, data: &[u8]) -> u32 {
+    var c = crc
+    for b in data {
+        c = (c >> 8) ^ TABLE[((c as u8) ^ b) as usize]
+    }
+    c
+}
+
+pub fn of(data: &[u8]) -> u32 { update(0xFFFFFFFF, data) ^ 0xFFFFFFFF }

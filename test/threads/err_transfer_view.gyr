@@ -1,0 +1,17 @@
+// gyr: check --host linux-aarch64
+use mem
+use mem.region
+use thread
+
+#[thread] fn worker() {
+    mem.release(thread.qget<mem.Buffer<u8>>()).unwrap()
+}
+
+fn main() {
+    var r = region.create(8).unwrap()
+    let view = region.alloc<u8>(&mut r, 1).unwrap()
+    thread.qput(r)
+    // error@+1: 'view' is used after local 'r' was moved on line 13, which ends the references into it
+    view[0] = 9
+    thread.join(thread.spawn(worker).unwrap())
+}

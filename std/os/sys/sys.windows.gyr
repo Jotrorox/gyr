@@ -1684,3 +1684,6 @@ pub const DARWIN_SA: bool = false
 pub const AI_ADDR: usize = 32
 
 pub fn resolver_init() -> Result<(), Errno> { wsa() }
+
+// A full flush satisfies a data-only sync request too.
+pub fn fdatasync(fd: &Fd) -> Result<(), Errno> { fsync(fd) }

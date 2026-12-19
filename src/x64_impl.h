@@ -298,6 +298,7 @@ enum x64_mi_kind {
 	XM_SHIFT_RI,
 	XM_SHIFT_RCL,
 	XM_BSWAP,
+	XM_CRC32Q,
 	XM_CMOVCC,
 	XM_SETCC,
 	XM_XCHG_MR,

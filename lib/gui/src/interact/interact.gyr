@@ -1230,6 +1230,9 @@ fn update_widget_plain(ui: &mut gui.Ui, i: usize, mx: f32, my: f32, pressed_on: 
             }
         }
         Kind.TableRow => {
+            // A datagrid selects individual cells. Its inert rows need
+            // no entry as they come into view.
+            if ui.tree.nodes[i].flags & layout.HIT == 0 { return }
             // a click selects the row: the table's `selected`
             let e = state.slot(&mut ui.st, id)
             if ui.st.entries[e].clicked {

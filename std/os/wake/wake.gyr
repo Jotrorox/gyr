@@ -51,6 +51,7 @@ pub struct Io {
 }
 
 // io_uring's opcodes (include/uapi/linux/io_uring.h) that std.os submits.
+pub const IO_FSYNC: u8 = 3
 pub const IO_ACCEPT: u8 = 13
 pub const IO_CONNECT: u8 = 16
 pub const IO_READ: u8 = 22
@@ -210,7 +211,7 @@ fn take(fd: i32, kind: u8) -> Result<Op, Errno> {
     Ok(Op { ud: ud, fd: fd, kind: kind })
 }
 
-fn release(ud: u64) {
+fn release_slot(ud: u64) {
     let s = (ud >> 8) as usize - 1
     if STATE[s] == FLIGHT {
         FLYING -= 1
@@ -228,7 +229,7 @@ fn pending(o: &Op) -> bool { STATE[((o.ud >> 8) as usize) - 1] == FLIGHT }
 fn finish(o: Op) -> i32 {
     let Op { ud, fd: _fd, kind: _kind } = o
     let r = RES[((ud >> 8) as usize) - 1]
-    release(ud)
+    release_slot(ud)
     r
 }
 
@@ -240,7 +241,7 @@ pub fn close(o: Op) {
     if in_flight(ud) {
         cancel_on(&mut SOURCE, fd, interest_of(kind), ud)
     }
-    release(ud)
+    release_slot(ud)
 }
 
 // Waits until fd allows interest (or a spurious wake: the caller tries

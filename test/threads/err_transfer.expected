@@ -1,0 +1,6 @@
+--- stderr
+err_transfer.gyr:13:17: error: 'b' is used after it was consumed
+  13 |     mem.release(b).unwrap()
+     |                 ^
+1 error generated.
+--- exit 1

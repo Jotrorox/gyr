@@ -1,0 +1,50 @@
+// gyr: check --host linux-x86_64
+// The Linux runner exercises both the fallback and real ring below.
+// Use all 64 entries, repeat across the SQ boundary and read the bytes.
+use exec.full.with_timeout
+use hal.host
+use os.file
+use os.signal
+use os.sys
+use std.fmt
+
+async fn main() {
+    var path_buf: [u8; 64] = [0; 64]
+    let pn = fmt.write(&mut path_buf, "/tmp/uring-batch-{}.tmp", signal.id()).unwrap()
+    let path = &path_buf[0..pn]
+    let f = file.open_with(path, sys.O_RDWR | sys.O_CREAT | sys.O_TRUNC, file.MODE).unwrap()
+    let read_only = file.open(path).unwrap()
+    // Unlink while the file is open so failures leave no artifacts.
+    file.remove(path).unwrap()
+    var data: [u8; 255] = [0; 255]
+    for k in 0..255 { data[k] = k as u8 }
+    assert((await file.write_registered_async(&f, &mut data, 0, 0)).is_err())
+    assert((await file.write_registered_async(&f, &mut data, 0, 3)).is_err())
+    assert((await file.write_registered_async(&f, &mut data[0..0], 0, 4)).is_err())
+    if host.wake_ring() {
+        // A failed WRITE_FIXED invalidates the dependent operations, and
+        // the next call must still be able to reuse both registrations.
+        assert((await file.write_registered_async(&read_only, &mut data, 0, 4)).is_err())
+        // A timeout may win or lose. Either way all pending CQEs have to
+        // be consumed before we reuse the same data and kernel slots.
+        let _ = await with_timeout(1.us(), file.write_registered_async(&f, &mut data, 0, 4))
+        for k in 0..17 {
+            data[0] = k as u8
+            (await file.write_registered_async(&f, &mut data, k as u64 * 255, 4, data_only = true)).unwrap()
+        }
+        var copy: [u8; 255] = [0; 255]
+        for k in 0..17 {
+            let n = (await file.read_async(&f, &mut copy, k as u64 * 255)).unwrap()
+            assert(n == 255 && copy[0] == k as u8)
+            for i in 1..255 { assert(copy[i] == i as u8) }
+        }
+    } else {
+        assert((await file.write_registered_async(&f, &mut data, 0, 4)).is_err())
+    }
+    (await file.write_sync_async(&f, "complete", 0, data_only = true)).unwrap()
+    var result: [u8; 8] = [0; 8]
+    assert((await file.read_async(&f, &mut result, 0)).unwrap() == 8)
+    assert(result[0] == 99 && result[7] == 101)
+    file.close(read_only).unwrap()
+    file.close(f).unwrap()
+}

@@ -941,3 +941,9 @@ pub const DARWIN_SA: bool = false
 pub const AI_ADDR: usize = 24
 
 pub fn resolver_init() -> Result<(), Errno> { Ok(()) }
+
+// Linux can omit metadata unrelated to retrieving the written bytes.
+pub fn fdatasync(fd: &Fd) -> Result<(), Errno> {
+    sys_fdatasync(fd)?
+    Ok(())
+}

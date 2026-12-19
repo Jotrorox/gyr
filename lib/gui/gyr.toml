@@ -17,6 +17,7 @@
 #   gui.theme    the colours and the metrics a theme is made of
 #   gui.widgets  the starter widget set: what a program declares
 #   gui.table    a sortable, resizable table over rows the caller owns
+#   gui.datagrid an editable grid over the visible rows and columns of a model
 #   gui.tree     a scrollable, selectable, keyboard-navigable tree view
 #   gui.menu     in-window menu bar, dropdown menus, submenus, and context menus
 #   gui.dialog   cross-platform in-GUI modal open, save, and directory dialogs

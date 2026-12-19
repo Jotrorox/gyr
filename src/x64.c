@@ -1027,6 +1027,7 @@ static uint32_t mi_gpr_writes(const struct x64_mi *m)
 	case XM_IMUL_RRI:
 	case XM_SHIFT_RI:
 	case XM_SHIFT_RCL:
+	case XM_CRC32Q:
 	case XM_BSWAP:
 	case XM_CMOVCC:
 	case XM_SETCC:

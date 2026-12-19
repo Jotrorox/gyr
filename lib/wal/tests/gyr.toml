@@ -1,0 +1,8 @@
+[project]
+name = "wal_tests"
+
+[target]
+host = "native"
+
+[deps]
+wal = { path = ".." }

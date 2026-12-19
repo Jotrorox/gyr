@@ -1,5 +1,5 @@
-// std.str's byte search on a host (docs/stacks.md §8.2): a word of 8 bytes
-// at a time. Each byte of the word XORed with b is zero where b is; of
+// std.str's byte search on a host (docs/stacks.md §8.2): skip 64-byte SIMD
+// blocks, then search a word at a time. Each byte of the word XORed with b is zero where b is; of
 // x = word ^ (b × 0x01…01), (x − 0x01…01) & ~x & 0x80…80 sets bit 7 of
 // every byte that is zero, and spuriously only above one that is (the
 // borrow), so its lowest set bit is the first match. The bit isolated
@@ -11,6 +11,9 @@
 // there, and a spurious bit above it). A host's loads take any alignment
 // and none passes the end of s, so the additions wrap (`+%`) unchecked.
 use hal.host
+use simd
+
+type Scan = simd.Simd(u8, 64)
 
 const ONES: usize = 0x0101010101010101
 const HIGHS: usize = 0x8080808080808080
@@ -42,6 +45,16 @@ fn index_from(s: &[u8], b: u8, start: usize) -> usize {
     let p = host.addr(s)
     let pat = b as usize *% ONES
     var i = start
+    // Skip full blocks with no matches. Resolve the first hit with
+    // the same ordered word scan as the tail.
+    if n -% i >= 64 {
+        let target = Scan.splat(b)
+        while n -% i >= 64 {
+            if (Scan.load(s, i) == target).any() { break }
+            i +%= 64
+        }
+        if i == n { return n }
+    }
     let last = n -% 8
     while i < last {
         let x = host.mem_word(p +% i) ^ pat
@@ -53,4 +66,28 @@ fn index_from(s: &[u8], b: u8, start: usize) -> usize {
     let t = (x -% ONES) & ~x & HIGHS
     if t != 0 { return last +% (((t & (0 -% t)) >> 7) *% INDEX >> 56) }
     n
+}
+
+// Each matching byte contributes -1 to the mask. Subtract at most 255
+// masks before widening the counters so a lane never wraps.
+pub fn count(s: &[u8], b: u8) -> usize {
+    let n = s.len()
+    var total: usize = 0
+    var i: usize = 0
+    let target = Scan.splat(b)
+    while n -% i >= 64 {
+        var acc = Scan.splat(0)
+        var k: u32 = 0
+        while k < 255 && n -% i >= 64 {
+            acc = acc -% (Scan.load(s, i) == target).bits()
+            i +%= 64
+            k +%= 1
+        }
+        total +%= acc.sum() as usize
+    }
+    while i < n {
+        if s[i] == b { total +%= 1 }
+        i +%= 1
+    }
+    total
 }

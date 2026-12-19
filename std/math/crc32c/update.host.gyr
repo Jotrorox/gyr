@@ -1,0 +1,19 @@
+use std.cpu
+use std.bytes
+
+// One CRC32CX (Arm) or CRC32Q (SSE4.2), low byte first.
+#[intrinsic]
+fn crc32c64(crc: u32, word: u64) -> u32
+
+#[dispatch(sse42, sse2, crc32, neon)]
+pub fn update(crc: u32, data: &[u8]) -> u32 {
+    var c = crc
+    var i: usize = 0
+    if cpu.has(crc32) || cpu.has(sse42) {
+        while data.len() - i >= 8 {
+            c = crc32c64(c, bytes.from_bytes<u64le>(&data[i..data.len()]).unwrap() as u64)
+            i += 8
+        }
+    }
+    software(c, &data[i..data.len()])
+}

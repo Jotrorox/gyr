@@ -3454,6 +3454,17 @@ static void gen_intrinsic(struct a64_cg *g, const struct ir_insn *in)
 	case IRI_CALL_PTR:   /* a #[dispatch] body through its pointer (docs/simd.md §8) */
 		gen_call(g, in);
 		return;
+	case IRI_CRC32C64: {
+		struct val d = dst_val(g, in);
+		struct val c = val_of(g, &in->a[0], t_uint_bits(32));
+		struct val x = val_of(g, &in->a[1], t_uint_bits(64));
+		int rn = load_gpr(g, &c, 0, A64_SCR0);
+		int rm = load_gpr(g, &x, 0, A64_SCR1);
+		int rd = dst_gpr(&d, 0, A64_SCR0);
+		EMIT(g, a64_crc32cx(rd, rn, rm));
+		store_gpr(g, &d, 0, rd);
+		return;
+	}
 	case IRI_CPU: {   /* the feature bits (docs/simd.md §9.2) */
 		struct val d = dst_val(g, in);
 		a64_emit_bl_sym(g->C, g->fn, a64_need_helper(g->C, A64H_CPU));

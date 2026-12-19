@@ -173,7 +173,7 @@ fn push(u: &mut Uring, op: u8, fd: i32, addr: usize, len: u32, off: u64, flags: 
     put32(s, 24, len)
     put32(s, 28, flags)
     put64(s, 32, ud)
-    u.tail += 1
+    u.tail = u.tail +% 1
 }
 
 // Every completion on the ring, completed in os.wake.
@@ -184,7 +184,7 @@ fn reap(u: &mut Uring) {
         let c = u.cqes + (u.head & u.cq_mask) as usize * 16
         let ud = host.mem_word(c) as u64
         let res = host.mem_u32(c + 8) as i32
-        u.head += 1
+        u.head = u.head +% 1
         wake.complete(ud, res)
     }
     cpu.fence()   // and read before the kernel may reuse them
@@ -270,5 +270,83 @@ pub fn probe() -> Result<(), Errno> {
     var p: [u8; 120] = [0; 120]
     let fd = sys_io_uring_setup(4, &mut p)?
     let _ = sys_close(fd)
+    Ok(())
+}
+
+// One contiguous chain per submission. Reserve the entire chain before
+// queuing its first entry so push never flushes half a link at the SQ edge.
+const SQE_FIXED_FILE: u8 = 1
+const SQE_LINK: u8 = 4
+const OP_WRITE_FIXED: u8 = 5
+const REGISTER_BUFFERS: u32 = 0
+const UNREGISTER_BUFFERS: u32 = 1
+const REGISTER_FILES: u32 = 2
+const UNREGISTER_FILES: u32 = 3
+
+fn registration(u: &Uring, op: u32, addr: usize, n: u32) -> Result<(), Errno> {
+    let ring = fd_from_raw(u.fd)
+    let r = sys_io_uring_register(&ring, op, addr, n)
+    let _ = fd_into_raw(ring)
+    r?
+    Ok(())
+}
+
+// The scoped owner in os.wake holds both registrations through the last
+// CQE. Slot zero is exclusive to that owner: a second registration fails
+// before changing anything. An iovec has the buffer address and length.
+pub fn register_batch(u: &mut Uring, fd: i32, address: usize, len: usize) -> Result<(), Errno> {
+    open(u)?
+    let vec: [usize; 2] = [address, len]
+    registration(u, REGISTER_FILES, host.addr_of(&fd), 1)?
+    match registration(u, REGISTER_BUFFERS, host.addr_of(&vec), 1) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let _ = registration(u, UNREGISTER_FILES, 0, 0)
+            Err(e)
+        }
+    }
+}
+
+pub fn unregister_batch(u: &Uring) -> Result<(), Errno> {
+    let r = registration(u, UNREGISTER_BUFFERS, 0, 0)
+    let f = registration(u, UNREGISTER_FILES, 0, 0)
+    r?
+    f
+}
+
+fn sqe_flags(u: &mut Uring, flags: u8) {
+    let at = u.sqes + ((u.tail -% 1) & u.sq_mask) as usize * 64
+    let s = host.view_mut(u, at, 64)
+    s[1] = flags
+}
+
+// Like submit, this raw interface requires the caller to own the memory
+// at address until completion. os.wake.chain holds the slice and the
+// affine operation slots until the last CQE or cancellation.
+// The final SQE is FSYNC. Each preceding WRITE links to its successor.
+// Registered batches use file index 0 and buffer index 0 (zeroed by push).
+pub fn write_chain(u: &mut Uring, fd: i32, address: usize, len: usize, offset: u64, chunk: usize, fixed: bool, data_only: bool, uds: &[u64]) -> Result<(), Errno> {
+    open(u)?
+    if uds.len() < 2 || uds.len() > SQ_ENTRIES as usize || chunk == 0 || chunk > 0x7FFF_0000 || len == 0 || (len - 1) / chunk != uds.len() - 2 {
+        return Err(Errno { code: 22 })
+    }
+    while u.tail -% host.mem_u32(u.sq_head) > u.sq_mask + 1 - uds.len() as u32 {
+        enter(u, 0, 0, 0)?
+        reap(u)
+    }
+    let file = if fixed { 0 } else { fd }
+    let flags: u8 = if fixed { SQE_FIXED_FILE } else { 0 }
+    let op = if fixed { OP_WRITE_FIXED } else { wake.IO_WRITE }
+    var i: usize = 0
+    var at: usize = 0
+    while at < len {
+        let n = if len - at < chunk { len - at } else { chunk }
+        push(u, op, file, address + at, n as u32, offset + at as u64, 0, uds[i])
+        sqe_flags(u, flags | SQE_LINK)
+        at += n
+        i += 1
+    }
+    push(u, wake.IO_FSYNC, file, 0, 0, 0, if data_only { 1 } else { 0 }, uds[i])
+    sqe_flags(u, flags)
     Ok(())
 }

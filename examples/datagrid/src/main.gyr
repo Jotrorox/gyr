@@ -1,0 +1,128 @@
+// gyr: check --host macos-aarch64
+// One million rows, with space for changes to 256 individual cells.
+use fmt
+use gfx
+use gfx.sysfont
+use gui
+use gui.datagrid
+use gui.draw
+use hal.host
+
+const ROWS: u32 = 1000000
+const COLS: u32 = 64
+const MAX_EDITS: usize = 256
+const MAX_TEXT: usize = 128
+
+struct Edit {
+    row: u32,
+    col: u32,
+    text: [u8; ..MAX_TEXT],
+}
+
+struct Sheet {
+    edits: [Edit; ..MAX_EDITS],
+    reversed: bool,
+}
+
+pub fn row_id(sheet: &Sheet, index: u32) -> u32 {
+    if sheet.reversed { ROWS - 1 - index } else { index }
+}
+
+pub fn row_index(sheet: &Sheet, id: u32) -> Option<u32> {
+    if id >= ROWS { return None }
+    Some(row_id(sheet, id))
+}
+
+pub fn cell_text(sheet: &Sheet, id: u32, col: u32) -> &[u8] {
+    for i in 0..sheet.edits.len() {
+        let edit = &sheet.edits[i]
+        if edit.row == id && edit.col == col { return &edit.text }
+    }
+    match col {
+        0 => if id % 2 == 0 { "North" } else { "South" },
+        1 => if id % 3 == 0 { "Pending" } else { "Shipped" },
+        2 => if id % 5 == 0 { "Courier" } else { "Post" },
+        _ => "",
+    }
+}
+
+pub fn set_cell(sheet: &mut Sheet, id: u32, col: u32, value: &[u8]) -> bool {
+    if value.len() > MAX_TEXT { return false }
+    var edit = Edit { row: id, col: col, text: [] }
+    for b in value {
+        let _ = edit.text.push(b)
+    }
+    for i in 0..sheet.edits.len() {
+        if sheet.edits[i].row == id && sheet.edits[i].col == col {
+            sheet.edits[i] = edit
+            return true
+        }
+    }
+    if sheet.edits.len() >= MAX_EDITS { return false }
+    let _ = sheet.edits.push(edit)
+    true
+}
+
+async fn present(r: &mut gfx.Renderer) {
+    gfx.end(r)
+    await gfx.device(r).present()
+}
+
+async fn main() -> u8 {
+    var fb: [u8; >..] = []
+    let f = sysfont.mono(&mut fb)
+    var (w, dev) = match await gfx.open_window("Grid | 1,000,000 rows", 920, 600) {
+        Ok(p) => p,
+        Err(e) => {
+            fmt.println("{}", gfx.describe(e))
+            host.end(2)
+        }
+    }
+    var r = match gfx.new(&mut dev) {
+        Ok(r) => r,
+        Err(e) => {
+            fmt.println("{}", gfx.describe(e))
+            gfx.close_window(dev, w)
+            host.end(3)
+        }
+    }
+    var ui = gui.new()
+    var h = gui.host(&w)
+    var sheet = Sheet { edits: [], reversed: false }
+    var g = datagrid.new()
+    var scratch: [u8; 16384] = [0; 16384]
+    var rejected = false
+    while await gui.wait(&mut h, &mut ui, &mut w) {
+        draw.begin(&mut ui, &mut r, &h, &f)
+        let bar = gui.row(&mut ui, ui.theme.gap)
+        let flip = gui.button(&mut ui, "Reverse rows")
+        if rejected {
+            gui.label(&mut ui, "Edit or clipboard request exceeds a limit")
+        } else if g.selected {
+            gui.labelf(&mut ui, "Row {}   ID {}   Column {}   Edited {}/256", g.cursor.row + 1, g.cursor.id, g.cursor.col + 1, sheet.edits.len())
+        } else {
+            gui.label(&mut ui, "Double click to edit. Return saves. Shift + arrows selects a range.")
+        }
+        gui.end_of(&mut ui, bar)
+        datagrid.show(&mut ui, &mut g, &sheet, ROWS, COLS, h.width, h.height - ui.theme.row_h, 128.0 * h.scale)
+        gui.arrange(&mut ui)
+        gui.interact_begin(&mut ui)
+        match datagrid.input(&mut ui, &mut g, &mut sheet, &mut scratch) {
+            Ok(n) => if n > 0 { rejected = false },
+            Err(_) => {
+                rejected = true
+                ui.changed = true
+            }
+        }
+        gui.interact_end(&mut ui)
+        if gui.clicked(&ui, flip) {
+            sheet.reversed = !sheet.reversed
+            gui.redraw(&mut h)
+        }
+        draw.render(&ui, &mut r)
+        await present(&mut r)
+    }
+    gfx.close(r)
+    gfx.close_window(dev, w)
+    host.end(0)
+}

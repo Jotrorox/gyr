@@ -34,6 +34,7 @@
 #include "roots.h"
 #include "stacks.h"
 #include "threads.h"
+#include "cores.h"
 #include "types_impl.h"
 
 #include <assert.h>
@@ -5572,7 +5573,8 @@ static struct val host_call(struct lower *L, struct node *x, struct decl *fd, st
 static struct decl *thread_decl(struct lower *L, const char *name)
 {
 	for (uint32_t i = 0; i < L->p->nmods; i++)
-		if (L->p->mods[i]->std && !strcmp(L->p->mods[i]->name, "thread"))
+		if (L->p->mods[i]->std && (!strcmp(L->p->mods[i]->name, "thread") ||
+		    !strcmp(L->p->mods[i]->name, "std.thread")))
 			return symtab_get(&L->p->mods[i]->items, intern_cstr(&L->p->names, name));
 	return NULL;
 }
@@ -5599,12 +5601,36 @@ static uint32_t thread_rt_call(struct lower *L, const char *name, uint32_t q, in
 	return c.dst;
 }
 
+/* Display names can truncate or collide across modules. Give each
+ * interned owner type a distinct queue, shared across worker programs. */
+struct owner_queue {
+	struct type *ty;
+	uint32_t id;
+	struct owner_queue *next;
+};
+
+static uint32_t owner_queue_id(struct program *p, struct type *t)
+{
+	for (struct owner_queue *q = p->owner_queues; q; q = q->next)
+		if (q->ty == t)
+			return q->id;
+	struct owner_queue *q = arena_alloc(&p->a, sizeof *q);
+	q->ty = t;
+	q->next = p->owner_queues;
+	q->id = q->next ? q->next->id + 1 : 0;
+	p->owner_queues = q;
+	return q->id;
+}
+
 /* The queue of t (§6): its head, a QHead, or its buffer, [T; QUEUE]; shared
  * statics without a declaration, which ir_link merges by name. */
 static struct ir_static *thread_queue(struct lower *L, struct type *t, int buf, span sp)
 {
 	char tn[96], name[160];
-	type_str(t, tn, sizeof tn);
+	if (threads_owner(t))
+		snprintf(tn, sizeof tn, "owned.%u", owner_queue_id(L->p, t));
+	else
+		type_str(t, tn, sizeof tn);
 	snprintf(name, sizeof name, buf ? "thread.q.%s.buf" : "thread.q.%s", tn);
 	for (uint32_t i = 0; i < L->ir->nstatics; i++)
 		if (!L->ir->statics[i]->decl && !strcmp(L->ir->statics[i]->name, name))
@@ -5679,8 +5705,20 @@ static struct val thread_intrinsic(struct lower *L, struct node *x, struct decl 
 			 "built-in of that name", m);
 		stop(L);
 	}
-	struct type *t = put ? nty(L, slot[0]) : get ? nty(L, x) : strip_refs(nty(L, slot[0]));
+	struct type *t = get ? nty(L, x) : nty(L, slot[0]);
+	if (poll && t->kind == TY_REF)
+		t = t->a;
 	t = norm(t);
+	/* Generic wrappers may only reveal the payload at specialization. */
+	if (poll || !threads_owner(t)) {
+		char path[192];
+		type_str(t, path, sizeof path);
+		const char *why = cores_not_flat(t, path, sizeof path);
+		if (why) {
+			error_at(sp, "%s cannot transfer %s: %s", m, path, why);
+			stop(L);
+		}
+	}
 	uint32_t h = global(L, thread_queue(L, t, 0, sp), sp);
 	if (put) {
 		/* put_begin waits for room and gives the slot, the lock held */
@@ -5917,9 +5955,14 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 	}
 	/* std.thread's built-ins (docs/threads.md §5, §6) */
 	if (L->p->host_mf && fd->mod && fd->mod->std &&
-	    (!strcmp(fd->mod->name, "thread") || !strcmp(fd->mod->name, "thread.blocking")) &&
+	    (!strcmp(fd->mod->name, "thread") || !strcmp(fd->mod->name, "thread.blocking") ||
+	     !strcmp(fd->mod->name, "std.thread") || !strcmp(fd->mod->name, "std.thread.blocking")) &&
 	    mode == M_CALL)
 		return thread_intrinsic(L, x, fd, slot, d);
+	/* Private to std.math.crc32c's feature-dispatched host loop. */
+	if (L->p->host_mf && fd->mod && fd->mod->std && !strcmp(fd->name, "crc32c64") &&
+	    (!strcmp(fd->mod->name, "math.crc32c") || !strcmp(fd->mod->name, "std.math.crc32c")))
+		id = IRI_CRC32C64;
 	for (size_t k = 0; k < sizeof known / sizeof *known; k++)
 		if (!strcmp(ir_intrinsic_name(known[k]), fd->name))
 			id = known[k];

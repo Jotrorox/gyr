@@ -1,0 +1,9 @@
+--- stderr
+err_transfer_view.gyr:15:5: error: 'view' is used after local 'r' was moved on line 13, which ends the references into it
+  15 |     view[0] = 9
+     |     ^~~~
+err_transfer_view.gyr:13:17: note: local 'r' is moved here
+  13 |     thread.qput(r)
+     |                 ^
+1 error generated.
+--- exit 1

@@ -453,7 +453,9 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# std.fmt.ryu against 10 000 doubles and 10 000 floats, and fmt.sink.print
 	# to stdout, natively on each AArch64 host that runs here (docs/fmt.md §11.4).
 	run fmt:ryu sh "$root/test/fmt/ryu/run.sh" "$OUT/gyr" "$root"
-	# std.str's 63 tests natively (in the simulator they run with gyr test std),
+	# Long SIMD scans and bitmap containers that need a host-sized stack.
+	run gyr_test:scans "$OUT/gyr" test --host native "$root/test/str/scan.gyr" "$root/test/collections/roaring.gyr"
+	# std.str's tests natively (in the simulator they run with gyr test std),
 	# and the AArch64 library object linked by the system's C compiler.
 	run str:host sh "$root/test/str/host.sh" "$OUT/gyr" "$root"
 	# std.encoding's tests natively, 10 000 decimals against this libc's
@@ -525,6 +527,8 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# renderer with no window held to a golden on msl and spirv (a Mac).
 	run gyr_test:gui "$OUT/gyr" test "$root/lib/gui/tests"
 	run gui sh "$root/test/gui/run.sh" "$OUT/gyr" "$root"
+	# WAL replay, corruption detection and torn-tail recovery.
+	run gyr_test:wal "$OUT/gyr" test "$root/lib/wal/tests"
 	# lib/mqtt, pure Gyr MQTT 3.1/3.1.1/5.0 library outside std: its #[test]s
 	# natively (wire, properties, all 15 packets, wildcards/shared subs, QoS
 	# 0/1/2 sessions, broker state machine, client over pipe) and live TCP

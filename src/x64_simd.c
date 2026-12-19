@@ -352,10 +352,19 @@ static void gen_sum(struct x64_cg *g, const struct ir_insn *in, const struct typ
 	x64_em_sse_rr(g->C, X64_SSE_PADDQ, X64_FSCR0, X64_FSCR1);
 	uint8_t rd = x64_x_dst(g, in->dst, X64_SCR0);
 	struct x64_mi *mv = x64_emit(g->C, XM_MOVD_RX);
-	mv->sz = X64_SZ64;
+	int count = in->k == SIMD_COUNT;
+	mv->sz = count ? X64_SZ32 : X64_SZ64;
 	mv->rd = rd;
 	mv->rs = X64_FSCR0;
-	x64_x_put(g, in->dst, X64_SZ64, rd);
+	if (count) {
+		/* Each true mask byte contributes 255. For 0 <= n <= 32,
+		 * (255*n + 255) >> 8 == n. Divide by the lane width too. */
+		int bits = v->a->bits;
+		uint8_t shift = bits == 8 ? 8 : bits == 16 ? 9 : bits == 32 ? 10 : 11;
+		x64_em_alu_ri(g->C, X64_ALU_ADD, X64_SZ32, rd, 255);
+		x64_em_shift_ri(g->C, X64_SH_SHR, X64_SZ32, rd, shift);
+	}
+	x64_x_put(g, in->dst, count ? X64_SZ32 : X64_SZ64, rd);
 }
 
 static void gen_anyall(struct x64_cg *g, const struct ir_insn *in, const struct type *v, int any)
@@ -798,7 +807,7 @@ void x64_gen_simd(struct x64_cg *g, const struct ir_insn *in)
 	case SIMD_SELECT:
 		gen_select(g, in, v);
 		return;
-	case SIMD_SUM:
+	case SIMD_SUM: case SIMD_COUNT:
 		gen_sum(g, in, v);
 		return;
 	case SIMD_ANY: case SIMD_ALL:

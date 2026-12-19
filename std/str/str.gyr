@@ -76,15 +76,6 @@ pub fn ends_with(s: &[u8], p: &[u8]) -> bool {
     true
 }
 
-// How many times b occurs in s.
-pub fn count(s: &[u8], b: u8) -> usize {
-    var n: usize = 0
-    for c in s {
-        if c == b { n += 1 }
-    }
-    n
-}
-
 // The decimal number s spells, or None when it is empty, holds anything
 // but digits, or does not fit a u32.
 pub fn parse_u32(s: &[u8]) -> Option<u32> {

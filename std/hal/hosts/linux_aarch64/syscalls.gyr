@@ -27,12 +27,14 @@ pub const SYS_write: u32 = 64
 pub const SYS_pread64: u32 = 67
 pub const SYS_pwrite64: u32 = 68
 pub const SYS_fstat: u32 = 80
+pub const SYS_fdatasync: u32 = 83
 pub const SYS_fsync: u32 = 82
 pub const SYS_exit: u32 = 93
 pub const SYS_exit_group: u32 = 94
 pub const SYS_futex: u32 = 98
 pub const SYS_nanosleep: u32 = 101
 pub const SYS_clock_gettime: u32 = 113
+pub const SYS_sched_setaffinity: u32 = 122
 pub const SYS_sched_getaffinity: u32 = 123
 pub const SYS_kill: u32 = 129
 pub const SYS_tgkill: u32 = 131
@@ -74,7 +76,7 @@ pub const SYS_ppoll: u32 = 73
 pub const SYS_readlinkat: u32 = 78
 pub const SYS_pidfd_open: u32 = 434
 
-pub const SYSCALLS: [Syscall; 70] = [
+pub const SYSCALLS: [Syscall; 72] = [
     Syscall { name: "getcwd", nr: SYS_getcwd, args: 2 },
     Syscall { name: "epoll_create1", nr: SYS_epoll_create1, args: 1 },
     Syscall { name: "epoll_ctl", nr: SYS_epoll_ctl, args: 4 },
@@ -99,12 +101,14 @@ pub const SYSCALLS: [Syscall; 70] = [
     Syscall { name: "pread64", nr: SYS_pread64, args: 4 },
     Syscall { name: "pwrite64", nr: SYS_pwrite64, args: 4 },
     Syscall { name: "fstat", nr: SYS_fstat, args: 2 },
+    Syscall { name: "fdatasync", nr: SYS_fdatasync, args: 1 },
     Syscall { name: "fsync", nr: SYS_fsync, args: 1 },
     Syscall { name: "exit", nr: SYS_exit, args: 1 },
     Syscall { name: "exit_group", nr: SYS_exit_group, args: 1 },
     Syscall { name: "futex", nr: SYS_futex, args: 6 },
     Syscall { name: "nanosleep", nr: SYS_nanosleep, args: 2 },
     Syscall { name: "clock_gettime", nr: SYS_clock_gettime, args: 2 },
+    Syscall { name: "sched_setaffinity", nr: SYS_sched_setaffinity, args: 3 },
     Syscall { name: "sched_getaffinity", nr: SYS_sched_getaffinity, args: 3 },
     Syscall { name: "kill", nr: SYS_kill, args: 2 },
     Syscall { name: "tgkill", nr: SYS_tgkill, args: 3 },
@@ -214,6 +218,7 @@ pub struct Rusage c {
 // sq_entries, cq_entries, flags, …, the SQ ring's offsets at 40, the CQ
 // ring's at 80); enter's sig a sigset_t's address or 0, its size the last.
 #[intrinsic] pub fn sys_io_uring_setup(entries: u32, params: &mut [u8; 120]) -> Result<Fd, Errno>
+#[intrinsic] pub fn sys_io_uring_register(ring: &Fd, op: u32, arg: usize, count: u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_io_uring_enter(ring: &Fd, to_submit: u32, min_complete: u32, flags: u32, sig: usize, size: usize) -> Result<u32, Errno>
 
 // std.os's files, sockets, processes and signals (docs/os.md §2): the
@@ -221,6 +226,7 @@ pub struct Rusage c {
 // NUL-terminated copy; a struct sockaddr_in is its 16 bytes; an address
 // the kernel may write to or read from that is not always there (accept's,
 // sendto's) crosses as a number (hal.host.addr_of, 0 for none).
+#[intrinsic] pub fn sys_fdatasync(fd: &Fd) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_fsync(fd: &Fd) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_unlinkat(dirfd: i32, path: &u8, flags: i32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_mkdirat(dirfd: i32, path: &u8, mode: u32) -> Result<u32, Errno>
@@ -260,6 +266,7 @@ pub struct Rusage c {
 // (0: none).
 #[intrinsic] pub fn sys_futex(uaddr: usize, op: i32, val: u32, timeout: usize, uaddr2: usize, val3: u32) -> Result<i32, Errno>
 // the CPUs pid (0: this thread) may run on, a bit each, into mask's size bytes
+#[intrinsic] pub fn sys_sched_setaffinity(pid: i32, size: usize, mask: &[u64; 16]) -> Result<i32, Errno>
 #[intrinsic] pub fn sys_sched_getaffinity(pid: i32, size: usize, mask: &mut [u64; 16]) -> Result<i32, Errno>
 // hal.linux (docs/hal_linux.md §2): ioctl(fd, request, arg), arg the
 // address of the struct the request names (hal.host.addr_of: a number,

@@ -1,0 +1,22 @@
+// gyr: check --host macos-aarch64
+use std.str
+
+static var A: [u8; 32800] = [7; 32800]
+static var B: [u8; 32800] = [7; 32800]
+
+#[test]
+fn long_scan() {
+    assert(str.count(&A, 7) == 32800 && str.count(&A, 8) == 0)
+    for off in 0..16 {
+        for n in 64..195 {
+            let a = &A[off..off + n]
+            let b = &B[off..off + n]
+            assert(str.eq(a, b) && str.find(a, 8).is_none())
+            A[off + n - 1] = 8
+            assert(str.count(a, 7) == n - 1)
+            assert(str.find_from(a, 8, 1) == Some(n - 1))
+            assert(!str.eq(a, b))
+            A[off + n - 1] = 7
+        }
+    }
+}

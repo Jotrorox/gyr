@@ -1,0 +1,1 @@
+pub fn update(crc: u32, data: &[u8]) -> u32 { software(crc, data) }

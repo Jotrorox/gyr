@@ -6,7 +6,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
     name: "types.gyr"
     comp_dir: "."
     low_pc: 0x4000f0
-    high_pc: +0x1478
+    high_pc: +0x1460
     stmt_list: 0x0
 <2f>   unspecified_type
       name: "void"
@@ -480,7 +480,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       decl_column: 8
       external: yes
       low_pc: 0x40010c
-      high_pc: +0x97c
+      high_pc: +0x970
       frame_base: breg29 +0
 <53a>     variable
         name: "m"
@@ -488,7 +488,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
         location: reg0
 <545>     inlined_subroutine
         abstract_origin: <8d4>
-        low_pc: 0x400558
+        low_pc: 0x400554
         high_pc: +0x128
         call_file: file 2
         call_line: 43
@@ -507,7 +507,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
           location: reg1
 <57f>     inlined_subroutine
         abstract_origin: <8d4>
-        low_pc: 0x40071c
+        low_pc: 0x400718
         high_pc: +0x6c
         call_file: file 1
         call_line: 47
@@ -526,7 +526,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
           location: reg1
 <5b8>       inlined_subroutine
           abstract_origin: <8dd>
-          low_pc: 0x40075c
+          low_pc: 0x400758
           high_pc: +0x2c
           call_file: file 1
           call_line: 69
@@ -545,7 +545,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
             location: const8u 0x412010
 <60b>     inlined_subroutine
         abstract_origin: <8d4>
-        low_pc: 0x400820
+        low_pc: 0x40081c
         high_pc: +0x30
         call_file: file 6
         call_line: 164
@@ -564,7 +564,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
           location: reg1
 <645>       inlined_subroutine
           abstract_origin: <8dd>
-          low_pc: 0x400820
+          low_pc: 0x40081c
           high_pc: +0x30
           call_file: file 1
           call_line: 54
@@ -583,7 +583,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
             location: const8u 0x412010
 <698>     inlined_subroutine
         abstract_origin: <8d4>
-        low_pc: 0x40085c
+        low_pc: 0x400858
         high_pc: +0x28
         call_file: file 9
         call_line: 20
@@ -602,7 +602,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
           location: reg1
 <6d1>       inlined_subroutine
           abstract_origin: <8dd>
-          low_pc: 0x40085c
+          low_pc: 0x400858
           high_pc: +0x18
           call_file: file 1
           call_line: 58
@@ -621,7 +621,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
             location: const8u 0x412010
 <724>     inlined_subroutine
         abstract_origin: <8d4>
-        low_pc: 0x4008d0
+        low_pc: 0x4008cc
         high_pc: +0x4c
         call_file: file 1
         call_line: 34
@@ -640,7 +640,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
           location: reg1
 <75e>     inlined_subroutine
         abstract_origin: <8d4>
-        low_pc: 0x4009a4
+        low_pc: 0x4009a0
         high_pc: +0x8
         call_file: file 10
         call_line: 17
@@ -659,7 +659,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
           location: reg1
 <798>     inlined_subroutine
         abstract_origin: <8d4>
-        low_pc: 0x4009d8
+        low_pc: 0x4009d4
         high_pc: +0xc
         call_file: file 11
         call_line: 81
@@ -678,11 +678,11 @@ unit at 0x0: version 5, address size 8, 3118 bytes
           location: reg1
 <7d2>     inlined_subroutine
         abstract_origin: <8d4>
-        low_pc: 0x400a40
+        low_pc: 0x400a34
         high_pc: +0x10
         call_file: file 8
-        call_line: 176
-        call_column: 5
+        call_line: 166
+        call_column: 9
 <7eb>       variable
           name: "a"
           type: <42>
@@ -697,7 +697,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
           location: reg1
 <80d>     inlined_subroutine
         abstract_origin: <8d4>
-        low_pc: 0x400a68
+        low_pc: 0x400a5c
         high_pc: +0x8
         call_file: file 1
         call_line: 45
@@ -716,7 +716,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
           location: reg1
 <846>       inlined_subroutine
           abstract_origin: <8dd>
-          low_pc: 0x400a68
+          low_pc: 0x400a5c
           high_pc: +0x8
           call_file: file 1
           call_line: 55
@@ -735,7 +735,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
             location: const8u 0x412010
 <899>     inlined_subroutine
         abstract_origin: <8d4>
-        low_pc: 0x400a78
+        low_pc: 0x400a6c
         high_pc: +0x8
         call_file: file 1
         call_line: 33
@@ -771,7 +771,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       decl_column: 8
       type: <34>
       external: yes
-      low_pc: 0x400a88
+      low_pc: 0x400a7c
       high_pc: +0x8c
       frame_base: breg29 +0
 <905>   subprogram
@@ -780,7 +780,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       decl_line: 20
       decl_column: 8
       external: yes
-      low_pc: 0x400b14
+      low_pc: 0x400b08
       high_pc: +0x64
       frame_base: breg29 +0
 <920>     formal_parameter
@@ -794,7 +794,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       decl_column: 8
       type: <cd>
       external: yes
-      low_pc: 0x400b78
+      low_pc: 0x400b6c
       high_pc: +0x42c
       frame_base: breg29 +0
 <94b>     formal_parameter
@@ -851,7 +851,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       decl_line: 79
       decl_column: 4
       external: yes
-      low_pc: 0x400fa4
+      low_pc: 0x400f98
       high_pc: +0x7c
       frame_base: breg29 +0
 <9f2>     formal_parameter
@@ -873,7 +873,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       decl_column: 4
       type: <34>
       external: yes
-      low_pc: 0x401020
+      low_pc: 0x401014
       high_pc: +0x60
       frame_base: breg29 +0
 <a38>     formal_parameter
@@ -891,7 +891,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       decl_column: 4
       type: <224>
       external: yes
-      low_pc: 0x401080
+      low_pc: 0x401074
       high_pc: +0x78
       frame_base: breg29 +0
 <a6e>     formal_parameter
@@ -912,7 +912,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       decl_line: 79
       decl_column: 4
       external: yes
-      low_pc: 0x4010f8
+      low_pc: 0x4010ec
       high_pc: +0x7c
       frame_base: breg29 +0
 <aab>     formal_parameter
@@ -934,7 +934,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       decl_column: 4
       type: <260>
       external: yes
-      low_pc: 0x401174
+      low_pc: 0x401168
       high_pc: +0xd8
       frame_base: breg29 +0
 <af2>     formal_parameter
@@ -975,8 +975,8 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       decl_line: 180
       decl_column: 4
       external: yes
-      low_pc: 0x40124c
-      high_pc: +0x1e0
+      low_pc: 0x401240
+      high_pc: +0x1d4
       frame_base: breg29 +0
 <b6e>     formal_parameter
         name: "u"
@@ -1012,7 +1012,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       decl_line: 86
       decl_column: 4
       external: yes
-      low_pc: 0x40142c
+      low_pc: 0x401414
       high_pc: +0x70
       frame_base: breg29 +0
 <bdc>     formal_parameter
@@ -1030,13 +1030,13 @@ unit at 0x0: version 5, address size 8, 3118 bytes
 <c03>   subprogram
       name: "__gyr_trap"
       external: yes
-      low_pc: 0x40149c
+      low_pc: 0x401484
       high_pc: +0xb8
       frame_base: reg29
 <c1a>   subprogram
       name: "__gyr_exit"
       external: yes
-      low_pc: 0x401554
+      low_pc: 0x40153c
       high_pc: +0x14
       frame_base: reg29
 lines:
@@ -1055,10 +1055,10 @@ lines:
   file 12: "../../../std/os/sys/sys.linux.gyr"
   file 13: "../../../std/os/clock/clock.gyr"
   0x40010c full.gyr:28:8
-  0x400120 wake.gyr:123:24 prologue_end
-  0x400128 wake.gyr:123:11
+  0x400120 wake.gyr:124:24 prologue_end
+  0x400128 wake.gyr:124:11
   0x40012c linux.gyr:26:27
-  0x400134 wake.gyr:124:9
+  0x400134 wake.gyr:125:9
   0x400140 full.gyr:30:5
   0x40015c clock.host.gyr:32:8
   0x40016c clock.host.gyr:32:21
@@ -1099,13 +1099,13 @@ lines:
   0x4002e4 clock.host.gyr:45:31
   0x4002e8 start.host.gyr:30:8
   0x4002f0 start.host.gyr:33:8
-  0x4002fc wake.gyr:143:26
+  0x4002fc wake.gyr:144:26
   0x400310 start.host.gyr:33:17
   0x400314 start.host.gyr:33:8
   0x400318 start.host.gyr:33:34
   0x40032c start.host.gyr:33:8
   0x400330 start.host.gyr:39:13
-  0x400340 wake.gyr:147:45
+  0x400340 wake.gyr:148:45
   0x400348 linux.gyr:42:43
   0x40034c uring.gyr:233:8
   0x400368 uring.gyr:236:8
@@ -1141,372 +1141,372 @@ lines:
   0x40049c uring.gyr:173:5
   0x4004b0 uring.gyr:174:5
   0x4004c4 uring.gyr:175:5
-  0x4004d8 uring.gyr:176:5
-  0x4004e8 uring.gyr:242:5
-  0x4004ec uring.gyr:242:21
-  0x4004f0 uring.gyr:243:19
-  0x400504 uring.gyr:243:16
-  0x400508 uring.gyr:243:68
-  0x40050c uring.gyr:244:13
-  0x400528 uring.gyr:245:5
-  0x400530 uring.gyr:232:45
-  0x400534 full.gyr:43:33
-  0x400540 waker.gyr:65:29
-  0x40054c full.gyr:43:70
-  0x400558 types.gyr:61:10
-  0x400564 types.gyr:62:13
-  0x400568 types.gyr:62:23
-  0x400574 types.gyr:62:44
-  0x400578 types.gyr:62:13
-  0x4005b8 types.gyr:63:5
-  0x4005bc types.gyr:63:15
-  0x4005c8 types.gyr:63:41
-  0x4005cc types.gyr:63:5
-  0x4005f8 types.gyr:64:5
-  0x400610 types.gyr:65:5
-  0x400618 types.gyr:65:13
-  0x400630 types.gyr:66:5
-  0x40065c types.gyr:67:5
-  0x40066c types.gyr:68:5
-  0x400674 types.gyr:68:19
-  0x40067c types.gyr:68:13
-  0x400680 types.gyr:40:18
-  0x400684 types.gyr:41:5
-  0x400694 types.gyr:42:12
-  0x4006a0 types.gyr:42:24
-  0x4006a8 types.gyr:42:12
-  0x4006ac types.gyr:43:20
-  0x4006b8 types.gyr:43:13
-  0x4006bc types.gyr:45:13
-  0x4006d4 types.gyr:45:23
-  0x4006f0 types.gyr:45:13
-  0x400708 types.gyr:41:5
-  0x400714 types.gyr:47:12
-  0x40071c types.gyr:68:13
-  0x400740 types.gyr:69:19
-  0x40074c types.gyr:69:13
-  0x400750 types.gyr:61:10
-  0x400758 types.gyr:69:13
-  0x40075c types.gyr:50:10
-  0x400768 types.gyr:51:22
-  0x40076c types.gyr:52:18
-  0x400770 types.gyr:53:5
-  0x400774 types.gyr:50:10
-  0x40077c types.gyr:54:9
-  0x400788 waker.gyr:138:32
-  0x400790 waker.gyr:138:31
-  0x400798 timer.host.gyr:20:19
-  0x4007a0 waker.gyr:154:13
-  0x4007ac waker.gyr:155:13
-  0x4007b4 waker.gyr:156:16
-  0x4007b8 waker.gyr:156:15
-  0x4007bc waker.gyr:158:12
-  0x4007d4 waker.gyr:158:28
-  0x4007e4 waker.gyr:158:27
-  0x4007ec waker.gyr:158:12
-  0x4007f0 waker.gyr:161:9
-  0x4007fc waker.gyr:162:9
-  0x400808 waker.gyr:163:9
-  0x400818 waker.gyr:164:9
-  0x400820 types.gyr:54:9
-  0x40083c types.gyr:55:9
-  0x400844 types.gyr:56:9
-  0x400848 types.gyr:53:11
-  0x400850 timer.host.gyr:19:22
-  0x400858 timer.host.gyr:20:13
-  0x40085c types.gyr:58:5
-  0x400870 types.gyr:50:10
-  0x400874 types.gyr:69:13
-  0x40087c types.gyr:70:14
-  0x400884 types.gyr:32:9
-  0x400890 types.gyr:32:22
-  0x400894 types.gyr:31:13
-  0x400898 types.gyr:33:9
-  0x4008a4 types.gyr:33:22
-  0x4008a8 types.gyr:33:32
-  0x4008ac types.gyr:33:28
-  0x4008c0 types.gyr:31:13
-  0x4008c4 types.gyr:34:22
-  0x4008c8 types.gyr:34:25
-  0x4008cc types.gyr:34:32
-  0x4008d0 types.gyr:70:8
-  0x4008e4 types.gyr:70:33
-  0x400900 types.gyr:70:8
-  0x400904 types.gyr:71:19
-  0x40091c stdio.gyr:11:21
-  0x400920 stdio.gyr:13:11
-  0x400928 stdio.gyr:14:15
-  0x40092c stdio.gyr:14:31
-  0x400938 stdio.gyr:14:15
-  0x40097c stdio.gyr:15:13
-  0x400988 stdio.gyr:15:16
-  0x40098c stdio.gyr:15:24
-  0x400994 stdio.gyr:14:9
-  0x400998 stdio.gyr:16:17
-  0x40099c stdio.gyr:17:20
-  0x4009a4 types.gyr:61:17
-  0x4009ac event.host.gyr:30:9
-  0x4009c8 event.host.gyr:81:21
-  0x4009d8 types.gyr:69:13
-  0x4009e4 wake.gyr:133:17
-  0x4009e8 wake.gyr:133:31
-  0x4009f0 wake.gyr:133:17
-  0x4009fc wake.gyr:138:5
-  0x400a20 waker.gyr:208:19
-  0x400a28 uring.gyr:162:14
-  0x400a30 uring.gyr:166:9
-  0x400a38 uring.gyr:176:5
-  0x400a40 types.gyr:62:13
-  0x400a48 types.gyr:63:5
-  0x400a50 types.gyr:45:13
-  0x400a58 types.gyr:45:23
-  0x400a60 types.gyr:45:13
-  0x400a68 types.gyr:55:9
-  0x400a70 types.gyr:33:28
-  0x400a78 types.gyr:70:8
-  0x400a80 stdio.gyr:15:24
-  0x400a88 clock.host.gyr:17:8
-  0x400a94 sys.linux.gyr:833:5 prologue_end
-  0x400a98 sys.linux.gyr:833:14
-  0x400aa0 sys.linux.gyr:834:13
-  0x400ab0 sys.linux.gyr:835:5
-  0x400acc sys.linux.gyr:835:37
-  0x400ad0 sys.linux.gyr:835:5
-  0x400ad8 clock.gyr:25:32
-  0x400af4 clock.host.gyr:17:23
-  0x400af8 clock.host.gyr:17:21
-  0x400b04 sys.linux.gyr:835:5
-  0x400b14 clock.host.gyr:20:8
-  0x400b24 clock.host.gyr:21:5 prologue_end
-  0x400b30 clock.host.gyr:22:5
-  0x400b40 waker.gyr:138:32
-  0x400b48 waker.gyr:138:31
-  0x400b50 clock.host.gyr:24:9
-  0x400b5c waker.gyr:126:5
-  0x400b6c clock.host.gyr:20:23
-  0x400b78 uring.gyr:98:8
-  0x400b9c uring.gyr:99:8 prologue_end
-  0x400ba8 uring.gyr:100:16
-  0x400bac uring.gyr:100:9
-  0x400bb4 uring.gyr:102:5
-  0x400bb8 uring.gyr:102:24
-  0x400bd8 uring.gyr:103:11
-  0x400be8 uring.gyr:103:5
-  0x400bf4 uring.gyr:104:11
-  0x400c04 uring.gyr:104:5
-  0x400c10 uring.gyr:105:14
-  0x400c64 uring.gyr:107:16
-  0x400c74 uring.gyr:108:16
-  0x400c84 uring.gyr:110:18
-  0x400c90 uring.gyr:110:43
-  0x400c94 uring.gyr:110:18
-  0x400c98 uring.gyr:111:18
-  0x400ca4 uring.gyr:111:44
-  0x400ca8 uring.gyr:111:18
-  0x400cac uring.gyr:112:21
-  0x400cb0 uring.gyr:113:21
-  0x400cb4 uring.gyr:114:8
-  0x400ccc uring.gyr:115:26
-  0x400cd4 uring.gyr:115:44
-  0x400cd8 uring.gyr:115:23
-  0x400cdc uring.gyr:115:60
-  0x400ce0 uring.gyr:115:14
-  0x400d0c uring.gyr:116:14
-  0x400d10 uring.gyr:114:5
-  0x400d14 uring.gyr:115:14
-  0x400d34 uring.gyr:118:14
-  0x400d60 uring.gyr:119:14
-  0x400d8c uring.gyr:121:5
-  0x400d90 uring.gyr:121:23
-  0x400d94 uring.gyr:121:14
-  0x400dc0 uring.gyr:121:5
-  0x400dc4 uring.gyr:122:5
-  0x400dc8 uring.gyr:123:22
-  0x400dd4 uring.gyr:123:17
-  0x400ddc uring.gyr:123:5
-  0x400de0 uring.gyr:124:22
-  0x400dec uring.gyr:124:17
-  0x400df4 uring.gyr:124:5
-  0x400df8 uring.gyr:125:22
-  0x400e04 uring.gyr:125:17
-  0x400e0c uring.gyr:125:5
-  0x400e10 uring.gyr:126:22
-  0x400e1c uring.gyr:126:17
-  0x400e24 uring.gyr:126:5
-  0x400e28 uring.gyr:127:19
-  0x400e34 uring.gyr:127:14
-  0x400e3c uring.gyr:127:5
-  0x400e40 uring.gyr:128:17
-  0x400e48 uring.gyr:128:5
-  0x400e4c uring.gyr:129:17
-  0x400e54 uring.gyr:129:5
-  0x400e58 uring.gyr:130:27
-  0x400e5c uring.gyr:130:14
-  0x400e60 uring.gyr:130:5
-  0x400e64 uring.gyr:131:27
-  0x400e68 uring.gyr:131:14
-  0x400e6c uring.gyr:131:5
-  0x400e70 uring.gyr:132:20
-  0x400e7c uring.gyr:132:15
-  0x400e84 uring.gyr:133:35
-  0x400e88 uring.gyr:133:13
-  0x400e94 uring.gyr:134:18
-  0x400e98 uring.gyr:135:11
-  0x400ea0 uring.gyr:136:18
-  0x400ea4 uring.gyr:136:9
-  0x400eb8 uring.gyr:137:9
-  0x400ebc uring.gyr:135:5
-  0x400ec0 uring.gyr:139:5
-  0x400ec4 uring.gyr:98:49
-  0x400ecc uring.gyr:121:14
-  0x400eec uring.gyr:119:14
-  0x400f0c uring.gyr:118:14
-  0x400f2c uring.gyr:105:14
-  0x400f64 uring.gyr:123:17
-  0x400f6c uring.gyr:124:17
-  0x400f74 uring.gyr:125:17
-  0x400f7c uring.gyr:126:17
-  0x400f84 uring.gyr:127:14
-  0x400f8c uring.gyr:128:17
-  0x400f94 uring.gyr:129:17
-  0x400f9c uring.gyr:132:15
-  0x400fa4 uring.gyr:79:4
-  0x400fac uring.gyr:80:5 prologue_end
-  0x400fb4 uring.gyr:80:13
-  0x400fb8 uring.gyr:80:5
-  0x400fbc uring.gyr:81:7
+  0x4004d8 uring.gyr:176:14
+  0x4004e0 uring.gyr:176:5
+  0x4004e4 uring.gyr:242:5
+  0x4004e8 uring.gyr:242:21
+  0x4004ec uring.gyr:243:19
+  0x400500 uring.gyr:243:16
+  0x400504 uring.gyr:243:68
+  0x400508 uring.gyr:244:13
+  0x400524 uring.gyr:245:5
+  0x40052c uring.gyr:232:45
+  0x400530 full.gyr:43:33
+  0x40053c waker.gyr:65:29
+  0x400548 full.gyr:43:70
+  0x400554 types.gyr:61:10
+  0x400560 types.gyr:62:13
+  0x400564 types.gyr:62:23
+  0x400570 types.gyr:62:44
+  0x400574 types.gyr:62:13
+  0x4005b4 types.gyr:63:5
+  0x4005b8 types.gyr:63:15
+  0x4005c4 types.gyr:63:41
+  0x4005c8 types.gyr:63:5
+  0x4005f4 types.gyr:64:5
+  0x40060c types.gyr:65:5
+  0x400614 types.gyr:65:13
+  0x40062c types.gyr:66:5
+  0x400658 types.gyr:67:5
+  0x400668 types.gyr:68:5
+  0x400670 types.gyr:68:19
+  0x400678 types.gyr:68:13
+  0x40067c types.gyr:40:18
+  0x400680 types.gyr:41:5
+  0x400690 types.gyr:42:12
+  0x40069c types.gyr:42:24
+  0x4006a4 types.gyr:42:12
+  0x4006a8 types.gyr:43:20
+  0x4006b4 types.gyr:43:13
+  0x4006b8 types.gyr:45:13
+  0x4006d0 types.gyr:45:23
+  0x4006ec types.gyr:45:13
+  0x400704 types.gyr:41:5
+  0x400710 types.gyr:47:12
+  0x400718 types.gyr:68:13
+  0x40073c types.gyr:69:19
+  0x400748 types.gyr:69:13
+  0x40074c types.gyr:61:10
+  0x400754 types.gyr:69:13
+  0x400758 types.gyr:50:10
+  0x400764 types.gyr:51:22
+  0x400768 types.gyr:52:18
+  0x40076c types.gyr:53:5
+  0x400770 types.gyr:50:10
+  0x400778 types.gyr:54:9
+  0x400784 waker.gyr:138:32
+  0x40078c waker.gyr:138:31
+  0x400794 timer.host.gyr:20:19
+  0x40079c waker.gyr:154:13
+  0x4007a8 waker.gyr:155:13
+  0x4007b0 waker.gyr:156:16
+  0x4007b4 waker.gyr:156:15
+  0x4007b8 waker.gyr:158:12
+  0x4007d0 waker.gyr:158:28
+  0x4007e0 waker.gyr:158:27
+  0x4007e8 waker.gyr:158:12
+  0x4007ec waker.gyr:161:9
+  0x4007f8 waker.gyr:162:9
+  0x400804 waker.gyr:163:9
+  0x400814 waker.gyr:164:9
+  0x40081c types.gyr:54:9
+  0x400838 types.gyr:55:9
+  0x400840 types.gyr:56:9
+  0x400844 types.gyr:53:11
+  0x40084c timer.host.gyr:19:22
+  0x400854 timer.host.gyr:20:13
+  0x400858 types.gyr:58:5
+  0x40086c types.gyr:50:10
+  0x400870 types.gyr:69:13
+  0x400878 types.gyr:70:14
+  0x400880 types.gyr:32:9
+  0x40088c types.gyr:32:22
+  0x400890 types.gyr:31:13
+  0x400894 types.gyr:33:9
+  0x4008a0 types.gyr:33:22
+  0x4008a4 types.gyr:33:32
+  0x4008a8 types.gyr:33:28
+  0x4008bc types.gyr:31:13
+  0x4008c0 types.gyr:34:22
+  0x4008c4 types.gyr:34:25
+  0x4008c8 types.gyr:34:32
+  0x4008cc types.gyr:70:8
+  0x4008e0 types.gyr:70:33
+  0x4008fc types.gyr:70:8
+  0x400900 types.gyr:71:19
+  0x400918 stdio.gyr:11:21
+  0x40091c stdio.gyr:13:11
+  0x400924 stdio.gyr:14:15
+  0x400928 stdio.gyr:14:31
+  0x400934 stdio.gyr:14:15
+  0x400978 stdio.gyr:15:13
+  0x400984 stdio.gyr:15:16
+  0x400988 stdio.gyr:15:24
+  0x400990 stdio.gyr:14:9
+  0x400994 stdio.gyr:16:17
+  0x400998 stdio.gyr:17:20
+  0x4009a0 types.gyr:61:17
+  0x4009a8 event.host.gyr:30:9
+  0x4009c4 event.host.gyr:81:21
+  0x4009d4 types.gyr:69:13
+  0x4009e0 wake.gyr:134:17
+  0x4009e4 wake.gyr:134:31
+  0x4009ec wake.gyr:134:17
+  0x4009f8 wake.gyr:139:5
+  0x400a1c waker.gyr:208:19
+  0x400a24 uring.gyr:162:14
+  0x400a2c uring.gyr:166:9
+  0x400a34 types.gyr:62:13
+  0x400a3c types.gyr:63:5
+  0x400a44 types.gyr:45:13
+  0x400a4c types.gyr:45:23
+  0x400a54 types.gyr:45:13
+  0x400a5c types.gyr:55:9
+  0x400a64 types.gyr:33:28
+  0x400a6c types.gyr:70:8
+  0x400a74 stdio.gyr:15:24
+  0x400a7c clock.host.gyr:17:8
+  0x400a88 sys.linux.gyr:833:5 prologue_end
+  0x400a8c sys.linux.gyr:833:14
+  0x400a94 sys.linux.gyr:834:13
+  0x400aa4 sys.linux.gyr:835:5
+  0x400ac0 sys.linux.gyr:835:37
+  0x400ac4 sys.linux.gyr:835:5
+  0x400acc clock.gyr:25:32
+  0x400ae8 clock.host.gyr:17:23
+  0x400aec clock.host.gyr:17:21
+  0x400af8 sys.linux.gyr:835:5
+  0x400b08 clock.host.gyr:20:8
+  0x400b18 clock.host.gyr:21:5 prologue_end
+  0x400b24 clock.host.gyr:22:5
+  0x400b34 waker.gyr:138:32
+  0x400b3c waker.gyr:138:31
+  0x400b44 clock.host.gyr:24:9
+  0x400b50 waker.gyr:126:5
+  0x400b60 clock.host.gyr:20:23
+  0x400b6c uring.gyr:98:8
+  0x400b90 uring.gyr:99:8 prologue_end
+  0x400b9c uring.gyr:100:16
+  0x400ba0 uring.gyr:100:9
+  0x400ba8 uring.gyr:102:5
+  0x400bac uring.gyr:102:24
+  0x400bcc uring.gyr:103:11
+  0x400bdc uring.gyr:103:5
+  0x400be8 uring.gyr:104:11
+  0x400bf8 uring.gyr:104:5
+  0x400c04 uring.gyr:105:14
+  0x400c58 uring.gyr:107:16
+  0x400c68 uring.gyr:108:16
+  0x400c78 uring.gyr:110:18
+  0x400c84 uring.gyr:110:43
+  0x400c88 uring.gyr:110:18
+  0x400c8c uring.gyr:111:18
+  0x400c98 uring.gyr:111:44
+  0x400c9c uring.gyr:111:18
+  0x400ca0 uring.gyr:112:21
+  0x400ca4 uring.gyr:113:21
+  0x400ca8 uring.gyr:114:8
+  0x400cc0 uring.gyr:115:26
+  0x400cc8 uring.gyr:115:44
+  0x400ccc uring.gyr:115:23
+  0x400cd0 uring.gyr:115:60
+  0x400cd4 uring.gyr:115:14
+  0x400d00 uring.gyr:116:14
+  0x400d04 uring.gyr:114:5
+  0x400d08 uring.gyr:115:14
+  0x400d28 uring.gyr:118:14
+  0x400d54 uring.gyr:119:14
+  0x400d80 uring.gyr:121:5
+  0x400d84 uring.gyr:121:23
+  0x400d88 uring.gyr:121:14
+  0x400db4 uring.gyr:121:5
+  0x400db8 uring.gyr:122:5
+  0x400dbc uring.gyr:123:22
+  0x400dc8 uring.gyr:123:17
+  0x400dd0 uring.gyr:123:5
+  0x400dd4 uring.gyr:124:22
+  0x400de0 uring.gyr:124:17
+  0x400de8 uring.gyr:124:5
+  0x400dec uring.gyr:125:22
+  0x400df8 uring.gyr:125:17
+  0x400e00 uring.gyr:125:5
+  0x400e04 uring.gyr:126:22
+  0x400e10 uring.gyr:126:17
+  0x400e18 uring.gyr:126:5
+  0x400e1c uring.gyr:127:19
+  0x400e28 uring.gyr:127:14
+  0x400e30 uring.gyr:127:5
+  0x400e34 uring.gyr:128:17
+  0x400e3c uring.gyr:128:5
+  0x400e40 uring.gyr:129:17
+  0x400e48 uring.gyr:129:5
+  0x400e4c uring.gyr:130:27
+  0x400e50 uring.gyr:130:14
+  0x400e54 uring.gyr:130:5
+  0x400e58 uring.gyr:131:27
+  0x400e5c uring.gyr:131:14
+  0x400e60 uring.gyr:131:5
+  0x400e64 uring.gyr:132:20
+  0x400e70 uring.gyr:132:15
+  0x400e78 uring.gyr:133:35
+  0x400e7c uring.gyr:133:13
+  0x400e88 uring.gyr:134:18
+  0x400e8c uring.gyr:135:11
+  0x400e94 uring.gyr:136:18
+  0x400e98 uring.gyr:136:9
+  0x400eac uring.gyr:137:9
+  0x400eb0 uring.gyr:135:5
+  0x400eb4 uring.gyr:139:5
+  0x400eb8 uring.gyr:98:49
+  0x400ec0 uring.gyr:121:14
+  0x400ee0 uring.gyr:119:14
+  0x400f00 uring.gyr:118:14
+  0x400f20 uring.gyr:105:14
+  0x400f58 uring.gyr:123:17
+  0x400f60 uring.gyr:124:17
+  0x400f68 uring.gyr:125:17
+  0x400f70 uring.gyr:126:17
+  0x400f78 uring.gyr:127:14
+  0x400f80 uring.gyr:128:17
+  0x400f88 uring.gyr:129:17
+  0x400f90 uring.gyr:132:15
+  0x400f98 uring.gyr:79:4
+  0x400fa0 uring.gyr:80:5 prologue_end
+  0x400fa8 uring.gyr:80:13
+  0x400fac uring.gyr:80:5
+  0x400fb0 uring.gyr:81:7
+  0x400fb4 uring.gyr:81:5
+  0x400fbc uring.gyr:81:18
   0x400fc0 uring.gyr:81:5
-  0x400fc8 uring.gyr:81:18
-  0x400fcc uring.gyr:81:5
-  0x400fd0 uring.gyr:82:7
+  0x400fc4 uring.gyr:82:7
+  0x400fc8 uring.gyr:82:5
+  0x400fd0 uring.gyr:82:18
   0x400fd4 uring.gyr:82:5
-  0x400fdc uring.gyr:82:18
-  0x400fe0 uring.gyr:82:5
-  0x400fe4 uring.gyr:83:7
+  0x400fd8 uring.gyr:83:7
+  0x400fdc uring.gyr:83:5
+  0x400fe4 uring.gyr:83:18
   0x400fe8 uring.gyr:83:5
-  0x400ff0 uring.gyr:83:18
-  0x400ff4 uring.gyr:83:5
-  0x400ff8 uring.gyr:79:43
-  0x401000 uring.gyr:80:5
-  0x401008 uring.gyr:81:5
-  0x401010 uring.gyr:82:5
-  0x401018 uring.gyr:83:5
-  0x401020 uring.gyr:75:4
-  0x401028 uring.gyr:76:6 prologue_end
-  0x401030 uring.gyr:76:25
-  0x401034 uring.gyr:76:23
-  0x40103c uring.gyr:76:51
-  0x401040 uring.gyr:76:49
-  0x401048 uring.gyr:76:78
-  0x40104c uring.gyr:76:76
-  0x401054 uring.gyr:76:5
-  0x401058 uring.gyr:75:43
-  0x401060 uring.gyr:76:6
-  0x401068 uring.gyr:76:23
-  0x401070 uring.gyr:76:49
-  0x401078 uring.gyr:76:76
-  0x401080 uring.gyr:91:4
-  0x401090 uring.gyr:92:5 prologue_end
-  0x4010e4 uring.gyr:91:63
-  0x4010f8 uring.gyr:79:4
-  0x401100 uring.gyr:80:5 prologue_end
-  0x401108 uring.gyr:80:13
-  0x40110c uring.gyr:80:5
-  0x401110 uring.gyr:81:7
+  0x400fec uring.gyr:79:43
+  0x400ff4 uring.gyr:80:5
+  0x400ffc uring.gyr:81:5
+  0x401004 uring.gyr:82:5
+  0x40100c uring.gyr:83:5
+  0x401014 uring.gyr:75:4
+  0x40101c uring.gyr:76:6 prologue_end
+  0x401024 uring.gyr:76:25
+  0x401028 uring.gyr:76:23
+  0x401030 uring.gyr:76:51
+  0x401034 uring.gyr:76:49
+  0x40103c uring.gyr:76:78
+  0x401040 uring.gyr:76:76
+  0x401048 uring.gyr:76:5
+  0x40104c uring.gyr:75:43
+  0x401054 uring.gyr:76:6
+  0x40105c uring.gyr:76:23
+  0x401064 uring.gyr:76:49
+  0x40106c uring.gyr:76:76
+  0x401074 uring.gyr:91:4
+  0x401084 uring.gyr:92:5 prologue_end
+  0x4010d8 uring.gyr:91:63
+  0x4010ec uring.gyr:79:4
+  0x4010f4 uring.gyr:80:5 prologue_end
+  0x4010fc uring.gyr:80:13
+  0x401100 uring.gyr:80:5
+  0x401104 uring.gyr:81:7
+  0x401108 uring.gyr:81:5
+  0x401110 uring.gyr:81:18
   0x401114 uring.gyr:81:5
-  0x40111c uring.gyr:81:18
-  0x401120 uring.gyr:81:5
-  0x401124 uring.gyr:82:7
+  0x401118 uring.gyr:82:7
+  0x40111c uring.gyr:82:5
+  0x401124 uring.gyr:82:18
   0x401128 uring.gyr:82:5
-  0x401130 uring.gyr:82:18
-  0x401134 uring.gyr:82:5
-  0x401138 uring.gyr:83:7
+  0x40112c uring.gyr:83:7
+  0x401130 uring.gyr:83:5
+  0x401138 uring.gyr:83:18
   0x40113c uring.gyr:83:5
-  0x401144 uring.gyr:83:18
-  0x401148 uring.gyr:83:5
-  0x40114c uring.gyr:79:43
-  0x401154 uring.gyr:80:5
-  0x40115c uring.gyr:81:5
-  0x401164 uring.gyr:82:5
-  0x40116c uring.gyr:83:5
-  0x401174 uring.gyr:144:4
-  0x4011a0 uring.gyr:145:13 prologue_end
-  0x4011a4 uring.gyr:145:36
-  0x4011a8 uring.gyr:145:23
-  0x4011ac uring.gyr:145:13
-  0x4011b0 uring.gyr:146:30
-  0x4011b4 uring.gyr:146:13
-  0x4011c0 uring.gyr:147:17
-  0x4011c4 uring.gyr:147:5
-  0x4011d0 uring.gyr:148:25
-  0x4011d4 uring.gyr:149:5
-  0x4011d8 uring.gyr:149:13
-  0x401228 uring.gyr:151:5
-  0x401230 uring.gyr:144:81
-  0x40124c uring.gyr:180:4
-  0x401254 uring.gyr:180:4 prologue_end
-  0x401258 uring.gyr:181:29
-  0x40125c uring.gyr:181:16
-  0x401260 uring.gyr:182:5
-  0x401264 uring.gyr:183:11
-  0x401270 uring.gyr:184:17
-  0x401274 uring.gyr:184:27
-  0x401278 uring.gyr:184:36
-  0x40127c uring.gyr:184:27
-  0x401280 uring.gyr:184:26
-  0x401284 uring.gyr:184:17
-  0x40128c uring.gyr:185:18
-  0x401290 uring.gyr:186:32
-  0x401298 uring.gyr:186:19
-  0x4012a0 uring.gyr:187:9
-  0x4012b0 wake.gyr:160:8
-  0x4012b8 wake.gyr:161:9
-  0x4012c8 wake.gyr:162:9
-  0x4012cc wake.gyr:164:14
-  0x4012d0 wake.gyr:165:8
-  0x4012dc wake.gyr:165:17
-  0x4012e4 wake.gyr:165:8
-  0x4012e8 wake.gyr:166:12
-  0x4012f0 wake.gyr:166:18
-  0x4012f8 wake.gyr:166:12
-  0x401310 wake.gyr:167:13
-  0x401318 wake.gyr:167:19
-  0x401320 wake.gyr:167:13
-  0x401334 wake.gyr:168:13
-  0x40133c wake.gyr:168:17
-  0x401344 wake.gyr:168:13
-  0x401354 wake.gyr:169:13
-  0x40136c wake.gyr:172:14
-  0x401370 wake.gyr:172:13
-  0x401374 wake.gyr:173:8
-  0x40137c wake.gyr:175:45
-  0x401380 wake.gyr:175:44
-  0x401384 wake.gyr:175:29
-  0x40138c wake.gyr:175:13
-  0x4013ac uring.gyr:190:5
-  0x4013b0 uring.gyr:191:13
-  0x4013b4 uring.gyr:192:30
-  0x4013b8 uring.gyr:192:13
-  0x4013c4 uring.gyr:193:5
-  0x4013d4 uring.gyr:180:24
-  0x4013dc uring.gyr:184:17
-  0x4013e4 uring.gyr:186:32
-  0x4013ec uring.gyr:187:9
-  0x4013f4 wake.gyr:166:18
-  0x4013fc wake.gyr:166:12
-  0x401404 wake.gyr:167:19
-  0x40140c wake.gyr:167:13
-  0x401414 wake.gyr:168:17
-  0x40141c wake.gyr:168:13
-  0x401424 wake.gyr:169:13
-  0x40142c uring.gyr:86:4
-  0x40144c uring.gyr:87:18 prologue_end
-  0x401450 uring.gyr:87:5
-  0x401464 uring.gyr:88:14
-  0x40146c uring.gyr:88:23
-  0x401470 uring.gyr:88:5
-  0x401484 uring.gyr:86:43
-  0x401494 uring.gyr:88:14
-  0x40149c end
+  0x401140 uring.gyr:79:43
+  0x401148 uring.gyr:80:5
+  0x401150 uring.gyr:81:5
+  0x401158 uring.gyr:82:5
+  0x401160 uring.gyr:83:5
+  0x401168 uring.gyr:144:4
+  0x401194 uring.gyr:145:13 prologue_end
+  0x401198 uring.gyr:145:36
+  0x40119c uring.gyr:145:23
+  0x4011a0 uring.gyr:145:13
+  0x4011a4 uring.gyr:146:30
+  0x4011a8 uring.gyr:146:13
+  0x4011b4 uring.gyr:147:17
+  0x4011b8 uring.gyr:147:5
+  0x4011c4 uring.gyr:148:25
+  0x4011c8 uring.gyr:149:5
+  0x4011cc uring.gyr:149:13
+  0x40121c uring.gyr:151:5
+  0x401224 uring.gyr:144:81
+  0x401240 uring.gyr:180:4
+  0x401248 uring.gyr:180:4 prologue_end
+  0x40124c uring.gyr:181:29
+  0x401250 uring.gyr:181:16
+  0x401254 uring.gyr:182:5
+  0x401258 uring.gyr:183:11
+  0x401264 uring.gyr:184:17
+  0x401268 uring.gyr:184:27
+  0x40126c uring.gyr:184:36
+  0x401270 uring.gyr:184:27
+  0x401274 uring.gyr:184:26
+  0x401278 uring.gyr:184:17
+  0x401280 uring.gyr:185:18
+  0x401284 uring.gyr:186:32
+  0x40128c uring.gyr:186:19
+  0x401294 uring.gyr:187:18
+  0x40129c uring.gyr:187:9
+  0x4012a0 wake.gyr:161:8
+  0x4012a8 wake.gyr:162:9
+  0x4012b8 wake.gyr:163:9
+  0x4012bc wake.gyr:165:14
+  0x4012c0 wake.gyr:166:8
+  0x4012cc wake.gyr:166:17
+  0x4012d4 wake.gyr:166:8
+  0x4012d8 wake.gyr:167:12
+  0x4012e0 wake.gyr:167:18
+  0x4012e8 wake.gyr:167:12
+  0x401300 wake.gyr:168:13
+  0x401308 wake.gyr:168:19
+  0x401310 wake.gyr:168:13
+  0x401324 wake.gyr:169:13
+  0x40132c wake.gyr:169:17
+  0x401334 wake.gyr:169:13
+  0x401344 wake.gyr:170:13
+  0x40135c wake.gyr:173:14
+  0x401360 wake.gyr:173:13
+  0x401364 wake.gyr:174:8
+  0x40136c wake.gyr:176:45
+  0x401370 wake.gyr:176:44
+  0x401374 wake.gyr:176:29
+  0x40137c wake.gyr:176:13
+  0x40139c uring.gyr:190:5
+  0x4013a0 uring.gyr:191:13
+  0x4013a4 uring.gyr:192:30
+  0x4013a8 uring.gyr:192:13
+  0x4013b4 uring.gyr:193:5
+  0x4013c4 uring.gyr:180:24
+  0x4013cc uring.gyr:184:17
+  0x4013d4 uring.gyr:186:32
+  0x4013dc wake.gyr:167:18
+  0x4013e4 wake.gyr:167:12
+  0x4013ec wake.gyr:168:19
+  0x4013f4 wake.gyr:168:13
+  0x4013fc wake.gyr:169:17
+  0x401404 wake.gyr:169:13
+  0x40140c wake.gyr:170:13
+  0x401414 uring.gyr:86:4
+  0x401434 uring.gyr:87:18 prologue_end
+  0x401438 uring.gyr:87:5
+  0x40144c uring.gyr:88:14
+  0x401454 uring.gyr:88:23
+  0x401458 uring.gyr:88:5
+  0x40146c uring.gyr:86:43
+  0x40147c uring.gyr:88:14
+  0x401484 end
 check: ok, 242 entries, 453 rows
 --- exit 0

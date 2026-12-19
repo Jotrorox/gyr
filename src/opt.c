@@ -151,7 +151,7 @@ static int pure(const struct ir_insn *in)
 		return in->space != IRS_IO;
 	case IR_INTRINSIC:
 		return in->aux == IRI_FITS || in->aux == IRI_UNIT || in->aux == IRI_AS_STR ||
-		       in->aux == IRI_FSQRT;
+		       in->aux == IRI_FSQRT || in->aux == IRI_CRC32C64;
 	default:
 		return 0;
 	}

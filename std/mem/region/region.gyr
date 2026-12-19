@@ -38,6 +38,12 @@ pub fn alloc<T>(r: &mut Region, count: usize) -> Result<&mut mapped [T], Errno> 
     Ok(host.view_mut_as<T, Region>(r, start + pad, count))
 }
 
+// Borrow the allocated prefix again after moving the region. Includes
+// any alignment padding between allocations.
+pub fn bytes(r: &Region) -> &mapped [u8] {
+    host.view_as<u8, Region>(r, r.addr, r.cursor)
+}
+
 pub fn reset(r: &mut Region) {
     host.invalidate(r)
     r.cursor = 0

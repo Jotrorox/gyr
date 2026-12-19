@@ -143,6 +143,8 @@ static size_t encode_mi1(const struct x64_mi *m, uint8_t *buf, int32_t disp)
 		return x64_shift_ri(buf, (enum x64_shift)m->aux, m->sz, m->rd, (uint8_t)m->imm);
 	case XM_SHIFT_RCL:
 		return x64_shift_rcl(buf, (enum x64_shift)m->aux, m->sz, m->rd);
+	case XM_CRC32Q:
+		return x64_crc32_rr(buf, X64_SZ64, X64_SZ64, m->rd, m->rs);
 	case XM_BSWAP:
 		return x64_bswap(buf, m->sz, m->rd);
 	case XM_CMOVCC:

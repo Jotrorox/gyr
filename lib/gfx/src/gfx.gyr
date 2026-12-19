@@ -397,8 +397,8 @@ static var OUTLINE: font.Outline = font.Outline { verbs: [], xs: [], ys: [], xmi
 // A window and the device that draws into it, the window closed again
 // when the device cannot be made: what a program of lib/gfx, lib/gui or
 // lib/game begins with, before gfx.new(&mut dev). A renderer holds a
-// reference to its device, so the three cannot be one value; close_all
-// (or close_window, when gfx.new failed) takes them down again.
+// reference to its device. Release it before moving the device into
+// close_window. If gfx.new fails, call close_window directly.
 //
 //     var (w, dev) = match await gfx.open_window("demo", 800, 600) {
 //         Ok(p) => p,

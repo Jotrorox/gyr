@@ -1,0 +1,15 @@
+// gyr: check --host linux-aarch64
+use mem
+use thread
+
+#[thread] fn worker() {
+    mem.release(thread.qget<mem.Buffer<u8>>()).unwrap()
+}
+
+fn main() {
+    let b = mem.empty<u8>()
+    thread.qput(b)
+    // error@+1: 'b' is used after it was consumed
+    mem.release(b).unwrap()
+    thread.join(thread.spawn(worker).unwrap())
+}

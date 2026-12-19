@@ -1,0 +1,61 @@
+// gyr run --host native bench/host/filter.gyr
+// Repeated filters over one million rows. Include materializing the
+// intersection and counting its members, exclude construction.
+use std.collections.bitset.BitSet
+use std.collections.roaring
+use std.fmt.sink
+use std.os.clock
+use std.os.stdio
+
+const ROWS: usize = 1000000
+const RUNS: usize = 100
+
+static var A: BitSet<ROWS> = BitSet.new()
+static var B: BitSet<ROWS> = BitSet.new()
+static var BOTH: BitSet<ROWS> = BitSet.new()
+
+fn measure(step: usize) {
+    var a = roaring.new()
+    var b = roaring.new()
+    var both = roaring.new()
+    A.clear()
+    B.clear()
+    var i: usize = 0
+    while i < ROWS {
+        _ = a.insert(i as u32)
+        _ = A.insert(i)
+        i += step
+    }
+    i = 0
+    while i < ROWS {
+        _ = b.insert(i as u32)
+        _ = B.insert(i)
+        i += step + 1
+    }
+    var n: u64 = 0
+    var m: usize = 0
+    var hits: u64 = 0
+    let start = clock.monotonic_ns()
+    for _ in 0..RUNS {
+        roaring.intersection(&a, &b, &mut both)
+        n += both.len()
+    }
+    let middle = clock.monotonic_ns()
+    for _ in 0..RUNS {
+        BOTH = A
+        BOTH.intersect_with(&B)
+        m += BOTH.len()
+    }
+    let end = clock.monotonic_ns()
+    for _ in 0..RUNS { hits += a.intersection_len(&b) }
+    let last = clock.monotonic_ns()
+    assert(n == m as u64 && n == hits && hits > 0)
+    var out = stdio.stdout()
+    let _ = sink.print(&mut out, "step {}, {} hits, mean ns per query  Roaring {}  BitSet {}  Roaring count only {}\n",
+        step, m / RUNS, (middle - start) / RUNS as u64, (end - middle) / RUNS as u64, (last - end) / RUNS as u64)
+}
+
+fn main() {
+    measure(1000)
+    measure(2)
+}

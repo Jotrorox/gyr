@@ -1,0 +1,25 @@
+use collections.roaring
+
+#[test]
+fn across_containers() {
+    var s = roaring.new()
+    assert(s.is_empty())
+    assert(s.insert(65536))
+    assert(s.insert(4294967295))
+    assert(s.insert(65535))
+    assert(s.try_insert(0).unwrap())
+    assert(!s.insert(65536))
+    assert(s.len() == 4)
+    assert(s.next(1) == Some(65535))
+    assert(s.next(65536) == Some(65536))
+    assert(s.next(65537) == Some(4294967295))
+    assert(s.next(4294967295) == Some(4294967295))
+    var t = roaring.new()
+    assert(t.insert(0) && t.insert(1) && t.insert(65535))
+    assert(s.intersection_len(&t) == 2)
+    assert(s.remove(65536) && !s.remove(65536))
+    assert(s.contains(4294967295))
+    assert(s.remove(0) && s.contains(65535))
+    s.clear()
+    assert(s.next(0).is_none() && s.is_empty())
+}

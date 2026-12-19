@@ -1,0 +1,32 @@
+// gyr: check --host linux-x86_64
+// Use an allowed CPU, even when a container has a sparse cpuset.
+use thread
+
+#[thread] fn worker() {
+    assert(thread.pin(thread.CPU_MAX).is_err())
+    let before = match thread.affinity() {
+        Ok(a) => a,
+        Err(e) => {
+            assert(e.code == 45)
+            assert(thread.pin(0).is_err())
+            return
+        }
+    }
+    var cpu: u32 = 0
+    while cpu < thread.CPU_MAX && !thread.allows(&before, cpu) {
+        cpu += 1
+    }
+    assert(cpu < thread.CPU_MAX)
+    thread.pin(cpu).unwrap()
+    let pinned = thread.affinity().unwrap()
+    thread.set_affinity(&before).unwrap()
+    let after = thread.affinity().unwrap()
+    for k in 0..thread.CPU_MAX {
+        assert(thread.allows(&pinned, k) == (cpu == k))
+        assert(thread.allows(&before, k) == thread.allows(&after, k))
+    }
+}
+
+fn main() {
+    thread.join(thread.spawn(worker).unwrap())
+}

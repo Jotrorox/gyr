@@ -237,6 +237,7 @@ uint32_t a64_lslv(int sf, int rd, int rn, int rm);
 uint32_t a64_lsrv(int sf, int rd, int rn, int rm);
 uint32_t a64_asrv(int sf, int rd, int rn, int rm);
 uint32_t a64_rorv(int sf, int rd, int rn, int rm);
+uint32_t a64_crc32cx(int rd, int rn, int rm);
 uint32_t a64_udiv(int sf, int rd, int rn, int rm);
 uint32_t a64_sdiv(int sf, int rd, int rn, int rm);
 

@@ -7397,6 +7397,47 @@ bb0:
   ret
 }
 
+fn os.sys.fdatasync(%0 ret: &mut ram Result<(), Errno> sret, %1 fd: &ram Fd) -> Result<(), Errno> {
+  slot $0 _: Result<u32, Errno>
+bb0:
+  %2: &ram i32 = field %1, raw
+  %3: i32 = load.ram %2
+  %4: i64 = cast %3
+  %5: i64 = intrinsic syscall.fdatasync(83, %4)
+  %6: &mut ram Result<u32, Errno> = addr $0
+  %7: u64 = cast %5
+  %8: bool = ge %7, -4095
+  cbr %8, bb1, bb2
+bb1:
+  set_tag %6, 1
+  %9: i64 = neg %5
+  %10: &mut ram Errno = payload %6, Err.0
+  %11: &mut ram i32 = field %10, code
+  %12: i32 = cast %9
+  store.ram %11, %12
+  br bb3
+bb2:
+  set_tag %6, 0
+  %13: &mut ram u32 = payload %6, Ok.0
+  %14: u32 = cast %5
+  store.ram %13, %14
+  br bb3
+bb3:
+  %15: u8 = get_tag.ram %6
+  %16: bool = eq %15, 0
+  cbr %16, bb4, bb5
+bb4:
+  %19: &mut ram u32 = payload %6, Ok.0
+  set_tag %0, 0
+  ret
+bb5:
+  set_tag %0, 1
+  %17: &mut ram Errno = payload %0, Err.0
+  %18: &mut ram Errno = payload %6, Err.0
+  memcpy.ram %17, %18 : Errno
+  ret
+}
+
 fn fmt.ryu.mul128(%0 ret: &mut ram (u64, u64) sret, %1 a: u64, %2 b: u64) -> (u64, u64) {
   var %3 a0: u64
   var %5 a1: u64

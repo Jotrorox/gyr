@@ -85,6 +85,7 @@ static int insn_clobbers_caller_saved(const struct a64_ctx *C, const struct ir_i
 		case IRI_SEV:
 		case IRI_WFE:
 		case IRI_FITS:
+		case IRI_CRC32C64:
 		case IRI_FSQRT:
 		case IRI_AS_STR:
 		case IRI_UNIT:
@@ -1367,8 +1368,17 @@ void a64_ra_run(struct a64_ctx *C, const struct ir_func *f, const struct a64_abi
 	}
 	out->pos[nb] = total;
 
-	if (!nr)
+	if (!nr) {
+		/* Even a call with only immediate arguments and no result
+		 * overwrites LR. There are no live intervals to allocate. */
+		for (uint32_t b = 0; b < nb; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++)
+				if (insn_needs_lr(C, &f->blocks[b].ins[i])) {
+					out->has_call = 1;
+					return;
+				}
 		return;
+	}
 
 	arena tmp = {0};
 	uint32_t rw = bs_words(nr);

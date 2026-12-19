@@ -1,0 +1,9 @@
+use hal.host.Errno
+use os.wake
+
+// Explicit io_uring batch with a scoped file and buffer registration.
+// One to 64 chunks, followed by one sync. No fallback on registration
+// errors. For portable use, see write_sync_async.
+pub async fn write_registered_async(f: &File, data: &mut [u8], offset: u64, chunk: usize, data_only: bool = false) -> Result<(), Errno> {
+    await wake.write_registered(&f.fd, data, offset, chunk, data_only)
+}

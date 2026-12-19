@@ -1,0 +1,103 @@
+use std.os.file
+use std.os.temp
+use std.str
+use wal
+
+fn make_path(path: &mut [u8; >..]) {
+    file.close(temp.create_file("gyr-wal-", path).unwrap()).unwrap()
+}
+
+fn expect_record(log: &mut wal.Log, data: &[u8]) {
+    var buf: [u8; 32] = [0; 32]
+    let n = wal.next(log, &mut buf).unwrap().unwrap()
+    assert(str.eq(&buf[0..n], data))
+}
+
+#[test]
+fn round_trip() {
+    var path: [u8; >..] = []
+    make_path(&mut path)
+    var w = wal.open(&path).unwrap()
+    match wal.open(&path) {
+        Ok(other) => {
+            wal.close(other).unwrap()
+            assert(false)
+        }
+        Err(e) => assert(e == wal.Error.Busy),
+    }
+    wal.append(&mut w, "123456789").unwrap()
+    wal.stage(&mut w, "").unwrap()
+    wal.stage(&mut w, "xyz").unwrap()
+    wal.sync(&mut w).unwrap()
+    assert(wal.position(&w) == 60)
+    wal.close(w).unwrap()
+    var r = wal.open(&path).unwrap()
+    var buf: [u8; 4] = [0; 4]
+    assert(wal.append(&mut r, "oops") == Err(wal.Error.ReplayRequired))
+    assert(wal.next(&mut r, &mut buf) == Err(wal.Error.ShortBuffer(9)))
+    assert(wal.position(&r) == 0)
+    expect_record(&mut r, "123456789")
+    expect_record(&mut r, "")
+    expect_record(&mut r, "xyz")
+    assert(wal.next(&mut r, &mut buf).unwrap().is_none())
+    assert(wal.repair_tail(&mut r) == Err(wal.Error.NoTornTail))
+    wal.close(r).unwrap()
+    file.remove(&path).unwrap()
+}
+
+// A valid prefix followed by every possible nonempty partial final frame.
+#[test]
+fn recover_torn_tail() {
+    var path: [u8; >..] = []
+    make_path(&mut path)
+    var w = wal.open(&path).unwrap()
+    wal.stage(&mut w, "good").unwrap()
+    wal.append(&mut w, "lose").unwrap()
+    wal.close(w).unwrap()
+    var image: [u8; >..] = []
+    assert(file.read_to(&path, &mut image).unwrap() == 40)
+    var buf: [u8; 8] = [0; 8]
+    for cut in 21..40 {
+        file.write_all(&path, &image[0..cut]).unwrap()
+        var r = wal.open(&path).unwrap()
+        expect_record(&mut r, "good")
+        assert(wal.next(&mut r, &mut buf) == Err(wal.Error.TornTail))
+        assert(wal.position(&r) == 20)
+        assert(wal.stage(&mut r, "oops") == Err(wal.Error.ReplayRequired))
+        wal.repair_tail(&mut r).unwrap()
+        wal.append(&mut r, "new").unwrap()
+        wal.close(r).unwrap()
+        var check = wal.open(&path).unwrap()
+        expect_record(&mut check, "good")
+        expect_record(&mut check, "new")
+        assert(wal.next(&mut check, &mut buf).unwrap().is_none())
+        wal.close(check).unwrap()
+    }
+    file.remove(&path).unwrap()
+}
+
+// Never treat a bad length or checksum as permission to discard records.
+#[test]
+fn reject_corruption() {
+    var path: [u8; >..] = []
+    make_path(&mut path)
+    var w = wal.open(&path).unwrap()
+    wal.stage(&mut w, "data").unwrap()
+    wal.append(&mut w, "later").unwrap()
+    wal.close(w).unwrap()
+    var image: [u8; >..] = []
+    assert(file.read_to(&path, &mut image).unwrap() == 41)
+    var buf: [u8; 8] = [0; 8]
+    for i in 0..20 {
+        image[i] = image[i] ^ 128
+        file.write_all(&path, &image).unwrap()
+        image[i] = image[i] ^ 128
+        var r = wal.open(&path).unwrap()
+        assert(wal.next(&mut r, &mut buf) == Err(wal.Error.Corrupt))
+        assert(wal.repair_tail(&mut r) == Err(wal.Error.NoTornTail))
+        assert(wal.position(&r) == 0)
+        wal.close(r).unwrap()
+        assert(file.stamp(&path).unwrap().size == 41)
+    }
+    file.remove(&path).unwrap()
+}

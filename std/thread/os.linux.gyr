@@ -51,3 +51,15 @@ pub fn cores() -> u32 {
     }
     if n == 0 { 1 } else { n }
 }
+
+// PID 0 selects only the caller, including inside a #[thread] worker.
+pub fn affinity() -> Result<Affinity, host.Errno> {
+    var a = Affinity { mask: [0; 16] }
+    sys_sched_getaffinity(0, 128, &mut a.mask)?
+    Ok(a)
+}
+
+pub fn set_affinity(a: &Affinity) -> Result<(), host.Errno> {
+    sys_sched_setaffinity(0, 128, &a.mask)?
+    Ok(())
+}

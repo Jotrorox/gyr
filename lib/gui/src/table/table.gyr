@@ -189,6 +189,12 @@ pub fn cell(ui: &mut gui.Ui, id: u32, col: u32) -> u32 {
     if !(w > 0.0) {
         w = (MIN_COL_W * 1.5 * scale).round()
     }
+    fixed_cell(ui, id, col, w)
+}
+
+// A virtual grid knows the width directly. It needs no state entry for
+// each column that has passed through the viewport.
+pub fn fixed_cell(ui: &mut gui.Ui, id: u32, col: u32, w: f32) -> u32 {
     var s = layout.row(0.0)
     s.w = Size.Fixed(w)
     s.h = Size.Grow(1.0)

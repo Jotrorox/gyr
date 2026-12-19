@@ -80,7 +80,7 @@ grep -q "= $small // BENCH_N" "$tmp/mandel.gyr" || { echo "FAIL mandel.gyr has n
 	"$gyr" build --host linux-x86_64 --check-roots "$here/stacks.gyr" -o "$tmp/stacks" ||
 	{ echo "FAIL stacks.gyr cross-build for linux-x86_64"; exit 1; }
 
-cases="spawn supervisor blocking async stacks proj contend"
+cases="spawn supervisor blocking async stacks proj contend transfer affinity"
 for h in macos-aarch64 linux-aarch64 linux-x86_64 windows-x86_64; do
 	if [ "$h" = "$native" ]; then
 		:

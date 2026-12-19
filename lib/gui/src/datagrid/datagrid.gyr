@@ -1,0 +1,404 @@
+// An editable view over the caller's rows. See docs/grid.md. The grid
+// holds the two ends of a selection and one text editor, irrespective of
+// the dimensions of the model.
+use gui
+use gui.input.Op
+use gui.layout
+use gui.layout.{Kind, Size}
+use gui.state
+use gui.table
+use gui.theme
+use win
+use win.Key
+use std.str.utf8
+
+// Index is the current display order, id is stable across sorts and
+// filters. row_index returns None for a row that left the view.
+pub trait Model {
+    fn row_id(&self, index: u32) -> u32
+    fn row_index(&self, id: u32) -> Option<u32>
+    fn cell_text(&self, id: u32, col: u32) -> &[u8]
+    fn set_cell(&mut self, id: u32, col: u32, value: &[u8]) -> bool
+}
+
+pub struct Cell {
+    pub row: u32,
+    pub id: u32,
+    pub col: u32,
+}
+
+const ZERO: Cell = Cell { row: 0, id: 0, col: 0 }
+
+pub struct Grid {
+    pub selected: bool,
+    pub cursor: Cell,
+    pub anchor: Cell,
+    pub editing: bool,
+    pub left: u32,
+    pub scroll: u32,
+    editor: u32,
+    rows: u32,
+    cols: u32,
+    page: u32,
+    across: u32,
+}
+
+pub fn new() -> Grid {
+    Grid { selected: false, cursor: ZERO, anchor: ZERO, editing: false, left: 0, scroll: 0, editor: 0, rows: 0, cols: 0, page: 1, across: 1 }
+}
+
+fn low(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
+fn high(a: u32, b: u32) -> u32 { if a > b { a } else { b } }
+fn sub(a: u32, b: u32) -> u32 { if a > b { a - b } else { 0 } }
+
+pub fn contains(g: &Grid, row: u32, col: u32) -> bool {
+    g.selected && row >= low(g.anchor.row, g.cursor.row) && row <= high(g.anchor.row, g.cursor.row) &&
+        col >= low(g.anchor.col, g.cursor.col) && col <= high(g.anchor.col, g.cursor.col)
+}
+
+fn reveal(ui: &mut gui.Ui, g: &mut Grid) {
+    let h = ui.theme.row_h
+    let first = (gui.scroll_offset(ui, g.scroll).max(0.0) / h).ceil() as u32
+    let top = low(first, g.cursor.row)
+    let target = high(top, sub(g.cursor.row + 1, g.page))
+    gui.set_scroll(ui, g.scroll, h * target as f32)
+    let slot = state.slot(&mut ui.st, g.scroll)
+    ui.st.entries[slot].vel = 0.0
+    g.left = high(low(g.left, g.cursor.col), sub(g.cursor.col + 1, g.across))
+}
+
+fn locate<M: Model>(m: &M, cell: &mut Cell, rows: u32, cols: u32) -> bool {
+    if cell.col < cols {
+        if let Some(row) = m.row_index(cell.id) {
+            if row < rows {
+                cell.row = row
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn stop_edit(ui: &mut gui.Ui, g: &mut Grid) {
+    if gui.focus(ui) == g.editor || (gui.focus(ui) == 0 && ui.inp.key_consumed) {
+        gui.set_focus(ui, g.scroll)
+    }
+    g.editing = false
+    g.editor = 0
+    ui.changed = true
+}
+
+fn draw_cell<M: Model>(ui: &mut gui.Ui, g: &mut Grid, m: &M, row: u32, id: u32, col: u32, w: f32) {
+    gui.push_id(ui, col)
+    let box_id = table.fixed_cell(ui, g.scroll, col, w)
+    if box_id != 0 {
+        let i = layout.current(&ui.tree) as usize
+        ui.tree.nodes[i].flags = layout.HIT
+        ui.tree.nodes[i].payload = row
+        if contains(g, row, col) {
+            ui.tree.nodes[i].bg = theme.rgba(ui.theme.accent_hex, 0.22)
+        }
+        let current = g.selected && id == g.cursor.id && col == g.cursor.col
+        if current {
+            ui.tree.nodes[i].border = theme.focus(&ui.theme)
+            ui.tree.nodes[i].border_w = ui.theme.border_w.max(1.0)
+        }
+        if current && g.editing {
+            ui.tree.nodes[i].pad = layout.pad_xy(0.0, 0.0)
+            let field = gui.text_input(ui, "")
+            if field != 0 {
+                ui.tree.nodes[ui.tree.last_node as usize].size[0] = Size.Grow(1.0)
+                if g.editor == 0 {
+                    // A fresh edit of the same cell cannot undo into a
+                    // previous, possibly cancelled draft.
+                    if ui.st.undo_id == field { ui.st.undo_id = 0 }
+                    gui.set_text(ui, field, m.cell_text(id, col))
+                    gui.set_focus(ui, field)
+                    g.editor = field
+                }
+            }
+        } else {
+            gui.label(ui, m.cell_text(id, col))
+        }
+    }
+    gui.end(ui)
+    gui.pop_id(ui)
+}
+
+// Pass 1. Only visible columns and the rows in gui.virtual_begin are read.
+// The caller supplies dimensions in pixels, including the column width.
+pub fn show<M: Model>(ui: &mut gui.Ui, g: &mut Grid, m: &M, rows: u32, cols: u32, width: f32, height: f32, col_w: f32) {
+    let w = col_w.max(table.MIN_COL_W * ui.tree.scale)
+    let h = ui.theme.row_h
+    var style = layout.col(0.0)
+    style.w = Size.Fixed(width.max(0.0))
+    style.h = Size.Fixed(height.max(0.0))
+    g.scroll = gui.scroll(ui, &style)
+    if g.scroll == 0 {
+        gui.end(ui)
+        return
+    }
+    ui.tree.nodes[layout.current(&ui.tree) as usize].flags |= layout.FOCUS
+    // Leave the scrollbar track free for hit testing, including its
+    // slop (gui.interact.scroll_geom). A grid row has no table owner:
+    // Scroll's aux holds a drag offset, never the selected row.
+    let track = if rows as f32 * h > height { ui.theme.scrollbar_w.max(6.0) + 2.0 * ui.tree.scale } else { 0.0 }
+    let body = (width - track).max(0.0)
+    g.rows = rows
+    g.cols = cols
+    g.across = (body / w).floor().max(1.0) as u32
+    g.page = (height / h).floor().max(1.0) as u32
+    g.left = low(g.left, sub(cols, g.across))
+    if g.selected {
+        let prev = g.cursor.row
+        if !locate(m, &mut g.cursor, rows, cols) {
+            if g.editing {
+                stop_edit(ui, g)
+            }
+            g.selected = false
+        } else {
+            if !locate(m, &mut g.anchor, rows, cols) {
+                g.anchor = g.cursor
+            }
+            if prev != g.cursor.row || g.editing {
+                reveal(ui, g)
+            }
+        }
+    }
+    let scroll = gui.scroll_offset(ui, g.scroll)
+    gui.set_scroll(ui, g.scroll, scroll.max(0.0).min((rows as f32 * h - height).max(0.0)))
+    let (first, last) = gui.virtual_begin(ui, g.scroll, rows as usize, h, height)
+    let end = g.left + low(cols - g.left, (body / w).ceil().max(0.0) as u32)
+    for r in first..last {
+        let key = m.row_id(r as u32)
+        gui.push_id(ui, key)
+        if table.row(ui, 0, r, h) != 0 {
+            let ri = layout.current(&ui.tree) as usize
+            ui.tree.nodes[ri].flags = 0
+            ui.tree.nodes[ri].size[0] = Size.Fixed(body)
+            for c in g.left..end {
+                draw_cell(ui, g, m, r as u32, key, c, w)
+            }
+        }
+        gui.end(ui)
+        gui.pop_id(ui)
+    }
+    gui.virtual_end(ui, rows as usize, last, h)
+    gui.end(ui)
+}
+
+pub enum Error {
+    TooLong,       // a cell is too long for a text field
+    ClipboardFull, // increase the caller's scratch space
+    InvalidText,   // invalid UTF-8, NUL or a separator inside a field
+    Outside,       // a pasted rectangle extends beyond the grid
+    Rejected,      // the model rejected a write
+}
+
+fn valid_field(value: &[u8]) -> bool {
+    for b in value {
+        if b == 0 || b == b'\t' || b == b'\r' || b == b'\n' {
+            return false
+        }
+    }
+    utf8.valid(value)
+}
+
+// TSV for the whole selection, even when only part of it is visible.
+// The clipboard is updated only after the whole rectangle fits.
+pub fn copy<M: Model>(g: &Grid, m: &M, scratch: &mut [u8], set: fn(&[u8])) -> Result<(), Error> {
+    if !g.selected { return Ok(()) }
+    let top = low(g.cursor.row, g.anchor.row)
+    let left = low(g.cursor.col, g.anchor.col)
+    var n: usize = 0
+    for row in top..high(g.cursor.row, g.anchor.row) + 1 {
+        let id = m.row_id(row)
+        for col in left..high(g.cursor.col, g.anchor.col) + 1 {
+            if col > left || row > top {
+                if n == scratch.len() { return Err(Error.ClipboardFull) }
+                scratch[n] = if col > left { b'\t' } else { b'\n' }
+                n += 1
+            }
+            let value = m.cell_text(id, col)
+            if value.len() > scratch.len() - n { return Err(Error.ClipboardFull) }
+            if !valid_field(value) { return Err(Error.InvalidText) }
+            for b in value {
+                scratch[n] = b
+                n += 1
+            }
+        }
+    }
+    set(&scratch[0..n])
+    Ok(())
+}
+
+// Check the entire TSV and its bounds before the first write. A policy
+// rejection by set_cell stops at that cell, retaining earlier writes.
+pub fn paste<M: Model>(g: &Grid, m: &mut M, bytes: &[u8]) -> Result<usize, Error> {
+    if !g.selected || bytes.len() == 0 { return Ok(0) }
+    var count: usize = 0
+    for pass in 0..2 {
+        var row = low(g.cursor.row, g.anchor.row)
+        let left = low(g.cursor.col, g.anchor.col)
+        var col = left
+        var start: usize = 0
+        loop {
+            if row >= g.rows || col >= g.cols { return Err(Error.Outside) }
+            var end = start
+            while end < bytes.len() && bytes[end] != b'\n' && bytes[end] != b'\t' {
+                end += 1
+            }
+            let crlf = end < bytes.len() && bytes[end] == b'\n' && end > start && bytes[end - 1] == b'\r'
+            let stop = if crlf { end - 1 } else { end }
+            let value = &bytes[start..stop]
+            if pass == 0 {
+                if !valid_field(value) { return Err(Error.InvalidText) }
+                if value.len() > state.TEXT_MAX { return Err(Error.TooLong) }
+            } else {
+                let id = m.row_id(row)
+                if !m.set_cell(id, col, value) { return Err(Error.Rejected) }
+                count += 1
+            }
+            if end == bytes.len() { break }
+            start = end + 1
+            if bytes[end] == b'\n' {
+                if start == bytes.len() { break }
+                row += 1
+                col = left
+            } else {
+                col += 1
+            }
+        }
+    }
+    Ok(count)
+}
+
+fn select_at<M: Model>(ui: &mut gui.Ui, g: &mut Grid, m: &M, row: u32, col: u32, extend: bool) {
+    g.cursor = Cell { row: row, id: m.row_id(row), col: col }
+    if !extend || !g.selected {
+        g.anchor = g.cursor
+    }
+    g.selected = true
+    gui.set_focus(ui, g.scroll)
+    reveal(ui, g)
+    ui.changed = true
+}
+
+fn start_edit<M: Model>(ui: &mut gui.Ui, g: &mut Grid, m: &M) -> Result<(), Error> {
+    let value = m.cell_text(g.cursor.id, g.cursor.col)
+    if value.len() > state.TEXT_MAX { return Err(Error.TooLong) }
+    if !valid_field(value) { return Err(Error.InvalidText) }
+    g.editing = true
+    g.anchor = g.cursor
+    ui.changed = true
+    Ok(())
+}
+
+fn navigate<M: Model>(ui: &mut gui.Ui, g: &mut Grid, m: &M, k: Key, mods: win.Mods) {
+    var row = g.cursor.row
+    var col = g.cursor.col
+    match k {
+        Key.Left => { col = sub(col, 1) }
+        Key.Right => { col = low(col + 1, g.cols - 1) }
+        Key.Up => { row = sub(row, 1) }
+        Key.Down => { row = low(row + 1, g.rows - 1) }
+        Key.Home => {
+            col = 0
+            if mods.cmd { row = 0 }
+        }
+        Key.End => {
+            col = g.cols - 1
+            if mods.cmd { row = g.rows - 1 }
+        }
+        Key.PageUp => { row = sub(row, g.page) }
+        Key.PageDown => { row += low(g.page, g.rows - 1 - row) }
+        _ => return,
+    }
+    select_at(ui, g, m, row, col, mods.shift)
+}
+
+// Between interact_begin and interact_end. Returns the number of cells
+// written. A text input owns the keyboard while the cell is being edited.
+pub fn input_with<M: Model>(ui: &mut gui.Ui, g: &mut Grid, m: &mut M, scratch: &mut [u8], get: fn(&mut [u8]) -> usize, set: fn(&[u8])) -> Result<usize, Error> {
+    if g.rows == 0 || g.cols == 0 || g.scroll == 0 { return Ok(0) }
+    let pressed = ui.inp.pressed_id
+    if ui.inp.pressed && pressed != 0 {
+        for i in 0..gui.boxes(ui) {
+            let b = &ui.tree.nodes[i]
+            if b.id == pressed && b.owner == g.scroll {
+                if let Kind.TableCell = b.kind {
+                    let row = b.payload
+                    let col = b.index
+                    if g.editing { stop_edit(ui, g) }
+                    select_at(ui, g, m, row, col, ui.inp.mods.shift)
+                    if ui.inp.clicks >= 2 { start_edit(ui, g, m)? }
+                    return Ok(0)
+                }
+            }
+        }
+    }
+    if g.editing {
+        if g.editor == 0 { return Ok(0) }
+        if gui.focus(ui) != g.editor {
+            stop_edit(ui, g)
+            return Ok(0)
+        }
+        for i in 0..ui.inp.ops_len {
+            if let Op.Key { key, .. } = ui.inp.ops[i] {
+                if let Key.Return | Key.PadEnter = key {
+                    let value = gui.text(ui, g.editor)
+                    if !valid_field(value) { return Err(Error.InvalidText) }
+                    if !m.set_cell(g.cursor.id, g.cursor.col, value) { return Err(Error.Rejected) }
+                    stop_edit(ui, g)
+                    return Ok(1)
+                }
+            }
+        }
+        return Ok(0)
+    }
+    if ui.wheel_id == g.scroll && ui.inp.wheel_x != 0.0 {
+        if ui.inp.wheel_x > 0.0 {
+            g.left = sub(g.left, 1)
+        } else {
+            g.left = low(g.left + 1, sub(g.cols, g.across))
+        }
+        ui.changed = true
+    }
+    if gui.focus(ui) != g.scroll || ui.inp.key_consumed || ui.inp.ops_len == 0 {
+        return Ok(0)
+    }
+    if !g.selected {
+        select_at(ui, g, m, 0, 0, false)
+    }
+    for i in 0..ui.inp.ops_len {
+        if let Op.Key { key, mods, .. } = ui.inp.ops[i] {
+            match key {
+                Key.Return | Key.PadEnter | Key.F2 => {
+                    start_edit(ui, g, m)?
+                    break
+                }
+                Key.C => {
+                    if mods.cmd { copy(g, m, scratch, set)? }
+                }
+                Key.V => {
+                    if mods.cmd {
+                        // Native clipboards copy whole UTF-8 characters.
+                        // A truncated result can leave up to three unused
+                        // bytes at the end of the destination.
+                        if scratch.len() < 4 { return Err(Error.ClipboardFull) }
+                        let n = get(scratch)
+                        if n > scratch.len() - 4 { return Err(Error.ClipboardFull) }
+                        ui.changed = true
+                        return paste(g, m, &scratch[0..n])
+                    }
+                }
+                _ => navigate(ui, g, m, key, mods),
+            }
+        }
+    }
+    Ok(0)
+}
+
+pub fn input<M: Model>(ui: &mut gui.Ui, g: &mut Grid, m: &mut M, scratch: &mut [u8]) -> Result<usize, Error> {
+    input_with(ui, g, m, scratch, win.clipboard_get, win.clipboard_set)
+}

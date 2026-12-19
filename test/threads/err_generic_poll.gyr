@@ -1,0 +1,17 @@
+// gyr: ir --host linux-aarch64
+use std.mem
+use std.thread
+
+// A generic wrapper must not let qpoll replace a live mapping.
+fn poll<T>(out: &mut T) -> bool {
+    // error@+1: qpoll cannot transfer Buffer<u8>: an affine value (a resource of one program)
+    thread.qpoll(out)
+}
+
+#[thread] fn worker() {
+    var b = mem.empty<u8>()
+    let _ = poll(&mut b)
+    mem.release(b).unwrap()
+}
+
+fn main() { thread.join(thread.spawn(worker).unwrap()) }

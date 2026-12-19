@@ -1,0 +1,8 @@
+[package]
+name = "datagrid"
+
+[target]
+host = "macos-aarch64"
+
+[deps]
+gui = { path = "../../lib/gui" }

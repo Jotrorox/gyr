@@ -20,7 +20,7 @@ pub const WS2_32: Str = "ws2_32.dll"
 pub const SYNCH: Str = "api-ms-win-core-synch-l1-2-0.dll"
 pub const BCRYPT: Str = "bcrypt.dll"
 
-pub const IMPORTS: [Import; 125] = [
+pub const IMPORTS: [Import; 127] = [
     // kernel32.dll: the process, files and the console
     Import { name: "ExitProcess", lib: KERNEL32, symbol: "ExitProcess", args: 1 },
     Import { name: "GetStdHandle", lib: KERNEL32, symbol: "GetStdHandle", args: 1 },
@@ -75,6 +75,8 @@ pub const IMPORTS: [Import; 125] = [
     Import { name: "GetProcessTimes", lib: KERNEL32, symbol: "GetProcessTimes", args: 5 },
     Import { name: "K32GetProcessMemoryInfo", lib: KERNEL32, symbol: "K32GetProcessMemoryInfo", args: 3 },
     Import { name: "GetSystemInfo", lib: KERNEL32, symbol: "GetSystemInfo", args: 1 },
+    Import { name: "GetThreadGroupAffinity", lib: KERNEL32, symbol: "GetThreadGroupAffinity", args: 2 },
+    Import { name: "SetThreadAffinityMask", lib: KERNEL32, symbol: "SetThreadAffinityMask", args: 2 },
     Import { name: "GetActiveProcessorCount", lib: KERNEL32, symbol: "GetActiveProcessorCount", args: 1 },
     // kernel32.dll: clocks and sleep
     Import { name: "QueryPerformanceCounter", lib: KERNEL32, symbol: "QueryPerformanceCounter", args: 1 },
@@ -216,6 +218,8 @@ pub const IMPORTS: [Import; 125] = [
 #[intrinsic] pub fn sys_GetProcessTimes(h: i64, created: &mut u64, exited: &mut u64, kernel: &mut u64, user: &mut u64) -> i32
 #[intrinsic] pub fn sys_K32GetProcessMemoryInfo(h: i64, counters: &mut MemoryCounters, size: u32) -> i32
 #[intrinsic] pub fn sys_GetSystemInfo(info: &mut SystemInfo)
+#[intrinsic] pub fn sys_GetThreadGroupAffinity(thread: i64, group: &mut [u64; 2]) -> i32
+#[intrinsic] pub fn sys_SetThreadAffinityMask(thread: i64, mask: u64) -> u64
 #[intrinsic] pub fn sys_GetActiveProcessorCount(group: u16) -> u32
 #[intrinsic] pub fn sys_QueryPerformanceCounter(count: &mut i64) -> i32
 #[intrinsic] pub fn sys_QueryPerformanceFrequency(freq: &mut i64) -> i32

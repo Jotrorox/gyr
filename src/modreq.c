@@ -208,7 +208,7 @@ void modules_configure(struct program *p)
 			static const char *const names[] = {"CONNECTIONS"};
 			const uint32_t vals[] = {p->cfg.tls_connections};
 			configure_consts(m, names, vals, 1, "gyr.toml ([memory] tls)");
-		} else if (!strcmp(m->name, "thread")) {
+		} else if (!strcmp(m->name, "thread") || !strcmp(m->name, "std.thread")) {
 			/* [threads] max, workers and queue into std.thread (docs/threads.md §5.1) */
 			ct_toml_threads(p, &p->cfg);
 			static const char *const names[] = {"MAX", "WORKERS", "QUEUE"};

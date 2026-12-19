@@ -1,0 +1,8 @@
+// gyr: ir --after mconst --verify --host linux-x86_64
+// Only the SSE4.2 variant folds 64-bit words with CRC32C. The SSE2
+// baseline always uses the same table as the final short suffix.
+use std.math.crc32c
+
+fn main() {
+    assert(crc32c.of("123456789") == 0xE3069283)
+}

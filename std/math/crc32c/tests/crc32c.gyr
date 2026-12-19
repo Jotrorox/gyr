@@ -1,0 +1,16 @@
+use std.math.crc32c
+
+#[test]
+fn castagnoli() {
+    assert(crc32c.of("") == 0)
+    assert(crc32c.of("123456789") == 0xE3069283)
+    let zeros: [u8; 32] = [0; 32]
+    assert(crc32c.of(&zeros) == 0x8A9136AA)
+    var data: [u8; 32] = [0; 32]
+    for i in 0..32 { data[i] = i as u8 }
+    assert(crc32c.of(&data) == 0x46DD794E)
+    for i in 0..33 {
+        let c = crc32c.update(0xFFFFFFFF, &data[0..i])
+        assert(crc32c.update(c, &data[i..32]) ^ 0xFFFFFFFF == 0x46DD794E)
+    }
+}

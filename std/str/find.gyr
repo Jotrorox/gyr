@@ -21,3 +21,12 @@ fn index_from(s: &[u8], b: u8, start: usize) -> usize {
     }
     s.len()
 }
+
+// How many times b occurs in s.
+pub fn count(s: &[u8], b: u8) -> usize {
+    var n: usize = 0
+    for c in s {
+        if c == b { n += 1 }
+    }
+    n
+}

@@ -220,6 +220,8 @@ static int has(int arch, uint32_t f, int op, const struct type *v)
 		if (bits == 64)
 			return 0;
 		return ymm || sse42 || (bits == 8 && !sg) || (bits == 16 && sg);
+	case SIMD_COUNT:   /* psadbw of canonical mask bytes */
+		return 1;
 	case SIMD_SUM:   /* psadbw */
 		return !fl && bits == 8 && !sg;
 	case SIMD_SHUFFLE:   /* pshufd */

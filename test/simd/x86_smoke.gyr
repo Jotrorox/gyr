@@ -110,7 +110,10 @@ fn counts() -> u64 {
     while i + 64 <= 1000 {
         acc = V.splat(0)
         acc = acc -% (V.load(&B6, i) == nl).bits()
-        b += acc.sum()
+        let hits = (V.load(&B6, i) == nl).count()
+        assert(hits as u64 == acc.sum())
+        assert((V.load(&B6, i) != nl).count() == 64 - hits)
+        b += hits as u64
         i += 64
     }
     while i < 1000 {

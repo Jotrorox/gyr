@@ -34,3 +34,29 @@ pub fn cores() -> u32 {
     let n = sys_GetActiveProcessorCount(0xFFFF)   // ALL_PROCESSOR_GROUPS
     if n == 0 { 1 } else { n }
 }
+
+// GetCurrentThread's pseudo-handle. GROUP_AFFINITY begins with a
+// KAFFINITY (u64), followed by the group number and three reserved WORDs.
+const CURRENT_THREAD: i64 = -2
+
+pub fn affinity() -> Result<Affinity, host.Errno> {
+    var group: [u64; 2] = [0; 2]
+    if sys_GetThreadGroupAffinity(CURRENT_THREAD, &mut group) == 0 {
+        return Err(last_errno())
+    }
+    var a = Affinity { mask: [0; 16] }
+    a.mask[0] = group[0]
+    Ok(a)
+}
+
+pub fn set_affinity(a: &Affinity) -> Result<(), host.Errno> {
+    for k in 1..16 {
+        if a.mask[k] != 0 {
+            return Err(host.Errno { code: 22 })
+        }
+    }
+    if sys_SetThreadAffinityMask(CURRENT_THREAD, a.mask[0]) == 0 {
+        return Err(last_errno())
+    }
+    Ok(())
+}

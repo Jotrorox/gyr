@@ -1764,6 +1764,18 @@ static void gen_intrinsic(struct x64_cg *g, const struct ir_insn *in)
 	case IRI_CALL_PTR:
 		gen_call(g, in);
 		return;
+	case IRI_CRC32C64: {
+		struct val c = val_of(g, &in->a[0], t_uint_bits(32));
+		struct val x = val_of(g, &in->a[1], t_uint_bits(64));
+		uint8_t rc = load_gpr(g, &c, 0, X64_SCR0);
+		uint8_t rs = load_gpr(g, &x, 0, X64_SCR1);
+		x64_em_mov_rr(C, X64_SZ32, X64_SCR0, rc);
+		struct x64_mi *m = x64_emit(C, XM_CRC32Q);
+		m->rd = X64_SCR0;
+		m->rs = rs;
+		store_gpr(g, &d, 0, X64_SCR0);
+		return;
+	}
 	case IRI_CPU:
 		x64_em_call_sym(C, x64_need_helper(C, X64H_CPU));
 		store_gpr(g, &d, 0, X64_RAX);

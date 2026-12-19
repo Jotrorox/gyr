@@ -11,6 +11,17 @@
 
 #include <string.h>
 
+int threads_owner(const struct type *t)
+{
+	if (!t || t->kind != TY_STRUCT || !t->decl || !t->decl->mod || !t->decl->mod->std)
+		return 0;
+	const char *mod = t->decl->mod->name;
+	if (!strncmp(mod, "std.", 4))
+		mod += 4;
+	return (!strcmp(mod, "mem") && !strcmp(t->name, "Buffer")) ||
+	       (!strcmp(mod, "mem.region") && !strcmp(t->name, "Region"));
+}
+
 int threads_is_thread(const struct node *x)
 {
 	for (uint32_t i = 0; x && x->kind == N_FN && x->attrs && i < x->attrs->n; i++)

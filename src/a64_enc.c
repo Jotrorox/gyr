@@ -556,6 +556,7 @@ static uint32_t enc_dp2(uint32_t opcode, int sf, int rd, int rn, int rm)
 	       (opcode << 10) | (ureg(rn) << 5) | ureg(rd);
 }
 
+uint32_t a64_crc32cx(int rd, int rn, int rm) { return enc_dp2(0x17u, 1, rd, rn, rm); }
 uint32_t a64_udiv(int sf, int rd, int rn, int rm) { return enc_dp2(0x02u, sf, rd, rn, rm); }
 uint32_t a64_sdiv(int sf, int rd, int rn, int rm) { return enc_dp2(0x03u, sf, rd, rn, rm); }
 uint32_t a64_lslv(int sf, int rd, int rn, int rm) { return enc_dp2(0x08u, sf, rd, rn, rm); }
@@ -2107,6 +2108,10 @@ static int disasm_dp_reg(uint32_t insn, char *buf, size_t n)
 		unsigned opcode = (insn >> 10) & 0x3Fu;
 		const char *mn = NULL;
 		switch (opcode) {
+		case 0x17u:
+			if (!sf) return -1;
+			return snprintf(buf, n, "crc32cx %s, %s, %s", reg_name(0, rd, 0, rdb),
+					reg_name(0, rn, 0, rnb), reg_name(1, rm, 0, rmb));
 		case 0x02u: mn = "udiv"; break;
 		case 0x03u: mn = "sdiv"; break;
 		case 0x08u: mn = "lsl";  break;

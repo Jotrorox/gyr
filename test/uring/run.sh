@@ -139,6 +139,28 @@ ops() {   # ops NAME HOST [--wake W]
 	fi
 }
 
+# Even hosts without a Linux runner must lower the cancellation paths
+# and build the registered writes for both Linux calling conventions.
+for arch in linux-aarch64 linux-x86_64; do
+	"$gyr" ir --host "$arch" --after async --verify "$here/batch.gyr" >/dev/null &&
+		"$gyr" build --host "$arch" --check-roots "$here/batch.gyr" -o "$tmp/batch" >/dev/null ||
+		flunk "$arch: registered batch cross-build failed"
+done
+
+batch() {
+	(cd "$here" && bounded 120 "$gyr" run --host "$@" --check-roots --until 20s batch.gyr) </dev/null ||
+		flunk "$*: registered batch test failed"
+}
+
+if [ "$(uname -s) $(uname -m)" = "Linux x86_64" ]; then
+	batch linux-x86_64 --wake epoll
+	if bounded 120 "$gyr" run --host linux-x86_64 "$here/probe.gyr" </dev/null; then
+		batch linux-x86_64
+	else
+		echo "uring: linux-x86_64 batch skipped: io_uring unavailable"
+	fi
+fi
+
 # macos-aarch64: kqueue
 if [ "$native" = macos-aarch64 ]; then
 	leg macos-kqueue macos-aarch64 native
@@ -186,11 +208,13 @@ if [ -n "$lhow" ]; then
 		GYR_CONTAINER=$container
 		leg linux-io_uring linux-aarch64 "$lhow"
 		ops linux-io_uring linux-aarch64
+		batch linux-aarch64
 	fi
 	container=$plain
 	GYR_CONTAINER=$plain
 	leg linux-epoll linux-aarch64 "$lhow" --wake epoll
 	ops linux-epoll linux-aarch64 --wake epoll
+	batch linux-aarch64 --wake epoll
 fi
 
 if [ "${UPDATE:-0}" = 1 ] && [ -s "$tmp/results" ]; then

@@ -65,7 +65,7 @@ int x64_insn_clobbers(const struct x64_ctx *C, const struct ir_insn *in)
 		case IRI_FSQRT:
 		case IRI_AS_STR:
 		case IRI_UNIT:
-		case IRI_TEST_CASE:
+		case IRI_TEST_CASE: case IRI_TEST_CASE_WIDE:
 		case IRI_TEST_VERDICT:
 		case IRI_ROM_U16:
 		case IRI_LDREX:

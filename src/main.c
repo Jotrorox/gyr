@@ -399,7 +399,7 @@ static int bare_host(int argc, char **argv, int i)
 }
 
 /* Returns -1 on success, otherwise the exit code to stop with. */
-static int parse_args(int argc, char **argv, struct opts *o)
+static int parse_args(int argc, char **argv, struct opts *o, arena *paths)
 {
 	int only_files = 0;
 
@@ -751,6 +751,10 @@ static int parse_args(int argc, char **argv, struct opts *o)
 			o->cmd = cmd_lookup(a);
 			if (o->cmd == CMD_NONE)
 				return bad_usage("unknown command", a);
+		} else if (o->cmd == CMD_TEST || o->cmd == CMD_BENCH) {
+			if (!o->suite_paths)
+				o->suite_paths = arena_alloc(paths, (size_t)argc * sizeof *o->suite_paths);
+			o->suite_paths[o->nsuite_paths++] = a;
 		} else {
 			if (o->ninputs == OPTS_MAX_INPUTS)
 				return bad_usage("too many input files at", a);
@@ -783,8 +787,10 @@ int main(int argc, char **argv)
 #endif
 	struct opts o = {0};
 	o.argv0 = argv[0];
-	int rc = parse_args(argc, argv, &o);
-	if (rc >= 0)
-		return rc;
-	return driver_run(&o);
+	arena paths = {0};
+	int rc = parse_args(argc, argv, &o, &paths);
+	if (rc < 0)
+		rc = driver_run(&o);
+	arena_free(&paths);
+	return rc;
 }

@@ -1,0 +1,155 @@
+// Views into a gyr-json-pack image. No initialization pass or decoded copies.
+// Directory inputs map relative paths without .json to documents.
+use bytes
+use encoding.num
+use str
+
+pub enum Kind { Missing, Null, Bool, Integer, Real, String, Array, Object }
+
+pub struct Value {
+    data: &[u8],
+    pos: usize,
+    tag: u8,
+    count: usize,
+}
+
+const ARRAY: u8 = 7
+const OBJECT: u8 = 8
+const INDEXED_ARRAY: u8 = 9
+
+fn missing(data: &[u8]) -> Value { Value { data: data, pos: 0, tag: 0, count: 0 } }
+
+// Children must end before the parent's header. Check extents on access,
+// including the variable-size reverse index, before exposing a view.
+fn read(data: &[u8], offset: usize, end: usize) -> Value {
+    if offset < 12 || offset > end || end - offset < 4 { return missing(data) }
+    let pos = offset + 4
+    let tag = data[offset]
+    let n = (bytes.get_u32le(data, offset) >> 8) as usize
+    let room = end - pos
+    match tag {
+        1 | 2 | 3 => if n != 0 { return missing(data) },
+        4 | 5 => if n != 0 || room < 8 { return missing(data) },
+        6 => if n > room { return missing(data) },
+        7 => if n > room / 4 { return missing(data) },
+        8 => if n > room / 8 { return missing(data) },
+        9 => {
+            if n > 65535 || room < 4 + 4 * n { return missing(data) }
+            let live = bytes.get_u32le(data, pos + 4 * n) as usize
+            if live > n || 4 + 4 * n + 2 * live > room { return missing(data) }
+        }
+        _ => return missing(data),
+    }
+    Value { data: data, pos: pos, tag: tag, count: n }
+}
+
+pub fn open(data: &[u8]) -> Option<Value> {
+    if data.len() < 12 || !str.eq(&data[0..4], "GJP1") { return None }
+    if bytes.get_u32le(data, 4) as usize != data.len() { return None }
+    let root = read(data, bytes.get_u32le(data, 8) as usize, data.len())
+    if root.tag == 0 { return None }
+    Some(root)
+}
+
+pub fn kind(v: Value) -> Kind {
+    match v.tag {
+        1 => Kind.Null,
+        2 | 3 => Kind.Bool,
+        4 => Kind.Integer,
+        5 => Kind.Real,
+        6 => Kind.String,
+        7 | 9 => Kind.Array,
+        8 => Kind.Object,
+        _ => Kind.Missing,
+    }
+}
+
+pub fn exists(v: Value) -> bool { v.tag != 0 }
+pub fn is_null(v: Value) -> bool { v.tag == 1 }
+pub fn len(v: Value) -> usize { if v.tag >= ARRAY { v.count } else { 0 } }
+
+pub fn as_str(v: Value) -> Option<&[u8]> {
+    if v.tag != 6 { return None }
+    Some(&v.data[v.pos..v.pos + v.count])
+}
+
+pub fn as_bool(v: Value) -> Option<bool> {
+    if v.tag != 2 && v.tag != 3 { return None }
+    Some(v.tag == 3)
+}
+
+pub fn as_i64(v: Value) -> Option<i64> {
+    if v.tag != 4 { return None }
+    Some(bytes.get_u64le(v.data, v.pos) as i64)
+}
+
+pub fn as_f64(v: Value) -> Option<f64> {
+    if v.tag == 4 { return Some((bytes.get_u64le(v.data, v.pos) as i64) as f64) }
+    if v.tag != 5 { return None }
+    Some(num.from_bits(bytes.get_u64le(v.data, v.pos)))
+}
+
+fn child(v: Value, slot: usize) -> Value {
+    read(v.data, bytes.get_u32le(v.data, v.pos + 4 * slot) as usize, v.pos - 4)
+}
+
+// Arrays keep input order. Object members are sorted by decoded UTF-8 key.
+pub fn at(v: Value, i: usize) -> Value {
+    if i >= v.count { return missing(v.data) }
+    if v.tag == OBJECT { return child(v, 2 * i + 1) }
+    if v.tag == ARRAY || v.tag == INDEXED_ARRAY { return child(v, i) }
+    missing(v.data)
+}
+
+pub fn key_at(v: Value, i: usize) -> Option<&[u8]> {
+    if v.tag != OBJECT || i >= v.count { return None }
+    child(v, 2 * i).as_str()
+}
+
+pub fn get(v: Value, key: &[u8]) -> Value {
+    if v.tag != OBJECT { return missing(v.data) }
+    var lo: usize = 0
+    var hi = v.count
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let name = match key_at(v, mid) {
+            Some(s) => s,
+            None => return missing(v.data),
+        }
+        match str.cmp(name, key) {
+            str.Ordering.Less => { lo = mid + 1 }
+            str.Ordering.Greater => { hi = mid }
+            str.Ordering.Equal => return at(v, mid),
+        }
+    }
+    missing(v.data)
+}
+
+// First exact string match in an array. Small or heterogeneous arrays
+// use a scan. Indexed arrays use a lower bound to preserve duplicate order.
+pub fn index_of(table: Value, target: &[u8]) -> Option<usize> {
+    if table.tag == ARRAY {
+        for i in 0..table.count {
+            if let Some(s) = at(table, i).as_str() {
+                if str.eq(s, target) { return Some(i) }
+            }
+        }
+        return None
+    }
+    if table.tag != INDEXED_ARRAY { return None }
+    let index = table.pos + 4 * table.count
+    var lo: usize = 0
+    var hi = bytes.get_u32le(table.data, index) as usize
+    var found: Option<usize> = None
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let i = bytes.get_u16le(table.data, index + 4 + 2 * mid) as usize
+        let key = match at(table, i).as_str() { Some(s) => s, None => return None }
+        match str.cmp(key, target) {
+            str.Ordering.Less => { lo = mid + 1 }
+            str.Ordering.Greater => { hi = mid }
+            str.Ordering.Equal => { found = Some(i); hi = mid }
+        }
+    }
+    found
+}

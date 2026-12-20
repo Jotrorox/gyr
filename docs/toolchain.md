@@ -179,6 +179,10 @@ for multi-file modules are included in their module totals. See the
 
 #### Test selection and hardware inspection
 
+`gyr test` and `gyr bench` walk directory trees in path order, skipping hidden entries. Each `tests/` or `benches/` directory with Gyr sources forms one image. Files passed explicitly form one image together. For example, `gyr test std` runs the standard library in one invocation. An explicit benchmark project with `src/main.gyr` still benchmarks its program.
+
+Discovery uses an iterative walk with no fixed nesting depth. On POSIX it skips links back to ancestor directories. On Windows it skips directory reparse points. Suites with up to 256 cases use a one-byte selector. Larger suites use a 32-bit selector and still build one image, which must fit the target's flash and RAM. Operating system path and command-line limits still apply.
+
 `gyr test --filter selected test/testing/filter.gyr` runs the test whose function name exactly matches `selected`. With a directory, the filter applies to each suite. No runnable matches produce an error. Each suite is still parsed and checked, including the signatures of the other tests.
 
 `gyr check --target attiny85 --pins test/manifest/pins.gyr` lists each pin by port and bit. A claimed pin includes the owning binding when available, the function making the claim and the source location. Duplicate claims produce the compiler's diagnostics. Add `--manifest` to see register addresses, fields and access modes too.

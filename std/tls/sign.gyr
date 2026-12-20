@@ -1,38 +1,7 @@
-// Private RSA arithmetic shared with the host login implementation.
-// Reuse the fixed-width Montgomery arithmetic in p256.gyr. Starting
-// with 1, doubling L*32 times gives R mod m, twice that gives R².
-fn rsa_scale<L: usize>(a: &[u32; L], m: &[u32; L]) -> [u32; L] {
-    var r: [u32; L] = a
-    for _ in 0..L * 32 { r = mod_add(&r, &r, m) }
-    r
-}
-
-// Montgomery in and out. Always square and multiply, selecting by
-// mask. The loop count and every address depend only on public widths.
-fn rsa_power<L: usize>(base: &[u32; L], e: &[u32], m: &[u32; L], inv: u32, one: &[u32; L]) -> [u32; L] {
-    var x: [u32; L] = one
-    var i = e.len() * 32
-    while i != 0 {
-        i -= 1
-        let square = mont_mul(&x, &x, m, inv)
-        let product = mont_mul(&square, base, m, inv)
-        let mask: u32 = 0 -% ((e[i / 32] >> (i % 32) as u32) & 1)
-        for j in 0..L { x[j] = (square[j] & ~mask) | (product[j] & mask) }
-    }
-    x
-}
-
-fn rsa_mul_add(out: &mut [u32], a: &[u32], b: &[u32]) {
-    for i in 0..a.len() {
-        var carry: u64 = 0
-        for j in 0..b.len() {
-            let v = (a[i] as u64) *% (b[j] as u64) +% (out[i + j] as u64) +% carry
-            out[i + j] = v as u32
-            carry = v >> 32
-        }
-        out[i + b.len()] = carry as u32
-    }
-}
+use std.crypto.limbs.{limbs_be, mont_mul}
+use std.crypto.rsa.{RSA_KEY, rsa_params}
+use std.crypto.rsa.internal.{rsa_inverse, rsa_scale, rsa_power, rsa_mul_add, mask_db}
+use std.encoding.der.same
 
 // An identity borrows the DER chain and, for RSA, the private key.
 // Keep Credentials' compact wire representation unchanged.

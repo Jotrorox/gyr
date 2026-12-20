@@ -3629,14 +3629,15 @@ static void gen_intrinsic(struct a64_cg *g, const struct ir_insn *in)
 		}
 		return;
 	}
-	case IRI_TEST_CASE: {
+	case IRI_TEST_CASE: case IRI_TEST_CASE_WIDE: {
 		struct val d = dst_val(g, in);
 		if (g->C->bss_test_case_sym == UINT32_MAX)
 			g->C->bss_test_case_sym = a64_add_bss(g->C, 8u, 8u);
 		if (d.kind != V_NONE) {
 			a64_emit_adrp_add(g->C, g->fn, A64_SCR1, g->C->bss_test_case_sym, 0);
 			int rd = dst_gpr(&d, 0, A64_SCR0);
-			EMIT(g, a64_ldrb_uimm(rd, A64_SCR1, 0));
+			EMIT(g, in->aux == IRI_TEST_CASE ? a64_ldrb_uimm(rd, A64_SCR1, 0)
+							    : a64_ldr_uimm(0, rd, A64_SCR1, 0));
 			store_gpr(g, &d, 0, rd);
 		}
 		return;

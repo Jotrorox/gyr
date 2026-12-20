@@ -2210,11 +2210,13 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 			if (in->a[0].kind == IRO_REG && (!(t = otype(v, 0)) || t->kind != TY_INT || t->bits != 8))
 				return v->bad ? -1 : fail(v, "unmask_to takes a u8");
 			return 0;
-		case IRI_TEST_CASE:   /* std.test's harness (docs/tools.md §2) */
+		case IRI_TEST_CASE: case IRI_TEST_CASE_WIDE: {
+			unsigned bits = in->aux == IRI_TEST_CASE ? 8 : 32;
 			if (in->n || !(d = dst_type(v)))
-				return v->bad ? -1 : fail(v, "test_case takes nothing");
-			return d->kind == TY_INT && d->bits == 8 && !(d->flags & INT_SIGNED) ? 0
-				: fail(v, "test_case gives u8, not %s", ts(d));
+				return v->bad ? -1 : fail(v, "%s takes nothing", ir_intrinsic_name(in->aux));
+			return d->kind == TY_INT && d->bits == bits && !(d->flags & INT_SIGNED) ? 0
+				: fail(v, "%s gives u%u, not %s", ir_intrinsic_name(in->aux), bits, ts(d));
+		}
 		case IRI_TEST_VERDICT:
 			if (in->n != 1 || in->dst != IR_NONE)
 				return fail(v, "test_verdict takes a verdict and gives nothing");

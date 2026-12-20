@@ -61,6 +61,7 @@
 #include "types.h"
 
 #include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -199,7 +200,7 @@ int driver_run(const struct opts *o)
 		if (o->cmd == CMD_GPU || (o->cmd == CMD_RUN && k > 0) || o->cmd == CMD_SIGN || o->cmd == CMD_NEW)
 			/* the program's arguments, a file, a new project's name */
 			continue;
-		if (o->cmd == CMD_LEX || o->cmd == CMD_PARSE || o->cmd == CMD_TEST ||
+		if (o->cmd == CMD_LEX || o->cmd == CMD_PARSE || o->cmd == CMD_TEST || o->cmd == CMD_BENCH ||
 		    o->cmd == CMD_FMT || o->cmd == CMD_DOC || o->cmd == CMD_LIB ||
 		    o->cmd == CMD_API || (o->cmd == CMD_SIZE && o->lib) ||
 		    o->cmd == CMD_CPARSE || o->cmd == CMD_LINK ||
@@ -212,8 +213,6 @@ int driver_run(const struct opts *o)
 			n--;
 		snprintf(project_main[k], sizeof project_main[k], "%.*s/src/main.gyr", (int)n, in);
 		if (stat(project_main[k], &st) != 0) {
-			if (o->cmd == CMD_BENCH)
-				continue;  /* discover benches/ in a project without main */
 			error_plain("%.*s is a directory without src/main.gyr, not a project", (int)n, in);
 			diag_summary();
 			return EXIT_USAGE;
@@ -1058,7 +1057,10 @@ static void gen_add(struct program *p)
 			}
 }
 
-static int front_end(const struct opts *o, struct program *p, int *loaded, int dump)
+/* Discovered suites can have more files than fit in the command-line
+ * argument array. Pass the file set through every front-end reload. */
+static int front_end_files(const struct opts *o, struct program *p, int *loaded, int dump,
+			   const char *const *files, int nfiles)
 {
 	const char *std = o->std ? o->std : getenv("GYR_STD");
 	if (!std || !*std)
@@ -1092,11 +1094,11 @@ static int front_end(const struct opts *o, struct program *p, int *loaded, int d
 	 * loaded and then loaded again (docs/cache.md §8); the reload below
 	 * stays for a part named only by a use of its manifest. */
 	static char pre_host[64], pre_dev[64], pre_arch[16];
-	if (!o->target && !o->host && o->ninputs && std && *std) {
+	if (!o->target && !o->host && nfiles && std && *std) {
 		char proj[1024];
 		struct program pre;
 		memset(&pre, 0, sizeof pre);
-		if (program_find_proj(o->inputs[0], proj, sizeof proj)) {
+		if (program_find_proj(files[0], proj, sizeof proj)) {
 			pre.toml = 1;
 			pre.proj = proj;
 			ct_toml_host(&pre, pre_host, sizeof pre_host);
@@ -1115,7 +1117,7 @@ reload:;
 	/* a load with errors (a syntax error) is not loaded again for another
 	 * family: its errors would be reported twice */
 	int before_load = diag_error_count();
-	rc = program_load_deps(p, o->inputs, o->ninputs, std && *std ? std : NULL, &dop);
+	rc = program_load_deps(p, files, nfiles, std && *std ? std : NULL, &dop);
 	p->gpu_debug = o->gpu_debug;
 	/* [c] blobs against gyr.lock (docs/esp.md §6) */
 	if (rc == 0 && shader_pass)
@@ -1413,6 +1415,11 @@ reload:;
 	if (p->cache && p->cache->stats.writes)
 		prune_after(p->cache, o->cache);
 	return ok;
+}
+
+static int front_end(const struct opts *o, struct program *p, int *loaded, int dump)
+{
+	return front_end_files(o, p, loaded, dump, o->inputs, o->ninputs);
 }
 
 /* gyr lsp's check (docs/lsp.md §4): the front end as gyr check runs
@@ -6578,9 +6585,6 @@ int cmd_flash(const struct opts *o)
 
 /* ---- gyr test (docs/tools.md §2) ------------------------------------------ */
 
-#define TEST_MAX 250          /* tests in one image: the selected test is a byte */
-#define TEST_MAX_ROOTS 64     /* test directories one run builds */
-#define TEST_MAX_DEPTH 16     /* directories below the one given */
 #define TEST_HARNESS "(gyr test harness)"
 
 struct test_fn {
@@ -6590,9 +6594,9 @@ struct test_fn {
 
 struct test_set {
 	const char *filter;
-	struct test_fn t[TEST_MAX];
+	struct test_fn *t;
 	uint32_t n;
-	int over;                    /* more than TEST_MAX: reported once */
+	int whole;                   /* a main function benched whole */
 };
 
 static const struct node *test_attr(const struct node *x)
@@ -6667,15 +6671,87 @@ static void put_span_to(FILE *f, span sp)
 	fprintf(f, "%.*s", (int)(sp.end - sp.start), diag_file(sp.file)->text + sp.start);
 }
 
+/* At most one case per root item. Rebuild the table in the current
+ * program arena each time the front end reloads for a different target. */
+static void suite_init(struct program *p, struct test_set *set)
+{
+	const struct module *m = p->mods[0];
+	size_t n = 0;
+	for (uint32_t i = 0; i < m->nfiles; i++)
+		if (m->files[i].root)
+			n += m->files[i].root->n;
+	set->t = arena_alloc(&p->a, n * sizeof *set->t);
+	set->n = 0;
+	set->whole = 0;
+}
+
+/* Split large dispatches into a balanced tree of small matches. This
+ * bounds the work of exhaustiveness checking and the generated depth
+ * (at most 25 splits for a 32-bit selector). */
+static void suite_dispatch(FILE *f, const struct test_set *set, const char *selector,
+			   uint32_t first, uint32_t end)
+{
+	if (set->n > 256 && end - first > 128) {
+		uint32_t mid = first + (end - first) / 2;
+		fprintf(f, "    if %s < %u {\n", selector, mid);
+		suite_dispatch(f, set, selector, first, mid);
+		fputs("    } else {\n", f);
+		suite_dispatch(f, set, selector, mid, end);
+		fputs("    }\n", f);
+		return;
+	}
+	fprintf(f, "    match %s {\n", selector);
+	for (uint32_t i = first; i < end; i++) {
+		const struct node *x = set->t[i].fn;
+		if (!set->t[i].script) {
+			fprintf(f, "        %u => %s(),\n", i, x->name);
+			continue;
+		}
+		fprintf(f, "        %u => {\n            var bus__ = gyr_test__.mock_i2c(", i);
+		put_span_to(f, set->t[i].script->sp);
+		fprintf(f, ")\n            %s(&mut bus__)\n            gyr_test__.finish(&bus__)\n"
+			"        },\n", x->name);
+	}
+	fputs("        _ => {},\n    }\n", f);
+}
+
+static void suite_harness(struct program *p, const struct test_set *set, const char *name)
+{
+	p->test_image = set->n > 256 ? 4 : 1;
+	char *text = NULL;
+	size_t len = 0;
+	FILE *f = open_memstream(&text, &len);
+	if (!f) {
+		error_plain("cannot generate %s", name);
+		return;
+	}
+	fputs("// Generated harness\nuse std.test as gyr_test__\n\nfn main() {\n", f);
+	const char *selector = "gyr_test__.begin()";
+	if (set->n > 256) {
+		/* The local must not shadow a function called by the harness. */
+		char buf[48];
+		unsigned suffix = 0;
+		do {
+			snprintf(buf, sizeof buf, "selected__%u", suffix++);
+			selector = intern_cstr(&p->names, buf);
+		} while (symtab_get(&p->mods[0]->items, selector));
+		fprintf(f, "    let %s = gyr_test__.begin_wide()\n", selector);
+	}
+	suite_dispatch(f, set, selector, 0, set->n);
+	fputs("    gyr_test__.pass()\n}\n", f);
+	fclose(f);
+	program_add_root_text(p, name, text, len);
+	free(text);
+}
+
 /* front_end's hook: finds the #[test] functions of the root module and
  * adds the harness, a fn main that runs the one the simulator selects
  * (docs/tools.md §2.2). */
 static void test_hook(struct program *p, void *ctx)
 {
 	struct test_set *ts = ctx;
-	ts->n = 0;   /* a front end that loads the program again calls it again */
-	ts->over = 0;
-	p->test_image = 1;
+	suite_init(p, ts);
+	p->test_image = 1;   /* even a filtered-out suite is checked as a test */
 	const struct module *m = p->mods[0];
 	for (uint32_t fi = 0; fi < m->nfiles; fi++) {
 		const struct node *root = m->files[fi].root;
@@ -6691,40 +6767,12 @@ static void test_hook(struct program *p, void *ctx)
 				continue;
 			if (ts->filter && strcmp(ts->filter, x->name))
 				continue;
-			if (ts->n == TEST_MAX) {
-				if (!ts->over++)
-					error_at(x->nsp, "more than TEST_MAX = %d tests in one test directory",
-						 TEST_MAX);
-				continue;
-			}
 			ts->t[ts->n].fn = x;
 			ts->t[ts->n++].script = script;
 		}
 	}
-	if (!ts->n)
-		return;
-	char *text = NULL;
-	size_t len = 0;
-	FILE *f = open_memstream(&text, &len);
-	if (!f)
-		return;
-	fputs("// gyr test's harness (docs/toolchain.md)\nuse std.test as gyr_test__\n\n"
-	      "fn main() {\n    match gyr_test__.begin() {\n", f);
-	for (uint32_t i = 0; i < ts->n; i++) {
-		const struct node *x = ts->t[i].fn;
-		if (!ts->t[i].script) {
-			fprintf(f, "        %u => %s(),\n", i, x->name);
-			continue;
-		}
-		fprintf(f, "        %u => {\n            var bus__ = gyr_test__.mock_i2c(", i);
-		put_span_to(f, ts->t[i].script->sp);
-		fprintf(f, ")\n            %s(&mut bus__)\n            gyr_test__.finish(&bus__)\n"
-			"        },\n", x->name);
-	}
-	fputs("        _ => {},\n    }\n    gyr_test__.pass()\n}\n", f);
-	fclose(f);
-	program_add_root_text(p, TEST_HARNESS, text, len);
-	free(text);
+	if (ts->n)
+		suite_harness(p, ts, TEST_HARNESS);
 }
 
 /* One run of the image for test k (docs/tools.md §2.3). */
@@ -6748,7 +6796,8 @@ static void test_run(const struct avr_image *img, const struct sim_device *dev,
 	sim_load_words(s, 0, w, nw);
 	sim_set_stack_top(s, img->stack_top);
 	uint8_t *data = sim_data(s);
-	data[img->test_case] = (uint8_t)k;
+	for (uint32_t i = 0; i < img->test_verdict - img->test_case; i++)
+		data[img->test_case + i] = (uint8_t)(k >> (8 * i));
 	enum sim_stop st = SIM_RUNNING;
 	while (st == SIM_RUNNING && !sim_resets(s)) {
 		if (sim_time(s) >= limit) {
@@ -6799,7 +6848,8 @@ static void test_run_cm(const struct thumb_image *img, const struct cm_machine *
 	memset(r, 0, sizeof *r);
 	r->stop = SIM_STOP_ERROR;
 	if (s && cms_load_image(s, img) == 0 && cms_reset(s) == 0) {
-		cms_poke(s, img->test_case, (uint8_t)k);
+		for (uint32_t i = 0; i < 4; i++)
+			cms_poke(s, img->test_case + i, (uint8_t)(k >> (8 * i)));
 		enum cms_stop st = CMS_RUNNING;
 		while (st == CMS_RUNNING && !cms_resets(s)) {
 			if (cms_time(s) >= limit) {
@@ -7273,17 +7323,14 @@ static void size_stacks(const struct opts *o, struct program *p)
 {
 	const struct host_manifest *hm = p->host_mf;
 	if (hm && tests_root(p)) {
-		struct test_set *ts = calloc(1, sizeof *ts);
-		if (!ts)
-			abort();
+		struct test_set ts = {0};
 		struct opts d = *o;
 		d.load_hook = test_hook;
-		d.hook_ctx = ts;
+		d.hook_ctx = &ts;
 		int rc;
 		types_reset();
 		program_free(p);
 		int fe = front_end(&d, p, &rc, 0);
-		free(ts);
 		if (!fe)
 			return;
 	}
@@ -7376,94 +7423,127 @@ static int test_host(const struct opts *o, struct program *p, const struct test_
 	return res;
 }
 
-static int has_mt(const char *dir)
-{
-	DIR *d = opendir(dir);
-	struct dirent *e;
-	int found = 0;
-	while (d && !found && (e = readdir(d)) != NULL)
-		found = e->d_name[0] != '.' && ends_with(e->d_name, ".gyr");
-	if (d)
-		closedir(d);
-	return found;
-}
-
 static int cmp_str(const void *a, const void *b)
 {
-	return strcmp(*(char *const *)a, *(char *const *)b);
+	return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
-/* The test directories at or below dir: each directory named tests that
- * holds .gyr files (docs/tools.md §2.1), in path order; gyr bench's,
- * named benches (§2.9), with sub "benches". */
-static int test_dirs(const char *dir, int depth, char (*roots)[1024], uint32_t *n, const char *sub)
+struct path_list {
+	const char **paths;
+	size_t n, cap;
+};
+
+static void path_add(arena *a, struct path_list *list, const char *path)
 {
-	const char *base = strrchr(dir, '/');
-	base = base ? base + 1 : dir;
-	if (!strcmp(base, sub) && has_mt(dir)) {
-		if (*n == TEST_MAX_ROOTS) {
-			error_plain("more than %s = %d %s directories",
-				    !strcmp(sub, "tests") ? "TEST_MAX_ROOTS" : "BENCH_MAX_ROOTS",
-				    TEST_MAX_ROOTS, !strcmp(sub, "tests") ? "test" : "bench");
-			return -1;
-		}
-		snprintf(roots[(*n)++], 1024, "%s", dir);
+	if (list->n == list->cap) {
+		if (list->cap > SIZE_MAX / 2 / sizeof *list->paths)
+			abort();
+		list->cap = list->cap ? list->cap * 2 : 16;
+		const char **paths = arena_alloc(a, list->cap * sizeof *paths);
+		if (list->n)
+			memcpy(paths, list->paths, list->n * sizeof *paths);
+		list->paths = paths;
 	}
-	if (depth == TEST_MAX_DEPTH) {
-		error_plain("%s is more than TEST_MAX_DEPTH = %d directories deep", dir, TEST_MAX_DEPTH);
+	list->paths[list->n++] = path;
+}
+
+/* Explicit depth-first traversal. A frame owns its sorted child paths
+ * until all descendants have been visited. No open DIR crosses a descent. */
+struct suite_walk {
+	struct suite_walk *parent;
+	arena a;
+	struct path_list children;
+	size_t next;
+	struct stat st;
+};
+
+static int scan_suite(struct suite_walk *w, const char *dir, const char *sub,
+		      arena *a, struct path_list *roots)
+{
+	if (stat(dir, &w->st))
 		return -1;
-	}
+#ifndef _WIN32
+	/* Follow directory links, except those back to an ancestor. */
+	for (struct suite_walk *p = w->parent; p; p = p->parent)
+		if (p->st.st_dev == w->st.st_dev && p->st.st_ino == w->st.st_ino)
+			return 0;
+#endif
 	DIR *d = opendir(dir);
 	if (!d)
-		return 0;
-	char *subs[256];
-	uint32_t ns = 0;
+		return -1;
+	const char *base = strrchr(dir, '/');
+	int suite = !strcmp(base ? base + 1 : dir, sub);
 	struct dirent *e;
-	while ((e = readdir(d)) != NULL && ns < 256) {
-		char path[1024];
-		struct stat st;
-		if (e->d_name[0] == '.' || snprintf(path, sizeof path, "%s/%s", dir, e->d_name) >=
-		    (int)sizeof path || stat(path, &st) != 0 || !S_ISDIR(st.st_mode))
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] == '.')
 			continue;
-		subs[ns] = malloc(strlen(path) + 1);
-		if (!subs[ns])
-			abort();
-		strcpy(subs[ns++], path);
+		if (suite && ends_with(e->d_name, ".gyr")) {
+			path_add(a, roots, arena_strndup(a, dir, strlen(dir)));
+			suite = 0;
+		}
+#ifdef _WIN32
+		/* The UCRT has no inode numbers. Skip directory reparse points. */
+		if (e->d_type == DT_LNK)
+			continue;
+#endif
+		const char *path = lib_join(&w->a, dir, e->d_name);
+		struct stat st;
+		if (!stat(path, &st) && S_ISDIR(st.st_mode))
+			path_add(&w->a, &w->children, path);
 	}
 	closedir(d);
-	qsort(subs, ns, sizeof *subs, cmp_str);
+	if (w->children.n)
+		qsort(w->children.paths, w->children.n, sizeof *w->children.paths, cmp_str);
+	return 0;
+}
+
+static int test_dirs(const char *dir, arena *a, struct path_list *roots, const char *sub)
+{
+	struct suite_walk top = {0}, *w = &top;
 	int rc = 0;
-	for (uint32_t i = 0; i < ns; i++) {
-		if (!rc)
-			rc = test_dirs(subs[i], depth + 1, roots, n, sub);
-		free(subs[i]);
+	while (w) {
+		w->a.chunk_size = 4096;
+		if (scan_suite(w, dir, sub, a, roots)) {
+			error_plain("cannot read directory '%s'", dir);
+			rc = -1;
+		}
+		while (w && (rc || w->next == w->children.n)) {
+			arena_free(&w->a);
+			w = w->parent;
+		}
+		if (w) {
+			dir = w->children.paths[w->next++];
+			struct suite_walk *child = arena_alloc(&w->a, sizeof *child);
+			child->parent = w;
+			w = child;
+		}
 	}
 	return rc;
 }
 
-static int cmp_row(const void *a, const void *b)
+/* All files of a suite belong to one module, including helpers shared
+ * between files. Never silently truncate it to the CLI argument limit. */
+static int test_files(arena *a, const char *dir, const char ***out)
 {
-	return strcmp(a, b);
-}
-
-/* The .gyr files of a test directory, in name order. */
-static uint32_t test_files(const char *dir, char (*files)[1024], uint32_t max)
-{
+	struct path_list files = {0};
 	DIR *d = opendir(dir);
-	uint32_t n = 0;
+	if (!d) {
+		error_plain("cannot read directory '%s'", dir);
+		return 0;
+	}
 	struct dirent *e;
-	while (d && (e = readdir(d)) != NULL)
-		if (e->d_name[0] != '.' && ends_with(e->d_name, ".gyr") && n < max) {
-			if (snprintf(files[n], 1024, "%s/%s", dir, e->d_name) < 1024)
-				n++;
-			else
-				error_plain("test: the path %s/%s is longer than 1023 bytes", dir,
-					    e->d_name);
-		}
-	if (d)
-		closedir(d);
-	qsort(files, n, sizeof *files, cmp_row);
-	return n;
+	while ((e = readdir(d)) != NULL)
+		if (e->d_name[0] != '.' && ends_with(e->d_name, ".gyr"))
+			path_add(a, &files, lib_join(a, dir, e->d_name));
+	closedir(d);
+	if (files.n > INT_MAX) {
+		error_plain("more than INT_MAX = %d files in %s", INT_MAX, dir);
+		return 0;
+	}
+	if (files.n)
+		qsort(files.paths, files.n, sizeof *files.paths, cmp_str);
+	*out = files.paths;
+	return (int)files.n;
 }
 
 /* Builds the tests of one root (a test directory, or the files given) into
@@ -7484,29 +7564,24 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 		     uint32_t *passed, uint32_t *failed, struct measurement *report, int run)
 {
 	struct opts d = *o;
-	d.ninputs = 0;
-	for (int k = 0; k < nfiles; k++)
-		d.inputs[d.ninputs++] = files[k];
 	d.fallback_target = "attiny85";
 	d.need_part = 1;
 	d.sim = 1;
 	d.programmer = "stk500v1";   /* an image for the simulator: no bootloader */
 	d.project = NULL;
-	struct test_set *ts = calloc(1, sizeof *ts);
-	if (!ts)
-		abort();
-	ts->filter = o->test_filter;
+	struct test_set ts = {0};
+	ts.filter = o->test_filter;
 	d.load_hook = test_hook;
-	d.hook_ctx = ts;
+	d.hook_ctx = &ts;
 	struct program p;
 	int rc, res = -1;
-	int fe = front_end(&d, &p, &rc, 0);
+	int fe = front_end_files(&d, &p, &rc, 0, files, nfiles);
 	char toml[1100], why[384];
 	if (fe && report)
 		report->data = p.stacks ? (int64_t)p.stacks->region : 0;
 	if (fe && p.toml)
 		snprintf(toml, sizeof toml, "%sgyr.toml", p.proj ? p.proj : "");
-	if (fe && !ts->n && !diag_error_count()) {
+	if (fe && !ts.n && !diag_error_count()) {
 		if (!o->test_filter && !report)
 			printf("test      %s: no #[test] functions\n", label);
 		res = 0;
@@ -7517,10 +7592,10 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 			snprintf(report->reason, sizeof report->reason, "%s", why);
 		else
 			printf("skip      %s (%s, %u test%s): %s\n", label, p.host_mf ? p.host_mf->name :
-		       p.manifest ? p.manifest->name : "?", ts->n, ts->n == 1 ? "" : "s", why);
+		       p.manifest ? p.manifest->name : "?", ts.n, ts.n == 1 ? "" : "s", why);
 		res = 0;
 	} else if (fe && p.host_mf) {
-		res = test_host(o, &p, ts, label, passed, failed, report, run);
+		res = test_host(o, &p, &ts, label, passed, failed, report, run);
 	} else if (fe && thumb_target(p.manifest)) {
 		struct ir_program *ir = NULL;
 		struct thumb_image *img = backend_thumb(&d, &p, &ir);
@@ -7544,16 +7619,16 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 				sites.s[i] = (struct test_site){((img->traps[i].at - img->base) / 2) & 0xFFF,
 								img->traps[i].reason, img->traps[i].sp};
 			if (!report)
-				printf("test      %s (%s, %u test%s, %u bytes of flash)\n", label, m.name, ts->n,
-			       ts->n == 1 ? "" : "s", img->size);
+				printf("test      %s (%s, %u test%s, %u bytes of flash)\n", label, m.name, ts.n,
+			       ts.n == 1 ? "" : "s", img->size);
 			int width = 0;
-			for (uint32_t k = 0; k < ts->n; k++)
-				if ((int)strlen(ts->t[k].fn->name) > width)
-					width = (int)strlen(ts->t[k].fn->name);
-			for (uint32_t k = 0; k < ts->n; k++) {
+			for (uint32_t k = 0; k < ts.n; k++)
+				if ((int)strlen(ts.t[k].fn->name) > width)
+					width = (int)strlen(ts.t[k].fn->name);
+			for (uint32_t k = 0; k < ts.n; k++) {
 				struct test_run r;
 				test_run_cm(img, &m, k, limit, &r);
-				if (test_verdict(&sites, ts->t[k].fn, &r, limit, m.clock_hz, report ? -1 : width))
+				if (test_verdict(&sites, ts.t[k].fn, &r, limit, m.clock_hz, report ? -1 : width))
 					(*passed)++;
 				else
 					(*failed)++;
@@ -7586,22 +7661,22 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 			for (uint32_t i = 0; i < nw; i++)
 				w[i] = (uint16_t)(img->flash[2 * i] | img->flash[2 * i + 1] << 8);
 			if (!report)
-				printf("test      %s (%s, %u test%s, %u bytes of flash)\n", label, dev.name, ts->n,
-			       ts->n == 1 ? "" : "s", img->flash_size);
+				printf("test      %s (%s, %u test%s, %u bytes of flash)\n", label, dev.name, ts.n,
+			       ts.n == 1 ? "" : "s", img->flash_size);
 			int width = 0;
-			for (uint32_t k = 0; k < ts->n; k++)
-				if ((int)strlen(ts->t[k].fn->name) > width)
-					width = (int)strlen(ts->t[k].fn->name);
+			for (uint32_t k = 0; k < ts.n; k++)
+				if ((int)strlen(ts.t[k].fn->name) > width)
+					width = (int)strlen(ts.t[k].fn->name);
 			struct test_sites sites = {calloc(img->ntraps + 1, sizeof *sites.s), img->ntraps};
 			if (!sites.s)
 				abort();
 			for (uint32_t i = 0; i < img->ntraps; i++)
 				sites.s[i] = (struct test_site){(img->traps[i].at / 2) & 0xFFF, img->traps[i].reason,
 								img->traps[i].sp};
-			for (uint32_t k = 0; k < ts->n; k++) {
+			for (uint32_t k = 0; k < ts.n; k++) {
 				struct test_run r;
 				test_run(img, &dev, w, nw, k, limit, &r);
-				if (test_verdict(&sites, ts->t[k].fn, &r, limit, dev.clock_hz, report ? -1 : width))
+				if (test_verdict(&sites, ts.t[k].fn, &r, limit, dev.clock_hz, report ? -1 : width))
 					(*passed)++;
 				else
 					(*failed)++;
@@ -7613,7 +7688,6 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 		avr_free(img);
 		ir_free(ir);
 	}
-	free(ts);
 	types_reset();
 	program_free(&p);
 	fflush(stdout);
@@ -7629,28 +7703,62 @@ void driver_measure(arena *a, const struct opts *o, const char *tests, int run, 
 	*m = (struct measurement){.a = a, .flash = -1, .ram = -1, .stack = -1, .image = -1, .data = -1};
 	struct first_error fe = {0};
 	diag_set_sink(first_error_sink, &fe);
-	char files[OPTS_MAX_INPUTS + 1][1024];
-	const char *fl[OPTS_MAX_INPUTS];
-	uint32_t n = 0;
-	if (ends_with(tests, ".gyr")) {
-		if (lib_exists(tests) && strlen(tests) < sizeof files[0]) {
-			strcpy(files[0], tests);
-			n = 1;
-		}
-	} else
-		n = test_files(tests, files, OPTS_MAX_INPUTS + 1);
-	if (n > OPTS_MAX_INPUTS)
-		error_plain("more than OPTS_MAX_INPUTS = %d test files", OPTS_MAX_INPUTS);
-	else if (n) {
-		for (uint32_t i = 0; i < n; i++)
-			fl[i] = files[i];
-		test_root(&d, tests, fl, (int)n, &m->passed, &m->failed, m, run);
+	arena inputs = {0};
+	const char **fl = &tests;
+	int n = ends_with(tests, ".gyr") ? lib_exists(tests) : test_files(&inputs, tests, &fl);
+	if (n) {
+		test_root(&d, tests, fl, n, &m->passed, &m->failed, m, run);
 		m->ran = m->passed || m->failed;
 	}
+	arena_free(&inputs);
 	if (fe.n || (!m->compiled && !m->reason[0]))
 		snprintf(m->reason, sizeof m->reason, "%s", fe.n ? fe.text : "no test image");
 	diag_set_sink(NULL, NULL);
 	diag_reset();
+}
+
+/* Explicit files form one image, followed by one image per directory.
+ * Preserve argument order across trees and sort within each tree. */
+static int suite_inputs(const struct opts *o, arena *a, struct path_list *given, struct path_list *roots)
+{
+	int bench = o->cmd == CMD_BENCH;
+	const char *cmd = bench ? "bench" : "test";
+	const char *sub = bench ? "benches" : "tests";
+	const char *const *paths = o->suite_paths ? o->suite_paths : o->inputs;
+	int count = o->suite_paths ? o->nsuite_paths : o->ninputs;
+	int rc = 0;
+	for (int k = 0; k < (count ? count : 1); k++) {
+		const char *in = count ? paths[k] : ".";
+		struct stat st;
+		if (stat(in, &st) != 0) {
+			error_plain("%s: cannot read '%s'", cmd, in);
+			rc = -1;
+			continue;
+		}
+		if (!S_ISDIR(st.st_mode)) {
+			path_add(a, given, in);
+			continue;
+		}
+		size_t n = strlen(in);
+		while (n > 1 && in[n - 1] == '/')
+			n--;
+		const char *dir = arena_strndup(a, in, n);
+		/* An explicit benchmark project with main is a whole program. */
+		if (bench && count) {
+			const char *main = lib_join(a, dir, "src/main.gyr");
+			if (lib_exists(main)) {
+				path_add(a, given, main);
+				continue;
+			}
+		}
+		size_t before = roots->n;
+		if (test_dirs(dir, a, roots, sub) != 0)
+			rc = -1;
+		else if (roots->n == before)
+			error_plain("%s: no %s directory (a %s/ with .gyr files) at or under %s",
+				    cmd, cmd, sub, dir);
+	}
+	return rc;
 }
 
 /* gyr test (docs/tools.md §2): every test directory under each directory
@@ -7664,50 +7772,30 @@ int cmd_test(const struct opts *o)
 		diag_summary();
 		return EXIT_USAGE;
 	}
-	static char roots[TEST_MAX_ROOTS][1024];
-	static char files[OPTS_MAX_INPUTS][1024];
-	const char *given[OPTS_MAX_INPUTS];
-	int ngiven = 0, rc = 0;
-	uint32_t nroots = 0, passed = 0, failed = 0;
-	for (int k = 0; k < (o->ninputs ? o->ninputs : 1); k++) {
-		const char *in = o->ninputs ? o->inputs[k] : ".";
-		struct stat st;
-		if (stat(in, &st) != 0) {
-			error_plain("test: cannot read '%s'", in);
-			rc = -1;
-		} else if (S_ISDIR(st.st_mode)) {
-			char dir[1024];
-			size_t n = strlen(in);
-			while (n > 1 && in[n - 1] == '/')
-				n--;
-			snprintf(dir, sizeof dir, "%.*s", (int)n, in);
-			uint32_t before = nroots;
-			if (test_dirs(dir, 0, roots, &nroots, "tests") != 0)
-				rc = -1;
-			else if (nroots == before)
-				error_plain("test: no test directory (a tests/ with .gyr files) at or under %s", dir);
-		} else {
-			given[ngiven++] = in;
-		}
-	}
+	arena paths = {0};
+	struct path_list roots = {0}, given = {0};
+	uint32_t passed = 0, failed = 0;
+	int rc = suite_inputs(o, &paths, &given, &roots);
 	if (rc != 0) {
+		arena_free(&paths);
 		diag_summary();
 		return EXIT_USAGE;
 	}
-	if (ngiven) {
+	if (given.n) {
 		char label[1024];
-		snprintf(label, sizeof label, "%s%s", given[0], ngiven > 1 ? " …" : "");
-		if (test_root(o, label, given, ngiven, &passed, &failed, NULL, 1) == -2)
+		snprintf(label, sizeof label, "%s%s", given.paths[0], given.n > 1 ? " …" : "");
+		if (test_root(o, label, given.paths, (int)given.n, &passed, &failed, NULL, 1) == -2)
 			rc = -1;
 	}
-	for (uint32_t r = 0; r < nroots && rc == 0; r++) {
-		uint32_t n = test_files(roots[r], files, OPTS_MAX_INPUTS);
-		const char *fl[OPTS_MAX_INPUTS];
-		for (uint32_t i = 0; i < n; i++)
-			fl[i] = files[i];
-		if (test_root(o, roots[r], fl, (int)n, &passed, &failed, NULL, 1) == -2)
+	for (size_t r = 0; r < roots.n && rc == 0; r++) {
+		arena inputs = {0};
+		const char **fl;
+		int n = test_files(&inputs, roots.paths[r], &fl);
+		if (!n || test_root(o, roots.paths[r], fl, n, &passed, &failed, NULL, 1) == -2)
 			rc = -1;
+		arena_free(&inputs);
 	}
+	arena_free(&paths);
 	if (!passed && !failed && o->test_filter && !rc && !diag_error_count())
 		error_plain("test: no runnable #[test] named '%s'", o->test_filter);
 	if (passed + failed)
@@ -7721,7 +7809,6 @@ int cmd_test(const struct opts *o)
 
 /* ---- gyr bench (docs/tools.md §2.9) ----------------------------------------- */
 
-#define BENCH_MAX 250            /* benches in one image: the selection is a byte */
 #define BENCH_RUNS_MAX 100       /* --runs and [bench] runs */
 #define BENCH_RUNS_DEFAULT 5
 #define BENCH_TOLERANCE_DEFAULT 5u   /* percent */
@@ -7730,13 +7817,6 @@ int cmd_test(const struct opts *o)
 #define BENCH_FAKE_HZ 24000000u  /* the fake counter's frequency */
 #define BENCH_LAST_MAX 4096      /* lines of .gyr/bench/last.txt */
 #define BENCH_HARNESS "(gyr bench harness)"
-
-struct bench_set {
-	const struct node *fn[BENCH_MAX];
-	uint32_t n;
-	int over;
-	int whole;                   /* no #[bench] fn: main is benched whole */
-};
 
 static const struct node *bench_attr(const struct node *x)
 {
@@ -7765,11 +7845,9 @@ static int bench_signature(const struct node *x, const struct node *attr)
  * benched whole (docs/tools.md §2.9). */
 static void bench_hook(struct program *p, void *ctx)
 {
-	struct bench_set *bs = ctx;
+	struct test_set *bs = ctx;
 	const struct node *mainfn = NULL;
-	bs->n = 0;   /* a front end that loads the program again calls it again */
-	bs->over = 0;
-	bs->whole = 0;
+	suite_init(p, bs);
 	const struct module *m = p->mods[0];
 	for (uint32_t fi = 0; fi < m->nfiles; fi++) {
 		const struct node *root = m->files[fi].root;
@@ -7785,17 +7863,12 @@ static void bench_hook(struct program *p, void *ctx)
 			}
 			if (bench_signature(x, attr) != 0)
 				continue;
-			if (bs->n == BENCH_MAX) {
-				if (!bs->over++)
-					error_at(x->nsp, "more than BENCH_MAX = %d benches in one image", BENCH_MAX);
-				continue;
-			}
-			bs->fn[bs->n++] = x;
+			bs->t[bs->n++].fn = x;
 		}
 	}
 	if (!bs->n) {
 		if (mainfn) {
-			bs->fn[bs->n++] = mainfn;
+			bs->t[bs->n++].fn = mainfn;
 			bs->whole = 1;
 		}
 		return;
@@ -7805,20 +7878,7 @@ static void bench_hook(struct program *p, void *ctx)
 			 "adds its own (docs/toolchain.md)");
 		return;
 	}
-	p->test_image = 1;
-	char *text = NULL;
-	size_t len = 0;
-	FILE *f = open_memstream(&text, &len);
-	if (!f)
-		return;
-	fputs("// gyr bench's harness (docs/toolchain.md)\nuse std.test as gyr_test__\n\n"
-	      "fn main() {\n    match gyr_test__.begin() {\n", f);
-	for (uint32_t i = 0; i < bs->n; i++)
-		fprintf(f, "        %u => %s(),\n", i, bs->fn[i]->name);
-	fputs("        _ => {},\n    }\n    gyr_test__.pass()\n}\n", f);
-	fclose(f);
-	program_add_root_text(p, BENCH_HARNESS, text, len);
-	free(text);
+	suite_harness(p, bs, BENCH_HARNESS);
 }
 
 /* #[bench] on a fn of a program built for a part (docs/tools.md §2.9):
@@ -8072,7 +8132,7 @@ struct bench_baseline {
 	struct {
 		const char *name;
 		uint64_t ns;
-	} rows[BENCH_MAX];
+	} *rows;
 };
 
 struct bench_run {
@@ -8088,7 +8148,7 @@ struct bench_run {
 /* The benches of a host program (§2.9): one image, written into a fresh
  * directory, each bench a warm-up and runs processes of their own. 0, or
  * -1 when nothing could run. */
-static int bench_host(const struct opts *o, struct program *p, const struct bench_set *bs,
+static int bench_host(const struct opts *o, struct program *p, const struct test_set *bs,
 		      const char *label, struct bench_run *br)
 {
 	const struct host_manifest *hm = p->host_mf;
@@ -8148,6 +8208,7 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 	if (!base)
 		bench_last_load(&last, p->toml && p->proj ? p->proj : "");
 	else if (br->recording) {
+		base->rows = arena_alloc(&base->a, bs->n * sizeof *base->rows);
 		base->image = hb.size;
 		base->host = arena_strndup(&base->a, hm->name, strlen(hm->name));
 	} else if (strcmp(base->host, hm->name)) {
@@ -8159,7 +8220,7 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 		uint64_t hz = 0;
 		for (uint32_t k = 0; k < bs->n; k++) {
 			struct bench_res *b = &rs[k];
-			b->fn = bs->fn[k];
+			b->fn = bs->t[k].fn;
 			b->sp = b->fn->nsp;
 			for (uint32_t i = 0; i <= runs && !b->failed; i++) {   /* run 0: the warm-up */
 				struct host_test_run r;
@@ -8361,24 +8422,19 @@ static int bench_root(const struct opts *o, const char *label, const char *const
 		      struct bench_run *br)
 {
 	struct opts d = *o;
-	d.ninputs = 0;
-	for (int k = 0; k < nfiles; k++)
-		d.inputs[d.ninputs++] = files[k];
 	d.project = NULL;
-	struct bench_set *bs = calloc(1, sizeof *bs);
-	if (!bs)
-		abort();
+	struct test_set bs = {0};
 	d.load_hook = bench_hook;
-	d.hook_ctx = bs;
+	d.hook_ctx = &bs;
 	struct program p;
 	int rc, res = -1;
-	int fe = front_end(&d, &p, &rc, 0);
+	int fe = front_end_files(&d, &p, &rc, 0, files, nfiles);
 	if (!fe || diag_error_count()) {
 		/* the front end or bench_hook reported why: stop at those errors */
-	} else if (!bs->n) {
+	} else if (!bs.n) {
 		error_plain("bench: %s has no #[bench] functions and no fn main", label);
 	} else if (p.host_mf) {
-		res = bench_host(o, &p, bs, label, br);
+		res = bench_host(o, &p, &bs, label, br);
 	} else if (p.manifest) {
 		error_plain("bench: #[bench] runs on a host's cycle counter; %s is a part: gyr timing and "
 			    "gyr sim --profile count a part's cycles (docs/toolchain.md)", p.manifest->name);
@@ -8386,7 +8442,6 @@ static int bench_root(const struct opts *o, const char *label, const char *const
 		error_plain("bench: no host: --host NAME or gyr.toml's [target] host names the machine "
 			    "whose cycle counter times the benches (docs/toolchain.md)");
 	}
-	free(bs);
 	types_reset();
 	program_free(&p);
 	fflush(stdout);
@@ -8402,8 +8457,7 @@ static int bench_pair(const struct opts *o, const char *label, const char **file
 	if (base) {
 		arena_reset(&base->a);
 		base->n = 0;
-		const char *old[OPTS_MAX_INPUTS];
-		char paths[OPTS_MAX_INPUTS][1024];
+		const char **old = directory ? NULL : arena_alloc(&base->a, (size_t)n * sizeof *old);
 		int count = n;
 		for (int i = 0; i < (directory ? 1 : n); i++) {
 			const char *path = directory ? label : files[i];
@@ -8417,11 +8471,9 @@ static int bench_pair(const struct opts *o, const char *label, const char **file
 				error_plain("bench: missing '%s' at %s", path, o->compare);
 				return -1;
 			}
-			if (directory) {
-				count = (int)test_files(input, paths, OPTS_MAX_INPUTS);
-				for (int k = 0; k < count; k++)
-					old[k] = paths[k];
-			} else
+			if (directory)
+				count = test_files(&base->a, input, &old);
+			else
 				old[i] = input;
 		}
 		struct opts d = *o;
@@ -8444,11 +8496,8 @@ static int bench_pair(const struct opts *o, const char *label, const char **file
  * bench of it run under the host's cycle counter. */
 int cmd_bench(const struct opts *o)
 {
-	static char roots[TEST_MAX_ROOTS][1024];
-	static char files[OPTS_MAX_INPUTS][1024];
-	const char *given[OPTS_MAX_INPUTS];
-	int ngiven = 0, rc = 0;
-	uint32_t nroots = 0;
+	arena paths = {0};
+	struct path_list roots = {0}, given = {0};
 	struct bench_run br = {0};
 	if (o->check_regression) {
 		const char *arg = o->check_regression;
@@ -8461,36 +8510,19 @@ int cmd_bench(const struct opts *o)
 	}
 	char *jtext = NULL;
 	size_t jlen = 0;
-	for (int k = 0; k < (o->ninputs ? o->ninputs : 1); k++) {
-		const char *in = o->ninputs ? o->inputs[k] : ".";
-		struct stat st;
-		if (stat(in, &st) != 0) {
-			error_plain("bench: cannot read '%s'", in);
-			rc = -1;
-		} else if (S_ISDIR(st.st_mode)) {
-			char dir[1024];
-			size_t n = strlen(in);
-			while (n > 1 && in[n - 1] == '/')
-				n--;
-			snprintf(dir, sizeof dir, "%.*s", (int)n, in);
-			uint32_t before = nroots;
-			if (test_dirs(dir, 0, roots, &nroots, "benches") != 0)
-				rc = -1;
-			else if (nroots == before)
-				error_plain("bench: no bench directory (a benches/ with .gyr files) at or under %s", dir);
-		} else {
-			given[ngiven++] = in;
-		}
-	}
+	int rc = suite_inputs(o, &paths, &given, &roots);
 	if (rc != 0 || diag_error_count()) {
+		arena_free(&paths);
 		diag_summary();
 		return EXIT_USAGE;
 	}
 	struct bench_baseline base = {0};
 	struct opts current = *o;
 	if (o->compare) {
-		if (revision_open(&base.rev, o->compare))
+		if (revision_open(&base.rev, o->compare)) {
+			arena_free(&paths);
 			return EXIT_ERRORS;
+		}
 		br.base = &base;
 		current.diff = 1;
 		o = &current;
@@ -8500,20 +8532,21 @@ int cmd_bench(const struct opts *o)
 		if (!br.json)
 			abort();
 	}
-	if (ngiven) {
+	if (given.n) {
 		char label[1024];
-		snprintf(label, sizeof label, "%s%s", given[0], ngiven > 1 ? " …" : "");
-		if (bench_pair(o, label, given, ngiven, 0, &br) == -2)
+		snprintf(label, sizeof label, "%s%s", given.paths[0], given.n > 1 ? " …" : "");
+		if (bench_pair(o, label, given.paths, (int)given.n, 0, &br) == -2)
 			rc = -1;
 	}
-	for (uint32_t r = 0; r < nroots && rc == 0; r++) {
-		uint32_t n = test_files(roots[r], files, OPTS_MAX_INPUTS);
-		const char *fl[OPTS_MAX_INPUTS];
-		for (uint32_t i = 0; i < n; i++)
-			fl[i] = files[i];
-		if (bench_pair(o, roots[r], fl, (int)n, 1, &br) == -2)
+	for (size_t r = 0; r < roots.n && rc == 0; r++) {
+		arena inputs = {0};
+		const char **fl;
+		int n = test_files(&inputs, roots.paths[r], &fl);
+		if (!n || bench_pair(o, roots.paths[r], fl, n, 1, &br) == -2)
 			rc = -1;
+		arena_free(&inputs);
 	}
+	arena_free(&paths);
 	if (o->json) {
 		fclose(br.json);
 		if (o->compare && !br.json_roots) {

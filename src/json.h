@@ -26,6 +26,8 @@ enum json_kind { JSON_NULL, JSON_FALSE, JSON_TRUE, JSON_NUMBER, JSON_STRING, JSO
 struct json {
 	uint8_t kind;
 	uint8_t is_int;        /* a number written without fraction or exponent that fits int64 */
+	uint8_t number_overflow; /* exceeded the conversion buffer or integer range */
+	uint32_t key_len;       /* decoded key bytes for a member, including embedded NULs */
 	int64_t i;             /* the number, when is_int */
 	double d;              /* the number */
 	const char *s;         /* a string, NUL-terminated (it may hold NULs: len counts) */

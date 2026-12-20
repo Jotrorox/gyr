@@ -1,65 +1,69 @@
-use quic.rift
+use quic.peers
 use quic
 use os.socket
 use os.env
 use std.str
+use std.encoding.json
 use std.fmt
 use hal.timer
 use os.sys
 use hal.host
 
-fn keys() -> rift.Credentials {
-    rift.Credentials { chain: "cert.pem", key: "key.pem", ca: "ca.pem" }
+const ALPN: [u8] = "echo/1"
+const ECHO: peers.Kind = peers.Kind { code: 36, class: peers.Class.Control }
+const UPLOAD: peers.Kind = peers.Kind { code: 7, class: peers.Class.Bulk }
+const NOTICE: u8 = 42
+
+fn keys() -> peers.Credentials {
+    peers.Credentials { chain: "cert.pem", key: "key.pem", ca: "ca.pem" }
 }
-fn identity(name: &[u8], kinds: &[&[u8]], secrets: &[rift.Secret]) -> rift.Identity {
-    rift.Identity { name: name, address: "127.0.0.1:7444", version: "1", cluster_id: "group", raft_id: Some(1), incarnation: 2,
-        kinds: kinds, config_hash: "hash", token: "0123456789abcdef", secrets: secrets, secrets_unknown: false }
+fn identity(name: &[u8], secrets: &[peers.Secret]) -> peers.Identity {
+    peers.Identity { alpn: &ALPN, name: name, metadata: "{\"zone\":\"east\",\"rank\":3}",
+        token: "0123456789abcdef", secrets: secrets }
 }
 
 async fn echo(c: &quic.Connection) {
     var st = (await quic.next(c, 5.s())).unwrap()
     var data: [u8; 32] = [0; 32]
-    if let Some(msg) = (await rift.read(&mut st, &mut data, 5.s())).unwrap() {
+    if let Some(msg) = (await peers.read(&mut st, &mut data, 5.s())).unwrap() {
         if msg.reply {
-            (await rift.respond(&mut st, rift.OK, &data[2..msg.end], 5.s())).unwrap()
+            (await peers.respond(&mut st, peers.OK, &data[2..msg.end], 5.s())).unwrap()
         } else {
-            assert(msg.kind == rift.BUS && str.eq(&data[2..msg.end], "notice"))
+            assert(msg.kind == NOTICE && str.eq(&data[2..msg.end], "notice"))
         }
     }
     quic.close_stream(st)
 }
 
 async fn serve(c: quic.Connection, count: usize) {
-    let kinds: [&[u8]; 1] = ["raft"]
-    let secrets: [rift.Secret; 1] = [rift.Secret { name: "name", value: "test" }]
-    let id = identity("server", &kinds, &secrets)
-    let peer = (await rift.welcome(&c, &id)).unwrap()
-    assert(!peer.differs)
+    let secrets: [peers.Secret; 1] = [peers.Secret { name: "name", value: "test" }]
+    let id = identity("server", &secrets)
+    let peer = (await peers.welcome(&c, &id)).unwrap()
+    assert(str.eq(&peer.metadata[0..peer.metadata.len()], "{\"zone\":\"east\",\"rank\":3}"))
     for _i in 0..count { await echo(&c) }
     let _ = await quic.closed(&c)
     quic.close(c)
 }
 
-async fn dial(address: &[u8], id: &rift.Identity, name: &[u8], kind: u8) {
-    var r = rift.route(name, rift.class_of(kind)).unwrap()
-    let peer = (await rift.maintain(&mut r, id, address, &keys())).unwrap().unwrap()
+async fn dial(address: &[u8], id: &peers.Identity, name: &[u8], kind: peers.Kind) {
+    var r = peers.route(name, kind.class, &ALPN).unwrap()
+    let peer = (await peers.maintain(&mut r, id, address, &keys())).unwrap().unwrap()
     assert(str.eq(&peer.name[0..peer.name.len()], name))
-    assert(!peer.differs)
-    (await rift.ping(rift.active(&r).unwrap(), 5.s())).unwrap()
+    (await peers.ping(peers.active(&r).unwrap(), 5.s())).unwrap()
     var data: [u8; 6] = [0; 6]
-    assert((await rift.call(&mut r, kind, "hello", &mut data, 5.s())).unwrap() == 6)
+    assert((await peers.call(&mut r, kind, "hello", &mut data, 5.s())).unwrap() == 6)
     assert(str.eq(&data[1..6], "hello"))
     if str.eq(name, "server") {
-        (await rift.send(rift.active(&r).unwrap(), rift.BUS, "notice", 5.s())).unwrap()
-        match await rift.call(&mut r, kind, "too big", &mut data, 5.s()) {
-            Err(rift.Error.Transport(quic.Error.TooLarge)) => {}
+        (await peers.send(peers.active(&r).unwrap(), NOTICE, "notice", 5.s())).unwrap()
+        match await peers.call(&mut r, kind, "too big", &mut data, 5.s()) {
+            Err(peers.Error.Transport(quic.Error.TooLarge)) => {}
             _ => assert(false),
         }
-        (await rift.ping(rift.active(&r).unwrap(), 5.s())).unwrap()
+        (await peers.ping(peers.active(&r).unwrap(), 5.s())).unwrap()
     }
-    assert(rift.last_heard_ms(&r).is_some())
-    (await quic.shutdown(rift.active(&r).unwrap(), "done", 5.s())).unwrap()
-    rift.close(r)
+    assert(peers.last_heard_ms(&r).is_some())
+    (await quic.shutdown(peers.active(&r).unwrap(), "done", 5.s())).unwrap()
+    peers.close(r)
 }
 
 async fn accept(var l: quic.Listener, count: usize) {
@@ -69,17 +73,16 @@ async fn accept(var l: quic.Listener, count: usize) {
 }
 
 async fn main() {
-    let kinds: [&[u8]; 1] = ["raft"]
-    let secrets: [rift.Secret; 1] = [rift.Secret { name: "name", value: "test" }]
-    let id = identity("client", &kinds, &secrets)
+    let secrets: [peers.Secret; 1] = [peers.Secret { name: "name", value: "test" }]
+    let id = identity("client", &secrets)
     var addr: [u8; 256] = [0; 256]
     if let Some(n) = env.get("QUIC_TEST_DIAL", &mut addr) {
         assert(n < addr.len())
-        await dial(&addr[0..n], &id, "rust", rift.RAFT)
-        await dial(&addr[0..n], &id, "rust", rift.BLOB)
+        await dial(&addr[0..n], &id, "remote", ECHO)
+        await dial(&addr[0..n], &id, "remote", UPLOAD)
         return
     }
-    let l = rift.listen(socket.localhost(0), &keys()).unwrap()
+    let l = peers.listen(socket.localhost(0), &keys(), &ALPN).unwrap()
     let target = socket.display_socket_addr(&quic.local_addr(&l))
     if env.get("QUIC_TEST_SERVE", &mut addr).is_some() {
         fmt.println("{}", target.bytes())
@@ -87,74 +90,78 @@ async fn main() {
         return
     }
     let h = await spawn accept(l, 5)
-    await dial(target.bytes(), &id, "server", rift.RAFT)
+    await dial(target.bytes(), &id, "server", ECHO)
     await h
+    await protocol_checks(id)
     await rejections(id)
     await concurrent()
     await duplicate_and_retry(&id)
+    await limits(&id)
     await snapshot(&id)
 }
 
-// Exercise the exact frame limit, including the two byte Rift prefix.
+// Exercise the exact frame limit, including the two byte peer prefix.
 async fn snapshot_server(var l: quic.Listener) {
     let c = (await quic.incoming(&mut l)).unwrap()
-    let kinds: [&[u8]; 1] = ["raft"]
-    let secrets: [rift.Secret; 1] = [rift.Secret { name: "name", value: "test" }]
-    var id = identity("server", &kinds, &secrets)
-    id.config_hash = "changed"
-    let peer = (await rift.welcome(&c, &id)).unwrap()
-    assert(peer.differs)
+    let secrets: [peers.Secret; 1] = [peers.Secret { name: "name", value: "test" }]
+    var id = identity("server", &secrets)
+    id.metadata = ""
+    let peer = (await peers.welcome(&c, &id)).unwrap()
+    assert(str.eq(&peer.name[0..peer.name.len()], "client"))
     var st = (await quic.next(&c, 5.s())).unwrap()
     var owner = sys.map_anon(quic.MAX_MESSAGE).unwrap()
     let received = host.view_mut(&mut owner, owner, quic.MAX_MESSAGE)
-    let msg = (await rift.read(&mut st, received, 120.s())).unwrap().unwrap()
-    assert(msg.kind == rift.SNAPSHOT && msg.end == quic.MAX_MESSAGE)
+    let msg = (await peers.read(&mut st, received, 120.s())).unwrap().unwrap()
+    assert(msg.kind == UPLOAD.code && msg.end == quic.MAX_MESSAGE)
     for i in 2..msg.end { assert(received[i] == ((i - 2) % 251) as u8) }
     sys.unmap_anon(owner, quic.MAX_MESSAGE).unwrap()
-    (await rift.respond(&mut st, rift.OK, "stored", 5.s())).unwrap()
+    (await peers.respond(&mut st, peers.OK, "stored", 5.s())).unwrap()
     quic.close_stream(st)
     let _ = await quic.closed(&c)
     quic.close(c)
     quic.close_listener(l)
 }
 
-async fn snapshot(id: &rift.Identity) {
+async fn snapshot(id: &peers.Identity) {
     var owner = sys.map_anon(quic.MAX_MESSAGE).unwrap()
     let snap = host.view_mut(&mut owner, owner, quic.MAX_MESSAGE)
     for i in 0..quic.MAX_MESSAGE { snap[i] = (i % 251) as u8 }
-    let l = rift.listen(socket.localhost(0), &keys()).unwrap()
+    let l = peers.listen(socket.localhost(0), &keys(), &ALPN).unwrap()
     let target = socket.display_socket_addr(&quic.local_addr(&l))
     let h = await spawn snapshot_server(l)
-    var r = rift.route("server", rift.Class.Bulk).unwrap()
-    assert((await rift.maintain(&mut r, id, target.bytes(), &keys())).unwrap().unwrap().differs)
+    var r = peers.route("server", peers.Class.Bulk, &ALPN).unwrap()
+    let peer = (await peers.maintain(&mut r, id, target.bytes(), &keys())).unwrap().unwrap()
+    assert(str.eq(&peer.metadata[0..peer.metadata.len()], "{}"))
     var out: [u8; 7] = [0; 7]
-    assert((await rift.call(&mut r, rift.RAFT, "", &mut out, 5.s())).is_err())
-    match await rift.call(&mut r, rift.SNAPSHOT, snap, &mut out, 5.s()) {
-        Err(rift.Error.Transport(quic.Error.TooLarge)) => {}
+    assert((await peers.call(&mut r, ECHO, "", &mut out, 5.s())).is_err())
+    match await peers.call(&mut r, UPLOAD, snap, &mut out, 5.s()) {
+        Err(peers.Error.Transport(quic.Error.TooLarge)) => {}
         _ => assert(false),
     }
-    assert((await rift.call(&mut r, rift.SNAPSHOT, &snap[0..quic.MAX_MESSAGE - 2], &mut out, 120.s())).unwrap() == 7)
+    assert((await peers.call(&mut r, UPLOAD, &snap[0..quic.MAX_MESSAGE - 2], &mut out, 120.s())).unwrap() == 7)
     assert(str.eq(&out[1..7], "stored"))
     sys.unmap_anon(owner, quic.MAX_MESSAGE).unwrap()
-    rift.close(r)
+    peers.close(r)
     await h
 }
 
-struct Membership { allow: bool }
-fn admit(policy: &Membership, _peer: &rift.Peer) -> bool { policy.allow }
+struct Membership { zone: &[u8] }
+fn admit(policy: &Membership, peer: &peers.Peer) -> bool {
+    var tape: [json.Node; 16] = [json.NODE; 16]
+    let fields = match json.parse(&peer.metadata[0..peer.metadata.len()], &mut tape) { Ok(v) => v, Err(_) => return false }
+    fields.get("zone").eq(policy.zone)
+}
 
 async fn reject(var l: quic.Listener) {
-    let kinds: [&[u8]; 1] = ["raft"]
-    let secrets: [rift.Secret; 1] = [rift.Secret { name: "name", value: "test" }]
-    let id = identity("server", &kinds, &secrets)
-    for i in 0..5 {
+    let secrets: [peers.Secret; 1] = [peers.Secret { name: "name", value: "test" }]
+    let id = identity("server", &secrets)
+    for i in 0..4 {
         let c = (await quic.incoming(&mut l)).unwrap()
-        match await rift.welcome_if(&c, &id, &Membership { allow: i != 4 }) {
-            Err(rift.Error.Token) => assert(i == 0),
-            Err(rift.Error.Secrets) => assert(i == 1),
-            Err(rift.Error.Cluster) => assert(i == 2),
-            Err(rift.Error.Identity) => assert(i == 3),
-            Err(rift.Error.Refused) => assert(i == 4),
+        match await peers.welcome_if(&c, &id, &Membership { zone: "east" }) {
+            Err(peers.Error.Token) => assert(i == 0),
+            Err(peers.Error.Secrets) => assert(i == 1),
+            Err(peers.Error.Identity) => assert(i == 3),
+            Err(peers.Error.Refused) => assert(i == 2),
             _ => assert(false),
         }
         let _ = await quic.closed(&c)
@@ -163,70 +170,124 @@ async fn reject(var l: quic.Listener) {
     quic.close_listener(l)
 }
 
-async fn rejections(id: rift.Identity) {
-    let l = rift.listen(socket.localhost(0), &keys()).unwrap()
+// Protocol mismatches and invalid local metadata must fail before
+// consuming the first stream. A valid hello on that connection still works.
+async fn protocol_checks(id: peers.Identity) {
+    let l = peers.listen(socket.localhost(0), &keys(), &ALPN).unwrap()
+    let target = socket.display_socket_addr(&quic.local_addr(&l))
+    let h = await spawn accept(l, 1)
+    let c = peers.connect(target.bytes(), &keys(), &ALPN).unwrap()
+    var wrong = id
+    wrong.alpn = "different/1"
+    match await peers.introduce(&c, &wrong, peers.Class.Control) {
+        Err(peers.Error.Identity) => {}
+        _ => assert(false),
+    }
+    var bad = id
+    bad.metadata = "{\"pr\\u006fof\":\"override\"}"
+    assert((await peers.introduce(&c, &bad, peers.Class.Control)).is_err())
+    bad.metadata = "{\"x\":1,\"\\u0078\":2}"
+    assert((await peers.introduce(&c, &bad, peers.Class.Control)).is_err())
+    bad.metadata = "[]"
+    assert((await peers.introduce(&c, &bad, peers.Class.Control)).is_err())
+    let peer = (await peers.introduce(&c, &id, peers.Class.Control)).unwrap()
+    assert(str.eq(&peer.metadata[0..peer.metadata.len()], "{\"zone\":\"east\",\"rank\":3}"))
+    var reply: [u8; 1] = [0; 1]
+    assert((await peers.request(&c, 240, "", &mut reply, 5.s())).is_err())
+    assert((await peers.send(&c, 241, "", 5.s())).is_err())
+    (await peers.ping(&c, 5.s())).unwrap()
+    var r = peers.route("server", peers.Class.Control, wrong.alpn).unwrap()
+    assert(peers.register(&mut r, id.name, &peer, true, c).is_err())
+    assert((await peers.maintain(&mut r, &id, target.bytes(), &keys())).is_err())
+    assert(peers.active(&r).is_none())
+    peers.close(r)
+    await h
+}
+
+async fn rejections(id: peers.Identity) {
+    let l = peers.listen(socket.localhost(0), &keys(), &ALPN).unwrap()
     let target = socket.display_socket_addr(&quic.local_addr(&l))
     let h = await spawn reject(l)
-    for i in 0..5 {
+    for i in 0..4 {
         var bad = id
         if i == 0 { bad.token = "xxxxxxxxxxxxxxxx" }
         if i == 1 { bad.secrets = &bad.secrets[0..0] }
-        if i == 2 { bad.cluster_id = "another" }
+        if i == 2 { bad.metadata = "{\"zone\":\"west\"}" }
         if i == 3 { bad.name = "server" }
-        let c = rift.connect(target.bytes(), &keys()).unwrap()
-        match await rift.introduce(&c, &bad, rift.Class.Control) {
-            Err(rift.Error.Refused) => {}
+        let c = peers.connect(target.bytes(), &keys(), &ALPN).unwrap()
+        match await peers.introduce(&c, &bad, peers.Class.Control) {
+            Err(peers.Error.Refused) => {}
             _ => assert(false),
         }
         quic.close(c)
     }
     await h
+
+    // The local policy also runs before an outbound route becomes active.
+    let server = peers.listen(socket.localhost(0), &keys(), &ALPN).unwrap()
+    let destination = socket.display_socket_addr(&quic.local_addr(&server))
+    let task = await spawn accept(server, 0)
+    var r = peers.route("server", peers.Class.Control, &ALPN).unwrap()
+    match await peers.maintain_if(&mut r, &id, destination.bytes(), &keys(), &Membership { zone: "west" }) {
+        Err(peers.Error.Refused) => {}
+        _ => assert(false),
+    }
+    assert(peers.active(&r).is_none())
+    peers.close(r)
+    await task
 }
 
 async fn opposing(var l: quic.Listener, addr: socket.SocketAddr) {
-    let kinds: [&[u8]; 1] = ["raft"]
-    let secrets: [rift.Secret; 1] = [rift.Secret { name: "name", value: "test" }]
-    let id = identity("server", &kinds, &secrets)
-    var r = rift.route("client", rift.Class.Control).unwrap()
+    let secrets: [peers.Secret; 1] = [peers.Secret { name: "name", value: "test" }]
+    let id = identity("server", &secrets)
+    var r = peers.route("client", peers.Class.Control, &ALPN).unwrap()
     let first = (await quic.incoming(&mut l)).unwrap()
-    let client = (await rift.welcome(&first, &id)).unwrap()
-    assert(rift.register(&mut r, id.name, &client, false, first).unwrap())
+    let client = (await peers.welcome(&first, &id)).unwrap()
+    assert(peers.register(&mut r, id.name, &client, false, first).unwrap())
     let target = socket.display_socket_addr(&addr)
-    let other = rift.connect(target.bytes(), &keys()).unwrap()
-    let peer = (await rift.introduce(&other, &id, rift.Class.Control)).unwrap()
-    assert(!rift.register(&mut r, id.name, &peer, true, other).unwrap())
-    assert(rift.retiring(&r).is_some())
-    await echo(rift.active(&r).unwrap())
-    let _ = await quic.closed(rift.active(&r).unwrap())
-    rift.close(r)
+    let other = peers.connect(target.bytes(), &keys(), &ALPN).unwrap()
+    let peer = (await peers.introduce(&other, &id, peers.Class.Control)).unwrap()
+    assert(!peers.register(&mut r, id.name, &peer, true, other).unwrap())
+    assert(peers.retiring(&r).is_some())
+    await echo(peers.active(&r).unwrap())
+    let _ = await quic.closed(peers.active(&r).unwrap())
+    peers.close(r)
     await accept(l, 1)
 }
 
-async fn duplicate_and_retry(id: &rift.Identity) {
-    var local = rift.listen(socket.localhost(0), &keys()).unwrap()
-    let l = rift.listen(socket.localhost(0), &keys()).unwrap()
+async fn duplicate_and_retry(id: &peers.Identity) {
+    var local = peers.listen(socket.localhost(0), &keys(), &ALPN).unwrap()
+    let l = peers.listen(socket.localhost(0), &keys(), &ALPN).unwrap()
     let target = socket.display_socket_addr(&quic.local_addr(&l))
     let h = await spawn opposing(l, quic.local_addr(&local))
-    var r = rift.route("server", rift.Class.Control).unwrap()
-    let _ = (await rift.maintain(&mut r, id, target.bytes(), &keys())).unwrap().unwrap()
-    let old = rift.generation(&r)
+    var options = peers.DEFAULT_ROUTE
+    options.initial_retry = 20.ms()
+    options.max_retry = 30.ms()
+    options.duplicate_grace = 0.ms()
+    options.ping_interval = 1.ms()
+    options.ping_timeout = 5.s()
+    var r = peers.route("server", peers.Class.Control, &ALPN, options).unwrap()
+    let _ = (await peers.maintain(&mut r, id, target.bytes(), &keys())).unwrap().unwrap()
+    let old = peers.generation(&r)
     let incoming = (await quic.incoming(&mut local)).unwrap()
-    let peer = (await rift.welcome(&incoming, id)).unwrap()
-    assert(!rift.register(&mut r, id.name, &peer, false, incoming).unwrap())
-    assert(rift.retiring(&r).is_some() && rift.generation(&r) == old)
-    (await rift.ping(rift.active(&r).unwrap(), 5.s())).unwrap()
-    rift.lost(&mut r, old)
-    assert(rift.active(&r).is_none())
-    match await rift.maintain(&mut r, id, target.bytes(), &keys()) {
-        Err(rift.Error.Backoff) => {}
+    let peer = (await peers.welcome(&incoming, id)).unwrap()
+    assert(!peers.register(&mut r, id.name, &peer, false, incoming).unwrap())
+    assert(peers.retiring(&r).is_some() && peers.generation(&r) == old)
+    await timer.after(2.ms())
+    assert((await peers.maintain(&mut r, id, target.bytes(), &keys())).unwrap().is_none())
+    assert(peers.retiring(&r).is_none())
+    peers.lost(&mut r, old)
+    assert(peers.active(&r).is_none())
+    match await peers.maintain(&mut r, id, target.bytes(), &keys()) {
+        Err(peers.Error.Backoff) => {}
         _ => assert(false),
     }
-    await timer.after(120.ms())
-    let _ = (await rift.maintain(&mut r, id, target.bytes(), &keys())).unwrap().unwrap()
-    rift.lost(&mut r, old)
-    assert(rift.generation(&r) > old)
-    (await rift.ping(rift.active(&r).unwrap(), 5.s())).unwrap()
-    rift.close(r)
+    await timer.after(40.ms())
+    let _ = (await peers.maintain(&mut r, id, target.bytes(), &keys())).unwrap().unwrap()
+    peers.lost(&mut r, old)
+    assert(peers.generation(&r) > old)
+    (await peers.ping(peers.active(&r).unwrap(), 5.s())).unwrap()
+    peers.close(r)
     quic.close_listener(local)
     await h
 }
@@ -239,16 +300,16 @@ static DONE: Atomic<u8> = Atomic.new(0)
 #[pool(18)]
 async fn concurrent_client(addr: socket.SocketAddr) {
     let target = socket.display_socket_addr(&addr)
-    let c = rift.connect(target.bytes(), &keys()).unwrap()
+    let c = peers.connect(target.bytes(), &keys(), &ALPN).unwrap()
     STARTED.add(1)
     (await quic.ready(&c)).unwrap()
-    (await rift.ping(&c, 5.s())).unwrap()
+    (await peers.ping(&c, 5.s())).unwrap()
     quic.close(c)
     DONE.add(1)
 }
 
 async fn concurrent() {
-    var l = rift.listen(socket.localhost(0), &keys()).unwrap()
+    var l = peers.listen(socket.localhost(0), &keys(), &ALPN).unwrap()
     for _i in 0..CLIENTS { await spawn concurrent_client(quic.local_addr(&l)) }
     while STARTED.load() != CLIENTS as u8 { await timer.after(1.ms()) }
     for _i in 0..CLIENTS {
@@ -259,4 +320,72 @@ async fn concurrent() {
     }
     while DONE.load() != CLIENTS as u8 { await timer.after(1.ms()) }
     quic.close_listener(l)
+}
+
+async fn limited_server(var l: quic.Listener) {
+    let c = (await quic.incoming(&mut l)).unwrap()
+    let secrets: [peers.Secret; 1] = [peers.Secret { name: "name", value: "test" }]
+    let _ = (await peers.welcome(&c, &identity("server", &secrets))).unwrap()
+    var st = (await quic.next(&c, 5.s())).unwrap()
+    var data: [u8; 1024] = [0; 1024]
+    match await peers.read(&mut st, &mut data, 5.s()) {
+        Err(peers.Error.Transport(quic.Error.TooLarge)) => {}
+        _ => assert(false),
+    }
+    match await peers.respond(&mut st, peers.OK, &data[0..512], 5.s()) {
+        Err(peers.Error.Transport(quic.Error.TooLarge)) => {}
+        _ => assert(false),
+    }
+    (await peers.respond(&mut st, peers.FAILED, "", 5.s())).unwrap()
+    quic.close_stream(st)
+    let _ = await quic.closed(&c)
+    quic.close(c)
+    quic.close_listener(l)
+}
+
+fn invalid_options(options: peers.RouteOptions) {
+    match peers.route("server", peers.Class.Control, &ALPN, options) {
+        Ok(r) => {
+            peers.close(r)
+            assert(false)
+        }
+        Err(peers.Error.Transport(quic.Error.Invalid)) => {}
+        Err(_) => assert(false),
+    }
+}
+
+async fn limits(id: &peers.Identity) {
+    var bad = peers.DEFAULT_ROUTE
+    bad.initial_retry = 0.ms()
+    invalid_options(bad)
+    bad.initial_retry = 6.s()
+    invalid_options(bad)
+    bad = peers.DEFAULT_ROUTE
+    bad.ping_timeout = 0.ms()
+    invalid_options(bad)
+    bad = peers.DEFAULT_ROUTE
+    bad.transport.max_message = 0
+    invalid_options(bad)
+
+    var server = quic.CLUSTER_OPTIONS
+    server.max_message = 512
+    let l = peers.listen(socket.localhost(0), &keys(), &ALPN, server).unwrap()
+    let target = socket.display_socket_addr(&quic.local_addr(&l))
+    let h = await spawn limited_server(l)
+    var options = peers.DEFAULT_ROUTE
+    options.transport.max_message = 513
+    var r = peers.route("server", peers.Class.Control, &ALPN, options).unwrap()
+    let _ = (await peers.maintain(&mut r, id, target.bytes(), &keys())).unwrap().unwrap()
+    let payload: [u8; 512] = [0; 512]
+    var out: [u8; 1] = [0; 1]
+    match await peers.call(&mut r, ECHO, &payload, &mut out, 5.s()) {
+        Err(peers.Error.Transport(quic.Error.TooLarge)) => {}
+        _ => assert(false),
+    }
+    match await peers.call(&mut r, ECHO, &payload[0..511], &mut out, 5.s()) {
+        Err(peers.Error.Failed) => {}
+        _ => assert(false),
+    }
+    peers.close(r)
+    await h
 }

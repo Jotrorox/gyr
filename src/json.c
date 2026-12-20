@@ -248,7 +248,8 @@ static void number(struct jr *r, struct json *v)
 	char buf[64];
 	size_t n = r->pos - start;
 	if (n >= sizeof buf) {
-		/* Longer than any double or int64 needs; still a number. */
+		/* Longer than our conversion buffer; still a number. */
+		v->number_overflow = 1;
 		v->kind = JSON_NUMBER;
 		v->d = r->s[start] == '-' ? -1e308 : 1e308;
 		return;
@@ -271,6 +272,8 @@ static void number(struct jr *r, struct json *v)
 		if (!over && (neg ? u <= (uint64_t)INT64_MAX + 1 : u <= (uint64_t)INT64_MAX)) {
 			v->is_int = 1;
 			v->i = neg ? (int64_t)(0 - u) : (int64_t)u;
+		} else {
+			v->number_overflow = 1;
 		}
 	}
 }
@@ -319,8 +322,8 @@ static struct json *value(struct jr *r, int depth)
 		}
 		for (;;) {
 			ws(r);
+			uint32_t kl = 0;
 			if (obj) {
-				uint32_t kl;
 				if (r->pos >= r->len || r->s[r->pos] != '"') {
 					fail(r, "expected a string key");
 					return NULL;
@@ -339,6 +342,7 @@ static struct json *value(struct jr *r, int depth)
 			struct json *e = value(r, depth + 1);
 			if (!e)
 				return NULL;
+			e->key_len = kl;
 			push(r->a, (void ***)&v->v, &v->n, &cap, e);
 			ws(r);
 			if (r->pos < r->len && r->s[r->pos] == ',') {

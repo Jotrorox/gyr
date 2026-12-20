@@ -29,12 +29,19 @@ pub const MISMATCH: u8 = 0x80    // | n: transaction n (from 0) is not the scrip
 // The selected test, and the verdict: the image's test block (docs/avr.md
 // §7, docs/tools.md §2.2).
 #[intrinsic] fn test_case() -> u8
+#[intrinsic] fn test_case_wide() -> u32
 #[intrinsic] fn test_verdict(v: u8)
 
 // The harness's: the verdict is RUNNING, and the test to run.
 pub fn begin() -> u8 {
     test_verdict(RUNNING)
     test_case()
+}
+
+// A suite with more than 256 cases needs the full selector.
+pub fn begin_wide() -> u32 {
+    test_verdict(RUNNING)
+    test_case_wide()
 }
 
 // The harness's: the test returned.

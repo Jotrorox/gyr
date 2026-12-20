@@ -5,6 +5,7 @@ use hal.timer
 use exec.event
 use os.clock
 
+// Default frame size, including any prefix. Raw streams have no frame limit.
 pub const MAX_MESSAGE: usize = 67108864
 
 // Cancellation must not commit a partial request as a valid shorter message.
@@ -88,12 +89,17 @@ async fn send_all(st: &mut Stream, data: &[u8], start: clock.Instant, timeout: D
     Ok(())
 }
 
+fn message_limit(owner: usize) -> Result<usize, Error> {
+    if owner == 0 { return Err(Error.Closed) }
+    Ok(config(session(owner).endpoint).options.max_message)
+}
+
 // The one-byte lookahead distinguishes an exact fit from a truncated
 // message. A successful read always consumed the FIN.
 async fn read_all(st: &mut Stream, out: &mut [u8], start: clock.Instant, timeout: Duration) -> Result<usize, Error> {
     var spins: usize = 0
     var n: usize = 0
-    let limit = smaller(out.len(), MAX_MESSAGE)
+    let limit = smaller(out.len(), message_limit(stream_at(st.slot).owner)?)
     var extra: [u8; 1] = [0; 1]
     loop {
         if clock.elapsed(&start) >= timeout { return Err(Error.Timeout) }
@@ -117,7 +123,8 @@ pub async fn read_message(st: &mut Stream, out: &mut [u8], timeout: Duration) ->
 }
 
 pub async fn reply(st: &mut Stream, data: &[u8], timeout: Duration, header: &[u8] = "") -> Result<(), Error> {
-    if header.len() > MAX_MESSAGE || data.len() > MAX_MESSAGE - header.len() { return Err(Error.TooLarge) }
+    let limit = message_limit(stream_at(st.slot).owner)?
+    if header.len() > limit || data.len() > limit - header.len() { return Err(Error.TooLarge) }
     let start = clock.now()
     if let Err(e) = await send_all(st, header, start, timeout) {
         stream_at(st.slot).stopped = true
@@ -142,7 +149,8 @@ async fn transfer(st: &mut Stream, header: &[u8], data: &[u8], want_reply: bool,
 
 // A separate prefix keeps large framed requests zero-copy at the API.
 pub async fn exchange(c: &Connection, data: &[u8], want_reply: bool, out: &mut [u8], timeout: Duration, header: &[u8] = "") -> Result<usize, Error> {
-    if header.len() > MAX_MESSAGE || data.len() > MAX_MESSAGE - header.len() { return Err(Error.TooLarge) }
+    let limit = message_limit(c.slot)?
+    if header.len() > limit || data.len() > limit - header.len() { return Err(Error.TooLarge) }
     let start = clock.now()
     loop {
         if clock.elapsed(&start) >= timeout { return Err(Error.Timeout) }

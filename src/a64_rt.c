@@ -1774,7 +1774,7 @@ void a64_emit_helpers(struct a64_ctx *C)
 
 /* ---- _start ---------------------------------------------------------------- */
 
-/* Parses the decimal string at x10 into the selected-test byte. */
+/* Parses the decimal string at x10 into the selected test index. */
 static void emit_parse_test_case(struct a64_ctx *C, struct a64_fn *fn)
 {
 	uint32_t loop = a64_label_new(C, fn), end = a64_label_new(C, fn);
@@ -1790,7 +1790,7 @@ static void emit_parse_test_case(struct a64_ctx *C, struct a64_fn *fn)
 	a64_emit_b_lbl(C, fn, loop);
 	a64_label_place(fn, end);
 	a64_emit_adrp_add(C, fn, A64_X9, C->bss_test_case_sym, 0);
-	emit(C, fn, a64_strb_uimm(A64_X11, A64_X9, 0));
+	emit(C, fn, a64_str_uimm(0, A64_X11, A64_X9, 0));
 }
 
 static uint64_t page_of(const struct a64_ctx *C)

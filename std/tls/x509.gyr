@@ -7,17 +7,14 @@
 // Ed25519 and RSA/SHA-256. Unsupported algorithms map to ALG_OTHER.
 
 use std.time
+use std.encoding.der.same
+use std.crypto.rsa.{RSA_KEY, rsa_params}
 
 pub const ALG_P384: u8 = 4
 const OID_P384: [u8; 5] = [0x2b, 0x81, 0x04, 0, 0x22]
 const OID_ECDSA_SHA384: [u8; 8] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 3]
 pub const ALG_RSA: u8 = 3
-const RSA_KEY: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1]
 const RSA_SHA256: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 11]
-
-fn rsa_params(d: &[u8], at: usize, end: usize) -> bool {
-    at == end || (at + 2 == end && d[at] == 5 && d[at + 1] == 0)
-}
 
 pub const ALG_OTHER: u8 = 0
 pub const ALG_P256: u8 = 1        // id-ecPublicKey on prime256v1; ecdsa-with-SHA256
@@ -56,18 +53,6 @@ const OID_CLIENT: [u8; 8] = [0x2b, 6, 1, 5, 5, 7, 3, 2]
 const OID_ANY: [u8; 4] = [0x55, 0x1d, 37, 0]
 const OID_SAN: [u8; 3] = [0x55, 0x1d, 0x11]
 const OID_BASIC: [u8; 3] = [0x55, 0x1d, 0x13]
-
-fn same(d: &[u8], t: &DerTlv, want: &[u8]) -> bool {
-    if t.len != want.len() {
-        return false
-    }
-    for i in 0..t.len {
-        if d[t.start + i] != want[i] {
-            return false
-        }
-    }
-    true
-}
 
 // A signatureAlgorithm (AlgorithmIdentifier) at d[at..]: ALG_*, and where
 // it ends. ecdsa-with-SHA256 has no parameters, Ed25519 none (RFC 5758

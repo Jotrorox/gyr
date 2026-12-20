@@ -1,0 +1,122 @@
+// Fixed-width arithmetic shared by elliptic curves and RSA.
+// Limbs are little-endian. L is positive and limbs_be reads 4 * L bytes.
+
+// a·b·R^-1 mod m, for a, b < m. CIOS: a row of a·b, then the multiple of
+// m that clears the low word, shifted out; t < 2m at the end, and the
+// subtraction of m is kept or not by a mask.
+pub fn mont_mul<L: usize>(a: &[u32; L], b: &[u32; L], m: &[u32; L], m0: u32) -> [u32; L] {
+    var t: [u32; L + 2] = [0; L + 2]
+    for i in 0..L {
+        var c: u64 = 0
+        let ai = a[i] as u64
+        for j in 0..L {
+            let s = ai *% (b[j] as u64) +% (t[j] as u64) +% c
+            t[j] = s as u32
+            c = s >> 32
+        }
+        let s8 = (t[L] as u64) +% c
+        t[L] = s8 as u32
+        t[L + 1] = (s8 >> 32) as u32
+        let q = (t[0] *% m0) as u64
+        var s = q *% (m[0] as u64) +% (t[0] as u64)
+        c = s >> 32
+        for j in 1..L {
+            s = q *% (m[j] as u64) +% (t[j] as u64) +% c
+            t[j - 1] = s as u32
+            c = s >> 32
+        }
+        s = (t[L] as u64) +% c
+        t[L - 1] = s as u32
+        t[L] = t[L + 1] +% (s >> 32) as u32
+    }
+    var r: [u32; L] = [0; L]
+    var borrow: u64 = 0
+    for j in 0..L {
+        let d = (t[j] as u64) -% (m[j] as u64) -% borrow
+        r[j] = d as u32
+        borrow = (d >> 32) & 1
+    }
+    // t - m is negative only when the borrow is not paid by the high word
+    let keep = 0 -% ((borrow as u32) & (t[L] ^ 1))
+    for j in 0..L {
+        r[j] = (t[j] & keep) | (r[j] & ~keep)
+    }
+    r
+}
+
+// a + b mod m, for a, b < m.
+pub fn mod_add<L: usize>(a: &[u32; L], b: &[u32; L], m: &[u32; L]) -> [u32; L] {
+    var s: [u32; L] = [0; L]
+    var c: u64 = 0
+    for j in 0..L {
+        let v = (a[j] as u64) +% (b[j] as u64) +% c
+        s[j] = v as u32
+        c = v >> 32
+    }
+    var r: [u32; L] = [0; L]
+    var borrow: u64 = 0
+    for j in 0..L {
+        let d = (s[j] as u64) -% (m[j] as u64) -% borrow
+        r[j] = d as u32
+        borrow = (d >> 32) & 1
+    }
+    let keep = 0 -% ((borrow as u32) & ((c as u32) ^ 1))
+    for j in 0..L {
+        r[j] = (s[j] & keep) | (r[j] & ~keep)
+    }
+    r
+}
+
+// a - b mod m, for a, b < m.
+pub fn mod_sub<L: usize>(a: &[u32; L], b: &[u32; L], m: &[u32; L]) -> [u32; L] {
+    var r: [u32; L] = [0; L]
+    var borrow: u64 = 0
+    for j in 0..L {
+        let d = (a[j] as u64) -% (b[j] as u64) -% borrow
+        r[j] = d as u32
+        borrow = (d >> 32) & 1
+    }
+    let add = 0 -% (borrow as u32)
+    var c: u64 = 0
+    for j in 0..L {
+        let v = (r[j] as u64) +% ((m[j] & add) as u64) +% c
+        r[j] = v as u32
+        c = v >> 32
+    }
+    r
+}
+
+// a mod m for a full-width modulus: at most one m off.
+pub fn reduce_once<L: usize>(a: &[u32; L], m: &[u32; L]) -> [u32; L] {
+    var r: [u32; L] = [0; L]
+    var borrow: u64 = 0
+    for j in 0..L {
+        let d = (a[j] as u64) -% (m[j] as u64) -% borrow
+        r[j] = d as u32
+        borrow = (d >> 32) & 1
+    }
+    let keep = 0 -% (borrow as u32)
+    for j in 0..L {
+        r[j] = (a[j] & keep) | (r[j] & ~keep)
+    }
+    r
+}
+
+// a < m, in time that does not depend on a.
+pub fn less_than<L: usize>(a: &[u32; L], m: &[u32; L]) -> bool {
+    var borrow: u64 = 0
+    for j in 0..L {
+        let d = (a[j] as u64) -% (m[j] as u64) -% borrow
+        borrow = (d >> 32) & 1
+    }
+    borrow == 1
+}
+
+pub fn limbs_be<L: usize>(b: &[u8]) -> [u32; L] {
+    var r: [u32; L] = [0; L]
+    for i in 0..L {
+        let o = (L - 1 - i) * 4
+        r[i] = (b[o] as u32) << 24 | (b[o + 1] as u32) << 16 | (b[o + 2] as u32) << 8 | b[o + 3] as u32
+    }
+    r
+}

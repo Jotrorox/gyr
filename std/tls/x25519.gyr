@@ -2,12 +2,14 @@
 // under Ed25519 (ed25519.gyr).
 //
 // A field element is eight 32-bit limbs in Montgomery form (x·2^256 mod
-// p), always below p, and the arithmetic is p256.gyr's: one Montgomery
+// p), always below p, and the arithmetic uses std.crypto.limbs: one Montgomery
 // multiplication (CIOS) with the modulus as an argument, additions and
 // subtractions that choose with masks. So nothing branches on a value or
 // indexes by one, and on a 32-bit part a multiplication is 128 products
 // of words (the 16-limb i64 form it replaces took about 25 times the
 // cycles on the ESP32-C3, docs/tls.md §11).
+
+use std.crypto.limbs.{mont_mul, mod_add, mod_sub, reduce_once}
 
 pub struct Fe25519 {
     v: [u32; 8],

@@ -215,6 +215,9 @@ struct opts {
 	 * resolved (it adds the harness, docs/tools.md §2.2) */
 	void (*load_hook)(struct program *p, void *ctx);
 	void *hook_ctx;
+	/* test and bench take arbitrarily many paths as one suite or tree. */
+	int nsuite_paths;
+	const char **suite_paths;
 	int ninputs;
 	const char *inputs[OPTS_MAX_INPUTS];
 };

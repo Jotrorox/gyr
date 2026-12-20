@@ -1,0 +1,7 @@
+# gyr.lock: the dependencies and the files read at compile time, written by gyr. Do not edit.
+version = 1
+
+[[read]]
+path = ".gyr/data.jpack"
+size = 224
+sha256 = "cd17c7ec0744af924e9cf1432bee7acb354c40b21d0cf1a558128699774d18d4"

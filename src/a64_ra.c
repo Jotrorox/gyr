@@ -90,7 +90,7 @@ static int insn_clobbers_caller_saved(const struct a64_ctx *C, const struct ir_i
 		case IRI_FSQRT:
 		case IRI_AS_STR:
 		case IRI_UNIT:
-		case IRI_TEST_CASE:
+		case IRI_TEST_CASE: case IRI_TEST_CASE_WIDE:
 		case IRI_TEST_VERDICT:
 		case IRI_ROM_U16:
 			return 0;

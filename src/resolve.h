@@ -339,7 +339,7 @@ struct program {
 	int bootloader;
 	/* The program is gyr test's harness (docs/tools.md §2.2), set by the
 	 * driver: the image keeps the test block below the reserved bytes, and
-	 * std.test's test_case and test_verdict built-ins reach it. */
+	 * test_image gives the selector width in bytes (1 or 4), otherwise 0. */
 	int test_image;
 	/* The image starts with the manifest's second-stage loader (BOOT2, docs/
 	 * thumb.md §2): set by the driver for an image for the part, not for

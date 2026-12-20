@@ -4,7 +4,8 @@
 use os.env
 use os.file
 use os.process
-use tls
+use std.crypto.rsa
+use std.crypto.hkdf
 
 fn read(path: &[u8], buf: &mut [u8]) {
     var f = file.open(path).unwrap()
@@ -25,18 +26,24 @@ fn encrypted(openssl: &[u8], msg: &[u8]) -> [u8; 128] {
 fn main() -> u8 {
     var path: [u8; 1024] = [0; 1024]
     let len = env.arg(1, &mut path).unwrap()
-    let key = tls.rsa_generate_1024().unwrap()
-    let der = tls.rsa_public_der(&key)
+    let key = rsa.generate_1024().unwrap()
+    let der = rsa.public_der(&key)
     file.write_all("public.der", &der).unwrap()
+    // The SHA-256 verifier keeps its 2048-bit minimum.
+    var short_key: [u8; 140] = [0; 140]
+    var short_sig: [u8; 128] = [0; 128]
+    read("short.der", &mut short_key)
+    read("short.sig", &mut short_sig)
+    assert(!rsa.verify_sha256(&short_key, "document", &short_sig, false))
     let msg = "0123456789abcdef"
     let c = encrypted(&path[0..len], msg)
     var data: [u8; 16] = [0; 16]
-    assert(tls.rsa_decrypt_v15(&key, &c, &mut data))
-    assert(tls.ct_eq(&data, msg))
+    assert(rsa.decrypt_v15(&key, &c, &mut data))
+    assert(hkdf.ct_eq(&data, msg))
     let token = encrypted(&path[0..len], "abcd")
     var verify: [u8; 4] = [0; 4]
-    assert(tls.rsa_decrypt_v15(&key, &token, &mut verify))
-    assert(tls.ct_eq(&verify, "abcd"))
+    assert(rsa.decrypt_v15(&key, &token, &mut verify))
+    assert(hkdf.ct_eq(&verify, "abcd"))
 
     // At the maximum length the separator follows eight padding
     // bytes. For a 16-byte output the expected separator also reads
@@ -44,28 +51,31 @@ fn main() -> u8 {
     let zeros: [u8; 117] = [0; 117]
     let full = encrypted(&path[0..len], &zeros)
     var plain: [u8; 117] = [1; 117]
-    assert(tls.rsa_decrypt_v15(&key, &full, &mut plain))
-    assert(tls.ct_eq(&plain, &zeros))
-    assert(tls.rsa_decrypt_v15(&key, &full, &mut data))
-    assert(!tls.ct_eq(&data, &zeros[0..16]))
+    assert(rsa.decrypt_v15(&key, &full, &mut plain))
+    assert(hkdf.ct_eq(&plain, &zeros))
+    assert(rsa.decrypt_v15(&key, &full, &mut data))
+    assert(!hkdf.ct_eq(&data, &zeros[0..16]))
     let rejected = data
-    assert(tls.rsa_decrypt_v15(&key, &full, &mut data))
-    assert(tls.ct_eq(&data, &rejected))
-    assert(!tls.rsa_decrypt_v15(&key, &c[0..127], &mut verify))
+    assert(rsa.decrypt_v15(&key, &full, &mut data))
+    assert(hkdf.ct_eq(&data, &rejected))
+    assert(!rsa.decrypt_v15(&key, &c[0..127], &mut verify))
     var long: [u8; 118] = [0; 118]
-    assert(!tls.rsa_decrypt_v15(&key, &c, &mut long))
-    assert(tls.rsa_decrypt_v15(&key, &der[29..157], &mut data))
-    assert(!tls.ct_eq(&data, &zeros[0..16]))
+    assert(!rsa.decrypt_v15(&key, &c, &mut long))
+    assert(rsa.decrypt_v15(&key, &der[29..157], &mut data))
+    assert(!hkdf.ct_eq(&data, &zeros[0..16]))
 
     var pubkey: [u8; 294] = [0; 294]
     var sig: [u8; 256] = [0; 256]
-    read("texture.der", &mut pubkey)
+    read("signer.der", &mut pubkey)
     read("signature", &mut sig)
-    assert(tls.rsa_verify_sha1(&pubkey, "textures", &sig))
-    assert(tls.rsa_verify_sha1(&pubkey[24..294], "textures", &sig))
-    assert(!tls.rsa_verify_sha1(&pubkey, "texture", &sig))
-    assert(!tls.rsa_verify(&pubkey[24..294], "textures", &sig, false))
+    assert(rsa.verify_sha1(&pubkey, "document", &sig))
+    assert(rsa.verify_sha1(&pubkey[24..294], "document", &sig))
+    assert(!rsa.verify_sha1(&pubkey, "documents", &sig))
+    assert(!rsa.verify_sha256(&pubkey[24..294], "document", &sig, false))
+    read("sha256.sig", &mut sig)
+    assert(rsa.verify_sha256(&pubkey[24..294], "document", &sig, false))
+    read("signature", &mut sig)
     pubkey[23] = 1
-    assert(!tls.rsa_verify_sha1(&pubkey, "textures", &sig))
+    assert(!rsa.verify_sha1(&pubkey, "document", &sig))
     0
 }

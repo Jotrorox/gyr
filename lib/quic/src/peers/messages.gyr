@@ -1,21 +1,17 @@
 use quic
 
-pub const RAFT: u8 = 1
-pub const PRESENCE: u8 = 2
-pub const PLAYER: u8 = 3
-pub const BUS: u8 = 4
-pub const LOAD: u8 = 5
-pub const QUEUE: u8 = 6
-pub const SNAPSHOT: u8 = 16
-pub const BLOB: u8 = 17
-
-pub fn class_of(kind: u8) -> Class {
-    if kind == SNAPSHOT || kind == BLOB { Class.Bulk } else { Class.Control }
-}
+// Applications assign codes and choose a traffic class for each route RPC.
+// Only the code goes on the wire. The class was negotiated at introduction.
+pub struct Kind { pub code: u8, pub class: Class }
 
 // The returned length includes the status byte. On Failed and Unhandled
 // the peer's diagnostic stays in the caller's buffer after that byte.
 pub async fn request(c: &quic.Connection, kind: u8, body: &[u8], out: &mut [u8], timeout: Duration) -> Result<usize, Error> {
+    if kind == HELLO || kind == PING { return Err(Error.Malformed) }
+    await exchange(c, kind, body, out, timeout)
+}
+
+async fn exchange(c: &quic.Connection, kind: u8, body: &[u8], out: &mut [u8], timeout: Duration) -> Result<usize, Error> {
     let header: [u8; 2] = [kind, 1]
     let n = match await quic.exchange(c, body, true, out, timeout, &header) {
         Ok(v) => v, Err(e) => return Err(Error.Transport(e)),
@@ -27,6 +23,7 @@ pub async fn request(c: &quic.Connection, kind: u8, body: &[u8], out: &mut [u8],
 }
 
 pub async fn send(c: &quic.Connection, kind: u8, body: &[u8], timeout: Duration) -> Result<(), Error> {
+    if kind == HELLO || kind == PING { return Err(Error.Malformed) }
     let header: [u8; 2] = [kind, 0]
     var none: [u8; 0] = []
     match await quic.exchange(c, body, false, &mut none, timeout, &header) {
@@ -48,7 +45,7 @@ pub async fn read(st: &mut quic.Stream, out: &mut [u8], timeout: Duration) -> Re
     let n = match await quic.read_message(st, out, timeout) {
         Ok(v) => v, Err(e) => return Err(Error.Transport(e)),
     }
-    if n < 2 {
+    if n < 2 || out[0] == HELLO {
         let _ = await respond(st, FAILED, "malformed message", timeout)
         return Err(Error.Malformed)
     }
@@ -61,6 +58,6 @@ pub async fn read(st: &mut quic.Stream, out: &mut [u8], timeout: Duration) -> Re
 
 pub async fn ping(c: &quic.Connection, timeout: Duration) -> Result<(), Error> {
     var status: [u8; 1] = [0; 1]
-    let _ = (await request(c, PING, "", &mut status, timeout))?
+    let _ = (await exchange(c, PING, "", &mut status, timeout))?
     Ok(())
 }

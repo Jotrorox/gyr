@@ -1,22 +1,28 @@
 use os.socket
 use os.clock
+use std.time
 
 // Durations in milliseconds. Zero disables keepalive or idle expiry.
 // Unaccepted Initial packets have their own bounded admission queue.
 pub struct Options {
     pub streams: usize,
     pub backlog: usize,
+    pub max_message: usize,
     pub handshake_ms: u32,
     pub idle_ms: u32,
     pub keepalive_ms: u32,
 }
 
-pub const DEFAULT_OPTIONS: Options = Options { streams: 1024, backlog: 128, handshake_ms: 10000, idle_ms: 0, keepalive_ms: 0 }
-pub const CLUSTER_OPTIONS: Options = Options { streams: 1024, backlog: 128, handshake_ms: 10000, idle_ms: 10000, keepalive_ms: 2000 }
+pub const DEFAULT_OPTIONS: Options = Options { streams: 1024, backlog: 128, max_message: MAX_MESSAGE, handshake_ms: 10000, idle_ms: 0, keepalive_ms: 0 }
+pub const CLUSTER_OPTIONS: Options = Options { streams: 1024, backlog: 128, max_message: MAX_MESSAGE, handshake_ms: 10000, idle_ms: 10000, keepalive_ms: 2000 }
 
-fn valid(o: Options) -> bool {
-    o.streams > 0 && o.streams <= 65536 && o.backlog > 0 && o.handshake_ms > 0 &&
+pub fn valid_options(o: Options) -> bool {
+    o.streams > 0 && o.streams <= 65536 && o.backlog > 0 && o.max_message > 0 && o.handshake_ms > 0 &&
         (o.idle_ms == 0 || o.keepalive_ms < o.idle_ms)
+}
+
+pub fn handshake_timeout(c: &Connection) -> Duration {
+    time.from_millis(config(session(c.slot).endpoint).options.handshake_ms as u64).unwrap()
 }
 
 pub fn remote(c: &Connection) -> socket.SocketAddr { socket.decode(&session(c.slot).addr) }
@@ -26,11 +32,11 @@ fn timeout(s: &Session, now: u64) -> bool {
     s.idle > 0 && now - s.last >= s.idle
 }
 
-// Validate both halves of a cluster identity without opening a socket.
+// Validate both halves of a peer identity without opening a socket.
 pub fn check_identity(chain: &[u8], key: &[u8], ca: &[u8]) -> Result<(), Error> {
     if ca.len() == 0 { return Err(Error.Invalid) }
     let ep = allocate_record<SocketState>()?
-    let result = configure(ep, true, "", ca, chain, key, "rift-cluster/1")
+    let result = configure(ep, true, "", ca, chain, key, "gyr-sync/1")
     free_record<SocketState>(ep)
     result
 }

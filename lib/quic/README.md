@@ -37,7 +37,7 @@ Supply both `chain` and `key` to present an identity when requested.
 Both peers default to ALPN `gyr-sync/1`. File paths are limited to
 4,095 bytes and names to 253 bytes. File reads are synchronous.
 
-For a Rift cluster each peer can use the same certificate in both roles.
+A peer can use the same certificate in both roles.
 It must allow both server and client authentication. Use a private CA
 and the cluster protocol on every dial and listener.
 
@@ -46,16 +46,16 @@ use quic
 use os.socket
 
 fn listen_cluster(addr: socket.SocketAddr) -> Result<quic.Listener, quic.Error> {
-    quic.listen(addr, "peer.pem", "peer-key.pem", "ca.pem", "rift-cluster/1")
+    quic.listen(addr, "peer.pem", "peer-key.pem", "ca.pem", "counter/1")
 }
 
 fn dial_cluster(addr: socket.SocketAddr, name: &[u8]) -> Result<quic.Connection, quic.Error> {
-    quic.connect(addr, name, "ca.pem", "peer.pem", "peer-key.pem", "rift-cluster/1")
+    quic.connect(addr, name, "ca.pem", "peer.pem", "peer-key.pem", "counter/1")
 }
 
 fn binding(c: &quic.Connection) -> Result<[u8; 32], quic.Error> {
     var out: [u8; 32] = [0; 32]
-    quic.export_keying_material(c, "rift-cluster/1 binding", "", &mut out)?
+    quic.export_keying_material(c, "counter/1 binding", "", &mut out)?
     Ok(out)
 }
 ```
@@ -66,48 +66,112 @@ after every reconnect. For a reconnecting client, call
 `Resync` or `Online`. The exporter uses the TLS 1.3 exporter master
 secret, the supplied label and the hash of the context.
 
-## Rift peer links
+## Peer links
 
-Import `quic.rift` for the `rift-cluster/1` wire protocol. See the
-[executable peer example](peer_tests/src/main.gyr) for both roles.
-`rift.Credentials` holds the chain, private key and CA paths.
-`quic.check_identity` parses the files and checks that the key matches
-the leaf without binding a socket. Certificate trust, validity, usage and
-the dialed server name are checked during the handshake.
+Import `quic.peers` for mutually authenticated control and bulk connections.
+The application chooses a protocol identifier (ALPN), its message codes and
+the metadata it advertises. See the [echo service](peer_tests/src/main.gyr)
+and [replicated counter](cluster_tests/src/main.gyr) for two applications.
 
-1. Call `rift.listen` and `await quic.incoming(&mut listener)`, or
-   `rift.connect(address, &keys)` with a `host:port` address. For concurrent
-   handshakes, use `quic.accept` and hand each connection to its own task.
-2. Run `await rift.welcome(&c, &id)` on the accepting side and
-   `await rift.introduce(&c, &id, class)` on the dialing side before
+```gyr
+use quic.peers
+
+const ALPN: [u8] = "counter/1"
+const UPDATE: peers.Kind = peers.Kind { code: 12, class: peers.Class.Control }
+const SNAPSHOT: peers.Kind = peers.Kind { code: 24, class: peers.Class.Bulk }
+```
+
+Use the same ALPN in `peers.listen`, `peers.connect`, `peers.route` and
+`Identity.alpn`. Choose 1–56 bytes with no NUL. The peer protocol uses
+the ALPN followed by ` binding` as its TLS exporter label and prefixes
+the role and secret proofs with the ALPN. Registering a connection checks
+the route’s protocol, remote name, class and channel binding.
+
+1. Supply the certificate chain, private key and CA paths in
+   `peers.Credentials`. Call `peers.listen(addr, &keys, &ALPN)` and
+   `await quic.incoming(&mut listener)`, or dial a `host:port` address
+   with `peers.connect(address, &keys, &ALPN)`. Use `quic.check_identity`
+   to check the local files and key match before opening a socket.
+2. Run `await peers.welcome(&c, &id)` on the accepting side and
+   `await peers.introduce(&c, &id, class)` on the dialing side before
    opening other streams. Close failed connections. Use `welcome_if` with
-   an `Admission` policy to check membership before sending a welcome.
-3. Keep a `rift.route(name, class)` per peer and class. `register` takes
-   ownership of the verified connection. The smaller peer name wins
-   competing dials. Continue servicing `retiring` during the five-second
-   grace period. `tick` polls both connections and closes expired ones.
-   Call `await rift.maintain` regularly to dial, reauthenticate, ping
-   control links and reconnect with 100 ms to 5 s backoff. Pass the
+   an `Admission` policy to inspect the peer before sending a welcome.
+3. Keep a `peers.route(name, class, &ALPN)` per remote peer and traffic
+   class. `register` takes ownership of the verified connection. The
+   smaller peer name wins competing dials. Continue servicing `retiring`
+   during the configured grace period. `tick` polls both connections and
+   closes expired ones. Call `await peers.maintain` regularly to dial,
+   reauthenticate, ping control links and reconnect with backoff. Pass the
    original generation to `lost` when reporting asynchronous failure.
-   Call `rift.close` to release both slots.
-4. Send requests with `rift.call` on a route, or `rift.request` and
-   `rift.send` on a connection. `class_of` assigns snapshots and blobs to
-   bulk, and Raft, presence, player, bus, load and queue to control.
-   For incoming streams, call `await quic.next`, then `await rift.read`
+   Call `peers.close` to release both slots.
+4. Send a request with `await peers.call(&mut route, UPDATE, body, &mut out, 5.s())`.
+   The kind’s class must match the route. On a raw connection,
+   `peers.request` and `peers.send` take a u8 code and the caller chooses
+   the connection. Codes 240 and 241 are reserved for hello and ping.
+   For incoming streams, call `await quic.next`, then `await peers.read`
    in a handler. A ping is handled automatically. Otherwise dispatch
-   `out[2..message.end]` to the application, use `rift.respond` for a
+   `out[2..message.end]` by `message.kind`, use `peers.respond` for a
    reply and release the stream. Successful replies include a status
    byte at offset zero, with the payload in `out[1..n]`.
 
-The hello uses a TLS exporter, a role-specific token proof and per-secret
-proofs. Provide a token of at least 16 bytes. An empty local cluster ID
-represents an unassigned cluster. Set `secrets_unknown` only for a
-joining peer without configuration. Mismatched known cluster IDs or
-shared secrets fail the handshake. `Peer.differs` reports a configuration
-hash mismatch so a rolling reload can proceed. Hellos are bounded to
-64 KiB with a 2,048-node JSON parser, 64-byte names, 256-byte metadata
-fields and 8 KiB for the encoded kinds array. Membership, seed discovery,
-application handlers and durable Raft state belong to the caller.
+### Identity and application metadata
+
+Peer names are 1–64 ASCII letters, digits, dots, hyphens or underscores.
+Supply a token of at least 16 bytes. Both endpoints must prove possession
+of the token and the same set of named secrets. Use an empty secret
+slice at both ends if the token is sufficient. Metadata cannot disable
+verification. The example below takes `token` from the application.
+
+```gyr
+let secrets: [peers.Secret; 0] = []
+let id = peers.Identity {
+    alpn: &ALPN, name: "worker-1", token: token, secrets: &secrets,
+    metadata: "{\"zone\":\"east\",\"rank\":3}",
+}
+```
+
+Set `Identity.metadata` to an empty slice or a JSON object. The encoder
+merges its fields into the top-level hello. The receiver exposes them as a
+JSON object in `Peer.metadata`, or `{}` when none were sent. Duplicate
+top-level keys and attempts to override `protocol`, `name`, `class`, `proof`
+or `secrets` are rejected, including escaped spellings. The hello fits in
+64 KiB and a 2,048-node JSON parser. The metadata object can occupy up to
+12 KiB, with up to 256 bytes per top-level key.
+
+Applications migrating from fixed hello fields should put addresses,
+versions, capabilities and other application fields in metadata. Validate
+membership and configuration in an `Admission` implementation with
+`fn admit(&self, peer: &peers.Peer) -> bool`. Pass it as the last argument
+to `welcome_if` before answering an incoming hello, `introduce_if` for a
+direct dial or `maintain_if` for every new outbound connection on a route.
+These checks run after proof verification. A rejected peer returns
+`Error.Refused` and never becomes active on the route.
+
+### Route settings
+
+Start with `peers.DEFAULT_ROUTE` and pass the result to `peers.route`.
+
+```gyr
+var settings = peers.DEFAULT_ROUTE
+settings.ping_interval = 2.s()
+settings.ping_timeout = 4.s()
+settings.initial_retry = 250.ms()
+settings.max_retry = 8.s()
+settings.duplicate_grace = 1.s()
+settings.transport.max_message = 1024 * 1024
+var route = peers.route("worker-2", peers.Class.Control, &ALPN, settings).unwrap()
+```
+
+By default control links ping every second with a 3 s timeout. A zero
+interval disables pings. Retries start at 100 ms and double up to 5 s.
+The initial delay must be at least one microsecond and no greater than
+the maximum. Duplicate links retire after 5 s by default. A zero grace
+period retires them on the next tick.
+
+The transport settings apply to each outbound dial. Supply a
+`quic.Options` value as the final argument to `peers.listen` for accepted
+connections or `peers.connect` for direct dials. `handshake_ms` also
+sets the timeout for individual peer hello operations.
 
 ## Async transport
 
@@ -115,8 +179,11 @@ application handlers and durable Raft state belong to the caller.
 `closed` drive the socket while waiting. Each message ends at FIN. A
 single deadline on `exchange` covers opening a stream, sending and waiting
 for the optional reply. Supply a destination slice as the reply limit.
-Oversized messages or replies return `Error.TooLarge`. The maximum is
-64 MiB **including** frame headers. Use `remote` for the peer address.
+Oversized messages or replies return `Error.TooLarge`. Each endpoint's
+`Options.max_message` limits sends and receives, including frame headers
+and peer hellos. It must be positive and defaults to 64 MiB. Raw stream
+reads and writes are independent of this limit. Use `remote` for the peer
+address.
 `shutdown` drains queued frames before sending a close reason.
 `disconnect` sends the close immediately. Both leave the handle for
 `close`. `stop` consumes a listener and closes its inbound connections,
@@ -138,8 +205,8 @@ sliding receive window. The optional final `Options` argument to
 the pending handshake backlog, handshake timeout, idle timeout and
 keepalive interval. Defaults are 1,024 streams per connection, 128 pending
 handshakes per listener and a 10 s handshake timeout. The default local
-idle and keepalive timers are disabled. `rift.listen` and `rift.connect`
-use `CLUSTER_OPTIONS` with a 10 s idle timeout and 2 s keepalive.
+idle and keepalive timers are disabled. `peers.listen` and `peers.connect`
+default to `CLUSTER_OPTIONS` with a 10 s idle timeout and 2 s keepalive.
 
 The sender uses a bounded packet window and RTT-based
 retransmission with backoff. It responds to peer key updates. There is
@@ -263,9 +330,10 @@ one listener and client for 16 connections. It checks a checkpoint round trip af
 and rejects stale acknowledgments. For a longer run in one process, set
 `QUIC_GENERATIONS` to a positive integer up to 1,000,000. The soak test
 has a 600 s limit. The peer executable also tests concurrent connections,
-proofs, admission, duplicate links, redial and an exact 64 MiB snapshot.
+proofs, admission in both directions, duplicate links, redial, different
+frame limits at each endpoint and an exact 64 MiB snapshot.
 It can run against a reference peer from the fixture directory. Set
-`QUIC_TEST_DIAL` to the address of a peer named `rust` with Raft and blob
+`QUIC_TEST_DIAL` to the address of a peer named `remote` with control and bulk
 echo handlers, or set `QUIC_TEST_SERVE=1` to print the bound address and
 answer one incoming request. Use the test identity and secrets in
 [the example](peer_tests/src/main.gyr).
@@ -287,4 +355,4 @@ checks both the new connection generation and the final readback.
 
 The processes use distinct peer names and share the bundled test
 certificate. The counter is in memory. This exercises peer transport
-and application-driven catch-up without running Rift or Raft.
+and application-driven catch-up across a restart.

@@ -2448,7 +2448,7 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 		}
 		return;
 	}
-	case IRI_TEST_CASE: case IRI_TEST_VERDICT: {   /* std.test (docs/tools.md §2.2) */
+	case IRI_TEST_CASE: case IRI_TEST_CASE_WIDE: case IRI_TEST_VERDICT: {   /* std.test (docs/tools.md §2.2) */
 		if (!A->img->test_case) {
 			error_at(in->sp, "%s reaches the test block, which only an image gyr test builds "
 				 "has", ir_intrinsic_name(in->aux));
@@ -2461,9 +2461,14 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 			return;
 		}
 		struct ov d = dst_ov(g, in);
-		int r = wd(&d, 0, R_XL);
-		avr_in(A, r, (uint16_t)A->img->test_case);
-		wdone(g, &d, 0, r);
+		for (uint32_t i = 0; i < d.n; i++) {
+			int r = wd(&d, i, R_XL);
+			if (A->img->test_case + i < A->img->test_verdict)
+				avr_in(A, r, (uint16_t)(A->img->test_case + i));
+			else
+				avr_op(A, AVR_EOR, r, r, 0);
+			wdone(g, &d, i, r);
+		}
 		return;
 	}
 	case IRI_FITS:
@@ -4919,13 +4924,12 @@ struct avr_image *avr_build(struct ir_program *ir, int opt)
 	img->micronucleus = (uint8_t)(p->micronucleus != 0);
 	img->bootloader = (uint8_t)(p->bootloader != 0);
 	img->stack_top = A.ramend - m->reserved;
-	/* A test image keeps two bytes more: the verdict and, below it, the
-	 * selected test (docs/tools.md §2.2). */
+	/* Keep the one-byte verdict above the selected test index. */
 	if (p->test_image) {
-		img->reserved = m->reserved + 2;
+		img->reserved = m->reserved + 1 + p->test_image;
 		img->stack_top = A.ramend - img->reserved;
 		img->test_verdict = A.ramend - m->reserved;
-		img->test_case = img->test_verdict - 1;
+		img->test_case = img->test_verdict - p->test_image;
 	}
 	/* The watchdog and the reset flags, as the manifest's SYSTEM names them
 	 * (docs/manifest.md §14). */

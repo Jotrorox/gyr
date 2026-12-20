@@ -36,7 +36,7 @@ struct Session {
 }
 
 fn endpoint(addr: SocketAddr, server: bool, name: &[u8], ca: &[u8], chain: &[u8], key: &[u8], alpn: &[u8], options: Options) -> Result<usize, Error> {
-    if !valid(options) { return Err(Error.Invalid) }
+    if !valid_options(options) { return Err(Error.Invalid) }
     let i = allocate_record<SocketState>()?
     if let Err(e) = configure(i, server, name, ca, chain, key, alpn) {
         free_record<SocketState>(i)

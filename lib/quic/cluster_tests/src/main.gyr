@@ -1,16 +1,21 @@
 // Three processes, one replicated counter. Alpha coordinates over control
 // connections. Bravo owns the counter and sends snapshots directly to Charlie.
 use quic
-use quic.rift
+use quic.peers
 use os.clock
 use os.env
 use os.process
 use os.socket
+use std.encoding.json
 use std.fmt
 use std.str
 
-fn keys() -> rift.Credentials {
-    rift.Credentials { chain: "cert.pem", key: "key.pem", ca: "ca.pem" }
+const ALPN: [u8] = "counter/1"
+const COUNTER: u8 = 12
+const SNAPSHOT: peers.Kind = peers.Kind { code: 24, class: peers.Class.Bulk }
+
+fn keys() -> peers.Credentials {
+    peers.Credentials { chain: "cert.pem", key: "key.pem", ca: "ca.pem" }
 }
 
 fn start(name: &[u8], address: &[u8], incarnation: u64) -> process.Child {
@@ -38,32 +43,38 @@ fn incoming(l: &mut quic.Listener) -> quic.Connection {
     }
 }
 
-fn welcome(c: &quic.Connection, id: &rift.Identity, name: &[u8], class: rift.Class, incarnation: u64) -> rift.Peer {
-    let peer = rift.welcome(c, id).block().unwrap()
+// Only this application needs the restart counter and advertised address.
+fn metadata(peer: &peers.Peer, tape: &mut [json.Node]) -> json.Value {
+    json.parse(&peer.metadata[0..peer.metadata.len()], tape).unwrap()
+}
+
+fn welcome(c: &quic.Connection, id: &peers.Identity, name: &[u8], class: peers.Class, incarnation: u64) -> peers.Peer {
+    let peer = peers.welcome(c, id).block().unwrap()
     assert(str.eq(&peer.name[0..peer.name.len()], name))
-    assert(!peer.differs && peer.incarnation == incarnation)
+    var tape: [json.Node; 16] = [json.NODE; 16]
+    assert(metadata(&peer, &mut tape).get("incarnation").as_u64().unwrap() == incarnation)
     match class {
-        rift.Class.Control => match peer.class { rift.Class.Control => {}, _ => assert(false) },
-        rift.Class.Bulk => match peer.class { rift.Class.Bulk => {}, _ => assert(false) },
+        peers.Class.Control => match peer.class { peers.Class.Control => {}, _ => assert(false) },
+        peers.Class.Bulk => match peer.class { peers.Class.Bulk => {}, _ => assert(false) },
     }
     peer
 }
 
 fn control_request(c: &quic.Connection, body: &[u8]) -> u8 {
     var out: [u8; 2] = [0; 2]
-    assert(rift.request(c, rift.BUS, body, &mut out, 5.s()).block().unwrap() == 2)
+    assert(peers.request(c, COUNTER, body, &mut out, 5.s()).block().unwrap() == 2)
     out[1]
 }
 
 fn receive(st: &mut quic.Stream, kind: u8, data: &mut [u8]) -> usize {
-    let msg = rift.read(st, data, 5.s()).block().unwrap().unwrap()
+    let msg = peers.read(st, data, 5.s()).block().unwrap().unwrap()
     assert(msg.kind == kind && msg.reply)
     msg.end
 }
 
 fn answer(var st: quic.Stream, value: u8) {
     let body: [u8; 1] = [value]
-    rift.respond(&mut st, rift.OK, &body, 5.s()).block().unwrap()
+    peers.respond(&mut st, peers.OK, &body, 5.s()).block().unwrap()
     quic.close_stream(st)
 }
 
@@ -74,18 +85,18 @@ fn expect_close(c: &quic.Connection) {
 fn read_counter(c: &quic.Connection, value: u8) {
     var st = quic.next(c, 5.s()).block().unwrap()
     var buf: [u8; 2] = [0; 2]
-    assert(receive(&mut st, rift.BUS, &mut buf) == 2)
+    assert(receive(&mut st, COUNTER, &mut buf) == 2)
     answer(st, value)
 }
 
-fn charlie(l: &mut quic.Listener, id: &rift.Identity, alpha: &quic.Connection) {
+fn charlie(l: &mut quic.Listener, id: &peers.Identity, alpha: &quic.Connection) {
     var value: u8 = 0
     read_counter(alpha, value)
     let bulk = incoming(l)
-    let _ = welcome(&bulk, id, "bravo", rift.Class.Bulk, 1)
+    let _ = welcome(&bulk, id, "bravo", peers.Class.Bulk, 1)
     var st = quic.next(&bulk, 5.s()).block().unwrap()
     var data: [u8; 3] = [0; 3]
-    assert(receive(&mut st, rift.SNAPSHOT, &mut data) == 3)
+    assert(receive(&mut st, SNAPSHOT.code, &mut data) == 3)
     value = data[2]
     answer(st, value)
     read_counter(alpha, value)
@@ -94,43 +105,44 @@ fn charlie(l: &mut quic.Listener, id: &rift.Identity, alpha: &quic.Connection) {
     quic.close(bulk)
 }
 
-fn bravo(id: &rift.Identity, alpha: &quic.Connection) {
+fn bravo(id: &peers.Identity, alpha: &quic.Connection) {
     var value: u8 = 0
-    var route = rift.route("charlie", rift.Class.Bulk).unwrap()
+    var route = peers.route("charlie", peers.Class.Bulk, &ALPN).unwrap()
     for round in 1..3 {
         var st = quic.next(alpha, 5.s()).block().unwrap()
         var data: [u8; 64] = [0; 64]
-        assert(receive(&mut st, rift.BUS, &mut data) == 3)
+        assert(receive(&mut st, COUNTER, &mut data) == 3)
         value += data[2]
         answer(st, value)
 
         var sync = quic.next(alpha, 5.s()).block().unwrap()
-        let n = receive(&mut sync, rift.BUS, &mut data)
+        let n = receive(&mut sync, COUNTER, &mut data)
         assert(str.starts_with(&data[2..n], "127.0.0.1:"))
         let start_time = clock.now()
         loop {
             assert(clock.elapsed(&start_time) < 5.s())
-            match rift.maintain(&mut route, id, &data[2..n], &keys()).block() {
+            match peers.maintain(&mut route, id, &data[2..n], &keys()).block() {
                 Ok(Some(peer)) => {
-                    assert(peer.incarnation == round as u64)
+                    var tape: [json.Node; 16] = [json.NODE; 16]
+                    assert(metadata(&peer, &mut tape).get("incarnation").as_u64().unwrap() == round as u64)
                     break
                 }
                 Ok(None) => clock.sleep(1.ms()),
-                Err(rift.Error.Backoff) => clock.sleep(5.ms()),
+                Err(peers.Error.Backoff) => clock.sleep(5.ms()),
                 Err(_) => assert(false),
             }
         }
-        assert(rift.generation(&route) == round as u64)
+        assert(peers.generation(&route) == round as u64)
         let snapshot: [u8; 1] = [value]
         var ack: [u8; 2] = [0; 2]
-        assert(rift.call(&mut route, rift.SNAPSHOT, &snapshot, &mut ack, 5.s()).block().unwrap() == 2)
+        assert(peers.call(&mut route, SNAPSHOT, &snapshot, &mut ack, 5.s()).block().unwrap() == 2)
         assert(ack[1] == value)
         answer(sync, value)
         // Keep acknowledging bulk frames until Charlie drains its connection.
-        expect_close(rift.active(&route).unwrap())
+        expect_close(peers.active(&route).unwrap())
     }
     expect_close(alpha)
-    rift.close(route)
+    peers.close(route)
 }
 
 fn finish(c: quic.Connection, child: process.Child) {
@@ -139,10 +151,10 @@ fn finish(c: quic.Connection, child: process.Child) {
     assert(process.success(&process.wait(child).unwrap()))
 }
 
-fn alpha(l: &mut quic.Listener, id: &rift.Identity) {
-    let b = start("bravo", id.address, 1)
+fn alpha(l: &mut quic.Listener, id: &peers.Identity, address: &[u8]) {
+    let b = start("bravo", address, 1)
     let control = incoming(l)
-    let _ = welcome(&control, id, "bravo", rift.Class.Control, 1)
+    let _ = welcome(&control, id, "bravo", peers.Class.Control, 1)
     var expected: u8 = 0
     for round in 1..3 {
         // The second increment happens after the first Charlie has exited.
@@ -151,15 +163,17 @@ fn alpha(l: &mut quic.Listener, id: &rift.Identity) {
             assert(control_request(&control, "\x05") == expected)
             fmt.println("charlie offline, bravo advanced to {}", expected)
         }
-        let c = start("charlie", id.address, round as u64)
+        let c = start("charlie", address, round as u64)
         let reader = incoming(l)
-        let peer = welcome(&reader, id, "charlie", rift.Class.Control, round as u64)
+        let peer = welcome(&reader, id, "charlie", peers.Class.Control, round as u64)
         assert(control_request(&reader, "") == 0)
         if round == 1 {
             expected += 7
             assert(control_request(&control, "\x07") == expected)
         }
-        assert(control_request(&control, &peer.address[0..peer.address.len()]) == expected)
+        var tape: [json.Node; 16] = [json.NODE; 16]
+        let destination = metadata(&peer, &mut tape).get("address").as_str().unwrap()
+        assert(control_request(&control, destination) == expected)
         assert(control_request(&reader, "") == expected)
         fmt.println("round {} verified bravo and charlie at {}", round, expected)
         finish(reader, c)
@@ -176,24 +190,26 @@ fn main() {
         assert(str.eq(&name[0..n], "charlie"))
         "charlie"
     }
-    let kinds: [&[u8]; 2] = ["bus", "snapshot"]
-    let secrets: [rift.Secret; 1] = [rift.Secret { name: "counter", value: "test" }]
-    var l = rift.listen(socket.localhost(0), &keys()).unwrap()
+    let secrets: [peers.Secret; 1] = [peers.Secret { name: "counter", value: "test" }]
+    var l = peers.listen(socket.localhost(0), &keys(), &ALPN).unwrap()
     let target = socket.display_socket_addr(&quic.local_addr(&l))
     let incarnation: u64 = if n == 0 { 1 } else {
         let len = env.arg(3, &mut generation).unwrap()
         str.parse_u64(&generation[0..len]).unwrap()
     }
-    let id = rift.Identity { name: local, address: target.bytes(), version: "1", cluster_id: "counter", raft_id: None,
-        incarnation: incarnation, kinds: &kinds, config_hash: "counter-v1", token: "local-test-token", secrets: &secrets, secrets_unknown: false }
+    var buf: [u8; 128] = [0; 128]
+    var w = json.writer(&mut buf)
+    w.begin_object().key("address").str(target.bytes()).key("incarnation").uint(incarnation).end()
+    let size = w.finish().unwrap()
+    let id = peers.Identity { alpn: &ALPN, name: local, metadata: &buf[0..size], token: "local-test-token", secrets: &secrets }
     if n == 0 {
-        alpha(&mut l, &id)
+        alpha(&mut l, &id, target.bytes())
         fmt.println("ok three-node counter and restart")
     } else {
         let len = env.arg(2, &mut address).unwrap()
         assert(str.starts_with(&address[0..len], "127.0.0.1:"))
-        let c = rift.connect(&address[0..len], &keys()).unwrap()
-        let peer = rift.introduce(&c, &id, rift.Class.Control).block().unwrap()
+        let c = peers.connect(&address[0..len], &keys(), &ALPN).unwrap()
+        let peer = peers.introduce(&c, &id, peers.Class.Control).block().unwrap()
         assert(str.eq(&peer.name[0..peer.name.len()], "alpha"))
         if str.eq(local, "bravo") { bravo(&id, &c) } else { charlie(&mut l, &id, &c) }
         quic.close(c)

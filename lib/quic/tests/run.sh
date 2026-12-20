@@ -17,5 +17,5 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 "$gyr" build --locked "$root/lib/quic/peer_tests" -o "$tmp/peer.exe"
 bounded 150 "$tmp/peer.exe" || exit $?
-echo 'ok Rift peer protocol and 64 MiB snapshot'
+echo 'ok peer protocol and 64 MiB snapshot'
 sh "$root/lib/quic/cluster_tests/run.sh" "$gyr" || exit $?

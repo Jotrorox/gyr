@@ -269,6 +269,7 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	run install sh "$root/test/install/run.sh" "$OUT/gyr" "$root"
 	# tools/svd2gyr against a miniature SVD (docs/manifest.md §16.4).
 	run tools:svd2gyr sh "$root/test/svd2gyr.sh" "$OUT"
+	run tools:jsonpack sh "$root/test/jsonpack.sh" "$OUT"
 	run ir_corpus sh "$root/test/ir_corpus.sh" "$OUT/gyr" "$root"
 	run sim_corpus sh "$root/test/sim_corpus.sh" "$OUT/gyr" "$root"
 	# Every program the RP2040 accepts, built by the Thumb backend and run
@@ -358,6 +359,8 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	run program:isr_rp2350 sh "$root/test/program/cpu/isr.sh" "$OUT/gyr" "$root" rp2350
 	# Scripted LSP sessions (docs/lsp.md §7): test/lsp/*.lsp against .expected.
 	run lsp sh "$root/test/lsp.sh" "$OUT/gyr" "$root"
+	# Test and benchmark discovery across large directory trees.
+	run discovery sh "$root/test/testing/discovery.sh" "$OUT/gyr"
 	# The standard library's own tests (docs/tools.md §2): every
 	# std/**/tests directory, built and run in the simulator (the SHT40
 	# and AHT20 drivers', std/drivers/*/tests, among them).

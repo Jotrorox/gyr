@@ -1314,7 +1314,7 @@ void x64_emit_start(struct x64_ctx *C)
 		x64_em_jmp(C, loop);
 		x64_place_label(C, end);
 		x64_place_label(C, noarg);
-		x64_em_store_sym(C, X64_SZ8, C->bss_test_case_sym, 0, X64_RAX);
+		x64_em_store_sym(C, X64_SZ32, C->bss_test_case_sym, 0, X64_RAX);
 	}
 	uint32_t req = simd_baseline(C->ir->p) & ~1u;
 	if (req)

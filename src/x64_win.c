@@ -782,7 +782,7 @@ void x64_win_test_arg(struct x64_ctx *C)
 	x64_em_alu_ri(C, X64_ALU_ADD, X64_SZ64, X64_RCX, 2);
 	x64_em_jmp(C, dig);
 	x64_place_label(C, end);
-	x64_em_store_sym(C, X64_SZ8, C->bss_test_case_sym, 0, X64_RAX);
+	x64_em_store_sym(C, X64_SZ32, C->bss_test_case_sym, 0, X64_RAX);
 }
 
 /* The vectored exception handler, first of all handlers, and room on the

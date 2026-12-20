@@ -1,5 +1,6 @@
 // TLS 1.2 full handshakes only (RFC 5246, 5288, 5289, 7627, 8422).
 // ECDHE, AES-128-GCM, SHA-256, extended master secret. No renegotiation.
+use std.crypto.rsa.verify_sha256_digest
 use std.stream.Stream
 use tls.mem
 use tls.mem.Cipher
@@ -282,7 +283,7 @@ fn verify12(d: &[u8], alg: u8, key: &[u8], hash: &[u8; 32]) -> bool {
     let scheme = (d[0] as u16) << 8 | d[1] as u16
     let sig = &d[4..d.len()]
     if alg == ALG_P256 && scheme == SIG_P256 { return p256_verify_der(key, hash, sig) }
-    alg == ALG_RSA && scheme == SIG_PSS && rsa_verify_hash(key, hash, sig, true)
+    alg == ALG_RSA && scheme == SIG_PSS && verify_sha256_digest(key, hash, sig, true)
 }
 
 async fn server12<T: Stream>(io: &mut T, slot: usize, id: &Identity, alpn: &[u8], auth: Option<&ClientAuth>, h: &Hello, offset: usize) -> Result<(), Error> {

@@ -163,8 +163,8 @@ struct avr_image {
 	struct avr_trap_site *traps;  /* every call of a trap stub, in address order */
 	uint32_t ntraps;
 	/* A test image (docs/tools.md §2.2): the data addresses of the selected
-	 * test and of the verdict, two bytes below the manifest's reserved
-	 * ones; 0 in any other image. */
+	 * test and of the verdict below the manifest's reserved bytes. The
+	 * difference is the selector width. Both are 0 in any other image. */
 	uint32_t test_case, test_verdict;
 };
 

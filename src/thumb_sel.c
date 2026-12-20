@@ -3122,7 +3122,7 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 		g->taken = mark;
 		return;
 	}
-	case IRI_TEST_CASE: case IRI_TEST_VERDICT: {
+	case IRI_TEST_CASE: case IRI_TEST_CASE_WIDE: case IRI_TEST_VERDICT: {
 		if (!T->img->test_case) {
 			error_at(in->sp, "%s reaches the test block, which only an image gyr test builds "
 				 "has", ir_intrinsic_name(in->aux));
@@ -3140,7 +3140,7 @@ static void gen_intrinsic(struct cg *g, const struct ir_insn *in)
 			struct val d = dst_val(g, in);
 			thumb_lit(T, b, T->img->test_case, UINT32_MAX);
 			int rd = dreg(g, &d, 0, b);
-			thumb_op(T, CM_LDRB_I, rd, b, 0, 0);
+			thumb_op(T, in->aux == IRI_TEST_CASE ? CM_LDRB_I : CM_LDR_I, rd, b, 0, 0);
 			put(g, &d, 0, rd);
 		}
 		g->taken = mark;

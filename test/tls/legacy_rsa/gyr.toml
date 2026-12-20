@@ -1,0 +1,5 @@
+[project]
+name = "legacy_rsa"
+
+[build]
+mono_budget = 60000

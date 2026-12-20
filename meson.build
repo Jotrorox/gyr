@@ -434,12 +434,20 @@ foreach t : ['pow5_tables', 'ryu_tables', 'svd2gyr', 'syscall2gyr']
   executable(t, 'tools/' + t + '.c', win32_src, include_directories : msvc ? inc : [])
 endforeach
 
+json_pack = executable('gyr-json-pack', 'tools/json-pack.c',
+  objects : core_lib.extract_objects('src/arena.c', 'src/json.c', win32_src),
+  include_directories : inc,
+  install : true,
+)
+install_data('tools/json-build.sh', install_dir : get_option('bindir'),
+  rename : 'gyr-json-build', install_mode : 'rwxr-xr-x')
+
 # The whole suite on this build directory (test/run.sh; GYR_BUILT: meson
 # has built it).
 test('suite', find_program('sh'),
   args : [src_root / 'test/run.sh'],
   env : {'OUT' : meson.current_build_dir(), 'GYR_BUILT' : '1'},
-  depends : gyr,
+  depends : [gyr, json_pack],
   timeout : 0,
   verbose : true,
 )

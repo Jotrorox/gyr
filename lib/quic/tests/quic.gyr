@@ -439,13 +439,13 @@ fn generations() -> usize {
 
 #[test]
 fn reconnect_and_resync() {
-    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "ca.pem", "rift-cluster/1").unwrap()
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "ca.pem", "test-cluster/1").unwrap()
     var policy = quic.DEFAULT_RETRY
     policy.initial = 1.ms()
     policy.retries = 1
-    var c = quic.client(quic.local_addr(&l), "localhost", "ca.pem", policy, "cert.pem", "key.pem", "rift-cluster/1").unwrap()
+    var c = quic.client(quic.local_addr(&l), "localhost", "ca.pem", policy, "cert.pem", "key.pem", "test-cluster/1").unwrap()
     var previous: [u8; 32] = [0; 32]
-    let label: &[u8] = "rift-cluster/1 binding"
+    let label: &[u8] = "test-cluster/1 binding"
     for i in 0..generations() {
         var s = next_server(&mut l, &mut c)
         let generation = next_generation(&mut s, &mut c)
@@ -581,11 +581,11 @@ fn resync_timeout_is_bounded() {
 
 #[test]
 fn mutual_tls_and_binding() {
-    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "ca.pem", "rift-cluster/1").unwrap()
-    var c = quic.connect(quic.local_addr(&l), "127.0.0.1", "ca.pem", "client.pem", "client-key.pem", "rift-cluster/1").unwrap()
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "ca.pem", "test-cluster/1").unwrap()
+    var c = quic.connect(quic.local_addr(&l), "127.0.0.1", "ca.pem", "client.pem", "client-key.pem", "test-cluster/1").unwrap()
     var a: [u8; 32] = [0; 32]
     var b: [u8; 32] = [0; 32]
-    let label: &[u8] = "rift-cluster/1 binding"
+    let label: &[u8] = "test-cluster/1 binding"
     assert(quic.export_keying_material(&c, label, "", &mut a).is_err())
     var s = handshake(&mut l, &mut c)
     quic.export_keying_material(&c, label, "", &mut a).unwrap()
@@ -690,7 +690,7 @@ fn rejects_wrong_ip_and_protocol() {
     }
     quic.close(s)
     quic.close(c)
-    var other = quic.connect(quic.local_addr(&l), "localhost", "ca.pem", "", "", "rift-cluster/1").unwrap()
+    var other = quic.connect(quic.local_addr(&l), "localhost", "ca.pem", "", "", "test-cluster/1").unwrap()
     loop {
         assert(clock.elapsed(&start) < 3.s())
         match quic.poll(&mut other) {
@@ -761,11 +761,11 @@ fn abandon_reply() {
 fn cluster_stream_capacity() {
     quic.check_identity("cert.pem", "key.pem", "ca.pem").unwrap()
     assert(quic.check_identity("cert.pem", "foreign-key.pem", "ca.pem").is_err())
-    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "ca.pem", "rift-cluster/1", quic.CLUSTER_OPTIONS).unwrap()
-    var c = quic.connect(quic.local_addr(&l), "localhost", "ca.pem", "cert.pem", "key.pem", "rift-cluster/1", quic.CLUSTER_OPTIONS).unwrap()
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "ca.pem", "test-cluster/1", quic.CLUSTER_OPTIONS).unwrap()
+    var c = quic.connect(quic.local_addr(&l), "localhost", "ca.pem", "cert.pem", "key.pem", "test-cluster/1", quic.CLUSTER_OPTIONS).unwrap()
     var s = handshake(&mut l, &mut c)
     assert(quic.remote(&c).port == quic.local_addr(&l).port && quic.remote(&s).port != 0)
-    assert(quic.authenticated(&c, "rift-cluster/1", false) && quic.authenticated(&s, "rift-cluster/1", true))
+    assert(quic.authenticated(&c, "test-cluster/1", false) && quic.authenticated(&s, "test-cluster/1", true))
     // Closing a handle only queues the FIN. Without polling all 1,024
     // streams remain in flight and the next open must wait for credit.
     for i in 0..1024 {

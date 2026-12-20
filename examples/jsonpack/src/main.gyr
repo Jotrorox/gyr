@@ -1,0 +1,13 @@
+use encoding.json.packed
+use fmt
+
+const DATA: [u8] = comptime io.read_bytes(".gyr/data.jpack")
+
+fn main() {
+    let root = packed.open(&DATA).unwrap()
+    let product = root.get("labels/en").get("product").as_str().unwrap()
+    let catalog = root.get("catalog")
+    let size = catalog.get("sizes").index_of("medium").unwrap()
+    let cents = catalog.get("prices").at(size).as_i64().unwrap()
+    fmt.println("{} costs {} cents", product, cents)
+}

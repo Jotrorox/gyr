@@ -1,6 +1,8 @@
 // NIST P-384 (SEC 2 secp384r1), for verification only. The arithmetic
 // and complete point addition are shared with P-256. R = 2^384.
 // Generator, b and 1 are in Montgomery form.
+use std.crypto.limbs.{mont_mul, mod_add, mod_sub, reduce_once, less_than, limbs_be}
+
 const P384: [u32; 12] = [
     0xffffffff, 0x00000000, 0x00000000, 0xffffffff, 0xfffffffe, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
 ]

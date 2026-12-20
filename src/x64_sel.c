@@ -1932,13 +1932,13 @@ static void gen_intrinsic(struct x64_cg *g, const struct ir_insn *in)
 		}
 		return;
 	}
-	case IRI_TEST_CASE:
+	case IRI_TEST_CASE: case IRI_TEST_CASE_WIDE:
 		if (C->bss_test_case_sym == UINT32_MAX)
 			C->bss_test_case_sym = x64_add_bss(C, 8u, 8u);
 		if (d.kind != V_NONE) {
 			uint8_t rd = dst_gpr(&d, 0, X64_SCR0);
 			x64_em_lea_sym(C, X64_SCR1, C->bss_test_case_sym, 0);
-			x64_em_load(C, 1, 0, rd, AT(X64_SCR1, 0));
+			x64_em_load(C, in->aux == IRI_TEST_CASE ? 1 : 4, 0, rd, AT(X64_SCR1, 0));
 			store_gpr(g, &d, 0, rd);
 		}
 		return;

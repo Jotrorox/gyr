@@ -1,0 +1,189 @@
+use pdf
+use gfx.testfont
+use std.bytes
+use std.str
+use std.str.utf8
+
+fn table(data: &[u8], tag: &[u8]) -> usize {
+    let r = str.find_str(data, tag).unwrap()
+    bytes.get_u32be(data, r + 8) as usize
+}
+
+#[test]
+fn embedded_program_and_kerning() {
+    var data: [u8; >..] = []
+    testfont.ttf(&mut data)
+    let face = pdf.truetype(&data).unwrap()
+    let f = pdf.Font.Embedded(&face)
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    assert(pdf.text_width(f, 10.0, "Ao").unwrap() == 11.5)
+    pdf.text_right(&mut doc, 100.0, 20.0, f, 10.0, "Ao").unwrap()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    pdf.text(&mut doc, 10.0, 20.0, f, 10.0, "oA").unwrap()
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    check_file(&out, 2, 1)
+    assert(str.count_str(&out, &data) == 1)
+    assert(str.contains(&out, "/F4 10 0 R"))
+    assert(str.contains(&out, "/Encoding /Identity-H"))
+    assert(str.contains(&out, "/DescendantFonts [11 0 R] /ToUnicode 15 0 R"))
+    assert(str.contains(&out, "/FontDescriptor 12 0 R /CIDToGIDMap 14 0 R /W [1 [600 600 "))
+    assert(str.contains(&out, "/FontFile2 13 0 R"))
+    assert(str.contains(&out, "88.500 20.000 Tm <0001> Tj"))
+    assert(str.contains(&out, "94.000 20.000 Tm <0002> Tj"))
+    assert(str.contains(&out, b"stream\n\0\0\0\x05\0\x04\nendstream"))
+    assert(str.contains(&out, "2 beginbfchar\n<0001> <0041>\n<0002> <006F>"))
+    var copy: [u8; >..<] = []
+    pdf.write(&doc, &mut copy).unwrap()
+    assert(str.eq(&out, &copy))
+    pdf.clear(&mut doc)
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    pdf.write(&doc, &mut out).unwrap()
+    check_file(&out, 1, 0)
+    assert(!str.contains(&out, "/FontFile2"))
+}
+
+#[test]
+fn supplementary_planes_and_shared_outlines() {
+    var data: [u8; >..] = []
+    testfont.shaping(&mut data, true)
+    // Replace the last three format-12 groups with CJK, a supplementary
+    // scalar and the last Unicode scalar. All alias the same outline.
+    let groups = table(&data, "cmap") + 28
+    let cps: [u32; 3] = [0x4E2D, 0x1F600, 0x10FFFF]
+    for i in 0..3 {
+        let p = groups + 12 * (10 + i)
+        bytes.set_u32be(&mut data, p, cps[i])
+        bytes.set_u32be(&mut data, p + 4, cps[i])
+        bytes.set_u32be(&mut data, p + 8, 5)
+    }
+    let face = pdf.truetype(&data).unwrap()
+    let f = pdf.Font.Embedded(&face)
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    var s: [u8; >..<] = []
+    s.extend("中😀")
+    assert(utf8.push(&mut s, 0x10FFFF))
+    s.extend("😀")
+    pdf.text(&mut doc, 10.0, 20.0, f, 12.0, &s).unwrap()
+    s.clear()
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    assert(str.contains(&out, "3 beginbfchar\n<0001> <4E2D>\n<0002> <D83DDE00>\n<0003> <DBFFDFFF>"))
+    assert(str.count_str(&out, "<0002> Tj") == 2)
+    assert(str.contains(&out, b"stream\n\0\0\0\x05\0\x05\0\x05\nendstream"))
+    let (a, b) = pdf.wrap(f, 10.0, 6.0, "中😀").unwrap()
+    assert(str.eq(a, "中") && str.eq(b, "😀"))
+}
+
+#[test]
+fn fallback_bidi_and_ligatures() {
+    var a: [u8; >..] = []
+    var b: [u8; >..] = []
+    testfont.ttf(&mut a)
+    testfont.shaping(&mut b, true)
+    let faces = [pdf.truetype(&a).unwrap(), pdf.truetype(&b).unwrap()]
+    let f = pdf.Font.Fallback(&faces)
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    pdf.text(&mut doc, 10.0, 20.0, f, 10.0, "Hאב").unwrap()
+    pdf.text(&mut doc, 10.0, 40.0, f, 10.0, "لا").unwrap()
+    let single = pdf.Font.Embedded(&faces[1])
+    pdf.text(&mut doc, 10.0, 60.0, single, 10.0, "fi").unwrap()
+    assert(pdf.text_width(single, 10.0, "fi").unwrap() == 4.5)
+    let (line, rest) = pdf.wrap(single, 10.0, 4.5, "fi fi").unwrap()
+    assert(str.eq(line, "fi") && str.eq(rest, "fi"))
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    check_file(&out, 1, 2)
+    assert(str.contains(&out, "/F4 8 0 R /F5 14 0 R"))
+    assert(str.contains(&out, "<0001> <05D1>\n<0002> <05D0>"))
+    assert(str.contains(&out, "<0003> <06440627>"))
+    assert(str.contains(&out, "<0004> <00660069>"))
+    assert(str.contains(&out, b"stream\n\0\0\0\x0B\0\x0A\0\x16\0\x04\nendstream"))
+    single_line(10.0, 20.0, f, 10.0, "אב אב", &mut out)
+    assert(str.count_str(&out, " Tf\n") == 1)
+    assert(str.contains(&out, "<0003> <0020>"))
+}
+
+#[test]
+fn grapheme_wrapping_and_cmap_blocks() {
+    var data: [u8; >..] = []
+    testfont.ttf(&mut data)
+    let face = pdf.truetype(&data).unwrap()
+    let f = pdf.Font.Embedded(&face)
+    let (a, rest) = pdf.wrap(f, 10.0, 1.0, "A️A").unwrap()
+    assert(str.eq(a, "A️") && str.eq(rest, "A"))
+    var s: [u8; >..] = []
+    for i in 0..101 {
+        s.push(65)
+        assert(utf8.push(&mut s, 0xE0100 + i as u32))
+    }
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    pdf.text(&mut doc, 10.0, 20.0, f, 8.0, &s).unwrap()
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    check_file(&out, 1, 1)
+    assert(str.contains(&out, "100 beginbfchar\n<0001> <0041DB40DD00>"))
+    assert(str.contains(&out, "endbfchar\n1 beginbfchar\n<0065> <0041DB40DD64>"))
+}
+
+#[test]
+fn errors_before_any_embedding() {
+    var data: [u8; >..<] = []
+    testfont.ttf(&mut data)
+    assert(pdf.truetype(&data[0..20]).is_err())
+    let os = table(&data, "OS/2")
+    bytes.set_u16be(&mut data, os + 8, 2)
+    if let Err(e) = pdf.truetype(&data) { assert(e == pdf.Error.RestrictedFont) } else { assert(false) }
+    bytes.set_u16be(&mut data, os + 8, 0)
+    let face = pdf.truetype(&data).unwrap()
+    let f = pdf.Font.Embedded(&face)
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    assert(pdf.text(&mut doc, 0.0, 0.0, f, 10.0, "Hi😀") == Err(pdf.Error.MissingGlyph))
+    assert(pdf.text(&mut doc, 0.0, 0.0, f, 10.0, b"Hi\xed\xa0\x80") == Err(pdf.Error.InvalidUtf8))
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    assert(!str.contains(&out, "/Type0"))
+    var cff: [u8; >..] = []
+    testfont.otf(&mut cff)
+    assert(pdf.truetype(&cff).is_err())
+    var collection: [u8; >..] = []
+    testfont.ttc(&mut collection)
+    assert(pdf.truetype(&collection).is_err())
+}
+
+#[test]
+fn combining_mark_join_control_and_invalid_wrap() {
+    var data: [u8; >..] = []
+    testfont.shaping(&mut data, true)
+    // Replace the first Hebrew mapping with a combining acute.
+    let p = table(&data, "cmap") + 28 + 12 * 8
+    bytes.set_u32be(&mut data, p, 0x301)
+    bytes.set_u32be(&mut data, p + 4, 0x301)
+    let face = pdf.truetype(&data).unwrap()
+    let f = pdf.Font.Embedded(&face)
+    let (a, b) = pdf.wrap(f, 10.0, 6.0, "ÁA").unwrap()
+    assert(str.eq(a, "Á") && str.eq(b, "A"))
+    assert(pdf.wrap(f, 10.0, 100.0, b"A\xff").is_err())
+    assert(pdf.wrap(f, 10.0, 100.0, "A😀").is_err())
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    // U+200D has no glyph and contributes no width.
+    let s = b"A\xe2\x80\x8dA"
+    assert(pdf.text_width(f, 10.0, s).unwrap() == 12.0)
+    pdf.text(&mut doc, 10.0, 20.0, f, 10.0, s).unwrap()
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    assert(str.contains(&out, "<0001> <0041200D>\n<0002> <0041>"))
+}
+
+fn single_line(x: f32, y: f32, font: pdf.Font, size: f32, text: &[u8], out: &mut [u8; >..<]) {
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    pdf.text(&mut doc, x, y, font, size, text).unwrap()
+    pdf.write(&doc, out).unwrap()
+}

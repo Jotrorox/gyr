@@ -1,0 +1,96 @@
+// A printable specimen. All typefaces are supplied by the caller.
+use fmt
+use os.env
+use os.file
+use os.stdio
+use pdf
+
+fn heading(doc: &mut pdf.Document, y: f32, title: &[u8]) -> Result<(), pdf.Error> {
+    pdf.fill_color(doc, 0, 105, 97)?
+    pdf.text(doc, 46.0, y, pdf.Font.HelveticaBold, 10.0, title)?
+    pdf.line(doc, 46.0, y + 10.0, 549.0, y + 10.0)?
+    pdf.fill_color(doc, 24, 39, 55)
+}
+
+fn load(data: &[u8], ends: &[usize], fonts: &mut [pdf.Face; >..]) -> Result<(), pdf.Error> {
+    let weights: [f32; 4] = [200.0, 400.0, 650.0, 900.0]
+    var axes = [pdf.Axis { tag: "wght", value: 0.0 }]
+    for weight in weights {
+        axes[0].value = weight
+        for j in 0..2 {
+            fonts.push(pdf.variable(&data[ends[j]..ends[j + 1]], &axes)?)
+        }
+    }
+    for i in 2..5 {
+        fonts.push(pdf.opentype(&data[ends[i]..ends[i + 1]])?)
+    }
+    Ok(())
+}
+
+fn specimen(fonts: &[pdf.Face], out: &mut [u8; >..<]) -> Result<(), pdf.Error> {
+    let labels: [&[u8]; 4] = ["200", "400", "650", "900"]
+    var doc = pdf.new()
+    pdf.page(&mut doc, 595.28, 841.89)?
+    pdf.stroke_color(&mut doc, 178, 199, 198)?
+    pdf.line_width(&mut doc, 0.65)?
+    pdf.fill_color(&mut doc, 0, 105, 97)?
+    pdf.text(&mut doc, 46.0, 53.0, pdf.Font.HelveticaBold, 10.0, "GYR    /    PDF")?
+    pdf.text_right(&mut doc, 549.0, 53.0, pdf.Font.Helvetica, 10.0, "OPENTYPE     01")?
+    pdf.fill_color(&mut doc, 24, 39, 55)?
+    pdf.text(&mut doc, 44.0, 117.0, pdf.Font.Embedded(&fonts[5]), 51.0, "Type specimen")?
+    heading(&mut doc, 167.0, "01     VARIABLE WEIGHT")?
+    pdf.text(&mut doc, 46.0, 204.0, pdf.Font.Courier, 10.0, "wght")?
+    pdf.text(&mut doc, 105.0, 204.0, pdf.Font.HelveticaBold, 11.0, "TrueType")?
+    pdf.text(&mut doc, 337.0, 204.0, pdf.Font.HelveticaBold, 11.0, "CFF2")?
+    for i in 0..4 {
+        let y = 247.0 + 46.0 * i as f32
+        pdf.text(&mut doc, 46.0, y, pdf.Font.Courier, 11.0, labels[i])?
+        for j in 0..2 {
+            pdf.text(&mut doc, 105.0 + 232.0 * j as f32, y, pdf.Font.Embedded(&fonts[2 * i + j]), 25.0, "Café & office")?
+        }
+    }
+    heading(&mut doc, 441.0, "02     COMPLEX SCRIPTS")?
+    pdf.text(&mut doc, 46.0, 481.0, pdf.Font.Helvetica, 11.0, "Devanagari")?
+    pdf.text(&mut doc, 46.0, 525.0, pdf.Font.Embedded(&fonts[9]), 28.0, "नमस्ते हिन्दी प्रिये ज्ञान")?
+    pdf.text_right(&mut doc, 549.0, 565.0, pdf.Font.Helvetica, 11.0, "Arabic")?
+    pdf.text_right(&mut doc, 549.0, 608.0, pdf.Font.Embedded(&fonts[10]), 30.0, "مرحباً بالعالم")?
+    heading(&mut doc, 661.0, "03     COLOUR EMOJI    /    COLR v1")?
+    let icons: [&[u8]; 7] = ["😀", "👩🏽‍💻", "🌈", "🦋", "🎨", "🇬🇧", "🌍"]
+    for i in 0..icons.len() {
+        pdf.text(&mut doc, 46.0 + 75.0 * i as f32, 741.0, pdf.Font.Embedded(&fonts[8]), 40.0, icons[i])?
+    }
+    pdf.line(&mut doc, 46.0, 782.0, 549.0, 782.0)?
+    pdf.text(&mut doc, 46.0, 800.0, pdf.Font.Helvetica, 10.0, "Generated in Gyr")?
+    pdf.text_right(&mut doc, 549.0, 800.0, pdf.Font.Helvetica, 10.0, "A4    /    210 × 297 mm")?
+    pdf.write(&doc, out)
+}
+
+fn main() -> u8 {
+    if env.count() != 6 {
+        fmt.eprintln("usage: pdf_variations VARIABLE_TTF VARIABLE_CFF2 COLRV1 DEVANAGARI ARABIC > specimen.pdf")
+        return 2
+    }
+    var data: [u8; >..] = []
+    var ends: [usize; 6] = [0; 6]
+    for i in 1..6 {
+        var path: [u8; >..] = []
+        if env.arg_to(i, &mut path).is_none() { return 2 }
+        if file.read_to(&path, &mut data).is_err() {
+            fmt.eprintln("cannot read {}", &path)
+            return 1
+        }
+        ends[i] = data.len()
+    }
+    var out: [u8; >..<] = []
+    var fonts: [pdf.Face; >..] = []
+    if let Err(e) = load(&data, &ends, &mut fonts) {
+        fmt.eprintln("font: {}", e)
+        return 1
+    }
+    if let Err(e) = specimen(&fonts, &mut out) {
+        fmt.eprintln("pdf_variations: {}", e)
+        return 1
+    }
+    if stdio.write_out(&out).is_err() { return 1 }
+    0
+}

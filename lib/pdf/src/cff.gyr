@@ -1,0 +1,153 @@
+// Freeze the used CFF1, CFF2 or TrueType outlines as a CID-keyed Type 2
+// program. CIDs follow the text map regardless of charset and FDSelect.
+// Resolving subroutines through gfx.font also handles name-keyed sources.
+use gfx.font as ttf
+use std.bytes
+
+fn be16(out: &mut [u8; >..], v: usize) {
+    out.push((v >> 8) as u8)
+    out.push(v as u8)
+}
+
+fn be32(out: &mut [u8; >..], v: u32) {
+    be16(out, (v >> 16) as usize)
+    be16(out, (v & 65535) as usize)
+}
+
+fn operand(out: &mut [u8; >..], v: f32) -> Result<(), Error> {
+    if !valid(v) { return Err(Error.InvalidFont) }
+    let i = v as i32
+    if i as f32 != v {
+        out.push(255)
+        be32(out, (v * 65536.0).round() as i32 as u32)
+    } else if i >= -107 && i <= 107 {
+        out.push((i + 139) as u8)
+    } else {
+        out.push(28)
+        be16(out, (i & 65535) as usize)
+    }
+    Ok(())
+}
+
+fn charstring(f: &ttf.Font, gid: u32, width: i32, out: &mut [u8; >..]) -> Result<(), Error> {
+    var o = ttf.outline_new()
+    if ttf.outline(f, gid, &mut o).is_err() { return Err(Error.InvalidFont) }
+    if !out.try_reserve(6 + o.verbs.len() + 15 * o.xs.len()) { return Err(Error.OutOfMemory) }
+    let start = out.len()
+    let scale = ttf.scale(f, 1000.0)
+    operand(out, width as f32)?
+    var x: f32 = 0.0
+    var y: f32 = 0.0
+    var i: usize = 0
+    for v in &o.verbs {
+        let n: usize = if v == ttf.CUBIC { 3 } else if v == ttf.QUAD { 2 } else { 1 }
+        // A selected TrueType variation is a fixed Type 2 subset.
+        // Degree elevation preserves the original quadratic exactly.
+        if v == ttf.QUAD {
+            let qx = o.xs[i] * scale
+            let qy = o.ys[i] * scale
+            let ex = o.xs[i + 1] * scale
+            let ey = o.ys[i + 1] * scale
+            let ax = (x + 2.0 * qx) / 3.0
+            let ay = (y + 2.0 * qy) / 3.0
+            let bx = (ex + 2.0 * qx) / 3.0
+            let by = (ey + 2.0 * qy) / 3.0
+            operand(out, ax - x)?
+            operand(out, ay - y)?
+            operand(out, bx - ax)?
+            operand(out, by - ay)?
+            operand(out, ex - bx)?
+            operand(out, ey - by)?
+            x = ex
+            y = ey
+            i += 2
+            out.push(8)
+            continue
+        }
+        for _ in 0..n {
+            let nx = o.xs[i] * scale
+            let ny = o.ys[i] * scale
+            operand(out, nx - x)?
+            operand(out, ny - y)?
+            x = nx
+            y = ny
+            i += 1
+        }
+        // rmoveto, rlineto, rrcurveto. New contours close implicitly.
+        out.push(if v == ttf.MOVE { 21 } else if v == ttf.LINE { 5 } else { 8 })
+    }
+    out.push(14)
+    if out.len() - start > 65535 { return Err(Error.TooLarge) }
+    Ok(())
+}
+
+// Fixed-width DICT numbers let us fill in offsets once the INDEXes
+// have been written. DICT offsets are relative to the CFF header.
+fn dict_number(out: &mut [u8; >..], n: i32) -> usize {
+    out.push(29)
+    let at = out.len()
+    be32(out, n as u32)
+    at
+}
+
+fn cff_program(doc: &Document, face: usize, name: &[u8], out: &mut [u8; >..]) {
+    let entry = &doc.fonts[face]
+    let f = &entry.face.parsed
+    let base = out.len()
+    // Header, Name INDEX, Top DICT INDEX.
+    out.extend(b"\x01\0\x04\x04\0\x01\x01\x01")
+    out.push((name.len() + 1) as u8)
+    out.extend(name)
+    out.extend(b"\0\x01\x01\x01\0")
+    let top = out.len()
+    out.extend(b"\xf8\x1b\xf8\x1c\x8b\x0c\x1e")
+    for j in 0..4 { let _ = dict_number(out, metric(f, f.bbox[j])) }
+    out.push(5)
+    let _ = dict_number(out, (entry.count + 1) as i32)
+    out.extend(b"\x0c\x22")
+    let charset = dict_number(out, 0)
+    out.push(15)
+    let fdselect = dict_number(out, 0)
+    out.extend(b"\x0c\x25")
+    let fdarray = dict_number(out, 0)
+    out.extend(b"\x0c\x24")
+    let strings = dict_number(out, 0)
+    out.push(17)
+    out[top - 1] = (out.len() - top + 1) as u8
+    // String INDEX: Adobe, Identity, FD name. Empty Global Subrs.
+    out.extend(b"\0\x03\x01\x01\x06\x0e")
+    out.push((14 + name.len()) as u8)
+    out.extend("AdobeIdentity")
+    out.extend(name)
+    out.extend(b"\0\0")
+    // Charset format 2, one contiguous range. FDSelect format 3.
+    bytes.set_u32be(out, charset, (out.len() - base) as u32)
+    out.extend(b"\x02\0\x01")
+    be16(out, entry.count - 1)
+    bytes.set_u32be(out, fdselect, (out.len() - base) as u32)
+    out.extend(b"\x03\0\x01\0\0\0")
+    be16(out, entry.count + 1)
+    // One Font DICT with FontName and an empty Private DICT.
+    bytes.set_u32be(out, fdarray, (out.len() - base) as u32)
+    out.extend(b"\0\x01\x01\x01\x0c\xf8\x1d\x0c\x26\x8b")
+    let private_at = dict_number(out, 0)
+    out.push(18)
+    bytes.set_u32be(out, private_at, (out.len() - base) as u32)
+    bytes.set_u32be(out, strings, (out.len() - base) as u32)
+    // CharStrings INDEX offsets are one-based. CID 0 is .notdef.
+    be16(out, entry.count + 1)
+    out.push(4)
+    be32(out, 1)
+    be32(out, 2)
+    var pos: usize = 2
+    for c in &doc.codes {
+        if c.face == face {
+            pos += c.hi - c.lo
+            be32(out, pos as u32)
+        }
+    }
+    out.push(14)
+    for c in &doc.codes {
+        if c.face == face { out.extend(&doc.art[c.lo..c.hi]) }
+    }
+}

@@ -1,0 +1,187 @@
+// Contextual GSUB. Backtrack arrays start with the nearest preceding
+// glyph. Input and lookahead arrays start at the current glyph. The
+// shaper collects these in logical order before bidi reordering.
+pub const CONTEXT_MAX: usize = 32
+pub const ACTIONS_MAX: usize = 16
+const RULES_MAX: u32 = 256
+
+pub struct Action {
+    pub sequence: usize,
+    pub lookup: u16,
+}
+
+pub struct Context {
+    pub length: usize,
+    pub actions: [Action; ..ACTIONS_MAX],
+    pub replacement: Option<u32>, // type 8 substitutes directly
+}
+
+// All subtables of a lookup have one type, including extensions.
+pub fn lookup_type(f: &Font, li: u16) -> u32 {
+    if f.gsub == 0 { return 0 }
+    let (kind, lk, n) = match lookup_at(f, li) {
+        Ok(v) => v,
+        Err(_) => return 0,
+    }
+    if n == 0 { return 0 }
+    if kind != 7 { return kind }
+    match subtable(f, kind, lk, 0) {
+        Ok((t, _)) => t,
+        Err(_) => 0,
+    }
+}
+
+// Unlisted glyphs belong to class zero. In chained format 2, the
+// three parts of a rule have independent class definitions.
+pub fn class_of(d: &[u8], at: usize, g: u32) -> Result<u32, Error> {
+    if at >= d.len() { return Err(Error.BadTable) }
+    let format = rd16(d, at)?
+    let a = rd16(d, at + 2)?
+    if format == 1 {
+        if g < a || g - a >= rd16(d, at + 4)? { return Ok(0) }
+        return rd16(d, at + 6 + 2 * (g - a) as usize)
+    }
+    if format != 2 { return Err(Error.BadTable) }
+    var lo: u32 = 0
+    var hi = a
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let r = at + 4 + 6 * mid as usize
+        if g < rd16(d, r)? {
+            hi = mid
+        } else if g > rd16(d, r + 2)? {
+            lo = mid + 1
+        } else {
+            return rd16(d, r + 4)
+        }
+    }
+    Ok(0)
+}
+
+// Compare n words with the run. Formats 1 and 2 omit the first
+// input glyph, which was matched by selecting the rule set.
+fn matches(d: &[u8], st: usize, format: u32, classes: usize, at: usize, n: usize, run: &[u32]) -> Result<bool, Error> {
+    if n > run.len() { return Ok(false) }
+    for i in 0..n {
+        let v = rd16(d, at + 2 * i)?
+        if format == 3 {
+            if coverage_index(d, table_offset(d, st, v)?, run[i])?.is_none() { return Ok(false) }
+        } else if format == 2 {
+            let cl = table_offset(d, st, rd16(d, classes)?)?
+            if class_of(d, cl, run[i])? != v { return Ok(false) }
+        } else if run[i] != v {
+            return Ok(false)
+        }
+    }
+    Ok(true)
+}
+
+// A rule in a glyph or class set, or the coverage-array rule carried
+// directly by the subtable in format 3. Type 8 has one input and
+// coverage arrays on both sides, then a substitute per coverage index.
+fn rule(d: &[u8], st: usize, at: usize, kind: u32, format: u32, ci: u32, back: &[u32], run: &[u32]) -> Result<Option<Context>, Error> {
+    var pos = at
+    if kind != 5 {
+        let n = rd16(d, pos)? as usize
+        if !matches(d, st, format, st + 4, pos + 2, n, back)? { return Ok(None) }
+        pos += 2 + 2 * n
+    }
+    var len: usize = 1
+    var count: usize = 0
+    if kind != 8 {
+        len = rd16(d, pos)? as usize
+        if len == 0 || len > run.len() { return Ok(None) }
+        pos += 2
+        if kind == 5 {
+            count = rd16(d, pos)? as usize
+            pos += 2
+        }
+        let start: usize = if format == 3 { 0 } else { 1 }
+        let classes = if kind == 5 { st + 4 } else { st + 6 }
+        if !matches(d, st, format, classes, pos, len - start, &run[start..len])? { return Ok(None) }
+        pos += 2 * (len - start)
+    }
+    if kind != 5 {
+        let n = rd16(d, pos)? as usize
+        if !matches(d, st, format, st + 8, pos + 2, n, &run[len..run.len()])? { return Ok(None) }
+        pos += 2 + 2 * n
+        count = rd16(d, pos)? as usize
+        pos += 2
+    }
+    var result = Context { length: len, actions: [], replacement: None }
+    if kind == 8 {
+        if ci as usize >= count { return Err(Error.BadTable) }
+        let glyph = rd16(d, pos + 2 * ci as usize)?
+        result.replacement = Some(glyph)
+    } else {
+        if count > ACTIONS_MAX { return Err(Error.BadTable) }
+        for i in 0..count {
+            let target = rd16(d, pos + 4 * i)? as usize
+            if target >= len { return Err(Error.BadTable) }
+            let lookup = rd16(d, pos + 4 * i + 2)? as u16
+            let _ = result.actions.push(Action { sequence: target, lookup: lookup })
+        }
+    }
+    Ok(Some(result))
+}
+
+// Context and ChainContext share the same rule layouts for GSUB and
+// GPOS. Restrict every relative offset to the containing layout table.
+fn context_table(d: &[u8], t: u32, st: usize, back: &[u32], run: &[u32]) -> Result<Option<Context>, Error> {
+    let format = rd16(d, st)?
+    if format == 3 && t != 8 {
+        return rule(d, st, st + 2, t, 3, 0, back, run)
+    }
+    let cv = table_offset(d, st, rd16(d, st + 2)?)?
+    let ci = match coverage_index(d, cv, run[0])? {
+        Some(i) => i,
+        None => return Ok(None),
+    }
+    if t == 8 {
+        if format != 1 { return Ok(None) }
+        return rule(d, st, st + 4, 8, 3, ci, back, run)
+    }
+    var index = ci
+    var pos = st + 4
+    if format == 2 {
+        let off = if t == 5 { st + 4 } else { st + 6 }
+        index = class_of(d, table_offset(d, st, rd16(d, off)?)?, run[0])?
+        pos += if t == 5 { 2 } else { 6 }
+    } else if format != 1 { return Ok(None) }
+    if index >= rd16(d, pos)? { return Ok(None) }
+    let rel = rd16(d, pos + 2 + 2 * index as usize)?
+    if rel == 0 { return Ok(None) }
+    let set = table_offset(d, st, rel)?
+    let n = rd16(d, set)?.min(RULES_MAX)
+    for i in 0..n {
+        let at = table_offset(d, set, rd16(d, set + 2 + 2 * i as usize)?)?
+        if let Some(c) = rule(d, st, at, t, format, ci, back, run)? { return Ok(Some(c)) }
+    }
+    Ok(None)
+}
+
+// GPOS lookup types 7 and 8 correspond to GSUB types 5 and 6.
+pub fn position_context(gpos: &[u8], kind: u32, at: usize, back: &[u32], run: &[u32]) -> Option<Context> {
+    if (kind != 7 && kind != 8) || at >= gpos.len() || run.len() == 0 { return None }
+    context_table(gpos, kind - 2, at, back, run).unwrap_or(None)
+}
+
+fn context_of(f: &Font, li: u16, back: &[u32], run: &[u32]) -> Result<Option<Context>, Error> {
+    let (kind, lk, subs) = lookup_at(f, li)?
+    for k in 0..subs {
+        let (t, st) = subtable(f, kind, lk, k)?
+        if t != 5 && t != 6 && t != 8 { continue }
+        if let Some(c) = context_table(gsub_data(f), t, st, back, run)? {
+            if let Some(g) = c.replacement {
+                if g >= f.num_glyphs { return Err(Error.BadTable) }
+            }
+            return Ok(Some(c))
+        }
+    }
+    Ok(None)
+}
+
+pub fn context(f: &Font, li: u16, back: &[u32], run: &[u32]) -> Option<Context> {
+    if f.gsub == 0 || run.len() == 0 { return None }
+    context_of(f, li, back, run).unwrap_or(None)
+}

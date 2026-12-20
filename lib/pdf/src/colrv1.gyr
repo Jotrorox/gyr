@@ -1,0 +1,310 @@
+// COLR v1 paint graphs are evaluated into isolated premultiplied RGBA
+// layers. PDF stores the colour and soft mask separately. Keep the
+// rasterizer's y-up coordinates until reading pixels, which run top-down.
+use gfx.font as ttf
+use gfx.xform as xf
+use gfx.raster
+use std.bytes
+use std.collections.vec
+use std.math.scalar as math
+
+const PAINT_DEPTH_MAX: usize = 64
+const PAINT_NODES_MAX: usize = 4096
+const PAINT_SIDE: usize = 192
+const PAINT_BUFFERS_MAX: usize = 32
+
+struct PaintTables {
+    f: &ttf.Font,
+    d: &[u8],
+    palette: &[u8],
+    foreground: [u8; 3],
+    store: &[u8],
+    mapping: &[u8],
+}
+
+struct Canvas {
+    w: usize,
+    h: usize,
+    pixels: [PaintPixel; >..<],
+    nodes: usize,
+    bounds: [f32; 6],
+}
+
+fn paint_off(d: &[u8], at: usize) -> usize {
+    bytes.get_u16be(d, at) as usize * 256 + d[at + 2] as usize
+}
+
+fn paint_base(d: &[u8], gid: u32) -> Result<usize, Error> {
+    let list = bytes.get_u32be(d, 14) as usize
+    if list == 0 { return Ok(0) }
+    if list + 4 > d.len() { return Err(Error.InvalidFont) }
+    var n = bytes.get_u32be(d, list) as usize
+    if n > 65536 || list + 4 + 6 * n > d.len() { return Err(Error.InvalidFont) }
+    var lo: usize = 0
+    while lo < n {
+        let i = (n + lo) / 2
+        let r = list + 4 + 6 * i
+        let g = bytes.get_u16be(d, r) as u32
+        if g < gid { lo = i + 1 } else if g > gid { n = i } else {
+            let off = bytes.get_u32be(d, r + 2) as usize
+            if off == 0 || list + off >= d.len() { return Err(Error.InvalidFont) }
+            return Ok(list + off)
+        }
+    }
+    Ok(0)
+}
+
+// Values remain in encoded units until their deltas have been applied.
+// Both a missing variation index map and NO_VARIATION_INDEX are legal.
+fn paint_delta(t: &PaintTables, base: u32, i: usize) -> Result<f32, Error> {
+    if base == 0xFFFFFFFF { return Ok(0.0) }
+    if base > 0xFFFFFFFF - i as u32 || t.store.len() == 0 { return Err(Error.InvalidFont) }
+    match ttf.variation_delta(t.f, t.store, t.mapping, base + i as u32) {
+        Ok(v) => Ok(v),
+        Err(_) => Err(Error.InvalidFont),
+    }
+}
+
+// Read the signed words used for geometry, F2DOT14 angles or scale
+// factors. Radii, unlike the other fields, are unsigned.
+fn paint_words(t: &PaintTables, at: usize, n: usize, variable: bool, radial: bool) -> Result<[f32; 6], Error> {
+    let d = t.d
+    let end = at + 2 * n
+    if end > d.len() || (variable && end + 4 > d.len()) { return Err(Error.InvalidFont) }
+    let base: u32 = if variable { bytes.get_u32be(d, end) } else { 0xFFFFFFFF }
+    var values: [f32; 6] = [0.0; 6]
+    for i in 0..n {
+        let v = if radial && (i == 2 || i == 5) { bytes.get_u16be(d, at + 2 * i) as f32 } else { bytes.get_i16be(d, at + 2 * i) as f32 }
+        values[i] = v + paint_delta(t, base, i)?
+    }
+    Ok(values)
+}
+
+fn paint_clip(t: &PaintTables, gid: u32) -> Result<Option<[f32; 6]>, Error> {
+    let d = t.d
+    let list = bytes.get_u32be(d, 22) as usize
+    if list == 0 { return Ok(None) }
+    if list + 5 > d.len() || d[list] != 1 { return Err(Error.InvalidFont) }
+    let n = bytes.get_u32be(d, list + 1) as usize
+    if n > 65536 || list + 5 + 7 * n > d.len() { return Err(Error.InvalidFont) }
+    for i in 0..n {
+        let r = list + 5 + 7 * i
+        if gid < bytes.get_u16be(d, r) as u32 { break }
+        if gid <= bytes.get_u16be(d, r + 2) as u32 {
+            let b = list + paint_off(d, r + 4)
+            if b >= d.len() || (d[b] != 1 && d[b] != 2) { return Err(Error.InvalidFont) }
+            return Ok(Some(paint_words(t, b + 1, 4, d[b] == 2, false)?))
+        }
+    }
+    Ok(None)
+}
+
+fn paint_transform(t: &PaintTables, at: usize, kind: u8) -> Result<xf.Transform, Error> {
+    let variable = kind % 2 == 1
+    if kind <= 13 {
+        let d = t.d
+        if at + 7 > d.len() { return Err(Error.InvalidFont) }
+        let m = at + paint_off(d, at + 4)
+        if m + 24 > d.len() || (variable && m + 28 > d.len()) { return Err(Error.InvalidFont) }
+        let base: u32 = if variable { bytes.get_u32be(d, m + 24) } else { 0xFFFFFFFF }
+        var a: [f32; 6] = [0.0; 6]
+        for i in 0..6 { a[i] = (bytes.get_i32be(d, m + 4 * i) as f32 + paint_delta(t, base, i)?) / 65536.0 }
+        return Ok(xf.Transform { a: a[0], b: a[1], c: a[2], d: a[3], tx: a[4], ty: a[5] })
+    }
+    let center = kind >= 16 && kind % 4 >= 2
+    let n: usize = if kind >= 20 && kind < 28 { 1 } else { 2 }
+    let v = paint_words(t, at + 4, if center { n + 2 } else { n }, variable, false)?
+    if kind < 16 { return Ok(xf.translate(v[0], v[1])) }
+    let a = v[0] / 16384.0
+    let b = v[1] / 16384.0
+    var m = xf.identity()
+    if kind < 24 {
+        m = xf.scale(a, if kind < 20 { b } else { a })
+    } else if kind < 28 {
+        m = xf.rotate(a * math.PI)
+    } else {
+        m.c = -math.tan(a * math.PI)
+        m.b = math.tan(b * math.PI)
+    }
+    if center {
+        let (x, y) = xf.apply(&m, v[n], v[n + 1])
+        m.tx = v[n] - x
+        m.ty = v[n + 1] - y
+    }
+    Ok(m)
+}
+
+fn paint_buffer(c: &mut Canvas) -> Result<usize, Error> {
+    let n = c.w * c.h
+    if n == 0 { return Ok(0) }
+    let start = c.pixels.len()
+    if start >= PAINT_BUFFERS_MAX * n { return Err(Error.TooLarge) }
+    if !c.pixels.try_reserve(n) { return Err(Error.OutOfMemory) }
+    for _i in 0..n { c.pixels.push(PAINT_CLEAR) }
+    Ok(start)
+}
+
+// Keep outline and gradient scratch buffers out of recursive paint_node frames.
+#[noinline]
+fn paint_mask(c: &mut Canvas, dst: usize, t: &PaintTables, gid: u32, m: &xf.Transform) -> Result<(), Error> {
+    var o = ttf.outline_new()
+    if ttf.outline(t.f, gid, &mut o).is_err() { return Err(Error.InvalidFont) }
+    var outside = false
+    for i in 0..o.xs.len() {
+        let (x, y) = xf.apply(m, o.xs[i], o.ys[i])
+        if c.w == 0 {
+            c.bounds[0] = c.bounds[0].min(x)
+            c.bounds[1] = c.bounds[1].min(y)
+            c.bounds[2] = c.bounds[2].max(x)
+            c.bounds[3] = c.bounds[3].max(y)
+            continue
+        }
+        if !valid(x) || !valid(y) { return Err(Error.InvalidFont) }
+        if x < 0.0 || y < 0.0 || x > c.w as f32 || y > c.h as f32 { outside = true }
+        o.xs[i] = x
+        o.ys[i] = y
+    }
+    if c.w == 0 { return Ok(()) }
+    if outside { return paint_crop(c, dst, &o) }
+    paint_coverage(c, dst, &mut o)
+}
+
+fn paint_crop(c: &mut Canvas, dst: usize, o: &ttf.Outline) -> Result<(), Error> {
+    var clipped = ttf.outline_new()
+    paint_clipped(o, c.w as f32, c.h as f32, &mut clipped)?
+    paint_coverage(c, dst, &mut clipped)
+}
+
+fn paint_coverage(c: &mut Canvas, dst: usize, o: &mut ttf.Outline) -> Result<(), Error> {
+    // Rasterize directly in the clip box, including outlines which
+    // extend outside it. Empty outlines have zero coverage.
+    o.xmin = 0.0
+    o.xmax = c.w as f32
+    o.ymin = 0.0
+    o.ymax = c.h as f32
+    var cov: [u8; PAINT_SIDE * PAINT_SIDE] = [0; PAINT_SIDE * PAINT_SIDE]
+    if raster.glyph(o, 1.0, 0.0, &mut cov).is_err() { return Err(Error.InvalidFont) }
+    for i in 0..c.w * c.h {
+        if cov[i] != 255 { c.pixels[dst + i] = paint_scale(c.pixels[dst + i], cov[i] as f32 / 255.0) }
+    }
+    Ok(())
+}
+
+// The caller supplies an empty destination. Reuse it for backdrop,
+// clip and transform nodes and isolate each new source layer.
+#[recursive(max_depth = 65)]
+fn paint_node(t: &PaintTables, at: usize, m: &xf.Transform, c: &mut Canvas, dst: usize, depth: usize) -> Result<bool, Error> {
+    if depth >= PAINT_DEPTH_MAX || c.nodes >= PAINT_NODES_MAX { return Err(Error.TooLarge) }
+    c.nodes += 1
+    let d = t.d
+    if at == 0 || at >= d.len() { return Err(Error.InvalidFont) }
+    let kind = d[at]
+    if kind == 0 || kind > 32 { return Err(Error.InvalidFont) }
+    var bounded = true
+    if kind == 1 {
+        let list = bytes.get_u32be(d, 18) as usize
+        if at + 6 > d.len() || list == 0 || list + 4 > d.len() { return Err(Error.InvalidFont) }
+        let n = d[at + 1] as usize
+        let first = bytes.get_u32be(d, at + 2) as usize
+        if first + n > bytes.get_u32be(d, list) as usize || list + 4 + 4 * (first + n) > d.len() { return Err(Error.InvalidFont) }
+        for i in 0..n {
+            let p = list + bytes.get_u32be(d, list + 4 + 4 * (first + i)) as usize
+            let src = if i == 0 { dst } else { paint_buffer(c)? }
+            if !paint_node(t, p, m, c, src, depth + 1)? { bounded = false }
+            if i != 0 { paint_merge(c, dst, src, 3) }
+        }
+    } else if kind < 10 {
+        if c.w == 0 { return Ok(false) }
+        paint_fill(t, at, m, c, dst)?
+    } else if kind == 11 {
+        if at + 3 > d.len() { return Err(Error.InvalidFont) }
+        let p = paint_base(d, bytes.get_u16be(d, at + 1) as u32)?
+        return paint_node(t, p, m, c, dst, depth + 1)
+    } else {
+        if at + 4 > d.len() { return Err(Error.InvalidFont) }
+        let child = at + paint_off(d, at + 1)
+        if child == at { return Err(Error.InvalidFont) }
+        if kind == 10 {
+            if at + 6 > d.len() { return Err(Error.InvalidFont) }
+            if c.w != 0 { let _ = paint_node(t, child, m, c, dst, depth + 1)? }
+            paint_mask(c, dst, t, bytes.get_u16be(d, at + 4) as u32, m)?
+        } else if kind == 32 {
+            if at + 8 > d.len() { return Err(Error.InvalidFont) }
+            let back = paint_node(t, at + paint_off(d, at + 5), m, c, dst, depth + 1)?
+            let src = paint_buffer(c)?
+            let front = paint_node(t, child, m, c, src, depth + 1)?
+            let mode: u8 = if d[at + 4] <= 27 { d[at + 4] } else { 0 }
+            if c.w == 0 {
+                if mode == 1 || mode == 7 { return Ok(front) }
+                if mode == 2 || mode == 8 { return Ok(back) }
+                if mode == 5 || mode == 6 { return Ok(front || back) }
+                return Ok(mode == 0 || (front && back))
+            }
+            paint_merge(c, dst, src, mode)
+        } else {
+            let next = xf.then(m, &paint_transform(t, at, kind)?)
+            if xf.invert(&next).is_some() { return paint_node(t, child, &next, c, dst, depth + 1) }
+        }
+    }
+    Ok(bounded)
+}
+
+fn paint_merge(c: &mut Canvas, dst: usize, src: usize, mode: u8) {
+    for i in 0..c.w * c.h {
+        let s = c.pixels[src + i]
+        if mode == 3 && s.a == 0.0 { continue }
+        c.pixels[dst + i] = paint_composite(s, c.pixels[dst + i], mode)
+    }
+    vec.truncate(&mut c.pixels, src)
+}
+
+fn paint_byte(v: f32) -> u8 { (math.saturate(v) * 255.0 + 0.5) as u8 }
+
+fn paint_v1(face: &Face, gid: u32, art: &mut [u8; >..], foreground: [u8; 3]) -> Result<Option<Bitmap>, Error> {
+    let d = font_table(face.data, 0x434F4C52)
+    if d.len() < 2 || bytes.get_u16be(d, 0) != 1 { return Ok(None) }
+    if d.len() < 34 { return Err(Error.InvalidFont) }
+    let root = paint_base(d, gid)?
+    if root == 0 { return Ok(None) }
+    let map = bytes.get_u32be(d, 26) as usize
+    let store = bytes.get_u32be(d, 30) as usize
+    if map >= d.len() || store >= d.len() { return Err(Error.InvalidFont) }
+    let t = PaintTables { foreground: foreground, f: &face.parsed, d: d, palette: font_table(face.data, 0x4350414C),
+        store: &d[store..if store == 0 { 0 } else { d.len() }],
+        mapping: &d[map..if map == 0 { 0 } else { d.len() }] }
+    // A zero-size traversal verifies boundedness and accumulates the
+    // transformed outline extents for glyphs without an explicit clip.
+    var c = Canvas { w: 0, h: 0, pixels: [], nodes: 0, bounds: [10000000000.0, 10000000000.0, -10000000000.0, -10000000000.0, 0.0, 0.0] }
+    if let Some(b) = paint_clip(&t, gid)? {
+        c.bounds = [b[0].floor(), b[1].floor(), b[2].ceil(), b[3].ceil(), 0.0, 0.0]
+    } else {
+        if !paint_node(&t, root, &xf.identity(), &mut c, 0, 0)? { return Err(Error.InvalidFont) }
+        if c.bounds[0] > c.bounds[2] { return Ok(Some(EMPTY_BITMAP)) }
+    }
+    let bounds = c.bounds
+    for i in 0..4 {
+        if !(bounds[i] >= -10000000.0 && bounds[i] <= 10000000.0) { return Err(Error.InvalidFont) }
+    }
+    let w = bounds[2] - bounds[0]
+    let h = bounds[3] - bounds[1]
+    if w <= 0.0 || h <= 0.0 { return Err(Error.InvalidFont) }
+    let scale = PAINT_SIDE as f32 / w.max(h)
+    let nx = (w * scale).ceil().max(1.0).min(PAINT_SIDE as f32) as usize
+    let ny = (h * scale).ceil().max(1.0).min(PAINT_SIDE as f32) as usize
+    let m = xf.then(&xf.scale(nx as f32 / w, ny as f32 / h), &xf.translate(-bounds[0], -bounds[1]))
+    c.w = nx
+    c.h = ny
+    c.nodes = 0
+    let dst = paint_buffer(&mut c)?
+    let _ = paint_node(&t, root, &m, &mut c, dst, 0)?
+    if !art.try_reserve(4 * nx * ny) { return Err(Error.OutOfMemory) }
+    for p in &c.pixels {
+        let k: f32 = if p.a > 0.0 { 1.0 / p.a } else { 0.0 }
+        art.push(paint_srgb(p.r * k))
+        art.push(paint_srgb(p.g * k))
+        art.push(paint_srgb(p.b * k))
+        art.push(paint_byte(p.a))
+    }
+    let em = face.parsed.units_per_em as f32
+    Ok(Some(Bitmap { width: nx, height: ny, x: bounds[0] / em, y: bounds[1] / em, w: w / em, h: h / em }))
+}

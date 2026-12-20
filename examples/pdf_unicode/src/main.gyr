@@ -1,0 +1,58 @@
+// Lay out UTF-8 with a caller-supplied list of embeddable OpenType fonts.
+use fmt
+use os.env
+use os.file
+use os.stdio
+use pdf
+
+fn render(text: &[u8], faces: &[pdf.Face], out: &mut [u8; >..<]) -> Result<(), pdf.Error> {
+    let font = pdf.Font.Fallback(faces)
+    var doc = pdf.new()
+    var rest = text
+    loop {
+        pdf.page(&mut doc, 595.28, 841.89)?
+        var y: f32 = 72.0
+        while rest.len() > 0 && y <= 788.0 {
+            let (line, tail) = pdf.wrap(font, 16.0, 487.0, rest)?
+            pdf.text(&mut doc, 54.0, y, font, 16.0, line)?
+            y += 26.0
+            rest = tail
+        }
+        if rest.len() == 0 { break }
+    }
+    pdf.write(&doc, out)
+}
+
+fn main() -> u8 {
+    if env.count() < 3 {
+        fmt.eprintln("usage: pdf_unicode TEXT FONT [FALLBACK ...] > text.pdf")
+        return 2
+    }
+    var text: [u8; >..] = []
+    if env.arg_to(1, &mut text).is_none() { return 2 }
+    var data: [u8; >..] = []
+    var faces: [pdf.Face; >..] = []
+    for i in 2..env.count() {
+        var path: [u8; >..] = []
+        if env.arg_to(i, &mut path).is_none() { return 2 }
+        let start = data.len()
+        if file.read_to(&path, &mut data).is_err() {
+            fmt.eprintln("cannot read {}", &path)
+            return 1
+        }
+        match pdf.opentype(&data[start..data.len()]) {
+            Ok(f) => faces.push(f),
+            Err(e) => {
+                fmt.eprintln("{}: {}", &path, e)
+                return 1
+            }
+        }
+    }
+    var out: [u8; >..<] = []
+    if let Err(e) = render(&text, &faces, &mut out) {
+        fmt.eprintln("pdf_unicode: {}", e)
+        return 1
+    }
+    if stdio.write_out(&out).is_err() { return 1 }
+    0
+}

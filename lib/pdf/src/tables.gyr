@@ -1,0 +1,27 @@
+use std.bytes
+
+// Standalone sfnt or the first directory of a TrueType collection.
+// Table record offsets in a collection are relative to the file.
+fn directory(data: &[u8]) -> usize {
+    if data.len() >= 16 && bytes.get_u32be(data, 0) == 0x74746366 {
+        return bytes.get_u32be(data, 12) as usize
+    }
+    0
+}
+
+fn font_table(data: &[u8], tag: u32) -> &[u8] {
+    let dir = directory(data)
+    if dir + 12 <= data.len() {
+        let n = bytes.get_u16be(data, dir + 4) as usize
+        if dir + 12 + n * 16 <= data.len() {
+            for i in 0..n {
+                let r = dir + 12 + 16 * i
+                if bytes.get_u32be(data, r) != tag { continue }
+                let a = bytes.get_u32be(data, r + 8) as usize
+                let len = bytes.get_u32be(data, r + 12) as usize
+                if a <= data.len() && len <= data.len() - a { return &data[a..a + len] }
+            }
+        }
+    }
+    &data[0..0]
+}

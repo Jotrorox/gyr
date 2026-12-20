@@ -1,0 +1,97 @@
+// COLR v0: a base glyph names a sequence of outlines. Palette entries
+// are BGRA. Palette index 0xffff inherits the surrounding text colour.
+use std.bytes
+use std.fmt
+use gfx.font as ttf
+
+fn palette_offset(p: &[u8], index: usize) -> Result<usize, Error> {
+    if p.len() < 14 || bytes.get_u16be(p, 4) == 0 || index >= bytes.get_u16be(p, 2) as usize {
+        return Err(Error.InvalidFont)
+    }
+    let i = bytes.get_u16be(p, 12) as usize + index
+    let at = bytes.get_u32be(p, 8) as usize + 4 * i
+    if i >= bytes.get_u16be(p, 6) as usize || at + 4 > p.len() { return Err(Error.InvalidFont) }
+    Ok(at)
+}
+
+fn palette(p: &[u8], index: usize, art: &mut [u8; >..]) -> Result<(), Error> {
+    if index == 65535 { return Ok(()) }
+    let at = palette_offset(p, index)?
+    if p[at + 3] != 255 { let _ = fmt.push(art, "/A{} gs\n", p[at + 3]) }
+    let _ = fmt.push(art, "{:.4} {:.4} {:.4} rg\n", p[at + 2] as f32 / 255.0, p[at + 1] as f32 / 255.0, p[at] as f32 / 255.0)
+    Ok(())
+}
+
+fn layer(f: &ttf.Font, gid: u32, p: &[u8], index: usize, art: &mut [u8; >..]) -> Result<(), Error> {
+    var o = ttf.outline_new()
+    if ttf.outline(f, gid, &mut o).is_err() { return Err(Error.InvalidFont) }
+    if !art.try_reserve(96 + 96 * o.verbs.len()) { return Err(Error.OutOfMemory) }
+    art.extend("q\n")
+    palette(p, index, art)?
+    let scale = ttf.scale(f, 1000.0)
+    var x: f32 = 0.0
+    var y: f32 = 0.0
+    var i: usize = 0
+    for v in &o.verbs {
+        let n: usize = if v == ttf.QUAD { 2 } else if v == ttf.CUBIC { 3 } else { 1 }
+        let nx = o.xs[i + n - 1] * scale
+        let ny = o.ys[i + n - 1] * scale
+        if !valid(nx) || !valid(ny) { return Err(Error.InvalidFont) }
+        if n == 1 {
+            let _ = fmt.push(art, "{:.3} {:.3} {}\n", nx, ny, if v == ttf.MOVE { "m" } else { "l" })
+        } else {
+            var ax = o.xs[i] * scale
+            var ay = o.ys[i] * scale
+            var bx = o.xs[i + 1] * scale
+            var by = o.ys[i + 1] * scale
+            if v == ttf.QUAD {
+                bx = (nx + 2.0 * ax) / 3.0
+                by = (ny + 2.0 * ay) / 3.0
+                ax = (x + 2.0 * ax) / 3.0
+                ay = (y + 2.0 * ay) / 3.0
+            }
+            if !valid(ax) || !valid(ay) || !valid(bx) || !valid(by) { return Err(Error.InvalidFont) }
+            let _ = fmt.push(art, "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c\n", ax, ay, bx, by, nx, ny)
+        }
+        x = nx
+        y = ny
+        i += n
+    }
+    art.extend("f\nQ\n")
+    Ok(())
+}
+
+fn paint_layers(face: &Face, gid: u32, art: &mut [u8; >..]) -> Result<(), Error> {
+    let d = font_table(face.data, 0x434F4C52)
+    let p = font_table(face.data, 0x4350414C)
+    if d.len() != 0 {
+        if d.len() < 14 || bytes.get_u16be(d, 0) > 1 { return Err(Error.InvalidFont) }
+        let base = bytes.get_u32be(d, 4) as usize
+        var hi = bytes.get_u16be(d, 2) as usize
+        if base + 6 * hi > d.len() { return Err(Error.InvalidFont) }
+        var lo: usize = 0
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let r = base + 6 * mid
+            let g = bytes.get_u16be(d, r) as u32
+            if g < gid {
+                lo = mid + 1
+            } else if g > gid {
+                hi = mid
+            } else {
+                let first = bytes.get_u16be(d, r + 2) as usize
+                let count = bytes.get_u16be(d, r + 4) as usize
+                let start = bytes.get_u32be(d, 8) as usize + 4 * first
+                if count == 0 || first + count > bytes.get_u16be(d, 12) as usize ||
+                    start + count * 4 > d.len() { return Err(Error.InvalidFont) }
+                if count > 1024 { return Err(Error.TooLarge) }
+                for k in 0..count {
+                    let at = start + 4 * k
+                    layer(&face.parsed, bytes.get_u16be(d, at) as u32, p, bytes.get_u16be(d, at + 2) as usize, art)?
+                }
+                return Ok(())
+            }
+        }
+    }
+    layer(&face.parsed, gid, p, 65535, art)
+}

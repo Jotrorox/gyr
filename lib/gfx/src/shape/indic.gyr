@@ -1,0 +1,137 @@
+// Initial and final syllable reordering for Brahmic scripts. Keep the
+// UTF-8 ranges with the glyphs as they move, even for a two-part vowel.
+
+const HALF: u8 = 1
+const REPH: u8 = 2
+const BODY: u8 = 4
+const FIRST: u8 = 8
+
+fn consonant(cp: u32) -> bool {
+    if cp >= 0x900 && cp < 0xD80 {
+        let v = cp & 127
+        return v >= 0x15 && v <= 0x39 || v >= 0x58 && v <= 0x5F || cp == 0x9F0 || cp == 0x9F1
+    }
+    cp >= 0xD9A && cp <= 0xDC6 || cp >= 0x1780 && cp <= 0x17A2 ||
+        cp >= 0x1000 && cp <= 0x1021 || cp >= 0x1050 && cp <= 0x1055
+}
+
+fn virama(cp: u32) -> bool {
+    cp >= 0x900 && cp < 0xD80 && cp & 127 == 0x4D || cp == 0xDCA || cp == 0x17D2 || cp == 0x1039
+}
+
+fn vowel_or_sign(cp: u32) -> bool {
+    if cp >= 0x900 && cp < 0xD80 {
+        let v = cp & 127
+        return v <= 3 || v >= 0x3A && v <= 0x4F || v >= 0x51 && v <= 0x57 || v == 0x62 || v == 0x63
+    }
+    cp >= 0xDCF && cp <= 0xDDF || cp >= 0x17B4 && cp <= 0x17D3 ||
+        cp >= 0x102B && cp <= 0x103E || cp == 0x200C || cp == 0x200D
+}
+
+fn prebase(cp: u32) -> bool {
+    cp == 0x93F || cp == 0x9BF || cp == 0x9C7 || cp == 0x9C8 || cp == 0xA3F ||
+        cp == 0xABF || cp == 0xB47 || cp == 0xB46 || cp >= 0xBC6 && cp <= 0xBC8 ||
+        cp >= 0xD46 && cp <= 0xD48 || cp == 0xDD9 || cp == 0xDDB ||
+        cp >= 0x17C1 && cp <= 0x17C3 || cp == 0x1031 || cp == 0x103C
+}
+
+fn move_before(items: &mut [Item; >..], at: usize, target: usize) {
+    let v = items[at]
+    var j = at
+    while j > target {
+        items[j] = items[j - 1]
+        j -= 1
+    }
+    items[target] = v
+}
+
+fn prepare_syllables(items: &mut [Item; >..], first: usize, end: usize, has_reph: bool) {
+    var i = first
+    while i < end {
+        let cp = items[i].cp
+        if !consonant(cp) { i += 1; continue }
+        items[i].indic = BODY
+        let word_start = i == first || !consonant(items[i - 1].cp) && !vowel_or_sign(items[i - 1].cp)
+        var insert = i
+        var base = i
+        var j = i + 1
+        var linked = false
+        // Move the base before Myanmar kinzi (NGA + asat + virama)
+        // before any below-base substitutions can consume that virama.
+        if (cp == 0x1004 || cp == 0x101B || cp == 0x105A) && j + 2 < end &&
+            items[j].cp == 0x103A && items[j + 1].cp == 0x1039 && consonant(items[j + 2].cp) {
+            move_before(items, j + 2, i)
+            j += 3
+        }
+        while j < end {
+            let c = items[j].cp
+            if consonant(c) {
+                if !linked { break }
+                // Khmer coeng + ro precedes the base as a unit.
+                // A left-side vowel moves ahead of the pair later.
+                if c == 0x179A && items[j - 1].cp == 0x17D2 {
+                    move_before(items, j - 1, insert)
+                    move_before(items, j, insert + 1)
+                    base += 2
+                    linked = false
+                    j += 1
+                    continue
+                }
+                if base == i && has_reph && (cp & 127 == 0x30 || cp == 0x9F0 || cp == 0xDBB) &&
+                    j == i + 2 && virama(items[i + 1].cp) {
+                    items[i].indic |= REPH
+                    insert = j
+                } else {
+                    for k in base..j { items[k].indic |= HALF }
+                }
+                base = j
+                items[j].indic |= BODY
+                linked = false
+            } else if virama(c) {
+                items[j].indic |= BODY
+                linked = true
+            } else if c == 0x200C {
+                // A non-joiner forces an explicit virama.
+                break
+            } else if c == 0x200D && linked {
+                items[base].indic |= HALF
+            } else if !vowel_or_sign(c) {
+                break
+            } else {
+                if prebase(c) {
+                    if word_start { items[j].form = FORM_INIT }
+                    move_before(items, j, if c == 0x1031 { i } else { insert })
+                    insert += 1
+                    base += 1
+                } else if c >= 0xC3E && c <= 0xC4C || c == 0xC56 || c >= 0xCBE && c <= 0xCCC {
+                    // Kannada and Telugu matras follow the first base,
+                    // ahead of subjoined consonants.
+                    move_before(items, j, insert + 1)
+                    insert += 1
+                }
+            }
+            j += 1
+        }
+        items[i].indic |= FIRST
+        i = j
+    }
+}
+
+// Reph stays before the base for the basic feature stages. Move it
+// over the base only if the font formed the Ra + virama ligature.
+fn finish_syllables(items: &mut [Item; >..], first: usize, end: usize) {
+    var i = first
+    while i + 1 < end {
+        if items[i].indic & REPH == 0 || !items[i + 1].gone { i += 1; continue }
+        var j = i + 1
+        var last = i
+        while j < end && items[j].indic & FIRST == 0 {
+            if items[j].indic & BODY != 0 { last = j }
+            j += 1
+        }
+        let reph = items[i]
+        for k in i..last { items[k] = items[k + 1] }
+        items[last] = reph
+        i = j
+    }
+}

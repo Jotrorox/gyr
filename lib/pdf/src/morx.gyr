@@ -1,0 +1,185 @@
+// Some sbix fonts, including Apple Color Emoji, express their emoji
+// ligatures in AAT morx instead of GSUB. Only replace a complete
+// grapheme when the default horizontal lookups yield a single glyph.
+use gfx.font as ttf
+use gfx.shape
+use gfx.grapheme
+use std.collections.vec
+
+// AAT glyph lookup. A missing entry means class 1 for state tables,
+// or the original glyph for noncontextual substitution.
+fn aat_lookup(d: &[u8], g: usize, missing: usize) -> Result<usize, Error> {
+    let format = gp16(d, 0)?
+    if format == 0 { return gp16(d, 2 + 2 * g) }
+    if format == 8 {
+        let start = gp16(d, 2)?
+        if g < start || g - start >= gp16(d, 4)? { return Ok(missing) }
+        return gp16(d, 6 + 2 * (g - start))
+    }
+    if format != 2 && format != 4 && format != 6 { return Err(Error.UnsupportedFont) }
+    let stride: usize = if format == 6 { 4 } else { 6 }
+    if gp16(d, 2)? != stride { return Err(Error.InvalidFont) }
+    var lo: usize = 0
+    var hi = gp16(d, 4)?
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let p = 12 + stride * mid
+        let last = gp16(d, p)?
+        let first = if format == 6 { last } else { gp16(d, p + 2)? }
+        if g < first {
+            hi = mid
+        } else if g > last {
+            lo = mid + 1
+        } else {
+            let v = gp16(d, p + stride - 2)?
+            return if format == 4 { gp16(d, v + 2 * (g - first)) } else { Ok(v) }
+        }
+    }
+    Ok(missing)
+}
+
+const AAT_DELETED: usize = 65535
+const AAT_MAX: usize = 32
+
+fn aat_ligatures(d: &[u8], ids: &mut [usize]) -> Result<(), Error> {
+    let classes = gp32(d, 0)? as usize
+    let lookup = gp32(d, 4)? as usize
+    let states = gp32(d, 8)? as usize
+    let entries = gp32(d, 12)? as usize
+    let actions = gp32(d, 16)? as usize
+    let components = gp32(d, 20)? as usize
+    let ligatures = gp32(d, 24)? as usize
+    if lookup >= d.len() || classes < 4 || classes > 65536 { return Err(Error.InvalidFont) }
+    var stack: [usize; ..AAT_MAX] = []
+    var i: usize = 0
+    var state: usize = 0
+    // Include one end-of-text transition. Cap non-advancing cycles.
+    for _ in 0..(4 * ids.len() + 4) {
+        let cl = if i == ids.len() { 0 } else if ids[i] == AAT_DELETED { 2 } else {
+            aat_lookup(&d[lookup..d.len()], ids[i], 1)?
+        }
+        if cl >= classes { return Err(Error.InvalidFont) }
+        let entry = entries + 6 * gp16(d, states + 2 * (state * classes + cl))?
+        state = gp16(d, entry)?
+        let flags = gp16(d, entry + 2)?
+        if flags & 0x8000 != 0 && i < ids.len() {
+            if stack.push(i).is_none() { return Err(Error.InvalidFont) }
+        }
+        if flags & 0x2000 != 0 {
+            var a = actions + 4 * gp16(d, entry + 4)?
+            var index: usize = 0
+            var top = stack.len()
+            loop {
+                if top == 0 { return Err(Error.InvalidFont) }
+                top -= 1
+                let pos = stack[top]
+                let op = gp32(d, a)?
+                a += 4
+                // The low 30 bits are a signed delta in component words.
+                let offset = ((op << 2) as i32 >> 2) + ids[pos] as i32
+                if offset < 0 { return Err(Error.InvalidFont) }
+                index += gp16(d, components + 2 * offset as usize)?
+                if op & 0xC0000000 != 0 {
+                    ids[pos] = gp16(d, ligatures + 2 * index)?
+                } else {
+                    ids[pos] = AAT_DELETED
+                }
+                if op & 0x80000000 != 0 { break }
+            }
+            while stack.len() > top + 1 { let _ = stack.pop() }
+        }
+        if i == ids.len() { return Ok(()) }
+        if flags & 0x4000 == 0 { i += 1 }
+    }
+    Err(Error.InvalidFont)
+}
+
+fn aat_cluster(d: &[u8], glyphs: &[shape.Glyph]) -> Result<usize, Error> {
+    var ids: [usize; ..AAT_MAX] = []
+    for g in glyphs { let _ = ids.push(g.id as usize) }
+    let chains = gp32(d, 4)? as usize
+    if chains > 32 { return Err(Error.TooLarge) }
+    var base: usize = 8
+    for _ in 0..chains {
+        let enabled = gp32(d, base)?
+        let end = base + gp32(d, base + 4)? as usize
+        var p = base + 16 + 12 * gp32(d, base + 8)? as usize
+        let count = gp32(d, base + 12)? as usize
+        if p > end || end > d.len() || count > 256 { return Err(Error.InvalidFont) }
+        for _ in 0..count {
+            let len = gp32(d, p)? as usize
+            if len < 12 || p + len > end { return Err(Error.InvalidFont) }
+            let coverage = gp32(d, p + 4)?
+            let flags = gp32(d, p + 8)?
+            let table = &d[p + 12..p + len]
+            p += len
+            if flags & enabled == 0 || coverage & 0xC0000000 != 0 { continue }
+            let kind = coverage & 255
+            if kind == 4 {
+                for j in 0..ids.len() {
+                    if ids[j] != AAT_DELETED { ids[j] = aat_lookup(table, ids[j], ids[j])? }
+                }
+            } else if kind == 2 {
+                aat_ligatures(table, &mut ids)?
+            }
+        }
+        base = end
+    }
+    var result: usize = 0
+    for g in ids {
+        if g == AAT_DELETED { continue }
+        if result != 0 || g == 0 { return Ok(0) }
+        result = g
+    }
+    Ok(result)
+}
+
+fn emoji_ligatures(font: Font, em: f32, s: &[u8], run: &mut [shape.Glyph; >..<], width: f32) -> Result<f32, Error> {
+    let active = match font {
+        Font.Embedded(f) => f.morx.len() != 0,
+        Font.Fallback(fs) => {
+            var found = false
+            for f in fs {
+                if f.morx.len() != 0 { found = true; break }
+            }
+            found
+        }
+        _ => false,
+    }
+    if !active { return Ok(width) }
+    var i: usize = 0
+    var used: usize = 0
+    var shift: f32 = 0.0
+    var cluster_end: usize = 0
+    while i < run.len() {
+        var g = run[i]
+        g.x += shift
+        let f = match font {
+            Font.Embedded(f) => f,
+            Font.Fallback(fs) => &fs[g.face as usize],
+            _ => return Err(Error.InvalidFont),
+        }
+        i += 1
+        if f.morx.len() > 0 && !g.rtl && g.start as usize >= cluster_end && i < run.len() && run[i].face == g.face {
+            let end = grapheme.next(s, g.start as usize)
+            cluster_end = end
+            let first = i - 1
+            var j = i
+            while j < run.len() && run[j].face == g.face && run[j].start == run[j - 1].end && (run[j].start as usize) < end { j += 1 }
+            if j > i && j - first <= AAT_MAX && run[j - 1].end as usize == end {
+                let gid = aat_cluster(f.morx, &run[first..j])?
+                if gid > 0 && gid < f.parsed.num_glyphs as usize {
+                    g.id = gid as u32
+                    g.end = end as u32
+                    g.adv = ttf.advance(&f.parsed, g.id) as f32 * ttf.scale(&f.parsed, em)
+                    shift += g.adv - (run[j - 1].x + run[j - 1].adv - run[first].x)
+                    i = j
+                }
+            }
+        }
+        run[used] = g
+        used += 1
+    }
+    vec.truncate(run, used)
+    Ok(width + shift)
+}

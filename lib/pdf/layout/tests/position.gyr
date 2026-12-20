@@ -1,0 +1,271 @@
+use pdf
+use gfx.testfont
+use std.bytes
+use std.str
+
+fn gp_words(data: &mut [u8; >..], words: &[u16]) {
+    for w in words {
+        data.push((w >> 8) as u8)
+        data.push(w as u8)
+    }
+}
+
+// Replace the optional OS/2 entry with a GPOS table. The test font's
+// original kern table stays active to catch doubled adjustments.
+fn gp_fixture(data: &mut [u8; >..], tag: &[u8], kind: u16, body: &[u16]) {
+    gp_lookups(data, tag, &[0], kind, body)
+}
+
+// For kind zero the fixture supplies the whole LookupList.
+fn gp_lookups(data: &mut [u8; >..], tag: &[u8], indices: &[u16], kind: u16, body: &[u16]) {
+    testfont.ttf(data)
+    let r = str.find_str(data, "OS/2").unwrap()
+    let start = data.len()
+    gp_words(data, &[1, 0, 10, 30, 42 + 2 * indices.len() as u16])
+    gp_words(data, &[1, 0x6C61, 0x746E, 8, 4, 0, 0, 0xFFFF, 1, 0])
+    gp_words(data, &[1])
+    data.extend(tag)
+    gp_words(data, &[8, 0, indices.len() as u16])
+    gp_words(data, indices)
+    if kind != 0 { gp_words(data, &[1, 4, kind, 0, 1, 8]) }
+    gp_words(data, body)
+    bytes.set_u32be(data, r, 0x47504F53)
+    bytes.set_u32be(data, r + 8, start as u32)
+    bytes.set_u32be(data, r + 12, (data.len() - start) as u32)
+}
+
+#[test]
+fn gpos_explicit_pair_and_extension() {
+    var data: [u8; >..] = []
+    // ExtensionPos -> PairPos. A + o, first advance -100, second
+    // placement +20/+30. Legacy kern would contribute another -50.
+    gp_fixture(&mut data, "kern", 9, &[
+        1, 2, 0, 8,
+        1, 22, 4, 3, 1, 12,
+        1, 4, 0xFF9C, 20, 30,
+        1, 1, 5,
+    ])
+    let face = pdf.truetype(&data).unwrap()
+    let font = pdf.Font.Embedded(&face)
+    assert(pdf.text_width(font, 10.0, "Ao").unwrap() == 11.0)
+    let (a, b) = pdf.wrap(font, 10.0, 11.0, "Ao Ao").unwrap()
+    assert(str.eq(a, "Ao") && str.eq(b, "Ao"))
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    pdf.text_right(&mut doc, 100.0, 50.0, font, 10.0, "Ao").unwrap()
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    assert(str.contains(&out, "89.000 50.000 Tm <0001>"))
+    assert(str.contains(&out, "94.200 49.700 Tm <0002>"))
+}
+
+#[test]
+fn gpos_class_pair() {
+    var data: [u8; >..] = []
+    // Coverage and ClassDef use both range and individual formats.
+    // Only the bottom right cell gives a +50 adjustment.
+    gp_fixture(&mut data, "kern", 2, &[
+        2, 24, 4, 0, 34, 42, 2, 2,
+        0, 0, 0, 50,
+        2, 1, 2, 2, 0,
+        1, 2, 1, 1,
+        2, 1, 3, 3, 1,
+    ])
+    let face = pdf.truetype(&data).unwrap()
+    let font = pdf.Font.Embedded(&face)
+    assert(pdf.text_width(font, 10.0, "Hi").unwrap() == 12.5)
+    assert(pdf.text_width(font, 10.0, "HA").unwrap() == 12.0)
+}
+
+#[test]
+fn gpos_anchor_placement_and_advance() {
+    var data: [u8; >..] = []
+    // Attach acute (6) to A (5) at (300,700) - (100,50). Give
+    // the mark no pen advance even though the fixture has one.
+    gp_fixture(&mut data, "mark", 4, &[
+        1, 12, 18, 1, 24, 36,
+        1, 1, 6, 1, 1, 5,
+        1, 0, 6, 1, 100, 50,
+        1, 4, 1, 300, 700,
+    ])
+    let face = pdf.truetype(&data).unwrap()
+    let font = pdf.Font.Embedded(&face)
+    assert(pdf.text_width(font, 10.0, "A´H").unwrap() == 12.0)
+    var out: [u8; >..<] = []
+    single_line(30.0, 50.0, font, 10.0, "A´H", &mut out)
+    assert(str.contains(&out, "32.000 43.500 Tm <0002>"))
+    assert(str.contains(&out, "36.000 50.000 Tm <0003>"))
+}
+
+#[test]
+fn gpos_bad_offsets_fail_before_drawing() {
+    var data: [u8; >..] = []
+    gp_fixture(&mut data, "kern", 9, &[1, 2, 0xFFFF, 0xFFFF])
+    let face = pdf.truetype(&data).unwrap()
+    let font = pdf.Font.Embedded(&face)
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    assert(pdf.text(&mut doc, 30.0, 50.0, font, 10.0, "Ao") == Err(pdf.Error.InvalidFont))
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    assert(!str.contains(&out, "/FontFile2"))
+}
+
+#[test]
+fn gpos_empty_default_language_keeps_legacy_kern() {
+    var data: [u8; >..] = []
+    gp_fixture(&mut data, "kern", 2, &[1])
+    let p = table(&data, "GPOS")
+    bytes.set_u16be(&mut data, p + 26, 0)
+    bytes.set_u32be(&mut data, p + 6, 0)
+    let face = pdf.truetype(&data).unwrap()
+    assert(pdf.text_width(pdf.Font.Embedded(&face), 10.0, "Ao").unwrap() == 11.5)
+}
+
+#[test]
+fn gpos_cursive_entry_and_exit() {
+    var data: [u8; >..] = []
+    // Exit (500,200) of H and entry (100,50) of i.
+    gp_fixture(&mut data, "curs", 3, &[
+        1, 26, 2, 0, 14, 20, 0,
+        1, 500, 200, 1, 100, 50,
+        1, 2, 2, 3,
+    ])
+    let face = pdf.truetype(&data).unwrap()
+    let font = pdf.Font.Embedded(&face)
+    assert(pdf.text_width(font, 10.0, "Hi").unwrap() == 10.0)
+    var out: [u8; >..<] = []
+    single_line(30.0, 50.0, font, 10.0, "Hi", &mut out)
+    assert(str.contains(&out, "34.000 48.500 Tm <0002>"))
+}
+
+#[test]
+fn gpos_context_before_single() {
+    var data: [u8; >..] = []
+    // ContextPos format 3 calls lookup 1 on the second glyph
+    // of HA. SinglePos increases A's advance by 200 units.
+    gp_fixture(&mut data, "dist", 0, &[
+        2, 6, 40,
+        7, 0, 1, 8,
+        3, 2, 1, 14, 20, 1, 1,
+        1, 1, 2, 1, 1, 5,
+        1, 0, 1, 8,
+        1, 8, 4, 200, 1, 1, 5,
+    ])
+    let face = pdf.truetype(&data).unwrap()
+    let font = pdf.Font.Embedded(&face)
+    assert(pdf.text_width(font, 10.0, "HA").unwrap() == 14.0)
+    assert(pdf.text_width(font, 10.0, "AA").unwrap() == 12.0)
+}
+
+#[test]
+fn gpos_chained_context_kerning() {
+    var data: [u8; >..] = []
+    // Only the o between two As gets +100. GPOS kerning suppresses
+    // the legacy Ao pair even when the contextual rule does not fire.
+    gp_fixture(&mut data, "kern", 0, &[
+        2, 6, 46,
+        8, 0, 1, 8,
+        3, 1, 20, 1, 26, 1, 20, 1, 0, 1,
+        1, 1, 5, 1, 1, 4,
+        1, 0, 1, 8,
+        1, 8, 4, 100, 1, 1, 4,
+    ])
+    let face = pdf.truetype(&data).unwrap()
+    let font = pdf.Font.Embedded(&face)
+    assert(pdf.text_width(font, 10.0, "AoA").unwrap() == 19.0)
+    assert(pdf.text_width(font, 10.0, "AoH").unwrap() == 18.0)
+    assert(pdf.text_width(font, 10.0, "HoA").unwrap() == 18.0)
+}
+
+#[test]
+fn gpos_mark_on_mark_follows_ligature_anchor() {
+    var data: [u8; >..] = []
+    // Treat A as a two-component ligature. Attach the acute to its
+    // last component and H as a second mark on top of the acute.
+    gp_lookups(&mut data, "mark", &[0, 1], 0, &[
+        2, 6, 66,
+        5, 0, 1, 8,
+        1, 12, 18, 1, 24, 36,
+        1, 1, 6, 1, 1, 5,
+        1, 0, 6, 1, 100, 50,
+        1, 4, 2, 0, 6, 1, 300, 700,
+        6, 0, 1, 8,
+        1, 12, 18, 1, 24, 36,
+        1, 1, 2, 1, 1, 6,
+        1, 0, 6, 1, 0, 0,
+        1, 4, 1, 50, 200,
+    ])
+    let face = pdf.truetype(&data).unwrap()
+    let font = pdf.Font.Embedded(&face)
+    assert(pdf.text_width(font, 10.0, "A´H").unwrap() == 6.0)
+    var out: [u8; >..<] = []
+    single_line(30.0, 50.0, font, 10.0, "A´H", &mut out)
+    assert(str.contains(&out, "32.500 41.500 Tm <0003>"))
+}
+
+#[test]
+fn nested_gpos_actions_and_cycle_limit() {
+    var data: [u8; >..] = []
+    // Context 0 calls context 1 which adjusts A through lookup 2.
+    gp_fixture(&mut data, "dist", 0, &[
+        3, 8, 34, 60,
+        7, 0, 1, 8, 3, 1, 1, 12, 0, 1, 1, 1, 5,
+        7, 0, 1, 8, 3, 1, 1, 12, 0, 2, 1, 1, 5,
+        1, 0, 1, 8, 1, 8, 4, 200, 1, 1, 5,
+    ])
+    let f = pdf.opentype(&data).unwrap()
+    assert(pdf.text_width(pdf.Font.Embedded(&f), 10.0, "A").unwrap() == 8.0)
+    let list = table(&data, "GPOS") + 44
+    bytes.set_u16be(&mut data, list + 34 + 18, 0)
+    let cycle = pdf.opentype(&data).unwrap()
+    assert(pdf.text_width(pdf.Font.Embedded(&cycle), 10.0, "A").unwrap() == 6.0)
+}
+
+#[test]
+fn gpos_variation_index_in_value_record() {
+    var data: [u8; >..] = []
+    gp_fixture(&mut data, "dist", 1, &[
+        1, 8, 0x40, 14, 1, 1, 5, 0, 0, 0x8000,
+    ])
+    var fvar: [u8; >..] = []
+    gp_words(&mut fvar, &[1, 0, 16, 2, 1, 20, 0, 8, 0x7767, 0x6874, 100, 0, 400, 0, 900, 0, 0, 256])
+    add_strike(&mut data, "kern", 0x66766172, &fvar)
+    // Add a new directory record before the sfnt tables, adjusting
+    // absolute offsets. GDEF 1.3 holds the variable advance delta.
+    let count = bytes.get_u16be(&data, 4) as usize
+    let at = 12 + count * 16
+    let end = data.len()
+    data.extend(b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0")
+    for j in 0..end - at { data[end - 1 - j + 16] = data[end - 1 - j] }
+    for i in 0..count {
+        let p = 20 + i * 16
+        bytes.set_u32be(&mut data, p, bytes.get_u32be(&data, p) + 16)
+    }
+    bytes.set_u16be(&mut data, 4, (count + 1) as u16)
+    bytes.set_u32be(&mut data, at, 0x47444546)
+    bytes.set_u32be(&mut data, at + 8, data.len() as u32)
+    bytes.set_u32be(&mut data, at + 12, 50)
+    gp_words(&mut data, &[1, 3, 0, 0, 0, 0, 0, 0, 18, 1, 0, 12, 1, 0, 22, 1, 1, 0, 16384, 16384, 1, 1, 1, 0, 200])
+    let normal = pdf.opentype(&data).unwrap()
+    let heavy = pdf.variable(&data, &[pdf.Axis { tag: "wght", value: 900.0 }]).unwrap()
+    assert(pdf.text_width(pdf.Font.Embedded(&normal), 10.0, "A").unwrap() == 6.0)
+    assert(pdf.text_width(pdf.Font.Embedded(&heavy), 10.0, "A").unwrap() == 8.0)
+}
+
+#[test]
+fn language_selects_positioning_and_falls_back_to_default() {
+    var data: [u8; >..] = []
+    gp_fixture(&mut data, "dist", 1, &[1, 8, 4, 50, 1, 1, 5])
+    let p = table(&data, "GPOS")
+    bytes.set_u16be(&mut data, p + 16, (data.len() - p - 10) as u16)
+    gp_words(&mut data, &[10, 1, 0x5452, 0x4B20, 16, 0, 0xFFFF, 0, 0, 0xFFFF, 1, 0])
+    bytes.set_u32be(&mut data, str.find_str(&data, "GPOS").unwrap() + 12, (data.len() - p) as u32)
+    let face = pdf.opentype(&data).unwrap()
+    let turkish = pdf.language(face, "TRK ").unwrap()
+    let other = pdf.language(face, "ENG ").unwrap()
+    assert(pdf.text_width(pdf.Font.Embedded(&turkish), 10.0, "A").unwrap() == 6.5)
+    assert(pdf.text_width(pdf.Font.Embedded(&other), 10.0, "A").unwrap() == 6.0)
+    assert(pdf.text_width(pdf.Font.Embedded(&face), 10.0, "A").unwrap() == 6.0)
+    assert(pdf.language(face, "tr").is_err())
+}

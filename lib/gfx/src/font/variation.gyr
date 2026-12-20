@@ -1,0 +1,310 @@
+// Axis coordinates are normalized once per face. Retain the fvar order
+// because all variation stores index axes by position rather than tag.
+pub const AXES_MAX: usize = 64
+pub struct Axis { pub tag: u32, pub value: f32 }
+
+pub fn glyph_variant(f: &Font, cp: u32, selector: u32) -> u32 {
+    let d = f.uvs
+    if d.len() == 0 { return 0 }
+    variant_id(d, cp, selector, f.num_glyphs).unwrap_or(0)
+}
+
+fn variant_id(d: &[u8], cp: u32, selector: u32, glyphs: u32) -> Result<u32, Error> {
+    var lo: usize = 0
+    var hi = rd32(d, 6)? as usize
+    if hi > (d.len() - 10) / 11 { return Err(Error.BadTable) }
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let r = 10 + 11 * mid
+        let v = rdn(d, r, 3)?
+        if v < selector { lo = mid + 1; continue }
+        if v > selector { hi = mid; continue }
+        let p = rd32(d, r + 7)? as usize
+        if p == 0 { return Ok(0) }
+        lo = 0
+        hi = rd32(d, p)? as usize
+        if hi > (d.len() - p - 4) / 5 { return Err(Error.BadTable) }
+        while lo < hi {
+            let j = (lo + hi) / 2
+            let at = p + 4 + 5 * j
+            let u = rdn(d, at, 3)?
+            if u < cp { lo = j + 1; continue }
+            if u > cp { hi = j; continue }
+            let gid = rd16(d, at + 3)?
+            return Ok(if gid < glyphs { gid } else { 0 })
+        }
+        break
+    }
+    Ok(0)
+}
+
+// Match the first alternate feature set whose axis ranges contain
+// this instance. Offsets in the returned table are relative to d.
+pub fn feature_table(f: &Font, d: &[u8], index: u32) -> Option<usize> {
+    if d.len() < 14 || d[3] != 1 { return None }
+    feature_match(f, d, index).unwrap_or(None)
+}
+
+fn feature_match(f: &Font, d: &[u8], index: u32) -> Result<Option<usize>, Error> {
+    let base = rd32(d, 10)? as usize
+    if base == 0 || rd16(d, base)? != 1 { return Ok(None) }
+    let count = rd32(d, base + 4)?.min(1024)
+    for i in 0..count {
+        let r = base + 8 + 8 * i as usize
+        let set = base + rd32(d, r)? as usize
+        var yes = true
+        for j in 0..rd16(d, set)? {
+            let p = set + rd32(d, set + 2 + 4 * j as usize)? as usize
+            if rd16(d, p)? != 1 { yes = false; break }
+            let axis = rd16(d, p + 2)? as usize
+            let v = if axis < f.coords.len() { f.coords[axis] } else { 0.0 }
+            if v < f2dot14(rdi16(d, p + 4)?) || v > f2dot14(rdi16(d, p + 6)?) { yes = false; break }
+        }
+        if !yes { continue }
+        let sub = base + rd32(d, r + 4)? as usize
+        for j in 0..rd16(d, sub + 4)? {
+            let p = sub + 6 + j as usize * 6
+            if rd16(d, p)? == index {
+                let at = sub + rd32(d, p + 2)? as usize
+                if at + 4 <= d.len() { return Ok(Some(at)) }
+            }
+        }
+        break
+    }
+    Ok(None)
+}
+
+// An ItemVariationStore is shared by CFF2, OpenType Layout, COLR,
+// HVAR and MVAR. Each outer index selects one set of region indices.
+fn variation_data(d: &[u8], outer: u32) -> Result<usize, Error> {
+    if rd16(d, 0)? != 1 || outer >= rd16(d, 6)? { return Err(Error.BadTable) }
+    let at = rd32(d, 8 + 4 * outer as usize)? as usize
+    if at == 0 || at + 6 > d.len() { return Err(Error.BadTable) }
+    Ok(at)
+}
+
+fn region_weight(f: &Font, d: &[u8], list: usize, region: u32) -> Result<f32, Error> {
+    let count = rd16(d, list)? as usize
+    if count > AXES_MAX || region >= rd16(d, list + 2)? { return Err(Error.BadTable) }
+    let start = list + 4 + 6 * count * region as usize
+    if start + 6 * count > d.len() { return Err(Error.Truncated) }
+    var weight: f32 = 1.0
+    for i in 0..count {
+        let p = start + i * 6
+        let peak = f2dot14(rdi16(d, p + 2)?)
+        if peak == 0.0 { continue }
+        let a = f2dot14(rdi16(d, p)?)
+        let b = f2dot14(rdi16(d, p + 4)?)
+        if a > peak || peak > b || a < 0.0 && b > 0.0 { continue }
+        let v = if i < f.coords.len() { f.coords[i] } else { 0.0 }
+        if v == peak { continue }
+        if v <= a || v >= b { return Ok(0.0) }
+        weight *= if v < peak { (v - a) / (peak - a) } else { (b - v) / (b - peak) }
+    }
+    Ok(weight)
+}
+
+pub fn region_scalars(f: &Font, store: &[u8], outer: u32, out: &mut [f32]) -> Result<usize, Error> {
+    let base = variation_data(store, outer)?
+    let list = rd32(store, 2)? as usize
+    let count = rd16(store, base + 4)? as usize
+    if count > out.len() { return Err(Error.Unsupported) }
+    for i in 0..count {
+        out[i] = region_weight(f, store, list, rd16(store, base + 6 + 2 * i)?)?
+    }
+    Ok(count)
+}
+
+fn mapped_index(d: &[u8], index: u32) -> Result<u32, Error> {
+    if d.len() == 0 { return Ok(index) }
+    if d[0] > 1 { return Err(Error.BadTable) }
+    let fmt = rd8(d, 1)?
+    let size = 1 + ((fmt >> 4) & 3)
+    let bits = 1 + (fmt & 15)
+    let count = if d[0] == 0 { rd16(d, 2)? } else { rd32(d, 2)? }
+    if count == 0 || bits > size * 8 { return Err(Error.BadTable) }
+    let at = 4 + 2 * d[0] as usize + index.min(count - 1) as usize * size as usize
+    let entry = rdn(d, at, size)?
+    Ok(((entry >> bits) << 16) | (entry & ((1 << bits) - 1)))
+}
+
+pub fn variation_delta(f: &Font, store: &[u8], mapping: &[u8], index: u32) -> Result<f32, Error> {
+    let key = mapped_index(mapping, index)?
+    if key == 0xFFFFFFFF { return Ok(0.0) }
+    let base = variation_data(store, key >> 16)?
+    let list = rd32(store, 2)? as usize
+    let row = (key & 65535) as usize
+    let words = rd16(store, base + 2)?
+    let wide = (words & 32767) as usize
+    let count = rd16(store, base + 4)? as usize
+    if row >= rd16(store, base)? as usize || wide > count { return Err(Error.BadTable) }
+    let step: usize = if words & 0x8000 != 0 { 2 } else { 1 }
+    var p = base + 6 + 2 * count + row * (count + wide) * step
+    if p + (count + wide) * step > store.len() { return Err(Error.Truncated) }
+    var delta: f32 = 0.0
+    for i in 0..count {
+        let size = if i < wide { 2 * step } else { step }
+        let v = if size == 4 { rd32(store, p)? as i32 } else if size == 2 { rdi16(store, p)? } else { store[p] as i8 as i32 }
+        p += size
+        if v != 0 {
+            delta += v as f32 * region_weight(f, store, list, rd16(store, base + 6 + 2 * i)?)?
+        }
+    }
+    Ok(delta)
+}
+
+fn var_table(f: &Font, tag: u32) -> Result<&[u8], Error> {
+    if let Some(t) = find(f.data, f.dir, tag)? {
+        return Ok(&f.data[(t.at as usize)..(t.at as usize + t.len as usize)])
+    }
+    Ok(&f.data[0..0])
+}
+
+fn fixed(d: &[u8], p: usize) -> Result<f32, Error> {
+    Ok(rd32(d, p)? as i32 as f32 / 65536.0)
+}
+
+// Piecewise-linear mapping from fvar-normalized to design coordinates.
+fn remap(d: &[u8], f: &mut Font) -> Result<(), Error> {
+    if d.len() == 0 { return Ok(()) }
+    let version = rd16(d, 0)?
+    if version != 1 && version != 2 { return Err(Error.Unsupported) }
+    if rd16(d, 6)? as usize != f.coords.len() { return Err(Error.BadTable) }
+    var p: usize = 8
+    for i in 0..f.coords.len() {
+        let n = rd16(d, p)?
+        p += 2
+        var prev: f32 = -2.0
+        var dest: f32 = -1.0
+        let v = f.coords[i]
+        for j in 0..n {
+            let src = f2dot14(rdi16(d, p)?)
+            let to = f2dot14(rdi16(d, p + 2)?)
+            if prev >= src || src < -1.0 || src > 1.0 || to < -1.0 || to > 1.0 { return Err(Error.BadTable) }
+            if v == src { f.coords[i] = to }
+            if j > 0 && prev < v && v < src {
+                f.coords[i] = dest + (v - prev) / (src - prev) * (to - dest)
+            }
+            prev = src
+            dest = to
+            p += 4
+        }
+    }
+    // All cross-axis deltas use the same intermediate coordinates.
+    if version == 2 {
+        let map = rd32(d, p)? as usize
+        let store = rd32(d, p + 4)? as usize
+        if store == 0 { return Ok(()) }
+        if store >= d.len() || map >= d.len() { return Err(Error.BadTable) }
+        let mapping = if map == 0 { &d[0..0] } else { &d[map..d.len()] }
+        var result: [f32; AXES_MAX] = [0.0; AXES_MAX]
+        for i in 0..f.coords.len() {
+            let delta = variation_delta(f, &d[store..d.len()], mapping, i as u32)?
+            result[i] = (f.coords[i] + delta / 16384.0).max(-1.0).min(1.0)
+        }
+        for i in 0..f.coords.len() { f.coords[i] = result[i] }
+    }
+    Ok(())
+}
+
+pub fn same_instance(a: &Font, b: &Font) -> bool {
+    if a.id != b.id || a.coords.len() != b.coords.len() { return false }
+    for i in 0..a.coords.len() {
+        if a.coords[i] != b.coords[i] { return false }
+    }
+    true
+}
+
+pub fn in_collection(f: &Font) -> bool { f.dir != 0 }
+
+pub fn has_axes(f: &Font) -> bool { f.coords.len() > 0 }
+
+// Axis values use user-space units, e.g. 700 for a bold weight.
+// Reject unknown and duplicate tags. Clamp to the advertised range.
+pub fn instance(data: &[u8], index: u32, axes: &[Axis]) -> Result<Font, Error> {
+    var f = parse_color(data, index)?
+    if axes.len() == 0 { return Ok(f) }
+    let d = var_table(&f, 0x66766172)?
+    if d.len() == 0 || rd16(d, 0)? != 1 { return Err(Error.Unsupported) }
+    let at = rd16(d, 4)? as usize
+    let n = rd16(d, 8)? as usize
+    let size = rd16(d, 10)? as usize
+    if n > AXES_MAX { return Err(Error.Unsupported) }
+    if size < 20 || at + n * size > d.len() || axes.len() > n { return Err(Error.BadTable) }
+    var found: usize = 0
+    for i in 0..n {
+        let r = at + i * size
+        let tag = rd32(d, r)?
+        let low = fixed(d, r + 4)?
+        let normal = fixed(d, r + 8)?
+        let high = fixed(d, r + 12)?
+        if low > normal || normal > high { return Err(Error.BadTable) }
+        var seen = false
+        var value: f32 = 0.0
+        for axis in axes {
+            if axis.tag != tag { continue }
+            if seen || axis.value - axis.value != 0.0 { return Err(Error.BadTable) }
+            seen = true
+            found += 1
+            let v = axis.value.max(low).min(high)
+            if v < normal { value = (v - normal) / (normal - low) }
+            if v > normal { value = (v - normal) / (high - normal) }
+        }
+        let _ = f.coords.push(value)
+    }
+    if found != axes.len() { return Err(Error.BadTable) }
+    remap(var_table(&f, 0x61766172)?, &mut f)?
+    for i in 0..n {
+        let v = (f.coords[i] * 16384.0).round() as i32
+        f.coords[i] = f2dot14(v)
+        f.id = (f.id ^ (v as u32)) *% 16777619
+    }
+    f.hvar = var_table(&f, 0x48564152)?
+    f.gvar = var_table(&f, 0x67766172)?
+    if f.gvar.len() > 0 && (rd16(f.gvar, 4)? as usize != n || rd16(f.gvar, 12)? != f.num_glyphs) {
+        return Err(Error.BadTable)
+    }
+    if f.hvar.len() > 0 { let _ = hvar_delta(&f, 0, 8)? }
+    metrics_instance(&mut f, var_table(&f, 0x4D564152)?)?
+    ascii_subst_of(&mut f)
+    Ok(f)
+}
+
+fn hvar_delta(f: &Font, g: u32, field: usize) -> Result<f32, Error> {
+    let d = f.hvar
+    let store = rd32(d, 4)? as usize
+    let map = rd32(d, field)? as usize
+    if map == 0 && field != 8 { return Ok(0.0) }
+    if store == 0 || store >= d.len() || map >= d.len() { return Err(Error.BadTable) }
+    let mapping = if map == 0 { &d[0..0] } else { &d[map..d.len()] }
+    variation_delta(f, &d[store..d.len()], mapping, g)
+}
+
+fn metrics_instance(f: &mut Font, d: &[u8]) -> Result<(), Error> {
+    if d.len() == 0 { return Ok(()) }
+    let stride = rd16(d, 6)? as usize
+    let count = rd16(d, 8)? as usize
+    let store = rd16(d, 10)? as usize
+    if stride < 8 || 12 + count * stride > d.len() || store > d.len() { return Err(Error.BadTable) }
+    for i in 0..count {
+        let p = 12 + i * stride
+        let tag = rd32(d, p)?
+        let v = variation_delta(f, &d[store..d.len()], &d[0..0], rd32(d, p + 4)?)?.round() as i32
+        if tag == 0x68617363 { f.ascent += v }
+        if tag == 0x68647363 { f.descent += v }
+        if tag == 0x686C6770 { f.line_gap += v }
+        if tag == 0x63706874 { f.cap_height += v }
+        if tag == 0x78686774 { f.x_height += v }
+    }
+    Ok(())
+}
+
+// A variable font can omit HVAR and encode the advance in its outline
+// data. A caller embedding a static instance needs that adjustment too.
+// Keep it out of the metrics-only path used by UI layout.
+pub fn instance_advance(f: &Font, g: u32) -> Result<u32, Error> {
+    if g >= f.num_glyphs { return Err(Error.BadGlyph) }
+    if f.coords.len() == 0 { return Ok(advance(f, g)) }
+    let delta = if f.hvar.len() != 0 { hvar_delta(f, g, 8)? } else if f.gvar.len() != 0 && f.outlines == OUTLINE_GLYF { phantom_advance(f, g)? } else { 0.0 }
+    Ok((nominal_advance(f, g) as f32 + delta).round().max(0.0).min(65535.0) as u32)
+}

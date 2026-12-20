@@ -1,0 +1,90 @@
+// Premultiplied component arithmetic. Only the blend functions themselves
+// (modes 13 through 27) need the unassociated source and backdrop colours.
+use std.math.scalar as math
+
+struct PaintPixel { r: f32, g: f32, b: f32, a: f32 }
+
+const PAINT_CLEAR: PaintPixel = PaintPixel { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+
+fn paint_scale(p: PaintPixel, k: f32) -> PaintPixel {
+    PaintPixel { r: p.r * k, g: p.g * k, b: p.b * k, a: p.a * k }
+}
+
+fn paint_sum(s: PaintPixel, d: PaintPixel) -> PaintPixel {
+    PaintPixel { r: s.r + d.r, g: s.g + d.g, b: s.b + d.b, a: s.a + d.a }
+}
+
+fn paint_mix(s: PaintPixel, d: PaintPixel, u: f32, v: f32) -> PaintPixel {
+    paint_sum(paint_scale(s, u), paint_scale(d, v))
+}
+
+fn paint_channel(s: f32, d: f32, mode: u8) -> f32 {
+    match mode {
+        13 => s + d - s * d,
+        14 => if d <= 0.5 { 2.0 * s * d } else { 1.0 - 2.0 * (1.0 - s) * (1.0 - d) },
+        15 => s.min(d),
+        16 => s.max(d),
+        17 => if d == 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { (d / (1.0 - s)).min(1.0) },
+        18 => if d >= 1.0 { 1.0 } else if s == 0.0 { 0.0 } else { 1.0 - ((1.0 - d) / s).min(1.0) },
+        19 => if s <= 0.5 { 2.0 * s * d } else { 1.0 - 2.0 * (1.0 - s) * (1.0 - d) },
+        20 => {
+            let z = if d <= 0.25 { ((16.0 * d - 12.0) * d + 4.0) * d } else { d.sqrt() }
+            if s <= 0.5 { d - (1.0 - 2.0 * s) * d * (1.0 - d) } else { d + (2.0 * s - 1.0) * (z - d) }
+        }
+        21 => (d - s).abs(),
+        22 => s + d - 2.0 * s * d,
+        _ => s * d,
+    }
+}
+
+fn paint_lum(c: PaintPixel) -> f32 { 0.30 * c.r + 0.59 * c.g + 0.11 * c.b }
+fn paint_sat(c: PaintPixel) -> f32 { c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b) }
+
+// SetSat rescales the range, SetLum recentres it and ClipColor
+// reduces it as needed to bring all three channels into gamut.
+fn paint_hsl(s: PaintPixel, d: PaintPixel, mode: u8) -> PaintPixel {
+    let a = if mode == 24 || mode == 26 { s } else { d }
+    let b = if mode == 24 || mode == 26 { d } else { s }
+    let lum = if mode == 27 { paint_lum(s) } else { paint_lum(d) }
+    let center = paint_lum(a)
+    var k: f32 = 1.0
+    if mode <= 25 {
+        let span = paint_sat(a)
+        k = if span == 0.0 { 0.0 } else { paint_sat(b) / span }
+    }
+    let lo = center - a.r.min(a.g).min(a.b)
+    let hi = a.r.max(a.g).max(a.b) - center
+    if lo > 0.0 { k = k.min(lum / lo) }
+    if hi > 0.0 { k = k.min((1.0 - lum) / hi) }
+    PaintPixel { r: lum + k * (a.r - center), g: lum + k * (a.g - center), b: lum + k * (a.b - center), a: 1.0 }
+}
+
+fn paint_composite(s: PaintPixel, d: PaintPixel, mode: u8) -> PaintPixel {
+    let x = 1.0 - s.a
+    let y = 1.0 - d.a
+    match mode {
+        0 => PAINT_CLEAR,
+        1 => s,
+        2 => d,
+        3 => paint_sum(s, paint_scale(d, x)),
+        4 => paint_sum(d, paint_scale(s, y)),
+        5 => paint_scale(s, d.a),
+        6 => paint_scale(d, s.a),
+        7 => paint_scale(s, y),
+        8 => paint_scale(d, x),
+        9 => paint_mix(s, d, d.a, x),
+        10 => paint_mix(s, d, y, s.a),
+        11 => paint_mix(s, d, y, x),
+        12 => PaintPixel { r: math.saturate(s.r + d.r), g: math.saturate(s.g + d.g), b: math.saturate(s.b + d.b), a: math.saturate(s.a + d.a) },
+        _ => {
+            if s.a == 0.0 { return d }
+            if d.a == 0.0 { return s }
+            let u = paint_scale(s, 1.0 / s.a)
+            let v = paint_scale(d, 1.0 / d.a)
+            let blend = if mode >= 24 { paint_hsl(u, v, mode) } else {
+                PaintPixel { r: paint_channel(u.r, v.r, mode), g: paint_channel(u.g, v.g, mode), b: paint_channel(u.b, v.b, mode), a: 1.0 }
+            }
+            paint_sum(paint_mix(s, d, y, x), paint_scale(blend, s.a * d.a))
+        }
+    }
+}

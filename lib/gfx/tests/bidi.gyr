@@ -1,0 +1,84 @@
+// End-to-end bidi cases use the same test face and glyph IDs as shape.gyr.
+use gfx.font
+use gfx.shape
+use gfx.shape.Dir
+use gfx.testfont
+
+#[test]
+fn directional_controls_affect_order_but_have_no_glyph() {
+    var d: [u8; >..] = []
+    testfont.shaping(&mut d, true)
+    let f = font.parse(&d, 0).unwrap()
+    // A right-to-left override reverses even European digits. An
+    // embedding preserves the digits' internal left-to-right order.
+    assert(same(&shaped(&f, "A\u{202E}12\u{202C}A", Dir.Auto), &[5, 9, 8, 5]))
+    assert(same(&shaped(&f, "A\u{202B}12\u{202C}A", Dir.Auto), &[5, 8, 9, 5]))
+    assert(same(&shaped(&f, "A\u{202D}אב\u{202C}A", Dir.Auto), &[5, 10, 11, 5]))
+    let plain = shape.width(&f, &f, 20.0, "A12A", Dir.Ltr)
+    assert(plain == shape.width(&f, &f, 20.0, "\u{200E}A\u{2067}12\u{2069}A\u{200F}", Dir.Ltr))
+}
+
+#[test]
+fn isolates_exclude_inner_text_from_the_paragraph_direction() {
+    var d: [u8; >..] = []
+    testfont.shaping(&mut d, true)
+    let f = font.parse(&d, 0).unwrap()
+    let text = "\u{2068}אב\u{2069} A"
+    match shape.direction(text) {
+        Dir.Ltr => {}
+        _ => assert(false),
+    }
+    assert(same(&shaped(&f, text, Dir.Auto), &[11, 10, 1, 5]))
+    // FSI scans past the nested LRI to find the Hebrew strong type.
+    let nested = "A\u{2068}\u{2066}12\u{2069} אב\u{2069}A"
+    assert(same(&shaped(&f, nested, Dir.Auto), &[5, 11, 10, 1, 8, 9, 5]))
+    assert(shape.paragraph_level(&[shape.LRI, shape.L, shape.PDI, shape.R]) == 1)
+    assert(shape.paragraph_level(&[shape.RLI, shape.R]) == 0)
+}
+
+#[test]
+fn paired_brackets_share_a_direction_and_keep_their_source_spans() {
+    var d: [u8; >..] = []
+    testfont.shaping(&mut d, true)
+    let f = font.parse(&d, 0).unwrap()
+    // N0 gives both brackets the preceding Hebrew direction. The
+    // closing bracket displays as an opening one before bet.
+    var run: [shape.Glyph; >..] = []
+    let _ = shape.line(&f, &f, 1000.0, "Aא(ב)A", Dir.Ltr, &mut run)
+    assert(same(&ids(&run), &[5, 6, 11, 7, 10, 5]))
+    assert(run[1].rtl && run[1].start == 6 && run[1].end == 7)
+    assert(run[3].rtl && run[3].start == 3 && run[3].end == 4)
+    // An enclosed L takes priority in the LTR embedding.
+    assert(same(&shaped(&f, "Aא(בA)A", Dir.Ltr), &[5, 10, 6, 11, 5, 7, 5]))
+    assert(shape.mirror(0x298D) == 0x2990 && shape.mirror(0x2990) == 0x298D)
+    assert(shape.class(0x1F604) == shape.ON && shape.class(0x1E944) == shape.NSM)
+}
+
+#[test]
+fn overflowing_embeddings_and_isolates_resume_the_outer_level() {
+    var cls: [u8; >..] = []
+    for _ in 0..180 { cls.push(shape.RLE) }
+    for _ in 0..180 { cls.push(shape.FSI) }
+    cls.push(shape.L)
+    for _ in 0..180 { cls.push(shape.PDI) }
+    for _ in 0..180 { cls.push(shape.PDF) }
+    cls.push(shape.L)
+    var lv: [u8; >..] = []
+    shape.resolve(&mut cls, 0, &mut lv)
+    assert(lv[360] == 126 && lv[721] == 0)
+}
+
+#[test]
+fn unicode_scripts_and_joining_types() {
+    assert(shape.script(0x0712) == 0x73797263)
+    assert(shape.script(0x1E900) == 0x61646C6D)
+    assert(shape.script(0x0915) == 0x64657632)
+    assert(shape.script(0x200D) == 0)
+    assert(shape.joining(0x712) == shape.JOIN_D)
+    assert(shape.joining(0x710) == shape.JOIN_R)
+    assert(shape.joining(0x1E900) == shape.JOIN_D)
+    assert(shape.joining(0xA872) == shape.JOIN_L)
+    var forms: [u8; >..] = []
+    shape.join_forms(&[shape.JOIN_L, shape.JOIN_T, shape.JOIN_R], &mut forms)
+    assert(forms[0] == shape.FORM_INIT && forms[1] == shape.FORM_NONE && forms[2] == shape.FORM_FINA)
+}

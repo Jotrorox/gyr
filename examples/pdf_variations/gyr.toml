@@ -1,0 +1,8 @@
+[project]
+name = "pdf_variations"
+
+[target]
+host = "native"
+
+[deps]
+pdf = { lib = "pdf" }

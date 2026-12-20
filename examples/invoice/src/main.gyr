@@ -1,0 +1,112 @@
+// A printable A4 invoice. Run with gyr run examples/invoice > invoice.pdf
+use fmt
+use os.stdio
+use pdf
+
+struct Item {
+    description: &flash [u8],
+    quantity: u32,
+    cents: u32,
+}
+
+// Keep the arithmetic in cents and align the amounts at the right edge.
+fn money(doc: &mut pdf.Document, x: f32, y: f32, cents: u32, font: pdf.Font, size: f32) -> Result<(), pdf.Error> {
+    var buf: [u8; 16] = [0; 16]
+    let n = fmt.write(&mut buf, "${}.{:02}", cents / 100, cents % 100).unwrap()
+    pdf.text_right(doc, x, y, font, size, &buf[0..n])
+}
+
+fn invoice(out: &mut [u8; >..<]) -> Result<(), pdf.Error> {
+    var doc = pdf.new()
+    let regular = pdf.Font.Helvetica
+    let bold = pdf.Font.HelveticaBold
+    pdf.page(&mut doc, 595.28, 841.89)?
+
+    // Letterhead
+    pdf.fill_color(&mut doc, 0, 112, 99)?
+    for i in 0..3 {
+        let d = i as f32 * 8.0
+        pdf.rect(&mut doc, 48.0 + d, 62.0 - d, 6.0, 9.0 + d, pdf.Paint.Fill)?
+    }
+    pdf.text(&mut doc, 80.0, 69.0, bold, 21.0, "Folio Press")?
+    pdf.text_right(&mut doc, 547.0, 57.0, regular, 10.0, "18 Birch Lane, Portland, OR 97214")?
+    pdf.text_right(&mut doc, 547.0, 72.0, regular, 10.0, "accounts@folio.example")?
+    pdf.stroke_color(&mut doc, 185, 204, 201)?
+    pdf.line_width(&mut doc, 0.75)?
+    pdf.line(&mut doc, 48.0, 95.0, 547.0, 95.0)?
+
+    pdf.fill_color(&mut doc, 21, 44, 49)?
+    pdf.text(&mut doc, 48.0, 155.0, bold, 36.0, "Invoice")?
+    pdf.text_right(&mut doc, 547.0, 154.0, pdf.Font.Courier, 15.0, "FP-2026-041")?
+    pdf.fill_color(&mut doc, 0, 112, 99)?
+    pdf.text(&mut doc, 48.0, 202.0, bold, 9.0, "BILL TO")?
+    pdf.text(&mut doc, 317.0, 202.0, bold, 9.0, "ISSUED")?
+    pdf.text(&mut doc, 450.0, 202.0, bold, 9.0, "PAYMENT DUE")?
+    pdf.fill_color(&mut doc, 21, 44, 49)?
+    pdf.text(&mut doc, 48.0, 225.0, bold, 13.0, "Alder & Reed Books")?
+    pdf.text(&mut doc, 48.0, 243.0, regular, 11.0, "42 Market Street")?
+    pdf.text(&mut doc, 48.0, 259.0, regular, 11.0, "Portland, OR 97205")?
+    pdf.text(&mut doc, 317.0, 225.0, regular, 12.0, "12 May 2026")?
+    pdf.text(&mut doc, 450.0, 225.0, bold, 12.0, "11 June 2026")?
+
+    // Item table
+    pdf.fill_color(&mut doc, 226, 242, 238)?
+    pdf.rect(&mut doc, 48.0, 299.0, 499.0, 34.0, pdf.Paint.Fill)?
+    pdf.fill_color(&mut doc, 21, 44, 49)?
+    pdf.text(&mut doc, 60.0, 319.0, bold, 9.0, "DESCRIPTION")?
+    pdf.text_right(&mut doc, 316.0, 319.0, bold, 9.0, "QTY")?
+    pdf.text_right(&mut doc, 422.0, 319.0, bold, 9.0, "UNIT PRICE")?
+    pdf.text_right(&mut doc, 535.0, 319.0, bold, 9.0, "AMOUNT")?
+    let items = [
+        Item { description: "Summer catalogue (32 pages)", quantity: 250, cents: 325 },
+        Item { description: "Launch posters — A2", quantity: 12, cents: 1450 },
+        Item { description: "Letterpress bookmarks", quantity: 500, cents: 35 },
+        Item { description: "Local delivery", quantity: 1, cents: 2800 },
+    ]
+    var total: u32 = 0
+    var y: f32 = 360.0
+    for item in items {
+        let amount = item.quantity * item.cents
+        total += amount
+        var buf: [u8; 10] = [0; 10]
+        let n = fmt.write(&mut buf, "{}", item.quantity).unwrap()
+        pdf.text(&mut doc, 60.0, y, regular, 11.0, item.description)?
+        pdf.text_right(&mut doc, 316.0, y, regular, 11.0, &buf[0..n])?
+        money(&mut doc, 422.0, y, item.cents, regular, 11.0)?
+        money(&mut doc, 535.0, y, amount, regular, 11.0)?
+        pdf.line(&mut doc, 48.0, y + 18.0, 547.0, y + 18.0)?
+        y += 45.0
+    }
+
+    let deposit: u32 = 30000
+    pdf.text(&mut doc, 317.0, y + 5.0, regular, 11.0, "Total")?
+    money(&mut doc, 535.0, y + 5.0, total, regular, 11.0)?
+    pdf.text(&mut doc, 317.0, y + 29.0, regular, 11.0, "Deposit paid")?
+    money(&mut doc, 535.0, y + 29.0, deposit, regular, 11.0)?
+    pdf.fill_color(&mut doc, 0, 112, 99)?
+    pdf.rect(&mut doc, 305.0, y + 47.0, 242.0, 45.0, pdf.Paint.Fill)?
+    pdf.fill_color(&mut doc, 255, 255, 255)?
+    pdf.text(&mut doc, 317.0, y + 74.0, bold, 12.0, "Due (USD)")?
+    money(&mut doc, 535.0, y + 75.0, total - deposit, bold, 17.0)?
+
+    pdf.fill_color(&mut doc, 21, 44, 49)?
+    pdf.text(&mut doc, 48.0, 701.0, bold, 12.0, "Payment instructions")?
+    pdf.text(&mut doc, 48.0, 723.0, regular, 11.0, "Please make checks payable to Folio Press and include FP-2026-041 on the memo line.")?
+    pdf.line(&mut doc, 48.0, 759.0, 547.0, 759.0)?
+    pdf.text(&mut doc, 48.0, 782.0, regular, 10.0, "Thank you for printing with us.")?
+    pdf.text_right(&mut doc, 547.0, 782.0, regular, 10.0, "1 / 1")?
+    pdf.write(&doc, out)
+}
+
+fn main() -> u8 {
+    var out: [u8; >..<] = []
+    if let Err(e) = invoice(&mut out) {
+        fmt.eprintln("invoice: {}", e)
+        return 1
+    }
+    if stdio.write_out(&out).is_err() {
+        fmt.eprintln("invoice: cannot write to stdout")
+        return 1
+    }
+    0
+}

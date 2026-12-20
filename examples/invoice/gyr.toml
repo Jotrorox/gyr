@@ -1,0 +1,8 @@
+[project]
+name = "invoice"
+
+[target]
+host = "native"
+
+[deps]
+pdf = { lib = "pdf" }

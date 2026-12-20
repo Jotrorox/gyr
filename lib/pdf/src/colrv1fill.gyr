@@ -1,0 +1,154 @@
+use std.math.scalar as math
+use std.bytes
+use gfx.xform as xf
+
+const PAINT_STOPS_MAX: usize = 256
+struct PaintStop { pos: f32, color: PaintPixel }
+
+// CPAL uses unassociated sRGB bytes. Interpolate and composite in
+// premultiplied linear-light RGB and convert back only at PDF export.
+fn paint_linear(v: u8) -> f32 {
+    let c = v as f32 / 255.0
+    if c <= 0.04045 { c / 12.92 } else { math.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+fn paint_srgb(v: f32) -> u8 {
+    if v <= 0.0031308 { paint_byte(12.92 * v) } else { paint_byte(1.055 * math.pow(v, 1.0 / 2.4) - 0.055) }
+}
+
+fn paint_color(t: &PaintTables, index: usize, alpha: f32) -> Result<PaintPixel, Error> {
+    let p = t.palette
+    let opacity = math.saturate(alpha / 16384.0)
+    if index == 65535 {
+        let color = PaintPixel {
+            r: paint_linear(t.foreground[0]), g: paint_linear(t.foreground[1]),
+            b: paint_linear(t.foreground[2]), a: 1.0,
+        }
+        return Ok(paint_scale(color, opacity))
+    }
+    let at = palette_offset(p, index)?
+    let a = opacity * p[at + 3] as f32 / 255.0
+    Ok(PaintPixel { r: a * paint_linear(p[at + 2]), g: a * paint_linear(p[at + 1]), b: a * paint_linear(p[at]), a: a })
+}
+
+fn paint_ramp(stops: &[PaintStop], extend: u8, at: f32) -> PaintPixel {
+    let end = stops.len() - 1
+    let a = stops[0].pos
+    let b = stops[end].pos
+    var u = at
+    if extend != 0 && (at < a || at > b) {
+        let z = (at - a) / (b - a)
+        if extend == 1 {
+            let f = math.fract(z)
+            u = if f == 0.0 && at > b { b } else { a + (b - a) * f }
+        } else {
+            u = b - (b - a) * (2.0 * math.fract(z * 0.5) - 1.0).abs()
+        }
+    }
+    if u < a { return stops[0].color }
+    if u >= b { return stops[end].color }
+    var lo: usize = 0
+    var hi = end
+    while lo + 1 < hi {
+        let i = (lo + hi) / 2
+        if u < stops[i].pos { hi = i } else { lo = i }
+    }
+    let t = (u - stops[lo].pos) / (stops[hi].pos - stops[lo].pos)
+    paint_mix(stops[lo].color, stops[hi].color, 1.0 - t, t)
+}
+
+// Find the last circle that covers the sample, rejecting negative
+// radii. The parameter can legitimately fall outside the unit interval.
+fn paint_radial(x: f32, y: f32, r: f32, dx: f32, dy: f32, dr: f32) -> Option<f32> {
+    let a = dx * dx + dy * dy - dr * dr
+    let b = x * dx + y * dy + r * dr
+    let c = x * x + y * y - r * r
+    if a == 0.0 {
+        if b == 0.0 { return None }
+        let u = c / (2.0 * b)
+        if r + u * dr >= 0.0 { return Some(u) }
+        return None
+    }
+    let disc = b * b - a * c
+    if disc < 0.0 { return None }
+    let h = disc.sqrt()
+    let p = (b + h) / a
+    let q = (b - h) / a
+    let u = p.max(q)
+    if r + u * dr >= 0.0 { return Some(u) }
+    let v = p.min(q)
+    if r + v * dr >= 0.0 { return Some(v) }
+    None
+}
+
+#[noinline]
+fn paint_fill(t: &PaintTables, at: usize, m: &xf.Transform, c: &mut Canvas, dst: usize) -> Result<(), Error> {
+    let d = t.d
+    let kind = d[at]
+    let variable = kind % 2 == 1
+    if kind < 4 {
+        let alpha = paint_words(t, at + 3, 1, variable, false)?
+        let solid = paint_color(t, bytes.get_u16be(d, at + 1) as usize, alpha[0])?
+        for i in 0..c.w * c.h { c.pixels[dst + i] = solid }
+        return Ok(())
+    }
+    let radial = kind == 6 || kind == 7
+    let v = paint_words(t, at + 4, if kind >= 8 { 4 } else { 6 }, variable, radial)?
+    let line = at + paint_off(d, at + 1)
+    if line + 3 > d.len() || d[line] > 2 { return Err(Error.InvalidFont) }
+    let extend = d[line]
+    let count = bytes.get_u16be(d, line + 1) as usize
+    let step: usize = if variable { 10 } else { 6 }
+    if count > PAINT_STOPS_MAX { return Err(Error.TooLarge) }
+    if line + 3 + step * count > d.len() { return Err(Error.InvalidFont) }
+    if count == 0 { return Ok(()) }
+    var stops: [PaintStop; ..PAINT_STOPS_MAX] = []
+    for i in 0..count {
+        let r = line + 3 + i * step
+        let base: u32 = if variable { bytes.get_u32be(d, r + 6) } else { 0xFFFFFFFF }
+        let pos = (bytes.get_i16be(d, r) as f32 + paint_delta(t, base, 0)?) / 16384.0
+        let alpha = bytes.get_i16be(d, r + 4) as f32 + paint_delta(t, base, 1)?
+        let col = paint_color(t, bytes.get_u16be(d, r + 2) as usize, alpha)?
+        let stop = PaintStop { pos: pos, color: col }
+        let _ = stops.push(stop)
+        // Deltas can change stop order. Preserve equal-offset order.
+        var j = i
+        while j > 0 && stops[j - 1].pos > pos {
+            stops[j] = stops[j - 1]
+            j -= 1
+        }
+        stops[j] = stop
+    }
+    if extend != 0 && count > 1 && stops[0].pos == stops[count - 1].pos { return Ok(()) }
+    let inv = match xf.invert(m) { Some(a) => a, None => return Ok(()) }
+    let dx = v[4] - v[0]
+    let dy = v[5] - v[1]
+    let det = (v[2] - v[0]) * dy - (v[3] - v[1]) * dx
+    if kind < 6 && det == 0.0 { return Ok(()) }
+    let start = v[2] / 16384.0 + 1.0
+    let span = (v[3] - v[2]) / 16384.0
+    for j in 0..c.h {
+        for i in 0..c.w {
+            let (px, py) = xf.apply(&inv, i as f32 + 0.5, (c.h - j) as f32 - 0.5)
+            let x = px - v[0]
+            let y = py - v[1]
+            var u: f32 = 0.0
+            if kind < 6 {
+                u = (x * dy - y * dx) / det
+            } else if radial {
+                u = match paint_radial(x, y, v[2], v[3] - v[0], v[4] - v[1], v[5] - v[2]) { Some(z) => z, None => continue }
+            } else {
+                var a = math.atan2(y, x) / math.PI
+                if a < 0.0 { a += 2.0 }
+                if span == 0.0 {
+                    if extend != 0 { continue }
+                    u = if a < start { stops[0].pos } else { stops[count - 1].pos }
+                } else {
+                    u = (a - start) / span
+                }
+            }
+            c.pixels[dst + j * c.w + i] = if count == 1 { stops[0].color } else { paint_ramp(&stops, extend, u) }
+        }
+    }
+    Ok(())
+}

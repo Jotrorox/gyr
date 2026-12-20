@@ -1,0 +1,462 @@
+// Embedded OpenType faces and shaped lines. No system font lookup.
+use gfx.font as ttf
+use gfx.shape
+use gfx.grapheme
+use hal.host
+use std.bytes
+use std.str
+use std.str.utf8
+use std.fmt
+use std.collections.map
+use std.collections.vec
+
+// The document borrows the program, but copies the text it draws.
+pub struct Face {
+    data: &[u8],
+    parsed: ttf.Font,
+    name: [u8; ..63],
+    color: bool,
+    colr_v1: bool,
+    morx: &[u8],
+}
+
+// Name ID 6 is an ASCII PostScript name, usually stored as UTF-16BE.
+// Accept only PDF name characters. A font without one gets a local name.
+fn postscript_name(table: &[u8]) -> [u8; ..63] {
+    var name: [u8; ..63] = []
+    if table.len() < 6 { return name }
+    let count = bytes.get_u16be(table, 2) as usize
+    let base = bytes.get_u16be(table, 4) as usize
+    if 6 + 12 * count > table.len() { return name }
+    for i in 0..count {
+        let r = 6 + 12 * i
+        if bytes.get_u16be(table, r + 6) != 6 { continue }
+        let platform = bytes.get_u16be(table, r)
+        let step: usize = if platform == 1 { 1 } else { 2 }
+        let n = bytes.get_u16be(table, r + 8) as usize
+        let start = base + bytes.get_u16be(table, r + 10) as usize
+        if start + n > table.len() || n % step != 0 || n / step > 63 { continue }
+        for k in 0..(n / step) {
+            let at = start + step * k
+            let c = table[at + step - 1]
+            if (step == 2 && table[at] != 0) || c < 33 || c > 126 || str.find("()<>[]{}/%#", c).is_some() {
+                name.clear()
+                break
+            }
+            let _ = name.push(c)
+        }
+        if name.len() > 0 { break }
+    }
+    name
+}
+
+// Keep the TrueType-only entry point for callers that require glyf.
+pub fn truetype(data: &[u8]) -> Result<Face, Error> {
+    if str.starts_with(data, "ttcf") { return Err(Error.UnsupportedFont) }
+    let face = opentype(data)?
+    if face.parsed.outlines != ttf.OUTLINE_GLYF { return Err(Error.UnsupportedFont) }
+    Ok(face)
+}
+
+// Keep data unchanged until the last write of every document using it.
+pub fn opentype(data: &[u8]) -> Result<Face, Error> {
+    let defaults: [Axis; ..1] = []
+    variable(data, &defaults)
+}
+
+// Select a four-byte OpenType language system, e.g. "URD ".
+// The returned face shares the original program and coordinates.
+pub fn language(face: Face, tag: &[u8]) -> Result<Face, Error> {
+    if tag.len() != 4 { return Err(Error.InvalidFont) }
+    var result = face
+    ttf.set_language(&mut result.parsed, bytes.get_u32be(tag, 0))
+    Ok(result)
+}
+
+// Four-byte OpenType tags and user-space values, e.g. "wght" at 700.
+pub struct Axis { pub tag: &[u8], pub value: f32 }
+
+fn subset(f: &ttf.Font) -> bool { f.outlines != ttf.OUTLINE_GLYF || ttf.has_axes(f) || ttf.in_collection(f) }
+
+pub fn variable(data: &[u8], axes: &[Axis]) -> Result<Face, Error> {
+    var values: [ttf.Axis; ..ttf.AXES_MAX] = []
+    if axes.len() > ttf.AXES_MAX { return Err(Error.TooLarge) }
+    for a in axes {
+        if a.tag.len() != 4 { return Err(Error.InvalidFont) }
+        let _ = values.push(ttf.Axis { tag: bytes.get_u32be(a.tag, 0), value: a.value })
+    }
+    let f = match ttf.instance(data, 0, &values) {
+        Ok(v) => v,
+        Err(ttf.Error.Unsupported) => return Err(Error.UnsupportedFont),
+        Err(_) => return Err(Error.InvalidFont),
+    }
+    let dir = directory(data)
+    let colr = font_table(data, 0x434F4C52)
+    let v1 = colr.len() >= 2 && bytes.get_u16be(colr, 0) == 1
+    let color = colr.len() > 0 || font_table(data, 0x73626978).len() > 0 ||
+        font_table(data, 0x43424454).len() > 0
+    var name: [u8; ..63] = []
+    // parse checked the directory. Check even the tables we do not
+    // use for layout, since we will embed the entire file.
+    for i in 0..(bytes.get_u16be(data, dir + 4) as usize) {
+        let r = dir + 12 + i * 16
+        let start = bytes.get_u32be(data, r + 8) as usize
+        let n = bytes.get_u32be(data, r + 12) as usize
+        if start > data.len() || n > data.len() - start { return Err(Error.InvalidFont) }
+        let tag = bytes.get_u32be(data, r)
+        if tag == 0x6E616D65 { name = postscript_name(&data[start..start + n]) }
+        if tag == 0x4F532F32 && n >= 10 {
+            // OS/2 fsType: restricted licence or bitmap-only embedding.
+            let flags = bytes.get_u16be(data, start + 8)
+            if flags & 0x0202 != 0 || (flags & 0x100 != 0 && (color || subset(&f))) {
+                return Err(Error.RestrictedFont)
+            }
+        }
+    }
+    let morx = if color && !ttf.has_gsub(&f) { font_table(data, 0x6D6F7278) } else { &data[0..0] }
+    Ok(Face { data: data, parsed: f, name: name, color: color, colr_v1: v1, morx: morx })
+}
+
+struct Embedded {
+    face: Face,
+    count: usize,
+}
+
+// One CID for each distinct combination of face, glyph and UTF-8 span.
+// Multiple Unicode strings can share an outline, e.g. fi and U+FB01.
+struct Code {
+    face: usize,
+    gid: u32,
+    width: i32,
+    cid: usize,
+    start: usize,
+    end: usize,
+    previous: usize,
+    lo: usize,
+    hi: usize,
+    image: Bitmap,
+    foreground: u32,
+}
+
+fn invisible(cp: u32) -> bool {
+    (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) ||
+        (cp >= 0x2060 && cp <= 0x206F) || cp == 0x061C || cp == 0xFEFF
+}
+
+fn skip_controls(s: &[u8], start: usize) -> usize {
+    var i = start
+    while i < s.len() {
+        let (cp, n) = utf8.decode(&s[i..s.len()]).unwrap()
+        if !invisible(cp) { break }
+        i += n
+    }
+    i
+}
+
+// A digit or heart may also exist in the text font. Keep an emoji
+// sequence in one colour face so its GSUB can match the entire cluster.
+fn emoji_face(fs: &[Face], cluster: &[u8]) -> u16 {
+    var emoji = false
+    var at: usize = 0
+    while at < cluster.len() {
+        let (cp, n) = utf8.decode(&cluster[at..cluster.len()]).unwrap()
+        if cp == 0xFE0E { return 256 }
+        if cp == 0xFE0F || cp == 0x20E3 || cp == 0x200D || (cp >= 0x1F1E6 && cp <= 0x1FAFF) { emoji = true }
+        at += n
+    }
+    if emoji {
+        for i in 0..fs.len() {
+            if !fs[i].color { continue }
+            at = 0
+            while at < cluster.len() {
+                let (cp, n) = utf8.decode(&cluster[at..cluster.len()]).unwrap()
+                if cp != 0xFE0F && ttf.glyph(&fs[i].parsed, cp) == 0 { break }
+                at += n
+            }
+            if at == cluster.len() { return i as u16 }
+        }
+    }
+    256
+}
+
+fn shaped(font: Font, size: f32, s: &[u8], run: &mut [shape.Glyph; >..<], dy: &mut [f32; >..]) -> Result<f32, Error> {
+    check_size(size)?
+    let chars = utf8.count(s).ok_or(Error.InvalidUtf8)?
+    if chars > 65535 { return Err(Error.TooLarge) }
+    if !run.try_reserve(chars) { return Err(Error.OutOfMemory) }
+    for c in s {
+        if c < 32 || c == 127 { return Err(Error.UnsupportedCharacter) }
+    }
+    let em = ((size as f64 * 1000.0).round() / 1000.0) as f32
+    let width = match font {
+        Font.Embedded(f) => shape.line(&f.parsed, &f.parsed, em, s, shape.Dir.Auto, run),
+        Font.Fallback(fs) => {
+            if fs.len() == 0 || fs.len() > shape.FACES_MAX { return Err(Error.InvalidFont) }
+            var list: [&ttf.Font; ..shape.FACES_MAX] = []
+            var color = false
+            for i in 0..fs.len() {
+                let _ = list.push(&fs[i].parsed)
+                color = color || fs[i].color
+            }
+            var preferred: [u16; >..] = []
+            if color && fs.len() > 1 {
+                if !preferred.try_reserve(s.len()) { return Err(Error.OutOfMemory) }
+                var at: usize = 0
+                while at < s.len() {
+                    let end = grapheme.next(s, at)
+                    let face = emoji_face(fs, &s[at..end])
+                    for _ in at..end { preferred.push(face) }
+                    at = end
+                }
+            }
+            shape.line_preferred(&list, em, s, shape.Dir.Auto, run, &preferred).unwrap()
+        }
+        _ => return Err(Error.InvalidFont),
+    }
+    let joined = emoji_ligatures(font, em, s, run, width)?
+    let adjusted = position(font, em, s, run, dy, joined)?
+    let first = skip_controls(s, 0)
+    var skipped: f32 = 0.0
+    for i in 0..run.len() {
+        let g = &mut run[i]
+        g.x -= skipped
+        let (cp, _) = utf8.decode(&s[(g.start as usize)..s.len()]).unwrap()
+        // Join controls and bidi formatting characters influence layout
+        // but must not show a .notdef glyph or advance the pen.
+        if invisible(cp) {
+            skipped += g.adv
+            g.id = 0
+        } else if g.id == 0 {
+            return Err(Error.MissingGlyph)
+        } else {
+            // Preserve controls with the adjacent logical glyph in ToUnicode.
+            if g.start as usize == first { g.start = 0 }
+            g.end = skip_controls(s, g.end as usize) as u32
+        }
+    }
+    Ok(adjusted - skipped)
+}
+
+fn measure(font: Font, size: f32, s: &[u8]) -> Result<f32, Error> {
+    var run: [shape.Glyph; >..<] = []
+    var dy: [f32; >..] = []
+    shaped(font, size, s, &mut run, &mut dy)
+}
+
+fn register(doc: &mut Document, face: &Face) -> Result<usize, Error> {
+    for i in 0..doc.fonts.len() {
+        let data = doc.fonts[i].face.data
+        if data.len() == face.data.len() && host.addr(data) == host.addr(face.data) &&
+            ttf.same_instance(&doc.fonts[i].face.parsed, &face.parsed) { return Ok(i) }
+    }
+    if doc.fonts.len() >= shape.FACES_MAX { return Err(Error.TooLarge) }
+    if !doc.fonts.try_reserve(1) { return Err(Error.OutOfMemory) }
+    doc.fonts.push(Embedded { face: face, count: 0 })
+    Ok(doc.fonts.len() - 1)
+}
+
+fn code_key(face: usize, gid: u32) -> u32 { (face as u32 << 16) | gid }
+
+fn encode(doc: &mut Document, face: usize, gid: u32, span: &[u8]) -> Result<usize, Error> {
+    let key = code_key(face, gid)
+    let foreground = if doc.fonts[face].face.colr_v1 {
+        (doc.fill[0] as u32 << 16) | (doc.fill[1] as u32 << 8) | doc.fill[2] as u32
+    } else { 0 }
+    let head = map.get(&doc.index, key).unwrap_or(0)
+    var at = head
+    while at > 0 {
+        let c = doc.codes[at - 1]
+        if c.foreground == foreground && str.eq(&doc.source[c.start..c.end], span) { return Ok(c.cid) }
+        at = c.previous
+    }
+    let cid = doc.fonts[face].count + 1
+    let f = &doc.fonts[face].face
+    if cid > 65535 || (!f.color && subset(&f.parsed) && cid == 65535) { return Err(Error.TooLarge) }
+    if gid >= f.parsed.num_glyphs { return Err(Error.InvalidFont) }
+    if !doc.codes.try_reserve(1) || !doc.source.try_reserve(span.len()) {
+        return Err(Error.OutOfMemory)
+    }
+    let advance = match ttf.instance_advance(&f.parsed, gid) {
+        Ok(v) => v,
+        Err(_) => return Err(Error.InvalidFont),
+    }
+    let width = metric(&f.parsed, advance as i32)
+    let lo = doc.art.len()
+    var image = EMPTY_BITMAP
+    if f.color {
+        image = paint_glyph(f, gid, span, &mut doc.art, doc.fill)?
+    } else if subset(&f.parsed) {
+        charstring(&f.parsed, gid, width, &mut doc.art)?
+    }
+    if map.try_insert(&mut doc.index, key, doc.codes.len() + 1).is_err() { return Err(Error.OutOfMemory) }
+    let start = doc.source.len()
+    doc.source.extend(span)
+    doc.codes.push(Code { face: face, gid: gid, width: width, cid: cid, start: start, end: doc.source.len(), previous: head,
+        lo: lo, hi: doc.art.len(), image: image, foreground: foreground })
+    doc.fonts[face].count = cid
+    Ok(cid)
+}
+
+// A vowel can precede its base in visual order, or one input can
+// expand to several glyphs. Preserve logical text for the word in
+// ActualText and divide the same source among its ToUnicode entries.
+struct Word {
+    next: usize,
+    start: usize,
+    end: usize,
+    reordered: bool,
+}
+
+fn source_word(run: &[shape.Glyph], s: &[u8], i: usize) -> Word {
+    var word = Word { next: i + 1, start: run[i].start as usize, end: run[i].end as usize, reordered: false }
+    if run[i].id == 0 || s[word.start] == 32 { return word }
+    while word.next < run.len() {
+        let g = run[word.next]
+        let a = g.start as usize
+        let b = g.end as usize
+        if g.id == 0 || g.rtl != run[i].rtl || s[a] == 32 || word.next - i >= 4096 { break }
+        if (!g.rtl && a < word.end) || (g.rtl && b > word.start) { word.reordered = true }
+        word.start = word.start.min(a)
+        word.end = word.end.max(b)
+        word.next += 1
+    }
+    word
+}
+
+fn emit_run(doc: &mut Document, font: Font, x: f32, y: f32, size: f32, s: &[u8], run: &[shape.Glyph], dy: &[f32]) -> Result<(), Error> {
+    var current: usize = shape.FACES_MAX
+    var bank: usize = 0
+    doc.content.extend("BT\n")
+    var word = Word { next: 0, start: 0, end: 0, reordered: false }
+    for i in 0..run.len() {
+        let g = run[i]
+        if i == word.next {
+            if word.reordered { doc.content.extend("EMC\n") }
+            word = source_word(run, s, i)
+            if word.reordered {
+                doc.content.extend("/Span << /ActualText <FEFF")
+                utf16_hex(&mut doc.content, &s[word.start..word.end])
+                doc.content.extend("> >> BDC\n")
+            }
+        }
+        if g.id == 0 { continue }
+        let face = match font {
+            Font.Embedded(f) => register(doc, f)?,
+            Font.Fallback(fs) => register(doc, &fs[g.face as usize])?,
+            _ => return Err(Error.InvalidFont),
+        }
+        var start = g.start as usize
+        var end = g.end as usize
+        if word.reordered && !g.rtl {
+            start = word.start
+            end = word.end
+            if i + 1 < word.next && start < end {
+                let (_, n) = utf8.decode(&s[start..end]).unwrap()
+                end = start + n
+            }
+            word.start = end
+        }
+        let cid = encode(doc, face, g.id, &s[start..end])?
+        if doc.fonts[face].face.color {
+            let group = (cid - 1) / 255
+            if current != face || bank != group {
+                let _ = fmt.push(&mut doc.content, "/F{}_{} {:.3} Tf\n", face + 4, group, size)
+                current = face
+                bank = group
+            }
+            let _ = fmt.push(&mut doc.content, "1 0 0 -1 {:.3} {:.3} Tm <{:02X}> Tj\n", x + g.x, y + dy[i], (cid - 1) % 255 + 1)
+            continue
+        }
+        if current != face {
+            let _ = fmt.push(&mut doc.content, "/F{} {:.3} Tf\n", face + 4, size)
+            current = face
+        }
+        let _ = fmt.push(&mut doc.content, "1 0 0 -1 {:.3} {:.3} Tm <{:04X}> Tj\n", x + g.x, y + dy[i], cid)
+    }
+    if word.reordered { doc.content.extend("EMC\n") }
+    doc.content.extend("ET\n")
+    Ok(())
+}
+
+fn show_embedded(doc: &mut Document, x: f32, y: f32, font: Font, size: f32, s: &[u8], right: bool) -> Result<(), Error> {
+    var run: [shape.Glyph; >..<] = []
+    var dy: [f32; >..] = []
+    let width = shaped(font, size, s, &mut run, &mut dy)?
+    let left = if right { x - width } else { x }
+    for i in 0..run.len() {
+        if !valid(left + run[i].x) || !valid(y + dy[i]) { return Err(Error.InvalidNumber) }
+    }
+    drawing(doc, 6 + 120 * run.len() + 4 * s.len())?
+    let start = doc.content.len()
+    let fonts = doc.fonts.len()
+    let codes = doc.codes.len()
+    let art = doc.art.len()
+    if let Err(e) = emit_run(doc, font, left, y, size, s, &run, &dy) {
+        // A failed line must not leave new mappings or half a text object.
+        while doc.codes.len() > codes {
+            let c = doc.codes.pop().unwrap()
+            let key = code_key(c.face, c.gid)
+            if c.previous == 0 { let _ = map.remove(&mut doc.index, key) } else { let _ = map.insert(&mut doc.index, key, c.previous) }
+            doc.fonts[c.face].count -= 1
+            vec.truncate(&mut doc.source, c.start)
+        }
+        vec.truncate(&mut doc.fonts, fonts)
+        vec.truncate(&mut doc.art, art)
+        vec.truncate(&mut doc.content, start)
+        return Err(e)
+    }
+    Ok(())
+}
+
+// Find a fitting shaped prefix. Exponential probes avoid shaping an
+// entire report for every line. A prefix can change joining forms and
+// ligatures, so measure the actual string at each candidate break.
+fn embedded_break(font: Font, size: f32, width: f32, s: &[u8]) -> Result<usize, Error> {
+    var ends: [usize; >..] = []
+    var i: usize = 0
+    var target: usize = 1
+    var fit: usize = 0
+    loop {
+        while ends.len() < target && i < s.len() && s[i] != 10 && s[i] != 13 {
+            i = grapheme.next(s, i)
+            if !ends.try_reserve(1) { return Err(Error.OutOfMemory) }
+            ends.push(i)
+        }
+        if ends.len() == 0 { return Ok(0) }
+        match measure(font, size, &s[0..i]) {
+            Ok(w) => {
+                if w > width { break }
+            }
+            Err(Error.TooLarge) => {
+                if fit == 0 { return Err(Error.TooLarge) }
+                break
+            }
+            Err(e) => return Err(e),
+        }
+        fit = ends.len()
+        if i == s.len() || s[i] == 10 || s[i] == 13 { return Ok(i) }
+        target *= 2
+    }
+    if fit == 0 { return Ok(ends[0]) }
+    var hi = ends.len()
+    while hi - fit > 1 {
+        let mid = (fit + hi) / 2
+        match measure(font, size, &s[0..ends[mid - 1]]) {
+            Ok(w) => {
+                if w <= width { fit = mid } else { hi = mid }
+            }
+            Err(Error.TooLarge) => { hi = mid }
+            Err(e) => return Err(e),
+        }
+    }
+    // Prefer a whole word. In unspaced text break at the last cluster.
+    let cut = ends[fit - 1]
+    if s[cut] == 32 { return Ok(cut) }
+    var k = fit
+    while k > 1 {
+        k -= 1
+        let p = ends[k - 1]
+        if s[p] == 32 && s[p - 1] != 32 { return Ok(p) }
+    }
+    Ok(cut)
+}

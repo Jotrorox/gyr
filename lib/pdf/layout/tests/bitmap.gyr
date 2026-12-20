@@ -1,0 +1,198 @@
+// Add generated colour strikes to gfx.testfont's tiny TrueType face.
+// Glyph 5 is A. Its two PDF image streams must retain both colour and
+// opacity even when the same glyph is drawn more than once.
+use gfx.testfont
+use img.png
+use std.encoding.flate
+use std.bytes
+use std.str
+use pdf
+
+static var BITMAP_Z: flate.Deflater<1024> = flate.Deflater.new()
+
+fn bitmap_png(out: &mut [u8; >..]) {
+    let rgba: [u8; 8] = [255, 0, 0, 255, 0, 192, 16, 96]
+    png.encode(&mut BITMAP_Z, 2, 1, &rgba, out, 0).unwrap()
+}
+
+fn add_strike(data: &mut [u8; >..], replace: &[u8], tag: u32, table_data: &[u8]) {
+    let r = str.find_str(data, replace).unwrap()
+    bytes.set_u32be(data, r, tag)
+    bytes.set_u32be(data, r + 8, data.len() as u32)
+    bytes.set_u32be(data, r + 12, table_data.len() as u32)
+    data.extend(table_data)
+    while data.len() % 4 != 0 { data.push(0) }
+}
+
+fn bitmap_pdf(f: &pdf.Face, out: &mut [u8; >..<]) -> Result<(), pdf.Error> {
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0)?
+    pdf.text(&mut doc, 10.0, 20.0, pdf.Font.Embedded(f), 12.0, "AA")?
+    pdf.write(&doc, out)
+}
+
+fn check_pixels(out: &[u8]) {
+    assert(str.count_str(out, "/Subtype /Image") == 2)
+    assert(str.contains(out, "/SMask "))
+    assert(str.contains(out, b"stream\n\xff\0\0\0\xc0\x10\nendstream"))
+    assert(str.contains(out, b"stream\n\xff\x60\nendstream"))
+    assert(str.contains(out, "<0041>"))
+}
+
+// A single strike and one index subtable. Remove glyf and loca to
+// exercise a bitmap-only font, as used by Noto Color Emoji.
+fn cbdt_font(data: &mut [u8; >..], kind: u16) {
+    testfont.ttf(data)
+    var bitmap: [u8; >..] = []
+    let constant = kind == 2 || kind == 5
+    let format: u16 = if constant { 19 } else if kind == 3 { 18 } else { 17 }
+    let metrics: [u8; 8] = [1, 2, 255, 1, 2, 0, 0, 0]
+    bitmap.extend(b"\0\x03\0\0")
+    let m: usize = if format == 18 { 8 } else { 5 }
+    if !constant { bitmap.extend(&metrics[0..m]) }
+    let p = bitmap.len()
+    bitmap.extend(b"\0\0\0\0")
+    bitmap_png(&mut bitmap)
+    bytes.set_u32be(&mut bitmap, p, (bitmap.len() - p - 4) as u32)
+    let n = (bitmap.len() - 4) as u32
+
+    var loc: [u8; 92] = [0; 92]
+    bytes.set_u16be(&mut loc, 0, 3)
+    bytes.set_u32be(&mut loc, 4, 1)
+    bytes.set_u32be(&mut loc, 8, 56)
+    bytes.set_u32be(&mut loc, 12, 36)
+    bytes.set_u32be(&mut loc, 16, 1)
+    bytes.set_u16be(&mut loc, 48, 5)
+    bytes.set_u16be(&mut loc, 50, 5)
+    loc[52] = 4
+    loc[53] = 4
+    loc[54] = 32
+    loc[55] = 1
+    bytes.set_u16be(&mut loc, 56, 5)
+    bytes.set_u16be(&mut loc, 58, 5)
+    bytes.set_u32be(&mut loc, 60, 8)
+    bytes.set_u16be(&mut loc, 64, kind)
+    bytes.set_u16be(&mut loc, 66, format)
+    bytes.set_u32be(&mut loc, 68, 4)
+    if constant {
+        bytes.set_u32be(&mut loc, 72, n)
+        for i in 0..8 { loc[76 + i] = metrics[i] }
+        if kind == 5 {
+            bytes.set_u32be(&mut loc, 84, 1)
+            bytes.set_u16be(&mut loc, 88, 5)
+        }
+    } else if kind == 4 {
+        bytes.set_u32be(&mut loc, 72, 1)
+        bytes.set_u16be(&mut loc, 76, 5)
+        bytes.set_u16be(&mut loc, 82, n as u16)
+    } else if kind == 3 {
+        bytes.set_u16be(&mut loc, 74, n as u16)
+    } else {
+        bytes.set_u32be(&mut loc, 76, n)
+    }
+    add_strike(data, "glyf", 0x43424454, &bitmap)
+    add_strike(data, "loca", 0x43424C43, &loc)
+}
+
+#[test]
+fn cbdt_png_index_formats() {
+    for k in 1..6 {
+        var data: [u8; >..] = []
+        cbdt_font(&mut data, k as u16)
+        var out: [u8; >..<] = []
+        let face = pdf.opentype(&data).unwrap()
+        bitmap_pdf(&face, &mut out).unwrap()
+        check_pixels(&out)
+        assert(str.contains(&out, "/FontBBox [-250 "))
+        assert(str.contains(&out, "500.000 0 0 250.000 -250.000 0.000 cm"))
+        let at = table(&data, "CBLC")
+        bytes.set_u32be(&mut data, at + 68, 0xFFFFFFFF)
+        let bad = pdf.opentype(&data).unwrap()
+        assert(bitmap_pdf(&bad, &mut out).is_err())
+    }
+}
+
+#[test]
+fn bitmap_only_space_has_advance_without_an_image() {
+    var data: [u8; >..] = []
+    cbdt_font(&mut data, 1)
+    let face = pdf.opentype(&data).unwrap()
+    let f = pdf.Font.Embedded(&face)
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    pdf.text(&mut doc, 10.0, 20.0, f, 10.0, "A A").unwrap()
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    check_pixels(&out)
+    assert(str.contains(&out, "<02> <0020>"))
+    assert(str.contains(&out, "22.000 20.000 Tm <01> Tj"))
+}
+
+#[test]
+fn sbix_duplicate_and_cyclic_reference() {
+    var data: [u8; >..] = []
+    testfont.ttf(&mut data)
+    // Glyph 5 points to glyph 3's PNG through a dupe record.
+    var sbix: [u8; >..] = []
+    sbix.extend(b"\0\x01\0\x01\0\0\0\x02\0\0\0\0\0\0\0\0")
+    for k in 0..2 {
+        let start = sbix.len()
+        bytes.set_u32be(&mut sbix, 8 + 4 * k, start as u32)
+        sbix.extend(b"\0\x02\0\x48")
+        if k == 1 { bytes.set_u16be(&mut sbix, start, 4) }
+        for _ in 0..9 { sbix.extend(b"\0\0\0\0") }
+        sbix.extend(b"\0\0\0\0png ")
+        bitmap_png(&mut sbix)
+        let dupe = sbix.len() - start
+        sbix.extend(b"\0\x01\xff\xffdupe\0\x03")
+        for i in 0..9 {
+            let off = if i < 4 { 40 } else if i < 6 { dupe } else { dupe + 10 }
+            bytes.set_u32be(&mut sbix, start + 4 + 4 * i, off as u32)
+        }
+    }
+    add_strike(&mut data, "kern", 0x73626978, &sbix)
+    var out: [u8; >..<] = []
+    let face = pdf.opentype(&data).unwrap()
+    bitmap_pdf(&face, &mut out).unwrap()
+    check_pixels(&out)
+    // At 4 ppem, use the duplicate glyph's own offset plus A's xMin.
+    assert(str.contains(&out, "500.000 0 0 250.000 300.000 -250.000 cm"))
+    bytes.set_u16be(&mut data, table(&data, "sbix") + sbix.len() - 2, 5)
+    let bad = pdf.opentype(&data).unwrap()
+    assert(bitmap_pdf(&bad, &mut out).is_err())
+}
+
+#[test]
+fn morx_bitmap_cluster_and_bad_action() {
+    var data: [u8; >..] = []
+    cbdt_font(&mut data, 1)
+    // Give glyph 7 the combining keycap in cmap format 4.
+    let segment = table(&data, "cmap") + 12 + 14 + 2 * 6
+    bytes.set_u16be(&mut data, segment, 0x20E3)
+    bytes.set_u16be(&mut data, segment + 18, 0x20E3)
+    bytes.set_u16be(&mut data, segment + 34, 0xDF24)
+    // Two states and three entries. Push A, then consume the keycap
+    // and A in reverse order to select the only available bitmap.
+    var morx: [u8; >..] = []
+    gp_words(&mut morx, &[
+        2, 0, 0, 1, 0, 1, 0, 124, 0, 0, 0, 1,
+        0, 108, 0x2000, 2, 0, 1,
+        0, 6, 0, 28, 0, 40, 0, 64, 0, 82, 0, 90, 0, 94,
+        8, 5, 3, 4, 1, 5,
+        0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2,
+        0, 0, 0, 1, 0x8000, 0, 0, 0xA000, 0,
+        0x3FFF, 0xFFF9, 0xBFFF, 0xFFFC, 0, 0, 5,
+    ])
+    add_strike(&mut data, "kern", 0x6D6F7278, &morx)
+    let face = pdf.opentype(&data).unwrap()
+    let font = pdf.Font.Embedded(&face)
+    let s = "A\u{20E3}A"
+    assert(pdf.text_width(font, 10.0, s).unwrap() == 12.0)
+    var out: [u8; >..<] = []
+    single_line(10.0, 40.0, font, 10.0, s, &mut out)
+    assert(str.contains(&out, "<01> <004120E3>\n<02> <0041>"))
+    assert(str.contains(&out, "16.000 40.000 Tm <02> Tj"))
+    bytes.set_u32be(&mut data, table(&data, "morx") + 36 + 82, 0x3FFFFFF0)
+    let bad = pdf.opentype(&data).unwrap()
+    assert(pdf.text_width(pdf.Font.Embedded(&bad), 10.0, s) == Err(pdf.Error.InvalidFont))
+}

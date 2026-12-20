@@ -1,0 +1,8 @@
+[project]
+name = "pdf_unicode"
+
+[target]
+host = "native"
+
+[deps]
+pdf = { lib = "pdf" }

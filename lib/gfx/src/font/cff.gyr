@@ -1,33 +1,42 @@
-// gfx.font's CFF outlines (OpenType's 'CFF ' table, version 1): the
-// header, the INDEXes, the Top and Private DICTs a glyph needs, and a
-// Type 2 charstring interpreter. A CID-keyed font picks each glyph's
-// Private DICT (and so its local subroutines) through FDSelect.
+// gfx.font's CFF and CFF2 outlines: the header, INDEXes, Top and Private
+// DICTs a glyph needs, and a Type 2 charstring interpreter. A CID-keyed
+// or CFF2 font can pick each glyph's Private DICT through FDSelect.
 //
-// The interpreter's bounds: CFF_STACK_MAX operands, subroutines nested
-// CFF_CALL_DEPTH_MAX deep, and CFF_OPS_MAX operators per glyph, so that a
-// font whose subroutines call each other in a ring (or fan out
-// exponentially) ends in an Err.
+// The interpreter bounds operands (CFF_STACK_MAX or CFF2_STACK_MAX),
+// subroutine depth (CFF_CALL_DEPTH_MAX), and operators per glyph
+// (CFF_OPS_MAX). Recursive or exponentially branching calls end in an Err.
+
+pub const CFF2_STACK_MAX: usize = 513
 
 fn index_none() -> Index { Index { count: 0, off_size: 1, offsets: 0, data: 0, end: 0 } }
 
 fn cff_none() -> Cff {
-    Cff { base: 0, len: 0, charstrings: index_none(), gsubrs: index_none(), subrs: index_none(), fdarray: index_none(), fdselect: 0 }
+    Cff { base: 0, len: 0, charstrings: index_none(), gsubrs: index_none(), subrs: index_none(), fdarray: index_none(), fdselect: 0, store: 0, store_len: 0 }
 }
 
 // The INDEX at absolute offset at, which must end by limit.
-fn index_at(d: &[u8], at: usize, limit: usize) -> Result<Index, Error> {
-    let count = rd16(d, at)?
-    if count == 0 {
-        return Ok(Index { count: 0, off_size: 1, offsets: at as u32, data: at as u32, end: (at + 2) as u32 })
+fn index_at(d: &[u8], at: usize, limit: usize, cff2: bool) -> Result<Index, Error> {
+    let size: usize = if cff2 { 4 } else { 2 }
+    if at > limit || limit - at < size {
+        return Err(Error.Truncated)
     }
-    let os = rd8(d, at + 2)?
+    let count = if cff2 { rd32(d, at)? } else { rd16(d, at)? }
+    if count == 0 {
+        return Ok(Index { count: 0, off_size: 1, offsets: at as u32, data: at as u32, end: (at + size) as u32 })
+    }
+    if limit - at == size { return Err(Error.Truncated) }
+    let os = rd8(d, at + size)?
     if os < 1 || os > 4 {
         return Err(Error.BadTable)
     }
-    let offsets = at + 3
+    let offsets = at + size + 1
+    if offsets > limit || count as usize >= (limit - offsets) / os as usize {
+        return Err(Error.Truncated)
+    }
+    if rdn(d, offsets, os)? != 1 { return Err(Error.BadTable) }
     let data = offsets + (count as usize + 1) * os as usize - 1
     let last = rdn(d, offsets + count as usize * os as usize, os)? as usize
-    if last < 1 || data + last > limit {
+    if last < 1 || last > limit - data {
         return Err(Error.Truncated)
     }
     Ok(Index { count: count, off_size: os, offsets: offsets as u32, data: data as u32, end: (data + last) as u32 })
@@ -41,7 +50,7 @@ fn index_item(d: &[u8], x: &Index, i: u32) -> Result<(usize, usize), Error> {
     let o = x.offsets as usize + i as usize * x.off_size as usize
     let a = rdn(d, o, x.off_size)? as usize
     let b = rdn(d, o + x.off_size as usize, x.off_size)? as usize
-    if a < 1 || a > b || x.data as usize + b > x.end as usize {
+    if a < 1 || a > b || b > (x.end - x.data) as usize {
         return Err(Error.BadTable)
     }
     Ok((x.data as usize + a, x.data as usize + b))
@@ -55,23 +64,29 @@ struct Dict {
     fdarray: i32,
     fdselect: i32,
     subrs: i32,
+    vstore: i32,
+    vsindex: u32,
     cstype: i32,
     cid: bool,
 }
 
 fn dict_none() -> Dict {
-    Dict { charstrings: -1, private_size: -1, private_off: -1, fdarray: -1, fdselect: -1, subrs: -1, cstype: 2, cid: false }
+    Dict { charstrings: -1, private_size: -1, private_off: -1, fdarray: -1, fdselect: -1, subrs: -1, vstore: -1, vsindex: 0, cstype: 2, cid: false }
 }
 
 // The DICT at d[a..b]: integer operands (reals are skipped as 0).
-fn dict_read(d: &[u8], a: usize, b: usize) -> Result<Dict, Error> {
+fn dict_read(d: &[u8], a: usize, b: usize, cff2: bool) -> Result<Dict, Error> {
     var out = dict_none()
-    var ops: [i32; 48] = [0; 48]
+    // The offsets we read need only the last two integer operands.
+    // Private DICT blends only change hints, unused in unhinted outlines.
+    var prev: i32 = -1
+    var last: i32 = -1
+    let limit = if cff2 { CFF2_STACK_MAX } else { CFF_STACK_MAX }
     var n: usize = 0
     var at = a
     while at < b {
         let v = d[at]
-        if v <= 21 {
+        if v <= 21 || (cff2 && v <= 27) {
             var op = v as u32
             at += 1
             if v == 12 {
@@ -81,17 +96,25 @@ fn dict_read(d: &[u8], a: usize, b: usize) -> Result<Dict, Error> {
                 op = 1200 + d[at] as u32
                 at += 1
             }
-            let a0 = if n > 0 { ops[0] } else { -1 }
-            let last = if n > 0 { ops[n - 1] } else { -1 }
             if op == 17 {
                 out.charstrings = last
             } else if op == 18 {
                 if n >= 2 {
-                    out.private_size = ops[n - 2]
-                    out.private_off = ops[n - 1]
+                    out.private_size = prev
+                    out.private_off = last
                 }
             } else if op == 19 {
                 out.subrs = last
+            } else if op == 22 {
+                if n != 1 || last < 0 || last > 65535 {
+                    return Err(Error.BadTable)
+                }
+                out.vsindex = last as u32
+            } else if op == 24 {
+                if n != 1 || last <= 0 {
+                    return Err(Error.BadTable)
+                }
+                out.vstore = last
             } else if op == 1206 {
                 out.cstype = last
             } else if op == 1230 {
@@ -101,8 +124,8 @@ fn dict_read(d: &[u8], a: usize, b: usize) -> Result<Dict, Error> {
             } else if op == 1237 {
                 out.fdselect = last
             }
-            let _ = a0
             n = 0
+            last = -1
         } else {
             var val: i32 = 0
             if v == 28 {
@@ -149,10 +172,11 @@ fn dict_read(d: &[u8], a: usize, b: usize) -> Result<Dict, Error> {
             } else {
                 return Err(Error.BadTable)
             }
-            if n >= 48 {
-                return Err(Error.BadTable)
+            if n >= limit {
+                return Err(Error.Limit(Cap.CffStack))
             }
-            ops[n] = val
+            prev = last
+            last = val
             n += 1
         }
     }
@@ -161,22 +185,22 @@ fn dict_read(d: &[u8], a: usize, b: usize) -> Result<Dict, Error> {
 
 // A Private DICT's local subroutines: an INDEX at its Subrs offset, from
 // the DICT's own start; none when it has no Subrs.
-fn private_subrs(d: &[u8], c: &Cff, size: i32, off: i32) -> Result<Index, Error> {
+fn private_subrs(d: &[u8], c: &Cff, size: i32, off: i32, cff2: bool) -> Result<(Index, u32), Error> {
     let base = c.base as usize
     let end = base + c.len as usize
     if size < 0 || off < 0 {
-        return Ok(index_none())
+        return Ok((index_none(), 0))
     }
     let a = base + off as usize
     let b = a + size as usize
     if b > end {
         return Err(Error.Truncated)
     }
-    let p = dict_read(d, a, b)?
+    let p = dict_read(d, a, b, cff2)?
     if p.subrs <= 0 {
-        return Ok(index_none())
+        return Ok((index_none(), p.vsindex))
     }
-    index_at(d, a + p.subrs as usize, end)
+    Ok((index_at(d, a + p.subrs as usize, end, cff2)?, p.vsindex))
 }
 
 fn cff_parse(d: &[u8], at: u32, len: u32, num_glyphs: u32) -> Result<Cff, Error> {
@@ -192,78 +216,121 @@ fn cff_parse(d: &[u8], at: u32, len: u32, num_glyphs: u32) -> Result<Cff, Error>
     if hdr < 4 {
         return Err(Error.BadTable)
     }
-    let names = index_at(d, base + hdr, end)?
-    let tops = index_at(d, names.end as usize, end)?
-    let strings = index_at(d, tops.end as usize, end)?
-    let gsubrs = index_at(d, strings.end as usize, end)?
+    let names = index_at(d, base + hdr, end, false)?
+    let tops = index_at(d, names.end as usize, end, false)?
+    let strings = index_at(d, tops.end as usize, end, false)?
+    let gsubrs = index_at(d, strings.end as usize, end, false)?
     if tops.count < 1 {
         return Err(Error.BadTable)
     }
     let (ta, tb) = index_item(d, &tops, 0)?
-    let top = dict_read(d, ta, tb)?
+    let top = dict_read(d, ta, tb, false)?
     if top.cstype != 2 || top.charstrings <= 0 {
         return Err(Error.Unsupported)
     }
-    var c = Cff { base: at, len: len, charstrings: index_none(), gsubrs: gsubrs, subrs: index_none(), fdarray: index_none(), fdselect: 0 }
-    c.charstrings = index_at(d, base + top.charstrings as usize, end)?
+    var c = cff_none()
+    c.base = at
+    c.len = len
+    c.gsubrs = gsubrs
+    c.charstrings = index_at(d, base + top.charstrings as usize, end, false)?
     if c.charstrings.count < num_glyphs {
         return Err(Error.BadTable)
     }
     if top.cid {
-        if top.fdarray <= 0 || top.fdselect <= 0 {
-            return Err(Error.BadTable)
-        }
-        c.fdarray = index_at(d, base + top.fdarray as usize, end)?
-        if c.fdarray.count == 0 {
-            return Err(Error.BadTable)
-        }
-        let fs = base + top.fdselect as usize
-        let fmt = rd8(d, fs)?
-        if fmt == 0 {
-            if fs + 1 + num_glyphs as usize > end {
-                return Err(Error.Truncated)
-            }
-        } else if fmt == 3 {
-            let nr = rd16(d, fs + 1)? as usize
-            if nr == 0 || fs + 5 + 3 * nr > end {
-                return Err(Error.Truncated)
-            }
-        } else {
-            return Err(Error.Unsupported)
-        }
-        c.fdselect = fs as u32
+        font_dicts(d, &mut c, &top, num_glyphs, false)?
     } else {
-        c.subrs = private_subrs(d, &c, top.private_size, top.private_off)?
+        let (subrs, _) = private_subrs(d, &c, top.private_size, top.private_off, false)?
+        c.subrs = subrs
     }
     Ok(c)
 }
 
-// A CID-keyed font's Font DICT for glyph g, through FDSelect.
+// CFF2 has one Top DICT, followed immediately by the Global Subr INDEX.
+// All of its INDEX counts are 32-bit, including the empty ones.
+fn cff2_init(f: &mut Font, t: Table) -> Result<(), Error> {
+    let d = f.data
+    let base = t.at as usize
+    let end = base + t.len as usize
+    if t.len < 5 { return Err(Error.Truncated) }
+    if rd16(d, base)? != 0x0200 { return Err(Error.Unsupported) }
+    let hdr = rd8(d, base + 2)? as usize
+    let stop = base + hdr + rd16(d, base + 3)? as usize
+    if hdr < 5 || stop > end { return Err(Error.BadTable) }
+    let top = dict_read(d, base + hdr, stop, true)?
+    if top.charstrings <= 0 { return Err(Error.BadTable) }
+    var c = cff_none()
+    c.base = t.at
+    c.len = t.len
+    c.gsubrs = index_at(d, stop, end, true)?
+    c.charstrings = index_at(d, base + top.charstrings as usize, end, true)?
+    if c.charstrings.count != f.num_glyphs { return Err(Error.BadTable) }
+    font_dicts(d, &mut c, &top, f.num_glyphs, true)?
+    if top.vstore > 0 {
+        let at = base + top.vstore as usize
+        if at + 2 > end { return Err(Error.Truncated) }
+        let len = rd16(d, at)?
+        if len < 8 || at + 2 + len as usize > end { return Err(Error.Truncated) }
+        c.store = (at + 2) as u32
+        c.store_len = len
+    }
+    f.cff = c
+    f.outlines = OUTLINE_CFF2
+    Ok(())
+}
+
+fn font_dicts(d: &[u8], c: &mut Cff, top: &Dict, num_glyphs: u32, cff2: bool) -> Result<(), Error> {
+    let base = c.base as usize
+    let end = base + c.len as usize
+    if top.fdarray <= 0 { return Err(Error.BadTable) }
+    c.fdarray = index_at(d, base + top.fdarray as usize, end, cff2)?
+    if c.fdarray.count == 0 { return Err(Error.BadTable) }
+    if cff2 && top.fdselect == -1 && c.fdarray.count == 1 { return Ok(()) }
+    if top.fdselect <= 0 { return Err(Error.BadTable) }
+    let fs = base + top.fdselect as usize
+    if fs >= end { return Err(Error.Truncated) }
+    let fmt = rd8(d, fs)?
+    if fmt == 0 {
+        if fs + 1 + num_glyphs as usize > end { return Err(Error.Truncated) }
+    } else if fmt == 3 || (cff2 && fmt == 4) {
+        let size: usize = if fmt == 3 { 2 } else { 4 }
+        let nr = rdn(d, fs + 1, size as u32)? as usize
+        let header = 1 + size * 2
+        if nr == 0 || end - fs < header || nr > (end - fs - header) / (size + size / 2) {
+            return Err(Error.Truncated)
+        }
+    } else {
+        return Err(Error.Unsupported)
+    }
+    c.fdselect = fs as u32
+    Ok(())
+}
+
+// A CID-keyed or CFF2 font's Font DICT for glyph g, through FDSelect.
 fn fd_for(d: &[u8], c: &Cff, g: u32) -> Result<u32, Error> {
     let fs = c.fdselect as usize
-    let end = c.base as usize + c.len as usize
+    if fs == 0 { return Ok(0) }
     let fmt = rd8(d, fs)?
     if fmt == 0 {
         return rd8(d, fs + 1 + g as usize)
     }
-    let nr = rd16(d, fs + 1)?
-    // ranges: first glyph (u16), fd (u8); a sentinel glyph after the last
+    // Ranges of (first glyph, FD), with a sentinel glyph after the last.
+    // CFF2 format 4 doubles the widths of both fields from format 3.
+    let size: u32 = if fmt == 3 { 2 } else { 4 }
+    let stride = (size + size / 2) as usize
+    let nr = rdn(d, fs + 1, size)?
     var lo: u32 = 0
     var hi = nr
     while lo < hi {
         let mid = lo + (hi - lo) / 2
-        let r = fs + 3 + 3 * mid as usize
-        if r + 5 > end {
-            return Err(Error.Truncated)
-        }
-        let first = rd16(d, r)?
-        let next = rd16(d, r + 3)?
+        let r = fs + 1 + size as usize + stride * mid as usize
+        let first = rdn(d, r, size)?
+        let next = rdn(d, r + stride, size)?
         if g < first {
             hi = mid
         } else if g >= next {
             lo = mid + 1
         } else {
-            return rd8(d, r + 2)
+            return rdn(d, r + size as usize, size / 2)
         }
     }
     Err(Error.BadGlyph)
@@ -275,7 +342,8 @@ fn bias(n: u32) -> i32 {
 
 // The interpreter's state across subroutine calls.
 struct Cs {
-    st: [f32; 48],
+    st: [f32; 513],
+    limit: usize,
     n: usize,
     x: f32,
     y: f32,
@@ -286,7 +354,7 @@ struct Cs {
 }
 
 fn push(s: &mut Cs, v: f32) -> Result<(), Error> {
-    if s.n >= CFF_STACK_MAX {
+    if s.n >= s.limit {
         return Err(Error.Limit(Cap.CffStack))
     }
     s.st[s.n] = v
@@ -336,21 +404,60 @@ fn cu(s: &mut Cs, o: &mut Outline, a: f32, b: f32, c: f32, d: f32, e: f32, f: f3
 fn cff_outline(f: &Font, g: u32, o: &mut Outline) -> Result<(), Error> {
     let d = f.data
     let c = &f.cff
+    let cff2 = f.outlines == OUTLINE_CFF2
     var subrs = c.subrs
+    var vsindex: u32 = 0
     if c.fdarray.count > 0 {
         let fd = fd_for(d, c, g)?
         let (fa, fb) = index_item(d, &c.fdarray, fd)?
-        let fdict = dict_read(d, fa, fb)?
-        subrs = private_subrs(d, c, fdict.private_size, fdict.private_off)?
+        let fdict = dict_read(d, fa, fb, cff2)?
+        let (local, index) = private_subrs(d, c, fdict.private_size, fdict.private_off, cff2)?
+        subrs = local
+        vsindex = index
     }
     let (a, b) = index_item(d, &c.charstrings, g)?
-    var s = Cs { st: [0.0; 48], n: 0, x: 0.0, y: 0.0, stems: 0, open: false, width_done: false, ops: 0 }
-    run(d, c, &subrs, a, b, &mut s, o)
+    let limit = if cff2 { CFF2_STACK_MAX } else { CFF_STACK_MAX }
+    // CFF2 always takes widths from hmtx/HVAR, never the charstring.
+    var s = Cs { st: [0.0; 513], limit: limit, n: 0, x: 0.0, y: 0.0, stems: 0, open: false, width_done: cff2, ops: 0 }
+    run(f, &subrs, vsindex, a, b, &mut s, o)
+}
+
+// Only the stack suffix participates: n defaults, then one row of
+// region deltas per default, followed by n. Keep earlier operands intact.
+fn cs_blend(s: &mut Cs, scalars: &[f32]) -> Result<(), Error> {
+    if s.n == 0 { return Err(Error.BadGlyph) }
+    let count = s.st[s.n - 1]
+    if !(count >= 1.0 && count < CFF2_STACK_MAX as f32) { return Err(Error.BadGlyph) }
+    let n = count as usize
+    let pop = n * (1 + scalars.len()) + 1
+    if n as f32 != count || pop > s.n { return Err(Error.BadGlyph) }
+    let base = s.n - pop
+    var delta = base + n
+    for i in 0..n {
+        var value = s.st[base + i]
+        for weight in scalars {
+            value += weight * s.st[delta]
+            delta += 1
+        }
+        s.st[base + i] = value
+    }
+    s.n = base + n
+    Ok(())
 }
 
 // A charstring and the subroutines it calls, iteratively: a call pushes
 // where to return to on a stack of at most CFF_CALL_DEPTH_MAX frames.
-fn run(d: &[u8], c: &Cff, subrs: &Index, start: usize, stop: usize, s: &mut Cs, o: &mut Outline) -> Result<(), Error> {
+fn run(f: &Font, subrs: &Index, initial: u32, start: usize, stop: usize, s: &mut Cs, o: &mut Outline) -> Result<(), Error> {
+    let d = f.data
+    let c = &f.cff
+    let cff2 = f.outlines == OUTLINE_CFF2
+    // vsindex is shared across subroutines, and can be overridden only
+    // before the first blend. Compute the weights once for this glyph.
+    var vsindex = initial
+    var selected = false
+    var blended = false
+    var scalars: [f32; 513] = [0.0; 513]
+    var regions: usize = 0
     var ret_at: [usize; 10] = [0; 10]
     var ret_end: [usize; 10] = [0; 10]
     var depth: usize = 0
@@ -419,7 +526,22 @@ fn run(d: &[u8], c: &Cff, subrs: &Index, start: usize, stop: usize, s: &mut Cs, 
             at += 1
         }
         let n = s.n
-        if op == 1 || op == 3 || op == 18 || op == 23 {
+        if cff2 && op == 15 {
+            if selected || blended || n != 1 || c.store == 0 { return Err(Error.BadGlyph) }
+            let v = s.st[0]
+            if !(v >= 0.0 && v <= 65535.0) || v as u32 as f32 != v { return Err(Error.BadGlyph) }
+            vsindex = v as u32
+            selected = true
+            s.n = 0
+        } else if cff2 && op == 16 {
+            if !blended {
+                if c.store == 0 { return Err(Error.BadGlyph) }
+                let at = c.store as usize
+                regions = region_scalars(f, &d[at..(at + c.store_len as usize)], vsindex, &mut scalars)?
+                blended = true
+            }
+            cs_blend(s, &scalars[0..regions])?
+        } else if op == 1 || op == 3 || op == 18 || op == 23 {
             // hstem vstem hstemhm vstemhm: pairs, width first when odd
             let w = width(s, n % 2 == 1)
             s.stems += ((n - w) / 2) as u32
@@ -437,7 +559,7 @@ fn run(d: &[u8], c: &Cff, subrs: &Index, start: usize, stop: usize, s: &mut Cs, 
         } else if op == 21 {
             // rmoveto
             let w = width(s, n > 2)
-            if n < w + 2 {
+            if n != w + 2 {
                 return Err(Error.BadGlyph)
             }
             mv(s, o, s.st[w], s.st[w + 1])?
@@ -445,7 +567,7 @@ fn run(d: &[u8], c: &Cff, subrs: &Index, start: usize, stop: usize, s: &mut Cs, 
         } else if op == 22 || op == 4 {
             // hmoveto vmoveto
             let w = width(s, n > 1)
-            if n < w + 1 {
+            if n != w + 1 {
                 return Err(Error.BadGlyph)
             }
             let k = s.st[w]
@@ -590,6 +712,10 @@ fn run(d: &[u8], c: &Cff, subrs: &Index, start: usize, stop: usize, s: &mut Cs, 
             depth += 1
             at = sa
             end = sb
+        } else if cff2 && !(op >= 1234 && op <= 1237) {
+            // Unrecognized CFF2 operators clear the stack. This includes
+            // CFF1 arithmetic, endchar, and return (CFF2 uses byte lengths).
+            s.n = 0
         } else if op == 11 {
             // return
             if depth == 0 {

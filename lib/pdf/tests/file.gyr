@@ -1,0 +1,84 @@
+use pdf
+use std.fmt
+use std.str
+
+fn decimal(s: &[u8], at: usize, delim: u8) -> usize {
+    let end = str.find_from(s, delim, at).unwrap()
+    str.parse_u32(&s[at..end]).unwrap() as usize
+}
+
+// Read the index backwards from the trailer, then follow every in-use
+// reference and measure every stream independently of the writer.
+fn check_file(s: &[u8], pages: usize, fonts: usize) {
+    assert(str.starts_with(s, "%PDF-1.4\n%"))
+    assert(str.ends_with(s, "\n%%EOF\n"))
+    let start = str.find_str(s, "startxref\n").unwrap() + 10
+    let xref = decimal(s, start, 10)
+    assert(str.starts_with(&s[xref..start], "xref\n0 "))
+    let count = decimal(s, xref + 7, 10)
+    let table = str.find_from(s, 10, xref + 7).unwrap() + 1
+    assert(str.eq(&s[table..table + 20], "0000000000 65535 f \n"))
+    var buf: [u8; 80] = [0; 80]
+    let n = fmt.write(&mut buf, "trailer\n<< /Size {} /Root 1 0 R >>\n", count).unwrap()
+    assert(str.starts_with(&s[table + count * 20..start], &buf[0..n]))
+    var streams: usize = 0
+    for id in 1..count {
+        let row = table + 20 * id
+        assert(str.eq(&s[row + 10..row + 20], " 00000 n \n"))
+        let offset = decimal(s, row, 32)
+        let size = fmt.write(&mut buf, "{} 0 obj\n", id).unwrap()
+        assert(str.starts_with(&s[offset..xref], &buf[0..size]))
+        let obj = &s[offset + size..xref]
+        if str.starts_with(obj, "<< /Length ") {
+            let len = decimal(obj, 11, 32)
+            let data = str.find_str(obj, "stream\n").unwrap() + 7
+            assert(str.starts_with(&obj[data + len..obj.len()], "\nendstream\nendobj\n"))
+            streams += 1
+        }
+    }
+    assert(streams == pages + 3 * fonts)
+    assert(str.count_str(s, "/Type /Page ") == pages)
+}
+
+#[test]
+fn multiple_pages_and_repeat_exports() {
+    var doc = pdf.new()
+    var out: [u8; >..<] = []
+    out.extend("old data")
+    assert(pdf.write(&doc, &mut out) == Err(pdf.Error.NoPage))
+    assert(str.eq(&out, "old data"))
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    pdf.text(&mut doc, 10.0, 12.0, pdf.Font.Helvetica, 10.0, "Café").unwrap()
+    pdf.write(&doc, &mut out).unwrap()
+    check_file(&out, 1, 0)
+    assert(str.contains(&out, "/MediaBox [0 0 612.000 792.000]"))
+    for _ in 0..11 { pdf.page(&mut doc, 841.89, 595.28).unwrap() }
+    pdf.text(&mut doc, 40.0, 80.0, pdf.Font.HelveticaBold, 18.0, "Last").unwrap()
+    assert(pdf.page_count(&doc) == 12)
+    pdf.write(&doc, &mut out).unwrap()
+    check_file(&out, 12, 0)
+    assert(str.contains(&out, "/Count 12 /Kids [\n6 0 R\n8 0 R\n10 0 R\n"))
+    assert(str.contains(&out, "28 0 R\n] /Resources"))
+    assert(str.contains(&out, "/MediaBox [0 0 841.890 595.280] /Contents 29 0 R"))
+    assert(str.count_str(&out, "1 0 0 -1 0 595.280 cm\n") == 11)
+    assert(str.count_str(&out, "Last") == 1)
+    var copy: [u8; >..<] = []
+    pdf.write(&doc, &mut copy).unwrap()
+    assert(str.eq(&out, &copy))
+    pdf.clear(&mut doc)
+    assert(pdf.page_count(&doc) == 0)
+    pdf.page(&mut doc, 100.0, 100.0).unwrap()
+    pdf.write(&doc, &mut out).unwrap()
+    check_file(&out, 1, 0)
+    assert(!str.contains(&out, "Last"))
+}
+
+#[test]
+fn short_output_is_unchanged() {
+    var doc = pdf.new()
+    pdf.page(&mut doc, 300.0, 300.0).unwrap()
+    var small: [u8; >..<] = [] max = 64
+    small.extend("keep")
+    assert(pdf.write(&doc, &mut small) == Err(pdf.Error.OutOfMemory))
+    assert(str.eq(&small, "keep"))
+}

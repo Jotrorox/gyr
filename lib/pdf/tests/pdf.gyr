@@ -1,0 +1,111 @@
+use pdf
+use std.str
+
+#[test]
+fn labels() {
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    pdf.text(&mut doc, 10.0, 15.0, pdf.Font.Helvetica, 12.0, "Café €").unwrap()
+    pdf.text_right(&mut doc, 100.0, 40.0, pdf.Font.Courier, 10.0, "5.00").unwrap()
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    assert(str.contains(&out, b"(Caf\xe9 \x80) Tj"))
+    assert(str.contains(&out, "76.000 40.000 Tm (5.00) Tj"))
+}
+
+#[test]
+fn report_lines() {
+    let mono = pdf.Font.Courier
+    let (a, rest) = pdf.wrap(mono, 10.0, 36.0, "Café   bar\r\n\n1234567").unwrap()
+    assert(str.eq(a, "Café"))
+    let (b, more) = pdf.wrap(mono, 10.0, 36.0, rest).unwrap()
+    assert(str.eq(b, "bar"))
+    let (c, last) = pdf.wrap(mono, 10.0, 36.0, more).unwrap()
+    assert(c.len() == 0)
+    let (d, e) = pdf.wrap(mono, 10.0, 36.0, last).unwrap()
+    assert(str.eq(d, "123456") && str.eq(e, "7"))
+    let (f, g) = pdf.wrap(mono, 10.0, 1.0, "€10").unwrap()
+    assert(str.eq(f, "€") && str.eq(g, "10"))
+}
+
+#[test]
+fn literal_strings_and_metrics() {
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    let font = pdf.Font.HelveticaBold
+    pdf.text(&mut doc, 30.0, 40.0, font, 10.0, "A) Tj ET (B\\ € — ÿ").unwrap()
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    assert(str.contains(&out, b"(A\\) Tj ET \\(B\\\\ \x80 \x97 \xff) Tj ET"))
+    assert(pdf.text_width(pdf.Font.Helvetica, 10.0, "A").unwrap() == 6.67)
+    assert(pdf.text_width(font, 10.0, "A").unwrap() == 7.22)
+    assert(pdf.text_width(font, 12.0, "").unwrap() == 0.0)
+    assert(pdf.text_width(pdf.Font.Courier, 10.0, "€é").unwrap() == 12.0)
+}
+
+#[test]
+fn vector_operators() {
+    var doc = pdf.new()
+    pdf.page(&mut doc, 300.0, 300.0).unwrap()
+    pdf.stroke_color(&mut doc, 0, 128, 255).unwrap()
+    pdf.fill_color(&mut doc, 255, 0, 0).unwrap()
+    pdf.line_width(&mut doc, 0.25).unwrap()
+    pdf.line(&mut doc, -4.25, 30.0, 4.0, 10.0).unwrap()
+    pdf.rect(&mut doc, 1.0, 2.0, 3.0, 4.0, pdf.Paint.Fill).unwrap()
+    pdf.circle(&mut doc, 50.0, 50.0, 5.0, pdf.Paint.FillStroke).unwrap()
+    let outline = [
+        pdf.Segment.Move([10.0, 20.0]),
+        pdf.Segment.Cubic([12.0, 22.0, 14.0, 24.0, 16.0, 26.0]),
+        pdf.Segment.Close,
+    ]
+    pdf.path(&mut doc, &outline, pdf.Paint.Stroke).unwrap()
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    assert(str.contains(&out, "0.000 0.502 1.000 RG\n1.000 0.000 0.000 rg\n0.250 w\n"))
+    assert(str.contains(&out, "-4.250 30.000 m\n4.000 10.000 l\nS\n"))
+    assert(str.contains(&out, "1.000 2.000 3.000 4.000 re f\n"))
+    assert(str.contains(&out, "55.000 50.000 c\nh\nB\n"))
+    assert(str.contains(&out, "12.000 22.000 14.000 24.000 16.000 26.000 c\nh\nS\n"))
+    assert(str.count_str(&out, " c\n") == 5)
+}
+
+#[test]
+fn rejected_inputs_leave_no_operators() {
+    var doc = pdf.new()
+    let font = pdf.Font.Helvetica
+    let bad = pdf.Error.InvalidNumber
+    assert(pdf.line_width(&mut doc, 1.0) == Err(pdf.Error.NoPage))
+    assert(pdf.page(&mut doc, 0.0, 10.0) == Err(bad))
+    assert(pdf.page(&mut doc, 100.0, 14401.0) == Err(bad))
+    let zero: f32 = 0.0
+    assert(pdf.page(&mut doc, zero / zero, 72.0) == Err(bad))
+    assert(pdf.page_count(&doc) == 0)
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    var before: [u8; >..<] = []
+    pdf.write(&doc, &mut before).unwrap()
+    assert(pdf.text(&mut doc, 10.0, 10.0, font, 0.0, "x") == Err(bad))
+    assert(pdf.text(&mut doc, 10.0, 10.0, font, 10.0, b"abc\xc0\x80") == Err(pdf.Error.InvalidUtf8))
+    assert(pdf.text(&mut doc, 10.0, 10.0, font, 10.0, "abc📚") == Err(pdf.Error.UnsupportedCharacter))
+    assert(pdf.text(&mut doc, 1.0, 2.0, font, 3.0, "a\nb") == Err(pdf.Error.UnsupportedCharacter))
+    assert(pdf.text(&mut doc, 1.0, 2.0, font, 3.0, "\0") == Err(pdf.Error.UnsupportedCharacter))
+    assert(pdf.line_width(&mut doc, 1.0 / zero) == Err(bad))
+    assert(pdf.line_width(&mut doc, -1.0) == Err(bad))
+    assert(pdf.circle(&mut doc, 10.0, 10.0, -2.0, pdf.Paint.Fill) == Err(bad))
+    assert(pdf.rect(&mut doc, 1.0, 2.0, -3.0, 4.0, pdf.Paint.Stroke) == Err(bad))
+    let invalid = [pdf.Segment.Line([1.0, 2.0])]
+    assert(pdf.path(&mut doc, &invalid, pdf.Paint.Stroke) == Err(pdf.Error.InvalidPath))
+    assert(pdf.line(&mut doc, 0.0, 0.0, 10.0, 40000.0) == Err(bad))
+    var after: [u8; >..<] = []
+    pdf.write(&doc, &mut after).unwrap()
+    assert(str.eq(&before, &after))
+}
+
+#[test]
+fn string_limit_is_in_encoded_characters() {
+    var s: [u8; >..] = []
+    for _ in 0..65534 { s.push(65) }
+    s.extend("é")
+    assert(pdf.text_width(pdf.Font.Courier, 10.0, &s).unwrap() == 393210.0)
+    s.push(66)
+    assert(pdf.text_width(pdf.Font.Courier, 10.0, &s) == Err(pdf.Error.TooLarge))
+}

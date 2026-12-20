@@ -1,0 +1,160 @@
+// Each Type 0 face occupies six consecutive indirect objects. Identity-H
+// makes a two-byte code its own CID. TrueType uses a CIDToGIDMap and
+// CFF subsets store the outlines in CID order.
+use gfx.font as ttf
+use std.fmt
+use std.str
+use std.str.utf8
+
+const FONT_OBJECTS: usize = 6
+
+fn font_budget(doc: &Document) -> u64 {
+    // Dictionaries, resource references, stream headers and xref rows.
+    // Per CID allow for width, GID, bfchar framing and UTF-16 hex.
+    var size = 3072 * doc.fonts.len() as u64 + 40 * doc.codes.len() as u64 + 4 * doc.source.len() as u64
+    size += doc.art.len() as u64
+    for f in &doc.fonts {
+        if f.face.color {
+            size += 16384 * banks(f.count) as u64 + 1024 * f.count as u64
+        } else if !subset(&f.face.parsed) {
+            size += f.face.data.len() as u64
+        }
+    }
+    size
+}
+
+fn utf16_hex(out: &mut [u8; >..], s: &[u8]) {
+    var i: usize = 0
+    while i < s.len() {
+        let (cp, n) = utf8.decode(&s[i..s.len()]).unwrap()
+        if cp < 0x10000 {
+            str.push_hex(out, cp, 4)
+        } else {
+            let v = cp - 0x10000
+            str.push_hex(out, 0xD800 + (v >> 10), 4)
+            str.push_hex(out, 0xDC00 + (v & 1023), 4)
+        }
+        i += n
+    }
+}
+
+fn cmap(doc: &Document, face: usize, bank: usize, out: &mut [u8; >..]) {
+    // Patch the length after writing to avoid a second copy of the CMap.
+    out.extend("<< /Length ")
+    let at = out.len()
+    out.extend("0000000000 >>\nstream\n")
+    let start = out.len()
+    out.extend("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n")
+    out.extend("/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n")
+    let _ = fmt.push(out, "/CMapName /GyrUCS{}-{} def\n/CMapType 2 def\n", face, bank)
+    let simple = doc.fonts[face].face.color
+    let first = 255 * bank
+    let last = if simple { (first + 255).min(doc.fonts[face].count) } else { doc.fonts[face].count }
+    out.extend("1 begincodespacerange\n")
+    out.extend(if simple { "<00> <FF>\n" } else { "<0000> <FFFF>\n" })
+    out.extend("endcodespacerange\n")
+    var remaining: usize = 0
+    for c in &doc.codes {
+        if c.face != face || c.cid <= first || c.cid > last { continue }
+        if remaining == 0 {
+            remaining = (last + 1 - c.cid).min(100)
+            let _ = fmt.push(out, "{} beginbfchar\n", remaining)
+        }
+        out.push(60)
+        str.push_hex(out, (c.cid - first) as u32, if simple { 2 } else { 4 })
+        out.extend("> <")
+        utf16_hex(out, &doc.source[c.start..c.end])
+        out.extend(">\n")
+        remaining -= 1
+        if remaining == 0 { out.extend("endbfchar\n") }
+    }
+    out.extend("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n")
+    let length = out.len() - start
+    let _ = fmt.write(&mut out[at..at + 10], "{:010}", length).unwrap()
+    out.extend("\nendstream\nendobj\n")
+}
+
+fn metric(f: &ttf.Font, v: i32) -> i32 {
+    (v as f64 * 1000.0 / f.units_per_em as f64).round() as i32
+}
+
+fn type0(doc: &Document, face: usize, out: &mut [u8; >..], offsets: &mut [usize; >..]) {
+    let entry = &doc.fonts[face]
+    let f = &entry.face.parsed
+    let ps_name = &entry.face.name
+    let cff = subset(f)
+    var name: [u8; 72] = [0; 72]
+    let n = if cff {
+        let len = if ps_name.len() > 0 {
+            fmt.write(&mut name, "GYRFAA+{}", &ps_name[0..ps_name.len().min(56)]).unwrap()
+        } else {
+            fmt.write(&mut name, "GYRFAA+GyrCFF{}", face).unwrap()
+        }
+        name[4] = 65 + (face / 26) as u8
+        name[5] = 65 + (face % 26) as u8
+        len
+    } else if ps_name.len() > 0 {
+        fmt.write(&mut name, "{}", &ps_name[0..ps_name.len()]).unwrap()
+    } else {
+        fmt.write(&mut name, "GyrFont{}", face).unwrap()
+    }
+    object(out, offsets)
+    let id = offsets.len()
+    let _ = fmt.push(out, "<< /Type /Font /Subtype /Type0 /BaseFont /{} /Encoding /Identity-H\n", &name[0..n])
+    let _ = fmt.push(out, "/DescendantFonts [{} 0 R] /ToUnicode {} 0 R >>\nendobj\n", id + 1, id + 5)
+
+    object(out, offsets)
+    let _ = fmt.push(out, "<< /Type /Font /Subtype /CIDFontType{} /BaseFont /{}\n", if cff { 0 } else { 2 }, &name[0..n])
+    out.extend("/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>\n")
+    let _ = fmt.push(out, "/FontDescriptor {} 0 R ", id + 2)
+    if !cff { let _ = fmt.push(out, "/CIDToGIDMap {} 0 R ", id + 4) }
+    out.extend("/W [")
+    for c in &doc.codes {
+        if c.face != face { continue }
+        if (c.cid - 1) % 4096 == 0 {
+            if c.cid != 1 { out.extend("]\n") }
+            let _ = fmt.push(out, "{} [", c.cid)
+        }
+        let _ = fmt.push(out, "{} ", c.width)
+    }
+    out.extend("]] >>\nendobj\n")
+
+    object(out, offsets)
+    let _ = fmt.push(out, "<< /Type /FontDescriptor /FontName /{} /Flags 4 /FontBBox [", &name[0..n])
+    for i in 0..4 { let _ = fmt.push(out, "{} ", metric(f, f.bbox[i])) }
+    let cap = if f.cap_height != 0 { f.cap_height } else { f.ascent }
+    let _ = fmt.push(out, "] /Ascent {} /Descent {} /CapHeight {}\n", metric(f, f.ascent), metric(f, f.descent), metric(f, cap))
+    let _ = fmt.push(out, "/ItalicAngle 0 /StemV 80 /FontFile{} {} 0 R >>\nendobj\n", if cff { 3 } else { 2 }, id + 3)
+
+    object(out, offsets)
+    if cff {
+        let _ = fmt.push(out, "<< /Subtype /CIDFontType0C /Length {} 0 R >>\nstream\n", id + 4)
+        let start = out.len()
+        cff_program(doc, face, &name[0..n], out)
+        let len = out.len() - start
+        out.extend("\nendstream\nendobj\n")
+        object(out, offsets)
+        let _ = fmt.push(out, "{}\nendobj\n", len)
+        object(out, offsets)
+        cmap(doc, face, 0, out)
+        return
+    }
+    let data = entry.face.data
+    let _ = fmt.push(out, "<< /Length {} /Length1 {} >>\nstream\n", data.len(), data.len())
+    out.extend(data)
+    out.extend("\nendstream\nendobj\n")
+
+    object(out, offsets)
+    let _ = fmt.push(out, "<< /Length {} >>\nstream\n", 2 * (entry.count + 1))
+    out.extend(b"\0\0")
+    for c in &doc.codes {
+        if c.face == face {
+            out.push((c.gid >> 8) as u8)
+            out.push(c.gid as u8)
+        }
+    }
+    out.extend("\nendstream\nendobj\n")
+
+    object(out, offsets)
+    cmap(doc, face, 0, out)
+}

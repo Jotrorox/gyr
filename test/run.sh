@@ -551,6 +551,11 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	run stress:raft "$OUT/gyr" run --locked "$root/bench/raft" -- 32 1024 1 1
 	posix "requires directory sync and POSIX process control" raft sh "$root/test/raft/run.sh" "$OUT/gyr" "$root"
 	run gyr_test:search "$OUT/gyr" test --locked "$root/lib/search/tests"
+	run gyr_test:pdf "$OUT/gyr" test --locked "$root/lib/pdf/tests"
+	run layout:pdf "$OUT/gyr" test --locked "$root/lib/pdf/layout/tests"
+	run invoice:pdf "$OUT/gyr" check --locked "$root/examples/invoice"
+	run unicode:pdf "$OUT/gyr" check --locked "$root/examples/pdf_unicode"
+	run variations:pdf "$OUT/gyr" check --locked "$root/examples/pdf_variations"
 	# PostgreSQL protocol tests, plus a private cluster when the server
 	# tools are installed. QUIC runs on loopback with a temporary certificate.
 	run gyr_test:postgres "$OUT/gyr" test --locked "$root/lib/postgres/tests"

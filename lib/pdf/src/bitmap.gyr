@@ -1,0 +1,243 @@
+// Colour bitmap glyphs. Select the highest-resolution PNG for this
+// glyph before decoding, since a PDF has no fixed output resolution.
+use std.bytes
+use img.png
+
+struct Bitmap {
+    width: usize,
+    height: usize,
+    x: f32, // lower left in ems relative to the baseline, y up
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+const EMPTY_BITMAP: Bitmap = Bitmap { width: 0, height: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+
+struct Strike {
+    png_data: &[u8],
+    ppem_x: usize,
+    ppem_y: usize,
+    x: f32,
+    y: f32,
+}
+
+const STRIKES_MAX: usize = 256
+const DUPE_MAX: usize = 16
+
+// sbix offsets are relative to the lower left of a TrueType glyph's
+// contour, or to the design-space origin when there is no contour.
+fn sbix_origin(data: &[u8], gid: usize, em: f32) -> (f32, f32) {
+    let head = font_table(data, 0x68656164)
+    let loca = font_table(data, 0x6C6F6361)
+    let glyf = font_table(data, 0x676C7966)
+    if head.len() < 54 { return (0.0, 0.0) }
+    let long = bytes.get_u16be(head, 50) == 1
+    let step: usize = if long { 4 } else { 2 }
+    if (gid + 2) * step > loca.len() { return (0.0, 0.0) }
+    let p = gid * step
+    let a = if long { bytes.get_u32be(loca, p) as usize } else { 2 * bytes.get_u16be(loca, p) as usize }
+    let b = if long { bytes.get_u32be(loca, p + 4) as usize } else { 2 * bytes.get_u16be(loca, p + 2) as usize }
+    if b < a + 10 || b > glyf.len() || bytes.get_u16be(glyf, a) == 0 { return (0.0, 0.0) }
+    (bytes.get_i16be(glyf, a + 2) as f32 / em, bytes.get_i16be(glyf, a + 4) as f32 / em)
+}
+
+fn sbix_image(d: &[u8], num: usize, gid: usize, ppem: usize) -> Result<Option<Strike>, Error> {
+    let header = 4 + 4 * (num + 1)
+    if d.len() < header { return Err(Error.InvalidFont) }
+    var glyph = gid
+    var x: f32 = 0.0
+    var y: f32 = 0.0
+    for depth in 0..DUPE_MAX {
+        if glyph >= num { return Err(Error.InvalidFont) }
+        let a = bytes.get_u32be(d, 4 + 4 * glyph) as usize
+        let b = bytes.get_u32be(d, 8 + 4 * glyph) as usize
+        if a == b { return Ok(None) }
+        if a < header || b < a + 8 || b > d.len() { return Err(Error.InvalidFont) }
+        if depth == 0 {
+            x = bytes.get_i16be(d, a) as f32 / ppem as f32
+            y = bytes.get_i16be(d, a + 2) as f32 / ppem as f32
+        }
+        let tag = bytes.get_u32be(d, a + 4)
+        if tag == 0x706E6720 { // 'png '
+            return Ok(Some(Strike { png_data: &d[a + 8..b], ppem_x: ppem, ppem_y: ppem, x: x, y: y }))
+        }
+        if tag != 0x64757065 { return Ok(None) } // 'dupe'
+        if b < a + 10 { return Err(Error.InvalidFont) }
+        glyph = bytes.get_u16be(d, a + 8) as usize
+    }
+    Err(Error.InvalidFont)
+}
+
+fn sbix_strike(face: &Face, gid: usize) -> Result<Option<Strike>, Error> {
+    let d = font_table(face.data, 0x73626978)
+    if d.len() == 0 { return Ok(None) }
+    if d.len() < 8 || bytes.get_u16be(d, 0) != 1 { return Err(Error.InvalidFont) }
+    let n = bytes.get_u32be(d, 4) as usize
+    if n > STRIKES_MAX { return Err(Error.TooLarge) }
+    if 8 + 4 * n > d.len() { return Err(Error.InvalidFont) }
+    var best: Option<Strike> = None
+    var size: usize = 0
+    for i in 0..n {
+        let a = bytes.get_u32be(d, 8 + 4 * i) as usize
+        let b = if i + 1 == n { d.len() } else { bytes.get_u32be(d, 12 + 4 * i) as usize }
+        if a < 8 + 4 * n || b < a + 4 || b > d.len() { return Err(Error.InvalidFont) }
+        let ppem = bytes.get_u16be(d, a) as usize
+        if ppem <= size { continue }
+        if let Some(s) = sbix_image(&d[a..b], face.parsed.num_glyphs as usize, gid, ppem)? {
+            best = Some(s)
+            size = ppem
+        }
+    }
+    if let Some(s) = best {
+        let (x, y) = sbix_origin(face.data, gid, face.parsed.units_per_em as f32)
+        var strike = s
+        strike.x += x
+        strike.y += y
+        return Ok(Some(strike))
+    }
+    Ok(None)
+}
+
+// CBLC index formats 4 and 5 store sorted, sparse glyph IDs.
+fn sparse_index(d: &[u8], n: usize, step: usize, gid: usize) -> Option<usize> {
+    var lo: usize = 0
+    var hi = n
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let id = bytes.get_u16be(d, step * mid) as usize
+        if id == gid { return Some(mid) }
+        if id < gid { lo = mid + 1 } else { hi = mid }
+    }
+    None
+}
+
+// Image byte range relative to the subtable's imageDataOffset.
+fn cbdt_range(st: &[u8], kind: u16, first: usize, gid: usize) -> Result<Option<(usize, usize)>, Error> {
+    var i = gid - first
+    if kind == 1 {
+        let p = 8 + 4 * i
+        if p + 8 > st.len() { return Err(Error.InvalidFont) }
+        return Ok(Some((bytes.get_u32be(st, p) as usize, bytes.get_u32be(st, p + 4) as usize)))
+    }
+    if kind == 3 {
+        let p = 8 + 2 * i
+        if p + 4 > st.len() { return Err(Error.InvalidFont) }
+        return Ok(Some((bytes.get_u16be(st, p) as usize, bytes.get_u16be(st, p + 2) as usize)))
+    }
+    if kind == 4 || kind == 5 {
+        let at: usize = if kind == 4 { 12 } else { 24 }
+        let step: usize = if kind == 4 { 4 } else { 2 }
+        if st.len() < at { return Err(Error.InvalidFont) }
+        let n = bytes.get_u32be(st, at - 4) as usize
+        if n > 65536 || at + step * n > st.len() { return Err(Error.InvalidFont) }
+        i = match sparse_index(&st[at..st.len()], n, step, gid) {
+            Some(k) => k,
+            None => return Ok(None),
+        }
+        if kind == 4 {
+            let p = at + 4 * i + 2
+            if p + 6 > st.len() { return Err(Error.InvalidFont) }
+            return Ok(Some((bytes.get_u16be(st, p) as usize, bytes.get_u16be(st, p + 4) as usize)))
+        }
+    }
+    if kind != 2 && kind != 5 { return Ok(None) }
+    if st.len() < 20 { return Err(Error.InvalidFont) }
+    let size = bytes.get_u32be(st, 8) as usize
+    Ok(Some((size * i, size * (i + 1))))
+}
+
+fn cbdt_image(st: &[u8], data: &[u8], first: usize, gid: usize, px: usize, py: usize) -> Result<Option<Strike>, Error> {
+    if st.len() < 8 { return Err(Error.InvalidFont) }
+    let kind = bytes.get_u16be(st, 0)
+    let format = bytes.get_u16be(st, 2)
+    if format < 17 || format > 19 { return Ok(None) }
+    let start = bytes.get_u32be(st, 4) as usize
+    let (a, b) = match cbdt_range(st, kind, first, gid)? {
+        Some(range) => range,
+        None => return Ok(None),
+    }
+    if a == b { return Ok(None) }
+    if a > b || start + b > data.len() { return Err(Error.InvalidFont) }
+    // Formats 17/18 carry small/big metrics. Format 19 uses the
+    // shared big metrics of a constant-size CBLC index subtable.
+    let metrics: usize = if format == 17 { 5 } else if format == 18 { 8 } else { 0 }
+    let p = start + a + metrics
+    if p + 4 > start + b { return Err(Error.InvalidFont) }
+    let len = bytes.get_u32be(data, p) as usize
+    if p + 4 + len > start + b { return Err(Error.InvalidFont) }
+    if format == 19 && kind != 2 && kind != 5 { return Err(Error.InvalidFont) }
+    let m = if format == 19 { &st[12..20] } else { &data[start + a..p] }
+    let x = m[2] as i8 as f32 / px as f32
+    let y = (m[3] as i8 as f32 - m[0] as f32) / py as f32
+    Ok(Some(Strike { png_data: &data[p + 4..p + 4 + len], ppem_x: px, ppem_y: py, x: x, y: y }))
+}
+
+fn cbdt_strike(face: &Face, gid: usize) -> Result<Option<Strike>, Error> {
+    let d = font_table(face.data, 0x43424C43)
+    let data = font_table(face.data, 0x43424454)
+    if d.len() == 0 || data.len() == 0 { return Ok(None) }
+    if d.len() < 8 || data.len() < 4 || bytes.get_u16be(d, 0) != 3 || bytes.get_u16be(data, 0) != 3 {
+        return Err(Error.InvalidFont)
+    }
+    let n = bytes.get_u32be(d, 4) as usize
+    if n > STRIKES_MAX { return Err(Error.TooLarge) }
+    if 8 + 48 * n > d.len() { return Err(Error.InvalidFont) }
+    var best: Option<Strike> = None
+    var size: usize = 0
+    for i in 0..n {
+        let r = 8 + 48 * i
+        let px = d[r + 44] as usize
+        let py = d[r + 45] as usize
+        if py <= size || px == 0 || gid < bytes.get_u16be(d, r + 40) as usize || gid > bytes.get_u16be(d, r + 42) as usize { continue }
+        let base = bytes.get_u32be(d, r) as usize
+        let end = base + bytes.get_u32be(d, r + 4) as usize
+        let count = bytes.get_u32be(d, r + 8) as usize
+        if count > 65536 || end > d.len() || base + 8 * count > end { return Err(Error.InvalidFont) }
+        var lo: usize = 0
+        var hi = count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let p = base + 8 * mid
+            let first = bytes.get_u16be(d, p) as usize
+            if gid < first { hi = mid; continue }
+            if gid > bytes.get_u16be(d, p + 2) as usize { lo = mid + 1; continue }
+            let at = base + bytes.get_u32be(d, p + 4) as usize
+            if at < base + 8 * count || at > end { return Err(Error.InvalidFont) }
+            if let Some(s) = cbdt_image(&d[at..end], data, first, gid, px, py)? {
+                best = Some(s)
+                size = py
+            }
+            break
+        }
+    }
+    Ok(best)
+}
+
+// Decode only the winning strike. img.png validates the PNG including
+// its CRCs and returns unpremultiplied RGBA8 rows from top to bottom.
+fn bitmap(face: &Face, gid: u32, rgba: &mut [u8; >..<]) -> Result<Option<Bitmap>, Error> {
+    rgba.clear()
+    if gid >= face.parsed.num_glyphs { return Err(Error.InvalidFont) }
+    var best = sbix_strike(face, gid as usize)?
+    if let Some(c) = cbdt_strike(face, gid as usize)? {
+        if let Some(s) = best {
+            if s.ppem_y < c.ppem_y { best = Some(c) }
+        } else {
+            best = Some(c)
+        }
+    }
+    let strike = match best {
+        Some(s) => s,
+        None => return Ok(None),
+    }
+    let info = match png.info(strike.png_data) {
+        Ok(v) => v,
+        Err(_) => return Err(Error.InvalidFont),
+    }
+    let width = info.width as usize
+    let height = info.height as usize
+    if !rgba.try_reserve(4 * width * height) { return Err(Error.OutOfMemory) }
+    if png.decode(strike.png_data, rgba).is_err() { return Err(Error.InvalidFont) }
+    Ok(Some(Bitmap { width: width, height: height, x: strike.x, y: strike.y, w: width as f32 / strike.ppem_x as f32, h: height as f32 / strike.ppem_y as f32 }))
+}

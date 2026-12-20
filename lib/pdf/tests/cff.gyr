@@ -1,0 +1,85 @@
+use pdf
+use gfx.testfont
+use gfx.font
+use std.bytes
+use std.str
+
+#[test]
+fn cff_subset_round_trip() {
+    var data: [u8; >..] = []
+    testfont.otf(&mut data)
+    let face = pdf.opentype(&data).unwrap()
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    let f = pdf.Font.Embedded(&face)
+    // Includes cubic outlines, subroutines, an empty glyph and two
+    // Unicode values for the same glyph. CID order differs from GID.
+    pdf.text(&mut doc, 10.0, 20.0, f, 10.0, "oAiH Á´〇").unwrap()
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    assert(str.contains(&out, "/Subtype /CIDFontType0 "))
+    assert(!str.contains(&out, "/CIDToGIDMap"))
+    assert(str.contains(&out, "/FontFile3 11 0 R"))
+    assert(str.contains(&out, "<0001> <006F>"))
+    assert(str.contains(&out, "<0008> <3007>"))
+    let marker = "/Subtype /CIDFontType0C /Length 12 0 R >>\nstream\n"
+    let a = str.find_str(&out, marker).unwrap() + marker.len()
+    let suffix = "\nendstream\nendobj\n12 0 obj\n"
+    let end = str.find_str(&out, suffix).unwrap()
+    let length = decimal(&out, end + suffix.len(), 10)
+    assert(length == end - a)
+    // Place the generated CID-keyed program in the original sfnt
+    // envelope and check it with the Gyr Type 2 interpreter.
+    var sfnt: [u8; >..] = []
+    sfnt.extend(&data)
+    let dir = str.find_str(&sfnt, "CFF ").unwrap()
+    bytes.set_u32be(&mut sfnt, dir + 8, sfnt.len() as u32)
+    bytes.set_u32be(&mut sfnt, dir + 12, length as u32)
+    sfnt.extend(&out[a..end])
+    let original = font.parse(&data, 0).unwrap()
+    let subset = font.parse(&sfnt, 0).unwrap()
+    var src = font.outline_new()
+    var dst = font.outline_new()
+    let ids: [u32; 7] = [4, 5, 3, 2, 1, 7, 6]
+    for i in 0..ids.len() {
+        font.outline(&original, ids[i], &mut src).unwrap()
+        font.outline(&subset, (i + 1) as u32, &mut dst).unwrap()
+        assert(str.eq(&src.verbs, &dst.verbs))
+        assert(src.xs.len() == dst.xs.len())
+        for j in 0..src.xs.len() {
+            assert((src.xs[j] - dst.xs[j]).abs() < 0.001)
+            assert((src.ys[j] - dst.ys[j]).abs() < 0.001)
+        }
+    }
+}
+
+#[test]
+fn cff_no_subset_permission() {
+    var data: [u8; >..] = []
+    testfont.otf(&mut data)
+    let os = table(&data, "OS/2")
+    bytes.set_u16be(&mut data, os + 8, 0x0100)
+    if let Err(e) = pdf.opentype(&data) { assert(e == pdf.Error.RestrictedFont) } else { assert(false) }
+}
+
+#[test]
+fn cff2_exports_static_type2_charstrings() {
+    var data: [u8; >..] = []
+    testfont.otf(&mut data)
+    // Static CFF2, one Font DICT. H is rmoveto 10 20, rlineto 50 60.
+    let start = data.len()
+    data.extend(&[2, 0, 5, 0, 5, 163, 17, 153, 12, 36, 0, 0, 0, 0])
+    data.extend(&[0, 0, 0, 1, 1, 1, 4, 139, 163, 18])
+    data.extend(&[0, 0, 0, 8, 1, 1, 1, 1, 7, 7, 7, 7, 7, 7])
+    data.extend(&[149, 159, 21, 189, 199, 5])
+    let r = str.find_str(&data, "CFF ").unwrap()
+    data[r + 3] = 50
+    bytes.set_u32be(&mut data, r + 8, start as u32)
+    bytes.set_u32be(&mut data, r + 12, (data.len() - start) as u32)
+    let f = pdf.opentype(&data).unwrap()
+    var out: [u8; >..<] = []
+    single_line(10.0, 20.0, pdf.Font.Embedded(&f), 12.0, "H", &mut out)
+    assert(str.contains(&out, "/Subtype /CIDFontType0C"))
+    assert(str.contains(&out, &[149, 159, 21, 189, 199, 5, 14]))
+    assert(str.contains(&out, "<0001> <0048>"))
+}

@@ -1,0 +1,9 @@
+[project]
+name = "pdf_tests"
+
+[target]
+host = "native"
+
+[deps]
+pdf = { path = ".." }
+gfx = { path = "../../gfx" }

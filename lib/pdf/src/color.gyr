@@ -1,0 +1,153 @@
+use gfx.font as ttf
+use std.fmt
+use std.bytes
+
+fn paint_glyph(face: &Face, gid: u32, span: &[u8], art: &mut [u8; >..], foreground: [u8; 3]) -> Result<Bitmap, Error> {
+    var rgba: [u8; >..<] = []
+    if let Some(b) = bitmap(face, gid, &mut rgba)? {
+        if !art.try_reserve(rgba.len()) { return Err(Error.OutOfMemory) }
+        art.extend(&rgba)
+        return Ok(b)
+    }
+    if face.parsed.outlines == ttf.BITMAP_ONLY {
+        if span.len() == 1 && span[0] == 32 { return Ok(EMPTY_BITMAP) }
+        return Err(Error.MissingGlyph)
+    }
+    if let Some(b) = paint_v1(face, gid, art, foreground)? { return Ok(b) }
+    paint_layers(face, gid, art)?
+    Ok(EMPTY_BITMAP)
+}
+fn banks(count: usize) -> usize { (count + 254) / 255 }
+
+// Type 3 fonts have one-byte codes. Split a large face into banks of
+// 255 used glyphs, each with its own encoding and Unicode map.
+fn in_bank(c: &Code, face: usize, bank: usize) -> bool {
+    c.face == face && (c.cid - 1) / 255 == bank
+}
+
+fn resources(doc: &Document, first: usize, out: &mut [u8; >..], emit: bool) -> usize {
+    var id = first
+    for i in 0..doc.fonts.len() {
+        let f = &doc.fonts[i]
+        if f.face.color {
+            for b in 0..banks(f.count) {
+                if emit { let _ = fmt.push(out, " /F{}_{} {} 0 R", i + 4, b, id) }
+                id += 2
+                for c in &doc.codes {
+                    if in_bank(&c, i, b) { id += if c.image.width == 0 { 1 } else { 3 } }
+                }
+            }
+        } else {
+            if emit { let _ = fmt.push(out, " /F{} {} 0 R", i + 4, id) }
+            id += FONT_OBJECTS
+        }
+    }
+    id - 1
+}
+
+fn bitmap_objects(doc: &Document, c: &Code, out: &mut [u8; >..], offsets: &mut [usize; >..]) {
+    let b = c.image
+    let pixels = b.width * b.height
+    for channel in 0..2 {
+        object(out, offsets)
+        let _ = fmt.push(out, "<< /Type /XObject /Subtype /Image /Width {} /Height {} /BitsPerComponent 8\n", b.width, b.height)
+        if channel == 0 {
+            let _ = fmt.push(out, "/ColorSpace /DeviceRGB /SMask {} 0 R /Length {} >>\nstream\n", offsets.len() + 1, pixels * 3)
+        } else {
+            let _ = fmt.push(out, "/ColorSpace /DeviceGray /Length {} >>\nstream\n", pixels)
+        }
+        for i in 0..pixels {
+            let p = c.lo + 4 * i
+            if channel == 0 {
+                out.push(doc.art[p])
+                out.push(doc.art[p + 1])
+                out.push(doc.art[p + 2])
+            } else {
+                out.push(doc.art[p + 3])
+            }
+        }
+        out.extend("\nendstream\nendobj\n")
+    }
+}
+
+fn type3(doc: &Document, face: usize, bank: usize, out: &mut [u8; >..], offsets: &mut [usize; >..]) {
+    let entry = &doc.fonts[face]
+    let f = &entry.face.parsed
+    let count = (entry.count - 255 * bank).min(255)
+    object(out, offsets)
+    let id = offsets.len()
+    out.extend("<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] /FontBBox [")
+    // Bitmap strikes can extend beyond the outline bounds in head.
+    // In a bitmap-only face those bounds can even be empty.
+    var bounds: [i32; 4] = [0; 4]
+    for j in 0..4 { bounds[j] = metric(f, f.bbox[j]) }
+    for c in &doc.codes {
+        if !in_bank(&c, face, bank) || c.image.width == 0 { continue }
+        let b = c.image
+        bounds[0] = bounds[0].min((1000.0 * b.x).floor() as i32)
+        bounds[1] = bounds[1].min((1000.0 * b.y).floor() as i32)
+        bounds[2] = bounds[2].max((1000.0 * (b.x + b.w)).ceil() as i32)
+        bounds[3] = bounds[3].max((1000.0 * (b.y + b.h)).ceil() as i32)
+    }
+    for v in bounds { let _ = fmt.push(out, "{} ", v) }
+    let _ = fmt.push(out, "] /ToUnicode {} 0 R /FirstChar 1 /LastChar {} /Widths [", id + 1, count)
+    for c in &doc.codes {
+        if in_bank(&c, face, bank) { let _ = fmt.push(out, "{} ", c.width) }
+    }
+    out.extend("]\n/Encoding << /Type /Encoding /Differences [1")
+    for j in 0..count { let _ = fmt.push(out, " /g{}", j + 1) }
+    out.extend("] >>\n/CharProcs <<")
+    for j in 0..count { let _ = fmt.push(out, " /g{} {} 0 R", j + 1, id + 2 + j) }
+    out.extend(" >>\n/Resources << /XObject <<")
+    var img = id + 2 + count
+    for c in &doc.codes {
+        if in_bank(&c, face, bank) && c.image.width > 0 {
+            let _ = fmt.push(out, " /I{} {} 0 R", c.cid, img)
+            img += 2
+        }
+    }
+    out.extend(" >>")
+    palette_resources(&entry.face, out)
+    out.extend(" >> >>\nendobj\n")
+    object(out, offsets)
+    cmap(doc, face, bank, out)
+    for c in &doc.codes {
+        if !in_bank(&c, face, bank) { continue }
+        object(out, offsets)
+        out.extend("<< /Length ")
+        let at = out.len()
+        out.extend("0000000000 >>\nstream\n")
+        let start = out.len()
+        let _ = fmt.push(out, "{} 0 d0\n", c.width)
+        let b = c.image
+        if b.width > 0 {
+            let _ = fmt.push(out, "q {:.3} 0 0 {:.3} {:.3} {:.3} cm /I{} Do Q\n", b.w * 1000.0, b.h * 1000.0, b.x * 1000.0, b.y * 1000.0, c.cid)
+        } else {
+            out.extend(&doc.art[c.lo..c.hi])
+        }
+        let length = out.len() - start
+        let _ = fmt.write(&mut out[at..at + 10], "{:010}", length).unwrap()
+        out.extend("\nendstream\nendobj\n")
+    }
+    for c in &doc.codes {
+        if in_bank(&c, face, bank) && c.image.width > 0 { bitmap_objects(doc, &c, out, offsets) }
+    }
+}
+
+fn palette_resources(face: &Face, out: &mut [u8; >..]) {
+    let p = font_table(face.data, 0x4350414C)
+    if p.len() < 14 { return }
+    let start = bytes.get_u32be(p, 8) as usize + 4 * bytes.get_u16be(p, 12) as usize
+    let n = bytes.get_u16be(p, 2) as usize
+    if start + 4 * n > p.len() { return }
+    var used: [bool; 256] = [false; 256]
+    out.extend(" /ExtGState <<")
+    for i in 0..n {
+        let a = p[start + 4 * i + 3] as usize
+        if a != 255 && !used[a] {
+            used[a] = true
+            let _ = fmt.push(out, " /A{} << /ca {:.4} >>", a, a as f32 / 255.0)
+        }
+    }
+    out.extend(" >>")
+}

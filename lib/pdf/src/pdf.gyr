@@ -1,0 +1,165 @@
+// PDF 1.4 writer. Pages share a flat byte array of content streams.
+// Only write() needs to know object numbers and file offsets.
+use std.fmt
+use std.collections.map
+
+pub enum Error {
+    InvalidFont, UnsupportedFont, RestrictedFont, MissingGlyph,
+    NoPage,
+    InvalidNumber,
+    InvalidPath,
+    InvalidUtf8,
+    UnsupportedCharacter,
+    TooLarge,
+    OutOfMemory,
+}
+
+pub fn display_error(e: Error) -> &flash [u8] {
+    match e {
+        Error.InvalidFont => "invalid font",
+        Error.UnsupportedFont => "unsupported OpenType font or glyph format",
+        Error.RestrictedFont => "font does not allow outline embedding",
+        Error.MissingGlyph => "no face has the requested glyph",
+        Error.NoPage => "add a PDF page first",
+        Error.InvalidNumber => "invalid PDF dimension or coordinate",
+        Error.InvalidPath => "a PDF path must start with a move",
+        Error.InvalidUtf8 => "invalid UTF-8 in PDF text",
+        Error.UnsupportedCharacter => "character unsupported by this font or line",
+        Error.TooLarge => "PDF size limit exceeded",
+        Error.OutOfMemory => "insufficient data stack space for PDF",
+    }
+}
+
+struct Page {
+    width: f32,
+    height: f32,
+    start: usize,
+}
+
+pub struct Document {
+    fill: [u8; 3],
+    art: [u8; >..<],
+    codes: [Code; >..<],
+    index: [map.Slot<u32, usize>; >..],
+    source: [u8; >..<],
+    fonts: [Embedded; >..<],
+    pages: [Page; >..<],
+    content: [u8; >..<],
+}
+
+pub fn new() -> Document { Document { fill: [0; 3], art: [], codes: [], index: [], source: [], fonts: [], pages: [], content: [] } }
+
+pub fn page_count(doc: &Document) -> usize { doc.pages.len() }
+
+pub fn clear(doc: &mut Document) {
+    doc.art.clear()
+    doc.codes.clear()
+    doc.source.clear()
+    map.clear(&mut doc.index)
+    doc.fonts.clear()
+    doc.pages.clear()
+    doc.content.clear()
+}
+
+// One flat Kids array. Keep file offsets and stream lengths within a
+// signed 32-bit integer even on readers with 32-bit file positions.
+pub const MAX_PAGES: usize = 8191
+const MAX_BYTES: usize = 2147483647
+const FIRST_PAGE: usize = 6 // catalog, page tree and three shared fonts precede it
+
+fn valid(v: f32) -> bool { v >= -32767.0 && v <= 32767.0 }
+
+fn reserve(doc: &mut Document, n: usize) -> Result<(), Error> {
+    if n > MAX_BYTES - doc.content.len() { return Err(Error.TooLarge) }
+    if !doc.content.try_reserve(n) { return Err(Error.OutOfMemory) }
+    Ok(())
+}
+
+fn drawing(doc: &mut Document, n: usize) -> Result<(), Error> {
+    if doc.pages.len() == 0 { return Err(Error.NoPage) }
+    reserve(doc, n)
+}
+
+// Start a page in points, with (0, 0) at its top left and y increasing
+// downwards. Each page starts with black fill and a black 1 pt stroke.
+pub fn page(doc: &mut Document, width: f32, height: f32) -> Result<(), Error> {
+    if !(width >= 3.0 && width <= 14400.0 && height >= 3.0 && height <= 14400.0) {
+        return Err(Error.InvalidNumber)
+    }
+    if doc.pages.len() >= MAX_PAGES { return Err(Error.TooLarge) }
+    if !doc.pages.try_reserve(1) { return Err(Error.OutOfMemory) }
+    reserve(doc, 32)?
+    doc.fill = [0; 3]
+    doc.pages.push(Page { width: width, height: height, start: doc.content.len() })
+    let _ = fmt.push(&mut doc.content, "1 0 0 -1 0 {:.3} cm\n", height)
+    Ok(())
+}
+
+fn object(out: &mut [u8; >..], offsets: &mut [usize; >..]) {
+    offsets.push(out.len())
+    let _ = fmt.push(out, "{} 0 obj\n", offsets.len())
+}
+
+fn type1(out: &mut [u8; >..], offsets: &mut [usize; >..], name: &[u8]) {
+    object(out, offsets)
+    let _ = fmt.push(out, "<< /Type /Font /Subtype /Type1 /BaseFont /{} /Encoding /WinAnsiEncoding >>\nendobj\n", name)
+}
+
+// Replace out with a complete PDF. This leaves doc available for further
+// drawing or repeated exports. Check space before replacing any bytes.
+pub fn write(doc: &Document, out: &mut [u8; >..<]) -> Result<(), Error> {
+    let count = doc.pages.len()
+    if count == 0 { return Err(Error.NoPage) }
+    // Catalog, page tree and three fonts, then one page and stream per
+    // sheet. Allow space for the dictionaries, Kids, xref and trailer.
+    let budget = 1024 + 320 * count as u64 + font_budget(doc)
+    if doc.content.len() as u64 + budget > MAX_BYTES as u64 { return Err(Error.TooLarge) }
+    let need = doc.content.len() + budget as usize
+    let first_font = FIRST_PAGE + 2 * count
+    var offsets: [usize; >..] = []
+    let objects = resources(doc, first_font, out, false)
+    if !offsets.try_reserve(objects) { return Err(Error.OutOfMemory) }
+    if need > out.len() && !out.try_reserve(need - out.len()) { return Err(Error.OutOfMemory) }
+
+    out.clear()
+    out.extend(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    object(out, &mut offsets)
+    out.extend("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    object(out, &mut offsets)
+    let _ = fmt.push(out, "<< /Type /Pages /Count {} /Kids [\n", count)
+    for i in 0..count {
+        let _ = fmt.push(out, "{} 0 R\n", FIRST_PAGE + 2 * i)
+    }
+    out.extend("] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R")
+    let _ = resources(doc, first_font, out, true)
+    out.extend(" >> >> >>\nendobj\n")
+    type1(out, &mut offsets, "Helvetica")
+    type1(out, &mut offsets, "Helvetica-Bold")
+    type1(out, &mut offsets, "Courier")
+
+    for i in 0..count {
+        let p = doc.pages[i]
+        let end = if i + 1 < count { doc.pages[i + 1].start } else { doc.content.len() }
+        object(out, &mut offsets)
+        let _ = fmt.push(out, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.3} {:.3}] /Contents {} 0 R >>\nendobj\n", p.width, p.height, offsets.len() + 1)
+        object(out, &mut offsets)
+        let _ = fmt.push(out, "<< /Length {} >>\nstream\n", end - p.start)
+        out.extend(&doc.content[p.start..end])
+        out.extend("\nendstream\nendobj\n")
+    }
+
+    for i in 0..doc.fonts.len() {
+        if doc.fonts[i].face.color {
+            for b in 0..banks(doc.fonts[i].count) { type3(doc, i, b, out, &mut offsets) }
+        } else { type0(doc, i, out, &mut offsets) }
+    }
+    assert(offsets.len() == objects)
+
+    let xref = out.len()
+    let _ = fmt.push(out, "xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1)
+    for offset in &offsets {
+        let _ = fmt.push(out, "{:010} 00000 n \n", offset)
+    }
+    let _ = fmt.push(out, "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n", offsets.len() + 1, xref)
+    Ok(())
+}

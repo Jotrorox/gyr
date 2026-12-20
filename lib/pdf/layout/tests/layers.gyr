@@ -1,0 +1,86 @@
+use pdf
+use gfx.testfont
+use std.bytes
+use std.str
+use std.str.utf8
+
+fn layered_face(data: &mut [u8; >..]) {
+    testfont.ttf(data)
+    // 'A' paints the H and o outlines in red and translucent blue.
+    var layers: [u8; >..] = []
+    gp_words(&mut layers, &[0, 1, 0, 14, 0, 20, 2, 5, 0, 2, 2, 0, 4, 1])
+    add_strike(data, "kern", 0x434F4C52, &layers)
+    var colors: [u8; >..] = []
+    gp_words(&mut colors, &[0, 2, 1, 2, 0, 14, 0, 0, 65535, 65280, 128])
+    add_strike(data, "OS/2", 0x4350414C, &colors)
+}
+
+#[test]
+fn colr_layers_alpha_and_monochrome_fallback() {
+    var data: [u8; >..] = []
+    layered_face(&mut data)
+    let face = pdf.opentype(&data).unwrap()
+    var out: [u8; >..<] = []
+    single_line(10.0, 20.0, pdf.Font.Embedded(&face), 12.0, "AiA", &mut out)
+    assert(str.contains(&out, "/Subtype /Type3"))
+    assert(str.contains(&out, "/A128 << /ca 0.5020 >>"))
+    assert(str.count_str(&out, "1.0000 0.0000 0.0000 rg") == 1)
+    assert(str.contains(&out, "/A128 gs\n0.0000 0.0000 1.0000 rg"))
+    assert(str.contains(&out, " c\n"))
+    assert(str.count_str(&out, "f\nQ\n") == 3)
+    assert(str.contains(&out, "<01> <0041>\n<02> <0069>"))
+}
+
+#[test]
+fn invalid_layer_is_atomic() {
+    var data: [u8; >..] = []
+    layered_face(&mut data)
+    let colr = table(&data, "COLR")
+    bytes.set_u16be(&mut data, colr + 26, 4)
+    let face = pdf.opentype(&data).unwrap()
+    var doc = pdf.new()
+    pdf.page(&mut doc, 300.0, 300.0).unwrap()
+    let f = pdf.Font.Embedded(&face)
+    assert(pdf.text(&mut doc, 10.0, 20.0, f, 12.0, "iA") == Err(pdf.Error.InvalidFont))
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    assert(!str.contains(&out, "/Type3"))
+    pdf.text(&mut doc, 10.0, 20.0, f, 12.0, "i").unwrap()
+    pdf.write(&doc, &mut out).unwrap()
+    assert(str.contains(&out, "<01> <0069>"))
+}
+
+#[test]
+fn type3_second_bank() {
+    var data: [u8; >..] = []
+    layered_face(&mut data)
+    let face = pdf.opentype(&data).unwrap()
+    var doc = pdf.new()
+    pdf.page(&mut doc, 612.0, 792.0).unwrap()
+    var s: [u8; >..] = []
+    for i in 0..256 {
+        s.push(105)
+        assert(utf8.push(&mut s, if i < 16 { 0xFE00 + i as u32 } else { 0xE0100 + i as u32 - 16 }))
+    }
+    pdf.text(&mut doc, 10.0, 20.0, pdf.Font.Embedded(&face), 2.0, &s).unwrap()
+    var out: [u8; >..<] = []
+    pdf.write(&doc, &mut out).unwrap()
+    assert(str.contains(&out, "/F4_0 8 0 R /F4_1 265 0 R"))
+    assert(str.contains(&out, "<FF> Tj\n/F4_1 2.000 Tf"))
+    assert(str.contains(&out, "1 beginbfchar\n<01> <0069DB40DDEF>"))
+}
+
+#[test]
+fn emoji_presentation_prefers_the_colour_fallback() {
+    var plain: [u8; >..] = []
+    var color: [u8; >..] = []
+    testfont.ttf(&mut plain)
+    layered_face(&mut color)
+    let faces = [pdf.opentype(&plain).unwrap(), pdf.opentype(&color).unwrap()]
+    var out: [u8; >..<] = []
+    single_line(10.0, 20.0, pdf.Font.Fallback(&faces), 12.0, "AA\u{FE0F}A\u{FE0E}", &mut out)
+    assert(str.contains(&out, "/FontFile2"))
+    assert(str.contains(&out, "/Subtype /Type3"))
+    assert(str.contains(&out, "<0001> <0041>\n<0002> <0041FE0E>"))
+    assert(str.contains(&out, "<01> <0041FE0F>"))
+}

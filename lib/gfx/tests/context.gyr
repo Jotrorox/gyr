@@ -1,0 +1,514 @@
+// Build contextual rules against gfx.testfont's glyphs in memory.
+// The test never depends on which fonts the system supplies.
+use gfx.font
+use gfx.shape
+use gfx.testfont
+use std.bytes
+use std.str
+
+fn words16(data: &mut [u8; >..], words: &[u16]) {
+    for w in words {
+        data.push((w >> 8) as u8)
+        data.push(w as u8)
+    }
+}
+
+// Replace GSUB. latn/calt selects lookup 0. Only its actions can
+// reach lookup 1, which either substitutes i or ligates f and i.
+fn with_rule(data: &mut [u8; >..], kind: u16, st: &[u16], lig: bool) {
+    testfont.shaping(data, true)
+    let r = str.find_str(data, "GSUB").unwrap()
+    let g = data.len()
+    words16(data, &[1, 0, 10, 30, 44])
+    words16(data, &[1, 0x6C61, 0x746E, 8, 4, 0, 0, 0xFFFF, 1, 0])
+    words16(data, &[1, 0x6361, 0x6C74, 8, 0, 1, 0])
+    words16(data, &[2, 6, 14 + 2 * st.len() as u16])
+    words16(data, &[kind, 0, 1, 8])
+    words16(data, st)
+    if lig {
+        words16(data, &[4, 0, 1, 8, 1, 8, 1, 14, 1, 1, 2, 1, 4, 4, 2, 3])
+    } else {
+        words16(data, &[1, 0, 1, 8, 2, 8, 1, 4, 1, 1, 3])
+    }
+    bytes.set_u32be(data, r + 8, g as u32)
+    bytes.set_u32be(data, r + 12, (data.len() - g) as u32)
+}
+
+fn check_rule(kind: u16, st: &[u16]) {
+    var data: [u8; >..] = []
+    with_rule(&mut data, kind, st, false)
+    let f = font.parse(&data, 0).unwrap()
+    let dir = shape.Dir.Ltr
+    assert(!shape.plain(&f, "fi"))
+    assert(shape.plain(&f, "A1"))
+    assert(same(&shaped(&f, "Afi1", dir), &[5, 2, 4, 8]))
+    assert(same(&shaped(&f, "Ai1", dir), &[5, 3, 8]))
+    if kind == 6 {
+        assert(same(&shaped(&f, "fi1", dir), &[2, 3, 8]))
+        assert(same(&shaped(&f, "Afi", dir), &[5, 2, 3]))
+        assert(same(&shaped(&f, "ifi1", dir), &[3, 2, 3, 8]))
+        assert(same(&shaped(&f, "Afi2", dir), &[5, 2, 3, 9]))
+    }
+}
+
+#[test]
+fn contextual_substitution_formats() {
+    // Match f i. Apply the single substitution to input index one.
+    check_rule(5, &[1, 8, 1, 14, 1, 1, 2, 1, 4, 2, 1, 3, 1, 1])
+    check_rule(5, &[2, 10, 16, 1, 24, 1, 1, 2, 1, 3, 1, 7, 1, 4, 2, 1, 7, 1, 1])
+    check_rule(5, &[3, 2, 1, 14, 20, 1, 1, 1, 1, 2, 1, 1, 3])
+}
+
+#[test]
+fn chained_substitution_formats() {
+    // Match f i with A in backtrack and 1 in lookahead.
+    check_rule(6, &[1, 8, 1, 14, 1, 1, 2, 1, 4, 1, 5, 2, 3, 1, 8, 1, 1, 1])
+    check_rule(6, &[
+        2, 14, 20, 28, 36, 1, 44, 1, 1, 2,
+        1, 5, 1, 6, 1, 3, 1, 7, 1, 8, 1, 8,
+        1, 4, 1, 6, 2, 7, 1, 8, 1, 1, 1,
+    ])
+    check_rule(6, &[
+        3, 1, 22, 2, 28, 34, 1, 40, 1, 1, 1,
+        1, 1, 5, 1, 1, 2, 1, 1, 3, 1, 1, 8,
+    ])
+}
+
+#[test]
+fn contextual_ligature_and_reverse_chaining() {
+    var data: [u8; >..] = []
+    with_rule(&mut data, 5, &[3, 2, 1, 14, 20, 0, 1, 1, 1, 2, 1, 1, 3], true)
+    let f = font.parse(&data, 0).unwrap()
+    var run: [shape.Glyph; >..] = []
+    let w = shape.line(&f, &f, 1000.0, "AfiA", shape.Dir.Ltr, &mut run)
+    assert(w == 1650.0 && run.len() == 3)
+    assert(run[1].id == 4 && run[1].start == 1 && run[1].end == 3)
+
+    // Substitute an i immediately followed by i, scanning from the end.
+    var rev: [u8; >..] = []
+    with_rule(&mut rev, 8, &[1, 14, 0, 1, 20, 1, 4, 1, 1, 3, 1, 1, 3], false)
+    let r = font.parse(&rev, 0).unwrap()
+    assert(same(&shaped(&r, "iii", shape.Dir.Ltr), &[3, 4, 3]))
+}
+
+#[test]
+fn cyclic_or_malformed_context_is_bounded() {
+    // Nested call back to the same lookup on the same input.
+    var data: [u8; >..] = []
+    with_rule(&mut data, 5, &[3, 1, 1, 12, 0, 0, 1, 1, 3], false)
+    let f = font.parse(&data, 0).unwrap()
+    assert(same(&shaped(&f, "ii", shape.Dir.Ltr), &[3, 3]))
+    var bad: [u8; >..] = []
+    with_rule(&mut bad, 5, &[3, 1, 1, 12, 2, 1, 1, 1, 3], false)
+    let b = font.parse(&bad, 0).unwrap()
+    assert(same(&shaped(&b, "ii", shape.Dir.Ltr), &[3, 3]))
+}
+
+fn group(data: &mut [u8], index: usize, cp: u32) {
+    let dir = str.find_str(data, "cmap").unwrap()
+    let at = bytes.get_u32be(data, dir + 8) as usize + 28 + 12 * index
+    bytes.set_u32be(data, at, cp)
+    bytes.set_u32be(data, at + 4, cp)
+}
+
+#[test]
+fn emoji_ligature_uses_the_fallback_joiner() {
+    var primary: [u8; >..] = []
+    testfont.shaping(&mut primary, true)
+    group(&mut primary, 12, 0x200D)
+    let a = font.parse(&primary, 0).unwrap()
+    var symbols: [u8; >..] = []
+    // Woman + ZWJ + laptop -> one glyph, even when the primary
+    // font has its own joiner.
+    with_rule(&mut symbols, 4, &[1, 8, 1, 14, 1, 1, 12, 1, 4, 4, 3, 20, 16], false)
+    group(&mut symbols, 10, 0x200D)
+    group(&mut symbols, 11, 0x1F469)
+    group(&mut symbols, 12, 0x1F4BB)
+    let b = font.parse(&symbols, 0).unwrap()
+    var run: [shape.Glyph; >..] = []
+    let w = shape.line(&a, &b, 1000.0, "👩‍💻", shape.Dir.Ltr, &mut run)
+    assert(w == 450.0 && run.len() == 1)
+    assert(run[0].id == 4 && run[0].face == 1 && run[0].start == 0 && run[0].end == 11)
+}
+
+#[test]
+fn required_feature_and_alternate_set() {
+    var data: [u8; >..] = []
+    with_rule(&mut data, 3, &[1, 8, 1, 14, 1, 1, 3, 2, 4, 5], false)
+    let g = bytes.get_u32be(&data, str.find_str(&data, "GSUB").unwrap() + 8) as usize
+    // An unrecognized feature required by LangSys, no optional features.
+    bytes.set_u16be(&mut data, g + 24, 0)
+    bytes.set_u16be(&mut data, g + 26, 0)
+    bytes.set_u32be(&mut data, g + 32, 0x74657374)
+    let f = font.parse(&data, 0).unwrap()
+    assert(!shape.plain(&f, "i"))
+    assert(same(&shaped(&f, "Ai", shape.Dir.Ltr), &[5, 4]))
+}
+
+#[test]
+fn shared_positioning_context() {
+    var d: [u8; >..] = []
+    words16(&mut d, &[3, 2, 1, 14, 20, 1, 12, 1, 1, 2, 1, 1, 3])
+    let run: [u32; 2] = [2, 3]
+    let c = font.position_context(&d, 7, 0, &run[0..0], &run).unwrap()
+    assert(c.length == 2 && c.actions.len() == 1)
+    assert(c.actions[0].sequence == 1 && c.actions[0].lookup == 12)
+    for n in 0..d.len() {
+        assert(font.position_context(&d[0..n], 7, 0, &run[0..0], &run).is_none())
+    }
+}
+
+#[test]
+fn prefer_a_whole_keycap_sequence() {
+    var primary: [u8; >..] = []
+    testfont.shaping(&mut primary, true)
+    let a = font.parse(&primary, 0).unwrap()
+    var symbols: [u8; >..] = []
+    with_rule(&mut symbols, 4, &[1, 8, 1, 14, 1, 1, 8, 1, 4, 4, 2, 16], false)
+    group(&mut symbols, 12, 0x20E3)
+    let b = font.parse(&symbols, 0).unwrap()
+    let faces: [&font.Font; 2] = [&a, &b]
+    // Only the leading digit gets a preference. The combining keycap
+    // is missing in face zero and must fall back by normal selection.
+    let prefs: [u16; 5] = [1, 1, 1, 1, 0]
+    var run: [shape.Glyph; >..] = []
+    let w = shape.line_preferred(&faces, 1000.0, "1\u{FE0F}\u{20E3}1", shape.Dir.Ltr, &mut run, &prefs).unwrap()
+    assert(w == 950.0 && run.len() == 2)
+    assert(run[0].face == 1 && run[0].id == 4 && run[0].start == 0 && run[0].end == 7)
+    assert(run[1].face == 0 && run[1].id == 8 && run[1].start == 7)
+}
+
+#[test]
+fn multiple_substitution_spans_and_deletion() {
+    var data: [u8; >..] = []
+    // i -> f i, A -> nothing. A second i in the result is not
+    // recursively substituted by this same lookup.
+    with_rule(&mut data, 2, &[1, 10, 2, 18, 24, 1, 2, 3, 5, 2, 2, 3, 0], false)
+    let f = font.parse(&data, 0).unwrap()
+    assert(!shape.plain(&f, "iA"))
+    var run: [shape.Glyph; >..] = []
+    let _ = shape.line(&f, &f, 20.0, "iAiאi", shape.Dir.Ltr, &mut run)
+    assert(same(&ids(&run), &[2, 3, 2, 3, 10, 2, 3]))
+    assert(run[0].start == 0 && run[0].end == 1)
+    assert(run[1].start == 0 && run[1].end == 1)
+    assert(run[2].start == 2 && run[2].end == 3)
+    assert(run[6].start == 5 && run[6].end == 6)
+
+    var bad: [u8; >..] = []
+    with_rule(&mut bad, 2, &[1, 8, 1, 14, 1, 1, 3, 2, 2, 0xFFFF], false)
+    let b = font.parse(&bad, 0).unwrap()
+    assert(same(&shaped(&b, "i", shape.Dir.Ltr), &[3]))
+}
+
+fn filtered_rule(data: &mut [u8; >..], flags: u16, member: u16) -> usize {
+    // Match f i with a mark between them, apply lookup 1 to i.
+    with_rule(data, 5, &[3, 2, 1, 14, 20, 1, 1, 1, 1, 2, 1, 1, 3], false)
+    let g = bytes.get_u32be(data, str.find_str(data, "GSUB").unwrap() + 8) as usize
+    bytes.set_u16be(data, g + 52, flags)
+    // Set index 3 is stored in the lookup immediately after the
+    // subtable offsets (also the format number in this fixture).
+    let start = data.len()
+    words16(data, &[1, 2, 14, 0, 0, 26, 34])
+    words16(data, &[1, 3, 3, 1, 2, 3, 1, 5, 1, 2])
+    words16(data, &[1, 4, 0, 20, 0, 20, 0, 20, 0, 20, 1, 1, member])
+    start
+}
+
+#[test]
+fn lookup_flags_filter_inputs_and_nested_actions() {
+    let flags: [u16; 7] = [8, 2, 4, 0x0100, 0x0200, 0x0210, 0x0110]
+    for i in 0..flags.len() {
+        var data: [u8; >..] = []
+        let at = filtered_rule(&mut data, flags[i], if i == 6 { 5 } else { 6 })
+        var f = font.parse(&data, 0).unwrap()
+        f.gdef = at as u32
+        f.gdef_len = (data.len() - at) as u32
+        let hit = i == 0 || i == 3 || i == 5
+        let run = shaped(&f, "fAi", shape.Dir.Ltr)
+        assert(same(&run, &[2, 5, if hit { 4 } else { 3 }]))
+        assert(font.ignored(&f, font.filter(&f, 0), 3) == (i == 1))
+        assert(font.ignored(&f, font.filter(&f, 0), 4) == (i == 2))
+    }
+}
+
+// Replace the last five cmap groups by Ka, Ta, Ra, I and virama.
+// Select the legacy deva tag to exercise dev2 fallback.
+fn deva(data: &mut [u8; >..], feature: u32, first: u16) {
+    with_rule(data, 4, &[1, 8, 1, 14, 1, 1, first, 1, 4, 4, 2, 16], false)
+    let g = bytes.get_u32be(data, str.find_str(data, "GSUB").unwrap() + 8) as usize
+    bytes.set_u32be(data, g + 12, 0x64657661)
+    bytes.set_u32be(data, g + 32, feature)
+    group(data, 8, 0x915)
+    group(data, 9, 0x924)
+    group(data, 10, 0x930)
+    group(data, 11, 0x93F)
+    group(data, 12, 0x94D)
+}
+
+#[test]
+fn indic_reph_half_and_prebase_positions() {
+    var half: [u8; >..] = []
+    deva(&mut half, 0x68616C66, 10)
+    let h = font.parse(&half, 0).unwrap()
+    // Move the matra across the conjunct. Keep the final virama.
+    assert(same(&shaped(&h, "क्तिक्", shape.Dir.Ltr), &[12, 4, 11, 10, 16]))
+    var reph: [u8; >..] = []
+    deva(&mut reph, 0x72706866, 20)
+    let r = font.parse(&reph, 0).unwrap()
+    var run: [shape.Glyph; >..] = []
+    let _ = shape.line(&r, &r, 12.0, "र्कितिर्", shape.Dir.Ltr, &mut run)
+    assert(same(&ids(&run), &[12, 10, 4, 12, 11, 20, 16]))
+    assert(run[0].start == 9 && run[0].end == 12)
+    assert(run[1].start == 6 && run[1].end == 9)
+    assert(run[2].start == 0 && run[2].end == 6)
+    // A non-initial Ra cannot form reph.
+    assert(same(&shaped(&r, "क्र्त", shape.Dir.Ltr), &[10, 16, 20, 16, 11]))
+}
+
+#[test]
+fn bengali_split_vowel_and_word_initial_form() {
+    var data: [u8; >..] = []
+    with_rule(&mut data, 1, &[2, 8, 1, 4, 1, 1, 12], false)
+    let g = bytes.get_u32be(&data, str.find_str(&data, "GSUB").unwrap() + 8) as usize
+    bytes.set_u32be(&mut data, g + 12, 0x626E6732)
+    bytes.set_u32be(&mut data, g + 32, 0x696E6974)
+    group(&mut data, 9, 0x995)
+    group(&mut data, 10, 0x9BE)
+    group(&mut data, 11, 0x9C7)
+    group(&mut data, 12, 0x9CB)
+    let f = font.parse(&data, 0).unwrap()
+    var run: [shape.Glyph; >..] = []
+    let _ = shape.line(&f, &f, 20.0, "কোকো", shape.Dir.Ltr, &mut run)
+    assert(same(&ids(&run), &[4, 11, 20, 12, 11, 20]))
+    assert(run[0].start == 3 && run[0].end == 6)
+    assert(run[2].start == 3 && run[2].end == 6)
+    assert(run[4].start == 6 && run[4].end == 9)
+}
+
+#[test]
+fn variation_selector_changes_one_glyph() {
+    var data: [u8; >..] = []
+    testfont.shaping(&mut data, true)
+    let c = str.find_str(&data, "cmap").unwrap()
+    let at = data.len()
+    let start = bytes.get_u32be(&data, c + 8) as usize + 12
+    let n = bytes.get_u32be(&data, c + 12) as usize - 12
+    words16(&mut data, &[0, 2, 3, 10, 0, 20, 0, 5, 0, 20 + n as u16])
+    for j in 0..n { data.push(data[start + j]) }
+    // A + VS16 maps to glyph 6. Another variation selector stays part
+    // of A's byte span but keeps the default glyph.
+    let uvs: [u8; 30] = [
+        0, 14, 0, 0, 0, 30, 0, 0, 0, 1, 0, 0xFE, 0x0F, 0, 0, 0, 0, 0, 0, 0, 21,
+        0, 0, 0, 1, 0, 0, 65, 0, 6,
+    ]
+    for byte in &uvs { data.push(byte) }
+    bytes.set_u32be(&mut data, c + 8, at as u32)
+    bytes.set_u32be(&mut data, c + 12, (data.len() - at) as u32)
+    let f = font.parse(&data, 0).unwrap()
+    var run: [shape.Glyph; >..] = []
+    let _ = shape.line(&f, &f, 12.0, "A\u{FE0F}A\u{FE0E}", shape.Dir.Ltr, &mut run)
+    assert(same(&ids(&run), &[6, 5]))
+    assert(run[0].start == 0 && run[0].end == 4 && run[1].end == 8)
+}
+
+#[test]
+fn myanmar_kinzi_stays_in_its_syllable() {
+    var data: [u8; >..] = []
+    // blwf maps a virama + ka to 4, but must not take ka from
+    // the next syllable after moving a kinzi.
+    with_rule(&mut data, 4, &[1, 8, 1, 14, 1, 1, 12, 1, 4, 4, 2, 10], false)
+    let g = bytes.get_u32be(&data, str.find_str(&data, "GSUB").unwrap() + 8) as usize
+    bytes.set_u32be(&mut data, g + 12, 0x6D796D32)
+    bytes.set_u32be(&mut data, g + 32, 0x626C7766)
+    group(&mut data, 8, 0x1000)
+    group(&mut data, 9, 0x1002)
+    group(&mut data, 10, 0x1004)
+    group(&mut data, 11, 0x1039)
+    group(&mut data, 12, 0x103A)
+    let f = font.parse(&data, 0).unwrap()
+    assert(same(&shaped(&f, "င်္ဂက", shape.Dir.Ltr), &[11, 20, 16, 12, 10]))
+    assert(same(&shaped(&f, "ဂ္က", shape.Dir.Ltr), &[11, 4]))
+}
+
+#[test]
+fn kannada_vowel_precedes_subjoined_ra() {
+    var data: [u8; >..] = []
+    testfont.shaping(&mut data, true)
+    group(&mut data, 7, 0xC95)
+    group(&mut data, 8, 0xCB0)
+    group(&mut data, 9, 0xCC2)
+    group(&mut data, 10, 0xCC6)
+    group(&mut data, 11, 0xCCD)
+    group(&mut data, 12, 0xCD5)
+    let f = font.parse(&data, 0).unwrap()
+    // The font does not need to map the unsplit U+0CCB.
+    assert(same(&shaped(&f, "ಕ್ರೋ", shape.Dir.Ltr), &[3, 20, 11, 12, 10, 16]))
+}
+
+#[test]
+fn thai_nikhahit_precedes_the_tone() {
+    var data: [u8; >..] = []
+    testfont.shaping(&mut data, true)
+    group(&mut data, 8, 0xE19)
+    group(&mut data, 9, 0xE32)
+    group(&mut data, 10, 0xE33)
+    group(&mut data, 11, 0xE49)
+    group(&mut data, 12, 0xE4D)
+    let f = font.parse(&data, 0).unwrap()
+    assert(same(&shaped(&f, "น้ำ", shape.Dir.Ltr), &[10, 16, 12, 11]))
+}
+
+fn hangul(data: &mut [u8; >..], composed: bool) {
+    // Decomposed syllables also select the leading-jamo feature.
+    with_rule(data, 1, &[2, 8, 1, 4, 1, 1, 10], false)
+    let g = bytes.get_u32be(data, str.find_str(data, "GSUB").unwrap() + 8) as usize
+    bytes.set_u32be(data, g + 12, 0x68616E67)
+    bytes.set_u32be(data, g + 32, 0x6C6A6D6F)
+    group(data, 8, 0x1100)
+    group(data, 9, 0x1161)
+    group(data, 10, 0x11A8)
+    group(data, 11, if composed { 0xAC00 } else { 0xD7B0 })
+    group(data, 12, if composed { 0xAC01 } else { 0xD7B1 })
+}
+
+#[test]
+fn hangul_composes_jamo_and_an_lv_with_final() {
+    var data: [u8; >..] = []
+    hangul(&mut data, true)
+    let f = font.parse(&data, 0).unwrap()
+    var run: [shape.Glyph; >..] = []
+    let _ = shape.line(&f, &f, 20.0, "\u{1100}\u{1161}\u{1100}\u{1161}\u{11A8}가\u{11A8}", shape.Dir.Ltr, &mut run)
+    assert(same(&ids(&run), &[12, 16, 16]))
+    assert(run[0].start == 0 && run[0].end == 6)
+    assert(run[1].start == 6 && run[1].end == 15)
+    assert(run[2].start == 15 && run[2].end == 21)
+}
+
+#[test]
+fn hangul_missing_syllable_uses_fallback_jamo() {
+    var primary: [u8; >..] = []
+    testfont.shaping(&mut primary, true)
+    let a = font.parse(&primary, 0).unwrap()
+    var data: [u8; >..] = []
+    hangul(&mut data, false)
+    let b = font.parse(&data, 0).unwrap()
+    var run: [shape.Glyph; >..] = []
+    let _ = shape.line(&a, &b, 20.0, "A가각", shape.Dir.Ltr, &mut run)
+    assert(same(&ids(&run), &[5, 4, 11, 4, 11, 20]))
+    for i in 1..run.len() { assert(run[i].face == 1) }
+    assert(run[1].start == 1 && run[2].end == 4)
+    for i in 3..6 { assert(run[i].start == 4 && run[i].end == 7) }
+}
+
+#[test]
+fn nested_multiple_actions_see_prior_insertions() {
+    var data: [u8; >..] = []
+    // Match i i and expand positions 0 and 1, each i becoming f i.
+    // The second position now addresses the i produced by action 0.
+    with_rule(&mut data, 5, &[3, 2, 2, 18, 24, 0, 1, 1, 1, 1, 1, 3, 1, 1, 3], false)
+    let r = str.find_str(&data, "GSUB").unwrap()
+    let g = bytes.get_u32be(&data, r + 8) as usize
+    bytes.set_u16be(&mut data, g + 48, (data.len() - g - 44) as u16)
+    words16(&mut data, &[2, 0, 1, 8, 1, 8, 1, 14, 1, 1, 3, 2, 2, 3])
+    bytes.set_u32be(&mut data, r + 12, (data.len() - g) as u32)
+    let f = font.parse(&data, 0).unwrap()
+    var run: [shape.Glyph; >..] = []
+    let _ = shape.line(&f, &f, 20.0, "Aii1", shape.Dir.Ltr, &mut run)
+    assert(same(&ids(&run), &[5, 2, 2, 3, 3, 8]))
+    for i in 1..4 { assert(run[i].start == 1 && run[i].end == 2) }
+    assert(run[4].start == 2 && run[4].end == 3)
+}
+
+#[test]
+fn batch_expansion_preserves_component_order() {
+    var data: [u8; >..] = []
+    with_rule(&mut data, 2, &[1, 8, 1, 14, 1, 1, 3, 3, 5, 2, 3], false)
+    let f = font.parse(&data, 0).unwrap()
+    var s: [u8; >..] = []
+    for _ in 0..1024 { s.push(105); s.push(49) }
+    var run: [shape.Glyph; >..] = []
+    let _ = shape.line(&f, &f, 20.0, &s, shape.Dir.Ltr, &mut run)
+    assert(run.len() == 4096)
+    for i in 0..1024 {
+        let j = 4 * i
+        assert(run[j].id == 5 && run[j + 1].id == 2 && run[j + 2].id == 3 && run[j + 3].id == 8)
+        assert(run[j].start == 2 * i as u32 && run[j + 3].end == 2 * i as u32 + 2)
+    }
+}
+
+#[test]
+fn khmer_prebase_coeng_ro() {
+    var data: [u8; >..] = []
+    with_rule(&mut data, 4, &[1, 8, 1, 14, 1, 1, 16, 1, 4, 4, 2, 20], false)
+    let g = bytes.get_u32be(&data, str.find_str(&data, "GSUB").unwrap() + 8) as usize
+    bytes.set_u32be(&mut data, g + 12, 0x6B686D72)
+    bytes.set_u32be(&mut data, g + 32, 0x70726566)
+    group(&mut data, 9, 0x1794)
+    group(&mut data, 10, 0x179A)
+    group(&mut data, 11, 0x17C1)
+    group(&mut data, 12, 0x17D2)
+    let f = font.parse(&data, 0).unwrap()
+    assert(same(&shaped(&f, "ប្រេ", shape.Dir.Ltr), &[12, 4, 11]))
+}
+
+#[test]
+fn gsub_uses_matching_alternate_feature_table() {
+    var data: [u8; >..] = []
+    with_rule(&mut data, 1, &[2, 8, 1, 5, 1, 1, 2], false)
+    let r = str.find_str(&data, "GSUB").unwrap()
+    let old = bytes.get_u32be(&data, r + 8) as usize
+    let at = data.len()
+    // GSUB 1.1 with an unconditional substitution of lookup 1 for 0.
+    words16(&mut data, &[1, 1, 14, 34, 48, 0, (at - old + 4) as u16])
+    for j in old + 10..at { data.push(data[j]) }
+    words16(&mut data, &[1, 0, 0, 1, 0, 16, 0, 18, 0, 1, 0, 1, 0, 0, 12, 0, 1, 1])
+    bytes.set_u32be(&mut data, r + 8, at as u32)
+    bytes.set_u32be(&mut data, r + 12, (data.len() - at) as u32)
+    let f = font.parse(&data, 0).unwrap()
+    assert(shape.plain(&f, "f") && !shape.plain(&f, "i"))
+    assert(same(&shaped(&f, "fi", shape.Dir.Ltr), &[2, 4]))
+}
+
+fn syriac_feature(tag: u32, text: &[u8], expected: &[u32]) {
+    var data: [u8; >..] = []
+    with_rule(&mut data, 1, &[2, 8, 1, 4, 1, 1, 10], false)
+    let g = bytes.get_u32be(&data, str.find_str(&data, "GSUB").unwrap() + 8) as usize
+    bytes.set_u32be(&mut data, g + 12, 0x73797263)
+    bytes.set_u32be(&mut data, g + 32, tag)
+    group(&mut data, 8, 0x710)
+    group(&mut data, 9, 0x712)
+    group(&mut data, 10, 0x715)
+    group(&mut data, 11, 0x718)
+    group(&mut data, 12, 0x730)
+    let f = font.parse(&data, 0).unwrap()
+    assert(same(&shaped(&f, text, shape.Dir.Rtl), expected))
+}
+
+#[test]
+fn syriac_alaph_forms_ignore_transparent_marks() {
+    syriac_feature(0x66696E32, "ܘܐ", &[4, 12])
+    syriac_feature(0x66696E32, "ܕܐ", &[10, 20])
+    syriac_feature(0x66696E33, "ܕܰܐ", &[4, 16, 20])
+    syriac_feature(0x6D656432, "ܒܐܒ", &[11, 4, 11])
+    syriac_feature(0x6D656432, "ܘܐܒ", &[11, 10, 12])
+}
+
+#[test]
+fn language_selects_localized_forms_and_updates_ascii_cache() {
+    var data: [u8; >..] = []
+    with_rule(&mut data, 1, &[2, 8, 1, 4, 1, 1, 3], false)
+    let r = str.find_str(&data, "GSUB").unwrap()
+    let g = bytes.get_u32be(&data, r + 8) as usize
+    bytes.set_u32be(&mut data, g + 32, 0x6C6F636C)
+    // Only the Turkish language system enables locl.
+    bytes.set_u16be(&mut data, g + 16, (data.len() - g - 10) as u16)
+    words16(&mut data, &[10, 1, 0x5452, 0x4B20, 16, 0, 0xFFFF, 0, 0, 0xFFFF, 1, 0])
+    bytes.set_u32be(&mut data, r + 12, (data.len() - g) as u32)
+    var f = font.parse(&data, 0).unwrap()
+    assert(shape.plain(&f, "i"))
+    font.set_language(&mut f, 0x54524B20)
+    assert(!shape.plain(&f, "i"))
+    assert(same(&shaped(&f, "i", shape.Dir.Ltr), &[4]))
+    font.set_language(&mut f, 0x454E4720)
+    assert(shape.plain(&f, "i"))
+}

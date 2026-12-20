@@ -53,31 +53,58 @@ static var PY: [i32; 16384] = [0; 16384]
 static var PON: [bool; 16384] = [false; 16384]
 static var ENDS: [u32; 16384] = [0; 16384]
 
-#[recursive(max_depth = 9)]
-fn glyf_outline(f: &Font, g: u32, o: &mut Outline, t: Xf, depth: u32) -> Result<(), Error> {
-    if depth > COMPOSITE_DEPTH_MAX {
-        return Err(Error.Limit(Cap.CompositeDepth))
-    }
-    let (a, b) = glyf_range(f, g)?
-    if a == b {
-        return Ok(())
-    }
-    if b - a < 10 {
-        return Err(Error.BadGlyph)
-    }
+static var COMPONENT_X: [f32; 8192] = [0.0; 8192]
+static var COMPONENT_Y: [f32; 8192] = [0.0; 8192]
+
+// Save only the parent components that still have siblings to read.
+// Tracking depth separately also bounds a chain of single components.
+struct Parent {
+    delta: usize,
+    at: usize,
+    end: usize,
+    transform: Xf,
+    depth: u32,
+}
+
+fn glyf_outline(f: &Font, g: u32, o: &mut Outline) -> Result<(), Error> {
     let d = f.data
-    let n = rdi16(d, a)?
-    if n >= 0 {
-        return glyf_simple(d, a, b, n as u32, o, &t)
-    }
-    // composite: components until one says no more follow
-    var at = a + 10
-    var guard: u32 = 0
+    var parents: [Parent; ..COMPOSITE_DEPTH_MAX] = []
+    var current = g
+    var t = ident()
+    var depth: u32 = 0
+    var at: usize = 0
+    var b: usize = 0
+    var delta: usize = 0
+    var components: u32 = 0
     loop {
-        guard += 1
-        if guard > 1024 {
-            return Err(Error.BadGlyph)
+        let (start, end) = glyf_range(f, current)?
+        if end > start && end - start < 10 { return Err(Error.BadGlyph) }
+        let n = if start == end { 0 } else { rdi16(d, start)? }
+        if n < 0 {
+            at = start + 10
+            b = end
+            if f.gvar.len() > 0 {
+                if depth >= COMPOSITE_DEPTH_MAX { return Err(Error.Limit(Cap.CompositeDepth)) }
+                let count = component_count(d, start, end)?
+                glyph_deltas(f, current, count, 0)?
+                delta = depth as usize * 1024
+                for i in 0..count {
+                    COMPONENT_X[delta + i] = VX[i].round()
+                    COMPONENT_Y[delta + i] = VY[i].round()
+                }
+            }
+        } else {
+            if n > 0 { glyf_simple(f, current, start, end, n as u32, o, &t)? }
+            let p = match parents.pop() { Some(p) => p, None => return Ok(()) }
+            at = p.at
+            b = p.end
+            t = p.transform
+            depth = p.depth
+            delta = p.delta
         }
+        if depth >= COMPOSITE_DEPTH_MAX { return Err(Error.Limit(Cap.CompositeDepth)) }
+        components += 1
+        if components > 1024 { return Err(Error.BadGlyph) }
         let flags = rd16(d, at)?
         let comp = rd16(d, at + 2)?
         at += 4
@@ -121,6 +148,10 @@ fn glyf_outline(f: &Font, g: u32, o: &mut Outline, t: Xf, depth: u32) -> Result<
         if at > b {
             return Err(Error.BadGlyph)
         }
+        if f.gvar.len() > 0 && flags & 2 != 0 {
+            dx += COMPONENT_X[delta]
+            dy += COMPONENT_Y[delta]
+        }
         // SCALED_COMPONENT_OFFSET: the offset is in the component's space
         if flags & 0x0800 != 0 && flags & 0x1000 == 0 {
             u.e = u.a * dx + u.c * dy
@@ -132,21 +163,23 @@ fn glyf_outline(f: &Font, g: u32, o: &mut Outline, t: Xf, depth: u32) -> Result<
         if comp >= f.num_glyphs {
             return Err(Error.BadGlyph)
         }
-        glyf_outline(f, comp, o, xf_mul(&t, &u), depth + 1)?
-        if flags & 0x0020 == 0 {
-            break
+        if flags & 0x0020 != 0 {
+            let _ = parents.push(Parent { delta: delta + 1, at: at, end: b, transform: t, depth: depth })
         }
+        current = comp
+        t = xf_mul(&t, &u)
+        depth += 1
     }
-    Ok(())
 }
 
 fn f2dot14(v: i32) -> f32 { v as f32 / 16384.0 }
 
 // A simple glyph of n contours at d[a..b] into o through t.
-fn glyf_simple(d: &[u8], a: usize, b: usize, n: u32, o: &mut Outline, t: &Xf) -> Result<(), Error> {
+fn glyf_simple(f: &Font, g: u32, a: usize, b: usize, n: u32, o: &mut Outline, t: &Xf) -> Result<(), Error> {
     if n == 0 {
         return Ok(())
     }
+    let d = f.data
     var at = a + 10
     var last: i32 = -1
     for i in 0..n {
@@ -217,6 +250,13 @@ fn glyf_simple(d: &[u8], a: usize, b: usize, n: u32, o: &mut Outline, t: &Xf) ->
     }
     if at > b {
         return Err(Error.BadGlyph)
+    }
+    if f.gvar.len() > 0 {
+        glyph_deltas(f, g, np, n as usize)?
+        for i in 0..np {
+            PX[i] += VX[i].round() as i32
+            PY[i] += VY[i].round() as i32
+        }
     }
     // contours: on-curve points end segments, an off-curve point is a
     // quadratic control point, and two off-curve points in a row have an

@@ -13,15 +13,12 @@
 //     var o = font.outline_new()
 //     font.outline(&f, g, &mut o)?              // font units, y up
 //
-// Tables read: the table directory (and a collection's header), head,
-// maxp, hhea, hmtx, cmap (formats 0, 4, 6, 12 and 13), loca and glyf (simple
-// and composite glyphs), CFF (Type 2 charstrings with their subroutines,
-// CID-keyed fonts' FDSelect and FDArray), OS/2 (its typographic metrics,
-// x-height and cap height), kern (format 0, horizontal: the trivial
-// one) and GSUB's single and ligature substitutions (gsub.gyr, for
-// gfx.shape). Not read: CFF2, glyph variations (a variable font's
-// outlines are its default instance's), GPOS, GSUB's contextual lookups,
-// hinting instructions, bitmap and colour glyphs.
+// Outlines come from glyf, CFF or CFF2. Use instance to select design
+// coordinates for variable outlines, metrics and layout features.
+// cmap formats 0, 4, 6, 12 and 13 map Unicode scalars, and format 14
+// selects variants. gfx.shape uses GSUB and GDEF for substitution.
+// The PDF writer handles GPOS, bitmap strikes and colour paint tables.
+// Hinting instructions are skipped.
 
 use hal.host
 
@@ -33,7 +30,7 @@ pub enum Error {
     MissingTable,   // a table the font needs is not there
     BadTable,       // a table's values contradict each other or the font
     BadGlyph,       // a glyph's outline is malformed
-    Unsupported,    // a format this reader does not read (CFF2, a cmap without Unicode)
+    Unsupported,    // a format this reader does not read (e.g. a cmap without Unicode)
     Limit(Cap),     // a fixed cap below was reached
 }
 
@@ -43,7 +40,7 @@ pub enum Cap {
     Verbs,           // OUTLINE_VERBS_MAX segments in an outline
     GlyphPoints,     // GLYPH_POINTS_MAX points in one TrueType glyph
     CompositeDepth,  // COMPOSITE_DEPTH_MAX nested composite glyphs
-    CffStack,        // CFF_STACK_MAX charstring operands
+    CffStack,        // CFF_STACK_MAX or CFF2_STACK_MAX charstring operands
     CffCalls,        // CFF_CALL_DEPTH_MAX nested subroutine calls
     CffOps,          // CFF_OPS_MAX charstring operators in one glyph
     Tables,          // TABLES_MAX tables in a font's directory
@@ -72,7 +69,7 @@ pub fn describe(e: Error) -> &flash [u8] {
         Error.Limit(Cap.Verbs) => "the outline has more than OUTLINE_VERBS_MAX (16384) segments",
         Error.Limit(Cap.GlyphPoints) => "a TrueType glyph has more than GLYPH_POINTS_MAX (16384) points",
         Error.Limit(Cap.CompositeDepth) => "composite glyphs nest deeper than COMPOSITE_DEPTH_MAX (8)",
-        Error.Limit(Cap.CffStack) => "a charstring has more than CFF_STACK_MAX (48) operands",
+        Error.Limit(Cap.CffStack) => "a charstring exceeds CFF_STACK_MAX (48) or CFF2_STACK_MAX (513) operands",
         Error.Limit(Cap.CffCalls) => "charstring subroutines nest deeper than CFF_CALL_DEPTH_MAX (10)",
         Error.Limit(Cap.CffOps) => "a charstring runs more than CFF_OPS_MAX (65536) operators",
         Error.Limit(Cap.Tables) => "the font's directory has more than TABLES_MAX (512) tables",
@@ -99,6 +96,8 @@ const TAG_TTCF: u32 = 0x74746366
 // Where a font's outlines are.
 pub const OUTLINE_GLYF: u8 = 1
 pub const OUTLINE_CFF: u8 = 2
+pub const BITMAP_ONLY: u8 = 3
+pub const OUTLINE_CFF2: u8 = 4
 
 // A CFF INDEX: count items, item i's bytes from data + off[i] to data + off[i+1]
 // (offsets from 1, as the format counts them), all within the table.
@@ -112,6 +111,8 @@ pub struct Index {
 
 // The CFF table, as far as outlines need it.
 pub struct Cff {
+    store: u32,
+    store_len: u32,
     base: u32,
     len: u32,
     charstrings: Index,
@@ -134,7 +135,7 @@ pub struct Font {
     pub x_height: i32,       // 0 when OS/2 does not say
     pub cap_height: i32,
     pub bbox: [i32; 4],      // head's xMin, yMin, xMax, yMax: every glyph's bounds, font units
-    pub outlines: u8,        // OUTLINE_GLYF or OUTLINE_CFF
+    pub outlines: u8,        // OUTLINE_GLYF, OUTLINE_CFF, OUTLINE_CFF2 or BITMAP_ONLY
     num_hmetrics: u32,
     hmtx: u32,
     hmtx_len: u32,
@@ -152,6 +153,14 @@ pub struct Font {
     // parsed: what most of a frame's labels are made of, so that measuring
     // and drawing them takes no cmap search for each character
     ascii: [u16; 128],
+    pub gdef: u32,
+    pub gdef_len: u32,
+    uvs: &[u8],              // cmap format 14, non-default variation sequences
+    dir: usize,
+    coords: [f32; ..AXES_MAX],
+    hvar: &[u8],
+    gvar: &[u8],
+    language: u32,           // preferred OpenType LangSys tag, 0 for default
     gsub: u32,               // GSUB (absolute), 0 when none (gsub.gyr)
     gsub_len: u32,
     ascii_subst: [u32; 4],   // the ASCII code points a GSUB lookup may change, a bit each
@@ -253,6 +262,16 @@ fn sfnt_version(tag: u32) -> bool { tag == 0x00010000 || tag == 0x74727565 || ta
 
 // Face index of the bytes (0 for a plain font file), its tables checked.
 pub fn parse(d: &[u8], index: u32) -> Result<Font, Error> {
+    parse_face(d, index, false)
+}
+
+// For consumers that can paint bitmap strikes themselves. The regular
+// outline-only API keeps rejecting fonts without glyf or CFF.
+pub fn parse_color(d: &[u8], index: u32) -> Result<Font, Error> {
+    parse_face(d, index, true)
+}
+
+fn parse_face(d: &[u8], index: u32, bitmap: bool) -> Result<Font, Error> {
     if d.len() > 0x7FFF_FFFF {
         return Err(Error.Unsupported)
     }
@@ -324,6 +343,14 @@ pub fn parse(d: &[u8], index: u32) -> Result<Font, Error> {
         kern: 0,
         kern_pairs: 0,
         ascii: [0; 128],
+        gdef: 0,
+        gdef_len: 0,
+        uvs: &d[0..0],
+        dir: dir,
+        coords: [],
+        hvar: &d[0..0],
+        gvar: &d[0..0],
+        language: 0,
         gsub: 0,
         gsub_len: 0,
         ascii_subst: [0; 4],
@@ -374,10 +401,14 @@ pub fn parse(d: &[u8], index: u32) -> Result<Font, Error> {
                     f.outlines = OUTLINE_CFF
                 }
                 None => {
-                    if find(d, dir, TAG_CFF2)?.is_some() {
-                        return Err(Error.Unsupported)
+                    if let Some(t) = find(d, dir, TAG_CFF2)? {
+                        cff2_init(&mut f, t)?
+                    } else if bitmap && (find(d, dir, 0x73626978)?.is_some() ||
+                        (find(d, dir, 0x43424454)?.is_some() && find(d, dir, 0x43424C43)?.is_some())) {
+                        f.outlines = BITMAP_ONLY
+                    } else {
+                        return Err(Error.MissingTable)
                     }
-                    return Err(Error.MissingTable)
                 }
             }
         }
@@ -389,6 +420,10 @@ pub fn parse(d: &[u8], index: u32) -> Result<Font, Error> {
     }
     if let Some(k) = find(d, dir, TAG_KERN)? {
         kern_choose(&mut f, d, k)
+    }
+    if let Some(gdef) = find(d, dir, 0x47444546)? {
+        f.gdef = gdef.at
+        f.gdef_len = gdef.len
     }
     gsub_choose(&mut f, d, dir)
     ascii_subst_of(&mut f)
@@ -421,6 +456,12 @@ fn cmap_choose(f: &mut Font, d: &[u8], t: Table) -> Result<(), Error> {
         }
         let sub = c + off as usize
         let fmt = rd16(d, sub)?
+        if fmt == 14 && plat == 0 && enc == 5 && off as usize + 10 <= t.len as usize {
+            let len = rd32(d, sub + 2)? as usize
+            if len >= 10 && off as usize + len <= t.len as usize {
+                f.uvs = &d[sub..sub + len]
+            }
+        }
         if fmt != 0 && fmt != 4 && fmt != 6 && fmt != 12 && fmt != 13 {
             continue
         }
@@ -596,14 +637,17 @@ fn cmap_lookup(f: &Font, cp: u32) -> Result<u32, Error> {
 
 // Glyph g's advance width, font units (0 for a glyph past the font's).
 pub fn advance(f: &Font, g: u32) -> u32 {
+    let width = nominal_advance(f, g)
+    if f.hvar.len() == 0 || g >= f.num_glyphs { return width }
+    (width as f32 + hvar_delta(f, g, 8).unwrap_or(0.0)).round().max(0.0).min(65535.0) as u32
+}
+
+fn nominal_advance(f: &Font, g: u32) -> u32 {
     if g >= f.num_glyphs {
         return 0
     }
     let i = if g < f.num_hmetrics { g } else { f.num_hmetrics - 1 }
-    match rd16(f.data, f.hmtx as usize + 4 * i as usize) {
-        Ok(v) => v,
-        Err(_) => 0,
-    }
+    rd16(f.data, f.hmtx as usize + 4 * i as usize).unwrap_or(0)
 }
 
 // Glyph g's left side bearing, font units.
@@ -619,10 +663,9 @@ pub fn lsb(f: &Font, g: u32) -> i32 {
     if at + 2 > f.hmtx_len as usize {
         return 0
     }
-    match rdi16(f.data, f.hmtx as usize + at) {
-        Ok(v) => v,
-        Err(_) => 0,
-    }
+    let bearing = rdi16(f.data, f.hmtx as usize + at).unwrap_or(0)
+    if f.hvar.len() == 0 { return bearing }
+    bearing + hvar_delta(f, g, 12).unwrap_or(0.0).round() as i32
 }
 
 // The scale from font units to pixels for a font size of px pixels per em.
@@ -769,11 +812,12 @@ pub fn cubic_to(o: &mut Outline, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: 
 // with no outline (a space) leaves o empty and is Ok.
 pub fn outline(f: &Font, g: u32, o: &mut Outline) -> Result<(), Error> {
     clear(o)
+    if f.outlines == BITMAP_ONLY { return Err(Error.Unsupported) }
     if g >= f.num_glyphs {
         return Err(Error.BadGlyph)
     }
     let r = if f.outlines == OUTLINE_GLYF {
-        glyf_outline(f, g, o, ident(), 0)
+        glyf_outline(f, g, o)
     } else {
         cff_outline(f, g, o)
     }

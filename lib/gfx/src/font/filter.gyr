@@ -1,0 +1,52 @@
+// LookupFlag bits 1..3 skip base, ligature and mark glyphs. Marks
+// may also be restricted by a mark filtering set or attachment class.
+pub struct Filter {
+    flags: u32,
+    classes: usize,
+    attach: usize,
+    set: usize,
+}
+
+const NO_FILTER: Filter = Filter { flags: 0, classes: 0, attach: 0, set: 0 }
+
+fn mark_set(d: &[u8], index: u32) -> Result<usize, Error> {
+    if rd32(d, 0)? < 0x00010002 { return Err(Error.BadTable) }
+    let at = table_offset(d, 0, rd16(d, 12)?)?
+    if rd16(d, at)? != 1 || index >= rd16(d, at + 2)? { return Err(Error.BadTable) }
+    table_offset(d, at, rd32(d, at + 4 + 4 * index as usize)?)
+}
+
+pub fn filter(f: &Font, li: u16) -> Filter {
+    if f.gdef_len < 12 || f.gsub == 0 { return NO_FILTER }
+    let (_, lk, _) = match lookup_at(f, li) { Ok(v) => v, Err(_) => return NO_FILTER }
+    let layout = gsub_data(f)
+    let flags = rd16(layout, lk + 2).unwrap_or(0)
+    if flags & 0xFF1E == 0 { return NO_FILTER }
+    let base = f.gdef as usize
+    let d = &f.data[base..base + f.gdef_len as usize]
+    let classes = rd16(d, 4).unwrap_or(0) as usize
+    if classes == 0 { return NO_FILTER }
+    var set: usize = 0
+    if flags & 16 != 0 {
+        let n = rd16(layout, lk + 4).unwrap_or(0) as usize
+        let index = rd16(layout, lk + 6 + 2 * n).unwrap_or(0xFFFF)
+        set = mark_set(d, index).unwrap_or(0)
+    }
+    Filter { flags: flags, classes: classes, attach: rd16(d, 10).unwrap_or(0) as usize, set: set }
+}
+
+pub fn ignored(f: &Font, sel: Filter, glyph: u32) -> bool {
+    if sel.flags == 0 { return false }
+    let base = f.gdef as usize
+    let d = &f.data[base..base + f.gdef_len as usize]
+    let cl = class_of(d, sel.classes, glyph).unwrap_or(0)
+    if cl < 1 || cl > 3 { return false }
+    if sel.flags & (1 << cl) != 0 { return true }
+    if cl != 3 { return false }
+    // A filtering set takes precedence over the high-byte class.
+    if sel.flags & 16 != 0 {
+        return sel.set != 0 && coverage_index(d, sel.set, glyph).unwrap_or(None).is_none()
+    }
+    let want = sel.flags >> 8
+    want != 0 && sel.attach != 0 && class_of(d, sel.attach, glyph).unwrap_or(0) != want
+}

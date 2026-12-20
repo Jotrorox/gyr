@@ -1,0 +1,511 @@
+// Horizontal OpenType positioning for PDF text. The shaper gives us
+// glyphs in visual order. Apply lookups in logical order, then resolve
+// anchor chains after all changes to the pen have been applied.
+use gfx.font as ttf
+use gfx.shape
+use std.bytes
+use std.str.utf8
+
+fn gp16(d: &[u8], p: usize) -> Result<usize, Error> {
+    if p + 2 > d.len() { return Err(Error.InvalidFont) }
+    Ok(bytes.get_u16be(d, p) as usize)
+}
+
+fn gp32(d: &[u8], p: usize) -> Result<u32, Error> {
+    if p + 4 > d.len() { return Err(Error.InvalidFont) }
+    Ok(bytes.get_u32be(d, p))
+}
+
+fn gp_offset(d: &[u8], base: usize, p: usize) -> Result<usize, Error> {
+    let n = gp16(d, p)?
+    if n == 0 || base + n >= d.len() { return Err(Error.InvalidFont) }
+    Ok(base + n)
+}
+
+// Both Coverage and ClassDef use sorted ranges in format 2. Uncovered
+// glyphs belong to class zero but have no coverage index.
+const GP_NONE: usize = 0x10000
+
+fn gp_class(d: &[u8], at: usize, glyph: u32) -> Result<usize, Error> {
+    match ttf.class_of(d, at, glyph) {
+        Ok(value) => Ok(value as usize),
+        Err(_) => Err(Error.InvalidFont),
+    }
+}
+
+fn gp_coverage(d: &[u8], at: usize, glyph: u32) -> Result<usize, Error> {
+    match ttf.coverage_index(d, at, glyph) {
+        Ok(Some(index)) => Ok(index as usize),
+        Ok(None) => Ok(GP_NONE),
+        Err(_) => Err(Error.InvalidFont),
+    }
+}
+
+// Select and deduplicate lookups in LookupList order for the script's
+// selected language. Return whether this plan replaces legacy kerning.
+fn gp_plan(face: &ttf.Font, d: &[u8], script: u32, plan: &mut [usize; ..ttf.LOOKUPS_MAX]) -> Result<bool, Error> {
+    if gp16(d, 0)? != 1 { return Ok(false) }
+    let lang = match ttf.language_system(face, d, script) {
+        Ok(Some(offset)) => offset,
+        Ok(None) => return Ok(false),
+        Err(_) => return Err(Error.InvalidFont),
+    }
+    // Some fonts carry an empty GPOS script with null FeatureList
+    // and LookupList offsets (e.g. Noto Sans PhagsPa).
+    let count = gp16(d, lang + 4)?.min(256)
+    if count == 0 && gp16(d, lang + 2)? == 0xFFFF { return Ok(false) }
+    let features = gp_offset(d, 0, 6)?
+    let lookups = gp_offset(d, 0, 8)?
+    var kern = false
+    for i in 0..(count + 1) {
+        let index = gp16(d, if i == 0 { lang + 2 } else { lang + 4 + i * 2 })?
+        if index >= gp16(d, features)? { continue }
+        let rec = features + 2 + index * 6
+        let tag = gp32(d, rec)?
+        // kern, dist, curs, mark, mkmk, abvm, blwm and any required feature.
+        if i != 0 && tag != 0x6B65726E && tag != 0x64697374 && tag != 0x63757273 && tag != 0x6D61726B &&
+            tag != 0x6D6B6D6B && tag != 0x6162766D && tag != 0x626C776D { continue }
+        let f = ttf.feature_table(face, d, index as u32).unwrap_or(gp_offset(d, features, rec + 4)?)
+        for k in 0..gp16(d, f + 2)?.min(ttf.LOOKUPS_MAX) {
+            let id = gp16(d, f + 4 + k * 2)?
+            if id >= gp16(d, lookups)? { return Err(Error.InvalidFont) }
+            if tag == 0x6B65726E { kern = true }
+            var p: usize = 0
+            while p < plan.len() && plan[p] < id { p += 1 }
+            if p < plan.len() && plan[p] == id { continue }
+            if plan.push(id).is_none() { return Err(Error.TooLarge) }
+            var j = plan.len() - 1
+            while j > p {
+                plan[j] = plan[j - 1]
+                j -= 1
+            }
+            plan[p] = id
+        }
+    }
+    for i in 0..plan.len() {
+        plan[i] = gp_offset(d, lookups, lookups + 2 + 2 * plan[i])?
+    }
+    Ok(kern)
+}
+
+struct Adjustment {
+    class: usize,
+    x: f32,
+    y: f32,
+    advance: f32,
+    parent: usize,
+    join: usize,
+    spacing: Option<f32>,
+}
+
+// ValueRecord offsets can refer to either a pixel-size adjustment or
+// a VariationIndex in the GDEF store. PDF positions are independent of
+// the output resolution so only the latter contribute here.
+struct LayoutVars {
+    font: &ttf.Font,
+    gdef: &[u8],
+}
+
+fn gp_device(v: &LayoutVars, d: &[u8], base: usize, p: usize) -> Result<f32, Error> {
+    let off = gp16(d, p)?
+    if off == 0 || !ttf.has_axes(v.font) { return Ok(0.0) }
+    let at = base + off
+    if gp16(d, at + 4)? != 0x8000 { return Ok(0.0) }
+    if gp32(v.gdef, 0)? < 0x00010003 { return Err(Error.InvalidFont) }
+    let store = gp32(v.gdef, 14)? as usize
+    if store == 0 || store >= v.gdef.len() { return Err(Error.InvalidFont) }
+    match ttf.variation_delta(v.font, &v.gdef[store..v.gdef.len()], &d[0..0], gp32(d, at)?) {
+        Ok(delta) => Ok(delta),
+        Err(_) => Err(Error.InvalidFont),
+    }
+}
+
+fn gp_value(v: &LayoutVars, d: &[u8], base: usize, at: usize, format: usize, adj: &mut Adjustment) -> Result<(), Error> {
+    if format > 255 || at + 2 * format.count_ones() as usize > d.len() { return Err(Error.InvalidFont) }
+    var p = at
+    for bit in 0..8 {
+        if format & (1 << bit as u32) == 0 { continue }
+        let amount = if bit < 4 { bytes.get_i16be(d, p) as f32 } else { gp_device(v, d, base, p)? }
+        if bit % 4 == 0 { adj.x += amount }
+        if bit % 4 == 1 { adj.y -= amount }
+        if bit % 4 == 2 { adj.advance += amount }
+        p += 2
+    }
+    Ok(())
+}
+
+// PairPos format 1 uses sorted second glyphs, format 2 a class matrix.
+// Zero means no match. A nonempty second value consumes both glyphs.
+fn gp_pair(v: &LayoutVars, d: &[u8], p: usize, a: u32, b: u32, left: &mut Adjustment, right: &mut Adjustment) -> Result<usize, Error> {
+    let cv = gp_coverage(d, gp_offset(d, p, p + 2)?, a)?
+    if cv == GP_NONE { return Ok(0) }
+    let fmt = gp16(d, p)?
+    let f1 = gp16(d, p + 4)?
+    let f2 = gp16(d, p + 6)?
+    let first = 2 * f1.count_ones() as usize
+    let stride = first + 2 * f2.count_ones() as usize
+    var record: usize = 0
+    var base = p
+    if fmt == 1 {
+        if cv >= gp16(d, p + 8)? { return Err(Error.InvalidFont) }
+        let set = gp_offset(d, p, p + 10 + 2 * cv)?
+        base = set
+        var low: usize = 0
+        var high = gp16(d, set)?
+        while low < high {
+            let mid = (low + high) / 2
+            let r = set + 2 + (stride + 2) * mid
+            let g = gp16(d, r)? as u32
+            if g == b {
+                record = r + 2
+                break
+            }
+            if g < b { low = mid + 1 } else { high = mid }
+        }
+        if record == 0 { return Ok(0) }
+    } else if fmt == 2 {
+        let row = gp_class(d, gp_offset(d, p, p + 8)?, a)?
+        let col = gp_class(d, gp_offset(d, p, p + 10)?, b)?
+        let cols = gp16(d, p + 14)?
+        if row >= gp16(d, p + 12)? || col >= cols { return Err(Error.InvalidFont) }
+        record = p + 16 + (row * cols + col) * stride
+    } else { return Err(Error.InvalidFont) }
+    gp_value(v, d, base, record, f1, left)?
+    gp_value(v, d, base, record + first, f2, right)?
+    Ok(if f2 == 0 { 1 } else { 2 })
+}
+
+fn gp_anchor(v: &LayoutVars, d: &[u8], p: usize) -> Result<(f32, f32), Error> {
+    let format = gp16(d, p)?
+    if format < 1 || format > 3 || p + 6 > d.len() { return Err(Error.InvalidFont) }
+    var x = bytes.get_i16be(d, p + 2) as f32
+    var y = bytes.get_i16be(d, p + 4) as f32
+    if format == 3 {
+        x += gp_device(v, d, p, p + 6)?
+        y += gp_device(v, d, p, p + 8)?
+    }
+    Ok((x, y))
+}
+
+// Make the first glyph's exit anchor coincide with the next entry.
+// The lookup's RightToLeft bit fixes the last glyph on the baseline,
+// independently of which direction the text is written in.
+fn gp_cursive(v: &LayoutVars, d: &[u8], p: usize, glyphs: &[shape.Glyph], adj: &mut [Adjustment], a: usize, b: usize, last_fixed: bool) -> Result<bool, Error> {
+    let coverage = gp_offset(d, p, p + 2)?
+    let first = gp_coverage(d, coverage, glyphs[a].id)?
+    let second = gp_coverage(d, coverage, glyphs[b].id)?
+    if first == GP_NONE || second == GP_NONE { return Ok(false) }
+    let count = gp16(d, p + 4)?
+    if gp16(d, p)? != 1 || first >= count || second >= count { return Err(Error.InvalidFont) }
+    let exit = gp16(d, p + 8 + first * 4)?
+    let entry = gp16(d, p + 6 + second * 4)?
+    if exit == 0 || entry == 0 { return Ok(false) }
+    let (ax, ay) = gp_anchor(v, d, p + exit)?
+    let (bx, by) = gp_anchor(v, d, p + entry)?
+    let spacing = ax + adj[a].x - bx - adj[b].x
+    adj[a.min(b)].spacing = Some(if a < b { spacing } else { -spacing })
+    if last_fixed {
+        adj[a].join = b
+        adj[a].y = ay - by
+    } else {
+        adj[b].join = a
+        adj[b].y = by - ay
+    }
+    Ok(true)
+}
+
+// MarkBasePos, MarkLigPos and MarkMarkPos use the same MarkArray.
+// For a mark following a ligature the last component owns the anchor.
+fn gp_mark(v: &LayoutVars, d: &[u8], p: usize, kind: usize, cv: usize, base: u32, mark: &mut Adjustment) -> Result<bool, Error> {
+    let bi = gp_coverage(d, gp_offset(d, p, p + 4)?, base)?
+    if bi == GP_NONE { return Ok(false) }
+    let classes = gp16(d, p + 6)?
+    let marks = gp_offset(d, p, p + 8)?
+    var bases = gp_offset(d, p, p + 10)?
+    if cv >= gp16(d, marks)? || bi >= gp16(d, bases)? { return Err(Error.InvalidFont) }
+    let r = marks + 2 + 4 * cv
+    let class = gp16(d, r)?
+    if class >= classes { return Err(Error.InvalidFont) }
+    var row = bi
+    if kind == 5 {
+        bases = gp_offset(d, bases, bases + 2 + 2 * bi)?
+        let count = gp16(d, bases)?
+        if count == 0 { return Ok(false) }
+        row = count - 1
+    }
+    let cell = bases + 2 + 2 * (row * classes + class)
+    if gp16(d, cell)? == 0 { return Ok(false) }
+    let (ax, ay) = gp_anchor(v, d, gp_offset(d, bases, cell)?)?
+    let (mx, my) = gp_anchor(v, d, gp_offset(d, marks, r + 2)?)?
+    mark.x = ax - mx
+    mark.y = my - ay
+    Ok(true)
+}
+
+fn gp_sub(d: &[u8], lookup: usize, k: usize) -> Result<(usize, usize), Error> {
+    let kind = gp16(d, lookup)?
+    let p = gp_offset(d, lookup, lookup + 6 + 2 * k)?
+    if kind != 9 { return Ok((kind, p)) }
+    if gp16(d, p)? != 1 { return Err(Error.InvalidFont) }
+    let off = gp32(d, p + 4)? as usize
+    if off == 0 || p + off >= d.len() { return Err(Error.InvalidFont) }
+    Ok((gp16(d, p + 2)?, p + off))
+}
+
+fn gp_ignored(gdef: &[u8], class: usize, g: u32, flags: usize, filter: usize) -> Result<bool, Error> {
+    if class >= 1 && class <= 3 && flags & (1 << class) != 0 { return Ok(true) }
+    if class != 3 { return Ok(false) }
+    if flags & 16 != 0 {
+        let sets = gp_offset(gdef, 0, 12)?
+        if filter >= gp16(gdef, sets + 2)? { return Err(Error.InvalidFont) }
+        let cv = sets + gp32(gdef, sets + 4 + 4 * filter)? as usize
+        return Ok(gp_coverage(gdef, cv, g)? == GP_NONE)
+    }
+    if flags >> 8 != 0 {
+        let def = gp_offset(gdef, 0, 10)?
+        return Ok(gp_class(gdef, def, g)? != flags >> 8)
+    }
+    Ok(false)
+}
+
+// An eligible glyph's visual index and nearest preceding logical base.
+// Building this once per lookup keeps long chains of marks linear.
+struct PosInput { index: usize, base: usize }
+
+// Return the number of input glyphs consumed, or zero for no match.
+fn gp_direct(v: &LayoutVars, d: &[u8], lookup: usize, glyphs: &[shape.Glyph], adj: &mut [Adjustment], input: &[PosInput], k: usize) -> Result<usize, Error> {
+    let i = input[k].index
+    let g = glyphs[i].id
+    let count = gp16(d, lookup + 4)?.min(64)
+    for j in 0..count {
+        let (kind, p) = gp_sub(d, lookup, j)?
+        if kind < 1 || kind > 6 { continue }
+        if kind == 2 || kind == 3 {
+            if k + 1 == input.len() { return Ok(0) }
+            let next = input[k + 1].index
+            if kind == 2 {
+                let n = gp_pair(v, d, p, g, glyphs[next].id, &mut adj[i], &mut adj[next])?
+                if n != 0 { return Ok(n) }
+            } else if gp_cursive(v, d, p, glyphs, adj, i, next, gp16(d, lookup + 2)? & 1 != 0)? { return Ok(1) }
+            continue
+        }
+        let cv = gp_coverage(d, gp_offset(d, p, p + 2)?, g)?
+        if cv == GP_NONE { continue }
+        let fmt = gp16(d, p)?
+        if kind == 1 {
+            let value = gp16(d, p + 4)?
+            var at = p + 6
+            if fmt == 2 {
+                if cv >= gp16(d, at)? { return Err(Error.InvalidFont) }
+                at += 2 + cv * 2 * value.count_ones() as usize
+            } else if fmt != 1 { return Err(Error.InvalidFont) }
+            gp_value(v, d, p, at, value, &mut adj[i])?
+            return Ok(1)
+        }
+        if k == 0 { return Ok(0) }
+        let parent = if kind == 6 { input[k - 1].index } else { input[k].base }
+        if fmt != 1 || parent == glyphs.len() { return Ok(0) }
+        if gp_mark(v, d, p, kind, cv, glyphs[parent].id, &mut adj[i])? {
+            adj[i].parent = parent
+            adj[i].class = 3
+            return Ok(1)
+        }
+    }
+    Ok(0)
+}
+
+// A contextual action targets an actual glyph even if the nested
+// lookup skips a different set of marks. Keep pending actions in
+// reverse order, bounding both nesting and the total work per match.
+struct PosAction { index: usize, lookup: usize, depth: usize }
+const POS_PENDING: usize = 4 * ttf.ACTIONS_MAX
+
+fn gp_actions(d: &[u8], lookup: usize, glyphs: &[shape.Glyph], input: &[PosInput], k: usize, depth: usize, pending: &mut [PosAction; ..POS_PENDING]) -> Result<usize, Error> {
+    var back: [u32; ..ttf.CONTEXT_MAX] = []
+    var seq: [u32; ..ttf.CONTEXT_MAX] = []
+    for i in 0..k.min(ttf.CONTEXT_MAX) { let _ = back.push(glyphs[input[k - i - 1].index].id) }
+    for i in 0..(input.len() - k).min(ttf.CONTEXT_MAX) { let _ = seq.push(glyphs[input[k + i].index].id) }
+    let list = gp_offset(d, 0, 8)?
+    let count = gp16(d, lookup + 4)?.min(64)
+    for j in 0..count {
+        let (kind, p) = gp_sub(d, lookup, j)?
+        if let Some(rule) = ttf.position_context(d, kind as u32, p, &back, &seq) {
+            for i in 0..rule.actions.len() {
+                let action = rule.actions[rule.actions.len() - 1 - i]
+                let li = action.lookup as usize
+                if li >= gp16(d, list)? { return Err(Error.InvalidFont) }
+                let nested = gp_offset(d, list, list + 2 + 2 * li)?
+                let _ = pending.push(PosAction { index: input[k + action.sequence].index, lookup: nested, depth: depth + 1 })
+            }
+            return Ok(rule.length)
+        }
+    }
+    Ok(0)
+}
+
+fn gp_context(v: &LayoutVars, d: &[u8], lookup: usize, glyphs: &[shape.Glyph], adj: &mut [Adjustment], input: &[PosInput], k: usize) -> Result<usize, Error> {
+    var pending: [PosAction; ..POS_PENDING] = []
+    let n = gp_actions(d, lookup, glyphs, input, k, 0, &mut pending)?
+    let len = glyphs.len()
+    let rtl = glyphs[0].rtl
+    for _ in 0..32 {
+        let a = match pending.pop() { Some(a) => a, None => break }
+        let count = gp16(d, a.lookup + 4)?
+        if count == 0 { continue }
+        let (kind, _) = gp_sub(d, a.lookup, 0)?
+        let flags = gp16(d, a.lookup + 2)?
+        let filter = if flags & 16 != 0 { gp16(d, a.lookup + 6 + 2 * count)? } else { 0 }
+        if gp_ignored(v.gdef, adj[a.index].class, glyphs[a.index].id, flags, filter)? { continue }
+        let target = if rtl { len - 1 - a.index } else { a.index }
+        var start = target
+        var back: usize = 0
+        while start > 0 && back < ttf.CONTEXT_MAX {
+            start -= 1
+            let i = if rtl { len - 1 - start } else { start }
+            if !gp_ignored(v.gdef, adj[i].class, glyphs[i].id, flags, filter)? { back += 1 }
+        }
+        var window: [PosInput; ..64] = []
+        var base = len
+        for pos in start..len {
+            let i = if rtl { len - 1 - pos } else { pos }
+            if gp_ignored(v.gdef, adj[i].class, glyphs[i].id, flags, filter)? { continue }
+            let _ = window.push(PosInput { index: i, base: base })
+            if adj[i].class != 3 { base = i }
+            if window.len() == back + ttf.CONTEXT_MAX { break }
+        }
+        if kind == 7 || kind == 8 {
+            if a.depth < 4 { let _ = gp_actions(d, a.lookup, glyphs, &window, back, a.depth, &mut pending)? }
+        } else {
+            let _ = gp_direct(v, d, a.lookup, glyphs, adj, &window, back)?
+        }
+    }
+    Ok(n)
+}
+
+fn gp_apply(v: &LayoutVars, d: &[u8], lookup: usize, glyphs: &[shape.Glyph], adj: &mut [Adjustment]) -> Result<(), Error> {
+    let flags = gp16(d, lookup + 2)?
+    let n = gp16(d, lookup + 4)?
+    if n == 0 { return Ok(()) }
+    let (kind, _) = gp_sub(d, lookup, 0)?
+    let filter = if flags & 16 != 0 { gp16(d, lookup + 6 + n * 2)? } else { 0 }
+    let len = glyphs.len()
+    var input: [PosInput; >..] = []
+    if !input.try_reserve(len) { return Err(Error.OutOfMemory) }
+    var base = len
+    for k in 0..len {
+        let i = if glyphs[0].rtl { len - 1 - k } else { k }
+        if gp_ignored(v.gdef, adj[i].class, glyphs[i].id, flags, filter)? { continue }
+        input.push(PosInput { index: i, base: base })
+        if adj[i].class != 3 { base = i }
+    }
+    var k: usize = 0
+    while k < input.len() {
+        let consumed = if kind == 7 || kind == 8 {
+            gp_context(v, d, lookup, glyphs, adj, &input, k)?
+        } else {
+            gp_direct(v, d, lookup, glyphs, adj, &input, k)?
+        }
+        k += consumed.max(1)
+    }
+    Ok(())
+}
+
+fn gp_run(face: &Face, size: f32, s: &[u8], glyphs: &mut [shape.Glyph], dy: &mut [f32], script: u32, shift: &mut f32) -> Result<(), Error> {
+    // Resolve phantom advances before applying GPOS, even for fonts
+    // without a positioning table. Carry the difference to later runs.
+    var offset: f32 = 0.0
+    if ttf.has_axes(&face.parsed) {
+        for i in 0..glyphs.len() {
+            let advance = match ttf.instance_advance(&face.parsed, glyphs[i].id) {
+                Ok(n) => n as f32 * ttf.scale(&face.parsed, size),
+                Err(_) => return Err(Error.InvalidFont),
+            }
+            glyphs[i].x += offset
+            offset += advance - glyphs[i].adv
+            glyphs[i].adv = advance
+        }
+    }
+    let d = font_table(face.data, 0x47504F53)
+    var plan: [usize; ..ttf.LOOKUPS_MAX] = []
+    let replace_kern = d.len() > 0 && gp_plan(&face.parsed, d, script, &mut plan)?
+    if plan.len() == 0 {
+        for i in 0..glyphs.len() { glyphs[i].x += shift }
+        shift += offset
+        return Ok(())
+    }
+    let gdef = font_table(face.data, 0x47444546)
+    let classes = if gdef.len() >= 6 { gp16(gdef, 4)? } else { 0 }
+    var adj: [Adjustment; >..] = []
+    if !adj.try_reserve(glyphs.len()) { return Err(Error.OutOfMemory) }
+    for g in glyphs {
+        let class = if classes != 0 {
+            gp_class(gdef, classes, g.id)?
+        } else {
+            let (cp, _) = utf8.decode(&s[(g.start as usize)..s.len()]).unwrap()
+            if shape.class(cp) == shape.NSM { 3 } else { 1 }
+        }
+        adj.push(Adjustment { class: class, x: 0.0, y: 0.0, advance: 0.0, parent: glyphs.len(), join: glyphs.len(), spacing: None })
+    }
+    let vars = LayoutVars { font: &face.parsed, gdef: gdef }
+    for lookup in &plan {
+        gp_apply(&vars, d, lookup, glyphs, &mut adj)?
+    }
+    let scale = ttf.scale(&face.parsed, size)
+    for i in 0..glyphs.len() {
+        // A face can carry both kern and GPOS. Replace the former
+        // inside this run rather than adding the same kerning twice.
+        if i > 0 && (replace_kern || adj[i - 1].spacing.is_some()) {
+            shift -= ttf.kern(&face.parsed, glyphs[i - 1].id, glyphs[i].id) as f32 * scale
+        }
+        glyphs[i].x += shift + adj[i].x * scale
+        dy[i] = adj[i].y * scale
+        var delta = adj[i].advance * scale
+        if let Some(spacing) = adj[i].spacing { delta = spacing * scale - glyphs[i].adv }
+        if adj[i].parent < glyphs.len() { delta = -glyphs[i].adv }
+        glyphs[i].adv += delta
+        shift += delta
+    }
+    // Cursive chains can be attached in either direction. Resolve them
+    // before positioning any marks above or below the joined glyphs.
+    for i in 0..glyphs.len() {
+        let j = glyphs.len() - 1 - i
+        if adj[i].join < i { dy[i] += dy[adj[i].join] }
+        if adj[j].join > j && adj[j].join < glyphs.len() { dy[j] += dy[adj[j].join] }
+    }
+    for k in 0..glyphs.len() {
+        let i = if glyphs[0].rtl { glyphs.len() - 1 - k } else { k }
+        let p = adj[i].parent
+        if p < glyphs.len() {
+            glyphs[i].x = glyphs[p].x + adj[i].x * scale
+            dy[i] += dy[p]
+        }
+    }
+    shift += offset
+    Ok(())
+}
+
+fn position(font: Font, size: f32, s: &[u8], run: &mut [shape.Glyph; >..], dy: &mut [f32; >..], width: f32) -> Result<f32, Error> {
+    if !dy.try_reserve(run.len()) { return Err(Error.OutOfMemory) }
+    for _ in 0..run.len() { dy.push(0.0) }
+    var start: usize = 0
+    var shift: f32 = 0.0
+    while start < run.len() {
+        let face = match font {
+            Font.Embedded(f) => f,
+            Font.Fallback(fs) => &fs[run[start].face as usize],
+            _ => return Err(Error.InvalidFont),
+        }
+        var end = start
+        var script: u32 = 0
+        while end < run.len() && run[end].face == run[start].face && run[end].rtl == run[start].rtl {
+            let (cp, _) = utf8.decode(&s[(run[end].start as usize)..s.len()]).unwrap()
+            let next = shape.script(cp)
+            if script != 0 && next != 0 && script != next { break }
+            if next != 0 { script = next }
+            end += 1
+        }
+        gp_run(face, size, s, &mut run[start..end], &mut dy[start..end], script, &mut shift)?
+        start = end
+    }
+    Ok(width + shift)
+}

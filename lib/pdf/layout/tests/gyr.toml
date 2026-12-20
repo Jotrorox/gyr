@@ -1,0 +1,10 @@
+[project]
+name = "pdf_layout_tests"
+
+[target]
+host = "native"
+
+[deps]
+pdf = { path = "../.." }
+gfx = { path = "../../../gfx" }
+img = { path = "../../../img" }

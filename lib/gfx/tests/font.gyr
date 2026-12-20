@@ -6,6 +6,8 @@ use gfx.font
 use gfx.font.{Error, Outline}
 use gfx.testfont
 use os.file
+use std.bytes
+use std.str
 
 fn ttf_bytes() -> [u8; >..] {
     var b: [u8; >..] = []
@@ -260,12 +262,30 @@ fn system_last_resort_cff_format_13() { system("/System/Library/Fonts/LastResort
 fn system_hiragino_cid_cff_collection() { system("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", font.OUTLINE_CFF, 95) }
 
 #[test]
-fn system_cff2_refused() {
-    let path = "/System/Library/Fonts/SFIndia.ttc"
-    if !file.exists(path) {
-        return
+fn system_cff2_collection() { system("/System/Library/Fonts/SFIndia.ttc", font.OUTLINE_CFF2, 0) }
+
+#[test]
+fn nested_composites_resume_parent_and_bound_cycles() {
+    var data = ttf_bytes()
+    let glyf = bytes.get_u32be(&data, str.find_str(&data, "glyf").unwrap() + 8) as usize
+    let loca = bytes.get_u32be(&data, str.find_str(&data, "loca").unwrap() + 8) as usize
+    let inner = glyf + bytes.get_u32be(&data, loca + 8) as usize
+    let outer = glyf + bytes.get_u32be(&data, loca + 28) as usize
+    // Put a second copy of the composite in slot 2. Draw it 100 units
+    // up, then draw the outer acute at its original offset.
+    for i in 0..26 { data[inner + i] = data[outer + i] }
+    bytes.set_u16be(&mut data, outer + 12, 2)
+    bytes.set_u16be(&mut data, outer + 16, 100)
+    let f = font.parse(&data, 0).unwrap()
+    var o = font.outline_new()
+    font.outline(&f, 7, &mut o).unwrap()
+    assert(verbs(&o, font.MOVE) == 4)
+    assert(has_point(&o, 420.0, 1040.0) && has_point(&o, 420.0, 940.0))
+    // The final component refers to itself without a pending sibling.
+    bytes.set_u16be(&mut data, outer + 20, 7)
+    let cycle = font.parse(&data, 0).unwrap()
+    match font.outline(&cycle, 7, &mut o) {
+        Err(Error.Limit(font.Cap.CompositeDepth)) => {}
+        _ => assert(false),
     }
-    var b: [u8; >..] = []
-    let _ = file.read_to(path, &mut b)
-    assert(is_err(font.parse(&b, 0), Error.Unsupported))
 }

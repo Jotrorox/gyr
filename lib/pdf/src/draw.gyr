@@ -1,0 +1,125 @@
+use std.fmt
+
+pub enum Paint { Stroke, Fill, FillStroke }
+
+fn paint(out: &mut [u8; >..], mode: Paint) {
+    match mode {
+        Paint.Stroke => out.extend("S\n"),
+        Paint.Fill => out.extend("f\n"),
+        Paint.FillStroke => out.extend("B\n"),
+    }
+}
+
+fn color(doc: &mut Document, r: u8, g: u8, b: u8, op: &[u8]) -> Result<(), Error> {
+    drawing(doc, 24)?
+    let _ = fmt.push(&mut doc.content, "{:.3} {:.3} {:.3} {}\n", r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, op)
+    Ok(())
+}
+
+pub fn fill_color(doc: &mut Document, r: u8, g: u8, b: u8) -> Result<(), Error> {
+    color(doc, r, g, b, "rg")?
+    doc.fill = [r, g, b]
+    Ok(())
+}
+
+pub fn stroke_color(doc: &mut Document, r: u8, g: u8, b: u8) -> Result<(), Error> {
+    color(doc, r, g, b, "RG")
+}
+
+// Zero selects a device hairline.
+pub fn line_width(doc: &mut Document, width: f32) -> Result<(), Error> {
+    if !valid(width) || width < 0.0 { return Err(Error.InvalidNumber) }
+    drawing(doc, 16)?
+    let _ = fmt.push(&mut doc.content, "{:.3} w\n", width)
+    Ok(())
+}
+
+pub fn rect(doc: &mut Document, x: f32, y: f32, w: f32, h: f32, mode: Paint) -> Result<(), Error> {
+    if !valid(x) || !valid(y) || !valid(w) || !valid(h) || w < 0.0 || h < 0.0 {
+        return Err(Error.InvalidNumber)
+    }
+    drawing(doc, 52)?
+    let _ = fmt.push(&mut doc.content, "{:.3} {:.3} {:.3} {:.3} re ", x, y, w, h)
+    paint(&mut doc.content, mode)
+    Ok(())
+}
+
+// Absolute coordinates. Cubic takes two control points, then the end.
+pub enum Segment {
+    Move([f32; 2]),
+    Line([f32; 2]),
+    Cubic([f32; 6]),
+    Close,
+}
+
+fn check_points(coords: &[f32]) -> Result<(), Error> {
+    for v in coords {
+        if !valid(v) { return Err(Error.InvalidNumber) }
+    }
+    Ok(())
+}
+
+// Each operand at three decimal places fits in 11 bytes including
+// the separator. Validate all subpaths before appending the first.
+pub fn path(doc: &mut Document, segments: &[Segment], mode: Paint) -> Result<(), Error> {
+    if segments.len() == 0 { return Err(Error.InvalidPath) }
+    if segments.len() > MAX_BYTES / 70 { return Err(Error.TooLarge) }
+    var need: usize = 2
+    var started = false
+    for s in segments {
+        match s {
+            Segment.Move(p) => {
+                started = true
+                check_points(&p)?
+                need += 24
+            }
+            Segment.Line(p) => {
+                if !started { return Err(Error.InvalidPath) }
+                check_points(&p)?
+                need += 24
+            }
+            Segment.Cubic(p) => {
+                if !started { return Err(Error.InvalidPath) }
+                check_points(&p)?
+                need += 68
+            }
+            Segment.Close => {
+                if !started { return Err(Error.InvalidPath) }
+                need += 2
+            }
+        }
+    }
+    drawing(doc, need)?
+    for s in segments {
+        match s {
+            Segment.Move(p) => { let _ = fmt.push(&mut doc.content, "{:.3} {:.3} m\n", p[0], p[1]) }
+            Segment.Line(p) => { let _ = fmt.push(&mut doc.content, "{:.3} {:.3} l\n", p[0], p[1]) }
+            Segment.Cubic(p) => {
+                let _ = fmt.push(&mut doc.content, "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c\n", p[0], p[1], p[2], p[3], p[4], p[5])
+            }
+            Segment.Close => doc.content.extend("h\n"),
+        }
+    }
+    paint(&mut doc.content, mode)
+    Ok(())
+}
+
+pub fn line(doc: &mut Document, x1: f32, y1: f32, x2: f32, y2: f32) -> Result<(), Error> {
+    let segments = [Segment.Move([x1, y1]), Segment.Line([x2, y2])]
+    path(doc, &segments, Paint.Stroke)
+}
+
+// Four cubic arcs with tangent handles of length 4/3 * tan(pi/8).
+pub fn circle(doc: &mut Document, x: f32, y: f32, radius: f32, mode: Paint) -> Result<(), Error> {
+    if !valid(radius) || radius < 0.0 { return Err(Error.InvalidNumber) }
+    let k = radius * 0.55228475
+    let segments = [
+        Segment.Move([x + radius, y]),
+        Segment.Cubic([x + radius, y + k, x + k, y + radius, x, y + radius]),
+        Segment.Cubic([x - k, y + radius, x - radius, y + k, x - radius, y]),
+        Segment.Cubic([x - radius, y - k, x - k, y - radius, x, y - radius]),
+        Segment.Cubic([x + k, y - radius, x + radius, y - k, x + radius, y]),
+        Segment.Close,
+    ]
+    path(doc, &segments, mode)
+}

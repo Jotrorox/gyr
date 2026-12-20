@@ -1,0 +1,76 @@
+// An optional directory for repeated asset lookups. Keep byte offsets in
+// the sorted table so the names live in one contiguous allocation.
+use std.str
+use std.collections.vec
+
+struct Member {
+    start: usize,
+    end: usize,
+    entry: Entry,
+}
+
+pub struct Index {
+    names: [u8; >..<],
+    members: [Member; >..<],
+}
+
+pub fn new_index() -> Index { Index { names: [], members: [] } }
+
+fn path_of(names: &[u8], m: Member) -> &[u8] { &names[m.start..m.end] }
+
+fn collect(idx: &mut Index, r: &Reader, max_entries: usize, max_bytes: usize) -> Result<usize, Error> {
+    var cursor = open_as(r.src, format(r))?
+    var name: [u8; >..<] = []
+    var total: usize = 0
+    loop {
+        let e = match next(&mut cursor, &mut name)? {
+            Some(v) => v,
+            None => break,
+        }
+        if idx.members.len() >= max_entries || e.size > max_bytes - total { return Err(Error.Limit) }
+        if !idx.names.try_reserve(name.len()) || !idx.members.try_reserve(1) { return Err(Error.Limit) }
+        total += e.size
+        let start = idx.names.len()
+        idx.names.extend(&name)
+        idx.members.push(Member { start: start, end: idx.names.len(), entry: e })
+    }
+    let names = &idx.names[0..idx.names.len()]
+    vec.sort(&mut idx.members, fn(a: Member, b: Member) -> bool {
+        str.cmp(path_of(names, a), path_of(names, b)) == str.Ordering.Less
+    })
+    for i in 1..idx.members.len() {
+        if str.eq(path_of(names, idx.members[i - 1]), path_of(names, idx.members[i])) {
+            return Err(Error.DuplicatePath)
+        }
+    }
+    Ok(total)
+}
+
+// Replace idx with a complete directory or leave it empty on error.
+// The budget counts declared uncompressed sizes. read checks the bytes.
+pub fn build_index(idx: &mut Index, r: &Reader, max_entries: usize, max_bytes: usize) -> Result<usize, Error> {
+    idx.names.clear()
+    idx.members.clear()
+    let result = collect(idx, r, max_entries, max_bytes)
+    if result.is_err() {
+        idx.names.clear()
+        idx.members.clear()
+    }
+    result
+}
+
+pub fn lookup(idx: &Index, path: &[u8]) -> Result<Entry, Error> {
+    if !safe_path(path) { return Err(Error.UnsafePath) }
+    var lo: usize = 0
+    var hi = idx.members.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let m = idx.members[mid]
+        match str.cmp(path_of(&idx.names, m), path) {
+            str.Ordering.Less => { lo = mid + 1 }
+            str.Ordering.Greater => { hi = mid }
+            str.Ordering.Equal => return Ok(m.entry),
+        }
+    }
+    Err(Error.NotFound)
+}

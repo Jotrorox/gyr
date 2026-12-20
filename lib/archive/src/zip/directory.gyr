@@ -1,0 +1,93 @@
+// The end record provides the bounds for every later read. ZIP64 places
+// an extended record and a 20-byte locator before the classic trailer.
+use std.bytes.{get_u16le, get_u32le, get_u64le, set_u16le, set_u32le, set_u64le}
+use archive.common.Error
+
+const END: u32 = 0x06054B50
+const END64: u32 = 0x06064B50
+const LOCATOR: u32 = 0x07064B50
+
+pub struct Reader {
+    start: usize,
+    pos: usize,
+    end: usize,
+    remaining: usize,
+}
+
+fn directory(src: &[u8], p: usize) -> Result<Reader, Error> {
+    var count = get_u16le(src, p + 10) as usize
+    var size = get_u32le(src, p + 12) as usize
+    var start = get_u32le(src, p + 16) as usize
+    if get_u32le(src, p + 4) != 0 || get_u16le(src, p + 8) as usize != count { return Err(Error.Unsupported) }
+    var end = p
+    if p >= 20 && get_u32le(src, p - 20) == LOCATOR && (start > p || size != p - start) {
+        if get_u32le(src, p - 16) != 0 || get_u32le(src, p - 4) != 1 { return Err(Error.Unsupported) }
+        end = get_u64le(src, p - 12) as usize
+        if p < 76 || end > p - 76 || get_u32le(src, end) != END64 || get_u64le(src, end + 4) != (p - 32 - end) as u64 {
+            return Err(Error.Corrupt)
+        }
+        let total = get_u64le(src, end + 32)
+        if get_u64le(src, end + 16) != 0 || get_u64le(src, end + 24) != total { return Err(Error.Unsupported) }
+        let bytes = get_u64le(src, end + 40) as usize
+        let offset = get_u64le(src, end + 48) as usize
+        if (count != 0xFFFF && count != total as usize) || (start != 0xFFFFFFFF && start != offset) ||
+            (size != 0xFFFFFFFF && size != bytes) { return Err(Error.Corrupt) }
+        count = total as usize
+        size = bytes
+        start = offset
+    }
+    if start > end || size != end - start || count > size / 46 || (count == 0 && size != 0) { return Err(Error.Corrupt) }
+    Ok(Reader { start: start, pos: start, end: end, remaining: count })
+}
+
+// An end signature can occur in an archive comment. Require the exact
+// advertised comment length and an adjacent directory of the stated size.
+pub fn open(src: &[u8]) -> Result<Reader, Error> {
+    if src.len() < 22 { return Err(Error.Truncated) }
+    var p = src.len() - 22
+    let first = if p > 65535 { p - 65535 } else { 0 }
+    var err = Error.Truncated
+    loop {
+        if get_u32le(src, p) == END && get_u16le(src, p + 20) as usize == src.len() - p - 22 {
+            match directory(src, p) {
+                Ok(r) => return Ok(r),
+                Err(e) => { err = e }
+            }
+        }
+        if p == first { break }
+        p -= 1
+    }
+    Err(err)
+}
+
+pub fn finish(out: &mut [u8; >..], central: &[u8], count: usize) -> Result<(), Error> {
+    if count > central.len() / 46 { return Err(Error.InvalidArgument) }
+    let start = out.len()
+    let wide = count >= 0xFFFF || start >= 0xFFFFFFFF || central.len() >= 0xFFFFFFFF
+    let needed = (central.len() +? (if wide { 98 } else { 22 })).ok_or(Error.Limit)?
+    if !out.try_reserve(needed) { return Err(Error.Limit) }
+    out.extend(central)
+    if wide {
+        var ext: [u8; 76] = [0; 76]
+        set_u32le(&mut ext, 0, END64)
+        set_u64le(&mut ext, 4, 44)
+        set_u16le(&mut ext, 12, 0x032D)
+        set_u16le(&mut ext, 14, 45)
+        set_u64le(&mut ext, 24, count as u64)
+        set_u64le(&mut ext, 32, count as u64)
+        set_u64le(&mut ext, 40, central.len() as u64)
+        set_u64le(&mut ext, 48, start as u64)
+        set_u32le(&mut ext, 56, LOCATOR)
+        set_u64le(&mut ext, 64, out.len() as u64)
+        set_u32le(&mut ext, 72, 1)
+        out.extend(&ext)
+    }
+    var end: [u8; 22] = [0; 22]
+    set_u32le(&mut end, 0, END)
+    set_u16le(&mut end, 8, count.min(0xFFFF) as u16)
+    set_u16le(&mut end, 10, count.min(0xFFFF) as u16)
+    set_u32le(&mut end, 12, central.len().min(0xFFFFFFFF) as u32)
+    set_u32le(&mut end, 16, start.min(0xFFFFFFFF) as u32)
+    out.extend(&end)
+    Ok(())
+}

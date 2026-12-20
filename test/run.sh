@@ -537,6 +537,9 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# renderer with no window held to a golden on msl and spirv (a Mac).
 	run gyr_test:gui "$OUT/gyr" test "$root/lib/gui/tests"
 	run gui sh "$root/test/gui/run.sh" "$OUT/gyr" "$root"
+	# Archive codecs and two-way interoperability with Python.
+	run gyr_test:archive "$OUT/gyr" test --locked "$root/lib/archive/tests"
+	run archive sh "$root/test/archive/run.sh" "$OUT/gyr" "$root"
 	# WAL replay, corruption detection and torn-tail recovery.
 	run gyr_test:wal "$OUT/gyr" test "$root/lib/wal/tests"
 	run gyr_test:raft "$OUT/gyr" test --locked "$root/lib/raft/tests"

@@ -1,0 +1,232 @@
+use archive.zip
+use archive.common.{Error, Entry, Metadata, Kind}
+use std.bytes
+use std.str
+
+#[test]
+fn zip_roundtrip() {
+    var src: [u8; >..] = []
+    var central: [u8; >..] = []
+    let dir = Metadata { kind: Kind.Directory, mode: 0x1ED, mtime: 0 }
+    let file = Metadata { kind: Kind.File, mode: 0x1A4, mtime: 1700000001 }
+    zip.add(&mut src, &mut central, "assets", "", dir, 6).unwrap()
+    zip.add(&mut src, &mut central, "assets/a", "hello", file, 0).unwrap()
+    zip.add(&mut src, &mut central, "assets/b", "ZIP ZIP ZIP ZIP ZIP ZIP", file, 6).unwrap()
+    zip.finish(&mut src, &central, 3).unwrap()
+    var r = zip.open(&src).unwrap()
+    var name: [u8; >..<] = []
+    var out: [u8; >..] = []
+    let d = zip.next(&mut r, &src, &mut name).unwrap().unwrap()
+    assert(str.eq(&name, "assets") && d.meta.kind == Kind.Directory && d.meta.mode == 0x1ED)
+    assert(d.meta.mtime == 0 && zip.read(&src, d, &mut out, 0).unwrap() == 0)
+    let a = zip.next(&mut r, &src, &mut name).unwrap().unwrap()
+    assert(str.eq(&name, "assets/a") && a.method == 0 && a.meta.mtime == 1700000001)
+    assert(zip.read(&src, a, &mut out, 5).unwrap() == 5)
+    let b = zip.next(&mut r, &src, &mut name).unwrap().unwrap()
+    assert(str.eq(&name, "assets/b") && b.method == 8 && b.packed < b.size)
+    assert(zip.read(&src, b, &mut out, b.size).unwrap() == b.size)
+    assert(str.eq(&out, "helloZIP ZIP ZIP ZIP ZIP ZIP"))
+    assert(zip.next(&mut r, &src, &mut name).unwrap().is_none())
+}
+
+const META: Metadata = Metadata { kind: Kind.File, mode: 0x1ED, mtime: -1 }
+
+fn single(src: &mut [u8; >..], level: u8) -> usize {
+    var central: [u8; >..] = []
+    zip.add(src, &mut central, "a/bb", "Hello, archive!", META, level).unwrap()
+    let pos = src.len()
+    zip.finish(src, &central, 1).unwrap()
+    pos
+}
+
+fn first(src: &[u8]) -> Result<Entry, Error> {
+    var r = zip.open(src)?
+    var name: [u8; >..<] = []
+    let e = zip.next(&mut r, src, &mut name)?
+    match e {
+        Some(v) => Ok(v),
+        None => Err(Error.NotFound),
+    }
+}
+
+fn rejected(src: &[u8], expected: Error) {
+    match first(src) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e == expected),
+    }
+}
+
+#[test]
+fn zip_bad_headers() {
+    var src: [u8; >..] = []
+    let c = single(&mut src, 0)
+    for i in 0..src.len() {
+        assert(zip.open(&src[0..i]).is_err())
+    }
+    let end = src.len() - 22
+    src[end + 4] = 1
+    rejected(&src, Error.Unsupported)
+    src[end + 4] = 0
+    src[end + 8] = 2
+    src[end + 10] = 2
+    rejected(&src, Error.Corrupt)
+    src[end + 8] = 1
+    src[end + 10] = 1
+    src[c + 8] = 1
+    rejected(&src, Error.Unsupported)  // encrypted
+    src[c + 8] = 0
+    src[c + 10] = 99
+    rejected(&src, Error.Unsupported)
+    src[c + 10] = 0
+    src[c + 41] = 0xA1
+    rejected(&src, Error.Unsupported)  // Unix symlink
+    src[c + 41] = 0x81
+    src[30] = 98
+    rejected(&src, Error.Corrupt)  // different local name
+    src[30] = 97
+    src[c + 48] = 46
+    src[c + 49] = 46
+    src[32] = 46
+    src[33] = 46
+    rejected(&src, Error.UnsafePath)
+    bytes.set_u32le(&mut src, c + 42, 0xFFFFFFFE)
+    rejected(&src, Error.Corrupt)
+    bytes.set_u32le(&mut src, c + 42, 0xFFFFFFFF)
+    rejected(&src, Error.Corrupt)
+    bytes.set_u16le(&mut src, c + 30, 0xFFFF)
+    bytes.set_u32le(&mut src, c + 42, 0)
+    rejected(&src, Error.Truncated)
+}
+
+#[test]
+fn zip_atomic_reads() {
+    var src: [u8; >..] = []
+    let c = single(&mut src, 0)
+    let e = first(&src).unwrap()
+    assert(e.meta.mtime == -1 && e.meta.mode == 0x1ED)
+    assert(str.eq(zip.view(&src, e).unwrap(), "Hello, archive!"))
+    var out: [u8; >..] = "prefix"
+    assert(zip.read(&src, e, &mut out, e.size - 1).is_err())
+    assert(zip.read(&src[0..c - 1], e, &mut out, e.size).is_err())
+    src[e.offset] = 0
+    assert(zip.view(&src, e).is_err())
+    match zip.read(&src, e, &mut out, e.size) {
+        Ok(_) => assert(false),
+        Err(code) => assert(code == Error.Checksum),
+    }
+    var compressed: [u8; >..] = []
+    let _ = single(&mut compressed, 9)
+    var z = first(&compressed).unwrap()
+    assert(zip.view(&compressed, z).is_err())
+    let n = z.size
+    z.size -= 1
+    assert(zip.read(&compressed, z, &mut out, n).is_err())
+    z.size = n
+    z.packed += 1
+    assert(zip.read(&compressed, z, &mut out, n).is_err())
+    z.packed -= 1
+    z.crc = z.crc ^ 1
+    assert(zip.read(&compressed, z, &mut out, n).is_err())
+    assert(str.eq(&out, "prefix"))
+}
+
+fn streamed(signature: bool) {
+    var src: [u8; >..] = []
+    var central: [u8; >..] = []
+    zip.add(&mut src, &mut central, "x", "content", META, 6).unwrap()
+    src[6] = 8
+    central[8] = 8
+    for i in 14..26 { src[i] = 0 }
+    if signature { src.extend(&[0x50, 0x4B, 7, 8]) }
+    let desc = src.len()
+    src.extend(&central[16..28])
+    central[32] = 3
+    central.extend("abc")
+    zip.finish(&mut src, &central, 1).unwrap()
+    let n = src.len()
+    src.extend("PK\x05\x06 and an archive comment")
+    src[n - 2] = (src.len() - n) as u8
+    var out: [u8; >..] = []
+    let e = first(&src).unwrap()
+    assert(zip.read(&src, e, &mut out, 7).unwrap() == 7 && str.eq(&out, "content"))
+    src[22] = 4
+    rejected(&src, Error.Corrupt)
+    src[22] = 0
+    src[desc] = src[desc] ^ 1
+    rejected(&src, Error.Corrupt)
+}
+
+#[test]
+fn zip_streaming_descriptors_and_comments() {
+    streamed(false)
+    streamed(true)
+}
+
+#[test]
+fn zip_limits() {
+    var src: [u8; >..] = []
+    var central: [u8; >..] = []
+    assert(zip.add(&mut src, &mut central, "file", "", META, 10).is_err())
+    assert(zip.add(&mut src, &mut central, "../unsafe", "", META, 0).is_err())
+    assert(zip.add(&mut src, &mut central, &[255], "", META, 0).is_err())
+    assert(zip.finish(&mut src, &central, 65535).is_err())
+    assert(src.len() == 0 && central.len() == 0)
+    zip.finish(&mut src, &central, 0).unwrap()
+    var r = zip.open(&src).unwrap()
+    var name: [u8; >..<] = []
+    assert(zip.next(&mut r, &src, &mut name).unwrap().is_none())
+}
+
+#[test]
+fn zip_name_and_comment_boundaries() {
+    var src: [u8; >..] = []
+    var central: [u8; >..] = []
+    var long: [u8; >..] = []
+    for _ in 0..65536 { long.push(97) }
+    assert(zip.add(&mut src, &mut central, &long, "", META, 0).is_err())
+    let path = &long[0..65535]
+    zip.add(&mut src, &mut central, path, "", META, 1).unwrap()
+    zip.finish(&mut src, &central, 1).unwrap()
+    let n = src.len()
+    bytes.set_u16le(&mut src, n - 2, 65535)
+    src.extend(path)
+    var r = zip.open(&src).unwrap()
+    var name: [u8; >..<] = []
+    let e = zip.next(&mut r, &src, &mut name).unwrap().unwrap()
+    assert(str.eq(&name, path))
+    var out: [u8; >..] = []
+    assert(zip.read(&src, e, &mut out, 0).unwrap() == 0)
+}
+
+#[test]
+fn zip64_extra_fields() {
+    var src: [u8; >..] = []
+    var central: [u8; >..] = []
+    zip.add(&mut src, &mut central, "payload", "ZIP64", META, 6, true).unwrap()
+    let pos = src.len()
+    zip.finish(&mut src, &central, 1).unwrap()
+    let e = first(&src).unwrap()
+    var out: [u8; >..] = []
+    assert(zip.read(&src, e, &mut out, 5).unwrap() == 5 && str.eq(&out, "ZIP64"))
+    let end = pos + central.len()
+    bytes.set_u64le(&mut src, end - 8, 0xFFFFFFFFFFFFFFFF)
+    rejected(&src, Error.Corrupt)
+    bytes.set_u64le(&mut src, end - 8, 0)
+    bytes.set_u16le(&mut src, end - 26, 23)
+    rejected(&src, Error.Corrupt)
+}
+
+#[test]
+fn zip64_directory() {
+    var src: [u8; >..] = []
+    var central: [u8; >..] = []
+    for _ in 0..65536 { zip.add(&mut src, &mut central, "x", "", META, 0).unwrap() }
+    zip.finish(&mut src, &central, 65536).unwrap()
+    var r = zip.open(&src).unwrap()
+    var name: [u8; >..<] = []
+    for _ in 0..65536 { assert(zip.next(&mut r, &src, &mut name).unwrap().is_some()) }
+    assert(zip.next(&mut r, &src, &mut name).unwrap().is_none())
+    let locator = src.len() - 42
+    bytes.set_u64le(&mut src, locator + 8, 0xFFFFFFFFFFFFFFFF)
+    assert(zip.open(&src).is_err())
+}

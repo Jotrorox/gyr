@@ -1,0 +1,193 @@
+use archive.tar
+use archive.common.{Kind, Metadata, Error}
+use std.str
+
+#[test]
+fn empty_tar() {
+    let empty: [u8; 1024] = [0; 1024]
+    var r = tar.open(&empty).unwrap()
+    var name: [u8; >..<] = "stale"
+    assert(tar.next(&mut r, &empty, &mut name).unwrap().is_none())
+    assert(name.len() == 0)
+}
+
+fn file_meta() -> Metadata { Metadata { kind: Kind.File, mode: 493, mtime: 1700000000 } }
+
+#[test]
+fn tar_members() {
+    var out: [u8; >..] = []
+    let dir = Metadata { kind: Kind.Directory, mode: 488, mtime: 0 }
+    let bytes: [u8; 513] = [255; 513]
+    tar.add(&mut out, "src", "", dir).unwrap()
+    tar.add(&mut out, "src/bin", &bytes, file_meta()).unwrap()
+    tar.add(&mut out, "empty", "", file_meta()).unwrap()
+    tar.finish(&mut out).unwrap()
+    assert(out.len() == 7 * 512)
+    var name: [u8; >..<] = []
+    var r = tar.open(&out).unwrap()
+    let a = tar.next(&mut r, &out, &mut name).unwrap().unwrap()
+    assert(a.meta.kind == dir.kind && a.meta.mode == dir.mode && a.size == 0 && str.eq(&name, "src"))
+    let b = tar.next(&mut r, &out, &mut name).unwrap().unwrap()
+    assert(b.meta.kind == Kind.File && b.meta.mtime == 1700000000 && b.meta.mode == 493 && b.offset == 1024 && b.size == 513 && str.eq(&name, "src/bin"))
+    assert(str.eq(&out[b.offset..b.offset + b.size], &bytes))
+    let c = tar.next(&mut r, &out, &mut name).unwrap().unwrap()
+    assert(c.size == 0 && c.offset == 2560 && str.eq(&name, "empty"))
+    assert(tar.next(&mut r, &out, &mut name).unwrap().is_none())
+}
+
+#[test]
+fn tar_long_names() {
+    var out: [u8; >..] = []
+    var full: [u8; >..] = []
+    str.push_repeat(&mut full, b'a', 155)
+    full.push(b'/')
+    str.push_repeat(&mut full, b'b', 100)
+    tar.add(&mut out, &full, "", file_meta()).unwrap()
+    assert(out.len() == 512 && str.eq(&out[345..500], &full[0..155]) && str.eq(&out[0..100], &full[156..256]))
+    assert(str.eq(&out[257..263], "ustar\0") && str.eq(&out[263..265], "00"))
+
+    // Length grows from three digits to four when it counts itself.
+    let long: [u8; 990] = [b'x'; 990]
+    let old = Metadata { kind: Kind.File, mode: 420, mtime: -123 }
+    tar.add(&mut out, &long, "abc", old).unwrap()
+    assert(out[512 + 156] == b'x' && str.starts_with(&out[1024..out.len()], "1001 path="))
+    tar.add(&mut out, "short", "ok", file_meta()).unwrap()
+    tar.finish(&mut out).unwrap()
+    var name: [u8; >..<] = []
+    var r = tar.open(&out).unwrap()
+    let _ = tar.next(&mut r, &out, &mut name).unwrap().unwrap()
+    assert(str.eq(&name, &full))
+    let e = tar.next(&mut r, &out, &mut name).unwrap().unwrap()
+    assert(str.eq(&name, &long) && e.meta.mtime == -123 && e.size == 3)
+    let f = tar.next(&mut r, &out, &mut name).unwrap().unwrap()
+    assert(str.eq(&name, "short") && f.meta.mtime == 1700000000)
+    assert(tar.next(&mut r, &out, &mut name).unwrap().is_none())
+}
+
+// Repair a changed header so that decoding reaches the field in question.
+fn recheck(h: &mut [u8]) {
+    for i in 148..156 { h[i] = 32 }
+    var sum: u32 = 0
+    for i in 0..512 { sum += h[i] as u32 }
+    for i in 0..6 {
+        h[153 - i] = b'0' + (sum & 7) as u8
+        sum = sum >> 3
+    }
+    h[154] = 0
+}
+
+#[test]
+fn tar_gnu() {
+    var out: [u8; >..] = []
+    tar.add(&mut out, "LongLink", "./folder/longname\0", file_meta()).unwrap()
+    tar.add(&mut out, "short", "abc", file_meta()).unwrap()
+    tar.finish(&mut out).unwrap()
+    out[156] = b'L'
+    out[262] = b' '
+    recheck(&mut out)
+    // Size +3, mtime -1 encoded in base 256.
+    for i in 124..136 {
+        out[1024 + i] = 0
+        out[1024 + i + 12] = 255
+    }
+    out[1024 + 124] = 128
+    out[1024 + 135] = 3
+    recheck(&mut out[1024..1536])
+    var r = tar.open(&out).unwrap()
+    var name: [u8; >..<] = []
+    let e = tar.next(&mut r, &out, &mut name).unwrap().unwrap()
+    assert(e.size == 3 && e.meta.mtime == -1 && str.eq(&name, "folder/longname"))
+    assert(tar.next(&mut r, &out, &mut name).unwrap().is_none())
+}
+
+fn tar_error(data: &[u8]) -> Error {
+    var r = match tar.open(data) {
+        Ok(v) => v,
+        Err(e) => return e,
+    }
+    var name: [u8; >..<] = []
+    loop {
+        match tar.next(&mut r, data, &mut name) {
+            Err(e) => return e,
+            Ok(v) => if v.is_none() {
+                assert(false)
+                return Error.Finished
+            },
+        }
+    }
+}
+
+#[test]
+fn tar_rejects_bad_records() {
+    var out: [u8; >..] = []
+    assert(tar.add(&mut out, "../etc", "", file_meta()) == Err(Error.UnsafePath))
+    assert(out.len() == 0)
+    tar.add(&mut out, "aa/file", "123", file_meta()).unwrap()
+    tar.finish(&mut out).unwrap()
+    assert(tar_error(&out[0..1023]) == Error.Truncated)
+    assert(tar_error(&out[0..2047]) == Error.Truncated)
+    out[2047] = 1
+    assert(tar_error(&out) == Error.Corrupt)
+    out[2047] = 0
+    out[0] = b'.'
+    out[1] = b'.'
+    assert(tar_error(&out) == Error.Checksum)
+    recheck(&mut out)
+    assert(tar_error(&out) == Error.UnsafePath)
+    out[156] = b'2'
+    recheck(&mut out)
+    assert(tar_error(&out) == Error.Unsupported)
+    out[156] = b'0'
+    out[124] = b'9'
+    recheck(&mut out)
+    assert(tar_error(&out) == Error.Corrupt)
+    out[124] = 128
+    recheck(&mut out)
+    assert(tar_error(&out) == Error.Limit)
+}
+
+#[test]
+fn tar_pax() {
+    var out: [u8; >..] = []
+    tar.add(&mut out, "PaxHeader", "16 mtime=42.125\n9 size=3\n", file_meta()).unwrap()
+    tar.add(&mut out, "member", "abc", file_meta()).unwrap()
+    tar.finish(&mut out).unwrap()
+    out[156] = b'x'
+    recheck(&mut out)
+    out[1024 + 134] = b'0'
+    recheck(&mut out[1024..1536])
+    var r = tar.open(&out).unwrap()
+    var name: [u8; >..<] = []
+    let e = tar.next(&mut r, &out, &mut name).unwrap().unwrap()
+    assert(str.eq(&name, "member") && e.meta.mtime == 42 && e.size == 3)
+    assert(tar.next(&mut r, &out, &mut name).unwrap().is_none())
+    out[512] = b'9'
+    assert(tar_error(&out) == Error.Corrupt)
+    out[512] = b'1'
+    out[513] = b'5'
+    assert(tar_error(&out) == Error.Corrupt)
+}
+
+#[test]
+fn tar_global_header_and_root() {
+    var out: [u8; >..] = []
+    tar.add(&mut out, "GlobalHeader", "12 mtime=99\n", file_meta()).unwrap()
+    tar.add(&mut out, "a", "", Metadata { kind: Kind.Directory, mode: 493, mtime: 0 }).unwrap()
+    tar.add(&mut out, "a/first", "", file_meta()).unwrap()
+    tar.add(&mut out, "second", "", file_meta()).unwrap()
+    tar.finish(&mut out).unwrap()
+    out[156] = b'g'
+    recheck(&mut out)
+    out[1024] = b'.'
+    recheck(&mut out[1024..1536])
+    out[1536] = b'.'
+    recheck(&mut out[1536..2048])
+    var r = tar.open(&out).unwrap()
+    var name: [u8; >..<] = []
+    let e = tar.next(&mut r, &out, &mut name).unwrap().unwrap()
+    assert(str.eq(&name, "first") && e.meta.mtime == 99)
+    let f = tar.next(&mut r, &out, &mut name).unwrap().unwrap()
+    assert(str.eq(&name, "second") && f.meta.mtime == 99)
+    assert(tar.next(&mut r, &out, &mut name).unwrap().is_none())
+    assert(tar.next(&mut r, &out, &mut name).unwrap().is_none())
+}

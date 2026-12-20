@@ -1,0 +1,148 @@
+// In-memory ZIP and TAR. The reader borrows the archive. Iteration only
+// materialises one path, and entries can be retained for random access.
+use std.str
+use archive.zip
+use archive.tar
+pub use archive.common.{Error, Entry, Metadata, Kind, safe_path}
+
+pub enum Format {
+    Zip,
+    Tar,
+}
+
+enum Cursor {
+    Zip(zip.Reader),
+    Tar(tar.Reader),
+}
+
+pub struct Reader {
+    src: &[u8],
+    cursor: Cursor,
+}
+
+pub fn open_as(src: &[u8], format: Format) -> Result<Reader, Error> {
+    let cursor = match format {
+        Format.Zip => Cursor.Zip(zip.open(src)?),
+        Format.Tar => Cursor.Tar(tar.open(src)?),
+    }
+    Ok(Reader { src: src, cursor: cursor })
+}
+
+// A TAR filename can begin with a ZIP signature. In that case the
+// directory check fails and we still try the TAR header.
+pub fn open(src: &[u8]) -> Result<Reader, Error> {
+    if str.starts_with(src, "PK\x03\x04") || str.starts_with(src, "PK\x05\x06") {
+        let z = open_as(src, Format.Zip)
+        if z.is_ok() || src.len() < 1024 { return z }
+        let t = open_as(src, Format.Tar)
+        if t.is_ok() { return t }
+        return z
+    }
+    open_as(src, Format.Tar)
+}
+
+pub fn format(r: &Reader) -> Format {
+    match r.cursor {
+        Cursor.Zip(_) => Format.Zip,
+        Cursor.Tar(_) => Format.Tar,
+    }
+}
+
+// Replace name and advance on success. None means a checked end marker.
+pub fn next(r: &mut Reader, name: &mut [u8; >..<]) -> Result<Option<Entry>, Error> {
+    match r.cursor {
+        Cursor.Zip(z) => {
+            var c = z
+            let e = zip.next(&mut c, r.src, name)?
+            r.cursor = Cursor.Zip(c)
+            Ok(e)
+        }
+        Cursor.Tar(t) => {
+            var c = t
+            let e = tar.next(&mut c, r.src, name)?
+            r.cursor = Cursor.Tar(c)
+            Ok(e)
+        }
+    }
+}
+
+// Search from the beginning without changing the caller's cursor.
+pub fn find(r: &Reader, path: &[u8]) -> Result<Entry, Error> {
+    if !safe_path(path) { return Err(Error.UnsafePath) }
+    var cursor = open_as(r.src, format(r))?
+    var name: [u8; >..<] = []
+    loop {
+        let e = next(&mut cursor, &mut name)?.ok_or(Error.NotFound)?
+        if str.eq(&name, path) { return Ok(e) }
+    }
+}
+
+// Borrow a TAR or stored ZIP member directly from the original archive.
+pub fn view(r: &Reader, entry: Entry) -> Result<&[u8], Error> {
+    if format(r) == Format.Zip { return zip.view(r.src, entry) }
+    if entry.offset > r.src.len() || entry.size > r.src.len() - entry.offset { return Err(Error.Truncated) }
+    Ok(&r.src[entry.offset..entry.offset + entry.size])
+}
+
+// Append at most max_out bytes, leaving out unchanged on failure.
+pub fn read(r: &Reader, entry: Entry, out: &mut [u8; >..], max_out: usize) -> Result<usize, Error> {
+    if format(r) == Format.Zip { return zip.read(r.src, entry, out, max_out) }
+    if entry.size > max_out { return Err(Error.Limit) }
+    let data = view(r, entry)?
+    if !out.try_reserve(data.len()) { return Err(Error.Limit) }
+    out.extend(data)
+    Ok(data.len())
+}
+
+// A writer owns the output and, for ZIP, the pending central directory.
+// No clock or filesystem is consulted when creating an archive.
+pub struct Writer {
+    format: Format,
+    data: [u8; >..],
+    central: [u8; >..],
+    count: usize,
+    finished: bool,
+}
+
+pub fn zip_writer() -> Writer {
+    Writer { format: Format.Zip, data: [], central: [], count: 0, finished: false }
+}
+
+pub fn tar_writer() -> Writer {
+    Writer { format: Format.Tar, data: [], central: [], count: 0, finished: false }
+}
+
+pub fn add(w: &mut Writer, name: &[u8], data: &[u8], meta: Metadata, level: u8 = 0) -> Result<(), Error> {
+    if w.finished { return Err(Error.Finished) }
+    match w.format {
+        Format.Zip => {
+            zip.add(&mut w.data, &mut w.central, name, data, meta, level)?
+        }
+        Format.Tar => {
+            if level != 0 { return Err(Error.InvalidArgument) }
+            tar.add(&mut w.data, name, data, meta)?
+        }
+    }
+    w.count += 1
+    Ok(())
+}
+
+pub fn add_file(w: &mut Writer, name: &[u8], data: &[u8], level: u8 = 0) -> Result<(), Error> {
+    add(w, name, data, Metadata { kind: Kind.File, mode: 0x1A4, mtime: 0 }, level)
+}
+
+pub fn add_dir(w: &mut Writer, name: &[u8]) -> Result<(), Error> {
+    add(w, name, "", Metadata { kind: Kind.Directory, mode: 0x1ED, mtime: 0 })
+}
+
+// Repeated calls return the same view. Further additions are rejected.
+pub fn finish(w: &mut Writer) -> Result<&[u8], Error> {
+    if !w.finished {
+        match w.format {
+            Format.Zip => zip.finish(&mut w.data, &w.central, w.count)?,
+            Format.Tar => tar.finish(&mut w.data)?,
+        }
+        w.finished = true
+    }
+    Ok(&w.data[0..w.data.len()])
+}

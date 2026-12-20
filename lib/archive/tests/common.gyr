@@ -1,0 +1,32 @@
+use archive.common
+use std.str
+
+#[test]
+fn paths() {
+    assert(common.safe_path("a/b/.c"))
+    assert(common.safe_path("..hidden"))
+    assert(!common.safe_path(""))
+    assert(!common.safe_path("/x"))
+    assert(!common.safe_path("x/"))
+    assert(!common.safe_path("x//y"))
+    assert(!common.safe_path("."))
+    assert(!common.safe_path("x/.."))
+    assert(!common.safe_path("../x"))
+    assert(!common.safe_path("x/./y"))
+    assert(!common.safe_path("c:/x"))
+    assert(!common.safe_path("x\\y"))
+    assert(!common.safe_path(&[97, 0, 98]))
+    var name: [u8; >..<] = "././assets/img/"
+    common.normalize(&mut name).unwrap()
+    assert(str.eq(&name, "assets/img"))
+}
+
+#[test]
+fn dos_dates() {
+    assert(common.dos_time(1700000001) == 0x576eb1aa)
+    assert(common.unix_time(0x576eb1aa) == 1700000000)
+    assert(common.unix_time(0) == 0)
+    assert(common.dos_time(0) == 0x00210000)
+    assert(common.unix_time(common.dos_time(1700000001)) == 1700000000)
+    assert(common.unix_time(common.dos_time(5000000000)) == 4354819198)
+}

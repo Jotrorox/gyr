@@ -1,0 +1,267 @@
+// Single-disk ZIP. Iterate the central directory, even for streamed
+// archives whose local headers have no sizes. No index allocation.
+use std.bytes.{get_u16le, get_u32le, get_u64le, set_u16le, set_u32le, set_u64le}
+use std.encoding.flate
+use std.math.crc32
+use std.str
+use std.str.utf8
+use archive.common.{Error, Entry, Metadata, Kind, normalize, safe_path, unix_time, dos_time}
+
+const LOCAL: u32 = 0x04034B50
+const CENTRAL: u32 = 0x02014B50
+const DESCRIPTOR: u32 = 0x08074B50
+const STREAMED: u16 = 8
+const UTF8: u16 = 0x800
+const TIMESTAMP: u16 = 0x5455
+
+// ZIP64 replaces only saturated fields, in uncompressed/compressed/
+// offset order. Local and central headers can use different widths.
+struct Fields {
+    size: usize,
+    packed: usize,
+    offset: usize,
+    mtime: i64,
+    wide: bool,
+}
+
+fn fields(extra: &[u8], size: u32, packed: u32, offset: u32, mtime: i64) -> Result<Fields, Error> {
+    let wide = size == 0xFFFFFFFF || packed == 0xFFFFFFFF
+    var f = Fields { size: size as usize, packed: packed as usize, offset: offset as usize, mtime: mtime, wide: wide }
+    var at: usize = 0
+    var found = false
+    while at < extra.len() {
+        if extra.len() - at < 4 { return Err(Error.Corrupt) }
+        let id = get_u16le(extra, at)
+        let n = get_u16le(extra, at + 2) as usize
+        at += 4
+        if n > extra.len() - at { return Err(Error.Corrupt) }
+        if id == TIMESTAMP && n >= 5 && (extra[at] & 1) != 0 {
+            f.mtime = get_u32le(extra, at + 1) as i32 as i64
+        } else if id == 1 {
+            if found { return Err(Error.Corrupt) }
+            found = true
+            var i: usize = 0
+            if size == 0xFFFFFFFF {
+                if n < 8 { return Err(Error.Corrupt) }
+                f.size = get_u64le(extra, at) as usize
+                i += 8
+            }
+            if packed == 0xFFFFFFFF {
+                if n - i < 8 { return Err(Error.Corrupt) }
+                f.packed = get_u64le(extra, at + i) as usize
+                i += 8
+            }
+            if offset == 0xFFFFFFFF {
+                if n - i < 8 { return Err(Error.Corrupt) }
+                f.offset = get_u64le(extra, at + i) as usize
+            }
+        }
+        at += n
+    }
+    if !found && (wide || offset == 0xFFFFFFFF) { return Err(Error.Corrupt) }
+    Ok(f)
+}
+
+fn descriptor(tail: &[u8], crc: u32, f: Fields, wide: bool) -> bool {
+    if tail.len() < 12 || get_u32le(tail, 0) != crc { return false }
+    if wide {
+        return tail.len() >= 20 && get_u64le(tail, 4) == f.packed as u64 && get_u64le(tail, 12) == f.size as u64
+    }
+    get_u32le(tail, 4) as usize == f.packed && get_u32le(tail, 8) as usize == f.size
+}
+
+// Check the local header against the directory without assuming that
+// entries appear on disk in directory order. All offsets are bounded by
+// the start of the directory, including the optional data descriptor.
+fn payload(body: &[u8], c: &[u8], path: &[u8], f: Fields) -> Result<usize, Error> {
+    let at = f.offset
+    if at > body.len() || body.len() - at < 30 { return Err(Error.Corrupt) }
+    let h = &body[at..body.len()]
+    if get_u32le(h, 0) != LOCAL || get_u32le(h, 6) != get_u32le(c, 8) { return Err(Error.Corrupt) }
+    let start = 30 + path.len() + get_u16le(h, 28) as usize
+    if start > h.len() || f.packed > h.len() - start { return Err(Error.Truncated) }
+    if get_u16le(h, 26) as usize != path.len() || !str.eq(&h[30..30 + path.len()], path) { return Err(Error.Corrupt) }
+    let local = fields(&h[30 + path.len()..start], get_u32le(h, 22), get_u32le(h, 18), 0, 0)?
+    let crc = get_u32le(c, 16)
+    let streamed = (get_u16le(h, 6) & STREAMED) != 0
+    if local.packed != f.packed && !(streamed && local.packed == 0) { return Err(Error.Corrupt) }
+    if local.size != f.size && !(streamed && local.size == 0) { return Err(Error.Corrupt) }
+    let check = get_u32le(h, 14)
+    if check != crc && !(streamed && check == 0) { return Err(Error.Corrupt) }
+    if streamed {
+        // The signature is optional, and the CRC itself could equal it.
+        let tail = &h[start + f.packed..h.len()]
+        let wide = local.wide || f.wide
+        if tail.len() < 12 { return Err(Error.Truncated) }
+        if !descriptor(tail, crc, f, wide) && !(get_u32le(tail, 0) == DESCRIPTOR && descriptor(&tail[4..tail.len()], crc, f, wide)) {
+            return Err(Error.Corrupt)
+        }
+    }
+    Ok(at + start)
+}
+
+pub fn next(r: &mut Reader, src: &[u8], name: &mut [u8; >..<]) -> Result<Option<Entry>, Error> {
+    name.clear()
+    if r.remaining == 0 { return Ok(None) }
+    if r.end > src.len() || r.end - r.pos < 46 { return Err(Error.Truncated) }
+    let c = &src[r.pos..r.end]
+    if get_u32le(c, 0) != CENTRAL { return Err(Error.Corrupt) }
+    let flags = get_u16le(c, 8)
+    let method = get_u16le(c, 10)
+    // Only the two DEFLATE option bits, data descriptor and UTF-8.
+    if (flags & 0xF7F1) != 0 || (method != 0 && method != 8) || get_u16le(c, 34) != 0 {
+        return Err(Error.Unsupported)
+    }
+    let n = get_u16le(c, 28) as usize
+    let end = 46 + n + get_u16le(c, 30) as usize
+    let span = end + get_u16le(c, 32) as usize
+    if span > c.len() { return Err(Error.Truncated) }
+    if (r.remaining == 1) != (span == c.len()) { return Err(Error.Corrupt) }
+    let path = &c[46..46 + n]
+    if n == 0 || ((flags & UTF8) != 0 && !utf8.valid(path)) { return Err(Error.UnsafePath) }
+    let f = fields(&c[46 + n..end], get_u32le(c, 24), get_u32le(c, 20), get_u32le(c, 42), unix_time(get_u32le(c, 12)))?
+    if method == 0 && f.size != f.packed { return Err(Error.Corrupt) }
+    let attr = get_u32le(c, 38)
+    let unix = c[5] == 3 || c[5] == 19
+    let typ = if unix { attr >> 28 } else { 0 }
+    if typ != 0 && typ != 4 && typ != 8 { return Err(Error.Unsupported) }
+    let dir = typ == 4 || path[n - 1] == 47 || (attr & 16) != 0
+    if dir && (f.size != 0 || typ == 8) { return Err(Error.Corrupt) }
+    let mode = if unix && attr >> 16 != 0 { (attr >> 16) & 0xFFF } else if dir { 0x1ED } else { 0x1A4 }
+    let meta = Metadata { kind: if dir { Kind.Directory } else { Kind.File }, mode: mode, mtime: f.mtime }
+    let offset = payload(&src[0..r.start], c, path, f)?
+    if !name.try_reserve(n) { return Err(Error.Limit) }
+    name.extend(path)
+    normalize(name)?
+    r.pos += span
+    r.remaining -= 1
+    Ok(Some(Entry { meta: meta, offset: offset, size: f.size, packed: f.packed, method: method, crc: get_u32le(c, 16) }))
+}
+
+fn checksum(data: &[u8]) -> u32 { crc32.update(0xFFFFFFFF, data) ^ 0xFFFFFFFF }
+
+fn payload_bytes(src: &[u8], entry: Entry) -> Result<&[u8], Error> {
+    if entry.offset > src.len() || entry.packed > src.len() - entry.offset { return Err(Error.Truncated) }
+    Ok(&src[entry.offset..entry.offset + entry.packed])
+}
+
+// Verify a stored member before returning a borrowed slice.
+pub fn view(src: &[u8], entry: Entry) -> Result<&[u8], Error> {
+    if entry.method != 0 { return Err(Error.Unsupported) }
+    if entry.size != entry.packed { return Err(Error.Corrupt) }
+    let data = payload_bytes(src, entry)?
+    if checksum(data) != entry.crc { return Err(Error.Checksum) }
+    Ok(data)
+}
+
+fn append(data: &[u8], out: &mut [u8; >..]) -> Result<usize, Error> {
+    if !out.try_reserve(data.len()) { return Err(Error.Limit) }
+    out.extend(data)
+    Ok(data.len())
+}
+
+// No output is published until the lengths and checksum agree.
+pub fn read(src: &[u8], entry: Entry, out: &mut [u8; >..], max_out: usize) -> Result<usize, Error> {
+    if entry.size > max_out { return Err(Error.Limit) }
+    if entry.method == 0 { return append(view(src, entry)?, out) }
+    if entry.method != 8 { return Err(Error.Unsupported) }
+    let data = payload_bytes(src, entry)?
+    var decoded: [u8; >..] = []
+    if !decoded.try_reserve(entry.size) { return Err(Error.Limit) }
+    let span = match flate.inflate_span(data, &mut decoded, entry.size) {
+        Ok(v) => v,
+        Err(_) => return Err(Error.Corrupt),
+    }
+    if span.read != data.len() || span.written != entry.size { return Err(Error.Corrupt) }
+    if checksum(&decoded) != entry.crc { return Err(Error.Checksum) }
+    append(&decoded, out)
+}
+
+// A thread-local 32 KiB window, as for img.encode_png.
+static var Z: flate.Deflater<32768> = flate.Deflater.new()
+
+pub fn add(out: &mut [u8; >..], central: &mut [u8; >..], name: &[u8], data: &[u8], meta: Metadata, level: u8, force_zip64: bool = false) -> Result<(), Error> {
+    let dir = meta.kind == Kind.Directory
+    if level > 9 || meta.mode > 0xFFF || (dir && data.len() != 0) { return Err(Error.InvalidArgument) }
+    if name.len() > 65535 || (dir && name.len() == 65535) { return Err(Error.Limit) }
+    if !safe_path(name) || !utf8.valid(name) { return Err(Error.UnsafePath) }
+    let n = name.len() + (if dir { 1 } else { 0 })
+    let stamp_len: usize = if meta.mtime >= -2147483648 && meta.mtime <= 2147483647 { 9 } else { 0 }
+    let method: u16 = if dir || level == 0 { 0 } else { 8 }
+    // flate uses at most the cost of stored blocks. With this window
+    // each full block covers >= 16 KiB, plus splits every 65535 bytes.
+    let overhead: usize = if method == 0 { 0 } else { 12 * (data.len() / 16384 + 1) }
+    let bound = (data.len() +? overhead).ok_or(Error.Limit)?
+    let at = out.len()
+    let wide = force_zip64 || bound >= 0xFFFFFFFF || at >= 0xFFFFFFFF
+    let extra = stamp_len + (if wide { 20 } else { 0 })
+    let record = 46 + n + extra + (if wide { 8 } else { 0 })
+    let need = (bound +? (30 + n + extra)).ok_or(Error.Limit)?
+    if !out.try_reserve(need) || !central.try_reserve(record) { return Err(Error.Limit) }
+
+    var h: [u8; 30] = [0; 30]
+    set_u32le(&mut h, 0, LOCAL)
+    set_u16le(&mut h, 4, if wide { 45 } else { 20 })
+    set_u16le(&mut h, 6, UTF8)
+    set_u16le(&mut h, 8, method)
+    set_u32le(&mut h, 10, dos_time(meta.mtime))
+    set_u32le(&mut h, 14, checksum(data))
+    if wide {
+        set_u64le(&mut h, 18, 0xFFFFFFFFFFFFFFFF)
+    } else {
+        set_u32le(&mut h, 22, data.len() as u32)
+    }
+    set_u16le(&mut h, 26, n as u16)
+    set_u16le(&mut h, 28, extra as u16)
+    out.extend(&h)
+    out.extend(name)
+    if dir { out.push(47) }
+    if stamp_len != 0 {
+        var stamp: [u8; 9] = [0; 9]
+        set_u16le(&mut stamp, 0, TIMESTAMP)
+        set_u16le(&mut stamp, 2, 5)
+        stamp[4] = 1
+        set_u32le(&mut stamp, 5, meta.mtime as u32)
+        out.extend(&stamp)
+    }
+    if wide {
+        var ext: [u8; 20] = [0; 20]
+        set_u16le(&mut ext, 0, 1)
+        set_u16le(&mut ext, 2, 16)
+        set_u64le(&mut ext, 4, data.len() as u64)
+        out.extend(&ext)
+    }
+    let start = out.len()
+    if method == 0 {
+        out.extend(data)
+    } else {
+        let _ = flate.deflate(&mut Z, data, out, level)
+    }
+    let packed = out.len() - start
+    if wide {
+        set_u64le(out, start - 8, packed as u64)
+    } else {
+        set_u32le(out, at + 18, packed as u32)
+    }
+
+    // Copy the shared header fields, path and extra exactly once.
+    var c: [u8; 46] = [0; 46]
+    set_u32le(&mut c, 0, CENTRAL)
+    set_u16le(&mut c, 4, if wide { 0x032D } else { 0x0314 })
+    for i in 0..26 { c[i + 6] = out[at + 4 + i] }
+    let attr: u32 = if dir { 0x40000010 } else { 0x80000000 }
+    set_u32le(&mut c, 38, attr | ((meta.mode & 0xFFF) << 16))
+    if wide { set_u16le(&mut c, 30, (extra + 8) as u16) }
+    set_u32le(&mut c, 42, if wide { 0xFFFFFFFF } else { at as u32 })
+    central.extend(&c)
+    central.extend(&out[at + 30..start])
+    if wide {
+        // Only the central directory records the local header offset.
+        let len_at = central.len() - 18
+        set_u16le(central, len_at, 24)
+        var offset: [u8; 8] = [0; 8]
+        set_u64le(&mut offset, 0, at as u64)
+        central.extend(&offset)
+    }
+    Ok(())
+}

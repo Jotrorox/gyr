@@ -211,6 +211,10 @@ build/wasm_cli arithmetic.wasm add 17 25
 ./test/run.sh wasm
 ```
 
+### `lib/archive`
+
+[`lib/archive`](../lib/archive/README.md) reads and writes ZIP, ZIP64 and TAR in memory on Tier 3 hosts. Use `archive.next` to walk a backup, `archive.find` for one path, or `archive.build_index` and `archive.lookup` for repeated game asset loads. `archive.view` borrows stored bytes and `archive.read` copies or inflates a member under a caller-supplied size limit. Writers accept Unix permissions and modification times for distribution archives.
+
 ### Search, synchronization and reporting
 
 | Package | Use | Requirements |

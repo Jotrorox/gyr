@@ -1,0 +1,94 @@
+// The formats share a byte-oriented, relative path namespace. A directory
+// is distinguished by its kind, not by a slash in its public name.
+use std.time
+
+pub enum Error {
+    Truncated,
+    Corrupt,
+    Checksum,
+    Unsupported,
+    Limit,
+    UnsafePath,
+    InvalidArgument,
+    Finished,
+    NotFound,
+    DuplicatePath,
+}
+
+pub enum Kind {
+    File,
+    Directory,
+}
+
+pub struct Metadata {
+    pub kind: Kind,
+    pub mode: u32,
+    pub mtime: i64,
+}
+
+// Offsets refer to the original archive. No payload is copied by next.
+pub struct Entry {
+    pub meta: Metadata,
+    pub offset: usize,
+    pub size: usize,
+    pub packed: usize,
+    pub method: u16,
+    pub crc: u32,
+}
+
+pub fn safe_path(name: &[u8]) -> bool {
+    var start: usize = 0
+    for i, b in name {
+        if b == 0 || b == b'\\' || b == b':' { return false }
+        if b == b'/' {
+            if !component(&name[start..i]) { return false }
+            start = i + 1
+        }
+    }
+    component(&name[start..name.len()])
+}
+
+fn component(s: &[u8]) -> bool {
+    if s.len() == 0 { return false }
+    if s[0] != b'.' { return true }
+    s.len() > 1 && (s.len() != 2 || s[1] != b'.')
+}
+
+// Traditional tar writers often add "./" to every member.
+pub fn normalize(name: &mut [u8; >..<]) -> Result<(), Error> {
+    var start: usize = 0
+    var end = name.len()
+    while end - start >= 2 && name[start] == b'.' && name[start + 1] == b'/' {
+        start += 2
+    }
+    if end > start && name[end - 1] == b'/' { end -= 1 }
+    if !safe_path(&name[start..end]) { return Err(Error.UnsafePath) }
+    if start != 0 {
+        for i in start..end { name[i - start] = name[i] }
+    }
+    while name.len() > end - start { let _ = name.pop() }
+    Ok(())
+}
+
+// ZIP's timezone-free DOS clock is interpreted as UTC. Clamp before
+// calendar conversion so even extreme i64 timestamps are well defined.
+pub fn dos_time(mtime: i64) -> u32 {
+    let secs: i64 = if mtime < 315532800 { 315532800 } else if mtime > 4354819198 { 4354819198 } else { mtime }
+    let d = time.from_unix(secs)
+    ((d.year - 1980) as u32 << 25) | (d.month as u32 << 21) | (d.day as u32 << 16) |
+        (d.hour as u32 << 11) | (d.minute as u32 << 5) | (d.second as u32 >> 1)
+}
+
+pub fn unix_time(dos: u32) -> i64 {
+    let year = 1980 + (dos >> 25) as i32
+    let month = ((dos >> 21) & 15) as u8
+    let day = ((dos >> 16) & 31) as u8
+    let hour = (dos >> 11) & 31
+    let minute = (dos >> 5) & 63
+    let second = (dos & 31) * 2
+    if !time.is_valid_date(year, month, day) || hour > 23 || minute > 59 || second > 59 {
+        return 0
+    }
+    time.days_from_civil(year, month, day) * time.SECS_PER_DAY +
+        (hour * 3600 + minute * 60 + second) as i64
+}

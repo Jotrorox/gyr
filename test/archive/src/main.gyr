@@ -1,0 +1,46 @@
+// Repack independently generated archives through the public API.
+use archive
+use archive.zip
+use std.os.file
+use std.str
+
+fn repack(input: &[u8], output: &[u8], w: &mut archive.Writer, f: archive.Format) {
+    var src: [u8; >..] = []
+    let _ = file.read_to(input, &mut src).unwrap()
+    var r = archive.open(&src).unwrap()
+    assert(archive.format(&r) == f)
+    var name: [u8; >..<] = []
+    var count: usize = 0
+    loop {
+        let e = match archive.next(&mut r, &mut name).unwrap() {
+            Some(v) => v,
+            None => break,
+        }
+        var data: [u8; >..] = []
+        assert(archive.read(&r, e, &mut data, 100000).unwrap() == e.size)
+        let level: u8 = if f == archive.Format.Zip && e.size > 0 { 6 } else { 0 }
+        if str.eq(&name, "bin/tool") {
+            assert(e.meta.mtime == 1700000000 && e.meta.mode == 493)
+        }
+        archive.add(w, &name, &data, e.meta, level).unwrap()
+        count += 1
+    }
+    assert(count == 4)
+    file.write_all(output, archive.finish(w).unwrap()).unwrap()
+}
+
+fn main() {
+    var wide: [u8; >..] = []
+    var central: [u8; >..] = []
+    let meta = archive.Metadata { kind: archive.Kind.File, mode: 420, mtime: 0 }
+    zip.add(&mut wide, &mut central, "a", "ZIP64", meta, 6, true).unwrap()
+    zip.finish(&mut wide, &central, 1).unwrap()
+    file.write_all("wide.zip", &wide).unwrap()
+
+    var z = archive.zip_writer()
+    repack("in.zip", "out.zip", &mut z, archive.Format.Zip)
+    var t = archive.tar_writer()
+    repack("in.tar", "out.tar", &mut t, archive.Format.Tar)
+    var g = archive.tar_writer()
+    repack("gnu.tar", "gnu-out.tar", &mut g, archive.Format.Tar)
+}

@@ -1,0 +1,8 @@
+[project]
+name = "archive_interop"
+
+[target]
+host = "native"
+
+[deps]
+archive = { path = "../../lib/archive" }

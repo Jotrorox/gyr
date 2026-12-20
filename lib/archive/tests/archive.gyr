@@ -1,0 +1,104 @@
+use archive
+use std.str
+
+#[test]
+fn empty_archives() {
+    var name: [u8; >..<] = "stale"
+    let zeros: [u8; 1024] = [0; 1024]
+    var t = archive.open(&zeros).unwrap()
+    assert(archive.format(&t) == archive.Format.Tar)
+    assert(archive.next(&mut t, &mut name).unwrap().is_none())
+    assert(name.len() == 0)
+    var empty: [u8; 22] = [0; 22]
+    empty[0] = 80
+    empty[1] = 75
+    empty[2] = 5
+    empty[3] = 6
+    var z = archive.open(&empty).unwrap()
+    assert(archive.format(&z) == archive.Format.Zip)
+    assert(archive.next(&mut z, &mut name).unwrap().is_none())
+    assert(archive.find(&z, "absent").is_err())
+    assert(archive.open("short").is_err())
+}
+
+fn exercise(w: &mut archive.Writer, f: archive.Format, level: u8) {
+    assert(archive.add_file(w, "../asset", "data").is_err())
+    archive.add_dir(w, "assets").unwrap()
+    archive.add_file(w, "assets/logo", "data", level).unwrap()
+    let src = archive.finish(w).unwrap()
+    assert(archive.finish(w).unwrap().len() == src.len())
+    assert(archive.add_dir(w, "extra").is_err())
+    var r = archive.open(src).unwrap()
+    assert(archive.format(&r) == f)
+    var name: [u8; >..<] = []
+    let d = archive.next(&mut r, &mut name).unwrap().unwrap()
+    assert(d.meta.kind == archive.Kind.Directory)
+    let e = archive.find(&r, "assets/logo").unwrap()
+    assert(e.size == 4 && e.meta.mode == 420 && e.meta.mtime == 0)
+    var out: [u8; >..] = "x"
+    assert(archive.read(&r, e, &mut out, 3).is_err())
+    assert(out.len() == 1)
+    assert(archive.read(&r, e, &mut out, 4).unwrap() == 4)
+    assert(out.len() == 5 && out[0] == 120 && out[1] == 100)
+    assert(archive.next(&mut r, &mut name).unwrap().unwrap().offset == e.offset)
+    assert(archive.next(&mut r, &mut name).unwrap().is_none())
+}
+
+#[test]
+fn roundtrip() {
+    var z = archive.zip_writer()
+    exercise(&mut z, archive.Format.Zip, 6)
+    var t = archive.tar_writer()
+    exercise(&mut t, archive.Format.Tar, 0)
+}
+
+#[test]
+fn bundle_index() {
+    var z = archive.zip_writer()
+    archive.add_file(&mut z, "z", "z").unwrap()
+    archive.add_file(&mut z, "asset/b", "bb", 1).unwrap()
+    archive.add_dir(&mut z, "asset").unwrap()
+    archive.add_file(&mut z, "asset/a", "aaa").unwrap()
+    let r = archive.open(archive.finish(&mut z).unwrap()).unwrap()
+    var idx = archive.new_index()
+    assert(archive.build_index(&mut idx, &r, 4, 6).unwrap() == 6)
+    assert(archive.lookup(&idx, "asset").unwrap().meta.kind == archive.Kind.Directory)
+    assert(archive.lookup(&idx, "asset/a").unwrap().size == 3)
+    assert(archive.lookup(&idx, "asset/b").unwrap().method == 8)
+    assert(archive.lookup(&idx, "z").unwrap().size == 1)
+    assert(archive.lookup(&idx, "asset/c").is_err())
+    assert(archive.build_index(&mut idx, &r, 3, 6).is_err())
+    assert(archive.lookup(&idx, "z").is_err())
+    assert(archive.build_index(&mut idx, &r, 4, 5).is_err())
+    var t = archive.tar_writer()
+    archive.add_file(&mut t, "item", "a").unwrap()
+    archive.add_file(&mut t, "item", "bb").unwrap()
+    let tr = archive.open(archive.finish(&mut t).unwrap()).unwrap()
+    assert(archive.find(&tr, "item").unwrap().size == 1)
+    match archive.build_index(&mut idx, &tr, 2, 3) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e == archive.Error.DuplicatePath),
+    }
+    assert(archive.lookup(&idx, "item").is_err())
+}
+
+#[test]
+fn stored_views() {
+    var z = archive.zip_writer()
+    archive.add_file(&mut z, "raw", "a\0b").unwrap()
+    archive.add_file(&mut z, "packed", "abc", 9).unwrap()
+    var bytes: [u8; >..] = []
+    bytes.extend(archive.finish(&mut z).unwrap())
+    let r = archive.open(&bytes).unwrap()
+    let item = archive.find(&r, "raw").unwrap()
+    assert(str.eq(archive.view(&r, item).unwrap(), "a\0b"))
+    assert(archive.view(&r, archive.find(&r, "packed").unwrap()).is_err())
+    bytes[item.offset] = 0
+    assert(archive.view(&r, item).is_err())
+
+    var t = archive.tar_writer()
+    archive.add_file(&mut t, "PK\x03\x04", "x").unwrap()
+    let tr = archive.open(archive.finish(&mut t).unwrap()).unwrap()
+    let e = archive.find(&tr, "PK\x03\x04").unwrap()
+    assert(str.eq(archive.view(&tr, e).unwrap(), "x"))
+}

@@ -1,4 +1,6 @@
 [package]
+description = "Raft distributed consensus and replication"
 name = "raft"
 version = "0.1.0"
 tier = 1
+device_test = "core.gyr"

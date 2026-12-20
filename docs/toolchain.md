@@ -98,7 +98,7 @@ my-sensor = { path = "../my-sensor" }
 | `[c]` | C interop inputs and limits | `libs`, `shared`, `headers`, `symbols`, `blobs`, `heap`, `stack_bound` |
 | `[comptime]` | Compile-time I/O permissions and limits | `allow`, `budget` |
 | `[bench]` | Benchmark configuration | `runs`, `tolerance` |
-| `[deps]` | External path and git dependencies | `{ path = "..." }`, `{ git = "...", tag = "..." }`, `{ git = "...", rev = "..." }` |
+| `[deps]` | Bundled, path and git dependencies | `{ lib = "..." }`, `{ path = "..." }`, `{ git = "...", tag = "..." }`, `{ git = "...", rev = "..." }` |
 | `[esp]`, `[partitions]` | ESP32 flash layout and partition tables | Flash mode, frequency, size, partition entries |
 | `[size]`, `[examples]`, `[hardware]` | Driver size budgets and board metadata | Target size caps, example paths, `tested_on`, `boards` |
 
@@ -108,6 +108,36 @@ External packages in `[deps]` resolve from local paths or git repositories cache
 
 - Run `gyr check --deps FILE` to print resolved dependency paths, git tags or commits, and cache hits.
 - Pass `--locked` to any command to fail if a dependency is missing from `gyr.lock` or does not match the locked commit.
+
+### Finding and managing bundled libraries
+
+```sh
+gyr lib list
+gyr lib search database
+gyr lib info postgres --json
+gyr lib add gui img
+gyr lib tree
+gyr lib remove img
+gyr lib doctor
+```
+
+All `lib` commands accept `--json`. The output is one object with `ok` and
+`diagnostics`. Use `packages` for discovery, `dependencies` for a project
+graph and `results` for a matrix. Search matches package names and descriptions
+without regard to ASCII case. Info lists public modules, documentation and
+example locations, `[c]` shared libraries by OS, minimum tier, additional
+capabilities and required standard library features. Its target list checks
+the installed manifests against the declared tier and requirements. Use the
+matrix to check a particular workload.
+
+Add and remove edit the nearest `gyr.toml`, including from a subdirectory.
+They validate the entire request before replacing the file. Adding an existing
+bundled dependency is harmless. Removal accepts direct bundled dependencies
+only. A transitive dependency can still appear in the tree. Run a normal
+`gyr check` or build to refresh the lockfile. Doctor resolves the graph offline,
+checks requested features and checks `src/main.gyr` when present. For example,
+after adding `postgres`, enable `features = { net = ["tls"] }` in `[std]`.
+Outside a project, tree and doctor inspect the installed packages.
 
 ### RV32 flash optimization
 
@@ -142,7 +172,7 @@ for multi-file modules are included in their module totals. See the
 | `gyr test [PATH] [--filter NAME] [--target PART \| --host HOST]` | Runs `#[test]` functions in the simulator for bare-metal targets or natively as isolated processes for hosts. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host for a `[project]`, else the ATtiny85 simulator (a `[package]`'s tests, or files outside any project). A suite whose `gyr.toml` has `[project] requires` that the part lacks (`requires = ["fpu32"]` under `--target rp2040`) prints `skip` with the reason and counts neither as passed nor failed. |
 | `gyr clean [DIR] [--prune]` | Empties the build cache of the project at or above `DIR` (default: the current directory), its `.gyr/cache`, or the directory `$GYR_CACHE` names, and prints what it removed. `--prune` removes only the entries the limits below do not keep. Only the cache's own files go: `.gyr/bench` and `.gyr/stacks` stay. |
 | `gyr fmt FILE` | Formats `.gyr` source files in place. Use `--check` to verify formatting without editing, or `-o -` to write to stdout. |
-| `gyr doc [PATH ...] [-o FILE] [--format html \| md] [--private]` | Writes a [single-file API reference](#generating-api-documentation) for source files, directories or projects. |
+| `gyr doc [PATH ...] [-o FILE] [--format html \| md \| json] [--private]` | Writes a [single-file API reference](#generating-api-documentation) for source files, directories or projects. |
 | `gyr lsp` | Starts the built-in [language server](lsp.md) over standard input and output. |
 
 `gyr build`, `gyr check` and `gyr run` without a path use the project in the working directory (`.` when it holds `gyr.toml` and `src/main.gyr`); `gyr test` without a path looks under `.`. `--host native`, or a bare `--host` (last, or followed by an option or by an argument with `.` or `/`, such as `gyr test --host .`), names the machine gyr runs on.
@@ -170,7 +200,7 @@ gyr doc lib/gfx -o gfx.md
 gyr doc src/main.gyr --private --format md -o -
 ```
 
-All inputs go into one file. With no paths, Gyr reads the current directory. For a directory with `gyr.toml` and `src/`, it documents `src/`. For other directories it visits `.gyr` files recursively in path order, skipping hidden entries. Each file is parsed independently without resolving imports, choosing a target or executing compile-time code. Syntax errors leave any existing output untouched.
+All inputs go into one file. With no paths, Gyr reads the current directory. For a directory with `gyr.toml` and `src/`, it documents `src/`. For other directories it visits `.gyr` files recursively in path order, skipping hidden entries. Each file is parsed independently without choosing a target or executing compile-time code. Syntax errors leave any existing output untouched.
 
 A `.md` or `.markdown` output name selects Markdown. An explicit `--format html` or `--format md` takes precedence. Without `-o`, Markdown goes to `doc.md`. Use `-o -` to print either format to standard output.
 
@@ -184,6 +214,43 @@ By default, the reference includes `pub` declarations, re-exports and public str
 // Returns the next counter value.
 pub fn increment(n: u32) -> u32 { n + 1 }
 ```
+
+#### Combined reference, examples and API checks
+
+```sh
+gyr doc --all
+gyr doc --test lib/search
+gyr doc --check lib/gui --json
+gyr api snapshot lib/search -o before.json
+gyr doc --json lib/search -o after.json
+gyr api diff before.json after.json
+gyr api diff v0.1.0 HEAD --json
+```
+
+`--all` indexes installed `std` and `lib` together. Search for a qualified
+name such as `search.Hit`. HTML signature links follow local and qualified
+names and file imports, including aliases, within the generated index.
+Unresolved references remain text. The index is source-based and may contain
+several target variants. Badges describe declared requirements. They do
+not guarantee that the implementation builds on a particular target.
+
+`--check` lists undocumented public declarations, fields, variants and trait methods and exits 1
+when any are missing. `--test` looks for fenced `gyr` examples in line
+comments and the input directory's README.md. A complete `fn main()` program
+or a block with `#[test]` runs on the native host. Use a `gyr,run` fence to
+run statements inside a generated main. Other fragments are skipped.
+Each example gets a temporary project and a ten-second timeout by default
+(`--until TIME`). Only test trusted sources. Examples run with the caller's
+permissions.
+
+`--json`, `--format json`, a `.json` output, and `api snapshot` produce
+a `symbols` array with module, name, kind, canonical signature and location.
+JSON defaults to stdout. Diff accepts snapshots or Git revisions. At the Gyr
+root, revisions cover `std/` and `lib/`. Inside a package, they cover the
+current directory at both revisions. Removed symbols and changes to a public
+signature are flagged as potentially breaking (exit 1). Additions alone
+pass. This is a conservative source comparison. It ignores function bodies,
+comments and line numbers and cannot establish binary compatibility.
 
 #### Trap locations
 
@@ -203,6 +270,50 @@ A host program's shared trap handler writes one line to stderr and exits with st
 | `gyr run --gpu-debug PROJECT` | Enables [GPU validation and frame tracing](graphics.md#gpu-diagnostics). Also available on `build`. |
 | `gyr check --emit-shaders DIR PROJECT` | Exports Metal or Vulkan images for [live shader editing](graphics.md#live-shader-editing). |
 | `gyr prof --gpu FILE [--until 20s]` | Reads GPU timestamp queries per frame and prints frame rate, frame interval percentiles, and mean GPU time per shader stage. |
+
+#### Library compatibility and resource use
+
+```sh
+gyr lib matrix
+gyr lib matrix img --targets all --json
+gyr lib matrix raft --targets native,rp2040
+gyr size --lib mqtt
+gyr size --lib raft --target rp2040 --compare HEAD --json
+gyr bench --compare main
+```
+
+Matrix defaults to all installed hosts and devices. A comma-separated list
+selects a subset. Each row describes the package's `tests/` image, including
+the harness, linked dependencies and reachable code. `[package] device_test`
+can select one file in that directory for devices. Raft uses `core.gyr` to
+exercise the in-memory implementation. `test_fixtures` lists files required
+in the working directory for execution, such as QUIC's test certificate and
+key. Use the package test script when it needs to prepare these files.
+
+A failed requirement skips compilation. A compatible manifest leads to an
+actual build and, when possible, execution in the simulator, natively or
+through a configured host runner. Inspect `compiled`, `ran`, `passed`,
+`failed` and `reason` separately. Incompatibilities and cross-build failures
+are report rows. Failed tests return a nonzero exit code.
+`size --lib` defaults to the native host and only builds the test image.
+
+Sizes are bytes. `image` is the executable size or device flash footprint,
+`flash` applies to devices, `ram` counts static storage, and `stack` is
+the compiler's main stack bound. `data_stack` is the data-stack region,
+which can include guards and virtual address reservations on hosts. It can
+overlap static RAM on devices. These columns should not be added together.
+When a host test reports resident bytes, `data_stack_high_water` lists the
+largest observed usage of each stack across the tests, in stack order.
+Unavailable or unbounded values appear as a dash or JSON null.
+
+`--compare REV` uses Git and tar to export a temporary copy without switching
+branches. Size and matrix rebuild the same workload from the revision's
+`lib/` and report signed byte deltas (current minus baseline). Bench runs
+the baseline first, matches benchmark names within each root and reports
+median and image changes. Supply paths relative to the working directory.
+Benchmark comparisons leave the saved last run alone and work with
+`--check-regression PCT`. Choose trusted revisions because benchmarks execute
+code from them. Both sides use the running compiler.
 
 #### Checking benchmark regressions
 

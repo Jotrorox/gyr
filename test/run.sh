@@ -631,6 +631,7 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	run new sh "$root/test/new/run.sh" "$OUT/gyr" "$root"
 	# gyr doc: standalone HTML, Markdown and project discovery.
 	run doc sh "$root/test/doc/run.sh" "$OUT/gyr"
+	run library sh "$root/test/library.sh" "$OUT/gyr" "$root"
 	# No user-visible string in src/ or tools/ cites a missing docs/*.md.
 	run docrefs sh "$root/test/docrefs.sh"
 	# Windows on x86-64 (docs/windows.md §8): hello's size and its PE read

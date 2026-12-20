@@ -2,6 +2,7 @@
 #define _DARWIN_C_SOURCE   /* macOS: mkdtemp, which POSIX puts in stdlib.h */
 
 #include "driver.h"
+#include "library.h"
 #include "cache.h"
 #include "accel.h"
 #include "guard.h"
@@ -125,6 +126,8 @@ static const struct {
 	[CMD_GPU] = {"gpu", cmd_gpu},
 	[CMD_TEST] = {"test", cmd_test},
 	[CMD_FMT] = {"fmt", cmd_fmt},
+	[CMD_LIB] = {"lib", cmd_lib},
+	[CMD_API] = {"api", cmd_api},
 	[CMD_DOC] = {"doc", cmd_doc},
 	[CMD_CLEAN] = {"clean", cmd_clean},
 	[CMD_SIZE] = {"size", cmd_size},
@@ -197,7 +200,8 @@ int driver_run(const struct opts *o)
 			/* the program's arguments, a file, a new project's name */
 			continue;
 		if (o->cmd == CMD_LEX || o->cmd == CMD_PARSE || o->cmd == CMD_TEST ||
-		    o->cmd == CMD_FMT || o->cmd == CMD_DOC ||
+		    o->cmd == CMD_FMT || o->cmd == CMD_DOC || o->cmd == CMD_LIB ||
+		    o->cmd == CMD_API || (o->cmd == CMD_SIZE && o->lib) ||
 		    o->cmd == CMD_CPARSE || o->cmd == CMD_LINK ||
 		    o->cmd == CMD_CLEAN || stat(in, &st) != 0 || !S_ISDIR(st.st_mode))
 			continue;
@@ -208,6 +212,8 @@ int driver_run(const struct opts *o)
 			n--;
 		snprintf(project_main[k], sizeof project_main[k], "%.*s/src/main.gyr", (int)n, in);
 		if (stat(project_main[k], &st) != 0) {
+			if (o->cmd == CMD_BENCH)
+				continue;  /* discover benches/ in a project without main */
 			error_plain("%.*s is a directory without src/main.gyr, not a project", (int)n, in);
 			diag_summary();
 			return EXIT_USAGE;
@@ -652,7 +658,7 @@ static const char *split_target(const char *target, char *dev, size_t cap, const
 
 /* Does std's hal/devices/NAME hold a RISC-V core section, a NAME.riscv.gyr
  * file (docs/manifest.md §24.10)? */
-static int has_riscv_section(const char *std, const char *name)
+int driver_has_riscv(const char *std, const char *name)
 {
 	char dir[2048];
 	snprintf(dir, sizeof dir, "%s/hal/devices/%s", std, name);
@@ -2088,7 +2094,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 	if (hm->arch == HOST_ARCH_AARCH64) {
 		unsigned f = (p->opt == 2 ? HOST_OPT_SPEED : 0) | (o->debug ? HOST_OPT_DEBUG : 0) |
 			     (o->check_roots ? HOST_OPT_CHECK_ROOTS : 0) | (dyn ? HOST_OPT_DYNAMIC : 0) |
-			     (extra & (HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS | HOST_OPT_LIB |
+			     (extra & (HOST_OPT_MEASURE | HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS | HOST_OPT_LIB |
 				       HOST_OPT_SHARED | HOST_OPT_PROF));
 		/* a Mach-O is signed with its file's name, as codesign and gyr
 		 * sign name it (docs/host.md §11) */
@@ -2105,7 +2111,7 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 		/* the x86-64 backend (docs/x64.md): the same image record */
 		unsigned f = (p->opt == 2 ? HOST_OPT_SPEED : 0) | (o->debug ? HOST_OPT_DEBUG : 0) |
 			     (o->check_roots ? HOST_OPT_CHECK_ROOTS : 0) |
-			     (extra & (HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS | HOST_OPT_PROF |
+			     (extra & (HOST_OPT_MEASURE | HOST_OPT_TEST | HOST_OPT_BENCH | HOST_OPT_STATICS | HOST_OPT_PROF |
 				       HOST_OPT_LIB | HOST_OPT_SHARED));
 		const char *ident = path;
 		for (const char *q = path; q && *q; q++)
@@ -3915,6 +3921,12 @@ static void size_shader(const struct opts *o, struct program *p)
 
 int cmd_size(const struct opts *o)
 {
+	if (o->lib)
+		return cmd_lib(o);
+	if (o->compare) {
+		error_plain("size: --compare requires --lib NAME");
+		return EXIT_USAGE;
+	}
 	if (o->driver)
 		return size_driver(o);
 	if (o->ninputs == 0) {
@@ -5719,7 +5731,7 @@ int cmd_new(const struct opts *o)
 		} else {
 			const char *part = split_target(o->target, dev, sizeof dev, &arch);
 			if (strchr(part, '.') || strchr(part, '/') || !new_has_manifest(std, "devices", part) ||
-			    (arch && !has_riscv_section(std, part))) {
+			    (arch && !driver_has_riscv(std, part))) {
 				new_list_manifests(std, "devices", 0, list, sizeof list);
 				error_plain("new: no device manifest for target '%s'; devices: %s", o->target,
 					    list);
@@ -5853,7 +5865,7 @@ int cmd_device(const struct opts *o)
 		}
 		snprintf(names[n++], 32, "%.31s", e->d_name);
 		/* a second core section is listed as a part of its own (§24.10) */
-		if (n < DEVICE_MAX && strlen(e->d_name) + 6 < 32 && has_riscv_section(std, e->d_name))
+		if (n < DEVICE_MAX && strlen(e->d_name) + 6 < 32 && driver_has_riscv(std, e->d_name))
 			snprintf(names[n++], 32, "%.25s-riscv", e->d_name);
 	}
 	closedir(dp);
@@ -5969,7 +5981,7 @@ static uint32_t known_uf2(const struct opts *o, struct uf2_part *parts)
 		/* each core section: the RISC-V one has a family of its own (§24.10) */
 		char rv[32];
 		snprintf(rv, sizeof rv, "%.25s-riscv", e->d_name);
-		for (int k = 0; k < 1 + has_riscv_section(std, e->d_name) && n < FLASH_MAX_UF2; k++) {
+		for (int k = 0; k < 1 + driver_has_riscv(std, e->d_name) && n < FLASH_MAX_UF2; k++) {
 			struct opts d = *o;
 			d.ninputs = 0;
 			d.target = k ? rv : e->d_name;
@@ -6824,7 +6836,8 @@ static int test_verdict(const struct test_sites *sites, const struct node *fn,
 	char why[300], at[256];
 	span sp = fn->nsp;
 	if (r->stop == SIM_STOP_BREAK && r->verdict == 2 && !r->reset) {
-		printf("ok        %-*s  %" PRIu64 " cycles\n", width, fn->name, r->cycles);
+		if (width >= 0)
+			printf("ok        %-*s  %" PRIu64 " cycles\n", width, fn->name, r->cycles);
 		return 1;
 	}
 	if (r->verdict >= 0x80) {
@@ -6858,7 +6871,8 @@ static int test_verdict(const struct test_sites *sites, const struct node *fn,
 	} else {
 		snprintf(why, sizeof why, "it stopped without a verdict (verdict byte 0x%02x)", r->verdict);
 	}
-	printf("FAIL      %-*s  %s\n", width, fn->name, why);
+	if (width >= 0)
+		printf("FAIL      %-*s  %s\n", width, fn->name, why);
 	if (r->reset && !(r->verdict & 0xC0)) {
 		char *cut = strstr(why, " at ");
 		*cut = '\0';   /* the diagnostic says where */
@@ -6937,8 +6951,11 @@ static void host_test_run(const char *path, const char *dir, const char *name, c
 	r->status = -1;
 	char karg[16], cmd[RUN_CMD_MAX];
 	snprintf(karg, sizeof karg, "%u", k);
-	const char *args[1] = {karg};
-	if (container && container_cmd(cmd, sizeof cmd, container, dir, name, args, 1) != 0) {
+	/* Only generated harnesses consume a selector. A whole-program
+	 * benchmark must see the same arguments as a normal invocation. */
+	char *selector = k == UINT32_MAX ? NULL : karg;
+	const char *args[1] = {selector};
+	if (container && container_cmd(cmd, sizeof cmd, container, dir, name, args, selector ? 1 : 0) != 0) {
 		error_plain("test: the container command with its arguments is over RUN_CMD_MAX = %d bytes",
 			    RUN_CMD_MAX);
 		return;
@@ -6950,7 +6967,7 @@ static void host_test_run(const char *path, const char *dir, const char *name, c
 	fflush(stderr);
 #ifdef _WIN32
 	char *sh_argv[] = {GYR_SH, "-c", cmd, NULL};
-	char *img_argv[] = {(char *)path, karg, NULL};
+	char *img_argv[] = {(char *)path, selector, NULL};
 	pid_t pid = gyr_spawn((const char *const *)(container ? sh_argv : img_argv), 0, -1, fd[1], fd[1]);
 	if (pid < 0) {
 		close(fd[0]);
@@ -6974,7 +6991,7 @@ static void host_test_run(const char *path, const char *dir, const char *name, c
 			char *argv[] = {GYR_SH, "-c", cmd, NULL};
 			execv(argv[0], argv);
 		} else {
-			char *argv[] = {(char *)path, karg, NULL};
+			char *argv[] = {(char *)path, selector, NULL};
 			execv(argv[0], argv);
 		}
 		_exit(127);
@@ -7097,7 +7114,8 @@ static void host_run_fail(const char *what, const struct node *fn, const char *w
 {
 	char text[400];
 	snprintf(text, sizeof text, "%s", why);
-	printf("FAIL      %-*s  %s\n", width, fn->name, text);
+	if (width >= 0)
+		printf("FAIL      %-*s  %s\n", width, fn->name, text);
 	if (site) {
 		char *cut = strstr(text, " at ");
 		*cut = '\0';
@@ -7115,7 +7133,8 @@ static int host_test_verdict(const struct a64_image *img, const struct node *fn,
 	char why[400];
 	span sp = fn->nsp;
 	if (r->status == 2 && !r->trapped && !r->timed_out) {
-		printf("ok        %s\n", fn->name);
+		if (width >= 0)
+			printf("ok        %s\n", fn->name);
 		return 1;
 	}
 	int site = host_run_why(img, r, limit_ms, 0, why, sizeof why, &sp);
@@ -7278,7 +7297,7 @@ static void size_stacks(const struct opts *o, struct program *p)
  * the host is this machine, else through its container. 0, or -1 when
  * nothing could run. */
 static int test_host(const struct opts *o, struct program *p, const struct test_set *ts,
-		     const char *label, uint32_t *passed, uint32_t *failed)
+		     const char *label, uint32_t *passed, uint32_t *failed, struct measurement *m, int run)
 {
 	const struct host_manifest *hm = p->host_mf;
 	const char *container = host_is_native(hm) ? NULL : host_container(p);
@@ -7288,7 +7307,7 @@ static int test_host(const struct opts *o, struct program *p, const struct test_
 			    "limit (a number and ns, us, ms, s or min)", o->until);
 		return -1;
 	}
-	if (!host_is_native(hm) && !container) {
+	if (!m && !host_is_native(hm) && !container) {
 		error_plain("test: host %s is not this machine, and neither gyr.toml's [run] container "
 			    "nor %s names a command to run its image in (docs/targets.md)",
 			    hm->name, host_container_var(hm));
@@ -7296,7 +7315,20 @@ static int test_host(const struct opts *o, struct program *p, const struct test_
 	}
 	struct host_build hb;
 	int res = -1;
-	if (host_backend_flags(o, p, &hb, HOST_OPT_TEST, "test") == 0) {
+	if (host_backend_flags(o, p, &hb, HOST_OPT_TEST | (m ? HOST_OPT_MEASURE : 0), "test") == 0) {
+		if (m) {
+			m->compiled = 1;
+			m->image = (int64_t)hb.size;
+			m->ram = (int64_t)(hb.a64->data_size + hb.a64->bss_size);
+			if (hb.a64->stack_bound && hb.a64->stack_bound != STACK_INF)
+				m->stack = (int64_t)hb.a64->stack_bound;
+			if (!run || (!host_is_native(hm) && !container)) {
+				if (run)
+					snprintf(m->reason, sizeof m->reason, "no runner for %s", hm->name);
+				host_build_free(&hb);
+				return 0;
+			}
+		}
 		const char *tmp = getenv("TMPDIR");
 		char dir[4096], path[4200];
 		snprintf(dir, sizeof dir, "%s/gyr-test.XXXXXX", tmp && *tmp ? tmp : "/tmp");
@@ -7305,7 +7337,8 @@ static int test_host(const struct opts *o, struct program *p, const struct test_
 		} else {
 			snprintf(path, sizeof path, "%s/test", dir);
 			if (host_write(&hb, hm, path) == 0) {
-				printf("test      %s (%s, %u test%s, %zu bytes of image)\n", label, hm->name,
+				if (!m)
+					printf("test      %s (%s, %u test%s, %zu bytes of image)\n", label, hm->name,
 				       ts->n, ts->n == 1 ? "" : "s", hb.size);
 				int width = 0;
 				for (uint32_t k = 0; k < ts->n; k++)
@@ -7321,12 +7354,16 @@ static int test_host(const struct opts *o, struct program *p, const struct test_
 							hw[s] = r.stacks[s];
 					if (r.nstacks > nhw)
 						nhw = r.nstacks;
-					if (host_test_verdict(hb.a64, ts->t[k].fn, &r, limit, width))
+					if (host_test_verdict(hb.a64, ts->t[k].fn, &r, limit, m ? -1 : width))
 						(*passed)++;
 					else
 						(*failed)++;
 				}
-				if (nhw && p->stacks)
+				if (m && nhw) {
+					m->nresident = nhw;
+					m->resident = arena_alloc(m->a, nhw * sizeof *hw);
+					memcpy(m->resident, hw, nhw * sizeof *hw);
+				} else if (nhw && p->stacks)
 					stacks_last_save(p->toml && p->proj ? p->proj : "", label, hm->name,
 							 p->stacks, hw, nhw);
 				res = 0;
@@ -7432,8 +7469,19 @@ static uint32_t test_files(const char *dir, char (*files)[1024], uint32_t max)
 /* Builds the tests of one root (a test directory, or the files given) into
  * one image and runs each in the simulator. Adds to *passed and *failed;
  * returns -1 when nothing could run. */
+static void measure_device(struct measurement *m, uint32_t flash, const struct stack_info *stack)
+{
+	m->compiled = 1;
+	m->flash = m->image = flash;
+	if (stack) {
+		m->ram = stack->img->statics;
+		if (stack->bound != STACK_INF)
+			m->stack = (int64_t)stack->bound;
+	}
+}
+
 static int test_root(const struct opts *o, const char *label, const char *const *files, int nfiles,
-		     uint32_t *passed, uint32_t *failed)
+		     uint32_t *passed, uint32_t *failed, struct measurement *report, int run)
 {
 	struct opts d = *o;
 	d.ninputs = 0;
@@ -7454,25 +7502,32 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 	int rc, res = -1;
 	int fe = front_end(&d, &p, &rc, 0);
 	char toml[1100], why[384];
+	if (fe && report)
+		report->data = p.stacks ? (int64_t)p.stacks->region : 0;
 	if (fe && p.toml)
 		snprintf(toml, sizeof toml, "%sgyr.toml", p.proj ? p.proj : "");
 	if (fe && !ts->n && !diag_error_count()) {
-		if (!o->test_filter)
+		if (!o->test_filter && !report)
 			printf("test      %s: no #[test] functions\n", label);
 		res = 0;
 	} else if (fe && p.toml && deps_suite_unmet(&p, toml, why, sizeof why)) {
 		/* [project] requires what this part has not: the suite is not
 		 * run here, and fails nothing (docs/toolchain.md) */
-		printf("skip      %s (%s, %u test%s): %s\n", label, p.host_mf ? p.host_mf->name :
+		if (report)
+			snprintf(report->reason, sizeof report->reason, "%s", why);
+		else
+			printf("skip      %s (%s, %u test%s): %s\n", label, p.host_mf ? p.host_mf->name :
 		       p.manifest ? p.manifest->name : "?", ts->n, ts->n == 1 ? "" : "s", why);
 		res = 0;
 	} else if (fe && p.host_mf) {
-		res = test_host(o, &p, ts, label, passed, failed);
+		res = test_host(o, &p, ts, label, passed, failed, report, run);
 	} else if (fe && thumb_target(p.manifest)) {
 		struct ir_program *ir = NULL;
 		struct thumb_image *img = backend_thumb(&d, &p, &ir);
 		struct cm_machine m;
-		if (img && cm_machine_from_manifest(p.manifest, &m) == 0) {
+		if (img && report)
+			measure_device(report, thumb_flash_size(img), img->stack);
+		if (img && run && cm_machine_from_manifest(p.manifest, &m) == 0) {
 			uint64_t limit = m.clock_hz;   /* 1 s of the part's time */
 			if (o->until) {
 				arena a = {0};
@@ -7488,7 +7543,8 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 			for (uint32_t i = 0; i < img->ntraps; i++)
 				sites.s[i] = (struct test_site){((img->traps[i].at - img->base) / 2) & 0xFFF,
 								img->traps[i].reason, img->traps[i].sp};
-			printf("test      %s (%s, %u test%s, %u bytes of flash)\n", label, m.name, ts->n,
+			if (!report)
+				printf("test      %s (%s, %u test%s, %u bytes of flash)\n", label, m.name, ts->n,
 			       ts->n == 1 ? "" : "s", img->size);
 			int width = 0;
 			for (uint32_t k = 0; k < ts->n; k++)
@@ -7497,7 +7553,7 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 			for (uint32_t k = 0; k < ts->n; k++) {
 				struct test_run r;
 				test_run_cm(img, &m, k, limit, &r);
-				if (test_verdict(&sites, ts->t[k].fn, &r, limit, m.clock_hz, width))
+				if (test_verdict(&sites, ts->t[k].fn, &r, limit, m.clock_hz, report ? -1 : width))
 					(*passed)++;
 				else
 					(*failed)++;
@@ -7511,7 +7567,9 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 		struct ir_program *ir = NULL;
 		struct avr_image *img = backend(&d, &p, &ir);
 		struct sim_device dev;
-		if (img && device_from_manifest(p.manifest, &dev) == 0) {
+		if (img && report)
+			measure_device(report, img->flash_size, img->stack);
+		if (img && run && device_from_manifest(p.manifest, &dev) == 0) {
 			uint64_t limit = dev.clock_hz;   /* 1 s of the part's time */
 			if (o->until) {
 				arena a = {0};
@@ -7527,7 +7585,8 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 				abort();
 			for (uint32_t i = 0; i < nw; i++)
 				w[i] = (uint16_t)(img->flash[2 * i] | img->flash[2 * i + 1] << 8);
-			printf("test      %s (%s, %u test%s, %u bytes of flash)\n", label, dev.name, ts->n,
+			if (!report)
+				printf("test      %s (%s, %u test%s, %u bytes of flash)\n", label, dev.name, ts->n,
 			       ts->n == 1 ? "" : "s", img->flash_size);
 			int width = 0;
 			for (uint32_t k = 0; k < ts->n; k++)
@@ -7542,7 +7601,7 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 			for (uint32_t k = 0; k < ts->n; k++) {
 				struct test_run r;
 				test_run(img, &dev, w, nw, k, limit, &r);
-				if (test_verdict(&sites, ts->t[k].fn, &r, limit, dev.clock_hz, width))
+				if (test_verdict(&sites, ts->t[k].fn, &r, limit, dev.clock_hz, report ? -1 : width))
 					(*passed)++;
 				else
 					(*failed)++;
@@ -7559,6 +7618,39 @@ static int test_root(const struct opts *o, const char *label, const char *const 
 	program_free(&p);
 	fflush(stdout);
 	return rc != 0 ? -2 : res;
+}
+
+void driver_measure(arena *a, const struct opts *o, const char *tests, int run, struct measurement *m)
+{
+	struct opts d = *o;
+	d.cmd = CMD_TEST;
+	d.no_lock = 1;
+	d.lib = d.json = 0;
+	*m = (struct measurement){.a = a, .flash = -1, .ram = -1, .stack = -1, .image = -1, .data = -1};
+	struct first_error fe = {0};
+	diag_set_sink(first_error_sink, &fe);
+	char files[OPTS_MAX_INPUTS + 1][1024];
+	const char *fl[OPTS_MAX_INPUTS];
+	uint32_t n = 0;
+	if (ends_with(tests, ".gyr")) {
+		if (lib_exists(tests) && strlen(tests) < sizeof files[0]) {
+			strcpy(files[0], tests);
+			n = 1;
+		}
+	} else
+		n = test_files(tests, files, OPTS_MAX_INPUTS + 1);
+	if (n > OPTS_MAX_INPUTS)
+		error_plain("more than OPTS_MAX_INPUTS = %d test files", OPTS_MAX_INPUTS);
+	else if (n) {
+		for (uint32_t i = 0; i < n; i++)
+			fl[i] = files[i];
+		test_root(&d, tests, fl, (int)n, &m->passed, &m->failed, m, run);
+		m->ran = m->passed || m->failed;
+	}
+	if (fe.n || (!m->compiled && !m->reason[0]))
+		snprintf(m->reason, sizeof m->reason, "%s", fe.n ? fe.text : "no test image");
+	diag_set_sink(NULL, NULL);
+	diag_reset();
 }
 
 /* gyr test (docs/tools.md §2): every test directory under each directory
@@ -7605,7 +7697,7 @@ int cmd_test(const struct opts *o)
 	if (ngiven) {
 		char label[1024];
 		snprintf(label, sizeof label, "%s%s", given[0], ngiven > 1 ? " …" : "");
-		if (test_root(o, label, given, ngiven, &passed, &failed) == -2)
+		if (test_root(o, label, given, ngiven, &passed, &failed, NULL, 1) == -2)
 			rc = -1;
 	}
 	for (uint32_t r = 0; r < nroots && rc == 0; r++) {
@@ -7613,7 +7705,7 @@ int cmd_test(const struct opts *o)
 		const char *fl[OPTS_MAX_INPUTS];
 		for (uint32_t i = 0; i < n; i++)
 			fl[i] = files[i];
-		if (test_root(o, roots[r], fl, (int)n, &passed, &failed) == -2)
+		if (test_root(o, roots[r], fl, (int)n, &passed, &failed, NULL, 1) == -2)
 			rc = -1;
 	}
 	if (!passed && !failed && o->test_filter && !rc && !diag_error_count())
@@ -7971,7 +8063,21 @@ static void json_str(FILE *f, const char *s)
 }
 
 /* What one gyr bench command has seen, across its roots. */
+struct bench_baseline {
+	arena a;
+	struct revision rev;
+	const char *host;
+	size_t image;
+	uint32_t n;
+	struct {
+		const char *name;
+		uint64_t ns;
+	} rows[BENCH_MAX];
+};
+
 struct bench_run {
+	struct bench_baseline *base;
+	int recording;
 	uint32_t ok, noisy, failed, regression_pct;
 	FILE *json;                  /* --json: the roots' objects, joined */
 	int json_roots;
@@ -8037,8 +8143,17 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 	struct bench_res *rs = calloc(bs->n, sizeof *rs);
 	if (!rs)
 		abort();
-	struct bench_last last;
-	bench_last_load(&last, p->toml && p->proj ? p->proj : "");
+	struct bench_last last = {0};
+	struct bench_baseline *base = br->base;
+	if (!base)
+		bench_last_load(&last, p->toml && p->proj ? p->proj : "");
+	else if (br->recording) {
+		base->image = hb.size;
+		base->host = arena_strndup(&base->a, hm->name, strlen(hm->name));
+	} else if (strcmp(base->host, hm->name)) {
+		error_plain("bench: baseline host %s differs from %s", base->host, hm->name);
+		goto cleanup_bench;
+	}
 	if (host_write(&hb, hm, path) == 0) {
 		int fake = bench_fake_on();
 		uint64_t hz = 0;
@@ -8048,7 +8163,7 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 			b->sp = b->fn->nsp;
 			for (uint32_t i = 0; i <= runs && !b->failed; i++) {   /* run 0: the warm-up */
 				struct host_test_run r;
-				host_test_run(path, dir, "bench", container, k, limit, &r);
+				host_test_run(path, dir, "bench", container, bs->whole ? UINT32_MAX : k, limit, &r);
 				int good = r.benched && !r.trapped && !r.timed_out && r.started &&
 					   (bs->whole || r.status == 2);
 				if (!good) {
@@ -8070,10 +8185,22 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 			if (b->failed)
 				continue;
 			bench_stats(b, tol);
-			int li = bench_last_find(&last, label, b->fn->name);
-			if (li >= 0) {
-				b->has_last = 1;
-				b->last_ns = last.ns[li];
+			const char *name = b->fn->name;
+			if (br->recording) {
+				base->rows[base->n].name = arena_strndup(&base->a, name, strlen(name));
+				base->rows[base->n++].ns = b->ns;
+			} else if (base) {
+				for (uint32_t i = 0; i < base->n; i++)
+					if (!strcmp(base->rows[i].name, name)) {
+						b->has_last = 1;
+						b->last_ns = base->rows[i].ns;
+					}
+			} else {
+				int li = bench_last_find(&last, label, name);
+				if (li >= 0) {
+					b->has_last = 1;
+					b->last_ns = last.ns[li];
+				}
 			}
 			if (o->check_regression && !b->noisy) {
 				if (!b->last_ns)
@@ -8092,6 +8219,9 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 		if (!o->json) {
 			printf("bench     %s (%s, %u bench%s, %u run%s, %zu bytes of image", label, hm->name,
 			       bs->n, bs->n == 1 ? "" : "es", runs, runs == 1 ? "" : "s", hb.size);
+			if (base)
+				printf(", %+" PRId64 " bytes vs %s", (int64_t)hb.size - (int64_t)base->image,
+				       o->compare);
 			if (hz)
 				printf(", counter %" PRIu64 " Hz", hz);
 			printf(")\n");
@@ -8153,7 +8283,7 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 					 "tolerance %u %%: its median is no result (quiet the machine, or raise runs "
 					 "or tolerance)", b->fn->name, b->nruns, b->spread / 10u, b->spread % 10u, tol);
 		}
-		if (o->json) {
+		if (o->json && !br->recording) {
 			FILE *j = br->json;
 			if (!br->json_roots++) {
 				br->runs = runs;
@@ -8164,6 +8294,11 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 			}
 			fputs("{\"root\":", j);
 			json_str(j, label);
+			if (base) {
+				fputs(",\"compare\":", j);
+				json_str(j, o->compare);
+				fprintf(j, ",\"image_bytes_delta\":%" PRId64, (int64_t)hb.size - (int64_t)base->image);
+			}
 			fprintf(j, ",\"image_bytes\":%zu,\"counter_hz\":%" PRIu64 ",\"benches\":[", hb.size, hz);
 			for (uint32_t k = 0; k < bs->n; k++) {
 				struct bench_res *b = &rs[k];
@@ -8186,6 +8321,8 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 					fprintf(j, "%" PRIu64, b->last_ns);
 				else
 					fputs("null", j);
+				if (base && b->has_last)
+					fprintf(j, ",\"delta_ns\":%" PRId64, (int64_t)b->ns - (int64_t)b->last_ns);
 				fprintf(j, ",\"mad_ticks\":%" PRIu64 ",\"p95_ticks\":%" PRIu64
 					",\"median_lower95_ns\":", b->mad, b->p95);
 				if (b->nruns >= 5)
@@ -8205,11 +8342,12 @@ static int bench_host(const struct opts *o, struct program *p, const struct benc
 		br->ok += ok;
 		br->noisy += noisy;
 		br->failed += failed;
-		if (!noisy && !failed && !o->check_regression)
+		if (!base && !noisy && !failed && !o->check_regression)
 			bench_last_save(&last, label, rs, bs->n);
 		res = 0;
 		remove(path);
 	}
+cleanup_bench:
 	rmdir(dir);
 	bench_last_free(&last);
 	free(rs);
@@ -8253,6 +8391,52 @@ static int bench_root(const struct opts *o, const char *label, const char *const
 	program_free(&p);
 	fflush(stdout);
 	return rc != 0 ? -2 : res;
+}
+
+/* Compare the same root in an isolated export. Discover its own source
+ * files there, so adding a file does not invalidate the baseline. */
+static int bench_pair(const struct opts *o, const char *label, const char **files, int n,
+		      int directory, struct bench_run *br)
+{
+	struct bench_baseline *base = br->base;
+	if (base) {
+		arena_reset(&base->a);
+		base->n = 0;
+		const char *old[OPTS_MAX_INPUTS];
+		char paths[OPTS_MAX_INPUTS][1024];
+		int count = n;
+		for (int i = 0; i < (directory ? 1 : n); i++) {
+			const char *path = directory ? label : files[i];
+			if (*path == '/' || !strcmp(path, "..") || !strncmp(path, "../", 3) ||
+			    strstr(path, "/../") || ends_with(path, "/..")) {
+				error_plain("bench --compare: use paths relative to this directory");
+				return -1;
+			}
+			const char *input = lib_join(&base->a, base->rev.dir, path);
+			if (!lib_exists(input)) {
+				error_plain("bench: missing '%s' at %s", path, o->compare);
+				return -1;
+			}
+			if (directory) {
+				count = (int)test_files(input, paths, OPTS_MAX_INPUTS);
+				for (int k = 0; k < count; k++)
+					old[k] = paths[k];
+			} else
+				old[i] = input;
+		}
+		struct opts d = *o;
+		d.json = d.no_lock = 1;
+		d.check_regression = NULL;
+		const char *std = lib_join(&base->a, base->rev.root, "std");
+		if (!o->std && lib_exists(std))
+			d.std = std;
+		struct bench_run record = {.base = base, .recording = 1};
+		if (!count || bench_root(&d, label, old, count, &record) || diag_error_count()) {
+			error_plain("bench: no usable baseline for %s at %s", label, o->compare);
+			return -1;
+		}
+	}
+	return bench_root(o, label, files, n, br);
 }
 
 /* gyr bench (docs/tools.md §2.9): every bench directory under each
@@ -8302,6 +8486,15 @@ int cmd_bench(const struct opts *o)
 		diag_summary();
 		return EXIT_USAGE;
 	}
+	struct bench_baseline base = {0};
+	struct opts current = *o;
+	if (o->compare) {
+		if (revision_open(&base.rev, o->compare))
+			return EXIT_ERRORS;
+		br.base = &base;
+		current.diff = 1;
+		o = &current;
+	}
 	if (o->json) {
 		br.json = open_memstream(&jtext, &jlen);
 		if (!br.json)
@@ -8310,7 +8503,7 @@ int cmd_bench(const struct opts *o)
 	if (ngiven) {
 		char label[1024];
 		snprintf(label, sizeof label, "%s%s", given[0], ngiven > 1 ? " …" : "");
-		if (bench_root(o, label, given, ngiven, &br) == -2)
+		if (bench_pair(o, label, given, ngiven, 0, &br) == -2)
 			rc = -1;
 	}
 	for (uint32_t r = 0; r < nroots && rc == 0; r++) {
@@ -8318,12 +8511,16 @@ int cmd_bench(const struct opts *o)
 		const char *fl[OPTS_MAX_INPUTS];
 		for (uint32_t i = 0; i < n; i++)
 			fl[i] = files[i];
-		if (bench_root(o, roots[r], fl, (int)n, &br) == -2)
+		if (bench_pair(o, roots[r], fl, (int)n, 1, &br) == -2)
 			rc = -1;
 	}
 	if (o->json) {
 		fclose(br.json);
-		if (br.json_roots) {
+		if (o->compare && !br.json_roots) {
+			printf("{\"compare\":");
+			json_str(stdout, o->compare);
+			puts(",\"roots\":[],\"error\":\"no usable comparison\"}");
+		} else if (br.json_roots) {
 			printf("{\"host\":");
 			json_str(stdout, br.host);
 			printf(",\"runs\":%u,\"tolerance_pct\":%u,\"roots\":[%s]}\n", br.runs, br.tol, jtext);
@@ -8332,6 +8529,8 @@ int cmd_bench(const struct opts *o)
 	} else if (br.ok + br.noisy + br.failed) {
 		printf("result    %u ok, %u noisy, %u failed\n", br.ok, br.noisy, br.failed);
 	}
+	revision_close(&base.rev);
+	arena_free(&base.a);
 	fflush(stdout);
 	diag_summary();
 	if (rc != 0)

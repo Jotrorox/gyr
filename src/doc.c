@@ -1,6 +1,14 @@
 /* gyr doc: parse each file independently, keeping just the API and its
  * comments. No target, import resolution or comptime execution required. */
+#define _XOPEN_SOURCE 700
+#define _DARWIN_C_SOURCE
 #include "ast.h"
+#include "library.h"
+#include "comptime.h"
+#include "deps.h"
+#include <ctype.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include "driver.h"
 
 #include <stdio.h>
@@ -9,6 +17,7 @@
 
 struct member {
 	const char *name, *comment;
+	uint32_t line;
 };
 
 struct item {
@@ -17,11 +26,23 @@ struct item {
 	uint32_t line, nmembers;
 };
 
+struct import {
+	struct import *next;
+	const char *alias, *path;
+};
+
 struct page {
 	struct page *next;
-	const char *path, *intro;
+	const char *path, *intro, *module, *availability;
+	struct import *imports;
+	int tier;
 	uint32_t n, id;
 	struct item items[];
+};
+
+struct symbol {
+	const char *key, *signature, *path;
+	uint32_t page, item;
 };
 
 struct docs {
@@ -29,7 +50,14 @@ struct docs {
 	intern_table names;
 	struct page *first, *last;
 	uint32_t files;
-	int private, failed;
+	int private, failed, check;
+	struct symbol *symbols;
+	size_t count;
+	const char *prefix, *package, *root, *availability;
+	const struct ct_package *pk;
+	int tier, standard;
+	const struct opts *test;
+	unsigned passed, failed_examples, sources;
 	size_t strip;  /* absolute directory prefix */
 };
 
@@ -80,7 +108,7 @@ static const char *leading(arena *a, const struct source_file *f, uint32_t line,
 }
 
 /* The standard library often documents fields and variants after the comma. */
-static void member_docs(arena *a, const struct source_file *f, struct item *it, const struct node *x)
+static void member_docs(arena *a, const struct source_file *f, struct item *it, const struct node *x, int check)
 {
 	if (x->kind != N_STRUCT && x->kind != N_ENUM && x->kind != N_TRAIT)
 		return;
@@ -92,15 +120,16 @@ static void member_docs(arena *a, const struct source_file *f, struct item *it, 
 		if (!*text) {
 			const char *s = f->text + m->sp.end;
 			s += strspn(s, ",; \t");
-			if (strncmp(s, "//", 2))
+			if (!strncmp(s, "//", 2)) {
+				s += 2;
+				s += strspn(s, " \t");
+				text = arena_strndup(a, s, strcspn(s, "\r\n"));
+			} else if (!check)
 				continue;
-			s += 2;
-			s += strspn(s, " \t");
-			text = arena_strndup(a, s, strcspn(s, "\r\n"));
 		}
 		if (!it->members)
 			it->members = arena_alloc(a, x->n * sizeof *it->members);
-		it->members[it->nmembers++] = (struct member){m->name, text};
+		it->members[it->nmembers++] = (struct member){m->name, text, item_line(m)};
 	}
 }
 
@@ -165,11 +194,89 @@ static const char *signature(struct docs *d, arena *tmp, struct node *x, const c
 	return arena_strndup(&d->a, s, len ? len - 1 : 0);
 }
 
+static const char *qualified(arena *a, const char *base, const char *name)
+{
+	size_t n = strlen(base) + strlen(name) + 2;
+	char *s = arena_alloc(a, n);
+	snprintf(s, n, "%s%s%s", base, *base && *name ? "." : "", name);
+	return s;
+}
+
+static void imports(struct docs *d, struct page *p, const struct node *tree, const char *base)
+{
+	const char *path = base;
+	for (uint32_t i = 0; i < tree->n; i++)
+		path = qualified(&d->a, path, tree->list[i]->name);
+	if (tree->a) {
+		for (uint32_t i = 0; i < tree->a->n; i++)
+			imports(d, p, tree->a->list[i], path);
+	} else if (tree->n) {
+		struct import *imp = arena_alloc(&d->a, sizeof *imp);
+		imp->alias = tree->name ? tree->name : tree->list[tree->n - 1]->name;
+		imp->path = path;
+		imp->next = p->imports;
+		p->imports = imp;
+	}
+}
+
+/* Directories are modules. A package's src/ contributes no segment. */
+static const char *module_name(struct docs *d, const char *path)
+{
+	const char *name = d->package ? d->package : "";
+	while (strchr(path, '/')) {
+		size_t n = (size_t)(strchr(path, '/') - path);
+		if (n && !(n == 3 && !strncmp(path, "src", 3)) && !(n == 1 && *path == '.'))
+			name = qualified(&d->a, name, arena_strndup(&d->a, path, n));
+		path += n + 1;
+	}
+	return name;
+}
+
+/* A grouped pub use exports each leaf under its own name. Splitting it
+ * also keeps merely regrouping imports out of the API diff. */
+static size_t leaves(const struct node *tree)
+{
+	if (!tree->a)
+		return 1;
+	size_t n = 0;
+	for (uint32_t i = 0; i < tree->a->n; i++)
+		n += leaves(tree->a->list[i]);
+	return n;
+}
+
+static const char *availability(arena *a, const struct ct_package *pk)
+{
+	const char *targets = pk->tier == 3 ? "Hosts" : pk->tier >= 0 ? "Devices and hosts" : "";
+	char *req = arena_alloc(a, sizeof pk->requires + 128);
+	strcpy(req, targets);
+	for (int i = 0; i < pk->nrequires; i++) {
+		if (*req)
+			strcat(req, i ? ", " : " · ");
+		strcat(req, pk->requires[i]);
+	}
+	return *req ? req : NULL;
+}
+
 static void collect(struct docs *d, arena *tmp, const struct node *root, uint32_t id)
 {
 	const struct source_file *f = diag_file(id);
-	struct page *p = arena_alloc(&d->a, sizeof *p + root->n * sizeof *p->items);
-	p->path = f->name + d->strip;
+	size_t capacity = root->n;
+	for (uint32_t i = 0; i < root->n; i++)
+		if (root->list[i]->kind == N_USE && root->list[i]->a->a)
+			capacity += leaves(root->list[i]->a);
+	struct page *p = arena_alloc(&d->a, sizeof *p + capacity * sizeof *p->items);
+	const char *rel = f->name + d->strip;
+	p->path = d->prefix ? lib_join(&d->a, d->prefix, rel) : rel;
+	p->module = module_name(d, d->root ? f->name + strlen(d->root) : rel);
+	p->tier = d->tier;
+	p->availability = d->availability;
+	if (d->standard) {
+		const char *part = strstr(p->module, ".hal.devices.");
+		if (!part)
+			part = strstr(p->module, ".hal.hosts.");
+		if (part)
+			p->availability = strrchr(part, '.') + 1;
+	}
 	uint32_t intro = 0;
 	while (intro < f->nlines && !strncmp(line_start(f, intro), "//", 2))
 		intro++;
@@ -181,6 +288,27 @@ static void collect(struct docs *d, arena *tmp, const struct node *root, uint32_
 	p->intro = comments(&d->a, f, 0, intro);
 	for (uint32_t i = 0; i < root->n; i++) {
 		struct node *x = root->list[i];
+		if (x->kind == N_USE) {
+			struct import *before = p->imports;
+			imports(d, p, x->a, "");
+			if ((x->flags & NF_PUB) && x->a->a) {
+				uint32_t line = item_line(x);
+				const char *comment = leading(&d->a, f, line, intro);
+				p->n += (uint32_t)leaves(x->a);
+				uint32_t k = p->n;
+				for (struct import *u = p->imports; u != before; u = u->next) {
+					const char *last = strrchr(u->path, '.');
+					int alias = strcmp(last ? last + 1 : u->path, u->alias);
+					size_t len = strlen(u->path) + strlen(u->alias) + 16;
+					char *signature = arena_alloc(&d->a, len);
+					snprintf(signature, len, "pub use %s%s%s", u->path, alias ? " as " : "",
+						 alias ? u->alias : "");
+					p->items[--k] = (struct item){.kind = "use", .name = u->alias,
+						.line = line, .comment = comment, .signature = signature};
+				}
+				continue;
+			}
+		}
 		/* The parser also lists extern functions and core handlers at
 		 * file scope. Keep the extern functions, skip the core internals. */
 		if (x->kind == N_EXTERN || (x->kind == N_FN && x->op != TOK_KW_CORE &&
@@ -194,7 +322,11 @@ static void collect(struct docs *d, arena *tmp, const struct node *root, uint32_
 		it->line = item_line(x);
 		it->comment = leading(&d->a, f, it->line, intro);
 		it->signature = signature(d, tmp, x, it->name);
-		member_docs(&d->a, f, it, x); /* after removing private fields */
+		if (!strcmp(it->name, "REQUIRES") && strchr(it->signature, '"')) {
+			const char *r = strchr(it->signature, '"') + 1;
+			p->availability = arena_strndup(&d->a, r, strcspn(r, "\""));
+		}
+		member_docs(&d->a, f, it, x, d->check); /* after removing private fields */
 	}
 	if (!p->n)
 		return;
@@ -204,14 +336,116 @@ static void collect(struct docs *d, arena *tmp, const struct node *root, uint32_
 		d->first = p;
 	d->last = p;
 	p->id = ++d->files;
+	d->count += p->n;
+}
+
+/* Only complete programs and explicit run fences execute. Documentation
+ * often contains type fragments and deliberately incomplete sketches. */
+static void examples(struct docs *d, const char *path, const char *s)
+{
+	const char *fence = "```gyr";
+	while ((s = strstr(s, fence))) {
+		s += strlen(fence);
+		int explicit_run = !strncmp(s, ",run", 4);
+		if (explicit_run)
+			s += 4;
+		if (*s != '\n' && *s != '\r')
+			continue;
+		s += strspn(s, "\r\n");
+		const char *end = strstr(s, "```");
+		if (!end) {
+			error_plain("doc: unterminated example in %s", path);
+			return;
+		}
+		const char *code = arena_strndup(&d->a, s, (size_t)(end - s));
+		s = end + 3;
+		int tests = strstr(code, "#[test]") != NULL;
+		if (!tests && !strstr(code, "fn main(") && !explicit_run)
+			continue;
+		char dir[4096];
+		const char *tmp = getenv("TMPDIR");
+		if (snprintf(dir, sizeof dir, "%s/gyr-doc.XXXXXX", tmp && *tmp ? tmp : "/tmp") >=
+		    (int)sizeof dir || !mkdtemp(dir)) {
+			error_plain("doc: cannot create example directory");
+			return;
+		}
+		const char *file = lib_join(&d->a, dir, "example.gyr");
+		FILE *src = fopen(file, "w");
+		FILE *manifest = fopen(lib_join(&d->a, dir, "gyr.toml"), "w");
+		int bad = !src || !manifest;
+		if (manifest) {
+			fputs("[project]\nname = \"example\"\n[target]\nhost = \"native\"\n", manifest);
+			if (d->pk && d->pk->nfeatures) {
+				fputs("[std]\nfeatures = [", manifest);
+				for (int k = 0; k < d->pk->nfeatures; k++)
+					fprintf(manifest, "%s\"%s\"", k ? ", " : "", d->pk->features[k]);
+				fputs("]\n", manifest);
+			}
+			if (d->pk && d->package && *d->package && !d->standard) {
+				char *abs = realpath(d->root, NULL);
+				if (!abs || strpbrk(abs, "\"\r\n"))
+					bad = 1;
+				else
+					fprintf(manifest, "[deps]\n%s = { path = \"%s\" }\n", d->package, abs);
+				free(abs);
+			}
+			bad |= fclose(manifest) != 0;
+		}
+		if (src) {
+			if (explicit_run && !tests && !strstr(code, "fn main("))
+				fprintf(src, "fn main() {\n%s\n}\n", code);
+			else
+				fputs(code, src);
+			bad |= fclose(src) != 0;
+		}
+		if (bad || doc_run_example(d->test, file, tests)) {
+			error_plain("doc: example failed in %s", path);
+			d->failed_examples++;
+		} else {
+			if (!d->test->json)
+				printf("ok  %s\n", path);
+			d->passed++;
+		}
+		lib_remove_tree(dir);
+	}
 }
 
 static void read_source(const char *path, void *ctx)
 {
 	struct docs *d = ctx;
+	if (d->standard && (strstr(path + d->strip, "/tests/") || strstr(path + d->strip, "/examples/")))
+		return;
+	if (d->standard && !d->test) {
+		const char *src = strstr(path + d->strip, "/src/");
+		d->tier = -1;
+		d->availability = NULL;
+		if (src) {
+			const char *dir = arena_strndup(&d->a, path, (size_t)(src - path));
+			const char *toml = lib_join(&d->a, dir, "gyr.toml");
+			struct ct_package pk;
+			if (lib_exists(toml) && !ct_package_load(toml, &pk)) {
+				d->tier = pk.tier;
+				d->availability = availability(&d->a, &pk);
+			}
+		}
+	}
 	int id = diag_load_file(path);
 	if (id < 0) {
 		d->failed = 1;
+		return;
+	}
+	d->sources++;
+	if (d->test) {
+		const struct source_file *f = diag_file((uint32_t)id);
+		for (uint32_t i = 0; i < f->nlines; ) {
+			uint32_t start = i;
+			while (i < f->nlines && !strncmp(line_start(f, i), "//", 2))
+				i++;
+			if (i > start)
+				examples(d, path, comments(&d->a, f, start, i));
+			else
+				i++;
+		}
 		return;
 	}
 	arena tmp = {0};
@@ -241,6 +475,115 @@ static void escape_n(FILE *out, const char *s, size_t n)
 static void escape(FILE *out, const char *s)
 {
 	escape_n(out, s, strlen(s));
+}
+
+static int by_symbol(const void *a, const void *b)
+{
+	const struct symbol *x = a, *y = b;
+	int c = strcmp(x->key, y->key);
+	if (!c)
+		c = strcmp(x->path, y->path);
+	return c ? c : strcmp(x->signature, y->signature);
+}
+
+static void index_docs(struct docs *d)
+{
+	d->symbols = arena_alloc(&d->a, (d->count + 1) * sizeof *d->symbols);
+	size_t k = 0;
+	for (struct page *p = d->first; p; p = p->next)
+		for (uint32_t i = 0; i < p->n; i++) {
+			const struct item *it = &p->items[i];
+			d->symbols[k++] = (struct symbol){qualified(&d->a, p->module, it->name),
+				it->signature, p->path, p->id, i};
+		}
+	qsort(d->symbols, k, sizeof *d->symbols, by_symbol);
+}
+
+static const struct symbol *lookup(const struct docs *d, const char *key)
+{
+	size_t lo = 0, hi = d->count;
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+		if (strcmp(d->symbols[mid].key, key) < 0)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo < d->count && !strcmp(d->symbols[lo].key, key) ? &d->symbols[lo] : NULL;
+}
+
+static const struct symbol *resolve(const struct docs *d, const struct page *p, const char *s, size_t n)
+{
+	char key[1024];
+	size_t first = 0;
+	while (first < n && s[first] != '.')
+		first++;
+	const char *base = first == n ? p->module : "";
+	for (const struct import *u = p->imports; u; u = u->next)
+		if (strlen(u->alias) == first && !strncmp(s, u->alias, first)) {
+			base = u->path;
+			s += first;
+			n -= first;
+			if (n && *s == '.') {
+				n--;
+				s++;
+			}
+			break;
+		}
+	if (strlen(base) + n + 6 >= sizeof key)
+		return NULL;
+	snprintf(key, sizeof key, "std.%s%s%.*s", base, *base && n ? "." : "", (int)n, s);
+	const struct symbol *sym = lookup(d, key + 4);
+	return sym ? sym : lookup(d, key);
+}
+
+/* Resolve a signature's dotted paths through that file's use tree. Keep
+ * unresolvable paths literal, including the declaration's own name. */
+static void linked(FILE *out, const struct docs *d, const struct page *p, uint32_t i)
+{
+	const char *s = p->items[i].signature;
+	while (*s) {
+		if (*s == '"' || *s == '\'') {
+			const char *start = s++;
+			while (*s && *s != *start) {
+				if (*s == '\\' && s[1])
+					s++;
+				s++;
+			}
+			s += *s != 0;
+			escape_n(out, start, (size_t)(s - start));
+			continue;
+		}
+		if (!isalpha((unsigned char)*s) && *s != '_') {
+			escape_n(out, s++, 1);
+			continue;
+		}
+		size_t n = 1;
+		while (isalnum((unsigned char)s[n]) || s[n] == '_' || s[n] == '.')
+			n++;
+		const struct symbol *sym = resolve(d, p, s, n);
+		if (sym && (sym->page != p->id || sym->item != i))
+			fprintf(out, "<a class=\"ref\" href=\"#f%u-%u\">%.*s</a>", sym->page,
+				sym->item, (int)n, s);
+		else
+			escape_n(out, s, n);
+		s += n;
+	}
+}
+
+static void badges(FILE *out, const struct page *p, int md)
+{
+	if (p->tier < 0 && !p->availability)
+		return;
+	fputs(md ? "**" : "<div class=\"availability\">", out);
+	if (p->tier >= 0)
+		fprintf(out, "Tier %d+", p->tier);
+	if (p->availability) {
+		if (p->tier >= 0)
+			fputs(" · ", out);
+		escape(out, p->availability);
+	}
+	fputs(md ? "**\n\n" : "</div>\n", out);
 }
 
 /* Reflow prose, keeping paragraph breaks and four-space examples like
@@ -286,6 +629,7 @@ static void markdown(FILE *out, const struct docs *d)
 		fputs(p == d->first ? "\n## " : "## ", out);
 		escape(out, p->path);
 		fputs("\n\n", out);
+		badges(out, p, 1);
 		prose(out, p->intro, 1);
 		for (uint32_t i = 0; i < p->n; i++) {
 			const struct item *it = &p->items[i];
@@ -362,6 +706,9 @@ static const char content_style[] =
 	"small{font:13px system-ui,sans-serif;letter-spacing:0;color:var(--sub);margin-left:auto;white-space:nowrap}\n"
 	"pre{white-space:pre-wrap;padding:17px 20px;background:var(--panel);border-radius:8px;\n"
 	"color:var(--ink);margin:16px 0 0;font:14px/1.7 var(--mono);tab-size:4}\n"
+	".ref{color:var(--accent);text-decoration:underline;text-underline-offset:3px}\n"
+	".availability{display:inline-block;margin-top:12px;padding:2px 8px;border-radius:5px;\n"
+	"background:var(--wash);color:var(--accent);font-size:13px}\n"
 	"code{font:inherit}\n"
 	"header pre{background:#192640;color:#e5edff;margin:24px 0;padding:22px 24px}\n"
 	"header pre:last-child{margin-bottom:0}\n"
@@ -401,7 +748,7 @@ static const char search[] =
 	"side.querySelector('nav').onclick=e=>{if(e.target.closest('a'))menu(false)};\n"
 	"q.oninput=()=>{const term=q.value.trim().toLowerCase();let any=false;\n"
 	" for(const g of groups){let found=false;const all=g.firstElementChild.textContent.toLowerCase().includes(term);\n"
-	"  for(const a of g.querySelectorAll('a')){a.hidden=!all&&!a.textContent.toLowerCase().includes(term);"
+	"  for(const a of g.querySelectorAll('a')){a.hidden=!all&&!(g.dataset.module+'.'+a.textContent).toLowerCase().includes(term);"
 	"found ||= !a.hidden}\n"
 	"  g.hidden=!found;g.open=term?found:g===groups[0];any ||= found}\n"
 	" document.querySelector('aside p').hidden=any};\n"
@@ -444,7 +791,11 @@ static void html(FILE *out, const struct docs *d)
 	      "placeholder=\"Search symbols\"><kbd aria-hidden=\"true\">/</kbd></label>\n"
 	      "<p hidden role=\"status\">No matches</p><nav id=\"index\" aria-label=\"Files and symbols\">\n", out);
 	for (const struct page *p = d->first; p; p = p->next) {
-		fputs(p == d->first ? "<details open>" : "<details>", out);
+		fprintf(out, "<details%s data-module=\"", p == d->first ? " open" : "");
+		for (const char *s = p->module; *s; s++)
+			if (isalnum((unsigned char)*s) || *s == '_' || *s == '.')
+				fputc(*s, out);
+		fputs("\">", out);
 		fputs("<summary><strong>", out);
 		file_label(out, p->path);
 		fputs("</strong></summary>\n", out);
@@ -460,6 +811,7 @@ static void html(FILE *out, const struct docs *d)
 		fprintf(out, "<section id=\"f%u\"><header><h2>", p->id);
 		file_label(out, p->path);
 		fputs("</h2>\n", out);
+		badges(out, p, 0);
 		prose(out, p->intro, 0);
 		fputs("</header>\n", out);
 		for (uint32_t i = 0; i < p->n; i++) {
@@ -467,7 +819,7 @@ static void html(FILE *out, const struct docs *d)
 			fprintf(out, "<article id=\"f%u-%u\"><h3><span>%s</span><a href=\"#f%u-%u\">%s</a>"
 				"<small>Line %u</small></h3>\n<pre><code>",
 				p->id, i, it->kind, p->id, i, it->name, it->line);
-			escape(out, it->signature);
+			linked(out, d, p, i);
 			fputs("</code></pre>\n", out);
 			prose(out, it->comment, 0);
 			if (it->nmembers) {
@@ -494,6 +846,9 @@ static void read_path(struct docs *d, const char *path)
 	struct stat st;
 	const char *base = strrchr(path, '/');
 	d->strip = *path == '/' ? (size_t)(base + 1 - path) : 0;
+	d->package = d->root = d->availability = NULL;
+	d->pk = NULL;
+	d->tier = -1;
 	if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
 		read_source(path, d);
 		return;
@@ -501,23 +856,156 @@ static void read_path(struct docs *d, const char *path)
 	size_t n = strlen(path);
 	while (n > 1 && path[n - 1] == '/')
 		n--;
-	char *dir = arena_alloc(&d->a, n + sizeof "/gyr.toml");
-	memcpy(dir, path, n);
-	/* A project or package documents src/, excluding tests and examples. */
-	strcpy(dir + n, "/gyr.toml");
-	if (stat(dir, &st) == 0) {
-		strcpy(dir + n, "/src");
-		if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode))
-			dir[n] = 0;
+	const char *dir = arena_strndup(&d->a, path, n);
+	d->root = dir;
+	const char *toml = lib_join(&d->a, dir, "gyr.toml");
+	if (d->standard)
+		d->package = "std";
+	else if (!lib_exists(toml)) {
+		const char *leaf = strrchr(dir, '/');
+		leaf = leaf ? leaf + 1 : dir;
+		if (strcmp(leaf, ".") && strcmp(leaf, "src") && strspn(leaf,
+		    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789") == strlen(leaf))
+			d->package = leaf;
 	} else {
-		dir[n] = 0;
+		struct ct_package *pk = arena_alloc(&d->a, sizeof *pk);
+		if (ct_package_load(toml, pk))
+			d->failed = 1;
+		d->pk = pk;
+		d->package = pk->name;
+		d->tier = pk->tier;
+		d->availability = availability(&d->a, pk);
+		const char *src = lib_join(&d->a, dir, "src");
+		if (!stat(src, &st) && S_ISDIR(st.st_mode))
+			dir = src;
 	}
-	d->strip = *path == '/' || !strcmp(path, ".") ? n + 1 : 0;
+	if (d->test) {
+		const char *readme = lib_join(&d->a, d->root, "README.md");
+		if (lib_exists(readme)) {
+			int id = diag_load_file(readme);
+			if (id >= 0)
+				examples(d, readme, diag_file((uint32_t)id)->text);
+		}
+	}
+	d->strip = d->prefix || *path == '/' || !strcmp(path, ".") ? n + 1 : 0;
 	if (driver_each_source(dir, "doc", read_source, d) != 0)
 		d->failed = 1;
 }
 
-static int write_doc(const struct docs *d, const char *path, int md)
+static void read_all(struct docs *d, const char *std, const char *lib)
+{
+	if (std) {
+		d->prefix = "std";
+		d->standard = 1;
+		read_path(d, std);
+		d->standard = 0;
+	}
+	if (lib)
+		for (struct lib_dir *p = lib_dirs(&d->a, lib); p; p = p->next) {
+			if (!lib_exists(lib_join(&d->a, p->path, "gyr.toml")))
+				continue;
+			d->prefix = lib_join(&d->a, "lib", p->name);
+			read_path(d, p->path);
+		}
+	d->prefix = NULL;
+}
+
+static void free_docs(struct docs *d)
+{
+	intern_free(&d->names);
+	arena_free(&d->a);
+}
+
+void doc_modules(const char *dir, struct jw *w, int human)
+{
+	struct docs d = {0};
+	intern_init(&d.names);
+	read_path(&d, dir);
+	for (struct page *p = d.first; p; p = p->next) {
+		struct page *q = d.first;
+		while (q != p && strcmp(q->module, p->module))
+			q = q->next;
+		if (q == p) {
+			jw_str(w, p->module);
+			if (human)
+				printf(" %s", p->module);
+		}
+	}
+	free_docs(&d);
+}
+
+static void snapshot(FILE *out, const struct docs *d)
+{
+	struct jw w = {0};
+	jw_obj(&w);
+	jw_key(&w, "symbols");
+	jw_arr(&w);
+	for (const struct page *p = d->first; p; p = p->next)
+		for (uint32_t i = 0; i < p->n; i++) {
+			const struct item *it = &p->items[i];
+			jw_obj(&w);
+			lib_string(&w, "module", p->module);
+			lib_string(&w, "name", it->name);
+			lib_string(&w, "kind", it->kind);
+			lib_string(&w, "signature", it->signature);
+			lib_string(&w, "file", p->path);
+			jw_key(&w, "line");
+			jw_int(&w, it->line);
+			if (p->tier >= 0) {
+				jw_key(&w, "tier");
+				jw_int(&w, p->tier);
+			}
+			if (p->availability)
+				lib_string(&w, "availability", p->availability);
+			jw_end(&w);
+		}
+	jw_end(&w);
+	jw_end(&w);
+	fprintf(out, "%s\n", w.buf);
+	jw_free(&w);
+}
+
+static int check_docs(struct docs *d, int json)
+{
+	struct jw w = {0};
+	jw_obj(&w);
+	jw_key(&w, "missing");
+	jw_arr(&w);
+	size_t missing = 0, total = 0;
+	for (struct page *p = d->first; p; p = p->next)
+		for (uint32_t i = 0; i < p->n; i++) {
+			const struct item *it = &p->items[i];
+			for (uint32_t k = 0; k <= it->nmembers; k++) {
+				const struct member *m = k ? &it->members[k - 1] : NULL;
+				const char *text = m ? m->comment : it->comment;
+				total++;
+				if (text[strspn(text, " \t\r\n")])
+					continue;
+				missing++;
+				const char *name = m ? qualified(&d->a, it->name, m->name) : it->name;
+				uint32_t line = m ? m->line : it->line;
+				if (!json)
+					printf("%s:%u: missing documentation for %s %s\n", p->path,
+					       line, m ? "member" : it->kind, name);
+				jw_obj(&w);
+				lib_string(&w, "file", p->path);
+				lib_string(&w, "name", name);
+				jw_key(&w, "line");
+				jw_int(&w, line);
+				jw_end(&w);
+			}
+		}
+	jw_end(&w);
+	jw_end(&w);
+	if (json)
+		puts(w.buf);
+	else
+		printf("%zu of %zu declarations missing documentation\n", missing, total);
+	jw_free(&w);
+	return missing ? EXIT_ERRORS : 0;
+}
+
+static int write_doc(const struct docs *d, const char *path, int md, int json)
 {
 	FILE *out = stdout;
 	if (strcmp(path, "-")) {
@@ -542,7 +1030,9 @@ static int write_doc(const struct docs *d, const char *path, int md)
 			return EXIT_USAGE;
 		}
 	}
-	if (md)
+	if (json)
+		snapshot(out, d);
+	else if (md)
 		markdown(out, d);
 	else
 		html(out, d);
@@ -559,29 +1049,162 @@ int cmd_doc(const struct opts *o)
 	const char *path = o->output;
 	const char *ext = path ? strrchr(path, '.') : NULL;
 	const char *fmt = o->doc_format;
-	int md = ext && (!strcmp(ext, ".md") || !strcmp(ext, ".markdown"));
-	if (fmt) {
-		md = !strcmp(fmt, "md") || !strcmp(fmt, "markdown");
-		if (!md && strcmp(fmt, "html")) {
-			error_plain("doc: unknown format '%s' (use html or md)", fmt);
-			return EXIT_USAGE;
-		}
+	int json = o->json || (fmt ? !strcmp(fmt, "json") : ext && !strcmp(ext, ".json"));
+	int md = fmt ? !strcmp(fmt, "md") || !strcmp(fmt, "markdown") :
+		ext && (!strcmp(ext, ".md") || !strcmp(ext, ".markdown"));
+	if (fmt && !md && strcmp(fmt, "json") && strcmp(fmt, "html")) {
+		error_plain("doc: unknown format '%s' (use html, md or json)", fmt);
+		return EXIT_USAGE;
+	}
+	if ((o->doc_test && o->fmt_check) || (o->doc_all && o->ninputs)) {
+		error_plain("doc: use --test and --check separately, and --all without paths");
+		return EXIT_USAGE;
 	}
 	if (!path)
-		path = md ? "doc.md" : "doc.html";
-	struct docs d = {.private = o->doc_private};
+		path = json ? "-" : md ? "doc.md" : "doc.html";
+	struct docs d = {.private = o->doc_private, .check = o->fmt_check, .test = o->doc_test ? o : NULL};
 	intern_init(&d.names);
-	if (!o->ninputs)
+	if (o->doc_all) {
+		char lib[4096];
+		const char *std = driver_std_dir(o);
+		if (!std || deps_lib_dir(std, lib, sizeof lib))
+			error_plain("doc: cannot locate std and lib");
+		else
+			read_all(&d, std, lib);
+	} else if (!o->ninputs)
 		read_path(&d, ".");
 	for (int k = 0; k < o->ninputs; k++)
 		read_path(&d, o->inputs[k]);
-	if (!d.failed && !diag_file_count()) {
+	if (!d.failed && !d.sources && !o->doc_test) {
 		error_plain("doc: no .gyr files found");
 		d.failed = 1;
 	}
-	int rc = d.failed ? EXIT_USAGE : diag_error_count() ? EXIT_ERRORS : write_doc(&d, path, md);
-	intern_free(&d.names);
-	arena_free(&d.a);
+	int rc = d.failed ? EXIT_USAGE : diag_error_count() ? EXIT_ERRORS : 0;
+	if (o->doc_test) {
+		printf(o->json ? "{\"passed\":%u,\"failed\":%u}\n" : "%u passed, %u failed\n",
+		       d.passed, d.failed_examples);
+	} else if (!rc && o->fmt_check)
+		rc = check_docs(&d, json);
+	else if (!rc) {
+		index_docs(&d);
+		rc = write_doc(&d, path, md, json);
+	}
+	free_docs(&d);
 	diag_summary();
+	return rc;
+}
+
+/* Accept a snapshot as well as a Git revision. Use the same keys for
+ * both, so a file move within one module is not a removal. */
+static int api_read(struct docs *d, const char *ref)
+{
+	intern_init(&d->names);
+	struct stat st;
+	if (!stat(ref, &st) && S_ISREG(st.st_mode)) {
+		int id = diag_load_file(ref);
+		if (id < 0)
+			return -1;
+		const struct source_file *f = diag_file((uint32_t)id);
+		char err[256] = "";
+		struct json *root = json_parse(&d->a, f->text, f->len, err, sizeof err);
+		const struct json *items = root ? json_get(root, "symbols") : NULL;
+		if (!items || items->kind != JSON_ARRAY) {
+			error_plain("api: invalid snapshot '%s' %s", ref, err);
+			return -1;
+		}
+		d->count = items->n;
+		d->symbols = arena_alloc(&d->a, (d->count + 1) * sizeof *d->symbols);
+		for (uint32_t i = 0; i < items->n; i++) {
+			const struct json *it = items->v[i];
+			const char *module = json_get_str(it, "module"), *name = json_get_str(it, "name");
+			const char *sig = json_get_str(it, "signature"), *file = json_get_str(it, "file");
+			if (!module || !name || !sig || !file) {
+				error_plain("api: invalid symbol %u in '%s'", i, ref);
+				return -1;
+			}
+			d->symbols[i] = (struct symbol){qualified(&d->a, module, name), sig, file, 0, 0};
+		}
+		qsort(d->symbols, d->count, sizeof *d->symbols, by_symbol);
+		return 0;
+	}
+	struct revision rev = {0};
+	if (revision_open(&rev, ref))
+		return -1;
+	const char *std = lib_join(&d->a, rev.dir, "std"), *lib = lib_join(&d->a, rev.dir, "lib");
+	if (!lib_exists(lib_join(&d->a, rev.dir, "gyr.toml")) && (lib_exists(std) || lib_exists(lib)))
+		read_all(d, lib_exists(std) ? std : NULL, lib_exists(lib) ? lib : NULL);
+	else
+		read_path(d, rev.dir);
+	revision_close(&rev);
+	index_docs(d);
+	return d->failed || diag_error_count() ? -1 : 0;
+}
+
+int cmd_api(const struct opts *o)
+{
+	if (o->ninputs && !strcmp(o->inputs[0], "snapshot")) {
+		struct opts d = *o;
+		d.json = 1;
+		d.ninputs--;
+		for (int i = 0; i < d.ninputs; i++)
+			d.inputs[i] = o->inputs[i + 1];
+		if (!d.ninputs && !lib_exists("gyr.toml") && lib_exists("std") && lib_exists("lib"))
+			d.doc_all = 1;
+		return cmd_doc(&d);
+	}
+	if (o->ninputs != 3 || strcmp(o->inputs[0], "diff")) {
+		error_plain("expected gyr api snapshot [PATH...] or gyr api diff OLD NEW");
+		return EXIT_USAGE;
+	}
+	struct docs a = {0}, b = {0};
+	int rc = EXIT_ERRORS;
+	if (api_read(&a, o->inputs[1]) || api_read(&b, o->inputs[2]))
+		goto done;
+	struct jw w = {0};
+	jw_obj(&w);
+	jw_key(&w, "changes");
+	jw_arr(&w);
+	size_t breaking = 0, added = 0;
+	for (size_t i = 0, j = 0; i < a.count || j < b.count; ) {
+		const struct symbol *x = i < a.count ? &a.symbols[i] : NULL;
+		const struct symbol *y = j < b.count ? &b.symbols[j] : NULL;
+		int c = !x ? 1 : !y ? -1 : strcmp(x->key, y->key);
+		i += c <= 0;
+		j += c >= 0;
+		if (!c && !strcmp(x->signature, y->signature))
+			continue;
+		const char *action = c < 0 ? "removed" : c > 0 ? "added" : "changed";
+		const char *key = c > 0 ? y->key : x->key;
+		breaking += c <= 0;
+		added += c > 0;
+		jw_obj(&w);
+		lib_string(&w, "change", action);
+		lib_string(&w, "symbol", key);
+		if (c <= 0)
+			lib_string(&w, "before", x->signature);
+		if (c >= 0)
+			lib_string(&w, "after", y->signature);
+		jw_end(&w);
+		if (!o->json) {
+			printf("%s %s\n", action, key);
+			if (c <= 0)
+				printf("- %s\n", x->signature);
+			if (c >= 0)
+				printf("+ %s\n", y->signature);
+		}
+	}
+	jw_end(&w);
+	jw_key(&w, "breaking");
+	jw_int(&w, (int64_t)breaking);
+	jw_end(&w);
+	if (o->json)
+		puts(w.buf);
+	else
+		printf("%zu potentially breaking, %zu added\n", breaking, added);
+	jw_free(&w);
+	rc = breaking ? EXIT_ERRORS : 0;
+done:
+	free_docs(&a);
+	free_docs(&b);
 	return rc;
 }

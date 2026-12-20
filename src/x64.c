@@ -2005,6 +2005,8 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 		x64_emit_start(&C);
 	x64_emit_helpers(&C);
 	x64_finish_stack(&C);
+	if ((flags & HOST_OPT_MEASURE) && !C.errors && !C.img->stack_bound)
+		C.img->stack_bound = x64_stack_bound(&C);
 	if (C.is_lib)
 		x64_export_depths(&C);
 

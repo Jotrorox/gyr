@@ -1,7 +1,9 @@
 [package]
+description = "QUIC network transport with TLS"
 name = "quic"
 version = "0.1.0"
 tier = 3
+test_fixtures = ["cert.pem", "key.pem"]
 
 # OpenSSL >= 3.5 with QUIC enabled.
 [c.macos]
@@ -9,3 +11,6 @@ shared = ["/opt/homebrew/opt/openssl/lib/libssl.dylib", "/opt/homebrew/opt/opens
 
 [c.linux]
 shared = ["libssl.so", "libcrypto.so"]
+
+[c.windows]
+shared = ["libssl-3-x64.dll", "libcrypto-3-x64.dll"]

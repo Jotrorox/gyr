@@ -250,7 +250,7 @@ static int match_c_section(const char *s, uint32_t n, uint8_t *os_only)
 }
 
 /* Reads [c] / [c.<os>] shared entries from a dependency package's gyr.toml. */
-static int cabi_dep_shared(struct c_cfg *c, const char *dir)
+int cabi_dep_shared(struct c_cfg *c, const char *dir)
 {
 	char path[4200];
 	snprintf(path, sizeof path, "%s/gyr.toml", dir);

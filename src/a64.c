@@ -1911,6 +1911,8 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 		a64_emit_start(&C);
 	a64_emit_helpers(&C);
 	a64_finish_stack(&C);
+	if ((flags & HOST_OPT_MEASURE) && !C.errors && !C.img->stack_bound)
+		C.img->stack_bound = a64_stack_bound(&C);
 	if (C.is_lib)
 		a64_export_depths(&C);
 

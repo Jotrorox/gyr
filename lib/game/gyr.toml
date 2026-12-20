@@ -23,6 +23,7 @@
 #     [deps]
 #     game = { lib = "game" }      # in the source tree also { path = "../lib/game" }
 [package]
+description = "Game loop, input, sprites, maps and 2D physics"
 name = "game"
 version = "0.1.0"
 tier = 3

@@ -59,6 +59,40 @@ fn record(buf: &[u8], i: usize) -> Record {
     }
 }
 
+fn base_config(buf: &[u8]) -> Config {
+    Config { voters: bytes.get_u32le(buf, 56), outgoing: bytes.get_u32le(buf, 60) }
+}
+
+// Give the record walk its own frame. Keeping restore's u64 header
+// fields live alongside the loop state exceeds the AVR spill area.
+#[noinline]
+fn validate_log(buf: &[u8], members: usize, count: usize, len: usize) -> Result<(), Error> {
+    let initial = base_config(buf)
+    if !valid_config(initial, members) || (bytes.get_u64le(buf, 24) == 0 && initial.outgoing != 0) { return Err(Error.Corrupt) }
+    var prior = initial
+    var prev_term = bytes.get_u64le(buf, 32)
+    var prev_end: usize = 0
+    for i in 0..count {
+        let at = HEADER + i * RECORD
+        if bytes.get_u64le(buf, at + 8) > len as u64 || buf[at + 16] > 1 { return Err(Error.Corrupt) }
+        let r = record(buf, i)
+        if r.term == 0 || r.term < prev_term || r.end < prev_end || (r.noop && r.end != prev_end) {
+            return Err(Error.Corrupt)
+        }
+        if r.config.voters != 0 || r.config.outgoing != 0 {
+            if r.noop || r.end != prev_end || !valid_config(r.config, members) || !follows(prior, r.config) {
+                return Err(Error.Corrupt)
+            }
+            prior = r.config
+        }
+        prev_term = r.term
+        prev_end = r.end
+    }
+    // Terms are nondecreasing. Only the last needs the header upper bound.
+    if prev_term > bytes.get_u64le(buf, 8) || prev_end != len { return Err(Error.Corrupt) }
+    Ok(())
+}
+
 // Validate the complete image before initializing the node. Never
 // silently start a fresh log if stable state is damaged or misdirected.
 pub fn restore(n: &mut Node, id: usize, members: usize, seed: u64, buf: &[u8]) -> Result<(), Error> {
@@ -84,29 +118,8 @@ pub fn restore(n: &mut Node, id: usize, members: usize, seed: u64, buf: &[u8]) -
     let image = HEADER + count as usize * RECORD
     if size > (end - image) as u64 { return Err(Error.Corrupt) }
     let data = image + size as usize
-    let initial = Config { voters: bytes.get_u32le(buf, 56), outgoing: bytes.get_u32le(buf, 60) }
-    if !valid_config(initial, members) || (base == 0 && initial.outgoing != 0) { return Err(Error.Corrupt) }
-    var prior = initial
-    var prev_term = base_term
-    var prev_end: usize = 0
-    for i in 0..count as usize {
-        let at = HEADER + i * RECORD
-        if bytes.get_u64le(buf, at + 8) > (end - data) as u64 || buf[at + 16] > 1 { return Err(Error.Corrupt) }
-        let r = record(buf, i)
-        if r.term == 0 || r.term < prev_term || r.term > term || r.end < prev_end || (r.noop && r.end != prev_end) {
-            return Err(Error.Corrupt)
-        }
-        if r.config.voters != 0 || r.config.outgoing != 0 {
-            if r.noop || r.end != prev_end || !valid_config(r.config, members) || !follows(prior, r.config) {
-                return Err(Error.Corrupt)
-            }
-            prior = r.config
-        }
-        prev_term = r.term
-        prev_end = r.end
-    }
-    if prev_end != end - data { return Err(Error.Corrupt) }
-    if !n.log.try_reserve(count as usize) || !n.image.try_reserve(size as usize) || !n.data.try_reserve(prev_end) {
+    validate_log(buf, members, count as usize, end - data)?
+    if !n.log.try_reserve(count as usize) || !n.image.try_reserve(size as usize) || !n.data.try_reserve(end - data) {
         return Err(Error.NoSpace)
     }
     init(n, id, members, seed)?
@@ -115,7 +128,7 @@ pub fn restore(n: &mut Node, id: usize, members: usize, seed: u64, buf: &[u8]) -
     n.commit = commit
     n.base = base
     n.base_term = base_term
-    n.base_config = initial
+    n.base_config = base_config(buf)
     n.image.extend(&buf[image..data])
     n.data.extend(&buf[data..end])
     for i in 0..count as usize { n.log.push(record(buf, i)) }

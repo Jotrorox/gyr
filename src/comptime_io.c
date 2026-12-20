@@ -2481,9 +2481,23 @@ int ct_package_load(const char *path, struct ct_package *pk)
 					  &pk->nrequires, table, key) != 0)
 				continue;
 		} else if (pkg && !strcmp(key, "features")) {
-			char tmp[CT_MAX_PKG][96];
-			int n = 0;
-			if (toml_str_list(&t, &tmp[0][0], sizeof tmp[0], CT_MAX_PKG, &n, table, key) != 0)
+			if (toml_str_list(&t, &pk->features[0][0], sizeof pk->features[0], CT_MAX_PKG,
+					  &pk->nfeatures, table, key) != 0)
+				continue;
+		} else if (pkg && !strcmp(key, "device_test")) {
+			if (toml_str_value(&t, pk->device_test, sizeof pk->device_test, table, key, "a file") != 0)
+				continue;
+			size_t n = strlen(pk->device_test);
+			if (strpbrk(pk->device_test, "/\\") || n <= 4 || strcmp(pk->device_test + n - 4, ".gyr")) {
+				error_at(tspan(&t, ka, t.i), "[package] device_test must name a .gyr file in tests/");
+				t.errors++;
+			}
+		} else if (pkg && !strcmp(key, "test_fixtures")) {
+			if (toml_str_list(&t, &pk->fixtures[0][0], sizeof pk->fixtures[0], CT_MAX_PKG,
+					  &pk->nfixtures, table, key) != 0)
+				continue;
+		} else if (pkg && !strcmp(key, "description")) {
+			if (toml_str_value(&t, pk->description, sizeof pk->description, table, key, "a string") != 0)
 				continue;
 		} else if (size) {
 			uint64_t bytes;

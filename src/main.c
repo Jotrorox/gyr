@@ -25,6 +25,9 @@ static const char usage_text[] =
 	"  test     run #[test] functions in the simulator, or natively with --host\n"
 	"           (docs/toolchain.md)\n"
 	"  fmt      format source files in place (--check: only say which)\n"
+	"  lib      list, search TERM, info NAME, add/remove NAME..., tree, doctor,\n"
+	"           matrix [NAME] [--targets all|LIST] [--compare REV] [--json]\n"
+	"  api      snapshot [PATH...] or diff OLD NEW [--json] (Git revisions)\n"
 	"  doc      document public declarations in files or directories (default: .)\n"
 	"           in doc.html, or doc.md for Markdown (-o FILE, -o - for stdout)\n"
 	"  clean    empty the project's build cache, .gyr/cache (or $GYR_CACHE); --prune: only\n"
@@ -82,7 +85,7 @@ static const char usage_opts[] =
 	"  --runs N        bench: runs (default: [bench] runs or 5)\n"
 	"  --diff          bench: compare medians\n"
 	"  --check-regression PCT  bench: gate against last run (5+ runs)\n"
-	"  --json          bench: the results as one JSON object\n"
+	"  --json          bench, doc, api, lib, size --lib: machine-readable output\n"
 	"  --source S      prof: timer (SIGPROF) or perf (Linux's perf_event_open)\n"
 	"  --event E       prof --source perf: cycles or cpu-clock (default: cycles,\n"
 	"                  else cpu-clock)\n"
@@ -204,7 +207,13 @@ static const char usage_opts3[] =
 	"                  table and check its bytes against the budget\n"
 	"  --emit-shaders DIR  check: export reloadable shaders into an existing directory\n"
 	"  --gpu-debug     run, build: diagnose invalid GPU operations\n"
-	"  --format F      doc: html (default) or md (also selected by -o FILE.md)\n"
+	"  --format F      doc: html (default), md or json (API snapshot)\n"
+	"  --all           doc: index installed std and lib together\n"
+	"  --test          doc: run complete Gyr examples in comments and README.md\n"
+	"  --check         doc: report missing public documentation\n"
+	"  --lib NAME      size: measure the bundled package test image\n"
+	"  --targets LIST  lib matrix: comma-separated targets or all\n"
+	"  --compare REV   bench, size --lib, lib matrix: compare with a Git revision\n"
 	"  --private       doc: include private declarations and fields\n"
 	"  --prune         clean: remove only what the cache's size and age limits\n"
 	"                  do not keep\n"
@@ -517,6 +526,16 @@ static int parse_args(int argc, char **argv, struct opts *o)
 				o->doc_format = argv[++i];
 			} else if (strncmp(a, "--format=", 9) == 0) {
 				o->doc_format = a + 9;
+			} else if (!strcmp(a, "--all") && o->cmd == CMD_DOC) {
+				o->doc_all = 1;
+			} else if (!strcmp(a, "--test") && o->cmd == CMD_DOC) {
+				o->doc_test = 1;
+			} else if ((!strcmp(a, "--targets") && o->cmd == CMD_LIB) ||
+				   (!strcmp(a, "--compare") && (o->cmd == CMD_BENCH || o->cmd == CMD_SIZE ||
+							       o->cmd == CMD_LIB))) {
+				if (++i == argc || !*argv[i])
+					return bad_usage("missing argument for option", a);
+				*(a[2] == 't' ? &o->targets : &o->compare) = argv[i];
 			} else if (strcmp(a, "--private") == 0) {
 				o->doc_private = 1;
 			} else if (strcmp(a, "--check") == 0) {

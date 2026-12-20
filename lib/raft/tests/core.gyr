@@ -1,6 +1,9 @@
 use raft
 use std.str
 
+// Keep the test frames separate on AVR. All three exercise compaction
+// so their nodes share the same data-stack specializations.
+#[noinline]
 #[test]
 fn single_member() {
     var n = raft.new()
@@ -15,37 +18,52 @@ fn single_member() {
     assert(raft.propose(&mut n, "x").unwrap() == 3)
     assert(str.eq(raft.entry(&n, 3).unwrap().data, "x"))
     assert(raft.committed(&n) == 3)
+    raft.compact(&mut n, 3, "x").unwrap()
+    assert(raft.last_index(&n) == 3)
 }
 
-#[test]
-fn recover_snapshot_and_suffix() {
+// Only the checkpoint needs to survive the restart. Give each Node its
+// own frame and keep the serialized image within one AVR data stack.
+#[noinline]
+fn save_snapshot(buf: &mut [u8; >..<]) {
     var n = raft.new()
     raft.init(&mut n, 1, 1, 1).unwrap()
     raft.campaign(&mut n).unwrap()
     _ = raft.propose(&mut n, "alpha").unwrap()
-    _ = raft.propose(&mut n, "beta").unwrap()
-    _ = raft.propose(&mut n, "gamma").unwrap()
+    _ = raft.propose(&mut n, "b").unwrap()
+    _ = raft.propose(&mut n, "cc").unwrap()
     assert(raft.compact(&mut n, 5, "") == Err(raft.Error.InvalidIndex))
     raft.compact(&mut n, 2, "state").unwrap()
     assert(raft.entry(&n, 2).is_none())
     assert(raft.compact(&mut n, 2, "") == Err(raft.Error.InvalidIndex))
-    var buf: [u8; >..<] = []
-    raft.save(&n, &mut buf).unwrap()
+    raft.save(&n, buf).unwrap()
     assert(raft.dirty(&n))
     raft.persisted(&mut n)
     assert(!raft.dirty(&n))
+}
+
+#[test]
+fn recover_snapshot_and_suffix() {
+    var buf: [u8; >..<] = []
+    save_snapshot(&mut buf)
+    recover_snapshot(&buf)
+}
+
+#[noinline]
+fn recover_snapshot(buf: &[u8]) {
     var m = raft.new()
-    raft.restore(&mut m, 1, 1, 9, &buf).unwrap()
+    raft.restore(&mut m, 1, 1, 9, buf).unwrap()
     assert(raft.role(&m) == raft.Role.Follower && raft.term(&m) == 1)
     assert(!raft.dirty(&m) && raft.last_index(&m) == 4 && raft.committed(&m) == 4)
     let snap = raft.snapshot(&m).unwrap()
     assert(snap.index == 2 && snap.term == 1 && str.eq(snap.data, "state"))
-    assert(str.eq(raft.entry(&m, 3).unwrap().data, "beta"))
-    assert(str.eq(raft.entry(&m, 4).unwrap().data, "gamma"))
+    assert(str.eq(raft.entry(&m, 3).unwrap().data, "b"))
+    assert(str.eq(raft.entry(&m, 4).unwrap().data, "cc"))
     raft.campaign(&mut m).unwrap()
     assert(raft.committed(&m) == 5 && raft.term(&m) == 2)
 }
 
+#[noinline]
 #[test]
 fn apply_committed_in_order() {
     var n = raft.new()

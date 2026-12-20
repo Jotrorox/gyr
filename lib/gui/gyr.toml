@@ -35,6 +35,7 @@
 #     [deps]
 #     gui = { lib = "gui" }      # in the source tree also { path = "../lib/gui" }
 [package]
+description = "Desktop GUI widgets, layout, drawing and interaction"
 name = "gui"
 version = "0.1.0"
 tier = 3

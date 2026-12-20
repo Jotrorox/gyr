@@ -1,8 +1,5 @@
 use std.collections.vec
 
-// Fixed peer pool, with server IDs 1 through members. Zero means unknown.
-pub const MEMBERS_MAX: usize = 31
-
 pub enum Role { Follower, Candidate, Leader }
 pub enum Kind { Vote, Heartbeat, Command, Noop, Snapshot, Config }
 

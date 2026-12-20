@@ -13,6 +13,7 @@
 #   mqtt.broker   full MQTT 3 & 5 broker engine + async TCP server
 #   mqtt          top-level re-exports and convenience API
 [package]
+description = "MQTT messaging client, broker and wire protocol"
 name = "mqtt"
 version = "0.1.0"
 tier = 3

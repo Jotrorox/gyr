@@ -1,0 +1,2 @@
+// Keep the fixed peer table and quorum scratch space within the ATmega328P's 2 KiB of SRAM.
+pub const MEMBERS_MAX: usize = 5

@@ -18,6 +18,7 @@
 #   img          detect(), info(), atomic decode() / decode_as(), load(path)
 #                orient(), encoders, save_png(), save_qoi() and save_jxl()
 [package]
+description = "Image decoding, encoding and transforms including PNG, JPEG and JPEG XL"
 name = "img"
 version = "0.1.0"
 tier = 3

@@ -161,6 +161,7 @@ core_src = files(
   'src/deps.c',
   'src/diag.c',
   'src/doc.c',
+  'src/library.c',
   'src/driver.c',
   'src/dwarf.c',
   'src/dwarf64.c',

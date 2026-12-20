@@ -22,6 +22,8 @@ enum cmd {
 	CMD_TEST,
 	CMD_FMT,
 	CMD_DOC,
+	CMD_LIB,
+	CMD_API,
 	CMD_CLEAN,
 	/* analysis */
 	CMD_SIZE,
@@ -150,6 +152,8 @@ struct opts {
 	int on_device;       /* --on-device: gyr test on hardware (not in Phase 1) */
 	const char *driver;  /* --driver NAME|DIR: gyr size measures a driver (docs/drivers.md §4) */
 	const char *doc_format; /* doc --format html|md */
+	int doc_all, doc_test;
+	const char *targets, *compare;
 	int doc_private;     /* doc --private: include non-public items */
 	int fmt_check;       /* --check: gyr fmt changes nothing, names what it would */
 	int no_lock;         /* internal: gyr lsp's checks write no gyr.lock (docs/lsp.md §4) */

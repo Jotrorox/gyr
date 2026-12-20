@@ -12,6 +12,7 @@
 #     [deps]
 #     canvas = { lib = "canvas" }      # in the source tree also { path = "../lib/canvas" }
 [package]
+description = "2D drawing, input and image output"
 name = "canvas"
 version = "0.1.0"
 tier = 3

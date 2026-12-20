@@ -27,6 +27,7 @@
 #     [deps]
 #     gfx = { lib = "gfx" }      # in the source tree also { path = "../lib/gfx" }
 [package]
+description = "GPU rendering, fonts, shapes, SVG and sprites"
 name = "gfx"
 version = "0.1.0"
 tier = 3

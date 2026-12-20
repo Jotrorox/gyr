@@ -6,6 +6,7 @@
 #define _DARWIN_C_SOURCE   /* macOS: mkdtemp, which POSIX puts in stdlib.h */
 
 #include "deps.h"
+#include "library.h"
 
 #include "comptime.h"
 #include "host.h"
@@ -50,7 +51,7 @@ static int rm_one(const char *path, const struct stat *st, int flag, struct FTW 
 }
 
 /* Removes a directory tree (a fetch that failed). */
-static void rm_tree(const char *path)
+void lib_remove_tree(const char *path)
 {
 	nftw(path, rm_one, 16, FTW_DEPTH | FTW_PHYS);
 }
@@ -232,6 +233,62 @@ static const char *last_line(char *s)
 		s[--n] = 0;
 	char *nl = strrchr(s, '\n');
 	return nl ? nl + 1 : n ? s : "(no output)";
+}
+
+/* Export a Git tree without changing the index, checkout or refs. Resolve
+ * the revision to a commit before passing it on to git archive. */
+static int revision_cmd(char **args, char *out, size_t cap)
+{
+	char err[1024];
+	int e = 0;
+	if (run_git(args, out, cap, err, sizeof err, &e)) {
+		error_plain("revision: %s: %s", args[0], e ? strerror(e) : last_line(err));
+		return -1;
+	}
+	out[strcspn(out, "\r\n")] = 0;
+	return 0;
+}
+
+void revision_close(struct revision *r)
+{
+	if (*r->tmp)
+		lib_remove_tree(r->tmp);
+	r->tmp[0] = 0;
+}
+
+int revision_open(struct revision *r, const char *ref)
+{
+	char commit[80], repo[4096], prefix[4096], archive[4120], sink[16];
+	const char *tmp = getenv("TMPDIR");
+	if (!*ref || *ref == '-' || strlen(ref) > 1024) {
+		error_plain("invalid Git revision '%s'", ref);
+		return -1;
+	}
+	char spec[1040];
+	snprintf(spec, sizeof spec, "%s^{commit}", ref);
+	if (revision_cmd((char *[]){"git", "rev-parse", "--verify", spec, NULL}, commit, sizeof commit) ||
+	    revision_cmd((char *[]){"git", "rev-parse", "--show-toplevel", NULL}, repo, sizeof repo) ||
+	    revision_cmd((char *[]){"git", "rev-parse", "--show-prefix", NULL}, prefix, sizeof prefix))
+		return -1;
+	if (snprintf(r->tmp, sizeof r->tmp, "%s/gyr-rev.XXXXXX", tmp && *tmp ? tmp : "/tmp") >=
+	    (int)sizeof r->tmp || !mkdtemp(r->tmp)) {
+		r->tmp[0] = 0;
+		error_plain("revision: cannot create temporary directory");
+		return -1;
+	}
+	snprintf(archive, sizeof archive, "%s/tree.tar", r->tmp);
+	snprintf(r->root, sizeof r->root, "%s/tree", r->tmp);
+	if (mkdir(r->root, 0700) ||
+	    revision_cmd((char *[]){"git", "-C", repo, "archive", "-o", archive, commit, NULL},
+			 sink, sizeof sink) ||
+	    revision_cmd((char *[]){"tar", "-xf", archive, "-C", r->root, NULL}, sink, sizeof sink) ||
+	    snprintf(r->dir, sizeof r->dir, "%s/%s", r->root, prefix) >= (int)sizeof r->dir ||
+	    !is_dir(r->dir)) {
+		error_plain("cannot export '%s' at revision '%s'", prefix, ref);
+		revision_close(r);
+		return -1;
+	}
+	return 0;
 }
 
 /* ---- gyr.lock's [[dep]] entries ------------------------------------------- */
@@ -424,25 +481,25 @@ static int git_fetch(const struct ct_dep *e, const char *src, const char *deps_d
 	}
 	if (rc == -2) {
 		git_missing(e, git, xe);
-		rm_tree(tmp);
+		lib_remove_tree(tmp);
 		return -1;
 	}
 	if (rc != 0) {
 		error_at(e->sp, "git could not fetch %s %s of '%s': %s", e->tag[0] ? "tag" : "rev", ref,
 			 e->src, rc == -1 ? strerror(errno) : last_line(err));
-		rm_tree(tmp);
+		lib_remove_tree(tmp);
 		return -1;
 	}
 	if (e->rev[0] && strcmp(out, e->rev) != 0) {
 		error_at(e->sp, "rev %s of '%s' checked out as commit %s", e->rev, e->src, out);
-		rm_tree(tmp);
+		lib_remove_tree(tmp);
 		return -1;
 	}
 	if (want && strcmp(out, want) != 0) {
 		error_at(e->sp, "tag %s of '%s' is now commit %s, and gyr.lock has %s (the tag moved "
 			 "since the lock was written): delete the dependency's [[dep]] entry from "
 			 "gyr.lock to take the new commit", e->tag, e->src, out, want);
-		rm_tree(tmp);
+		lib_remove_tree(tmp);
 		return -1;
 	}
 	char cpath[DEPS_MAX_PATH + 64];
@@ -458,7 +515,7 @@ static int git_fetch(const struct ct_dep *e, const char *src, const char *deps_d
 		if (!raced)
 			error_at(e->sp, "dependency '%s': cannot make the cache entry %s: %s", e->name,
 				 entry, strerror(errno));
-		rm_tree(tmp);
+		lib_remove_tree(tmp);
 		return raced ? 0 : -1;
 	}
 	snprintf(d->commit, sizeof d->commit, "%.*s", (int)sizeof d->commit - 1, out);   /* 40 or 64 */
@@ -1399,4 +1456,42 @@ int deps_check_host_caps(struct program *p, const struct host_manifest *h)
 			errors += check_package(&cs, has, p, p->mods[i], toml);
 	}
 	return errors;
+}
+
+int deps_compatible(const struct program *p, const struct ct_package *pk, char *why, size_t n)
+{
+	struct caps cs;
+	if (p->host_mf)
+		caps_of_host(p->host_mf, &cs);
+	else if (p->manifest)
+		caps_of(p->manifest, &cs);
+	else
+		return 0;
+	char detail[256];
+	for (int t = 1; t <= pk->tier; t++)
+		for (int k = 0; k < TIER_NEEDS && tier_needs[t][k]; k++)
+			if (!req_met(&cs, tier_needs[t][k], detail, sizeof detail)) {
+				snprintf(why, n, "tier %d needs %s, %s", pk->tier, tier_needs[t][k], detail);
+				return 0;
+			}
+	for (int i = 0; i < pk->nrequires; i++)
+		if (!req_met(&cs, pk->requires[i], detail, sizeof detail)) {
+			snprintf(why, n, "requires %s, %s", pk->requires[i], detail);
+			return 0;
+		}
+	return 1;
+}
+
+int doc_run_example(const struct opts *o, const char *path, int tests)
+{
+	char out[1024], err[4096];
+	int e = 0;
+	char *args[] = {(char *)o->argv0, tests ? "test" : "run", "--host", "native", "--until",
+			(char *)(o->until ? o->until : "10s"), (char *)path, "--std", (char *)o->std, NULL};
+	if (!o->std)
+		args[7] = NULL;
+	int rc = run_git(args, out, sizeof out, err, sizeof err, &e);
+	if (rc)
+		fprintf(stderr, "%s\n", e ? strerror(e) : *err ? err : out);
+	return rc;
 }

@@ -29,6 +29,7 @@
 #include <stdio.h>
 
 enum host_build_flags {
+	HOST_OPT_MEASURE     = 1u << 10, /* collect main stack bound for library reports */
 	HOST_OPT_SPEED       = 1u << 0,
 	HOST_OPT_DEBUG       = 1u << 1,
 	HOST_OPT_CHECK_ROOTS = 1u << 2,

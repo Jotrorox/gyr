@@ -64,9 +64,15 @@ Returns the value of the box.
 pub extern "C" fn external(n: u32) -> u32
 ```
 
+### use `Vec2`
+
+```gyr
+pub use math.vec2.Vec2
+```
+
 ### use `vec2`
 
 ```gyr
-pub use math.vec2.{Vec2, vec2}
+pub use math.vec2.vec2
 ```
 --- exit 0

@@ -12,6 +12,8 @@
 
 struct program;
 struct manifest;
+struct ct_package;
+int deps_compatible(const struct program *p, const struct ct_package *pk, char *why, size_t n);
 struct host_manifest;
 
 #define DEPS_MAX 32          /* packages in one program */

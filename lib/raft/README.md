@@ -7,8 +7,10 @@ deterministic state machine. On Linux and macOS, `raft.disk` and
 and authenticated UDP. The core also works with caller-provided I/O.
 
 Use `raft = { lib = "raft" }` under `[deps]`, or point `path` at this directory.
-Each server owns a `Node`. Plan a pool of 1 through `MEMBERS_MAX` (31)
-stable IDs. Membership can change within this pool. A stable group of
+Each server owns a `Node`. Plan a pool of 1 through `MEMBERS_MAX`
+stable IDs. AVR limits the pool to 5 to fit the peer table and quorum
+scratch space in SRAM. Other targets support 31. Use the smallest limit
+in the cluster. Membership can change within this pool. A stable group of
 three voters tolerates one unavailable voter, five tolerate two.
 
 ## First run
@@ -192,6 +194,10 @@ are `GRF2` and `GRS2`. Earlier experimental version 1 frames and checkpoints
 are rejected. Use a consistent version across the cluster.
 
 ## Verification
+
+Run `gyr test --target atmega328p lib/raft/tests/core.gyr` for the
+in-memory core on the AVR simulator. The checkpoint must fit a single
+data stack. Budget for the log, snapshot and command bytes separately.
 
 Run `./test/run.sh raft` from the repository root for the package tests,
 stress smoke test and POSIX process tests. The [stress harness and

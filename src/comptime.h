@@ -217,7 +217,11 @@ void ct_sha256(const uint8_t *data, size_t len, uint8_t out[32]);
  * the limit when passed. */
 #define CT_MAX_PKG 16
 struct ct_package {
-	char name[64], version[32];
+	char name[64], version[32], description[128];
+	char features[CT_MAX_PKG][96];
+	int nfeatures;
+	char device_test[96], fixtures[CT_MAX_PKG][96];
+	int nfixtures;
 	int tier;                         /* -1 when not given */
 	char requires[CT_MAX_PKG][96];    /* "hal.I2cBus", "hal.I2cBus | hal.SpiBus" */
 	int nrequires;

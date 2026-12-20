@@ -1,5 +1,7 @@
 // OpenSSL 3.5+ public ABI on 64-bit POSIX hosts. Opaque handles are
 // private to this module. Only affine owners cross the package boundary.
+const PARTIAL_AND_MOVING_WRITES: i64 = 3
+
 extern "C" {
     fn ERR_clear_error()
     fn ERR_get_error() -> u64

@@ -13,6 +13,7 @@
 #   audio.device  macOS CoreAudio AudioQueue, Windows waveOut and Linux SDL3 output
 #   audio         high-level Audio handle: load_wav, play_sound, play_music
 [package]
+description = "Audio playback, recording, mixing, effects and WAV, FLAC, MP3, Vorbis and Opus codecs"
 name = "audio"
 version = "0.1.0"
 tier = 3

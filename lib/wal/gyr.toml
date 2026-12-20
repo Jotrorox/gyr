@@ -1,4 +1,5 @@
 [package]
+description = "Database write-ahead log for persistent storage"
 name = "wal"
 version = "0.1.0"
 tier = 3

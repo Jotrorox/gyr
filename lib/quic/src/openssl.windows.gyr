@@ -1,0 +1,58 @@
+// OpenSSL 3.5+ on Windows x64. C long is 32 bits even though pointers
+// are 64 bits. Keep the two import blocks in sync with openssl.gyr.
+const PARTIAL_AND_MOVING_WRITES: i32 = 3
+
+#[link("libcrypto-3-x64.dll")]
+extern "C" {
+    fn ERR_clear_error()
+    fn ERR_get_error() -> u32
+    fn ERR_peek_error() -> u32
+    fn BIO_new_dgram(fd: i32, close_flag: i32) -> usize
+    fn BIO_ADDR_new() -> usize
+    fn BIO_ADDR_rawmake(p: usize, family: i32, addr: &u8, n: usize, port: u16) -> i32
+    fn BIO_ADDR_free(p: usize)
+    fn X509_VERIFY_PARAM_set1_host(param: usize, host_name: &u8, n: usize) -> i32
+}
+
+#[link("libssl-3-x64.dll")]
+extern "C" {
+    fn OSSL_QUIC_client_method() -> usize
+    fn OSSL_QUIC_server_method() -> usize
+    fn SSL_CTX_new(method: usize) -> usize
+    fn SSL_CTX_free(ctx: usize)
+    fn SSL_CTX_use_certificate_chain_file(ctx: usize, path: &u8) -> i32
+    fn SSL_CTX_use_PrivateKey_file(ctx: usize, path: &u8, kind: i32) -> i32
+    fn SSL_get_verify_result(ssl: usize) -> i32
+    fn SSL_get0_alpn_selected(ssl: usize, proto: &mut usize, n: &mut u32)
+    fn SSL_CTX_set_default_passwd_cb(ctx: usize, cb: fn(usize, i32, i32, usize) -> i32)
+    fn SSL_CTX_check_private_key(ctx: usize) -> i32
+    fn SSL_CTX_set_verify(ctx: usize, mode: i32, cb: usize)
+    fn SSL_CTX_set_default_verify_paths(ctx: usize) -> i32
+    fn SSL_CTX_load_verify_file(ctx: usize, path: &u8) -> i32
+    fn SSL_CTX_set_alpn_select_cb(ctx: usize, cb: fn(usize, usize, usize, usize, u32, usize) -> i32, arg: usize)
+    fn SSL_select_next_proto(out: usize, size: usize, server: &u8, n: u32, client: usize, m: u32) -> i32
+    fn SSL_new_listener(ctx: usize, flags: u64) -> usize
+    fn SSL_listen(ssl: usize) -> i32
+    fn SSL_accept_connection(ssl: usize, flags: u64) -> usize
+    fn SSL_new(ctx: usize) -> usize
+    fn SSL_set_connect_state(ssl: usize)
+    fn SSL_set_bio(ssl: usize, rd: usize, wr: usize)
+    fn SSL_set_blocking_mode(ssl: usize, mode: i32) -> i32
+    fn SSL_set_default_stream_mode(ssl: usize, mode: u32) -> i32
+    fn SSL_set1_initial_peer_addr(ssl: usize, addr: usize) -> i32
+    fn SSL_ctrl(ssl: usize, cmd: i32, arg: i32, data: usize) -> i32
+    fn SSL_get0_param(ssl: usize) -> usize
+    fn SSL_set_alpn_protos(ssl: usize, protos: &u8, len: u32) -> i32
+    fn SSL_do_handshake(ssl: usize) -> i32
+    fn SSL_get_error(ssl: usize, rc: i32) -> i32
+    fn SSL_handle_events(ssl: usize) -> i32
+    fn SSL_get_shutdown(ssl: usize) -> i32
+    fn SSL_shutdown_ex(ssl: usize, flags: u64, args: usize, n: usize) -> i32
+    fn SSL_new_stream(ssl: usize, flags: u64) -> usize
+    fn SSL_accept_stream(ssl: usize, flags: u64) -> usize
+    fn SSL_get_stream_id(ssl: usize) -> u64
+    fn SSL_read_ex(ssl: usize, dst: &mut u8, len: usize, n: &mut usize) -> i32
+    fn SSL_write_ex(ssl: usize, src: &u8, len: usize, n: &mut usize) -> i32
+    fn SSL_stream_conclude(ssl: usize, flags: u64) -> i32
+    fn SSL_free(ssl: usize)
+}

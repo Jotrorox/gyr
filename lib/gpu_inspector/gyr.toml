@@ -1,5 +1,7 @@
 [package]
+description = "GPU trace inspector and replay tool"
 name = "gpu_inspector"
+tier = 3
 
 [target]
 host = "native"

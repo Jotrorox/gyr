@@ -17,6 +17,9 @@ APIs. Use OpenSSL 3.5 or later built with QUIC enabled.
   `libcrypto.so` in the dynamic loader's search path.
 - On Apple Silicon macOS, the package uses Homebrew's
   `/opt/homebrew/opt/openssl/lib`. The system LibreSSL lacks these APIs.
+- On Windows x86-64, make the OpenSSL DLLs `libssl-3-x64.dll` and
+  `libcrypto-3-x64.dll` available to the loader, for example beside the
+  executable. Cross-compiling the image does not require the DLLs.
 
 Both peers negotiate the ALPN identifier `gyr-sync/1`. The client checks
 the server's certificate chain and DNS name. The server does not request

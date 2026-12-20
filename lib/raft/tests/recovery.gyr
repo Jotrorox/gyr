@@ -50,7 +50,8 @@ fn reject_torn_or_corrupt_state() {
     }
     // Even an image with a matching checksum must have valid log
     // bounds, terms, record lengths and flags.
-    let offsets: [usize; 9] = [6, 16, 24, 32, 40, 48, 56, 64, 72]
+    // Offset 89 raises only the final record's term above the saved term.
+    let offsets: [usize; 10] = [6, 16, 24, 32, 40, 48, 56, 64, 72, 89]
     for i in offsets {
         buf[i] ^= 255
         let end = buf.len() - 4

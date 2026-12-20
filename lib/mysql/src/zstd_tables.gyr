@@ -1,0 +1,197 @@
+// RFC 8878 sections 4.1 and 4.2. FSE distributions are read forwards.
+// Sequence codes and Huffman symbols are read backwards from a stop bit.
+use std.bytes
+
+struct ZBits { data: &[u8], left: usize }
+
+fn high_bit(v: usize) -> usize {
+    var n: usize = 0
+    var x = v
+    while x > 1 {
+        x >>= 1
+        n += 1
+    }
+    n
+}
+
+fn reverse_bits(data: &[u8]) -> Result<ZBits, Error> {
+    let n = data.len()
+    if n == 0 || data[n - 1] == 0 { return Err(Error.Compression) }
+    Ok(ZBits { data: data, left: (n - 1) * 8 + high_bit(data[n - 1] as usize) })
+}
+
+// Up to 31 bits. The slow tail never reads past the input.
+fn bits_at(data: &[u8], pos: usize, n: usize) -> usize {
+    if n == 0 { return 0 }
+    let at = pos / 8
+    var v: usize = 0
+    if at + 8 <= data.len() {
+        v = bytes.get_u64le(data, at) as usize
+    } else {
+        for i in 0..data.len() - at { v |= (data[at + i] as usize) << (8 * i) }
+    }
+    (v >> (pos % 8)) & ((1 << n) - 1)
+}
+
+fn pop_bits(b: &mut ZBits, n: usize) -> Result<usize, Error> {
+    if n > b.left { return Err(Error.Compression) }
+    b.left -= n
+    Ok(bits_at(b.data, b.left, n))
+}
+
+struct StateCode { symbol: u8, bits: u8, base: u16 }
+struct Fse { log: usize, ready: bool, entries: [StateCode; 512] }
+
+fn empty_fse() -> Fse {
+    Fse { log: 0, ready: false, entries: [StateCode { symbol: 0, bits: 0, base: 0 }; 512] }
+}
+
+fn build_fse(t: &mut Fse, log: usize, counts: &[i16]) -> Result<(), Error> {
+    let size: usize = 1 << log
+    var top = size
+    var next: [usize; 53] = [0; 53]
+    for i in 0..counts.len() {
+        if counts[i] == -1 {
+            if top == 0 { return Err(Error.Compression) }
+            top -= 1
+            t.entries[top].symbol = i as u8
+            next[i] = 1
+        } else { next[i] = counts[i] as usize }
+    }
+    let step = (size >> 1) + (size >> 3) + 3
+    var pos: usize = 0
+    for i in 0..counts.len() {
+        if counts[i] <= 0 { continue }
+        for _ in 0..counts[i] as usize {
+            t.entries[pos].symbol = i as u8
+            pos = (pos + step) & (size - 1)
+            while pos >= top { pos = (pos + step) & (size - 1) }
+        }
+    }
+    if pos != 0 { return Err(Error.Compression) }
+    for i in 0..size {
+        let sym = t.entries[i].symbol as usize
+        let n = next[sym]
+        next[sym] += 1
+        let bits = log - high_bit(n)
+        t.entries[i].bits = bits as u8
+        t.entries[i].base = ((n << bits) - size) as u16
+    }
+    t.log = log
+    t.ready = true
+    Ok(())
+}
+
+fn read_fse(t: &mut Fse, r: &mut bytes.Reader, symbols: usize, max_log: usize) -> Result<(), Error> {
+    let src = r.rest()
+    if src.len() == 0 { return Err(Error.Compression) }
+    let log = 5 + (src[0] & 15) as usize
+    if log > max_log { return Err(Error.Compression) }
+    var left: usize = 1 << log
+    var counts: [i16; 53] = [0; 53]
+    var at: usize = 4
+    var i: usize = 0
+    while left != 0 {
+        if i >= symbols || at >= src.len() * 8 { return Err(Error.Compression) }
+        let bits = high_bit(left + 1)
+        let cut = (2 << bits) - (left + 2)
+        var v = bits_at(src, at, bits)
+        at += bits
+        if v >= cut {
+            if at >= src.len() * 8 { return Err(Error.Compression) }
+            v |= bits_at(src, at, 1) << bits
+            if v >= 1 << bits { v -= cut }
+            at += 1
+        }
+        let n = if v == 0 { 1 } else { v - 1 }
+        if n > left || at > src.len() * 8 { return Err(Error.Compression) }
+        left -= n
+        counts[i] = v as i16 - 1
+        i += 1
+        if v == 1 {
+            loop {
+                if at + 2 > src.len() * 8 { return Err(Error.Compression) }
+                let skip = bits_at(src, at, 2)
+                at += 2
+                i += skip
+                if skip != 3 { break }
+                if i > symbols { return Err(Error.Compression) }
+            }
+        }
+    }
+    checked(r.skip((at + 7) / 8))?
+    build_fse(t, log, &counts[0..i])
+}
+
+struct Huffman { width: usize, table: [u16; 2048] }
+
+fn weight_stream(src: &[u8], weights: &mut [u8; 256]) -> Result<usize, Error> {
+    var r = bytes.reader(src)
+    var t = empty_fse()
+    read_fse(&mut t, &mut r, 12, 6)?
+    var b = reverse_bits(r.rest())?
+    var state = [pop_bits(&mut b, t.log)?, pop_bits(&mut b, t.log)?]
+    var n: usize = 0
+    loop {
+        if n >= 254 { return Err(Error.Compression) }
+        let i = n & 1
+        let code = t.entries[state[i]]
+        weights[n] = code.symbol
+        n += 1
+        if code.bits as usize > b.left {
+            weights[n] = t.entries[state[1 - i]].symbol
+            return Ok(n + 1)
+        }
+        state[i] = code.base as usize + pop_bits(&mut b, code.bits as usize)?
+    }
+}
+
+fn read_huffman(h: &mut Huffman, r: &mut bytes.Reader) -> Result<(), Error> {
+    let header = decode(r.read_u8())? as usize
+    var w: [u8; 256] = [0; 256]
+    var n: usize = 0
+    if header < 128 {
+        n = weight_stream(decode(r.read_bytes(header))?, &mut w)?
+    } else {
+        n = header - 127
+        let raw = decode(r.read_bytes((n + 1) / 2))?
+        for i in 0..n { w[i] = if i % 2 == 0 { raw[i / 2] >> 4 } else { raw[i / 2] & 15 } }
+    }
+    var sum: usize = 0
+    for i in 0..n {
+        if w[i] > 11 { return Err(Error.Compression) }
+        if w[i] != 0 { sum += 1 << (w[i] - 1) }
+    }
+    if sum == 0 || sum >= 2048 { return Err(Error.Compression) }
+    h.width = high_bit(sum) + 1
+    let missing = (1 << h.width) - sum
+    if missing & (missing - 1) != 0 { return Err(Error.Compression) }
+    w[n] = (high_bit(missing) + 1) as u8
+    var at: usize = 0
+    for weight in 1..h.width + 1 {
+        for i in 0..n + 1 {
+            if w[i] as usize != weight { continue }
+            let entry = i as u16 | ((h.width + 1 - weight) as u16 << 8)
+            for _ in 0..(1 << (weight - 1)) {
+                h.table[at] = entry
+                at += 1
+            }
+        }
+    }
+    Ok(())
+}
+
+fn huff_stream(h: &Huffman, src: &[u8], out: &mut [u8; >..], count: usize) -> Result<(), Error> {
+    var b = reverse_bits(src)?
+    for _ in 0..count {
+        let n = b.left.min(h.width)
+        let key = bits_at(src, b.left - n, n) << (h.width - n)
+        let entry = h.table[key]
+        let used = (entry >> 8) as usize
+        if used > b.left { return Err(Error.Compression) }
+        b.left -= used
+        out.push((entry & 255) as u8)
+    }
+    if b.left != 0 { return Err(Error.Compression) }
+    Ok(())
+}

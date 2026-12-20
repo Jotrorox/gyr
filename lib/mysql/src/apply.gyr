@@ -22,6 +22,7 @@ pub struct ReplicaTable {
 struct TableMap {
     id: u64,
     target: Option<usize>,
+    count: usize,
     start: usize,
 }
 
@@ -29,6 +30,8 @@ pub struct Applier {
     pub tables: &[ReplicaTable],
     pub crc32: bool,
     pub schema: bool,
+    pub programs: bool,
+    pub max_transaction_bytes: usize,
     position: GtidSet,
     revision: u64,
     channel: [u8; ..128],
@@ -45,7 +48,7 @@ pub struct Applier {
 const NO_TABLES: [ReplicaTable] = []
 
 pub fn applier() -> Applier {
-    Applier { tables: &NO_TABLES, crc32: true, schema: false, position: GtidSet { flavor: Flavor.MySQL, ranges: [] }, revision: 0, channel: [], maps: [], discovered: [], types: [], pending: None, started: false, active: false, failed: false, owner: 0 }
+    Applier { tables: &NO_TABLES, crc32: true, schema: false, programs: false, max_transaction_bytes: 64 * 1024 * 1024, position: GtidSet { flavor: Flavor.MySQL, ranges: [] }, revision: 0, channel: [], maps: [], discovered: [], types: [], pending: None, started: false, active: false, failed: false, owner: 0 }
 }
 
 fn table_name(r: &mut bytes.Reader) -> Result<&[u8], Error> {
@@ -66,7 +69,7 @@ fn map_table(a: &mut Applier, body: &[u8]) -> Result<(), Error> {
     let kinds = decode(r.read_bytes(count as usize))?
     var meta = bytes.reader(decode(string(&mut r))?)
     checked(r.skip((kinds.len() + 7) / 8))?
-    var m = TableMap { id: id, target: None, start: a.types.len() }
+    var m = TableMap { id: id, target: None, count: kinds.len(), start: a.types.len() }
     for i in 0..a.tables.len() {
         let table = &a.tables[i]
         if !str.eq(db, table.database) || !str.eq(name, table.table) { continue }
@@ -109,6 +112,9 @@ struct Images {
     after: &[u8],
     before_count: usize,
     after_count: usize,
+    after_values: usize,
+    set_start: usize,
+    where_start: usize,
     width: usize,
 }
 
@@ -121,8 +127,11 @@ fn row_sql(sql: &mut [u8; >..], table: &ReplicaTable, images: &mut Images) -> Re
     identifier(sql, table.target_table)?
     if insert { sql.push(b'(') }
     if update { sql.extend(" SET ") }
+    images.set_start = sql.len()
     for i in 0..table.columns.len() {
         if !included(images.after, i) { continue }
+        images.after_values += 1
+        if table.columns[i].name.len() == 0 { continue }
         if images.after_count > 0 { sql.push(b',') }
         identifier(sql, table.columns[i].name)?
         if update { sql.extend("=?") }
@@ -134,6 +143,7 @@ fn row_sql(sql: &mut [u8; >..], table: &ReplicaTable, images: &mut Images) -> Re
         sql.extend(") VALUES ")
         return Ok(())
     }
+    images.where_start = sql.len()
     sql.extend(" WHERE ")
     for i in 0..table.columns.len() {
         let present = included(images.before, i)
@@ -158,8 +168,16 @@ fn image_params(r: &mut bytes.Reader, types: &[RowType], table: &ReplicaTable, m
         let col = table.columns[i]
         let absent = included(nulls, pos)
         pos += 1
+        if col.name.len() == 0 || (keys && !col.key) {
+            // A full before image may contain a very large JSON document.
+            // Only its length is needed to find the next key column.
+            if !absent && types[i].kind == 245 {
+                let n = packed(r, types[i].size, false)? as usize
+                checked(r.skip(n))?
+            } else if !absent { let _ = row_param(r, types[i], col.unsigned, text)? }
+            continue
+        }
         let v = if absent { Param.Null } else { row_param(r, types[i], col.unsigned, text)? }
-        if keys && !col.key { continue }
         if absent && col.key { return Err(Error.InvalidInput) }
         out[dest] = v
         dest += 1
@@ -176,12 +194,12 @@ fn placeholders(sql: &mut [u8; >..], width: usize) {
     sql.push(b')')
 }
 
-async fn write_rows<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], sql: &mut [u8; >..<], args: &[Param], images: &Images) -> Result<(), Error> {
-    let rows = args.len() / images.width
+async fn write_rows<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], sql: &mut [u8; >..<], args: &[Param], width: usize, insert: bool) -> Result<(), Error> {
+    let rows = args.len() / width
     if rows == 0 { return Err(Error.Protocol) }
     let prefix = sql.len()
     var group: usize = 1
-    if images.before.len() == 0 {
+    if insert {
         // Use native bulk execution when available. Otherwise pack small
         // inserts together while retaining a per-row fallback for large ones.
         if !c.bulk && rows > 1 && args.len() <= 65535 && sql.len() + 2 * (args.len() + rows) + 4 <= buf.len() {
@@ -189,7 +207,7 @@ async fn write_rows<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], sql: &
         }
         for i in 0..group {
             if i != 0 { sql.push(b',') }
-            placeholders(sql, images.width)
+            placeholders(sql, width)
         }
     }
     let cached = sql.len() <= 1024
@@ -218,22 +236,26 @@ async fn apply_rows<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: 
     let m = found.unwrap()
     if let Some(target) = m.target {
         if target >= a.tables.len() { return Err(Error.State) }
+        let logged = decode(integer(&mut r))?
+        if logged != m.count as u64 { return Err(Error.Protocol) }
         var mapped = a.tables[target]
         var cols: [ReplicaColumn; >..] = []
         if mapped.columns.len() == 0 {
             await discover(a, c, s, buf, target)?
+            var total: usize = 0
+            for col in &a.discovered { if col.target == target { total += 1 } }
             for i in 0..a.discovered.len() {
                 let col = &a.discovered[i]
-                if col.target == target { cols.push(ReplicaColumn { name: &col.name, key: col.key, unsigned: col.unsigned }) }
+                if col.target == target && (total as u64 == logged || col.name.len() != 0) { cols.push(ReplicaColumn { name: &col.name, key: col.key, unsigned: col.unsigned }) }
             }
             mapped.columns = &cols
         }
         let table = &mapped
         let count = table.columns.len()
-        if decode(integer(&mut r))? != count as u64 || count > a.types.len() - m.start { return Err(Error.Protocol) }
+        if logged != count as u64 || count > a.types.len() - m.start { return Err(Error.Protocol) }
         let types = &a.types[m.start..m.start + count]
         let n = (count + 7) / 8
-        var images = Images { before: "", after: "", before_count: 0, after_count: 0, width: 0 }
+        var images = Images { before: "", after: "", before_count: 0, after_count: 0, after_values: 0, set_start: 0, where_start: 0, width: 0 }
         if kind != 23 && kind != 30 { images.before = decode(r.read_bytes(n))? }
         if kind != 25 && kind != 32 { images.after = decode(r.read_bytes(n))? }
         var sql: [u8; >..<] = []
@@ -251,6 +273,10 @@ async fn apply_rows<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: 
             limit = limit.min(fit.max(1))
         }
         while !r.is_done() {
+            if kind == 39 {
+                await partial_row(c, s, buf, &mut r, table, types, &images, &sql)?
+                continue
+            }
             var args: [Param; >..] = []
             var text: [u8; >..] = []
             for _ in 0..limit {
@@ -262,10 +288,10 @@ async fn apply_rows<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: 
                     image_params(&mut r, types, table, images.before, images.before_count, true, &mut args[at + images.after_count..args.len()], &mut text)?
                 }
                 if images.after_count != 0 {
-                    image_params(&mut r, types, table, images.after, images.after_count, false, &mut args[at..at + images.after_count], &mut text)?
+                    image_params(&mut r, types, table, images.after, images.after_values, false, &mut args[at..at + images.after_count], &mut text)?
                 }
             }
-            await write_rows(c, s, buf, &mut sql, &args, &images)?
+            await write_rows(c, s, buf, &mut sql, &args, images.width, images.before.len() == 0)?
         }
     }
     if flags & 1 != 0 {
@@ -282,8 +308,7 @@ fn statement_text(body: &[u8]) -> Result<&[u8], Error> {
     Ok(str.trim(&body[skip + 1..body.len()]))
 }
 
-async fn apply_one<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: &mut [u8], event: &BinlogEvent) -> Result<Option<Gtid>, Error> {
-    let body = event_body(event, a.crc32)?
+async fn apply_inner<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: &mut [u8], event: &BinlogEvent, body: &[u8]) -> Result<Option<Gtid>, Error> {
     var abort = false
     match event.kind {
         34 => {
@@ -315,7 +340,7 @@ async fn apply_one<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: &
             map_table(a, body)?
             return Ok(None)
         }
-        23 | 24 | 25 | 30 | 31 | 32 => {
+        23 | 24 | 25 | 30 | 31 | 32 | 39 => {
             await apply_rows(a, c, s, buf, event.kind, body)?
             return Ok(None)
         }
@@ -386,7 +411,7 @@ pub async fn apply_transaction<R: Stream, W: Stream>(a: &mut Applier, source: &m
                 return Err(e)
             }
         }
-        if event.kind == 34 || (event.kind == 19 && a.pending.is_none()) {
+        if event.kind == 34 || ((event.kind == 19 || event.kind == 40) && a.pending.is_none()) {
             await abort_apply(a, dest, output, command_buf)?
             return Err(Error.Unsupported)
         }

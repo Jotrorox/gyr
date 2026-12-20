@@ -1,0 +1,92 @@
+// PARTIAL_UPDATE_ROWS_EVENT carries a separate value-options word for
+// every after image. Its bitset counts JSON columns even when omitted.
+use std.bytes
+use std.stream.Stream
+use std.str.utf8
+
+fn json_diff(r: &mut bytes.Reader, name: &[u8], sql: &mut [u8; >..], args: &mut [Param; >..], text: &mut [u8; >..]) -> Result<(), Error> {
+    let n = decode(r.read_u32le())? as usize
+    var data = bytes.reader(decode(r.read_bytes(n))?)
+    var ops: [u8; >..] = []
+    while !data.is_done() {
+        var op = decode(data.read_u8())?
+        let path = decode(string(&mut data))?
+        if op > 2 || path.len() < 3 || path[0] != b'$' || (path[1] != b'.' && path[1] != b'[') || !utf8.valid(path) { return Err(Error.Protocol) }
+        if op == 1 && path[path.len() - 1] == b']' { op = 3 }
+        if args.len() >= 65535 || !args.try_reserve(2) || !ops.try_reserve(1) { return Err(Error.TooLarge) }
+        ops.push(op)
+        args.push(Param.Text(path))
+        if op != 2 {
+            let at = text.len()
+            append_binary_json(decode(string(&mut data))?, text)?
+            args.push(Param.Text(&text[at..text.len()]))
+        }
+    }
+    // Adjacent operations of the same kind can share a variadic call.
+    // Open the outermost call first, then bind in original wire order.
+    for i in 0..ops.len() {
+        let j = ops.len() - i - 1
+        if j != 0 && ops[j - 1] == ops[j] { continue }
+        match ops[j] {
+            0 => sql.extend("JSON_REPLACE("),
+            1 => sql.extend("JSON_INSERT("),
+            2 => sql.extend("JSON_REMOVE("),
+            _ => sql.extend("JSON_ARRAY_INSERT("),
+        }
+    }
+    identifier(sql, name)?
+    for i in 0..ops.len() {
+        sql.extend(",?")
+        if ops[i] != 2 { sql.extend(",JSON_EXTRACT(?,'$')") }
+        if i + 1 == ops.len() || ops[i + 1] != ops[i] { sql.push(b')') }
+    }
+    Ok(())
+}
+
+async fn partial_row<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], r: &mut bytes.Reader, table: &ReplicaTable, types: &[RowType], images: &Images, base: &[u8]) -> Result<(), Error> {
+    var text: [u8; >..] = []
+    var keys: [Param; >..] = []
+    for _ in 0..images.width - images.after_count { keys.push(Param.Null) }
+    image_params(r, types, table, images.before, images.before_count, true, &mut keys, &mut text)?
+    let options = decode(integer(r))?
+    if options > 1 { return Err(Error.Unsupported) }
+    var json_count: usize = 0
+    for t in types { if t.kind == 245 { json_count += 1 } }
+    let partial = decode(r.read_bytes(if options == 1 { (json_count + 7) / 8 } else { 0 }))?
+    let nulls = decode(r.read_bytes((images.after_values + 7) / 8))?
+    var args: [Param; >..] = []
+    var sql: [u8; >..<] = []
+    sql.extend(&base[0..images.set_start])
+    var json: usize = 0
+    var pos: usize = 0
+    for i in 0..types.len() {
+        let diff = types[i].kind == 245 && included(partial, json)
+        if types[i].kind == 245 { json += 1 }
+        if !included(images.after, i) {
+            if diff { return Err(Error.Protocol) }
+            continue
+        }
+        let col = table.columns[i]
+        let absent = included(nulls, pos)
+        pos += 1
+        if diff && (absent || col.name.len() == 0) { return Err(Error.Protocol) }
+        if col.name.len() == 0 {
+            if !absent { let _ = row_param(r, types[i], col.unsigned, &mut text)? }
+            continue
+        }
+        if sql.len() != images.set_start { sql.push(b',') }
+        identifier(&mut sql, col.name)?
+        sql.push(b'=')
+        if diff {
+            json_diff(r, col.name, &mut sql, &mut args, &mut text)?
+        } else {
+            if absent && col.key { return Err(Error.InvalidInput) }
+            sql.push(b'?')
+            args.push(if absent { Param.Null } else { row_param(r, types[i], col.unsigned, &mut text)? })
+        }
+    }
+    if args.len() + keys.len() > 65535 { return Err(Error.TooLarge) }
+    for k in &keys { args.push(k) }
+    sql.extend(&base[images.where_start..base.len()])
+    await write_rows(c, s, buf, &mut sql, &args, args.len(), false)
+}

@@ -361,9 +361,19 @@ async fn catch_up<R: Stream, W: Stream>(src: &mut mysql.Client, input: &mut R, e
 - Use an idle autocommit destination dedicated to this applier. It sets
   UTC, strict SQL mode and `NO_AUTO_VALUE_ON_ZERO`. CRC32 verification
   defaults to on. For a source with checksums disabled set
-  `a.crc32 = false` before reading. Statement-based data writes, partial
-  JSON diffs and compressed transaction payloads are unsupported.
-  Use full JSON values even with minimal row images.
+  `a.crc32 = false` before reading. Use row-based logging for data writes.
+- MySQL [partial JSON updates](https://github.com/mysql/mysql-server/blob/8.4/sql/rpl_record.cc)
+  work with full or minimal images. The applier binds paths and values
+  to ordered JSON replace, insert, array insert and remove calls in one
+  prepared UPDATE per row. The destination must support these functions
+  and already contain the same document. No document fetch is needed.
+- MySQL [transaction payloads](https://github.com/mysql/mysql-server/blob/8.4/libs/mysql/binlog/event/codecs/binary.cpp)
+  support uncompressed and dictionary-free [Zstandard](https://www.rfc-editor.org/rfc/rfc8878.html)
+  data in pure Gyr, independent of packet compression. The decoder uses
+  the output as its history and reuses a block of literal storage. Set
+  `a.max_transaction_bytes` before replay to change the 64 MiB limit on
+  unpacked bytes per payload. Embedded events share the outer GTID.
+  The final XID or COMMIT must end exactly at the payload boundary.
 - `apply_transaction` returns `Some(id)` after a successful group,
   including groups filtered out by the mapping. `None` means clean EOF.
   Corruption, missing rows, affected-row count conflicts, SQL errors
@@ -401,10 +411,23 @@ and a non-null primary key. Have the target database in place before
 starting. Existing explicit column mappings remain fixed.
 
 The applier translates mapped CREATE, ALTER, RENAME, TRUNCATE and DROP
-TABLE statements and CREATE or DROP INDEX. Both ends of a rename must
-be mapped. Table-local column and index changes are supported. Complex
-DDL including foreign key references, partitions, generated columns,
-multi-table statements, routines and views requires separate migration.
+TABLE statements and CREATE or DROP INDEX. It rewrites foreign key
+references, CREATE TABLE LIKE and partition exchanges. Partitioning,
+stored and virtual generated columns, multi-table RENAME and multi-table
+DROP are supported. Map both sides of each rename and all referenced
+objects. Mixing mapped and unmapped targets in one change stops replay.
+Use automatic discovery for generated columns. It consumes logged values
+and leaves the destination to compute them. In explicit mappings, use
+an empty column name with `key = false` for a logged generated column.
+
+To replicate views, procedures and stored functions, also set
+`a.programs = true`. Map their names with `ReplicaTable` entries.
+The translator removes the source account and uses SQL SECURITY INVOKER.
+Grant the caller access to the underlying objects. Use explicit JOINs,
+mapped table names and simple static SQL. Dynamic SQL, external functions,
+comments inside definitions and arbitrary SQL grammar are outside the
+supported subset. Only enable this for trusted definitions.
+
 The applier stops at unsupported operations. Leave schema replay off
 when schema changes are managed separately.
 
@@ -455,6 +478,8 @@ case uses a synthetic wire response to avoid server SQL limits.
 Replication tests start with minimal row images. Set
 `GYR_MYSQL_ROW_IMAGE=FULL` to exercise full before and after images.
 The test logs a 512-row replay time including the destination commit.
+MySQL 8.4 and later also exercise partial JSON and compressed transactions.
+Both engines exercise schema replay and recovery after an interrupted DDL.
 
 ## Performance
 

@@ -1,0 +1,72 @@
+// MySQL TRANSACTION_PAYLOAD_EVENT. The wrapper has the binlog checksum.
+// Its embedded v4 events have no checksum and must end at one commit.
+use std.bytes
+use std.str
+use std.stream.Stream
+
+fn unpack_payload(body: &[u8], out: &mut [u8; >..], limit: usize) -> Result<(), Error> {
+    var r = bytes.reader(body)
+    var fields: [u64; 4] = [0; 4]
+    var seen: u8 = 0
+    loop {
+        let id = decode(integer(&mut r))?
+        if id == 0 { break }
+        let n = decode(integer(&mut r))?
+        if n > r.remaining() as u64 { return Err(Error.Protocol) }
+        var value = bytes.reader(decode(r.read_bytes(n as usize))?)
+        if id > 3 { continue }
+        let bit: u8 = 1 << id
+        if seen & bit != 0 { return Err(Error.Protocol) }
+        seen |= bit
+        fields[id as usize] = decode(integer(&mut value))?
+        if !value.is_done() { return Err(Error.Protocol) }
+    }
+    if seen & 6 != 6 || fields[1] != r.remaining() as u64 || r.is_done() { return Err(Error.Protocol) }
+    let declared = seen & 8 != 0
+    if declared && fields[3] > limit as u64 { return Err(Error.TooLarge) }
+    let max = if declared { fields[3] as usize } else { limit }
+    match fields[2] {
+        0 => { while !r.is_done() { zstd_frame(&mut r, out, max)? } }
+        255 => {
+            if r.remaining() > max || !out.try_reserve(r.remaining()) { return Err(Error.TooLarge) }
+            out.extend(r.rest())
+        }
+        _ => return Err(Error.Unsupported),
+    }
+    if out.len() == 0 || (declared && out.len() != max) { return Err(Error.Protocol) }
+    Ok(())
+}
+
+fn inner_event(r: &mut bytes.Reader) -> Result<BinlogEvent, Error> {
+    if r.remaining() < 19 { return Err(Error.Protocol) }
+    let len = bytes.get_u32le(r.rest(), 9) as usize
+    if len < 19 { return Err(Error.Protocol) }
+    let raw = decode(r.read_bytes(len))?
+    var commit = false
+    match raw[4] {
+        2 => {
+            let sql = statement_text(&raw[19..len])?
+            commit = str.eq_ignore_case(sql, "COMMIT")
+            if !commit && !str.eq_ignore_case(sql, "BEGIN") { return Err(Error.Unsupported) }
+        }
+        16 => { commit = true }
+        19 | 23 | 24 | 25 | 29 | 30 | 31 | 32 | 39 => {}
+        _ => return Err(Error.Unsupported),
+    }
+    if commit != r.is_done() { return Err(Error.Protocol) }
+    Ok(BinlogEvent { timestamp: bytes.get_u32le(raw, 0), kind: raw[4], server_id: bytes.get_u32le(raw, 5), next_position: bytes.get_u32le(raw, 13), flags: bytes.get_u16le(raw, 17), raw: raw })
+}
+
+async fn apply_one<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: &mut [u8], event: &BinlogEvent) -> Result<Option<Gtid>, Error> {
+    let body = event_body(event, a.crc32)?
+    if event.kind != 40 { return await apply_inner(a, c, s, buf, event, body) }
+    if a.started || a.active { return Err(Error.Protocol) }
+    var data: [u8; >..] = []
+    unpack_payload(body, &mut data, a.max_transaction_bytes)?
+    var r = bytes.reader(&data)
+    loop {
+        let e = inner_event(&mut r)?
+        let id = await apply_inner(a, c, s, buf, &e, &e.raw[19..e.raw.len()])?
+        if r.is_done() { return Ok(id) }
+    }
+}

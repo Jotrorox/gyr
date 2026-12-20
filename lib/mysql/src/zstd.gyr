@@ -1,0 +1,245 @@
+// Dictionary-free Zstandard frames in MySQL transaction payloads (RFC 8878).
+// The output doubles as the match history. Only one block's literals and
+// the current entropy tables are retained between blocks.
+use std.bytes
+
+struct ZTables { ll: Fse, ml: Fse, offsets: Fse, h: Huffman, rep: [usize; 3] }
+
+fn literals(t: &mut ZTables, r: &mut bytes.Reader, lit: &mut [u8; >..], limit: usize) -> Result<(), Error> {
+    let first = decode(r.read_u8())? as usize
+    let kind = first & 3
+    let format = (first >> 2) & 3
+    if kind < 2 {
+        var n = first >> 3
+        if format & 1 != 0 { n = (first >> 4) + ((packed(r, (format + 1) / 2, false)? as usize) << 4) }
+        if n > limit { return Err(Error.Compression) }
+        if kind == 0 { lit.extend(decode(r.read_bytes(n))?) } else {
+            let b = decode(r.read_u8())?
+            for _ in 0..n { lit.push(b) }
+        }
+        return Ok(())
+    }
+    let more = format.max(1) + 1
+    let bits = more * 4 + 2
+    let header = (first >> 4) | ((packed(r, more, false)? as usize) << 4)
+    let n = header & ((1 << bits) - 1)
+    if n > limit { return Err(Error.Compression) }
+    var data = bytes.reader(decode(r.read_bytes(header >> bits))?)
+    if kind == 2 { read_huffman(&mut t.h, &mut data)? }
+    if t.h.width == 0 { return Err(Error.Compression) }
+    if format == 0 { return huff_stream(&t.h, data.rest(), lit, n) }
+    let segment = (n + 3) / 4
+    if n < segment * 3 { return Err(Error.Compression) }
+    let sizes = decode(data.read_bytes(6))?
+    for i in 0..3 {
+        let stream = decode(data.read_bytes(bytes.get_u16le(sizes, i * 2) as usize))?
+        huff_stream(&t.h, stream, lit, segment)?
+    }
+    huff_stream(&t.h, data.rest(), lit, n - 3 * segment)
+}
+
+const LL_DEFAULT: [i16] = [4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1]
+const ML_DEFAULT: [i16] = [1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1]
+const OF_DEFAULT: [i16] = [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1]
+
+fn sequence_table(r: &mut bytes.Reader, t: &mut Fse, mode: u8, defaults: &[i16], log: usize, symbols: usize) -> Result<(), Error> {
+    match mode {
+        0 => return build_fse(t, log, defaults),
+        1 => {
+            let symbol = decode(r.read_u8())?
+            if symbol as usize >= symbols { return Err(Error.Compression) }
+            t.log = 0
+            t.entries[0] = StateCode { symbol: symbol, bits: 0, base: 0 }
+            t.ready = true
+        }
+        2 => return read_fse(t, r, symbols, log + 3),
+        _ => { if !t.ready { return Err(Error.Compression) } }
+    }
+    Ok(())
+}
+
+const LL_BASE: [usize] = [16, 18, 20, 22, 24, 28, 32, 40, 48]
+const ML_BASE: [usize] = [35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99]
+const EXTRA: [usize] = [1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5]
+
+fn length_code(b: &mut ZBits, code: usize, is_match: bool) -> Result<usize, Error> {
+    if is_match {
+        if code < 32 { return Ok(code + 3) }
+        if code < 43 { return Ok(ML_BASE[code - 32] + pop_bits(b, EXTRA[code - 32])?) }
+        let bits = code - 36
+        return Ok(3 + (1 << bits) + pop_bits(b, bits)?)
+    }
+    if code < 16 { return Ok(code) }
+    if code < 25 { return Ok(LL_BASE[code - 16] + pop_bits(b, EXTRA[code - 16])?) }
+    let bits = code - 19
+    Ok((1 << bits) + pop_bits(b, bits)?)
+}
+
+fn distance(rep: &mut [usize; 3], value: usize, ll: usize) -> usize {
+    var d = value
+    if value > 3 { d -= 3 } else {
+        let idx = if ll == 0 { value } else { value - 1 }
+        if idx == 0 { return rep[0] }
+        if idx == 1 {
+            d = rep[1]
+            rep[1] = rep[0]
+            rep[0] = d
+            return d
+        }
+        d = if idx == 2 { rep[2] } else { rep[0] - 1 }
+    }
+    rep[2] = rep[1]
+    rep[1] = rep[0]
+    rep[0] = d
+    d
+}
+
+fn sequences(t: &mut ZTables, r: &mut bytes.Reader, lit: &[u8], out: &mut [u8; >..], start: usize, window: usize, end: usize) -> Result<(), Error> {
+    var count = decode(r.read_u8())? as usize
+    if count == 0 {
+        if !r.is_done() { return Err(Error.Compression) }
+        out.extend(lit)
+        return Ok(())
+    }
+    if count == 255 { count = 0x7f00 + decode(r.read_u16le())? as usize } else if count >= 128 { count = (count - 128) * 256 + decode(r.read_u8())? as usize }
+    if count == 0 || count > (end - out.len()) / 3 { return Err(Error.Compression) }
+    let modes = decode(r.read_u8())?
+    if modes & 3 != 0 { return Err(Error.Compression) }
+    sequence_table(r, &mut t.ll, modes >> 6, &LL_DEFAULT, 6, 36)?
+    sequence_table(r, &mut t.offsets, (modes >> 4) & 3, &OF_DEFAULT, 5, 32)?
+    sequence_table(r, &mut t.ml, (modes >> 2) & 3, &ML_DEFAULT, 6, 53)?
+    var b = reverse_bits(r.rest())?
+    var ls = pop_bits(&mut b, t.ll.log)?
+    var os = pop_bits(&mut b, t.offsets.log)?
+    var ms = pop_bits(&mut b, t.ml.log)?
+    var pos: usize = 0
+    for i in 0..count {
+        let l = t.ll.entries[ls]
+        let m = t.ml.entries[ms]
+        let o = t.offsets.entries[os]
+        let bits = o.symbol as usize
+        let offset = (1 << bits) + pop_bits(&mut b, bits)?
+        let ml = length_code(&mut b, m.symbol as usize, true)?
+        let ll = length_code(&mut b, l.symbol as usize, false)?
+        let d = distance(&mut t.rep, offset, ll)
+        if ll > lit.len() - pos || ll + ml > end - out.len() { return Err(Error.Compression) }
+        out.extend(&lit[pos..pos + ll])
+        pos += ll
+        if d == 0 || d > window || d > out.len() - start { return Err(Error.Compression) }
+        // A match may overlap itself. Each bulk copy doubles the
+        // available prefix without ever reading past initialized bytes.
+        let src = out.len() - d
+        var left = ml
+        while left > 0 {
+            let n = left.min(out.len() - src)
+            out.extend(&out[src..src + n])
+            left -= n
+        }
+        if i + 1 < count {
+            ls = l.base as usize + pop_bits(&mut b, l.bits as usize)?
+            ms = m.base as usize + pop_bits(&mut b, m.bits as usize)?
+            os = o.base as usize + pop_bits(&mut b, o.bits as usize)?
+        }
+    }
+    if b.left != 0 || lit.len() - pos > end - out.len() { return Err(Error.Compression) }
+    out.extend(&lit[pos..lit.len()])
+    Ok(())
+}
+
+fn zstd_frame(r: &mut bytes.Reader, out: &mut [u8; >..], limit: usize) -> Result<(), Error> {
+    if decode(r.read_u32le())? != 0xfd2fb528 { return Err(Error.Compression) }
+    let flags = decode(r.read_u8())?
+    if flags & 8 != 0 { return Err(Error.Compression) }
+    let single = flags & 32 != 0
+    let start = out.len()
+    var window: usize = 0
+    if !single {
+        let wd = decode(r.read_u8())?
+        let base: usize = 1 << (10 + (wd >> 3))
+        window = base + (base >> 3) * (wd & 7) as usize
+    }
+    let sizes: [usize; 4] = [0, 1, 2, 4]
+    let dict = sizes[(flags & 3) as usize]
+    if dict != 0 && packed(r, dict, false)? != 0 { return Err(Error.Unsupported) }
+    let fcs = flags >> 6
+    var end = limit
+    if fcs != 0 || single {
+        var n = packed(r, 1 << fcs, false)?
+        if fcs == 1 { n += 256 }
+        if n > (limit - start) as u64 { return Err(Error.TooLarge) }
+        end = start + n as usize
+        if single { window = n as usize }
+    }
+    var t = ZTables { ll: empty_fse(), ml: empty_fse(), offsets: empty_fse(), rep: [1, 4, 8], h: Huffman { width: 0, table: [0; 2048] } }
+    var lit: [u8; >..<] = []
+    let cap = window.min(131072)
+    loop {
+        let block = packed(r, 3, false)? as usize
+        let kind = (block >> 1) & 3
+        let n = block >> 3
+        let room = cap.min(end - out.len())
+        if n > cap || (kind < 2 && n > room) { return Err(Error.Compression) }
+        if !out.try_reserve(if kind == 2 { room } else { n }) { return Err(Error.TooLarge) }
+        match kind {
+            0 => { out.extend(decode(r.read_bytes(n))?) }
+            1 => {
+                let v = decode(r.read_u8())?
+                for _ in 0..n { out.push(v) }
+            }
+            2 => {
+                var chunk = bytes.reader(decode(r.read_bytes(n))?)
+                lit.clear()
+                if !lit.try_reserve(room) { return Err(Error.TooLarge) }
+                literals(&mut t, &mut chunk, &mut lit, room)?
+                let stop = out.len() + room
+                sequences(&mut t, &mut chunk, &lit, out, start, window, stop)?
+            }
+            _ => return Err(Error.Compression),
+        }
+        if block & 1 != 0 { break }
+    }
+    if (fcs != 0 || single) && out.len() != end { return Err(Error.Compression) }
+    if flags & 4 != 0 && decode(r.read_u32le())? != frame_checksum(&out[start..out.len()]) { return Err(Error.Compression) }
+    Ok(())
+}
+
+// The optional content checksum is the low half of XXH64 with seed zero.
+const XP1: u64 = 11400714785074694791
+const XP2: u64 = 14029467366897019727
+const XP3: u64 = 1609587929392839161
+const XP4: u64 = 9650029242287828579
+const XP5: u64 = 2870177450012600261
+fn xrot(v: u64, n: u32) -> u64 { (v << n) | (v >> (64 - n)) }
+fn xround(v: u64, x: u64) -> u64 { xrot(v +% (x *% XP2), 31) *% XP1 }
+
+fn frame_checksum(data: &[u8]) -> u32 {
+    var pos: usize = 0
+    var hash = XP5
+    if data.len() >= 32 {
+        var v = [XP1 +% XP2, XP2, 0 as u64, (0 as u64) -% XP1]
+        while data.len() - pos >= 32 {
+            for j in 0..4 {
+                v[j] = xround(v[j], bytes.get_u64le(data, pos))
+                pos += 8
+            }
+        }
+        hash = xrot(v[0], 1) +% xrot(v[1], 7) +% xrot(v[2], 12) +% xrot(v[3], 18)
+        for lane in v { hash = (hash ^ xround(0, lane)) *% XP1 +% XP4 }
+    }
+    hash = hash +% data.len() as u64
+    while data.len() - pos >= 8 {
+        hash = xrot(hash ^ xround(0, bytes.get_u64le(data, pos)), 27) *% XP1 +% XP4
+        pos += 8
+    }
+    if data.len() - pos >= 4 {
+        hash = xrot(hash ^ ((bytes.get_u32le(data, pos) as u64) *% XP1), 23) *% XP2 +% XP3
+        pos += 4
+    }
+    while pos < data.len() {
+        hash = xrot(hash ^ ((data[pos] as u64) *% XP5), 11) *% XP1
+        pos += 1
+    }
+    hash = (hash ^ (hash >> 33)) *% XP2
+    hash = (hash ^ (hash >> 29)) *% XP3
+    ((hash ^ (hash >> 32)) & 0xffffffff) as u32
+}

@@ -1,0 +1,183 @@
+// Views and stored programs have a separate opt-in. Never import a
+// source account or grant definer privileges on the destination.
+use std.str
+
+fn account_part(r: &mut DdlReader) -> Result<(), Error> {
+    space(r)
+    if r.pos == r.sql.len() { return Err(Error.Protocol) }
+    if r.sql[r.pos] == 39 || r.sql[r.pos] == 34 { return quoted(r) }
+    let _ = ddl_name(r)?
+    Ok(())
+}
+
+fn security(r: &mut DdlReader) -> Result<(), Error> {
+    if !keyword(r, "SECURITY") || (!keyword(r, "DEFINER") && !keyword(r, "INVOKER")) { return Err(Error.Unsupported) }
+    Ok(())
+}
+
+fn program_ddl(r: &mut DdlReader, db: &[u8], tables: &[ReplicaTable], out: &mut [u8; >..]) -> Result<Option<bool>, Error> {
+    let create = keyword(r, "CREATE")
+    let alter = !create && keyword(r, "ALTER")
+    if !create && !alter && !keyword(r, "DROP") { return Ok(None) }
+    let replace = create && keyword(r, "OR")
+    if replace && !keyword(r, "REPLACE") { return Err(Error.Protocol) }
+    var algorithm: &[u8] = ""
+    if keyword(r, "ALGORITHM") {
+        if !consume(r, b'=') { return Err(Error.Protocol) }
+        algorithm = word(r)
+        if algorithm.len() == 0 { return Err(Error.Protocol) }
+    }
+    if keyword(r, "DEFINER") {
+        if !consume(r, b'=') { return Err(Error.Protocol) }
+        account_part(r)?
+        if consume(r, b'@') { account_part(r)? }
+    }
+    if keyword(r, "SQL") { security(r)? }
+    let view = keyword(r, "VIEW")
+    let proc = !view && keyword(r, "PROCEDURE")
+    if !view && !proc && !keyword(r, "FUNCTION") { return Ok(None) }
+    if create { out.extend("CREATE ") } else if alter { out.extend("ALTER ") } else { out.extend("DROP ") }
+    if replace { out.extend("OR REPLACE ") }
+    if algorithm.len() != 0 {
+        out.extend("ALGORITHM=")
+        out.extend(algorithm)
+        out.push(b' ')
+    }
+    if view && (create || alter) { out.extend("SQL SECURITY INVOKER ") }
+    if view { out.extend("VIEW ") } else if proc { out.extend("PROCEDURE ") } else { out.extend("FUNCTION ") }
+    if keyword(r, "IF") {
+        if create && !keyword(r, "NOT") { return Err(Error.Protocol) }
+        if !keyword(r, "EXISTS") { return Err(Error.Protocol) }
+        if create { out.extend("IF NOT EXISTS ") } else { out.extend("IF EXISTS ") }
+    }
+    let target = mapped_name(r, db, tables)?
+    if let Some(i) = target { target_name(out, &tables[i])? }
+    if !create && !alter {
+        while view && consume(r, b',') {
+            let other = mapped_name(r, db, tables)?
+            if target.is_some() != other.is_some() { return Err(Error.Unsupported) }
+            if let Some(i) = other {
+                out.extend(", ")
+                target_name(out, &tables[i])?
+            }
+        }
+        space(r)
+        if r.pos != r.sql.len() { return Err(Error.Unsupported) }
+        return Ok(Some(target.is_some()))
+    }
+    if target.is_none() { return Ok(Some(false)) }
+    program_body(r, db, tables, out, view, alter)?
+    Ok(Some(true))
+}
+
+// Rewrite table qualifiers in projections as well as FROM/JOIN targets.
+// Leave aliases alone. A fully qualified reference must have a mapping.
+fn qualifier(r: &mut DdlReader, db: &[u8], tables: &[ReplicaTable], out: &mut [u8; >..], start: &mut usize) -> Result<(), Error> {
+    let pos = r.pos
+    let first = ddl_name(r)?
+    let end = r.pos
+    if !consume(r, b'.') {
+        r.pos = end
+        return Ok(())
+    }
+    if !consume(r, b'*') {
+        let _ = ddl_name(r)?
+        let stop = r.pos
+        if consume(r, b'.') || consume(r, b'(') {
+            out.extend(&r.sql[start..pos])
+            r.pos = pos
+            reference(r, db, tables, out)?
+            start = r.pos
+            return Ok(())
+        }
+        r.pos = stop
+    }
+    for table in tables {
+        if str.eq(db, table.database) && str.eq(&first, table.table) {
+            out.extend(&r.sql[start..pos])
+            identifier(out, table.target_table)?
+            start = end
+            break
+        }
+    }
+    Ok(())
+}
+
+const ROUTINE_START: [&[u8]] = ["BEGIN", "RETURN", "SELECT", "INSERT", "UPDATE", "DELETE", "CALL", "SET"]
+const PROGRAM_REJECT: [&[u8]] = ["OUTFILE", "DUMPFILE", "PREPARE", "EXECUTE", "SONAME", "DEFINER", "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "REPLACE", "LOAD"]
+const END_SOURCES: [&[u8]] = ["WHERE", "ORDER", "GROUP", "LIMIT", "UNION"]
+
+fn program_body(r: &mut DdlReader, db: &[u8], tables: &[ReplicaTable], out: &mut [u8; >..], view: bool, alter: bool) -> Result<(), Error> {
+    var start = r.pos
+    var body = view
+    var compound = false
+    var depth: usize = 0
+    var source_depth: Option<usize> = None
+    while r.pos < r.sql.len() {
+        space(r)
+        if r.pos == r.sql.len() { break }
+        let pos = r.pos
+        let c = r.sql[pos]
+        if c == 39 || c == 34 {
+            quoted(r)?
+            continue
+        }
+        let token = word(r)
+        if token.len() == 0 && c != 96 {
+            r.pos += 1
+            match c {
+                b'(' => { depth += 1 }
+                b')' => {
+                    if depth == 0 { return Err(Error.Protocol) }
+                    if let Some(level) = source_depth { if level == depth { source_depth = None } }
+                    depth -= 1
+                }
+                b',' => { if let Some(level) = source_depth { if level == depth { return Err(Error.Unsupported) } } }
+                b';' => {
+                    if !compound { return Err(Error.Unsupported) }
+                    source_depth = None
+                }
+                b'-' | b'/' => {
+                    if r.pos == r.sql.len() || r.sql[r.pos] == b'-' || r.sql[r.pos] == b'*' { return Err(Error.Unsupported) }
+                }
+                0 | b'#' | b'@' | 92 => return Err(Error.Unsupported),
+                _ => {}
+            }
+            continue
+        }
+        if !body && depth == 0 {
+            if str.eq_ignore_case(token, "SQL") && keyword(r, "SECURITY") {
+                if !keyword(r, "DEFINER") && !keyword(r, "INVOKER") { return Err(Error.Unsupported) }
+                out.extend(&r.sql[start..pos])
+                start = r.pos
+                continue
+            }
+            compound = str.eq_ignore_case(token, "BEGIN")
+            if one_of(token, &ROUTINE_START) {
+                out.extend(&r.sql[start..pos])
+                out.extend("SQL SECURITY INVOKER ")
+                start = pos
+                body = true
+            }
+        }
+        if one_of(token, &PROGRAM_REJECT) { return Err(Error.Unsupported) }
+        let source = str.eq_ignore_case(token, "FROM") || str.eq_ignore_case(token, "JOIN")
+        if source || str.eq_ignore_case(token, "UPDATE") || str.eq_ignore_case(token, "INTO") || str.eq_ignore_case(token, "CALL") {
+            if source { source_depth = Some(depth) }
+            out.extend(&r.sql[start..r.pos])
+            out.push(b' ')
+            reference(r, db, tables, out)?
+            start = r.pos
+            continue
+        }
+        if one_of(token, &END_SOURCES) { source_depth = None }
+        if c == 96 || (r.pos < r.sql.len() && r.sql[r.pos] == b'.' && !str.is_digit(c)) {
+            r.pos = pos
+            qualifier(r, db, tables, out, &mut start)?
+        }
+    }
+    if depth != 0 || (!body && !alter) { return Err(Error.Unsupported) }
+    out.extend(&r.sql[start..r.pos])
+    if !body { out.extend(" SQL SECURITY INVOKER") }
+    Ok(())
+}

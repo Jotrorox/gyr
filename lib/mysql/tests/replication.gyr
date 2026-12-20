@@ -245,3 +245,160 @@ fn schema_routing_and_statement_boundaries() {
     assert(mysql.apply_event(&mut a, &mut c, &mut s, &mut buf, &batch).block().is_err())
     assert(s.sent == 0)
 }
+
+// A checksummed Zstandard frame containing BEGIN, a row annotation and
+// XID. Kept inline so offline tests never require a compressor or daemon.
+const TRANSACTION: [u8] = b"\x01\x01\xa6\x02\x01\x00\x03\x03\xfc\x53\x01\x00\x28\xb5\x2f\xfd\x04\x58\xcd\x04\x00\x76\x90\x1e\x11\xa0\x27\x85\x0e\x68\x3f\x48\x52\xf2\x87\x0e\xdb\x6d\xc2\x7c\x23\x3b\x1f\x00\x16\x00\x15\x00\x2e\x73\x25\xcf\x17\x4d\xb3\xa8\x18\xbd\xad\x6d\x1a\x43\x21\x22\x86\x80\x88\x88\x02\x82\x81\x13\x02\x11\x31\x0c\x22\x22\x02\xcf\x23\x1d\x97\x95\xea\xbd\x34\x95\xed\x98\x4d\xce\x35\x3f\xd9\x72\x2e\xc7\x63\xb4\x03\xd9\x34\xe7\xcc\x6e\x97\x3c\xab\x5e\x93\x36\x57\xeb\x62\x96\x6b\x97\x4b\xa2\x5e\x1e\x00\x11\x31\x10\x22\x22\xf4\x56\x35\x9d\xf9\xb4\x14\xfd\x5a\x59\xfb\x7c\xa6\x44\x97\xce\x91\x74\x0a\x00\x79\x01\x29\x96\xd8\x10\x76\x6f\x1f\x6b\x4f\x08\x92\x78\xbd\x75\xe8\xd0\x8c\x67\x0a\x12\x64\x40\x01\x73\x68\xaa\x0a\x31"
+
+fn payload_group(body: &[u8], limit: usize) -> Result<Option<mysql.Gtid>, mysql.Error> {
+    var c = mysql.new()
+    var buf: [u8; 512] = [0; 512]
+    var s: pipe.Pipe<512> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    let cols: [mysql.ReplicaColumn; 0] = []
+    let tables = [mysql.ReplicaTable { database: "db", table: "t", target_database: "db", target_table: "copy", columns: &cols }]
+    var a = mysql.applier()
+    a.crc32 = false
+    a.tables = &tables
+    a.max_transaction_bytes = limit
+    var raw: [u8; 512] = [0; 512]
+    s.feed(&OK)
+    let id = fixture(&mut raw, 33, "\0abcdefghijklmnop\x07\0\0\0\0\0\0\0")
+    assert(mysql.apply_event(&mut a, &mut c, &mut s, &mut buf, &id).block().unwrap().is_none())
+    let payload = fixture(&mut raw, 40, body)
+    mysql.apply_event(&mut a, &mut c, &mut s, &mut buf, &payload).block()
+}
+
+#[test]
+fn transaction_payload_integrity_and_commit_boundary() {
+    match payload_group(&TRANSACTION, 339).unwrap().unwrap() {
+        mysql.Gtid.MySQL(_, seq) => assert(seq == 7),
+        _ => assert(false),
+    }
+    assert(payload_group(&TRANSACTION, 338).is_err())
+    var bad: [u8; >..] = []
+    bad.extend(&TRANSACTION)
+    bad[bad.len() - 1] ^= 1
+    assert(payload_group(&bad, 339).is_err())
+    for i in 1..TRANSACTION.len() - 12 {
+        bad[2] = i as u8
+        assert(payload_group(&bad[0..12 + i], 339).is_err())
+    }
+    // NONE compression with an embedded XID, then trailing bytes or
+    // a nested payload. No prefix is ever accepted as a committed group.
+    var raw: [u8; 64] = [0; 64]
+    let xid = fixture(&mut raw, 16, "\0\0\0\0\0\0\0\0")
+    var plain: [u8; >..] = []
+    plain.extend(b"\x01\x01\x1b\x02\x03\xfc\xff\0\0")
+    plain.extend(xid.raw)
+    assert(payload_group(&plain, 27).unwrap().is_some())
+    plain[13] = 40
+    assert(payload_group(&plain, 27).is_err())
+    plain[13] = 16
+    plain[2] = 28
+    plain.push(0)
+    assert(payload_group(&plain, 28).is_err())
+}
+
+#[test]
+fn partial_json_bitmap_and_bound_parameters() {
+    let cols = [
+        mysql.ReplicaColumn { name: "id", key: true, unsigned: false },
+        mysql.ReplicaColumn { name: "other", key: false, unsigned: false },
+        mysql.ReplicaColumn { name: "doc", key: false, unsigned: false },
+    ]
+    let tables = [mysql.ReplicaTable { database: "db", table: "t", target_database: "db", target_table: "copy", columns: &cols }]
+    for i in 0..4 {
+        var c = mysql.new()
+        var buf: [u8; 1024] = [0; 1024]
+        var s: pipe.Pipe<1024> = pipe.new(&LOGIN)
+        mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+        var a = mysql.applier()
+        a.crc32 = false
+        a.tables = &tables
+        var raw: [u8; 128] = [0; 128]
+        let map = fixture(&mut raw, 19, b"\x01\0\0\0\0\0\0\0\x02db\0\x01t\0\x03\x03\xf5\xf5\x02\x04\x04\0")
+        s.feed(&OK)
+        assert(mysql.apply_event(&mut a, &mut c, &mut s, &mut buf, &map).block().unwrap().is_none())
+        s.clear()
+        var row: [u8; >..] = []
+        row.extend("\x01\0\0\0\0\0\x01\0\x02\0\x03\x01\x04\0\x07\0\0\0\x01\x02\0\x08\0\0\0\0\x03$.x\x02\x04\x01")
+        if i == 0 {
+            s.feed(&PREPARE)
+            let _ = mysql.prepare_cached(&mut c, &mut s, &mut buf, "UPDATE `db`.`copy` SET `doc`=JSON_REPLACE(`doc`,?,JSON_EXTRACT(?,'$')) WHERE `id`=?").block().unwrap()
+            s.clear()
+            s.feed("\x07\0\0\x01\0\0\0\x03\0\0\0\x07\0\0\x01\0\x01\0\x03\0\0\0")
+        } else {
+            if i == 1 { row[19] = 1 }
+            if i == 2 { row[25] = 4 }
+            if i == 3 { row[21] = 9 }
+            s.feed("\x07\0\0\x01\0\0\0\x03\0\0\0\x07\0\0\x01\0\0\0\x02\0\0\0")
+        }
+        let event = fixture(&mut raw, 39, &row)
+        let result = mysql.apply_event(&mut a, &mut c, &mut s, &mut buf, &event).block()
+        if i == 0 {
+            assert(result.is_ok())
+            assert(str.find_str(s.output(), "\x03$.x\x04true").is_some())
+        } else {
+            assert(result.is_err() && !mysql.in_transaction(&c))
+            assert(str.find_str(s.output(), "UPDATE").is_none())
+        }
+    }
+}
+
+fn schema_case(sql: &[u8], expected: &[u8], programs: bool = false) {
+    var c = mysql.new()
+    var buf: [u8; 1024] = [0; 1024]
+    var s: pipe.Pipe<1024> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    let cols: [mysql.ReplicaColumn; 0] = []
+    let tables = [
+        mysql.ReplicaTable { database: "db", table: "t", target_database: "copy", target_table: "dst", columns: &cols },
+        mysql.ReplicaTable { database: "db", table: "u", target_database: "copy", target_table: "aux", columns: &cols },
+    ]
+    var a = mysql.applier()
+    a.crc32 = false
+    a.schema = true
+    a.programs = programs
+    a.tables = &tables
+    var raw: [u8; 512] = [0; 512]
+    let other = fixture(&mut raw, 2, "\0\0\0\0\0\0\0\0\x02\0\0\0\0db\0DROP TABLE another")
+    s.feed(&OK)
+    assert(mysql.apply_event(&mut a, &mut c, &mut s, &mut buf, &other).block().unwrap().is_none())
+    s.clear()
+    s.feed(&OK)
+    var body: [u8; >..] = []
+    body.extend("\0\0\0\0\0\0\0\0\x02\0\0\0\0db\0")
+    body.extend(sql)
+    let e = fixture(&mut raw, 2, &body)
+    let result = mysql.apply_event(&mut a, &mut c, &mut s, &mut buf, &e).block()
+    if expected.len() == 0 {
+        assert(result.is_err() && s.sent == 0)
+    } else {
+        assert(result.is_ok() && str.eq(&s.output()[5..s.sent], expected))
+    }
+}
+
+#[test]
+fn schema_rewrites_dependencies_and_rejects_partial_mappings() {
+    schema_case("CREATE TABLE t (x INT REFERENCES u(id), y INT AS (x*2) STORED)", "CREATE TABLE `copy`.`dst` (x INT REFERENCES `copy`.`aux`(id), y INT AS (x*2) STORED)")
+    schema_case("ALTER TABLE t EXCHANGE PARTITION p0 WITH TABLE db.u", "ALTER TABLE `copy`.`dst` EXCHANGE PARTITION p0 WITH TABLE `copy`.`aux`")
+    schema_case("DROP TABLE IF EXISTS t, db.u", "DROP TABLE IF EXISTS `copy`.`dst`, `copy`.`aux`")
+    schema_case("ALTER TABLE t ADD FOREIGN KEY (x) REFERENCES unmapped(id)", "")
+    schema_case("DROP TABLE t, other", "")
+    schema_case("ALTER TABLE other RENAME TO u", "")
+    schema_case("RENAME TABLE other TO another, t TO u", "")
+    schema_case("CREATE TABLE t LIKE other", "")
+    schema_case("ALTER TABLE t ADD x INT /* comment */", "")
+}
+
+#[test]
+fn stored_programs_require_opt_in_and_use_invoker() {
+    schema_case("CREATE VIEW u AS SELECT x FROM t", "")
+    schema_case("CREATE VIEW u AS SELECT x FROM other", "", true)
+    schema_case("CREATE VIEW u AS SELECT x FROM t; DROP TABLE u", "", true)
+    schema_case("CREATE DEFINER=`source`@`localhost` SQL SECURITY DEFINER VIEW u AS SELECT db.t.x FROM db.t", "CREATE SQL SECURITY INVOKER VIEW `copy`.`aux` AS SELECT `copy`.`dst`.x FROM `copy`.`dst`", true)
+    schema_case("CREATE FUNCTION u(x INT) RETURNS INT DETERMINISTIC RETURN x+1", "CREATE FUNCTION `copy`.`aux`(x INT) RETURNS INT DETERMINISTIC SQL SECURITY INVOKER RETURN x+1", true)
+    schema_case("CREATE PROCEDURE u() BEGIN UPDATE t SET n=n+1; END", "CREATE PROCEDURE `copy`.`aux`() SQL SECURITY INVOKER BEGIN UPDATE `copy`.`dst` SET n=n+1; END", true)
+    schema_case("CREATE PROCEDURE u() BEGIN PREPARE stmt FROM 'SELECT 1'; END", "", true)
+}

@@ -1,0 +1,368 @@
+use std.str
+use hal.host
+
+// View, derived table and CREATE TABLE AS all need an independent copy
+// of their projection, with unique names even for SELECT x, x.
+fn materialize(db: &mut Store, sub: &Context, t: &mut Table) -> Result<(), Error> {
+    if sub.ncol > MAX_COLUMNS || db.nt >= MAX_TABLES || sub.nrow > MAX_ROWS - db.nr { return Err(Error.TooLarge) }
+    if t.count != 0 && t.count != sub.ncol { return Err(sql_error(1, "view column count mismatch")) }
+    let explicit = t.count != 0
+    t.count = sub.ncol
+    view_types(sub, t)
+    for i in 0..t.count {
+        let base = if explicit { t.cols[i].name } else { sub.names[i] }
+        var name = base
+        var serial: u64 = 0
+        var j: usize = 0
+        while j < i {
+            if str.eq_ignore_case(data(name), data(t.cols[j].name)) {
+                serial += 1
+                var buf: [u8; >..] = []
+                buf.extend(data(base))
+                buf.push(b':')
+                str.push_u64(&mut buf, serial)
+                name = store_text(&mut db.pool, &buf)?
+                j = 0
+            } else { j += 1 }
+        }
+        t.cols[i].name = copy_cell(&mut db.pool, name)?
+        t.cols[i].declared = copy_cell(&mut db.pool, t.cols[i].declared)?
+    }
+    for i in 0..sub.nrow {
+        let r = &mut db.rows[db.nr]
+        r.table = db.nt
+        r.id = i as i64 + 1
+        for j in 0..t.count { r.cells[j] = copy_cell(&mut db.pool, sub.rows[i].cells[j])? }
+        db.nr += 1
+    }
+    db.tables[db.nt] = t
+    db.nt += 1
+    Ok(())
+}
+
+fn derived_source(q: &Context) -> usize {
+    // Expressions have their own evaluator and may require an outer row.
+    // Lower only FROM sources belonging to this SELECT.
+    var i: usize = 1
+    while i < q.ntok {
+        if is(q, i, "(") && (subquery_start(q, i + 1) || is(q, i + 1, "values") && source_position(q, i)) {
+            if source_position(q, i) { return i }
+            i = end_group(q, i, q.ntok).unwrap_or(q.ntok) + 1
+            continue
+        }
+        if (is(q, i + 1, "(") && json_walker(q, i) != 0 || pragma_source(q, i)) && source_position(q, i) { return i }
+        i += 1
+    }
+    NO
+}
+
+// Lower each FROM subquery in its own scope. Preserve parameter numbers,
+// aliases and source spans. The original prepared statement is reusable.
+#[recursive(max_depth = 16)]
+fn derived_rows(db: &mut Store, q: &Context, outer: &mut Context, sub: &mut Context, run: bool) -> Result<(), Error> {
+    set_arm(q, outer, 0, q.ntok)?
+    lower_sources(db, outer, sub, run)?
+    select_base(db, outer, run)
+}
+
+#[recursive(max_depth = 16)]
+fn lower_sources(db: &mut Store, outer: &mut Context, sub: &mut Context, run: bool, hide_rowid: bool = false) -> Result<(), Error> {
+    loop {
+        let i = derived_source(outer)
+        if i == NO { break }
+        let function = table_function(outer, i)
+        sub.projection = []
+        let end = if pragma_source(outer, i) && !is(outer, i + 1, "(") { i } else { end_group(outer, if function { i + 1 } else { i }, outer.ntok)? }
+        let walk: usize = if function { json_join_kind(db, outer, i, end) } else { 0 }
+        if walk != 0 {
+            sub.ntok = 0
+            sub.nrow = 0
+            sub.pool.used = 0
+            json_table(sub, walk, NIL, NIL)?
+        } else if function { function_rows(db, outer, sub, i, end, run)? } else {
+            if outer.cte_depth >= 10 { return Err(Error.TooLarge) }
+            set_arm(outer, sub, i + 1, end)?
+            if !is(sub, 0, "with") { sub.cte_depth += 1 }
+            run_arm(db, sub, run)?
+        }
+        // SQL cannot spell a name containing NUL.
+        var buf: [u8; >..] = []
+        buf.push(0)
+        str.push_u64(&mut buf, db.nt as u64)
+        var t = EMPTY_TABLE
+        t.without_rowid = hide_rowid && !function
+        t.name = if function && find_table(db, word(outer, i)) == NO { copy_cell(&mut db.pool, tok(outer, i).value)? } else { store_text(&mut db.pool, &buf)? }
+        materialize(db, sub, &mut t)?
+        outer.tokens[i] = Token { tag: Tag.Quoted, value: t.name, raw: tok(outer, i).raw, index: walk }
+        if walk != 0 { continue }
+        for j in end + 1..outer.ntok { outer.tokens[j - end + i] = outer.tokens[j] }
+        outer.ntok -= end - i
+    }
+    Ok(())
+}
+
+fn copy_query(q: &mut Context, source: &Context) -> Result<(), Error> {
+    q.nrow = source.nrow
+    q.ncol = source.ncol
+    q.projection = source.projection
+    own_projection(q)?
+    for i in 0..q.ncol { q.names[i] = copy_cell(&mut q.pool, source.names[i])? }
+    for i in 0..q.nrow {
+        for j in 0..q.ncol { q.rows[i].cells[j] = copy_cell(&mut q.pool, source.rows[i].cells[j])? }
+    }
+    Ok(())
+}
+
+#[recursive(max_depth = 16)]
+fn select_sources(db: &mut Store, q: &mut Context, run: bool) -> Result<(), Error> {
+    if run { fts_scan_sources(db, q)? }
+    loop {
+        let v = pending_vocab(db, q)
+        if v == NO { break }
+        materialize_vocab(db, v, run)?
+    }
+    if derived_source(q) == NO { return select_base(db, q, run) }
+    var a = new_context()?
+    var b = match new_context() {
+        Ok(v) => v,
+        Err(e) => { free_context(a); return Err(e) }
+    }
+    let outer = context(&mut a)
+    var result = derived_rows(db, q, outer, context(&mut b), run)
+    if result.is_ok() { result = copy_query(q, outer) }
+    free_context(b)
+    free_context(a)
+    result
+}
+
+fn quote_name(sql: &mut [u8; >..], name: Cell) {
+    sql.push(34)
+    for b in data(name) {
+        if b == 34 { sql.push(34) }
+        sql.push(b)
+    }
+    sql.push(34)
+}
+
+fn create_as_rows(db: &mut Store, q: &Context, source: &mut Context) -> Result<(), Error> {
+    let optional = is(q, 2, "if") && is(q, 3, "not") && is(q, 4, "exists")
+    let at: usize = if optional { 5 } else { 2 }
+    if !identifier(q, at) || !is(q, at + 1, "as") { return Err(syntax()) }
+    let name = word(q, at)
+    if name.len() >= 7 && str.eq_ignore_case(&name[0..7], "sqlite_") { return Err(syntax()) }
+    if named_index(db, name) != NO { return Err(sql_error(1, "index already exists")) }
+    if find_table(db, name) != NO || view_index(db, name) != NO {
+        if optional { return Ok(()) }
+        return Err(sql_error(1, "table already exists"))
+    }
+    set_arm(q, source, at + 2, q.ntok)?
+    if !read_query(source) { return Err(syntax()) }
+    read_rows(db, source, false)?
+    if source.with_write { return Err(syntax()) }
+    set_arm(q, source, at + 2, q.ntok)?
+    read_rows(db, source, true)?
+    var t = EMPTY_TABLE
+    t.name = store_text(&mut db.pool, name)?
+    materialize(db, source, &mut t)?
+    let table = &mut db.tables[db.nt - 1]
+    var sql: [u8; >..] = []
+    sql.extend("CREATE TABLE ")
+    quote_name(&mut sql, t.name)
+    sql.push(b'(')
+    for j in 0..table.count {
+        if j != 0 { sql.push(b',') }
+        let col = &mut table.cols[j]
+        quote_name(&mut sql, col.name)
+        col.collation = COLL_BINARY
+        col.spelling = 0
+        col.declared = match affinity(data(col.declared)) {
+            Affinity.None => NIL,
+            Affinity.Text => literal("TEXT"),
+            Affinity.Integer => literal("INT"),
+            Affinity.Real => literal("REAL"),
+            Affinity.Numeric => literal("NUM"),
+        }
+        if col.declared.len != 0 { sql.push(32); sql.extend(data(col.declared)) }
+    }
+    sql.push(b')')
+    table.sql = store_text(&mut db.pool, &sql)?
+    Ok(())
+}
+
+fn create_as(db: &mut Store, q: &Context) -> Result<(), Error> {
+    var p = new_context()?
+    let result = create_as_rows(db, q, context(&mut p))
+    free_context(p)
+    result
+}
+
+// Keep uncorrelated expressions on the pre-write snapshot. Correlated
+// predicates are evaluated during target selection, assignments against
+// each original row and RETURNING expressions against its final values.
+fn mutation_scope(db: &Store, q: &Context, table: usize, returning_row: bool) -> SqlScope {
+    var scope = EMPTY_SCOPE
+    scope.tables[0] = table
+    scope.aliases[0] = db.tables[table].name
+    if !returning_row {
+        if is(q, 0, "insert") || is(q, 0, "replace") {
+            scope.modifying = true
+            scope.tables[1] = table
+            scope.aliases[1] = literal("excluded")
+        }
+        if let Ok((_, _, at)) = write_head(q) {
+            if is(q, at + 1, "as") { scope.aliases[0] = tok(q, at + 2).value }
+        }
+    }
+    scope
+}
+
+fn write_subquery(db: &Store, q: &mut Context, at: usize, end: usize, sub: &mut Context) -> Result<(), Error> {
+    let width = assignment_width(q, at)
+    let entry = Subquery { at: at, list: end, ..NO_TUPLE }
+    let returning_at = sql_find(q, 0, q.ntok, "returning")
+    let insert = is(q, 0, "insert") || is(q, 0, "replace")
+    if is(q, 0, "update") || is(q, 0, "delete") || insert && (at > returning_at || at > next_conflict(q, 0, returning_at)) {
+        let (_, _, name) = write_head(q)?
+        let table = find_table(db, word(q, name))
+        if table != NO {
+            // Resolve UPDATE FROM against the complete join scope once
+            // derived sources and CTEs have been materialized.
+            if is(q, 0, "update") && at < returning_at && sql_find(q, name + 1, returning_at, "from") < returning_at {
+                q.write_subs.push(Subquery { side: DEFERRED_JOIN_SUBQUERY, ..entry })
+                return Ok(())
+            }
+            let outer = mutation_scope(db, q, table, at > returning_at)
+            let item = child_plan(db, q, sub, &outer, [NO, NO], entry, true, true)?
+            if width > 1 && item.width != width { return Err(tuple_mismatch()) }
+            q.write_subs.push(item)
+            return Ok(())
+        }
+    }
+    subplan(db, q, sub, at + 1, end, true)?
+    let metadata = if sub.projection.len() == sub.ncol { save_projection(&mut q.pool, &sub.projection)? } else { 0 }
+    let item = child_result(q, sub, Subquery { metadata: metadata, ..entry })?
+    q.write_subs.push(item)
+    Ok(())
+}
+
+fn bind_write_range(db: &Store, q: &mut Context, table: usize, row: usize, lo: usize, hi: usize, returning_row: bool = false, other: usize = NO) -> Result<(), Error> {
+    if q.write_subs.len() == 0 { return Ok(()) }
+    var scope = mutation_scope(db, q, table, returning_row)
+    for item in q.write_subs {
+        if item.cache != 0 && item.at >= lo && item.at < hi { scope.subs.push(item) }
+    }
+    if scope.subs.len() != 0 { bind_correlations(db, q, &scope, [row, other])? }
+    Ok(())
+}
+
+fn capture_write_subqueries(db: &Store, q: &mut Context) -> Result<(), Error> {
+    q.write_subs = []
+    var i: usize = 0
+    while i + 1 < q.ntok {
+        if is(q, i, "(") && (subquery_start(q, i + 1) || is(q, i + 1, "values") && assignment_width(q, i) > 1) && !(i > 0 && (is(q, i - 1, "from") || is(q, i - 1, "join"))) {
+            if q.write_subs.len() == 16 { return Err(Error.TooLarge) }
+            let end = end_group(q, i, q.ntok)?
+            var ptr = new_context()?
+            let result = write_subquery(db, q, i, end, context(&mut ptr))
+            free_context(ptr)
+            result?
+            i = end
+        }
+        i += 1
+    }
+    Ok(())
+}
+
+fn pragma_source(q: &Context, i: usize) -> bool {
+    if tok(q, i).tag != Tag.Word { return false }
+    let fn_name = word(q, i)
+    if fn_name.len() <= 7 || !str.eq_ignore_case(&fn_name[0..7], "pragma_") { return false }
+    let name = &fn_name[7..fn_name.len()]
+    // Only read-only invocations with a result set can be table sources.
+    if str.eq_ignore_case(name, "wal_autocheckpoint") || str.eq_ignore_case(name, "incremental_vacuum") || str.eq_ignore_case(name, "wal_checkpoint") || str.eq_ignore_case(name, "case_sensitive_like") { return false }
+    for supported in SQL_PRAGMAS {
+        if str.eq_ignore_case(name, supported) { return true }
+    }
+    false
+}
+
+fn table_function(q: &Context, i: usize) -> bool {
+    pragma_source(q, i) || json_walker(q, i) != 0
+}
+
+fn pragma_object_arg(q: &Context) -> bool {
+    is(q, 1, "table_info") || is(q, 1, "table_xinfo") || is(q, 1, "foreign_key_list") ||
+        is(q, 1, "index_info") || is(q, 1, "index_list") || is(q, 1, "index_xinfo")
+}
+
+// Lower a function with constant or bound arguments to a statement-local
+// table. Evaluate on every execution so a reset can supply new arguments.
+#[recursive(max_depth = 16)]
+fn function_rows(db: &Store, outer: &mut Context, sub: &mut Context, i: usize, end: usize, run: bool) -> Result<(), Error> {
+    var scope = EMPTY_SCOPE
+    scope.checking = !run
+    let empty = i == end || i + 2 == end
+    if empty && !pragma_source(outer, i) { return Err(syntax()) }
+    let comma = if empty { end } else { sql_find(outer, i + 2, end, ",") }
+    let first = if empty { NIL } else { sql_expr(db, outer, &scope, [NO, NO], &[], i + 2, comma, 0)? }
+    let last = if comma < end { sql_expr(db, outer, &scope, [NO, NO], &[], comma + 1, end, 0)? } else { literal("$") }
+    sub.pool.used = 0
+    sub.nrow = 0
+    sub.ntok = 0
+    if json_walker(outer, i) != 0 {
+        return json_table(sub, json_walker(outer, i), if run { first } else { NIL }, last)
+    }
+    // A pragma table can accept a filter and a schema name. Neither
+    // should ever be passed to PRAGMA as a setting assignment.
+    let fn_name = word(outer, i)
+    let name = literal(&fn_name[7..fn_name.len()])
+    sub.tokens[0] = Token { tag: Tag.Word, value: literal("pragma"), raw: literal("pragma"), index: 0 }
+    sub.tokens[1] = Token { tag: Tag.Word, value: name, raw: name, index: 0 }
+    sub.ntok = 2
+    let object = pragma_object_arg(sub)
+    let check = is(sub, 1, "quick_check") || is(sub, 1, "integrity_check") || is(sub, 1, "foreign_key_check")
+    let schema_only = cache_pragma(sub) || is(sub, 1, "auto_vacuum") || is(sub, 1, "page_size") || is(sub, 1, "page_count") || is(sub, 1, "freelist_count") || is(sub, 1, "journal_mode")
+    if comma < end && !(object || check) { return Err(syntax()) }
+    if !empty && !schema_only {
+        if !(object || check || is(sub, 1, "table_list")) { return Err(syntax()) }
+        sub.tokens[2] = Token { tag: Tag.Symbol, value: literal("("), raw: literal("("), index: 0 }
+        sub.tokens[3] = Token { tag: if first.kind == Kind.Integer { Tag.Number } else { Tag.String }, value: if run { first } else { literal("arg") }, raw: literal("arg"), index: 0 }
+        sub.tokens[4] = Token { tag: Tag.Symbol, value: literal(")"), raw: literal(")"), index: 0 }
+        sub.ntok = 5
+    }
+    sub.main_pragma = false
+    sub.schema_name = NIL
+    sub.ignore_checks = outer.ignore_checks
+    sub.case_sensitive_like = outer.case_sensitive_like
+    pragma_columns(db, sub)?
+    if !run || !empty && first.kind == Kind.Null || empty && object { return Ok(()) }
+    if static_pragma_rows(sub) { return Ok(()) }
+    let schema = if comma < end { last } else if schema_only && !empty { first } else { NIL }
+    if outer.owner != 0 {
+        sub.owner = outer.owner
+        var ptr = outer.owner
+        let c = conn(&mut ptr)
+        var n: usize = 0
+        if schema.kind != Kind.Null {
+            n = database_index(c, data(schema))?
+            sub.main_pragma = true
+        } else if object {
+            n = lookup_schema(c, sub, data(first), is(sub, 1, "index_info") || is(sub, 1, "index_xinfo"), false)
+        }
+        if n == 0 { return pragma_read(c, store(&mut c.current), sub) }
+        let entry = &mut c.attached[n - 1]
+        sub.schema_name = store_text(&mut sub.pool, &entry.name[0..entry.len])?
+        let child = conn(&mut entry.ptr)
+        if child.in_tx { pin_snapshot(child, false, false)? }
+        return pragma_read(child, store(&mut child.current), sub)
+    }
+    if schema.kind != Kind.Null && !str.eq_ignore_case(data(schema), "main") { return Err(sql_error(1, "unknown database")) }
+    if verification_pragma(sub) { return verify_database(db, sub) }
+    if is(sub, 1, "foreign_key_check") { return missing_parents(db, sub) }
+    if is(sub, 1, "index_info") || is(sub, 1, "index_xinfo") || is(sub, 1, "index_list") { return index_rows(db, sub) }
+    let t = find_table(db, data(first))
+    if t != NO {
+        if is(sub, 1, "foreign_key_list") { reference_rows(sub, &db.tables[t]) } else { column_rows(sub, &db.tables[t]) }
+    }
+    Ok(())
+}

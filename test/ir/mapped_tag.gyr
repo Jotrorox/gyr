@@ -1,0 +1,11 @@
+// gyr: ir --verify --host linux-aarch64 --after mono
+// Constructing a tagged field directly in a writable mapped record
+// stores its discriminant in the same address space as its other fields.
+use hal.host
+
+enum Kind { Word, Quoted }
+struct Token { kind: Kind, index: u32 }
+
+fn write(owner: &mut u8, address: usize, n: u32) {
+    host.view_mut_as<Token, u8>(owner, address, 1)[0] = Token { kind: Kind.Quoted, index: n }
+}

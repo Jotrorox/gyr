@@ -1,0 +1,47 @@
+use sqlite
+use std.os.path
+use std.os.temp
+
+fn version(db: &mut sqlite.Database) -> i64 {
+    var q = sqlite.query(db, "PRAGMA data_version").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    let value = sqlite.integer(&q, 0).unwrap()
+    sqlite.finalize(q).unwrap()
+    value
+}
+
+fn version_check(name: &[u8]) {
+    var a = sqlite.open(name).unwrap()
+    var b = sqlite.open(name).unwrap()
+    let original = version(&mut b)
+    sqlite.exec(&mut b, "CREATE TABLE t(x); INSERT INTO t VALUES(1)").unwrap()
+    assert(version(&mut b) == original)
+    let prior = version(&mut a)
+    sqlite.exec(&mut b, "UPDATE t SET x=2").unwrap()
+    assert(version(&mut a) != prior)
+    assert(version(&mut b) == original)
+    sqlite.exec(&mut a, "PRAGMA journal_mode=WAL; BEGIN; SELECT * FROM t").unwrap()
+    let snapshot = version(&mut a)
+    sqlite.exec(&mut b, "UPDATE t SET x=3").unwrap()
+    assert(version(&mut a) == snapshot)
+    sqlite.commit(&mut a).unwrap()
+    let current = version(&mut a)
+    assert(current != snapshot)
+    let _ = sqlite.checkpoint(&mut a).unwrap()
+    assert(version(&mut a) == current)
+    sqlite.exec(&mut a, "PRAGMA application_id=2147483648;PRAGMA user_version=-2147483649").unwrap()
+    var q = sqlite.query(&mut a, "PRAGMA application_id").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == 0)
+    sqlite.finalize(q).unwrap()
+    sqlite.close(a).unwrap()
+    sqlite.close(b).unwrap()
+}
+
+#[test]
+fn data_version_counts_other_connections() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-versions-", fn(root: &[u8]) {
+        path.join(&mut name, root, "state.db")
+        version_check(&name)
+    }).unwrap()
+}

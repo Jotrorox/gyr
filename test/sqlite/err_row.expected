@@ -1,0 +1,9 @@
+--- stderr
+err_row.gyr:10:13: error: 'first' is used after local 's' was truncated on line 9
+  10 |     let b = first[0] // error@+0: 'first' is used after local 's' was truncated on line 9
+     |             ^~~~~
+err_row.gyr:9:12: note: local 's' is truncated here
+   9 |     assert(sqlite.step(&mut s).unwrap())
+     |            ^~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

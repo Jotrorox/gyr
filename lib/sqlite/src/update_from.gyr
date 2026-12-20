@@ -1,0 +1,223 @@
+// UPDATE FROM first evaluates its join and assignment expressions. Only
+// after every matched target has a pending set of values do we run the
+// normal update path for constraints, triggers, cascades and RETURNING.
+use hal.host
+use std.str
+
+const DEFERRED_JOIN_SUBQUERY: usize = 2
+
+struct UpdateBatch {
+    list: SetList,
+    rows: usize,
+    predicate: SqlRange,
+    source_at: usize,
+    alias: Cell,
+}
+
+fn update_from_position(q: &Context, plan: &WritePlan) -> usize {
+    if plan.action != WriteKind.Update { return plan.end }
+    sql_find(q, plan.first, plan.end, "from")
+}
+
+fn update_from_plan(t: &Table, q: &Context, plan: &WritePlan, source_at: usize) -> Result<UpdateBatch, Error> {
+    let pred = sql_find(q, source_at + 1, plan.end, "where")
+    if pred == source_at + 1 || pred + 1 == plan.end { return Err(syntax()) }
+    var alias = t.name
+    var i = plan.first
+    if is(q, i, "as") {
+        if !identifier(q, i + 1) { return Err(syntax()) }
+        alias = tok(q, i + 1).value
+        i += 2
+    }
+    if !is(q, i, "set") { return Err(syntax()) }
+    let list = parse_assignments(t, q, i + 1, source_at)?
+    let batch = UpdateBatch { list: list, rows: 0, predicate: SqlRange { lo: pred, hi: plan.end }, source_at: source_at, alias: alias }
+    // RETURNING sees only the original target name, even if the FROM
+    // source contains a column with the same spelling.
+    i = plan.end + 1
+    while i < q.ntok {
+        if is(q, i, "(") && is(q, i + 1, "select") { i = end_group(q, i, q.ntok)? + 1; continue }
+        if is(q, i + 1, ".") && !str.eq_ignore_case(word(q, i), data(t.name)) { return Err(sql_error(1, "no such column")) }
+        i += 1
+    }
+    Ok(batch)
+}
+
+// The ON clauses bind only to preceding FROM sources. Append the
+// UPDATE target to the scope afterwards for WHERE and SET resolution.
+fn update_from_sources(db: &Store, q: &mut Context, plan: &WritePlan, batch: &UpdateBatch) -> Result<JoinScope, Error> {
+    let _ = reserve_bytes(&mut q.pool, (8 - q.pool.used % 8) % 8)?
+    let addr = reserve_bytes(&mut q.pool, host.size_of<JoinSource>() * MAX_JOIN_SOURCES)?
+    let sources = host.view_mut_as<JoinSource, Context>(q, addr, MAX_JOIN_SOURCES)
+    let end = batch.predicate.lo
+    var i = batch.source_at + 1
+    var n: usize = 0
+    while i < end {
+        if n == MAX_JOIN_SOURCES - 1 { return Err(Error.TooLarge) }
+        var start = i
+        if n != 0 {
+            while start < end && !is(q, start, "join") && !is(q, start, ",") { start += 1 }
+            if start == end { return Err(syntax()) }
+            start += 1
+        }
+        let sep = sql_find(q, start, end, "join").min(sql_find(q, start, end, ","))
+        let j = if sep == end { end } else { join_separator(q, start, sep) }
+        if j <= i || is(q, j - 1, "order") || is(q, j - 1, "group") || is(q, j - 1, "having") || is(q, j - 1, "limit") ||
+            is(q, j - 1, "union") || is(q, j - 1, "except") || is(q, j - 1, "intersect") { return Err(syntax()) }
+        sources[n] = join_source(db, q, &sources[0..n], i, j)?
+        n += 1
+        i = j
+    }
+    for j in 0..n {
+        if str.eq_ignore_case(data(sources[j].alias), data(batch.alias)) { return Err(sql_error(1, "duplicate target alias in UPDATE FROM")) }
+    }
+    sources[n] = JoinSource { table: plan.table, alias: batch.alias, ..NO_JOIN_SOURCE }
+    Ok(JoinScope { sources: addr, width: n, tuples: 0 })
+}
+
+fn collect_update_from(db: &Store, q: &mut Context, plan: &WritePlan, batch: &mut UpdateBatch, run: bool) -> Result<(), Error> {
+    var p = EMPTY_PLAN
+    let mark = q.pool.used
+    p.scope.join = update_from_sources(db, q, plan, batch)?
+    for item in q.write_subs {
+        if item.side != DEFERRED_JOIN_SUBQUERY || !run { p.scope.subs.push(item); continue }
+        var outer = p.scope
+        if item.at < batch.source_at || item.at >= batch.predicate.lo { outer.join.width += 1 }
+        let entry = Subquery { list: end_group(q, item.at, q.ntok)?, ..item }
+        let prepared = child_query(db, q, &outer, [NO, NO], entry, true, true)?
+        p.scope.subs.push(prepared)
+    }
+    p.scope.checking = true
+    p.scope.modifying = true
+    check_join(db, q, &p.scope)?
+    var scope = p.scope
+    scope.join.width += 1
+    let pred = batch.predicate
+    if pred.lo != pred.hi { let _ = sql_expr(db, q, &scope, [NO, NO], &[], pred.lo + 1, pred.hi, 0)? }
+    for f in batch.list.fields {
+        if f.width > 1 { check_tuple(db, q, f, &scope)? } else { let _ = sql_expr(db, q, &scope, [NO, NO], &[], f.value.lo, f.value.hi, 0)? }
+    }
+    if !run { q.pool.used = mark; return Ok(()) }
+    p.scope.checking = false
+    scope.checking = false
+    var pairs: [SqlPair; >..] = []
+    joined_pairs(db, q, &mut p, &mut pairs)?
+    if pairs.len() == 0 { return Ok(()) }
+    let count = p.scope.join.width * MAX_ROWS
+    let _ = reserve_bytes(&mut q.pool, q.pool.used % 2)?
+    scope.join.tuples = reserve_bytes(&mut q.pool, (count + MAX_ROWS) * 2)?
+    let slots = host.view_mut_as<u16, Context>(q, scope.join.tuples, count + MAX_ROWS)
+    let source = host.view_as<u16, Context>(q, p.scope.join.tuples, count)
+    for i in 0..count { slots[i] = source[i] }
+    for target in 0..db.nr {
+        if db.rows[target].table != plan.table { continue }
+        var match_row = NO
+        // SQLite permits any one match. Keep the final source tuple.
+        for pair in pairs {
+            let r = pair.rows[0]
+            slots[count + r] = (target + 1) as u16
+            let save = q.pool.used
+            if pred.lo != pred.hi { bind_correlations(db, q, &scope, [r, NO], pred)? }
+            let found = pred.lo == pred.hi || truth(sql_expr(db, q, &scope, [r, NO], &[], pred.lo + 1, pred.hi, 0)?)
+            q.pool.used = save
+            if found { match_row = r }
+        }
+        if match_row == NO { continue }
+        bind_correlations(db, q, &scope, [match_row, NO], SqlRange { lo: plan.first, hi: batch.source_at })?
+        let dest = &mut q.rows[batch.rows]
+        dest.id = db.rows[target].id
+        for k in 0..batch.list.fields.len() {
+            if !batch.list.fields[k].active { continue }
+            let f = batch.list.fields[k]
+            dest.cells[k] = if f.width > 1 { tuple_item(q, &scope.subs, f, match_row)? } else { sql_expr(db, q, &scope, [match_row, NO], &[], f.value.lo, f.value.hi, 0)? }
+        }
+        batch.rows += 1
+    }
+    Ok(())
+}
+
+fn update_from_derived(db: &Store, q: &mut Context, batch: &mut UpdateBatch, run: bool, work: &mut Store, outer: &mut Context, sub: &mut Context) -> Result<(), Error> {
+    clone_into(work, db)?
+    set_arm(q, outer, 0, q.ntok)?
+    sub.owner = q.owner
+    loop {
+        let view = pending_view(work, outer)
+        if view == NO { break }
+        expand_view(work, view, sub, run)?
+    }
+    // The internal identities of materialized CTE, view and SELECT
+    // rows are not accessible through the SQL rowid pseudo-column.
+    for i in 0..work.nt {
+        if work.tables[i].sql.len == 0 { work.tables[i].without_rowid = true }
+    }
+    lower_sources(work, outer, sub, run, hide_rowid = true)?
+    // Lowering a table subquery shortens the token stream. Reconnect
+    // scalar subqueries to the original opening parentheses by span.
+    for saved in q.write_subs {
+        let addr = tok(q, saved.at).raw.addr
+        for i in 0..outer.ntok {
+            if tok(outer, i).raw.addr == addr && is(outer, i, "(") {
+                outer.write_subs.push(Subquery { at: i, ..saved })
+                break
+            }
+        }
+    }
+    let lowered = write_plan(work, outer)?
+    let at = update_from_position(outer, &lowered)
+    if at == lowered.end { return Err(syntax()) }
+    var pending = update_from_plan(&work.tables[lowered.table], outer, &lowered, at)?
+    collect_update_from(work, outer, &lowered, &mut pending, run)?
+    batch.rows = pending.rows
+    for i in 0..pending.rows {
+        q.rows[i].id = outer.rows[i].id
+        for j in 0..pending.list.fields.len() {
+            if pending.list.fields[j].active { q.rows[i].cells[j] = copy_cell(&mut q.pool, outer.rows[i].cells[j])? }
+        }
+    }
+    Ok(())
+}
+
+fn stage_update_from(db: &Store, q: &mut Context, plan: &WritePlan, batch: &mut UpdateBatch, run: bool) -> Result<(), Error> {
+    let has_cte = db.nt != 0 && db.tables[db.nt - 1].sql.len == 0
+    if !has_cte && derived_source(q) == NO && pending_view(db, q) == NO {
+        return collect_update_from(db, q, plan, batch, run)
+    }
+    var work = new_store()?
+    var a = match new_context() {
+        Ok(v) => v,
+        Err(e) => { free_store(work); return Err(e) }
+    }
+    var b = match new_context() {
+        Ok(v) => v,
+        Err(e) => { free_context(a); free_store(work); return Err(e) }
+    }
+    let result = update_from_derived(db, q, batch, run, store(&mut work), context(&mut a), context(&mut b))
+    free_context(b)
+    free_context(a)
+    free_store(work)
+    result
+}
+
+#[recursive(max_depth = 64)]
+fn update_from_rows(db: &mut Store, q: &mut Context, plan: &WritePlan, source_at: usize, chain: Chain) -> Result<(), Error> {
+    var batch = update_from_plan(&db.tables[plan.table], q, plan, source_at)?
+    stage_update_from(db, q, plan, &mut batch, true)?
+    var current = chain
+    current.columns = batch.list.mask
+    // RETURNING can overwrite only slots already consumed, since it
+    // produces at most one row per target.
+    for j in 0..batch.rows {
+        let at = locate_row(db, plan.table, q.rows[j].id)
+        if at == NO { continue }
+        var candidate = db.rows[at]
+        for k in 0..batch.list.fields.len() {
+            if !batch.list.fields[k].active { continue }
+            let col = batch.list.fields[k].col
+            let v = q.rows[j].cells[k]
+            update_field(db, q, &mut candidate, col, v, at)?
+        }
+        put_row(db, q, plan, at, &mut candidate, current)?
+    }
+    if chain.depth == 0 { finish_sequences(db)? }
+    Ok(())
+}

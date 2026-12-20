@@ -1,0 +1,344 @@
+use sqlite
+use sqlite.Value
+use std.str
+use std.os.temp
+use std.os.path
+
+fn count(db: &mut sqlite.Database, query: &[u8]) -> i64 {
+    var q = sqlite.query(db, "SELECT count(*) FROM docs WHERE docs MATCH ?", &[Value.Text(query)]).unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    let n = sqlite.integer(&q, 0).unwrap()
+    sqlite.finalize(q).unwrap()
+    n
+}
+
+fn fixture(db: &mut sqlite.Database) {
+    sqlite.exec(db, "CREATE VIRTUAL TABLE docs USING fts5(title, body, labels UNINDEXED); INSERT INTO docs(rowid,title,body,labels) VALUES(-5,'Café society','a blue house','secret'),(3,'Houses','blue house on a hill','secret'),(17,'Red','red houses','secret'),(90,'ΣΙΓΜΑ',NULL,NULL)").unwrap()
+}
+
+#[test]
+fn match_query_and_boolean_precedence() {
+    var db = sqlite.memory().unwrap()
+    fixture(&mut db)
+    assert(count(&mut db, "cafe") == 1)
+    assert(count(&mut db, "σιγμα") == 1)
+    assert(count(&mut db, "secret") == 0)
+    assert(count(&mut db, "house*") == 3)
+    assert(count(&mut db, "NEAR(blue hill,3)") == 1)
+    assert(count(&mut db, "NEAR(blue hill,2)") == 0)
+    assert(count(&mut db, "NEAR(blue house,0)") == 2)
+    assert(count(&mut db, "title:house*") == 1)
+    assert(count(&mut db, "body:\"blue house\"") == 2)
+    assert(count(&mut db, "^blue + house") == 1)
+    assert(count(&mut db, "house* NOT (red OR cafe)") == 1)
+    assert(count(&mut db, "blue hill OR red") == 2)
+    assert(count(&mut db, "red OR blue AND cafe") == 2)
+    assert(sqlite.exec(&mut db, "SELECT * FROM docs WHERE docs MATCH 'a AND'").is_err())
+    assert(sqlite.exec(&mut db, "SELECT * FROM docs WHERE docs MATCH 'unknown:blue'").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn rank_and_highlight() {
+    var db = sqlite.memory().unwrap()
+    fixture(&mut db)
+    var q = sqlite.query(&mut db, "SELECT rowid,highlight(docs,1,'<','>'),bm25(docs) < 0 FROM docs WHERE body MATCH '\"blue house\"' ORDER BY rank").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == -5)
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "a <blue house>"))
+    assert(sqlite.integer(&q, 2).unwrap() == 1)
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 3)
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "<blue house> on a hill"))
+    assert(!sqlite.step(&mut q).unwrap())
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn fts_mutations_and_recovery() {
+    var name: [u8; >..] = []
+    temp.with_dir("sqlite-fts-", fn(root: &[u8]) {
+        path.join(&mut name, root, "fts.db")
+        var db = sqlite.open(&name).unwrap()
+        fixture(&mut db)
+        sqlite.exec(&mut db, "BEGIN; DELETE FROM docs WHERE docs MATCH 'house*'; ROLLBACK; UPDATE docs SET title='Yellow' WHERE rowid=3; DELETE FROM docs WHERE rowid=-5").unwrap()
+        assert(sqlite.exec(&mut db, "DELETE FROM docs_content").is_err())
+        sqlite.close(db).unwrap()
+        var other = sqlite.open(&name).unwrap()
+        assert(count(&mut other, "yellow") == 1)
+        assert(count(&mut other, "blue") == 1)
+        assert(count(&mut other, "cafe") == 0)
+        sqlite.exec(&mut other, "ALTER TABLE docs RENAME TO catalog; DROP TABLE catalog; CREATE TABLE catalog_data(i)").unwrap()
+        sqlite.close(other).unwrap()
+    }).unwrap()
+}
+
+#[test]
+fn fts_options_and_bad_schema() {
+    var db = sqlite.memory().unwrap()
+    assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(rank)").is_err())
+    assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,x)").is_err())
+    assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,tokenize='missing')").is_err())
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,tokenize='unicode61'); INSERT INTO docs VALUES('one two')").unwrap()
+    assert(count(&mut db, "one two") == 1)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn tokenizer_options_apply_to_query_and_content() {
+    var db = sqlite.memory().unwrap()
+    assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,tokenize='ascii',tokenize='trigram')").is_err())
+    assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,tokenize='unicode61 remove_diacritics 3')").is_err())
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,tokenize='ascii'); INSERT INTO docs VALUES('CAFÉ')").unwrap()
+    assert(count(&mut db, "cafÉ") == 1)
+    assert(count(&mut db, "café") == 0)
+    sqlite.exec(&mut db, "DROP TABLE docs; CREATE VIRTUAL TABLE docs USING fts5(x,tokenize='unicode61 remove_diacritics 0'); INSERT INTO docs VALUES('CAFÉ')").unwrap()
+    assert(count(&mut db, "café") == 1)
+    assert(count(&mut db, "cafe") == 0)
+    sqlite.exec(&mut db, "DROP TABLE docs; CREATE VIRTUAL TABLE docs USING fts5(x,tokenize='unicode61 remove_diacritics 2'); INSERT INTO docs VALUES('ộ')").unwrap()
+    assert(count(&mut db, "o") == 1)
+    sqlite.exec(&mut db, "DROP TABLE docs; CREATE VIRTUAL TABLE docs USING fts5(x,tokenize='trigram'); INSERT INTO docs VALUES('Brown fox 雪と家')").unwrap()
+    assert(count(&mut db, "ROW") == 1)
+    assert(count(&mut db, "ro") == 0)
+    assert(count(&mut db, "\"wn fo\"") == 1)
+    assert(count(&mut db, "雪と家") == 1)
+    sqlite.exec(&mut db, "DROP TABLE docs; CREATE VIRTUAL TABLE docs USING fts5(x,tokenize='trigram case_sensitive 1'); INSERT INTO docs VALUES('Brown')").unwrap()
+    assert(count(&mut db, "ROW") == 0)
+    assert(count(&mut db, "row") == 1)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn porter_stems_wrapped_tokens_and_preserves_offsets() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,tokenize='porter'); INSERT INTO docs VALUES('I corrected the spelling'),('correcting mistakes'),('ayyed'),('running runs'),('CAFÉS')").unwrap()
+    assert(count(&mut db, "correction") == 2)
+    assert(count(&mut db, "ai") == 1)
+    assert(count(&mut db, "\"run running\"") == 1)
+    assert(count(&mut db, "cafe") == 1)
+    var q = sqlite.query(&mut db, "SELECT highlight(docs,0,'[',']') FROM docs WHERE docs MATCH 'correct' ORDER BY rowid").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(str.eq(sqlite.text(&q, 0).unwrap(), "I [corrected] the spelling"))
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+fn numeric(db: &mut sqlite.Database, query: &[u8]) -> i64 {
+    var q = sqlite.query(db, query).unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    let n = sqlite.integer(&q, 0).unwrap()
+    sqlite.finalize(q).unwrap()
+    n
+}
+
+#[test]
+fn prefix_indexes_and_vocabulary() {
+    var db = sqlite.memory().unwrap()
+    assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,prefix='0')").is_err())
+    assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,prefix='2,,3')").is_err())
+    assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,prefix=1000)").is_err())
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,y,prefix='2,3',prefix=1); INSERT INTO docs(rowid,x,y) VALUES(-1,'dog DOG','dog cat'),(0,'cats','dog'),(12,'雪と家',NULL)").unwrap()
+    assert(count(&mut db, "雪と*") == 1)
+    assert(count(&mut db, "ca*") == 2)
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE terms USING fts5vocab(docs,'row'); CREATE VIRTUAL TABLE columns USING fts5vocab('docs',col); CREATE VIRTUAL TABLE hits USING fts5vocab(docs,instance)").unwrap()
+    assert(numeric(&mut db, "SELECT doc FROM terms WHERE term='dog'") == 2)
+    assert(numeric(&mut db, "SELECT cnt FROM terms WHERE term='dog'") == 4)
+    assert(numeric(&mut db, "SELECT doc FROM columns WHERE term='dog' AND col='x'") == 1)
+    assert(numeric(&mut db, "SELECT cnt FROM columns WHERE term='dog' AND col='x'") == 2)
+    assert(numeric(&mut db, "SELECT offset FROM hits WHERE term='cat' AND doc=-1") == 1)
+    assert(numeric(&mut db, "SELECT count(*) FROM hits") == 7)
+    assert(sqlite.exec(&mut db, "DELETE FROM hits").is_err())
+    sqlite.exec(&mut db, "BEGIN; DELETE FROM docs WHERE rowid=-1").unwrap()
+    assert(numeric(&mut db, "SELECT count(*) FROM hits") == 3)
+    sqlite.exec(&mut db, "ROLLBACK").unwrap()
+    assert(numeric(&mut db, "SELECT count(*) FROM hits") == 7)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn reduced_detail_and_column_filters() {
+    var db = sqlite.memory().unwrap()
+    assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,detail=other)").is_err())
+    assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,columnsize=2)").is_err())
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,y,z,detail=column,columnsize=0); INSERT INTO docs VALUES('a a','a','c'),('c','b b','a'),(NULL,'c','b'); CREATE VIRTUAL TABLE v USING fts5vocab(docs,instance)").unwrap()
+    assert(numeric(&mut db, "SELECT count(*) FROM sqlite_schema WHERE name='docs_docsize'") == 0)
+    assert(numeric(&mut db, "SELECT count(*) FROM v WHERE term='a' AND offset IS NULL") == 3)
+    assert(count(&mut db, "{x y}:a") == 1)
+    assert(count(&mut db, "-{x z}:a") == 1)
+    assert(count(&mut db, "-x:(c OR x:a)") == 2)
+    assert(count(&mut db, "a b") == 1)
+    assert(sqlite.exec(&mut db, "SELECT * FROM docs WHERE docs MATCH 'a + a'").is_err())
+    assert(sqlite.exec(&mut db, "SELECT * FROM docs WHERE docs MATCH '^a'").is_err())
+    assert(sqlite.exec(&mut db, "SELECT * FROM docs WHERE docs MATCH 'NEAR(a b)'").is_err())
+    assert(sqlite.exec(&mut db, "SELECT * FROM docs WHERE docs MATCH 'a (b)'").is_err())
+    assert(sqlite.exec(&mut db, "SELECT * FROM docs WHERE docs MATCH '(a) b'").is_err())
+    sqlite.exec(&mut db, "DROP TABLE docs; CREATE VIRTUAL TABLE docs USING fts5(x,y,detail='none'); INSERT INTO docs VALUES('a a','a'),('b','a'),('c','d')").unwrap()
+    assert(numeric(&mut db, "SELECT count(*) FROM v WHERE term='a' AND col IS NULL AND offset IS NULL") == 2)
+    assert(count(&mut db, "a NOT b") == 1)
+    assert(sqlite.exec(&mut db, "SELECT * FROM docs WHERE docs MATCH 'x:a'").is_err())
+    assert(sqlite.exec(&mut db, "SELECT * FROM docs WHERE x MATCH 'a'").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn external_content_scan_rebuild_and_triggers() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE src(id INTEGER PRIMARY KEY, title, body); INSERT INTO src VALUES (4,'blue','ocean waves'),(11,'blue sky','blue sea'); CREATE VIRTUAL TABLE docs USING fts5(title, body, content='src', content_rowid='id')").unwrap()
+    assert(numeric(&mut db, "SELECT count(*) FROM sqlite_schema WHERE name='docs_content'") == 0)
+    assert(numeric(&mut db, "SELECT count(*) FROM docs") == 2)
+    assert(count(&mut db, "blue") == 0)
+    sqlite.exec(&mut db, "INSERT INTO docs(docs) VALUES('rebuild'); INSERT INTO docs(docs) VALUES('optimize')").unwrap()
+    assert(count(&mut db, "blue") == 2)
+    sqlite.exec(&mut db, "CREATE TRIGGER ins AFTER INSERT ON src BEGIN INSERT INTO docs(rowid,title,body) VALUES(new.id,new.title,new.body); END; CREATE TRIGGER del AFTER DELETE ON src BEGIN INSERT INTO docs(docs,rowid,title,body) VALUES('delete',old.id,old.title,old.body); END").unwrap()
+    sqlite.exec(&mut db, "CREATE TRIGGER upd AFTER UPDATE ON src BEGIN INSERT INTO docs(docs,rowid,title,body) VALUES('delete',old.id,old.title,old.body); INSERT INTO docs(rowid,title,body) VALUES(new.id,new.title,new.body); END").unwrap()
+    sqlite.exec(&mut db, "INSERT INTO src VALUES(17,'blue land','hills'); UPDATE src SET title='sky',body='green clouds' WHERE id=4; DELETE FROM src WHERE id=11").unwrap()
+    assert(count(&mut db, "blue") == 1)
+    assert(numeric(&mut db, "SELECT rowid FROM docs WHERE docs MATCH 'green'") == 4)
+    assert(numeric(&mut db, "SELECT rowid FROM docs WHERE docs MATCH 'hills'") == 17)
+    sqlite.exec(&mut db, "BEGIN; INSERT INTO docs(docs) VALUES('delete-all')").unwrap()
+    assert(count(&mut db, "blue") == 0)
+    assert(numeric(&mut db, "SELECT count(*) FROM docs") == 2)
+    sqlite.exec(&mut db, "ROLLBACK").unwrap()
+    assert(count(&mut db, "blue") == 1)
+    assert(sqlite.exec(&mut db, "INSERT INTO docs(docs) VALUES('unknown')").is_err())
+    sqlite.exec(&mut db, "DROP TABLE docs").unwrap()
+    assert(numeric(&mut db, "SELECT count(*) FROM src") == 2)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn contentless_positions_survive_reopen() {
+    var name: [u8; >..] = []
+    temp.with_dir("sqlite-fts-contentless-", fn(root: &[u8]) {
+        path.join(&mut name, root, "index.db")
+        var db = sqlite.open(&name).unwrap()
+        assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(title, content='', columnsize=0)").is_err())
+        assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(title, content='', detail=none)").is_err())
+        sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(title, body, content='',prefix='2 3'); INSERT INTO docs(rowid,title,body) VALUES(-1,'blue blue','sky'),(0,'Café','blue world'),(12,NULL,NULL)").unwrap()
+        assert(numeric(&mut db, "SELECT count(*) FROM docs WHERE title IS NULL AND body IS NULL") == 3)
+        assert(count(&mut db, "\"blue blue\"") == 1)
+        assert(count(&mut db, "bl*") == 2)
+        assert(sqlite.exec(&mut db, "UPDATE docs SET title='sun' WHERE rowid=0").is_err())
+        assert(sqlite.exec(&mut db, "DELETE FROM docs WHERE rowid=-1").is_err())
+        assert(sqlite.exec(&mut db, "INSERT INTO docs(docs) VALUES('rebuild')").is_err())
+        sqlite.close(db).unwrap()
+        var other = sqlite.open(&name).unwrap()
+        assert(count(&mut other, "body:world") == 1)
+        assert(count(&mut other, "cafe") == 1)
+        sqlite.exec(&mut other, "BEGIN; INSERT INTO docs(docs) VALUES('delete-all'); ROLLBACK; INSERT INTO docs(docs,rowid,title,body) VALUES('delete',0,'Café','blue world')").unwrap()
+        assert(count(&mut other, "blue") == 1)
+        assert(count(&mut other, "cafe") == 0)
+        sqlite.close(other).unwrap()
+    }).unwrap()
+}
+
+#[test]
+fn contentless_delete_replaces_all_fields() {
+    var db = sqlite.memory().unwrap()
+    assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,contentless_delete=1)").is_err())
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,y,content='',contentless_delete=1); INSERT INTO docs VALUES('hello','world'),('sky','sea')").unwrap()
+    assert(sqlite.exec(&mut db, "UPDATE docs SET x='only one' WHERE rowid=1").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO docs(docs,rowid,x,y) VALUES('delete',1,'hello','world')").is_err())
+    sqlite.exec(&mut db, "UPDATE docs SET x='blue',y='lake' WHERE rowid=1; DELETE FROM docs WHERE rowid=2").unwrap()
+    assert(count(&mut db, "hello OR sky") == 0)
+    assert(count(&mut db, "x:blue AND y:lake") == 1)
+    assert(numeric(&mut db, "SELECT count(*) FROM docs WHERE x IS NULL AND y IS NULL") == 1)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn integrity_compares_external_content_only_on_request() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE src(id INTEGER PRIMARY KEY, title); INSERT INTO src VALUES(7,'blue sky'); CREATE VIRTUAL TABLE docs USING fts5(title, content='src', content_rowid='id')").unwrap()
+    sqlite.exec(&mut db, "INSERT INTO docs(docs) VALUES('integrity-check')").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO docs(docs,rank) VALUES('integrity-check',1)").is_err())
+    sqlite.exec(&mut db, "INSERT INTO docs(docs) VALUES('rebuild'); INSERT INTO docs(rank,docs) VALUES(1,'integrity-check')").unwrap()
+    sqlite.exec(&mut db, "UPDATE src SET title='blue sea'; INSERT INTO docs(docs) VALUES('integrity-check')").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO docs(rank,docs) VALUES(1,'integrity-check')").is_err())
+    sqlite.exec(&mut db, "CREATE TABLE ordinary(rank); INSERT INTO ordinary(rank) VALUES(23)").unwrap()
+    assert(numeric(&mut db, "SELECT rank FROM ordinary") == 23)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn integrity_spans_long_position_lists() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(body, content=''); INSERT INTO docs(body) VALUES(replace(hex(zeroblob(36000)),'0','zz ')||'xx yy')").unwrap()
+    assert(numeric(&mut db, "SELECT count(*) FROM docs_data WHERE id>10") > 16)
+    assert(count(&mut db, "\"zz xx yy\"") == 1)
+    sqlite.exec(&mut db, "INSERT INTO docs(docs) VALUES('integrity-check')").unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn tokenizer_character_overrides_and_trigram_accents() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,tokenize=\"unicode61 remove_diacritics 2 tokenchars '-_☃' separators 'Z1'\"); INSERT INTO docs VALUES('a-b_cZde1snow☃day')").unwrap()
+    assert(count(&mut db, "\"a-b_c\"") == 1)
+    assert(count(&mut db, "a") == 0)
+    assert(count(&mut db, "de") == 1)
+    assert(count(&mut db, "snow☃day") == 1)
+    sqlite.exec(&mut db, "DROP TABLE docs; CREATE VIRTUAL TABLE docs USING fts5(x,tokenize=\"ascii separators '_' tokenchars '._'\"); INSERT INTO docs VALUES('A_B.c')").unwrap()
+    assert(count(&mut db, "\"a_b.c\"") == 1)
+    assert(count(&mut db, "a_b") == 0)
+    sqlite.exec(&mut db, "DROP TABLE docs; CREATE VIRTUAL TABLE docs USING fts5(x,tokenize='trigram remove_diacritics 1 case_sensitive 0'); INSERT INTO docs VALUES('café'),('caféine'),('abcộ')").unwrap()
+    assert(count(&mut db, "afe") == 2 && count(&mut db, "ein") == 1)
+    assert(count(&mut db, "bco") == 1)
+    sqlite.exec(&mut db, "DROP TABLE docs").unwrap()
+    assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,tokenize='trigram case_sensitive 1 remove_diacritics 1')").is_err())
+    assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,tokenize='unicode61 tokenchars')").is_err())
+    assert(sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(x,tokenize='unicode61 tokenchars -_')").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn segment_settings_survive_rebuilds() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(body); INSERT INTO docs(docs,rank) VALUES('pgsz',64),('automerge',0),('usermerge',3),('crisismerge',11)").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO docs(docs,rank) VALUES('pgsz',31)").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO docs(docs,rank) VALUES('usermerge',1)").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO docs(docs,rank) VALUES('automerge',65)").is_err())
+    sqlite.exec(&mut db, "INSERT INTO docs(body) VALUES(replace(hex(zeroblob(1000)),'0','zz ')||'xx yy'); INSERT INTO docs(docs,rank) VALUES('merge',-1); INSERT INTO docs(docs) VALUES('integrity-check')").unwrap()
+    assert(numeric(&mut db, "SELECT count(*) FROM docs_data WHERE id>10") > 30)
+    assert(numeric(&mut db, "SELECT v FROM docs_config WHERE k='pgsz'") == 64)
+    assert(numeric(&mut db, "SELECT v FROM docs_config WHERE k='usermerge'") == 3)
+    sqlite.exec(&mut db, "INSERT INTO docs(docs,rank) VALUES('pgsz',65536); INSERT INTO docs(docs) VALUES('rebuild')").unwrap()
+    assert(numeric(&mut db, "SELECT count(*) FROM docs_data WHERE id>10") == 1)
+    assert(count(&mut db, "\"zz xx yy\"") == 1)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn incremental_merge_resumes_and_rolls_back() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(body); INSERT INTO docs(docs,rank) VALUES('pgsz',128); INSERT INTO docs(docs,rank) VALUES('automerge',0); INSERT INTO docs(docs,rank) VALUES('usermerge',3)").unwrap()
+    sqlite.exec(&mut db, "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100) INSERT INTO docs(body) SELECT 'aa'||i FROM n; WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100) INSERT INTO docs(body) SELECT 'bb'||i FROM n").unwrap()
+    let before = sqlite.total_changes(&db)
+    sqlite.exec(&mut db, "INSERT INTO docs(docs,rank) VALUES('merge',1)").unwrap()
+    assert(sqlite.total_changes(&db) == before + 1)
+    assert(numeric(&mut db, "SELECT count(DISTINCT segid) FROM docs_idx") == 2)
+    sqlite.exec(&mut db, "INSERT INTO docs(docs,rank) VALUES('merge',-1); INSERT INTO docs(docs) VALUES('integrity-check')").unwrap()
+    assert(sqlite.total_changes(&db) == before + 16)
+    assert(numeric(&mut db, "SELECT count(DISTINCT segid) FROM docs_idx") == 3)
+    assert(numeric(&mut db, "SELECT count(*) FROM docs_idx WHERE segid=3") == 3)
+    sqlite.exec(&mut db, "SAVEPOINT m; INSERT INTO docs(docs,rank) VALUES('merge',1)").unwrap()
+    assert(numeric(&mut db, "SELECT count(*) FROM docs_idx WHERE segid=3") == 6)
+    sqlite.exec(&mut db, "ROLLBACK TO m; RELEASE m; INSERT INTO docs(docs) VALUES('integrity-check')").unwrap()
+    assert(numeric(&mut db, "SELECT count(*) FROM docs_idx WHERE segid=3") == 3)
+    sqlite.exec(&mut db, "INSERT INTO docs(body) VALUES('aa123'); INSERT INTO docs(docs,rank) VALUES('merge',1000); INSERT INTO docs(docs) VALUES('integrity-check')").unwrap()
+    assert(numeric(&mut db, "SELECT count(DISTINCT segid) FROM docs_idx") == 2)
+    assert(count(&mut db, "aa* OR bb*") == 201)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn crisis_merge_reuses_segment_ids() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE docs USING fts5(body,content='',contentless_delete=1,prefix='2 3'); INSERT INTO docs(docs,rank) VALUES('crisismerge',2); INSERT INTO docs VALUES('alpha'); INSERT INTO docs VALUES('beta'); INSERT INTO docs(docs) VALUES('integrity-check')").unwrap()
+    assert(numeric(&mut db, "SELECT count(DISTINCT segid) FROM docs_idx") == 1)
+    sqlite.exec(&mut db, "INSERT INTO docs VALUES('gamma'); INSERT INTO docs(docs) VALUES('integrity-check'); INSERT INTO docs(docs,rank) VALUES('merge',-99); INSERT INTO docs(docs) VALUES('integrity-check')").unwrap()
+    assert(count(&mut db, "al* OR be* OR ga*") == 3)
+    assert(numeric(&mut db, "SELECT count(DISTINCT segid) FROM docs_idx") == 1)
+    sqlite.close(db).unwrap()
+}

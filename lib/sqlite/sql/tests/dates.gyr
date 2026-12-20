@@ -1,0 +1,78 @@
+use sqlite
+use std.str
+
+// Numeric conversions, calendar rollovers and ISO weeks checked against
+// SQLite 3.54. No fixed wall-clock or local time zone is assumed.
+#[test]
+fn utc_julian_and_epoch() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.query(&mut db, "SELECT datetime(0,'unixepoch'),datetime(0,'auto'),datetime(2451545,'julianday'),unixepoch('1969-12-31 23:59:59.001'),julianday('2000-01-01 12:00:00'),unixepoch('1970-01-01 00:00:01.250','subsec'),datetime('2024-01-02T03:04:05.987+05:30','subsec')").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "1970-01-01 00:00:00"))
+    assert(str.eq(sqlite.text(&s, 1).unwrap(), "-4713-11-24 12:00:00"))
+    assert(str.eq(sqlite.text(&s, 2).unwrap(), "2000-01-01 12:00:00"))
+    assert(sqlite.integer(&s, 3).unwrap() == -1)
+    assert(sqlite.real(&s, 4).unwrap() == 2451545.0)
+    assert(sqlite.real(&s, 5).unwrap() == 1.25)
+    assert(str.eq(sqlite.text(&s, 6).unwrap(), "2024-01-01 21:34:05.987"))
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn calendar_modifiers() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.query(&mut db, "SELECT date('2024-01-31','+1 month','floor'), date('2024-01-31','+1 month'),date('2024-02-29','+1 year','floor'),date('2024-05-01','start of year','weekday 5'),datetime('2024-05-15','start of month','+1 month','-1 day','+1.5 hours'),datetime('2024-01-01','+0001-02-03 04:05:06.789','subsec'),time('24:15:00')").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "2024-02-29"))
+    assert(str.eq(sqlite.text(&s, 1).unwrap(), "2024-03-02"))
+    assert(str.eq(sqlite.text(&s, 2).unwrap(), "2025-02-28"))
+    assert(str.eq(sqlite.text(&s, 3).unwrap(), "2024-01-05"))
+    assert(str.eq(sqlite.text(&s, 4).unwrap(), "2024-05-31 01:30:00"))
+    assert(str.eq(sqlite.text(&s, 5).unwrap(), "2025-03-04 04:05:06.789"))
+    assert(str.eq(sqlite.text(&s, 6).unwrap(), "24:15:00"))
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn date_formats_and_differences() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.query(&mut db, "SELECT strftime('%F|%R|%T|%j|%U|%V|%W|%w|%u|%g|%G|%e|%k|%l|%I|%H|%p|%P|%s|%%','2021-01-01 00:01:02.321'), strftime('%J','2000-01-01 12:00:00'),strftime('%Y-%m-%d %H:%M:%f','2024-07-12T08:30:31.5Z'),timediff('2024-03-01','2024-01-31'),timediff('2024-01-31','2024-03-01'),datetime('2024-02-29',timediff('2023-02-28','2024-02-29'))").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "2021-01-01|00:01|00:01:02|001|00|53|00|5|5|20|2020| 1| 0|12|12|00|AM|am|1609459262|%"))
+    assert(str.eq(sqlite.text(&s, 1).unwrap(), "2451545"))
+    assert(str.eq(sqlite.text(&s, 2).unwrap(), "2024-07-12 08:30:31.500"))
+    assert(str.eq(sqlite.text(&s, 3).unwrap(), "+0000-00-30 00:00:00.000"))
+    assert(str.eq(sqlite.text(&s, 4).unwrap(), "-0000-01-01 00:00:00.000"))
+    assert(str.eq(sqlite.text(&s, 5).unwrap(), "2023-02-28 00:00:00"))
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn clock_and_dynamic_defaults() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE events(id INTEGER PRIMARY KEY,stamp TEXT DEFAULT CURRENT_TIMESTAMP,day TEXT DEFAULT CURRENT_DATE,clock TEXT DEFAULT CURRENT_TIME,instant TEXT DEFAULT (datetime('now','subsec'))); INSERT INTO events(id) VALUES(1),(2)").unwrap()
+    var s = sqlite.query(&mut db, "SELECT stamp=day||' '||clock,datetime(instant)=stamp,length(instant),current_timestamp=datetime('now'),current_date=date(),current_time=time(),unixepoch('subsec')=unixepoch('now','subsec'),instant FROM events ORDER BY id").unwrap()
+    for _i in 0..2 {
+        assert(sqlite.step(&mut s).unwrap())
+        for j in 0..7 { assert(sqlite.integer(&s, j).unwrap() == if j == 2 { 23 } else { 1 }) }
+    }
+    sqlite.finalize(s).unwrap()
+    var t = sqlite.query(&mut db, "SELECT count(DISTINCT instant) FROM events").unwrap()
+    assert(sqlite.step(&mut t).unwrap() && sqlite.integer(&t, 0).unwrap() == 1)
+    sqlite.finalize(t).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn invalid_dates_return_null() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.query(&mut db, "SELECT date(NULL),time('25:00'),datetime('2020-12-31','weekday 7'),strftime('%Q','2020-01-01'),datetime('2022-01-01','unixepoch'),date(5373484.5),time('2022-04-04T20:66'),date('2020-01-01','+9999999999999999 years'),datetime('9999-12-31','+1 day'),date('2024-00-01')").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    for i in 0..10 { assert(sqlite.is_null(&s, i).unwrap()) }
+    sqlite.finalize(s).unwrap()
+    invalid_select(&mut db, "SELECT timediff('now')")
+    sqlite.close(db).unwrap()
+}

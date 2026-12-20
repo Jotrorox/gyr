@@ -1,0 +1,326 @@
+use std.str
+
+fn view_index(db: &Store, name: &[u8]) -> usize {
+    for i in 0..db.nview {
+        if str.eq_ignore_case(data(db.views[i].name), name) { return i }
+    }
+    NO
+}
+
+// SQLite permits a view to refer to objects that do not exist yet.
+// Resolve dependencies when preparing the statement that reads it.
+fn view_body(q: &Context, start: usize, t: &mut Table) -> Result<usize, Error> {
+    var i = start + 1
+    if is(q, i, "(") {
+        i += 1
+        loop {
+            if !identifier(q, i) { return Err(syntax()) }
+            if t.count == MAX_COLUMNS { return Err(Error.TooLarge) }
+            t.cols[t.count].name = tok(q, i).value
+            t.count += 1
+            i += 1
+            if is(q, i, ")") { break }
+            if !is(q, i, ",") { return Err(syntax()) }
+            i += 1
+        }
+        i += 1
+    }
+    if !is(q, i, "as") || !(is(q, i + 1, "select") || is(q, i + 1, "values") || is(q, i + 1, "with")) || i + 2 >= q.ntok { return Err(syntax()) }
+    if is(q, i + 1, "with") {
+        var next = i + if is(q, i + 2, "recursive") { 3 } else { 2 }
+        loop {
+            let body = cte_body(q, next)?
+            next = body.hi + 1
+            if !is(q, next, ",") { break }
+            next += 1
+        }
+        if !is(q, next, "select") && !is(q, next, "values") { return Err(syntax()) }
+    }
+    Ok(i + 1)
+}
+
+fn create_view(db: &mut Store, q: &Context) -> Result<(), Error> {
+    if !is(q, 0, "create") || !is(q, 1, "view") || q.nparam != 0 { return Err(syntax()) }
+    let optional = is(q, 2, "if") && is(q, 3, "not") && is(q, 4, "exists")
+    let i: usize = if optional { 5 } else { 2 }
+    if !identifier(q, i) { return Err(syntax()) }
+    let name = word(q, i)
+    if name.len() >= 7 && str.eq_ignore_case(&name[0..7], "sqlite_") { return Err(syntax()) }
+    var t = EMPTY_TABLE
+    let _ = view_body(q, i, &mut t)?
+    if named_index(db, name) != NO { return Err(sql_error(1, "index already exists")) }
+    if find_table(db, name) != NO || view_index(db, name) != NO {
+        if optional { return Ok(()) }
+        return Err(sql_error(1, "table or view already exists"))
+    }
+    if db.nview == MAX_TABLES { return Err(Error.TooLarge) }
+    var sql: [u8; >..] = []
+    sql.extend("CREATE VIEW ")
+    sql.extend(span(q, i, q.ntok))
+    db.views[db.nview].name = store_text(&mut db.pool, name)?
+    db.views[db.nview].sql = store_text(&mut db.pool, &sql)?
+    db.nview += 1
+    Ok(())
+}
+
+fn create_view_sql(db: &mut Store, sql: &[u8]) -> Result<(), Error> {
+    var ptr = new_context()?
+    let q = context(&mut ptr)
+    var result = tokenize(q, sql)
+    if result.is_ok() { result = create_view(db, q) }
+    free_context(ptr)
+    result
+}
+
+fn drop_view(db: &mut Store, q: &Context) -> Result<(), Error> {
+    let optional = is(q, 2, "if") && is(q, 3, "exists")
+    let i: usize = if optional { 4 } else { 2 }
+    if q.ntok != i + 1 || !identifier(q, i) { return Err(syntax()) }
+    let name = word(q, i)
+    if find_table(db, name) != NO { return Err(sql_error(1, "use DROP TABLE to delete a table")) }
+    let at = view_index(db, name)
+    if at == NO {
+        if optional { return Ok(()) }
+        return Err(sql_error(1, "no such view"))
+    }
+    for i in (0..db.ntr).rev() {
+        if trigger_belongs(db, &db.triggers[i]) && str.eq_ignore_case(data(db.triggers[i].table), name) { remove_trigger(db, i) }
+    }
+    db.nview -= 1
+    for j in at..db.nview { db.views[j] = db.views[j + 1] }
+    Ok(())
+}
+
+// Resolve only sources actually used in this statement. An unrelated
+// broken or circular view must not prevent a query on a valid table.
+fn pending_view(db: &Store, q: &Context) -> usize {
+    if db.nview == 0 { return NO }
+    var unused: [SqlRange; ..MAX_TABLES] = []
+    if is(q, 0, "with") {
+        if let Ok(plan) = cte_plan(q) {
+            for j in 0..plan.ranges.len() {
+                if (plan.needed & (1 << j)) == 0 { unused.push(plan.ranges[j]) }
+            }
+        }
+    }
+    for i in 1..q.ntok {
+        if !identifier(q, i) || !source_position(q, i) { continue }
+        let name = word(q, i)
+        let index = view_index(db, name)
+        if index == NO || find_table(db, name) != NO || scoped_cte(q, i) { continue }
+        var active = true
+        for r in unused { if i >= r.lo && i < r.hi { active = false; break } }
+        if active { return index }
+    }
+    NO
+}
+
+// A qualifier such as t.x may still name the local CTE or an alias of
+// an imported table. Resolve it in the current SELECT, ignoring sibling
+// queries that happen to use the same name.
+fn local_source_name(q: &Context, pos: usize) -> bool {
+    var start: usize = 0
+    var depth: usize = 0
+    for j in (0..pos).rev() {
+        if is(q, j, ")") { depth += 1; continue }
+        if is(q, j, "(") {
+            if depth > 0 { depth -= 1 }
+            continue
+        }
+        if depth == 0 && is(q, j, "select") { start = j; break }
+    }
+    let head = statement_head(q)
+    if start == 0 && is(q, head, "update") {
+        let target = if is(q, head + 1, "or") { head + 3 } else { head + 1 }
+        if str.eq_ignore_case(word(q, target), word(q, pos)) { return true }
+    }
+    depth = 0
+    var sources = false
+    for j in start..q.ntok {
+        if is(q, j, "(") { depth += 1; continue }
+        if is(q, j, ")") {
+            if depth == 0 { break }
+            depth -= 1
+            continue
+        }
+        if depth != 0 { continue }
+        if is(q, j, "union") || is(q, j, "intersect") || is(q, j, "except") { break }
+        if is(q, j, "from") { sources = true }
+        if !sources || !str.eq_ignore_case(word(q, j), word(q, pos)) { continue }
+        if source_position(q, j) || j > 0 && (is(q, j - 1, "as") || source_position(q, j - 1) || is(q, j - 1, ")")) { return true }
+    }
+    false
+}
+
+// Persistent views resolve unqualified names in their own database,
+// regardless of temporary objects or the order of attached databases.
+// Resolve explicit schema prefixes without editing the saved SQL text.
+fn local_view_sources(db: &Store, q: &mut Context) -> Result<usize, Error> {
+    var i: usize = 0
+    while i + 2 < q.ntok {
+        if sql_ref(q, i) && is(q, i + 1, ".") && (source_position(q, i) || is(q, i + 3, ".")) {
+            let local = if db.schema_alias.len() == 0 { str.eq_ignore_case(word(q, i), "main") } else { str.eq_ignore_case(word(q, i), &db.schema_alias) }
+            if !local { return Err(sql_error(1, "view cannot reference another database")) }
+            remove_prefix(q, i, 2)
+            if scoped_cte(q, i) {
+                // A schema-qualified source bypasses a CTE of the same
+                // name. Keep a private alias for that persistent table.
+                let name = tok(q, i).value
+                if find_table(db, data(name)) == NO {
+                    let dep = view_index(db, data(name))
+                    if dep == NO { return Err(sql_error(1, "no such table")) }
+                    return Ok(dep)
+                }
+                var label = NIL
+                for item in q.imports {
+                    if str.eq_ignore_case(data(item.name), data(name)) { label = item.label; break }
+                }
+                if label.len == 0 {
+                    if q.imports.len() == MAX_TABLES { return Err(Error.TooLarge) }
+                    let key: [u8; 3] = [0, 0, q.imports.len() as u8]
+                    label = store_text(&mut q.pool, &key)?
+                    q.imports.push(RemoteSource { schema: NO, image: 0, name: name, label: label })
+                }
+                q.tokens[i] = Token { tag: Tag.Quoted, value: label, ..q.tokens[i] }
+            }
+        }
+        i += 1
+    }
+    if q.imports.len() != 0 {
+        for j in 0..q.ntok {
+            if !sql_ref(q, j) || !is(q, j + 1, ".") { continue }
+            for item in q.imports {
+                if !str.eq_ignore_case(word(q, j), data(item.name)) { continue }
+                if !local_source_name(q, j) { q.tokens[j] = Token { tag: Tag.Quoted, value: item.label, ..q.tokens[j] } }
+                break
+            }
+        }
+    }
+    Ok(NO)
+}
+
+// Resolve a dependency chain with an explicit stack and a single scratch
+// context. No SQL-controlled recursion or statement-owned bytes escape.
+#[recursive(max_depth = 16)]
+fn expand_view(db: &mut Store, index: usize, sub: &mut Context, run: bool, registry: usize = 0) -> Result<(), Error> {
+    var stack: [usize; ..MAX_TABLES] = []
+    stack.push(index)
+    while stack.len() != 0 {
+        let v = db.views[stack[stack.len() - 1]]
+        sub.pool.used = 0
+        sub.ncol = 0
+        sub.nrow = 0
+        tokenize(sub, data(v.sql))?
+        var t = EMPTY_TABLE
+        t.name = v.name
+        let start = view_body(sub, 2, &mut t)?
+        sub.ntok -= start
+        for i in 0..sub.ntok { sub.tokens[i] = sub.tokens[i + start] }
+        sub.imports = []
+        sub.in_view = true
+        let temporary = str.eq_ignore_case(&db.schema_alias, "temp") && sub.owner != 0
+        var dep = NO
+        if temporary {
+            var owner = sub.owner
+            let c = conn(&mut owner)
+            source_qualifiers(c, sub, 1)?
+        } else { dep = local_view_sources(db, sub)? }
+        if dep == NO { dep = pending_view(db, sub) }
+        if dep != NO {
+            for j in stack { if j == dep { return Err(sql_error(1, "view is circularly defined")) } }
+            if stack.len() == MAX_TABLES { return Err(Error.TooLarge) }
+            stack.push(dep)
+            continue
+        }
+        if db.nt == MAX_TABLES { return Err(Error.TooLarge) }
+        let before = db.nt
+        if temporary && run && sub.imports.len() != 0 {
+            var owner = sub.owner
+            prepare_imports(conn(&mut owner), sub)?
+        }
+        module_sources(registry, db, sub, run, 0, no_scan)?
+        add_imports(db, sub, run)?
+        if is(sub, 0, "with") { nested_with(db, sub, run)? } else if is(sub, 0, "values") { values_query(db, sub, run)? } else { select_sources(db, sub, run)? }
+        materialize(db, sub, &mut t)?
+        remove_imports(db, before, sub.imports.len())
+        let _ = stack.pop()
+    }
+    Ok(())
+}
+
+#[recursive(max_depth = 16)]
+fn expand_sources(work: &mut Store, q: &Context, run: bool) -> Result<(), Error> {
+    loop {
+        let next = pending_view(work, q)
+        if next == NO { break }
+        var ptr = new_context()?
+        let sub = context(&mut ptr)
+        sub.changes = q.changes
+        sub.total = q.total
+        sub.last_id = q.last_id
+        sub.case_sensitive_like = q.case_sensitive_like
+        sub.owner = q.owner
+        sub.cte_depth = q.cte_depth
+        sub.now_ms = q.now_ms
+        let result = expand_view(work, next, sub, run, registry = connection_modules(q))
+        free_context(ptr)
+        result?
+    }
+    Ok(())
+}
+
+#[recursive(max_depth = 16)]
+fn read_views(db: &Store, work: &mut Store, q: &mut Context, run: bool) -> Result<(), Error> {
+    clone_into(work, db)?
+    expand_sources(work, q, run)?
+    select_sources(work, q, run)?
+    for i in 0..q.ncol { q.names[i] = copy_cell(&mut q.pool, q.names[i])? }
+    own_projection(q)?
+    own_results(q)
+}
+
+#[recursive(max_depth = 16)]
+fn select_dispatch(db: &Store, q: &mut Context, run: bool) -> Result<(), Error> {
+    if pending_view(db, q) == NO && derived_source(q) == NO && pending_vocab(db, q) == NO && !fts_needs_scan(db, q) { return select_base(db, q, run) }
+    var ptr = new_store()?
+    let result = read_views(db, store(&mut ptr), q, run)
+    free_store(ptr)
+    result
+}
+
+// Copy declared types before the store supplying them is released.
+fn own_projection(q: &mut Context) -> Result<(), Error> {
+    for k in 0..q.projection.len() {
+        let c = q.projection[k].type_sql
+        if c.len > 0 && (c.addr < q.pool.base || c.addr >= q.pool.base + q.pool.used) {
+            q.projection[k].type_sql = copy_cell(&mut q.pool, c)?
+        }
+    }
+    Ok(())
+}
+
+// The resolved projection survives lowering a WITH or FROM subquery.
+// The original SQL may now mention names local to a discarded store.
+fn view_types(sub: &Context, t: &mut Table) {
+    if sub.projection.len() != t.count { return }
+    for i in 0..t.count {
+        let field = sub.projection[i]
+        t.cols[i].declared = field.type_sql
+        t.cols[i].spelling = field.spelling
+        let coll = if field.explicit != COLL_UNSPECIFIED { field.explicit } else { field.declared }
+        if coll != COLL_UNSPECIFIED { t.cols[i].collation = coll }
+    }
+}
+
+#[recursive(max_depth = 16)]
+fn describe_view(db: &Store, q: &mut Context, index: usize, work: &mut Store) -> Result<(), Error> {
+    clone_into(work, db)?
+    var ptr = new_context()?
+    let sub = context(&mut ptr)
+    sub.owner = q.owner
+    let result = expand_view(work, index, sub, false, registry = connection_modules(q))
+    free_context(ptr)
+    result?
+    column_rows(q, &work.tables[work.nt - 1])
+    own_results(q)
+}

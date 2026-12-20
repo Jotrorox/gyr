@@ -1,0 +1,108 @@
+use sqlite
+use std.str
+
+#[test]
+fn composite_primary_key_and_upsert() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE files(project INTEGER, path TEXT, tag TEXT, PRIMARY KEY(project, path), UNIQUE(project, tag)); INSERT INTO files VALUES(1,'readme','a'),(2,'readme','b'),(1,'src','b')").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO files VALUES(1,'src','c')").is_err())
+    assert(sqlite.exec(&mut db, "UPDATE files SET tag='b' WHERE project=1 AND path='readme'").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO files VALUES(3,'src','c') ON CONFLICT(project) DO NOTHING").is_err())
+    // The target matches even with reversed columns and a different
+    // direction. Another row that conflicts on the primary key is ignored.
+    sqlite.exec(&mut db, "INSERT INTO files VALUES(1,'readme','b') ON CONFLICT(tag DESC,project) DO UPDATE SET tag='edited'").unwrap()
+    var s = sqlite.query(&mut db, "SELECT path FROM files WHERE tag='edited'").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "src"))
+    sqlite.finalize(s).unwrap()
+    sqlite.exec(&mut db, "INSERT INTO files VALUES(1,'src','another') ON CONFLICT(project,path) DO NOTHING").unwrap()
+    assert(sqlite.changes(&db) == 0)
+    sqlite.exec(&mut db, "INSERT INTO files VALUES(1,NULL,NULL),(1,NULL,NULL)").unwrap()
+    assert(sqlite.changes(&db) == 2)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn explicit_compound_unique_and_schema_metadata() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(a TEXT,b INT,c TEXT, PRIMARY KEY(b DESC,a), UNIQUE(b,a)) STRICT; INSERT INTO t VALUES('a',1,'x'),('b',1,'x')").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO t VALUES('a',NULL,'y') ON CONFLICT(a,b) DO NOTHING").is_err())
+    assert(sqlite.exec(&mut db, "CREATE UNIQUE INDEX bad ON t(c,b)").is_err())
+    assert(sqlite.exec(&mut db, "CREATE INDEX bad ON t(a COLLATE missing,b)").is_err())
+    sqlite.exec(&mut db, "CREATE UNIQUE INDEX by_c ON t(c COLLATE BINARY DESC,a ASC)").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO t VALUES('a',2,'x')").is_err())
+    sqlite.exec(&mut db, "INSERT INTO t VALUES('a',2,'x') ON CONFLICT(a,c) DO UPDATE SET b=excluded.b").unwrap()
+    var info = sqlite.query(&mut db, "PRAGMA table_info(t)").unwrap()
+    assert(sqlite.step(&mut info).unwrap() && sqlite.integer(&info, 5).unwrap() == 2)
+    assert(sqlite.step(&mut info).unwrap() && sqlite.integer(&info, 5).unwrap() == 1)
+    sqlite.finalize(info).unwrap()
+    var list = sqlite.query(&mut db, "PRAGMA index_list(t)").unwrap()
+    assert(sqlite.step(&mut list).unwrap() && str.eq(sqlite.text(&list, 1).unwrap(), "by_c"))
+    assert(sqlite.step(&mut list).unwrap() && str.eq(sqlite.text(&list, 3).unwrap(), "pk"))
+    assert(!sqlite.step(&mut list).unwrap())
+    sqlite.finalize(list).unwrap()
+    var indices = sqlite.query(&mut db, "PRAGMA index_xinfo(by_c)").unwrap()
+    for i in 0..3 {
+        assert(sqlite.step(&mut indices).unwrap())
+        assert(sqlite.integer(&indices, 0).unwrap() == i as i64)
+        assert(sqlite.integer(&indices, 1).unwrap() == (if i == 0 { 2 } else if i == 1 { 0 } else { -1 }))
+        assert(sqlite.integer(&indices, 3).unwrap() == (if i == 0 { 1 } else { 0 }))
+        assert(sqlite.integer(&indices, 5).unwrap() == (if i == 2 { 0 } else { 1 }))
+    }
+    sqlite.finalize(indices).unwrap()
+    sqlite.exec(&mut db, "DROP INDEX by_c; INSERT INTO t VALUES('a',3,'x')").unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn integer_primary_key_desc_alias_exception() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE a(id INTEGER PRIMARY KEY DESC); CREATE TABLE b(id INTEGER,PRIMARY KEY(id DESC)); INSERT INTO a VALUES(NULL),(NULL); INSERT INTO b VALUES(NULL),(NULL)").unwrap()
+    var s = sqlite.query(&mut db, "SELECT count(id), (SELECT sum(id) FROM b) FROM a").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 0 && sqlite.integer(&s, 1).unwrap() == 3)
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn collated_constraint_targets_and_metadata() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE files(name TEXT, tag TEXT, hits INTEGER); CREATE UNIQUE INDEX name_tag ON files(name COLLATE NoCase,tag COLLATE rtrim DESC); INSERT INTO files VALUES('Readme','doc',1)").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO files VALUES('README','doc  ',2)").is_err())
+    sqlite.exec(&mut db, "INSERT INTO files VALUES('README','doc  ',2) ON CONFLICT(tag,name) DO UPDATE SET hits=hits+excluded.hits").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO files VALUES('abc','src',0) ON CONFLICT(name COLLATE BINARY,tag) DO NOTHING").is_err())
+    var s = sqlite.query(&mut db, "SELECT hits FROM files").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 3)
+    sqlite.finalize(s).unwrap()
+    var ix = sqlite.query(&mut db, "PRAGMA index_xinfo(name_tag)").unwrap()
+    assert(sqlite.step(&mut ix).unwrap() && str.eq(sqlite.text(&ix, 4).unwrap(), "NoCase"))
+    assert(sqlite.step(&mut ix).unwrap() && str.eq(sqlite.text(&ix, 4).unwrap(), "rtrim"))
+    assert(sqlite.step(&mut ix).unwrap() && str.eq(sqlite.text(&ix, 4).unwrap(), "BINARY"))
+    sqlite.finalize(ix).unwrap()
+    var coll = sqlite.query(&mut db, "PRAGMA collation_list").unwrap()
+    for name in ["RTRIM", "NOCASE", "BINARY"] {
+        assert(sqlite.step(&mut coll).unwrap() && str.eq(sqlite.text(&coll, 1).unwrap(), name))
+    }
+    sqlite.finalize(coll).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE names(n TEXT UNIQUE COLLATE NOCASE); INSERT INTO names VALUES('Ä'),('ä'),(CAST(X'610062' AS TEXT))").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO names VALUES(CAST(X'410063' AS TEXT))").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn foreign_keys_use_parent_collation() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE parent(name TEXT PRIMARY KEY COLLATE NOCASE); CREATE TABLE child(ref TEXT REFERENCES parent ON UPDATE CASCADE ON DELETE CASCADE); INSERT INTO parent VALUES('abc'); INSERT INTO child VALUES('ABC'); UPDATE parent SET name='AbC'").unwrap()
+    var rows = sqlite.query(&mut db, "SELECT ref FROM child").unwrap()
+    assert(sqlite.step(&mut rows).unwrap() && str.eq(sqlite.text(&rows, 0).unwrap(), "ABC"))
+    sqlite.finalize(rows).unwrap()
+    var check = sqlite.query(&mut db, "PRAGMA foreign_key_check").unwrap()
+    assert(!sqlite.step(&mut check).unwrap())
+    sqlite.finalize(check).unwrap()
+    sqlite.exec(&mut db, "UPDATE parent SET name='changed'; DELETE FROM parent").unwrap()
+    var left = sqlite.query(&mut db, "SELECT count(*) FROM child").unwrap()
+    assert(sqlite.step(&mut left).unwrap() && sqlite.integer(&left, 0).unwrap() == 0)
+    sqlite.finalize(left).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE other(n TEXT); CREATE UNIQUE INDEX wrong ON other(n COLLATE NOCASE); INSERT INTO other VALUES('a'); CREATE TABLE mismatch(ref REFERENCES other(n))").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO mismatch VALUES('a')").is_err())
+    sqlite.close(db).unwrap()
+}

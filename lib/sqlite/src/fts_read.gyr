@@ -1,0 +1,282 @@
+// SQLite FTS5 segment reader. Collect the bytes of a doclist across
+// leaves, remembering where a continuation starts with an absolute id.
+// This also handles a single position list spanning several entire pages.
+use std.bytes
+use std.str
+use std.collections.vec
+
+fn fts_decode_postings(segment: &FtsSegment, buf: &[u8], resets: &[usize], key: Cell, docs: &[FtsOffsets], deleted: &[FtsDeletion], out: &mut [FtsToken; >..], t: &Table) -> Result<(), Error> {
+    if buf.len() == 0 || key.len < 2 { return Err(malformed()) }
+    let text = data(key)
+    let term = literal(&text[1..key.len])
+    var at: usize = 0
+    var reset: usize = 0
+    var id: u64 = 0
+    while at < buf.len() {
+        let previous = id
+        let first = at == 0
+        if reset < resets.len() && resets[reset] == at { id = 0; reset += 1 }
+        let delta = disk_read_varint(buf, &mut at)?
+        id = id +% delta
+        if !first && id as i64 <= previous as i64 { return Err(malformed()) }
+        var token = FtsToken { index: text[0], term: term, id: id as i64, pos: 0, col: 0, start: segment.order, end: 0 }
+        if out.len() >= 524288 { return Err(Error.TooLarge) }
+        if t.fts_detail == FtsDetail.Document {
+            // Zero signals deletion. Two zeros are a delete + reinsert.
+            if at < buf.len() && buf[at] == 0 && (reset == resets.len() || resets[reset] != at) {
+                at += 1
+                if at == buf.len() || buf[at] != 0 || reset < resets.len() && resets[reset] == at { out.push(FtsToken { pos: NO, ..token }); continue }
+                at += 1
+                token.end = NO
+            }
+            out.push(token)
+            continue
+        }
+        let size = disk_read_varint(buf, &mut at)?
+        if size == 0 || size / 2 > (buf.len() - at) as u64 { return Err(malformed()) }
+        let end = at + (size / 2) as usize
+        if t.fts_delete {
+            if segment.tombstones > 0 && fts_deleted(deleted, segment.id, id) { at = end; continue }
+            let index = fts_find_doc(docs, id as i64)
+            if index == NO || docs[index].origin < segment.origin || docs[index].origin > segment.end { return Err(malformed()) }
+        }
+        if size == 1 { out.push(FtsToken { pos: NO, ..token }); continue }
+        if size & 1 != 0 { token.end = NO }
+        let positions = &buf[at..end]
+        var off: usize = 0
+        var col: usize = 0
+        var pos: usize = 0
+        while off < positions.len() {
+            let code = disk_read_varint(positions, &mut off)?
+            if code == 1 && t.fts_detail == FtsDetail.Full {
+                let next = disk_read_varint(positions, &mut off)?
+                if next <= col as u64 || next >= t.count as u64 || off == positions.len() { return Err(malformed()) }
+                col = next as usize
+                pos = 0
+                continue
+            }
+            if code < 2 || code > 262145 { return Err(malformed()) }
+            if t.fts_detail == FtsDetail.Column {
+                col += code as usize - 2
+                if col >= t.count { return Err(malformed()) }
+            } else {
+                pos += code as usize - 2
+                if pos >= 262144 { return Err(malformed()) }
+            }
+            if out.len() >= 524288 { return Err(Error.TooLarge) }
+            out.push(FtsToken { col: col, pos: pos, ..token })
+        }
+        at = end
+    }
+    if reset != resets.len() { return Err(malformed()) }
+    Ok(())
+}
+
+fn fts_decode_leaf(segment: &FtsSegment, separator: Cell, secure: bool, pool: &mut Pool, buf: &[u8], docs: &[FtsOffsets], deleted: &[FtsDeletion], out: &mut [FtsToken; >..], t: &Table, key: &mut Cell, stream: &mut [u8; >..<], resets: &mut [usize; >..<]) -> Result<(), Error> {
+    if buf.len() < 5 { return Err(malformed()) }
+    let rowid = bytes.get_u16be(buf, 0) as usize
+    let limit = bytes.get_u16be(buf, 2) as usize
+    if limit <= 4 || limit > buf.len() { return Err(malformed()) }
+    var cursor = limit
+    let first = if cursor == buf.len() { limit as u64 } else { disk_read_varint(buf, &mut cursor)? }
+    if first < 4 || first > limit as u64 || first == limit as u64 && limit < buf.len() { return Err(malformed()) }
+    if rowid != 0 {
+        if rowid < 4 || rowid >= first as usize { return Err(malformed()) }
+        resets.push(stream.len() + rowid - 4)
+    }
+    if first > 4 {
+        if key.kind == Kind.Null { return Err(malformed()) }
+        stream.extend(&buf[4..first as usize])
+    }
+    var start = first as usize
+    while start < limit {
+        if key.kind != Kind.Null {
+            fts_decode_postings(segment, stream, resets, key, docs, deleted, out, t)?
+            stream.clear()
+            resets.clear()
+        }
+        var end = limit
+        if cursor < buf.len() {
+            let delta = disk_read_varint(buf, &mut cursor)?
+            if delta == 0 || delta >= (limit - start) as u64 { return Err(malformed()) }
+            end = start + delta as usize
+        }
+        let entry = &buf[start..end]
+        var at: usize = 0
+        let keep = if start == first as usize { 0 as u64 } else { disk_read_varint(entry, &mut at)? }
+        let n = disk_read_varint(entry, &mut at)?
+        if keep > key.len as u64 || n == 0 || n > (entry.len() - at) as u64 { return Err(malformed()) }
+        if keep + n > 32769 { return Err(Error.TooLarge) }
+        var text: [u8; >..] = []
+        if keep > 0 { text.extend(&data(key)[0..keep as usize]) }
+        text.extend(&entry[at..at + n as usize])
+        at += n as usize
+        if text.len() < 2 || text[0] < 48 || text[0] as usize > 48 + t.prefixes.len() { return Err(malformed()) }
+        if start == first as usize {
+            if separator.kind != Kind.Blob { return Err(malformed()) }
+            if secure || segment.merging && key.kind == Kind.Null {
+                // Partial merges and secure deletions can change the
+                // first term without changing the existing separator.
+                if compare(literal(data(separator)), literal(&text)) > 0 { return Err(malformed()) }
+            } else if !str.starts_with(&text, data(separator)) { return Err(malformed()) }
+            if key.kind != Kind.Null && compare(key, literal(data(separator))) >= 0 { return Err(malformed()) }
+        }
+        let next = store_text(pool, &text)?
+        if key.kind != Kind.Null && compare(key, next) >= 0 { return Err(malformed()) }
+        key = next
+        stream.extend(&entry[at..entry.len()])
+        start = end
+    }
+    Ok(())
+}
+
+// Merge the most recent version of each (term, rowid) after the sort.
+// The unused start field contains the segment priority. A posting with
+// pos == NO removes all earlier positions for that document.
+fn fts_visible(tokens: &mut [FtsToken], keep_deletes: bool = false) -> usize {
+    let n = fts_sort(tokens, FtsDetail.Full)
+    var i: usize = 0
+    var dst: usize = 0
+    while i < n {
+        let start = i
+        var latest = tokens[i].start
+        var deleted = tokens[i].pos == NO || tokens[i].end == NO
+        i += 1
+        while i < n && tokens[i].index == tokens[start].index && tokens[i].id == tokens[start].id && compare(tokens[i].term, tokens[start].term) == 0 {
+            latest = latest.max(tokens[i].start)
+            if tokens[i].pos == NO || tokens[i].end == NO { deleted = true }
+            i += 1
+        }
+        for j in start..i {
+            if tokens[j].start == latest && (tokens[j].pos != NO || keep_deletes) {
+                tokens[dst] = tokens[j]
+                tokens[dst].end = if keep_deletes && deleted { NO } else { 0 }
+                dst += 1
+            }
+        }
+    }
+    dst
+}
+
+fn fts_read_index(db: &Store, table: usize, pool: &mut Pool, docs: &[FtsOffsets], out: &mut [FtsToken; >..], raw: bool = false) -> Result<usize, Error> {
+    let t = &db.tables[table]
+    let blocks = shadow_number(db, t, "_data")?
+    let idx = shadow_number(db, t, "_idx")?
+    let config = shadow_number(db, t, "_config")?
+    var secure = false
+    var index_at: usize = 0
+    let structure = locate_row(db, blocks, 10)
+    if structure == NO { return Err(malformed()) }
+    var segments: [FtsSegment; >..] = []
+    fts_segments(data(db.rows[structure].cells[1]), t.fts_delete, &mut segments)?
+    var pages: u64 = 0
+    var tombstones: u64 = 0
+    for segment in segments {
+        if segment.tombstones > MAX_ROWS as u64 { return Err(malformed()) }
+        if segment.first != 0 { pages += segment.last - segment.first + 1 }
+        tombstones += segment.tombstones
+    }
+    var deleted: [FtsDeletion; >..] = []
+    if tombstones != 0 { fts_tombstones(db, blocks, &segments, tombstones, &mut deleted)? }
+    // A merge trims leaves before deleting their _idx entries. A fully
+    // consumed input (first=last=0) can retain all its old disk pages.
+    var separators: [usize; >..] = []
+    var records: [usize; >..] = []
+    for i in 0..db.nr {
+        let row = &db.rows[i]
+        if row.table == blocks && row.id != 1 && row.id != 10 { records.push(i) }
+        if row.table == config && compare(row.cells[0], literal("version")) == 0 { secure = row.cells[1].i == 5 }
+        if row.table != idx { continue }
+        if row.cells[0].kind != Kind.Integer || row.cells[1].kind != Kind.Blob || row.cells[2].kind != Kind.Integer || row.cells[2].i < 2 { return Err(malformed()) }
+        let page = row.cells[2].i as u64 >> 1
+        var found = false
+        for segment in segments {
+            if segment.id != row.cells[0].i as u64 { continue }
+            if segment.first != 0 && page > segment.last { return Err(malformed()) }
+            if segment.first != 0 && page >= segment.first { separators.push(i) }
+            found = true
+            break
+        }
+        if !found { return Err(malformed()) }
+    }
+    var seek: [FtsSeekPage; >..] = []
+    var stream: [u8; >..<] = []
+    var resets: [usize; >..<] = []
+    var key = NIL
+    var active = NO
+    var previous: u64 = 0
+    // Appended segments may reuse a lower segment number than an older
+    // segment. The file B-trees provide this order only after reopening.
+    vec.sort(&mut records, fn(a: usize, b: usize) -> bool { db.rows[a].id < db.rows[b].id })
+    vec.sort(&mut separators, fn(a: usize, b: usize) -> bool {
+        let x = &db.rows[a]
+        let y = &db.rows[b]
+        x.cells[0].i < y.cells[0].i || x.cells[0].i == y.cells[0].i && compare(x.cells[1], y.cells[1]) < 0
+    })
+    for i in records {
+        let row = &db.rows[i]
+        if row.cells[1].kind != Kind.Blob { return Err(malformed()) }
+        let id = row.id as u64
+        let sid = (id >> 37) & 65535
+        let page = id & 0x7fffffff
+        var found = NO
+        for j in 0..segments.len() {
+            if segments[j].id == sid { found = j; break }
+        }
+        if found == NO { return Err(malformed()) }
+        let segment = &segments[found]
+        if id >> 53 == 1 && page < segment.tombstones {
+            if tombstones == 0 { return Err(malformed()) }
+            tombstones -= 1
+            continue
+        }
+        if id >> 53 != 0 || page == 0 { return Err(malformed()) }
+        if segment.first == 0 || segment.merging && page < segment.first && (id & (1 << 36)) != 0 { continue }
+        if page < segment.first || page > segment.last { return Err(malformed()) }
+        // Secure-delete and partial-merge inputs may retain old seek
+        // records whose target leaves have already been trimmed.
+        let verify_seek = !secure && !segment.merging
+        if verify_seek {
+            if seek.len() > 0 && seek[seek.len() - 1].id >= id { return Err(malformed()) }
+            seek.push(FtsSeekPage { id: id, block: row.cells[1], expects_root: false, linked: false })
+        }
+        if (id & (1 << 36)) != 0 { continue }
+        if ((id >> 31) & 63) != 0 || pages == 0 { return Err(malformed()) }
+        pages -= 1
+        if active != found {
+            if active != NO {
+                if previous != segments[active].last { return Err(malformed()) }
+                if key.kind != Kind.Null { fts_decode_postings(&segments[active], &stream, &resets, key, docs, &deleted, out, t)? }
+                stream.clear()
+                resets.clear()
+                key = NIL
+            }
+            if page != segment.first { return Err(malformed()) }
+            active = found
+        } else if page != previous + 1 { return Err(malformed()) }
+        previous = page
+        // Each leaf with a new term has a corresponding _idx entry.
+        // Its key separates the previous leaf from the new first term.
+        let buf = data(row.cells[1])
+        var separator = NIL
+        // Format 5 may clear an entire leaf in place. The first page
+        // retains the empty separator even if all its terms disappeared.
+        let empty = secure && str.eq(buf, b"\x00\x00\x00\x04")
+        if empty && page != 1 { continue }
+        if empty || buf.len() >= 4 && (bytes.get_u16be(buf, 2) as usize) < buf.len() {
+            if index_at == separators.len() { return Err(malformed()) }
+            let entry = &db.rows[separators[index_at]]
+            index_at += 1
+            separator = entry.cells[1]
+            if verify_seek && (entry.cells[2].i & 1) != 0 { seek[seek.len() - 1].expects_root = true }
+            if entry.cells[0].i != sid as i64 || (entry.cells[2].i as u64 >> 1) != page { return Err(malformed()) }
+            if page == 1 && separator.len != 0 { return Err(malformed()) }
+        }
+        if empty { continue }
+        fts_decode_leaf(segment, separator, secure, pool, buf, docs, &deleted, out, t, &mut key, &mut stream, &mut resets)?
+    }
+    if index_at != separators.len() || pages != 0 || tombstones != 0 { return Err(malformed()) }
+    if active != NO && key.kind != Kind.Null { fts_decode_postings(&segments[active], &stream, &resets, key, docs, &deleted, out, t)? }
+    fts_seek_check(&mut seek)?
+    Ok(if raw { out.len() } else { fts_visible(out) })
+}

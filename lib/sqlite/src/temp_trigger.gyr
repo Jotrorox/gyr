@@ -1,0 +1,222 @@
+// TEMP triggers live in the temp catalog but may fire on another schema.
+// Bind the target at creation. Resolve unqualified names in the body
+// at execution so they follow the connection's ordinary lookup order.
+use std.str
+use hal.host
+
+fn bind_trigger_schema(c: &Connection, q: &mut Context, target: usize) -> Result<(), Error> {
+    let name: usize = if is(q, 2, "if") { 5 } else { 2 }
+    let h = trigger_header(q, name)?
+    let temp = c.has_temp && target == 1
+    let table = word(q, h.table)
+    let schema = if is(q, h.table - 1, ".") { database_index(c, word(q, h.table - 2))? } else if temp { lookup_schema(c, q, table, false, false) } else { target }
+    if !temp && schema != target { return Err(sql_error(1, "trigger cannot reference another database")) }
+    if !temp { return Ok(()) }
+    var ptr = schema_image(c, schema)
+    let src = store(&mut ptr)
+    let tr = Trigger { table: tok(q, h.table).value, instead: h.instead, ..EMPTY_TRIGGER }
+    if !valid_trigger_target(src, &tr) { return Err(sql_error(1, "invalid temporary trigger target")) }
+    q.trigger_binding = src.schema_id + 1
+    Ok(())
+}
+
+fn trigger_belongs(db: &Store, tr: &Trigger) -> bool {
+    // An attachment alias may be reused after DETACH. A new database
+    // under that name must never inherit the old database's triggers.
+    tr.binding == 0 || tr.binding == db.schema_id + 1
+}
+
+fn extra_triggers(db: &Store, q: &Context) -> usize {
+    if q.owner == 0 || str.eq_ignore_case(&db.schema_alias, "temp") { return 0 }
+    var p = q.owner
+    let c = conn(&mut p)
+    if !c.has_temp { return 0 }
+    schema_image(c, 1)
+}
+
+fn trigger_count(db: &Store, registry: usize) -> usize {
+    if registry == 0 { return db.ntr }
+    var p = registry
+    db.ntr + store(&mut p).ntr
+}
+
+fn has_triggers(db: &Store, q: &Context) -> bool {
+    trigger_count(db, extra_triggers(db, q)) > 0
+}
+
+fn trigger_at(db: &Store, registry: usize, i: usize) -> Trigger {
+    if i < db.ntr { return db.triggers[i] }
+    var p = registry
+    let catalog = store(&mut p)
+    // SQLite visits a foreign TEMP trigger list in creation order,
+    // before visiting the target schema's local triggers in reverse.
+    catalog.triggers[catalog.ntr - 1 - (i - db.ntr)]
+}
+
+fn trigger_batch_needed(c: &Connection, q: &Context) -> bool {
+    var p = schema_image(c, 1)
+    if store(&mut p).ntr == 0 { return false }
+    let head = statement_head(q)
+    if is(q, 0, "drop") && (is(q, 1, "table") || is(q, 1, "view")) { return true }
+    if is(q, 0, "alter") && (is(q, 3, "drop") || is(q, 3, "rename")) { return true }
+    is(q, head, "insert") || is(q, head, "replace") || is(q, head, "delete") || is(q, head, "update")
+}
+
+fn participant(c: &Connection, n: usize) -> usize {
+    if n == 0 { return host.addr_of<Connection>(c) }
+    c.attached[n - 1].ptr
+}
+
+// Allocate a private candidate once per schema and reuse it across rows
+// and nested triggers. No current image is replaced until every constraint
+// has been checked and the result columns own all borrowed data.
+fn stage_writer(writer: &mut Connection) -> Result<usize, Error> {
+    if writer.staged != 0 { return Ok(writer.staged) }
+    if writer.query_only { return Err(read_only_error()) }
+    acquire(writer)?
+    pin_snapshot(writer, true, false)?
+    cache_access(writer, ALL_TABLES, true, true)?
+    writer.staged = new_store()?
+    clone_into(store(&mut writer.staged), store(&mut writer.current))?
+    Ok(writer.staged)
+}
+
+fn staged_changes(root: &mut Connection, n: usize, q: &mut Context) -> Result<(), Error> {
+    prepare_imports(root, q)?
+    var ptr = participant(root, n)
+    let writer = conn(&mut ptr)
+    var image = stage_writer(writer)?
+    apply_image(writer, q, store(&mut image))?
+    if n != 1 && (is(q, 0, "drop") || is(q, 0, "alter")) {
+        let prior = store(&mut writer.current)
+        var tmp = participant(root, 1)
+        let catalog = conn(&mut tmp)
+        var staged = stage_writer(catalog)?
+        var scratch = new_context()?
+        let edit = edit_bound_triggers(store(&mut staged), prior, q, context(&mut scratch))
+        free_context(scratch)
+        edit?
+    }
+    for i in 0..root.nattached + 1 {
+        var address = participant(root, i)
+        let child = conn(&mut address)
+        if child.staged == 0 { continue }
+        let db = store(&mut child.staged)
+        finish_sequences(db)?
+        if child.foreign_keys && !child.defer_keys { foreign_check(db, false)? }
+        if i != n { storage_change(db, store(&mut child.current), q)? }
+        cache_prepare(child, child.staged)?
+    }
+    Ok(())
+}
+
+fn trigger_batch(root: &mut Connection, n: usize, q: &mut Context) -> Result<(), Error> {
+    start_statement(root, q)
+    let implicit = !root.in_tx
+    if implicit {
+        for i in 0..root.nattached + 1 {
+            var ptr = participant(root, i)
+            conn(&mut ptr).in_tx = true
+        }
+    }
+    let result = staged_changes(root, n, q)
+    for i in 0..root.nattached + 1 {
+        var ptr = participant(root, i)
+        let child = conn(&mut ptr)
+        if child.staged == 0 { continue }
+        if result.is_err() { free_store(child.cache_pending); child.cache_pending = 0; free_store(child.staged) } else {
+            cache_accept(child)
+            if child.original == 0 { child.original = child.current } else { free_store(child.current) }
+            child.current = child.staged
+        }
+        child.staged = 0
+    }
+    if let Err(e) = result {
+        if implicit || q.rollback_error { finish_transaction(root, true) }
+        return Err(e)
+    }
+    if implicit {
+        if let Err(e) = end_tx(root, false) {
+            if root.in_tx { finish_transaction(root, true) }
+            return Err(e)
+        }
+    }
+    root.changes = q.changes
+    root.total = q.total
+    root.last_id = q.last_id
+    if q.fail_error { return Err(q.pending) }
+    Ok(())
+}
+
+// The outer candidate remains live while a trigger writes an attached
+// table. SELECTs and WHEN predicates must also see earlier staged writes.
+#[recursive(max_depth = 64)]
+fn temp_action(db: &mut Store, q: &mut Context, chain: Chain, guard: bool) -> Result<bool, Error> {
+    var owner = q.owner
+    let root = conn(&mut owner)
+    let reading = guard || is(q, 0, "select")
+    var n = if db.schema_alias.len() == 0 { 0 } else { database_index(root, &db.schema_alias)? }
+    if !reading {
+        let (_, _, at) = write_head(q)?
+        if is(q, at + 1, ".") {
+            if !identifier(q, at + 2) { return Err(syntax()) }
+            n = database_index(root, word(q, at))?
+            remove_prefix(q, at, 2)
+        } else { n = lookup_schema(root, q, word(q, at), false, false) }
+    }
+    q.imports = []
+    source_qualifiers(root, q, n)?
+    prepare_imports(root, q)?
+    for i in 0..q.imports.len() {
+        var origin = participant(root, q.imports[i].schema)
+        let src = conn(&mut origin)
+        if src.staged != 0 { q.imports[i].image = src.staged }
+    }
+    if reading { return trigger_action(db, q, chain, guard) }
+    var ptr = participant(root, n)
+    let writer = conn(&mut ptr)
+    if !writer.in_tx { return Err(Error.State) }
+    var target = stage_writer(writer)?
+    trigger_action(store(&mut target), q, chain, false)
+}
+
+#[recursive(max_depth = 64)]
+fn trigger_action(db: &mut Store, q: &mut Context, chain: Chain, guard: bool) -> Result<bool, Error> {
+    let start = db.nt
+    add_imports(db, q, true)?
+    let result = run_action(db, q, chain, guard)
+    remove_imports(db, start, q.imports.len())
+    result
+}
+
+#[recursive(max_depth = 64)]
+fn run_action(db: &mut Store, q: &mut Context, chain: Chain, guard: bool) -> Result<bool, Error> {
+    capture_write_subqueries(db, q)?
+    if guard { return Ok(truth(eval(db, q, 0, q.ntok, NO, NO)?)) }
+    if is(q, 0, "select") { return trigger_select(db, q) }
+    if sql_find(q, 0, q.ntok, "returning") != q.ntok { return Err(syntax()) }
+    execute_mutation(db, q, chain)?
+    Ok(false)
+}
+
+// Keep the catalog and its target in the same statement snapshot. A
+// rollback of the ALTER/DROP must restore both the trigger and its SQL.
+fn edit_bound_triggers(temp: &mut Store, src: &Store, q: &Context, scratch: &mut Context) -> Result<(), Error> {
+    let dropping = is(q, 0, "drop")
+    let at: usize = if dropping && is(q, 2, "if") { 4 } else { 2 }
+    let table = tok(q, at).value
+    if find_table(src, data(table)) == NO && view_index(src, data(table)) == NO { return Ok(()) }
+    for i in (0..temp.ntr).rev() {
+        let tr = &mut temp.triggers[i]
+        if !trigger_belongs(src, tr) || !str.eq_ignore_case(data(tr.table), data(table)) { continue }
+        if dropping { remove_trigger(temp, i); continue }
+        let rename = is(q, 3, "rename")
+        let whole = rename && is(q, 4, "to")
+        let column = if whole { NIL } else { tok(q, if is(q, 4, "column") { 5 } else { 4 }).value }
+        let dest = if rename { tok(q, q.ntok - 1).value } else { NIL }
+        let plan = SchemaEdit { table: table, column: column, name: dest, quoted: whole || tok(q, q.ntok - 1).tag != Tag.Word }
+        tr.sql = edited_sql(&mut temp.pool, scratch, tr.sql, plan)?
+        if whole { tr.table = copy_cell(&mut temp.pool, dest)? }
+    }
+    Ok(())
+}

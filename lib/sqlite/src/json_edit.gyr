@@ -1,0 +1,227 @@
+use std.str
+use std.encoding.json
+
+enum JsonAction { Insert, ArrayInsert, Replace, Set, Remove }
+struct PathPart { key: Cell, index: usize, tail: bool }
+
+// Array offsets relative to the end are resolved for each edit, because
+// a previous path in this same function may have changed the length.
+fn json_parts(path: &[u8]) -> Result<[PathPart; ..64], Error> {
+    if path.len() == 0 || path[0] != 36 { return Err(sql_error(1, "bad JSON path")) }
+    var parts: [PathPart; ..64] = []
+    var i: usize = 1
+    while i < path.len() {
+        if parts.len() == 64 { return Err(Error.TooLarge) }
+        var p = PathPart { key: NIL, index: 0, tail: false }
+        if path[i] == 46 {
+            i += 1
+            if i < path.len() && path[i] == 34 {
+                i += 1
+                let start = i
+                while i < path.len() && path[i] != 34 { i += 1 }
+                if i == path.len() { return Err(sql_error(1, "bad JSON path")) }
+                p.key = literal(&path[start..i])
+                i += 1
+            } else {
+                let start = i
+                while i < path.len() && path[i] != 46 && path[i] != 91 { i += 1 }
+                if i == start { return Err(sql_error(1, "bad JSON path")) }
+                p.key = literal(&path[start..i])
+            }
+        } else if path[i] == 91 {
+            i += 1
+            p.tail = i < path.len() && path[i] == 35
+            if p.tail {
+                i += 1
+                if i < path.len() && path[i] == 93 { parts.push(p); i += 1; continue }
+                if i == path.len() || path[i] != 45 { return Err(sql_error(1, "bad JSON path")) }
+                i += 1
+            }
+            let start = i
+            while i < path.len() && str.is_digit(path[i]) { i += 1 }
+            if start == i || i == path.len() || path[i] != 93 { return Err(sql_error(1, "bad JSON path")) }
+            p.index = str.parse_u32(&path[start..i]).unwrap_or(0xffffffff) as usize
+            i += 1
+        } else { return Err(sql_error(1, "bad JSON path")) }
+        parts.push(p)
+    }
+    Ok(parts)
+}
+
+fn json_offset(part: PathPart, n: usize) -> usize {
+    if !part.tail { return part.index }
+    if part.index > n { return NO }
+    n - part.index
+}
+
+fn json_create(out: &mut [u8; >..], key: Cell, parts: &[PathPart], replacement: &[u8], comma: bool) -> Result<(), Error> {
+    // A missing array can only be created at its first position.
+    for p in parts {
+        if p.key.kind == Kind.Null && json_offset(p, 0) != 0 { return Ok(()) }
+    }
+    if comma { out.push(44) }
+    if key.kind == Kind.Text { json_string(out, data(key))?; out.push(58) }
+    for p in parts {
+        if p.key.kind == Kind.Text { out.push(123); json_string(out, data(p.key))?; out.push(58) } else { out.push(91) }
+    }
+    out.extend(replacement)
+    for i in (0..parts.len()).rev() { out.push(if parts[i].key.kind == Kind.Text { 125 } else { 93 }) }
+    Ok(())
+}
+
+#[recursive(max_depth = 66)]
+fn json_rewrite(out: &mut [u8; >..], v: json.Value, parts: &[PathPart], action: JsonAction, replacement: &[u8]) -> Result<(), Error> {
+    if parts.len() == 0 {
+        if action == JsonAction.Insert || action == JsonAction.ArrayInsert { json_compact(out, v) } else { out.extend(replacement) }
+        return Ok(())
+    }
+    let part = parts[0]
+    let object = part.key.kind == Kind.Text
+    if object && !json.is_object(v) || !object && !json.is_array(v) { json_compact(out, v); return Ok(()) }
+    if action == JsonAction.ArrayInsert && object && parts.len() == 1 { return Err(sql_error(1, "not an array element")) }
+    out.push(if object { 123 } else { 91 })
+    var it = json.iter(v)
+    var pos: usize = 0
+    var found = false
+    var comma = false
+    let index = json_offset(part, json.len(v))
+    while let Some(child) = json.next(&mut it) {
+        let hit = !found && (if object { json.eq(json.key(child), data(part.key)) } else { pos == index })
+        pos += 1
+        if hit {
+            found = true
+            if parts.len() == 1 && action == JsonAction.Remove { continue }
+        }
+        if comma { out.push(44) }
+        comma = true
+        if object { out.extend(json.raw(json.key(child))); out.push(58) }
+        if hit && parts.len() == 1 && action == JsonAction.ArrayInsert {
+            out.extend(replacement)
+            out.push(44)
+        }
+        if hit { json_rewrite(out, child, &parts[1..parts.len()], action, replacement)? } else { json_compact(out, child) }
+        if out.len() > POOL_BYTES { return Err(Error.TooLarge) }
+    }
+    if !found && (object || index == pos) && (action == JsonAction.Set || action == JsonAction.Insert || action == JsonAction.ArrayInsert) {
+        if action == JsonAction.ArrayInsert && parts[parts.len() - 1].key.kind == Kind.Text { return Err(sql_error(1, "not an array element")) }
+        json_create(out, part.key, &parts[1..parts.len()], replacement, comma)?
+    }
+    out.push(if object { 125 } else { 93 })
+    Ok(())
+}
+
+fn json_edit_step(q: &mut Context, source: Cell, action: JsonAction, key: Cell, value: Cell) -> Result<Cell, Error> {
+    let text = data(json_input_text(q, source)?)
+    var nodes: [json.Node; >..] = []
+    json_workspace(text, &mut nodes)?
+    var src: [u8; >..] = []
+    src.extend(text)
+    let root = match json.parse(&src, &mut nodes) {
+        Ok(v) => v,
+        Err(_) => return Err(sql_error(1, "malformed JSON")),
+    }
+    if key.kind == Kind.Null { return if action == JsonAction.Remove { Ok(NIL) } else { json_single(q, root, "json") } }
+    let path = sql_text(&mut q.pool, key)?
+    let parts = json_parts(data(path))?
+    if parts.len() == 0 && action == JsonAction.Remove { return Ok(NIL) }
+    var replacement: [u8; >..] = []
+    if action != JsonAction.Remove { append_value(q, &mut replacement, value)? }
+    var out: [u8; >..] = []
+    json_rewrite(&mut out, root, &parts, action, &replacement)?
+    json_result(q, &out)
+}
+
+fn json_edit(q: &mut Context, action: JsonAction, args: &[Cell]) -> Result<Cell, Error> {
+    if args.len() == 0 || action != JsonAction.Remove && args.len() % 2 == 0 { return Err(syntax()) }
+    var source = args[0]
+    if args.len() == 1 { return sql_json_document(q, "json", args) }
+    var i: usize = 1
+    while i < args.len() {
+        if source.kind == Kind.Null { return Ok(NIL) }
+        let value = if action == JsonAction.Remove { NIL } else { args[i + 1] }
+        source = json_edit_step(q, source, action, args[i], value)?
+        i += if action == JsonAction.Remove { 1 } else { 2 }
+    }
+    Ok(source)
+}
+
+// RFC 7396 merge patch. A null object member deletes the target key.
+// Arrays and scalars replace whole values, including at the root.
+#[recursive(max_depth = 66)]
+fn merge_json(q: &mut Context, out: &mut [u8; >..], base: json.Value, patch: json.Value, depth: usize) -> Result<(), Error> {
+    if depth > 64 { return Err(Error.TooLarge) }
+    if !json.is_object(patch) { json_compact(out, patch); return Ok(()) }
+    var comma = false
+    out.push(123)
+    if json.is_object(base) {
+        var old = json.iter(base)
+        while let Some(child) = json.next(&mut old) {
+            let key = json_single(q, json.key(child), "json_extract")?
+            let change = json.get(patch, data(key))
+            if json.is_null(change) { continue }
+            if comma { out.push(44) }
+            comma = true
+            out.extend(json.raw(json.key(child)))
+            out.push(58)
+            if json.exists(change) { merge_json(q, out, child, change, depth + 1)? } else { json_compact(out, child) }
+            if out.len() > POOL_BYTES { return Err(Error.TooLarge) }
+        }
+    }
+    var additions = json.iter(patch)
+    while let Some(value) = json.next(&mut additions) {
+        if json.is_null(value) { continue }
+        let key = json_single(q, json.key(value), "json_extract")?
+        let target = json.get(base, data(key))
+        if json.exists(target) { continue }
+        if comma { out.push(44) }
+        comma = true
+        out.extend(json.raw(json.key(value)))
+        out.push(58)
+        merge_json(q, out, target, value, depth + 1)?
+        if out.len() > POOL_BYTES { return Err(Error.TooLarge) }
+    }
+    out.push(125)
+    Ok(())
+}
+
+fn patch_json(q: &mut Context, base: json.Value, input: Cell) -> Result<Cell, Error> {
+    let text = data(json_input_text(q, input)?)
+    var nodes: [json.Node; >..] = []
+    json_workspace(text, &mut nodes)?
+    var src: [u8; >..] = []
+    src.extend(text)
+    let patch = match json.parse(&src, &mut nodes) {
+        Ok(v) => v,
+        Err(_) => return Err(sql_error(1, "malformed JSON")),
+    }
+    var out: [u8; >..] = []
+    merge_json(q, &mut out, base, patch, 0)?
+    json_result(q, &out)
+}
+
+fn json_indent(out: &mut [u8; >..], indent: &[u8], depth: usize) -> Result<(), Error> {
+    if out.len() + 1 + indent.len() * depth > POOL_BYTES { return Err(Error.TooLarge) }
+    out.push(10)
+    for _i in 0..depth { out.extend(indent) }
+    Ok(())
+}
+
+#[recursive(max_depth = 66)]
+fn pretty_json(out: &mut [u8; >..], v: json.Value, indent: &[u8], depth: usize) -> Result<(), Error> {
+    if depth > 64 { return Err(Error.TooLarge) }
+    let object = json.is_object(v)
+    if !object && !json.is_array(v) { out.extend(json.raw(v)); return Ok(()) }
+    out.push(if object { 123 } else { 91 })
+    var it = json.iter(v)
+    var comma = false
+    while let Some(child) = json.next(&mut it) {
+        if comma { out.push(44) }
+        comma = true
+        json_indent(out, indent, depth + 1)?
+        if object { out.extend(json.raw(json.key(child))); out.extend(": ") }
+        pretty_json(out, child, indent, depth + 1)?
+    }
+    if comma { json_indent(out, indent, depth)? }
+    out.push(if object { 125 } else { 93 })
+    Ok(())
+}

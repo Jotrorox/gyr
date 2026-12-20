@@ -1,0 +1,67 @@
+use sqlite
+use std.str
+
+fn join_data(db: &mut sqlite.Database) {
+    sqlite.exec(db, "CREATE TABLE l(k INTEGER,v TEXT,a); CREATE TABLE r(v TEXT,K TEXT,b); INSERT INTO l VALUES(1,'x','L'),(2,'z','M'),(NULL,'z','N'); INSERT INTO r VALUES('x','01','R'),('y','2','S'),('y','3','T'),('z',null,'U')").unwrap()
+}
+
+#[test]
+fn merged_join_keys() {
+    var db = sqlite.memory().unwrap()
+    join_data(&mut db)
+    var s = sqlite.query(&mut db, "SELECT *,l.k,r.k,k FROM l FULL JOIN r USING(k) ORDER BY a NULLS LAST,b").unwrap()
+    assert(sqlite.column_count(&s) == 8)
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 1 && sqlite.integer(&s, 5).unwrap() == 1 && str.eq(sqlite.text(&s, 6).unwrap(), "01") && sqlite.integer(&s, 7).unwrap() == 1)
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 2)
+    assert(str.eq(sqlite.text(&s, 1).unwrap(), "z") && str.eq(sqlite.text(&s, 3).unwrap(), "y"))
+    assert(sqlite.step(&mut s).unwrap() && sqlite.is_null(&s, 0).unwrap() && sqlite.is_null(&s, 4).unwrap())
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "3") && sqlite.is_null(&s, 5).unwrap() && str.eq(sqlite.text(&s, 7).unwrap(), "3"))
+    assert(sqlite.step(&mut s).unwrap() && sqlite.is_null(&s, 0).unwrap() && str.eq(sqlite.text(&s, 4).unwrap(), "U"))
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    var t = sqlite.query(&mut db, "SELECT *,k FROM l RIGHT OUTER JOIN r USING(k) ORDER BY b").unwrap()
+    assert(sqlite.step(&mut t).unwrap() && str.eq(sqlite.text(&t, 0).unwrap(), "01") && str.eq(sqlite.text(&t, 5).unwrap(), "01"))
+    sqlite.finalize(t).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn natural_and_qualified_stars() {
+    var db = sqlite.memory().unwrap()
+    join_data(&mut db)
+    var s = sqlite.query(&mut db, "SELECT * FROM l NATURAL FULL JOIN r ORDER BY a NULLS LAST,b").unwrap()
+    assert(sqlite.column_count(&s) == 4)
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 3).unwrap(), "R"))
+    assert(sqlite.step(&mut s).unwrap() && sqlite.is_null(&s, 3).unwrap())
+    assert(sqlite.step(&mut s).unwrap() && sqlite.is_null(&s, 3).unwrap())
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "2") && str.eq(sqlite.text(&s, 1).unwrap(), "y"))
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 3).unwrap(), "T"))
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 3).unwrap(), "U"))
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    var t = sqlite.query(&mut db, "SELECT x.*,y.*,k FROM l x JOIN r y USING (k,v)").unwrap()
+    assert(sqlite.column_count(&t) == 7)
+    assert(sqlite.step(&mut t).unwrap() && sqlite.integer(&t, 0).unwrap() == 1 && str.eq(sqlite.text(&t, 4).unwrap(), "01") && sqlite.integer(&t, 6).unwrap() == 1)
+    assert(!sqlite.step(&mut t).unwrap())
+    sqlite.finalize(t).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn join_validation_and_filtered_matches() {
+    var db = sqlite.memory().unwrap()
+    join_data(&mut db)
+    invalid_select(&mut db, "SELECT v FROM l JOIN r USING(k)")
+    invalid_select(&mut db, "SELECT k FROM l JOIN r USING(k,a)")
+    invalid_select(&mut db, "SELECT * FROM l JOIN r USING(k,)")
+    invalid_select(&mut db, "SELECT * FROM l JOIN r USING()")
+    invalid_select(&mut db, "SELECT * FROM l NATURAL JOIN r USING(k)")
+    invalid_select(&mut db, "SELECT * FROM l NATURAL JOIN r ON l.k=r.k")
+    var s = sqlite.query(&mut db, "SELECT b FROM l RIGHT JOIN r ON l.k=r.k WHERE a IS NULL ORDER BY b").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "T"))
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "U"))
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}

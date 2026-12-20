@@ -1,0 +1,37 @@
+use hal.host
+use hal.host.{Fd, Errno}
+use std.bytes
+
+// Linux struct flock and F_OFD_SETLK on the two 64-bit hosts.
+fn range_lock(fd: &Fd, offset: u64, len: u64, exclusive: bool) -> Result<(), Errno> {
+    var record: [u8; 32] = [0; 32]
+    bytes.set_u16le(&mut record, 0, if exclusive { 1 } else { 0 })
+    bytes.set_u64le(&mut record, 8, offset)
+    bytes.set_u64le(&mut record, 16, len)
+    let _ = sys_fcntl(fd, 37, host.addr_of(&record) as i64)?
+    Ok(())
+}
+
+const SYNC_DIRECTORY: bool = true
+const RANGE_LEASES: bool = true
+
+fn dms_in_use(fd: &Fd) -> Result<bool, Errno> {
+    var record: [u8; 32] = [0; 32]
+    bytes.set_u16le(&mut record, 0, 1)
+    bytes.set_u64le(&mut record, 8, SHM_DMS)
+    bytes.set_u64le(&mut record, 16, 1)
+    let _ = sys_fcntl(fd, 5, host.addr_of(&record) as i64)?
+    Ok(bytes.get_u16le(&record, 0) != 2)
+}
+
+fn lock_checkpoint(shm: &Fd, timeout: i32) -> Result<(), Error> {
+    wait_range(shm, SHM_CHECKPOINT, 7, true, timeout)
+}
+
+fn read_index_at(shm: &Fd, out: &mut [u8], offset: usize) -> Result<(), Error> {
+    read_exact_at(shm, out, offset)
+}
+
+fn write_at(shm: &Fd, buf: &[u8], offset: usize) -> Result<(), Error> {
+    write_fd_at(shm, buf, offset)
+}

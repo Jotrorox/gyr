@@ -1,0 +1,66 @@
+use std.str
+
+const COLL_BINARY: u8 = 0
+const COLL_NOCASE: u8 = 1
+const COLL_RTRIM: u8 = 2
+const COLL_UNSPECIFIED: u8 = 255
+
+fn collation_id(name: &[u8]) -> Result<u8, Error> {
+    if str.eq_ignore_case(name, "BINARY") { return Ok(COLL_BINARY) }
+    if str.eq_ignore_case(name, "NOCASE") { return Ok(COLL_NOCASE) }
+    if str.eq_ignore_case(name, "RTRIM") { return Ok(COLL_RTRIM) }
+    Err(sql_error(1, "no such collation sequence"))
+}
+
+fn collation_name(id: u8) -> Cell {
+    if id == COLL_NOCASE { return literal("NOCASE") }
+    if id == COLL_RTRIM { return literal("RTRIM") }
+    literal("BINARY")
+}
+
+// SQLite folds only ASCII letters and stops folding at a NUL. The full
+// byte lengths still break ties. RTRIM removes only trailing ASCII spaces.
+fn collate_compare(a: Cell, b: Cell, collation: u8) -> i32 {
+    if a.kind != Kind.Text || b.kind != Kind.Text { return compare(a, b) }
+    let x = data(a)
+    let y = data(b)
+    if collation == COLL_NOCASE {
+        for i in 0..x.len().min(y.len()) {
+            let lhs = str.lower(x[i])
+            let rhs = str.lower(y[i])
+            if lhs != rhs { return if lhs < rhs { -1 } else { 1 } }
+            if lhs == 0 { break }
+        }
+        if x.len() != y.len() { return if x.len() < y.len() { -1 } else { 1 } }
+        return 0
+    }
+    if collation == COLL_RTRIM {
+        var left = x.len()
+        var right = y.len()
+        while left > 0 && x[left - 1] == b' ' { left -= 1 }
+        while right > 0 && y[right - 1] == b' ' { right -= 1 }
+        return compare(Cell { len: left, ..a }, Cell { len: right, ..b })
+    }
+    compare(a, b)
+}
+
+// index_xinfo preserves the spelling in the CREATE statement. All three
+// built-ins fit in six ASCII letters, so retain the lowercase positions.
+fn collation_spelling(name: &[u8]) -> u8 {
+    var mask: u8 = 0
+    for i in 0..name.len() {
+        if str.lower(name[i]) == name[i] { mask = mask | (1 << i) }
+    }
+    mask
+}
+
+fn collation_label(pool: &mut Pool, id: u8, mask: u8) -> Result<Cell, Error> {
+    let name = collation_name(id)
+    if mask == 0 { return Ok(name) }
+    var buf: [u8; 6] = [0; 6]
+    for i in 0..name.len {
+        let c = data(name)[i]
+        buf[i] = if mask & (1 << i) == 0 { c } else { str.lower(c) }
+    }
+    store_text(pool, &buf[0..name.len])
+}

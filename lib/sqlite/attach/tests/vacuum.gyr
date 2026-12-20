@@ -1,0 +1,48 @@
+use sqlite
+use std.os.path
+use std.os.temp
+
+#[test]
+fn incremental_vacuum_shrinks_past_trunks_and_pointer_maps() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-vacuum-", fn(root: &[u8]) {
+        path.join(&mut name, root, "vacuum.db")
+        var db = sqlite.open(&name).unwrap()
+        sqlite.exec(&mut db, "PRAGMA page_size=512; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE t(x); INSERT INTO t VALUES(zeroblob(62500)); DELETE FROM t").unwrap()
+        assert(number(&mut db, "PRAGMA page_count") == 127)
+        assert(number(&mut db, "PRAGMA freelist_count") == 123)
+        sqlite.close(db).unwrap()
+        var other = sqlite.open(&name).unwrap()
+        sqlite.exec(&mut other, "SAVEPOINT s; PRAGMA incremental_vacuum(21)").unwrap()
+        assert(number(&mut other, "PRAGMA page_count") == 106)
+        assert(number(&mut other, "PRAGMA freelist_count") == 102)
+        sqlite.exec(&mut other, "ROLLBACK TO s; RELEASE s").unwrap()
+        assert(number(&mut other, "PRAGMA page_count") == 127)
+        var stmt = sqlite.query(&mut other, "PRAGMA main.incremental_vacuum=22").unwrap()
+        assert(sqlite.column_count(&stmt) == 0)
+        for _i in 0..22 { assert(sqlite.step(&mut stmt).unwrap()) }
+        assert(!sqlite.step(&mut stmt).unwrap())
+        sqlite.finalize(stmt).unwrap()
+        assert(number(&mut other, "PRAGMA page_count") == 104)
+        assert(number(&mut other, "PRAGMA freelist_count") == 101)
+        sqlite.exec(&mut other, "INSERT INTO t VALUES(zeroblob(1000)); PRAGMA incremental_vacuum(-1)").unwrap()
+        assert(number(&mut other, "PRAGMA freelist_count") == 0)
+        assert(number(&mut other, "PRAGMA page_count") == 5)
+        sqlite.close(other).unwrap()
+        var check = sqlite.open(&name).unwrap()
+        assert(number(&mut check, "SELECT length(x) FROM t") == 1000)
+        sqlite.close(check).unwrap()
+    }).unwrap()
+}
+
+#[test]
+fn incremental_vacuum_in_memory_and_attached() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "ATTACH ':memory:' AS aux; PRAGMA aux.auto_vacuum=2; CREATE TABLE aux.t(x); BEGIN; INSERT INTO aux.t VALUES(zeroblob(20000)); DELETE FROM aux.t; COMMIT").unwrap()
+    assert(number(&mut db, "PRAGMA aux.freelist_count") == 4)
+    sqlite.exec(&mut db, "PRAGMA aux.incremental_vacuum(+1)").unwrap()
+    assert(number(&mut db, "PRAGMA aux.freelist_count") == 3)
+    sqlite.exec(&mut db, "PRAGMA aux.incremental_vacuum").unwrap()
+    assert(number(&mut db, "PRAGMA aux.page_count") == 3)
+    sqlite.close(db).unwrap()
+}

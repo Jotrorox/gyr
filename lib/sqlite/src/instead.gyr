@@ -1,0 +1,112 @@
+use std.str
+
+fn valid_trigger_target(db: &Store, tr: &Trigger) -> bool {
+    if tr.instead { return view_index(db, data(tr.table)) != NO }
+    let table = find_table(db, data(tr.table))
+    table != NO && db.tables[table].module == 0 && !db.tables[table].shadow
+}
+
+// A WHEN predicate can suppress a row. An UPDATE OF list instead decides
+// whether a view supports the requested operation, even with no matches.
+fn accepts_view_write(db: &Store, q: &Context, plan: &WritePlan, sub: &mut Context) -> Result<bool, Error> {
+    let t = &db.tables[plan.table]
+    var columns: u64 = 0
+    if plan.action == WriteKind.Update {
+        let source_at = update_from_position(q, plan)
+        let end = sql_find(q, plan.first, source_at, "where")
+        let start = sql_find(q, plan.first, end, "set")
+        if start == end { return Err(syntax()) }
+        columns = update_mask(t, q, start + 1, end)?
+    }
+    let registry = extra_triggers(db, q)
+    for i in 0..trigger_count(db, registry) {
+        let tr = trigger_at(db, registry, i)
+        if !trigger_belongs(db, &tr) || !tr.instead || !str.eq_ignore_case(data(tr.table), data(t.name)) { continue }
+        tokenize(sub, data(tr.sql))?
+        let h = trigger_header(sub, 2)?
+        if h.action == plan.action && matches_update(t, sub, h, columns) { return Ok(true) }
+    }
+    Ok(false)
+}
+
+// Append a statement-local target for the regular WHERE, SET, INSERT
+// and RETURNING evaluators. UPDATE and DELETE iterate the original
+// view rows even if the body changes the source of the view.
+fn view_target(db: &mut Store, q: &mut Context, index: usize, run: bool, sub: &mut Context) -> Result<WritePlan, Error> {
+    let start = db.nt
+    let inserting = is(q, 0, "insert") || is(q, 0, "replace")
+    let needs_rows = !inserting || sql_find(q, 0, q.ntok, "select") != q.ntok
+    sub.owner = q.owner
+    sub.case_sensitive_like = q.case_sensitive_like
+    sub.now_ms = q.now_ms
+    expand_view(db, index, sub, run && needs_rows, registry = connection_modules(q))?
+    remove_imports(db, start, db.nt - start - 1)
+    let target = &mut db.tables[start]
+    target.without_rowid = true
+    if inserting {
+        // INSERT passes the original storage classes through to NEW.
+        for j in 0..target.count { target.cols[j].declared = NIL }
+    }
+    let plan = write_plan(db, q)?
+    if plan.table != start { return Err(syntax()) }
+    if plan.arms.len() != 0 { return Err(sql_error(1, "cannot UPSERT a view")) }
+    if !accepts_view_write(db, q, &plan, sub)? { return Err(sql_error(1, "cannot modify view without an INSTEAD OF trigger")) }
+    Ok(plan)
+}
+
+fn describe_mutation(db: &Store, q: &mut Context) -> Result<(), Error> {
+    let (_, _, at) = write_head(q)?
+    let index = view_index(db, word(q, at))
+    if index == NO { return describe_table_mutation(db, q) }
+    var ptr = new_store()?
+    let work = store(&mut ptr)
+    var result = clone_into(work, db)
+    if result.is_ok() {
+        result = describe_view_write(work, q, index)
+    }
+    free_store(ptr)
+    result
+}
+
+fn describe_view_write(work: &mut Store, q: &mut Context, index: usize) -> Result<(), Error> {
+    var p = new_context()?
+    let target = view_target(work, q, index, false, context(&mut p))
+    free_context(p)
+    let _ = target?
+    describe_table_mutation(work, q)
+}
+
+#[recursive(max_depth = 64)]
+fn execute_mutation(db: &mut Store, q: &mut Context, chain: Chain) -> Result<(), Error> {
+    let (_, _, at) = write_head(q)?
+    let index = view_index(db, word(q, at))
+    let start = db.nt
+    var current = chain
+    var plan = if index == NO { write_plan(db, q)? } else {
+        var p = new_context()?
+        let result = view_target(db, q, index, true, context(&mut p))
+        free_context(p)
+        current.instead = start
+        result?
+    }
+    if chain.policy != Conflict.Default { plan.conflict = chain.policy }
+    let result = write_rows(db, q, &plan, current)
+    // OR FAIL publishes the completed prefix, so discard the temporary
+    // table on both the success and error paths.
+    if index != NO { remove_imports(db, start, 1) }
+    result
+}
+
+#[recursive(max_depth = 64)]
+fn instead_row(db: &mut Store, q: &mut Context, plan: &WritePlan, old: &Row, fresh: &Row, chain: Chain) -> Result<(), Error> {
+    if fire_triggers(db, q, true, plan.action, plan.table, old, fresh, chain)? { return Ok(()) }
+    if chain.depth == 0 && q.ncol != 0 {
+        // INSERT ... SELECT releases its source context before the outer
+        // statement takes ownership of result strings and blobs.
+        var projected: Row = if plan.action == WriteKind.Delete { old } else { fresh }
+        own_fields(db, &mut projected)?
+        db.rows[db.nr] = projected
+        returning(db, q, plan.table, db.nr)?
+    }
+    Ok(())
+}

@@ -1,0 +1,67 @@
+use sqlite
+use std.os.path
+use std.os.temp
+use std.str
+
+fn check_removed_fields(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE files(stale TEXT CHECK(length(stale)>0), id INTEGER PRIMARY KEY AUTOINCREMENT, extra TEXT DEFAULT 'x,y', path TEXT COLLATE NOCASE, tail INT) STRICT; CREATE UNIQUE INDEX by_path ON files(path DESC); CREATE VIEW labels AS SELECT path,id FROM files; INSERT INTO files(stale,path) VALUES('a','notes'),('b','code')").unwrap()
+    sqlite.exec(&mut db, "ALTER TABLE files DROP COLUMN stale; ALTER TABLE files DROP extra; ALTER TABLE files DROP COLUMN tail; INSERT INTO files(path) VALUES('third')").unwrap()
+    assert(sqlite.last_insert_rowid(&db) == 3)
+    sqlite.close(db).unwrap()
+    var saved = sqlite.open(name).unwrap()
+    assert(sqlite.exec(&mut saved, "INSERT INTO files(path) VALUES('NOTES')").is_err())
+    assert(sqlite.exec(&mut saved, "SELECT stale FROM files").is_err())
+    var index = sqlite.query(&mut saved, "PRAGMA index_xinfo(by_path)").unwrap()
+    assert(sqlite.step(&mut index).unwrap() && sqlite.integer(&index, 1).unwrap() == 1)
+    sqlite.finalize(index).unwrap()
+    var values = sqlite.query(&mut saved, "SELECT id,path FROM labels ORDER BY id").unwrap()
+    for label in ["notes", "code", "third"] {
+        assert(sqlite.step(&mut values).unwrap() && str.eq(sqlite.text(&values, 1).unwrap(), label))
+    }
+    assert(!sqlite.step(&mut values).unwrap())
+    sqlite.finalize(values).unwrap()
+    sqlite.close(saved).unwrap()
+}
+
+#[test]
+fn drop_first_middle_last_and_reopen() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-drop-", fn(root: &[u8]) {
+        path.join(&mut name, root, "files.db")
+        check_removed_fields(&name)
+    }).unwrap()
+}
+
+#[test]
+fn drop_column_preserves_dependencies_on_failure() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT, n INT, spare TEXT, CHECK(n>0)); INSERT INTO t VALUES(1,'first',2,'last'); CREATE INDEX labels ON t(label); CREATE VIEW keep AS SELECT spare FROM t").unwrap()
+    sqlite.begin(&mut db).unwrap()
+    assert(sqlite.exec(&mut db, "ALTER TABLE t DROP id").is_err())
+    assert(sqlite.exec(&mut db, "ALTER TABLE t DROP COLUMN label").is_err())
+    assert(sqlite.exec(&mut db, "ALTER TABLE t DROP n").is_err())
+    assert(sqlite.exec(&mut db, "ALTER TABLE t DROP spare").is_err())
+    sqlite.exec(&mut db, "DROP VIEW keep; CREATE TRIGGER observe AFTER INSERT ON t BEGIN SELECT new.spare; END").unwrap()
+    assert(sqlite.exec(&mut db, "ALTER TABLE t DROP spare").is_err())
+    sqlite.exec(&mut db, "DROP TRIGGER observe; ALTER TABLE t DROP spare").unwrap()
+    sqlite.rollback(&mut db).unwrap()
+    var check = sqlite.query(&mut db, "SELECT id,label,n,spare FROM t").unwrap()
+    assert(sqlite.step(&mut check).unwrap() && sqlite.integer(&check, 0).unwrap() == 1)
+    assert(str.eq(sqlite.text(&check, 1).unwrap(), "first") && sqlite.integer(&check, 2).unwrap() == 2)
+    assert(str.eq(sqlite.text(&check, 3).unwrap(), "last"))
+    sqlite.finalize(check).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn drop_column_with_table_constraints_and_foreign_keys() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE p(a TEXT,unused, b INT, PRIMARY KEY(a,b)) WITHOUT ROWID; INSERT INTO p VALUES('x',1,2); ALTER TABLE p DROP unused").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO p VALUES('x',2)").is_err())
+    sqlite.exec(&mut db, "CREATE TABLE main(id INT PRIMARY KEY, other); CREATE TABLE child(fk INT, v TEXT, FOREIGN KEY(fk) REFERENCES main(id)); CREATE TABLE optional(k INT REFERENCES main(id), data)").unwrap()
+    assert(sqlite.exec(&mut db, "ALTER TABLE child DROP fk").is_err())
+    sqlite.exec(&mut db, "ALTER TABLE optional DROP k").unwrap()
+    assert(sqlite.exec(&mut db, "ALTER TABLE optional DROP data").is_err())
+    sqlite.close(db).unwrap()
+}

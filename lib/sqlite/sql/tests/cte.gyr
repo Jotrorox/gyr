@@ -1,0 +1,56 @@
+use sqlite
+use sqlite.Value
+use std.str
+
+#[test]
+fn values_and_ctes() {
+    var db = sqlite.memory().unwrap()
+    var v = sqlite.query(&mut db, "VALUES ('one',1),('two',2)").unwrap()
+    assert(sqlite.column_index(&v, "column2").unwrap() == 1)
+    assert(sqlite.step(&mut v).unwrap() && sqlite.step(&mut v).unwrap())
+    assert(sqlite.integer(&v, 1).unwrap() == 2)
+    sqlite.finalize(v).unwrap()
+    var q = sqlite.query(&mut db, "WITH codes(k,label) AS (VALUES(1,'one'),(2,'two')), filtered AS (SELECT label FROM codes WHERE k>=?) SELECT upper(label) FROM filtered", &[Value.Integer(2)]).unwrap()
+    assert(sqlite.step(&mut q).unwrap() && str.eq(sqlite.text(&q, 0).unwrap(), "TWO"))
+    assert(!sqlite.step(&mut q).unwrap())
+    sqlite.finalize(q).unwrap()
+    var s = sqlite.query(&mut db, "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?) SELECT count(*),sum(n) FROM seq", &[Value.Integer(100)]).unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 100 && sqlite.integer(&s, 1).unwrap() == 5050)
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn recursive_insert_and_atomic_failure() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE events(n INTEGER PRIMARY KEY, label TEXT UNIQUE)").unwrap()
+    var q = sqlite.query(&mut db, "WITH RECURSIVE seq(k) AS (SELECT 1 UNION ALL SELECT k+1 FROM seq WHERE k<?) INSERT INTO events SELECT k, ?||k FROM seq RETURNING n, label", &[Value.Integer(50), Value.Text("event-")]).unwrap()
+    assert(sqlite.column_count(&q) == 2)
+    for i in 1..51 {
+        assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == i as i64)
+    }
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "event-50"))
+    sqlite.finalize(q).unwrap()
+    assert(sqlite.changes(&db) == 50 && sqlite.last_insert_rowid(&db) == 50)
+    assert(sqlite.exec(&mut db, "SELECT * FROM seq").is_err())
+    assert(sqlite.exec(&mut db, "WITH s(k) AS (VALUES(51),(50)) INSERT INTO events SELECT k,'extra'||k FROM s").is_err())
+    assert(sqlite.exec(&mut db, "WITH s(k) AS (VALUES(1)) DELETE FROM s").is_err())
+    var count = sqlite.query(&mut db, "SELECT count(*),sum(n) FROM events").unwrap()
+    assert(sqlite.step(&mut count).unwrap() && sqlite.integer(&count, 0).unwrap() == 50)
+    assert(sqlite.integer(&count, 1).unwrap() == 1275)
+    sqlite.finalize(count).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn recursive_set_and_priority_queue() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "WITH seq(k) AS (VALUES(0) UNION SELECT (k+1)%5 FROM seq) SELECT sum(k),count(*) FROM seq").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == 10 && sqlite.integer(&q, 1).unwrap() == 5)
+    sqlite.finalize(q).unwrap()
+    var r = sqlite.query(&mut db, "WITH RECURSIVE seq(k) AS (VALUES(1),(10) UNION ALL SELECT k+1 FROM seq ORDER BY 1 DESC LIMIT ? OFFSET 2) SELECT group_concat(k) FROM seq", &[Value.Integer(3)]).unwrap()
+    assert(sqlite.step(&mut r).unwrap() && str.eq(sqlite.text(&r, 0).unwrap(), "12,13,14"))
+    sqlite.finalize(r).unwrap()
+    sqlite.close(db).unwrap()
+}

@@ -1,0 +1,14 @@
+// gyr: check --host linux-x86_64
+use sqlite
+
+fn main() -> u8 {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.query(&mut db, "SELECT 'first' UNION ALL SELECT 'second'").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    let first = sqlite.text(&s, 0).unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    let b = first[0] // error@+0: 'first' is used after local 's' was truncated on line 9
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+    b
+}

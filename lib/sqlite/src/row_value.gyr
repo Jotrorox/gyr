@@ -1,0 +1,188 @@
+// SQL row values are ordered lexicographically. A NULL component can
+// leave equality undecided even though a later component proves inequality.
+use std.str
+use hal.host
+
+struct RowTerm { expr: SqlRange, value: Cell, affinity: Affinity, explicit: u8, declared: u8 }
+const EMPTY_TERM: RowTerm = RowTerm { expr: NO_RANGE, value: NIL, affinity: Affinity.None, explicit: COLL_UNSPECIFIED, declared: COLL_UNSPECIFIED }
+struct RowValue { terms: [RowTerm; ..MAX_RESULT_COLUMNS] }
+
+fn row_value_range(q: &Context, start: usize, end: usize) -> SqlRange {
+    var lo = start
+    var hi = end
+    while lo + 2 < hi && is(q, lo, "(") && is(q, hi - 1, ")") {
+        if end_group(q, lo, hi).unwrap_or(hi) != hi - 1 { break }
+        lo += 1
+        hi -= 1
+        if subquery_start(q, lo) || sql_find(q, lo, hi, ",") < hi { return SqlRange { lo: lo, hi: hi } }
+    }
+    NO_RANGE
+}
+
+fn captured_row(q: &Context, sub: Subquery, index: usize) -> RowValue {
+    var row = RowValue { terms: [] }
+    if sub.count == 0 {
+        for _i in 0..sub.width { row.terms.push(EMPTY_TERM) }
+    } else {
+        let data = host.view_as<Cell, Context>(q, sub.list, (index + 1) * sub.width)
+        for i in 0..sub.width { row.terms.push(RowTerm { value: data[index * sub.width + i], ..EMPTY_TERM }) }
+    }
+    for i in 0..sub.width {
+        let col = sub_column(q, sub, i)
+        row.terms[i].affinity = col.affinity
+        row.terms[i].explicit = col.explicit
+        row.terms[i].declared = col.declared
+    }
+    row
+}
+
+#[recursive(max_depth = 72)]
+fn row_expression(db: &Store, q: &mut Context, scope: &SqlScope, rows: [usize; 2], group: &[SqlPair], part: SqlRange, depth: usize) -> Result<RowValue, Error> {
+    if part.hi == 0 { return Err(sql_error(1, "row value misused")) }
+    if subquery_start(q, part.lo) {
+        for e in scope.subs {
+            if e.at == part.lo - 1 {
+                let sub = subquery_result(q, e, rows)
+                if sub.width < 2 { return Err(sql_error(1, "row value misused")) }
+                return Ok(captured_row(q, sub, 0))
+            }
+        }
+        return Err(syntax())
+    }
+    var row = RowValue { terms: [] }
+    var i = part.lo
+    loop {
+        if row.terms.len() == MAX_RESULT_COLUMNS { return Err(Error.TooLarge) }
+        let end = sql_find(q, i, part.hi, ",")
+        if scope.checking { let _ = sql_expr(db, q, scope, rows, group, i, end, depth + 1)? }
+        row.terms.push(RowTerm {
+            expr: SqlRange { lo: i, hi: end }, value: NIL, affinity: ref_affinity(db, q, scope, i, end),
+            explicit: explicit_collation(q, i, end)?, declared: declared_collation(db, q, scope, i, end),
+        })
+        if end == part.hi { break }
+        i = end + 1
+    }
+    Ok(row)
+}
+
+fn set_affinity(a: Affinity, b: Affinity) -> Affinity {
+    if a == Affinity.None { return b }
+    if b == Affinity.None { return a }
+    if a == Affinity.Text && b == Affinity.Text { return Affinity.None }
+    Affinity.Numeric
+}
+
+// Evaluate only positions needed to decide the comparison. A BETWEEN
+// or IN predicate reuses each evaluated left component across all tests.
+#[recursive(max_depth = 72)]
+fn row_compare(db: &Store, q: &mut Context, scope: &SqlScope, rows: [usize; 2], group: &[SqlPair], depth: usize, left: &mut RowValue, right: &RowValue, op: &[u8], member: bool = false) -> Result<Cell, Error> {
+    if left.terms.len() != right.terms.len() { return Err(sql_error(1, "row value misused")) }
+    if scope.checking { return Ok(NIL) }
+    let identity = str.eq_ignore_case(op, "is")
+    let unequal = str.eq(op, "!=") || str.eq(op, "<>")
+    let equality = identity || unequal || str.eq(op, "==") || str.eq(op, "=")
+    var unknown = false
+    var exact = true
+    var compatible = true
+    for i in 0..left.terms.len() {
+        let expr = left.terms[i].expr
+        if expr.hi != 0 {
+            left.terms[i].value = sql_expr(db, q, scope, rows, group, expr.lo, expr.hi, depth + 1)?
+            left.terms[i].expr = NO_RANGE
+        }
+        let x = left.terms[i]
+        var y = right.terms[i]
+        if y.expr.hi != 0 { y.value = sql_expr(db, q, scope, rows, group, y.expr.lo, y.expr.hi, depth + 1)? }
+        if !identity && (x.value.kind == Kind.Null || y.value.kind == Kind.Null) {
+            if !equality { return Ok(NIL) }
+            unknown = true
+            continue
+        }
+        let aff = set_affinity(x.affinity, y.affinity)
+        let a = if member { coerce(&mut q.pool, aff, x.value)? } else { comparison_operand(&mut q.pool, x.value, x.affinity, y.affinity)? }
+        let b = if member { coerce(&mut q.pool, aff, y.value)? } else { comparison_operand(&mut q.pool, y.value, y.affinity, x.affinity)? }
+        let coll = comparison_order(x.explicit, y.explicit, x.declared, y.declared)
+        let cmp = disk_collated_compare(db.encoding, a, b, coll)
+        if member {
+            // IN uses the set collation for exact matches. SQLite's
+            // NULL fallback scan compares using the left expression.
+            let fallback = if x.explicit != COLL_UNSPECIFIED { x.explicit } else { x.declared }
+            if cmp != 0 { exact = false }
+            if disk_collated_compare(db.encoding, a, b, fallback) != 0 { compatible = false }
+            if !exact && !compatible { return Ok(int_cell(0)) }
+            continue
+        }
+        if cmp == 0 { continue }
+        if equality { return Ok(sql_bool(unequal)) }
+        return Ok(sql_bool(if op[0] == 60 { cmp < 0 } else { cmp > 0 }))
+    }
+    if member { return Ok(if unknown && compatible { NIL } else { sql_bool(!unknown && exact) }) }
+    if unknown { return Ok(NIL) }
+    Ok(sql_bool(if equality { !unequal } else { op.len() == 2 }))
+}
+
+#[recursive(max_depth = 72)]
+fn row_predicate(db: &Store, q: &mut Context, scope: &SqlScope, rows: [usize; 2], group: &[SqlPair], lhs: SqlRange, at: usize, right: usize, hi: usize, depth: usize) -> Result<Cell, Error> {
+    var left = row_expression(db, q, scope, rows, group, lhs, depth)?
+    if scope.modifying && scope.checking && is(q, right, "(") && subquery_start(q, right + 1) { return Ok(NIL) }
+    if is(q, at, "between") {
+        let split = sql_find(q, right, hi, "and")
+        if split == hi { return Err(syntax()) }
+        let low = row_expression(db, q, scope, rows, group, row_value_range(q, right, split), depth)?
+        let high = row_expression(db, q, scope, rows, group, row_value_range(q, split + 1, hi), depth)?
+        let ge = row_compare(db, q, scope, rows, group, depth, &mut left, &low, ">=")?
+        let le = row_compare(db, q, scope, rows, group, depth, &mut left, &high, "<=")?
+        return sql_binary(q, "and", ge, le)
+    }
+    if !is(q, at, "in") {
+        let rhs = row_expression(db, q, scope, rows, group, row_value_range(q, right, hi), depth)?
+        return row_compare(db, q, scope, rows, group, depth, &mut left, &rhs, word(q, at))
+    }
+    if end_group(q, right, hi)? != hi - 1 { return Err(syntax()) }
+    var result = int_cell(0)
+    if subquery_start(q, right + 1) {
+        if scope.modifying && scope.checking { return Ok(NIL) }
+        for e in scope.subs {
+            if e.at != right { continue }
+            let sub = subquery_result(q, e, rows)
+            if sub.width != left.terms.len() { return Err(sql_error(1, "wrong number of subquery columns")) }
+            for i in 0..sub.count {
+                let rhs = captured_row(q, sub, i)
+                let eq = row_compare(db, q, scope, rows, group, depth, &mut left, &rhs, "=", member = true)?
+                if truth(eq) { return Ok(eq) }
+                if eq.kind == Kind.Null { result = NIL }
+            }
+            return Ok(result)
+        }
+        return Err(syntax())
+    }
+    var i = right + 1
+    if is(q, i, "values") { i += 1 }
+    if i == hi - 1 && i != right + 1 || is(q, hi - 2, ",") { return Err(syntax()) }
+    if i == hi - 1 { return Ok(result) }
+    // SQLite lowers the list to a VALUES query. Its final arm supplies
+    // the affinity and collation for each column of the membership set.
+    var last = i
+    loop {
+        let comma = sql_find(q, last, hi - 1, ",")
+        if comma == hi - 1 { break }
+        last = comma + 1
+    }
+    let metadata = row_expression(db, q, scope, rows, group, row_value_range(q, last, hi - 1), depth)?
+    if metadata.terms.len() != left.terms.len() { return Err(sql_error(1, "row value misused")) }
+    while i < hi - 1 {
+        let next = sql_find(q, i, hi - 1, ",")
+        var rhs = if i == last { metadata } else { row_expression(db, q, scope, rows, group, row_value_range(q, i, next), depth)? }
+        if rhs.terms.len() != left.terms.len() { return Err(sql_error(1, "row value misused")) }
+        for j in 0..rhs.terms.len() {
+            rhs.terms[j].affinity = metadata.terms[j].affinity
+            rhs.terms[j].explicit = metadata.terms[j].explicit
+            rhs.terms[j].declared = metadata.terms[j].declared
+        }
+        let eq = row_compare(db, q, scope, rows, group, depth, &mut left, &rhs, "=", member = true)?
+        if truth(eq) && !scope.checking { return Ok(eq) }
+        if eq.kind == Kind.Null { result = NIL }
+        i = next + 1
+    }
+    Ok(result)
+}

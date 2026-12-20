@@ -1,0 +1,155 @@
+use os.file
+use sqlite
+use std.os.path
+use std.os.temp
+use std.str
+
+fn verify_tree(db: &mut sqlite.Database, count: i64) {
+    var q = sqlite.query(db, "SELECT count(*),rtreecheck('geo') FROM geo").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == count)
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "ok"))
+    sqlite.finalize(q).unwrap()
+}
+
+fn run_tree(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "PRAGMA page_size=512; PRAGMA encoding='UTF-16be'; PRAGMA auto_vacuum=FULL; CREATE TABLE docs(k INT PRIMARY KEY); CREATE VIRTUAL TABLE geo USING rtree_i32(id,minX,maxX,minY,maxY,minZ,maxZ,minT,maxT,minQ,maxQ,+label TEXT,+num INTEGER); CREATE INDEX by_k ON docs(k DESC); WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<=578) INSERT INTO geo SELECT i-123,i+0.1,i+1.5,-i,0,i,i+4,i-100,i,i*i,i*i+1,'hello'||i,i FROM n").unwrap()
+    verify_tree(&mut db, 579)
+    var levels = sqlite.query(&mut db, "SELECT hex(substr(data,1,2)),length(data) FROM geo_node WHERE nodeno=1").unwrap()
+    assert(sqlite.step(&mut levels).unwrap() && str.eq(sqlite.text(&levels, 0).unwrap(), "0002"))
+    assert(sqlite.integer(&levels, 1).unwrap() == 448)
+    sqlite.finalize(levels).unwrap()
+    sqlite.close(db).unwrap()
+    var saved = sqlite.open(name).unwrap()
+    verify_tree(&mut saved, 579)
+    var q = sqlite.query(&mut saved, "SELECT rowid,minX,maxX,label,num FROM geo WHERE minX<=1 AND maxX>=2").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == -122)
+    assert(sqlite.integer(&q, 1).unwrap() == 1 && sqlite.integer(&q, 2).unwrap() == 2)
+    assert(str.eq(sqlite.text(&q, 3).unwrap(), "hello1") && sqlite.integer(&q, 4).unwrap() == 1)
+    assert(!sqlite.step(&mut q).unwrap())
+    sqlite.finalize(q).unwrap()
+    sqlite.exec(&mut saved, "DELETE FROM geo WHERE id<32; UPDATE geo SET minX=minX-1, label=upper(label); INSERT INTO docs VALUES(32)").unwrap()
+    verify_tree(&mut saved, 425)
+    sqlite.close(saved).unwrap()
+    var reopened = sqlite.open(name).unwrap()
+    var match_row = sqlite.query(&mut reopened, "SELECT label FROM docs JOIN geo ON id=k AND minX=154").unwrap()
+    assert(sqlite.step(&mut match_row).unwrap() && str.eq(sqlite.text(&match_row, 0).unwrap(), "HELLO155"))
+    sqlite.finalize(match_row).unwrap()
+    sqlite.exec(&mut reopened, "DROP TABLE geo; INSERT INTO docs VALUES(44)").unwrap()
+    sqlite.close(reopened).unwrap()
+    var final_db = sqlite.open(name).unwrap()
+    var remaining = sqlite.query(&mut final_db, "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'geo%'").unwrap()
+    assert(sqlite.step(&mut remaining).unwrap() && sqlite.integer(&remaining, 0).unwrap() == 0)
+    sqlite.finalize(remaining).unwrap()
+    sqlite.close(final_db).unwrap()
+}
+
+#[test]
+fn multi_level_rtree_persists_and_drops_shadows() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-rtree-", fn(root: &[u8]) {
+        path.join(&mut name, root, "tree.db")
+        run_tree(&name)
+    }).unwrap()
+}
+
+#[test]
+fn virtual_table_rounding_and_transactions() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE IF NOT EXISTS geo USING rtree(id,minX,maxX,minY,maxY,+payload BLOB); INSERT INTO geo VALUES(NULL,1.2,3.8,-3.8,-1.2,x'CAFE')").unwrap()
+    assert(sqlite.last_insert_rowid(&db) == 1)
+    var q = sqlite.query(&mut db, "SELECT minX,maxX,minY,maxY,hex(payload) FROM geo").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.real(&q, 0).unwrap() == 1.1999998092651367 && sqlite.real(&q, 1).unwrap() == 3.8000004291534424)
+    assert(sqlite.real(&q, 2).unwrap() == -3.8000004291534424 && sqlite.real(&q, 3).unwrap() == -1.1999998092651367)
+    assert(str.eq(sqlite.text(&q, 4).unwrap(), "CAFE"))
+    sqlite.finalize(q).unwrap()
+    sqlite.exec(&mut db, "BEGIN; UPDATE geo SET id=2; INSERT INTO geo VALUES(3,0,1,0,1,NULL); SAVEPOINT p; DELETE FROM geo; ROLLBACK TO p").unwrap()
+    verify_tree(&mut db, 2)
+    assert(sqlite.exec(&mut db, "UPDATE geo SET minX=maxX+1").is_err())
+    sqlite.exec(&mut db, "ROLLBACK; INSERT OR IGNORE INTO geo VALUES(2,1,-1,0,0,NULL); INSERT OR REPLACE INTO geo VALUES(1,1,1,1,1,7)").unwrap()
+    verify_tree(&mut db, 1)
+    var info = sqlite.query(&mut db, "PRAGMA table_list(geo)").unwrap()
+    assert(sqlite.step(&mut info).unwrap() && str.eq(sqlite.text(&info, 2).unwrap(), "virtual") && sqlite.integer(&info, 3).unwrap() == 6)
+    sqlite.finalize(info).unwrap()
+    var shadow = sqlite.query(&mut db, "PRAGMA table_list(geo_node)").unwrap()
+    assert(sqlite.step(&mut shadow).unwrap() && str.eq(sqlite.text(&shadow, 2).unwrap(), "shadow"))
+    sqlite.finalize(shadow).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn unsupported_modules_and_direct_shadow_writes_fail() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE geo USING rtree_i32(k,lo,hi); CREATE TABLE regular(x); ALTER TABLE regular RENAME TO docs").unwrap()
+    for sql in [
+        "CREATE VIRTUAL TABLE bad USING unregistered(a,b,c)",
+        "CREATE VIRTUAL TABLE bad USING rtree(id,x)",
+        "CREATE VIRTUAL TABLE bad USING rtree(id,x,x)",
+        "CREATE VIRTUAL TABLE bad USING rtree(id,+tag,x,y)",
+        "CREATE VIRTUAL TABLE bad USING rtree(id,x,y,z)",
+        "CREATE VIRTUAL TABLE bad USING rtree(id,a,b,c,d,e,f,g,h,i,j,k,l)",
+        "INSERT INTO geo VALUES(1,2,-1)",
+        "INSERT INTO geo VALUES(1,1,2) ON CONFLICT DO NOTHING",
+        "INSERT INTO geo_rowid VALUES(1,1)",
+        "DELETE FROM geo_node",
+        "DROP TABLE geo_parent",
+        "CREATE INDEX forbidden ON geo(lo)",
+        "CREATE TRIGGER blocked AFTER INSERT ON geo BEGIN SELECT 1; END",
+        "ALTER TABLE geo ADD COLUMN extra",
+    ] { assert(sqlite.exec(&mut db, sql).is_err()) }
+    verify_tree(&mut db, 0)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn virtual_rowid_and_rename() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE geo USING rtree_i32(id,lo,hi,+name TEXT)").unwrap()
+    var q = sqlite.query(&mut db, "INSERT INTO geo(rowid,id,lo,hi,name) VALUES(12,NULL,2,4,'a'),(NULL,9,-1,0,'b') RETURNING rowid,id,name").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == 12 && sqlite.is_null(&q, 1).unwrap())
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == -1 && sqlite.integer(&q, 1).unwrap() == 9)
+    sqlite.finalize(q).unwrap()
+    sqlite.exec(&mut db, "UPDATE geo SET rowid=9; UPDATE geo SET id=NULL WHERE id=9; CREATE TABLE clash_node(k)").unwrap()
+    assert(sqlite.exec(&mut db, "ALTER TABLE geo RENAME TO clash").is_err())
+    verify_tree(&mut db, 2)
+    sqlite.exec(&mut db, "ALTER TABLE geo RENAME TO [map data]").unwrap()
+    var ids = sqlite.query(&mut db, "SELECT rowid,id,name,rtreecheck('map data') FROM [map data] ORDER BY id").unwrap()
+    for i in 1..3 {
+        assert(sqlite.step(&mut ids).unwrap() && sqlite.integer(&ids, 0).unwrap() == i as i64 && sqlite.integer(&ids, 1).unwrap() == i as i64)
+        assert(str.eq(sqlite.text(&ids, 3).unwrap(), "ok"))
+    }
+    sqlite.finalize(ids).unwrap()
+    assert(sqlite.exec(&mut db, "DELETE FROM [map data_node]").is_err())
+    sqlite.close(db).unwrap()
+}
+
+fn damaged_tree(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE geo USING rtree_i32(id,lo,hi); INSERT INTO geo VALUES(1001,16909060,84281096)").unwrap()
+    sqlite.close(db).unwrap()
+    var raw: [u8; >..] = []
+    let _ = file.read_to(name, &mut raw).unwrap()
+    let bounds: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    let pos = str.find_str(&raw, &bounds).unwrap()
+    // The node row remains well-formed SQLite, but the leaf id no longer
+    // agrees with the _rowid shadow table.
+    raw[pos - 1] = raw[pos - 1] ^ 1
+    file.write_all(name, &raw).unwrap()
+    match sqlite.open(name) {
+        Ok(conn) => { sqlite.close(conn).unwrap(); assert(false) }
+        Err(_) => {}
+    }
+    var after: [u8; >..] = []
+    let _ = file.read_to(name, &mut after).unwrap()
+    assert(str.eq(&raw, &after))
+}
+
+#[test]
+fn rtree_rejects_mismatched_shadows() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-rtree-bad-", fn(root: &[u8]) {
+        path.join(&mut name, root, "tree.db")
+        damaged_tree(&name)
+    }).unwrap()
+}

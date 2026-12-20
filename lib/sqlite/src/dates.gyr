@@ -1,0 +1,404 @@
+// Gregorian calendar arithmetic uses signed milliseconds since the Unix
+// epoch. SQLite's Julian day zero is noon on -4713-11-24, in UTC.
+use os.clock
+use std.time as cal
+use std.encoding.num
+use std.str
+
+fn date_function(name: &[u8]) -> bool {
+    str.eq_ignore_case(name, "date") || str.eq_ignore_case(name, "time") || str.eq_ignore_case(name, "datetime") || str.eq_ignore_case(name, "julianday") || str.eq_ignore_case(name, "unixepoch") || str.eq_ignore_case(name, "strftime") || str.eq_ignore_case(name, "timediff") || str.eq_ignore_case(name, "current_date") || str.eq_ignore_case(name, "current_time") || str.eq_ignore_case(name, "current_timestamp")
+}
+
+const DAY_MS: i64 = 86400000
+const JULIAN_ZERO: i64 = -210866760000000
+const YEAR_10000: i64 = 253402300800000
+struct SqlDate { ms: i64, subsec: bool, hour24: bool, utc: bool, overflow: i64 }
+const EPOCH_DATE: SqlDate = SqlDate { ms: 0, subsec: false, hour24: false, utc: false, overflow: 0 }
+
+fn date_digits(s: &[u8], i: usize, n: usize) -> Result<i64, ()> {
+    if i + n > s.len() { return Err(()) }
+    var value: i64 = 0
+    for pos in i..i + n {
+        if !str.is_digit(s[pos]) { return Err(()) }
+        value = value * 10 + (s[pos] - 48) as i64
+    }
+    Ok(value)
+}
+
+fn date_char(s: &[u8], at: usize, c: u8) -> bool { at < s.len() && s[at] == c }
+
+// Parse HH:MM[:SS[.fraction]]. Keep millisecond precision even when
+// the input gives more digits, without rounding into a leap second.
+fn date_clock(s: &[u8], start: usize) -> Result<(i64, usize), ()> {
+    if !date_char(s, start + 2, b':') { return Err(()) }
+    let h = date_digits(s, start, 2)?
+    let m = date_digits(s, start + 3, 2)?
+    if h > 24 || m > 59 { return Err(()) }
+    var ms = (h * 60 + m) * 60000
+    var i = start + 5
+    if date_char(s, i, b':') {
+        let sec = date_digits(s, i + 1, 2)?
+        if sec > 59 { return Err(()) }
+        ms += sec * 1000
+        i += 3
+        if date_char(s, i, b'.') {
+            i += 1
+            if i == s.len() || !str.is_digit(s[i]) { return Err(()) }
+            var fraction: i64 = 0
+            var scale: i64 = 100
+            let first = i
+            while i < s.len() && str.is_digit(s[i]) {
+                if scale > 0 { fraction += (s[i] - 48) as i64 * scale; scale /= 10 } else if i == first + 3 && s[i] >= 53 && fraction < 999 { fraction += 1 }
+                i += 1
+            }
+            ms += fraction
+        }
+    }
+    Ok((ms, i))
+}
+
+fn date_set_day(d: &mut SqlDate, year: i32, month: u8, day: u8) {
+    d.ms = cal.days_from_civil(year, month, day) * DAY_MS
+    let last = cal.days_in_month(year, month)
+    d.overflow = if day > last { (day - last) as i64 } else { 0 }
+}
+
+fn date_iso(s: &[u8]) -> Result<SqlDate, ()> {
+    var d = EPOCH_DATE
+    var i: usize = 0
+    let negative = date_char(s, 0, b'-')
+    if negative { i += 1 }
+    if date_char(s, i + 4, b'-') && date_char(s, i + 7, b'-') {
+        let year = date_digits(s, i, 4)? as i32
+        let month = date_digits(s, i + 5, 2)? as u8
+        let day = date_digits(s, i + 8, 2)? as u8
+        if month == 0 || month > 12 || day == 0 || day > 31 { return Err(()) }
+        date_set_day(&mut d, if negative { -year } else { year }, month, day)
+        i += 10
+        while i < s.len() && (s[i] == 84 || (s[i] == 32 || s[i] >= 9 && s[i] <= 13)) { i += 1 }
+        if i == s.len() { return Ok(d) }
+    } else {
+        if negative { return Err(()) }
+        date_set_day(&mut d, 2000, 1, 1)
+    }
+    let (ms, next) = date_clock(s, i)?
+    d.hour24 = ms >= DAY_MS
+    d.ms += ms
+    i = next
+    while i < s.len() && (s[i] == 32 || s[i] >= 9 && s[i] <= 13) { i += 1 }
+    if i == s.len() { return Ok(d) }
+    if str.eq_ignore_case(&s[i..s.len()], "z") { d.utc = true; return Ok(d) }
+    if i + 6 != s.len() || (s[i] != 43 && s[i] != 45) || s[i + 3] != 58 { return Err(()) }
+    let h = date_digits(s, i + 1, 2)?
+    let m = date_digits(s, i + 4, 2)?
+    if h > 14 || m > 59 { return Err(()) }
+    let offset = (h * 60 + m) * 60000
+    d.ms += if s[i] == 45 { offset } else { -offset }
+    if offset != 0 { d.hour24 = false }
+    d.utc = true
+    Ok(d)
+}
+
+fn date_civil(ms: i64) -> cal.DateTime { cal.from_timestamp(cal.from_unix_millis(ms)) }
+fn date_day(ms: i64) -> i64 { (ms - JULIAN_ZERO + DAY_MS / 2) / DAY_MS - 2440588 }
+fn date_weekday(days: i64) -> i64 { ((days + 4) % 7 + 7) % 7 }
+fn date_valid(ms: i64) -> bool { ms >= JULIAN_ZERO && ms < YEAR_10000 }
+
+fn date_shift_months(d: &mut SqlDate, months: i64) {
+    let t = date_civil(d.ms)
+    let offset = d.ms - date_day(d.ms) * DAY_MS
+    let total = t.year as i64 * 12 + t.month as i64 - 1 + months
+    let m = (total % 12 + 12) % 12
+    date_set_day(d, ((total - m) / 12) as i32, (m + 1) as u8, t.day)
+    d.ms += offset
+}
+
+fn date_subsec(s: &[u8]) -> bool { str.eq_ignore_case(s, "subsec") || str.eq_ignore_case(s, "subsecond") }
+
+fn date_shift_text(d: &mut SqlDate, s: &[u8]) -> Result<(), ()> {
+    let sign: i64 = if s[0] == 45 { -1 } else { 1 }
+    var i: usize = 1
+    if date_char(s, 5, 45) && date_char(s, 8, 45) {
+        let years = date_digits(s, 1, 4)?
+        let months = date_digits(s, 6, 2)?
+        let days = date_digits(s, 9, 2)?
+        if months >= 12 || days >= 31 { return Err(()) }
+        date_shift_months(d, sign * (years * 12 + months))
+        d.ms += sign * days * DAY_MS
+        if s.len() == 11 { return Ok(()) }
+        if !date_char(s, 11, 32) { return Err(()) }
+        i = 12
+    }
+    let (ms, last) = date_clock(s, i)?
+    if last != s.len() { return Err(()) }
+    d.ms += sign * ms
+    Ok(())
+}
+
+fn date_modify(d: &mut SqlDate, s: &[u8]) -> Result<(), ()> {
+    if date_subsec(s) { d.subsec = true; return Ok(()) }
+    d.hour24 = false
+    let overflow = d.overflow
+    d.overflow = 0
+    if str.eq_ignore_case(s, "floor") { d.ms -= overflow * DAY_MS; return Ok(()) }
+    if str.eq_ignore_case(s, "ceiling") { return Ok(()) }
+    if str.eq_ignore_case(s, "localtime") {
+        d.ms += clock.local_offset_at(cal.from_unix_millis(d.ms)) as i64 * 60000
+        d.utc = false
+        return Ok(())
+    }
+    if str.eq_ignore_case(s, "utc") {
+        if !d.utc {
+            let original = d.ms
+            for _i in 0..3 {
+                d.ms = original - clock.local_offset_at(cal.from_unix_millis(d.ms)) as i64 * 60000
+            }
+            d.utc = true
+        }
+        return Ok(())
+    }
+    if str.eq_ignore_case(s, "start of day") { d.ms = date_day(d.ms) * DAY_MS; return Ok(()) }
+    if str.eq_ignore_case(s, "start of month") || str.eq_ignore_case(s, "start of year") {
+        let t = date_civil(d.ms)
+        date_set_day(d, t.year, if s.len() == 13 { 1 } else { t.month }, 1)
+        return Ok(())
+    }
+    if s.len() == 9 && str.eq_ignore_case(&s[0..8], "weekday ") {
+        let day = date_digits(s, 8, 1)?
+        if day > 6 { return Err(()) }
+        d.ms += (day - date_weekday(date_day(d.ms)) + 7) % 7 * DAY_MS
+        return Ok(())
+    }
+    if s.len() > 0 && (s[0] == 43 || s[0] == 45) && (date_char(s, 3, 58) || date_char(s, 5, 45)) { return date_shift_text(d, s) }
+    let space = str.find(s, 32).unwrap_or(s.len())
+    if space == s.len() { return Err(()) }
+    var amount = str.parse_f64(&s[0..space]).unwrap_or(1000000000000.0)
+    if !(amount >= -500000000000.0 && amount <= 500000000000.0) { return Err(()) }
+    let rest = str.trim_start(&s[space..s.len()])
+    let end = if rest.len() > 0 && str.lower(rest[rest.len() - 1]) == 115 { rest.len() - 1 } else { rest.len() }
+    let unit = &rest[0..end]
+    var factor: i64 = 0
+    if str.eq_ignore_case(unit, "second") { factor = 1000 } else if str.eq_ignore_case(unit, "minute") { factor = 60000 } else if str.eq_ignore_case(unit, "hour") { factor = 3600000 } else if str.eq_ignore_case(unit, "day") { factor = DAY_MS } else if str.eq_ignore_case(unit, "month") || str.eq_ignore_case(unit, "year") {
+        let years = unit.len() == 4
+        if amount > 200000.0 || amount < -200000.0 { return Err(()) }
+        let whole = amount as i64
+        date_shift_months(d, if years { whole * 12 } else { whole })
+        amount -= whole as f64
+        factor = if years { 365 * DAY_MS } else { 30 * DAY_MS }
+    } else { return Err(()) }
+    let delta = amount * factor as f64
+    if delta < -500000000000000.0 || delta > 500000000000000.0 { return Err(()) }
+    d.ms += (if delta < 0.0 { delta - 0.5 } else { delta + 0.5 }) as i64
+    Ok(())
+}
+
+fn date_input(q: &mut Context, args: &[Cell]) -> Result<SqlDate, ()> {
+    var d = EPOCH_DATE
+    var i: usize = 0
+    if args.len() == 0 || str.eq_ignore_case(data(args[0]), "now") || date_subsec(data(args[0])) {
+        if q.now_ms == 0 { q.now_ms = cal.unix_millis(clock.timestamp()) }
+        d.ms = q.now_ms
+        d.utc = true
+        if args.len() != 0 && !date_subsec(data(args[0])) { i = 1 }
+    } else {
+        let v = args[0]
+        if v.kind == Kind.Null { return Err(()) }
+        i = 1
+        let text = str.trim(data(v))
+        let numeric = if v.kind == Kind.Integer || v.kind == Kind.Real { Some(sql_float(v)) } else { str.parse_f64(text) }
+        let modifier = if i < args.len() { args[i] } else { NIL }
+        let epoch = str.eq_ignore_case(data(modifier), "unixepoch")
+        let julian = str.eq_ignore_case(data(modifier), "julianday")
+        let auto = str.eq_ignore_case(data(modifier), "auto")
+        if epoch || julian || auto { i += 1 }
+        if let Some(value) = numeric {
+            if epoch || auto && (value < 0.0 || value >= 5373484.5) {
+                if !(value >= -210866760000.0 && value < 253402300800.0) { return Err(()) }
+                d.ms = (value * 1000.0 - JULIAN_ZERO as f64 + 0.5) as i64 + JULIAN_ZERO
+            } else {
+                if !(value >= 0.0 && value < 5373484.5) { return Err(()) }
+                d.ms = (value * DAY_MS as f64 + 0.5) as i64 + JULIAN_ZERO
+            }
+        } else {
+            if epoch || julian { return Err(()) }
+            d = date_iso(text)?
+        }
+    }
+    if !date_valid(d.ms) { return Err(()) }
+    while i < args.len() {
+        date_modify(&mut d, data(args[i]))?
+        if !date_valid(d.ms) { return Err(()) }
+        i += 1
+    }
+    Ok(d)
+}
+
+fn date_pad(out: &mut [u8; >..], value: i64, width: usize, pad: u8) {
+    var n = value
+    if n < 0 { out.push(45); n = -n }
+    var buf: [u8; 20] = [0; 20]
+    var start: usize = 20
+    loop {
+        start -= 1
+        buf[start] = 48 + (n % 10) as u8
+        n /= 10
+        if n == 0 { break }
+    }
+    while 20 - start < width { start -= 1; buf[start] = pad }
+    out.extend(&buf[start..20])
+}
+
+fn date_ymd(out: &mut [u8; >..], year: i64, month: i64, day: i64) {
+    date_pad(out, year, 4, 48)
+    out.push(45)
+    date_pad(out, month, 2, 48)
+    out.push(45)
+    date_pad(out, day, 2, 48)
+}
+
+fn date_hms(out: &mut [u8; >..], h: i64, m: i64, sec: i64, fraction: i64) {
+    date_pad(out, h, 2, 48)
+    out.push(58)
+    date_pad(out, m, 2, 48)
+    if sec < 0 { return }
+    out.push(58)
+    date_pad(out, sec, 2, 48)
+    if fraction >= 0 { out.push(46); date_pad(out, fraction, 3, 48) }
+}
+
+fn date_julian(ms: i64) -> f64 { (ms - JULIAN_ZERO) as f64 / DAY_MS as f64 }
+fn date_epoch_text(out: &mut [u8; >..], d: SqlDate) {
+    if !d.subsec { str.push_i64(out, cal.from_unix_millis(d.ms).secs); return }
+    var ms = d.ms
+    if ms < 0 { out.push(45); ms = -ms }
+    str.push_i64(out, ms / 1000)
+    out.push(46)
+    date_pad(out, ms % 1000, 3, 48)
+}
+
+fn date_format(d: SqlDate, format: &[u8], out: &mut [u8; >..]) -> bool {
+    var t = date_civil(d.ms)
+    if d.hour24 { t = date_civil(d.ms - DAY_MS); t.hour = 24 }
+    let h = t.hour as i64
+    let m = t.minute as i64
+    let sec = t.second as i64
+    let millis = (t.nanos / 1000000) as i64
+    let days = cal.days_from_civil(t.year, t.month, t.day)
+    let ordinal = cal.day_of_year(t.year, t.month, t.day) as i64
+    let sunday = date_weekday(days)
+    let monday = (sunday + 6) % 7
+    let thursday = cal.civil_from_days(days + 3 - monday)
+    var i: usize = 0
+    while i < format.len() {
+        if out.len() + 40 > POOL_BYTES { return false }
+        let c = format[i]
+        i += 1
+        if c != 37 { out.push(c); continue }
+        if i >= format.len() { return false }
+        let code = format[i]
+        i += 1
+        match code {
+            b'%' => out.push(37),
+            b'F' => date_ymd(out, t.year as i64, t.month as i64, t.day as i64),
+            b'T' => date_hms(out, h, m, sec, -1),
+            b'R' => date_hms(out, h, m, -1, -1),
+            b'Y' => date_pad(out, t.year as i64, 4, 48),
+            b'm' => date_pad(out, t.month as i64, 2, 48),
+            b'd' | b'e' => date_pad(out, t.day as i64, 2, if code == 100 { 48 } else { 32 }),
+            b'H' | b'k' => date_pad(out, h, 2, if code == 72 { 48 } else { 32 }),
+            b'I' | b'l' => date_pad(out, (h + 11) % 12 + 1, 2, if code == 73 { 48 } else { 32 }),
+            b'M' => date_pad(out, m, 2, 48),
+            b'S' => date_pad(out, sec, 2, 48),
+            b'f' => { date_pad(out, sec, 2, 48); out.push(46); date_pad(out, millis, 3, 48) }
+            b'p' => { if h >= 12 { out.extend("PM") } else { out.extend("AM") } }
+            b'P' => { if h >= 12 { out.extend("pm") } else { out.extend("am") } }
+            b's' => date_epoch_text(out, d),
+            b'J' => {
+                var buf: [u8; 64] = [0; 64]
+                let n = num.format_f64_bits(num.to_bits(date_julian(d.ms)), &mut buf)
+                let end = if n > 2 && buf[n - 2] == 46 && buf[n - 1] == 48 { n - 2 } else { n }
+                out.extend(&buf[0..end])
+            }
+            b'j' => date_pad(out, ordinal, 3, 48),
+            b'w' => date_pad(out, sunday, 1, 48),
+            b'u' => date_pad(out, monday + 1, 1, 48),
+            b'U' => date_pad(out, (ordinal + 6 - sunday) / 7, 2, 48),
+            b'W' => date_pad(out, (ordinal + 6 - monday) / 7, 2, 48),
+            b'G' => date_pad(out, thursday.year as i64, 4, 48),
+            b'g' => date_pad(out, thursday.year as i64 % 100, 2, 48),
+            b'V' => date_pad(out, (cal.day_of_year(thursday.year, thursday.month, thursday.day) as i64 + 6) / 7, 2, 48),
+            _ => return false,
+        }
+    }
+    true
+}
+
+// Months are calendar shifts. Borrow a month when shifting the second
+// argument by the nominal difference would pass the target date.
+fn date_difference(out: &mut [u8; >..], a: SqlDate, b: SqlDate) {
+    let x = date_civil(a.ms)
+    let y = date_civil(b.ms)
+    let sign: i64 = if a.ms < b.ms { -1 } else { 1 }
+    var months = (x.year - y.year) as i64 * 12 + x.month as i64 - y.month as i64
+    var adjusted = b
+    date_shift_months(&mut adjusted, months)
+    while (a.ms - adjusted.ms) * sign < 0 {
+        months -= sign
+        adjusted = b
+        date_shift_months(&mut adjusted, months)
+    }
+    let delta = (a.ms - adjusted.ms) * sign
+    out.push(if sign < 0 { 45 } else { 43 })
+    date_ymd(out, months * sign / 12, months * sign % 12, delta / DAY_MS)
+    out.push(32)
+    date_hms(out, delta / 3600000 % 24, delta / 60000 % 60, delta / 1000 % 60, delta % 1000)
+}
+
+fn sql_date(q: &mut Context, name: &[u8], args: &[Cell]) -> Result<Cell, Error> {
+    let diff = str.eq_ignore_case(name, "timediff")
+    let format = str.eq_ignore_case(name, "strftime")
+    if diff && args.len() != 2 || args.len() != 0 && (str.eq_ignore_case(name, "current_timestamp") || str.eq_ignore_case(name, "current_time") || str.eq_ignore_case(name, "current_date")) {
+        return Err(sql_error(1, "wrong number of arguments to date function"))
+    }
+    if format && (args.len() == 0 || args[0].kind == Kind.Null) { return Ok(NIL) }
+    let lo: usize = if format { 1 } else { 0 }
+    let hi: usize = if diff { 1 } else { args.len() }
+    if q.stored_expression {
+        if lo == hi { return Err(non_deterministic()) }
+        for i in lo..args.len() {
+            let s = data(args[i])
+            if (i == lo || diff) && (str.eq_ignore_case(s, "now") || date_subsec(s)) || str.eq_ignore_case(s, "localtime") || str.eq_ignore_case(s, "utc") { return Err(non_deterministic()) }
+        }
+    }
+    let d = match date_input(q, &args[lo..hi]) {
+        Ok(value) => value,
+        Err(_) => return Ok(NIL),
+    }
+    if str.eq_ignore_case(name, "julianday") { return Ok(real_cell(date_julian(d.ms))) }
+    if str.eq_ignore_case(name, "unixepoch") {
+        if d.subsec { return Ok(real_cell(d.ms as f64 / 1000.0)) }
+        return Ok(int_cell(cal.from_unix_millis(d.ms).secs))
+    }
+    var out: [u8; >..] = []
+    if diff {
+        let b = match date_input(q, &args[1..2]) {
+            Ok(value) => value,
+            Err(_) => return Ok(NIL),
+        }
+        date_difference(&mut out, d, b)
+    } else if format {
+        let pattern = sql_text(&mut q.pool, args[0])?
+        if !date_format(d, data(pattern), &mut out) { return Ok(NIL) }
+    } else {
+        let only_date = str.eq_ignore_case(name, "date") || str.eq_ignore_case(name, "current_date")
+        let only_time = str.eq_ignore_case(name, "time") || str.eq_ignore_case(name, "current_time")
+        var t = date_civil(d.ms)
+        if d.hour24 { t = date_civil(d.ms - DAY_MS); t.hour = 24 }
+        if !only_time { date_ymd(&mut out, t.year as i64, t.month as i64, t.day as i64) }
+        if !only_date {
+            if !only_time { out.push(32) }
+            date_hms(&mut out, t.hour as i64, t.minute as i64, t.second as i64, if d.subsec { (t.nanos / 1000000) as i64 } else { -1 })
+        }
+    }
+    store_text(&mut q.pool, &out)
+}

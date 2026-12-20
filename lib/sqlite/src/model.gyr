@@ -1,0 +1,235 @@
+use hal.host
+use os.sys
+use std.str
+
+pub enum Kind { Null, Integer, Real, Text, Blob }
+pub enum Value { Null, Integer(i64), Real(f64), Text(&[u8]), Blob(&[u8]), ZeroBlob(usize) }
+
+// All cell payloads are immutable. Each owner has an independent arena.
+// A statement copies bound data and materialized results into its arena.
+struct Cell { json_value: bool, kind: Kind, i: i64, r: f64, addr: usize, len: usize }
+const NIL: Cell = Cell { json_value: false, kind: Kind.Null, i: 0, r: 0.0, addr: 0, len: 0 }
+const NO: usize = 0xFFFF_FFFF
+const MAX_INDEXES: usize = 64
+const MAX_TABLES: usize = 64
+const MAX_RESULT_COLUMNS: usize = 64
+const MAX_COLUMNS: usize = MAX_RESULT_COLUMNS
+const MAX_PARAMETERS: usize = 32766
+const MAX_TOKENS: usize = 65536
+const MAX_ROWS: usize = 32768
+const POOL_BYTES: usize = 16 * 1024 * 1024
+
+struct Pool { base: usize, used: usize }
+const FK_NO_ACTION: u8 = 0
+const FK_CASCADE: u8 = 1
+const FK_SET_NULL: u8 = 2
+const FK_SET_DEFAULT: u8 = 3
+const FK_RESTRICT: u8 = 4
+struct KeySpec { policy: Conflict, partial_mask: u64, count: usize, cols: [usize; MAX_COLUMNS], desc: [bool; MAX_COLUMNS], collations: [u8; MAX_COLUMNS], spelling: [u8; MAX_COLUMNS], primary: bool }
+const EMPTY_KEY: KeySpec = KeySpec { policy: Conflict.Default, partial_mask: 0, count: 0, cols: [0; MAX_COLUMNS], desc: [false; MAX_COLUMNS], collations: [COLL_BINARY; MAX_COLUMNS], spelling: [0; MAX_COLUMNS], primary: false }
+struct Column { null_policy: Conflict, generated: u8, generation_sql: Cell, name: Cell, declared: Cell, collation: u8, spelling: u8, pk: bool, pk_pos: usize, unique: bool, required: bool, default_value: Cell, default_sql: Cell, dynamic_default: bool }
+struct Table { fts_delete: bool, fts_detail: FtsDetail, fts_docsize: bool, prefixes: [usize; ..31], tokenizer: FtsTokenizer, module_name: Cell, module_args: Cell, module: u8, coords: usize, shadow: bool, references: [ForeignKey; ..MAX_COLUMNS], parts: [ForeignPart; ..MAX_COLUMNS], ipk_policy: Conflict, checks: [Cell; ..MAX_COLUMNS], generation_order: [usize; ..MAX_COLUMNS], without_rowid: bool, name: Cell, sql: Cell, count: usize, cols: [Column; MAX_COLUMNS], ipk: usize, keys: [KeySpec; MAX_COLUMNS], nkey: usize, strict: bool, auto_inc: bool, pending_id: i64 }
+struct Row { table: usize, id: i64, partial_members: u64, cells: [Cell; MAX_RESULT_COLUMNS] }
+struct Index { terms: [Cell; MAX_COLUMNS], computed: bool, name: Cell, table: Cell, sql: Cell, predicate: Cell, key: KeySpec, unique: bool }
+struct View { name: Cell, sql: Cell }
+struct Trigger { binding: usize, instead: bool, name: Cell, table: Cell, sql: Cell }
+const EMPTY_ROW: Row = Row { table: NO, id: 0, partial_members: 0, cells: [NIL; MAX_RESULT_COLUMNS] }
+const EMPTY_COLUMN: Column = Column { null_policy: Conflict.Default, generated: 0, generation_sql: NIL, name: NIL, declared: NIL, collation: COLL_BINARY, spelling: 0, pk: false, pk_pos: 0, unique: false, required: false, default_value: NIL, default_sql: NIL, dynamic_default: false }
+const EMPTY_TABLE: Table = Table { fts_delete: false, fts_detail: FtsDetail.Full, fts_docsize: true, prefixes: [], tokenizer: DEFAULT_TOKENIZER, module_name: NIL, module_args: NIL, module: 0, coords: 0, shadow: false, references: [], parts: [], ipk_policy: Conflict.Default, checks: [], generation_order: [], without_rowid: false, name: NIL, sql: NIL, count: 0, cols: [EMPTY_COLUMN; MAX_COLUMNS], ipk: NO, keys: [EMPTY_KEY; MAX_COLUMNS], nkey: 0, strict: false, auto_inc: false, pending_id: -1 }
+const EMPTY_TRIGGER: Trigger = Trigger { binding: 0, instead: false, name: NIL, table: NIL, sql: NIL }
+
+struct Store {
+    schema_alias: [u8; ..256],
+    schema_id: usize,
+    refs: usize,
+    pool: Pool,
+    roots: [[usize; MAX_COLUMNS + 1]; MAX_TABLES],
+    change: u32,
+    page_size: usize,
+    reserved_bytes: u8,
+    page_count: usize,
+    freelist_count: usize,
+    schema_version: u32,
+    encoding: u32,
+    auto_vacuum: u32,
+    default_cache: u32,
+    user_version: u32,
+    app_id: u32,
+    wal: bool,
+    nt: usize,
+    tables: [Table; MAX_TABLES + 1], // extra slot for sqlite_schema in a SELECT
+    nix: usize,
+    indexes: [Index; MAX_INDEXES],
+    index_roots: [u32; MAX_INDEXES],
+    nview: usize,
+    views: [View; MAX_TABLES],
+    ntr: usize,
+    triggers: [Trigger; MAX_TABLES],
+    nr: usize,
+    rows: [Row; MAX_ROWS + 1], // extra slot for a candidate row at capacity
+}
+
+enum Tag { Word, Quoted, Number, String, Blob, Param, Symbol, End }
+struct Token { tag: Tag, value: Cell, raw: Cell, index: usize }
+const END_TOKEN: Token = Token { tag: Tag.End, value: NIL, raw: NIL, index: 0 }
+struct Context {
+    enclosing: ParentSource,
+    trigger_binding: usize,
+    in_view: bool,
+    cte_depth: usize,
+    module_log: usize,
+    fts: FtsQuery,
+    imports: [RemoteSource; ..MAX_TABLES],
+    schema_name: Cell,
+    owner: usize,
+    routed: bool,
+    stored_expression: bool,
+    forbid_rowid: bool,
+    dependencies: u64,
+    now_ms: i64,
+    case_sensitive_like: bool,
+    main_pragma: bool,
+    // Aggregates cannot nest. Reuse this workspace across output rows.
+    aggregate_inputs: [AggregateInput; MAX_ROWS],
+    // Nested scalar calls share the statement's token-sized argument stack.
+    scalar_top: usize,
+    scalar_args: [Cell; MAX_TOKENS / 2],
+    pool: Pool,
+    ntok: usize,
+    tokens: [Token; MAX_TOKENS],
+    params: [Cell; MAX_PARAMETERS],
+    keys: [Cell; MAX_PARAMETERS],
+    nparam: usize,
+    ncol: usize,
+    names: [Cell; MAX_RESULT_COLUMNS],
+    projection: [SubColumn; ..MAX_RESULT_COLUMNS],
+    initial_names: [Cell; MAX_RESULT_COLUMNS],
+    initial_count: usize,
+    changes: i32,
+    total: i32,
+    last_id: i64,
+    foreign_keys: bool,
+    recursive_triggers: bool,
+    ignore_checks: bool,
+    in_tx: bool,
+    rollback_error: bool,
+    fail_error: bool,
+    pending: Error,
+    with_write: bool,
+    write_subs: [Subquery; ..16],
+    nrow: usize,
+    rows: [Row; MAX_ROWS],
+}
+
+fn int_cell(n: i64) -> Cell { Cell { kind: Kind.Integer, i: n, ..NIL } }
+fn real_cell(n: f64) -> Cell { if n != n { NIL } else { Cell { kind: Kind.Real, r: n, ..NIL } } }
+
+static INTERNAL: u8 = 0
+
+// Only internal transient views. Public views are rooted at Statement.
+fn data(c: Cell) -> &mapped [u8] { host.view(&INTERNAL, c.addr, c.len) }
+
+fn literal(v: &[u8]) -> Cell {
+    let addr: usize = if v.len() == 0 { 0 } else { host.addr(v) }
+    Cell { json_value: false, kind: Kind.Text, addr: addr, len: v.len(), ..NIL }
+}
+
+fn reserve_bytes(p: &mut Pool, n: usize) -> Result<usize, Error> {
+    if n > POOL_BYTES - p.used { return Err(Error.TooLarge) }
+    let a = p.base + p.used
+    p.used += n
+    Ok(a)
+}
+
+fn copy_cell(pool: &mut Pool, c: Cell) -> Result<Cell, Error> {
+    if c.len == 0 { return Ok(Cell { addr: 0, ..c }) }
+    let a = reserve_bytes(pool, c.len)?
+    let dest = host.view_mut(pool, a, c.len)
+    let src = data(c)
+    for i in 0..c.len { dest[i] = src[i] }
+    Ok(Cell { addr: a, ..c })
+}
+
+fn store_text(pool: &mut Pool, v: &[u8]) -> Result<Cell, Error> {
+    copy_cell(pool, literal(v))
+}
+
+fn compare(a: Cell, b: Cell) -> i32 {
+    if a.kind == Kind.Null { return if b.kind == Kind.Null { 0 } else { -1 } }
+    if b.kind == Kind.Null { return 1 }
+    if a.kind == Kind.Text || a.kind == Kind.Blob {
+        if a.kind != b.kind { return if b.kind == Kind.Blob { -1 } else { 1 } }
+        return match str.cmp(data(a), data(b)) {
+            str.Ordering.Less => -1,
+            str.Ordering.Equal => 0,
+            str.Ordering.Greater => 1,
+        }
+    }
+    if b.kind == Kind.Text || b.kind == Kind.Blob { return -1 }
+    if a.kind == Kind.Integer && b.kind == Kind.Integer {
+        return if a.i < b.i { -1 } else if a.i > b.i { 1 } else { 0 }
+    }
+    let x = if a.kind == Kind.Integer { a.i as f64 } else { a.r }
+    let y = if b.kind == Kind.Integer { b.i as f64 } else { b.r }
+    if x < y { return -1 }
+    if x > y { return 1 }
+    // Equal rounded doubles can still represent different integers.
+    if a.kind == Kind.Integer {
+        if y >= 9223372036854775808.0 || a.i < y as i64 { return -1 }
+        if a.i > y as i64 { return 1 }
+    }
+    if b.kind == Kind.Integer {
+        if x >= 9223372036854775808.0 || b.i < x as i64 { return 1 }
+        if b.i > x as i64 { return -1 }
+    }
+    0
+}
+
+fn catalog_name(name: &[u8]) -> bool {
+    str.eq_ignore_case(name, "sqlite_master") || str.eq_ignore_case(name, "sqlite_schema")
+}
+
+fn find_table(db: &Store, name: &[u8]) -> usize {
+    // Statement-local CTEs are appended after persistent tables and take
+    // precedence over them during unqualified name resolution.
+    for i in (0..db.nt).rev() {
+        if str.eq_ignore_case(data(db.tables[i].name), name) { return i }
+    }
+    if db.nt > 0 && catalog_name(name) && catalog_name(data(db.tables[db.nt - 1].name)) { return db.nt - 1 }
+    NO
+}
+
+fn find_column(t: &Table, name: &[u8]) -> usize {
+    for i in 0..t.count {
+        if str.eq_ignore_case(data(t.cols[i].name), name) { return i }
+    }
+    NO
+}
+
+fn allocate(n: usize) -> Result<usize, Error> {
+    match sys.map_anon(n) {
+        Ok(a) => Ok(a),
+        Err(_) => Err(sql_error(7, "out of memory")),
+    }
+}
+
+fn new_context() -> Result<usize, Error> {
+    let size = host.size_of<Context>()
+    var a = allocate(size + POOL_BYTES)?
+    context(&mut a).pool.base = a + size
+    Ok(a)
+}
+
+fn context(owner: &mut usize) -> &mut mapped Context {
+    let a: usize = owner
+    &mut host.view_mut_as<Context, usize>(owner, a, 1)[0]
+}
+
+fn free_context(ptr: usize) {
+    let _ = sys.unmap_anon(ptr, host.size_of<Context>() + POOL_BYTES)
+}
+
+fn primary_key(t: &Table) -> usize {
+    for k in 0..t.nkey { if t.keys[k].primary { return k } }
+    NO
+}

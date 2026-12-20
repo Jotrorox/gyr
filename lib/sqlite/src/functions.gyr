@@ -1,0 +1,225 @@
+use std.str
+use std.str.utf8
+use std.bytes
+use hal.host
+use os.sys
+
+// Compute offsets in Unicode scalars for TEXT and bytes for BLOBs.
+// Clamp the requested range before converting either endpoint to usize.
+fn substring(pool: &mut Pool, args: &[Cell]) -> Result<Cell, Error> {
+    let binary = args[0].kind == Kind.Blob
+    let x = if binary { args[0] } else { sql_text(pool, args[0])? }
+    let raw = data(x)
+    let end = if binary { raw.len() } else { str.find(raw, 0).unwrap_or(raw.len()) }
+    let s = &raw[0..end]
+    let n = if binary { end } else { utf8.count(s).unwrap_or(end) }
+    let pos = sql_integer(args[1])
+    var start = if pos < 0 { n as i64 + pos } else if pos == 0 { 0 } else { pos - 1 }
+    var stop = n as i64
+    if args.len() == 3 {
+        let amount = sql_integer(args[2])
+        if amount < 0 {
+            stop = start
+            start = (start +? amount).unwrap_or(0)
+        } else {
+            let count = if pos == 0 && amount > 0 { amount - 1 } else { amount }
+            stop = (start +? count).unwrap_or(n as i64)
+        }
+    }
+    let left = start.max(0).min(n as i64) as usize
+    let right = stop.max(0).min(n as i64) as usize
+    let lo = if binary { left } else { utf8.index(s, left).unwrap_or(left) }
+    let hi = if binary { right } else { utf8.index(s, right).unwrap_or(right) }
+    if lo >= hi { return Ok(Cell { kind: x.kind, ..NIL }) }
+    Ok(Cell { addr: x.addr + lo, len: hi - lo, ..x })
+}
+
+fn trim_text(q: &mut Context, name: &[u8], args: &[Cell]) -> Result<Cell, Error> {
+    let x = sql_text(&mut q.pool, args[0])?
+    let s = data(x)
+    let set = if args.len() == 2 { sql_text(&mut q.pool, args[1])? } else { literal(" ") }
+    var lo: usize = 0
+    var hi = s.len()
+    if !str.eq_ignore_case(name, "rtrim") {
+        while lo < hi {
+            let n = utf8.len_of(s[lo]).max(1).min(hi - lo)
+            if str.find_str(data(set), &s[lo..lo + n]).is_none() { break }
+            lo += n
+        }
+    }
+    if !str.eq_ignore_case(name, "ltrim") {
+        while hi > lo {
+            var j = hi - 1
+            while j > lo && s[j] & 192 == 128 { j -= 1 }
+            if str.find_str(data(set), &s[j..hi]).is_none() { break }
+            hi = j
+        }
+    }
+    Ok(Cell { addr: x.addr + lo, len: hi - lo, ..x })
+}
+
+fn replace_text(q: &mut Context, args: &[Cell]) -> Result<Cell, Error> {
+    let source = sql_text(&mut q.pool, args[0])?
+    let s = data(source)
+    let key = data(sql_text(&mut q.pool, args[1])?)
+    let value = data(sql_text(&mut q.pool, args[2])?)
+    if key.len() == 0 { return Ok(source) }
+    var out: [u8; >..] = []
+    var i: usize = 0
+    while let Some(k) = str.find_str(&s[i..s.len()], key) {
+        if out.len() + k + value.len() > POOL_BYTES { return Err(Error.TooLarge) }
+        out.extend(&s[i..i + k])
+        out.extend(value)
+        i += k + key.len()
+    }
+    if i == 0 { return Ok(source) }
+    out.extend(&s[i..s.len()])
+    store_text(&mut q.pool, &out)
+}
+
+fn quoted_sql(q: &mut Context, v: Cell) -> Result<Cell, Error> {
+    if v.kind == Kind.Null { return Ok(literal("NULL")) }
+    if v.kind == Kind.Integer || v.kind == Kind.Real { return sql_text(&mut q.pool, v) }
+    var buf: [u8; >..] = []
+    if v.kind == Kind.Blob {
+        buf.extend("X'")
+        let digits: &[u8] = "0123456789ABCDEF"
+        for b in data(v) {
+            buf.push(digits[(b >> 4) as usize])
+            buf.push(digits[(b & 15) as usize])
+        }
+    } else {
+        buf.push(39)
+        for b in data(v) {
+            if b == 0 { break }
+            if b == 39 { buf.push(39) }
+            buf.push(b)
+        }
+    }
+    buf.push(39)
+    store_text(&mut q.pool, &buf)
+}
+
+fn sql_unhex(q: &mut Context, args: &[Cell]) -> Result<Cell, Error> {
+    let s = data(sql_text(&mut q.pool, args[0])?)
+    let ignored = if args.len() == 2 { sql_text(&mut q.pool, args[1])? } else { NIL }
+    var out: [u8; >..] = []
+    var i: usize = 0
+    while i < s.len() {
+        if !str.is_hex(s[i]) && str.find(data(ignored), s[i]).is_some() { i += 1; continue }
+        if i + 2 > s.len() || !str.is_hex(s[i]) || !str.is_hex(s[i + 1]) { return Ok(NIL) }
+        out.push(str.parse_hex(&s[i..i + 2]).unwrap_or(0) as u8)
+        i += 2
+    }
+    let v = store_text(&mut q.pool, &out)?
+    Ok(Cell { kind: Kind.Blob, ..v })
+}
+
+fn sql_concat(q: &mut Context, args: &[Cell], separated: bool) -> Result<Cell, Error> {
+    if separated && args[0].kind == Kind.Null { return Ok(NIL) }
+    let sep = if separated { sql_text(&mut q.pool, args[0])? } else { NIL }
+    var out: [u8; >..] = []
+    var first = true
+    let start: usize = if separated { 1 } else { 0 }
+    for i in start..args.len() {
+        if args[i].kind == Kind.Null { continue }
+        let v = sql_text(&mut q.pool, args[i])?
+        if out.len() + v.len + (if first { 0 } else { sep.len }) > POOL_BYTES { return Err(Error.TooLarge) }
+        if !first { out.extend(data(sep)) }
+        out.extend(data(v))
+        first = false
+    }
+    store_text(&mut q.pool, &out)
+}
+
+fn sql_random() -> Result<Cell, Error> {
+    var buf: [u8; 8] = [0; 8]
+    if sys.try_random(&mut buf).is_err() { return Err(io_failure()) }
+    let n = bytes.get_u64le(&buf, 0) as i64
+    Ok(int_cell(if n == -9223372036854775807 - 1 { 0 } else { n }))
+}
+
+fn extra_scalar(q: &mut Context, name: &[u8], args: &[Cell], encoding: u32, collation: u8) -> Result<Cell, Error> {
+    let n = args.len()
+    let x = args[0]
+    if n == 1 && str.eq_ignore_case(name, "unistr") { return unistr(q, x) }
+    if n == 1 && str.eq_ignore_case(name, "unistr_quote") { return unistr_quote(q, x) }
+    if n == 1 && str.eq_ignore_case(name, "subtype") { return Ok(int_cell(if x.json_value { 74 } else { 0 })) }
+    if n == 1 && str.eq_ignore_case(name, "quote") { return quoted_sql(q, x) }
+    if n == 1 && (str.eq_ignore_case(name, "zeroblob") || str.eq_ignore_case(name, "randomblob")) {
+        let random = str.eq_ignore_case(name, "randomblob")
+        let len = sql_integer(x).max(if random { 1 } else { 0 }) as usize
+        let a = reserve_bytes(&mut q.pool, len)?
+        let buf = host.view_mut(&mut q.pool, a, len)
+        if random {
+            if sys.try_random(buf).is_err() { return Err(io_failure()) }
+        } else { for i in 0..len { buf[i] = 0 } }
+        return Ok(Cell { kind: Kind.Blob, addr: a, len: len, ..NIL })
+    }
+    if str.eq_ignore_case(name, "char") {
+        var buf: [u8; >..] = []
+        for v in args {
+            let cp = sql_integer(v)
+            sql_codepoint(&mut buf, if cp < 0 || cp > 0x10ffff { 0xfffd } else { cp as u32 })
+        }
+        return store_text(&mut q.pool, &buf)
+    }
+    if str.eq_ignore_case(name, "concat") { return sql_concat(q, args, false) }
+    if n >= 2 && str.eq_ignore_case(name, "concat_ws") { return sql_concat(q, args, true) }
+    if n >= 2 && (str.eq_ignore_case(name, "if") || str.eq_ignore_case(name, "iif")) {
+        var i: usize = 0
+        while i + 1 < n {
+            if truth(args[i]) { return Ok(args[i + 1]) }
+            i += 2
+        }
+        return Ok(if i == n { NIL } else { args[i] })
+    }
+    if n == 1 && (str.eq_ignore_case(name, "likely") || str.eq_ignore_case(name, "unlikely")) || n == 2 && str.eq_ignore_case(name, "likelihood") { return Ok(x) }
+    let substr = (n == 2 || n == 3) && (str.eq_ignore_case(name, "substr") || str.eq_ignore_case(name, "substring"))
+    let trim = n <= 2 && (str.eq_ignore_case(name, "trim") || str.eq_ignore_case(name, "ltrim") || str.eq_ignore_case(name, "rtrim"))
+    let unhex = n <= 2 && str.eq_ignore_case(name, "unhex")
+    let extrema = n >= 2 && (str.eq_ignore_case(name, "max") || str.eq_ignore_case(name, "min"))
+    let replace = n == 3 && str.eq_ignore_case(name, "replace")
+    let instr = n == 2 && str.eq_ignore_case(name, "instr")
+    let unicode = n == 1 && str.eq_ignore_case(name, "unicode")
+    let octets = n == 1 && str.eq_ignore_case(name, "octet_length")
+    let sign = n == 1 && str.eq_ignore_case(name, "sign")
+    let rounding = n == 2 && str.eq_ignore_case(name, "round")
+    if !(substr || trim || unhex || extrema || replace || instr || unicode || octets || sign || rounding) { return sql_math_function(name, args) }
+    for arg in args { if arg.kind == Kind.Null { return Ok(NIL) } }
+    if substr { return substring(&mut q.pool, args) }
+    if trim { return trim_text(q, name, args) }
+    if unhex { return sql_unhex(q, args) }
+    if replace { return replace_text(q, args) }
+    if extrema {
+        var v = x
+        let minimum = str.eq_ignore_case(name, "min")
+        for i in 1..n { if (disk_collated_compare(encoding, v, args[i], collation) >= 0) == minimum { v = args[i] } }
+        return Ok(v)
+    }
+    if sign {
+        let v = coerce(&mut q.pool, Affinity.Numeric, x)?
+        if v.kind != Kind.Real && v.kind != Kind.Integer { return Ok(NIL) }
+        return Ok(int_cell(compare(v, int_cell(0)) as i64))
+    }
+    if rounding {
+        var scale: f64 = 1.0
+        for _i in 0..sql_integer(args[1]).max(0).min(30) as usize { scale *= 10.0 }
+        let f = sql_float(x)
+        if f.abs() >= 4503599627370496.0 { return Ok(real_cell(f)) }
+        return Ok(real_cell((f * scale).round() / scale))
+    }
+    let s = data(sql_text(&mut q.pool, x)?)
+    if octets { let size = if encoding >= 2 && x.kind != Kind.Blob { disk_utf16_len(s)? } else { s.len() }; return Ok(int_cell(size as i64)) }
+    if unicode {
+        if s.len() == 0 || s[0] == 0 { return Ok(NIL) }
+        if let Some((cp, _)) = utf8.decode(s) { return Ok(int_cell(cp as i64)) }
+        return Ok(int_cell(65533))
+    }
+    let needle = data(sql_text(&mut q.pool, args[1])?)
+    if let Some(i) = str.find_str(s, needle) {
+        let k = if x.kind == Kind.Blob && args[1].kind == Kind.Blob { i } else { utf8.count(&s[0..i]).unwrap_or(i) }
+        return Ok(int_cell(k as i64 + 1))
+    }
+    Ok(int_cell(0))
+}

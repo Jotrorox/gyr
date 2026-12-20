@@ -1,0 +1,99 @@
+// INDEXED BY is a requirement. Resolve the name against this source
+// before scanning, including the implicit indexes for UNIQUE and PK.
+use std.str
+
+fn scan_clause(q: &Context, i: usize, hi: usize) -> bool {
+    i + 1 < hi && (is(q, i, "indexed") && is(q, i + 1, "by") || is(q, i, "not") && is(q, i + 1, "indexed"))
+}
+
+fn scan_index(db: &Store, table: usize, name: &[u8]) -> Result<usize, Error> {
+    let t = &db.tables[table]
+    let ix = named_index(db, name)
+    if ix != NO && str.eq_ignore_case(data(db.indexes[ix].table), data(t.name)) { return Ok(EXPLICIT_KEY + ix) }
+    for k in 0..t.nkey {
+        var label: [u8; >..] = []
+        disk_index_name(t.name, k + 1, &mut label)
+        if str.eq_ignore_case(&label, name) { return Ok(k + 1) }
+    }
+    Err(sql_error(1, "no such index"))
+}
+
+// The snapshot has no live B-tree cursors. Use the same key ordering,
+// collation, partial membership and row locator as the file writer.
+fn scan_rows(db: &Store, source: &JoinSource, ids: &mut [usize; >..<]) -> Result<(), Error> {
+    ids.clear()
+    let scan = source.scan
+    let table = source.table
+    if scan == NO {
+        for r in 0..db.nr { if db.rows[r].table == table { ids.push(r) } }
+        return Ok(())
+    }
+    if scan == ROW_KEY { return disk_order(db, table, &EMPTY_KEY, ids) }
+    if scan < EXPLICIT_KEY { return disk_order(db, table, &db.tables[table].keys[scan - 1], ids) }
+    disk_order(db, table, &db.indexes[scan - EXPLICIT_KEY].key, ids)
+}
+
+// Prove that the filter implies the partial-index predicate before
+// admitting a restricted scan. An exact expression or an exact AND term
+// is sufficient. Never infer implication from only one branch of OR.
+fn scan_predicate(q: &Context, source: &JoinSource, term: SqlRange, scratch: &Context, stored: SqlRange) -> Result<bool, Error> {
+    let input = predicate_range(q, term.lo, term.hi)?
+    var i = input.lo
+    var j = stored.lo
+    while i < input.hi && j < stored.hi {
+        if i + 2 < input.hi && sql_ref(q, i) && is(q, i + 1, ".") && str.eq_ignore_case(word(q, i), data(source.alias)) { i += 2 }
+        if !predicate_token(q, i, scratch, j) { return Ok(false) }
+        i += 1
+        j += 1
+    }
+    Ok(i == input.hi && j == stored.hi)
+}
+
+fn scan_implies(q: &Context, source: &JoinSource, filter: SqlRange, ix: &Index, scratch: &mut Context) -> Result<bool, Error> {
+    index_expression(scratch, ix.table, ix.predicate)?
+    let stored = predicate_range(scratch, 0, scratch.ntok)?
+    let input = predicate_range(q, filter.lo, filter.hi)?
+    if scan_predicate(q, source, input, scratch, stored)? { return Ok(true) }
+    for op in ["or", "between", "case"] { if sql_find(q, input.lo, input.hi, op) < input.hi { return Ok(false) } }
+    var i = input.lo
+    while i < input.hi {
+        let end = sql_find(q, i, input.hi, "and")
+        if scan_predicate(q, source, SqlRange { lo: i, hi: end }, scratch, stored)? { return Ok(true) }
+        i = end + 1
+    }
+    Ok(false)
+}
+
+fn check_scan(db: &Store, q: &Context, source: &JoinSource, filter: SqlRange) -> Result<(), Error> {
+    if source.scan == NO || source.scan < EXPLICIT_KEY { return Ok(()) }
+    let ix = &db.indexes[source.scan - EXPLICIT_KEY]
+    if ix.key.partial_mask == 0 { return Ok(()) }
+    if filter.lo < filter.hi {
+        var p = new_context()?
+        let result = scan_implies(q, source, filter, ix, context(&mut p))
+        free_context(p)
+        if result? { return Ok(()) }
+    }
+    Err(sql_error(1, "no query solution"))
+}
+
+// Do not keep a growing sort buffer across a recursive join. Store only
+// the compact row identifiers in the statement's tuple arena.
+fn scan_slots(db: &Store, source: &JoinSource, slots: &mut [u16], offset: usize) -> Result<usize, Error> {
+    var count: usize = 0
+    if source.scan == NO {
+        for r in 0..db.nr {
+            if db.rows[r].table != source.table { continue }
+            slots[count] = (r + offset) as u16
+            count += 1
+        }
+    } else {
+        var ids: [usize; >..<] = []
+        scan_rows(db, source, &mut ids)?
+        for r in ids {
+            slots[count] = (r + offset) as u16
+            count += 1
+        }
+    }
+    Ok(count)
+}

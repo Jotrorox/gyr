@@ -1,0 +1,38 @@
+use sqlite
+use std.os.file
+use std.os.path
+use std.os.temp
+
+fn vacuum_checks(name: &[u8], out: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(x TEXT UNIQUE); INSERT INTO t VALUES('one'),('two'); CREATE INDEX labels ON t(x DESC); PRAGMA page_size=512; PRAGMA auto_vacuum=INCREMENTAL; BEGIN").unwrap()
+    assert(sqlite.exec(&mut db, "VACUUM").is_err())
+    sqlite.exec(&mut db, "ROLLBACK; REINDEX main.labels; REINDEX sqlite_autoindex_t_1").unwrap()
+    assert(sqlite.exec(&mut db, "REINDEX bad").is_err())
+    assert(pragma_number(&mut db, "PRAGMA page_size") == 4096)
+    assert(pragma_number(&mut db, "PRAGMA auto_vacuum") == 0)
+    file.write_all(out, "").unwrap()
+    sqlite.execute(&mut db, "VACUUM main INTO ?", &[sqlite.Value.Text(out)]).unwrap()
+    sqlite.exec(&mut db, "DELETE FROM t; VACUUM").unwrap()
+    assert(sqlite.execute(&mut db, "VACUUM INTO ?", &[sqlite.Value.Text(out)]).is_err())
+    assert(pragma_number(&mut db, "PRAGMA page_size") == 512 && pragma_number(&mut db, "PRAGMA auto_vacuum") == 2)
+    assert(pragma_number(&mut db, "PRAGMA schema_version") == 3)
+    sqlite.close(db).unwrap()
+    var copy = sqlite.open(out).unwrap()
+    verify_text(&mut copy, "PRAGMA integrity_check", "ok", 1)
+    assert(pragma_number(&mut copy, "SELECT count(*) FROM t") == 2 && pragma_number(&mut copy, "PRAGMA page_size") == 512)
+    sqlite.exec(&mut copy, "PRAGMA journal_mode=WAL; PRAGMA page_size=8192; VACUUM").unwrap()
+    assert(pragma_number(&mut copy, "PRAGMA page_size") == 512)
+    sqlite.close(copy).unwrap()
+}
+
+#[test]
+fn reindex_vacuum_and_backup() {
+    var name: [u8; >..] = []
+    var out: [u8; >..] = []
+    temp.with_dir("gyr-vacuum-", fn(root: &[u8]) {
+        path.join(&mut name, root, "data.db")
+        path.join(&mut out, root, "backup.db")
+        vacuum_checks(&name, &out)
+    }).unwrap()
+}

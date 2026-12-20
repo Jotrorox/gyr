@@ -1,0 +1,139 @@
+use std.str
+
+// A partial index sees one table only. Strip its own qualifier so the
+// stored-expression validator can reject every other qualified name.
+fn index_expression(q: &mut Context, table: Cell, predicate: Cell) -> Result<(), Error> {
+    q.pool.used = 0
+    q.stored_expression = true
+    tokenize(q, data(predicate))?
+    var dst: usize = 0
+    var i: usize = 0
+    while i < q.ntok {
+        if i + 2 < q.ntok && sql_ref(q, i) && is(q, i + 1, ".") && sql_ref(q, i + 2) && str.eq_ignore_case(word(q, i), data(table)) {
+            i += 2
+        }
+        q.tokens[dst] = q.tokens[i]
+        dst += 1
+        i += 1
+    }
+    q.ntok = dst
+    Ok(())
+}
+
+// Keep membership with the row, so deletes, cascades and clustered
+// updates can move rows without invalidating the index predicates.
+// These bits are reconstructed after reading the table, never serialized.
+fn populate_index(db: &mut Store, table: usize, predicate: Cell, mask: u64, q: &mut Context) -> Result<(), Error> {
+    index_expression(q, db.tables[table].name, predicate)?
+    deterministic_expression(db, q, table, 0, q.ntok)?
+    let used = q.pool.used
+    for i in 0..db.nr {
+        if db.rows[i].table != table { continue }
+        q.pool.used = used
+        let matches = truth(eval(db, q, 0, q.ntok, i, NO)?)
+        let bits = db.rows[i].partial_members
+        db.rows[i].partial_members = if matches { bits | mask } else { bits & ~mask }
+    }
+    Ok(())
+}
+
+fn fill_membership(db: &mut Store, table: usize, predicate: Cell, mask: u64) -> Result<(), Error> {
+    var ptr = new_context()?
+    let result = populate_index(db, table, predicate, mask, context(&mut ptr))
+    free_context(ptr)
+    result
+}
+
+fn evaluate_indexes(db: &Store, q: &mut Context, row: usize) -> Result<u64, Error> {
+    let table = db.tables[db.rows[row].table].name
+    var members: u64 = 0
+    for i in 0..db.nix {
+        let ix = &db.indexes[i]
+        if ix.key.partial_mask == 0 || !str.eq_ignore_case(data(ix.table), data(table)) { continue }
+        index_expression(q, table, ix.predicate)?
+        if truth(eval(db, q, 0, q.ntok, row, NO)?) { members = members | ix.key.partial_mask }
+    }
+    Ok(members)
+}
+
+fn candidate_membership(db: &mut Store, candidate: &mut Row) -> Result<(), Error> {
+    let table = db.tables[candidate.table].name
+    for i in 0..db.nix {
+        let ix = &db.indexes[i]
+        if ix.key.partial_mask == 0 || !str.eq_ignore_case(data(ix.table), data(table)) { continue }
+        var ptr = new_context()?
+        db.rows[db.nr] = candidate
+        let result = evaluate_indexes(db, context(&mut ptr), db.nr)
+        free_context(ptr)
+        candidate.partial_members = result?
+        break
+    }
+    candidate_terms(db, candidate)
+}
+
+// SQLite requires a structurally matching WHERE clause for a partial
+// conflict target. Compare tokens instead of SQL bytes, preserving the
+// distinction between case-sensitive string literals and identifiers.
+fn predicate_range(q: &Context, start: usize, end: usize) -> Result<SqlRange, Error> {
+    var lo = start
+    var hi = end
+    while lo < hi && is(q, lo, "(") && end_group(q, lo, hi)? == hi - 1 {
+        lo += 1
+        hi -= 1
+    }
+    if lo >= hi { return Err(syntax()) }
+    Ok(SqlRange { lo: lo, hi: hi })
+}
+
+fn predicate_token(a: &Context, i: usize, b: &Context, j: usize) -> bool {
+    let x = tok(a, i)
+    let y = tok(b, j)
+    if sql_ref(a, i) && sql_ref(b, j) { return str.eq_ignore_case(word(a, i), word(b, j)) }
+    if x.tag != y.tag || x.tag == Tag.Param { return false }
+    if (is(a, i, "=") || is(a, i, "==")) && (is(b, j, "=") || is(b, j, "==")) { return true }
+    if (is(a, i, "!=") || is(a, i, "<>")) && (is(b, j, "!=") || is(b, j, "<>")) { return true }
+    return x.value.kind == y.value.kind && compare(x.value, y.value) == 0
+}
+
+fn partial_target(db: &Store, table: usize, key: &KeySpec, q: &Context, start: usize, end: usize, scratch: &mut Context) -> Result<usize, Error> {
+    let input = predicate_range(q, start, end)?
+    let t = &db.tables[table]
+    // A non-partial constraint can also satisfy an ON CONFLICT target
+    // with WHERE. Resolve that expression even if no partial index exists.
+    scratch.ntok = end - start
+    for i in 0..scratch.ntok { scratch.tokens[i] = q.tokens[start + i] }
+    var scope = EMPTY_SCOPE
+    scope.checking = true
+    scope.tables[0] = table
+    scope.aliases[0] = t.name
+    let _ = sql_expr(db, scratch, &scope, [NO, NO], &[], 0, scratch.ntok, 0)?
+    if key.count == 0 { return Ok(ROW_KEY) }
+    for k in (0..db.nix).rev() {
+        let ix = &db.indexes[k]
+        if !ix.unique || !str.eq_ignore_case(data(ix.table), data(t.name)) || !same_columns(&ix.key, key, false) { continue }
+        if ix.key.partial_mask == 0 { return Ok(EXPLICIT_KEY + k) }
+        index_expression(scratch, t.name, ix.predicate)?
+        let stored = predicate_range(scratch, 0, scratch.ntok)?
+        var i = input.lo
+        var j = stored.lo
+        while i < input.hi && j < stored.hi {
+            if i + 2 < input.hi && sql_ref(q, i) && is(q, i + 1, ".") && sql_ref(q, i + 2) && str.eq_ignore_case(word(q, i), data(t.name)) { i += 2 }
+            if !predicate_token(q, i, scratch, j) { break }
+            i += 1
+            j += 1
+        }
+        if i == input.hi && j == stored.hi { return Ok(EXPLICIT_KEY + k) }
+    }
+    Ok(unique_constraint(db, t, key))
+}
+
+fn conflict_target(db: &Store, table: usize, key: &KeySpec, q: &Context, start: usize, end: usize) -> Result<usize, Error> {
+    if !is(q, start, "where") {
+        if key.count == 0 { return Ok(ROW_KEY) }
+        return Ok(unique_constraint(db, &db.tables[table], key))
+    }
+    var ptr = new_context()?
+    let result = partial_target(db, table, key, q, start + 1, end, context(&mut ptr))
+    free_context(ptr)
+    result
+}

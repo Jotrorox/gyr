@@ -1,0 +1,288 @@
+// Gyr callbacks cannot escape their call. Register a default row snapshot
+// with the connection, or provide a live scan on each step_with_modules.
+// Module rows never become persistent pages, even in a write transaction.
+use std.str
+use std.str.utf8
+use hal.host
+
+const CUSTOM_MODULE: u8 = 4
+const MODULE_SOURCE: usize = 0xfffc
+
+pub struct VirtualColumn { pub name: &[u8], pub declared: &[u8] }
+
+pub struct VirtualTable {
+    image: &mut mapped Store,
+    module: Cell,
+    name: Cell,
+    index: usize,
+    args: [Cell; ..MAX_COLUMNS],
+    declaration: Cell,
+    change: ModuleEvent,
+    plan: ModulePlan,
+}
+
+pub fn module_name(v: &VirtualTable) -> &mapped [u8] { host.view(v, v.module.addr, v.module.len) }
+pub fn virtual_name(v: &VirtualTable) -> &mapped [u8] { host.view(v, v.name.addr, v.name.len) }
+
+// CREATE VIRTUAL TABLE arguments use SQLite's raw SQL spelling, whereas
+// table-valued function arguments are evaluated expressions.
+pub fn module_declaration(v: &VirtualTable) -> &mapped [u8] { host.view(v, v.declaration.addr, v.declaration.len) }
+pub fn module_argument_count(v: &VirtualTable) -> usize { v.args.len() }
+pub enum ModuleArgument { Integer(i64), Real(f64), Text(&mapped [u8]), Blob(&mapped [u8]), Null }
+
+pub fn module_argument(v: &VirtualTable, i: usize) -> Result<ModuleArgument, Error> {
+    if i >= v.args.len() { return Err(Error.Index) }
+    module_value(v, v.args[i])
+}
+
+fn module_value(v: &VirtualTable, a: Cell) -> Result<ModuleArgument, Error> {
+    match a.kind {
+        Kind.Text => Ok(ModuleArgument.Text(host.view(v, a.addr, a.len))),
+        Kind.Blob => Ok(ModuleArgument.Blob(host.view(v, a.addr, a.len))),
+        Kind.Integer => Ok(ModuleArgument.Integer(a.i)),
+        Kind.Real => Ok(ModuleArgument.Real(a.r)),
+        Kind.Null => Ok(ModuleArgument.Null),
+    }
+}
+
+// Values are copied before returning, so each row may use the same buffer.
+pub fn virtual_row(v: &mut VirtualTable, rowid: i64, values: &[Value]) -> Result<(), Error> {
+    if v.change.operation != ModuleOperation.Scan { return Err(Error.State) }
+    let image = v.image
+    if values.len() != image.tables[v.index].count { return Err(Error.ParameterCount) }
+    if image.nr == MAX_ROWS { return Err(Error.TooLarge) }
+    if image.tables[v.index].module == WRITABLE_MODULE && locate_row(image, v.index, rowid) != NO { return Err(sql_error(2579, "duplicate virtual rowid")) }
+    let row = &mut image.rows[image.nr]
+    row.table = v.index
+    row.id = rowid
+    for i in 0..values.len() { row.cells[i] = binding(&mut image.pool, values[i])? }
+    image.nr += 1
+    Ok(())
+}
+
+fn valid_module_name(name: &[u8]) -> bool {
+    name.len() > 0 && utf8.valid(name) && str.find(name, 0).is_none()
+}
+
+fn define_module(image: &mut mapped Store, writable: bool, name: &[u8], columns: &[VirtualColumn], scan: fn(&mut VirtualTable) -> Result<(), Error>) -> Result<(), Error> {
+    if !valid_module_name(name) || columns.len() == 0 || catalog_name(name) { return Err(Error.InvalidInput) }
+    for reserved in ["rtree", "rtree_i32", "fts5", "fts5vocab", "json_tree", "json_each", "jsonb_tree", "jsonb_each"] {
+        if str.eq_ignore_case(name, reserved) { return Err(Error.InvalidInput) }
+    }
+    if columns.len() > MAX_COLUMNS { return Err(Error.TooLarge) }
+    let old = find_table(image, name)
+    if old != NO { remove_table(image, old) }
+    if image.nt >= MAX_TABLES { return Err(Error.TooLarge) }
+    let at = image.nt
+    image.tables[at] = EMPTY_TABLE
+    let t = &mut image.tables[at]
+    if writable { t.module = WRITABLE_MODULE }
+    t.name = store_text(&mut image.pool, name)?
+    for column in columns {
+        if !valid_module_name(column.name) || column.declared.len() != 0 && !valid_module_name(column.declared) || find_column(t, column.name) != NO { return Err(Error.InvalidInput) }
+        t.cols[t.count].name = store_text(&mut image.pool, column.name)?
+        t.cols[t.count].declared = store_text(&mut image.pool, column.declared)?
+        t.count += 1
+    }
+    image.nt += 1
+    let label = t.name
+    var callback = VirtualTable { plan: EMPTY_MODULE_PLAN, change: NO_MODULE_EVENT, image: image, module: label, name: label, index: at, args: [], declaration: NIL }
+    scan(&mut callback)
+}
+
+// Re-registration replaces a module atomically. Existing result sets own
+// their values and are independent of later registrations.
+pub fn register_module(db: &mut Database, name: &[u8], columns: &[VirtualColumn], scan: fn(&mut VirtualTable) -> Result<(), Error>, writable: bool = false) -> Result<(), Error> {
+    let c = conn(&mut db.handle)
+    if c.scanning || c.backup_target || c.module_journal != 0 { return Err(Error.State) }
+    var ptr = new_store()?
+    let image = store(&mut ptr)
+    var result: Result<(), Error> = Ok(())
+    if c.modules != 0 { result = clone_into(image, store(&mut c.modules)) }
+    if result.is_ok() {
+        c.scanning = true
+        result = define_module(image, writable, name, columns, scan)
+        c.scanning = false
+    }
+    if let Err(e) = result { free_store(ptr); return Err(e) }
+    replace_modules(c, ptr)
+    Ok(())
+}
+
+pub fn unregister_module(db: &mut Database, name: &[u8]) -> Result<(), Error> {
+    let c = conn(&mut db.handle)
+    if c.scanning || c.backup_target || c.module_journal != 0 { return Err(Error.State) }
+    if c.modules == 0 { return Err(sql_error(1, "no such module")) }
+    let image = store(&mut c.modules)
+    let i = find_table(image, name)
+    if i == NO { return Err(sql_error(1, "no such module")) }
+    if image.nt == 1 { replace_modules(c, 0); return Ok(()) }
+    var ptr = new_store()?
+    let candidate = store(&mut ptr)
+    if let Err(e) = clone_into(candidate, image) { free_store(ptr); return Err(e) }
+    remove_table(candidate, i)
+    replace_modules(c, ptr)
+    Ok(())
+}
+
+fn custom_schema(db: &mut Store, q: &Context, at: usize) -> Result<(), Error> {
+    if db.nt >= MAX_TABLES { return Err(Error.TooLarge) }
+    let module = word(q, at + 2)
+    if q.owner != 0 {
+        var p = q.owner
+        let c = conn(&mut p)
+        if c.modules == 0 || find_table(store(&mut c.modules), module) == NO { return Err(sql_error(1, "no such module")) }
+    }
+    var args = NIL
+    if at + 3 < q.ntok {
+        let end = end_group(q, at + 3, q.ntok)?
+        if end + 1 != q.ntok { return Err(syntax()) }
+        for i in at + 4..end { if tok(q, i).tag == Tag.Param { return Err(syntax()) } }
+        if end > at + 4 { args = store_text(&mut db.pool, span(q, at + 4, end))? }
+    }
+    var sql: [u8; >..] = []
+    sql.extend("CREATE VIRTUAL TABLE ")
+    sql.extend(span(q, at, q.ntok))
+    db.tables[db.nt] = Table {
+        module: CUSTOM_MODULE, name: store_text(&mut db.pool, word(q, at))?,
+        module_name: store_text(&mut db.pool, module)?, module_args: args,
+        sql: store_text(&mut db.pool, &sql)?, ..EMPTY_TABLE,
+    }
+    db.nt += 1
+    Ok(())
+}
+
+fn no_scan(v: &mut VirtualTable) -> Result<(), Error> {
+    let _ = v
+    Ok(())
+}
+
+pub fn declare_module(db: &mut Database, name: &[u8], columns: &[VirtualColumn]) -> Result<(), Error> {
+    register_module(db, name, columns, no_scan)
+}
+
+// The scan context is only alive for the first step of one execution.
+// Reuse the ordinary attached-table projection for the SQL implementation
+// of joins, subqueries, aggregate queries, ordering and filtering.
+fn module_sources(registry: usize, db: &Store, q: &mut Context, run: bool, scratch: usize, scan: fn(&mut VirtualTable) -> Result<(), Error>) -> Result<(), Error> {
+    if registry == 0 { return Ok(()) }
+    if is(q, 0, "create") && (!is(q, 1, "table") || sql_find(q, 2, q.ntok, "as") == q.ntok) { return Ok(()) }
+    var ptr = registry
+    let modules = store(&mut ptr)
+    var i: usize = 1
+    while i < q.ntok {
+        if !identifier(q, i) || !source_position(q, i) { i += 1; continue }
+        let token = tok(q, i).value
+        var name = token
+        if is(q, 0, "with") && cte_name(q, data(name)) { i += 1; continue }
+        var remote = NO
+        var module = name
+        var declaration = NIL
+        if name.len != 0 && data(name)[0] == 0 {
+            for j in 0..q.imports.len() {
+                if str.eq(data(q.imports[j].label), data(name)) { remote = j; break }
+            }
+            if remote == NO || q.imports[remote].schema == NO { i += 1; continue }
+            let source = &q.imports[remote]
+            name = source.name
+            var addr = source.image
+            let src = store(&mut addr)
+            let n = find_table(src, data(name))
+            if n == NO || src.tables[n].module != CUSTOM_MODULE { i += 1; continue }
+            module = src.tables[n].module_name
+            declaration = src.tables[n].module_args
+        } else {
+            let table = find_table(db, data(name))
+            if table != NO {
+                let t = &db.tables[table]
+                if t.module != CUSTOM_MODULE { i += 1; continue }
+                module = t.module_name
+                declaration = t.module_args
+            } else if view_index(db, data(name)) != NO { i += 1; continue }
+        }
+        let index = find_table(modules, data(module))
+        if index == NO { i += 1; continue }
+        let function = is(q, i + 1, "(")
+        var args: [Cell; ..MAX_COLUMNS] = []
+        if function {
+            let end = end_group(q, i + 1, q.ntok)?
+            var at = i + 2
+            while at < end {
+                let hi = sql_find(q, at, end, ",")
+                if hi == at || hi + 1 == end { return Err(syntax()) }
+                if args.len() == MAX_COLUMNS { return Err(Error.TooLarge) }
+                if run { args.push(eval(db, q, at, hi, NO, NO)?) } else { args.push(NIL) }
+                at = hi + 1
+            }
+            remove_prefix(q, i + 1, end - i)
+        }
+        if remote == NO && q.imports.len() == MAX_TABLES { return Err(Error.TooLarge) }
+        var buf: [u8; >..] = []
+        buf.push(0)
+        buf.extend("module")
+        str.push_u64(&mut buf, q.imports.len() as u64)
+        let label = if remote == NO { store_text(&mut q.pool, &buf)? } else { token }
+        var src = RemoteSource { schema: NO, name: modules.tables[index].name, label: label, image: registry }
+        if remote == NO { q.tokens[i] = Token { tag: Tag.Quoted, value: label, raw: name, index: MODULE_SOURCE } }
+        if run && scratch != 0 {
+            var out = scratch
+            let image = store(&mut out)
+            let slot = image.nt
+            image.tables[slot] = Table { name: label, ..modules.tables[index] }
+            image.nt += 1
+            // Planning is optional. A shape we cannot resolve against the
+            // module by itself is handled by the normal SQL evaluator.
+            let saved = q.pool.used
+            let plan = scan_plan(image, q, slot, db.encoding).unwrap_or(EMPTY_MODULE_PLAN)
+            var request = VirtualTable { plan: plan, change: NO_MODULE_EVENT, image: image, module: modules.tables[index].name, name: name, index: slot, args: args, declaration: declaration }
+            let result = scan(&mut request)
+            q.pool.used = saved
+            result?
+            src.image = scratch
+            src.name = label
+        } else if run && args.len() > 0 { return Err(sql_error(1, "module arguments require step_with_modules")) }
+        if remote != NO { q.imports[remote] = src } else { q.imports.push(src) }
+        i += 1
+    }
+    Ok(())
+}
+
+fn connection_modules(q: &Context) -> usize {
+    if q.owner == 0 { return 0 }
+    var ptr = q.owner
+    conn(&mut ptr).modules
+}
+
+fn module_list(q: &mut Context, registry: usize) {
+    for name in ["rtree", "rtree_i32", "json_tree", "json_each", "jsonb_tree", "jsonb_each", "fts5", "fts5vocab"] {
+        q.rows[q.nrow].cells[0] = literal(name)
+        q.nrow += 1
+    }
+    if registry == 0 { return }
+    var ptr = registry
+    let image = store(&mut ptr)
+    for i in 0..image.nt {
+        q.rows[q.nrow].cells[0] = image.tables[i].name
+        q.nrow += 1
+    }
+}
+
+fn module_info(registry: usize, name: Cell, q: &mut Context) -> bool {
+    if registry == 0 { return false }
+    var ptr = registry
+    let image = store(&mut ptr)
+    let i = find_table(image, data(name))
+    if i == NO { return false }
+    column_rows(q, &image.tables[i])
+    true
+}
+
+fn module_columns(registry: usize, t: &Table) -> usize {
+    if t.module == FTS5 { return t.count + 2 }
+    if registry == 0 || t.module != CUSTOM_MODULE { return t.count }
+    var ptr = registry
+    let image = store(&mut ptr)
+    let i = find_table(image, data(t.module_name))
+    if i == NO { return 0 }
+    image.tables[i].count
+}

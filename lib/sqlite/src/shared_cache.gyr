@@ -1,0 +1,298 @@
+use std.str
+use hal.host
+use os.sys
+use std.thread
+
+// The registry owns immutable copies, never a pointer into another
+// connection's working store. No SQL, file operation or user callback runs
+// while the registry is locked. The final close drops a named memory DB.
+struct CacheRegistry { first: usize }
+
+struct CacheGroup {
+    next: usize,
+    key: [u8; ..PATH_BYTES],
+    memory: bool,
+    cache_set: bool,
+    cache_size: i64,
+    page_size: usize,
+    encoding: u32,
+    vacuum: u32,
+    members: usize,
+    image: usize,
+    version: u64,
+    writer: usize,
+    dirty: usize,
+    generation: u64,
+    schema: bool,
+    writes: u64,
+    readers: [usize; MAX_TABLES],
+}
+
+fn cache_enter() -> usize { thread.take_or_init(CacheRegistry { first: 0 }).first }
+fn cache_leave(first: usize) { thread.qput(CacheRegistry { first: first }) }
+
+fn group_at(p: &mut usize) -> &mut mapped CacheGroup {
+    let a: usize = p
+    &mut host.view_mut_as<CacheGroup, usize>(p, a, 1)[0]
+}
+
+fn join_cache(c: &mut Connection, key: &[u8], memory_db: bool) -> Result<(), Error> {
+    if key.len() == 0 { return Ok(()) }
+    var ptr = allocate(host.size_of<CacheGroup>())?
+    let first = cache_enter()
+    var current = first
+    while current != 0 {
+        let group = group_at(&mut current)
+        if group.memory == memory_db && str.eq(&group.key, key) {
+            group.members += 1
+            c.cache = current
+            cache_leave(first)
+            let _ = sys.unmap_anon(ptr, host.size_of<CacheGroup>())
+            return Ok(())
+        }
+        current = group.next
+    }
+    let fresh = group_at(&mut ptr)
+    fresh.key.extend(key)
+    fresh.memory = memory_db
+    fresh.members = 1
+    fresh.next = first
+    c.cache = ptr
+    cache_leave(ptr)
+    Ok(())
+}
+
+fn leave_cache(c: &mut Connection) {
+    if c.cache == 0 { return }
+    var first = cache_enter()
+    let group = group_at(&mut c.cache)
+    group.members -= 1
+    if group.members == 0 {
+        if first == c.cache { first = group.next } else {
+            var p = first
+            while p != 0 {
+                let prior = group_at(&mut p)
+                if prior.next == c.cache { prior.next = group.next; break }
+                p = prior.next
+            }
+        }
+        free_store(group.image)
+        free_store(group.dirty)
+        let _ = sys.unmap_anon(c.cache, host.size_of<CacheGroup>())
+    }
+    c.cache = 0
+    cache_leave(first)
+}
+
+fn cache_locked(schema: bool = false) -> Error {
+    sql_error(262, if schema { "database schema is locked" } else { "database table is locked" })
+}
+
+fn cache_clone(image: usize) -> Result<usize, Error> {
+    var p = new_store()?
+    var src = image
+    if image != 0 {
+        if let Err(e) = clone_into(store(&mut p), store(&mut src)) {
+            free_store(p)
+            return Err(e)
+        }
+    }
+    Ok(p)
+}
+
+fn cache_load(c: &mut Connection) -> Result<bool, Error> {
+    let me = host.addr_of<Connection>(c)
+    let group = group_at(&mut c.cache)
+    if group.cache_set { c.cache_size = group.cache_size; c.cache_set = true }
+    if group.writer == me && c.original != 0 { return Ok(true) }
+    if store(&mut c.current).page_count == 0 {
+        let db = store(&mut c.current)
+        if group.page_size != 0 { db.page_size = group.page_size }
+        if group.encoding != 0 { db.encoding = group.encoding }
+        db.auto_vacuum = group.vacuum
+    }
+    if group.schema && group.writer != me { return Err(cache_locked(true)) }
+    let dirty = c.read_uncommitted && group.dirty != 0 && group.writer != me
+    if !dirty && !group.memory {
+        if c.dirty_version != 0 { c.dirty_version = 0; c.mtime = 0 }
+        return Ok(false)
+    }
+    let dirty_version: u64 = if dirty { group.generation } else { 0 }
+    if c.cache_version == group.version && c.dirty_version == dirty_version { return Ok(true) }
+    var p = cache_clone(if dirty { group.dirty } else { group.image })?
+    let old = store(&mut c.current)
+    store(&mut p).schema_id = old.schema_id
+    store(&mut p).schema_alias = old.schema_alias
+    if c.cache_version != group.version { c.data_version +%= 1 }
+    c.cache_version = group.version
+    c.dirty_version = dirty_version
+    free_store(c.current)
+    c.current = p
+    // A deferred transaction can observe commits on as-yet unlocked
+    // tables. Its pre-write savepoints must keep those commits as well.
+    for i in 0..c.depth {
+        free_store(c.points[i].image)
+        c.points[i].image = p
+        store(&mut p).refs += 1
+    }
+    Ok(true)
+}
+
+// SQLite shares pager preferences even before the first schema write.
+// Keep them separate from staged transactional changes to file headers.
+fn cache_preference(c: &mut Connection, q: &Context) {
+    if c.cache == 0 { return }
+    let first = cache_enter()
+    let group = group_at(&mut c.cache)
+    if cache_pragma(q) {
+        group.cache_set = true
+        group.cache_size = c.cache_size
+    } else {
+        let db = store(&mut c.current)
+        if db.page_count == 0 {
+            if is(q, 1, "page_size") { group.page_size = db.page_size }
+            if is(q, 1, "encoding") { group.encoding = db.encoding }
+            if is(q, 1, "auto_vacuum") { group.vacuum = db.auto_vacuum }
+        }
+    }
+    cache_leave(first)
+}
+
+fn cache_refresh(c: &mut Connection) -> Result<bool, Error> {
+    let first = cache_enter()
+    let result = cache_load(c)
+    cache_leave(first)
+    result
+}
+
+fn cache_reserve(c: &mut Connection) -> Result<(), Error> {
+    if c.cache == 0 { return Ok(()) }
+    let me = host.addr_of<Connection>(c)
+    let first = cache_enter()
+    let group = group_at(&mut c.cache)
+    let conflict = group.writer != 0 && group.writer != me
+    if !conflict { group.writer = me }
+    cache_leave(first)
+    if conflict { return Err(cache_locked()) }
+    Ok(())
+}
+
+const ALL_TABLES: u64 = 0xffffffffffffffff
+
+// Resolve table lock bits on the current schema. A view, virtual table,
+// trigger or foreign key can touch tables not named in the submitted SQL.
+fn cache_tables(db: &Store, q: &Context, write: bool) -> u64 {
+    if write && (db.ntr != 0 || q.foreign_keys) { return ALL_TABLES }
+    if write {
+        let head = statement_head(q)
+        var at = head + 1
+        if is(q, at, "or") { at += 2 }
+        if is(q, at, "into") || is(q, at, "from") { at += 1 }
+        let t = find_table(db, word(q, at))
+        if t == NO || db.tables[t].module != 0 { return ALL_TABLES }
+        return 1 << t
+    }
+    var mask: u64 = 0
+    for i in 1..q.ntok {
+        if !identifier(q, i) || !source_position(q, i) && !is(q, i - 1, "in") { continue }
+        let name = word(q, i)
+        let t = find_table(db, name)
+        if t != NO {
+            if db.tables[t].module != 0 { return ALL_TABLES }
+            mask = mask | (1 << t)
+        } else if view_index(db, name) != NO { return ALL_TABLES }
+    }
+    mask
+}
+
+fn cache_access(c: &mut Connection, mask: u64, write: bool, schema: bool = false) -> Result<(), Error> {
+    if c.cache == 0 { return Ok(()) }
+    let me = host.addr_of<Connection>(c)
+    let first = cache_enter()
+    let group = group_at(&mut c.cache)
+    var conflict = group.schema && group.writer != me
+    if write {
+        for t in 0..MAX_TABLES {
+            let bit: u64 = 1 << t
+            let own: usize = if c.cache_reads & bit != 0 { 1 } else { 0 }
+            if mask & bit != 0 && group.readers[t] > own { conflict = true; break }
+        }
+        if !conflict {
+            group.writes = group.writes | mask
+            group.schema = group.schema || schema
+        }
+    } else if !c.read_uncommitted {
+        if group.writer != me && group.writes & mask != 0 { conflict = true }
+        if !conflict {
+            for t in 0..MAX_TABLES {
+                let bit: u64 = 1 << t
+                if mask & bit != 0 && c.cache_reads & bit == 0 { group.readers[t] += 1 }
+            }
+            c.cache_reads = c.cache_reads | mask
+        }
+    }
+    cache_leave(first)
+    if conflict { return Err(cache_locked(schema)) }
+    Ok(())
+}
+
+fn cache_prepare(c: &mut Connection, image: usize) -> Result<(), Error> {
+    if c.cache == 0 || c.len != 0 && !c.in_tx { return Ok(()) }
+    c.cache_pending = cache_clone(image)?
+    Ok(())
+}
+
+fn cache_accept(c: &mut Connection) {
+    if c.cache_pending == 0 { return }
+    let first = cache_enter()
+    let group = group_at(&mut c.cache)
+    free_store(group.dirty)
+    group.dirty = c.cache_pending
+    c.cache_pending = 0
+    group.generation +%= 1
+    cache_leave(first)
+}
+
+fn cache_release(c: &mut Connection, commit: bool) {
+    if c.cache == 0 { return }
+    free_store(c.cache_pending)
+    c.cache_pending = 0
+    let me = host.addr_of<Connection>(c)
+    let first = cache_enter()
+    let group = group_at(&mut c.cache)
+    if group.writer == me {
+        if commit && group.memory && group.dirty != 0 {
+            free_store(group.image)
+            group.image = group.dirty
+            group.dirty = 0
+            group.version +%= 1
+            c.cache_version = group.version
+            c.dirty_version = 0
+        }
+        free_store(group.dirty)
+        group.dirty = 0
+        group.writer = 0
+        group.writes = 0
+        group.schema = false
+    }
+    if c.cache_cursors == 0 {
+        for t in 0..MAX_TABLES {
+            if c.cache_reads & (1 << t) != 0 { group.readers[t] -= 1 }
+        }
+        c.cache_reads = 0
+    }
+    cache_leave(first)
+}
+
+// Rows are materialized at first step. Keep shared-cache read locks
+// through the last active cursor, including cursors that outlive close.
+fn cache_cursor(c: &mut Connection, opening: bool, closing: bool) {
+    for i in 0..c.nattached + 1 {
+        var p = participant(c, i)
+        let child = conn(&mut p)
+        if child.cache == 0 { continue }
+        if opening { child.cache_cursors += 1 }
+        if closing && child.cache_cursors != 0 { child.cache_cursors -= 1 }
+        if !child.in_tx && child.cache_cursors == 0 { cache_release(child, false) }
+    }
+}

@@ -1,0 +1,66 @@
+use sqlite
+use std.str
+
+// The matching results and malformed class behavior follow SQLite 3.54.
+#[test]
+fn glob_character_classes() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.query(&mut db, "SELECT 'a' glob '[A-Za-z]','A' glob '[!A]','B' glob '[!A]','A' glob '[^A]','B' glob '[^A]',']' glob '[]a]','a' glob '[]a]','-' glob '[a-]','z' glob '[z-a]','a' glob '[z-a]','[' glob '[','a' glob '[a','*' glob '[*]', 'a' glob '*[a'").unwrap()
+    let expected: [i64; 14] = [1, 1, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 1, 0]
+    assert(sqlite.step(&mut s).unwrap())
+    for i in 0..expected.len() { assert(sqlite.integer(&s, i).unwrap() == expected[i]) }
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn unicode_wildcards_and_escape() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.query(&mut db, "SELECT 'A' like 'a','Å' like 'å','é' like '_','a%b' like 'a!%b' escape '!','ABC' like 'A%_' escape 'x','-' like '-' escape '-','aa' like 'a%' escape '%','%' like '%%' escape '%', 'a_' like 'a👋_' escape '👋','a_bc' not like 'a!_d%' escape '!',like('a!_b%','A_bC','!'), 'A' glob 'a', '🌙' glob '?','δ' GLOB '[α-ζ]', 'Δ' GLOB '[α-ζ]', 'aé😃abcZZ' GLOB 'a*?ab*Z', 'aé😃abcZZ' NOT GLOB 'a*?ab*X'").unwrap()
+    let expected: [i64; 17] = [1, 0, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1]
+    assert(sqlite.step(&mut s).unwrap())
+    for i in 0..expected.len() { assert(sqlite.integer(&s, i).unwrap() == expected[i]) }
+    sqlite.finalize(s).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE files(name,sep); INSERT INTO files VALUES('a_b.gyr','!'),('axb.gyr','!'),('a_b.txt','!')").unwrap()
+    var t = sqlite.query(&mut db, "SELECT name FROM files WHERE name LIKE 'A!_b.%' ESCAPE sep AND name NOT GLOB '*.txt'").unwrap()
+    assert(sqlite.step(&mut t).unwrap() && str.eq(sqlite.text(&t, 0).unwrap(), "a_b.gyr"))
+    assert(!sqlite.step(&mut t).unwrap())
+    sqlite.finalize(t).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn pattern_functions_nulls_and_empty_strings() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.query(&mut db, "SELECT glob('*',''),glob('?',''),like('',''),like('a','aaa'),glob('a?','aé'),like(1,1),glob(1,1),like('a',NULL),like('a','b',NULL),NULL NOT GLOB '*', 'one' NOT LIKE NULL,like('a',char(97)||char(0)||'zzz'),glob('a',char(97)||char(0)||'xx'),like('x%','%',char(120)||char(0)||'zzz')").unwrap()
+    let expected: [i64; 14] = [1, 0, 1, 0, 1, 1, 1, -1, -1, -1, -1, 1, 1, 1]
+    assert(sqlite.step(&mut s).unwrap())
+    for i in 0..expected.len() {
+        if expected[i] == -1 { assert(sqlite.is_null(&s, i).unwrap()) } else { assert(sqlite.integer(&s, i).unwrap() == expected[i]) }
+    }
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn invalid_escape_and_pattern_arity() {
+    var db = sqlite.memory().unwrap()
+    invalid_select(&mut db, "SELECT 'a' LIKE 'a' ESCAPE")
+    invalid_select(&mut db, "SELECT glob('*')")
+    invalid_select(&mut db, "SELECT like('a','b','c','d')")
+    assert(sqlite.exec(&mut db, "SELECT glob(zeroblob(50001),'test')").is_err())
+    invalid_select(&mut db, "SELECT 'a' GLOB '*' ESCAPE '!'")
+    var s = sqlite.query(&mut db, "SELECT 'a%' LIKE 'a!%' ESCAPE ?", &[sqlite.Value.Text("!!")]).unwrap()
+    match sqlite.step(&mut s) {
+        Err(sqlite.Error.Sqlite(e)) => assert(e.code == 1 && str.eq(&e.message[0..e.len], "ESCAPE expression must be a single character")),
+        _ => assert(false),
+    }
+    assert(sqlite.reset(&mut s).is_err())
+    sqlite.bind(&mut s, 1, sqlite.Value.Text("")).unwrap()
+    assert(sqlite.step(&mut s).is_err())
+    assert(sqlite.reset(&mut s).is_err())
+    sqlite.bind(&mut s, 1, sqlite.Value.Text("!")).unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 1)
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}

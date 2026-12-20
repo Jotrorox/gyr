@@ -1,0 +1,60 @@
+use sqlite
+use std.str
+
+#[test]
+fn upsert_first_matching_arm_per_row() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT UNIQUE, b TEXT UNIQUE, n INT); INSERT INTO t VALUES(1,'x','y',10),(2,'s','t',20)").unwrap()
+    var q = sqlite.query(&mut db, "INSERT INTO t VALUES(1,'s','y',2),(3,'x','k',3),(4,'r','t',4),(5,'u','v',5) ON CONFLICT(a) DO UPDATE SET n=n+excluded.n ON CONFLICT(id) DO NOTHING ON CONFLICT DO UPDATE SET n=n*2 RETURNING id,n").unwrap()
+    let ids: [i64; 4] = [2, 1, 2, 5]
+    let amounts: [i64; 4] = [22, 13, 44, 5]
+    for i in 0..4 {
+        assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == ids[i])
+        assert(sqlite.integer(&q, 1).unwrap() == amounts[i])
+    }
+    assert(!sqlite.step(&mut q).unwrap())
+    sqlite.finalize(q).unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO t(id) VALUES(2) ON CONFLICT DO NOTHING ON CONFLICT(id) DO NOTHING").is_err())
+    assert(sqlite.exec(&mut db, "INSERT OR IGNORE INTO t(id) VALUES(2) ON CONFLICT(id) DO UPDATE SET a='x'").is_err())
+    sqlite.exec(&mut db, "INSERT OR IGNORE INTO t(id,a) VALUES(9,'x') ON CONFLICT(id) DO UPDATE SET n=0").unwrap()
+    assert(sqlite.changes(&db) == 0)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn table_conflict_policies_and_statement_overrides() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(id INTEGER PRIMARY KEY ON CONFLICT IGNORE, label TEXT NOT NULL ON CONFLICT REPLACE DEFAULT 'default', n INT, UNIQUE(label,n) ON CONFLICT REPLACE); INSERT INTO t VALUES(1,NULL,0),(1,'duplicate',1),(3,NULL,0)").unwrap()
+    assert(sqlite.changes(&db) == 2)
+    assert(sqlite.exec(&mut db, "INSERT OR ABORT INTO t VALUES(3,'ignored',2)").is_err())
+    sqlite.exec(&mut db, "INSERT OR IGNORE INTO t VALUES(4,'default',0)").unwrap()
+    var q = sqlite.query(&mut db, "SELECT id,label FROM t").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == 3)
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "default") && !sqlite.step(&mut q).unwrap())
+    sqlite.finalize(q).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE log(n INT UNIQUE ON CONFLICT FAIL, x TEXT NOT NULL ON CONFLICT ROLLBACK)").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO log VALUES(1,'first'),(1,'other')").is_err())
+    sqlite.begin(&mut db).unwrap()
+    sqlite.exec(&mut db, "INSERT INTO log VALUES(2,'second')").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO log VALUES(3,NULL)").is_err())
+    assert(sqlite.autocommit(&db))
+    var s = sqlite.query(&mut db, "SELECT * FROM log").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 1 && !sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn ignore_precedes_destructive_replacement() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(a INTEGER PRIMARY KEY ON CONFLICT REPLACE, b INT UNIQUE ON CONFLICT IGNORE); INSERT INTO t VALUES(1,10),(2,20); INSERT INTO t VALUES(1,20)").unwrap()
+    assert(sqlite.changes(&db) == 0)
+    var s = sqlite.query(&mut db, "SELECT count(*),sum(b) FROM t").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 2 && sqlite.integer(&s, 1).unwrap() == 30)
+    sqlite.finalize(s).unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON; CREATE TABLE child(x REFERENCES t ON DELETE CASCADE); INSERT INTO child VALUES(1); CREATE TRIGGER blocked BEFORE DELETE ON t BEGIN SELECT raise(ABORT,'no'); END; DROP TABLE t").unwrap()
+    var c = sqlite.query(&mut db, "SELECT count(*) FROM child").unwrap()
+    assert(sqlite.step(&mut c).unwrap() && sqlite.integer(&c, 0).unwrap() == 0)
+    sqlite.finalize(c).unwrap()
+    sqlite.close(db).unwrap()
+}

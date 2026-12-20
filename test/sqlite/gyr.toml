@@ -1,0 +1,5 @@
+[project]
+name = "sqlite_lifetime"
+
+[deps]
+sqlite = { lib = "sqlite" }

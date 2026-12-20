@@ -1,0 +1,197 @@
+// SQLite R*Tree virtual tables store their index in three ordinary
+// "shadow" tables. The logical rows are a materialized view of leaf
+// entries and auxiliary columns. See https://sqlite.org/rtree.html.
+use std.str
+
+const RTREE: u8 = 1
+const RTREE_I32: u8 = 2
+
+fn table_kind(t: &Table) -> Cell {
+    if t.module != 0 { return literal("virtual") }
+    if t.shadow { return literal("shadow") }
+    literal("table")
+}
+
+fn virtual_schema(db: &mut Store, q: &Context) -> Result<(), Error> {
+    if !is(q, 2, "table") { return Err(syntax()) }
+    let optional = is(q, 3, "if") && is(q, 4, "not") && is(q, 5, "exists")
+    let at: usize = if optional { 6 } else { 3 }
+    if !identifier(q, at) || !is(q, at + 1, "using") || !identifier(q, at + 2) { return Err(syntax()) }
+    let name = word(q, at)
+    if name.len() >= 7 && str.eq_ignore_case(&name[0..7], "sqlite_") { return Err(sql_error(1, "object name reserved for internal use")) }
+    if named_index(db, name) != NO { return Err(sql_error(1, "index with this name already exists")) }
+    if find_table(db, name) != NO || view_index(db, name) != NO {
+        if optional { return Ok(()) }
+        return Err(sql_error(1, "table already exists"))
+    }
+    let module = word(q, at + 2)
+    let kind = if str.eq_ignore_case(module, "rtree") { RTREE } else if str.eq_ignore_case(module, "rtree_i32") { RTREE_I32 } else if str.eq_ignore_case(module, "fts5") { FTS5 } else if str.eq_ignore_case(module, "fts5vocab") { FTS_VOCAB } else { return custom_schema(db, q, at) }
+    if db.nt >= MAX_TABLES { return Err(Error.TooLarge) }
+    db.tables[db.nt] = EMPTY_TABLE
+    let table = &mut db.tables[db.nt]
+    table.module = kind
+    table.ipk = 0
+    table.name = store_text(&mut db.pool, name)?
+    var sql: [u8; >..] = []
+    sql.extend("CREATE VIRTUAL TABLE ")
+    sql.extend(span(q, at, q.ntok))
+    table.sql = store_text(&mut db.pool, &sql)?
+    let end = end_group(q, at + 3, q.ntok)?
+    if end + 1 != q.ntok { return Err(syntax()) }
+    if kind == FTS_VOCAB {
+        vocab_schema(&mut db.pool, table, q, at + 4, end)?
+        db.nt += 1
+        return Ok(())
+    }
+    if kind == FTS5 {
+        fts_columns(&mut db.pool, table, q, at + 4, end)?
+        db.nt += 1
+        return Ok(())
+    }
+    var i = at + 4
+    var aux = false
+    loop {
+        if table.count == MAX_COLUMNS { return Err(Error.TooLarge) }
+        let next = sql_find(q, i, end, ",")
+        if is(q, i, "+") { aux = true; i += 1 } else if aux { return Err(sql_error(1, "auxiliary columns must be last")) }
+        if i >= next || !identifier(q, i) { return Err(syntax()) }
+        for j in i..next { if tok(q, j).tag == Tag.Param { return Err(syntax()) } }
+        if find_column(table, word(q, i)) != NO { return Err(sql_error(1, "duplicate column name")) }
+        let col = &mut table.cols[table.count]
+        col.name = store_text(&mut db.pool, word(q, i))?
+        if !aux {
+            if table.count != 0 { table.coords += 1 }
+            col.declared = if kind == RTREE_I32 || table.count == 0 { literal("INT") } else { literal("REAL") }
+        }
+        table.count += 1
+        if next == end { break }
+        i = next + 1
+    }
+    if table.coords < 2 || table.coords > 10 || table.coords % 2 != 0 { return Err(sql_error(1, "expected one to five RTree coordinate pairs")) }
+    db.nt += 1
+    Ok(())
+}
+
+struct RTreeTables { rows: usize, nodes: usize, parents: usize }
+
+fn shadow_name(t: &Table, suffix: &[u8], out: &mut [u8; >..]) {
+    out.extend(data(t.name))
+    out.extend(suffix)
+}
+
+fn shadow_number(db: &Store, t: &Table, suffix: &[u8]) -> Result<usize, Error> {
+    var name: [u8; >..] = []
+    shadow_name(t, suffix, &mut name)
+    let i = find_table(db, &name)
+    if i == NO { return Err(malformed()) }
+    Ok(i)
+}
+
+fn rtree_tables(db: &Store, t: &Table) -> Result<RTreeTables, Error> {
+    let rows = shadow_number(db, t, "_rowid")?
+    let nodes = shadow_number(db, t, "_node")?
+    let parents = shadow_number(db, t, "_parent")?
+    Ok(RTreeTables { rows: rows, nodes: nodes, parents: parents })
+}
+
+fn shadow_suffixes(t: &Table) -> [Cell; ..5] {
+    var names: [Cell; ..5] = []
+    if t.module == FTS5 {
+        for s in ["_data", "_idx"] { names.push(literal(s)) }
+        if !fts_external(t) && !fts_contentless(t) { names.push(literal("_content")) }
+        if t.fts_docsize { names.push(literal("_docsize")) }
+        names.push(literal("_config"))
+    } else if is_rtree(t) {
+        for s in ["_rowid", "_node", "_parent"] { names.push(literal(s)) }
+    }
+    names
+}
+
+fn shadow_sql(t: &Table, suffix: &[u8], sql: &mut [u8; >..]) {
+    var name: [u8; >..] = []
+    shadow_name(t, suffix, &mut name)
+    sql.extend("CREATE TABLE ")
+    quote_name(sql, literal(&name))
+    if t.module == FTS5 { fts_shadow_sql(t, suffix, sql); return }
+    if str.eq(suffix, "_rowid") {
+        sql.extend("(rowid INTEGER PRIMARY KEY,nodeno")
+        for i in 0..t.count - t.coords - 1 {
+            sql.extend(",a")
+            str.push_u64(sql, i as u64)
+        }
+    } else if str.eq(suffix, "_node") {
+        sql.extend("(nodeno INTEGER PRIMARY KEY,data")
+    } else {
+        sql.extend("(nodeno INTEGER PRIMARY KEY,parentnode")
+    }
+    sql.push(b')')
+}
+
+fn create_shadows(db: &mut Store, table: usize) -> Result<(), Error> {
+    if db.tables[table].module == CUSTOM_MODULE || db.tables[table].module == FTS_VOCAB { return Ok(()) }
+    for entry in shadow_suffixes(&db.tables[table]) {
+        let suffix = data(entry)
+        var sql: [u8; >..] = []
+        shadow_sql(&db.tables[table], suffix, &mut sql)
+        create_schema(db, &sql)?
+        db.tables[db.nt - 1].shadow = true
+    }
+    rebuild_virtual(db, table)
+}
+
+// Do not treat arbitrary similarly named tables as module-owned storage.
+// Only accept the schema produced by the RTree module and no extra indexes
+// or triggers whose semantics a bulk rebuild would bypass.
+fn identify_shadows(db: &mut Store, table: usize) -> Result<(), Error> {
+    let t = &db.tables[table]
+    for entry in shadow_suffixes(&db.tables[table]) {
+        let suffix = data(entry)
+        let i = shadow_number(db, t, suffix)?
+        let shadow = &mut db.tables[i]
+        var sql: [u8; >..] = []
+        shadow_sql(t, suffix, &mut sql)
+        if shadow.shadow || !shadow_matches(t, suffix, data(shadow.sql), &sql) { return Err(unsupported_file()) }
+        for j in 0..db.nix {
+            if str.eq_ignore_case(data(db.indexes[j].table), data(shadow.name)) { return Err(unsupported_file()) }
+        }
+        for j in 0..db.ntr {
+            if str.eq_ignore_case(data(db.triggers[j].table), data(shadow.name)) { return Err(unsupported_file()) }
+        }
+        shadow.shadow = true
+    }
+    Ok(())
+}
+
+// A module rename covers all three shadow tables. Use the same dependency
+// rewrite as ordinary tables so dependent views follow the new names.
+fn rename_shadows(db: &mut Store, table: usize, old: Cell) -> Result<(), Error> {
+    for entry in shadow_suffixes(&db.tables[table]) {
+        let suffix = data(entry)
+        var source: [u8; >..] = []
+        source.extend(data(old))
+        source.extend(suffix)
+        let i = find_table(db, &source)
+        if i == NO || !db.tables[i].shadow { return Err(malformed()) }
+        var target: [u8; >..] = []
+        shadow_name(&db.tables[table], suffix, &mut target)
+        if find_table(db, &target) != NO || view_index(db, &target) != NO || named_index(db, &target) != NO {
+            return Err(sql_error(1, "shadow table name already in use"))
+        }
+        let plan = SchemaEdit { table: db.tables[i].name, column: NIL, name: literal(&target), quoted: true }
+        var ptr = new_context()?
+        let result = rebuild_schema(db, context(&mut ptr), plan)
+        free_context(ptr)
+        result?
+        if find_table(db, &target) != i { return Err(ambiguous_rename()) }
+        db.tables[i].shadow = true
+    }
+    Ok(())
+}
+
+fn rebuild_virtual(db: &mut Store, table: usize) -> Result<(), Error> {
+    if db.tables[table].module == CUSTOM_MODULE || db.tables[table].module == FTS_VOCAB { return Ok(()) }
+    if db.tables[table].module == FTS5 { return rebuild_fts(db, table) }
+    rebuild_rtree(db, table)
+}
+
+fn is_rtree(t: &Table) -> bool { t.module == RTREE || t.module == RTREE_I32 }

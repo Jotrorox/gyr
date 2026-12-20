@@ -1,0 +1,130 @@
+use std.bytes
+use hal.host
+
+// Each node has a 16-bit level (root only), a 16-bit count and up
+// to 51 cells. A cell starts with a signed 64-bit row or child number.
+// All fields, including IEEE-754 binary32 coordinates, are big endian.
+const RTREE_MAX: usize = 51
+struct RTreeCell { id: i64, pos: usize, bounds: [u32; 10] }
+const EMPTY_BOX: RTreeCell = RTreeCell { id: 0, pos: 0, bounds: [0; 10] }
+
+fn rtree_width(t: &Table) -> usize { 8 + t.coords * 4 }
+
+fn rtree_bits(x: f32) -> u32 {
+    let w = x
+    host.view_as<u32, f32>(&w, host.addr_of(&w), 1)[0]
+}
+
+fn rtree_value(t: &Table, bits: u32) -> Cell {
+    if t.module == RTREE_I32 { return int_cell(bits as i32 as i64) }
+    let w = bits
+    real_cell(host.view_as<f32, u32>(&w, host.addr_of(&w), 1)[0] as f64)
+}
+
+// A lower bound must not move inward when rounded to binary32. SQLite
+// biases by one part in 2^23 when the nearest float is on the wrong side.
+fn rtree_coord(t: &Table, lower: bool, v: Cell) -> Cell {
+    if t.module == RTREE_I32 { return int_cell(sql_integer(v) as i32 as i64) }
+    let x = sql_float(v)
+    let nearest = x as f32 as f64
+    if lower && nearest > x || !lower && nearest < x {
+        let factor: f64 = if lower == (x > 0.0) { 0.99999988079071044921875 } else { 1.00000011920928955078125 }
+        return real_cell((x * factor) as f32 as f64)
+    }
+    real_cell(nearest)
+}
+
+fn rtree_candidate(t: &Table, candidate: &mut Row) -> bool {
+    for i in 0..t.coords {
+        candidate.cells[i + 1] = rtree_coord(t, i % 2 == 0, candidate.cells[i + 1])
+        if i % 2 == 1 && compare(candidate.cells[i], candidate.cells[i + 1]) > 0 { return false }
+    }
+    true
+}
+
+fn rtree_extend(t: &Table, box: &mut RTreeCell, item: &RTreeCell) {
+    for i in 0..t.coords {
+        let cmp = compare(rtree_value(t, item.bounds[i]), rtree_value(t, box.bounds[i]))
+        if i % 2 == 0 && cmp < 0 || i % 2 == 1 && cmp > 0 { box.bounds[i] = item.bounds[i] }
+    }
+}
+
+fn save_shadow(db: &mut Store, table: usize, id: i64, value: Cell) -> Result<(), Error> {
+    if db.nr >= MAX_ROWS { return Err(Error.TooLarge) }
+    db.rows[db.nr] = Row { table: table, id: id, ..EMPTY_ROW }
+    db.rows[db.nr].cells[0] = int_cell(id)
+    db.rows[db.nr].cells[1] = value
+    db.nr += 1
+    Ok(())
+}
+
+fn rtree_pack(db: &mut Store, t: &Table, s: RTreeTables, items: &[RTreeCell], node: i64, size: usize, level: usize) -> Result<RTreeCell, Error> {
+    let width = rtree_width(t)
+    let address = reserve_bytes(&mut db.pool, size)?
+    let buf = host.view_mut(&mut db.pool, address, size)
+    for i in 0..size { buf[i] = 0 }
+    bytes.set_u16be(buf, 0, if node == 1 { level as u16 } else { 0 })
+    bytes.set_u16be(buf, 2, items.len() as u16)
+    var box = RTreeCell { id: node, ..EMPTY_BOX }
+    for i in 0..items.len() {
+        let item = &items[i]
+        let off = 4 + i * width
+        bytes.set_u64be(buf, off, item.id as u64)
+        for k in 0..t.coords { bytes.set_u32be(buf, off + 8 + k * 4, item.bounds[k]) }
+        if i == 0 { box.bounds = item.bounds } else { rtree_extend(t, &mut box, item) }
+        if level == 0 {
+            save_shadow(db, s.rows, item.id, int_cell(node))?
+            for j in t.coords + 1..t.count {
+                db.rows[db.nr - 1].cells[j - t.coords + 1] = db.rows[item.pos].cells[j]
+            }
+        } else {
+            save_shadow(db, s.parents, item.id, int_cell(node))?
+        }
+    }
+    save_shadow(db, s.nodes, node, Cell { kind: Kind.Blob, addr: address, len: size, ..NIL })?
+    Ok(box)
+}
+
+// Bulk-load balanced levels on the private statement snapshot. Evenly
+// distribute siblings instead of leaving a nearly empty last node.
+fn rebuild_rtree(db: &mut Store, table: usize) -> Result<(), Error> {
+    let t = &db.tables[table]
+    let s = rtree_tables(db, t)?
+    let width = rtree_width(t)
+    let size = (store_page_size(db) - 64).min(4 + width * RTREE_MAX)
+    let capacity = (size - 4) / width
+    var items: [RTreeCell; >..] = []
+    var dst: usize = 0
+    for i in 0..db.nr {
+        let owner = db.rows[i].table
+        if owner == s.rows || owner == s.nodes || owner == s.parents { continue }
+        if owner == table {
+            var item = RTreeCell { id: db.rows[i].id, pos: dst, ..EMPTY_BOX }
+            for j in 0..t.coords {
+                let v = db.rows[i].cells[j + 1]
+                item.bounds[j] = if t.module == RTREE_I32 { v.i as u32 } else { rtree_bits(v.r as f32) }
+            }
+            items.push(item)
+        }
+        if dst != i { db.rows[dst] = db.rows[i] }
+        dst += 1
+    }
+    db.nr = dst
+    var count = items.len()
+    var next: i64 = 2
+    var level: usize = 0
+    while count > capacity {
+        let groups = (count + capacity - 1) / capacity
+        for g in 0..groups {
+            let lo = g * count / groups
+            let hi = (g + 1) * count / groups
+            let parent = rtree_pack(db, t, s, &items[lo..hi], next, size, level)?
+            items[g] = parent
+            next += 1
+        }
+        count = groups
+        level += 1
+    }
+    let _ = rtree_pack(db, t, s, &items[0..count], 1, size, level)?
+    Ok(())
+}

@@ -1,0 +1,379 @@
+// SQLite wal-index format (https://sqlite.org/walformat.html). The
+// supported hosts are little-endian. The salts retain WAL byte order.
+// A snapshot copies its pages before releasing any read locks.
+use hal.host
+use hal.host.Fd
+use os.sys
+use os.file
+use std.bytes
+use std.str
+
+const SHM_BLOCK: usize = 32768
+const SHM_HEADER: usize = 136
+const SHM_WRITE: u64 = 120
+const SHM_CHECKPOINT: u64 = 121
+const SHM_DMS: u64 = 128
+
+struct WalHeader {
+    raw: [u8; 48],
+    backfilled: usize,
+    frames: usize,
+    pages: usize,
+    salt: u64,
+    checksum: u64,
+}
+const EMPTY_WAL_HEADER: WalHeader = WalHeader { backfilled: 0, raw: [0; 48], frames: 0, pages: 0, salt: 0, checksum: 0 }
+
+fn read_exact_at(fd: &Fd, out: &mut [u8], offset: usize) -> Result<(), Error> {
+    var i: usize = 0
+    while i < out.len() {
+        let n = match sys.pread(fd, &mut out[i..out.len()], (offset + i) as u64) {
+            Ok(v) => v,
+            Err(_) => return Err(io_failure()),
+        }
+        if n == 0 { return Err(malformed()) }
+        i += n
+    }
+    Ok(())
+}
+
+fn write_fd_at(fd: &Fd, buf: &[u8], offset: usize) -> Result<(), Error> {
+    var i: usize = 0
+    while i < buf.len() {
+        let n = match sys.pwrite(fd, &buf[i..buf.len()], (offset + i) as u64) {
+            Ok(v) => v,
+            Err(_) => return Err(io_failure()),
+        }
+        if n == 0 { return Err(io_failure()) }
+        i += n
+    }
+    Ok(())
+}
+
+fn header_checksum(header: &[u8]) -> WalSum {
+    var sum = WalSum { a: 0, b: 0, le: true }
+    wal_sum(&mut sum, &header[0..40])
+    sum
+}
+
+fn read_wal_header(shm: &Fd) -> Result<WalHeader, Error> {
+    var raw: [u8; SHM_HEADER] = [0; SHM_HEADER]
+    read_index_at(shm, &mut raw, 0)?
+    if !str.eq(&raw[0..48], &raw[48..96]) || raw[12] != 1 { return Err(locked_error()) }
+    let sum = header_checksum(&raw)
+    if sum.a != bytes.get_u32le(&raw, 40) || sum.b != bytes.get_u32le(&raw, 44) { return Err(locked_error()) }
+    if bytes.get_u32le(&raw, 0) != 3007000 || raw[13] > 1 { return Err(unsupported_file()) }
+    var h = EMPTY_WAL_HEADER
+    for i in 0..48 { h.raw[i] = raw[i] }
+    h.frames = bytes.get_u32le(&raw, 16) as usize
+    h.pages = bytes.get_u32le(&raw, 20) as usize
+    h.backfilled = bytes.get_u32le(&raw, 96) as usize
+    if h.backfilled > h.frames { return Err(locked_error()) }
+    if h.frames > 0 {
+        h.salt = bytes.get_u64be(&raw, 32)
+        h.checksum = (bytes.get_u32le(&raw, 24) as u64 << 32) | bytes.get_u32le(&raw, 28) as u64
+    }
+    Ok(h)
+}
+
+fn read_committed(main: &Fd, shm: &Fd, log: &[u8], image: &mut [u8; >..<], wal: &mut [u8; >..]) -> Result<WalHeader, Error> {
+    let h = read_wal_header(shm)?
+    read_fd(main, image)?
+    if image.len() < 100 || image[18] != 2 || image[19] != 2 { return Err(locked_error()) }
+    if h.frames == 0 { return Ok(h) }
+    let size = disk_page_size(image)
+    if !valid_page_size(size) || bytes.get_u16le(&h.raw, 14) != bytes.get_u16be(image, 16) { return Err(malformed()) }
+    let end = 32 + h.frames * (size + 24)
+    if end > DISK_MAX + DISK_MAX / 16 { return Err(Error.TooLarge) }
+    let fd = open_main(log, false)?
+    let result = read_prefix(&fd, wal, end)
+    let _ = sys.close(fd)
+    result?
+    if h.salt != bytes.get_u64be(wal, 16) || h.raw[13] != (wal[3] & 1) ||
+        h.checksum != bytes.get_u64be(wal, end - size - 8) || h.pages != bytes.get_u32be(wal, end - size - 20) as usize {
+        return Err(locked_error())
+    }
+    if replay_wal(image, wal)? != h.frames { return Err(malformed()) }
+    Ok(h)
+}
+
+fn read_prefix(fd: &Fd, wal: &mut [u8; >..], end: usize) -> Result<(), Error> {
+    var buf: [u8; 16384] = [0; 16384]
+    while wal.len() < end {
+        let n = buf.len().min(end - wal.len())
+        read_exact_at(fd, &mut buf[0..n], wal.len())?
+        wal.extend(&buf[0..n])
+    }
+    Ok(())
+}
+
+fn load_live(c: &mut Connection, main: &Fd, shm: &Fd, log: &[u8]) -> Result<(), Error> {
+    var image: [u8; >..<] = []
+    var wal: [u8; >..] = []
+    let h = read_committed(main, shm, log, &mut image, &mut wal)?
+    let stamp = match sys.fstat(main) {
+        Ok(v) => v,
+        Err(_) => return Err(io_failure()),
+    }
+    let change = bytes.get_u32be(&image, 24)
+    let changed = !c.main_wal || store(&mut c.current).change != change || c.wal_salt != h.salt || c.wal_sum != h.checksum
+    if changed && c.pinned { return Err(sql_error(517, "database snapshot is stale")) }
+    if changed {
+        var ptr = new_store()?
+        if let Err(e) = decode_file(store(&mut ptr), &image) {
+            free_store(ptr)
+            return Err(e)
+        }
+        store(&mut ptr).schema_alias = store(&mut c.current).schema_alias
+        store(&mut ptr).schema_id = store(&mut c.current).schema_id
+        free_store(c.current)
+        c.current = ptr
+        c.data_version +%= 1
+    }
+    c.wal_head = h
+    c.wal_sum = h.checksum
+    c.wal_salt = h.salt
+    c.main_wal = true
+    c.size = stamp.size
+    c.mtime = stamp.mtime
+    c.wal_time = 0
+    if let Some(st) = sidecar(log)? { c.wal_time = st.mtime }
+    Ok(())
+}
+
+// The database SHARED lock prevents final-close unlink. The shared DMS
+// lock keeps SQLite from reinitializing the mapping. A reader prevents
+// checkpoints, recovery and WAL reuse only while copying a committed
+// prefix. An appending writer can continue during that copy.
+fn live_snapshot(c: &mut Connection, main: &Fd, shm: &Fd, log: &[u8]) -> Result<(), Error> {
+    wait_range(shm, SHM_DMS, 1, false, c.timeout)?
+    if c.locked {
+        wait_range(shm, SHM_WRITE, 1, true, c.timeout)?
+        wait_range(shm, SHM_CHECKPOINT, 2, false, c.timeout)?
+    } else {
+        wait_range(shm, SHM_CHECKPOINT, 7, false, c.timeout)?
+    }
+    load_live(c, main, shm, log)
+}
+
+fn release_wal(c: &mut Connection) {
+    if !c.wal_lease { return }
+    let _ = sys.close(host.fd_from_raw(c.shm_fd))
+    let _ = sys.close(host.fd_from_raw(c.wal_main_fd))
+    c.wal_lease = false
+}
+
+// A crash can leave a perfectly checksummed but obsolete mapping. Never
+// use its frame limit unless a live client has the dead-man switch. A
+// writable connection can retire this transient cache under exclusive
+// DMS and recover from the checksummed WAL itself.
+fn retire_mapping(main: &Fd, shm: &Fd) -> Result<(), Error> {
+    wait_range(shm, SHM_DMS, 1, true, 0)?
+    var magic: [u8; 100] = [0; 100]
+    read_exact_at(main, &mut magic, 0)?
+    if !str.eq(&magic[0..16], "SQLite format 3\0") || magic[18] != 2 || magic[19] != 2 { return Err(locked_error()) }
+    var header: [u8; SHM_HEADER] = [0; SHM_HEADER]
+    read_index_at(shm, &mut header, 0)?
+    if bytes.get_u32le(&header, 0) != 3007000 && bytes.get_u32le(&header, 48) != 3007000 { return Err(locked_error()) }
+    if sys.ftruncate(shm, 0).is_err() { return Err(io_failure()) }
+    Ok(())
+}
+
+fn shared_snapshot(c: &mut Connection, path: &[u8], name: &[u8]) -> Result<bool, Error> {
+    let meta = match file.lstat(name) {
+        Ok(v) => v,
+        Err(_) => return Err(io_failure()),
+    }
+    if meta.kind != file.Kind.File || meta.size % (SHM_BLOCK as u64) != 0 { return Err(locked_error()) }
+    if c.lease { return Err(locked_error()) }
+    let main = open_main(path, c.locked)?
+    if let Err(e) = wait_range(&main, PENDING_BYTE + 2, 510, false, c.timeout) {
+        let _ = sys.close(main)
+        return Err(e)
+    }
+    let shm = match open_main(name, !c.readonly) {
+        Ok(v) => v,
+        Err(e) => { let _ = sys.close(main); return Err(e) }
+    }
+    var log: [u8; ..PATH_BYTES] = []
+    log.extend(path)
+    log.extend("-wal")
+    let live = dms_in_use(&shm)
+    let result: Result<(), Error> = if live.is_err() { Err(io_failure()) } else if live.unwrap_or(false) {
+        live_snapshot(c, &main, &shm, &log)
+    } else if c.readonly { Err(locked_error()) } else { retire_mapping(&main, &shm) }
+    if result.is_ok() && c.locked && live.unwrap_or(false) {
+        c.wal_main_fd = host.fd_into_raw(main)
+        c.shm_fd = host.fd_into_raw(shm)
+        c.wal_lease = true
+    } else {
+        let _ = sys.close(shm)
+        let _ = sys.close(main)
+    }
+    result?
+    Ok(live.unwrap_or(false))
+}
+
+// A block maps local frame numbers to pages and has twice as many
+// hash slots. Frame numbers are one-based. The first 34 page slots of
+// the first block are occupied by the shared header and lock bytes.
+fn extend_hash(shm: &Fd, first: usize, pages: usize) -> Result<(), Error> {
+    let count = first + pages
+    let size = ((count + 33) / 4096 + 1) * SHM_BLOCK
+    let st = match sys.fstat(shm) {
+        Ok(v) => v,
+        Err(_) => return Err(io_failure()),
+    }
+    // A native reader can still have a mapping of the first block.
+    // Extend by writing the last byte, avoiding SetEndOfFile on a file
+    // with an active Windows mapping.
+    if st.size < size as u64 { write_fd_at(shm, &[0], size - 1)? }
+    var block: [u8; SHM_BLOCK] = [0; SHM_BLOCK]
+    var done: usize = 0
+    while done < pages {
+        let frame = first + done
+        let base = ((frame + 34) / 4096) * SHM_BLOCK
+        let skip: usize = if base == 0 { 34 } else { 0 }
+        let prior = (frame + 34) % 4096 - skip
+        let n = (4096 - skip - prior).min(pages - done)
+        read_index_at(shm, &mut block, base)?
+        // Discard stale slots left by a rolled-back writer. Entries at
+        // or below the published limit are immutable for existing readers.
+        for i in 0..8192 {
+            let at = 16384 + i * 2
+            if bytes.get_u16le(&block, at) as usize > prior { bytes.set_u16le(&mut block, at, 0) }
+        }
+        for i in 0..n {
+            let page = done + i + 1
+            bytes.set_u32le(&mut block, (skip + prior + i) * 4, page as u32)
+            var slot = (page * 383) & 8191
+            var probes: usize = 0
+            while bytes.get_u16le(&block, 16384 + slot * 2) != 0 {
+                if probes >= 4096 { return Err(malformed()) }
+                slot = (slot + 1) & 8191
+                probes += 1
+            }
+            bytes.set_u16le(&mut block, 16384 + slot * 2, (prior + i + 1) as u16)
+        }
+        let at = (skip + prior) * 4
+        write_at(shm, &block[at..at + n * 4], base + at)?
+        write_at(shm, &block[16384..SHM_BLOCK], base + 16384)?
+        done += n
+    }
+    Ok(())
+}
+
+fn publish_wal_header(shm: &Fd, h: &mut WalHeader) -> Result<(), Error> {
+    let sum = header_checksum(&h.raw)
+    bytes.set_u32le(&mut h.raw, 40, sum.a)
+    bytes.set_u32le(&mut h.raw, 44, sum.b)
+    // Publish copy two before copy one. Readers will retry a split pair.
+    write_at(shm, &h.raw, 48)?
+    write_at(shm, &h.raw, 0)
+}
+
+fn append_live(c: &mut Connection, shm: &Fd, fd: &Fd, image: &[u8]) -> Result<(), Error> {
+    var h = read_wal_header(shm)?
+    if !str.eq(&h.raw, &c.wal_head.raw) { return Err(sql_error(517, "database snapshot is stale")) }
+    let size = disk_page_size(image)
+    let pages = image.len() / size
+    if (h.frames + pages) * (size + 24) + 32 > DISK_MAX + DISK_MAX / 16 { return Err(Error.TooLarge) }
+    var buf: [u8; >..] = []
+    var offset: usize = 0
+    if h.frames == 0 {
+        h.salt = wal_generation(image, 0, &mut buf)?
+        h.raw[13] = buf[3] & 1
+        bytes.set_u16le(&mut h.raw, 14, bytes.get_u16be(image, 16))
+        bytes.set_u64be(&mut h.raw, 32, h.salt)
+    } else {
+        offset = 32 + h.frames * (size + 24)
+        var sum = WalSum { a: bytes.get_u32le(&h.raw, 24), b: bytes.get_u32le(&h.raw, 28), le: h.raw[13] == 0 }
+        append_frames(image, size, &h.raw[32..40], &mut sum, &mut buf)
+    }
+    // Allocate and populate unpublished slots first. If this fails, the
+    // old committed prefix and the live header are still intact.
+    extend_hash(shm, h.frames, pages)?
+    if sys.ftruncate(fd, offset as u64).is_err() { return Err(io_failure()) }
+    write_fd_at(fd, &buf, offset)?
+    if sys.fsync(fd).is_err() { return Err(io_failure()) }
+    h.pages = pages
+    h.frames += pages
+    let change = bytes.get_u32le(&h.raw, 8)
+    bytes.set_u32le(&mut h.raw, 8, change +% 1)
+    bytes.set_u32le(&mut h.raw, 16, h.frames as u32)
+    bytes.set_u32le(&mut h.raw, 20, pages as u32)
+    h.checksum = bytes.get_u64be(&buf, buf.len() - size - 8)
+    bytes.set_u32le(&mut h.raw, 24, (h.checksum >> 32) as u32)
+    bytes.set_u32le(&mut h.raw, 28, h.checksum as u32)
+    publish_wal_header(shm, &mut h)?
+    c.wal_head = h
+    c.wal_salt = h.salt
+    c.wal_sum = h.checksum
+    Ok(())
+}
+
+fn write_live(c: &mut Connection, log: &[u8], image: &[u8]) -> Result<(), Error> {
+    let fd = open_main(log, true)?
+    let shm = host.fd_from_raw(c.shm_fd)
+    let result = append_live(c, &shm, &fd, image)
+    let _ = host.fd_into_raw(shm)
+    let _ = sys.close(fd)
+    result
+}
+
+// No native reader may be on an older snapshot while the main file is
+// replaced page by page. Acquire all read slots before backfilling. Leave
+// WAL descriptors and mappings in place for the other connections.
+fn checkpoint_live(c: &mut Connection, main: &Fd, shm: &Fd, truncate: bool) -> Result<usize, Error> {
+    lock_checkpoint(shm, c.timeout)?
+    var log: [u8; ..PATH_BYTES] = []
+    log.extend(&c.path[0..c.len])
+    log.extend("-wal")
+    var image: [u8; >..<] = []
+    var wal: [u8; >..] = []
+    var h = read_committed(main, shm, &log, &mut image, &mut wal)?
+    if h.frames == 0 { return Ok(0) }
+    let fd = open_main(&log, true)?
+    let result = backfill_live(&fd, main, shm, &mut h, &image, truncate)
+    let _ = sys.close(fd)
+    result?
+    c.wal_head.backfilled = h.frames
+    if truncate {
+        c.wal_head = EMPTY_WAL_HEADER
+        c.wal_salt = 0
+        c.wal_sum = 0
+    }
+    Ok(h.frames)
+}
+
+fn backfill_live(fd: &Fd, main: &Fd, shm: &Fd, h: &mut WalHeader, image: &[u8], truncate: bool) -> Result<(), Error> {
+    if sys.fsync(fd).is_err() { return Err(io_failure()) }
+    var n: [u8; 4] = [0; 4]
+    bytes.set_u32le(&mut n, 0, h.frames as u32)
+    write_at(shm, &n, 128)?
+    write_main(main, image)?
+    write_at(shm, &n, 96)?
+    if !truncate { return Ok(()) }
+    // A restart advances the salt and clears the read marks before the
+    // old frame area can be reused. All eight lock bytes are held here.
+    var marks: [u8; 24] = [0; 24]
+    for i in 12..24 { marks[i] = 255 }
+    let salt = bytes.get_u32be(&h.raw, 32)
+    bytes.set_u32be(&mut h.raw, 32, salt +% 1)
+    if sys.try_random(&mut h.raw[36..40]).is_err() { return Err(io_failure()) }
+    bytes.set_u32le(&mut h.raw, 16, 0)
+    write_at(shm, &marks, 96)?
+    write_at(shm, &marks[0..4], 128)?
+    publish_wal_header(shm, h)?
+    if sys.ftruncate(fd, 0).is_err() || sys.fsync(fd).is_err() { return Err(io_failure()) }
+    Ok(())
+}
+
+fn flush_live(c: &mut Connection, truncate: bool) -> Result<usize, Error> {
+    let main = host.fd_from_raw(c.wal_main_fd)
+    let shm = host.fd_from_raw(c.shm_fd)
+    let result = checkpoint_live(c, &main, &shm, truncate)
+    let _ = host.fd_into_raw(shm)
+    let _ = host.fd_into_raw(main)
+    result
+}

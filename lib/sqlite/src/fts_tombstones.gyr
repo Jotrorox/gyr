@@ -1,0 +1,72 @@
+// SQLite stores contentless-delete tombstones in a set of hash pages for
+// each segment. The rowid zero occupies a flag byte, since empty buckets
+// are zero. Other rowids are unsigned bit patterns, including negatives.
+use std.bytes
+use std.collections.vec
+
+struct FtsDeletion { segment: u64, id: u64 }
+
+fn fts_deleted_before(a: FtsDeletion, b: FtsDeletion) -> bool {
+    a.segment < b.segment || a.segment == b.segment && a.id < b.id
+}
+
+fn fts_deleted(entries: &[FtsDeletion], segment: u64, id: u64) -> bool {
+    let key = FtsDeletion { segment: segment, id: id }
+    var lo: usize = 0
+    var hi = entries.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if fts_deleted_before(entries[mid], key) { lo = mid + 1 } else { hi = mid }
+    }
+    lo < entries.len() && entries[lo].segment == segment && entries[lo].id == id
+}
+
+fn fts_tombstone_page(buf: &[u8], segment: &FtsSegment, page: u64, entries: &mut [FtsDeletion; >..]) -> Result<(), Error> {
+    if buf.len() < 12 || buf[1] > 1 || buf[2] != 0 || buf[3] != 0 { return Err(malformed()) }
+    let width = buf[0] as usize
+    if width != 4 && width != 8 || (buf.len() - 8) % width != 0 { return Err(malformed()) }
+    if buf[1] != 0 {
+        if page != 0 { return Err(malformed()) }
+        entries.push(FtsDeletion { segment: segment.id, id: 0 })
+    }
+    let before = entries.len()
+    var i: usize = 8
+    while i < buf.len() {
+        let id = if width == 4 { bytes.get_u32be(buf, i) as u64 } else { bytes.get_u64be(buf, i) }
+        i += width
+        if id == 0 { continue }
+        if entries.len() >= 524288 { return Err(Error.TooLarge) }
+        if id % segment.tombstones != page { return Err(malformed()) }
+        entries.push(FtsDeletion { segment: segment.id, id: id })
+    }
+    if entries.len() - before != bytes.get_u32be(buf, 4) as usize { return Err(malformed()) }
+    Ok(())
+}
+
+fn fts_tombstones(db: &Store, blocks: usize, segments: &[FtsSegment], total: u64, entries: &mut [FtsDeletion; >..]) -> Result<(), Error> {
+    var remaining = total
+    for i in 0..db.nr {
+        let row = &db.rows[i]
+        if row.table != blocks || row.id as u64 >> 53 != 1 { continue }
+        let id = row.id as u64
+        let sid = (id >> 37) & 65535
+        let page = id & 0x7fffffff
+        if ((id >> 31) & 63) != 0 || remaining == 0 || row.cells[1].kind != Kind.Blob { return Err(malformed()) }
+        var found = false
+        for segment in segments {
+            if segment.id != sid { continue }
+            if page >= segment.tombstones { return Err(malformed()) }
+            fts_tombstone_page(data(row.cells[1]), &segment, page, entries)?
+            found = true
+            break
+        }
+        if !found { return Err(malformed()) }
+        remaining -= 1
+    }
+    if remaining != 0 { return Err(malformed()) }
+    vec.sort(entries, fn(a: FtsDeletion, b: FtsDeletion) -> bool { fts_deleted_before(a, b) })
+    for i in 1..entries.len() {
+        if !fts_deleted_before(entries[i - 1], entries[i]) { return Err(malformed()) }
+    }
+    Ok(())
+}

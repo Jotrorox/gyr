@@ -1,0 +1,237 @@
+use std.str
+use std.collections.vec
+
+// The rowid is constraint zero. Implicit indexes are numbered from one
+// in declaration order. Explicit indexes occupy a separate range.
+const ROW_KEY: usize = 0
+const EXPLICIT_KEY: usize = MAX_COLUMNS + 1
+
+fn single_key(t: &Table, k: usize, primary: bool, desc: bool) -> KeySpec {
+    var key = KeySpec { count: 1, primary: primary, ..EMPTY_KEY }
+    key.cols[0] = k
+    key.desc[0] = desc
+    key.collations[0] = t.cols[k].collation
+    key.spelling[0] = t.cols[k].spelling
+    key
+}
+
+// Parse an indexed-column list without the surrounding parentheses.
+// Unsupported collations and expressions must not be silently reduced
+// to their first column: doing so would persist a misordered B-tree.
+fn parse_key(t: &Table, q: &Context, lo: usize, hi: usize, primary: bool) -> Result<KeySpec, Error> {
+    var key = KeySpec { primary: primary, ..EMPTY_KEY }
+    var i = lo
+    loop {
+        if i >= hi || !identifier(q, i) { return Err(syntax()) }
+        if key.count >= MAX_COLUMNS { return Err(Error.TooLarge) }
+        let k = find_column(t, word(q, i))
+        if k == NO { return Err(sql_error(1, "no such column")) }
+        key.cols[key.count] = k
+        i += 1
+        if is(q, i, "collate") {
+            if i + 1 >= hi || !identifier(q, i + 1) { return Err(syntax()) }
+            key.collations[key.count] = collation_id(word(q, i + 1))?
+            key.spelling[key.count] = collation_spelling(word(q, i + 1))
+            i += 2
+        } else {
+            key.collations[key.count] = t.cols[k].collation
+            key.spelling[key.count] = t.cols[k].spelling
+        }
+        key.desc[key.count] = is(q, i, "desc")
+        if key.desc[key.count] || is(q, i, "asc") { i += 1 }
+        key.count += 1
+        if i == hi { break }
+        if !is(q, i, ",") { return Err(syntax()) }
+        i += 1
+    }
+    Ok(key)
+}
+
+fn same_columns(a: &KeySpec, b: &KeySpec, ordered: bool) -> bool {
+    if a.count != b.count { return false }
+    var used: u64 = 0
+    for i in 0..a.count {
+        if ordered {
+            if a.cols[i] != b.cols[i] || a.collations[i] != b.collations[i] { return false }
+        } else {
+            var found = false
+            for j in 0..b.count {
+                let bit: u64 = 1 << j
+                if used & bit == 0 && a.cols[i] == b.cols[j] && (b.collations[j] == COLL_UNSPECIFIED || a.collations[i] == b.collations[j]) {
+                    used = used | bit
+                    found = true
+                    break
+                }
+            }
+            if !found { return false }
+        }
+    }
+    true
+}
+
+fn define_key(t: &mut Table, key: &KeySpec, inline_desc: bool) -> Result<(), Error> {
+    let first = key.cols[0]
+    if key.primary {
+        for k in 0..t.count {
+            if t.cols[k].pk { return Err(sql_error(1, "table has more than one primary key")) }
+        }
+        for j in 0..key.count {
+            let k = key.cols[j]
+            t.cols[k].pk = true
+            t.cols[k].pk_pos = j + 1
+        }
+        // Only the inline INTEGER PRIMARY KEY DESC spelling suppresses
+        // the rowid alias. PRIMARY KEY(id DESC) still creates an alias.
+        if key.count == 1 && !inline_desc && str.eq_ignore_case(data(t.cols[first].declared), "integer") {
+            t.ipk_policy = key.policy
+            t.ipk = first
+            return Ok(())
+        }
+    } else if key.count == 1 { t.cols[first].unique = true }
+    add_key(t, key)
+}
+
+fn add_key(t: &mut Table, key: &KeySpec) -> Result<(), Error> {
+    // Duplicate UNIQUE and PRIMARY KEY constraints share one index,
+    // preserving the first declaration's direction and ordinal.
+    for i in 0..t.nkey {
+        if same_columns(&t.keys[i], key, true) {
+            if key.policy != Conflict.Default {
+                if t.keys[i].policy != Conflict.Default && t.keys[i].policy != key.policy { return Err(sql_error(1, "conflicting ON CONFLICT clauses specified")) }
+                t.keys[i].policy = key.policy
+            }
+            if key.primary { t.keys[i].primary = true }
+            return Ok(())
+        }
+    }
+    if t.nkey == MAX_COLUMNS { return Err(Error.TooLarge) }
+    t.keys[t.nkey] = key
+    t.nkey += 1
+    Ok(())
+}
+
+// On a WITHOUT ROWID table the primary key is the table's B-tree.
+// SQLite creates a would-be INTEGER rowid alias index after all other
+// declarations, which determines the names of the remaining indexes.
+fn clustered_primary(t: &mut Table, integer_desc: bool) -> Result<(), Error> {
+    if t.auto_inc { return Err(sql_error(1, "AUTOINCREMENT not allowed on WITHOUT ROWID tables")) }
+    if t.ipk != NO {
+        var key = single_key(t, t.ipk, true, integer_desc)
+        key.policy = t.ipk_policy
+        t.ipk = NO
+        add_key(t, &key)?
+    }
+    let pk = primary_key(t)
+    if pk == NO { return Err(sql_error(1, "PRIMARY KEY missing on WITHOUT ROWID table")) }
+    let key = &mut t.keys[pk]
+    for k in 0..t.count { t.cols[k].pk_pos = 0 }
+    var count: usize = 0
+    for i in 0..key.count {
+        let col = key.cols[i]
+        var duplicate = false
+        for j in 0..count {
+            if key.cols[j] == col && key.collations[j] == key.collations[i] { duplicate = true; break }
+        }
+        if duplicate { continue }
+        key.cols[count] = col
+        key.collations[count] = key.collations[i]
+        key.spelling[count] = key.spelling[i]
+        key.desc[count] = key.desc[i]
+        if t.cols[col].pk_pos == 0 { t.cols[col].pk_pos = count + 1 }
+        t.cols[col].required = true
+        count += 1
+    }
+    key.count = count
+    Ok(())
+}
+
+fn unique_constraint(db: &Store, t: &Table, key: &KeySpec) -> usize {
+    if key.count == 1 && key.cols[0] == t.ipk { return ROW_KEY }
+    for i in (0..db.nix).rev() {
+        let ix = &db.indexes[i]
+        if ix.unique && ix.key.partial_mask == 0 && str.eq_ignore_case(data(ix.table), data(t.name)) && same_columns(&ix.key, key, false) { return EXPLICIT_KEY + i }
+    }
+    for i in (0..t.nkey).rev() {
+        if same_columns(&t.keys[i], key, false) { return i + 1 }
+    }
+    NO
+}
+
+fn index_member(row: &Row, key: &KeySpec) -> bool {
+    key.partial_mask == 0 || (row.partial_members & key.partial_mask) != 0
+}
+
+// SQLite permits multiple NULLs even in non-INTEGER PRIMARY KEYs on
+// ordinary rowid tables. STRICT nullability is enforced by check_candidate.
+fn matching_key(a: &Row, b: &Row, key: &KeySpec) -> bool {
+    if !index_member(a, key) || !index_member(b, key) { return false }
+    for j in 0..key.count {
+        let k = key.cols[j]
+        if a.cells[k].kind == Kind.Null || collate_compare(a.cells[k], b.cells[k], key.collations[j]) != 0 { return false }
+    }
+    true
+}
+
+struct Collision { row: usize, key: usize }
+const NO_COLLISION: Collision = Collision { row: NO, key: NO }
+
+// Visit constraints, not rows, in conflict resolution order. In
+// particular, an IGNORE on one unique key must not delete an unrelated
+// row that would have been replaced to satisfy a different key.
+fn first_collision(db: &Store, t: &Table, candidate: &Row, dst: usize, mode: Conflict) -> Collision {
+    var deferred = NO_COLLISION
+    if !t.without_rowid {
+        let row = targeted_row(db, candidate, ROW_KEY, dst)
+        if row != NO {
+            let hit = Collision { row: row, key: ROW_KEY }
+            if key_policy(t, ROW_KEY, mode) != Conflict.Replace { return hit }
+            deferred = hit
+        }
+    }
+    for i in (0..db.nix).rev() {
+        let ix = &db.indexes[i]
+        if !ix.unique || !str.eq_ignore_case(data(ix.table), data(t.name)) { continue }
+        let row = targeted_row(db, candidate, EXPLICIT_KEY + i, dst)
+        if row != NO { return Collision { row: row, key: EXPLICIT_KEY + i } }
+    }
+    for i in (0..t.nkey).rev() {
+        let row = targeted_row(db, candidate, i + 1, dst)
+        if row == NO { continue }
+        let hit = Collision { row: row, key: i + 1 }
+        if key_policy(t, i + 1, mode) != Conflict.Replace { return hit }
+        if deferred.row == NO { deferred = hit }
+    }
+    deferred
+}
+
+fn targeted_row(db: &Store, candidate: &Row, target: usize, dst: usize) -> usize {
+    let t = &db.tables[candidate.table]
+    for i in 0..db.nr {
+        let row = &db.rows[i]
+        if i == dst || row.table != candidate.table { continue }
+        if target == ROW_KEY {
+            if candidate.id == row.id { return i }
+        } else if target < EXPLICIT_KEY {
+            if matching_key(candidate, row, &t.keys[target - 1]) { return i }
+        } else if matching_key(candidate, row, &db.indexes[target - EXPLICIT_KEY].key) { return i }
+    }
+    NO
+}
+
+fn constraint_error(t: &Table, key: usize) -> Error {
+    if key == ROW_KEY && t.ipk == NO { return sql_error(2579, "UNIQUE constraint failed: rowid") }
+    if key == ROW_KEY || (key < EXPLICIT_KEY && t.keys[key - 1].primary) { return sql_error(1555, "UNIQUE constraint failed: PRIMARY KEY") }
+    sql_error(2067, "UNIQUE constraint failed")
+}
+
+fn existing_key_unique(db: &Store, t: usize, key: &KeySpec) -> Result<(), Error> {
+    var ids: [usize; >..] = []
+    for i in 0..db.nr {
+        if db.rows[i].table == t && index_member(&db.rows[i], key) { ids.push(i) }
+    }
+    vec.sort(&mut ids, fn(a: usize, b: usize) -> bool { disk_key_compare(db, a, b, key) < 0 })
+    for i in 1..ids.len() {
+        if matching_key(&db.rows[ids[i - 1]], &db.rows[ids[i]], key) { return Err(sql_error(2067, "UNIQUE constraint failed")) }
+    }
+    Ok(())
+}

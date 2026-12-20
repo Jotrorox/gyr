@@ -1,0 +1,448 @@
+use std.str
+
+// VALUES can stand alone or seed an ordinary or recursive CTE.
+#[recursive(max_depth = 16)]
+fn values_query(db: &Store, q: &mut Context, run: bool) -> Result<(), Error> {
+    if next_set_op(q, 0) < q.ntok { return sql_select(db, q, run) }
+    q.nrow = 0
+    q.projection = []
+    values_arm(db, q, 0, q.ntok, run)
+}
+
+fn values_arm(db: &Store, q: &mut Context, lo: usize, hi: usize, run: bool) -> Result<(), Error> {
+    var scope = EMPTY_SCOPE
+    scope.checking = !run
+    scope.parent = select_parent(q)
+    var i = lo + 1
+    var row = q.nrow
+    loop {
+        if row == MAX_ROWS { return Err(Error.TooLarge) }
+        let end = end_group(q, i, hi)?
+        var col: usize = 0
+        i += 1
+        loop {
+            if col == MAX_RESULT_COLUMNS { return Err(Error.TooLarge) }
+            let j = sql_find(q, i, end, ",")
+            let v = sql_expr(db, q, &scope, [NO, NO], &[], i, j, 0)?
+            if run { q.rows[row].cells[col] = v }
+            if lo == 0 && row == 0 {
+                var label: [u8; >..] = []
+                label.extend("column")
+                str.push_u64(&mut label, col as u64 + 1)
+                q.names[col] = store_text(&mut q.pool, &label)?
+            }
+            col += 1
+            if j == end { break }
+            i = j + 1
+        }
+        if lo == 0 && row == 0 { q.ncol = col }
+        if q.ncol != col { return Err(sql_error(1, "all VALUES must have the same number of terms")) }
+        row += 1
+        i = end + 1
+        if i == hi { break }
+        if !is(q, i, ",") { return Err(syntax()) }
+        i += 1
+    }
+    q.nrow = if run { row } else { 0 }
+    Ok(())
+}
+
+fn read_query(q: &Context) -> bool {
+    is(q, 0, "select") || (is(q, 0, "with") && !q.with_write) || is(q, 0, "values")
+}
+
+// Retain the original parameter numbers across all arms. The working
+// context owns temporary expression results only until the next arm.
+fn set_arm(q: &Context, sub: &mut Context, lo: usize, hi: usize) -> Result<(), Error> {
+    if lo >= hi { return Err(syntax()) }
+    sub.pool.used = 0
+    sub.nrow = 0
+    sub.ncol = 0
+    sub.projection = []
+    sub.in_view = q.in_view
+    sub.cte_depth = q.cte_depth
+    sub.enclosing = select_parent(q)
+    sub.owner = q.owner
+    sub.ntok = hi - lo
+    for i in 0..sub.ntok { sub.tokens[i] = q.tokens[lo + i] }
+    sub.nparam = q.nparam
+    for i in 0..q.nparam { sub.params[i] = q.params[i] }
+    sub.changes = q.changes
+    sub.total = q.total
+    sub.last_id = q.last_id
+    sub.case_sensitive_like = q.case_sensitive_like
+    sub.now_ms = q.now_ms
+    sub.foreign_keys = q.foreign_keys
+    sub.ignore_checks = q.ignore_checks
+    sub.recursive_triggers = q.recursive_triggers
+    sub.in_tx = q.in_tx
+    Ok(())
+}
+
+#[recursive(max_depth = 16)]
+fn subplan(db: &Store, q: &Context, sub: &mut Context, lo: usize, hi: usize, run: bool) -> Result<(), Error> {
+    set_arm(q, sub, lo, hi)?
+    run_arm(db, sub, run)
+}
+
+#[recursive(max_depth = 16)]
+fn run_arm(db: &Store, sub: &mut Context, run: bool) -> Result<(), Error> {
+    if is(sub, 0, "values") { return values_query(db, sub, run) }
+    if is(sub, 0, "with") { return nested_with(db, sub, run) }
+    if !is(sub, 0, "select") { return Err(syntax()) }
+    select_dispatch(db, sub, run)
+}
+
+// A nested WITH has its own scope. Only result cells and column
+// metadata cross the boundary, never the temporary relation names.
+#[recursive(max_depth = 16)]
+fn nested_with(db: &Store, q: &mut Context, run: bool) -> Result<(), Error> {
+    if q.cte_depth >= 10 { return Err(Error.TooLarge) }
+    let head = statement_head(q)
+    if !is(q, head, "select") && !is(q, head, "values") { return Err(syntax()) }
+    var scratch = new_store()?
+    var ptr = match new_context() {
+        Ok(v) => v,
+        Err(e) => { free_store(scratch); return Err(e) }
+    }
+    let work = store(&mut scratch)
+    let sub = context(&mut ptr)
+    q.cte_depth += 1
+    var result = clone_into(work, db)
+    // Resolve stored views in the persistent schema before any CTE
+    // can shadow the names used in their defining SELECT.
+    if result.is_ok() { result = expand_sources(work, q, run) }
+    if result.is_ok() {
+        result = match with_sources(q, work, sub, run) {
+            Ok(i) => subplan(work, q, sub, i, q.ntok, run),
+            Err(e) => Err(e),
+        }
+    }
+    q.cte_depth -= 1
+    if result.is_ok() { result = copy_query(q, sub) }
+    free_context(ptr)
+    free_store(scratch)
+    result
+}
+
+fn enqueue_rows(db: &mut Store, input: &Context, count: usize, unique: bool) -> Result<usize, Error> {
+    var size = count
+    let t = db.nt - 1
+    if input.ncol != db.tables[t].count { return Err(sql_error(1, "CTE column count mismatch")) }
+    for i in 0..input.nrow {
+        if unique {
+            var duplicate = false
+            for pos in 0..size {
+                let prev = &db.rows[db.nr + 1 + pos]
+                var same = true
+                for j in 0..input.ncol {
+                    if compare(prev.cells[j], input.rows[i].cells[j]) != 0 { same = false; break }
+                }
+                if same { duplicate = true; break }
+            }
+            if duplicate { continue }
+        }
+        if size == MAX_ROWS - db.nr { return Err(Error.TooLarge) }
+        var row = Row { table: t, id: size as i64 + 1, ..EMPTY_ROW }
+        for j in 0..input.ncol { row.cells[j] = copy_cell(&mut db.pool, input.rows[i].cells[j])? }
+        db.rows[db.nr + 1 + size] = row
+        size += 1
+    }
+    Ok(size)
+}
+
+#[recursive(max_depth = 16)]
+fn define_cte(db: &mut Store, q: &mut Context, sub: &mut Context, start: usize, run: bool) -> Result<usize, Error> {
+    if !identifier(q, start) { return Err(syntax()) }
+    if db.nt == MAX_TABLES { return Err(Error.TooLarge) }
+    var i = start + 1
+    var table = EMPTY_TABLE
+    table.name = tok(q, start).value
+    if is(q, i, "(") {
+        i += 1
+        loop {
+            if !identifier(q, i) { return Err(syntax()) }
+            if table.count >= MAX_COLUMNS { return Err(Error.TooLarge) }
+            table.cols[table.count].name = tok(q, i).value
+            table.count += 1
+            i += 1
+            if is(q, i, ")") { break }
+            if !is(q, i, ",") { return Err(syntax()) }
+            i += 1
+        }
+        i += 1
+    }
+    if !is(q, i, "as") { return Err(syntax()) }
+    if is(q, i + 1, "not") && is(q, i + 2, "materialized") { i += 2 } else if is(q, i + 1, "materialized") { i += 1 }
+    let end = end_group(q, i + 1, q.ntok)?
+    let lo = i + 2
+    // A recursive CTE may have multiple seed SELECTs followed by multiple
+    // recursive arms. All recursive arms must use the same UNION operator.
+    var split = end
+    var body = end
+    var all = false
+    var arm = lo
+    var previous = end
+    var count: usize = 0
+    while arm < end {
+        let next = sql_find(q, arm, end, "union")
+        var refs: usize = 0
+        for j in arm..next {
+            if source_position(q, j) && identifier(q, j) && str.eq_ignore_case(word(q, j), data(table.name)) && !scoped_cte(q, j, arm) { refs += 1 }
+        }
+        if refs > 0 {
+            if refs > 1 || previous == end { return Err(sql_error(1, "circular reference in common table expression")) }
+            if split == end {
+                split = previous
+                body = arm
+                all = is(q, split + 1, "all")
+            } else if all != is(q, previous + 1, "all") { return Err(syntax()) }
+            if has_aggregate(q, SqlRange { lo: arm, hi: next }) || sql_find(q, arm, next, "over") < next {
+                return Err(sql_error(1, "recursive queries may not use aggregate or window functions"))
+            }
+        } else if split < end { return Err(sql_error(1, "non-recursive arm after recursive arm")) }
+        count += 1
+        if count > 500 { return Err(sql_error(1, "too many terms in compound SELECT")) }
+        previous = next
+        arm = next + 1
+        if is(q, arm, "all") { arm += 1 }
+    }
+    subplan(db, q, sub, lo, split, run)?
+    if table.count == 0 {
+        if sub.ncol > MAX_COLUMNS { return Err(Error.TooLarge) }
+        table.count = sub.ncol
+        for k in 0..table.count { table.cols[k].name = copy_cell(&mut db.pool, sub.names[k])? }
+    }
+    view_types(sub, &mut table)
+    for k in 0..table.count { table.cols[k].declared = copy_cell(&mut db.pool, table.cols[k].declared)? }
+    db.tables[db.nt] = table
+    db.nt += 1
+    // Keep pending rows just beyond the visible end of this scratch
+    // store. The first free slot exposes a single row during recursion.
+    let base = db.nr + 1
+    var count_rows = enqueue_rows(db, sub, 0, split < end && !all)?
+    var skip: usize = 0
+    var take = count_rows
+    if split < end {
+        let limit = sql_find(q, body, end, "limit")
+        let order = sql_find(q, body, limit, "order")
+        var tail = EMPTY_PLAN
+        sql_tail(q, &mut tail, order, limit, end)?
+        var columns: [usize; MAX_SORT_TERMS] = [NO; MAX_SORT_TERMS]
+        for j in 0..tail.order.len() {
+            let term = tail.order[j]
+            if term.hi != term.lo + 1 { return Err(syntax()) }
+            let key = tok(q, term.lo)
+            if key.value.kind == Kind.Integer && key.value.i > 0 && key.value.i <= table.count as i64 {
+                columns[j] = key.value.i as usize - 1
+            } else if identifier(q, term.lo) { columns[j] = find_column(&table, word(q, term.lo)) }
+            if columns[j] == NO { return Err(sql_error(1, "ORDER BY term does not match any column in the result set")) }
+        }
+        var stop = NO
+        if run && limit < end {
+            let n = sql_limit(db, q, &tail, tail.limit)?
+            if tail.skip.hi != 0 { skip = sql_limit(db, q, &tail, tail.skip)?.max(0).min(NO as i64) as usize }
+            if n >= 0 { stop = if n == 0 { 0 } else { skip + n.min(NO as i64) as usize } }
+        }
+        subplan(db, q, sub, body, order, false)?
+        if sub.ncol != table.count { return Err(syntax()) }
+        var front: usize = 0
+        // Only the current queue item is visible to the recursive arm.
+        // OFFSET discards output but those rows still feed recursion.
+        while front < count_rows && front < stop {
+            if tail.order.len() > 0 { order_front(db.encoding, &mut db.rows[base..base + count_rows], front, columns, &tail) }
+            front += 1
+            if front == stop { break }
+            db.rows[db.nr] = db.rows[base + front - 1]
+            db.nr += 1
+            subplan(db, q, sub, body, order, true)?
+            db.nr -= 1
+            count_rows = enqueue_rows(db, sub, count_rows, !all)?
+        }
+        take = front
+    }
+    for j in skip.min(take)..take { db.rows[db.nr] = db.rows[base + j]; db.nr += 1 }
+    Ok(end + 1)
+}
+
+fn cte_body(q: &Context, start: usize) -> Result<SqlRange, Error> {
+    if !identifier(q, start) { return Err(syntax()) }
+    var i = start + 1
+    if is(q, i, "(") { i = end_group(q, i, q.ntok)? + 1 }
+    if !is(q, i, "as") { return Err(syntax()) }
+    i += 1
+    if is(q, i, "not") && is(q, i + 1, "materialized") { i += 2 } else if is(q, i, "materialized") { i += 1 }
+    let end = end_group(q, i, q.ntok)?
+    if i + 1 >= end { return Err(syntax()) }
+    Ok(SqlRange { lo: i + 1, hi: end })
+}
+
+// Only declarations in the current SELECT or one of its enclosing
+// SELECTs can shadow a table. Skip completed sibling parentheses.
+fn scoped_cte(q: &Context, pos: usize, lower: usize = 0) -> bool {
+    var depth: usize = 0
+    for j in (lower..pos).rev() {
+        if is(q, j, ")") { depth += 1; continue }
+        if is(q, j, "(") {
+            if depth > 0 { depth -= 1 }
+            continue
+        }
+        if depth != 0 || !is(q, j, "with") { continue }
+        var k = j + if is(q, j + 1, "recursive") { 2 } else { 1 }
+        while k < q.ntok {
+            let r = match cte_body(q, k) { Ok(v) => v, Err(_) => break }
+            if str.eq_ignore_case(word(q, pos), word(q, k)) { return true }
+            if !is(q, r.hi + 1, ",") { break }
+            k = r.hi + 2
+        }
+    }
+    false
+}
+
+fn cte_dependencies(q: &Context, names: &[usize], r: SqlRange) -> u64 {
+    var mask: u64 = 0
+    for i in r.lo..r.hi {
+        if !identifier(q, i) || !source_position(q, i) { continue }
+        for j in 0..names.len() {
+            if str.eq_ignore_case(word(q, i), word(q, names[j])) && !scoped_cte(q, i, r.lo) { mask = mask | (1 << j); break }
+        }
+    }
+    mask
+}
+
+// Resolve forward declarations before evaluation. Unreferenced CTEs do
+// not consume space in the working store or run their expressions.
+struct CtePlan {
+    head: usize,
+    names: [usize; ..MAX_TABLES],
+    ranges: [SqlRange; ..MAX_TABLES],
+    deps: [u64; MAX_TABLES],
+    needed: u64,
+}
+
+fn cte_plan(q: &Context) -> Result<CtePlan, Error> {
+    var names: [usize; ..MAX_TABLES] = []
+    var ranges: [SqlRange; ..MAX_TABLES] = []
+    var i: usize = if is(q, 1, "recursive") { 2 } else { 1 }
+    loop {
+        if names.len() == MAX_TABLES { return Err(Error.TooLarge) }
+        for start in names {
+            if str.eq_ignore_case(word(q, i), word(q, start)) { return Err(sql_error(1, "duplicate table name in WITH")) }
+        }
+        let r = cte_body(q, i)?
+        names.push(i)
+        ranges.push(r)
+        i = r.hi + 1
+        if !is(q, i, ",") { break }
+        i += 1
+    }
+    var pending = cte_dependencies(q, &names, SqlRange { lo: i, hi: q.ntok })
+    var deps: [u64; MAX_TABLES] = [0; MAX_TABLES]
+    for j in 0..names.len() {
+        let bit: u64 = 1 << j
+        deps[j] = cte_dependencies(q, &names, ranges[j]) & ~bit
+    }
+    loop {
+        let before = pending
+        for j in 0..names.len() { if (pending & (1 << j)) != 0 { pending = pending | deps[j] } }
+        if before == pending { break }
+    }
+    Ok(CtePlan { head: i, names: names, ranges: ranges, deps: deps, needed: pending })
+}
+
+#[recursive(max_depth = 16)]
+fn with_sources(q: &mut Context, work: &mut Store, sub: &mut Context, run: bool) -> Result<usize, Error> {
+    let plan = cte_plan(q)?
+    var pending = plan.needed
+    while pending != 0 {
+        let before = pending
+        for j in 0..plan.names.len() {
+            let bit: u64 = 1 << j
+            if (pending & bit) == 0 || (pending & plan.deps[j]) != 0 { continue }
+            let _ = define_cte(work, q, sub, plan.names[j], run)?
+            pending = pending ^ bit
+        }
+        if before == pending { return Err(sql_error(1, "circular reference in common table expression")) }
+    }
+    Ok(plan.head)
+}
+
+fn with_query(q: &mut Context, work: &mut Store, sub: &mut Context, run: bool) -> Result<(), Error> {
+    let persistent = work.nt
+    let i = with_sources(q, work, sub, run)?
+    if is(q, i, "insert") || is(q, i, "replace") || is(q, i, "update") || is(q, i, "delete") {
+        q.with_write = true
+        set_arm(q, sub, i, q.ntok)?
+        sub.module_log = q.module_log
+        let (_, _, target) = write_head(sub)?
+        let table = find_table(work, word(sub, target))
+        if table != NO && table >= persistent { return Err(sql_error(1, "cannot modify a common table expression")) }
+        describe_mutation(work, sub)?
+        if run {
+            capture_write_subqueries(work, sub)?
+            if let Err(e) = execute_mutation(work, sub, DIRECT) {
+                q.rollback_error = sub.rollback_error
+                if !sub.fail_error { return Err(e) }
+                q.fail_error = true
+                q.pending = e
+            }
+            q.changes = sub.changes
+            q.total = sub.total
+            q.last_id = sub.last_id
+            // CTE rows can be interleaved with inserted or triggered rows.
+            // Remove them before checking constraints or publishing the image.
+            var dst: usize = 0
+            for j in 0..work.nr {
+                if work.rows[j].table >= persistent { continue }
+                if dst != j { work.rows[dst] = work.rows[j] }
+                dst += 1
+            }
+            work.nr = dst
+            work.nt = persistent
+        }
+    } else {
+        subplan(work, q, sub, i, q.ntok, run)?
+    }
+    copy_query(q, sub)
+}
+
+fn with_context(work: &mut Store, q: &mut Context, run: bool) -> Result<(), Error> {
+    var ptr = new_context()?
+    let result = with_query(q, work, context(&mut ptr), run)
+    free_context(ptr)
+    result
+}
+
+fn read_rows(db: &Store, q: &mut Context, run: bool) -> Result<(), Error> {
+    if is(q, 0, "values") { return values_query(db, q, run) }
+    if !is(q, 0, "with") {
+        if run { return select_rows(db, q) }
+        return describe(db, q)
+    }
+    let head = statement_head(q)
+    if is(q, head, "select") || is(q, head, "values") { return nested_with(db, q, run) }
+    var scratch = new_store()?
+    let work = store(&mut scratch)
+    var result = clone_into(work, db)
+    if result.is_ok() { result = with_context(work, q, run) }
+    free_store(scratch)
+    result
+}
+
+// Stable priority queue selection for recursive ORDER BY. A row outside
+// the active prefix may already have contributed to duplicate detection.
+fn order_front(encoding: u32, queue: &mut [Row], at: usize, columns: [usize; MAX_SORT_TERMS], p: &SelectPlan) {
+    var best = at
+    var a = EMPTY_PAIR
+    var b = EMPTY_PAIR
+    for i in at + 1..queue.len() {
+        for j in 0..p.order.len() {
+            a.keys[j] = queue[i].cells[columns[j]]
+            b.keys[j] = queue[best].cells[columns[j]]
+        }
+        if sql_compare_keys(encoding, &a, &b, p.order.len(), p.directions) < 0 { best = i }
+    }
+    let row = queue[best]
+    for i in (at..best).rev() { queue[i + 1] = queue[i] }
+    queue[at] = row
+}

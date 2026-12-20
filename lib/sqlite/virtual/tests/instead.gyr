@@ -1,0 +1,98 @@
+use sqlite
+use std.str
+
+fn view_number(db: &mut sqlite.Database, query: &[u8]) -> i64 {
+    var s = sqlite.query(db, query).unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    let v = sqlite.integer(&s, 0).unwrap()
+    sqlite.finalize(s).unwrap()
+    v
+}
+
+#[test]
+fn view_mutations_and_returning() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE notes(id INTEGER PRIMARY KEY, label TEXT); CREATE VIEW exposed(k,title) AS SELECT id,label FROM notes; CREATE TRIGGER add_note INSTEAD OF INSERT ON exposed FOR EACH ROW BEGIN INSERT INTO notes VALUES([NEW].k,upper([new].title)); END; CREATE TRIGGER edit_note INSTEAD OF UPDATE OF title ON exposed WHEN old.k>0 BEGIN UPDATE notes SET label=new.title WHERE id=[old].k; END; CREATE TRIGGER del_note INSTEAD OF DELETE ON exposed BEGIN DELETE FROM notes WHERE id=[old].k; END").unwrap()
+    var ins = sqlite.query(&mut db, "INSERT INTO exposed(title) VALUES('one'),('two') RETURNING *").unwrap()
+    assert(sqlite.step(&mut ins).unwrap())
+    assert(sqlite.kind(&ins, 0).unwrap() == sqlite.Kind.Null)
+    assert(str.eq(sqlite.text(&ins, 1).unwrap(), "one"))
+    assert(sqlite.step(&mut ins).unwrap())
+    assert(str.eq(sqlite.text(&ins, 1).unwrap(), "two"))
+    sqlite.finalize(ins).unwrap()
+    assert(sqlite.changes(&db) == 0 && sqlite.total_changes(&db) == 2 && sqlite.last_insert_rowid(&db) == 0)
+    assert(sqlite.exec(&mut db, "UPDATE exposed SET k=k+1").is_err())
+    var update = sqlite.query(&mut db, "UPDATE exposed SET title=title||k WHERE k=2 RETURNING k,title").unwrap()
+    assert(sqlite.step(&mut update).unwrap() && sqlite.integer(&update, 0).unwrap() == 2)
+    assert(str.eq(sqlite.text(&update, 1).unwrap(), "TWO2"))
+    sqlite.finalize(update).unwrap()
+    var del = sqlite.query(&mut db, "DELETE FROM exposed WHERE title='ONE' RETURNING k").unwrap()
+    assert(sqlite.step(&mut del).unwrap() && sqlite.integer(&del, 0).unwrap() == 1)
+    sqlite.finalize(del).unwrap()
+    assert(sqlite.changes(&db) == 0 && sqlite.total_changes(&db) == 4)
+    assert(view_number(&mut db, "SELECT count(*) FROM notes WHERE label='TWO2'") == 1)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn view_guards_atomicity_and_conflicts() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(k INTEGER UNIQUE); CREATE VIEW v AS SELECT * FROM t; CREATE TRIGGER add_v INSTEAD OF INSERT ON v BEGIN SELECT RAISE(IGNORE) WHERE new.k<0; SELECT RAISE(ABORT,'zero') WHERE new.k=0; INSERT INTO t VALUES(new.k); END").unwrap()
+    sqlite.exec(&mut db, "INSERT OR IGNORE INTO v VALUES(1),(1),(-1),(2)").unwrap()
+    assert(view_number(&mut db, "SELECT sum(k) FROM v") == 3)
+    assert(sqlite.exec(&mut db, "INSERT INTO v VALUES(4),(0)").is_err())
+    assert(view_number(&mut db, "SELECT sum(k) FROM t") == 3)
+    sqlite.exec(&mut db, "BEGIN; INSERT INTO v SELECT k+10 FROM v; SAVEPOINT s; INSERT INTO v VALUES(42); ROLLBACK TO s; RELEASE s").unwrap()
+    assert(view_number(&mut db, "SELECT sum(k) FROM v") == 26)
+    sqlite.exec(&mut db, "ROLLBACK").unwrap()
+    assert(view_number(&mut db, "SELECT sum(k) FROM t") == 3)
+    assert(sqlite.exec(&mut db, "DELETE FROM v").is_err())
+    assert(sqlite.exec(&mut db, "CREATE TRIGGER wrong BEFORE DELETE ON v BEGIN SELECT 1; END").is_err())
+    assert(sqlite.exec(&mut db, "CREATE TRIGGER wrong INSTEAD OF DELETE ON t BEGIN SELECT 1; END").is_err())
+    sqlite.exec(&mut db, "DROP VIEW v").unwrap()
+    assert(view_number(&mut db, "SELECT count(*) FROM sqlite_schema WHERE type='trigger'") == 0)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn nested_view_trigger_targets_and_snapshot() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(k); CREATE TABLE trace(n); CREATE VIEW v AS SELECT * FROM t; CREATE VIEW w AS SELECT * FROM v; CREATE TRIGGER push INSTEAD OF INSERT ON w BEGIN INSERT INTO v VALUES(new.k); END; CREATE TRIGGER add_v INSTEAD OF INSERT ON v BEGIN INSERT INTO t VALUES(new.k); END; CREATE TRIGGER clear_v INSTEAD OF DELETE ON w BEGIN DELETE FROM t WHERE k=old.k; INSERT INTO trace SELECT count(*) FROM w; END").unwrap()
+    sqlite.exec(&mut db, "WITH data(k) AS (VALUES(1),(2),(3)) INSERT INTO w SELECT k FROM data").unwrap()
+    assert(view_number(&mut db, "SELECT sum(k) FROM t") == 6)
+    sqlite.exec(&mut db, "DELETE FROM w").unwrap()
+    assert(view_number(&mut db, "SELECT count(*) FROM t") == 0)
+    assert(view_number(&mut db, "SELECT count(*) FROM trace") == 3)
+    assert(view_number(&mut db, "SELECT sum(n) FROM trace") == 3)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn view_insert_select_storage_classes_and_rename() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE items(k INTEGER PRIMARY KEY, title TEXT); CREATE VIEW labels AS SELECT * FROM items; CREATE TRIGGER add_label INSTEAD OF INSERT ON labels BEGIN INSERT INTO items VALUES(new.k,new.title); END; ALTER TABLE items RENAME TO inventory").unwrap()
+    var s = sqlite.query(&mut db, "INSERT INTO labels SELECT '3',upper('three') UNION ALL SELECT '4',45 RETURNING k,title").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "3"))
+    assert(str.eq(sqlite.text(&s, 1).unwrap(), "THREE"))
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "4"))
+    assert(sqlite.integer(&s, 1).unwrap() == 45)
+    sqlite.finalize(s).unwrap()
+    assert(view_number(&mut db, "SELECT count(*) FROM inventory WHERE typeof(title)='text'") == 2)
+    sqlite.exec(&mut db, "DROP TRIGGER add_label").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO labels VALUES(5,'missing')").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn view_trigger_fail_keeps_only_completed_rows() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(k); CREATE VIEW v AS SELECT * FROM t; CREATE TRIGGER reject INSTEAD OF INSERT ON v BEGIN SELECT RAISE(FAIL,'bad') WHERE new.k=3; INSERT INTO t VALUES(new.k); END").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO v VALUES(1),(2),(3),(4)").is_err())
+    assert(sqlite.changes(&db) == 0)
+    assert(view_number(&mut db, "SELECT sum(k) FROM v") == 3)
+    assert(view_number(&mut db, "SELECT count(*) FROM sqlite_schema WHERE name='v'") == 1)
+    assert(sqlite.exec(&mut db, "INSERT INTO v VALUES(9) ON CONFLICT DO NOTHING").is_err())
+    sqlite.exec(&mut db, "INSERT INTO v VALUES(5)").unwrap()
+    assert(view_number(&mut db, "SELECT sum(k) FROM v") == 8)
+    sqlite.close(db).unwrap()
+}

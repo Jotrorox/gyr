@@ -1,0 +1,32 @@
+// gyr: check --host linux-x86_64
+// Initializers racing on an empty queue must create exactly one token.
+// Distinct token types have independent initialization markers.
+use thread
+
+struct Count { n: usize }
+struct Other { n: usize }
+
+#[thread]
+fn worker() {
+    for _i in 0..250 {
+        let v = thread.take_or_init(Count { n: 0 })
+        thread.qput(Count { n: v.n + 1 })
+    }
+}
+
+fn main() {
+    let a = thread.spawn(worker).unwrap()
+    let b = thread.spawn(worker).unwrap()
+    let c = thread.spawn(worker).unwrap()
+    let other = thread.take_or_init(Other { n: 23 })
+    thread.join(a)
+    thread.join(b)
+    thread.join(c)
+    thread.qput(other)
+    let count = thread.take_or_init(Count { n: 0 })
+    assert(count.n == 750)
+    let again = thread.take_or_init(Other { n: 0 })
+    assert(again.n == 23)
+    thread.qput(count)
+    thread.qput(again)
+}

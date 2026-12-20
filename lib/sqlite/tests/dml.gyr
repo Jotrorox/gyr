@@ -1,0 +1,223 @@
+use sqlite
+use sqlite.Value
+use std.str
+
+#[test]
+fn returning_defaults_and_conflict() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT UNIQUE, line INTEGER NOT NULL DEFAULT 1 CHECK(line > 0))").unwrap()
+    var s = sqlite.query(&mut db, "INSERT INTO files(path) VALUES(?), (?) RETURNING id, path, line", &[Value.Text("notes"), Value.Text("code")]).unwrap()
+    assert(sqlite.column_count(&s) == 3)
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 1)
+    assert(sqlite.integer(&s, 2).unwrap() == 1)
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 1).unwrap(), "code"))
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    assert(sqlite.changes(&db) == 2 && sqlite.last_insert_rowid(&db) == 2)
+    sqlite.exec(&mut db, "INSERT OR IGNORE INTO files(path) VALUES('notes')").unwrap()
+    assert(sqlite.changes(&db) == 0)
+    sqlite.exec(&mut db, "INSERT INTO files(path,line) VALUES('notes',10) ON CONFLICT(path) DO UPDATE SET line = line + excluded.line").unwrap()
+    assert(sqlite.changes(&db) == 1 && sqlite.last_insert_rowid(&db) == 2)
+    assert(sqlite.exec(&mut db, "INSERT INTO files(path,line) VALUES('third', 7),('fourth', 0)").is_err())
+    assert(sqlite.exec(&mut db, "UPDATE files SET line = NULL").is_err())
+    var r = sqlite.query(&mut db, "SELECT count(*),sum(line) FROM files").unwrap()
+    assert(sqlite.step(&mut r).unwrap())
+    assert(sqlite.integer(&r, 0).unwrap() == 2 && sqlite.integer(&r, 1).unwrap() == 12)
+    sqlite.finalize(r).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn triggers_and_insert_select() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE q(n NUMERIC, tag TEXT); CREATE TABLE audit(old_n, new_n); INSERT INTO q VALUES('5', 7), (2, 'b')").unwrap()
+    sqlite.exec(&mut db, "CREATE TRIGGER edits AFTER UPDATE ON q WHEN new.n > old.n BEGIN INSERT INTO audit VALUES(old.n, new.n); END").unwrap()
+    sqlite.exec(&mut db, "UPDATE q SET n=n+1 WHERE tag='7'").unwrap()
+    assert(sqlite.changes(&db) == 1 && sqlite.total_changes(&db) == 4)
+    sqlite.exec(&mut db, "INSERT INTO q SELECT n+10, tag FROM q WHERE n>1").unwrap()
+    assert(sqlite.changes(&db) == 2)
+    var s = sqlite.query(&mut db, "SELECT old_n, new_n FROM audit").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 5 && sqlite.integer(&s, 1).unwrap() == 6)
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    sqlite.exec(&mut db, "DROP TRIGGER edits; DROP TABLE audit; DELETE FROM q WHERE n>10").unwrap()
+    assert(sqlite.changes(&db) == 2)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn non_deferred_references() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(id TEXT, FOREIGN KEY(id) REFERENCES p(id))").unwrap()
+    assert(sqlite.exec(&mut db, "UPDATE c SET absent = 1").is_err())
+    assert(sqlite.exec(&mut db, "DELETE FROM c WHERE absent IS NULL").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO c VALUES(8)").is_err())
+    sqlite.exec(&mut db, "INSERT INTO p VALUES(8); INSERT INTO c VALUES('008'), (NULL)").unwrap()
+    assert(sqlite.exec(&mut db, "DELETE FROM p").is_err())
+    sqlite.exec(&mut db, "DELETE FROM c; DELETE FROM p").unwrap()
+    assert(sqlite.changes(&db) == 1)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn explicit_indexes_and_add_column() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE files (name TEXT, n, UNIQUE(name)); INSERT INTO files VALUES('a',1),('b',1)").unwrap()
+    assert(sqlite.exec(&mut db, "CREATE UNIQUE INDEX by_n ON files(n)").is_err())
+    sqlite.exec(&mut db, "UPDATE files SET n=2 WHERE name='b'; CREATE UNIQUE INDEX IF NOT EXISTS by_n ON files(n ASC)").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO files VALUES('c',1)").is_err())
+    sqlite.exec(&mut db, "INSERT INTO files VALUES('c',1) ON CONFLICT(n) DO UPDATE SET name=excluded.name").unwrap()
+    assert(sqlite.exec(&mut db, "ALTER TABLE files ADD COLUMN v TEXT NOT NULL").is_err())
+    sqlite.exec(&mut db, "ALTER TABLE files ADD COLUMN v TEXT NOT NULL DEFAULT 'abc'; CREATE INDEX by_v ON files(v)").unwrap()
+    var s = sqlite.query(&mut db, "SELECT name,v FROM files WHERE n=1").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "c") && str.eq(sqlite.text(&s, 1).unwrap(), "abc"))
+    sqlite.finalize(s).unwrap()
+    sqlite.exec(&mut db, "DROP INDEX by_n; INSERT INTO files(name,n) VALUES('d',1); DROP TABLE files").unwrap()
+    assert(sqlite.exec(&mut db, "DROP INDEX by_v").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn cascading_foreign_key_actions() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(id INTEGER PRIMARY KEY, ref TEXT REFERENCES p ON DELETE CASCADE); CREATE TABLE leaf(ref INTEGER, FOREIGN KEY(ref) REFERENCES c(id) ON DELETE SET NULL); CREATE TABLE audit(n); CREATE TRIGGER record AFTER UPDATE ON leaf BEGIN INSERT INTO audit VALUES(old.ref); END").unwrap()
+    sqlite.exec(&mut db, "INSERT INTO p VALUES(1),(2); INSERT INTO c VALUES(10,'01'),(20,'2'),(30,'1'); INSERT INTO leaf VALUES(10),(20),(30)").unwrap()
+    let before = sqlite.total_changes(&db)
+    var del = sqlite.query(&mut db, "DELETE FROM p WHERE id=1 RETURNING id").unwrap()
+    assert(sqlite.step(&mut del).unwrap() && sqlite.integer(&del, 0).unwrap() == 1)
+    assert(!sqlite.step(&mut del).unwrap())
+    sqlite.finalize(del).unwrap()
+    assert(sqlite.changes(&db) == 1 && sqlite.total_changes(&db) == before + 7)
+    var s = sqlite.query(&mut db, "SELECT count(*), count(ref), sum(ref), (SELECT sum(n) FROM audit) FROM leaf").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 3 && sqlite.integer(&s, 1).unwrap() == 1)
+    assert(sqlite.integer(&s, 2).unwrap() == 20 && sqlite.integer(&s, 3).unwrap() == 40)
+    sqlite.finalize(s).unwrap()
+    sqlite.exec(&mut db, "DROP TABLE p").unwrap()
+    var check = sqlite.query(&mut db, "SELECT count(ref), (SELECT count(*) FROM c) FROM leaf").unwrap()
+    assert(sqlite.step(&mut check).unwrap())
+    assert(sqlite.integer(&check, 0).unwrap() == 0 && sqlite.integer(&check, 1).unwrap() == 0)
+    sqlite.finalize(check).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn foreign_action_rollback_and_disabled_enforcement() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE child(ref REFERENCES p ON DELETE CASCADE); CREATE TABLE blockers(ref NOT NULL REFERENCES p ON DELETE SET NULL); INSERT INTO p VALUES(1); INSERT INTO child VALUES(1); INSERT INTO blockers VALUES(1)").unwrap()
+    sqlite.begin(&mut db).unwrap()
+    assert(sqlite.exec(&mut db, "DELETE FROM p").is_err())
+    sqlite.commit(&mut db).unwrap()
+    var s = sqlite.query(&mut db, "SELECT count(*), (SELECT count(*) FROM child), (SELECT count(*) FROM blockers) FROM p").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    for i in 0..3 { assert(sqlite.integer(&s, i).unwrap() == 1) }
+    sqlite.finalize(s).unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=OFF; DELETE FROM p").unwrap()
+    var remaining = sqlite.query(&mut db, "SELECT count(*) FROM child").unwrap()
+    assert(sqlite.step(&mut remaining).unwrap() && sqlite.integer(&remaining, 0).unwrap() == 1)
+    sqlite.finalize(remaining).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn self_reference_and_replace_delete() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE tree(id INTEGER PRIMARY KEY, parent REFERENCES tree(id) ON DELETE CASCADE); INSERT INTO tree VALUES(1,NULL),(2,1),(3,2),(4,1)").unwrap()
+    sqlite.exec(&mut db, "INSERT OR REPLACE INTO tree VALUES(1,NULL)").unwrap()
+    assert(sqlite.changes(&db) == 1 && sqlite.total_changes(&db) == 8)
+    sqlite.exec(&mut db, "INSERT INTO tree VALUES(2,1),(3,2),(4,1); DELETE FROM tree WHERE id <= 2").unwrap()
+    assert(sqlite.changes(&db) == 1 && sqlite.total_changes(&db) == 15)
+    var s = sqlite.query(&mut db, "SELECT count(*) FROM tree").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 0)
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn replace_keeps_update_targets_after_row_removal() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(id INTEGER PRIMARY KEY,x INTEGER UNIQUE); INSERT INTO t VALUES(1,1),(2,2),(3,3)").unwrap()
+    var q = sqlite.query(&mut db, "UPDATE OR REPLACE t SET x=x-1 WHERE id>1 RETURNING id,x").unwrap()
+    for i in 2..4 {
+        assert(sqlite.step(&mut q).unwrap())
+        assert(sqlite.integer(&q, 0).unwrap() == i as i64 && sqlite.integer(&q, 1).unwrap() == i as i64 - 1)
+    }
+    assert(!sqlite.step(&mut q).unwrap())
+    sqlite.finalize(q).unwrap()
+    assert(sqlite.changes(&db) == 2)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn cascading_parent_key_updates() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(id INTEGER PRIMARY KEY REFERENCES p ON UPDATE CASCADE ON DELETE CASCADE); CREATE TABLE leaf(n TEXT REFERENCES c ON UPDATE CASCADE ON DELETE SET NULL); CREATE TABLE log(n); CREATE TRIGGER change AFTER UPDATE ON leaf BEGIN INSERT INTO log VALUES(new.n); END").unwrap()
+    sqlite.exec(&mut db, "INSERT INTO p VALUES(1),(2); INSERT INTO c VALUES(1),(2); INSERT INTO leaf VALUES('01'),('2')").unwrap()
+    var update = sqlite.query(&mut db, "UPDATE p SET id=id+10 RETURNING id").unwrap()
+    assert(sqlite.step(&mut update).unwrap() && sqlite.integer(&update, 0).unwrap() == 11)
+    assert(sqlite.step(&mut update).unwrap() && sqlite.integer(&update, 0).unwrap() == 12)
+    assert(!sqlite.step(&mut update).unwrap())
+    sqlite.finalize(update).unwrap()
+    assert(sqlite.changes(&db) == 2 && sqlite.total_changes(&db) == 14)
+    var s = sqlite.query(&mut db, "SELECT sum(n), (SELECT sum(id) FROM c), (SELECT sum(n) FROM log) FROM leaf").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    for i in 0..3 { assert(sqlite.integer(&s, i).unwrap() == 23) }
+    sqlite.finalize(s).unwrap()
+    sqlite.exec(&mut db, "UPDATE p SET id=id").unwrap()
+    assert(sqlite.total_changes(&db) == 16)
+    var fk = sqlite.query(&mut db, "PRAGMA foreign_key_list(leaf)").unwrap()
+    assert(sqlite.step(&mut fk).unwrap())
+    assert(str.eq(sqlite.text(&fk, 5).unwrap(), "CASCADE") && str.eq(sqlite.text(&fk, 6).unwrap(), "SET NULL"))
+    sqlite.finalize(fk).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn foreign_default_and_restrict_actions() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE reset(p INT DEFAULT 0 REFERENCES p ON DELETE SET DEFAULT ON UPDATE SET NULL); CREATE TABLE guarded(p INT REFERENCES p ON UPDATE RESTRICT ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED); INSERT INTO p VALUES(1),(2); INSERT INTO reset VALUES(1),(2); INSERT INTO guarded VALUES(1)").unwrap()
+    sqlite.begin(&mut db).unwrap()
+    assert(sqlite.exec(&mut db, "DELETE FROM p WHERE id=1").is_err())
+    assert(sqlite.exec(&mut db, "UPDATE p SET id=3 WHERE id=1").is_err())
+    sqlite.exec(&mut db, "DELETE FROM guarded").unwrap()
+    assert(sqlite.exec(&mut db, "DELETE FROM p WHERE id=1").is_err())
+    sqlite.exec(&mut db, "INSERT INTO p VALUES(0); DELETE FROM p WHERE id=1; UPDATE p SET id=4 WHERE id=2").unwrap()
+    sqlite.commit(&mut db).unwrap()
+    var s = sqlite.query(&mut db, "SELECT count(*),count(p),sum(p) FROM reset").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 2)
+    assert(sqlite.integer(&s, 1).unwrap() == 1 && sqlite.integer(&s, 2).unwrap() == 0)
+    sqlite.finalize(s).unwrap()
+    assert(sqlite.exec(&mut db, "DELETE FROM p WHERE id=0").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn cascading_update_checks_unique_child() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE child(f TEXT DEFAULT '0' UNIQUE, FOREIGN KEY(f) REFERENCES p ON UPDATE SET DEFAULT NOT DEFERRABLE); INSERT INTO p VALUES(0),(1); INSERT INTO child VALUES(0),(1)").unwrap()
+    assert(sqlite.exec(&mut db, "UPDATE OR IGNORE p SET id=2 WHERE id=1").is_err())
+    var s = sqlite.query(&mut db, "SELECT sum(id),(SELECT sum(f) FROM child) FROM p").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 1 && sqlite.integer(&s, 1).unwrap() == 1)
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn runtime_default_per_inserted_row() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(id INTEGER PRIMARY KEY, prev INTEGER NOT NULL DEFAULT (last_insert_rowid())); INSERT INTO t(id) VALUES(1),(2),(3)").unwrap()
+    var s = sqlite.query(&mut db, "SELECT id,prev FROM t ORDER BY id").unwrap()
+    for i in 0..3 {
+        assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 1).unwrap() == i as i64)
+    }
+    sqlite.finalize(s).unwrap()
+    assert(sqlite.exec(&mut db, "ALTER TABLE t ADD x DEFAULT (1+2)").is_err())
+    sqlite.exec(&mut db, "INSERT OR REPLACE INTO t VALUES(4,NULL)").unwrap()
+    var check = sqlite.query(&mut db, "SELECT prev FROM t WHERE id=4").unwrap()
+    assert(sqlite.step(&mut check).unwrap() && sqlite.integer(&check, 0).unwrap() == 3)
+    sqlite.finalize(check).unwrap()
+    sqlite.close(db).unwrap()
+}

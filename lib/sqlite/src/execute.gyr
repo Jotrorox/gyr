@@ -1,0 +1,409 @@
+use std.str
+use os.clock
+use hal.host
+
+fn pragma_equals() -> Token { Token { tag: Tag.Symbol, value: literal("="), raw: literal("="), index: 0 } }
+
+// PRAGMA parses an integer prefix of the original argument text. The
+// decimal exponent of a number literal does not scale that prefix.
+fn pragma_integer(t: Token) -> i64 {
+    if t.value.kind == Kind.Integer { return t.value.i }
+    let bytes = if t.value.kind == Kind.Real { data(t.raw) } else { data(t.value) }
+    if bytes.len() > 2 && bytes[0] == b'0' && str.lower(bytes[1]) == b'x' {
+        var i: usize = 2
+        while i < bytes.len() && str.is_hex(bytes[i]) { i += 1 }
+        return str.parse_u64_radix(&bytes[2..i], 16).unwrap_or(0) as i64
+    }
+    sql_integer(literal(bytes))
+}
+
+fn pragma_enabled(t: Token) -> bool {
+    let val = data(t.value)
+    if str.eq_ignore_case(val, "on") || str.eq_ignore_case(val, "yes") || str.eq_ignore_case(val, "true") { return true }
+    if t.value.kind == Kind.Text && (val.len() == 0 || !str.is_digit(val[0])) { return false }
+    let n = pragma_integer(t)
+    n > 0 && n <= 2147483647
+}
+
+fn boolean_pragma(q: &Context) -> bool {
+    is(q, 1, "read_uncommitted") || is(q, 1, "case_sensitive_like") || is(q, 1, "query_only") || is(q, 1, "foreign_keys") || is(q, 1, "defer_foreign_keys") ||
+        is(q, 1, "recursive_triggers") || is(q, 1, "ignore_check_constraints")
+}
+
+fn pragma_columns(db: &Store, q: &mut Context) -> Result<(), Error> {
+    let _ = db
+    // Normalize main-qualified pragmas and their parenthesized values.
+    if is(q, 1, "main") && is(q, 2, ".") {
+        q.main_pragma = true
+        for i in 3..q.ntok { q.tokens[i - 2] = q.tokens[i] }
+        q.ntok -= 2
+    }
+    if !identifier(q, 1) || !valid_pragma_argument(q) { return Err(syntax()) }
+    if !pragma_catalog(q, false) {
+        // Preserve the no-result shape through reset. Never pass an
+        // unknown assignment to the database-header writer.
+        q.ntok = 2
+        q.ncol = 0
+        return Ok(())
+    }
+    if is(q, 1, "compile_options") || is(q, 1, "pragma_list") || is(q, 1, "function_list") || is(q, 1, "collation_list") || is(q, 1, "module_list") || is(q, 1, "database_list") || is(q, 1, "data_version") || is(q, 1, "page_count") || is(q, 1, "freelist_count") {
+        q.ntok = 2
+    }
+    if q.ntok == 4 && is(q, 2, "=") && (schema_pragma(q) || is(q, 1, "wal_checkpoint")) {
+        q.tokens[2] = Token { tag: Tag.Symbol, value: literal("("), raw: literal("("), index: 0 }
+        q.tokens[4] = Token { tag: Tag.Symbol, value: literal(")"), raw: literal(")"), index: 0 }
+        q.ntok = 5
+    }
+    if q.ntok == 6 && is(q, 2, "(") && is(q, 5, ")") && !verification_pragma(q) {
+        q.tokens[2] = pragma_equals()
+        q.ntok = 5
+    }
+    if q.ntok == 5 && is(q, 2, "(") && is(q, 4, ")") && !schema_pragma(q) && !verification_pragma(q) && !is(q, 1, "wal_checkpoint") {
+        q.tokens[2] = pragma_equals()
+        q.ntok = 4
+    }
+    if q.ntok == 5 && is(q, 2, "=") && (is(q, 3, "-") || is(q, 3, "+")) && tok(q, 4).tag == Tag.Number && !verification_pragma(q) {
+        let n = pragma_integer(tok(q, 4))
+        q.tokens[3].value = int_cell(if is(q, 3, "-") { 0 -% n } else { n })
+        q.ntok = 4
+    }
+    if is(q, 1, "incremental_vacuum") { return Ok(()) }
+    if is(q, 1, "wal_autocheckpoint") {
+        label_columns(q, &[literal("wal_autocheckpoint")])
+        return Ok(())
+    }
+    if cache_pragma(q) {
+        if q.ntok == 2 { label_columns(q, &[literal("cache_size")]) } else if q.ntok != 4 || !is(q, 2, "=") { return Err(syntax()) }
+        return Ok(())
+    }
+    if is(q, 1, "data_version") {
+        if q.ntok != 2 { return Err(syntax()) }
+        label_columns(q, &[literal("data_version")])
+        return Ok(())
+    }
+    if verification_pragma(q) { return verification_columns(q) }
+    if is(q, 1, "wal_checkpoint") {
+        if q.ntok != 2 && !(q.ntok == 5 && is(q, 2, "(") && is(q, 4, ")")) { return Err(syntax()) }
+        if q.ntok == 5 && identifier(q, 3) { q.tokens[3].tag = Tag.Word }
+        q.ncol = 3
+        q.names[0] = literal("busy")
+        q.names[1] = literal("log")
+        q.names[2] = literal("checkpointed")
+        return Ok(())
+    }
+    if schema_pragma(q) { return schema_labels(q) }
+    if is(q, 1, "encoding") || is(q, 1, "auto_vacuum") {
+        if q.ntok == 2 { q.ncol = 1; q.names[0] = tok(q, 1).value } else if q.ntok != 4 || !is(q, 2, "=") { return Err(syntax()) }
+        return Ok(())
+    }
+    if !boolean_pragma(q) && !is(q, 1, "journal_mode") && !is(q, 1, "busy_timeout") &&
+        !is(q, 1, "user_version") && !is(q, 1, "application_id") { return Err(syntax()) }
+    if q.ntok != 2 && !(q.ntok == 4 && is(q, 2, "=")) { return Err(syntax()) }
+    if is(q, 1, "case_sensitive_like") { return Ok(()) }
+    if q.ntok == 2 || is(q, 1, "journal_mode") || is(q, 1, "busy_timeout") {
+        q.ncol = 1
+        q.names[0] = if is(q, 1, "busy_timeout") { literal("timeout") } else { tok(q, 1).value }
+    }
+    Ok(())
+}
+
+#[recursive(max_depth = 16)]
+fn pragma_read(c: &mut Connection, db: &Store, q: &mut Context) -> Result<(), Error> {
+    if verification_pragma(q) { return verify_database(db, q) }
+    if schema_pragma(q) { return schema_rows(c, db, q) }
+    var v = NIL
+    if cache_pragma(q) {
+        let local = is(q, 1, "cache_size")
+        let requested = db.default_cache as i32 as i64
+        let persistent: i64 = if requested == 0 { 2000 } else if requested < 0 { -requested } else { requested }
+        v = int_cell(if local && c.cache_set { c.cache_size } else if local && str.eq_ignore_case(&db.schema_alias, "temp") { 0 } else { persistent })
+    } else if is(q, 1, "data_version") { v = int_cell(c.data_version as i64) } else if is(q, 1, "encoding") {
+        v = if db.encoding == 2 { literal("UTF-16le") } else if db.encoding == 3 { literal("UTF-16be") } else { literal("UTF-8") }
+    } else if is(q, 1, "auto_vacuum") {
+        v = int_cell(db.auto_vacuum as i64)
+    } else if boolean_pragma(q) {
+        if q.ntok == 4 {
+            let enabled = pragma_enabled(tok(q, 3))
+            if is(q, 1, "case_sensitive_like") { c.case_sensitive_like = enabled; return Ok(()) }
+            if is(q, 1, "read_uncommitted") { c.read_uncommitted = enabled } else if is(q, 1, "query_only") { c.query_only = enabled } else if is(q, 1, "recursive_triggers") { c.recursive_triggers = enabled } else if is(q, 1, "ignore_check_constraints") { c.ignore_checks = enabled } else if is(q, 1, "defer_foreign_keys") { c.defer_keys = enabled } else if !c.in_tx { c.foreign_keys = enabled }
+        }
+        v = sql_bool(if is(q, 1, "read_uncommitted") { c.read_uncommitted } else if is(q, 1, "query_only") { c.query_only } else if is(q, 1, "recursive_triggers") { c.recursive_triggers } else if is(q, 1, "ignore_check_constraints") { c.ignore_checks } else if is(q, 1, "defer_foreign_keys") { c.defer_keys } else { c.foreign_keys })
+    } else if is(q, 1, "busy_timeout") {
+        if q.ntok == 4 {
+            let n = pragma_integer(tok(q, 3))
+            c.timeout = if n < 0 || n > 2147483647 { 0 } else { n as i32 }
+        }
+        v = int_cell(c.timeout as i64)
+    } else if is(q, 1, "user_version") { v = int_cell(db.user_version as i32 as i64) } else if is(q, 1, "application_id") { v = int_cell(db.app_id as i32 as i64) } else if c.len == 0 { v = literal("memory") } else if db.wal { v = literal("wal") } else { v = literal("delete") }
+    if q.ncol > 0 {
+        q.nrow = 1
+        q.rows[0].cells[0] = v
+    }
+    Ok(())
+}
+
+fn vacuum_mode(q: &Context) -> u32 {
+    let v = word(q, 3)
+    if str.eq_ignore_case(v, "full") || tok(q, 3).value.i == 1 || str.eq(v, "1") { return 1 }
+    if str.eq_ignore_case(v, "incremental") || tok(q, 3).value.i == 2 || str.eq(v, "2") { return 2 }
+    0
+}
+
+fn pragma_write(c: &Connection, db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    if is(q, 1, "incremental_vacuum") { return incremental_vacuum(db, q) }
+    if schema_version_write(q) { return write_schema_version(db, q) }
+    if is(q, 1, "default_cache_size") {
+        db.default_cache = cache_number(q) as u32
+        return Ok(())
+    }
+    if is(q, 1, "encoding") {
+        if db.nt != 0 || db.nview != 0 { return Ok(()) }
+        let v = word(q, 3)
+        if str.eq_ignore_case(v, "utf-8") || str.eq_ignore_case(v, "utf8") { db.encoding = 1 } else if str.eq_ignore_case(v, "utf-16le") || str.eq_ignore_case(v, "utf16le") || str.eq_ignore_case(v, "utf-16") || str.eq_ignore_case(v, "utf16") { db.encoding = 2 } else if str.eq_ignore_case(v, "utf-16be") || str.eq_ignore_case(v, "utf16be") { db.encoding = 3 } else { return Err(sql_error(1, "unsupported encoding")) }
+    } else if is(q, 1, "auto_vacuum") {
+        db.auto_vacuum = vacuum_mode(q)
+    } else if is(q, 1, "journal_mode") {
+        if c.in_tx { return Err(sql_error(1, "cannot change journal mode within a transaction")) }
+        let wal = str.eq_ignore_case(word(q, 3), "wal")
+        if !wal && !str.eq_ignore_case(word(q, 3), "delete") { return Err(syntax()) }
+        db.wal = wal && c.len != 0
+        q.nrow = 1
+        q.rows[0].cells[0] = if c.len == 0 { literal("memory") } else if db.wal { literal("wal") } else { literal("delete") }
+    } else if is(q, 1, "user_version") || is(q, 1, "application_id") {
+        let v = pragma_integer(tok(q, 3))
+        let n: u32 = if v < -2147483648 || v > 2147483647 { 0 } else { v as u32 }
+        if is(q, 1, "user_version") { db.user_version = n } else { db.app_id = n }
+    } else { return Err(syntax()) }
+    Ok(())
+}
+
+// The result belongs to the statement. Neither another write on the
+// connection nor releasing the read snapshot can invalidate these cells.
+fn own_results(q: &mut Context) -> Result<(), Error> {
+    for i in 0..q.nrow {
+        for j in 0..q.ncol {
+            let v = q.rows[i].cells[j]
+            if v.len > 0 && (v.addr < q.pool.base || v.addr >= q.pool.base + q.pool.used) {
+                q.rows[i].cells[j] = copy_cell(&mut q.pool, v)?
+            }
+        }
+    }
+    Ok(())
+}
+
+fn try_write(c: &mut Connection, q: &mut Context, candidate: &mut Store) -> Result<(), Error> {
+    if c.in_tx { pin_snapshot(c, true, false)? } else { refresh(c)? }
+    if c.cache != 0 {
+        let schema = is(q, 0, "create") || is(q, 0, "alter") || is(q, 0, "drop") || is(q, 0, "vacuum")
+        let mask = if schema || is(q, 0, "pragma") || is(q, 0, "analyze") { ALL_TABLES } else { cache_tables(store(&mut c.current), q, true) }
+        cache_access(c, mask, true, schema)?
+    }
+    clone_into(candidate, store(&mut c.current))?
+    apply_image(c, q, candidate)?
+    if !c.in_tx { publish(c, candidate)? }
+    if c.cache != 0 {
+        cache_prepare(c, host.addr_of<Store>(candidate))?
+        cache_accept(c)
+        if !c.in_tx { cache_release(c, true) }
+    }
+    Ok(())
+}
+
+fn apply_image(c: &mut Connection, q: &mut Context, candidate: &mut Store) -> Result<(), Error> {
+    let first = candidate.nt
+    add_imports(candidate, q, true)?
+    if is(q, 0, "vacuum") { vacuum_options(c, candidate, false) } else if is(q, 0, "analyze") { analyze(candidate, q)? } else if is(q, 0, "reindex") { reindex_target(candidate, q)? } else if q.with_write {
+        with_context(candidate, q, true)?
+        remove_imports(candidate, first, q.imports.len())
+        if c.foreign_keys && (!c.defer_keys || !c.in_tx) { foreign_check(candidate, !c.in_tx)? }
+    } else if is(q, 0, "pragma") {
+        pragma_write(c, candidate, q)?
+    } else {
+        if is(q, 0, "insert") || is(q, 0, "replace") || is(q, 0, "update") || is(q, 0, "delete") {
+            capture_write_subqueries(candidate, q)?
+        }
+        // RETURNING * must reflect the current schema after a concurrent
+        // change or after resetting a reusable statement.
+        if q.ncol != 0 { describe_mutation(candidate, q)? }
+        if is(q, 0, "create") && is(q, 1, "table") && sql_find(q, 2, q.ntok, "as") < q.ntok {
+            create_as(candidate, q)?
+        } else if is(q, 0, "create") && is(q, 1, "view") { create_view(candidate, q)? } else if is(q, 0, "drop") && is(q, 1, "view") { drop_view(candidate, q)? } else if let Err(e) = mutate(candidate, q) {
+            if !q.fail_error { return Err(e) }
+            q.pending = e
+        }
+        remove_imports(candidate, first, q.imports.len())
+        if c.foreign_keys && (!c.defer_keys || !c.in_tx) { foreign_check(candidate, !c.in_tx)? }
+    }
+    own_results(q)?
+    storage_change(candidate, store(&mut c.current), q)?
+    Ok(())
+}
+
+fn write_statement(c: &mut Connection, q: &mut Context) -> Result<(), Error> {
+    if c.query_only { return Err(read_only_error()) }
+    var p = new_store()?
+    if let Err(e) = acquire(c) {
+        free_store(p)
+        return Err(e)
+    }
+    let result = try_write(c, q, store(&mut p))
+    if !c.in_tx { c.defer_keys = false; unlock(c) }
+    if let Err(e) = result {
+        free_store(p)
+        if q.rollback_error && c.in_tx { end_tx(c, true)? }
+        return Err(e)
+    }
+    if c.in_tx && c.original == 0 { c.original = c.current } else { free_store(c.current) }
+    c.current = p
+    c.changes = q.changes
+    c.total = q.total
+    c.last_id = q.last_id
+    if q.fail_error { return Err(q.pending) }
+    Ok(())
+}
+
+fn tx_control(c: &mut Connection, q: &Context) -> Result<(), Error> {
+    var i: usize = 1
+    let starting = is(q, 0, "begin")
+    let immediate = is(q, i, "immediate") || is(q, i, "exclusive")
+    if starting && (immediate || is(q, i, "deferred")) { i += 1 }
+    if is(q, i, "transaction") { i += 1 }
+    if is(q, 0, "rollback") && is(q, i, "to") { return restore_point(c, q, i + 1, true) }
+    if i != q.ntok { return Err(syntax()) }
+    if starting {
+        if c.in_tx { return Err(sql_error(1, "cannot start a transaction within a transaction")) }
+        if immediate {
+            acquire(c)?
+            if is(q, 1, "exclusive") {
+                if let Err(e) = cache_access(c, ALL_TABLES, true, true) {
+                    unlock(c)
+                    return Err(e)
+                }
+            }
+            if let Err(e) = pin_snapshot(c, true, is(q, 1, "exclusive")) {
+                unlock(c)
+                return Err(e)
+            }
+        }
+        c.in_tx = true
+        return Ok(())
+    }
+    return end_tx(c, is(q, 0, "rollback"))
+}
+
+fn start_statement(c: &Connection, q: &mut Context) {
+    q.now_ms = (clock.realtime_ns() / 1000000) as i64
+    q.rollback_error = false
+    q.fail_error = false
+    q.changes = c.changes
+    q.total = c.total
+    q.last_id = c.last_id
+    q.in_tx = c.in_tx
+    q.foreign_keys = c.foreign_keys
+    q.recursive_triggers = c.recursive_triggers
+    q.ignore_checks = c.ignore_checks
+    q.case_sensitive_like = c.case_sensitive_like
+}
+
+fn run_sql(c: &mut Connection, q: &mut Context) -> Result<(), Error> {
+    start_statement(c, q)
+    if is(q, 0, "pragma") && is(q, 1, "wal_autocheckpoint") {
+        if q.ntok == 4 {
+            let n = pragma_integer(tok(q, 3))
+            c.auto_checkpoint = if n > 0 && n <= 2147483647 { n as usize } else { 0 }
+        }
+        q.nrow = 1
+        q.rows[0].cells[0] = int_cell(c.auto_checkpoint as i64)
+        return Ok(())
+    }
+    if is(q, 0, "pragma") && is(q, 1, "incremental_vacuum") {
+        if c.in_tx { pin_snapshot(c, false, false)? } else { refresh(c)? }
+        var p = c.current
+        let db = store(&mut p)
+        if db.auto_vacuum != 2 || storage_counts(db)?.free == 0 { return Ok(()) }
+        return write_statement(c, q)
+    }
+    if is(q, 0, "pragma") && q.ntok == 2 && q.ncol == 0 { return Ok(()) }
+    if is(q, 0, "vacuum") { return vacuum(c, q) }
+    if is(q, 0, "savepoint") { return save_point(c, q) }
+    if is(q, 0, "release") { return restore_point(c, q, 1, false) }
+    if is(q, 0, "begin") || is(q, 0, "commit") || is(q, 0, "end") || is(q, 0, "rollback") {
+        return tx_control(c, q)
+    }
+    if is(q, 0, "pragma") && cache_pragma(q) && q.ntok == 4 {
+        if is(q, 1, "default_cache_size") { write_statement(c, q)? }
+        c.cache_size = cache_number(q)
+        c.cache_set = true
+        cache_preference(c, q)
+        return Ok(())
+    }
+    if is(q, 0, "pragma") && is(q, 1, "journal_mode") && q.ntok == 4 {
+        if !c.in_tx { refresh(c)? }
+        let name = word(q, 3)
+        let wal = name.len() > 0 && name.len() <= 3 && str.eq_ignore_case(name, &"wal"[0..name.len()])
+        let delete = name.len() > 0 && name.len() <= 6 && str.eq_ignore_case(name, &"delete"[0..name.len()])
+        var ptr = c.current
+        let db = store(&mut ptr)
+        // Setting the current mode is a query even in a transaction.
+        // Unknown mode names also return the current mode.
+        if (!wal && !delete) || c.len == 0 || db.wal == wal { return pragma_read(c, db, q) }
+        q.tokens[3].value = if wal { literal("wal") } else { literal("delete") }
+    }
+    if is(q, 0, "pragma") && is(q, 1, "wal_checkpoint") {
+        if is(q, 3, "noop") {
+            if !c.in_tx { refresh(c)? }
+            let wal = store(&mut c.current).wal
+            q.rows[0].cells[0] = int_cell(0)
+            q.rows[0].cells[1] = int_cell(if wal { c.wal_head.frames as i64 } else { -1 })
+            q.rows[0].cells[2] = int_cell(if wal { c.wal_head.backfilled as i64 } else { -1 })
+            q.nrow = 1
+            return Ok(())
+        }
+        let n = match checkpoint_connection(c, truncate = is(q, 3, "truncate")) {
+            Ok(frames) => frames,
+            Err(e) => {
+                if let Error.Sqlite(info) = e {
+                    if info.code == 5 && !c.in_tx {
+                        q.rows[0].cells[0] = int_cell(1)
+                        q.rows[0].cells[1] = int_cell(-1)
+                        q.rows[0].cells[2] = int_cell(-1)
+                        q.nrow = 1
+                        return Ok(())
+                    }
+                }
+                return Err(e)
+            }
+        }
+        let count: i64 = if !store(&mut c.current).wal { -1 } else if is(q, 3, "truncate") { 0 } else { n as i64 }
+        q.rows[0].cells[0] = int_cell(0)
+        q.rows[0].cells[1] = int_cell(count)
+        q.rows[0].cells[2] = int_cell(count)
+        q.nrow = 1
+        return Ok(())
+    }
+    if is(q, 0, "pragma") && (page_size_write(q) || (is(q, 1, "encoding") && q.ntok == 4)) {
+        if !c.in_tx { refresh(c)? }
+        var ptr = c.current
+        let db = store(&mut ptr)
+        if page_size_write(q) { set_page_size(c, db, q); cache_preference(c, q); return Ok(()) }
+        if db.page_count == 0 { pragma_write(c, db, q)?; cache_preference(c, q); return Ok(()) }
+    }
+    if is(q, 0, "pragma") && is(q, 1, "auto_vacuum") && q.ntok == 4 {
+        if !c.in_tx { refresh(c)? }
+        let mode = vacuum_mode(q)
+        c.next_vacuum = mode + 1
+        let db = store(&mut c.current)
+        if db.page_count == 0 { db.auto_vacuum = mode; cache_preference(c, q); return Ok(()) }
+        if db.auto_vacuum == 0 || mode == 0 { return Ok(()) }
+    }
+    if is(q, 0, "pragma") && schema_version_write(q) { return write_statement(c, q) }
+    if read_query(q) || (is(q, 0, "pragma") && (verification_pragma(q) || boolean_pragma(q) || q.ntok != 4 || is(q, 1, "busy_timeout"))) {
+        if c.in_tx { pin_snapshot(c, false, false)? } else { refresh(c)? }
+        var p = c.current
+        let db = store(&mut p)
+        if c.cache != 0 && read_query(q) { cache_access(c, cache_tables(db, q, false), false)? }
+        if read_query(q) { read_imports(db, q, true)? } else { pragma_read(c, db, q)? }
+        return own_results(q)
+    }
+    write_statement(c, q)
+}

@@ -1,0 +1,178 @@
+use sqlite
+use std.str
+
+#[test]
+fn aggregate_left_join_and_ordering() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE files(id INTEGER PRIMARY KEY, title TEXT); CREATE TABLE edits(file_id INTEGER, lines INTEGER); INSERT INTO files VALUES (1,'one'),(2,'two'),(3,'three'),(4,'four'); INSERT INTO edits VALUES (1,5),(2,2),(2,6),(4,1)").unwrap()
+    var s = sqlite.query(&mut db, "SELECT f.title AS title, count(e.lines), coalesce(sum(e.lines),0) AS total, avg(e.lines) FROM files f LEFT JOIN edits AS e ON f.id=e.file_id GROUP BY f.id HAVING count(e.lines)<=2 ORDER BY total DESC, f.id LIMIT 3 OFFSET 1").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "one") && sqlite.real(&s, 3).unwrap() == 5.0)
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "four"))
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "three"))
+    assert(sqlite.integer(&s, 1).unwrap() == 0 && sqlite.integer(&s, 2).unwrap() == 0 && sqlite.is_null(&s, 3).unwrap())
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn scalar_sql_and_three_valued_logic() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.query(&mut db, "SELECT 2+3*4, 8/0, 0 AND NULL, 1 OR NULL, 1 NOT IN (2,NULL), 4 BETWEEN 3 AND 5, NULL IS NULL, 'héllo' LIKE 'H_llo', upper(trim(' a '))||lower('B'), hex(x'0102ff'), typeof(9223372036854775807+1), CAST('45' AS INTEGER)").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 14)
+    assert(sqlite.is_null(&s, 1).unwrap())
+    assert(sqlite.integer(&s, 2).unwrap() == 0)
+    assert(sqlite.integer(&s, 3).unwrap() == 1)
+    assert(sqlite.is_null(&s, 4).unwrap())
+    for i in 5..8 { assert(sqlite.integer(&s, i).unwrap() == 1) }
+    assert(str.eq(sqlite.text(&s, 8).unwrap(), "Ab"))
+    assert(str.eq(sqlite.text(&s, 9).unwrap(), "0102FF"))
+    assert(str.eq(sqlite.text(&s, 10).unwrap(), "real"))
+    assert(sqlite.integer(&s, 11).unwrap() == 45)
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn schema_queries_and_sql_aliases() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE file(name TEXT UNIQUE); CREATE TABLE misc(x)").unwrap()
+    var s = sqlite.query(&mut db, "SELECT * FROM sqlite_schema ORDER BY rootpage").unwrap()
+    assert(sqlite.column_count(&s) == 5 && sqlite.column_index(&s, "tbl_name").unwrap() == 2)
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 1).unwrap(), "file") && sqlite.integer(&s, 3).unwrap() == 2)
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 1).unwrap(), "sqlite_autoindex_file_1") && sqlite.is_null(&s, 4).unwrap())
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 1).unwrap(), "misc") && sqlite.integer(&s, 3).unwrap() == 4)
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    var t = sqlite.query(&mut db, "SELECT DISTINCT tbl_name FROM sqlite_master ORDER BY 1").unwrap()
+    assert(sqlite.step(&mut t).unwrap() && str.eq(sqlite.text(&t, 0).unwrap(), "file"))
+    assert(sqlite.step(&mut t).unwrap() && str.eq(sqlite.text(&t, 0).unwrap(), "misc"))
+    assert(!sqlite.step(&mut t).unwrap())
+    sqlite.finalize(t).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+fn invalid_select(db: &mut sqlite.Database, sql: &[u8]) {
+    match sqlite.prepare(db, sql) {
+        Ok(s) => {
+            sqlite.finalize(s).unwrap()
+            assert(false)
+        }
+        Err(_) => {}
+    }
+}
+
+#[test]
+fn validate_before_scan_and_apply_affinity() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE things(id INTEGER PRIMARY KEY, score INTEGER, name TEXT); CREATE INDEX by_name ON things(name)").unwrap()
+    invalid_select(&mut db, "SELECT missing FROM things")
+    invalid_select(&mut db, "SELECT count(missing) FROM things")
+    invalid_select(&mut db, "SELECT name FROM things JOIN things t ON t.id=things.id")
+    invalid_select(&mut db, "SELECT name FROM things WHERE bad")
+    invalid_select(&mut db, "SELECT not_a_function(score) FROM things")
+    invalid_select(&mut db, "SELECT score FROM things ORDER BY 2")
+    invalid_select(&mut db, "SELECT score FROM things WHERE")
+    invalid_select(&mut db, "SELECT score, FROM things")
+    invalid_select(&mut db, "SELECT score FROM things UNION ALL SELECT 1,2")
+    invalid_select(&mut db, "SELECT name FROM things WHERE count(*) > 2")
+    sqlite.exec(&mut db, "INSERT INTO things VALUES(1,1,'123'),(2,2,'123'),(3,2,'123'),(4,3,'other')").unwrap()
+    var s = sqlite.query(&mut db, "SELECT count(DISTINCT score), sum(DISTINCT score), group_concat(score,':') FROM things WHERE score <= '2' AND name=123").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 2 && sqlite.integer(&s, 1).unwrap() == 3)
+    assert(str.eq(sqlite.text(&s, 2).unwrap(), "1:2:2"))
+    sqlite.finalize(s).unwrap()
+    var idx = sqlite.query(&mut db, "SELECT name FROM sqlite_schema WHERE type='index'").unwrap()
+    assert(sqlite.step(&mut idx).unwrap() && str.eq(sqlite.text(&idx, 0).unwrap(), "by_name"))
+    sqlite.finalize(idx).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn conditional_projection_and_empty_aggregate() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE test(x INTEGER)").unwrap()
+    var empty = sqlite.query(&mut db, "SELECT count(*),sum(x),total(x),min(x),max(x),avg(x) FROM test").unwrap()
+    assert(sqlite.step(&mut empty).unwrap())
+    assert(sqlite.integer(&empty, 0).unwrap() == 0 && sqlite.real(&empty, 2).unwrap() == 0.0)
+    for i in 1..6 { if i != 2 { assert(sqlite.is_null(&empty, i).unwrap()) } }
+    sqlite.finalize(empty).unwrap()
+    sqlite.exec(&mut db, "INSERT INTO test VALUES(1),(2),(3),(NULL)").unwrap()
+    var s = sqlite.query(&mut db, "SELECT sum(CASE WHEN x>1 THEN x ELSE 0 END), count(CASE x WHEN 3 THEN 1 END), CASE WHEN 2 IS TRUE THEN CASE 5 WHEN 5 THEN 8 ELSE 0 END ELSE abs(-9223372036854775808) END FROM test").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 5 && sqlite.integer(&s, 1).unwrap() == 1 && sqlite.integer(&s, 2).unwrap() == 8)
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn scalar_numeric_prefix_and_integer_overflow() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.query(&mut db, "SELECT CAST('123e+5' AS INTEGER), 1+' 42x', -9223372036854775808, 1+'3.5e2a', typeof(-9223372036854775808/-1)").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 123 && sqlite.integer(&s, 1).unwrap() == 43)
+    assert(sqlite.integer(&s, 2).unwrap() == -9223372036854775807 - 1)
+    assert(sqlite.real(&s, 3).unwrap() == 351.0)
+    assert(str.eq(sqlite.text(&s, 4).unwrap(), "real"))
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn compound_set_operators_and_nulls() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE a(x,y); CREATE TABLE b(x,y); INSERT INTO a VALUES (1,'a'),(1,'a'),(NULL,'b'),(2,'x'); INSERT INTO b VALUES (1,'a'),(NULL,'b'),(NULL,'b'),(2,'y')").unwrap()
+    var both = sqlite.query(&mut db, "SELECT * FROM a INTERSECT SELECT * FROM b ORDER BY x").unwrap()
+    assert(sqlite.step(&mut both).unwrap() && sqlite.is_null(&both, 0).unwrap())
+    assert(sqlite.step(&mut both).unwrap() && sqlite.integer(&both, 0).unwrap() == 1)
+    assert(!sqlite.step(&mut both).unwrap())
+    sqlite.finalize(both).unwrap()
+    var diff = sqlite.query(&mut db, "SELECT * FROM a EXCEPT SELECT * FROM b").unwrap()
+    assert(sqlite.step(&mut diff).unwrap() && str.eq(sqlite.text(&diff, 1).unwrap(), "x"))
+    assert(!sqlite.step(&mut diff).unwrap())
+    sqlite.finalize(diff).unwrap()
+    var combined = sqlite.query(&mut db, "SELECT * FROM a UNION SELECT * FROM b ORDER BY 1 DESC, y ASC").unwrap()
+    assert(sqlite.step(&mut combined).unwrap() && str.eq(sqlite.text(&combined, 1).unwrap(), "x"))
+    assert(sqlite.step(&mut combined).unwrap() && str.eq(sqlite.text(&combined, 1).unwrap(), "y"))
+    assert(sqlite.step(&mut combined).unwrap() && sqlite.integer(&combined, 0).unwrap() == 1)
+    assert(sqlite.step(&mut combined).unwrap() && sqlite.is_null(&combined, 0).unwrap())
+    assert(!sqlite.step(&mut combined).unwrap())
+    sqlite.finalize(combined).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn compound_order_limit_and_validation() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.query(&mut db, "SELECT 1 AS x UNION ALL SELECT 1 UNION ALL SELECT 3 AS y UNION ALL SELECT 2 ORDER BY y DESC LIMIT ? OFFSET ?", &[sqlite.Value.Integer(2), sqlite.Value.Integer(1)]).unwrap()
+    assert(sqlite.column_index(&s, "x").unwrap() == 0)
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 2)
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 1)
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    var mixed = sqlite.query(&mut db, "SELECT 3 UNION SELECT 2 INTERSECT SELECT 2 UNION ALL SELECT 2").unwrap()
+    for _i in 0..2 { assert(sqlite.step(&mut mixed).unwrap() && sqlite.integer(&mixed, 0).unwrap() == 2) }
+    assert(!sqlite.step(&mut mixed).unwrap())
+    sqlite.finalize(mixed).unwrap()
+    var expr = sqlite.query(&mut db, "SELECT 1+2 AS n UNION SELECT 0 ORDER BY 1 + 2 LIMIT 1,1").unwrap()
+    assert(sqlite.step(&mut expr).unwrap() && sqlite.integer(&expr, 0).unwrap() == 3)
+    assert(!sqlite.step(&mut expr).unwrap())
+    sqlite.finalize(expr).unwrap()
+    invalid_select(&mut db, "SELECT 1 LIMIT 1 UNION SELECT 2")
+    invalid_select(&mut db, "SELECT 1 ORDER BY 1 INTERSECT SELECT 2")
+    invalid_select(&mut db, "SELECT 1 EXCEPT SELECT 2 ORDER BY 2")
+    invalid_select(&mut db, "SELECT 1 UNION ALL SELECT 2 ORDER BY unrelated")
+    invalid_select(&mut db, "SELECT 1 UNION SELECT 2 ORDER BY 1+1")
+    invalid_select(&mut db, "SELECT 1 UNION SELECT 2 ORDER BY")
+    invalid_select(&mut db, "SELECT 1 INTERSECT ALL SELECT 2")
+    invalid_select(&mut db, "SELECT 1 EXCEPT SELECT 2,3")
+    invalid_select(&mut db, "SELECT 1 UNION")
+    sqlite.close(db).unwrap()
+}

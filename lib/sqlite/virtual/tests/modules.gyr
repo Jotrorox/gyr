@@ -1,0 +1,167 @@
+use sqlite
+use sqlite.{Database, Error, Value, VirtualColumn, VirtualTable}
+use std.os.path
+use std.os.temp
+use std.str
+
+fn records(db: &mut Database) -> Result<(), Error> {
+    let columns = [VirtualColumn { name: "name", declared: "TEXT" }, VirtualColumn { name: "weight", declared: "INTEGER" }]
+    sqlite.register_module(db, "samples", &columns, fn(v: &mut VirtualTable) -> Result<(), Error> {
+        sqlite.virtual_row(v, 42, &[Value.Text("foo"), Value.Integer(5)])?
+        sqlite.virtual_row(v, -2, &[Value.Text("bar"), Value.Integer(3)])
+    })
+}
+
+fn scalar(db: &mut Database, sql: &[u8]) -> i64 {
+    var s = sqlite.query(db, sql).unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    let n = sqlite.integer(&s, 0).unwrap()
+    sqlite.finalize(s).unwrap()
+    n
+}
+
+#[test]
+fn application_module_snapshot() {
+    var db = sqlite.memory().unwrap()
+    records(&mut db).unwrap()
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE readings USING samples('opaque', extra=1); CREATE TABLE weights(name TEXT UNIQUE, n INTEGER); INSERT INTO weights VALUES('foo',2),('bar',3)").unwrap()
+    assert(scalar(&mut db, "SELECT sum(weight) FROM readings") == 8)
+    assert(scalar(&mut db, "SELECT samples.rowid FROM samples WHERE samples.name='foo'") == 42)
+    assert(scalar(&mut db, "SELECT sum(n*weight) FROM readings JOIN weights USING(name)") == 19)
+    assert(scalar(&mut db, "SELECT count(*) FROM samples a JOIN samples b ON a.rowid<b.rowid") == 1)
+    assert(sqlite.exec(&mut db, "INSERT INTO readings VALUES('test',1)").is_err())
+    assert(sqlite.exec(&mut db, "CREATE INDEX forbidden ON readings(name)").is_err())
+    var s = sqlite.query(&mut db, "SELECT name FROM readings ORDER BY weight").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    sqlite.unregister_module(&mut db, "SAMPLES").unwrap()
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "bar"))
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "foo"))
+    sqlite.finalize(s).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT * FROM readings").is_err())
+    records(&mut db).unwrap()
+    sqlite.exec(&mut db, "ALTER TABLE readings RENAME TO series").unwrap()
+    assert(scalar(&mut db, "SELECT count(*) FROM series") == 2)
+    sqlite.exec(&mut db, "DROP TABLE series").unwrap()
+    sqlite.close(db).unwrap()
+}
+
+fn run_numbers(v: &mut VirtualTable) -> Result<(), Error> {
+    assert(str.eq(sqlite.module_name(v), "numbers"))
+    assert(sqlite.module_argument_count(v) == 1)
+    if let sqlite.ModuleArgument.Integer(n) = sqlite.module_argument(v, 0)? {
+        for i in 0..n as usize { sqlite.virtual_row(v, i as i64, &[Value.Integer(i as i64)])? }
+        return Ok(())
+    }
+    Err(Error.TypeMismatch)
+}
+
+#[test]
+fn application_module_live_scan() {
+    var db = sqlite.memory().unwrap()
+    sqlite.declare_module(&mut db, "numbers", &[VirtualColumn { name: "v", declared: "INT" }]).unwrap()
+    var s = sqlite.query(&mut db, "SELECT sum(numbers.v) FROM numbers(? + 1) WHERE rowid > 0", &[Value.Integer(3)]).unwrap()
+    assert(sqlite.step_with_modules(&mut s, run_numbers).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 6)
+    assert(!sqlite.step_with_modules(&mut s, run_numbers).unwrap())
+    sqlite.reset(&mut s).unwrap()
+    sqlite.bind(&mut s, 1, Value.Integer(4)).unwrap()
+    assert(sqlite.step_with_modules(&mut s, run_numbers).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 10)
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn module_schema_in_file() {
+    var name: [u8; >..] = []
+    temp.with_dir("sqlite-module-", fn(root: &[u8]) {
+        path.join(&mut name, root, "virtual.db")
+        var db = sqlite.open(&name).unwrap()
+        records(&mut db).unwrap()
+        sqlite.exec(&mut db, "CREATE VIRTUAL TABLE sample USING samples('group', key=4)").unwrap()
+        sqlite.close(db).unwrap()
+        var again = sqlite.open(&name).unwrap()
+        assert(sqlite.exec(&mut again, "SELECT * FROM sample").is_err())
+        assert(sqlite.exec(&mut again, "DROP TABLE sample").is_err())
+        assert(sqlite.exec(&mut again, "ALTER TABLE sample RENAME TO invalid").is_err())
+        records(&mut again).unwrap()
+        assert(scalar(&mut again, "SELECT sum(weight) FROM sample") == 8)
+        var s = sqlite.query(&mut again, "SELECT name FROM sample").unwrap()
+        assert(sqlite.step_with_modules(&mut s, fn(v: &mut VirtualTable) -> Result<(), Error> {
+            assert(str.eq(sqlite.virtual_name(v), "sample"))
+            assert(str.eq(sqlite.module_declaration(v), "'group', key=4"))
+            sqlite.virtual_row(v, 7, &[Value.Text("other"), Value.Integer(8)])
+        }).unwrap())
+        assert(str.eq(sqlite.text(&s, 0).unwrap(), "other"))
+        sqlite.finalize(s).unwrap()
+        sqlite.close(again).unwrap()
+    }).unwrap()
+}
+
+#[test]
+fn application_module_metadata_and_attached_tables() {
+    var db = sqlite.memory().unwrap()
+    records(&mut db).unwrap()
+    sqlite.exec(&mut db, "CREATE VIRTUAL TABLE m USING samples; CREATE VIEW heavy AS SELECT name FROM m WHERE weight>4; ATTACH ':memory:' AS aux; CREATE VIRTUAL TABLE aux.readings USING samples").unwrap()
+    assert(scalar(&mut db, "SELECT count(*) FROM pragma_module_list WHERE name='samples'") == 1)
+    assert(scalar(&mut db, "SELECT count(*) FROM pragma_table_info('m') WHERE type='INTEGER'") == 1)
+    assert(scalar(&mut db, "SELECT count(*) FROM pragma_table_xinfo('samples')") == 2)
+    assert(scalar(&mut db, "SELECT ncol FROM pragma_table_list('m') WHERE type='virtual'") == 2)
+    assert(scalar(&mut db, "SELECT count(*) FROM heavy") == 1)
+    sqlite.exec(&mut db, "CREATE TABLE limiters(n); INSERT INTO limiters VALUES(4); CREATE VIEW filtered AS WITH limiters(n) AS (VALUES(100)) SELECT name FROM m, main.limiters AS lim WHERE weight>lim.n").unwrap()
+    assert(scalar(&mut db, "SELECT count(*) FROM filtered") == 1)
+    assert(scalar(&mut db, "SELECT count(*) FROM main.m a JOIN aux.readings b ON a.rowid=b.rowid") == 2)
+    sqlite.exec(&mut db, "CREATE TABLE copy AS SELECT * FROM m; INSERT INTO copy SELECT * FROM aux.readings").unwrap()
+    sqlite.unregister_module(&mut db, "samples").unwrap()
+    assert(scalar(&mut db, "SELECT count(*) FROM copy WHERE name='foo'") == 2)
+    assert(sqlite.exec(&mut db, "SELECT * FROM aux.readings").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn application_module_error_and_reset() {
+    var db = sqlite.memory().unwrap()
+    records(&mut db).unwrap()
+    let column = VirtualColumn { name: "v", declared: "" }
+    assert(sqlite.declare_module(&mut db, "bad", &[column, column]).is_err())
+    assert(sqlite.declare_module(&mut db, "rtree", &[column]).is_err())
+    assert(sqlite.register_module(&mut db, "samples", &[column], fn(v: &mut VirtualTable) -> Result<(), Error> {
+        sqlite.virtual_row(v, 1, &[])
+    }).is_err())
+    assert(scalar(&mut db, "SELECT count(*) FROM samples") == 2)
+    var s = sqlite.query(&mut db, "SELECT weight FROM samples").unwrap()
+    assert(sqlite.step_with_modules(&mut s, fn(v: &mut VirtualTable) -> Result<(), Error> {
+        sqlite.virtual_row(v, 7, &[Value.Text("foo"), Value.Integer(1)])?
+        Err(Error.State)
+    }).is_err())
+    assert(sqlite.reset(&mut s).is_err())
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 5)
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn application_module_reentrancy_and_values() {
+    var db = sqlite.memory().unwrap()
+    sqlite.declare_module(&mut db, "inputs", &[VirtualColumn { name: "v", declared: "" }]).unwrap()
+    var q = sqlite.query(&mut db, "SELECT v FROM inputs(?1,?2,?3,?4)", &[Value.Text("abc"), Value.Blob("xyz"), Value.Real(2.5), Value.Null]).unwrap()
+    var calls: usize = 0
+    assert(sqlite.step_with_modules(&mut q, fn(v: &mut VirtualTable) -> Result<(), Error> {
+        calls += 1
+        assert(sqlite.unregister_module(&mut db, "inputs").is_err())
+        assert(sqlite.checkpoint(&mut db).is_err())
+        assert(sqlite.exec(&mut db, "SELECT 1").is_err())
+        assert(sqlite.module_argument_count(v) == 4)
+        match sqlite.module_argument(v, 0)? { sqlite.ModuleArgument.Text(s) => assert(str.eq(s, "abc")), _ => assert(false) }
+        match sqlite.module_argument(v, 1)? { sqlite.ModuleArgument.Blob(b) => assert(str.eq(b, "xyz")), _ => assert(false) }
+        match sqlite.module_argument(v, 2)? { sqlite.ModuleArgument.Real(r) => assert(r == 2.5), _ => assert(false) }
+        match sqlite.module_argument(v, 3)? { sqlite.ModuleArgument.Null => {}, _ => assert(false) }
+        assert(sqlite.module_argument(v, 4).is_err())
+        sqlite.virtual_row(v, 1, &[Value.Blob("row")])
+    }).unwrap())
+    assert(calls == 1)
+    sqlite.unregister_module(&mut db, "inputs").unwrap()
+    assert(str.eq(sqlite.blob(&q, 0).unwrap(), "row"))
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}

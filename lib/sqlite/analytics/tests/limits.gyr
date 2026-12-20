@@ -1,0 +1,106 @@
+use sqlite
+use sqlite.Value
+use std.str
+use std.os.path
+use std.os.temp
+
+#[test]
+fn parameter_number_boundary() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.prepare(&mut db, "SELECT ?32766, ?2000, ?32766").unwrap()
+    assert(sqlite.parameter_count(&q) == 32766)
+    assert(sqlite.parameter_index(&q, "?32766").unwrap() == 32766)
+    sqlite.bind(&mut q, 32766, Value.Integer(19)).unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.is_null(&q, 1).unwrap() && sqlite.integer(&q, 2).unwrap() == 19)
+    sqlite.finalize(q).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT ?32767").is_err())
+    assert(sqlite.exec(&mut db, "SELECT ?32766,?").is_err())
+    var many: [u8; >..] = []
+    many.extend("VALUES(1)")
+    for _i in 1..1600 { many.extend(",(1)") }
+    var rows = sqlite.query(&mut db, &many).unwrap()
+    var n: usize = 0
+    while sqlite.step(&mut rows).unwrap() { n += 1 }
+    assert(n == 1600)
+    sqlite.finalize(rows).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn wide_records_and_generated_dependencies() {
+    var file: [u8; >..] = []
+    var sql: [u8; >..] = []
+    temp.with_dir("sqlite-wide-", fn(root: &[u8]) {
+        path.join(&mut file, root, "wide.db")
+        var db = sqlite.open(&file).unwrap()
+        sql.extend("CREATE TABLE wide(")
+        for i in 0..62 {
+            sql.extend("v")
+            str.push_u64(&mut sql, i as u64)
+            sql.extend(" INTEGER,")
+        }
+        sql.extend("v62 AS (v63+1) STORED,v63 AS (v61+1)); CREATE INDEX k ON wide(v63); INSERT INTO wide(v61) VALUES(5); CREATE VIEW all_wide AS SELECT * FROM wide")
+        sqlite.exec(&mut db, &sql).unwrap()
+        assert(sqlite.exec(&mut db, "ALTER TABLE wide ADD COLUMN extra").is_err())
+        sqlite.close(db).unwrap()
+        var reopened = sqlite.open(&file).unwrap()
+        sqlite.exec(&mut reopened, "UPDATE wide SET v61=v61+10").unwrap()
+        var q = sqlite.query(&mut reopened, "WITH w AS (SELECT * FROM all_wide) SELECT * FROM w").unwrap()
+        assert(sqlite.column_count(&q) == 64 && sqlite.step(&mut q).unwrap())
+        assert(sqlite.integer(&q, 62).unwrap() == 17 && sqlite.integer(&q, 63).unwrap() == 16)
+        sqlite.finalize(q).unwrap()
+        sqlite.close(reopened).unwrap()
+    }).unwrap()
+}
+
+#[test]
+fn compound_limits_and_mixed_values() {
+    var db = sqlite.memory().unwrap()
+    var sql: [u8; >..] = []
+    sql.extend("SELECT 1")
+    for _i in 1..500 { sql.extend(" UNION ALL SELECT 1") }
+    var q = sqlite.query(&mut db, &sql).unwrap()
+    var rows: usize = 0
+    while sqlite.step(&mut q).unwrap() { rows += 1 }
+    assert(rows == 500)
+    sqlite.finalize(q).unwrap()
+    sql.extend(" UNION SELECT 2")
+    assert(sqlite.exec(&mut db, &sql).is_err())
+    assert(sqlite.exec(&mut db, "SELECT 1 UNION VALUES(1,2)").is_err())
+    assert(sqlite.exec(&mut db, "SELECT 1 UNION VALUES(2) ORDER BY 1").is_err())
+    assert(sqlite.exec(&mut db, "VALUES(1) INTERSECT SELECT 1 UNION ALL VALUES(1)").is_ok())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn recursive_and_forward_cte_dependencies() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE src(v); INSERT INTO src VALUES(7)").unwrap()
+    var s = sqlite.query(&mut db, "WITH a AS (SELECT sum(v) AS n FROM src), src(v) AS (SELECT v FROM main.src UNION ALL VALUES(4)) SELECT n FROM a").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 11)
+    sqlite.finalize(s).unwrap()
+    var r = sqlite.query(&mut db, "WITH n(v) AS (VALUES(1) UNION ALL SELECT 5 UNION ALL SELECT v+1 FROM n WHERE v<2 UNION ALL SELECT v+10 FROM n WHERE v<3) SELECT sum(v) FROM n").unwrap()
+    assert(sqlite.step(&mut r).unwrap() && sqlite.integer(&r, 0).unwrap() == 31)
+    sqlite.finalize(r).unwrap()
+    assert(sqlite.exec(&mut db, "WITH a AS (SELECT * FROM b), b AS (SELECT * FROM a) SELECT * FROM a").is_err())
+    assert(sqlite.exec(&mut db, "WITH n(i) AS (VALUES(1) UNION ALL SELECT sum(i) FROM n) SELECT i FROM n").is_err())
+    assert(sqlite.exec(&mut db, "WITH n(i) AS (VALUES(1) UNION ALL SELECT a.i FROM n a, n b) SELECT i FROM n").is_err())
+    assert(sqlite.exec(&mut db, "WITH n(i) AS (VALUES(1) UNION ALL SELECT i FROM n UNION SELECT i FROM n) SELECT i FROM n").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn batch_rowid_allocation() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(id INTEGER PRIMARY KEY, v NOT NULL); INSERT OR IGNORE INTO t VALUES(-5,1),(NULL,2),(NULL,NULL),(NULL,3),(10,4),(10,99),(NULL,5)").unwrap()
+    var ids = sqlite.query(&mut db, "SELECT group_concat(id) FROM t").unwrap()
+    assert(sqlite.step(&mut ids).unwrap() && str.eq(sqlite.text(&ids, 0).unwrap(), "-5,-4,-3,10,11"))
+    sqlite.finalize(ids).unwrap()
+    sqlite.exec(&mut db, "DELETE FROM t; WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<9000) INSERT INTO t(v) SELECT i FROM n; INSERT INTO t(v) SELECT v+9000 FROM t").unwrap()
+    var r = sqlite.query(&mut db, "SELECT count(*), max(id), sum(id=v) FROM t").unwrap()
+    assert(sqlite.step(&mut r).unwrap())
+    for i in 0..3 { assert(sqlite.integer(&r, i).unwrap() == 18000) }
+    sqlite.finalize(r).unwrap()
+    sqlite.close(db).unwrap()
+}

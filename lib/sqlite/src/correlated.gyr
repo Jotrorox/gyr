@@ -1,0 +1,111 @@
+use hal.host
+
+// A SELECT frame borrows its immediate caller only until subplan returns.
+// Every enclosing scope has a separate row pair, including a join tuple
+// index when it draws from multiple tables.
+struct ParentSource { image: usize, outer: usize, observed: usize, rows: [usize; 2], depth: usize }
+const NO_PARENT: ParentSource = ParentSource { image: 0, outer: 0, observed: 0, rows: [NO, NO], depth: 0 }
+
+fn outer_scope(scope: &SqlScope) -> &mapped SqlScope {
+    &host.view_as<SqlScope, SqlScope>(scope, scope.parent.outer, 1)[0]
+}
+
+// A materialized child can use a separate working image. Resolve outer
+// row indices in their original image, including a proposed UPSERT row
+// which lives just beyond the last visible row and is never cloned.
+fn outer_image(scope: &SqlScope) -> &mapped Store {
+    &host.view_as<Store, SqlScope>(scope, scope.parent.image, 1)[0]
+}
+
+fn select_parent(q: &Context) -> ParentSource {
+    if q.enclosing.outer == 0 { NO_PARENT } else { q.enclosing }
+}
+
+fn subquery_start(q: &Context, i: usize) -> bool {
+    is(q, i, "select") || is(q, i, "with")
+}
+
+// The child context goes away before evaluation of the enclosing SELECT.
+// Retain the first row for comparisons or all the rows for IN.
+fn child_result(q: &mut Context, child: &Context, entry: Subquery) -> Result<Subquery, Error> {
+    var item = Subquery { width: child.ncol, metadata: entry.metadata, at: entry.at, cache: 0, side: NO, count: child.nrow, list: 0, value: NIL }
+    if child.nrow == 0 { return Ok(item) }
+    let member = entry.at > 0 && is(q, entry.at - 1, "in")
+    if member || child.ncol > 1 && !(entry.at > 0 && is(q, entry.at - 1, "exists")) {
+        let n: usize = if member { child.nrow } else { 1 }
+        let list = aggregate_cells(q, n * child.ncol)?
+        item.list = host.addr_of(&list[0])
+        for r in 0..n {
+            for j in 0..child.ncol { list[r * child.ncol + j] = copy_cell(&mut q.pool, child.rows[r].cells[j])? }
+        }
+    } else { item.value = copy_cell(&mut q.pool, child.rows[0].cells[0])? }
+    Ok(item)
+}
+
+#[recursive(max_depth = 12)]
+fn child_plan(db: &Store, q: &mut Context, child: &mut Context, scope: &SqlScope, rows: [usize; 2], entry: Subquery, prepare: bool, run: bool) -> Result<Subquery, Error> {
+    if scope.parent.depth >= 8 { return Err(Error.TooLarge) }
+    set_arm(q, child, entry.at + 1, entry.list)?
+    var observed: u8 = 0
+    child.enclosing = ParentSource { image: host.addr_of<Store>(db), outer: host.addr_of<SqlScope>(scope), observed: if prepare { host.addr_of(&observed) } else { 0 }, rows: rows, depth: scope.parent.depth + 1 }
+    run_arm(db, child, !prepare && run)?
+    if !prepare { return child_result(q, child, entry) }
+    for i in 0..child.projection.len() {
+        child.projection[i].type_sql = copy_cell(&mut q.pool, child.projection[i].type_sql)?
+    }
+    var item = Subquery { metadata: save_projection(&mut q.pool, &child.projection)?, width: child.ncol, ..entry }
+    if !run { return Ok(item) }
+    if observed == 0 {
+        set_arm(q, child, entry.at + 1, entry.list)?
+        child.enclosing = ParentSource { image: host.addr_of<Store>(db), outer: host.addr_of<SqlScope>(scope), rows: rows, depth: scope.parent.depth + 1, ..NO_PARENT }
+        run_arm(db, child, true)?
+        return child_result(q, child, item)
+    }
+    // A subquery inside ON is needed only for the current candidate.
+    // Other results survive grouping, projection and ORDER BY.
+    item.side = 0
+    if scope.join.width != 0 {
+        for s in join_sources(scope) {
+            if s.condition.lo <= entry.at && entry.at < s.condition.hi { item.side = 1 }
+        }
+    }
+    let slots: usize = if item.side == 1 { 1 } else if scope.join.width != 0 { MAX_ROWS + 1 } else { db.nr + 1 }
+    item.count = slots
+    let _ = reserve_bytes(&mut q.pool, (8 - q.pool.used % 8) % 8)?
+    item.cache = reserve_bytes(&mut q.pool, slots * host.size_of<usize>())?
+    let index = host.view_mut_as<usize, Context>(q, item.cache, slots)
+    for i in 0..slots { index[i] = 0 }
+    Ok(item)
+}
+
+#[recursive(max_depth = 12)]
+fn child_query(db: &Store, q: &mut Context, scope: &SqlScope, rows: [usize; 2], entry: Subquery, prepare: bool, run: bool) -> Result<Subquery, Error> {
+    var ptr = new_context()?
+    let result = child_plan(db, q, context(&mut ptr), scope, rows, entry, prepare, run)
+    free_context(ptr)
+    result
+}
+
+#[recursive(max_depth = 12)]
+fn bind_correlations(db: &Store, q: &mut Context, scope: &SqlScope, rows: [usize; 2], condition: SqlRange = NO_RANGE) -> Result<(), Error> {
+    for entry in scope.subs {
+        if entry.cache == 0 { continue }
+        if condition.hi != 0 {
+            if entry.at < condition.lo || entry.at >= condition.hi { continue }
+        } else if entry.side == 1 { continue }
+        let result = child_query(db, q, scope, rows, entry, false, true)?
+        let _ = reserve_bytes(&mut q.pool, (8 - q.pool.used % 8) % 8)?
+        let addr = reserve_bytes(&mut q.pool, host.size_of<Subquery>())?
+        host.view_mut_as<Subquery, Context>(q, addr, 1)[0] = result
+        host.view_mut_as<usize, Context>(q, entry.cache, entry.count)[rows[0].min(entry.count - 1)] = addr
+    }
+    Ok(())
+}
+
+fn subquery_result(q: &Context, sub: Subquery, rows: [usize; 2]) -> Subquery {
+    if sub.cache == 0 { return sub }
+    let row = rows[0].min(sub.count - 1)
+    let addr = host.view_as<usize, Context>(q, sub.cache, sub.count)[row]
+    if addr == 0 { return Subquery { count: 0, list: 0, ..sub } }
+    host.view_as<Subquery, Context>(q, addr, 1)[0]
+}

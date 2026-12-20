@@ -1,0 +1,311 @@
+use std.str
+
+// A NULL column denotes RENAME TO. A NULL replacement denotes DROP
+// COLUMN. Mark identifiers by grammatical role, preserving comments,
+// whitespace and string literals outside edited definitions.
+struct SchemaEdit { table: Cell, column: Cell, name: Cell, quoted: bool }
+
+fn named_token(q: &Context, i: usize, name: Cell) -> bool {
+    name.kind != Kind.Null && identifier(q, i) && str.eq_ignore_case(word(q, i), data(name))
+}
+
+fn ambiguous_rename() -> Error { sql_error(1, "cannot safely resolve dependent schema during ALTER TABLE") }
+
+fn mark_key(q: &mut Context, lo: usize, hi: usize, name: Cell) {
+    var i = lo
+    while i < hi {
+        if named_token(q, i, name) { q.tokens[i].index = 1 }
+        i = sql_find(q, i, hi, ",") + 1
+    }
+}
+
+// CHECK expressions have only the owning table in scope. This also
+// handles simple single-source SELECT and trigger expressions. Leave
+// function names, type names, collations, and AS aliases intact.
+fn mark_expression(q: &mut Context, plan: SchemaEdit, lo: usize, hi: usize) {
+    for i in lo..hi {
+        if tok(q, i).tag == Tag.String { continue }
+        if i > 0 && (is(q, i - 1, "collate") || is(q, i - 1, "as")) { continue }
+        if plan.column.kind == Kind.Null {
+            if is(q, 1, "trigger") && (trigger_alias(q, i, "old") || trigger_alias(q, i, "new")) { continue }
+            if is(q, i + 1, ".") && named_token(q, i, plan.table) { q.tokens[i].index = 1 }
+        } else if named_token(q, i, plan.column) && !is(q, i + 1, "(") && !is(q, i + 1, ".") {
+            if is(q, 1, "trigger") && i >= 2 && is(q, i - 1, ".") && (trigger_alias(q, i - 2, "new") || trigger_alias(q, i - 2, "old")) { continue }
+            q.tokens[i].index = 1
+        }
+    }
+}
+
+fn mark_table(q: &mut Context, plan: SchemaEdit) -> Result<(), Error> {
+    let own = named_token(q, 2, plan.table)
+    if own && plan.column.kind == Kind.Null { q.tokens[2].index = 1 }
+    let end = end_group(q, 3, q.ntok)?
+    var i: usize = 4
+    while i < end {
+        let next = sql_find(q, i, end, ",")
+        if is(q, i, "constraint") { i += 2 }
+        if own {
+            if is(q, i, "primary") || is(q, i, "foreign") || is(q, i, "unique") {
+                let open = if is(q, i, "unique") { i + 1 } else { i + 2 }
+                mark_key(q, open + 1, end_group(q, open, next)?, plan.column)
+            } else if !is(q, i, "check") && named_token(q, i, plan.column) {
+                q.tokens[i].index = 1
+            }
+        }
+        while i < next {
+            if is(q, i, "references") && named_token(q, i + 1, plan.table) {
+                if plan.column.kind == Kind.Null { q.tokens[i + 1].index = 1 } else if is(q, i + 2, "(") { mark_key(q, i + 3, end_group(q, i + 2, next)?, plan.column) }
+                i += 1
+            } else if is(q, i, "(") {
+                let close = end_group(q, i, next)?
+                if own && (is(q, i - 1, "check") || is(q, i - 1, "as")) { mark_expression(q, plan, i + 1, close) }
+                i = close
+            }
+            i += 1
+        }
+        i = next + 1
+    }
+    Ok(())
+}
+
+fn mark_index(q: &mut Context, plan: SchemaEdit) -> Result<(), Error> {
+    let table: usize = if is(q, 1, "unique") { 5 } else { 4 }
+    if named_token(q, table, plan.table) {
+        let end = end_group(q, table + 1, q.ntok)?
+        if plan.column.kind == Kind.Null { q.tokens[table].index = 1 } else { mark_expression(q, plan, table + 2, end) }
+        if is(q, end + 1, "where") { mark_expression(q, plan, end + 2, q.ntok) }
+    }
+    Ok(())
+}
+
+fn mark_select(q: &mut Context, plan: SchemaEdit, lo: usize, hi: usize) -> Result<(), Error> {
+    let source = sql_find(q, lo, hi, "from")
+    var related = false
+    for i in lo..hi {
+        if named_token(q, i, plan.table) { related = true }
+    }
+    if !related { return Ok(()) }
+    // Multiple sources, compounds and subqueries need name resolution
+    // per scope. Never guess which same-named column they reference.
+    for i in lo + 1..hi {
+        if is(q, i, "select") || is(q, i, "join") || is(q, i, "union") || is(q, i, "intersect") || is(q, i, "except") { return Err(ambiguous_rename()) }
+    }
+    if source == hi { return Ok(()) }
+    var end = source + 1
+    while end < hi && !is(q, end, "where") && !is(q, end, "group") && !is(q, end, "order") && !is(q, end, "limit") && !is(q, end, "window") {
+        if is(q, end, ",") { return Err(ambiguous_rename()) }
+        end += 1
+    }
+    if !named_token(q, source + 1, plan.table) { return Ok(()) }
+    if plan.column.kind == Kind.Null {
+        q.tokens[source + 1].index = 1
+        if end > source + 2 && named_token(q, end - 1, plan.table) { return Err(ambiguous_rename()) }
+    }
+    var at = lo + 1
+    if is(q, at, "distinct") || is(q, at, "all") { at += 1 }
+    while at < source {
+        let next = sql_find(q, at, source, ",")
+        var expr_end = sql_find(q, at, next, "as")
+        if expr_end == next && next >= at + 2 && named_token(q, next - 1, plan.column) &&
+            !is(q, next - 2, ".") && !is(q, next - 2, "not") && !is(q, next - 2, "collate") && sql_precedence(word(q, next - 2)) == 0 {
+            expr_end -= 1
+        }
+        if expr_end < next && named_token(q, next - 1, plan.column) {
+            for j in end..hi {
+                if named_token(q, j, plan.column) { return Err(ambiguous_rename()) }
+            }
+        }
+        mark_expression(q, plan, at, expr_end)
+        at = next + 1
+    }
+    mark_expression(q, plan, end, hi)
+    Ok(())
+}
+
+fn mark_trigger(q: &mut Context, plan: SchemaEdit) -> Result<(), Error> {
+    let header = trigger_header(q, 2)?
+    let own = named_token(q, header.table, plan.table)
+    if own {
+        if plan.column.kind == Kind.Null { q.tokens[header.table].index = 1 }
+        if header.of != NO { mark_key(q, header.of, header.table - 1, plan.column) }
+        for i in header.table + 1..q.ntok {
+            if (trigger_alias(q, i, "old") || trigger_alias(q, i, "new")) && is(q, i + 1, ".") && named_token(q, i + 2, plan.column) {
+                q.tokens[i + 2].index = 1
+            }
+        }
+    }
+    if header.guard != NO {
+        for j in header.guard..header.body {
+            if is(q, j, "from") && named_token(q, j + 1, plan.table) { return Err(ambiguous_rename()) }
+        }
+    }
+    var i = header.body + 1
+    while i < q.ntok - 1 {
+        let end = sql_find(q, i, q.ntok, ";")
+        if end == q.ntok { return Err(syntax()) }
+        if is(q, i, "select") {
+            mark_select(q, plan, i, end)?
+        } else {
+            var target = i + 1
+            if is(q, target, "or") { target += 2 }
+            if is(q, target, "into") || is(q, target, "from") { target += 1 }
+            let applies = named_token(q, target, plan.table)
+            for j in target + 1..end {
+                if is(q, j, "from") || is(q, j, "join") {
+                    if applies || named_token(q, j + 1, plan.table) { return Err(ambiguous_rename()) }
+                }
+            }
+            if applies {
+                if plan.column.kind == Kind.Null { q.tokens[target].index = 1 }
+                if is(q, i, "insert") || is(q, i, "replace") {
+                    if is(q, target + 1, "(") {
+                        mark_key(q, target + 2, end_group(q, target + 1, end)?, plan.column)
+                    } else if plan.name.kind == Kind.Null && !is(q, target + 1, "default") {
+                        return Err(sql_error(1, "trigger inserts a positional row into the altered table"))
+                    }
+                }
+                if is(q, i, "update") && is(q, target + 1, "set") {
+                    mark_key(q, target + 2, sql_find(q, target + 2, end, "where"), plan.column)
+                }
+                mark_expression(q, plan, target + 1, end)
+            }
+        }
+        i = end + 1
+    }
+    Ok(())
+}
+
+// All stored CREATE statements use normalized prefixes and contain no
+// parameter tokens, so the token index is free as a temporary edit mark.
+fn edited_sql(pool: &mut Pool, q: &mut Context, sql: Cell, plan: SchemaEdit) -> Result<Cell, Error> {
+    q.pool.used = 0
+    tokenize(q, data(sql))?
+    if is(q, 1, "virtual") {
+        if plan.column.kind != Kind.Null || !named_token(q, 3, plan.table) { return Ok(sql) }
+        q.tokens[3].index = 1
+    } else if is(q, 1, "table") { mark_table(q, plan)? } else if is(q, 1, "trigger") { mark_trigger(q, plan)? } else if is(q, 1, "view") {
+        let body = sql_find(q, 3, q.ntok, "as")
+        if body >= q.ntok { return Err(syntax()) }
+        mark_select(q, plan, body + 1, q.ntok)?
+    } else { mark_index(q, plan)? }
+    if plan.name.kind == Kind.Null {
+        if is(q, 1, "table") && named_token(q, 2, plan.table) { return without_column(pool, q, plan.column) }
+        for i in 0..q.ntok {
+            if tok(q, i).index != 0 { return Err(column_dependency()) }
+        }
+        return Ok(sql)
+    }
+    let source = span(q, 0, q.ntok)
+    let base = tok(q, 0).raw.addr
+    var buf: [u8; >..] = []
+    var pos: usize = 0
+    for i in 0..q.ntok {
+        let token = tok(q, i)
+        if token.index == 0 { continue }
+        let offset = token.raw.addr - base
+        if offset < pos || offset + token.raw.len > source.len() { return Err(syntax()) }
+        if buf.len() + offset - pos + plan.name.len * 2 + 2 > POOL_BYTES { return Err(Error.TooLarge) }
+        buf.extend(&source[pos..offset])
+        if plan.quoted || token.tag != Tag.Word { quote_name(&mut buf, plan.name) } else { buf.extend(data(plan.name)) }
+        pos = offset + token.raw.len
+    }
+    if pos == 0 { return Ok(sql) }
+    buf.extend(&source[pos..source.len()])
+    store_text(pool, &buf)
+}
+
+// The caller already owns a private statement snapshot. Reparse the
+// edited schema in place, keeping table numbers and stored rows stable.
+// Errors discard this entire snapshot, including any rewritten metadata.
+fn rebuild_schema(db: &mut Store, q: &mut Context, plan: SchemaEdit) -> Result<(), Error> {
+    let nt = db.nt
+    let nix = db.nix
+    let ntr = db.ntr
+    let nview = db.nview
+    db.nt = 0
+    db.nix = 0
+    db.ntr = 0
+    db.nview = 0
+    for i in 0..nt {
+        let sql = edited_sql(&mut db.pool, q, db.tables[i].sql, plan)?
+        if sql.addr == db.tables[i].sql.addr { db.nt += 1; continue }
+        var count = db.tables[i].count
+        var ipk = db.tables[i].ipk
+        if plan.name.kind == Kind.Null {
+            let removed = find_column(&db.tables[i], data(plan.column))
+            if removed == NO || removed == ipk { return Err(column_dependency()) }
+            count -= 1
+            if ipk != NO && ipk > removed { ipk -= 1 }
+            remove_field(db, i, removed, count)
+        }
+        create_schema(db, data(sql))?
+        if db.nt != i + 1 || db.tables[i].count != count || db.tables[i].ipk != ipk { return Err(syntax()) }
+    }
+    for i in 0..nix {
+        let sql = edited_sql(&mut db.pool, q, db.indexes[i].sql, plan)?
+        // An unchanged index definition can still refer to shifted column numbers.
+        let shifted = plan.name.kind == Kind.Null && str.eq_ignore_case(data(db.indexes[i].table), data(plan.table))
+        if sql.addr == db.indexes[i].sql.addr && !shifted && !db.indexes[i].computed { db.nix += 1; continue }
+        create_schema(db, data(sql))?
+        if db.nix != i + 1 { return Err(syntax()) }
+    }
+    for i in 0..ntr {
+        if !trigger_belongs(db, &db.triggers[i]) { db.ntr += 1; continue }
+        let binding = db.triggers[i].binding
+        let sql = edited_sql(&mut db.pool, q, db.triggers[i].sql, plan)?
+        if sql.addr == db.triggers[i].sql.addr { db.ntr += 1; continue }
+        create_schema(db, data(sql))?
+        if db.ntr != i + 1 { return Err(syntax()) }
+        db.triggers[i].binding = binding
+    }
+    for i in 0..nview {
+        let sql = edited_sql(&mut db.pool, q, db.views[i].sql, plan)?
+        if sql.addr == db.views[i].sql.addr { db.nview += 1; continue }
+        create_view_sql(db, data(sql))?
+        if db.nview != i + 1 { return Err(syntax()) }
+    }
+    for i in 0..ntr {
+        if trigger_belongs(db, &db.triggers[i]) && !valid_trigger_target(db, &db.triggers[i]) { return Err(syntax()) }
+    }
+    for i in 0..nview {
+        let used = db.pool.used
+        let rows = db.nr
+        expand_view(db, i, q, false)?
+        db.nt = nt
+        db.nr = rows
+        db.pool.used = used
+    }
+    Ok(())
+}
+
+fn rename_schema(db: &mut Store, q: &Context, table: usize) -> Result<(), Error> {
+    var column = NIL
+    var position = NO
+    var i: usize = 4
+    if !is(q, i, "to") {
+        if is(q, i, "column") { i += 1 }
+        if !identifier(q, i) { return Err(syntax()) }
+        let k = find_column(&db.tables[table], word(q, i))
+        if k == NO { return Err(sql_error(1, "no such column")) }
+        column = db.tables[table].cols[k].name
+        position = k
+        i += 1
+    }
+    if !is(q, i, "to") || i + 2 != q.ntok || !identifier(q, i + 1) { return Err(syntax()) }
+    let name = tok(q, i + 1).value
+    if column.kind == Kind.Null && (find_table(db, data(name)) != NO || named_index(db, data(name)) != NO || view_index(db, data(name)) != NO) {
+        return Err(sql_error(1, "another table or index already has this name"))
+    }
+    let plan = SchemaEdit { table: db.tables[table].name, column: column, name: name, quoted: column.kind == Kind.Null || tok(q, i + 1).tag != Tag.Word }
+    let seq = if column.kind == Kind.Null && db.tables[table].auto_inc { sequence_row(db, table) } else { NO }
+    var ptr = new_context()?
+    let result = rebuild_schema(db, context(&mut ptr), plan)
+    free_context(ptr)
+    result?
+    if position == NO {
+        if find_table(db, data(name)) != table { return Err(ambiguous_rename()) }
+    } else if find_column(&db.tables[table], data(name)) != position { return Err(ambiguous_rename()) }
+    if db.tables[table].module != 0 { rename_shadows(db, table, plan.table)? }
+    if seq != NO { db.rows[seq].cells[0] = db.tables[table].name }
+    Ok(())
+}

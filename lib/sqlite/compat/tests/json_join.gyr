@@ -1,0 +1,128 @@
+use sqlite
+use std.str
+
+fn json_docs(db: &mut sqlite.Database) {
+    sqlite.exec(db, "CREATE TABLE docs(id INTEGER PRIMARY KEY,payload TEXT,path TEXT); INSERT INTO docs VALUES(1,'{\"a\":[\"X\", \"Y\"],\"b\":[1]}','$.a'),(2,'{\"a\":[],\"b\":[2,3]}','$.b'),(3,NULL,'$'),(4,'{\"a\":[]}','$.a')").unwrap()
+}
+
+#[test]
+fn json_each_from_columns() {
+    var db = sqlite.memory().unwrap()
+    json_docs(&mut db)
+    var s = sqlite.query(&mut db, "SELECT d.id,e.rowid,e.key,e.value,e.type,e.fullkey,e.path,e.json,e.root FROM docs d, json_each(d.payload,d.path) e ORDER BY d.id,e.key").unwrap()
+    for i in 0..4 {
+        assert(sqlite.step(&mut s).unwrap())
+        assert(sqlite.integer(&s, 0).unwrap() == (i / 2 + 1) as i64)
+        assert(sqlite.integer(&s, 1).unwrap() == (i % 2) as i64 && sqlite.integer(&s, 2).unwrap() == (i % 2) as i64)
+        if i < 2 {
+            assert(str.eq(sqlite.text(&s, 3).unwrap(), if i == 0 { "X" } else { "Y" }))
+            assert(str.eq(sqlite.text(&s, 4).unwrap(), "text"))
+            assert(str.eq(sqlite.text(&s, 5).unwrap(), if i == 0 { "$.a[0]" } else { "$.a[1]" }))
+            assert(str.eq(sqlite.text(&s, 6).unwrap(), "$.a"))
+            assert(str.eq(sqlite.text(&s, 7).unwrap(), "{\"a\":[\"X\", \"Y\"],\"b\":[1]}"))
+        } else {
+            assert(sqlite.integer(&s, 3).unwrap() == i as i64)
+            assert(str.eq(sqlite.text(&s, 4).unwrap(), "integer"))
+            assert(str.eq(sqlite.text(&s, 8).unwrap(), "$.b"))
+        }
+    }
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    var t = sqlite.query(&mut db, "SELECT json_each.* FROM docs JOIN json_each(payload,'$.a') ORDER BY key").unwrap()
+    assert(sqlite.column_count(&t) == 8 && sqlite.step(&mut t).unwrap())
+    assert(str.eq(sqlite.text(&t, 1).unwrap(), "X"))
+    sqlite.finalize(t).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn json_left_join_and_reset() {
+    var db = sqlite.memory().unwrap()
+    json_docs(&mut db)
+    var t = sqlite.query(&mut db, "SELECT d.id,e.rowid,e.key,e.value FROM docs d LEFT JOIN json_each(d.payload,d.path) e ON e.key=1 ORDER BY d.id").unwrap()
+    assert(sqlite.step(&mut t).unwrap() && str.eq(sqlite.text(&t, 3).unwrap(), "Y"))
+    assert(sqlite.step(&mut t).unwrap() && sqlite.integer(&t, 3).unwrap() == 3)
+    for i in 3..5 {
+        assert(sqlite.step(&mut t).unwrap() && sqlite.integer(&t, 0).unwrap() == i as i64)
+        for j in 1..4 { assert(sqlite.is_null(&t, j).unwrap()) }
+    }
+    assert(!sqlite.step(&mut t).unwrap())
+    sqlite.finalize(t).unwrap()
+    var s = sqlite.query(&mut db, "SELECT d.id,count(e.key) FROM docs d LEFT JOIN json_each(d.payload,?) e GROUP BY d.id ORDER BY d.id", &[sqlite.Value.Text("$.a")]).unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 1).unwrap() == 2)
+    for _i in 0..3 { assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 1).unwrap() == 0) }
+    sqlite.reset(&mut s).unwrap()
+    sqlite.bind(&mut s, 1, sqlite.Value.Text("$.b")).unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 1).unwrap() == 1)
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 1).unwrap() == 2)
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn json_tree_and_chained_walks() {
+    var db = sqlite.memory().unwrap()
+    json_docs(&mut db)
+    var t = sqlite.query(&mut db, "SELECT d.id,t.key,t.type,t.atom,t.fullkey,t.path FROM docs d, json_tree(d.payload,d.path) t ORDER BY d.id,t.id").unwrap()
+    assert(sqlite.step(&mut t).unwrap() && str.eq(sqlite.text(&t, 1).unwrap(), "a") && str.eq(sqlite.text(&t, 2).unwrap(), "array"))
+    assert(sqlite.is_null(&t, 3).unwrap() && str.eq(sqlite.text(&t, 4).unwrap(), "$.a") && str.eq(sqlite.text(&t, 5).unwrap(), "$"))
+    assert(sqlite.step(&mut t).unwrap() && str.eq(sqlite.text(&t, 3).unwrap(), "X"))
+    assert(sqlite.step(&mut t).unwrap() && str.eq(sqlite.text(&t, 3).unwrap(), "Y"))
+    assert(sqlite.step(&mut t).unwrap() && str.eq(sqlite.text(&t, 1).unwrap(), "b"))
+    assert(sqlite.step(&mut t).unwrap() && sqlite.integer(&t, 3).unwrap() == 2)
+    assert(sqlite.step(&mut t).unwrap() && sqlite.integer(&t, 3).unwrap() == 3)
+    assert(sqlite.step(&mut t).unwrap() && sqlite.integer(&t, 0).unwrap() == 4)
+    assert(!sqlite.step(&mut t).unwrap())
+    sqlite.finalize(t).unwrap()
+    var s = sqlite.query(&mut db, "SELECT d.id,a.key,e.key,e.value FROM docs d JOIN json_each(d.payload) a JOIN json_each(a.value) e ORDER BY d.id,a.key,e.key").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 3).unwrap(), "X"))
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 3).unwrap(), "Y"))
+    for i in 1..4 { assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 3).unwrap() == i as i64) }
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn json_valid_guards_and_invalid_documents() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE things(id,payload); INSERT INTO things VALUES(1,'[10,20]'),(2,'bad'),(3,'[30]'),(4,'[]'),(5,NULL)").unwrap()
+    var s = sqlite.query(&mut db, "SELECT d.id,e.value FROM things d, json_each(d.payload) e WHERE json_valid(d.payload) AND e.type='integer' ORDER BY d.id,e.key").unwrap()
+    for i in 1..4 {
+        assert(sqlite.step(&mut s).unwrap())
+        assert(sqlite.integer(&s, 1).unwrap() == i as i64 * 10)
+    }
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    var t = sqlite.query(&mut db, "SELECT d.id,e.value FROM things d LEFT JOIN json_each(d.payload) e ON e.type='integer' WHERE d.id!=2 ORDER BY d.id,e.key").unwrap()
+    for i in 1..4 { assert(sqlite.step(&mut t).unwrap() && sqlite.integer(&t, 1).unwrap() == i as i64 * 10) }
+    for i in 4..6 {
+        assert(sqlite.step(&mut t).unwrap() && sqlite.integer(&t, 0).unwrap() == i as i64)
+        assert(sqlite.is_null(&t, 1).unwrap())
+    }
+    assert(!sqlite.step(&mut t).unwrap())
+    sqlite.finalize(t).unwrap()
+    var u = sqlite.query(&mut db, "SELECT count(*) FROM things d JOIN json_each(d.payload) e ON json_valid(d.payload) AND e.type='integer'").unwrap()
+    assert(sqlite.step(&mut u).unwrap() && sqlite.integer(&u, 0).unwrap() == 3)
+    sqlite.finalize(u).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT * FROM things d JOIN json_each(d.payload) e").is_err())
+    assert(sqlite.exec(&mut db, "SELECT * FROM things d JOIN json_each(d.missing) e").is_err())
+    assert(sqlite.exec(&mut db, "SELECT * FROM things d JOIN json_tree(d.payload,'bad') e").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn scalar_subqueries_with_json_sources() {
+    var db = sqlite.memory().unwrap()
+    json_docs(&mut db)
+    var s = sqlite.query(&mut db, "SELECT d.id,(SELECT count(*) FROM json_each(d.payload,d.path)),(SELECT j.atom FROM json_tree(d.payload,d.path) AS j WHERE j.type='integer' ORDER BY j.key DESC LIMIT 1),EXISTS(SELECT 1 FROM json_each(d.payload,'$.a') j WHERE j.value='Y') FROM docs d ORDER BY d.id").unwrap()
+    for i in 1..5 {
+        assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == i as i64)
+        assert(sqlite.integer(&s, 1).unwrap() == if i < 3 { 2 } else { 0 })
+        if i == 2 { assert(sqlite.integer(&s, 2).unwrap() == 3) } else { assert(sqlite.is_null(&s, 2).unwrap()) }
+        assert(sqlite.integer(&s, 3).unwrap() == if i == 1 { 1 } else { 0 })
+    }
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}

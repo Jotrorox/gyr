@@ -1,0 +1,368 @@
+// For three or more sources, materialize compact tuples of row numbers.
+// Qualified names, rowids and the type and collation of each original
+// column remain available throughout query execution.
+use hal.host
+use std.str
+
+const MAX_JOIN_SOURCES: usize = 64
+struct JoinSource {
+    scan: usize,
+    table: usize,
+    alias: Cell,
+    preserve: [bool; 2],
+    condition: SqlRange,
+    walk: SqlRange,
+    walk_kind: usize,
+    offsets: usize,
+    // Zero means a visible column. A USING column stores the original
+    // left source and column plus one, including through chained joins.
+    merged: [u16; MAX_COLUMNS],
+}
+const NO_JOIN_SOURCE: JoinSource = JoinSource { scan: NO, table: NO, alias: NIL, preserve: [false, false], condition: NO_RANGE, walk: NO_RANGE, walk_kind: 0, offsets: 0, merged: [0; MAX_COLUMNS] }
+struct JoinScope { sources: usize, width: usize, tuples: usize }
+const NO_JOIN: JoinScope = JoinScope { sources: 0, width: 0, tuples: 0 }
+
+// The statement arena owns the source descriptors and row numbers.
+// A scope only borrows them during this arm's validation and execution.
+fn join_sources(scope: &SqlScope) -> &mapped [JoinSource] {
+    host.view_as<JoinSource, SqlScope>(scope, scope.join.sources, scope.join.width)
+}
+
+#[recursive(max_depth = 12)]
+fn source_table(scope: &SqlScope, side: usize) -> usize {
+    if side >= MAX_JOIN_SOURCES { return source_table(outer_scope(scope), side - MAX_JOIN_SOURCES) }
+    if scope.join.width != 0 { return join_sources(scope)[side].table }
+    scope.tables[side]
+}
+
+fn joined_key(side: usize, col: usize) -> u16 { (side * MAX_COLUMNS + col + 1) as u16 }
+
+fn local_joined_ref(db: &Store, scope: &SqlScope, prefix: &[u8], name: &[u8]) -> Result<ColumnRef, Error> {
+    let sources = join_sources(scope)
+    var found = ColumnRef { side: NO, column: NO }
+    for i in 0..sources.len() {
+        let source = &sources[i]
+        if prefix.len() != 0 && !str.eq_ignore_case(prefix, data(source.alias)) { continue }
+        let t = &db.tables[source.table]
+        var col = find_column(t, name)
+        if source.walk.hi != 0 {
+            if str.eq_ignore_case(name, "json") { col = 8 }
+            if str.eq_ignore_case(name, "root") { col = 9 }
+        }
+        if col == NO && !row_id(t, name) { continue }
+        if prefix.len() == 0 && col != NO && source.merged[col] != 0 { continue }
+        if found.side != NO { return Err(sql_error(1, "ambiguous column name")) }
+        found = ColumnRef { side: i, column: col }
+    }
+    Ok(found)
+}
+
+fn joined_cell(db: &Store, scope: &SqlScope, row: usize, side: usize, col: usize) -> Cell {
+    if row == NO || scope.join.tuples == 0 { return NIL }
+    let ids = host.view_as<u16, SqlScope>(scope, scope.join.tuples, side * MAX_ROWS + row + 1)
+    let id = ids[side * MAX_ROWS + row]
+    if id == 0 { return NIL }
+    let source = &join_sources(scope)[side]
+    if source.walk.hi != 0 { return json_join_cell(scope, source, id as usize - 1, col) }
+    let r = &db.rows[id as usize - 1]
+    if col == NO { return int_cell(r.id) }
+    Cell { json_value: false, ..r.cells[col] }
+}
+
+fn joined_value(db: &Store, scope: &SqlScope, row: usize, c: ColumnRef, merged: bool) -> Cell {
+    var v = joined_cell(db, scope, row, c.side, c.column)
+    if !merged || c.column == NO { return v }
+    let id = joined_key(c.side, c.column)
+    let sources = join_sources(scope)
+    for i in c.side + 1..sources.len() {
+        let s = &sources[i]
+        if !s.preserve[1] || s.preserve[0] && v.kind != Kind.Null { continue }
+        for k in 0..db.tables[s.table].count {
+            if s.merged[k] == id { v = joined_cell(db, scope, row, i, k); break }
+        }
+    }
+    v
+}
+
+fn joined_star(db: &Store, q: &Context, p: &mut SelectPlan, lo: usize, hi: usize) -> Result<(), Error> {
+    let sources = join_sources(&p.scope)
+    let qualified = hi == lo + 3
+    let start = p.fields.len()
+    for i in 0..sources.len() {
+        let source = &sources[i]
+        if qualified && !str.eq_ignore_case(word(q, lo), data(source.alias)) { continue }
+        let t = &db.tables[source.table]
+        for k in 0..t.count {
+            if !qualified && source.merged[k] != 0 { continue }
+            if p.fields.len() == MAX_RESULT_COLUMNS { return Err(Error.TooLarge) }
+            p.fields.push(Projection { expr: NO_RANGE, name: t.cols[k].name, side: i, col: k, over: NO, merged: !qualified })
+        }
+    }
+    if p.fields.len() == start { return Err(syntax()) }
+    Ok(())
+}
+
+fn join_separator(q: &Context, lo: usize, at: usize) -> usize {
+    if is(q, at, ",") { return at }
+    var j = at
+    if j > lo && is(q, j - 1, "outer") { j -= 1 }
+    if j > lo && (is(q, j - 1, "inner") || is(q, j - 1, "left") || is(q, j - 1, "right") || is(q, j - 1, "full") || is(q, j - 1, "cross")) { j -= 1 }
+    if j > lo && is(q, j - 1, "natural") { j -= 1 }
+    j
+}
+
+fn join_using(db: &Store, prior: &[JoinSource], source: &mut JoinSource, col: usize, required: bool) -> Result<(), Error> {
+    let name = data(db.tables[source.table].cols[col].name)
+    for i in 0..prior.len() {
+        let k = find_column(&db.tables[prior[i].table], name)
+        if k != NO && prior[i].merged[k] == 0 {
+            source.merged[col] = joined_key(i, k)
+            return Ok(())
+        }
+    }
+    if required { return Err(sql_error(1, "USING column not present in both tables")) }
+    Ok(())
+}
+
+fn join_source(db: &Store, q: &Context, prior: &[JoinSource], lo: usize, hi: usize) -> Result<JoinSource, Error> {
+    var s = NO_JOIN_SOURCE
+    var i = lo
+    let natural = prior.len() > 0 && is(q, i, "natural")
+    if prior.len() > 0 {
+        if is(q, i, ",") { i += 1 } else {
+            if natural { i += 1 }
+            if is(q, i, "left") || is(q, i, "right") || is(q, i, "full") {
+                s.preserve = [!is(q, i, "right"), !is(q, i, "left")]
+                i += 1
+                if is(q, i, "outer") { i += 1 }
+            } else if is(q, i, "inner") || is(q, i, "cross") { i += 1 }
+            if !is(q, i, "join") { return Err(syntax()) }
+            i += 1
+        }
+    }
+    if json_join_token(q, i) {
+        s.walk = SqlRange { lo: i + 2, hi: end_group(q, i + 1, hi)? }
+        s.walk_kind = tok(q, i).index
+    }
+    var scope = EMPTY_SCOPE
+    i = sql_source(db, q, &mut scope, 0, i, hi)?
+    s.table = scope.tables[0]
+    s.alias = scope.aliases[0]
+    if scan_clause(q, i, hi) {
+        if is(q, i, "not") {
+            s.scan = ROW_KEY
+            i += 2
+        } else {
+            if i + 2 >= hi || !identifier(q, i + 2) { return Err(syntax()) }
+            s.scan = scan_index(db, s.table, word(q, i + 2))?
+            i += 3
+        }
+    }
+    if prior.len() == 0 && i < hi { return Err(syntax()) }
+    let t = &db.tables[s.table]
+    if natural {
+        if i < hi { return Err(syntax()) }
+        for col in 0..t.count { join_using(db, prior, &mut s, col, false)? }
+    } else if i < hi && is(q, i, "using") {
+        if i + 4 > hi || end_group(q, i + 1, hi)? != hi - 1 { return Err(syntax()) }
+        i += 2
+        loop {
+            if !identifier(q, i) { return Err(syntax()) }
+            let col = find_column(t, word(q, i))
+            if col == NO { return Err(sql_error(1, "USING column not present in both tables")) }
+            join_using(db, prior, &mut s, col, true)?
+            if i + 2 == hi { break }
+            if i + 3 >= hi || !is(q, i + 1, ",") { return Err(syntax()) }
+            i += 2
+        }
+    } else if i < hi {
+        if !is(q, i, "on") || i + 1 == hi { return Err(syntax()) }
+        s.condition = SqlRange { lo: i + 1, hi: hi }
+    }
+    Ok(s)
+}
+
+// Split only the outer FROM list. Commas in expressions, the SELECT
+// list, and nested subqueries are not join separators.
+fn prepare_join(db: &Store, q: &mut Context, lo: usize, hi: usize) -> Result<JoinScope, Error> {
+    let at = sql_find(q, lo, hi, "from")
+    if at == hi { return Ok(NO_JOIN) }
+    var i = at + 1
+    var starts: [usize; ..MAX_JOIN_SOURCES] = []
+    starts.push(i)
+    var lateral = false
+    while i < hi {
+        if json_join_token(q, i) || scan_clause(q, i, hi) { lateral = true }
+        if is(q, i, "(") { i = end_group(q, i, hi)? + 1; continue }
+        if is(q, i, "where") || is(q, i, "order") || is(q, i, "group") || is(q, i, "having") || is(q, i, "limit") || is(q, i, "window") && is(q, i + 2, "as") { break }
+        if is(q, i, "join") || is(q, i, ",") {
+            if starts.len() == MAX_JOIN_SOURCES { return Err(sql_error(1, "at most 64 tables in a join")) }
+            let start = join_separator(q, starts[starts.len() - 1], i)
+            starts.push(start)
+        }
+        i += 1
+    }
+    let n = starts.len()
+    // An expression subquery may refer to both sides. Give the pair a
+    // stable tuple number, just as a wider join does.
+    if n == 2 {
+        for k in lo..hi { if is(q, k, "(") && subquery_start(q, k + 1) { lateral = true; break } }
+    }
+    if n < 3 && !lateral { return Ok(NO_JOIN) }
+    let end = i
+    let _ = reserve_bytes(&mut q.pool, (8 - q.pool.used % 8) % 8)?
+    let addr = reserve_bytes(&mut q.pool, n * host.size_of<JoinSource>())?
+    let sources = host.view_mut_as<JoinSource, Context>(q, addr, n)
+    for side in 0..n {
+        let start = starts[side]
+        let stop = if side + 1 < n { starts[side + 1] } else { end }
+        if stop <= start { return Err(syntax()) }
+        let source = join_source(db, q, &sources[0..side], start, stop)?
+        sources[side] = source
+    }
+    Ok(JoinScope { sources: addr, width: n, tuples: 0 })
+}
+
+fn check_join(db: &Store, q: &mut Context, scope: &SqlScope, filter: SqlRange = NO_RANGE) -> Result<(), Error> {
+    let sources = join_sources(scope)
+    var partial: SqlScope = scope
+    for i in 0..sources.len() {
+        check_scan(db, q, &sources[i], if sources.len() == 1 { filter } else { NO_RANGE })?
+        if sources[i].walk.hi != 0 {
+            partial.join.width = i
+            let _ = json_join_args(db, q, &partial, NO, sources[i].walk)?
+        }
+        let e = sources[i].condition
+        if e.hi == 0 { continue }
+        partial.join.width = i + 1
+        let _ = sql_expr(db, q, &partial, [NO, NO], &[], e.lo, e.hi, 0)?
+    }
+    Ok(())
+}
+
+#[recursive(max_depth = 16)]
+fn join_candidate(db: &Store, q: &mut Context, scope: &SqlScope, source: &JoinSource, row: usize, right: usize) -> Result<bool, Error> {
+    let e = source.condition
+    if e.hi != 0 {
+        bind_correlations(db, q, scope, [row, NO], e)?
+        return Ok(truth(sql_expr(db, q, scope, [row, NO], &[], e.lo, e.hi, 0)?))
+    }
+    let table = &db.tables[source.table]
+    for k in 0..table.count {
+        if source.merged[k] == 0 { continue }
+        let id = source.merged[k] as usize - 1
+        let c = ColumnRef { side: id / MAX_COLUMNS, column: id % MAX_COLUMNS }
+        var prior: SqlScope = scope
+        prior.join.width -= 1
+        let a = joined_value(db, &prior, row, c, true)
+        let b = if source.walk.hi != 0 { json_join_cell(scope, source, right, k) } else { db.rows[right].cells[k] }
+        if a.kind == Kind.Null || b.kind == Kind.Null { return Ok(false) }
+        let left = &db.tables[source_table(scope, c.side)]
+        let x = column_affinity(left, c.column)
+        let y = column_affinity(table, k)
+        let lhs = comparison_operand(&mut q.pool, a, x, y)?
+        let rhs = comparison_operand(&mut q.pool, b, y, x)?
+        if collate_compare(lhs, rhs, left.cols[c.column].collation) != 0 { return Ok(false) }
+    }
+    Ok(true)
+}
+
+fn append_join(dest: &mut [u16], prior: &[u16], side: usize, row: usize, right: usize, count: &mut usize) -> Result<(), Error> {
+    if count == MAX_ROWS { return Err(Error.TooLarge) }
+    for i in 0..side { dest[i * MAX_ROWS + count] = if row == NO { 0 } else { prior[i * MAX_ROWS + row] } }
+    dest[side * MAX_ROWS + count] = if right == NO { 0 } else { (right + 1) as u16 }
+    count += 1
+    Ok(())
+}
+
+// Tuples are stored by source. A zero slot is a NULL-extended row and
+// every other slot is an original database row number plus one. Two
+// equally sized buffers alternate as each join consumes its left input.
+#[recursive(max_depth = 16)]
+fn collect_join(db: &Store, q: &mut Context, p: &mut SelectPlan) -> Result<usize, Error> {
+    let n = p.scope.join.width
+    let sources = host.view_mut_as<JoinSource, Context>(q, p.scope.join.sources, n)
+    var count: usize = 0
+    if sources[0].walk.hi != 0 {
+        var ptr = new_context()?
+        let result = json_seed(db, q, &mut p.scope, context(&mut ptr))
+        free_context(ptr)
+        count = result?
+    }
+    let size = if n == 1 && sources[0].walk.hi != 0 { count } else { n * MAX_ROWS }
+    let _ = reserve_bytes(&mut q.pool, q.pool.used % 2)?
+    let a = reserve_bytes(&mut q.pool, size * 2)?
+    let b = if n == 1 { a } else { reserve_bytes(&mut q.pool, size * 2)? }
+    for side in 1..n {
+        if sources[side].walk.hi != 0 {
+            let _ = reserve_bytes(&mut q.pool, (8 - q.pool.used % 8) % 8)?
+            sources[side].offsets = reserve_bytes(&mut q.pool, MAX_ROWS * host.size_of<usize>())?
+        }
+    }
+    let seed = host.view_mut_as<u16, Context>(q, a, size)
+    if sources[0].walk.hi != 0 {
+        for r in 0..count { seed[r] = (r + 1) as u16 }
+    } else {
+        count = scan_slots(db, &sources[0], seed, 1)?
+    }
+    var prior = a
+    var next = b
+    // Recursive subqueries need independent candidate storage per join.
+    // The high bit records a matched row. Row indices fit in 15 bits.
+    let scratch = reserve_bytes(&mut q.pool, db.nr * 2)?
+    let candidates = host.view_mut_as<u16, Context>(q, scratch, db.nr)
+    var scope = p.scope
+    for side in 1..n {
+        scope.join.width = side + 1
+        scope.join.tuples = prior
+        let source = &sources[side]
+        let input = host.view_mut_as<u16, Context>(q, prior, size)
+        let output = host.view_mut_as<u16, Context>(q, next, size)
+        if source.walk.hi != 0 {
+            var filter = p.filter
+            for later in side + 1..n {
+                if sources[later].preserve[1] { filter = NO_RANGE; break }
+            }
+            count = json_join(db, q, &scope, source, input, output, count, filter)?
+            let old = prior
+            prior = next
+            next = old
+            continue
+        }
+        var written: usize = 0
+        let total = scan_slots(db, source, candidates, 0)?
+        for row in 0..count {
+            var matched = false
+            for j in 0..total {
+                let r = (candidates[j] & 0x7fff) as usize
+                input[side * MAX_ROWS + row] = (r + 1) as u16
+                let save = q.pool.used
+                let ok = join_candidate(db, q, &scope, source, row, r)?
+                q.pool.used = save
+                if !ok { continue }
+                matched = true
+                candidates[j] = candidates[j] | 0x8000
+                append_join(output, input, side, row, r, &mut written)?
+            }
+            if !matched && source.preserve[0] { append_join(output, input, side, row, NO, &mut written)? }
+        }
+        if source.preserve[1] {
+            for j in 0..total {
+                if candidates[j] & 0x8000 == 0 { append_join(output, input, side, NO, candidates[j] as usize, &mut written)? }
+            }
+        }
+        count = written
+        let old = prior
+        prior = next
+        next = old
+    }
+    p.scope.join.tuples = prior
+    Ok(count)
+}
+
+fn joined_pairs(db: &Store, q: &mut Context, p: &mut SelectPlan, pairs: &mut [SqlPair; >..]) -> Result<(), Error> {
+    if needs_stream(db, q, p) { return stream_join(db, q, p, pairs) }
+    let count = collect_join(db, q, p)?
+    for row in 0..count { sql_add_pair(db, q, p, [row, NO], pairs)? }
+    Ok(())
+}

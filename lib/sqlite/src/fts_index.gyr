@@ -1,0 +1,428 @@
+// FTS5 index format, https://sqlite.org/fts5.html#fts5_data_structures.
+// Write one segment at a time. Oversized doclists continue across leaves.
+use std.bytes
+use std.str
+use std.str.utf8
+
+struct FtsToken { index: u8, term: Cell, id: i64, col: usize, pos: usize, start: usize, end: usize }
+
+fn fts_character(cp: u32, mode: FtsMode, first: bool) -> u32 {
+    if mode == FtsMode.Exact { return cp }
+    if cp < 128 {
+        if mode == FtsMode.Trigram || mode == FtsMode.FoldTrigram { return str.lower(cp as u8) as u32 }
+        return fts_fold(cp)
+    }
+    if mode == FtsMode.Ascii { return cp }
+    let folded = fts_fold(cp)
+    if mode == FtsMode.FoldTrigram && folded == 0 { return fts_lookup(cp, &FTS_TRIGRAM_SEPARATORS, cp) }
+    if mode == FtsMode.AllMarks || mode == FtsMode.FoldTrigram { return fts_lookup(cp, &FTS_ALL_MARKS, folded) }
+    if mode == FtsMode.Trigram && folded < 2 { return fts_lookup(cp, &FTS_TRIGRAM_SEPARATORS, cp) }
+    if mode == FtsMode.Trigram || mode == FtsMode.KeepMarks && (!first || folded != 1) {
+        return fts_lookup(cp, &FTS_KEEP_MARKS, folded)
+    }
+    folded
+}
+
+fn fts_term(pool: &mut Pool, tokenizer: FtsTokenizer, term: &mut [u8]) -> Result<Cell, Error> {
+    let n = if tokenizer.porter { porter_stem(term) } else { term.len() }
+    store_text(pool, &term[0..n])
+}
+
+// A trigram advances by one Unicode scalar. Keep byte offsets in the
+// original text so highlights still work when case folding changes width.
+fn fts_trigrams(pool: &mut Pool, tokenizer: FtsTokenizer, text: &[u8], id: i64, col: usize, out: &mut [FtsToken; >..]) -> Result<(), Error> {
+    var start: usize = 0
+    var pos: usize = 0
+    while start < text.len() {
+        var end = start
+        var next = start
+        var term: [u8; ..12] = []
+        var k: usize = 0
+        while k < 3 {
+            if end == text.len() { return Ok(()) }
+            let (cp, width) = utf8.decode(&text[end..text.len()]).unwrap_or((65533, 1))
+            end += width
+            let folded = fts_character(cp, tokenizer.mode, false)
+            if folded == 1 && tokenizer.mode == FtsMode.FoldTrigram {
+                if k == 0 { start = end }
+                continue
+            }
+            if k == 0 { next = end }
+            k += 1
+            var buf: [u8; 4] = [0; 4]
+            let n = utf8.encode(folded, &mut buf).unwrap()
+            for j in 0..n { term.push(buf[j]) }
+        }
+        if out.len() >= 262144 { return Err(Error.TooLarge) }
+        let word = fts_term(pool, tokenizer, &mut term)?
+        out.push(FtsToken { index: 48, term: word, id: id, col: col, pos: pos, start: start, end: end })
+        start = next
+        pos += 1
+    }
+    Ok(())
+}
+
+fn fts_tokens(pool: &mut Pool, tokenizer: FtsTokenizer, text: &[u8], id: i64, col: usize, out: &mut [FtsToken; >..]) -> Result<(), Error> {
+    let mode = tokenizer.mode
+    if mode == FtsMode.Trigram || mode == FtsMode.Exact || mode == FtsMode.FoldTrigram { return fts_trigrams(pool, tokenizer, text, id, col, out) }
+    var term: [u8; >..<] = []
+    var i: usize = 0
+    var pos: usize = 0
+    var start: usize = 0
+    while i <= text.len() {
+        let (cp, width) = if i == text.len() { (0 as u32, 1 as usize) } else { utf8.decode(&text[i..text.len()]).unwrap_or((65533, 1)) }
+        var folded = fts_character(cp, mode, term.len() == 0)
+        for j in (0..tokenizer.exceptions.len()).rev() {
+            let rule = tokenizer.exceptions[j]
+            if (rule & 0x7FFFFFFF) != cp { continue }
+            if rule != cp { folded = 0 } else if folded == 0 { folded = cp }
+            break
+        }
+        if folded == 0 {
+            if term.len() > 0 {
+                if out.len() >= 262144 { return Err(Error.TooLarge) }
+                let word = fts_term(pool, tokenizer, &mut term)?
+                out.push(FtsToken { index: 48, term: word, id: id, col: col, pos: pos, start: start, end: i })
+                pos += 1
+                term.clear()
+            }
+        } else if folded > 1 {
+            if term.len() == 0 { start = i }
+            var buf: [u8; 4] = [0; 4]
+            let n = utf8.encode(folded, &mut buf).unwrap()
+            if term.len() + n > 32768 { return Err(Error.TooLarge) }
+            term.extend(&buf[0..n])
+        }
+        i += width
+    }
+    Ok(())
+}
+
+fn fts_less(a: &FtsToken, b: &FtsToken) -> bool {
+    if a.index != b.index { return a.index < b.index }
+    let order = compare(a.term, b.term)
+    if order != 0 { return order < 0 }
+    if a.id != b.id { return a.id < b.id }
+    if a.col != b.col { return a.col < b.col }
+    a.pos < b.pos
+}
+
+fn fts_sift(tokens: &mut [FtsToken], start: usize, n: usize) {
+    var i = start
+    while i * 2 + 1 < n {
+        var j = i * 2 + 1
+        if j + 1 < n && fts_less(&tokens[j], &tokens[j + 1]) { j += 1 }
+        if !fts_less(&tokens[i], &tokens[j]) { break }
+        let tmp = tokens[i]
+        tokens[i] = tokens[j]
+        tokens[j] = tmp
+        i = j
+    }
+}
+
+fn fts_blob(pool: &mut Pool, buf: &[u8]) -> Result<Cell, Error> {
+    let text = store_text(pool, buf)?
+    Ok(Cell { kind: Kind.Blob, ..text })
+}
+
+fn fts_emit_leaf(db: &mut Store, blocks: usize, segment: u64, page: usize, buf: &mut [u8; >..<], offsets: &mut [u8; >..<]) -> Result<(), Error> {
+    if buf.len() + offsets.len() > 65535 { return Err(Error.TooLarge) }
+    bytes.set_u16be(buf, 2, buf.len() as u16)
+    buf.extend(offsets)
+    let leaf = fts_blob(&mut db.pool, buf)?
+    save_shadow(db, blocks, (segment << 37) as i64 + page as i64, leaf)?
+    buf.clear()
+    offsets.clear()
+    for _i in 0..4 { buf.push(0) }
+    Ok(())
+}
+
+fn fts_postings(db: &mut Store, blocks: usize, segment: u64, budget: usize, detail: FtsDetail, tokens: &[FtsToken], out: &mut [u8; >..<], offsets: &mut [u8; >..<], page: &mut usize) -> Result<(), Error> {
+    var last: u64 = 0
+    var i: usize = 0
+    var positions: [u8; >..<] = []
+    var first_id = false
+    while i < tokens.len() {
+        let id = tokens[i].id
+        if i > 0 && out.len() + offsets.len() >= budget {
+            fts_emit_leaf(db, blocks, segment, page, out, offsets)?
+            page += 1
+            first_id = true
+        }
+        // The first complete rowid on each continuation leaf is absolute.
+        if first_id {
+            bytes.set_u16be(out, 0, out.len() as u16)
+            last = 0
+            first_id = false
+        }
+        disk_varint(out, (id as u64) -% last)
+        last = id as u64
+        let deleted = tokens[i].end == NO
+        if detail == FtsDetail.Document {
+            if deleted { out.push(0); if tokens[i].pos != NO { out.push(0) } }
+            i += 1
+            continue
+        }
+        if tokens[i].pos == NO { out.push(1); i += 1; continue }
+        positions.clear()
+        var col: usize = 0
+        var position: usize = 0
+        while i < tokens.len() && tokens[i].id == id {
+            if detail == FtsDetail.Column {
+                disk_varint(&mut positions, (tokens[i].col - col + 2) as u64)
+                col = tokens[i].col
+                i += 1
+                continue
+            }
+            if tokens[i].col != col {
+                col = tokens[i].col
+                position = 0
+                positions.push(1)
+                disk_varint(&mut positions, col as u64)
+            }
+            disk_varint(&mut positions, (tokens[i].pos - position + 2) as u64)
+            position = tokens[i].pos
+            i += 1
+        }
+        disk_varint(out, (2 * positions.len()) as u64 + if deleted { 1 } else { 0 })
+        var at: usize = 0
+        while at < positions.len() {
+            if out.len() + offsets.len() >= budget {
+                fts_emit_leaf(db, blocks, segment, page, out, offsets)?
+                page += 1
+                first_id = true
+            }
+            // Never break a varint across leaf boundaries.
+            let start = at
+            let remaining = budget - out.len() - offsets.len()
+            while at < positions.len() && at - start < remaining {
+                let _ = disk_read_varint(&positions, &mut at)?
+            }
+            out.extend(&positions[start..at])
+        }
+    }
+    Ok(())
+}
+
+// Each prefix index has its own one-byte key namespace. Prefix lengths
+// count Unicode scalars, and prefix postings share their token's bytes.
+fn fts_prefix_tokens(tokens: &mut [FtsToken; >..], lengths: &[usize]) -> Result<(), Error> {
+    let count = tokens.len()
+    for i in 0..lengths.len() {
+        for j in 0..count {
+            let item = tokens[j]
+            let text = data(item.term)
+            var n: usize = 0
+            var end: usize = 0
+            while n < lengths[i] && end < text.len() {
+                let (_, width) = utf8.decode(&text[end..text.len()]).unwrap_or((65533, 1))
+                end += width
+                n += 1
+            }
+            if n < lengths[i] { continue }
+            if tokens.len() == 262144 { return Err(Error.TooLarge) }
+            tokens.push(FtsToken { index: (49 + i) as u8, term: Cell { len: end, ..item.term }, ..item })
+        }
+    }
+    Ok(())
+}
+
+fn fts_sort(tokens: &mut [FtsToken], detail: FtsDetail) -> usize {
+    for i in (0..tokens.len() / 2).rev() { fts_sift(tokens, i, tokens.len()) }
+    for i in (1..tokens.len()).rev() {
+        let tmp = tokens[0]
+        tokens[0] = tokens[i]
+        tokens[i] = tmp
+        fts_sift(tokens, 0, i)
+    }
+    // Reduced-detail indexes store one occurrence per document or per
+    // column. Collapse duplicates after sorting, including prefix terms.
+    if detail == FtsDetail.Full { return tokens.len() }
+    var n: usize = 0
+    for i in 0..tokens.len() {
+        let item = tokens[i]
+        if n != 0 {
+            let prev = tokens[n - 1]
+            if item.index == prev.index && item.id == prev.id && (detail == FtsDetail.Document || item.col == prev.col) && compare(item.term, prev.term) == 0 { continue }
+        }
+        tokens[n] = item
+        n += 1
+    }
+    n
+}
+
+fn fts_leaves(db: &mut Store, blocks: usize, idx: usize, budget: usize, tokens: &[FtsToken], detail: FtsDetail, segment: u64, base: usize, limit: usize) -> Result<(usize, usize), Error> {
+    var i: usize = 0
+    var page = base
+    while i < tokens.len() {
+        page += 1
+        var buf: [u8; >..<] = []
+        var offsets: [u8; >..<] = []
+        for _n in 0..4 { buf.push(0) }
+        var previous: usize = 0
+        // Keep room for an ordinary compressed key and one posting. A
+        // position list that does not fit continues on the next leaf.
+        while i < tokens.len() && buf.len() + offsets.len() + 8 <= budget && buf.len() + offsets.len() + tokens[i].term.len < 65500 {
+            // A continuation leaf may also contain new terms. Its
+            // separator points at the first new term after the posting.
+            if previous == 0 {
+                var key: [u8; >..] = []
+                if page > 1 { key.push(tokens[i].index); key.extend(data(tokens[i].term)) }
+                let value = fts_blob(&mut db.pool, &key)?
+                save_shadow(db, idx, segment as i64, value)?
+                db.rows[db.nr - 1].id = ((segment << 32) as i64) + page as i64
+                db.rows[db.nr - 1].cells[2] = int_cell((page * 2) as i64)
+            }
+            let offset = buf.len()
+            let term = data(tokens[i].term)
+            disk_varint(&mut offsets, (buf.len() - previous) as u64)
+            var prefix: usize = 0
+            if previous != 0 && tokens[i - 1].index == tokens[i].index {
+                let prior = data(tokens[i - 1].term)
+                while prefix < term.len() && prefix < prior.len() && term[prefix] == prior[prefix] { prefix += 1 }
+                disk_varint(&mut buf, (prefix + 1) as u64)
+                disk_varint(&mut buf, (term.len() - prefix) as u64)
+            } else {
+                if previous != 0 { disk_varint(&mut buf, 0) }
+                disk_varint(&mut buf, (term.len() + 1) as u64)
+                buf.push(tokens[i].index)
+            }
+            previous = offset
+            buf.extend(&term[prefix..term.len()])
+            let start = i
+            i += 1
+            while i < tokens.len() && tokens[start].index == tokens[i].index && compare(tokens[start].term, tokens[i].term) == 0 { i += 1 }
+            let head = page
+            fts_postings(db, blocks, segment, budget, detail, &tokens[start..i], &mut buf, &mut offsets, &mut page)?
+            if page != head { previous = 0 }
+            if page - base > limit && page - base - limit > 1 { break }
+        }
+        fts_emit_leaf(db, blocks, segment, page, &mut buf, &mut offsets)?
+        if page - base > limit && page - base - limit > 1 { break }
+    }
+    Ok((page, i))
+}
+
+fn rebuild_fts(db: &mut Store, table: usize) -> Result<(), Error> {
+    let t = &db.tables[table]
+    let blocks = shadow_number(db, t, "_data")?
+    let idx = shadow_number(db, t, "_idx")?
+    let content = if fts_external(t) || fts_contentless(t) { NO } else { shadow_number(db, t, "_content")? }
+    let sizes = if t.fts_docsize { shadow_number(db, t, "_docsize")? } else { NO }
+    let config = shadow_number(db, t, "_config")?
+    let structure_row = locate_row(db, blocks, 10)
+    let stats_row = locate_row(db, blocks, 1)
+    var existing: [bool; >..] = []
+    let append = structure_row != NO && stats_row != NO && fts_insertions(db, table, content, sizes, &mut existing)
+    var segments: [FtsSegment; >..] = []
+    var origin: u64 = 1
+    var totals: [usize; MAX_COLUMNS] = [0; MAX_COLUMNS]
+    var count: usize = 0
+    if append {
+        fts_segments(data(db.rows[structure_row].cells[1]), t.fts_delete, &mut segments)?
+        for s in segments {
+            if s.end >= 0x7fffffffffffffff { return Err(Error.TooLarge) }
+            origin = origin.max(s.end + 1)
+        }
+        let avg = data(db.rows[stats_row].cells[1])
+        if avg.len() != 0 {
+            var cursor: usize = 0
+            let stored = disk_read_varint(avg, &mut cursor)?
+            if stored > 0x7fffffffffffffff { return Err(malformed()) }
+            count = stored as usize
+            for j in 0..t.count {
+                let total = disk_read_varint(avg, &mut cursor)?
+                if total > 0x7fffffffffffffff { return Err(malformed()) }
+                totals[j] = total as usize
+            }
+            if cursor != avg.len() { return Err(malformed()) }
+        }
+    }
+    let previous = count
+    var dst: usize = 0
+    var configured = false
+    var budget: usize = 4050
+    var cookie: u32 = 0
+    for i in 0..db.nr {
+        let owner = db.rows[i].table
+        if owner == config {
+            configured = true
+            if compare(db.rows[i].cells[0], literal("pgsz")) == 0 { budget = (db.rows[i].cells[1].i as usize).min(65500) }
+        }
+        if owner == blocks && db.rows[i].id == 10 && db.rows[i].cells[1].len >= 4 {
+            cookie = bytes.get_u32be(data(db.rows[i].cells[1]), 0)
+        }
+        if !append && (owner == blocks || owner == idx || owner == content || owner == sizes) { continue }
+        if dst != i { db.rows[dst] = db.rows[i] }
+        dst += 1
+    }
+    db.nr = dst
+    if !configured {
+        save_shadow(db, config, 1, int_cell(4))?
+        db.rows[db.nr - 1].cells[0] = literal("version")
+    }
+    var tokens: [FtsToken; >..] = []
+    for i in 0..dst {
+        let row = &db.rows[i]
+        if row.table != table || append && existing[i] { continue }
+        count += 1
+        if content != NO { save_shadow(db, content, row.id, NIL)? }
+        var size: [u8; >..] = []
+        let packed = fts_contentless(t) && row.cells[t.count].kind == Kind.Blob
+        var stream: [u8; >..] = []
+        var at: usize = 0
+        for j in 0..t.count {
+            if content != NO { db.rows[db.nr - 1].cells[j + 1] = row.cells[j] }
+            let before = tokens.len()
+            if packed {
+                fts_unpack(row.cells[t.count], &mut at, row.id, j, &mut tokens)?
+            } else if (t.coords & (1 << j)) == 0 {
+                let text = sql_text(&mut db.pool, row.cells[j])?
+                fts_tokens(&mut db.pool, t.tokenizer, data(text), row.id, j, &mut tokens)?
+            }
+            let n = tokens.len() - before
+            if fts_contentless(t) && !packed { fts_pack(&mut stream, &tokens[before..tokens.len()]) }
+            if t.fts_docsize { disk_varint(&mut size, n as u64) }
+            totals[j] += n
+        }
+        if fts_contentless(t) && !packed {
+            for j in 0..t.count { db.rows[i].cells[j] = NIL }
+            db.rows[i].cells[t.count] = fts_blob(&mut db.pool, &stream)?
+        }
+        if t.fts_docsize {
+            let sz = fts_blob(&mut db.pool, &size)?
+            save_shadow(db, sizes, row.id, sz)?
+            if t.fts_delete { db.rows[db.nr - 1].cells[2] = int_cell(origin as i64) }
+        }
+    }
+    var averages: [u8; >..] = []
+    if count > 0 {
+        disk_varint(&mut averages, count as u64)
+        for j in 0..t.count { disk_varint(&mut averages, totals[j] as u64) }
+    }
+    let stats = fts_blob(&mut db.pool, &averages)?
+    if append { db.rows[stats_row].cells[1] = stats } else { save_shadow(db, blocks, 1, stats)? }
+    fts_prefix_tokens(&mut tokens, &t.prefixes)?
+    let n = fts_sort(&mut tokens, t.fts_detail)
+    let id = fts_next_segment(&segments)?
+    let (pages, _) = fts_leaves(db, blocks, idx, budget, &tokens[0..n], t.fts_detail, id, 0, NO)?
+    if append { return fts_append_segment(db, table, blocks, &mut segments, id, origin, count - previous, pages) }
+    var structure: [u8; >..] = []
+    for _i in 0..4 { structure.push(0) }
+    bytes.set_u32be(&mut structure, 0, cookie)
+    if t.fts_delete { structure.extend(b"\xff\x00\x00\x01") }
+    if pages == 0 { structure.extend(b"\x00\x00\x00") } else {
+        structure.extend(b"\x01\x01")
+        disk_varint(&mut structure, pages as u64)
+        structure.extend(b"\x00\x01\x01\x01")
+        disk_varint(&mut structure, pages as u64)
+        // V2 records carry the range of document origins, tombstone
+        // page count, deleted document count and live entry count.
+        if t.fts_delete {
+            structure.extend(b"\x01\x01\x00\x00")
+            disk_varint(&mut structure, count as u64)
+        }
+    }
+    let record = fts_blob(&mut db.pool, &structure)?
+    save_shadow(db, blocks, 10, record)
+}

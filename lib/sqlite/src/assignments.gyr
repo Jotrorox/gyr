@@ -1,0 +1,120 @@
+// Normalize SET lists for UPDATE, UPDATE FROM and ON CONFLICT DO UPDATE.
+// Field expressions always read the original row, including when swapping
+// columns. Subquery fields share a single captured result row.
+use hal.host
+
+struct PendingSet { col: usize, value: SqlRange, active: bool, item: usize, width: usize }
+struct SetList { fields: [PendingSet; ..MAX_COLUMNS], mask: u64 }
+
+fn tuple_mismatch() -> Error { sql_error(1, "wrong number of values in assignment") }
+
+fn append_assignment(t: &Table, q: &Context, list: &mut SetList, target: usize, value: SqlRange, item: usize, width: usize) -> Result<(), Error> {
+    if !identifier(q, target) || value.lo >= value.hi { return Err(syntax()) }
+    var col = find_column(t, word(q, target))
+    if col == NO {
+        if !row_id(t, word(q, target)) { return Err(sql_error(1, "no such column")) }
+        if t.module == 0 { col = t.ipk }
+    }
+    if col != NO && t.cols[col].generated != 0 { return Err(sql_error(1, "cannot UPDATE generated column")) }
+    if col != NO { list.mask = list.mask | (1 << col) }
+    // A shadowed field still participates in name resolution. Only the
+    // last assignment for a given column is evaluated.
+    for j in 0..list.fields.len() {
+        if list.fields[j].col == col { list.fields[j].active = false }
+    }
+    if list.fields.len() == MAX_COLUMNS { return Err(Error.TooLarge) }
+    list.fields.push(PendingSet { col: col, value: value, active: true, item: item, width: width })
+    Ok(())
+}
+
+fn assignment_group(t: &Table, q: &Context, list: &mut SetList, lo: usize, hi: usize) -> Result<(), Error> {
+    let tuple = is(q, lo, "(")
+    let stop = if tuple { end_group(q, lo, hi)? } else { lo + 1 }
+    let names = if tuple { lo + 1 } else { lo }
+    let eq = if tuple { stop + 1 } else { stop }
+    if names >= stop || (stop - names) % 2 == 0 || !is(q, eq, "=") || eq + 1 >= hi { return Err(syntax()) }
+    let width = (stop - names + 1) / 2
+    if width == 1 {
+        return append_assignment(t, q, list, names, SqlRange { lo: eq + 1, hi: hi }, 0, 1)
+    }
+    var start = eq + 1
+    var end = hi
+    loop {
+        if !is(q, start, "(") || end_group(q, start, end)? + 1 != end { return Err(tuple_mismatch()) }
+        if !is(q, start + 1, "(") || end_group(q, start + 1, end - 1)? + 2 != end { break }
+        start += 1
+        end -= 1
+    }
+    let query = subquery_start(q, start + 1) || is(q, start + 1, "values")
+    var i = start + 1
+    for j in 0..width {
+        let target = names + j * 2
+        if j != 0 && !is(q, target - 1, ",") { return Err(syntax()) }
+        if query {
+            append_assignment(t, q, list, target, SqlRange { lo: start, hi: end }, j, width)?
+        } else {
+            let next = sql_find(q, i, end - 1, ",")
+            if (next == end - 1) != (j + 1 == width) { return Err(tuple_mismatch()) }
+            append_assignment(t, q, list, target, SqlRange { lo: i, hi: next }, 0, 1)?
+            i = next + 1
+        }
+    }
+    Ok(())
+}
+
+fn parse_assignments(t: &Table, q: &Context, lo: usize, hi: usize) -> Result<SetList, Error> {
+    var list = SetList { fields: [], mask: 0 }
+    var i = lo
+    loop {
+        let end = sql_find(q, i, hi, ",")
+        if i >= end { return Err(syntax()) }
+        assignment_group(t, q, &mut list, i, end)?
+        if end == hi { break }
+        i = end + 1
+    }
+    Ok(list)
+}
+
+// A write subquery following "(a,b) =" yields one row of values instead
+// of one scalar. Do not confuse an IN list or a function call with SET.
+fn assignment_width(q: &Context, at: usize) -> usize {
+    var i = at
+    if i != 0 && is(q, i - 1, "(") {
+        var close = match end_group(q, at, q.ntok) { Ok(v) => v, Err(_) => return 1 }
+        while i != 0 && is(q, i - 1, "(") && is(q, close + 1, ")") { i -= 1; close += 1 }
+    }
+    if i < 7 || !is(q, i - 1, "=") || !is(q, i - 2, ")") { return 1 }
+    i -= 2
+    var n: usize = 0
+    while i >= 3 && identifier(q, i - 1) {
+        n += 1
+        if is(q, i - 2, "(") && (is(q, i - 3, "set") || is(q, i - 3, ",")) { return n }
+        if !is(q, i - 2, ",") { break }
+        i -= 2
+    }
+    1
+}
+
+const NO_TUPLE: Subquery = Subquery { metadata: 0, width: 0, cache: 0, side: NO, at: NO, value: NIL, count: 0, list: 0 }
+
+// SET subqueries use the same parent scope and per-row cache as scalar
+// expressions. Validate the shape even when no target rows will match.
+fn check_tuple(db: &Store, q: &mut Context, f: PendingSet, outer: &SqlScope) -> Result<(), Error> {
+    if f.item != 0 { return Ok(()) }
+    let entry = Subquery { at: f.value.lo, list: f.value.hi - 1, ..NO_TUPLE }
+    let info = child_query(db, q, outer, [NO, NO], entry, true, false)?
+    if info.width != f.width { return Err(tuple_mismatch()) }
+    Ok(())
+}
+
+fn tuple_item(q: &Context, entries: &[Subquery], f: PendingSet, row: usize) -> Result<Cell, Error> {
+    for entry in entries {
+        if entry.at != f.value.lo { continue }
+        let item = subquery_result(q, entry, [row, NO])
+        if item.width != f.width { return Err(tuple_mismatch()) }
+        if item.count == 0 { return Ok(NIL) }
+        if item.list == 0 { return Err(tuple_mismatch()) }
+        return Ok(host.view_as<Cell, Context>(q, item.list, item.width)[f.item])
+    }
+    Err(syntax())
+}

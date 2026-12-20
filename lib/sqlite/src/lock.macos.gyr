@@ -1,0 +1,39 @@
+use hal.host
+use hal.host.{Fd, Errno}
+use std.bytes
+
+// Darwin struct flock and F_OFD_SETLK. An open-file-description lock
+// survives closing unrelated descriptors for the same database.
+fn range_lock(fd: &Fd, offset: u64, len: u64, exclusive: bool) -> Result<(), Errno> {
+    var record: [u8; 24] = [0; 24]
+    bytes.set_u64le(&mut record, 0, offset)
+    bytes.set_u64le(&mut record, 8, len)
+    bytes.set_u16le(&mut record, 20, if exclusive { 3 } else { 1 })
+    let _ = sys_fcntl(fd, 90, host.addr_of(&record) as i64)?
+    Ok(())
+}
+
+const SYNC_DIRECTORY: bool = true
+const RANGE_LEASES: bool = true
+
+// F_GETLK reports whether a conflicting lock is already held.
+fn dms_in_use(fd: &Fd) -> Result<bool, Errno> {
+    var record: [u8; 24] = [0; 24]
+    bytes.set_u64le(&mut record, 0, SHM_DMS)
+    bytes.set_u64le(&mut record, 8, 1)
+    bytes.set_u16le(&mut record, 20, 3)
+    let _ = sys_fcntl(fd, 7, host.addr_of(&record) as i64)?
+    Ok(bytes.get_u16le(&record, 20) != 2)
+}
+
+fn lock_checkpoint(shm: &Fd, timeout: i32) -> Result<(), Error> {
+    wait_range(shm, SHM_CHECKPOINT, 7, true, timeout)
+}
+
+fn read_index_at(shm: &Fd, out: &mut [u8], offset: usize) -> Result<(), Error> {
+    read_exact_at(shm, out, offset)
+}
+
+fn write_at(shm: &Fd, buf: &[u8], offset: usize) -> Result<(), Error> {
+    write_fd_at(shm, buf, offset)
+}

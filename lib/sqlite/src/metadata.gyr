@@ -1,0 +1,297 @@
+use std.str
+
+fn schema_pragma(q: &Context) -> bool {
+    is(q, 1, "compile_options") || is(q, 1, "pragma_list") || is(q, 1, "function_list") || is(q, 1, "module_list") || is(q, 1, "table_list") || is(q, 1, "collation_list") || is(q, 1, "foreign_key_check") || is(q, 1, "table_info") || is(q, 1, "table_xinfo") || is(q, 1, "foreign_key_list") || is(q, 1, "index_list") ||
+        is(q, 1, "index_info") || is(q, 1, "index_xinfo") || is(q, 1, "database_list")
+}
+
+fn label_columns(q: &mut Context, labels: &[Cell]) {
+    q.ncol = labels.len()
+    for i in 0..labels.len() { q.names[i] = labels[i] }
+}
+
+fn schema_labels(q: &mut Context) -> Result<(), Error> {
+    if is(q, 1, "compile_options") {
+        label_columns(q, &[literal("compile_options")])
+        return Ok(())
+    }
+    if is(q, 1, "function_list") {
+        label_columns(q, &[literal("name"), literal("builtin"), literal("type"), literal("enc"), literal("narg"), literal("flags")])
+        return Ok(())
+    }
+    if is(q, 1, "module_list") || is(q, 1, "pragma_list") {
+        if q.ntok != 2 { return Err(syntax()) }
+        label_columns(q, &[literal("name")])
+        return Ok(())
+    }
+    if is(q, 1, "table_list") {
+        if q.ntok != 2 && !(q.ntok == 5 && is(q, 2, "(") && identifier(q, 3) && is(q, 4, ")")) { return Err(syntax()) }
+        label_columns(q, &[literal("schema"), literal("name"), literal("type"), literal("ncol"), literal("wr"), literal("strict")])
+        return Ok(())
+    }
+    if is(q, 1, "collation_list") {
+        if q.ntok != 2 { return Err(syntax()) }
+        label_columns(q, &[literal("seq"), literal("name")])
+        return Ok(())
+    }
+    if is(q, 1, "foreign_key_check") {
+        if q.ntok != 2 && !(q.ntok == 5 && is(q, 2, "(") && identifier(q, 3) && is(q, 4, ")")) { return Err(syntax()) }
+        label_columns(q, &[literal("table"), literal("rowid"), literal("parent"), literal("fkid")])
+        return Ok(())
+    }
+    if is(q, 1, "database_list") {
+        if q.ntok != 2 { return Err(syntax()) }
+        label_columns(q, &[literal("seq"), literal("name"), literal("file")])
+        return Ok(())
+    }
+    if q.ntok != 2 && !(q.ntok == 5 && is(q, 2, "(") && identifier(q, 3) && is(q, 4, ")")) { return Err(syntax()) }
+    if is(q, 1, "table_info") || is(q, 1, "table_xinfo") {
+        label_columns(q, &[literal("cid"), literal("name"), literal("type"), literal("notnull"), literal("dflt_value"), literal("pk"), literal("hidden")])
+        if is(q, 1, "table_info") { q.ncol = 6 }
+    } else if is(q, 1, "foreign_key_list") {
+        label_columns(q, &[literal("id"), literal("seq"), literal("table"), literal("from"), literal("to"), literal("on_update"), literal("on_delete"), literal("match")])
+    } else if is(q, 1, "index_list") {
+        label_columns(q, &[literal("seq"), literal("name"), literal("unique"), literal("origin"), literal("partial")])
+    } else {
+        label_columns(q, &[literal("seqno"), literal("cid"), literal("name"), literal("desc"), literal("coll"), literal("key")])
+        if is(q, 1, "index_info") { q.ncol = 3 }
+    }
+    Ok(())
+}
+
+fn column_rows(q: &mut Context, t: &Table) {
+    for i in 0..t.count {
+        let col = t.cols[i]
+        if col.generated != 0 && q.ncol < 7 { continue }
+        let row = &mut q.rows[q.nrow]
+        row.cells[0] = int_cell(q.nrow as i64)
+        row.cells[1] = col.name
+        row.cells[2] = if col.declared.kind == Kind.Null { literal("") } else { col.declared }
+        row.cells[3] = sql_bool(col.required)
+        row.cells[4] = col.default_sql
+        row.cells[5] = int_cell(col.pk_pos as i64)
+        row.cells[6] = int_cell(col.generated as i64)
+        q.nrow += 1
+    }
+    if t.module == FTS5 && q.ncol == 7 {
+        for name in [t.name, literal("rank")] {
+            let row = &mut q.rows[q.nrow]
+            row.cells[0] = int_cell(q.nrow as i64)
+            row.cells[1] = name
+            row.cells[2] = literal("")
+            row.cells[3] = int_cell(0)
+            row.cells[4] = NIL
+            row.cells[5] = int_cell(0)
+            row.cells[6] = int_cell(1)
+            q.nrow += 1
+        }
+    }
+}
+
+fn reference_rows(q: &mut Context, t: &Table) {
+    for i in (0..t.references.len()).rev() {
+        let fk = &t.references[i]
+        for j in 0..fk.count {
+            let part = &t.parts[fk.start + j]
+            let row = &mut q.rows[q.nrow]
+            row.cells[0] = int_cell((t.references.len() - 1 - i) as i64)
+            row.cells[1] = int_cell(j as i64)
+            row.cells[2] = fk.parent
+            row.cells[3] = t.cols[part.col].name
+            row.cells[4] = part.name
+            row.cells[5] = foreign_action_name(fk.on_update)
+            row.cells[6] = foreign_action_name(fk.on_delete)
+            row.cells[7] = literal("NONE")
+            q.nrow += 1
+        }
+    }
+}
+
+fn index_row(q: &mut Context, t: &Table, name: Cell, key: &KeySpec, unique: bool, origin: Cell) -> Result<(), Error> {
+    if is(q, 1, "index_list") {
+        let row = &mut q.rows[q.nrow]
+        row.cells[0] = int_cell(q.nrow as i64)
+        row.cells[1] = name
+        row.cells[2] = sql_bool(unique)
+        row.cells[3] = origin
+        row.cells[4] = sql_bool(key.partial_mask != 0)
+        q.nrow += 1
+    } else if str.eq_ignore_case(word(q, 3), data(name)) {
+        let layout = disk_record_layout(t, key)
+        q.nrow = if is(q, 1, "index_info") { layout.keyed } else { layout.count }
+        for i in 0..q.nrow {
+            let row = &mut q.rows[i]
+            let col = layout.cols[i]
+            row.cells[0] = int_cell(i as i64)
+            row.cells[1] = int_cell(if col == NO { -1 } else if col >= t.count { -2 } else { col as i64 })
+            row.cells[2] = if col >= t.count { NIL } else { t.cols[col].name }
+            row.cells[3] = sql_bool(layout.desc[i])
+            row.cells[4] = collation_label(&mut q.pool, layout.collations[i], layout.spelling[i])?
+            row.cells[5] = sql_bool(i < layout.keyed)
+        }
+    }
+    Ok(())
+}
+
+fn index_rows(db: &Store, q: &mut Context) -> Result<(), Error> {
+    for k in 0..db.nt {
+        let t = &db.tables[k]
+        if t.without_rowid && !is(q, 1, "index_list") && str.eq_ignore_case(data(t.name), word(q, 3)) {
+            return index_row(q, t, t.name, &EMPTY_KEY, true, literal("pk"))
+        }
+        if is(q, 1, "index_list") && !str.eq_ignore_case(data(t.name), word(q, 3)) { continue }
+        for i in (0..db.nix).rev() {
+            let ix = &db.indexes[i]
+            if str.eq_ignore_case(data(ix.table), data(t.name)) { index_row(q, t, ix.name, &ix.key, ix.unique, literal("c"))? }
+        }
+        for j in (0..t.nkey).rev() {
+            var name: [u8; >..] = []
+            disk_index_name(t.name, j + 1, &mut name)
+            let label = store_text(&mut q.pool, &name)?
+            let origin = if t.keys[j].primary { literal("pk") } else { literal("u") }
+            index_row(q, t, label, &t.keys[j], true, origin)?
+        }
+    }
+    Ok(())
+}
+
+#[recursive(max_depth = 16)]
+fn schema_rows(c: &Connection, db: &Store, q: &mut Context) -> Result<(), Error> {
+    let registry = if q.owner == 0 { c.modules } else { connection_modules(q) }
+    if is(q, 1, "module_list") { module_list(q, registry); return Ok(()) }
+    if is(q, 1, "table_list") { return list_databases(c, db, q) }
+    if static_pragma_rows(q) { return Ok(()) }
+    if is(q, 1, "foreign_key_check") { return missing_parents(db, q) }
+    if is(q, 1, "database_list") {
+        q.nrow = 1
+        q.rows[0].cells[0] = int_cell(0)
+        q.rows[0].cells[1] = literal("main")
+        q.rows[0].cells[2] = store_text(&mut q.pool, &c.path[0..c.len])?
+        for i in 0..c.nattached {
+            let entry = &c.attached[i]
+            var ptr = entry.ptr
+            let child = conn(&mut ptr)
+            let row = &mut q.rows[q.nrow]
+            row.cells[0] = int_cell(i as i64 + if c.has_temp { 1 } else { 2 })
+            row.cells[1] = store_text(&mut q.pool, &entry.name[0..entry.len])?
+            row.cells[2] = store_text(&mut q.pool, &child.path[0..child.len])?
+            q.nrow += 1
+        }
+    } else if is(q, 1, "foreign_key_list") {
+        let t = find_table(db, word(q, 3))
+        if t != NO { reference_rows(q, &db.tables[t]) }
+    } else if is(q, 1, "table_info") || is(q, 1, "table_xinfo") {
+        if catalog_name(word(q, 3)) {
+            var schema = EMPTY_TABLE
+            schema.count = 5
+            let names: [Cell; 5] = [literal("type"), literal("name"), literal("tbl_name"), literal("rootpage"), literal("sql")]
+            for i in 0..5 {
+                schema.cols[i].name = names[i]
+                schema.cols[i].declared = if i == 3 { literal("INT") } else { literal("TEXT") }
+            }
+            column_rows(q, &schema)
+            return Ok(())
+        }
+        let t = find_table(db, word(q, 3))
+        if t != NO {
+            if db.tables[t].module == CUSTOM_MODULE {
+                if !module_info(registry, db.tables[t].module_name, q) { return Err(sql_error(1, "no such module")) }
+            } else { column_rows(q, &db.tables[t]) }
+            return Ok(())
+        }
+        let v = view_index(db, word(q, 3))
+        if v == NO && module_info(registry, tok(q, 3).value, q) { return Ok(()) }
+        if v != NO {
+            var ptr = new_store()?
+            let result = describe_view(db, q, v, store(&mut ptr))
+            free_store(ptr)
+            return result
+        }
+    } else { return index_rows(db, q) }
+    Ok(())
+}
+
+// Report individual violations even when enforcement is off. Constraint
+// IDs follow the same reverse declaration order as foreign_key_list.
+fn missing_parents(db: &Store, q: &mut Context) -> Result<(), Error> {
+    let target = find_table(db, word(q, 3))
+    if q.ntok != 2 && target == NO { return Err(sql_error(1, "no such table")) }
+    for t in (0..db.nt).rev() {
+        if q.ntok != 2 && target != t { continue }
+        let table = &db.tables[t]
+        for i in 0..db.nr {
+            if db.rows[i].table != t { continue }
+            for j in (0..table.references.len()).rev() {
+                let fk = &table.references[j]
+                if nullable_reference(table, fk, &db.rows[i]) { continue }
+                let p = find_table(db, data(fk.parent))
+                var found = false
+                if p != NO {
+                    let parent = &db.tables[p]
+                    let key = parent_key(db, parent, table, fk)?
+                    let used = q.pool.used
+                    let values = reference_values(&mut q.pool, parent, table, fk, &key, &db.rows[i])?
+                    for r in 0..db.nr {
+                        if db.rows[r].table == p && reference_compare(&key, &db.rows[r], &values) == 0 { found = true; break }
+                    }
+                    q.pool.used = used
+                }
+                if !found {
+                    if q.nrow == MAX_ROWS { return Err(Error.TooLarge) }
+                    let row = &mut q.rows[q.nrow]
+                    row.cells[0] = table.name
+                    row.cells[1] = if table.without_rowid { NIL } else { int_cell(db.rows[i].id) }
+                    row.cells[2] = fk.parent
+                    row.cells[3] = int_cell((table.references.len() - 1 - j) as i64)
+                    q.nrow += 1
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn list_entry(q: &mut Context, schema: Cell, name: Cell, kind: Cell, cols: usize, wr: bool, strict: bool) {
+    if q.ntok > 2 && !str.eq_ignore_case(word(q, 3), data(name)) { return }
+    let row = &mut q.rows[q.nrow]
+    row.cells[0] = schema
+    row.cells[1] = name
+    row.cells[2] = kind
+    row.cells[3] = int_cell(cols as i64)
+    row.cells[4] = sql_bool(wr)
+    row.cells[5] = sql_bool(strict)
+    q.nrow += 1
+}
+
+#[recursive(max_depth = 16)]
+fn view_count(db: &Store, index: usize, work: &mut Store, owner: usize) -> Result<usize, Error> {
+    clone_into(work, db)?
+    var ptr = new_context()?
+    let sub = context(&mut ptr)
+    sub.owner = owner
+    let result = expand_view(work, index, sub, false)
+    free_context(ptr)
+    if result.is_err() { return Ok(0) }
+    Ok(work.tables[work.nt - 1].count)
+}
+
+#[recursive(max_depth = 16)]
+fn list_schema(db: &Store, q: &mut Context, registry: usize) -> Result<(), Error> {
+    let schema = if q.schema_name.kind == Kind.Null { literal("main") } else { q.schema_name }
+    for i in (0..db.nview).rev() {
+        let v = db.views[i]
+        if q.ntok > 2 && !str.eq_ignore_case(data(v.name), word(q, 3)) { continue }
+        var ptr = new_store()?
+        let n = view_count(db, i, store(&mut ptr), q.owner)
+        free_store(ptr)
+        list_entry(q, schema, v.name, literal("view"), n?, false, false)
+    }
+    for i in (0..db.nt).rev() {
+        let t = &db.tables[i]
+        if t.sql.kind != Kind.Null { list_entry(q, schema, t.name, table_kind(t), module_columns(registry, t), t.without_rowid, t.strict) }
+    }
+    let system = if str.eq_ignore_case(data(schema), "temp") { literal("sqlite_temp_schema") } else { literal("sqlite_schema") }
+    list_entry(q, schema, system, literal("table"), 5, false, false)
+    if !q.main_pragma { list_entry(q, literal("temp"), literal("sqlite_temp_schema"), literal("table"), 5, false, false) }
+    Ok(())
+}

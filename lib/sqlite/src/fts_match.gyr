@@ -1,0 +1,372 @@
+use std.str
+use std.math.scalar64 as math
+
+struct FtsRef { table: usize, side: usize, col: usize }
+struct FtsQuery { command_rank: i64, verified: bool, table: usize, col: usize, pattern: Cell, count: usize, length: usize, docs: [usize; 64] }
+const FTS_EMPTY: FtsQuery = FtsQuery { command_rank: 0, verified: false, table: NO, col: NO, pattern: NIL, count: 0, length: 0, docs: [0; 64] }
+struct FtsHit { phrase: usize, first: usize, last: usize }
+struct FtsParser { detail: FtsDetail, tokenizer: FtsTokenizer, at: usize, pattern: Cell, phrases: usize }
+
+fn fts_ref(db: &Store, scope: &SqlScope, name: &[u8], rank: bool) -> Result<FtsRef, Error> {
+    let n: usize = if scope.join.width == 0 { 2 } else { scope.join.width }
+    var found = FtsRef { table: NO, side: NO, col: NO }
+    for i in 0..n {
+        let t = source_table(scope, i)
+        if t == NO || db.tables[t].module != FTS5 || !rank && !str.eq_ignore_case(name, data(db.tables[t].name)) { continue }
+        if found.table != NO { return Err(sql_error(1, "ambiguous column name")) }
+        found = FtsRef { table: t, side: i, col: NO }
+    }
+    if found.table == NO { return Err(sql_error(1, "expected FTS5 table")) }
+    Ok(found)
+}
+
+fn fts_peek(p: &mut FtsParser) -> u8 {
+    let s = data(p.pattern)
+    while p.at < s.len() && str.is_blank(s[p.at]) { p.at += 1 }
+    if p.at == s.len() { 0 } else { s[p.at] }
+}
+
+fn fts_bare(b: u8) -> bool { b >= 128 || b == 26 || b == 95 || str.is_alnum(b) }
+
+fn fts_keyword(p: &FtsParser, name: &[u8]) -> bool {
+    let s = data(p.pattern)
+    let end = p.at + name.len()
+    end <= s.len() && str.eq(&s[p.at..end], name) && (end == s.len() || !fts_bare(s[end]))
+}
+
+fn fts_word(p: &mut FtsParser, pool: &mut Pool) -> Result<Cell, Error> {
+    let b = fts_peek(p)
+    let s = data(p.pattern)
+    if b == 34 {
+        var buf: [u8; >..] = []
+        p.at += 1
+        while p.at < s.len() {
+            let c = s[p.at]
+            p.at += 1
+            if c == 34 {
+                if p.at == s.len() || s[p.at] != 34 { return store_text(pool, &buf) }
+                p.at += 1
+            }
+            buf.push(c)
+        }
+        return Err(sql_error(1, "unterminated FTS5 string"))
+    }
+    if !fts_bare(b) || fts_keyword(p, "AND") || fts_keyword(p, "OR") || fts_keyword(p, "NOT") { return Err(syntax()) }
+    let start = p.at
+    while p.at < s.len() && fts_bare(s[p.at]) { p.at += 1 }
+    Ok(literal(&s[start..p.at]))
+}
+
+fn fts_phrase(p: &mut FtsParser, pool: &mut Pool, mask: usize, tokens: &[FtsToken], hits: &mut [FtsHit; >..<]) -> Result<bool, Error> {
+    let anchor = fts_peek(p) == 94
+    if anchor { p.at += 1 }
+    var terms: [FtsToken; >..] = []
+    loop {
+        let text = fts_word(p, pool)?
+        fts_tokens(pool, p.tokenizer, data(text), 0, 0, &mut terms)?
+        if fts_peek(p) == 42 {
+            if terms.len() > 0 { terms[terms.len() - 1].id = 1 }
+            p.at += 1
+        }
+        if fts_peek(p) != 43 { break }
+        p.at += 1
+    }
+    if p.detail != FtsDetail.Full && (anchor || terms.len() > 1) { return Err(sql_error(1, "fts5: phrase queries are not supported (detail!=full)")) }
+    if p.phrases == 64 { return Err(Error.TooLarge) }
+    let index = p.phrases
+    p.phrases += 1
+    let before = hits.len()
+    if terms.len() == 0 || tokens.len() < terms.len() { return Ok(false) }
+    for i in 0..tokens.len() - terms.len() + 1 {
+        let last = i + terms.len() - 1
+        if anchor && tokens[i].pos != 0 || tokens[i].col != tokens[last].col || (mask & (1 << tokens[i].col)) == 0 { continue }
+        var yes = true
+        for j in 0..terms.len() {
+            let x = data(tokens[i + j].term)
+            let y = data(terms[j].term)
+            if !str.starts_with(x, y) || terms[j].id == 0 && x.len() != y.len() { yes = false; break }
+        }
+        if yes {
+            if hits.len() == 262144 { return Err(Error.TooLarge) }
+            hits.push(FtsHit { phrase: index, first: i, last: last })
+        }
+    }
+    Ok(before != hits.len())
+}
+
+// A NEAR clump is a set of phrases in the same column. For a fixed
+// rightmost start, every phrase must end within the requested distance.
+fn fts_near(p: &mut FtsParser, pool: &mut Pool, mask: usize, tokens: &[FtsToken], hits: &mut [FtsHit; >..<]) -> Result<bool, Error> {
+    let first = hits.len()
+    let phrase = p.phrases
+    var required: u64 = 0
+    var distance: usize = 10
+    loop {
+        if fts_peek(p) == 94 { return Err(syntax()) }
+        let _ = fts_phrase(p, pool, mask, tokens, hits)?
+        required = required | (1 << (p.phrases - 1))
+        let next = fts_peek(p)
+        if next == 44 {
+            p.at += 1
+            let count = fts_word(p, pool)?
+            distance = str.parse_u32(data(count)).unwrap_or(0xffffffff) as usize
+            if distance == 0xffffffff || fts_peek(p) != 41 { return Err(syntax()) }
+            break
+        }
+        if next == 41 { break }
+    }
+    p.at += 1
+    if p.detail != FtsDetail.Full && p.phrases > phrase + 1 { return Err(sql_error(1, "fts5: NEAR queries are not supported (detail!=full)")) }
+    if hits.len() == first { return Ok(false) }
+    var ends: [usize; >..] = []
+    for _i in 0..tokens.len() { ends.push(0) }
+    var matched: [u64; >..] = []
+    for _i in 0..tokens.len() { matched.push(0) }
+    for k in phrase..p.phrases {
+        var end: usize = 0
+        for i in first..hits.len() {
+            if hits[i].phrase == k { ends[hits[i].first] = hits[i].last + 1 }
+        }
+        for i in 0..tokens.len() {
+            if tokens[i].pos == 0 { end = 0 }
+            if ends[i] > 0 { end = ends[i]; ends[i] = 0 }
+            if end > 0 && end + distance >= i { matched[i] = matched[i] | (1 << k) }
+        }
+    }
+    var clump: usize = 0
+    for i in (0..tokens.len()).rev() {
+        if matched[i] == required { clump = i + 1 }
+        ends[i] = clump
+        if tokens[i].pos == 0 { clump = 0 }
+    }
+    var dst = first
+    for i in first..hits.len() {
+        let start = hits[i].first
+        if ends[start] != 0 && ends[start] <= hits[i].last + 2 + distance {
+            hits[dst] = hits[i]
+            dst += 1
+        }
+    }
+    while hits.len() > dst { let _ = hits.pop() }
+    Ok(dst > first)
+}
+
+// A column filter intersects enclosing filters. An exclusion removes only
+// the named columns, even inside another restricted group.
+fn fts_filter(p: &mut FtsParser, pool: &mut Pool, table: &Table, columns: usize) -> Result<usize, Error> {
+    let exclude = fts_peek(p) == 45
+    if exclude { p.at += 1 }
+    let first = fts_peek(p)
+    let list = first == 123
+    if list { p.at += 1 }
+    if !list && !exclude && !fts_bare(first) && first != 34 { return Ok(columns) }
+    let saved = p.at
+    var mask: usize = 0
+    loop {
+        let label = fts_word(p, pool)?
+        let next = fts_peek(p)
+        if !list && !exclude && next != 58 { p.at = saved; return Ok(columns) }
+        let col = find_column(table, data(label))
+        if col == NO { return Err(sql_error(1, "no such FTS5 column")) }
+        mask = mask | (1 << col)
+        if !list { break }
+        if next == 125 { p.at += 1; break }
+    }
+    if fts_peek(p) != 58 { return Err(syntax()) }
+    if table.fts_detail == FtsDetail.Document { return Err(sql_error(1, "fts5: column queries are not supported (detail=none)")) }
+    p.at += 1
+    Ok(if exclude { columns & ~mask } else { columns & mask })
+}
+
+// Implicit AND binds more tightly than NOT, then explicit AND, then OR.
+#[recursive(max_depth = 40)]
+fn fts_expr(p: &mut FtsParser, pool: &mut Pool, table: &Table, columns: usize, tokens: &[FtsToken], hits: &mut [FtsHit; >..<], min: usize, depth: usize) -> Result<bool, Error> {
+    if depth >= 32 { return Err(Error.TooLarge) }
+    let mask = fts_filter(p, pool, table, columns)?
+    let group = fts_peek(p) == 40
+    if group && min == 5 { return Err(syntax()) }
+    var yes = false
+    var near = false
+    if fts_keyword(p, "NEAR") {
+        let saved = p.at
+        p.at += 4
+        if fts_peek(p) == 40 { near = true; p.at += 1 } else { p.at = saved }
+    }
+    if near { yes = fts_near(p, pool, mask, tokens, hits)? } else if fts_peek(p) == 40 {
+        p.at += 1
+        yes = fts_expr(p, pool, table, mask, tokens, hits, 1, depth + 1)?
+        if fts_peek(p) != 41 { return Err(syntax()) }
+        p.at += 1
+    } else { yes = fts_phrase(p, pool, mask, tokens, hits)? }
+    loop {
+        let b = fts_peek(p)
+        if b == 0 || b == 41 { break }
+        let prec: usize = if fts_keyword(p, "OR") { 1 } else if fts_keyword(p, "AND") { 2 } else if fts_keyword(p, "NOT") { 3 } else { 4 }
+        if prec < min { break }
+        if prec == 4 && group { return Err(syntax()) }
+        if prec < 4 { p.at += if prec == 1 { 2 } else { 3 } }
+        let other = fts_expr(p, pool, table, columns, tokens, hits, prec + 1, depth + 1)?
+        yes = if prec == 1 { yes || other } else if prec == 3 { yes && !other } else { yes && other }
+    }
+    Ok(yes)
+}
+
+fn fts_row(db: &Store, pool: &mut Pool, scope: &SqlScope, rows: [usize; 2], ref: FtsRef, query: &FtsQuery, tokens: &mut [FtsToken; >..], hits: &mut [FtsHit; >..<], auxiliary: bool = false) -> Result<bool, Error> {
+    let table = &db.tables[ref.table]
+    // When positions are absent SQLite reconstructs auxiliary-function
+    // hits from all stored text, including UNINDEXED columns. They still
+    // cannot satisfy MATCH, and their tokens do not affect document size.
+    let all_columns = auxiliary && table.fts_detail != FtsDetail.Full
+    var at: usize = 0
+    for j in 0..table.count {
+        if fts_contentless(table) {
+            let stream = fts_value(db, scope, rows, ref.side, table.count)
+            if stream.kind == Kind.Blob { fts_unpack(stream, &mut at, 0, j, tokens)? }
+            continue
+        }
+        if !all_columns && (table.coords & (1 << j)) != 0 { continue }
+        let v = fts_value(db, scope, rows, ref.side, j)
+        let text = sql_text(pool, v)?
+        fts_tokens(pool, table.tokenizer, data(text), 0, j, tokens)?
+    }
+    let mask: usize = if query.col == NO { 0xffffffffffffffff } else { 1 << query.col }
+    var p = FtsParser { detail: table.fts_detail, tokenizer: table.tokenizer, at: 0, pattern: query.pattern, phrases: 0 }
+    let yes = fts_expr(&mut p, pool, table, mask, tokens, hits, 1, 0)?
+    if p.at != query.pattern.len { return Err(syntax()) }
+    Ok(yes)
+}
+
+fn fts_value(db: &Store, scope: &SqlScope, rows: [usize; 2], side: usize, col: usize) -> Cell {
+    if side >= MAX_JOIN_SOURCES { return resolved_value(db, scope, rows, ColumnRef { side: side, column: col }, false) }
+    if scope.join.width != 0 { return joined_cell(db, scope, rows[0], side, col) }
+    let row = rows[side]
+    if row == NO { NIL } else { db.rows[row].cells[col] }
+}
+
+fn fts_match(db: &Store, q: &mut Context, scope: &SqlScope, rows: [usize; 2], lo: usize, mid: usize, value: Cell) -> Result<Cell, Error> {
+    if q.stored_expression || mid != lo + 1 && !(mid == lo + 3 && is(q, lo + 1, ".")) { return Err(syntax()) }
+    let name = word(q, mid - 1)
+    let prefix = if mid == lo + 1 { data(NIL) } else { word(q, lo) }
+    let ref = match sql_resolve(db, scope, prefix, name) {
+        Ok(v) => FtsRef { table: source_table(scope, v.side), side: v.side, col: v.column },
+        Err(_) => fts_ref(db, scope, name, false)?,
+    }
+    if db.tables[ref.table].module != FTS5 { return Err(sql_error(1, "unable to use function MATCH in the requested context")) }
+    if ref.col != NO && db.tables[ref.table].fts_detail == FtsDetail.Document { return Err(sql_error(1, "fts5: column queries are not supported (detail=none)")) }
+    if scope.checking { return Ok(NIL) }
+    let pattern = sql_text(&mut q.pool, value)?
+    if pattern.len == 0 { return Err(syntax()) }
+    if pattern.len > 65536 { return Err(Error.TooLarge) }
+    if q.fts.table != ref.table || q.fts.col != ref.col || compare(q.fts.pattern, pattern) != 0 {
+        q.fts = FtsQuery { table: ref.table, col: ref.col, pattern: pattern, ..FTS_EMPTY }
+    }
+    var tokens: [FtsToken; >..] = []
+    var hits: [FtsHit; >..<] = []
+    var scratch = q.pool
+    let yes = fts_row(db, &mut scratch, scope, rows, ref, &q.fts, &mut tokens, &mut hits)?
+    q.fts.count += 1
+    q.fts.length += tokens.len()
+    var seen: u64 = 0
+    for hit in hits {
+        if (seen & (1 << hit.phrase)) == 0 {
+            q.fts.docs[hit.phrase] += 1
+            seen = seen | (1 << hit.phrase)
+        }
+    }
+    Ok(sql_bool(yes))
+}
+
+fn fts_aux(db: &Store, q: &mut Context, scope: &SqlScope, rows: [usize; 2], name: &[u8], op: &[u8], args: &[Cell]) -> Result<Cell, Error> {
+    let rank = str.eq_ignore_case(op, "rank")
+    let ref = fts_ref(db, scope, name, rank)?
+    let highlight = str.eq_ignore_case(op, "highlight")
+    let snippet = str.eq_ignore_case(op, "snippet")
+    if highlight && args.len() != 3 || snippet && args.len() != 5 { return Err(syntax()) }
+    if scope.checking || q.fts.table != ref.table { return Ok(NIL) }
+    var tokens: [FtsToken; >..] = []
+    var hits: [FtsHit; >..<] = []
+    var scratch = q.pool
+    let _ = fts_row(db, &mut scratch, scope, rows, ref, &q.fts, &mut tokens, &mut hits, auxiliary = true)?
+    if highlight || snippet {
+        var col = sql_integer(args[0]) as usize
+        if snippet && sql_integer(args[0]) < 0 {
+            var counts: [usize; MAX_COLUMNS] = [0; MAX_COLUMNS]
+            for hit in hits { counts[tokens[hit.first].col] += 1 }
+            col = 0
+            for i in 1..db.tables[ref.table].count { if counts[i] > counts[col] { col = i } }
+        }
+        if col >= db.tables[ref.table].count { return Ok(NIL) }
+        let v = fts_value(db, scope, rows, ref.side, col)
+        if v.kind == Kind.Null { return Ok(NIL) }
+        let text = data(sql_text(&mut q.pool, v)?)
+        var spans: [usize; >..] = []
+        var count: usize = 0
+        for token in tokens {
+            if token.col == col { count += 1 }
+            spans.push(0)
+        }
+        var focus = count
+        for hit in hits {
+            if tokens[hit.first].col != col { continue }
+            spans[hit.first] = spans[hit.first].max(tokens[hit.last].end)
+            focus = focus.min(tokens[hit.first].pos)
+        }
+        var start: usize = 0
+        var limit = text.len()
+        if snippet {
+            let width = sql_integer(args[4])
+            if width < 1 || width > 64 { return Err(sql_error(1, "snippet length must be between 1 and 64")) }
+            if count > width as usize {
+                let half = (width as usize - 1) / 2
+                let pos = if focus == count || focus <= half { 0 } else { (focus - half).min(count - width as usize) }
+                for token in tokens {
+                    if token.col != col { continue }
+                    if pos > 0 && token.pos == pos { start = token.start }
+                    if pos + (width as usize) < count && token.pos + 1 == pos + width as usize { limit = token.end }
+                }
+            }
+        }
+        var buf: [u8; >..] = []
+        if start > 0 { buf.extend(data(args[3])) }
+        var end = start
+        var active = false
+        for i in 0..tokens.len() {
+            let stop = spans[i].min(limit)
+            if tokens[i].start < start || tokens[i].start >= limit || stop <= end { continue }
+            if tokens[i].start >= end {
+                if active { buf.extend(data(args[2])) }
+                buf.extend(&text[end..tokens[i].start])
+                buf.extend(data(args[1]))
+                active = true
+                end = tokens[i].start
+            }
+            buf.extend(&text[end..stop])
+            end = stop
+        }
+        if active { buf.extend(data(args[2])) }
+        buf.extend(&text[end..limit])
+        if limit < text.len() { buf.extend(data(args[3])) }
+        return store_text(&mut q.pool, &buf)
+    }
+    if q.fts.length == 0 { return Ok(real_cell(0.0)) }
+    let n = q.fts.count as f64
+    let avg = q.fts.length as f64 / n
+    var frequency: [f64; 64] = [0.0; 64]
+    for hit in hits {
+        let col = tokens[hit.first].col
+        frequency[hit.phrase] += if col < args.len() { sql_float(args[col]) } else { 1.0 }
+    }
+    var length: usize = 0
+    for token in tokens {
+        if (db.tables[ref.table].coords & (1 << token.col)) == 0 { length += 1 }
+    }
+    var score: f64 = 0.0
+    for i in 0..64 {
+        if frequency[i] == 0.0 { continue }
+        let docs = q.fts.docs[i] as f64
+        let idf = math.log_f64((n - docs + 0.5) / (docs + 0.5))
+        let weight: f64 = if idf <= 0.0 { 0.000001 } else { idf }
+        score += weight * (frequency[i] * 2.2 / (frequency[i] + 1.2 * (0.25 + 0.75 * length as f64 / avg)))
+    }
+    Ok(real_cell(-score))
+}

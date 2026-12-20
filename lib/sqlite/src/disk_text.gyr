@@ -1,0 +1,113 @@
+// SQL and public TEXT values are UTF-8. At the file boundary each TEXT
+// record, including sqlite_schema, uses the database's declared encoding.
+use std.bytes
+use std.str.utf8
+
+fn disk_utf16_unit(s: &[u8], at: usize, encoding: u32) -> u32 {
+    if encoding == 2 { bytes.get_u16le(s, at) as u32 } else { bytes.get_u16be(s, at) as u32 }
+}
+
+fn disk_utf16_read(pool: &mut Pool, s: &[u8], encoding: u32) -> Result<Cell, Error> {
+    if s.len() % 2 != 0 { return Err(malformed()) }
+    var buf: [u8; >..] = []
+    var i: usize = 0
+    while i < s.len() {
+        var cp = disk_utf16_unit(s, i, encoding)
+        i += 2
+        if cp >= 0xD800 && cp <= 0xDBFF {
+            if i == s.len() { return Err(malformed()) }
+            let low = disk_utf16_unit(s, i, encoding)
+            i += 2
+            if low < 0xDC00 || low > 0xDFFF { return Err(malformed()) }
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00)
+        }
+        // Reject unpaired surrogates instead of changing the text on write.
+        if !utf8.push(&mut buf, cp) { return Err(malformed()) }
+        if buf.len() > POOL_BYTES - pool.used { return Err(Error.TooLarge) }
+    }
+    store_text(pool, &buf)
+}
+
+// Return each UTF-16 code unit in byte-comparison order, including for
+// little-endian databases. BINARY compares bytes, not Unicode scalars.
+struct DiskUnits { at: usize, low: u16 }
+
+const DISK_START: DiskUnits = DiskUnits { at: 0, low: 0 }
+
+fn disk_next_unit(s: &[u8], it: &mut DiskUnits, encoding: u32) -> Option<u16> {
+    var u = it.low
+    if u != 0 {
+        it.low = 0
+    } else {
+        let cp = match utf8.decode(&s[it.at..s.len()]) {
+            Some((v, n)) => { it.at += n; v }
+            None => return None,
+        }
+        if cp <= 0xFFFF {
+            u = cp as u16
+        } else {
+            let pair = cp - 0x10000
+            u = (0xD800 | (pair >> 10)) as u16
+            it.low = (0xDC00 | (pair & 1023)) as u16
+        }
+    }
+    if encoding == 2 { u = (u >> 8) | (u << 8) }
+    Some(u)
+}
+
+fn disk_compare(encoding: u32, a: Cell, b: Cell) -> i32 {
+    if encoding < 2 || a.kind != Kind.Text || b.kind != Kind.Text { return compare(a, b) }
+    var left = DISK_START
+    var right = DISK_START
+    while let Some(x) = disk_next_unit(data(a), &mut left, encoding) {
+        let y = match disk_next_unit(data(b), &mut right, encoding) {
+            Some(v) => v,
+            None => return 1,
+        }
+        if x < y { return -1 }
+        if x > y { return 1 }
+    }
+    if disk_next_unit(data(b), &mut right, encoding).is_some() { -1 } else { 0 }
+}
+
+fn disk_utf16_len(s: &[u8]) -> Result<usize, Error> {
+    var i: usize = 0
+    var n: usize = 0
+    while i < s.len() {
+        match utf8.decode(&s[i..s.len()]) {
+            Some((cp, width)) => {
+                i += width
+                n += if cp > 0xFFFF { 4 } else { 2 }
+            }
+            None => return Err(sql_error(1, "invalid UTF-8 in text for UTF-16 database")),
+        }
+    }
+    Ok(n)
+}
+
+fn disk_utf16_write(s: &[u8], encoding: u32, out: &mut [u8; >..]) {
+    var it = DISK_START
+    while let Some(u) = disk_next_unit(s, &mut it, encoding) {
+        out.push((u >> 8) as u8)
+        out.push(u as u8)
+    }
+}
+
+// Compare an index's encoded field directly with the decoded table
+// text. The iterator emits UTF-16 in byte order for the selected file.
+fn disk_utf16_equal(s: &[u8], field: &[u8], encoding: u32) -> bool {
+    var it = DISK_START
+    var i: usize = 0
+    while let Some(u) = disk_next_unit(s, &mut it, encoding) {
+        if i + 2 > field.len() || u != bytes.get_u16be(field, i) { return false }
+        i += 2
+    }
+    i == field.len()
+}
+
+// SQLite registers NOCASE and RTRIM on UTF-8 text. Only BINARY compares
+// the bytes in the file's declared encoding.
+fn disk_collated_compare(encoding: u32, a: Cell, b: Cell, collation: u8) -> i32 {
+    if collation == COLL_BINARY || collation == COLL_UNSPECIFIED { return disk_compare(encoding, a, b) }
+    collate_compare(a, b, collation)
+}

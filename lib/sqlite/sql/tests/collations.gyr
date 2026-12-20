@@ -1,0 +1,75 @@
+use sqlite
+use std.str
+
+fn collation_data(db: &mut sqlite.Database) {
+    sqlite.exec(db, "CREATE TABLE labels(id INTEGER PRIMARY KEY, label TEXT COLLATE NOCASE,tag TEXT COLLATE RTRIM,raw TEXT); INSERT INTO labels VALUES(1,'Z','t   ','z'),(2,'a','t','A'),(3,'A','x','A'),(4,'b','x ','B')").unwrap()
+}
+
+#[test]
+fn collation_precedence_and_scalars() {
+    var db = sqlite.memory().unwrap()
+    collation_data(&mut db)
+    var s = sqlite.query(&mut db, "SELECT label=raw,raw=label,label COLLATE BINARY=raw,raw=label COLLATE NOCASE,tag='t',tag COLLATE BINARY='t',label BETWEEN 'y' AND 'zz',label IN ('z','q'),CASE label WHEN 'z' THEN 5 END,nullif(label,raw),min(label,raw),max(label,raw) FROM labels WHERE id=1").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    let expected: [i64; 9] = [1, 0, 0, 1, 1, 0, 1, 1, 5]
+    for i in 0..expected.len() { assert(sqlite.integer(&s, i).unwrap() == expected[i]) }
+    assert(sqlite.is_null(&s, 9).unwrap())
+    assert(str.eq(sqlite.text(&s, 10).unwrap(), "z") && str.eq(sqlite.text(&s, 11).unwrap(), "Z"))
+    sqlite.finalize(s).unwrap()
+    var t = sqlite.query(&mut db, "SELECT 'ä'='Ä' COLLATE NOCASE,'one  ' COLLATE RTRIM='one','a' COLLATE BINARY='A' COLLATE NOCASE,('a' COLLATE NOCASE)||''='A'").unwrap()
+    assert(sqlite.step(&mut t).unwrap())
+    for i in 0..4 { assert(sqlite.integer(&t, i).unwrap() == (i % 2) as i64) }
+    sqlite.finalize(t).unwrap()
+    invalid_select(&mut db, "SELECT raw FROM labels ORDER BY raw COLLATE missing")
+    invalid_select(&mut db, "SELECT 1 WHERE 'a' COLLATE missing = 'A'")
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn collated_groups_order_and_windows() {
+    var db = sqlite.memory().unwrap()
+    collation_data(&mut db)
+    var s = sqlite.query(&mut db, "SELECT id,rank() OVER (ORDER BY label),count(*) OVER (PARTITION BY tag),dense_rank() OVER (ORDER BY label COLLATE BINARY) FROM labels ORDER BY label, id").unwrap()
+    let expected: [[i64; 4]; 4] = [[2, 1, 2, 3], [3, 1, 2, 1], [4, 3, 2, 4], [1, 4, 2, 2]]
+    for row in expected {
+        assert(sqlite.step(&mut s).unwrap())
+        for i in 0..4 { assert(sqlite.integer(&s, i).unwrap() == row[i]) }
+    }
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    var t = sqlite.query(&mut db, "SELECT label,count(*),min(label COLLATE BINARY),max(label COLLATE BINARY) FROM labels GROUP BY label ORDER BY 1 COLLATE BINARY").unwrap()
+    assert(sqlite.step(&mut t).unwrap() && str.eq(sqlite.text(&t, 0).unwrap(), "Z"))
+    assert(sqlite.step(&mut t).unwrap() && sqlite.integer(&t, 1).unwrap() == 2)
+    assert(str.eq(sqlite.text(&t, 2).unwrap(), "A") && str.eq(sqlite.text(&t, 3).unwrap(), "a"))
+    assert(sqlite.step(&mut t).unwrap() && str.eq(sqlite.text(&t, 0).unwrap(), "b"))
+    assert(!sqlite.step(&mut t).unwrap())
+    sqlite.finalize(t).unwrap()
+    var u = sqlite.query(&mut db, "SELECT DISTINCT label AS l FROM labels ORDER BY l COLLATE BINARY").unwrap()
+    assert(sqlite.step(&mut u).unwrap() && str.eq(sqlite.text(&u, 0).unwrap(), "Z"))
+    assert(sqlite.step(&mut u).unwrap() && str.eq(sqlite.text(&u, 0).unwrap(), "a"))
+    assert(sqlite.step(&mut u).unwrap() && str.eq(sqlite.text(&u, 0).unwrap(), "b"))
+    assert(!sqlite.step(&mut u).unwrap())
+    sqlite.finalize(u).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn collated_aggregates_and_sets() {
+    var db = sqlite.memory().unwrap()
+    collation_data(&mut db)
+    var s = sqlite.query(&mut db, "SELECT count(DISTINCT label),count(DISTINCT label COLLATE BINARY),count(DISTINCT tag),min(label),max(label),min(label COLLATE BINARY),max(label COLLATE BINARY) FROM labels").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 3 && sqlite.integer(&s, 1).unwrap() == 4 && sqlite.integer(&s, 2).unwrap() == 2)
+    assert(str.eq(sqlite.text(&s, 3).unwrap(), "a") && str.eq(sqlite.text(&s, 4).unwrap(), "Z"))
+    assert(str.eq(sqlite.text(&s, 5).unwrap(), "A") && str.eq(sqlite.text(&s, 6).unwrap(), "b"))
+    sqlite.finalize(s).unwrap()
+    var t = sqlite.query(&mut db, "SELECT 'a' COLLATE NOCASE AS x UNION SELECT 'A' UNION SELECT 'Z' ORDER BY x COLLATE NOCASE").unwrap()
+    assert(sqlite.step(&mut t).unwrap() && str.eq(sqlite.text(&t, 0).unwrap(), "A"))
+    assert(sqlite.step(&mut t).unwrap() && str.eq(sqlite.text(&t, 0).unwrap(), "Z"))
+    assert(!sqlite.step(&mut t).unwrap())
+    sqlite.finalize(t).unwrap()
+    var u = sqlite.query(&mut db, "SELECT 'x ' COLLATE RTRIM INTERSECT SELECT 'x'").unwrap()
+    assert(sqlite.step(&mut u).unwrap() && str.eq(sqlite.text(&u, 0).unwrap(), "x "))
+    sqlite.finalize(u).unwrap()
+    sqlite.close(db).unwrap()
+}

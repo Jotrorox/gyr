@@ -1,0 +1,64 @@
+use sqlite
+use std.str
+
+#[test]
+fn without_rowid_primary_order_and_upsert() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE ordinary(id INTEGER PRIMARY KEY); INSERT INTO ordinary VALUES(87); CREATE TABLE edits(path TEXT COLLATE NOCASE, line INT, note TEXT, PRIMARY KEY(path, line DESC)) WITHOUT ROWID, STRICT").unwrap()
+    sqlite.exec(&mut db, "INSERT INTO edits VALUES('z',1,'last'),('a',1,'one'),('A',3,'three'),('b',2,'two')").unwrap()
+    assert(sqlite.last_insert_rowid(&db) == 87 && sqlite.changes(&db) == 4)
+    assert(sqlite.exec(&mut db, "INSERT INTO edits(line) VALUES(9)").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO edits VALUES('a',3,'conflict')").is_err())
+    assert(sqlite.exec(&mut db, "SELECT rowid FROM edits").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO edits(oid,path,line) VALUES(2,'b',3)").is_err())
+    assert(sqlite.exec(&mut db, "UPDATE edits SET _rowid_=2").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO edits VALUES('c',1,'x') RETURNING rowid").is_err())
+    sqlite.exec(&mut db, "CREATE TRIGGER bad AFTER UPDATE ON edits BEGIN INSERT INTO ordinary VALUES(new.rowid); END").unwrap()
+    assert(sqlite.exec(&mut db, "UPDATE edits SET note='lost' WHERE line=3").is_err())
+    sqlite.exec(&mut db, "DROP TRIGGER bad").unwrap()
+    var s = sqlite.query(&mut db, "SELECT note FROM edits").unwrap()
+    for note in ["three", "one", "two", "last"] {
+        assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), note))
+    }
+    sqlite.finalize(s).unwrap()
+    sqlite.exec(&mut db, "INSERT INTO edits VALUES('A',1,'new') ON CONFLICT(line,path) DO UPDATE SET note=excluded.note, line=4; UPDATE edits SET path='zz' WHERE note='three'; UPDATE edits SET path='AA' WHERE note='last'").unwrap()
+    var moved = sqlite.query(&mut db, "SELECT note FROM edits").unwrap()
+    for note in ["new", "last", "two", "three"] {
+        assert(sqlite.step(&mut moved).unwrap() && str.eq(sqlite.text(&moved, 0).unwrap(), note))
+    }
+    sqlite.finalize(moved).unwrap()
+    assert(sqlite.last_insert_rowid(&db) == 87)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn without_rowid_integer_primary_and_foreign_key() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY, label TEXT UNIQUE) WITHOUT ROWID; CREATE TABLE child(k INTEGER PRIMARY KEY REFERENCES p ON UPDATE CASCADE ON DELETE CASCADE, rowid TEXT) WITHOUT ROWID").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO p(label) VALUES('missing')").is_err())
+    sqlite.exec(&mut db, "INSERT INTO p VALUES(2,'b'),(1,'a'),('non-numeric','c'); INSERT INTO child VALUES(2,'second'),(1,'first'); UPDATE p SET id=3 WHERE id=1").unwrap()
+    assert(sqlite.last_insert_rowid(&db) == 0)
+    var s = sqlite.query(&mut db, "SELECT k,rowid FROM child").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 2 && str.eq(sqlite.text(&s, 1).unwrap(), "second"))
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 3 && str.eq(sqlite.text(&s, 1).unwrap(), "first"))
+    sqlite.finalize(s).unwrap()
+    sqlite.exec(&mut db, "DELETE FROM p WHERE id=3").unwrap()
+    assert(sqlite.changes(&db) == 1 && sqlite.total_changes(&db) == 9)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn without_rowid_options_and_renames() {
+    var db = sqlite.memory().unwrap()
+    assert(sqlite.exec(&mut db, "CREATE TABLE bad(v) WITHOUT ROWID").is_err())
+    assert(sqlite.exec(&mut db, "CREATE TABLE bad(k INTEGER PRIMARY KEY AUTOINCREMENT) WITHOUT ROWID").is_err())
+    assert(sqlite.exec(&mut db, "CREATE TABLE bad(k INTEGER PRIMARY KEY) WITHOUT ROWID STRICT").is_err())
+    sqlite.exec(&mut db, "CREATE TABLE t(k TEXT PRIMARY KEY) STRICT, WITHOUT ROWID; INSERT INTO t VALUES('abc'); ALTER TABLE t ADD COLUMN n INT DEFAULT 3; ALTER TABLE t RENAME COLUMN k TO label; ALTER TABLE t RENAME TO docs").unwrap()
+    assert(sqlite.exec(&mut db, "SELECT oid FROM docs").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO docs VALUES(NULL,2)").is_err())
+    assert(sqlite.exec(&mut db, "UPDATE docs SET n='wrong'").is_err())
+    var s = sqlite.query(&mut db, "SELECT n FROM docs WHERE label='abc'").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 3)
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}

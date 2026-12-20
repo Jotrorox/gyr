@@ -1,0 +1,914 @@
+// SQL scalar expressions. Keep token spans intact for column labels and
+// reuse them against each row in the scan, including aggregate arguments.
+use std.str
+use std.str.utf8
+use std.encoding.num
+use hal.host
+
+fn sql_precedence(op: &[u8]) -> u8 {
+    if str.eq_ignore_case(op, "or") { return 1 }
+    if str.eq_ignore_case(op, "and") { return 2 }
+    if str.eq(op, "=") || str.eq(op, "==") || str.eq(op, "<>") || str.eq(op, "!=") ||
+        str.eq_ignore_case(op, "is") || str.eq_ignore_case(op, "like") || str.eq_ignore_case(op, "glob") ||
+        str.eq_ignore_case(op, "match") || str.eq_ignore_case(op, "between") || str.eq_ignore_case(op, "in") { return 4 }
+    if str.eq_ignore_case(op, "escape") { return 5 }
+    if str.eq(op, "<") || str.eq(op, ">") || str.eq(op, "<=") || str.eq(op, ">=") { return 5 }
+    if str.eq(op, "&") || str.eq(op, "|") || str.eq(op, "<<") || str.eq(op, ">>") { return 6 }
+    if str.eq(op, "+") || str.eq(op, "-") { return 7 }
+    if str.eq(op, "*") || str.eq(op, "/") || str.eq(op, "%") { return 8 }
+    if str.eq(op, "->") || str.eq(op, "->>") || str.eq(op, "||") { return 9 }
+    0
+}
+
+fn sql_find(q: &Context, lo: usize, hi: usize, key: &[u8]) -> usize {
+    var depth: usize = 0
+    for i in lo..hi {
+        if depth == 0 && is(q, i, key) {
+            if !(i >= 2 && is(q, i, "from") && is(q, i - 1, "distinct") && (is(q, i - 2, "is") || is(q, i - 2, "not"))) { return i }
+        }
+        if is(q, i, "(") { depth += 1 }
+        if depth > 0 && is(q, i, ")") { depth -= 1 }
+    }
+    hi
+}
+
+fn sql_bool(v: bool) -> Cell { if v { int_cell(1) } else { int_cell(0) } }
+
+// Operators and CAST accept a leading numeric portion even when
+// affinity would leave the entire input as TEXT.
+fn numeric_prefix(s: &[u8], integer_only: bool) -> usize {
+    var i: usize = 0
+    if i < s.len() && (s[i] == 43 || s[i] == 45) { i += 1 }
+    while i < s.len() && str.is_digit(s[i]) { i += 1 }
+    if integer_only { return i }
+    if i < s.len() && s[i] == 46 {
+        i += 1
+        while i < s.len() && str.is_digit(s[i]) { i += 1 }
+    }
+    if i < s.len() && str.lower(s[i]) == 101 {
+        var j = i + 1
+        if j < s.len() && (s[j] == 43 || s[j] == 45) { j += 1 }
+        if j < s.len() && str.is_digit(s[j]) {
+            i = j
+            while i < s.len() && str.is_digit(s[i]) { i += 1 }
+        }
+    }
+    i
+}
+
+fn sql_numeric(v: Cell) -> Cell {
+    if v.kind != Kind.Text && v.kind != Kind.Blob { return v }
+    let bytes = str.trim_start(data(v))
+    let s = &bytes[0..numeric_prefix(bytes, false)]
+    if let Some(i) = str.parse_i64(s) { return int_cell(i) }
+    if let Some(f) = str.parse_f64(s) { return real_cell(f) }
+    int_cell(0)
+}
+
+fn truth(v: Cell) -> bool {
+    let n = sql_numeric(v)
+    n.kind == Kind.Integer && n.i != 0 || n.kind == Kind.Real && n.r != 0.0
+}
+
+fn sql_float(v: Cell) -> f64 {
+    let n = sql_numeric(v)
+    if n.kind == Kind.Real { n.r } else { n.i as f64 }
+}
+
+fn sql_integer(v: Cell) -> i64 {
+    if v.kind == Kind.Text || v.kind == Kind.Blob {
+        let bytes = str.trim_start(data(v))
+        let s = &bytes[0..numeric_prefix(bytes, true)]
+        if let Some(i) = str.parse_i64(s) { return i }
+        return bounded_integer(str.parse_f64(s).unwrap_or(0.0))
+    }
+    let n = sql_numeric(v)
+    if n.kind == Kind.Real { bounded_integer(n.r) } else { n.i }
+}
+
+fn sql_text(pool: &mut Pool, v: Cell) -> Result<Cell, Error> {
+    if v.kind == Kind.Blob { return Ok(Cell { kind: Kind.Text, ..v }) }
+    if v.kind == Kind.Text || v.kind == Kind.Null { return Ok(v) }
+    if v.kind == Kind.Integer {
+        var buf: [u8; >..] = []
+        str.push_i64(&mut buf, v.i)
+        return store_text(pool, &buf)
+    }
+    var buf: [u8; 64] = [0; 64]
+    let n = num.format_f64_bits(num.to_bits(v.r), &mut buf)
+    store_text(pool, &buf[0..n])
+}
+
+fn sql_math(op: &[u8], left: Cell, right: Cell) -> Cell {
+    let a = sql_numeric(left)
+    let b = sql_numeric(right)
+    // Integer-only operators read an integer prefix directly. Converting
+    // "123e2" through REAL first would incorrectly yield 12300.
+    let x = sql_integer(left)
+    let y = sql_integer(right)
+    if str.eq(op, "&") { return int_cell(x & y) }
+    if str.eq(op, "|") { return int_cell(x | y) }
+    if str.eq(op, "<<") || str.eq(op, ">>") {
+        let left_shift = str.eq(op, "<<") != (y < 0)
+        if y >= 64 || y <= -64 { return int_cell(if !left_shift && x < 0 { -1 } else { 0 }) }
+        if left_shift { return int_cell((x as u64 << y.abs()) as i64) }
+        return int_cell(x >> y.abs())
+    }
+    let integers = a.kind == Kind.Integer && b.kind == Kind.Integer
+    if str.eq(op, "%") {
+        if y == 0 { return NIL }
+        let m: i64 = if y == -1 { 0 } else { x % y }
+        return if integers { int_cell(m) } else { real_cell(m as f64) }
+    }
+    // Integer overflow promotes the operation to REAL.
+    if integers {
+        if str.eq(op, "+") { if let Some(n) = x +? y { return int_cell(n) } }
+        if str.eq(op, "-") { if let Some(n) = x -? y { return int_cell(n) } }
+        if str.eq(op, "*") { if let Some(n) = x *? y { return int_cell(n) } }
+        if str.eq(op, "/") && y != 0 && !(y == -1 && x == -9223372036854775807 - 1) { return int_cell(x / y) }
+    }
+    let f = sql_float(a)
+    let g = sql_float(b)
+    if str.eq(op, "+") { return real_cell(f + g) }
+    if str.eq(op, "-") { return real_cell(f - g) }
+    if str.eq(op, "*") { return real_cell(f * g) }
+    if g == 0.0 { return NIL }
+    real_cell(f / g)
+}
+
+fn sql_binary(q: &mut Context, op: &[u8], a: Cell, b: Cell, encoding: u32 = 1, collation: u8 = COLL_BINARY) -> Result<Cell, Error> {
+    if str.eq(op, "->") || str.eq(op, "->>") { return sql_json(q, op, &[a, b]) }
+    let missing = a.kind == Kind.Null || b.kind == Kind.Null
+    if str.eq_ignore_case(op, "is") { return Ok(sql_bool(disk_collated_compare(encoding, a, b, collation) == 0)) }
+    if str.eq_ignore_case(op, "or") {
+        if truth(a) || truth(b) { return Ok(int_cell(1)) }
+        return Ok(if missing { NIL } else { int_cell(0) })
+    }
+    if str.eq_ignore_case(op, "and") {
+        if a.kind != Kind.Null && !truth(a) || b.kind != Kind.Null && !truth(b) { return Ok(int_cell(0)) }
+        return Ok(if missing { NIL } else { int_cell(1) })
+    }
+    if missing { return Ok(NIL) }
+    if str.eq(op, "||") {
+        let left = sql_text(&mut q.pool, a)?
+        let right = sql_text(&mut q.pool, b)?
+        var buf: [u8; >..] = []
+        buf.extend(data(left))
+        buf.extend(data(right))
+        return store_text(&mut q.pool, &buf)
+    }
+    let c = disk_collated_compare(encoding, a, b, collation)
+    if str.eq(op, "=") || str.eq(op, "==") { return Ok(sql_bool(c == 0)) }
+    if str.eq(op, "<>") || str.eq(op, "!=") { return Ok(sql_bool(c != 0)) }
+    if str.eq(op, "<") { return Ok(sql_bool(c < 0)) }
+    if str.eq(op, ">") { return Ok(sql_bool(c > 0)) }
+    if str.eq(op, "<=") { return Ok(sql_bool(c <= 0)) }
+    if str.eq(op, ">=") { return Ok(sql_bool(c >= 0)) }
+    Ok(sql_math(op, a, b))
+}
+
+fn sql_scalar(q: &mut Context, name: &[u8], args: &[Cell], encoding: u32, collation: u8) -> Result<Cell, Error> {
+    // The optional unknown() function and sqlite_log() without an
+    // installed error logger both return SQL NULL. Other names still
+    // go through ordinary function resolution.
+    if str.eq_ignore_case(name, "unknown") || args.len() == 2 && str.eq_ignore_case(name, "sqlite_log") { return Ok(NIL) }
+    if args.len() == 1 && str.eq_ignore_case(name, "sqlite_compileoption_used") { return Ok(compile_option_used(args[0])) }
+    if args.len() == 1 && str.eq_ignore_case(name, "sqlite_compileoption_get") {
+        let i = sql_integer(args[0]) as i32
+        if i < 0 || i as usize >= COMPILE_OPTIONS.len() { return Ok(NIL) }
+        return Ok(literal(COMPILE_OPTIONS[i as usize]))
+    }
+    if name.len() >= 4 && str.eq_ignore_case(&name[0..4], "json") { return sql_json(q, name, args) }
+    if str.eq_ignore_case(name, "format") || str.eq_ignore_case(name, "printf") { return sql_printf(q, args) }
+    if date_function(name) { return sql_date(q, name, args) }
+    if args.len() == 0 {
+        if str.eq_ignore_case(name, "sqlite_version") { return Ok(literal("0.1.0")) }
+        if str.eq_ignore_case(name, "sqlite_source_id") { return Ok(literal("gyr-sqlite 0.1.0")) }
+        if str.eq_ignore_case(name, "random") { return sql_random() }
+        if str.eq_ignore_case(name, "pi") { return sql_math_function(name, args) }
+        if str.eq_ignore_case(name, "char") { return Ok(literal("")) }
+        if str.eq_ignore_case(name, "last_insert_rowid") { return Ok(int_cell(q.last_id)) }
+        if str.eq_ignore_case(name, "changes") { return Ok(int_cell(q.changes as i64)) }
+        if str.eq_ignore_case(name, "total_changes") { return Ok(int_cell(q.total as i64)) }
+        return Err(syntax())
+    }
+    let v = args[0]
+    let coalesce = str.eq_ignore_case(name, "coalesce") && args.len() >= 2
+    let pair = (str.eq_ignore_case(name, "ifnull") || str.eq_ignore_case(name, "nullif")) && args.len() == 2
+    let branch = str.eq_ignore_case(name, "iif") && args.len() == 3
+    let single = args.len() == 1 && (str.eq_ignore_case(name, "typeof") || str.eq_ignore_case(name, "abs") ||
+        str.eq_ignore_case(name, "round") || str.eq_ignore_case(name, "length") || str.eq_ignore_case(name, "upper") ||
+        str.eq_ignore_case(name, "lower") || str.eq_ignore_case(name, "trim") || str.eq_ignore_case(name, "hex"))
+    if !single && !pair && !branch && !coalesce { return extra_scalar(q, name, args, encoding, collation) }
+    if str.eq_ignore_case(name, "coalesce") || str.eq_ignore_case(name, "ifnull") {
+        for arg in args { if arg.kind != Kind.Null { return Ok(arg) } }
+        return Ok(NIL)
+    }
+    if args.len() == 2 && str.eq_ignore_case(name, "nullif") { return Ok(if disk_collated_compare(encoding, v, args[1], collation) == 0 { NIL } else { v }) }
+    if args.len() == 3 && str.eq_ignore_case(name, "iif") { return Ok(if truth(v) { args[1] } else { args[2] }) }
+    if str.eq_ignore_case(name, "typeof") {
+        return Ok(match v.kind {
+            Kind.Null => literal("null"),
+            Kind.Integer => literal("integer"),
+            Kind.Real => literal("real"),
+            Kind.Text => literal("text"),
+            Kind.Blob => literal("blob"),
+        })
+    }
+    if v.kind == Kind.Null {
+        if str.eq_ignore_case(name, "hex") { return Ok(literal("")) }
+        return Ok(NIL)
+    }
+    if str.eq_ignore_case(name, "abs") {
+        if v.kind == Kind.Integer {
+            if v.i == -9223372036854775807 - 1 { return Err(sql_error(1, "integer overflow")) }
+            return Ok(int_cell(v.i.abs()))
+        }
+        return Ok(real_cell(sql_float(v).abs()))
+    }
+    if str.eq_ignore_case(name, "round") { return Ok(real_cell(sql_float(v).round())) }
+    if str.eq_ignore_case(name, "length") && v.kind == Kind.Blob { return Ok(int_cell(v.len as i64)) }
+    let s = if v.kind == Kind.Text && encoding >= 2 && str.eq_ignore_case(name, "hex") { encoded_blob(&mut q.pool, v, encoding)? } else { sql_text(&mut q.pool, v)? }
+    let bytes = data(s)
+    if str.eq_ignore_case(name, "length") {
+        let n = str.find(bytes, 0).unwrap_or(bytes.len())
+        return Ok(int_cell(utf8.count(&bytes[0..n]).unwrap_or(n) as i64))
+    }
+    if str.eq_ignore_case(name, "upper") || str.eq_ignore_case(name, "lower") {
+        var out: [u8; >..] = []
+        let upper = str.eq_ignore_case(name, "upper")
+        for b in bytes { out.push(if upper { str.upper(b) } else { str.lower(b) }) }
+        return store_text(&mut q.pool, &out)
+    }
+    if str.eq_ignore_case(name, "trim") { return store_text(&mut q.pool, str.trim_byte(bytes, 32)) }
+    if str.eq_ignore_case(name, "hex") {
+        let hex: &[u8] = "0123456789ABCDEF"
+        var out: [u8; >..] = []
+        for b in bytes {
+            out.push(hex[(b >> 4) as usize])
+            out.push(hex[(b & 15) as usize])
+        }
+        return store_text(&mut q.pool, &out)
+    }
+    Err(sql_error(1, "no such function or wrong number of arguments"))
+}
+
+// Keep the affinity and the origin of each column's collation. IN
+// compares against the SELECT expressions, even on an empty input.
+struct SubColumn { type_sql: Cell, spelling: u8, affinity: Affinity, explicit: u8, declared: u8 }
+const NO_SUB_COLUMN: SubColumn = SubColumn { type_sql: NIL, spelling: 0, affinity: Affinity.None, explicit: COLL_UNSPECIFIED, declared: COLL_UNSPECIFIED }
+struct Subquery { metadata: usize, width: usize, at: usize, value: Cell, count: usize, list: usize, cache: usize, side: usize }
+
+fn save_projection(pool: &mut Pool, fields: &[SubColumn]) -> Result<usize, Error> {
+    if fields.len() == 0 { return Ok(0) }
+    let _ = reserve_bytes(pool, (8 - (pool.base + pool.used) % 8) % 8)?
+    let addr = reserve_bytes(pool, fields.len() * host.size_of<SubColumn>())?
+    let columns = host.view_mut_as<SubColumn, Pool>(pool, addr, fields.len())
+    for i in 0..fields.len() { columns[i] = fields[i] }
+    Ok(addr)
+}
+
+fn sub_column(q: &Context, sub: Subquery, i: usize) -> SubColumn {
+    if sub.metadata == 0 || i >= sub.width { return NO_SUB_COLUMN }
+    host.view_as<SubColumn, Context>(q, sub.metadata, sub.width)[i]
+}
+
+fn membership(encoding: u32, q: &mut Context, scope: &SqlScope, rows: [usize; 2], at: usize, value: Cell, a: Affinity, explicit: u8, declared: u8) -> Result<Cell, Error> {
+    for entry in scope.subs {
+        if entry.at != at { continue }
+        let sub = subquery_result(q, entry, rows)
+        if sub.width != 1 { return Err(sql_error(1, "subquery must return one column")) }
+        if sub.count == 0 { return Ok(int_cell(0)) }
+        if value.kind == Kind.Null { return Ok(NIL) }
+        let field = sub_column(q, sub, 0)
+        let aff = set_affinity(a, field.affinity)
+        let left = coerce(&mut q.pool, aff, value)?
+        let collation = comparison_order(explicit, field.explicit, declared, field.declared)
+        let items = host.view_as<Cell, Context>(q, sub.list, sub.count)
+        var result = int_cell(0)
+        for item in items {
+            if item.kind == Kind.Null { result = NIL; continue }
+            let v = coerce(&mut q.pool, aff, item)?
+            if disk_collated_compare(encoding, left, v, collation) == 0 { return Ok(int_cell(1)) }
+        }
+        return Ok(result)
+    }
+    Err(syntax())
+}
+struct JoinKey { left: usize, right: usize }
+// Output references are local to the SELECT being evaluated. During
+// HAVING, these store non-window result aliases. During projection and
+// ORDER BY they contain the already computed value of each OVER call.
+struct SqlOutput { expr: SqlRange, over: usize, value: Cell }
+struct SqlScope {
+    outputs: [SqlOutput; ..MAX_RESULT_COLUMNS],
+    join: JoinScope,
+    parent: ParentSource,
+    join_keys: [JoinKey; ..MAX_COLUMNS],
+    preserve: [bool; 2],
+    tables: [usize; 2],
+    aliases: [Cell; 2],
+    subs: [Subquery; ..16],
+    modifying: bool,
+    checking: bool,
+    aggregates: bool,
+}
+const EMPTY_SCOPE: SqlScope = SqlScope { outputs: [], join: NO_JOIN, parent: NO_PARENT, join_keys: [], preserve: [false, false], tables: [NO, NO], aliases: [NIL, NIL], subs: [], modifying: false, checking: false, aggregates: false }
+struct SqlPair { rows: [usize; 2], keys: [Cell; MAX_SORT_TERMS] }
+const EMPTY_PAIR: SqlPair = SqlPair { rows: [NO, NO], keys: [NIL; MAX_SORT_TERMS] }
+
+struct ColumnRef { side: usize, column: usize }
+
+// Resolve a reference separately from fetching it. This also resolves
+// names for an empty table and a NULL-extended side of an outer join.
+fn local_ref(db: &Store, scope: &SqlScope, prefix: &[u8], name: &[u8]) -> Result<ColumnRef, Error> {
+    if scope.join.width != 0 { return local_joined_ref(db, scope, prefix, name) }
+    var found = ColumnRef { side: NO, column: NO }
+    for side in 0..2 {
+        let t = scope.tables[side]
+        if t == NO { continue }
+        if scope.modifying {
+            let other = str.eq_ignore_case(prefix, "new") || str.eq_ignore_case(prefix, "excluded")
+            if scope.aliases[1].kind != Kind.Null {
+                if prefix.len() == 0 && side != 0 || prefix.len() != 0 && !str.eq_ignore_case(prefix, data(scope.aliases[side])) { continue }
+            } else if (side == 1) != other { continue }
+        } else if prefix.len() != 0 && !str.eq_ignore_case(prefix, data(scope.aliases[side])) { continue }
+        let col = find_column(&db.tables[t], name)
+        if col == NO && !row_id(&db.tables[t], name) { continue }
+        if found.side != NO {
+            if prefix.len() == 0 {
+                for key in scope.join_keys {
+                    if key.left == found.column && key.right == col {
+                        if scope.preserve[1] && !scope.preserve[0] { return Ok(ColumnRef { side: 1, column: col }) }
+                        return Ok(found)
+                    }
+                }
+            }
+            return Err(sql_error(1, "ambiguous column name"))
+        }
+        found = ColumnRef { side: side, column: col }
+    }
+    Ok(found)
+}
+
+// Source indices below MAX_JOIN_SOURCES refer to the current arm. Each
+// higher block refers to the same index in the next enclosing SELECT.
+// Ambiguity within a scope must not fall through to an outer column.
+#[recursive(max_depth = 12)]
+fn sql_resolve(db: &Store, scope: &SqlScope, prefix: &[u8], name: &[u8]) -> Result<ColumnRef, Error> {
+    let found = local_ref(db, scope, prefix, name)?
+    if found.side != NO { return Ok(found) }
+    if scope.parent.outer == 0 { return Err(sql_error(1, "no such column")) }
+    let c = sql_resolve(outer_image(scope), outer_scope(scope), prefix, name)?
+    if c.side < MAX_JOIN_SOURCES && scope.parent.observed != 0 {
+        var flag = scope.parent.observed
+        host.view_mut_as<u8, usize>(&mut flag, scope.parent.observed, 1)[0] = 1
+    }
+    Ok(ColumnRef { side: MAX_JOIN_SOURCES + c.side, column: c.column })
+}
+
+fn sql_column(db: &Store, scope: &SqlScope, rows: [usize; 2], prefix: &[u8], name: &[u8]) -> Result<Cell, Error> {
+    let c = sql_resolve(db, scope, prefix, name)?
+    Ok(resolved_value(db, scope, rows, c, prefix.len() == 0))
+}
+
+#[recursive(max_depth = 12)]
+fn resolved_value(db: &Store, scope: &SqlScope, rows: [usize; 2], c: ColumnRef, merged: bool) -> Cell {
+    if c.side >= MAX_JOIN_SOURCES {
+        return resolved_value(outer_image(scope), outer_scope(scope), scope.parent.rows, ColumnRef { side: c.side - MAX_JOIN_SOURCES, column: c.column }, merged)
+    }
+    if scope.join.width != 0 { return joined_value(db, scope, rows[0], c, merged) }
+    let r = rows[c.side]
+    // A FULL JOIN exposes the surviving key, while qualified column
+    // references always read only their own side of the join.
+    if r == NO && rows[1] != NO && merged && scope.preserve[0] && scope.preserve[1] {
+        for key in scope.join_keys {
+            if c.column == key.left { return db.rows[rows[1]].cells[key.right] }
+        }
+    }
+    if r == NO { return NIL }
+    if c.column == NO { return int_cell(db.rows[r].id) }
+    Cell { json_value: false, ..db.rows[r].cells[c.column] }
+}
+
+// Explicit COLLATE overrides either column declaration. Keep the
+// distinction between a BINARY column and a literal with no collation.
+fn explicit_collation(q: &Context, lo: usize, hi: usize) -> Result<u8, Error> {
+    if hi >= lo + 3 && is(q, hi - 2, "collate") { return collation_id(word(q, hi - 1)) }
+    var i = lo
+    while i + 1 < hi {
+        if is(q, i, "(") && subquery_start(q, i + 1) { i = end_group(q, i, hi)? + 1; continue }
+        if is(q, i, "collate") { return collation_id(word(q, i + 1)) }
+        i += 1
+    }
+    Ok(COLL_UNSPECIFIED)
+}
+
+fn bare_reference(q: &Context, start: usize, end: usize, collation: bool) -> SqlRange {
+    var lo = start
+    var hi = end
+    while lo < hi {
+        if hi >= lo + 3 && is(q, hi - 2, "collate") { hi -= 2; continue }
+        if hi > lo + 1 && is(q, lo, "(") && is(q, hi - 1, ")") { lo += 1; hi -= 1; continue }
+        if collation && is(q, lo, "+") { lo += 1; continue }
+        if collation && hi >= lo + 6 && is(q, lo, "cast") && is(q, lo + 1, "(") && is(q, hi - 1, ")") {
+            lo += 2
+            hi = sql_find(q, lo, hi - 1, "as")
+            continue
+        }
+        break
+    }
+    SqlRange { lo: lo, hi: hi }
+}
+
+fn declared_collation(db: &Store, q: &Context, scope: &SqlScope, start: usize, end: usize) -> u8 {
+    let r = bare_reference(q, start, end, true)
+    if r.lo >= r.hi || !sql_ref(q, r.lo) || r.hi != r.lo + 1 && !(r.hi == r.lo + 3 && is(q, r.lo + 1, ".")) { return COLL_UNSPECIFIED }
+    let prefix = if r.hi == r.lo + 1 { NIL } else { tok(q, r.lo).value }
+    if let Ok(c) = sql_resolve(db, scope, data(prefix), word(q, r.hi - 1)) {
+        if c.column == NO { return COLL_BINARY }
+        let t = source_table(scope, c.side)
+        return db.tables[t].cols[c.column].collation
+    }
+    COLL_UNSPECIFIED
+}
+
+fn expr_collation(db: &Store, q: &Context, scope: &SqlScope, lo: usize, hi: usize) -> Result<u8, Error> {
+    let id = explicit_collation(q, lo, hi)?
+    if id != COLL_UNSPECIFIED { return Ok(id) }
+    Ok(declared_collation(db, q, scope, lo, hi))
+}
+
+fn comparison_order(left: u8, right: u8, left_declared: u8, right_declared: u8) -> u8 {
+    if left != COLL_UNSPECIFIED { return left }
+    if right != COLL_UNSPECIFIED { return right }
+    if left_declared != COLL_UNSPECIFIED { return left_declared }
+    right_declared
+}
+
+fn comparison_collation(db: &Store, q: &Context, scope: &SqlScope, lo: usize, mid: usize, right: usize, hi: usize) -> Result<u8, Error> {
+    let left = explicit_collation(q, lo, mid)?
+    if left != COLL_UNSPECIFIED { return Ok(left) }
+    let other = explicit_collation(q, right, hi)?
+    if other != COLL_UNSPECIFIED { return Ok(other) }
+    let id = declared_collation(db, q, scope, lo, mid)
+    if id != COLL_UNSPECIFIED { return Ok(id) }
+    Ok(declared_collation(db, q, scope, right, hi))
+}
+
+fn ref_affinity(db: &Store, q: &Context, scope: &SqlScope, start: usize, end: usize) -> Affinity {
+    let r = bare_reference(q, start, end, false)
+    let lo = r.lo
+    let hi = r.hi
+    if lo >= hi || !sql_ref(q, lo) { return Affinity.None }
+    if lo > 0 && subquery_start(q, lo) {
+        for sub in scope.subs {
+            if sub.at == lo - 1 { return sub_column(q, sub, 0).affinity }
+        }
+        return Affinity.None
+    }
+    if is(q, lo, "cast") && is(q, lo + 1, "(") && is(q, hi - 1, ")") {
+        let sep = sql_find(q, lo + 2, hi - 1, "as")
+        if sep < hi - 1 { return cast_type(q, sep + 1, hi - 1).unwrap_or(Affinity.None) }
+    }
+    if hi != lo + 1 && !(hi == lo + 3 && is(q, lo + 1, ".")) { return Affinity.None }
+    let prefix = if hi == lo + 1 { NIL } else { tok(q, lo).value }
+    if let Ok(c) = sql_resolve(db, scope, data(prefix), word(q, hi - 1)) {
+        if c.column == NO { return Affinity.Integer }
+        let t = source_table(scope, c.side)
+        return column_affinity(&db.tables[t], c.column)
+    }
+    Affinity.None
+}
+
+fn comparison_operand(pool: &mut Pool, a: Cell, own: Affinity, other: Affinity) -> Result<Cell, Error> {
+    if own == Affinity.None || own == Affinity.Text {
+        if other == Affinity.Integer || other == Affinity.Real || other == Affinity.Numeric {
+            return coerce(pool, Affinity.Numeric, a)
+        }
+        if own == Affinity.None && other == Affinity.Text && a.kind != Kind.Blob { return sql_text(pool, a) }
+    }
+    Ok(a)
+}
+
+fn sql_aggregate_name(q: &Context, i: usize) -> bool {
+    if (is(q, i, "min") || is(q, i, "max")) && is(q, i + 1, "(") {
+        if let Ok(end) = end_group(q, i + 1, q.ntok) {
+            if sql_find(q, i + 2, end, ",") < end { return false }
+        }
+    }
+    is(q, i, "count") || is(q, i, "min") || is(q, i, "max") || is(q, i, "sum") || is(q, i, "total") || is(q, i, "avg") || rebuild_aggregate(q, i)
+}
+
+// Locate the outermost, loosest binding operator. Equal precedence
+// associates to the left, so the last operator is the split point.
+fn sql_split(q: &Context, lo: usize, hi: usize) -> Result<usize, Error> {
+    var depth: usize = 0
+    var best: u8 = 255
+    var at = hi
+    var unary = true
+    var between = false
+    var cases: usize = 0
+    for i in lo..hi {
+        if is(q, i, "case") { cases += 1 }
+        if cases != 0 {
+            if is(q, i, "end") { cases -= 1; unary = false }
+            continue
+        }
+        if is(q, i, "(") { depth += 1; continue }
+        if is(q, i, ")") {
+            if depth == 0 { return Err(syntax()) }
+            depth -= 1
+            unary = false
+            continue
+        }
+        if depth != 0 { continue }
+        let t = tok(q, i)
+        var prec: u8 = 0
+        if t.tag == Tag.Word || t.tag == Tag.Symbol { prec = sql_precedence(word(q, i)) }
+        // ESCAPE belongs to the LIKE operator and takes one expression.
+        if is(q, i, "escape") { unary = true; continue }
+        // The postfix NULL tests bind like equality, ending the whole
+        // preceding expression unless a weaker AND or OR separates it.
+        if !unary && (is(q, i, "isnull") || is(q, i, "notnull") || is(q, i, "not") && i + 1 < hi && is(q, i + 1, "null")) {
+            if best >= 4 { best = 255; at = hi }
+            continue
+        }
+        if is(q, i, "between") { between = true }
+        if between && is(q, i, "and") { between = false; unary = true; continue }
+        if !unary && prec > 0 && prec <= best {
+            at = i
+            best = prec
+        }
+        unary = prec != 0 || is(q, i, "~") || (unary && is(q, i, "not"))
+    }
+    if depth != 0 || cases != 0 { return Err(syntax()) }
+    if is(q, lo, "not") && best > 2 { return Ok(hi) }
+    Ok(at)
+}
+
+fn case_keyword(q: &Context, lo: usize, hi: usize) -> usize {
+    var depth: usize = 0
+    for i in lo..hi {
+        if depth == 0 && (is(q, i, "when") || is(q, i, "then") || is(q, i, "else")) { return i }
+        if is(q, i, "case") { depth += 1 }
+        if is(q, i, "end") && depth > 0 { depth -= 1 }
+    }
+    hi
+}
+
+// Walk all branches at prepare time, but evaluate only the chosen branch
+// at runtime, both for CASE x WHEN and for CASE WHEN predicates.
+#[recursive(max_depth = 72)]
+fn sql_case(db: &Store, q: &mut Context, scope: &SqlScope, rows: [usize; 2], group: &[SqlPair], lo: usize, hi: usize, depth: usize) -> Result<Cell, Error> {
+    let end = hi - 1
+    if !is(q, end, "end") { return Err(syntax()) }
+    var i = case_keyword(q, lo + 1, end)
+    if i == end || !is(q, i, "when") { return Err(syntax()) }
+    let searched = i == lo + 1
+    let base_end = i
+    let base = if searched { NIL } else { sql_expr(db, q, scope, rows, group, lo + 1, i, depth + 1)? }
+    while i < end && is(q, i, "when") {
+        let then_at = case_keyword(q, i + 1, end)
+        if then_at == end || !is(q, then_at, "then") { return Err(syntax()) }
+        let v = sql_expr(db, q, scope, rows, group, i + 1, then_at, depth + 1)?
+        var chosen = truth(v)
+        if !searched {
+            let lhs_type = ref_affinity(db, q, scope, lo + 1, base_end)
+            let rhs_type = ref_affinity(db, q, scope, i + 1, then_at)
+            let lhs = comparison_operand(&mut q.pool, base, lhs_type, rhs_type)?
+            let rhs = comparison_operand(&mut q.pool, v, rhs_type, lhs_type)?
+            let coll = comparison_collation(db, q, scope, lo + 1, base_end, i + 1, then_at)?
+            chosen = lhs.kind != Kind.Null && disk_collated_compare(db.encoding, lhs, rhs, coll) == 0
+        }
+        i = case_keyword(q, then_at + 1, end)
+        if chosen || scope.checking {
+            let result = sql_expr(db, q, scope, rows, group, then_at + 1, i, depth + 1)?
+            if !scope.checking { return Ok(result) }
+        }
+    }
+    if i == end { return Ok(NIL) }
+    if !is(q, i, "else") { return Err(syntax()) }
+    sql_expr(db, q, scope, rows, group, i + 1, end, depth + 1)
+}
+
+// A real input name takes precedence over a GROUP BY or HAVING
+// alias. Keep ambiguous input names for the normal resolver to reject.
+fn input_name(db: &Store, scope: &SqlScope, name: &[u8]) -> bool {
+    let n: usize = if scope.join.width == 0 { 2 } else { scope.join.width }
+    for i in 0..n {
+        let t = source_table(scope, i)
+        if t != NO && (find_column(&db.tables[t], name) != NO || row_id(&db.tables[t], name)) { return true }
+    }
+    scope.parent.outer != 0 && sql_resolve(db, scope, "", name).is_ok()
+}
+
+#[recursive(max_depth = 72)]
+fn aliased_value(db: &Store, q: &mut Context, scope: &SqlScope, rows: [usize; 2], group: &[SqlPair], name: &[u8], depth: usize) -> Result<Cell, Error> {
+    if input_name(db, scope, name) { return sql_column(db, scope, rows, "", name) }
+    for out in scope.outputs {
+        if out.over == NO && str.eq_ignore_case(data(out.value), name) {
+            var inner: SqlScope = scope
+            inner.outputs = []
+            return sql_expr(db, q, &inner, rows, group, out.expr.lo, out.expr.hi, depth + 1)
+        }
+    }
+    sql_column(db, scope, rows, "", name)
+}
+
+#[recursive(max_depth = 72)]
+fn sql_expr(db: &Store, q: &mut Context, scope: &SqlScope, rows: [usize; 2], group: &[SqlPair], lo: usize, hi: usize, depth: usize) -> Result<Cell, Error> {
+    if depth > 30 { return Err(Error.TooLarge) }
+    if lo >= hi { return Err(syntax()) }
+    for out in scope.outputs {
+        if out.over != NO && out.expr.lo == lo && out.expr.hi == hi {
+            if !scope.aggregates { return Err(sql_error(1, "misuse of window function")) }
+            return Ok(out.value)
+        }
+    }
+    let head = tok(q, lo)
+    if hi == lo + 1 {
+        if scope.checking && head.tag != Tag.Word && head.tag != Tag.Quoted && head.tag != Tag.Symbol { return Ok(NIL) }
+        match head.tag {
+            Tag.Param => return Ok(q.params[head.index - 1]),
+            Tag.Number | Tag.String | Tag.Blob => return Ok(head.value),
+            Tag.Word | Tag.Quoted => {
+                if is(q, lo, "current_date") || is(q, lo, "current_time") || is(q, lo, "current_timestamp") {
+                    return sql_date(q, word(q, lo), &[])
+                }
+                if is(q, lo, "null") { return Ok(NIL) }
+                if (is(q, lo, "true") || is(q, lo, "false")) && !input_name(db, scope, word(q, lo)) { return Ok(sql_bool(is(q, lo, "true"))) }
+                if is(q, lo, "rank") && !input_name(db, scope, word(q, lo)) {
+                    return fts_aux(db, q, scope, rows, "", "rank", &[])
+                }
+                if q.stored_expression && scope.checking {
+                    let ref = sql_resolve(db, scope, "", word(q, lo))?
+                    if q.forbid_rowid && ref.column == NO { return Err(sql_error(1, "rowid is not a declared column")) }
+                    if ref.column != NO { q.dependencies = q.dependencies | (1 << ref.column) }
+                }
+                if scope.outputs.len() > 0 && scope.outputs[0].over == NO { return aliased_value(db, q, scope, rows, group, word(q, lo), depth) }
+                return sql_column(db, scope, rows, "", word(q, lo))
+            }
+            _ => return Err(syntax()),
+        }
+    }
+    if hi == lo + 3 && is(q, lo + 1, ".") { return sql_column(db, scope, rows, word(q, lo), word(q, lo + 2)) }
+    let at = sql_split(q, lo, hi)?
+    if at < hi {
+        // Long conjunctions are common in joins. Fold the left spine
+        // iteratively so only nested expressions count toward the depth cap.
+        if hi - lo > 32 && (is(q, at, "and") || is(q, at, "or")) {
+            var terms: [SqlRange; ..64] = []
+            var end = hi
+            var split = at
+            let op = word(q, at)
+            while terms.len() < 64 && split < end && is(q, split, op) {
+                terms.push(SqlRange { lo: split + 1, hi: end })
+                end = split
+                split = sql_split(q, lo, end)?
+            }
+            var value = sql_expr(db, q, scope, rows, group, lo, end, depth + 1)?
+            for i in (0..terms.len()).rev() {
+                let part = terms[i]
+                let rhs = sql_expr(db, q, scope, rows, group, part.lo, part.hi, depth + 1)?
+                value = sql_binary(q, op, value, rhs)?
+            }
+            return Ok(value)
+        }
+        var negate = is(q, at - 1, "not") || is(q, at, "is") && is(q, at + 1, "not")
+        let mid = if is(q, at - 1, "not") { at - 1 } else { at }
+        var right = if is(q, at, "is") && negate { at + 2 } else { at + 1 }
+        if is(q, at, "is") && is(q, right, "distinct") && is(q, right + 1, "from") {
+            negate = !negate
+            right += 2
+        }
+        if is(q, at, "match") {
+            let pattern = sql_expr(db, q, scope, rows, group, right, hi, depth + 1)?
+            let v = fts_match(db, q, scope, rows, lo, mid, pattern)?
+            return Ok(if negate { sql_bool(!truth(v)) } else { v })
+        }
+        if is(q, lo, "(") && is(q, mid - 1, ")") && (sql_precedence(word(q, at)) == 4 || sql_precedence(word(q, at)) == 5) && !is(q, at, "like") && !is(q, at, "glob") {
+            let lhs = row_value_range(q, lo, mid)
+            var vector = lhs.hi != 0
+            if vector && subquery_start(q, lhs.lo) {
+                vector = false
+                for e in scope.subs {
+                    if e.at == lhs.lo - 1 { vector = subquery_result(q, e, rows).width > 1; break }
+                }
+            }
+            if vector {
+                let v = row_predicate(db, q, scope, rows, group, lhs, at, right, hi, depth)?
+                return Ok(if negate && v.kind != Kind.Null { sql_bool(!truth(v)) } else { v })
+            }
+        }
+        let a = sql_expr(db, q, scope, rows, group, lo, mid, depth + 1)?
+        var result = NIL
+        if is(q, at, "like") || is(q, at, "glob") {
+            let glob = is(q, at, "glob")
+            let marker = sql_find(q, right, hi, "escape")
+            let pattern = sql_expr(db, q, scope, rows, group, right, marker, depth + 1)?
+            if marker == hi {
+                result = sql_pattern(q, glob, &[pattern, a], scope.checking)?
+            } else {
+                let escape = sql_expr(db, q, scope, rows, group, marker + 1, hi, depth + 1)?
+                result = sql_pattern(q, glob, &[pattern, a, escape], scope.checking)?
+            }
+        } else if is(q, at, "between") {
+            let and_pos = sql_find(q, right, hi, "and")
+            if and_pos == hi { return Err(syntax()) }
+            let low = sql_expr(db, q, scope, rows, group, right, and_pos, depth + 1)?
+            let high = sql_expr(db, q, scope, rows, group, and_pos + 1, hi, depth + 1)?
+            let own = ref_affinity(db, q, scope, lo, mid)
+            let lower = ref_affinity(db, q, scope, right, and_pos)
+            let upper = ref_affinity(db, q, scope, and_pos + 1, hi)
+            let age = comparison_operand(&mut q.pool, a, own, lower)?
+            let ale = comparison_operand(&mut q.pool, a, own, upper)?
+            let min_value = comparison_operand(&mut q.pool, low, lower, own)?
+            let max_value = comparison_operand(&mut q.pool, high, upper, own)?
+            let ge = sql_binary(q, ">=", age, min_value, db.encoding, comparison_collation(db, q, scope, lo, mid, right, and_pos)?)?
+            let le = sql_binary(q, "<=", ale, max_value, db.encoding, comparison_collation(db, q, scope, lo, mid, and_pos + 1, hi)?)?
+            result = sql_binary(q, "and", ge, le)?
+        } else if is(q, at, "in") {
+            if !is(q, right, "(") || !is(q, hi - 1, ")") || is(q, hi - 2, ",") { return Err(syntax()) }
+            let a_type = ref_affinity(db, q, scope, lo, mid)
+            if subquery_start(q, right + 1) {
+                if scope.modifying && scope.checking { return Ok(NIL) }
+                result = membership(db.encoding, q, scope, rows, right, a, a_type, explicit_collation(q, lo, mid)?, declared_collation(db, q, scope, lo, mid))?
+                if negate && result.kind != Kind.Null { return Ok(sql_bool(!truth(result))) }
+                return Ok(result)
+            }
+            var i = right + 1
+            let values = is(q, i, "values")
+            if values { i += 1; if i >= hi - 1 { return Err(syntax()) } }
+            let first = sql_find(q, i, hi - 1, ",")
+            var coll = expr_collation(db, q, scope, lo, mid)?
+            var aff = a_type
+            if values {
+                // VALUES takes the first expression without affinity,
+                // or the last expression if every arm has a type.
+                var pos = i
+                loop {
+                    let end = sql_find(q, pos, hi - 1, ",")
+                    let other = ref_affinity(db, q, scope, pos, end)
+                    if other == Affinity.None || end == hi - 1 {
+                        aff = set_affinity(a_type, other)
+                        coll = comparison_collation(db, q, scope, lo, mid, pos, end)?
+                        break
+                    }
+                    pos = end + 1
+                }
+            } else if first == hi - 1 {
+                // A single item is rewritten to an equality comparison.
+                let id = explicit_collation(q, i, first)?
+                if id != COLL_UNSPECIFIED && explicit_collation(q, lo, mid)? == COLL_UNSPECIFIED { coll = id }
+            }
+            let left = if values { coerce(&mut q.pool, aff, a)? } else { a }
+            result = int_cell(0)
+            while i < hi - 1 {
+                let j = sql_find(q, i, hi - 1, ",")
+                if values && end_group(q, i, j)? != j - 1 { return Err(syntax()) }
+                let b = sql_expr(db, q, scope, rows, group, i, j, depth + 1)?
+                if left.kind == Kind.Null || b.kind == Kind.Null {
+                    result = NIL
+                } else if disk_collated_compare(db.encoding, left, coerce(&mut q.pool, aff, b)?, coll) == 0 {
+                    result = int_cell(1)
+                    if !scope.checking { break }
+                }
+                i = j + 1
+            }
+        } else {
+            let b = sql_expr(db, q, scope, rows, group, right, hi, depth + 1)?
+            let rhs = bare_reference(q, right, hi, false)
+            if is(q, at, "is") && rhs.lo + 1 == rhs.hi && (is(q, rhs.lo, "true") || is(q, rhs.lo, "false")) && !input_name(db, scope, word(q, rhs.lo)) {
+                let yes = a.kind != Kind.Null && truth(a) == is(q, rhs.lo, "true")
+                return Ok(sql_bool(yes != negate))
+            }
+            let op = word(q, at)
+            let prec = sql_precedence(op)
+            if prec == 4 || prec == 5 {
+                let left_type = ref_affinity(db, q, scope, lo, mid)
+                let right_type = ref_affinity(db, q, scope, right, hi)
+                let left_value = comparison_operand(&mut q.pool, a, left_type, right_type)?
+                let right_value = comparison_operand(&mut q.pool, b, right_type, left_type)?
+                result = sql_binary(q, op, left_value, right_value, db.encoding, comparison_collation(db, q, scope, lo, mid, right, hi)?)?
+            } else {
+                result = sql_binary(q, op, a, b)?
+            }
+        }
+        if negate && result.kind != Kind.Null { return Ok(sql_bool(!truth(result))) }
+        return Ok(result)
+    }
+    if hi >= lo + 3 && is(q, hi - 2, "collate") {
+        let _ = collation_id(word(q, hi - 1))?
+        return sql_expr(db, q, scope, rows, group, lo, hi - 2, depth + 1)
+    }
+    if is(q, lo, "exists") && is(q, lo + 1, "(") && is(q, hi - 1, ")") {
+        if scope.modifying && scope.checking { return Ok(NIL) }
+        for sub in scope.subs { if sub.at == lo + 1 { return Ok(sql_bool(subquery_result(q, sub, rows).count != 0)) } }
+        return Err(syntax())
+    }
+    if is(q, lo, "not") {
+        let v = sql_expr(db, q, scope, rows, group, lo + 1, hi, depth + 1)?
+        return Ok(if v.kind == Kind.Null { NIL } else { sql_bool(!truth(v)) })
+    }
+    if is(q, hi - 1, "isnull") || is(q, hi - 1, "notnull") || is(q, hi - 2, "not") && is(q, hi - 1, "null") && hi > lo + 2 {
+        let end = if is(q, hi - 1, "null") { hi - 2 } else { hi - 1 }
+        let value = sql_expr(db, q, scope, rows, group, lo, end, depth + 1)?
+        return Ok(sql_bool((value.kind == Kind.Null) == is(q, hi - 1, "isnull")))
+    }
+    if is(q, lo, "case") { return sql_case(db, q, scope, rows, group, lo, hi, depth + 1) }
+    if is(q, lo, "(") && is(q, hi - 1, ")") {
+        if scope.modifying && scope.checking && subquery_start(q, lo + 1) { return Ok(NIL) }
+        for s in scope.subs {
+            if s.at != lo { continue }
+            let sub = subquery_result(q, s, rows)
+            if sub.width != 1 { return Err(sql_error(1, "subquery must return one column")) }
+            return Ok(sub.value)
+        }
+        return sql_expr(db, q, scope, rows, group, lo + 1, hi - 1, depth + 1)
+    }
+    if is(q, lo, "-") || is(q, lo, "+") || is(q, lo, "~") {
+        let a = sql_expr(db, q, scope, rows, group, lo + 1, hi, depth + 1)?
+        if a.kind == Kind.Null || is(q, lo, "+") { return Ok(a) }
+        if is(q, lo, "-") && hi == lo + 2 && minimum_magnitude(data(tok(q, lo + 1).raw)) {
+            return Ok(int_cell(-9223372036854775807 - 1))
+        }
+        if is(q, lo, "~") { return Ok(int_cell(sql_integer(a) ^ -1)) }
+        return Ok(sql_math("-", int_cell(0), a))
+    }
+    if !is(q, lo + 1, "(") || !is(q, hi - 1, ")") { return Err(syntax()) }
+    if sql_aggregate_name(q, lo) {
+        var state = EMPTY_AGGREGATE
+        return sql_aggregate(db, q, scope, group, lo, hi, depth + 1, &mut state)
+    }
+    if is(q, lo, "cast") {
+        let sep = sql_find(q, lo + 2, hi - 1, "as")
+        if sep == hi - 1 { return Err(syntax()) }
+        let target = cast_type(q, sep + 1, hi - 1)?
+        let a = sql_expr(db, q, scope, rows, group, lo + 2, sep, depth + 1)?
+        return sql_cast(&mut q.pool, target, a, db.encoding)
+    }
+    if is(q, hi - 2, ",") { return Err(syntax()) }
+    let base = q.scalar_top
+    let result = sql_call(db, q, scope, rows, group, lo, hi, depth, base)
+    q.scalar_top = base
+    result
+}
+
+#[recursive(max_depth = 72)]
+fn sql_call(db: &Store, q: &mut Context, scope: &SqlScope, rows: [usize; 2], group: &[SqlPair], lo: usize, hi: usize, depth: usize, base: usize) -> Result<Cell, Error> {
+    var n: usize = 0
+    let compares = is(q, lo, "nullif") || is(q, lo, "min") || is(q, lo, "max")
+    var coll = COLL_UNSPECIFIED
+    var i = lo + 2
+    let fts = is(q, lo, "bm25") || is(q, lo, "highlight") || is(q, lo, "snippet")
+    if fts {
+        if i >= hi - 1 || !identifier(q, i) || i + 1 < hi - 1 && !is(q, i + 1, ",") { return Err(syntax()) }
+        i += 2
+    }
+    while i < hi - 1 {
+        if n == 1000 || base + n == q.scalar_args.len() { return Err(sql_error(1, "too many arguments on function")) }
+        let j = sql_find(q, i, hi - 1, ",")
+        let branch = is(q, lo, "iif") || is(q, lo, "if")
+        let skip = branch && n % 2 == 1 && !truth(q.scalar_args[base + n - 1]) && !scope.checking
+        let v = if skip { NIL } else { sql_expr(db, q, scope, rows, group, i, j, depth + 1)? }
+        if !scope.checking {
+            if branch && n % 2 == 1 && !skip { return Ok(v) }
+            if (is(q, lo, "coalesce") || is(q, lo, "ifnull")) && v.kind != Kind.Null { return Ok(v) }
+        }
+        if compares && coll == COLL_UNSPECIFIED { coll = expr_collation(db, q, scope, i, j)? }
+        q.scalar_args[base + n] = v
+        n += 1
+        q.scalar_top = base + n
+        i = j + 1
+    }
+    let args = &q.scalar_args[base..base + n]
+    if is(q, lo, "like") || is(q, lo, "glob") { return sql_pattern(q, is(q, lo, "glob"), args, scope.checking) }
+    if fts { return fts_aux(db, q, scope, rows, word(q, lo + 2), word(q, lo), args) }
+    if is(q, lo, "rtreecheck") {
+        if q.stored_expression { return Err(non_deterministic()) }
+        if scope.checking { return Ok(NIL) }
+        return rtree_check(db, args)
+    }
+    if scope.checking {
+        if (is(q, lo, "json_object") || is(q, lo, "jsonb_object")) && args.len() % 2 == 0 { return Ok(NIL) }
+        if is(q, lo, "json_valid") && args.len() == 2 { return Ok(NIL) }
+    }
+    sql_scalar(q, word(q, lo), args, db.encoding, coll)
+}
+
+fn eval(db: &Store, q: &mut Context, lo: usize, hi: usize, row: usize, other: usize) -> Result<Cell, Error> {
+    var scope = EMPTY_SCOPE
+    scope.modifying = true
+    scope.subs = q.write_subs
+    if row != NO { scope.tables[0] = db.rows[row].table }
+    if other != NO { scope.tables[1] = db.rows[other].table }
+    sql_expr(db, q, &scope, [row, other], &[], lo, hi, 0)
+}
+
+// Capture a subquery result in the parent statement's arena.
+fn aggregate_cells(q: &mut Context, n: usize) -> Result<&mut mapped [Cell], Error> {
+    let _ = reserve_bytes(&mut q.pool, (8 - (q.pool.base + q.pool.used) % 8) % 8)?
+    let start = reserve_bytes(&mut q.pool, n * host.size_of<Cell>())?
+    Ok(host.view_mut_as<Cell, Context>(q, start, n))
+}

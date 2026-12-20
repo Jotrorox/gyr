@@ -1,0 +1,528 @@
+// SQLite file format 3, big-endian byte order. Record integers are signed,
+// but rowids, sizes and serial type codes use SQLite's MSB-first varint.
+// https://sqlite.org/fileformat2.html
+use std.bytes
+use std.encoding.num
+use std.str
+
+const DEFAULT_PAGE: usize = 4096
+const DISK_MAX: usize = 128 * 1024 * 1024
+
+fn store_page_size(db: &Store) -> usize {
+    if db.page_size == 0 { DEFAULT_PAGE } else { db.page_size }
+}
+
+// In the main file 0x0001 represents a 64 KiB page. The WAL and
+// rollback journal store the actual number in a 32-bit field.
+fn disk_page_size(image: &[u8]) -> usize {
+    let n = bytes.get_u16be(image, 16) as usize
+    if n == 1 { 65536 } else { n }
+}
+
+fn valid_page_size(n: usize) -> bool { n >= 512 && n <= 65536 && (n & (n - 1)) == 0 }
+
+fn malformed() -> Error { sql_error(11, "database disk image is malformed") }
+fn unsupported_file() -> Error { sql_error(1, "unsupported SQLite file or schema") }
+
+fn disk_varint_size(n: u64) -> usize {
+    if n >= 0x0100000000000000 { return 9 }
+    var v = n
+    var m: usize = 1
+    while v >= 128 { m += 1; v = v >> 7 }
+    m
+}
+
+fn disk_varint(out: &mut [u8; >..], n: u64) {
+    var m = disk_varint_size(n)
+    var v = n
+    if m == 9 { v = v >> 8; m = 8 }
+    while m > 0 {
+        m -= 1
+        let bits = ((v >> (m * 7)) & 127) as u8
+        if m > 0 || n >= 0x0100000000000000 { out.push(bits | 128) } else { out.push(bits) }
+    }
+    if n >= 0x0100000000000000 { out.push(n as u8) }
+}
+
+fn disk_read_varint(s: &[u8], at: &mut usize) -> Result<u64, Error> {
+    var v: u64 = 0
+    for i in 0..9 {
+        if at >= s.len() { return Err(malformed()) }
+        let b = s[at]
+        at += 1
+        // The last byte has eight payload bits and no continuation bit.
+        if i == 8 { return Ok((v << 8) | b as u64) }
+        v = (v << 7) | (b & 127) as u64
+        if b < 128 { return Ok(v) }
+    }
+    Err(malformed())
+}
+
+fn disk_local(n: usize, page: usize, index: bool) -> usize {
+    let high = if index { (page - 12) * 64 / 255 - 23 } else { page - 35 }
+    if n <= high { return n }
+    let low = (page - 12) * 32 / 255 - 23
+    let k = low + (n - low) % (page - 4)
+    if k <= high { k } else { low }
+}
+
+fn serial_size(t: usize) -> usize {
+    if t >= 12 { return (t - 12) / 2 }
+    match t {
+        5 => 6,
+        6 | 7 => 8,
+        8 | 9 => 0,
+        _ => t,
+    }
+}
+
+fn serial_type(c: Cell) -> usize {
+    match c.kind {
+        Kind.Text => 13 + 2 * c.len,
+        Kind.Blob => 12 + 2 * c.len,
+        Kind.Null => 0,
+        Kind.Real => 7,
+        Kind.Integer => {
+            let x = c.i
+            if x == 0 || x == 1 { return 8 + x as usize }
+            if x >= -128 && x < 128 { return 1 }
+            if x >= -32768 && x < 32768 { return 2 }
+            if x >= -8388608 && x < 8388608 { return 3 }
+            if x >= -2147483648 && x < 2147483648 { return 4 }
+            if x >= -140737488355328 && x < 140737488355328 { return 5 }
+            6
+        }
+    }
+}
+
+fn pack_record(cells: &[Cell], ipk: usize, encoding: u32, out: &mut [u8; >..]) -> Result<(), Error> {
+    var tags: [usize; DISK_FIELDS] = [0; DISK_FIELDS]
+    var lengths: usize = 0
+    var body: usize = 0
+    for j in 0..cells.len() {
+        if cells[j].kind == Kind.Text && encoding >= 2 && j != ipk {
+            tags[j] = 13 + 2 * disk_utf16_len(data(cells[j]))?
+        } else if j != ipk { tags[j] = serial_type(cells[j]) }
+        lengths += disk_varint_size(tags[j] as u64)
+        body += serial_size(tags[j])
+    }
+    if body > DISK_MAX { return Err(Error.TooLarge) }
+    let header = lengths + disk_varint_size((lengths + 1) as u64)
+    disk_varint(out, header as u64)
+    for j in 0..cells.len() { disk_varint(out, tags[j] as u64) }
+    for j in 0..cells.len() {
+        let c = cells[j]
+        if c.kind == Kind.Text && encoding >= 2 && j != ipk {
+            disk_utf16_write(data(c), encoding, out)
+        } else if tags[j] >= 12 {
+            out.extend(data(c))
+        } else {
+            let bits = if tags[j] == 7 { num.to_bits(c.r) } else { c.i as u64 }
+            var n = serial_size(tags[j])
+            while n > 0 { n -= 1; out.push((bits >> (n * 8)) as u8) }
+        }
+    }
+    Ok(())
+}
+
+// Table values are owned by the database. Index fields are compared
+// immediately, so their text and blobs can borrow the encoded payload
+// even when an index repeats a large column several times.
+fn unpack_record(pool: &mut Pool, encoding: u32, payload: &[u8], cells: &mut [Cell], index: bool) -> Result<usize, Error> {
+    var at: usize = 0
+    let h = disk_read_varint(payload, &mut at)? as usize
+    if h < at || h > payload.len() { return Err(malformed()) }
+    var off = h
+    var j: usize = 0
+    while at < h {
+        if j == cells.len() { return Err(Error.TooLarge) }
+        let t = disk_read_varint(&payload[0..h], &mut at)? as usize
+        if t == 10 || t == 11 { return Err(malformed()) }
+        let n = serial_size(t)
+        if n > payload.len() - off { return Err(malformed()) }
+        if !index && t >= 13 && t % 2 != 0 && encoding >= 2 {
+            cells[j] = disk_utf16_read(pool, &payload[off..off + n], encoding)?
+        } else if t >= 12 {
+            var c = literal(&payload[off..off + n])
+            if t % 2 == 0 { c.kind = Kind.Blob }
+            cells[j] = if index { c } else { copy_cell(pool, c)? }
+        } else if t == 0 {
+            cells[j] = NIL
+        } else if t == 8 || t == 9 {
+            cells[j] = int_cell((t - 8) as i64)
+        } else {
+            var bits: u64 = 0
+            if payload[off] >= 128 { bits = 0xffffffffffffffff }
+            for k in 0..n { bits = (bits << 8) | payload[off + k] as u64 }
+            cells[j] = if t == 7 { real_cell(num.from_bits(bits)) } else { int_cell(bits as i64) }
+        }
+        off += n
+        j += 1
+    }
+    if off != payload.len() { return Err(malformed()) }
+    Ok(j)
+}
+
+// sqlite_schema is itself a rowid table rooted at page one. Resolve its
+// CREATE statements first, then walk each ordinary table in rowid order.
+// Check secondary indexes against their tables before accepting the file.
+fn disk_schema(db: &mut Store, indexes: &mut [usize; MAX_TABLES], row: &Row, pages: usize) -> Result<(), Error> {
+    let kind = row.cells[0]
+    let name = row.cells[1]
+    let owner = row.cells[2]
+    let root = row.cells[3]
+    let sql = row.cells[4]
+    if kind.kind != Kind.Text || name.kind != Kind.Text || owner.kind != Kind.Text ||
+        root.kind != Kind.Integer || root.i < 0 || root.i as usize > pages {
+        return Err(malformed())
+    }
+    let page = root.i as usize
+    if str.eq(data(kind), "view") {
+        if page != 0 || sql.kind != Kind.Text || !str.eq(data(name), data(owner)) { return Err(malformed()) }
+        let i = db.nview
+        create_view_sql(db, data(sql))?
+        if db.nview != i + 1 || !str.eq(data(db.views[i].name), data(name)) { return Err(malformed()) }
+        return Ok(())
+    }
+    if str.eq(data(kind), "trigger") {
+        if page != 0 || sql.kind != Kind.Text { return Err(malformed()) }
+        let i = db.ntr
+        create_schema(db, data(sql))?
+        if db.ntr != i + 1 || !str.eq(data(db.triggers[i].name), data(name)) ||
+            !str.eq_ignore_case(data(db.triggers[i].table), data(owner)) { return Err(malformed()) }
+        return Ok(())
+    }
+    if page == 1 || page == 0 && !str.eq(data(kind), "table") { return Err(unsupported_file()) }
+    if str.eq(data(kind), "table") {
+        if sql.kind != Kind.Text || !str.eq(data(name), data(owner)) { return Err(malformed()) }
+        let i = db.nt
+        create_schema(db, data(sql))?
+        if db.nt != i + 1 || !str.eq(data(db.tables[i].name), data(name)) { return Err(malformed()) }
+        if (page == 0) != (db.tables[i].module != 0) { return Err(malformed()) }
+        db.roots[i][0] = page
+    } else if str.eq(data(kind), "index") {
+        let i = find_table(db, data(owner))
+        if i == NO { return Err(malformed()) }
+        if sql.kind == Kind.Text {
+            let k = db.nix
+            create_schema(db, data(sql))?
+            if db.nix != k + 1 || !str.eq(data(db.indexes[k].name), data(name)) ||
+                !str.eq_ignore_case(data(db.indexes[k].table), data(owner)) { return Err(malformed()) }
+            db.index_roots[k] = page as u32
+            return Ok(())
+        }
+        if sql.kind != Kind.Null { return Err(malformed()) }
+        if indexes[i] >= MAX_COLUMNS { return Err(malformed()) }
+        indexes[i] += 1
+        let t = &db.tables[i]
+        if indexes[i] > disk_secondary_count(t) { return Err(unsupported_file()) }
+        var ordinal = indexes[i]
+        if t.without_rowid && primary_key(t) < ordinal { ordinal += 1 }
+        db.roots[i][ordinal] = page
+        var expected: [u8; >..] = []
+        disk_index_name(owner, ordinal, &mut expected)
+        if !str.eq(&expected, data(name)) { return Err(unsupported_file()) }
+    } else {
+        return Err(unsupported_file())
+    }
+    Ok(())
+}
+
+struct DiskCursor {
+    indexes: [usize; MAX_TABLES],
+    table: usize,
+    key: KeySpec,
+    layout: DiskLayout,
+    start: usize,
+    prev: usize,
+    read: usize,
+    unique: bool,
+    leaf_depth: usize,
+    have_key: bool,
+    last_key: i64,
+}
+
+// Rowid tables have a signed integer locator, so index entries can
+// be checked by binary search. WITHOUT ROWID indexes use a variable
+// PK suffix, checked against rows sorted by the physical index key.
+fn disk_index_entry(db: &Store, cursor: &mut DiskCursor, fields: &[Cell], order: &[usize]) -> Result<(), Error> {
+    let n = cursor.key.count
+    if fields.len() != cursor.layout.count { return Err(malformed()) }
+    var lo = cursor.start
+    if db.tables[cursor.table].without_rowid || cursor.key.partial_mask != 0 {
+        if cursor.read >= order.len() { return Err(malformed()) }
+        lo = order[cursor.read]
+        if !db.tables[cursor.table].without_rowid && (fields[n].kind != Kind.Integer || fields[n].i != db.rows[lo].id) { return Err(malformed()) }
+    } else {
+        if fields[n].kind != Kind.Integer { return Err(malformed()) }
+        let id = fields[n].i
+        var hi = db.nr
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if db.rows[mid].id < id { lo = mid + 1 } else { hi = mid }
+        }
+        if lo == db.nr || db.rows[lo].id != id { return Err(malformed()) }
+    }
+    var has_null = false
+    for j in 0..fields.len() {
+        let col = cursor.layout.cols[j]
+        if col == NO { continue }
+        let v = db.rows[lo].cells[col]
+        if !disk_field_equal(db.encoding, v, fields[j]) { return Err(malformed()) }
+        if j < n && v.kind == Kind.Null { has_null = true }
+    }
+    if cursor.prev != NO {
+        let cmp = disk_key_compare(db, cursor.prev, lo, &cursor.key)
+        if cmp > 0 || (cmp == 0 && (db.rows[cursor.prev].id >= db.rows[lo].id || (cursor.unique && !has_null))) {
+            return Err(malformed())
+        }
+    }
+    cursor.prev = lo
+    cursor.read += 1
+    Ok(())
+}
+
+fn disk_record(db: &mut Store, cursor: &mut DiskCursor, seen: &mut [u8], image: &[u8], size: usize, page: usize, cell: &[u8], order: &[usize]) -> Result<(), Error> {
+    var at: usize = 0
+    let n = disk_read_varint(cell, &mut at)? as usize
+    let table = cursor.table
+    let index = cursor.key.count != 0 || (cursor.table != NO && db.tables[cursor.table].without_rowid)
+    let id: i64 = if index { 0 } else { disk_read_varint(cell, &mut at)? as i64 }
+    if !index {
+        if cursor.have_key && id <= cursor.last_key { return Err(malformed()) }
+        cursor.have_key = true
+        cursor.last_key = id
+    }
+    if n > image.len() { return Err(malformed()) }
+    // The limit applies to decoded values. ASCII expands to two bytes
+    // per character in either UTF-16 encoding.
+    let budget = if db.encoding >= 2 { POOL_BYTES * 2 } else { POOL_BYTES }
+    if !index && n > budget + 1024 { return Err(Error.TooLarge) }
+    let usable = size - image[20] as usize
+    let local = disk_local(n, usable, index)
+    if local > cell.len() - at { return Err(malformed()) }
+    var payload: [u8; >..] = []
+    payload.extend(&cell[at..at + local])
+    if local < n {
+        if cell.len() - at - local < 4 { return Err(malformed()) }
+        var link = bytes.get_u32be(cell, at + local) as usize
+        var parent = page
+        var typ = PTR_FIRST
+        while payload.len() < n {
+            if link == 0 || link > seen.len() || seen[link - 1] != 0 { return Err(malformed()) }
+            check_map(image, size, link, typ, parent)?
+            parent = link
+            typ = PTR_CONT
+            seen[link - 1] = 1
+            let off = (link - 1) * size
+            let left = n - payload.len()
+            let part = if left < usable - 4 { left } else { usable - 4 }
+            payload.extend(&image[off + 4..off + 4 + part])
+            link = bytes.get_u32be(image, off) as usize
+        }
+        if link != 0 { return Err(malformed()) }
+    }
+    if index {
+        var values: [Cell; DISK_FIELDS] = [NIL; DISK_FIELDS]
+        let fields = unpack_record(&mut db.pool, db.encoding, &payload, &mut values, true)?
+        if cursor.key.count == 0 { return unpack_primary(db, cursor, &values[0..fields]) }
+        return disk_index_entry(db, cursor, &values[0..fields], order)
+    }
+    var row = EMPTY_ROW
+    let count = unpack_record(&mut db.pool, db.encoding, &payload, &mut row.cells, false)?
+    if table == NO {
+        if count != 5 { return Err(malformed()) }
+        return disk_schema(db, &mut cursor.indexes, &row, seen.len())
+    }
+    if db.nr >= MAX_ROWS { return Err(Error.TooLarge) }
+    let t = &db.tables[table]
+    if count > cursor.layout.count { return Err(malformed()) }
+    // Expand the physical record backwards to make room for virtual columns.
+    for i in (0..count).rev() {
+        let j = cursor.layout.cols[i]
+        if i != j { row.cells[j] = row.cells[i]; row.cells[i] = NIL }
+    }
+    row.table = table
+    row.id = id
+    for i in 0..cursor.layout.count {
+        let j = cursor.layout.cols[i]
+        if i >= count {
+            // Records written before ALTER TABLE ADD COLUMN.
+            row.cells[j] = coerce(&mut db.pool, column_affinity(t, j), t.cols[j].default_value)?
+        } else if j == t.ipk {
+            if row.cells[j].kind != Kind.Null { return Err(malformed()) }
+            row.cells[j] = int_cell(id)
+        } else if row.cells[j].kind == Kind.Integer && column_affinity(t, j) == Affinity.Real {
+            row.cells[j] = real_cell(row.cells[j].i as f64)
+        }
+        if t.cols[j].required && row.cells[j].kind == Kind.Null { return Err(malformed()) }
+        strict_check(t, j, row.cells[j])?
+    }
+    db.rows[db.nr] = row
+    generate_fields(db, db.nr, true)?
+    db.nr += 1
+    Ok(())
+}
+
+// The page ownership bitmap bounds work on corrupt images, including
+// cycles, multiply referenced children and overflow chains.
+#[recursive(max_depth = 32)]
+fn disk_walk(db: &mut Store, cursor: &mut DiskCursor, seen: &mut [u8], image: &[u8], size: usize, number: usize, parent: usize, depth: usize, order: &[usize]) -> Result<(), Error> {
+    if depth >= 30 || number == 0 || number > seen.len() || seen[number - 1] != 0 { return Err(malformed()) }
+    check_map(image, size, number, if parent == 0 { PTR_ROOT } else { PTR_CHILD }, parent)?
+    seen[number - 1] = 1
+    let base = (number - 1) * size
+    let usable = size - image[20] as usize
+    let page = &image[base..base + usable]
+    let h: usize = if number == 1 { 100 } else { 0 }
+    let typ = page[h]
+    let index = cursor.key.count != 0 || (cursor.table != NO && db.tables[cursor.table].without_rowid)
+    if index {
+        if typ != 2 && typ != 10 { return Err(malformed()) }
+    } else if typ != 5 && typ != 13 { return Err(malformed()) }
+    let interior = typ == 2 || typ == 5
+    if !interior {
+        if cursor.leaf_depth == NO { cursor.leaf_depth = depth }
+        if cursor.leaf_depth != depth { return Err(malformed()) }
+    }
+    let header = if interior { h + 12 } else { h + 8 }
+    let count = bytes.get_u16be(page, h + 3) as usize
+    if count == 0 && (parent != 0 || (interior && number != 1)) { return Err(malformed()) }
+    let low = bytes.get_u16be(page, h + 5) as usize
+    let first: usize = if low == 0 { 65536 } else { low }
+    if first < header + count * 2 || first > usable || (count == 0 && first != usable) { return Err(malformed()) }
+    disk_content(page, h, first, header, count)?
+    for i in 0..count {
+        let off = bytes.get_u16be(page, header + i * 2) as usize
+        var at = off
+        if interior {
+            let child = bytes.get_u32be(page, off) as usize
+            disk_walk(db, cursor, seen, image, size, child, number, depth + 1, order)?
+            at += 4
+        }
+        // Table interior cells repeat a separator. Index interior cells
+        // hold a real entry between the left and right subtrees.
+        if typ == 5 {
+            let separator = disk_read_varint(page, &mut at)? as i64
+            // Deleting the largest key of a child need not update its
+            // parent's upper bound. The next child must still exceed it.
+            if !cursor.have_key || cursor.last_key > separator { return Err(malformed()) }
+            cursor.last_key = separator
+        } else {
+            disk_record(db, cursor, seen, image, size, number, &page[at..usable], order)?
+        }
+    }
+    if interior {
+        let child = bytes.get_u32be(page, h + 8) as usize
+        disk_walk(db, cursor, seen, image, size, child, number, depth + 1, order)?
+    }
+    Ok(())
+}
+
+fn disk_check_index(db: &mut Store, cursor: &mut DiskCursor, seen: &mut [u8], image: &[u8], size: usize, root: usize, key: KeySpec, unique: bool) -> Result<(), Error> {
+    if key.count == 0 { return Err(malformed()) }
+    cursor.key = key
+    // Legacy SQLite schema formats ignored DESC when building indexes.
+    if bytes.get_u32be(image, 44) < 4 { cursor.key.desc = [false; MAX_COLUMNS] }
+    cursor.prev = NO
+    cursor.read = 0
+    cursor.unique = unique
+    cursor.leaf_depth = NO
+    cursor.layout = disk_record_layout(&db.tables[cursor.table], &cursor.key)
+    var order: [usize; >..] = []
+    let ordered = db.tables[cursor.table].without_rowid || key.partial_mask != 0
+    if ordered { disk_order(db, cursor.table, &cursor.key, &mut order)? }
+    disk_walk(db, cursor, seen, image, size, root, 0, 0, &order)?
+    let expected = if ordered { order.len() } else { db.nr - cursor.start }
+    if cursor.read != expected { return Err(malformed()) }
+    Ok(())
+}
+
+fn decode_file(db: &mut Store, image: &[u8]) -> Result<(), Error> {
+    if image.len() == 0 { return Ok(()) }
+    if image.len() > DISK_MAX { return Err(Error.TooLarge) }
+    if image.len() < 100 || !str.eq(&image[0..16], "SQLite format 3\0") {
+        return Err(sql_error(26, "file is not a database"))
+    }
+    let size = disk_page_size(image)
+    if !valid_page_size(size) || image.len() % size != 0 { return Err(malformed()) }
+    let pages = image.len() / size
+    // Some SQLite distributions reserve a zero-filled trailer on each
+    // page by default. Never discard unknown extension data in that area.
+    let usable = size - image[20] as usize
+    if usable < 480 { return Err(malformed()) }
+    if usable < size {
+        for p in 0..pages {
+            for j in usable..size {
+                if image[p * size + j] != 0 { return Err(unsupported_file()) }
+            }
+        }
+    }
+    let declared = bytes.get_u32be(image, 28) as usize
+    db.change = bytes.get_u32be(image, 24)
+    db.page_size = size
+    db.reserved_bytes = image[20]
+    db.page_count = pages
+    db.freelist_count = bytes.get_u32be(image, 36) as usize
+    db.schema_version = bytes.get_u32be(image, 40)
+    db.default_cache = bytes.get_u32be(image, 48)
+    if declared != 0 && bytes.get_u32be(image, 92) == db.change && declared != pages { return Err(malformed()) }
+    if image[21] != 64 || image[22] != 32 || image[23] != 32 { return Err(malformed()) }
+    if (image[18] != 1 && image[18] != 2) || image[18] != image[19] ||
+        bytes.get_u32be(image, 44) > 4 || bytes.get_u32be(image, 56) > 3 {
+        return Err(unsupported_file())
+    }
+    let largest_root = bytes.get_u32be(image, 52) as usize
+    if largest_root > pages { return Err(malformed()) }
+    if largest_root != 0 {
+        db.auto_vacuum = if bytes.get_u32be(image, 64) == 0 { 1 } else { 2 }
+    }
+    db.encoding = bytes.get_u32be(image, 56)
+    db.wal = image[18] == 2
+    db.user_version = bytes.get_u32be(image, 60)
+    db.app_id = bytes.get_u32be(image, 68)
+    disk_trees(db, image, size, pages)
+}
+
+fn disk_trees(db: &mut Store, image: &[u8], size: usize, pages: usize) -> Result<(), Error> {
+    var seen: [u8; >..] = []
+    for _i in 0..pages { seen.push(0) }
+    var cursor = DiskCursor {
+        indexes: [0; MAX_TABLES], table: NO, key: EMPTY_KEY, layout: EMPTY_LAYOUT, start: 0, prev: NO,
+        read: 0, unique: false, leaf_depth: NO, have_key: false, last_key: 0,
+    }
+    disk_walk(db, &mut cursor, &mut seen, image, size, 1, 0, 0, &[])?
+    for i in 0..db.ntr {
+        if !valid_trigger_target(db, &db.triggers[i]) { return Err(malformed()) }
+    }
+    for i in 0..db.nt {
+        if db.tables[i].module != 0 { continue }
+        if cursor.indexes[i] != disk_secondary_count(&db.tables[i]) { return Err(unsupported_file()) }
+        if db.tables[i].without_rowid && primary_key(&db.tables[i]) == NO { return Err(malformed()) }
+        cursor.layout = disk_record_layout(&db.tables[i], &EMPTY_KEY)
+        cursor.have_key = false
+        cursor.table = i
+        cursor.key = EMPTY_KEY
+        cursor.start = db.nr
+        cursor.leaf_depth = NO
+        let root = db.roots[i][0]
+        disk_walk(db, &mut cursor, &mut seen, image, size, root, 0, 0, &[])?
+        for k in 0..db.tables[i].nkey {
+            let idx = db.roots[i][k + 1]
+            let key = db.tables[i].keys[k]
+            if db.tables[i].without_rowid && key.primary { continue }
+            disk_check_index(db, &mut cursor, &mut seen, image, size, idx, key, true)?
+        }
+        for k in 0..db.nix {
+            let idx = db.indexes[k]
+            if str.eq_ignore_case(data(idx.table), data(db.tables[i].name)) {
+                let page = db.index_roots[k] as usize
+                if idx.key.partial_mask != 0 { fill_membership(db, i, idx.predicate, idx.key.partial_mask)? }
+                fill_index_terms(db, i, &idx, cursor.start, db.nr, false)?
+                disk_check_index(db, &mut cursor, &mut seen, image, size, page, idx.key, idx.unique)?
+            }
+        }
+    }
+    disk_freelist(image, size, &mut seen, db.freelist_count)?
+    load_virtual_tables(db)
+}

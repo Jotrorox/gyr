@@ -1,0 +1,97 @@
+use sqlite
+use std.os.file
+use std.os.path
+use std.os.temp
+use std.bytes
+use std.str
+
+fn journal_fixture(name: &[u8], sidecar: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE editor(position); INSERT INTO editor VALUES (41)").unwrap()
+    sqlite.close(db).unwrap()
+    var before: [u8; >..] = []
+    let _ = file.read_to(name, &mut before).unwrap()
+    assert(before.len() == 8192 && before[8191] == 41)
+
+    // A single SQLite journal record containing the preimage of page two.
+    // Use a different sector size from the one used by the Gyr writer.
+    var raw: [u8; 4616] = [0; 4616]
+    bytes.set_u64be(&mut raw, 0, 0xd9d505f920a163d7)
+    bytes.set_u32be(&mut raw, 8, 1)
+    bytes.set_u32be(&mut raw, 12, 1234)
+    bytes.set_u32be(&mut raw, 16, 2)
+    bytes.set_u32be(&mut raw, 20, 512)
+    bytes.set_u32be(&mut raw, 24, 4096)
+    bytes.set_u32be(&mut raw, 512, 2)
+    for i in 0..4096 { raw[516 + i] = before[4096 + i] }
+    var sum: u32 = 1234
+    for i in 1..21 { sum +%= before[8192 - i * 200] as u32 }
+    before[8191] = 99
+    file.write_all(name, &before).unwrap()
+    bytes.set_u32be(&mut raw, 4612, sum ^ 1)
+    file.write_all(sidecar, &raw).unwrap()
+    reject_image(name, &before)
+    var after: [u8; >..] = []
+    let _ = file.read_to(sidecar, &mut after).unwrap()
+    assert(str.eq(&raw, &after))
+
+    bytes.set_u32be(&mut raw, 4612, sum)
+    file.write_all(sidecar, &raw).unwrap()
+    match sqlite.open(name, mode = sqlite.Mode.ReadOnly) {
+        Ok(bad) => { sqlite.close(bad).unwrap(); assert(false) }
+        Err(e) => expect_code(e, 5),
+    }
+    assert(file.exists(sidecar))
+    var restored = sqlite.open(name).unwrap()
+    assert(!file.exists(sidecar))
+    assert(saved_position(&mut restored) == 41)
+    sqlite.close(restored).unwrap()
+}
+
+#[test]
+fn journal_replay_requires_valid_checksum_and_write_access() {
+    var name: [u8; >..] = []
+    var sidecar: [u8; >..] = []
+    temp.with_dir("gyr-journal-", fn(root: &[u8]) {
+        path.join(&mut name, root, "editor.db")
+        path.join(&mut sidecar, root, "editor.db-journal")
+        journal_fixture(&name, &sidecar)
+    }).unwrap()
+}
+
+fn check_tx_locks(name: &[u8]) {
+    var a = sqlite.open(name).unwrap()
+    sqlite.exec(&mut a, "CREATE TABLE editor(position); INSERT INTO editor VALUES(2)").unwrap()
+    var b = sqlite.open(name).unwrap()
+    sqlite.begin(&mut a).unwrap()
+    sqlite.exec(&mut b, "UPDATE editor SET position=3").unwrap()
+    assert(saved_position(&mut a) == 3)
+    sqlite.begin(&mut b, mode = sqlite.Transaction.Immediate).unwrap()
+    sqlite.exec(&mut b, "UPDATE editor SET position=4").unwrap()
+    assert(saved_position(&mut a) == 3)
+    match sqlite.commit(&mut b) {
+        Err(e) => {
+            expect_code(e, 5)
+            assert(!sqlite.autocommit(&b))
+            sqlite.commit(&mut a).unwrap()
+            sqlite.commit(&mut b).unwrap()
+        }
+        Ok(_) => {
+            // Hosts with whole-file locks take them at publication.
+            assert(saved_position(&mut a) == 3)
+            sqlite.commit(&mut a).unwrap()
+        }
+    }
+    assert(saved_position(&mut a) == 4)
+    sqlite.close(a).unwrap()
+    sqlite.close(b).unwrap()
+}
+
+#[test]
+fn deferred_snapshot_begins_at_first_read() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-lock-", fn(root: &[u8]) {
+        path.join(&mut name, root, "editor.db")
+        check_tx_locks(&name)
+    }).unwrap()
+}

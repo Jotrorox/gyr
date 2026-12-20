@@ -1,0 +1,14 @@
+fn write(%0 owner: &mut ram u8, %1 address: usize, %2 n: u32) {
+bb0:
+  %3: &mut mapped [Token; 1] = cast %1
+  %4: &mut mapped [Token] = mkslice %3, 0, 1
+  %5: usize = len %4
+  check_lt 0, %5 @10:5
+  %6: &mut mapped Token = elem %4, 0
+  %7: &mut mapped Kind = field %6, kind
+  set_tag %7, 1
+  %8: &mut mapped u32 = field %6, index
+  store.mapped %8, %2
+  ret
+}
+--- exit 0

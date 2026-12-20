@@ -1,0 +1,88 @@
+use sqlite
+use sqlite.Value
+use std.os.path
+use std.os.temp
+
+#[test]
+fn temp_trigger_staged_reads_and_order() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(v); ATTACH ':memory:' AS a; CREATE TABLE a.log(n); CREATE TEMP TABLE tmp(n); CREATE TEMP TRIGGER x AFTER INSERT ON main.t BEGIN INSERT INTO log VALUES(new.v); INSERT INTO tmp SELECT sum(n) FROM a.log; END; INSERT INTO t VALUES(1),(2),(3)").unwrap()
+    assert(number(&mut db, "SELECT sum(n) FROM tmp") == 10)
+    assert(sqlite.changes(&db) == 3 && sqlite.total_changes(&db) == 9)
+    sqlite.exec(&mut db, "CREATE TEMPORARY TRIGGER y AFTER INSERT ON a.log WHEN (SELECT count(*) FROM main.t)>0 BEGIN INSERT INTO tmp VALUES(new.n+5); END; INSERT INTO t VALUES(10)").unwrap()
+    assert(number(&mut db, "SELECT n FROM tmp WHERE rowid=4") == 15)
+    assert(number(&mut db, "SELECT n FROM tmp WHERE rowid=5") == 16)
+    sqlite.exec(&mut db, "CREATE TEMP TRIGGER z AFTER INSERT ON a.log BEGIN INSERT INTO tmp VALUES(2*new.n); END; INSERT INTO a.log VALUES(4)").unwrap()
+    assert(number(&mut db, "SELECT n FROM tmp WHERE rowid=6") == 9)
+    assert(number(&mut db, "SELECT n FROM tmp WHERE rowid=7") == 8)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn temp_trigger_atomicity_and_conflicts() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE items(v); ATTACH ':memory:' AS a; CREATE TABLE a.events(id INTEGER PRIMARY KEY AUTOINCREMENT, v UNIQUE); CREATE TEMP TRIGGER record AFTER INSERT ON main.items BEGIN INSERT INTO events(v) VALUES(new.v); END; INSERT INTO items VALUES(2)").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO items VALUES(1),(2)").is_err())
+    assert(sqlite.autocommit(&db))
+    assert(number(&mut db, "SELECT count(*) FROM items") == 1 && number(&mut db, "SELECT count(*) FROM a.events") == 1)
+    sqlite.exec(&mut db, "BEGIN; INSERT INTO items VALUES(4); SAVEPOINT s; INSERT INTO items VALUES(5); ROLLBACK TO s; RELEASE s").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO items VALUES(6),(2)").is_err())
+    assert(!sqlite.autocommit(&db))
+    assert(number(&mut db, "SELECT sum(v) FROM items") == 6 && number(&mut db, "SELECT sum(v) FROM a.events") == 6)
+    assert(number(&mut db, "SELECT seq FROM a.sqlite_sequence") == 2)
+    assert(sqlite.exec(&mut db, "INSERT OR ROLLBACK INTO items VALUES(8),(2)").is_err())
+    assert(sqlite.autocommit(&db))
+    assert(number(&mut db, "SELECT sum(v) FROM items") == 2 && number(&mut db, "SELECT sum(v) FROM a.events") == 2)
+    sqlite.exec(&mut db, "CREATE TEMP TRIGGER reject BEFORE INSERT ON a.events WHEN new.v=42 BEGIN SELECT raise(ABORT,'bad value'); END").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO items VALUES(4),(42)").is_err())
+    assert(number(&mut db, "SELECT sum(v) FROM items") == 2 && number(&mut db, "SELECT sum(v) FROM a.events") == 2)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn temp_trigger_target_lifetime() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "ATTACH ':memory:' AS a; CREATE TABLE a.t(v); CREATE TABLE t(v); CREATE TEMP TABLE log(v); CREATE TEMP TRIGGER x AFTER INSERT ON a.t BEGIN INSERT INTO log VALUES(new.v); END; INSERT INTO main.t VALUES(91); INSERT INTO a.t VALUES(3)").unwrap()
+    assert(number(&mut db, "SELECT sum(v) FROM log") == 3)
+    sqlite.exec(&mut db, "ALTER TABLE a.t RENAME COLUMN v TO n; ALTER TABLE a.t RENAME TO r; INSERT INTO a.r VALUES(4)").unwrap()
+    assert(number(&mut db, "SELECT sum(v) FROM log") == 7)
+    sqlite.exec(&mut db, "BEGIN; DROP TABLE a.r").unwrap()
+    assert(number(&mut db, "SELECT count(*) FROM temp.sqlite_schema WHERE type='trigger'") == 0)
+    sqlite.exec(&mut db, "ROLLBACK; INSERT INTO a.r VALUES(9); DETACH a; ATTACH ':memory:' AS a; CREATE TABLE a.r(n); INSERT INTO a.r VALUES(10)").unwrap()
+    assert(number(&mut db, "SELECT sum(v) FROM log") == 16)
+    sqlite.exec(&mut db, "DROP TRIGGER temp.x; CREATE TEMP TRIGGER y AFTER INSERT ON a.r BEGIN INSERT INTO log VALUES(new.n); END; DROP TABLE a.r; CREATE TABLE a.r(n); INSERT INTO a.r VALUES(1)").unwrap()
+    assert(number(&mut db, "SELECT sum(v) FROM log") == 16)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn temp_trigger_view_and_qualified_targets() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(v); CREATE VIEW exposed AS SELECT * FROM t; ATTACH ':memory:' AS a; CREATE TABLE a.t(v); CREATE TEMP TRIGGER x INSTEAD OF INSERT ON main.exposed BEGIN INSERT INTO a.t VALUES(new.v); END; WITH vals(n) AS (VALUES(3),(5)) INSERT INTO exposed SELECT n FROM vals").unwrap()
+    assert(number(&mut db, "SELECT sum(v) FROM a.t") == 8 && number(&mut db, "SELECT count(*) FROM main.t") == 0)
+    sqlite.exec(&mut db, "CREATE TEMP TRIGGER y AFTER UPDATE OF v ON a.t BEGIN INSERT INTO main.t VALUES(new.v-old.v); END; UPDATE a.t SET v=2*v").unwrap()
+    assert(number(&mut db, "SELECT sum(v) FROM main.t") == 8)
+    assert(sqlite.exec(&mut db, "CREATE TRIGGER invalid AFTER INSERT ON main.t BEGIN INSERT INTO a.t VALUES(new.v); END").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn cross_file_trigger_commits() {
+    var file: [u8; >..] = []
+    var aux: [u8; >..] = []
+    temp.with_dir("sqlite-cross-trigger-", fn(root: &[u8]) {
+        path.join(&mut file, root, "primary.db")
+        path.join(&mut aux, root, "secondary.db")
+        var db = sqlite.open(&file).unwrap()
+        sqlite.execute(&mut db, "ATTACH ? AS a", &[Value.Text(&aux)]).unwrap()
+        sqlite.exec(&mut db, "CREATE TABLE t(v); CREATE TABLE a.log(v); CREATE TEMP TRIGGER emit AFTER INSERT ON t BEGIN INSERT INTO log VALUES(new.v); END; INSERT INTO t VALUES(3); PRAGMA journal_mode=WAL; INSERT INTO t VALUES(5); BEGIN; INSERT INTO t VALUES(8); ROLLBACK").unwrap()
+        sqlite.close(db).unwrap()
+        var one = sqlite.open(&file).unwrap()
+        var two = sqlite.open(&aux).unwrap()
+        assert(number(&mut one, "SELECT sum(v) FROM t") == 8)
+        assert(number(&mut two, "SELECT sum(v) FROM log") == 8)
+        assert(number(&mut one, "SELECT count(*) FROM sqlite_schema WHERE type='trigger'") == 0)
+        sqlite.close(one).unwrap()
+        sqlite.close(two).unwrap()
+    }).unwrap()
+}

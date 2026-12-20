@@ -1,0 +1,107 @@
+use std.str
+use std.encoding.json
+
+fn json_item_path(q: &mut Context, base: Cell, key: Cell) -> Result<Cell, Error> {
+    var buf: [u8; >..] = []
+    buf.extend(data(base))
+    if key.kind == Kind.Integer {
+        buf.push(91)
+        str.push_i64(&mut buf, key.i)
+        buf.push(93)
+    } else {
+        buf.push(46)
+        let s = data(key)
+        var simple = s.len() != 0 && !str.is_digit(s[0])
+        for b in s { if !str.is_alnum(b) { simple = false } }
+        if simple { buf.extend(s) } else { json_string(&mut buf, s)? }
+    }
+    store_text(&mut q.pool, &buf)
+}
+
+fn json_table_row(q: &mut Context, v: json.Value, key: Cell, parent: Cell, full: Cell, path: Cell) -> Result<Cell, Error> {
+    if q.nrow == MAX_ROWS { return Err(Error.TooLarge) }
+    let id = int_cell(q.nrow as i64)
+    let value = json_single(q, v, "json_extract")?
+    let kind = json_single(q, v, "json_type")?
+    let row = &mut q.rows[q.nrow]
+    row.cells[0] = key
+    row.cells[1] = value
+    row.cells[2] = kind
+    row.cells[3] = if json.is_array(v) || json.is_object(v) { NIL } else { value }
+    row.cells[4] = id
+    row.cells[5] = parent
+    row.cells[6] = full
+    row.cells[7] = path
+    q.nrow += 1
+    Ok(id)
+}
+
+// IDs are local to the walk. Keep parent links stable as rows are
+// projected, filtered and sorted by the surrounding SELECT.
+#[recursive(max_depth = 66)]
+fn json_children(q: &mut Context, v: json.Value, tree: bool, parent: Cell, path: Cell, depth: usize) -> Result<(), Error> {
+    if depth > 64 { return Err(Error.TooLarge) }
+    var it = json.iter(v)
+    var pos: i64 = 0
+    while let Some(child) = json.next(&mut it) {
+        let key = if json.is_array(v) { int_cell(pos) } else { json_single(q, json.key(child), "json_extract")? }
+        let full = json_item_path(q, path, key)?
+        let id = json_table_row(q, child, key, parent, full, path)?
+        if tree && (json.is_array(child) || json.is_object(child)) {
+            json_children(q, child, true, id, full, depth + 1)?
+        }
+        pos += 1
+    }
+    Ok(())
+}
+
+fn json_table(q: &mut Context, walk: usize, source: Cell, path: Cell) -> Result<(), Error> {
+    let tree = walk & JOIN_TREE != 0
+    label_columns(q, &[literal("key"), literal("value"), literal("type"), literal("atom"), literal("id"), literal("parent"), literal("fullkey"), literal("path")])
+    if source.kind == Kind.Null || path.kind == Kind.Null { return Ok(()) }
+    let text = data(json_input_text(q, source)?)
+    var nodes: [json.Node; >..] = []
+    json_workspace(text, &mut nodes)?
+    var src: [u8; >..] = []
+    src.extend(text)
+    let root = match json.parse(&src, &mut nodes) {
+        Ok(v) => v,
+        Err(_) => return Err(sql_error(1, "malformed JSON")),
+    }
+    let full = sql_text(&mut q.pool, path)?
+    let input = data(full)
+    let value = json_lookup(root, input, false)?
+    if !json.exists(value) { return Ok(()) }
+    var parent = NIL
+    if tree || !(json.is_object(value) || json.is_array(value)) {
+        var key = NIL
+        var base = full
+        if tree && input.len() > 1 {
+            var split: usize = 0
+            var quoted = false
+            for i in 1..input.len() {
+                if input[i] == 34 { quoted = !quoted }
+                if !quoted && (input[i] == 46 || input[i] == 91) { split = i }
+            }
+            if split > 0 {
+                base = Cell { len: split, ..full }
+                if input[split] == 46 { key = json_single(q, json.key(value), "json_extract")? } else {
+                    let token = &input[split + 1..input.len() - 1]
+                    if let Some(idx) = str.parse_i64(token) { key = int_cell(idx) } else if token.len() > 1 && token[0] == 35 {
+                        let owner = json_lookup(root, data(base), false)?
+                        key = int_cell(json.len(owner) as i64 + str.parse_i64(&token[1..token.len()]).unwrap_or(0))
+                    }
+                }
+            }
+        }
+        parent = json_table_row(q, value, key, NIL, full, base)?
+    }
+    json_children(q, value, tree, parent, full, 0)?
+    if walk & JOIN_BINARY != 0 {
+        for i in 0..q.nrow {
+            let item = q.rows[i].cells[1]
+            if item.json_value { q.rows[i].cells[1] = binary_json(q, item)? }
+        }
+    }
+    Ok(())
+}

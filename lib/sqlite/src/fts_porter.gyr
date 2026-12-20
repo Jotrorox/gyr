@@ -1,0 +1,91 @@
+// Porter's English suffix algorithm (M. F. Porter, 1980), with FTS5's
+// byte-length bounds. Stemming changes a token, never its source offsets.
+use std.str
+
+fn porter_vowel(word: &[u8], i: usize) -> bool {
+    var at = i
+    while at > 0 && word[at] == 121 { at -= 1 }
+    let b = word[at]
+    let base = b == 97 || b == 101 || b == 105 || b == 111 || b == 117
+    base != ((i - at) % 2 == 1)
+}
+
+// The measure counts completed vowel-consonant runs, not syllables.
+fn porter_measure(word: &[u8]) -> usize {
+    var m: usize = 0
+    var prev = false
+    for i in 0..word.len() {
+        let v = porter_vowel(word, i)
+        if prev && !v { m += 1 }
+        prev = v
+    }
+    m
+}
+
+fn porter_has_vowel(word: &[u8]) -> bool {
+    for i in 0..word.len() { if porter_vowel(word, i) { return true } }
+    false
+}
+
+fn porter_cvc(word: &[u8]) -> bool {
+    let n = word.len()
+    if n < 3 { return false }
+    let c = word[n - 1]
+    c != 119 && c != 120 && c != 121 && !porter_vowel(word, n - 1) && porter_vowel(word, n - 2) && !porter_vowel(word, n - 3)
+}
+
+// Rules within a step are tried longest overlapping suffix first. Once
+// a suffix matches, its measure guard decides the result of the step.
+fn porter_replace(word: &mut [u8], n: usize, rule: &[u8]) -> Option<usize> {
+    let sep = str.find(rule, 47).unwrap()
+    if n <= sep || !str.ends_with(&word[0..n], &rule[0..sep]) { return None }
+    let stem = n - sep
+    if porter_measure(&word[0..stem]) == 0 { return Some(n) }
+    for i in sep + 1..rule.len() { word[stem + i - sep - 1] = rule[i] }
+    Some(stem + rule.len() - sep - 1)
+}
+
+fn porter_stem(word: &mut [u8]) -> usize {
+    var n = word.len()
+    if n < 3 || n > 64 { return n }
+    if n > 4 && str.ends_with(word, "sses") || n > 3 && str.ends_with(word, "ies") { n -= 2 } else if word[n - 1] == 115 && word[n - 2] != 115 { n -= 1 }
+
+    if n > 3 && str.ends_with(&word[0..n], "eed") {
+        if porter_measure(&word[0..n - 3]) > 0 { n -= 1 }
+    } else {
+        let cut: usize = if n > 2 && str.ends_with(&word[0..n], "ed") { 2 } else if n > 3 && str.ends_with(&word[0..n], "ing") { 3 } else { 0 }
+        if cut > 0 && porter_has_vowel(&word[0..n - cut]) {
+            n -= cut
+            let last = word[n - 1]
+            if str.ends_with(&word[0..n], "at") || str.ends_with(&word[0..n], "bl") || str.ends_with(&word[0..n], "iz") {
+                word[n] = 101
+                n += 1
+            } else if n >= 2 && last == word[n - 2] && (last == 121 || !porter_vowel(word, n - 1)) {
+                if last != 108 && last != 115 && last != 122 { n -= 1 }
+            } else if porter_measure(&word[0..n]) == 1 && porter_cvc(&word[0..n]) {
+                word[n] = 101
+                n += 1
+            }
+        }
+    }
+    if word[n - 1] == 121 && porter_has_vowel(&word[0..n - 1]) { word[n - 1] = 105 }
+    for rule in ["ational/ate", "tional/tion", "enci/ence", "anci/ance", "izer/ize", "bli/ble", "alli/al", "entli/ent", "eli/e", "ousli/ous", "ization/ize", "ation/ate", "ator/ate", "alism/al", "iveness/ive", "fulness/ful", "ousness/ous", "aliti/al", "iviti/ive", "biliti/ble", "logi/log"] {
+        if let Some(size) = porter_replace(word, n, rule) { n = size; break }
+    }
+    for rule in ["icate/ic", "ative/", "alize/al", "iciti/ic", "ical/ic", "ful/", "ness/"] {
+        if let Some(size) = porter_replace(word, n, rule) { n = size; break }
+    }
+    for suffix in ["al", "ance", "ence", "er", "ic", "able", "ible", "ant", "ement", "ment", "ent", "ion", "ou", "ism", "ate", "iti", "ous", "ive", "ize"] {
+        if n <= suffix.len() || !str.ends_with(&word[0..n], suffix) { continue }
+        let stem = n - suffix.len()
+        if str.eq(suffix, "ion") && word[stem - 1] != 115 && word[stem - 1] != 116 { break }
+        if porter_measure(&word[0..stem]) > 1 { n = stem }
+        break
+    }
+    if word[n - 1] == 101 {
+        let m = porter_measure(&word[0..n - 1])
+        if m > 1 || m == 1 && !porter_cvc(&word[0..n - 1]) { n -= 1 }
+    }
+    if str.ends_with(&word[0..n], "ll") && porter_measure(&word[0..n]) > 1 { n -= 1 }
+    n
+}

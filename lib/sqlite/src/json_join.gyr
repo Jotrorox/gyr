@@ -1,0 +1,172 @@
+use std.str
+use hal.host
+
+// A lowered JSON function keeps its argument tokens when they depend
+// on an earlier FROM item. The quoted table name supplies its schema,
+// while the token index distinguishes it from an ordinary table name.
+const JOIN_EACH: usize = 1
+const JOIN_TREE: usize = 2
+const JOIN_BINARY: usize = 4
+
+fn json_walker(q: &Context, i: usize) -> usize {
+    if is(q, i, "json_each") { return JOIN_EACH }
+    if is(q, i, "json_tree") { return JOIN_TREE }
+    if is(q, i, "jsonb_each") { return JOIN_EACH | JOIN_BINARY }
+    if is(q, i, "jsonb_tree") { return JOIN_TREE | JOIN_BINARY }
+    0
+}
+
+fn json_join_token(q: &Context, i: usize) -> bool {
+    let t = tok(q, i)
+    t.tag == Tag.Quoted && (t.index == JOIN_EACH || t.index == JOIN_TREE || t.index == (JOIN_BINARY | JOIN_EACH) || t.index == (JOIN_BINARY | JOIN_TREE))
+}
+
+// Detect a comma-separated FROM source, skipping function arguments,
+// subexpressions, and the commas of the SELECT list.
+fn comma_source(q: &Context, i: usize) -> bool {
+    if i == 0 || !is(q, i - 1, ",") { return false }
+    var depth: usize = 0
+    for j in (0..i - 1).rev() {
+        if is(q, j, ")") { depth += 1; continue }
+        if is(q, j, "(") {
+            if depth == 0 { return false }
+            depth -= 1
+            continue
+        }
+        if depth != 0 { continue }
+        if is(q, j, "from") { return true }
+        if is(q, j, "select") || is(q, j, "where") || is(q, j, "group") || is(q, j, "order") || is(q, j, "having") || is(q, j, "limit") || is(q, j, "values") { return false }
+    }
+    false
+}
+
+fn json_join_args(db: &Store, q: &mut Context, scope: &SqlScope, row: usize, args: SqlRange) -> Result<(Cell, Cell), Error> {
+    let comma = sql_find(q, args.lo, args.hi, ",")
+    let source = sql_expr(db, q, scope, [row, NO], &[], args.lo, comma, 0)?
+    let path = if comma == args.hi { literal("$") } else { sql_expr(db, q, scope, [row, NO], &[], comma + 1, args.hi, 0)? }
+    Ok((source, path))
+}
+
+fn json_join_kind(db: &Store, outer: &mut Context, i: usize, end: usize) -> usize {
+    if json_walker(outer, i) == 0 { return 0 }
+    var scope = EMPTY_SCOPE
+    scope.checking = true
+    if json_join_args(db, outer, &scope, NO, SqlRange { lo: i + 2, hi: end }).is_ok() { return 0 }
+    json_walker(outer, i)
+}
+
+// JSON rows are local to the statement. A row number in a join tuple
+// indexes this source's list of projected cells instead of db.rows.
+// json and root are hidden from '*', but available by explicit name.
+fn json_join_cell(scope: &SqlScope, source: &JoinSource, row: usize, col: usize) -> Cell {
+    let offsets = host.view_as<usize, SqlScope>(scope, source.offsets, row + 1)
+    let cells = host.view_as<Cell, SqlScope>(scope, offsets[row], 11)
+    cells[if col == NO { 10 } else { col }]
+}
+
+// Evaluate independent, deterministic AND terms before opening the JSON
+// cursor. This lets WHERE json_valid(document) protect malformed inputs.
+// Terms using the walker or a later source are resolved by the final scan.
+fn json_join_guards(db: &Store, q: &mut Context, prior: &SqlScope, filter: SqlRange, guards: &mut [SqlRange; ..64]) -> Result<(), Error> {
+    var check: SqlScope = prior
+    check.checking = true
+    var hi = filter.hi
+    while hi > filter.lo && guards.len() < 64 {
+        let op = sql_split(q, filter.lo, hi)?
+        let split = op < hi && is(q, op, "and")
+        let lo = if split { op + 1 } else { filter.lo }
+        var stable = true
+        for i in lo..hi {
+            if is(q, i, "random") || is(q, i, "randomblob") || is(q, i, "select") { stable = false; break }
+        }
+        let mark = q.pool.used
+        if stable && sql_expr(db, q, &check, [NO, NO], &[], lo, hi, 0).is_ok() { guards.push(SqlRange { lo: lo, hi: hi }) }
+        q.pool.used = mark
+        if !split { break }
+        hi = op
+    }
+    Ok(())
+}
+
+#[recursive(max_depth = 16)]
+fn json_join_rows(db: &Store, q: &mut Context, scratch: &mut Context, scope: &SqlScope, source: &JoinSource, input: &mut [u16], output: &mut [u16], count: usize, filter: SqlRange) -> Result<usize, Error> {
+    let side = scope.join.width - 1
+    let offsets = host.view_mut_as<usize, Context>(q, source.offsets, MAX_ROWS)
+    var prior: SqlScope = scope
+    prior.join.width = side
+    prior.aggregates = false
+    var guards: [SqlRange; ..64] = []
+    json_join_guards(db, q, &prior, filter, &mut guards)?
+    if !source.preserve[0] && !source.preserve[1] {
+        json_join_guards(db, q, &prior, source.condition, &mut guards)?
+    }
+    var written: usize = 0
+    for row in 0..count {
+        var include = true
+        for j in (0..guards.len()).rev() {
+            let g = guards[j]
+            let mark = q.pool.used
+            include = truth(sql_expr(db, q, &prior, [row, NO], &[], g.lo, g.hi, 0)?)
+            q.pool.used = mark
+            if !include { break }
+        }
+        if !include { continue }
+        let (json_input, path) = json_join_args(db, q, &prior, row, source.walk)?
+        scratch.pool.used = 0
+        scratch.nrow = 0
+        json_table(scratch, source.walk_kind, json_input, path)?
+        var matched = false
+        for k in 0..scratch.nrow {
+            if written == MAX_ROWS { return Err(Error.TooLarge) }
+            let mark = q.pool.used
+            offsets[written] = save_json_item(q, scratch, k, json_input, path)?
+            input[side * MAX_ROWS + row] = (written + 1) as u16
+            let end = q.pool.used
+            if !join_candidate(db, q, scope, source, row, written)? { q.pool.used = mark; continue }
+            q.pool.used = end
+            matched = true
+            let index = written
+            append_join(output, input, side, row, index, &mut written)?
+        }
+        if !matched && source.preserve[0] { append_join(output, input, side, row, NO, &mut written)? }
+    }
+    Ok(written)
+}
+
+#[recursive(max_depth = 16)]
+fn json_join(db: &Store, q: &mut Context, scope: &SqlScope, source: &JoinSource, input: &mut [u16], output: &mut [u16], count: usize, filter: SqlRange) -> Result<usize, Error> {
+    var ptr = new_context()?
+    let result = json_join_rows(db, q, context(&mut ptr), scope, source, input, output, count, filter)
+    free_context(ptr)
+    result
+}
+
+fn save_json_item(q: &mut Context, scratch: &Context, k: usize, json_input: Cell, path: Cell) -> Result<usize, Error> {
+    let cells = aggregate_cells(q, 11)?
+    for j in 0..8 {
+        let v = scratch.rows[k].cells[j]
+        cells[j] = copy_cell(&mut q.pool, Cell { json_value: false, ..v })?
+    }
+    cells[8] = json_input
+    cells[9] = path
+    cells[10] = int_cell(k as i64)
+    Ok(host.addr_of(&cells[0]))
+}
+
+// A correlated scalar subquery starts directly with a JSON cursor.
+// Allocate space for just its actual rows, since the containing query
+// may run the same subquery once per outer row.
+fn json_seed(db: &Store, q: &mut Context, scope: &mut SqlScope, scratch: &mut Context) -> Result<usize, Error> {
+    let source = &mut host.view_mut_as<JoinSource, Context>(q, scope.join.sources, 1)[0]
+    var prior: SqlScope = scope
+    prior.join.width = 0
+    prior.aggregates = false
+    let (json_input, path) = json_join_args(db, q, &prior, NO, source.walk)?
+    json_table(scratch, source.walk_kind, json_input, path)?
+    let n = scratch.nrow
+    let _ = reserve_bytes(&mut q.pool, (8 - q.pool.used % 8) % 8)?
+    source.offsets = reserve_bytes(&mut q.pool, n * host.size_of<usize>())?
+    let offsets = host.view_mut_as<usize, Context>(q, source.offsets, n)
+    for k in 0..n { offsets[k] = save_json_item(q, scratch, k, json_input, path)? }
+    Ok(n)
+}

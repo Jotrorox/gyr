@@ -1,0 +1,138 @@
+// FTS5 vocabulary rows are generated in the statement's private store.
+// Keep only the declaration in sqlite_schema. A later update or rollback
+// must be visible to the next scan of the same prepared statement.
+use std.str
+
+const FTS_VOCAB: u8 = 5
+
+fn vocab_schema(pool: &mut Pool, t: &mut Table, q: &Context, start: usize, end: usize) -> Result<(), Error> {
+    if end != start + 3 || !is(q, start + 1, ",") { return Err(syntax()) }
+    for i in [start, start + 2] {
+        if !identifier(q, i) && tok(q, i).tag != Tag.String { return Err(syntax()) }
+    }
+    t.ipk = NO
+    t.module_args = store_text(pool, word(q, start))?
+    let mode = word(q, start + 2)
+    t.cols[0].name = literal("term")
+    if str.eq_ignore_case(mode, "row") {
+        t.count = 3
+        t.cols[1].name = literal("doc")
+        t.cols[2].name = literal("cnt")
+    } else if str.eq_ignore_case(mode, "col") {
+        t.count = 4
+        t.cols[1].name = literal("col")
+        t.cols[2].name = literal("doc")
+        t.cols[3].name = literal("cnt")
+    } else if str.eq_ignore_case(mode, "instance") {
+        t.count = 4
+        t.cols[1].name = literal("doc")
+        t.cols[2].name = literal("col")
+        t.cols[3].name = literal("offset")
+    } else { return Err(sql_error(1, "unknown fts5vocab table type")) }
+    Ok(())
+}
+
+fn pending_vocab(db: &Store, q: &Context) -> usize {
+    for v in 0..db.nt {
+        if db.tables[v].module != FTS_VOCAB { continue }
+        for i in 1..q.ntok {
+            if source_position(q, i) && identifier(q, i) && str.eq_ignore_case(word(q, i), data(db.tables[v].name)) { return v }
+        }
+    }
+    NO
+}
+
+fn vocab_tokens(src: &Store, v: usize, pool: &mut Pool, run: bool, tokens: &mut [FtsToken; >..]) -> Result<usize, Error> {
+    let source = find_table(src, data(src.tables[v].module_args))
+    if source == NO || src.tables[source].module != FTS5 { return Err(sql_error(1, "no such fts5 table")) }
+    if !run { return Ok(source) }
+    let t = &src.tables[source]
+    for i in 0..src.nr {
+        let row = &src.rows[i]
+        if row.table != source { continue }
+        var at: usize = 0
+        for j in 0..t.count {
+            if fts_contentless(t) {
+                fts_unpack(row.cells[t.count], &mut at, row.id, j, tokens)?
+                continue
+            }
+            if (t.coords & (1 << j)) != 0 { continue }
+            let text = sql_text(pool, row.cells[j])?
+            fts_tokens(pool, t.tokenizer, data(text), row.id, j, tokens)?
+        }
+    }
+    Ok(source)
+}
+
+fn materialize_vocab(db: &mut Store, v: usize, run: bool) -> Result<(), Error> {
+    var tokens: [FtsToken; >..] = []
+    var pool = db.pool
+    let at = vocab_tokens(db, v, &mut pool, run, &mut tokens)?
+    db.pool = pool
+    db.tables[v].module = 0
+    let names = vocab_columns(&db.tables[at])
+    let detail = db.tables[at].fts_detail
+    let count = fts_sort(&mut tokens, detail)
+    vocab_rows(db, v, &names, &tokens[0..count], detail)
+}
+
+fn import_vocab(db: &mut Store, v: usize, src: &Store, index: usize, run: bool) -> Result<(), Error> {
+    var tokens: [FtsToken; >..] = []
+    let at = vocab_tokens(src, index, &mut db.pool, run, &mut tokens)?
+    let names = vocab_columns(&src.tables[at])
+    let detail = src.tables[at].fts_detail
+    let count = fts_sort(&mut tokens, detail)
+    vocab_rows(db, v, &names, &tokens[0..count], detail)
+}
+
+fn vocab_columns(t: &Table) -> [Cell; ..MAX_COLUMNS] {
+    var names: [Cell; ..MAX_COLUMNS] = []
+    for i in 0..t.count { names.push(t.cols[i].name) }
+    names
+}
+
+fn vocab_rows(db: &mut Store, v: usize, names: &[Cell], tokens: &[FtsToken], detail: FtsDetail) -> Result<(), Error> {
+    let by_column = str.eq(data(db.tables[v].cols[1].name), "col")
+    let instances = db.tables[v].count == 4 && !by_column
+    let start = db.nr
+    let first: usize = if detail == FtsDetail.Document { 0 } else { 1 }
+    var i: usize = 0
+    while i < tokens.len() {
+        let term = tokens[i].term
+        if instances {
+            if db.nr == MAX_ROWS { return Err(Error.TooLarge) }
+            let row = &mut db.rows[db.nr]
+            db.rows[db.nr] = Row { table: v, id: (db.nr - start + first) as i64, ..EMPTY_ROW }
+            row.cells[0] = term
+            row.cells[1] = int_cell(tokens[i].id)
+            if detail != FtsDetail.Document { row.cells[2] = names[tokens[i].col] }
+            if detail == FtsDetail.Full { row.cells[3] = int_cell(tokens[i].pos as i64) }
+            db.nr += 1
+            i += 1
+            continue
+        }
+        var docs: [i64; MAX_COLUMNS] = [0; MAX_COLUMNS]
+        var hits: [i64; MAX_COLUMNS] = [0; MAX_COLUMNS]
+        var last: [i64; MAX_COLUMNS] = [0; MAX_COLUMNS]
+        while i < tokens.len() && compare(tokens[i].term, term) == 0 {
+            let col: usize = if by_column && detail != FtsDetail.Document { tokens[i].col } else { 0 }
+            if hits[col] == 0 || last[col] != tokens[i].id { docs[col] += 1 }
+            last[col] = tokens[i].id
+            hits[col] += 1
+            i += 1
+        }
+        for col in 0..names.len() {
+            if hits[col] == 0 { continue }
+            if db.nr == MAX_ROWS { return Err(Error.TooLarge) }
+            let row = &mut db.rows[db.nr]
+            db.rows[db.nr] = Row { table: v, id: (db.nr - start + 1) as i64, ..EMPTY_ROW }
+            row.cells[0] = term
+            if by_column && detail != FtsDetail.Document { row.cells[1] = names[col] }
+            let k: usize = if by_column { 2 } else { 1 }
+            row.cells[k] = int_cell(docs[col])
+            if detail == FtsDetail.Full { row.cells[k + 1] = int_cell(hits[col]) }
+            db.nr += 1
+        }
+    }
+    Ok(())
+}

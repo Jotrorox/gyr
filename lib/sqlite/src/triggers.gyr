@@ -1,0 +1,210 @@
+use std.str
+
+struct TriggerHeader { instead: bool, before: bool, action: WriteKind, of: usize, table: usize, guard: usize, body: usize }
+
+// The omitted timing keyword defaults to BEFORE. UPDATE OF is a list of
+// target names, not a test for a change in the resulting values.
+fn trigger_header(q: &Context, name: usize) -> Result<TriggerHeader, Error> {
+    var i = name + 1
+    let before = !is(q, i, "after")
+    let instead = is(q, i, "instead") && is(q, i + 1, "of")
+    if instead { i += 2 } else if !before || is(q, i, "before") { i += 1 }
+    let action = if is(q, i, "insert") { WriteKind.Insert } else if is(q, i, "delete") { WriteKind.Delete } else if is(q, i, "update") { WriteKind.Update } else { return Err(syntax()) }
+    i += 1
+    var names = NO
+    if action == WriteKind.Update && is(q, i, "of") {
+        i += 1
+        names = i
+        loop {
+            if !identifier(q, i) { return Err(syntax()) }
+            i += 1
+            if !is(q, i, ",") { break }
+            i += 1
+        }
+    }
+    if !is(q, i, "on") || !identifier(q, i + 1) { return Err(syntax()) }
+    if is(q, i + 2, ".") {
+        if !identifier(q, i + 3) { return Err(syntax()) }
+        i += 2
+    }
+    let table = i + 1
+    i += 2
+    if is(q, i, "for") && is(q, i + 1, "each") && is(q, i + 2, "row") { i += 3 }
+    let body = sql_find(q, i, q.ntok, "begin")
+    if body + 3 >= q.ntok || !is(q, q.ntok - 2, ";") || !is(q, q.ntok - 1, "end") { return Err(syntax()) }
+    if i != body && (!is(q, i, "when") || i + 1 == body) { return Err(syntax()) }
+    let guard = if i == body { NO } else { i + 1 }
+    Ok(TriggerHeader { instead: instead, before: before, action: action, of: names, table: table, guard: guard, body: body })
+}
+
+// SQLite permits qualified write targets only in TEMP trigger programs.
+// Check the target syntax without resolving tables that may be created
+// later, as the schema is read in sqlite_schema row order.
+fn validate_trigger_body(q: &Context, h: TriggerHeader, temporary: bool) -> Result<(), Error> {
+    var i = h.body + 1
+    while i < q.ntok - 1 {
+        let end = sql_find(q, i, q.ntok, ";")
+        if end == q.ntok { return Err(syntax()) }
+        if is(q, i, "update") || is(q, i, "insert") || is(q, i, "delete") || is(q, i, "replace") {
+            var target = i + 1
+            if is(q, target, "or") { target += 2 }
+            if is(q, target, "into") || is(q, target, "from") { target += 1 }
+            if !temporary && is(q, target + 1, ".") { return Err(sql_error(1, "qualified table names are not allowed in stored trigger bodies")) }
+            if sql_find(q, target + 1, end, "returning") != end { return Err(sql_error(1, "cannot use RETURNING in a trigger")) }
+        }
+        i = end + 1
+    }
+    Ok(())
+}
+
+fn update_mask(t: &Table, q: &Context, lo: usize, hi: usize) -> Result<u64, Error> {
+    let list = parse_assignments(t, q, lo, hi)?
+    Ok(list.mask)
+}
+
+fn matches_update(t: &Table, q: &Context, header: TriggerHeader, columns: u64) -> bool {
+    if header.of == NO { return true }
+    var i = header.of
+    while i < header.table - 1 {
+        let k = find_column(t, word(q, i))
+        if k != NO && columns & (1 << k) != 0 { return true }
+        i += 2
+    }
+    false
+}
+
+fn trigger_alias(q: &Context, i: usize, name: &[u8]) -> bool {
+    sql_ref(q, i) && str.eq_ignore_case(word(q, i), name)
+}
+
+// A trigger reuses the ordinary mutation executor. Substitute OLD/NEW
+// references with typed parameters, so text never gets spliced into SQL.
+fn trigger_params(q: &mut Context, t: &Table, old: &Row, fresh: &Row) -> Result<(), Error> {
+    var i: usize = 0
+    var dst: usize = 0
+    while i < q.ntok {
+        var token = tok(q, i)
+        let previous = trigger_alias(q, i, "old")
+        if (previous || trigger_alias(q, i, "new")) && is(q, i + 1, ".") && identifier(q, i + 2) {
+            let row = if previous { old } else { fresh }
+            if row.table == NO { return Err(sql_error(1, "invalid trigger row")) }
+            let name = word(q, i + 2)
+            let k = find_column(t, name)
+            if k == NO && !row_id(t, name) { return Err(sql_error(1, "no such column")) }
+            if q.nparam == q.params.len() { return Err(Error.TooLarge) }
+            q.params[q.nparam] = if k == NO { int_cell(row.id) } else { row.cells[k] }
+            q.nparam += 1
+            token.tag = Tag.Param
+            token.index = q.nparam
+            i += 2
+        }
+        q.tokens[dst] = token
+        dst += 1
+        i += 1
+    }
+    q.ntok = dst
+    Ok(())
+}
+
+// A trigger can terminate a row with SELECT RAISE(...), optionally
+// conditioned by WHERE or by a searched CASE expression.
+fn trigger_select(db: &Store, q: &mut Context) -> Result<bool, Error> {
+    let at = sql_find(q, 1, q.ntok, "raise")
+    if at == q.ntok {
+        select_rows(db, q)?
+        q.nrow = 0
+        q.ncol = 0
+        return Ok(false)
+    }
+    let end = end_group(q, at + 1, q.ntok)?
+    let filter = sql_find(q, end + 1, q.ntok, "where")
+    var active = true
+    if filter < q.ntok { active = truth(eval(db, q, filter + 1, q.ntok, NO, NO)?) }
+    if at != 1 {
+        if at <= 4 || !is(q, 1, "case") || !is(q, 2, "when") || !is(q, at - 1, "then") || !is(q, end + 1, "end") || end + 2 != filter { return Err(syntax()) }
+        if active { active = truth(eval(db, q, 3, at - 1, NO, NO)?) }
+    } else if end + 1 != filter { return Err(syntax()) }
+    if is(q, at + 2, "ignore") && end == at + 3 { return Ok(active) }
+    let rollback = is(q, at + 2, "rollback")
+    let fail = is(q, at + 2, "fail")
+    if !(rollback || fail || is(q, at + 2, "abort")) || !is(q, at + 3, ",") || end <= at + 4 { return Err(syntax()) }
+    if !active { return Ok(false) }
+    let message = eval(db, q, at + 4, end, NO, NO)?
+    let text = sql_text(&mut q.pool, message)?
+    q.rollback_error = rollback
+    q.fail_error = fail
+    Err(sql_error(1811, data(text)))
+}
+
+#[recursive(max_depth = 64)]
+fn run_trigger(db: &mut Store, q: &mut Context, tr: Trigger, before: bool, act: WriteKind, t: usize, old: &Row, fresh: &Row, chain: Chain) -> Result<bool, Error> {
+    tokenize(q, data(tr.sql))?
+    let temporary = tr.binding != 0
+    let header = trigger_header(q, 2)?
+    if header.before != before || header.action != act || !matches_update(&db.tables[t], q, header, chain.columns) { return Ok(false) }
+    let statements = span(q, header.body + 1, q.ntok - 1)
+    if header.guard != NO {
+        let condition = span(q, header.guard, header.body)
+        tokenize(q, condition)?
+        trigger_params(q, &db.tables[t], old, fresh)?
+        let enabled = if temporary { temp_action(db, q, chain, true)? } else { run_action(db, q, chain, true)? }
+        if !enabled { return Ok(false) }
+    }
+    var i: usize = 0
+    while i < statements.len() {
+        i += scan_statement(q, &statements[i..statements.len()])?
+        if q.ntok == 0 { continue }
+        trigger_params(q, &db.tables[t], old, fresh)?
+        let ignored = if temporary { temp_action(db, q, chain, false)? } else { run_action(db, q, chain, false)? }
+        if ignored { return Ok(true) }
+    }
+    Ok(false)
+}
+
+#[recursive(max_depth = 64)]
+fn fire_triggers(db: &mut Store, q: &mut Context, before: bool, act: WriteKind, t: usize, old: &Row, fresh: &Row, chain: Chain) -> Result<bool, Error> {
+    if chain.dropping == t { return Ok(false) }
+    let registry = extra_triggers(db, q)
+    for i in (0..trigger_count(db, registry)).rev() {
+        let trigger = trigger_at(db, registry, i)
+        if !trigger_belongs(db, &trigger) || !str.eq_ignore_case(data(trigger.table), data(db.tables[t].name)) { continue }
+        var active = false
+        for address in chain.triggers { if trigger.sql.addr == address { active = true } }
+        if !q.recursive_triggers && active { continue }
+        if chain.depth >= 8 { return Err(sql_error(1, "too many levels of trigger recursion")) }
+        var ptr = new_context()?
+        let nested = context(&mut ptr)
+        nested.owner = q.owner
+        nested.foreign_keys = q.foreign_keys
+        nested.ignore_checks = q.ignore_checks
+        nested.recursive_triggers = q.recursive_triggers
+        nested.total = q.total
+        nested.last_id = q.last_id
+        nested.case_sensitive_like = q.case_sensitive_like
+        nested.now_ms = q.now_ms
+        // The temporary target holds OLD values. Hide its name so SQL
+        // inside the trigger can read the view's current contents.
+        let name = db.tables[t].name
+        if trigger.instead { db.tables[t].name = literal("\0view") }
+        var next = Chain { instead: NO, depth: chain.depth + 1, ..chain }
+        next.triggers.push(trigger.sql.addr)
+        let result = run_trigger(db, nested, trigger, before, act, t, old, fresh, next)
+        if trigger.instead { db.tables[t].name = name }
+        q.total = nested.total
+        q.now_ms = nested.now_ms
+        q.rollback_error = nested.rollback_error
+        q.fail_error = nested.fail_error
+        free_context(ptr)
+        if result? { return Ok(true) }
+    }
+    Ok(false)
+}
+
+#[recursive(max_depth = 64)]
+fn before_existing(db: &mut Store, q: &mut Context, i: usize, act: WriteKind, fresh: &Row, chain: Chain) -> Result<usize, Error> {
+    if !has_triggers(db, q) { return Ok(i) }
+    let old = db.rows[i]
+    if fire_triggers(db, q, true, act, old.table, &old, fresh, chain)? { return Ok(NO) }
+    // A BEFORE trigger may have changed the set or position of rows.
+    Ok(locate_row(db, old.table, old.id))
+}

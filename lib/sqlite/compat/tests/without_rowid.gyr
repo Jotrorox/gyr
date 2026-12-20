@@ -1,0 +1,34 @@
+use sqlite
+use std.str
+use std.os.path
+use std.os.temp
+
+fn key_file(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "PRAGMA page_size=512; CREATE TABLE locations(label TEXT UNIQUE, file TEXT COLLATE nocase,line INTEGER,data BLOB,PRIMARY KEY(file,line DESC)) WITHOUT ROWID; CREATE INDEX lines ON locations(line, file COLLATE binary);WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100) INSERT INTO locations SELECT 'a'||i,'f',i,zeroblob(600) FROM n").unwrap()
+    sqlite.close(db).unwrap()
+    var reopened = sqlite.open(name).unwrap()
+    var s = sqlite.query(&mut reopened, "SELECT count(*),sum(line),max(length(data)) FROM locations WHERE file='F'").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 100 && sqlite.integer(&s, 1).unwrap() == 5050 && sqlite.integer(&s, 2).unwrap() == 600)
+    sqlite.finalize(s).unwrap()
+    var a = sqlite.query(&mut reopened, "PRAGMA index_xinfo(locations)").unwrap()
+    assert(sqlite.step(&mut a).unwrap() && str.eq(sqlite.text(&a, 2).unwrap(), "file"))
+    assert(sqlite.step(&mut a).unwrap() && str.eq(sqlite.text(&a, 2).unwrap(), "line") && sqlite.integer(&a, 3).unwrap() == 1)
+    assert(sqlite.step(&mut a).unwrap() && str.eq(sqlite.text(&a, 2).unwrap(), "label") && sqlite.integer(&a, 5).unwrap() == 0)
+    sqlite.finalize(a).unwrap()
+    var b = sqlite.query(&mut reopened, "SELECT name FROM sqlite_schema WHERE type='index' ORDER BY name").unwrap()
+    assert(sqlite.step(&mut b).unwrap() && str.eq(sqlite.text(&b, 0).unwrap(), "lines"))
+    assert(sqlite.step(&mut b).unwrap() && str.eq(sqlite.text(&b, 0).unwrap(), "sqlite_autoindex_locations_1"))
+    assert(!sqlite.step(&mut b).unwrap())
+    sqlite.finalize(b).unwrap()
+    sqlite.close(reopened).unwrap()
+}
+
+#[test]
+fn primary_index_overflow_round_trip() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-key-", fn(root: &[u8]) {
+        path.join(&mut name, root, "key.db")
+        key_file(&name)
+    }).unwrap()
+}

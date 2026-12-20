@@ -1,0 +1,119 @@
+// Functions in Gyr are scoped to a call. Keep an owned record of successful
+// statement effects so ordinary exec, step and transaction control can all
+// participate without storing a pointer to a caller's function.
+use hal.host
+use os.sys
+
+pub enum ModulePhase { Begin, Savepoint(usize), RollbackTo(usize), Release(usize), Sync }
+pub enum ModuleOutcome { Commit, Rollback }
+
+struct ModuleIdentity { module: Cell, name: Cell, declaration: Cell, index: usize }
+enum ModuleEntry { Row(ModuleIdentity), Control(ModulePhase) }
+struct ModuleJournal {
+    pool: Pool,
+    log: ModuleLog,
+    entries: [ModuleEntry; MAX_ROWS],
+}
+
+fn module_journal(p: &mut usize) -> &mut mapped ModuleJournal {
+    let a: usize = p
+    &mut host.view_mut_as<ModuleJournal, usize>(p, a, 1)[0]
+}
+
+// Copy values before their statement, source table or old registry image
+// is released. On failure the caller discards the entire statement suffix.
+fn keep_module_changes(journal: &mut ModuleJournal, first: usize, module: Cell, target: ModuleTarget) -> Result<(), Error> {
+    if journal.log.count == first { return Ok(()) }
+    var pool = journal.pool
+    let origin = ModuleIdentity {
+        module: copy_cell(&mut pool, module)?,
+        name: copy_cell(&mut pool, target.name)?,
+        declaration: copy_cell(&mut pool, target.declaration)?,
+        index: target.index,
+    }
+    for i in first..journal.log.count {
+        let event = &mut journal.log.events[i]
+        for j in 0..event.previous.len() { event.previous[j] = copy_cell(&mut pool, event.previous[j])? }
+        for j in 0..event.proposed.len() { event.proposed[j] = copy_cell(&mut pool, event.proposed[j])? }
+        journal.entries[i] = ModuleEntry.Row(origin)
+    }
+    journal.pool = pool
+    Ok(())
+}
+
+// The outer transaction belongs to module_transaction. A SQL savepoint
+// nested inside it uses SQLite's zero-based id. ROLLBACK TO keeps its id
+// open, while RELEASE also closes all more deeply nested savepoints.
+fn module_control(c: &mut Connection, q: &Context, run: bool) -> Result<(), Error> {
+    let save = is(q, 0, "savepoint")
+    let release = is(q, 0, "release")
+    let restore = is(q, 0, "rollback") && is(q, if is(q, 1, "transaction") { 2 } else { 1 }, "to")
+    if !save && !release && !restore { return Err(Error.State) }
+    if !run { return Ok(()) }
+    let journal = module_journal(&mut c.module_journal)
+    let i = journal.log.count
+    if i == MAX_ROWS { return Err(Error.TooLarge) }
+    attached_transaction(c, q)?
+    let phase = if save { ModulePhase.Savepoint(c.depth - 1) } else if release { ModulePhase.Release(c.depth) } else { ModulePhase.RollbackTo(c.depth - 1) }
+    journal.entries[i] = ModuleEntry.Control(phase)
+    journal.log.count += 1
+    Ok(())
+}
+
+fn prepare_modules(c: &mut Connection, change: fn(&mut VirtualTable) -> Result<(), Error>, phase: fn(ModulePhase) -> Result<(), Error>) -> Result<(), Error> {
+    let journal = module_journal(&mut c.module_journal)
+    for i in 0..journal.log.count {
+        match journal.entries[i] {
+            ModuleEntry.Control(p) => phase(p)?,
+            ModuleEntry.Row(id) => {
+                let event = journal.log.events[i]
+                var v = VirtualTable {
+                    image: store(&mut c.modules), module: id.module, name: id.name,
+                    declaration: id.declaration, index: id.index, change: event,
+                    args: event.proposed, plan: EMPTY_MODULE_PLAN,
+                }
+                change(&mut v)?
+            }
+        }
+    }
+    phase(ModulePhase.Sync)
+}
+
+// Begin opens a private application transaction. After a successful body,
+// replay changes and savepoints in order, then ask Sync to prepare them.
+// The final notification is infallible and occurs only after the database
+// outcome is known. A rejected Begin has no matching finish notification.
+pub fn module_transaction(db: &mut Database, body: fn(&mut Database) -> Result<(), Error>, change: fn(&mut VirtualTable) -> Result<(), Error>, phase: fn(ModulePhase) -> Result<(), Error>, finish: fn(ModuleOutcome), mode: Transaction = Transaction.Deferred) -> Result<(), Error> {
+    if !autocommit(db) { return Err(Error.State) }
+    let size = host.size_of<ModuleJournal>()
+    let ptr = allocate(size + POOL_BYTES)?
+    if let Err(e) = begin(db, mode) {
+        let _ = sys.unmap_anon(ptr, size + POOL_BYTES)
+        return Err(e)
+    }
+    var handle = db.handle
+    let c = conn(&mut handle)
+    c.module_journal = ptr
+    module_journal(&mut c.module_journal).pool.base = ptr + size
+    c.scanning = true
+    var result = phase(ModulePhase.Begin)
+    c.scanning = false
+    let started = result.is_ok()
+    if started { result = body(db) }
+    if result.is_ok() && !c.in_tx { result = Err(Error.State) }
+    if result.is_ok() {
+        c.scanning = true
+        result = prepare_modules(c, change, phase)
+        c.scanning = false
+    }
+    c.module_journal = 0
+    let _ = sys.unmap_anon(ptr, size + POOL_BYTES)
+    if result.is_ok() { result = commit(db) }
+    if result.is_err() && c.in_tx { let _ = end_tx(c, true) }
+    if started {
+        c.scanning = true
+        finish(if result.is_ok() { ModuleOutcome.Commit } else { ModuleOutcome.Rollback })
+        c.scanning = false
+    }
+    result
+}

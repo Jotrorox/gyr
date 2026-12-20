@@ -1971,8 +1971,10 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 			return -1;
 		if (!is_tagged(p->a))
 			return fail(v, "%s has no tag", ts(p->a));
-		if (rspace(p) != IRS_RAM)
-			return fail(v, "set_tag writes ram");
+		/* In-place construction can initialize an enum field of a
+		 * writable host mapping, just like a scalar field or memcpy. */
+		if (rspace(p) != IRS_RAM && !(rspace(p) == IRS_MAPPED && (p->sub & REF_MUT)))
+			return fail(v, "set_tag writes ram or writable mapped memory, found %s", ts(p));
 		return 0;
 	}
 	case IR_CALL: {

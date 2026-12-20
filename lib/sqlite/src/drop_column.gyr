@@ -1,0 +1,56 @@
+use std.str
+
+fn column_dependency() -> Error { sql_error(1, "cannot drop column referenced by another schema object") }
+
+// Discard the whole column definition, including constraints local to it.
+// Every marked reference outside that definition must be preserved, so
+// refuse the operation if any such reference remains.
+fn without_column(pool: &mut Pool, q: &Context, column: Cell) -> Result<Cell, Error> {
+    let end = end_group(q, 3, q.ntok)?
+    var i: usize = 4
+    while i < end {
+        let next = sql_find(q, i, end, ",")
+        if named_token(q, i, column) && tok(q, i).index != 0 {
+            for j in 0..q.ntok {
+                if (j < i || j >= next) && tok(q, j).index != 0 { return Err(column_dependency()) }
+            }
+            // Keep the comma preceding a non-final column. For the last
+            // column remove its preceding comma instead.
+            let lo = if next == end { i - 1 } else { i }
+            let hi = if next == end { end } else { next + 1 }
+            let source = span(q, 0, q.ntok)
+            let base = tok(q, 0).raw.addr
+            let start = tok(q, lo).raw.addr - base
+            let finish = tok(q, hi).raw.addr - base
+            var buf: [u8; >..] = []
+            buf.extend(&source[0..start])
+            buf.extend(&source[finish..source.len()])
+            return store_text(pool, &buf)
+        }
+        i = next + 1
+    }
+    Err(syntax())
+}
+
+fn remove_field(db: &mut Store, table: usize, col: usize, count: usize) {
+    for i in 0..db.nr {
+        if db.rows[i].table != table { continue }
+        for j in col..count { db.rows[i].cells[j] = db.rows[i].cells[j + 1] }
+        db.rows[i].cells[count] = NIL
+    }
+}
+
+fn drop_column(db: &mut Store, q: &Context, table: usize) -> Result<(), Error> {
+    let i: usize = if is(q, 4, "column") { 5 } else { 4 }
+    if i + 1 != q.ntok || !identifier(q, i) { return Err(syntax()) }
+    let t = &db.tables[table]
+    let k = find_column(t, word(q, i))
+    if k == NO { return Err(sql_error(1, "no such column")) }
+    if t.count <= 1 { return Err(sql_error(1, "cannot drop the only column in a table")) }
+    if t.cols[k].pk || t.cols[k].unique { return Err(column_dependency()) }
+    let plan = SchemaEdit { table: t.name, column: t.cols[k].name, name: NIL, quoted: false }
+    var ptr = new_context()?
+    let result = rebuild_schema(db, context(&mut ptr), plan)
+    free_context(ptr)
+    result
+}

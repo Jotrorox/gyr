@@ -1,0 +1,111 @@
+use sqlite
+use std.str
+
+fn correlated_rows(db: &mut sqlite.Database, query: &[u8], results: &[&[u8]]) {
+    var stmt = sqlite.query(db, query).unwrap()
+    for expected in results {
+        assert(sqlite.step(&mut stmt).unwrap())
+        assert(str.eq(sqlite.text(&stmt, 0).unwrap(), expected))
+    }
+    assert(!sqlite.step(&mut stmt).unwrap())
+    sqlite.finalize(stmt).unwrap()
+}
+
+#[test]
+fn joined_subquery_sees_all_sources() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE a(x TEXT COLLATE NOCASE); CREATE TABLE b(y INTEGER); CREATE TABLE c(z); INSERT INTO a VALUES('1'),('A'); INSERT INTO b VALUES(1),(2); INSERT INTO c VALUES('a'),('2')").unwrap()
+    correlated_rows(&mut db, "SELECT (SELECT a.x||b.y||c.z) FROM a,b,c ORDER BY a.x,b.y,c.z", &["112", "11a", "122", "12a", "A12", "A1a", "A22", "A2a"])
+    correlated_rows(&mut db, "SELECT x||y FROM a,b WHERE (x,y) IN (SELECT a.x,b.y WHERE b.y=2) ORDER BY x", &["12", "A2"])
+    correlated_rows(&mut db, "SELECT x||y FROM a,b WHERE EXISTS(SELECT 1 WHERE x=y)", &["11"])
+    correlated_rows(&mut db, "SELECT a.x||coalesce(b.y,'-')||coalesce(c.z,'-') FROM a LEFT JOIN b ON EXISTS(SELECT 1 WHERE a.x=b.y) LEFT JOIN c ON (SELECT a.x=c.z) ORDER BY x", &["11-", "A-a"])
+    correlated_rows(&mut db, "SELECT (SELECT coalesce(a.x,'-')||coalesce(b.y,'-')) FROM a FULL JOIN b ON a.x=b.y ORDER BY 1", &["-2", "11", "A-"])
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn recursive_and_transitive_correlation() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE a(k); CREATE TABLE b(label); INSERT INTO a VALUES(1),(3); INSERT INTO b VALUES('hi'),('bye')").unwrap()
+    correlated_rows(&mut db, "SELECT (WITH RECURSIVE seq(v) AS (VALUES(a.k) UNION ALL SELECT v+1 FROM seq WHERE v<4) SELECT group_concat(v) FROM seq) FROM a ORDER BY k", &["1,2,3,4", "3,4"])
+    correlated_rows(&mut db, "SELECT (SELECT (WITH t(x) AS (VALUES(a.k||b.label)) SELECT x FROM t) FROM b ORDER BY b.rowid LIMIT 1) FROM a ORDER BY k", &["1hi", "3hi"])
+    correlated_rows(&mut db, "SELECT (SELECT (SELECT 'outer-'||a.k) FROM b LIMIT 1) FROM a ORDER BY k", &["outer-1", "outer-3"])
+    correlated_rows(&mut db, "SELECT (SELECT result FROM (SELECT 'inner-'||a.k AS result)) FROM a ORDER BY k", &["inner-1", "inner-3"])
+    correlated_rows(&mut db, "SELECT (SELECT 'first-'||a.k WHERE k=1 UNION ALL SELECT 'last-'||a.k LIMIT 1) FROM a ORDER BY k", &["first-1", "last-3"])
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn joined_correlation_preserves_shadowing_and_catalog() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE a(k); CREATE TABLE b(k); INSERT INTO a VALUES(2),(4); INSERT INTO b VALUES(3); CREATE VIEW labels AS SELECT 'v' AS label").unwrap()
+    assert(sqlite.exec(&mut db, "SELECT (SELECT k) FROM a,b").is_err())
+    assert(sqlite.exec(&mut db, "SELECT (SELECT a.unknown FROM b) FROM a WHERE 0").is_err())
+    correlated_rows(&mut db, "SELECT (SELECT a.k||':'||b.k FROM b a) FROM a,b ORDER BY a.k", &["3:3", "3:3"])
+    correlated_rows(&mut db, "SELECT (SELECT name||k FROM sqlite_schema WHERE type='view') FROM a ORDER BY k", &["labels2", "labels4"])
+    correlated_rows(&mut db, "SELECT (SELECT a.k||j.value) FROM a,json_each(json_array(a.k,5)) j ORDER BY k,j.key", &["22", "25", "44", "45"])
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn tuple_assignment_correlates_through_cte_and_compound() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE pair(k INTEGER PRIMARY KEY,a,b); INSERT INTO pair VALUES(1,2,3),(4,5,6); UPDATE pair SET (a,b)=(WITH w(v) AS (VALUES(pair.k+pair.a)) SELECT v,pair.b+1 FROM w); UPDATE pair SET (a,b)=(SELECT pair.b,pair.a WHERE pair.k=1 UNION ALL SELECT pair.a,pair.b+4 LIMIT 1)").unwrap()
+    correlated_rows(&mut db, "SELECT a||':'||b FROM pair ORDER BY k", &["4:3", "9:11"])
+    sqlite.exec(&mut db, "UPDATE pair SET (a,b)=(SELECT (SELECT pair.b),pair.a)").unwrap()
+    correlated_rows(&mut db, "SELECT a||':'||b FROM pair ORDER BY k", &["3:4", "11:9"])
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn correlated_update_delete_and_returning() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(k INTEGER PRIMARY KEY, n); CREATE TABLE rates(id, r); INSERT INTO t VALUES(1,10),(2,20),(3,30); INSERT INTO rates VALUES(1,2),(1,3),(3,4)").unwrap()
+    correlated_rows(&mut db, "UPDATE t AS item SET n=item.n*(SELECT sum(r) FROM rates WHERE id=item.k) WHERE EXISTS(SELECT 1 FROM rates WHERE id=item.k) RETURNING (SELECT t.k||':'||t.n)", &["1:50", "3:120"])
+    correlated_rows(&mut db, "DELETE FROM t AS item WHERE item.k IN (SELECT id FROM rates WHERE r<=item.n/20) RETURNING (SELECT t.k||':'||t.n)", &["1:50", "3:120"])
+    correlated_rows(&mut db, "SELECT k||':'||n FROM t", &["2:20"])
+    sqlite.exec(&mut db, "UPDATE t SET n=(WITH q(x) AS (SELECT t.n+t.k) SELECT x FROM q)").unwrap()
+    correlated_rows(&mut db, "SELECT k||':'||n FROM t", &["2:22"])
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn update_from_subqueries_use_joined_rows() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE dst(k, n); CREATE TABLE src(k, v); INSERT INTO dst VALUES(1,10),(2,20),(3,30); INSERT INTO src VALUES(1,4),(2,5),(3,6)").unwrap()
+    sqlite.exec(&mut db, "UPDATE dst AS d SET n=(SELECT d.n+s.v) FROM src s WHERE s.k=d.k AND EXISTS(SELECT 1 WHERE d.n>3*s.v)").unwrap()
+    correlated_rows(&mut db, "SELECT k||':'||n FROM dst ORDER BY k", &["1:10", "2:25", "3:36"])
+    sqlite.exec(&mut db, "UPDATE dst SET n=(SELECT dst.n+v) FROM (SELECT * FROM src WHERE k>1) s WHERE s.k=dst.k").unwrap()
+    correlated_rows(&mut db, "SELECT k||':'||n FROM dst ORDER BY k", &["1:10", "2:30", "3:42"])
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn tuple_assignment_sees_joined_and_excluded_rows() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE dst(k PRIMARY KEY,n,s); CREATE TABLE src(k,v); INSERT INTO dst VALUES(1,10,'a'),(2,20,'z'); INSERT INTO src VALUES(1,4),(2,5)").unwrap()
+    sqlite.exec(&mut db, "UPDATE dst AS d SET (n,s)=(SELECT d.n+q.v,d.s||q.v) FROM (SELECT * FROM src) q WHERE d.k=q.k").unwrap()
+    correlated_rows(&mut db, "SELECT n||s FROM dst ORDER BY k", &["14a4", "25z5"])
+    correlated_rows(&mut db, "INSERT INTO dst VALUES(1,5,'b'),(2,-1,'c'),(3,8,'d') ON CONFLICT(k) DO UPDATE SET (n,s)=(SELECT dst.n+excluded.n,dst.s||excluded.s) WHERE (SELECT excluded.n>0) RETURNING (SELECT dst.n||dst.s)", &["19a4b", "8d"])
+    sqlite.exec(&mut db, "INSERT INTO dst VALUES(1,3,'!'),(2,4,'!') ON CONFLICT DO UPDATE SET n=(SELECT n+excluded.n)").unwrap()
+    correlated_rows(&mut db, "SELECT n||s FROM dst ORDER BY k", &["22a4b", "29z5", "8d"])
+    correlated_rows(&mut db, "INSERT INTO dst VALUES(1,3,'!'),(2,4,'!') ON CONFLICT DO UPDATE SET n=(WITH w(v) AS (SELECT excluded.n) SELECT n+v FROM w) RETURNING n||s", &["25a4b", "33z5"])
+    correlated_rows(&mut db, "INSERT INTO dst VALUES(1,5,'!') ON CONFLICT DO UPDATE SET n=(SELECT n+v FROM (SELECT excluded.n AS v)) RETURNING n||s", &["30a4b"])
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn required_indexes_preserve_key_order_and_partial_membership() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(k INTEGER PRIMARY KEY,v TEXT UNIQUE,active); CREATE INDEX by_value ON t(v COLLATE NOCASE DESC); CREATE INDEX active_only ON t(k DESC) WHERE active=1; INSERT INTO t VALUES(2,'z',1),(3,'a',0),(1,'C',1); CREATE TABLE u(n); CREATE INDEX other ON u(n)").unwrap()
+    correlated_rows(&mut db, "SELECT v FROM t INDEXED BY by_value", &["z", "C", "a"])
+    correlated_rows(&mut db, "SELECT v FROM t NOT INDEXED", &["C", "z", "a"])
+    correlated_rows(&mut db, "SELECT v FROM t INDEXED BY sqlite_autoindex_t_1", &["C", "a", "z"])
+    correlated_rows(&mut db, "SELECT a.v FROM t AS a INDEXED BY active_only WHERE a.k>0 AND (a.active=1)", &["z", "C"])
+    correlated_rows(&mut db, "SELECT a.k||b.v FROM t a INDEXED BY by_value JOIN t b NOT INDEXED ON a.k=b.k", &["2z", "1C", "3a"])
+    assert(sqlite.exec(&mut db, "SELECT * FROM t INDEXED BY missing").is_err())
+    assert(sqlite.exec(&mut db, "SELECT * FROM t INDEXED BY other").is_err())
+    assert(sqlite.exec(&mut db, "SELECT * FROM t INDEXED BY active_only").is_err())
+    assert(sqlite.exec(&mut db, "SELECT * FROM t INDEXED BY active_only WHERE active=1 OR k=3").is_err())
+    sqlite.close(db).unwrap()
+}

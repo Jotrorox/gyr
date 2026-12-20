@@ -1,0 +1,98 @@
+use sqlite
+use std.os.file
+use std.os.path
+use std.os.temp
+use std.str
+
+#[test]
+fn partial_unique_updates_and_upsert() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE files(name TEXT COLLATE nocase,active INT,rev INT); CREATE INDEX old ON files(rev); INSERT INTO files VALUES('a',1,1),('A',0,2),('a',NULL,3); CREATE UNIQUE INDEX current_file ON files(name) WHERE files.active=1; DROP INDEX old").unwrap()
+    var q = sqlite.query(&mut db, "PRAGMA index_list(files)").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 2).unwrap() == 1 && sqlite.integer(&q, 4).unwrap() == 1)
+    sqlite.finalize(q).unwrap()
+    assert(sqlite.exec(&mut db, "UPDATE files SET active=1 WHERE rev=2").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO files VALUES('a',1,4) ON CONFLICT(name) DO NOTHING").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO files VALUES('a',1,4) ON CONFLICT(name) WHERE active=0 DO NOTHING").is_err())
+    sqlite.exec(&mut db, "INSERT INTO files VALUES('A',1,4) ON CONFLICT(name) WHERE (active == 01) DO UPDATE SET rev=excluded.rev; UPDATE OR IGNORE files SET active=1 WHERE rev=2").unwrap()
+    var r = sqlite.query(&mut db, "SELECT rev FROM files WHERE active=1").unwrap()
+    assert(sqlite.step(&mut r).unwrap() && sqlite.integer(&r, 0).unwrap() == 4 && !sqlite.step(&mut r).unwrap())
+    sqlite.finalize(r).unwrap()
+    sqlite.exec(&mut db, "ALTER TABLE files RENAME COLUMN active TO live; ALTER TABLE files RENAME TO docs; UPDATE docs SET live=0; UPDATE docs SET live=1 WHERE rev=2; INSERT OR REPLACE INTO docs VALUES('a',1,5)").unwrap()
+    assert(sqlite.exec(&mut db, "ALTER TABLE docs DROP live").is_err())
+    var s = sqlite.query(&mut db, "SELECT count(*),sum(rev) FROM docs").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 3 && sqlite.integer(&s, 1).unwrap() == 12)
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn partial_index_validation() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE t(x,y); INSERT INTO t VALUES(1,1),(1,1)").unwrap()
+    for sql in [
+        "INSERT INTO t VALUES(1,1) ON CONFLICT(rowid) WHERE unknown DO NOTHING",
+        "INSERT INTO t VALUES(1,1) ON CONFLICT(rowid) WHERE DO NOTHING",
+        "CREATE UNIQUE INDEX bad ON t(x) WHERE y",
+        "CREATE INDEX bad ON t(x) WHERE",
+        "CREATE INDEX bad ON t(x) WHERE z",
+        "CREATE INDEX bad ON t(x) WHERE other.y",
+        "CREATE INDEX bad ON t(x) WHERE (SELECT x FROM t)",
+        "CREATE INDEX bad ON t(x) WHERE sum(x)",
+        "CREATE INDEX bad ON t(x) WHERE y=?",
+        "CREATE INDEX bad ON t(x) WHERE random()>0",
+    ] { assert(sqlite.exec(&mut db, sql).is_err()) }
+    sqlite.exec(&mut db, "CREATE UNIQUE INDEX subset ON t(x) WHERE rowid=1; CREATE TABLE refs(k REFERENCES t(x))").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO refs VALUES(1)").is_err())
+    sqlite.close(db).unwrap()
+}
+
+fn partial_index_file(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE docs(k TEXT,flag INT,active INT AS (flag+0)); CREATE UNIQUE INDEX k ON docs(k) WHERE active=1; INSERT INTO docs VALUES('a',1),('a',0); CREATE TABLE logs(k INT PRIMARY KEY,x,y) WITHOUT ROWID; CREATE UNIQUE INDEX xy ON logs(x DESC,y) WHERE y IS NOT NULL AND k>0; INSERT INTO logs VALUES(-1,1,1),(1,1,1),(2,1,NULL)").unwrap()
+    sqlite.close(db).unwrap()
+    var saved = sqlite.open(name).unwrap()
+    assert(sqlite.exec(&mut saved, "INSERT INTO docs VALUES('a',1)").is_err())
+    assert(sqlite.exec(&mut saved, "UPDATE logs SET k=3 WHERE k=-1").is_err())
+    sqlite.exec(&mut saved, "INSERT INTO logs VALUES(-3,1,1)").unwrap()
+    sqlite.close(saved).unwrap()
+
+    // The alternate predicate produces the same key and the same count
+    // but a different rowid. The physical index must agree with the schema.
+    var raw: [u8; >..] = []
+    let _ = file.read_to(name, &mut raw).unwrap()
+    let pos = str.find_str(&raw, "WHERE active=1").unwrap()
+    raw[pos + 13] = b'0'
+    file.write_all(name, &raw).unwrap()
+    match sqlite.open(name) {
+        Ok(conn) => { sqlite.close(conn).unwrap(); assert(false) }
+        Err(_) => {}
+    }
+}
+
+#[test]
+fn persisted_partial_index_membership() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-partial-", fn(root: &[u8]) {
+        path.join(&mut name, root, "files.db")
+        partial_index_file(&name)
+    }).unwrap()
+}
+
+#[test]
+fn partial_index_slot_compaction() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE files(k,active); INSERT INTO files VALUES('a',1),('a',0)").unwrap()
+    for i in 0..63 {
+        var sql: [u8; >..] = []
+        sql.extend("CREATE INDEX n")
+        str.push_u64(&mut sql, i as u64)
+        sql.extend(" ON files(k)")
+        sqlite.exec(&mut db, &sql).unwrap()
+    }
+    sqlite.exec(&mut db, "CREATE UNIQUE INDEX top ON files(k) WHERE active=1; INSERT INTO files VALUES('a',0)").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO files VALUES('a',1)").is_err())
+    sqlite.exec(&mut db, "DROP INDEX n0; DROP INDEX n61").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO files VALUES('a',1)").is_err())
+    sqlite.close(db).unwrap()
+}

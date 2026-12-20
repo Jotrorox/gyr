@@ -1,0 +1,144 @@
+use std.thread
+use sqlite
+use std.os.path
+use std.os.temp
+
+fn locked(db: &mut sqlite.Database, sql: &[u8]) {
+    match sqlite.exec(db, sql) {
+        Err(sqlite.Error.Sqlite(d)) => assert(d.extended == 262),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn shared_memory_lifetime_and_isolation() {
+    let name: &[u8] = "file:local?cache=shared&mode=memory"
+    var a = sqlite.open(name).unwrap()
+    var b = sqlite.open("file:l%6fcal?mode=memory&cache=shared").unwrap()
+    var private_db = sqlite.open("file:local?mode=memory&cache=private").unwrap()
+    var other = sqlite.open("file:other?mode=memory&cache=shared").unwrap()
+    sqlite.exec(&mut a, "CREATE TABLE t(x); INSERT INTO t VALUES(41)").unwrap()
+    assert(number(&mut b, "SELECT x FROM t") == 41)
+    assert(number(&mut private_db, "SELECT count(*) FROM sqlite_schema") == 0)
+    assert(number(&mut other, "SELECT count(*) FROM sqlite_schema") == 0)
+    sqlite.close(private_db).unwrap()
+    sqlite.close(other).unwrap()
+    sqlite.exec(&mut b, "UPDATE t SET x=x+1").unwrap()
+    assert(number(&mut a, "SELECT x FROM t") == 42)
+    sqlite.close(b).unwrap()
+    var stmt = sqlite.prepare(&mut a, "SELECT x FROM t").unwrap()
+    sqlite.close(a).unwrap()
+    var c = sqlite.open(name).unwrap()
+    assert(number(&mut c, "SELECT x FROM t") == 42)
+    sqlite.close(c).unwrap()
+    assert(sqlite.step(&mut stmt).unwrap())
+    sqlite.finalize(stmt).unwrap()
+    var reset = sqlite.open(name).unwrap()
+    assert(number(&mut reset, "SELECT count(*) FROM sqlite_schema") == 0)
+    sqlite.close(reset).unwrap()
+}
+
+fn isolation_checks(name: &[u8]) {
+    var a = sqlite.open(name).unwrap()
+    var b = sqlite.open(name).unwrap()
+    sqlite.exec(&mut a, "CREATE TABLE t(x); CREATE TABLE u(y); INSERT INTO t VALUES(1); INSERT INTO u VALUES(2)").unwrap()
+    sqlite.exec(&mut a, "BEGIN IMMEDIATE; INSERT INTO t VALUES(4)").unwrap()
+    locked(&mut b, "SELECT * FROM t")
+    locked(&mut b, "INSERT INTO u VALUES(5)")
+    assert(number(&mut b, "SELECT y FROM u") == 2)
+    assert(number(&mut b, "SELECT length('t') FROM u") == 1)
+    sqlite.exec(&mut b, "PRAGMA read_uncommitted=ON").unwrap()
+    assert(number(&mut b, "SELECT sum(x) FROM t") == 5)
+    sqlite.exec(&mut a, "SAVEPOINT s; DELETE FROM t WHERE x=1").unwrap()
+    assert(number(&mut b, "SELECT sum(x) FROM t") == 4)
+    sqlite.exec(&mut a, "ROLLBACK TO s").unwrap()
+    assert(number(&mut b, "SELECT sum(x) FROM t") == 5)
+    sqlite.rollback(&mut a).unwrap()
+    assert(number(&mut b, "SELECT sum(x) FROM t") == 1)
+    sqlite.exec(&mut b, "PRAGMA read_uncommitted=0").unwrap()
+    sqlite.exec(&mut a, "BEGIN; CREATE TABLE pending(z)").unwrap()
+    locked(&mut b, "SELECT * FROM u")
+    sqlite.commit(&mut a).unwrap()
+    assert(number(&mut b, "SELECT count(*) FROM pending") == 0)
+    sqlite.exec(&mut a, "BEGIN EXCLUSIVE").unwrap()
+    locked(&mut b, "SELECT 1")
+    sqlite.rollback(&mut a).unwrap()
+    sqlite.close(a).unwrap()
+    sqlite.close(b).unwrap()
+}
+
+#[test]
+fn shared_memory_transactions() {
+    isolation_checks("file::memory:?cache=shared")
+}
+
+#[test]
+fn shared_disk_transactions() {
+    var name: [u8; >..] = []
+    var url: [u8; >..] = []
+    temp.with_dir("sqlite-shared-", fn(root: &[u8]) {
+        path.join(&mut name, root, "shared.db")
+        url.extend("file:")
+        url.extend(&name)
+        url.extend("?cache=shared")
+        isolation_checks(&url)
+    }).unwrap()
+}
+
+#[test]
+fn shared_reader_locks_and_close() {
+    let name: &[u8] = "file:active?mode=memory&cache=shared"
+    var a = sqlite.open(name).unwrap()
+    var b = sqlite.open(name).unwrap()
+    sqlite.exec(&mut a, "CREATE TABLE t(x); CREATE TABLE u(y); INSERT INTO t VALUES(1),(2)").unwrap()
+    var reader = sqlite.query(&mut a, "SELECT * FROM t").unwrap()
+    assert(sqlite.step(&mut reader).unwrap())
+    locked(&mut b, "UPDATE t SET x=5")
+    sqlite.exec(&mut b, "INSERT INTO u VALUES(3)").unwrap()
+    sqlite.reset(&mut reader).unwrap()
+    sqlite.exec(&mut b, "UPDATE t SET x=5").unwrap()
+    sqlite.finalize(reader).unwrap()
+    sqlite.exec(&mut a, "BEGIN; SELECT * FROM t").unwrap()
+    locked(&mut b, "DELETE FROM t")
+    sqlite.exec(&mut b, "INSERT INTO u VALUES(4)").unwrap()
+    assert(number(&mut a, "SELECT sum(y) FROM u") == 7)
+    sqlite.exec(&mut a, "DELETE FROM t").unwrap()
+    sqlite.close(a).unwrap()
+    assert(number(&mut b, "SELECT sum(x) FROM t") == 10)
+    sqlite.close(b).unwrap()
+}
+
+#[thread]
+fn share_worker() {
+    var db = sqlite.open("file:worker?mode=memory&cache=shared").unwrap()
+    assert(number(&mut db, "SELECT x FROM t") == 7)
+    sqlite.exec(&mut db, "UPDATE t SET x=x*2").unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn shared_memory_across_workers() {
+    var db = sqlite.open("file:worker?mode=memory&cache=shared").unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(x); INSERT INTO t VALUES(7)").unwrap()
+    let w = thread.spawn(share_worker).unwrap()
+    thread.join(w)
+    assert(number(&mut db, "SELECT x FROM t") == 14)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn shared_preferences_and_attached_writes() {
+    var a = sqlite.open("file:copy?mode=memory&cache=shared").unwrap()
+    var b = sqlite.memory().unwrap()
+    sqlite.exec(&mut a, "PRAGMA page_size=512; PRAGMA auto_vacuum=FULL; PRAGMA cache_size=-44").unwrap()
+    sqlite.exec(&mut b, "ATTACH 'file:copy?cache=shared&mode=memory' AS aux").unwrap()
+    assert(number(&mut b, "PRAGMA aux.page_size") == 512)
+    assert(number(&mut b, "PRAGMA aux.auto_vacuum") == 1)
+    assert(number(&mut b, "PRAGMA aux.cache_size") == -44)
+    sqlite.exec(&mut b, "CREATE TABLE aux.t(k); BEGIN; INSERT INTO aux.t VALUES(91); COMMIT").unwrap()
+    assert(number(&mut a, "SELECT k FROM t") == 91)
+    assert(sqlite.exec(&mut b, "ATTACH 'file:copy?cache=shared&mode=memory' AS dup").is_err())
+    sqlite.exec(&mut b, "DETACH aux").unwrap()
+    sqlite.close(a).unwrap()
+    sqlite.close(b).unwrap()
+}

@@ -1,0 +1,165 @@
+use sqlite
+use std.str
+
+fn records(db: &mut sqlite.Database) {
+    sqlite.exec(db, "CREATE TABLE t(id INTEGER PRIMARY KEY,name TEXT,x INT);INSERT INTO t VALUES(1,'b',3),(2,'a',5),(3,'b',4),(4,'c',5),(5,'b',4),(6,'a',6),(7,'d',20)").unwrap()
+}
+
+#[test]
+fn window_over_groups() {
+    var db = sqlite.memory().unwrap()
+    records(&mut db)
+    var s = sqlite.query(&mut db, "SELECT name,sum(x),rank() OVER (ORDER BY sum(x) DESC),sum(sum(x)) OVER (ORDER BY name),lag(sum(x),1,-1) OVER (ORDER BY name),count(*) OVER () FROM t GROUP BY name ORDER BY name").unwrap()
+    let expected: [[i64; 5]; 4] = [[11, 2, 11, -1, 4], [11, 2, 22, 11, 4], [5, 4, 27, 11, 4], [20, 1, 47, 5, 4]]
+    for row in expected {
+        assert(sqlite.step(&mut s).unwrap())
+        for j in 0..5 { assert(sqlite.integer(&s, j + 1).unwrap() == row[j]) }
+    }
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn having_precedes_window_filters() {
+    var db = sqlite.memory().unwrap()
+    records(&mut db)
+    var s = sqlite.query(&mut db, "SELECT name,count(*),sum(count(*)) OVER w,group_concat(sum(x)) OVER w,lag(max(x)) OVER w,sum(sum(x)) FILTER(WHERE count(*)>2) OVER () FROM t GROUP BY name HAVING count(*)>1 WINDOW w AS (ORDER BY count(*) DESC,name) ORDER BY name").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 2).unwrap() == 5 && str.eq(sqlite.text(&s, 3).unwrap(), "11,11"))
+    assert(sqlite.integer(&s, 4).unwrap() == 4 && sqlite.integer(&s, 5).unwrap() == 11)
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 2).unwrap() == 3 && sqlite.is_null(&s, 4).unwrap())
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn implicit_aggregate_in_window() {
+    var db = sqlite.memory().unwrap()
+    records(&mut db)
+    var s = sqlite.query(&mut db, "SELECT sum(sum(x)) OVER (),rank() OVER (ORDER BY count(*)) FROM t").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 47 && sqlite.integer(&s, 1).unwrap() == 1)
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    var t = sqlite.query(&mut db, "SELECT count(*),sum(sum(x)) OVER (),rank() OVER (ORDER BY count(*)) FROM t WHERE 0").unwrap()
+    assert(sqlite.step(&mut t).unwrap() && sqlite.integer(&t, 0).unwrap() == 0 && sqlite.is_null(&t, 1).unwrap() && sqlite.integer(&t, 2).unwrap() == 1)
+    assert(!sqlite.step(&mut t).unwrap())
+    sqlite.finalize(t).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn chained_windows() {
+    var db = sqlite.memory().unwrap()
+    records(&mut db)
+    var s = sqlite.query(&mut db, "SELECT id,sum(x) OVER b,rank() OVER a,group_concat(x) OVER (a ROWS 1 PRECEDING),nth_value(x,100) OVER a FROM t WINDOW base AS (PARTITION BY name), a AS (base ORDER BY id), b AS (a ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id").unwrap()
+    let totals: [i64; 7] = [7, 11, 11, 5, 8, 11, 20]
+    let ranks: [i64; 7] = [1, 1, 2, 1, 3, 2, 1]
+    let labels = ["3", "5", "3,4", "5", "4,4", "5,6", "20"]
+    for i in 0..7 {
+        assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 1).unwrap() == totals[i])
+        assert(sqlite.integer(&s, 2).unwrap() == ranks[i] && str.eq(sqlite.text(&s, 3).unwrap(), labels[i]))
+        assert(sqlite.is_null(&s, 4).unwrap())
+    }
+    sqlite.finalize(s).unwrap()
+    for sql in [
+        "SELECT sum(x) OVER (w PARTITION BY name) FROM t WINDOW w AS ()",
+        "SELECT sum(x) OVER (w ORDER BY name) FROM t WINDOW w AS (ORDER BY id)",
+        "SELECT sum(x) OVER (w) FROM t WINDOW w AS (ROWS CURRENT ROW)",
+        "SELECT sum(x) OVER w FROM t WINDOW a AS (ORDER BY id),w AS (a ORDER BY x)",
+        "SELECT sum(x) OVER (missing ORDER BY x) FROM t",
+    ] { assert(sqlite.exec(&mut db, sql).is_err()) }
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn bound_frame_offsets() {
+    var db = sqlite.memory().unwrap()
+    records(&mut db)
+    var s = sqlite.query(&mut db, "SELECT sum(x) OVER (ORDER BY id ROWS (?+1) PRECEDING) FROM t ORDER BY id DESC LIMIT 1", &[sqlite.Value.Integer(1)]).unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 30)
+    sqlite.reset(&mut s).unwrap()
+    sqlite.bind(&mut s, 1, sqlite.Value.Integer(0)).unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 26)
+    sqlite.finalize(s).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT count(*) OVER (ORDER BY id ROWS -1 PRECEDING) FROM t").is_err())
+    assert(sqlite.exec(&mut db, "SELECT count(*) OVER (ORDER BY id ROWS x PRECEDING) FROM t").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn windows_in_expressions_and_sort_keys() {
+    var db = sqlite.memory().unwrap()
+    records(&mut db)
+    var s = sqlite.query(&mut db, "SELECT id, x-sum(x) OVER (PARTITION BY name),ifnull(lead(x) OVER (ORDER BY id),-1), row_number() OVER (ORDER BY id) + rank() OVER (PARTITION BY name ORDER BY id) FROM t ORDER BY row_number() OVER (PARTITION BY name ORDER BY id),id").unwrap()
+    let ids: [i64; 7] = [1, 2, 4, 7, 3, 6, 5]
+    let diffs: [i64; 7] = [-8, -6, 0, 0, -7, -5, -7]
+    let next: [i64; 7] = [5, 4, 4, -1, 5, 20, 6]
+    let ranks: [i64; 7] = [2, 3, 5, 8, 5, 8, 8]
+    for i in 0..7 {
+        assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == ids[i])
+        assert(sqlite.integer(&s, 1).unwrap() == diffs[i] && sqlite.integer(&s, 2).unwrap() == next[i])
+        assert(sqlite.integer(&s, 3).unwrap() == ranks[i])
+    }
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn having_alias_and_group_percentage() {
+    var db = sqlite.memory().unwrap()
+    records(&mut db)
+    var s = sqlite.query(&mut db, "SELECT name,sum(x) AS s,count(*) OVER (),100*sum(x)/sum(sum(x)) OVER () AS pct FROM t GROUP BY name HAVING s>=10 ORDER BY pct DESC,name").unwrap()
+    let names = ["d", "a", "b"]
+    let percent: [i64; 3] = [47, 26, 26]
+    for i in 0..3 {
+        assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), names[i]))
+        assert(sqlite.integer(&s, 2).unwrap() == 3 && sqlite.integer(&s, 3).unwrap() == percent[i])
+    }
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    for sql in [
+        "SELECT row_number() OVER () AS n FROM t GROUP BY n",
+        "SELECT sum(x) FROM t GROUP BY 1",
+        "SELECT sum(rank() OVER ()) FROM t",
+        "SELECT row_number() OVER () AS n FROM t GROUP BY name HAVING n>1",
+        "SELECT lag(rank() OVER ()) OVER () FROM t",
+    ] { assert(sqlite.exec(&mut db, sql).is_err()) }
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn window_stable_order_and_distinct() {
+    var db = sqlite.memory().unwrap()
+    records(&mut db)
+    var s = sqlite.query(&mut db, "SELECT id,row_number() OVER (ORDER BY x),row_number() OVER (ORDER BY id DESC) FROM t ORDER BY 2").unwrap()
+    let ids: [i64; 7] = [1, 5, 3, 4, 2, 6, 7]
+    for i in 0..7 {
+        assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == ids[i])
+        assert(sqlite.integer(&s, 1).unwrap() == i as i64 + 1 && sqlite.integer(&s, 2).unwrap() == 8 - ids[i])
+    }
+    sqlite.finalize(s).unwrap()
+    var t = sqlite.query(&mut db, "SELECT DISTINCT rank() OVER (PARTITION BY name ORDER BY x DESC) r FROM t ORDER BY r").unwrap()
+    for i in 0..3 {
+        assert(sqlite.step(&mut t).unwrap() && sqlite.integer(&t, 0).unwrap() == i as i64 + 1)
+    }
+    assert(!sqlite.step(&mut t).unwrap())
+    sqlite.finalize(t).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn grouping_input_name_precedes_result_alias() {
+    var db = sqlite.memory().unwrap()
+    records(&mut db)
+    var s = sqlite.query(&mut db, "SELECT sum(x) AS name,count(*) OVER () FROM t GROUP BY name HAVING name!='d' ORDER BY name").unwrap()
+    let expected: [i64; 3] = [5, 11, 11]
+    for v in expected {
+        assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == v)
+        assert(sqlite.integer(&s, 1).unwrap() == 3)
+    }
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT sum(a.x) AS name FROM t a JOIN t b GROUP BY a.name HAVING name>1").is_err())
+    sqlite.close(db).unwrap()
+}

@@ -201,3 +201,90 @@ async fn overlap() {
 fn overlapping_record_writes() {
     overlap().block()
 }
+
+async fn require_peer(w: Wire, cred: &tls.Credentials, auth: &tls.ClientAuth) -> Result<(), tls.Error> {
+    let c = (await tls.accept(w, cred, "", Some(auth), true))?
+    assert(!tls.is_tls12(&c))
+    c.close()
+    Ok(())
+}
+
+async fn present(w: Wire, id: Option<tls.Identity>) -> Result<(), tls.Error> {
+    let cfg = tls.ClientConfig { host: "localhost", anchors: &P256_CERT, verify: true }
+    let c = (await tls.connect_at(w, &cfg, 1800000000, "", id, true))?
+    c.close()
+    Ok(())
+}
+
+async fn mutual(auth: &tls.ClientAuth, id: Option<tls.Identity>) -> Result<(), tls.Error> {
+    let server = tls.credentials(&P256_KEY, &P256_CERT).unwrap()
+    let (a, b) = wire.wire()
+    let (result, _) = await join(require_peer(a, &server, auth), present(b, id))
+    result
+}
+
+#[test]
+fn require_client_certificate() {
+    let policy = tls.ClientAuth { anchors: &CA_CERT, name: "gyr.local", now: 1800000000 }
+    let client = tls.identity_from_der(&LEAF_KEY, &LEAF_CERT).unwrap()
+    assert(mutual(&policy, Some(client)).block().is_ok())
+    assert(mutual(&policy, None).block().is_err())
+    let stranger = tls.identity_from_der(&ED_KEY, &ED_CERT).unwrap()
+    assert(mutual(&policy, Some(stranger)).block().is_err())
+    let wrong = tls.ClientAuth { anchors: &CA_CERT, name: "other.local", now: 1800000000 }
+    assert(mutual(&wrong, Some(client)).block().is_err())
+    let expired = tls.ClientAuth { anchors: &CA_CERT, name: "gyr.local", now: 5000000000 }
+    assert(mutual(&expired, Some(client)).block().is_err())
+    // Even an explicitly trusted server-only certificate cannot authenticate a client.
+    let server = tls.identity_from_der(&P256_KEY, &P256_CERT).unwrap()
+    let trusted = tls.ClientAuth { anchors: &P256_CERT, name: "", now: 1800000000 }
+    assert(mutual(&trusted, Some(server)).block().is_err())
+    assert(tls.identity_from_der(&ED_KEY, &LEAF_CERT).is_err())
+    // Simulate a stale credential file. The chain passes, the signature must fail.
+    let mismatched = tls.credentials(&ED_KEY, &LEAF_CERT).unwrap()
+    let bad = tls.as_identity(&mismatched)
+    assert(match mutual(&policy, Some(bad)).block() { Err(tls.Error.Signature) => true, _ => false })
+}
+
+#[test]
+fn issue_cluster_certificates() {
+    let ca = tls.generate_p256().block().unwrap()
+    let node = tls.generate_p256().block().unwrap()
+    var buf: [u8; 1024] = [0; 1024]
+    var der: [u8; 1024] = [0; 1024]
+    var key: [u8; 150] = [0; 150]
+    let k = tls.p256_pkcs8(&node, &mut key).unwrap()
+    assert(tls.p256_pkcs8(&node, &mut key[0..k - 1]).is_err())
+    let k2 = tls.p256_pkcs8(&node, &mut key).unwrap()
+    var pem: [u8; 256] = [0; 256]
+    let length = tls.pkcs8_pem(&key[0..k2], &mut pem).unwrap()
+    assert(tls.decode_key_pem(&mut pem[0..length - 2]).is_err())
+    let raw = tls.decode_key_pem(&mut pem[0..length]).unwrap()
+    assert(tls.ct_eq(&key[0..k2], &pem[0..raw]))
+    let decoded = tls.key_from_der(&key[0..k2]).unwrap()
+    assert(tls.ct_eq(&decoded.secret, &node.secret))
+    var params = tls.CertificateParams { common_name: "Cluster CA", dns: &[], ips: &[], not_before: 1700000000, not_after: 3000000000, ca: true, server: false, client: false }
+    let n = tls.issue_p256(&params, &ca.public, &ca, None, &mut buf).block().unwrap()
+    let cert = tls.x509_parse(&buf[0..n]).unwrap()
+    assert(cert.ca && cert.issue && cert.path_limit == 0 && !cert.sign)
+    assert(tls.x509_signed_by(&cert, tls.ALG_P256, &ca.public))
+    assert(tls.x509_time(cert.not_after).unwrap() == params.not_after)
+    let names: [&[u8]; 2] = ["worker.local", "localhost"]
+    params.dns = &names
+    params.common_name = "Node"
+    params.ca = false
+    params.server = true
+    let l = tls.issue_p256(&params, &node.public, &ca, Some(&cert), &mut der).block().unwrap()
+    let leaf = tls.x509_parse(&der[0..l]).unwrap()
+    assert(leaf.server && !leaf.client && leaf.sign && !leaf.ca && !leaf.issue)
+    assert(tls.x509_names(&leaf, "worker.local") && tls.x509_names(&leaf, "localhost"))
+    assert(tls.x509_anchored(&leaf, &buf[0..n]))
+    assert(tls.identity_from_der(&key[0..k], &der[0..l]).is_ok())
+    assert(tls.issue_p256(&params, &node.public, &node, Some(&cert), &mut der).block().is_err())
+    assert(tls.issue_p256(&params, &node.public, &node, None, &mut der[0..64]).block().is_err())
+    let size = tls.issue_p256(&params, &node.public, &node, None, &mut der).block().unwrap()
+    let own = tls.x509_parse(&der[0..size]).unwrap()
+    assert(tls.x509_signed_by(&own, tls.ALG_P256, &node.public))
+    params.not_before = params.not_after
+    assert(tls.issue_p256(&params, &node.public, &node, None, &mut der).block().is_err())
+}

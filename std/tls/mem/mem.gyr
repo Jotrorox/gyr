@@ -20,9 +20,9 @@ pub const RX: usize = 16645
 
 // The plaintext of one record sent: a write longer than this is cut into
 // records of it. The send buffer is that, the header, the content type
-// and the tag.
+// and the tag, or eight explicit nonce bytes and a tag for TLS 1.2.
 pub const TX_PLAIN: usize = 2048
-pub const TX: usize = TX_PLAIN + 22
+pub const TX: usize = TX_PLAIN + 29
 
 // One direction's protection: the traffic secret it came from (for a
 // KeyUpdate), its AEAD key, its IV and the sequence number
@@ -49,6 +49,7 @@ pub struct Hash {
 pub struct State {
     pub used: bool,
     pub negotiated: bool,
+    pub legacy: bool,
     pub rd: Cipher,
     pub wr: Cipher,
     pub transcript: Hash,            // the handshake so far (RFC 8446 §4.4.1)
@@ -67,6 +68,7 @@ pub struct State {
 pub static var STATE: [State; CONNECTIONS] = [State {
     used: false,
     negotiated: false,
+    legacy: false,
     rd: Cipher { secret: [0; 32], key: [0; 32], iv: [0; 12], seq: 0, aes: false, on: false },
     wr: Cipher { secret: [0; 32], key: [0; 32], iv: [0; 12], seq: 0, aes: false, on: false },
     transcript: Hash { h: [0; 8], buf: [0; 64], fill: 0, len: 0 },

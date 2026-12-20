@@ -1,6 +1,6 @@
 // gyr: check --host macos-aarch64
-// std.tls's client against another TLS 1.3 server (docs/tls.md §10):
-// `client PORT KEY [PEM]` connects to localhost, trusts a bundled
+// std.tls's client against another TLS 1.2 or 1.3 server (docs/tls.md §10):
+// `client PORT KEY [PEM [CLIENT_KEY CLIENT_CERT]]` connects to localhost, trusts a bundled
 // certificate or the supplied PEM for RSA and P-384, and names the
 // host it was made for, asks for / and prints the first line of what
 // comes back and how many bytes did, until the server closes.
@@ -8,6 +8,7 @@
 use hal.host
 use net
 use os.env
+use os.file
 use os.stdio
 use std.fmt
 use std.str
@@ -16,6 +17,16 @@ use tls
 const P256: [u8] = comptime io.read_bytes("../certs/p256.der")
 const ED25519: [u8] = comptime io.read_bytes("../certs/ed25519.der")
 const CA: [u8] = comptime io.read_bytes("../certs/ca.der")
+
+fn load(index: usize, out: &mut [u8]) -> usize {
+    var path: [u8; 1024] = [0; 1024]
+    let len = env.arg(index, &mut path).unwrap_or(0)
+    if len == 0 { return 0 }
+    var f = file.open(&path[0..len]).unwrap()
+    let n = file.read_all(&mut f, out).unwrap()
+    file.close(f).unwrap()
+    n
+}
 
 async fn main() {
     var a: [u8; 16] = [0; 16]
@@ -47,10 +58,17 @@ async fn main() {
             host.exit(1)
         }
     }
-    let handshake = if str.eq(&a[0..k], "ecdh") {
-        await tls.connect_p256(s, &cfg, "http/1.1")
+    var secret: [u8; 4096] = [0; 4096]
+    var cert: [u8; 4096] = [0; 4096]
+    let kn = load(4, &mut secret)
+    let cn = load(5, &mut cert)
+    let handshake = if kn > 0 {
+        let id = tls.identity_from_der(&secret[0..kn], &cert[0..cn]).unwrap()
+        await tls.connect(s, &cfg, "http/1.1", Some(id), true)
+    } else if str.eq(&a[0..k], "ecdh") {
+        await tls.connect_p256(s, &cfg, "http/1.1", None, true)
     } else {
-        await tls.connect(s, &cfg, "http/1.1")
+        await tls.connect(s, &cfg, "http/1.1", None, true)
     }
     var c = match handshake {
         Ok(c) => c,

@@ -5,6 +5,9 @@
 // credentials file and loads with from_bytes; the public half is worked
 // out here, never taken on trust.
 
+use std.encoding.base64
+use std.str
+
 const OID_KEY_ED25519: [u8; 3] = [0x2b, 0x65, 0x70]
 const OID_KEY_EC: [u8; 7] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]
 const OID_KEY_P256: [u8; 8] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]
@@ -140,4 +143,27 @@ pub fn credentials(key_der: &[u8], chain: &[u8]) -> Option<Credentials> {
         c.chain.push(b)
     }
     Some(c)
+}
+
+// Decode one unencrypted PEM key in place. Pass the returned prefix to
+// identity_from_der. The whole buffer remains private after decoding.
+pub fn decode_key_pem(buf: &mut [u8]) -> Result<usize, Error> {
+    let data = str.trim(buf)
+    let rsa = str.starts_with(data, "-----BEGIN RSA PRIVATE KEY-----")
+    let ec = str.starts_with(data, "-----BEGIN EC PRIVATE KEY-----")
+    let begin: &[u8] = if rsa { "-----BEGIN RSA PRIVATE KEY-----" } else if ec { "-----BEGIN EC PRIVATE KEY-----" } else { "-----BEGIN PRIVATE KEY-----" }
+    let end: &[u8] = if rsa { "-----END RSA PRIVATE KEY-----" } else if ec { "-----END EC PRIVATE KEY-----" } else { "-----END PRIVATE KEY-----" }
+    if data.len() <= begin.len() + end.len() || !str.starts_with(data, begin) || !str.ends_with(data, end) { return Err(Error.Certificate) }
+    var n: usize = 0
+    for b in &data[begin.len()..data.len() - end.len()] {
+        if b != 10 && b != 13 {
+            buf[n] = b
+            n += 1
+        }
+    }
+    if n == 0 { return Err(Error.Certificate) }
+    match base64.decode_in_place(&mut buf[0..n]) {
+        Ok(size) => Ok(size),
+        Err(_) => Err(Error.Certificate),
+    }
 }

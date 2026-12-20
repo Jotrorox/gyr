@@ -1,0 +1,197 @@
+// Private RSA arithmetic shared with the host login implementation.
+// Reuse the fixed-width Montgomery arithmetic in p256.gyr. Starting
+// with 1, doubling L*32 times gives R mod m, twice that gives R².
+fn rsa_scale<L: usize>(a: &[u32; L], m: &[u32; L]) -> [u32; L] {
+    var r: [u32; L] = a
+    for _ in 0..L * 32 { r = mod_add(&r, &r, m) }
+    r
+}
+
+// Montgomery in and out. Always square and multiply, selecting by
+// mask. The loop count and every address depend only on public widths.
+fn rsa_power<L: usize>(base: &[u32; L], e: &[u32], m: &[u32; L], inv: u32, one: &[u32; L]) -> [u32; L] {
+    var x: [u32; L] = one
+    var i = e.len() * 32
+    while i != 0 {
+        i -= 1
+        let square = mont_mul(&x, &x, m, inv)
+        let product = mont_mul(&square, base, m, inv)
+        let mask: u32 = 0 -% ((e[i / 32] >> (i % 32) as u32) & 1)
+        for j in 0..L { x[j] = (square[j] & ~mask) | (product[j] & mask) }
+    }
+    x
+}
+
+fn rsa_mul_add(out: &mut [u32], a: &[u32], b: &[u32]) {
+    for i in 0..a.len() {
+        var carry: u64 = 0
+        for j in 0..b.len() {
+            let v = (a[i] as u64) *% (b[j] as u64) +% (out[i + j] as u64) +% carry
+            out[i + j] = v as u32
+            carry = v >> 32
+        }
+        out[i + b.len()] = carry as u32
+    }
+}
+
+// An identity borrows the DER chain and, for RSA, the private key.
+// Keep Credentials' compact wire representation unchanged.
+pub struct Identity {
+    chain: &[u8],
+    scheme: u16,
+    secret: [u8; 32],
+    rsa: &[u8],
+}
+
+pub fn as_identity(cred: &Credentials) -> Identity {
+    let scheme = if cred.key.kind == KEY_P256 { SIG_P256 } else { SIG_ED25519 }
+    Identity { chain: &cred.chain[0..cred.chain.len()], scheme: scheme, secret: cred.key.secret, rsa: "" }
+}
+
+fn key_field(d: &[u8], at: usize, end: usize, tag: u8) -> Result<DerTlv, Error> {
+    match der_expect(d, at, end, tag) { Some(t) => Ok(t), None => Err(Error.Certificate) }
+}
+
+// Positive canonical INTEGER, skipping only the required sign byte.
+fn magnitude(d: &[u8], t: &DerTlv) -> Result<&[u8], Error> {
+    if t.len == 0 || d[t.start] >= 128 { return Err(Error.Certificate) }
+    var a = t.start
+    if d[a] == 0 {
+        a += 1
+        if a == t.end || d[a] < 128 { return Err(Error.Certificate) }
+    }
+    Ok(&d[a..t.end])
+}
+
+struct PrivateParts {
+    n: &[u8],
+    d: &[u8],
+    p: &[u8],
+    q: &[u8],
+}
+
+// Two-prime PKCS#1, bare or in an unencrypted PKCS#8 PrivateKeyInfo.
+fn private_parts(d: &[u8]) -> Result<PrivateParts, Error> {
+    var seq = key_field(d, 0, d.len(), 48)?
+    if seq.end != d.len() { return Err(Error.Certificate) }
+    var v = key_field(d, seq.start, seq.end, 2)?
+    if !same(d, &v, &[0]) { return Err(Error.Certificate) }
+    if let Some(alg) = der_expect(d, v.end, seq.end, 48) {
+        let oid = key_field(d, alg.start, alg.end, 6)?
+        if !same(d, &oid, &RSA_KEY) || !rsa_params(d, oid.end, alg.end) { return Err(Error.Certificate) }
+        let oct = key_field(d, alg.end, seq.end, 4)?
+        if oct.end != seq.end { return Err(Error.Certificate) }
+        seq = key_field(d, oct.start, oct.end, 48)?
+        if seq.end != oct.end { return Err(Error.Certificate) }
+        v = key_field(d, seq.start, seq.end, 2)?
+        if !same(d, &v, &[0]) { return Err(Error.Certificate) }
+    }
+    let modulus = key_field(d, v.end, seq.end, 2)?
+    let e = key_field(d, modulus.end, seq.end, 2)?
+    let priv = key_field(d, e.end, seq.end, 2)?
+    let first = key_field(d, priv.end, seq.end, 2)?
+    let second = key_field(d, first.end, seq.end, 2)?
+    var pos = second.end
+    for _ in 0..3 {
+        let crt = key_field(d, pos, seq.end, 2)?
+        let _ = magnitude(d, &crt)?
+        pos = crt.end
+    }
+    let n = magnitude(d, &modulus)?
+    let x = magnitude(d, &priv)?
+    let p = magnitude(d, &first)?
+    let q = magnitude(d, &second)?
+    let size = n.len()
+    if pos != seq.end || !same(d, &e, &[1, 0, 1]) || (size != 256 && size != 384 && size != 512) ||
+        n[0] < 128 || n[size - 1] & 1 == 0 || x.len() > size || p.len() * 2 != size || q.len() * 2 != size {
+        return Err(Error.Certificate)
+    }
+    Ok(PrivateParts { n: n, d: x, p: p, q: q })
+}
+
+pub fn identity_from_der(key_der: &[u8], chain: &[u8]) -> Result<Identity, Error> {
+    let t = key_field(chain, 0, chain.len(), 48)?
+    let leaf = match x509_parse(&chain[0..t.end]) { Some(c) => c, None => return Err(Error.Certificate) }
+    if leaf.key_alg == ALG_RSA {
+        let parts = private_parts(key_der)?
+        let k = leaf.key
+        let seq = key_field(k, 0, k.len(), 48)?
+        let n = key_field(k, seq.start, seq.end, 2)?
+        let e = key_field(k, n.end, seq.end, 2)?
+        if seq.end != k.len() || e.end != seq.end || !same(k, &e, &[1, 0, 1]) || n.len != parts.n.len() + 1 || k[n.start] != 0 || !bytes_eq(&k[n.start + 1..n.end], parts.n) {
+            return Err(Error.Certificate)
+        }
+        return Ok(Identity { chain: chain, scheme: SIG_PSS, secret: [0; 32], rsa: key_der })
+    }
+    let k = match key_from_der(key_der) { Some(k) => k, None => return Err(Error.Certificate) }
+    let ec = k.kind == KEY_P256
+    if leaf.key_alg != (if ec { ALG_P256 } else { ALG_ED25519 }) || !bytes_eq(leaf.key, &k.public[0..leaf.key.len()]) {
+        return Err(Error.Certificate)
+    }
+    Ok(Identity { chain: chain, scheme: if ec { SIG_P256 } else { SIG_ED25519 }, secret: k.secret, rsa: "" })
+}
+
+// Blind the private exponent with a fresh multiple of (p-1)(q-1).
+fn private_sign<L: usize, H: usize>(parts: &PrivateParts, em: &[u8], blind: &[u8], out: &mut [u8]) -> bool {
+    let n = limbs_be<L>(parts.n)
+    var p = limbs_be<H>(parts.p)
+    var q = limbs_be<H>(parts.q)
+    var phi: [u32; L] = [0; L]
+    rsa_mul_add(&mut phi, &p, &q)
+    var diff: u32 = 0
+    for i in 0..L { diff = diff | (phi[i] ^ n[i]) }
+    if diff != 0 { return false }
+    p[0] -= 1
+    q[0] -= 1
+    phi = [0; L]
+    rsa_mul_add(&mut phi, &p, &q)
+    var exponent: [u32; L + 4] = [0; L + 4]
+    for i in 0..parts.d.len() {
+        let j = (parts.d.len() - 1 - i) / 4
+        exponent[j] = (exponent[j] << 8) | parts.d[i] as u32
+    }
+    rsa_mul_add(&mut exponent, &limbs_be<4>(blind), &phi)
+    var unit: [u32; L] = [0; L]
+    unit[0] = 1
+    let inv = rsa_inverse(n[0])
+    let one = rsa_scale(&unit, &n)
+    let base = rsa_scale(&limbs_be<L>(em), &n)
+    let x = rsa_power(&base, &exponent, &n, inv, &one)
+    // Verify with e = 65537 before releasing the signature.
+    var check = x
+    for _ in 0..16 { check = mont_mul(&check, &check, &n, inv) }
+    check = mont_mul(&check, &x, &n, inv)
+    for i in 0..L { diff = diff | (check[i] ^ base[i]) }
+    if diff != 0 { return false }
+    let s = mont_mul(&x, &unit, &n, inv)
+    for i in 0..L * 4 { out[L * 4 - 1 - i] = (s[i / 4] >> ((i % 4) * 8) as u32) as u8 }
+    true
+}
+
+fn sign_pss(key: &[u8], digest: &[u8; 32], rnd: &[u8; 48], out: &mut [u8]) -> Result<usize, Error> {
+    let parts = private_parts(key)?
+    let n = parts.n.len()
+    let db = n - 33
+    var em: [u8; 512] = [0; 512]
+    var input: [u8; 72] = [0; 72]
+    em[db - 33] = 1
+    for i in 0..32 {
+        input[8 + i] = digest[i]
+        input[40 + i] = rnd[i]
+        em[db - 32 + i] = rnd[i]
+    }
+    let h = sha256_of(&input)
+    for i in 0..32 { em[db + i] = h[i] }
+    em[n - 1] = 0xbc
+    mask_db(&mut em, db)
+    let blind = &rnd[32..48]
+    let ok = if n == 256 {
+        private_sign<64, 32>(&parts, &em, blind, out)
+    } else if n == 384 {
+        private_sign<96, 48>(&parts, &em, blind, out)
+    } else {
+        private_sign<128, 64>(&parts, &em, blind, out)
+    }
+    if !ok { return Err(Error.Signature) }
+    Ok(n)
+}

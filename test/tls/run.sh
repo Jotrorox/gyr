@@ -15,7 +15,8 @@
 #     curl; a test-only tool), /temp and / on one kept alive, then / with
 #     Connection: close, the bodies checked and TLS 1.3 with
 #     CHACHA20-POLY1305 seen in curl's report; skipped without curl;
-#  4. the reverse: test/tls/client against `openssl s_server -tls1_3 -www`
+#  4. TLS 1.2 and 1.3 in both directions, including mutual TLS,
+#     Gyr-issued certificates, and test/tls/client against `openssl s_server`
 #     with the P-256, the Ed25519 and the CA's certificates, and refusing a
 #     certificate it does not trust (OPENSSL, else an openssl that is
 #     OpenSSL 3 or later; skipped without one);
@@ -178,8 +179,44 @@ else
 		-addext subjectAltName=DNS:localhost -keyout "$tmp/ec.key" -out "$tmp/p384.pem" >>"$tmp/keylog" 2>&1 &&
 	"$openssl" x509 -in "$tmp/p384.pem" -outform DER -out "$tmp/p384.der" &&
 	"$openssl" pkey -in "$tmp/ec.key" -outform DER -out "$tmp/p384.key.der" || bad "creating temporary P-384 certificate"
+	# Reverse roles. The Gyr server issues a client certificate and
+	# authenticates s_client. Exercise PKCS#1 and PKCS#8 RSA keys.
+	(cd "$here/mutual" && bounded 300 "$gyr" build --host "$native" mutual.gyr -o "$tmp/mutual") >"$tmp/build" 2>&1 ||
+		{ bad "mutual TLS server build"; head "$tmp/build"; }
+	"$openssl" pkcs8 -topk8 -nocrypt -in "$tmp/rsa.key" -outform DER -out "$tmp/rsa.pk8" || bad "encoding PKCS#8"
+	(cd "$tmp" && exec ./mutual) >"$tmp/mutual.log" 2>&1 &
+	server=$!
+	n=0
+	while ! grep -q '^port ' "$tmp/mutual.log" && kill -0 "$server" 2>/dev/null && [ "$n" -lt 100 ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
+	port=$(sed -n 's/^port //p' "$tmp/mutual.log")
+	if [ -n "$port" ]; then
+		"$openssl" verify -x509_strict -CAfile "$tmp/root.pem" -purpose sslserver -verify_ip 127.0.0.1 "$tmp/client.pem" &&
+		"$openssl" verify -x509_strict -CAfile "$tmp/root.pem" -purpose sslclient -verify_hostname worker.local "$tmp/client.pem" ||
+			bad "verifying Gyr-issued certificates"
+		for version in -tls1_3 -tls1_2; do
+			printf ping | bounded 20 "$openssl" s_client -connect "127.0.0.1:$port" "$version" -quiet -alpn http/1.1 \
+				-verify_return_error -CAfile "$tmp/ca.pem" -verify_hostname localhost -cert "$tmp/client.pem" \
+				-key "$tmp/client.key" >"$tmp/reply" 2>"$tmp/errors" &&
+				grep -q '^pong$' "$tmp/reply" ||
+				{ bad "mutual TLS $version with RSA server"; cat "$tmp/errors" "$tmp/mutual.log"; }
+		done
+		if bounded 20 "$openssl" s_client -connect "127.0.0.1:$port" -tls1_2 -quiet \
+			-verify_return_error -CAfile "$tmp/ca.pem" -verify_hostname localhost </dev/null >"$tmp/reply" 2>"$tmp/errors"; then
+			bad "TLS 1.2 accepted a missing client certificate"
+		fi
+	else
+		bad "mutual TLS server did not start"
+	fi
+	reap "$server" 10 || { bad "mutual TLS server"; cat "$tmp/mutual.log"; }
+	server=
 	k=0
-	for run in "p256 p256 - ok" "p256 ecdh - ok" "ed25519 ed25519 - ok" "leaf ca ca.pem ok" "leaf p256 - refused" "rsa rsa - ok" "rsa rsa other.pem refused" "p384 p384 - ok"; do
+	for run in "p256 p256 - ok -tls1_2" "p256 ecdh - ok -tls1_2" "p256 p256 - ok" "p256 ecdh - ok" \
+		"ed25519 ed25519 - ok" "leaf ca ca.pem ok" "leaf p256 - refused" \
+		"rsa rsa - ok -tls1_2 mutual" "rsa rsa - ok -tls1_3 mutual" "rsa rsa - ok -tls1_2" \
+		"rsa rsa - ok" "rsa rsa other.pem refused" "rsa rsa other.pem refused -tls1_2" "p384 p384 - ok"; do
 		set -- $run
 		k=$((k + 1))
 		port=$((20000 + ($$ % 20000) + k))
@@ -193,14 +230,24 @@ else
 			c=$tmp
 			chain="-ciphersuites TLS_AES_128_GCM_SHA256 -alpn http/1.1"
 		fi
+		client_key=
+		client_cert=
+		if [ "${6:-}" = mutual ]; then
+			client_key=$tmp/client.key.der
+			client_cert=$tmp/client.der
+			chain="$chain -Verify 1 -verify_return_error"
+			ca_file=$tmp/root.pem
+		else
+			ca_file=$tmp/ca.pem
+		fi
 		# shellcheck disable=SC2086
-		"$openssl" s_server -accept "$port" -cert "$c/$1.der" -certform DER -key "$c/$1.key.der" -keyform DER \
-			$chain -tls1_3 -www -naccept 1 -quiet >"$tmp/ss" 2>&1 &
+		"$openssl" s_server -CAfile "$ca_file" -accept "$port" -cert "$c/$1.der" -certform DER -key "$c/$1.key.der" -keyform DER \
+			$chain "${5:--tls1_3}" -www -naccept 1 -quiet >"$tmp/ss" 2>&1 &
 		server=$!
 		sleep 0.5
-		bounded 60 "$tmp/client" "$port" "$2" "$root_file" >"$tmp/cl" 2>&1
+		bounded 60 "$tmp/client" "$port" "$2" "$root_file" "$client_key" "$client_cert" >"$tmp/cl" 2>&1
 		rc=$?
-		[ "$4" = refused ] && kill "$server" 2>/dev/null
+		if [ "$4" = refused ] || [ "$rc" -ne 0 ]; then kill "$server" 2>/dev/null; fi
 		reap "$server" 10 >/dev/null 2>&1
 		server=
 		if [ "$4" = ok ]; then
@@ -213,7 +260,7 @@ else
 			cat "$tmp/cl" | head
 		fi
 	done
-	echo "tls: the client against $("$openssl" version | cut -d' ' -f1-2) s_server: P-256, Ed25519, P-384 and RSA with AES-GCM and ALPN accepted, a stranger refused"
+	echo "tls: the client against $("$openssl" version | cut -d' ' -f1-2) s_server: TLS 1.2 and 1.3, P-256, Ed25519, P-384, RSA, ALPN and client authentication"
 fi
 
 # ---- 5. the record layer's fuzz

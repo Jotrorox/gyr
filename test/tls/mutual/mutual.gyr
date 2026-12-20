@@ -1,0 +1,86 @@
+// gyr: check --host macos-aarch64
+// The server for run.sh. Issue fresh client credentials, then require
+// them on both protocols. All files live in the test's temp directory.
+use hal.host
+use net
+use os.clock
+use os.file
+use os.signal
+use os.stdio
+use std.fmt
+use tls
+
+fn read(path: &[u8], buf: &mut [u8]) -> usize {
+    var f = file.open(path).unwrap()
+    let n = file.read_all(&mut f, buf).unwrap()
+    file.close(f).unwrap()
+    n
+}
+
+async fn main() {
+    let now = clock.timestamp().secs
+    let ca = (await tls.generate_p256()).unwrap()
+    let client = (await tls.generate_p256()).unwrap()
+    var root: [u8; 1024] = [0; 1024]
+    var leaf: [u8; 2048] = [0; 2048]
+    var key: [u8; 4096] = [0; 4096]
+    let params = tls.CertificateParams { common_name: "Cluster CA", dns: &[], ips: &[], not_before: now - 3600, not_after: now + 86400, ca: true, server: false, client: false }
+    let n = (await tls.issue_p256(&params, &ca.public, &ca, None, &mut root)).unwrap()
+    let cert = tls.x509_parse(&root[0..n]).unwrap()
+    let names: [&[u8]; 2] = ["worker.local", "localhost"]
+    let ip: [u8; 4] = [127, 0, 0, 1]
+    let ips: [&[u8]; 1] = [&ip]
+    let args = tls.CertificateParams { common_name: "Node", dns: &names, ips: &ips, not_before: now - 60, not_after: now + 3600, ca: false, server: true, client: true }
+    let l = (await tls.issue_p256(&args, &client.public, &ca, Some(&cert), &mut leaf)).unwrap()
+    let k = tls.p256_pkcs8(&client, &mut key).unwrap()
+    var pem: [u8; 2048] = [0; 2048]
+    let rn = tls.certificate_pem(&root[0..n], &mut pem).unwrap()
+    file.write_all("root.pem", &pem[0..rn]).unwrap()
+    let ln = tls.certificate_pem(&leaf[0..l], &mut pem).unwrap()
+    file.write_all("client.pem", &pem[0..ln]).unwrap()
+    let kn = tls.pkcs8_pem(&key[0..k], &mut pem).unwrap()
+    file.write_all("client.key", &pem[0..kn]).unwrap()
+    file.write_all("client.der", &leaf[0..l]).unwrap()
+    file.write_all("client.key.der", &key[0..k]).unwrap()
+
+    let auth = tls.ClientAuth { anchors: &root[0..n], name: "worker.local", now: now }
+    let size = read("rsa.der", &mut leaf)
+    let raw = read("rsa.key", &mut key)
+    let parsed = tls.decode_key_pem(&mut key[0..raw]).unwrap()
+    assert(tls.identity_from_der(&key[0..parsed], &leaf[0..size]).is_ok())
+    assert(tls.identity_from_der(&key[0..parsed - 1], &leaf[0..size]).is_err())
+    var port = 20000 + (signal.id() % 20000) as u16
+    var listener = net.listen(port, 8)
+    while listener.is_err() {
+        port += 1
+        listener = net.listen(port, 8)
+    }
+    var server = listener.unwrap()
+    var buf: [u8; 64] = [0; 64]
+    let len = fmt.write(&mut buf, "port {}\n", port).unwrap()
+    stdio.out(&buf[0..len])
+    for i in 0..3 {
+        let kn = read(if i == 0 { "rsa.key.der" } else { "rsa.pk8" }, &mut key)
+        let id = tls.identity_from_der(&key[0..kn], &leaf[0..size]).unwrap()
+        let stream = await server.accept()
+        let result = await tls.accept_identity(stream, id, "http/1.1", Some(&auth), true)
+        if i == 2 {
+            match result {
+                Err(tls.Error.Certificate) => {}
+                Ok(c) => {
+                    c.close()
+                    host.exit(1)
+                }
+                Err(_) => host.exit(1),
+            }
+            break
+        }
+        var conn = result.unwrap()
+        assert(tls.negotiated(&conn) && tls.is_tls12(&conn) == (i == 1))
+        assert((await conn.read(&mut buf)).unwrap() == 4 && tls.ct_eq(&buf[0..4], "ping"))
+        (await conn.write("pong\n")).unwrap()
+        await conn.shutdown()
+        conn.close()
+    }
+    host.exit(0)
+}

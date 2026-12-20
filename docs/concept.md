@@ -143,7 +143,7 @@ std/
 ├── test/          mock pipes, fault injection, loopback and network helpers for gyr test
 ├── thread/        worker spawning, typed queues, spawn_contained, thread.blocking
 ├── time/          civil dates, calendar arithmetic, timestamps, POSIX and TZif transitions
-├── tls/           TLS 1.3 (ChaCha20-Poly1305, X25519, Ed25519, P-256, HKDF, SHA-512)
+├── tls/           TLS 1.3 and 1.2, mutual authentication, X.509 issuance
 ├── win/           native windows: Window as a gpu.Surface, polled or awaited input events, Key codes (AppKit on macOS)
 └── wpa/           WPA2-PSK handshake for Wi-Fi
 ```

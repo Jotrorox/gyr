@@ -35,6 +35,7 @@ pub struct Cert {
     pub not_after: &[u8],
     pub key_alg: u8,          // subjectPublicKeyInfo's algorithm
     pub key: &[u8],           // uncompressed EC point, Ed25519 bytes or DER RSAPublicKey
+    pub subject_key_id: &[u8], // optional SubjectKeyIdentifier
     pub sign: bool,           // keyUsage permits digitalSignature
     pub issue: bool,          // keyUsage permits keyCertSign
     pub server: bool,         // extendedKeyUsage permits TLS server authentication
@@ -106,6 +107,7 @@ pub fn x509_parse(der: &[u8]) -> Option<Cert> {
         not_after: &der[0..0],
         key_alg: ALG_OTHER,
         key: &der[0..0],
+        subject_key_id: &der[0..0],
         sign: true,
         issue: true,
         server: true,
@@ -260,7 +262,11 @@ pub fn x509_parse(der: &[u8]) -> Option<Cert> {
                     Some(x) => x,
                     None => return None,
                 }
-                if same(der, &id, &OID_SAN) {
+                if same(der, &id, &[85, 29, 14]) {
+                    let ski = match der_expect(der, val.start, val.end, 4) { Some(t) => t, None => return None }
+                    if ski.end != val.end || ski.len == 0 || c.subject_key_id.len() != 0 { return None }
+                    c.subject_key_id = &der[ski.start..ski.end]
+                } else if same(der, &id, &OID_SAN) {
                     match der_expect(der, val.start, val.end, 0x30) {
                         Some(g) => { c.names = &der[g.start..g.end] }
                         None => return None,

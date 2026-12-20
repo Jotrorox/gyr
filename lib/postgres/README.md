@@ -59,7 +59,10 @@ after a server error.
   stream. On a new TCP connection, call `postgres.request_tls(&mut tcp)`
   and require success before passing that socket into
   `tls.connect(tcp, &cfg)` for X25519 or `tls.connect_p256(tcp, &cfg)` for
-  servers configured for prime256v1. Use a nonempty hostname, trusted
+  servers configured for prime256v1. To also offer TLS 1.2, use
+  `tls.connect(tcp, &cfg, "", None, true)`. Replace `None` with
+  `Some(id)` for a [client certificate](../../docs/networking.md#server-identities-and-mutual-tls).
+  Use a nonempty hostname, trusted
   anchors and `verify: true`. Close on refusal. Pass the resulting TLS
   stream into `postgres.connect`. A bare stream carries unencrypted SQL
   and results, so reserve that mode for isolated tests.

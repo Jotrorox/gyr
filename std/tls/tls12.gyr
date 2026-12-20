@@ -1,0 +1,354 @@
+// TLS 1.2 full handshakes only (RFC 5246, 5288, 5289, 7627, 8422).
+// ECDHE, AES-128-GCM, SHA-256, extended master secret. No renegotiation.
+use std.stream.Stream
+use tls.mem
+use tls.mem.Cipher
+
+const EC12: u16 = 0xc02b
+const RSA12: u16 = 0xc02f
+const DOWNGRADE: [u8; 8] = [68, 79, 87, 78, 71, 82, 68, 1]
+
+// RFC 5288: nonce = salt || explicit nonce. Use the sequence number
+// when sending, but accept the peer's own eight-byte explicit value.
+// Authenticate the plaintext length and sequence number in both cases.
+fn record12(c: &mut Cipher, buf: &mut [u8], n: usize, typ: u8, opening: bool) -> bool {
+    // No KeyUpdate in 1.2. Stop before the AES-GCM per-key usage limit.
+    if c.seq >= 16777216 { return false }
+    var iv: [u8; 12] = c.iv
+    var aad: [u8; 13] = [0; 13]
+    var tag: [u8; 16] = [0; 16]
+    for i in 0..8 {
+        aad[7 - i] = (c.seq >> (8 * i) as u64) as u8
+    }
+    aad[8] = typ
+    aad[9] = 3
+    aad[10] = 3
+    aad[11] = (n >> 8) as u8
+    aad[12] = n as u8
+    if opening {
+        for i in 0..16 { tag[i] = buf[13 + n + i] }
+    } else {
+        buf[0] = typ
+        buf[1] = 3
+        buf[2] = 3
+        buf[3] = ((n + 24) >> 8) as u8
+        buf[4] = (n + 24) as u8
+        for i in 0..n { buf[12 + n - i] = buf[4 + n - i] }
+        for i in 0..8 { buf[5 + i] = aad[i] }
+    }
+    for i in 0..8 { iv[4 + i] = buf[5 + i] }
+    if !gcm(&c.key, &iv, &aad, &mut buf[13..13 + n], &mut tag, opening) { return false }
+    if opening {
+        for i in 0..n { buf[5 + i] = buf[13 + i] }
+    } else {
+        for i in 0..16 { buf[13 + n + i] = tag[i] }
+    }
+    c.seq += 1
+    true
+}
+
+fn prf12(secret: &[u8], label: &[u8], seed: &[u8], out: &mut [u8]) {
+    var a = hmac_sha256_2(secret, label, seed)
+    var pos: usize = 0
+    while pos < out.len() {
+        var h = hmac_new(secret)
+        hmac_update(&mut h, &a)
+        hmac_update(&mut h, label)
+        hmac_update(&mut h, seed)
+        let block = hmac_finish(&mut h)
+        for i in 0..32 {
+            if pos == out.len() { return }
+            out[pos] = block[i]
+            pos += 1
+        }
+        a = hmac_sha256(secret, &a)
+    }
+}
+
+fn install12(c: &mut Cipher, block: &[u8; 40], side: usize) {
+    for i in 0..16 { c.key[i] = block[16 * side + i] }
+    for i in 0..4 { c.iv[i] = block[32 + 4 * side + i] }
+    c.aes = true
+    c.seq = 0
+}
+
+// Derive at ClientKeyExchange, before CertificateVerify. Only a
+// ChangeCipherSpec enables the pending keys, separately per direction.
+fn keys12(slot: usize, secret: &[u8; 32], randoms: &[u8; 64], server: bool) -> [u8; 48] {
+    var master: [u8; 48] = [0; 48]
+    let s = &mut mem.STATE[slot]
+    prf12(secret, "extended master secret", &th_digest(&s.transcript), &mut master)
+    var seed: [u8; 64] = [0; 64]
+    for i in 0..64 { seed[i] = randoms[(i + 32) % 64] }
+    var block: [u8; 40] = [0; 40]
+    prf12(&master, "key expansion", &seed, &mut block)
+    install12(&mut s.rd, &block, if server { 0 } else { 1 })
+    install12(&mut s.wr, &block, if server { 1 } else { 0 })
+    master
+}
+
+fn finished12(slot: usize, master: &[u8; 48], server: bool) -> [u8; 16] {
+    var m: [u8; 16] = [0; 16]
+    m[0] = HT_FINISHED
+    m[3] = 12
+    let label: &[u8] = if server { "server finished" } else { "client finished" }
+    prf12(master, label, &th_digest(&mem.STATE[slot].transcript), &mut m[4..16])
+    m
+}
+
+async fn finish12<T: Stream>(io: &mut T, slot: usize, master: &[u8; 48], server: bool) -> Result<(), Error> {
+    for i in 0..2 {
+        let msg = finished12(slot, master, i == 1)
+        if server == (i == 1) {
+            (await flush(io, slot, 3))?
+            (await send_ccs(io))?
+            mem.STATE[slot].wr.on = true
+            (await put_hs(io, slot, &msg))?
+            (await flush(io, slot, 3))?
+        } else {
+            if mem.STATE[slot].at != mem.STATE[slot].end { return Err(Error.Protocol) }
+            let (ct, _) = (await next_record(io, slot, 0))?
+            if ct != CT_CCS { return Err(Error.Protocol) }
+            mem.STATE[slot].rd.on = true
+            let (typ, start, len) = (await next_message(io, slot))?
+            if typ != HT_FINISHED || len != 12 || mem.STATE[slot].at != mem.STATE[slot].end ||
+                !ct_eq(&msg, &mem.RXBUF[slot][start..start + 16]) { return Err(Error.Finished) }
+            hear(slot, start, len)
+        }
+    }
+    mem.STATE[slot].ctype = 0
+    Ok(())
+}
+
+fn is_server12(d: &[u8]) -> bool {
+    if d.len() < 38 || d[34] > 32 { return false }
+    let pos = 35 + d[34] as usize
+    if pos + 2 > d.len() { return false }
+    let suite = (d[pos] as u16) << 8 | d[pos + 1] as u16
+    suite == EC12 || suite == RSA12
+}
+
+fn hello12(d: &[u8], alpn: &[u8]) -> Result<(u16, bool), Error> {
+    if d[0] != 3 || d[1] != 3 || (bytes_eq(&d[26..33], "DOWNGRD") && d[33] <= 1) { return Err(Error.Protocol) }
+    var r = Rd { pos: 35 + d[34] as usize, end: d.len(), bad: false }
+    let suite = r16(d, &mut r) as u16
+    if r8(d, &mut r) != 0 { return Err(Error.Protocol) }
+    let selected = match check_extensions(d, r.pos, r.end - r.pos, alpn) { Some(v) => v, None => return Err(Error.Protocol) }
+    let _ = r16(d, &mut r)
+    var ems = false
+    var secure = false
+    while r.pos < r.end {
+        let typ = r16(d, &mut r)
+        let len = r16(d, &mut r)
+        let at = rskip(&mut r, len)
+        if r.bad { return Err(Error.Protocol) }
+        if typ == 23 && len == 0 && !ems {
+            ems = true
+        } else if typ == 0xff01 && len == 1 && d[at] == 0 && !secure {
+            secure = true
+        } else if typ != 16 && typ != 11 && !(typ == 0 && len == 0) {
+            return Err(Error.Protocol)
+        }
+    }
+    if !ems || !secure { return Err(Error.Unsupported) }
+    Ok((suite, selected))
+}
+
+fn exchange12(eph: &[u8; 32], group: usize, peer: &[u8]) -> Result<[u8; 32], Error> {
+    if group == GROUP_P256 && peer.len() == 65 {
+        return match p256_ecdh(eph, peer) { Some(k) => Ok(k), None => Err(Error.Protocol) }
+    }
+    if group != GROUP_X25519 || peer.len() != 32 { return Err(Error.Protocol) }
+    var point: [u8; 32] = [0; 32]
+    for i in 0..32 { point[i] = peer[i] }
+    let secret = x25519(eph, &point)
+    if x25519_is_zero(&secret) { return Err(Error.Protocol) }
+    Ok(secret)
+}
+
+async fn share12(eph: &mut [u8; 32], group: usize, m: &mut [u8], at: usize) -> usize {
+    var n = at
+    loop {
+        await random(eph)
+        if group == GROUP_X25519 {
+            w8(m, &mut n, 32)
+            wb(m, &mut n, &x25519_base(eph))
+            return n
+        }
+        if let Some(point) = p256_public_key(eph) {
+            w8(m, &mut n, 65)
+            wb(m, &mut n, &point)
+            return n
+        }
+    }
+}
+
+// The signature covers both randoms and exactly the encoded ECDHE parameters.
+fn server_params12(d: &[u8], randoms: &[u8; 64], suite: u16, alg: u8, key: &[u8]) -> Result<usize, Error> {
+    if d.len() < 8 || d[0] != 3 { return Err(Error.Protocol) }
+    let group = (d[1] as usize) << 8 | d[2] as usize
+    let end = 4 + d[3] as usize
+    if !((group == GROUP_X25519 && end == 36) || (group == GROUP_P256 && end == 69)) || d.len() < end + 4 {
+        return Err(Error.Protocol)
+    }
+    let scheme = (d[end] as u16) << 8 | d[end + 1] as u16
+    let len = (d[end + 2] as usize) << 8 | d[end + 3] as usize
+    if len != d.len() - end - 4 || (suite == RSA12 && alg != ALG_RSA) || (suite == EC12 && alg != ALG_P256 && alg != ALG_P384) {
+        return Err(Error.Signature)
+    }
+    var buf: [u8; 133] = [0; 133]
+    var n: usize = 0
+    wb(&mut buf, &mut n, randoms)
+    wb(&mut buf, &mut n, &d[0..end])
+    let sig = &d[end + 4..d.len()]
+    let ok = if scheme == 0x0401 && alg == ALG_RSA { rsa_verify(key, &buf[0..n], sig, false) } else { verify_signature(alg, key, scheme, &buf[0..n], sig) }
+    if !ok { return Err(Error.Signature) }
+    Ok(group)
+}
+
+fn request12(d: &[u8], scheme: u16) -> bool {
+    var r = Rd { pos: 0, end: d.len(), bad: false }
+    let count = r8(d, &mut r)
+    let types = rskip(&mut r, count)
+    let n = r16(d, &mut r)
+    let at = rskip(&mut r, n)
+    let ca = r16(d, &mut r)
+    if r.bad || ca != r.end - r.pos || !offered_scheme(&d[at..at + n], scheme) { return false }
+    if scheme == 0 { return true }
+    for i in 0..count {
+        if (d[types + i] == 1 && scheme == SIG_PSS) || (d[types + i] == 64 && scheme == SIG_P256) { return true }
+    }
+    false
+}
+
+async fn client12<T: Stream>(io: &mut T, slot: usize, cfg: &ClientConfig, now: Option<i64>, alpn: &[u8], id: Option<Identity>, rnd: &[u8], start: usize, len: usize) -> Result<(), Error> {
+    let hello = &mem.RXBUF[slot][start + 4..start + 4 + len]
+    let (suite, selected) = hello12(hello, alpn)?
+    mem.STATE[slot].legacy = true
+    mem.STATE[slot].negotiated = selected
+    var randoms: [u8; 64] = [0; 64]
+    for i in 0..32 {
+        randoms[i] = rnd[i]
+        randoms[32 + i] = hello[2 + i]
+    }
+    hear(slot, start, len)
+    let (typ, a, l) = (await next_message(io, slot))?
+    if typ != HT_CERTIFICATE { return Err(Error.Protocol) }
+    let (alg, key) = match check_chain(&mem.RXBUF[slot], a + 4, l, cfg, now, false, "", true) {
+        Ok(v) => v,
+        Err(alert) => return Err(await fail(io, slot, alert, Error.Certificate)),
+    }
+    hear(slot, a, l)
+    let (t, b, k) = (await next_message(io, slot))?
+    if t != 12 { return Err(Error.Protocol) }
+    let params = &mem.RXBUF[slot][b + 4..b + 4 + k]
+    let group = server_params12(params, &randoms, suite, alg, &key[0..key.len()])?
+    var eph: [u8; 32] = [0; 32]
+    var m: [u8; 70] = [0; 70]
+    m[0] = 16
+    let n = await share12(&mut eph, group, &mut m, 4)
+    m[3] = (n - 4) as u8
+    let secret = exchange12(&eph, group, &params[4..4 + params[3] as usize])?
+    hear(slot, b, k)
+    var next = (await next_message(io, slot))?
+    let asked = next.0 == HT_CERTIFICATE_REQUEST
+    if asked {
+        let scheme = match id { Some(identity) => identity.scheme, None => 0 }
+        if !request12(&mem.RXBUF[slot][next.1 + 4..next.1 + 4 + next.2], scheme) { return Err(Error.Unsupported) }
+        hear(slot, next.1, next.2)
+        next = (await next_message(io, slot))?
+    }
+    if next.0 != 14 || next.2 != 0 || mem.STATE[slot].at != mem.STATE[slot].end { return Err(Error.Protocol) }
+    hear(slot, next.1, 0)
+    if asked {
+        match id {
+            Some(identity) => (await send_chain(io, slot, identity.chain, true))?,
+            None => (await send_chain(io, slot, "", true))?,
+        }
+    }
+    (await put_hs(io, slot, &m[0..n]))?
+    let master = keys12(slot, &secret, &randoms, false)
+    if asked {
+        if let Some(identity) = id {
+            let hash = th_digest(&mem.STATE[slot].transcript)
+            (await send_verify(io, slot, &identity, "", &hash))?
+        }
+    }
+    await finish12(io, slot, &master, false)
+}
+
+fn verify12(d: &[u8], alg: u8, key: &[u8], hash: &[u8; 32]) -> bool {
+    if d.len() < 4 || ((d[2] as usize) << 8 | d[3] as usize) != d.len() - 4 { return false }
+    let scheme = (d[0] as u16) << 8 | d[1] as u16
+    let sig = &d[4..d.len()]
+    if alg == ALG_P256 && scheme == SIG_P256 { return p256_verify_der(key, hash, sig) }
+    alg == ALG_RSA && scheme == SIG_PSS && rsa_verify_hash(key, hash, sig, true)
+}
+
+async fn server12<T: Stream>(io: &mut T, slot: usize, id: &Identity, alpn: &[u8], auth: Option<&ClientAuth>, h: &Hello, offset: usize) -> Result<(), Error> {
+    mem.STATE[slot].legacy = true
+    let suite = if id.scheme == SIG_PSS && h.rsa12 {
+        RSA12
+    } else if id.scheme == SIG_P256 && h.ec12 {
+        EC12
+    } else { 0 }
+    if suite == 0 || !h.ems || !h.secure || (!h.x25519 && !h.p256) {
+        return Err(await fail(io, slot, A_HANDSHAKE_FAILURE, Error.Unsupported))
+    }
+    let group = if h.x25519 { GROUP_X25519 } else { GROUP_P256 }
+    var randoms: [u8; 64] = [0; 64]
+    await random(&mut randoms[32..56])
+    for i in 0..32 { randoms[i] = mem.RXBUF[slot][offset + i] }
+    for i in 0..8 { randoms[56 + i] = DOWNGRADE[i] }
+    var m: [u8; 589] = [0; 589]
+    var n: usize = 4
+    m[0] = HT_SERVER_HELLO
+    w16(&mut m, &mut n, 0x0303)
+    wb(&mut m, &mut n, &randoms[32..64])
+    w8(&mut m, &mut n, 0)
+    w16(&mut m, &mut n, suite as usize)
+    w8(&mut m, &mut n, 0)
+    w16(&mut m, &mut n, 9 + (if h.alpn { 7 + alpn.len() } else { 0 }))
+    wb(&mut m, &mut n, &[0, 23, 0, 0, 255, 1, 0, 1, 0])
+    if h.alpn { write_alpn(&mut m, &mut n, alpn) }
+    var z: usize = 1
+    w24(&mut m, &mut z, n - 4)
+    (await put_hs(io, slot, &m[0..n]))?
+    (await send_chain(io, slot, id.chain, true))?
+    // ServerKeyExchange
+    m[0] = 12
+    m[4] = 3
+    n = 5
+    w16(&mut m, &mut n, group)
+    var eph: [u8; 32] = [0; 32]
+    n = await share12(&mut eph, group, &mut m, n)
+    var content: [u8; 133] = [0; 133]
+    var pos: usize = 0
+    wb(&mut content, &mut pos, &randoms)
+    wb(&mut content, &mut pos, &m[4..n])
+    n = (await signed(id, &content[0..pos], &sha256_of(&content[0..pos]), &mut m, n))?
+    z = 1
+    w24(&mut m, &mut z, n - 4)
+    (await put_hs(io, slot, &m[0..n]))?
+    if auth.is_some() {
+        let request: [u8; 15] = [13, 0, 0, 11, 2, 1, 64, 0, 4, 4, 3, 8, 4, 0, 0]
+        (await put_hs(io, slot, &request))?
+    }
+    (await put_hs(io, slot, &[14, 0, 0, 0]))?
+    (await flush(io, slot, 3))?
+    var leaf: (u8, [u8; ..550]) = (0, [])
+    if let Some(policy) = auth { leaf = (await client_chain(io, slot, policy, true))? }
+    let (t, a, l) = (await next_message(io, slot))?
+    if t != 16 || l < 1 || mem.RXBUF[slot][a + 4] as usize != l - 1 { return Err(Error.Protocol) }
+    let secret = exchange12(&eph, group, &mem.RXBUF[slot][a + 5..a + 4 + l])?
+    hear(slot, a, l)
+    let master = keys12(slot, &secret, &randoms, true)
+    if auth.is_some() {
+        let (typ, b, k) = (await next_message(io, slot))?
+        if typ != HT_CERTIFICATE_VERIFY || !verify12(&mem.RXBUF[slot][b + 4..b + 4 + k], leaf.0, &leaf.1[0..leaf.1.len()], &th_digest(&mem.STATE[slot].transcript)) {
+            return Err(await fail(io, slot, A_DECRYPT_ERROR, Error.Signature))
+        }
+        hear(slot, b, k)
+    }
+    await finish12(io, slot, &master, true)
+}

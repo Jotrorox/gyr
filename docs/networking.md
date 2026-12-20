@@ -108,11 +108,58 @@ The host loader reads standard Linux PEM paths, macOS Security framework anchors
 
 `tls.connect` reads the host wall clock. On devices, use `tls.connect_at(stream, &cfg, unix_seconds, "http/1.1")` with trusted UTC time. Verification fails without a clock. Supply secure entropy for the device's random generator.
 
-The optional final argument to `connect`, `connect_at`, `connect_p256` and `accept` specifies one ALPN protocol. Check `tls.negotiated(&conn)` before using a protocol that requires explicit negotiation. The peer may omit ALPN.
+The optional `alpn` argument to `connect`, `connect_at`, `connect_p256` and `accept` specifies one protocol. Check `tls.negotiated(&conn)` before using a protocol that requires explicit negotiation. The peer may omit ALPN.
 
 `tls.connect` and `tls.connect_at` offer X25519 for key exchange. For a server requiring secp256r1, such as a [PostgreSQL](../lib/postgres/README.md) server configured with `ssl_ecdh_curve = 'prime256v1'`, use `tls.connect_p256(stream, &cfg)`. It offers P-256 and applies the same certificate checks.
 
-The [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446) implementation uses SHA-256 with ChaCha20-Poly1305 or AES-128-GCM. Servers sign with Ed25519 or P-256. Clients also verify P-384/SHA-384 and RSA with exponent 65537 and full-width 2048–4096-bit moduli in 32-bit increments. RSA supports PKCS#1 v1.5/SHA-256 certificate signatures and PSS/SHA-256 handshake signatures. The software AES implementation uses key-dependent table lookups and is vulnerable to timing side channels. This implementation has not received an independent security audit.
+The default is [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446) with SHA-256 and either ChaCha20-Poly1305 or AES-128-GCM. Both ends can sign with Ed25519, P-256 or RSA-PSS/SHA-256. Verification also supports P-384/SHA-384 and RSA PKCS#1 v1.5/SHA-256 certificate signatures. RSA verification supports exponent 65537 and full-width 2048–4096-bit moduli in 32-bit increments.
+
+### Connecting to a TLS 1.2 database
+
+Set the final `allow12` argument to `true` for a peer that may require [TLS 1.2](https://www.rfc-editor.org/rfc/rfc5246). For example, after a successful database protocol upgrade request, call `tls.connect(tcp, &cfg, "", None, true)`. The client offers both versions in one handshake. Use `tls.is_tls12(&conn)` to check the selected version. Servers can opt in with `tls.accept(tcp, &cred, "", None, true)`.
+
+TLS 1.2 requires ECDHE (X25519 or P-256), ECDSA or RSA authentication, AES-128-GCM, SHA-256, [extended master secret](https://www.rfc-editor.org/rfc/rfc7627) and secure renegotiation signaling. Gyr signs with P-256 or RSA-PSS in this mode. There is no renegotiation or session resumption. Reconnect before either direction reaches 2²⁴ records.
+
+The software AES implementation uses key-dependent table lookups and is vulnerable to timing side channels. This implementation has not received an independent security audit.
+
+### Server identities and mutual TLS
+
+`tls.identity_from_der(key_der, chain)` accepts concatenated DER certificates, leaf first, and checks that the public key matches the leaf. The private key can be unencrypted PKCS#8, SEC 1 for P-256, or PKCS#1 for RSA. RSA signing supports two-prime 2048, 3072 and 4096-bit keys with equal-width factors and exponent 65537. For a PEM key, read the file into a mutable buffer, call `tls.decode_key_pem(&mut buf[0..len])` and pass the returned DER prefix. Keep both inputs alive through the handshake. Existing P-256 and Ed25519 credential files still work with `tls.accept` and `tls.as_identity(&cred)`.
+
+On the server, supply a `ClientAuth` policy to require a certificate. This example restricts clients to a specific DNS name and trust bundle. An empty `name` admits any valid client under the supplied anchors. Use a dedicated client CA for that case. The server verifies the client purpose, time, trust chain and handshake signature before returning the connection.
+
+```gyr
+let id = tls.identity_from_der(key_der, chain)?
+let policy = tls.ClientAuth { anchors: client_roots, name: "worker.local", now: unix_seconds }
+var conn = (await tls.accept_identity(tcp, id, "http/1.1", Some(&policy)))?
+```
+
+On the client, pass `Some(id)` as the argument after ALPN, for example `tls.connect(tcp, &cfg, "http/1.1", Some(id))`. The client presents the identity only when requested. An omitted identity produces an empty certificate list on request. With TLS 1.3, a rejection by the server can arrive on the first application read.
+
+### Issuing development and cluster certificates
+
+`tls.generate_p256()` generates a private key. `tls.issue_p256` takes the subject's uncompressed public point, the signing key, an optional issuer certificate and a caller-owned output buffer. It writes one DER certificate and returns the byte count. Use trusted Unix seconds for validity. The common name takes 1–64 printable ASCII bytes. DNS names are ASCII hostnames and IP addresses are 4 or 16 bytes in network order. A server certificate needs at least one DNS or IP name.
+
+```gyr
+let key = (await tls.generate_p256())?
+let names: [&[u8]; 1] = ["localhost"]
+let ip: [u8; 4] = [127, 0, 0, 1]
+let ips: [&[u8]; 1] = [&ip]
+let params = tls.CertificateParams {
+    common_name: "localhost", dns: &names, ips: &ips,
+    not_before: now - 60, not_after: now + 86400,
+    ca: false, server: true, client: false,
+}
+var der: [u8; 1024] = [0; 1024]
+var pkcs8: [u8; 150] = [0; 150]
+let n = (await tls.issue_p256(&params, &key.public, &key, None, &mut der))?
+let k = tls.p256_pkcs8(&key, &mut pkcs8)?
+let id = tls.identity_from_der(&pkcs8[0..k], &der[0..n])?
+```
+
+For a private root, set `ca: true`, clear both leaf purposes and self-sign with `None`. Parse its exact DER slice with `tls.x509_parse`. Generate a separate key for each node and pass its public point, the root signing key and `Some(&root_cert)` to issue the leaf. Choose `client`, `server` or both. The root can issue leaves only, and the leaf validity interval must fit inside the root's. See the [complete cluster example](../test/tls/mutual/mutual.gyr).
+
+Use `tls.certificate_pem(der, out)` and `tls.pkcs8_pem(pkcs8, out)` for PEM output. Both take the exact DER slice and return the number of bytes written. Private keys are unencrypted. Protect their buffers and files.
 
 ## Streaming HTTP/1.1
 

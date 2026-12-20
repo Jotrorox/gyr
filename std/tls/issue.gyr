@@ -1,0 +1,277 @@
+// A small X.509 v3 issuer for development servers and private clusters.
+// All output is DER. Names, times and key usages are explicit inputs.
+use std.time
+use std.encoding.base64
+
+pub struct CertificateParams {
+    pub common_name: &[u8],
+    pub dns: &[&[u8]],
+    pub ips: &[&[u8]], // network byte order
+    pub not_before: i64,
+    pub not_after: i64,
+    pub ca: bool,
+    pub server: bool,
+    pub client: bool,
+}
+
+pub async fn generate_p256() -> Result<Key, Error> {
+    var scalar: [u8; 32] = [0; 32]
+    for _ in 0..16 {
+        await random(&mut scalar)
+        if let Some(key) = p256_key(&scalar, 0) { return Ok(key) }
+    }
+    Err(Error.Signature)
+}
+
+// Write contents first, then insert the shortest DER header in front.
+// A full buffer poisons the writer. No partial result is returned.
+struct DerWriter {
+    buf: &mut [u8],
+    n: usize,
+    full: bool,
+}
+
+fn append_der(w: &mut DerWriter, data: &[u8]) {
+    if w.full || data.len() > w.buf.len() - w.n {
+        w.full = true
+        return
+    }
+    wb(w.buf, &mut w.n, data)
+}
+
+fn wrap_der(w: &mut DerWriter, start: usize, tag: u8) {
+    let n = w.n - start
+    let size: usize = if n < 128 { 2 } else if n < 256 { 3 } else { 4 }
+    if w.full || n > 65535 || size > w.buf.len() - w.n {
+        w.full = true
+        return
+    }
+    for i in 0..n { w.buf[w.n + size - 1 - i] = w.buf[w.n - 1 - i] }
+    w.buf[start] = tag
+    if size > 2 { w.buf[start + 1] = (126 + size) as u8 }
+    if size == 4 { w.buf[start + 2] = (n >> 8) as u8 }
+    w.buf[start + size - 1] = n as u8
+    w.n += size
+}
+
+fn field_der(w: &mut DerWriter, tag: u8, data: &[u8]) {
+    let start = w.n
+    append_der(w, data)
+    wrap_der(w, start, tag)
+}
+
+fn ec_algorithm(w: &mut DerWriter) {
+    let start = w.n
+    field_der(w, 6, &OID_EC_PUBLIC_KEY)
+    field_der(w, 6, &OID_P256)
+    wrap_der(w, start, 48)
+}
+
+fn ec_bits(w: &mut DerWriter, point: &[u8]) {
+    let start = w.n
+    append_der(w, &[0])
+    append_der(w, point)
+    wrap_der(w, start, 3)
+}
+
+// RFC 5208 PrivateKeyInfo containing an RFC 5915 ECPrivateKey.
+pub fn p256_pkcs8(key: &Key, out: &mut [u8]) -> Result<usize, Error> {
+    if key.kind != KEY_P256 { return Err(Error.Certificate) }
+    let point = match p256_public_key(&key.secret) { Some(p) => p, None => return Err(Error.Certificate) }
+    var w = DerWriter { buf: out, n: 0, full: false }
+    field_der(&mut w, 2, &[0])
+    ec_algorithm(&mut w)
+    let inner = w.n
+    field_der(&mut w, 2, &[1])
+    field_der(&mut w, 4, &key.secret)
+    let bits = w.n
+    ec_bits(&mut w, &point)
+    wrap_der(&mut w, bits, 0xa1)
+    wrap_der(&mut w, inner, 48)
+    wrap_der(&mut w, inner, 4)
+    wrap_der(&mut w, 0, 48)
+    if w.full { return Err(Error.TooLarge) }
+    Ok(w.n)
+}
+
+fn common_name(w: &mut DerWriter, cn: &[u8]) {
+    let start = w.n
+    field_der(w, 6, &[85, 4, 3])
+    field_der(w, 12, cn)
+    wrap_der(w, start, 48)
+    wrap_der(w, start, 49)
+    wrap_der(w, start, 48)
+}
+
+fn date_der(w: &mut DerWriter, seconds: i64) {
+    let dt = time.from_unix(seconds)
+    let values: [u8; 7] = [(dt.year / 100) as u8, (dt.year % 100) as u8, dt.month, dt.day, dt.hour, dt.minute, dt.second]
+    var digits: [u8; 15] = [0; 15]
+    for i in 0..7 {
+        digits[2 * i] = 48 + values[i] / 10
+        digits[2 * i + 1] = 48 + values[i] % 10
+    }
+    digits[14] = 90
+    if dt.year < 2050 { field_der(w, 23, &digits[2..15]) } else { field_der(w, 24, &digits) }
+}
+
+fn dns_valid(name: &[u8]) -> bool {
+    if name.len() == 0 || name.len() > 253 { return false }
+    var count: usize = 0
+    var hyphen = false
+    for b in name {
+        if b == 46 {
+            if count == 0 || hyphen { return false }
+            count = 0
+        } else {
+            hyphen = b == 45
+            if hyphen && count == 0 { return false }
+            if !hyphen && !(b >= 48 && b <= 57) && !(lower(b) >= 97 && lower(b) <= 122) { return false }
+            count += 1
+            if count > 63 { return false }
+        }
+    }
+    count > 0 && !hyphen
+}
+
+fn ext_start(w: &mut DerWriter, oid: &[u8], critical: bool) -> usize {
+    let at = w.n
+    field_der(w, 6, oid)
+    if critical { field_der(w, 1, &[255]) }
+    at
+}
+
+fn extensions_der(w: &mut DerWriter, params: &CertificateParams, point: &[u8], authority_id: &[u8]) {
+    let start = w.n
+    var at = ext_start(w, &OID_BASIC, true)
+    if params.ca {
+        field_der(w, 4, &[48, 6, 1, 1, 255, 2, 1, 0]) // CA, pathLenConstraint = 0
+    } else {
+        field_der(w, 4, &[48, 0])
+    }
+    wrap_der(w, at, 48)
+    at = ext_start(w, &OID_USAGE, true)
+    // A CA can sign certificates and CRLs. A leaf signs handshakes.
+    if params.ca { field_der(w, 4, &[3, 2, 1, 6]) } else { field_der(w, 4, &[3, 2, 7, 128]) }
+    wrap_der(w, at, 48)
+    if !params.ca {
+        at = ext_start(w, &OID_EKU, false)
+        let eku = w.n
+        if params.server { field_der(w, 6, &OID_SERVER) }
+        if params.client { field_der(w, 6, &OID_CLIENT) }
+        wrap_der(w, eku, 48)
+        wrap_der(w, eku, 4)
+        wrap_der(w, at, 48)
+    }
+    if params.dns.len() + params.ips.len() > 0 {
+        at = ext_start(w, &OID_SAN, false)
+        let names = w.n
+        for name in params.dns { field_der(w, 0x82, name) }
+        for ip in params.ips { field_der(w, 0x87, ip) }
+        wrap_der(w, names, 48)
+        wrap_der(w, names, 4)
+        wrap_der(w, at, 48)
+    }
+    // RFC 7093 method 1, leftmost 160 bits of the public key hash.
+    let ski = sha256_of(point)
+    at = ext_start(w, &[85, 29, 14], false)
+    let subject = w.n
+    field_der(w, 4, &ski[0..20])
+    wrap_der(w, subject, 4)
+    wrap_der(w, at, 48)
+    at = ext_start(w, &[85, 29, 35], false)
+    let authority = w.n
+    field_der(w, 0x80, authority_id)
+    wrap_der(w, authority, 48)
+    wrap_der(w, authority, 4)
+    wrap_der(w, at, 48)
+    wrap_der(w, start, 48)
+    wrap_der(w, start, 0xa3)
+}
+
+fn signature_algorithm(w: &mut DerWriter) {
+    let at = w.n
+    field_der(w, 6, &OID_ECDSA_SHA256)
+    wrap_der(w, at, 48)
+}
+
+// None selects a self-signed certificate. A supplied issuer must be a
+// signing CA and cover the entire leaf validity interval.
+pub async fn issue_p256(params: &CertificateParams, point: &[u8], signer: &Key, issuer: Option<&Cert>, out: &mut [u8]) -> Result<usize, Error> {
+    if signer.kind != KEY_P256 || decode_point(point).is_none() || params.not_before < -631152000 ||
+        params.not_after > 253402300799 || params.not_before >= params.not_after ||
+        params.ca == (params.server || params.client) || params.common_name.len() == 0 || params.common_name.len() > 64 ||
+        (params.server && params.dns.len() == 0 && params.ips.len() == 0) { return Err(Error.Certificate) }
+    for b in params.common_name { if b < 32 || b > 126 { return Err(Error.Certificate) } }
+    for name in params.dns { if !dns_valid(name) { return Err(Error.Certificate) } }
+    for ip in params.ips { if ip.len() != 4 && ip.len() != 16 { return Err(Error.Certificate) } }
+    let public = match p256_public_key(&signer.secret) { Some(k) => k, None => return Err(Error.Certificate) }
+    if let Some(ca) = issuer {
+        if params.ca || !ca.ca || !ca.issue || ca.key_alg != ALG_P256 || !bytes_eq(ca.key, &public) ||
+            (params.server && !ca.server) || (params.client && !ca.client) ||
+            !x509_valid_at(ca, params.not_before) || !x509_valid_at(ca, params.not_after) { return Err(Error.Certificate) }
+    } else if !bytes_eq(point, &public) { return Err(Error.Certificate) }
+    var serial: [u8; 16] = [0; 16]
+    await random(&mut serial)
+    serial[0] = (serial[0] & 127) | 64
+    var w = DerWriter { buf: out, n: 0, full: false }
+    field_der(&mut w, 0xa0, &[2, 1, 2])
+    field_der(&mut w, 2, &serial)
+    signature_algorithm(&mut w)
+    if let Some(ca) = issuer { append_der(&mut w, ca.subject) } else { common_name(&mut w, params.common_name) }
+    let validity = w.n
+    date_der(&mut w, params.not_before)
+    date_der(&mut w, params.not_after)
+    wrap_der(&mut w, validity, 48)
+    common_name(&mut w, params.common_name)
+    let spki = w.n
+    ec_algorithm(&mut w)
+    ec_bits(&mut w, point)
+    wrap_der(&mut w, spki, 48)
+    let digest = sha256_of(&public)
+    var authority_id: &[u8] = &digest[0..20]
+    if let Some(ca) = issuer {
+        if ca.subject_key_id.len() > 0 { authority_id = ca.subject_key_id }
+    }
+    extensions_der(&mut w, params, point, authority_id)
+    wrap_der(&mut w, 0, 48)
+    if w.full { return Err(Error.TooLarge) }
+    let rs = match p256_sign(&signer.secret, &sha256_of(&w.buf[0..w.n])) {
+        Some(s) => s,
+        None => return Err(Error.Signature),
+    }
+    signature_algorithm(&mut w)
+    var sig: [u8; 72] = [0; 72]
+    let n = p256_sig_der(&rs, &mut sig)
+    ec_bits(&mut w, &sig[0..n])
+    wrap_der(&mut w, 0, 48)
+    if w.full { return Err(Error.TooLarge) }
+    Ok(w.n)
+}
+
+// RFC 7468 PEM with 64-character base64 lines. The key input must
+// already be an unencrypted PKCS#8 PrivateKeyInfo.
+pub fn certificate_pem(der: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    pem_block("-----BEGIN CERTIFICATE-----\n", der, "-----END CERTIFICATE-----\n", out)
+}
+
+pub fn pkcs8_pem(der: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    pem_block("-----BEGIN PRIVATE KEY-----\n", der, "-----END PRIVATE KEY-----\n", out)
+}
+
+fn pem_block(header: &[u8], der: &[u8], footer: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    var w = DerWriter { buf: out, n: 0, full: false }
+    append_der(&mut w, header)
+    var at: usize = 0
+    var line: [u8; 64] = [0; 64]
+    while at < der.len() && !w.full {
+        let n = if der.len() - at > 48 { 48 } else { der.len() - at }
+        let count = base64.encode(&der[at..at + n], &mut line).unwrap()
+        append_der(&mut w, &line[0..count])
+        append_der(&mut w, "\n")
+        at += n
+    }
+    append_der(&mut w, footer)
+    if w.full { return Err(Error.TooLarge) }
+    Ok(w.n)
+}

@@ -368,3 +368,10 @@ Disassembly of section .text:
      5cd: c4 43 7d 39 f7 01            	vextracti128	xmm15, ymm14, 0x1
      5d3: c4 e3 7d 39 d1 00            	vextracti128	xmm1, ymm2, 0x0
      5d9: 0f 01 d0                     	xgetbv
+     5dc: 66 41 0f 73 ff 0f            	pslldq	xmm15, 0xf              # xmm15 = zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,xmm15[0]
+     5e2: 66 41 0f 73 de 01            	psrldq	xmm14, 0x1              # xmm14 = xmm14[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],zero
+     5e8: 66 45 0f 38 db f7            	aesimc	xmm14, xmm15
+     5ee: 66 45 0f 38 dc f7            	aesenc	xmm14, xmm15
+     5f4: 66 45 0f 38 dd f7            	aesenclast	xmm14, xmm15
+     5fa: 66 45 0f 38 de f7            	aesdec	xmm14, xmm15
+     600: 66 45 0f 38 df f7            	aesdeclast	xmm14, xmm15

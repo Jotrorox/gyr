@@ -25,6 +25,7 @@ pub fn has(f: Str) -> bool
 // x86-64
 pub const sse2: Str = "sse2"
 pub const sse42: Str = "sse42"
+pub const aesni: Str = "aesni"
 pub const avx2: Str = "avx2"
 
 // AArch64

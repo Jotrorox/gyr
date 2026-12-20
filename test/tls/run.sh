@@ -167,6 +167,13 @@ else
 	"$openssl" x509 -req -in "$tmp/leaf.csr" -CA "$tmp/ca.pem" -CAkey "$tmp/ca.key" -set_serial 2 -days 1 -sha256 \
 		-extfile "$tmp/ext" -outform DER -out "$tmp/rsa.der" 2>>"$tmp/keylog" &&
 	"$openssl" pkey -in "$tmp/rsa.key" -outform DER -out "$tmp/rsa.key.der" || bad "creating temporary RSA chain"
+	# Java login interoperability. The client sees only the SPKI and
+	# encrypts two messages with fresh PKCS#1 v1.5 padding.
+	(cd "$here/login" && bounded 300 "$gyr" build --host "$native" login.gyr -o "$tmp/login") >"$tmp/login.log" 2>&1 &&
+	"$openssl" pkey -in "$tmp/rsa.key" -pubout -outform DER -out "$tmp/texture.der" &&
+	printf textures | "$openssl" dgst -sha1 -sign "$tmp/rsa.key" -out "$tmp/signature" &&
+	(cd "$tmp" && bounded 60 ./login "$openssl") ||
+		{ bad "RSA login interoperability"; head "$tmp/login.log"; }
 	"$openssl" req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes -subj /CN=localhost -days 2 -sha384 \
 		-addext subjectAltName=DNS:localhost -keyout "$tmp/ec.key" -out "$tmp/p384.pem" >>"$tmp/keylog" 2>&1 &&
 	"$openssl" x509 -in "$tmp/p384.pem" -outform DER -out "$tmp/p384.der" &&

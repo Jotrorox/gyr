@@ -1,0 +1,233 @@
+static @comptime.1: Soft in flash = Soft { rk: [
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      98, 99, 99, 99, 98, 99, 99, 99, 98, 99, 99, 99, 98, 99, 99, 99,
+      155, 152, 152, 201, 249, 251, 251, 170, 155, 152, 152, 201, 249, 251, 251, 170,
+      144, 151, 52, 80, 105, 108, 207, 250, 242, 244, 87, 51, 11, 15, 172, 153,
+      238, 6, 218, 123, 135, 106, 21, 129, 117, 158, 66, 178, 126, 145, 238, 43,
+      127, 46, 43, 136, 248, 68, 62, 9, 141, 218, 124, 187, 243, 75, 146, 144,
+      236, 97, 75, 133, 20, 37, 117, 140, 153, 255, 9, 55, 106, 180, 155, 167,
+      33, 117, 23, 135, 53, 80, 98, 11, 172, 175, 107, 60, 198, 27, 240, 155,
+      14, 249, 3, 51, 59, 169, 97, 56, 151, 6, 10, 4, 81, 29, 250, 159,
+      177, 212, 216, 226, 138, 125, 185, 218, 29, 123, 179, 222, 76, 102, 73, 65,
+      180, 239, 91, 203, 62, 146, 226, 17, 35, 233, 81, 207, 111, 143, 24, 142,
+  ] }
+static var @std.crypto.aes128.decrypt_block.fn: usize in ram
+static var @std.crypto.aes128.cfb8.fn: usize in ram
+
+fn main() -> u8 main {
+  slot $0 s: Soft
+  slot $1 iv: [u8; 16]
+  slot $2 msg: [u8; 1]
+bb0:
+  %1: &mut ram Soft = addr $0
+  %2: &flash Soft = global @comptime.1
+  memcpy.flash %1, %2 : Soft
+  %3: &mut ram [u8; 16] = addr $1
+  fill %3, 0 : [u8; 16]
+  %4: &mut ram [u8; 1] = addr $2
+  fill %4, 0 : [u8; 1]
+  %5: &mut ram [u8] = mkslice %4, 0, 1
+  call @std.crypto.aes128.cfb8_encrypt(%1, %3, %5)
+  call @std.crypto.aes128.decrypt_block(%1, %3)
+  %6: &mut ram u8 = elem %4, 0
+  %7: u8 = load.ram %6
+  %8: &mut ram u8 = elem %3, 1
+  %9: u8 = load.ram %8
+  %10: u8 = xor %7, %9
+  ret %10
+}
+
+fn std.crypto.aes128.cfb8_encrypt(%0 s: &ram Soft, %1 iv: &mut ram [u8; 16], %2 data: &mut ram [u8]) {
+bb0:
+  call @std.crypto.aes128.cfb8(%0, %1, %2, 0)
+  ret
+}
+
+fn std.crypto.aes128.decrypt_block(%0 s: &ram Soft, %1 b: &mut ram [u8; 16]) {
+bb0:
+  %2: &mut ram usize = global @std.crypto.aes128.decrypt_block.fn
+  %3: usize = load.ram %2
+  %4: bool = eq %3, 0
+  cbr %4, bb1, bb4
+bb1:
+  %5: u64 = intrinsic cpu()
+  %6: u64 = and %5, 8
+  %7: bool = ne %6, 0
+  cbr %7, bb2, bb3
+bb2:
+  %8: *u8 = fnaddr @std.crypto.aes128.decrypt_block[aesni]
+  %9: usize = cast %8
+  %10: &mut ram usize = global @std.crypto.aes128.decrypt_block.fn
+  store.ram %10, %9
+  br bb4
+bb3:
+  %11: *u8 = fnaddr @std.crypto.aes128.decrypt_block[sse2]
+  %12: usize = cast %11
+  %13: &mut ram usize = global @std.crypto.aes128.decrypt_block.fn
+  store.ram %13, %12
+  br bb4
+bb4:
+  %14: &mut ram usize = global @std.crypto.aes128.decrypt_block.fn
+  %15: usize = load.ram %14
+  intrinsic call_ptr(%15, %0, %1)
+  ret
+}
+
+fn std.crypto.aes128.cfb8(%0 s: &ram Soft, %1 iv: &mut ram [u8; 16], %2 data: &mut ram [u8], %3 decrypting: bool) {
+bb0:
+  %4: &mut ram usize = global @std.crypto.aes128.cfb8.fn
+  %5: usize = load.ram %4
+  %6: bool = eq %5, 0
+  cbr %6, bb1, bb4
+bb1:
+  %7: u64 = intrinsic cpu()
+  %8: u64 = and %7, 8
+  %9: bool = ne %8, 0
+  cbr %9, bb2, bb3
+bb2:
+  %10: *u8 = fnaddr @std.crypto.aes128.cfb8[aesni]
+  %11: usize = cast %10
+  %12: &mut ram usize = global @std.crypto.aes128.cfb8.fn
+  store.ram %12, %11
+  br bb4
+bb3:
+  %13: *u8 = fnaddr @std.crypto.aes128.cfb8[sse2]
+  %14: usize = cast %13
+  %15: &mut ram usize = global @std.crypto.aes128.cfb8.fn
+  store.ram %15, %14
+  br bb4
+bb4:
+  %16: &mut ram usize = global @std.crypto.aes128.cfb8.fn
+  %17: usize = load.ram %16
+  intrinsic call_ptr(%17, %0, %1, %2, %3)
+  ret
+}
+
+fn std.crypto.aes128.decrypt_block[aesni](%0 s: &ram Soft, %1 b: &mut ram [u8; 16]) {
+bb0:
+  %3: &mut ram u8 = elem %1, 0
+  %4: &mut ram simd<u8, 16> = cast %3
+  %5: simd<u8, 16> = load.ram %4
+  %6: &ram [u8; 176] = field %0, rk
+  %7: simd<u8, 16> = intrinsic aes_dec(%5, %6)
+  %8: &mut ram u8 = elem %1, 0
+  %9: &mut ram simd<u8, 16> = cast %8
+  store.ram %9, %7
+  ret
+}
+
+fn std.crypto.aes128.decrypt_block[sse2](%0 s: &ram Soft, %1 b: &mut ram [u8; 16]) {
+bb0:
+  %3: &mut ram u8 = elem %1, 0
+  %4: &mut ram simd<u8, 16> = cast %3
+  %5: simd<u8, 16> = load.ram %4
+  %6: &ram [u8; 176] = field %0, rk
+  %7: simd<u8, 16> = intrinsic aes_dec(%5, %6)
+  %8: &mut ram u8 = elem %1, 0
+  %9: &mut ram simd<u8, 16> = cast %8
+  store.ram %9, %7
+  ret
+}
+
+fn std.crypto.aes128.cfb8[aesni](%0 s: &ram Soft, %1 iv: &mut ram [u8; 16], %2 data: &mut ram [u8], %3 decrypting: bool) {
+  var %5 reg: simd<u8, 16>
+  var %12 i: usize
+  var %13 input: u8
+  var %17 output: u8
+bb0:
+  %6: &mut ram u8 = elem %1, 0
+  %7: &mut ram simd<u8, 16> = cast %6
+  %8: simd<u8, 16> = load.ram %7
+  %5: simd<u8, 16> = copy %8
+  %9: usize = len %2
+  %10: usize = copy 0
+  br bb1
+bb1:
+  %11: bool = lt %10, %9
+  cbr %11, bb2, bb6
+bb2:
+  %12: usize = copy %10
+  %14: usize = len %2
+  check_lt %12, %14 @40:25
+  %15: &mut ram u8 = elem %2, %12
+  %16: u8 = load.ram %15
+  %13: u8 = copy %16
+  %18: &ram [u8; 176] = field %0, rk
+  %19: simd<u8, 16> = intrinsic aes_enc(%5, %18)
+  %20: u8 = intrinsic simd.lane(%19, 0)
+  %21: u8 = xor %13, %20
+  %17: u8 = copy %21
+  cbr %3, bb3, bb4
+bb3:
+  %22: u8 = copy %13
+  br bb5
+bb4:
+  %22: u8 = copy %17
+  br bb5
+bb5:
+  %23: simd<u8, 16> = intrinsic aes_feedback(%5, %22)
+  %5: simd<u8, 16> = copy %23
+  %24: usize = len %2
+  check_lt %12, %24 @43:13
+  %25: &mut ram u8 = elem %2, %12
+  store.ram %25, %17
+  %10: usize = add %10, 1
+  br bb1
+bb6:
+  %26: &mut ram u8 = elem %1, 0
+  %27: &mut ram simd<u8, 16> = cast %26
+  store.ram %27, %5
+  ret
+}
+
+fn std.crypto.aes128.cfb8[sse2](%0 s: &ram Soft, %1 iv: &mut ram [u8; 16], %2 data: &mut ram [u8], %3 decrypting: bool) {
+  var %5 reg: simd<u8, 16>
+  var %12 i: usize
+  var %13 input: u8
+  var %17 output: u8
+bb0:
+  %6: &mut ram u8 = elem %1, 0
+  %7: &mut ram simd<u8, 16> = cast %6
+  %8: simd<u8, 16> = load.ram %7
+  %5: simd<u8, 16> = copy %8
+  %9: usize = len %2
+  %10: usize = copy 0
+  br bb1
+bb1:
+  %11: bool = lt %10, %9
+  cbr %11, bb2, bb6
+bb2:
+  %12: usize = copy %10
+  %14: usize = len %2
+  check_lt %12, %14 @40:25
+  %15: &mut ram u8 = elem %2, %12
+  %16: u8 = load.ram %15
+  %13: u8 = copy %16
+  %18: &ram [u8; 176] = field %0, rk
+  %19: simd<u8, 16> = intrinsic aes_enc(%5, %18)
+  %20: u8 = intrinsic simd.lane(%19, 0)
+  %21: u8 = xor %13, %20
+  %17: u8 = copy %21
+  cbr %3, bb3, bb4
+bb3:
+  %22: u8 = copy %13
+  br bb5
+bb4:
+  %22: u8 = copy %17
+  br bb5
+bb5:
+  %23: simd<u8, 16> = intrinsic aes_feedback(%5, %22)
+  %5: simd<u8, 16> = copy %23
+  %24: usize = len %2
+  check_lt %12, %24 @43:13
+  %25: &mut ram u8 = elem %2, %12
+  store.ram %25, %17
+  %10: usize = add %10, 1
+  br bb1
+bb6:
+  %26: &mut ram u8 = elem %1, 0
+  %27: &mut ram simd<u8, 16> = cast %26
+  store.ram %27, %5
+  ret
+}
+--- exit 0

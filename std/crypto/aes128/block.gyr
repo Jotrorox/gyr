@@ -1,0 +1,14 @@
+// Multiplication by x in GF(2^8) modulo x^8 + x^4 + x^3 + x + 1.
+fn xtime(a: u8) -> u8 {
+    if a & 0x80 != 0 { (a << 1) ^ 0x1b } else { a << 1 }
+}
+
+fn sub_byte(x: u8) -> u8 { SBOX[x as usize] }
+fn inv_byte(x: u8) -> u8 { INV[x as usize] }
+
+pub fn encrypt_block(s: &Soft, b: &mut [u8; 16]) { soft_encrypt(s, b) }
+pub fn decrypt_block(s: &Soft, b: &mut [u8; 16]) { soft_decrypt(s, b) }
+
+fn cfb8(s: &Soft, iv: &mut [u8; 16], data: &mut [u8], decrypting: bool) {
+    soft_cfb8(s, iv, data, decrypting)
+}

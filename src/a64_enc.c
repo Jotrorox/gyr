@@ -1193,6 +1193,10 @@ uint32_t a64_vaddp(int arr, int rd, int rn, int rm) { return enc_v3same_int(0u, 
 uint32_t a64_vand(int q, int rd, int rn, int rm) { return enc_v3same(0u, 0u, 0x03u, uq(q), rd, rn, rm); }
 uint32_t a64_vbic(int q, int rd, int rn, int rm) { return enc_v3same(0u, 1u, 0x03u, uq(q), rd, rn, rm); }
 uint32_t a64_vorr(int q, int rd, int rn, int rm) { return enc_v3same(0u, 2u, 0x03u, uq(q), rd, rn, rm); }
+uint32_t a64_aese(int rd, int rn) { return 0x4e284800u | (ureg(rn) << 5) | ureg(rd); }
+uint32_t a64_aesd(int rd, int rn) { return 0x4e285800u | (ureg(rn) << 5) | ureg(rd); }
+uint32_t a64_aesmc(int rd, int rn) { return 0x4e286800u | (ureg(rn) << 5) | ureg(rd); }
+uint32_t a64_aesimc(int rd, int rn) { return 0x4e287800u | (ureg(rn) << 5) | ureg(rd); }
 uint32_t a64_veor(int q, int rd, int rn, int rm) { return enc_v3same(1u, 0u, 0x03u, uq(q), rd, rn, rm); }
 uint32_t a64_vbsl(int q, int rd, int rn, int rm) { return enc_v3same(1u, 1u, 0x03u, uq(q), rd, rn, rm); }
 
@@ -2561,6 +2565,11 @@ static int disasm_neon(uint32_t insn, char *buf, size_t n)
 	unsigned rn = (insn >> 5) & 31u;
 	unsigned rm = (insn >> 16) & 31u;
 	char rdb[8], rnb[8], rmb[8];
+
+	if ((insn & 0xFFFFCC00u) == 0x4E284800u) {
+		static const char *const aes[] = {"aese", "aesd", "aesmc", "aesimc"};
+		return snprintf(buf, n, "%s v%u.16b, v%u.16b", aes[(insn >> 12) & 3u], rd, rn);
+	}
 
 	/* LD1 / ST1 multiple structures (no offset & post-index) */
 	if ((insn & 0xBF200000u) == 0x0C000000u || (insn & 0xBF800000u) == 0x0C800000u) {

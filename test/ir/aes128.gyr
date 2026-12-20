@@ -1,0 +1,16 @@
+// gyr: ir --after mconst --verify --host linux-x86_64
+// Both block directions and CFB8 with the hardware path required.
+use std.cpu
+use std.crypto.aes128
+
+const KEY: [u8; 16] = [0; 16]
+
+fn main() -> u8 {
+    comptime cpu.require(aesni)
+    let s = comptime aes128.new(&KEY)
+    var iv: [u8; 16] = [0; 16]
+    var msg: [u8; 1] = [0; 1]
+    aes128.cfb8_encrypt(&s, &mut iv, &mut msg)
+    aes128.decrypt_block(&s, &mut iv)
+    msg[0] ^ iv[1]
+}

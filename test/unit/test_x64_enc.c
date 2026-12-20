@@ -467,6 +467,13 @@ static void populate_cases(void)
 	n = x64_vextracti128(b, X64_XMM1, X64_XMM2, 0); add_case("vextracti128 xmm1, ymm2, 0", "vextracti128", b, n);
 	n = x64_xgetbv(b); add_case("xgetbv", "xgetbv", b, n);
 
+	n = x64_pshift_ri(b, X64_PSLLDQ, X64_XMM15, 15); add_case("pslldq xmm15, 15", "pslldq", b, n);
+	n = x64_pshift_ri(b, X64_PSRLDQ, X64_XMM14, 1); add_case("psrldq xmm14, 1", "psrldq", b, n);
+	n = x64_sse_rr(b, X64_SSE_AESIMC, X64_XMM14, X64_XMM15); add_case("aesimc xmm14, xmm15", "aesimc", b, n);
+	n = x64_sse_rr(b, X64_SSE_AESENC, X64_XMM14, X64_XMM15); add_case("aesenc xmm14, xmm15", "aesenc", b, n);
+	n = x64_sse_rr(b, X64_SSE_AESENCLAST, X64_XMM14, X64_XMM15); add_case("aesenclast xmm14, xmm15", "aesenclast", b, n);
+	n = x64_sse_rr(b, X64_SSE_AESDEC, X64_XMM14, X64_XMM15); add_case("aesdec xmm14, xmm15", "aesdec", b, n);
+	n = x64_sse_rr(b, X64_SSE_AESDECLAST, X64_XMM14, X64_XMM15); add_case("aesdeclast xmm14, xmm15", "aesdeclast", b, n);
 }
 
 static int hex_val(char c)

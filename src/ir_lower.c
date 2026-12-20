@@ -5971,6 +5971,13 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 	     !strcmp(fd->mod->name, "std.thread") || !strcmp(fd->mod->name, "std.thread.blocking")) &&
 	    mode == M_CALL)
 		return thread_intrinsic(L, x, fd, slot, d);
+	/* Private to the dispatched bodies of std.crypto.aes128. */
+	if (L->p->host_mf && fd->mod && fd->mod->std &&
+	    (!strcmp(fd->mod->name, "crypto.aes128") || !strcmp(fd->mod->name, "std.crypto.aes128"))) {
+		if (!strcmp(fd->name, "aes_enc")) id = IRI_AES_ENC;
+		if (!strcmp(fd->name, "aes_dec")) id = IRI_AES_DEC;
+		if (!strcmp(fd->name, "aes_feedback")) id = IRI_AES_FEEDBACK;
+	}
 	/* Private to std.math.crc32c's feature-dispatched host loop. */
 	if (L->p->host_mf && fd->mod && fd->mod->std && !strcmp(fd->name, "crc32c64") &&
 	    (!strcmp(fd->mod->name, "math.crc32c") || !strcmp(fd->mod->name, "std.math.crc32c")))

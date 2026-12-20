@@ -49,7 +49,7 @@ enum simd_arch { SIMD_ARCH_NONE, SIMD_ARCH_X86_64, SIMD_ARCH_AARCH64 };
 
 /* The feature bits of §5.1, per arch: what __gyr_cpu gives. */
 enum {
-	SIMD_F_SSE2 = 0, SIMD_F_SSE42 = 1, SIMD_F_AVX2 = 2,   /* x86-64 */
+	SIMD_F_SSE2 = 0, SIMD_F_SSE42 = 1, SIMD_F_AVX2 = 2, SIMD_F_AESNI = 3,   /* x86-64 */
 };
 enum {
 	SIMD_F_NEON = 0, SIMD_F_DOTPROD = 1, SIMD_F_CRC32 = 2, SIMD_F_AES = 3,
@@ -62,7 +62,7 @@ enum {
 int simd_feature(const char *name, int *bit);
 /* The name of feature bit of arch. */
 const char *simd_feature_name(int arch, int bit);
-/* The known features, for messages: "sse2, sse42, avx2 (x86-64) and neon,
+/* The known features, for messages: "sse2, sse42, avx2, aesni (x86-64) and neon,
  * ... (AArch64)". */
 const char *simd_feature_list(void);
 /* The target's arch (a host's; SIMD_ARCH_NONE for a part). */

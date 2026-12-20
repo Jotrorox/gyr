@@ -6,15 +6,12 @@
 //     await aes128.decrypt_ecb(&key, &mut block)
 //     await aes128.ctr(&key, &mut counter, &mut data)  // CTR (SP 800-38A §6.5)
 //
-// The modes: single blocks (ECB of one block, the cipher itself) and CTR,
-// which encrypts and decrypts alike and advances the counter block by one
-// per block, big-endian. No CBC, no GCM, no AES-256 yet. The software
-// version is table-driven (the S-box and its inverse, 512 bytes of flash)
-// and not constant-time: a lookup's address depends on the key.
+//     let schedule = aes128.new(&key)
+//     aes128.cfb8_encrypt(&schedule, &mut iv, &mut data)
 //
-// encrypt_ecb, decrypt_ecb and ctr are what the compiler resolves: on a
-// part whose manifest lists an engine for "aes128" they reach that engine
-// in hal.accel (none of the parts in the tree has one yet).
+// Hosts use AES-NI or Arm AES when available, with table-free software
+// for key expansion and fallback. Devices use S-box tables (not constant
+// time) or their manifest's engine for the three #[accel] calls.
 
 // The accelerated trait this module holds (docs/accel.md §2).
 pub const ACCEL: Str = "aes128"
@@ -70,11 +67,6 @@ pub struct Soft {
     rk: [u8; 176],
 }
 
-// Multiplication by x in GF(2^8) modulo x^8 + x^4 + x^3 + x + 1.
-fn xtime(a: u8) -> u8 {
-    if a & 0x80 != 0 { (a << 1) ^ 0x1b } else { a << 1 }
-}
-
 // The key expansion (FIPS 197 §5.2).
 pub fn expand(s: &mut Soft, key: &[u8; 16]) {
     for i in 0..16 {
@@ -88,10 +80,10 @@ pub fn expand(s: &mut Soft, key: &[u8; 16]) {
         var t3 = s.rk[i * 4 - 1]
         if i & 3 == 0 {
             let r = t0
-            t0 = SBOX[t1 as usize] ^ rcon
-            t1 = SBOX[t2 as usize]
-            t2 = SBOX[t3 as usize]
-            t3 = SBOX[r as usize]
+            t0 = sub_byte(t1) ^ rcon
+            t1 = sub_byte(t2)
+            t2 = sub_byte(t3)
+            t3 = sub_byte(r)
             rcon = xtime(rcon)
         }
         s.rk[i * 4] = s.rk[i * 4 - 16] ^ t0
@@ -130,12 +122,12 @@ fn mix(b: &mut [u8; 16]) {
 
 // The cipher (FIPS 197 §5.1) over one block: the state is the block,
 // column by column.
-pub fn encrypt_block(s: &Soft, b: &mut [u8; 16]) {
+fn soft_encrypt(s: &Soft, b: &mut [u8; 16]) {
     add_round_key(s, b, 0)
     for round in 1..11 {
         // SubBytes
         for i in 0..16 {
-            b[i] = SBOX[b[i] as usize]
+            b[i] = sub_byte(b[i])
         }
         // ShiftRows: row r moves r columns to the left
         var t = b[1]
@@ -161,7 +153,7 @@ pub fn encrypt_block(s: &Soft, b: &mut [u8; 16]) {
 }
 
 // The inverse cipher (FIPS 197 §5.3).
-pub fn decrypt_block(s: &Soft, b: &mut [u8; 16]) {
+fn soft_decrypt(s: &Soft, b: &mut [u8; 16]) {
     add_round_key(s, b, 10)
     for k in 0..10 {
         let round = 9 - k
@@ -184,7 +176,7 @@ pub fn decrypt_block(s: &Soft, b: &mut [u8; 16]) {
         b[15] = t
         // InvSubBytes
         for i in 0..16 {
-            b[i] = INV[b[i] as usize]
+            b[i] = inv_byte(b[i])
         }
         add_round_key(s, b, round)
         // InvMixColumns, in every round but the last: the column times
@@ -203,6 +195,23 @@ pub fn decrypt_block(s: &Soft, b: &mut [u8; 16]) {
         }
     }
 }
+
+// CFB8 (SP 800-38A §6.3). Both directions encrypt the register and
+// shift in ciphertext. Preserve iv between calls, even across packets.
+fn soft_cfb8(s: &Soft, iv: &mut [u8; 16], data: &mut [u8], decrypting: bool) {
+    for i in 0..data.len() {
+        var block: [u8; 16] = iv
+        soft_encrypt(s, &mut block)
+        let input = data[i]
+        data[i] = input ^ block[0]
+        for j in 0..15 { iv[j] = iv[j + 1] }
+        iv[15] = if decrypting { input } else { data[i] }
+    }
+}
+
+pub fn cfb8_encrypt(s: &Soft, iv: &mut [u8; 16], data: &mut [u8]) { cfb8(s, iv, data, false) }
+
+pub fn cfb8_decrypt(s: &Soft, iv: &mut [u8; 16], data: &mut [u8]) { cfb8(s, iv, data, true) }
 
 // CTR (SP 800-38A §6.5) over data, in place: each block of data is xored
 // with the cipher of the counter block, which then counts up by one as a

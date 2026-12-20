@@ -1,5 +1,7 @@
-// RSA verification only. Public exponent 65537, full-width 2048 through
-// 4096 bit moduli in 32-bit limbs. No private-key operations.
+// Public exponent 65537, full-width moduli in 32-bit limbs.
+// TLS accepts 2048 through 4096 bits. Legacy operations are opt-in.
+use std.crypto.sha1
+
 type Limbs = [u32; 128]
 
 fn rsa_ge(a: &Limbs, b: &Limbs, n: usize) -> bool {
@@ -48,12 +50,18 @@ fn montgomery(a: &Limbs, b: &Limbs, m: &Limbs, inv: u32, n: usize) -> Limbs {
     t
 }
 
-fn rsa_encoded(key: &[u8], sig: &[u8], out: &mut [u8; 512]) -> bool {
+fn rsa_inverse(low: u32) -> u32 {
+    var inv: u32 = 1
+    for _ in 0..5 { inv = inv *% (2 -% (low *% inv)) }
+    0 -% inv
+}
+
+fn rsa_encoded(key: &[u8], sig: &[u8], minimum: usize, out: &mut [u8; 512]) -> bool {
     let seq = match der_expect(key, 0, key.len(), 0x30) { Some(t) => t, None => return false }
     let modulus = match der_expect(key, seq.start, seq.end, 2) { Some(t) => t, None => return false }
     let e = match der_expect(key, modulus.end, seq.end, 2) { Some(t) => t, None => return false }
     let size = sig.len()
-    if seq.end != key.len() || e.end != seq.end || !same(key, &e, &[1, 0, 1]) || size < 256 || size > 512 || size % 4 != 0 ||
+    if seq.end != key.len() || e.end != seq.end || !same(key, &e, &[1, 0, 1]) || size < minimum || size > 512 || size % 4 != 0 ||
         modulus.len != size + 1 || key[modulus.start] != 0 || key[modulus.start + 1] < 128 || key[modulus.end - 1] & 1 == 0 { return false }
     let n = size / 4
     var m: Limbs = [0; 128]
@@ -64,9 +72,7 @@ fn rsa_encoded(key: &[u8], sig: &[u8], out: &mut [u8; 512]) -> bool {
         s[j] = (s[j] << 8) | sig[i] as u32
     }
     if rsa_ge(&s, &m, n) { return false }
-    var inv: u32 = 1
-    for _ in 0..5 { inv = inv *% (2 -% (m[0] *% inv)) }
-    inv = 0 -% inv
+    let inv = rsa_inverse(m[0])
     // Enter Montgomery form by doubling s modulo m. Multiply by the
     // original (unscaled) s at the end to leave Montgomery form.
     var x = s
@@ -90,13 +96,11 @@ const SHA256_INFO: [u8; 19] = [0x30, 49, 0x30, 13, 6, 9, 0x60, 0x86, 0x48, 1, 0x
 
 pub fn rsa_verify(key: &[u8], msg: &[u8], sig: &[u8], pss: bool) -> bool {
     var em: [u8; 512] = [0; 512]
-    if !rsa_encoded(key, sig, &mut em) { return false }
+    if !rsa_encoded(key, sig, 256, &mut em) { return false }
     let n = sig.len()
     let digest = sha256_of(msg)
     if !pss {
-        if em[0] != 0 || em[1] != 1 || em[n - 52] != 0 { return false }
-        for i in 2..n - 52 { if em[i] != 255 { return false } }
-        return bytes_eq(&em[n - 51..n - 32], &SHA256_INFO) && ct_eq(&em[n - 32..n], &digest)
+        return rsa_digest_info(&em[0..n], &SHA256_INFO, &digest)
     }
     // RFC 8017 §9.1.2 with MGF1-SHA256 and the TLS 32-byte salt.
     if em[0] >= 128 || em[n - 1] != 0xbc { return false }
@@ -122,4 +126,33 @@ pub fn rsa_verify(key: &[u8], msg: &[u8], sig: &[u8], pss: bool) -> bool {
         input[40 + i] = em[db - 32 + i]
     }
     ct_eq(&sha256_of(&input), &seed[0..32])
+}
+
+// EMSA-PKCS1-v1_5 with an exact DigestInfo and no trailing data.
+fn rsa_digest_info(em: &[u8], prefix: &[u8], digest: &[u8]) -> bool {
+    let at = em.len() - digest.len()
+    let sep = at - prefix.len() - 1
+    if sep < 10 || em[0] != 0 || em[1] != 1 || em[sep] != 0 { return false }
+    for i in 2..sep { if em[i] != 255 { return false } }
+    bytes_eq(&em[sep + 1..at], prefix) && ct_eq(&em[at..em.len()], digest)
+}
+
+const SHA1_INFO: [u8; 15] = [0x30, 33, 0x30, 9, 6, 5, 0x2b, 14, 3, 2, 26, 5, 0, 4, 20]
+
+// Legacy SHA1withRSA (e.g. Yggdrasil's signed property value). Accept
+// DER RSAPublicKey or the SubjectPublicKeyInfo distributed by Java.
+pub fn rsa_verify_sha1(key: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+    let seq = match der_expect(key, 0, key.len(), 0x30) { Some(t) => t, None => return false }
+    if seq.end != key.len() { return false }
+    var start: usize = 0
+    if let Some(alg) = der_expect(key, seq.start, seq.end, 0x30) {
+        let oid = match der_expect(key, alg.start, alg.end, 6) { Some(t) => t, None => return false }
+        if !same(key, &oid, &RSA_KEY) || !rsa_params(key, oid.end, alg.end) { return false }
+        let bits = match der_expect(key, alg.end, seq.end, 3) { Some(t) => t, None => return false }
+        if bits.end != seq.end || bits.len == 0 || key[bits.start] != 0 { return false }
+        start = bits.start + 1
+    }
+    var em: [u8; 512] = [0; 512]
+    if !rsa_encoded(&key[start..key.len()], sig, 128, &mut em) { return false }
+    rsa_digest_info(&em[0..sig.len()], &SHA1_INFO, &sha1.digest_of(msg))
 }

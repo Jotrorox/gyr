@@ -2046,6 +2046,20 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 				return -1;
 			return d->kind == TY_UNITQ && in->n == 1 ? 0
 				: fail(v, "unit takes an integer and gives a unit quantity");
+		case IRI_AES_ENC: case IRI_AES_DEC: case IRI_AES_FEEDBACK: {
+			struct type *vec = t_simd(t_uint_bits(8), 16, 0, NULL);
+			if (in->n != 2)
+				return fail(v, "AES requires two operands");
+			if (want_opnd(v, 0, vec, "the block") || result_dst(v, vec))
+				return -1;
+			if (in->aux == IRI_AES_FEEDBACK)
+				return want_opnd(v, 1, t_uint_bits(8), "the ciphertext byte");
+			const struct type *rk = want_ref(v, 1, "the round keys");
+			if (!rk)
+				return -1;
+			return rk->a->kind == TY_ARRAY && rk->a->len == 176 && rk->a->a == t_uint_bits(8)
+				? 0 : fail(v, "AES-128 requires eleven round keys");
+		}
 		case IRI_CRC32C64:
 			if (in->n != 2)
 				return fail(v, "crc32c64 takes a u32 register and a u64 word");

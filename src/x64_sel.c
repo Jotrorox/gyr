@@ -1764,6 +1764,36 @@ static void gen_intrinsic(struct x64_cg *g, const struct ir_insn *in)
 	case IRI_CALL_PTR:
 		gen_call(g, in);
 		return;
+	case IRI_AES_ENC: case IRI_AES_DEC: {
+		int dec = in->aux == IRI_AES_DEC;
+		uint8_t state = X64_FSCR0, key = X64_FSCR1;
+		x64_xmov_rr(C, 2, state, x64_v_src(g, in->a[0], state));
+		uint8_t rk = x64_x_src(g, in->a[1], X64_SZ64, X64_SCR0);
+		for (int i = 0; i <= 10; i++) {
+			/* The byte schedule may be unaligned. AESDEC uses
+			 * InvMixColumns of each intermediate encryption key. */
+			x64_xmov_rm(C, 2, key, AT(rk, 16 * (dec ? 10 - i : i)));
+			if (dec && i && i < 10)
+				x64_em_sse_rr(C, X64_SSE_AESIMC, key, key);
+			enum x64_sse_op op = !i ? X64_SSE_PXOR
+				: dec ? (i == 10 ? X64_SSE_AESDECLAST : X64_SSE_AESDEC)
+				: (i == 10 ? X64_SSE_AESENCLAST : X64_SSE_AESENC);
+			x64_em_sse_rr(C, op, state, key);
+		}
+		x64_v_put(g, in->dst, state);
+		return;
+	}
+	case IRI_AES_FEEDBACK: {
+		uint8_t buf[16], state = X64_FSCR0, byte = X64_FSCR1;
+		x64_xmov_rr(C, 2, state, x64_v_src(g, in->a[0], state));
+		uint8_t r = x64_x_src(g, in->a[1], X64_SZ32, X64_SCR0);
+		x64_em_raw(C, buf, x64_movd_xr(buf, X64_SZ32, byte, r));
+		x64_em_raw(C, buf, x64_pshift_ri(buf, X64_PSRLDQ, state, 1));
+		x64_em_raw(C, buf, x64_pshift_ri(buf, X64_PSLLDQ, byte, 15));
+		x64_em_sse_rr(C, X64_SSE_POR, state, byte);
+		x64_v_put(g, in->dst, state);
+		return;
+	}
 	case IRI_CRC32C64: {
 		struct val c = val_of(g, &in->a[0], t_uint_bits(32));
 		struct val x = val_of(g, &in->a[1], t_uint_bits(64));

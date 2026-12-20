@@ -3454,6 +3454,37 @@ static void gen_intrinsic(struct a64_cg *g, const struct ir_insn *in)
 	case IRI_CALL_PTR:   /* a #[dispatch] body through its pointer (docs/simd.md §8) */
 		gen_call(g, in);
 		return;
+	case IRI_AES_ENC: case IRI_AES_DEC: {
+		int dec = in->aux == IRI_AES_DEC;
+		int state = A64_FSCR0, key = A64_FSCR1;
+		int src = a64_v_src(g, &in->a[0], NULL, state);
+		int rk = a64_x_src(g, &in->a[1], NULL, A64_SCR0);
+		if (src != state)
+			EMIT(g, a64_vorr(1, state, src, src));
+		/* AESE/D add the key before substitution. Transform the
+		 * middle keys for the equivalent inverse cipher. */
+		for (int i = 0; i < 10; i++) {
+			EMIT(g, a64_ldr_fp_uimm(A64_FP_Q, key, rk, 16u * (dec ? 10 - i : i)));
+			if (dec && i)
+				EMIT(g, a64_aesimc(key, key));
+			EMIT(g, dec ? a64_aesd(state, key) : a64_aese(state, key));
+			if (i < 9)
+				EMIT(g, dec ? a64_aesimc(state, state) : a64_aesmc(state, state));
+		}
+		EMIT(g, a64_ldr_fp_uimm(A64_FP_Q, key, rk, dec ? 0 : 160));
+		EMIT(g, a64_veor(1, state, state, key));
+		a64_v_put(g, in, state);
+		return;
+	}
+	case IRI_AES_FEEDBACK: {
+		int src = a64_v_src(g, &in->a[0], NULL, A64_FSCR0);
+		int byte = a64_x_src(g, &in->a[1], t_uint_bits(8), A64_SCR0);
+		int rd = a64_v_dst(g, in, A64_FSCR0);
+		EMIT(g, a64_vext(1, rd, src, src, 1));
+		EMIT(g, a64_vins_gpr(A64_ES_B, rd, 15, byte));
+		a64_v_put(g, in, rd);
+		return;
+	}
 	case IRI_CRC32C64: {
 		struct val d = dst_val(g, in);
 		struct val c = val_of(g, &in->a[0], t_uint_bits(32));

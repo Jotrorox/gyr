@@ -34,7 +34,7 @@ const char *simd_op_name(int op)
 
 /* ---- CPU features (§5.1) ------------------------------------------------- */
 
-static const char *const x86_features[] = {"sse2", "sse42", "avx2"};
+static const char *const x86_features[] = {"sse2", "sse42", "avx2", "aesni"};
 static const char *const arm_features[] = {"neon", "dotprod", "crc32", "aes", "sha2"};
 #define NX86 (sizeof x86_features / sizeof *x86_features)
 #define NARM (sizeof arm_features / sizeof *arm_features)
@@ -69,7 +69,7 @@ const char *simd_feature_name(int arch, int bit)
 
 const char *simd_feature_list(void)
 {
-	return "sse2, sse42, avx2 (x86-64) and neon, dotprod, crc32, aes, sha2 (AArch64)";
+	return "sse2, sse42, avx2, aesni (x86-64) and neon, dotprod, crc32, aes, sha2 (AArch64)";
 }
 
 const char *simd_arch_name(int arch)
@@ -224,6 +224,8 @@ static int has(int arch, uint32_t f, int op, const struct type *v)
 		return 1;
 	case SIMD_SUM:   /* psadbw */
 		return !fl && bits == 8 && !sg;
+	case SIMD_LANE:   /* psrldq, movd and movzx */
+		return !ymm && t == t_uint_bits(8) && !(v->flags & SIMD_MASK);
 	case SIMD_SHUFFLE:   /* pshufd */
 		return !ymm && bits == 32;
 	default:

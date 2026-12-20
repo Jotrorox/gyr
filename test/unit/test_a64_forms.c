@@ -906,6 +906,10 @@ static void all_forms(void)
 	row("a64_fmov_imm", a64_fmov_imm(A64_FP_S, 5, 0x40), "fmov s5, #0.12500000");
 	row("a64_fmov_imm", a64_fmov_imm(A64_FP_D, 3, 0x3F), "fmov d3, #31.00000000");
 	T(a64_crc32cx(3, 4, 5), "crc32cx w3, w4, x5");
+	T(a64_aese(30, 31), "aese v30.16b, v31.16b");
+	T(a64_aesd(30, 31), "aesd v30.16b, v31.16b");
+	T(a64_aesmc(30, 31), "aesmc v30.16b, v31.16b");
+	T(a64_aesimc(30, 31), "aesimc v30.16b, v31.16b");
 }
 
 /* ---- the fixture -------------------------------------------------------------- */

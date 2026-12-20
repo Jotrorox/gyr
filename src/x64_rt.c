@@ -540,7 +540,8 @@ static void sigaction_call(struct x64_ctx *C, uint32_t sig, uint32_t off)
 
 /* ---- __gyr_cpu (docs/simd.md §9.2) ---------------------------------------------- */
 
-/* eax = the feature bits of docs/simd.md §5.1: sse2 always; sse42 when
+/* eax = the feature bits of docs/simd.md §5.1: sse2 always; aesni from
+ * cpuid 1 ecx bit 25 independently of AVX and SSE4.2; sse42 when
  * cpuid 1 gives SSSE3, SSE4.1 and SSE4.2 (ecx bits 9, 19, 20); avx2 when
  * the OS saves the YMM state (ecx bit 27 and xgetbv 0's bits 1 and 2) and
  * cpuid 7 gives AVX2 (ebx bit 5). rbx kept. */
@@ -549,12 +550,19 @@ static void emit_cpu_helper(struct x64_ctx *C)
 	struct x64_fn *fn = helper_fn(C, X64H_CPU, "__gyr_cpu");
 	fn->stack_frame = 16u;
 	uint8_t b[16];
-	uint32_t no42 = x64_new_label(C), done = x64_new_label(C);
+	uint32_t no_aes = x64_new_label(C), no42 = x64_new_label(C), done = x64_new_label(C);
 	x64_em_push(C, X64_RBX);
 	x64_em_mov_ri(C, X64_SZ32, X64_R8, 1);
 	x64_em_mov_ri(C, X64_SZ32, X64_RAX, 1);
 	x64_em_mov_ri(C, X64_SZ32, X64_RCX, 0);
 	x64_em_raw(C, b, x64_cpuid(b));
+	struct x64_mi *aes = x64_emit(C, XM_TEST_RI);
+	aes->sz = X64_SZ32;
+	aes->rd = X64_RCX;
+	aes->imm = 1 << 25;
+	x64_em_jcc(C, X64_CC_E, no_aes);
+	x64_em_alu_ri(C, X64_ALU_OR, X64_SZ32, X64_R8, 1 << SIMD_F_AESNI);
+	x64_place_label(C, no_aes);
 	x64_em_mov_rr(C, X64_SZ32, X64_R9, X64_RCX);
 	x64_em_mov_rr(C, X64_SZ32, X64_RAX, X64_RCX);
 	x64_em_alu_ri(C, X64_ALU_AND, X64_SZ32, X64_RAX, (1 << 9) | (1 << 19) | (1 << 20));

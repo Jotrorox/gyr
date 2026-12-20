@@ -104,7 +104,7 @@ net      ram 77271 bytes: 3287 + 64 connections x 1156; task net.run<Wifi> 96 by
      72  0x4200b542  hal.arch.riscv.esp_osi.objects.close_at
      70  0x4200a77e  hal.arch.riscv.esp_osi.gyr_osi_group_clear
      70  0x42008b02  net.rto_of
-     70  0x4200c41c  std.crypto.aes128.add_round_key
+     70  0x4200c43c  std.crypto.aes128.add_round_key
      68  0x420073bc  std.crypto.sha1.new
      66  0x42006b08  hal.arch.riscv.esp_osi.wake
      66  0x42009d36  hal.arch.riscv.esp_wifi.gyr_wifi_clock
@@ -156,7 +156,7 @@ net      ram 77271 bytes: 3287 + 64 connections x 1156; task net.run<Wifi> 96 by
      36  0x4200762e  net.dhcp_less
      34  0x42009e48  hal.arch.riscv.esp_osi.gyr_osi_free
      32  0x4200841c  net.sum_pseudo
-     32  0x4200c462  std.crypto.aes128.xtime
+     32  0x4200c41c  std.crypto.aes128.xtime
      30  0x4200c534  __fill
      30  0x42006b70  hal.arch.riscv.esp_osi.gyr_osi_unmask
      30  0x42007b84  std.http.find
@@ -211,8 +211,8 @@ net      ram 77271 bytes: 3287 + 64 connections x 1156; task net.run<Wifi> 96 by
     488  0x3fc82538  @hal.arch.riscv.esp_wifi.ST (ram .bss)
     404  0x3fc823a4  @hal.arch.riscv.esp_osi.HEAP (ram .bss)
     344  0x3c072210  @std.http.REASONS (flash)
-    256  0x3c0724ec  @std.crypto.aes128.INV (flash)
-    256  0x3c0725ec  @std.crypto.aes128.SBOX (flash)
+    256  0x3c0725ec  @std.crypto.aes128.INV (flash)
+    256  0x3c0724ec  @std.crypto.aes128.SBOX (flash)
     192  0x3fc82224  @hal.arch.riscv.esp_osi.SEMS (ram .bss)
     192  0x3fc822e4  @hal.arch.riscv.esp_wifi.T (ram .bss)
     160  0x3fc82184  @hal.arch.riscv.esp_osi.QUEUES (ram .bss)

@@ -1,0 +1,34 @@
+// gyr run --host native bench/host/cfb8.gyr
+// Steady-state CFB8 throughput on one stream. Exclude key expansion,
+// warm up the dispatcher and keep the feedback across 4 KiB buffers.
+use std.crypto.aes128
+use std.fmt.sink
+use std.os.clock
+use std.os.stdio
+
+fn measure(decrypting: bool) {
+    var iv: [u8; 16] = [0; 16]
+    let s = aes128.new(&iv)
+    var data: [u8; 4096] = [0; 4096]
+    aes128.cfb8_encrypt(&s, &mut iv, &mut data)
+    let start = clock.monotonic_ns()
+    var elapsed: u64 = 0
+    var bytes: u64 = 0
+    while elapsed < 500_000_000 {
+        if decrypting {
+            aes128.cfb8_decrypt(&s, &mut iv, &mut data)
+        } else {
+            aes128.cfb8_encrypt(&s, &mut iv, &mut data)
+        }
+        bytes += 4096
+        elapsed = clock.monotonic_ns() - start
+    }
+    var out = stdio.stdout()
+    let _ = sink.print(&mut out, "CFB8 {} {} bytes/s (last byte {})\n",
+        if decrypting { "decrypt" } else { "encrypt" }, bytes * 1_000_000_000 / elapsed, data[4095])
+}
+
+fn main() {
+    measure(false)
+    measure(true)
+}

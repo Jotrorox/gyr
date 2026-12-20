@@ -51,6 +51,10 @@ for h in $hosts; do
 		cat "$tmp/lanes.out"
 		bad "lanes.gyr: not every test passed on $h"
 	fi
+	if ! bounded 300 "$gyr" test --host "$h" "$root/std/crypto/aes128/tests/aes128.gyr" >"$tmp/aes.out" 2>&1; then
+		cat "$tmp/aes.out"
+		bad "AES-128 vectors failed on $h"
+	fi
 	st=0
 	bounded 300 "$gyr" run --host "$h" "$root/test/simd/kernel.gyr" >"$tmp/kernel.out" 2>&1 || st=$?
 	[ "$st" = 0 ] || { cat "$tmp/kernel.out"; bad "kernel.gyr gave status $st on $h"; }
@@ -77,6 +81,21 @@ for h in linux-aarch64 macos-aarch64; do
 	[ "$n" = 2 ] || bad "the $h line counter has $n dispatch bodies, not 2"
 	grep -q 'udot' "$tmp/$h.asm" || bad "the $h line counter's listing has no udot"
 	grep -q 'cmeq' "$tmp/$h.asm" || bad "the $h line counter's listing has no cmeq"
+done
+
+# The CFB8 loop must contain the cipher itself on both architectures.
+# A fallback alone would also pass the known-answer tests.
+for h in linux-x86_64 linux-aarch64; do
+	case $h in
+	linux-x86_64) ops="aesenc aesenclast psrldq pslldq" ;;
+	linux-aarch64) ops="aese aesmc ext" ;;
+	esac
+	"$gyr" build --host "$h" --asm "$root/bench/host/cfb8.gyr" >"$tmp/aes.asm" 2>&1 ||
+		{ bad "CFB8 did not build for $h"; continue; }
+	sed -n '/<std.crypto.aes128.cfb8\[aes.*\]>:/,/^$/p' "$tmp/aes.asm" >"$tmp/cfb"
+	for op in $ops; do
+		grep -q "[[:space:]]$op " "$tmp/cfb" || bad "CFB8 on $h is missing $op"
+	done
 done
 
 # 4

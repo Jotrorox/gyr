@@ -1,0 +1,8 @@
+[project]
+name = "tls_login"
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 60000

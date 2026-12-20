@@ -1,0 +1,218 @@
+// Legacy RSA-1024 for Minecraft login only. Keep the private operations
+// on hosts, where os.sys supplies cryptographic randomness.
+use os.sys
+
+type Prime = [u32; 16]
+type RsaInt = [u32; 32]
+
+pub struct Rsa1024 {
+    modulus: RsaInt,
+    d: RsaInt,
+    phi: RsaInt,
+    rejection_key: [u8; 32],
+}
+
+// Reuse the fixed-width Montgomery arithmetic in p256.gyr. Starting
+// with 1, doubling L*32 times gives R mod m, twice that gives R².
+fn rsa_scale<L: usize>(a: &[u32; L], m: &[u32; L]) -> [u32; L] {
+    var r: [u32; L] = a
+    for _ in 0..L * 32 { r = mod_add(&r, &r, m) }
+    r
+}
+
+// Montgomery in and out. Always square and multiply, selecting by
+// mask. The loop count and every address depend only on public widths.
+fn rsa_power<L: usize>(base: &[u32; L], e: &[u32], m: &[u32; L], inv: u32, one: &[u32; L]) -> [u32; L] {
+    var x: [u32; L] = one
+    var i = e.len() * 32
+    while i != 0 {
+        i -= 1
+        let square = mont_mul(&x, &x, m, inv)
+        let product = mont_mul(&square, base, m, inv)
+        let mask: u32 = 0 -% ((e[i / 32] >> (i % 32) as u32) & 1)
+        for j in 0..L { x[j] = (square[j] & ~mask) | (product[j] & mask) }
+    }
+    x
+}
+
+fn rsa_rem(a: &[u32], divisor: u64) -> u64 {
+    var r: u64 = 0
+    var i = a.len()
+    while i != 0 {
+        i -= 1
+        r = ((r << 32) | a[i] as u64) % divisor
+    }
+    r
+}
+
+fn prime_eq(a: &Prime, b: &Prime) -> bool {
+    var diff: u32 = 0
+    for i in 0..16 { diff = diff | (a[i] ^ b[i]) }
+    diff == 0
+}
+
+// Miller-Rabin with 64 independent witnesses uniformly drawn from
+// [2, p-2]. Key generation is variable-time and runs before login.
+fn probable_prime(p: &Prime) -> Option<bool> {
+    if rsa_rem(p, 65537) == 1 { return Some(false) }
+    for i in 1..512 {
+        if rsa_rem(p, (2 * i + 1) as u64) == 0 { return Some(false) }
+    }
+    var limit: Prime = p
+    limit[0] -= 1
+    var odd = limit
+    var shifts: usize = 0
+    while odd[0] & 1 == 0 {
+        for j in 0..15 { odd[j] = (odd[j] >> 1) | (odd[j + 1] << 31) }
+        odd[15] = odd[15] >> 1
+        shifts += 1
+    }
+    var unit: Prime = [0; 16]
+    unit[0] = 1
+    let one = rsa_scale(&unit, p)
+    let rr = rsa_scale(&one, p)
+    let zero: Prime = [0; 16]
+    let minus = mod_sub(&zero, &one, p)
+    let inv = rsa_inverse(p[0])
+    var rounds: usize = 0
+    for _ in 0..256 {
+        var bytes: [u8; 64] = [0; 64]
+        if sys.try_random(&mut bytes).is_err() { return None }
+        let a = limbs_be<16>(&bytes)
+        if !less_than(&unit, &a) || !less_than(&a, &limit) { continue }
+        let base = mont_mul(&a, &rr, p, inv)
+        var x = rsa_power(&base, &odd, p, inv, &one)
+        if !prime_eq(&x, &one) {
+            for _ in 1..shifts {
+                if prime_eq(&x, &minus) { break }
+                x = mont_mul(&x, &x, p, inv)
+            }
+            if !prime_eq(&x, &minus) { return Some(false) }
+        }
+        rounds += 1
+        if rounds == 64 { return Some(true) }
+    }
+    None
+}
+
+fn rsa_prime() -> Option<Prime> {
+    for _ in 0..16384 {
+        var bytes: [u8; 64] = [0; 64]
+        if sys.try_random(&mut bytes).is_err() { return None }
+        // Two high bits ensure the product is exactly 1024 bits.
+        bytes[0] = bytes[0] | 192
+        bytes[63] = bytes[63] | 1
+        let p = limbs_be<16>(&bytes)
+        match probable_prime(&p) {
+            Some(ok) => if ok { return Some(p) },
+            None => return None,
+        }
+    }
+    None
+}
+
+// out starts with a b.len()-limb addend and a.len() zero high
+// limbs. Each product row writes its carry into the next zero limb.
+fn rsa_mul_add(out: &mut [u32], a: &[u32], b: &[u32]) {
+    for i in 0..a.len() {
+        var carry: u64 = 0
+        for j in 0..b.len() {
+            let v = (a[i] as u64) *% (b[j] as u64) +% (out[i + j] as u64) +% carry
+            out[i + j] = v as u32
+            carry = v >> 32
+        }
+        out[i + b.len()] = carry as u32
+    }
+}
+
+// d = (k*phi + 1)/65537. Find k = -1/phi mod 65537 by Fermat.
+fn private_exponent(phi: &RsaInt) -> RsaInt {
+    let r = rsa_rem(phi, 65537)
+    var inverse: u64 = 1
+    for _ in 0..16 { inverse = ((inverse * inverse) % 65537) * r % 65537 }
+    var numerator: [u32; 33] = [0; 33]
+    numerator[0] = 1
+    let k: [u32; 1] = [(65537 - inverse) as u32]
+    rsa_mul_add(&mut numerator, &k, phi)
+    var rem = numerator[32] as u64
+    var d: RsaInt = [0; 32]
+    for i in 0..32 {
+        let v = (rem << 32) | numerator[31 - i] as u64
+        d[31 - i] = (v / 65537) as u32
+        rem = v % 65537
+    }
+    d
+}
+
+// Generate once at server startup. None on RNG failure or retry limit.
+pub fn rsa_generate_1024() -> Option<Rsa1024> {
+    var p = match rsa_prime() { Some(v) => v, None => return None }
+    var q = match rsa_prime() { Some(v) => v, None => return None }
+    if prime_eq(&p, &q) { return None }
+    var n: RsaInt = [0; 32]
+    rsa_mul_add(&mut n, &p, &q)
+    p[0] -= 1
+    q[0] -= 1
+    var phi: RsaInt = [0; 32]
+    rsa_mul_add(&mut phi, &p, &q)
+    var secret: [u8; 32] = [0; 32]
+    if sys.try_random(&mut secret).is_err() { return None }
+    Some(Rsa1024 { modulus: n, d: private_exponent(&phi), phi: phi, rejection_key: secret })
+}
+
+fn rsa_bytes(x: &RsaInt, out: &mut [u8]) {
+    for i in 0..128 { out[127 - i] = (x[i / 4] >> ((i % 4) * 8) as u32) as u8 }
+}
+
+// X.509 SubjectPublicKeyInfo, rsaEncryption with NULL, e = 65537.
+pub fn rsa_public_der(key: &Rsa1024) -> [u8; 162] {
+    let header: [u8; 29] = [
+        0x30, 0x81, 159, 0x30, 13, 6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 13, 1, 1, 1, 5, 0,
+        3, 0x81, 141, 0, 0x30, 0x81, 137, 2, 0x81, 129, 0,
+    ]
+    var out: [u8; 162] = [0; 162]
+    for i in 0..29 { out[i] = header[i] }
+    rsa_bytes(&key.modulus, &mut out[29..157])
+    out[157] = 2
+    out[158] = 3
+    out[159] = 1
+    out[161] = 1
+    out
+}
+
+// RSAES-PKCS1-v1_5 for a known plaintext length (out.len() <= 117).
+// Implicit rejection: bad padding yields deterministic pseudorandom
+// bytes. Authenticate the result in the protocol. False means a public
+// length error or RNG failure, never a secret padding verdict.
+pub fn rsa_decrypt_v15(key: &Rsa1024, ciphertext: &[u8], out: &mut [u8]) -> bool {
+    if ciphertext.len() != 128 || out.len() > 117 { return false }
+    let c = limbs_be<32>(ciphertext)
+    let n = &key.modulus
+    var blind: [u8; 16] = [0; 16]
+    if sys.try_random(&mut blind).is_err() { return false }
+    // Randomize the exponent by a multiple of phi, keeping 36 limbs.
+    var exponent: [u32; 36] = [0; 36]
+    for i in 0..32 { exponent[i] = key.d[i] }
+    rsa_mul_add(&mut exponent, &limbs_be<4>(&blind), &key.phi)
+    var unit: RsaInt = [0; 32]
+    unit[0] = 1
+    let inv = rsa_inverse(n[0])
+    let one = rsa_scale(&unit, n)
+    let base = rsa_scale(&reduce_once(&c, n), n)
+    let x = rsa_power(&base, &exponent, n, inv, &one)
+    var em: [u8; 128] = [0; 128]
+    rsa_bytes(&mont_mul(&x, &unit, n, inv), &mut em)
+
+    let sep = 127 - out.len()
+    var bad = (em[0] | (em[1] ^ 2) | em[sep]) as u32
+    if !less_than(&c, n) { bad = 1 }
+    for i in 2..sep { bad = bad | (((em[i] as u32) -% 1) >> 31) }
+    let mask = ((bad -% 1) >> 8) as u8
+    let length: [u8; 1] = [out.len() as u8]
+    let prk = hmac_sha256_2(&key.rejection_key, &length, ciphertext)
+    let _ = hkdf_expand(&prk, "RSA implicit rejection", out)
+    for i in 0..out.len() {
+        out[i] = (out[i] & ~mask) | (em[sep + 1 + i] & mask)
+    }
+    true
+}

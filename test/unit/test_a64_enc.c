@@ -380,6 +380,10 @@ static void test_neon(void)
 	check_enc(a64_vmla(A64_ARR_4S, A64_V9, A64_V10, A64_V11),       0x4eab9549u, "mla v9.4s, v10.4s, v11.4s");
 	check_enc(a64_vand(1, A64_V0, A64_V1, A64_V2),                  0x4e221c20u, "and v0.16b, v1.16b, v2.16b");
 	check_enc(a64_vorr(1, A64_V3, A64_V4, A64_V5),                  0x4ea51c83u, "orr v3.16b, v4.16b, v5.16b");
+	check_enc(a64_aese(A64_V4, A64_V5), 0x4e2848a4u, "aese v4.16b, v5.16b");
+	check_enc(a64_aesd(A64_V4, A64_V5), 0x4e2858a4u, "aesd v4.16b, v5.16b");
+	check_enc(a64_aesmc(A64_V4, A64_V5), 0x4e2868a4u, "aesmc v4.16b, v5.16b");
+	check_enc(a64_aesimc(A64_V4, A64_V5), 0x4e2878a4u, "aesimc v4.16b, v5.16b");
 	check_enc(a64_veor(0, A64_V6, A64_V7, A64_V8),                  0x2e281ce6u, "eor v6.8b, v7.8b, v8.8b");
 	check_enc(a64_vbic(1, A64_V9, A64_V10, A64_V11),                0x4e6b1d49u, "bic v9.16b, v10.16b, v11.16b");
 	check_enc(a64_vnot(1, A64_V0, A64_V1),                          0x6e205820u, "mvn v0.16b, v1.16b");

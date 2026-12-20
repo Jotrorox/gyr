@@ -1,0 +1,87 @@
+use std.cpu
+use std.simd
+
+type Block = simd.Simd(u8, 16)
+
+#[intrinsic]
+fn aes_enc(b: Block, rk: &[u8; 176]) -> Block
+
+#[intrinsic]
+fn aes_dec(b: Block, rk: &[u8; 176]) -> Block
+
+#[intrinsic]
+fn aes_feedback(b: Block, byte: u8) -> Block
+
+#[dispatch(aesni, sse2, aes, neon)]
+pub fn encrypt_block(s: &Soft, b: &mut [u8; 16]) {
+    if cpu.has(aesni) || cpu.has(aes) {
+        aes_enc(Block.load(b, 0), &s.rk).store(b, 0)
+    } else {
+        soft_encrypt(s, b)
+    }
+}
+
+#[dispatch(aesni, sse2, aes, neon)]
+pub fn decrypt_block(s: &Soft, b: &mut [u8; 16]) {
+    if cpu.has(aesni) || cpu.has(aes) {
+        aes_dec(Block.load(b, 0), &s.rk).store(b, 0)
+    } else {
+        soft_decrypt(s, b)
+    }
+}
+
+// Dispatch once per slice. The feedback register stays in a vector
+// across iterations, including the shift and insertion of each byte.
+#[dispatch(aesni, sse2, aes, neon)]
+fn cfb8(s: &Soft, iv: &mut [u8; 16], data: &mut [u8], decrypting: bool) {
+    if cpu.has(aesni) || cpu.has(aes) {
+        var reg = Block.load(iv, 0)
+        for i in 0..data.len() {
+            let input = data[i]
+            let output = input ^ aes_enc(reg, &s.rk).lane(0)
+            reg = aes_feedback(reg, if decrypting { input } else { output })
+            data[i] = output
+        }
+        reg.store(iv, 0)
+    } else {
+        soft_cfb8(s, iv, data, decrypting)
+    }
+}
+
+// Table-free SubBytes for key expansion and hosts without AES.
+// In GF(2^8), x^254 is x's inverse and maps zero to zero.
+fn xtime(x: u8) -> u8 { (x << 1) ^ ((0 -% (x >> 7)) & 0x1b) }
+
+fn gf_mul(a: u8, b: u8) -> u8 {
+    var x = a
+    var y = b
+    var r: u8 = 0
+    for _ in 0..8 {
+        r = r ^ (x & (0 -% (y & 1)))
+        x = xtime(x)
+        y = y >> 1
+    }
+    r
+}
+
+fn gf_inv(x: u8) -> u8 {
+    let x2 = gf_mul(x, x)
+    let x3 = gf_mul(x2, x)
+    let x6 = gf_mul(x3, x3)
+    let x12 = gf_mul(x6, x6)
+    let x15 = gf_mul(x12, x3)
+    let x30 = gf_mul(x15, x15)
+    let x60 = gf_mul(x30, x30)
+    let x120 = gf_mul(x60, x60)
+    let x240 = gf_mul(x120, x120)
+    gf_mul(gf_mul(x240, x12), x2)
+}
+
+fn sub_byte(x: u8) -> u8 {
+    let y = gf_inv(x)
+    y ^ ((y << 1) | (y >> 7)) ^ ((y << 2) | (y >> 6)) ^ ((y << 3) | (y >> 5)) ^ ((y << 4) | (y >> 4)) ^ 0x63
+}
+
+fn inv_byte(x: u8) -> u8 {
+    gf_inv(((x << 1) | (x >> 7)) ^ ((x << 3) | (x >> 5)) ^ ((x << 6) | (x >> 2)) ^ 5)
+}

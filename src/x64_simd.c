@@ -819,6 +819,20 @@ void x64_gen_simd(struct x64_cg *g, const struct ir_insn *in)
 	case SIMD_ADDW:
 		gen_addw(g, in, v);
 		return;
+	case SIMD_LANE: {   /* One unsigned byte of an XMM. */
+		uint8_t ra = x64_v_src(g, in->a[0], X64_FSCR0);
+		uint8_t rd = x64_x_dst(g, in->dst, X64_SCR0);
+		uint8_t lane = (uint8_t)in->a[1].imm;
+		if (lane) {
+			x64_xmov_rr(g->C, 2, X64_FSCR0, ra);
+			ra = X64_FSCR0;
+			raw(g, buf, x64_pshift_ri(buf, X64_PSRLDQ, ra, lane));
+		}
+		raw(g, buf, x64_movd_rx(buf, X64_SZ32, rd, ra));
+		x64_em_movzx(g->C, X64_SZ32, X64_SZ8, rd, rd);
+		x64_x_put(g, in->dst, X64_SZ32, rd);
+		return;
+	}
 	case SIMD_SHUFFLE: {   /* pshufd: 32-bit lanes of an XMM */
 		uint8_t imm = 0;
 		for (uint32_t i = 0; i < 4; i++)

@@ -1396,3 +1396,7 @@ Disassembly of section .text:
     15b4: 1e281005     	fmov	s5, #0.12500000
     15b8: 1e67f003     	fmov	d3, #31.00000000
     15bc: 9ac55c83     	crc32cx	w3, w4, x5
+    15c0: 4e284bfe     	aese	v30.16b, v31.16b
+    15c4: 4e285bfe     	aesd	v30.16b, v31.16b
+    15c8: 4e286bfe     	aesmc	v30.16b, v31.16b
+    15cc: 4e287bfe     	aesimc	v30.16b, v31.16b

@@ -1,0 +1,71 @@
+// gyr: check --host macos-aarch64
+// Run from the test's temporary directory. Only the public half crosses
+// the process boundary. OpenSSL encrypts both fields under the same key.
+use os.env
+use os.file
+use os.process
+use tls
+
+fn read(path: &[u8], buf: &mut [u8]) {
+    var f = file.open(path).unwrap()
+    assert(file.read_all(&mut f, buf).unwrap() == buf.len())
+    file.close(f).unwrap()
+}
+
+fn encrypted(openssl: &[u8], msg: &[u8]) -> [u8; 128] {
+    file.write_all("msg", msg).unwrap()
+    var cmd = process.command(openssl)
+    process.args(&mut cmd, &["pkeyutl", "-encrypt", "-pubin", "-inkey", "public.der", "-keyform", "DER", "-in", "msg", "-out", "encrypted"])
+    assert(process.run(&cmd).unwrap().code == 0)
+    var c: [u8; 128] = [0; 128]
+    read("encrypted", &mut c)
+    c
+}
+
+fn main() -> u8 {
+    var path: [u8; 1024] = [0; 1024]
+    let len = env.arg(1, &mut path).unwrap()
+    let key = tls.rsa_generate_1024().unwrap()
+    let der = tls.rsa_public_der(&key)
+    file.write_all("public.der", &der).unwrap()
+    let msg = "0123456789abcdef"
+    let c = encrypted(&path[0..len], msg)
+    var data: [u8; 16] = [0; 16]
+    assert(tls.rsa_decrypt_v15(&key, &c, &mut data))
+    assert(tls.ct_eq(&data, msg))
+    let token = encrypted(&path[0..len], "abcd")
+    var verify: [u8; 4] = [0; 4]
+    assert(tls.rsa_decrypt_v15(&key, &token, &mut verify))
+    assert(tls.ct_eq(&verify, "abcd"))
+
+    // At the maximum length the separator follows eight padding
+    // bytes. For a 16-byte output the expected separator also reads
+    // zero, but there is an earlier zero and rejection must win.
+    let zeros: [u8; 117] = [0; 117]
+    let full = encrypted(&path[0..len], &zeros)
+    var plain: [u8; 117] = [1; 117]
+    assert(tls.rsa_decrypt_v15(&key, &full, &mut plain))
+    assert(tls.ct_eq(&plain, &zeros))
+    assert(tls.rsa_decrypt_v15(&key, &full, &mut data))
+    assert(!tls.ct_eq(&data, &zeros[0..16]))
+    let rejected = data
+    assert(tls.rsa_decrypt_v15(&key, &full, &mut data))
+    assert(tls.ct_eq(&data, &rejected))
+    assert(!tls.rsa_decrypt_v15(&key, &c[0..127], &mut verify))
+    var long: [u8; 118] = [0; 118]
+    assert(!tls.rsa_decrypt_v15(&key, &c, &mut long))
+    assert(tls.rsa_decrypt_v15(&key, &der[29..157], &mut data))
+    assert(!tls.ct_eq(&data, &zeros[0..16]))
+
+    var pubkey: [u8; 294] = [0; 294]
+    var sig: [u8; 256] = [0; 256]
+    read("texture.der", &mut pubkey)
+    read("signature", &mut sig)
+    assert(tls.rsa_verify_sha1(&pubkey, "textures", &sig))
+    assert(tls.rsa_verify_sha1(&pubkey[24..294], "textures", &sig))
+    assert(!tls.rsa_verify_sha1(&pubkey, "texture", &sig))
+    assert(!tls.rsa_verify(&pubkey[24..294], "textures", &sig, false))
+    pubkey[23] = 1
+    assert(!tls.rsa_verify_sha1(&pubkey, "textures", &sig))
+    0
+}

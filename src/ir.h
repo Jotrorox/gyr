@@ -157,6 +157,7 @@ enum ir_trap {
 	X(SIMD, "simd") X(CPU, "cpu") X(CALL_PTR, "call_ptr")          \
 	X(THREAD_START, "thread_start") X(THREAD_REAP, "thread_reap")  \
 	X(THREAD_EXIT, "thread_exit")                                \
+	X(AES_ENC, "aes_enc") X(AES_DEC, "aes_dec") X(AES_FEEDBACK, "aes_feedback") \
 	X(CRC32C64, "crc32c64") X(FSQRT, "fsqrt") X(REACHABLE, "is_reachable")
 
 enum ir_intrinsic {

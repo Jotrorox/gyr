@@ -1,0 +1,56 @@
+use hal.host
+use std.str
+
+pub fn column_count(s: &Statement) -> usize { inspect(s).ncol }
+
+pub fn column_name(s: &Statement, index: usize, out: &mut [u8; >..]) -> Result<(), Error> {
+    if index >= column_count(s) { return Err(Error.Index) }
+    out.extend(data(inspect(s).names[index]))
+    Ok(())
+}
+
+pub fn column_index(s: &Statement, name: &[u8]) -> Result<usize, Error> {
+    let q = inspect(s)
+    for i in 0..q.ncol {
+        if str.eq(data(q.names[i]), name) { return Ok(i) }
+    }
+    Err(Error.Index)
+}
+
+fn field(s: &Statement, index: usize) -> Result<Cell, Error> {
+    if s.state != State.Row { return Err(Error.State) }
+    if index >= column_count(s) { return Err(Error.Index) }
+    Ok(inspect(s).rows[s.pos - 1].cells[index])
+}
+
+pub fn kind(s: &Statement, index: usize) -> Result<Kind, Error> {
+    Ok(field(s, index)?.kind)
+}
+
+pub fn is_null(s: &Statement, index: usize) -> Result<bool, Error> {
+    Ok(kind(s, index)? == Kind.Null)
+}
+
+pub fn integer(s: &Statement, index: usize) -> Result<i64, Error> {
+    let v = field(s, index)?
+    if v.kind != Kind.Integer { return Err(Error.TypeMismatch) }
+    Ok(v.i)
+}
+
+pub fn real(s: &Statement, index: usize) -> Result<f64, Error> {
+    let v = field(s, index)?
+    if v.kind != Kind.Real { return Err(Error.TypeMismatch) }
+    Ok(v.r)
+}
+
+pub fn text(s: &Statement, index: usize) -> Result<&mapped [u8], Error> {
+    let v = field(s, index)?
+    if v.kind != Kind.Text { return Err(Error.TypeMismatch) }
+    Ok(host.view(s, v.addr, v.len))
+}
+
+pub fn blob(s: &Statement, index: usize) -> Result<&mapped [u8], Error> {
+    let v = field(s, index)?
+    if v.kind != Kind.Blob { return Err(Error.TypeMismatch) }
+    Ok(host.view(s, v.addr, v.len))
+}

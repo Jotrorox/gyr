@@ -1,0 +1,264 @@
+// A live scan may use these hints to seek into its own data. The ordinary
+// SELECT evaluator always reapplies the complete WHERE, ORDER BY and LIMIT.
+// Column numbers start at zero. -1 denotes the unshadowed SQL rowid.
+pub enum ModuleOperator { Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual, Is, IsNot }
+pub enum ModuleCollation { Binary, NoCase, RTrim }
+pub struct ModuleConstraint { pub column: i32, pub operator: ModuleOperator, pub collation: ModuleCollation }
+pub struct ModuleOrder { pub column: i32, pub descending: bool, pub nulls_last: bool, pub collation: ModuleCollation }
+
+struct ModuleFilter { info: ModuleConstraint, rhs: Cell }
+struct ModulePlan {
+    filters: [ModuleFilter; ..MAX_COLUMNS],
+    order: [ModuleOrder; ..MAX_SORT_TERMS],
+    limit: Option<i64>,
+    encoding: u32,
+}
+const EMPTY_MODULE_PLAN: ModulePlan = ModulePlan { filters: [], order: [], limit: None, encoding: 1 }
+
+pub fn module_constraint_count(v: &VirtualTable) -> usize { v.plan.filters.len() }
+pub fn module_constraint(v: &VirtualTable, i: usize) -> Result<ModuleConstraint, Error> {
+    if i >= v.plan.filters.len() { return Err(Error.Index) }
+    Ok(v.plan.filters[i].info)
+}
+
+// The right hand side includes column affinity, just as it does when
+// evaluating this comparison in SQL. It borrows the current scan.
+pub fn module_rhs(v: &VirtualTable, i: usize) -> Result<ModuleArgument, Error> {
+    if i >= v.plan.filters.len() { return Err(Error.Index) }
+    module_value(v, v.plan.filters[i].rhs)
+}
+
+pub fn module_order_count(v: &VirtualTable) -> usize { v.plan.order.len() }
+pub fn module_order(v: &VirtualTable, i: usize) -> Result<ModuleOrder, Error> {
+    if i >= v.plan.order.len() { return Err(Error.Index) }
+    Ok(v.plan.order[i])
+}
+
+// Stop only after producing this many matching rows in the requested
+// order. Include the skipped rows because SQL will still apply OFFSET.
+// None means that a scan cannot safely stop early using the hints alone.
+pub fn module_row_limit(v: &VirtualTable) -> Option<i64> { v.plan.limit }
+
+fn module_collation(id: u8) -> ModuleCollation {
+    if id == COLL_NOCASE { ModuleCollation.NoCase } else if id == COLL_RTRIM { ModuleCollation.RTrim } else { ModuleCollation.Binary }
+}
+
+fn module_collation_id(collation: ModuleCollation) -> u8 {
+    match collation {
+        ModuleCollation.Binary => COLL_BINARY,
+        ModuleCollation.NoCase => COLL_NOCASE,
+        ModuleCollation.RTrim => COLL_RTRIM,
+    }
+}
+
+fn module_compare(encoding: u32, filter: ModuleFilter, value: Cell) -> bool {
+    let info = filter.info
+    if value.kind == Kind.Null || filter.rhs.kind == Kind.Null {
+        let same = value.kind == filter.rhs.kind
+        return info.operator == ModuleOperator.Is && same || info.operator == ModuleOperator.IsNot && !same
+    }
+    let coll = module_collation_id(info.collation)
+    let order = disk_collated_compare(encoding, value, filter.rhs, coll)
+    match info.operator {
+        ModuleOperator.Equal | ModuleOperator.Is => order == 0,
+        ModuleOperator.NotEqual | ModuleOperator.IsNot => order != 0,
+        ModuleOperator.Greater => order > 0,
+        ModuleOperator.GreaterEqual => order >= 0,
+        ModuleOperator.Less => order < 0,
+        ModuleOperator.LessEqual => order <= 0,
+    }
+}
+
+// Test just the supplied constraints. Residual SQL expressions are still
+// evaluated by SELECT. Temporary copies do not accumulate on discarded rows.
+pub fn module_matches(v: &mut VirtualTable, rowid: i64, values: &[Value]) -> Result<bool, Error> {
+    if v.change.operation != ModuleOperation.Scan { return Err(Error.State) }
+    if values.len() != v.image.tables[v.index].count { return Err(Error.ParameterCount) }
+    for filter in v.plan.filters {
+        let column = filter.info.column
+        var pool = v.image.pool
+        let value = if column < 0 { int_cell(rowid) } else { binding(&mut pool, values[column as usize])? }
+        if !module_compare(v.plan.encoding, filter, value) { return Ok(false) }
+    }
+    Ok(true)
+}
+
+// A negative result means the left candidate precedes the right one.
+// Compare with the database encoding, NULL placement and column collations
+// used by the final SELECT. A scan can use this to retain the top N rows.
+pub fn module_compare_order(v: &mut VirtualTable, left_id: i64, left: &[Value], right_id: i64, right: &[Value]) -> Result<i32, Error> {
+    if v.change.operation != ModuleOperation.Scan { return Err(Error.State) }
+    if left.len() != v.image.tables[v.index].count || right.len() != left.len() { return Err(Error.ParameterCount) }
+    var a = EMPTY_PAIR
+    var b = EMPTY_PAIR
+    var directions = ASCENDING
+    var pool = v.image.pool
+    for i in 0..v.plan.order.len() {
+        let term = v.plan.order[i]
+        directions[i] = SqlDirection { descending: term.descending, nulls_last: term.nulls_last, collation: module_collation_id(term.collation) }
+        a.keys[i] = if term.column < 0 { int_cell(left_id) } else { binding(&mut pool, left[term.column as usize])? }
+        b.keys[i] = if term.column < 0 { int_cell(right_id) } else { binding(&mut pool, right[term.column as usize])? }
+    }
+    Ok(sql_compare_keys(v.plan.encoding, &a, &b, v.plan.order.len(), directions))
+}
+
+fn module_column(image: &Store, q: &Context, p: &SelectPlan, range: SqlRange) -> Option<i32> {
+    let r = bare_reference(q, range.lo, range.hi, false)
+    if r.lo >= r.hi || !sql_ref(q, r.lo) || !sql_ref(q, r.hi - 1) { return None }
+    if r.lo + 1 != r.hi && !(r.lo + 3 == r.hi && is(q, r.lo + 1, ".")) { return None }
+    if r.lo + 1 == r.hi && (is(q, r.lo, "null") || is(q, r.lo, "current_date") || is(q, r.lo, "current_time") || is(q, r.lo, "current_timestamp")) { return None }
+    let prefix = if r.lo + 1 == r.hi { NIL } else { tok(q, r.lo).value }
+    if let Ok(c) = sql_resolve(image, &p.scope, data(prefix), word(q, r.hi - 1)) {
+        return Some(if c.column == NO { -1 } else { c.column as i32 })
+    }
+    None
+}
+
+// Evaluate only literal or bound operands. In particular, never run a
+// user expression twice in order to manufacture an index bound.
+fn module_constant(q: &Context, r: SqlRange) -> Option<Cell> {
+    let e = bare_reference(q, r.lo, r.hi, false)
+    let t = tok(q, e.lo)
+    if e.lo + 1 == e.hi {
+        if is(q, e.lo, "null") { return Some(NIL) }
+        if t.tag == Tag.Param { return Some(q.params[t.index - 1]) }
+        if t.tag == Tag.Number || t.tag == Tag.String || t.tag == Tag.Blob { return Some(t.value) }
+    }
+    if e.lo + 2 == e.hi && (is(q, e.lo, "-") || is(q, e.lo, "+")) && tok(q, e.lo + 1).tag == Tag.Number {
+        let number = tok(q, e.lo + 1)
+        if is(q, e.lo, "+") { return Some(number.value) }
+        if minimum_magnitude(data(number.raw)) { return Some(int_cell(-9223372036854775808)) }
+        return Some(sql_math("-", int_cell(0), number.value))
+    }
+    None
+}
+
+fn module_operator(q: &Context, at: usize, flip: bool) -> Option<ModuleOperator> {
+    if is(q, at, "=") || is(q, at, "==") { return Some(ModuleOperator.Equal) }
+    if is(q, at, "!=") || is(q, at, "<>") { return Some(ModuleOperator.NotEqual) }
+    if is(q, at, "is") {
+        let negated = is(q, at + 1, "not")
+        let rhs = if negated { at + 2 } else { at + 1 }
+        let distinct = is(q, rhs, "distinct") && is(q, rhs + 1, "from")
+        return Some(if negated != distinct { ModuleOperator.IsNot } else { ModuleOperator.Is })
+    }
+    if is(q, at, "<") { return Some(if flip { ModuleOperator.Greater } else { ModuleOperator.Less }) }
+    if is(q, at, ">") { return Some(if flip { ModuleOperator.Less } else { ModuleOperator.Greater }) }
+    if is(q, at, "<=") { return Some(if flip { ModuleOperator.GreaterEqual } else { ModuleOperator.LessEqual }) }
+    if is(q, at, ">=") { return Some(if flip { ModuleOperator.LessEqual } else { ModuleOperator.GreaterEqual }) }
+    None
+}
+
+fn add_module_filter(image: &Store, q: &mut Context, p: &SelectPlan, plan: &mut ModulePlan, column: i32, op: ModuleOperator, value: Cell, left: SqlRange, right: SqlRange) -> Result<bool, Error> {
+    if plan.filters.len() == MAX_COLUMNS { return Ok(false) }
+    let coll = comparison_collation(image, q, &p.scope, left.lo, left.hi, right.lo, right.hi)?
+    let spec = ModuleConstraint { column: column, operator: op, collation: module_collation(coll) }
+    let own = if column < 0 { Affinity.Integer } else { column_affinity(&image.tables[p.scope.tables[0]], column as usize) }
+    let rhs = comparison_operand(&mut q.pool, value, Affinity.None, own)?
+    plan.filters.push(ModuleFilter { info: spec, rhs: rhs })
+    Ok(true)
+}
+
+fn module_term(image: &Store, q: &mut Context, p: &SelectPlan, plan: &mut ModulePlan, e: SqlRange, at: usize) -> Result<bool, Error> {
+    if at >= e.hi {
+        if e.hi <= e.lo + 1 { return Ok(false) }
+        let positive = is(q, e.hi - 1, "isnull")
+        let spaced = e.hi > e.lo + 2 && is(q, e.hi - 2, "not") && is(q, e.hi - 1, "null")
+        if !positive && !spaced && !is(q, e.hi - 1, "notnull") { return Ok(false) }
+        let left = SqlRange { lo: e.lo, hi: if spaced { e.hi - 2 } else { e.hi - 1 } }
+        let col = match module_column(image, q, p, left) { Some(c) => c, None => return Ok(false) }
+        let op = if positive { ModuleOperator.Is } else { ModuleOperator.IsNot }
+        return add_module_filter(image, q, p, plan, col, op, NIL, left, NO_RANGE)
+    }
+    if at == e.lo || is(q, at - 1, "not") { return Ok(false) }
+    let left = SqlRange { lo: e.lo, hi: at }
+    var start = if is(q, at, "is") && is(q, at + 1, "not") { at + 2 } else { at + 1 }
+    if is(q, at, "is") && is(q, start, "distinct") && is(q, start + 1, "from") { start += 2 }
+    let right = SqlRange { lo: start, hi: e.hi }
+    if is(q, at, "between") {
+        let col = match module_column(image, q, p, left) { Some(c) => c, None => return Ok(false) }
+        let split = sql_find(q, start, e.hi, "and")
+        if split == e.hi { return Ok(false) }
+        let lower = SqlRange { lo: start, hi: split }
+        let upper = SqlRange { lo: split + 1, hi: e.hi }
+        let a = match module_constant(q, lower) { Some(v) => v, None => return Ok(false) }
+        let b = match module_constant(q, upper) { Some(v) => v, None => return Ok(false) }
+        if !add_module_filter(image, q, p, plan, col, ModuleOperator.GreaterEqual, a, left, lower)? { return Ok(false) }
+        return add_module_filter(image, q, p, plan, col, ModuleOperator.LessEqual, b, left, upper)
+    }
+    let flip = module_column(image, q, p, left).is_none()
+    let op = match module_operator(q, at, flip) { Some(v) => v, None => return Ok(false) }
+    let col = match module_column(image, q, p, if flip { right } else { left }) { Some(c) => c, None => return Ok(false) }
+    let rhs = match module_constant(q, if flip { left } else { right }) { Some(v) => v, None => return Ok(false) }
+    add_module_filter(image, q, p, plan, col, op, rhs, left, right)
+}
+
+fn module_predicates(image: &Store, q: &mut Context, p: &SelectPlan, plan: &mut ModulePlan) -> Result<bool, Error> {
+    if p.filter.hi == 0 { return Ok(true) }
+    var pending: [SqlRange; ..MAX_COLUMNS] = []
+    pending.push(p.filter)
+    var complete = true
+    while pending.len() > 0 {
+        var e = pending[pending.len() - 1]
+        let _ = pending.pop()
+        while e.lo + 1 < e.hi && is(q, e.lo, "(") && end_group(q, e.lo, e.hi)? == e.hi - 1 {
+            e.lo += 1
+            e.hi -= 1
+        }
+        let at = sql_split(q, e.lo, e.hi)?
+        if at < e.hi && is(q, at, "and") {
+            if pending.len() + 2 > MAX_COLUMNS { return Ok(false) }
+            pending.push(SqlRange { lo: at + 1, hi: e.hi })
+            pending.push(SqlRange { lo: e.lo, hi: at })
+        } else if !module_term(image, q, p, plan, e, at)? { complete = false }
+    }
+    Ok(complete)
+}
+
+fn module_sort(image: &Store, q: &Context, p: &SelectPlan, plan: &mut ModulePlan) -> Result<bool, Error> {
+    for k in 0..p.order.len() {
+        let key = p.order[k]
+        let index = sql_key_column(q, p, key)?
+        var col: i32 = -1
+        var coll = p.directions[k].collation
+        if index != NO && p.fields[index].side != NO {
+            col = p.fields[index].col as i32
+        } else {
+            let expr = if index == NO { key } else { p.fields[index].expr }
+            col = match module_column(image, q, p, expr) { Some(c) => c, None => return Ok(false) }
+            if coll == COLL_UNSPECIFIED { coll = expr_collation(image, q, &p.scope, expr.lo, expr.hi)? }
+        }
+        let d = p.directions[k]
+        plan.order.push(ModuleOrder { column: col, descending: d.descending, nulls_last: d.nulls_last, collation: module_collation(coll) })
+    }
+    Ok(true)
+}
+
+fn module_limit(q: &Context, expr: SqlRange) -> Option<i64> {
+    if expr.hi == 0 { return Some(0) }
+    if let Some(value) = module_constant(q, expr) {
+        if value.kind == Kind.Integer { return Some(value.i) }
+    }
+    None
+}
+
+fn scan_plan(image: &Store, q: &mut Context, slot: usize, encoding: u32) -> Result<ModulePlan, Error> {
+    var plan = EMPTY_MODULE_PLAN
+    plan.encoding = encoding
+    if !is(q, 0, "select") { return Ok(plan) }
+    for i in 1..q.ntok {
+        if is(q, i, "select") || is(q, i, "union") || is(q, i, "intersect") || is(q, i, "except") { return Ok(plan) }
+    }
+    // A join may introduce NULLs or change the number of matching rows.
+    let p = sql_plan(image, q, 0, q.ntok)?
+    if p.scope.tables[0] != slot || p.scope.tables[1] != NO { return Ok(plan) }
+    let complete = module_predicates(image, q, &p, &mut plan)?
+    if p.distinct || p.aggregate || p.groups.len() != 0 || p.having.hi != 0 || p.scope.outputs.len() != 0 || p.windows.hi != 0 { return Ok(plan) }
+    if !module_sort(image, q, &p, &mut plan)? { plan.order = []; return Ok(plan) }
+    if complete && p.limit.hi != 0 {
+        let count = match module_limit(q, p.limit) { Some(n) => n, None => return Ok(plan) }
+        let offset = match module_limit(q, p.skip) { Some(n) => n.max(0), None => return Ok(plan) }
+        if count >= 0 && count <= 9223372036854775807 - offset { plan.limit = Some(if count == 0 { 0 } else { count + offset }) }
+    }
+    Ok(plan)
+}

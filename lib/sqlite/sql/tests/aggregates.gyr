@@ -1,0 +1,34 @@
+use sqlite
+use std.str
+
+#[test]
+fn aggregate_argument_order_and_json() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE list(id INTEGER PRIMARY KEY, label TEXT, v); INSERT INTO list VALUES(1,'b',2),(2,'a',1),(3,'b',NULL),(4,'c',4)").unwrap()
+    var q = sqlite.query(&mut db, "SELECT group_concat(DISTINCT label), string_agg(label,'/' ORDER BY v DESC NULLS LAST,id), json_group_array(v ORDER BY id DESC),json_group_object(label,v ORDER BY id) FILTER(WHERE v IS NOT NULL),json_object('v',json_group_array(v)) FROM list").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(str.eq(sqlite.text(&q, 0).unwrap(), "b,a,c"))
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "c/b/a/b"))
+    assert(str.eq(sqlite.text(&q, 2).unwrap(), "[4,null,1,2]"))
+    assert(str.eq(sqlite.text(&q, 3).unwrap(), "{\"b\":2,\"a\":1,\"c\":4}"))
+    assert(str.eq(sqlite.text(&q, 4).unwrap(), "{\"v\":[2,1,null,4]}"))
+    sqlite.finalize(q).unwrap()
+    var s = sqlite.query(&mut db, "SELECT json_group_array(v),json_group_object(label,v),group_concat(label) FROM list WHERE 0").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "[]") && str.eq(sqlite.text(&s, 1).unwrap(), "{}") && sqlite.is_null(&s, 2).unwrap())
+    sqlite.finalize(s).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT json_object(NULL,1)").is_err())
+    assert(sqlite.exec(&mut db, "SELECT group_concat(DISTINCT v,',') FROM list").is_err())
+    assert(sqlite.exec(&mut db, "SELECT sum(v ORDER BY id) OVER () FROM list").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn aggregate_json_sliding_window() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "WITH d(x) AS (VALUES(3),(2),(1)) SELECT json_group_array(x) OVER (ORDER BY x ROWS 1 PRECEDING) FROM d ORDER BY x").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && str.eq(sqlite.text(&q, 0).unwrap(), "[1]"))
+    assert(sqlite.step(&mut q).unwrap() && str.eq(sqlite.text(&q, 0).unwrap(), "[1,2]"))
+    assert(sqlite.step(&mut q).unwrap() && str.eq(sqlite.text(&q, 0).unwrap(), "[2,3]"))
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}

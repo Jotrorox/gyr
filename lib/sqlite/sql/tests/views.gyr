@@ -1,0 +1,37 @@
+use sqlite
+use std.str
+
+#[test]
+fn view_dependencies_and_snapshot() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(k TEXT, n INTEGER); INSERT INTO t VALUES('a',1),('a',3),('b',2); CREATE VIEW high AS SELECT * FROM totals WHERE value>2; CREATE VIEW totals(label,value) AS SELECT k,sum(n) FROM t GROUP BY k; CREATE VIEW IF NOT EXISTS high AS SELECT 0").unwrap()
+    var s = sqlite.query(&mut db, "SELECT * FROM high").unwrap()
+    assert(sqlite.column_index(&s, "label").unwrap() == 0 && sqlite.column_count(&s) == 2)
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 1).unwrap() == 4)
+    sqlite.exec(&mut db, "UPDATE t SET n=n+1").unwrap()
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "a") && !sqlite.step(&mut s).unwrap())
+    sqlite.reset(&mut s).unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 1).unwrap() == 6)
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 1).unwrap() == 3)
+    sqlite.finalize(s).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE copy(k,v); INSERT INTO copy SELECT * FROM high; DROP VIEW totals").unwrap()
+    assert(sqlite.exec(&mut db, "SELECT * FROM high").is_err())
+    var count = sqlite.query(&mut db, "SELECT sum(v), (SELECT count(*) FROM sqlite_schema WHERE type='view') FROM copy").unwrap()
+    assert(sqlite.step(&mut count).unwrap() && sqlite.integer(&count, 0).unwrap() == 9 && sqlite.integer(&count, 1).unwrap() == 1)
+    sqlite.finalize(count).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn view_validation_and_cycles() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE VIEW a AS SELECT * FROM b; CREATE VIEW b AS SELECT * FROM a; CREATE VIEW c AS VALUES(1),(2)").unwrap()
+    assert(sqlite.exec(&mut db, "SELECT * FROM b").is_err())
+    sqlite.exec(&mut db, "SELECT * FROM c").unwrap()
+    assert(sqlite.exec(&mut db, "CREATE VIEW d AS SELECT ?").is_err())
+    assert(sqlite.exec(&mut db, "CREATE VIEW c AS SELECT 2").is_err())
+    assert(sqlite.exec(&mut db, "DELETE FROM c").is_err())
+    sqlite.exec(&mut db, "DROP VIEW c; DROP VIEW IF EXISTS c; CREATE TABLE c(x)").unwrap()
+    assert(sqlite.exec(&mut db, "DROP VIEW IF EXISTS c").is_err())
+    sqlite.close(db).unwrap()
+}

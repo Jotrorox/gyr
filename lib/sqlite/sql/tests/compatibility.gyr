@@ -1,0 +1,107 @@
+use sqlite
+use sqlite.Value
+use std.str
+
+#[test]
+fn materialized_sources_and_create_as() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE data(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO data VALUES(1,'one'),(2,'two'),(3,'three')").unwrap()
+    var q = sqlite.query(&mut db, "SELECT d.label,x.n FROM data d JOIN (SELECT column1 AS n FROM (VALUES(?),(?))) x ON d.id=x.n ORDER BY x.n", &[Value.Integer(3), Value.Integer(1)]).unwrap()
+    assert(sqlite.step(&mut q).unwrap() && str.eq(sqlite.text(&q, 0).unwrap(), "one"))
+    assert(sqlite.step(&mut q).unwrap() && str.eq(sqlite.text(&q, 0).unwrap(), "three"))
+    sqlite.reset(&mut q).unwrap()
+    sqlite.bind(&mut q, 2, Value.Integer(2)).unwrap()
+    assert(sqlite.step(&mut q).unwrap() && str.eq(sqlite.text(&q, 0).unwrap(), "two"))
+    sqlite.finalize(q).unwrap()
+    sqlite.execute(&mut db, "CREATE TABLE snapshot AS SELECT id,label,label FROM data WHERE id>? ORDER BY id DESC", &[Value.Integer(1)]).unwrap()
+    sqlite.exec(&mut db, "DELETE FROM data").unwrap()
+    var s = sqlite.query(&mut db, "SELECT rowid, id, \"label:1\" FROM snapshot ORDER BY rowid").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 1 && sqlite.integer(&s, 1).unwrap() == 3)
+    assert(str.eq(sqlite.text(&s, 2).unwrap(), "three"))
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 1).unwrap() == 2)
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn subquery_writes_and_null_membership() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(x); INSERT INTO t VALUES(1),(2),(3); CREATE TABLE keys(k); INSERT INTO keys VALUES(2),(NULL); UPDATE t SET x=(SELECT max(x)+10 FROM t) WHERE x IN (SELECT k FROM keys)").unwrap()
+    assert(sqlite.changes(&db) == 1)
+    var s = sqlite.query(&mut db, "SELECT max(x),1 IN (SELECT k FROM keys),2 NOT IN (SELECT k FROM keys),NULL IN (SELECT k FROM keys WHERE 0), EXISTS(SELECT * FROM keys) FROM t").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 13)
+    assert(sqlite.is_null(&s, 1).unwrap() && sqlite.integer(&s, 2).unwrap() == 0)
+    assert(sqlite.integer(&s, 3).unwrap() == 0 && sqlite.integer(&s, 4).unwrap() == 1)
+    sqlite.finalize(s).unwrap()
+    sqlite.exec(&mut db, "WITH doomed(k) AS (VALUES(3),(13)) DELETE FROM t WHERE x IN (SELECT k FROM doomed)").unwrap()
+    assert(sqlite.changes(&db) == 2)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn unicode_and_blob_functions() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.query(&mut db, "SELECT char(65,128293),unicode('🦉'),hex(unhex('aA - BB',' -')),concat_ws(',',1,NULL,'',2),substr('βc🔥',-2), instr('βc🔥','🔥'),upper(hex(zeroblob(2))), quote('it''s'), quote(x'01ff'),octet_length('🔥'),iif(0,abs(-9223372036854775808),42)").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "A🔥") && sqlite.integer(&s, 1).unwrap() == 129417)
+    assert(str.eq(sqlite.text(&s, 2).unwrap(), "AABB") && str.eq(sqlite.text(&s, 3).unwrap(), "1,,2"))
+    assert(str.eq(sqlite.text(&s, 4).unwrap(), "c🔥") && sqlite.integer(&s, 5).unwrap() == 3)
+    assert(str.eq(sqlite.text(&s, 6).unwrap(), "0000") && str.eq(sqlite.text(&s, 7).unwrap(), "'it''s'"))
+    assert(str.eq(sqlite.text(&s, 8).unwrap(), "X'01FF'") && sqlite.integer(&s, 9).unwrap() == 4 && sqlite.integer(&s, 10).unwrap() == 42)
+    sqlite.finalize(s).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT zeroblob(2147483647)").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn correlated_subqueries() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE books(id INTEGER PRIMARY KEY, title TEXT);CREATE TABLE edits(book, n);INSERT INTO books VALUES(1,'one'),(2,'two'),(3,'three');INSERT INTO edits VALUES(1,11),(1,12),(3,31),(NULL,4)").unwrap()
+    var q = sqlite.query(&mut db, "SELECT b.title,(SELECT count(*) FROM edits e WHERE e.book=b.id),(SELECT n FROM edits WHERE book=b.id ORDER BY n DESC LIMIT 1), EXISTS(SELECT 1 FROM edits WHERE book=b.id) FROM books b ORDER BY b.id").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 1).unwrap() == 2 && sqlite.integer(&q, 2).unwrap() == 12 && sqlite.integer(&q, 3).unwrap() == 1)
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 1).unwrap() == 0 && sqlite.is_null(&q, 2).unwrap() && sqlite.integer(&q, 3).unwrap() == 0)
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 1).unwrap() == 1 && sqlite.integer(&q, 2).unwrap() == 31)
+    sqlite.finalize(q).unwrap()
+    var r = sqlite.query(&mut db, "SELECT title FROM books WHERE id IN (SELECT book FROM edits WHERE book=id AND n>20)").unwrap()
+    assert(sqlite.step(&mut r).unwrap() && str.eq(sqlite.text(&r, 0).unwrap(), "three"))
+    assert(!sqlite.step(&mut r).unwrap())
+    sqlite.finalize(r).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn json_paths_and_constructors() {
+    var db = sqlite.memory().unwrap()
+    let doc: &[u8] = "{ \"user\": { \"name\": \"Ada\", \"tags\": [true, null, 12] }, \"x.y\": \"a\\nb\" }"
+    var q = sqlite.query(&mut db, "SELECT json_valid(?1), ?1->'user'->>'name', json_type(?1,'$.user.tags[0]'), json_extract(?1,'$.user.tags[#-1]'),json_array_length(?1,'$.user.tags'),json_extract(?1,'$.user.name','$.user.tags[1]','$.missing'),json_extract(?1,'$.\"x.y\"'),json_valid('{oops')", &[Value.Text(doc)]).unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 1 && str.eq(sqlite.text(&q, 1).unwrap(), "Ada"))
+    assert(str.eq(sqlite.text(&q, 2).unwrap(), "true") && sqlite.integer(&q, 3).unwrap() == 12 && sqlite.integer(&q, 4).unwrap() == 3)
+    assert(str.eq(sqlite.text(&q, 5).unwrap(), "[\"Ada\",null,null]") && str.eq(sqlite.text(&q, 6).unwrap(), "a\nb") && sqlite.integer(&q, 7).unwrap() == 0)
+    sqlite.finalize(q).unwrap()
+    var s = sqlite.query(&mut db, "SELECT json_object('a',json_array(1,'x',NULL),'b',json(' [ 2 ] ')),json_extract('[1,true]', '$[1]'), '[1,true]'->1").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "{\"a\":[1,\"x\",null],\"b\":[2]}"))
+    assert(sqlite.integer(&s, 1).unwrap() == 1 && str.eq(sqlite.text(&s, 2).unwrap(), "true"))
+    sqlite.finalize(s).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT json_extract('bad','$.x')").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn connection_pragmas_and_foreign_key_check() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA main.foreign_keys(ON); CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(x REFERENCES p); BEGIN; PRAGMA defer_foreign_keys=ON; INSERT INTO c VALUES(2)").unwrap()
+    var s = sqlite.query(&mut db, "PRAGMA foreign_key_check(c)").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "c") && sqlite.integer(&s, 1).unwrap() == 1 && str.eq(sqlite.text(&s, 2).unwrap(), "p"))
+    sqlite.finalize(s).unwrap()
+    assert(sqlite.commit(&mut db).is_err())
+    sqlite.exec(&mut db, "INSERT INTO p VALUES(2); COMMIT; PRAGMA query_only=ON").unwrap()
+    assert(sqlite.exec(&mut db, "DELETE FROM c").is_err())
+    sqlite.exec(&mut db, "PRAGMA query_only=off; PRAGMA user_version=-2").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO c VALUES(3)").is_err())
+    var v = sqlite.query(&mut db, "PRAGMA user_version").unwrap()
+    assert(sqlite.step(&mut v).unwrap() && sqlite.integer(&v, 0).unwrap() == -2)
+    sqlite.finalize(v).unwrap()
+    sqlite.close(db).unwrap()
+}

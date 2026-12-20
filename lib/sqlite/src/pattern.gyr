@@ -1,0 +1,97 @@
+// SQLite matches one Unicode scalar per '?' or '_'. Only LIKE folds
+// ASCII letters. Both operators stop at the first embedded NUL.
+use std.str
+use std.str.utf8
+
+fn pattern_char(s: &[u8], at: &mut usize) -> u32 {
+    if at == s.len() { return 0 }
+    let b = s[at]
+    if b < 128 { at += 1; return b as u32 }
+    if let Some((c, n)) = utf8.decode(&s[at..s.len()]) { at += n; return c }
+    at += 1
+    0xfffd
+}
+
+// A leading ']' is a member of its class. Only '^' negates a class,
+// and '-' is literal when either end of a range is missing.
+fn glob_class(pattern: &[u8], at: &mut usize, input: u32) -> bool {
+    let inverted = at < pattern.len() && pattern[at] == b'^'
+    if inverted { at += 1 }
+    var hit = false
+    if at < pattern.len() && pattern[at] == b']' {
+        hit = input == 93
+        at += 1
+    }
+    var previous: u32 = 0
+    while at < pattern.len() {
+        let c = pattern_char(pattern, at)
+        if c == 93 { return inverted != hit }
+        if c == 45 && previous != 0 && at < pattern.len() && pattern[at] != b']' {
+            let last = pattern_char(pattern, at)
+            if previous <= input && input <= last { hit = true }
+            previous = 0
+        } else {
+            if c == input { hit = true }
+            previous = c
+        }
+    }
+    false
+}
+
+fn pattern_match(input: &[u8], pattern: &[u8], glob: bool, escape: u32, sensitive: bool) -> bool {
+    let many: u32 = if glob { 42 } else { 37 }
+    let single: u32 = if glob { 63 } else { 95 }
+    var p: usize = 0
+    var i: usize = 0
+    var resume: usize = 0
+    var retry: usize = 0
+    while i < input.len() {
+        var c = pattern_char(pattern, &mut p)
+        let escaped = escape != 0 && c == escape
+        if escaped {
+            c = pattern_char(pattern, &mut p)
+            if c == 0 { return false }
+        } else if c == many {
+            resume = p
+            retry = i
+            continue
+        }
+        let value = pattern_char(input, &mut i)
+        if !escaped && c == single { continue }
+        if glob && c == 91 {
+            if glob_class(pattern, &mut p, value) { continue }
+        } else if c == value || !glob && !sensitive && c < 128 && value < 128 && str.lower(c as u8) == str.lower(value as u8) {
+            continue
+        }
+        // Expand the most recent '*' or '%' by one character and retry
+        // its suffix, without recursion or a backtracking stack.
+        if resume == 0 { return false }
+        let _ = pattern_char(input, &mut retry)
+        i = retry
+        p = resume
+    }
+    while p < pattern.len() && many != escape && pattern[p] as u32 == many { p += 1 }
+    p == pattern.len()
+}
+
+// The scalar functions put the pattern first. The infix operators
+// reverse their operands before entering this shared implementation.
+fn sql_pattern(q: &mut Context, glob: bool, args: &[Cell], checking: bool) -> Result<Cell, Error> {
+    if args.len() != 2 && (glob || args.len() != 3) { return Err(sql_error(1, "wrong number of arguments to pattern function")) }
+    if checking { return Ok(NIL) }
+    var escape: u32 = 0
+    if args.len() == 3 {
+        if args[2].kind == Kind.Null { return Ok(NIL) }
+        let value = sql_text(&mut q.pool, args[2])?
+        var i: usize = 0
+        escape = pattern_char(data(value), &mut i)
+        if escape == 0 || i != str.find(data(value), 0).unwrap_or(value.len) { return Err(sql_error(1, "ESCAPE expression must be a single character")) }
+    }
+    if args[0].kind == Kind.Null || args[1].kind == Kind.Null { return Ok(NIL) }
+    let pattern = sql_text(&mut q.pool, args[0])?
+    if pattern.len > 50000 { return Err(sql_error(1, "LIKE or GLOB pattern too complex")) }
+    let input = sql_text(&mut q.pool, args[1])?
+    let n = str.find(data(input), 0).unwrap_or(input.len)
+    let m = str.find(data(pattern), 0).unwrap_or(pattern.len)
+    Ok(sql_bool(pattern_match(&data(input)[0..n], &data(pattern)[0..m], glob, escape, q.case_sensitive_like)))
+}

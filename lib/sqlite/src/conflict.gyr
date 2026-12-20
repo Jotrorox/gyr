@@ -1,0 +1,74 @@
+fn conflict_algorithm(q: &Context, i: usize) -> Result<Conflict, Error> {
+    if is(q, i, "abort") { return Ok(Conflict.Abort) }
+    if is(q, i, "fail") { return Ok(Conflict.Fail) }
+    if is(q, i, "rollback") { return Ok(Conflict.Rollback) }
+    if is(q, i, "replace") { return Ok(Conflict.Replace) }
+    if is(q, i, "ignore") { return Ok(Conflict.Ignore) }
+    Err(syntax())
+}
+
+fn schema_policy(q: &Context, i: &mut usize, hi: usize) -> Result<Conflict, Error> {
+    if i >= hi || !is(q, i, "on") { return Ok(Conflict.Default) }
+    if i + 2 >= hi || !is(q, i + 1, "conflict") { return Err(syntax()) }
+    let mode = conflict_algorithm(q, i + 2)?
+    i += 3
+    Ok(mode)
+}
+
+fn key_policy(t: &Table, key: usize, mode: Conflict) -> Conflict {
+    if mode != Conflict.Default { return mode }
+    if key == ROW_KEY { return t.ipk_policy }
+    if key < EXPLICIT_KEY { return t.keys[key - 1].policy }
+    Conflict.Abort
+}
+
+fn violation(q: &mut Context, mode: Conflict, e: Error) -> Error {
+    q.fail_error = mode == Conflict.Fail
+    q.rollback_error = mode == Conflict.Rollback
+    e
+}
+
+// Each proposed row can take at most one arm. A missing target is legal
+// only on the last arm, which catches any remaining uniqueness violation.
+struct UpsertArm { target: usize, start: usize, end: usize }
+
+fn next_conflict(q: &Context, start: usize, end: usize) -> usize {
+    var on = sql_find(q, start, end, "on")
+    while on < end && !is(q, on + 1, "conflict") {
+        on = sql_find(q, on + 1, end, "on")
+    }
+    on
+}
+
+fn upsert_arms(db: &Store, q: &Context, plan: &mut WritePlan) -> Result<(), Error> {
+    let stop = plan.end
+    plan.end = next_conflict(q, plan.first, stop)
+    var on = plan.end
+    while on < stop {
+        if plan.arms.len() == MAX_COLUMNS { return Err(sql_error(1, "too many ON CONFLICT clauses (maximum 32)")) }
+        var i = on + 2
+        let end = next_conflict(q, i, stop)
+        var target = NO
+        if is(q, i, "(") {
+            let close = end_group(q, i, end)?
+            let action = if is(q, close + 1, "where") { sql_find(q, close + 2, end, "do") } else { close + 1 }
+            let t = &db.tables[plan.table]
+            if close == i + 2 && identifier(q, i + 1) && row_id(t, word(q, i + 1)) {
+                target = conflict_target(db, plan.table, &EMPTY_KEY, q, close + 1, action)?
+            } else {
+                let terms = index_terms(t, q, i + 1, close, true)?
+                target = expression_target(db, plan.table, &terms, q, close + 1, action)?
+            }
+            if target == NO { return Err(sql_error(1, "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint")) }
+            i = action
+        } else if end != stop { return Err(syntax()) }
+        if !is(q, i, "do") { return Err(syntax()) }
+        var start = NO
+        if is(q, i + 1, "update") && is(q, i + 2, "set") && i + 3 < end {
+            start = i + 3
+        } else if !is(q, i + 1, "nothing") || i + 2 != end { return Err(syntax()) }
+        plan.arms.push(UpsertArm { target: target, start: start, end: end })
+        on = end
+    }
+    Ok(())
+}

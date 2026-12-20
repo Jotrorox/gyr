@@ -1,0 +1,41 @@
+use sqlite
+use std.str
+
+#[test]
+fn multiple_checks_and_pragma() {
+    var db = sqlite.memory().unwrap()
+    assert(sqlite.exec(&mut db, "CREATE TABLE t(x CHECK(missing > 0))").is_err())
+    assert(sqlite.exec(&mut db, "CREATE TABLE t(x CHECK(x=(SELECT 1)))").is_err())
+    sqlite.exec(&mut db, "CREATE TABLE t(n INT CHECK(n>0) CHECK(n<5), CHECK(n!=3)); INSERT INTO t VALUES(2),(NULL)").unwrap()
+    for sql in ["INSERT INTO t VALUES(0)", "UPDATE t SET n=5", "INSERT INTO t VALUES(3)", "ALTER TABLE t ADD COLUMN v INT DEFAULT 2 CHECK(v<5) CHECK(v!=n)"] {
+        assert(sqlite.exec(&mut db, sql).is_err())
+    }
+    sqlite.exec(&mut db, "PRAGMA ignore_check_constraints(yes); WITH nums(x) AS (VALUES(3)) INSERT INTO t SELECT x FROM nums").unwrap()
+    var ok = sqlite.query(&mut db, "PRAGMA quick_check").unwrap()
+    assert(sqlite.step(&mut ok).unwrap() && str.eq(sqlite.text(&ok, 0).unwrap(), "ok"))
+    sqlite.finalize(ok).unwrap()
+    sqlite.exec(&mut db, "PRAGMA ignore_check_constraints=0").unwrap()
+    var bad = sqlite.query(&mut db, "PRAGMA integrity_check").unwrap()
+    assert(sqlite.step(&mut bad).unwrap() && str.eq(sqlite.text(&bad, 0).unwrap(), "CHECK constraint failed in t"))
+    sqlite.finalize(bad).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn recursive_triggers_and_replacement() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(n INT UNIQUE); CREATE TRIGGER count_up AFTER INSERT ON t WHEN NEW.n<4 BEGIN INSERT INTO t VALUES(NEW.n+1); END; INSERT INTO t VALUES(1)").unwrap()
+    assert(sqlite.total_changes(&db) == 2)
+    sqlite.exec(&mut db, "DELETE FROM t; PRAGMA recursive_triggers=ON; INSERT INTO t VALUES(1)").unwrap()
+    assert(sqlite.total_changes(&db) == 8)
+    sqlite.exec(&mut db, "CREATE TABLE log(n); CREATE TRIGGER removed AFTER DELETE ON t BEGIN INSERT INTO log VALUES(OLD.n); END; REPLACE INTO t VALUES(4)").unwrap()
+    assert(sqlite.changes(&db) == 1 && sqlite.total_changes(&db) == 10)
+    sqlite.exec(&mut db, "PRAGMA recursive_triggers=OFF; REPLACE INTO t VALUES(4)").unwrap()
+    var q = sqlite.query(&mut db, "SELECT n FROM log").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == 4)
+    assert(!sqlite.step(&mut q).unwrap())
+    sqlite.finalize(q).unwrap()
+    sqlite.exec(&mut db, "PRAGMA recursive_triggers=ON; CREATE TRIGGER infinite AFTER UPDATE ON t BEGIN UPDATE t SET n=4 WHERE n=4; END").unwrap()
+    assert(sqlite.exec(&mut db, "UPDATE t SET n=4 WHERE n=4").is_err())
+    sqlite.close(db).unwrap()
+}

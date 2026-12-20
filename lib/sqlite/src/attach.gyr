@@ -1,0 +1,724 @@
+use os.sys
+use std.str
+use hal.host
+
+const MAX_ATTACHED: usize = 10
+struct Attachment { ptr: usize, name: [u8; 256], len: usize }
+struct RemoteSource { schema: usize, image: usize, name: Cell, label: Cell }
+
+fn schema_index(c: &Connection, name: &[u8]) -> usize {
+    if str.eq_ignore_case(name, "main") { return 0 }
+    for i in 0..c.nattached {
+        let a = &c.attached[i]
+        if str.eq_ignore_case(name, &a.name[0..a.len]) { return i + 1 }
+    }
+    NO
+}
+
+fn database_index(c: &Connection, name: &[u8]) -> Result<usize, Error> {
+    let n = schema_index(c, name)
+    if n == NO { return Err(sql_error(1, "unknown database")) }
+    Ok(n)
+}
+
+fn schema_image(c: &Connection, n: usize) -> usize {
+    if n == 0 { return c.current }
+    var ptr = c.attached[n - 1].ptr
+    conn(&mut ptr).current
+}
+
+fn copy_settings(c: &Connection, child: &mut Connection) {
+    child.read_uncommitted = c.read_uncommitted
+    child.foreign_keys = c.foreign_keys
+    child.defer_keys = c.defer_keys
+    child.recursive_triggers = c.recursive_triggers
+    child.ignore_checks = c.ignore_checks
+    child.query_only = c.query_only
+    child.case_sensitive_like = c.case_sensitive_like
+    child.timeout = c.timeout
+    child.auto_checkpoint = c.auto_checkpoint
+    child.changes = c.changes
+    child.total = c.total
+    child.last_id = c.last_id
+}
+
+fn register_schema(c: &mut Connection, ptr: usize, alias: &[u8]) -> Result<(), Error> {
+    var p = ptr
+    let child = conn(&mut p)
+    if child.len != 0 {
+        let path = &child.path[0..child.len]
+        if str.eq(path, &c.path[0..c.len]) { return Err(sql_error(1, "database is already attached")) }
+        for item in &c.attached[0..c.nattached] {
+            var a = item.ptr
+            let other = conn(&mut a)
+            if str.eq(path, &other.path[0..other.len]) { return Err(sql_error(1, "database is already attached")) }
+        }
+    }
+    if child.cache != 0 {
+        if c.cache == child.cache { return Err(sql_error(1, "database is already attached")) }
+        for item in &c.attached[0..c.nattached] {
+            var a = item.ptr
+            if conn(&mut a).cache == child.cache { return Err(sql_error(1, "database is already attached")) }
+        }
+    }
+    let db = store(&mut child.current)
+    c.last_attachment += 1
+    db.schema_id = c.last_attachment
+    db.schema_alias.extend(alias)
+    let main = store(&mut c.current)
+    let encoding: u32 = if main.encoding == 0 { 1 } else { main.encoding }
+    if db.page_count == 0 { db.encoding = encoding }
+    if db.encoding != encoding { return Err(sql_error(1, "attached databases must use the same text encoding as main database")) }
+    copy_settings(c, child)
+    child.in_tx = c.in_tx
+    for i in 0..c.depth {
+        child.points[i] = Savepoint { image: child.current, modules: 0, ..c.points[i] }
+        db.refs += 1
+    }
+    child.depth = c.depth
+    var a = Attachment { ptr: ptr, name: [0; 256], len: alias.len() }
+    for i in 0..alias.len() { a.name[i] = alias[i] }
+    if str.eq_ignore_case(alias, "temp") {
+        for i in (0..c.nattached).rev() { c.attached[i + 1] = c.attached[i] }
+        c.attached[0] = a
+        c.has_temp = true
+    } else { c.attached[c.nattached] = a }
+    c.nattached += 1
+    Ok(())
+}
+
+fn attachment_value(c: &mut Connection, q: &mut Context, lo: usize, hi: usize) -> Result<Cell, Error> {
+    if hi == lo + 1 && identifier(q, lo) && !is(q, lo, "null") { return Ok(tok(q, lo).value) }
+    let value = eval(store(&mut c.current), q, lo, hi, NO, NO)?
+    sql_text(&mut q.pool, value)
+}
+
+fn attach_statement(c: &mut Connection, q: &mut Context, run: bool) -> Result<(), Error> {
+    let lo: usize = if is(q, 1, "database") { 2 } else { 1 }
+    let adding = is(q, 0, "attach")
+    let at = if adding { sql_find(q, lo, q.ntok, "as") + 1 } else { lo }
+    if at >= q.ntok || adding && at == lo + 1 { return Err(syntax()) }
+    if !run { return Ok(()) }
+    let value = attachment_value(c, q, at, q.ntok)?
+    let name = data(value)
+    if name.len() == 0 || str.find(name, 0).is_some() { return Err(Error.InvalidInput) }
+    if name.len() > 256 { return Err(Error.TooLarge) }
+    let n = schema_index(c, name)
+    if !adding {
+        if n == NO { return Err(sql_error(1, "no such database")) }
+        if n == 0 || (n == 1 && c.has_temp) { return Err(sql_error(1, "cannot detach main or temp")) }
+        var p = c.attached[n - 1].ptr
+        let child = conn(&mut p)
+        if child.backup_sources != 0 || child.pinned || child.original != 0 { return Err(locked_error()) }
+        dispose_database(p)
+        for i in n..c.nattached { c.attached[i - 1] = c.attached[i] }
+        c.nattached -= 1
+        return Ok(())
+    }
+    if n != NO || str.eq_ignore_case(name, "temp") { return Err(sql_error(1, "database name already in use")) }
+    if c.nattached == MAX_ATTACHED + (if c.has_temp { 1 } else { 0 }) { return Err(sql_error(1, "too many attached databases (maximum 10)")) }
+    let path = attachment_value(c, q, lo, at - 1)?
+    let mode = if c.readonly || c.query_only { Mode.ReadOnly } else { Mode.Create }
+    let Database { handle } = open(data(path), mode = mode, uri = c.uri)?
+    let result = register_schema(c, handle, name)
+    if result.is_err() { dispose_database(handle) }
+    result
+}
+
+// Check every deferred constraint before publishing any database.
+fn validate_commit(c: &mut Connection) -> Result<(), Error> {
+    if c.original != 0 && c.foreign_keys { foreign_check(store(&mut c.current), true)? }
+    Ok(())
+}
+
+fn complete_schema(c: &mut Connection, cancel: bool) {
+    cache_release(c, !cancel)
+    if c.original != 0 {
+        if cancel { free_store(c.current); c.current = c.original } else { free_store(c.original) }
+        c.original = 0
+    }
+    if c.modules_changed {
+        if cancel { free_store(c.modules); c.modules = c.module_original } else { free_store(c.module_original) }
+        c.module_original = 0
+        c.modules_changed = false
+    }
+    discard_points(c, 0)
+    c.in_tx = false
+    c.pinned = false
+    c.defer_keys = false
+    unlock(c)
+}
+
+fn finish_transaction(c: &mut Connection, cancel: bool) {
+    for entry in &c.attached[0..c.nattached] {
+        var p = entry.ptr
+        complete_schema(conn(&mut p), cancel)
+    }
+    complete_schema(c, cancel)
+}
+
+fn end_tx(c: &mut Connection, cancel: bool) -> Result<(), Error> {
+    if !c.in_tx { return Err(sql_error(1, "no transaction is active")) }
+    if !cancel {
+        validate_commit(c)?
+        var files: [usize; ..MAX_ATTACHED + 1] = []
+        if c.original != 0 && c.len != 0 { files.push(host.addr_of<Connection>(c)) }
+        for entry in &c.attached[0..c.nattached] {
+            var p = entry.ptr
+            let child = conn(&mut p)
+            copy_settings(c, child)
+            validate_commit(child)?
+            if child.original != 0 && child.len != 0 { files.push(p) }
+        }
+        if files.len() == 1 {
+            let writer = conn(&mut files[0])
+            publish(writer, store(&mut writer.current))?
+        } else if files.len() > 1 {
+            var started = false
+            if let Err(e) = publish_group(&files, &mut started) {
+                if started {
+                    // Once a WAL commit may be visible, a retry would
+                    // publish an obsolete snapshot. End the transaction
+                    // and reload each participant on its next access.
+                    finish_transaction(c, true)
+                }
+                for address in files {
+                    var p = address
+                    let writer = conn(&mut p)
+                    if started { writer.mtime = 0 }
+                    // Release only locks acquired for this commit attempt.
+                    if writer.lease && (!RANGE_LEASES || writer.main_wal) {
+                        let _ = sys.close(host.fd_from_raw(writer.lease_fd))
+                        writer.lease = false
+                    }
+                }
+                return Err(e)
+            }
+        }
+    }
+    finish_transaction(c, cancel)
+    Ok(())
+}
+
+// SAVEPOINT stacks move together. ROLLBACK and the outermost RELEASE
+// finish every participant through end_tx, including deferred checks.
+fn attached_transaction(c: &mut Connection, q: &Context) -> Result<(), Error> {
+    let starting = is(q, 0, "begin")
+    let saving = is(q, 0, "savepoint")
+    let releasing = is(q, 0, "release")
+    if saving && !c.in_tx {
+        for entry in &c.attached[0..c.nattached] {
+            var p = entry.ptr
+            refresh(conn(&mut p))?
+        }
+    }
+    if saving { save_point(c, q)? } else if releasing { restore_point(c, q, 1, false)? } else { tx_control(c, q)? }
+    if !c.in_tx { return Ok(()) }
+    for entry in &c.attached[0..c.nattached] {
+        var p = entry.ptr
+        let child = conn(&mut p)
+        copy_settings(c, child)
+        let result = if saving { save_point(child, q) } else if releasing { restore_point(child, q, 1, false) } else { tx_control(child, q) }
+        if let Err(e) = result {
+            if starting || saving { end_tx(c, true)? }
+            return Err(e)
+        }
+    }
+    Ok(())
+}
+
+fn dispatch_sql(c: &mut Connection, q: &mut Context, run: bool) -> Result<(), Error> {
+    dispatch_with_modules(c, q, run, false, no_scan)
+}
+
+fn dispatch_with_modules(c: &mut Connection, q: &mut Context, run: bool, live: bool, scan: fn(&mut VirtualTable) -> Result<(), Error>) -> Result<(), Error> {
+    if c.scanning || c.backup_target { return Err(Error.State) }
+    if c.module_journal != 0 && !c.in_tx { return Err(Error.State) }
+    if is(q, 0, "attach") || is(q, 0, "detach") { return attach_statement(c, q, run) }
+    let tx = is(q, 0, "begin") || is(q, 0, "commit") || is(q, 0, "end") || is(q, 0, "rollback") || is(q, 0, "savepoint") || is(q, 0, "release")
+    if tx {
+        if c.module_journal != 0 { return module_control(c, q, run) }
+        if run { return attached_transaction(c, q) }
+        return Ok(())
+    }
+    q.owner = host.addr_of<Connection>(c)
+    if !c.has_temp && (is(q, 0, "create") && (is(q, 1, "temp") || is(q, 1, "temporary") || creates_temp(q)) ||
+        is(q, 0, "pragma") && is(q, 1, "temp") && is(q, 2, ".")) {
+        let Database { handle } = memory()?
+        let result = register_schema(c, handle, "temp")
+        if result.is_err() { dispose_database(handle) }
+        result?
+    }
+    var routed = c.nattached != 0 || c.modules != 0 || q.routed
+    if !routed {
+        for i in 1..q.ntok {
+            if is(q, i, ".") && (str.eq_ignore_case(word(q, i - 1), "main") || is(q, 0, "pragma") && i == 2) { routed = true; break }
+        }
+    }
+    if routed { return routed_context(c, q, run, live, scan) }
+    if run { return run_sql(c, q) }
+    metadata(store(&mut c.current), q)
+}
+
+fn lookup_schema(c: &Connection, q: &Context, name: &[u8], index: bool, trigger: bool) -> usize {
+    if catalog_name(name) { return 0 }
+    for j in 0..c.nattached + 1 {
+        let i = if c.has_temp && j <= 1 { 1 - j } else { j }
+        var p = schema_image(c, i)
+        let db = store(&mut p)
+        if index {
+            if named_index(db, name) != NO { return i }
+        } else if trigger {
+            if trigger_index(db, name) != NO { return i }
+        } else if find_table(db, name) != NO || view_index(db, name) != NO || (is(q, 0, "reindex") || is(q, 0, "analyze")) && named_index(db, name) != NO {
+            return i
+        }
+    }
+    0
+}
+
+fn remove_prefix(q: &mut Context, at: usize, n: usize) {
+    for j in at + n..q.ntok { q.tokens[j - n] = q.tokens[j] }
+    q.ntok -= n
+}
+
+// Locate the outer statement following WITH. Nested statements resolve
+// their own FROM names but can never select another write destination.
+fn statement_head(q: &Context) -> usize {
+    if !is(q, 0, "with") { return 0 }
+    var i: usize = if is(q, 1, "recursive") { 2 } else { 1 }
+    while i < q.ntok {
+        let at = sql_find(q, i, q.ntok, "as")
+        if at == q.ntok { return 0 }
+        i = at + 1
+        if is(q, i, "not") { i += 1 }
+        if is(q, i, "materialized") { i += 1 }
+        let end = match end_group(q, i, q.ntok) { Ok(pos) => pos, Err(_) => return 0 }
+        i = end + 1
+        if !is(q, i, ",") { return i }
+        i += 1
+    }
+    0
+}
+
+fn statement_schema(c: &Connection, q: &mut Context) -> Result<usize, Error> {
+    let head = statement_head(q)
+    var i = head + 1
+    if is(q, head, "pragma") {
+        var n: usize = 0
+        if is(q, i + 1, ".") {
+            n = database_index(c, word(q, i))?
+            if i + 2 >= q.ntok { return Err(syntax()) }
+            q.main_pragma = true
+            remove_prefix(q, i, 2)
+        } else if schema_pragma(q) && (q.ntok == 5 || q.ntok == 4) && !is(q, i, "table_list") {
+            n = lookup_schema(c, q, word(q, 3), is(q, i, "index_info") || is(q, i, "index_xinfo"), false)
+        }
+        if boolean_pragma(q) || is(q, i, "busy_timeout") || is(q, i, "wal_autocheckpoint") || is(q, i, "database_list") { return Ok(0) }
+        return Ok(n)
+    }
+    if is(q, head, "analyze") && q.ntok == 2 && schema_index(c, word(q, 1)) != NO {
+        let n = schema_index(c, word(q, 1))
+        q.ntok = 1
+        return Ok(n)
+    }
+    if is(q, head, "vacuum") {
+        if i >= q.ntok || is(q, i, "into") { return Ok(0) }
+        let n = database_index(c, word(q, i))?
+        remove_prefix(q, i, 1)
+        return Ok(n)
+    }
+    let creating = is(q, head, "create")
+    let temporary = creating && (is(q, i, "temp") || is(q, i, "temporary"))
+    if temporary { remove_prefix(q, i, 1) }
+    let dropping = is(q, head, "drop")
+    var index = false
+    var trigger = false
+    if creating || dropping || is(q, head, "alter") {
+        if is(q, i, "unique") || is(q, i, "virtual") { i += 1 }
+        index = is(q, i, "index")
+        trigger = is(q, i, "trigger")
+        i += 1
+        if is(q, i, "if") { i += if creating { 3 } else { 2 } }
+    } else if is(q, head, "insert") || is(q, head, "replace") || is(q, head, "update") || is(q, head, "delete") {
+        if is(q, i, "or") { i += 2 }
+        if is(q, i, "into") || is(q, i, "from") { i += 1 }
+    } else if is(q, head, "select") {
+        let start = sql_find(q, head + 1, q.ntok, "from") + 1
+        if start >= q.ntok || !identifier(q, start) || is(q, start + 1, "(") { return Ok(0) }
+        if is(q, start + 1, ".") { return database_index(c, word(q, start)) }
+        if is(q, 0, "with") && cte_name(q, word(q, start)) { return Ok(0) }
+        return Ok(lookup_schema(c, q, word(q, start), false, false))
+    } else if !is(q, head, "reindex") && !is(q, head, "analyze") { return Ok(0) }
+    if i >= q.ntok { return Ok(0) }
+    if is(q, i + 1, ".") {
+        if i + 2 >= q.ntok || !identifier(q, i + 2) { return Err(syntax()) }
+        let n = database_index(c, word(q, i))?
+        if temporary && n != 1 { return Err(sql_error(1, "temporary object must be in temp schema")) }
+        remove_prefix(q, i, 2)
+        return Ok(n)
+    }
+    if creating {
+        if temporary { return Ok(1) }
+        if index || trigger {
+            let at = sql_find(q, i + 1, q.ntok, "on")
+            if trigger && is(q, at + 2, ".") { return database_index(c, word(q, at + 1)) }
+            if at + 1 < q.ntok { return Ok(lookup_schema(c, q, word(q, at + 1), false, false)) }
+        }
+        return Ok(0)
+    }
+    Ok(lookup_schema(c, q, word(q, i), index, trigger))
+}
+
+fn source_position(q: &Context, i: usize) -> bool {
+    if i == 0 { return false }
+    if is(q, i - 1, "from") {
+        if i >= 2 && is(q, i - 2, "delete") { return false }
+        if i >= 3 && is(q, i - 2, "distinct") && (is(q, i - 3, "is") || is(q, i - 3, "not")) { return false }
+        return true
+    }
+    is(q, i - 1, "join") || comma_source(q, i)
+}
+
+fn source_token(c: &Connection, q: &mut Context, schema: usize, target: usize, name: Cell) -> Result<Cell, Error> {
+    if schema == target { return Ok(name) }
+    for src in q.imports {
+        if src.schema == schema && str.eq_ignore_case(data(name), data(src.name)) { return Ok(src.label) }
+    }
+    if q.imports.len() == MAX_TABLES { return Err(Error.TooLarge) }
+    var buf: [u8; >..] = []
+    // NUL is excluded from SQL, so a private source cannot shadow a
+    // persistent object or accidentally become the target of a trigger.
+    buf.push(0)
+    if q.in_view { buf.extend("view") }
+    buf.extend("attached")
+    str.push_u64(&mut buf, q.imports.len() as u64)
+    let label = store_text(&mut q.pool, &buf)?
+    q.imports.push(RemoteSource { schema: schema, image: schema_image(c, schema), name: name, label: label })
+    Ok(label)
+}
+
+fn source_qualifiers(c: &Connection, q: &mut Context, target: usize) -> Result<(), Error> {
+    if is(q, 0, "pragma") || is(q, 0, "drop") || is(q, 0, "alter") || is(q, 0, "reindex") || is(q, 0, "analyze") { return Ok(()) }
+    if is(q, 0, "create") && (!is(q, 1, "table") || sql_find(q, 2, q.ntok, "as") == q.ntok) {
+        if is(q, 1, "trigger") {
+            bind_trigger_schema(c, q, target)?
+            if q.trigger_binding != 0 { return Ok(()) }
+        }
+        // Temporary views resolve their sources each time they are read.
+        if c.has_temp && target == 1 && is(q, 1, "view") { return Ok(()) }
+        // Persistent views and triggers may only refer to their own schema.
+        for j in 1..q.ntok {
+            if source_position(q, j) && identifier(q, j) && is(q, j + 1, ".") && database_index(c, word(q, j))? != target {
+                return Err(sql_error(1, "schema object cannot reference another database"))
+            }
+        }
+        return Ok(())
+    }
+    var i: usize = 1
+    while i < q.ntok {
+        if !source_position(q, i) || !identifier(q, i) || is(q, i + 1, "(") { i += 1; continue }
+        var schema = target
+        let qualified = is(q, i + 1, ".")
+        if qualified {
+            if i + 2 >= q.ntok || !identifier(q, i + 2) { return Err(syntax()) }
+            schema = database_index(c, word(q, i))?
+            remove_prefix(q, i, 2)
+        } else {
+            schema = lookup_schema(c, q, word(q, i), false, false)
+            if scoped_cte(q, i) { schema = target }
+        }
+        if schema != target || qualified && scoped_cte(q, i) {
+            let label = source_token(c, q, schema, NO, tok(q, i).value)?
+            q.tokens[i] = Token { tag: Tag.Quoted, value: label, ..q.tokens[i] }
+        }
+        i += 1
+    }
+    i = 0
+    while i + 2 < q.ntok {
+        if !sql_ref(q, i) || !is(q, i + 1, ".") { i += 1; continue }
+        if is(q, i + 3, ".") {
+            let schema = database_index(c, word(q, i))?
+            remove_prefix(q, i, 2)
+            if schema != target || scoped_cte(q, i) {
+                let label = source_token(c, q, schema, NO, tok(q, i).value)?
+                q.tokens[i] = Token { tag: Tag.Quoted, value: label, ..q.tokens[i] }
+            }
+        } else {
+            for src in q.imports {
+                if str.eq_ignore_case(word(q, i), data(src.name)) {
+                    if !local_source_name(q, i) { q.tokens[i] = Token { tag: Tag.Quoted, value: src.label, ..q.tokens[i] } }
+                    break
+                }
+            }
+        }
+        i += 2
+    }
+    Ok(())
+}
+
+fn cte_name(q: &Context, name: &[u8]) -> bool {
+    var i: usize = if is(q, 1, "recursive") { 2 } else { 1 }
+    while i < q.ntok {
+        if identifier(q, i) && str.eq_ignore_case(word(q, i), name) { return true }
+        let range = match cte_body(q, i) { Ok(r) => r, Err(_) => return false }
+        if !is(q, range.hi + 1, ",") { break }
+        i = range.hi + 2
+    }
+    false
+}
+
+fn projection_sql(sub: &mut Context, name: Cell) -> Result<(), Error> {
+    var sql: [u8; >..] = []
+    sql.extend("SELECT * FROM ")
+    quote_name(&mut sql, name)
+    tokenize(sub, &sql)
+}
+
+#[recursive(max_depth = 16)]
+fn import_projection(db: &mut Store, src: &Store, remote: RemoteSource, sub: &mut Context, run: bool) -> Result<(), Error> {
+    projection_sql(sub, remote.name)?
+    select_dispatch(src, sub, run)?
+    var t = EMPTY_TABLE
+    t.name = remote.label
+    materialize(db, sub, &mut t)
+}
+
+// Materialize only referenced sources. Imported records never become
+// part of an on-disk database, including on an OR FAIL partial result.
+#[recursive(max_depth = 16)]
+fn add_imports(db: &mut Store, q: &Context, run: bool) -> Result<(), Error> {
+    for remote in q.imports {
+        if db.nt >= MAX_TABLES { return Err(Error.TooLarge) }
+        // A persistent view can refer to a qualified table hidden by
+        // a CTE. Only those aliases have a zero image. Module snapshots
+        // and attached tables always carry their actual source image.
+        if remote.image == 0 {
+            if remote.schema != NO { return Err(Error.State) }
+            import_table(db, db, remote, find_table(db, data(remote.name)), run)?
+            continue
+        }
+        var image = remote.image
+        let src = store(&mut image)
+        let n = find_table(src, data(remote.name))
+        if n == NO {
+            if view_index(src, data(remote.name)) == NO && !catalog_name(data(remote.name)) { return Err(sql_error(1, "no such table")) }
+            var sub = new_context()?
+            let projection = context(&mut sub)
+            projection.owner = q.owner
+            projection.case_sensitive_like = q.case_sensitive_like
+            projection.now_ms = q.now_ms
+            let result = import_projection(db, src, remote, projection, run)
+            free_context(sub)
+            result?
+            continue
+        }
+        import_table(db, src, remote, n, run)?
+    }
+    Ok(())
+}
+
+fn import_table(db: &mut Store, src: &Store, remote: RemoteSource, n: usize, run: bool) -> Result<(), Error> {
+    if db.nt >= MAX_TABLES { return Err(Error.TooLarge) }
+    if n >= src.nt { return Err(sql_error(1, "no such table")) }
+    let source = &src.tables[n]
+    if source.module == CUSTOM_MODULE { return Err(sql_error(1, "no such module")) }
+    let t = &mut db.tables[db.nt]
+    db.tables[db.nt] = EMPTY_TABLE
+    t.name = remote.label
+    t.ipk = source.ipk
+    t.without_rowid = source.without_rowid
+    t.strict = source.strict
+    t.count = source.count
+    for j in 0..source.count {
+        t.cols[j].name = source.cols[j].name
+        t.cols[j].declared = source.cols[j].declared
+        t.cols[j].collation = source.cols[j].collation
+        t.cols[j].spelling = source.cols[j].spelling
+    }
+    if source.module == FTS_VOCAB {
+        let slot = db.nt
+        db.nt += 1
+        return import_vocab(db, slot, src, n, run)
+    }
+    if run {
+        for j in 0..src.nr {
+            if src.rows[j].table != n { continue }
+            if db.nr >= MAX_ROWS { return Err(Error.TooLarge) }
+            db.rows[db.nr] = Row { table: db.nt, ..src.rows[j] }
+            db.nr += 1
+        }
+    }
+    db.nt += 1
+    Ok(())
+}
+
+fn remove_imports(db: &mut Store, start: usize, n: usize) {
+    if n == 0 { return }
+    for i in start + n..db.nt { db.tables[i - n] = db.tables[i] }
+    db.nt -= n
+    var dst: usize = 0
+    for i in 0..db.nr {
+        var t = db.rows[i].table
+        if t >= start {
+            if t < start + n { continue }
+            t -= n
+        }
+        if dst != i { db.rows[dst] = db.rows[i] }
+        db.rows[dst].table = t
+        dst += 1
+    }
+    db.nr = dst
+}
+
+fn read_imports(db: &Store, q: &mut Context, run: bool) -> Result<(), Error> {
+    if q.imports.len() == 0 {
+        if run { return read_rows(db, q, true) }
+        return metadata(db, q)
+    }
+    var ptr = new_store()?
+    let work = store(&mut ptr)
+    var result = clone_into(work, db)
+    if result.is_ok() { result = add_imports(work, q, run) }
+    if result.is_ok() {
+        if run {
+            result = read_rows(work, q, true)
+            if result.is_ok() { result = own_results(q) }
+        } else { result = metadata(work, q) }
+    }
+    free_store(ptr)
+    result
+}
+
+fn prepare_imports(c: &mut Connection, q: &mut Context) -> Result<(), Error> {
+    var pinned: u32 = 0
+    for i in 0..q.imports.len() {
+        let n = q.imports[i].schema
+        if n == NO { continue }
+        let bit: u32 = 1 << n
+        if c.in_tx && (pinned & bit) == 0 {
+            if n == 0 { pin_snapshot(c, false, false)? } else {
+                var p = c.attached[n - 1].ptr
+                pin_snapshot(conn(&mut p), false, false)?
+            }
+            pinned = pinned | bit
+        }
+        var src = participant(c, n)
+        let child = conn(&mut src)
+        if child.cache != 0 { cache_access(child, ALL_TABLES, false)? }
+        q.imports[i].image = schema_image(c, n)
+    }
+    Ok(())
+}
+
+fn routed_statement(c: &mut Connection, q: &mut Context, run: bool, scratch: usize, scan: fn(&mut VirtualTable) -> Result<(), Error>) -> Result<(), Error> {
+    if run && !c.pinned { refresh(c)? }
+    for entry in &c.attached[0..c.nattached] {
+        var p = entry.ptr
+        let child = conn(&mut p)
+        copy_settings(c, child)
+        if !child.pinned { refresh(child)? }
+    }
+    let n = statement_schema(c, q)?
+    source_qualifiers(c, q, n)?
+    if run { prepare_imports(c, q)? }
+    var p = schema_image(c, n)
+    if c.modules != 0 {
+        if let Some(target) = module_target(store(&mut p), store(&mut c.modules), q) {
+            return write_module(c, p, q, target, run, scratch != 0, scan)
+        }
+    }
+    module_sources(c.modules, store(&mut p), q, run, scratch, scan)?
+    read_imports(store(&mut p), q, false)?
+    if !run { return Ok(()) }
+    if c.has_temp && trigger_batch_needed(c, q) { return trigger_batch(c, n, q) }
+    if n == 0 && !q.main_pragma && is(q, 0, "pragma") {
+        let checkpoint = is(q, 1, "wal_checkpoint")
+        if checkpoint || (is(q, 1, "journal_mode") && q.ntok == 4) {
+            // SQLite visits the attached schemas as well. Report the
+            // main database's result, preserving BUSY from any checkpoint.
+            var busy = false
+            for i in (0..c.nattached).rev() {
+                var child_ptr = c.attached[i].ptr
+                let child = conn(&mut child_ptr)
+                if child.len == 0 { continue }
+                run_sql(child, q)?
+                if checkpoint && q.rows[0].cells[0].i != 0 { busy = true }
+            }
+            run_sql(c, q)?
+            if busy { q.rows[0].cells[0] = int_cell(1) }
+            return Ok(())
+        }
+    }
+    if n == 0 { return run_sql(c, q) }
+    let entry = &mut c.attached[n - 1]
+    q.schema_name = store_text(&mut q.pool, &entry.name[0..entry.len])?
+    let child = conn(&mut entry.ptr)
+    let result = run_sql(child, q)
+    c.changes = child.changes
+    c.total = child.total
+    c.last_id = child.last_id
+    c.defer_keys = child.defer_keys
+    if c.in_tx && !child.in_tx { end_tx(c, true)? }
+    result
+}
+
+fn routed_context(c: &mut Connection, q: &mut Context, run: bool, live: bool, scan: fn(&mut VirtualTable) -> Result<(), Error>) -> Result<(), Error> {
+    var ptr = new_context()?
+    let sub = context(&mut ptr)
+    // Keep SQL tokens and parameter names unmodified across resets and
+    // ATTACH/DETACH. A new execution resolves schema names from scratch.
+    q.routed = true
+    sub.owner = q.owner
+    sub.ntok = q.ntok
+    for i in 0..q.ntok { sub.tokens[i] = q.tokens[i] }
+    sub.nparam = q.nparam
+    for i in 0..q.nparam { sub.params[i] = q.params[i] }
+    sub.pool = q.pool
+    var scratch: usize = 0
+    if live && c.modules != 0 {
+        scratch = match new_store() {
+            Ok(v) => v,
+            Err(e) => { free_context(ptr); return Err(e) }
+        }
+    }
+    // A prepared statement and its database are separate owners. A scan
+    // must not invalidate borrowed columns by unregistering its module.
+    c.scanning = live
+    let result = routed_statement(c, sub, run, scratch, scan)
+    c.scanning = false
+    free_store(scratch)
+    if result.is_ok() {
+        q.pool = sub.pool
+        q.names = sub.names
+        q.ncol = sub.ncol
+        q.nrow = sub.nrow
+        if q.ncol != 0 { for i in 0..q.nrow { q.rows[i] = sub.rows[i] } }
+    }
+    free_context(ptr)
+    result
+}
+
+fn creates_temp(q: &Context) -> bool {
+    var i: usize = if is(q, 1, "unique") || is(q, 1, "virtual") { 3 } else { 2 }
+    if is(q, i, "if") { i += 3 }
+    is(q, i + 1, ".") && str.eq_ignore_case(word(q, i), "temp")
+}
+
+#[recursive(max_depth = 16)]
+fn list_databases(c: &Connection, db: &Store, q: &mut Context) -> Result<(), Error> {
+    let all = !q.main_pragma
+    if c.has_temp { q.main_pragma = true }
+    list_schema(db, q, c.modules)?
+    if all {
+        q.main_pragma = true
+        for entry in &c.attached[0..c.nattached] {
+            var ptr = entry.ptr
+            let child = conn(&mut ptr)
+            if child.in_tx { pin_snapshot(child, false, false)? }
+            q.schema_name = store_text(&mut q.pool, &entry.name[0..entry.len])?
+            list_schema(store(&mut child.current), q, c.modules)?
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,153 @@
+// A contentless table exposes NULL for each SQL column. Its private cell
+// holds only normalized terms in position order, decoded from the FTS5
+// leaves. Original source text is never serialized or returned.
+use std.bytes
+
+fn fts_contentless(t: &Table) -> bool {
+    t.module == FTS5 && t.module_name.kind == Kind.Text && t.module_name.len == 0
+}
+
+fn fts_pack(out: &mut [u8; >..], terms: &[FtsToken]) {
+    disk_varint(out, terms.len() as u64)
+    for term in terms {
+        disk_varint(out, term.term.len as u64)
+        out.extend(data(term.term))
+    }
+}
+
+fn fts_unpack(stream: Cell, at: &mut usize, id: i64, col: usize, tokens: &mut [FtsToken; >..]) -> Result<(), Error> {
+    let buf = data(stream)
+    let count = disk_read_varint(buf, at)?
+    if count > (262144 - tokens.len()) as u64 { return Err(Error.TooLarge) }
+    for i in 0..count as usize {
+        let n = disk_read_varint(buf, at)?
+        if n == 0 || n > (buf.len() - at) as u64 { return Err(malformed()) }
+        let end = at + n as usize
+        let term = literal(&buf[at..end])
+        tokens.push(FtsToken { index: 48, id: id, col: col, term: term, pos: i, start: 0, end: 0 })
+        at = end
+    }
+    Ok(())
+}
+
+struct FtsOffsets { id: i64, origin: u64, base: [usize; MAX_COLUMNS + 1] }
+
+struct FtsSegment { level: usize, entries: u64, deleted: u64, merging: bool, order: usize, id: u64, first: u64, last: u64, origin: u64, end: u64, tombstones: u64 }
+
+// In structure format v2, each live document has an origin recorded in
+// _docsize. Older segments may still contain this rowid after replacement.
+// A compacted segment covers the whole origin interval it merged.
+fn fts_segments(buf: &[u8], v2: bool, out: &mut [FtsSegment; >..]) -> Result<(), Error> {
+    if buf.len() < 7 { return Err(malformed()) }
+    var at: usize = 4
+    if v2 {
+        if buf.len() < 11 || bytes.get_u32be(buf, 4) != 0xff000001 { return Err(unsupported_file()) }
+        at = 8
+    }
+    let levels = disk_read_varint(buf, &mut at)?
+    let count = disk_read_varint(buf, &mut at)?
+    let _ = disk_read_varint(buf, &mut at)?
+    if levels > 64 || count > 2000 { return Err(unsupported_file()) }
+    var target = false
+    for _i in 0..levels as usize {
+        // The first nMerge inputs on this level are being incrementally
+        // merged into the newest segment one level up. The consumed
+        // prefix of each input is already present in the output.
+        let merging = disk_read_varint(buf, &mut at)?
+        let n = disk_read_varint(buf, &mut at)?
+        if n > count || out.len() as u64 + n > count || merging > n || target && n == 0 { return Err(malformed()) }
+        target = merging != 0
+        for _j in 0..n as usize {
+            let id = disk_read_varint(buf, &mut at)?
+            let first = disk_read_varint(buf, &mut at)?
+            let last = disk_read_varint(buf, &mut at)?
+            let partial = (_j as u64) < merging
+            if id == 0 || id >= 65536 || first > last || last > 0x7fffffff { return Err(malformed()) }
+            if first == 0 && (!partial || last != 0) || first > 1 && !partial { return Err(malformed()) }
+            for existing in out {
+                if existing.id == id { return Err(malformed()) }
+            }
+            var item = FtsSegment { level: _i, entries: 0, deleted: 0, merging: partial, order: (64 - _i) * 2048 + _j, id: id, first: first, last: last, origin: 0, end: 0, tombstones: 0 }
+            if v2 {
+                item.origin = disk_read_varint(buf, &mut at)?
+                item.end = disk_read_varint(buf, &mut at)?
+                item.tombstones = disk_read_varint(buf, &mut at)?
+                item.deleted = disk_read_varint(buf, &mut at)?
+                item.entries = disk_read_varint(buf, &mut at)?
+                if item.origin > item.end { return Err(malformed()) }
+            }
+            out.push(item)
+        }
+    }
+    if target || at != buf.len() || out.len() as u64 != count { return Err(malformed()) }
+    Ok(())
+}
+
+fn fts_find_doc(docs: &[FtsOffsets], id: i64) -> usize {
+    var lo: usize = 0
+    var hi = docs.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if id > docs[mid].id { lo = mid + 1 } else if id < docs[mid].id { hi = mid } else { return mid }
+    }
+    NO
+}
+
+fn fts_load_contentless(db: &mut Store, table: usize, rows: &mut [Row; >..]) -> Result<(), Error> {
+    let t = &db.tables[table]
+    let sizes = shadow_number(db, t, "_docsize")?
+    var docs: [FtsOffsets; >..] = []
+    var slots: [Cell; >..] = []
+    for i in 0..db.nr {
+        let row = &db.rows[i]
+        if row.table != sizes { continue }
+        if docs.len() >= MAX_ROWS - db.nr { return Err(Error.TooLarge) }
+        if docs.len() > 0 && row.id <= docs[docs.len() - 1].id { return Err(malformed()) }
+        if row.cells[1].kind != Kind.Blob { return Err(malformed()) }
+        if t.fts_delete && (row.cells[2].kind != Kind.Integer || row.cells[2].i <= 0) { return Err(malformed()) }
+        let sz = data(row.cells[1])
+        var at: usize = 0
+        let origin = if t.fts_delete { row.cells[2].i as u64 } else { 0 as u64 }
+        var entry = FtsOffsets { id: row.id, origin: origin, base: [0; MAX_COLUMNS + 1] }
+        for j in 0..t.count {
+            entry.base[j] = slots.len()
+            let n = disk_read_varint(sz, &mut at)?
+            if n > (262144 - slots.len()) as u64 { return Err(Error.TooLarge) }
+            for _k in 0..n as usize { slots.push(NIL) }
+        }
+        if at != sz.len() { return Err(malformed()) }
+        entry.base[t.count] = slots.len()
+        docs.push(entry)
+    }
+    var tokens: [FtsToken; >..] = []
+    var scratch = db.pool
+    let n = fts_read_index(db, table, &mut scratch, &docs, &mut tokens)?
+    for i in 0..n {
+        let term = tokens[i]
+        if term.index != 48 { continue }
+        let index = fts_find_doc(&docs, term.id)
+        if index == NO { return Err(malformed()) }
+        let slot = docs[index].base[term.col] + term.pos
+        if slot >= docs[index].base[term.col + 1] || slots[slot].kind != Kind.Null { return Err(malformed()) }
+        slots[slot] = term.term
+    }
+    db.pool = scratch
+    for entry in docs {
+        var row = Row { table: table, id: entry.id, ..EMPTY_ROW }
+        var buf: [u8; >..] = []
+        for j in 0..t.count {
+            disk_varint(&mut buf, (entry.base[j + 1] - entry.base[j]) as u64)
+            for k in entry.base[j]..entry.base[j + 1] {
+                if slots[k].kind != Kind.Text { return Err(malformed()) }
+                // Repeated occurrences of a long term may expand far
+                // beyond the disk size. Bound the scratch buffer too.
+                if buf.len() + slots[k].len > POOL_BYTES - db.pool.used { return Err(Error.TooLarge) }
+                disk_varint(&mut buf, slots[k].len as u64)
+                buf.extend(data(slots[k]))
+            }
+        }
+        row.cells[t.count] = fts_blob(&mut db.pool, &buf)?
+        rows.push(row)
+    }
+    Ok(())
+}

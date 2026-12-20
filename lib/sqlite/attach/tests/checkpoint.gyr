@@ -1,0 +1,46 @@
+use sqlite
+use std.os.file
+use std.os.path
+use std.os.temp
+
+fn checkpoint_progress(db: &mut sqlite.Database, query: &[u8], frames: i64, done: i64) {
+    var stmt = sqlite.query(db, query).unwrap()
+    assert(sqlite.step(&mut stmt).unwrap())
+    assert(sqlite.integer(&stmt, 0).unwrap() == 0)
+    assert(sqlite.integer(&stmt, 1).unwrap() == frames)
+    assert(sqlite.integer(&stmt, 2).unwrap() == done)
+    sqlite.finalize(stmt).unwrap()
+}
+
+#[test]
+fn automatic_checkpoint_threshold_and_noop() {
+    var name: [u8; >..] = []
+    var wal: [u8; >..] = []
+    temp.with_dir("gyr-checkpoint-", fn(root: &[u8]) {
+        path.join(&mut name, root, "store.db")
+        wal.extend(&name)
+        wal.extend("-wal")
+        var db = sqlite.open(&name).unwrap()
+        assert(number(&mut db, "PRAGMA wal_autocheckpoint") == 1000)
+        checkpoint_progress(&mut db, "PRAGMA wal_checkpoint(NOOP)", -1, -1)
+        sqlite.exec(&mut db, "PRAGMA journal_mode=wal; CREATE TABLE t(x); INSERT INTO t VALUES(41)").unwrap()
+        checkpoint_progress(&mut db, "PRAGMA wal_checkpoint(NOOP)", 2, 0)
+        assert(file.stat(&wal).is_ok())
+        assert(number(&mut db, "PRAGMA wal_autocheckpoint=2") == 2)
+        sqlite.exec(&mut db, "BEGIN IMMEDIATE; INSERT INTO t VALUES(42); COMMIT").unwrap()
+        assert(file.stat(&wal).is_err())
+        assert(number(&mut db, "SELECT sum(x) FROM t") == 83)
+        sqlite.exec(&mut db, "ATTACH ':memory:' AS aux; PRAGMA aux.wal_autocheckpoint(-1); INSERT INTO t VALUES(43)").unwrap()
+        assert(number(&mut db, "PRAGMA wal_autocheckpoint") == 0)
+        assert(file.stat(&wal).is_ok())
+        sqlite.close(db).unwrap()
+        var other = sqlite.open(&name).unwrap()
+        assert(number(&mut other, "PRAGMA wal_autocheckpoint") == 1000)
+        checkpoint_progress(&mut other, "PRAGMA wal_checkpoint=noop", 2, 0)
+        assert(file.stat(&wal).is_ok())
+        sqlite.exec(&mut other, "PRAGMA wal_autocheckpoint=1; INSERT INTO t VALUES(44)").unwrap()
+        assert(file.stat(&wal).is_err())
+        assert(number(&mut other, "SELECT sum(x) FROM t") == 170)
+        sqlite.close(other).unwrap()
+    }).unwrap()
+}

@@ -1,0 +1,122 @@
+// SQLite file format sections 2.4 and 2.5. A secondary index may contain
+// all its declared fields and a full primary key with other collations.
+const DISK_FIELDS: usize = MAX_COLUMNS * 2
+
+struct DiskLayout {
+    count: usize,
+    keyed: usize,
+    cols: [usize; DISK_FIELDS],
+    desc: [bool; DISK_FIELDS],
+    collations: [u8; DISK_FIELDS],
+    spelling: [u8; DISK_FIELDS],
+}
+
+const EMPTY_LAYOUT: DiskLayout = DiskLayout {
+    count: 0, keyed: 0, cols: [NO; DISK_FIELDS], desc: [false; DISK_FIELDS],
+    collations: [COLL_BINARY; DISK_FIELDS], spelling: [0; DISK_FIELDS],
+}
+
+fn disk_add_key(layout: &mut DiskLayout, key: &KeySpec, suffix: bool) {
+    for k in 0..key.count {
+        var seen = false
+        if suffix {
+            for j in 0..layout.count {
+                if layout.cols[j] == key.cols[k] && layout.collations[j] == key.collations[k] { seen = true; break }
+            }
+        }
+        if seen { continue }
+        let i = layout.count
+        layout.cols[i] = key.cols[k]
+        layout.desc[i] = key.desc[k]
+        layout.collations[i] = key.collations[k]
+        layout.spelling[i] = key.spelling[k]
+        layout.count += 1
+    }
+}
+
+// A WITHOUT ROWID primary index stores its key before the remaining
+// table columns. Secondary indexes append missing primary-key fields,
+// suppressing only duplicates with a matching collation.
+fn disk_record_layout(t: &Table, key: &KeySpec) -> DiskLayout {
+    var layout = EMPTY_LAYOUT
+    let pk = primary_key(t)
+    if t.without_rowid && pk == NO { return layout }
+    if key.count == 0 || (t.without_rowid && key.primary) {
+        if t.without_rowid { disk_add_key(&mut layout, &t.keys[pk], true) }
+        layout.keyed = layout.count
+        for col in 0..t.count {
+            if t.cols[col].generated == VIRTUAL_COLUMN || t.without_rowid && t.cols[col].pk { continue }
+            layout.cols[layout.count] = col
+            layout.collations[layout.count] = t.cols[col].collation
+            layout.spelling[layout.count] = t.cols[col].spelling
+            layout.count += 1
+        }
+    } else {
+        disk_add_key(&mut layout, key, false)
+        layout.keyed = layout.count
+        if t.without_rowid { disk_add_key(&mut layout, &t.keys[pk], true) } else { layout.count += 1 }
+    }
+    layout
+}
+
+// The PK has a name and ordinal, but no separate root page or schema row.
+fn disk_secondary_count(t: &Table) -> usize {
+    if t.without_rowid && t.nkey > 0 { t.nkey - 1 } else { t.nkey }
+}
+
+fn disk_root_offset(t: &Table, ordinal: usize) -> usize {
+    if ordinal == 0 || !t.without_rowid { return ordinal }
+    let pk = primary_key(t)
+    if pk + 1 == ordinal { return 0 }
+    if pk + 1 < ordinal { return ordinal - 1 }
+    ordinal
+}
+
+fn disk_field_equal(encoding: u32, value: Cell, field: Cell) -> bool {
+    if encoding >= 2 && value.kind == Kind.Text && field.kind == Kind.Text {
+        return disk_utf16_equal(data(value), data(field), encoding)
+    }
+    compare(value, field) == 0
+}
+
+fn unpack_primary(db: &mut Store, cursor: &DiskCursor, values: &[Cell]) -> Result<(), Error> {
+    let layout = &cursor.layout
+    if values.len() < layout.keyed || values.len() > layout.count { return Err(malformed()) }
+    if db.nr >= MAX_ROWS { return Err(Error.TooLarge) }
+    let t = &db.tables[cursor.table]
+    let pk = primary_key(t)
+    if pk == NO || layout.keyed == 0 { return Err(malformed()) }
+    var row = EMPTY_ROW
+    row.table = cursor.table
+    // These are private row handles. They never enter a file record.
+    row.id = (db.nr - cursor.start + 1) as i64
+    var present: [bool; MAX_COLUMNS] = [false; MAX_COLUMNS]
+    for k in 0..values.len() {
+        let c = layout.cols[k]
+        let v = values[k]
+        if k < layout.keyed && v.kind == Kind.Null { return Err(malformed()) }
+        if present[c] {
+            if !disk_field_equal(db.encoding, row.cells[c], v) { return Err(malformed()) }
+            continue
+        }
+        present[c] = true
+        row.cells[c] = if v.kind == Kind.Text && db.encoding >= 2 {
+            disk_utf16_read(&mut db.pool, data(v), db.encoding)?
+        } else { copy_cell(&mut db.pool, v)? }
+    }
+    for j in 0..t.count {
+        if t.cols[j].generated == VIRTUAL_COLUMN { continue }
+        if !present[j] {
+            row.cells[j] = coerce(&mut db.pool, column_affinity(t, j), t.cols[j].default_value)?
+        } else if row.cells[j].kind == Kind.Integer && column_affinity(t, j) == Affinity.Real {
+            row.cells[j] = real_cell(row.cells[j].i as f64)
+        }
+        if t.cols[j].required && row.cells[j].kind == Kind.Null { return Err(malformed()) }
+        strict_check(t, j, row.cells[j])?
+    }
+    db.rows[db.nr] = row
+    generate_fields(db, db.nr, true)?
+    if db.nr > cursor.start && disk_key_compare(db, db.nr - 1, db.nr, &t.keys[pk]) >= 0 { return Err(malformed()) }
+    db.nr += 1
+    Ok(())
+}

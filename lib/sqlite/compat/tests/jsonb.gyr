@@ -1,0 +1,94 @@
+use sqlite
+use std.str
+
+#[test]
+fn binary_json_round_trip_and_edits() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE docs(v BLOB); INSERT INTO docs VALUES(jsonb('{a:1,b:[true,null,false]}'))").unwrap()
+    var s = sqlite.query(&mut db, "SELECT hex(v), json_valid(v),json_valid(v,8), jsonb_extract(v,'$.a'),typeof(jsonb_extract(v,'$.b')),json(v->'b') FROM docs").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "AC1761133117623B010002"))
+    assert(sqlite.integer(&s, 1).unwrap() == 0 && sqlite.integer(&s, 2).unwrap() == 1)
+    assert(sqlite.integer(&s, 3).unwrap() == 1 && str.eq(sqlite.text(&s, 4).unwrap(), "blob"))
+    assert(str.eq(sqlite.text(&s, 5).unwrap(), "[true,null,false]"))
+    sqlite.finalize(s).unwrap()
+    sqlite.exec(&mut db, "UPDATE docs SET v=jsonb_set(jsonb_remove(v,'$.a'),'$.b[#]',jsonb_object('k',42))").unwrap()
+    var q = sqlite.query(&mut db, "SELECT json(e.value),typeof(e.value) FROM docs d, jsonb_each(d.v) AS e").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(str.eq(sqlite.text(&q, 0).unwrap(), "[true,null,false,{\"k\":42}]"))
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "blob"))
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn binary_lengths_and_validation() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.query(&mut db, "SELECT json_valid(x'1BFF',4),json_valid(x'1BFF',8),json_valid(x'FF',8),json_valid(x'FBFFFFFFFFFFFFFFFF',8),json(x'DB00021331'),json_valid(x'2C1331',8),json_valid(x'1B17',8)").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 1)
+    for i in 1..7 {
+        if i == 4 { assert(str.eq(sqlite.text(&s, i).unwrap(), "[1]")) } else { assert(sqlite.integer(&s, i).unwrap() == 0) }
+    }
+    sqlite.finalize(s).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT json(x'1BFF')").is_err())
+    assert(sqlite.exec(&mut db, "SELECT json_valid('[]',0)").is_err())
+    var q = sqlite.query(&mut db, "SELECT length(jsonb_extract(jsonb_array(printf('%070000d',1)),'$[0]'))").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == 70000)
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn extended_input_and_canonical_output() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT json_valid(?1),json_valid(?1,2),json(?1),json_valid('[,]',2),json_valid('[1 2]',2),json_valid('/*',2)", &[sqlite.Value.Text("{unquoted: 'a\\x2fb',/*ok*/ n:0x1f, items:[.25,+4.,NaN,],}")]).unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 0 && sqlite.integer(&q, 1).unwrap() == 1)
+    assert(str.eq(sqlite.text(&q, 2).unwrap(), "{\"unquoted\":\"a\\u002fb\",\"n\":31,\"items\":[0.25,4.0,null]}"))
+    for i in 3..6 { assert(sqlite.integer(&q, i).unwrap() == 0) }
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn json5_whitespace_comments_and_escapes() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT json(?1),json_error_position(?1),json_valid(?1),json_valid(?1,2),json(?2),json_valid(?3,2),json_valid('[-NaN]',2),json_valid('[+QNaN]',2),json('[-Inf,0x10000000000000000]')", &[sqlite.Value.Text("\u{feff}{π\u{a0}/*key*/: 'a\tb', // ignore\u{2028}\\u0041: 'c\\\u{2029}d', y\u{3000}:2}"), sqlite.Value.Text("[\"a\nb\",'\\0z','\\x41','\\v']"), sqlite.Value.Text("['\\01']")]).unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(str.eq(sqlite.text(&q, 0).unwrap(), "{\"π\":\"a\\tb\",\"\\u0041\":\"cd\",\"y\":2}"))
+    assert(sqlite.integer(&q, 1).unwrap() == 0)
+    assert(sqlite.integer(&q, 2).unwrap() == 0 && sqlite.integer(&q, 3).unwrap() == 1)
+    assert(str.eq(sqlite.text(&q, 4).unwrap(), "[\"a\\nb\",\"\\u0000z\",\"\\u0041\",\"\\u000b\"]"))
+    for i in 5..8 { assert(sqlite.integer(&q, i).unwrap() == 0) }
+    assert(str.eq(sqlite.text(&q, 8).unwrap(), "[-9e999,9.0e999]"))
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn jsonb_numeric_types_and_raw_text5() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT json_valid(x'1531',8),json_valid(x'1631',8),json_valid(x'1431',8),json_valid(x'34307841',8),json_valid(x'35312e35',8),json_valid(x'26312e',8),json_valid(x'233031',8),json_valid(x'263165',8),json_valid(x'162e',8),json(x'4b39612262'),json(x'4b39610a62'),hex(jsonb(x'db00021331')),hex(jsonb(x'1bff'))").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    for i in 0..9 { assert(sqlite.integer(&q, i).unwrap() == if i >= 3 && i < 7 { 1 } else { 0 }) }
+    assert(str.eq(sqlite.text(&q, 9).unwrap(), "[\"a\\\"b\"]"))
+    assert(str.eq(sqlite.text(&q, 10).unwrap(), "[\"a\\nb\"]"))
+    assert(str.eq(sqlite.text(&q, 11).unwrap(), "DB00021331"))
+    assert(str.eq(sqlite.text(&q, 12).unwrap(), "1BFF"))
+    sqlite.finalize(q).unwrap()
+    // Binary validation accepts high bytes and lone surrogates, but a
+    // Unicode escape must contain exactly four hexadecimal digits.
+    var u = sqlite.query(&mut db, "SELECT json_valid(x'1780',8),json_error_position(x'19ff'),json_valid(x'685c7544383030',8),json_valid(x'685c7567676767',8),json_valid(x'385c7530',8)").unwrap()
+    assert(sqlite.step(&mut u).unwrap())
+    assert(sqlite.integer(&u, 0).unwrap() == 1 && sqlite.integer(&u, 1).unwrap() == 0)
+    assert(sqlite.integer(&u, 2).unwrap() == 1)
+    assert(sqlite.integer(&u, 3).unwrap() == 0 && sqlite.integer(&u, 4).unwrap() == 0)
+    sqlite.finalize(u).unwrap()
+    var t = sqlite.query(&mut db, "SELECT json_valid(x'c000',4),json_valid(x'c000',8),json_error_position(x'2bc100'),json(x'c200')").unwrap()
+    assert(sqlite.step(&mut t).unwrap())
+    assert(sqlite.integer(&t, 0).unwrap() == 1 && sqlite.integer(&t, 1).unwrap() == 0)
+    assert(sqlite.integer(&t, 2).unwrap() == 2 && str.eq(sqlite.text(&t, 3).unwrap(), "false"))
+    sqlite.finalize(t).unwrap()
+    sqlite.close(db).unwrap()
+}

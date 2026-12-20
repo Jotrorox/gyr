@@ -1,0 +1,94 @@
+// SQLite's Windows VFS uses mandatory LockFileEx byte ranges and a
+// file-backed, shared mapping for the WAL index (src/os_win.c).
+use hal.host
+use hal.host.{Fd, Errno}
+use hal.cpu
+use os.sys
+use std.bytes
+
+const SYNC_DIRECTORY: bool = false
+// Long-lived rollback leases require POSIX in-place lock conversion.
+// Windows rollback writers instead lock the whole lock-byte page at commit.
+const RANGE_LEASES: bool = false
+
+fn lock_position(offset: u64) -> Overlapped {
+    Overlapped { internal: 0, internal_high: 0, offset: offset as u32, offset_high: (offset >> 32) as u32, event: 0 }
+}
+
+fn range_lock(fd: &Fd, offset: u64, len: u64, exclusive: bool) -> Result<(), Errno> {
+    let pos = lock_position(offset)
+    // LOCKFILE_FAIL_IMMEDIATELY, plus LOCKFILE_EXCLUSIVE_LOCK on writes.
+    let flags: u32 = if exclusive { 3 } else { 1 }
+    if sys_LockFileEx(handle_of(fd), flags, 0, len as u32, (len >> 32) as u32, host.addr_of(&pos)) == 0 {
+        let code = sys_GetLastError()
+        if code == 33 { return Err(Errno { code: sys.EAGAIN }) } // ERROR_LOCK_VIOLATION
+        return Err(errno_of(code))
+    }
+    Ok(())
+}
+
+fn range_unlock(fd: &Fd, offset: u64, len: u64) -> Result<(), Errno> {
+    let pos = lock_position(offset)
+    if sys_UnlockFileEx(handle_of(fd), 0, len as u32, (len >> 32) as u32, host.addr_of(&pos)) == 0 {
+        return Err(last_errno())
+    }
+    Ok(())
+}
+
+// Win32 has no F_GETLK. Probe the dead-man switch without waiting.
+// A stale mapping is checked again under exclusive DMS in retire_mapping.
+fn dms_in_use(fd: &Fd) -> Result<bool, Errno> {
+    if let Err(e) = range_lock(fd, SHM_DMS, 1, true) {
+        if e.code == sys.EAGAIN { return Ok(true) }
+        return Err(e)
+    }
+    range_unlock(fd, SHM_DMS, 1)?
+    Ok(false)
+}
+
+fn lock_checkpoint(shm: &Fd, timeout: i32) -> Result<(), Error> {
+    // UnlockFileEx requires an exact match. Keep WRITE and DMS locked
+    // while converting our shared checkpoint/recovery pair to exclusive.
+    // The caller re-reads both headers after all seven locks are held.
+    if range_unlock(shm, SHM_CHECKPOINT, 2).is_err() { return Err(io_failure()) }
+    wait_range(shm, SHM_CHECKPOINT, 7, true, timeout)
+}
+
+// ReadFile and WriteFile observe mandatory lock bytes inside the header
+// and are not guaranteed coherent with native SQLite's mapped views.
+// Map from zero to avoid Windows allocation-granularity restrictions.
+fn read_index_at(shm: &Fd, out: &mut [u8], offset: usize) -> Result<(), Error> {
+    assert(offset % 4 == 0 && out.len() % 4 == 0)
+    let len = offset + out.len()
+    let addr = match sys.map(shm, len, false) {
+        Ok(v) => v,
+        Err(_) => return Err(io_failure()),
+    }
+    let words = host.view_as<u32, usize>(&addr, addr + offset, out.len() / 4)
+    for i in 0..words.len() {
+        if offset == 0 && i == 12 { cpu.fence() }
+        bytes.set_u32le(out, i * 4, words[i])
+    }
+    cpu.fence()
+    if sys.unmap(addr, len).is_err() { return Err(io_failure()) }
+    Ok(())
+}
+
+fn write_at(shm: &Fd, buf: &[u8], offset: usize) -> Result<(), Error> {
+    assert(offset % 4 == 0 && buf.len() % 4 == 0)
+    let len = offset + buf.len()
+    // PAGE_READWRITE and FILE_MAP_WRITE. The regular writable os.sys
+    // mapping is copy-on-write and would hide new frames from peers.
+    let map = sys_CreateFileMappingW(handle_of(shm), 0, 4, 0, 0, 0)
+    if map == 0 { return Err(io_failure()) }
+    var addr = sys_MapViewOfFile(map, 2, 0, 0, len)
+    let _ = sys_CloseHandle(map)
+    if addr == 0 { return Err(io_failure()) }
+    let base = addr + offset
+    let words = host.view_mut_as<u32, usize>(&mut addr, base, buf.len() / 4)
+    cpu.fence()
+    for i in 0..words.len() { words[i] = bytes.get_u32le(buf, i * 4) }
+    cpu.fence()
+    if sys.unmap(addr, len).is_err() { return Err(io_failure()) }
+    Ok(())
+}

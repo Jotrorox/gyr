@@ -1,0 +1,8 @@
+[project]
+name = "sqlite_fts_tests"
+
+[target]
+host = "native"
+
+[deps]
+sqlite = { lib = "sqlite" }

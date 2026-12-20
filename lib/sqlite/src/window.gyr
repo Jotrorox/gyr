@@ -1,0 +1,433 @@
+// Each OVER clause has its own stable order. Keep the original pair index
+// alongside the sort keys so unrelated windows cannot reorder one another.
+use std.str
+
+enum WindowFn { RowNumber, Rank, DenseRank, PercentRank, CumeDist, Ntile, Lag, Lead, First, Last, Nth, Aggregate }
+enum FrameUnit { Rows, Groups, Range }
+enum FrameExclusion { None, Current, Group, Ties }
+enum EdgeKind { First, Before, Current, After, Last }
+struct FrameEdge { kind: EdgeKind, distance: usize, amount: Cell }
+const FRAME_START: FrameEdge = FrameEdge { kind: EdgeKind.First, distance: 0, amount: NIL }
+const FRAME_CURRENT: FrameEdge = FrameEdge { kind: EdgeKind.Current, distance: 0, amount: NIL }
+struct WindowPlan {
+    kind: WindowFn,
+    args: [SqlRange; ..3],
+    filter: SqlRange,
+    partition: [SqlRange; ..MAX_SORT_TERMS],
+    partition_directions: [SqlDirection; MAX_SORT_TERMS],
+    order: [SqlRange; ..MAX_SORT_TERMS],
+    directions: [SqlDirection; MAX_SORT_TERMS],
+    unit: FrameUnit,
+    exclude: FrameExclusion,
+    start: FrameEdge,
+    end: FrameEdge,
+}
+
+fn named_window(q: &Context, definitions: SqlRange, name: usize) -> Result<SqlRange, Error> {
+    var body = NO_RANGE
+    var i = definitions.lo
+    while i < definitions.hi {
+        if i + 3 >= definitions.hi || !sql_ref(q, i) || !is(q, i + 1, "as") { return Err(syntax()) }
+        let close = end_group(q, i + 2, definitions.hi)?
+        if name != NO && str.eq_ignore_case(word(q, name), word(q, i)) { body = SqlRange { lo: i + 3, hi: close } }
+        if close + 1 == definitions.hi { break }
+        if close + 2 == definitions.hi || !is(q, close + 1, ",") { return Err(syntax()) }
+        i = close + 2
+    }
+    if name != NO && body.hi == 0 { return Err(sql_error(1, "no such window")) }
+    Ok(body)
+}
+
+// A window definition may extend an earlier definition. Keep separate
+// token ranges for each clause, since inherited clauses are not contiguous.
+struct WindowSpec { partition: SqlRange, order: SqlRange, frame: SqlRange }
+const EMPTY_WINDOW_SPEC: WindowSpec = WindowSpec { partition: NO_RANGE, order: NO_RANGE, frame: NO_RANGE }
+
+fn extend_window(q: &Context, definitions: SqlRange, input: SqlRange, direct: bool) -> Result<WindowSpec, Error> {
+    var body = input
+    var defs = definitions
+    var result = EMPTY_WINDOW_SPEC
+    var outer = direct
+    var derived = false
+    loop {
+        var i = body.lo
+        let base = i < body.hi && sql_ref(q, i) && !is(q, i, "partition") && !is(q, i, "order") && !is(q, i, "groups") && !is(q, i, "rows") && !is(q, i, "range")
+        if base { i += 1 }
+        let frame = sql_find(q, i, sql_find(q, i, sql_find(q, i, body.hi, "groups"), "rows"), "range")
+        if frame < body.hi {
+            if derived { return Err(sql_error(1, "cannot override frame specification of window")) }
+            result.frame = SqlRange { lo: frame, hi: body.hi }
+        }
+        let order = sql_find(q, i, frame, "order")
+        if i < order {
+            if base { return Err(sql_error(1, "cannot override PARTITION clause of window")) }
+            result.partition = SqlRange { lo: i, hi: order }
+        }
+        if order < frame {
+            if result.order.hi != 0 { return Err(sql_error(1, "cannot override ORDER BY clause of window")) }
+            result.order = SqlRange { lo: order, hi: frame }
+        }
+        if !base { break }
+        // Names inside a definition only see earlier definitions. This
+        // also bounds the walk in the presence of cyclic references.
+        if !outer { defs.hi = if body.lo == defs.lo + 3 { defs.lo } else { body.lo - 4 } }
+        if outer {
+            body = named_window(q, defs, body.lo)?
+        } else {
+            let prior = named_window(q, defs, body.lo)
+            if prior.is_err() { break }
+            body = prior?
+        }
+        derived = true
+        outer = false
+    }
+    Ok(result)
+}
+
+fn window_spec(q: &Context, defs: SqlRange, lo: usize, hi: usize) -> Result<WindowSpec, Error> {
+    if lo + 1 == hi && sql_ref(q, lo) {
+        return extend_window(q, defs, named_window(q, defs, lo)?, false)
+    }
+    if end_group(q, lo, hi)? != hi - 1 { return Err(syntax()) }
+    extend_window(q, defs, SqlRange { lo: lo + 1, hi: hi - 1 }, true)
+}
+
+// Window calls can appear inside a scalar expression or only in the
+// outer ORDER BY. Record the full call span so the expression evaluator
+// can use its value without confusing its arguments with ordinary fields.
+fn collect_windows(q: &Context, p: &mut SelectPlan, lo: usize, hi: usize, projection: bool) -> Result<usize, Error> {
+    var first = NO
+    var i = lo
+    while i + 1 < hi {
+        if is(q, i, "(") && subquery_start(q, i + 1) {
+            i = end_group(q, i, hi)? + 1
+            continue
+        }
+        if !sql_ref(q, i) || !is(q, i + 1, "(") { i += 1; continue }
+        var over = end_group(q, i + 1, hi)? + 1
+        if over < hi && is(q, over, "filter") && sql_aggregate_name(q, i) { over = end_group(q, over + 1, hi)? + 1 }
+        if over >= hi || !is(q, over, "over") {
+            if projection && sql_aggregate_name(q, i) { p.aggregate = true }
+            i += 1
+            continue
+        }
+        if over + 1 >= hi { return Err(syntax()) }
+        let end = if sql_ref(q, over + 1) { over + 2 } else { end_group(q, over + 1, hi)? + 1 }
+        if first == NO { first = over }
+        if p.scope.outputs.len() == MAX_RESULT_COLUMNS { return Err(sql_error(1, "too many window functions (maximum 64)")) }
+        p.scope.outputs.push(SqlOutput { expr: SqlRange { lo: i, hi: end }, over: over, value: NIL })
+        i = end
+    }
+    Ok(first)
+}
+
+fn window_kind(q: &Context, pos: usize) -> Result<WindowFn, Error> {
+    if is(q, pos, "row_number") { return Ok(WindowFn.RowNumber) }
+    if is(q, pos, "rank") { return Ok(WindowFn.Rank) }
+    if is(q, pos, "dense_rank") { return Ok(WindowFn.DenseRank) }
+    if is(q, pos, "percent_rank") { return Ok(WindowFn.PercentRank) }
+    if is(q, pos, "cume_dist") { return Ok(WindowFn.CumeDist) }
+    if is(q, pos, "ntile") { return Ok(WindowFn.Ntile) }
+    if is(q, pos, "lag") { return Ok(WindowFn.Lag) }
+    if is(q, pos, "lead") { return Ok(WindowFn.Lead) }
+    if is(q, pos, "first_value") { return Ok(WindowFn.First) }
+    if is(q, pos, "last_value") { return Ok(WindowFn.Last) }
+    if is(q, pos, "nth_value") { return Ok(WindowFn.Nth) }
+    if sql_aggregate_name(q, pos) { return Ok(WindowFn.Aggregate) }
+    Err(sql_error(1, "invalid window function"))
+}
+
+fn frame_edge(db: &Store, q: &mut Context, unit: FrameUnit, lo: usize, hi: usize, checking: bool) -> Result<FrameEdge, Error> {
+    if lo + 2 > hi { return Err(syntax()) }
+    if hi == lo + 2 && is(q, lo, "current") && is(q, lo + 1, "row") { return Ok(FRAME_CURRENT) }
+    let before = is(q, hi - 1, "preceding")
+    if !before && !is(q, hi - 1, "following") { return Err(syntax()) }
+    if lo + 2 == hi && is(q, lo, "unbounded") {
+        return Ok(FrameEdge { kind: if before { EdgeKind.First } else { EdgeKind.Last }, distance: 0, amount: NIL })
+    }
+    // Resolve constant expressions without a source table. Parameters are
+    // rebound between executions, so check the value only at execution.
+    var scope = EMPTY_SCOPE
+    scope.checking = checking
+    let value = sql_expr(db, q, &scope, [NO, NO], &[], lo, hi - 1, 0)?
+    let v = if checking { int_cell(0) } else { coerce(&mut q.pool, Affinity.Numeric, value)? }
+    if v.kind != Kind.Integer && v.kind != Kind.Real || sql_float(v) < 0.0 { return Err(sql_error(1, "frame offset must be a non-negative number")) }
+    if unit != FrameUnit.Range && v.kind != Kind.Integer { return Err(sql_error(1, "frame offset must be a non-negative integer")) }
+    let distance = if sql_float(v) > MAX_ROWS as f64 { MAX_ROWS + 1 } else { sql_float(v) as usize }
+    Ok(FrameEdge { kind: if before { EdgeKind.Before } else { EdgeKind.After }, distance: distance, amount: v })
+}
+
+fn window_frame(db: &Store, q: &mut Context, w: &mut WindowPlan, lo: usize, limit: usize, checking: bool) -> Result<(), Error> {
+    let hi = sql_find(q, lo + 1, limit, "exclude")
+    if hi < limit {
+        if hi + 2 == limit && is(q, hi + 1, "group") { w.exclude = FrameExclusion.Group } else if hi + 2 == limit && is(q, hi + 1, "ties") { w.exclude = FrameExclusion.Ties } else if hi + 3 == limit && is(q, hi + 1, "current") && is(q, hi + 2, "row") { w.exclude = FrameExclusion.Current } else if hi + 3 != limit || !is(q, hi + 1, "no") || !is(q, hi + 2, "others") { return Err(syntax()) }
+    }
+    if is(q, lo, "rows") { w.unit = FrameUnit.Rows } else if is(q, lo, "groups") { w.unit = FrameUnit.Groups }
+    if is(q, lo + 1, "between") {
+        let middle = sql_find(q, lo + 2, hi, "and")
+        if middle == hi { return Err(syntax()) }
+        w.start = frame_edge(db, q, w.unit, lo + 2, middle, checking)?
+        w.end = frame_edge(db, q, w.unit, middle + 1, hi, checking)?
+    } else {
+        w.start = frame_edge(db, q, w.unit, lo + 1, hi, checking)?
+    }
+    if w.start.kind == EdgeKind.Last || w.end.kind == EdgeKind.First || w.start.kind == EdgeKind.After && w.end.kind != EdgeKind.After && w.end.kind != EdgeKind.Last || w.start.kind == EdgeKind.Current && w.end.kind == EdgeKind.Before { return Err(syntax()) }
+    Ok(())
+}
+
+fn window_plan(db: &Store, q: &mut Context, p: &SelectPlan, f: SqlOutput) -> Result<WindowPlan, Error> {
+    let lo = f.expr.lo
+    let hi = f.expr.hi
+    let kind = window_kind(q, lo)?
+    var w = WindowPlan { kind: kind, args: [], filter: NO_RANGE, partition: [], partition_directions: ASCENDING, order: [], directions: ASCENDING, unit: FrameUnit.Range, exclude: FrameExclusion.None, start: FRAME_START, end: FRAME_CURRENT }
+    if f.over + 1 >= hi || is(q, lo + 2, "distinct") { return Err(syntax()) }
+    let scope = p.scope
+    if kind == WindowFn.Aggregate {
+        let arg_end = end_group(q, lo + 1, f.over)?
+        if sql_find(q, lo + 2, arg_end, "order") < arg_end { return Err(syntax()) }
+        if scope.checking {
+            var state = EMPTY_AGGREGATE
+            let _ = sql_aggregate(db, q, &scope, &[], lo, f.over, 0, &mut state, window = true)?
+        }
+        let start = if is(q, lo + 2, "all") { lo + 3 } else { lo + 2 }
+        if start != arg_end && !is(q, start, "*") {
+            let comma = sql_find(q, start, arg_end, ",")
+            w.args.push(SqlRange { lo: start, hi: comma })
+            if comma < arg_end { w.args.push(SqlRange { lo: comma + 1, hi: arg_end }) }
+        }
+        if arg_end + 1 != f.over { w.filter = SqlRange { lo: arg_end + 4, hi: f.over - 1 } }
+    } else {
+        let last = f.over - 1
+        var i = lo + 2
+        if is(q, last - 1, ",") { return Err(syntax()) }
+        while i < last {
+            if w.args.len() == 3 { return Err(syntax()) }
+            let j = sql_find(q, i, last, ",")
+            if scope.checking { let _ = sql_expr(db, q, &scope, [NO, NO], &[], i, j, 0)? }
+            w.args.push(SqlRange { lo: i, hi: j })
+            i = j + 1
+        }
+        let n = w.args.len()
+        let valid = match kind {
+            WindowFn.Lag | WindowFn.Lead => n > 0,
+            WindowFn.First | WindowFn.Last | WindowFn.Ntile => n == 1,
+            WindowFn.Nth => n == 2,
+            _ => n == 0,
+        }
+        if !valid { return Err(sql_error(1, "wrong number of arguments to window function")) }
+    }
+    let spec = window_spec(q, p.windows, f.over + 1, hi)?
+    if spec.frame.hi != 0 { window_frame(db, q, &mut w, spec.frame.lo, spec.frame.hi, scope.checking)? }
+    if spec.partition.hi != 0 {
+        let body = spec.partition
+        let order = body.hi
+        if !is(q, body.lo, "partition") || !is(q, body.lo + 1, "by") || body.lo + 2 >= order || is(q, order - 1, ",") { return Err(syntax()) }
+        var i = body.lo + 2
+        while i < order {
+            if w.partition.len() == MAX_SORT_TERMS { return Err(Error.TooLarge) }
+            let j = sql_find(q, i, order, ",")
+            if scope.checking { let _ = sql_expr(db, q, &scope, [NO, NO], &[], i, j, 0)? }
+            w.partition_directions[w.partition.len()].collation = expr_collation(db, q, &scope, i, j)?
+            w.partition.push(SqlRange { lo: i, hi: j })
+            i = j + 1
+        }
+    }
+    if spec.order.hi != 0 {
+        var tail = EMPTY_PLAN
+        sql_tail(q, &mut tail, spec.order.lo, spec.order.hi, spec.order.hi)?
+        w.order = tail.order
+        w.directions = tail.directions
+        for i in 0..w.order.len() {
+            let e = w.order[i]
+            w.directions[i].collation = expr_collation(db, q, &scope, e.lo, e.hi)?
+            if scope.checking { let _ = sql_expr(db, q, &scope, [NO, NO], &[], e.lo, e.hi, 0)? }
+        }
+    }
+    if w.unit == FrameUnit.Range && (w.start.amount.kind != Kind.Null || w.end.amount.kind != Kind.Null) && w.order.len() != 1 {
+        return Err(sql_error(1, "RANGE with offset requires one ORDER BY expression"))
+    }
+    Ok(w)
+}
+
+// Frame bounds are half-open. Clip after converting the inclusive end
+// into an exclusive position, so "1 PRECEDING" can yield an empty frame.
+fn frame_position(edge: FrameEdge, pos: usize, n: usize, upper: bool) -> usize {
+    let here = if upper { pos + 1 } else { pos }
+    match edge.kind {
+        EdgeKind.First => 0,
+        EdgeKind.Last => n,
+        EdgeKind.Current => here,
+        EdgeKind.Before => here - here.min(edge.distance),
+        EdgeKind.After => n.min(here + edge.distance),
+    }
+}
+
+// Offset RANGE bounds use the ordering value, not a row count. The
+// underlying sort comparator also handles descending order and NULLs.
+fn range_position(encoding: u32, w: &WindowPlan, keys: &[SqlPair], edge: FrameEdge, i: usize, fallback: usize, upper: bool) -> usize {
+    let x = keys[i].keys[0]
+    if edge.amount.kind == Kind.Null || x.kind != Kind.Integer && x.kind != Kind.Real { return fallback }
+    var target = EMPTY_PAIR
+    let subtract = (edge.kind == EdgeKind.Before) != w.directions[0].descending
+    target.keys[0] = if subtract { sql_math("-", x, edge.amount) } else { sql_math("+", x, edge.amount) }
+    var lo: usize = 0
+    var hi = keys.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let cmp = sql_compare_keys(encoding, &keys[mid], &target, 1, w.directions)
+        if cmp < 0 || upper && cmp == 0 { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+fn window_value(db: &Store, q: &mut Context, p: &SelectPlan, group: &[SqlPair], expr: SqlRange) -> Result<Cell, Error> {
+    let rows: [usize; 2] = if group.len() == 0 { [NO, NO] } else { group[0].rows }
+    sql_expr(db, q, &p.scope, rows, group, expr.lo, expr.hi, 0)
+}
+
+fn offset_target(value: Cell, pos: usize, n: usize, lag: bool) -> usize {
+    let v = sql_numeric(value)
+    if v.kind != Kind.Integer && v.kind != Kind.Real { return NO }
+    let delta = sql_float(v)
+    if delta < -(n as f64) || delta > n as f64 || delta != delta.trunc() { return NO }
+    let target = if lag { pos as i64 - delta as i64 } else { pos as i64 + delta as i64 }
+    if target < 0 || target >= n as i64 { NO } else { target as usize }
+}
+
+fn window_cell(q: &mut Context, w: &WindowPlan, rows: &[SqlPair], i: usize, peers: &[usize], g: usize, frame: &[SqlPair]) -> Result<Cell, Error> {
+    let n = rows.len()
+    match w.kind {
+        WindowFn.RowNumber => Ok(int_cell(i as i64 + 1)),
+        WindowFn.Rank => Ok(int_cell(peers[g] as i64 + 1)),
+        WindowFn.DenseRank => Ok(int_cell(g as i64 + 1)),
+        WindowFn.PercentRank => Ok(real_cell(if n == 1 { 0.0 } else { peers[g] as f64 / (n - 1) as f64 })),
+        WindowFn.CumeDist => Ok(real_cell(peers[g + 1] as f64 / n as f64)),
+        WindowFn.Ntile => {
+            let count = sql_integer(rows[0].keys[0])
+            if count <= 0 { return Err(sql_error(1, "argument of ntile must be a positive integer")) }
+            let buckets = n.min(count as usize)
+            let size = n / buckets
+            let extra = n % buckets
+            let cutoff = (size + 1) * extra
+            let bucket = if i < cutoff { i / (size + 1) } else { extra + (i - cutoff) / size }
+            Ok(int_cell(bucket as i64 + 1))
+        }
+        WindowFn.Lag | WindowFn.Lead => {
+            let offset = if w.args.len() > 1 { rows[i].keys[1] } else { int_cell(1) }
+            let target = offset_target(offset, i, n, w.kind == WindowFn.Lag)
+            if target != NO { return Ok(rows[target].keys[0]) }
+            if w.args.len() == 3 { return Ok(rows[i].keys[2]) }
+            Ok(NIL)
+        }
+        WindowFn.First | WindowFn.Last | WindowFn.Nth => {
+            var target: usize = 0
+            if w.kind == WindowFn.Nth {
+                let value = rows[i].keys[1]
+                let k = coerce(&mut q.pool, Affinity.Numeric, value)?
+                if k.kind != Kind.Integer || k.i < 1 { return Err(sql_error(1, "second argument to nth_value must be a positive integer")) }
+                target = k.i as usize - 1
+            }
+            if target >= frame.len() { return Ok(NIL) }
+            if w.kind == WindowFn.Last { target = frame.len() - 1 }
+            Ok(frame[target].keys[0])
+        }
+        WindowFn.Aggregate => Err(syntax()),
+    }
+}
+
+fn window_partition(db: &Store, q: &mut Context, p: &SelectPlan, w: &WindowPlan, rows: &[SqlPair], keys: &[SqlPair], base: usize, col: usize) -> Result<(), Error> {
+    var peers: [usize; >..] = []
+    for i in 0..keys.len() {
+        if i == 0 || sql_compare_keys(db.encoding, &keys[i - 1], &keys[i], w.order.len(), w.directions) != 0 { peers.push(i) }
+    }
+    peers.push(keys.len())
+    var previous = NO_RANGE
+    var state = EMPTY_AGGREGATE
+    var result = NIL
+    var included: [SqlPair; >..<] = []
+    for g in 0..peers.len() - 1 {
+        for i in peers[g]..peers[g + 1] {
+            var first: usize = 0
+            var last: usize = 0
+            if w.unit == FrameUnit.Rows {
+                first = frame_position(w.start, i, rows.len(), false)
+                last = frame_position(w.end, i, rows.len(), true)
+            } else if w.unit == FrameUnit.Range {
+                first = if w.start.kind == EdgeKind.First { 0 } else { range_position(db.encoding, w, keys, w.start, i, peers[g], false) }
+                last = if w.end.kind == EdgeKind.Last { rows.len() } else { range_position(db.encoding, w, keys, w.end, i, peers[g + 1], true) }
+            } else {
+                first = peers[frame_position(w.start, g, peers.len() - 1, false)]
+                last = peers[frame_position(w.end, g, peers.len() - 1, true)]
+            }
+            if w.exclude != FrameExclusion.None {
+                included.clear()
+                for j in first.min(last)..last {
+                    let peer = j >= peers[g] && j < peers[g + 1]
+                    if w.exclude == FrameExclusion.Current && i == j || w.exclude == FrameExclusion.Group && peer || w.exclude == FrameExclusion.Ties && peer && i != j { continue }
+                    included.push(rows[j])
+                }
+                if w.kind == WindowFn.Aggregate {
+                    let f = p.scope.outputs[col]
+                    state = EMPTY_AGGREGATE
+                    result = sql_aggregate(db, q, &p.scope, &included, f.expr.lo, f.over, 0, &mut state, window = true)?
+                } else {
+                    result = window_cell(q, w, rows, i, &peers, g, &included)?
+                }
+            } else if w.kind == WindowFn.Aggregate {
+                if i == 0 || previous.lo != first || previous.hi != last {
+                    let f = p.scope.outputs[col]
+                    var start = first.min(last)
+                    if first == 0 && previous.lo == 0 && previous.hi <= last && !rebuild_aggregate(q, f.expr.lo) {
+                        start = previous.hi
+                    } else { state = EMPTY_AGGREGATE }
+                    result = sql_aggregate(db, q, &p.scope, &rows[start..last], f.expr.lo, f.over, 0, &mut state, window = true)?
+                    previous = SqlRange { lo: first, hi: last }
+                }
+            } else {
+                result = window_cell(q, w, rows, i, &peers, g, &rows[first.min(last)..last])?
+            }
+            q.rows[base + keys[i].rows[0]].cells[col] = result
+        }
+    }
+    Ok(())
+}
+
+// A group surviving HAVING supplies one input row to each window.
+// Materialize arguments before stepping a window aggregate. Its inner
+// aggregates may themselves need the shared aggregate workspace.
+fn project_window(db: &Store, q: &mut Context, p: &SelectPlan, pairs: &[SqlPair], groups: &[SqlRange], base: usize, col: usize, order: &mut [usize]) -> Result<(), Error> {
+    if groups.len() > MAX_ROWS - base { return Err(Error.TooLarge) }
+    let w = window_plan(db, q, p, p.scope.outputs[col])?
+    var keys: [SqlPair; >..] = []
+    for i in order {
+        var key = EMPTY_PAIR
+        key.rows[0] = i
+        let group = &pairs[groups[i].lo..groups[i].hi]
+        for j in 0..w.partition.len() { key.keys[j] = window_value(db, q, p, group, w.partition[j])? }
+        keys.push(key)
+    }
+    if w.partition.len() > 0 { sql_sort(db.encoding, &mut keys, w.partition.len(), w.partition_directions) }
+    var rows: [SqlPair; >..] = []
+    var i: usize = 0
+    while i < keys.len() {
+        var j = i + 1
+        while j < keys.len() && sql_compare_keys(db.encoding, &keys[i], &keys[j], w.partition.len(), w.partition_directions) == 0 { j += 1 }
+        for k in i..j {
+            let at = groups[keys[k].rows[0]]
+            for term in 0..w.order.len() { keys[k].keys[term] = window_value(db, q, p, &pairs[at.lo..at.hi], w.order[term])? }
+        }
+        if w.order.len() > 0 { sql_sort(db.encoding, &mut keys[i..j], w.order.len(), w.directions) }
+        for k in i..j {
+            order[k] = keys[k].rows[0]
+            let at = groups[order[k]]
+            let group = &pairs[at.lo..at.hi]
+            var values = EMPTY_PAIR
+            for arg in 0..w.args.len() { values.keys[arg] = window_value(db, q, p, group, w.args[arg])? }
+            if w.filter.hi != 0 { values.keys[2] = window_value(db, q, p, group, w.filter)? }
+            rows.push(values)
+        }
+        window_partition(db, q, p, &w, &rows[i..j], &keys[i..j], base, col)?
+        i = j
+    }
+    Ok(())
+}

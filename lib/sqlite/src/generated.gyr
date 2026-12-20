@@ -1,0 +1,107 @@
+use std.str
+
+// Use the codes that PRAGMA table_xinfo exposes.
+const VIRTUAL_COLUMN: u8 = 2
+const STORED_COLUMN: u8 = 3
+
+fn non_deterministic() -> Error { sql_error(1, "non-deterministic function in schema expression") }
+
+// Check an expression against the completed table, so references to later
+// columns work. Name resolution records dependencies even in CASE arms that
+// happen to be unreachable for the first row.
+fn deterministic_expression(db: &Store, q: &mut Context, t: usize, lo: usize, hi: usize) -> Result<(), Error> {
+    for i in lo..hi {
+        if tok(q, i).tag == Tag.Param || is(q, i, "select") || is(q, i, ".") {
+            return Err(sql_error(1, "invalid reference in schema expression"))
+        }
+        if !is(q, i + 1, "(") { continue }
+        if sql_aggregate_name(q, i) { return Err(sql_error(1, "aggregate in schema expression")) }
+        for name in ["random", "randomblob", "changes", "last_insert_rowid", "total_changes", "sqlite_version", "sqlite_source_id", "sqlite_compileoption_get", "sqlite_compileoption_used"] {
+            if str.eq_ignore_case(word(q, i), name) { return Err(non_deterministic()) }
+        }
+    }
+    q.dependencies = 0
+    q.stored_expression = true
+    validate_value(db, q, lo, hi, t, NO)
+}
+
+fn generation_plan(db: &mut Store, t: usize, q: &mut Context) -> Result<(), Error> {
+    q.forbid_rowid = true
+    let table = &mut db.tables[t]
+    var deps: [u64; MAX_COLUMNS] = [0; MAX_COLUMNS]
+    var pending: u64 = 0
+    var ordinary = false
+    for i in 0..table.count {
+        let c = &table.cols[i]
+        if c.generated == 0 { ordinary = true; continue }
+        if c.pk || c.default_sql.kind != Kind.Null { return Err(sql_error(1, "generated columns cannot have default values or be part of the primary key")) }
+        q.pool.used = 0
+        tokenize(q, data(c.generation_sql))?
+        deterministic_expression(db, q, t, 0, q.ntok)?
+        deps[i] = q.dependencies
+        pending = pending | (1 << i)
+    }
+    if !ordinary { return Err(sql_error(1, "must have at least one non-generated column")) }
+    table.generation_order = []
+    while pending != 0 {
+        let before = pending
+        for i in 0..table.count {
+            let bit: u64 = 1 << i
+            if (pending & bit) != 0 && (pending & deps[i]) == 0 {
+                table.generation_order.push(i)
+                pending = pending ^ bit
+            }
+        }
+        if pending == before { return Err(sql_error(1, "generated column loop")) }
+    }
+    Ok(())
+}
+
+fn prepare_generated(db: &mut Store, t: usize) -> Result<(), Error> {
+    for i in 0..db.tables[t].count {
+        if db.tables[t].cols[i].generated == 0 { continue }
+        var ptr = new_context()?
+        let result = generation_plan(db, t, context(&mut ptr))
+        free_context(ptr)
+        return result
+    }
+    Ok(())
+}
+
+// The in-memory image caches virtual values. Only ordinary and stored
+// columns appear in the table record. On read retain the stored values
+// exactly as supplied by the file, including for dependent expressions.
+fn compute_generated(db: &mut Store, row: usize, q: &mut Context, loading: bool) -> Result<(), Error> {
+    let t = &db.tables[db.rows[row].table]
+    q.stored_expression = true
+    for k in t.generation_order {
+        let col = &t.cols[k]
+        if loading && col.generated == STORED_COLUMN { continue }
+        q.pool.used = 0
+        tokenize(q, data(col.generation_sql))?
+        let value = eval(db, q, 0, q.ntok, row, NO)?
+        let v = coerce(&mut q.pool, column_affinity(t, k), value)?
+        db.rows[row].cells[k] = copy_cell(&mut db.pool, v)?
+        if loading {
+            if col.required && v.kind == Kind.Null { return Err(sql_error(1299, "NOT NULL constraint failed")) }
+            strict_check(t, k, v)?
+        }
+    }
+    Ok(())
+}
+
+fn generate_fields(db: &mut Store, row: usize, loading: bool) -> Result<(), Error> {
+    if db.tables[db.rows[row].table].generation_order.len() == 0 { return Ok(()) }
+    var ptr = new_context()?
+    let result = compute_generated(db, row, context(&mut ptr), loading)
+    free_context(ptr)
+    result
+}
+
+fn generated_candidate(db: &mut Store, candidate: &mut Row) -> Result<(), Error> {
+    if db.tables[candidate.table].generation_order.len() == 0 { return Ok(()) }
+    db.rows[db.nr] = candidate
+    generate_fields(db, db.nr, false)?
+    candidate = db.rows[db.nr]
+    Ok(())
+}

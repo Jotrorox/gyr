@@ -1,0 +1,104 @@
+use sqlite
+use std.str
+
+#[test]
+fn selective_join_streams_without_materializing_the_product() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(id INTEGER PRIMARY KEY,x); WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100) INSERT INTO t SELECT i,i+1 FROM n").unwrap()
+    var s = sqlite.query(&mut db, "SELECT a.id,b.id,c.id,d.id FROM t a,t d,t c,t b WHERE d.id=c.x AND a.id IN (1,4,10) AND c.id=b.x AND b.id=a.x AND abs(d.id-5)<5 ORDER BY 1,2,3,4,a.x,b.x,c.x,d.x").unwrap()
+    let expected: [i64; 2] = [1, 4]
+    for i in expected {
+        assert(sqlite.step(&mut s).unwrap())
+        for j in 0..4 { assert(sqlite.integer(&s, j).unwrap() == i as i64 + j as i64) }
+    }
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn sixty_four_sources_columns_and_predicates() {
+    var db = sqlite.memory().unwrap()
+    var names: [u8; >..] = []
+    var sql: [u8; >..] = []
+    var tables: [u8; >..] = []
+    var filter: [u8; >..] = []
+    for i in 0..64 {
+        var name: [u8; >..] = []
+        name.push(b't')
+        str.push_u64(&mut name, i as u64)
+        sql.extend("CREATE TABLE ")
+        sql.extend(&name)
+        sql.extend("(k); INSERT INTO ")
+        sql.extend(&name)
+        sql.extend(" VALUES(1),(2);")
+        if i != 0 { names.push(44); tables.push(44); filter.extend(" AND ") }
+        tables.extend(&name)
+        names.extend(&name)
+        names.extend(".k")
+        filter.extend(&name)
+        filter.extend(".k=")
+        if i == 0 { filter.push(b'2') } else {
+            filter.push(b't')
+            str.push_u64(&mut filter, (i - 1) as u64)
+            filter.extend(".k")
+        }
+    }
+    sqlite.exec(&mut db, &sql).unwrap()
+    var query_text: [u8; >..] = []
+    query_text.extend("SELECT ")
+    query_text.extend(&names)
+    query_text.extend(" FROM ")
+    query_text.extend(&tables)
+    query_text.extend(" WHERE ")
+    query_text.extend(&filter)
+    var s = sqlite.query(&mut db, &query_text).unwrap()
+    assert(sqlite.column_count(&s) == 64 && sqlite.step(&mut s).unwrap())
+    for i in 0..64 { assert(sqlite.integer(&s, i).unwrap() == 2) }
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn wide_having_window_and_values() {
+    var db = sqlite.memory().unwrap()
+    var aggregate: [u8; >..] = []
+    var windows: [u8; >..] = []
+    var values: [u8; >..] = []
+    aggregate.extend("SELECT ")
+    windows.extend("SELECT ")
+    values.extend("VALUES(")
+    for i in 0..64 {
+        if i != 0 { aggregate.push(44); windows.push(44); values.push(44) }
+        aggregate.extend("count(*) AS n")
+        str.push_u64(&mut aggregate, i as u64)
+        windows.extend("row_number() OVER ()")
+        values.push(49)
+    }
+    aggregate.extend(" HAVING n63=1")
+    values.push(41)
+    wide_result(&mut db, &aggregate)
+    wide_result(&mut db, &windows)
+    wide_result(&mut db, &values)
+    sqlite.exec(&mut db, "CREATE TABLE outbox(x)").unwrap()
+    var returning: [u8; >..] = []
+    returning.extend("INSERT INTO outbox VALUES(1) RETURNING ")
+    for i in 0..64 {
+        if i != 0 { returning.push(44) }
+        returning.push(42)
+    }
+    wide_result(&mut db, &returning)
+    returning.extend(",1")
+    assert(sqlite.exec(&mut db, &returning).is_err())
+    windows.extend(",1")
+    assert(sqlite.exec(&mut db, &windows).is_err())
+    sqlite.close(db).unwrap()
+}
+
+fn wide_result(db: &mut sqlite.Database, query: &[u8]) {
+    var s = sqlite.query(db, query).unwrap()
+    assert(sqlite.column_count(&s) == 64 && sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 63).unwrap() == 1)
+    sqlite.finalize(s).unwrap()
+}

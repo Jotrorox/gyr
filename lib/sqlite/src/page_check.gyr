@@ -1,0 +1,90 @@
+// SQLite page ownership includes unused pages. A free page must occur
+// exactly once in the trunk/leaf list and nowhere in a tree or overflow.
+use std.bytes
+use std.collections.vec
+
+const PTR_FREE: u8 = 2
+
+fn disk_free_page(image: &[u8], size: usize, seen: &mut [u8], pg: usize) -> Result<(), Error> {
+    if pg <= 1 || pg > seen.len() || seen[pg - 1] != 0 { return Err(malformed()) }
+    check_map(image, size, pg, PTR_FREE, 0)?
+    seen[pg - 1] = 1
+    Ok(())
+}
+
+fn disk_freelist(image: &[u8], size: usize, seen: &mut [u8], count: usize) -> Result<(), Error> {
+    let usable = size - image[20] as usize
+    var trunk = bytes.get_u32be(image, 32) as usize
+    var n: usize = 0
+    while trunk != 0 {
+        disk_free_page(image, size, seen, trunk)?
+        let base = (trunk - 1) * size
+        let leaves = bytes.get_u32be(image, base + 4) as usize
+        if leaves > usable / 4 - 2 { return Err(malformed()) }
+        n += leaves + 1
+        if n > count { return Err(malformed()) }
+        for j in 0..leaves {
+            disk_free_page(image, size, seen, bytes.get_u32be(image, base + 8 + j * 4) as usize)?
+        }
+        trunk = bytes.get_u32be(image, base) as usize
+    }
+    if n != count { return Err(malformed()) }
+    let largest = bytes.get_u32be(image, 52) as usize
+    for i in 1..seen.len() {
+        let map = largest != 0 && map_page(i + 1, usable) == i + 1
+        if map {
+            if i + 1 == largest || i + 1 == seen.len() { return Err(malformed()) }
+        } else if seen[i] == 0 { return Err(malformed()) }
+    }
+    Ok(())
+}
+
+// Physical cell order need not match rowid or key order. Once each
+// local extent is known, merge in freeblocks and account for every byte
+// in the cell content area, including any fragmented space.
+struct DiskExtent { lo: usize, hi: usize }
+
+fn disk_content(page: &[u8], h: usize, first: usize, header: usize, count: usize) -> Result<(), Error> {
+    let typ = page[h]
+    var ranges: [DiskExtent; >..] = []
+    for i in 0..count {
+        let start = bytes.get_u16be(page, header + i * 2) as usize
+        if start < first || start > page.len() - 4 { return Err(malformed()) }
+        var at = start
+        if typ == 5 || typ == 2 { at += 4 }
+        if typ == 5 {
+            let _ = disk_read_varint(page, &mut at)?
+        } else {
+            let n = disk_read_varint(page, &mut at)? as usize
+            if n > DISK_MAX { return Err(malformed()) }
+            if typ == 13 { let _ = disk_read_varint(page, &mut at)? }
+            let local = disk_local(n, page.len(), typ != 13)
+            at += local
+            if n > local { at += 4 }
+        }
+        if at < start + 4 { at = start + 4 }
+        ranges.push(DiskExtent { lo: start, hi: at })
+    }
+    let fragmented = page[h + 7] as usize
+    if fragmented > 60 { return Err(malformed()) }
+    var off = bytes.get_u16be(page, h + 1) as usize
+    while off != 0 {
+        if off < first || off > page.len() - 4 { return Err(malformed()) }
+        let length = bytes.get_u16be(page, off + 2) as usize
+        if length < 4 || length > page.len() - off { return Err(malformed()) }
+        let next = bytes.get_u16be(page, off) as usize
+        if next != 0 && next < off + length { return Err(malformed()) }
+        ranges.push(DiskExtent { lo: off, hi: off + length })
+        off = next
+    }
+    vec.sort(&mut ranges, fn(a: DiskExtent, b: DiskExtent) -> bool { a.lo < b.lo })
+    var end = first
+    var gaps: usize = 0
+    for area in ranges {
+        if area.lo < end || area.hi > page.len() { return Err(malformed()) }
+        gaps += area.lo - end
+        end = area.hi
+    }
+    if gaps + page.len() - end != fragmented { return Err(malformed()) }
+    Ok(())
+}

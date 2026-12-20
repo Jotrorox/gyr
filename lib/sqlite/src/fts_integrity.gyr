@@ -1,0 +1,95 @@
+// Decode the existing doclists before checking them against independently
+// tokenized content. Checking must never repair or replace a damaged index.
+
+fn fts_check_row(db: &Store, t: &Table, row: &Row, sizes: usize, pool: &mut Pool, expected: &mut [FtsToken; >..], totals: &mut [usize]) -> Result<(), Error> {
+    let n = if sizes == NO { NO } else { locate_row(db, sizes, row.id) }
+    if sizes != NO && n == NO { return Err(malformed()) }
+    let sizes_blob = if n == NO { NIL } else { db.rows[n].cells[1] }
+    var cursor: usize = 0
+    var at: usize = 0
+    for j in 0..t.count {
+        let start = expected.len()
+        if fts_contentless(t) {
+            fts_unpack(row.cells[t.count], &mut at, row.id, j, expected)?
+        } else if (t.coords & (1 << j)) == 0 {
+            let text = sql_text(pool, row.cells[j])?
+            fts_tokens(pool, t.tokenizer, data(text), row.id, j, expected)?
+        }
+        let count = expected.len() - start
+        if n != NO && disk_read_varint(data(sizes_blob), &mut cursor)? != count as u64 { return Err(malformed()) }
+        totals[j] += count
+    }
+    if cursor != sizes_blob.len { return Err(malformed()) }
+    Ok(())
+}
+
+fn fts_integrity(db: &Store, table: usize, compare_source: bool) -> Result<(), Error> {
+    let t = &db.tables[table]
+    let blocks = shadow_number(db, t, "_data")?
+    let sizes = if t.fts_docsize { shadow_number(db, t, "_docsize")? } else { NO }
+    var docs: [FtsOffsets; >..] = []
+    var sized: usize = 0
+    for i in 0..db.nr {
+        let r = &db.rows[i]
+        if r.table != sizes { continue }
+        sized += 1
+        if !t.fts_delete { continue }
+        let entry = FtsOffsets { id: r.id, origin: r.cells[2].i as u64, base: [0; MAX_COLUMNS + 1] }
+        var p = docs.len()
+        docs.push(entry)
+        while p > 0 && docs[p - 1].id > r.id {
+            docs[p] = docs[p - 1]
+            p -= 1
+        }
+        docs[p] = entry
+    }
+    var scratch = db.pool
+    var actual: [FtsToken; >..] = []
+    let n = fts_read_index(db, table, &mut scratch, &docs, &mut actual)?
+    // An external table need not be synchronized with its data source.
+    // The rank=1 form explicitly requests a comparison with that source.
+    if fts_external(t) && !compare_source { return Ok(()) }
+    var expected: [FtsToken; >..] = []
+    var totals: [usize; MAX_COLUMNS] = [0; MAX_COLUMNS]
+    var count: usize = 0
+    if fts_external(t) {
+        var rows: [Row; >..] = []
+        fts_external_rows(db, table, &mut rows, false)?
+        for row in rows {
+            fts_check_row(db, t, &row, sizes, &mut scratch, &mut expected, &mut totals)?
+            count += 1
+        }
+    } else {
+        for i in 0..db.nr {
+            if db.rows[i].table != table { continue }
+            fts_check_row(db, t, &db.rows[i], sizes, &mut scratch, &mut expected, &mut totals)?
+            count += 1
+        }
+    }
+    if sizes != NO && sized != count { return Err(malformed()) }
+    let stats = locate_row(db, blocks, 1)
+    if stats == NO { return Err(malformed()) }
+    let buf = data(db.rows[stats].cells[1])
+    if count > 0 || buf.len() > 0 {
+        var at: usize = 0
+        // Native contentless-delete tables retain the statistics of
+        // deleted rows, even after the tombstones are merged away.
+        let stored = disk_read_varint(buf, &mut at)?
+        if stored < count as u64 || !t.fts_delete && stored != count as u64 { return Err(malformed()) }
+        for j in 0..t.count {
+            let total = disk_read_varint(buf, &mut at)?
+            if total < totals[j] as u64 || !t.fts_delete && total != totals[j] as u64 { return Err(malformed()) }
+        }
+        if at != buf.len() { return Err(malformed()) }
+    }
+    fts_prefix_tokens(&mut expected, &t.prefixes)?
+    if fts_sort(&mut expected, t.fts_detail) != n { return Err(malformed()) }
+    for i in 0..n {
+        let a = actual[i]
+        let b = expected[i]
+        if a.index != b.index || a.id != b.id || compare(a.term, b.term) != 0 { return Err(malformed()) }
+        if t.fts_detail != FtsDetail.Document && a.col != b.col { return Err(malformed()) }
+        if t.fts_detail == FtsDetail.Full && a.pos != b.pos { return Err(malformed()) }
+    }
+    Ok(())
+}

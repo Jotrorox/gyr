@@ -1,0 +1,71 @@
+// SQLite's optional doclist indexes form small trees over continuation
+// leaves. Each child pointer records the first absolute rowid of its page.
+// Validate these independently of the sequential posting decoder.
+use std.bytes
+
+struct FtsSeekPage { id: u64, block: Cell, expects_root: bool, linked: bool }
+
+fn fts_seek_find(pages: &[FtsSeekPage], id: u64) -> Result<usize, Error> {
+    var lo: usize = 0
+    var hi = pages.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if pages[mid].id < id { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == pages.len() || pages[lo].id != id { return Err(malformed()) }
+    Ok(lo)
+}
+
+fn fts_seek_child(pages: &mut [FtsSeekPage], id: u64, rowid: u64, empty: bool) -> Result<(), Error> {
+    let child = fts_seek_find(pages, id)?
+    let block = data(pages[child].block)
+    var at: usize = 0
+    if (id & (1 << 36)) != 0 {
+        if empty || pages[child].linked || block.len() < 3 || block[0] != 1 { return Err(malformed()) }
+        pages[child].linked = true
+        at = 1
+        let _ = disk_read_varint(block, &mut at)?
+    } else {
+        if block.len() < 4 { return Err(malformed()) }
+        at = bytes.get_u16be(block, 0) as usize
+        if empty && at == 0 { return Ok(()) }
+        if empty || at < 4 || at >= block.len() { return Err(malformed()) }
+    }
+    if disk_read_varint(block, &mut at)? != rowid { return Err(malformed()) }
+    Ok(())
+}
+
+fn fts_seek_check(pages: &mut [FtsSeekPage]) -> Result<(), Error> {
+    for i in 0..pages.len() {
+        let id = pages[i].id
+        if (id & (1 << 36)) == 0 { continue }
+        let block = data(pages[i].block)
+        if block.len() < 3 || block[0] > 1 { return Err(malformed()) }
+        let segment = (id >> 37) << 37
+        let height = (id >> 31) & 31
+        if block[0] == 0 {
+            let anchor = fts_seek_find(pages, segment | (id & 0x7fffffff))?
+            if !pages[anchor].expects_root { return Err(malformed()) }
+            pages[anchor].expects_root = false
+            pages[i].linked = true
+        }
+        let base = if height == 0 { segment } else { segment | (1 << 36) | ((height - 1) << 31) }
+        var at: usize = 1
+        var page = disk_read_varint(block, &mut at)?
+        if page == 0 || page > 0x7fffffff { return Err(malformed()) }
+        var rowid = disk_read_varint(block, &mut at)?
+        fts_seek_child(pages, base | page, rowid, false)?
+        while at < block.len() {
+            let delta = disk_read_varint(block, &mut at)?
+            let next = rowid +% delta
+            if (next as i64) < rowid as i64 || page == 0x7fffffff { return Err(malformed()) }
+            rowid = next
+            page += 1
+            fts_seek_child(pages, base | page, rowid, delta == 0)?
+        }
+    }
+    for page in pages {
+        if page.expects_root || (page.id & (1 << 36)) != 0 && !page.linked { return Err(malformed()) }
+    }
+    Ok(())
+}

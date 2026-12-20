@@ -1,0 +1,83 @@
+use std.bytes
+use os.sys
+
+// sqlite_sequence is an ordinary rowid table in the same store as its
+// owner. A statement snapshot, transaction or savepoint therefore always
+// publishes (or discards) the sequence and the row changes together.
+fn make_sequence(db: &mut Store) -> Result<(), Error> {
+    if db.nt >= MAX_TABLES { return Err(Error.TooLarge) }
+    if find_table(db, "sqlite_sequence") != NO { return Err(sql_error(11, "duplicate sqlite_sequence")) }
+    db.tables[db.nt] = EMPTY_TABLE
+    let t = &mut db.tables[db.nt]
+    t.name = store_text(&mut db.pool, "sqlite_sequence")?
+    t.sql = store_text(&mut db.pool, "CREATE TABLE sqlite_sequence(name,seq)")?
+    t.count = 2
+    t.cols[0].name = store_text(&mut db.pool, "name")?
+    t.cols[1].name = store_text(&mut db.pool, "seq")?
+    db.nt += 1
+    Ok(())
+}
+
+// The decoder accepts SQLite's canonical system definition only. User
+// CREATE statements still go through the reserved-name checks.
+fn sequence_schema(q: &Context) -> bool {
+    q.ntok == 8 && is(q, 0, "create") && is(q, 1, "table") && is(q, 2, "sqlite_sequence") &&
+        is(q, 3, "(") && is(q, 4, "name") && is(q, 5, ",") && is(q, 6, "seq") && is(q, 7, ")")
+}
+
+fn sequence_row(db: &Store, table: usize) -> usize {
+    let seq = find_table(db, "sqlite_sequence")
+    if seq == NO { return NO }
+    let name = db.tables[table].name
+    for i in 0..db.nr {
+        if db.rows[i].table == seq && compare(db.rows[i].cells[0], name) == 0 { return i }
+    }
+    NO
+}
+
+// SQLite consumes sequence numbers even for ignored inserts and UPSERT
+// conflicts. A failing statement instead rolls back this change.
+fn note_insert(t: &mut Table, id: i64) {
+    if t.auto_inc { t.pending_id = t.pending_id.max(id).max(0) }
+}
+
+// Record the high-water mark only after the outer statement finishes.
+// SQL executed by the row triggers sees the previous sequence values.
+fn finish_sequences(db: &mut Store) -> Result<(), Error> {
+    for t in 0..db.nt {
+        let id = db.tables[t].pending_id
+        if id >= 0 {
+            store_sequence(db, t, id)?
+            db.tables[t].pending_id = -1
+        }
+    }
+    Ok(())
+}
+
+fn store_sequence(db: &mut Store, table: usize, id: i64) -> Result<(), Error> {
+    let i = sequence_row(db, table)
+    if i != NO {
+        if sql_integer(db.rows[i].cells[1]) < id { db.rows[i].cells[1] = int_cell(id) }
+        return Ok(())
+    }
+    let seq = find_table(db, "sqlite_sequence")
+    if seq == NO { return Err(sql_error(11, "missing sqlite_sequence")) }
+    if db.nr >= MAX_ROWS { return Err(Error.TooLarge) }
+    db.rows[db.nr] = Row { table: seq, id: next_id(db, seq)?, ..EMPTY_ROW }
+    db.rows[db.nr].cells[0] = db.tables[table].name
+    db.rows[db.nr].cells[1] = int_cell(id)
+    db.nr += 1
+    Ok(())
+}
+
+// Only a non-AUTOINCREMENT table can pick a random free rowid when the
+// largest signed rowid is already occupied.
+fn random_rowid(db: &Store, table: usize) -> Result<i64, Error> {
+    var buf: [u8; 8] = [0; 8]
+    for _i in 0..100 {
+        if sys.try_random(&mut buf).is_err() { return Err(sql_error(10, "randomness unavailable")) }
+        let id = (bytes.get_u64be(&buf, 0) as i64 & 0x3FFF_FFFF_FFFF_FFFF) + 1
+        if locate_row(db, table, id) == NO { return Ok(id) }
+    }
+    Err(sql_error(13, "database or disk is full"))
+}

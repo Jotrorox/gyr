@@ -1,0 +1,109 @@
+// SQLite file URIs are not form encoded. Split delimiters before decoding
+// escapes, keep literal '+' bytes and ignore the fragment.
+use std.str
+use std.str.utf8
+use os.file
+use os.sys
+
+struct FileRequest {
+    path: [u8; ..PATH_BYTES],
+    mode: Mode,
+    permissions: u32,
+    immutable: bool,
+    memory: bool,
+    share: bool,
+}
+
+fn uri_bytes(src: &[u8], out: &mut [u8; ..PATH_BYTES]) -> Result<(), Error> {
+    var i: usize = 0
+    while i < src.len() {
+        var b = src[i]
+        if b == b'%' && i + 2 < src.len() && str.is_hex(src[i + 1]) && str.is_hex(src[i + 2]) {
+            b = str.parse_u64_radix(&src[i + 1..i + 3], 16).unwrap() as u8
+            i += 2
+        }
+        // Never allow a decoded NUL to silently redirect a file operation.
+        if b == 0 { return Err(Error.InvalidInput) }
+        if out.len() == PATH_BYTES { return Err(Error.TooLarge) }
+        out.push(b)
+        i += 1
+    }
+    Ok(())
+}
+
+fn uri_bool(value: &[u8]) -> bool {
+    str.eq_ignore_case(value, "yes") || str.eq_ignore_case(value, "true") || str.eq_ignore_case(value, "on") || str.parse_u64(value).unwrap_or(0) != 0
+}
+
+fn uri_option(req: &mut FileRequest, option: &[u8], access: Mode) -> Result<(), Error> {
+    let split = str.find(option, b'=').unwrap_or(option.len())
+    var key: [u8; ..PATH_BYTES] = []
+    var val: [u8; ..PATH_BYTES] = []
+    uri_bytes(&option[0..split], &mut key)?
+    if split < option.len() { uri_bytes(&option[split + 1..option.len()], &mut val)? }
+    if str.eq(&key, "mode") {
+        req.memory = str.eq(&val, "memory")
+        if req.memory { req.mode = access } else if str.eq(&val, "ro") { req.mode = Mode.ReadOnly } else if str.eq(&val, "rw") { req.mode = Mode.ReadWrite } else if str.eq(&val, "rwc") { req.mode = Mode.Create } else { return Err(sql_error(1, "no such access mode")) }
+        if access == Mode.ReadOnly && req.mode != Mode.ReadOnly || access == Mode.ReadWrite && req.mode == Mode.Create {
+            return Err(sql_error(3, "access mode not allowed"))
+        }
+    } else if str.eq(&key, "immutable") {
+        req.immutable = uri_bool(&val)
+    } else if str.eq(&key, "modeof") && RANGE_LEASES {
+        if let Ok(st) = file.stat(&val) { req.permissions = st.mode & 0x1FF }
+    } else if str.eq(&key, "cache") {
+        req.share = str.eq(&val, "shared")
+        if !req.share && !str.eq(&val, "private") { return Err(sql_error(1, "no such cache mode")) }
+    } else if str.eq(&key, "vfs") {
+        if !(RANGE_LEASES && str.eq(&val, "unix") || !RANGE_LEASES && str.eq(&val, "win32")) { return Err(sql_error(1, "no such vfs")) }
+    } else if str.eq(&key, "nolock") && uri_bool(&val) {
+        return Err(sql_error(1, "unlocked access is unavailable"))
+    }
+    Ok(())
+}
+
+fn parse_filename(path: &[u8], access: Mode, uri: bool) -> Result<FileRequest, Error> {
+    var req = FileRequest { path: [], mode: access, permissions: 0x180, immutable: false, memory: false, share: false }
+    if str.find(path, 0).is_some() || !utf8.valid(path) { return Err(Error.InvalidInput) }
+    if !uri || !str.starts_with(path, "file:") {
+        if path.len() >= PATH_BYTES { return Err(Error.TooLarge) }
+        req.path.extend(path)
+        return Ok(req)
+    }
+    let end = str.find(path, b'#').unwrap_or(path.len())
+    let src = &path[0..end]
+    let query = str.find(src, b'?').unwrap_or(end)
+    var start: usize = 5
+    if str.starts_with(&src[start..query], "//") {
+        start += 2
+        let slash = str.find_from(&src[0..query], b'/', start).unwrap_or(query)
+        if slash > start && !str.eq(&src[start..slash], "localhost") { return Err(sql_error(1, "invalid uri authority")) }
+        start = slash
+    }
+    // Windows drive letters are prefixed with a slash in absolute URIs.
+    if !RANGE_LEASES && start + 3 < query && src[start] == b'/' && str.is_alpha(src[start + 1]) && src[start + 2] == b':' && src[start + 3] == b'/' { start += 1 }
+    uri_bytes(&src[start..query], &mut req.path)?
+    if !utf8.valid(&req.path) { return Err(Error.InvalidInput) }
+    var i = query
+    while i < end {
+        let next = str.find_from(src, b'&', i + 1).unwrap_or(end)
+        uri_option(&mut req, &src[i + 1..next], access)?
+        i = next
+    }
+    if req.immutable { req.mode = Mode.ReadOnly }
+    Ok(req)
+}
+
+// Immutable means the caller promises the main file is a complete,
+// unchanging snapshot. Never consult a journal or WAL for this handle.
+fn immutable_snapshot(c: &mut Connection) -> Result<(), Error> {
+    let fd = open_main(&c.path[0..c.len], false)?
+    var image: [u8; >..] = []
+    let read = read_fd(&fd, &mut image)
+    let _ = sys.close(fd)
+    read?
+    if image.len() > 0 { decode_file(store(&mut c.current), &image)? }
+    c.size = image.len() as u64
+    c.main_wal = store(&mut c.current).wal
+    Ok(())
+}

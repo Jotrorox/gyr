@@ -1,0 +1,96 @@
+use sqlite
+use sqlite.{Database, Error, ModuleArgument, ModuleOperation, Value, VirtualColumn, VirtualTable}
+use std.str
+
+fn writable(db: &mut Database) {
+    let columns = [VirtualColumn { name: "item", declared: "TEXT" }, VirtualColumn { name: "qty", declared: "INTEGER" }]
+    sqlite.register_module(db, "inventory", &columns, fn(v: &mut VirtualTable) -> Result<(), Error> {
+        sqlite.virtual_row(v, 12, &[Value.Text("pen"), Value.Integer(2)])
+    }, writable = true).unwrap()
+    sqlite.exec(db, "CREATE VIRTUAL TABLE stock USING inventory('test')").unwrap()
+}
+
+#[test]
+fn writable_module_transactions() {
+    var db = sqlite.memory().unwrap()
+    writable(&mut db)
+    sqlite.exec(&mut db, "INSERT INTO stock VALUES('book',7)").unwrap()
+    assert(sqlite.last_insert_rowid(&db) == 13)
+    assert(scalar(&mut db, "SELECT sum(qty) FROM inventory") == 9)
+    sqlite.exec(&mut db, "BEGIN; UPDATE inventory SET qty=qty+1; SAVEPOINT one; DELETE FROM stock WHERE rowid=12").unwrap()
+    assert(sqlite.changes(&db) == 1)
+    assert(scalar(&mut db, "SELECT sum(qty) FROM stock") == 8)
+    sqlite.exec(&mut db, "ROLLBACK TO one; RELEASE one").unwrap()
+    assert(scalar(&mut db, "SELECT sum(qty) FROM stock") == 11)
+    sqlite.exec(&mut db, "ROLLBACK").unwrap()
+    assert(scalar(&mut db, "SELECT sum(qty) FROM stock") == 9)
+    sqlite.exec(&mut db, "SAVEPOINT outermost; CREATE TABLE input(x); INSERT INTO input VALUES(9),(11); INSERT INTO stock SELECT 'pad',x FROM input; RELEASE outermost").unwrap()
+    assert(scalar(&mut db, "SELECT sum(qty) FROM stock") == 29)
+    assert(sqlite.exec(&mut db, "INSERT INTO stock(rowid,item,qty) VALUES(20,'ok',4),(12,'duplicate',1)").is_err())
+    assert(scalar(&mut db, "SELECT sum(qty) FROM stock") == 29)
+    sqlite.exec(&mut db, "INSERT OR REPLACE INTO stock(rowid,item,qty) VALUES(12,'replaced',22)").unwrap()
+    assert(scalar(&mut db, "SELECT sum(qty) FROM stock") == 49)
+    sqlite.exec(&mut db, "PRAGMA query_only=ON").unwrap()
+    assert(sqlite.exec(&mut db, "DELETE FROM stock").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn writable_module_validation() {
+    var db = sqlite.memory().unwrap()
+    writable(&mut db)
+    var calls: usize = 0
+    var q = sqlite.query(&mut db, "UPDATE stock SET rowid=43,item='pens',qty=qty*4 WHERE rowid=12").unwrap()
+    assert(!sqlite.step_with_modules(&mut q, fn(v: &mut VirtualTable) -> Result<(), Error> {
+        calls += 1
+        assert(str.eq(sqlite.module_name(v), "inventory"))
+        assert(str.eq(sqlite.virtual_name(v), "stock"))
+        assert(str.eq(sqlite.module_declaration(v), "'test'"))
+        assert(sqlite.module_operation(v) == ModuleOperation.Update)
+        assert(sqlite.module_old_rowid(v).unwrap() == 12 && sqlite.module_new_rowid(v).unwrap() == 43)
+        match sqlite.module_previous(v, 0)? { ModuleArgument.Text(t) => assert(str.eq(t, "pen")), _ => assert(false) }
+        match sqlite.module_argument(v, 1)? { ModuleArgument.Integer(n) => assert(n == 8), _ => assert(false) }
+        assert(sqlite.exec(&mut db, "SELECT 1").is_err())
+        assert(sqlite.virtual_row(v, 0, &[]).is_err())
+        Ok(())
+    }).unwrap())
+    assert(calls == 1)
+    sqlite.finalize(q).unwrap()
+    assert(scalar(&mut db, "SELECT qty FROM stock WHERE rowid=43") == 8)
+    var add = sqlite.query(&mut db, "INSERT INTO inventory VALUES('first',2),('second',-4)").unwrap()
+    assert(sqlite.step_with_modules(&mut add, fn(v: &mut VirtualTable) -> Result<(), Error> {
+        calls += 1
+        assert(sqlite.module_operation(v) == ModuleOperation.Insert)
+        assert(sqlite.module_old_rowid(v).is_none())
+        if let ModuleArgument.Integer(n) = sqlite.module_argument(v, 1)? {
+            if n < 0 { return Err(Error.InvalidInput) }
+        }
+        Ok(())
+    }).is_err())
+    assert(sqlite.finalize(add).is_err())
+    assert(calls == 3 && scalar(&mut db, "SELECT count(*) FROM stock") == 1)
+    var del = sqlite.query(&mut db, "DELETE FROM stock").unwrap()
+    assert(!sqlite.step_with_modules(&mut del, fn(v: &mut VirtualTable) -> Result<(), Error> {
+        assert(sqlite.module_operation(v) == ModuleOperation.Delete)
+        assert(sqlite.module_new_rowid(v).is_none() && sqlite.module_old_rowid(v).unwrap() == 43)
+        calls += 1
+        Ok(())
+    }).unwrap())
+    sqlite.finalize(del).unwrap()
+    assert(calls == 4 && scalar(&mut db, "SELECT count(*) FROM stock") == 0)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn module_savepoint_and_attachment() {
+    var db = sqlite.memory().unwrap()
+    writable(&mut db)
+    sqlite.exec(&mut db, "SAVEPOINT a; ATTACH ':memory:' AS aux; CREATE VIRTUAL TABLE aux.second USING inventory; UPDATE aux.second SET qty=5; SAVEPOINT b").unwrap()
+    sqlite.unregister_module(&mut db, "inventory").unwrap()
+    assert(sqlite.exec(&mut db, "SELECT * FROM stock").is_err())
+    sqlite.exec(&mut db, "ROLLBACK TO b; RELEASE b").unwrap()
+    assert(scalar(&mut db, "SELECT qty FROM aux.second") == 5)
+    sqlite.exec(&mut db, "ROLLBACK TO a; RELEASE a").unwrap()
+    assert(scalar(&mut db, "SELECT qty FROM stock") == 2)
+    sqlite.close(db).unwrap()
+}

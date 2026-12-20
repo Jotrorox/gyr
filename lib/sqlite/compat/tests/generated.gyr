@@ -1,0 +1,75 @@
+use sqlite
+use std.os.path
+use std.os.temp
+use std.str
+
+fn generated_round_trip(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE files(tag TEXT AS (lower(path)) UNIQUE, id INTEGER PRIMARY KEY, score INT GENERATED ALWAYS AS (base+id) STORED, path TEXT, base INT AS (length(tag)) VIRTUAL NOT NULL) STRICT").unwrap()
+    sqlite.exec(&mut db, "INSERT INTO files VALUES(NULL,'ABC'),(8,'Hello'); ALTER TABLE files RENAME COLUMN path TO file_name; ALTER TABLE files ADD COLUMN total INT AS (score*base) CHECK(total>0)").unwrap()
+    assert(sqlite.exec(&mut db, "ALTER TABLE files DROP COLUMN file_name").is_err())
+    assert(sqlite.exec(&mut db, "ALTER TABLE files ADD bad AS (base) STORED").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO files(file_name) VALUES('abc')").is_err())
+    assert(sqlite.exec(&mut db, "UPDATE files SET file_name='' WHERE id=1").is_err())
+    sqlite.exec(&mut db, "CREATE TABLE log(k TEXT PRIMARY KEY, score INT AS (v+1), v INT, label TEXT AS (upper(k)) STORED) WITHOUT ROWID; CREATE INDEX log_score ON log(score); INSERT INTO log VALUES('x',7)").unwrap()
+    sqlite.close(db).unwrap()
+    var saved = sqlite.open(name).unwrap()
+    var r = sqlite.query(&mut saved, "SELECT tag,id,score,file_name,base,total FROM files ORDER BY id").unwrap()
+    assert(sqlite.step(&mut r).unwrap() && str.eq(sqlite.text(&r, 0).unwrap(), "abc"))
+    assert(sqlite.integer(&r, 2).unwrap() == 4 && sqlite.integer(&r, 5).unwrap() == 12)
+    assert(sqlite.step(&mut r).unwrap() && sqlite.integer(&r, 5).unwrap() == 65)
+    sqlite.finalize(r).unwrap()
+    var q = sqlite.query(&mut saved, "UPDATE log SET v=20 RETURNING score,label").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == 21 && str.eq(sqlite.text(&q, 1).unwrap(), "X"))
+    sqlite.finalize(q).unwrap()
+    sqlite.close(saved).unwrap()
+}
+
+#[test]
+fn generated_columns_reopen_and_index() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-generated-", fn(root: &[u8]) {
+        path.join(&mut name, root, "files.db")
+        generated_round_trip(&name)
+    }).unwrap()
+}
+
+#[test]
+fn generated_column_validation() {
+    var db = sqlite.memory().unwrap()
+    for sql in [
+        "CREATE TABLE t(x AS (1))",
+        "CREATE TABLE t(x, y AS (z), z AS (CASE WHEN x THEN y ELSE 0 END))",
+        "CREATE TABLE t(x, y AS (rowid+1))",
+        "CREATE TABLE t(x, y AS (x) PRIMARY KEY)",
+        "CREATE TABLE t(x, y AS (x) DEFAULT 1)",
+        "CREATE TABLE t(x, y AS (random()))",
+        "CREATE TABLE t(x, y AS (max(x)))",
+        "CREATE TABLE t(x, y AS ((SELECT 1)))",
+        "CREATE TABLE t(x, y AS (unknown))",
+    ] { assert(sqlite.exec(&mut db, sql).is_err()) }
+    sqlite.exec(&mut db, "CREATE TABLE t(x, y AS (date(x)), z AS (length(y)) STORED); INSERT INTO t VALUES('2022-10-10')").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO t VALUES('now')").is_err())
+    assert(sqlite.exec(&mut db, "UPDATE t SET y='abc' WHERE 0").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO t(z) VALUES(3)").is_err())
+    var hidden = sqlite.query(&mut db, "PRAGMA table_xinfo(t)").unwrap()
+    let codes: [i64; 3] = [0, 2, 3]
+    for code in codes {
+        assert(sqlite.step(&mut hidden).unwrap() && sqlite.integer(&hidden, 6).unwrap() == code)
+    }
+    sqlite.finalize(hidden).unwrap()
+    var info = sqlite.query(&mut db, "PRAGMA table_info(t)").unwrap()
+    assert(sqlite.step(&mut info).unwrap() && !sqlite.step(&mut info).unwrap())
+    sqlite.finalize(info).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn generated_columns_before_triggers_and_upsert() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(k INT PRIMARY KEY, x INT, y INT AS (x*2)); CREATE TABLE log(n); CREATE TRIGGER capture BEFORE UPDATE ON t BEGIN INSERT INTO log VALUES(NEW.y); END; INSERT INTO t VALUES(1,2); INSERT INTO t VALUES(1,3) ON CONFLICT(k) DO UPDATE SET x=excluded.y").unwrap()
+    var q = sqlite.query(&mut db, "SELECT t.y,log.n FROM t,log").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == 12 && sqlite.integer(&q, 1).unwrap() == 12)
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}

@@ -298,6 +298,11 @@ static void test_rules(void)
 		ONE(t_opt, gt, "the value must be a reference register, found u8");
 		struct ir_insn st = insn(IR_SET_TAG, IR_NONE, (struct ir_opnd[]){R(0)}, 1);
 		ONE(t_ref8, st, "u8 has no tag");
+		const char *mapped = intern_cstr(&k.l.p.names, "mapped");
+		struct type *readonly[] = {t_ref(t_option(k.u8), 0, mapped, NULL)};
+		struct type *rom[] = {t_ref(t_option(k.u8), 0, flash, NULL)};
+		ONE(readonly, st, "set_tag writes ram or writable mapped memory");
+		ONE(rom, st, "set_tag writes ram or writable mapped memory");
 		struct ir_insn el = insn(IR_ELEM, 2, (struct ir_opnd[]){R(0), R(1)}, 2);
 		ONE(t_arr, el, "an index is a usize, not u8");
 		struct ir_insn ln = insn(IR_LEN, 1, (struct ir_opnd[]){R(0)}, 1);

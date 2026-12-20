@@ -547,6 +547,15 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	run archive sh "$root/test/archive/run.sh" "$OUT/gyr" "$root"
 	# WAL replay, corruption detection and torn-tail recovery.
 	run gyr_test:wal "$OUT/gyr" test "$root/lib/wal/tests"
+	run gyr_test:sqlite "$OUT/gyr" test --locked "$root/lib/sqlite/tests"
+	run gyr_test:sql:sqlite "$OUT/gyr" test --locked "$root/lib/sqlite/sql/tests"
+	run gyr_test:compat:sqlite "$OUT/gyr" test --locked "$root/lib/sqlite/compat/tests"
+	run gyr_test:scalar:sqlite "$OUT/gyr" test --locked "$root/lib/sqlite/scalar/tests"
+	run gyr_test:attach:sqlite "$OUT/gyr" test --locked "$root/lib/sqlite/attach/tests"
+	run gyr_test:analytics:sqlite "$OUT/gyr" test --locked "$root/lib/sqlite/analytics/tests"
+	run gyr_test:fts:sqlite "$OUT/gyr" test --locked "$root/lib/sqlite/fts/tests"
+	run gyr_test:virtual:sqlite "$OUT/gyr" test --locked "$root/lib/sqlite/virtual/tests"
+	run sqlite sh "$root/test/sqlite/run.sh" "$OUT/gyr" "$root"
 	run gyr_test:raft "$OUT/gyr" test --locked "$root/lib/raft/tests"
 	run stress:raft "$OUT/gyr" run --locked "$root/bench/raft" -- 32 1024 1 1
 	posix "requires directory sync and POSIX process control" raft sh "$root/test/raft/run.sh" "$OUT/gyr" "$root"

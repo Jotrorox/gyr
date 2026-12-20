@@ -1,0 +1,144 @@
+use sqlite
+use sqlite.{Value, Kind}
+use std.str
+
+#[test]
+fn values_round_trip() {
+    var db = sqlite.memory().unwrap()
+    assert(sqlite.version() == 1000)
+    var s = sqlite.prepare(&mut db, "SELECT ? AS a, ? AS b, ? AS c, ? AS d, ? AS e, ?, ?, ?, ?").unwrap()
+    var bytes: [u8; 3] = [255, 0, 128]
+    var word: [u8; 3] = "a\0b"
+    let params: [Value; 9] = [
+        Value.Integer(-9223372036854775807 - 1),
+        Value.Real(-0.125),
+        Value.Text(&word),
+        Value.Blob(&bytes),
+        Value.Null,
+        Value.Text(""),
+        Value.Blob(""),
+        Value.ZeroBlob(4),
+        Value.Integer(9223372036854775807),
+    ]
+    sqlite.bind_all(&mut s, &params).unwrap()
+    bytes[0] = 0
+    word[0] = b'x'
+    assert(sqlite.column_count(&s) == 9)
+    var name: [u8; >..] = []
+    sqlite.column_name(&s, 2, &mut name).unwrap()
+    assert(sqlite.column_index(&s, "d").unwrap() == 3)
+    assert(sqlite.column_index(&s, "missing").is_err())
+    assert(sqlite.column_name(&s, 9, &mut name).is_err())
+    assert(sqlite.integer(&s, 0).is_err())
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == -9223372036854775807 - 1)
+    assert(sqlite.real(&s, 1).unwrap() == -0.125)
+    assert(str.eq(sqlite.text(&s, 2).unwrap(), "a\0b"))
+    assert(str.eq(sqlite.blob(&s, 3).unwrap(), b"\xff\0\x80"))
+    assert(sqlite.kind(&s, 4).unwrap() == Kind.Null && sqlite.is_null(&s, 4).unwrap())
+    assert(sqlite.text(&s, 5).unwrap().len() == 0)
+    assert(sqlite.blob(&s, 6).unwrap().len() == 0)
+    assert(str.eq(sqlite.blob(&s, 7).unwrap(), "\0\0\0\0"))
+    assert(sqlite.integer(&s, 8).unwrap() == 9223372036854775807)
+    assert(sqlite.integer(&s, 4).is_err() && sqlite.real(&s, 0).is_err())
+    assert(sqlite.text(&s, 3).is_err() && sqlite.blob(&s, 2).is_err())
+    assert(sqlite.kind(&s, 9).is_err())
+    assert(!sqlite.step(&mut s).unwrap())
+    assert(sqlite.text(&s, 2).is_err())
+    sqlite.finalize(s).unwrap()
+    assert(str.eq(&name, "c"))
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn reuse_and_names() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.prepare(&mut db, "SELECT :n + :n, @tag, $x, ?5, ?; ; /* ok */ -- tail").unwrap()
+    assert(sqlite.parameter_count(&s) == 6)
+    assert(sqlite.parameter_index(&s, ":n").unwrap() == 1)
+    assert(sqlite.parameter_index(&s, ":n\0extra").is_err())
+    assert(str.eq(sqlite.parameter_name(&s, 5).unwrap().unwrap(), "?5"))
+    assert(sqlite.parameter_name(&s, 6).unwrap().is_none())
+    assert(sqlite.parameter_name(&s, 0).is_err())
+    assert(sqlite.bind(&mut s, 0, Value.Null).is_err())
+    assert(sqlite.bind(&mut s, 7, Value.Null).is_err())
+    assert(sqlite.bind_named(&mut s, "n", Value.Null).is_err())
+    assert(sqlite.bind(&mut s, 1, Value.ZeroBlob(2147483648)).is_err())
+    sqlite.bind_named(&mut s, ":n", Value.Integer(5)).unwrap()
+    sqlite.bind_named(&mut s, "@tag", Value.Text("Grüße")).unwrap()
+    sqlite.bind_named(&mut s, "$x", Value.Integer(12)).unwrap()
+    sqlite.bind(&mut s, 5, Value.Real(2.5)).unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 10)
+    assert(str.eq(sqlite.text(&s, 1).unwrap(), "Grüße"))
+    assert(sqlite.integer(&s, 2).unwrap() == 12 && sqlite.real(&s, 3).unwrap() == 2.5)
+    assert(sqlite.is_null(&s, 4).unwrap())
+    assert(sqlite.bind(&mut s, 1, Value.Null).is_err() && sqlite.clear_bindings(&mut s).is_err())
+    assert(!sqlite.step(&mut s).unwrap() && !sqlite.step(&mut s).unwrap())
+    sqlite.reset(&mut s).unwrap()
+    sqlite.bind(&mut s, 1, Value.Integer(13)).unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 26 && sqlite.integer(&s, 2).unwrap() == 12)
+    sqlite.reset(&mut s).unwrap()
+    sqlite.clear_bindings(&mut s).unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    for i in 0..5 { assert(sqlite.is_null(&s, i).unwrap()) }
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn script_and_analytics() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT); CREATE TABLE log(n); CREATE TRIGGER record AFTER INSERT ON t BEGIN INSERT INTO log VALUES(new.id); INSERT INTO log VALUES(0); END; -- done").unwrap()
+    let label = "'); DROP TABLE t; --"
+    sqlite.execute(&mut db, "INSERT INTO t(label) VALUES(?)", &[Value.Text(label)]).unwrap()
+    assert(sqlite.last_insert_rowid(&db) == 1)
+    assert(sqlite.changes(&db) == 1 && sqlite.total_changes(&db) == 3)
+    sqlite.execute(&mut db, "INSERT INTO t(label) VALUES('a;b')").unwrap()
+    var s = sqlite.query(&mut db, "SELECT label, sum(n) FROM t JOIN log ON t.id = log.n WHERE t.id >= ? GROUP BY t.id ORDER BY t.id", &[Value.Integer(1)]).unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), label) && sqlite.integer(&s, 1).unwrap() == 1)
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "a;b") && sqlite.integer(&s, 1).unwrap() == 2)
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn rebind_reclaims_value_space() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.prepare(&mut db, "SELECT ?1, length(?2), ?3").unwrap()
+    sqlite.bind(&mut s, 2, Value.ZeroBlob(1024)).unwrap()
+    sqlite.bind(&mut s, 3, Value.Text("retained")).unwrap()
+    sqlite.bind(&mut s, 1, Value.Blob("abc")).unwrap()
+    for _i in 0..18 {
+        sqlite.bind(&mut s, 2, Value.ZeroBlob(1048576)).unwrap()
+        assert(sqlite.step(&mut s).unwrap())
+        assert(str.eq(sqlite.blob(&s, 0).unwrap(), "abc"))
+        assert(sqlite.integer(&s, 1).unwrap() == 1048576)
+        assert(str.eq(sqlite.text(&s, 2).unwrap(), "retained"))
+        sqlite.reset(&mut s).unwrap()
+    }
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn result_and_binding_snapshots() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(s TEXT); INSERT INTO t VALUES ('a'), ('b')").unwrap()
+    var s = sqlite.query(&mut db, "SELECT * FROM t ORDER BY s").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    let a = sqlite.text(&s, 0).unwrap()
+    sqlite.exec(&mut db, "UPDATE t SET s = 'changed'; ALTER TABLE t ADD COLUMN n INTEGER DEFAULT 6").unwrap()
+    assert(str.eq(a, "a"))
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "b"))
+    sqlite.reset(&mut s).unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.column_count(&s) == 2)
+    assert(sqlite.integer(&s, 1).unwrap() == 6)
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}

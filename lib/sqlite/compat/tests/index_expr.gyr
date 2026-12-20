@@ -1,0 +1,58 @@
+use sqlite
+use std.os.path
+use std.os.temp
+use std.str
+
+fn indexed_expressions(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT,n INT,active INT);INSERT INTO files VALUES(1,'READ',-2,1),(2,'read',2,0),(3,'Doc',1,1);CREATE UNIQUE INDEX ix ON files(lower(path),abs(n) DESC) WHERE active=1; CREATE INDEX path_length ON files(length(path),upper(path) COLLATE NOCASE DESC)").unwrap()
+    assert(sqlite.exec(&mut db, "UPDATE files SET active=1 WHERE id=2").is_err())
+    sqlite.exec(&mut db, "INSERT INTO files VALUES(4,'read',2,1) ON CONFLICT(LOWER(path),abs(n)) WHERE active=1 DO UPDATE SET n=excluded.n+10; ALTER TABLE files RENAME COLUMN path TO filename").unwrap()
+    assert(sqlite.exec(&mut db, "ALTER TABLE files DROP COLUMN n").is_err())
+    sqlite.close(db).unwrap()
+    var saved = sqlite.open(name).unwrap()
+    var q = sqlite.query(&mut saved, "SELECT * FROM files WHERE id=1").unwrap()
+    assert(sqlite.column_count(&q) == 4 && sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 2).unwrap() == 12 && str.eq(sqlite.text(&q, 1).unwrap(), "READ"))
+    sqlite.finalize(q).unwrap()
+    var meta = sqlite.query(&mut saved, "PRAGMA index_xinfo(ix)").unwrap()
+    for i in 0..2 {
+        assert(sqlite.step(&mut meta).unwrap() && sqlite.integer(&meta, 1).unwrap() == -2)
+        assert(sqlite.is_null(&meta, 2).unwrap() && sqlite.integer(&meta, 3).unwrap() == i as i64)
+    }
+    assert(sqlite.step(&mut meta).unwrap() && sqlite.integer(&meta, 1).unwrap() == -1)
+    sqlite.finalize(meta).unwrap()
+    sqlite.exec(&mut saved, "UPDATE files SET active=1 WHERE id=2; DROP INDEX ix; CREATE UNIQUE INDEX pair ON files(upper(filename),id); ALTER TABLE files DROP n; ALTER TABLE files ADD COLUMN note TEXT DEFAULT 'x'").unwrap()
+    sqlite.close(saved).unwrap()
+    var again = sqlite.open(name).unwrap()
+    sqlite.exec(&mut again, "INSERT INTO files VALUES(5,'test',1,'new'); REINDEX pair").unwrap()
+    sqlite.close(again).unwrap()
+}
+
+#[test]
+fn expression_index_storage_and_upsert() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-index-term-", fn(root: &[u8]) {
+        path.join(&mut name, root, "files.db")
+        indexed_expressions(&name)
+    }).unwrap()
+}
+
+#[test]
+fn expression_index_exclusions_and_validation() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(k TEXT PRIMARY KEY, n INT) WITHOUT ROWID;INSERT INTO t VALUES('a',-9223372036854775808),('b',NULL),('c',NULL); CREATE UNIQUE INDEX magnitude ON t(abs(n)) WHERE n>=0; INSERT INTO t VALUES('d',3)").unwrap()
+    for sql in [
+        "CREATE INDEX bad ON t(random())",
+        "CREATE INDEX bad ON t(unknown+1)",
+        "CREATE INDEX bad ON t(n+?)",
+        "CREATE INDEX bad ON t(max(n))",
+        "CREATE INDEX bad ON t(abs(n))",
+        "CREATE INDEX bad ON t((SELECT 1))",
+        "INSERT INTO t VALUES('e',3)",
+        "INSERT INTO t VALUES('e',3) ON CONFLICT(-n) WHERE n>=0 DO NOTHING",
+    ] { assert(sqlite.exec(&mut db, sql).is_err()) }
+    sqlite.exec(&mut db, "INSERT INTO t VALUES('e',3) ON CONFLICT(abs(n)) WHERE n>=0 DO NOTHING").unwrap()
+    assert(sqlite.changes(&db) == 0)
+    sqlite.close(db).unwrap()
+}

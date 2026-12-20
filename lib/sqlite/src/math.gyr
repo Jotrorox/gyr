@@ -1,0 +1,95 @@
+use std.math.scalar64 as math
+use std.str
+use std.encoding.num
+
+// Numeric functions require a complete numeric input, whereas arithmetic
+// operators also accept a numeric prefix. Preserve integers for rounding.
+fn math_number(x: Cell) -> Cell {
+    if x.kind == Kind.Integer || x.kind == Kind.Real { return x }
+    if x.kind != Kind.Text { return NIL }
+    let s = str.trim(data(x))
+    if s.len() == 0 || numeric_prefix(s, false) != s.len() { return NIL }
+    if let Some(i) = str.parse_i64(s) { return int_cell(i) }
+    if let Some(r) = str.parse_f64(s) { return real_cell(r) }
+    NIL
+}
+
+fn sql_remainder(x: f64, y: f64) -> Cell {
+    if y == 0.0 { return NIL }
+    if x.abs() < y.abs() { return real_cell(x) }
+    if num.to_bits(x.abs()) >= 0x7ff0000000000000 { return NIL }
+    // Avoid losing quotient bits for large exponent differences.
+    let (_, ex) = math.frexp_f64(x.abs())
+    let (_, ey) = math.frexp_f64(y.abs())
+    var shift = ex - ey
+    var d = math.ldexp_f64(y.abs(), shift)
+    if d > x.abs() { shift -= 1; d = math.ldexp_f64(y.abs(), shift) }
+    var rest = x.abs()
+    for _i in 0..(shift + 1) as usize {
+        if rest >= d { rest -= d }
+        d *= 0.5
+    }
+    real_cell(if x < 0.0 { -rest } else { rest })
+}
+
+// Above 2^497, avoid squaring huge values in asinh/acosh. The
+// lower-order term is smaller than the precision of the result.
+fn hyperbolic(name: &[u8], x: f64) -> Cell {
+    let a = x.abs()
+    let sign: f64 = if x < 0.0 { -1.0 } else { 1.0 }
+    if str.eq_ignore_case(name, "cosh") {
+        let v = math.exp_f64(a - math.LN_2_F64)
+        return real_cell(v + 0.25 / v)
+    }
+    if str.eq_ignore_case(name, "acosh") {
+        if x < 1.0 { return NIL }
+        if x > num.from_bits(0x5f00000000000000) { return real_cell(math.log_f64(x) + math.LN_2_F64) }
+        return real_cell(math.log_f64(x + ((x - 1.0) * (x + 1.0)).sqrt()))
+    }
+    if a < 0.00000001 { return real_cell(x) }
+    if str.eq_ignore_case(name, "sinh") {
+        let v = math.exp_f64(a - math.LN_2_F64)
+        return real_cell(sign * (v - 0.25 / v))
+    }
+    if str.eq_ignore_case(name, "tanh") {
+        let v = math.exp_f64(-2.0 * a)
+        return real_cell(sign * (1.0 - v) / (1.0 + v))
+    }
+    if str.eq_ignore_case(name, "asinh") {
+        if a > num.from_bits(0x5f00000000000000) { return real_cell(sign * (math.log_f64(a) + math.LN_2_F64)) }
+        return real_cell(sign * math.log_f64(a + (a * a + 1.0).sqrt()))
+    }
+    if a > 1.0 { return NIL }
+    real_cell(sign * 0.5 * math.log_f64((1.0 + a) / (1.0 - a)))
+}
+
+fn sql_math_function(name: &[u8], args: &[Cell]) -> Result<Cell, Error> {
+    let bad = sql_error(1, "no such function or wrong number of arguments")
+    if args.len() == 0 && str.eq_ignore_case(name, "pi") { return Ok(real_cell(math.PI_F64)) }
+    if args.len() != 1 && args.len() != 2 { return Err(bad) }
+    let a = math_number(args[0])
+    let x = sql_float(a)
+    if args.len() == 2 {
+        let b = math_number(args[1])
+        let y = sql_float(b)
+        let power = str.eq_ignore_case(name, "power") || str.eq_ignore_case(name, "pow")
+        let angle = str.eq_ignore_case(name, "atan2")
+        let modulo = str.eq_ignore_case(name, "mod")
+        if !power && !angle && !modulo && !str.eq_ignore_case(name, "log") { return Err(bad) }
+        if a.kind == Kind.Null || b.kind == Kind.Null { return Ok(NIL) }
+        if power { return Ok(real_cell(math.pow_f64(x, y))) }
+        if angle { return Ok(real_cell(math.atan2_f64(x, y))) }
+        if modulo { return Ok(sql_remainder(x, y)) }
+        if x <= 1.0 || y <= 0.0 { return Ok(NIL) }
+        return Ok(real_cell(math.log_f64(y) / math.log_f64(x)))
+    }
+    let down = str.eq_ignore_case(name, "floor")
+    let up = str.eq_ignore_case(name, "ceil") || str.eq_ignore_case(name, "ceiling")
+    if down || up || str.eq_ignore_case(name, "trunc") {
+        if a.kind != Kind.Real { return Ok(a) }
+        return Ok(real_cell(if down { x.floor() } else if up { x.ceil() } else { x.trunc() }))
+    }
+    var v = NIL
+    if str.eq_ignore_case(name, "sqrt") { if x >= 0.0 { v = real_cell(x.sqrt()) } } else if str.eq_ignore_case(name, "exp") { v = real_cell(math.exp_f64(x)) } else if str.eq_ignore_case(name, "log10") || str.eq_ignore_case(name, "log") { if x > 0.0 { v = real_cell(math.log10_f64(x)) } } else if str.eq_ignore_case(name, "log2") { if x > 0.0 { v = real_cell(math.log2_f64(x)) } } else if str.eq_ignore_case(name, "ln") { if x > 0.0 { v = real_cell(math.log_f64(x)) } } else if str.eq_ignore_case(name, "degrees") { v = real_cell(x * math.RAD_TO_DEG_F64) } else if str.eq_ignore_case(name, "radians") { v = real_cell(x * math.DEG_TO_RAD_F64) } else if str.eq_ignore_case(name, "sin") { v = real_cell(math.sin_f64(x)) } else if str.eq_ignore_case(name, "cos") { v = real_cell(math.cos_f64(x)) } else if str.eq_ignore_case(name, "tan") { v = real_cell(math.tan_f64(x)) } else if str.eq_ignore_case(name, "asin") { v = real_cell(math.asin_f64(x)) } else if str.eq_ignore_case(name, "acos") { v = real_cell(math.acos_f64(x)) } else if str.eq_ignore_case(name, "atan") { v = real_cell(math.atan_f64(x)) } else if str.eq_ignore_case(name, "sinh") || str.eq_ignore_case(name, "cosh") || str.eq_ignore_case(name, "tanh") || str.eq_ignore_case(name, "asinh") || str.eq_ignore_case(name, "acosh") || str.eq_ignore_case(name, "atanh") { v = hyperbolic(name, x) } else { return Err(bad) }
+    Ok(if a.kind == Kind.Null { NIL } else { v })
+}

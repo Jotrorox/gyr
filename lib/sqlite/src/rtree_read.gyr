@@ -1,0 +1,121 @@
+use std.bytes
+use std.collections.vec
+use std.str
+
+struct RTreeLink { entry: RTreeCell, level: usize }
+
+fn tree_lookup(db: &Store, ids: &[usize], id: i64, seen: &mut [bool]) -> Result<usize, Error> {
+    var lo: usize = 0
+    var hi = ids.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if db.rows[ids[mid]].id < id { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == ids.len() || db.rows[ids[lo]].id != id || seen[ids[lo]] { return Err(malformed()) }
+    seen[ids[lo]] = true
+    Ok(ids[lo])
+}
+
+fn tree_item(t: &Table, bytes_in: &[u8], at: usize, parent: &RTreeCell) -> Result<RTreeCell, Error> {
+    var item = RTreeCell { id: bytes.get_u64be(bytes_in, at) as i64, ..EMPTY_BOX }
+    for j in 0..t.coords {
+        let b = bytes.get_u32be(bytes_in, at + 8 + j * 4)
+        let v = rtree_value(t, b)
+        if v.kind == Kind.Null { return Err(malformed()) }
+        if j % 2 == 1 && compare(rtree_value(t, item.bounds[j - 1]), v) > 0 { return Err(malformed()) }
+        if parent.id != 1 {
+            let cmp = compare(v, rtree_value(t, parent.bounds[j]))
+            if j % 2 == 0 && cmp < 0 || j % 2 == 1 && cmp > 0 { return Err(malformed()) }
+        }
+        item.bounds[j] = b
+    }
+    Ok(item)
+}
+
+// Read both native and bulk-loaded trees. Every logical row must have a
+// single leaf and matching _rowid entry, and every non-root node must have
+// a single parent. The visited bitmap also bounds work on cyclic input.
+fn read_rtree(db: &Store, table: usize, out: &mut [Row; >..]) -> Result<(), Error> {
+    let t = &db.tables[table]
+    let s = rtree_tables(db, t)?
+    let width = rtree_width(t)
+    var nodes: [usize; >..] = []
+    var rows: [usize; >..] = []
+    var parents: [usize; >..] = []
+    var seen: [bool; >..] = []
+    for i in 0..db.nr {
+        seen.push(false)
+        if db.rows[i].table == s.nodes { nodes.push(i) }
+        if db.rows[i].table == s.rows { rows.push(i) }
+        if db.rows[i].table == s.parents { parents.push(i) }
+    }
+    if nodes.len() != parents.len() + 1 { return Err(malformed()) }
+    vec.sort(&mut nodes, fn(a: usize, b: usize) -> bool { db.rows[a].id < db.rows[b].id })
+    vec.sort(&mut rows, fn(a: usize, b: usize) -> bool { db.rows[a].id < db.rows[b].id })
+    vec.sort(&mut parents, fn(a: usize, b: usize) -> bool { db.rows[a].id < db.rows[b].id })
+    var pending: [RTreeLink; >..] = []
+    pending.push(RTreeLink { entry: RTreeCell { id: 1, ..EMPTY_BOX }, level: 0 })
+    var size: usize = 0
+    var pos: usize = 0
+    while pos < pending.len() {
+        let link = pending[pos]
+        pos += 1
+        let node = link.entry.id
+        let index = tree_lookup(db, &nodes, node, &mut seen)?
+        let cell = db.rows[index].cells[1]
+        if cell.kind != Kind.Blob || cell.len < 4 + width || cell.len > 4 + width * RTREE_MAX { return Err(malformed()) }
+        let buf = data(cell)
+        var level = link.level
+        if node == 1 {
+            size = cell.len
+            level = bytes.get_u16be(buf, 0) as usize
+            if level > 40 { return Err(malformed()) }
+        }
+        let count = bytes.get_u16be(buf, 2) as usize
+        if cell.len != size || count > (size - 4) / width || count == 0 && (node != 1 || level != 0) { return Err(malformed()) }
+        for j in 0..count {
+            let item = tree_item(t, buf, 4 + width * j, &link.entry)?
+            if level > 0 {
+                if item.id <= 1 || pending.len() >= nodes.len() { return Err(malformed()) }
+                let parent = tree_lookup(db, &parents, item.id, &mut seen)?
+                if db.rows[parent].cells[1].kind != Kind.Integer || db.rows[parent].cells[1].i != node { return Err(malformed()) }
+                pending.push(RTreeLink { entry: item, level: level - 1 })
+            } else {
+                let rid = tree_lookup(db, &rows, item.id, &mut seen)?
+                if db.rows[rid].cells[1].kind != Kind.Integer || db.rows[rid].cells[1].i != node { return Err(malformed()) }
+                var row = Row { id: item.id, table: table, ..EMPTY_ROW }
+                row.cells[0] = int_cell(item.id)
+                for k in 0..t.coords { row.cells[k + 1] = rtree_value(t, item.bounds[k]) }
+                for k in t.coords + 1..t.count { row.cells[k] = db.rows[rid].cells[k - t.coords + 1] }
+                out.push(row)
+            }
+        }
+    }
+    if pending.len() != nodes.len() || out.len() != rows.len() { return Err(malformed()) }
+    Ok(())
+}
+
+fn load_virtual_tables(db: &mut Store) -> Result<(), Error> {
+    for i in 0..db.nt {
+        if !is_rtree(&db.tables[i]) && db.tables[i].module != FTS5 { continue }
+        identify_shadows(db, i)?
+        var entries: [Row; >..] = []
+        if db.tables[i].module == FTS5 { read_fts(db, i, &mut entries)? } else { read_rtree(db, i, &mut entries)? }
+        if entries.len() > MAX_ROWS - db.nr { return Err(Error.TooLarge) }
+        for row in entries {
+            db.rows[db.nr] = row
+            db.nr += 1
+        }
+    }
+    Ok(())
+}
+
+fn rtree_check(db: &Store, args: &[Cell]) -> Result<Cell, Error> {
+    if args.len() != 1 && args.len() != 2 { return Err(syntax()) }
+    if args.len() == 2 && !str.eq_ignore_case(data(args[0]), "main") { return Err(sql_error(1, "unknown database")) }
+    let table = find_table(db, data(args[args.len() - 1]))
+    if table == NO || !is_rtree(&db.tables[table]) { return Err(sql_error(1, "no such RTree")) }
+    var entries: [Row; >..] = []
+    if read_rtree(db, table, &mut entries).is_err() { return Ok(literal("RTree integrity check failed")) }
+    Ok(literal("ok"))
+}

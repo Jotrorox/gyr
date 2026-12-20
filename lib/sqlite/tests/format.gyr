@@ -1,0 +1,218 @@
+use sqlite
+use sqlite.Value
+use std.os.file
+use std.os.path
+use std.os.temp
+use std.str
+use std.bytes
+
+fn reject_image(name: &[u8], raw: &[u8]) {
+    file.write_all(name, raw).unwrap()
+    match sqlite.open(name) {
+        Ok(db) => {
+            sqlite.close(db).unwrap()
+            assert(false)
+        }
+        Err(_) => {}
+    }
+    var after: [u8; >..] = []
+    let _ = file.read_to(name, &mut after).unwrap()
+    assert(str.eq(raw, &after))
+}
+
+fn disk_test(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE files(id INTEGER PRIMARY KEY, label TEXT UNIQUE, body BLOB, score REAL)").unwrap()
+    var payload: [u8; 10000] = [0; 10000]
+    for i in 0..payload.len() { payload[i] = i as u8 }
+    let params: [Value; 4] = [
+        Value.Integer(-9223372036854775807 - 1),
+        Value.Text("Ångström"),
+        Value.Blob(&payload),
+        Value.Real(-0.125),
+    ]
+    sqlite.execute(&mut db, "INSERT INTO files VALUES (?,?,?,?)", &params).unwrap()
+    sqlite.exec(&mut db, "INSERT INTO files VALUES (9223372036854775807, 'last', X'', 1.0)").unwrap()
+    sqlite.close(db).unwrap()
+    var reopened = sqlite.open(name).unwrap()
+    var rows = sqlite.query(&mut reopened, "SELECT id, label, body, score FROM files ORDER BY id").unwrap()
+    assert(sqlite.step(&mut rows).unwrap())
+    assert(sqlite.integer(&rows, 0).unwrap() == -9223372036854775807 - 1)
+    assert(str.eq(sqlite.text(&rows, 1).unwrap(), "Ångström"))
+    assert(str.eq(sqlite.blob(&rows, 2).unwrap(), &payload))
+    assert(sqlite.real(&rows, 3).unwrap() == -0.125)
+    assert(sqlite.step(&mut rows).unwrap())
+    assert(sqlite.integer(&rows, 0).unwrap() == 9223372036854775807)
+    assert(sqlite.blob(&rows, 2).unwrap().len() == 0)
+    assert(!sqlite.step(&mut rows).unwrap())
+    sqlite.finalize(rows).unwrap()
+    sqlite.close(reopened).unwrap()
+
+    var raw: [u8; >..] = []
+    let _ = file.read_to(name, &mut raw).unwrap()
+    assert(str.eq(&raw[0..16], "SQLite format 3\0"))
+    reject_image(name, &raw[0..raw.len() - 1])
+    // The first table owns page two. Its first overflow page must never
+    // link to itself. Nor may a child link point back to its parent.
+    let page = bytes.get_u16be(&raw, 16) as usize
+    assert(raw[page] == 13)
+    let off = page + bytes.get_u16be(&raw, page + 8) as usize
+    let link = bytes.get_u32be(&raw, 2 * page - 4)
+    assert(link > 2 && off < 2 * page - 4)
+    bytes.set_u32be(&mut raw, (link as usize - 1) * page, link)
+    reject_image(name, &raw)
+    raw[100] = 5
+    bytes.set_u16be(&mut raw, 103, 0)
+    bytes.set_u32be(&mut raw, 108, 1)
+    reject_image(name, &raw)
+}
+
+#[test]
+fn format3_records_and_bad_page_links() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-format-", fn(root: &[u8]) {
+        path.join(&mut name, root, "files.db")
+        disk_test(&name)
+    }).unwrap()
+}
+
+// An empty 512-byte schema leaf with the file encoding and vacuum mode
+// already selected. No SQLite installation is needed for this fixture.
+fn encoded_database(name: &[u8], encoding: u32, mode: u32) {
+    var seed: [u8; 512] = [0; 512]
+    let magic: [u8; 16] = "SQLite format 3\0"
+    for i in 0..16 { seed[i] = magic[i] }
+    bytes.set_u16be(&mut seed, 16, 512)
+    seed[18] = 1
+    seed[19] = 1
+    seed[21] = 64
+    seed[22] = 32
+    seed[23] = 32
+    bytes.set_u32be(&mut seed, 28, 1)
+    bytes.set_u32be(&mut seed, 44, 4)
+    bytes.set_u32be(&mut seed, 52, 1)
+    bytes.set_u32be(&mut seed, 56, encoding)
+    bytes.set_u32be(&mut seed, 64, mode - 1)
+    seed[100] = 13
+    bytes.set_u16be(&mut seed, 105, 512)
+    file.write_all(name, &seed).unwrap()
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE files(label TEXT PRIMARY KEY, payload BLOB); INSERT INTO files VALUES ('Å中文🦉', X'80FF00')").unwrap()
+    sqlite.close(db).unwrap()
+    var reopened = sqlite.open(name).unwrap()
+    var s = sqlite.query(&mut reopened, "SELECT label, payload FROM files").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "Å中文🦉"))
+    assert(str.eq(sqlite.blob(&s, 1).unwrap(), b"\x80\xff\0"))
+    sqlite.finalize(s).unwrap()
+    sqlite.exec(&mut reopened, "INSERT INTO files VALUES('Ā',NULL),('a',NULL)").unwrap()
+    var sorted = sqlite.query(&mut reopened, "SELECT label FROM files ORDER BY label").unwrap()
+    assert(sqlite.step(&mut sorted).unwrap())
+    if encoding == 2 {
+        assert(str.eq(sqlite.text(&sorted, 0).unwrap(), "Ā"))
+    } else {
+        assert(str.eq(sqlite.text(&sorted, 0).unwrap(), "a"))
+    }
+    sqlite.finalize(sorted).unwrap()
+    sqlite.close(reopened).unwrap()
+    var raw: [u8; >..] = []
+    let _ = file.read_to(name, &mut raw).unwrap()
+    let page = bytes.get_u16be(&raw, 16) as usize
+    assert(bytes.get_u32be(&raw, 56) == encoding && bytes.get_u32be(&raw, 64) == mode - 1)
+    // The table and its index are both roots. Page two maps them.
+    assert(bytes.get_u32be(&raw, 52) == 4 && raw[page] == 1 && raw[page + 5] == 1)
+    raw[page] = 5
+    reject_image(name, &raw)
+    raw[page] = 1
+    let pair: [u8; 4] = if encoding == 2 { [0x3E, 0xD8, 0x89, 0xDD] } else { [0xD8, 0x3E, 0xDD, 0x89] }
+    let at = str.find_str(&raw[2 * page..3 * page], &pair).unwrap()
+    // An unpaired high surrogate must not silently change on a rewrite.
+    raw[2 * page + at + 2] = 0
+    raw[2 * page + at + 3] = 0
+    reject_image(name, &raw)
+}
+
+#[test]
+fn utf16_and_pointer_maps() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-format-", fn(root: &[u8]) {
+        path.join(&mut name, root, "encoding.db")
+        encoded_database(&name, 2, 1)
+        encoded_database(&name, 3, 2)
+    }).unwrap()
+}
+
+fn corrupt_indexes(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(x TEXT UNIQUE, y INTEGER); CREATE INDEX by_y ON t(y); INSERT INTO t VALUES('abc',2),('def',2),(NULL,1),(NULL,1)").unwrap()
+    sqlite.close(db).unwrap()
+    // Repeated non-unique keys and repeated NULLs in a UNIQUE index are legal.
+    let reopened = sqlite.open(name).unwrap()
+    sqlite.close(reopened).unwrap()
+    var raw: [u8; >..] = []
+    let _ = file.read_to(name, &mut raw).unwrap()
+    let page = bytes.get_u16be(&raw, 16) as usize
+    let index = 3 * page
+    assert(raw[page] == 13 && raw[2 * page] == 10 && raw[index] == 10)
+    // Missing row in an explicit index.
+    assert(bytes.get_u16be(&raw, index + 3) == 4)
+    bytes.set_u16be(&mut raw, index + 3, 3)
+    reject_image(name, &raw)
+    bytes.set_u16be(&mut raw, index + 3, 4)
+    // Equal keys have to be ordered by rowid.
+    let a = bytes.get_u16be(&raw, index + 8)
+    let b = bytes.get_u16be(&raw, index + 10)
+    bytes.set_u16be(&mut raw, index + 8, b)
+    bytes.set_u16be(&mut raw, index + 10, a)
+    reject_image(name, &raw)
+    bytes.set_u16be(&mut raw, index + 8, a)
+    bytes.set_u16be(&mut raw, index + 10, b)
+    // A sorted index with a key that no longer matches its row.
+    let key = 2 * page + str.find_str(&raw[2 * page..index], "def").unwrap()
+    raw[key] = b'g'
+    reject_image(name, &raw)
+    // Even when table and index agree, a duplicate UNIQUE key is invalid.
+    let cell = page + str.find_str(&raw[page..2 * page], "def").unwrap()
+    let dup: [u8; 3] = "abc"
+    for j in 0..3 {
+        raw[key + j] = dup[j]
+        raw[cell + j] = dup[j]
+    }
+    reject_image(name, &raw)
+}
+
+#[test]
+fn validate_secondary_indexes() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-format-", fn(root: &[u8]) {
+        path.join(&mut name, root, "indexes.db")
+        corrupt_indexes(&name)
+    }).unwrap()
+}
+
+// The UTF-16 bytes of an ASCII value may exceed the in-memory arena
+// budget while its decoded UTF-8 bytes fit comfortably.
+fn utf16_size_test(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "PRAGMA encoding='UTF-16le'; CREATE TABLE text_data(v TEXT)").unwrap()
+    var v: [u8; >..] = []
+    let chunk: [u8; 4096] = [b'a'; 4096]
+    for _i in 0..2049 { v.extend(&chunk) }
+    sqlite.execute(&mut db, "INSERT INTO text_data VALUES (?)", &[Value.Text(&v)]).unwrap()
+    sqlite.close(db).unwrap()
+    var reader = sqlite.open(name).unwrap()
+    var s = sqlite.query(&mut reader, "SELECT v FROM text_data").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), &v))
+    sqlite.finalize(s).unwrap()
+    sqlite.close(reader).unwrap()
+}
+
+#[test]
+fn utf16_payload_budget() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-format-", fn(root: &[u8]) {
+        path.join(&mut name, root, "large.db")
+        utf16_size_test(&name)
+    }).unwrap()
+}

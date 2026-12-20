@@ -1,0 +1,271 @@
+use hal.host
+use std.str
+use std.str.utf8
+use std.collections.vec
+
+enum State { Ready, Row, Done, Failed }
+
+pub affine struct Statement {
+    db: usize,
+    ptr: usize,
+    state: State,
+    pos: usize,
+    prepared: usize,
+    bound: usize,
+    failure: Option<Error>,
+}
+
+fn inspect(s: &Statement) -> &mapped Context {
+    &host.view_as<Context, Statement>(s, s.ptr, 1)[0]
+}
+
+fn metadata(db: &Store, q: &mut Context) -> Result<(), Error> {
+    if read_query(q) { read_rows(db, q, false)? } else if is(q, 0, "insert") || is(q, 0, "replace") || is(q, 0, "delete") || is(q, 0, "update") { describe_mutation(db, q)? } else if is(q, 0, "pragma") { pragma_columns(db, q)? } else if !(is(q, 0, "savepoint") || is(q, 0, "release") || is(q, 0, "begin") || is(q, 0, "commit") || is(q, 0, "end") || is(q, 0, "rollback") ||
+        is(q, 0, "vacuum") || is(q, 0, "analyze") || is(q, 0, "reindex") || is(q, 0, "create") || is(q, 0, "alter") || is(q, 0, "drop")) { return Err(syntax()) }
+    for i in 0..q.ncol { q.names[i] = copy_cell(&mut q.pool, q.names[i])? }
+    Ok(())
+}
+
+fn compile_sql(c: &mut Connection, q: &mut Context, sql: &[u8], script: bool) -> Result<usize, Error> {
+    if c.scanning || c.backup_target { return Err(Error.State) }
+    let used = scan_statement(q, sql)?
+    if q.ntok == 0 { return Err(Error.EmptySql) }
+    if !script && used < sql.len() { return Err(Error.MultipleStatements) }
+    if !c.pinned && !(is(q, 0, "rollback") || is(q, 0, "commit") || is(q, 0, "end") || is(q, 0, "release") || is(q, 0, "begin")) { refresh(c)? }
+    dispatch_sql(c, q, false)?
+    Ok(used)
+}
+
+fn prepare_one(db: &mut Database, sql: &[u8], script: bool, consumed: &mut usize) -> Result<Statement, Error> {
+    var p = new_context()?
+    let q = context(&mut p)
+    let c = conn(&mut db.handle)
+    match compile_sql(c, q, sql, script) {
+        Ok(n) => { consumed = n }
+        Err(e) => {
+            free_context(p)
+            return Err(e)
+        }
+    }
+    q.initial_names = q.names
+    q.initial_count = q.ncol
+    c.refs += 1
+    Ok(Statement { db: db.handle, ptr: p, state: State.Ready, pos: 0, prepared: q.pool.used, bound: q.pool.used, failure: None })
+}
+
+pub fn prepare(db: &mut Database, sql: &[u8]) -> Result<Statement, Error> {
+    validate(sql)?
+    var used: usize = 0
+    prepare_one(db, sql, false, &mut used)
+}
+
+pub fn finalize(s: Statement) -> Result<(), Error> {
+    var owner = s.db
+    if s.state == State.Row { cache_cursor(conn(&mut owner), false, true) }
+    let Statement { db, ptr, state: _, pos: _, prepared: _, bound: _, failure } = s
+    free_context(ptr)
+    release_connection(db)
+    if let Some(e) = failure { return Err(e) }
+    Ok(())
+}
+
+pub fn parameter_count(s: &Statement) -> usize { inspect(s).nparam }
+
+pub fn parameter_name(s: &Statement, index: usize) -> Result<Option<&mapped [u8]>, Error> {
+    if index == 0 || index > parameter_count(s) { return Err(Error.Index) }
+    let key = inspect(s).keys[index - 1]
+    if key.len == 0 { return Ok(None) }
+    Ok(Some(host.view(s, key.addr, key.len)))
+}
+
+pub fn parameter_index(s: &Statement, name: &[u8]) -> Result<usize, Error> {
+    if str.find(name, 0).is_some() { return Err(Error.InvalidInput) }
+    let q = inspect(s)
+    for i in 0..q.nparam {
+        if q.keys[i].len > 0 && str.eq(data(q.keys[i]), name) { return Ok(i + 1) }
+    }
+    Err(Error.Index)
+}
+
+fn binding(pool: &mut Pool, value: Value) -> Result<Cell, Error> {
+    match value {
+        Value.Null => Ok(NIL),
+        Value.Integer(n) => Ok(int_cell(n)),
+        Value.Real(n) => Ok(real_cell(n)),
+        Value.Text(v) => {
+            if !utf8.valid(v) { return Err(Error.InvalidInput) }
+            store_text(pool, v)
+        }
+        Value.Blob(v) => {
+            let b = store_text(pool, v)?
+            Ok(Cell { kind: Kind.Blob, ..b })
+        }
+        Value.ZeroBlob(n) => {
+            let a = reserve_bytes(pool, n)?
+            let bytes = host.view_mut(pool, a, n)
+            for i in 0..n { bytes[i] = 0 }
+            Ok(Cell { kind: Kind.Blob, addr: a, len: n, ..NIL })
+        }
+    }
+}
+
+// A reset retains bindings. Rebinding large values repeatedly must
+// consume space proportional to live parameters, not to the loop count.
+// Pack in address order so every move is to a lower address.
+fn compact_bindings(q: &mut Context, start: usize, slot: usize, needed: usize) -> Result<(), Error> {
+    var order: [usize; >..] = []
+    var live = start
+    for i in 0..q.nparam {
+        if i != slot && q.params[i].len != 0 {
+            order.push(i)
+            live += q.params[i].len
+        }
+    }
+    if needed > POOL_BYTES - live { return Err(Error.TooLarge) }
+    vec.sort(&mut order, fn(a: usize, b: usize) -> bool { q.params[a].addr < q.params[b].addr })
+    q.pool.used = start
+    for i in order {
+        q.params[i] = copy_cell(&mut q.pool, q.params[i])?
+    }
+    Ok(())
+}
+
+pub fn bind(s: &mut Statement, index: usize, value: Value) -> Result<(), Error> {
+    if s.state != State.Ready { return Err(Error.State) }
+    if index == 0 || index > parameter_count(s) { return Err(Error.Index) }
+    let q = context(&mut s.ptr)
+    let needed: usize = match value {
+        Value.Text(v) => v.len(),
+        Value.Blob(v) => v.len(),
+        Value.ZeroBlob(n) => n,
+        _ => 0,
+    }
+    if needed > POOL_BYTES - q.pool.used {
+        if let Value.Text(v) = value {
+            if !utf8.valid(v) { return Err(Error.InvalidInput) }
+        }
+        compact_bindings(q, s.prepared, index - 1, needed)?
+    }
+    q.params[index - 1] = binding(&mut q.pool, value)?
+    s.bound = q.pool.used
+    Ok(())
+}
+pub fn bind_named(s: &mut Statement, name: &[u8], value: Value) -> Result<(), Error> {
+    let index = parameter_index(s, name)?
+    bind(s, index, value)
+}
+
+pub fn bind_all(s: &mut Statement, params: &[Value]) -> Result<(), Error> {
+    if s.state != State.Ready { return Err(Error.State) }
+    if params.len() != parameter_count(s) { return Err(Error.ParameterCount) }
+    for i in 0..params.len() { bind(s, i + 1, params[i])? }
+    Ok(())
+}
+
+pub fn clear_bindings(s: &mut Statement) -> Result<(), Error> {
+    if s.state != State.Ready { return Err(Error.State) }
+    let q = context(&mut s.ptr)
+    for i in 0..q.nparam { q.params[i] = NIL }
+    q.pool.used = s.prepared
+    s.bound = s.prepared
+    Ok(())
+}
+
+pub fn reset(s: &mut Statement) -> Result<(), Error> {
+    if s.state == State.Row { cache_cursor(conn(&mut s.db), false, true) }
+    host.invalidate(s)
+    let q = context(&mut s.ptr)
+    q.nrow = 0
+    q.names = q.initial_names
+    q.ncol = q.initial_count
+    q.pool.used = s.bound
+    s.pos = 0
+    s.state = State.Ready
+    let old = s.failure
+    s.failure = None
+    if let Some(e) = old { return Err(e) }
+    Ok(())
+}
+
+pub fn step(s: &mut Statement) -> Result<bool, Error> { step_module(s, false, no_scan) }
+
+pub fn step_with_modules(s: &mut Statement, scan: fn(&mut VirtualTable) -> Result<(), Error>) -> Result<bool, Error> {
+    step_module(s, true, scan)
+}
+
+fn step_module(s: &mut Statement, live: bool, scan: fn(&mut VirtualTable) -> Result<(), Error>) -> Result<bool, Error> {
+    if s.state == State.Done { return Ok(false) }
+    if s.state == State.Failed { return Err(Error.State) }
+    host.invalidate(s)
+    let q = context(&mut s.ptr)
+    if s.state == State.Ready {
+        if let Err(e) = dispatch_with_modules(conn(&mut s.db), q, true, live, scan) {
+            cache_cursor(conn(&mut s.db), false, false)
+            s.state = State.Failed
+            s.failure = Some(e)
+            return Err(e)
+        }
+    }
+    if s.pos < q.nrow {
+        if s.state == State.Ready { cache_cursor(conn(&mut s.db), true, false) }
+        s.state = State.Row
+        s.pos += 1
+        return Ok(true)
+    }
+    cache_cursor(conn(&mut s.db), false, s.state == State.Row)
+    s.state = State.Done
+    Ok(false)
+}
+
+pub fn query(db: &mut Database, sql: &[u8], params: &[Value] = &[]) -> Result<Statement, Error> {
+    var stmt = prepare(db, sql)?
+    if let Err(e) = bind_all(&mut stmt, params) {
+        let _ = finalize(stmt)
+        return Err(e)
+    }
+    Ok(stmt)
+}
+
+pub fn execute(db: &mut Database, sql: &[u8], params: &[Value] = &[]) -> Result<(), Error> {
+    var stmt = query(db, sql, params)?
+    if column_count(&stmt) != 0 {
+        let _ = finalize(stmt)
+        return Err(Error.RowsReturned)
+    }
+    let result = step(&mut stmt)
+    let done = finalize(stmt)
+    if let Err(e) = result { return Err(e) }
+    done
+}
+
+pub fn exec(db: &mut Database, sql: &[u8]) -> Result<(), Error> {
+    validate(sql)?
+    var at = skip_space(sql, 0, true)
+    while at < sql.len() {
+        var n: usize = 0
+        let stmt = prepare_one(db, &sql[at..sql.len()], true, &mut n)?
+        consume(stmt, fn(row: &Statement) -> Result<(), Error> {
+            let _ = row
+            Ok(())
+        })?
+        at += n
+    }
+    Ok(())
+}
+// Keep cleanup outside the loop so both step and visitor errors finalize.
+fn visit_rows(s: &mut Statement, body: fn(&Statement) -> Result<(), Error>) -> Result<(), Error> {
+    while step(s)? { body(s)? }
+    Ok(())
+}
+
+fn consume(prepared: Statement, body: fn(&Statement) -> Result<(), Error>) -> Result<(), Error> {
+    var stmt = prepared
+    let result = visit_rows(&mut stmt, body)
+    let done = finalize(stmt)
+    result?
+    done
+}
+
+pub fn each(db: &mut Database, sql: &[u8], params: &[Value], body: fn(&Statement) -> Result<(), Error>) -> Result<(), Error> {
+    consume(query(db, sql, params)?, body)
+}

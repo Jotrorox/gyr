@@ -1,0 +1,223 @@
+use std.collections.vec
+use std.str
+use std.encoding.num
+use std.fmt.ryu
+
+fn percentile_name(q: &Context, i: usize) -> bool {
+    is(q, i, "median") || is(q, i, "percentile") || is(q, i, "percentile_disc") || is(q, i, "percentile_cont")
+}
+
+fn rebuild_aggregate(q: &Context, i: usize) -> bool {
+    percentile_name(q, i) || is(q, i, "group_concat") || is(q, i, "string_agg") || is(q, i, "json_group_array") || is(q, i, "json_group_object") || is(q, i, "jsonb_group_object") || is(q, i, "jsonb_group_array")
+}
+
+// Aggregate-local ORDER BY does not affect output order or the input
+// to any other aggregate. DISTINCT retains the first occurrence, even
+// when a different value supplies the sort key.
+struct AggregateInput { value: Cell, second: Cell, order: SqlPair, ordinal: usize }
+
+fn distinct_inputs(encoding: u32, inputs: &mut [AggregateInput], coll: u8) -> usize {
+    vec.sort_stable(inputs, fn(a: AggregateInput, b: AggregateInput) -> bool {
+        disk_collated_compare(encoding, a.value, b.value, coll) < 0
+    })
+    var n: usize = 0
+    for i in 0..inputs.len() {
+        if n > 0 && disk_collated_compare(encoding, inputs[n - 1].value, inputs[i].value, coll) == 0 { continue }
+        inputs[n] = inputs[i]
+        n += 1
+    }
+    vec.sort(&mut inputs[0..n], fn(a: AggregateInput, b: AggregateInput) -> bool { a.ordinal < b.ordinal })
+    n
+}
+
+struct InputOrder { terms: [SqlRange; ..MAX_SORT_TERMS], directions: [SqlDirection; MAX_SORT_TERMS] }
+
+fn aggregate_order(db: &Store, q: &Context, scope: &SqlScope, at: usize, hi: usize) -> Result<InputOrder, Error> {
+    var p = EMPTY_PLAN
+    sql_tail(q, &mut p, at, hi, hi)?
+    for i in 0..p.order.len() {
+        let term = p.order[i]
+        p.directions[i].collation = expr_collation(db, q, scope, term.lo, term.hi)?
+    }
+    Ok(InputOrder { terms: p.order, directions: p.directions })
+}
+
+// A running window with an unbounded start can extend the previous
+// result by stepping only the new rows. Ordinary aggregates start empty.
+struct AggregateState { n: usize, best: Cell, sum: Cell, correction: f64, overflow: bool }
+const EMPTY_AGGREGATE: AggregateState = AggregateState { n: 0, best: NIL, sum: Cell { kind: Kind.Integer, ..NIL }, correction: 0.0, overflow: false }
+
+// Use compensated summation after promotion to REAL. Split large integers
+// into two exactly representable doubles to retain their low bits.
+fn add_real(state: &mut AggregateState, x: f64) {
+    let high = state.sum.r
+    let next = high + x
+    if high.abs() >= x.abs() { state.correction += (high - next) + x } else { state.correction += (x - next) + high }
+    state.sum.r = next
+}
+
+fn add_integer(state: &mut AggregateState, x: i64) {
+    let low = x % 16384
+    add_real(state, (x - low) as f64)
+    if low != 0 { add_real(state, low as f64) }
+}
+
+fn sum_next(state: &mut AggregateState, value: Cell) {
+    var v = value
+    if value.kind == Kind.Text {
+        if let Some(i) = str.parse_i64(str.trim(data(value))) { v = int_cell(i) }
+    }
+    if state.sum.kind == Kind.Integer {
+        let prior = state.sum.i
+        if v.kind == Kind.Integer {
+            if let Some(n) = prior +? v.i { state.sum.i = n; return }
+            state.overflow = true
+        }
+        state.sum = real_cell(0.0)
+        add_integer(state, prior)
+    }
+    if v.kind == Kind.Integer { add_integer(state, v.i) } else { state.overflow = false; add_real(state, sql_float(v)) }
+}
+
+fn sum_result(state: &AggregateState) -> f64 {
+    if state.sum.kind == Kind.Integer { return state.sum.i as f64 }
+    if ryu.kind64(num.to_bits(state.correction)) == ryu.Kind.Inf { return state.sum.r }
+    state.sum.r + state.correction
+}
+
+// Fractions are checked even on rows with a NULL sample. Window frames
+// rebuild their input so that rows leaving the frame drop out of the sort.
+fn quantile(inputs: &[AggregateInput], median: bool, percent: bool, discrete: bool) -> Result<Cell, Error> {
+    var values: [f64; >..] = []
+    var fraction: f64 = 0.5
+    for i in 0..inputs.len() {
+        let input = inputs[i]
+        if !median {
+            let p = math_number(input.second)
+            let limit: f64 = if percent { 100.0 } else { 1.0 }
+            let f = sql_float(p) / limit
+            if p.kind == Kind.Null || f < 0.0 || f > 1.0 { return Err(sql_error(1, "percentile fraction out of range")) }
+            if i == 0 { fraction = f } else if (f - fraction).abs() > 0.001 { return Err(sql_error(1, "percentile fraction must be constant")) }
+        }
+        let v = input.value
+        if v.kind == Kind.Null { continue }
+        if v.kind != Kind.Integer && v.kind != Kind.Real { return Err(sql_error(1, "percentile input is not numeric")) }
+        let y = sql_float(v)
+        if ryu.kind64(num.to_bits(y)) == ryu.Kind.Inf { return Err(sql_error(1, "infinite percentile input")) }
+        values.push(y)
+    }
+    if values.len() == 0 { return Ok(NIL) }
+    vec.sort(&mut values, fn(a: f64, b: f64) -> bool { a < b })
+    let index = fraction * (values.len() - 1) as f64
+    let low = index as usize
+    if discrete || index == low as f64 { return Ok(real_cell(values[low])) }
+    Ok(real_cell(values[low] + (values[low + 1] - values[low]) * (index - low as f64)))
+}
+
+#[recursive(max_depth = 72)]
+fn sql_aggregate(db: &Store, q: &mut Context, scope: &SqlScope, group: &[SqlPair], lo: usize, limit: usize, depth: usize, state: &mut AggregateState, window: bool = false) -> Result<Cell, Error> {
+    if !scope.aggregates { return Err(sql_error(1, "misuse of aggregate function")) }
+    let count = is(q, lo, "count")
+    let percentile = percentile_name(q, lo)
+    let two_args = percentile && !is(q, lo, "median")
+    let minimum = is(q, lo, "min")
+    let maximum = is(q, lo, "max")
+    let concat = is(q, lo, "group_concat") || is(q, lo, "string_agg")
+    let object = is(q, lo, "json_group_object") || is(q, lo, "jsonb_group_object")
+    let array = is(q, lo, "json_group_array") || is(q, lo, "jsonb_group_array")
+    let hi = end_group(q, lo + 1, limit)? + 1
+    let filtered = hi < limit
+    if filtered {
+        if hi + 5 > limit || !is(q, hi, "filter") || !is(q, hi + 2, "where") || end_group(q, hi + 1, limit)? != limit - 1 { return Err(syntax()) }
+    }
+    let all = count && (hi == lo + 3 || hi == lo + 4 && is(q, lo + 2, "*"))
+    let distinct = is(q, lo + 2, "distinct")
+    let start = if distinct || is(q, lo + 2, "all") { lo + 3 } else { lo + 2 }
+    let order = sql_find(q, start, hi - 1, "order")
+    let end = sql_find(q, start, order, ",")
+    if end < order && (distinct || !concat && !object && !two_args) || end == order && (object || two_args || is(q, lo, "string_agg")) { return Err(syntax()) }
+    let sort = aggregate_order(db, q, scope, order, hi - 1)?
+    var inner: SqlScope = scope
+    inner.aggregates = window
+    if scope.checking {
+        if !all { let _ = sql_expr(db, q, &inner, [NO, NO], &[], start, end, depth + 1)? }
+        if end < order { let _ = sql_expr(db, q, &inner, [NO, NO], &[], end + 1, order, depth + 1)? }
+        if filtered { let _ = sql_expr(db, q, &inner, [NO, NO], &[], hi + 3, limit - 1, depth + 1)? }
+        for term in sort.terms { let _ = sql_expr(db, q, &inner, [NO, NO], &[], term.lo, term.hi, depth + 1)? }
+        return Ok(NIL)
+    }
+    if all && !filtered {
+        state.n += group.len()
+        return Ok(int_cell(state.n as i64))
+    }
+    let coll = if minimum || maximum || distinct { expr_collation(db, q, scope, start, end)? } else { COLL_BINARY }
+    let encoding = db.encoding
+    var used: usize = 0
+    for pair in group {
+        if filtered {
+            let condition = if window { pair.keys[2] } else { sql_expr(db, q, &inner, pair.rows, &[], hi + 3, limit - 1, depth + 1)? }
+            if !truth(condition) { continue }
+        }
+        if all { state.n += 1; continue }
+        let v = if window { pair.keys[0] } else { sql_expr(db, q, &inner, pair.rows, &[], start, end, depth + 1)? }
+        if v.kind == Kind.Null && !array && !percentile { continue }
+        let second = if end == order { literal(",") } else if window { pair.keys[1] } else { sql_expr(db, q, &inner, pair.rows, &[], end + 1, order, depth + 1)? }
+        var keys = EMPTY_PAIR
+        for i in 0..sort.terms.len() {
+            let term = sort.terms[i]
+            keys.keys[i] = sql_expr(db, q, &inner, pair.rows, &[], term.lo, term.hi, depth + 1)?
+        }
+        q.aggregate_inputs[used] = AggregateInput { value: v, second: second, order: keys, ordinal: used }
+        used += 1
+    }
+    let n = if distinct { distinct_inputs(encoding, &mut q.aggregate_inputs[0..used], coll) } else { used }
+    if sort.terms.len() != 0 {
+        vec.sort_stable(&mut q.aggregate_inputs[0..n], fn(a: AggregateInput, b: AggregateInput) -> bool {
+            sql_compare_keys(encoding, &a.order, &b.order, sort.terms.len(), sort.directions) < 0
+        })
+    }
+    if percentile { return quantile(&q.aggregate_inputs[0..n], !two_args, is(q, lo, "percentile"), is(q, lo, "percentile_disc")) }
+    var buf: [u8; >..] = []
+    if array || object { buf.push(if array { 91 } else { 123 }) }
+    for i in 0..n {
+        let input = q.aggregate_inputs[i]
+        let item = input.value
+        state.n += 1
+        if count { continue }
+        if array || object {
+            if i > 0 { buf.push(44) }
+            if object {
+                let key = sql_text(&mut q.pool, item)?
+                json_string(&mut buf, data(key))?
+                buf.push(58)
+            }
+            append_value(q, &mut buf, if object { input.second } else { item })?
+        } else if concat {
+            let v = sql_text(&mut q.pool, item)?
+            let sep = sql_text(&mut q.pool, input.second)?
+            if buf.len() + v.len + sep.len > POOL_BYTES { return Err(Error.TooLarge) }
+            if i > 0 { buf.extend(data(sep)) }
+            buf.extend(data(v))
+        } else if minimum || maximum {
+            let c = disk_collated_compare(encoding, item, state.best, coll)
+            if state.n == 1 || minimum && c < 0 || maximum && c > 0 { state.best = item }
+        } else {
+            sum_next(state, item)
+        }
+    }
+    if array || object {
+        buf.push(if array { 93 } else { 125 })
+        let value = json_result(q, &buf)?
+        if is(q, lo, "jsonb_group_array") || is(q, lo, "jsonb_group_object") { return binary_json(q, value) }
+        return Ok(value)
+    }
+    if count { return Ok(int_cell(state.n as i64)) }
+    if minimum || maximum { return Ok(state.best) }
+    if is(q, lo, "total") { return Ok(real_cell(sum_result(state))) }
+    if state.n == 0 { return Ok(NIL) }
+    if concat { return store_text(&mut q.pool, &buf) }
+    if is(q, lo, "avg") { return Ok(real_cell(sum_result(state) / state.n as f64)) }
+    if state.overflow { return Err(sql_error(1, "integer overflow")) }
+    if state.sum.kind == Kind.Real { return Ok(real_cell(sum_result(state))) }
+    Ok(state.sum)
+}

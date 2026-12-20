@@ -1,0 +1,287 @@
+// SQLite multi-file commit (https://sqlite.org/atomiccommit.html#multi_file_commit).
+// Each rollback journal names a common super-journal. Its unlink commits
+// the whole group. Never publish members one at a time as separate commits.
+use std.bytes
+use std.str
+use os.file
+use os.sys
+use os.path as paths
+use hal.host
+use hal.host.Fd
+
+fn super_name(path: &[u8], name: &mut [u8; >..]) -> Result<(), Error> {
+    var random: [u8; 4] = [0; 4]
+    if sys.try_random(&mut random).is_err() { return Err(io_failure()) }
+    // Unix SQLite reserves a 512-byte buffer for full pathnames.
+    if path.len() + 12 >= 512 { return Err(Error.TooLarge) }
+    name.extend(path)
+    name.extend("-mj")
+    str.push_hex(name, bytes.get_u32be(&random, 0) >> 8, 6)
+    name.push(b'9')
+    str.push_hex(name, random[3] as u32, 2)
+    Ok(())
+}
+
+fn super_trailer(journal: &mut [u8; >..], name: &[u8]) {
+    let size = bytes.get_u32be(journal, 24)
+    let off = journal.len()
+    for _i in 0..4 { journal.push(0) }
+    bytes.set_u32be(journal, off, 0x40000000 / size + 1)
+    var sum: u32 = 0
+    for b in name { sum +%= b as u32 }
+    journal.extend(name)
+    let end = journal.len()
+    for _i in 0..16 { journal.push(0) }
+    bytes.set_u32be(journal, end, name.len() as u32)
+    bytes.set_u32be(journal, end + 4, sum)
+    bytes.set_u64be(journal, end + 8, JOURNAL_MAGIC)
+}
+
+fn group_path(path: &[u8]) -> bool {
+    if RANGE_LEASES { return path.len() > 0 && path[0] == b'/' }
+    // Require a drive prefix on Windows. Do not follow a reference to
+    // a network share or resolve a rooted path against the current drive.
+    path.len() >= 3 && path[1] == b':' && paths.is_abs(path)
+}
+
+// Return the length of the journal before the optional trailer. A bad
+// reference cannot be treated as evidence that the transaction committed.
+fn super_reference(journal: &[u8], name: &mut [u8; >..]) -> Result<usize, Error> {
+    let n = journal.len()
+    if n < 48 || bytes.get_u64be(journal, n - 8) != JOURNAL_MAGIC { return Ok(n) }
+    let len = bytes.get_u32be(journal, n - 16) as usize
+    if len < 13 || len > 4096 || len + 48 > n || bytes.get_u64be(journal, 0) != JOURNAL_MAGIC { return Err(malformed()) }
+    let end = n - 16 - len
+    let size = bytes.get_u32be(journal, 24)
+    if !valid_page_size(size as usize) || bytes.get_u32be(journal, end - 4) != 0x40000000 / size + 1 { return Err(malformed()) }
+    let path = &journal[end..n - 16]
+    if !group_path(path) || !str.eq(&path[len - 12..len - 9], "-mj") || path[len - 3] != b'9' { return Err(locked_error()) }
+    for i in len - 9..len { if !str.is_hex(path[i]) { return Err(malformed()) } }
+    var sum: u32 = 0
+    var signed: u32 = 0
+    for b in path {
+        if b == 0 { return Err(malformed()) }
+        sum +%= b as u32
+        signed +%= b as i8 as u32
+    }
+    let check = bytes.get_u32be(journal, n - 12)
+    if check != sum && check != signed { return Err(malformed()) }
+    name.extend(path)
+    Ok(end - 4)
+}
+
+// A super-journal is no longer needed once every participating rollback
+// journal is gone. Never follow a list entry to remove another database.
+fn retire_super(master: &[u8], member: &[u8]) {
+    let st = match file.lstat(master) { Ok(v) => v, Err(_) => return }
+    if st.kind != file.Kind.File || st.size > 65536 { return }
+    var list: [u8; >..] = []
+    if file.read_to(master, &mut list).is_err() { return }
+    var start: usize = 0
+    var found = false
+    for i in 0..list.len() {
+        if list[i] != 0 { continue }
+        let name = &list[start..i]
+        if name.len() < 10 || !group_path(name) || !str.ends_with(name, "-journal") { return }
+        if start == 0 && !str.eq(&name[0..name.len() - 8], &master[0..master.len() - 12]) { return }
+        if str.eq(member, name) { found = true }
+        match sidecar(name) { Ok(None) => {}, _ => return }
+        start = i + 1
+    }
+    if found && start == list.len() { let _ = file.remove(master) }
+}
+
+fn create_super(name: &[u8], list: &[u8]) -> Result<(), Error> {
+    var f = match file.open_with(name, sys.O_WRONLY | sys.O_CREAT | sys.O_EXCL, 0x180) {
+        Ok(v) => v,
+        Err(_) => return Err(io_failure()),
+    }
+    let failed = file.write(&mut f, list).is_err() || file.sync(&f).is_err()
+    if file.close(f).is_err() || failed || sync_parent(name).is_err() {
+        let _ = file.remove(name)
+        return Err(io_failure())
+    }
+    Ok(())
+}
+
+fn prepare_member(c: &Connection, fd: &Fd, master: &[u8]) -> Result<(), Error> {
+    let path = &c.path[0..c.len]
+    check_sidecars(path)?
+    var log: [u8; ..PATH_BYTES] = []
+    log.extend(path)
+    log.extend("-wal")
+    if sidecar(&log)?.is_some() { return Err(locked_error()) }
+    var before: [u8; >..] = []
+    read_fd(fd, &mut before)?
+    var ptr = c.current
+    let db = store(&mut ptr)
+    if before.len() as u64 != c.size || before.len() > 0 && (before.len() < 100 || bytes.get_u32be(&before, 24) != db.change) {
+        return Err(sql_error(517, "database snapshot is stale"))
+    }
+    var journal: [u8; >..] = []
+    if before.len() == 0 {
+        // There are no preimage pages. Playback truncates to zero.
+        for _i in 0..SECTOR { journal.push(0) }
+        bytes.set_u64be(&mut journal, 0, JOURNAL_MAGIC)
+        bytes.set_u32be(&mut journal, 20, SECTOR as u32)
+        bytes.set_u32be(&mut journal, 24, store_page_size(db) as u32)
+    } else { make_journal(&before, &mut journal)? }
+    super_trailer(&mut journal, master)
+    var name: [u8; ..PATH_BYTES] = []
+    name.extend(path)
+    name.extend("-journal")
+    let mode = match file.stat(path) {
+        Ok(st) => st.mode,
+        Err(_) => return Err(io_failure()),
+    }
+    if file.write_atomic_mode(&name, &journal, mode).is_err() { return Err(io_failure()) }
+    sync_parent(path)
+}
+
+fn write_member(db: &mut Store, fd: &Fd) -> Result<usize, Error> {
+    var image: [u8; >..] = []
+    let cookie = db.schema_version
+    db.change +%= 1
+    if repacks_roots(db) { db.schema_version +%= 1 }
+    let encoded = encode_file(db, &mut image)
+    db.change -%= 1
+    db.schema_version = cookie
+    encoded?
+    write_main(fd, &image)?
+    Ok(image.len())
+}
+
+fn commit_group(files: &[usize], master: &[u8], sizes: &mut [usize], logs: &[usize], started: &mut bool) -> Result<(), Error> {
+    for address in files {
+        var p = address
+        let c = conn(&mut p)
+        let fd = host.fd_from_raw(c.lease_fd)
+        let result = prepare_member(c, &fd, master)
+        let _ = host.fd_into_raw(fd)
+        result?
+    }
+    for i in 0..files.len() {
+        var p = files[i]
+        let c = conn(&mut p)
+        let fd = host.fd_from_raw(c.lease_fd)
+        let result = write_member(store(&mut c.current), &fd)
+        let _ = host.fd_into_raw(fd)
+        sizes[i] = result?
+    }
+    // SQLite commits WAL participants independently. Keep the rollback
+    // group recoverable until all WAL writes have completed.
+    for address in logs {
+        var p = address
+        let c = conn(&mut p)
+        started = true
+        publish(c, store(&mut c.current))?
+    }
+    if master.len() == 0 { return Ok(()) }
+    if file.remove(master).is_err() { return Err(io_failure()) }
+    Ok(())
+}
+
+// Reserve every writer and validate each WAL snapshot before publishing
+// anything. Private WAL generations and Windows rollback writers have no
+// long-lived rollback lock, so acquire EXCLUSIVE at commit on these files.
+fn prepare_group_lock(c: &mut Connection) -> Result<(), Error> {
+    if c.wal_lease { return Ok(()) }
+    if !c.lease {
+        let fd = open_main(&c.path[0..c.len], true)?
+        if let Err(e) = wait_range(&fd, PENDING_BYTE, 512, true, c.timeout) {
+            let _ = sys.close(fd)
+            return Err(e)
+        }
+        c.lease_fd = host.fd_into_raw(fd)
+        c.lease = true
+    } else if RANGE_LEASES {
+        let fd = host.fd_from_raw(c.lease_fd)
+        let result = wait_range(&fd, PENDING_BYTE, 512, true, c.timeout)
+        let _ = host.fd_into_raw(fd)
+        result?
+    }
+    Ok(())
+}
+
+fn prepare_group_wal(c: &mut Connection) -> Result<(), Error> {
+    let path = &c.path[0..c.len]
+    if c.wal_lease {
+        check_journal(path)?
+        let fd = host.fd_from_raw(c.shm_fd)
+        let read = read_wal_header(&fd)
+        let _ = host.fd_into_raw(fd)
+        let h = read?
+        if !str.eq(&h.raw, &c.wal_head.raw) { return Err(sql_error(517, "database snapshot is stale")) }
+    } else {
+        var log: [u8; ..PATH_BYTES] = []
+        log.extend(path)
+        log.extend("-wal")
+        let fd = host.fd_from_raw(c.lease_fd)
+        let checked = private_snapshot(c, &fd, &log)
+        let _ = host.fd_into_raw(fd)
+        checked?
+    }
+    var out: [u8; >..] = []
+    encode_file(store(&mut c.current), &mut out)?
+    if c.wal_lease {
+        let size = disk_page_size(&out)
+        if (c.wal_head.frames + out.len() / size) * (size + 24) + 32 > DISK_MAX + DISK_MAX / 16 { return Err(Error.TooLarge) }
+    }
+    Ok(())
+}
+
+fn publish_group(participants: &[usize], started: &mut bool) -> Result<(), Error> {
+    var files: [usize; ..MAX_ATTACHED + 1] = []
+    var logs: [usize; ..MAX_ATTACHED + 1] = []
+    var master: [u8; >..] = []
+    var list: [u8; >..] = []
+    for address in participants {
+        var p = address
+        let c = conn(&mut p)
+        if c.main_wal != store(&mut c.current).wal { return Err(locked_error()) }
+        prepare_group_lock(c)?
+        if c.main_wal {
+            prepare_group_wal(c)?
+            logs.push(address)
+            continue
+        }
+        files.push(address)
+        let path = &c.path[0..c.len]
+        if !group_path(path) { return Err(locked_error()) }
+        check_sidecars(path)?
+        if master.len() == 0 { super_name(path, &mut master)? }
+        list.extend(path)
+        list.extend("-journal")
+        list.push(0)
+    }
+    if files.len() != 0 { create_super(&master, &list)? }
+    var sizes: [usize; MAX_ATTACHED + 1] = [0; MAX_ATTACHED + 1]
+    let result = commit_group(&files, &master, &mut sizes, &logs, started)
+    if files.len() == 0 { return result }
+    // Never remove any preimage until the commit point is durable.
+    let clean = result.is_ok() && sync_parent(&master).is_ok()
+    var restored = true
+    for i in 0..files.len() {
+        var p = files[i]
+        let c = conn(&mut p)
+        let path = &c.path[0..c.len]
+        var name: [u8; ..PATH_BYTES] = []
+        name.extend(path)
+        name.extend("-journal")
+        if result.is_ok() {
+            let db = store(&mut c.current)
+            db.change +%= 1
+            if repacks_roots(db) { db.schema_version +%= 1 }
+            published(c, db, sizes[i])
+            if clean { let _ = file.remove(&name) }
+        } else {
+            // Keep the master and all unrestored journals on I/O failure.
+            let fd = host.fd_from_raw(c.lease_fd)
+            if let Ok(None) = sidecar(&name) {} else if recover_fd(&fd, path, &name).is_err() { restored = false }
+            let _ = host.fd_into_raw(fd)
+            c.mtime = 0
+        }
+    }
+    if result.is_err() && restored { let _ = file.remove(&master) }
+    result
+}

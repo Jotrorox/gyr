@@ -1,0 +1,176 @@
+// Stream large inner joins instead of filling the tuple buffer with
+// intermediate Cartesian products. Column resolution always uses the
+// original FROM order, independently of the nesting order of the loops.
+use hal.host
+
+struct JoinTerm { expr: SqlRange, sources: u64 }
+
+// Only push simple predicates that are safe to evaluate more than once.
+// Keep functions, subqueries and complex expressions in the final WHERE.
+fn term_sources(db: &Store, q: &Context, scope: &SqlScope, expr: SqlRange) -> u64 {
+    var mask: u64 = 0
+    var i = expr.lo
+    while i < expr.hi {
+        let t = tok(q, i)
+        if t.tag == Tag.Number || t.tag == Tag.String || t.tag == Tag.Param ||
+            is(q, i, "or") || is(q, i, "and") || is(q, i, "in") || is(q, i, "null") || is(q, i, "is") || is(q, i, "not") ||
+            is(q, i, "(") || is(q, i, ")") || is(q, i, ",") ||
+            t.tag == Tag.Symbol && (sql_precedence(word(q, i)) == 4 || sql_precedence(word(q, i)) == 5) {
+            i += 1
+            continue
+        }
+        if !sql_ref(q, i) || is(q, i + 1, "(") { return 0 }
+        let qualified = i + 2 < expr.hi && is(q, i + 1, ".")
+        let name = if qualified { i + 2 } else { i }
+        let prefix = if qualified { word(q, i) } else { data(NIL) }
+        let col = match local_joined_ref(db, scope, prefix, word(q, name)) {
+            Ok(c) => c,
+            Err(_) => return 0,
+        }
+        if col.side == NO { return 0 }
+        mask = mask | (1 << col.side)
+        i = name + 1
+    }
+    mask
+}
+
+fn join_terms(db: &Store, q: &Context, p: &SelectPlan, terms: &mut [JoinTerm; >..]) -> Result<bool, Error> {
+    var complete = true
+    let lo = p.filter.lo
+    var hi = p.filter.hi
+    while hi > lo {
+        let op = sql_split(q, lo, hi)?
+        let split = op < hi && is(q, op, "and")
+        let expr = SqlRange { lo: if split { op + 1 } else { lo }, hi: hi }
+        let sources = term_sources(db, q, &p.scope, expr)
+        if sources != 0 { terms.push(JoinTerm { expr: expr, sources: sources }) } else { complete = false }
+        if !split { break }
+        hi = op
+    }
+    Ok(complete)
+}
+
+fn needs_stream(db: &Store, q: &Context, p: &SelectPlan) -> bool {
+    if p.filter.hi == 0 { return false }
+    for sub in p.scope.subs { if sub.cache != 0 { return false } }
+    var product: usize = 1
+    for s in join_sources(&p.scope) {
+        if s.preserve[0] || s.preserve[1] || s.walk.hi != 0 || s.condition.hi != 0 { return false }
+        for k in s.merged { if k != 0 { return false } }
+        var n: usize = 0
+        for r in 0..db.nr { if db.rows[r].table == s.table { n += 1 } }
+        if n == 0 { return false }
+        if product <= MAX_ROWS { product *= n }
+    }
+    if product <= MAX_ROWS { return false }
+    for i in 0..p.filter.lo { if is(q, i, "cross") { return false } }
+    true
+}
+
+fn matches_terms(db: &Store, q: &mut Context, scope: &SqlScope, terms: &[JoinTerm], side: usize, available: u64) -> Result<bool, Error> {
+    let bit: u64 = 1 << side
+    for term in terms {
+        if term.sources & bit == 0 || term.sources & available != term.sources { continue }
+        if available != bit && term.sources == bit { continue }
+        let mark = q.pool.used
+        let v = sql_expr(db, q, scope, [0, NO], &[], term.expr.lo, term.expr.hi, 0)?
+        q.pool.used = mark
+        if !truth(v) { return Ok(false) }
+    }
+    Ok(true)
+}
+
+// Prefer a source linked to the current tuple by a predicate. Among
+// equally connected alternatives choose the smallest filtered input.
+fn choose_source(terms: &[JoinTerm], ranges: &[SqlRange], used: u64) -> usize {
+    var best = NO
+    var cost = NO
+    for side in 0..ranges.len() {
+        let bit: u64 = 1 << side
+        if used & bit != 0 { continue }
+        var score = ranges[side].hi - ranges[side].lo
+        var linked = false
+        var edge = false
+        for t in terms {
+            if t.sources & bit != 0 && t.sources != bit { edge = true }
+            if t.sources & bit != 0 && t.sources & used != 0 && t.sources & (used | bit) == t.sources {
+                linked = true
+                break
+            }
+        }
+        if !linked { score += MAX_ROWS + 1 }
+        if !edge { score += MAX_ROWS + 1 }
+        if score < cost { best = side; cost = score }
+    }
+    best
+}
+
+fn stream_join(db: &Store, q: &mut Context, p: &mut SelectPlan, pairs: &mut [SqlPair; >..]) -> Result<(), Error> {
+    let n = p.scope.join.width
+    var terms: [JoinTerm; >..] = []
+    let complete = join_terms(db, q, p, &mut terms)?
+    let _ = reserve_bytes(&mut q.pool, q.pool.used % 2)?
+    let addr = reserve_bytes(&mut q.pool, n * MAX_ROWS * 2)?
+    let scratch = reserve_bytes(&mut q.pool, n * MAX_ROWS * 2)?
+    let out = host.view_mut_as<u16, Context>(q, addr, n * MAX_ROWS)
+    let row = host.view_mut_as<u16, Context>(q, scratch, n * MAX_ROWS)
+    var scope = p.scope
+    scope.join.tuples = scratch
+    p.scope.join.tuples = addr
+    var ids: [u16; >..] = []
+    var ranges: [SqlRange; MAX_JOIN_SOURCES] = [NO_RANGE; MAX_JOIN_SOURCES]
+    var scan: [usize; >..<] = []
+    for side in 0..n {
+        scan_rows(db, &join_sources(&scope)[side], &mut scan)?
+        let start = ids.len()
+        for r in scan {
+            row[side * MAX_ROWS] = (r + 1) as u16
+            if matches_terms(db, q, &scope, &terms, side, 1 << side)? { ids.push((r + 1) as u16) }
+        }
+        if ids.len() == start { return Ok(()) }
+        ranges[side] = SqlRange { lo: start, hi: ids.len() }
+    }
+    var order: [usize; MAX_JOIN_SOURCES] = [0; MAX_JOIN_SOURCES]
+    var masks: [u64; MAX_JOIN_SOURCES] = [0; MAX_JOIN_SOURCES]
+    var used: u64 = 0
+    for i in 0..n {
+        let side = choose_source(&terms, &ranges[0..n], used)
+        used = used | (1 << side)
+        masks[i] = used
+        order[i] = side
+    }
+    var cursor: [usize; MAX_JOIN_SOURCES] = [0; MAX_JOIN_SOURCES]
+    var depth: usize = 0
+    cursor[0] = ranges[order[0]].lo
+    loop {
+        let side = order[depth]
+        if cursor[depth] == ranges[side].hi {
+            if depth == 0 { break }
+            depth -= 1
+            continue
+        }
+        row[side * MAX_ROWS] = ids[cursor[depth]]
+        cursor[depth] += 1
+        if !matches_terms(db, q, &scope, &terms, side, masks[depth])? { continue }
+        if depth + 1 < n {
+            depth += 1
+            cursor[depth] = ranges[order[depth]].lo
+            continue
+        }
+        if !complete {
+            let mark = q.pool.used
+            let include = truth(sql_expr(db, q, &scope, [0, NO], &[], p.filter.lo, p.filter.hi, 0)?)
+            q.pool.used = mark
+            if !include { continue }
+        }
+        let index = pairs.len()
+        if index == MAX_ROWS { return Err(Error.TooLarge) }
+        for k in 0..n { out[k * MAX_ROWS + index] = row[k * MAX_ROWS] }
+        let filter = p.filter
+        p.filter = NO_RANGE
+        let result = sql_add_pair(db, q, p, [index, NO], pairs)
+        p.filter = filter
+        result?
+    }
+    Ok(())
+}

@@ -1,0 +1,169 @@
+use std.str
+
+// Computed keys use otherwise unused cells at the high end of each row.
+// They never enter table records, SELECT *, INSERT targets or column lookup.
+// Each expression has a private slot, including identical expressions on
+// indexes with different predicates.
+struct IndexTerms { key: KeySpec, sql: [Cell; MAX_COLUMNS], computed: bool }
+
+fn index_slots(db: &Store, table: usize) -> u64 {
+    let t = &db.tables[table]
+    var used: u64 = 0
+    for i in 0..db.nix {
+        let ix = &db.indexes[i]
+        if !ix.computed || !str.eq_ignore_case(data(ix.table), data(t.name)) { continue }
+        for j in 0..ix.key.count {
+            if ix.terms[j].kind != Kind.Null { used = used | (1 << ix.key.cols[j]) }
+        }
+    }
+    used
+}
+
+fn index_terms(t: &Table, q: &Context, start: usize, hi: usize, target: bool) -> Result<IndexTerms, Error> {
+    var terms = IndexTerms { key: EMPTY_KEY, sql: [NIL; MAX_COLUMNS], computed: false }
+    let key = &mut terms.key
+    var i = start
+    loop {
+        let k = key.count
+        if k >= MAX_COLUMNS { return Err(Error.TooLarge) }
+        let next = sql_find(q, i, hi, ",")
+        var end = next
+        if i >= end { return Err(syntax()) }
+        key.desc[k] = is(q, end - 1, "desc")
+        if key.desc[k] || is(q, end - 1, "asc") { end -= 1 }
+        var term = predicate_range(q, i, end)?
+        let collate = term.hi >= term.lo + 3 && is(q, term.hi - 2, "collate")
+        if collate {
+            let name = word(q, term.hi - 1)
+            key.collations[k] = collation_id(name)?
+            key.spelling[k] = collation_spelling(name)
+            term = predicate_range(q, term.lo, term.hi - 2)?
+        } else if target { key.collations[k] = COLL_UNSPECIFIED }
+        let col = if term.hi == term.lo + 1 && identifier(q, term.lo) { find_column(t, word(q, term.lo)) } else { NO }
+        if col != NO {
+            key.cols[k] = col
+            if !collate && !target {
+                key.collations[k] = t.cols[col].collation
+                key.spelling[k] = t.cols[col].spelling
+            }
+        } else {
+            terms.computed = true
+            terms.sql[k] = literal(span(q, term.lo, term.hi))
+            key.cols[k] = NO
+        }
+        key.count += 1
+        if next == hi { break }
+        i = next + 1
+    }
+    Ok(terms)
+}
+
+fn allocate_terms(db: &mut Store, table: usize, terms: &mut IndexTerms) -> Result<(), Error> {
+    if !terms.computed { return Ok(()) }
+    let used = index_slots(db, table)
+    let count = db.tables[table].count
+    var slot = MAX_COLUMNS
+    for k in 0..terms.key.count {
+        if terms.sql[k].kind == Kind.Null { continue }
+        while slot > count && (used & (1 << (slot - 1))) != 0 { slot -= 1 }
+        if slot <= count { return Err(sql_error(1, "columns and index expressions exceed 64 fields")) }
+        slot -= 1
+        terms.key.cols[k] = slot
+        terms.sql[k] = copy_cell(&mut db.pool, terms.sql[k])?
+    }
+    Ok(())
+}
+
+fn fill_term(db: &mut Store, q: &mut Context, table: usize, ix: &Index, k: usize, start: usize, end: usize, validate_sql: bool) -> Result<(), Error> {
+    q.pool.used = 0
+    q.stored_expression = true
+    q.forbid_rowid = true
+    tokenize(q, data(ix.terms[k]))?
+    if validate_sql { deterministic_expression(db, q, table, 0, q.ntok)? }
+    let used = q.pool.used
+    let col = ix.key.cols[k]
+    for i in start..end {
+        if db.rows[i].table != table { continue }
+        if !index_member(&db.rows[i], &ix.key) { db.rows[i].cells[col] = NIL; continue }
+        q.pool.used = used
+        let v = eval(db, q, 0, q.ntok, i, NO)?
+        db.rows[i].cells[col] = copy_cell(&mut db.pool, v)?
+    }
+    Ok(())
+}
+
+fn fill_index_terms(db: &mut Store, table: usize, ix: &Index, start: usize, end: usize, validate_sql: bool) -> Result<(), Error> {
+    if !ix.computed { return Ok(()) }
+    for k in 0..ix.key.count {
+        if ix.terms[k].kind == Kind.Null { continue }
+        var ptr = new_context()?
+        let result = fill_term(db, context(&mut ptr), table, ix, k, start, end, validate_sql)
+        free_context(ptr)
+        result?
+    }
+    Ok(())
+}
+
+fn candidate_terms(db: &mut Store, candidate: &mut Row) -> Result<(), Error> {
+    let t = candidate.table
+    for i in 0..db.nix {
+        let ix = &db.indexes[i]
+        if !ix.computed || !str.eq_ignore_case(data(ix.table), data(db.tables[t].name)) { continue }
+        db.rows[db.nr] = candidate
+        fill_index_terms(db, t, ix, db.nr, db.nr + 1, false)?
+        candidate = db.rows[db.nr]
+    }
+    Ok(())
+}
+
+fn same_term(a: &mut Context, b: &mut Context, lhs: Cell, rhs: Cell) -> Result<bool, Error> {
+    a.pool.used = 0
+    b.pool.used = 0
+    tokenize(a, data(lhs))?
+    tokenize(b, data(rhs))?
+    if a.ntok != b.ntok { return Ok(false) }
+    for i in 0..a.ntok {
+        if !predicate_token(a, i, b, i) { return Ok(false) }
+    }
+    Ok(true)
+}
+
+// Match computed conflict targets by their tokenized expressions.
+// Column order may differ, but each term can match only once.
+fn match_terms(terms: &IndexTerms, ix: &Index, a: &mut Context, b: &mut Context) -> Result<bool, Error> {
+    var used: u64 = 0
+    for i in 0..terms.key.count {
+        var found = false
+        for j in 0..ix.key.count {
+            let bit: u64 = 1 << j
+            if (used & bit) != 0 { continue }
+            if terms.key.collations[i] != COLL_UNSPECIFIED && terms.key.collations[i] != ix.key.collations[j] { continue }
+            if terms.sql[i].kind == Kind.Null {
+                if terms.key.cols[i] != ix.key.cols[j] { continue }
+            } else if ix.terms[j].kind == Kind.Null || !same_term(a, b, terms.sql[i], ix.terms[j])? { continue }
+            used = used | bit
+            found = true
+            break
+        }
+        if !found { return Ok(false) }
+    }
+    Ok(true)
+}
+
+fn expression_target(db: &Store, table: usize, terms: &IndexTerms, q: &Context, lo: usize, hi: usize) -> Result<usize, Error> {
+    if !terms.computed { return conflict_target(db, table, &terms.key, q, lo, hi) }
+    for i in (0..db.nix).rev() {
+        let ix = &db.indexes[i]
+        if !ix.unique || !ix.computed || terms.key.count != ix.key.count || !str.eq_ignore_case(data(ix.table), data(db.tables[table].name)) { continue }
+        var first = new_context()?
+        var second = match new_context() {
+            Ok(p) => p,
+            Err(e) => { free_context(first); return Err(e) }
+        }
+        let matched = match_terms(terms, ix, context(&mut first), context(&mut second))
+        free_context(second)
+        free_context(first)
+        if matched? && conflict_target(db, table, &ix.key, q, lo, hi)? == EXPLICIT_KEY + i { return Ok(EXPLICIT_KEY + i) }
+    }
+    Ok(NO)
+}

@@ -1,0 +1,101 @@
+use std.str
+use os.file
+use os.sys
+
+fn vacuum_options(c: &Connection, db: &mut Store, copy: bool) {
+    if c.next_page != 0 && !db.wal && (c.len != 0 || copy) { db.page_size = c.next_page }
+    if c.next_vacuum != 0 { db.auto_vacuum = c.next_vacuum - 1 }
+    db.page_count = 1
+    db.freelist_count = 0
+    db.schema_version +%= 1
+    db.roots = [[0; MAX_COLUMNS + 1]; MAX_TABLES]
+    db.index_roots = [0; MAX_INDEXES]
+    if copy { db.wal = false }
+}
+
+fn vacuum_output(out: &file.File, path: &[u8], image: &[u8]) -> Result<(), Error> {
+    let fd = file.fd(out)
+    wait_range(fd, PENDING_BYTE, 512, true, 0)?
+    let m = match file.fstat(out) {
+        Ok(v) => v,
+        Err(_) => return Err(io_failure()),
+    }
+    if m.kind != file.Kind.File || m.size != 0 { return Err(sql_error(1, "output file already exists")) }
+    check_sidecars(path)?
+    var log: [u8; >..] = []
+    log.extend(path)
+    log.extend("-wal")
+    if sidecar(&log)?.is_some() { return Err(locked_error()) }
+    write_main(fd, image)?
+    sync_parent(path)
+}
+
+fn vacuum_copy(c: &Connection, source: &Store, db: &mut Store, filename: &[u8]) -> Result<(), Error> {
+    let req = parse_filename(filename, Mode.Create, c.uri)?
+    let path = &req.path
+    if req.mode == Mode.ReadOnly { return Err(read_only_error()) }
+    // A private memory or unnamed output vanishes when VACUUM closes it.
+    // Still run the encoder so schema and size errors reach the caller.
+    let transient = req.memory || path.len() == 0 || str.eq(path, ":memory:")
+    if !transient && c.len != 0 && str.eq(&c.path[0..c.len], path) { return Err(sql_error(1, "output file already exists")) }
+    clone_into(db, source)?
+    vacuum_options(c, db, true)
+    var image: [u8; >..] = []
+    encode_file(db, &mut image)?
+    if transient { return Ok(()) }
+    // Never truncate an existing path. SQLite permits an empty output
+    // file, so check both its directory entry and its locked descriptor.
+    var flags = sys.O_RDWR
+    match file.lstat(path) {
+        Ok(m) => { if m.kind != file.Kind.File || m.size != 0 { return Err(sql_error(1, "output file already exists")) } }
+        Err(e) => {
+            if e.code != sys.ENOENT { return Err(io_failure()) }
+            if req.mode == Mode.ReadWrite { return Err(sql_error(14, "unable to open output database")) }
+            flags = flags | sys.O_CREAT | sys.O_EXCL
+        }
+    }
+    let out = match file.open_with(path, flags, req.permissions) {
+        Ok(v) => v,
+        Err(_) => return Err(sql_error(14, "unable to open output database")),
+    }
+    let result = vacuum_output(&out, path, &image)
+    let closed = file.close(out)
+    result?
+    if closed.is_err() { return Err(io_failure()) }
+    Ok(())
+}
+
+fn vacuum(c: &mut Connection, q: &mut Context) -> Result<(), Error> {
+    if c.in_tx { return Err(sql_error(1, "cannot VACUUM from within a transaction")) }
+    let pos: usize = if is(q, 1, "main") { 2 } else { 1 }
+    if pos == q.ntok { return write_statement(c, q) }
+    if !is(q, pos, "into") || pos + 1 >= q.ntok { return Err(syntax()) }
+    refresh(c)?
+    var src = c.current
+    let db = store(&mut src)
+    let name = eval(db, q, pos + 1, q.ntok, NO, NO)?
+    if name.kind != Kind.Text { return Err(sql_error(1, "non-text filename")) }
+    var ptr = new_store()?
+    let result = vacuum_copy(c, db, store(&mut ptr), data(name))
+    free_store(ptr)
+    result
+}
+
+// The file writer rebuilds every index. Resolve a named REINDEX target
+// before allowing that rebuild to be published.
+fn reindex_target(db: &Store, q: &Context) -> Result<(), Error> {
+    if q.ntok == 1 { return Ok(()) }
+    let pos: usize = if is(q, 1, "main") && is(q, 2, ".") { 3 } else { 1 }
+    if q.ntok != pos + 1 || !identifier(q, pos) { return Err(syntax()) }
+    let name = word(q, pos)
+    if pos == 1 && collation_id(name).is_ok() || find_table(db, name) != NO || named_index(db, name) != NO { return Ok(()) }
+    for i in 0..db.nt {
+        let t = &db.tables[i]
+        for j in 0..t.nkey {
+            var label: [u8; >..] = []
+            disk_index_name(t.name, j + 1, &mut label)
+            if str.eq_ignore_case(&label, name) { return Ok(()) }
+        }
+    }
+    Err(sql_error(1, "unable to identify the object to be reindexed"))
+}

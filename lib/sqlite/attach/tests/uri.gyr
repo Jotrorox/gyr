@@ -1,0 +1,103 @@
+use sqlite
+use sqlite.{Mode, Value}
+use std.os.file
+use std.os.path
+use std.os.temp
+
+fn rejected(filename: &[u8], mode: Mode = Mode.Create) {
+    match sqlite.open(filename, mode) {
+        Ok(db) => { sqlite.close(db).unwrap(); assert(false) }
+        Err(_) => {}
+    }
+}
+
+fn file_modes(root: &[u8]) {
+    var name: [u8; >..] = []
+    path.join(&mut name, root, "a b+#.db")
+    var uri: [u8; >..<] = []
+    uri.extend("file:")
+    uri.extend(root)
+    uri.extend("/a%20b+%23.db")
+    let length = uri.len()
+    uri.extend("?mode=rw")
+    rejected(&uri)
+    assert(file.stat(&name).is_err())
+    uri.extend("c&cache=private#ignored")
+    rejected(&uri, Mode.ReadOnly)
+    rejected(&uri, Mode.ReadWrite)
+    assert(file.stat(&name).is_err())
+    var db = sqlite.open(&uri).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(v); INSERT INTO t VALUES(41)").unwrap()
+    sqlite.close(db).unwrap()
+    assert(file.stat(&name).is_ok())
+    while uri.len() > length { let _ = uri.pop() }
+    uri.extend("?m%6Fde=r%6F&unknown=x")
+    var reader = sqlite.open(&uri).unwrap()
+    assert(sqlite.readonly(&reader))
+    assert(number(&mut reader, "SELECT v FROM t") == 41)
+    assert(sqlite.exec(&mut reader, "DELETE FROM t").is_err())
+    sqlite.close(reader).unwrap()
+    var attached = sqlite.memory().unwrap()
+    sqlite.execute(&mut attached, "ATTACH ? AS a", &[Value.Text(&uri)]).unwrap()
+    assert(number(&mut attached, "SELECT v FROM a.t") == 41)
+    assert(sqlite.exec(&mut attached, "UPDATE a.t SET v=5").is_err())
+    sqlite.close(attached).unwrap()
+    while uri.len() > length { let _ = uri.pop() }
+    uri.extend("?immutable=on")
+    var fixed = sqlite.open(&uri).unwrap()
+    assert(sqlite.readonly(&fixed))
+    assert(number(&mut fixed, "SELECT v FROM t") == 41)
+    assert(sqlite.exec(&mut fixed, "INSERT INTO t VALUES(7)").is_err())
+    sqlite.close(fixed).unwrap()
+}
+
+#[test]
+fn uri_access_and_escapes() {
+    temp.with_dir("sqlite-url-", fn(root: &[u8]) { file_modes(root) }).unwrap()
+}
+
+#[test]
+fn uri_memory_and_bad_options() {
+    var db = sqlite.open("file:untitled?mode=memory&cache=private").unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(q); ATTACH 'file::memory:?cache=private' AS other; CREATE TABLE other.t(q); INSERT INTO other.t VALUES(3)").unwrap()
+    assert(number(&mut db, "SELECT count(*) FROM pragma_database_list WHERE file=''") == 2)
+    assert(number(&mut db, "SELECT q FROM other.t") == 3)
+    sqlite.close(db).unwrap()
+    rejected("file://invalid-authority/memory?mode=memory")
+    rejected("file:bad%00name?mode=memory")
+    rejected("file:name?mode=memory&cache=invalid")
+    rejected("file:name?mode=memory&vfs=missing")
+    rejected("file:name?mode=invalid")
+    rejected("file:name?mode=memory&nolock=yes")
+}
+
+fn vacuum_uri(root: &[u8]) {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(v); INSERT INTO t VALUES(71); VACUUM INTO ':memory:'; VACUUM INTO ''").unwrap()
+    var name: [u8; >..] = []
+    path.join(&mut name, root, "vacuum copy.db")
+    var uri: [u8; >..<] = []
+    uri.extend("file:")
+    uri.extend(root)
+    uri.extend("/vacuum%20copy.db?mode=")
+    let prefix = uri.len()
+    uri.extend("memory")
+    sqlite.execute(&mut db, "VACUUM INTO ?", &[Value.Text(&uri)]).unwrap()
+    assert(!file.exists(&name))
+    while uri.len() > prefix { let _ = uri.pop() }
+    uri.extend("rw")
+    assert(sqlite.execute(&mut db, "VACUUM INTO ?", &[Value.Text(&uri)]).is_err())
+    assert(!file.exists(&name))
+    uri.extend("c")
+    sqlite.execute(&mut db, "VACUUM INTO ?", &[Value.Text(&uri)]).unwrap()
+    assert(sqlite.execute(&mut db, "VACUUM INTO ?", &[Value.Text(&uri)]).is_err())
+    sqlite.close(db).unwrap()
+    var copy = sqlite.open(&name, Mode.ReadOnly).unwrap()
+    assert(number(&mut copy, "SELECT v FROM t") == 71)
+    sqlite.close(copy).unwrap()
+}
+
+#[test]
+fn vacuum_uri_output_modes() {
+    temp.with_dir("sqlite-url-vacuum-", fn(root: &[u8]) { vacuum_uri(root) }).unwrap()
+}

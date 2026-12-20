@@ -1,0 +1,56 @@
+use std.str
+
+// Type names use the same affinity rules as columns, including type
+// parameters such as DECIMAL(10,2) and names such as DOUBLE PRECISION.
+fn cast_type(q: &Context, start: usize, end: usize) -> Result<Affinity, Error> {
+    var i = start
+    while i < end && identifier(q, i) { i += 1 }
+    if i == start { return Err(syntax()) }
+    let a = affinity(span(q, start, i))
+    if i == end { return Ok(a) }
+    if end_group(q, i, end)? != end - 1 { return Err(syntax()) }
+    i += 1
+    for _k in 0..2 {
+        if is(q, i, "-") || is(q, i, "+") { i += 1 }
+        if tok(q, i).tag != Tag.Number { return Err(syntax()) }
+        i += 1
+        if i == end - 1 { return Ok(a) }
+        if !is(q, i, ",") { return Err(syntax()) }
+        i += 1
+    }
+    Err(syntax())
+}
+
+fn encoded_blob(pool: &mut Pool, v: Cell, encoding: u32) -> Result<Cell, Error> {
+    if v.kind == Kind.Blob { return Ok(v) }
+    let t = sql_text(pool, v)?
+    if encoding < 2 { return Ok(Cell { kind: Kind.Blob, ..t }) }
+    let s = data(t)
+    if disk_utf16_len(s)? > POOL_BYTES - pool.used { return Err(Error.TooLarge) }
+    var buf: [u8; >..] = []
+    disk_utf16_write(s, encoding, &mut buf)
+    let binary = store_text(pool, &buf)?
+    Ok(Cell { kind: Kind.Blob, ..binary })
+}
+
+fn sql_cast(pool: &mut Pool, a: Affinity, v: Cell, encoding: u32) -> Result<Cell, Error> {
+    if v.kind == Kind.Null { return Ok(NIL) }
+    if a == Affinity.None { return encoded_blob(pool, v, encoding) }
+    let x = if v.kind == Kind.Blob && encoding >= 2 { disk_utf16_read(pool, data(v), encoding)? } else { v }
+    if a == Affinity.Text { return sql_text(pool, x) }
+    if a == Affinity.Real { return Ok(real_cell(sql_float(x))) }
+    if a == Affinity.Integer { return Ok(int_cell(sql_integer(x))) }
+    let n = sql_numeric(x)
+    // A numeric cast preserves pre-existing REALs. A decimal string may
+    // become an integer only if conversion leaves a bit of headroom.
+    if n.kind == Kind.Real && (x.kind == Kind.Text || x.kind == Kind.Blob) && n.r >= -1125899906842624.0 && n.r < 1125899906842624.0 && n.r.trunc() == n.r {
+        return Ok(int_cell(n.r as i64))
+    }
+    Ok(n)
+}
+
+fn bounded_integer(f: f64) -> i64 {
+    if f >= 9223372036854775808.0 { return 9223372036854775807 }
+    if f <= -9223372036854775808.0 { return -9223372036854775807 - 1 }
+    f as i64
+}

@@ -1,0 +1,214 @@
+use std.str
+use hal.host
+use os.sys
+
+// Keep the schema identity on the connection. In particular, do not
+// transfer a TEMP trigger's binding to a table in a different database.
+fn image_handle(db: &mut Database, schema: &[u8]) -> Result<usize, Error> {
+    let c = conn(&mut db.handle)
+    if c.scanning || c.backup_target { return Err(Error.State) }
+    if str.eq_ignore_case(schema, "temp") { return Err(sql_error(1, "cannot copy the temporary schema")) }
+    let n = database_index(c, schema)?
+    Ok(if n == 0 { db.handle } else { c.attached[n - 1].ptr })
+}
+
+fn export_image(c: &mut Connection, out: &mut [u8; >..]) -> Result<(), Error> {
+    if c.in_tx { pin_snapshot(c, false, false)? } else { refresh(c)? }
+    let db = store(&mut c.current)
+    if db.page_count == 0 && db.nt == 0 && db.nview == 0 { return Ok(()) }
+    encode_file(db, out)?
+    // encode_file already includes committed WAL frames. Make the image
+    // usable on its own, without a shared-memory file or an empty WAL.
+    out[18] = 1
+    out[19] = 1
+    Ok(())
+}
+
+// Replace out with a standalone SQLite database, including changes visible
+// to this transaction. Never expose a partial database if encoding fails.
+pub fn serialize(db: &mut Database, out: &mut [u8; >..<], schema: &[u8] = "main") -> Result<(), Error> {
+    out.clear()
+    var ptr = image_handle(db, schema)?
+    if let Err(e) = export_image(conn(&mut ptr), out) {
+        out.clear()
+        return Err(e)
+    }
+    Ok(())
+}
+
+// The decoder copies live records and schema text into the new connection.
+// The caller may dispose of or change the input immediately on return.
+pub fn deserialize(image: &[u8], readonly: bool = false) -> Result<Database, Error> {
+    var db = memory()?
+    let c = conn(&mut db.handle)
+    if let Err(e) = decode_file(store(&mut c.current), image) {
+        let _ = close(db)
+        return Err(e)
+    }
+    store(&mut c.current).wal = false
+    c.readonly = readonly
+    Ok(db)
+}
+
+fn default_encoding(db: &Store) -> u32 { if db.encoding == 0 { 1 } else { db.encoding } }
+
+fn replace_image(dst: &mut Connection, candidate: &mut Store, attached: bool) -> Result<(), Error> {
+    refresh(dst)?
+    let prev = store(&mut dst.current)
+    if attached && default_encoding(prev) != default_encoding(candidate) { return Err(sql_error(1, "attached databases must use the same text encoding as main database")) }
+    if prev.wal && store_page_size(prev) != store_page_size(candidate) { return Err(sql_error(8, "cannot change page size in WAL mode")) }
+    candidate.schema_alias = prev.schema_alias
+    candidate.schema_id = prev.schema_id
+    candidate.wal = prev.wal
+    candidate.change = prev.change
+    candidate.schema_version = prev.schema_version +% 1
+    cache_access(dst, ALL_TABLES, true, true)?
+    cache_prepare(dst, host.addr_of<Store>(candidate))?
+    publish(dst, candidate)?
+    cache_accept(dst)
+    cache_release(dst, true)
+    Ok(())
+}
+
+// Retain both owners and pin the source image between steps. A new
+// working store is allocated for every write, so retaining the previous
+// image also prevents pointer reuse from hiding a source change.
+pub affine struct Backup {
+    source: usize,
+    destination: usize,
+    from_ptr: usize,
+    to_ptr: usize,
+    snapshot: usize,
+    buffers: usize,
+    bytes: usize,
+    size: usize,
+    copied: usize,
+    held: bool,
+    done: bool,
+}
+
+pub fn backup_init(source: &mut Database, destination: &mut Database, source_schema: &[u8] = "main", destination_schema: &[u8] = "main") -> Result<Backup, Error> {
+    var from_ptr = image_handle(source, source_schema)?
+    var to_ptr = image_handle(destination, destination_schema)?
+    let src = conn(&mut from_ptr)
+    let dst = conn(&mut to_ptr)
+    let owner = conn(&mut destination.handle)
+    if owner.in_tx || owner.refs != 1 { return Err(locked_error()) }
+    if owner.query_only || dst.readonly { return Err(read_only_error()) }
+    if src.cache != 0 && src.cache == dst.cache || src.len != 0 && str.eq(&src.path[0..src.len], &dst.path[0..dst.len]) {
+        return Err(sql_error(1, "source and destination must be distinct"))
+    }
+    dst.timeout = owner.timeout
+    owner.backup_target = true
+    owner.refs += 1
+    conn(&mut source.handle).refs += 1
+    src.backup_sources += 1
+    Ok(Backup {
+        source: source.handle, destination: destination.handle, from_ptr: from_ptr, to_ptr: to_ptr,
+        snapshot: 0, buffers: 0, bytes: 0, size: 0, copied: 0, held: false, done: false,
+    })
+}
+
+pub fn backup_pagecount(job: &Backup) -> usize { if job.size == 0 { 0 } else { job.bytes / job.size } }
+pub fn backup_remaining(job: &Backup) -> usize { backup_pagecount(job) - job.copied }
+
+fn discard_backup(image: usize, buffers: usize, n: usize) {
+    free_store(image)
+    if buffers != 0 { let _ = sys.unmap_anon(buffers, n * 2) }
+}
+
+// Record a stable encoding. The second half of the mapping is the
+// uncommitted output, touched only a page range at a time.
+fn backup_snapshot(job: &mut Backup, src: &mut Connection) -> Result<(), Error> {
+    if src.original != 0 { return Err(locked_error()) }
+    if src.in_tx { pin_snapshot(src, false, false)? } else { refresh(src)? }
+    if src.current == job.snapshot { return Ok(()) }
+    var buf: [u8; >..] = []
+    export_image(src, &mut buf)?
+    let n = buf.len()
+    let addr: usize = if n == 0 { 0 } else { allocate(n * 2)? }
+    if n > 0 {
+        let bytes = host.view_mut(job, addr, n)
+        for i in 0..n { bytes[i] = buf[i] }
+    }
+    discard_backup(job.snapshot, job.buffers, job.bytes)
+    job.copied = 0
+    job.snapshot = src.current
+    let db = store(&mut src.current)
+    db.refs += 1
+    job.size = store_page_size(db)
+    job.buffers = addr
+    job.bytes = n
+    Ok(())
+}
+
+fn install_backup(job: &Backup, dst: &mut Connection) -> Result<(), Error> {
+    var p = new_store()?
+    if job.bytes > 0 {
+        let image = host.view(job, job.buffers + job.bytes, job.bytes)
+        if let Err(e) = decode_file(store(&mut p), image) { free_store(p); return Err(e) }
+    }
+    var owner = job.destination
+    if let Err(e) = replace_image(dst, store(&mut p), conn(&mut owner).nattached != 0) {
+        free_store(p)
+        return Err(e)
+    }
+    free_store(dst.current)
+    dst.current = p
+    Ok(())
+}
+
+// Negative pages copies everything remaining. A zero-page step discovers
+// the size without transferring a nonempty image. Busy steps may be retried.
+pub fn backup_step(job: &mut Backup, pages: i32) -> Result<bool, Error> {
+    if job.done { return Ok(true) }
+    var from_ptr = job.from_ptr
+    var to_ptr = job.to_ptr
+    var parent = job.source
+    if conn(&mut parent).scanning { return Err(Error.State) }
+    backup_snapshot(job, conn(&mut from_ptr))?
+    let dst = conn(&mut to_ptr)
+    if !job.held {
+        acquire(dst)?
+        job.held = true
+    }
+    let count = if pages < 0 { backup_remaining(job) } else { backup_remaining(job).min(pages as usize) }
+    let len = count * job.size
+    if len != 0 {
+        let start = job.buffers + job.copied * job.size
+        let end = start + job.bytes
+        let output = host.view_mut(job, end, len)
+        let input = host.view(&INTERNAL, start, len)
+        for i in 0..len { output[i] = input[i] }
+        job.copied += count
+    }
+    if backup_remaining(job) > 0 { return Ok(false) }
+    install_backup(job, dst)?
+    unlock(dst)
+    job.held = false
+    job.done = true
+    Ok(true)
+}
+
+// Finishing an incomplete backup discards every staged page. The previous
+// destination remains visible until a successful final step.
+pub fn backup_finish(job: Backup) {
+    let Backup { source, destination, from_ptr, to_ptr, snapshot, buffers, bytes, size: _, copied: _, held, done: _ } = job
+    var p = to_ptr
+    if held { unlock(conn(&mut p)) }
+    discard_backup(snapshot, buffers, bytes)
+    p = from_ptr
+    conn(&mut p).backup_sources -= 1
+    p = destination
+    conn(&mut p).backup_target = false
+    release_connection(source)
+    release_connection(destination)
+}
+
+pub fn backup(source: &mut Database, destination: &mut Database, source_schema: &[u8] = "main", destination_schema: &[u8] = "main") -> Result<(), Error> {
+    var job = backup_init(source, destination, source_schema, destination_schema)?
+    let result = backup_step(&mut job, -1)
+    backup_finish(job)
+    let _ = result?
+    Ok(())
+}

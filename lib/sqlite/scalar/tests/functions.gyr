@@ -1,0 +1,249 @@
+use sqlite
+use std.str
+
+#[test]
+fn percentile_and_median() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE samples(x);INSERT INTO samples VALUES(2),(4),(NULL),(3),(5)").unwrap()
+    var q = sqlite.query(&mut db, "SELECT median(x),percentile(x,25),percentile_cont(x,0.25),percentile_disc(x,0.25),median(x) FILTER (WHERE x>2),median(NULL),typeof(median(x)),percentile(x,'100') FROM samples").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.real(&q, 0).unwrap() == 3.5)
+    assert(sqlite.real(&q, 1).unwrap() == 2.75 && sqlite.real(&q, 2).unwrap() == 2.75)
+    assert(sqlite.real(&q, 3).unwrap() == 2.0 && sqlite.real(&q, 4).unwrap() == 4.0)
+    assert(sqlite.is_null(&q, 5).unwrap() && str.eq(sqlite.text(&q, 6).unwrap(), "real"))
+    assert(sqlite.real(&q, 7).unwrap() == 5.0)
+    sqlite.finalize(q).unwrap()
+    var w = sqlite.query(&mut db, "SELECT median(x) OVER (ORDER BY x ROWS 2 PRECEDING),percentile_cont(x,.25) OVER (ORDER BY x) FROM samples ORDER BY x DESC").unwrap()
+    assert(sqlite.step(&mut w).unwrap())
+    assert(sqlite.real(&w, 0).unwrap() == 4.0 && sqlite.real(&w, 1).unwrap() == 2.75)
+    assert(sqlite.step(&mut w).unwrap())
+    assert(sqlite.real(&w, 0).unwrap() == 3.0 && sqlite.real(&w, 1).unwrap() == 2.5)
+    sqlite.finalize(w).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT median('3')").is_err())
+    assert(sqlite.exec(&mut db, "SELECT percentile(3,NULL)").is_err())
+    assert(sqlite.exec(&mut db, "SELECT percentile_disc(1,1.1)").is_err())
+    assert(sqlite.exec(&mut db, "SELECT percentile(NULL,101)").is_err())
+    assert(sqlite.exec(&mut db, "SELECT percentile(x,ifnull(x,10)) FROM samples").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn unicode_literals_and_control_characters() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT unistr('\\0041\\u03c0\\+01f600\\U00000042\\\\'),unistr_quote('a'||char(9)||'b'||char(10)||'\\c''d'),unistr_quote('x\\y'),unistr_quote(NULL),hex(unistr('\\0000x')),hex(unistr('\\D834\\DD1E')),hex(char(55296)),hex(printf('%c',NULL)),printf('%#q',char(9)),printf('%#Q','a'||char(9))").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(str.eq(sqlite.text(&q, 0).unwrap(), "Aπ😀B\\"))
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "unistr('a\\u0009b\\u000a\\\\c''d')"))
+    assert(str.eq(sqlite.text(&q, 2).unwrap(), "'x\\y'"))
+    assert(str.eq(sqlite.text(&q, 3).unwrap(), "NULL"))
+    assert(str.eq(sqlite.text(&q, 4).unwrap(), "0078"))
+    assert(str.eq(sqlite.text(&q, 5).unwrap(), "EDA0B4EDB49E"))
+    assert(str.eq(sqlite.text(&q, 6).unwrap(), "EDA080"))
+    assert(str.eq(sqlite.text(&q, 7).unwrap(), "00"))
+    assert(str.eq(sqlite.text(&q, 8).unwrap(), "\\u0009"))
+    assert(str.eq(sqlite.text(&q, 9).unwrap(), "unistr('a\\u0009')"))
+    sqlite.finalize(q).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT unistr('\\U12')").is_err())
+    assert(sqlite.exec(&mut db, "SELECT unistr('\\q')").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn json_insertion_and_diagnostic_positions() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT json_array_insert('[1,2]','$[1]',4,'$[#-1]',3),json(jsonb_array_insert('{}','$.a[0]',json_array(1))),json_array_insert('[1,2]','$[3]',1),json_error_position('{x:}'),json_error_position('{x:2,}'),json_error_position('[1,,2]'),json_error_position('{\"é\": 1, '),json_error_position(x'1BFF'),json_error_position(jsonb_array(1)),subtype(json_array(1)),subtype(jsonb_array(1)),json_error_position(NULL)").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(str.eq(sqlite.text(&q, 0).unwrap(), "[1,4,3,2]"))
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "{\"a\":[[1]]}"))
+    assert(str.eq(sqlite.text(&q, 2).unwrap(), "[1,2]"))
+    let expected: [i64; 8] = [4, 0, 4, 10, 2, 0, 74, 0]
+    for i in 0..expected.len() { assert(sqlite.integer(&q, i + 3).unwrap() == expected[i]) }
+    assert(sqlite.is_null(&q, 11).unwrap())
+    sqlite.finalize(q).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT json_array_insert('{}','$.a',3)").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn boolean_literals_postfix_null_and_case_affinity() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE flags(true,false);INSERT INTO flags VALUES(2,3)").unwrap()
+    var q = sqlite.query(&mut db, "SELECT true,false,2 IS true,3 IS false,3 IS true,1+2 ISNULL,1+2 NOTNULL,1+2 NOT NULL,NOT NULL ISNULL,'123e2'&255,'12e2' << '1e1',CASE CAST(1 AS TEXT) WHEN 1 THEN 1 ELSE 0 END,CASE CAST(1 AS INTEGER) WHEN '1' THEN 1 ELSE 0 END FROM flags").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    let expected: [i64; 13] = [2, 3, 1, 1, 0, 0, 1, 1, 0, 123, 24, 1, 1]
+    for i in 0..expected.len() { assert(sqlite.integer(&q, i).unwrap() == expected[i]) }
+    sqlite.finalize(q).unwrap()
+    var b = sqlite.query(&mut db, "SELECT 2 IS (TRUE),2 IS DISTINCT FROM TRUE,2 IS NOT DISTINCT FROM TRUE").unwrap()
+    assert(sqlite.step(&mut b).unwrap())
+    assert(sqlite.integer(&b, 0).unwrap() == 1 && sqlite.integer(&b, 1).unwrap() == 0 && sqlite.integer(&b, 2).unwrap() == 1)
+    sqlite.finalize(b).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn nested_and_wide_scalar_calls() {
+    var db = sqlite.memory().unwrap()
+    var sql: [u8; >..<] = []
+    sql.extend("SELECT length(concat(1")
+    for _i in 1..1000 { sql.extend(",2") }
+    sql.extend(")),concat('x',lower(concat('A',upper('b'))),'y'),sqlite_version(),sqlite_source_id()")
+    var q = sqlite.query(&mut db, &sql).unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 1000)
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "xaby"))
+    assert(str.eq(sqlite.text(&q, 2).unwrap(), "0.1.0"))
+    assert(str.eq(sqlite.text(&q, 3).unwrap(), "gyr-sqlite 0.1.0"))
+    sqlite.finalize(q).unwrap()
+    sql.clear()
+    sql.extend("SELECT concat(1")
+    for _i in 1..1001 { sql.extend(",2") }
+    sql.push(41)
+    assert(sqlite.exec(&mut db, &sql).is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn row_values_follow_three_valued_sql_logic() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT (1,2)=(1,2),(1,2) IS (1,2),(1,2) IN ((1,2),(4,5)),(1,2) BETWEEN (1,1) AND (1,3),(1,NULL)<(1,3),(1,NULL)=(2,2),(1,NULL)<(3,2),(1,NULL) IS (1,NULL),(1,2) IS NOT DISTINCT FROM (1,2),('a' COLLATE nocase,1)=('A',1),(1,abs(-9223372036854775808))=(2,0),(1,0)<(2,abs(-9223372036854775808)),2 IN (VALUES(2),(3))").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    let expected: [i64; 13] = [1, 1, 1, 1, -1, 0, 1, 1, 1, 1, 0, 1, 1]
+    for i in 0..expected.len() {
+        if expected[i] == -1 { assert(sqlite.is_null(&q, i).unwrap()) } else { assert(sqlite.integer(&q, i).unwrap() == expected[i]) }
+    }
+    sqlite.finalize(q).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT (1,2)=(1,2,3)").is_err())
+    assert(sqlite.exec(&mut db, "SELECT (1,2) IN (SELECT 1)").is_err())
+    assert(sqlite.exec(&mut db, "SELECT 2 IN (SELECT 1,2)").is_err())
+    assert(sqlite.exec(&mut db, "SELECT (SELECT 1,2)").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn row_sets_use_final_column_affinity_and_null_fallback() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT (2,'A' COLLATE nocase) IN (('2','a'),(CAST(1 AS TEXT),'x')),('a',NULL) IN (('A' COLLATE nocase,1)),('a' COLLATE nocase,NULL) IN (('A',1)),(2,1) IN ((2,1),(CAST(1 AS TEXT),2)),(1,2) NOT IN ((1,3),(2,2))").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 1 && sqlite.integer(&q, 1).unwrap() == 0)
+    assert(sqlite.is_null(&q, 2).unwrap())
+    assert(sqlite.integer(&q, 3).unwrap() == 1 && sqlite.integer(&q, 4).unwrap() == 1)
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn row_subqueries_for_reads_and_writes() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE s(x,y);INSERT INTO s VALUES(1,1),(1,2),(2,3)").unwrap()
+    var q = sqlite.query(&mut db, "SELECT (x,y) IN (SELECT x,y FROM s WHERE y>1),(x,y) IN (SELECT a.x,a.y FROM s a WHERE a.x=s.x),(x,y)=(SELECT 1,2 WHERE 0) FROM s ORDER BY x,y").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 0 && sqlite.integer(&q, 1).unwrap() == 1)
+    assert(sqlite.is_null(&q, 2).unwrap())
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 1 && sqlite.integer(&q, 1).unwrap() == 1)
+    sqlite.finalize(q).unwrap()
+    sqlite.exec(&mut db, "DELETE FROM s WHERE (x,y) IN (SELECT x,y FROM s WHERE x=1);UPDATE s SET y=10 WHERE (x,y)=(SELECT 2,3)").unwrap()
+    var result = sqlite.query(&mut db, "SELECT x,y FROM s").unwrap()
+    assert(sqlite.step(&mut result).unwrap())
+    assert(sqlite.integer(&result, 0).unwrap() == 2 && sqlite.integer(&result, 1).unwrap() == 10)
+    assert(!sqlite.step(&mut result).unwrap())
+    sqlite.finalize(result).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn scalar_and_tuple_subquery_column_types() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE s(x INTEGER,y TEXT COLLATE nocase);INSERT INTO s VALUES(1,'A')").unwrap()
+    var q = sqlite.query(&mut db, "SELECT '1'=(SELECT x FROM s),'1' IN (SELECT x FROM s),'a' IN (SELECT y FROM s),'a'=(SELECT y FROM s),('1','a') IN (SELECT * FROM s),('1','a')=(SELECT x,y FROM s),'1'=(SELECT x FROM s AS t WHERE t.x=s.x),('1','a') IN (SELECT x,y FROM s AS t WHERE t.x=s.x) FROM s").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    for i in 0..8 { assert(sqlite.integer(&q, i).unwrap() == if i == 3 { 0 } else { 1 }) }
+    sqlite.finalize(q).unwrap()
+    sqlite.exec(&mut db, "DELETE FROM s WHERE ('1','a') IN (SELECT x,y FROM s)").unwrap()
+    var left = sqlite.query(&mut db, "SELECT count(*) FROM s").unwrap()
+    assert(sqlite.step(&mut left).unwrap() && sqlite.integer(&left, 0).unwrap() == 0)
+    sqlite.finalize(left).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn membership_list_and_values_collations() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT 'a' IN ('A' COLLATE nocase),'a' IN ('A' COLLATE nocase,1),1 IN (VALUES(CAST(1 AS TEXT))),1 IN (CAST(1 AS TEXT)),'a' IN (VALUES(CAST(1 AS INTEGER)),('A' COLLATE nocase),('X')),'a' IN (VALUES('X'),('A' COLLATE nocase))").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    for i in 0..6 { assert(sqlite.integer(&q, i).unwrap() == if i % 2 == 0 { 1 } else { 0 }) }
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn view_with_recursive_and_declared_columns() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(s TEXT COLLATE NOCASE);INSERT INTO t VALUES('A');CREATE VIEW words(label) AS WITH later AS (SELECT * FROM first),first AS (SELECT s FROM t) SELECT * FROM later;CREATE VIEW seq(n,label) AS WITH RECURSIVE seq(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x<3) SELECT x,label FROM seq CROSS JOIN words").unwrap()
+    var q = sqlite.query(&mut db, "SELECT sum(n),min(label) FROM seq WHERE label='a'").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 6 && str.eq(sqlite.text(&q, 1).unwrap(), "A"))
+    sqlite.finalize(q).unwrap()
+    var info = sqlite.query(&mut db, "PRAGMA table_info(words)").unwrap()
+    assert(sqlite.step(&mut info).unwrap())
+    assert(str.eq(sqlite.text(&info, 1).unwrap(), "label") && str.eq(sqlite.text(&info, 2).unwrap(), "TEXT"))
+    sqlite.finalize(info).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT * FROM first").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn derived_with_scopes_and_bindings() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TEMP TABLE a(x);INSERT INTO a VALUES(9)").unwrap()
+    var q = sqlite.query(&mut db, "SELECT l.x,r.x,a.x FROM (WITH a(x) AS (VALUES(?1)) SELECT x FROM (SELECT * FROM a)) AS l,(WITH a(x) AS (WITH b(y) AS (VALUES(?2)) SELECT y FROM b) SELECT * FROM a) AS r,a", &[sqlite.Value.Integer(3), sqlite.Value.Integer(5)]).unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 3 && sqlite.integer(&q, 1).unwrap() == 5 && sqlite.integer(&q, 2).unwrap() == 9)
+    sqlite.finalize(q).unwrap()
+    sqlite.exec(&mut db, "CREATE TEMP VIEW temp_words AS WITH c(x) AS (SELECT x FROM temp.a) SELECT x FROM c").unwrap()
+    var t = sqlite.query(&mut db, "SELECT x FROM temp_words").unwrap()
+    assert(sqlite.step(&mut t).unwrap() && sqlite.integer(&t, 0).unwrap() == 9)
+    sqlite.finalize(t).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn nested_with_rejects_writes_and_cycles() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(x);INSERT INTO t VALUES(1);CREATE VIEW v AS WITH c AS (SELECT * FROM v) SELECT * FROM c").unwrap()
+    assert(sqlite.exec(&mut db, "SELECT * FROM v").is_err())
+    assert(sqlite.exec(&mut db, "CREATE VIEW bad AS WITH c(x) AS (VALUES(1)) DELETE FROM t").is_err())
+    assert(sqlite.exec(&mut db, "SELECT * FROM (WITH c(x) AS (VALUES(1)) DELETE FROM t)").is_err())
+    assert(sqlite.exec(&mut db, "SELECT * FROM (WITH a AS (SELECT * FROM b),b AS (SELECT * FROM a) SELECT * FROM a)").is_err())
+    var sql: [u8; >..] = []
+    for _i in 0..18 { sql.extend("SELECT * FROM (WITH c AS (VALUES(1)) ") }
+    sql.extend("SELECT * FROM c")
+    for _i in 0..18 { sql.push(41) }
+    assert(sqlite.exec(&mut db, &sql).is_err())
+    var q = sqlite.query(&mut db, "SELECT count(*) FROM t").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == 1)
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn view_dependencies_keep_their_own_scope() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(x);INSERT INTO t VALUES(7);CREATE VIEW stored AS WITH c AS (SELECT * FROM t) SELECT * FROM c;CREATE VIEW both AS WITH t(x) AS (VALUES(1)) SELECT t.x,a.x AS y FROM t,main.t a;CREATE VIEW qualified AS WITH t(x) AS (VALUES(2)) SELECT t.x FROM main.t;CREATE VIEW unused AS WITH dead AS (SELECT * FROM unused) SELECT 6 AS k").unwrap()
+    var q = sqlite.query(&mut db, "WITH t(x) AS (VALUES(3)) SELECT stored.x,t.x,both.x,both.y,qualified.x,unused.k FROM stored,t,both,qualified,unused").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    let expected: [i64; 6] = [7, 3, 1, 7, 7, 6]
+    for i in 0..expected.len() { assert(sqlite.integer(&q, i).unwrap() == expected[i]) }
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn with_in_scalar_exists_and_membership_subqueries() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT (WITH c(x) AS (VALUES(2)) SELECT x FROM c),EXISTS(WITH RECURSIVE s(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM s WHERE i<4) SELECT i FROM s WHERE i=3),('1',2) IN (WITH t(x,y) AS (SELECT CAST(1 AS INTEGER),2) SELECT * FROM t)").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 2 && sqlite.integer(&q, 1).unwrap() == 1 && sqlite.integer(&q, 2).unwrap() == 1)
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}

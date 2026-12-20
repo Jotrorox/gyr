@@ -1,0 +1,558 @@
+use std.str
+
+// SQLite resolves type affinity by substring, with INT taking precedence
+// even when a later match would otherwise select a text or real affinity.
+fn type_contains(declared: &[u8], part: &[u8]) -> bool {
+    if part.len() > declared.len() { return false }
+    for i in 0..declared.len() - part.len() + 1 {
+        if str.eq_ignore_case(&declared[i..i + part.len()], part) { return true }
+    }
+    false
+}
+
+enum Affinity { None, Integer, Real, Text, Numeric }
+
+fn affinity(declared: &[u8]) -> Affinity {
+    if declared.len() == 0 { return Affinity.None }
+    if type_contains(declared, "int") { return Affinity.Integer }
+    if type_contains(declared, "char") || type_contains(declared, "clob") || type_contains(declared, "text") { return Affinity.Text }
+    if type_contains(declared, "blob") { return Affinity.None }
+    if type_contains(declared, "real") || type_contains(declared, "floa") || type_contains(declared, "doub") { return Affinity.Real }
+    Affinity.Numeric
+}
+
+// Apply the declared type before enforcing constraints and comparing keys.
+fn coerce(pool: &mut Pool, a: Affinity, value: Cell) -> Result<Cell, Error> {
+    if a == Affinity.None || value.kind == Kind.Null || value.kind == Kind.Blob { return Ok(value) }
+    if a == Affinity.Text { return sql_text(pool, value) }
+    var v = value
+    if v.kind == Kind.Text {
+        let s = str.trim(data(v))
+        if let Some(i) = str.parse_i64(s) {
+            v = int_cell(i)
+        } else if let Some(r) = str.parse_f64(s) {
+            if numeric_prefix(s, false) == s.len() { v = real_cell(r) }
+        }
+    }
+    if a == Affinity.Real {
+        if v.kind == Kind.Integer { return Ok(real_cell(v.i as f64)) }
+    } else if v.kind == Kind.Real && v.r >= -9223372036854775808.0 && v.r < 9223372036854775808.0 && v.r.trunc() == v.r {
+        return Ok(int_cell(v.r as i64))
+    }
+    Ok(v)
+}
+
+fn identifier(q: &Context, i: usize) -> bool {
+    match tok(q, i).tag {
+        Tag.Word | Tag.Quoted | Tag.String => true,
+        _ => false,
+    }
+}
+
+fn table_number(db: &Store, q: &Context, i: usize) -> Result<usize, Error> {
+    if !identifier(q, i) { return Err(syntax()) }
+    let t = find_table(db, word(q, i))
+    if t == NO { return Err(sql_error(1, "no such table")) }
+    Ok(t)
+}
+
+fn end_group(q: &Context, at: usize, hi: usize) -> Result<usize, Error> {
+    if !is(q, at, "(") { return Err(syntax()) }
+    var depth: usize = 1
+    for i in at + 1..hi {
+        if is(q, i, "(") { depth += 1 }
+        if is(q, i, ")") {
+            depth -= 1
+            if depth == 0 { return Ok(i) }
+        }
+    }
+    Err(syntax())
+}
+
+fn auto_key(t: &mut Table, k: usize) -> Result<(), Error> {
+    if k != t.ipk { return Err(sql_error(1, "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY")) }
+    t.auto_inc = true
+    Ok(())
+}
+
+fn column_constraint(q: &Context, i: usize) -> bool {
+    is(q, i, "constraint") || is(q, i, "primary") || is(q, i, "unique") || is(q, i, "not") ||
+        is(q, i, "null") || is(q, i, "default") || is(q, i, "references") || is(q, i, "collate") ||
+        is(q, i, "check") || is(q, i, "generated") || is(q, i, "as") || is(q, i, "autoincrement")
+}
+
+fn column_spec(db: &mut Store, q: &mut Context, t: &mut Table, start: usize, hi: usize, integer_desc: &mut bool) -> Result<(), Error> {
+    if start >= hi || !identifier(q, start) { return Err(syntax()) }
+    var lo = start
+    if is(q, lo, "constraint") && identifier(q, lo + 1) { lo += 2 }
+    let pk = is(q, lo, "primary") && is(q, lo + 1, "key")
+    let fk = is(q, lo, "foreign") && is(q, lo + 1, "key")
+    if pk || fk || is(q, lo, "unique") {
+        if pk || fk { lo += 2 } else { lo += 1 }
+        let close = end_group(q, lo, hi)?
+        if fk {
+            let start = t.parts.len()
+            var a = lo + 1
+            loop {
+                if a >= close || !identifier(q, a) { return Err(syntax()) }
+                let k = find_column(t, word(q, a))
+                if k == NO { return Err(sql_error(1, "no such column")) }
+                foreign_part(t, k)?
+                if a + 1 == close { break }
+                if !is(q, a + 1, ",") { return Err(syntax()) }
+                a += 2
+            }
+            lo = reference_clause(&mut db.pool, t, start, q, close + 1, hi)?
+        } else {
+            let auto = pk && is(q, close - 1, "autoincrement")
+            let end = if auto { close - 1 } else { close }
+            var key = parse_key(t, q, lo + 1, end, pk)?
+            lo = close + 1
+            key.policy = schema_policy(q, &mut lo, hi)?
+            define_key(t, &key, false)?
+            if pk && t.ipk != NO { integer_desc = key.desc[0] }
+            if auto { auto_key(t, key.cols[0])? }
+        }
+        if lo != hi { return Err(syntax()) }
+        return Ok(())
+    }
+    if is(q, lo, "check") {
+        let last = end_group(q, lo + 1, hi)?
+        if last != hi - 1 || last == lo + 2 { return Err(syntax()) }
+        return add_check(&mut db.pool, t, span(q, lo + 2, last))
+    }
+    if lo != start { return Err(syntax()) }
+    if t.count == MAX_COLUMNS { return Err(Error.TooLarge) }
+    let k = t.count
+    if find_column(t, word(q, lo)) != NO { return Err(sql_error(1, "duplicate column name")) }
+    t.count += 1
+    let c = &mut t.cols[k]
+    c.name = store_text(&mut db.pool, word(q, lo))?
+    lo += 1
+    var i = lo
+    while i < hi && !column_constraint(q, i) {
+        if is(q, i, "(") { i = end_group(q, i, hi)? } else if !identifier(q, i) { return Err(syntax()) }
+        i += 1
+    }
+    if i == lo + 1 { c.declared = store_text(&mut db.pool, word(q, lo))? } else if i > lo { c.declared = store_text(&mut db.pool, span(q, lo, i))? }
+    while i < hi {
+        if is(q, i, "constraint") && identifier(q, i + 1) {
+            i += 2
+        } else if is(q, i, "primary") && is(q, i + 1, "key") {
+            i += 2
+            let desc = is(q, i, "desc")
+            var key = single_key(t, k, true, desc)
+            if desc || is(q, i, "asc") { i += 1 }
+            key.policy = schema_policy(q, &mut i, hi)?
+            define_key(t, &key, desc)?
+            if is(q, i, "autoincrement") { auto_key(t, k)?; i += 1 }
+        } else if is(q, i, "unique") {
+            var key = single_key(t, k, false, false)
+            i += 1
+            key.policy = schema_policy(q, &mut i, hi)?
+            define_key(t, &key, false)?
+        } else if is(q, i, "not") && is(q, i + 1, "null") {
+            c.required = true
+            i += 2
+            c.null_policy = schema_policy(q, &mut i, hi)?
+        } else if is(q, i, "null") {
+            i += 1
+        } else if is(q, i, "collate") {
+            if i + 1 >= hi || !identifier(q, i + 1) { return Err(syntax()) }
+            c.collation = collation_id(word(q, i + 1))?
+            c.spelling = collation_spelling(word(q, i + 1))
+            // A column constraint can precede its COLLATE clause.
+            for j in 0..t.nkey {
+                if t.keys[j].count == 1 && t.keys[j].cols[0] == k {
+                    t.keys[j].collations[0] = c.collation
+                    t.keys[j].spelling[0] = c.spelling
+                }
+            }
+            i += 2
+        } else if is(q, i, "references") {
+            let first = t.parts.len()
+            foreign_part(t, k)?
+            i = reference_clause(&mut db.pool, t, first, q, i, hi)?
+        } else if is(q, i, "check") {
+            let last = end_group(q, i + 1, hi)?
+            if last == i + 2 { return Err(syntax()) }
+            add_check(&mut db.pool, t, span(q, i + 2, last))?
+            i = last + 1
+        } else if is(q, i, "generated") || is(q, i, "as") {
+            if c.generated != 0 { return Err(syntax()) }
+            if is(q, i, "generated") {
+                if !is(q, i + 1, "always") { return Err(syntax()) }
+                i += 2
+            }
+            if !is(q, i, "as") { return Err(syntax()) }
+            let last = end_group(q, i + 1, hi)?
+            if last == i + 2 { return Err(syntax()) }
+            c.generation_sql = store_text(&mut db.pool, span(q, i + 2, last))?
+            i = last + 1
+            c.generated = if is(q, i, "stored") { STORED_COLUMN } else { VIRTUAL_COLUMN }
+            if is(q, i, "stored") || is(q, i, "virtual") { i += 1 }
+        } else if is(q, i, "default") {
+            let expr_start = i + 1
+            i = expr_start
+            if is(q, i, "(") { i = end_group(q, i, hi)? } else if is(q, i, "+") || is(q, i, "-") { i += 1 }
+            i += 1
+            if i > hi { return Err(syntax()) }
+            let expr = if is(q, expr_start, "(") { span(q, expr_start + 1, i - 1) } else { span(q, expr_start, i) }
+            c.default_sql = store_text(&mut db.pool, expr)?
+            let grouped = is(q, expr_start, "(")
+            let first = if grouped { expr_start + 1 } else { expr_start }
+            let signed = (is(q, first, "+") || is(q, first, "-")) && first + 3 == i
+            c.dynamic_default = (grouped && first + 2 < i && !signed) || is(q, first, "current_date") || is(q, first, "current_time") || is(q, first, "current_timestamp")
+            c.default_value = copy_cell(&mut db.pool, eval(db, q, expr_start, i, NO, NO)?)?
+        } else {
+            return Err(sql_error(1, "unsupported column constraint"))
+        }
+    }
+    Ok(())
+}
+
+fn trigger_index(db: &Store, name: &[u8]) -> usize {
+    for i in 0..db.ntr {
+        if str.eq_ignore_case(data(db.triggers[i].name), name) { return i }
+    }
+    NO
+}
+
+// Store the normalized definition used by sqlite_schema. Retain the source
+// span for quoted names, expressions, comments and trigger statements.
+fn schema_text(pool: &mut Pool, q: &Context, lo: usize, trigger: bool) -> Result<Cell, Error> {
+    var buf: [u8; >..] = []
+    if trigger { buf.extend("CREATE TRIGGER ") } else { buf.extend("CREATE TABLE ") }
+    buf.extend(span(q, lo, q.ntok))
+    store_text(pool, &buf)
+}
+
+fn table_options(q: &Context, start: usize, t: &mut Table) -> Result<(), Error> {
+    var i = start
+    while i < q.ntok {
+        if is(q, i, "strict") {
+            t.strict = true
+            i += 1
+        } else if is(q, i, "without") && is(q, i + 1, "rowid") {
+            t.without_rowid = true
+            i += 2
+        } else { return Err(syntax()) }
+        if i == q.ntok { break }
+        if !is(q, i, ",") || i + 1 == q.ntok { return Err(syntax()) }
+        i += 1
+    }
+    Ok(())
+}
+
+fn define_schema(db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    if is(q, 0, "create") && is(q, 1, "virtual") { return virtual_schema(db, q) }
+    if is(q, 0, "create") && (is(q, 1, "index") || (is(q, 1, "unique") && is(q, 2, "index"))) {
+        return define_index(db, q)
+    }
+    let trigger = is(q, 1, "trigger")
+    if !is(q, 0, "create") || (!trigger && !is(q, 1, "table")) { return Err(syntax()) }
+    var i: usize = 2
+    let optional = is(q, i, "if") && is(q, i + 1, "not") && is(q, i + 2, "exists")
+    if optional { i += 3 }
+    if !identifier(q, i) { return Err(syntax()) }
+    let name = word(q, i)
+    if name.len() >= 7 && str.eq_ignore_case(&name[0..7], "sqlite_") { return Err(sql_error(1, "object name reserved for internal use")) }
+    for j in i..q.ntok {
+        if tok(q, j).tag == Tag.Param { return Err(sql_error(1, "parameters prohibited in schema")) }
+    }
+    if trigger {
+        if trigger_index(db, name) != NO {
+            if optional { return Ok(()) }
+            return Err(sql_error(1, "trigger already exists"))
+        }
+        if db.ntr >= MAX_TABLES { return Err(Error.TooLarge) }
+        let header = trigger_header(q, i)?
+        validate_trigger_body(q, header, q.trigger_binding != 0 || str.eq_ignore_case(&db.schema_alias, "temp"))?
+        let target = find_table(db, word(q, header.table))
+        if q.trigger_binding == 0 && target != NO && (db.tables[target].module != 0 || db.tables[target].shadow) { return Err(sql_error(1, "cannot create triggers on virtual tables")) }
+        if str.eq_ignore_case(word(q, header.table), "sqlite_sequence") { return Err(sql_error(1, "cannot create trigger on system table")) }
+        let tr = &mut db.triggers[db.ntr]
+        tr.binding = q.trigger_binding
+        tr.instead = header.instead
+        tr.name = store_text(&mut db.pool, name)?
+        tr.table = store_text(&mut db.pool, word(q, header.table))?
+        tr.sql = schema_text(&mut db.pool, q, i, true)?
+        db.ntr += 1
+        return Ok(())
+    }
+    if named_index(db, name) != NO { return Err(sql_error(1, "index with this name already exists")) }
+    if find_table(db, name) != NO || view_index(db, name) != NO {
+        if optional { return Ok(()) }
+        return Err(sql_error(1, "table already exists"))
+    }
+    if db.nt >= MAX_TABLES { return Err(Error.TooLarge) }
+    let t = &mut db.tables[db.nt]
+    db.tables[db.nt] = EMPTY_TABLE
+    t.name = store_text(&mut db.pool, name)?
+    t.sql = schema_text(&mut db.pool, q, i, false)?
+    t.ipk = NO
+    let end = end_group(q, i + 1, q.ntok)?
+    table_options(q, end + 1, t)?
+    var integer_desc = false
+    i += 2
+    loop {
+        let next = sql_find(q, i, end, ",")
+        column_spec(db, q, t, i, next, &mut integer_desc)?
+        if next == end { break }
+        i = next + 1
+    }
+    if t.count == 0 { return Err(syntax()) }
+    if t.without_rowid { clustered_primary(t, integer_desc)? }
+    if t.strict {
+        for k in 0..t.count { strict_column(db, t, k)? }
+    }
+    validate_checks(db, db.nt, 0)?
+    prepare_generated(db, db.nt)?
+    db.nt += 1
+    Ok(())
+}
+
+fn create_schema(db: &mut Store, sql: &[u8]) -> Result<(), Error> {
+    if str.eq(sql, STAT1_SQL) { return make_statistics(db, false) }
+    if str.eq(sql, STAT4_SQL) { return make_statistics(db, true) }
+    var ptr = new_context()?
+    let q = context(&mut ptr)
+    let parse = tokenize(q, sql)
+    let result = if parse.is_err() { parse } else if sequence_schema(q) { make_sequence(db) } else { define_schema(db, q) }
+    free_context(ptr)
+    result
+}
+
+fn remove_trigger(db: &mut Store, i: usize) {
+    db.ntr -= 1
+    for j in i..db.ntr { db.triggers[j] = db.triggers[j + 1] }
+}
+
+fn remove_schema(db: &mut Store, q: &Context) -> Result<(), Error> {
+    let optional = is(q, 2, "if") && is(q, 3, "exists")
+    let i: usize = if optional { 4 } else { 2 }
+    if q.ntok != i + 1 || !identifier(q, i) { return Err(syntax()) }
+    let name = word(q, i)
+    if is(q, 1, "trigger") {
+        let n = trigger_index(db, name)
+        if n != NO { remove_trigger(db, n); return Ok(()) }
+        if optional { return Ok(()) }
+        return Err(sql_error(1, "no such trigger"))
+    }
+    if is(q, 1, "index") {
+        let n = named_index(db, name)
+        if n != NO { clear_statistics(db, 1, db.indexes[n].name); remove_index(db, n); return Ok(()) }
+        if optional { return Ok(()) }
+        return Err(sql_error(1, "no such index"))
+    }
+    if !is(q, 1, "table") { return Err(syntax()) }
+    if view_index(db, name) != NO { return Err(sql_error(1, "use DROP VIEW to delete a view")) }
+    if str.eq_ignore_case(name, "sqlite_sequence") { return Err(sql_error(1, "table sqlite_sequence may not be dropped")) }
+    let t = find_table(db, name)
+    if t == NO {
+        if optional { return Ok(()) }
+        return Err(sql_error(1, "no such table"))
+    }
+    if db.tables[t].module == CUSTOM_MODULE && module_columns(connection_modules(q), &db.tables[t]) == 0 { return Err(sql_error(1, "no such module")) }
+    if db.tables[t].shadow { return Err(sql_error(1, "cannot drop a shadow table")) }
+    if db.tables[t].module != 0 {
+        for entry in shadow_suffixes(&db.tables[t]) {
+            let suffix = data(entry)
+            let owner = find_table(db, name)
+            let shadow = shadow_number(db, &db.tables[owner], suffix)?
+            remove_table(db, shadow)
+        }
+    }
+    remove_table(db, find_table(db, name))
+    Ok(())
+}
+
+fn remove_table(db: &mut Store, t: usize) {
+    clear_statistics(db, 0, db.tables[t].name)
+    let name = data(db.tables[t].name)
+    let seq = find_table(db, "sqlite_sequence")
+    var dst: usize = 0
+    for j in 0..db.nr {
+        if db.rows[j].table == t { continue }
+        if db.tables[t].auto_inc && db.rows[j].table == seq && compare(db.rows[j].cells[0], db.tables[t].name) == 0 { continue }
+        if db.rows[j].table > t { db.rows[j].table -= 1 }
+        if dst != j { db.rows[dst] = db.rows[j] }
+        dst += 1
+    }
+    db.nr = dst
+    for k in (0..db.ntr).rev() {
+        if trigger_belongs(db, &db.triggers[k]) && str.eq_ignore_case(data(db.triggers[k].table), name) { remove_trigger(db, k) }
+    }
+    for k in (0..db.nix).rev() {
+        if str.eq_ignore_case(data(db.indexes[k].table), name) { remove_index(db, k) }
+    }
+    db.nt -= 1
+    for j in t..db.nt { db.tables[j] = db.tables[j + 1] }
+}
+
+fn named_index(db: &Store, name: &[u8]) -> usize {
+    for k in 0..db.nix {
+        if str.eq_ignore_case(data(db.indexes[k].name), name) { return k }
+    }
+    NO
+}
+
+fn define_index(db: &mut Store, q: &Context) -> Result<(), Error> {
+    let unique = is(q, 1, "unique")
+    var i: usize = if unique { 3 } else { 2 }
+    let optional = is(q, i, "if") && is(q, i + 1, "not") && is(q, i + 2, "exists")
+    if optional { i += 3 }
+    if !identifier(q, i) || !is(q, i + 1, "on") || !is(q, i + 3, "(") { return Err(syntax()) }
+    let name = word(q, i)
+    if name.len() >= 7 && str.eq_ignore_case(&name[0..7], "sqlite_") { return Err(sql_error(1, "object name reserved for internal use")) }
+    if find_table(db, name) != NO || view_index(db, name) != NO { return Err(sql_error(1, "table with this name already exists")) }
+    if named_index(db, name) != NO {
+        if optional { return Ok(()) }
+        return Err(sql_error(1, "index already exists"))
+    }
+    let t = table_number(db, q, i + 2)?
+    if db.tables[t].module != 0 || db.tables[t].shadow { return Err(sql_error(1, "virtual tables may not be indexed")) }
+    if str.eq_ignore_case(word(q, i + 2), "sqlite_sequence") { return Err(sql_error(1, "table sqlite_sequence may not be indexed")) }
+    let end = end_group(q, i + 3, q.ntok)?
+    var terms = index_terms(&db.tables[t], q, i + 4, end, false)?
+    allocate_terms(db, t, &mut terms)?
+    var key = terms.key
+    if db.nix >= MAX_INDEXES { return Err(Error.TooLarge) }
+    var predicate = NIL
+    if end + 1 != q.ntok {
+        if !is(q, end + 1, "where") || end + 2 >= q.ntok { return Err(syntax()) }
+        predicate = store_text(&mut db.pool, span(q, end + 2, q.ntok))?
+        key.partial_mask = 1 << db.nix
+        fill_membership(db, t, predicate, key.partial_mask)?
+    }
+    var buf: [u8; >..] = []
+    if unique { buf.extend("CREATE UNIQUE INDEX ") } else { buf.extend("CREATE INDEX ") }
+    buf.extend(span(q, i, q.ntok))
+    let label = store_text(&mut db.pool, name)?
+    let sql = store_text(&mut db.pool, &buf)?
+    db.indexes[db.nix] = Index { terms: terms.sql, computed: terms.computed, name: label, table: db.tables[t].name, sql: sql, predicate: predicate, key: key, unique: unique }
+    fill_index_terms(db, t, &db.indexes[db.nix], 0, db.nr, true)?
+    if unique { existing_key_unique(db, t, &key)? }
+    db.nix += 1
+    Ok(())
+}
+
+fn remove_index(db: &mut Store, n: usize) {
+    db.nix -= 1
+    // Keep the membership bit for each explicit index aligned with its
+    // slot when DROP INDEX or DROP TABLE compacts this list.
+    for i in n..db.nix {
+        db.indexes[i] = db.indexes[i + 1]
+        db.indexes[i].key.partial_mask = db.indexes[i].key.partial_mask >> 1
+    }
+    let low: u64 = (1 << n) - 1
+    for i in 0..db.nr {
+        let bits = db.rows[i].partial_members
+        db.rows[i].partial_members = (bits & low) | ((bits >> 1) & ~low)
+    }
+}
+
+// New columns must precede any table constraints in the persisted SQL.
+fn extended_definition(pool: &mut Pool, scratch: &mut Context, sql: Cell, added: &[u8]) -> Result<Cell, Error> {
+    tokenize(scratch, data(sql))?
+    let end = end_group(scratch, 3, scratch.ntok)?
+    var i: usize = 4
+    while i < end && !(is(scratch, i, "constraint") || is(scratch, i, "primary") || is(scratch, i, "foreign") || is(scratch, i, "unique") || is(scratch, i, "check")) {
+        i = sql_find(scratch, i, end, ",") + 1
+    }
+    var buf: [u8; >..] = []
+    if i < end {
+        buf.extend(span(scratch, 0, i))
+        buf.extend(added)
+        buf.extend(", ")
+        buf.extend(span(scratch, i, scratch.ntok))
+    } else {
+        buf.extend(span(scratch, 0, end))
+        buf.extend(", ")
+        buf.extend(added)
+        buf.extend(span(scratch, end, scratch.ntok))
+    }
+    store_text(pool, &buf)
+}
+
+fn alter_schema(db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    if !is(q, 1, "table") { return Err(syntax()) }
+    let t = table_number(db, q, 2)?
+    if db.tables[t].module == CUSTOM_MODULE && module_columns(connection_modules(q), &db.tables[t]) == 0 { return Err(sql_error(1, "no such module")) }
+    if db.tables[t].shadow || db.tables[t].module != 0 && !(is(q, 3, "rename") && is(q, 4, "to")) { return Err(sql_error(1, "unsupported virtual table alteration")) }
+    if str.eq_ignore_case(word(q, 2), "sqlite_sequence") { return Err(sql_error(1, "table sqlite_sequence may not be altered")) }
+    if is(q, 3, "rename") { return rename_schema(db, q, t) }
+    if is(q, 3, "drop") { return drop_column(db, q, t) }
+    if !is(q, 3, "add") { return Err(syntax()) }
+    let table = &mut db.tables[t]
+    let k = table.count
+    if k == MAX_COLUMNS || (index_slots(db, t) & (1 << k)) != 0 { return Err(Error.TooLarge) }
+    let lo: usize = if is(q, 4, "column") { 5 } else { 4 }
+    for j in lo..q.ntok {
+        if tok(q, j).tag == Tag.Param { return Err(sql_error(1, "parameters prohibited in schema")) }
+    }
+    var integer_desc = false
+    let first_check = table.checks.len()
+    column_spec(db, q, table, lo, q.ntok, &mut integer_desc)?
+    validate_checks(db, t, first_check)?
+    if table.count != k + 1 || table.cols[k].pk || table.cols[k].unique { return Err(sql_error(1, "cannot add a key column")) }
+    if table.strict { strict_column(db, table, k)? }
+    let c = &table.cols[k]
+    if c.generated != 0 { prepare_generated(db, t)? }
+    let value = coerce(&mut db.pool, column_affinity(table, k), c.default_value)?
+    for i in 0..db.nr {
+        if db.rows[i].table == t {
+            if c.dynamic_default { return Err(sql_error(1, "cannot add a column with non-constant default")) }
+            if c.generated == STORED_COLUMN { return Err(sql_error(1, "cannot add a STORED column")) }
+            if c.generated == VIRTUAL_COLUMN {
+                generate_fields(db, i, true)?
+            } else {
+                if c.required && value.kind == Kind.Null { return Err(sql_error(1, "cannot add a NOT NULL column with default value NULL")) }
+                strict_check(table, k, value)?
+                db.rows[i].cells[k] = value
+            }
+            if !q.ignore_checks && !row_checks(db, i, first_check, q.case_sensitive_like)? { return Err(sql_error(275, "CHECK constraint failed")) }
+        }
+    }
+    var ptr = new_context()?
+    let updated = extended_definition(&mut db.pool, context(&mut ptr), table.sql, span(q, lo, q.ntok))
+    free_context(ptr)
+    table.sql = updated?
+    Ok(())
+}
+
+// ANY has numeric affinity in ordinary tables, but must preserve the
+// original storage class and byte representation in STRICT tables.
+fn column_affinity(t: &Table, k: usize) -> Affinity {
+    let d = data(t.cols[k].declared)
+    if t.strict && str.eq_ignore_case(d, "ANY") { return Affinity.None }
+    affinity(d)
+}
+
+fn strict_column(db: &mut Store, t: &mut Table, k: usize) -> Result<(), Error> {
+    let c = &mut t.cols[k]
+    let declared = data(c.declared)
+    if declared.len() == 0 { return Err(sql_error(1, "missing datatype for STRICT column")) }
+    for kind in ["INT", "INTEGER", "REAL", "TEXT", "BLOB", "ANY"] {
+        if str.eq_ignore_case(kind, declared) {
+            c.declared = store_text(&mut db.pool, kind)?
+            if c.pk && k != t.ipk { c.required = true }
+            return Ok(())
+        }
+    }
+    Err(sql_error(1, "unknown datatype for STRICT column"))
+}
+
+fn strict_check(t: &Table, k: usize, v: Cell) -> Result<(), Error> {
+    if !t.strict || v.kind == Kind.Null { return Ok(()) }
+    let declared = data(t.cols[k].declared)
+    let ok = match v.kind {
+        Kind.Integer => str.eq(declared, "INT") || str.eq(declared, "INTEGER"),
+        Kind.Text => str.eq(declared, "TEXT"),
+        Kind.Blob => str.eq(declared, "BLOB"),
+        Kind.Real => str.eq(declared, "REAL"),
+        Kind.Null => true,
+    }
+    if ok || str.eq(declared, "ANY") { return Ok(()) }
+    Err(sql_error(3091, "cannot store value in STRICT column of incompatible type"))
+}

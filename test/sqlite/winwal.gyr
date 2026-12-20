@@ -1,0 +1,107 @@
+// gyr: check --host windows-x86_64
+// Exercise Win32 locking and mapping even on Windows CI without the
+// SQLite CLI. This second handle represents a native WAL client.
+use sqlite
+use std.os.file
+use std.os.sys
+use std.os.path
+use std.os.temp
+use std.bytes
+use hal.host
+
+fn peer_slot(f: &file.File, offset: u32, exclusive: bool, acquire: bool) {
+    let pos = Overlapped { internal: 0, internal_high: 0, offset: offset, offset_high: 0, event: 0 }
+    let h = handle_of(file.fd(f))
+    if acquire {
+        assert(sys_LockFileEx(h, if exclusive { 3 } else { 1 }, 0, 1, 0, host.addr_of(&pos)) != 0)
+    } else {
+        assert(sys_UnlockFileEx(h, 0, 1, 0, host.addr_of(&pos)) != 0)
+    }
+}
+
+fn empty_index(name: &[u8]) {
+    // Two copies of a valid empty wal-index header, 512-byte pages,
+    // two pages in the main file and no committed frames.
+    var index: [u8; 32768] = [0; 32768]
+    bytes.set_u32le(&mut index, 0, 3007000)
+    index[12] = 1
+    bytes.set_u16le(&mut index, 14, 512)
+    bytes.set_u32le(&mut index, 20, 2)
+    bytes.set_u32le(&mut index, 40, 370673470)
+    bytes.set_u32le(&mut index, 44, 601592639)
+    for i in 0..48 { index[i + 48] = index[i] }
+    for i in 108..120 { index[i] = 255 }
+    file.write_all(name, &index).unwrap()
+}
+
+fn position(db: &mut sqlite.Database) -> i64 {
+    var q = sqlite.query(db, "SELECT n FROM t").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    let n = sqlite.integer(&q, 0).unwrap()
+    sqlite.finalize(q).unwrap()
+    n
+}
+
+fn expect_busy(e: sqlite.Error) {
+    match e {
+        sqlite.Error.Sqlite(info) => assert(info.code == 5),
+        _ => assert(false),
+    }
+}
+
+fn shared_windows_db(name: &[u8], shm: &[u8], log: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "PRAGMA page_size=512; CREATE TABLE t(n,data); INSERT INTO t VALUES(1,NULL); PRAGMA journal_mode=WAL").unwrap()
+    sqlite.close(db).unwrap()
+    empty_index(shm)
+    file.write_all(log, "").unwrap()
+    let peer = file.open_with(shm, sys.O_RDWR, 0).unwrap()
+    peer_slot(&peer, 128, false, true)
+    let view = sys.map(file.fd(&peer), 32768, false).unwrap()
+    let mapped = host.view(&view, view, 32768)
+    peer_slot(&peer, 120, true, true)
+    var reader = sqlite.open(name, mode = sqlite.Mode.ReadOnly).unwrap()
+    assert(position(&mut reader) == 1)
+    sqlite.close(reader).unwrap()
+    var writer = sqlite.open(name).unwrap()
+    match sqlite.exec(&mut writer, "UPDATE t SET n=90") {
+        Ok(_) => assert(false),
+        Err(e) => expect_busy(e),
+    }
+    peer_slot(&peer, 120, true, false)
+    peer_slot(&peer, 123, false, true)
+    sqlite.exec(&mut writer, "UPDATE t SET n=2,data=zeroblob(2200000)").unwrap()
+    let frames = bytes.get_u32le(mapped, 16)
+    assert(frames > 4062 && bytes.get_u32le(mapped, 64) == frames)
+    assert(file.stat(shm).unwrap().size >= 65536)
+    match sqlite.checkpoint(&mut writer) {
+        Ok(_) => assert(false),
+        Err(e) => expect_busy(e),
+    }
+    peer_slot(&peer, 123, false, false)
+    assert(sqlite.checkpoint(&mut writer).unwrap() == frames as usize)
+    assert(bytes.get_u32le(mapped, 96) == frames)
+    sqlite.exec(&mut writer, "PRAGMA wal_checkpoint(TRUNCATE)").unwrap()
+    assert(bytes.get_u32le(mapped, 16) == 0 && file.stat(log).unwrap().size == 0)
+    sqlite.exec(&mut writer, "UPDATE t SET n=3,data=NULL").unwrap()
+    assert(bytes.get_u32le(mapped, 16) > 0)
+    sqlite.close(writer).unwrap()
+    sys.unmap(view, 32768).unwrap()
+    file.close(peer).unwrap()
+    // Stale mapping after the final DMS owner exited.
+    var reopened = sqlite.open(name).unwrap()
+    assert(position(&mut reopened) == 3)
+    sqlite.close(reopened).unwrap()
+}
+
+fn main() {
+    var name: [u8; >..] = []
+    var shm: [u8; >..] = []
+    var log: [u8; >..] = []
+    temp.with_dir("sqlite-win-wal-", fn(root: &[u8]) {
+        path.join(&mut name, root, "live.db")
+        path.join(&mut shm, root, "live.db-shm")
+        path.join(&mut log, root, "live.db-wal")
+        shared_windows_db(&name, &shm, &log)
+    }).unwrap()
+}

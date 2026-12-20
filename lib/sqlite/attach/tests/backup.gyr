@@ -1,0 +1,149 @@
+use sqlite
+use std.os.path
+use std.os.temp
+use std.str
+
+#[test]
+fn memory_image_owns_its_records() {
+    var db = sqlite.memory().unwrap()
+    var buf: [u8; >..<] = []
+    sqlite.serialize(&mut db, &mut buf).unwrap()
+    assert(buf.len() == 0)
+    sqlite.exec(&mut db, "PRAGMA page_size=512; PRAGMA user_version=9; CREATE TABLE t(k TEXT PRIMARY KEY, b BLOB) WITHOUT ROWID; CREATE VIEW sizes AS SELECT length(b) AS n FROM t; BEGIN; INSERT INTO t VALUES('one',zeroblob(7000))").unwrap()
+    sqlite.serialize(&mut db, &mut buf).unwrap()
+    assert(str.eq(&buf[0..16], "SQLite format 3\0") && buf.len() % 512 == 0)
+    sqlite.rollback(&mut db).unwrap()
+    assert(number(&mut db, "SELECT count(*) FROM t") == 0)
+    var copy = sqlite.deserialize(&buf).unwrap()
+    var reader = sqlite.deserialize(&buf, readonly = true).unwrap()
+    assert(sqlite.serialize(&mut db, &mut buf, "bad").is_err() && buf.len() == 0)
+    sqlite.close(db).unwrap()
+    assert(number(&mut copy, "SELECT n FROM sizes") == 7000)
+    assert(number(&mut copy, "PRAGMA user_version") == 9)
+    sqlite.exec(&mut copy, "DELETE FROM t").unwrap()
+    assert(sqlite.readonly(&reader))
+    assert(sqlite.exec(&mut reader, "DELETE FROM t").is_err())
+    assert(number(&mut reader, "SELECT length(b) FROM t") == 7000)
+    sqlite.close(copy).unwrap()
+    sqlite.close(reader).unwrap()
+    match sqlite.deserialize("invalid") {
+        Ok(bad) => { sqlite.close(bad).unwrap(); assert(false) }
+        Err(_) => {}
+    }
+}
+
+#[test]
+fn backup_named_databases_and_conflicts() {
+    var db = sqlite.memory().unwrap()
+    var dest = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "ATTACH ':memory:' AS a; CREATE TABLE a.t(x); INSERT INTO a.t VALUES(17); BEGIN; UPDATE a.t SET x=5").unwrap()
+    sqlite.exec(&mut dest, "ATTACH ':memory:' AS b; CREATE TABLE b.t(x); INSERT INTO b.t VALUES(23)").unwrap()
+    assert(sqlite.backup(&mut db, &mut dest, "a", "b").is_err())
+    sqlite.rollback(&mut db).unwrap()
+    sqlite.begin(&mut dest).unwrap()
+    assert(sqlite.backup(&mut db, &mut dest, "a", "b").is_err())
+    sqlite.rollback(&mut dest).unwrap()
+    sqlite.exec(&mut dest, "PRAGMA query_only=ON").unwrap()
+    assert(sqlite.backup(&mut db, &mut dest, "a", "b").is_err())
+    sqlite.exec(&mut dest, "PRAGMA query_only=OFF").unwrap()
+    assert(number(&mut dest, "SELECT x FROM b.t") == 23)
+    sqlite.backup(&mut db, &mut dest, "A", "b").unwrap()
+    sqlite.exec(&mut db, "DROP TABLE a.t").unwrap()
+    assert(number(&mut dest, "SELECT x FROM b.t") == 17)
+    assert(number(&mut dest, "SELECT count(*) FROM main.sqlite_schema") == 0)
+    sqlite.close(dest).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+fn wal_backup_files(a: &[u8], b: &[u8]) {
+    var db = sqlite.open(a).unwrap()
+    var dest = sqlite.open(b).unwrap()
+    sqlite.exec(&mut db, "PRAGMA journal_mode=WAL; CREATE TABLE t(x UNIQUE); INSERT INTO t VALUES(41)").unwrap()
+    sqlite.exec(&mut dest, "CREATE TABLE old(v); PRAGMA journal_mode=WAL; INSERT INTO old VALUES(1)").unwrap()
+    var buf: [u8; >..<] = []
+    sqlite.serialize(&mut db, &mut buf).unwrap()
+    assert(buf[18] == 1 && buf[19] == 1)
+    var copy = sqlite.deserialize(&buf).unwrap()
+    assert(number(&mut copy, "SELECT x FROM t") == 41)
+    sqlite.close(copy).unwrap()
+    sqlite.backup(&mut db, &mut dest).unwrap()
+    sqlite.exec(&mut dest, "INSERT INTO t VALUES(42)").unwrap()
+    sqlite.close(dest).unwrap()
+    var check = sqlite.open(b).unwrap()
+    backup_text(&mut check, "PRAGMA journal_mode", "wal")
+    backup_text(&mut check, "PRAGMA integrity_check", "ok")
+    assert(number(&mut check, "SELECT sum(x) FROM t") == 83)
+    assert(number(&mut db, "SELECT sum(x) FROM t") == 41)
+    var same = sqlite.open(a).unwrap()
+    assert(sqlite.backup(&mut db, &mut same).is_err())
+    sqlite.close(same).unwrap()
+    sqlite.close(check).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn backup_with_uncheckpointed_wal() {
+    var a: [u8; >..] = []
+    var b: [u8; >..] = []
+    temp.with_dir("gyr-backup-", fn(root: &[u8]) {
+        path.join(&mut a, root, "first.db")
+        path.join(&mut b, root, "second.db")
+        wal_backup_files(&a, &b)
+    }).unwrap()
+}
+
+fn backup_text(db: &mut sqlite.Database, query: &[u8], expected: &[u8]) {
+    var stmt = sqlite.query(db, query).unwrap()
+    assert(sqlite.step(&mut stmt).unwrap())
+    assert(str.eq(sqlite.text(&stmt, 0).unwrap(), expected))
+    sqlite.finalize(stmt).unwrap()
+}
+
+#[test]
+fn incremental_backup_restarts_and_cancels() {
+    var src = sqlite.memory().unwrap()
+    var dst = sqlite.memory().unwrap()
+    sqlite.exec(&mut src, "PRAGMA page_size=512; CREATE TABLE t(x, payload); INSERT INTO t VALUES(1,zeroblob(4700))").unwrap()
+    sqlite.exec(&mut dst, "CREATE TABLE old(n); INSERT INTO old VALUES(41)").unwrap()
+    var canceled = sqlite.backup_init(&mut src, &mut dst).unwrap()
+    assert(!sqlite.backup_step(&mut canceled, 0).unwrap())
+    assert(sqlite.backup_pagecount(&canceled) >= 10)
+    assert(!sqlite.backup_step(&mut canceled, 3).unwrap())
+    assert(sqlite.backup_remaining(&canceled) + 3 == sqlite.backup_pagecount(&canceled))
+    assert(sqlite.exec(&mut dst, "DROP TABLE old").is_err())
+    sqlite.backup_finish(canceled)
+    assert(number(&mut dst, "SELECT n FROM old") == 41)
+    var job = sqlite.backup_init(&mut src, &mut dst).unwrap()
+    assert(!sqlite.backup_step(&mut job, 2).unwrap())
+    let pages = sqlite.backup_pagecount(&job)
+    sqlite.exec(&mut src, "INSERT INTO t VALUES(2,zeroblob(1800))").unwrap()
+    assert(!sqlite.backup_step(&mut job, 1).unwrap())
+    assert(sqlite.backup_pagecount(&job) > pages)
+    assert(sqlite.backup_remaining(&job) + 1 == sqlite.backup_pagecount(&job))
+    sqlite.close(src).unwrap()
+    while !sqlite.backup_step(&mut job, 2).unwrap() {}
+    assert(sqlite.backup_remaining(&job) == 0)
+    sqlite.backup_finish(job)
+    assert(number(&mut dst, "SELECT sum(length(payload)) FROM t") == 6500)
+    backup_text(&mut dst, "PRAGMA integrity_check", "ok")
+    sqlite.close(dst).unwrap()
+}
+
+#[test]
+fn incremental_backup_attached_and_busy() {
+    var src = sqlite.memory().unwrap()
+    var dst = sqlite.memory().unwrap()
+    sqlite.exec(&mut src, "ATTACH ':memory:' AS s; CREATE TABLE s.items(n); INSERT INTO s.items VALUES(77)").unwrap()
+    sqlite.exec(&mut dst, "ATTACH ':memory:' AS d").unwrap()
+    var job = sqlite.backup_init(&mut src, &mut dst, "s", "d").unwrap()
+    assert(sqlite.exec(&mut src, "DETACH s").is_err())
+    sqlite.exec(&mut src, "BEGIN; UPDATE s.items SET n=0").unwrap()
+    assert(sqlite.backup_step(&mut job, 1).is_err())
+    sqlite.rollback(&mut src).unwrap()
+    assert(sqlite.backup_step(&mut job, -1).unwrap())
+    sqlite.backup_finish(job)
+    sqlite.exec(&mut src, "DETACH s").unwrap()
+    assert(number(&mut dst, "SELECT n FROM d.items") == 77)
+    sqlite.close(dst).unwrap()
+    sqlite.close(src).unwrap()
+}

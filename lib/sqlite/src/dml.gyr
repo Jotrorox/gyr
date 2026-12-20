@@ -1,0 +1,863 @@
+use std.str
+use hal.host
+use os.sys
+
+struct Chain { instead: usize, policy: Conflict, dropping: usize, triggers: [usize; ..8], depth: usize, columns: u64 }
+const DIRECT: Chain = Chain { instead: NO, policy: Conflict.Default, dropping: NO, triggers: [], depth: 0, columns: 0 }
+enum WriteKind { Insert, Update, Delete }
+enum Conflict { Default, Abort, Ignore, Replace, Upsert, Nothing, Fail, Rollback }
+struct WritePlan {
+    action: WriteKind,
+    conflict: Conflict,
+    table: usize,
+    first: usize,
+    end: usize,
+    arms: [UpsertArm; ..MAX_COLUMNS],
+}
+
+fn write_head(q: &Context) -> Result<(WriteKind, Conflict, usize), Error> {
+    let replace = is(q, 0, "replace")
+    let action = if replace || is(q, 0, "insert") { WriteKind.Insert } else if is(q, 0, "update") { WriteKind.Update } else if is(q, 0, "delete") { WriteKind.Delete } else { return Err(syntax()) }
+    var mode = if replace { Conflict.Replace } else { Conflict.Default }
+    var i: usize = 1
+    if !replace && action != WriteKind.Delete && is(q, i, "or") {
+        mode = conflict_algorithm(q, i + 1)?
+        i += 2
+    }
+    if action == WriteKind.Insert {
+        if !is(q, i, "into") { return Err(syntax()) }
+        i += 1
+    } else if action == WriteKind.Delete {
+        if !is(q, i, "from") { return Err(syntax()) }
+        i += 1
+    }
+    Ok((action, mode, i))
+}
+
+fn write_plan(db: &Store, q: &Context) -> Result<WritePlan, Error> {
+    let (action, mode, at) = write_head(q)?
+    let table = table_number(db, q, at)?
+    if action != WriteKind.Insert && fts_contentless(&db.tables[table]) && !db.tables[table].fts_delete { return Err(sql_error(1, "cannot UPDATE or DELETE from a contentless fts5 table")) }
+    if db.tables[table].shadow { return Err(sql_error(1, "cannot modify a shadow table")) }
+    if db.tables[table].module == CUSTOM_MODULE || db.tables[table].module == FTS_VOCAB { return Err(sql_error(1, "virtual table is read-only")) }
+    let i = at + 1
+    let end = sql_find(q, i, q.ntok, "returning")
+    var plan = WritePlan { action: action, conflict: mode, table: table, first: i, end: end, arms: [] }
+    if action == WriteKind.Insert { upsert_arms(db, q, &mut plan)? } else if is(q, i, "as") && update_from_position(q, &plan) == end {
+        if !identifier(q, i + 1) { return Err(syntax()) }
+        plan.first += 2
+    }
+    if db.tables[table].module != 0 {
+        if plan.arms.len() != 0 { return Err(sql_error(1, "UPSERT not implemented for virtual table")) }
+        if action != WriteKind.Insert && end != q.ntok { return Err(sql_error(1, "RETURNING is not available on virtual tables")) }
+    }
+    Ok(plan)
+}
+
+// Use the same projection layout at prepare time and on each changed row.
+fn returning(db: &Store, q: &mut Context, t: usize, row: usize) -> Result<(), Error> {
+    var i = sql_find(q, 0, q.ntok, "returning")
+    if i == q.ntok { return Ok(()) }
+    if row != NO { bind_write_range(db, q, t, row, i + 1, q.ntok, true)? }
+    if q.nrow == MAX_ROWS { return Err(Error.TooLarge) }
+    i += 1
+    var n: usize = 0
+    loop {
+        let end = sql_find(q, i, q.ntok, ",")
+        if i >= end { return Err(syntax()) }
+        if is(q, i, "*") && i + 1 == end {
+            for j in 0..db.tables[t].count {
+                if n == MAX_RESULT_COLUMNS { return Err(Error.TooLarge) }
+                if row == NO { q.names[n] = copy_cell(&mut q.pool, db.tables[t].cols[j].name)? } else { q.rows[q.nrow].cells[n] = db.rows[row].cells[j] }
+                n += 1
+            }
+        } else {
+            if n == MAX_RESULT_COLUMNS { return Err(Error.TooLarge) }
+            let alias = sql_find(q, i, end, "as")
+            if alias < end && (alias + 2 != end || !identifier(q, alias + 1)) { return Err(syntax()) }
+            if row == NO {
+                validate_value(db, q, i, alias, t, NO)?
+                if alias != end { q.names[n] = tok(q, alias + 1).value } else if end == i + 1 && identifier(q, i) { q.names[n] = tok(q, i).value } else { q.names[n] = literal(span(q, i, end)) }
+            } else {
+                q.rows[q.nrow].cells[n] = eval(db, q, i, alias, row, NO)?
+            }
+            n += 1
+        }
+        if end == q.ntok { break }
+        i = end + 1
+    }
+    if row == NO { q.ncol = n } else {
+        if n != q.ncol { return Err(sql_error(17, "database schema has changed")) }
+        q.nrow += 1
+    }
+    Ok(())
+}
+
+// Resolve identifiers at preparation, before a WHERE clause can filter out
+// every row or an empty table can hide a bad assignment.
+fn validate_value(db: &Store, q: &mut Context, lo: usize, hi: usize, t: usize, other: usize) -> Result<(), Error> {
+    var scope = EMPTY_SCOPE
+    scope.modifying = true
+    scope.checking = true
+    scope.tables = [t, other]
+    let _ = sql_expr(db, q, &scope, [NO, NO], &[], lo, hi, 0)?
+    Ok(())
+}
+
+fn validate_change(db: &Store, q: &mut Context, plan: &WritePlan, start: usize, end: usize) -> Result<(), Error> {
+    let predicate = sql_find(q, start, end, "where")
+    let other = if plan.action == WriteKind.Insert { plan.table } else { NO }
+    if predicate < end { validate_value(db, q, predicate + 1, end, plan.table, other)? }
+    if plan.action == WriteKind.Delete {
+        if start != predicate { return Err(syntax()) }
+        return Ok(())
+    }
+    let table = &db.tables[plan.table]
+    if !is(q, start, "set") { return Err(syntax()) }
+    let list = parse_assignments(table, q, start + 1, predicate)?
+    for f in list.fields {
+        if f.width > 1 { check_tuple(db, q, f, &mutation_scope(db, q, plan.table, false))? } else { validate_value(db, q, f.value.lo, f.value.hi, plan.table, other)? }
+    }
+    Ok(())
+}
+
+fn describe_table_mutation(db: &Store, q: &mut Context) -> Result<(), Error> {
+    let plan = write_plan(db, q)?
+    if plan.action == WriteKind.Insert {
+        var i = plan.first
+        let _ = insert_targets(&db.tables[plan.table], q, &mut i, plan.end)?
+        if !is(q, i, "select") && !is(q, i, "default") && !is(q, i, "values") { return Err(syntax()) }
+        for arm in plan.arms {
+            if arm.start != NO { validate_change(db, q, &plan, arm.start - 1, arm.end)? }
+        }
+    } else {
+        let source_at = update_from_position(q, &plan)
+        if source_at < plan.end {
+            var batch = update_from_plan(&db.tables[plan.table], q, &plan, source_at)?
+            stage_update_from(db, q, &plan, &mut batch, false)?
+        } else { validate_change(db, q, &plan, plan.first, plan.end)? }
+    }
+    returning(db, q, plan.table, NO)
+}
+
+fn row_id(t: &Table, name: &[u8]) -> bool {
+    !t.without_rowid && find_column(t, name) == NO && (str.eq_ignore_case(name, "rowid") || str.eq_ignore_case(name, "_rowid_") || str.eq_ignore_case(name, "oid"))
+}
+
+fn largest_id(db: &Store, table: usize, omit: usize) -> i64 {
+    var id: i64 = 0
+    var found = false
+    for i in 0..db.nr {
+        if i != omit && db.rows[i].table == table && (!found || db.rows[i].id > id) {
+            found = true
+            id = db.rows[i].id
+        }
+    }
+    id
+}
+
+fn next_id(db: &Store, table: usize, omit: usize = NO) -> Result<i64, Error> {
+    var id = largest_id(db, table, omit)
+    if db.tables[table].auto_inc {
+        let i = sequence_row(db, table)
+        if i != NO { id = id.max(sql_integer(db.rows[i].cells[1])) }
+        id = id.max(db.tables[table].pending_id).max(0)
+        if id == 9223372036854775807 { return Err(sql_error(13, "database or disk is full")) }
+    } else if id == 9223372036854775807 {
+        return random_rowid(db, table)
+    }
+    Ok(id + 1)
+}
+
+fn set_field(db: &Store, q: &mut Context, candidate: &mut Row, col: usize, value: Cell) -> Result<(), Error> {
+    let t = &db.tables[candidate.table]
+    if col == NO || col == t.ipk {
+        let v = if is_rtree(t) && value.kind != Kind.Null { int_cell(sql_integer(value)) } else { coerce(&mut q.pool, Affinity.Integer, value)? }
+        if v.kind == Kind.Null {
+            candidate.id = next_id(db, candidate.table)?
+        } else if v.kind == Kind.Integer {
+            candidate.id = v.i
+        } else {
+            return Err(sql_error(20, "datatype mismatch"))
+        }
+        if t.ipk != NO { candidate.cells[t.ipk] = int_cell(candidate.id) }
+    } else {
+        if t.cols[col].generated != 0 { return Err(sql_error(1, "cannot write to generated column")) }
+        candidate.cells[col] = coerce(&mut q.pool, column_affinity(t, col), value)?
+    }
+    Ok(())
+}
+
+fn update_field(db: &Store, q: &mut Context, candidate: &mut Row, col: usize, value: Cell, at: usize) -> Result<(), Error> {
+    let t = &db.tables[candidate.table]
+    if is_rtree(t) && col == NO { return Ok(()) }
+    if (col == NO || col == t.ipk) && value.kind == Kind.Null {
+        if t.module == 0 { return Err(sql_error(20, "datatype mismatch")) }
+        return set_field(db, q, candidate, col, int_cell(next_id(db, candidate.table, omit = at)?))
+    }
+    set_field(db, q, candidate, col, value)
+}
+
+fn assign_row(db: &Store, q: &mut Context, start: usize, end: usize, row: usize, other: usize, candidate: &mut Row) -> Result<bool, Error> {
+    let predicate = sql_find(q, start, end, "where")
+    if predicate < end && !truth(eval(db, q, predicate + 1, end, row, other)?) { return Ok(false) }
+    let t = &db.tables[candidate.table]
+    let list = parse_assignments(t, q, start, predicate)?
+    for f in list.fields {
+        if !f.active { continue }
+        let value = if f.width > 1 { tuple_item(q, &q.write_subs, f, row)? } else { eval(db, q, f.value.lo, f.value.hi, row, other)? }
+        update_field(db, q, candidate, f.col, value, row)?
+    }
+    Ok(true)
+}
+
+fn valid_check(db: &Store, q: &mut Context, sql: Cell, row: usize) -> Result<bool, Error> {
+    tokenize(q, data(sql))?
+    let v = eval(db, q, 0, q.ntok, row, NO)?
+    Ok(v.kind == Kind.Null || truth(v))
+}
+
+// Constants are shared with the schema. Expressions such as datetime('now')
+// and last_insert_rowid() must run for each row that needs a default.
+fn default_cell(db: &Store, q: &mut Context, c: &Column) -> Result<Cell, Error> {
+    if !c.dynamic_default { return Ok(c.default_value) }
+    var ptr = new_context()?
+    let sub = context(&mut ptr)
+    sub.case_sensitive_like = q.case_sensitive_like
+    sub.now_ms = q.now_ms
+    sub.last_id = q.last_id
+    sub.changes = q.changes
+    sub.total = q.total
+    let parse = tokenize(sub, data(c.default_sql))
+    let result: Result<Cell, Error> = if let Err(e) = parse { Err(e) } else { eval(db, sub, 0, sub.ntok, NO, NO) }
+    q.now_ms = sub.now_ms
+    let value = match result {
+        Ok(v) => copy_cell(&mut q.pool, v),
+        Err(e) => Err(e),
+    }
+    free_context(ptr)
+    value
+}
+
+fn check_candidate(db: &mut Store, q: &mut Context, candidate: &mut Row, mode: Conflict) -> Result<bool, Error> {
+    let t = &db.tables[candidate.table]
+    for k in 0..t.count {
+        let c = &t.cols[k]
+        if c.generated != 0 { continue }
+        if c.required && candidate.cells[k].kind == Kind.Null {
+            let action = if mode == Conflict.Default { c.null_policy } else { mode }
+            if action == Conflict.Ignore { return Ok(false) }
+            if action != Conflict.Replace {
+                return Err(violation(q, action, sql_error(1299, "NOT NULL constraint failed")))
+            }
+            let value = default_cell(db, q, c)?
+            if value.kind == Kind.Null { return Err(violation(q, action, sql_error(1299, "NOT NULL constraint failed"))) }
+            candidate.cells[k] = coerce(&mut q.pool, column_affinity(t, k), value)?
+        }
+        strict_check(t, k, candidate.cells[k])?
+    }
+    generated_candidate(db, candidate)?
+    for k in 0..t.count {
+        let c = &t.cols[k]
+        if c.generated != 0 {
+            if c.required && candidate.cells[k].kind == Kind.Null {
+                let action = if mode == Conflict.Default { c.null_policy } else { mode }
+                if action == Conflict.Ignore { return Ok(false) }
+                return Err(violation(q, action, sql_error(1299, "NOT NULL constraint failed")))
+            }
+            strict_check(t, k, candidate.cells[k])?
+        }
+    }
+    if !q.ignore_checks && t.checks.len() != 0 {
+        db.rows[db.nr] = candidate
+        if !row_checks(db, db.nr, 0, q.case_sensitive_like)? {
+            if mode == Conflict.Ignore { return Ok(false) }
+            return Err(violation(q, mode, sql_error(275, "CHECK constraint failed")))
+        }
+    }
+    Ok(true)
+}
+
+fn erase_row(db: &mut Store, at: usize) {
+    db.nr -= 1
+    for i in at..db.nr { db.rows[i] = db.rows[i + 1] }
+}
+
+fn own_fields(db: &mut Store, row: &mut Row) -> Result<(), Error> {
+    for k in 0..db.tables[row.table].count {
+        let v = row.cells[k]
+        if v.len > 0 && (v.addr < db.pool.base || v.addr >= db.pool.base + db.pool.used) {
+            row.cells[k] = copy_cell(&mut db.pool, v)?
+        }
+    }
+    Ok(())
+}
+
+fn locate_row(db: &Store, table: usize, id: i64) -> usize {
+    for i in 0..db.nr {
+        if db.rows[i].table == table && db.rows[i].id == id { return i }
+    }
+    NO
+}
+
+// FK actions run between the parent mutation and its AFTER triggers.
+// Child writes must participate in total_changes and propagate errors,
+// but never add to changes() or the parent statement's RETURNING rows.
+#[recursive(max_depth = 64)]
+fn foreign_actions(db: &mut Store, q: &mut Context, old: &Row, fresh: &Row, chain: Chain) -> Result<(), Error> {
+    if !q.foreign_keys { return Ok(()) }
+    let parent = &db.tables[old.table]
+    let deleting = fresh.table == NO
+    let direct = q.changes
+    for t in 0..db.nt {
+        let child = &db.tables[t]
+        for fk in child.references {
+            let action = if deleting { fk.on_delete } else { fk.on_update }
+            if action == FK_NO_ACTION || !str.eq_ignore_case(data(fk.parent), data(parent.name)) { continue }
+            let key = parent_key(db, parent, child, &fk)?
+            if !deleting && compare_parents(&key, old, fresh) == 0 { continue }
+            if db.nr == 0 { continue }
+            let size = db.nr * host.size_of<i64>()
+            let addr = allocate(size)?
+            var owner = addr
+            let targets = host.view_mut_as<i64, usize>(&mut owner, addr, db.nr)
+            let result = apply_reference(db, q, old, fresh, chain, t, &fk, &key, action, targets)
+            let _ = sys.unmap_anon(addr, size)
+            result?
+        }
+    }
+    q.changes = direct
+    Ok(())
+}
+
+#[recursive(max_depth = 64)]
+fn apply_reference(db: &mut Store, q: &mut Context, old: &Row, fresh: &Row, chain: Chain, t: usize, fk: &ForeignKey, key: &KeySpec, action: u8, targets: &mut [i64]) -> Result<(), Error> {
+    let parent = &db.tables[old.table]
+    let child = &db.tables[t]
+    let deleting = fresh.table == NO
+    var mask: u64 = 0
+    for j in fk.start..fk.start + fk.count { mask = mask | (1 << child.parts[j].col) }
+    // Triggers can move or remove other targets. Capture rowids
+    // once, so SET DEFAULT cannot repeatedly update the same row.
+    var count: usize = 0
+    for i in 0..db.nr {
+        if db.rows[i].table != t || nullable_reference(child, fk, &db.rows[i]) { continue }
+        let used = q.pool.used
+        let values = reference_values(&mut q.pool, parent, child, fk, key, &db.rows[i])?
+        let matches = reference_compare(key, old, &values) == 0
+        q.pool.used = used
+        if !matches { continue }
+        if action == FK_RESTRICT { return Err(sql_error(1811, "FOREIGN KEY constraint failed")) }
+        targets[count] = db.rows[i].id
+        count += 1
+    }
+    for n in 0..count {
+        let id = targets[n]
+        let i = locate_row(db, t, id)
+        if i == NO { continue }
+        if chain.depth >= 8 { return Err(sql_error(1, "too many levels of trigger recursion")) }
+        let next = Chain { depth: chain.depth + 1, columns: mask, ..chain }
+        let before = db.rows[i]
+        if deleting && action == FK_CASCADE {
+            let at = before_existing(db, q, i, WriteKind.Delete, &EMPTY_ROW, next)?
+            if at == NO { continue }
+            erase_row(db, at)
+            after_change(db, q, WriteKind.Delete, t, &before, &EMPTY_ROW, next)?
+        } else {
+            var candidate = before
+            for part in 0..fk.count {
+                let j = child.parts[fk.start + part].col
+                let v = if action == FK_CASCADE { fresh.cells[key.cols[part]] } else if action == FK_SET_DEFAULT { default_cell(db, q, &child.cols[j])? } else { NIL }
+                if j == child.ipk && v.kind == Kind.Null { return Err(sql_error(20, "datatype mismatch")) }
+                set_field(db, q, &mut candidate, j, v)?
+            }
+            let plan = WritePlan { action: WriteKind.Update, conflict: Conflict.Abort, table: t, first: 0, end: 0, arms: [] }
+            put_row(db, q, &plan, i, &mut candidate, next)?
+        }
+    }
+    Ok(())
+}
+
+#[recursive(max_depth = 64)]
+fn after_change(db: &mut Store, q: &mut Context, act: WriteKind, t: usize, old: &Row, fresh: &Row, chain: Chain) -> Result<(), Error> {
+    if q.module_log != 0 { record_module_change(q, act, old, fresh)? }
+    q.changes += 1
+    q.total = q.total +% 1
+    if act == WriteKind.Insert && !db.tables[t].without_rowid { q.last_id = fresh.id }
+    if act != WriteKind.Insert { foreign_actions(db, q, old, fresh, chain)? }
+    let _ = fire_triggers(db, q, false, act, t, old, fresh, chain)?
+    Ok(())
+}
+
+// Preserve the natural scan order of a WITHOUT ROWID table as keys
+// change. Other tables sharing this store retain their physical slots.
+fn place_primary(db: &mut Store, at: usize, key: &KeySpec) -> usize {
+    let candidate = db.rows[at]
+    var dst = at
+    for i in (0..at).rev() {
+        if db.rows[i].table != candidate.table { continue }
+        if disk_key_compare(db, i, at, key) <= 0 { break }
+        dst = i
+    }
+    if dst < at {
+        var slot = at
+        for i in (dst..at).rev() {
+            if db.rows[i].table == candidate.table {
+                db.rows[slot] = db.rows[i]
+                slot = i
+            }
+        }
+    } else {
+        for i in at + 1..db.nr {
+            if db.rows[i].table != candidate.table { continue }
+            if disk_key_compare(db, at, i, key) <= 0 { break }
+            dst = i
+        }
+        var slot = at
+        for i in at + 1..dst + 1 {
+            if db.rows[i].table == candidate.table {
+                db.rows[slot] = db.rows[i]
+                slot = i
+            }
+        }
+    }
+    db.rows[dst] = candidate
+    dst
+}
+
+// The caller holds a statement snapshot. The write conflict policy
+// determines which changes survive a constraint failure.
+#[recursive(max_depth = 64)]
+fn put_row(db: &mut Store, q: &mut Context, plan: &WritePlan, at: usize, candidate: &mut Row, chain: Chain, generate: bool = false, fresh: bool = false) -> Result<(), Error> {
+    let t = &db.tables[plan.table]
+    if chain.instead == plan.table {
+        let old = if at == NO { EMPTY_ROW } else { db.rows[at] }
+        return instead_row(db, q, plan, &old, candidate, chain)
+    }
+    if at != NO && t.fts_delete {
+        for col in 0..t.count {
+            if (chain.columns & (1 << col)) == 0 { return Err(sql_error(1, "cannot UPDATE a subset of columns on a contentless-delete table")) }
+        }
+        candidate.cells[t.count] = NIL
+    }
+    var current = chain
+    var dst = at
+    if at == NO {
+        if t.module == FTS5 && candidate.cells[t.count].kind != Kind.Null { return fts_command(db, q, candidate, generate) }
+        // INSERT RETURNING on a virtual table projects the proposed values
+        // before the module rounds coordinates and chooses a missing id.
+        if t.module != 0 {
+            if chain.depth == 0 && q.ncol != 0 {
+                own_fields(db, candidate)?
+                db.rows[db.nr] = candidate
+                returning(db, q, plan.table, db.nr)?
+            }
+            if is_rtree(t) && !generate { set_field(db, q, candidate, 0, candidate.cells[0])? }
+        }
+        if generate {
+            candidate.id = -1
+            if t.ipk != NO { candidate.cells[t.ipk] = int_cell(-1) }
+        }
+        if has_triggers(db, q) { generated_candidate(db, candidate)? }
+        if has_triggers(db, q) && fire_triggers(db, q, true, WriteKind.Insert, plan.table, &EMPTY_ROW, candidate, chain)? { return Ok(()) }
+        // Row.id is an internal cursor identity for WITHOUT ROWID tables.
+        // It is never exposed to SQL or encoded in the record.
+        if t.without_rowid { candidate.id = next_id(db, plan.table)? } else if generate { set_field(db, q, candidate, NO, NIL)? }
+        note_insert(&mut db.tables[plan.table], candidate.id)
+    } else {
+        if has_triggers(db, q) { generated_candidate(db, candidate)? }
+        dst = before_existing(db, q, at, WriteKind.Update, candidate, chain)?
+        if dst == NO { return Ok(()) }
+    }
+    var mode = plan.conflict
+    if is_rtree(t) && !rtree_candidate(t, candidate) {
+        if mode == Conflict.Ignore { return Ok(()) }
+        return Err(violation(q, mode, sql_error(19, "RTree constraint failed")))
+    }
+    var remaining = db.nr
+    if !check_candidate(db, q, candidate, mode)? { return Ok(()) }
+    candidate_membership(db, candidate)?
+    var selected = NO_COLLISION
+    var update_set = NO
+    var update_end = NO
+    for arm in plan.arms {
+        if arm.target != NO {
+            let hit = targeted_row(db, candidate, arm.target, dst)
+            if hit == NO { continue }
+            selected = Collision { row: hit, key: arm.target }
+        }
+        update_set = arm.start
+        update_end = arm.end
+        mode = if update_set == NO { Conflict.Nothing } else { Conflict.Upsert }
+        break
+    }
+    loop {
+        let hit = if fresh { NO_COLLISION } else if selected.row == NO { first_collision(db, t, candidate, dst, mode) } else { selected }
+        if hit.row == NO { break }
+        selected = NO_COLLISION
+        var i = hit.row
+        let key = hit.key
+        let action = key_policy(t, key, mode)
+        if action == Conflict.Ignore || action == Conflict.Nothing { return Ok(()) }
+        if action == Conflict.Replace {
+            // A child trigger can recreate the conflicting parent.
+            if remaining == 0 { return Err(constraint_error(t, key)) }
+            remaining -= 1
+            let replaced = db.rows[i]
+            let prior_id: i64 = if dst == NO { 0 } else { db.rows[dst].id }
+            if q.recursive_triggers {
+                let found = before_existing(db, q, i, WriteKind.Delete, &EMPTY_ROW, chain)?
+                if found == NO { return Ok(()) }
+                i = found
+            }
+            erase_row(db, i)
+            if q.module_log != 0 { record_module_change(q, WriteKind.Delete, &replaced, &EMPTY_ROW)? }
+            foreign_actions(db, q, &replaced, &EMPTY_ROW, chain)?
+            if q.recursive_triggers { let _ = fire_triggers(db, q, false, WriteKind.Delete, plan.table, &replaced, &EMPTY_ROW, chain)? }
+            if dst != NO {
+                dst = locate_row(db, plan.table, prior_id)
+                if dst == NO { return Err(sql_error(787, "FOREIGN KEY constraint failed")) }
+            }
+            continue
+        }
+        if action != Conflict.Upsert { return Err(violation(q, action, constraint_error(t, key))) }
+        db.rows[db.nr] = candidate
+        dst = i
+        mode = Conflict.Abort
+        candidate = db.rows[i]
+        let end = update_end
+        bind_write_range(db, q, plan.table, i, update_set, end, other = db.nr)?
+        if !assign_row(db, q, update_set, end, i, db.nr, candidate)? { return Ok(()) }
+        current.columns = update_mask(t, q, update_set, sql_find(q, update_set, end, "where"))?
+        if has_triggers(db, q) { generated_candidate(db, candidate)? }
+        dst = before_existing(db, q, dst, WriteKind.Update, candidate, current)?
+        if dst == NO { return Ok(()) }
+        if !check_candidate(db, q, candidate, mode)? { return Ok(()) }
+        candidate_membership(db, candidate)?
+    }
+    var old = EMPTY_ROW
+    let inserting = dst == NO
+    if inserting {
+        if db.nr >= MAX_ROWS { return Err(Error.TooLarge) }
+        dst = db.nr
+        db.nr += 1
+    } else { old = db.rows[dst] }
+    own_fields(db, candidate)?
+    db.rows[dst] = candidate
+    if t.without_rowid { dst = place_primary(db, dst, &t.keys[primary_key(t)]) }
+    if chain.depth == 0 && t.module == 0 { returning(db, q, plan.table, dst)? }
+    let act = if inserting { WriteKind.Insert } else { WriteKind.Update }
+    after_change(db, q, act, plan.table, &old, candidate, current)
+}
+
+struct Destinations { cols: [usize; MAX_COLUMNS], n: usize }
+
+fn insert_targets(t: &Table, q: &Context, lo: &mut usize, hi: usize) -> Result<Destinations, Error> {
+    var targets = Destinations { cols: [NO; MAX_COLUMNS], n: 0 }
+    if is(q, lo, "(") {
+        let end = end_group(q, lo, hi)?
+        lo += 1
+        loop {
+            if lo >= end || !identifier(q, lo) { return Err(syntax()) }
+            if targets.n == MAX_COLUMNS { return Err(Error.TooLarge) }
+            let name = word(q, lo)
+            var col = find_column(t, name)
+            if t.module == FTS5 && col == NO {
+                if str.eq_ignore_case(name, data(t.name)) { col = t.count } else if str.eq_ignore_case(name, "rank") { col = t.count + 1 }
+            }
+            if col == NO && !row_id(t, name) { return Err(sql_error(1, "table has no such column")) }
+            if col < t.count && t.cols[col].generated != 0 { return Err(sql_error(1, "cannot INSERT into generated column")) }
+            targets.cols[targets.n] = col
+            targets.n += 1
+            lo += 1
+            if lo == end { break }
+            if !is(q, lo, ",") { return Err(syntax()) }
+            lo += 1
+        }
+        lo += 1
+    } else {
+        for j in 0..t.count {
+            if t.cols[j].generated != 0 { continue }
+            targets.cols[targets.n] = j
+            targets.n += 1
+        }
+    }
+    Ok(targets)
+}
+
+fn initial_row(db: &Store, q: &mut Context, t: usize, supplied: &[usize]) -> Result<Row, Error> {
+    var row = Row { table: t, ..EMPTY_ROW }
+    if db.tables[t].module != 0 { row.id = -1 }
+    if db.tables[t].module == FTS5 { q.fts.command_rank = 0 }
+    for k in 0..db.tables[t].count {
+        if k != db.tables[t].ipk {
+            let col = &db.tables[t].cols[k]
+            if col.default_sql.kind == Kind.Null { continue }
+            var present = false
+            for target in supplied { if target == k { present = true; break } }
+            if present { continue }
+            let value = default_cell(db, q, col)?
+            set_field(db, q, &mut row, k, value)?
+        }
+    }
+    Ok(row)
+}
+
+// An omitted or NULL rowid is generated after BEFORE INSERT triggers.
+// An explicit -1 remains a valid rowid distinct from an omitted one.
+fn insert_field(db: &Store, q: &mut Context, candidate: &mut Row, k: usize, v: Cell, generate: &mut bool) -> Result<(), Error> {
+    if db.tables[candidate.table].module == FTS5 && k == db.tables[candidate.table].count + 1 {
+        q.fts.command_rank = sql_integer(v)
+        return Ok(())
+    }
+    if db.tables[candidate.table].module == FTS5 && k == db.tables[candidate.table].count {
+        candidate.cells[k] = v
+        return Ok(())
+    }
+    if is_rtree(&db.tables[candidate.table]) {
+        if k == NO {
+            candidate.id = if v.kind == Kind.Null { -1 } else { sql_integer(v) }
+            return Ok(())
+        }
+        if k == 0 {
+            generate = v.kind == Kind.Null
+            candidate.cells[0] = coerce(&mut q.pool, Affinity.Integer, v)?
+            return Ok(())
+        }
+    }
+    if k == NO || k == db.tables[candidate.table].ipk {
+        generate = v.kind == Kind.Null
+        if generate { return Ok(()) }
+    }
+    set_field(db, q, candidate, k, v)
+}
+
+// Only plain rowid inserts can reuse the largest id without rechecking
+// for side effects. Keep this state local to the current VALUES or SELECT.
+struct InsertBatch { plain: bool, highest: i64 }
+
+fn insert_batch(db: &Store, q: &Context, plan: &WritePlan, chain: Chain) -> InsertBatch {
+    let t = &db.tables[plan.table]
+    let plain = chain.depth == 0 && chain.instead == NO && !has_triggers(db, q) && !q.foreign_keys && plan.arms.len() == 0 && !t.auto_inc && !t.without_rowid && t.module == 0 && !t.shadow && t.nkey == 0 && db.nix == 0
+    InsertBatch { plain: plain, highest: if plain { largest_id(db, plan.table, NO) } else { 0 } }
+}
+
+#[recursive(max_depth = 64)]
+fn insert_candidate(db: &mut Store, q: &mut Context, plan: &WritePlan, chain: Chain, candidate: &mut Row, generate: bool, batch: &mut InsertBatch) -> Result<(), Error> {
+    if !batch.plain || batch.highest == 9223372036854775807 {
+        return put_row(db, q, plan, NO, candidate, chain, generate = generate)
+    }
+    if generate { set_field(db, q, candidate, NO, int_cell(batch.highest + 1))? }
+    let count = db.nr
+    put_row(db, q, plan, NO, candidate, chain, fresh = candidate.id > batch.highest)?
+    // An ignored row must not consume an id. Explicit negative ids also
+    // determine the next generated id when the table was previously empty.
+    if db.nr > count && candidate.id <= 0 { batch.highest = largest_id(db, plan.table, NO) } else if db.nr > count { batch.highest = batch.highest.max(candidate.id) }
+    Ok(())
+}
+
+// Materialize the source first, including when the SELECT reads the
+// destination table. Reuse the token parameter indices from the caller.
+#[recursive(max_depth = 64)]
+fn insert_select(db: &mut Store, q: &mut Context, plan: &WritePlan, chain: Chain, targets: &Destinations, lo: usize, source: &mut Context) -> Result<(), Error> {
+    source.ntok = plan.end - lo
+    for i in 0..source.ntok { source.tokens[i] = q.tokens[lo + i] }
+    source.nparam = q.nparam
+    for i in 0..q.nparam { source.params[i] = q.params[i] }
+    source.case_sensitive_like = q.case_sensitive_like
+    source.now_ms = q.now_ms
+    select_rows(db, source)?
+    q.now_ms = source.now_ms
+    if source.ncol != targets.n { return Err(sql_error(1, "column count mismatch")) }
+    var batch = insert_batch(db, q, plan, chain)
+    if source.nrow == 0 { note_insert(&mut db.tables[plan.table], 0) }
+    for i in 0..source.nrow {
+        var candidate = initial_row(db, q, plan.table, &targets.cols[0..targets.n])?
+        var generate = true
+        for k in 0..targets.n {
+            insert_field(db, q, &mut candidate, targets.cols[k], source.rows[i].cells[k], &mut generate)?
+        }
+        insert_candidate(db, q, plan, chain, &mut candidate, generate, &mut batch)?
+    }
+    Ok(())
+}
+
+#[recursive(max_depth = 64)]
+fn insert_rows(db: &mut Store, q: &mut Context, plan: &WritePlan, chain: Chain) -> Result<(), Error> {
+    var i = plan.first
+    let targets = insert_targets(&db.tables[plan.table], q, &mut i, plan.end)?
+    if is(q, i, "default") && is(q, i + 1, "values") && i + 2 == plan.end {
+        var candidate = initial_row(db, q, plan.table, &[])?
+        return put_row(db, q, plan, NO, &mut candidate, chain, generate = true)
+    }
+    if i < plan.end && is(q, i, "select") {
+        var ptr = new_context()?
+        let result = insert_select(db, q, plan, chain, &targets, i, context(&mut ptr))
+        free_context(ptr)
+        return result
+    }
+    if !is(q, i, "values") { return Err(syntax()) }
+    var batch = insert_batch(db, q, plan, chain)
+    i += 1
+    loop {
+        let end = end_group(q, i, plan.end)?
+        var candidate = initial_row(db, q, plan.table, &targets.cols[0..targets.n])?
+        var generate = true
+        i += 1
+        for k in 0..targets.n {
+            let next = sql_find(q, i, end, ",")
+            if i >= next { return Err(sql_error(1, "too few values")) }
+            let v = eval(db, q, i, next, NO, NO)?
+            insert_field(db, q, &mut candidate, targets.cols[k], v, &mut generate)?
+            i = next + 1
+        }
+        if i != end + 1 { return Err(sql_error(1, "too many values")) }
+        insert_candidate(db, q, plan, chain, &mut candidate, generate, &mut batch)?
+        if i == plan.end { break }
+        if !is(q, i, ",") { return Err(syntax()) }
+        i += 1
+    }
+    Ok(())
+}
+
+// With no trigger observing intermediate changes, compact deleted rows
+// in a single pass instead of shifting the tail once for every match.
+fn delete_bulk(db: &mut Store, q: &mut Context, plan: &WritePlan, predicate: usize) -> Result<(), Error> {
+    var dst: usize = 0
+    for i in 0..db.nr {
+        if db.rows[i].table == plan.table && (predicate == plan.end || truth(eval(db, q, predicate + 1, plan.end, i, NO)?)) {
+            returning(db, q, plan.table, i)?
+            q.changes += 1
+        } else {
+            if dst != i { db.rows[dst] = db.rows[i] }
+            dst += 1
+        }
+    }
+    db.nr = dst
+    q.total = q.total +% q.changes
+    Ok(())
+}
+
+#[recursive(max_depth = 64)]
+fn write_rows(db: &mut Store, q: &mut Context, plan: &WritePlan, chain: Chain) -> Result<(), Error> {
+    q.fts.verified = false
+    let result = apply_write(db, q, plan, Chain { policy: plan.conflict, ..chain })
+    if let Err(e) = result {
+        if plan.arms.len() == 0 && (plan.conflict == Conflict.Fail || plan.conflict == Conflict.Rollback) {
+            if let Error.Sqlite(info) = e {
+                if info.extended == 1299 || info.extended == 275 || info.extended == 1555 || info.extended == 2067 || info.extended == 2579 {
+                    q.fail_error = plan.conflict == Conflict.Fail
+                    q.rollback_error = plan.conflict == Conflict.Rollback
+                }
+            }
+        }
+        if chain.depth == 0 && q.fail_error {
+            for i in 0..db.nt { db.tables[i].pending_id = -1 }
+        }
+    }
+    if q.fts.verified && q.changes == 1 && result.is_ok() { return Ok(()) }
+    if db.tables[plan.table].module != 0 && db.tables[plan.table].module != WRITABLE_MODULE && (result.is_ok() || q.fail_error) {
+        if let Err(e) = rebuild_virtual(db, plan.table) { q.fail_error = false; return Err(e) }
+    }
+    result
+}
+
+#[recursive(max_depth = 64)]
+fn apply_write(db: &mut Store, q: &mut Context, plan: &WritePlan, chain: Chain) -> Result<(), Error> {
+    q.changes = 0
+    if plan.action == WriteKind.Insert {
+        insert_rows(db, q, plan, chain)?
+        if chain.depth == 0 { finish_sequences(db)? }
+        return Ok(())
+    }
+    let source_at = update_from_position(q, plan)
+    if source_at < plan.end { return update_from_rows(db, q, plan, source_at, chain) }
+    let deleting = plan.action == WriteKind.Delete
+    let predicate = sql_find(q, plan.first, plan.end, "where")
+    if deleting {
+        if predicate != plan.first { return Err(syntax()) }
+        if q.module_log == 0 && !has_triggers(db, q) && !q.foreign_keys && q.write_subs.len() == 0 { return delete_bulk(db, q, plan, predicate) }
+    } else if !is(q, plan.first, "set") || plan.first + 1 >= predicate {
+        return Err(syntax())
+    }
+    var current = chain
+    if !deleting { current.columns = update_mask(&db.tables[plan.table], q, plan.first + 1, predicate)? }
+    // Select targets before the first change. REPLACE, cascades or
+    // triggers can shift later rows or remove an original target.
+    var n: usize = 0
+    for i in 0..db.nr {
+        if db.rows[i].table != plan.table { continue }
+        if predicate != plan.end { bind_write_range(db, q, plan.table, i, predicate + 1, plan.end)? }
+        if predicate == plan.end || truth(eval(db, q, predicate + 1, plan.end, i, NO)?) {
+            q.rows[n].id = db.rows[i].id
+            n += 1
+        }
+    }
+    for j in 0..n {
+        let i = locate_row(db, plan.table, q.rows[j].id)
+        if i == NO { continue }
+        if deleting {
+            let old = db.rows[i]
+            if chain.instead == plan.table {
+                instead_row(db, q, plan, &old, &EMPTY_ROW, chain)?
+                continue
+            }
+            let at = before_existing(db, q, i, WriteKind.Delete, &EMPTY_ROW, chain)?
+            if at == NO { continue }
+            returning(db, q, plan.table, at)?
+            erase_row(db, at)
+            after_change(db, q, WriteKind.Delete, plan.table, &old, &EMPTY_ROW, chain)?
+        } else {
+            var candidate = db.rows[i]
+            bind_write_range(db, q, plan.table, i, plan.first + 1, predicate)?
+            let _ = assign_row(db, q, plan.first + 1, predicate, i, NO, &mut candidate)?
+            put_row(db, q, plan, i, &mut candidate, current)?
+        }
+    }
+    if chain.depth == 0 { finish_sequences(db)? }
+    Ok(())
+}
+
+// DROP of a referenced table performs an implicit DELETE with the
+// dropped table's own row triggers suppressed. Child triggers still run.
+fn drop_referenced(db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    let i: usize = if is(q, 2, "if") && is(q, 3, "exists") { 4 } else { 2 }
+    if i + 1 != q.ntok || !identifier(q, i) { return Err(syntax()) }
+    let table = find_table(db, word(q, i))
+    if table == NO { return Ok(()) }
+    let name = data(db.tables[table].name)
+    var referenced = false
+    for t in 0..db.nt {
+        for fk in db.tables[t].references {
+            if str.eq_ignore_case(data(fk.parent), name) { referenced = true }
+        }
+    }
+    if !referenced { return Ok(()) }
+    let chain = Chain { dropping: table, ..DIRECT }
+    let plan = WritePlan { action: WriteKind.Delete, conflict: Conflict.Abort, table: table, first: q.ntok, end: q.ntok, arms: [] }
+    write_rows(db, q, &plan, chain)
+}
+
+fn mutate(db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    if is(q, 0, "create") {
+        let n = db.nt
+        define_schema(db, q)?
+        if db.nt > n && db.tables[n].module != 0 { create_shadows(db, n)? }
+        if db.nt > n && db.tables[n].auto_inc && find_table(db, "sqlite_sequence") == NO { make_sequence(db)? }
+        if is(q, 1, "trigger") && db.ntr > 0 {
+            let tr = &db.triggers[db.ntr - 1]
+            if tr.binding == 0 && !valid_trigger_target(db, tr) {
+                if find_table(db, data(tr.table)) != NO { return Err(sql_error(1, "cannot create INSTEAD OF trigger on table")) }
+                if view_index(db, data(tr.table)) != NO { return Err(sql_error(1, "cannot create BEFORE or AFTER trigger on view")) }
+                return Err(sql_error(1, "no such table"))
+            }
+        }
+        return Ok(())
+    }
+    if is(q, 0, "alter") { return alter_schema(db, q) }
+    if is(q, 0, "drop") {
+        if q.foreign_keys && is(q, 1, "table") { drop_referenced(db, q)? }
+        return remove_schema(db, q)
+    }
+    execute_mutation(db, q, DIRECT)
+}

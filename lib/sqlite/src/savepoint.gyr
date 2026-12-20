@@ -1,0 +1,65 @@
+use std.str
+
+// Statements replace the entire working image. A savepoint only needs a
+// reference to the old one, even when multiple names pin the same image.
+struct Savepoint {
+    name: [u8; 256],
+    len: usize,
+    image: usize,
+    modules: usize,
+    outer: bool,
+}
+
+fn discard_points(c: &mut Connection, keep: usize) {
+    while c.depth > keep {
+        c.depth -= 1
+        free_store(c.points[c.depth].image)
+        free_store(c.points[c.depth].modules)
+    }
+}
+
+fn save_point(c: &mut Connection, q: &Context) -> Result<(), Error> {
+    if q.ntok != 2 || !identifier(q, 1) { return Err(syntax()) }
+    let name = word(q, 1)
+    if c.depth >= c.points.len() || name.len() > 256 { return Err(Error.TooLarge) }
+    if !c.in_tx { refresh(c)? }
+    let point = &mut c.points[c.depth]
+    point.len = name.len()
+    for i in 0..name.len() { point.name[i] = name[i] }
+    point.outer = !c.in_tx
+    point.modules = c.modules
+    if c.modules != 0 { store(&mut c.modules).refs += 1 }
+    point.image = c.current
+    store(&mut c.current).refs += 1
+    c.depth += 1
+    c.in_tx = true
+    Ok(())
+}
+
+fn restore_point(c: &mut Connection, q: &Context, start: usize, rollback_to: bool) -> Result<(), Error> {
+    let pos = if is(q, start, "savepoint") { start + 1 } else { start }
+    if pos + 1 != q.ntok || !identifier(q, pos) { return Err(syntax()) }
+    let name = word(q, pos)
+    for i in (0..c.depth).rev() {
+        let point = &c.points[i]
+        if !str.eq_ignore_case(name, &point.name[0..point.len]) { continue }
+        if rollback_to {
+            let saved = point.image
+            if c.original != 0 { cache_prepare(c, saved)?; cache_accept(c) }
+            let modules = point.modules
+            free_store(c.modules)
+            c.modules = modules
+            if c.modules != 0 { store(&mut c.modules).refs += 1 }
+            discard_points(c, i + 1)
+            free_store(c.current)
+            c.current = saved
+            store(&mut c.current).refs += 1
+        } else if point.outer {
+            return end_tx(c, false)
+        } else {
+            discard_points(c, i)
+        }
+        return Ok(())
+    }
+    Err(sql_error(1, "no such savepoint"))
+}

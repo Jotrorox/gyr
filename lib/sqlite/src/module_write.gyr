@@ -1,0 +1,211 @@
+// Writable modules own a connection-local row image. A declaration gives
+// that image another SQL name. Only the declaration goes into sqlite_schema.
+// Use the normal DML evaluator on a private copy and publish the module
+// image only after all application checks succeed.
+use hal.host
+use os.sys
+use os.clock
+
+const WRITABLE_MODULE: u8 = 6
+pub enum ModuleOperation { Scan, Insert, Update, Delete }
+struct ModuleEvent {
+    operation: ModuleOperation,
+    before: Option<i64>,
+    after: Option<i64>,
+    previous: [Cell; ..MAX_COLUMNS],
+    proposed: [Cell; ..MAX_COLUMNS],
+}
+const NO_MODULE_EVENT: ModuleEvent = ModuleEvent { operation: ModuleOperation.Scan, before: None, after: None, previous: [], proposed: [] }
+struct ModuleLog { columns: usize, count: usize, events: [ModuleEvent; MAX_ROWS] }
+struct ModuleTarget { table: usize, index: usize, name: Cell, declaration: Cell }
+
+pub fn module_operation(v: &VirtualTable) -> ModuleOperation { v.change.operation }
+pub fn module_old_rowid(v: &VirtualTable) -> Option<i64> { v.change.before }
+pub fn module_new_rowid(v: &VirtualTable) -> Option<i64> { v.change.after }
+pub fn module_previous(v: &VirtualTable, i: usize) -> Result<ModuleArgument, Error> {
+    if i >= v.change.previous.len() { return Err(Error.Index) }
+    module_value(v, v.change.previous[i])
+}
+
+fn replace_modules(c: &mut Connection, ptr: usize) {
+    if c.in_tx && !c.modules_changed {
+        c.module_original = c.modules
+        c.modules_changed = true
+    } else { free_store(c.modules) }
+    c.modules = ptr
+}
+
+fn module_target(db: &Store, modules: &Store, q: &Context) -> Option<ModuleTarget> {
+    let head = statement_head(q)
+    if !is(q, head, "insert") && !is(q, head, "replace") && !is(q, head, "update") && !is(q, head, "delete") { return None }
+    var at = head + 1
+    if is(q, at, "or") { at += 2 }
+    if is(q, at, "into") || is(q, at, "from") { at += 1 }
+    if !identifier(q, at) { return None }
+    let name = tok(q, at).value
+    let table = find_table(db, data(name))
+    var module = name
+    var declaration = NIL
+    if table != NO {
+        if db.tables[table].module != CUSTOM_MODULE { return None }
+        module = db.tables[table].module_name
+        declaration = db.tables[table].module_args
+    } else if view_index(db, data(name)) != NO { return None }
+    let index = find_table(modules, data(module))
+    if index == NO || modules.tables[index].module != WRITABLE_MODULE { return None }
+    Some(ModuleTarget { table: table, index: index, name: name, declaration: declaration })
+}
+
+fn module_log(p: &mut usize) -> &mut mapped ModuleLog {
+    let a: usize = p
+    &mut host.view_mut_as<ModuleLog, usize>(p, a, 1)[0]
+}
+
+// Cells here borrow the two candidate images until the callback returns.
+// In particular an UPDATE that changes the rowid remains one operation.
+fn record_module_change(q: &mut Context, act: WriteKind, old: &Row, fresh: &Row) -> Result<(), Error> {
+    let log = module_log(&mut q.module_log)
+    if log.count == MAX_ROWS { return Err(Error.TooLarge) }
+    var event = NO_MODULE_EVENT
+    event.operation = match act {
+        WriteKind.Insert => ModuleOperation.Insert,
+        WriteKind.Update => ModuleOperation.Update,
+        WriteKind.Delete => ModuleOperation.Delete,
+    }
+    if act != WriteKind.Insert {
+        event.before = Some(old.id)
+        for i in 0..log.columns { event.previous.push(old.cells[i]) }
+    }
+    if act != WriteKind.Delete {
+        event.after = Some(fresh.id)
+        for i in 0..log.columns { event.proposed.push(fresh.cells[i]) }
+    }
+    log.events[log.count] = event
+    log.count += 1
+    Ok(())
+}
+
+fn append_module_rows(dst: &mut Store, target: usize, src: &Store, index: usize) -> Result<(), Error> {
+    for i in 0..src.nr {
+        if src.rows[i].table != index { continue }
+        if dst.nr == MAX_ROWS { return Err(Error.TooLarge) }
+        var row = Row { table: target, ..src.rows[i] }
+        own_fields(dst, &mut row)?
+        dst.rows[dst.nr] = row
+        dst.nr += 1
+    }
+    Ok(())
+}
+
+fn candidate_module(db: &Store, modules: &Store, work: &mut Store, target: ModuleTarget, q: &mut Context, run: bool) -> Result<usize, Error> {
+    clone_into(work, db)?
+    var slot = target.table
+    if slot == NO {
+        if work.nt == MAX_TABLES { return Err(Error.TooLarge) }
+        slot = work.nt
+        work.nt += 1
+    }
+    work.tables[slot] = Table { name: target.name, ..modules.tables[target.index] }
+    if run { append_module_rows(work, slot, modules, target.index)? }
+    add_imports(work, q, run)?
+    if is(q, 0, "with") {
+        with_context(work, q, run)?
+    } else {
+        metadata(work, q)?
+        if run {
+            capture_write_subqueries(work, q)?
+            if let Err(e) = mutate(work, q) {
+                if !q.fail_error { return Err(e) }
+                q.pending = e
+            }
+        }
+    }
+    own_results(q)?
+    Ok(slot)
+}
+
+fn approve_module(work: &mut mapped Store, slot: usize, target: ModuleTarget, q: &mut Context, first: usize, validate: fn(&mut VirtualTable) -> Result<(), Error>) -> Result<(), Error> {
+    let events = module_log(&mut q.module_log)
+    for event in &events.events[first..events.count] {
+        let module = work.tables[slot].module_name
+        var v = VirtualTable { plan: EMPTY_MODULE_PLAN, image: work, module: module, name: target.name, declaration: target.declaration, index: slot, change: event, args: event.proposed }
+        validate(&mut v)?
+    }
+    Ok(())
+}
+
+fn updated_modules(modules: &Store, index: usize, work: &Store, slot: usize) -> Result<usize, Error> {
+    var p = new_store()?
+    let dst = store(&mut p)
+    var result = clone_into(dst, modules, omit_rows = index)
+    if result.is_ok() { result = append_module_rows(dst, index, work, slot) }
+    if let Err(e) = result { free_store(p); return Err(e) }
+    Ok(p)
+}
+
+fn write_module(c: &mut Connection, image: usize, q: &mut Context, target: ModuleTarget, run: bool, live: bool, validate: fn(&mut VirtualTable) -> Result<(), Error>) -> Result<(), Error> {
+    if run && c.query_only { return Err(read_only_error()) }
+    var source = image
+    let db = store(&mut source)
+    module_sources(c.modules, db, q, run, 0, no_scan)?
+    var registry = c.modules
+    let modules = store(&mut registry)
+    q.now_ms = (clock.realtime_ns() / 1000000) as i64
+    q.changes = c.changes
+    q.total = c.total
+    q.last_id = c.last_id
+    q.in_tx = c.in_tx
+    let recording = run && c.module_journal != 0
+    var first: usize = 0
+    if recording || live {
+        q.module_log = if recording { host.addr_of<ModuleLog>(&module_journal(&mut c.module_journal).log) } else { allocate(host.size_of<ModuleLog>())? }
+        let log = module_log(&mut q.module_log)
+        first = log.count
+        log.columns = modules.tables[target.index].count
+    }
+    var ptr = match new_store() {
+        Ok(v) => v,
+        Err(e) => {
+            if live && !recording { let _ = sys.unmap_anon(q.module_log, host.size_of<ModuleLog>()) }
+            q.module_log = 0
+            return Err(e)
+        }
+    }
+    let work = store(&mut ptr)
+    var result = candidate_module(db, modules, work, target, q, run)
+    if let Ok(slot) = result {
+        if run {
+            if live {
+                work.tables[slot].module_name = modules.tables[target.index].name
+                if let Err(e) = approve_module(work, slot, target, q, first, validate) { result = Err(e) }
+            }
+            if result.is_ok() { result = updated_modules(modules, target.index, work, slot) }
+        }
+    }
+    if recording {
+        let journal = module_journal(&mut c.module_journal)
+        if let Ok(updated) = result {
+            if let Err(e) = keep_module_changes(journal, first, modules.tables[target.index].name, target) {
+                free_store(updated)
+                result = Err(e)
+            }
+        }
+        if result.is_err() {
+            journal.log.count = first
+        }
+    } else if live { let _ = sys.unmap_anon(q.module_log, host.size_of<ModuleLog>()) }
+    q.module_log = 0
+    free_store(ptr)
+    if let Err(e) = result {
+        if q.rollback_error && c.in_tx { end_tx(c, true)? }
+        return Err(e)
+    }
+    if run {
+        replace_modules(c, result?)
+        c.changes = q.changes
+        c.total = q.total
+        c.last_id = q.last_id
+        if q.fail_error { return Err(q.pending) }
+    }
+    Ok(())
+}

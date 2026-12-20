@@ -1,0 +1,73 @@
+use sqlite
+use sqlite.Value
+use std.str
+
+#[test]
+fn json_tree_and_each() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT key, value, type, atom, parent, fullkey, path FROM json_each(?,'$.tags') ORDER BY key", &[Value.Text("{\"tags\":[true,{\"x\":3},null]}")]).unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 0).unwrap() == 0 && sqlite.integer(&q, 1).unwrap() == 1)
+    assert(str.eq(sqlite.text(&q, 2).unwrap(), "true") && sqlite.is_null(&q, 4).unwrap())
+    assert(sqlite.step(&mut q).unwrap() && str.eq(sqlite.text(&q, 1).unwrap(), "{\"x\":3}") && sqlite.is_null(&q, 3).unwrap())
+    assert(str.eq(sqlite.text(&q, 5).unwrap(), "$.tags[1]") && str.eq(sqlite.text(&q, 6).unwrap(), "$.tags"))
+    assert(sqlite.step(&mut q).unwrap() && sqlite.is_null(&q, 1).unwrap())
+    sqlite.reset(&mut q).unwrap()
+    sqlite.bind(&mut q, 1, Value.Text("{}")).unwrap()
+    assert(!sqlite.step(&mut q).unwrap())
+    sqlite.finalize(q).unwrap()
+    var s = sqlite.query(&mut db, "SELECT key,atom,fullkey FROM json_tree('{\"t\":[1,true,2,{\"a.b\":3}]}') WHERE type='integer' ORDER BY id").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 1).unwrap() == 1)
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 1).unwrap() == 2)
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "a.b") && str.eq(sqlite.text(&s, 2).unwrap(), "$.t[3].\"a.b\""))
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT key FROM json_each('malformed')").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn pragma_sources_and_view_collation() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT COLLATE NOCASE UNIQUE) STRICT;INSERT INTO t VALUES(4,'AbC'); CREATE VIEW v AS SELECT label FROM t").unwrap()
+    var q = sqlite.query(&mut db, "SELECT cid,name,type,pk FROM pragma_table_info(?) ORDER BY cid", &[Value.Text("t")]).unwrap()
+    assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 3).unwrap() == 1)
+    assert(sqlite.step(&mut q).unwrap() && str.eq(sqlite.text(&q, 1).unwrap(), "label") && str.eq(sqlite.text(&q, 2).unwrap(), "TEXT"))
+    sqlite.finalize(q).unwrap()
+    var rows = sqlite.query(&mut db, "SELECT (SELECT count(*) FROM v WHERE label='abc'),(SELECT count(*) FROM (SELECT label FROM t) WHERE label='ABC')").unwrap()
+    assert(sqlite.step(&mut rows).unwrap() && sqlite.integer(&rows, 0).unwrap() == 1 && sqlite.integer(&rows, 1).unwrap() == 1)
+    sqlite.finalize(rows).unwrap()
+    var tables = sqlite.query(&mut db, "PRAGMA main.table_list").unwrap()
+    assert(sqlite.step(&mut tables).unwrap() && str.eq(sqlite.text(&tables, 2).unwrap(), "view"))
+    assert(sqlite.step(&mut tables).unwrap() && sqlite.integer(&tables, 5).unwrap() == 1)
+    assert(sqlite.step(&mut tables).unwrap() && str.eq(sqlite.text(&tables, 1).unwrap(), "sqlite_schema"))
+    assert(!sqlite.step(&mut tables).unwrap())
+    sqlite.finalize(tables).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn json_changes_in_argument_order() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT json_set('{}','$.a[0].x',3,'$.a[#]',json_array(4),'$.a[0].x',5),json_remove('[1,2,3]','$[0]','$[1]'),json_replace('{\"x\":3}','$.x',null,'$.y',2),json_insert('{\"x\":3}','$.x',8,'$.z','[4]'),json_set('{}','$.a[2]',1),json_remove('{}','$')").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(str.eq(sqlite.text(&q, 0).unwrap(), "{\"a\":[{\"x\":5},[4]]}"))
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "[2]"))
+    assert(str.eq(sqlite.text(&q, 2).unwrap(), "{\"x\":null}"))
+    assert(str.eq(sqlite.text(&q, 3).unwrap(), "{\"x\":3,\"z\":\"[4]\"}"))
+    assert(str.eq(sqlite.text(&q, 4).unwrap(), "{}") && sqlite.is_null(&q, 5).unwrap())
+    sqlite.finalize(q).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT json_set('[]','$[',3)").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn json_merge_patch_and_pretty_print() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT json_patch('{\"a\":2,\"b\":[1,2],\"c\":{\"t\":3}}','{\"a\":null,\"b\":[5],\"c\":{\"j\":3},\"d\":{\"k\":null}}'), json_patch('123','{\"x\":null}'), json_patch('1','null'),json_pretty('[1,{},[2]]','..')").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(str.eq(sqlite.text(&q, 0).unwrap(), "{\"b\":[5],\"c\":{\"t\":3,\"j\":3},\"d\":{}}"))
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "{}") && str.eq(sqlite.text(&q, 2).unwrap(), "null"))
+    assert(str.eq(sqlite.text(&q, 3).unwrap(), "[\n..1,\n..{},\n..[\n....2\n..]\n]"))
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}

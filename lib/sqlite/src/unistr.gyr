@@ -1,0 +1,80 @@
+use std.str
+use std.str.utf8
+
+// SQLite writes escape code units separately, including lone surrogates.
+// Keep that behavior local to SQL instead of relaxing std.str.utf8.
+fn sql_codepoint(out: &mut [u8; >..], cp: u32) {
+    if utf8.push(out, cp) { return }
+    if cp > 0xffff {
+        out.push((240 | ((cp >> 18) & 7)) as u8)
+        out.push((128 | ((cp >> 12) & 63)) as u8)
+    } else { out.push((224 | (cp >> 12)) as u8) }
+    out.push((128 | ((cp >> 6) & 63)) as u8)
+    out.push((128 | (cp & 63)) as u8)
+}
+
+fn unistr(q: &mut Context, v: Cell) -> Result<Cell, Error> {
+    if v.kind == Kind.Null { return Ok(NIL) }
+    let text = sql_text(&mut q.pool, v)?
+    let s = data(text)
+    var out: [u8; >..] = []
+    var i: usize = 0
+    while i < s.len() {
+        let c = s[i]
+        if c == 0 { out.extend(&s[i..s.len()]); break }
+        i += 1
+        if c != 92 { out.push(c); continue }
+        if i >= s.len() { return Err(sql_error(1, "invalid Unicode escape")) }
+        if s[i] == 92 { out.push(92); i += 1; continue }
+        var width: usize = 4
+        if s[i] == 43 { width = 6; i += 1 } else if s[i] == 85 { width = 8; i += 1 } else if s[i] == 117 { i += 1 }
+        if i + width > s.len() { return Err(sql_error(1, "invalid Unicode escape")) }
+        let cp = match str.parse_hex(&s[i..i + width]) {
+            Some(n) => n,
+            None => return Err(sql_error(1, "invalid Unicode escape")),
+        }
+        sql_codepoint(&mut out, cp)
+        i += width
+    }
+    store_text(&mut q.pool, &out)
+}
+
+fn unistr_quote(q: &mut Context, v: Cell) -> Result<Cell, Error> {
+    if v.kind != Kind.Text { return quoted_sql(q, v) }
+    let s = data(v)
+    var out: [u8; >..] = []
+    escaped_quote(&mut out, &s[0..str.find(s, 0).unwrap_or(s.len())], true)?
+    store_text(&mut q.pool, &out)
+}
+
+// %#q always escapes backslashes. %#Q and unistr_quote() wrap the
+// SQL literal in unistr() only if it includes a control character.
+fn escaped_quote(out: &mut [u8; >..], s: &[u8], quoted: bool) -> Result<(), Error> {
+    var control = !quoted
+    for b in s {
+        if b == 0 { break }
+        if b < 32 { control = true; break }
+    }
+    let hex: &[u8] = "0123456789abcdef"
+    if quoted {
+        if control { out.extend("unistr(") }
+        out.push(39)
+    }
+    for b in s {
+        if b == 0 { break }
+        if out.len() + 8 > POOL_BYTES { return Err(Error.TooLarge) }
+        if b < 32 {
+            out.extend("\\u00")
+            out.push(hex[(b >> 4) as usize])
+            out.push(hex[(b & 15) as usize])
+        } else {
+            if b == 39 || control && b == 92 { out.push(b) }
+            out.push(b)
+        }
+    }
+    if quoted {
+        out.push(39)
+        if control { out.push(41) }
+    }
+    Ok(())
+}

@@ -1,0 +1,81 @@
+use sqlite
+use std.str
+
+fn multi_data(db: &mut sqlite.Database) {
+    sqlite.exec(db, "CREATE TABLE teams(tid INTEGER PRIMARY KEY,name TEXT); CREATE TABLE people(pid INTEGER PRIMARY KEY,tid INTEGER,name TEXT); CREATE TABLE files(fid INTEGER PRIMARY KEY,pid INTEGER,path TEXT); CREATE TABLE revisions(fid INTEGER,size INTEGER); INSERT INTO teams VALUES(1,'red'),(2,'blue'),(3,'empty'); INSERT INTO people VALUES(4,1,'Jo'),(5,2,'Alex'),(6,1,'Mo'); INSERT INTO files VALUES(8,4,'a'),(9,4,'b'),(10,6,'c'); INSERT INTO revisions VALUES(8,1),(8,2),(9,3),(10,4)").unwrap()
+}
+
+#[test]
+fn aggregate_over_four_sources() {
+    var db = sqlite.memory().unwrap()
+    multi_data(&mut db)
+    var s = sqlite.query(&mut db, "SELECT t.name,count(DISTINCT p.pid),count(f.path),coalesce(sum(r.size),0) AS bytes FROM teams t LEFT JOIN people AS p ON p.tid=t.tid LEFT OUTER JOIN files f ON f.pid=p.pid LEFT JOIN revisions r ON r.fid=f.fid AND r.size>? GROUP BY t.tid ORDER BY bytes DESC,t.tid", &[sqlite.Value.Integer(1)]).unwrap()
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "red"))
+    assert(sqlite.integer(&s, 1).unwrap() == 2 && sqlite.integer(&s, 2).unwrap() == 3 && sqlite.integer(&s, 3).unwrap() == 9)
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "blue"))
+    assert(sqlite.integer(&s, 1).unwrap() == 1 && sqlite.integer(&s, 2).unwrap() == 0 && sqlite.integer(&s, 3).unwrap() == 0)
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "empty"))
+    assert(sqlite.integer(&s, 1).unwrap() == 0 && sqlite.integer(&s, 2).unwrap() == 0 && sqlite.integer(&s, 3).unwrap() == 0)
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.reset(&mut s).unwrap()
+    sqlite.bind(&mut s, 1, sqlite.Value.Integer(3)).unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 3).unwrap() == 4)
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn chained_full_join_using_keys() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE x(k TEXT COLLATE NOCASE,a);CREATE TABLE y(k,b);CREATE TABLE z(k,c);INSERT INTO x VALUES('ONE',1),('two',2);INSERT INTO y VALUES('one',3),('three',4);INSERT INTO z VALUES('THREE',5),('four',6)").unwrap()
+    var s = sqlite.query(&mut db, "SELECT *,x.k,y.k,z.k FROM x NATURAL FULL JOIN y FULL JOIN z USING(k) ORDER BY k COLLATE NOCASE").unwrap()
+    assert(sqlite.column_count(&s) == 7)
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "four"))
+    assert(sqlite.integer(&s, 3).unwrap() == 6 && sqlite.is_null(&s, 4).unwrap() && sqlite.is_null(&s, 5).unwrap())
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "ONE"))
+    assert(sqlite.integer(&s, 1).unwrap() == 1 && sqlite.integer(&s, 2).unwrap() == 3 && str.eq(sqlite.text(&s, 5).unwrap(), "one"))
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "three"))
+    assert(sqlite.is_null(&s, 4).unwrap() && str.eq(sqlite.text(&s, 5).unwrap(), "three") && str.eq(sqlite.text(&s, 6).unwrap(), "THREE"))
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 0).unwrap(), "two"))
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    var t = sqlite.query(&mut db, "SELECT x.*,y.*,z.* FROM x NATURAL LEFT JOIN y LEFT JOIN z USING(k) ORDER BY a").unwrap()
+    assert(sqlite.column_count(&t) == 6)
+    assert(sqlite.step(&mut t).unwrap() && str.eq(sqlite.text(&t, 0).unwrap(), "ONE") && str.eq(sqlite.text(&t, 2).unwrap(), "one"))
+    assert(sqlite.step(&mut t).unwrap() && sqlite.is_null(&t, 2).unwrap() && sqlite.is_null(&t, 4).unwrap())
+    sqlite.finalize(t).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn multi_source_resolution_and_aliases() {
+    var db = sqlite.memory().unwrap()
+    multi_data(&mut db)
+    var s = sqlite.query(&mut db, "SELECT p.name,f.path,r.rowid FROM people p,files f,revisions r WHERE p.pid=f.pid AND r.fid=f.fid AND p.tid=1 ORDER BY 3").unwrap()
+    for i in 0..4 {
+        assert(sqlite.step(&mut s).unwrap())
+        assert(sqlite.integer(&s, 2).unwrap() == i as i64 + 1)
+        if i < 3 { assert(str.eq(sqlite.text(&s, 0).unwrap(), "Jo")) } else { assert(str.eq(sqlite.text(&s, 0).unwrap(), "Mo")) }
+    }
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    var t = sqlite.query(&mut db, "SELECT a.name,b.name,c.name FROM people a CROSS JOIN people b INNER JOIN people c ON a.pid<b.pid AND b.pid<c.pid").unwrap()
+    assert(sqlite.step(&mut t).unwrap())
+    assert(str.eq(sqlite.text(&t, 0).unwrap(), "Jo") && str.eq(sqlite.text(&t, 1).unwrap(), "Alex") && str.eq(sqlite.text(&t, 2).unwrap(), "Mo"))
+    assert(!sqlite.step(&mut t).unwrap())
+    sqlite.finalize(t).unwrap()
+    invalid_select(&mut db, "SELECT name FROM people p JOIN teams t USING(tid) JOIN files f USING(pid)")
+    invalid_select(&mut db, "SELECT p.name FROM people p JOIN teams t USING(tid) JOIN files f USING(missing)")
+    invalid_select(&mut db, "SELECT p.name FROM people p JOIN teams t ON 1 JOIN files f ON f.missing=p.pid")
+    invalid_select(&mut db, "SELECT p.name FROM people p LEFT JOIN teams t ON f.pid=p.pid JOIN files f ON 1")
+    sqlite.exec(&mut db, "CREATE TABLE one(x); INSERT INTO one VALUES(1)").unwrap()
+    var sql: [u8; >..] = []
+    sql.extend("SELECT count(*) FROM one")
+    for _i in 1..64 { sql.extend(",one") }
+    var limit = sqlite.query(&mut db, &sql).unwrap()
+    assert(sqlite.step(&mut limit).unwrap() && sqlite.integer(&limit, 0).unwrap() == 1)
+    sqlite.finalize(limit).unwrap()
+    sql.extend(",one")
+    invalid_select(&mut db, &sql)
+    sqlite.close(db).unwrap()
+}

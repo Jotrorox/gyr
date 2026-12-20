@@ -1,0 +1,259 @@
+use std.str
+use std.bytes
+use std.str.utf8
+const FTS5: u8 = 3
+
+enum FtsDetail { Full, Column, Document }
+
+fn fts_detail(value: &[u8]) -> Result<FtsDetail, Error> {
+    let n = value.len()
+    if n > 0 && n <= 4 && str.eq_ignore_case(value, &"full"[0..n]) { return Ok(FtsDetail.Full) }
+    if n > 0 && n <= 7 && str.eq_ignore_case(value, &"columns"[0..n]) { return Ok(FtsDetail.Column) }
+    if n > 0 && n <= 4 && str.eq_ignore_case(value, &"none"[0..n]) { return Ok(FtsDetail.Document) }
+    Err(sql_error(1, "malformed detail=... directive"))
+}
+
+enum FtsMode { Unicode, Ascii, KeepMarks, AllMarks, Trigram, Exact, FoldTrigram }
+
+// The high bit marks a separator. Store exceptions in specification order
+// so later options can override earlier ones, before case folding.
+struct FtsTokenizer { mode: FtsMode, porter: bool, exceptions: [u32; ..256] }
+const DEFAULT_TOKENIZER: FtsTokenizer = FtsTokenizer { mode: FtsMode.Unicode, porter: false, exceptions: [] }
+
+// Tokenizer specs have their own quoting layer inside the SQL string.
+// Single quotes can enclose whitespace and a doubled quote denotes itself.
+fn fts_option(spec: &[u8], at: &mut usize) -> Result<[u8; ..256], Error> {
+    var field: [u8; ..256] = []
+    while at < spec.len() && str.find(" \t\r\n\x0C", spec[at]).is_some() { at += 1 }
+    if at == spec.len() { return Ok(field) }
+    if spec[at] == 39 {
+        at += 1
+        while at < spec.len() {
+            let c = spec[at]
+            at += 1
+            if c == 39 {
+                if at == spec.len() || spec[at] != 39 { return Ok(field) }
+                at += 1
+            }
+            field.push(c)
+        }
+    } else {
+        while at < spec.len() && (str.is_alnum(spec[at]) || spec[at] == b'_' || spec[at] >= 128) {
+            field.push(spec[at])
+            at += 1
+        }
+        if field.len() != 0 { return Ok(field) }
+    }
+    Err(sql_error(1, "parse error in tokenize directive"))
+}
+
+fn fts_tokenizer(spec: &[u8]) -> Result<FtsTokenizer, Error> {
+    if spec.len() > 256 { return Err(Error.TooLarge) }
+    var cursor: usize = 0
+    var name = fts_option(spec, &mut cursor)?
+    var tokenizer = DEFAULT_TOKENIZER
+    tokenizer.porter = str.eq_ignore_case(&name, "porter")
+    if tokenizer.porter {
+        name = fts_option(spec, &mut cursor)?
+        if name.len() == 0 { name.extend("unicode61") }
+    }
+    let ascii = str.eq_ignore_case(&name, "ascii")
+    let tri = str.eq_ignore_case(&name, "trigram")
+    if ascii { tokenizer.mode = FtsMode.Ascii } else if tri { tokenizer.mode = FtsMode.Trigram } else if !str.eq_ignore_case(&name, "unicode61") { return Err(sql_error(1, "unsupported FTS5 tokenizer")) }
+    var exact = false
+    var fold = false
+    let invalid = sql_error(1, "error in tokenizer constructor")
+    while cursor < spec.len() {
+        let key = fts_option(spec, &mut cursor)?
+        if key.len() == 0 {
+            if cursor == spec.len() { break }
+            return Err(invalid)
+        }
+        if str.trim_start(&spec[cursor..spec.len()]).len() == 0 { return Err(invalid) }
+        let arg = fts_option(spec, &mut cursor)?
+        let separator = str.eq_ignore_case(&key, "separators")
+        if !tri && (separator || str.eq_ignore_case(&key, "tokenchars")) {
+            var i: usize = 0
+            while i < arg.len() {
+                let (cp, width) = utf8.decode(&arg[i..arg.len()]).unwrap_or((0, 1))
+                if cp == 0 { return Err(invalid) }
+                if (!ascii || cp < 128) && (ascii || fts_fold(cp) != 1) {
+                    tokenizer.exceptions.push(if separator { cp | 0x80000000 } else { cp })
+                }
+                i += width
+            }
+        } else if !ascii && str.eq_ignore_case(&key, "remove_diacritics") {
+            if !str.eq(&arg, "0") && !str.eq(&arg, "1") && !str.eq(&arg, "2") { return Err(invalid) }
+            if tri { fold = !str.eq(&arg, "0") } else if str.eq(&arg, "0") { tokenizer.mode = FtsMode.KeepMarks } else if str.eq(&arg, "1") { tokenizer.mode = FtsMode.Unicode } else { tokenizer.mode = FtsMode.AllMarks }
+        } else if tri && str.eq_ignore_case(&key, "case_sensitive") {
+            if !str.eq(&arg, "0") && !str.eq(&arg, "1") { return Err(invalid) }
+            exact = str.eq(&arg, "1")
+        } else { return Err(invalid) }
+    }
+    if exact && fold { return Err(invalid) }
+    if exact { tokenizer.mode = FtsMode.Exact }
+    if fold { tokenizer.mode = FtsMode.FoldTrigram }
+    Ok(tokenizer)
+}
+
+fn fts_prefixes(t: &mut Table, spec: &[u8]) -> Result<(), Error> {
+    var rest = str.trim_start(spec)
+    while rest.len() > 0 {
+        var i: usize = 0
+        while i < rest.len() && rest[i] >= 48 && rest[i] <= 57 { i += 1 }
+        let length = str.parse_u32(&rest[0..i]).unwrap_or(0)
+        if length == 0 || length > 999 { return Err(sql_error(1, "invalid FTS5 prefix length")) }
+        if t.prefixes.len() == 31 { return Err(Error.TooLarge) }
+        t.prefixes.push(length as usize)
+        rest = str.trim_start(&rest[i..rest.len()])
+        if rest.len() > 0 && rest[0] == 44 {
+            rest = str.trim_start(&rest[1..rest.len()])
+            if rest.len() == 0 { return Err(syntax()) }
+        }
+    }
+    Ok(())
+}
+
+fn fts_columns(pool: &mut Pool, t: &mut Table, q: &Context, start: usize, end: usize) -> Result<(), Error> {
+    t.ipk = NO
+    var configured = false
+    var i = start
+    while i < end {
+        let next = sql_find(q, i, end, ",")
+        if !identifier(q, i) { return Err(syntax()) }
+        if is(q, i + 1, "=") {
+            if next != i + 3 { return Err(syntax()) }
+            if is(q, i, "prefix") {
+                let tag = tok(q, i + 2).tag
+                if tag != Tag.String && tag != Tag.Quoted && tag != Tag.Number { return Err(syntax()) }
+                let spec = if tag == Tag.Number { span(q, i + 2, next) } else { word(q, i + 2) }
+                fts_prefixes(t, spec)?
+            } else if is(q, i, "content") || is(q, i, "content_rowid") {
+                if !identifier(q, i + 2) && tok(q, i + 2).tag != Tag.String { return Err(syntax()) }
+                let arg = word(q, i + 2)
+                if arg.len() == 0 && is(q, i, "content_rowid") { return Err(syntax()) }
+                // The module's two owned strings hold its external source
+                // and optional key. clone_into relocates both to the new pool.
+                if is(q, i, "content") {
+                    if t.module_name.kind != Kind.Null { return Err(syntax()) }
+                    t.module_name = store_text(pool, arg)?
+                } else {
+                    if t.module_args.kind != Kind.Null { return Err(syntax()) }
+                    t.module_args = store_text(pool, arg)?
+                }
+            } else if is(q, i, "detail") {
+                t.fts_detail = fts_detail(word(q, i + 2))?
+            } else if is(q, i, "columnsize") || is(q, i, "contentless_delete") {
+                let spec = if tok(q, i + 2).tag == Tag.Number { span(q, i + 2, next) } else { word(q, i + 2) }
+                if !str.eq(spec, "0") && !str.eq(spec, "1") { return Err(sql_error(1, "malformed columnsize=... directive")) }
+                if is(q, i, "columnsize") { t.fts_docsize = str.eq(spec, "1") } else { t.fts_delete = str.eq(spec, "1") }
+            } else if !configured && is(q, i, "tokenize") {
+                t.tokenizer = fts_tokenizer(word(q, i + 2))?
+                configured = true
+            } else { return Err(sql_error(1, "unsupported FTS5 option")) }
+        } else {
+            if t.count + 1 >= MAX_COLUMNS { return Err(Error.TooLarge) }
+            let name = word(q, i)
+            if str.eq_ignore_case(name, "rowid") || str.eq_ignore_case(name, "rank") || str.eq_ignore_case(name, data(t.name)) || find_column(t, name) != NO { return Err(sql_error(1, "invalid FTS5 column name")) }
+            if next == i + 2 && is(q, i + 1, "unindexed") {
+                t.coords = t.coords | (1 << t.count)
+            } else if next != i + 1 { return Err(syntax()) }
+            t.cols[t.count].name = store_text(pool, name)?
+            t.count += 1
+        }
+        if next + 1 == end { return Err(syntax()) }
+        i = next + 1
+    }
+    if t.count == 0 { return Err(syntax()) }
+    if t.fts_delete && !fts_contentless(t) { return Err(sql_error(1, "contentless_delete requires content=''")) }
+    if fts_contentless(t) && t.fts_detail != FtsDetail.Full { return Err(sql_error(1, "contentless FTS5 requires full detail")) }
+    if t.module_name.kind != Kind.Null && !t.fts_docsize { return Err(sql_error(1, "external FTS5 content requires columnsize=1")) }
+    Ok(())
+}
+
+fn fts_shadow_sql(t: &Table, suffix: &[u8], sql: &mut [u8; >..]) {
+    if str.eq(suffix, "_data") { sql.extend("(id INTEGER PRIMARY KEY, block BLOB)") } else if str.eq(suffix, "_idx") { sql.extend("(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID") } else if str.eq(suffix, "_docsize") {
+        if t.fts_delete { sql.extend("(id INTEGER PRIMARY KEY, sz BLOB, origin INTEGER)") } else { sql.extend("(id INTEGER PRIMARY KEY, sz BLOB)") }
+    } else if str.eq(suffix, "_config") { sql.extend("(k PRIMARY KEY, v) WITHOUT ROWID") } else {
+        sql.extend("(id INTEGER PRIMARY KEY")
+        for i in 0..t.count { sql.extend(", c"); str.push_u64(sql, i as u64) }
+        sql.push(41)
+    }
+}
+
+fn shadow_matches(t: &Table, suffix: &[u8], actual: &[u8], expected: &[u8]) -> bool {
+    if str.eq_ignore_case(actual, expected) { return true }
+    if t.module != FTS5 { return false }
+    var sql: [u8; >..] = []
+    sql.extend("CREATE TABLE '")
+    for b in data(t.name) {
+        sql.push(b)
+        if b == 39 { sql.push(39) }
+    }
+    sql.extend(suffix)
+    sql.push(39)
+    fts_shadow_sql(t, suffix, &mut sql)
+    str.eq_ignore_case(actual, &sql)
+}
+
+// Settings control segment sizing and compaction for subsequent writes.
+fn fts_setting(name: &[u8], value: i64) -> Cell {
+    if str.eq_ignore_case(name, "pgsz") && value >= 32 && value <= 65536 { return literal("pgsz") }
+    if str.eq_ignore_case(name, "automerge") && value >= 0 && value <= 64 { return literal("automerge") }
+    if str.eq_ignore_case(name, "usermerge") && value >= 2 && value <= 16 { return literal("usermerge") }
+    if str.eq_ignore_case(name, "crisismerge") && value >= 0 { return literal("crisismerge") }
+    if str.eq_ignore_case(name, "secure-delete") && value >= 0 { return literal("secure-delete") }
+    if str.eq_ignore_case(name, "deletemerge") { return literal("deletemerge") }
+    NIL
+}
+
+fn fts_write_setting(db: &mut Store, table: usize, setting: Cell, value: i64) -> Result<(), Error> {
+    let config = shadow_number(db, &db.tables[table], "_config")?
+    let blocks = shadow_number(db, &db.tables[table], "_data")?
+    let index = locate_row(db, blocks, 10)
+    if index == NO { return Err(malformed()) }
+    let old = data(db.rows[index].cells[1])
+    if old.len() < 4 { return Err(malformed()) }
+    var buf: [u8; >..] = []
+    buf.extend(old)
+    bytes.set_u32be(&mut buf, 0, bytes.get_u32be(old, 0) +% 1)
+    db.rows[index].cells[1] = fts_blob(&mut db.pool, &buf)?
+    var next: i64 = 1
+    for i in 0..db.nr {
+        if db.rows[i].table != config { continue }
+        if compare(db.rows[i].cells[0], setting) == 0 {
+            db.rows[i].cells[1] = int_cell(value)
+            return Ok(())
+        }
+        next += 1
+    }
+    save_shadow(db, config, next, int_cell(value))?
+    db.rows[db.nr - 1].cells[0] = setting
+    Ok(())
+}
+
+fn read_fts(db: &mut Store, table: usize, rows: &mut [Row; >..]) -> Result<(), Error> {
+    let t = &db.tables[table]
+    let content = if fts_external(t) || fts_contentless(t) { NO } else { shadow_number(db, t, "_content")? }
+    let config = shadow_number(db, t, "_config")?
+    var version = false
+    for i in 0..db.nr {
+        if db.rows[i].table == config {
+            let key = db.rows[i].cells[0]
+            let value = db.rows[i].cells[1]
+            if key.kind != Kind.Text || value.kind != Kind.Integer { return Err(unsupported_file()) }
+            if compare(key, literal("version")) == 0 {
+                if version || value.i != 4 && value.i != 5 { return Err(unsupported_file()) }
+                version = true
+            } else if fts_setting(data(key), value.i).kind == Kind.Null { return Err(unsupported_file()) }
+        }
+        if db.rows[i].table != content { continue }
+        var row = Row { table: table, id: db.rows[i].id, ..EMPTY_ROW }
+        for j in 0..t.count { row.cells[j] = db.rows[i].cells[j + 1] }
+        rows.push(row)
+    }
+    if !version { return Err(malformed()) }
+    if fts_contentless(t) { return fts_load_contentless(db, table, rows) }
+    if fts_external(t) { fts_external_rows(db, table, rows, true)? }
+    Ok(())
+}

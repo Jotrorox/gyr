@@ -1,0 +1,190 @@
+use sqlite
+use sqlite.{Error, ModuleArgument, ModuleCollation, ModuleOperator, Value, VirtualColumn, VirtualTable}
+use std.str
+
+// The source has more rows than the engine can materialize. Seek directly
+// to the requested range and return just the ordered prefix, including the
+// rows SELECT will skip for OFFSET.
+fn seek_sequence(v: &mut VirtualTable) -> Result<(), Error> {
+    assert(sqlite.module_constraint_count(v) == 2)
+    assert(sqlite.module_constraint(v, 2).is_err() && sqlite.module_rhs(v, 2).is_err())
+    assert(sqlite.module_order_count(v) == 1 && sqlite.module_order(v, 1).is_err())
+    let order = sqlite.module_order(v, 0)?
+    assert(order.column == 0 && order.descending && !order.nulls_last)
+    let limit = sqlite.module_row_limit(v).unwrap()
+    assert(limit == 5)
+    var lower: i64 = 0
+    var upper: i64 = 1000000
+    for i in 0..sqlite.module_constraint_count(v) {
+        let c = sqlite.module_constraint(v, i)?
+        assert(c.column == 0 && c.collation == ModuleCollation.Binary)
+        let n = match sqlite.module_rhs(v, i)? {
+            ModuleArgument.Integer(num) => num,
+            _ => return Err(Error.TypeMismatch),
+        }
+        if c.operator == ModuleOperator.GreaterEqual { lower = n } else if c.operator == ModuleOperator.Less { upper = n } else { return Err(Error.State) }
+    }
+    assert(lower == 600000 && upper <= 1000000)
+    var sent: i64 = 0
+    while upper > lower && sent < limit {
+        upper -= 1
+        sqlite.virtual_row(v, upper, &[Value.Integer(upper)])?
+        sent += 1
+    }
+    Ok(())
+}
+
+#[test]
+fn live_module_range_order_limit_and_reset() {
+    var db = sqlite.memory().unwrap()
+    sqlite.declare_module(&mut db, "seq", &[VirtualColumn { name: "value", declared: "INTEGER" }]).unwrap()
+    var q = sqlite.query(&mut db, "SELECT s.value AS n FROM seq s WHERE (?1 <= s.value AND s.value < ?2) ORDER BY n DESC NULLS FIRST LIMIT ?3 OFFSET 2", &[Value.Text("600000"), Value.Integer(1000000), Value.Integer(3)]).unwrap()
+    for i in 0..3 {
+        assert(sqlite.step_with_modules(&mut q, seek_sequence).unwrap())
+        assert(sqlite.integer(&q, 0).unwrap() == 999997 - i as i64)
+    }
+    assert(!sqlite.step_with_modules(&mut q, seek_sequence).unwrap())
+    sqlite.reset(&mut q).unwrap()
+    sqlite.bind(&mut q, 2, Value.Integer(600003)).unwrap()
+    assert(sqlite.step_with_modules(&mut q, seek_sequence).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 600000)
+    assert(!sqlite.step_with_modules(&mut q, seek_sequence).unwrap())
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn live_module_rowid_collation_and_nulls() {
+    var db = sqlite.memory().unwrap()
+    sqlite.declare_module(&mut db, "directory", &[VirtualColumn { name: "label", declared: "TEXT" }, VirtualColumn { name: "removed", declared: "" }]).unwrap()
+    sqlite.exec(&mut db, "ATTACH ':memory:' AS aux; CREATE VIRTUAL TABLE aux.people USING directory").unwrap()
+    var s = sqlite.query(&mut db, "SELECT p.rowid,p.label FROM aux.people AS p WHERE p.rowid BETWEEN -3 AND 7 AND p.label COLLATE nocase = ? AND removed IS NULL ORDER BY 2 COLLATE rtrim, 1 DESC LIMIT 0,1", &[Value.Text("road")]).unwrap()
+    assert(sqlite.step_with_modules(&mut s, fn(v: &mut VirtualTable) -> Result<(), Error> {
+        assert(sqlite.module_constraint_count(v) == 4)
+        assert(sqlite.module_constraint(v, 0)?.column == -1)
+        assert(sqlite.module_constraint(v, 1)?.operator == ModuleOperator.LessEqual)
+        assert(sqlite.module_constraint(v, 2)?.collation == ModuleCollation.NoCase)
+        assert(sqlite.module_constraint(v, 3)?.operator == ModuleOperator.Is)
+        match sqlite.module_rhs(v, 2)? { ModuleArgument.Text(t) => assert(str.eq(t, "road")), _ => assert(false) }
+        match sqlite.module_rhs(v, 3)? { ModuleArgument.Null => {}, _ => assert(false) }
+        assert(sqlite.module_order_count(v) == 2)
+        assert(sqlite.module_order(v, 0)?.collation == ModuleCollation.RTrim)
+        assert(sqlite.module_order(v, 1)?.column == -1 && sqlite.module_order(v, 1)?.descending)
+        assert(sqlite.module_row_limit(v).unwrap() == 1)
+        assert(sqlite.module_matches(v, 1, &[]).is_err())
+        assert(!sqlite.module_matches(v, 1, &[Value.Text("road"), Value.Integer(1)])?)
+        assert(!sqlite.module_matches(v, 2, &[Value.Null, Value.Null])?)
+        assert(!sqlite.module_matches(v, -4, &[Value.Text("ROAD"), Value.Null])?)
+        assert(!sqlite.module_matches(v, 8, &[Value.Text("road"), Value.Null])?)
+        let candidate = [Value.Text("Road"), Value.Null]
+        assert(sqlite.module_matches(v, -3, &candidate)?)
+        sqlite.virtual_row(v, -3, &candidate)
+    }).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == -3)
+    assert(str.eq(sqlite.text(&s, 1).unwrap(), "Road"))
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+fn scan_unplanned(v: &mut VirtualTable) -> Result<(), Error> {
+    assert(sqlite.module_row_limit(v).is_none())
+    assert(sqlite.module_order_count(v) == 0)
+    for i in 0..5 { sqlite.virtual_row(v, i as i64, &[Value.Integer(i as i64)])? }
+    Ok(())
+}
+
+#[test]
+fn live_module_falls_back_and_sql_rechecks() {
+    var db = sqlite.memory().unwrap()
+    sqlite.declare_module(&mut db, "nums", &[VirtualColumn { name: "a", declared: "INTEGER" }]).unwrap()
+    for sql in [
+        "SELECT a FROM nums WHERE a=3 OR a=4 ORDER BY abs(a) LIMIT 1",
+        "SELECT sum(a) FROM nums WHERE a<3 LIMIT 1",
+        "SELECT DISTINCT a FROM nums WHERE a=3 LIMIT 1",
+        "SELECT n.a FROM nums n JOIN nums x ON n.a=x.a WHERE n.a=3 LIMIT 1",
+        "SELECT a FROM nums WHERE a=(SELECT 3) LIMIT 1",
+        "SELECT a FROM nums WHERE a=3 UNION ALL SELECT 7 LIMIT 1",
+        "SELECT a FROM nums WHERE a>=2 AND (a=3 OR a=4) LIMIT 1",
+        "SELECT a FROM nums WHERE a>=2 AND a%2=1 LIMIT 1",
+        "SELECT a FROM nums WHERE a=3 LIMIT -1",
+    ] {
+        var q = sqlite.query(&mut db, sql).unwrap()
+        assert(sqlite.step_with_modules(&mut q, scan_unplanned).unwrap())
+        assert(sqlite.integer(&q, 0).unwrap() == 3)
+        sqlite.finalize(q).unwrap()
+    }
+    var q = sqlite.query(&mut db, "SELECT rowid FROM nums WHERE a=3 ORDER BY a DESC LIMIT 1").unwrap()
+    assert(sqlite.step_with_modules(&mut q, fn(v: &mut VirtualTable) -> Result<(), Error> {
+        assert(sqlite.module_row_limit(v).unwrap() == 1)
+        assert(sqlite.module_constraint_count(v) == 1)
+        // Applications can ignore every hint and still get correct SQL.
+        for i in 0..5 { sqlite.virtual_row(v, i as i64, &[Value.Integer(i as i64)])? }
+        Ok(())
+    }).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 3)
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn live_module_top_one_and_collation() {
+    var db = sqlite.memory().unwrap()
+    sqlite.declare_module(&mut db, "items", &[VirtualColumn { name: "name", declared: "TEXT" }]).unwrap()
+    var q = sqlite.query(&mut db, "SELECT rowid, name FROM items WHERE rowid NOTNULL AND name IS DISTINCT FROM 'aardvark' ORDER BY name COLLATE NOCASE ASC NULLS LAST, rowid DESC LIMIT 1").unwrap()
+    assert(sqlite.step_with_modules(&mut q, fn(v: &mut VirtualTable) -> Result<(), Error> {
+        assert(sqlite.module_row_limit(v).unwrap() == 1)
+        assert(sqlite.module_constraint_count(v) == 2)
+        assert(sqlite.module_constraint(v, 0)?.operator == ModuleOperator.IsNot)
+        assert(sqlite.module_constraint(v, 1)?.operator == ModuleOperator.IsNot)
+        let rows = [Value.Null, Value.Text("zebra"), Value.Text("Apple"), Value.Text("apple"), Value.Text("aardvark")]
+        var best: usize = 0
+        for i in 0..rows.len() {
+            if !sqlite.module_matches(v, i as i64, &[rows[i]])? { continue }
+            if sqlite.module_compare_order(v, i as i64, &[rows[i]], best as i64, &[rows[best]])? < 0 { best = i }
+        }
+        sqlite.virtual_row(v, best as i64, &[rows[best]])
+    }).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 3)
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "apple"))
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+// Compare filtered live scans with ordinary snapshot evaluation over the
+// same mixed storage classes. Text and numeric values remain distinct here.
+fn mixed_scan(v: &mut VirtualTable) -> Result<(), Error> {
+    let rows = [Value.Null, Value.Text("0"), Value.Integer(0), Value.Integer(1), Value.Real(2.5), Value.Text("Aa"), Value.Text("aa "), Value.Blob("az")]
+    for i in 0..rows.len() {
+        let values = [rows[i]]
+        if sqlite.module_matches(v, i as i64, &values)? { sqlite.virtual_row(v, i as i64, &values)? }
+    }
+    Ok(())
+}
+
+#[test]
+fn live_module_filter_matches_snapshot() {
+    var db = sqlite.memory().unwrap()
+    sqlite.register_module(&mut db, "mixed", &[VirtualColumn { name: "v", declared: "" }], mixed_scan).unwrap()
+    for condition in [
+        "v ISNULL", "v IS NOT NULL", "v NOT NULL", "v IS NOT DISTINCT FROM NULL",
+        "v IS DISTINCT FROM 1", "v IS NOT 2.5", "v = NULL", "v <> NULL", "v != 0",
+        "v <= 0", "v > -3.2", "0 < v", "2.5 >= v", "v < X'62'", "X'61' <= v",
+        "'AA' COLLATE nocase = v", "v COLLATE rtrim == 'aa'", "v BETWEEN 0 AND 1",
+        "v >= 0 AND (v=1 OR v=2.5)", "NOT v=1", "v NOT BETWEEN 0 AND 1",
+    ] {
+        var sql: [u8; >..] = []
+        sql.extend("SELECT sum(1 << rowid) FROM mixed WHERE ")
+        sql.extend(condition)
+        var snapshot = sqlite.query(&mut db, &sql).unwrap()
+        var live = sqlite.query(&mut db, &sql).unwrap()
+        assert(sqlite.step(&mut snapshot).unwrap())
+        assert(sqlite.step_with_modules(&mut live, mixed_scan).unwrap())
+        assert(sqlite.kind(&snapshot, 0).unwrap() == sqlite.kind(&live, 0).unwrap())
+        if sqlite.kind(&snapshot, 0).unwrap() != sqlite.Kind.Null {
+            assert(sqlite.integer(&snapshot, 0).unwrap() == sqlite.integer(&live, 0).unwrap())
+        }
+        sqlite.finalize(live).unwrap()
+        sqlite.finalize(snapshot).unwrap()
+    }
+    sqlite.close(db).unwrap()
+}

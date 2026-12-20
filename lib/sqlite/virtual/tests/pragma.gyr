@@ -1,0 +1,154 @@
+use sqlite
+use std.str
+
+#[test]
+fn unknown_pragma_is_ignored_even_in_query_only_mode() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA application_id=4242; PRAGMA query_only=ON; PRAGMA unknown_set=1; PRAGMA arbitrary('some'); PRAGMA main.unknown=-7").unwrap()
+    var q = sqlite.query(&mut db, "PRAGMA [unknown option]='value'").unwrap()
+    assert(sqlite.column_count(&q) == 0 && !sqlite.step(&mut q).unwrap())
+    sqlite.reset(&mut q).unwrap()
+    assert(!sqlite.step(&mut q).unwrap())
+    sqlite.finalize(q).unwrap()
+    assert(view_number(&mut db, "PRAGMA application_id") == 4242)
+    assert(view_number(&mut db, "PRAGMA query_only") == 1)
+    assert(sqlite.exec(&mut db, "PRAGMA unknown=1+1").is_err())
+    assert(sqlite.exec(&mut db, "PRAGMA unknown()").is_err())
+    assert(sqlite.exec(&mut db, "PRAGMA unknown=?").is_err())
+    assert(sqlite.exec(&mut db, "PRAGMA missing.option=3").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn pragma_catalogs_and_table_functions() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "PRAGMA main.function_list").unwrap()
+    assert(sqlite.column_count(&q) == 6)
+    var i: usize = 0
+    for name in ["name", "builtin", "type", "enc", "narg", "flags"] {
+        var label: [u8; >..] = []
+        sqlite.column_name(&q, i, &mut label).unwrap()
+        assert(str.eq(&label, name))
+        i += 1
+    }
+    assert(sqlite.step(&mut q).unwrap())
+    sqlite.finalize(q).unwrap()
+    assert(view_number(&mut db, "SELECT count(*) FROM pragma_pragma_list WHERE name IN ('pragma_list','function_list','query_only','collation_list')") == 4)
+    assert(view_number(&mut db, "SELECT count(*) FROM pragma_function_list WHERE name='like' AND builtin=1 AND type='s' AND narg IN (2,3) AND enc='utf8' AND flags=2099200") == 2)
+    assert(view_number(&mut db, "SELECT count(*) FROM pragma_function_list() WHERE name='sum' AND type='w'") == 1)
+    assert(view_number(&mut db, "SELECT count(*) FROM pragma_collation_list WHERE name IN ('BINARY','NOCASE','RTRIM')") == 3)
+    sqlite.exec(&mut db, "CREATE VIEW supported AS SELECT name FROM pragma_pragma_list").unwrap()
+    assert(view_number(&mut db, "SELECT count(*) FROM supported WHERE name='busy_timeout'") == 1)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn pragma_values_and_names() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE x(v); PRAGMA [UsEr_VeRsIoN]='17'").unwrap()
+    assert(view_number(&mut db, "PRAGMA user_version") == 17)
+    assert(view_number(&mut db, "PRAGMA busy_timeout('20')") == 20)
+    assert(view_number(&mut db, "PRAGMA busy_timeout=-2") == 0)
+    assert(view_number(&mut db, "PRAGMA busy_timeout=12e1") == 12)
+    sqlite.exec(&mut db, "PRAGMA user_version='0x2a'; PRAGMA query_only='2'").unwrap()
+    assert(view_number(&mut db, "PRAGMA user_version") == 42)
+    assert(view_number(&mut db, "PRAGMA query_only") == 1)
+    sqlite.exec(&mut db, "PRAGMA query_only=-1").unwrap()
+    assert(view_number(&mut db, "PRAGMA query_only") == 0)
+    var q = sqlite.query(&mut db, "PRAGMA table_info=x").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "v"))
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn case_sensitive_like_scoped_to_connection() {
+    var db = sqlite.memory().unwrap()
+    var other = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT 'A' LIKE 'a',like('a','A'),'A' GLOB 'a'").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 1 && sqlite.integer(&q, 1).unwrap() == 1 && sqlite.integer(&q, 2).unwrap() == 0)
+    sqlite.reset(&mut q).unwrap()
+    sqlite.exec(&mut db, "PRAGMA case_sensitive_like=ON").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == 0 && sqlite.integer(&q, 1).unwrap() == 0 && sqlite.integer(&q, 2).unwrap() == 0)
+    sqlite.finalize(q).unwrap()
+    assert(view_number(&mut other, "SELECT 'A' LIKE 'a'") == 1)
+    assert(view_number(&mut db, "WITH t(v) AS (SELECT 'test') SELECT v LIKE 'T%' FROM t") == 0)
+    sqlite.exec(&mut db, "CREATE TABLE src(x); CREATE TABLE trace(y); CREATE VIEW v AS SELECT x FROM src WHERE x LIKE 'a%'; CREATE TRIGGER add_x AFTER INSERT ON src BEGIN INSERT INTO trace VALUES(new.x LIKE 'a%'); END; INSERT INTO src VALUES('Alpha'),('apple')").unwrap()
+    assert(view_number(&mut db, "SELECT count(*) FROM v") == 1)
+    assert(view_number(&mut db, "SELECT sum(y) FROM trace") == 1)
+    sqlite.exec(&mut db, "PRAGMA case_sensitive_like('off')").unwrap()
+    assert(view_number(&mut db, "SELECT count(*) FROM v") == 2)
+    sqlite.close(db).unwrap()
+    sqlite.close(other).unwrap()
+}
+
+#[test]
+fn pragma_sources_are_read_only_and_respect_schema() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA user_version=9; PRAGMA busy_timeout=37; CREATE VIEW version AS SELECT user_version FROM pragma_user_version; ATTACH ':memory:' AS aux; PRAGMA aux.page_size=8192; CREATE TABLE aux.t(n INTEGER)").unwrap()
+    assert(view_number(&mut db, "SELECT user_version FROM version") == 9)
+    assert(view_number(&mut db, "SELECT timeout FROM pragma_busy_timeout()") == 37)
+    assert(view_number(&mut db, "SELECT page_size FROM pragma_page_size('aux')") == 8192)
+    assert(view_number(&mut db, "SELECT count(*) FROM pragma_table_info('t','aux') WHERE name='n'") == 1)
+    assert(view_number(&mut db, "SELECT count(*) FROM pragma_quick_check('t','aux') WHERE quick_check='ok'") == 1)
+    assert(view_number(&mut db, "SELECT count(*) FROM pragma_table_info") == 0)
+    assert(sqlite.exec(&mut db, "SELECT * FROM pragma_user_version(42)").is_err())
+    assert(sqlite.exec(&mut db, "SELECT * FROM pragma_query_only(1)").is_err())
+    assert(view_number(&mut db, "PRAGMA query_only") == 0)
+    assert(view_number(&mut db, "PRAGMA user_version") == 9)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn case_sensitive_like_check_constraints() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(v CHECK(v LIKE 'A%')); INSERT INTO t VALUES('apple'); PRAGMA case_sensitive_like=ON").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO t VALUES('apricot')").is_err())
+    assert(view_number(&mut db, "SELECT count(*) FROM pragma_integrity_check WHERE integrity_check='CHECK constraint failed in t'") == 1)
+    sqlite.exec(&mut db, "PRAGMA case_sensitive_like=OFF; INSERT INTO t VALUES('apricot')").unwrap()
+    assert(view_number(&mut db, "SELECT count(*) FROM pragma_integrity_check(1) WHERE integrity_check='ok'") == 1)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn cache_suggestions_and_rollback() {
+    var db = sqlite.memory().unwrap()
+    assert(view_number(&mut db, "PRAGMA temp.cache_size") == 0)
+    sqlite.exec(&mut db, "ATTACH ':memory:' AS a; PRAGMA a.default_cache_size=-45; PRAGMA main.cache_size=-600; PRAGMA a.cache_size(-30)").unwrap()
+    assert(view_number(&mut db, "SELECT cache_size FROM pragma_cache_size('a')") == -30)
+    assert(view_number(&mut db, "SELECT cache_size FROM pragma_default_cache_size('a')") == 45)
+    assert(view_number(&mut db, "PRAGMA cache_size") == -600)
+    sqlite.exec(&mut db, "BEGIN; PRAGMA a.default_cache_size=789; ROLLBACK").unwrap()
+    assert(view_number(&mut db, "PRAGMA a.cache_size") == 789)
+    assert(view_number(&mut db, "PRAGMA a.default_cache_size") == 45)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn build_options_and_diagnostic_functions() {
+    var db = sqlite.memory().unwrap()
+    assert(view_number(&mut db, "SELECT sqlite_compileoption_used('sqlite_ENABLE_FTS5') AND sqlite_compileoption_used('MAX_COLUMN') AND sqlite_compileoption_used('MAX_COLUMN=64')") == 1)
+    assert(view_number(&mut db, "SELECT sqlite_compileoption_used('max_col')+sqlite_compileoption_used('MAX_COLUMN=6')+sqlite_compileoption_used('MAX_COLUMN=2000')") == 0)
+    assert(view_number(&mut db, "SELECT sqlite_compileoption_used(NULL) IS NULL AND sqlite_compileoption_get(-1) IS NULL AND sqlite_compileoption_get(9999) IS NULL") == 1)
+    assert(view_number(&mut db, "SELECT count(*) FROM pragma_compile_options() WHERE sqlite_compileoption_used(compile_options)=0") == 0)
+    assert(view_number(&mut db, "SELECT count(*) FROM pragma_function_list WHERE name IN ('sqlite_compileoption_get','sqlite_compileoption_used','sqlite_log','unknown')") == 4)
+    assert(view_number(&mut db, "SELECT unknown() IS NULL AND unknown(1,2) IS NULL AND sqlite_log(1,'hello') IS NULL") == 1)
+    var stmt = sqlite.query(&mut db, "PRAGMA main.compile_options").unwrap()
+    var i: i64 = 0
+    while sqlite.step(&mut stmt).unwrap() {
+        var option = sqlite.query(&mut db, "SELECT sqlite_compileoption_get(?)", &[sqlite.Value.Integer(i)]).unwrap()
+        assert(sqlite.step(&mut option).unwrap())
+        assert(str.eq(sqlite.text(&stmt, 0).unwrap(), sqlite.text(&option, 0).unwrap()))
+        sqlite.finalize(option).unwrap()
+        i += 1
+    }
+    assert(i > 0)
+    sqlite.finalize(stmt).unwrap()
+    assert(sqlite.exec(&mut db, "CREATE TABLE bad(v, x AS (sqlite_compileoption_get(v)))").is_err())
+    assert(sqlite.exec(&mut db, "SELECT sqlite_log(1)").is_err())
+    assert(sqlite.exec(&mut db, "SELECT missing_function(1)").is_err())
+    sqlite.close(db).unwrap()
+}

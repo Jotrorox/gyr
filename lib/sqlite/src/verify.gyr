@@ -1,0 +1,220 @@
+// Physical page, overflow, freelist and index checks run before a decoded
+// image becomes visible. These PRAGMAs also check the current SQL snapshot,
+// including uncommitted changes and CHECK expressions on imported rows.
+use std.bytes
+use std.collections.vec
+use std.str
+
+fn verification_pragma(q: &Context) -> bool {
+    is(q, 1, "quick_check") || is(q, 1, "integrity_check") || is(q, 1, "schema_version") ||
+        is(q, 1, "page_size") || is(q, 1, "page_count") || is(q, 1, "freelist_count")
+}
+
+fn schema_version_write(q: &Context) -> bool {
+    is(q, 1, "schema_version") && q.ntok > 2
+}
+
+fn page_size_write(q: &Context) -> bool {
+    is(q, 1, "page_size") && q.ntok > 2
+}
+
+// Existing images change page size at VACUUM, outside WAL mode.
+// A new database only materializes a page at the first persistent write.
+fn set_page_size(c: &mut Connection, db: &mut Store, q: &Context) {
+    if db.wal || is(q, 3, "-") { return }
+    let v = tok(q, if is(q, 3, "+") { 4 } else { 3 }).value
+    var n: usize = 0
+    if v.kind == Kind.Integer { n = v.i as usize } else if v.kind == Kind.Text { n = str.parse_u32(data(v)).unwrap_or(0) as usize } else if v.kind == Kind.Real && v.r >= 512.0 && v.r < 65537.0 { n = v.r as usize }
+    if valid_page_size(n) { c.next_page = n; if db.page_count == 0 { db.page_size = n } }
+}
+
+fn verification_columns(q: &mut Context) -> Result<(), Error> {
+    let check = is(q, 1, "quick_check") || is(q, 1, "integrity_check")
+    if q.ntok > 2 {
+        if !check && !schema_version_write(q) && !page_size_write(q) { return Err(syntax()) }
+        let signed = is(q, 3, "-") || is(q, 3, "+")
+        let end: usize = if signed { 5 } else { 4 }
+        if !(q.ntok == end && is(q, 2, "=")) && !(q.ntok == end + 1 && is(q, 2, "(") && is(q, end, ")")) {
+            return Err(syntax())
+        }
+        let v = tok(q, end - 1).value
+        if page_size_write(q) {
+            if v.kind != Kind.Integer && v.kind != Kind.Text && v.kind != Kind.Real { return Err(syntax()) }
+            return Ok(())
+        }
+        if v.kind != Kind.Integer && (signed || !check || v.kind != Kind.Text) { return Err(syntax()) }
+    }
+    if !schema_version_write(q) {
+        q.ncol = 1
+        q.names[0] = if is(q, 1, "quick_check") { literal("quick_check") } else if is(q, 1, "integrity_check") { literal("integrity_check") } else if is(q, 1, "page_size") { literal("page_size") } else if is(q, 1, "page_count") { literal("page_count") } else if is(q, 1, "freelist_count") { literal("freelist_count") } else { literal("schema_version") }
+    }
+    Ok(())
+}
+
+fn write_schema_version(db: &mut Store, q: &Context) -> Result<(), Error> {
+    let signed = is(q, 3, "-") || is(q, 3, "+")
+    let v = tok(q, if signed { 4 } else { 3 }).value
+    if v.kind != Kind.Integer { return Err(syntax()) }
+    let n = if is(q, 3, "-") { 0 -% v.i } else { v.i }
+    db.schema_version = if n < -2147483648 || n > 2147483647 { 0 } else { n as u32 }
+    Ok(())
+}
+
+fn storage_change(db: &mut Store, prior: &Store, q: &Context) -> Result<(), Error> {
+    // A schema cookie counts DDL statements, independently of commits
+    // and ordinary writes. IF [NOT] EXISTS can turn DDL into a no-op.
+    if db.nt != prior.nt || db.nix != prior.nix || db.ntr != prior.ntr || db.nview != prior.nview || is(q, 0, "alter") {
+        db.schema_version = db.schema_version +% 1
+        db.roots = [[0; MAX_COLUMNS + 1]; MAX_TABLES]
+        db.index_roots = [0; MAX_INDEXES]
+    }
+    // The last physical size is a floor until VACUUM. A pending
+    // transaction or memory image may have grown since publication.
+    if is(q, 0, "pragma") && is(q, 1, "incremental_vacuum") { return Ok(()) }
+    if db.auto_vacuum == 1 || is(q, 0, "vacuum") {
+        db.page_count = 1
+    } else if prior.freelist_count == NO {
+        db.page_count = storage_counts(prior)?.pages
+    }
+    if db.page_count == 0 { db.page_count = 1 }
+    db.freelist_count = NO
+    Ok(())
+}
+
+struct StorageCounts { pages: usize, free: usize }
+
+fn storage_counts(db: &Store) -> Result<StorageCounts, Error> {
+    if db.freelist_count != NO { return Ok(StorageCounts { pages: db.page_count, free: db.freelist_count }) }
+    var out: [u8; >..] = []
+    encode_file(db, &mut out)?
+    Ok(StorageCounts { pages: out.len() / store_page_size(db), free: bytes.get_u32be(&out, 36) as usize })
+}
+
+fn incremental_vacuum(db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    let count = storage_counts(db)?
+    let arg = if q.ntok == 4 { pragma_integer(tok(q, 3)) } else { 0 }
+    let n = if arg > 0 && arg < count.free as i64 { arg as usize } else { count.free }
+    let usable = store_page_size(db) - db.reserved_bytes as usize
+    var pages = count.pages
+    for _i in 0..n {
+        pages -= 1
+        if pages >= 2 && map_page(pages, usable) == pages { pages -= 1 }
+    }
+    db.page_count = pages
+    db.freelist_count = count.free - n
+    // Each released page returns a zero-column row.
+    q.nrow = n
+    Ok(())
+}
+
+fn verify_issue(q: &mut Context, prefix: &[u8], table: Cell, column: Cell) -> Result<(), Error> {
+    if q.nrow == MAX_ROWS { return Err(Error.TooLarge) }
+    var buf: [u8; >..] = []
+    buf.extend(prefix)
+    buf.extend(data(table))
+    if column.kind != Kind.Null { buf.push(b'.'); buf.extend(data(column)) }
+    q.rows[q.nrow].cells[0] = store_text(&mut q.pool, &buf)?
+    q.nrow += 1
+    Ok(())
+}
+
+fn verify_table(db: &Store, q: &mut Context, scratch: &mut Context, i: usize, limit: usize, quick: bool) -> Result<(), Error> {
+    let t = &db.tables[i]
+    var ids: [i64; >..] = []
+    for r in 0..db.nr {
+        let row = &db.rows[r]
+        if row.table != i { continue }
+        ids.push(row.id)
+        for k in 0..t.count {
+            let c = t.cols[k]
+            let v = row.cells[k]
+            if c.required && v.kind == Kind.Null {
+                verify_issue(q, "NULL value in ", t.name, c.name)?
+            } else if strict_check(t, k, v).is_err() {
+                verify_issue(q, "invalid type in ", t.name, c.name)?
+            } else if k == t.ipk && (v.kind != Kind.Integer || v.i != row.id) {
+                verify_issue(q, "rowid mismatch in ", t.name, c.name)?
+            }
+            if q.nrow >= limit { return Ok(()) }
+        }
+        if !q.ignore_checks {
+            for sql in t.checks {
+                scratch.pool.used = 0
+                if !valid_check(db, scratch, sql, r)? {
+                    verify_issue(q, "CHECK constraint failed in ", t.name, NIL)?
+                    if q.nrow >= limit { return Ok(()) }
+                    break
+                }
+            }
+        }
+    }
+    vec.sort(&mut ids, fn(a: i64, b: i64) -> bool { a < b })
+    for k in 1..ids.len() {
+        if ids[k - 1] == ids[k] {
+            verify_issue(q, "duplicate rowid in ", t.name, NIL)?
+            if q.nrow >= limit { return Ok(()) }
+        }
+    }
+    if !quick {
+        for k in 0..t.nkey {
+            if existing_key_unique(db, i, &t.keys[k]).is_err() {
+                var name: [u8; >..] = []
+                disk_index_name(t.name, k + 1, &mut name)
+                verify_issue(q, "non-unique entry in index ", literal(&name), NIL)?
+                if q.nrow >= limit { return Ok(()) }
+            }
+        }
+        for k in 0..db.nix {
+            let idx = &db.indexes[k]
+            if idx.unique && str.eq_ignore_case(data(idx.table), data(t.name)) && existing_key_unique(db, i, &idx.key).is_err() {
+                verify_issue(q, "non-unique entry in index ", idx.name, NIL)?
+                if q.nrow >= limit { return Ok(()) }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn integrity_rows(db: &Store, q: &mut Context, scratch: &mut Context) -> Result<(), Error> {
+    scratch.case_sensitive_like = q.case_sensitive_like
+    var limit: usize = 100
+    var target = NO
+    if q.ntok > 2 {
+        let arg = tok(q, if is(q, 3, "-") || is(q, 3, "+") { 4 } else { 3 }).value
+        if arg.kind == Kind.Text {
+            if catalog_name(data(arg)) { target = db.nt } else {
+                target = find_table(db, data(arg))
+                if target == NO { return Err(sql_error(1, "no such table")) }
+            }
+        } else if arg.i > 0 && !is(q, 3, "-") { limit = arg.i as usize }
+    }
+    let quick = is(q, 1, "quick_check")
+    for i in 0..db.nt {
+        if target != NO && i != target { continue }
+        verify_table(db, q, scratch, i, limit, quick)?
+        if q.nrow >= limit { break }
+    }
+    if q.nrow == 0 { q.rows[0].cells[0] = literal("ok"); q.nrow = 1 }
+    Ok(())
+}
+
+fn verify_database(db: &Store, q: &mut Context) -> Result<(), Error> {
+    var n: i64 = 0
+    if is(q, 1, "page_size") {
+        n = store_page_size(db) as i64
+    } else if is(q, 1, "page_count") {
+        n = storage_counts(db)?.pages as i64
+    } else if is(q, 1, "freelist_count") {
+        n = storage_counts(db)?.free as i64
+    } else if is(q, 1, "schema_version") {
+        n = db.schema_version as i32 as i64
+    } else {
+        var ptr = new_context()?
+        let result = integrity_rows(db, q, context(&mut ptr))
+        free_context(ptr)
+        return result
+    }
+    q.nrow = 1
+    q.rows[0].cells[0] = int_cell(n)
+    Ok(())
+}

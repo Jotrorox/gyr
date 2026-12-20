@@ -1,0 +1,351 @@
+// SQLite FTS5 carries a merge in the structure record. Each input names
+// its unread suffix, and the newest segment one level up holds the prefix.
+// A subsequent merge can continue after closing or changing engines.
+use std.bytes
+use std.collections.vec
+
+const FTS_NEW_SEGMENT: FtsSegment = FtsSegment {
+    level: 0, order: 0, merging: false, id: 0, first: 1, last: 0,
+    origin: 0, end: 0, tombstones: 0, entries: 0, deleted: 0,
+}
+
+fn fts_config_int(db: &Store, table: usize, name: &[u8], fallback: i64) -> Result<i64, Error> {
+    let config = shadow_number(db, &db.tables[table], "_config")?
+    for i in 0..db.nr {
+        if db.rows[i].table == config && compare(db.rows[i].cells[0], literal(name)) == 0 { return Ok(db.rows[i].cells[1].i) }
+    }
+    Ok(fallback)
+}
+
+fn fts_next_segment(segments: &[FtsSegment]) -> Result<u64, Error> {
+    if segments.len() >= 2000 { return Err(Error.TooLarge) }
+    var used: [bool; 2002] = [false; 2002]
+    for s in segments { if s.id <= 2000 { used[s.id as usize] = true } }
+    var n: usize = 1
+    while used[n] { n += 1 }
+    Ok(n as u64)
+}
+
+fn fts_save_segments(db: &mut Store, blocks: usize, v2: bool, segments: &[FtsSegment], written: u64 = 0) -> Result<(), Error> {
+    let row = locate_row(db, blocks, 10)
+    if row == NO { return Err(malformed()) }
+    let old = data(db.rows[row].cells[1])
+    var at: usize = if v2 { 8 } else { 4 }
+    var levels = disk_read_varint(old, &mut at)?
+    let _ = disk_read_varint(old, &mut at)?
+    let writes = disk_read_varint(old, &mut at)?
+    var count: u64 = 0
+    for s in segments {
+        if s.id == 0 { continue }
+        count += 1
+        levels = levels.max(s.level as u64 + 1)
+    }
+    if levels > 64 { return Err(Error.TooLarge) }
+    var buf: [u8; >..] = []
+    buf.extend(&old[0..if v2 { 8 as usize } else { 4 as usize }])
+    disk_varint(&mut buf, levels)
+    disk_varint(&mut buf, count)
+    disk_varint(&mut buf, writes +% written)
+    for level in 0..levels as usize {
+        var active: u64 = 0
+        var n: u64 = 0
+        for s in segments {
+            if s.id == 0 || s.level != level { continue }
+            if s.merging { active += 1 }
+            n += 1
+        }
+        disk_varint(&mut buf, active)
+        disk_varint(&mut buf, n)
+        for s in segments {
+            if s.id == 0 || s.level != level { continue }
+            disk_varint(&mut buf, s.id)
+            disk_varint(&mut buf, s.first)
+            disk_varint(&mut buf, s.last)
+            if v2 {
+                disk_varint(&mut buf, s.origin)
+                disk_varint(&mut buf, s.end)
+                disk_varint(&mut buf, s.tombstones)
+                disk_varint(&mut buf, s.deleted)
+                disk_varint(&mut buf, s.entries)
+            }
+        }
+    }
+    db.rows[row].cells[1] = fts_blob(&mut db.pool, &buf)?
+    Ok(())
+}
+
+// Keep the first term >= cut and the remainder of this leaf. Later terms
+// retain their delta-coded offsets and their common-prefix lengths. A
+// continuation before the first term belongs to an already consumed key.
+fn fts_trim_leaf(pool: &mut Pool, page: Cell, cut: &FtsToken) -> Result<Cell, Error> {
+    let buf = data(page)
+    if buf.len() < 4 { return Err(malformed()) }
+    let limit = bytes.get_u16be(buf, 2) as usize
+    if limit < 4 || limit > buf.len() { return Err(malformed()) }
+    if limit == buf.len() { return Ok(NIL) }
+    var cursor = limit
+    var start = disk_read_varint(buf, &mut cursor)? as usize
+    var key: [u8; >..<] = []
+    while start < limit {
+        var at = start
+        let keep = if key.len() == 0 { 0 as u64 } else { disk_read_varint(buf, &mut at)? }
+        let length = disk_read_varint(buf, &mut at)?
+        if keep > key.len() as u64 || length == 0 || at > limit || length > (limit - at) as u64 { return Err(malformed()) }
+        while key.len() > keep as usize { let _ = key.pop() }
+        key.extend(&buf[at..at + length as usize])
+        at += length as usize
+        if key[0] > cut.index || key[0] == cut.index && compare(literal(&key[1..key.len()]), cut.term) >= 0 {
+            if start == 4 { return Ok(page) }
+            var trimmed: [u8; >..] = []
+            for _i in 0..4 { trimmed.push(0) }
+            disk_varint(&mut trimmed, key.len() as u64)
+            trimmed.extend(&key)
+            let prefix = trimmed.len()
+            trimmed.extend(&buf[at..limit])
+            if trimmed.len() > 65535 { return Err(Error.TooLarge) }
+            bytes.set_u16be(&mut trimmed, 2, trimmed.len() as u16)
+            trimmed.push(4)
+            if cursor < buf.len() {
+                let delta = disk_read_varint(buf, &mut cursor)?
+                if delta < (at - start) as u64 { return Err(malformed()) }
+                disk_varint(&mut trimmed, delta - (at - start) as u64 + (prefix - 4) as u64)
+                trimmed.extend(&buf[cursor..buf.len()])
+            }
+            return fts_blob(pool, &trimmed)
+        }
+        if cursor == buf.len() { break }
+        let delta = disk_read_varint(buf, &mut cursor)?
+        if delta == 0 || delta > (limit - start) as u64 { return Err(malformed()) }
+        start += delta as usize
+    }
+    Ok(NIL)
+}
+
+fn fts_trim_input(db: &mut Store, blocks: usize, s: &mut FtsSegment, cut: &FtsToken) -> Result<(), Error> {
+    if s.first == 0 { return Ok(()) }
+    for i in 0..db.nr {
+        if db.rows[i].table != blocks { continue }
+        let id = db.rows[i].id as u64
+        if id >> 37 != s.id || id & (1 << 36) != 0 { continue }
+        let page = id & 0x7fffffff
+        if page < s.first { continue }
+        let retained = fts_trim_leaf(&mut db.pool, db.rows[i].cells[1], cut)?
+        if retained.kind != Kind.Null {
+            s.first = page
+            db.rows[i].cells[1] = retained
+            return Ok(())
+        }
+    }
+    s.first = 0
+    s.last = 0
+    Ok(())
+}
+
+fn fts_drop_inputs(db: &mut Store, blocks: usize, idx: usize, segments: &[FtsSegment], level: usize, complete: bool) {
+    var dst: usize = 0
+    for i in 0..db.nr {
+        let r = &db.rows[i]
+        var drop = false
+        if r.table == blocks || r.table == idx {
+            let id = r.id as u64
+            let sid = if r.table == blocks { (id >> 37) & 65535 } else { r.cells[0].i as u64 }
+            for s in segments {
+                if s.id != sid || !s.merging || s.level != level { continue }
+                drop = complete || r.table == blocks && id >> 37 == sid && id & (1 << 36) == 0 && (id & 0x7fffffff) < s.first
+                break
+            }
+        }
+        if drop { continue }
+        if dst != i { db.rows[dst] = db.rows[i] }
+        dst += 1
+    }
+    db.nr = dst
+}
+
+fn fts_merge_level(segments: &mut [FtsSegment], threshold: usize, force: bool) -> usize {
+    var counts: [usize; 64] = [0; 64]
+    var active = NO
+    for s in segments {
+        if s.merging { active = s.level }
+        counts[s.level] += 1
+    }
+    if active != NO { return active }
+    if force && (segments.len() > 1 || segments.len() == 1 && segments[0].tombstones != 0) {
+        // Negative rank requests an optimization run, including segments
+        // below the usermerge threshold. Oldest segments come first.
+        vec.sort(segments, fn(a: FtsSegment, b: FtsSegment) -> bool { a.order < b.order })
+        let level = segments[0].level
+        for i in 0..segments.len() {
+            segments[i].level = level
+            segments[i].merging = true
+        }
+        return level
+    }
+    var level = NO
+    for i in 0..64 {
+        if counts[i] >= threshold && (level == NO || counts[i] > counts[level]) { level = i }
+    }
+    if level != NO {
+        for i in 0..segments.len() { if segments[i].level == level { segments[i].merging = true } }
+    }
+    level
+}
+
+fn fts_merge(db: &mut Store, table: usize, rank: i64, auto: usize = 0) -> Result<i32, Error> {
+    if rank == 0 { return Ok(0) }
+    let t = &db.tables[table]
+    let blocks = shadow_number(db, t, "_data")?
+    let idx = shadow_number(db, t, "_idx")?
+    let structure = locate_row(db, blocks, 10)
+    if structure == NO { return Err(malformed()) }
+    var segments: [FtsSegment; >..] = []
+    fts_segments(data(db.rows[structure].cells[1]), t.fts_delete, &mut segments)?
+    let threshold = if auto == 0 { fts_config_int(db, table, "usermerge", 4)? as usize } else { auto }
+    var active = false
+    for s in segments { if s.merging { active = true } }
+    let level = fts_merge_level(&mut segments, threshold, rank < 0)
+    if level == NO { return Ok(0) }
+    var output = NO
+    var retain = false
+    var origin: u64 = 0
+    var end: u64 = 0
+    for i in 0..segments.len() {
+        let s = &segments[i]
+        if active && s.level == level + 1 { output = i }
+        if s.level == level && s.merging {
+            if origin == 0 { origin = s.origin }
+            end = s.end
+        }
+    }
+    if active && output == NO { return Err(malformed()) }
+    for i in 0..segments.len() {
+        if i != output && segments[i].level > level { retain = true }
+    }
+    var docs: [FtsOffsets; >..] = []
+    if t.fts_delete {
+        let sizes = shadow_number(db, t, "_docsize")?
+        for i in 0..db.nr {
+            let row = &db.rows[i]
+            if row.table == sizes { docs.push(FtsOffsets { id: row.id, origin: row.cells[2].i as u64, base: [0; MAX_COLUMNS + 1] }) }
+        }
+        vec.sort(&mut docs, fn(a: FtsOffsets, b: FtsOffsets) -> bool { a.id < b.id })
+    }
+    var tokens: [FtsToken; >..] = []
+    var scratch = db.pool
+    let _ = fts_read_index(db, table, &mut scratch, &docs, &mut tokens, true)?
+    db.pool = scratch
+    // A segment order is a level and an 11-bit ordinal. The level
+    // recorded on a token precedes any negative-rank optimization.
+    var selected: [u64; 65 * 32] = [0; 65 * 32]
+    for s in segments {
+        if s.merging && s.level == level { selected[s.order / 64] |= 1 << (s.order % 64) }
+    }
+    var used: usize = 0
+    for i in 0..tokens.len() {
+        let order = tokens[i].start
+        if selected[order / 64] & (1 << (order % 64)) == 0 { continue }
+        tokens[used] = tokens[i]
+        used += 1
+    }
+    let n = fts_visible(&mut tokens[0..used], retain)
+    if output == NO {
+        output = segments.len()
+        let id = fts_next_segment(&segments)?
+        segments.push(FtsSegment { id: id, level: level + 1, origin: origin, end: end, ..FTS_NEW_SEGMENT })
+    }
+    let limit = if rank < 0 { 0 -% (rank as usize) } else { rank as usize }
+    let budget = fts_config_int(db, table, "pgsz", 4050)?.min(65500) as usize
+    let before = db.nr
+    let (page, done) = fts_leaves(db, blocks, idx, budget, &tokens[0..n], t.fts_detail, segments[output].id, segments[output].last as usize, limit)?
+    // total_changes() is the public progress signal for a merge loop.
+    // Count inserts into _data and _idx, the structure update, removal
+    // of spent pages and replacement of each remaining input head.
+    let after = db.nr
+    var work = 1 + after - before
+    segments[output].last = page as u64
+    if done < n {
+        for i in 0..segments.len() {
+            if segments[i].level == level && segments[i].merging {
+                fts_trim_input(db, blocks, &mut segments[i], &tokens[done])?
+                if segments[i].first != 0 { work += 2 }
+            }
+        }
+    }
+    fts_drop_inputs(db, blocks, idx, &segments, level, done == n)
+    if done == n {
+        for i in 0..segments.len() {
+            if segments[i].level != level || !segments[i].merging { continue }
+            if segments[i].deleted > segments[i].entries { return Err(malformed()) }
+            segments[output].entries +%= segments[i].entries - segments[i].deleted
+            segments[i].id = 0
+        }
+        if page == 0 { segments[output].id = 0 }
+    }
+    fts_save_segments(db, blocks, t.fts_delete, &segments)?
+    Ok((work + after - db.nr) as i32)
+}
+
+// Compare the previous content shadow with the materialized SQL rows.
+// A statement adding only new rowids needs one new level-zero segment.
+// Replacements, deletions and external content still require a rebuild.
+fn fts_insertions(db: &Store, table: usize, content: usize, sizes: usize, existing: &mut [bool; >..]) -> bool {
+    let t = &db.tables[table]
+    if fts_external(t) { return false }
+    let prior = if content != NO { content } else { sizes }
+    var rows: [usize; >..] = []
+    var shadow: [usize; >..] = []
+    for i in 0..db.nr {
+        existing.push(false)
+        if db.rows[i].table == table { rows.push(i) }
+        if db.rows[i].table == prior { shadow.push(i) }
+    }
+    if rows.len() <= shadow.len() { return false }
+    vec.sort(&mut rows, fn(a: usize, b: usize) -> bool { db.rows[a].id < db.rows[b].id })
+    vec.sort(&mut shadow, fn(a: usize, b: usize) -> bool { db.rows[a].id < db.rows[b].id })
+    var j: usize = 0
+    for i in shadow {
+        let old = &db.rows[i]
+        while j < rows.len() && db.rows[rows[j]].id < old.id { j += 1 }
+        if j == rows.len() || db.rows[rows[j]].id != old.id { return false }
+        let row = &db.rows[rows[j]]
+        if content == NO {
+            if row.cells[t.count].kind != Kind.Blob { return false }
+        } else {
+            for k in 0..t.count {
+                if row.cells[k].kind != old.cells[k + 1].kind || compare(row.cells[k], old.cells[k + 1]) != 0 { return false }
+            }
+        }
+        existing[rows[j]] = true
+        j += 1
+    }
+    true
+}
+
+fn fts_append_segment(db: &mut Store, table: usize, blocks: usize, segments: &mut [FtsSegment; >..], id: u64, origin: u64, entries: usize, pages: usize) -> Result<(), Error> {
+    if pages == 0 { return Ok(()) }
+    let v2 = db.tables[table].fts_delete
+    let row = locate_row(db, blocks, 10)
+    if row == NO { return Err(malformed()) }
+    let old = data(db.rows[row].cells[1])
+    var at: usize = if v2 { 8 } else { 4 }
+    let levels = disk_read_varint(old, &mut at)?
+    let _ = disk_read_varint(old, &mut at)?
+    let prior = disk_read_varint(old, &mut at)?
+    var level_zero: usize = 1
+    for s in segments { if s.level == 0 { level_zero += 1 } }
+    segments.push(FtsSegment { id: id, origin: origin, end: origin, last: pages as u64, entries: entries as u64, ..FTS_NEW_SEGMENT })
+    let auto = fts_config_int(db, table, "automerge", 4)?
+    let crisis = fts_config_int(db, table, "crisismerge", 16)?
+    let written = if auto == 0 { 0 as u64 } else { pages as u64 }
+    fts_save_segments(db, blocks, v2, segments, written)?
+    if level_zero >= (if crisis < 2 { 16 as usize } else { crisis as usize }) {
+        let _ = fts_merge(db, table, 2147483647, 2)?
+        return Ok(())
+    }
+    let units = (prior % 64 + written) / 64
+    if units != 0 {
+        let work = units * 64 * levels.max(1)
+        let _ = fts_merge(db, table, work as i64, if auto == 1 { 4 } else { auto as usize })?
+    }
+    Ok(())
+}

@@ -1,0 +1,158 @@
+use sqlite
+use std.os.file
+use std.os.path
+use std.os.temp
+
+fn saved_position(db: &mut sqlite.Database) -> i64 {
+    var stmt = sqlite.query(db, "SELECT position FROM editor").unwrap()
+    assert(sqlite.step(&mut stmt).unwrap())
+    let position = sqlite.integer(&stmt, 0).unwrap()
+    assert(!sqlite.step(&mut stmt).unwrap())
+    sqlite.finalize(stmt).unwrap()
+    position
+}
+
+fn expect_code(e: sqlite.Error, code: i32) {
+    match e {
+        sqlite.Error.Sqlite(info) => assert(info.code == code && (info.extended & 255) == code),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn editor_state_reopens() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-sqlite-", fn(root: &[u8]) {
+        path.join(&mut name, root, "editor state.db")
+        match sqlite.open(&name, mode = sqlite.Mode.ReadWrite) {
+            Ok(unexpected) => {
+                sqlite.close(unexpected).unwrap()
+                assert(false)
+            }
+            Err(e) => expect_code(e, 14), // SQLITE_CANTOPEN
+        }
+        assert(!file.exists(&name))
+
+        var db = sqlite.open(&name).unwrap()
+        assert(!sqlite.readonly(&db))
+        assert(sqlite.autocommit(&db))
+        sqlite.begin(&mut db).unwrap()
+        assert(!sqlite.autocommit(&db))
+        sqlite.exec(&mut db, "CREATE TABLE editor(position INTEGER); INSERT INTO editor VALUES (87)").unwrap()
+        sqlite.commit(&mut db).unwrap()
+        assert(sqlite.autocommit(&db))
+        sqlite.begin(&mut db, mode = sqlite.Transaction.Exclusive).unwrap()
+        sqlite.exec(&mut db, "UPDATE editor SET position = 12").unwrap()
+        assert(saved_position(&mut db) == 12)
+        sqlite.rollback(&mut db).unwrap()
+        assert(sqlite.autocommit(&db))
+        assert(saved_position(&mut db) == 87)
+        sqlite.close(db).unwrap()
+
+        // Closing with a pending transaction rolls back its changes.
+        var writer = sqlite.open(&name, mode = sqlite.Mode.ReadWrite).unwrap()
+        sqlite.begin(&mut writer).unwrap()
+        sqlite.exec(&mut writer, "DELETE FROM editor").unwrap()
+        sqlite.close(writer).unwrap()
+
+        var reader = sqlite.open(&name, mode = sqlite.Mode.ReadOnly).unwrap()
+        assert(sqlite.readonly(&reader))
+        match sqlite.exec(&mut reader, "UPDATE editor SET position = 0") {
+            Ok(_) => assert(false),
+            Err(e) => expect_code(e, 8), // SQLITE_READONLY
+        }
+        assert(saved_position(&mut reader) == 87)
+        sqlite.close(reader).unwrap()
+    }).unwrap()
+}
+
+#[test]
+fn wal_snapshot_and_busy_writer() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-sqlite-", fn(root: &[u8]) {
+        path.join(&mut name, root, "shared.db")
+        var a = sqlite.open(&name).unwrap()
+        sqlite.exec(&mut a, "PRAGMA journal_mode=WAL; CREATE TABLE editor(position INTEGER); INSERT INTO editor VALUES (1)").unwrap()
+        var b = sqlite.open(&name, mode = sqlite.Mode.ReadWrite).unwrap()
+        sqlite.busy_timeout(&mut b, 1).unwrap()
+        sqlite.begin(&mut a, mode = sqlite.Transaction.Immediate).unwrap()
+        sqlite.exec(&mut a, "UPDATE editor SET position = 2").unwrap()
+        match sqlite.begin(&mut b, mode = sqlite.Transaction.Immediate) {
+            Ok(_) => assert(false),
+            Err(e) => expect_code(e, 5), // SQLITE_BUSY
+        }
+        assert(sqlite.autocommit(&b))
+
+        // A WAL reader holds the original snapshot across a writer's commit.
+        sqlite.begin(&mut b).unwrap()
+        assert(saved_position(&mut b) == 1)
+        sqlite.commit(&mut a).unwrap()
+        assert(saved_position(&mut b) == 1)
+        sqlite.commit(&mut b).unwrap()
+        assert(saved_position(&mut b) == 2)
+
+        sqlite.begin(&mut b, mode = sqlite.Transaction.Immediate).unwrap()
+        sqlite.exec(&mut b, "UPDATE editor SET position = 3").unwrap()
+        sqlite.commit(&mut b).unwrap()
+        assert(saved_position(&mut a) == 3)
+        sqlite.close(b).unwrap()
+        sqlite.close(a).unwrap()
+    }).unwrap()
+}
+
+#[test]
+fn nested_savepoints_and_statement_snapshot() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE editor(position); INSERT INTO editor VALUES(10); SAVEPOINT root; SAVEPOINT x; UPDATE editor SET position=20; SAVEPOINT x; UPDATE editor SET position=30").unwrap()
+    assert(!sqlite.autocommit(&db))
+    sqlite.exec(&mut db, "ROLLBACK TO x").unwrap()
+    assert(saved_position(&mut db) == 20)
+    sqlite.exec(&mut db, "RELEASE x; ROLLBACK TRANSACTION TO SAVEPOINT x").unwrap()
+    assert(saved_position(&mut db) == 10)
+    sqlite.exec(&mut db, "UPDATE editor SET position=40; RELEASE SAVEPOINT root").unwrap()
+    assert(sqlite.autocommit(&db) && saved_position(&mut db) == 40)
+    assert(sqlite.exec(&mut db, "ROLLBACK TO missing").is_err())
+    sqlite.exec(&mut db, "BEGIN; SAVEPOINT x; UPDATE editor SET position=50; ROLLBACK TO x; COMMIT").unwrap()
+    assert(saved_position(&mut db) == 40)
+    sqlite.close(db).unwrap()
+}
+
+fn check_recovery(name: &[u8], log: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "PRAGMA journal_mode=WAL; CREATE TABLE editor(position INTEGER); INSERT INTO editor VALUES(12)").unwrap()
+    sqlite.close(db).unwrap()
+    assert(file.exists(log))
+    // An incomplete next frame cannot change the prior commit.
+    file.append_all(log, b"\x00\x00\x00\x01").unwrap()
+    var recovered = sqlite.open(name).unwrap()
+    assert(saved_position(&mut recovered) == 12)
+    assert(sqlite.checkpoint(&mut recovered).unwrap() >= 2 && !file.exists(log))
+    assert(saved_position(&mut recovered) == 12)
+    sqlite.exec(&mut recovered, "UPDATE editor SET position=13; PRAGMA wal_checkpoint(TRUNCATE)").unwrap()
+    assert(!file.exists(log))
+    assert(saved_position(&mut recovered) == 13)
+    sqlite.exec(&mut recovered, "UPDATE editor SET position=14").unwrap()
+    sqlite.close(recovered).unwrap()
+
+    // A damaged committed generation cannot be mistaken for an empty WAL.
+    var bytes: [u8; >..] = []
+    let _ = file.read_to(log, &mut bytes).unwrap()
+    bytes[70] ^= 1
+    file.write_all(log, &bytes).unwrap()
+    match sqlite.open(name) {
+        Ok(bad) => { sqlite.close(bad).unwrap(); assert(false) }
+        Err(e) => expect_code(e, 11),
+    }
+    assert(file.exists(log))
+}
+
+#[test]
+fn wal_checksums_and_checkpoint() {
+    var name: [u8; >..] = []
+    var log: [u8; >..] = []
+    temp.with_dir("gyr-wal-", fn(root: &[u8]) {
+        path.join(&mut name, root, "editor.db")
+        path.join(&mut log, root, "editor.db-wal")
+        check_recovery(&name, &log)
+    }).unwrap()
+}

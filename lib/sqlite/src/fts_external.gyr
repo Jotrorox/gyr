@@ -1,0 +1,123 @@
+// SQLite's external-content FTS5 tables have no private content shadow.
+// Only document ids present in _docsize are indexed. An ordinary scan
+// reads the source, including rows inserted before the index was built.
+use std.str
+
+fn fts_external(t: &Table) -> bool {
+    t.module == FTS5 && t.module_name.kind == Kind.Text && t.module_name.len != 0
+}
+
+fn fts_external_rows(db: &Store, table: usize, rows: &mut [Row; >..], indexed: bool) -> Result<(), Error> {
+    let t = &db.tables[table]
+    let source = find_table(db, data(t.module_name))
+    if source == NO || db.tables[source].module != 0 || db.tables[source].shadow { return Err(sql_error(1, "invalid external FTS5 content table")) }
+    let base = &db.tables[source]
+    let key = if t.module_args.kind == Kind.Null { literal("rowid") } else { t.module_args }
+    let id_col = find_column(base, data(key))
+    if id_col == NO && !row_id(base, data(key)) { return Err(sql_error(1, "no such FTS5 content rowid")) }
+    var cols: [usize; ..MAX_COLUMNS] = []
+    for j in 0..t.count {
+        let k = find_column(base, data(t.cols[j].name))
+        if k == NO && !row_id(base, data(t.cols[j].name)) { return Err(sql_error(1, "no such FTS5 content column")) }
+        cols.push(k)
+    }
+    let sizes = if indexed { shadow_number(db, t, "_docsize")? } else { NO }
+    var expected: usize = 0
+    for i in 0..db.nr {
+        let row = &db.rows[i]
+        if row.table == sizes { expected += 1 }
+        if row.table != source { continue }
+        if id_col != NO && row.cells[id_col].kind != Kind.Integer { return Err(sql_error(20, "invalid external FTS5 rowid")) }
+        let id = if id_col == NO { row.id } else { row.cells[id_col].i }
+        if indexed && locate_row(db, sizes, id) == NO { continue }
+        var copy = Row { table: table, id: id, ..EMPTY_ROW }
+        for j in 0..cols.len() {
+            copy.cells[j] = if cols[j] == NO { int_cell(row.id) } else { row.cells[cols[j]] }
+        }
+        rows.push(copy)
+    }
+    if indexed && rows.len() != expected { return Err(sql_error(11, "external FTS5 content is out of sync")) }
+    Ok(())
+}
+
+fn fts_remove_rows(db: &mut Store, table: usize, all: bool, id: i64) {
+    var dst: usize = 0
+    for i in 0..db.nr {
+        if db.rows[i].table == table && (all || db.rows[i].id == id) { continue }
+        if dst != i { db.rows[dst] = db.rows[i] }
+        dst += 1
+    }
+    db.nr = dst
+}
+
+fn fts_refresh(db: &mut Store, table: usize) -> Result<(), Error> {
+    var rows: [Row; >..] = []
+    fts_external_rows(db, table, &mut rows, false)?
+    fts_remove_rows(db, table, true, 0)
+    if rows.len() > MAX_ROWS - db.nr { return Err(Error.TooLarge) }
+    for row in rows {
+        db.rows[db.nr] = row
+        db.nr += 1
+    }
+    Ok(())
+}
+
+// An isolated index maintenance operation has already updated its shadow
+// tables. Skip the ordinary full rebuild so a partial merge can resume.
+fn fts_command(db: &mut Store, q: &mut Context, row: &Row, generate: bool) -> Result<(), Error> {
+    let t = &db.tables[row.table]
+    let command = data(row.cells[t.count])
+    if str.eq_ignore_case(command, "integrity-check") {
+        if q.changes != 0 { return Err(sql_error(1, "integrity-check requires an isolated statement")) }
+        fts_integrity(db, row.table, q.fts.command_rank == 1)?
+        q.fts.verified = true
+    } else if !fts_contentless(t) && str.eq_ignore_case(command, "rebuild") {
+        if fts_external(t) { fts_refresh(db, row.table)? }
+    } else if (fts_external(t) || fts_contentless(t)) && str.eq_ignore_case(command, "delete-all") {
+        fts_remove_rows(db, row.table, true, 0)
+    } else if (fts_external(t) || fts_contentless(t) && !t.fts_delete) && str.eq_ignore_case(command, "delete") {
+        if generate { return Err(sql_error(20, "missing external FTS5 rowid")) }
+        fts_remove_rows(db, row.table, false, row.id)
+    } else if str.eq_ignore_case(command, "merge") {
+        if q.changes == 0 {
+            q.total = q.total +% fts_merge(db, row.table, q.fts.command_rank)?
+            q.fts.verified = true
+        }
+    } else if !str.eq_ignore_case(command, "optimize") {
+        let setting = fts_setting(command, q.fts.command_rank)
+        if setting.kind == Kind.Null { return Err(sql_error(1, "unsupported FTS5 command or invalid parameter")) }
+        fts_write_setting(db, row.table, setting, q.fts.command_rank)?
+        q.fts.verified = true
+    }
+    q.last_id = 0
+    q.changes += 1
+    q.total = q.total +% 1
+    Ok(())
+}
+
+fn fts_plain_scan(q: &Context, t: &Table) -> bool {
+    if !fts_external(t) { return false }
+    var referenced = false
+    for i in 1..q.ntok {
+        if is(q, i, "match") { return false }
+        if source_position(q, i) && identifier(q, i) && str.eq_ignore_case(word(q, i), data(t.name)) {
+            if is(q, i + 1, "(") { return false }
+            referenced = true
+        }
+    }
+    referenced
+}
+
+fn fts_needs_scan(db: &Store, q: &Context) -> bool {
+    for i in 0..db.nt {
+        if fts_plain_scan(q, &db.tables[i]) { return true }
+    }
+    false
+}
+
+fn fts_scan_sources(db: &mut Store, q: &Context) -> Result<(), Error> {
+    for i in 0..db.nt {
+        if fts_plain_scan(q, &db.tables[i]) { fts_refresh(db, i)? }
+    }
+    Ok(())
+}

@@ -58,3 +58,18 @@ pub fn next_identity() -> u64 {
     unlock(&IDENTITIES.lock)
     id
 }
+
+// A queue holding one token can guard a resource shared by independent
+// workers. Only the first caller supplies the initial token. Keep a
+// separate per-type marker so an empty queue while the token is in use
+// never causes a second initialization. No worker waits with the lock held.
+struct Initialized<T> { ready: bool }
+static INITIALIZE: shared Handoff = Handoff.new()
+pub fn take_or_init<T>(initial: T) -> T {
+    lock(&INITIALIZE.word)
+    var marker = Initialized<T> { ready: true }
+    let started = qpoll(&mut marker)
+    qput(marker)
+    unlock(&INITIALIZE.word)
+    if started { qget<T>() } else { initial }
+}

@@ -1,0 +1,103 @@
+use sqlite
+use std.os.path
+use std.os.temp
+use std.str
+
+fn seq_value(db: &mut sqlite.Database, query: &[u8]) -> i64 {
+    var s = sqlite.query(db, query).unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    let value = sqlite.integer(&s, 0).unwrap()
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    value
+}
+
+#[test]
+fn autoincrement_survives_reopen() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-seq-", fn(root: &[u8]) {
+        path.join(&mut name, root, "notes.db")
+        var db = sqlite.open(&name).unwrap()
+        sqlite.exec(&mut db, "CREATE TABLE notes(id INTEGER PRIMARY KEY AUTOINCREMENT, value ANY UNIQUE) STRICT").unwrap()
+        assert(seq_value(&mut db, "SELECT count(*) FROM sqlite_sequence") == 0)
+        sqlite.exec(&mut db, "INSERT INTO notes VALUES(-2,'0012')").unwrap()
+        assert(seq_value(&mut db, "SELECT seq FROM sqlite_sequence WHERE name='notes'") == 0)
+        sqlite.exec(&mut db, "INSERT INTO notes(value) VALUES(12),('draft')").unwrap()
+        assert(sqlite.last_insert_rowid(&db) == 2 && sqlite.changes(&db) == 2)
+        sqlite.exec(&mut db, "DELETE FROM notes WHERE id=2; INSERT OR IGNORE INTO notes(value) VALUES(12)").unwrap()
+        assert(sqlite.changes(&db) == 0 && sqlite.total_changes(&db) == 4)
+        sqlite.exec(&mut db, "INSERT INTO notes(value) VALUES(12) ON CONFLICT(value) DO UPDATE SET value=13").unwrap()
+        assert(seq_value(&mut db, "SELECT seq FROM sqlite_sequence") == 4)
+        assert(sqlite.exec(&mut db, "INSERT INTO notes(value) VALUES('good'),(13)").is_err())
+        sqlite.exec(&mut db, "BEGIN; INSERT INTO notes VALUES(81,'tmp'); ROLLBACK; SAVEPOINT s; INSERT INTO notes DEFAULT VALUES; ROLLBACK TO s; RELEASE s").unwrap()
+        sqlite.exec(&mut db, "ALTER TABLE notes ADD tag TEXT DEFAULT 'ok'").unwrap()
+        sqlite.close(db).unwrap()
+        var saved = sqlite.open(&name).unwrap()
+        sqlite.exec(&mut saved, "INSERT INTO notes DEFAULT VALUES").unwrap()
+        assert(sqlite.last_insert_rowid(&saved) == 5)
+        assert(seq_value(&mut saved, "SELECT count(*) FROM notes WHERE value='0012' AND tag='ok'") == 1)
+        assert(sqlite.exec(&mut saved, "UPDATE notes SET tag=X'ab'").is_err())
+        sqlite.exec(&mut saved, "UPDATE sqlite_sequence SET seq=100; INSERT INTO notes DEFAULT VALUES").unwrap()
+        assert(sqlite.last_insert_rowid(&saved) == 101)
+        sqlite.exec(&mut saved, "DELETE FROM sqlite_sequence; DELETE FROM notes; INSERT INTO notes DEFAULT VALUES").unwrap()
+        assert(sqlite.last_insert_rowid(&saved) == 1)
+        sqlite.exec(&mut saved, "DROP TABLE notes").unwrap()
+        assert(seq_value(&mut saved, "SELECT count(*) FROM sqlite_sequence") == 0)
+        assert(sqlite.exec(&mut saved, "DROP TABLE sqlite_sequence").is_err())
+        sqlite.close(saved).unwrap()
+    }).unwrap()
+}
+
+#[test]
+fn autoincrement_maximum_and_ordinary_rowid() {
+    var db = sqlite.memory().unwrap()
+    assert(sqlite.exec(&mut db, "CREATE TABLE bad(id INT PRIMARY KEY AUTOINCREMENT)").is_err())
+    assert(sqlite.exec(&mut db, "CREATE TABLE bad(id INTEGER AUTOINCREMENT)").is_err())
+    sqlite.exec(&mut db, "CREATE TABLE a(id INTEGER, PRIMARY KEY(id AUTOINCREMENT)); INSERT INTO a VALUES(9223372036854775807); DELETE FROM a").unwrap()
+    match sqlite.exec(&mut db, "INSERT INTO a DEFAULT VALUES") {
+        Err(e) => expect_code(e, 13),
+        Ok(_) => assert(false),
+    }
+    sqlite.exec(&mut db, "INSERT INTO a VALUES(1); UPDATE a SET id=2").unwrap()
+    assert(seq_value(&mut db, "SELECT seq FROM sqlite_sequence") == 9223372036854775807)
+    sqlite.exec(&mut db, "CREATE TABLE b(id INTEGER PRIMARY KEY); INSERT INTO b VALUES(9223372036854775807); INSERT INTO b DEFAULT VALUES").unwrap()
+    assert(sqlite.last_insert_rowid(&db) > 0 && sqlite.last_insert_rowid(&db) < 9223372036854775807)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn strict_column_rules() {
+    var db = sqlite.memory().unwrap()
+    assert(sqlite.exec(&mut db, "CREATE TABLE bad(k) STRICT").is_err())
+    assert(sqlite.exec(&mut db, "CREATE TABLE bad(k VARCHAR(10)) STRICT").is_err())
+    sqlite.exec(&mut db, "CREATE TABLE x(i int PRIMARY KEY, f real, s text, b blob, a any) STRICT").unwrap()
+    sqlite.exec(&mut db, "CREATE VIEW visible AS SELECT i FROM x").unwrap()
+    assert(sqlite.exec(&mut db, "CREATE TABLE visible(i)").is_err())
+    assert(sqlite.exec(&mut db, "CREATE INDEX visible ON x(i)").is_err())
+    assert(sqlite.exec(&mut db, "DROP TABLE IF EXISTS visible").is_err())
+    assert(sqlite.exec(&mut db, "ALTER TABLE x ADD v NUMERIC").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO x DEFAULT VALUES").is_err())
+    sqlite.exec(&mut db, "INSERT INTO x VALUES('1.',20,123,X'02','00123')").unwrap()
+    var s = sqlite.query(&mut db, "SELECT i,typeof(f),s,a FROM x").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(sqlite.integer(&s, 0).unwrap() == 1 && str.eq(sqlite.text(&s, 1).unwrap(), "real"))
+    assert(str.eq(sqlite.text(&s, 2).unwrap(), "123") && str.eq(sqlite.text(&s, 3).unwrap(), "00123"))
+    sqlite.finalize(s).unwrap()
+    assert(sqlite.exec(&mut db, "INSERT OR IGNORE INTO x(i) VALUES(1.25)").is_err())
+    assert(sqlite.exec(&mut db, "UPDATE x SET f='1x'").is_err())
+    assert(sqlite.exec(&mut db, "UPDATE x SET s=X'AB'").is_err())
+    assert(sqlite.exec(&mut db, "UPDATE x SET b='not a blob'").is_err())
+    sqlite.exec(&mut db, "CREATE TABLE ordinary(a ANY); INSERT INTO ordinary VALUES('00123')").unwrap()
+    assert(seq_value(&mut db, "SELECT a FROM ordinary") == 123)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn trigger_sees_previous_sequence() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE z(id INTEGER PRIMARY KEY AUTOINCREMENT, v); CREATE TABLE y(v); CREATE TRIGGER a AFTER INSERT ON z BEGIN INSERT INTO y SELECT seq FROM sqlite_sequence WHERE name='z'; END; INSERT INTO z(v) VALUES('a'),('b'); INSERT INTO z(v) VALUES('c'),('d')").unwrap()
+    assert(seq_value(&mut db, "SELECT count(*) FROM y") == 2)
+    assert(seq_value(&mut db, "SELECT sum(v) FROM y") == 4)
+    assert(seq_value(&mut db, "SELECT seq FROM sqlite_sequence") == 4)
+    sqlite.close(db).unwrap()
+}

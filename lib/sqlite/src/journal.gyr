@@ -1,0 +1,341 @@
+// SQLite format 3 rollback journals. For a full-image rewrite every old
+// page may change. Save all of them before touching the database inode.
+use std.bytes
+use os.file
+use os.path as paths
+use os.sys
+use hal.host.Fd
+use hal.host
+use os.clock
+
+const PENDING_BYTE: u64 = 0x40000000
+const JOURNAL_MAGIC: u64 = 0xd9d505f920a163d7
+const SECTOR: usize = 4096
+
+fn open_main(path: &[u8], write: bool) -> Result<Fd, Error> {
+    let p = match sys.cpath(path) {
+        Ok(v) => v,
+        Err(_) => return Err(io_failure()),
+    }
+    let fd = match sys.open(sys.first(&p), if write { sys.O_RDWR } else { sys.O_RDONLY }, 0) {
+        Ok(v) => v,
+        Err(_) => return Err(io_failure()),
+    }
+    Ok(fd)
+}
+
+fn database_fd(path: &[u8], write: bool) -> Result<Fd, Error> {
+    let fd = open_main(path, write)?
+    // A writer needs the whole lock-byte range. Readers share the
+    // SHARED range, which does not overlap a RESERVED writer.
+    let start = if write { PENDING_BYTE } else { PENDING_BYTE + 2 }
+    if let Err(e) = range_lock(&fd, start, PENDING_BYTE + 512 - start, write) {
+        let _ = sys.close(fd)
+        if e.code == sys.EAGAIN || e.code == sys.EACCES { return Err(locked_error()) }
+        return Err(io_failure())
+    }
+    Ok(fd)
+}
+
+fn wait_range(fd: &Fd, offset: u64, len: u64, write: bool, ms: i32) -> Result<(), Error> {
+    let start = clock.monotonic_ns()
+    loop {
+        match range_lock(fd, offset, len, write) {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                if e.code != sys.EAGAIN && e.code != sys.EACCES { return Err(io_failure()) }
+                if clock.monotonic_ns() - start >= ms as u64 * 1000000 { return Err(locked_error()) }
+                clock.sleep(1.ms())
+            }
+        }
+    }
+}
+
+// SQLite rollback-mode transactions keep the shared range until the
+// transaction ends. RESERVED excludes other writers but permits readers.
+// An EXCLUSIVE transaction holds all three ranges from the outset.
+fn lock_snapshot(c: &mut Connection, write: bool, exclusive: bool) -> Result<(), Error> {
+    if c.immutable || !RANGE_LEASES || c.len == 0 || c.main_wal { return Ok(()) }
+    let fd = if c.lease { host.fd_from_raw(c.lease_fd) } else { open_main(&c.path[0..c.len], !c.readonly)? }
+    var result: Result<(), Error> = Ok(())
+    if exclusive {
+        result = wait_range(&fd, PENDING_BYTE, 512, true, c.timeout)
+    } else {
+        if !c.lease { result = wait_range(&fd, PENDING_BYTE + 2, 510, false, c.timeout) }
+        if write && result.is_ok() { result = wait_range(&fd, PENDING_BYTE + 1, 1, true, c.timeout) }
+    }
+    if result.is_err() && !c.lease {
+        let _ = sys.close(fd)
+    } else {
+        c.lease_fd = host.fd_into_raw(fd)
+        c.lease = true
+    }
+    result
+}
+
+fn pin_snapshot(c: &mut Connection, write: bool, exclusive: bool) -> Result<(), Error> {
+    if !c.pinned {
+        refresh(c)?
+        lock_snapshot(c, write, exclusive)?
+        // A commit may have landed between refresh and the range lock.
+        // On success all outstanding deferred savepoints see that image.
+        refresh(c)?
+        for i in 0..c.depth {
+            free_store(c.points[i].image)
+            c.points[i].image = c.current
+            store(&mut c.current).refs += 1
+        }
+        c.pinned = true
+    } else if c.cache != 0 && c.len == 0 && c.original == 0 { refresh(c)? } else if write && c.original == 0 {
+        lock_snapshot(c, true, false)?
+        refresh(c)?
+    }
+    Ok(())
+}
+
+fn read_fd(fd: &Fd, image: &mut [u8; >..]) -> Result<(), Error> {
+    var buf: [u8; 16384] = [0; 16384]
+    loop {
+        let n = match sys.pread(fd, &mut buf, image.len() as u64) {
+            Ok(v) => v,
+            Err(_) => return Err(io_failure()),
+        }
+        if n == 0 { return Ok(()) }
+        if n > DISK_MAX - image.len() { return Err(Error.TooLarge) }
+        image.extend(&buf[0..n])
+    }
+}
+
+fn read_main(path: &[u8], image: &mut [u8; >..]) -> Result<(), Error> {
+    let fd = database_fd(path, false)?
+    var result = check_sidecars(path)
+    if result.is_ok() { result = read_fd(&fd, image) }
+    let _ = sys.close(fd)
+    result
+}
+
+fn write_main(fd: &Fd, image: &[u8]) -> Result<(), Error> {
+    var at: usize = 0
+    while at < image.len() {
+        let n = match sys.pwrite(fd, &image[at..image.len()], at as u64) {
+            Ok(v) => v,
+            Err(_) => return Err(io_failure()),
+        }
+        if n == 0 { return Err(io_failure()) }
+        at += n
+    }
+    if sys.ftruncate(fd, image.len() as u64).is_err() || sys.fsync(fd).is_err() { return Err(io_failure()) }
+    Ok(())
+}
+
+fn sync_parent(path: &[u8]) -> Result<(), Error> {
+    if !SYNC_DIRECTORY { return Ok(()) }
+    let parent = paths.dirname(path)
+    let flags = sys.O_DIRECTORY | sys.O_RDONLY
+    let opened = if parent.len() == 0 { file.open_with(".", flags, 0) } else { file.open_with(parent, flags, 0) }
+    let dir = match opened {
+        Ok(d) => d,
+        Err(_) => return Err(io_failure()),
+    }
+    let result = file.sync(&dir)
+    let _ = file.close(dir)
+    if result.is_err() { return Err(io_failure()) }
+    Ok(())
+}
+
+fn journal_sum(nonce: u32, page: &[u8]) -> u32 {
+    var sum = nonce
+    var i = page.len()
+    while i >= 200 {
+        i -= 200
+        sum +%= page[i] as u32
+    }
+    sum
+}
+
+fn make_journal(image: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    var salt: [u8; 4] = [0; 4]
+    if sys.try_random(&mut salt).is_err() { return Err(io_failure()) }
+    let nonce = bytes.get_u32be(&salt, 0)
+    if image.len() < 100 { return Err(malformed()) }
+    let raw = bytes.get_u16be(image, 16) as usize
+    let size: usize = if raw == 1 { 65536 } else { raw }
+    if size < 512 || size & (size - 1) != 0 || image.len() % size != 0 { return Err(malformed()) }
+    let pages = image.len() / size
+    for _i in 0..SECTOR { out.push(0) }
+    bytes.set_u64be(out, 0, JOURNAL_MAGIC)
+    bytes.set_u32be(out, 8, pages as u32)
+    bytes.set_u32be(out, 12, nonce)
+    bytes.set_u32be(out, 16, pages as u32)
+    bytes.set_u32be(out, 20, SECTOR as u32)
+    bytes.set_u32be(out, 24, size as u32)
+    for i in 0..pages {
+        let data = &image[i * size..(i + 1) * size]
+        let off = out.len()
+        for _k in 0..4 { out.push(0) }
+        out.extend(data)
+        for _k in 0..4 { out.push(0) }
+        bytes.set_u32be(out, off, (i + 1) as u32)
+        bytes.set_u32be(out, off + 4 + size, journal_sum(nonce, data))
+    }
+    Ok(())
+}
+
+fn journal_write(c: &Connection, fd: &Fd, image: &[u8], mode: u32, prior: u32) -> Result<(), Error> {
+    let path = &c.path[0..c.len]
+    check_sidecars(path)?
+    // A native writer could have recreated the WAL between our private
+    // checkpoint and obtaining EXCLUSIVE for a change of journal mode.
+    var log: [u8; ..PATH_BYTES] = []
+    log.extend(path)
+    log.extend("-wal")
+    if sidecar(&log)?.is_some() { return Err(locked_error()) }
+    var before: [u8; >..] = []
+    read_fd(fd, &mut before)?
+    if before.len() as u64 != c.size || before.len() < 100 || bytes.get_u32be(&before, 24) != prior {
+        return Err(sql_error(517, "database snapshot is stale"))
+    }
+    var journal: [u8; >..] = []
+    make_journal(&before, &mut journal)?
+    var name: [u8; ..PATH_BYTES] = []
+    name.extend(path)
+    name.extend("-journal")
+    if file.write_atomic_mode(&name, &journal, mode).is_err() { return Err(io_failure()) }
+    sync_parent(path)?
+    if write_main(fd, image).is_err() || file.remove(&name).is_err() {
+        // Leave the synced preimage in place if immediate rollback fails.
+        if write_main(fd, &before).is_ok() { let _ = file.remove(&name) }
+        return Err(io_failure())
+    }
+    // Unlink is the commit point. A subsequent directory sync error
+    // cannot be reported as if the transaction were still uncommitted.
+    let _ = sync_parent(path)
+    Ok(())
+}
+
+fn commit_rollback_mode(c: &Connection, image: &[u8], mode: u32, prior: u32) -> Result<(), Error> {
+    if !RANGE_LEASES {
+        let fd = database_fd(&c.path[0..c.len], true)?
+        let result = journal_write(c, &fd, image, mode, prior)
+        let _ = sys.close(fd)
+        return result
+    }
+    let fd = if c.lease { host.fd_from_raw(c.lease_fd) } else { open_main(&c.path[0..c.len], true)? }
+    var result = wait_range(&fd, PENDING_BYTE, 512, true, c.timeout)
+    if result.is_ok() { result = journal_write(c, &fd, image, mode, prior) }
+    if c.lease { let _ = host.fd_into_raw(fd) } else { let _ = sys.close(fd) }
+    result
+}
+
+// Replay synced single-database segments into a private image. A cache
+// spill may start another sector-aligned segment with its own nonce.
+// Never overwrite a database until the checksums and the reconstructed
+// B-trees have both been validated. Handle group commit before replay.
+fn restore_pages(journal: &[u8], image: &mut [u8; >..<]) -> Result<(), Error> {
+    if journal.len() < 28 || bytes.get_u64be(journal, 0) != JOURNAL_MAGIC { return Err(locked_error()) }
+    let pages = bytes.get_u32be(journal, 16) as usize
+    let sector = bytes.get_u32be(journal, 20) as usize
+    let size = bytes.get_u32be(journal, 24) as usize
+    if size < 512 || size > 65536 || size & (size - 1) != 0 || sector < 512 || sector > 65536 || sector & (sector - 1) != 0 || sector > journal.len() { return Err(malformed()) }
+    if pages == 0 || pages > DISK_MAX / size { return Err(malformed()) }
+    var seen: [bool; >..] = []
+    for _i in 0..pages { seen.push(false) }
+    while image.len() > pages * size { let _ = image.pop() }
+    while image.len() < pages * size { image.push(0) }
+    var header: usize = 0
+    while header < journal.len() {
+        if journal.len() - header < sector { return Err(malformed()) }
+        if bytes.get_u32be(journal, header + 16) as usize != pages ||
+            bytes.get_u32be(journal, header + 20) as usize != sector ||
+            bytes.get_u32be(journal, header + 24) as usize != size { return Err(malformed()) }
+        let magic = bytes.get_u64be(journal, header)
+        let nonce = bytes.get_u32be(journal, header + 12)
+        var n = bytes.get_u32be(journal, header + 8) as usize
+        // SQLite fills the magic and count only after syncing a segment.
+        // Its unsynced tail cannot have reached the main database.
+        if header > 0 && magic == 0 && n == 0 { break }
+        if magic != JOURNAL_MAGIC { return Err(malformed()) }
+        let first = header + sector
+        if n == 0xffffffff { n = (journal.len() - first) / (size + 8) }
+        if n == 0 || n > pages || n > (journal.len() - first) / (size + 8) { return Err(malformed()) }
+        for i in 0..n {
+            let at = first + i * (size + 8)
+            let page = bytes.get_u32be(journal, at) as usize
+            if page == 0 || page > pages || seen[page - 1] { return Err(malformed()) }
+            seen[page - 1] = true
+            let old = &journal[at + 4..at + 4 + size]
+            if bytes.get_u32be(journal, at + 4 + size) != journal_sum(nonce, old) { return Err(malformed()) }
+            for j in 0..size { image[(page - 1) * size + j] = old[j] }
+        }
+        let end = first + n * (size + 8)
+        if end == journal.len() { break }
+        header = (end + sector - 1) / sector * sector
+        if header >= journal.len() { return Err(malformed()) }
+    }
+    var scratch = new_store()?
+    let result = decode_file(store(&mut scratch), image)
+    free_store(scratch)
+    result
+}
+
+fn recover_fd(fd: &Fd, path: &[u8], name: &[u8]) -> Result<(), Error> {
+    var other: [u8; ..PATH_BYTES] = []
+    other.extend(path)
+    other.extend("-wal")
+    if let Some(st) = sidecar(&other)? { if st.size > 0 { return Err(locked_error()) } }
+    other.clear()
+    other.extend(path)
+    other.extend("-shm")
+    if let Some(st) = sidecar(&other)? { if st.size > 0 { return Err(locked_error()) } }
+    let meta = match file.stat(name) {
+        Ok(v) => v,
+        Err(_) => return Err(io_failure()),
+    }
+    if meta.kind != file.Kind.File || meta.size > (DISK_MAX + DISK_MAX / 16) as u64 { return Err(locked_error()) }
+    var journal: [u8; >..] = []
+    if file.read_to(name, &mut journal).is_err() { return Err(io_failure()) }
+    var master: [u8; >..] = []
+    let end = super_reference(&journal, &mut master)?
+    if master.len() != 0 && sidecar(&master)?.is_none() {
+        // The group commit completed before this journal was cleaned up.
+        if file.remove(name).is_err() { return Err(io_failure()) }
+        return sync_parent(path)
+    }
+    var image: [u8; >..<] = []
+    if master.len() != 0 && end == SECTOR && bytes.get_u64be(&journal, 0) == JOURNAL_MAGIC &&
+        bytes.get_u32be(&journal, 8) == 0 && bytes.get_u32be(&journal, 16) == 0 &&
+        bytes.get_u32be(&journal, 20) == SECTOR as u32 && valid_page_size(bytes.get_u32be(&journal, 24) as usize) {
+        // An empty participant has no original pages to restore.
+    } else {
+        read_fd(fd, &mut image)?
+        restore_pages(&journal[0..end], &mut image)?
+    }
+    write_main(fd, &image)?
+    if file.remove(name).is_err() { return Err(io_failure()) }
+    sync_parent(path)?
+    if master.len() != 0 { retire_super(&master, name) }
+    Ok(())
+}
+
+fn recover_journal(c: &mut Connection) -> Result<(), Error> {
+    let path = &c.path[0..c.len]
+    var name: [u8; ..PATH_BYTES] = []
+    name.extend(path)
+    name.extend("-journal")
+    if let Some(st) = sidecar(&name)? {
+        if st.size == 0 { return Ok(()) }
+        if c.readonly || c.in_tx { return Err(locked_error()) }
+        let held = c.locked
+        acquire(c)?
+        let fd = match database_fd(path, true) {
+            Ok(f) => f,
+            Err(e) => { if !held { unlock(c) }; return Err(e) }
+        }
+        let result = recover_fd(&fd, path, &name)
+        let _ = sys.close(fd)
+        if !held { unlock(c) }
+        c.mtime = 0
+        result?
+    }
+    Ok(())
+}

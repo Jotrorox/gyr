@@ -1,0 +1,59 @@
+use sqlite
+use std.str
+
+fn trigger_value(db: &mut sqlite.Database, query: &[u8]) -> i64 {
+    var s = sqlite.query(db, query).unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    let v = sqlite.integer(&s, 0).unwrap()
+    sqlite.finalize(s).unwrap()
+    v
+}
+
+#[test]
+fn before_insert_ignore_and_abort() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE notes(id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT); CREATE TABLE audit(id, amount); CREATE TRIGGER check_note BEFORE INSERT ON notes FOR EACH ROW BEGIN SELECT RAISE(IGNORE) WHERE new.value='skip'; SELECT CASE WHEN new.value='bad' THEN RAISE(ABORT,'invalid note') END; INSERT INTO audit VALUES(new.id,(SELECT count(*) FROM notes)); END").unwrap()
+    sqlite.exec(&mut db, "INSERT INTO notes(value) VALUES('skip'),('first'); INSERT INTO notes VALUES(NULL,'second'),(9,'third')").unwrap()
+    assert(trigger_value(&mut db, "SELECT sum(id) FROM notes") == 12)
+    assert(trigger_value(&mut db, "SELECT sum(id) FROM audit") == 7)
+    assert(trigger_value(&mut db, "SELECT sum(amount) FROM audit") == 3)
+    match sqlite.exec(&mut db, "INSERT INTO notes(value) VALUES('okay'),('bad')") {
+        Err(sqlite.Error.Sqlite(d)) => assert(d.extended == 1811 && str.eq(&d.message[0..d.len], "invalid note")),
+        _ => assert(false),
+    }
+    assert(trigger_value(&mut db, "SELECT count(*) FROM audit") == 3)
+    assert(trigger_value(&mut db, "SELECT seq FROM sqlite_sequence") == 9)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn update_of_and_delete_guards() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE account(id INTEGER PRIMARY KEY, balance, name); CREATE TABLE audit(n); INSERT INTO account VALUES(1,10,'old'),(2,20,'user'); CREATE TRIGGER changed AFTER UPDATE OF balance, unused ON account BEGIN INSERT INTO audit VALUES(new.balance); END; CREATE TRIGGER protect UPDATE OF balance ON account WHEN new.balance<0 BEGIN SELECT RAISE(ABORT,'overdrawn'); END; CREATE TRIGGER keep BEFORE DELETE ON account WHEN old.id=1 BEGIN SELECT RAISE(IGNORE); END").unwrap()
+    sqlite.exec(&mut db, "UPDATE account SET name='new'; UPDATE account SET balance=balance WHERE id=2").unwrap()
+    assert(trigger_value(&mut db, "SELECT sum(n) FROM audit") == 20)
+    assert(sqlite.exec(&mut db, "UPDATE account SET balance=-1").is_err())
+    sqlite.exec(&mut db, "INSERT INTO account VALUES(1,40,'new') ON CONFLICT(id) DO UPDATE SET balance=excluded.balance").unwrap()
+    assert(trigger_value(&mut db, "SELECT sum(n) FROM audit") == 60)
+    sqlite.exec(&mut db, "DELETE FROM account").unwrap()
+    assert(sqlite.changes(&db) == 1)
+    assert(trigger_value(&mut db, "SELECT sum(id) FROM account") == 1)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn fail_keeps_earlier_rows_and_rollback_ends_transaction() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE x(i INTEGER UNIQUE); CREATE TRIGGER f BEFORE INSERT ON x WHEN new.i=3 BEGIN SELECT RAISE(FAIL,'third'); END; CREATE TRIGGER r BEFORE UPDATE ON x WHEN new.i<0 BEGIN SELECT RAISE(ROLLBACK,'negative'); END").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO x VALUES(1),(2),(3),(4)").is_err())
+    assert(sqlite.changes(&db) == 2 && trigger_value(&mut db, "SELECT sum(i) FROM x") == 3)
+    sqlite.exec(&mut db, "BEGIN; INSERT INTO x VALUES(4)").unwrap()
+    assert(sqlite.exec(&mut db, "UPDATE x SET i=-1").is_err())
+    assert(sqlite.autocommit(&db) && trigger_value(&mut db, "SELECT sum(i) FROM x") == 3)
+    assert(sqlite.exec(&mut db, "INSERT OR FAIL INTO x VALUES(4),(4)").is_err())
+    assert(sqlite.changes(&db) == 1 && trigger_value(&mut db, "SELECT sum(i) FROM x") == 7)
+    sqlite.exec(&mut db, "BEGIN; DELETE FROM x WHERE i=4").unwrap()
+    assert(sqlite.exec(&mut db, "UPDATE OR ROLLBACK x SET i=2 WHERE i=1").is_err())
+    assert(sqlite.autocommit(&db) && trigger_value(&mut db, "SELECT sum(i) FROM x") == 7)
+    sqlite.close(db).unwrap()
+}

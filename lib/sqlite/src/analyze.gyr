@@ -1,0 +1,114 @@
+// SQLite's sqlite_stat1 stores the index cardinality followed by the
+// rounded-up mean number of rows sharing each successive key prefix.
+use std.str
+
+const STAT1_SQL: &[u8] = "CREATE TABLE sqlite_stat1(tbl,idx,stat)"
+const STAT4_SQL: &[u8] = "CREATE TABLE sqlite_stat4(tbl,idx,neq,nlt,ndlt,sample)"
+
+fn make_statistics(db: &mut Store, samples: bool) -> Result<(), Error> {
+    if db.nt == MAX_TABLES { return Err(Error.TooLarge) }
+    let name = if samples { "sqlite_stat4" } else { "sqlite_stat1" }
+    if find_table(db, name) != NO { return Err(malformed()) }
+    db.tables[db.nt] = EMPTY_TABLE
+    let t = &mut db.tables[db.nt]
+    t.name = store_text(&mut db.pool, name)?
+    t.sql = store_text(&mut db.pool, if samples { STAT4_SQL } else { STAT1_SQL })?
+    t.count = if samples { 6 } else { 3 }
+    t.cols[0].name = literal("tbl")
+    t.cols[1].name = literal("idx")
+    t.cols[2].name = if samples { literal("neq") } else { literal("stat") }
+    if samples {
+        t.cols[3].name = literal("nlt")
+        t.cols[4].name = literal("ndlt")
+        t.cols[5].name = literal("sample")
+    }
+    db.nt += 1
+    Ok(())
+}
+
+fn clear_statistics(db: &mut Store, column: usize, target: Cell) {
+    let a = find_table(db, "sqlite_stat1")
+    let b = find_table(db, "sqlite_stat4")
+    if a == NO && b == NO { return }
+    var dst: usize = 0
+    for i in 0..db.nr {
+        let t = db.rows[i].table
+        if t == a || t == b {
+            let item = db.rows[i].cells[column]
+            if target.kind == Kind.Null || item.kind == Kind.Text && str.eq_ignore_case(data(item), data(target)) { continue }
+        }
+        if i != dst { db.rows[dst] = db.rows[i] }
+        dst += 1
+    }
+    db.nr = dst
+}
+
+fn write_stat(db: &mut Store, stats: usize, owner: usize, index: Cell, key: &KeySpec, id: &mut i64) -> Result<(), Error> {
+    var rows: [usize; >..] = []
+    disk_order(db, owner, key, &mut rows)?
+    if rows.len() == 0 { return Ok(()) }
+    if db.nr == MAX_ROWS { return Err(Error.TooLarge) }
+    var distinct: [usize; MAX_COLUMNS] = [1; MAX_COLUMNS]
+    for i in 1..rows.len() {
+        let a = &db.rows[rows[i - 1]]
+        let b = &db.rows[rows[i]]
+        var changed = false
+        for j in 0..key.count {
+            let col = key.cols[j]
+            if !changed && disk_collated_compare(db.encoding, a.cells[col], b.cells[col], key.collations[j]) != 0 { changed = true }
+            if changed { distinct[j] += 1 }
+        }
+    }
+    var text: [u8; >..] = []
+    str.push_u64(&mut text, rows.len() as u64)
+    for i in 0..key.count {
+        text.push(32)
+        str.push_u64(&mut text, ((rows.len() - 1) / distinct[i] + 1) as u64)
+    }
+    if id == 9223372036854775807 { return Err(Error.TooLarge) }
+    id += 1
+    var row = Row { id: id, table: stats, ..EMPTY_ROW }
+    row.cells[0] = db.tables[owner].name
+    row.cells[1] = copy_cell(&mut db.pool, index)?
+    row.cells[2] = store_text(&mut db.pool, &text)?
+    db.rows[db.nr] = row
+    db.nr += 1
+    Ok(())
+}
+
+fn analyze(db: &mut Store, q: &Context) -> Result<(), Error> {
+    if q.ntok > 2 || q.ntok == 2 && !identifier(q, 1) { return Err(syntax()) }
+    let all = q.ntok == 1 || is(q, 1, "main")
+    let target = if all { NIL } else { tok(q, 1).value }
+    let table = if all { NO } else { find_table(db, data(target)) }
+    let index = if all { NO } else { named_index(db, data(target)) }
+    if !all && table == NO && index == NO { return Err(sql_error(1, "no such table or index")) }
+    if find_table(db, "sqlite_stat1") == NO { make_statistics(db, false)? }
+    let stats = find_table(db, "sqlite_stat1")
+    clear_statistics(db, if index == NO { 0 } else { 1 }, target)
+    var id: i64 = 0
+    for i in 0..db.nr { if db.rows[i].table == stats { id = id.max(db.rows[i].id) } }
+    for i in 0..db.nt {
+        let t = &db.tables[i]
+        let name = data(t.name)
+        if t.module != 0 || name.len() >= 7 && str.eq_ignore_case(&name[0..7], "sqlite_") { continue }
+        if table != NO && i != table { continue }
+        var counted = false
+        for k in (0..db.nix).rev() {
+            let ix = &db.indexes[k]
+            if index != NO && k != index || !str.eq_ignore_case(data(ix.table), name) { continue }
+            write_stat(db, stats, i, ix.name, &ix.key, &mut id)?
+            if ix.key.partial_mask == 0 { counted = true }
+        }
+        if index != NO { continue }
+        for k in (0..t.nkey).rev() {
+            var label: [u8; >..] = []
+            disk_index_name(t.name, k + 1, &mut label)
+            let idx = if t.without_rowid && t.keys[k].primary { t.name } else { literal(&label) }
+            write_stat(db, stats, i, idx, &t.keys[k], &mut id)?
+            counted = true
+        }
+        if !counted { write_stat(db, stats, i, NIL, &EMPTY_KEY, &mut id)? }
+    }
+    Ok(())
+}

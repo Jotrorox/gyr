@@ -1,0 +1,273 @@
+use sqlite
+use sqlite.Value
+use std.os.path
+use std.os.temp
+use std.str
+
+fn number(db: &mut sqlite.Database, query: &[u8]) -> i64 {
+    var q = sqlite.query(db, query).unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    let n = sqlite.integer(&q, 0).unwrap()
+    sqlite.finalize(q).unwrap()
+    n
+}
+
+#[test]
+fn attachment_names_and_metadata() {
+    var db = sqlite.memory().unwrap()
+    sqlite.execute(&mut db, "ATTACH DATABASE ? AS ?", &[Value.Text(":memory:"), Value.Text("One")]).unwrap()
+    sqlite.exec(&mut db, "ATTACH '' AS [Two db]; CREATE TABLE One.sample(n); CREATE TABLE [Two db].sample(n); INSERT INTO one.sample VALUES(8); INSERT INTO [Two db].sample VALUES(9)").unwrap()
+    assert(sqlite.exec(&mut db, "ATTACH ':memory:' AS ONE").is_err())
+    assert(sqlite.exec(&mut db, "ATTACH ':memory:' AS main").is_err())
+    assert(sqlite.exec(&mut db, "DETACH DATABASE temp").is_err())
+    assert(sqlite.exec(&mut db, "DETACH main").is_err())
+    var list = sqlite.query(&mut db, "PRAGMA database_list").unwrap()
+    let ids: [i64; 3] = [0, 2, 3]
+    let aliases: [&[u8]; 3] = ["main", "One", "Two db"]
+    for i in 0..3 {
+        assert(sqlite.step(&mut list).unwrap())
+        assert(sqlite.integer(&list, 0).unwrap() == ids[i])
+        assert(str.eq(sqlite.text(&list, 1).unwrap(), aliases[i]))
+        assert(sqlite.text(&list, 2).unwrap().len() == 0)
+    }
+    assert(!sqlite.step(&mut list).unwrap())
+    sqlite.finalize(list).unwrap()
+    var tables = sqlite.query(&mut db, "PRAGMA table_list(sample)").unwrap()
+    for i in 1..3 { assert(sqlite.step(&mut tables).unwrap() && str.eq(sqlite.text(&tables, 0).unwrap(), aliases[i])) }
+    assert(!sqlite.step(&mut tables).unwrap())
+    sqlite.finalize(tables).unwrap()
+    assert(number(&mut db, "SELECT n FROM sample") == 8)
+    sqlite.execute(&mut db, "DETACH DATABASE ?", &[Value.Text("one")]).unwrap()
+    assert(number(&mut db, "SELECT n FROM sample") == 9)
+    sqlite.exec(&mut db, "CREATE TABLE main.sample(n); INSERT INTO sample VALUES(42); PRAGMA [Two db].user_version=7").unwrap()
+    assert(number(&mut db, "SELECT n FROM sample") == 42)
+    assert(number(&mut db, "PRAGMA main.user_version") == 0)
+    assert(number(&mut db, "PRAGMA [Two db].user_version") == 7)
+    assert(sqlite.exec(&mut db, "SELECT * FROM one.sample").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn cross_schema_joins_and_copy() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "ATTACH ':memory:' AS aux; ATTACH ':memory:' AS newer; CREATE TABLE aux.x(id INTEGER PRIMARY KEY,name TEXT); INSERT INTO aux.x VALUES(1,'aux1'),(2,'aux2'); CREATE TABLE main.x(id INTEGER PRIMARY KEY,name TEXT); INSERT INTO x VALUES(1,'main'); CREATE TABLE newer.y AS SELECT * FROM aux.x; CREATE VIEW aux.v AS SELECT * FROM x").unwrap()
+    assert(number(&mut db, "SELECT count(*) FROM aux.x a JOIN newer.y b ON a.id=b.id JOIN aux.v AS v ON v.id=a.id") == 2)
+    assert(number(&mut db, "SELECT count(*) FROM main.x JOIN aux.x USING(id) WHERE main.x.name<>aux.x.name") == 1)
+    assert(number(&mut db, "SELECT count(*) FROM main.x WHERE id IN (SELECT id FROM aux.x)") == 1)
+    sqlite.exec(&mut db, "UPDATE main.x SET name=t.name FROM aux.x t WHERE x.id=t.id; INSERT INTO main.x SELECT * FROM aux.x WHERE id=2").unwrap()
+    assert(sqlite.changes(&db) == 1 && sqlite.last_insert_rowid(&db) == 2)
+    assert(number(&mut db, "SELECT count(*) FROM main.x a JOIN newer.y b ON a.name=b.name") == 2)
+    sqlite.exec(&mut db, "WITH src AS (SELECT * FROM main.x) INSERT OR REPLACE INTO aux.x SELECT id,name||'!' FROM src").unwrap()
+    assert(number(&mut db, "SELECT count(*) FROM aux.v WHERE name LIKE '%!'") == 2)
+    assert(number(&mut db, "SELECT count(*) FROM aux.sqlite_schema") == 2)
+    assert(number(&mut db, "SELECT count(*) FROM main.sqlite_schema") == 1)
+    assert(sqlite.exec(&mut db, "CREATE VIEW bad AS SELECT * FROM aux.x").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn reattach_rebind_and_statement_ownership() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "ATTACH ':memory:' AS a; CREATE TABLE a.t(v); INSERT INTO a.t VALUES('abc')").unwrap()
+    var q = sqlite.query(&mut db, "SELECT v FROM a.t WHERE rowid=?", &[Value.Integer(1)]).unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    sqlite.exec(&mut db, "DETACH a; ATTACH ':memory:' AS b; ATTACH ':memory:' AS a; CREATE TABLE a.t(v); INSERT INTO a.t VALUES('def'),('ghi')").unwrap()
+    assert(str.eq(sqlite.text(&q, 0).unwrap(), "abc"))
+    sqlite.reset(&mut q).unwrap()
+    sqlite.bind(&mut q, 1, Value.Integer(2)).unwrap()
+    sqlite.close(db).unwrap()
+    assert(sqlite.step(&mut q).unwrap() && str.eq(sqlite.text(&q, 0).unwrap(), "ghi"))
+    sqlite.finalize(q).unwrap()
+}
+
+#[test]
+fn synchronized_transactions_and_savepoints() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "ATTACH ':memory:' AS alt; CREATE TABLE main.t(n UNIQUE); CREATE TABLE alt.t(n UNIQUE); BEGIN; INSERT INTO main.t VALUES(1); INSERT INTO alt.t VALUES(2); SAVEPOINT s; DELETE FROM main.t; DELETE FROM alt.t; ROLLBACK TO s; RELEASE s; COMMIT").unwrap()
+    assert(number(&mut db, "SELECT sum(n) FROM (SELECT * FROM main.t UNION ALL SELECT * FROM alt.t)") == 3)
+    sqlite.exec(&mut db, "BEGIN; UPDATE main.t SET n=7; SAVEPOINT x; UPDATE alt.t SET n=9").unwrap()
+    assert(sqlite.exec(&mut db, "DETACH alt").is_err())
+    assert(sqlite.exec(&mut db, "INSERT OR ROLLBACK INTO alt.t VALUES(9)").is_err())
+    assert(sqlite.autocommit(&db))
+    assert(number(&mut db, "SELECT n FROM main.t") == 1 && number(&mut db, "SELECT n FROM alt.t") == 2)
+    sqlite.exec(&mut db, "SAVEPOINT outer1; DELETE FROM alt.t; ROLLBACK TO outer1; RELEASE outer1").unwrap()
+    assert(sqlite.autocommit(&db) && number(&mut db, "SELECT n FROM alt.t") == 2)
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE alt.p(id INTEGER PRIMARY KEY); CREATE TABLE alt.c(ref REFERENCES p DEFERRABLE INITIALLY DEFERRED); BEGIN; INSERT INTO alt.c VALUES(4); DELETE FROM main.t").unwrap()
+    assert(sqlite.commit(&mut db).is_err())
+    sqlite.exec(&mut db, "INSERT INTO alt.p VALUES(4); COMMIT").unwrap()
+    assert(number(&mut db, "SELECT count(*) FROM main.t") == 0)
+    sqlite.close(db).unwrap()
+}
+
+fn interchange(main: &[u8], other: &[u8]) {
+    var db = sqlite.open(main).unwrap()
+    sqlite.execute(&mut db, "ATTACH ?1 AS catalog", &[Value.Text(other)]).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE catalog.docs(k TEXT PRIMARY KEY, n INT); CREATE INDEX catalog.by_n ON docs(n); INSERT INTO catalog.docs VALUES('a',1),('b',2); CREATE TABLE main.local AS SELECT * FROM catalog.docs; BEGIN; UPDATE catalog.docs SET n=3 WHERE k='a'; COMMIT").unwrap()
+    sqlite.exec(&mut db, "BEGIN; UPDATE main.local SET n=4").unwrap()
+    sqlite.exec(&mut db, "UPDATE catalog.docs SET n=8").unwrap()
+    assert(number(&mut db, "SELECT sum(n) FROM catalog.docs") == 16)
+    sqlite.rollback(&mut db).unwrap()
+    assert(number(&mut db, "SELECT sum(n) FROM main.local") == 3)
+    sqlite.exec(&mut db, "DETACH catalog").unwrap()
+    var aux = sqlite.open(other).unwrap()
+    assert(number(&mut aux, "SELECT sum(n) FROM docs") == 5)
+    assert(number(&mut aux, "SELECT count(*) FROM sqlite_schema WHERE name='local'") == 0)
+    sqlite.close(aux).unwrap()
+    sqlite.execute(&mut db, "ATTACH ? AS catalog", &[Value.Text(other)]).unwrap()
+    sqlite.exec(&mut db, "PRAGMA main.journal_mode=WAL; BEGIN; UPDATE main.local SET n=9; UPDATE catalog.docs SET n=9").unwrap()
+    sqlite.commit(&mut db).unwrap()
+    assert(number(&mut db, "SELECT sum(n) FROM main.local") == 18)
+    assert(number(&mut db, "SELECT sum(n) FROM catalog.docs") == 18)
+    sqlite.exec(&mut db, "PRAGMA catalog.journal_mode=WAL; BEGIN; UPDATE main.local SET n=10; UPDATE catalog.docs SET n=11; COMMIT").unwrap()
+    sqlite.close(db).unwrap()
+    var reopened = sqlite.open(main).unwrap()
+    sqlite.execute(&mut reopened, "ATTACH ? AS catalog", &[Value.Text(other)]).unwrap()
+    assert(number(&mut reopened, "SELECT sum(n) FROM main.local") == 20)
+    assert(number(&mut reopened, "SELECT sum(n) FROM catalog.docs") == 22)
+    sqlite.exec(&mut reopened, "PRAGMA query_only=ON").unwrap()
+    assert(sqlite.exec(&mut reopened, "DROP TABLE catalog.docs").is_err())
+    sqlite.close(reopened).unwrap()
+}
+
+#[test]
+fn attached_rollback_and_wal_commits() {
+    var main: [u8; >..] = []
+    var other: [u8; >..] = []
+    temp.with_dir("sqlite-attach-", fn(root: &[u8]) {
+        path.join(&mut main, root, "main.db")
+        path.join(&mut other, root, "catalog.db")
+        interchange(&main, &other)
+    }).unwrap()
+}
+
+#[test]
+fn temporary_database_lifetime_and_resolution() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE main.t(n); INSERT INTO t VALUES(1); ATTACH ':memory:' AS older; CREATE TABLE older.t(n); INSERT INTO older.t VALUES(3); BEGIN; CREATE TEMP TABLE t(n); INSERT INTO t VALUES(2)").unwrap()
+    assert(number(&mut db, "SELECT n FROM t") == 2)
+    assert(number(&mut db, "SELECT n FROM main.t") == 1)
+    assert(number(&mut db, "SELECT n FROM older.t") == 3)
+    sqlite.rollback(&mut db).unwrap()
+    assert(number(&mut db, "SELECT n FROM t") == 1)
+    sqlite.exec(&mut db, "CREATE TEMPORARY TABLE local AS SELECT * FROM older.t; CREATE TEMP VIEW local_view AS SELECT n FROM local").unwrap()
+    assert(number(&mut db, "SELECT n FROM temp.local_view") == 3)
+    assert(number(&mut db, "SELECT count(*) FROM main.sqlite_schema WHERE name='local'") == 0)
+    assert(number(&mut db, "SELECT count(*) FROM pragma_database_list WHERE name='temp' AND seq=1") == 1)
+    assert(number(&mut db, "SELECT count(*) FROM pragma_database_list() WHERE name='older' AND seq=2") == 1)
+    assert(number(&mut db, "SELECT count(*) FROM pragma_table_list() WHERE schema='temp' AND type='view'") == 1)
+    assert(sqlite.exec(&mut db, "DETACH temp").is_err())
+    assert(sqlite.exec(&mut db, "CREATE TEMP TABLE main.illegal(n)").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn attached_table_functions_and_view_recursion() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE sample(k); ATTACH ':memory:' AS second; CREATE TABLE second.sample(k,v); CREATE INDEX second.by_v ON sample(v)").unwrap()
+    assert(number(&mut db, "SELECT count(*) FROM pragma_table_info('sample','second')") == 2)
+    assert(number(&mut db, "SELECT count(*) FROM pragma_table_info('sample','main')") == 1)
+    assert(number(&mut db, "SELECT count(*) FROM pragma_index_list('sample','second') WHERE name='by_v'") == 1)
+    assert(sqlite.exec(&mut db, "SELECT * FROM pragma_table_info('sample','unknown')").is_err())
+    sqlite.exec(&mut db, "CREATE VIEW cycle AS SELECT * FROM cycle; CREATE VIEW details AS SELECT * FROM pragma_table_list()").unwrap()
+    assert(number(&mut db, "SELECT count(*) FROM pragma_table_list('cycle')") == 1)
+    assert(number(&mut db, "SELECT count(*) FROM pragma_table_list WHERE type='view'") == 2)
+    assert(sqlite.exec(&mut db, "SELECT * FROM pragma_table_info('cycle')").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn prepared_write_after_last_detach() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE main.t(n); ATTACH ':memory:' AS misc").unwrap()
+    var q = sqlite.prepare(&mut db, "WITH seed(n) AS (VALUES(11)) INSERT INTO t SELECT n FROM seed").unwrap()
+    sqlite.exec(&mut db, "DETACH misc").unwrap()
+    assert(!sqlite.step(&mut q).unwrap())
+    sqlite.finalize(q).unwrap()
+    assert(number(&mut db, "SELECT n FROM t") == 11)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn rollback_group_with_new_files() {
+    var main: [u8; >..] = []
+    var aux: [u8; >..] = []
+    temp.with_dir("sqlite-group-", fn(root: &[u8]) {
+        path.join(&mut main, root, "main.db")
+        path.join(&mut aux, root, "aux.db")
+        var db = sqlite.open(&main).unwrap()
+        sqlite.execute(&mut db, "ATTACH ? AS a", &[Value.Text(&aux)]).unwrap()
+        sqlite.exec(&mut db, "BEGIN; CREATE TABLE main.t(v); CREATE TABLE a.t(v); INSERT INTO main.t VALUES(3); INSERT INTO a.t VALUES(4); COMMIT; BEGIN; UPDATE main.t SET v=5; UPDATE a.t SET v=6; COMMIT").unwrap()
+        sqlite.close(db).unwrap()
+        var a = sqlite.open(&main).unwrap()
+        var b = sqlite.open(&aux).unwrap()
+        assert(number(&mut a, "SELECT v FROM t") == 5 && number(&mut b, "SELECT v FROM t") == 6)
+        sqlite.close(a).unwrap()
+        sqlite.close(b).unwrap()
+    }).unwrap()
+}
+
+fn journal_mode(db: &mut sqlite.Database, query: &[u8], expected: &[u8]) {
+    var q = sqlite.query(db, query).unwrap()
+    assert(sqlite.step(&mut q).unwrap() && str.eq(sqlite.text(&q, 0).unwrap(), expected))
+    sqlite.finalize(q).unwrap()
+}
+
+#[test]
+fn journal_mode_and_checkpoint_scope() {
+    var main: [u8; >..] = []
+    var aux: [u8; >..] = []
+    temp.with_dir("sqlite-modes-", fn(root: &[u8]) {
+        path.join(&mut main, root, "main.db")
+        path.join(&mut aux, root, "aux.db")
+        var db = sqlite.open(&main).unwrap()
+        sqlite.execute(&mut db, "ATTACH ? AS a", &[Value.Text(&aux)]).unwrap()
+        sqlite.exec(&mut db, "CREATE TABLE main.t(v); CREATE TABLE a.t(v); CREATE TEMP TABLE tmp(v)").unwrap()
+        journal_mode(&mut db, "PRAGMA main.journal_mode=wa", "wal")
+        journal_mode(&mut db, "PRAGMA a.journal_mode", "delete")
+        journal_mode(&mut db, "PRAGMA journal_mode(WAL)", "wal")
+        journal_mode(&mut db, "PRAGMA a.journal_mode", "wal")
+        journal_mode(&mut db, "PRAGMA temp.journal_mode", "memory")
+        sqlite.exec(&mut db, "BEGIN; INSERT INTO a.t VALUES(1); PRAGMA journal_mode=WAL; COMMIT").unwrap()
+        journal_mode(&mut db, "PRAGMA journal_mode=unknown", "wal")
+        sqlite.exec(&mut db, "PRAGMA wal_checkpoint(TRUNCATE)").unwrap()
+        var q = sqlite.query(&mut db, "PRAGMA a.wal_checkpoint").unwrap()
+        assert(sqlite.step(&mut q).unwrap() && sqlite.integer(&q, 1).unwrap() == 0)
+        sqlite.finalize(q).unwrap()
+        journal_mode(&mut db, "PRAGMA journal_mode=d", "delete")
+        journal_mode(&mut db, "PRAGMA a.journal_mode", "delete")
+        sqlite.close(db).unwrap()
+    }).unwrap()
+}
+
+#[test]
+fn temporary_view_across_schemas() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(v INTEGER); INSERT INTO t VALUES(3); ATTACH ':memory:' AS a; CREATE TABLE a.t(v INTEGER); INSERT INTO a.t VALUES(7); CREATE VIEW a.nested AS SELECT v+1 AS n FROM t").unwrap()
+    assert(sqlite.exec(&mut db, "CREATE VIEW bad AS SELECT * FROM a.t").is_err())
+    sqlite.exec(&mut db, "CREATE TEMP VIEW combined(x,y) AS SELECT m.v,s.v FROM main.t AS m, a.t AS s; CREATE TEMP VIEW local AS SELECT x+y AS total FROM combined").unwrap()
+    assert(number(&mut db, "SELECT total FROM local") == 10)
+    assert(number(&mut db, "SELECT count(*) FROM pragma_table_info('combined','temp') WHERE type='INTEGER'") == 2)
+    assert(number(&mut db, "SELECT ncol FROM pragma_table_list WHERE schema='temp' AND name='local'") == 1)
+    sqlite.exec(&mut db, "BEGIN; UPDATE a.t SET v=11").unwrap()
+    assert(number(&mut db, "SELECT x+y FROM temp.combined") == 14)
+    sqlite.rollback(&mut db).unwrap()
+    assert(number(&mut db, "SELECT t.v+combined.y FROM main.t,temp.combined") == 10)
+    sqlite.exec(&mut db, "CREATE TEMP VIEW refs AS SELECT n FROM a.nested").unwrap()
+    assert(number(&mut db, "SELECT n FROM refs") == 8)
+    sqlite.exec(&mut db, "DETACH a").unwrap()
+    assert(sqlite.exec(&mut db, "SELECT * FROM combined").is_err())
+    sqlite.exec(&mut db, "ATTACH ':memory:' AS a; CREATE TABLE a.t(v); INSERT INTO a.t VALUES(20)").unwrap()
+    assert(number(&mut db, "SELECT total FROM local") == 23)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn view_qualified_local_sources() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(v); INSERT INTO t VALUES(5); CREATE VIEW base AS SELECT main.t.v AS n FROM main.t").unwrap()
+    assert(number(&mut db, "SELECT n FROM base") == 5)
+    sqlite.exec(&mut db, "ATTACH ':memory:' AS a; CREATE TABLE a.t(v); INSERT INTO a.t VALUES(17); CREATE VIEW a.base AS SELECT a.t.v AS n FROM a.t; CREATE TEMP TABLE t(v); INSERT INTO t VALUES(99)").unwrap()
+    assert(number(&mut db, "SELECT x.n+y.n FROM main.base AS x, a.base AS y") == 22)
+    assert(sqlite.exec(&mut db, "CREATE VIEW a.bad AS SELECT * FROM main.t").is_err())
+    sqlite.close(db).unwrap()
+}

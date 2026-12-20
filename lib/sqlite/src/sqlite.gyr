@@ -1,0 +1,69 @@
+// A synchronous SQLite connection. Each owner is consumed exactly once.
+
+pub enum Mode { ReadOnly, ReadWrite, Create }
+pub enum Transaction { Deferred, Immediate, Exclusive }
+
+pub affine struct Database { handle: usize }
+
+pub struct Diagnostic {
+    pub code: i32,
+    pub extended: i32,
+    pub message: [u8; 256],
+    pub len: usize,
+}
+
+pub enum Error {
+    Sqlite(Diagnostic),
+    InvalidInput,
+    TooLarge,
+    EmptySql,
+    MultipleStatements,
+    ParameterCount,
+    Index,
+    State,
+    TypeMismatch,
+    RowsReturned,
+}
+
+fn sql_error(code: i32, msg: &[u8]) -> Error {
+    var info = Diagnostic { code: code & 255, extended: code, message: [0; 256], len: 0 }
+    while info.len < msg.len() && info.len < info.message.len() {
+        info.message[info.len] = msg[info.len]
+        info.len += 1
+    }
+    Error.Sqlite(info)
+}
+
+fn syntax() -> Error { sql_error(1, "SQL syntax error or unsupported SQL") }
+pub fn begin(db: &mut Database, mode: Transaction = Transaction.Deferred) -> Result<(), Error> {
+    match mode {
+        Transaction.Deferred => exec(db, "BEGIN DEFERRED"),
+        Transaction.Immediate => exec(db, "BEGIN IMMEDIATE"),
+        Transaction.Exclusive => exec(db, "BEGIN EXCLUSIVE"),
+    }
+}
+
+pub fn commit(db: &mut Database) -> Result<(), Error> { exec(db, "COMMIT") }
+pub fn rollback(db: &mut Database) -> Result<(), Error> { exec(db, "ROLLBACK") }
+
+// The body must leave transaction control to this function. Preserve the
+// original failure, even if SQLite already rolled the transaction back.
+pub fn transaction(db: &mut Database, body: fn(&mut Database) -> Result<(), Error>, mode: Transaction = Transaction.Deferred) -> Result<(), Error> {
+    begin(db, mode)?
+    var result = body(db)
+    if result.is_ok() { result = commit(db) }
+    if result.is_err() && !autocommit(db) { let _ = rollback(db) }
+    result
+}
+
+// A normal return (including Err) always consumes the connection.
+pub fn with_open(path: &[u8], body: fn(&mut Database) -> Result<(), Error>, mode: Mode = Mode.Create, uri: bool = true) -> Result<(), Error> {
+    var db = open(path, mode, uri)?
+    let result = body(&mut db)
+    let closed = close(db)
+    result?
+    closed
+}
+
+// Numeric package version (0.1.0), independent of any installed SQLite.
+pub fn version() -> i32 { 1000 }

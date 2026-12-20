@@ -1,0 +1,68 @@
+// gyr: check --host linux-x86_64
+// Run the same script and report with Gyr and the independent SQLite CLI.
+// The driver supplies disposable database paths. Rows use CLI list mode.
+use sqlite
+use sqlite.{Error, Statement, Kind}
+use os.env
+use os.stdio
+use std.fmt
+use std.os.file
+
+fn copy_image(db: &mut sqlite.Database, path: &[u8]) -> Result<(), Error> {
+    var bytes: [u8; >..<] = []
+    sqlite.serialize(db, &mut bytes)?
+    if file.write_all("snapshot.db", &bytes).is_err() { return Err(Error.InvalidInput) }
+    var reader = sqlite.deserialize(&bytes, readonly = true)?
+    var dest = match sqlite.open(path) {
+        Ok(v) => v,
+        Err(e) => { let _ = sqlite.close(reader); return Err(e) }
+    }
+    let result = sqlite.backup(&mut reader, &mut dest)
+    let _ = sqlite.close(dest)
+    let _ = sqlite.close(reader)
+    result
+}
+
+fn show(s: &Statement) -> Result<(), Error> {
+    for i in 0..sqlite.column_count(s) {
+        if i > 0 { stdio.out("|") }
+        match sqlite.kind(s, i)? {
+            Kind.Null => {
+                var flag: [u8; 8] = [0; 8]
+                if env.get("GYR_LOGIC_NULL", &mut flag).is_some() { stdio.out("NULL") }
+            }
+            Kind.Text => stdio.out(sqlite.text(s, i)?),
+            Kind.Integer => fmt.print("{}", sqlite.integer(s, i)?),
+            _ => return Err(Error.TypeMismatch),
+        }
+    }
+    stdio.out("\n")
+    Ok(())
+}
+
+fn failure(e: Error) -> u8 {
+    match e {
+        Error.Sqlite(info) => { stdio.err(&info.message[0..info.len]); stdio.err("\n") }
+        _ => stdio.err("invalid database input or result\n"),
+    }
+    1
+}
+
+fn main() -> u8 {
+    var path: [u8; >..] = []
+    var sql: [u8; >..] = []
+    var report: [u8; >..] = []
+    if env.arg_to(1, &mut path).is_none() || env.arg_to(2, &mut sql).is_none() || env.arg_to(3, &mut report).is_none() { return 2 }
+    var db = match sqlite.open(&path) {
+        Ok(v) => v,
+        Err(e) => return failure(e),
+    }
+    var result = sqlite.exec(&mut db, &sql)
+    if result.is_ok() { result = sqlite.each(&mut db, &report, &[], show) }
+    var target: [u8; >..] = []
+    if result.is_ok() && env.arg_to(4, &mut target).is_some() { result = copy_image(&mut db, &target) }
+    let closed = sqlite.close(db)
+    if let Err(e) = result { return failure(e) }
+    if let Err(e) = closed { return failure(e) }
+    0
+}

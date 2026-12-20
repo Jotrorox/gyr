@@ -1,0 +1,83 @@
+use sqlite
+use std.os.file
+use std.os.path
+use std.os.temp
+use std.str
+use std.bytes
+
+fn sized_db(root: &[u8], size: usize, wal: bool) {
+    var name: [u8; >..] = []
+    path.join(&mut name, root, "size-")
+    str.push_u64(&mut name, size as u64)
+    var sql: [u8; >..] = []
+    sql.extend("PRAGMA encoding='UTF-16LE'; PRAGMA page_size=512; PRAGMA main.page_size(")
+    str.push_u64(&mut sql, size as u64)
+    sql.extend("); PRAGMA page_size=513")
+    var db = sqlite.open(&name).unwrap()
+    sqlite.exec(&mut db, &sql).unwrap()
+    assert(pragma_number(&mut db, "PRAGMA page_size") == size as i64)
+    assert(pragma_number(&mut db, "PRAGMA page_count") == 0)
+    assert(file.stat(&name).unwrap().size == 0)
+    sqlite.exec(&mut db, "PRAGMA auto_vacuum=FULL").unwrap()
+    if wal { sqlite.exec(&mut db, "PRAGMA journal_mode=WAL").unwrap() }
+    // Empty leaves exercise the 65536-byte content offset sentinel.
+    sqlite.exec(&mut db, "CREATE TABLE empty(i); CREATE TABLE data(label TEXT PRIMARY KEY, payload BLOB); INSERT INTO data VALUES ('🦉',zeroblob(137000)); PRAGMA page_size=8192").unwrap()
+    let count = pragma_number(&mut db, "PRAGMA page_count")
+    assert(pragma_number(&mut db, "PRAGMA page_size") == size as i64)
+    sqlite.close(db).unwrap()
+    var raw: [u8; >..] = []
+    let _ = file.read_to(&name, &mut raw).unwrap()
+    let field: u16 = if size == 65536 { 1 } else { size as u16 }
+    assert(bytes.get_u16be(&raw, 16) == field)
+    if wal {
+        var log: [u8; >..] = []
+        log.extend(&name)
+        log.extend("-wal")
+        var frames: [u8; >..] = []
+        let _ = file.read_to(&log, &mut frames).unwrap()
+        assert(bytes.get_u32be(&frames, 8) == size as u32)
+        assert(frames.len() == 32 + count as usize * (24 + size))
+        // A log cannot migrate onto a main file with different page size.
+        bytes.set_u16be(&mut raw, 16, 4096)
+        reject_image(&name, &raw)
+        bytes.set_u16be(&mut raw, 16, field)
+        file.write_all(&name, &raw).unwrap()
+    }
+    var opened = sqlite.open(&name).unwrap()
+    assert(pragma_number(&mut opened, "PRAGMA page_size") == size as i64)
+    assert(pragma_number(&mut opened, "SELECT length(payload) FROM data") == 137000)
+    if wal { assert(sqlite.checkpoint(&mut opened).unwrap() == count as usize) }
+    assert(file.stat(&name).unwrap().size == count as u64 * size as u64)
+    sqlite.exec(&mut opened, "PRAGMA page_size=1024; INSERT INTO empty VALUES (42)").unwrap()
+    assert(pragma_number(&mut opened, "PRAGMA page_size") == size as i64)
+    if size == 65536 && !wal {
+        // One large row must not force 64 tiny rows onto separate pages.
+        sqlite.exec(&mut opened, "CREATE TABLE mixed(k INTEGER PRIMARY KEY, b BLOB); CREATE INDEX by_blob ON mixed(b); INSERT INTO mixed VALUES(-1,zeroblob(36000)); WITH RECURSIVE seq(k) AS (VALUES(0) UNION ALL SELECT k+1 FROM seq WHERE k<63) INSERT INTO mixed SELECT k,X'0A' FROM seq").unwrap()
+        assert(pragma_number(&mut opened, "PRAGMA page_count") <= count + 5)
+    }
+    sqlite.close(opened).unwrap()
+    var reader = sqlite.open(&name).unwrap()
+    assert(pragma_number(&mut reader, "SELECT i FROM empty") == 42)
+    assert(pragma_number(&mut reader, "PRAGMA page_size") == size as i64)
+    verify_text(&mut reader, "PRAGMA integrity_check", "ok", 1)
+    sqlite.close(reader).unwrap()
+}
+
+#[test]
+fn retain_all_sqlite_page_sizes() {
+    temp.with_dir("gyr-pages-", fn(root: &[u8]) {
+        var size: usize = 512
+        while size <= 65536 {
+            sized_db(root, size, false)
+            size *= 2
+        }
+    }).unwrap()
+}
+
+#[test]
+fn replay_variable_sized_wal_frames() {
+    temp.with_dir("gyr-pages-", fn(root: &[u8]) {
+        sized_db(root, 512, true)
+        sized_db(root, 65536, true)
+    }).unwrap()
+}

@@ -1,0 +1,168 @@
+use std.collections.vec
+
+// The parts of each reference occupy a consecutive range, in child
+// column order. Multiple foreign keys may share the same child column.
+struct ForeignPart { col: usize, name: Cell }
+struct ForeignKey { parent: Cell, start: usize, count: usize, on_delete: u8, on_update: u8, deferred: bool }
+
+fn foreign_part(t: &mut Table, col: usize) -> Result<(), Error> {
+    if t.parts.len() == MAX_COLUMNS { return Err(sql_error(1, "too many foreign key fields (maximum 32)")) }
+    t.parts.push(ForeignPart { col: col, name: NIL })
+    Ok(())
+}
+
+fn reference_clause(pool: &mut Pool, t: &mut Table, first: usize, q: &Context, start: usize, hi: usize) -> Result<usize, Error> {
+    if !is(q, start, "references") || !identifier(q, start + 1) { return Err(syntax()) }
+    var c = ForeignKey { parent: store_text(pool, word(q, start + 1))?, start: first, count: t.parts.len() - first, on_delete: FK_NO_ACTION, on_update: FK_NO_ACTION, deferred: false }
+    var i = start + 2
+    if is(q, i, "(") {
+        i += 1
+        for j in first..t.parts.len() {
+            if j != first {
+                if !is(q, i, ",") { return Err(foreign_mismatch()) }
+                i += 1
+            }
+            if !identifier(q, i) { return Err(syntax()) }
+            t.parts[j].name = store_text(pool, word(q, i))?
+            i += 1
+        }
+        if !is(q, i, ")") { return Err(foreign_mismatch()) }
+        i += 1
+    }
+    while i < hi {
+        if is(q, i, "match") && identifier(q, i + 1) { i += 2; continue }
+        if !is(q, i, "on") || !(is(q, i + 1, "delete") || is(q, i + 1, "update")) { break }
+        let deleting = is(q, i + 1, "delete")
+        i += 2
+        var action = FK_NO_ACTION
+        if is(q, i, "cascade") {
+            action = FK_CASCADE
+            i += 1
+        } else if is(q, i, "restrict") {
+            action = FK_RESTRICT
+            i += 1
+        } else if is(q, i, "set") && (is(q, i + 1, "null") || is(q, i + 1, "default")) {
+            action = if is(q, i + 1, "null") { FK_SET_NULL } else { FK_SET_DEFAULT }
+            i += 2
+        } else if is(q, i, "no") && is(q, i + 1, "action") {
+            i += 2
+        } else { return Err(syntax()) }
+        if deleting { c.on_delete = action } else { c.on_update = action }
+    }
+    let immediate = is(q, i, "not") && is(q, i + 1, "deferrable")
+    if immediate { i += 1 }
+    if is(q, i, "deferrable") {
+        i += 1
+        if is(q, i, "initially") {
+            if !is(q, i + 1, "deferred") && !is(q, i + 1, "immediate") { return Err(syntax()) }
+            c.deferred = !immediate && is(q, i + 1, "deferred")
+            i += 2
+        }
+    }
+    if i > hi { return Err(syntax()) }
+    t.references.push(c)
+    Ok(i)
+}
+
+fn foreign_action_name(action: u8) -> Cell {
+    if action == FK_CASCADE { return literal("CASCADE") }
+    if action == FK_SET_NULL { return literal("SET NULL") }
+    if action == FK_SET_DEFAULT { return literal("SET DEFAULT") }
+    if action == FK_RESTRICT { return literal("RESTRICT") }
+    literal("NO ACTION")
+}
+
+fn foreign_mismatch() -> Error { sql_error(1, "foreign key mismatch") }
+
+// An omitted parent column list names the complete PRIMARY KEY. An
+// explicit list may refer to a UNIQUE constraint in a different order.
+fn parent_key(db: &Store, parent: &Table, child: &Table, fk: &ForeignKey) -> Result<KeySpec, Error> {
+    let implied = child.parts[fk.start].name.kind == Kind.Null
+    let pk = primary_key(parent)
+    if implied && parent.ipk == NO && (pk == NO || parent.keys[pk].count != fk.count) { return Err(foreign_mismatch()) }
+    if implied && parent.ipk != NO && fk.count != 1 { return Err(foreign_mismatch()) }
+    var key = KeySpec { count: fk.count, ..EMPTY_KEY }
+    for i in 0..fk.count {
+        let k = if !implied { find_column(parent, data(child.parts[fk.start + i].name)) } else if parent.ipk != NO { parent.ipk } else { parent.keys[pk].cols[i] }
+        if k == NO { return Err(foreign_mismatch()) }
+        key.cols[i] = k
+        key.collations[i] = parent.cols[k].collation
+    }
+    if unique_constraint(db, parent, &key) == NO { return Err(foreign_mismatch()) }
+    Ok(key)
+}
+
+fn nullable_reference(child: &Table, fk: &ForeignKey, row: &Row) -> bool {
+    for j in fk.start..fk.start + fk.count {
+        if row.cells[child.parts[j].col].kind == Kind.Null { return true }
+    }
+    false
+}
+
+fn reference_values(pool: &mut Pool, parent: &Table, child: &Table, fk: &ForeignKey, key: &KeySpec, row: &Row) -> Result<Row, Error> {
+    var values = EMPTY_ROW
+    for i in 0..fk.count {
+        let col = child.parts[fk.start + i].col
+        values.cells[i] = coerce(pool, column_affinity(parent, key.cols[i]), row.cells[col])?
+    }
+    Ok(values)
+}
+
+fn reference_compare(key: &KeySpec, parent: &Row, values: &Row) -> i32 {
+    for i in 0..key.count {
+        let cmp = collate_compare(parent.cells[key.cols[i]], values.cells[i], key.collations[i])
+        if cmp != 0 { return cmp }
+    }
+    0
+}
+
+fn compare_parents(key: &KeySpec, a: &Row, b: &Row) -> i32 {
+    for i in 0..key.count {
+        let k = key.cols[i]
+        let cmp = collate_compare(a.cells[k], b.cells[k], key.collations[i])
+        if cmp != 0 { return cmp }
+    }
+    0
+}
+
+// Sort parent row numbers once per constraint. Child lookups then use a
+// binary search, with the parent's affinities and collations on each term.
+fn check_reference(db: &Store, pool: &mut Pool, t: usize, fk: &ForeignKey) -> Result<(), Error> {
+    let child = &db.tables[t]
+    let p = find_table(db, data(fk.parent))
+    var ids: [usize; >..] = []
+    var key = EMPTY_KEY
+    for r in 0..db.nr {
+        if db.rows[r].table != t || nullable_reference(child, fk, &db.rows[r]) { continue }
+        if p == NO { return Err(sql_error(1, "no such parent table")) }
+        let parent = &db.tables[p]
+        if key.count == 0 {
+            key = parent_key(db, parent, child, fk)?
+            for i in 0..db.nr { if db.rows[i].table == p { ids.push(i) } }
+            vec.sort(&mut ids, fn(a: usize, b: usize) -> bool { compare_parents(&key, &db.rows[a], &db.rows[b]) < 0 })
+        }
+        pool.used = 0
+        let values = reference_values(pool, parent, child, fk, &key, &db.rows[r])?
+        var lo: usize = 0
+        var hi = ids.len()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if reference_compare(&key, &db.rows[ids[mid]], &values) < 0 { lo = mid + 1 } else { hi = mid }
+        }
+        if lo == ids.len() || reference_compare(&key, &db.rows[ids[lo]], &values) != 0 { return Err(sql_error(787, "FOREIGN KEY constraint failed")) }
+    }
+    Ok(())
+}
+
+fn foreign_check(db: &Store, deferred: bool) -> Result<(), Error> {
+    for t in 0..db.nt {
+        for fk in db.tables[t].references {
+            if fk.deferred && !deferred { continue }
+            var scratch = new_context()?
+            let result = check_reference(db, &mut context(&mut scratch).pool, t, &fk)
+            free_context(scratch)
+            result?
+        }
+    }
+    Ok(())
+}

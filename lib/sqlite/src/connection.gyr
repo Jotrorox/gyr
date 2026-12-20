@@ -1,0 +1,505 @@
+use std.str
+use std.bytes
+use os.file
+use os.path as paths
+use os.sys
+use os.clock
+use hal.host
+
+// Each open database and each statement owns one reference. A prepared
+// statement can outlive close(db), including while a transaction is open.
+const PATH_BYTES: usize = 4096
+struct Connection {
+    uri: bool,
+    backup_target: bool,
+    backup_sources: usize,
+    cache: usize,
+    cache_version: u64,
+    dirty_version: u64,
+    cache_pending: usize,
+    cache_reads: u64,
+    cache_cursors: usize,
+    read_uncommitted: bool,
+    cache_set: bool,
+    cache_size: i64,
+    immutable: bool,
+    staged: usize,
+    last_attachment: usize,
+    modules: usize,
+    module_journal: usize,
+    module_original: usize,
+    modules_changed: bool,
+    scanning: bool,
+    attached: [Attachment; MAX_ATTACHED + 1],
+    has_temp: bool,
+    nattached: usize,
+    refs: usize,
+    current: usize,
+    original: usize,
+    in_tx: bool,
+    pinned: bool,
+    lease: bool,
+    lease_fd: i32,
+    points: [Savepoint; 32],
+    depth: usize,
+    foreign_keys: bool,
+    recursive_triggers: bool,
+    ignore_checks: bool,
+    defer_keys: bool,
+    case_sensitive_like: bool,
+    query_only: bool,
+    readonly: bool,
+    timeout: i32,
+    locked: bool,
+    fd: i32,
+    changes: i32,
+    total: i32,
+    last_id: i64,
+    path: [u8; PATH_BYTES],
+    len: usize,
+    auto_checkpoint: usize,
+    wal_time: u64,
+    wal_lease: bool,
+    wal_main_fd: i32,
+    shm_fd: i32,
+    wal_head: WalHeader,
+    wal_sum: u64,
+    wal_salt: u64,
+    data_version: u32,
+    main_wal: bool,
+    next_page: usize,
+    next_vacuum: u32,
+    mtime: u64,
+    size: u64,
+}
+
+fn conn(p: &mut usize) -> &mut mapped Connection {
+    let a: usize = p
+    &mut host.view_mut_as<Connection, usize>(p, a, 1)[0]
+}
+
+fn status(db: &Database) -> &mapped Connection {
+    &host.view_as<Connection, Database>(db, db.handle, 1)[0]
+}
+
+fn store(p: &mut usize) -> &mut mapped Store {
+    let a: usize = p
+    &mut host.view_mut_as<Store, usize>(p, a, 1)[0]
+}
+
+fn new_store() -> Result<usize, Error> {
+    let n = host.size_of<Store>()
+    var a = allocate(n + POOL_BYTES)?
+    store(&mut a).pool.base = a + n
+    store(&mut a).refs = 1
+    Ok(a)
+}
+
+fn free_store(a: usize) {
+    if a == 0 { return }
+    var ptr = a
+    let db = store(&mut ptr)
+    db.refs -= 1
+    if db.refs == 0 { let _ = sys.unmap_anon(a, host.size_of<Store>() + POOL_BYTES) }
+}
+
+// Each write is evaluated on a private candidate image, so a failed
+// statement can never publish a partial update. Copy live payloads only.
+fn clone_into(dst: &mut Store, src: &Store, omit_rows: usize = NO) -> Result<(), Error> {
+    dst.schema_alias = src.schema_alias
+    dst.schema_id = src.schema_id
+    dst.roots = src.roots
+    dst.change = src.change
+    dst.page_size = src.page_size
+    dst.reserved_bytes = src.reserved_bytes
+    dst.page_count = src.page_count
+    dst.freelist_count = src.freelist_count
+    dst.schema_version = src.schema_version
+    dst.encoding = src.encoding
+    dst.auto_vacuum = src.auto_vacuum
+    dst.default_cache = src.default_cache
+    dst.app_id = src.app_id
+    dst.user_version = src.user_version
+    dst.wal = src.wal
+    dst.nt = src.nt
+    dst.nix = src.nix
+    dst.index_roots = src.index_roots
+    for i in 0..src.nix {
+        dst.indexes[i] = src.indexes[i]
+        let index = &mut dst.indexes[i]
+        index.name = copy_cell(&mut dst.pool, index.name)?
+        index.table = copy_cell(&mut dst.pool, index.table)?
+        index.sql = copy_cell(&mut dst.pool, index.sql)?
+        index.predicate = copy_cell(&mut dst.pool, index.predicate)?
+        for k in 0..index.key.count { index.terms[k] = copy_cell(&mut dst.pool, index.terms[k])? }
+    }
+    dst.nview = src.nview
+    for i in 0..src.nview {
+        dst.views[i].name = copy_cell(&mut dst.pool, src.views[i].name)?
+        dst.views[i].sql = copy_cell(&mut dst.pool, src.views[i].sql)?
+    }
+    dst.ntr = src.ntr
+    dst.nr = 0
+    for i in 0..src.nt {
+        let t = &mut dst.tables[i]
+        dst.tables[i] = src.tables[i]
+        t.module_name = copy_cell(&mut dst.pool, t.module_name)?
+        t.module_args = copy_cell(&mut dst.pool, t.module_args)?
+        t.name = copy_cell(&mut dst.pool, t.name)?
+        t.sql = copy_cell(&mut dst.pool, t.sql)?
+        for k in 0..t.references.len() { t.references[k].parent = copy_cell(&mut dst.pool, t.references[k].parent)? }
+        for k in 0..t.parts.len() { t.parts[k].name = copy_cell(&mut dst.pool, t.parts[k].name)? }
+        for k in 0..t.checks.len() { t.checks[k] = copy_cell(&mut dst.pool, t.checks[k])? }
+        for j in 0..t.count {
+            let col = &mut t.cols[j]
+            col.name = copy_cell(&mut dst.pool, col.name)?
+            col.declared = copy_cell(&mut dst.pool, col.declared)?
+            col.default_sql = copy_cell(&mut dst.pool, col.default_sql)?
+            col.default_value = copy_cell(&mut dst.pool, col.default_value)?
+            col.generation_sql = copy_cell(&mut dst.pool, col.generation_sql)?
+        }
+    }
+    for i in 0..src.ntr {
+        let tr = &mut dst.triggers[i]
+        tr.binding = src.triggers[i].binding
+        tr.instead = src.triggers[i].instead
+        tr.name = copy_cell(&mut dst.pool, src.triggers[i].name)?
+        tr.table = copy_cell(&mut dst.pool, src.triggers[i].table)?
+        tr.sql = copy_cell(&mut dst.pool, src.triggers[i].sql)?
+    }
+    var slots: [u64; MAX_TABLES + 1] = [0; MAX_TABLES + 1]
+    for t in 0..src.nt { slots[t] = index_slots(src, t) }
+    for i in 0..src.nr {
+        let t = src.rows[i].table
+        if t == omit_rows { continue }
+        let row = dst.nr
+        dst.rows[row] = src.rows[i]
+        dst.nr += 1
+        // Contentless FTS5 rows keep a private stream of normalized terms
+        // immediately after the user-visible NULL columns.
+        let count = src.tables[t].count + if fts_contentless(&src.tables[t]) { 1 } else { 0 }
+        let fields = if slots[t] == 0 { count } else { MAX_COLUMNS }
+        for j in 0..fields {
+            if j >= count && (slots[t] & (1 << j)) == 0 { continue }
+            dst.rows[row].cells[j] = copy_cell(&mut dst.pool, src.rows[i].cells[j])?
+        }
+    }
+    Ok(())
+}
+
+fn io_failure() -> Error { sql_error(10, "disk I/O error") }
+fn locked_error() -> Error { sql_error(5, "database is locked") }
+fn read_only_error() -> Error { sql_error(8, "attempt to write a readonly database") }
+
+fn unlock(c: &mut Connection) {
+    cache_release(c, false)
+    release_wal(c)
+    if c.lease {
+        let _ = sys.close(host.fd_from_raw(c.lease_fd))
+        c.lease = false
+    }
+    if c.locked {
+        let _ = sys.close(host.fd_from_raw(c.fd))
+        c.locked = false
+    }
+}
+
+fn acquire(c: &mut Connection) -> Result<(), Error> {
+    if c.readonly { return Err(read_only_error()) }
+    cache_reserve(c)?
+    let result = acquire_file(c)
+    if result.is_err() && !c.in_tx { cache_release(c, false) }
+    result
+}
+
+fn acquire_file(c: &mut Connection) -> Result<(), Error> {
+    if c.len == 0 || c.locked { return Ok(()) }
+    var name: [u8; ..PATH_BYTES] = []
+    name.extend(&c.path[0..c.len])
+    name.extend("-gyr-lock")
+    let path = match sys.cpath(&name) {
+        Ok(v) => v,
+        Err(_) => return Err(io_failure()),
+    }
+    let fd = match sys.open(sys.first(&path), sys.O_RDWR | sys.O_CREAT, 0x180) {
+        Ok(v) => v,
+        Err(_) => return Err(io_failure()),
+    }
+    let start = clock.monotonic_ns()
+    loop {
+        match sys.flock(&fd, sys.LOCK_EX | sys.LOCK_NB) {
+            Ok(_) => {
+                c.fd = host.fd_into_raw(fd)
+                c.locked = true
+                return Ok(())
+            }
+            Err(e) => {
+                if e.code != sys.EAGAIN || clock.monotonic_ns() - start >= c.timeout as u64 * 1000000 {
+                    let _ = sys.close(fd)
+                    return Err(if e.code == sys.EAGAIN { locked_error() } else { io_failure() })
+                }
+                clock.sleep(1.ms())
+            }
+        }
+    }
+}
+
+// Only ENOENT means the sidecar is absent. Treating a failed lookup as
+// absence can silently discard a committed transaction during a rewrite.
+fn sidecar(path: &[u8]) -> Result<Option<file.Stamp>, Error> {
+    match file.stamp(path) {
+        Ok(st) => Ok(Some(st)),
+        Err(e) => if e.code == sys.ENOENT { Ok(None) } else { Err(io_failure()) },
+    }
+}
+
+fn check_journal(path: &[u8]) -> Result<(), Error> {
+    if path.len() > PATH_BYTES - 10 { return Err(Error.TooLarge) }
+    var name: [u8; ..PATH_BYTES] = []
+    name.extend(path)
+    name.extend("-journal")
+    if let Some(st) = sidecar(&name)? {
+        if st.size > 0 { return Err(locked_error()) }
+    }
+    Ok(())
+}
+
+fn check_sidecars(path: &[u8]) -> Result<(), Error> {
+    check_journal(path)?
+    var name: [u8; ..PATH_BYTES] = []
+    name.extend(path)
+    name.extend("-shm")
+    if let Some(st) = sidecar(&name)? {
+        if st.size > 0 { return Err(locked_error()) }
+    }
+    Ok(())
+}
+
+// File timestamps alone cannot distinguish commits on filesystems
+// with coarse clocks. Compare the database change counter or WAL salts
+// under the same read lock used for a fresh snapshot.
+fn same_image(c: &mut Connection, log: &[u8], has_log: bool) -> Result<bool, Error> {
+    if c.lease { return Ok(true) }
+    if c.size == 0 { return Ok(!has_log) }
+    let fd = if has_log { open_main(log, false)? } else { database_fd(&c.path[0..c.len], false)? }
+    var head: [u8; 28] = [0; 28]
+    let result = sys.pread(&fd, &mut head, 0)
+    let _ = sys.close(fd)
+    match result {
+        Err(_) => return Err(io_failure()),
+        Ok(n) => { if n < head.len() { return Ok(false) } }
+    }
+    if has_log { return Ok(c.wal_salt == bytes.get_u64be(&head, 16)) }
+    Ok(c.wal_salt == 0 && store(&mut c.current).change == bytes.get_u32be(&head, 24))
+}
+
+fn refresh(c: &mut Connection) -> Result<(), Error> {
+    if c.cache != 0 && cache_refresh(c)? { return Ok(()) }
+    if c.immutable || c.len == 0 { return Ok(()) }
+    if c.wal_lease { return Ok(()) }
+    recover_journal(c)?
+    let path = &c.path[0..c.len]
+    check_journal(path)?
+    var shm: [u8; ..PATH_BYTES] = []
+    shm.extend(path)
+    shm.extend("-shm")
+    if let Some(st) = sidecar(&shm)? {
+        if st.size > 0 && shared_snapshot(c, path, &shm)? { return Ok(()) }
+    }
+    let stamp = match file.stamp(path) {
+        Ok(v) => v,
+        Err(_) => return Err(io_failure()),
+    }
+    var log: [u8; ..PATH_BYTES] = []
+    log.extend(path)
+    log.extend("-wal")
+    var wal_time: u64 = 0
+    var has_log = false
+    if let Some(st) = sidecar(&log)? { wal_time = st.mtime; has_log = st.size != 0 }
+    if c.size == stamp.size && c.mtime == stamp.mtime && c.wal_time == wal_time && same_image(c, &log, has_log)? { return Ok(()) }
+    if c.in_tx && c.pinned { return Err(sql_error(517, "database snapshot is stale")) }
+    if stamp.size > 128 * 1024 * 1024 { return Err(Error.TooLarge) }
+    var image: [u8; >..<] = []
+    var salt: u64 = 0
+    let frames = read_snapshot(path, &log, &mut image, &mut salt)?
+    check_sidecars(path)?
+    var ptr = new_store()?
+    if image.len() > 0 {
+        if let Err(e) = decode_file(store(&mut ptr), &image) {
+            free_store(ptr)
+            return Err(e)
+        }
+    }
+    if store(&mut c.current).change != store(&mut ptr).change || salt != 0 && salt != c.wal_salt {
+        c.data_version +%= 1
+    }
+    c.wal_sum = 0
+    c.wal_salt = salt
+    c.wal_head = WalHeader { frames: frames, ..EMPTY_WAL_HEADER }
+    store(&mut ptr).schema_alias = store(&mut c.current).schema_alias
+    store(&mut ptr).schema_id = store(&mut c.current).schema_id
+    free_store(c.current)
+    c.current = ptr
+    c.wal_time = wal_time
+    c.main_wal = image.len() >= 100 && image[18] == 2
+    c.size = stamp.size
+    c.mtime = stamp.mtime
+    Ok(())
+}
+
+fn publish(c: &mut Connection, db: &mut Store) -> Result<(), Error> {
+    let before = db.change
+    let cookie = db.schema_version
+    let result = publish_image(c, db)
+    if result.is_err() {
+        db.change = before
+        db.schema_version = cookie
+    }
+    result
+}
+
+fn publish_image(c: &mut Connection, db: &mut Store) -> Result<(), Error> {
+    if c.len == 0 { return Ok(()) }
+    let path = &c.path[0..c.len]
+    if c.wal_lease {
+        if !db.wal { return Err(locked_error()) }
+        check_journal(path)?
+    } else { check_sidecars(path)? }
+    var out: [u8; >..] = []
+    db.change = db.change +% 1
+    if repacks_roots(db) { db.schema_version +%= 1 }
+    encode_file(db, &mut out)?
+    let m = match file.stat(path) {
+        Ok(v) => v,
+        Err(_) => return Err(io_failure()),
+    }
+    var log: [u8; ..PATH_BYTES] = []
+    log.extend(path)
+    log.extend("-wal")
+    if c.wal_lease {
+        write_live(c, &log, &out)?
+    } else if db.wal && c.main_wal {
+        private_generation(c, &log, &out, db.change, m.mode)?
+    } else if c.size > 0 {
+        let _ = flush_wal(c)?
+        commit_rollback_mode(c, &out, m.mode, db.change -% 1)?
+    } else {
+        if sidecar(&log)?.is_some() { return Err(locked_error()) }
+        if file.write_atomic_mode(path, &out, m.mode).is_err() { return Err(io_failure()) }
+    }
+    published(c, db, out.len())
+    db.freelist_count = bytes.get_u32be(&out, 36) as usize
+    if db.wal { automatic_checkpoint(c, &log) }
+    Ok(())
+}
+
+fn published(c: &mut Connection, db: &mut Store, size: usize) {
+    let path = &c.path[0..c.len]
+    var log: [u8; ..PATH_BYTES] = []
+    log.extend(path)
+    log.extend("-wal")
+    c.main_wal = db.wal
+    db.page_size = store_page_size(db)
+    db.page_count = size / db.page_size
+    db.freelist_count = NO
+    db.index_roots = [0; MAX_INDEXES]
+    db.roots = [[0; MAX_COLUMNS + 1]; MAX_TABLES]
+    c.wal_time = 0
+    if let Ok(st) = file.stamp(&log) { c.wal_time = st.mtime }
+    c.mtime = 0
+    if let Ok(stamp) = file.stamp(path) {
+        c.mtime = stamp.mtime
+        c.size = stamp.size
+    }
+}
+
+fn dispose_database(ptr: usize) {
+    var p = ptr
+    let c = conn(&mut p)
+    c.cache_cursors = 0
+    unlock(c)
+    leave_cache(c)
+    discard_points(c, 0)
+    free_store(c.current)
+    free_store(c.original)
+    free_store(c.modules)
+    free_store(c.module_original)
+    let _ = sys.unmap_anon(ptr, host.size_of<Connection>())
+}
+
+fn release_connection(ptr: usize) {
+    var p = ptr
+    let c = conn(&mut p)
+    c.refs -= 1
+    if c.refs == 0 {
+        for entry in &c.attached[0..c.nattached] { dispose_database(entry.ptr) }
+        dispose_database(ptr)
+    }
+}
+
+fn connect_file(c: &mut Connection, filename: &[u8], access: Mode) -> Result<(), Error> {
+    let req = parse_filename(filename, access, c.uri)?
+    let path = &req.path
+    let mode = req.mode
+    c.immutable = req.immutable
+    c.current = new_store()?
+    c.readonly = mode == Mode.ReadOnly
+    if req.memory || path.len() == 0 || str.eq(path, ":memory:") {
+        if req.share { join_cache(c, path, true)?; refresh(c)? }
+        return Ok(())
+    }
+    if path.len() >= c.path.len() { return Err(Error.TooLarge) }
+    let flags = match mode {
+        Mode.ReadOnly => sys.O_RDONLY,
+        Mode.ReadWrite => sys.O_RDWR,
+        Mode.Create => sys.O_RDWR | sys.O_CREAT,
+    }
+    match file.open_with(path, flags, req.permissions) {
+        Ok(f) => { let _ = file.close(f) }
+        Err(_) => return Err(sql_error(14, "unable to open database file")),
+    }
+    // Pin an absolute path. A later chdir must not redirect a commit,
+    // and a symlink must keep naming the database after replacement.
+    var resolved: [u8; >..] = []
+    if paths.canonicalize(&mut resolved, path).is_err() { return Err(io_failure()) }
+    if resolved.len() + 10 >= c.path.len() { return Err(Error.TooLarge) }
+    for i in 0..resolved.len() { c.path[i] = resolved[i] }
+    c.len = resolved.len()
+    if c.immutable { return immutable_snapshot(c) }
+    if req.share { join_cache(c, &resolved, false)? }
+    refresh(c)
+}
+
+pub fn open(path: &[u8], mode: Mode = Mode.Create, uri: bool = true) -> Result<Database, Error> {
+    var p = allocate(host.size_of<Connection>())?
+    let c = conn(&mut p)
+    c.refs = 1
+    c.auto_checkpoint = 1000
+    c.uri = uri
+    if let Err(e) = connect_file(c, path, mode) {
+        release_connection(p)
+        return Err(e)
+    }
+    c.data_version = 1
+    Ok(Database { handle: p })
+}
+
+pub fn memory() -> Result<Database, Error> { open(":memory:") }
+
+pub fn close(db: Database) -> Result<(), Error> {
+    let Database { handle } = db
+    release_connection(handle)
+    Ok(())
+}
+
+pub fn busy_timeout(db: &mut Database, ms: i32) -> Result<(), Error> {
+    if ms < 0 { return Err(Error.InvalidInput) }
+    conn(&mut db.handle).timeout = ms
+    Ok(())
+}
+
+pub fn readonly(db: &Database) -> bool { status(db).readonly }
+pub fn changes(db: &Database) -> i32 { status(db).changes }
+pub fn total_changes(db: &Database) -> i32 { status(db).total }
+pub fn last_insert_rowid(db: &Database) -> i64 { status(db).last_id }
+pub fn autocommit(db: &Database) -> bool { !status(db).in_tx }

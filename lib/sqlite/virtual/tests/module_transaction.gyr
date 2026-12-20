@@ -1,0 +1,172 @@
+use sqlite
+use sqlite.{Database, Error, ModuleArgument, ModuleOperation, ModulePhase, ModuleOutcome, VirtualTable}
+use std.str
+
+#[test]
+fn external_module_commit_and_nested_savepoints() {
+    var db = sqlite.memory().unwrap()
+    writable(&mut db)
+    var committed: i64 = 2
+    var pending: i64 = 0
+    var stack: [i64; 2] = [0; 2]
+    var changes: usize = 0
+    var synced = false
+    var final = false
+    sqlite.module_transaction(&mut db, fn(tx: &mut Database) -> Result<(), Error> {
+        sqlite.exec(tx, "CREATE TABLE ordinary(x); INSERT INTO ordinary VALUES(1); UPDATE stock SET qty=4; SAVEPOINT x; INSERT INTO inventory VALUES('pencil',7); SAVEPOINT y; DELETE FROM stock WHERE rowid=12; ROLLBACK TRANSACTION TO x; UPDATE stock SET qty=5; RELEASE x")?
+        sqlite.execute(tx, "INSERT INTO stock VALUES(?,?)", &[sqlite.Value.Text("eraser"), sqlite.Value.Integer(9)])?
+        assert(scalar(tx, "SELECT sum(qty) FROM stock") == 14)
+        assert(sqlite.exec(tx, "COMMIT").is_err())
+        assert(sqlite.exec(tx, "ROLLBACK").is_err())
+        assert(sqlite.unregister_module(tx, "inventory").is_err())
+        Ok(())
+    }, fn(v: &mut VirtualTable) -> Result<(), Error> {
+        assert(str.eq(sqlite.module_name(v), "inventory"))
+        if str.eq(sqlite.virtual_name(v), "stock") { assert(str.eq(sqlite.module_declaration(v), "'test'")) }
+        if sqlite.module_operation(v) != ModuleOperation.Insert {
+            if let ModuleArgument.Integer(old) = sqlite.module_previous(v, 1)? { pending -= old }
+        }
+        if sqlite.module_operation(v) != ModuleOperation.Delete {
+            if let ModuleArgument.Integer(new) = sqlite.module_argument(v, 1)? { pending += new }
+        }
+        if changes == 4 {
+            match sqlite.module_argument(v, 0)? { ModuleArgument.Text(t) => assert(str.eq(t, "eraser")), _ => assert(false) }
+        }
+        changes += 1
+        Ok(())
+    }, fn(p: ModulePhase) -> Result<(), Error> {
+        match p {
+            ModulePhase.Begin => { pending = committed }
+            ModulePhase.Savepoint(i) => { stack[i] = pending }
+            ModulePhase.RollbackTo(i) => { assert(i == 0 && pending == 7); pending = stack[i] }
+            ModulePhase.Release(i) => assert(i == 0 && pending == 5),
+            ModulePhase.Sync => { assert(committed == 2 && pending == 14); synced = true }
+        }
+        Ok(())
+    }, fn(outcome: ModuleOutcome) {
+        assert(outcome == ModuleOutcome.Commit && synced)
+        final = true
+        committed = pending
+    }).unwrap()
+    assert(final && committed == 14 && changes == 5)
+    assert(scalar(&mut db, "SELECT sum(qty) FROM stock") == committed)
+    assert(scalar(&mut db, "SELECT x FROM ordinary") == 1)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn external_module_reject_and_deferred_commit_failure() {
+    var db = sqlite.memory().unwrap()
+    writable(&mut db)
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE parent(id INTEGER PRIMARY KEY); CREATE TABLE child(f REFERENCES parent DEFERRABLE INITIALLY DEFERRED)").unwrap()
+    // Reject begin, body, second change, sync, then the deferred FK at
+    // COMMIT. None of the attempted writes should survive either side.
+    for cause in 0..5 {
+        var pending: i64 = 0
+        var rows: usize = 0
+        var synced = false
+        var rollbacks: usize = 0
+        let result = sqlite.module_transaction(&mut db, fn(tx: &mut Database) -> Result<(), Error> {
+            sqlite.exec(tx, "INSERT INTO inventory VALUES('first',3),('second',7)")?
+            if cause == 1 { return Err(Error.InvalidInput) }
+            if cause == 4 { sqlite.exec(tx, "INSERT INTO child VALUES(999)")? }
+            Ok(())
+        }, fn(v: &mut VirtualTable) -> Result<(), Error> {
+            if let ModuleArgument.Integer(n) = sqlite.module_argument(v, 1)? { pending += n }
+            rows += 1
+            if cause == 2 && rows == 2 { return Err(Error.InvalidInput) }
+            Ok(())
+        }, fn(p: ModulePhase) -> Result<(), Error> {
+            if let ModulePhase.Begin = p {
+                if cause == 0 { return Err(Error.InvalidInput) }
+            }
+            if let ModulePhase.Sync = p {
+                synced = true
+                assert(pending == 10)
+                if cause == 3 { return Err(Error.InvalidInput) }
+            }
+            Ok(())
+        }, fn(outcome: ModuleOutcome) {
+            assert(outcome == ModuleOutcome.Rollback)
+            rollbacks += 1
+            pending = 0
+        })
+        assert(result.is_err() && pending == 0 && sqlite.autocommit(&db))
+        assert(synced == (cause >= 3))
+        assert(rollbacks == if cause == 0 { 0 } else { 1 })
+        assert(rows == if cause < 2 { 0 } else { 2 })
+        assert(scalar(&mut db, "SELECT count(*) FROM child") == 0)
+        assert(scalar(&mut db, "SELECT sum(qty) FROM stock") == 2)
+    }
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn external_module_statement_abort_replace_and_fail() {
+    var db = sqlite.memory().unwrap()
+    writable(&mut db)
+    var rows: usize = 0
+    var qty: i64 = 2
+    sqlite.module_transaction(&mut db, fn(tx: &mut Database) -> Result<(), Error> {
+        sqlite.exec(tx, "ATTACH ':memory:' AS aux; CREATE VIRTUAL TABLE aux.other USING inventory; UPDATE aux.other SET qty=9")?
+        assert(sqlite.exec(tx, "INSERT INTO stock(rowid,item,qty) VALUES(23,'discard',17),(12,'duplicate',1)").is_err())
+        assert(sqlite.exec(tx, "INSERT OR FAIL INTO stock(rowid,item,qty) VALUES(23,'keep',5),(12,'duplicate',1)").is_err())
+        sqlite.exec(tx, "UPDATE OR REPLACE stock SET rowid=23 WHERE rowid=12")?
+        Ok(())
+    }, fn(v: &mut VirtualTable) -> Result<(), Error> {
+        if rows == 0 { assert(str.eq(sqlite.virtual_name(v), "other")) }
+        if rows == 1 {
+            match sqlite.module_argument(v, 0)? { ModuleArgument.Text(t) => assert(str.eq(t, "keep")), _ => assert(false) }
+        }
+        if rows == 2 { assert(sqlite.module_operation(v) == ModuleOperation.Delete && sqlite.module_old_rowid(v).unwrap() == 23) }
+        if sqlite.module_old_rowid(v).is_some() {
+            if let ModuleArgument.Integer(old) = sqlite.module_previous(v, 1)? { qty -= old }
+        }
+        if sqlite.module_new_rowid(v).is_some() {
+            if let ModuleArgument.Integer(new) = sqlite.module_argument(v, 1)? { qty += new }
+        }
+        rows += 1
+        Ok(())
+    }, fn(p: ModulePhase) -> Result<(), Error> { let _ = p; Ok(()) }, fn(outcome: ModuleOutcome) { assert(outcome == ModuleOutcome.Commit) }).unwrap()
+    assert(rows == 4 && qty == 9)
+    assert(scalar(&mut db, "SELECT sum(qty) FROM inventory") == qty)
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn external_module_validators_and_automatic_rollback() {
+    var db = sqlite.memory().unwrap()
+    writable(&mut db)
+    var validated: usize = 0
+    var prepared: usize = 0
+    var committed: usize = 0
+    var rolled_back: usize = 0
+    for abort in 0..2 {
+        let result = sqlite.module_transaction(&mut db, fn(tx: &mut Database) -> Result<(), Error> {
+            sqlite.exec(tx, "UPDATE stock SET qty=qty+1")?
+            var s = sqlite.query(tx, "INSERT INTO inventory VALUES('refused',-1)")?
+            assert(sqlite.step_with_modules(&mut s, fn(v: &mut VirtualTable) -> Result<(), Error> {
+                validated += 1
+                assert(sqlite.module_operation(v) == ModuleOperation.Insert)
+                Err(Error.InvalidInput)
+            }).is_err())
+            assert(sqlite.finalize(s).is_err())
+            if abort != 0 {
+                assert(sqlite.exec(tx, "INSERT OR ROLLBACK INTO stock(rowid,item,qty) VALUES(12,'duplicate',1)").is_err())
+                assert(sqlite.autocommit(tx))
+                assert(sqlite.exec(tx, "INSERT INTO inventory VALUES('out of scope',8)").is_err())
+            }
+            Ok(())
+        }, fn(v: &mut VirtualTable) -> Result<(), Error> {
+            prepared += 1
+            assert(sqlite.module_operation(v) == ModuleOperation.Update)
+            Ok(())
+        }, fn(p: ModulePhase) -> Result<(), Error> { let _ = p; Ok(()) }, fn(outcome: ModuleOutcome) {
+            if outcome == ModuleOutcome.Commit { committed += 1 } else { rolled_back += 1 }
+        })
+        assert(result.is_err() == (abort != 0))
+        assert(scalar(&mut db, "SELECT sum(qty) FROM stock") == 3)
+    }
+    assert(validated == 2 && prepared == 1 && committed == 1 && rolled_back == 1)
+    sqlite.close(db).unwrap()
+}

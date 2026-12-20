@@ -1,0 +1,50 @@
+use sqlite
+use std.str
+
+#[test]
+fn aggregate_numeric_storage_and_compensation() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "WITH d(x) AS (VALUES(1e16),(1),(-1e16)) SELECT sum(x),avg(x),total(x),typeof(sum('3.0')),typeof(sum('3')),typeof(sum('abc')),typeof(sum(x'3132')) FROM d").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.real(&q, 0).unwrap() == 1.0 && sqlite.real(&q, 1).unwrap() == 1.0 / 3.0 && sqlite.real(&q, 2).unwrap() == 1.0)
+    assert(str.eq(sqlite.text(&q, 3).unwrap(), "real") && str.eq(sqlite.text(&q, 4).unwrap(), "integer"))
+    assert(str.eq(sqlite.text(&q, 5).unwrap(), "real") && str.eq(sqlite.text(&q, 6).unwrap(), "real"))
+    sqlite.finalize(q).unwrap()
+    assert(sqlite.exec(&mut db, "WITH d(x) AS (VALUES(9223372036854775807),(1)) SELECT sum(x) FROM d").is_err())
+    sqlite.exec(&mut db, "WITH d(x) AS (VALUES(9223372036854775807),(1),(1.0)) SELECT sum(x) FROM d").unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn format_quoting_width_and_precision() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT printf('%06d:%03d %#x %+d %u %r',-12,9,255,1,-1,22),printf('%q %Q %w',NULL,NULL,NULL),printf('%!5.2s','βca'),printf('%#.0f %.0f %e %g',1.125,1.9,1.234,12.3400),format('%!.2f',0.0),format('%n%d',2,3),printf('%.*f',3,1.25),printf('%Q','it''s'),printf('%,d',1000000)").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(str.eq(sqlite.text(&q, 0).unwrap(), "-00012:009 0xff +1 18446744073709551615 22nd"))
+    assert(str.eq(sqlite.text(&q, 1).unwrap(), "(NULL) NULL (NULL)"))
+    assert(str.eq(sqlite.text(&q, 2).unwrap(), "   βc"))
+    assert(str.eq(sqlite.text(&q, 3).unwrap(), "1. 2 1.234000e+00 12.34"))
+    assert(str.eq(sqlite.text(&q, 4).unwrap(), "0.0"))
+    assert(str.eq(sqlite.text(&q, 5).unwrap(), "2"))
+    assert(str.eq(sqlite.text(&q, 6).unwrap(), "1.250"))
+    assert(str.eq(sqlite.text(&q, 7).unwrap(), "'it''s'"))
+    assert(str.eq(sqlite.text(&q, 8).unwrap(), "1,000,000"))
+    sqlite.finalize(q).unwrap()
+    assert(sqlite.exec(&mut db, "SELECT format('%1000000000s','x')").is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn mathematical_functions_and_domains() {
+    var db = sqlite.memory().unwrap()
+    var q = sqlite.query(&mut db, "SELECT sqrt(4),pow(2,8),log(2,8),floor('15'),ceiling(3.1),mod(-7.5,2),degrees(atan2(1,0)),sqrt(-1),log(0),sqrt('abc'),sin(pi()/2),tanh(0),cosh(0)").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.real(&q, 0).unwrap() == 2.0 && sqlite.real(&q, 1).unwrap() == 256.0)
+    assert((sqlite.real(&q, 2).unwrap() - 3.0).abs() < 0.000000000001 && sqlite.integer(&q, 3).unwrap() == 15)
+    assert(sqlite.real(&q, 4).unwrap() == 4.0 && sqlite.real(&q, 5).unwrap() == -1.5)
+    assert((sqlite.real(&q, 6).unwrap() - 90.0).abs() < 0.000000000001)
+    assert(sqlite.is_null(&q, 7).unwrap() && sqlite.is_null(&q, 8).unwrap() && sqlite.is_null(&q, 9).unwrap())
+    assert(sqlite.real(&q, 10).unwrap() == 1.0 && sqlite.real(&q, 11).unwrap() == 0.0 && sqlite.real(&q, 12).unwrap() == 1.0)
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}

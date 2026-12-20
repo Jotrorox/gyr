@@ -1,0 +1,77 @@
+use sqlite
+use std.os.file
+use std.os.path
+use std.os.temp
+use std.str
+use std.bytes
+
+// These short keys all use a one-byte payload length and end with a
+// one-byte rowid. Read the actual tree order independently of SELECT.
+fn check_leaf_order(raw: &[u8], base: usize, order: &[u8]) {
+    assert(raw[base] == 10 && bytes.get_u16be(raw, base + 3) as usize == order.len())
+    for i in 0..order.len() {
+        let start = base + bytes.get_u16be(raw, base + 8 + 2 * i) as usize
+        let n = raw[start] as usize
+        assert(n < 128 && raw[start + n] == order[i])
+    }
+}
+
+fn collated_file_order(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "PRAGMA encoding='UTF-16LE'; CREATE TABLE files(label TEXT COLLATE NOCASE, category TEXT); CREATE INDEX names ON files(label,category COLLATE RTRIM DESC); CREATE INDEX exact ON files(label COLLATE BINARY,category COLLATE NOCASE)").unwrap()
+    sqlite.exec(&mut db, "INSERT INTO files(rowid,label,category) VALUES (12,'Bee','cap '),(6,'bee','cap'),(9,'ace','bee'),(13,'Ā','x'),(15,'A','x'),(7,'Bee','cap   ')").unwrap()
+    sqlite.close(db).unwrap()
+    var opened = sqlite.open(name).unwrap()
+    verify_text(&mut opened, "PRAGMA integrity_check", "ok", 1)
+    sqlite.close(opened).unwrap()
+    var raw: [u8; >..] = []
+    let _ = file.read_to(name, &mut raw).unwrap()
+    let page = bytes.get_u16be(&raw, 16) as usize
+    // NOCASE and RTRIM compare UTF-8. Equal keys sort by ascending rowid.
+    check_leaf_order(&raw, 2 * page, &[15, 9, 6, 7, 12, 13])
+    // BINARY on UTF-16LE places U+0100 before ASCII.
+    check_leaf_order(&raw, 3 * page, &[13, 15, 12, 7, 9, 6])
+    let a = bytes.get_u16be(&raw, 2 * page + 12)
+    let b = bytes.get_u16be(&raw, 2 * page + 14)
+    bytes.set_u16be(&mut raw, 2 * page + 12, b)
+    bytes.set_u16be(&mut raw, 2 * page + 14, a)
+    reject_image(name, &raw)
+}
+
+#[test]
+fn collated_index_physical_order() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-format-", fn(root: &[u8]) {
+        path.join(&mut name, root, "order.db")
+        collated_file_order(&name)
+    }).unwrap()
+}
+
+fn collated_unique_file(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE versions(label TEXT COLLATE NOCASE,kind TEXT COLLATE RTRIM,UNIQUE(label,kind)); INSERT INTO versions VALUES ('alpha','tag'),('ALPhB','tag  ')").unwrap()
+    sqlite.close(db).unwrap()
+    var opened = sqlite.open(name).unwrap()
+    assert(sqlite.exec(&mut opened, "INSERT INTO versions VALUES ('ALPhA','tag  ')").is_err())
+    sqlite.close(opened).unwrap()
+    var raw: [u8; >..] = []
+    let _ = file.read_to(name, &mut raw).unwrap()
+    let page = bytes.get_u16be(&raw, 16) as usize
+    // Keep the table and index byte-identical. Only the two collation
+    // rules together make these keys violate the UNIQUE constraint.
+    for p in 1..3 {
+        let start = p * page
+        let off = str.find_str(&raw[start..start + page], "ALPhB").unwrap()
+        raw[start + off + 4] = b'A'
+    }
+    reject_image(name, &raw)
+}
+
+#[test]
+fn collated_unique_index_validation() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-format-", fn(root: &[u8]) {
+        path.join(&mut name, root, "unique.db")
+        collated_unique_file(&name)
+    }).unwrap()
+}

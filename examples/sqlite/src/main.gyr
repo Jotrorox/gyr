@@ -1,0 +1,50 @@
+// Save one cursor position, then list the files in the workspace.
+use sqlite
+use sqlite.{Database, Error, Statement, Value}
+use os.env
+use os.stdio
+use std.str
+use std.fmt
+
+fn show(row: &Statement) -> Result<(), Error> {
+    let path = sqlite.text(row, 0)?
+    let line = sqlite.integer(row, 1)?
+    fmt.println("{}:{}", path, line)
+    Ok(())
+}
+
+fn save(database: &[u8], path: &[u8], line: i64) -> Result<(), Error> {
+    sqlite.with_open(database, fn(db: &mut Database) -> Result<(), Error> {
+        sqlite.busy_timeout(db, 1000)?
+        sqlite.exec(db, "CREATE TABLE IF NOT EXISTS cursors(path TEXT PRIMARY KEY, line INTEGER NOT NULL)")?
+        sqlite.execute(db, "INSERT INTO cursors VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET line=excluded.line", &[Value.Text(path), Value.Integer(line)])?
+        sqlite.each(db, "SELECT path, line FROM cursors ORDER BY path", &[], show)
+    })
+}
+
+fn main() -> u8 {
+    var database: [u8; >..] = []
+    var path: [u8; >..] = []
+    var line: [u8; >..] = []
+    if env.count() != 4 || env.arg_to(1, &mut database).is_none() ||
+        env.arg_to(2, &mut path).is_none() || env.arg_to(3, &mut line).is_none() {
+        stdio.err("usage: editor_state DATABASE FILE LINE\n")
+        return 2
+    }
+    let position = str.parse_i64(&line).unwrap_or(0)
+    if position < 1 {
+        stdio.err("expected a positive line number\n")
+        return 2
+    }
+    if let Err(e) = save(&database, &path, position) {
+        match e {
+            Error.Sqlite(info) => {
+                stdio.err(&info.message[0..info.len])
+                stdio.err("\n")
+            }
+            _ => stdio.err("invalid database input or row type\n"),
+        }
+        return 1
+    }
+    0
+}

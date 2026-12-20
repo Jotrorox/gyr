@@ -1,0 +1,224 @@
+use std.str
+use std.str.utf8
+
+fn tok(q: &Context, i: usize) -> Token {
+    if i < q.ntok { q.tokens[i] } else { END_TOKEN }
+}
+
+fn word(q: &Context, i: usize) -> &mapped [u8] { data(tok(q, i).value) }
+
+fn is(q: &Context, i: usize, key: &[u8]) -> bool {
+    let t = tok(q, i)
+    (t.tag == Tag.Word || t.tag == Tag.Symbol) && str.eq_ignore_case(data(t.value), key)
+}
+
+fn span(q: &Context, lo: usize, hi: usize) -> &mapped [u8] {
+    if hi <= lo || hi > q.ntok { return data(NIL) }
+    let a = tok(q, lo).raw
+    let b = tok(q, hi - 1).raw
+    data(Cell { len: b.addr + b.len - a.addr, ..a })
+}
+
+fn validate(sql: &[u8]) -> Result<(), Error> {
+    if sql.len() > POOL_BYTES { return Err(Error.TooLarge) }
+    if str.find(sql, 0).is_some() || !utf8.valid(sql) { return Err(Error.InvalidInput) }
+    Ok(())
+}
+
+fn skip_space(s: &[u8], at: usize, semis: bool) -> usize {
+    var p = at
+    while p < s.len() {
+        let c = s[p]
+        if (semis && c == 59) || c == 32 || (c >= 9 && c <= 13 && c != 11) {
+            p += 1
+        } else if c == 45 && p + 1 < s.len() && s[p + 1] == 45 {
+            p += 2
+            while p < s.len() && s[p] != 10 { p += 1 }
+        } else if c == 47 && p + 1 < s.len() && s[p + 1] == 42 {
+            p += 2
+            while p + 1 < s.len() && !(s[p] == 42 && s[p + 1] == 47) { p += 1 }
+            if p + 1 >= s.len() { return s.len() }
+            p += 2
+        } else if c == 239 && p + 2 < s.len() && s[p + 1] == 187 && s[p + 2] == 191 {
+            p += 3
+        } else { break }
+    }
+    p
+}
+
+fn id_char(c: u8) -> bool { c >= 128 || str.is_alnum(c) || c == 95 || c == 36 }
+
+fn parameter_slot(q: &mut Context, token: Cell) -> Result<usize, Error> {
+    let s = data(token)
+    var n = q.nparam + 1
+    if s[0] == 63 && s.len() > 1 {
+        n = str.parse_u32(&s[1..s.len()]).unwrap_or(0) as usize
+    } else if s[0] != 63 {
+        if s.len() == 1 { return Err(syntax()) }
+        for i in 0..q.nparam {
+            if str.eq(data(q.keys[i]), s) { return Ok(i + 1) }
+        }
+    }
+    if n == 0 || n > q.keys.len() { return Err(sql_error(1, "parameter index outside 1..32766")) }
+    if n > q.nparam { q.nparam = n }
+    if s.len() > 1 && q.keys[n - 1].len == 0 { q.keys[n - 1] = token }
+    Ok(n)
+}
+
+fn quoted(q: &mut Context, s: &[u8], at: usize) -> Result<Token, Error> {
+    let blob_value = s[at] == 120 || s[at] == 88
+    let start = if blob_value { at + 1 } else { at }
+    let quote: u8 = if s[start] == 91 { 93 } else { s[start] }
+    var i = start + 1
+    var buf: [u8; >..] = []
+    while i < s.len() {
+        let c = s[i]
+        i += 1
+        if c == quote {
+            if quote != 93 && i < s.len() && s[i] == quote && !blob_value {
+                i += 1
+            } else {
+                let tag = if blob_value { Tag.Blob } else if quote == 39 { Tag.String } else { Tag.Quoted }
+                var v = store_text(&mut q.pool, &buf)?
+                if blob_value { v.kind = Kind.Blob }
+                return Ok(Token { tag: tag, value: v, raw: literal(&s[at..i]), index: 0 })
+            }
+        }
+        if blob_value {
+            if i >= s.len() { return Err(syntax()) }
+            let n = str.parse_u64_radix(&s[i - 1..i + 1], 16).unwrap_or(256)
+            if n > 255 { return Err(syntax()) }
+            buf.push(n as u8)
+            i += 1
+        } else { buf.push(c) }
+    }
+    Err(sql_error(1, "unterminated quoted token"))
+}
+
+// Separators are legal only between two digits of the same part of
+// an SQL literal. CAST and numeric affinity do not accept this syntax.
+fn number_digits(s: &[u8], start: usize, hex: bool, digits: &mut [u8; >..]) -> Result<usize, Error> {
+    var i = start
+    while i < s.len() {
+        if (if hex { str.is_hex(s[i]) } else { str.is_digit(s[i]) }) {
+            digits.push(s[i])
+        } else if s[i] == 95 {
+            if i == start || i + 1 == s.len() || !(if hex { str.is_hex(s[i + 1]) } else { str.is_digit(s[i + 1]) }) { return Err(syntax()) }
+        } else { break }
+        i += 1
+    }
+    Ok(i)
+}
+
+fn number_token(s: &[u8], at: usize) -> Result<Token, Error> {
+    var digits: [u8; >..] = []
+    var i = at
+    var n = NIL
+    if i + 1 < s.len() && s[i] == 48 && str.lower(s[i + 1]) == 120 {
+        i = number_digits(s, at + 2, true, &mut digits)?
+        if let Some(v) = str.parse_u64_radix(&digits, 16) { n = int_cell(v as i64) } else { return Err(syntax()) }
+    } else {
+        i = number_digits(s, at, false, &mut digits)?
+        if i < s.len() && s[i] == 46 {
+            digits.push(46)
+            i = number_digits(s, i + 1, false, &mut digits)?
+        }
+        if i < s.len() && str.lower(s[i]) == 101 {
+            digits.push(101)
+            i += 1
+            if i < s.len() && (s[i] == 43 || s[i] == 45) { digits.push(s[i]); i += 1 }
+            let start = i
+            i = number_digits(s, i, false, &mut digits)?
+            if i == start { return Err(syntax()) }
+        }
+        if let Some(v) = str.parse_i64(&digits) { n = int_cell(v) } else if let Some(v) = str.parse_f64(&digits) { n = real_cell(v) } else { return Err(syntax()) }
+    }
+    if i < s.len() && id_char(s[i]) { return Err(syntax()) }
+    Ok(Token { tag: Tag.Number, value: n, raw: literal(&s[at..i]), index: 0 })
+}
+
+fn minimum_magnitude(s: &[u8]) -> bool {
+    let magnitude: &[u8] = "9223372036854775808"
+    var i: usize = 0
+    for b in s {
+        if b == 95 || i == 0 && b == 48 { continue }
+        if i == magnitude.len() || magnitude[i] != b { return false }
+        i += 1
+    }
+    i == magnitude.len()
+}
+
+fn scan(q: &mut Context, s: &[u8], at: usize) -> Result<Token, Error> {
+    let c = s[at]
+    var i = at + 1
+    let next: u8 = if i < s.len() { s[i] } else { 0 }
+    if c == 39 || c == 34 || c == 96 || c == 91 || (str.lower(c) == 120 && next == 39) {
+        return quoted(q, s, at)
+    }
+    if str.is_digit(c) || (c == 46 && str.is_digit(next)) { return number_token(s, at) }
+    var tag = Tag.Symbol
+    if c == 63 || c == 58 || c == 64 || c == 36 {
+        tag = Tag.Param
+        if c == 63 {
+            while i < s.len() && str.is_digit(s[i]) { i += 1 }
+        } else {
+            while i < s.len() && id_char(s[i]) { i += 1 }
+            if c == 36 && i > at + 1 {
+                while i + 1 < s.len() && s[i] == 58 && s[i + 1] == 58 {
+                    i += 2
+                    while i < s.len() && id_char(s[i]) { i += 1 }
+                }
+                if i < s.len() && s[i] == 40 {
+                    while i < s.len() && s[i] != 41 && s[i] > 32 { i += 1 }
+                    if i == s.len() || s[i] != 41 { return Err(syntax()) }
+                    i += 1
+                }
+            }
+        }
+    } else if id_char(c) {
+        tag = Tag.Word
+        while i < s.len() && id_char(s[i]) { i += 1 }
+    } else if c == 45 && next == 62 {
+        i += 1
+        if i < s.len() && s[i] == 62 { i += 1 }
+    } else if (next == 61 && (c == 60 || c == 62 || c == 33 || c == 61)) ||
+        (c == 60 && next == 62) || (c == next && (c == 60 || c == 62 || c == 124)) {
+        i += 1
+    }
+    let v = literal(&s[at..i])
+    let index: usize = if tag == Tag.Param { parameter_slot(q, v)? } else { 0 }
+    Ok(Token { tag: tag, value: v, raw: v, index: index })
+}
+
+// A trigger body contains its own statement terminators. Only a separate
+// END following a terminator closes it (CASE ... END does not).
+fn scan_statement(q: &mut Context, sql: &[u8]) -> Result<usize, Error> {
+    q.ntok = 0
+    for i in 0..q.nparam { q.keys[i] = NIL }
+    q.nparam = 0
+    let s = data(store_text(&mut q.pool, sql)?)
+    var p = skip_space(s, 0, true)
+    var trigger = false
+    while p < s.len() {
+        if s[p] == 59 {
+            if !trigger || (q.ntok >= 2 && is(q, q.ntok - 2, ";") && is(q, q.ntok - 1, "end")) {
+                return Ok(skip_space(s, p + 1, true))
+            }
+        }
+        if q.ntok == q.tokens.len() { return Err(Error.TooLarge) }
+        let t = scan(q, s, p)?
+        q.tokens[q.ntok] = t
+        q.ntok += 1
+        if is(q, 0, "create") && (q.ntok == 2 && is(q, 1, "trigger") ||
+            q.ntok == 3 && (is(q, 1, "temp") || is(q, 1, "temporary")) && is(q, 2, "trigger")) { trigger = true }
+        p = skip_space(s, p + t.raw.len, false)
+    }
+    Ok(p)
+}
+
+fn tokenize(q: &mut Context, sql: &[u8]) -> Result<(), Error> {
+    validate(sql)?
+    if scan_statement(q, sql)? < sql.len() { return Err(Error.MultipleStatements) }
+    if q.ntok == 0 { return Err(Error.EmptySql) }
+    Ok(())
+}

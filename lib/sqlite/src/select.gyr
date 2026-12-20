@@ -1,0 +1,861 @@
+// Plan a SELECT once per execution. Source row numbers survive filtering,
+// so grouping and ordering need only sort keys and compact references.
+use std.str
+use std.collections.vec
+
+const MAX_SORT_TERMS: usize = 16
+struct SqlRange { lo: usize, hi: usize }
+const NO_RANGE: SqlRange = SqlRange { lo: 0, hi: 0 }
+struct SqlDirection { descending: bool, nulls_last: bool, collation: u8 }
+const ASCENDING: [SqlDirection; MAX_SORT_TERMS] = [SqlDirection { descending: false, nulls_last: false, collation: COLL_BINARY }; MAX_SORT_TERMS]
+struct Projection { expr: SqlRange, name: Cell, side: usize, col: usize, over: usize, merged: bool }
+struct SelectPlan {
+    fts_call: SqlRange,
+    scope: SqlScope,
+    fields: [Projection; ..MAX_RESULT_COLUMNS],
+    collations: [u8; MAX_RESULT_COLUMNS],
+    group_directions: [SqlDirection; MAX_SORT_TERMS],
+    matches: SqlRange,
+    filter: SqlRange,
+    groups: [SqlRange; ..MAX_SORT_TERMS],
+    having: SqlRange,
+    windows: SqlRange,
+    order: [SqlRange; ..MAX_SORT_TERMS],
+    directions: [SqlDirection; MAX_SORT_TERMS],
+    limit: SqlRange,
+    skip: SqlRange,
+    aggregate: bool,
+    distinct: bool,
+}
+
+const EMPTY_PLAN: SelectPlan = SelectPlan { fts_call: NO_RANGE, scope: EMPTY_SCOPE, fields: [], collations: [COLL_UNSPECIFIED; MAX_RESULT_COLUMNS], group_directions: ASCENDING, matches: NO_RANGE, filter: NO_RANGE, groups: [], having: NO_RANGE, windows: NO_RANGE, order: [], directions: ASCENDING, limit: NO_RANGE, skip: NO_RANGE, aggregate: false, distinct: false }
+
+fn sql_ref(q: &Context, i: usize) -> bool {
+    let tag = tok(q, i).tag
+    tag == Tag.Word || tag == Tag.Quoted
+}
+
+fn sql_source(db: &Store, q: &Context, scope: &mut SqlScope, side: usize, lo: usize, hi: usize) -> Result<usize, Error> {
+    if lo >= hi || !sql_ref(q, lo) { return Err(syntax()) }
+    let table = find_table(db, word(q, lo))
+    if table == NO { return Err(sql_error(1, "no such table")) }
+    scope.tables[side] = table
+    if db.tables[table].module == CUSTOM_MODULE { return Err(sql_error(1, "virtual table requires a registered module")) }
+    scope.aliases[side] = if tok(q, lo).index == MODULE_SOURCE { tok(q, lo).raw } else { db.tables[table].name }
+    var i = lo + 1
+    if json_join_token(q, lo) {
+        scope.aliases[side] = tok(q, lo).raw
+        i = end_group(q, i, hi)? + 1
+    }
+    if i < hi && !scan_clause(q, i, hi) && !is(q, i, "join") && !is(q, i, ",") && !is(q, i, "inner") && !is(q, i, "cross") && !is(q, i, "left") && !is(q, i, "right") && !is(q, i, "full") && !is(q, i, "natural") && !is(q, i, "using") && !is(q, i, "on") {
+        if is(q, i, "as") { i += 1 }
+        if i >= hi || !sql_ref(q, i) { return Err(syntax()) }
+        scope.aliases[side] = tok(q, i).value
+        i += 1
+    }
+    Ok(i)
+}
+
+fn sql_sources(db: &Store, q: &Context, p: &mut SelectPlan, lo: usize, hi: usize) -> Result<(), Error> {
+    if is(q, lo + 1, "(") {
+        let t = find_table(db, word(q, lo))
+        if t != NO && db.tables[t].module == FTS5 {
+            let close = end_group(q, lo + 1, hi)?
+            if close != hi - 1 || close == lo + 2 { return Err(syntax()) }
+            p.fts_call = SqlRange { lo: lo + 2, hi: close }
+            let _ = sql_source(db, q, &mut p.scope, 0, lo, lo + 1)?
+            return Ok(())
+        }
+    }
+    var i = sql_source(db, q, &mut p.scope, 0, lo, hi)?
+    if i == hi { return Ok(()) }
+    let comma = is(q, i, ",")
+    let natural = is(q, i, "natural")
+    if natural { i += 1 }
+    if is(q, i, "left") || is(q, i, "right") || is(q, i, "full") {
+        p.scope.preserve[0] = !is(q, i, "right")
+        p.scope.preserve[1] = !is(q, i, "left")
+        i += 1
+        if is(q, i, "outer") { i += 1 }
+    } else if is(q, i, "inner") || is(q, i, "cross") { i += 1 }
+    if !comma && !is(q, i, "join") { return Err(syntax()) }
+    i = sql_source(db, q, &mut p.scope, 1, i + 1, hi)?
+    let left = &db.tables[p.scope.tables[0]]
+    let right = &db.tables[p.scope.tables[1]]
+    if natural {
+        if i < hi { return Err(sql_error(1, "a NATURAL join may not have an ON or USING clause")) }
+        for col in 0..left.count {
+            let other = find_column(right, data(left.cols[col].name))
+            if other != NO { p.scope.join_keys.push(JoinKey { left: col, right: other }) }
+        }
+    } else if i < hi && is(q, i, "using") {
+        if i + 4 > hi || end_group(q, i + 1, hi)? != hi - 1 { return Err(syntax()) }
+        i += 2
+        while i < hi - 1 {
+            if !identifier(q, i) { return Err(syntax()) }
+            let a = find_column(left, word(q, i))
+            let b = find_column(right, word(q, i))
+            if a == NO || b == NO { return Err(sql_error(1, "USING column not present in both tables")) }
+            var seen = false
+            for key in p.scope.join_keys { if key.left == a { seen = true } }
+            if !seen { p.scope.join_keys.push(JoinKey { left: a, right: b }) }
+            if i + 2 == hi { break }
+            if i + 3 >= hi || !is(q, i + 1, ",") { return Err(syntax()) }
+            i += 2
+        }
+    } else if i < hi {
+        if !is(q, i, "on") || i + 1 == hi { return Err(syntax()) }
+        p.matches = SqlRange { lo: i + 1, hi: hi }
+    }
+    Ok(())
+}
+
+fn sql_projection(db: &Store, q: &Context, p: &mut SelectPlan, lo: usize, end: usize) -> Result<(), Error> {
+    if lo >= end { return Err(syntax()) }
+    if (end == lo + 1 || end == lo + 3 && is(q, lo + 1, ".")) && is(q, end - 1, "*") {
+        if p.scope.join.width != 0 { return joined_star(db, q, p, lo, end) }
+        let start = p.fields.len()
+        for side in 0..2 {
+            let t = p.scope.tables[side]
+            if t == NO || (end == lo + 3 && !str.eq_ignore_case(word(q, lo), data(p.scope.aliases[side]))) { continue }
+            for col in 0..db.tables[t].count {
+                var merged = false
+                if end == lo + 1 {
+                    for key in p.scope.join_keys {
+                        if side == 0 && key.left == col || side == 1 && key.right == col { merged = true }
+                    }
+                    if merged && side == 1 { continue }
+                }
+                if p.fields.len() == MAX_RESULT_COLUMNS { return Err(Error.TooLarge) }
+                p.fields.push(Projection { expr: NO_RANGE, name: db.tables[t].cols[col].name, side: side, col: col, over: NO, merged: merged })
+            }
+        }
+        if p.fields.len() == start { return Err(syntax()) }
+        return Ok(())
+    }
+    var hi = sql_find(q, lo, end, "as")
+    if hi == lo { return Err(syntax()) }
+    var name = NIL
+    if hi < end {
+        if hi + 2 != end || !(sql_ref(q, hi + 1) || tok(q, hi + 1).tag == Tag.String) { return Err(syntax()) }
+        name = tok(q, hi + 1).value
+    } else if hi >= lo + 2 && sql_ref(q, hi - 1) && !is(q, hi - 1, "end") && !is(q, hi - 1, "escape") && !is(q, hi - 1, "isnull") && !is(q, hi - 1, "notnull") && !is(q, hi - 2, ".") && !is(q, hi - 2, "collate") && !is(q, hi - 2, "over") && sql_precedence(word(q, hi - 2)) == 0 && !is(q, hi - 2, "not") && !is(q, hi - 2, "from") {
+        hi -= 1
+        name = tok(q, hi).value
+    } else if (hi == lo + 1 || hi == lo + 3 && is(q, lo + 1, ".")) && sql_ref(q, hi - 1) {
+        name = tok(q, hi - 1).value
+    } else {
+        name = literal(span(q, lo, hi))
+    }
+    let over = collect_windows(q, p, lo, hi, true)?
+    if p.fields.len() == MAX_RESULT_COLUMNS { return Err(Error.TooLarge) }
+    p.fields.push(Projection { expr: SqlRange { lo: lo, hi: hi }, name: name, side: NO, col: NO, over: over, merged: false })
+    Ok(())
+}
+
+fn has_aggregate(q: &Context, expr: SqlRange) -> bool {
+    var i = expr.lo
+    while i < expr.hi {
+        if is(q, i, "(") && subquery_start(q, i + 1) { i = sql_find(q, i + 1, expr.hi, ")") } else if sql_aggregate_name(q, i) && is(q, i + 1, "(") { return true }
+        i += 1
+    }
+    false
+}
+
+fn sql_plan(db: &Store, q: &Context, lo: usize, hi: usize, join: JoinScope = NO_JOIN) -> Result<SelectPlan, Error> {
+    if !is(q, lo, "select") { return Err(syntax()) }
+    var p = EMPTY_PLAN
+    var start = lo + 1
+    p.distinct = is(q, start, "distinct")
+    if p.distinct || is(q, start, "all") { start += 1 }
+    let limit = sql_find(q, start, hi, "limit")
+    let order = sql_find(q, start, limit, "order")
+    var windows = sql_find(q, start, order, "window")
+    if windows < order && (!sql_ref(q, windows + 1) || !is(q, windows + 2, "as")) { windows = order }
+    if windows < order { p.windows = SqlRange { lo: windows + 1, hi: order } }
+    let having = sql_find(q, start, windows, "having")
+    let group = sql_find(q, start, having, "group")
+    let filter = sql_find(q, start, group, "where")
+    let source_at = sql_find(q, start, filter, "from")
+    if start >= source_at { return Err(syntax()) }
+    p.scope.join = join
+    if source_at < filter && join.width == 0 { sql_sources(db, q, &mut p, source_at + 1, filter)? }
+    var i = start
+    while i < source_at {
+        let j = sql_find(q, i, source_at, ",")
+        sql_projection(db, q, &mut p, i, j)?
+        i = j + 1
+    }
+    if is(q, source_at - 1, ",") { return Err(syntax()) }
+    if filter < group { p.filter = SqlRange { lo: filter + 1, hi: group } }
+    if group < having {
+        if !is(q, group + 1, "by") || group + 2 >= having || is(q, having - 1, ",") { return Err(syntax()) }
+        i = group + 2
+        while i < having {
+            if p.groups.len() >= MAX_SORT_TERMS { return Err(Error.TooLarge) }
+            let j = sql_find(q, i, having, ",")
+            p.groups.push(SqlRange { lo: i, hi: j })
+            i = j + 1
+        }
+    }
+    if having < windows { p.having = SqlRange { lo: having + 1, hi: windows } }
+    sql_tail(q, &mut p, order, limit, hi)?
+    for term in p.order { let _ = collect_windows(q, &mut p, term.lo, term.hi, false)? }
+    Ok(p)
+}
+
+fn sql_tail(q: &Context, p: &mut SelectPlan, order: usize, limit: usize, hi: usize) -> Result<(), Error> {
+    var i: usize = 0
+    if order < limit {
+        if !is(q, order + 1, "by") || order + 2 >= limit || is(q, limit - 1, ",") { return Err(syntax()) }
+        i = order + 2
+        while i < limit {
+            if p.order.len() >= MAX_SORT_TERMS { return Err(Error.TooLarge) }
+            let j = sql_find(q, i, limit, ",")
+            var end = j
+            if end >= i + 2 && is(q, end - 2, "nulls") {
+                if !is(q, end - 1, "first") && !is(q, end - 1, "last") { return Err(syntax()) }
+                end -= 2
+            }
+            if end == i { return Err(syntax()) }
+            let descending = is(q, end - 1, "desc")
+            let nulls_last = if end < j { is(q, j - 1, "last") } else { descending }
+            if descending || is(q, end - 1, "asc") { end -= 1 }
+            if end == i { return Err(syntax()) }
+            let coll = explicit_collation(q, i, end)?
+            p.directions[p.order.len()] = SqlDirection { descending: descending, nulls_last: nulls_last, collation: coll }
+            p.order.push(SqlRange { lo: i, hi: end })
+            i = j + 1
+        }
+    }
+    if limit < hi {
+        let offset = sql_find(q, limit + 1, hi, "offset")
+        let comma = sql_find(q, limit + 1, hi, ",")
+        p.limit = SqlRange { lo: limit + 1, hi: offset }
+        if offset < hi { p.skip = SqlRange { lo: offset + 1, hi: hi } }
+        if comma < hi {
+            p.skip = SqlRange { lo: limit + 1, hi: comma }
+            p.limit = SqlRange { lo: comma + 1, hi: hi }
+        }
+    }
+    Ok(())
+}
+
+// Use the expression resolver with NULL placeholders before fetching a
+// row. Empty input must still report unknown columns and malformed filters.
+fn check_select(db: &Store, q: &mut Context, p: &mut SelectPlan) -> Result<(), Error> {
+    p.scope.checking = true
+    if p.scope.join.width != 0 { check_join(db, q, &p.scope, p.filter)? }
+    let clauses: [SqlRange; 4] = [p.matches, p.filter, p.limit, p.skip]
+    for e in clauses {
+        if e.hi != 0 { let _ = sql_expr(db, q, &p.scope, [NO, NO], &[], e.lo, e.hi, 0)? }
+    }
+    for i in 0..p.fields.len() {
+        let f = p.fields[i]
+        if f.side != NO {
+            p.collations[i] = db.tables[source_table(&p.scope, f.side)].cols[f.col].collation
+        } else if f.over == NO {
+            p.collations[i] = expr_collation(db, q, &p.scope, f.expr.lo, f.expr.hi)?
+        }
+    }
+    for i in 0..p.groups.len() {
+        let collation = check_sort_term(db, q, p, p.groups[i], grouping = true)?
+        p.group_directions[i].collation = collation
+    }
+    p.scope.aggregates = true
+    if p.windows.hi != 0 { let _ = named_window(q, p.windows, NO)? }
+    for out in p.scope.outputs {
+        let w = window_plan(db, q, p, out)?
+        for expr in w.args { if has_aggregate(q, expr) { p.aggregate = true } }
+        for expr in w.order { if has_aggregate(q, expr) { p.aggregate = true } }
+        for expr in w.partition { if has_aggregate(q, expr) { p.aggregate = true } }
+        if has_aggregate(q, w.filter) { p.aggregate = true }
+    }
+    for f in p.fields {
+        if f.side == NO { let _ = sql_expr(db, q, &p.scope, [NO, NO], &[], f.expr.lo, f.expr.hi, 0)? }
+    }
+    if p.having.hi != 0 {
+        if !p.aggregate && p.groups.len() == 0 { return Err(syntax()) }
+        let _ = having_group(db, q, p, [NO, NO], &[])?
+    }
+    for i in 0..p.order.len() {
+        let collation = check_sort_term(db, q, p, p.order[i])?
+        p.directions[i].collation = collation
+    }
+    p.scope.checking = false
+    Ok(())
+}
+
+fn sql_field(db: &Store, q: &mut Context, p: &SelectPlan, rows: [usize; 2], group: &[SqlPair], col: usize) -> Result<Cell, Error> {
+    let f = p.fields[col]
+    if f.side != NO && p.scope.join.width != 0 {
+        return Ok(joined_value(db, &p.scope, rows[0], ColumnRef { side: f.side, column: f.col }, f.merged))
+    }
+    if f.merged { return sql_column(db, &p.scope, rows, "", data(f.name)) }
+    if f.side != NO {
+        let index = rows[f.side]
+        if index == NO { return Ok(NIL) }
+        return Ok(db.rows[index].cells[f.col])
+    }
+    sql_expr(db, q, &p.scope, rows, group, f.expr.lo, f.expr.hi, 0)
+}
+
+// An explicit COLLATE on an ORDER BY alias or ordinal takes precedence
+// over the expression or column that supplied its value.
+fn check_sort_term(db: &Store, q: &mut Context, p: &SelectPlan, e: SqlRange, grouping: bool = false) -> Result<u8, Error> {
+    let col = if grouping { group_column(db, q, p, e)? } else { sql_key_column(q, p, e)? }
+    if grouping && col != NO && (p.fields[col].over != NO || has_aggregate(q, p.fields[col].expr)) { return Err(sql_error(1, "invalid GROUP BY expression")) }
+    if col == NO {
+        let _ = sql_expr(db, q, &p.scope, [NO, NO], &[], e.lo, e.hi, 0)?
+        return expr_collation(db, q, &p.scope, e.lo, e.hi)
+    }
+    let id = explicit_collation(q, e.lo, e.hi)?
+    Ok(if id == COLL_UNSPECIFIED { p.collations[col] } else { id })
+}
+
+fn sql_key_column(q: &Context, p: &SelectPlan, key: SqlRange) -> Result<usize, Error> {
+    let end = if key.hi >= key.lo + 3 && is(q, key.hi - 2, "collate") { key.hi - 2 } else { key.hi }
+    if end == key.lo + 1 {
+        let t = tok(q, key.lo)
+        if t.tag == Tag.Number && t.value.kind == Kind.Integer {
+            if t.value.i < 1 || t.value.i > p.fields.len() as i64 { return Err(sql_error(1, "column index out of range")) }
+            return Ok(t.value.i as usize - 1)
+        }
+        if sql_ref(q, key.lo) {
+            for i in 0..p.fields.len() {
+                if str.eq_ignore_case(data(p.fields[i].name), word(q, key.lo)) { return Ok(i) }
+            }
+        }
+    }
+    Ok(NO)
+}
+
+fn group_column(db: &Store, q: &Context, p: &SelectPlan, key: SqlRange) -> Result<usize, Error> {
+    if sql_ref(q, key.lo) && input_name(db, &p.scope, word(q, key.lo)) { return Ok(NO) }
+    sql_key_column(q, p, key)
+}
+
+fn sql_add_pair(db: &Store, q: &mut Context, p: &SelectPlan, rows: [usize; 2], pairs: &mut [SqlPair; >..]) -> Result<(), Error> {
+    if p.fts_call.hi != 0 {
+        let pattern = sql_expr(db, q, &p.scope, rows, &[], p.fts_call.lo, p.fts_call.hi, 0)?
+        let pos = p.fts_call.lo - 2
+        if !truth(fts_match(db, q, &p.scope, rows, pos, pos + 1, pattern)?) { return Ok(()) }
+    }
+    if p.filter.hi != 0 && !truth(sql_expr(db, q, &p.scope, rows, &[], p.filter.lo, p.filter.hi, 0)?) { return Ok(()) }
+    if pairs.len() >= MAX_ROWS { return Err(Error.TooLarge) }
+    var pair = SqlPair { rows: rows, ..EMPTY_PAIR }
+    for i in 0..p.groups.len() {
+        let expr = p.groups[i]
+        let col = group_column(db, q, p, expr)?
+        pair.keys[i] = if col == NO { sql_expr(db, q, &p.scope, rows, &[], expr.lo, expr.hi, 0)? } else { sql_field(db, q, p, rows, &[], col)? }
+    }
+    pairs.push(pair)
+    Ok(())
+}
+
+fn join_matches(db: &Store, q: &mut Context, p: &SelectPlan, i: usize, j: usize) -> Result<bool, Error> {
+    if p.matches.hi != 0 { return Ok(truth(sql_expr(db, q, &p.scope, [i, j], &[], p.matches.lo, p.matches.hi, 0)?)) }
+    for key in p.scope.join_keys {
+        let a = db.rows[i].cells[key.left]
+        let b = db.rows[j].cells[key.right]
+        if a.kind == Kind.Null || b.kind == Kind.Null { return Ok(false) }
+        let x = column_affinity(&db.tables[p.scope.tables[0]], key.left)
+        let y = column_affinity(&db.tables[p.scope.tables[1]], key.right)
+        let save = q.pool.used
+        let lhs = comparison_operand(&mut q.pool, a, x, y)?
+        let rhs = comparison_operand(&mut q.pool, b, y, x)?
+        let same = collate_compare(lhs, rhs, db.tables[p.scope.tables[0]].cols[key.left].collation) == 0
+        q.pool.used = save
+        if !same { return Ok(false) }
+    }
+    Ok(true)
+}
+
+fn sql_pairs(db: &Store, q: &mut Context, p: &SelectPlan, pairs: &mut [SqlPair; >..]) -> Result<(), Error> {
+    let t = p.scope.tables[0]
+    let other = p.scope.tables[1]
+    if t == NO { return sql_add_pair(db, q, p, [NO, NO], pairs) }
+    var seen: [bool; >..] = []
+    if p.scope.preserve[1] { for _i in 0..db.nr { seen.push(false) } }
+    for i in 0..db.nr {
+        if db.rows[i].table != t { continue }
+        var matched = false
+        if other != NO {
+            for j in 0..db.nr {
+                if db.rows[j].table != other { continue }
+                if !join_matches(db, q, p, i, j)? { continue }
+                // Record matches before WHERE can discard the output.
+                matched = true
+                if p.scope.preserve[1] { seen[j] = true }
+                sql_add_pair(db, q, p, [i, j], pairs)?
+            }
+        }
+        if other == NO || (!matched && p.scope.preserve[0]) { sql_add_pair(db, q, p, [i, NO], pairs)? }
+    }
+    for j in 0..seen.len() {
+        if db.rows[j].table == other && !seen[j] { sql_add_pair(db, q, p, [NO, j], pairs)? }
+    }
+    Ok(())
+}
+
+fn sql_compare_keys(encoding: u32, a: &SqlPair, b: &SqlPair, n: usize, directions: [SqlDirection; MAX_SORT_TERMS]) -> i32 {
+    for k in 0..n {
+        let c = disk_collated_compare(encoding, a.keys[k], b.keys[k], directions[k].collation)
+        if c != 0 {
+            let reverse = if a.keys[k].kind == Kind.Null || b.keys[k].kind == Kind.Null { directions[k].nulls_last } else { directions[k].descending }
+            return if reverse { -c } else { c }
+        }
+    }
+    0
+}
+
+fn sql_sort(encoding: u32, keys: &mut [SqlPair], n: usize, directions: [SqlDirection; MAX_SORT_TERMS]) {
+    vec.sort_stable(keys, fn(a: SqlPair, b: SqlPair) -> bool {
+        sql_compare_keys(encoding, &a, &b, n, directions) < 0
+    })
+}
+
+fn sql_reorder(q: &mut Context, base: usize, keys: &mut [SqlPair]) {
+    var ids: [usize; >..] = []
+    for key in keys { ids.push(key.rows[0]) }
+    reorder_ids(q, base, &mut ids)
+}
+
+fn reorder_ids(q: &mut Context, base: usize, ids: &mut [usize]) {
+    for i in 0..ids.len() {
+        if i == ids[i] { continue }
+        let tmp = q.rows[base + i]
+        var pos = i
+        loop {
+            let next = ids[pos]
+            ids[pos] = pos
+            if next == i { break }
+            q.rows[base + pos] = q.rows[base + next]
+            pos = next
+        }
+        q.rows[base + pos] = tmp
+    }
+}
+
+fn sql_duplicate(q: &Context, base: usize, p: &SelectPlan) -> bool {
+    for i in base..q.nrow {
+        var same = true
+        for j in 0..p.fields.len() {
+            if collate_compare(q.rows[i].cells[j], q.rows[q.nrow].cells[j], p.collations[j]) != 0 { same = false; break }
+        }
+        if same { return true }
+    }
+    false
+}
+
+fn having_group(db: &Store, q: &mut Context, p: &SelectPlan, rows: [usize; 2], group: &[SqlPair]) -> Result<bool, Error> {
+    var scope = p.scope
+    scope.outputs = []
+    for field in p.fields {
+        if field.side != NO || field.over != NO { continue }
+        scope.outputs.push(SqlOutput { expr: field.expr, value: field.name, over: NO })
+    }
+    Ok(truth(sql_expr(db, q, &scope, rows, group, p.having.lo, p.having.hi, 0)?))
+}
+
+fn sql_emit(db: &Store, q: &mut Context, p: &mut SelectPlan, group: &[SqlPair], base: usize, source: usize, keys: &mut [SqlPair; >..]) -> Result<(), Error> {
+    let rows: [usize; 2] = if group.len() == 0 { [NO, NO] } else { group[0].rows }
+    if q.nrow == MAX_ROWS { return Err(Error.TooLarge) }
+    let index = q.nrow
+    for i in 0..p.scope.outputs.len() { p.scope.outputs[i].value = q.rows[source].cells[i] }
+    for i in 0..p.fields.len() {
+        q.rows[index].cells[i] = sql_field(db, q, p, rows, group, i)?
+    }
+    if p.distinct && sql_duplicate(q, base, p) { return Ok(()) }
+    if p.order.len() > 0 {
+        var key = EMPTY_PAIR
+        key.rows[0] = index - base
+        for i in 0..p.order.len() {
+            let expr = p.order[i]
+            let col = sql_key_column(q, p, expr)?
+            key.keys[i] = if col == NO { sql_expr(db, q, &p.scope, rows, group, expr.lo, expr.hi, 0)? } else { q.rows[index].cells[col] }
+        }
+        keys.push(key)
+    }
+    q.nrow += 1
+    Ok(())
+}
+
+fn sql_limit(db: &Store, q: &mut Context, p: &SelectPlan, expr: SqlRange) -> Result<i64, Error> {
+    let v = sql_expr(db, q, &p.scope, [NO, NO], &[], expr.lo, expr.hi, 0)?
+    if v.kind == Kind.Integer { return Ok(v.i) }
+    if v.kind == Kind.Real && v.r as i64 as f64 == v.r { return Ok(v.r as i64) }
+    if v.kind == Kind.Text { if let Some(n) = str.parse_i64(data(v)) { return Ok(n) } }
+    Err(sql_error(20, "datatype mismatch"))
+}
+
+fn sql_run_plan(db: &Store, q: &mut Context, p: &mut SelectPlan, prejoined: usize) -> Result<(), Error> {
+    let base = q.nrow
+    var pairs: [SqlPair; >..] = []
+    var keys: [SqlPair; >..] = []
+    if prejoined != NO {
+        for i in 0..prejoined { sql_add_pair(db, q, p, [i, NO], &mut pairs)? }
+    } else if p.scope.join.width == 0 {
+        sql_pairs(db, q, p, &mut pairs)?
+    } else {
+        stream_join(db, q, p, &mut pairs)?
+    }
+    var groups: [SqlRange; >..] = []
+    if p.groups.len() != 0 { sql_sort(db.encoding, &mut pairs, p.groups.len(), p.group_directions) }
+    var i: usize = 0
+    // An aggregate with no GROUP BY has one group even over empty input.
+    let single = p.groups.len() == 0 && p.aggregate
+    while i < pairs.len() || single {
+        var j = i + 1
+        if single { j = pairs.len() } else if p.groups.len() != 0 {
+            while j < pairs.len() && sql_compare_keys(db.encoding, &pairs[i], &pairs[j], p.groups.len(), p.group_directions) == 0 { j += 1 }
+        }
+        let rows: [usize; 2] = if j == i { [NO, NO] } else { pairs[i].rows }
+        if p.having.hi == 0 || having_group(db, q, p, rows, &pairs[i..j])? {
+            groups.push(SqlRange { lo: i, hi: j })
+        }
+        if single { break }
+        i = j
+    }
+    // SQLite evaluates the last window first. Stable sorts for each
+    // earlier window preserve the previous ordering within tied keys.
+    // Reorder all results together before DISTINCT compacts rows in place.
+    var ordered: [SqlRange; >..] = []
+    if p.scope.outputs.len() != 0 {
+        var ids: [usize; >..] = []
+        for k in 0..groups.len() { ids.push(k) }
+        for col in (0..p.scope.outputs.len()).rev() {
+            project_window(db, q, p, &pairs, &groups, base, col, &mut ids)?
+        }
+        for id in ids { ordered.push(groups[id]) }
+        reorder_ids(q, base, &mut ids)
+    }
+    for k in 0..groups.len() {
+        let g = if ordered.len() == 0 { groups[k] } else { ordered[k] }
+        sql_emit(db, q, p, &pairs[g.lo..g.hi], base, base + k, &mut keys)?
+    }
+    if p.order.len() > 0 {
+        sql_sort(db.encoding, &mut keys, p.order.len(), p.directions)
+        sql_reorder(q, base, &mut keys)
+    }
+    apply_limit(db, q, p, base)
+}
+
+fn apply_limit(db: &Store, q: &mut Context, p: &SelectPlan, base: usize) -> Result<(), Error> {
+    if p.limit.hi != 0 {
+        let n = sql_limit(db, q, p, p.limit)?
+        var skip: usize = 0
+        if p.skip.hi != 0 {
+            let k = sql_limit(db, q, p, p.skip)?
+            if k > 0 { skip = (k as usize).min(q.nrow - base) }
+        }
+        q.nrow -= skip
+        if n >= 0 { q.nrow = base + (n as usize).min(q.nrow - base) }
+        if skip > 0 {
+            for i in base..q.nrow { q.rows[i] = q.rows[i + skip] }
+        }
+    }
+    Ok(())
+}
+
+// Compile each expression subquery against this arm's scope. Uncorrelated
+// results are retained once. Correlations use a tuple number so rows
+// from different join combinations cannot overwrite one another.
+#[recursive(max_depth = 10)]
+fn sql_arm(db: &Store, q: &mut Context, lo: usize, hi: usize, execute_rows: bool, tail: &mut SelectPlan, columns: &mut [usize; MAX_SORT_TERMS], parent: ParentSource) -> Result<(), Error> {
+    q.fts = FTS_EMPTY
+    let join = prepare_join(db, q, lo, hi)?
+    var plan = sql_plan(db, q, lo, hi, join)?
+    plan.scope.parent = parent
+    if lo == 0 {
+        q.ncol = plan.fields.len()
+        for i in 0..q.ncol {
+            let name = plan.fields[i].name
+            q.names[i] = if execute_rows { copy_cell(&mut q.pool, name)? } else { name }
+        }
+    } else {
+        if plan.fields.len() != q.ncol { return Err(sql_error(1, "different column counts")) }
+    }
+    for k in 0..tail.order.len() {
+        if columns[k] == NO { columns[k] = compound_column(q, &plan, tail.order[k])? }
+    }
+    var i = lo
+    while i + 1 < hi {
+        if is(q, i, "(") && subquery_start(q, i + 1) {
+            if plan.scope.subs.len() == 16 { return Err(Error.TooLarge) }
+            let j = end_group(q, i, hi)?
+            let entry = Subquery { at: i, list: j, ..NO_TUPLE }
+            let result = child_query(db, q, &plan.scope, [NO, NO], entry, true, execute_rows)?
+            plan.scope.subs.push(result)
+            i = j
+        }
+        i += 1
+    }
+    check_select(db, q, &mut plan)?
+    for k in 0..plan.fields.len() {
+        if tail.collations[k] == COLL_UNSPECIFIED { tail.collations[k] = plan.collations[k] }
+    }
+    if execute_rows {
+        var prejoined = NO
+        if plan.scope.join.width != 0 && !needs_stream(db, q, &plan) { prejoined = collect_join(db, q, &mut plan)? }
+        for sub in plan.scope.subs {
+            if sub.cache == 0 { continue }
+            let n = if prejoined == NO { db.nr } else { prejoined }
+            for r in 0..n {
+                if prejoined == NO && db.rows[r].table != plan.scope.tables[0] { continue }
+                bind_correlations(db, q, &plan.scope, [r, NO])?
+            }
+            if plan.aggregate || plan.scope.tables[0] == NO && prejoined == NO { bind_correlations(db, q, &plan.scope, [NO, NO])? }
+            break
+        }
+        sql_run_plan(db, q, &mut plan, prejoined)?
+    }
+    q.projection = []
+    for k in 0..plan.fields.len() {
+        let f = plan.fields[k]
+        var col = NO_SUB_COLUMN
+        if f.side != NO {
+            col.affinity = column_affinity(&db.tables[source_table(&plan.scope, f.side)], f.col)
+            col.declared = plan.collations[k]
+        } else if f.over == NO {
+            col.affinity = ref_affinity(db, q, &plan.scope, f.expr.lo, f.expr.hi)
+            col.explicit = explicit_collation(q, f.expr.lo, f.expr.hi)?
+            if col.explicit == COLL_UNSPECIFIED { col.declared = plan.collations[k] }
+        }
+        let source = projected_column(db, q, &plan.scope, f)
+        if source.side != NO && source.column != NO {
+            let original = &db.tables[source_table(&plan.scope, source.side)].cols[source.column]
+            col.type_sql = original.declared
+            col.spelling = original.spelling
+        } else if f.side == NO && is(q, f.expr.lo, "cast") && f.expr.hi >= f.expr.lo + 6 && is(q, f.expr.hi - 3, "as") {
+            col.type_sql = tok(q, f.expr.hi - 2).value
+        }
+        q.projection.push(col)
+    }
+    Ok(())
+}
+
+fn projected_column(db: &Store, q: &Context, scope: &SqlScope, f: Projection) -> ColumnRef {
+    let absent = ColumnRef { side: NO, column: NO }
+    if f.side != NO { return ColumnRef { side: f.side, column: f.col } }
+    let r = bare_reference(q, f.expr.lo, f.expr.hi, false)
+    if !sql_ref(q, r.lo) || r.hi != r.lo + 1 && !(r.hi == r.lo + 3 && is(q, r.lo + 1, ".")) { return absent }
+    let prefix = if r.hi == r.lo + 1 { NIL } else { tok(q, r.lo).value }
+    sql_resolve(db, scope, data(prefix), word(q, r.hi - 1)).unwrap_or(absent)
+}
+
+// A compound ORDER BY resolves against the projected columns of each
+// arm from left to right, including aliases introduced by later arms.
+fn compound_column(q: &Context, p: &SelectPlan, key: SqlRange) -> Result<usize, Error> {
+    if key.lo >= key.hi { return Err(syntax()) }
+    let col = sql_key_column(q, p, key)?
+    if col != NO { return Ok(col) }
+    for i in 0..p.fields.len() {
+        let expr = p.fields[i].expr
+        if key.hi - key.lo != expr.hi - expr.lo { continue }
+        var same = true
+        for j in 0..key.hi - key.lo {
+            let a = tok(q, key.lo + j)
+            let b = tok(q, expr.lo + j)
+            if a.tag != b.tag { same = false; break }
+            if a.tag == Tag.Word || a.tag == Tag.Quoted {
+                if !str.eq_ignore_case(data(a.value), data(b.value)) { same = false; break }
+            } else if !str.eq(data(a.raw), data(b.raw)) { same = false; break }
+        }
+        if same { return Ok(i) }
+    }
+    Ok(NO)
+}
+
+enum Compound { All, Union, Intersect, Except }
+
+fn next_set_op(q: &Context, start: usize) -> usize {
+    let a = sql_find(q, start, q.ntok, "union")
+    let b = sql_find(q, start, a, "except")
+    sql_find(q, start, b, "intersect")
+}
+
+// Set comparison uses every column directly, without applying affinity.
+// In particular NULLs compare equal here, unlike the SQL '=' operator.
+fn compare_rows(encoding: u32, q: &Context, a: usize, b: usize, collations: &[u8]) -> i32 {
+    for i in 0..q.ncol {
+        let c = disk_collated_compare(encoding, q.rows[a].cells[i], q.rows[b].cells[i], collations[i])
+        if c != 0 { return c }
+    }
+    0
+}
+
+fn combine_rows(encoding: u32, q: &mut Context, op: Compound, split: usize, collations: &[u8]) {
+    if op == Compound.All { return }
+    var ids: [usize; >..] = []
+    for i in 0..q.nrow { ids.push(i) }
+    vec.sort_stable(&mut ids, fn(a: usize, b: usize) -> bool { compare_rows(encoding, q, a, b, collations) < 0 })
+    // Mark one representative of each retained run before reordering.
+    // The original indices still tell us which side supplied each row.
+    var keep: [bool; >..] = []
+    for _i in 0..q.nrow { keep.push(false) }
+    var i: usize = 0
+    while i < ids.len() {
+        var j = i + 1
+        while j < ids.len() && compare_rows(encoding, q, ids[i], ids[j], collations) == 0 { j += 1 }
+        let left = ids[i] < split
+        let right = ids[j - 1] >= split
+        if op == Compound.Union { keep[j - 1] = true } else if left && (right == (op == Compound.Intersect)) { keep[i] = true }
+        i = j
+    }
+    reorder_ids(q, 0, &mut ids)
+    var n: usize = 0
+    for j in 0..keep.len() {
+        if keep[j] {
+            if j != n { q.rows[n] = q.rows[j] }
+            n += 1
+        }
+    }
+    q.nrow = n
+}
+
+fn compound_order(db: &Store, q: &mut Context, tail: &SelectPlan, columns: [usize; MAX_SORT_TERMS]) {
+    if tail.order.len() == 0 { return }
+    var keys: [SqlPair; >..] = []
+    for i in 0..q.nrow {
+        var k = EMPTY_PAIR
+        k.rows[0] = i
+        for j in 0..tail.order.len() { k.keys[j] = q.rows[i].cells[columns[j]] }
+        keys.push(k)
+    }
+    sql_sort(db.encoding, &mut keys, tail.order.len(), tail.directions)
+    sql_reorder(q, 0, &mut keys)
+}
+
+#[recursive(max_depth = 16)]
+fn sql_select(db: &Store, q: &mut Context, execute_rows: bool) -> Result<(), Error> {
+    q.nrow = 0
+    var i: usize = 0
+    var end = next_set_op(q, 0)
+    var tail = EMPTY_PLAN
+    var columns: [usize; MAX_SORT_TERMS] = [NO; MAX_SORT_TERMS]
+    if end == q.ntok { sql_arm(db, q, 0, end, execute_rows, &mut tail, &mut columns, select_parent(q))?; return Ok(()) }
+    let limit = sql_find(q, 0, q.ntok, "limit")
+    let order = sql_find(q, 0, limit, "order")
+    sql_tail(q, &mut tail, order, limit, q.ntok)?
+    if tail.limit.hi != 0 { let _ = sql_expr(db, q, &EMPTY_SCOPE, [NO, NO], &[], tail.limit.lo, tail.limit.hi, 0)? }
+    if tail.skip.hi != 0 { let _ = sql_expr(db, q, &EMPTY_SCOPE, [NO, NO], &[], tail.skip.lo, tail.skip.hi, 0)? }
+    var op = Compound.All
+    var arms: usize = 0
+    loop {
+        arms += 1
+        if arms > 500 { return Err(sql_error(1, "too many terms in compound SELECT")) }
+        if end != q.ntok && end >= order { return Err(syntax()) }
+        let split = q.nrow
+        if is(q, i, "values") {
+            if end == q.ntok && order < end { return Err(syntax()) }
+            values_arm(db, q, i, end, execute_rows)?
+            if i == 0 {
+                for k in 0..tail.order.len() {
+                    let key = tail.order[k]
+                    if key.hi != key.lo + 1 || !identifier(q, key.lo) { continue }
+                    for col in 0..q.ncol {
+                        if str.eq_ignore_case(data(q.names[col]), word(q, key.lo)) { columns[k] = col; break }
+                    }
+                }
+            }
+        } else {
+            sql_arm(db, q, i, end.min(order), execute_rows, &mut tail, &mut columns, select_parent(q))?
+        }
+        if execute_rows { combine_rows(db.encoding, q, op, split, &tail.collations) }
+        if end == q.ntok { break }
+        i = end + 1
+        if is(q, end, "except") { op = Compound.Except } else if is(q, end, "intersect") { op = Compound.Intersect } else if is(q, i, "all") { op = Compound.All; i += 1 } else { op = Compound.Union }
+        end = next_set_op(q, i)
+    }
+    for k in 0..tail.order.len() {
+        if columns[k] == NO { return Err(sql_error(1, "ORDER BY term does not match any column in the result set")) }
+        if tail.directions[k].collation == COLL_UNSPECIFIED { tail.directions[k].collation = tail.collations[columns[k]] }
+    }
+    if execute_rows {
+        compound_order(db, q, &tail, columns)
+        apply_limit(db, q, &tail, 0)?
+    }
+    Ok(())
+}
+
+// Expose the schema as an ordinary row source. The temporary store owns
+// only its row array. All payloads refer to the real schema or q.pool.
+fn catalog_row(catalog: &mut Store, kind: Cell, name: Cell, owner: Cell, root: usize, sql: Cell) -> Result<(), Error> {
+    if catalog.nr == MAX_ROWS { return Err(Error.TooLarge) }
+    let r = &mut catalog.rows[catalog.nr]
+    r.table = catalog.nt - 1
+    r.id = if catalog.nr > 0 && catalog.rows[catalog.nr - 1].table == r.table { catalog.rows[catalog.nr - 1].id + 1 } else { 1 }
+    r.cells[0] = kind
+    r.cells[1] = name
+    r.cells[2] = owner
+    r.cells[3] = int_cell(root as i64)
+    r.cells[4] = sql
+    catalog.nr += 1
+    Ok(())
+}
+
+#[recursive(max_depth = 16)]
+fn query_catalog(db: &Store, catalog: &mut Store, q: &mut Context, name: Cell, execute_rows: bool) -> Result<(), Error> {
+    // Keep the ordinary sources visible for joins, subqueries and UNION.
+    // These are shallow copies. The original store outlives this call.
+    catalog.nt = db.nt + 1
+    for i in 0..db.nt { catalog.tables[i] = db.tables[i] }
+    let table = &mut catalog.tables[db.nt]
+    table.name = name
+    table.ipk = NO
+    table.count = 5
+    table.cols[0].name = literal("type")
+    table.cols[1].name = literal("name")
+    table.cols[2].name = literal("tbl_name")
+    table.cols[3].name = literal("rootpage")
+    table.cols[4].name = literal("sql")
+    for i in 0..5 { table.cols[i].declared = if i == 3 { literal("INT") } else { literal("TEXT") } }
+    if !execute_rows { return sql_select(catalog, q, false) }
+    catalog.nr = db.nr
+    for i in 0..db.nr { catalog.rows[i] = db.rows[i] }
+    for i in 0..db.nt {
+        let t = &db.tables[i]
+        if t.sql.kind == Kind.Null { continue }
+        catalog_row(catalog, literal("table"), t.name, t.name, disk_root(db, i, 0), t.sql)?
+        for ordinal in 1..t.nkey + 1 {
+            if t.without_rowid && t.keys[ordinal - 1].primary { continue }
+            var key: [u8; >..] = []
+            disk_index_name(t.name, ordinal, &mut key)
+            let index = store_text(&mut q.pool, &key)?
+            catalog_row(catalog, literal("index"), index, t.name, disk_root(db, i, ordinal), NIL)?
+        }
+    }
+    for i in 0..db.nix {
+        let ix = &db.indexes[i]
+        catalog_row(catalog, literal("index"), ix.name, ix.table, disk_index_root(db, i), ix.sql)?
+    }
+    for i in 0..db.nview {
+        let v = db.views[i]
+        catalog_row(catalog, literal("view"), v.name, v.name, 0, v.sql)?
+    }
+    for i in 0..db.ntr {
+        let tr = &db.triggers[i]
+        catalog_row(catalog, literal("trigger"), tr.name, tr.table, 0, tr.sql)?
+    }
+    sql_select(catalog, q, true)
+}
+
+#[recursive(max_depth = 16)]
+fn select_base(db: &Store, q: &mut Context, execute_rows: bool) -> Result<(), Error> {
+    for source in 0..q.ntok {
+        if !is(q, source, "from") && !is(q, source, "join") && !is(q, source, ",") { continue }
+        let name = tok(q, source + 1).value
+        if !catalog_name(data(name)) || find_table(db, data(name)) != NO { continue }
+        if db.nt == MAX_TABLES { return Err(Error.TooLarge) }
+        var address = new_store()?
+        let result = query_catalog(db, store(&mut address), q, name, execute_rows)
+        free_store(address)
+        return result
+    }
+    sql_select(db, q, execute_rows)
+}
+
+fn describe(db: &Store, q: &mut Context) -> Result<(), Error> { select_dispatch(db, q, false) }
+
+fn select_rows(db: &Store, q: &mut Context) -> Result<(), Error> { select_dispatch(db, q, true) }

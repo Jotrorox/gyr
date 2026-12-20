@@ -1,0 +1,40 @@
+use sqlite
+use std.str
+
+#[test]
+fn compound_foreign_key_actions() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE p(region TEXT COLLATE NOCASE, n INT, PRIMARY KEY(region,n)) WITHOUT ROWID; CREATE TABLE c(k TEXT, group_id TEXT, FOREIGN KEY(k,group_id) REFERENCES p(n,region) ON UPDATE CASCADE ON DELETE CASCADE); CREATE TABLE optional(k TEXT, n INT, FOREIGN KEY(k,n) REFERENCES p ON UPDATE CASCADE ON DELETE SET NULL); INSERT INTO p VALUES('West',1),('North',2); INSERT INTO c VALUES('01','WEST'),('2','north'),(NULL,'missing'); INSERT INTO optional VALUES('west',1)").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO c VALUES('1','north')").is_err())
+    sqlite.exec(&mut db, "ALTER TABLE p RENAME COLUMN region TO area; UPDATE p SET (area,n)=('South',5) WHERE n=1").unwrap()
+    var q = sqlite.query(&mut db, "SELECT k,group_id FROM c WHERE group_id='South'").unwrap()
+    assert(sqlite.step(&mut q).unwrap() && str.eq(sqlite.text(&q, 0).unwrap(), "5"))
+    sqlite.finalize(q).unwrap()
+    var fk = sqlite.query(&mut db, "PRAGMA foreign_key_list(c)").unwrap()
+    assert(sqlite.step(&mut fk).unwrap() && sqlite.integer(&fk, 1).unwrap() == 0)
+    assert(sqlite.step(&mut fk).unwrap() && sqlite.integer(&fk, 0).unwrap() == 0 && sqlite.integer(&fk, 1).unwrap() == 1)
+    assert(str.eq(sqlite.text(&fk, 4).unwrap(), "area"))
+    sqlite.finalize(fk).unwrap()
+    sqlite.exec(&mut db, "DELETE FROM p WHERE area='south'").unwrap()
+    var s = sqlite.query(&mut db, "SELECT (SELECT count(*) FROM c),k,n FROM optional").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 2 && sqlite.is_null(&s, 1).unwrap() && sqlite.is_null(&s, 2).unwrap())
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn compound_deferred_references_and_check() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE parents(a,b, UNIQUE(b,a)); CREATE TABLE child(x,y, FOREIGN KEY(x,y) REFERENCES parents(a,b) MATCH SIMPLE DEFERRABLE INITIALLY DEFERRED); BEGIN; INSERT INTO child VALUES(1,2),(3,NULL)").unwrap()
+    assert(sqlite.commit(&mut db).is_err())
+    var bad = sqlite.query(&mut db, "PRAGMA foreign_key_check(child)").unwrap()
+    assert(sqlite.step(&mut bad).unwrap() && str.eq(sqlite.text(&bad, 2).unwrap(), "parents") && sqlite.integer(&bad, 1).unwrap() == 1)
+    assert(!sqlite.step(&mut bad).unwrap())
+    sqlite.finalize(bad).unwrap()
+    sqlite.exec(&mut db, "INSERT INTO parents VALUES(1,2); COMMIT").unwrap()
+    assert(sqlite.exec(&mut db, "CREATE TABLE missing(x,y,FOREIGN KEY(x,y) REFERENCES parents(a))").is_err())
+    assert(sqlite.exec(&mut db, "CREATE TABLE extra(x REFERENCES parents(a,b))").is_err())
+    sqlite.exec(&mut db, "CREATE TABLE bad(x,y,FOREIGN KEY(x,y) REFERENCES parents)").unwrap()
+    assert(sqlite.exec(&mut db, "INSERT INTO bad VALUES(1,2)").is_err())
+    sqlite.close(db).unwrap()
+}

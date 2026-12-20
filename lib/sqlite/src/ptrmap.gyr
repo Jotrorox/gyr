@@ -1,0 +1,46 @@
+// SQLite auto-vacuum files reserve page 2 and one more pointer-map page
+// after every floor(usable / 5) ordinary pages. Each entry is one type
+// byte followed by the big-endian number of a parent or previous page.
+// DISK_MAX keeps us below the special lock-byte page.
+use std.bytes
+
+const PTR_ROOT: u8 = 1
+const PTR_FIRST: u8 = 3
+const PTR_CONT: u8 = 4
+const PTR_CHILD: u8 = 5
+
+fn map_page(page: usize, usable: usize) -> usize {
+    let span = usable / 5 + 1
+    2 + (page - 2) / span * span
+}
+
+fn map_entry(page: usize, size: usize, usable: usize) -> usize {
+    let map = map_page(page, usable)
+    (map - 1) * size + (page - map - 1) * 5
+}
+
+fn check_map(image: &[u8], size: usize, page: usize, typ: u8, parent: usize) -> Result<(), Error> {
+    let largest_root = bytes.get_u32be(image, 52) as usize
+    if largest_root == 0 || page == 1 { return Ok(()) }
+    let usable = size - image[20] as usize
+    if page <= 1 || page > image.len() / size || page == map_page(page, usable) { return Err(malformed()) }
+    if (typ == PTR_ROOT) != (page <= largest_root) { return Err(malformed()) }
+    let at = map_entry(page, size, usable)
+    if image[at] != typ || bytes.get_u32be(image, at + 1) as usize != parent { return Err(malformed()) }
+    Ok(())
+}
+
+fn write_map(out: &mut [u8], page: usize, typ: u8, parent: usize) {
+    if page < 2 || bytes.get_u32be(out, 52) == 0 { return }
+    let size = disk_page_size(out)
+    let at = map_entry(page, size, size - out[20] as usize)
+    out[at] = typ
+    bytes.set_u32be(out, at + 1, parent as u32)
+}
+
+// SQL catalog roots are assigned contiguous logical slots. Translate
+// through the reserved pointer-map pages when choosing physical numbers.
+fn physical_root(db: &Store, slot: usize) -> usize {
+    if slot <= 1 || db.auto_vacuum == 0 { return slot }
+    slot + 1 + (slot - 2) / ((store_page_size(db) - db.reserved_bytes as usize) / 5)
+}

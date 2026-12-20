@@ -1,0 +1,210 @@
+use std.str
+use std.encoding.json
+
+// JSON values carry a subtype only inside one expression. Stored TEXT
+// and projected table columns are ordinary strings on subsequent reads.
+fn json_result(q: &mut Context, s: &[u8]) -> Result<Cell, Error> {
+    let v = store_text(&mut q.pool, s)?
+    Ok(Cell { json_value: true, ..v })
+}
+
+fn json_string_byte(out: &mut [u8; >..], c: u8) {
+    let digits: &[u8] = "0123456789abcdef"
+    if c == 34 || c == 92 { out.push(92); out.push(c) } else if c == 8 { out.extend("\\b") } else if c == 9 { out.extend("\\t") } else if c == 10 { out.extend("\\n") } else if c == 12 { out.extend("\\f") } else if c == 13 { out.extend("\\r") } else if c < 32 {
+        out.extend("\\u00")
+        out.push(digits[(c >> 4) as usize])
+        out.push(digits[(c & 15) as usize])
+    } else { out.push(c) }
+}
+
+fn json_string(out: &mut [u8; >..], s: &[u8]) -> Result<(), Error> {
+    out.push(34)
+    for c in s {
+        if out.len() >= POOL_BYTES { return Err(Error.TooLarge) }
+        json_string_byte(out, c)
+    }
+    out.push(34)
+    Ok(())
+}
+
+fn append_value(q: &mut Context, out: &mut [u8; >..], v: Cell) -> Result<(), Error> {
+    if v.kind == Kind.Null { out.extend("null") } else if v.kind == Kind.Blob {
+        if !looks_jsonb(v) { return Err(sql_error(1, "JSON cannot hold BLOB values")) }
+        let _ = jsonb_read(out, data(v), 0)?
+    } else if v.kind == Kind.Text && !v.json_value { json_string(out, data(v))? } else { out.extend(data(sql_text(&mut q.pool, v)?)) }
+    if out.len() > POOL_BYTES { return Err(Error.TooLarge) }
+    Ok(())
+}
+
+fn json_build(q: &mut Context, name: &[u8], args: &[Cell]) -> Result<Cell, Error> {
+    var out: [u8; >..] = []
+    let object = str.eq_ignore_case(name, "json_object")
+    if object && args.len() % 2 != 0 { return Err(sql_error(1, "json_object() requires an even number of arguments")) }
+    if str.eq_ignore_case(name, "json_quote") {
+        if args.len() != 1 { return Err(syntax()) }
+        append_value(q, &mut out, args[0])?
+    } else {
+        out.push(if object { 123 } else { 91 })
+        var i: usize = 0
+        while i < args.len() {
+            if i != 0 { out.push(44) }
+            if object {
+                if args[i].kind != Kind.Text { return Err(sql_error(1, "json_object() labels must be TEXT")) }
+                json_string(&mut out, data(args[i]))?
+                out.push(58)
+                i += 1
+            }
+            append_value(q, &mut out, args[i])?
+            i += 1
+        }
+        out.push(if object { 125 } else { 93 })
+    }
+    json_result(q, &out)
+}
+
+fn json_lookup(root: json.Value, path: &[u8], arrow: bool) -> Result<json.Value, Error> {
+    var v = root
+    if path.len() == 0 || path[0] != 36 {
+        if !arrow { return Err(sql_error(1, "bad JSON path")) }
+        if let Some(n) = str.parse_i64(path) {
+            if n < 0 {
+                let idx = json.len(v) as i64 + n
+                return Ok(json.at(v, if idx < 0 { NO } else { idx as usize }))
+            }
+            return Ok(json.at(v, n as usize))
+        }
+        return Ok(json.get(v, path))
+    }
+    let parts = json_parts(path)?
+    for part in parts {
+        if part.key.kind == Kind.Text { v = json.get(v, data(part.key)) } else { v = json.at(v, json_offset(part, json.len(v))) }
+    }
+    Ok(v)
+}
+
+fn json_compact(out: &mut [u8; >..], v: json.Value) {
+    if !json.exists(v) { out.extend("null"); return }
+    var quoted = false
+    var escaped = false
+    for b in json.raw(v) {
+        if !quoted && b <= 32 { continue }
+        out.push(b)
+        if escaped { escaped = false } else if b == 92 { escaped = true } else if b == 34 { quoted = !quoted }
+    }
+}
+
+fn json_single(q: &mut Context, v: json.Value, name: &[u8]) -> Result<Cell, Error> {
+    if !json.exists(v) { return Ok(NIL) }
+    if str.eq_ignore_case(name, "json_type") {
+        return Ok(match json.kind(v) {
+            json.Kind.Null => literal("null"),
+            json.Kind.Bool => if json.as_bool(v).unwrap_or(false) { literal("true") } else { literal("false") },
+            json.Kind.Number => if json.as_i64(v).is_some() { literal("integer") } else { literal("real") },
+            json.Kind.String => literal("text"),
+            json.Kind.Array => literal("array"),
+            json.Kind.Object => literal("object"),
+            _ => NIL,
+        })
+    }
+    if str.eq_ignore_case(name, "json_array_length") { return Ok(int_cell(if json.is_array(v) { json.len(v) as i64 } else { 0 })) }
+    if !str.eq(name, "->") && !str.eq_ignore_case(name, "json") {
+        if json.is_null(v) { return Ok(NIL) }
+        if let Some(b) = json.as_bool(v) { return Ok(sql_bool(b)) }
+        if let Some(n) = json.as_i64(v) { return Ok(int_cell(n)) }
+        if let Some(f) = json.as_f64(v) { return Ok(real_cell(f)) }
+        if json.is_string(v) {
+            var buf: [u8; >..] = []
+            for _i in 0..json.text_len(v) { buf.push(0) }
+            if let Some(s) = json.text(v, &mut buf) { return store_text(&mut q.pool, s) }
+            return Err(sql_error(1, "malformed JSON string"))
+        }
+    }
+    var out: [u8; >..] = []
+    json_compact(&mut out, v)
+    if str.eq(name, "->>") { return store_text(&mut q.pool, &out) }
+    json_result(q, &out)
+}
+
+fn sql_json(q: &mut Context, name: &[u8], args: &[Cell]) -> Result<Cell, Error> {
+    if str.eq_ignore_case(name, "json_valid") { return json_valid(q, args) }
+    if str.eq_ignore_case(name, "json_error_position") && args.len() == 1 { return json_error_position(q, args[0]) }
+    if name.len() >= 5 && str.eq_ignore_case(&name[0..5], "jsonb") {
+        let method = &name[5..name.len()]
+        // jsonb(blob) checks just the outer header. Preserve non-minimal
+        // lengths and JSON5 spellings instead of re-encoding the document.
+        if method.len() == 0 && args.len() == 1 && looks_jsonb(args[0]) { return Ok(args[0]) }
+        var text: [u8; >..] = []
+        text.extend("json")
+        text.extend(method)
+        if !(method.len() == 0 || str.eq_ignore_case(method, "_set") || str.eq_ignore_case(method, "_array_insert") || str.eq_ignore_case(method, "_array") ||
+            str.eq_ignore_case(method, "_object") || str.eq_ignore_case(method, "_patch") || str.eq_ignore_case(method, "_extract") ||
+            str.eq_ignore_case(method, "_remove") || str.eq_ignore_case(method, "_replace") || str.eq_ignore_case(method, "_insert")) { return Err(syntax()) }
+        let value = json_dispatch(q, &text, args)?
+        return binary_json(q, value)
+    }
+    json_dispatch(q, name, args)
+}
+
+fn json_dispatch(q: &mut Context, name: &[u8], args: &[Cell]) -> Result<Cell, Error> {
+    if str.eq_ignore_case(name, "json_array") || str.eq_ignore_case(name, "json_object") || str.eq_ignore_case(name, "json_quote") { return json_build(q, name, args) }
+    if str.eq_ignore_case(name, "json_set") { return json_edit(q, JsonAction.Set, args) }
+    if str.eq_ignore_case(name, "json_array_insert") { return json_edit(q, JsonAction.ArrayInsert, args) }
+    if str.eq_ignore_case(name, "json_insert") { return json_edit(q, JsonAction.Insert, args) }
+    if str.eq_ignore_case(name, "json_replace") { return json_edit(q, JsonAction.Replace, args) }
+    if str.eq_ignore_case(name, "json_remove") { return json_edit(q, JsonAction.Remove, args) }
+    sql_json_document(q, name, args)
+}
+
+fn sql_json_document(q: &mut Context, name: &[u8], args: &[Cell]) -> Result<Cell, Error> {
+    let extract = str.eq_ignore_case(name, "json_extract")
+    let patch = str.eq_ignore_case(name, "json_patch")
+    let pretty = str.eq_ignore_case(name, "json_pretty")
+    let arrow = str.eq(name, "->") || str.eq(name, "->>")
+    let optional = pretty || str.eq_ignore_case(name, "json_array_length") || str.eq_ignore_case(name, "json_type")
+    if args.len() == 0 || !(extract || arrow || patch || optional || str.eq_ignore_case(name, "json")) { return Err(syntax()) }
+    if (patch || arrow) && args.len() != 2 || !extract && !arrow && !patch && !optional && args.len() != 1 || optional && args.len() > 2 { return Err(syntax()) }
+    for i in 0..args.len() { if args[i].kind == Kind.Null && !(pretty && i == 1) { return Ok(NIL) } }
+    let text = data(json_input_text(q, args[0])?)
+    var nodes: [json.Node; >..] = []
+    json_workspace(text, &mut nodes)?
+    var src: [u8; >..] = []
+    src.extend(text)
+    let root = match json.parse(&src, &mut nodes) {
+        Ok(v) => v,
+        Err(_) => {
+            return Err(sql_error(1, "malformed JSON"))
+        }
+    }
+    if patch { return patch_json(q, root, args[1]) }
+    if pretty {
+        let indent = if args.len() == 1 || args[1].kind == Kind.Null { literal("    ") } else { sql_text(&mut q.pool, args[1])? }
+        var buf: [u8; >..] = []
+        pretty_json(&mut buf, root, data(indent), 0)?
+        return json_result(q, &buf)
+    }
+    if args.len() == 1 { return if extract { Ok(NIL) } else { json_single(q, root, name) } }
+    var out: [u8; >..] = []
+    out.push(91)
+    for i in 1..args.len() {
+        let path = data(sql_text(&mut q.pool, args[i])?)
+        let v = json_lookup(root, path, arrow)?
+        if args.len() == 2 { return json_single(q, v, name) }
+        if i != 1 { out.push(44) }
+        json_compact(&mut out, v)
+        if out.len() > POOL_BYTES { return Err(Error.TooLarge) }
+    }
+    out.push(93)
+    json_result(q, &out)
+}
+
+fn json_workspace(text: &[u8], nodes: &mut [json.Node; >..]) -> Result<(), Error> {
+    // Every JSON node needs a scalar token or an opening bracket.
+    nodes.push(json.NODE)
+    for b in text {
+        if b == 44 || b == 58 || b == 91 || b == 123 {
+            if nodes.len() == 1048576 { return Err(Error.TooLarge) }
+            nodes.push(json.NODE)
+        }
+    }
+    Ok(())
+}

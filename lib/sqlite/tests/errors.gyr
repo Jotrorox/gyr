@@ -1,0 +1,118 @@
+use sqlite
+use sqlite.{Error, Value}
+use std.str
+
+#[test]
+fn rejects_bad_input_before_execution() {
+    match sqlite.open("bad\0path") {
+        Ok(db) => {
+            sqlite.close(db).unwrap()
+            assert(false)
+        }
+        Err(e) => if let Error.InvalidInput = e {} else { assert(false) },
+    }
+    var db = sqlite.memory().unwrap()
+    assert(sqlite.busy_timeout(&mut db, -1).is_err())
+    sqlite.exec(&mut db, " ; /* nothing */").unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(x)").unwrap()
+    assert(sqlite.execute(&mut db, "").is_err())
+    assert(sqlite.exec(&mut db, b"SELECT '\xff'").is_err())
+    assert(sqlite.execute(&mut db, "INSERT INTO t VALUES (?)", &[Value.Text(b"\xc0\x80")]).is_err())
+    assert(sqlite.execute(&mut db, " -- nothing").is_err())
+    assert(sqlite.execute(&mut db, "SELECT 1").is_err())
+    assert(sqlite.exec(&mut db, "INSERT INTO t VALUES (1);\0").is_err())
+    assert(sqlite.execute(&mut db, "INSERT INTO t VALUES (1); /* comment */ INSERT INTO t VALUES (2)").is_err())
+    assert(sqlite.execute(&mut db, "INSERT INTO t VALUES (?1)").is_err())
+    assert(sqlite.execute(&mut db, "INSERT INTO t VALUES (1)", &[Value.Null]).is_err())
+    assert(sqlite.total_changes(&db) == 0)
+    assert(sqlite.exec(&mut db, "INSERT INTO t VALUES (1); BAD SQL; DELETE FROM t").is_err())
+    assert(sqlite.total_changes(&db) == 1)
+    sqlite.close(db).unwrap()
+}
+
+fn unique_error(e: Error) {
+    match e {
+        Error.Sqlite(info) => {
+            assert(info.code == 19 && info.extended == 2067)
+            assert(str.find_str(&info.message[0..info.len], "UNIQUE").is_some())
+        }
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn failed_statements_require_reset() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE notes(title TEXT UNIQUE)").unwrap()
+    var s = sqlite.query(&mut db, "INSERT INTO notes VALUES(?)", &[Value.Text("abc")]).unwrap()
+    assert(!sqlite.step(&mut s).unwrap() && !sqlite.step(&mut s).unwrap())
+    sqlite.reset(&mut s).unwrap()
+    match sqlite.step(&mut s) {
+        Ok(_) => assert(false),
+        Err(e) => {
+            // Diagnostics must survive subsequent calls.
+            sqlite.exec(&mut db, "SELECT 1").unwrap()
+            unique_error(e)
+        }
+    }
+    assert(sqlite.step(&mut s).is_err())
+    assert(sqlite.reset(&mut s).is_err())
+    sqlite.bind(&mut s, 1, Value.Text("different")).unwrap()
+    assert(!sqlite.step(&mut s).unwrap())
+    assert(sqlite.total_changes(&db) == 2)
+    sqlite.reset(&mut s).unwrap()
+    assert(sqlite.step(&mut s).is_err())
+    assert(sqlite.finalize(s).is_err())
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn scoped_transactions() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE parent(id INTEGER PRIMARY KEY); CREATE TABLE child(id REFERENCES parent DEFERRABLE INITIALLY DEFERRED)").unwrap()
+    sqlite.transaction(&mut db, fn(tx: &mut sqlite.Database) -> Result<(), Error> {
+        sqlite.exec(tx, "INSERT INTO parent VALUES (1)")?
+        sqlite.execute(tx, "INSERT INTO child VALUES (?)", &[Value.Integer(1)])
+    }).unwrap()
+    assert(sqlite.autocommit(&db))
+    let bad = sqlite.transaction(&mut db, fn(tx: &mut sqlite.Database) -> Result<(), Error> {
+        sqlite.exec(tx, "INSERT INTO parent VALUES (2)")?
+        sqlite.exec(tx, "INSERT INTO parent VALUES (1)")
+    })
+    assert(bad.is_err() && sqlite.autocommit(&db))
+    // Foreign key failure on COMMIT also needs a rollback.
+    let deferred = sqlite.transaction(&mut db, fn(tx: &mut sqlite.Database) -> Result<(), Error> {
+        sqlite.exec(tx, "INSERT INTO child VALUES (3)")
+    })
+    assert(deferred.is_err() && sqlite.autocommit(&db))
+    var s = sqlite.query(&mut db, "SELECT count(*), sum(id), (SELECT count(*) FROM child) FROM parent").unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    for i in 0..3 { assert(sqlite.integer(&s, i).unwrap() == 1) }
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+#[test]
+fn deferred_close() {
+    var db = sqlite.memory().unwrap()
+    var s = sqlite.query(&mut db, "SELECT 'alive'").unwrap()
+    sqlite.close(db).unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    assert(str.eq(sqlite.text(&s, 0).unwrap(), "alive"))
+    sqlite.finalize(s).unwrap()
+}
+
+#[test]
+fn scoped_query_releases_on_error() {
+    let result = sqlite.with_open(":memory:", fn(db: &mut sqlite.Database) -> Result<(), Error> {
+        sqlite.exec(db, "CREATE TABLE t(x); INSERT INTO t VALUES (1), (2)")?
+        let read = sqlite.each(db, "SELECT x FROM t WHERE x > ?", &[Value.Integer(0)], fn(row: &sqlite.Statement) -> Result<(), Error> {
+            let _ = sqlite.text(row, 0)?
+            Ok(())
+        })
+        // A live cursor would prevent DROP TABLE on this connection.
+        sqlite.exec(db, "DROP TABLE t")?
+        read
+    })
+    if let Err(Error.TypeMismatch) = result {} else { assert(false) }
+}

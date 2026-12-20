@@ -1,0 +1,52 @@
+use sqlite
+use std.os.path
+use std.os.temp
+use std.str
+
+fn renamed_file(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE items(id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT COLLATE NOCASE CHECK(length(label)>0), kind TEXT DEFAULT 'label', UNIQUE(label,kind)) STRICT; CREATE INDEX by_label ON items(label DESC,kind); CREATE TABLE links(parent INTEGER REFERENCES items(id) ON UPDATE CASCADE); CREATE TABLE audit(old_label,new_label)").unwrap()
+    sqlite.exec(&mut db, "CREATE VIEW visible AS SELECT items.label AS title, kind FROM items; CREATE TRIGGER remember AFTER UPDATE OF label ON items WHEN new.label<>old.label BEGIN INSERT INTO audit VALUES(old.label,new.label); END; INSERT INTO items(label) VALUES('first'),('second'); INSERT INTO links VALUES(1); DELETE FROM items WHERE id=2").unwrap()
+    sqlite.exec(&mut db, "ALTER TABLE items RENAME COLUMN label TO \"display name\"; ALTER TABLE items RENAME id TO key_id; ALTER TABLE items RENAME TO \"task list\"").unwrap()
+    sqlite.close(db).unwrap()
+    var saved = sqlite.open(name).unwrap()
+    sqlite.exec(&mut saved, "PRAGMA foreign_keys=ON; INSERT INTO \"task list\"(\"display name\") VALUES('third')").unwrap()
+    assert(sqlite.last_insert_rowid(&saved) == 3)
+    assert(sqlite.exec(&mut saved, "INSERT INTO \"task list\"(\"display name\") VALUES('')").is_err())
+    assert(sqlite.exec(&mut saved, "INSERT INTO \"task list\"(\"display name\") VALUES('FIRST')").is_err())
+    sqlite.exec(&mut saved, "UPDATE \"task list\" SET key_id=10,\"display name\"='renamed' WHERE key_id=1").unwrap()
+    var s = sqlite.query(&mut saved, "SELECT title,kind FROM visible WHERE title='renamed'").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && str.eq(sqlite.text(&s, 1).unwrap(), "label"))
+    sqlite.finalize(s).unwrap()
+    var audit = sqlite.query(&mut saved, "SELECT old_label,new_label,(SELECT parent FROM links) FROM audit").unwrap()
+    assert(sqlite.step(&mut audit).unwrap() && str.eq(sqlite.text(&audit, 0).unwrap(), "first"))
+    assert(str.eq(sqlite.text(&audit, 1).unwrap(), "renamed") && sqlite.integer(&audit, 2).unwrap() == 10)
+    sqlite.finalize(audit).unwrap()
+    var ix = sqlite.query(&mut saved, "PRAGMA index_xinfo(by_label)").unwrap()
+    assert(sqlite.step(&mut ix).unwrap() && str.eq(sqlite.text(&ix, 2).unwrap(), "display name"))
+    sqlite.finalize(ix).unwrap()
+    sqlite.close(saved).unwrap()
+}
+
+#[test]
+fn rename_rewrites_persistent_dependencies() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-rename-", fn(root: &[u8]) {
+        path.join(&mut name, root, "items.db")
+        renamed_file(&name)
+    }).unwrap()
+}
+
+#[test]
+fn rename_failure_is_atomic() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT); CREATE TABLE s(id); INSERT INTO t VALUES(1,'same'); CREATE VIEW mixed AS SELECT t.id, s.id FROM t JOIN s ON t.id=s.id").unwrap()
+    assert(sqlite.exec(&mut db, "ALTER TABLE t RENAME COLUMN label TO id").is_err())
+    assert(sqlite.exec(&mut db, "ALTER TABLE t RENAME TO s").is_err())
+    assert(sqlite.exec(&mut db, "ALTER TABLE t RENAME COLUMN id TO code").is_err())
+    sqlite.exec(&mut db, "DROP VIEW mixed; BEGIN; ALTER TABLE t RENAME TO u; ALTER TABLE u RENAME label TO title; ROLLBACK").unwrap()
+    var s = sqlite.query(&mut db, "SELECT id,label FROM t").unwrap()
+    assert(sqlite.step(&mut s).unwrap() && sqlite.integer(&s, 0).unwrap() == 1 && str.eq(sqlite.text(&s, 1).unwrap(), "same"))
+    sqlite.finalize(s).unwrap()
+    sqlite.close(db).unwrap()
+}

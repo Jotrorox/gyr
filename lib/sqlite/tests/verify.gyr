@@ -1,0 +1,121 @@
+use sqlite
+use std.bytes
+use std.str
+use std.os.file
+use std.os.path
+use std.os.temp
+
+fn pragma_number(db: &mut sqlite.Database, query: &[u8]) -> i64 {
+    var s = sqlite.query(db, query).unwrap()
+    assert(sqlite.step(&mut s).unwrap())
+    let n = sqlite.integer(&s, 0).unwrap()
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+    n
+}
+
+fn verify_text(db: &mut sqlite.Database, sql: &[u8], expected: &[u8], count: usize) {
+    var s = sqlite.query(db, sql).unwrap()
+    for _i in 0..count {
+        assert(sqlite.step(&mut s).unwrap())
+        assert(str.eq(sqlite.text(&s, 0).unwrap(), expected))
+    }
+    assert(!sqlite.step(&mut s).unwrap())
+    sqlite.finalize(s).unwrap()
+}
+
+#[test]
+fn schema_cookie_tracks_ddl_and_transactions() {
+    var db = sqlite.memory().unwrap()
+    assert(pragma_number(&mut db, "PRAGMA page_count") == 0)
+    assert(pragma_number(&mut db, "PRAGMA schema_version") == 0)
+    sqlite.exec(&mut db, "CREATE TABLE t(v UNIQUE); CREATE TABLE IF NOT EXISTS t(x); INSERT INTO t VALUES (1),(2)").unwrap()
+    assert(pragma_number(&mut db, "PRAGMA schema_version") == 1)
+    assert(pragma_number(&mut db, "PRAGMA page_count") == 3)
+    sqlite.exec(&mut db, "BEGIN; CREATE INDEX i ON t(v)").unwrap()
+    assert(pragma_number(&mut db, "PRAGMA schema_version") == 2)
+    assert(pragma_number(&mut db, "PRAGMA page_count") == 4)
+    sqlite.exec(&mut db, "ROLLBACK").unwrap()
+    assert(pragma_number(&mut db, "PRAGMA schema_version") == 1)
+    assert(pragma_number(&mut db, "PRAGMA page_count") == 3)
+    sqlite.exec(&mut db, "PRAGMA schema_version=-1").unwrap()
+    assert(pragma_number(&mut db, "PRAGMA schema_version") == -1)
+    sqlite.exec(&mut db, "DROP TABLE t").unwrap()
+    assert(pragma_number(&mut db, "PRAGMA schema_version") == 0)
+    sqlite.close(db).unwrap()
+}
+
+fn disk_checks(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE t(v TEXT CHECK(v='ok')); INSERT INTO t VALUES ('ok'),('ok'); PRAGMA schema_version=120").unwrap()
+    verify_text(&mut db, "PRAGMA integrity_check", "ok", 1)
+    verify_text(&mut db, "PRAGMA quick_check(t)", "ok", 1)
+    sqlite.close(db).unwrap()
+    var raw: [u8; >..] = []
+    let _ = file.read_to(name, &mut raw).unwrap()
+    let page = bytes.get_u16be(&raw, 16) as usize
+    assert(raw.len() == 2 * page)
+    assert(bytes.get_u32be(&raw, 40) == 120)
+    // Append two unused pages. Page three is the trunk listing page four.
+    for _i in 0..2 * page { raw.push(0) }
+    bytes.set_u32be(&mut raw, 28, 4)
+    bytes.set_u32be(&mut raw, 32, 3)
+    bytes.set_u32be(&mut raw, 36, 2)
+    bytes.set_u32be(&mut raw, 2 * page + 4, 1)
+    bytes.set_u32be(&mut raw, 2 * page + 8, 4)
+    file.write_all(name, &raw).unwrap()
+    var opened = sqlite.open(name).unwrap()
+    assert(pragma_number(&mut opened, "PRAGMA page_size") == page as i64)
+    assert(pragma_number(&mut opened, "PRAGMA page_count") == 4)
+    assert(pragma_number(&mut opened, "PRAGMA freelist_count") == 2)
+    assert(pragma_number(&mut opened, "PRAGMA schema_version") == 120)
+    sqlite.exec(&mut opened, "UPDATE t SET v='ok'; PRAGMA incremental_vacuum").unwrap()
+    assert(pragma_number(&mut opened, "PRAGMA freelist_count") == 2)
+    assert(pragma_number(&mut opened, "PRAGMA page_count") == 4)
+    assert(pragma_number(&mut opened, "PRAGMA schema_version") == 120)
+    sqlite.exec(&mut opened, "VACUUM").unwrap()
+    assert(pragma_number(&mut opened, "PRAGMA freelist_count") == 0)
+    assert(pragma_number(&mut opened, "PRAGMA page_count") == 2)
+    assert(pragma_number(&mut opened, "PRAGMA schema_version") == 121)
+    sqlite.close(opened).unwrap()
+    // A trunk cycle, duplicate owner, orphan page or impossible count.
+    bytes.set_u32be(&mut raw, 2 * page, 3)
+    reject_image(name, &raw)
+    bytes.set_u32be(&mut raw, 2 * page, 0)
+    bytes.set_u32be(&mut raw, 2 * page + 8, 2)
+    reject_image(name, &raw)
+    bytes.set_u32be(&mut raw, 2 * page + 8, 4)
+    bytes.set_u32be(&mut raw, 2 * page + 4, 0)
+    bytes.set_u32be(&mut raw, 36, 1)
+    reject_image(name, &raw)
+    bytes.set_u32be(&mut raw, 2 * page + 4, 1)
+    reject_image(name, &raw)
+    bytes.set_u32be(&mut raw, 36, 2)
+    // Invalid fragment count and a freeblock inside a live cell.
+    raw[page + 7] = 1
+    reject_image(name, &raw)
+    raw[page + 7] = 0
+    bytes.set_u16be(&mut raw, page + 1, bytes.get_u16be(&raw, page + 8))
+    reject_image(name, &raw)
+    bytes.set_u16be(&mut raw, page + 1, 0)
+    // Simulate records loaded with ignore_check_constraints enabled.
+    for i in 0..2 {
+        let start = page + bytes.get_u16be(&raw, page + 8 + i * 2) as usize
+        let key = start + str.find_str(&raw[start..2 * page], "ok").unwrap()
+        raw[key] = b'n'
+    }
+    file.write_all(name, &raw).unwrap()
+    var broken = sqlite.open(name).unwrap()
+    verify_text(&mut broken, "PRAGMA quick_check=1", "CHECK constraint failed in t", 1)
+    verify_text(&mut broken, "PRAGMA integrity_check('t')", "CHECK constraint failed in t", 2)
+    sqlite.close(broken).unwrap()
+}
+
+#[test]
+fn freelist_and_integrity_checks() {
+    var name: [u8; >..] = []
+    temp.with_dir("gyr-format-", fn(root: &[u8]) {
+        path.join(&mut name, root, "check.db")
+        disk_checks(&name)
+    }).unwrap()
+}

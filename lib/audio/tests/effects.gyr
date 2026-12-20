@@ -1,0 +1,112 @@
+use audio.effects
+use audio.mixer
+
+#[test]
+fn echo_mixes_voices_and_queue_across_blocks() {
+    var m = mixer.new(44100)
+    var fx = effects.BYPASS
+    fx.delay_frames = 2
+    fx.echo = 0.5
+    fx.feedback = 0.25
+    mixer.set_effects(&mut m, fx)
+    let pool: [f32; 1] = [0.5]
+    let clip = mixer.add_clip(&mut m, 44100, 1, 0, 1).unwrap()
+    let _ = mixer.play_ex(&mut m, clip, 1.0, 1.0, -1.0, false)
+    let queue: [f32; 2] = [0.0, -1.0]
+    assert(mixer.queue_pcm(&mut m, &queue) == 2)
+
+    var out: [f32; 5] = [9.0; 5]
+    mixer.render(&mut m, &pool, &mut out)
+    assert(out[0] == 0.5 && out[1] == -1.0)
+    assert(out[2] == 0.0 && out[3] == 0.0 && out[4] == 9.0)
+
+    // A gain change preserves the live delay. Master gain applies to its tail.
+    fx.echo = 1.0
+    mixer.set_effects(&mut m, fx)
+    mixer.set_master_volume(&mut m, 0.5)
+    mixer.render(&mut m, &pool, &mut out)
+    assert(out[0] == 0.25 && out[1] == -0.5)
+    assert(out[2] == 0.0 && out[3] == 0.0)
+    mixer.render(&mut m, &pool, &mut out)
+    assert(out[0] == 0.0625 && out[1] == -0.125)
+    mixer.set_master_volume(&mut m, 0.0)
+    mixer.render(&mut m, &pool, &mut out)
+    assert(out[0] == 0.0 && out[1] == 0.0)
+    mixer.set_master_volume(&mut m, 1.0)
+    mixer.stop_all(&mut m)
+    mixer.render(&mut m, &pool, &mut out)
+    assert(out[0] == 0.0 && out[1] == 0.0)
+}
+
+#[test]
+fn drive_and_filter_are_stereo_and_reset_on_bypass() {
+    var state = effects.EMPTY
+    var fx = effects.BYPASS
+    fx.drive = 1.0
+    effects.configure(&mut state, 48000, fx)
+    var out: [f32; 4] = [0.5, -0.5, 0.0, 0.0]
+    effects.process(&mut state, &mut out)
+    assert((out[0] - 0.666667).abs() < 0.00001 && out[1] == -out[0])
+
+    fx.drive = 0.0
+    fx.low_pass_hz = 8000.0
+    effects.configure(&mut state, 48000, fx)
+    out = [1.0, 0.0, 0.0, 0.0]
+    effects.process(&mut state, &mut out)
+    // sin(pi * 8000 / 48000) = 0.5, giving alpha = (sqrt(5) - 1) / 2.
+    assert((out[0] - 0.618034).abs() < 0.00001)
+    assert((out[2] - 0.236068).abs() < 0.00001)
+    assert(out[1] == 0.0 && out[3] == 0.0)
+    effects.configure(&mut state, 48000, effects.BYPASS)
+    assert(!effects.active(&state))
+    effects.configure(&mut state, 48000, fx)
+    out = [0.0; 4]
+    effects.process(&mut state, &mut out)
+    assert(out[0] == 0.0 && out[2] == 0.0)
+}
+
+#[test]
+fn delay_clamps_parameters_and_drops_stale_samples() {
+    var state = effects.EMPTY
+    var fx = effects.BYPASS
+    fx.delay_frames = effects.MAX_DELAY_FRAMES + 1
+    fx.echo = 2.0
+    fx.feedback = 2.0
+    effects.configure(&mut state, 44100, fx)
+    var block: [f32; effects.MAX_DELAY_FRAMES * 2] = [0.0; effects.MAX_DELAY_FRAMES * 2]
+    block[0] = 1.0
+    effects.process(&mut state, &mut block)
+    block[0] = 0.0
+    effects.process(&mut state, &mut block)
+    assert(block[0] == 1.0)
+    var pair: [f32; 2] = [0.0; 2]
+    effects.process(&mut state, &mut pair)
+    assert(pair[0] == 0.95 && pair[1] == 0.0)
+    fx.delay_frames = 1
+    effects.configure(&mut state, 44100, fx)
+    pair = [0.0; 2]
+    effects.process(&mut state, &mut pair)
+    assert(pair[0] == 0.0 && pair[1] == 0.0)
+}
+
+#[test]
+fn effect_chain_saturates_then_filters_then_echoes_before_final_clip() {
+    var m = mixer.new(48000)
+    var fx = effects.BYPASS
+    fx.drive = 1.0
+    fx.low_pass_hz = 8000.0
+    fx.delay_frames = 1
+    fx.echo = 1.0
+    mixer.set_effects(&mut m, fx)
+    let input: [f32; 4] = [0.5, -0.5, 1.0, -1.0]
+    assert(mixer.queue_pcm(&mut m, &input) == 4)
+    var out: [f32; 4] = [0.0; 4]
+    mixer.render(&mut m, &input, &mut out)
+    // The second filtered sample alone is below full scale. Adding the first
+    // sample's echo pushes both channels over the clipping threshold.
+    assert((out[0] - 0.412023).abs() < 0.00001 && out[1] == -out[0])
+    assert(out[2] == 1.0 && out[3] == -1.0)
+    mixer.set_effects(&mut m, effects.BYPASS)
+    mixer.render(&mut m, &input, &mut out)
+    for i in 0..4 { assert(out[i] == 0.0) }
+}

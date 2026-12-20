@@ -1,0 +1,139 @@
+// WinMM waveIn: the device owns each WAVEHDR until WHDR_DONE. An event
+// wakes a single consumer to copy and requeue them in submission order.
+use hal.host
+
+const WAVE_MAPPER: u32 = 0xFFFF_FFFF
+const CALLBACK_EVENT: u32 = 0x0005_0000
+const WHDR_DONE: u32 = 1
+const HDR_BYTES: u32 = 48
+const BUFFERS: usize = 3
+
+struct WaveFormat c {
+    tag: u16,
+    channels: u16,
+    rate: u32,
+    bytes_per_sec: u32,
+    block_align: u16,
+    bits: u16,
+    extra: u16,
+}
+
+struct WaveHdr c {
+    data: usize,
+    length: u32,
+    recorded: u32,
+    user: usize,
+    flags: u32,
+    loops: u32,
+    next: usize,
+    reserved: usize,
+}
+const EMPTY: WaveHdr = WaveHdr { data: 0, length: 0, recorded: 0, user: 0, flags: 0, loops: 0, next: 0, reserved: 0 }
+
+#[link("winmm")]
+extern "C" {
+    fn waveInOpen(out: &mut usize, device: u32, format: &WaveFormat, callback: usize, instance: usize, flags: u32) -> u32
+    fn waveInPrepareHeader(wave: usize, hdr: usize, size: u32) -> u32
+    fn waveInUnprepareHeader(wave: usize, hdr: usize, size: u32) -> u32
+    fn waveInAddBuffer(wave: usize, hdr: usize, size: u32) -> u32
+    fn waveInStart(wave: usize) -> u32
+    fn waveInReset(wave: usize) -> u32
+    fn waveInClose(wave: usize) -> u32
+}
+
+#[link("kernel32")]
+extern "C" {
+    fn CreateEventW(attrs: usize, manual: i32, initial: i32, name: usize) -> usize
+    fn SetEvent(e: usize) -> i32
+    fn CloseHandle(h: usize) -> i32
+    fn WaitForSingleObject(h: usize, ms: u32) -> u32
+    fn CreateThread(attrs: usize, stack: usize, start: fn(usize) -> u32, param: usize, flags: u32, id: usize) -> usize
+}
+
+static RUNNING: Atomic<u32> = Atomic.new(0)
+static var EVENT: usize = 0
+static var THREAD: usize = 0
+static var HDRS: [WaveHdr; BUFFERS] = [EMPTY; BUFFERS]
+static var BUFS: [[i16; BLOCK]; BUFFERS] = [[0; BLOCK]; BUFFERS]
+
+#[c_callback]
+fn input_worker(wave: usize) -> u32 {
+    var i: usize = 0
+    var buf: [f32; BLOCK] = [0.0; BLOCK]
+    while RUNNING.load() != 0 {
+        if WaitForSingleObject(EVENT, 100) == 0xFFFF_FFFF {
+            FAILED.store(1)
+            break
+        }
+        while RUNNING.load() != 0 && (HDRS[i].flags & WHDR_DONE) != 0 {
+            let count = ((HDRS[i].recorded as usize) / 2).min(BLOCK)
+            for k in 0..count {
+                buf[k] = (BUFS[i][k] as f32) / 32768.0
+            }
+            let _ = capture(&buf[0..count])
+            if waveInAddBuffer(wave, host.addr_of(&HDRS[i]), HDR_BYTES) != 0 {
+                FAILED.store(1)
+                return 0
+            }
+            i = (i + 1) % BUFFERS
+        }
+    }
+    0
+}
+
+// Reset returns all queued headers to us, including on partial startup.
+fn release_input(wave: usize, prepared: usize) {
+    let _ = waveInReset(wave)
+    for i in 0..prepared {
+        let _ = waveInUnprepareHeader(wave, host.addr_of(&HDRS[i]), HDR_BYTES)
+    }
+    let _ = waveInClose(wave)
+    let _ = CloseHandle(EVENT)
+    EVENT = 0
+}
+
+fn start_input() -> usize {
+    EVENT = CreateEventW(0, 0, 0, 0)
+    if EVENT == 0 { return 0 }
+    let fmt = WaveFormat { tag: 1, channels: 1, rate: SAMPLE_RATE, bytes_per_sec: SAMPLE_RATE * 2, block_align: 2, bits: 16, extra: 0 }
+    var wave: usize = 0
+    if waveInOpen(&mut wave, WAVE_MAPPER, &fmt, EVENT, 0, CALLBACK_EVENT) != 0 || wave == 0 {
+        let _ = CloseHandle(EVENT)
+        EVENT = 0
+        return 0
+    }
+    for i in 0..BUFFERS {
+        HDRS[i] = EMPTY
+        HDRS[i].length = (BLOCK * 2) as u32
+        HDRS[i].data = host.addr_of(&BUFS[i])
+        if waveInPrepareHeader(wave, host.addr_of(&HDRS[i]), HDR_BYTES) != 0 {
+            release_input(wave, i)
+            return 0
+        }
+        if waveInAddBuffer(wave, host.addr_of(&HDRS[i]), HDR_BYTES) != 0 {
+            release_input(wave, i + 1)
+            return 0
+        }
+    }
+    if waveInStart(wave) != 0 {
+        release_input(wave, BUFFERS)
+        return 0
+    }
+    RUNNING.store(1)
+    THREAD = CreateThread(0, 0, input_worker, wave, 0, 0)
+    if THREAD == 0 {
+        RUNNING.store(0)
+        release_input(wave, BUFFERS)
+        return 0
+    }
+    wave
+}
+
+fn stop_input(wave: usize) {
+    RUNNING.store(0)
+    let _ = SetEvent(EVENT)
+    let _ = WaitForSingleObject(THREAD, 0xFFFF_FFFF)
+    let _ = CloseHandle(THREAD)
+    THREAD = 0
+    release_input(wave, BUFFERS)
+}

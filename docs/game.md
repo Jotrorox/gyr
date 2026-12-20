@@ -43,7 +43,7 @@ let texture = game.load_texture_bytes(&mut g, assets.get(&cache, id).unwrap()).u
 let _ = assets.release(&mut cache, id)
 ```
 
-The cache holds up to 1024 entries and starts with a 64 MiB limit on key and data bytes. Set an application limit with `set_budget`. The final `release` compacts the byte store and invalidates the handle. Always reacquire slices with `get` after a mutation. Keep the texture until its draws have completed, then call `texture.release_texture()`. The same byte cache supports `audio.load_wav_bytes`. Audio clip handles have their own `audio.unload` lifetime.
+The cache holds up to 1024 entries and starts with a 64 MiB limit on key and data bytes. Set an application limit with `set_budget`. The final `release` compacts the byte store and invalidates the handle. Always reacquire slices with `get` after a mutation. Keep the texture until its draws have completed, then call `texture.release_texture()`. The same byte cache supports `audio.load_wav_bytes` and `codec.load_bytes`. Audio clip handles have their own `audio.unload` lifetime.
 
 ## Map files
 
@@ -78,8 +78,79 @@ file.close(music).unwrap()
 
 For non-looping tracks, `stream.finished` signals the end of decoding. Wait for `audio.queued(&audio_out) == 0` to drain the mixer queue. Hardware buffers may still be playing. For an immediate restart clear the queue and call `stream.rewind`. `audio.stop_all` also clears the queue. A custom decoder can feed `audio.queue_pcm` directly. Counts are individual interleaved samples. Retry an unaccepted suffix on the next update. Use one producer per device.
 
+## Compressed audio
+
+Use `audio.codec` to load or save mono and stereo FLAC, MP3, Ogg Vorbis and Ogg Opus. Use `audio.music` for long tracks. All four encoders and decoders are written in Gyr and operate on byte slices. The file adapter maps the compressed input read-only. Keep the underlying file intact until you close the reader. The playback and recording devices still use their platform audio APIs.
+
+| Module | Decoder | Encoder |
+| --- | --- | --- |
+| `audio.flac` | Native FLAC, constant, verbatim, fixed and LPC subframes, up to 32 bits | 16-bit PCM |
+| `audio.mp3` | MPEG-1, MPEG-2 and MPEG-2.5 Layer III, including VBR and the bit reservoir. Free-format bitrates are unsupported | Fixed bitrate, long blocks and a gapless header |
+| `audio.vorbis` | Ogg Vorbis I, floors 0 and 1, residues 0–2 and channel coupling | Fixed 1,024-sample windows and independent channels |
+| `audio.opus` | Ogg Opus mapping family 0, SILK, hybrid and CELT, output at 48 kHz | Full-band CELT, 5 ms frames at 48 kHz |
+
+The Ogg reader accepts a single logical stream, verifies page CRCs and limits packets to 16 MiB. The Vorbis reader bounds setup data at 65,536 tree slots and 65,536 lookup multiplicands. The lossy encoders use fixed strategies, so file sizes and fidelity can differ from other encoders. There are no quality or bitrate controls.
+
+For direct access, each format module provides `decode(data, &mut samples)` and `encode(rate, channels, &samples, &mut bytes)`. Both append to caller-owned arrays. Use `codec.detect(data)` to identify a format or `codec.decode(data, &mut samples)` to dispatch automatically. To select the output format at runtime, call `codec.encode(format, rate, channels, &samples, &mut bytes)`. Opus encoding requires 48 kHz input.
+
+With `use audio.codec` and `use audio.music`, a short clip and a streaming track can share a device.
+
+```gyr
+let bell = codec.load(&mut audio_out, "bell.flac").unwrap()
+let _ = audio.play_sound(&mut audio_out, bell)
+var track = music.open("theme.opus").unwrap()
+track.looping = true
+track.volume = 0.6
+while game.begin(&mut g) {
+    let _ = music.pump(&mut track, &mut audio_out).unwrap()
+    await game.end(&mut g)
+}
+music.close(track)
+audio.clear_queue(&mut audio_out)
+audio.unload(&mut audio_out, bell)
+```
+
+`music.read` resamples to 44.1 kHz stereo with linear interpolation and 2,048 samples of decoded lookahead. `music.pump` fills the same queue as WAV streaming. Call it regularly from the game thread. `music.finished` signals the end of decoding. `music.rewind` seeks to the start. Close each track once, including after a read error.
+
+For source-rate PCM, `codec.decode_file(path, &mut samples)` appends interleaved floats and returns `wav.Info`. Whole clips have a limit of 16,777,216 samples. The byte variants `codec.decode(data, &mut samples)` and `codec.load_bytes(&mut audio_out, data)` decode directly from memory. For incremental access use `codec.open`, inspect `codec.format`, `codec.channels` and `codec.sample_rate`, then call `codec.read` with room for at least one frame. It returns a sample count, zero at EOF. Use `codec.rewind` to start again and `codec.close` to release the file.
+
+`codec.write(path, format, rate, channels, &samples)` creates or replaces a file. Choose `codec.Format.Flac` for lossless storage of 16-bit PCM or `Mp3`, `Vorbis` or `Opus` for lossy encoding. Supply complete frames at a rate supported by the encoder. The Opus encoder requires 48 kHz. Encoding clamps floats to the range −1 to 1. For long recordings use `codec.create`, `codec.append` and `codec.finish` to write in blocks.
+
+## Recording and effects
+
+`use audio.record` gives access to the default microphone. Request microphone permission in the host application before opening it. macOS app bundles need an `NSMicrophoneUsageDescription`. One recorder can run independently of playback. Its nonblocking FIFO holds 32,768 mono samples at 44.1 kHz, about 743 ms. Drain it every frame. When full, it drops incoming samples and counts them in `record.dropped`. `record.failed` indicates a backend error.
+
+```gyr
+var mic = record.open().unwrap()
+var writer = codec.create("take.flac", codec.Format.Flac, record.SAMPLE_RATE, 1).unwrap()
+var buf: [f32; 4096] = [0.0; 4096]
+while game.begin(&mut g) {
+    let n = record.read(&mut mic, &mut buf)
+    if n > 0 { codec.append(&mut writer, &buf[0..n]).unwrap() }
+    await game.end(&mut g)
+}
+record.close(mic)
+codec.finish(writer).unwrap()
+```
+
+In an application that handles errors, close the recorder and finish the writer on every exit path. For a short recording you can collect samples and use `wav.encode_pcm16`. Tests can use `record.buffered()` and `record.feed` to exercise the same FIFO without microphone access.
+
+Effects process the sum of voices and queued audio before master volume and clipping. Start with `audio.BYPASS` and enable just the stages you want.
+
+```gyr
+var fx = audio.BYPASS
+fx.drive = 1.5
+fx.low_pass_hz = 6000.0
+fx.delay_frames = audio.OUTPUT_RATE as usize / 4
+fx.echo = 0.3
+fx.feedback = 0.4
+audio.set_effects(&mut audio_out, fx)
+```
+
+The chain applies soft saturation (drive 0–32), a one-pole low-pass filter (cutoff in Hz, zero disables it), then stereo echo. Delay ranges from 1 to 16,384 frames, echo gain from 0 to 1 and feedback from 0 to 0.95. Zero delay or gain disables echo. Each mixer reserves 128 KiB for the delay. Changing delay length clears its history. `audio.stop_all` clears the tails and keeps the settings. Pass `audio.BYPASS` to disable all stages. For offline processing initialize `var state = effects.EMPTY`, call `effects.configure(&mut state, rate, fx)` and pass successive interleaved stereo buffers to `effects.process(&mut state, &mut buf)`. Offline output can exceed full scale.
+
 ## Debugging and benchmark
 
 Press F3 in Arena to toggle collision shapes and a frame-time graph. For your own game, create `game.debug.monitor` once. Call `debug.bodies` inside the world camera, `debug.overlay` in screen space with a font set, and `debug.sample` after `game.end`. The 120-frame graph shows the most recent intervals up to 40 ms with a 60 Hz guide. Draw counts include flushed batches and the previous frame's overlay.
 
-Run `gyr run lib/game/bench` on a GPU host for two offscreen workloads with 32,768 moving sprites each. The benchmark warms up ten frames, averages sixty and reports CPU recording and GPU submission/wait times separately. It checks one draw with a single sprite sheet and 128 draws with two alternating sheets, with zero dropped quads in either case. Timings are descriptive. Run `gyr test lib/game/tests` and `gyr test lib/audio/tests` for deterministic simulation and streaming tests.
+Run `gyr run lib/game/bench` on a GPU host for two offscreen workloads with 32,768 moving sprites each. The benchmark warms up ten frames, averages sixty and reports CPU recording and GPU submission/wait times separately. It checks one draw with a single sprite sheet and 128 draws with two alternating sheets, with zero dropped quads in either case. Timings are descriptive. Run `gyr test lib/game/tests` and `gyr test lib/audio/tests` for deterministic simulation, codec and streaming tests.

@@ -1,0 +1,179 @@
+// SILK side information, excitation and pitch synthesis. See
+// silk_tables.gyr for the reference license.
+struct SilkChannel {
+    voiced: bool,
+    lag_index: i32,
+    gain_index: i32,
+    gain: i64,
+    valid: bool,
+    lsf: [i32; 16],
+    lpc: [i64; 16],
+    history: [i64; 320],
+}
+
+const S_CHANNEL: SilkChannel = SilkChannel {
+    voiced: false, lag_index: 0, gain_index: 10, gain: 65536, valid: false,
+    lsf: [0; 16], lpc: [0; 16], history: [0; 320],
+}
+
+struct SilkPitch {
+    lag: [i32; 4],
+    gain: [i64; 20],
+    scale: i64,
+}
+
+fn silk_pitch(e: &mut Range, c: &mut SilkChannel, rate: i32, parts: i32, conditional: bool, scale: bool) -> SilkPitch {
+    var p = SilkPitch { lag: [0; 4], gain: [0; 20], scale: 0 }
+    let delta = if conditional && c.voiced { silk_symbol(e, &S_PITCH_DELTA) } else { 0 }
+    if delta > 0 {
+        c.lag_index += delta - 9
+    } else {
+        c.lag_index = silk_symbol(e, &S_PITCH_LAG) * (rate / 2)
+        c.lag_index += if rate == 8 { silk_symbol(e, &S_UNIFORM4) } else if rate == 12 { silk_symbol(e, &S_UNIFORM6) } else { silk_symbol(e, &S_UNIFORM8) }
+    }
+    let contour = if rate == 8 {
+        if parts == 2 { silk_symbol(e, &S_PITCH_CONTOUR_10_MS_NB) } else { silk_symbol(e, &S_PITCH_CONTOUR_NB) }
+    } else {
+        if parts == 2 { silk_symbol(e, &S_PITCH_CONTOUR_10_MS) } else { silk_symbol(e, &S_PITCH_CONTOUR) }
+    }
+    let period = silk_symbol(e, &S_LTP_PER_INDEX)
+    for k in 0..parts {
+        let shift = if rate == 8 {
+            if parts == 2 { S_CB_LAGS_STAGE2_10_MS[k * 3 + contour] } else { S_CB_LAGS_STAGE2[k * 11 + contour] }
+        } else {
+            if parts == 2 { S_CB_LAGS_STAGE3_10_MS[k * 12 + contour] } else { S_CB_LAGS_STAGE3[k * 34 + contour] }
+        }
+        p.lag[k] = (2 * rate + c.lag_index + shift).clamp(2 * rate, 18 * rate)
+        let code = if period == 0 { silk_symbol(e, &S_LTP_GAIN_0) } else if period == 1 { silk_symbol(e, &S_LTP_GAIN_1) } else { silk_symbol(e, &S_LTP_GAIN_2) }
+        for j in 0..(5 as i32) {
+            let at = 5 * code + j
+            let v = if period == 0 { S_LTP_GAIN_VQ_0[at] } else if period == 1 { S_LTP_GAIN_VQ_1[at] } else { S_LTP_GAIN_VQ_2[at] }
+            p.gain[k * 5 + j] = v as i64 * 128
+        }
+    }
+    let index = if scale { silk_symbol(e, &S_LTPSCALE) } else { 0 }
+    p.scale = S_LTPSCALES_Q14[index] as i64
+    p
+}
+
+fn silk_gains(e: &mut Range, c: &mut SilkChannel, kind: i32, parts: i32, conditional: bool) -> [i64; 4] {
+    var gains: [i64; 4] = [0; 4]
+    for k in 0..parts {
+        if k == 0 && !conditional {
+            let v = 8 * silk_symbol(e, &S_GAIN[kind * 8..24]) + silk_symbol(e, &S_UNIFORM8)
+            c.gain_index = v.max(c.gain_index - 16)
+        } else {
+            let delta = silk_symbol(e, &S_DELTA_GAIN) - 4
+            let threshold = 8 + c.gain_index
+            c.gain_index = (c.gain_index + delta + (delta - threshold).max(0)).clamp(0, 63)
+        }
+        // Piecewise parabolic approximation of 2^x, in Q16.
+        let log = 2090 + ((c.gain_index * 1907825) >> 16)
+        let base = (1 as i64) << (log >> 7)
+        let f = (log & 127) as i64
+        gains[k] = base + (base >> 7) * (f - ((f * (128 - f) * 174 + 65535) >> 16))
+    }
+    gains
+}
+
+// Reference reciprocal refinement in Q31, retaining fixed-point rounding.
+fn silk_inverse(g: i64) -> i64 {
+    let shift = (g as u32).leading_zeros() as i32 - 1
+    let x = g << shift
+    let inv: i64 = 536870911 / (x >> 16)
+    let err = (536870912 - ((x * inv) >> 16)) * 8
+    let result = inv * 65536 + ((err * inv) >> 16)
+    (result << shift) >> 14
+}
+
+fn silk_adjust(old: i64, current: i64) -> i64 {
+    let sa = (old as u32).leading_zeros() as i32 - 1
+    let sb = (current as u32).leading_zeros() as i32 - 1
+    let x = old << sa
+    let y = current << sb
+    let inv: i64 = 536870911 / (y >> 16)
+    let first = (x * inv) >> 16
+    let rem = x - ((y * first) >> 32) * 8
+    ((first + ((rem * inv) >> 16)) << sb) >> (13 + sa)
+}
+
+fn silk_channel(c: &mut SilkChannel, e: &mut Range, rate: i32, parts: i32, active: bool, conditional: bool, scale: bool, skip: bool, out: &mut [i64]) {
+    let size = 5 * rate
+    let n = size * parts
+    let order: i32 = if rate == 16 { 16 } else { 10 }
+    let mode = if active { silk_symbol(e, &S_TYPE_OFFSET_VAD) + 2 } else { silk_symbol(e, &S_TYPE_OFFSET_NO_VAD) }
+    let kind = mode / 2
+    let gains = silk_gains(e, c, kind, parts, conditional)
+    var lsf: [i32; 16] = [0; 16]
+    silk_lsf(e, kind, order, &mut lsf)
+    var mix = if parts == 4 { silk_symbol(e, &S_NLSF_INTERPOLATION_FACTOR) } else { 4 }
+    var pitch = SilkPitch { lag: [0; 4], gain: [0; 20], scale: 0 }
+    if kind == 2 { pitch = silk_pitch(e, c, rate, parts, conditional, scale) }
+    c.voiced = kind == 2
+    var seed = silk_symbol(e, &S_UNIFORM4)
+    var pulses: [i32; 320] = [0; 320]
+    silk_pulses(e, kind, mode & 1, n, &mut pulses)
+    if skip { return }
+
+    if !c.valid { mix = 4 }
+    var coeff = silk_filter(&lsf, order)
+    let last = coeff
+    if mix < 4 {
+        var first: [i32; 16] = [0; 16]
+        for j in 0..order { first[j] = c.lsf[j] + ((mix * (lsf[j] - c.lsf[j])) >> 2) }
+        coeff = silk_filter(&first, order)
+    }
+    c.lsf = lsf
+    c.valid = true
+    let offsets: [i64; 6] = [100, 240, 100, 240, 32, 100]
+    var pcm: [i64; 640] = [0; 640]
+    var ltp: [i64; 640] = [0; 640]
+    var lpc: [i64; 336] = [0; 336]
+    for j in 0..320 { pcm[j] = c.history[j] }
+    for j in 0..16 { lpc[j] = c.lpc[j] }
+    for k in 0..parts {
+        if k == 2 { coeff = last }
+        let start = k * size
+        let gain = gains[k]
+        let factor = if gain == c.gain { 65536 } else { silk_adjust(c.gain, gain) }
+        c.gain = gain
+        for i in start..start + 16 { lpc[i] = ((lpc[i] * factor) >> 16).clamp(-2147483648, 2147483647) }
+        let lag = pitch.lag[k]
+        if c.voiced {
+            // Re-whiten history when the prediction filter changes.
+            let reset = k == 0 || k == 2 && mix < 4
+            var inv = silk_inverse(gain)
+            if k == 0 { inv = ((inv * pitch.scale) >> 16) * 4 }
+            for i in 320 + start - lag - 2..320 + start {
+                if reset {
+                    var v = pcm[i] << 12
+                    for j in 0..order { v -= pcm[i - j - 1] * coeff[j] }
+                    ltp[i] = (((v + 2048) >> 12).clamp(-32768, 32767) * inv) >> 16
+                } else {
+                    ltp[i] = ((ltp[i] * factor) >> 16).clamp(-2147483648, 2147483647)
+                }
+            }
+        }
+        for i in start..start + size {
+            seed = (seed *% 196314165) +% 907633515
+            let p = pulses[i] as i64
+            var residual = (p * 1024 - p.clamp(-1, 1) * 80 + offsets[mode]) * 16
+            if seed < 0 { residual = -residual }
+            seed = seed +% pulses[i]
+            if c.voiced {
+                var long: i64 = 2
+                for j in 0..(5 as i32) { long += (ltp[i + 322 - lag - j] * pitch.gain[k * 5 + j]) >> 16 }
+                residual += long * 2
+                ltp[i + 320] = (residual * 2).clamp(-2147483648, 2147483647)
+            }
+            var short = (order / 2) as i64
+            for j in 0..order { short += (lpc[i + 15 - j] * coeff[j]) >> 16 }
+            let v = (residual + short * 16).clamp(-2147483648, 2147483647)
+            lpc[i + 16] = v
+            pcm[i + 320] = (((v * (gain >> 6)) + 8388608) >> 24).clamp(-32768, 32767)
+            out[i] = pcm[i + 320]
+        }
+    }
+    for i in 0..320 { c.history[i] = pcm[n + i] }
+    for i in 0..16 { c.lpc[i] = lpc[n + i] }
+}

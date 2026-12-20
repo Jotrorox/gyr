@@ -2,6 +2,7 @@
 // Real SDL3 Linux desktop smoke test. Run on a disposable X11 or Wayland
 // desktop with a Vulkan ICD and SDL_AUDIO_DRIVER=dummy for silent output.
 use audio
+use audio.record
 use fmt
 use gpu
 use hal.host
@@ -9,8 +10,33 @@ use win
 use win.sdl
 use os.clock
 
+extern "C" {
+    fn SDL_GetCurrentAudioDriver() -> usize
+}
+
+// Only exercise capture when the already-open playback device confirms
+// the dummy driver. A desktop smoke run must never open a real microphone.
+fn dummy_capture() {
+    let driver = SDL_GetCurrentAudioDriver()
+    if driver == 0 { return }
+    for i, b in "dummy\0" {
+        if host.mem_u8(driver + i) != b { return }
+    }
+    var r = record.open().unwrap()
+    for _ in 0..100 {
+        if record.available(&r) > 0 { break }
+        clock.sleep(10.ms())
+    }
+    var samples: [f32; 256] = [1.0; 256]
+    let n = record.read(&mut r, &mut samples)
+    assert(n > 0 && !record.failed(&r))
+    for i in 0..n { assert(samples[i] == 0.0) }
+    record.close(r)
+}
+
 fn audio_test() {
     var a = audio.open().unwrap()
+    dummy_capture()
     let silence: [f32; 4096] = [0.0; 4096]
     assert(audio.queue_pcm(&mut a, &silence) == 4096)
     for _ in 0..100 {

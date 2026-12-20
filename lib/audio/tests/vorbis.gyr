@@ -1,0 +1,134 @@
+use audio.vorbis
+use audio.ogg
+use math.scalar as math
+
+// Tiny independently packed Vorbis streams. Each has a pair of Huffman
+// books (one ordered, one with lengths 1,2,3,3), mode changes 64->128->64
+// and stereo coupling. Expected float samples were decoded by libvorbis.
+fn fixture(setup: &[u8], short: &[u8], long: &[u8], first: u64, data: &mut [u8; >..]) {
+    var w = ogg.writer(122)
+    let id: [u8; 30] = [
+        1, 118, 111, 114, 98, 105, 115, 0, 0, 0, 0, 2, 0, 125, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 118, 1,
+    ]
+    ogg.put(&mut w, &id, 0, false, data).unwrap()
+    ogg.put(&mut w, "\x03vorbis\0\0\0\0\0\0\0\0\x01", 0, false, data).unwrap()
+    ogg.put(&mut w, setup, 0, false, data).unwrap()
+    ogg.put(&mut w, short, 0, false, data).unwrap()
+    ogg.put(&mut w, long, first, false, data).unwrap()
+    ogg.put(&mut w, short, first + 48, true, data).unwrap()
+}
+
+fn verify(data: &[u8], expected: &[f32]) {
+    var out: [f32; >..] = []
+    let info = vorbis.decode(data, &mut out).unwrap()
+    assert(info.channels == 2 && info.frames == 96 && info.sample_rate == 32000)
+    assert(out.len() == 192)
+    for i, v in expected { assert((out[i * 11] - v).abs() < 0.000005) }
+}
+
+#[test]
+fn vorbis_floor1_residue2() {
+    let setup: [u8; 81] = [
+        5, 118, 111, 114, 98, 105, 115, 1, 66, 67, 86, 1, 0, 2, 0, 0,
+        129, 32, 52, 100, 37, 0, 64, 0, 0, 0, 8, 66, 4, 0, 0, 4,
+        56, 0, 0, 12, 24, 16, 0, 0, 0, 2, 0, 2, 128, 0, 172, 1,
+        4, 0, 0, 0, 0, 16, 0, 0, 14, 0, 0, 0, 128, 8, 0, 0,
+        0, 4, 16, 0, 0, 128, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0,
+        128,
+    ]
+    let short: [u8; 6] = [108, 6, 126, 56, 55, 237]
+    let long: [u8; 7] = [178, 25, 248, 225, 220, 180, 3]
+    let expected: [f32; 18] = [
+        -0.05862721, 0.01679032, -0.00638345, 0.00086130, 0.07376795,
+        0.02510852, 0.04176750, 0.03479176, -0.05716912, 0.03105413,
+        -0.02184190, 0.01722678, 0.02671138, -0.00250125, -0.03048909,
+        0.00933212, 0.04921198, 0.03519291,
+    ]
+    var data: [u8; >..] = []
+    fixture(&setup, &short, &long, 48, &mut data)
+    verify(&data, &expected)
+    // The second packet ends 11 frames early. Discard its first 22 samples.
+    var trimmed: [u8; >..] = []
+    fixture(&setup, &short, &long, 37, &mut trimmed)
+    var pcm: [f32; >..] = []
+    let info = vorbis.decode(&trimmed, &mut pcm).unwrap()
+    assert(info.frames == 85 && (pcm[0] - expected[2]).abs() < 0.000005)
+}
+
+#[test]
+fn vorbis_floor0_residue0() {
+    let setup: [u8; 85] = [
+        5, 118, 111, 114, 98, 105, 115, 1, 66, 67, 86, 1, 0, 2, 0, 0,
+        129, 32, 52, 100, 37, 0, 64, 0, 0, 0, 8, 66, 4, 0, 0, 4,
+        24, 0, 0, 4, 24, 16, 0, 0, 0, 0, 0, 4, 0, 250, 66, 0,
+        16, 45, 8, 0, 0, 0, 0, 0, 0, 16, 0, 0, 14, 0, 0, 0,
+        128, 8, 0, 0, 0, 4, 16, 0, 0, 128, 0, 0, 0, 0, 0, 64,
+        0, 0, 0, 0, 128,
+    ]
+    let short: [u8; 6] = [88, 154, 165, 161, 93, 59]
+    let long: [u8; 6] = [98, 105, 150, 134, 118, 237]
+    let expected: [f32; 18] = [
+        0.01613761, 0.00000000, -0.02703726, -0.00000000, 0.03643363,
+        -0.00000000, 0.04735035, -0.00000000, -0.03701922, -0.00000000,
+        0.03579671, -0.00000000, 0.03674676, 0.00000000, -0.20402482,
+        -0.00000000, 0.04000891, -0.00000000,
+    ]
+    var data: [u8; >..] = []
+    fixture(&setup, &short, &long, 48, &mut data)
+    verify(&data, &expected)
+}
+
+#[test]
+fn vorbis_streaming_stereo_and_final_granule() {
+    var source: [f32; 4762] = [0.0; 4762]
+    for i in 0..2381 {
+        source[i * 2] = 0.5 * math.sin((i as f32) * 0.13)
+        if i >= 1400 { source[i * 2 + 1] = -0.75 }
+    }
+    var data: [u8; >..] = []
+    var e = vorbis.create(48000, 2, &mut data).unwrap()
+    let headers = data.len()
+    assert(vorbis.append(&mut e, &source[0..3], &mut data).is_err())
+    vorbis.append(&mut e, &source[0..798], &mut data).unwrap()
+    assert(data.len() == headers)
+    vorbis.append(&mut e, &source[798..source.len()], &mut data).unwrap()
+    assert(data.len() > headers)
+    vorbis.finish(&mut e, &mut data).unwrap()
+    assert(vorbis.finish(&mut e, &mut data).is_err())
+    var d = vorbis.open(&data).unwrap()
+    assert(d.sample_rate == 48000 && d.channels == 2)
+    var buf: [f32; 73] = [2.0; 73]
+    var pos: usize = 0
+    loop {
+        let n = vorbis.read(&mut d, &data, &mut buf).unwrap()
+        if n == 0 { break }
+        assert(n % 2 == 0 && buf[72] == 2.0)
+        for i in 0..n { assert((buf[i] - source[pos + i]).abs() < 0.002) }
+        pos += n
+    }
+    assert(pos == source.len())
+    vorbis.rewind(&mut d)
+    assert(vorbis.read(&mut d, &data, &mut buf).unwrap() == 72)
+    assert((buf[28] - source[28]).abs() < 0.002)
+}
+
+#[test]
+fn vorbis_mono_silence_and_truncation() {
+    var data: [u8; >..] = []
+    let silence: [f32; 512] = [0.0; 512]
+    assert(vorbis.encode(0, 1, &silence, &mut data).is_err())
+    assert(vorbis.encode(16000, 2, &silence[0..3], &mut data).is_err())
+    assert(data.len() == 0)
+    vorbis.encode(16000, 1, &silence, &mut data).unwrap()
+    var pcm: [f32; >..] = [1.0]
+    assert(vorbis.decode(&data[0..data.len() - 1], &mut pcm).is_err())
+    let info = vorbis.decode(&data, &mut pcm).unwrap()
+    assert(info.frames == 512 && info.channels == 1 && info.sample_rate == 16000)
+    assert(pcm.len() == 513 && pcm[0] == 1.0)
+    for i in 1..513 { assert(pcm[i] == 0.0) }
+    var bad: [u8; >..] = []
+    fixture("\x05vorbis\0BAD", "x", "y", 48, &mut bad)
+    assert(vorbis.decode(&bad, &mut pcm).is_err())
+    assert(pcm.len() == 513)
+}

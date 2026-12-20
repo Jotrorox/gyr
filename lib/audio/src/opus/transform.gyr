@@ -1,0 +1,188 @@
+// Low-overlap MDCT. CELT has a fixed 120-sample overlap, with the
+// middle of longer windows at unity. Advance each cosine by recurrence.
+use math.scalar as math
+
+fn window(i: i32, n: i32) -> f32 {
+    if i < 120 { WINDOW[i] } else if i < n { 1.0 } else { WINDOW[n + 119 - i] }
+}
+
+fn transform(x: &[f32], y: &mut [f32], n: i32, stride: i32, inverse: bool) {
+    let step = math.PI / (n as f32)
+    let count = if inverse { n + 120 } else { n }
+    let size = if inverse { n } else { n + 120 }
+    for i in 0..count {
+        let w = step * ((if inverse { i + n - 60 } else { i }) as f32 + 0.5)
+        let (s, c) = math.sincos(w)
+        let (v, u) = math.sincos(w * (if inverse { 0.5 } else { n as f32 - 59.5 }))
+        var cos = u
+        var sin = v
+        var sum: f32 = 0.0
+        for j in 0..size {
+            sum += cos * x[j * stride]
+            let a = c * cos - s * sin
+            sin = c * sin + s * cos
+            cos = a
+        }
+        y[i] = if inverse { sum * window(i, n) } else { sum * 2.0 / (n as f32) }
+    }
+}
+
+struct Filter { period: i32, gain: f32, taps: i32 }
+const OFF: Filter = Filter { period: 15, gain: 0.0, taps: 0 }
+struct Celt {
+    energy: [f32; 42],
+    previous: [f32; 42],
+    older: [f32; 42],
+    tail: [f32; 240],
+    hist: [f32; 2048],
+    last: [f32; 2],
+    old: Filter,
+    current: Filter,
+    seed: u32,
+}
+const EMPTY_CELT: Celt = Celt { energy: [0.0; 42], previous: [-28.0; 42], older: [-28.0; 42], tail: [0.0; 240], hist: [0.0; 2048], last: [0.0; 2], old: OFF, current: OFF, seed: 0 }
+
+fn pitch(e: &mut Range) -> Filter {
+    if tell(e) + 16 > 8 * e.len || !bit(e, 1, false) { return OFF }
+    let octave = uniform(e, 6, 0) as i32
+    let period = (16 << octave) + raw(e, 4 + octave, 0) as i32 - 1
+    let gain = (1 + raw(e, 3, 0)) as f32 * 0.09375
+    let model: [u8; 3] = [2, 1, 0]
+    let taps = if tell(e) + 2 <= 8 * e.len { icdf(e, &model, 2, 0) } else { 0 }
+    Filter { period: period, gain: gain, taps: taps }
+}
+
+fn comb(h: &[f32], at: i32, p: Filter) -> f32 {
+    if p.gain == 0.0 { return 0.0 }
+    let gains: [f32; 9] = [0.306640625, 0.2170410156, 0.1296386719, 0.4638671875, 0.2680664062, 0.0, 0.7998046875, 0.1000976562, 0.0]
+    let j = at - p.period
+    let k = 3 * p.taps
+    p.gain * (gains[k] * h[j] + gains[k + 1] * (h[j - 1] + h[j + 1]) + gains[k + 2] * (h[j - 2] + h[j + 2]))
+}
+
+fn synthesis(f: &mut Frame, d: &mut Celt, out: &mut [f32], filter: Filter) {
+    let n: i32 = 120 << f.lm
+    let blocks: i32 = if f.transient { 1 << f.lm } else { 1 }
+    let len = n / blocks
+    for ch in 0..f.channels {
+        let base = ch * 960
+        for i in f.start..f.end {
+            let gain = math.exp2((f.energy[ch * 21 + i] + MEAN[i]).min(32.0)) / 32768.0
+            let lo = base + (BAND[i] << f.lm)
+            let hi = base + (BAND[i + 1] << f.lm)
+            for k in lo..hi { f.x[k] = f.x[k] * gain }
+        }
+        var time: [f32; 1080] = [0.0; 1080]
+        var h: [f32; 1984] = [0.0; 1984]
+        for j in 0..1024 { h[j] = d.hist[ch * 1024 + j] }
+        for b in 0..blocks {
+            let at = (base + b) as usize
+            transform(&f.x[at..1920], &mut time, len, blocks, true)
+            for j in 0..120 {
+                time[j] += d.tail[ch * 120 + j]
+                d.tail[ch * 120 + j] = time[len + j]
+            }
+            for j in 0..len {
+                let t = b * len + j
+                let before = if t < 120 { d.old } else { d.current }
+                let after = if t < 120 { d.current } else { filter }
+                let mix: f32 = if t < 240 { WINDOW[t % 120] * WINDOW[t % 120] } else { 1.0 }
+                let at = t + 1024
+                let sample = time[j] + (1.0 - mix) * comb(&h, at, before) + mix * comb(&h, at, after)
+                h[at] = sample
+                d.last[ch] = sample + 0.8500061 * d.last[ch]
+                out[t * f.channels + ch] = d.last[ch]
+            }
+        }
+        for j in 0..1024 { d.hist[ch * 1024 + j] = h[n + j] }
+    }
+    d.old = if f.lm == 0 { d.current } else { filter }
+    d.current = filter
+}
+
+fn code_bands(f: &mut Frame, e: &mut Range, seed: u32) {
+    f.transient = f.lm > 0 && tell(e) + 3 <= e.len * 8 && bit(e, 3, false)
+    let intra = tell(e) + 3 <= e.len * 8 && bit(e, 3, true)
+    coarse(f, e, intra)
+    resolution(f, e)
+    allocate(f, e)
+    fine_energy(f, e, -1)
+    shapes(f, e, seed)
+    if f.anti > 0 && raw(e, 1, 0) == 0 { f.anti = 0 }
+    fine_energy(f, e, 0)
+    fine_energy(f, e, 1)
+}
+
+// Prevent a transient from opening holes in the background sound.
+// CELT interleaves short transforms, so one column is one time block.
+fn anti_collapse(f: &mut Frame, d: &Celt) {
+    var seed = d.seed
+    let blocks: i32 = 1 << f.lm
+    for i in f.start..f.end {
+        let n = (BAND[i + 1] - BAND[i]) * blocks
+        let depth = (f.bits[i] + 1) / n
+        let threshold = 0.5 * math.exp2(-0.125 * (depth as f32))
+        for c in 0..f.channels {
+            let at = 21 * c + i
+            var previous = d.previous[at]
+            var older = d.older[at]
+            if f.channels == 1 {
+                previous = previous.max(d.previous[i + 21])
+                older = older.max(d.older[i + 21])
+            }
+            let delta = (f.energy[at] - previous.min(older)).max(0.0)
+            let scale: f32 = if f.lm == 3 { 2.82842712 } else { 2.0 }
+            let level = threshold.min(scale * math.exp2(-delta)) / (n as f32).sqrt()
+            let lo = c * 960 + BAND[i] * blocks
+            var changed = false
+            for b in 0..blocks {
+                var empty = true
+                for j in 0..n / blocks {
+                    if f.x[lo + j * blocks + b] != 0.0 { empty = false; break }
+                }
+                if !empty { continue }
+                changed = true
+                for j in 0..n / blocks {
+                    seed = seed *% 1664525 +% 1013904223
+                    f.x[lo + j * blocks + b] = if seed & 32768 != 0 { level } else { -level }
+                }
+            }
+            if changed { normalize(&mut f.x[lo..lo + n], 1.0) }
+        }
+    }
+}
+
+fn celt_decode(d: &mut Celt, e: &mut Range, config: i32, channels: i32, out: &mut [f32]) {
+    let ends: [i32; 4] = [13, 17, 19, 21]
+    let start: i32 = if config < 16 { 17 } else { 0 }
+    let end = if config < 16 { if config < 14 { 19 } else { 21 } } else { ends[(config - 16) / 4] }
+    let lm = if config < 16 { 2 + (config & 1) } else { config & 3 }
+    var f = frame(lm, channels, start, end)
+    f.energy = d.energy
+    if channels == 1 { for i in 0..21 { f.energy[i] = f.energy[i].max(f.energy[i + 21]) } }
+    let silence = tell(e) >= 8 * e.len || (tell(e) == 1 && bit(e, 15, false))
+    var filter = OFF
+    if silence { f.energy = [-28.0; 42] } else {
+        if start == 0 { filter = pitch(e) }
+        code_bands(&mut f, e, d.seed)
+        if f.anti > 0 { anti_collapse(&mut f, d) }
+    }
+    d.seed = e.width
+    for c in 0..2 {
+        for i in 0..21 {
+            let at = c * 21 + i
+            if i < start || i >= end {
+                d.energy[at] = 0.0
+                d.previous[at] = -28.0
+                d.older[at] = -28.0
+            } else {
+                d.energy[at] = f.energy[(c % channels) * 21 + i]
+                if f.transient { d.previous[at] = d.previous[at].min(d.energy[at]) } else {
+                    d.older[at] = d.previous[at]
+                    d.previous[at] = d.energy[at]
+                }
+            }
+        }
+    }
+    synthesis(&mut f, d, out, filter)
+}

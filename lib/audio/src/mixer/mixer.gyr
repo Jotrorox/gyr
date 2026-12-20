@@ -3,6 +3,8 @@
 // looping, per-voice volume, pause/resume, and a dedicated music voice.
 // Has no OS dependency so it can be unit-tested deterministically anywhere.
 
+use audio.effects
+
 pub const VOICES_MAX: usize = 32
 pub const CLIPS_MAX: usize = 64
 
@@ -62,6 +64,7 @@ const EMPTY_VOICE: VoiceSlot = VoiceSlot {
 pub const QUEUE_SAMPLES: usize = 16384
 
 pub struct Mixer {
+    fx: effects.State,
     queue: [f32; QUEUE_SAMPLES],
     head: usize,
     used: usize,
@@ -74,6 +77,7 @@ pub struct Mixer {
 }
 
 pub const DEFAULT: Mixer = Mixer {
+    fx: effects.EMPTY,
     queue: [0.0; QUEUE_SAMPLES],
     head: 0,
     used: 0,
@@ -228,6 +232,7 @@ pub fn stop_all(m: &mut Mixer) {
     }
     m.music_voice = NO_VOICE
     clear_queue(m)
+    effects.reset(&mut m.fx)
 }
 
 pub fn pause(m: &mut Mixer, v: Voice) {
@@ -272,6 +277,8 @@ pub fn set_looping(m: &mut Mixer, v: Voice, looping: bool) {
 
 pub fn set_master_volume(m: &mut Mixer, volume: f32) { m.master_volume = volume.max(0.0) }
 
+pub fn set_effects(m: &mut Mixer, fx: effects.Effects) { effects.configure(&mut m.fx, m.output_rate, fx) }
+
 pub fn active_voices(m: &Mixer) -> u32 {
     var n: u32 = 0
     for i in 0..VOICES_MAX {
@@ -302,7 +309,10 @@ pub fn clear_queue(m: &mut Mixer) {
 // Mixes out_stereo.len() / 2 interleaved stereo f32 frames into out_stereo.
 pub fn render(m: &mut Mixer, pool: &[f32], out_stereo: &mut [f32]) {
     let frames = out_stereo.len() / 2
-    let master = m.master_volume
+    // Keep the dry path unchanged. With effects, master gain must also
+    // control the tail after a voice finishes or the queue runs dry.
+    let wet = effects.active(&m.fx)
+    let master: f32 = if wet { 1.0 } else { m.master_volume }
     let take = m.used.min(frames * 2)
     for i in 0..take {
         out_stereo[i] = master * m.queue[(m.head + i) % QUEUE_SAMPLES]
@@ -375,8 +385,10 @@ pub fn render(m: &mut Mixer, pool: &[f32], out_stereo: &mut [f32]) {
         }
     }
 
+    if wet { effects.process(&mut m.fx, out_stereo) }
+    let gain: f32 = if wet { m.master_volume } else { 1.0 }
     for i in 0..frames * 2 {
-        out_stereo[i] = out_stereo[i].max(-1.0).min(1.0)
+        out_stereo[i] = (out_stereo[i] * gain).max(-1.0).min(1.0)
     }
 }
 

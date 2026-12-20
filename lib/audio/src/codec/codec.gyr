@@ -1,0 +1,344 @@
+// Compressed clips and incremental file I/O. The four bitstream codecs
+// are pure Gyr and work directly on byte slices. Only the file adapters
+// below need os.file and os.mmap.
+use audio
+use audio.wav
+use audio.flac
+use audio.mp3
+use audio.vorbis
+use audio.opus
+use audio.ogg
+use os.file
+use os.mmap
+use os.sys
+use hal.host
+use str
+
+pub enum Format { Flac, Mp3, Vorbis, Opus }
+pub enum Error { Io, Invalid, Unsupported, Limit, Playback(audio.Error) }
+
+pub fn display_error(e: Error) -> &flash [u8] {
+    match e {
+        Error.Io => "could not read or write audio file",
+        Error.Invalid => "invalid or damaged audio data",
+        Error.Unsupported => "unsupported audio format, sample rate or channel count",
+        Error.Limit => "audio data exceeds the codec or sample limit",
+        Error.Playback(err) => audio.describe(err),
+    }
+}
+
+fn convert(e: wav.Error) -> Error {
+    match e {
+        wav.Error.Unsupported => Error.Unsupported,
+        wav.Error.Limit => Error.Limit,
+        wav.Error.BadHeader | wav.Error.Truncated => Error.Invalid,
+    }
+}
+
+// Inspect the first complete packet to distinguish the two Ogg codecs.
+pub fn detect(data: &[u8]) -> Result<Format, Error> {
+    if str.starts_with(data, "fLaC") { return Ok(Format.Flac) }
+    if str.starts_with(data, "ID3") || (data.len() >= 2 && data[0] == 255 && data[1] & 0xE6 == 0xE2) { return Ok(Format.Mp3) }
+    if str.starts_with(data, "OggS") {
+        var r = ogg.reader()
+        var packet: [u8; >..<] = []
+        match ogg.next(&mut r, data, &mut packet) {
+            Err(e) => return Err(convert(e)),
+            Ok(_) => {}
+        }
+        if str.starts_with(&packet, "OpusHead") { return Ok(Format.Opus) }
+        if str.starts_with(&packet, "\x01vorbis") { return Ok(Format.Vorbis) }
+    }
+    Err(Error.Unsupported)
+}
+
+pub fn decode(data: &[u8], out: &mut [f32; >..]) -> Result<wav.Info, Error> {
+    let result = match detect(data)? {
+        Format.Flac => flac.decode(data, out),
+        Format.Mp3 => mp3.decode(data, out),
+        Format.Vorbis => vorbis.decode(data, out),
+        Format.Opus => opus.decode(data, out),
+    }
+    match result {
+        Ok(info) => Ok(info),
+        Err(e) => Err(convert(e)),
+    }
+}
+
+// Produce a complete file in memory. Publish only after the selected
+// encoder has finalized its frame count and container metadata.
+pub fn encode(format: Format, sample_rate: u32, channels: u16, samples: &[f32], out: &mut [u8; >..]) -> Result<(), Error> {
+    if samples.len() > wav.SAMPLES_MAX { return Err(Error.Limit) }
+    var buf: [u8; >..] = []
+    let result = match format {
+        Format.Flac => flac.encode(sample_rate, channels, samples, &mut buf),
+        Format.Mp3 => mp3.encode(sample_rate, channels, samples, &mut buf),
+        Format.Vorbis => vorbis.encode(sample_rate, channels, samples, &mut buf),
+        Format.Opus => opus.encode(sample_rate, channels, samples, &mut buf),
+    }
+    if let Err(e) = result { return Err(convert(e)) }
+    if !out.try_reserve(buf.len()) { return Err(Error.Limit) }
+    out.extend(&buf)
+    Ok(())
+}
+
+fn map_file(path: &[u8]) -> Result<mmap.Mmap, Error> {
+    let f = match file.open(path) {
+        Ok(src) => src,
+        Err(_) => return Err(Error.Io),
+    }
+    let mapping = mmap.map(&f)
+    let _ = file.close(f)
+    match mapping {
+        Ok(m) => Ok(m),
+        Err(_) => Err(Error.Io),
+    }
+}
+
+pub fn decode_file(path: &[u8], out: &mut [f32; >..]) -> Result<wav.Info, Error> {
+    let m = map_file(path)?
+    let result = decode(mmap.bytes(&m), out)
+    let _ = mmap.unmap(m)
+    result
+}
+
+pub fn load_bytes(a: &mut audio.Audio, data: &[u8]) -> Result<audio.Sound, Error> {
+    var pcm: [f32; >..] = []
+    let info = decode(data, &mut pcm)?
+    match audio.load_pcm(a, info.sample_rate, info.channels, &pcm) {
+        Ok(s) => Ok(s),
+        Err(e) => Err(Error.Playback(e)),
+    }
+}
+
+pub fn load(a: &mut audio.Audio, path: &[u8]) -> Result<audio.Sound, Error> {
+    let m = map_file(path)?
+    let result = load_bytes(a, mmap.bytes(&m))
+    let _ = mmap.unmap(m)
+    result
+}
+
+// Decoder histories include up to 65,535 stereo PCM frames for FLAC
+// and large codebooks for Vorbis. Keep the active state in one mapping,
+// so moving an affine reader never copies its buffers. Only the matching
+// format branch can initialize or borrow the private storage.
+struct Storage {
+    addr: usize,
+    size: usize,
+}
+
+fn store<T>(value: T) -> Result<Storage, Error> {
+    let size = host.size_of<T>()
+    let addr = match sys.map_anon(size) {
+        Ok(a) => a,
+        Err(_) => return Err(Error.Limit),
+    }
+    var state = Storage { addr: addr, size: size }
+    let slot = host.view_mut_as<T, Storage>(&mut state, addr, 1)
+    slot[0] = value
+    Ok(state)
+}
+
+fn slot<T>(s: &mut Storage) -> &mut mapped [T] {
+    assert(host.size_of<T>() == s.size)
+    host.view_mut_as<T, Storage>(s, s.addr, 1)
+}
+
+pub affine struct Reader {
+    source: mmap.Mmap,
+    format: Format,
+    rate: u32,
+    channels: u16,
+    state: Storage,
+}
+
+pub fn sample_rate(r: &Reader) -> u32 { r.rate }
+pub fn channels(r: &Reader) -> u16 { r.channels }
+pub fn format(r: &Reader) -> Format { r.format }
+
+fn initialize(kind: Format, data: &[u8]) -> Result<(Storage, u32, u16), Error> {
+    match kind {
+        Format.Flac => {
+            let d = match flac.open(data) {
+                Ok(decoder) => decoder,
+                Err(e) => return Err(convert(e)),
+            }
+            Ok((store<flac.Decoder>(d)?, d.sample_rate, d.channels))
+        }
+        Format.Mp3 => {
+            let d = match mp3.open(data) {
+                Ok(decoder) => decoder,
+                Err(e) => return Err(convert(e)),
+            }
+            Ok((store<mp3.Decoder>(d)?, d.sample_rate, d.channels))
+        }
+        Format.Vorbis => {
+            let d = match vorbis.open(data) {
+                Ok(decoder) => decoder,
+                Err(e) => return Err(convert(e)),
+            }
+            Ok((store<vorbis.Decoder>(d)?, d.sample_rate, d.channels))
+        }
+        Format.Opus => {
+            let d = match opus.open(data) {
+                Ok(decoder) => decoder,
+                Err(e) => return Err(convert(e)),
+            }
+            Ok((store<opus.Decoder>(d)?, d.sample_rate, d.channels))
+        }
+    }
+}
+
+pub fn open(path: &[u8]) -> Result<Reader, Error> {
+    let m = map_file(path)?
+    let kind = match detect(mmap.bytes(&m)) {
+        Ok(k) => k,
+        Err(e) => {
+            let _ = mmap.unmap(m)
+            return Err(e)
+        }
+    }
+    match initialize(kind, mmap.bytes(&m)) {
+        Ok((state, rate, count)) => Ok(Reader { source: m, format: kind, rate: rate, channels: count, state: state }),
+        Err(e) => {
+            let _ = mmap.unmap(m)
+            Err(e)
+        }
+    }
+}
+
+pub fn close(r: Reader) {
+    let Reader { source, format: _, rate: _, channels: _, state } = r
+    let _ = sys.unmap_anon(state.addr, state.size)
+    let _ = mmap.unmap(source)
+}
+
+pub fn rewind(r: &mut Reader) -> Result<(), Error> {
+    match r.format {
+        Format.Flac => flac.rewind(&mut slot<flac.Decoder>(&mut r.state)[0]),
+        Format.Mp3 => mp3.rewind(&mut slot<mp3.Decoder>(&mut r.state)[0]),
+        Format.Vorbis => vorbis.rewind(&mut slot<vorbis.Decoder>(&mut r.state)[0]),
+        Format.Opus => opus.rewind(&mut slot<opus.Decoder>(&mut r.state)[0]),
+    }
+    Ok(())
+}
+
+// Whole interleaved frames. With room for at least one frame, zero is EOF.
+pub fn read(r: &mut Reader, out: &mut [f32]) -> Result<usize, Error> {
+    let data = mmap.bytes(&r.source)
+    let result = match r.format {
+        Format.Flac => flac.read(&mut slot<flac.Decoder>(&mut r.state)[0], data, out),
+        Format.Mp3 => mp3.read(&mut slot<mp3.Decoder>(&mut r.state)[0], data, out),
+        Format.Vorbis => vorbis.read(&mut slot<vorbis.Decoder>(&mut r.state)[0], data, out),
+        Format.Opus => opus.read(&mut slot<opus.Decoder>(&mut r.state)[0], data, out),
+    }
+    match result {
+        Ok(n) => Ok(n),
+        Err(e) => Err(convert(e)),
+    }
+}
+
+struct Encoder {
+    format: Format,
+    stride: usize,
+    flac: [flac.Encoder; ..1],
+    mp3: [mp3.Encoder; ..1],
+    vorbis: [vorbis.Encoder; ..1],
+    opus: [opus.Encoder; ..1],
+}
+
+pub affine struct Writer {
+    dst: file.File,
+    encoder: Encoder,
+}
+
+fn begin(e: &mut Encoder, rate: u32, channels: u16, out: &mut [u8; >..]) -> Result<(), wav.Error> {
+    match e.format {
+        Format.Flac => e.flac.push(flac.create(rate, channels, out)?),
+        Format.Mp3 => e.mp3.push(mp3.create(rate, channels, out)?),
+        Format.Vorbis => e.vorbis.push(vorbis.create(rate, channels, out)?),
+        Format.Opus => e.opus.push(opus.create(rate, channels, out)?),
+    }
+    Ok(())
+}
+
+// Validate the input format before creating or truncating the destination.
+pub fn create(path: &[u8], format: Format, sample_rate: u32, channels: u16) -> Result<Writer, Error> {
+    var e = Encoder { format: format, stride: channels as usize, flac: [], mp3: [], vorbis: [], opus: [] }
+    var buf: [u8; >..] = []
+    if let Err(err) = begin(&mut e, sample_rate, channels, &mut buf) { return Err(convert(err)) }
+    var dst = match file.create(path) {
+        Ok(f) => f,
+        Err(_) => return Err(Error.Io),
+    }
+    if file.write(&mut dst, &buf).is_err() {
+        let _ = file.close(dst)
+        return Err(Error.Io)
+    }
+    Ok(Writer { dst: dst, encoder: e })
+}
+
+fn chunk(e: &mut Encoder, samples: &[f32], out: &mut [u8; >..]) -> Result<(), wav.Error> {
+    match e.format {
+        Format.Flac => flac.append(&mut e.flac[0], samples, out),
+        Format.Mp3 => mp3.append(&mut e.mp3[0], samples, out),
+        Format.Vorbis => vorbis.append(&mut e.vorbis[0], samples, out),
+        Format.Opus => opus.append(&mut e.opus[0], samples, out),
+    }
+}
+
+pub fn append(w: &mut Writer, samples: &[f32]) -> Result<(), Error> {
+    if samples.len() % w.encoder.stride != 0 { return Err(Error.Invalid) }
+    var pos: usize = 0
+    var buf: [u8; >..<] = []
+    while pos < samples.len() {
+        let n = (samples.len() - pos).min(4096)
+        buf.clear()
+        if let Err(err) = chunk(&mut w.encoder, &samples[pos..pos + n], &mut buf) { return Err(convert(err)) }
+        if file.write(&mut w.dst, &buf).is_err() { return Err(Error.Io) }
+        pos += n
+    }
+    Ok(())
+}
+
+fn flush(w: &mut Writer) -> Result<(), Error> {
+    var buf: [u8; >..<] = []
+    let e = &mut w.encoder
+    let result = match e.format {
+        Format.Flac => flac.finish(&mut e.flac[0], &mut buf),
+        Format.Mp3 => mp3.finish(&mut e.mp3[0], &mut buf),
+        Format.Vorbis => vorbis.finish(&mut e.vorbis[0], &mut buf),
+        Format.Opus => opus.finish(&mut e.opus[0], &mut buf),
+    }
+    if let Err(err) = result { return Err(convert(err)) }
+    if file.write(&mut w.dst, &buf).is_err() { return Err(Error.Io) }
+    // Backpatch the final sample count and gapless metadata on seekable
+    // output. Ogg stores its duration in the last page's granule instead.
+    buf.clear()
+    match e.format {
+        Format.Flac => buf.extend(&flac.stream_info(&e.flac[0])),
+        Format.Mp3 => {
+            if let Err(err) = mp3.header(&e.mp3[0], &mut buf) { return Err(convert(err)) }
+        }
+        _ => return Ok(()),
+    }
+    if file.seek(&mut w.dst, file.Seek.Start(0)).is_err() || file.write(&mut w.dst, &buf).is_err() { return Err(Error.Io) }
+    Ok(())
+}
+
+pub fn finish(w: Writer) -> Result<(), Error> {
+    var writer = w
+    let status = flush(&mut writer)
+    let Writer { dst, encoder: _ } = writer
+    if file.close(dst).is_err() { return Err(Error.Io) }
+    status
+}
+
+pub fn write(path: &[u8], format: Format, sample_rate: u32, channels: u16, samples: &[f32]) -> Result<(), Error> {
+    if channels != 1 && channels != 2 { return Err(Error.Unsupported) }
+    if samples.len() == 0 || samples.len() % (channels as usize) != 0 { return Err(Error.Invalid) }
+    var w = create(path, format, sample_rate, channels)?
+    let result = append(&mut w, samples)
+    finish(w)?
+    result
+}

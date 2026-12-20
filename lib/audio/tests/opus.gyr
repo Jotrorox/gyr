@@ -1,0 +1,202 @@
+use audio.opus
+use audio.ogg
+
+// Independent Ogg streams and signed PCM reference points from libopus.
+// Both have multiple packets on the final page and a partial last frame.
+fn opus_reference(data: &[u8], channels: u16, frames: usize, reference: &[i16; 24]) {
+    // A shortened backing slice must fail even mid-page, after the
+    // first packet has already validated the page and its lacing.
+    var page = ogg.reader()
+    var packet: [u8; >..<] = []
+    for _ in 0..3 { assert(ogg.next(&mut page, data, &mut packet).unwrap()) }
+    assert(ogg.next(&mut page, &data[0..data.len() - 1], &mut packet).is_err())
+    var d = opus.open(data).unwrap()
+    assert(d.channels == channels && d.sample_rate == 48000)
+    var samples: [f32; 2048] = [0.0; 2048]
+    for _ in 0..2 {
+        var count: usize = 0
+        loop {
+            let n = opus.read(&mut d, data, &mut samples[count..count + 71]).unwrap()
+            if n == 0 { break }
+            assert(n % (channels as usize) == 0)
+            count += n
+        }
+        assert(count == frames * channels as usize)
+        for i in 0..24 {
+            let at = i * (count - 1) / 23
+            assert((samples[at] * 32768.0 - reference[i] as f32).abs() < 3.0)
+        }
+        opus.rewind(&mut d)
+    }
+    var pcm: [f32; >..] = []
+    assert(opus.decode(&data[0..data.len() - 1], &mut pcm).is_err() && pcm.len() == 0)
+}
+
+#[test]
+fn opus_celt_stereo() {
+    let data: [u8; 368] = [
+        79, 103, 103, 83, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 235, 241,
+        227, 247, 0, 0, 0, 0, 30, 18, 21, 154, 1, 19, 79, 112, 117, 115,
+        72, 101, 97, 100, 1, 2, 120, 0, 128, 187, 0, 0, 0, 0, 0, 79,
+        103, 103, 83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 235, 241, 227,
+        247, 1, 0, 0, 0, 23, 162, 182, 39, 1, 62, 79, 112, 117, 115, 84,
+        97, 103, 115, 13, 0, 0, 0, 76, 97, 118, 102, 54, 51, 46, 49, 54,
+        46, 49, 48, 48, 1, 0, 0, 0, 29, 0, 0, 0, 101, 110, 99, 111,
+        100, 101, 114, 61, 76, 97, 118, 99, 54, 51, 46, 50, 52, 46, 49, 48,
+        48, 32, 108, 105, 98, 111, 112, 117, 115, 79, 103, 103, 83, 0, 4, 200,
+        1, 0, 0, 0, 0, 0, 0, 235, 241, 227, 247, 2, 0, 0, 0, 33,
+        188, 56, 249, 2, 104, 98, 236, 138, 159, 110, 216, 120, 99, 176, 66, 164,
+        171, 70, 110, 74, 216, 251, 136, 170, 201, 81, 108, 12, 23, 245, 186, 233,
+        8, 164, 185, 246, 113, 234, 148, 236, 232, 4, 60, 59, 250, 57, 25, 180,
+        68, 235, 87, 243, 238, 189, 18, 65, 192, 159, 226, 206, 67, 25, 215, 50,
+        17, 67, 52, 135, 43, 214, 149, 84, 69, 189, 151, 179, 100, 156, 131, 247,
+        216, 158, 51, 63, 7, 96, 81, 23, 82, 61, 5, 4, 255, 81, 159, 152,
+        126, 209, 202, 36, 239, 113, 41, 28, 156, 55, 166, 73, 64, 208, 236, 127,
+        65, 244, 22, 221, 168, 93, 241, 28, 48, 115, 46, 244, 76, 245, 197, 249,
+        59, 169, 210, 144, 28, 196, 53, 12, 243, 197, 215, 156, 222, 194, 135, 17,
+        229, 49, 26, 139, 173, 146, 177, 121, 90, 76, 130, 207, 137, 237, 216, 177,
+        75, 115, 163, 145, 184, 227, 15, 21, 99, 201, 181, 146, 141, 182, 192, 35,
+        209, 92, 170, 186, 240, 111, 228, 159, 5, 235, 26, 20, 87, 140, 80, 82,
+        101, 53, 71, 109, 29, 5, 248, 171, 187, 103, 92, 157, 91, 2, 190, 25,
+    ]
+    let reference: [i16; 24] = [215, 1704, 5737, 3171, 9218, 483, -1510, 7023, -3119, 1272, -557, -5185, -7879, 3263, -10353, 900, -7476, -2571, -3130, 4000, -1018, 9439, 2641, 2869]
+    opus_reference(&data, 2, 336, &reference)
+}
+
+#[test]
+fn opus_hybrid_mono() {
+    let data: [u8; 300] = [
+        79, 103, 103, 83, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 77, 155,
+        67, 201, 0, 0, 0, 0, 190, 4, 78, 190, 1, 19, 79, 112, 117, 115,
+        72, 101, 97, 100, 1, 1, 56, 1, 128, 187, 0, 0, 0, 0, 0, 79,
+        103, 103, 83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 77, 155, 67,
+        201, 1, 0, 0, 0, 22, 251, 138, 88, 1, 62, 79, 112, 117, 115, 84,
+        97, 103, 115, 13, 0, 0, 0, 76, 97, 118, 102, 54, 51, 46, 49, 54,
+        46, 49, 48, 48, 1, 0, 0, 0, 29, 0, 0, 0, 101, 110, 99, 111,
+        100, 101, 114, 61, 76, 97, 118, 99, 54, 51, 46, 50, 52, 46, 49, 48,
+        48, 32, 108, 105, 98, 111, 112, 117, 115, 79, 103, 103, 83, 0, 4, 24,
+        6, 0, 0, 0, 0, 0, 0, 77, 155, 67, 201, 2, 0, 0, 0, 93,
+        232, 59, 38, 2, 81, 53, 120, 130, 135, 82, 129, 142, 109, 178, 60, 36,
+        216, 23, 57, 86, 218, 107, 43, 169, 208, 214, 127, 104, 243, 176, 251, 235,
+        139, 113, 120, 29, 242, 190, 173, 54, 104, 151, 170, 103, 32, 9, 79, 115,
+        41, 195, 199, 139, 44, 232, 173, 6, 23, 104, 21, 236, 176, 7, 200, 83,
+        136, 213, 24, 5, 3, 116, 139, 189, 181, 73, 233, 192, 213, 92, 216, 164,
+        31, 45, 32, 32, 45, 176, 231, 120, 157, 251, 145, 6, 10, 136, 44, 92,
+        190, 189, 150, 93, 231, 133, 211, 88, 94, 38, 118, 175, 169, 85, 131, 234,
+        153, 196, 81, 82, 6, 89, 116, 237, 216, 56, 116, 62, 57, 227, 47, 193,
+        147, 208, 48, 46, 89, 71, 87, 224, 194, 3, 141, 167,
+    ]
+    let reference: [i16; 24] = [1231, 3588, -845, -3729, 137, 3899, -650, -3911, 159, 3797, -167, -3827, -520, 3856, 316, -3954, -715, 3795, 1190, -3603, -1220, 3536, 843, -667]
+    opus_reference(&data, 1, 1248, &reference)
+}
+
+fn reject_packet(packet: &[u8]) {
+    var w = ogg.writer(123)
+    var data: [u8; >..] = []
+    ogg.put(&mut w, "OpusHead\x01\x01\0\0\0\0\0\0\0\0\0", 0, false, &mut data).unwrap()
+    ogg.put(&mut w, "OpusTags\0\0\0\0\0\0\0\0", 0, false, &mut data).unwrap()
+    ogg.put(&mut w, packet, 240, true, &mut data).unwrap()
+    var d = opus.open(&data).unwrap()
+    var pcm: [f32; 240] = [0.0; 240]
+    assert(opus.read(&mut d, &data, &mut pcm).is_err())
+}
+
+#[test]
+fn opus_rejects_bad_frame_lengths() {
+    reject_packet(b"\xe9\x01") // Two CBR frames with odd payload length.
+    reject_packet(b"\xea\xfc") // Missing second length byte.
+    reject_packet(b"\xeb\x00") // Zero frames.
+    reject_packet(b"\xeb\x19") // More than 120 ms.
+    reject_packet(b"\xeb\x41\xff") // Truncated padding.
+    reject_packet(b"\xeb\x82\x04\0") // Too few VBR bytes.
+}
+
+// Four libopus packets, switching from SILK through hybrid to CELT
+// and back to SILK. Compare the overlap regions at both transitions.
+#[test]
+fn opus_mode_transitions() {
+    var w = ogg.writer(123)
+    var data: [u8; >..] = []
+    ogg.put(&mut w, "OpusHead\x01\x01\0\0\0\0\0\0\0\0\0", 0, false, &mut data).unwrap()
+    ogg.put(&mut w, "OpusTags\0\0\0\0\0\0\0\0", 0, false, &mut data).unwrap()
+    let p0: [u8; 55] = [
+        72, 131, 155, 25, 130, 61, 231, 217, 82, 48, 187, 174, 233, 70, 108, 110,
+        52, 168, 173, 55, 113, 245, 83, 195, 27, 188, 214, 249, 53, 59, 165, 13,
+        38, 167, 30, 58, 133, 254, 214, 241, 136, 164, 239, 14, 88, 67, 209, 139,
+        192, 13, 163, 95, 139, 103, 32,
+    ]
+    ogg.put(&mut w, &p0, 960, false, &mut data).unwrap()
+    let p1: [u8; 139] = [
+        120, 164, 136, 116, 63, 54, 155, 147, 24, 254, 179, 249, 230, 219, 96, 178,
+        121, 232, 179, 230, 74, 52, 138, 199, 46, 62, 194, 124, 188, 194, 50, 71,
+        71, 201, 219, 208, 49, 187, 70, 90, 212, 120, 44, 87, 27, 207, 80, 154,
+        211, 46, 146, 169, 0, 95, 184, 207, 217, 163, 138, 177, 194, 17, 9, 208,
+        31, 249, 98, 118, 41, 71, 81, 109, 131, 190, 201, 39, 64, 113, 66, 190,
+        92, 44, 96, 97, 167, 82, 73, 193, 250, 105, 207, 143, 40, 13, 147, 167,
+        248, 100, 99, 33, 197, 127, 2, 228, 187, 101, 45, 41, 187, 93, 252, 228,
+        222, 154, 9, 164, 94, 145, 40, 181, 176, 221, 44, 75, 200, 90, 235, 120,
+        81, 65, 192, 91, 79, 234, 116, 149, 99, 138, 117,
+    ]
+    ogg.put(&mut w, &p1, 1920, false, &mut data).unwrap()
+    let p2: [u8; 87] = [
+        248, 216, 90, 23, 194, 99, 17, 108, 66, 177, 42, 95, 35, 44, 251, 199,
+        118, 108, 11, 35, 23, 216, 29, 138, 76, 161, 6, 128, 8, 236, 137, 200,
+        58, 168, 173, 27, 254, 89, 155, 142, 98, 109, 129, 201, 1, 58, 253, 131,
+        138, 110, 217, 87, 39, 204, 143, 246, 36, 189, 24, 63, 106, 88, 162, 49,
+        33, 25, 86, 126, 163, 72, 120, 72, 95, 189, 222, 180, 3, 131, 122, 119,
+        55, 39, 79, 12, 187, 85, 96,
+    ]
+    ogg.put(&mut w, &p2, 2880, false, &mut data).unwrap()
+    let p3: [u8; 111] = [
+        72, 130, 134, 198, 131, 223, 36, 6, 184, 54, 77, 24, 122, 68, 66, 139,
+        7, 236, 245, 255, 133, 91, 20, 214, 77, 198, 211, 14, 14, 217, 46, 233,
+        202, 186, 40, 147, 197, 175, 137, 111, 193, 108, 45, 150, 232, 216, 237, 184,
+        169, 185, 219, 189, 24, 181, 153, 206, 33, 114, 12, 217, 171, 176, 173, 175,
+        172, 232, 122, 247, 47, 198, 95, 233, 116, 239, 241, 241, 135, 181, 180, 138,
+        216, 171, 62, 210, 126, 31, 23, 108, 218, 75, 81, 47, 21, 240, 67, 176,
+        250, 146, 165, 46, 126, 26, 218, 188, 52, 200, 142, 185, 222, 45, 224,
+    ]
+    ogg.put(&mut w, &p3, 3840, true, &mut data).unwrap()
+    let expected: [i16; 24] = [2042, -577, -1571, 350, 3149, 3734, 521, -4283, -6462, -3291, 3198, 7235, 5494, -765, -5840, -5573, -811, 3822, 4397, 1143, -2040, -2180, -172, 1137]
+    let offsets: [usize; 4] = [1800, 1920, 2880, 3000]
+    var pcm: [f32; >..] = []
+    let info = opus.decode(&data, &mut pcm).unwrap()
+    assert(info.frames == 3840)
+    for i in 0..24 {
+        let j = offsets[i / 6] + 20 * (i % 6)
+        assert((pcm[j] * 32768.0 - expected[i] as f32).abs() < 3.0)
+    }
+}
+
+// Repack the same three 5 ms frames as a padded VBR packet. This checks
+// the frame table, raw bits at the back of each frame, and end trimming.
+#[test]
+fn opus_repacked_frames() {
+    var signal: [f32; 511] = [0.0; 511]
+    for i in 0..511 { signal[i] = (i % 41) as f32 * 0.02 - 0.4 }
+    var data: [u8; >..] = []
+    assert(opus.encode(44100, 1, &signal, &mut data).is_err() && data.len() == 0)
+    opus.encode(48000, 1, &signal, &mut data).unwrap()
+    var r = ogg.reader()
+    var w = ogg.writer(123)
+    var packet: [u8; >..<] = []
+    var packed: [u8; >..] = []
+    for _ in 0..2 {
+        assert(ogg.next(&mut r, &data, &mut packet).unwrap())
+        ogg.put(&mut w, &packet, 0, false, &mut packed).unwrap()
+    }
+    var frames: [u8; >..] = [235, 195, 2, 100, 100]
+    for _ in 0..3 {
+        assert(ogg.next(&mut r, &data, &mut packet).unwrap() && packet.len() == 101)
+        frames.extend(&packet[1..101])
+    }
+    frames.extend(b"\0\0")
+    assert(r.eos)
+    ogg.put(&mut w, &frames, r.granule, true, &mut packed).unwrap()
+    var original: [f32; >..] = []
+    var actual: [f32; >..] = []
+    let _ = opus.decode(&data, &mut original).unwrap()
+    let _ = opus.decode(&packed, &mut actual).unwrap()
+    assert(actual.len() == signal.len() && actual.len() == original.len())
+    for i in 0..actual.len() { assert(actual[i] == original[i]) }
+}

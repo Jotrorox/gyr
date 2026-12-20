@@ -1,0 +1,247 @@
+// Fixed 1024-sample blocks and independent channels. Each channel uses a
+// flat floor adjusted to its spectral peak, then 8-bin residue partitions
+// with an adaptive width. Wide partitions split their high and low parts
+// across two cascaded VQ books. Silent partitions need only a classword.
+use audio.ogg
+use audio.wav.Error
+use audio.wav
+
+const BINS: usize = 512
+const PART: usize = 8
+
+// The largest possible stereo packet holds 2 * 512 15-bit coefficients,
+// two 4-bit classwords per partition and a pair of 17-bit floors.
+struct Packet {
+    buf: [u8; 4096],
+    pos: usize,
+}
+
+const ZERO_PACKET: Packet = Packet { buf: [0; 4096], pos: 0 }
+
+fn put(p: &mut Packet, value: usize, n: usize) {
+    var v = value
+    var remaining = n
+    while remaining != 0 {
+        let shift = p.pos & 7
+        let count = remaining.min(8 - shift)
+        let mask = ((1 as usize) << count) - 1
+        p.buf[p.pos / 8] |= ((v & mask) << shift) as u8
+        v = v >> count
+        p.pos += count
+        remaining -= count
+    }
+}
+
+// Vorbis float for -2^log2 or +2^log2, using a normalized mantissa.
+fn power(log2: usize, negative: bool) -> usize {
+    let sign: usize = if negative { 0x80000000 } else { 0 }
+    sign | ((768 + log2) << 21) | 0x100000
+}
+
+fn write_book(p: &mut Packet, index: usize) {
+    let width: usize = if index == 0 { 4 } else if index <= 8 { index } else { index - 8 }
+    let entries = (1 as usize) << width
+    put(p, 0x564342, 24)
+    put(p, 1, 16)
+    put(p, entries, 24)
+    put(p, 1, 1) // Ordered, all words of equal length.
+    put(p, width - 1, 5)
+    put(p, entries, width + 1)
+    if index == 0 {
+        put(p, 0, 4)
+        return
+    }
+    let shift: usize = if index > 8 && index < 16 { 8 } else { 0 }
+    put(p, 1, 4)
+    put(p, if index == 16 { 0 } else { power(width - 1 + shift, true) }, 32)
+    put(p, power(shift, false), 32)
+    put(p, width - 1, 4)
+    put(p, 0, 1)
+    for i in 0..entries { put(p, i, width) }
+}
+
+fn headers(w: &mut ogg.Writer, rate: u32, channels: u16, out: &mut [u8; >..]) -> Result<(), Error> {
+    var p = ZERO_PACKET
+    put(&mut p, 1, 8)
+    for b in "vorbis" { put(&mut p, b as usize, 8) }
+    put(&mut p, 0, 32)
+    put(&mut p, channels as usize, 8)
+    put(&mut p, rate as usize, 32)
+    for _ in 0..3 { put(&mut p, 0, 32) }
+    put(&mut p, 0xAA, 8)
+    put(&mut p, 1, 8)
+    ogg.put(w, &p.buf[0..30], 0, false, out)?
+    ogg.put(w, "\x03vorbis\x03\0\0\0Gyr\0\0\0\0\x01", 0, false, out)?
+    p = ZERO_PACKET
+    put(&mut p, 5, 8)
+    for b in "vorbis" { put(&mut p, b as usize, 8) }
+    put(&mut p, 16, 8)
+    for i in 0..17 { write_book(&mut p, i) }
+    put(&mut p, 0, 22) // One time placeholder.
+    put(&mut p, 0, 6)
+    put(&mut p, 1, 16) // Floor 1, only the two endpoints.
+    put(&mut p, 0, 5)
+    put(&mut p, 0, 2)
+    put(&mut p, 9, 4)
+    put(&mut p, 0, 6)
+    put(&mut p, 1, 16) // Residue 1.
+    put(&mut p, 0, 24)
+    put(&mut p, BINS, 24)
+    put(&mut p, PART - 1, 24)
+    put(&mut p, 15, 6)
+    put(&mut p, 0, 8)
+    for i in 0..16 { put(&mut p, if i == 0 { 0 } else if i <= 8 { 1 } else { 3 }, 4) }
+    for i in 1..16 {
+        put(&mut p, i, 8)
+        if i > 8 { put(&mut p, 16, 8) }
+    }
+    put(&mut p, 0, 26) // Single mapping, no coupling or submaps.
+    put(&mut p, 0, 24)
+    put(&mut p, 0, 7) // Single mode, short flag.
+    put(&mut p, 0, 32)
+    put(&mut p, 0, 8)
+    put(&mut p, 1, 1)
+    ogg.put(w, &p.buf[0..(p.pos + 7) / 8], 0, false, out)
+}
+
+// Transform a frame centred on an input sample. Time-domain folding
+// reduces the MDCT to the same DCT-IV used by the decoder.
+fn analyze(p: &mut Packet, samples: &[f32], ch: usize, stride: usize, q: &mut [i32]) -> bool {
+    var x: [f32; BINS] = [0.0; BINS]
+    for i in 0..BINS * 2 {
+        let at = i * stride + ch
+        let v = samples[at]
+        if v != v { continue }
+        let a = v.max(-1.0).min(1.0) * window(i.min(BINS * 2 - 1 - i), BINS)
+        let j = i + BINS / 2
+        if j < BINS {
+            x[j] += a
+        } else if j < 2 * BINS {
+            x[2 * BINS - 1 - j] -= a
+        } else {
+            x[j - 2 * BINS] -= a
+        }
+    }
+    dct4(&mut x)
+    var peak: f32 = 0.0
+    for i in 0..BINS {
+        x[i] *= 2.0 / (BINS as f32)
+        peak = peak.max(x[i].abs())
+    }
+    if peak < 0.00000005 {
+        put(p, 0, 1)
+        return false
+    }
+    var y: i32 = 0
+    while y < 255 && gain(y) * 16383.0 < peak { y += 1 }
+    let step = gain(y)
+    put(p, 1, 1)
+    put(p, y as usize, 8)
+    put(p, y as usize, 8)
+    for i in 0..BINS { q[i] = (x[i] / step).round().max(-16384.0).min(16383.0) as i32 }
+    true
+}
+
+fn word(p: &mut Packet, v: usize, width: usize) {
+    // Huffman words are sent MSB first, unlike numeric fields.
+    for j in (0..width).rev() { put(p, (v >> j) & 1, 1) }
+}
+
+fn encode_block(samples: &[f32], channels: usize, p: &mut Packet) {
+    put(p, 0, 1)
+    var q: [[i32; BINS]; 2] = [[0; BINS]; 2]
+    var active: [bool; 2] = [false; 2]
+    var widths: [[usize; BINS / PART]; 2] = [[0; BINS / PART]; 2]
+    for c in 0..channels { active[c] = analyze(p, samples, c, channels, &mut q[c]) }
+    for k in 0..BINS / PART {
+        for c in 0..channels {
+            if !active[c] { continue }
+            var width: usize = 0
+            for i in 0..PART {
+                let v = q[c][k * PART + i]
+                if v == 0 { continue }
+                let m = if v < 0 { -1 - v } else { v }
+                width = width.max(1 + ilog(m as usize) as usize)
+            }
+            widths[c][k] = width
+            word(p, width, 4)
+        }
+        for c in 0..channels {
+            let width = widths[c][k]
+            if width == 0 { continue }
+            let shift: usize = if width > 8 { 8 } else { 0 }
+            for i in 0..PART {
+                let v = q[c][k * PART + i] + ((1 as i32) << (width - 1))
+                word(p, (v as usize) >> shift, width - shift)
+            }
+        }
+    }
+    for k in 0..BINS / PART {
+        for c in 0..channels {
+            if widths[c][k] <= 8 { continue }
+            for i in 0..PART { word(p, (q[c][k * PART + i] & 255) as usize, 8) }
+        }
+    }
+}
+
+// Carry one half-window across calls. The initial and final halves are
+// zero-padded. The last Ogg granule records the exact input frame count.
+pub struct Encoder {
+    writer: ogg.Writer,
+    stride: usize,
+    buf: [f32; BINS * 4],
+    pending: usize,
+    frames: u64,
+    done: bool,
+}
+
+pub fn create(sample_rate: u32, channels: u16, out: &mut [u8; >..]) -> Result<Encoder, Error> {
+    if sample_rate == 0 || channels == 0 || channels > 2 { return Err(Error.Unsupported) }
+    var w = ogg.writer(0x47595256)
+    headers(&mut w, sample_rate, channels, out)?
+    Ok(Encoder { writer: w, stride: channels as usize, buf: [0.0; BINS * 4], pending: 0, frames: 0, done: false })
+}
+
+fn flush(e: &mut Encoder, last: bool, out: &mut [u8; >..]) -> Result<(), Error> {
+    var p = ZERO_PACKET
+    encode_block(&e.buf, e.stride, &mut p)
+    ogg.put(&mut e.writer, &p.buf[0..(p.pos + 7) / 8], e.frames, last, out)?
+    let half = BINS * e.stride
+    for i in 0..half {
+        e.buf[i] = e.buf[i + half]
+        e.buf[i + half] = 0.0
+    }
+    e.frames += (e.pending / e.stride) as u64
+    e.pending = 0
+    e.done = last
+    Ok(())
+}
+
+pub fn append(e: &mut Encoder, samples: &[f32], out: &mut [u8; >..]) -> Result<(), Error> {
+    if e.done || samples.len() % e.stride != 0 { return Err(Error.BadHeader) }
+    let half = BINS * e.stride
+    var i: usize = 0
+    while i < samples.len() {
+        let n = (samples.len() - i).min(half - e.pending)
+        for k in 0..n { e.buf[half + e.pending + k] = samples[i + k] }
+        e.pending += n
+        i += n
+        if e.pending == half { flush(e, false, out)? }
+    }
+    Ok(())
+}
+
+pub fn finish(e: &mut Encoder, out: &mut [u8; >..]) -> Result<(), Error> {
+    if e.done || e.frames == 0 && e.pending == 0 { return Err(Error.BadHeader) }
+    if e.pending > 0 { flush(e, false, out)? }
+    flush(e, true, out)
+}
+
+pub fn encode(sample_rate: u32, channels: u16, samples: &[f32], out: &mut [u8; >..]) -> Result<(), Error> {
+    if sample_rate == 0 || channels == 0 || channels > 2 { return Err(Error.Unsupported) }
+    if samples.len() == 0 || samples.len() % (channels as usize) != 0 { return Err(Error.BadHeader) }
+    if samples.len() > wav.SAMPLES_MAX { return Err(Error.Limit) }
+    var e = create(sample_rate, channels, out)?
+    append(&mut e, samples, out)?
+    finish(&mut e, out)
+}

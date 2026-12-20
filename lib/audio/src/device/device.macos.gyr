@@ -4,6 +4,7 @@
 // f32 frames from audio.mixer synchronized by an Atomic<u32> spinlock.
 use hal.host
 use os.sys
+use audio.effects
 use audio.mixer
 use audio.mixer.{Mixer, Sound, Voice}
 
@@ -376,6 +377,13 @@ pub fn set_master_volume(d: &mut Device, volume: f32) {
     let _ = d
     acquire()
     mixer.set_master_volume(&mut MIX, volume)
+    release()
+}
+
+pub fn set_effects(d: &mut Device, fx: effects.Effects) {
+    let _ = d
+    acquire()
+    mixer.set_effects(&mut MIX, fx)
     release()
 }
 

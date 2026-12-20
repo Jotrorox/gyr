@@ -94,13 +94,21 @@ pub fn read(t: &mut Track, f: &file.File, out: &mut [f32]) -> Result<usize, Erro
     Ok(k)
 }
 
-// One producer per device. A callback can only increase the space seen here.
 pub fn pump(t: &mut Track, f: &file.File, a: &mut audio.Audio) -> Result<usize, Error> {
+    var buf: [f32; 2048] = [0.0; 2048]
+    fill_queue<Error>(a, &mut buf, fn(out: &mut [f32]) -> Result<usize, Error> { read(t, f, out) })
+}
+
+// One producer per device. A callback can only increase the space seen here.
+// The reader returns an even count of interleaved samples, zero at EOF.
+pub fn fill_queue<E>(a: &mut audio.Audio, buf: &mut [f32], read_block: fn(&mut [f32]) -> Result<usize, E>) -> Result<usize, E> {
     var room = mixer.QUEUE_SAMPLES - audio.queued(a)
     var written: usize = 0
-    var buf: [f32; 2048] = [0.0; 2048]
-    while room > 0 {
-        let n = read(t, f, &mut buf[0..room.min(2048)])?
+    let block = buf.len() - buf.len() % 2
+    while room > 0 && block > 0 {
+        let capacity = room.min(block)
+        let n = read_block(&mut buf[0..capacity])?
+        assert(n <= capacity && n % 2 == 0)
         if n == 0 { break }
         let sent = audio.queue_pcm(a, &buf[0..n])
         written += sent

@@ -1,0 +1,106 @@
+// Fixed 5 ms full-band CELT frames. Use independent channel shapes and
+// intra energy prediction for a simple low-delay encoder.
+use audio.ogg
+use audio.wav
+use audio.wav.Error
+use math.scalar as math
+use bytes
+
+const FRAME: usize = 240
+const DELAY: usize = 120
+
+pub struct Encoder {
+    pages: ogg.Writer,
+    pcm: [f32; 720],
+    last: [f32; 2],
+    channels: usize,
+    fill: usize,
+    frames: u64,
+    emitted: u64,
+    done: bool,
+}
+
+pub fn create(sample_rate: u32, channels: u16, out: &mut [u8; >..]) -> Result<Encoder, Error> {
+    if sample_rate != 48000 || channels < 1 || channels > 2 { return Err(Error.Unsupported) }
+    var pages = ogg.writer(0x47595231)
+    var head: [u8; 19] = [0; 19]
+    for i, b in "OpusHead" { head[i] = b }
+    head[8] = 1
+    head[9] = channels as u8
+    bytes.set_u16le(&mut head, 10, DELAY as u16)
+    bytes.set_u32le(&mut head, 12, sample_rate)
+    ogg.put(&mut pages, &head, 0, false, out)?
+    ogg.put(&mut pages, "OpusTags\x03\0\0\0Gyr\0\0\0\0", 0, false, out)?
+    Ok(Encoder { pages: pages, pcm: [0.0; 720], last: [0.0; 2], channels: channels as usize, fill: 0, frames: 0, emitted: 0, done: false })
+}
+
+fn encode_frame(a: &mut Encoder, last: bool, out: &mut [u8; >..]) -> Result<(), Error> {
+    var f = frame(1, a.channels as i32, 0, 21)
+    for c in 0..a.channels {
+        var time: [f32; 360] = [0.0; 360]
+        for j in 0..360 { time[j] = a.pcm[360 * c + j] * window(j as i32, 240) }
+        transform(&time, &mut f.x[960 * c..960 * c + 240], 240, 1, false)
+        for i in 0..21 {
+            let lo = c * 960 + 2 * (BAND[i] as usize)
+            let hi = c * 960 + 2 * (BAND[i + 1] as usize)
+            let amp = norm(&f.x[lo..hi])
+            f.desired[c * 21 + i] = (math.log2(amp.max(0.00001)) - MEAN[i]).max(-21.0)
+            normalize(&mut f.x[lo..hi], 1.0)
+        }
+        for j in 0..120 { a.pcm[c * 360 + j] = a.pcm[c * 360 + 240 + j] }
+    }
+    let size = 100 * a.channels
+    var e = coder(size as i32)
+    let _ = bit(&mut e, 15, false)
+    let _ = bit(&mut e, 1, false)
+    code_bands(&mut f, &mut e, 0)
+    finish_range(&mut e)
+    if e.bad { return Err(Error.Limit) }
+    var packet: [u8; 201] = [0; 201]
+    packet[0] = if a.channels == 2 { 236 } else { 232 }
+    for i in 0..size { packet[i + 1] = e.buf[i] }
+    a.emitted += FRAME as u64
+    let granule = if last { a.frames + DELAY as u64 } else { a.emitted }
+    ogg.put(&mut a.pages, &packet[0..size + 1], granule, last, out)?
+    a.fill = 0
+    Ok(())
+}
+
+pub fn append(a: &mut Encoder, samples: &[f32], out: &mut [u8; >..]) -> Result<(), Error> {
+    if a.done || samples.len() % a.channels != 0 { return Err(Error.BadHeader) }
+    for i in 0..samples.len() / a.channels {
+        for c in 0..a.channels {
+            let v = samples[i * a.channels + c]
+            let x: f32 = if v == v { v.max(-1.0).min(1.0) } else { 0.0 }
+            a.pcm[c * 360 + 120 + a.fill] = (x - 0.8500061 * a.last[c]) * 32768.0
+            a.last[c] = x
+        }
+        a.frames += 1
+        a.fill += 1
+        if a.fill == FRAME { encode_frame(a, false, out)? }
+    }
+    Ok(())
+}
+
+pub fn finish(a: &mut Encoder, out: &mut [u8; >..]) -> Result<(), Error> {
+    if a.done || a.frames == 0 { return Err(Error.BadHeader) }
+    while a.emitted < a.frames + DELAY as u64 {
+        for c in 0..a.channels {
+            for j in a.fill..FRAME { a.pcm[c * 360 + 120 + j] = 0.0 }
+        }
+        encode_frame(a, a.emitted + FRAME as u64 >= a.frames + DELAY as u64, out)?
+    }
+    a.done = true
+    Ok(())
+}
+
+pub fn encode(sample_rate: u32, channels: u16, samples: &[f32], out: &mut [u8; >..]) -> Result<(), Error> {
+    if samples.len() > wav.SAMPLES_MAX { return Err(Error.Limit) }
+    var data: [u8; >..] = []
+    var a = create(sample_rate, channels, &mut data)?
+    append(&mut a, samples, &mut data)?
+    finish(&mut a, &mut data)?
+    if !out.try_reserve(data.len()) { return Err(Error.Limit) }
+    out.extend(&data)
+    Ok(())
+}

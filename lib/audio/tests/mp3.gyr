@@ -1,0 +1,127 @@
+use audio.mp3
+use math.scalar as math
+
+// 70 ms of a 997 Hz sine, encoded independently with libmp3lame at
+// 32 kb/s, 44.1 kHz, joint stereo. Main data of the last three frames
+// begins 21, 54 and 86 bytes before the current frame's main data.
+const FIXTURE: [u8; 418] = [
+    255, 251, 16, 100, 0, 0, 0, 122, 9, 213, 133, 36, 32, 8, 0, 0,
+    13, 32, 160, 0, 1, 3, 236, 51, 82, 25, 146, 128, 0, 0, 0, 52,
+    131, 0, 0, 0, 156, 231, 57, 207, 124, 225, 139, 138, 194, 224, 152, 172,
+    157, 181, 4, 37, 79, 247, 255, 250, 230, 82, 159, 67, 183, 180, 179, 193,
+    102, 28, 34, 126, 80, 125, 136, 235, 128, 160, 95, 14, 131, 92, 42, 10,
+    248, 136, 242, 3, 122, 71, 224, 127, 255, 212, 23, 181, 131, 5, 90, 14,
+    22, 233, 226, 193, 154, 80, 25, 134, 255, 251, 18, 100, 10, 131, 240, 148,
+    9, 88, 167, 60, 0, 10, 0, 0, 13, 32, 224, 0, 1, 2, 36, 37,
+    50, 160, 35, 162, 168, 0, 0, 52, 128, 0, 0, 4, 174, 152, 169, 150,
+    124, 41, 46, 153, 100, 5, 62, 179, 87, 116, 173, 1, 0, 4, 6, 173,
+    88, 169, 150, 124, 32, 146, 205, 18, 2, 29, 153, 85, 93, 1, 247, 67,
+    240, 62, 200, 50, 102, 139, 28, 96, 111, 11, 3, 66, 197, 155, 143, 166,
+    98, 142, 227, 132, 164, 107, 128, 213, 22, 17, 208, 130, 88, 108, 87, 28,
+    253, 255, 251, 16, 100, 27, 3, 240, 145, 9, 76, 168, 8, 232, 168, 0,
+    0, 13, 32, 0, 0, 1, 2, 60, 37, 100, 148, 208, 128, 40, 0, 0,
+    52, 130, 128, 0, 4, 180, 24, 89, 84, 63, 254, 196, 49, 12, 166, 254,
+    111, 15, 10, 42, 239, 244, 142, 250, 65, 85, 76, 65, 77, 69, 52, 46,
+    48, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85,
+    85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85,
+    85, 85, 85, 85, 85, 85, 85, 85, 85, 255, 251, 18, 100, 43, 0, 1,
+    50, 19, 85, 134, 81, 32, 2, 0, 0, 13, 32, 192, 0, 0, 0, 0,
+    1, 164, 28, 0, 0, 32, 0, 0, 52, 131, 128, 0, 4, 85, 85, 85,
+    85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85,
+    85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85,
+    85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85,
+    85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85, 85,
+    85, 85,
+]
+
+#[test]
+fn mp3_lame_stereo_reservoir() {
+    var pcm: [f32; >..] = []
+    let info = mp3.decode(&FIXTURE, &mut pcm).unwrap()
+    assert(info.frames == 4608 && info.channels == 2 && info.sample_rate == 44100)
+    // Signed 16-bit samples from FFmpeg's independent float decoder.
+    let at: [usize; 8] = [1105, 1200, 1520, 1723, 2300, 2580, 2956, 3720]
+    let ref: [i16; 8] = [223, 2250, 1847, -466, 283, 2263, -2255, 1854]
+    for i in 0..8 {
+        for ch in 0..2 {
+            assert((pcm[2 * at[i] + ch] * 32768.0 - ref[i] as f32).abs() < 3.0)
+        }
+    }
+}
+
+#[test]
+fn mp3_gapless_and_rewind() {
+    let rates: [u32; 3] = [48000, 22050, 8000]
+    for rate in rates {
+        var signal: [f32; 1703] = [0.0; 1703]
+        for i in 0..signal.len() {
+            signal[i] = 0.3 * math.sin((i as f32) * 0.2)
+        }
+        var encoded: [u8; >..] = []
+        mp3.encode(rate, 1, &signal, &mut encoded).unwrap()
+        var d = mp3.open(&encoded).unwrap()
+        assert(d.sample_rate == rate && d.channels == 1)
+        var pcm: [f32; 1800] = [0.0; 1800]
+        assert(mp3.read(&mut d, &encoded, &mut pcm[0..17]).unwrap() == 17)
+        assert(mp3.read(&mut d, &encoded, &mut pcm[17..1800]).unwrap() == 1686)
+        var err: f32 = 0.0
+        for i in 0..1703 { err += (signal[i] - pcm[i]).abs() }
+        assert(err < 5.0)
+        mp3.rewind(&mut d)
+        assert(mp3.read(&mut d, &encoded, &mut pcm).unwrap() == 1703)
+        assert(mp3.read(&mut d, &encoded, &mut pcm).unwrap() == 0)
+    }
+}
+
+#[test]
+fn mp3_invalid() {
+    var pcm: [f32; >..] = [0.75]
+    assert(mp3.decode("ID3", &mut pcm).is_err())
+    assert(mp3.decode(&FIXTURE[0..417], &mut pcm).is_err())
+    assert(mp3.decode(&FIXTURE[104..418], &mut pcm).is_err())
+    assert(pcm.len() == 1 && pcm[0] == 0.75)
+    var data: [u8; >..] = []
+    assert(mp3.encode(6800, 1, &pcm, &mut data).is_err())
+    assert(mp3.encode(44100, 2, &pcm, &mut data).is_err())
+    assert(data.len() == 0)
+}
+
+#[test]
+fn mp3_protected_info_and_crc() {
+    // Two protected MPEG-1 frames. LAME places Info at byte 36 even
+    // though main data in a protected stereo frame starts at 38.
+    var data: [u8; 834] = [0; 834]
+    for i, b in b"\xFF\xFA\x90\x64\x60\x0E" { data[i] = b }
+    for i, b in b"Info\0\0\0\x01\0\0\0\x01LAME" { data[36 + i] = b }
+    for i, b in b"\x24\x02\x11" { data[69 + i] = b }
+    for i, b in b"\xFF\xFA\x90\x64\x57\x6F" { data[417 + i] = b }
+    var pcm: [f32; >..] = []
+    let info = mp3.decode(&data, &mut pcm).unwrap()
+    assert(info.frames == 47 && pcm.len() == 94)
+    data[424] = 1
+    assert(mp3.decode(&data, &mut pcm).is_err())
+    assert(pcm.len() == 94)
+}
+
+#[test]
+fn mp3_incremental_matches_memory() {
+    var signal: [f32; 2780] = [0.0; 2780]
+    for i in 0..signal.len() { signal[i] = math.sin((i as f32) * 0.79) }
+    var whole: [u8; >..] = []
+    mp3.encode(44100, 2, &signal, &mut whole).unwrap()
+    var chunks: [u8; >..] = []
+    var e = mp3.create(44100, 2, &mut chunks).unwrap()
+    assert(mp3.append(&mut e, &signal[0..1], &mut chunks).is_err())
+    for i in (0..signal.len()).step_by(62) {
+        mp3.append(&mut e, &signal[i..(i + 62).min(signal.len())], &mut chunks).unwrap()
+    }
+    mp3.finish(&mut e, &mut chunks).unwrap()
+    assert(mp3.finish(&mut e, &mut chunks).is_err())
+    var h: [u8; >..] = []
+    mp3.header(&e, &mut h).unwrap()
+    assert(whole.len() == chunks.len())
+    for i in 0..whole.len() {
+        let v = if i < h.len() { h[i] } else { chunks[i] }
+        assert(v == whole[i])
+    }
+}

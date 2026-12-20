@@ -1,0 +1,171 @@
+use audio.wav.Error
+use math.scalar as math
+
+// Vorbis I §3. Codes are assigned in entry order, including for unordered
+// books. The nearest available ancestor of the desired depth is the next
+// branch to split. Negative tree entries represent leaves.
+const BOOK_SPACE: usize = 65536
+struct Books {
+    tree: [i32; BOOK_SPACE],
+    next_node: usize,
+    values: [u16; BOOK_SPACE],
+    next_value: usize,
+    entries: [Book; 256],
+    count: usize,
+}
+
+struct Book {
+    root: usize,
+    dim: usize,
+    lookup: usize,
+    start: usize,
+    radix: usize,
+    bias: f32,
+    scale: f32,
+    cumulative: bool,
+}
+const NO_BOOK: Book = Book { root: 0, dim: 0, lookup: 0, start: 0, radix: 0, bias: 0.0, scale: 0.0, cumulative: false }
+const EMPTY_BOOKS: Books = Books { tree: [0; BOOK_SPACE], next_node: 0, values: [0; BOOK_SPACE], next_value: 0, entries: [NO_BOOK; 256], count: 0 }
+
+struct Bits {
+    data: &[u8],
+    pos: usize,
+    cache: u64,
+    count: u32,
+    failed: bool,
+}
+
+fn bits(data: &[u8]) -> Bits {
+    Bits { data: data, pos: 0, cache: 0, count: 0, failed: false }
+}
+
+fn get(b: &mut Bits, n: u32) -> usize {
+    while b.count < n {
+        if b.pos == b.data.len() {
+            b.failed = true
+            return 0
+        }
+        b.cache |= (b.data[b.pos] as u64) << b.count
+        b.pos += 1
+        b.count += 8
+    }
+    let value = b.cache & (((1 as u64) << n) - 1)
+    b.count -= n
+    b.cache = b.cache >> n
+    value as usize
+}
+
+fn ilog(n: usize) -> u32 { 32 - (n as u32).leading_zeros() as u32 }
+
+fn leaf(books: &mut Books, free: &mut [usize], length: usize, sym: usize) -> Result<(), Error> {
+    var level = length
+    while free[level] == 0 {
+        if level == 0 { return Err(Error.BadHeader) }
+        level -= 1
+    }
+    var slot = free[level] - 1
+    free[level] = 0
+    while level < length {
+        if books.next_node > BOOK_SPACE - 2 { return Err(Error.Limit) }
+        let node = books.next_node
+        books.next_node += 2
+        books.tree[slot] = node as i32
+        level += 1
+        free[level] = node + 2
+        slot = node
+    }
+    books.tree[slot] = -1 - sym as i32
+    Ok(())
+}
+
+// The greatest integer r with r^dim <= entries, without float rounding.
+fn radix(entries: usize, dim: usize) -> usize {
+    var lo: usize = 1
+    var hi = entries + 1
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        var n: usize = 1
+        for _ in 0..dim {
+            n *= mid
+            if n > entries { break }
+        }
+        if n <= entries { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+fn unpack(v: usize) -> f32 {
+    let fraction = (v & 0x1FFFFF) as f32
+    let exponent = ((v >> 21) & 1023) as i32 - 788
+    let value = fraction * math.exp2(exponent as f32)
+    if v & 0x80000000 == 0 { value } else { -value }
+}
+
+fn setup_book(b: &mut Bits, books: &mut Books) -> Result<Book, Error> {
+    if get(b, 24) != 0x564342 { return Err(Error.BadHeader) }
+    var book = NO_BOOK
+    book.dim = get(b, 16)
+    let entries = get(b, 24)
+    if book.dim == 0 || entries == 0 { return Err(Error.BadHeader) }
+    if book.dim > 256 || entries > BOOK_SPACE { return Err(Error.Limit) }
+    if books.next_node >= BOOK_SPACE { return Err(Error.Limit) }
+    let root = books.next_node
+    books.next_node += 1
+    var free: [usize; 33] = [0; 33]
+    free[0] = root + 1
+    var used: usize = 0
+    if get(b, 1) != 0 {
+        var length = 1 + get(b, 5)
+        while used < entries {
+            if length > 32 { return Err(Error.BadHeader) }
+            let n = get(b, ilog(entries - used))
+            if n > entries - used { return Err(Error.BadHeader) }
+            for i in used..used + n { leaf(books, &mut free, length, i)? }
+            used += n
+            length += 1
+        }
+    } else {
+        let sparse = get(b, 1) != 0
+        for i in 0..entries {
+            if !sparse || get(b, 1) != 0 {
+                leaf(books, &mut free, get(b, 5) + 1, i)?
+                used += 1
+            }
+            if b.failed { return Err(Error.Truncated) }
+        }
+    }
+    if used == 0 { return Err(Error.BadHeader) }
+    book.root = books.tree[root] as usize
+    for i in 1..33 {
+        if free[i] != 0 {
+            if used != 1 || i != 1 { return Err(Error.BadHeader) }
+            books.tree[book.root + 1] = books.tree[book.root]
+        }
+    }
+    book.lookup = get(b, 4)
+    if book.lookup > 2 { return Err(Error.BadHeader) }
+    if book.lookup > 0 {
+        book.bias = unpack(get(b, 32))
+        book.scale = unpack(get(b, 32))
+        if !(book.bias.abs() < 1000000000000000.0 && book.scale.abs() < 1000000000000000.0) { return Err(Error.BadHeader) }
+        let width = get(b, 4) as u32 + 1
+        book.cumulative = get(b, 1) != 0
+        let n = if book.lookup == 1 { radix(entries, book.dim) } else { entries * book.dim }
+        book.radix = n
+        book.start = books.next_value
+        if n > BOOK_SPACE - books.next_value { return Err(Error.Limit) }
+        for i in 0..n { books.values[book.start + i] = get(b, width) as u16 }
+        books.next_value += n
+    }
+    if b.failed { return Err(Error.Truncated) }
+    Ok(book)
+}
+
+fn symbol(b: &mut Bits, books: &Books, idx: usize) -> usize {
+    var pos = books.entries[idx].root
+    loop {
+        let edge = books.tree[pos + get(b, 1)]
+        if edge < 0 { return (-1 - edge) as usize }
+        pos = edge as usize
+    }
+}

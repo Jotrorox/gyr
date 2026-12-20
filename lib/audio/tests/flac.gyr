@@ -1,0 +1,117 @@
+use audio.flac
+
+// FFmpeg FLAC, 24-bit stereo, mid/side, order-2 LPC, two Rice partitions.
+// The source was the pair of integer ramps checked below.
+const LPC: [u8; 120] = [
+    102, 76, 97, 67, 128, 0, 0, 34, 0, 16, 0, 16,
+    0, 0, 78, 0, 0, 78, 5, 220, 3, 112, 0, 0,
+    0, 16, 166, 213, 189, 20, 30, 53, 138, 232, 97, 12,
+    200, 38, 118, 188, 39, 62, 255, 248, 103, 172, 0, 15,
+    23, 66, 255, 255, 200, 255, 255, 201, 230, 184, 146, 201,
+    232, 136, 157, 213, 85, 68, 170, 170, 170, 170, 132, 0,
+    0, 145, 1, 0, 72, 243, 92, 59, 100, 220, 70, 31,
+    21, 165, 28, 105, 156, 218, 124, 166, 138, 66, 209, 158,
+    26, 150, 243, 218, 233, 51, 94, 125, 107, 250, 141, 34,
+    86, 210, 80, 77, 39, 178, 210, 166, 13, 0, 99, 190,
+]
+
+#[test]
+fn flac_lpc_stereo_and_integrity() {
+    var pcm: [f32; >..] = []
+    let info = flac.decode(&LPC, &mut pcm).unwrap()
+    assert(info.sample_rate == 24000 && info.channels == 2 && info.frames == 16)
+    for i in 0..16 {
+        assert(pcm[i * 2] * 8388608.0 == (65537 * i + 17) as f32)
+        assert(pcm[i * 2 + 1] * 8388608.0 == -((65535 * i + 128) as f32))
+    }
+    for i in 0..LPC.len() {
+        assert(flac.decode(&LPC[0..i], &mut pcm).is_err())
+    }
+    for i in 42..LPC.len() {
+        var changed = LPC
+        changed[i] ^= 1
+        assert(flac.decode(&changed, &mut pcm).is_err())
+    }
+    assert(pcm.len() == 32)
+}
+
+#[test]
+fn flac_streaming_append_and_read_across_blocks() {
+    var data: [u8; >..] = []
+    var e = flac.create(44100, 2, &mut data).unwrap()
+    var samples: [f32; 8200] = [0.25; 8200]
+    for i in 0..4100 { samples[2 * i] = (i as f32) / 8192.0 }
+    assert(flac.append(&mut e, &samples[0..3], &mut data).is_err())
+    flac.append(&mut e, &samples[0..300], &mut data).unwrap()
+    assert(data.len() == 42)
+    flac.append(&mut e, &samples[300..8200], &mut data).unwrap()
+    let boundary = data.len()
+    assert(boundary > 42 && boundary < 2000)
+    flac.finish(&mut e, &mut data).unwrap()
+    assert(data.len() > boundary && flac.finish(&mut e, &mut data).is_err())
+
+    var d = flac.open(&data).unwrap()
+    var buf: [f32; 517] = [3.0; 517]
+    var pos: usize = 0
+    loop {
+        let n = flac.read(&mut d, &data, &mut buf).unwrap()
+        if n == 0 { break }
+        assert(n % 2 == 0 && buf[516] == 3.0)
+        for i in 0..n { assert(buf[i] == samples[pos + i]) }
+        pos += n
+    }
+    assert(pos == samples.len())
+    flac.rewind(&mut d)
+    assert(flac.read(&mut d, &data, &mut buf).unwrap() == 516)
+    assert(buf[0] == 0.0 && buf[1] == 0.25)
+    let h = flac.stream_info(&e)
+    for i in 0..42 { data[i] = h[i] }
+    var pcm: [f32; >..] = []
+    assert(flac.decode(&data[0..boundary], &mut pcm).is_err())
+    assert(flac.decode(&data, &mut pcm).unwrap().frames == 4100)
+}
+
+#[test]
+fn flac_quantizes_and_clips() {
+    var encoded: [u8; >..] = [42]
+    let src: [f32; 5] = [2.0, -2.0, -0.75, 0.5, 0.0]
+    assert(flac.encode(0, 1, &src, &mut encoded).is_err())
+    assert(flac.encode(32000, 2, &src, &mut encoded).is_err())
+    assert(encoded.len() == 1)
+    flac.encode(32000, 1, &src, &mut encoded).unwrap()
+    var pcm: [f32; >..] = []
+    let info = flac.decode(&encoded[1..encoded.len()], &mut pcm).unwrap()
+    assert(info.channels == 1 && info.sample_rate == 32000 && info.frames == 5)
+    assert(pcm[0] == 32767.0 / 32768.0 && pcm[1] == -1.0)
+    for i in 2..5 { assert(pcm[i] == src[i]) }
+}
+
+#[test]
+fn flac_variable_blocks_and_depth_extremes() {
+    // A fixed predictor with zero-width Rice2 escape, followed by verbatim.
+    // The subframes omit one and two wasted bits respectively.
+    let narrow: [u8; 70] = [
+        102, 76, 97, 67, 128, 0, 0, 34, 0, 16, 0, 32,
+        0, 0, 0, 0, 0, 0, 1, 244, 0, 112, 0, 0,
+        0, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 255, 249, 108, 0, 0, 15,
+        8, 220, 19, 160, 67, 224, 202, 94, 255, 249, 108, 0,
+        16, 2, 8, 151, 3, 65, 248, 48, 143, 219,
+    ]
+    // The largest possible separation of signed 32-bit stereo channels
+    // requires a 33-bit side sample in the side/right assignment.
+    let wide: [u8; 63] = [
+        102, 76, 97, 67, 128, 0, 0, 34, 0, 16, 0, 16,
+        0, 0, 0, 0, 0, 0, 1, 244, 3, 240, 0, 0,
+        0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 255, 249, 108, 144, 0, 0,
+        8, 73, 0, 128, 0, 0, 0, 128, 63, 255, 255, 255,
+        128, 241, 0,
+    ]
+    var pcm: [f32; >..] = []
+    assert(flac.decode(&narrow, &mut pcm).unwrap().frames == 19)
+    for i in 0..16 { assert(pcm[i] == 0.5) }
+    assert(pcm[16] == 0.03125 && pcm[17] == -0.0625 && pcm[18] == 0.09375)
+    assert(flac.decode(&wide, &mut pcm).unwrap().frames == 1)
+    assert(pcm[19] == -1.0 && pcm[20] == 1.0)
+}

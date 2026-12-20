@@ -1,0 +1,54 @@
+// SDL3 converts the default recording device to mono f32. Drain the
+// stream in its callback even when the caller's FIFO is already full.
+use hal.host
+
+const AUDIO: u32 = 0x10
+const DEFAULT_RECORDING: u32 = 0xFFFF_FFFE
+struct Spec c {
+    format: u32,
+    channels: i32,
+    hz: i32,
+}
+
+extern "C" {
+    fn SDL_InitSubSystem(flags: u32) -> bool
+    fn SDL_QuitSubSystem(flags: u32)
+    fn SDL_OpenAudioDeviceStream(device: u32, spec: &Spec, cb: fn(usize, usize, i32, i32), user: usize) -> usize
+    fn SDL_GetAudioStreamData(stream: usize, data: usize, bytes: i32) -> i32
+    fn SDL_ResumeAudioStreamDevice(stream: usize) -> bool
+    fn SDL_DestroyAudioStream(stream: usize)
+}
+
+#[c_callback]
+fn on_input(user: usize, stream: usize, additional: i32, total: i32) {
+    let _ = (user, additional)
+    var remaining = total
+    var buf: [f32; BLOCK] = [0.0; BLOCK]
+    while remaining >= 4 {
+        let n = SDL_GetAudioStreamData(stream, host.addr_of(&buf), remaining.min((BLOCK * 4) as i32))
+        if n < 0 {
+            FAILED.store(1)
+            return
+        }
+        if n == 0 { return }
+        let _ = capture(&buf[0..(n as usize) / 4])
+        remaining -= n
+    }
+}
+
+fn start_input() -> usize {
+    if !SDL_InitSubSystem(AUDIO) { return 0 }
+    let spec = Spec { format: 0x8120, channels: 1, hz: SAMPLE_RATE as i32 }
+    let stream = SDL_OpenAudioDeviceStream(DEFAULT_RECORDING, &spec, on_input, 0)
+    if stream == 0 || !SDL_ResumeAudioStreamDevice(stream) {
+        if stream != 0 { SDL_DestroyAudioStream(stream) }
+        SDL_QuitSubSystem(AUDIO)
+        return 0
+    }
+    stream
+}
+
+fn stop_input(stream: usize) {
+    SDL_DestroyAudioStream(stream)
+    SDL_QuitSubSystem(AUDIO)
+}

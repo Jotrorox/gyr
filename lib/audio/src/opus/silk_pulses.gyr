@@ -1,0 +1,57 @@
+// SILK pulse decoding (RFC 6716 section 4.2). See silk_tables.gyr for
+// the license covering the reference models and decoding algorithms.
+fn silk_symbol(e: &mut Range, table: &[u8]) -> i32 { icdf(e, table, 8, 0) }
+
+fn silk_split(e: &mut Range, table: &[u8], sum: i32) -> i32 {
+    if sum == 0 { return 0 }
+    let at = S_SHELL_CODE_OFFSETS[sum] as usize
+    silk_symbol(e, &table[at..table.len()])
+}
+
+// Each block has 16 samples. Decode all the block totals before splitting
+// any of them, then read the low bits and finally the signs.
+fn silk_pulses(e: &mut Range, kind: i32, offset: i32, length: i32, pulses: &mut [i32]) {
+    let count = (length + 15) / 16
+    let level = silk_symbol(e, &S_RATE_LEVELS[(kind / 2) * 9..18])
+    var sums: [i32; 20] = [0; 20]
+    var shifts: [i32; 20] = [0; 20]
+    for i in 0..count {
+        sums[i] = silk_symbol(e, &S_PULSES_PER_BLOCK[level * 18..180])
+        while sums[i] == 17 {
+            shifts[i] += 1
+            let at: usize = if shifts[i] == 10 { 163 } else { 162 }
+            sums[i] = silk_symbol(e, &S_PULSES_PER_BLOCK[at..180])
+        }
+    }
+    for i in 0..count {
+        let half = silk_split(e, &S_SHELL_CODE_TABLE3, sums[i])
+        for h in 0..2 {
+            let a = if h == 0 { half } else { sums[i] - half }
+            let quarter = silk_split(e, &S_SHELL_CODE_TABLE2, a)
+            for q in 0..2 {
+                let b = if q == 0 { quarter } else { a - quarter }
+                let pair = silk_split(e, &S_SHELL_CODE_TABLE1, b)
+                for p in 0..2 {
+                    let c = if p == 0 { pair } else { b - pair }
+                    let pos = 16 * i + 8 * h + 4 * q + 2 * p
+                    pulses[pos] = silk_split(e, &S_SHELL_CODE_TABLE0, c)
+                    pulses[pos + 1] = c - pulses[pos]
+                }
+            }
+        }
+    }
+    for i in 0..count {
+        if shifts[i] > 0 {
+            for j in i * 16..i * 16 + 16 {
+                for _ in 0..shifts[i] { pulses[j] = 2 * pulses[j] + silk_symbol(e, &S_LSB) }
+            }
+        }
+    }
+    for i in 0..count {
+        let idx = 7 * (2 * kind + offset) + sums[i].min(6)
+        let prob: [u8; 2] = [S_SIGN[idx], 0]
+        for j in i * 16..i * 16 + 16 {
+            if pulses[j] != 0 && silk_symbol(e, &prob) == 0 { pulses[j] = -pulses[j] }
+        }
+    }
+}

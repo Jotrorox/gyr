@@ -1,0 +1,243 @@
+use audio.wav.Error
+use bytes
+
+// Big-endian bits. The largest field read here is a 33-bit side sample.
+struct Bits {
+    pos: usize,
+    acc: u64,
+    left: u32,
+}
+
+fn take(b: &mut Bits, data: &[u8], n: u32) -> Result<u64, Error> {
+    while b.left < n {
+        if b.pos >= data.len() { return Err(Error.Truncated) }
+        b.acc = (b.acc << 8) | data[b.pos] as u64
+        b.pos += 1
+        b.left += 8
+    }
+    b.left -= n
+    Ok((b.acc >> b.left) & (((1 as u64) << n) - 1))
+}
+
+fn signed(b: &mut Bits, data: &[u8], n: u32) -> Result<i64, Error> {
+    if n == 0 { return Ok(0) }
+    let sign = (1 as i64) << (n - 1)
+    Ok(((take(b, data, n)? as i64) ^ sign) - sign)
+}
+
+// Count zero bits up to the terminating one, skipping whole zero bytes.
+fn unary(b: &mut Bits, data: &[u8], limit: u32) -> Result<u32, Error> {
+    var count: u32 = 0
+    loop {
+        if b.left == 0 {
+            if b.pos == data.len() { return Err(Error.Truncated) }
+            b.acc = data[b.pos] as u64
+            b.pos += 1
+            b.left = 8
+        }
+        let value = (b.acc as u8) << (8 - b.left)
+        let zeros = (value.leading_zeros() as u32).min(b.left)
+        if zeros > limit - count { return Err(Error.BadHeader) }
+        count += zeros
+        b.left -= zeros
+        if b.left != 0 {
+            b.left -= 1
+            return Ok(count)
+        }
+    }
+}
+
+// UTF-8-like frame or sample number, extended to 36 bits. Reject overlong
+// forms, missing continuation bytes and reserved prefixes.
+fn coded_number(b: &mut Bits, data: &[u8]) -> Result<u64, Error> {
+    let first = take(b, data, 8)? as u8
+    if first < 128 { return Ok(first as u64) }
+    let n = (first ^ 255).leading_zeros() as u32
+    if n < 2 || n > 7 { return Err(Error.BadHeader) }
+    var value = (first as u64) & (((1 as u64) << (7 - n)) - 1)
+    for _ in 1..n {
+        let c = take(b, data, 8)?
+        if c & 192 != 128 { return Err(Error.BadHeader) }
+        value = (value << 6) | (c & 63)
+    }
+    let min_bits: u32 = if n == 2 { 7 } else { n * 5 - 4 }
+    if value < (1 as u64) << min_bits { return Err(Error.BadHeader) }
+    Ok(value)
+}
+
+const RATES: [u32; 12] = [0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000]
+const DEPTHS: [u32; 8] = [0, 8, 12, 0, 16, 20, 24, 32]
+
+fn header(b: &mut Bits, data: &[u8], d: &Decoder) -> Result<(usize, u32), Error> {
+    let start = b.pos
+    let sync = take(b, data, 16)?
+    if sync != 0xFFF8 && sync != 0xFFF9 || data[d.first + 1] as u64 != (sync & 255) { return Err(Error.BadHeader) }
+    let block = take(b, data, 4)? as u32
+    let rate = take(b, data, 4)? as u32
+    let stereo = take(b, data, 4)? as u32
+    let depth = take(b, data, 3)? as usize
+    if take(b, data, 1)? != 0 || block == 0 || rate == 15 || depth == 3 { return Err(Error.BadHeader) }
+    if depth != 0 && DEPTHS[depth] != d.depth { return Err(Error.BadHeader) }
+    if stereo != (d.channels as u32) - 1 && !(d.channels == 2 && stereo >= 8 && stereo <= 10) { return Err(Error.BadHeader) }
+    let index = coded_number(b, data)?
+    if sync == 0xFFF8 {
+        if index != d.number || index > 0x7FFFFFFF { return Err(Error.BadHeader) }
+    } else if index != d.decoded {
+        return Err(Error.BadHeader)
+    }
+    let count: usize = if block == 1 {
+        192
+    } else if block <= 5 {
+        (144 as usize) << block
+    } else if block == 6 {
+        1 + take(b, data, 8)? as usize
+    } else if block == 7 {
+        1 + take(b, data, 16)? as usize
+    } else {
+        (1 as usize) << block
+    }
+    let hz = if rate == 0 {
+        d.sample_rate
+    } else if rate < 12 {
+        RATES[rate as usize]
+    } else if rate == 12 {
+        take(b, data, 8)? as u32 * 1000
+    } else if rate == 13 {
+        take(b, data, 16)? as u32
+    } else {
+        take(b, data, 16)? as u32 * 10
+    }
+    if count > d.max_block || hz != d.sample_rate { return Err(Error.BadHeader) }
+    let crc = bytes.crc8(&data[start..b.pos])
+    if take(b, data, 8)? as u8 != crc { return Err(Error.BadHeader) }
+    Ok((count, stereo))
+}
+
+// Rice partitions are decoded and predicted in one pass. Each prediction
+// uses only already range-checked samples. Even 32 signed coefficients of
+// 15 bits times 33-bit side samples fit comfortably in i64.
+fn residual(b: &mut Bits, data: &[u8], samples: &mut [i64], coeff: &[i64], shift: u32, bound: i64) -> Result<(), Error> {
+    let method = take(b, data, 2)? as u32
+    if method > 1 { return Err(Error.BadHeader) }
+    let width = 4 + method
+    let parts = (1 as usize) << (take(b, data, 4)? as u32)
+    let size = samples.len() / parts
+    if size <= coeff.len() || size * parts != samples.len() { return Err(Error.BadHeader) }
+    var i = coeff.len()
+    for part in 0..parts {
+        let k = take(b, data, width)? as u32
+        let escape = k == ((1 as u32) << width) - 1
+        let raw = if escape { take(b, data, 5)? as u32 } else { 0 }
+        while i < (part + 1) * size {
+            var diff: i64 = 0
+            if escape {
+                diff = signed(b, data, raw)?
+            } else {
+                let q = unary(b, data, (0xFFFFFFFE as u32) >> k)?
+                let z = (q << k) | (take(b, data, k)? as u32)
+                if z == 0xFFFFFFFF { return Err(Error.BadHeader) }
+                diff = bytes.unzigzag(z) as i64
+            }
+            var sum: i64 = 0
+            for j in 0..coeff.len() { sum += coeff[j] * samples[i - 1 - j] }
+            let v = diff + (sum >> shift)
+            if v < -bound || v >= bound { return Err(Error.BadHeader) }
+            samples[i] = v
+            i += 1
+        }
+    }
+    Ok(())
+}
+
+const FIXED: [[i64; 4]; 5] = [
+    [0, 0, 0, 0],
+    [1, 0, 0, 0],
+    [2, -1, 0, 0],
+    [3, -3, 1, 0],
+    [4, -6, 4, -1],
+]
+
+fn subframe(b: &mut Bits, data: &[u8], samples: &mut [i64], depth: u32) -> Result<(), Error> {
+    if take(b, data, 1)? != 0 { return Err(Error.BadHeader) }
+    let kind = take(b, data, 6)? as usize
+    let wasted = if take(b, data, 1)? != 0 { 1 + unary(b, data, depth - 1)? } else { 0 }
+    if wasted >= depth { return Err(Error.BadHeader) }
+    let bits = depth - wasted
+    if kind == 0 {
+        let constant = signed(b, data, bits)?
+        for i in 0..samples.len() { samples[i] = constant }
+    } else if kind == 1 {
+        for i in 0..samples.len() { samples[i] = signed(b, data, bits)? }
+    } else {
+        if kind < 8 || kind > 12 && kind < 32 { return Err(Error.BadHeader) }
+        let order = if kind >= 32 { kind - 31 } else { kind - 8 }
+        if order >= samples.len() { return Err(Error.BadHeader) }
+        for i in 0..order { samples[i] = signed(b, data, bits)? }
+        let bound = (1 as i64) << (bits - 1)
+        if kind >= 32 {
+            let precision = 1 + take(b, data, 4)? as u32
+            let shift = take(b, data, 5)? as u32
+            if precision > 15 || shift > 15 { return Err(Error.BadHeader) }
+            var coeff: [i64; 32] = [0; 32]
+            for i in 0..order { coeff[i] = signed(b, data, precision)? }
+            residual(b, data, samples, &coeff[0..order], shift, bound)?
+        } else {
+            residual(b, data, samples, &FIXED[order][0..order], 0, bound)?
+        }
+    }
+    if wasted > 0 {
+        for i in 0..samples.len() { samples[i] = samples[i] << wasted }
+    }
+    Ok(())
+}
+
+fn frame(d: &mut Decoder, data: &[u8]) -> Result<(), Error> {
+    var b = Bits { pos: d.pos, acc: 0, left: 0 }
+    let (n, stereo) = header(&mut b, data, d)?
+    var a: [i64; MAX_BLOCK] = undefined
+    var c: [i64; MAX_BLOCK] = undefined
+    subframe(&mut b, data, &mut a[0..n], d.depth + if stereo == 9 { 1 } else { 0 })?
+    if d.channels == 2 {
+        subframe(&mut b, data, &mut c[0..n], d.depth + if stereo == 8 || stereo == 10 { 1 } else { 0 })?
+    }
+    let pad = b.left
+    if take(&mut b, data, pad)? != 0 { return Err(Error.BadHeader) }
+    let crc = crc16(&data[d.pos..b.pos])
+    if take(&mut b, data, 16)? as u16 != crc { return Err(Error.BadHeader) }
+
+    let total = d.decoded + n as u64
+    if b.pos < data.len() && n < d.min_block { return Err(Error.BadHeader) }
+    if d.total != 0 {
+        if total > d.total || total == d.total && b.pos < data.len() { return Err(Error.BadHeader) }
+        if total < d.total && b.pos == data.len() { return Err(Error.Truncated) }
+    }
+    let bound = (1 as i64) << (d.depth - 1)
+    let scale = 1.0 / (bound as f32)
+    for i in 0..n {
+        var l = a[i]
+        if d.channels == 1 {
+            d.pcm[i] = (l as f32) * scale
+        } else {
+            var r = c[i]
+            if stereo == 8 {
+                r = l - r
+            } else if stereo == 9 {
+                l += r
+            } else if stereo == 10 {
+                // floor((L+R)/2) - floor((L-R)/2) = R.
+                let side = r
+                r = l - (side >> 1)
+                l = r + side
+            }
+            if l < -bound || l >= bound || r < -bound || r >= bound { return Err(Error.BadHeader) }
+            d.pcm[2 * i] = (l as f32) * scale
+            d.pcm[2 * i + 1] = (r as f32) * scale
+        }
+    }
+    d.pos = b.pos
+    d.decoded = total
+    d.number += 1
+    d.next = 0
+    d.end = n * d.channels as usize
+    Ok(())
+}

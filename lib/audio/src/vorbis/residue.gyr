@@ -1,0 +1,101 @@
+use audio.wav.Error
+
+struct Residue {
+    kind: usize,
+    begin: usize,
+    end: usize,
+    size: usize,
+    classes: usize,
+    classbook: usize,
+    cascade: [[u16; 8]; 64],
+    passes: usize,
+}
+
+const NO_RESIDUE: Residue = Residue { kind: 0, begin: 0, end: 0, size: 0, classes: 0, classbook: 0, cascade: [[0; 8]; 64], passes: 0 }
+
+fn setup_residue(b: &mut Bits, books: &Books) -> Result<Residue, Error> {
+    var r = NO_RESIDUE
+    r.kind = get(b, 16)
+    r.begin = get(b, 24)
+    r.end = get(b, 24)
+    r.size = get(b, 24) + 1
+    r.classes = get(b, 6) + 1
+    r.classbook = get(b, 8)
+    if r.kind > 2 || r.classbook >= books.count || r.end < r.begin { return Err(Error.BadHeader) }
+    var mask: [usize; 64] = [0; 64]
+    for i in 0..r.classes {
+        mask[i] = get(b, 3)
+        if get(b, 1) != 0 { mask[i] |= get(b, 5) << 3 }
+    }
+    for i in 0..r.classes {
+        for j in 0..8 {
+            if (mask[i] >> j) & 1 == 0 { continue }
+            let code = get(b, 8)
+            if code >= books.count || books.entries[code].lookup == 0 { return Err(Error.BadHeader) }
+            r.cascade[i][j] = (code + 1) as u16
+            r.passes = r.passes.max(j + 1)
+        }
+    }
+    Ok(r)
+}
+
+// Residue 0 transposes each partition, 1 stores consecutive components,
+// 2 uses the same consecutive order over interleaved channel pairs.
+fn partition(b: &mut Bits, books: &Books, idx: usize, r: &Residue, offset: usize, stride: usize, output: &mut [f32]) {
+    let code = &books.entries[idx]
+    let step = if r.kind == 0 { r.size / code.dim } else { 1 }
+    let count = if r.kind == 0 { step } else { (r.size + code.dim - 1) / code.dim }
+    for i in 0..count {
+        var entry = symbol(b, books, idx)
+        if b.failed { return }
+        var previous: f32 = 0.0
+        var k = if r.kind == 0 { i } else { i * code.dim }
+        for j in 0..code.dim {
+            if k >= r.size { break }
+            let which = if code.lookup == 1 { entry % code.radix } else { entry * code.dim + j }
+            let v = (books.values[code.start + which] as f32) * code.scale + code.bias + previous
+            output[offset + k * stride] += v
+            if code.cumulative { previous = v }
+            if code.lookup == 1 { entry /= code.radix }
+            k += step
+        }
+    }
+}
+
+fn residues(b: &mut Bits, books: &Books, r: &Residue, bins: usize, channels: [usize; 2], count: usize, active: [bool; 2], output: &mut [f32]) {
+    if count == 0 || !active[channels[0]] && (count == 1 || !active[channels[1]]) { return }
+    let paired = r.kind == 2 && count == 2
+    let size = if paired { bins * 2 } else { bins }
+    let vectors: usize = if paired { 1 } else { count }
+    let stride: usize = if paired { 1 } else { 2 }
+    let partitions = (r.end.min(size) - r.begin.min(size)) / r.size
+    let group = books.entries[r.classbook].dim
+    var classes: [[u8; MAX_BINS * 2]; 2] = [[0; MAX_BINS * 2]; 2]
+    for pass in 0..r.passes {
+        var base: usize = 0
+        while base < partitions {
+            if pass == 0 {
+                for j in 0..vectors {
+                    if !paired && !active[channels[j]] { continue }
+                    var value = symbol(b, books, r.classbook)
+                    if b.failed { return }
+                    for k in (0..group).rev() {
+                        if base + k < partitions { classes[j][base + k] = (value % r.classes) as u8 }
+                        value /= r.classes
+                    }
+                }
+            }
+            for i in base..(base + group).min(partitions) {
+                for j in 0..vectors {
+                    if !paired && !active[channels[j]] { continue }
+                    let idx = r.cascade[classes[j][i] as usize][pass] as usize
+                    if idx == 0 { continue }
+                    let offset = (r.begin + i * r.size) * stride + channels[j]
+                    partition(b, books, idx - 1, r, offset, stride, output)
+                    if b.failed { return }
+                }
+            }
+            base += group
+        }
+    }
+}

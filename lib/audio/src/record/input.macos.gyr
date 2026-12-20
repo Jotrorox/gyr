@@ -1,0 +1,73 @@
+// CoreAudio recording queue. AudioQueueDispose with immediate=true
+// releases all the buffers and completes before we reuse the slot.
+use hal.host
+
+struct AudioStreamBasicDescription c {
+    sample_rate: f64,
+    format_id: u32,
+    format_flags: u32,
+    bytes_per_packet: u32,
+    frames_per_packet: u32,
+    bytes_per_frame: u32,
+    channels_per_frame: u32,
+    bits_per_channel: u32,
+    reserved: u32,
+}
+
+#[link("AudioToolbox")]
+extern "C" {
+    fn AudioQueueNewInput(fmt: &AudioStreamBasicDescription, cb: fn(usize, usize, usize, usize, u32, usize), user: usize, run_loop: usize, mode: usize, flags: u32, out: &mut usize) -> i32
+    fn AudioQueueAllocateBuffer(aq: usize, byte_size: u32, out_buf: &mut usize) -> i32
+    fn AudioQueueEnqueueBuffer(aq: usize, buf: usize, num_descs: u32, descs: usize) -> i32
+    fn AudioQueueStart(aq: usize, start_time: usize) -> i32
+    fn AudioQueueStop(aq: usize, immediate: u8) -> i32
+    fn AudioQueueDispose(aq: usize, immediate: u8) -> i32
+}
+
+static RUNNING: Atomic<u32> = Atomic.new(0)
+
+#[c_callback]
+fn on_input(user: usize, aq: usize, buf: usize, time: usize, packets: u32, descs: usize) {
+    let _ = (user, time, packets, descs)
+    if RUNNING.load() == 0 { return }
+    // AudioQueueBuffer on arm64: mAudioData at 8, mAudioDataByteSize at 16.
+    let data = host.mem_word(buf + 8)
+    let size = host.view_as<u32, usize>(&buf, buf + 16, 1)
+    let n = ((size[0] as usize) / 4).min(BLOCK)
+    if data != 0 && n > 0 {
+        let _ = capture(host.view_as<f32, usize>(&buf, data, n))
+    }
+    if RUNNING.load() != 0 && AudioQueueEnqueueBuffer(aq, buf, 0, 0) != 0 {
+        FAILED.store(1)
+    }
+}
+
+fn start_input() -> usize {
+    // 'lpcm', kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked
+    let fmt = AudioStreamBasicDescription {
+        sample_rate: SAMPLE_RATE as f64, format_id: 0x6C70636D, format_flags: 9,
+        bytes_per_packet: 4, frames_per_packet: 1, bytes_per_frame: 4,
+        channels_per_frame: 1, bits_per_channel: 32, reserved: 0,
+    }
+    var aq: usize = 0
+    if AudioQueueNewInput(&fmt, on_input, 0, 0, 0, 0, &mut aq) != 0 || aq == 0 { return 0 }
+    for _ in 0..3 {
+        var b: usize = 0
+        if AudioQueueAllocateBuffer(aq, (BLOCK * 4) as u32, &mut b) != 0 || b == 0 || AudioQueueEnqueueBuffer(aq, b, 0, 0) != 0 {
+            let _ = AudioQueueDispose(aq, 1)
+            return 0
+        }
+    }
+    RUNNING.store(1)
+    if AudioQueueStart(aq, 0) != 0 {
+        stop_input(aq)
+        return 0
+    }
+    aq
+}
+
+fn stop_input(aq: usize) {
+    RUNNING.store(0)
+    let _ = AudioQueueStop(aq, 1)
+    let _ = AudioQueueDispose(aq, 1)
+}

@@ -1,0 +1,96 @@
+// Floor 0, the original Vorbis line spectral pair representation. The
+// transfer function is evaluated once per occupied Bark band.
+use audio.wav.Error
+use math.scalar as math
+
+struct Lsp {
+    order: usize,
+    nyquist: f32,
+    bands: usize,
+    width: u32,
+    offset: f32,
+    count: usize,
+    books: [u8; 16],
+}
+
+const NO_LSP: Lsp = Lsp { order: 0, nyquist: 0.0, bands: 0, width: 0, offset: 0.0, count: 0, books: [0; 16] }
+
+fn setup_lsp(b: &mut Bits, books: &Books) -> Result<Lsp, Error> {
+    var f = NO_LSP
+    f.order = get(b, 8)
+    f.nyquist = (get(b, 16) as f32) * 0.5
+    f.bands = get(b, 16)
+    f.width = get(b, 6) as u32
+    f.offset = get(b, 8) as f32
+    f.count = get(b, 4) + 1
+    if f.order == 0 || f.nyquist == 0.0 || f.bands == 0 { return Err(Error.BadHeader) }
+    for i in 0..f.count {
+        let id = get(b, 8)
+        if id >= books.count || books.entries[id].lookup == 0 { return Err(Error.BadHeader) }
+        f.books[i] = id as u8
+    }
+    Ok(f)
+}
+
+fn bark(x: f32) -> f32 {
+    13.1 * math.atan(0.00074 * x) + 2.24 * math.atan(0.0000000185 * x * x) + 0.0001 * x
+}
+
+fn lsp_curve(b: &mut Bits, f: &Lsp, books: &Books, out: &mut [f32]) -> Result<bool, Error> {
+    var amplitude = get(b, f.width.min(32)) as u64
+    if f.width > 32 { amplitude |= (get(b, f.width - 32) as u64) << 32 }
+    if amplitude == 0 || b.failed { return Ok(false) }
+    let selection = get(b, ilog(f.count))
+    if selection >= f.count { return Err(Error.BadHeader) }
+    let index = f.books[selection] as usize
+    let book = &books.entries[index]
+    var last: f32 = 0.0
+    var coeff: [f32; 255] = [0.0; 255]
+    var at: usize = 0
+    while at < f.order {
+        var entry = symbol(b, books, index)
+        if b.failed { return Ok(false) }
+        var previous: f32 = 0.0
+        var v = last
+        for i in 0..book.dim {
+            if at == f.order { break }
+            let which = if book.lookup == 1 { entry % book.radix } else { entry * book.dim + i }
+            let value = (books.values[book.start + which] as f32) * book.scale + book.bias + previous
+            if book.cumulative { previous = value }
+            if book.lookup == 1 { entry /= book.radix }
+            v = value + last
+            coeff[at] = math.cos(v)
+            at += 1
+        }
+        last = v
+    }
+    let level = (amplitude as f32) * f.offset / ((((1 as u64) << f.width) - 1) as f32)
+    let factor = (f.bands as f32) / bark(f.nyquist)
+    var band = f.bands
+    var value: f32 = 0.0
+    for i in 0..out.len() {
+        let hz = f.nyquist * ((i as f32) / (out.len() as f32))
+        let k = ((bark(hz) * factor) as usize).min(f.bands - 1)
+        if k != band {
+            band = k
+            let c = math.cos(math.PI * ((k as f32) / (f.bands as f32))) as f64
+            var p: f64 = 1.0
+            var q: f64 = 1.0
+            for j in 0..f.order {
+                let delta = 2.0 * ((coeff[j] as f64) - c)
+                if j % 2 == 0 { q *= delta } else { p *= delta }
+            }
+            let power = if f.order % 2 == 0 {
+                (p * p * (1.0 - c) + q * q * (1.0 + c)) * 0.5
+            } else {
+                p * p * (1.0 - c * c) + q * q * 0.25
+            }
+            if power <= 0.0 { return Err(Error.BadHeader) }
+            let db = level / (power.sqrt() as f32) - f.offset
+            value = math.exp(0.11512925 * db)
+            if !(value <= 1000000000.0) { return Err(Error.BadHeader) }
+        }
+        out[i] = value
+    }
+    Ok(true)
+}

@@ -1,0 +1,156 @@
+// Decode line spectral frequencies and construct a stable prediction
+// filter. Intermediate products use i64 so that even malformed streams
+// cannot overflow. See silk_tables.gyr for the reference license.
+fn silk_stabilize(x: &mut [i32], gap: &[i32]) {
+    let n = x.len()
+    for _ in 0..20 {
+        var at: usize = 0
+        var distance = x[0] - gap[0]
+        for i in 1..n + 1 {
+            let upper = if i == n { 32768 } else { x[i] }
+            let delta = upper - x[i - 1] - gap[i]
+            if delta < distance { at = i; distance = delta }
+        }
+        if distance >= 0 { return }
+        if at == 0 {
+            x[0] = gap[0]
+        } else if at == n {
+            x[n - 1] = 32768 - gap[n]
+        } else {
+            var low = gap[at] / 2
+            var high = 32768 - low
+            for i in 0..at { low += gap[i] }
+            for i in at + 1..n + 1 { high -= gap[i] }
+            let center = (x[at - 1] + x[at] + 1) / 2
+            x[at - 1] = center.clamp(low, high) - gap[at] / 2
+            x[at] = x[at - 1] + gap[at]
+        }
+    }
+    for i in 1..n {
+        let v = x[i]
+        var j = i
+        while j > 0 && x[j - 1] > v { x[j] = x[j - 1]; j -= 1 }
+        x[j] = v
+    }
+    x[0] = x[0].max(gap[0])
+    for i in 1..n { x[i] = x[i].max(x[i - 1] + gap[i]) }
+    x[n - 1] = x[n - 1].min(32768 - gap[n])
+    for i in (1..n).rev() { x[i - 1] = x[i - 1].min(x[i] - gap[i]) }
+}
+
+fn silk_lsf(e: &mut Range, kind: i32, order: i32, x: &mut [i32]) {
+    let wb = order == 16
+    let first = if wb { &S_NLSF_CB1_WB[0..64] } else { &S_NLSF_CB1_NB[0..64] }
+    let index = silk_symbol(e, &first[32 * (kind / 2)..64])
+    let base = index * order
+    var pred: [i32; 16] = [0; 16]
+    for i in 0..order {
+        let offset = (base + i) / 2
+        let pair = if wb { S_NLSF_CB2_SELECT_WB[offset] } else { S_NLSF_CB2_SELECT_NB[offset] }
+        let entry = (pair as i32 >> (4 * (i % 2))) & 15
+        let model = 9 * (entry >> 1)
+        let j = i + (entry & 1) * (order - 1)
+        pred[i] = if wb { S_NLSF_PRED_WB_Q8[j] as i32 } else { S_NLSF_PRED_NB_Q8[j] as i32 }
+        var v = if wb { silk_symbol(e, &S_NLSF_CB2_WB[model..72]) } else { silk_symbol(e, &S_NLSF_CB2_NB[model..72]) }
+        if v == 0 { v -= silk_symbol(e, &S_NLSF_EXT) } else if v == 8 { v += silk_symbol(e, &S_NLSF_EXT) }
+        x[i] = v - 4
+    }
+    var residual: i32 = 0
+    let step: i32 = if wb { 9830 } else { 11796 }
+    for i in (0..order).rev() {
+        let center = if wb { S_NLSF_CB1_WB_Q8[base + i] } else { S_NLSF_CB1_NB_Q8[base + i] }
+        let weight = if wb { S_NLSF_CB1_WB_WGHT_Q9[base + i] } else { S_NLSF_CB1_NB_WGHT_Q9[base + i] }
+        let v = x[i] * 1024 - x[i].clamp(-1, 1) * 102
+        residual = ((residual * pred[i]) >> 8) + ((v * step) >> 16)
+        x[i] = ((center as i32) * 128 + (residual * 16384) / weight).clamp(0, 32767)
+    }
+    if wb { silk_stabilize(&mut x[0..16], &S_NLSF_DELTA_MIN_WB_Q15) } else { silk_stabilize(&mut x[0..10], &S_NLSF_DELTA_MIN_NB_Q15) }
+}
+
+fn silk_polynomial(x: &[i64], half: i32, offset: i32) -> [i64; 9] {
+    var p: [i64; 9] = [0; 9]
+    p[0] = 65536
+    p[1] = -x[offset]
+    for k in 1..half {
+        let at = 2 * k + offset
+        let a = x[at]
+        p[k + 1] = 2 * p[k - 1] - ((a * p[k] + 32768) >> 16)
+        for i in (2..k + 1).rev() {
+            p[i] += p[i - 2] - ((a * p[i - 1] + 32768) >> 16)
+        }
+        p[1] -= a
+    }
+    p
+}
+
+fn silk_expand(x: &mut [i64], factor: i64) {
+    var scale = factor
+    for i in 0..x.len() {
+        x[i] = x[i] * scale >> 16
+        scale += (scale * (factor - 65536) + 32768) >> 16
+    }
+}
+
+// Step down the reflection coefficients. Reject unstable poles and
+// excessive prediction gain before using the filter for synthesis.
+fn silk_stable(coeff: &[i64]) -> bool {
+    var a: [f64; 16] = [0.0; 16]
+    for i in 0..coeff.len() { a[i] = (coeff[i] as f64) / 4096.0 }
+    var gain: f64 = 1.0
+    for k in (0..coeff.len()).rev() {
+        let r = a[k]
+        if r.abs() > 0.99975 { return false }
+        let d = 1.0 - r * r
+        gain = gain * d
+        if gain < 0.0001 { return false }
+        for i in 0..(k + 1) / 2 {
+            let j = k - 1 - i
+            let u = a[i]
+            let v = a[j]
+            a[i] = (u + r * v) / d
+            a[j] = (v + r * u) / d
+        }
+    }
+    true
+}
+
+fn silk_filter(x: &[i32], order: i32) -> [i64; 16] {
+    let perm16: [i32; 16] = [0, 15, 8, 7, 4, 11, 12, 3, 2, 13, 10, 5, 6, 9, 14, 1]
+    let perm10: [i32; 10] = [0, 9, 6, 3, 4, 5, 8, 1, 2, 7]
+    var cos: [i64; 16] = [0; 16]
+    for i in 0..order {
+        let j = x[i] >> 8
+        let base = S_LSFCOSTAB_FIX_Q12[j]
+        let delta = S_LSFCOSTAB_FIX_Q12[j + 1] - base
+        let pos = if order == 16 { perm16[i] } else { perm10[i] }
+        cos[pos] = ((base * 256 + delta * (x[i] & 255) + 8) >> 4) as i64
+    }
+    let half = order / 2
+    let even = silk_polynomial(&cos, half, 0)
+    let odd = silk_polynomial(&cos, half, 1)
+    var a: [i64; 16] = [0; 16]
+    for i in 0..half {
+        let p = even[i + 1] + even[i]
+        let q = odd[i + 1] - odd[i]
+        a[i] = -p - q
+        a[order - i - 1] = q - p
+    }
+    for _ in 0..10 {
+        var peak: i64 = 0
+        var index: i64 = 1
+        for i in 0..order {
+            let abs = if a[i] < 0 { -a[i] } else { a[i] }
+            if abs > peak { peak = abs; index = (i + 1) as i64 }
+        }
+        peak = ((peak + 16) >> 5).min(163838)
+        if peak <= 32767 { break }
+        silk_expand(&mut a[0..order], 65470 - ((peak - 32767) * 16384) / ((peak * index) >> 2))
+    }
+    var coeff: [i64; 16] = [0; 16]
+    for attempt in 0..17 {
+        for i in 0..order { coeff[i] = ((a[i] + 16) >> 5).clamp(-32768, 32767) }
+        if silk_stable(&coeff[0..order]) { return coeff }
+        silk_expand(&mut a[0..order], 65536 - ((2 as i64) << attempt))
+    }
+    [0; 16]
+}

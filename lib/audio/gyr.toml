@@ -1,10 +1,15 @@
-# audio: audio for Gyr games: pure Gyr WAV decoder,
+# audio: audio for Gyr games: pure Gyr encoders and decoders,
 # multi-voice software mixer (volume, pitch, pan, looping, music channel),
-# macOS CoreAudio (AudioQueue), Windows winmm (waveOut) and Linux SDL3 via
+# macOS CoreAudio (AudioQueue), Windows winmm (waveOut/in) and Linux SDL3 via
 # extern "C".
 #
 #   audio.wav     RIFF/WAVE decoder (PCM 8/16/24/32, IEEE float 32) & encoder
 #   audio.mixer   pure Gyr multi-voice resampling mixer (no OS dependency)
+#   audio.effects saturation, low-pass filter and stereo echo
+#   audio.record  nonblocking capture from the default microphone
+#   audio.stream  buffered PCM16 WAV playback
+#   audio.codec   FLAC, MP3, Vorbis and Opus reading and writing
+#   audio.music   streaming playback through audio.codec
 #   audio.device  macOS CoreAudio AudioQueue, Windows waveOut and Linux SDL3 output
 #   audio         high-level Audio handle: load_wav, play_sound, play_music
 [package]

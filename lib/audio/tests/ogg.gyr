@@ -1,0 +1,18 @@
+use audio.ogg
+#[test]
+fn ogg_lacing_crc_and_continuation() {
+    var w = ogg.writer(123)
+    var data: [u8; >..] = []
+    let payload: [u8; 65025] = [9; 65025]
+    ogg.put(&mut w, "header", 0, false, &mut data).unwrap()
+    ogg.put(&mut w, &payload, 44100, true, &mut data).unwrap()
+    var packet: [u8; >..<] = []
+    var r = ogg.reader()
+    assert(ogg.next(&mut r, &data, &mut packet).unwrap() && packet.len() == 6)
+    assert(ogg.next(&mut r, &data, &mut packet).unwrap() && packet.len() == payload.len())
+    assert(r.granule == 44100 && r.eos && packet[65024] == 9)
+    assert(!ogg.next(&mut r, &data, &mut packet).unwrap())
+    data[32] = 0
+    r = ogg.reader()
+    assert(ogg.next(&mut r, &data, &mut packet).is_err())
+}

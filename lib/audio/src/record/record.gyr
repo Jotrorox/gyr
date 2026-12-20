@@ -1,0 +1,101 @@
+// Capture from the default microphone. One producer (the native callback)
+// and one consumer (the owner of Recorder), independent of playback.
+// Neither waits for the other. On overflow, discard the newest samples.
+pub const SAMPLE_RATE: u32 = 44100
+pub const CAPACITY: usize = 32768
+const BLOCK: usize = 1024
+
+pub enum Error { Busy, System }
+pub affine struct Recorder {
+    device: usize,
+}
+
+static OPEN: Atomic<u32> = Atomic.new(0)
+static FAILED: Atomic<u32> = Atomic.new(0)
+static LOST: Atomic<u32> = Atomic.new(0)
+static HEAD: Atomic<u32> = Atomic.new(0)
+static TAIL: Atomic<u32> = Atomic.new(0)
+static var SAMPLES: [f32; CAPACITY] = [0.0; CAPACITY]
+
+// The positions wrap modulo 2^32, a multiple of CAPACITY. Their wrapping
+// difference is always in [0, CAPACITY]. Publish only after copying.
+fn capture(samples: &[f32]) -> usize {
+    let tail = TAIL.load()
+    let room = CAPACITY - ((tail -% HEAD.load()) as usize)
+    let n = room.min(samples.len())
+    for i in 0..n {
+        SAMPLES[(tail as usize + i) % CAPACITY] = samples[i]
+    }
+    TAIL.store(tail +% (n as u32))
+    if n < samples.len() {
+        let lost = LOST.load() as usize
+        LOST.store((lost + (samples.len() - n)).min(0xFFFF_FFFF) as u32)
+    }
+    n
+}
+
+fn reserve() -> Result<(), Error> {
+    if OPEN.swap(1) != 0 { return Err(Error.Busy) }
+    HEAD.store(0)
+    TAIL.store(0)
+    LOST.store(0)
+    FAILED.store(0)
+    Ok(())
+}
+
+// Starts recording mono f32 audio immediately. Requires microphone access.
+pub fn open() -> Result<Recorder, Error> {
+    reserve()?
+    let device = start_input()
+    if device == 0 {
+        OPEN.store(0)
+        return Err(Error.System)
+    }
+    Ok(Recorder { device: device })
+}
+
+// A caller-fed source for offline use. Occupies the same slot as open(),
+// but never opens a device. feed returns zero for a microphone recorder.
+pub fn buffered() -> Result<Recorder, Error> {
+    reserve()?
+    Ok(Recorder { device: 0 })
+}
+
+pub fn feed(r: &mut Recorder, samples: &[f32]) -> usize {
+    if r.device == 0 { capture(samples) } else { 0 }
+}
+
+pub fn available(r: &Recorder) -> usize {
+    let _ = r
+    (TAIL.load() -% HEAD.load()) as usize
+}
+
+// Samples lost to FIFO overflow since open, saturating at u32.MAX.
+pub fn dropped(r: &Recorder) -> u32 {
+    let _ = r
+    LOST.load()
+}
+
+// A backend error occurred during capture. Buffered samples can still be read.
+pub fn failed(r: &Recorder) -> bool {
+    let _ = r
+    FAILED.load() != 0
+}
+
+// Nonblocking. Returns the number of samples copied, leaving the rest of
+// out untouched. Drain regularly, then close when done.
+pub fn read(r: &mut Recorder, out: &mut [f32]) -> usize {
+    let n = available(r).min(out.len())
+    let head = HEAD.load()
+    for i in 0..n {
+        out[i] = SAMPLES[(head as usize + i) % CAPACITY]
+    }
+    HEAD.store(head +% (n as u32))
+    n
+}
+
+pub fn close(r: Recorder) {
+    let Recorder { device } = r
+    if device != 0 { stop_input(device) }
+    OPEN.store(0)
+}

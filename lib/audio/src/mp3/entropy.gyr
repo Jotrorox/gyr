@@ -1,0 +1,208 @@
+// Layer III side information, scale factors and Huffman coding.
+use audio.wav.Error
+use math.scalar as math
+
+struct Bits {
+    pos: usize,
+    end: usize,
+    bad: bool,
+}
+
+fn take(b: &mut Bits, data: &[u8], n: usize) -> usize {
+    if n > b.end - b.pos {
+        b.bad = true
+        b.pos = b.end
+        return 0
+    }
+    var v: usize = 0
+    for _ in 0..n {
+        v = (v << 1) | (((data[b.pos / 8] as usize) >> ((7 - b.pos % 8) as u32)) & 1)
+        b.pos += 1
+    }
+    v
+}
+
+struct Granule {
+    length: usize,
+    pairs: usize,
+    gain: usize,
+    compress: usize,
+    kind: usize,
+    mixed: bool,
+    tables: [usize; 3],
+    regions: [usize; 2],
+    sub_gain: [usize; 3],
+    pre: bool,
+    scale: usize,
+    quad: usize,
+}
+
+fn side(b: &mut Bits, data: &[u8], mpeg1: bool) -> Result<Granule, Error> {
+    var g = Granule {
+        length: take(b, data, 12), pairs: take(b, data, 9), gain: take(b, data, 8),
+        compress: take(b, data, if mpeg1 { 4 } else { 9 }), kind: 0, mixed: false,
+        tables: [0; 3], regions: [0; 2], sub_gain: [0; 3], pre: false, scale: 0, quad: 0,
+    }
+    if g.pairs > 288 { return Err(Error.BadHeader) }
+    if take(b, data, 1) != 0 {
+        g.kind = take(b, data, 2)
+        if g.kind == 0 { return Err(Error.BadHeader) }
+        g.mixed = take(b, data, 1) != 0 && g.kind == 2
+        for j in 0..2 { g.tables[j] = take(b, data, 5) }
+        for j in 0..3 { g.sub_gain[j] = take(b, data, 3) }
+        g.regions[0] = if g.kind == 2 && !g.mixed { 9 } else { 8 }
+        g.regions[1] = 40
+    } else {
+        for j in 0..3 { g.tables[j] = take(b, data, 5) }
+        g.regions[0] = take(b, data, 4) + 1
+        g.regions[1] = g.regions[0] + take(b, data, 3) + 1
+    }
+    g.pre = if mpeg1 { take(b, data, 1) != 0 } else { g.compress >= 500 }
+    g.scale = 1 + take(b, data, 1)
+    g.quad = 32 + take(b, data, 1)
+    if b.bad { return Err(Error.Truncated) }
+    Ok(g)
+}
+
+// Scale factor counts in four partitions by block layout. MPEG-1 uses
+// the first column group, MPEG-2 and 2.5 select one of the next six.
+const PARTS: [[u8; 28]; 3] = [
+    [6, 5, 5, 5, 6, 5, 5, 5, 6, 5, 7, 3, 11, 10, 0, 0, 7, 7, 7, 0, 6, 6, 6, 3, 8, 8, 5, 0],
+    [8, 9, 6, 12, 6, 9, 9, 9, 6, 9, 12, 6, 15, 18, 0, 0, 6, 15, 12, 0, 6, 12, 9, 6, 6, 18, 9, 0],
+    [9, 9, 6, 12, 9, 9, 9, 9, 9, 9, 12, 6, 18, 18, 0, 0, 12, 12, 12, 0, 12, 9, 9, 6, 15, 12, 9, 0],
+]
+const SLEN: [usize; 16] = [0, 1, 2, 3, 12, 5, 6, 7, 9, 10, 11, 13, 14, 15, 18, 19]
+const MODULI: [usize; 24] = [5, 5, 4, 4, 5, 5, 4, 1, 4, 3, 1, 1, 5, 6, 6, 1, 4, 4, 4, 1, 4, 3, 1, 1]
+const PRE: [usize; 22] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0]
+
+struct Bands {
+    count: usize,
+    long: usize,
+    widths: [u8; 39],
+    pos: [usize; 39],
+    gain: [f32; 39],
+}
+
+const EMPTY_BANDS: Bands = Bands { count: 0, long: 0, widths: [0; 39], pos: [0; 39], gain: [0.0; 39] }
+
+fn scales(s: &mut Bands, b: &mut Bits, data: &[u8], g: &Granule, index: usize, reuse: usize, intensity: bool) {
+    let mpeg1 = index >= 5
+    let layout: usize = if g.kind != 2 { 0 } else if g.mixed { 1 } else { 2 }
+    if layout == 0 {
+        s.long = 22
+        s.count = 22
+        for i in 0..22 { s.widths[i] = LONG[index][i] }
+    } else if layout == 1 {
+        s.long = if mpeg1 { 8 } else { 6 }
+        s.count = s.long + 30
+        s.widths = MIXED[index]
+    } else {
+        s.long = 0
+        s.count = 39
+        s.widths = SHORT[index]
+    }
+    var sizes: [usize; 4] = [0; 4]
+    var group: usize = 0
+    if mpeg1 {
+        let z = SLEN[g.compress]
+        sizes = [z / 4, z / 4, z % 4, z % 4]
+    } else {
+        var c = if intensity { g.compress / 2 } else { g.compress }
+        group = if intensity { 3 } else { 0 }
+        loop {
+            var product: usize = 1
+            for j in (0..4).rev() {
+                let radix = MODULI[group * 4 + j]
+                sizes[j] = (c / product) % radix
+                product *= radix
+            }
+            group += 1
+            if c < product { break }
+            c -= product
+        }
+    }
+    var band: usize = 0
+    for part in 0..4 {
+        let n = sizes[part]
+        let same = layout == 0 && (reuse & (8 >> (part as u32))) != 0
+        for _ in 0..PARTS[layout][group * 4 + part] as usize {
+            if !same {
+                let v = take(b, data, n)
+                s.pos[band] = if !mpeg1 && intensity && n > 0 && v == ((1 as usize) << (n as u32)) - 1 { 64 + v } else { v }
+            }
+            band += 1
+        }
+    }
+    for i in band..s.count { s.pos[i] = 0 }
+    for i in 0..s.count {
+        var v = s.pos[i] % 64
+        var exponent = (g.gain as i32) - 210
+        if i >= s.long {
+            exponent -= 8 * (g.sub_gain[(i - s.long) % 3] as i32)
+        } else if g.pre {
+            v += PRE[i]
+        }
+        exponent -= (v as i32) << (g.scale as u32)
+        s.gain[i] = math.exp2((exponent as f32) * 0.25)
+    }
+}
+
+fn leaf(b: &mut Bits, data: &[u8], table: usize) -> usize {
+    if table == 0 { return 0 }
+    var node = ROOT[table] as usize
+    loop {
+        let edge = TREE[node + take(b, data, 1)]
+        if edge >= 0 { return edge as usize }
+        node = (-1 - edge) as usize
+    }
+}
+
+fn unpack(b: &mut Bits, data: &[u8], g: &Granule, s: &Bands, x: &mut [f32; 576]) -> Result<(), Error> {
+    var i: usize = 0
+    var band: usize = 0
+    var end = s.widths[0] as usize
+    for _ in 0..g.pairs {
+        if i == end {
+            band += 1
+            end += s.widths[band] as usize
+        }
+        let region: usize = if band < g.regions[0] { 0 } else if band < g.regions[1] { 1 } else { 2 }
+        let table = g.tables[region]
+        if table == 4 || table == 14 { return Err(Error.BadHeader) }
+        var code = leaf(b, data, table)
+        for _ in 0..2 {
+            var mag = code & 15
+            code = code >> 4
+            if mag == 15 { mag += take(b, data, LINBITS[table] as usize) }
+            if mag > 0 {
+                let power: f32 = if mag == 1 { 1.0 } else { math.pow(mag as f32, 4.0 / 3.0) }
+                let v = power * s.gain[band]
+                x[i] = if take(b, data, 1) == 0 { v } else { -v }
+            }
+            i += 1
+        }
+    }
+    if b.bad { return Err(Error.BadHeader) }
+    // Count1 is terminated by part2_3_length, leaving up to one
+    // incomplete codeword (stuffing) at the end of the bit range.
+    while i <= 572 && b.pos < b.end {
+        let code = leaf(b, data, g.quad)
+        for j in 0..4 {
+            if i == end {
+                band += 1
+                end += s.widths[band] as usize
+            }
+            if (code & (8 >> (j as u32))) != 0 {
+                let v = s.gain[band]
+                x[i] = if take(b, data, 1) == 0 { v } else { -v }
+            }
+            i += 1
+        }
+        if b.bad {
+            for j in i - 4..i { x[j] = 0.0 }
+            b.bad = false
+        }
+    }
+    b.pos = b.end
+    Ok(())
+}

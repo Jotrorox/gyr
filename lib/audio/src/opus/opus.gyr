@@ -1,0 +1,238 @@
+// Ogg Opus mapping family 0. RFC 7845 granule positions count 48 kHz
+// frames, including pre-skip but excluding padding on the final packet.
+use audio.ogg
+use audio.wav
+use audio.wav.Error
+use math.scalar as math
+use bytes
+use str
+
+enum Mode { Initial, Speech, Hybrid, Transform }
+
+fn frame_mode(config: i32) -> Mode {
+    if config < 0 { Mode.Initial } else if config < 12 { Mode.Speech } else if config < 16 { Mode.Hybrid } else { Mode.Transform }
+}
+
+pub struct Decoder {
+    pub sample_rate: u32,
+    pub channels: u16,
+    reader: ogg.Reader,
+    start: ogg.Reader,
+    skip: u64,
+    gain: f32,
+    frames: u64,
+    celt: Celt,
+    silk: Silk,
+    previous_config: i32,
+    primed: bool,
+    pcm: [f32; 11520],
+    at: usize,
+    end: usize,
+}
+
+pub fn open(data: &[u8]) -> Result<Decoder, Error> {
+    var r = ogg.reader()
+    var packet: [u8; >..<] = []
+    if !ogg.next(&mut r, data, &mut packet)? || packet.len() < 19 || !str.eq(&packet[0..8], "OpusHead") { return Err(Error.BadHeader) }
+    if packet[8] > 15 || packet[9] < 1 || packet[9] > 2 || packet[18] != 0 { return Err(Error.Unsupported) }
+    let channels = packet[9] as u16
+    let skip = bytes.get_u16le(&packet, 10) as u64
+    let gain = math.exp2((bytes.get_u16le(&packet, 16) as i16) as f32 / 1541.27358)
+    if !ogg.next(&mut r, data, &mut packet)? || packet.len() < 16 || !str.eq(&packet[0..8], "OpusTags") || r.eos { return Err(Error.BadHeader) }
+    Ok(Decoder { sample_rate: 48000, channels: channels, reader: r, start: r, skip: skip, gain: gain, frames: 0, celt: EMPTY_CELT, silk: EMPTY_SILK, previous_config: -1, primed: false, pcm: [0.0; 11520], at: 0, end: 0 })
+}
+
+pub fn rewind(d: &mut Decoder) {
+    d.reader = d.start
+    d.frames = 0
+    d.celt = EMPTY_CELT
+    d.previous_config = -1
+    d.primed = false
+    d.silk = EMPTY_SILK
+    d.at = 0
+    d.end = 0
+}
+
+fn fade(pcm: &mut [f32], overlap: &[f32], channels: usize, at: usize, from_celt: bool) {
+    for i in 0..120 {
+        let w = WINDOW[i] * WINDOW[i]
+        let mix = if from_celt { 1.0 - w } else { w }
+        for c in 0..channels {
+            let j = (at + i) * channels + c
+            pcm[j] = pcm[j] * (1.0 - mix) + overlap[(120 + i) * channels + c] * mix
+        }
+    }
+}
+
+fn decode_frame(d: &mut Decoder, data: &[u8], config: i32, c: i32, n: usize, base: usize) -> Result<(), Error> {
+    if data.len() > 1275 { return Err(Error.BadHeader) }
+    var pcm: [f32; 5760] = [0.0; 5760]
+    var speech: [f32; 5760] = [0.0; 5760]
+    let mode = frame_mode(config)
+    let previous = frame_mode(d.previous_config)
+    var e = decoder(data)
+    var to_speech = false
+    var extra = false
+    if mode != Mode.Transform && data.len() > 1 {
+        if previous == Mode.Transform { d.silk = EMPTY_SILK }
+        silk_decode(&mut d.silk, &mut e, config, c, &mut speech[0..n * c as usize])?
+        // The extra 5 ms CELT frame is implicit in a SILK packet. Hybrid
+        // packets signal its length explicitly before the high bands.
+        extra = if mode == Mode.Speech { tell(&e) + 17 <= 8 * e.len } else { tell(&e) + 37 <= 8 * e.len && bit(&mut e, 12, false) }
+        if extra {
+            to_speech = bit(&mut e, 1, false)
+            e.len = if mode == Mode.Speech { (tell(&e) + 7) / 8 } else { e.len - (uniform(&mut e, 256, 0) as i32 + 2) }
+            if 8 * e.len < tell(&e) { return Err(Error.BadHeader) }
+        }
+    }
+    var overlap: [f32; 480] = [0.0; 480]
+    let band: i32 = if config < 4 { 17 } else if config < 12 { 21 } else if config < 14 { 25 } else { 29 }
+    if extra && to_speech {
+        var tail = decoder(&data[(e.len as usize)..data.len()])
+        celt_decode(&mut d.celt, &mut tail, band, c, &mut overlap)
+    }
+    if mode != Mode.Speech {
+        if previous != mode && previous != Mode.Initial && !d.primed { d.celt = EMPTY_CELT }
+        celt_decode(&mut d.celt, &mut e, config, c, &mut pcm)
+        if e.bad || tell(&e) > 8 * e.len + 1 { return Err(Error.BadHeader) }
+    } else if previous == Mode.Hybrid && !(extra && to_speech && d.primed) {
+        // Drain the high-band transform overlap on the way to SILK.
+        var silence = decoder(b"\xff\xff")
+        celt_decode(&mut d.celt, &mut silence, 16, c, &mut pcm)
+    }
+    for i in 0..n * c as usize { pcm[i] += speech[i] }
+    if extra && !to_speech {
+        d.celt = EMPTY_CELT
+        var tail = decoder(&data[(e.len as usize)..data.len()])
+        celt_decode(&mut d.celt, &mut tail, band, c, &mut overlap)
+        fade(&mut pcm, &overlap, c as usize, n - 120, false)
+    } else if extra && (previous != Mode.Speech || d.primed) {
+        for i in 0..120 * (c as usize) { pcm[i] = overlap[i] }
+        fade(&mut pcm, &overlap, c as usize, 120, true)
+    }
+    d.primed = extra && !to_speech
+    d.previous_config = config
+    let stride = d.channels as usize
+    for i in 0..n {
+        let j = i * c as usize
+        let l = pcm[j]
+        let right = j + (c as usize) - 1
+        let r = pcm[right]
+        if stride == 1 { d.pcm[base + i] = (l + r) * 0.5 * d.gain } else {
+            d.pcm[base + 2 * i] = l * d.gain
+            d.pcm[base + 2 * i + 1] = r * d.gain
+        }
+    }
+    Ok(())
+}
+
+fn frame_size(packet: &[u8], start: usize) -> Result<(usize, usize), Error> {
+    var at = start
+    if at >= packet.len() { return Err(Error.Truncated) }
+    var size = packet[at] as usize
+    at += 1
+    if size >= 252 {
+        if at >= packet.len() { return Err(Error.Truncated) }
+        size += 4 * (packet[at] as usize)
+        at += 1
+    }
+    Ok((size, at))
+}
+
+fn unpack(d: &mut Decoder, packet: &[u8]) -> Result<(), Error> {
+    if packet.len() == 0 { return Err(Error.BadHeader) }
+    let toc = packet[0]
+    let config = (toc >> 3) as i32
+    let channels: i32 = if toc & 4 != 0 { 2 } else { 1 }
+    let silk_sizes: [usize; 4] = [480, 960, 1920, 2880]
+    let n: usize = if config < 12 { silk_sizes[config % 4] } else if config < 16 { 480 << (config % 2) } else { 120 << (config % 4) }
+    let code = toc & 3
+    var count: usize = if code == 0 { 1 } else { 2 }
+    var vbr = code == 2
+    var at: usize = 1
+    var end = packet.len()
+    if code == 3 {
+        if end < 2 { return Err(Error.Truncated) }
+        count = (packet[1] & 63) as usize
+        vbr = packet[1] & 128 != 0
+        at += 1
+        if packet[1] & 64 != 0 {
+            loop {
+                if at >= end { return Err(Error.Truncated) }
+                let pad = packet[at] as usize
+                at += 1
+                let take: usize = if pad == 255 { 254 } else { pad }
+                if take > end - at { return Err(Error.Truncated) }
+                end -= take
+                if pad != 255 { break }
+            }
+        }
+    }
+    if count == 0 || count * n > 5760 { return Err(Error.BadHeader) }
+    var sizes: [usize; 48] = [0; 48]
+    if vbr {
+        var sum: usize = 0
+        for i in 0..count - 1 {
+            let (size, next) = frame_size(&packet[0..end], at)?
+            at = next
+            sizes[i] = size
+            sum += sizes[i]
+        }
+        if sum > end - at { return Err(Error.Truncated) }
+        sizes[count - 1] = end - at - sum
+    } else {
+        if (end - at) % count != 0 { return Err(Error.BadHeader) }
+        for i in 0..count { sizes[i] = (end - at) / count }
+    }
+    let stride = d.channels as usize
+    for i in 0..count {
+        decode_frame(d, &packet[at..at + sizes[i]], config, channels, n, i * n * stride)?
+        at += sizes[i]
+    }
+    let frames = (n * count) as u64
+    var keep = frames
+    if d.reader.eos {
+        let granule = d.reader.granule
+        if granule < d.frames || granule > d.frames + frames || granule < d.skip { return Err(Error.BadHeader) }
+        keep = granule - d.frames
+    }
+    d.at = ((d.skip.max(d.frames) - d.frames).min(keep) as usize) * stride
+    d.end = keep as usize * stride
+    d.frames += frames
+    Ok(())
+}
+
+pub fn read(d: &mut Decoder, data: &[u8], out: &mut [f32]) -> Result<usize, Error> {
+    if d.channels < 1 || d.channels > 2 { return Err(Error.BadHeader) }
+    let capacity = out.len() - out.len() % (d.channels as usize)
+    var at: usize = 0
+    var packet: [u8; >..<] = []
+    while at < capacity {
+        if d.at == d.end {
+            if !ogg.next(&mut d.reader, data, &mut packet)? { break }
+            unpack(d, &packet)?
+            continue
+        }
+        let count = (capacity - at).min(d.end - d.at)
+        for i in 0..count { out[at + i] = d.pcm[d.at + i] }
+        at += count
+        d.at += count
+    }
+    Ok(at)
+}
+
+pub fn decode(data: &[u8], out: &mut [f32; >..]) -> Result<wav.Info, Error> {
+    var d = open(data)?
+    var pcm: [f32; >..] = []
+    var buf: [f32; 4096] = [0.0; 4096]
+    loop {
+        let n = read(&mut d, data, &mut buf)?
+        if n == 0 { break }
+        if n > wav.SAMPLES_MAX - pcm.len() || !pcm.try_reserve(n) { return Err(Error.Limit) }
+        pcm.extend(&buf[0..n])
+    }
+    if pcm.len() == 0 { return Err(Error.BadHeader) }
+    if !out.try_reserve(pcm.len()) { return Err(Error.Limit) }
+    out.extend(&pcm)
+    Ok(wav.Info { sample_rate: 48000, channels: d.channels, frames: (pcm.len() / (d.channels as usize)) as u32 })
+}

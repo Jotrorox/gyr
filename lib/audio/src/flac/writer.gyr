@@ -1,0 +1,214 @@
+// Fixed-block FLAC encoder. Quantize to signed 16-bit, then select a
+// constant, verbatim or Rice-coded fixed predictor for each subframe.
+use audio.wav
+use audio.wav.Error
+use bytes
+
+const BLOCK: usize = 4096
+const TOTAL_MAX: u64 = 0xFFFFFFFFF
+
+pub struct Encoder {
+    rate: u32,
+    channels: u16,
+    total: u64,
+    used: usize,
+    left: [i32; BLOCK],
+    right: [i32; BLOCK],
+    finished: bool,
+}
+
+// The streaming header has an unknown length. A seekable caller can write
+// this header again at offset zero after finish to include the final count.
+// Zero frame sizes and a zero MD5 indicate those fields are unavailable.
+pub fn stream_info(e: &Encoder) -> [u8; 42] {
+    var h: [u8; 42] = [0; 42]
+    bytes.set_u32be(&mut h, 0, 0x664C6143)
+    bytes.set_u32be(&mut h, 4, 0x80000022)
+    bytes.set_u16be(&mut h, 8, BLOCK as u16)
+    bytes.set_u16be(&mut h, 10, BLOCK as u16)
+    let info = ((e.rate as u64) << 44) | (((e.channels as u64) - 1) << 41) | ((15 as u64) << 36) | e.total
+    bytes.set_u64be(&mut h, 18, info)
+    h
+}
+
+pub fn create(sample_rate: u32, channels: u16, out: &mut [u8; >..]) -> Result<Encoder, Error> {
+    if sample_rate == 0 || sample_rate > 0xFFFFF || channels < 1 || channels > 2 { return Err(Error.Unsupported) }
+    if !out.try_reserve(42) { return Err(Error.Limit) }
+    let e = Encoder {
+        rate: sample_rate, channels: channels, total: 0, used: 0,
+        left: [0; BLOCK], right: [0; BLOCK], finished: false,
+    }
+    out.extend(&stream_info(&e))
+    Ok(e)
+}
+
+fn quantize(x: f32) -> i32 {
+    if x != x { return 0 }
+    (x.max(-1.0).min(1.0) * 32768.0).round().min(32767.0) as i32
+}
+
+pub fn append(e: &mut Encoder, samples: &[f32], out: &mut [u8; >..]) -> Result<(), Error> {
+    let stride = e.channels as usize
+    if e.finished || samples.len() % stride != 0 { return Err(Error.BadHeader) }
+    let n = samples.len() / stride
+    if n as u64 > TOTAL_MAX - e.total { return Err(Error.Limit) }
+    // A subframe never costs more than its verbatim encoding. Allow
+    // 32 more bytes per frame for the header, subframe headers and CRC.
+    if !out.try_reserve(((n + e.used) / BLOCK) * (BLOCK * stride * 2 + 32)) { return Err(Error.Limit) }
+    for i in 0..n {
+        e.left[e.used] = quantize(samples[i * stride])
+        if stride == 2 { e.right[e.used] = quantize(samples[i * 2 + 1]) }
+        e.total += 1
+        e.used += 1
+        if e.used == BLOCK {
+            emit_frame(e, out)
+            e.used = 0
+        }
+    }
+    Ok(())
+}
+
+pub fn finish(e: &mut Encoder, out: &mut [u8; >..]) -> Result<(), Error> {
+    if e.finished || e.total == 0 { return Err(Error.BadHeader) }
+    if e.used > 0 {
+        if !out.try_reserve(e.used * (e.channels as usize) * 2 + 32) { return Err(Error.Limit) }
+        emit_frame(e, out)
+        e.used = 0
+    }
+    e.finished = true
+    Ok(())
+}
+
+pub fn encode(sample_rate: u32, channels: u16, samples: &[f32], out: &mut [u8; >..]) -> Result<(), Error> {
+    if samples.len() > wav.SAMPLES_MAX { return Err(Error.Limit) }
+    if channels != 1 && channels != 2 { return Err(Error.Unsupported) }
+    let stride = channels as usize
+    if samples.len() == 0 || samples.len() % stride != 0 { return Err(Error.BadHeader) }
+    let n = samples.len() / stride
+    if n as u64 > TOTAL_MAX || !out.try_reserve(42 + samples.len() * 2 + ((n + BLOCK - 1) / BLOCK) * 32) { return Err(Error.Limit) }
+    let start = out.len()
+    var e = create(sample_rate, channels, out)?
+    append(&mut e, samples, out)?
+    finish(&mut e, out)?
+    let h = stream_info(&e)
+    for i in 18..26 { out[start + i] = h[i] }
+    Ok(())
+}
+
+struct BitWriter {
+    bits: u32,
+    count: u32,
+}
+
+// Writes at most 16 bits, most significant bit first.
+fn put(w: &mut BitWriter, out: &mut [u8; >..], value: u32, count: u32) {
+    w.bits = (w.bits << count) | (value & (((1 as u32) << count) - 1))
+    w.count += count
+    while w.count >= 8 {
+        w.count -= 8
+        out.push((w.bits >> w.count) as u8)
+    }
+}
+
+fn rice(w: &mut BitWriter, out: &mut [u8; >..], value: u32, k: u32) {
+    var q = value >> k
+    while q >= 16 {
+        put(w, out, 0, 16)
+        q -= 16
+    }
+    put(w, out, 1, q + 1)
+    put(w, out, value, k)
+}
+
+struct Choice {
+    order: usize,
+    k: u32,
+    cost: u64,
+}
+
+// Successive backward differences give the residuals for orders 0 to 4.
+// Estimate k from the mean and charge the exact emitted bit count.
+fn choose(x: &[i32]) -> Choice {
+    var best = Choice { order: 0, k: 0, cost: x.len() as u64 * 16 }
+    var diff: [i32; BLOCK] = undefined
+    for i in 0..x.len() { diff[i] = x[i] }
+    for order in 0..x.len().min(5) {
+        var sum: u64 = 0
+        for i in order..x.len() { sum += bytes.zigzag(diff[i]) as u64 }
+        let count = (x.len() - order) as u64
+        let mean = (sum / count) as u32
+        let k = if mean == 0 { 0 } else { (31 - mean.leading_zeros() as u32).min(14) }
+        var cost = (order as u64) * 16 + 10 + count * ((k + 1) as u64)
+        for i in order..x.len() { cost += (bytes.zigzag(diff[i]) >> k) as u64 }
+        if cost < best.cost { best = Choice { order: order, k: k, cost: cost } }
+        if order < 4 {
+            for i in (order + 1..x.len()).rev() { diff[i] -= diff[i - 1] }
+        }
+    }
+    best
+}
+
+fn emit_subframe(w: &mut BitWriter, out: &mut [u8; >..], x: &[i32]) {
+    var constant = true
+    for i in 1..x.len() {
+        if x[i] != x[0] { constant = false; break }
+    }
+    if constant {
+        put(w, out, 0, 8)
+        put(w, out, x[0] as u32, 16)
+        return
+    }
+    let best = choose(x)
+    if best.cost >= 16 * (x.len() as u64) {
+        put(w, out, 2, 8)
+        for v in x { put(w, out, v as u32, 16) }
+        return
+    }
+    put(w, out, 16 + 2 * best.order as u32, 8)
+    for i in 0..best.order { put(w, out, x[i] as u32, 16) }
+    // Residual coding method 0, one partition, 4-bit Rice parameter.
+    put(w, out, best.k, 10)
+    for i in best.order..x.len() {
+        var v = x[i]
+        for j in 0..best.order { v -= (FIXED[best.order][j] as i32) * x[i - j - 1] }
+        rice(w, out, bytes.zigzag(v), best.k)
+    }
+}
+
+fn emit_number(out: &mut [u8; >..], index: u32) {
+    if index < 128 { out.push(index as u8); return }
+    var count: u32 = 2
+    while index >= (1 as u32) << (count * 5 + 1) { count += 1 }
+    var shift = (count - 1) * 6
+    out.push(((255 as u8) << (8 - count)) | (index >> shift) as u8)
+    while shift > 0 {
+        shift -= 6
+        out.push(128 | ((index >> shift) & 63) as u8)
+    }
+}
+
+fn emit_frame(e: &Encoder, out: &mut [u8; >..]) {
+    let start = out.len()
+    out.push(255)
+    out.push(248)
+    // 4096 samples or a shorter explicit block size. Rate from STREAMINFO.
+    out.push(if e.used == BLOCK { 0xC0 } else { 0x70 })
+    out.push(if e.channels == 2 { 0x18 } else { 8 })
+    emit_number(out, ((e.total - e.used as u64) / (BLOCK as u64)) as u32)
+    if e.used != BLOCK {
+        out.push(((e.used - 1) >> 8) as u8)
+        out.push((e.used - 1) as u8)
+    }
+    let check = bytes.crc8(&out[start..out.len()])
+    out.push(check)
+    var w = BitWriter { bits: 0, count: 0 }
+    emit_subframe(&mut w, out, &e.left[0..e.used])
+    if e.channels == 2 { emit_subframe(&mut w, out, &e.right[0..e.used]) }
+    if w.count > 0 {
+        let pad = 8 - w.count
+        put(&mut w, out, 0, pad)
+    }
+    let crc = crc16(&out[start..out.len()])
+    out.push((crc >> 8) as u8)
+    out.push(crc as u8)
+}

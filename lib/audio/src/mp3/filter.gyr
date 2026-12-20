@@ -1,0 +1,122 @@
+// ISO/IEC 11172-3 hybrid synthesis. The encoder uses the transpose of
+// these same transforms, with normalization applied during analysis.
+use math.scalar as math
+
+struct Filters {
+    matrix: [[f32; 32]; 64],
+    long: [[f32; 18]; 36],
+    short: [[f32; 6]; 12],
+    window: [[f32; 36]; 4],
+}
+
+fn filters() -> Filters {
+    var f = Filters {
+        matrix: [[0.0; 32]; 64], long: [[0.0; 18]; 36],
+        short: [[0.0; 6]; 12], window: [[0.0; 36]; 4],
+    }
+    for i in 0..64 {
+        for j in 0..32 {
+            let k = ((16 + i) * (2 * j + 1)) % 128
+            f.matrix[i][j] = math.cos((k as f32) * (math.PI / 64.0))
+        }
+    }
+    for i in 0..36 {
+        for j in 0..18 {
+            let k = ((2 * i + 19) * (2 * j + 1)) % 144
+            f.long[i][j] = math.cos((k as f32) * (math.PI / 72.0))
+        }
+        let v = math.sin((i as f32 + 0.5) * (math.PI / 36.0))
+        f.window[0][i] = v
+        if i < 18 { f.window[1][i] = v } else { f.window[3][i] = v }
+    }
+    for i in 0..12 {
+        let v = math.sin((i as f32 + 0.5) * (math.PI / 12.0))
+        for j in 0..6 {
+            let k = ((2 * i + 7) * (2 * j + 1)) % 48
+            f.short[i][j] = v * math.cos((k as f32) * (math.PI / 24.0))
+        }
+        if i < 6 {
+            f.window[3][6 + i] = v
+            f.window[1][18 + i] = 1.0
+        } else {
+            f.window[1][18 + i] = v
+            f.window[3][6 + i] = 1.0
+        }
+    }
+    f
+}
+
+const CS: [f32; 8] = [0.85749293, 0.88174200, 0.94962865, 0.98331459, 0.99551782, 0.99916056, 0.99989920, 0.99999316]
+const CA: [f32; 8] = [0.51449576, 0.47173197, 0.31337745, 0.18191320, 0.09457419, 0.04096558, 0.01419856, 0.00369997]
+
+fn alias_butterflies(x: &mut [f32; 576], bands: usize, inverse: bool) {
+    for sub in 1..bands {
+        for i in 0..8 {
+            let a = sub * 18 - 1 - i
+            let b = sub * 18 + i
+            let u = x[a]
+            let v = x[b]
+            let s = if inverse { -CA[i] } else { CA[i] }
+            x[a] = CS[i] * u + s * v
+            x[b] = CS[i] * v - s * u
+        }
+    }
+}
+
+struct History {
+    overlap: [f32; 576],
+    ring: [f32; 1024],
+    head: usize,
+}
+
+const ZERO_HISTORY: History = History { overlap: [0.0; 576], ring: [0.0; 1024], head: 0 }
+
+fn hybrid(h: &mut History, f: &Filters, x: &mut [f32; 576], kind: usize, mixed: usize) {
+    alias_butterflies(x, if kind == 2 { mixed } else { 32 }, false)
+    for sub in 0..32 {
+        let offset = sub * 18
+        let block = if sub < mixed { 0 } else { kind }
+        var y: [f32; 36] = [0.0; 36]
+        if block == 2 {
+            for w in 0..3 {
+                for i in 0..12 {
+                    var acc: f32 = 0.0
+                    for j in 0..6 { acc += f.short[i][j] * x[offset + 3 * j + w] }
+                    y[6 + w * 6 + i] += acc
+                }
+            }
+        } else {
+            for i in 0..36 {
+                var acc: f32 = 0.0
+                for j in 0..18 { acc += f.long[i][j] * x[offset + j] }
+                y[i] = acc * f.window[block][i]
+            }
+        }
+        for i in 0..18 {
+            let sample = h.overlap[offset + i] + y[i]
+            x[offset + i] = if (sub & i & 1) != 0 { -sample } else { sample }
+            h.overlap[offset + i] = y[i + 18]
+        }
+    }
+}
+
+// One 64-value row per time slot, with alternating halves in the
+// polyphase sum. A circular history avoids moving 960 values each slot.
+fn synthesis(h: &mut History, f: &Filters, x: &[f32; 576], pcm: &mut [f32], stride: usize) {
+    for t in 0..18 {
+        h.head = (h.head + 960) % 1024
+        for i in 0..64 {
+            var acc: f32 = 0.0
+            for j in 0..32 { acc += f.matrix[i][j] * x[j * 18 + t] }
+            h.ring[h.head + i] = acc
+        }
+        for i in 0..32 {
+            var acc: f32 = 0.0
+            for j in 0..16 {
+                let v = (h.head + 64 * j + (j % 2) * 32 + i) % 1024
+                acc += h.ring[v] * (WINDOW[32 * j + i] as f32)
+            }
+            pcm[(32 * t + i) * stride] = (acc / 65536.0).max(-1.0).min(1.0)
+        }
+    }
+}

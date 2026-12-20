@@ -1,0 +1,185 @@
+// SILK narrow-, medium- and wideband frames, including the low band in
+// hybrid Opus. The range coder is shared with CELT. See silk_tables.gyr
+// for the reference license.
+use audio.wav
+
+struct SilkResampler {
+    delay: [i64; 7],
+    iir: [i64; 6],
+    fir: [i64; 8],
+}
+
+const S_RESAMPLER: SilkResampler = SilkResampler { delay: [0; 7], iir: [0; 6], fir: [0; 8] }
+
+struct Silk {
+    rate: i32,
+    stereo: bool,
+    mid_only: bool,
+    pred: [i64; 2],
+    mid: [i64; 2],
+    side: [i64; 2],
+    channel: [SilkChannel; 2],
+    resampler: [SilkResampler; 2],
+}
+
+const EMPTY_SILK: Silk = Silk {
+    rate: 0, stereo: false, mid_only: false, pred: [0; 2],
+    mid: [0; 2], side: [0; 2], channel: [S_CHANNEL; 2], resampler: [S_RESAMPLER; 2],
+}
+
+fn silk_stereo(e: &mut Range) -> [i64; 2] {
+    let code = silk_symbol(e, &S_STEREO_PRED_JOINT)
+    var pred: [i64; 2] = [0; 2]
+    for i in 0..2 {
+        let group = if i == 0 { code / 5 } else { code % 5 }
+        let at = 3 * group + silk_symbol(e, &S_UNIFORM3)
+        let fine = silk_symbol(e, &S_UNIFORM5)
+        let base = S_STEREO_PRED_QUANT_Q13[at]
+        let step = ((S_STEREO_PRED_QUANT_Q13[at + 1] - base) * 6554) >> 16
+        pred[i] = (base + step * (2 * fine + 1)) as i64
+    }
+    pred[0] -= pred[1]
+    pred
+}
+
+fn silk_mix(s: &mut Silk, pred: &[i64; 2], mid: &mut [i64], side: &mut [i64], n: i32) {
+    for i in 0..2 {
+        mid[i] = s.mid[i]
+        side[i] = s.side[i]
+        s.mid[i] = mid[n + i]
+        s.side[i] = side[n + i]
+    }
+    if !s.stereo { return }
+    // Predict the side from low-pass-filtered and full-band mid samples.
+    // Interpolate both gains over the first eight milliseconds.
+    let length = s.rate * 8
+    let scale = 65536 / (length as i64)
+    let step0 = ((pred[0] - s.pred[0]) * scale + 32768) >> 16
+    let step1 = ((pred[1] - s.pred[1]) * scale + 32768) >> 16
+    for i in 1..n + 1 {
+        let a = if i <= length { s.pred[0] + step0 * (i as i64) } else { pred[0] }
+        let b = if i <= length { s.pred[1] + step1 * (i as i64) } else { pred[1] }
+        let low = mid[i - 1] + mid[i] * 2 + mid[i + 1]
+        let v = (side[i] << 8) + ((low * a) >> 7) + ((mid[i] * b) >> 5)
+        side[i] = ((v + 128) >> 8).clamp(-32768, 32767)
+    }
+    for i in 1..n + 1 {
+        let m = mid[i]
+        mid[i] = (m + side[i]).clamp(-32768, 32767)
+        side[i] = (m - side[i]).clamp(-32768, 32767)
+    }
+    s.pred = [pred[0], pred[1]]
+}
+
+fn silk_upsample(r: &mut SilkResampler, rate: i32, input: &[i64], out: &mut [f32], stride: i32, offset: i32) {
+    let coeff: [i64; 6] = [1746, 14986, 39083, 6854, 25769, 55542]
+    let delay: i32 = if rate == 8 { 0 } else if rate == 12 { 4 } else { 7 }
+    let n = input.len() as i32
+    var buffer: [i64; 648] = [0; 648]
+    for i in 0..8 { buffer[i] = r.fir[i] }
+    // Upsample by two using separate all-pass cascades on each phase.
+    for i in 0..n {
+        let v = if i < delay { r.delay[i] } else { input[i - delay] }
+        for phase in 0..(2 as i32) {
+            var x = v * 1024
+            for j in phase * 3..phase * 3 + 3 {
+                let diff = ((x - r.iir[j]) * coeff[j]) >> 16
+                let y = r.iir[j] + diff
+                r.iir[j] = x + diff
+                x = y
+            }
+            buffer[i * 2 + phase + 8] = ((x + 512) >> 10).clamp(-32768, 32767)
+        }
+    }
+    for i in 0..delay { r.delay[i] = input[n - delay + i] }
+    for i in 0..8 { r.fir[i] = buffer[n * 2 + i] }
+    // Remaining rate conversion with a symmetric 12-phase FIR.
+    for i in 0..n * 48 / rate {
+        let base = (i * rate) / 24
+        let phase = ((i * rate) % 24) / 2
+        var sum: i64 = 0
+        for j in 0..(4 as i32) {
+            sum += buffer[base + j] * (S_RESAMPLER_FRAC_FIR_12[phase * 4 + j] as i64)
+            sum += buffer[base + 7 - j] * (S_RESAMPLER_FRAC_FIR_12[(44 as i32) - phase * 4 + j] as i64)
+        }
+        let value = ((sum + 16384) >> 15).clamp(-32768, 32767)
+        out[offset + i * stride] = (value as f32) / 32768.0
+    }
+}
+
+fn silk_decode(s: &mut Silk, e: &mut Range, config: i32, channels: i32, out: &mut [f32]) -> Result<(), wav.Error> {
+    if config < 0 || config >= 16 || channels < 1 || channels > 2 { return Err(wav.Error.Unsupported) }
+    let rate: i32 = if config < 4 { 8 } else if config < 8 { 12 } else { 16 }
+    let duration = if config < 12 { config % 4 } else { config % 2 }
+    let count = duration.max(1)
+    let parts: i32 = if duration == 0 { 2 } else { 4 }
+    let n = rate * parts * 5
+    let span = parts * 240 * channels
+    if out.len() != (count * span) as usize { return Err(wav.Error.BadHeader) }
+    if s.rate != rate {
+        s.channel = [S_CHANNEL; 2]
+        s.resampler = [S_RESAMPLER; 2]
+        s.pred = [0; 2]
+        s.mid = [0; 2]
+        s.side = [0; 2]
+        s.mid_only = false
+        s.rate = rate
+    }
+    if channels == 2 && !s.stereo {
+        s.channel[1] = S_CHANNEL
+        s.resampler[1] = s.resampler[0]
+        s.pred = [0; 2]
+        s.side = [0; 2]
+    }
+    s.stereo = channels == 2
+    var vad: [[bool; 3]; 2] = [[false; 3]; 2]
+    var fec: [i32; 2] = [0; 2]
+    for c in 0..channels {
+        for f in 0..count { vad[c][f] = bit(e, 1, false) }
+        if bit(e, 1, false) { fec[c] = 1 }
+    }
+    for c in 0..channels {
+        if fec[c] > 0 && count > 1 {
+            fec[c] += if count == 2 { silk_symbol(e, &S_LBRR_FLAGS_2) } else { silk_symbol(e, &S_LBRR_FLAGS_3) }
+        }
+    }
+    var mid: [i64; 322] = [0; 322]
+    var side: [i64; 322] = [0; 322]
+    // Redundant frames are for loss recovery. Consume them with separate
+    // predictor state so only the primary audio affects the next packet.
+    var redundant: [SilkChannel; 2] = [S_CHANNEL; 2]
+    for f in 0..count {
+        for c in 0..channels {
+            if (fec[c] >> f) & 1 == 0 { continue }
+            if s.stereo && c == 0 {
+                let _ = silk_stereo(e)
+                if (fec[1] >> f) & 1 == 0 { let _ = silk_symbol(e, &S_STEREO_ONLY_CODE_MID) }
+            }
+            let conditional = f > 0 && (fec[c] >> (f - 1)) & 1 != 0
+            silk_channel(&mut redundant[c], e, rate, parts, true, conditional, !conditional, true, &mut mid)
+        }
+    }
+    for f in 0..count {
+        var pred: [i64; 2] = [0; 2]
+        var only = false
+        if s.stereo {
+            pred = silk_stereo(e)
+            only = !vad[1][f] && silk_symbol(e, &S_STEREO_ONLY_CODE_MID) != 0
+        }
+        silk_channel(&mut s.channel[0], e, rate, parts, vad[0][f], f > 0, f == 0, false, &mut mid[2..n + 2])
+        if s.stereo && !only {
+            if s.mid_only { s.channel[1] = S_CHANNEL }
+            silk_channel(&mut s.channel[1], e, rate, parts, vad[1][f], f > 0 && !s.mid_only, f == 0, false, &mut side[2..n + 2])
+        } else {
+            side = [0; 322]
+        }
+        // SILK-only packets may omit trailing zero bytes from the range
+        // stream. The range decoder supplies the implicit padding.
+        if e.bad { return Err(wav.Error.Truncated) }
+        s.mid_only = only
+        silk_mix(s, &pred, &mut mid, &mut side, n)
+        silk_upsample(&mut s.resampler[0], rate, &mid[1..n + 1], out, channels, f * span)
+        if s.stereo { silk_upsample(&mut s.resampler[1], rate, &side[1..n + 1], out, channels, f * span + 1) }
+    }
+    Ok(())
+}

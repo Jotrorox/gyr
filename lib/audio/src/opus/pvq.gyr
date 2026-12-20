@@ -1,0 +1,376 @@
+// Algebraic pulse quantization (RFC 6716 section 4.3.4). The signed
+// pyramid codebook is enumerated one row at a time instead of storing
+// every dimension/pulse combination.
+use math.scalar as math
+
+fn norm(x: &[f32]) -> f32 {
+    var sum: f32 = 0.0
+    for v in x { sum += v * v }
+    sum.sqrt()
+}
+
+fn normalize(x: &mut [f32], gain: f32) {
+    let factor = gain / norm(x).max(0.000000000001)
+    for i in 0..x.len() { x[i] = x[i] * factor }
+}
+
+fn search(x: &[f32], pulses: i32, y: &mut [i32]) {
+    var xy: f32 = 0.0
+    var yy: f32 = 0.0
+    for _ in 0..pulses {
+        var best: f32 = -1.0
+        var at: usize = 0
+        for i, v in x {
+            let dot = xy + v.abs()
+            let merit = dot * dot / (yy + 2.0 * (y[i] as f32) + 1.0)
+            if merit > best { best = merit; at = i }
+        }
+        xy += x[at].abs()
+        yy += 2.0 * (y[at] as f32) + 1.0
+        y[at] += 1
+    }
+    for i, v in x { if v < 0.0 { y[i] = -y[i] } }
+}
+
+fn pyramid(e: &mut Range, x: &mut [f32], pulses: i32, gain: f32) {
+    let n = x.len() as i32
+    var u: [u32; 132] = [0; 132]
+    var y: [i32; 176] = [0; 176]
+    if e.enc { search(x, pulses, &mut y) }
+    var idx: u32 = if y[n - 1] < 0 { 1 } else { 0 }
+    var k = y[n - 1].abs()
+    for j in 1..pulses + 2 { u[j] = 1 }
+    for d in 2..n + 1 {
+        var prev: u32 = 0
+        for j in 1..pulses + 2 {
+            let old = u[j]
+            u[j] = old + prev + u[j - 1]
+            prev = old
+        }
+        if e.enc {
+            idx += u[k]
+            k += y[n - d].abs()
+            if y[n - d] < 0 { idx += u[k + 1] }
+        }
+    }
+    idx = uniform(e, u[pulses] + u[pulses + 1], idx)
+    if e.enc { return }
+    k = pulses
+    for i in 0..n {
+        let neg = idx >= u[k + 1]
+        if neg { idx -= u[k + 1] }
+        let old_k = k
+        while u[k] > idx { k -= 1 }
+        idx -= u[k]
+        x[i] = (if neg { k - old_k } else { old_k - k }) as f32
+        if i + 1 < n {
+            var prev: u32 = 0
+            for j in 1..k + 2 {
+                let old = u[j]
+                u[j] = old - prev - u[j - 1]
+                prev = old
+            }
+        }
+    }
+    normalize(x, gain)
+}
+
+fn rotate(x: &mut [f32], stride: i32, c: f32, s: f32) {
+    let n = x.len() as i32
+    for pass in 0..2 {
+        let count = if pass == 0 { n - stride } else { n - 2 * stride }
+        for j in 0..count {
+            let i = if pass == 0 { j } else { count - 1 - j }
+            let a = x[i]
+            let b = x[i + stride]
+            x[i] = c * a - s * b
+            x[i + stride] = c * b + s * a
+        }
+    }
+}
+
+fn spread_pulses(x: &mut [f32], blocks: i32, k: i32, spread: i32) {
+    let n = x.len() as i32
+    if 2 * k >= n || spread == 0 { return }
+    let gain = (n as f32) / ((n + (20 - 5 * spread) * k) as f32)
+    let (s, c) = math.sincos(math.FRAC_PI_4 * gain * gain)
+    var step: i32 = 1
+    while (step * step + step) * blocks + blocks / 4 < n { step += 1 }
+    let len = n / blocks
+    for i in 0..blocks {
+        let p = (i * len) as usize
+        if len >= 8 { rotate(&mut x[p..p + len as usize], step, s, c) }
+        rotate(&mut x[p..p + len as usize], 1, c, s)
+    }
+}
+
+fn mul(a: i32, b: i32) -> i32 { (a * b + 16384) >> 15 }
+fn cosine(t: i32) -> i32 {
+    let x = (4096 + t * t) >> 13
+    32768 - x + mul(x, -7651 + mul(x, 8277 + mul(-626, x)))
+}
+
+fn log_sin(v: i32) -> i32 {
+    let l = ilog(v as u32)
+    let a = v << (15 - l)
+    l * 2048 + mul(a, mul(a, -2597) + 7932)
+}
+
+struct Split { theta: i32, delta: i32, mid: f32, side: f32, invert: bool, used: i32 }
+
+fn split(e: &mut Range, n: i32, budget: i32, blocks: i32, cap: i32, stereo: bool, intensity: bool, left: i32, angle: f32) -> Split {
+    let special = stereo && n == 2
+    let offset = cap / 2 - (if special { 16 } else { 4 })
+    let den = 2 * n - (if special { 2 } else { 1 })
+    let qb = ((budget + den * offset) / den).min(budget - cap - 32).min(64)
+    let exp: [i32; 8] = [16384, 17866, 19483, 21247, 23170, 25267, 27554, 30048]
+    let qn = if qb < 4 || intensity { 1 } else { ((exp[qb % 8] >> (14 - qb / 8)) + 1) & ~1 }
+    let before = frac(e)
+    var t: i32 = 0
+    var inv = false
+    if qn > 1 {
+        let want = (angle * (qn as f32)).round() as i32
+        if (stereo && n == 2) || (!stereo && blocks > 1) {
+            t = uniform(e, (qn + 1) as u32, want as u32) as i32
+        } else {
+            let half = qn / 2
+            let total = (if stereo { 3 * (half + 1) + half } else { (half + 1) * (half + 1) }) as u32
+            let v = if e.enc { 0 } else { target(e, total) }
+            var lo: u32 = 0
+            loop {
+                let size = (if stereo { if t <= half { 3 } else { 1 } } else { 1 + t.min(qn - t) }) as u32
+                if (e.enc && t == want) || (!e.enc && v < lo + size) || t == qn {
+                    interval(e, lo, lo + size, total)
+                    break
+                }
+                lo += size
+                t += 1
+            }
+        }
+        t = 16384 * t / qn
+    } else if stereo && budget > 16 && left > 16 { inv = bit(e, 2, false) }
+    let a = if t == 16384 { 0 } else { cosine(t).min(32767) }
+    let b = if t == 0 { 0 } else { cosine(16384 - t).min(32767) }
+    let delta = if t == 0 { -16384 } else if t == 16384 { 16384 } else { mul((n - 1) * 128, log_sin(b) - log_sin(a)) }
+    Split { theta: t, delta: delta, mid: a as f32 / 32768.0, side: b as f32 / 32768.0, invert: inv, used: frac(e) - before }
+}
+
+struct Shape { band: i32, spread: i32, left: i32, seed: u32, fold: bool, side: bool }
+
+#[recursive(max_depth = 6)]
+fn partition(e: &mut Range, s: &mut Shape, x: &mut [f32], b: i32, blocks: i32, lm: i32, gain: f32) {
+    let n = x.len() as i32
+    let index = (lm + 1) * 21 + s.band
+    let base = INDEX[index]
+    let maxq = BITS[base]
+    if lm >= 0 && n > 2 && b > BITS[base + maxq] + 12 {
+        let h = n / 2
+        let half = h as usize
+        let next = (blocks + 1) / 2
+        var angle: f32 = 0.0
+        if e.enc { angle = math.atan2(norm(&x[half..x.len()]), norm(&x[0..half])) / math.HALF_PI }
+        let p = split(e, h, b, blocks, LOG_N[s.band] + (lm - 1) * 8, false, false, s.left, angle)
+        var delta = p.delta
+        if blocks > 1 && p.theta > 0 && p.theta < 16384 {
+            if p.theta > 8192 { delta -= delta >> (5 - lm) } else { delta = (delta + ((h * 8) >> (6 - lm))).min(0) }
+        }
+        let budget = b - p.used
+        var a = ((budget - delta) / 2).min(budget).max(0)
+        var z = budget - a
+        s.left -= p.used
+        let before = s.left
+        if a >= z {
+            partition(e, s, &mut x[0..half], a, next, lm - 1, gain * p.mid)
+            if p.theta != 0 { z += (a - before + s.left - 24).max(0) }
+            partition(e, s, &mut x[half..x.len()], z, next, lm - 1, gain * p.side)
+        } else {
+            partition(e, s, &mut x[half..x.len()], z, next, lm - 1, gain * p.side)
+            if p.theta != 16384 { a += (z - before + s.left - 24).max(0) }
+            partition(e, s, &mut x[0..half], a, next, lm - 1, gain * p.mid)
+        }
+        return
+    }
+    var q: i32 = 0
+    var used: i32 = 0
+    for j in 1..maxq + 1 {
+        let cost = BITS[base + j] + 1
+        if cost > s.left || cost - b >= b - used { break }
+        q = j
+        used = cost
+    }
+    s.left -= used
+    if q > 0 {
+        let k = if q < 8 { q } else { (8 + (q & 7)) << (q / 8 - 1) }
+        pyramid(e, x, k, gain)
+        if !e.enc { spread_pulses(x, blocks, k, s.spread) }
+    } else if !e.enc {
+        // The stereo residual has no folding source. A split with zero
+        // gain is silent and consumes no random numbers.
+        if s.side || gain == 0.0 {
+            for j in 0..x.len() { x[j] = 0.0 }
+            return
+        }
+        for j in 0..x.len() {
+            s.seed = s.seed *% 1664525 +% 1013904223
+            if s.fold {
+                let dither: f32 = if s.seed & 32768 != 0 { 0.00390625 } else { -0.00390625 }
+                x[j] += dither
+            } else {
+                x[j] = (s.seed as i32 >> 20) as f32
+            }
+        }
+        normalize(x, gain)
+    }
+}
+
+fn haar(x: &mut [f32], stride: i32) {
+    for k in 0..x.len() / 2 {
+        let i = k + (k / stride as usize) * stride as usize
+        let j = i + stride as usize
+        let a = x[i]
+        let b = x[j]
+        x[i] = (a + b) * 0.70710678
+        x[j] = (a - b) * 0.70710678
+    }
+}
+
+fn permutation(x: &mut [f32], count: i32, merge: i32, long: bool, inverse: bool) {
+    let n = x.len() as i32
+    let order: [i32; 30] = [1, 0, 3, 0, 2, 1, 7, 0, 4, 3, 6, 1, 5, 2, 15, 0, 8, 7, 12, 3, 11, 4, 14, 1, 9, 6, 13, 2, 10, 5]
+    let stride = count << merge
+    var tmp: [f32; 176] = [0.0; 176]
+    for j in 0..n { tmp[j] = x[j] }
+    for j in 0..stride {
+        let at = if long { order[stride - 2 + j] } else { j }
+        for k in 0..n / stride { if inverse { x[k * stride + j] = tmp[at * (n / stride) + k] } else { x[at * (n / stride) + k] = tmp[k * stride + j] } }
+    }
+}
+
+fn shape(e: &mut Range, s: &mut Shape, x: &mut [f32], b: i32, blocks: i32, lm: i32, tf: i32, gain: f32) {
+    let n = x.len() as i32
+    if n == 1 {
+        var sign: u32 = 0
+        if s.left >= 8 {
+            sign = raw(e, 1, if x[0] < 0.0 { 1 } else { 0 })
+            s.left -= 8
+        }
+        x[0] = if sign == 0 { gain } else { -gain }
+        return
+    }
+    let merge = tf.max(0)
+    var count = blocks >> merge
+    let folded = !e.enc && s.fold && !s.side
+    if folded {
+        for k in 0..merge { haar(x, 1 << k) }
+    }
+    var extra = -tf
+    while extra > 0 && (n / count) % 2 == 0 {
+        if folded { haar(x, count) }
+        count *= 2
+        extra -= 1
+    }
+    if folded && count > 1 { permutation(x, count, merge, blocks == 1, false) }
+    partition(e, s, x, b, count, lm, gain)
+    if e.enc { return }
+    if count > 1 { permutation(x, count, merge, blocks == 1, true) }
+    while count > blocks { count /= 2; haar(x, count) }
+    for k in 0..merge { haar(x, 1 << k) }
+}
+
+fn stereo_shape(e: &mut Range, s: &mut Shape, x: &mut [f32], b: i32, blocks: i32, lm: i32, tf: i32, intensity: bool, history: &mut [f32]) {
+    let n = x.len() as i32 - 960
+    let h = n as usize
+    let p = split(e, n, b, blocks, LOG_N[s.band] + lm * 8, true, intensity, s.left, 0.0)
+    s.left -= p.used
+    let total = b - p.used
+    if n == 2 {
+        let cost: i32 = if p.theta > 0 && p.theta < 16384 { 8 } else { 0 }
+        s.left -= cost
+        let sign: f32 = if cost > 0 && raw(e, 1, 0) != 0 { -1.0 } else { 1.0 }
+        let j: usize = if p.theta > 8192 { 960 } else { 0 }
+        shape(e, s, &mut x[j..j + 2], total - cost, blocks, lm, tf, 1.0)
+        x[960 - j] = -sign * x[j + 1]
+        x[961 - j] = sign * x[j]
+        x[960] = x[960] * p.side
+        x[961] = x[961] * p.side
+    } else {
+        var a = ((total - p.delta) / 2).min(total).max(0)
+        var z = total - a
+        let before = s.left
+        if a >= z {
+            shape(e, s, &mut x[0..h], a, blocks, lm, tf, 1.0)
+            if p.theta != 0 { z += (a - before + s.left - 24).max(0) }
+            s.side = true
+            shape(e, s, &mut x[960..960 + h], z, blocks, lm, tf, p.side)
+            s.side = false
+        } else {
+            s.side = true
+            shape(e, s, &mut x[960..960 + h], z, blocks, lm, tf, p.side)
+            s.side = false
+            if p.theta != 16384 { a += (z - before + s.left - 24).max(0) }
+            shape(e, s, &mut x[0..h], a, blocks, lm, tf, 1.0)
+        }
+    }
+    let scale = (n as f32).sqrt()
+    for i in 0..h {
+        history[i] = scale * x[i]
+        let mid = x[i] * p.mid
+        let side = x[960 + i]
+        x[i] = mid - side
+        x[960 + i] = if p.invert { -mid - side } else { mid + side }
+    }
+    normalize(&mut x[0..h], 1.0)
+    normalize(&mut x[960..960 + h], 1.0)
+}
+
+fn shapes(f: &mut Frame, e: &mut Range, seed: u32) {
+    let blocks: i32 = if f.transient { 1 << f.lm } else { 1 }
+    var s = Shape { band: 0, spread: f.spread, left: 0, seed: seed, fold: false, side: false }
+    var low: [f32; 1920] = [0.0; 1920]
+    var anchor: usize = 0
+    var update = true
+    let start = (BAND[f.start] << f.lm) as usize
+    for i in f.start..f.end {
+        let at = frac(e)
+        if i != f.start { f.balance -= at }
+        s.left = e.len * 64 - f.anti - at - 1
+        s.band = i
+        var b: i32 = 0
+        if i < f.coded { b = (f.bits[i] + f.balance / (f.coded - i).min(3)).min(s.left + 1).min(16383).max(0) }
+        let lo = (BAND[i] << f.lm) as usize
+        let hi = (BAND[i + 1] << f.lm) as usize
+        let n = hi - lo
+        if !e.enc {
+            if (lo >= start + n || i == f.start + 1) && (update || anchor == 0) { anchor = lo }
+            if i == f.start + 1 && n > lo - start {
+                for c in 0..f.channels {
+                    let p = c as usize * 960
+                    for j in lo..start + n { low[p + j] = low[p + j + (lo - start) - n] }
+                }
+            }
+            if f.dual && i == f.intensity {
+                for j in start..lo { low[j] = 0.5 * (low[j] + low[960 + j]) }
+            }
+            s.fold = anchor != 0 && (s.spread != 3 || blocks > 1 || f.tf[i] < 0)
+            if s.fold {
+                let src = anchor.max(start + n) - n
+                for c in 0..f.channels {
+                    let p = c as usize * 960
+                    for j in 0..n { f.x[p + lo + j] = low[p + src + j] }
+                }
+            }
+            update = b > 8 * (n as i32)
+        }
+        if f.channels == 2 && !(f.dual && i < f.intensity) && hi - lo > 1 {
+            stereo_shape(e, &mut s, &mut f.x[lo..960 + hi], b, blocks, f.lm, f.tf[i], i >= f.intensity, &mut low[lo..hi])
+        } else {
+            for c in 0..f.channels {
+                let p = 960 * (c as usize)
+                shape(e, &mut s, &mut f.x[p + lo..p + hi], b / f.channels, blocks, f.lm, f.tf[i], 1.0)
+                let scale = (n as f32).sqrt()
+                for j in lo..hi { low[p + j] = scale * f.x[p + j] }
+            }
+        }
+        f.balance += f.bits[i] + at
+    }
+}

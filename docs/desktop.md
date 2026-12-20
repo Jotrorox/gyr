@@ -23,8 +23,10 @@ SDL provides window creation, Vulkan surface extensions, resizing, DPI,
 clipboard, cursor shape and relative mode, IME composition and candidate
 positioning, file drops and up to four gamepads. The device backend in
 `lib/audio` feeds the mixer to an SDL playback stream as 44.1 kHz stereo
-floats. SDL converts to the output device format. Set
-`SDL_AUDIO_DRIVER=dummy` to exercise the stream silently in tests.
+floats. SDL also converts the default recording device to 44.1 kHz mono
+floats. Set `SDL_AUDIO_DRIVER=dummy` to exercise both streams silently.
+The Linux desktop smoke test checks capture only after SDL confirms that
+the active audio driver is the dummy driver.
 
 Linux's asynchronous window wait currently checks SDL every 8 ms while
 the full executor is running. A synchronous wait can sleep in SDL.

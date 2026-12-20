@@ -1,0 +1,71 @@
+use audio.codec
+use audio.music
+use os.file
+use os.temp
+
+fn make_flac(path: &mut [u8; >..], rate: u32, channels: u16, samples: &[f32]) {
+    let f = temp.create_file("gyr-music-", path).unwrap()
+    file.close(f).unwrap()
+    codec.write(path, codec.Format.Flac, rate, channels, samples).unwrap()
+}
+
+#[test]
+fn music_resamples_mono_and_interpolates_across_loop() {
+    var path: [u8; >..] = []
+    let tone: [f32; 2] = [0.0, 0.75]
+    make_flac(&mut path, 22050, 1, &tone)
+    var track = music.open(&path).unwrap()
+    track.volume = 0.5
+    var buf: [f32; 7] = [-1.0; 7]
+    assert(music.read(&mut track, &mut buf).unwrap() == 6)
+    assert(buf[0] == 0.0 && buf[1] == 0.0 && buf[6] == -1.0)
+    assert(buf[2] > 0.18 && buf[2] < 0.19 && buf[3] == buf[2])
+    assert(buf[4] > 0.37 && buf[4] < 0.38 && buf[5] == buf[4])
+    assert(music.read(&mut track, &mut buf).unwrap() == 2)
+    assert(buf[0] == buf[4] && music.finished(&track))
+    assert(music.read(&mut track, &mut buf).unwrap() == 0)
+    music.rewind(&mut track).unwrap()
+    assert(!music.finished(&track))
+    track.looping = true
+    assert(music.read(&mut track, &mut buf).unwrap() == 6)
+    assert(music.read(&mut track, &mut buf).unwrap() == 6)
+    assert(buf[0] > 0.18 && buf[0] < 0.19 && buf[2] == 0.0)
+    assert(!music.finished(&track))
+    music.close(track)
+    file.remove(&path).unwrap()
+}
+
+#[test]
+fn music_downsamples_stereo_across_blocks() {
+    var path: [u8; >..] = []
+    var pcm: [f32; 4100] = [0.0; 4100]
+    pcm[2048] = 0.25
+    pcm[2049] = -0.5
+    pcm[4096] = 0.75
+    make_flac(&mut path, 88200, 2, &pcm)
+    var track = music.open(&path).unwrap()
+    var buf: [f32; 2050] = [0.0; 2050]
+    assert(music.read(&mut track, &mut buf).unwrap() == 2050)
+    assert(buf[1024] > 0.24 && buf[1025] < -0.49 && buf[2048] > 0.74)
+    assert(music.finished(&track))
+    music.close(track)
+    file.remove(&path).unwrap()
+}
+
+#[test]
+fn music_loop_preserves_fractional_phase() {
+    var path: [u8; >..] = []
+    let tone: [f32; 2] = [0.0, 0.75]
+    make_flac(&mut path, 32000, 1, &tone)
+    var track = music.open(&path).unwrap()
+    var buf: [f32; 8] = [0.0; 8]
+    assert(music.read(&mut track, &mut buf).unwrap() == 6)
+    assert(music.finished(&track))
+    track.looping = true
+    assert(music.read(&mut track, &mut buf).unwrap() == 8)
+    // The fourth output frame lies (3 * 32000 - 2 * 44100) / 44100
+    // of a source frame into the second pass.
+    assert(buf[6] > 0.13 && buf[6] < 0.14)
+    music.close(track)
+    file.remove(&path).unwrap()
+}

@@ -1,0 +1,238 @@
+// RFC 6716 section 4.3.3. All budgets are in eighths of a bit.
+// The two searches must round identically on both sides of the codec.
+struct Frame {
+    lm: i32,
+    channels: i32,
+    start: i32,
+    end: i32,
+    transient: bool,
+    tf: [i32; 21],
+    spread: i32,
+    coded: i32,
+    intensity: i32,
+    dual: bool,
+    balance: i32,
+    anti: i32,
+    bits: [i32; 21],
+    fine: [i32; 21],
+    priority: [bool; 21],
+    energy: [f32; 42],
+    desired: [f32; 42],
+    x: [f32; 1920],
+}
+
+fn frame(lm: i32, channels: i32, start: i32, end: i32) -> Frame {
+    Frame {
+        lm: lm, channels: channels, start: start, end: end, transient: false,
+        tf: [0; 21], spread: 0, coded: 0, intensity: 0, dual: false, balance: 0, anti: 0,
+        bits: [0; 21], fine: [0; 21], priority: [false; 21],
+        energy: [0.0; 42], desired: [0.0; 42], x: [0.0; 1920],
+    }
+}
+
+fn coarse(f: &mut Frame, e: &mut Range, intra: bool) {
+    let a: [f32; 4] = [29440.0, 26112.0, 21248.0, 16384.0]
+    let b: [f32; 4] = [30147.0, 22282.0, 12124.0, 6554.0]
+    let alpha: f32 = if intra { 0.0 } else { a[f.lm] / 32768.0 }
+    let beta: f32 = if intra { 4915.0 / 32768.0 } else { b[f.lm] / 32768.0 }
+    var prev: [f32; 2] = [0.0; 2]
+    let model = 84 * f.lm + (if intra { 42 } else { 0 })
+    let small: [u8; 3] = [2, 1, 0]
+    for i in f.start..f.end {
+        for c in 0..f.channels {
+            let at = 21 * c + i
+            let prediction = alpha * f.energy[at].max(-9.0) + prev[c]
+            let want = (f.desired[at] - prediction).round() as i32
+            let left = e.len * 8 - tell(e)
+            var q: i32 = -1
+            if left >= 15 {
+                q = laplace(e, PROB[model + 2 * i] << 7, PROB[model + 2 * i + 1] << 6, want)
+            } else if left >= 2 {
+                let v = icdf(e, &small, 2, 0)
+                q = (v >> 1) ^ -(v & 1)
+            } else if left == 1 { q = if bit(e, 1, false) { -1 } else { 0 } }
+            f.energy[at] = prediction + q as f32
+            prev[c] += (1.0 - beta) * (q as f32)
+        }
+    }
+}
+
+fn fine_energy(f: &mut Frame, e: &mut Range, pass: i32) {
+    for i in f.start..f.end {
+        let n = f.fine[i]
+        if pass >= 0 && (f.priority[i] != (pass == 1) || n == 8 || tell(e) + f.channels > e.len * 8) { continue }
+        if n == 0 && pass < 0 { continue }
+        for c in 0..f.channels {
+            let j = i + 21 * c
+            let scale = (1 << n) as f32
+            let err = f.desired[j] - f.energy[j]
+            if pass < 0 {
+                let want = ((err + 0.5) * scale).max(0.0).min(scale - 1.0) as u32
+                f.energy[j] += (raw(e, n, want) as f32 + 0.5) / scale - 0.5
+            } else {
+                let v = raw(e, 1, if err >= 0.0 { 1 } else { 0 })
+                f.energy[j] += (v as f32 - 0.5) * 0.5 / scale
+            }
+        }
+    }
+}
+
+fn resolution(f: &mut Frame, e: &mut Range) {
+    var logp: i32 = if f.transient { 2 } else { 4 }
+    var budget = e.len * 8
+    let reserve = f.lm > 0 && tell(e) + logp + 1 <= budget
+    if reserve { budget -= 1 }
+    var curr: i32 = 0
+    var changed: i32 = 0
+    for i in f.start..f.end {
+        if tell(e) + logp <= budget && bit(e, logp, false) { curr = 1 - curr }
+        changed = changed | curr
+        f.tf[i] = curr
+        logp = if f.transient { 4 } else { 5 }
+    }
+    var at = f.lm * 8 + (if f.transient { 4 } else { 0 })
+    if reserve && TF[at + changed] != TF[at + changed + 2] && bit(e, 1, false) { at += 2 }
+    for i in f.start..f.end { f.tf[i] = TF[at + f.tf[i]] }
+    let spread: [u8; 4] = [25, 23, 2, 0]
+    f.spread = if tell(e) + 4 <= budget + (if reserve { 1 } else { 0 }) { icdf(e, &spread, 5, 0) } else { 2 }
+}
+
+struct Budget {
+    cap: [i32; 21],
+    boost: [i32; 21],
+    threshold: [i32; 21],
+    trim: [i32; 21],
+}
+
+fn band_width(i: i32) -> i32 { BAND[i + 1] - BAND[i] }
+
+fn level(f: &Frame, b: &Budget, i: i32, row: i32) -> i32 {
+    if row == 0 { return 0 }
+    let v = if row >= 11 { b.cap[i] } else { ((f.channels * band_width(i) * ALLOC[row * 21 + i]) << f.lm) >> 2 }
+    b.boost[i] + (if v > 0 { (v + b.trim[i]).max(0) } else { 0 })
+}
+
+fn distribute(f: &mut Frame, b: &Budget, row: i32, t: i32) -> i32 {
+    var sum: i32 = 0
+    var active = false
+    for i in (f.start..f.end).rev() {
+        let lo = level(f, b, i, row)
+        let hi = level(f, b, i, row + 1)
+        let v = lo + ((hi - lo).max(0) * t >> 6)
+        if v >= b.threshold[i] { active = true }
+        let floor = 8 * f.channels
+        f.bits[i] = if active { v.min(b.cap[i]) } else if v >= floor { floor } else { 0 }
+        sum += f.bits[i]
+    }
+    sum
+}
+
+fn allocate(f: &mut Frame, e: &mut Range) {
+    let c = f.channels
+    let floor = c * 8
+    var b = Budget { cap: [0; 21], boost: [0; 21], threshold: [0; 21], trim: [0; 21] }
+    var logp: i32 = 6
+    var budget = e.len * 64
+    var skip = f.start
+    for i in f.start..f.end {
+        let n = band_width(i) << f.lm
+        let width = c * n
+        b.cap[i] = (CAPS[(21 * (2 * f.lm + c - 1) + i) as usize] + 64) * width >> 2
+        b.threshold[i] = floor.max(3 * n / 2)
+        let step = (8 * width).min(width.max(48))
+        var p = logp
+        while frac(e) + 8 * p < budget && b.boost[i] < b.cap[i] && bit(e, p, false) {
+            b.boost[i] += step
+            budget -= step
+            p = 1
+        }
+        if b.boost[i] > 0 { logp = (logp - 1).max(2); skip = i }
+    }
+    let trim_model: [u8; 11] = [126, 124, 119, 109, 87, 41, 19, 9, 4, 2, 0]
+    let trim = if frac(e) + 48 <= budget { icdf(e, &trim_model, 7, 5) } else { 5 }
+    for i in f.start..f.end {
+        let n = band_width(i) << f.lm
+        b.trim[i] = c * n * (trim - 5 - f.lm) * (f.end - i - 1) >> 3
+        if n == 1 { b.trim[i] -= floor }
+    }
+    var total = (e.len * 64 - frac(e) - 1).max(0)
+    if f.transient && f.lm >= 2 && total >= 8 * (f.lm + 2) { total -= 8; f.anti = 8 }
+    let reserve: i32 = if total >= 8 { 8 } else { 0 }
+    total -= reserve
+    var intensity: i32 = 0
+    var dual: i32 = 0
+    if c == 2 && LOG_FRAC[f.end - f.start] <= total {
+        intensity = LOG_FRAC[f.end - f.start]
+        total -= intensity
+        if total >= 8 { total -= 8; dual = 8 }
+    }
+    var row: i32 = 0
+    for j in 1..11 {
+        if distribute(f, &b, j as i32, 0) > total { break }
+        row += 1
+    }
+    var t: i32 = 0
+    var step: i32 = 32
+    while step > 0 {
+        if distribute(f, &b, row, t + step) <= total { t += step }
+        step /= 2
+    }
+    var sum = distribute(f, &b, row, t)
+    var end = f.end
+    loop {
+        let i = end - 1
+        if i <= skip { total += reserve; break }
+        let denom = BAND[end] - BAND[f.start]
+        let rem = total - sum
+        var v = f.bits[i] + (rem / denom) * band_width(i) + (rem % denom - BAND[i] + BAND[f.start]).max(0)
+        if v >= b.threshold[i].max(floor + 8) {
+            if bit(e, 1, true) { break }
+            sum += 8
+            v -= 8
+        }
+        sum -= f.bits[i] + intensity
+        if intensity > 0 { intensity = LOG_FRAC[i - f.start] }
+        f.bits[i] = if v >= floor { floor } else { 0 }
+        sum += f.bits[i] + intensity
+        end -= 1
+    }
+    f.coded = end
+    if intensity > 0 { f.intensity = f.start + uniform(e, (end + 1 - f.start) as u32, (end - f.start) as u32) as i32 }
+    if f.intensity <= f.start { total += dual } else if dual > 0 { f.dual = bit(e, 1, true) }
+    let coeffs = BAND[end] - BAND[f.start]
+    let per = (total - sum) / coeffs
+    var extra = (total - sum) % coeffs
+    for i in f.start..f.end {
+        if i >= end {
+            f.fine[i] = f.bits[i] / floor
+            f.bits[i] = 0
+            f.priority[i] = f.fine[i] < 1
+            continue
+        }
+        let width = band_width(i)
+        let n = width << f.lm
+        let v = f.bits[i] + per * width + extra.min(width) + f.balance
+        extra = (extra - width).max(0)
+        var excess = (v - (if n > 1 { b.cap[i] } else { floor })).max(0)
+        f.bits[i] = v - excess
+        f.priority[i] = true
+        if n > 1 {
+            var den = c * n
+            if c == 2 && n > 2 && !f.dual && i < f.intensity { den += 1 }
+            let scale = den * (LOG_N[i] + 8 * f.lm)
+            var off = (scale >> 1) - den * 21
+            if n == 2 { off += den * 2 }
+            if f.bits[i] + off < den * 16 { off += scale >> 2 } else if f.bits[i] + off < den * 24 { off += scale >> 3 }
+            f.fine[i] = ((f.bits[i] + off + den * 4).max(0) / (den * 8)).min(f.bits[i] / floor).min(8)
+            f.priority[i] = f.fine[i] * den * 8 >= f.bits[i] + off
+            f.bits[i] -= floor * f.fine[i]
+        }
+        if excess > 0 {
+            let add = (excess / floor).min(8 - f.fine[i])
+            f.fine[i] += add
+            f.priority[i] = add * floor >= excess - f.balance
+            excess -= add * floor
+        }
+        f.balance = excess
+    }
+}

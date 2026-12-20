@@ -403,11 +403,14 @@ Run `gyr test lib/img/tests` for the codec and operation tests. `sh bench/img/ru
 
 ### `lib/audio`
 
-`lib/audio` (Tier 3) uses CoreAudio on macOS, waveOut on Windows and [SDL 3.2+](desktop.md) on Linux. The mixer produces 44.1 kHz stereo floats.
+`lib/audio` (Tier 3) uses CoreAudio on macOS, waveOut and waveIn on Windows and [SDL 3.2+](desktop.md) on Linux. The mixer produces 44.1 kHz stereo floats.
 
 - `audio.wav` decodes RIFF/WAVE files (PCM 8/16/24/32-bit and IEEE float 32-bit, mono or stereo) into interleaved `f32` samples and encodes 16-bit PCM WAVs.
 - `audio.mixer` is a pure Gyr 32-voice resampling software mixer with linear interpolation, volume, pitch shifting, stereo panning, looping, pause/resume, and a dedicated music channel.
 - `audio` wraps device output (`audio.open`, `audio.load_wav`, `audio.load_wav_bytes`, `audio.load_pcm`, `audio.unload`, `audio.play_sound`, `audio.play_sound_ex`, `audio.play_music`, `audio.set_volume`, `audio.set_pitch`, `audio.set_pan`, `audio.set_looping`, `audio.set_master_volume`, `audio.close`) and links `AudioToolbox` automatically on macOS via `[c.macos] shared` (`winmm` on Windows via `[c.windows] shared`, `libSDL3.so.0` on Linux via the host manifest). Sample memory is managed by a coalescing free-list pool (reclaimed on `unload`), and `load_pcm` copies sample data outside the device lock before publishing the clip.
+- `audio.codec` reads and writes mono or stereo FLAC, MP3, Ogg Vorbis and Ogg Opus. `audio.music` streams these formats with resampling and looping. All four codecs are written in Gyr. See [compressed audio](game.md#compressed-audio) for format limits and examples.
+- `audio.record` captures the default microphone as mono 44.1 kHz floats. Read samples without blocking and check for overflow with `record.dropped`.
+- `audio.set_effects` controls saturation, a low-pass filter and stereo echo on the master mix. `audio.effects` can also process stereo blocks offline. See [recording and effects](game.md#recording-and-effects).
 - `audio.stream` reads PCM16 WAV tracks incrementally. For a custom decoder, feed interleaved stereo floats through `audio.queue_pcm` and check `audio.queued` for the pending sample count. See [streaming and playback](game.md).
 
 ### `lib/gui`

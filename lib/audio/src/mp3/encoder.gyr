@@ -1,0 +1,303 @@
+// Fixed-rate Layer III encoder. Long blocks, independent channels and
+// self-contained frames (no bit borrowing). Use 320, 160 or 64 kb/s for
+// MPEG-1, 2 and 2.5 respectively, with a uniform step per granule.
+use audio.wav
+use audio.wav.Error
+use math.scalar as math
+
+const DELAY: usize = 1105
+const MAX_FRAME: usize = 1441
+
+// Adjoint of polyphase synthesis. The 16 output intervals affected by
+// this subband slot each contribute 32 input PCM values. Divide by the
+// transform's squared norm (32) and remove the window's integer scale.
+fn analysis(f: &Filters, samples: &[f32], ch: usize, stride: usize, slot: usize, dst: &mut [f32; 576]) {
+    for t in 0..18 {
+        var v: [f32; 64] = [0.0; 64]
+        for j in 0..16 {
+            let time = (slot + t + j) * 32
+            for i in 0..32 {
+                let index = (time + i) * stride + ch
+                let x = samples[index]
+                if x == x {
+                    v[32 * (j % 2) + i] += x.max(-1.0).min(1.0) * (WINDOW[32 * j + i] as f32)
+                }
+            }
+        }
+        for band in 0..32 {
+            var sum: f32 = 0.0
+            for i in 0..64 { sum += f.matrix[i][band] * v[i] }
+            if (band & t & 1) != 0 { sum = -sum }
+            dst[band * 18 + t] = sum / 2097152.0
+        }
+    }
+}
+
+fn mdct(f: &Filters, prev: &[f32; 576], next: &[f32; 576], x: &mut [f32; 576]) {
+    for sub in 0..32 {
+        let start = sub * 18
+        var tmp: [f32; 36] = [0.0; 36]
+        for j in 0..18 {
+            tmp[j] = f.window[0][j] * prev[start + j]
+            tmp[18 + j] = f.window[0][18 + j] * next[start + j]
+        }
+        for i in 0..18 {
+            var sum: f32 = 0.0
+            for j in 0..36 { sum += tmp[j] * f.long[j][i] }
+            x[start + i] = sum / 9.0
+        }
+    }
+    alias_butterflies(x, 32, true)
+}
+
+struct Packing {
+    gain: usize,
+    pairs: usize,
+    table: usize,
+    bits: usize,
+}
+
+fn code(table: usize, x: usize, y: usize) -> u32 {
+    let index = x.min(15) + 16 * y.min(15)
+    if table >= 24 { ENC24[index] } else { ENC16[index] }
+}
+
+// Tables 16..23 and 24..31 have two shared trees. Each group only
+// needs the smallest escape suffix capable of representing the peak.
+fn book(base: usize, peak: usize) -> usize {
+    var table = base
+    while peak >= 15 + ((1 as usize) << (LINBITS[table] as u32)) { table += 1 }
+    table
+}
+
+fn quantize(powers: &[f32; 576], q: &mut [usize; 576], gain: usize) -> Packing {
+    let factor = math.exp2((210.0 - gain as f32) * 0.1875)
+    var peak: usize = 0
+    var pairs: usize = 0
+    var signs: usize = 0
+    var escapes: usize = 0
+    for i in 0..576 {
+        let n = (powers[i] * factor + 0.4054) as usize
+        q[i] = n
+        if n != 0 {
+            peak = peak.max(n)
+            pairs = i / 2 + 1
+            signs += 1
+            if n >= 15 { escapes += 1 }
+        }
+    }
+    if peak > 8206 { return Packing { gain: gain, pairs: pairs, table: 0, bits: 4096 } }
+    let a = book(16, peak)
+    let b = book(24, peak)
+    var na = signs + escapes * (LINBITS[a] as usize)
+    var nb = signs + escapes * (LINBITS[b] as usize)
+    for i in 0..pairs {
+        let x = q[2 * i]
+        let y = q[2 * i + 1]
+        na += 31 - (code(a, x, y).leading_zeros() as usize)
+        nb += 31 - (code(b, x, y).leading_zeros() as usize)
+    }
+    Packing { gain: gain, pairs: pairs, table: if na <= nb { a } else { b }, bits: na.min(nb) }
+}
+
+fn fit(x: &[f32; 576], q: &mut [usize; 576], budget: usize) -> Packing {
+    var powers: [f32; 576] = [0.0; 576]
+    for i in 0..576 {
+        let root = x[i].abs().sqrt()
+        powers[i] = root * root.sqrt()
+    }
+    var lo: usize = 0
+    var hi: usize = 255
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let p = quantize(&powers, q, mid)
+        if p.bits <= budget { hi = mid } else { lo = mid + 1 }
+    }
+    quantize(&powers, q, hi)
+}
+
+struct BitPos { at: usize }
+
+fn put(dst: &mut [u8; MAX_FRAME], bit: &mut BitPos, value: usize, n: usize) {
+    for j in (0..n).rev() {
+        let at = bit.at
+        let v = ((value >> (j as u32)) & 1) as u8
+        dst[at / 8] = dst[at / 8] | (v << ((7 - at % 8) as u32))
+        bit.at += 1
+    }
+}
+
+fn pack(dst: &mut [u8; MAX_FRAME], side_pos: &mut BitPos, data_pos: &mut BitPos, mpeg1: bool, p: Packing, x: &[f32; 576], q: &[usize; 576]) {
+    put(dst, side_pos, p.bits, 12)
+    put(dst, side_pos, p.pairs, 9)
+    put(dst, side_pos, p.gain, 8)
+    // scalefac_compress=0, window_switching_flag=0
+    put(dst, side_pos, 0, if mpeg1 { 5 } else { 10 })
+    for _ in 0..3 { put(dst, side_pos, p.table, 5) }
+    // Same codebook in all regions. No preemphasis or count1 data.
+    put(dst, side_pos, 0, if mpeg1 { 10 } else { 9 })
+    for i in 0..p.pairs {
+        let v = code(p.table, q[2 * i], q[2 * i + 1])
+        put(dst, data_pos, v as usize, 31 - (v.leading_zeros() as usize))
+        for j in 2 * i..2 * i + 2 {
+            if q[j] >= 15 { put(dst, data_pos, q[j] - 15, LINBITS[p.table] as usize) }
+            if q[j] != 0 { put(dst, data_pos, if x[j] < 0.0 { 1 } else { 0 }, 1) }
+        }
+    }
+}
+
+fn info_frame(dst: &mut [u8; MAX_FRAME], main: usize, count: usize, size: usize, padding: usize) {
+    var pos = BitPos { at: main * 8 }
+    for b in "Info" { put(dst, &mut pos, b as usize, 8) }
+    put(dst, &mut pos, 3, 32)
+    put(dst, &mut pos, count, 32)
+    put(dst, &mut pos, size, 32)
+    // LAME-compatible gapless extension. Gyr01 identifies this encoder.
+    for b in "LAMEGyr01" { put(dst, &mut pos, b as usize, 8) }
+    pos.at += 12 * 8
+    put(dst, &mut pos, DELAY - 529, 12)
+    put(dst, &mut pos, padding, 12)
+}
+
+// Feed just enough future PCM for the analysis filter. After each frame,
+// retain the final 15 filter slots for the next one.
+const OVERLAP: usize = 15 * 32
+
+pub struct Encoder {
+    stride: usize,
+    rate: usize,
+    rate_code: usize,
+    numerator: usize,
+    granules: usize,
+    main: usize,
+    total: usize,
+    count: usize,
+    used: usize,
+    done: bool,
+    f: Filters,
+    prev: [[f32; 576]; 2],
+    buf: [f32; (1152 + OVERLAP) * 2],
+}
+
+fn prefix(e: &Encoder, index: usize, dst: &mut [u8; MAX_FRAME]) -> usize {
+    let n = ((index + 1) * e.numerator) / e.rate - (index * e.numerator) / e.rate
+    dst[0] = 255
+    dst[1] = if e.rate_code < 3 { 251 } else if e.rate_code < 6 { 243 } else { 227 }
+    let bitrate: usize = if e.rate_code < 6 { 14 } else { 8 }
+    dst[2] = ((bitrate << 4) + (e.rate_code % 3) * 4 + (n - e.numerator / e.rate) * 2) as u8
+    dst[3] = if e.stride == 1 { 192 } else { 0 }
+    n
+}
+
+// The first frame holds a placeholder until the duration is known.
+// Seekable writers replace it with header() after finish().
+pub fn header(e: &Encoder, out: &mut [u8; >..]) -> Result<(), Error> {
+    var dst: [u8; MAX_FRAME] = [0; MAX_FRAME]
+    let n = prefix(e, 0, &mut dst)
+    if !out.try_reserve(n) { return Err(Error.Limit) }
+    if e.done {
+        let padding = e.count * e.granules * 576 - e.total - (DELAY - 529)
+        info_frame(&mut dst, e.main, e.count, (e.count + 1) * e.numerator / e.rate, padding)
+    } else {
+        info_frame(&mut dst, e.main, 0, 0, 0)
+    }
+    out.extend(&dst[0..n])
+    Ok(())
+}
+
+pub fn create(sample_rate: u32, channels: u16, out: &mut [u8; >..]) -> Result<Encoder, Error> {
+    if channels != 1 && channels != 2 { return Err(Error.Unsupported) }
+    let stride = channels as usize
+    let rate = sample_rate as usize
+    var rate_code: usize = 0
+    while rate_code < 9 && rate != RATES[rate_code % 3] >> ((rate_code / 3) as u32) { rate_code += 1 }
+    if rate_code == 9 { return Err(Error.Unsupported) }
+    let mpeg1 = rate_code < 3
+    let granules: usize = if mpeg1 { 2 } else { 1 }
+    let kbps: usize = if mpeg1 { 320 } else if rate_code < 6 { 160 } else { 64 }
+    let main = 4 + if mpeg1 { 2 + 15 * stride } else { 1 + 8 * stride }
+    let e = Encoder {
+        stride: stride, rate: rate, rate_code: rate_code, granules: granules, main: main, numerator: 72000 * granules * kbps,
+        total: 0, count: 0, used: (DELAY - 576) * stride, done: false,
+        f: filters(), prev: [[0.0; 576]; 2], buf: [0.0; (1152 + OVERLAP) * 2],
+    }
+    header(&e, out)?
+    Ok(e)
+}
+
+fn emit(e: &mut Encoder, out: &mut [u8; >..]) -> Result<(), Error> {
+    var dst: [u8; MAX_FRAME] = [0; MAX_FRAME]
+    let n = prefix(e, e.count + 1, &mut dst)
+    if !out.try_reserve(n) { return Err(Error.Limit) }
+    let mpeg1 = e.granules == 2
+    var side_pos = BitPos { at: 32 + if mpeg1 { 16 + 2 * e.stride } else { 8 + e.stride } }
+    var data_pos = BitPos { at: e.main * 8 }
+    for gr in 0..e.granules {
+        for ch in 0..e.stride {
+            var next: [f32; 576] = [0.0; 576]
+            var x: [f32; 576] = [0.0; 576]
+            var q: [usize; 576] = [0; 576]
+            analysis(&e.f, &e.buf, ch, e.stride, gr * 18, &mut next)
+            mdct(&e.f, &e.prev[ch], &next, &mut x)
+            e.prev[ch] = next
+            let left = (e.granules - gr) * e.stride - ch
+            let budget = ((n * 8 - data_pos.at) / left).min(4095)
+            let p = fit(&x, &mut q, budget)
+            pack(&mut dst, &mut side_pos, &mut data_pos, mpeg1, p, &x, &q)
+        }
+    }
+    assert(side_pos.at == e.main * 8 && data_pos.at <= n * 8)
+    out.extend(&dst[0..n])
+    e.count += 1
+    e.used = OVERLAP * e.stride
+    for i in 0..e.used { e.buf[i] = e.buf[e.granules * 576 * e.stride + i] }
+    Ok(())
+}
+
+pub fn append(e: &mut Encoder, samples: &[f32], out: &mut [u8; >..]) -> Result<(), Error> {
+    if e.done || samples.len() % e.stride != 0 { return Err(Error.BadHeader) }
+    // The Info tag stores a 32-bit stream size and frame count.
+    if samples.len() / e.stride > 0xFFFFFFFF - e.total { return Err(Error.Limit) }
+    let total = e.total + samples.len() / e.stride
+    let expected = 1 + (total + DELAY + e.granules * 576 - 1) / (e.granules * 576)
+    if expected * e.numerator / e.rate > 0xFFFFFFFF { return Err(Error.Limit) }
+    // Check capacity before changing the pending block. Even a failed
+    // append must leave the encoder able to flush its previous samples.
+    let complete = ((e.used + samples.len()) / e.stride - OVERLAP) / (e.granules * 576)
+    let before = (e.count + 1) * e.numerator / e.rate
+    let after = (e.count + complete + 1) * e.numerator / e.rate
+    if !out.try_reserve(after - before) { return Err(Error.Limit) }
+    let n = (e.granules * 576 + OVERLAP) * e.stride
+    for v in samples {
+        e.buf[e.used] = v
+        e.used += 1
+        if e.used == n { emit(e, out)? }
+    }
+    e.total = total
+    Ok(())
+}
+
+pub fn finish(e: &mut Encoder, out: &mut [u8; >..]) -> Result<(), Error> {
+    if e.done || e.total == 0 { return Err(Error.BadHeader) }
+    let n = (e.granules * 576 + OVERLAP) * e.stride
+    while e.count * e.granules * 576 < e.total + DELAY {
+        for i in e.used..n { e.buf[i] = 0.0 }
+        emit(e, out)?
+    }
+    e.done = true
+    Ok(())
+}
+
+pub fn encode(sample_rate: u32, channels: u16, samples: &[f32], out: &mut [u8; >..]) -> Result<(), Error> {
+    if channels != 1 && channels != 2 { return Err(Error.Unsupported) }
+    if samples.len() == 0 || samples.len() % (channels as usize) != 0 { return Err(Error.BadHeader) }
+    if samples.len() > wav.SAMPLES_MAX { return Err(Error.Limit) }
+    let start = out.len()
+    var e = create(sample_rate, channels, out)?
+    append(&mut e, samples, out)?
+    finish(&mut e, out)?
+    var info: [u8; >..] = []
+    header(&e, &mut info)?
+    for i in 0..info.len() { out[start + i] = info[i] }
+    Ok(())
+}

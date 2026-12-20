@@ -1,0 +1,256 @@
+// Ogg Vorbis I, mono/stereo. See https://xiph.org/vorbis/doc/Vorbis_I_spec.html
+// for the bitstream syntax and synthesis rules. The decoder owns its setup
+// tables and overlap, and only borrows input while reading a packet.
+use audio.ogg
+use audio.wav
+use audio.wav.Error
+use bytes
+use str
+
+const MAX_BINS: usize = 4096
+const SETUPS: usize = 16
+
+struct Mapping {
+    count: usize,
+    submap: [usize; 2],
+    floor: [u8; 16],
+    residue: [u8; 16],
+    steps: usize,
+    magnitude: [u8; 256],
+}
+
+const NO_MAP: Mapping = Mapping { count: 0, submap: [0; 2], floor: [0; 16], residue: [0; 16], steps: 0, magnitude: [0; 256] }
+
+pub struct Decoder {
+    pub sample_rate: u32,
+    pub channels: u16,
+    reader: ogg.Reader,
+    start: ogg.Reader,
+    books: Books,
+    floors: [Floor; SETUPS],
+    residues: [Residue; SETUPS],
+    mappings: [Mapping; SETUPS],
+    db: [f32; 256],
+    modes: usize,
+    mapping: [u8; 64],
+    large: [bool; 64],
+    small_bins: usize,
+    large_bins: usize,
+    previous: usize,
+    first_pair: bool,
+    frames: u64,
+    tail: [[f32; MAX_BINS]; 2],
+    pcm: [f32; MAX_BINS * 2],
+    at: usize,
+    end: usize,
+}
+
+const EMPTY: Decoder = Decoder {
+    sample_rate: 0, channels: 0, reader: ogg.EMPTY, start: ogg.EMPTY, books: EMPTY_BOOKS,
+    floors: [NO_FLOOR; SETUPS], residues: [NO_RESIDUE; SETUPS], mappings: [NO_MAP; SETUPS],
+    db: [0.0; 256], modes: 0, mapping: [0; 64], large: [false; 64],
+    small_bins: 0, large_bins: 0, previous: 0, first_pair: true, frames: 0,
+    tail: [[0.0; MAX_BINS]; 2], pcm: [0.0; MAX_BINS * 2], at: 0, end: 0,
+}
+
+fn setup_mapping(b: &mut Bits, channels: usize, floors: usize, residue_count: usize) -> Result<Mapping, Error> {
+    if get(b, 16) != 0 { return Err(Error.BadHeader) }
+    var m = NO_MAP
+    m.count = if get(b, 1) != 0 { get(b, 4) + 1 } else { 1 }
+    if get(b, 1) != 0 {
+        if channels != 2 { return Err(Error.BadHeader) }
+        m.steps = get(b, 8) + 1
+        for i in 0..m.steps {
+            let mag = get(b, 1)
+            if get(b, 1) == mag { return Err(Error.BadHeader) }
+            m.magnitude[i] = mag as u8
+        }
+    }
+    if get(b, 2) != 0 { return Err(Error.BadHeader) }
+    if m.count > 1 {
+        for c in 0..channels {
+            let mux = get(b, 4)
+            if mux >= m.count { return Err(Error.BadHeader) }
+            m.submap[c] = mux
+        }
+    }
+    for i in 0..m.count {
+        let _ = get(b, 8)
+        let f = get(b, 8)
+        let r = get(b, 8)
+        if f >= floors || r >= residue_count { return Err(Error.BadHeader) }
+        m.floor[i] = f as u8
+        m.residue[i] = r as u8
+    }
+    Ok(m)
+}
+
+fn setup(d: &mut Decoder, b: &mut Bits) -> Result<(), Error> {
+    d.books.count = get(b, 8) + 1
+    for i in 0..d.books.count {
+        let code = setup_book(b, &mut d.books)?
+        d.books.entries[i] = code
+    }
+    let times = get(b, 6) + 1
+    for _ in 0..times {
+        if get(b, 16) != 0 { return Err(Error.BadHeader) }
+    }
+    let floors = get(b, 6) + 1
+    if floors > SETUPS { return Err(Error.Limit) }
+    for i in 0..floors { d.floors[i] = setup_floor(b, &d.books)? }
+    let residue_count = get(b, 6) + 1
+    if residue_count > SETUPS { return Err(Error.Limit) }
+    for i in 0..residue_count { d.residues[i] = setup_residue(b, &d.books)? }
+    let maps = get(b, 6) + 1
+    if maps > SETUPS { return Err(Error.Limit) }
+    for i in 0..maps { d.mappings[i] = setup_mapping(b, d.channels as usize, floors, residue_count)? }
+    d.modes = get(b, 6) + 1
+    for i in 0..d.modes {
+        d.large[i] = get(b, 1) != 0
+        if get(b, 32) != 0 { return Err(Error.BadHeader) }
+        let m = get(b, 8)
+        if m >= maps { return Err(Error.BadHeader) }
+        d.mapping[i] = m as u8
+    }
+    if get(b, 1) == 0 || b.failed { return Err(Error.BadHeader) }
+    Ok(())
+}
+
+fn header(r: &mut ogg.Reader, data: &[u8], packet: &mut [u8; >..<], kind: u8) -> Result<(), Error> {
+    if !ogg.next(r, data, packet)? || packet.len() < 7 { return Err(Error.Truncated) }
+    if packet[0] != kind || !str.eq(&packet[1..7], "vorbis") { return Err(Error.BadHeader) }
+    Ok(())
+}
+
+pub fn open(data: &[u8]) -> Result<Decoder, Error> {
+    var d = EMPTY
+    var packet: [u8; >..<] = []
+    header(&mut d.reader, data, &mut packet, 1)?
+    if packet.len() < 30 { return Err(Error.Truncated) }
+    if bytes.get_u32le(&packet, 7) != 0 { return Err(Error.Unsupported) }
+    d.channels = packet[11] as u16
+    d.sample_rate = bytes.get_u32le(&packet, 12)
+    if d.channels == 0 || d.channels > 2 { return Err(Error.Unsupported) }
+    let small = packet[28] & 15
+    let large = packet[28] >> 4
+    if small < 6 || large > 13 || large < small || d.sample_rate == 0 || packet[29] & 1 == 0 { return Err(Error.BadHeader) }
+    d.small_bins = 1 << (small - 1)
+    d.large_bins = 1 << (large - 1)
+    header(&mut d.reader, data, &mut packet, 3)?
+    header(&mut d.reader, data, &mut packet, 5)?
+    var b = bits(&packet[7..packet.len()])
+    setup(&mut d, &mut b)?
+    d.start = d.reader
+    for i in 0..256 { d.db[i] = gain(i as i32) }
+    Ok(d)
+}
+
+pub fn rewind(d: &mut Decoder) {
+    d.reader = d.start
+    d.previous = 0
+    d.first_pair = true
+    d.frames = 0
+    d.at = 0
+    d.end = 0
+}
+
+fn block(d: &mut Decoder, packet: &[u8]) -> Result<(), Error> {
+    var b = bits(packet)
+    if get(&mut b, 1) != 0 { return Err(Error.BadHeader) }
+    let mode = get(&mut b, ilog(d.modes - 1))
+    if mode >= d.modes { return Err(Error.BadHeader) }
+    let n = if d.large[mode] { d.large_bins } else { d.small_bins }
+    // Neighbour flags are redundant because overlap is deferred until
+    // both adjacent block sizes are known.
+    if d.large[mode] { let _ = get(&mut b, 2) }
+    if b.failed { return Err(Error.Truncated) }
+    let m = &d.mappings[d.mapping[mode] as usize]
+    var shape: [[f32; MAX_BINS]; 2] = [[0.0; MAX_BINS]; 2]
+    var active: [bool; 2] = [false; 2]
+    let channels = d.channels as usize
+    for ch in 0..channels {
+        let f = m.floor[m.submap[ch]] as usize
+        active[ch] = curve(&mut b, &d.floors[f], &d.books, &d.db, &mut shape[ch][0..n])?
+    }
+    if m.steps != 0 && (active[0] || active[1]) { active = [true; 2] }
+    var spectrum: [f32; MAX_BINS * 2] = [0.0; MAX_BINS * 2]
+    for i in 0..m.count {
+        var ids: [usize; 2] = [0; 2]
+        var count: usize = 0
+        for ch in 0..channels {
+            if m.submap[ch] == i {
+                ids[count] = ch
+                count += 1
+            }
+        }
+        residues(&mut b, &d.books, &d.residues[m.residue[i] as usize], n, ids, count, active, &mut spectrum)
+    }
+    for step in (0..m.steps).rev() {
+        let mag = m.magnitude[step] as usize
+        let angle = 1 - mag
+        for i in 0..n {
+            let u = spectrum[i * 2 + mag]
+            let a = spectrum[i * 2 + angle]
+            let v = if u > 0.0 { u - a.abs() } else { u + a.abs() }
+            spectrum[i * 2 + mag] = if a > 0.0 { u } else { v }
+            spectrum[i * 2 + angle] = if a > 0.0 { v } else { u }
+        }
+    }
+    for ch in 0..channels { synth(d, &spectrum, &shape[ch][0..n], ch) }
+    var frames: usize = if d.previous == 0 { 0 } else { (d.previous + n) / 2 }
+    // A non-final page ending at the second audio packet can specify
+    // either a trimmed start or an absolute time offset (Vorbis I A.2).
+    d.at = 0
+    let gp = d.reader.granule
+    if d.reader.eos && gp != ogg.UNKNOWN {
+        if gp < d.frames { return Err(Error.BadHeader) }
+        frames = frames.min((gp - d.frames) as usize)
+    }
+    d.frames += frames as u64
+    if d.first_pair && d.previous != 0 {
+        d.first_pair = false
+        if !d.reader.eos && gp != ogg.UNKNOWN {
+            if gp > 0x7FFF_FFFF_FFFF_FFFF { return Err(Error.BadHeader) }
+            if gp < d.frames { d.at = ((d.frames - gp) as usize) * channels }
+            d.frames = gp
+        }
+    }
+    d.previous = n
+    d.end = frames * channels
+    Ok(())
+}
+
+// Keep the original file bytes available while the decoder is live.
+pub fn read(d: &mut Decoder, data: &[u8], out: &mut [f32]) -> Result<usize, Error> {
+    var packet: [u8; >..<] = []
+    let capacity = out.len() - out.len() % (d.channels as usize)
+    var i: usize = 0
+    while i < capacity {
+        if d.at == d.end {
+            if !ogg.next(&mut d.reader, data, &mut packet)? { break }
+            block(d, &packet)?
+            continue
+        }
+        let n = (capacity - i).min(d.end - d.at)
+        for k in 0..n { out[i + k] = d.pcm[d.at + k] }
+        i += n
+        d.at += n
+    }
+    Ok(i)
+}
+
+pub fn decode(data: &[u8], out: &mut [f32; >..]) -> Result<wav.Info, Error> {
+    var d = open(data)?
+    var block_pcm: [f32; 4096] = [0.0; 4096]
+    var pcm: [f32; >..] = []
+    loop {
+        let n = read(&mut d, data, &mut block_pcm)?
+        if n == 0 { break }
+        if n > wav.SAMPLES_MAX - pcm.len() || !pcm.try_reserve(n) { return Err(Error.Limit) }
+        pcm.extend(&block_pcm[0..n])
+    }
+    if pcm.len() == 0 { return Err(Error.BadHeader) }
+    if !out.try_reserve(pcm.len()) { return Err(Error.Limit) }
+    out.extend(&pcm)
+    Ok(wav.Info { sample_rate: d.sample_rate, channels: d.channels, frames: (pcm.len() / (d.channels as usize)) as u32 })
+}

@@ -1,0 +1,309 @@
+// ISO/IEC 11172-3 and 13818-3 MPEG Audio Layer III, including MPEG-2.5.
+// Keep the original byte slice available while using a Decoder. Positions
+// are offsets rather than borrowed pointers into the compressed input.
+use audio.wav
+use audio.wav.Error
+use bytes
+use crc16
+use str
+use math.scalar as math
+
+const CRC: [u16; 256] in flash = comptime crc16.build_table(0x8005)
+const RATES: [usize; 3] = [44100, 48000, 32000]
+const BITRATE: [usize; 15] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
+const LOW_RATE: [usize; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+
+struct Header {
+    channels: usize,
+    rate: usize,
+    index: usize,
+    granules: usize,
+    size: usize,
+    side_start: usize,
+    main: usize,
+    ms: bool,
+    intensity: bool,
+}
+
+fn parse_header(data: &[u8], at: usize) -> Result<Header, Error> {
+    if at > data.len() || data.len() - at < 4 { return Err(Error.Truncated) }
+    let h = bytes.get_u32be(data, at) as usize
+    let ver = (h >> 19) & 3
+    let rate_index = (h >> 10) & 3
+    let index = (h >> 12) & 15
+    if h >> 21 != 2047 || ver == 1 || ((h >> 17) & 3) != 1 || index == 15 || rate_index == 3 { return Err(Error.BadHeader) }
+    if index == 0 { return Err(Error.Unsupported) }
+    let mode = (h >> 6) & 3
+    let channels: usize = if mode == 3 { 1 } else { 2 }
+    let mpeg1 = ver == 3
+    let granules: usize = if mpeg1 { 2 } else { 1 }
+    let level: usize = if mpeg1 { 0 } else if ver == 2 { 1 } else { 2 }
+    let rate = RATES[rate_index] >> (level as u32)
+    let table = (rate_index + 3 * (2 - level)).max(1) - 1
+    let kbps = if mpeg1 { BITRATE[index] } else { LOW_RATE[index] }
+    let size = 72000 * granules * kbps / rate + ((h >> 9) & 1)
+    if size > data.len() - at { return Err(Error.Truncated) }
+    let side_start: usize = if (h & 65536) == 0 { 6 } else { 4 }
+    let main = side_start + if mpeg1 { 2 + 15 * channels } else { 1 + 8 * channels }
+    if main > size { return Err(Error.BadHeader) }
+    if side_start == 6 {
+        let c = crc16.compute(&CRC, 0xFFFF, &data[at + 2..at + 4])
+        if crc16.compute(&CRC, c, &data[at + 6..at + main]) != bytes.get_u16be(data, at + 4) {
+            return Err(Error.BadHeader)
+        }
+    }
+    Ok(Header { channels: channels, rate: rate, index: table, granules: granules, size: size, side_start: side_start, main: main, ms: mode == 1 && (h & 32) != 0, intensity: mode == 1 && (h & 16) != 0 })
+}
+
+pub struct Decoder {
+    pub sample_rate: u32,
+    pub channels: u16,
+    start: usize,
+    pos: usize,
+    end: usize,
+    skip: usize,
+    stop: usize,
+    decoded: usize,
+    pcm: [f32; 2304],
+    at: usize,
+    used: usize,
+    filters: Filters,
+    history: [History; 2],
+    // Up to 511 prior bytes and a 1441-byte frame.
+    reservoir: [u8; 2048],
+    saved: usize,
+}
+
+fn tag(data: &[u8], at: usize, name: &[u8]) -> bool {
+    at <= data.len() && name.len() <= data.len() - at && str.eq(&data[at..at + name.len()], name)
+}
+
+pub fn open(data: &[u8]) -> Result<Decoder, Error> {
+    var start: usize = 0
+    while tag(data, start, "ID3") {
+        if data.len() - start < 10 { return Err(Error.Truncated) }
+        var n: usize = 0
+        for i in 6..10 {
+            let b = data[start + i] as usize
+            if b >= 128 { return Err(Error.BadHeader) }
+            n = n * 128 + b
+        }
+        if data[start + 3] == 4 && (data[start + 5] & 16) != 0 { n += 10 }
+        start += 10
+        if n > data.len() - start { return Err(Error.Truncated) }
+        start += n
+    }
+    var end = data.len()
+    if end >= 128 && tag(data, end - 128, "TAG") { end -= 128 }
+    let h = parse_header(data, start)?
+    var skip: usize = 0
+    var stop: usize = 0
+    // A Xing/Info frame is metadata, not audio. Read LAME delay and
+    // padding only when both the frame count and encoder tag are present.
+    let first = &data[start..start + h.size]
+    var p = h.main
+    // LAME writes Xing at the unprotected offset even with a CRC.
+    if h.side_start == 6 && (tag(first, p - 2, "Xing") || tag(first, p - 2, "Info")) { p -= 2 }
+    if tag(first, p, "Xing") || tag(first, p, "Info") {
+        start += h.size
+        if first.len() - p < 8 { return Err(Error.Truncated) }
+        let flags = bytes.get_u32be(first, p + 4)
+        p += 8
+        if (flags & 1) != 0 {
+            if first.len() - p < 4 { return Err(Error.Truncated) }
+            let count = bytes.get_u32be(first, p) as usize
+            p += 4
+            if (flags & 2) != 0 { p += 4 }
+            if (flags & 4) != 0 { p += 100 }
+            if (flags & 8) != 0 { p += 4 }
+            if p + 24 <= first.len() && (tag(first, p, "LAME") || tag(first, p, "Lavc") || tag(first, p, "Lavf")) {
+                let delay = (bytes.get_u16be(first, p + 21) >> 4) as usize
+                let pad = (bytes.get_u16be(first, p + 22) & 4095) as usize
+                let samples = count * h.granules * 576
+                if pad >= 529 && delay + pad < samples {
+                    skip = delay + 529
+                    stop = samples - pad + 529
+                }
+            }
+        }
+    }
+    if start >= end { return Err(Error.Truncated) }
+    Ok(Decoder {
+        sample_rate: h.rate as u32, channels: h.channels as u16,
+        start: start, pos: start, end: end, skip: skip, stop: stop,
+        decoded: 0, pcm: [0.0; 2304], at: 0, used: 0, filters: filters(),
+        history: [ZERO_HISTORY; 2], reservoir: [0; 2048], saved: 0,
+    })
+}
+
+pub fn rewind(d: &mut Decoder) {
+    d.pos = d.start
+    d.decoded = 0
+    d.at = 0
+    d.used = 0
+    d.history = [ZERO_HISTORY; 2]
+    d.saved = 0
+}
+
+const PAN: [f32; 7] = [0.0, 0.21132487, 0.36602540, 0.5, 0.63397460, 0.78867513, 1.0]
+
+fn stereo(h: &Header, s: &Bands, lsf: usize, x: &mut [[f32; 576]; 2]) {
+    // Intensity coding starts above the last nonzero right-channel line
+    // in each window. Mid/side applies to all remaining bands.
+    var first: [usize; 3] = [0; 3]
+    let windows: usize = if s.count == 22 { 1 } else { 3 }
+    if h.intensity {
+        var k: usize = 0
+        for i in 0..s.count {
+            for _ in 0..s.widths[i] as usize {
+                if x[1][k] != 0.0 { first[i % windows] = i + 1 }
+                k += 1
+            }
+        }
+        if s.long > 0 {
+            let high = first[0].max(first[1]).max(first[2])
+            first = [high; 3]
+        }
+    }
+    var k: usize = 0
+    for i in 0..s.count {
+        var pos = s.pos[i]
+        let top = first[i % windows]
+        if i >= s.count - windows {
+            pos = if i - windows < top { if h.granules == 2 { 3 } else { 0 } } else { s.pos[i - windows] }
+        }
+        let intensity = h.intensity && i >= top && pos < (if h.granules == 2 { 7 } else { 64 })
+        var l: f32 = 1.0
+        var r: f32 = 1.0
+        if intensity {
+            if h.granules == 2 {
+                l = PAN[pos]
+                r = 1.0 - l
+            } else {
+                let gain = math.exp2(-0.25 * (((pos + 1) / 2 * (lsf + 1)) as f32))
+                if pos % 2 == 0 { r = gain } else { l = gain }
+            }
+        }
+        for _ in 0..s.widths[i] as usize {
+            let a = x[0][k]
+            let b = x[1][k]
+            if intensity {
+                x[0][k] = a * l
+                x[1][k] = a * r
+            } else if h.ms {
+                x[0][k] = (a + b) * 0.70710678
+                x[1][k] = (a - b) * 0.70710678
+            }
+            k += 1
+        }
+    }
+}
+
+fn reorder(x: &mut [f32; 576], s: &Bands) {
+    var tmp: [f32; 576] = [0.0; 576]
+    var offset: usize = 0
+    for i in 0..s.long { offset += s.widths[i] as usize }
+    for i in (s.long..s.count).step_by(3) {
+        let n = s.widths[i] as usize
+        for j in 0..n {
+            for w in 0..3 {
+                tmp[3 * j + w] = x[offset + w * n + j]
+            }
+        }
+        for j in 0..3 * n { x[offset + j] = tmp[j] }
+        offset += 3 * n
+    }
+}
+
+fn frame(d: &mut Decoder, data: &[u8]) -> Result<(), Error> {
+    let h = parse_header(data, d.pos)?
+    if h.channels != d.channels as usize || h.rate != d.sample_rate as usize { return Err(Error.Unsupported) }
+    let source = &data[d.pos..d.pos + h.size]
+    var b = Bits { pos: h.side_start * 8, end: h.main * 8, bad: false }
+    let mpeg1 = h.granules == 2
+    let back = take(&mut b, source, if mpeg1 { 9 } else { 8 })
+    if back > d.saved { return Err(Error.BadHeader) }
+    var reuse: [usize; 2] = [0; 2]
+    if mpeg1 {
+        let _ = take(&mut b, source, 7 - 2 * h.channels)
+        for ch in 0..h.channels { reuse[ch] = take(&mut b, source, 4) }
+    } else {
+        let _ = take(&mut b, source, h.channels)
+    }
+    let length = back + h.size - h.main
+    for i in 0..back { d.reservoir[i] = d.reservoir[d.saved - back + i] }
+    for i in h.main..h.size { d.reservoir[back + i - h.main] = source[i] }
+    var band = [EMPTY_BANDS; 2]
+    var bits = Bits { pos: 0, end: 0, bad: false }
+    for gr in 0..h.granules {
+        var x: [[f32; 576]; 2] = [[0.0; 576]; 2]
+        var kinds: [usize; 2] = [0; 2]
+        var mixed: [usize; 2] = [0; 2]
+        var lsf: usize = 0
+        for ch in 0..h.channels {
+            let g = side(&mut b, source, mpeg1)?
+            bits.end += g.length
+            if bits.end > length * 8 { return Err(Error.Truncated) }
+            scales(&mut band[ch], &mut bits, &d.reservoir, &g, h.index, if gr == 1 { reuse[ch] } else { 0 }, h.intensity && ch == 1)
+            unpack(&mut bits, &d.reservoir, &g, &band[ch], &mut x[ch])?
+            kinds[ch] = g.kind
+            if g.mixed { mixed[ch] = if h.rate == 8000 { 4 } else { 2 } }
+            lsf = g.compress % 2
+        }
+        if h.ms || h.intensity { stereo(&h, &band[1], lsf, &mut x) }
+        for ch in 0..h.channels {
+            if kinds[ch] == 2 { reorder(&mut x[ch], &band[ch]) }
+            hybrid(&mut d.history[ch], &d.filters, &mut x[ch], kinds[ch], mixed[ch])
+            synthesis(&mut d.history[ch], &d.filters, &x[ch], &mut d.pcm[gr * 576 * h.channels + ch..2304], h.channels)
+        }
+    }
+    let keep = (length - (bits.pos + 7) / 8).min(511)
+    for i in 0..keep { d.reservoir[i] = d.reservoir[length - keep + i] }
+    d.saved = keep
+    let count = 576 * h.granules
+    d.at = (d.skip.max(d.decoded) - d.decoded).min(count) * h.channels
+    d.used = count * h.channels
+    if d.stop != 0 { d.used = d.used.min((d.stop - d.decoded) * h.channels) }
+    d.decoded += count
+    d.pos += h.size
+    Ok(())
+}
+
+pub fn read(d: &mut Decoder, data: &[u8], out: &mut [f32]) -> Result<usize, Error> {
+    let channels = d.channels as usize
+    if channels < 1 || channels > 2 || data.len() < d.end { return Err(Error.BadHeader) }
+    let limit = out.len() - out.len() % channels
+    var written: usize = 0
+    while written < limit {
+        if d.at >= d.used {
+            if d.stop != 0 && d.decoded >= d.stop { break }
+            if d.pos >= d.end {
+                if d.stop > d.decoded { return Err(Error.Truncated) }
+                break
+            }
+            frame(d, &data[0..d.end])?
+            continue
+        }
+        let n = (d.used - d.at).min(limit - written)
+        for i in 0..n { out[written + i] = d.pcm[d.at + i] }
+        written += n
+        d.at += n
+    }
+    Ok(written)
+}
+
+pub fn decode(data: &[u8], out: &mut [f32; >..]) -> Result<wav.Info, Error> {
+    var d = open(data)?
+    var pcm: [f32; >..] = []
+    var buf: [f32; 2304] = [0.0; 2304]
+    loop {
+        let n = read(&mut d, data, &mut buf)?
+        if n == 0 { break }
+        if n > wav.SAMPLES_MAX - pcm.len() || !pcm.try_reserve(n) { return Err(Error.Limit) }
+        pcm.extend(&buf[0..n])
+    }
+    if pcm.len() == 0 { return Err(Error.BadHeader) }
+    if !out.try_reserve(pcm.len()) { return Err(Error.Limit) }
+    out.extend(&pcm)
+    Ok(wav.Info { sample_rate: d.sample_rate, channels: d.channels, frames: (pcm.len() / d.channels as usize) as u32 })
+}

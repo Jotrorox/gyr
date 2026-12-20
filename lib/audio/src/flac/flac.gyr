@@ -1,0 +1,121 @@
+// Native FLAC bitstream (RFC 9639). All I/O is through byte slices.
+// Decode one frame at a time, retaining only its unconsumed samples.
+use audio.wav
+use audio.wav.Error
+use bytes
+use str
+
+const MAX_BLOCK: usize = 65535
+
+// Frame CRC-16, x^16 + x^15 + x^2 + 1, non-reflected, initial state 0.
+fn crc_table() -> [u16; 256] {
+    var table: [u16; 256] = [0; 256]
+    for i in 0..256 {
+        var c = (i as u16) << 8
+        for _ in 0..8 {
+            c = if c & 0x8000 != 0 { (c << 1) ^ 0x8005 } else { c << 1 }
+        }
+        table[i] = c
+    }
+    table
+}
+
+const CRC16: [u16; 256] in flash = comptime crc_table()
+
+fn crc16(data: &[u8]) -> u16 {
+    var c: u16 = 0
+    for b in data { c = (c << 8) ^ CRC16[((c >> 8) as u8 ^ b) as usize] }
+    c
+}
+
+pub struct Decoder {
+    pub sample_rate: u32,
+    pub channels: u16,
+    depth: u32,
+    min_block: usize,
+    max_block: usize,
+    total: u64,
+    first: usize,
+    pos: usize,
+    number: u64,
+    decoded: u64,
+    next: usize,
+    end: usize,
+    pcm: [f32; MAX_BLOCK * 2],
+}
+
+pub fn open(data: &[u8]) -> Result<Decoder, Error> {
+    if data.len() < 42 { return Err(Error.Truncated) }
+    if !str.eq(&data[0..4], "fLaC") || (bytes.get_u32be(data, 4) & 0x7FFFFFFF) != 34 { return Err(Error.BadHeader) }
+    let low = bytes.get_u16be(data, 8) as usize
+    let high = bytes.get_u16be(data, 10) as usize
+    let info = bytes.get_u64be(data, 18)
+    let rate = (info >> 44) as u32
+    let channels = ((info >> 41) & 7) as u16 + 1
+    let depth = ((info >> 36) & 31) as u32 + 1
+    if low < 16 || low > high || depth < 4 { return Err(Error.BadHeader) }
+    if rate == 0 || channels > 2 { return Err(Error.Unsupported) }
+
+    var pos: usize = 42
+    var last = data[4] & 128 != 0
+    while !last {
+        if data.len() - pos < 4 { return Err(Error.Truncated) }
+        let kind = data[pos] & 127
+        if kind == 0 || kind == 127 { return Err(Error.BadHeader) }
+        last = data[pos] & 128 != 0
+        let n = (bytes.get_u32be(data, pos) & 0xFFFFFF) as usize
+        pos += 4
+        if n > data.len() - pos { return Err(Error.Truncated) }
+        pos += n
+    }
+    if pos == data.len() { return Err(Error.Truncated) }
+    Ok(Decoder {
+        sample_rate: rate, channels: channels, depth: depth,
+        min_block: low, max_block: high, total: info & 0xFFFFFFFFF,
+        first: pos, pos: pos, number: 0, decoded: 0, next: 0, end: 0,
+        pcm: [0.0; MAX_BLOCK * 2],
+    })
+}
+
+pub fn rewind(d: &mut Decoder) {
+    d.pos = d.first
+    d.number = 0
+    d.decoded = 0
+    d.next = 0
+    d.end = 0
+}
+
+// Supply the same data slice on each call. The count is in interleaved
+// samples. An incomplete frame at the end of out remains untouched.
+pub fn read(d: &mut Decoder, data: &[u8], out: &mut [f32]) -> Result<usize, Error> {
+    let stride = d.channels as usize
+    if stride != 1 && stride != 2 || d.pos > data.len() { return Err(Error.BadHeader) }
+    let space = out.len() - out.len() % stride
+    var at: usize = 0
+    while at < space {
+        if d.next == d.end {
+            if d.pos == data.len() { break }
+            frame(d, data)?
+        }
+        let n = (space - at).min(d.end - d.next)
+        for i in 0..n { out[at + i] = d.pcm[d.next + i] }
+        at += n
+        d.next += n
+    }
+    Ok(at)
+}
+
+// Verify the whole stream before appending anything to the caller's array.
+pub fn decode(data: &[u8], out: &mut [f32; >..]) -> Result<wav.Info, Error> {
+    var d = open(data)?
+    if d.total * (d.channels as u64) > wav.SAMPLES_MAX as u64 { return Err(Error.Limit) }
+    var pcm: [f32; >..] = []
+    while d.pos < data.len() {
+        frame(&mut d, data)?
+        if d.end > wav.SAMPLES_MAX - pcm.len() || !pcm.try_reserve(d.end) { return Err(Error.Limit) }
+        pcm.extend(&d.pcm[0..d.end])
+    }
+    if !out.try_reserve(pcm.len()) { return Err(Error.Limit) }
+    out.extend(&pcm)
+    Ok(wav.Info { sample_rate: d.sample_rate, channels: d.channels, frames: d.decoded as u32 })
+}

@@ -1,0 +1,132 @@
+// Ogg framing for a single logical audio stream (RFC 3533). The reader
+// retains offsets only. Supply the same byte slice on each call.
+use bytes
+use str
+use audio.wav.Error
+
+pub const UNKNOWN: u64 = 0xFFFF_FFFF_FFFF_FFFF
+pub const PACKET_MAX: usize = 16 * 1024 * 1024
+pub struct Reader {
+    serial: u32,
+    seq: u32,
+    page: usize,
+    lace: usize,
+    body: usize,
+    pos: usize,
+    last: usize,
+    pub granule: u64,
+    pub eos: bool,
+}
+pub const EMPTY: Reader = Reader { serial: 0, seq: 0, page: 0, lace: 0, body: 0, pos: 0, last: 0, granule: UNKNOWN, eos: false }
+pub fn reader() -> Reader { EMPTY }
+
+fn crc(page: &[u8]) -> u32 {
+    var c: u32 = 0
+    for i, b in page {
+        if i < 22 || i >= 26 { c = c ^ ((b as u32) << 24) }
+        for _ in 0..8 {
+            c = if (c >> 31) != 0 { (c << 1) ^ 0x04C11DB7 } else { c << 1 }
+        }
+    }
+    c
+}
+
+fn start(r: &mut Reader, data: &[u8], continued: bool) -> Result<(), Error> {
+    let p = r.pos
+    if p > data.len() || data.len() - p < 27 { return Err(Error.Truncated) }
+    if !str.eq(&data[p..p + 4], "OggS") || data[p + 4] != 0 { return Err(Error.BadHeader) }
+    let flags = data[p + 5]
+    if flags > 7 || ((flags & 1) != 0) != continued || ((flags & 2) != 0) != (p == 0) { return Err(Error.BadHeader) }
+    let serial = bytes.get_u32le(data, p + 14)
+    if p == 0 { r.serial = serial }
+    if serial != r.serial || bytes.get_u32le(data, p + 18) != r.seq { return Err(Error.BadHeader) }
+    r.page = p
+    r.lace = p + 27
+    r.body = r.lace + data[p + 26] as usize
+    if r.body > data.len() { return Err(Error.Truncated) }
+    var end = r.body
+    r.last = 0
+    for i in r.lace..r.body {
+        end += data[i] as usize
+        if data[i] < 255 { r.last = i }
+    }
+    if end > data.len() { return Err(Error.Truncated) }
+    if bytes.get_u32le(data, p + 22) != crc(&data[p..end]) { return Err(Error.BadHeader) }
+    if (flags & 4) != 0 && (r.last == 0 || r.last + 1 != r.body || end != data.len()) { return Err(Error.BadHeader) }
+    r.pos = r.body
+    r.seq = r.seq +% 1
+    Ok(())
+}
+
+pub fn next(r: &mut Reader, data: &[u8], packet: &mut [u8; >..<]) -> Result<bool, Error> {
+    packet.clear()
+    if r.eos { return Ok(false) }
+    loop {
+        if r.lace == r.body {
+            start(r, data, packet.len() != 0)?
+            continue
+        }
+        if r.body > data.len() || r.pos > data.len() { return Err(Error.Truncated) }
+        let i = r.lace
+        let n = data[i] as usize
+        if n > data.len() - r.pos { return Err(Error.Truncated) }
+        if packet.len() + n > PACKET_MAX || !packet.try_reserve(n) { return Err(Error.Limit) }
+        packet.extend(&data[r.pos..r.pos + n])
+        r.pos += n
+        r.lace += 1
+        if n < 255 {
+            r.granule = if i == r.last { bytes.get_u64le(data, r.page + 6) } else { UNKNOWN }
+            r.eos = r.lace == r.body && (data[r.page + 5] & 4) != 0
+            return Ok(true)
+        }
+    }
+}
+
+pub struct Writer {
+    serial: u32,
+    seq: u32,
+    done: bool,
+}
+
+pub fn writer(serial: u32) -> Writer { Writer { serial: serial, seq: 0, done: false } }
+
+fn word(b: &mut [u8], i: usize, v: u32) {
+    for k in 0..4 { b[i + k] = (v >> (8 * k)) as u8 }
+}
+
+// Emit complete pages, including the zero-length terminator required
+// for packets whose length is an exact multiple of 255.
+pub fn put(w: &mut Writer, packet: &[u8], granule: u64, last: bool, out: &mut [u8; >..]) -> Result<(), Error> {
+    if w.done { return Err(Error.BadHeader) }
+    if packet.len() > PACKET_MAX { return Err(Error.Limit) }
+    var pos: usize = 0
+    loop {
+        let remain = packet.len() - pos
+        let complete = remain < 65025
+        let n = remain.min(65025)
+        let segs = (remain / 255 + 1).min(255)
+        let size = 27 + segs + n
+        if !out.try_reserve(size) { return Err(Error.Limit) }
+        let p = out.len()
+        out.extend("OggS")
+        out.push(0)
+        var flags: u8 = if w.seq == 0 { 2 } else if pos > 0 { 1 } else { 0 }
+        if last && complete { flags = flags | 4 }
+        out.push(flags)
+        let gp = if complete { granule } else { UNKNOWN }
+        for i in 0..8 { out.push((gp >> (i * 8)) as u8) }
+        for _ in 0..12 { out.push(0) }
+        word(out, p + 14, w.serial)
+        word(out, p + 18, w.seq)
+        out.push(segs as u8)
+        for i in 0..segs { out.push((remain - i * 255).min(255) as u8) }
+        out.extend(&packet[pos..pos + n])
+        let sum = crc(&out[p..p + size])
+        word(out, p + 22, sum)
+        w.seq = w.seq +% 1
+        if complete { break }
+        pos += n
+    }
+    w.done = last
+    Ok(())
+}

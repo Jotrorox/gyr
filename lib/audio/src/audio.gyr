@@ -1,6 +1,7 @@
 // audio: Raylib-style game audio (WAV loading, multi-voice playback, music,
-// volume, pitch, panning, looping) and a queue for audio.stream or
-// caller-decoded PCM. Device output uses CoreAudio, waveOut or SDL3.
+// volume, pitch, panning, looping), master effects and a stereo PCM queue.
+// See audio.record for microphone input, audio.stream for WAV streaming,
+// and audio.codec and audio.music for pure Gyr compressed audio.
 //
 //     var a = audio.open()?
 //     let sfx = audio.load_wav(&mut a, "hit.wav")?
@@ -13,6 +14,7 @@ use os.file
 use audio.wav
 use audio.device
 pub use audio.mixer.{NO_VOICE, Sound, Voice}
+pub use audio.effects.{Effects, BYPASS, MAX_DELAY_FRAMES}
 
 pub enum Error {
     Unsupported,
@@ -106,6 +108,7 @@ pub fn set_pitch(a: &mut Audio, v: Voice, pitch: f32) { device.set_pitch(&mut a.
 pub fn set_pan(a: &mut Audio, v: Voice, pan: f32) { device.set_pan(&mut a.dev, v, pan) }
 pub fn set_looping(a: &mut Audio, v: Voice, looping: bool) { device.set_looping(&mut a.dev, v, looping) }
 pub fn set_master_volume(a: &mut Audio, volume: f32) { device.set_master_volume(&mut a.dev, volume) }
+pub fn set_effects(a: &mut Audio, fx: Effects) { device.set_effects(&mut a.dev, fx) }
 
 // Stream interleaved stereo at OUTPUT_RATE alongside voices. Returns the
 // sample count accepted. Retry the remainder on the next update.

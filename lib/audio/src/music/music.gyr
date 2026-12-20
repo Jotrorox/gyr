@@ -1,0 +1,113 @@
+// Stream a compressed file on the game thread. The mixer callback never
+// enters the decoder. Keep one current frame and a block of lookahead.
+use audio
+use audio.codec
+use audio.stream
+
+const RATE: u64 = audio.OUTPUT_RATE as u64
+const BLOCK: usize = 2048
+
+pub affine struct Track {
+    reader: codec.Reader,
+    stride: usize,
+    rate: u64,
+    phase: u64,
+    current: (f32, f32),
+    first: (f32, f32),
+    buf: [f32; BLOCK],
+    at: usize,
+    end: usize,
+    pub volume: f32,
+    pub looping: bool,
+}
+
+pub fn open(path: &[u8]) -> Result<Track, codec.Error> {
+    let reader = codec.open(path)?
+    let stride = codec.channels(&reader) as usize
+    let rate = codec.sample_rate(&reader) as u64
+    var t = Track {
+        reader: reader, stride: stride, rate: rate, phase: 0,
+        current: (0.0, 0.0), first: (0.0, 0.0), buf: [0.0; BLOCK],
+        at: 0, end: 0, volume: 1.0, looping: false,
+    }
+    match prime(&mut t) {
+        Ok(_) => Ok(t),
+        Err(e) => {
+            close(t)
+            Err(e)
+        }
+    }
+}
+
+pub fn close(t: Track) {
+    let Track { reader, stride: _, rate: _, phase: _, current: _, first: _, buf: _, at: _, end: _, volume: _, looping: _ } = t
+    codec.close(reader)
+}
+
+fn refill(t: &mut Track) -> Result<(), codec.Error> {
+    t.at = 0
+    t.end = codec.read(&mut t.reader, &mut t.buf)?
+    Ok(())
+}
+
+fn peek(t: &Track) -> (f32, f32) {
+    (t.buf[t.at], t.buf[t.at + t.stride - 1])
+}
+
+fn advance(t: &mut Track) -> Result<(), codec.Error> {
+    t.current = peek(t)
+    t.at += t.stride
+    if t.at == t.end { refill(t)? }
+    Ok(())
+}
+
+fn prime(t: &mut Track) -> Result<(), codec.Error> {
+    refill(t)?
+    if t.end == 0 { return Err(codec.Error.Invalid) }
+    advance(t)?
+    t.first = t.current
+    Ok(())
+}
+
+pub fn rewind(t: &mut Track) -> Result<(), codec.Error> {
+    codec.rewind(&mut t.reader)?
+    t.phase = 0
+    prime(t)
+}
+
+pub fn finished(t: &Track) -> bool { !t.looping && t.end == 0 && t.phase >= RATE }
+
+// Keep fractional phase across reads and loop boundaries. At EOF the
+// last frame interpolates toward the first only if looping is enabled.
+pub fn read(t: &mut Track, out: &mut [f32]) -> Result<usize, codec.Error> {
+    if out.len() < 2 || finished(t) { return Ok(0) }
+    // Looping was enabled after the last non-looping read reached EOF.
+    if t.phase >= RATE { rewind(t)? }
+    var k: usize = 0
+    while k + 1 < out.len() {
+        let (l, r) = t.current
+        let (l1, r1) = if t.end > 0 { peek(t) } else if t.looping { t.first } else { t.current }
+        let frac = t.phase as f32 / (RATE as f32)
+        out[k] = (l + (l1 - l) * frac) * t.volume
+        out[k + 1] = (r + (r1 - r) * frac) * t.volume
+        k += 2
+        t.phase += t.rate
+        while t.phase >= RATE {
+            if t.end > 0 {
+                advance(t)?
+            } else if t.looping {
+                codec.rewind(&mut t.reader)?
+                prime(t)?
+            } else {
+                return Ok(k)
+            }
+            t.phase -= RATE
+        }
+    }
+    Ok(k)
+}
+
+pub fn pump(t: &mut Track, a: &mut audio.Audio) -> Result<usize, codec.Error> {
+    var buf: [f32; BLOCK] = [0.0; BLOCK]
+    stream.fill_queue<codec.Error>(a, &mut buf, fn(out: &mut [f32]) -> Result<usize, codec.Error> { read(t, out) })
+}

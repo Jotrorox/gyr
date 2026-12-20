@@ -1,0 +1,42 @@
+use audio.record
+use audio.wav
+
+#[test]
+fn record_drains_in_order_and_reports_overflow() {
+    var r = record.buffered().unwrap()
+    var buf: [f32; record.CAPACITY] = [0.25; record.CAPACITY]
+    assert(record.read(&mut r, &mut buf) == 0)
+    assert(record.feed(&mut r, &buf) == record.CAPACITY)
+    match record.buffered() {
+        Err(record.Error.Busy) => {}
+        Err(_) => assert(false),
+        Ok(other) => {
+            record.close(other)
+            assert(false)
+        }
+    }
+    assert(record.read(&mut r, &mut buf[0..2]) == 2)
+    let tail: [f32; 3] = [-1.0, 0.5, 0.75]
+    assert(record.feed(&mut r, &tail) == 2)
+    assert(record.available(&r) == record.CAPACITY)
+    assert(record.dropped(&r) == 1)
+    assert(record.read(&mut r, &mut buf) == record.CAPACITY)
+    assert(buf[record.CAPACITY - 3] == 0.25)
+    assert(buf[record.CAPACITY - 2] == -1.0 && buf[record.CAPACITY - 1] == 0.5)
+    assert(record.available(&r) == 0 && !record.failed(&r))
+    record.close(r)
+
+    var next = record.buffered().unwrap()
+    assert(record.dropped(&next) == 0 && record.available(&next) == 0)
+    assert(record.feed(&mut next, &tail) == 3)
+    assert(record.read(&mut next, &mut buf) == 3)
+    assert(buf[0] == -1.0 && buf[2] == 0.75 && buf[3] == 0.25)
+    record.close(next)
+
+    var encoded: [u8; >..] = []
+    wav.encode_pcm16(record.SAMPLE_RATE, 1, &buf[0..3], &mut encoded).unwrap()
+    var samples: [f32; >..] = []
+    let info = wav.decode(&encoded, &mut samples).unwrap()
+    assert(info.channels == 1 && info.sample_rate == record.SAMPLE_RATE)
+    assert(samples.len() == 3 && samples[0] < -0.99 && samples[2] > 0.74)
+}

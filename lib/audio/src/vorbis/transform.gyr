@@ -1,0 +1,85 @@
+use math.scalar as math
+
+// DCT-IV by a phase rotation either side of a zero-padded, positive-sign
+// radix-2 FFT. Both the forward and inverse MDCT use this same transform.
+fn dct4(x: &mut [f32]) {
+    let n = x.len()
+    let size = n * 2
+    let scale = math.PI / (size as f32)
+    var re: [f32; MAX_BINS * 2] = [0.0; MAX_BINS * 2]
+    var im: [f32; MAX_BINS * 2] = [0.0; MAX_BINS * 2]
+    var rev: usize = 0
+    for i in 0..n {
+        let (s, c) = math.sincos(scale * (i as f32))
+        re[rev] = c * x[i]
+        im[rev] = s * x[i]
+        var bit = n
+        while rev & bit != 0 {
+            rev -= bit
+            bit = bit >> 1
+        }
+        rev += bit
+    }
+    var step: usize = 1
+    while step < size {
+        for k in 0..step {
+            let (s, c) = math.sincos(math.PI * ((k as f32) / (step as f32)))
+            var i = k
+            while i < size {
+                let j = i + step
+                let u = c * re[j] - s * im[j]
+                let v = s * re[j] + c * im[j]
+                re[j] = re[i] - u
+                im[j] = im[i] - v
+                re[i] += u
+                im[i] += v
+                i += 2 * step
+            }
+        }
+        step *= 2
+    }
+    for k in 0..n {
+        let (s, c) = math.sincos(scale * ((k as f32) + 0.5))
+        x[k] = re[k] * c - im[k] * s
+    }
+}
+
+fn window(i: usize, n: usize) -> f32 {
+    let s = math.sin(math.HALF_PI * ((i as f32) + 0.5) / (n as f32))
+    math.sin(math.HALF_PI * s * s)
+}
+
+// The interval between block centres includes only the middle overlap
+// when sizes match. A long-to-short or short-to-long transition also
+// includes an unwindowed portion of the longer block.
+fn synth(d: &mut Decoder, spectrum: &[f32], shape: &[f32], channel: usize) {
+    let n = shape.len()
+    var x: [f32; MAX_BINS] = [0.0; MAX_BINS]
+    for i in 0..n { x[i] = spectrum[2 * i + channel] * shape[i] }
+    dct4(&mut x[0..n])
+    let previous = d.previous
+    let overlap = previous.min(n)
+    let start = (previous - overlap) / 2
+    let end = start + overlap
+    let frames = (previous + n) / 2
+    if previous != 0 {
+        for i in 0..frames {
+            var v: f32 = 0.0
+            if i < end {
+                v = d.tail[channel][i]
+                if i >= start { v *= window(end - 1 - i, overlap) }
+            }
+            if i >= start {
+                let j = i + n - frames
+                var now = if j < n / 2 { x[n / 2 + j] } else { -x[n - 1 - (j - n / 2)] }
+                if i < end { now *= window(i - start, overlap) }
+                v += now
+            }
+            d.pcm[i * (d.channels as usize) + channel] = v
+        }
+    }
+    for i in 0..n / 2 {
+        d.tail[channel][i] = -x[n / 2 - 1 - i]
+        d.tail[channel][i + n / 2] = -x[i]
+    }
+}

@@ -1,0 +1,111 @@
+use audio.codec
+use audio.wav
+use os.temp
+use os.file
+use math.scalar as math
+use str
+
+// Generate a 1 kHz tone. A quiet right channel tests interleaving and
+// lets the lossy codecs introduce some channel leakage.
+fn roundtrip(kind: codec.Format, signature: &[u8]) {
+    var path: [u8; >..] = []
+    let f = temp.create_file("gyr-codec-test-", &mut path).unwrap()
+    file.close(f).unwrap()
+    var pcm: [f32; 9600] = [0.0; 9600]
+    for i in 0..4800 {
+        pcm[i * 2] = 0.5 * math.sin((i % 48) as f32 * math.PI / 24.0)
+    }
+    codec.write(&path, kind, 48000, 2, &pcm).unwrap()
+    var data: [u8; >..] = []
+    file.read_to(&path, &mut data).unwrap()
+    var r = codec.open(&path).unwrap()
+    assert(codec.format(&r) == kind)
+    assert(codec.channels(&r) == 2 && codec.sample_rate(&r) == 48000)
+    var odd: [f32; 5] = [7.0; 5]
+    assert(codec.read(&mut r, &mut odd).unwrap() == 4 && odd[4] == 7.0)
+    codec.rewind(&mut r).unwrap()
+    var again: [f32; 4] = [0.0; 4]
+    assert(codec.read(&mut r, &mut again).unwrap() == 4)
+    for i in 0..4 { assert(again[i] == odd[i]) }
+    codec.close(r)
+    file.remove(&path).unwrap()
+    if signature.len() > 0 { assert(str.eq(&data[0..signature.len()], signature)) }
+    var out: [f32; >..] = [3.0]
+    let info = codec.decode(&data, &mut out).unwrap()
+    assert(info.channels == 2 && info.sample_rate == 48000)
+    assert(info.frames == 4800 && out.len() == 1 + (info.frames as usize) * 2)
+    assert(out[0] == 3.0)
+    var left: f32 = 0.0
+    var right: f32 = 0.0
+    for i in 0..4800 {
+        left += out[i * 2 + 1].abs()
+        right += out[i * 2 + 2].abs()
+    }
+    assert(left > 1000.0 && left < 2000.0 && right < 100.0)
+    if kind == codec.Format.Flac {
+        for i in 0..pcm.len() { assert((out[i + 1] - pcm[i]).abs() < 0.00005) }
+    }
+}
+
+#[test]
+fn flac_roundtrip() { roundtrip(codec.Format.Flac, "fLaC") }
+#[test]
+fn mp3_roundtrip() { roundtrip(codec.Format.Mp3, "") }
+#[test]
+fn vorbis_roundtrip() { roundtrip(codec.Format.Vorbis, "OggS") }
+#[test]
+fn opus_roundtrip() { roundtrip(codec.Format.Opus, "OggS") }
+
+#[test]
+fn codec_rejects_bad_inputs() {
+    var out: [f32; >..] = [1.0]
+    assert(codec.decode("fLaC", &mut out).is_err())
+    assert(codec.decode("ID3", &mut out).is_err())
+    assert(codec.decode("OggS", &mut out).is_err())
+    assert(codec.decode_file("bad\0path", &mut out).is_err())
+    var wav_data: [u8; >..] = []
+    wav.encode_pcm16(44100, 1, &out, &mut wav_data).unwrap()
+    assert(codec.decode(&wav_data, &mut out).is_err())
+    assert(out.len() == 1 && out[0] == 1.0)
+    assert(codec.write("", codec.Format.Flac, 0, 1, &out).is_err())
+    assert(codec.write("", codec.Format.Flac, 44100, 2, &out).is_err())
+    assert(codec.write("", codec.Format.Flac, 44100, 3, &out).is_err())
+}
+
+#[test]
+fn incremental_flac_clips_and_rejects_partial_frames() {
+    var path: [u8; >..] = []
+    let f = temp.create_file("gyr-write-", &mut path).unwrap()
+    file.close(f).unwrap()
+    var w = codec.create(&path, codec.Format.Flac, 44100, 2).unwrap()
+    let pcm: [f32; 4] = [-1.25, 1.25, 0.25, -0.5]
+    assert(codec.append(&mut w, &pcm[0..1]).is_err())
+    codec.append(&mut w, &pcm[0..2]).unwrap()
+    codec.append(&mut w, &pcm[2..4]).unwrap()
+    codec.finish(w).unwrap()
+    var out: [f32; >..] = []
+    let info = codec.decode_file(&path, &mut out).unwrap()
+    file.remove(&path).unwrap()
+    assert(info.frames == 2 && info.channels == 2 && info.sample_rate == 44100)
+    assert(out[0] < -0.99 && out[1] > 0.99)
+    assert((out[2] - 0.25).abs() < 0.00005 && (out[3] + 0.5).abs() < 0.00005)
+}
+
+#[test]
+fn codec_in_memory_detect_and_encode() {
+    let formats = [codec.Format.Flac, codec.Format.Mp3, codec.Format.Vorbis, codec.Format.Opus]
+    let signal: [f32; 1337] = [0.125; 1337]
+    for kind in formats {
+        var encoded: [u8; >..] = [7]
+        assert(codec.encode(kind, 48000, 2, &signal, &mut encoded).is_err())
+        assert(encoded.len() == 1 && encoded[0] == 7)
+        codec.encode(kind, 48000, 1, &signal, &mut encoded).unwrap()
+        let data = &encoded[1..encoded.len()]
+        assert(codec.detect(data).unwrap() == kind)
+        var pcm: [f32; >..] = []
+        let info = codec.decode(data, &mut pcm).unwrap()
+        assert(info.sample_rate == 48000 && info.channels == 1)
+        assert(info.frames == 1337 && pcm.len() == signal.len())
+    }
+    assert(codec.detect("unknown").is_err())
+}

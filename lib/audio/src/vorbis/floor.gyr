@@ -1,0 +1,152 @@
+use audio.wav.Error
+use math.scalar as math
+
+// Floor 1. The setup computes both prediction neighbours and the order in
+// which active points will be joined when rendering each spectral curve.
+struct Floor {
+    lsp: Lsp,
+    parts: usize,
+    classes: [u8; 31],
+    dim: [u8; 16],
+    bits: [u8; 16],
+    master: [u8; 16],
+    selector: [[u8; 8]; 16],
+    multiplier: i32,
+    n: usize,
+    x: [i32; 65],
+    lo: [u8; 65],
+    hi: [u8; 65],
+    order: [u8; 65],
+}
+
+const NO_FLOOR: Floor = Floor {
+    lsp: NO_LSP, parts: 0, classes: [0; 31], dim: [0; 16], bits: [0; 16], master: [0; 16], selector: [[0; 8]; 16],
+    multiplier: 0, n: 0, x: [0; 65], lo: [0; 65], hi: [0; 65], order: [0; 65],
+}
+
+fn setup_floor(b: &mut Bits, books: &Books) -> Result<Floor, Error> {
+    let kind = get(b, 16)
+    var f = NO_FLOOR
+    if kind == 0 {
+        f.lsp = setup_lsp(b, books)?
+        return Ok(f)
+    }
+    if kind != 1 { return Err(Error.BadHeader) }
+    let count = books.count
+    f.parts = get(b, 5)
+    var classes: usize = 0
+    for i in 0..f.parts {
+        let class = get(b, 4)
+        classes = classes.max(class + 1)
+        f.classes[i] = class as u8
+    }
+    for i in 0..classes {
+        f.dim[i] = (get(b, 3) + 1) as u8
+        let n = get(b, 2)
+        f.bits[i] = n as u8
+        if n > 0 {
+            let code = get(b, 8)
+            if code >= count { return Err(Error.BadHeader) }
+            f.master[i] = code as u8
+        }
+        for j in 0..((1 as usize) << n) {
+            let code = get(b, 8)
+            if code > count { return Err(Error.BadHeader) }
+            f.selector[i][j] = code as u8
+        }
+    }
+    f.multiplier = get(b, 2) as i32 + 1
+    let width = get(b, 4) as u32
+    f.x[1] = 1 << width
+    f.order[1] = 1
+    f.n = 2
+    for i in 0..f.parts {
+        let class = f.classes[i] as usize
+        for _ in 0..f.dim[class] as usize {
+            let j = f.n
+            if j == 65 { return Err(Error.BadHeader) }
+            let x = get(b, width) as i32
+            var lo: usize = 0
+            var hi: usize = 1
+            for k in 0..j {
+                let v = f.x[k]
+                if v == x { return Err(Error.BadHeader) }
+                if v < x && v > f.x[lo] { lo = k }
+                if v > x && v < f.x[hi] { hi = k }
+            }
+            f.lo[j] = lo as u8
+            f.hi[j] = hi as u8
+            f.x[j] = x
+            var k = j
+            while k > 0 && f.x[f.order[k - 1] as usize] > x {
+                f.order[k] = f.order[k - 1]
+                k -= 1
+            }
+            f.order[k] = j as u8
+            f.n += 1
+        }
+    }
+    Ok(f)
+}
+
+// Equivalent to the floor1 inverse-dB table, one step = 140/256 dB.
+fn gain(index: i32) -> f32 { math.exp((index - 255) as f32 * 0.06296131) }
+
+fn curve(b: &mut Bits, f: &Floor, books: &Books, db: &[f32], out: &mut [f32]) -> Result<bool, Error> {
+    if f.lsp.order != 0 { return lsp_curve(b, &f.lsp, books, out) }
+    if get(b, 1) == 0 { return Ok(false) }
+    let ranges: [i32; 4] = [256, 128, 86, 64]
+    let span = ranges[(f.multiplier - 1) as usize]
+    let width = ilog((span - 1) as usize)
+    var y: [i32; 65] = [0; 65]
+    var active: [bool; 65] = [false; 65]
+    y[0] = get(b, width) as i32
+    y[1] = get(b, width) as i32
+    active[0] = true
+    active[1] = true
+    if y[0] >= span || y[1] >= span { return Err(Error.BadHeader) }
+    var k: usize = 2
+    for i in 0..f.parts {
+        let c = f.classes[i] as usize
+        let shift = f.bits[c] as u32
+        let mask = ((1 as usize) << shift) - 1
+        var choice = if shift == 0 { 0 } else { symbol(b, books, f.master[c] as usize) }
+        for _ in 0..f.dim[c] as usize {
+            let sel = f.selector[c][choice & mask] as usize
+            choice = choice >> shift
+            let code: i32 = if sel == 0 { 0 } else { symbol(b, books, sel - 1) as i32 }
+            if b.failed { return Ok(false) }
+            let l = f.lo[k] as usize
+            let h = f.hi[k] as usize
+            let pred = y[l] + (f.x[k] - f.x[l]) * (y[h] - y[l]) / (f.x[h] - f.x[l])
+            let room = 2 * pred.min(span - pred)
+            y[k] = if code >= room {
+                if pred < span - pred { code } else { span - 1 - code }
+            } else if (code & 1) == 1 { pred - (code + 1) / 2 } else { pred + code / 2 }
+            y[k] = y[k].max(0).min(span - 1)
+            if code != 0 {
+                active[k] = true
+                active[l] = true
+                active[h] = true
+            }
+            k += 1
+        }
+    }
+    var x0: i32 = 0
+    var y0 = y[0] * f.multiplier
+    for j in 1..f.n {
+        let i = f.order[j] as usize
+        if !active[i] { continue }
+        let x1 = f.x[i]
+        let y1 = y[i] * f.multiplier
+        for x in x0..x1.min(out.len() as i32) {
+            let idx = y0 + (x - x0) * (y1 - y0) / (x1 - x0)
+            out[x as usize] = db[idx as usize]
+        }
+        if x1 >= out.len() as i32 { return Ok(true) }
+        x0 = x1
+        y0 = y1
+    }
+    for x in (x0 as usize)..out.len() { out[x] = db[y0 as usize] }
+    Ok(true)
+}

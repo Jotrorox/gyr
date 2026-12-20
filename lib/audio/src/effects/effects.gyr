@@ -1,0 +1,107 @@
+// Fixed-storage stereo master effects. Coefficients change on the control
+// thread, and processing costs constant time per sample even on long delays.
+use math.scalar as math
+
+pub const MAX_DELAY_FRAMES: usize = 16384
+
+pub struct Effects {
+    pub drive: f32, // Soft saturation, 0 (off) to 32
+    pub low_pass_hz: f32, // One-pole cutoff, 0 disables
+    pub delay_frames: usize, // Distance between echoes in stereo frames
+    pub echo: f32, // Additive wet gain, 0 (off) to 1
+    pub feedback: f32, // Fraction recirculated per echo, 0 to 0.95
+}
+
+pub const BYPASS: Effects = Effects { drive: 0.0, low_pass_hz: 0.0, delay_frames: 0, echo: 0.0, feedback: 0.0 }
+
+pub struct State {
+    drive: f32,
+    alpha: f32,
+    filtered: [f32; 2],
+    echo: f32,
+    feedback: f32,
+    delay: [f32; MAX_DELAY_FRAMES * 2],
+    length: usize,
+    head: usize,
+    filled: bool,
+}
+
+pub const EMPTY: State = State {
+    drive: 0.0,
+    alpha: 0.0,
+    filtered: [0.0; 2],
+    echo: 0.0,
+    feedback: 0.0,
+    delay: [0.0; MAX_DELAY_FRAMES * 2],
+    length: 0,
+    head: 0,
+    filled: false,
+}
+
+// Invalidate old samples in O(1), without clearing the delay under a device lock.
+fn reset_delay(s: &mut State) {
+    s.head = 0
+    s.filled = false
+}
+
+pub fn reset(s: &mut State) {
+    s.filtered = [0.0; 2]
+    reset_delay(s)
+}
+
+fn positive(x: f32, limit: f32) -> f32 { if x > 0.0 { x.min(limit) } else { 0.0 } }
+
+// Preserve the filter and feedback tails during live gain changes. Disabling
+// a stage or changing the delay time invalidates its history.
+pub fn configure(s: &mut State, sample_rate: u32, fx: Effects) {
+    s.drive = positive(fx.drive, 32.0)
+    if fx.low_pass_hz > 0.0 && sample_rate > 0 {
+        // Solve |H|^2 = 1/2 for y += alpha * (x - y) at the given cutoff.
+        let rate = sample_rate as f32
+        let v = math.sin(math.PI * (fx.low_pass_hz.min(rate * 0.5) / rate))
+        s.alpha = 2.0 * v / ((1.0 + v * v).sqrt() + v)
+    } else {
+        s.alpha = 0.0
+        s.filtered = [0.0; 2]
+    }
+    s.echo = positive(fx.echo, 1.0)
+    s.feedback = positive(fx.feedback, 0.95)
+    let length = if s.echo > 0.0 { fx.delay_frames.min(MAX_DELAY_FRAMES) * 2 } else { 0 }
+    if length != s.length {
+        reset_delay(s)
+        s.length = length
+    }
+}
+
+pub fn active(s: &State) -> bool { s.drive > 0.0 || s.alpha > 0.0 || s.length > 0 }
+
+// Process complete interleaved stereo frames in place. Leave headroom for
+// the mixer's master gain and final clip.
+pub fn process(s: &mut State, stereo: &mut [f32]) {
+    if !active(s) { return }
+    for i in 0..stereo.len() / 2 * 2 {
+        // Reject non-finite inputs and values above +180 dBFS before
+        // they can overflow or contaminate either history buffer.
+        var x = stereo[i]
+        if !(x.abs() <= 1000000000.0) { x = 0.0 }
+        if s.drive > 0.0 {
+            x = x * (1.0 + s.drive) / (1.0 + s.drive * x.abs())
+        }
+        if s.alpha > 0.0 {
+            let prev = s.filtered[i % 2]
+            x = prev + s.alpha * (x - prev)
+            s.filtered[i % 2] = x
+        }
+        if s.length > 0 {
+            let delayed = if s.filled { s.delay[s.head] } else { 0.0 }
+            s.delay[s.head] = x + s.feedback * delayed
+            x += s.echo * delayed
+            s.head += 1
+            if s.head == s.length {
+                s.head = 0
+                s.filled = true
+            }
+        }
+        stereo[i] = x
+    }
+}

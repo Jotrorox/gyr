@@ -1,0 +1,61 @@
+// Fixed-width TLS fields and QUIC variable-length integers. Every
+// network read advances a checked cursor or fails the packet.
+use std.str
+
+fn take(d: &[u8], p: &mut usize, n: usize) -> Result<&[u8], Error> {
+    if n > d.len() - p { return Err(Error.Protocol) }
+    let start = p
+    p += n
+    Ok(&d[start..start + n])
+}
+
+fn number(d: &[u8], p: &mut usize, n: usize) -> Result<usize, Error> {
+    if n > d.len() - p { return Err(Error.Protocol) }
+    let v = &d[p..p + n]
+    p += n
+    var x: usize = 0
+    for b in v { x = (x << 8) | b as usize }
+    Ok(x)
+}
+
+fn vector(d: &[u8], p: &mut usize, width: usize) -> Result<&[u8], Error> {
+    let n = number(d, p, width)?
+    take(d, p, n)
+}
+
+fn get(d: &[u8], p: &mut usize) -> Result<usize, Error> {
+    let first = number(d, p, 1)?
+    let n: usize = 1 << (first >> 6)
+    let rest = number(d, p, n - 1)?
+    Ok(((first & 63) << (8 * (n - 1))) | rest)
+}
+
+fn put(d: &mut [u8], p: &mut usize, x: usize, n: usize) {
+    for i in 0..n { d[p + i] = (x >> ((n - 1 - i) * 8)) as u8 }
+    p += n
+}
+
+fn add(d: &mut [u8], p: &mut usize, v: &[u8]) {
+    for b in v {
+        d[p] = b
+        p += 1
+    }
+}
+
+fn variable(d: &mut [u8], p: &mut usize, x: usize) {
+    if x < 64 { put(d, p, x, 1) } else if x < 16384 { put(d, p, x | 0x4000, 2) } else if x < 1073741824 { put(d, p, x | 0x80000000, 4) } else { put(d, p, x | 0xc000000000000000, 8) }
+}
+
+fn patch(d: &mut [u8], at: usize, end: usize, width: usize) {
+    var p = at
+    put(d, &mut p, end - at - width, width)
+}
+
+fn smaller(x: usize, y: usize) -> usize { if x < y { x } else { y } }
+
+fn zstr(s: &[u8], out: &mut [u8]) -> Result<(), Error> {
+    if s.len() == 0 || s.len() >= out.len() || str.find(s, 0).is_some() { return Err(Error.Invalid) }
+    for i in 0..s.len() { out[i] = s[i] }
+    out[s.len()] = 0
+    Ok(())
+}

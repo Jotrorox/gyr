@@ -34,6 +34,13 @@ struct Recovery {
     dns_len: usize,
     ca: [u8; 4096],
     ca_len: usize,
+    chain: [u8; 4096],
+    chain_len: usize,
+    key: [u8; 4096],
+    key_len: usize,
+    alpn: [u8; 256],
+    alpn_len: usize,
+    options: Options,
     policy: RetryPolicy,
     started: clock.Instant,
     delay: Duration,
@@ -49,7 +56,7 @@ pub affine struct Client {
     recovery: Recovery,
 }
 
-pub fn client(addr: SocketAddr, name: &[u8], ca_file: &[u8] = "", policy: RetryPolicy = DEFAULT_RETRY) -> Result<Client, Error> {
+pub fn client(addr: SocketAddr, name: &[u8], ca_file: &[u8] = "", policy: RetryPolicy = DEFAULT_RETRY, chain: &[u8] = "", key: &[u8] = "", alpn: &[u8] = "gyr-sync/1", options: Options = DEFAULT_OPTIONS) -> Result<Client, Error> {
     if policy.initial == 0.ns() || policy.maximum < policy.initial ||
         policy.handshake == 0.ns() || policy.resync == 0.ns() {
         return Err(Error.Invalid)
@@ -58,12 +65,16 @@ pub fn client(addr: SocketAddr, name: &[u8], ca_file: &[u8] = "", policy: RetryP
         peer: addr,
         dns: [0; 254], dns_len: name.len(),
         ca: [0; 4096], ca_len: ca_file.len(),
-        policy: policy, started: clock.now(), delay: 0.ns(), peer_timeout: 0.ns(), retries: 0,
+        chain: [0; 4096], chain_len: chain.len(), key: [0; 4096], key_len: key.len(), alpn: [0; 256], alpn_len: 0,
+        options: options, policy: policy, started: clock.now(), delay: 0.ns(), peer_timeout: 0.ns(), retries: 0,
         generation: 0, state: State.Connecting, cause: Error.NotReady,
     }
     zstr(name, &mut r.dns)?
     if ca_file.len() > 0 { zstr(ca_file, &mut r.ca)? }
-    let conn = connect(addr, name, ca_file)?
+    if chain.len() > 0 { zstr(chain, &mut r.chain)? }
+    if key.len() > 0 { zstr(key, &mut r.key)? }
+    let conn = connect(addr, name, ca_file, chain, key, alpn, options)?
+    add(&mut r.alpn, &mut r.alpn_len, alpn)
     r.started = clock.now()
     Ok(Client { conn: conn, recovery: r })
 }
@@ -83,9 +94,8 @@ pub fn retry_after(c: &Client) -> Duration {
 }
 
 fn retry(c: &mut Client, cause: Error) -> Result<State, Error> {
-    release_connection(c.conn.ssl, c.conn.ready)
-    c.conn.ssl = 0
-    c.conn.ready = false
+    release_connection(c.conn.slot)
+    c.conn.slot = 0
     let r = &mut c.recovery
     r.cause = cause
     r.state = State.Failed
@@ -113,11 +123,10 @@ pub fn reconnect(c: &mut Client) -> Result<State, Error> {
 
 fn redial(c: &mut Client) -> Result<State, Error> {
     let r = &mut c.recovery
-    match connect(r.peer, &r.dns[0..r.dns_len], &r.ca[0..r.ca_len]) {
+    match connect(r.peer, &r.dns[0..r.dns_len], &r.ca[0..r.ca_len], &r.chain[0..r.chain_len], &r.key[0..r.key_len], &r.alpn[0..r.alpn_len], r.options) {
         Ok(fresh) => {
-            let Connection { ssl, ready } = fresh
-            c.conn.ssl = ssl
-            c.conn.ready = ready
+            let Connection { slot } = fresh
+            c.conn.slot = slot
             r.started = clock.now()
             r.state = State.Connecting
             Ok(r.state)
@@ -224,4 +233,17 @@ pub fn accept_update(c: &mut Client) -> Result<Stream, Error> {
         return accept_stream(&mut c.conn)
     }
     Err(Error.NotReady)
+}
+
+// Bind a proof to exactly one authenticated generation.
+pub fn client_keying_material(c: &Client, generation: u64, label: &[u8], context: &[u8], out: &mut [u8]) -> Result<(), Error> {
+    match c.recovery.state {
+        State.Resync(_) => check_generation(c, generation)?,
+        State.Online(g) => {
+            if g != generation { return Err(Error.NotReady) }
+            if expired(&c.recovery) { return Err(Error.Timeout) }
+        }
+        _ => return Err(Error.NotReady),
+    }
+    export_keying_material(&c.conn, label, context, out)
 }

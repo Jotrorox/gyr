@@ -1,0 +1,214 @@
+struct Channel {
+    next: usize, prev: usize, owner: usize, id: usize, claimed: bool, closed: bool, stop_sent: bool, stopped: bool,
+    sent: usize, limit: usize, finishing: bool, finished: bool,
+    offset: usize, highest: usize, advertised: usize, final_size: usize, ended: bool, reset: bool,
+}
+
+// Each connection owns a list. A stream outliving its connection is
+// detached and its handle releases the last mapping on close.
+fn abandon(slot: usize) {
+    var i = session(slot).channels
+    while i != 0 {
+        let ch = stream_at(i)
+        let next = ch.next
+        if ch.claimed && !ch.closed { ch.owner = 0 } else { free_record<StreamState>(i) }
+        i = next
+    }
+}
+
+fn channel(s: &mut Session, num: usize, local: bool) -> Result<usize, Error> {
+    let i = allocate_record<StreamState>()?
+    let ch = stream_at(i)
+    ch.prev = s.tail
+    if s.tail == 0 { s.channels = i } else { stream_at(s.tail).next = i }
+    s.tail = i
+    ch.owner = s.slot
+    ch.id = num
+    ch.claimed = local
+    ch.limit = if local { s.max_remote } else { s.max_local }
+    ch.advertised = WINDOW
+    Ok(i)
+}
+
+pub fn open_stream(c: &Connection) -> Result<Stream, Error> {
+    let s = session(c.slot)
+    if s.failed { return Err(s.cause) }
+    if !s.ready { return Err(Error.NotReady) }
+    if s.opened >= s.max_streams { return Err(Error.Again) }
+    let num = 4 * s.opened + if s.server { 1 } else { 0 }
+    let i = channel(s, num, true)?
+    s.opened += 1
+    Ok(Stream { slot: i })
+}
+
+pub fn accept_stream(c: &Connection) -> Result<Stream, Error> {
+    let s = session(c.slot)
+    if s.failed { return Err(s.cause) }
+    if !s.ready { return Err(Error.NotReady) }
+    var i = s.channels
+    while i != 0 {
+        let ch = stream_at(i)
+        if !ch.claimed {
+            ch.claimed = true
+            return Ok(Stream { slot: i })
+        }
+        i = ch.next
+    }
+    Err(Error.Again)
+}
+
+pub fn id(stream: &Stream) -> u64 { stream_at(stream.slot).id as u64 }
+
+fn lookup(s: &mut Session, num: usize) -> Result<usize, Error> {
+    if num & 2 != 0 { return Err(Error.Protocol) }
+    let remote = (num & 1 == 0) == s.server
+    if remote {
+        if num / 4 >= s.allowed { return Err(Error.Protocol) }
+        while s.incoming <= num / 4 {
+            let _ = channel(s, 4 * s.incoming + (num & 1), false)?
+            s.incoming += 1
+        }
+    } else if num / 4 >= s.opened { return Err(Error.Protocol) }
+    var i = s.channels
+    while i != 0 {
+        let ch = stream_at(i)
+        if ch.id == num { return Ok(i) }
+        i = ch.next
+    }
+    Ok(0) // Already retired. Never deliver a retransmission twice.
+}
+
+fn receive(s: &mut Session, num: usize, off: usize, bytes: &[u8], fin: bool, reset: bool) -> Result<(), Error> {
+    let i = lookup(s, num)?
+    if i == 0 { return Ok(()) }
+    let ch = stream_at(i)
+    let end = off + bytes.len()
+    if end > ch.advertised || (fin && end < ch.highest) || (ch.ended && (end > ch.final_size || (fin && end != ch.final_size))) { return Err(Error.Protocol) }
+    if end > ch.highest {
+        s.highest += end - ch.highest
+        if s.highest > s.advertised { return Err(Error.Protocol) }
+        ch.highest = end
+    }
+    if fin {
+        ch.ended = true
+        ch.final_size = end
+    }
+    if reset { ch.reset = true }
+    for j in 0..bytes.len() {
+        if off + j < ch.offset { continue }
+        let at = (off + j) % WINDOW
+        mapped_at<StreamState>(i).data[at] = bytes[j]
+        mapped_at<StreamState>(i).present[at] = true
+    }
+    Ok(())
+}
+
+pub fn read(stream: &mut Stream, dst: &mut [u8]) -> Result<usize, Error> {
+    let i = stream.slot
+    let ch = stream_at(i)
+    if ch.owner == 0 || ch.reset || session(ch.owner).failed { return Err(Error.Closed) }
+    var n: usize = 0
+    while n < dst.len() && mapped_at<StreamState>(i).present[ch.offset % WINDOW] {
+        let at = ch.offset % WINDOW
+        dst[n] = mapped_at<StreamState>(i).data[at]
+        mapped_at<StreamState>(i).present[at] = false
+        ch.offset += 1
+        n += 1
+    }
+    session(ch.owner).consumed += n
+    if n == 0 && dst.len() > 0 && !(ch.ended && ch.offset == ch.final_size) { return Err(Error.Again) }
+    Ok(n)
+}
+
+fn send_stream(s: &mut Session, ch: &mut Channel, data: &[u8], fin: bool) -> Result<(), Error> {
+    var buf: [u8; 1120] = [0; 1120]
+    buf[0] = if fin { 15 } else { 14 }
+    var n: usize = 1
+    variable(&mut buf, &mut n, ch.id)
+    variable(&mut buf, &mut n, ch.sent)
+    variable(&mut buf, &mut n, data.len())
+    add(&mut buf, &mut n, data)
+    queue(s, APP, &buf[0..n])?
+    ch.sent += data.len()
+    s.written += data.len()
+    ch.finished = fin
+    Ok(())
+}
+
+pub fn write(stream: &mut Stream, src: &[u8]) -> Result<usize, Error> {
+    let ch = stream_at(stream.slot)
+    if ch.owner == 0 || ch.finishing || session(ch.owner).failed { return Err(Error.Closed) }
+    if src.len() == 0 { return Ok(0) }
+    let s = session(ch.owner)
+    let n = smaller(smaller(src.len(), CHUNK), smaller(s.max_data - s.written, ch.limit - ch.sent))
+    if n == 0 { return Err(Error.Again) }
+    send_stream(s, ch, &src[0..n], false)?
+    Ok(n)
+}
+
+pub fn finish(stream: &mut Stream) -> Result<(), Error> {
+    let ch = stream_at(stream.slot)
+    if ch.owner == 0 || session(ch.owner).failed { return Err(Error.Closed) }
+    ch.finishing = true
+    Ok(())
+}
+
+pub fn close_stream(stream: Stream) {
+    let Stream { slot } = stream
+    let ch = stream_at(slot)
+    if ch.owner == 0 { free_record<StreamState>(slot) } else {
+        ch.closed = true
+        ch.finishing = true
+    }
+}
+
+fn credit(s: &Session, kind: usize, num: usize, value: usize) -> bool {
+    var buf: [u8; 24] = [0; 24]
+    var n: usize = 0
+    variable(&mut buf, &mut n, kind)
+    if kind == 17 { variable(&mut buf, &mut n, num) }
+    variable(&mut buf, &mut n, value)
+    queue(s, APP, &buf[0..n]).is_ok()
+}
+
+// An application can abandon a reply larger than its receive window.
+// Request a final size so both stream and connection credit can return.
+fn cancel_frame(s: &Session, ch: &Channel, reset: bool) -> bool {
+    var frame: [u8; 24] = [0; 24]
+    var n: usize = 0
+    variable(&mut frame, &mut n, if reset { 4 } else { 5 })
+    variable(&mut frame, &mut n, ch.id)
+    variable(&mut frame, &mut n, 0)
+    if reset { variable(&mut frame, &mut n, ch.sent) }
+    queue(s, APP, &frame[0..n]).is_ok()
+}
+
+fn controls(s: &mut Session) {
+    var cursor = s.channels
+    while cursor != 0 {
+        let i = cursor
+        let ch = stream_at(i)
+        cursor = ch.next
+        if ch.finishing && !ch.finished {
+            if ch.stopped {
+                if !cancel_frame(s, ch, true) { break }
+                ch.finished = true
+            } else if send_stream(s, ch, "", true).is_err() { break }
+        }
+        if ch.closed && !ch.ended && !ch.stop_sent {
+            ch.stop_sent = cancel_frame(s, ch, false)
+        }
+        if ch.closed && ch.ended && ch.finished {
+            if (ch.id & 1 == 0) == s.server { s.retired += 1 }
+            s.consumed += ch.final_size - ch.offset
+            if ch.prev == 0 { s.channels = ch.next } else { stream_at(ch.prev).next = ch.next }
+            if ch.next == 0 { s.tail = ch.prev } else { stream_at(ch.next).prev = ch.prev }
+            free_record<StreamState>(i)
+        } else if !ch.ended && ch.offset + WINDOW / 2 >= ch.advertised && credit(s, 17, ch.id, ch.offset + WINDOW) {
+            ch.advertised = ch.offset + WINDOW
+        }
+    }
+    if s.allowed < s.retired + s.streams && credit(s, 18, 0, s.retired + s.streams) { s.allowed = s.retired + s.streams }
+    let target = s.consumed + s.streams * WINDOW
+    if target >= s.advertised + WINDOW && credit(s, 16, 0, target) { s.advertised = target }
+}

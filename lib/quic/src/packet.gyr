@@ -1,0 +1,219 @@
+// RFC 9001 sections 5.1-5.4. Initial always uses AES-128-GCM.
+// Subsequent spaces use TLS_CHACHA20_POLY1305_SHA256.
+use tls
+use std.crypto.aes128
+use std.str
+use hal.host
+use os.sys
+use os.clock
+
+struct Keys {
+    secret: [u8; 32], key: [u8; 32], iv: [u8; 12], hp: [u8; 32],
+}
+const NONE: Keys = Keys { secret: [0; 32], key: [0; 32], iv: [0; 12], hp: [0; 32] }
+struct Space {
+    tx: Keys, rx: Keys, next_tx: usize, next_rx: usize, seen: u64, active: bool,
+}
+const NO_SPACE: Space = Space { tx: NONE, rx: NONE, next_tx: 0, next_rx: 0, seen: 0, active: false }
+
+fn derive(secret: &[u8; 32], aes: bool) -> Keys {
+    var k = NONE
+    k.secret = secret
+    let size: usize = if aes { 16 } else { 32 }
+    let _ = tls.hkdf_expand_label(secret, "quic key", "", &mut k.key[0..size])
+    let _ = tls.hkdf_expand_label(secret, "quic iv", "", &mut k.iv)
+    let _ = tls.hkdf_expand_label(secret, "quic hp", "", &mut k.hp[0..size])
+    k
+}
+
+// Peer-initiated key update (RFC 9001 section 6). Header protection
+// stays fixed. Commit to the new phase only after authenticating the
+// first packet and switch sending keys before acknowledging it.
+fn updated(old: &Keys) -> Keys {
+    var secret: [u8; 32] = [0; 32]
+    let _ = tls.hkdf_expand_label(&old.secret, "quic ku", "", &mut secret)
+    var k = derive(&secret, false)
+    k.hp = old.hp
+    k
+}
+
+fn install(s: &mut Session, level: usize, client: &[u8; 32], server: &[u8; 32]) {
+    let a = derive(client, level == INITIAL)
+    let b = derive(server, level == INITIAL)
+    s.spaces[level].tx = if s.server { b } else { a }
+    s.spaces[level].rx = if s.server { a } else { b }
+    s.spaces[level].active = true
+}
+
+fn initial_keys(s: &mut Session, id: &[u8]) {
+    let salt: [u8; 20] = [0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17, 0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a]
+    let base = tls.hkdf_extract(&salt, id)
+    var a: [u8; 32] = [0; 32]
+    var b: [u8; 32] = [0; 32]
+    let _ = tls.hkdf_expand_label(&base, "client in", "", &mut a)
+    let _ = tls.hkdf_expand_label(&base, "server in", "", &mut b)
+    install(s, INITIAL, &a, &b)
+}
+
+fn protect(k: &Keys, d: &mut [u8], at: usize, level: usize, opening: bool) -> usize {
+    var mask: [u8; 16] = [0; 16]
+    for i in 0..16 { mask[i] = d[at + 4 + i] }
+    if level == INITIAL {
+        var key: [u8; 16] = [0; 16]
+        for i in 0..16 { key[i] = k.hp[i] }
+        let aes = aes128.new(&key)
+        aes128.encrypt_block(&aes, &mut mask)
+    } else {
+        var nonce: [u8; 12] = [0; 12]
+        for i in 0..12 { nonce[i] = mask[i + 4] }
+        var ctr: u32 = 0
+        for i in 0..4 { ctr = (ctr << 8) | mask[3 - i] as u32 }
+        let block = tls.chacha20_block(&k.hp, ctr, &nonce)
+        for i in 0..5 { mask[i] = block[i] }
+    }
+    let bits: u8 = if level == APP { 31 } else { 15 }
+    d[0] = d[0] ^ (mask[0] & bits)
+    let n: usize = if opening { (d[0] & 3) as usize + 1 } else { 4 }
+    for i in 0..n { d[at + i] = d[at + i] ^ mask[i + 1] }
+    n
+}
+
+fn crypt(k: &Keys, level: usize, pn: usize, d: &mut [u8], n: usize, opening: bool) -> bool {
+    var iv = k.iv
+    for i in 0..8 { iv[11 - i] = iv[11 - i] ^ (pn >> (8 * i)) as u8 }
+    var tag: [u8; 16] = [0; 16]
+    let end = d.len() - 16
+    var header: [u8; 128] = [0; 128]
+    if n > header.len() { return false }
+    for i in 0..n { header[i] = d[i] }
+    for i in 0..16 { tag[i] = d[end + i] }
+    if level == INITIAL {
+        var key: [u8; 16] = [0; 16]
+        for i in 0..16 { key[i] = k.key[i] }
+        if !tls.aes128_gcm(&key, &iv, &header[0..n], &mut d[n..end], &mut tag, opening) { return false }
+    } else if opening {
+        return tls.aead_open_in_place(&k.key, &iv, &header[0..n], &mut d[n..end], &tag)
+    } else {
+        tag = tls.aead_seal_in_place(&k.key, &iv, &header[0..n], &mut d[n..end])
+    }
+    for i in 0..16 { d[end + i] = tag[i] }
+    true
+}
+
+fn transmit(s: &mut Session, level: usize, body: &[u8]) -> Result<usize, Error> {
+    let space = &mut s.spaces[level]
+    if !space.active || space.next_tx >= 0x80000000 { return Err(Error.Closed) }
+    var d: [u8; 1200] = [0; 1200]
+    var p: usize = 0
+    if level == APP { put(&mut d, &mut p, if s.key_phase { 0x47 } else { 0x43 }, 1) } else {
+        put(&mut d, &mut p, if level == INITIAL { 0xc3 } else { 0xe3 }, 1)
+        put(&mut d, &mut p, 1, 4)
+        put(&mut d, &mut p, s.remote_len, 1)
+    }
+    add(&mut d, &mut p, &s.remote[0..s.remote_len])
+    if level != APP {
+        put(&mut d, &mut p, 8, 1)
+        add(&mut d, &mut p, &s.local)
+        if level == INITIAL { p += 1 }
+        let size = if level == INITIAL { 1200 - p - 2 } else { body.len() + 20 }
+        put(&mut d, &mut p, 0x4000 | size, 2)
+    }
+    let pn = space.next_tx
+    let at = p
+    put(&mut d, &mut p, pn, 4)
+    add(&mut d, &mut p, body)
+    let len = if level == INITIAL { 1200 } else { p + 16 }
+    if !s.validated && s.sent + len > 3 * s.received { return Err(Error.Again) }
+    space.next_tx += 1
+    let _ = crypt(&space.tx, level, pn, &mut d[0..len], at + 4, false)
+    let _ = protect(&space.tx, &mut d[0..len], at, level, false)
+    let fd = host.fd_from_raw(config(s.endpoint).fd)
+    let result = sys.send_to(&fd, &d[0..len], &s.addr[0..s.addr_len])
+    let _ = host.fd_into_raw(fd)
+    if let Err(e) = result {
+        if e.code == sys.EAGAIN || e.code == sys.EINTR { return Err(Error.Again) }
+        return Err(Error.Io(e.code))
+    }
+    s.sent += len
+    Ok(pn)
+}
+
+// Parse only invariant fields before authentication. Invalid or
+// unauthenticated packets are discarded without touching trusted state.
+struct Header { level: usize, at: usize, end: usize, scid: usize, size: usize }
+fn header(s: &Session, d: &[u8]) -> Result<Header, Error> {
+    var p: usize = 1
+    if d[0] & 128 == 0 {
+        if !str.eq(take(d, &mut p, 8)?, &s.local) { return Err(Error.Protocol) }
+        return Ok(Header { level: APP, at: p, end: d.len(), scid: 0, size: 0 })
+    }
+    let level = match d[0] & 48 { 0 => INITIAL, 32 => HANDSHAKE, _ => return Err(Error.Protocol) }
+    if number(d, &mut p, 4)? != 1 { return Err(Error.Protocol) }
+    let id = vector(d, &mut p, 1)?
+    if !str.eq(id, &s.local) && !(s.server && level == INITIAL && str.eq(id, &s.original[0..s.original_len])) { return Err(Error.Protocol) }
+    let src = vector(d, &mut p, 1)?
+    let at = p - src.len()
+    if src.len() > 20 || ((s.server || s.spaces[0].next_rx > 0) && !str.eq(src, &s.remote[0..s.remote_len])) { return Err(Error.Protocol) }
+    if level == INITIAL && get(d, &mut p)? != 0 { return Err(Error.Protocol) }
+    let len = get(d, &mut p)?
+    if len > d.len() - p { return Err(Error.Protocol) }
+    Ok(Header { level: level, at: p, end: p + len, scid: at, size: src.len() })
+}
+
+fn packets(s: &mut Session, d: &mut [u8]) -> Result<(), Error> {
+    var off: usize = 0
+    while off < d.len() {
+        let h = match header(s, &d[off..d.len()]) { Ok(v) => v, Err(_) => break }
+        let start = off
+        off += h.end
+        let level = h.level
+        if level == INITIAL && s.server && d.len() < 1200 { break }
+        let space = &mut s.spaces[level]
+        if !space.active || h.end < h.at + 20 { continue }
+        let packet = &mut d[start..off]
+        let n = protect(&space.rx, packet, h.at, level, true)
+        var p = h.at
+        let truncated = number(packet, &mut p, n)?
+        let window: usize = 1 << (8 * n)
+        let next = space.next_rx
+        var pn = next - next % window + truncated
+        if pn + window / 2 <= next { pn += window } else if pn > next + window / 2 && pn >= window { pn -= window }
+        if pn + 64 < next || (level == APP && s.phase != APP) { continue }
+        if level == APP && (packet[0] & 4 != 0) != s.key_phase {
+            if !s.ready || pn < next { continue }
+            let candidate = updated(&space.rx)
+            if !crypt(&candidate, level, pn, packet, p, true) { continue }
+            space.rx = candidate
+            space.tx = updated(&space.tx)
+            s.key_phase = !s.key_phase
+        } else if !crypt(&space.rx, level, pn, packet, p, true) { continue }
+        let reserved: u8 = if level == APP { 24 } else { 12 }
+        if packet[0] & reserved != 0 { return Err(Error.Protocol) }
+        if !s.server && level == INITIAL && next == 0 {
+            s.remote_len = h.size
+            for i in 0..h.size { s.remote[i] = packet[h.scid + i] }
+        }
+        if pn >= next {
+            let shift = pn + 1 - next
+            space.seen = if shift >= 64 { 0 } else { space.seen << shift as u64 }
+            space.next_rx = pn + 1
+        }
+        let bit: u64 = 1 << (space.next_rx - 1 - pn) as u64
+        if space.seen & bit != 0 { continue }
+        space.seen = space.seen | bit
+        s.last = clock.monotonic_us()
+        if level == HANDSHAKE {
+            s.validated = true
+            discard(s, INITIAL)
+        }
+        let ack = frames(s, level, &packet[p..h.end - 16])?
+        if ack && s.spaces[level].active {
+            var a: [u8; 16] = [0; 16]
+            a[0] = 2
+            var pos: usize = 1
+            variable(&mut a, &mut pos, pn)
+            let _ = transmit(s, level, &a[0..pos + 3])
+        }
+    }
+    Ok(())
+}

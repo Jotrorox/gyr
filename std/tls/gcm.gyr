@@ -54,7 +54,13 @@ fn gcm_tag(s: &aes128.Soft, j: &[u8; 16], aad: &[u8], data: &[u8]) -> [u8; 16] {
 fn gcm(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &mut [u8; 16], opening: bool) -> bool {
     var k: [u8; 16] = [0; 16]
     for i in 0..16 { k[i] = key[i] }
-    let s = aes128.new(&k)
+    aes128_gcm(&k, nonce, aad, data, tag, opening)
+}
+
+// AES-128-GCM for TLS records and QUIC Initial packets. Opening checks
+// the supplied tag. Sealing writes the tag and requires a fresh nonce.
+pub fn aes128_gcm(key: &[u8; 16], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &mut [u8; 16], opening: bool) -> bool {
+    let s = aes128.new(key)
     var j: [u8; 16] = [0; 16]
     for i in 0..12 { j[i] = nonce[i] }
     j[15] = 1

@@ -64,10 +64,9 @@ grep -Eq '"compiled":true,"ran":false.*"image":[1-9]' out
 grep -q 'missing test fixture' out
 "$gyr" size --lib quic --host windows-x86_64 --json >out
 grep -Fq '"compiled":true' out
-# Verify the PE import table, including the crypto function used by SSL
-# hostname verification. A successful link alone cannot catch a wrong DLL.
+# A standalone QUIC image uses the platform socket and trust APIs only.
 mkdir -p "$tmp/win/src"
-printf '[project]\nname = "win_quic"\n[deps]\nquic = { lib = "quic" }\n' >"$tmp/win/gyr.toml"
+printf '[project]\nname = "win_quic"\n[std]\nfeatures = { net = ["tls"] }\n[deps]\nquic = { lib = "quic" }\n' >"$tmp/win/gyr.toml"
 cat >"$tmp/win/src/main.gyr" <<'GYR'
 use quic
 use os.socket
@@ -82,11 +81,8 @@ GYR
 awk '/^Section contains the following imports:/ { on = 1; next }
      on && /^  [^ ].*\.dll$/ { dll = $1; next }
      on && /^      \[/ { print dll, $NF }' out >imports
-grep -Fxq 'libcrypto-3-x64.dll ERR_get_error' imports
-grep -Fxq 'libcrypto-3-x64.dll BIO_new_dgram' imports
-grep -Fxq 'libcrypto-3-x64.dll X509_VERIFY_PARAM_set1_host' imports
-grep -Fxq 'libssl-3-x64.dll OSSL_QUIC_client_method' imports
-grep -Fxq 'libssl-3-x64.dll SSL_ctrl' imports
+grep -iq 'ws2_32.dll .*sendto' imports
+if grep -Eiq 'lib(crypto|ssl)|OSSL_|SSL_' imports; then exit 1; fi
 "$gyr" lib info mqtt >out
 grep -q 'examples/mqtt_client' out
 "$gyr" doc --all -o all.html

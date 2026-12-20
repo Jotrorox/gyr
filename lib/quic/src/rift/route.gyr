@@ -1,0 +1,143 @@
+// One route per remote peer and traffic class. A caller can keep a
+// separate control and bulk route without sharing congestion windows.
+use quic
+use os.clock
+use std.str
+
+pub affine struct Route {
+    live: quic.Slot, retiring: quic.Slot,
+    name: [u8; ..64], class: Class, outbound: bool,
+    grace: u64, next_ping: u64, retry: u64, delay: u64,
+    generation: u64, heard: u64,
+}
+
+pub fn route(name: &[u8], class: Class) -> Result<Route, Error> {
+    if !valid_name(name) { return Err(Error.Identity) }
+    var r = Route { live: quic.vacant(), retiring: quic.vacant(), name: [], class: class, outbound: false,
+        grace: 0, next_ping: 0, retry: 0, delay: 0, generation: 0, heard: 0 }
+    for b in name { r.name.push(b) }
+    Ok(r)
+}
+
+pub fn close(r: Route) {
+    let Route { live, retiring, name: _, class: _, outbound: _, grace: _, next_ping: _, retry: _, delay: _, generation: _, heard: _ } = r
+    quic.close_slot(live)
+    quic.close_slot(retiring)
+}
+
+pub fn active(r: &Route) -> Option<&quic.Connection> { quic.current(&r.live) }
+pub fn retiring(r: &Route) -> Option<&quic.Connection> { quic.current(&r.retiring) }
+pub fn generation(r: &Route) -> u64 { r.generation }
+pub fn heard(r: &mut Route) { r.heard = clock.monotonic_us() }
+pub fn last_heard_ms(r: &Route) -> Option<u64> {
+    if r.heard == 0 { return None }
+    Some((clock.monotonic_us() - r.heard) / 1000)
+}
+
+// Never let a delayed failure of a previous connection evict a new one.
+pub fn lost(r: &mut Route, g: u64) {
+    if g != r.generation || active(r).is_none() { return }
+    backoff(r)
+}
+
+fn backoff(r: &mut Route) {
+    quic.clear(&mut r.live)
+    r.delay = if r.delay == 0 { 100000 } else if r.delay >= 2500000 { 5000000 } else { r.delay * 2 }
+    r.retry = clock.monotonic_us() + r.delay
+}
+
+pub fn tick(r: &mut Route) {
+    if let Some(old) = retiring(r) {
+        if clock.monotonic_us() >= r.grace || quic.poll(old).is_err() {
+            let _ = quic.disconnect(old, "duplicate link")
+            quic.clear(&mut r.retiring)
+        }
+    }
+    if let Some(c) = active(r) {
+        if quic.poll(c).is_err() { lost(r, r.generation) }
+    }
+}
+
+// Both directions authenticate before tie-breaking. The lexicographically
+// smaller dialer wins. In-flight RPCs keep their old stream for five seconds.
+pub fn register(r: &mut Route, local: &[u8], peer: &Peer, outbound: bool, c: quic.Connection) -> Result<bool, Error> {
+    let channel = match binding(&c, !outbound) {
+        Ok(v) => v,
+        Err(e) => { quic.close(c)
+            return Err(e) }
+    }
+    if !str.eq(&channel, &peer.channel) || !str.eq(&peer.name[0..peer.name.len()], &r.name[0..r.name.len()]) {
+        quic.close(c)
+        return Err(Error.Identity)
+    }
+    if !same_class(r.class, peer.class) {
+        quic.close(c)
+        return Err(Error.ClassMismatch)
+    }
+    tick(r)
+    let now = clock.monotonic_us()
+    let prefer = outbound == str.less(local, &r.name[0..r.name.len()])
+    if active(r).is_some() {
+        r.grace = now + 5000000
+        if !prefer && r.outbound != outbound {
+            quic.replace(&mut r.retiring, c)
+            return Ok(false)
+        }
+        quic.swap(&mut r.live, &mut r.retiring)
+    }
+    quic.replace(&mut r.live, c)
+    r.outbound = outbound
+    r.generation += 1
+    r.heard = now
+    r.next_ping = now + 1000000
+    r.retry = 0
+    r.delay = 0
+    Ok(true)
+}
+
+async fn dial(r: &mut Route, id: &Identity, address: &[u8], keys: &Credentials) -> Result<Peer, Error> {
+    let c = match connect(address, keys) { Ok(v) => v, Err(e) => return Err(Error.Transport(e)) }
+    let peer = match await introduce(&c, id, r.class) {
+        Ok(v) => v,
+        Err(e) => { quic.close(c)
+            return Err(e) }
+    }
+    let _ = register(r, id.name, &peer, true, c)?
+    Ok(peer)
+}
+
+// Drive each route regularly. Returns peer metadata on a fresh handshake.
+// The caller supplies current credentials and configuration on every dial.
+pub async fn maintain(r: &mut Route, id: &Identity, address: &[u8], keys: &Credentials) -> Result<Option<Peer>, Error> {
+    tick(r)
+    let now = clock.monotonic_us()
+    if let Some(c) = active(r) {
+        if let Class.Control = r.class {
+            if now >= r.next_ping {
+                if let Err(e) = await ping(c, 3.s()) {
+                    lost(r, r.generation)
+                    return Err(e)
+                }
+                heard(r)
+                r.next_ping = r.heard + 1000000
+            }
+        }
+        return Ok(None)
+    }
+    if now < r.retry { return Err(Error.Backoff) }
+    match await dial(r, id, address, keys) {
+        Ok(peer) => Ok(Some(peer)),
+        Err(e) => {
+            backoff(r)
+            Err(e)
+        }
+    }
+}
+
+pub async fn call(r: &mut Route, kind: u8, body: &[u8], out: &mut [u8], timeout: Duration) -> Result<usize, Error> {
+    if !same_class(class_of(kind), r.class) { return Err(Error.ClassMismatch) }
+    let c = match active(r) { Some(v) => v, None => return Err(Error.Backoff) }
+    let result = await request(c, kind, body, out, timeout)
+    if let Err(Error.Transport(_)) = result { tick(r) } else { heard(r) }
+    result
+}

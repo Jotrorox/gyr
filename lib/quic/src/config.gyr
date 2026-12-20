@@ -1,0 +1,103 @@
+use tls
+use os.file
+use os.socket
+use std.str
+use std.encoding.base64
+
+// An endpoint owns one UDP socket and its immutable TLS configuration.
+// Accepted connections keep it alive after the listener is closed.
+struct Endpoint {
+    head: usize,
+    options: Options,
+    pending: usize,
+    refs: usize,
+    fd: i32,
+    listening: bool,
+    cred: tls.Credentials,
+    roots: usize,
+    dns: [u8; 254],
+    dns_len: usize,
+    ip: [u8; 16],
+    ip_len: usize,
+    alpn: [u8; 256],
+    alpn_len: usize,
+}
+
+fn identity(chain: &[u8], key: &[u8]) -> Result<tls.Credentials, Error> {
+    var certs: [u8; 6144] = [0; 6144]
+    let n = match tls.load_pem(chain, &mut certs) { Ok(k) => k, Err(_) => return Err(Error.Invalid) }
+    var pem: [u8; 4096] = [0; 4096]
+    var f = match file.open(key) { Ok(v) => v, Err(e) => return Err(Error.Io(e.code)) }
+    let result = file.read_all(&mut f, &mut pem)
+    let _ = file.close(f)
+    let len = match result { Ok(k) => k, Err(e) => return Err(Error.Io(e.code)) }
+    let data = str.trim(&pem[0..len])
+    let ec = str.starts_with(data, "-----BEGIN EC PRIVATE KEY-----")
+    let begin: &[u8] = if ec { "-----BEGIN EC PRIVATE KEY-----" } else { "-----BEGIN PRIVATE KEY-----" }
+    let end: &[u8] = if ec { "-----END EC PRIVATE KEY-----" } else { "-----END PRIVATE KEY-----" }
+    if len == pem.len() || !str.starts_with(data, begin) || !str.ends_with(data, end) || data.len() <= begin.len() + end.len() { return Err(Error.Invalid) }
+    var der: [u8; 4096] = [0; 4096]
+    var m: usize = 0
+    for b in &data[begin.len()..data.len() - end.len()] {
+        if b != 10 && b != 13 {
+            der[m] = b
+            m += 1
+        }
+    }
+    let size = match base64.decode_in_place(&mut der[0..m]) { Ok(k) => k, Err(_) => return Err(Error.Invalid) }
+    let cred = match tls.credentials(&der[0..size], &certs[0..n]) { Some(v) => v, None => return Err(Error.Invalid) }
+    var at: usize = 0
+    while at < n {
+        let t = match tls.der_read(&certs[0..n], at) { Some(v) => v, None => return Err(Error.Invalid) }
+        let cert = match tls.x509_parse(&certs[at..t.end]) { Some(v) => v, None => return Err(Error.Invalid) }
+        if at == 0 {
+            let alg = if cred.key.kind == tls.KEY_P256 { tls.ALG_P256 } else { tls.ALG_ED25519 }
+            if cert.key_alg != alg || !str.eq(cert.key, &cred.key.public[0..cert.key.len()]) { return Err(Error.Invalid) }
+        }
+        at = t.end
+    }
+    Ok(cred)
+}
+
+fn configure(i: usize, server: bool, name: &[u8], ca: &[u8], chain: &[u8], key: &[u8], alpn: &[u8]) -> Result<(), Error> {
+    let e = config(i)
+    var path: [u8; 4096] = [0; 4096]
+    if alpn.len() == 0 || alpn.len() > 255 { return Err(Error.Invalid) }
+    add(&mut e.alpn, &mut e.alpn_len, alpn)
+    if !server {
+        zstr(name, &mut e.dns)?
+        if name[0] == 46 { return Err(Error.Invalid) }
+        var numeric = true
+        for b in name { if (b < 48 || b > 57) && b != 46 { numeric = false } }
+        if numeric || str.find(name, 58).is_some() {
+            var ips: [socket.IpAddr; 1] = [socket.IpAddr.V4([0; 4]); 1]
+            match socket.resolve(name, &mut ips) { Ok(1) => {}, _ => return Err(Error.Invalid) }
+            match ips[0] {
+                socket.IpAddr.V4(b) => add(&mut e.ip, &mut e.ip_len, &b),
+                socket.IpAddr.V6(b) => add(&mut e.ip, &mut e.ip_len, &b),
+            }
+        } else { e.dns_len = name.len() }
+    }
+    if ca.len() > 0 {
+        zstr(ca, &mut path)?
+        e.roots = match tls.load_pem(ca, &mut mapped_at<SocketState>(i).anchors) { Ok(n) => n, Err(_) => return Err(Error.Invalid) }
+        let bundle = &mapped_at<SocketState>(i).anchors[0..e.roots]
+        var pos: usize = 0
+        while pos < bundle.len() {
+            let item = match tls.der_read(bundle, pos) { Some(v) => v, None => return Err(Error.Invalid) }
+            if item.end - pos > FLIGHT { return Err(Error.Invalid) }
+            var root: [u8; FLIGHT] = [0; FLIGHT]
+            for j in pos..item.end { root[j - pos] = bundle[j] }
+            if tls.x509_parse(&root[0..item.end - pos]).is_none() { return Err(Error.Invalid) }
+            pos = item.end
+        }
+    } else if !server {
+        e.roots = match tls.system_roots(&mut mapped_at<SocketState>(i).anchors) { Ok(n) => n, Err(_) => return Err(Error.Invalid) }
+    }
+    if server || chain.len() > 0 || key.len() > 0 {
+        zstr(chain, &mut path)?
+        zstr(key, &mut path)?
+        e.cred = identity(chain, key)?
+    }
+    Ok(())
+}

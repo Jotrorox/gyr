@@ -1,0 +1,210 @@
+// RFC 9001 section 4. TLS handshake messages travel directly in CRYPTO
+// frames. Each encryption level starts at offset zero. Hash each complete
+// message once, regardless of packet boundaries or retransmissions.
+use tls
+use os.clock
+
+fn reset_crypto(s: &mut Session) {
+    s.filled = 0
+    mapped_at<ConnectionState>(s.slot).arrived = [false; FLIGHT]
+}
+
+fn send_crypto(s: &Session, level: usize, d: &[u8]) -> Result<(), Error> {
+    var off: usize = 0
+    while off < d.len() {
+        let n = smaller(CHUNK, d.len() - off)
+        var frame: [u8; 1120] = [0; 1120]
+        frame[0] = 6
+        var p: usize = 1
+        variable(&mut frame, &mut p, if level == INITIAL { s.write_base + off } else { off })
+        variable(&mut frame, &mut p, n)
+        add(&mut frame, &mut p, &d[off..off + n])
+        queue(s, level, &frame[0..p])?
+        off += n
+    }
+    Ok(())
+}
+
+fn application_keys(s: &mut Session) {
+    let th = tls.th_digest(&s.transcript)
+    install(s, APP, &tls.derive_secret(&s.secret, "c ap traffic", &th), &tls.derive_secret(&s.secret, "s ap traffic", &th))
+    s.exporter = tls.derive_secret(&s.secret, "exp master", &th)
+    s.secret = [0; 32]
+}
+
+fn certificate(s: &mut Session, b: &mut [u8], p: &mut usize) -> Result<(), Error> {
+    let cred = &config(s.endpoint).cred
+    let chain = &cred.chain[0..cred.chain.len()]
+    let start = p
+    put(b, p, 11, 1)
+    put(b, p, 0, 3)
+    put(b, p, 0, 1)
+    put(b, p, 0, 3)
+    var at: usize = 0
+    while at < chain.len() {
+        let t = match tls.der_read(chain, at) { Some(v) => v, None => return Err(Error.Invalid) }
+        put(b, p, t.end - at, 3)
+        add(b, p, &chain[at..t.end])
+        put(b, p, 0, 2)
+        at = t.end
+    }
+    patch(b, start + 5, p, 3)
+    patch(b, start + 1, p, 3)
+    tls.th_update(&mut s.transcript, &b[start..p])
+    if chain.len() == 0 { return Ok(()) }
+    let cv = p
+    let content = tls.cv_content(&tls.th_digest(&s.transcript), !s.server)
+    put(b, p, 15, 1)
+    put(b, p, 0, 3)
+    if cred.key.kind == tls.KEY_P256 {
+        let rs = match tls.p256_sign(&cred.key.secret, &tls.sha256_of(&content)) { Some(v) => v, None => return Err(Error.Crypto(0)) }
+        var sig: [u8; 72] = [0; 72]
+        let n = tls.p256_sig_der(&rs, &mut sig)
+        put(b, p, 0x0403, 2)
+        put(b, p, n, 2)
+        add(b, p, &sig[0..n])
+    } else {
+        put(b, p, 0x0807, 2)
+        put(b, p, 64, 2)
+        add(b, p, &tls.ed25519_sign(&cred.key.secret, &content))
+    }
+    patch(b, cv + 1, p, 3)
+    tls.th_update(&mut s.transcript, &b[cv..p])
+    Ok(())
+}
+
+fn flight(s: &mut Session, sign: bool) -> Result<(), Error> {
+    var b: [u8; 8192] = [0; 8192]
+    var p: usize = 0
+    if s.server {
+        b[0] = 8
+        p = 6
+        extensions(s, &mut b, &mut p)
+        patch(&mut b, 4, p, 2)
+        patch(&mut b, 1, p, 3)
+        if config(s.endpoint).roots > 0 {
+            add(&mut b, &mut p, "\x0d\0\0\x0d\0\0\x0a\0\x0d\0\x06\0\x04\x04\x03\x08\x07")
+        }
+        tls.th_update(&mut s.transcript, &b[0..p])
+    }
+    if sign { certificate(s, &mut b, &mut p)? }
+    let data = tls.finished_data(&s.spaces[HANDSHAKE].tx.secret, &tls.th_digest(&s.transcript))
+    let start = p
+    add(&mut b, &mut p, "\x14\0\0\x20")
+    add(&mut b, &mut p, &data)
+    tls.th_update(&mut s.transcript, &b[start..p])
+    if s.server { application_keys(s) }
+    send_crypto(s, HANDSHAKE, &b[0..p])
+}
+
+fn message(d: &[u8], p: &mut usize, kind: usize) -> Result<&[u8], Error> {
+    if number(d, p, 1)? != kind { return Err(Error.Protocol) }
+    vector(d, p, 3)
+}
+
+fn request(e: &Endpoint, d: &[u8]) -> Result<(), Error> {
+    var p: usize = 0
+    if number(d, &mut p, 1)? != 0 { return Err(Error.Protocol) }
+    let ext = vector(d, &mut p, 2)?
+    if p != d.len() { return Err(Error.Protocol) }
+    p = 0
+    var ok = false
+    while p < ext.len() {
+        let id = number(ext, &mut p, 2)?
+        let v = vector(ext, &mut p, 2)?
+        if id == 13 {
+            let scheme: usize = if e.cred.key.kind == tls.KEY_P256 { 0x403 } else { 0x807 }
+            ok = offered(v, 2, scheme)? || e.cred.key.kind == 0
+        }
+    }
+    if !ok { return Err(Error.Protocol) }
+    Ok(())
+}
+
+// Scratch for synchronous X.509 parsing only, never retained across polls.
+static var TRUST: [u8; 262144] = [0; 262144]
+
+fn authenticate(s: &mut Session, d: &[u8]) -> Result<(), Error> {
+    let e = config(s.endpoint)
+    var p: usize = 0
+    var sign = false
+    if !s.server {
+        let body = message(d, &mut p, 8)?
+        var q: usize = 0
+        let ext = vector(body, &mut q, 2)?
+        if q != body.len() { return Err(Error.Protocol) }
+        let _ = parse_extensions(s, ext, true)?
+        if p < d.len() && d[p] == 13 {
+            request(e, message(d, &mut p, 13)?)?
+            sign = true
+        }
+    }
+    if !s.server || e.roots > 0 {
+        if p >= d.len() || d[p] != 11 { return Err(Error.Verify(116)) }
+        let cert = message(d, &mut p, 11)?
+        if cert.len() <= 4 { return Err(Error.Verify(116)) }
+        tls.th_update(&mut s.transcript, &d[0..p])
+        let start = p
+        let cv = message(d, &mut p, 15)?
+        var q: usize = 0
+        let scheme = number(cv, &mut q, 2)?
+        let sig = vector(cv, &mut q, 2)?
+        let dns = e.dns
+        let ip = e.ip
+        let roots = &mapped_at<SocketState>(s.endpoint).anchors
+        for i in 0..e.roots { TRUST[i] = roots[i] }
+        if q != cv.len() || !tls.verify_peer(cert, &TRUST[0..e.roots], &dns[0..e.dns_len], &ip[0..e.ip_len], s.server,
+            clock.timestamp().secs, &tls.th_digest(&s.transcript), scheme as u16, sig) { return Err(Error.Verify(42)) }
+        tls.th_update(&mut s.transcript, &d[start..p])
+    }
+    let at = p
+    let finished = message(d, &mut p, 20)?
+    let want = tls.finished_data(&s.spaces[HANDSHAKE].rx.secret, &tls.th_digest(&s.transcript))
+    if p != d.len() || !tls.ct_eq(finished, &want) { return Err(Error.Verify(51)) }
+    tls.th_update(&mut s.transcript, &d[at..p])
+    s.phase = APP
+    s.mutual = if s.server { e.roots > 0 } else { sign && e.cred.key.kind != 0 }
+    if s.server {
+        discard(s, HANDSHAKE)
+        queue(s, APP, "\x1e")?
+        s.ready = true
+    } else {
+        application_keys(s)
+        flight(s, sign)?
+    }
+    Ok(())
+}
+
+fn crypto(s: &mut Session, level: usize, offset: usize, data: &[u8]) -> Result<(), Error> {
+    if level != s.phase { return Ok(()) }
+    let base = if level == INITIAL { s.read_base } else { 0 }
+    if offset < base { return Ok(()) }
+    let off = offset - base
+    if off + data.len() > FLIGHT { return Err(Error.Protocol) }
+    let slot = s.slot
+    for i in 0..data.len() {
+        mapped_at<ConnectionState>(slot).inbox[off + i] = data[i]
+        mapped_at<ConnectionState>(slot).arrived[off + i] = true
+    }
+    while s.filled < FLIGHT && mapped_at<ConnectionState>(slot).arrived[s.filled] { s.filled += 1 }
+    let received = &mapped_at<ConnectionState>(slot).inbox
+    let d = &received[0..s.filled]
+    var p: usize = 0
+    while p + 4 <= d.len() {
+        let kind = number(d, &mut p, 1)?
+        let size = number(d, &mut p, 3)?
+        if p + size > FLIGHT { return Err(Error.Protocol) }
+        if p + size > d.len() { break }
+        p += size
+        if level == INITIAL || kind == 20 {
+            if p != d.len() { return Err(Error.Protocol) }
+            // The TLS parser keeps borrowed slices in RAM records.
+            var flight_buf: [u8; FLIGHT] = [0; FLIGHT]
+            for i in 0..p { flight_buf[i] = d[i] }
+            if level == INITIAL { process_hello(s, &flight_buf[0..p])? } else { authenticate(s, &flight_buf[0..p])? }
+            reset_crypto(s)
+            break
+        }
+    }
+    Ok(())
+}

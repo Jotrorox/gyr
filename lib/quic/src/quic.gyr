@@ -1,319 +1,286 @@
-// Nonblocking QUIC v1 over UDP. The host's OpenSSL owns the protocol,
-// timers, congestion control and TLS state. No background threads.
+// QUIC v1 over nonblocking UDP. One event loop owns the socket mappings.
 use hal.host
 use os.socket
-use os.socket.{SocketAddr, IpAddr}
+use os.socket.SocketAddr
 use os.sys
+use os.clock
+use tls
+use tls.mem.Hash
+use std.str
 
-pub enum Error {
-    Invalid,
-    Io(i32),
-    Crypto(u64),
-    Verify(i64),
-    Protocol,
-    Again,
-    Closed,
-    NotReady,
-    Timeout,
+pub enum Error { Invalid, Io(i32), Crypto(u64), Verify(i64), Protocol, Again, Closed, NotReady, Timeout, TooLarge }
+pub affine struct Listener { endpoint: usize, addr: SocketAddr }
+pub affine struct Connection { slot: usize }
+pub affine struct Stream { slot: usize }
+
+const INITIAL: usize = 0
+const HANDSHAKE: usize = 1
+const APP: usize = 2
+const FLIGHT: usize = 16384
+const WINDOW: usize = 16384
+const QUEUE: usize = 32
+const CHUNK: usize = 1080
+
+struct Session {
+    next: usize, prev: usize, channels: usize, tail: usize, slot: usize, endpoint: usize, server: bool, accepted: bool,
+    addr: [u8; 28], addr_len: usize,
+    local: [u8; 8], remote: [u8; 20], remote_len: usize, original: [u8; 20], original_len: usize,
+    phase: usize, mutual: bool, ready: bool, failed: bool, cause: Error, last: u64, started: u64, idle: u64, keepalive: u64, key_phase: bool,
+    received: usize, sent: usize, validated: bool,
+    secret: [u8; 32], transcript: Hash, exporter: [u8; 32],
+    spaces: [Space; 3], filled: usize, read_base: usize, write_base: usize,
+    cwnd: usize, growth: usize, inflight: usize, rtt: u64, variance: u64, reduced: u64,
+    streams: usize, max_data: usize, max_local: usize, max_remote: usize, max_streams: usize,
+    written: usize, consumed: usize, highest: usize, advertised: usize,
+    opened: usize, incoming: usize, allowed: usize, retired: usize,
 }
 
-pub affine struct Listener {
-    ssl: usize,
-    addr: SocketAddr,
-}
-
-pub affine struct Connection {
-    ssl: usize,
-    ready: bool,
-}
-
-pub affine struct Stream {
-    ssl: usize,
-}
-
-// One ALPN identifier, in TLS length-prefixed form.
-static ALPN: [u8; 11] = "\x0agyr-sync/1"
-const SSL_VERIFY_PEER: i32 = 1
-const SSL_FILETYPE_PEM: i32 = 1
-const SSL_CTRL_SET_TLSEXT_HOSTNAME: i32 = 55
-const SSL_CTRL_MODE: i32 = 33
-// ERR_PACK(ERR_LIB_SSL, 0, SSL_R_STREAM_COUNT_LIMITED)
-const STREAM_LIMIT: u64 = (20 << 23) | 411
-
-fn failure() -> Error { Error.Crypto(ERR_get_error() as u64) }
-
-fn status(ssl: usize, rc: i32) -> Error {
-    match SSL_get_error(ssl, rc) {
-        2 => Error.Again, // WANT_READ
-        3 => Error.Again, // WANT_WRITE
-        6 => Error.Closed, // ZERO_RETURN
-        _ => failure(),
-    }
-}
-
-fn zstr(s: &[u8], out: &mut [u8]) -> Result<(), Error> {
-    if s.len() == 0 || s.len() >= out.len() { return Err(Error.Invalid) }
-    for i in 0..s.len() {
-        if s[i] == 0 { return Err(Error.Invalid) }
-        out[i] = s[i]
-    }
-    out[s.len()] = 0
-    Ok(())
-}
-
-// The BIO takes ownership of the nonblocking socket only on success.
-fn attach(ssl: usize, fd: host.Fd) -> Result<(), Error> {
-    let bio = BIO_new_dgram(host.fd_raw(&fd), 1)
-    if bio == 0 {
-        let _ = sys.close(fd)
-        return Err(failure())
-    }
-    let _ = host.fd_into_raw(fd)
-    SSL_set_bio(ssl, bio, bio)
-    if SSL_set_blocking_mode(ssl, 0) != 1 { return Err(failure()) }
-    Ok(())
-}
-
-#[c_callback]
-fn select_alpn(ssl: usize, out: usize, size: usize, offered: usize, len: u32, arg: usize) -> i32 {
-    let _ = ssl
-    let _ = arg
-    // OPENSSL_NPN_NEGOTIATED, otherwise fail with SSL_TLSEXT_ERR_ALERT_FATAL.
-    if SSL_select_next_proto(out, size, &ALPN[0], ALPN.len() as u32, offered, len) == 1 { 0 } else { 2 }
-}
-
-fn bind_socket(fd: &host.Fd, sa: &mut [u8; 28], n: usize) -> Result<(), Error> {
-    if let Err(e) = sys.bind(fd, &sa[0..n]) { return Err(Error.Io(e.code)) }
-    if let Err(e) = sys.local_addr(fd, sa) { return Err(Error.Io(e.code)) }
-    Ok(())
-}
-
-fn bind_listener(ssl: usize, addr: SocketAddr) -> Result<SocketAddr, Error> {
-    var sa: [u8; 28] = [0; 28]
-    let n = socket.encode(addr, &mut sa)
-    let fd = match sys.udp_socket(n == 28) {
-        Ok(v) => v,
-        Err(e) => return Err(Error.Io(e.code)),
-    }
-    if let Err(e) = bind_socket(&fd, &mut sa, n) {
-        let _ = sys.close(fd)
+fn endpoint(addr: SocketAddr, server: bool, name: &[u8], ca: &[u8], chain: &[u8], key: &[u8], alpn: &[u8], options: Options) -> Result<usize, Error> {
+    if !valid(options) { return Err(Error.Invalid) }
+    let i = allocate_record<SocketState>()?
+    if let Err(e) = configure(i, server, name, ca, chain, key, alpn) {
+        free_record<SocketState>(i)
         return Err(e)
     }
-    attach(ssl, fd)?
-    if SSL_listen(ssl) != 1 { return Err(failure()) }
-    Ok(socket.decode(&sa))
+    var sa: [u8; 28] = [0; 28]
+    let n = socket.encode(addr, &mut sa)
+    let fd = match sys.udp_socket(n == 28) { Ok(v) => v, Err(e) => { free_record<SocketState>(i)
+        return Err(Error.Io(e.code)) } }
+    if !server { let _ = socket.encode(if n == 28 { socket.any6(0) } else { socket.any(0) }, &mut sa) }
+    if let Err(e) = sys.bind(&fd, &sa[0..n]) {
+        free_record<SocketState>(i)
+        let _ = sys.close(fd)
+        return Err(Error.Io(e.code))
+    }
+    config(i).options = options
+    config(i).fd = host.fd_into_raw(fd)
+    config(i).listening = server
+    config(i).refs = 1
+    Ok(i)
 }
 
-// Reject encrypted files instead of letting OpenSSL open a password prompt.
-#[c_callback]
-fn no_password(buf: usize, n: i32, writing: i32, arg: usize) -> i32 {
-    let _ = buf
-    let _ = n
-    let _ = writing
-    let _ = arg
-    0
+fn release_endpoint(i: usize) {
+    config(i).refs -= 1
+    if config(i).refs == 0 {
+        let _ = sys.close(host.fd_from_raw(config(i).fd))
+        free_record<SocketState>(i)
+    }
 }
 
-// PEM certificate chain and matching unencrypted private key, both by path.
-pub fn listen(addr: SocketAddr, chain: &[u8], key: &[u8]) -> Result<Listener, Error> {
-    var crt: [u8; 4096] = [0; 4096]
-    var pem: [u8; 4096] = [0; 4096]
-    zstr(chain, &mut crt)?
-    zstr(key, &mut pem)?
-    ERR_clear_error()
-    let ctx = SSL_CTX_new(OSSL_QUIC_server_method())
-    if ctx == 0 { return Err(failure()) }
-    SSL_CTX_set_default_passwd_cb(ctx, no_password)
-    if SSL_CTX_use_certificate_chain_file(ctx, &crt[0]) != 1 ||
-        SSL_CTX_use_PrivateKey_file(ctx, &pem[0], SSL_FILETYPE_PEM) != 1 ||
-        SSL_CTX_check_private_key(ctx) != 1 {
-        SSL_CTX_free(ctx)
-        return Err(failure())
+// A nonempty client_ca requires a verified client certificate.
+pub fn listen(addr: SocketAddr, chain: &[u8], key: &[u8], client_ca: &[u8] = "", alpn: &[u8] = "gyr-sync/1", options: Options = DEFAULT_OPTIONS) -> Result<Listener, Error> {
+    let i = endpoint(addr, true, "", client_ca, chain, key, alpn, options)?
+    let fd = host.fd_from_raw(config(i).fd)
+    var sa: [u8; 28] = [0; 28]
+    let r = sys.local_addr(&fd, &mut sa)
+    let _ = host.fd_into_raw(fd)
+    if let Err(e) = r {
+        release_endpoint(i)
+        return Err(Error.Io(e.code))
     }
-    SSL_CTX_set_alpn_select_cb(ctx, select_alpn, 0)
-    let ssl = SSL_new_listener(ctx, 0)
-    SSL_CTX_free(ctx)
-    if ssl == 0 { return Err(failure()) }
-    match bind_listener(ssl, addr) {
-        Ok(actual) => Ok(Listener { ssl: ssl, addr: actual }),
-        Err(e) => {
-            SSL_free(ssl)
-            Err(e)
-        }
-    }
+    Ok(Listener { endpoint: i, addr: socket.decode(&sa) })
 }
 
 pub fn local_addr(l: &Listener) -> SocketAddr { l.addr }
 
 pub fn close_listener(l: Listener) {
-    let Listener { ssl, addr: _ } = l
-    SSL_free(ssl)
+    let Listener { endpoint, addr: _ } = l
+    config(endpoint).listening = false
+    var i = config(endpoint).head
+    while i != 0 {
+        let next = session(i).next
+        if !session(i).accepted { release_connection(i) }
+        i = next
+    }
+    release_endpoint(endpoint)
 }
 
-fn connection(ssl: usize) -> Result<Connection, Error> {
-    if SSL_set_blocking_mode(ssl, 0) != 1 || SSL_set_default_stream_mode(ssl, 0) != 1 {
-        SSL_free(ssl)
-        return Err(failure())
+fn allocate(ep: usize, server: bool, peer: SocketAddr, dcid: &[u8], scid: &[u8]) -> Result<usize, Error> {
+    let i = allocate_record<ConnectionState>()?
+    let s = session(i)
+    s.next = config(ep).head
+    if s.next != 0 { session(s.next).prev = i }
+    config(ep).head = i
+    s.slot = i
+    s.endpoint = ep
+    s.server = server
+    s.accepted = !server
+    s.validated = !server
+    s.addr_len = socket.encode(peer, &mut s.addr)
+    sys.random(&mut s.local)
+    sys.random(&mut s.secret)
+    add(&mut s.original, &mut s.original_len, dcid)
+    add(&mut s.remote, &mut s.remote_len, scid)
+    s.transcript = tls.th_new()
+    s.cwnd = 10
+    let opts = config(ep).options
+    s.streams = opts.streams
+    s.advertised = WINDOW * s.streams
+    s.allowed = s.streams
+    s.idle = opts.idle_ms as u64 * 1000
+    s.keepalive = opts.keepalive_ms as u64 * 1000
+    s.started = clock.monotonic_us()
+    s.last = clock.monotonic_us()
+    initial_keys(s, dcid)
+    if server { config(ep).refs += 1
+        config(ep).pending += 1 }
+    Ok(i)
+}
+
+pub fn connect(addr: SocketAddr, name: &[u8], ca_file: &[u8] = "", chain: &[u8] = "", key: &[u8] = "", alpn: &[u8] = "gyr-sync/1", options: Options = DEFAULT_OPTIONS) -> Result<Connection, Error> {
+    if addr.port == 0 { return Err(Error.Invalid) }
+    let ep = endpoint(addr, false, name, ca_file, chain, key, alpn, options)?
+    var id: [u8; 8] = [0; 8]
+    sys.random(&mut id)
+    let i = match allocate(ep, false, addr, &id, &id) {
+        Ok(v) => v,
+        Err(e) => { release_endpoint(ep)
+            return Err(e) }
     }
-    Ok(Connection { ssl: ssl, ready: false })
+    if let Err(e) = hello(session(i)) {
+        release_connection(i)
+        return Err(e)
+    }
+    Ok(Connection { slot: i })
 }
 
 pub fn accept(l: &mut Listener) -> Result<Connection, Error> {
-    ERR_clear_error()
-    let ssl = SSL_accept_connection(l.ssl, 0)
-    if ssl == 0 {
-        if ERR_peek_error() == 0 { return Err(Error.Again) }
-        return Err(failure())
-    }
-    connection(ssl)
-}
-
-fn peer(ssl: usize, addr: SocketAddr) -> Result<(), Error> {
-    let p = BIO_ADDR_new()
-    if p == 0 { return Err(failure()) }
-    let port = (addr.port << 8) | (addr.port >> 8)
-    let ok = match addr.ip {
-        IpAddr.V4(b) => BIO_ADDR_rawmake(p, 2, &b[0], 4, port),
-        IpAddr.V6(b) => BIO_ADDR_rawmake(p, sys.AF_INET6, &b[0], 16, port),
-    }
-    let used = ok == 1 && SSL_set1_initial_peer_addr(ssl, p) == 1
-    BIO_ADDR_free(p)
-    if !used { return Err(failure()) }
-    let v6 = match addr.ip { IpAddr.V4(_) => false, IpAddr.V6(_) => true }
-    match sys.udp_socket(v6) {
-        Ok(fd) => attach(ssl, fd),
-        Err(e) => Err(Error.Io(e.code)),
-    }
-}
-
-// Configure a client. The DNS name is used for both SNI and verification.
-// An empty ca_file selects OpenSSL's default trust store.
-pub fn connect(addr: SocketAddr, name: &[u8], ca_file: &[u8] = "") -> Result<Connection, Error> {
-    var dns: [u8; 254] = [0; 254]
-    var ca: [u8; 4096] = [0; 4096]
-    zstr(name, &mut dns)?
-    if addr.port == 0 || dns[0] == 46 { return Err(Error.Invalid) }
-    if ca_file.len() > 0 { zstr(ca_file, &mut ca)? }
-    ERR_clear_error()
-    let ctx = SSL_CTX_new(OSSL_QUIC_client_method())
-    if ctx == 0 { return Err(failure()) }
-    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, 0)
-    let trust = if ca_file.len() == 0 { SSL_CTX_set_default_verify_paths(ctx) } else { SSL_CTX_load_verify_file(ctx, &ca[0]) }
-    if trust != 1 {
-        SSL_CTX_free(ctx)
-        return Err(failure())
-    }
-    let ssl = SSL_new(ctx)
-    SSL_CTX_free(ctx)
-    if ssl == 0 { return Err(failure()) }
-    SSL_set_connect_state(ssl)
-    if SSL_ctrl(ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME, 0, host.addr_of(&dns)) != 1 ||
-        X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), &dns[0], name.len()) != 1 ||
-        SSL_set_alpn_protos(ssl, &ALPN[0], ALPN.len() as u32) != 0 {
-        SSL_free(ssl)
-        return Err(failure())
-    }
-    if let Err(e) = peer(ssl, addr) {
-        SSL_free(ssl)
-        return Err(e)
-    }
-    connection(ssl)
-}
-
-// Poll the handshake to completion, then drive acknowledgements, timers
-// and retransmission even when no stream has data to write.
-pub fn poll(c: &mut Connection) -> Result<bool, Error> {
-    ERR_clear_error()
-    if !c.ready {
-        let rc = SSL_do_handshake(c.ssl)
-        if rc != 1 {
-            let e = status(c.ssl, rc)
-            if let Error.Again = e { return Ok(false) }
-            let verify = SSL_get_verify_result(c.ssl) as i64
-            if verify != 0 { return Err(Error.Verify(verify)) }
-            return Err(e)
+    pump(l.endpoint)?
+    var i = config(l.endpoint).head
+    while i != 0 {
+        let s = session(i)
+        if !s.accepted {
+            config(l.endpoint).pending -= 1
+            s.accepted = true
+            return Ok(Connection { slot: i })
         }
-        var proto: usize = 0
-        var n: u32 = 0
-        SSL_get0_alpn_selected(c.ssl, &mut proto, &mut n)
-        if proto == 0 || n as usize != ALPN.len() - 1 { return Err(Error.Protocol) }
-        for i in 0..n as usize {
-            if host.mem_u8(proto + i) != ALPN[i + 1] { return Err(Error.Protocol) }
+        i = s.next
+    }
+    Err(Error.Again)
+}
+
+fn fail(s: &mut Session, err: Error) {
+    if s.failed { return }
+    s.failed = true
+    s.cause = err
+    if let Error.Closed = err { return }
+    let level = if s.ready { APP } else { smaller(s.phase, HANDSHAKE) }
+    let code: usize = match err { Error.Verify(_) => 0x12a, Error.Closed => 0, _ => 10 }
+    var buf: [u8; 8] = [0; 8]
+    buf[0] = 28
+    var n: usize = 1
+    variable(&mut buf, &mut n, code)
+    let _ = transmit(s, level, &buf[0..n + 2])
+}
+
+// Route datagrams for every connection on the listener's shared socket.
+// Canonicalize sockaddr padding and require the original address and CID.
+fn dispatch(ep: usize, sa: &[u8; 28], d: &mut [u8]) {
+    if d.len() < 9 || d[0] & 64 == 0 { return }
+    let long = d[0] & 128 != 0
+    var start: usize = 1
+    var size: usize = 8
+    if long {
+        if !str.eq(&d[1..5], "\0\0\0\x01") { return }
+        start = 6
+        size = d[5] as usize
+        if size > 20 || start + size >= d.len() { return }
+    }
+    let peer = socket.decode(sa)
+    var canon: [u8; 28] = [0; 28]
+    let _ = socket.encode(peer, &mut canon)
+    var slot: usize = 0
+    var cursor = config(ep).head
+    while cursor != 0 {
+        let i = cursor
+        let s = session(i)
+        cursor = s.next
+        if !str.eq(&canon, &s.addr) { continue }
+        let id = &d[start..start + size]
+        if str.eq(id, &s.local) || (s.server && long && str.eq(id, &s.original[0..s.original_len])) {
+            slot = i
+            break
         }
-        c.ready = true
     }
-    if SSL_handle_events(c.ssl) != 1 { return Err(failure()) }
-    if SSL_get_shutdown(c.ssl) != 0 { return Err(Error.Closed) }
-    Ok(true)
-}
-
-fn release_connection(ssl: usize, ready: bool) {
-    if ssl == 0 { return }
-    if ready { let _ = SSL_shutdown_ex(ssl, 1, 0, 0) }
-    SSL_free(ssl)
-}
-
-pub fn close(c: Connection) {
-    let Connection { ssl, ready } = c
-    release_connection(ssl, ready)
-}
-
-fn stream(ssl: usize) -> Result<Stream, Error> {
-    if ssl == 0 {
-        let code = ERR_peek_error() as u64
-        if code == 0 || code == STREAM_LIMIT { return Err(Error.Again) }
-        return Err(failure())
+    let fresh = slot == 0
+    if fresh {
+        if !config(ep).listening || config(ep).pending >= config(ep).options.backlog || d.len() < 1200 || d[0] & 240 != 192 || size < 8 { return }
+        let n = d[start + size] as usize
+        if n > 20 { return }
+        slot = match allocate(ep, true, peer, &d[start..start + size], &d[start + size + 1..start + size + 1 + n]) {
+            Ok(i) => i, Err(_) => return,
+        }
     }
-    if SSL_set_blocking_mode(ssl, 0) != 1 || (SSL_ctrl(ssl, SSL_CTRL_MODE, PARTIAL_AND_MOVING_WRITES, 0) & PARTIAL_AND_MOVING_WRITES) != PARTIAL_AND_MOVING_WRITES {
-        SSL_free(ssl)
-        return Err(failure())
+    let s = session(slot)
+    if s.failed { return }
+    s.received += d.len()
+    if let Err(e) = packets(s, d) { fail(s, e) }
+    if fresh && (s.failed || s.spaces[0].next_rx == 0) { release_connection(slot) }
+}
+
+fn pump(ep: usize) -> Result<(), Error> {
+    expire_pending(ep)
+    var d: [u8; 65536] = [0; 65536]
+    var sa: [u8; 28] = [0; 28]
+    for _ in 0..64 {
+        let fd = host.fd_from_raw(config(ep).fd)
+        let result = sys.recv_from(&fd, &mut d, &mut sa)
+        let _ = host.fd_into_raw(fd)
+        match result {
+            Ok(n) => dispatch(ep, &sa, &mut d[0..n]),
+            Err(e) => {
+                if e.code == sys.EAGAIN || e.code == sys.EINTR { break }
+                return Err(Error.Io(e.code))
+            }
+        }
     }
-    Ok(Stream { ssl: ssl })
-}
-
-pub fn open_stream(c: &mut Connection) -> Result<Stream, Error> {
-    if !c.ready { return Err(Error.NotReady) }
-    ERR_clear_error()
-    stream(SSL_new_stream(c.ssl, 0))
-}
-
-pub fn accept_stream(c: &mut Connection) -> Result<Stream, Error> {
-    if !c.ready { return Err(Error.NotReady) }
-    ERR_clear_error()
-    stream(SSL_accept_stream(c.ssl, 0))
-}
-
-pub fn id(s: &Stream) -> u64 { SSL_get_stream_id(s.ssl) }
-
-// A nonempty read returns zero only at the end of the stream.
-pub fn read(s: &mut Stream, dst: &mut [u8]) -> Result<usize, Error> {
-    if dst.len() == 0 { return Ok(0) }
-    ERR_clear_error()
-    var n: usize = 0
-    let rc = SSL_read_ex(s.ssl, &mut dst[0], dst.len(), &mut n)
-    if rc == 1 { return Ok(n) }
-    let e = status(s.ssl, rc)
-    if let Error.Closed = e { return Ok(0) }
-    Err(e)
-}
-
-// Retry Again with identical bytes. On success advance by the count.
-pub fn write(s: &mut Stream, src: &[u8]) -> Result<usize, Error> {
-    if src.len() == 0 { return Ok(0) }
-    ERR_clear_error()
-    var n: usize = 0
-    let rc = SSL_write_ex(s.ssl, &src[0], src.len(), &mut n)
-    if rc == 1 { return Ok(n) }
-    Err(status(s.ssl, rc))
-}
-
-pub fn finish(s: &mut Stream) -> Result<(), Error> {
-    ERR_clear_error()
-    if SSL_stream_conclude(s.ssl, 0) != 1 { return Err(failure()) }
     Ok(())
 }
 
-pub fn close_stream(s: Stream) {
-    let Stream { ssl } = s
-    SSL_free(ssl)
+pub fn poll(c: &Connection) -> Result<bool, Error> { step(c.slot) }
+
+fn step(slot: usize) -> Result<bool, Error> {
+    if slot == 0 { return Err(Error.Closed) }
+    let s = session(slot)
+    if timeout(s, clock.monotonic_us()) { fail(s, Error.Timeout) }
+    if s.failed { return Err(s.cause) }
+    pump(s.endpoint)?
+    if s.failed { return Err(s.cause) }
+    if s.ready {
+        controls(s)
+        if s.keepalive > 0 && s.inflight == 0 && clock.monotonic_us() - s.last >= s.keepalive {
+            let _ = queue(s, APP, "\x01")
+        }
+    }
+    flush(s)?
+    Ok(s.ready)
+}
+
+pub fn export_keying_material(c: &Connection, label: &[u8], context: &[u8], out: &mut [u8]) -> Result<(), Error> {
+    if c.slot == 0 || !session(c.slot).ready || session(c.slot).failed { return Err(Error.NotReady) }
+    if label.len() == 0 || label.len() > 64 || out.len() > 255 * 32 { return Err(Error.Invalid) }
+    let key = tls.derive_secret(&session(c.slot).exporter, label, &tls.sha256_of(""))
+    if !tls.hkdf_expand_label(&key, "exporter", &tls.sha256_of(context), out) { return Err(Error.Invalid) }
+    Ok(())
+}
+
+fn release_connection(i: usize) {
+    if i == 0 { return }
+    let s = session(i)
+    if s.ready && !s.failed { let _ = transmit(s, APP, "\x1d\0\0") }
+    abandon(i)
+    discard(s, INITIAL)
+    discard(s, HANDSHAKE)
+    discard(s, APP)
+    reset_crypto(s)
+    if s.prev == 0 { config(s.endpoint).head = s.next } else { session(s.prev).next = s.next }
+    if s.next != 0 { session(s.next).prev = s.prev }
+    if !s.accepted { config(s.endpoint).pending -= 1 }
+    release_endpoint(s.endpoint)
+    free_record<ConnectionState>(i)
+}
+
+pub fn close(c: Connection) {
+    let Connection { slot } = c
+    release_connection(slot)
 }

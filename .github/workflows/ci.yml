@@ -73,9 +73,8 @@ jobs:
           add-to-environment: true
       - run: CC=${{ matrix.cc }} DEBUG=${{ matrix.debug }} SHARD=${{ matrix.shard }} ./test/run.sh
 
-  # The ordinary suite skips live peers when host dependencies are absent.
-  # Use a distribution with QUIC-enabled OpenSSL and an isolated PostgreSQL
-  # cluster here. initdb requires a non-root account.
+  # Exercise repeated QUIC handshakes and a disposable PostgreSQL cluster.
+  # PostgreSQL tests use the openssl CLI. initdb requires a non-root account.
   live-libraries:
     runs-on: ubuntu-latest
     container: debian:trixie-slim
@@ -85,7 +84,7 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates git gcc libc6-dev meson ninja-build pkg-config \
-            libssl-dev openssl postgresql-17
+            openssl postgresql-17
       - uses: actions/checkout@v4
       - run: |
           meson setup build

@@ -1,0 +1,202 @@
+// Three processes, one replicated counter. Alpha coordinates over control
+// connections. Bravo owns the counter and sends snapshots directly to Charlie.
+use quic
+use quic.rift
+use os.clock
+use os.env
+use os.process
+use os.socket
+use std.fmt
+use std.str
+
+fn keys() -> rift.Credentials {
+    rift.Credentials { chain: "cert.pem", key: "key.pem", ca: "ca.pem" }
+}
+
+fn start(name: &[u8], address: &[u8], incarnation: u64) -> process.Child {
+    var path: [u8; 4096] = [0; 4096]
+    let n = env.arg(0, &mut path).unwrap()
+    assert(n < path.len())
+    var cmd = process.command(&path[0..n])
+    process.arg(&mut cmd, name)
+    process.arg(&mut cmd, address)
+    process.arg(&mut cmd, if incarnation == 1 { "1" } else { "2" })
+    let child = process.start(&cmd).unwrap()
+    fmt.println("started {} pid {} incarnation {}", name, process.id(&child), incarnation)
+    child
+}
+
+fn incoming(l: &mut quic.Listener) -> quic.Connection {
+    let start_time = clock.now()
+    loop {
+        assert(clock.elapsed(&start_time) < 5.s())
+        match quic.accept(l) {
+            Ok(c) => return c,
+            Err(quic.Error.Again) => clock.sleep(1.ms()),
+            Err(_) => assert(false),
+        }
+    }
+}
+
+fn welcome(c: &quic.Connection, id: &rift.Identity, name: &[u8], class: rift.Class, incarnation: u64) -> rift.Peer {
+    let peer = rift.welcome(c, id).block().unwrap()
+    assert(str.eq(&peer.name[0..peer.name.len()], name))
+    assert(!peer.differs && peer.incarnation == incarnation)
+    match class {
+        rift.Class.Control => match peer.class { rift.Class.Control => {}, _ => assert(false) },
+        rift.Class.Bulk => match peer.class { rift.Class.Bulk => {}, _ => assert(false) },
+    }
+    peer
+}
+
+fn control_request(c: &quic.Connection, body: &[u8]) -> u8 {
+    var out: [u8; 2] = [0; 2]
+    assert(rift.request(c, rift.BUS, body, &mut out, 5.s()).block().unwrap() == 2)
+    out[1]
+}
+
+fn receive(st: &mut quic.Stream, kind: u8, data: &mut [u8]) -> usize {
+    let msg = rift.read(st, data, 5.s()).block().unwrap().unwrap()
+    assert(msg.kind == kind && msg.reply)
+    msg.end
+}
+
+fn answer(var st: quic.Stream, value: u8) {
+    let body: [u8; 1] = [value]
+    rift.respond(&mut st, rift.OK, &body, 5.s()).block().unwrap()
+    quic.close_stream(st)
+}
+
+fn expect_close(c: &quic.Connection) {
+    match quic.closed(c).block() { quic.Error.Closed => {}, _ => assert(false) }
+}
+
+fn read_counter(c: &quic.Connection, value: u8) {
+    var st = quic.next(c, 5.s()).block().unwrap()
+    var buf: [u8; 2] = [0; 2]
+    assert(receive(&mut st, rift.BUS, &mut buf) == 2)
+    answer(st, value)
+}
+
+fn charlie(l: &mut quic.Listener, id: &rift.Identity, alpha: &quic.Connection) {
+    var value: u8 = 0
+    read_counter(alpha, value)
+    let bulk = incoming(l)
+    let _ = welcome(&bulk, id, "bravo", rift.Class.Bulk, 1)
+    var st = quic.next(&bulk, 5.s()).block().unwrap()
+    var data: [u8; 3] = [0; 3]
+    assert(receive(&mut st, rift.SNAPSHOT, &mut data) == 3)
+    value = data[2]
+    answer(st, value)
+    read_counter(alpha, value)
+    expect_close(alpha)
+    quic.shutdown(&bulk, "restarting", 5.s()).block().unwrap()
+    quic.close(bulk)
+}
+
+fn bravo(id: &rift.Identity, alpha: &quic.Connection) {
+    var value: u8 = 0
+    var route = rift.route("charlie", rift.Class.Bulk).unwrap()
+    for round in 1..3 {
+        var st = quic.next(alpha, 5.s()).block().unwrap()
+        var data: [u8; 64] = [0; 64]
+        assert(receive(&mut st, rift.BUS, &mut data) == 3)
+        value += data[2]
+        answer(st, value)
+
+        var sync = quic.next(alpha, 5.s()).block().unwrap()
+        let n = receive(&mut sync, rift.BUS, &mut data)
+        assert(str.starts_with(&data[2..n], "127.0.0.1:"))
+        let start_time = clock.now()
+        loop {
+            assert(clock.elapsed(&start_time) < 5.s())
+            match rift.maintain(&mut route, id, &data[2..n], &keys()).block() {
+                Ok(Some(peer)) => {
+                    assert(peer.incarnation == round as u64)
+                    break
+                }
+                Ok(None) => clock.sleep(1.ms()),
+                Err(rift.Error.Backoff) => clock.sleep(5.ms()),
+                Err(_) => assert(false),
+            }
+        }
+        assert(rift.generation(&route) == round as u64)
+        let snapshot: [u8; 1] = [value]
+        var ack: [u8; 2] = [0; 2]
+        assert(rift.call(&mut route, rift.SNAPSHOT, &snapshot, &mut ack, 5.s()).block().unwrap() == 2)
+        assert(ack[1] == value)
+        answer(sync, value)
+        // Keep acknowledging bulk frames until Charlie drains its connection.
+        expect_close(rift.active(&route).unwrap())
+    }
+    expect_close(alpha)
+    rift.close(route)
+}
+
+fn finish(c: quic.Connection, child: process.Child) {
+    quic.shutdown(&c, "round complete", 5.s()).block().unwrap()
+    quic.close(c)
+    assert(process.success(&process.wait(child).unwrap()))
+}
+
+fn alpha(l: &mut quic.Listener, id: &rift.Identity) {
+    let b = start("bravo", id.address, 1)
+    let control = incoming(l)
+    let _ = welcome(&control, id, "bravo", rift.Class.Control, 1)
+    var expected: u8 = 0
+    for round in 1..3 {
+        // The second increment happens after the first Charlie has exited.
+        if round == 2 {
+            expected += 5
+            assert(control_request(&control, "\x05") == expected)
+            fmt.println("charlie offline, bravo advanced to {}", expected)
+        }
+        let c = start("charlie", id.address, round as u64)
+        let reader = incoming(l)
+        let peer = welcome(&reader, id, "charlie", rift.Class.Control, round as u64)
+        assert(control_request(&reader, "") == 0)
+        if round == 1 {
+            expected += 7
+            assert(control_request(&control, "\x07") == expected)
+        }
+        assert(control_request(&control, &peer.address[0..peer.address.len()]) == expected)
+        assert(control_request(&reader, "") == expected)
+        fmt.println("round {} verified bravo and charlie at {}", round, expected)
+        finish(reader, c)
+    }
+    finish(control, b)
+}
+
+fn main() {
+    var name: [u8; 16] = [0; 16]
+    var address: [u8; 64] = [0; 64]
+    var generation: [u8; 1] = [0; 1]
+    let n = env.arg(1, &mut name).unwrap_or(0)
+    let local = if n == 0 { "alpha" } else if str.eq(&name[0..n], "bravo") { "bravo" } else {
+        assert(str.eq(&name[0..n], "charlie"))
+        "charlie"
+    }
+    let kinds: [&[u8]; 2] = ["bus", "snapshot"]
+    let secrets: [rift.Secret; 1] = [rift.Secret { name: "counter", value: "test" }]
+    var l = rift.listen(socket.localhost(0), &keys()).unwrap()
+    let target = socket.display_socket_addr(&quic.local_addr(&l))
+    let incarnation: u64 = if n == 0 { 1 } else {
+        let len = env.arg(3, &mut generation).unwrap()
+        str.parse_u64(&generation[0..len]).unwrap()
+    }
+    let id = rift.Identity { name: local, address: target.bytes(), version: "1", cluster_id: "counter", raft_id: None,
+        incarnation: incarnation, kinds: &kinds, config_hash: "counter-v1", token: "local-test-token", secrets: &secrets, secrets_unknown: false }
+    if n == 0 {
+        alpha(&mut l, &id)
+        fmt.println("ok three-node counter and restart")
+    } else {
+        let len = env.arg(2, &mut address).unwrap()
+        assert(str.starts_with(&address[0..len], "127.0.0.1:"))
+        let c = rift.connect(&address[0..len], &keys()).unwrap()
+        let peer = rift.introduce(&c, &id, rift.Class.Control).block().unwrap()
+        assert(str.eq(&peer.name[0..peer.name.len()], "alpha"))
+        if str.eq(local, "bravo") { bravo(&id, &c) } else { charlie(&mut l, &id, &c) }
+        quic.close(c)
+    }
+    quic.close_listener(l)
+}

@@ -1,0 +1,259 @@
+// Cooperative transport operations. Each wait pumps the shared socket,
+// then yields to the executor. A single deadline covers stream credit,
+// all partial writes and the reply. Payload storage belongs to the caller.
+use hal.timer
+use exec.event
+use os.clock
+
+pub const MAX_MESSAGE: usize = 67108864
+
+// Cancellation must not commit a partial request as a valid shorter message.
+fn release(stream: Stream) {
+    let ch = stream_at(stream.slot)
+    if !ch.finished { ch.stopped = true }
+    close_stream(stream)
+}
+
+pub async fn ready(c: &Connection) -> Result<(), Error> {
+    while !poll(c)? { await timer.after(1.ms()) }
+    Ok(())
+}
+
+pub async fn incoming(l: &mut Listener) -> Result<Connection, Error> {
+    loop {
+        match accept(l) {
+            Ok(c) => {
+                match await ready(&c) {
+                    Ok(_) => return Ok(c),
+                    Err(e) => {
+                        close(c)
+                        return Err(e)
+                    }
+                }
+            }
+            Err(Error.Again) => await timer.after(1.ms()),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+pub async fn next(c: &Connection, timeout: Duration) -> Result<Stream, Error> {
+    let start = clock.now()
+    loop {
+        if clock.elapsed(&start) >= timeout { return Err(Error.Timeout) }
+        let _ = poll(c)?
+        match accept_stream(c) {
+            Err(Error.Again) => await timer.after(1.ms()),
+            result => return result,
+        }
+    }
+}
+
+fn progress(st: &Stream) -> Result<(), Error> {
+    let owner = stream_at(st.slot).owner
+    let _ = step(owner)?
+    Ok(())
+}
+
+// After moving packets, give other tasks a turn without waiting for
+// another OS timer tick. Sleep only when the socket made no progress.
+async fn advance(st: &Stream, spins: &mut usize) -> Result<(), Error> {
+    let owner = stream_at(st.slot).owner
+    if owner == 0 { return Err(Error.Closed) }
+    let sent = session(owner).sent
+    let received = session(owner).received
+    progress(st)?
+    if sent != session(owner).sent || received != session(owner).received { spins = 0 }
+    if event.exec_full() && spins < 3 {
+        spins += 1
+        event.wake_set(event.me())
+        await event.pending()
+    } else { await timer.after(1.ms()) }
+    Ok(())
+}
+
+async fn send_all(st: &mut Stream, data: &[u8], start: clock.Instant, timeout: Duration) -> Result<(), Error> {
+    var spins: usize = 0
+    var pos: usize = 0
+    while pos < data.len() {
+        if clock.elapsed(&start) >= timeout { return Err(Error.Timeout) }
+        match write(st, &data[pos..data.len()]) {
+            Ok(n) => { pos += n }
+            Err(Error.Again) => {
+                (await advance(st, &mut spins))?
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+// The one-byte lookahead distinguishes an exact fit from a truncated
+// message. A successful read always consumed the FIN.
+async fn read_all(st: &mut Stream, out: &mut [u8], start: clock.Instant, timeout: Duration) -> Result<usize, Error> {
+    var spins: usize = 0
+    var n: usize = 0
+    let limit = smaller(out.len(), MAX_MESSAGE)
+    var extra: [u8; 1] = [0; 1]
+    loop {
+        if clock.elapsed(&start) >= timeout { return Err(Error.Timeout) }
+        let result = if n == limit { read(st, &mut extra) } else { read(st, &mut out[n..limit]) }
+        match result {
+            Ok(0) => return Ok(n),
+            Ok(count) => {
+                if n == limit { return Err(Error.TooLarge) }
+                n += count
+            }
+            Err(Error.Again) => {
+                (await advance(st, &mut spins))?
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+pub async fn read_message(st: &mut Stream, out: &mut [u8], timeout: Duration) -> Result<usize, Error> {
+    await read_all(st, out, clock.now(), timeout)
+}
+
+pub async fn reply(st: &mut Stream, data: &[u8], timeout: Duration, header: &[u8] = "") -> Result<(), Error> {
+    if header.len() > MAX_MESSAGE || data.len() > MAX_MESSAGE - header.len() { return Err(Error.TooLarge) }
+    let start = clock.now()
+    if let Err(e) = await send_all(st, header, start, timeout) {
+        stream_at(st.slot).stopped = true
+        return Err(e)
+    }
+    if let Err(e) = await send_all(st, data, start, timeout) {
+        stream_at(st.slot).stopped = true
+        return Err(e)
+    }
+    finish(st)?
+    progress(st)
+}
+
+async fn transfer(st: &mut Stream, header: &[u8], data: &[u8], want_reply: bool, out: &mut [u8], start: clock.Instant, timeout: Duration) -> Result<usize, Error> {
+    (await send_all(st, header, start, timeout))?
+    (await send_all(st, data, start, timeout))?
+    finish(st)?
+    progress(st)?
+    if !want_reply { return Ok(0) }
+    await read_all(st, out, start, timeout)
+}
+
+// A separate prefix keeps large framed requests zero-copy at the API.
+pub async fn exchange(c: &Connection, data: &[u8], want_reply: bool, out: &mut [u8], timeout: Duration, header: &[u8] = "") -> Result<usize, Error> {
+    if header.len() > MAX_MESSAGE || data.len() > MAX_MESSAGE - header.len() { return Err(Error.TooLarge) }
+    let start = clock.now()
+    loop {
+        if clock.elapsed(&start) >= timeout { return Err(Error.Timeout) }
+        let _ = poll(c)?
+        match open_stream(c) {
+            Ok(stream) => {
+                var st = stream
+                let result = await transfer(&mut st, header, data, want_reply, out, start, timeout)
+                if result.is_err() { release(st) } else { close_stream(st) }
+                return result
+            }
+            Err(Error.Again) => await timer.after(1.ms()),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+pub async fn closed(c: &Connection) -> Error {
+    loop {
+        if let Err(e) = poll(c) { return e }
+        await timer.after(1.ms())
+    }
+}
+
+fn drained(c: &Connection) -> bool {
+    let s = session(c.slot)
+    for i in 0..QUEUE {
+        if mapped_at<ConnectionState>(c.slot).pending[i].len != 0 { return false }
+    }
+    var cursor = s.channels
+    while cursor != 0 {
+        let ch = stream_at(cursor)
+        if !ch.finished { return false }
+        cursor = ch.next
+    }
+    true
+}
+
+pub fn disconnect(c: &Connection, reason: &[u8]) -> Result<(), Error> {
+    if c.slot == 0 { return Err(Error.Closed) }
+    let s = session(c.slot)
+    if s.failed { return Err(s.cause) }
+    if !s.ready { return Err(Error.NotReady) }
+    if reason.len() > 1024 { return Err(Error.TooLarge) }
+    send_close(s, reason)
+}
+
+fn send_close(s: &mut Session, reason: &[u8]) -> Result<(), Error> {
+    var frame: [u8; 1030] = [0; 1030]
+    frame[0] = 29
+    var p: usize = 2
+    variable(&mut frame, &mut p, reason.len())
+    add(&mut frame, &mut p, reason)
+    let _ = transmit(s, APP, &frame[0..p])?
+    fail(s, Error.Closed)
+    Ok(())
+}
+
+// Drain acknowledged frames before sending CONNECTION_CLOSE. close()
+// still releases the affine handle after success or failure.
+pub async fn shutdown(c: &Connection, reason: &[u8], timeout: Duration) -> Result<(), Error> {
+    let start = clock.now()
+    loop {
+        let _ = poll(c)?
+        if drained(c) { return disconnect(c, reason) }
+        if clock.elapsed(&start) >= timeout { return Err(Error.Timeout) }
+        await timer.after(1.ms())
+    }
+}
+
+// Stop accepting and notify every inbound connection. Its outstanding
+// handles can still be closed by the tasks which own them.
+pub fn stop(l: Listener, reason: &[u8]) {
+    var i = config(l.endpoint).head
+    while i != 0 {
+        let s = session(i)
+        if s.accepted && !s.failed {
+            if s.ready && reason.len() <= 1024 {
+                let _ = send_close(s, reason)
+            }
+            fail(s, Error.Closed)
+        }
+        i = s.next
+    }
+    close_listener(l)
+}
+
+// An optional affine owner. Moving a session between slots leaves
+// outstanding streams attached to the same underlying connection.
+pub affine struct Slot { connection: Connection }
+
+pub fn vacant() -> Slot { Slot { connection: Connection { slot: 0 } } }
+pub fn current(slot: &Slot) -> Option<&Connection> {
+    if slot.connection.slot == 0 { return None }
+    Some(&slot.connection)
+}
+pub fn replace(slot: &mut Slot, c: Connection) {
+    let Connection { slot: addr } = c
+    release_connection(slot.connection.slot)
+    slot.connection.slot = addr
+}
+pub fn clear(slot: &mut Slot) {
+    release_connection(slot.connection.slot)
+    slot.connection.slot = 0
+}
+pub fn swap(a: &mut Slot, b: &mut Slot) {
+    let x = a.connection.slot
+    a.connection.slot = b.connection.slot
+    b.connection.slot = x
+}
+pub fn close_slot(slot: Slot) {
+    let Slot { connection } = slot
+    close(connection)
+}

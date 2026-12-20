@@ -8,27 +8,14 @@ case "$gyr" in
     /*) ;;
     *) gyr="$PWD/$gyr" ;;
 esac
-# Type-check both peers even on hosts without the optional runtime.
-"$gyr" check --locked --host native "$root/lib/quic/tests/quic.gyr"
-if ! command -v pkg-config >/dev/null || ! pkg-config --atleast-version=3.5 openssl; then
-    echo "skip quic (needs OpenSSL 3.5+ with QUIC)"
-    exit 0
-fi
-case $(uname -s) in
-    Darwin) openssl=/opt/homebrew/opt/openssl/bin/openssl ;;
-    Linux) openssl=openssl ;;
-    *) echo "skip quic (needs Linux or macOS)" ; exit 0 ;;
-esac
-if ! "$openssl" s_client -help 2>&1 | grep -q -- '-quic'; then
-    echo "skip quic (needs OpenSSL CLI with QUIC)"
-    exit 0
-fi
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-cd "$tmp"
-"$openssl" req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
-    -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
-    -keyout key.pem -out cert.pem
+# Read-only test identities. No certificate tool or external service.
+cd "$root/lib/quic/tests/fixtures"
 limit=15
 if [ -n "${QUIC_GENERATIONS:-}" ]; then limit=600; fi
 bounded "$((limit + 15))" "$gyr" test --until "${limit}s" --locked "$root/lib/quic/tests" || exit $?
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+"$gyr" build --locked "$root/lib/quic/peer_tests" -o "$tmp/peer.exe"
+bounded 150 "$tmp/peer.exe" || exit $?
+echo 'ok Rift peer protocol and 64 MiB snapshot'
+sh "$root/lib/quic/cluster_tests/run.sh" "$gyr" || exit $?

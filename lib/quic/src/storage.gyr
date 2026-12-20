@@ -1,0 +1,36 @@
+use hal.host
+use os.sys
+
+static var OWNER: usize = 0
+
+fn mapped_at<T>(addr: usize) -> &mut mapped T {
+    &mut host.view_mut_as<T, usize>(&mut OWNER, addr, 1)[0]
+}
+fn session(addr: usize) -> &mut mapped Session { &mut mapped_at<ConnectionState>(addr).conn }
+fn config(addr: usize) -> &mut mapped Endpoint { &mut mapped_at<SocketState>(addr).settings }
+fn stream_at(addr: usize) -> &mut mapped Channel { &mut mapped_at<StreamState>(addr).channel }
+fn allocate_record<T>() -> Result<usize, Error> {
+    match sys.map_anon(host.size_of<T>()) { Ok(addr) => Ok(addr), Err(e) => Err(Error.Io(e.code)) }
+}
+fn free_record<T>(addr: usize) { let _ = sys.unmap_anon(addr, host.size_of<T>()) }
+
+// Zero-filled mappings are owned by the listener/connection/stream
+// handles. No address is exposed or held across an async suspension
+// without its owner. Keep packet history local to the connection.
+struct ConnectionState {
+    conn: Session,
+    pending: [Pending; QUEUE],
+    inbox: [u8; FLIGHT],
+    arrived: [bool; FLIGHT],
+}
+
+struct SocketState {
+    settings: Endpoint,
+    anchors: [u8; 262144],
+}
+
+struct StreamState {
+    channel: Channel,
+    data: [u8; WINDOW],
+    present: [bool; WINDOW],
+}

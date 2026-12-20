@@ -1,0 +1,154 @@
+// Rift protocol 1. The proof covers the TLS exporter, the sending role
+// and the claimed peer name. Only HMACs of shared secrets go on the wire.
+use std.encoding.json
+use std.encoding.hex
+use std.crypto.hkdf
+use std.str
+
+pub enum Class { Control, Bulk }
+pub struct Secret { pub name: &[u8], pub value: &[u8] }
+pub struct Identity {
+    pub name: &[u8], pub address: &[u8], pub version: &[u8],
+    pub cluster_id: &[u8], pub raft_id: Option<u64>, pub incarnation: u64,
+    pub kinds: &[&[u8]], pub config_hash: &[u8],
+    pub token: &[u8], pub secrets: &[Secret], pub secrets_unknown: bool,
+}
+
+// Retain the advertised capabilities as a JSON array, for admission and
+// diagnostics after the handshake input buffer has been released.
+pub struct Peer {
+    channel: [u8; 32],
+    pub name: [u8; ..64], pub address: [u8; ..256], pub class: Class,
+    pub version: [u8; ..256], pub config_hash: [u8; ..256], pub differs: bool,
+    pub cluster_id: [u8; ..256], pub raft_id: Option<u64>, pub incarnation: u64,
+    pub kinds: [u8; ..8192], pub secrets_unknown: bool,
+}
+
+fn valid_name(name: &[u8]) -> bool {
+    if name.len() == 0 || name.len() > 64 || str.eq(name, "local") { return false }
+    for b in name {
+        if (b < 97 || b > 122) && (b < 48 || b > 57) && b != 45 && b != 95 { return false }
+    }
+    true
+}
+
+fn valid_identity(id: &Identity) -> bool {
+    if id.version.len() > 256 || id.config_hash.len() > 256 || id.cluster_id.len() > 256 { return false }
+    if !valid_name(id.name) || id.token.len() < 16 || id.address.len() == 0 || id.address.len() > 256 { return false }
+    for i in 0..id.secrets.len() {
+        let name = id.secrets[i].name
+        if name.len() == 0 || str.find(name, 0).is_some() { return false }
+        for j in 0..i { if str.eq(name, id.secrets[j].name) { return false } }
+    }
+    true
+}
+
+fn proof(token: &[u8], dialer: bool, binding: &[u8; 32], name: &[u8]) -> [u8; 32] {
+    var mac = hkdf.hmac_new(token)
+    hkdf.hmac_update(&mut mac, "rift-cluster/1 proof\0")
+    if dialer { hkdf.hmac_update(&mut mac, "dialer\0") } else { hkdf.hmac_update(&mut mac, "acceptor\0") }
+    hkdf.hmac_update(&mut mac, binding)
+    hkdf.hmac_update(&mut mac, "\0")
+    hkdf.hmac_update(&mut mac, name)
+    hkdf.hmac_finish(&mut mac)
+}
+
+fn secret_proof(token: &[u8], secret: &Secret) -> [u8; 32] {
+    var mac = hkdf.hmac_new(token)
+    hkdf.hmac_update(&mut mac, "rift-cluster/1 secret\0")
+    hkdf.hmac_update(&mut mac, secret.name)
+    hkdf.hmac_update(&mut mac, "\0")
+    hkdf.hmac_update(&mut mac, secret.value)
+    hkdf.hmac_finish(&mut mac)
+}
+
+fn encode(id: &Identity, class: Class, dialer: bool, binding: &[u8; 32], out: &mut [u8]) -> Result<usize, Error> {
+    if !valid_identity(id) { return Err(Error.Identity) }
+    var digest: [u8; 64] = [0; 64]
+    let _ = hex.encode(&proof(id.token, dialer, binding, id.name), &mut digest)
+    var w = json.writer(out)
+    w.begin_object().key("protocol").uint(1).key("name").str(id.name).key("address").str(id.address)
+    w.key("class")
+    if let Class.Control = class { w.str("control") } else { w.str("bulk") }
+    w.key("cluster_id")
+    if id.cluster_id.len() == 0 { w.null() } else { w.str(id.cluster_id) }
+    w.key("raft_id")
+    match id.raft_id { Some(n) => { w.uint(n) }, None => { w.null() } }
+    w.key("incarnation").uint(id.incarnation).key("version").str(id.version).key("kinds").begin_array()
+    for kind in id.kinds { w.str(kind) }
+    w.end().key("config_hash").str(id.config_hash).key("proof").str(&digest).key("secrets").begin_object()
+    if !id.secrets_unknown {
+        for i in 0..id.secrets.len() {
+            let _ = hex.encode(&secret_proof(id.token, &id.secrets[i]), &mut digest)
+            w.key(id.secrets[i].name).str(&digest)
+        }
+    }
+    w.end().key("secrets_unknown").boolean(id.secrets_unknown).end()
+    match w.finish() { Ok(n) => Ok(n), Err(_) => Err(Error.Malformed) }
+}
+
+fn matches(value: json.Value, expected: &[u8; 32]) -> bool {
+    let text = match value.as_str() { Some(v) => v, None => return false }
+    var raw: [u8; 32] = [0; 32]
+    text.len() == 64 && hex.decode(text, &mut raw).is_ok() && hkdf.ct_eq(&raw, expected)
+}
+
+fn field<N: usize>(v: json.Value, out: &mut [u8; ..N], limit: usize) -> Result<(), Error> {
+    var scratch: [u8; 256] = [0; 256]
+    let value = match v.text(&mut scratch) { Some(x) => x, None => return Err(Error.Malformed) }
+    if value.len() > limit { return Err(Error.Malformed) }
+    for b in value { out.push(b) }
+    Ok(())
+}
+
+fn verify(id: &Identity, dialer: bool, binding: &[u8; 32], body: &[u8]) -> Result<Peer, Error> {
+    var tape: [json.Node; 2048] = [json.NODE; 2048]
+    let v = match json.parse(body, &mut tape) { Ok(x) => x, Err(_) => return Err(Error.Malformed) }
+    if !v.is_object() || v.get("protocol").as_u32().unwrap_or(0) != 1 { return Err(Error.Malformed) }
+    // Reject duplicate members, including escaped spellings.
+    var names = v.iter()
+    while let Some(entry) = names.next() {
+        var key: [u8; 256] = [0; 256]
+        let label = match entry.key().text(&mut key) { Some(x) => x, None => return Err(Error.Malformed) }
+        var rest = names
+        while let Some(item) = rest.next() { if item.key().eq(label) { return Err(Error.Malformed) } }
+    }
+    let class = if v.get("class").eq("control") { Class.Control } else if v.get("class").eq("bulk") { Class.Bulk } else { return Err(Error.ClassMismatch) }
+    let incarnation = match v.get("incarnation").as_u64() { Some(x) => x, None => return Err(Error.Malformed) }
+    let raft = v.get("raft_id")
+    let raft_id = raft.as_u64()
+    if !raft.is_null() && raft_id.is_none() { return Err(Error.Malformed) }
+    let unknown = v.get("secrets_unknown")
+    if unknown.exists() && !unknown.is_bool() { return Err(Error.Malformed) }
+    var peer = Peer { channel: [0; 32], name: [], address: [], version: [], config_hash: [], cluster_id: [], kinds: [], class: class,
+        raft_id: raft_id, incarnation: incarnation, differs: false, secrets_unknown: unknown.as_bool().unwrap_or(false) }
+    for i in 0..32 { peer.channel[i] = binding[i] }
+    field(v.get("name"), &mut peer.name, 64)?
+    let name = &peer.name[0..peer.name.len()]
+    if !valid_name(name) || str.eq(name, id.name) { return Err(Error.Identity) }
+    if !matches(v.get("proof"), &proof(id.token, dialer, binding, name)) { return Err(Error.Token) }
+    let cluster = v.get("cluster_id")
+    if !cluster.is_null() {
+        field(cluster, &mut peer.cluster_id, 256)?
+        if id.cluster_id.len() != 0 && !cluster.eq(id.cluster_id) { return Err(Error.Cluster) }
+    }
+    let secrets = v.get("secrets")
+    if !secrets.is_object() { return Err(Error.Malformed) }
+    if !id.secrets_unknown && !peer.secrets_unknown {
+        if secrets.len() != id.secrets.len() { return Err(Error.Secrets) }
+        for i in 0..id.secrets.len() {
+            let secret = &id.secrets[i]
+            if !matches(secrets.get(secret.name), &secret_proof(id.token, secret)) { return Err(Error.Secrets) }
+        }
+    }
+    field(v.get("address"), &mut peer.address, 256)?
+    field(v.get("version"), &mut peer.version, 256)?
+    field(v.get("config_hash"), &mut peer.config_hash, 256)?
+    peer.differs = id.config_hash.len() > 0 && peer.config_hash.len() > 0 && !v.get("config_hash").eq(id.config_hash)
+    let kinds = v.get("kinds")
+    if !kinds.is_array() || kinds.raw().len() > 8192 { return Err(Error.Malformed) }
+    var it = kinds.iter()
+    while let Some(kind) = it.next() { if !kind.is_string() { return Err(Error.Malformed) } }
+    for b in kinds.raw() { peer.kinds.push(b) }
+    Ok(peer)
+}

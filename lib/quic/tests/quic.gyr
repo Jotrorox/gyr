@@ -65,7 +65,7 @@ fn read_fin(c: &mut quic.Connection, s: &mut quic.Connection, stream: &mut quic.
 fn loopback() {
     var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
     assert(quic.local_addr(&l).port != 0)
-    var c = quic.connect(quic.local_addr(&l), "localhost", "cert.pem").unwrap()
+    var c = quic.connect(quic.local_addr(&l), "localhost", "ca.pem").unwrap()
     var s = handshake(&mut l, &mut c)
     let start = clock.now()
     match quic.accept_stream(&mut s) {
@@ -140,9 +140,8 @@ fn rejected(c: &mut quic.Client) -> bool {
 #[test]
 fn rejects_wrong_hostname() {
     var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
-    var c = quic.client(quic.local_addr(&l), "other.example", "cert.pem").unwrap()
+    var c = quic.client(quic.local_addr(&l), "other.example", "ca.pem").unwrap()
     let start = clock.now()
-    // OpenSSL may deliver a server connection before or after handshake.
     while !rejected(&mut c) {
         assert(clock.elapsed(&start) < 5.s())
         match quic.accept(&mut l) {
@@ -193,6 +192,7 @@ struct Relay {
     server: socket.SocketAddr,
     client: socket.SocketAddr,
     dropping: bool,
+    lost_initial: bool,
     packets: usize,
     dropped: usize,
 }
@@ -213,6 +213,13 @@ fn forward(fd: &host.Fd, relay: &mut Relay) {
         if peer.port != relay.server.port {
             relay.client = peer
             dest = relay.server
+            // Lose the first ClientHello. It must come back under a
+            // fresh packet number before the server can accept.
+            if !relay.lost_initial {
+                assert(n >= 1200 && buf[0] & 240 == 192)
+                relay.lost_initial = true
+                continue
+            }
             if relay.dropping && n > 500 {
                 relay.packets += 1
                 if relay.packets % 13 == 1 && relay.dropped < 12 {
@@ -273,8 +280,8 @@ fn relay_stream(c: &mut quic.Connection, s: &mut quic.Connection, fd: &host.Fd, 
 fn packet_loss_and_flow_control() {
     var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
     let fd = relay_socket()
-    var relay = Relay { server: quic.local_addr(&l), client: socket.localhost(0), dropping: false, packets: 0, dropped: 0 }
-    var c = quic.connect(address(&fd), "localhost", "cert.pem").unwrap()
+    var relay = Relay { server: quic.local_addr(&l), client: socket.localhost(0), dropping: false, lost_initial: false, packets: 0, dropped: 0 }
+    var c = quic.connect(address(&fd), "localhost", "ca.pem").unwrap()
     var s = relay_accept(&mut l, &mut c, &fd, &mut relay)
     let start = clock.now()
     loop {
@@ -315,7 +322,7 @@ fn packet_loss_and_flow_control() {
             Err(_) => assert(false),
         }
     }
-    assert(relay.dropped == 12)
+    assert(relay.lost_initial && relay.dropped == 12)
     quic.finish(&mut tx).unwrap()
     loop {
         assert(clock.elapsed(&start) < 10.s())
@@ -432,15 +439,23 @@ fn generations() -> usize {
 
 #[test]
 fn reconnect_and_resync() {
-    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "ca.pem", "rift-cluster/1").unwrap()
     var policy = quic.DEFAULT_RETRY
     policy.initial = 1.ms()
     policy.retries = 1
-    var c = quic.client(quic.local_addr(&l), "localhost", "cert.pem", policy).unwrap()
+    var c = quic.client(quic.local_addr(&l), "localhost", "ca.pem", policy, "cert.pem", "key.pem", "rift-cluster/1").unwrap()
+    var previous: [u8; 32] = [0; 32]
+    let label: &[u8] = "rift-cluster/1 binding"
     for i in 0..generations() {
         var s = next_server(&mut l, &mut c)
         let generation = next_generation(&mut s, &mut c)
         assert(generation == (i as u64) + 1)
+        var binding: [u8; 32] = [0; 32]
+        assert(quic.client_keying_material(&c, generation - 1, label, "", &mut binding).is_err())
+        quic.client_keying_material(&c, generation, label, "", &mut binding).unwrap()
+        assert(!str.eq(&binding, &previous))
+        quic.export_keying_material(&s, label, "", &mut previous).unwrap()
+        assert(str.eq(&binding, &previous))
         checkpoint(&mut s, &mut c, generation, (i % 256) as u8)
         var tx = quic.open_update(&mut c).unwrap()
         assert(quic.write(&mut tx, "x").unwrap() == 1)
@@ -466,7 +481,7 @@ fn reconnect_and_resync() {
 #[test]
 fn silent_peer() {
     var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
-    var c = quic.client(quic.local_addr(&l), "localhost", "cert.pem").unwrap()
+    var c = quic.client(quic.local_addr(&l), "localhost", "ca.pem").unwrap()
     var s = next_server(&mut l, &mut c)
     let g = next_generation(&mut s, &mut c)
     checkpoint(&mut s, &mut c, g, 1)
@@ -508,7 +523,7 @@ fn bounded_retry() {
     policy.handshake = 5.ms()
     policy.initial = 3.ms()
     policy.maximum = 5.ms()
-    var c = quic.client(address(&fd), "localhost", "cert.pem", policy).unwrap()
+    var c = quic.client(address(&fd), "localhost", "ca.pem", policy).unwrap()
     let start = clock.now()
     loop {
         assert(clock.elapsed(&start) < 2.s())
@@ -539,7 +554,7 @@ fn resync_timeout_is_bounded() {
     policy.retries = 1
     policy.initial = 1.ms()
     policy.resync = 200.ms()
-    var c = quic.client(quic.local_addr(&l), "localhost", "cert.pem", policy).unwrap()
+    var c = quic.client(quic.local_addr(&l), "localhost", "ca.pem", policy).unwrap()
     var first = next_server(&mut l, &mut c)
     assert(next_generation(&mut first, &mut c) == 1)
     // An application timeout explicitly requests a fresh transport.
@@ -561,5 +576,329 @@ fn resync_timeout_is_bounded() {
     assert(quic.synced(&mut c, 2).is_err())
     quic.close(second)
     quic.close_client(c)
+    quic.close_listener(l)
+}
+
+#[test]
+fn mutual_tls_and_binding() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "ca.pem", "rift-cluster/1").unwrap()
+    var c = quic.connect(quic.local_addr(&l), "127.0.0.1", "ca.pem", "client.pem", "client-key.pem", "rift-cluster/1").unwrap()
+    var a: [u8; 32] = [0; 32]
+    var b: [u8; 32] = [0; 32]
+    let label: &[u8] = "rift-cluster/1 binding"
+    assert(quic.export_keying_material(&c, label, "", &mut a).is_err())
+    var s = handshake(&mut l, &mut c)
+    quic.export_keying_material(&c, label, "", &mut a).unwrap()
+    quic.export_keying_material(&s, label, "", &mut b).unwrap()
+    assert(str.eq(&a, &b))
+    quic.export_keying_material(&s, label, "other", &mut b).unwrap()
+    assert(!str.eq(&a, &b))
+    var tx = quic.open_stream(&mut s).unwrap()
+    assert(quic.write(&mut tx, "hi").unwrap() == 2)
+    var rx = accept_stream(&mut s, &mut c)
+    assert(quic.read(&mut rx, &mut b).unwrap() == 2)
+    quic.close_stream(rx)
+    quic.close_stream(tx)
+    quic.close(s)
+    quic.close(c)
+    quic.close_listener(l)
+}
+
+fn refuse_client(cert: &[u8], key: &[u8]) {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "ca.pem").unwrap()
+    var c = quic.connect(quic.local_addr(&l), "localhost", "ca.pem", cert, key).unwrap()
+    var s = accept(&mut l, &mut c)
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 3.s())
+        assert(!quic.poll(&mut c).unwrap())
+        match quic.poll(&mut s) {
+            Ok(false) => {}
+            Err(quic.Error.Verify(_)) => break,
+            _ => assert(false),
+        }
+    }
+    loop {
+        assert(clock.elapsed(&start) < 3.s())
+        match quic.poll(&mut c) {
+            Ok(false) => {}
+            Err(quic.Error.Verify(_)) => break,
+            _ => assert(false),
+        }
+    }
+    quic.close(s)
+    quic.close(c)
+    quic.close_listener(l)
+}
+
+#[test]
+fn rejects_missing_untrusted_and_wrong_purpose() {
+    refuse_client("", "")
+    refuse_client("foreign.pem", "foreign-key.pem")
+    refuse_client("wrong.pem", "wrong-key.pem")
+    match quic.connect(socket.localhost(443), "localhost", "ca.pem", "cert.pem", "wrong-key.pem") {
+        Ok(c) => { quic.close(c)
+            assert(false) }
+        Err(quic.Error.Invalid) => {}
+        Err(_) => assert(false),
+    }
+}
+
+#[test]
+fn shared_listener() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "ca.pem").unwrap()
+    var a = quic.connect(quic.local_addr(&l), "localhost", "ca.pem", "cert.pem", "key.pem").unwrap()
+    var x = handshake(&mut l, &mut a)
+    var b = quic.connect(quic.local_addr(&l), "localhost", "ca.pem", "cert.pem", "key.pem").unwrap()
+    var y = handshake(&mut l, &mut b)
+    quic.close_listener(l)
+    var tx = quic.open_stream(&mut a).unwrap()
+    assert(quic.write(&mut tx, "one").unwrap() == 3)
+    assert(quic.poll(&mut a).unwrap())
+    assert(quic.poll(&mut y).unwrap())
+    match quic.accept_stream(&mut y) {
+        Ok(st) => { quic.close_stream(st)
+            assert(false) }
+        Err(quic.Error.Again) => {}
+        Err(_) => assert(false),
+    }
+    var rx = accept_stream(&mut a, &mut x)
+    var data: [u8; 3] = [0; 3]
+    assert(quic.read(&mut rx, &mut data).unwrap() == 3 && str.eq(&data, "one"))
+    quic.close_stream(rx)
+    quic.close_stream(tx)
+    quic.close(x)
+    quic.close(y)
+    quic.close(a)
+    quic.close(b)
+}
+
+#[test]
+fn rejects_wrong_ip_and_protocol() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
+    var c = quic.connect(quic.local_addr(&l), "127.0.0.2", "ca.pem").unwrap()
+    var s = accept(&mut l, &mut c)
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 3.s())
+        let _ = quic.poll(&mut s)
+        match quic.poll(&mut c) {
+            Ok(false) => {}
+            Err(quic.Error.Verify(_)) => break,
+            _ => assert(false),
+        }
+    }
+    quic.close(s)
+    quic.close(c)
+    var other = quic.connect(quic.local_addr(&l), "localhost", "ca.pem", "", "", "rift-cluster/1").unwrap()
+    loop {
+        assert(clock.elapsed(&start) < 3.s())
+        match quic.poll(&mut other) {
+            Ok(false) => {}
+            Err(quic.Error.Protocol) => break,
+            _ => assert(false),
+        }
+        match quic.accept(&mut l) {
+            Ok(session) => { quic.close(session)
+                assert(false) }
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+    quic.close(other)
+    quic.close_listener(l)
+}
+
+#[test]
+fn replenish_stream_credit() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "ca.pem").unwrap()
+    var c = quic.connect(quic.local_addr(&l), "localhost", "ca.pem", "cert.pem", "key.pem").unwrap()
+    var s = handshake(&mut l, &mut c)
+    for i in 0..160 {
+        var a = quic.open_stream(&mut c).unwrap()
+        assert(quic.id(&a) == i as u64 * 4)
+        quic.finish(&mut a).unwrap()
+        var b = accept_stream(&mut c, &mut s)
+        read_fin(&mut c, &mut s, &mut b)
+        quic.finish(&mut b).unwrap()
+        read_fin(&mut s, &mut c, &mut a)
+        quic.close_stream(a)
+        quic.close_stream(b)
+    }
+    quic.close(c)
+    quic.close(s)
+    quic.close_listener(l)
+}
+
+#[test]
+fn abandon_reply() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
+    var c = quic.connect(quic.local_addr(&l), "localhost", "ca.pem").unwrap()
+    var s = handshake(&mut l, &mut c)
+    var a = quic.open_stream(&mut c).unwrap()
+    quic.finish(&mut a).unwrap()
+    var b = accept_stream(&mut c, &mut s)
+    quic.close_stream(a)
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 3.s())
+        assert(quic.poll(&mut c).unwrap() && quic.poll(&mut s).unwrap())
+        if let Err(quic.Error.Closed) = quic.write(&mut b, "reply") { break }
+    }
+    quic.close_stream(b)
+    var next = quic.open_stream(&mut c).unwrap()
+    quic.finish(&mut next).unwrap()
+    let rx = accept_stream(&mut c, &mut s)
+    assert(quic.id(&next) == quic.id(&rx))
+    quic.close_stream(rx)
+    quic.close_stream(next)
+    quic.close(c)
+    quic.close(s)
+    quic.close_listener(l)
+}
+
+#[test]
+fn cluster_stream_capacity() {
+    quic.check_identity("cert.pem", "key.pem", "ca.pem").unwrap()
+    assert(quic.check_identity("cert.pem", "foreign-key.pem", "ca.pem").is_err())
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "ca.pem", "rift-cluster/1", quic.CLUSTER_OPTIONS).unwrap()
+    var c = quic.connect(quic.local_addr(&l), "localhost", "ca.pem", "cert.pem", "key.pem", "rift-cluster/1", quic.CLUSTER_OPTIONS).unwrap()
+    var s = handshake(&mut l, &mut c)
+    assert(quic.remote(&c).port == quic.local_addr(&l).port && quic.remote(&s).port != 0)
+    assert(quic.authenticated(&c, "rift-cluster/1", false) && quic.authenticated(&s, "rift-cluster/1", true))
+    // Closing a handle only queues the FIN. Without polling all 1,024
+    // streams remain in flight and the next open must wait for credit.
+    for i in 0..1024 {
+        let st = quic.open_stream(&c).unwrap()
+        assert(quic.id(&st) == 4 * i as u64)
+        quic.close_stream(st)
+    }
+    match quic.open_stream(&c) {
+        Ok(st) => { quic.close_stream(st)
+            assert(false) }
+        Err(quic.Error.Again) => {}
+        Err(_) => assert(false),
+    }
+    for i in 0..1024 {
+        var st = accept_stream(&mut c, &mut s)
+        assert(quic.id(&st) == 4 * i as u64)
+        read_fin(&mut c, &mut s, &mut st)
+        quic.close_stream(st)
+    }
+    let next = quic.open_stream(&c).unwrap()
+    assert(quic.id(&next) == 4096)
+    quic.close_stream(next)
+    quic.close(c)
+    quic.close(s)
+    quic.close_listener(l)
+}
+
+#[test]
+fn keepalive_and_partition() {
+    var opts = quic.CLUSTER_OPTIONS
+    opts.idle_ms = 200
+    opts.keepalive_ms = 25
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "", "test", opts).unwrap()
+    var c = quic.connect(quic.local_addr(&l), "localhost", "ca.pem", "", "", "test", opts).unwrap()
+    let s = handshake(&mut l, &mut c)
+    let start = clock.now()
+    while clock.elapsed(&start) < 450.ms() {
+        assert(quic.poll(&c).unwrap() && quic.poll(&s).unwrap())
+        clock.sleep(2.ms())
+    }
+    // Stop delivering all packets in one direction. Outgoing probes
+    // cannot keep the connection alive without a response.
+    let cut = clock.now()
+    loop {
+        assert(clock.elapsed(&cut) < 2.s())
+        if let Err(e) = quic.poll(&c) {
+            match e { quic.Error.Timeout => {}, _ => assert(false) }
+            break
+        }
+        clock.sleep(2.ms())
+    }
+    quic.close(c)
+    quic.close(s)
+    quic.close_listener(l)
+}
+
+#[test]
+fn malformed_datagrams() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
+    let fd = relay_socket()
+    var sa: [u8; 28] = [0; 28]
+    let len = socket.encode(quic.local_addr(&l), &mut sa)
+    var d: [u8; 1200] = [0; 1200]
+    d[0] = 192
+    d[4] = 1
+    d[5] = 8
+    for i in 0..6 {
+        let n: usize = if i == 0 { 8 } else if i == 1 { 1199 } else { 1200 }
+        d[5] = if i == 2 { 255 } else { 8 }
+        d[14] = if i == 3 { 255 } else { 0 }
+        d[16] = if i == 4 { 255 } else { 60 }
+        assert(sys.send_to(&fd, &d[0..n], &sa[0..len]).unwrap() == n)
+        match quic.accept(&mut l) {
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+            Ok(c) => { quic.close(c)
+                assert(false) }
+        }
+    }
+    sys.close(fd).unwrap()
+    var c = quic.connect(quic.local_addr(&l), "localhost", "ca.pem").unwrap()
+    let s = handshake(&mut l, &mut c)
+    quic.close(c)
+    quic.close(s)
+    quic.close_listener(l)
+}
+
+#[test]
+fn stop_and_detach() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
+    var c = quic.connect(quic.local_addr(&l), "localhost", "ca.pem").unwrap()
+    let s = handshake(&mut l, &mut c)
+    var st = quic.open_stream(&s).unwrap()
+    quic.stop(l, "shutting down")
+    assert(quic.poll(&s).is_err())
+    quic.close(s)
+    assert(quic.write(&mut st, "detached").is_err())
+    quic.close_stream(st)
+    let start = clock.now()
+    loop {
+        if let Err(quic.Error.Closed) = quic.poll(&c) { break }
+        assert(clock.elapsed(&start) < 2.s())
+    }
+    quic.close(c)
+}
+
+#[test]
+fn cancel_partial_request() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
+    var c = quic.connect(quic.local_addr(&l), "localhost", "ca.pem").unwrap()
+    var s = handshake(&mut l, &mut c)
+    // The receiver cannot grant more credit until it runs. The request
+    // must time out mid-write and send RESET_STREAM instead of a FIN.
+    let payload: [u8; 32768] = [7; 32768]
+    var out: [u8; 32768] = [0; 32768]
+    match quic.exchange(&c, &payload, true, &mut out, 50.ms()).block() {
+        Err(quic.Error.Timeout) => {}
+        _ => assert(false),
+    }
+    var st = accept_stream(&mut c, &mut s)
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 2.s())
+        assert(quic.poll(&c).unwrap() && quic.poll(&s).unwrap())
+        match quic.read(&mut st, &mut out) {
+            Err(quic.Error.Closed) => break,
+            Err(quic.Error.Again) => {}
+            Ok(n) => assert(n > 0),
+            Err(_) => assert(false),
+        }
+    }
+    quic.close_stream(st)
+    quic.close(c)
+    quic.close(s)
     quic.close_listener(l)
 }

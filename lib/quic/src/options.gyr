@@ -1,0 +1,58 @@
+use os.socket
+use os.clock
+
+// Durations in milliseconds. Zero disables keepalive or idle expiry.
+// Unaccepted Initial packets have their own bounded admission queue.
+pub struct Options {
+    pub streams: usize,
+    pub backlog: usize,
+    pub handshake_ms: u32,
+    pub idle_ms: u32,
+    pub keepalive_ms: u32,
+}
+
+pub const DEFAULT_OPTIONS: Options = Options { streams: 1024, backlog: 128, handshake_ms: 10000, idle_ms: 0, keepalive_ms: 0 }
+pub const CLUSTER_OPTIONS: Options = Options { streams: 1024, backlog: 128, handshake_ms: 10000, idle_ms: 10000, keepalive_ms: 2000 }
+
+fn valid(o: Options) -> bool {
+    o.streams > 0 && o.streams <= 65536 && o.backlog > 0 && o.handshake_ms > 0 &&
+        (o.idle_ms == 0 || o.keepalive_ms < o.idle_ms)
+}
+
+pub fn remote(c: &Connection) -> socket.SocketAddr { socket.decode(&session(c.slot).addr) }
+
+fn timeout(s: &Session, now: u64) -> bool {
+    if !s.ready { return now - s.started >= config(s.endpoint).options.handshake_ms as u64 * 1000 }
+    s.idle > 0 && now - s.last >= s.idle
+}
+
+// Validate both halves of a cluster identity without opening a socket.
+pub fn check_identity(chain: &[u8], key: &[u8], ca: &[u8]) -> Result<(), Error> {
+    if ca.len() == 0 { return Err(Error.Invalid) }
+    let ep = allocate_record<SocketState>()?
+    let result = configure(ep, true, "", ca, chain, key, "rift-cluster/1")
+    free_record<SocketState>(ep)
+    result
+}
+
+fn expire_pending(ep: usize) {
+    if config(ep).pending == 0 { return }
+    let now = clock.monotonic_us()
+    var i = config(ep).head
+    while i != 0 {
+        let s = session(i)
+        let next = s.next
+        if !s.accepted && (s.failed || timeout(s, now)) { release_connection(i) }
+        i = next
+    }
+}
+
+// True only after both certificate flights and handshake confirmation.
+pub fn authenticated(c: &Connection, alpn: &[u8], server: bool) -> bool {
+    if c.slot == 0 { return false }
+    let s = session(c.slot)
+    let e = config(s.endpoint)
+    if s.failed || !s.ready || s.server != server || !s.mutual || e.alpn_len != alpn.len() { return false }
+    for i in 0..alpn.len() { if e.alpn[i] != alpn[i] { return false } }
+    true
+}

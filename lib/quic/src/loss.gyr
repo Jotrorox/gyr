@@ -1,0 +1,107 @@
+// Outstanding frames, not ciphertext. Each timeout sends the same
+// offsets with a fresh packet number. Track RTT and cap bursts with a
+// packet-count window, halving at most once per recovery period.
+use os.clock
+
+struct Pending {
+    data: [u8; 1120], len: usize, level: usize, pn: usize, sent: u64, attempts: usize,
+}
+
+fn queue(s: &Session, level: usize, data: &[u8]) -> Result<(), Error> {
+    for i in 0..QUEUE {
+        let q = &mut mapped_at<ConnectionState>(s.slot).pending[i]
+        if q.len != 0 { continue }
+        q.level = level
+        add(&mut q.data, &mut q.len, data)
+        return Ok(())
+    }
+    Err(Error.Again)
+}
+
+fn remove(s: &mut Session, q: &mut Pending) {
+    if q.attempts > 0 { s.inflight -= 1 }
+    q.len = 0
+    q.attempts = 0
+}
+
+fn discard(s: &mut Session, level: usize) {
+    s.spaces[level].active = false
+    s.spaces[level].rx = NONE
+    s.spaces[level].tx = NONE
+    for i in 0..QUEUE {
+        let q = &mut mapped_at<ConnectionState>(s.slot).pending[i]
+        if q.len > 0 && q.level == level { remove(s, q) }
+    }
+}
+
+fn flush(s: &mut Session) -> Result<(), Error> {
+    let now = clock.monotonic_us()
+    let base: u64 = if s.rtt == 0 { 1000000 } else { s.rtt + 4 * s.variance + 25000 }
+    var probe = false
+    for i in 0..QUEUE {
+        let q = &mut mapped_at<ConnectionState>(s.slot).pending[i]
+        if q.len == 0 { continue }
+        if q.attempts == 0 {
+            if s.inflight >= s.cwnd { continue }
+        } else {
+            if now - q.sent < (base << smaller(q.attempts - 1, 5) as u64) || probe { continue }
+            if q.attempts >= 9 { return Err(Error.Timeout) }
+            if q.sent > s.reduced {
+                s.reduced = now
+                s.growth = 0
+                if s.cwnd > 3 { s.cwnd /= 2 }
+            }
+            probe = true
+        }
+        q.pn = match transmit(s, q.level, &q.data[0..q.len]) {
+            Ok(pn) => pn, Err(Error.Again) => break, Err(e) => return Err(e),
+        }
+        if q.attempts == 0 { s.inflight += 1 }
+        q.attempts += 1
+        q.sent = now
+    }
+    Ok(())
+}
+
+fn acknowledge(s: &mut Session, level: usize, d: &[u8], p: &mut usize) -> Result<(), Error> {
+    var high = get(d, p)?
+    if high >= s.spaces[level].next_tx { return Err(Error.Protocol) }
+    let _ = get(d, p)?
+    let ranges = get(d, p)?
+    let now = clock.monotonic_us()
+    for r in 0..ranges + 1 {
+        let width = get(d, p)?
+        if width > high { return Err(Error.Protocol) }
+        let low = high - width
+        for i in 0..QUEUE {
+            let q = &mut mapped_at<ConnectionState>(s.slot).pending[i]
+            if q.attempts == 0 || q.level != level || q.pn < low || q.pn > high { continue }
+            if r == 0 && q.pn == high {
+                let sample = now - q.sent + 1
+                if s.rtt == 0 {
+                    s.rtt = sample
+                    s.variance = sample / 2
+                } else {
+                    let diff = if sample > s.rtt { sample - s.rtt } else { s.rtt - sample }
+                    s.variance = (3 * s.variance + diff) / 4
+                    s.rtt = (7 * s.rtt + sample) / 8
+                }
+            }
+            if s.cwnd < QUEUE && q.sent > s.reduced {
+                // After the first loss grow by one packet per window.
+                s.growth += 1
+                if s.reduced == 0 || s.growth >= s.cwnd {
+                    s.cwnd += 1
+                    s.growth = 0
+                }
+            }
+            remove(s, q)
+        }
+        if r < ranges {
+            let gap = get(d, p)? + 2
+            if gap > low { return Err(Error.Protocol) }
+            high = low - gap
+        }
+    }
+    Ok(())
+}

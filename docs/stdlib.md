@@ -250,11 +250,11 @@ build/wasm_cli arithmetic.wasm add 17 25
 | [`lib/search`](../lib/search/README.md) | Index UTF-8 documents with Unicode case folding. Find exact or approximate substrings and highlight matches in the original text. | Gyr data stacks |
 | [`lib/pdf`](../lib/pdf/README.md) | Write multi-page PDF reports, [invoices](../examples/invoice/src/main.gyr) and vector drawings with selectable Unicode text, OpenType shaping, [variable TrueType and CFF2 fonts](../examples/pdf_variations/src/main.gyr), CFF1 embedding and COLR or bitmap colour emoji. | Gyr data stacks |
 | [`lib/raft`](../lib/raft/README.md) | Replicate a log, change voters by joint consensus and recover from snapshots. | Gyr data stacks. Optional durable store and authenticated UDP adapter for Linux and macOS. Enable `features = { net = ["tls"] }` for UDP. |
-| [`lib/quic`](../lib/quic/README.md) | Exchange updates on independent streams, detect stalled replies and reconnect with an application checkpoint. | Linux or macOS with QUIC-enabled OpenSSL 3.5 or later |
+| [`lib/quic`](../lib/quic/README.md) | Pure Gyr QUIC v1 streams, mutual TLS, reconnect checkpoints and [Rift peer links](../lib/quic/README.md#rift-peer-links) via `quic.rift`. | Linux, macOS or Windows with the `net.tls` feature |
 | [`lib/sqlite`](../lib/sqlite/README.md) | Store editor state and query small local datasets with prepared statements. Experimental subset of SQLite SQL and file formats. | Pure Gyr on Linux, macOS or Windows |
 | [`lib/postgres`](../lib/postgres/README.md) | Reuse connections, bind parameters, stream rows and cancel running queries. | Enable `features = { net = ["tls"] }` under `[std]` for SCRAM-SHA-256 and TLS |
 
-Run `./test/run.sh search raft quic sqlite postgres pdf` for the package tests. The QUIC test uses an ephemeral UDP port and a temporary certificate. The PostgreSQL test creates a disposable cluster if server tools are available. Set `PG_BINDIR` to the directory containing `initdb`, `postgres` and `pg_ctl` if they are outside `PATH`. No existing database is used.
+Run `./test/run.sh search raft quic sqlite postgres pdf` for the package tests. The QUIC test uses ephemeral UDP ports and bundled test certificates. The PostgreSQL test creates a disposable cluster if server tools are available. Set `PG_BINDIR` to the directory containing `initdb`, `postgres` and `pg_ctl` if they are outside `PATH`. No existing database is used.
 
 Set `QUIC_GENERATIONS=10000` and `GYR_POSTGRES_REUSE=10000` for longer reconnect and session reuse runs. The [search benchmark](../bench/search/README.md) measures peak memory and query latency on a million synthetic shipment records and on repository text. Queries too short to retain a trigram at the chosen edit distance scan the live documents.
 

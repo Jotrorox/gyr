@@ -1,0 +1,80 @@
+fn frames(s: &mut Session, level: usize, d: &[u8]) -> Result<bool, Error> {
+    var p: usize = 0
+    var ack = false
+    while p < d.len() {
+        let kind = get(d, &mut p)?
+        if kind == 0 { continue }
+        if kind == 2 || kind == 3 {
+            acknowledge(s, level, d, &mut p)?
+            if kind == 3 {
+                for _ in 0..3 { let _ = get(d, &mut p)? }
+            }
+            continue
+        }
+        if kind == 28 || kind == 29 {
+            let code = get(d, &mut p)?
+            if kind == 28 && (code == 10 || code == 376) { return Err(Error.Protocol) }
+            if kind == 28 && code >= 256 && code < 512 { return Err(Error.Verify(code as i64)) }
+            return Err(Error.Closed)
+        }
+        ack = true
+        if kind == 1 { continue }
+        if kind == 6 {
+            let off = get(d, &mut p)?
+            let n = get(d, &mut p)?
+            let data = take(d, &mut p, n)?
+            if level != APP { crypto(s, level, off, data)? }
+            continue
+        }
+        if level != APP || s.phase < APP { return Err(Error.Protocol) }
+        if kind >= 8 && kind <= 15 {
+            let num = get(d, &mut p)?
+            let off = if kind & 4 != 0 { get(d, &mut p)? } else { 0 }
+            let n = if kind & 2 != 0 { get(d, &mut p)? } else { d.len() - p }
+            receive(s, num, off, take(d, &mut p, n)?, kind & 1 != 0, false)?
+        } else if kind == 4 || kind == 5 {
+            let num = get(d, &mut p)?
+            let _ = get(d, &mut p)?
+            if kind == 4 {
+                receive(s, num, get(d, &mut p)?, "", true, true)?
+            } else {
+                let i = lookup(s, num)?
+                if i != 0 {
+                    stream_at(i).finishing = true
+                    stream_at(i).stopped = true
+                }
+            }
+        } else if kind == 16 {
+            let value = get(d, &mut p)?
+            if value > s.max_data { s.max_data = value }
+        } else if kind == 17 {
+            let i = lookup(s, get(d, &mut p)?)?
+            let value = get(d, &mut p)?
+            if i != 0 && value > stream_at(i).limit { stream_at(i).limit = value }
+        } else if kind == 18 {
+            let value = get(d, &mut p)?
+            if value > s.max_streams { s.max_streams = value }
+        } else if kind >= 19 && kind <= 23 {
+            let _ = get(d, &mut p)?
+            if kind == 21 { let _ = get(d, &mut p)? }
+        } else if kind == 24 {
+            let _ = get(d, &mut p)?
+            let _ = get(d, &mut p)?
+            let _ = vector(d, &mut p, 1)?
+            let _ = take(d, &mut p, 16)?
+        } else if kind == 26 {
+            var response: [u8; 9] = [0; 9]
+            response[0] = 27
+            var at: usize = 1
+            add(&mut response, &mut at, take(d, &mut p, 8)?)
+            queue(s, APP, &response)?
+        } else if kind == 30 && !s.server {
+            discard(s, HANDSHAKE)
+            s.ready = true
+        } else if kind == 7 && !s.server {
+            let size = get(d, &mut p)?
+            let _ = take(d, &mut p, size)?
+        } else { return Err(Error.Protocol) }
+    }
+    Ok(ack)
+}

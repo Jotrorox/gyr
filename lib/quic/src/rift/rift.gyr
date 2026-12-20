@@ -1,0 +1,114 @@
+use quic
+use os.socket
+use std.str
+
+pub enum Error { Transport(quic.Error), Identity, Token, Cluster, Secrets, Malformed, ClassMismatch, Refused, Failed, Unhandled, Backoff }
+
+pub const ALPN: [u8] = "rift-cluster/1"
+const BINDING: [u8] = "rift-cluster/1 binding"
+const HELLO_MAX: usize = 65536
+const HELLO: u8 = 240
+const PING: u8 = 241
+pub const OK: u8 = 0
+pub const FAILED: u8 = 1
+pub const UNHANDLED: u8 = 2
+
+pub struct Credentials {
+    pub chain: &[u8], pub key: &[u8], pub ca: &[u8],
+}
+
+pub fn listen(addr: socket.SocketAddr, keys: &Credentials) -> Result<quic.Listener, quic.Error> {
+    if keys.ca.len() == 0 { return Err(quic.Error.Invalid) }
+    quic.listen(addr, keys.chain, keys.key, keys.ca, &ALPN, quic.CLUSTER_OPTIONS)
+}
+
+pub fn connect(address: &[u8], keys: &Credentials) -> Result<quic.Connection, quic.Error> {
+    if keys.ca.len() == 0 || keys.chain.len() == 0 || keys.key.len() == 0 { return Err(quic.Error.Invalid) }
+    let split = match str.rfind(address, 58) { Some(i) => i, None => return Err(quic.Error.Invalid) }
+    if split == 0 { return Err(quic.Error.Invalid) }
+    let port = str.parse_u32(&address[split + 1..address.len()]).unwrap_or(0)
+    if port == 0 || port > 65535 { return Err(quic.Error.Invalid) }
+    let bracket = address[0] == 91
+    if bracket && (split < 3 || address[split - 1] != 93) { return Err(quic.Error.Invalid) }
+    let name = if bracket { &address[1..split - 1] } else { &address[0..split] }
+    var ips: [socket.IpAddr; 1] = [socket.IpAddr.V4([0; 4]); 1]
+    match socket.resolve(name, &mut ips) {
+        Ok(1) => {}
+        Ok(_) => return Err(quic.Error.Invalid),
+        Err(e) => return Err(quic.Error.Io(e.code)),
+    }
+    quic.connect(socket.SocketAddr { ip: ips[0], port: port as u16 }, name, keys.ca, keys.chain, keys.key, &ALPN, quic.CLUSTER_OPTIONS)
+}
+
+fn binding(c: &quic.Connection, server: bool) -> Result<[u8; 32], Error> {
+    if !quic.authenticated(c, &ALPN, server) { return Err(Error.Identity) }
+    var b: [u8; 32] = [0; 32]
+    if let Err(e) = quic.export_keying_material(c, &BINDING, "", &mut b) { return Err(Error.Transport(e)) }
+    Ok(b)
+}
+
+pub async fn introduce(c: &quic.Connection, id: &Identity, class: Class) -> Result<Peer, Error> {
+    if let Err(e) = await quic.ready(c) { return Err(Error.Transport(e)) }
+    let b = binding(c, false)?
+    var msg: [u8; HELLO_MAX] = [0; HELLO_MAX]
+    var answer: [u8; HELLO_MAX] = [0; HELLO_MAX]
+    let n = encode(id, class, true, &b, &mut msg[0..HELLO_MAX - 2])?
+    let prefix: [u8; 2] = [HELLO, 1]
+    let len = match await quic.exchange(c, &msg[0..n], true, &mut answer, 10.s(), &prefix) {
+        Ok(k) => k, Err(e) => return Err(Error.Transport(e)),
+    }
+    if len == 0 || answer[0] != OK { return Err(Error.Refused) }
+    let peer = verify(id, false, &b, &answer[1..len])?
+    if !same_class(peer.class, class) { return Err(Error.ClassMismatch) }
+    Ok(peer)
+}
+
+fn same_class(a: Class, b: Class) -> bool {
+    match a { Class.Control => match b { Class.Control => true, Class.Bulk => false }, Class.Bulk => match b { Class.Control => false, Class.Bulk => true } }
+}
+
+fn refusal(err: Error) -> &[u8] {
+    match err {
+        Error.Token => "\x01does not hold the cluster token",
+        Error.Cluster => "\x01different cluster",
+        Error.Secrets => "\x01shared secrets differ",
+        Error.Refused => "\x01peer admission denied",
+        Error.Identity => "\x01invalid peer identity",
+        _ => "\x01malformed handshake",
+    }
+}
+
+async fn answer_hello<T: Admission>(st: &mut quic.Stream, id: &Identity, b: &[u8; 32], policy: &T) -> Result<Peer, Error> {
+    var msg: [u8; HELLO_MAX] = [0; HELLO_MAX]
+    let n = match await quic.read_message(st, &mut msg, 10.s()) {
+        Ok(k) => k, Err(e) => return Err(Error.Transport(e)),
+    }
+    if n < 2 || msg[0] != HELLO || msg[1] != 1 || quic.id(st) != 0 { return Err(Error.Malformed) }
+    let peer = verify(id, true, b, &msg[2..n])?
+    if !policy.admit(&peer) { return Err(Error.Refused) }
+    msg[0] = OK
+    let size = encode(id, peer.class, false, b, &mut msg[1..HELLO_MAX])?
+    if let Err(e) = await quic.reply(st, &msg[0..size + 1], 10.s()) { return Err(Error.Transport(e)) }
+    Ok(peer)
+}
+
+pub async fn welcome(c: &quic.Connection, id: &Identity) -> Result<Peer, Error> {
+    await welcome_if(c, id, &Allow {})
+}
+
+pub trait Admission { fn admit(&self, peer: &Peer) -> bool }
+struct Allow {}
+fn admit(_policy: &Allow, _peer: &Peer) -> bool { true }
+
+// Apply an application membership rule after proof verification and
+// before exposing this peer's own handshake.
+pub async fn welcome_if<T: Admission>(c: &quic.Connection, id: &Identity, policy: &T) -> Result<Peer, Error> {
+    if !valid_identity(id) { return Err(Error.Identity) }
+    if let Err(e) = await quic.ready(c) { return Err(Error.Transport(e)) }
+    let b = binding(c, true)?
+    var st = match await quic.next(c, 10.s()) { Ok(v) => v, Err(e) => return Err(Error.Transport(e)) }
+    let result = await answer_hello(&mut st, id, &b, policy)
+    if let Err(e) = result { let _ = await quic.reply(&mut st, refusal(e), 1.s()) }
+    quic.close_stream(st)
+    result
+}

@@ -38,6 +38,7 @@ pub struct Cert {
     pub sign: bool,           // keyUsage permits digitalSignature
     pub issue: bool,          // keyUsage permits keyCertSign
     pub server: bool,         // extendedKeyUsage permits TLS server authentication
+    pub client: bool,         // extendedKeyUsage permits TLS client authentication
     pub path_limit: usize,    // maximum number of subordinate CAs
     pub ca: bool,             // basicConstraints' cA
     pub names: &[u8],         // subjectAltName's GeneralNames contents; empty without one
@@ -50,6 +51,7 @@ const OID_P256: [u8; 8] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]
 const OID_USAGE: [u8; 3] = [0x55, 0x1d, 15]
 const OID_EKU: [u8; 3] = [0x55, 0x1d, 37]
 const OID_SERVER: [u8; 8] = [0x2b, 6, 1, 5, 5, 7, 3, 1]
+const OID_CLIENT: [u8; 8] = [0x2b, 6, 1, 5, 5, 7, 3, 2]
 const OID_ANY: [u8; 4] = [0x55, 0x1d, 37, 0]
 const OID_SAN: [u8; 3] = [0x55, 0x1d, 0x11]
 const OID_BASIC: [u8; 3] = [0x55, 0x1d, 0x13]
@@ -107,6 +109,7 @@ pub fn x509_parse(der: &[u8]) -> Option<Cert> {
         sign: true,
         issue: true,
         server: true,
+        client: true,
         path_limit: 65535,
         ca: false,
         names: &der[0..0],
@@ -282,10 +285,12 @@ pub fn x509_parse(der: &[u8]) -> Option<Cert> {
                 } else if same(der, &id, &OID_EKU) {
                     let seq = match der_expect(der, val.start, val.end, 0x30) { Some(t) => t, None => return None }
                     c.server = false
+                    c.client = false
                     var pos = seq.start
                     while pos < seq.end {
                         let purpose = match der_expect(der, pos, seq.end, 6) { Some(t) => t, None => return None }
                         if same(der, &purpose, &OID_SERVER) || same(der, &purpose, &OID_ANY) { c.server = true }
+                        if same(der, &purpose, &OID_CLIENT) || same(der, &purpose, &OID_ANY) { c.client = true }
                         pos = purpose.end
                     }
                 } else if critical {
@@ -370,6 +375,18 @@ pub fn x509_names(cert: &Cert, host: &[u8]) -> bool {
     false
 }
 
+// A literal must match an iPAddress SAN in network byte order.
+fn x509_ip(cert: &Cert, ip: &[u8]) -> bool {
+    if ip.len() != 4 && ip.len() != 16 { return false }
+    var at: usize = 0
+    while at < cert.names.len() {
+        let t = match der_read(cert.names, at) { Some(v) => v, None => return false }
+        if t.tag == 0x87 && bytes_eq(&cert.names[t.start..t.end], ip) { return true }
+        at = t.end
+    }
+    false
+}
+
 // Whether two byte strings are the same.
 fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -417,7 +434,7 @@ pub fn x509_valid_at(cert: &Cert, now: i64) -> bool {
 // under that one's key.
 pub fn x509_anchored(cert: &Cert, anchors: &[u8]) -> bool { anchored(cert, anchors, None, 0) }
 
-fn anchored(cert: &Cert, anchors: &[u8], now: Option<i64>, depth: usize) -> bool {
+fn anchored(cert: &Cert, anchors: &[u8], now: Option<i64>, depth: usize, client: bool = false) -> bool {
     var at: usize = 0
     while at < anchors.len() {
         let t = match der_read(anchors, at) {
@@ -429,7 +446,7 @@ fn anchored(cert: &Cert, anchors: &[u8], now: Option<i64>, depth: usize) -> bool
             return true
         }
         match x509_parse(der) {
-            Some(a) => if a.ca && a.issue && a.server && depth <= a.path_limit && bytes_eq(a.subject, cert.issuer) {
+            Some(a) => if a.ca && a.issue && ((client && a.client) || (!client && a.server)) && depth <= a.path_limit && bytes_eq(a.subject, cert.issuer) {
                 let valid = match now { Some(t) => x509_valid_at(&a, t), None => true }
                 if valid && x509_signed_by(cert, a.key_alg, a.key) { return true }
             },

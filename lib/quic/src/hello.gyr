@@ -1,0 +1,226 @@
+use std.str
+use tls
+use os.sys
+
+fn parameter(b: &mut [u8], p: &mut usize, id: usize, value: usize) {
+    variable(b, p, id)
+    let at = p
+    p += 1
+    variable(b, p, value)
+    patch(b, at, p, 1)
+}
+
+// ALPN and the mandatory quic_transport_parameters extension.
+fn extensions(s: &Session, b: &mut [u8], p: &mut usize) {
+    let e = config(s.endpoint)
+    put(b, p, 16, 2)
+    put(b, p, 3 + e.alpn_len, 2)
+    put(b, p, 1 + e.alpn_len, 2)
+    put(b, p, e.alpn_len, 1)
+    add(b, p, &e.alpn[0..e.alpn_len])
+    put(b, p, 57, 2)
+    let at = p
+    p += 2
+    if s.server {
+        variable(b, p, 0)
+        variable(b, p, s.original_len)
+        add(b, p, &s.original[0..s.original_len])
+    }
+    if s.idle > 0 { parameter(b, p, 1, (s.idle / 1000) as usize) }
+    parameter(b, p, 4, s.streams * WINDOW)
+    parameter(b, p, 5, WINDOW)
+    parameter(b, p, 6, WINDOW)
+    parameter(b, p, 8, s.streams)
+    parameter(b, p, 14, 2)
+    add(b, p, "\x0c\0\x0f\x08")
+    add(b, p, &s.local)
+    patch(b, at, p, 2)
+}
+
+fn parameters(s: &mut Session, d: &[u8]) -> Result<(), Error> {
+    var p: usize = 0
+    var seen: u64 = 0
+    while p < d.len() {
+        let id = get(d, &mut p)?
+        let len = get(d, &mut p)?
+        let data = take(d, &mut p, len)?
+        if id > 16 { continue }
+        let bit: u64 = 1 << id as u64
+        if seen & bit != 0 { return Err(Error.Protocol) }
+        seen = seen | bit
+        if id == 0 {
+            if s.server || !str.eq(data, &s.original[0..s.original_len]) { return Err(Error.Protocol) }
+        } else if id == 15 {
+            if !str.eq(data, &s.remote[0..s.remote_len]) { return Err(Error.Protocol) }
+        } else if id == 16 || (s.server && (id == 2 || id == 13)) { return Err(Error.Protocol) } else if id != 2 && id != 12 && id != 13 {
+            var q: usize = 0
+            let v = get(data, &mut q)?
+            if q != data.len() || (id == 3 && v < 1200) || (id == 14 && v < 2) ||
+                ((id == 8 || id == 9) && v > 1 << 60) || (id == 10 && v > 20) || (id == 11 && v >= 16384) { return Err(Error.Protocol) }
+            match id {
+                1 => {
+                    let idle = smaller(v, 4294967295) as u64 * 1000
+                    if idle > 0 && (s.idle == 0 || idle < s.idle) { s.idle = idle }
+                    if s.idle > 0 && s.keepalive > s.idle / 3 { s.keepalive = s.idle / 3 }
+                }
+                4 => { s.max_data = v }
+                5 => { s.max_local = v }
+                6 => { s.max_remote = v }
+                8 => { s.max_streams = v }
+                _ => {}
+            }
+        }
+    }
+    if seen & 32768 == 0 || (!s.server && seen & 1 == 0) { return Err(Error.Protocol) }
+    Ok(())
+}
+
+fn hello(s: &mut Session) -> Result<(), Error> {
+    let e = config(s.endpoint)
+    var b: [u8; 1024] = [0; 1024]
+    b[0] = if s.server { 2 } else { 1 }
+    var p: usize = 4
+    put(&mut b, &mut p, 0x0303, 2)
+    sys.random(&mut b[6..38])
+    p = 39 // empty legacy_session_id
+    if s.server { add(&mut b, &mut p, "\x13\x03\0") } else { add(&mut b, &mut p, "\0\x02\x13\x03\x01\0") }
+    let at = p
+    p += 2
+    if s.server {
+        add(&mut b, &mut p, "\0\x2b\0\x02\x03\x04\0\x33\0\x24")
+    } else {
+        if e.dns_len > 0 {
+            put(&mut b, &mut p, 0, 2)
+            put(&mut b, &mut p, 5 + e.dns_len, 2)
+            put(&mut b, &mut p, 3 + e.dns_len, 2)
+            put(&mut b, &mut p, 0, 1)
+            put(&mut b, &mut p, e.dns_len, 2)
+            add(&mut b, &mut p, &e.dns[0..e.dns_len])
+        }
+        add(&mut b, &mut p, "\0\x2b\0\x03\x02\x03\x04\0\x0a\0\x04\0\x02\0\x1d")
+        add(&mut b, &mut p, "\0\x0d\0\x0a\0\x08\x04\x03\x08\x07\x05\x03\x08\x04")
+        extensions(s, &mut b, &mut p)
+        add(&mut b, &mut p, "\0\x33\0\x26\0\x24")
+    }
+    add(&mut b, &mut p, "\0\x1d\0\x20")
+    add(&mut b, &mut p, &tls.x25519_base(&s.secret))
+    patch(&mut b, at, p, 2)
+    patch(&mut b, 1, p, 3)
+    tls.th_update(&mut s.transcript, &b[0..p])
+    send_crypto(s, INITIAL, &b[0..p])
+}
+
+fn offered(d: &[u8], width: usize, want: usize) -> Result<bool, Error> {
+    var p: usize = 0
+    let list = vector(d, &mut p, width)?
+    if p != d.len() || list.len() % 2 != 0 { return Err(Error.Protocol) }
+    p = 0
+    while p < list.len() {
+        if number(list, &mut p, 2)? == want { return Ok(true) }
+    }
+    Ok(false)
+}
+
+fn parse_extensions(s: &mut Session, d: &[u8], encrypted: bool) -> Result<[u8; 32], Error> {
+    let e = config(s.endpoint)
+    var p: usize = 0
+    var seen: u64 = 0
+    var key: [u8; 32] = [0; 32]
+    var ecdhe = false
+    var x25519 = false
+    var matched = false
+    while p < d.len() {
+        let kind = number(d, &mut p, 2)?
+        let v = vector(d, &mut p, 2)?
+        if kind < 64 {
+            let bit: u64 = 1 << kind as u64
+            if seen & bit != 0 { return Err(Error.Protocol) }
+            seen = seen | bit
+        }
+        var q: usize = 0
+        if kind == 43 && !encrypted {
+            if s.server {
+                if !offered(v, 1, 0x0304)? { return Err(Error.Protocol) }
+            } else if !str.eq(v, "\x03\x04") { return Err(Error.Protocol) }
+        } else if kind == 51 && !encrypted {
+            if s.server {
+                let n = number(v, &mut q, 2)?
+                if n != v.len() - q { return Err(Error.Protocol) }
+            }
+            while q < v.len() {
+                let group = number(v, &mut q, 2)?
+                let share = vector(v, &mut q, 2)?
+                if !s.server && q != v.len() { return Err(Error.Protocol) }
+                if group == 29 {
+                    if ecdhe || share.len() != 32 { return Err(Error.Protocol) }
+                    for i in 0..32 { key[i] = share[i] }
+                    ecdhe = true
+                }
+            }
+        } else if kind == 10 && s.server {
+            x25519 = offered(v, 2, 29)?
+        } else if kind == 13 && s.server {
+            let scheme: usize = if e.cred.key.kind == tls.KEY_P256 { 0x403 } else { 0x807 }
+            if !offered(v, 2, scheme)? { return Err(Error.Protocol) }
+        } else if kind == 16 && (s.server || encrypted) {
+            let n = number(v, &mut q, 2)?
+            if n != v.len() - q { return Err(Error.Protocol) }
+            while q < v.len() {
+                let protocol = vector(v, &mut q, 1)?
+                if !s.server && q != v.len() { return Err(Error.Protocol) }
+                if str.eq(protocol, &e.alpn[0..e.alpn_len]) { matched = true }
+            }
+        } else if kind == 57 && (s.server || encrypted) { parameters(s, v)? } else if !s.server && !(encrypted && (kind == 0 || kind == 10)) { return Err(Error.Protocol) }
+    }
+    if !encrypted && ((!ecdhe && (!s.server || !x25519 || s.read_base != 0)) || seen & (1 << 43) == 0) { return Err(Error.Protocol) }
+    if s.server && seen & (1 << 13) == 0 { return Err(Error.Protocol) }
+    if (s.server || encrypted) && (!matched || seen & (1 << 57) == 0) { return Err(Error.Protocol) }
+    if !ecdhe && s.server { s.read_base = s.filled }
+    Ok(key)
+}
+
+fn process_hello(s: &mut Session, d: &[u8]) -> Result<(), Error> {
+    var p: usize = 4
+    if d[0] != (if s.server { 1 } else { 2 }) || number(d, &mut p, 2)? != 0x0303 { return Err(Error.Protocol) }
+    let _ = take(d, &mut p, 32)?
+    if number(d, &mut p, 1)? != 0 { return Err(Error.Protocol) }
+    if s.server {
+        let list = vector(d, &mut p, 2)?
+        var q: usize = 0
+        var suite = false
+        while q < list.len() { if number(list, &mut q, 2)? == 0x1303 { suite = true } }
+        if !suite || !str.eq(vector(d, &mut p, 1)?, "\0") { return Err(Error.Protocol) }
+    } else if number(d, &mut p, 3)? != 0x130300 { return Err(Error.Protocol) }
+    let ext = vector(d, &mut p, 2)?
+    if p != d.len() { return Err(Error.Protocol) }
+    let key = parse_extensions(s, ext, false)?
+    if s.read_base != 0 && s.write_base == 0 { return retry_hello(s, d) }
+    let ecdhe = tls.x25519(&s.secret, &key)
+    if tls.x25519_is_zero(&ecdhe) { return Err(Error.Protocol) }
+    tls.th_update(&mut s.transcript, d)
+    if s.server { hello(s)? }
+    let hs = tls.handshake_secret(&ecdhe)
+    let th = tls.th_digest(&s.transcript)
+    install(s, HANDSHAKE, &tls.derive_secret(&hs, "c hs traffic", &th), &tls.derive_secret(&hs, "s hs traffic", &th))
+    s.secret = tls.master_secret(&hs)
+    s.phase = HANDSHAKE
+    if s.server { flight(s, true)? }
+    Ok(())
+}
+
+// A client may support X25519 without including that share in its first
+// flight. RFC 8446 sections 4.1.4 and 4.4.1 replace the first ClientHello
+// with message_hash. Both Initial CRYPTO offsets continue across the retry.
+fn retry_hello(s: &mut Session, d: &[u8]) -> Result<(), Error> {
+    tls.th_update(&mut s.transcript, b"\xfe\0\0\x20")
+    tls.th_update(&mut s.transcript, &tls.sha256_of(d))
+    var b: [u8; 56] = [0; 56]
+    var p: usize = 0
+    add(&mut b, &mut p, "\x02\0\0\x34\x03\x03")
+    add(&mut b, &mut p, &tls.HRR_RANDOM)
+    add(&mut b, &mut p, "\0\x13\x03\0\0\x0c\0\x2b\0\x02\x03\x04\0\x33\0\x02\0\x1d")
+    tls.th_update(&mut s.transcript, &b)
+    send_crypto(s, INITIAL, &b)?
+    s.write_base = p
+    Ok(())
+}

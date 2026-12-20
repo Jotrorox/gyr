@@ -1,0 +1,11 @@
+[project]
+name = "quic_peers"
+
+[target]
+host = "native"
+
+[deps]
+quic = { path = ".." }
+
+[std]
+features = { net = ["tls"] }

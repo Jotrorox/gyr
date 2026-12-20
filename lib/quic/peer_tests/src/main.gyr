@@ -1,0 +1,262 @@
+use quic.rift
+use quic
+use os.socket
+use os.env
+use std.str
+use std.fmt
+use hal.timer
+use os.sys
+use hal.host
+
+fn keys() -> rift.Credentials {
+    rift.Credentials { chain: "cert.pem", key: "key.pem", ca: "ca.pem" }
+}
+fn identity(name: &[u8], kinds: &[&[u8]], secrets: &[rift.Secret]) -> rift.Identity {
+    rift.Identity { name: name, address: "127.0.0.1:7444", version: "1", cluster_id: "group", raft_id: Some(1), incarnation: 2,
+        kinds: kinds, config_hash: "hash", token: "0123456789abcdef", secrets: secrets, secrets_unknown: false }
+}
+
+async fn echo(c: &quic.Connection) {
+    var st = (await quic.next(c, 5.s())).unwrap()
+    var data: [u8; 32] = [0; 32]
+    if let Some(msg) = (await rift.read(&mut st, &mut data, 5.s())).unwrap() {
+        if msg.reply {
+            (await rift.respond(&mut st, rift.OK, &data[2..msg.end], 5.s())).unwrap()
+        } else {
+            assert(msg.kind == rift.BUS && str.eq(&data[2..msg.end], "notice"))
+        }
+    }
+    quic.close_stream(st)
+}
+
+async fn serve(c: quic.Connection, count: usize) {
+    let kinds: [&[u8]; 1] = ["raft"]
+    let secrets: [rift.Secret; 1] = [rift.Secret { name: "name", value: "test" }]
+    let id = identity("server", &kinds, &secrets)
+    let peer = (await rift.welcome(&c, &id)).unwrap()
+    assert(!peer.differs)
+    for _i in 0..count { await echo(&c) }
+    let _ = await quic.closed(&c)
+    quic.close(c)
+}
+
+async fn dial(address: &[u8], id: &rift.Identity, name: &[u8], kind: u8) {
+    var r = rift.route(name, rift.class_of(kind)).unwrap()
+    let peer = (await rift.maintain(&mut r, id, address, &keys())).unwrap().unwrap()
+    assert(str.eq(&peer.name[0..peer.name.len()], name))
+    assert(!peer.differs)
+    (await rift.ping(rift.active(&r).unwrap(), 5.s())).unwrap()
+    var data: [u8; 6] = [0; 6]
+    assert((await rift.call(&mut r, kind, "hello", &mut data, 5.s())).unwrap() == 6)
+    assert(str.eq(&data[1..6], "hello"))
+    if str.eq(name, "server") {
+        (await rift.send(rift.active(&r).unwrap(), rift.BUS, "notice", 5.s())).unwrap()
+        match await rift.call(&mut r, kind, "too big", &mut data, 5.s()) {
+            Err(rift.Error.Transport(quic.Error.TooLarge)) => {}
+            _ => assert(false),
+        }
+        (await rift.ping(rift.active(&r).unwrap(), 5.s())).unwrap()
+    }
+    assert(rift.last_heard_ms(&r).is_some())
+    (await quic.shutdown(rift.active(&r).unwrap(), "done", 5.s())).unwrap()
+    rift.close(r)
+}
+
+async fn accept(var l: quic.Listener, count: usize) {
+    let server = (await quic.incoming(&mut l)).unwrap()
+    await serve(server, count)
+    quic.close_listener(l)
+}
+
+async fn main() {
+    let kinds: [&[u8]; 1] = ["raft"]
+    let secrets: [rift.Secret; 1] = [rift.Secret { name: "name", value: "test" }]
+    let id = identity("client", &kinds, &secrets)
+    var addr: [u8; 256] = [0; 256]
+    if let Some(n) = env.get("QUIC_TEST_DIAL", &mut addr) {
+        assert(n < addr.len())
+        await dial(&addr[0..n], &id, "rust", rift.RAFT)
+        await dial(&addr[0..n], &id, "rust", rift.BLOB)
+        return
+    }
+    let l = rift.listen(socket.localhost(0), &keys()).unwrap()
+    let target = socket.display_socket_addr(&quic.local_addr(&l))
+    if env.get("QUIC_TEST_SERVE", &mut addr).is_some() {
+        fmt.println("{}", target.bytes())
+        await accept(l, 1)
+        return
+    }
+    let h = await spawn accept(l, 5)
+    await dial(target.bytes(), &id, "server", rift.RAFT)
+    await h
+    await rejections(id)
+    await concurrent()
+    await duplicate_and_retry(&id)
+    await snapshot(&id)
+}
+
+// Exercise the exact frame limit, including the two byte Rift prefix.
+async fn snapshot_server(var l: quic.Listener) {
+    let c = (await quic.incoming(&mut l)).unwrap()
+    let kinds: [&[u8]; 1] = ["raft"]
+    let secrets: [rift.Secret; 1] = [rift.Secret { name: "name", value: "test" }]
+    var id = identity("server", &kinds, &secrets)
+    id.config_hash = "changed"
+    let peer = (await rift.welcome(&c, &id)).unwrap()
+    assert(peer.differs)
+    var st = (await quic.next(&c, 5.s())).unwrap()
+    var owner = sys.map_anon(quic.MAX_MESSAGE).unwrap()
+    let received = host.view_mut(&mut owner, owner, quic.MAX_MESSAGE)
+    let msg = (await rift.read(&mut st, received, 120.s())).unwrap().unwrap()
+    assert(msg.kind == rift.SNAPSHOT && msg.end == quic.MAX_MESSAGE)
+    for i in 2..msg.end { assert(received[i] == ((i - 2) % 251) as u8) }
+    sys.unmap_anon(owner, quic.MAX_MESSAGE).unwrap()
+    (await rift.respond(&mut st, rift.OK, "stored", 5.s())).unwrap()
+    quic.close_stream(st)
+    let _ = await quic.closed(&c)
+    quic.close(c)
+    quic.close_listener(l)
+}
+
+async fn snapshot(id: &rift.Identity) {
+    var owner = sys.map_anon(quic.MAX_MESSAGE).unwrap()
+    let snap = host.view_mut(&mut owner, owner, quic.MAX_MESSAGE)
+    for i in 0..quic.MAX_MESSAGE { snap[i] = (i % 251) as u8 }
+    let l = rift.listen(socket.localhost(0), &keys()).unwrap()
+    let target = socket.display_socket_addr(&quic.local_addr(&l))
+    let h = await spawn snapshot_server(l)
+    var r = rift.route("server", rift.Class.Bulk).unwrap()
+    assert((await rift.maintain(&mut r, id, target.bytes(), &keys())).unwrap().unwrap().differs)
+    var out: [u8; 7] = [0; 7]
+    assert((await rift.call(&mut r, rift.RAFT, "", &mut out, 5.s())).is_err())
+    match await rift.call(&mut r, rift.SNAPSHOT, snap, &mut out, 5.s()) {
+        Err(rift.Error.Transport(quic.Error.TooLarge)) => {}
+        _ => assert(false),
+    }
+    assert((await rift.call(&mut r, rift.SNAPSHOT, &snap[0..quic.MAX_MESSAGE - 2], &mut out, 120.s())).unwrap() == 7)
+    assert(str.eq(&out[1..7], "stored"))
+    sys.unmap_anon(owner, quic.MAX_MESSAGE).unwrap()
+    rift.close(r)
+    await h
+}
+
+struct Membership { allow: bool }
+fn admit(policy: &Membership, _peer: &rift.Peer) -> bool { policy.allow }
+
+async fn reject(var l: quic.Listener) {
+    let kinds: [&[u8]; 1] = ["raft"]
+    let secrets: [rift.Secret; 1] = [rift.Secret { name: "name", value: "test" }]
+    let id = identity("server", &kinds, &secrets)
+    for i in 0..5 {
+        let c = (await quic.incoming(&mut l)).unwrap()
+        match await rift.welcome_if(&c, &id, &Membership { allow: i != 4 }) {
+            Err(rift.Error.Token) => assert(i == 0),
+            Err(rift.Error.Secrets) => assert(i == 1),
+            Err(rift.Error.Cluster) => assert(i == 2),
+            Err(rift.Error.Identity) => assert(i == 3),
+            Err(rift.Error.Refused) => assert(i == 4),
+            _ => assert(false),
+        }
+        let _ = await quic.closed(&c)
+        quic.close(c)
+    }
+    quic.close_listener(l)
+}
+
+async fn rejections(id: rift.Identity) {
+    let l = rift.listen(socket.localhost(0), &keys()).unwrap()
+    let target = socket.display_socket_addr(&quic.local_addr(&l))
+    let h = await spawn reject(l)
+    for i in 0..5 {
+        var bad = id
+        if i == 0 { bad.token = "xxxxxxxxxxxxxxxx" }
+        if i == 1 { bad.secrets = &bad.secrets[0..0] }
+        if i == 2 { bad.cluster_id = "another" }
+        if i == 3 { bad.name = "server" }
+        let c = rift.connect(target.bytes(), &keys()).unwrap()
+        match await rift.introduce(&c, &bad, rift.Class.Control) {
+            Err(rift.Error.Refused) => {}
+            _ => assert(false),
+        }
+        quic.close(c)
+    }
+    await h
+}
+
+async fn opposing(var l: quic.Listener, addr: socket.SocketAddr) {
+    let kinds: [&[u8]; 1] = ["raft"]
+    let secrets: [rift.Secret; 1] = [rift.Secret { name: "name", value: "test" }]
+    let id = identity("server", &kinds, &secrets)
+    var r = rift.route("client", rift.Class.Control).unwrap()
+    let first = (await quic.incoming(&mut l)).unwrap()
+    let client = (await rift.welcome(&first, &id)).unwrap()
+    assert(rift.register(&mut r, id.name, &client, false, first).unwrap())
+    let target = socket.display_socket_addr(&addr)
+    let other = rift.connect(target.bytes(), &keys()).unwrap()
+    let peer = (await rift.introduce(&other, &id, rift.Class.Control)).unwrap()
+    assert(!rift.register(&mut r, id.name, &peer, true, other).unwrap())
+    assert(rift.retiring(&r).is_some())
+    await echo(rift.active(&r).unwrap())
+    let _ = await quic.closed(rift.active(&r).unwrap())
+    rift.close(r)
+    await accept(l, 1)
+}
+
+async fn duplicate_and_retry(id: &rift.Identity) {
+    var local = rift.listen(socket.localhost(0), &keys()).unwrap()
+    let l = rift.listen(socket.localhost(0), &keys()).unwrap()
+    let target = socket.display_socket_addr(&quic.local_addr(&l))
+    let h = await spawn opposing(l, quic.local_addr(&local))
+    var r = rift.route("server", rift.Class.Control).unwrap()
+    let _ = (await rift.maintain(&mut r, id, target.bytes(), &keys())).unwrap().unwrap()
+    let old = rift.generation(&r)
+    let incoming = (await quic.incoming(&mut local)).unwrap()
+    let peer = (await rift.welcome(&incoming, id)).unwrap()
+    assert(!rift.register(&mut r, id.name, &peer, false, incoming).unwrap())
+    assert(rift.retiring(&r).is_some() && rift.generation(&r) == old)
+    (await rift.ping(rift.active(&r).unwrap(), 5.s())).unwrap()
+    rift.lost(&mut r, old)
+    assert(rift.active(&r).is_none())
+    match await rift.maintain(&mut r, id, target.bytes(), &keys()) {
+        Err(rift.Error.Backoff) => {}
+        _ => assert(false),
+    }
+    await timer.after(120.ms())
+    let _ = (await rift.maintain(&mut r, id, target.bytes(), &keys())).unwrap().unwrap()
+    rift.lost(&mut r, old)
+    assert(rift.generation(&r) > old)
+    (await rift.ping(rift.active(&r).unwrap(), 5.s())).unwrap()
+    rift.close(r)
+    quic.close_listener(local)
+    await h
+}
+
+// Hold more live client sockets than the old process-wide limit.
+const CLIENTS: usize = 18
+static STARTED: Atomic<u8> = Atomic.new(0)
+static DONE: Atomic<u8> = Atomic.new(0)
+
+#[pool(18)]
+async fn concurrent_client(addr: socket.SocketAddr) {
+    let target = socket.display_socket_addr(&addr)
+    let c = rift.connect(target.bytes(), &keys()).unwrap()
+    STARTED.add(1)
+    (await quic.ready(&c)).unwrap()
+    (await rift.ping(&c, 5.s())).unwrap()
+    quic.close(c)
+    DONE.add(1)
+}
+
+async fn concurrent() {
+    var l = rift.listen(socket.localhost(0), &keys()).unwrap()
+    for _i in 0..CLIENTS { await spawn concurrent_client(quic.local_addr(&l)) }
+    while STARTED.load() != CLIENTS as u8 { await timer.after(1.ms()) }
+    for _i in 0..CLIENTS {
+        let c = (await quic.incoming(&mut l)).unwrap()
+        await echo(&c)
+        let _ = await quic.closed(&c)
+        quic.close(c)
+    }
+    while DONE.load() != CLIENTS as u8 { await timer.after(1.ms()) }
+    quic.close_listener(l)
+}

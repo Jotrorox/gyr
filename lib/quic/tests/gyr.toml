@@ -6,3 +6,6 @@ host = "native"
 
 [deps]
 quic = { path = ".." }
+
+[std]
+features = { net = ["tls"] }

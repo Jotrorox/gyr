@@ -116,7 +116,7 @@ const SIG_P256: u16 = 0x0403
 const SIG_ED25519: u16 = 0x0807
 
 // What a HelloRetryRequest has for its random (§4.1.3).
-const HRR_RANDOM: [u8; 32] = [
+pub const HRR_RANDOM: [u8; 32] = [
     0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
     0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
 ]
@@ -622,10 +622,11 @@ fn parse_server_hello(d: &[u8], start: usize, len: usize, sid: &[u8; 32], group:
 }
 
 // CertificateVerify's content for a transcript hash (§4.4.3).
-fn cv_content(th: &[u8; 32]) -> [u8; 130] {
+pub fn cv_content(th: &[u8; 32], client: bool = false) -> [u8; 130] {
+    let prefix: [u8; 98] = "                                                                TLS 1.3, client CertificateVerify\0"
     var c: [u8; 130] = [0; 130]
     for i in 0..98 {
-        c[i] = CV_SERVER[i]
+        c[i] = if client { prefix[i] } else { CV_SERVER[i] }
     }
     for i in 0..32 {
         c[98 + i] = th[i]
@@ -1029,26 +1030,7 @@ async fn client_handshake<T: Stream, group: usize>(io: &mut T, slot: usize, cfg:
         return Err(await fail(io, slot, A_DECODE_ERROR, Error.Protocol))
     }
     let sig = &rx[s4 + 8..s4 + 8 + sl]
-    var good = false
-    if scheme == SIG_PSS && leaf_alg == ALG_RSA {
-        good = rsa_verify(&leaf_key[0..leaf_key.len()], &content, sig, true)
-    } else if scheme == SIG_P384 && leaf_alg == ALG_P384 {
-        good = p384_verify_der(&leaf_key[0..leaf_key.len()], &content, sig)
-    } else if scheme == SIG_P256 && leaf_alg == ALG_P256 {
-        good = p256_verify_der(&leaf_key[0..leaf_key.len()], &sha256_of(&content), sig)
-    } else if scheme == SIG_ED25519 && leaf_alg == ALG_ED25519 && sl == 64 {
-        var k: [u8; 32] = [0; 32]
-        var s: [u8; 64] = [0; 64]
-        for i in 0..32 {
-            k[i] = leaf_key[i]
-        }
-        for i in 0..64 {
-            s[i] = sig[i]
-        }
-        good = ed25519_verify(&k, &content, &s)
-    } else {
-        return Err(await fail(io, slot, A_ILLEGAL_PARAMETER, Error.Signature))
-    }
+    let good = verify_signature(leaf_alg, &leaf_key[0..leaf_key.len()], scheme, &content, sig)
     if !good {
         return Err(await fail(io, slot, A_DECRYPT_ERROR, Error.Signature))
     }
@@ -1095,7 +1077,7 @@ async fn client_handshake<T: Stream, group: usize>(io: &mut T, slot: usize, cfg:
 // certificate parsed, each signed by the next, the last vouched for by a
 // trust anchor, the first naming cfg.host. The leaf's key and its kind,
 // or the alert to send.
-fn check_chain(d: &[u8], start: usize, len: usize, cfg: &ClientConfig, now: Option<i64>) -> Result<(u8, [u8; ..550]), u8> {
+fn check_chain(d: &[u8], start: usize, len: usize, cfg: &ClientConfig, now: Option<i64>, client: bool = false, ip: &[u8] = "") -> Result<(u8, [u8; ..550]), u8> {
     var r = Rd { pos: start, end: start + len, bad: false }
     let ctx = r8(d, &mut r)
     let _ = rskip(&mut r, ctx)
@@ -1122,7 +1104,7 @@ fn check_chain(d: &[u8], start: usize, len: usize, cfg: &ClientConfig, now: Opti
             None => return Err(A_BAD_CERTIFICATE),
         }
         if cfg.verify {
-            if !cert.server || (count == 0 && !cert.sign) || (count > 0 && (!cert.issue || count - 1 > cert.path_limit)) {
+            if (client && !cert.client) || (!client && !cert.server) || (count == 0 && !cert.sign) || (count > 0 && (!cert.issue || count - 1 > cert.path_limit)) {
                 return Err(A_BAD_CERTIFICATE)
             }
             match now {
@@ -1138,6 +1120,7 @@ fn check_chain(d: &[u8], start: usize, len: usize, cfg: &ClientConfig, now: Opti
             for i in 0..cert.key.len() {
                 key.push(cert.key[i])
             }
+            if cfg.verify && ip.len() > 0 && !x509_ip(&cert, ip) { return Err(A_BAD_CERTIFICATE) }
             if cfg.verify && cfg.host.len() > 0 && !x509_names(&cert, cfg.host) {
                 return Err(A_BAD_CERTIFICATE)
             }
@@ -1151,7 +1134,7 @@ fn check_chain(d: &[u8], start: usize, len: usize, cfg: &ClientConfig, now: Opti
                 return Err(A_BAD_CERTIFICATE)
             }
         }
-        if cfg.verify && anchored(&cert, cfg.anchors, now, count) {
+        if cfg.verify && anchored(&cert, cfg.anchors, now, count, client) {
             return Ok((alg, key))
         }
         prev_at = ca
@@ -1337,4 +1320,40 @@ fn write_alpn(m: &mut [u8], n: &mut usize, alpn: &[u8]) {
     w16(m, n, alpn.len() + 1)
     w8(m, n, alpn.len())
     wb(m, n, alpn)
+}
+
+// TLS 1.3 without the record layer (RFC 9001). Verify both the chain
+// and proof of possession. IP identities use the binary iPAddress SAN.
+pub fn verify_peer(body: &[u8], anchors: &[u8], dns: &[u8], ip: &[u8], client: bool, now: i64, th: &[u8; 32], scheme: u16, sig: &[u8]) -> bool {
+    if body.len() < 7 || body[0] != 0 || (!client && dns.len() == 0 && ip.len() == 0) { return false }
+    let cfg = ClientConfig { host: dns, anchors: anchors, verify: true }
+    let (alg, key) = match check_chain(body, 0, body.len(), &cfg, Some(now), client, ip) {
+        Ok(v) => v,
+        Err(_) => return false,
+    }
+    verify_signature(alg, &key[0..key.len()], scheme, &cv_content(th, client), sig)
+}
+
+fn verify_signature(leaf_alg: u8, leaf_key: &[u8], scheme: u16, content: &[u8], sig: &[u8]) -> bool {
+    var good = false
+    if scheme == SIG_PSS && leaf_alg == ALG_RSA {
+        good = rsa_verify(&leaf_key[0..leaf_key.len()], content, sig, true)
+    } else if scheme == SIG_P384 && leaf_alg == ALG_P384 {
+        good = p384_verify_der(&leaf_key[0..leaf_key.len()], content, sig)
+    } else if scheme == SIG_P256 && leaf_alg == ALG_P256 {
+        good = p256_verify_der(&leaf_key[0..leaf_key.len()], &sha256_of(content), sig)
+    } else if scheme == SIG_ED25519 && leaf_alg == ALG_ED25519 && sig.len() == 64 {
+        var k: [u8; 32] = [0; 32]
+        var s: [u8; 64] = [0; 64]
+        for i in 0..32 {
+            k[i] = leaf_key[i]
+        }
+        for i in 0..64 {
+            s[i] = sig[i]
+        }
+        good = ed25519_verify(&k, content, &s)
+    } else {
+        return false
+    }
+    good
 }

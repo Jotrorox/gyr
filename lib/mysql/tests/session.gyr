@@ -96,6 +96,18 @@ fn batch_boundaries_and_errors() {
 }
 
 #[test]
+fn procedure_results_without_statement_batches() {
+    var c = mysql.new()
+    var buf: [u8; 256] = [0; 256]
+    var s: pipe.Pipe<256> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db", multi_results = true).block().unwrap()
+    assert(bytes.get_u32le(s.output(), 4) & 0x70000 == 0x60000)
+    s.feed(b"\x07\0\0\x01\0\0\0\x0A\0\0\0\x07\0\0\x02\0\0\0\x02\0\0\0")
+    mysql.run(&mut c, &mut s, &mut buf, "CALL reports()").block().unwrap()
+    assert(mysql.ready(&c))
+}
+
+#[test]
 fn batch_requires_negotiation() {
     var c = mysql.new()
     var buf: [u8; 256] = [0; 256]
@@ -136,7 +148,7 @@ fn wide_binary_rows_and_following_result() {
     var c = mysql.new()
     var buf: [u8; 4096] = [0; 4096]
     var s = Replay { input: bytes.reader(&LOGIN) }
-    mysql.connect(&mut c, &mut s, &mut buf, "user", "db", multi_statements = true).block().unwrap()
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db", multi_results = true).block().unwrap()
     var data: [u8; 20000] = [0; 20000]
     var w = bytes.writer(&mut data)
     packet(&mut w, 1, "\0\x07\0\0\0\x01\x02\0\0\0\0\0")

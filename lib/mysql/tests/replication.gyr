@@ -346,7 +346,7 @@ fn partial_json_bitmap_and_bound_parameters() {
     }
 }
 
-fn schema_case(sql: &[u8], expected: &[u8], programs: bool = false) {
+fn schema_case(sql: &[u8], expected: &[u8], programs: bool = false, dynamic_sql: bool = false) {
     var c = mysql.new()
     var buf: [u8; 1024] = [0; 1024]
     var s: pipe.Pipe<1024> = pipe.new(&LOGIN)
@@ -360,6 +360,7 @@ fn schema_case(sql: &[u8], expected: &[u8], programs: bool = false) {
     a.crc32 = false
     a.schema = true
     a.programs = programs
+    a.dynamic_sql = dynamic_sql
     a.tables = &tables
     var raw: [u8; 512] = [0; 512]
     let other = fixture(&mut raw, 2, "\0\0\0\0\0\0\0\0\x02\0\0\0\0db\0DROP TABLE another")
@@ -401,4 +402,33 @@ fn stored_programs_require_opt_in_and_use_invoker() {
     schema_case("CREATE FUNCTION u(x INT) RETURNS INT DETERMINISTIC RETURN x+1", "CREATE FUNCTION `copy`.`aux`(x INT) RETURNS INT DETERMINISTIC SQL SECURITY INVOKER RETURN x+1", true)
     schema_case("CREATE PROCEDURE u() BEGIN UPDATE t SET n=n+1; END", "CREATE PROCEDURE `copy`.`aux`() SQL SECURITY INVOKER BEGIN UPDATE `copy`.`dst` SET n=n+1; END", true)
     schema_case("CREATE PROCEDURE u() BEGIN PREPARE stmt FROM 'SELECT 1'; END", "", true)
+}
+
+#[test]
+fn dynamic_statements_preserve_bindings_and_rewrite_identifiers() {
+    schema_case("CREATE PROCEDURE u() BEGIN PREPARE stmt FROM 'SELECT x FROM db.t WHERE id=?'; EXECUTE stmt USING @id; DEALLOCATE PREPARE stmt; END", "CREATE PROCEDURE `copy`.`aux`() SQL SECURITY INVOKER BEGIN PREPARE stmt FROM 'SELECT x FROM `copy`.`dst` WHERE id=?'; EXECUTE stmt USING @id; DEALLOCATE PREPARE stmt; END", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN SET @v='PREPARE'; SET @sql := CONCAT('UPDATE ', 't SET v=? WHERE s=''a;b'''); PREPARE p FROM @SQL; EXECUTE p USING @v; DROP PREPARE P; END", "CREATE PROCEDURE `copy`.`aux`() SQL SECURITY INVOKER BEGIN SET @v='PREPARE'; SET @sql := 'UPDATE `copy`.`dst` SET v=? WHERE s=''a;b'''; PREPARE p FROM @SQL; EXECUTE p USING @v; DROP PREPARE P; END", true, true)
+    schema_case("CREATE PROCEDURE u() EXECUTE IMMEDIATE 'INSERT INTO t(x) VALUES (?)' USING 42", "CREATE PROCEDURE `copy`.`aux`() SQL SECURITY INVOKER EXECUTE IMMEDIATE 'INSERT INTO `copy`.`dst`(x) VALUES (?)' USING 42", true, true)
+    schema_case("CREATE PROCEDURE u(flag BOOL) BEGIN SET @q=IF(flag,'SELECT id FROM t','SELECT @x FROM t'); PREPARE p FROM @q; EXECUTE p; END", "CREATE PROCEDURE `copy`.`aux`(flag BOOL) SQL SECURITY INVOKER BEGIN SET @q=IF(flag,'SELECT id FROM `copy`.`dst`','SELECT @x FROM `copy`.`dst`'); PREPARE p FROM @q; EXECUTE p; END", true, true)
+    schema_case("CREATE PROCEDURE u() EXECUTE IMMEDIATE 'ALTER TABLE t ADD x INT'", "CREATE PROCEDURE `copy`.`aux`() SQL SECURITY INVOKER EXECUTE IMMEDIATE 'ALTER TABLE `copy`.`dst` ADD x INT'", true, true)
+    schema_case("CREATE PROCEDURE u(tab VARCHAR(64)) BEGIN SET @q=CONCAT('DELETE FROM ',tab,' WHERE id=?'); PREPARE x FROM @q; EXECUTE x USING @id; END", "CREATE PROCEDURE `copy`.`aux`(tab VARCHAR(64)) SQL SECURITY INVOKER BEGIN SET @q=CONCAT('DELETE FROM ',CASE CAST(tab AS BINARY) WHEN 't' THEN '`copy`.`dst`' WHEN 'u' THEN '`copy`.`aux`' END,' WHERE id=?'); PREPARE x FROM @q; EXECUTE x USING @id; END", true, true)
+}
+
+#[test]
+fn dynamic_statements_reject_unknown_sources_and_nested_commands() {
+    schema_case("CREATE PROCEDURE u() PREPARE p FROM 'SELECT 1'", "", false, true)
+    schema_case("CREATE FUNCTION u() RETURNS INT BEGIN PREPARE p FROM 'SELECT 1'; RETURN 1; END", "", true, true)
+    schema_case("CREATE PROCEDURE u() PREPARE p FROM @unknown", "", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN IF @flag THEN SET @q='SELECT 1'; END IF; PREPARE p FROM @q; END", "", true, true)
+    schema_case("CREATE PROCEDURE u() PREPARE p FROM 'UPDATE t, other SET t.v=1'", "", true, true)
+    schema_case("CREATE PROCEDURE u() PREPARE p FROM 'DELETE FROM t USING other'", "", true, true)
+    schema_case("CREATE PROCEDURE u() EXECUTE p", "", true, true)
+    schema_case("CREATE PROCEDURE u() EXECUTE IMMEDIATE IF(@flag,'SELECT * FROM t','SELECT * FROM other')", "", true, true)
+    schema_case("CREATE PROCEDURE u() EXECUTE IMMEDIATE 'SELECT @q:=2'", "", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN PREPARE p FROM 'SELECT 1'; DEALLOCATE PREPARE p; EXECUTE p; END", "", true, true)
+    schema_case("CREATE PROCEDURE u() PREPARE p FROM 'SELECT * FROM other'", "", true, true)
+    schema_case("CREATE PROCEDURE u() PREPARE p FROM 'UPDATE t SET v=1; DELETE FROM t'", "", true, true)
+    schema_case("CREATE PROCEDURE u() EXECUTE IMMEDIATE 'PREPARE p FROM ''SELECT 1'''", "", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN SET @sql='SELECT * FROM other'; PREPARE p FROM @sql; END", "", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN SET @sql=CONCAT('SELECT * FROM t ',@tail); PREPARE p FROM @sql; END", "", true, true)
 }

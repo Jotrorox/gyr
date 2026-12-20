@@ -11,6 +11,7 @@ struct Member {
     id: u32,
     status: u16,
     multi: bool,
+    multi_results: bool,
     ps_multi: bool,
     compressed: bool,
     bulk: bool,
@@ -32,7 +33,7 @@ pub fn pool<T: Stream, n: usize>(streams: &mut [T; n], database: &[u8]) -> Resul
     if n == 0 || database.len() == 0 { return Err(Error.InvalidInput) }
     var tag: [u8; 8] = [0; 8]
     if sys.try_random(&mut tag).is_err() { return Err(Error.RandomSource) }
-    let empty = Member { state: State.Empty, id: 0, status: 0, multi: false, ps_multi: false, compressed: false, bulk: false, ticket: 0 }
+    let empty = Member { state: State.Empty, id: 0, status: 0, multi: false, multi_results: false, ps_multi: false, compressed: false, bulk: false, ticket: 0 }
     Ok(Pool { streams: streams, members: [empty; n], database: database, token: bytes.get_u64le(&tag, 0), cursor: 0 })
 }
 
@@ -41,7 +42,7 @@ pub async fn register<T: Stream, n: usize>(p: &mut Pool<T, n>, i: usize, c: &mut
     if c.lease.is_some() { return Err(Error.State) }
     if let State.Empty = p.members[i].state {} else { return Err(Error.State) }
     await reset(c, &mut p.streams[i], buf, p.database)?
-    p.members[i] = Member { state: State.Idle, id: c.thread_id, status: c.status, multi: c.multi, ps_multi: c.ps_multi, compressed: c.compressed, bulk: c.bulk, ticket: 0 }
+    p.members[i] = Member { state: State.Idle, id: c.thread_id, status: c.status, multi: c.multi, multi_results: c.multi_results, ps_multi: c.ps_multi, compressed: c.compressed, bulk: c.bulk, ticket: 0 }
     c.phase = Phase.Failed
     Ok(())
 }
@@ -66,6 +67,7 @@ pub fn acquire<T: Stream, n: usize>(p: &mut Pool<T, n>, c: &mut Client) -> Resul
             c.thread_id = m.id
             c.status = m.status
             c.multi = m.multi
+            c.multi_results = m.multi_results
             c.ps_multi = m.ps_multi
             c.compressed = m.compressed
             c.bulk = m.bulk

@@ -1,0 +1,277 @@
+// SQL-level prepared statements in replicated procedures. Compile the SQL
+// at CREATE time. The server still owns the statement handles and bindings.
+use std.str
+
+fn variable(r: &mut DdlReader) -> Result<&[u8], Error> {
+    if !consume(r, b'@') { return Err(Error.Unsupported) }
+    let at = r.pos
+    let name = word(r)
+    if name.len() == 0 || r.pos != at + name.len() || (r.pos < r.sql.len() && r.sql[r.pos] == b'.') { return Err(Error.Unsupported) }
+    Ok(name)
+}
+
+enum DynamicCommand { Prepare(&[u8]), Execute(&[u8]), Release(&[u8]), Immediate }
+
+fn dynamic_verb(token: &[u8]) -> bool {
+    str.eq_ignore_case(token, "PREPARE") || str.eq_ignore_case(token, "EXECUTE") || str.eq_ignore_case(token, "DEALLOCATE") || str.eq_ignore_case(token, "DROP")
+}
+
+fn dynamic_command(r: &mut DdlReader, token: &[u8]) -> Result<DynamicCommand, Error> {
+    let execute = str.eq_ignore_case(token, "EXECUTE")
+    let prepare = str.eq_ignore_case(token, "PREPARE")
+    if execute && keyword(r, "IMMEDIATE") { return Ok(DynamicCommand.Immediate) }
+    if !prepare && !execute && !keyword(r, "PREPARE") { return Err(Error.Unsupported) }
+    let name = word(r)
+    if name.len() == 0 { return Err(Error.Unsupported) }
+    if prepare {
+        if !keyword(r, "FROM") { return Err(Error.Protocol) }
+        return Ok(DynamicCommand.Prepare(name))
+    }
+    if execute { return Ok(DynamicCommand.Execute(name)) }
+    Ok(DynamicCommand.Release(name))
+}
+
+struct DynamicSource { name: &[u8], pos: usize, used: bool }
+struct DynamicHandle { name: &[u8], active: bool }
+
+fn handle(handles: &mut [DynamicHandle; >..], name: &[u8], prepare: bool, release: bool) -> Result<(), Error> {
+    for i in 0..handles.len() {
+        if !str.eq_ignore_case(handles[i].name, name) { continue }
+        if !prepare && !handles[i].active { return Err(Error.Unsupported) }
+        handles[i].active = !release
+        return Ok(())
+    }
+    if !prepare { return Err(Error.Unsupported) }
+    handles.push(DynamicHandle { name: name, active: true })
+    Ok(())
+}
+
+fn statement_end(r: &mut DdlReader) -> bool {
+    space(r)
+    r.pos == r.sql.len() || r.sql[r.pos] == b';'
+}
+
+fn dynamic_source(r: &mut DdlReader, sites: &mut [DynamicSource; >..], immediate: bool) -> Result<(), Error> {
+    space(r)
+    if r.pos == r.sql.len() { return Err(Error.Protocol) }
+    if r.sql[r.pos] != b'@' {
+        sites.push(DynamicSource { name: "", pos: r.pos, used: true })
+        return Ok(())
+    }
+    let name = variable(r)?
+    if !statement_end(r) && !(immediate && keyword(r, "USING")) { return Err(Error.Unsupported) }
+    // Never inherit a SQL string from the calling session. Mark the SET
+    // expression, leaving ordinary data parameters and USING untouched.
+    for i in 0..sites.len() {
+        let j = sites.len() - 1 - i
+        if str.eq_ignore_case(name, sites[j].name) {
+            sites[j].used = true
+            return Ok(())
+        }
+    }
+    Err(Error.Unsupported)
+}
+
+// A branch could skip the SET or PREPARE that our straight-line scan
+// associated with an execution. Reject ambiguous handle or variable state.
+const FLOW: [&[u8]] = ["THEN", "ELSE", "LOOP", "WHILE", "REPEAT", "HANDLER", "LEAVE", "ITERATE"]
+
+fn dynamic_body(sql: &[u8], db: &[u8], tables: &[ReplicaTable], out: &mut [u8; >..], limit: usize) -> Result<(), Error> {
+    var r = DdlReader { sql: sql, pos: 0 }
+    var sites: [DynamicSource; >..] = []
+    var handles: [DynamicHandle; >..] = []
+    var control_flow = false
+    var commands = false
+    while r.pos < sql.len() {
+        space(&mut r)
+        if r.pos == sql.len() { break }
+        let c = sql[r.pos]
+        if c == 39 || c == 34 || c == 96 {
+            quoted(&mut r)?
+            continue
+        }
+        let token = word(&mut r)
+        if token.len() == 0 {
+            if c == b'@' {
+                let _ = variable(&mut r)?
+                if consume(&mut r, b':') || consume(&mut r, b'=') { return Err(Error.Unsupported) }
+            } else { r.pos += 1 }
+            continue
+        }
+        if one_of(token, &FLOW) { control_flow = true }
+        if str.eq_ignore_case(token, "SET") {
+            space(&mut r)
+            if r.pos < sql.len() && sql[r.pos] == b'@' {
+                let name = variable(&mut r)?
+                let _ = consume(&mut r, b':')
+                if !consume(&mut r, b'=') { return Err(Error.Protocol) }
+                space(&mut r)
+                sites.push(DynamicSource { name: name, pos: r.pos, used: false })
+            }
+        } else if dynamic_verb(token) {
+            commands = true
+            match dynamic_command(&mut r, token)? {
+                DynamicCommand.Prepare(name) => {
+                    handle(&mut handles, name, true, false)?
+                    dynamic_source(&mut r, &mut sites, false)?
+                }
+                DynamicCommand.Immediate => dynamic_source(&mut r, &mut sites, true)?,
+                DynamicCommand.Execute(name) => handle(&mut handles, name, false, false)?,
+                DynamicCommand.Release(name) => handle(&mut handles, name, false, true)?,
+            }
+        }
+    }
+    if commands && control_flow { return Err(Error.Unsupported) }
+    var start: usize = 0
+    for site in &sites {
+        if !site.used { continue }
+        if site.pos < start { return Err(Error.Protocol) }
+        out.extend(&sql[start..site.pos])
+        r.pos = site.pos
+        dynamic_expression(&mut r, db, tables, out, limit)?
+        if out.len() > limit { return Err(Error.TooLarge) }
+        start = r.pos
+        if !statement_end(&mut r) && !(site.name.len() == 0 && keyword(&mut r, "USING")) { return Err(Error.Unsupported) }
+    }
+    out.extend(&sql[start..sql.len()])
+    Ok(())
+}
+
+// Decode doubled delimiters, then quote the translated SQL exactly once.
+// Reject backslash escapes whose meaning depends on session SQL mode.
+fn sql_literal(r: &mut DdlReader, dst: &mut [u8; >..]) -> Result<(), Error> {
+    let at = r.pos
+    quoted(r)?
+    let quote = r.sql[at]
+    var i = at + 1
+    while i < r.pos - 1 {
+        let c = r.sql[i]
+        dst.push(c)
+        if c == quote { i += 1 }
+        i += 1
+    }
+    Ok(())
+}
+
+fn quote_sql(out: &mut [u8; >..], data: &[u8]) -> Result<(), Error> {
+    out.push(39)
+    for b in data {
+        if b == 0 || b == 92 { return Err(Error.Unsupported) }
+        if b == 39 { out.push(39) }
+        out.push(b)
+    }
+    out.push(39)
+    Ok(())
+}
+
+// NUL cannot occur in a decoded SQL literal. Use it as an internal
+// marker for a CONCAT argument, with or without surrounding backticks.
+fn runtime_identifier(r: &mut DdlReader) -> bool {
+    if consume(r, 0) { return true }
+    let i = r.pos
+    if i + 3 > r.sql.len() || r.sql[i] != 96 || r.sql[i + 1] != 0 || r.sql[i + 2] != 96 { return false }
+    r.pos += 3
+    true
+}
+
+// Only mapped identifiers can be interpolated. A missing match gives NULL
+// so the server refuses the statement. Prefer USING for all data values.
+fn runtime_table(out: &mut [u8; >..], db: &[u8], tables: &[ReplicaTable], arg: &[u8], limit: usize) -> Result<(), Error> {
+    out.extend("CASE CAST(")
+    out.extend(arg)
+    out.extend(" AS BINARY)")
+    var any = false
+    for t in tables {
+        if !str.eq(t.database, db) { continue }
+        if out.len() > limit { return Err(Error.TooLarge) }
+        any = true
+        out.extend(" WHEN ")
+        quote_sql(out, t.table)?
+        out.extend(" THEN ")
+        var name: [u8; >..] = []
+        target_name(&mut name, &t)?
+        quote_sql(out, &name)?
+    }
+    if !any { return Err(Error.Unsupported) }
+    out.extend(" END")
+    Ok(())
+}
+
+// Both arms of IF are compiled before installation. The predicate is a
+// procedure parameter or a session variable, evaluated by the server.
+fn dynamic_expression(r: &mut DdlReader, db: &[u8], tables: &[ReplicaTable], out: &mut [u8; >..], limit: usize) -> Result<(), Error> {
+    let at = r.pos
+    if !keyword(r, "IF") { return dynamic_template(r, db, tables, out, limit) }
+    if !consume(r, b'(') { return Err(Error.Unsupported) }
+    space(r)
+    if r.pos == r.sql.len() { return Err(Error.Protocol) }
+    if r.sql[r.pos] == b'@' { let _ = variable(r)? } else if word(r).len() == 0 { return Err(Error.Unsupported) }
+    if !consume(r, b',') { return Err(Error.Unsupported) }
+    out.extend(&r.sql[at..r.pos])
+    dynamic_template(r, db, tables, out, limit)?
+    if !consume(r, b',') { return Err(Error.Unsupported) }
+    out.push(b',')
+    dynamic_template(r, db, tables, out, limit)?
+    if !consume(r, b')') { return Err(Error.Unsupported) }
+    out.push(b')')
+    Ok(())
+}
+
+fn dynamic_template(r: &mut DdlReader, db: &[u8], tables: &[ReplicaTable], out: &mut [u8; >..], limit: usize) -> Result<(), Error> {
+    var query: [u8; >..] = []
+    var params: [&[u8]; >..] = []
+    let concat = keyword(r, "CONCAT")
+    if concat && !consume(r, b'(') { return Err(Error.Unsupported) }
+    loop {
+        space(r)
+        if r.pos == r.sql.len() { return Err(Error.Protocol) }
+        let c = r.sql[r.pos]
+        if c == 39 || c == 34 {
+            sql_literal(r, &mut query)?
+        } else if concat {
+            let at = r.pos
+            if c == b'@' { let _ = variable(r)? } else if word(r).len() == 0 { return Err(Error.Unsupported) }
+            params.push(&r.sql[at..r.pos])
+            query.push(0)
+        } else { return Err(Error.Unsupported) }
+        if !concat || !consume(r, b',') { break }
+    }
+    if concat && !consume(r, b')') { return Err(Error.Unsupported) }
+    var q = DdlReader { sql: &query, pos: 0 }
+    let verb = word(&mut q)
+    var mapped: [u8; >..] = []
+    if str.eq_ignore_case(verb, "SELECT") || str.eq_ignore_case(verb, "UPDATE") || str.eq_ignore_case(verb, "CALL") || (str.eq_ignore_case(verb, "DELETE") && keyword(&mut q, "FROM")) || (str.eq_ignore_case(verb, "INSERT") && keyword(&mut q, "INTO")) {
+        q.pos = 0
+        program_body(&mut q, db, tables, &mut mapped, ProgramMode.Template, false)?
+    } else {
+        if params.len() != 0 || !table_ddl(&query, db, tables, &mut mapped)? { return Err(Error.Unsupported) }
+    }
+    if params.len() == 0 { return quote_sql(out, &mapped) }
+    out.extend("CONCAT(")
+    var start: usize = 0
+    var index: usize = 0
+    for i in 0..mapped.len() {
+        if mapped[i] != 0 { continue }
+        if out.len() > limit { return Err(Error.TooLarge) }
+        if index >= params.len() || i + 1 >= mapped.len() { return Err(Error.Protocol) }
+        quote_sql(out, &mapped[start..i])?
+        out.push(b',')
+        if mapped[i + 1] == b't' {
+            runtime_table(out, db, tables, params[index], limit)?
+        } else {
+            // A decimal fragment must never expand into SQL syntax.
+            out.extend("CASE WHEN CAST(")
+            out.extend(params[index])
+            out.extend(" AS CHAR) REGEXP '^-?[0-9]+([.][0-9]+)?$' THEN CAST(")
+            out.extend(params[index])
+            out.extend(" AS CHAR) END")
+        }
+        out.push(b',')
+        start = i + 2
+        index += 1
+    }
+    if index != params.len() { return Err(Error.Unsupported) }
+    quote_sql(out, &mapped[start..mapped.len()])?
+    out.push(b')')
+    Ok(())
+}

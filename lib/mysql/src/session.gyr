@@ -127,6 +127,7 @@ fn fresh(c: &mut Client) {
     c.bulk = false
     c.compressed = false
     c.multi = false
+    c.multi_results = false
     c.ps_multi = false
     c.at = 0
     c.end = 0
@@ -159,13 +160,14 @@ pub async fn ensure_tcp(c: &mut Client, raw: tcp.TcpStream, buf: &mut [u8], ep: 
         Ok(false) => s.close(),
     }
     let multi = c.multi
+    let results = c.multi_results
     let compress = c.compressed
     fresh(c)
     var replacement = match await tcp.connect_host(ep.host, ep.port) {
         Ok(conn) => conn,
         Err(_) => return Err(Error.Io(stream.Error.Closed)),
     }
-    match await connect(c, &mut replacement, buf, ep.user, ep.database, ep.password, multi, compress) {
+    match await connect(c, &mut replacement, buf, ep.user, ep.database, ep.password, multi, compress, results) {
         Ok(_) => Ok(replacement),
         Err(e) => {
             replacement.close()
@@ -186,11 +188,12 @@ pub async fn ensure_tls(c: &mut Client, raw: tls.Conn<tcp.TcpStream>, buf: &mut 
         Ok(false) => s.close(),
     }
     let multi = c.multi
+    let results = c.multi_results
     let compress = c.compressed
     fresh(c)
     let replacement = match await tcp.connect_host(ep.host, ep.port) {
         Ok(conn) => conn,
         Err(_) => return Err(Error.Io(stream.Error.Closed)),
     }
-    await connect_tls(c, replacement, buf, cfg, ep.user, ep.database, ep.password, multi, compress)
+    await connect_tls(c, replacement, buf, cfg, ep.user, ep.database, ep.password, multi, compress, results)
 }

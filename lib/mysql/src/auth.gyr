@@ -8,7 +8,8 @@ use std.tls
 const COMPRESS: u32 = 32
 const WITH_DB: u32 = 8
 const SSL: u32 = 0x800
-const MULTI: u32 = 0x30000 // MULTI_STATEMENTS | MULTI_RESULTS
+const MULTI: u32 = 0x10000
+const RESULTS: u32 = 0x20000
 const PS_MULTI: u32 = 0x40000
 const PLUGIN_AUTH: u32 = 0x80000
 const REQUIRED: u32 = 0x8200 // PROTOCOL_41 | SECURE_CONNECTION
@@ -27,7 +28,7 @@ fn select_plugin(name: &[u8]) -> Result<bool, Error> {
     Err(Error.UnsupportedAuth)
 }
 
-fn parse_greeting(data: &[u8], secure: bool, database: bool, multi: bool, compress: bool) -> Result<Greeting, Error> {
+fn parse_greeting(data: &[u8], secure: bool, database: bool, multi: bool, compress: bool, results: bool) -> Result<Greeting, Error> {
     if data[0] == 0xFF { return Err(Error.Server(decode(server_error(data, false))?)) }
     var r = bytes.reader(data)
     if decode(r.read_u8())? != 10 { return Err(Error.Protocol) }
@@ -45,9 +46,10 @@ fn parse_greeting(data: &[u8], secure: bool, database: bool, multi: bool, compre
         if caps & COMPRESS == 0 { return Err(Error.Unsupported) }
         g.flags |= COMPRESS
     }
-    if multi {
-        if caps & MULTI != MULTI { return Err(Error.UnsupportedBatch) }
-        g.flags |= MULTI | (caps & PS_MULTI)
+    if multi || results {
+        let required = if multi { MULTI | RESULTS } else { RESULTS }
+        if caps & required != required { return Err(Error.UnsupportedBatch) }
+        g.flags |= required | (caps & PS_MULTI)
     }
     if database {
         if caps & WITH_DB == 0 { return Err(Error.Protocol) }
@@ -140,6 +142,7 @@ async fn login<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], greeting: G
             c.bulk = g.bulk
             c.compressed = g.flags & COMPRESS != 0
             c.multi = g.flags & MULTI != 0
+            c.multi_results = g.flags & RESULTS != 0
             c.ps_multi = g.flags & PS_MULTI != 0
             return Ok(())
         }
@@ -189,12 +192,12 @@ fn validate(user: &[u8], database: &[u8], password: &[u8]) -> Result<(), Error> 
     Ok(())
 }
 
-async fn begin<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], user: &[u8], database: &[u8], password: &[u8], secure: bool, multi: bool, compress: bool) -> Result<Greeting, Error> {
+async fn begin<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], user: &[u8], database: &[u8], password: &[u8], secure: bool, multi: bool, compress: bool, results: bool) -> Result<Greeting, Error> {
     if let Phase.Fresh = c.phase {} else { return Err(Error.State) }
     validate(user, database, password)?
     c.phase = Phase.Failed
     let data = await receive(c, s, buf, false)?
-    let g = parse_greeting(data, secure, database.len() != 0, multi, compress)?
+    let g = parse_greeting(data, secure, database.len() != 0, multi, compress, results)?
     if secure {
         let len = size(response(buf, &g, "", "", ""))?
         await send(c, s, &mut buf[0..len])?
@@ -202,20 +205,20 @@ async fn begin<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], user: &[u8]
     Ok(g)
 }
 
-pub async fn connect<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], user: &[u8], database: &[u8], password: &[u8] = "", multi_statements: bool = false, compress: bool = false) -> Result<(), Error> {
-    let g = await begin(c, s, buf, user, database, password, false, multi_statements, compress)?
+pub async fn connect<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], user: &[u8], database: &[u8], password: &[u8] = "", multi_statements: bool = false, compress: bool = false, multi_results: bool = false) -> Result<(), Error> {
+    let g = await begin(c, s, buf, user, database, password, false, multi_statements, compress, multi_results)?
     await login(c, s, buf, g, user, database, password)
 }
 
 // The server greets us before the TLS handshake. Keep its challenge
 // and packet sequence across the upgrade. Consume the stream on error.
-pub async fn connect_tls<T: Stream>(c: &mut Client, raw: T, buf: &mut [u8], cfg: &tls.ClientConfig, user: &[u8], database: &[u8], password: &[u8] = "", multi_statements: bool = false, compress: bool = false) -> Result<tls.Conn<T>, Error> {
+pub async fn connect_tls<T: Stream>(c: &mut Client, raw: T, buf: &mut [u8], cfg: &tls.ClientConfig, user: &[u8], database: &[u8], password: &[u8] = "", multi_statements: bool = false, compress: bool = false, multi_results: bool = false) -> Result<tls.Conn<T>, Error> {
     var s = raw
     if !cfg.verify || cfg.host.len() == 0 {
         s.close()
         return Err(Error.InvalidInput)
     }
-    let g = match await begin(c, &mut s, buf, user, database, password, true, multi_statements, compress) {
+    let g = match await begin(c, &mut s, buf, user, database, password, true, multi_statements, compress, multi_results) {
         Ok(v) => v,
         Err(e) => {
             s.close()

@@ -129,6 +129,14 @@ async fn add_customers<T: Stream>(c: &mut mysql.Client, s: &mut T, buf: &mut [u8
   parameters. Both the generated SQL and bound request must fit `buf`.
   Only the placeholders and separators are generated.
 
+## Call procedures with multiple results
+
+Pass `multi_results = true` to `connect` or `connect_tls` for text or
+prepared `CALL` statements that can return multiple results. This leaves
+multi-statement batches disabled. Read through the final `Event.Done`
+with `summary.more == false`, or use `drain` to finish the call.
+Pooled and reconnected clients retain this setting.
+
 ## Send a SQL batch
 
 Pass `multi_statements = true` to `connect_tls` or `connect` at login.
@@ -423,12 +431,56 @@ an empty column name with `key = false` for a logged generated column.
 To replicate views, procedures and stored functions, also set
 `a.programs = true`. Map their names with `ReplicaTable` entries.
 The translator removes the source account and uses SQL SECURITY INVOKER.
-Grant the caller access to the underlying objects. Use explicit JOINs,
-mapped table names and simple static SQL. Dynamic SQL, external functions,
-comments inside definitions and arbitrary SQL grammar are outside the
-supported subset. Only enable this for trusted definitions.
+Grant the caller access to the underlying objects. Use explicit JOINs
+and mapped table names. External functions and comments inside definitions
+are unsupported. Only enable this for trusted definitions.
 
-The applier stops at unsupported operations. Leave schema replay off
+#### Dynamic SQL in replicated procedures
+
+Enable all three options on the applier for trusted stored procedures.
+
+```gyr
+a.schema = true
+a.programs = true
+a.dynamic_sql = true
+```
+
+The translator maps SQL templates once when installing a procedure.
+The destination runs [PREPARE](https://dev.mysql.com/doc/refman/8.4/en/prepare.html),
+[EXECUTE ... USING](https://dev.mysql.com/doc/refman/8.4/en/execute.html),
+DEALLOCATE or DROP PREPARE, and MariaDB
+[EXECUTE IMMEDIATE](https://mariadb.com/docs/server/reference/sql-statements/prepared-statements/execute-immediate)
+locally. A call requires no extra client round trips for these operations.
+Use a destination that supports the source dialect.
+
+```sql
+CREATE PROCEDURE find_row(tab VARCHAR(64), wanted INT)
+BEGIN
+    SET @q = CONCAT('SELECT id FROM ', tab, ' WHERE id=?');
+    SET @id = wanted;
+    PREPARE lookup_row FROM @q;
+    EXECUTE lookup_row USING @id;
+    DEALLOCATE PREPARE lookup_row;
+END
+```
+
+Map both `find_row` and its possible tables. For a runtime table name
+the generated SQL looks up the exact source name in the current database
+and emits the quoted destination name. An unknown name makes preparation
+fail. Size the command buffer for the expanded mapping. Prefer `?` and
+`USING` for data. Simple decimal fragments in value positions are checked
+at runtime. Arbitrary SQL fragments from callers are unsupported.
+
+Use a literal, a flat `CONCAT`, or `IF(flag, template1, template2)` with
+a parameter or session variable as the flag. Both alternatives are
+translated. A SQL source variable must have a preceding `SET @name = ...`
+in the same procedure. Each template must contain one mapped SELECT,
+INSERT INTO, UPDATE, DELETE FROM, CALL or supported table DDL statement.
+DDL requires fixed object names. Use doubled quotes inside literals.
+
+Dynamic replay supports straight-line procedures. It rejects ambiguous
+control flow, inherited SQL text or handles, nested dynamic commands,
+backslash escapes and unmapped references. Leave schema replay off
 when schema changes are managed separately.
 
 [MySQL DDL can commit implicitly](https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html).

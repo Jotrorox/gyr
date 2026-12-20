@@ -54,6 +54,7 @@ pub struct Client {
     at: usize,
     end: usize,
     multi: bool,
+    multi_results: bool,
     ps_multi: bool,
     status: u16,
     session: u64,
@@ -88,6 +89,7 @@ pub fn new() -> Client {
         at: 0,
         end: 0,
         multi: false,
+        multi_results: false,
         ps_multi: false,
         status: 0,
         session: 0,
@@ -235,7 +237,7 @@ fn failed_command(c: &mut Client, data: &[u8]) -> Error {
 }
 
 fn complete(c: &mut Client, summary: Summary) -> Result<Event, Error> {
-    let allowed = if c.binary { c.ps_multi } else { c.multi }
+    let allowed = if c.binary { c.ps_multi } else { c.multi_results }
     if summary.more && !allowed { return Err(Error.Protocol) }
     c.status = summary.status
     c.phase = if summary.more { Phase.Response } else { Phase.Ready }

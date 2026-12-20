@@ -15,7 +15,7 @@ fn security(r: &mut DdlReader) -> Result<(), Error> {
     Ok(())
 }
 
-fn program_ddl(r: &mut DdlReader, db: &[u8], tables: &[ReplicaTable], out: &mut [u8; >..]) -> Result<Option<bool>, Error> {
+fn program_ddl(r: &mut DdlReader, db: &[u8], tables: &[ReplicaTable], out: &mut [u8; >..], dynamic_sql: bool, limit: usize) -> Result<Option<bool>, Error> {
     let create = keyword(r, "CREATE")
     let alter = !create && keyword(r, "ALTER")
     if !create && !alter && !keyword(r, "DROP") { return Ok(None) }
@@ -66,7 +66,13 @@ fn program_ddl(r: &mut DdlReader, db: &[u8], tables: &[ReplicaTable], out: &mut 
         return Ok(Some(target.is_some()))
     }
     if target.is_none() { return Ok(Some(false)) }
-    program_body(r, db, tables, out, view, alter)?
+    if dynamic_sql && create && proc {
+        var routine: [u8; >..] = []
+        program_body(r, db, tables, &mut routine, ProgramMode.Dynamic, false)?
+        dynamic_body(&routine, db, tables, out, limit)?
+    } else {
+        program_body(r, db, tables, out, if view { ProgramMode.View } else { ProgramMode.Routine }, alter)?
+    }
     Ok(Some(true))
 }
 
@@ -107,9 +113,13 @@ const ROUTINE_START: [&[u8]] = ["BEGIN", "RETURN", "SELECT", "INSERT", "UPDATE",
 const PROGRAM_REJECT: [&[u8]] = ["OUTFILE", "DUMPFILE", "PREPARE", "EXECUTE", "SONAME", "DEFINER", "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "REPLACE", "LOAD"]
 const END_SOURCES: [&[u8]] = ["WHERE", "ORDER", "GROUP", "LIMIT", "UNION"]
 
-fn program_body(r: &mut DdlReader, db: &[u8], tables: &[ReplicaTable], out: &mut [u8; >..], view: bool, alter: bool) -> Result<(), Error> {
+enum ProgramMode { View, Routine, Dynamic, Template }
+
+fn program_body(r: &mut DdlReader, db: &[u8], tables: &[ReplicaTable], out: &mut [u8; >..], mode: ProgramMode, alter: bool) -> Result<(), Error> {
+    let dynamic = match mode { ProgramMode.Dynamic => true, _ => false }
+    let template = match mode { ProgramMode.Template => true, _ => false }
     var start = r.pos
-    var body = view
+    var body = match mode { ProgramMode.Template | ProgramMode.View => true, _ => false }
     var compound = false
     var depth: usize = 0
     var source_depth: Option<usize> = None
@@ -118,6 +128,22 @@ fn program_body(r: &mut DdlReader, db: &[u8], tables: &[ReplicaTable], out: &mut
         if r.pos == r.sql.len() { break }
         let pos = r.pos
         let c = r.sql[pos]
+        if template && c == 0 {
+            // Runtime decimal values are allowed only at a value boundary.
+            let prefix = str.trim_end(&r.sql[0..pos])
+            if prefix.len() == 0 || str.find("=<>(,+-*/", prefix[prefix.len() - 1]).is_none() { return Err(Error.Unsupported) }
+            out.extend(&r.sql[start..pos])
+            out.push(0)
+            out.push(b'n')
+            r.pos += 1
+            start = r.pos
+            continue
+        }
+        if (dynamic || template) && c == b'@' {
+            let _ = variable(r)?
+            if template && consume(r, b':') { return Err(Error.Unsupported) }
+            continue
+        }
         if c == 39 || c == 34 {
             quoted(r)?
             continue
@@ -153,24 +179,35 @@ fn program_body(r: &mut DdlReader, db: &[u8], tables: &[ReplicaTable], out: &mut
                 continue
             }
             compound = str.eq_ignore_case(token, "BEGIN")
-            if one_of(token, &ROUTINE_START) {
+            if one_of(token, &ROUTINE_START) || (dynamic && dynamic_verb(token)) {
                 out.extend(&r.sql[start..pos])
                 out.extend("SQL SECURITY INVOKER ")
                 start = pos
                 body = true
             }
         }
+        if dynamic && dynamic_verb(token) {
+            // FROM here introduces a SQL expression, never a table.
+            let _ = dynamic_command(r, token)?
+            continue
+        }
         if one_of(token, &PROGRAM_REJECT) { return Err(Error.Unsupported) }
         let source = str.eq_ignore_case(token, "FROM") || str.eq_ignore_case(token, "JOIN")
         if source || str.eq_ignore_case(token, "UPDATE") || str.eq_ignore_case(token, "INTO") || str.eq_ignore_case(token, "CALL") {
-            if source { source_depth = Some(depth) }
+            if source || (template && str.eq_ignore_case(token, "UPDATE")) { source_depth = Some(depth) }
             out.extend(&r.sql[start..r.pos])
             out.push(b' ')
-            reference(r, db, tables, out)?
+            if template && runtime_identifier(r) {
+                out.push(0)
+                out.push(b't')
+            } else {
+                reference(r, db, tables, out)?
+            }
             start = r.pos
             continue
         }
-        if one_of(token, &END_SOURCES) { source_depth = None }
+        if template && str.eq_ignore_case(token, "USING") { return Err(Error.Unsupported) }
+        if one_of(token, &END_SOURCES) || (template && str.eq_ignore_case(token, "SET")) { source_depth = None }
         if c == 96 || (r.pos < r.sql.len() && r.sql[r.pos] == b'.' && !str.is_digit(c)) {
             r.pos = pos
             qualifier(r, db, tables, out, &mut start)?

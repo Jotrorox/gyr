@@ -200,10 +200,13 @@ async fn auto_schema(port: u16) {
     var c = mysql.new()
     var buf: [u8; 16384] = [0; 16384]
     var s = (await tcp.connect(socket.localhost(port))).unwrap()
-    (await mysql.connect(&mut c, &mut s, &mut buf, "reports", "sales", "gyr-test")).unwrap()
+    (await mysql.connect(&mut c, &mut s, &mut buf, "reports", "sales", "gyr-test", multi_results = true)).unwrap()
     var seed = mysql.mysql_gtids()
     await checkpoint(&mut c, &mut s, &mut buf, &mut seed, mysql.supports_bulk(&c))
-    for sql in MIGRATIONS { (await mysql.run(&mut c, &mut s, &mut buf, sql)).unwrap() }
+    for i in 0..MIGRATIONS.len() {
+        let sql = if i != 10 || !mysql.supports_bulk(&c) { MIGRATIONS[i] } else { &MARIA_PROCEDURE }
+        (await mysql.run(&mut c, &mut s, &mut buf, sql)).unwrap()
+    }
     (await mysql.run(&mut c, &mut s, &mut buf, "CREATE TABLE sales.changes_src (id INT UNSIGNED PRIMARY KEY, label VARCHAR(32)) ENGINE=InnoDB")).unwrap()
     (await mysql.run(&mut c, &mut s, &mut buf, "INSERT INTO changes_src VALUES(4000000000,'created')")).unwrap()
     (await mysql.run(&mut c, &mut s, &mut buf, "ALTER TABLE changes_src ADD COLUMN counter BIGINT NOT NULL DEFAULT 0")).unwrap()
@@ -217,6 +220,7 @@ async fn auto_schema(port: u16) {
     var a = mysql.applier()
     a.schema = true
     a.programs = true
+    a.dynamic_sql = true
     a.tables = &tables
     (await mysql.open_checkpoint(&mut a, &mut c, &mut s, &mut buf, "schema", &seed)).unwrap()
     var log = mysql.new()
@@ -230,6 +234,11 @@ async fn auto_schema(port: u16) {
         if i == 4 { await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM information_schema.key_column_usage WHERE table_schema='sales' AND table_name='dst_children' AND referenced_table_name='dst_parents'", "1") }
         if i == 8 { await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM information_schema.partitions WHERE table_schema='sales' AND table_name='dst_renamed'", "4") }
         if i == 10 {
+            await count(&mut c, &mut s, &mut buf, "CALL dst_list('parents',7)", "60")
+            await count(&mut c, &mut s, &mut buf, "CALL dst_list('parents',0)", "1")
+            await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM dst_parents WHERE label='dynamic' AND id=7", "1")
+            await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM parents WHERE label='updated' AND id=7", "1")
+            assert((await mysql.run(&mut c, &mut s, &mut buf, "CALL dst_list('mirror',7)")).is_err())
             await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM dst_totals WHERE id=7 AND twice=60", "1")
             await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema='sales' AND routine_name='dst_list' AND security_type='INVOKER' AND routine_definition LIKE '%dst_totals%'", "1")
         }
@@ -264,7 +273,7 @@ async fn auto_schema(port: u16) {
     await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM gyr_mysql_checkpoints WHERE channel='schema' AND pending_ddl=0 AND revision=41", "1")
     input.close()
     s.close()
-    fmt.println("schema replay, generated columns, foreign keys, partitions, views, routines and recovery passed")
+    fmt.println("schema replay, generated columns, foreign keys, partitions, views, dynamic SQL and recovery passed")
 }
 
 const AUTO_COLS: [mysql.ReplicaColumn] = []
@@ -284,8 +293,10 @@ const MIGRATIONS: [&[u8]] = [
     "CREATE TABLE cloned LIKE parents",
     "RENAME TABLE cloned TO renamed_copy, buckets TO renamed_buckets",
     "CREATE VIEW totals AS SELECT parents.id, parents.twice FROM parents JOIN children ON parents.id=children.parent_id",
-    "CREATE PROCEDURE list_totals() BEGIN SELECT id FROM totals; SELECT twice FROM totals; END",
+    "CREATE PROCEDURE list_totals(tab VARCHAR(64), k INT) BEGIN SET @k=k; SET @pick=IF(k,'SELECT twice FROM totals WHERE id=?','SELECT COUNT(*) FROM parents WHERE id>=?'); PREPARE sel FROM @pick; EXECUTE sel USING @k; DEALLOCATE PREPARE sel; SET @q=CONCAT('UPDATE `',tab,'` SET label=''dynamic'' WHERE id=',k); PREPARE upd FROM @q; EXECUTE upd; DEALLOCATE PREPARE upd; END",
     "DROP PROCEDURE list_totals",
     "DROP VIEW totals",
     "DROP TABLE renamed_copy, renamed_buckets",
 ]
+
+const MARIA_PROCEDURE: [u8] = "CREATE PROCEDURE list_totals(tab VARCHAR(64), k INT) BEGIN SET @k=k; SET @pick=IF(k,'SELECT twice FROM totals WHERE id=?','SELECT COUNT(*) FROM parents WHERE id>=?'); PREPARE sel FROM @pick; EXECUTE sel USING @k; DEALLOCATE PREPARE sel; EXECUTE IMMEDIATE CONCAT('UPDATE `',tab,'` SET label=''dynamic'' WHERE id=?') USING k; END"

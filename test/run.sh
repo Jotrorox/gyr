@@ -444,6 +444,11 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# flash cost against its kilobyte (docs/fmt.md §9.5).
 	run http:corpus sh "$root/test/http/run.sh" "$OUT/gyr" "$root"
 	run http:corpus_rp2350 sh "$root/test/http/run.sh" "$OUT/gyr" "$root" rp2350
+	# WebSocket clients and servers over real sockets and in-memory streams.
+	run gyr_test:ws "$OUT/gyr" test --host native "$root/std/ws" "$root/test/ws/lengths.gyr"
+	run ws:tls "$OUT/gyr" test --host native "$root/test/ws/wss/secure.gyr"
+	posix "loopback peers use POSIX process handling" ws:reconnect sh "$root/test/ws/reconnect/run.sh" "$OUT/gyr" "$root"
+	posix "loopback peers use POSIX process handling" ws:loopback sh "$root/test/ws/run.sh" "$OUT/gyr" "$root"
 	run size:fmt_write sh "$root/test/fmt/write/size.sh" "$OUT/gyr" "$root"
 	# The decoder swap (docs/fmt.md §10.4): --monitor byte-identical with the C
 	# decoder (stage 0, $OUT/gyr-c) and the Gyr one on the committed captures,

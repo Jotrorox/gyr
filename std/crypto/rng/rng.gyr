@@ -91,3 +91,8 @@ pub fn seed(entropy: u32) {
 // §2).
 #[accel]
 pub async fn next() -> u32 { step(&mut GEN) }
+
+// Does next() actually use a hardware engine? Unlike hw.has(Rng), this
+// reflects an explicit software override in the project manifest.
+#[accel]
+pub fn hardware() -> bool { false }

@@ -41,3 +41,9 @@ fn through_the_trait() {
     var g = rng.from_seed(0)
     assert(g.next_u32().block() == 0xC522BEDE)
 }
+
+// The test manifest explicitly selects software, even on a part with a TRNG.
+#[test]
+fn software_override() {
+    assert(!rng.hardware())
+}

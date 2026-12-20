@@ -1,0 +1,8 @@
+use os.sys
+use std.bytes
+
+async fn sample() -> u32 {
+    var buf: [u8; 4] = [0; 4]
+    if sys.try_random(&mut buf).is_err() { return 0 }
+    bytes.get_u32le(&buf, 0)
+}

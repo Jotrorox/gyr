@@ -1,0 +1,48 @@
+// RFC 7692 §§7.2.3.1–7.2.3.6. Raw zlib Z_SYNC_FLUSH payloads end
+// immediately before the final four bytes, even after a BFINAL block.
+use encoding.flate
+
+fn hello(src: &[u8]) {
+    var out: [u8; >..] = []
+    assert(flate.inflate_message(src, &mut out, 5).unwrap() == 5)
+    assert(same(&out, "Hello"))
+}
+
+#[test]
+fn inflate_websocket() {
+    hello(b"\xf2\x48\xcd\xc9\xc9\x07\0")
+    hello(b"\x00\x05\x00\xfa\xffHello\x00")
+    hello(b"\xf3\x48\xcd\xc9\xc9\x07\0\0")
+    hello(b"\xf2\x48\x05\0\0\0\xff\xff\xca\xc9\xc9\x07\0")
+    var out: [u8; >..] = []
+    assert(flate.inflate_message(b"\0", &mut out, 0).unwrap() == 0)
+    assert(flate.inflate_message("", &mut out, 0).is_err())
+    assert(flate.inflate_message(b"\x01", &mut out, 0).is_err())
+    assert(flate.inflate_message(b"\xf3\x48\xcd\xc9\xc9\x07\0", &mut out, 5).is_err())
+    assert(fails(flate.inflate_message(b"\xf2\x48\xcd\xc9\xc9\x07\0", &mut out, 4), flate.Error.Limit))
+}
+
+#[test]
+fn deflate_websocket() {
+    var packed: [u8; >..] = []
+    assert(flate.deflate_message(&mut z256, "", &mut packed, 6) == 1 && packed[0] == 0)
+    assert(flate.deflate_message(&mut z256, "Hello", &mut packed, 6) == 7)
+    assert(same(&packed[1..8], b"\xf2\x48\xcd\xc9\xc9\x07\0"))
+    assert(flate.deflate_message(&mut z256, "Hello", &mut packed, 0) == 11)
+    assert(same(&packed[8..19], b"\0\x05\0\xfa\xffHello\0"))
+}
+
+// A 10-bit window can reach input 512 bytes back. An 8-bit window cannot.
+#[test]
+fn restricted_message_window() {
+    var raw: [u8; >..] = []
+    noise(512, &mut raw)
+    for i in 0..512 { raw.push(raw[i]) }
+    var packed: [u8; >..] = []
+    let small = flate.deflate_message(&mut z1k, &raw, &mut packed, 6, 8)
+    let large = flate.deflate_message(&mut z1k, &raw, &mut packed, 6, 10)
+    assert(small > 1000 && large < 550)
+    var back: [u8; >..] = []
+    assert(flate.inflate_message(&packed[0..small], &mut back, 1024).unwrap() == raw.len())
+    assert(same(&back, &raw))
+}

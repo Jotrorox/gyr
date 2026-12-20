@@ -1,0 +1,78 @@
+// WebSocket server over the SuperMini's USB serial port. A relay forwards
+// TCP bytes in records (u16be length, zero = EOF) in both directions.
+// The board handles all HTTP and WebSocket traffic.
+use std.stream
+use std.ws
+
+struct Port {
+    left: usize,
+    eof: bool,
+}
+
+fn get() -> u8 {
+    while USB_DEVICE_EP1_CONF.serial_out_ep_data_avail == 0 {}
+    USB_DEVICE_EP1.rdwr_byte as u8
+}
+
+// Wait for room instead of using the console's lossy logging policy.
+fn put(b: u8) {
+    while USB_DEVICE_EP1_CONF.serial_in_ep_data_free == 0 {}
+    USB_DEVICE_EP1 = b as u32
+}
+
+async fn read(p: &mut Port, out: &mut [u8]) -> Result<usize, stream.Error> {
+    if p.eof { return Ok(0) }
+    if p.left == 0 {
+        let hi = get()
+        p.left = (hi as usize) * 256 + get() as usize
+        if p.left == 0 {
+            p.eof = true
+            return Ok(0)
+        }
+    }
+    let n = if p.left < out.len() { p.left } else { out.len() }
+    for i in 0..n { out[i] = get() }
+    p.left -= n
+    Ok(n)
+}
+
+async fn write(p: &mut Port, data: &[u8]) -> Result<(), stream.Error> {
+    if data.len() == 0 { return Ok(()) }
+    if data.len() > 65535 { return Err(stream.Error.TooLong) }
+    put((data.len() >> 8) as u8)
+    put(data.len() as u8)
+    for b in data { put(b) }
+    USB_DEVICE_EP1_CONF = 1
+    Ok(())
+}
+
+fn close(p: Port) {
+    put(0)
+    put(0)
+    USB_DEVICE_EP1_CONF = 1
+}
+
+async fn serve(p: &mut Port) -> Result<(), ws.Error> {
+    var buf: [u8; 4096] = [0; 4096]
+    var s = (await ws.accept(p, &mut buf))?
+    (await ws.send_text(p, &mut s, "Gyr ESP32-C3 SuperMini"))?
+    loop {
+        let msg = (await ws.receive(p, &mut s, &mut buf))?
+        match msg.kind {
+            ws.Kind.Text => (await ws.send_text(p, &mut s, &buf[0..msg.len]))?,
+            ws.Kind.Binary => (await ws.send_binary(p, &mut s, &buf[0..msg.len]))?,
+            ws.Kind.Pong => {}
+            ws.Kind.Close => return Ok(()),
+        }
+    }
+}
+
+async fn main() {
+    loop {
+        var port = Port { left: 0, eof: false }
+        let _ = await serve(&mut port)
+        close(port)
+        var discard: [u8; 64] = [0; 64]
+        while !port.eof { let _ = await read(&mut port, &mut discard) }
+    }
+}

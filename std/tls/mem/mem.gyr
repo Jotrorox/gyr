@@ -57,6 +57,8 @@ pub struct State {
     pub end: usize,
     pub fill: usize,                 // tx[5..5 + fill] is plaintext not yet sent
     pub wtype: u8,                   // its content type
+    pub writing: bool,               // tx belongs to an in-flight write
+    pub writers: u32,                // waiting cooperative tasks
     pub eof: bool,                   // close_notify came: reads give Ok(0)
     pub broken: bool,                // a fatal error: reads and writes fail
     pub alert: u8,                   // the alert that ended it, sent or received
@@ -73,6 +75,8 @@ pub static var STATE: [State; CONNECTIONS] = [State {
     end: 0,
     fill: 0,
     wtype: 0,
+    writing: false,
+    writers: 0,
     eof: false,
     broken: false,
     alert: 0,

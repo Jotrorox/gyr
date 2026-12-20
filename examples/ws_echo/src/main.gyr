@@ -1,0 +1,100 @@
+// One loopback connection. In two terminals, run ws_echo server 8080
+// and ws_echo client 8080 "hello". Use port 0 to let the OS choose.
+use fmt
+use hal.host.Errno
+use os
+use os.env
+use os.socket
+use os.socket.tcp
+use std.str
+use std.ws
+
+async fn serve(conn: &mut tcp.TcpStream) -> Result<(), ws.Error> {
+    // Reuse the HTTP head buffer for incoming messages after the upgrade.
+    var buf: [u8; 4096] = [0; 4096]
+    var s = (await ws.accept(conn, &mut buf))?
+    loop {
+        let msg = (await ws.receive(conn, &mut s, &mut buf))?
+        let data = &buf[0..msg.len]
+        match msg.kind {
+            ws.Kind.Text => (await ws.send_text(conn, &mut s, data))?,
+            ws.Kind.Binary => (await ws.send_binary(conn, &mut s, data))?,
+            ws.Kind.Pong => {}
+            ws.Kind.Close => return Ok(()),
+        }
+    }
+}
+
+async fn client(conn: &mut tcp.TcpStream, port: u16, text: &[u8]) -> Result<(), ws.Error> {
+    let host = fmt.text(n = 32, "127.0.0.1:{}", port)
+    var buf: [u8; 4096] = [0; 4096]
+    var s = (await ws.connect(conn, &mut buf, host.bytes(), "/"))?
+    (await ws.send_text(conn, &mut s, text))?
+    var echoed = false
+    loop {
+        let msg = (await ws.receive(conn, &mut s, &mut buf))?
+        match msg.kind {
+            ws.Kind.Pong => {}
+            ws.Kind.Text => {
+                let reply = &buf[0..msg.len]
+                if echoed || !str.eq(text, reply) { return Err(ws.Error.Protocol) }
+                fmt.println("{}", reply)
+                echoed = true
+                (await ws.close(conn, &mut s))?
+            }
+            ws.Kind.Binary => return Err(ws.Error.Protocol),
+            ws.Kind.Close => {
+                if !echoed || msg.code != 1000 { return Err(ws.Error.Closed) }
+                return Ok(())
+            }
+        }
+    }
+}
+
+async fn open(server: bool, port: u16) -> Result<tcp.TcpStream, Errno> {
+    let addr = socket.localhost(port)
+    if !server { return await tcp.connect(addr) }
+    var listener = socket.listen(addr)?
+    let result = match socket.local_addr(&listener) {
+        Ok(bound) => {
+            fmt.println("Listening on ws://127.0.0.1:{}/", bound.port)
+            await socket.accept(&mut listener)
+        }
+        Err(e) => Err(e),
+    }
+    socket.close(listener)
+    result
+}
+
+async fn main() {
+    var mode: [u8; 7] = [0; 7]
+    var digits: [u8; 6] = [0; 6]
+    var text: [u8; 4096] = [0; 4096]
+    let m = env.arg(1, &mut mode).unwrap_or(0)
+    let n = env.arg(2, &mut digits).unwrap_or(0)
+    let port = str.parse_u32(&digits[0..n]).unwrap_or(65536)
+    let server = str.eq(&mode[0..m], "server")
+    let send = str.eq(&mode[0..m], "client") && port > 0 && env.arg_len(3).unwrap_or(0) <= text.len()
+    if n > 5 || port > 65535 || !(server && env.count() == 3 || send && env.count() == 4) {
+        fmt.eprintln("Usage: ws_echo server PORT | ws_echo client PORT TEXT")
+        os.exit(2)
+    }
+    var conn = match await open(server, port as u16) {
+        Ok(c) => c,
+        Err(e) => {
+            fmt.eprintln("TCP failed: {}", os.strerror(e))
+            os.exit(1)
+        }
+    }
+    let result = if server {
+        await serve(&mut conn)
+    } else {
+        let size = env.arg(3, &mut text).unwrap()
+        await client(&mut conn, port as u16, &text[0..size])
+    }
+    conn.close()
+    if let Err(e) = result {
+        fmt.eprintln("WebSocket failed: {}", e)
+        os.exit(1)
+    }
+}

@@ -1,0 +1,15 @@
+[project]
+name = "ws_device"
+
+[target]
+device = "esp32c3"
+opt = "size"
+
+[std]
+exec = "full"
+
+[memory]
+net = { connections = 2, rx = "536 B", tx = "536 B" }
+
+[build]
+mono_budget = 4096

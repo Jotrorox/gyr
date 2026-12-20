@@ -1,0 +1,155 @@
+use std.ws
+use std.http
+use std.str
+use std.test.pipe
+use std.stream
+use std.crypto.sha1
+use std.encoding.base64
+use fmt
+
+#[test]
+fn rfc_handshake() {
+    var p: pipe.Pipe<256> = pipe.new("GET /chat HTTP/1.1\r\nHost: server.example.com\r\nUpgrade: WebSocket\r\nConnection: keep-alive, upGRade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: http://example.com\r\nSec-WebSocket-Protocol: chat, superchat\r\nSec-WebSocket-Version: 13\r\n\r\n", chunk = 1)
+    var head: [u8; 256] = [0; 256]
+    let _ = ws.accept(&mut p, &mut head, "chat").block().unwrap()
+    assert(str.eq(p.output(), "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Protocol: chat\r\n\r\n"))
+}
+
+#[test]
+fn upgrade_preserves_frames() {
+    var p: pipe.Pipe<256> = pipe.new(b"GET /chat?t=1 HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: keep-alive\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58")
+    var reader = http.reader()
+    var buf: [u8; 256] = [0; 256]
+    let req = http.read_request_head(&mut p, &mut reader, &mut buf).block().unwrap()
+    assert(str.eq(req.path, "/chat") && str.eq(req.query, "t=1"))
+    var s = ws.upgrade(&mut p, reader, &req).block().unwrap()
+    assert(!str.contains(p.output(), "Extensions"))
+    let msg = ws.receive(&mut p, &mut s, &mut buf).block().unwrap()
+    assert(msg.kind == ws.Kind.Text && str.eq(&buf[0..msg.len], "Hello") && p.reads == 1)
+}
+
+fn reject_input(host: &[u8], path: &[u8], protocol: &[u8] = "", lines: &[u8] = "") {
+    var p: pipe.Pipe<256> = pipe.new("")
+    var head: [u8; 256] = [0; 256]
+    match ws.connect(&mut p, &mut head, host, path, protocol, lines).block() {
+        Err(ws.Error.Handshake) => {}
+        _ => assert(false),
+    }
+    assert(p.sent == 0)
+}
+
+#[test]
+fn client_input() {
+    reject_input("x\r\nZ: injected", "/")
+    reject_input("h", "/x HTTP/1.0")
+    reject_input("h", "/x#fragment")
+    reject_input("h", "/", "a, b")
+    reject_input("h", "/", "", "X: header\r\n\r\n")
+    reject_input("h", "/", "", "X: missing CRLF")
+    reject_input("h", "/", "", "Host: x\r\n")
+    reject_input("h", "/", "", "Transfer-Encoding: chunked\r\n")
+    reject_input("h", "/", "", "Connection: close\r\n")
+    reject_input("h", "/", "", "seC-websoCket-Extensions: foo\r\n")
+}
+
+fn reject_request(raw: &flash [u8], protocol: &[u8] = "") {
+    var p: pipe.Pipe<256> = pipe.new(raw)
+    var head: [u8; 256] = [0; 256]
+    match ws.accept(&mut p, &mut head, protocol).block() {
+        Err(ws.Error.Handshake) => {}
+        _ => assert(false),
+    }
+    assert(str.starts_with(p.output(), "HTTP/1.1 400 "))
+    assert(str.contains(p.output(), "Sec-WebSocket-Version: 13\r\n"))
+}
+
+#[test]
+fn rejects_bad_upgrades() {
+    reject_request("POST / HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+    reject_request("GET / HTTP/1.0\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+    reject_request("GET / HTTP/1.1\r\nHost: h\r\nConnection: NotUpgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+    reject_request("GET / HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket2\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+    reject_request("GET / HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 12\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+    reject_request("GET / HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nContent-Length: 1\r\n\r\nx")
+    reject_request("GET / HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: Chat\r\n\r\n", "chat")
+}
+
+#[test]
+fn rejects_bad_nonce() {
+    reject_request("GET / HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\r\n")
+    reject_request("GET / HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: MTIzNA==\r\n\r\n")
+    reject_request("GET / HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZ!==\r\n\r\n")
+    reject_request("GET / HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSEC-WebSocket-KEY: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+}
+
+#[test]
+fn reject_short_head() {
+    var p: pipe.Pipe<128> = pipe.new("GET / HTTP/1.1\r\nHost: h\r\n\r\n")
+    var head: [u8; 16] = [0; 16]
+    match ws.accept(&mut p, &mut head).block() {
+        Err(ws.Error.HeadTooLarge) => {}
+        _ => assert(false),
+    }
+    assert(str.starts_with(p.output(), "HTTP/1.1 431 "))
+}
+
+// A client uses a fresh key. Produce a valid answer before varying one
+// field at a time, so rejection tests cannot pass just from a wrong hash.
+struct Peer {
+    request: pipe.Pipe<512>,
+    fields: &[u8],
+    bad_hash: bool,
+    status: u16,
+    replied: bool,
+}
+
+async fn write(p: &mut Peer, data: &[u8]) -> Result<(), stream.Error> {
+    await p.request.write(data)
+}
+
+async fn read(p: &mut Peer, buf: &mut [u8]) -> Result<usize, stream.Error> {
+    if p.replied { return Ok(0) }
+    p.replied = true
+    let req = p.request.output()
+    assert(str.starts_with(req, "GET /chat?q HTTP/1.1\r\nHost: host:8080\r\n"))
+    assert(str.ends_with(req, "\r\nSec-WebSocket-Protocol: chat\r\nOrigin: https://host\r\n\r\n"))
+    let pos = str.find_str(req, "Sec-WebSocket-Key: ").unwrap() + 19
+    var sha = sha1.new()
+    sha1.update(&mut sha, &req[pos..pos + 24])
+    sha1.update(&mut sha, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    let digest = sha1.finish(&mut sha)
+    var accept: [u8; 28] = [0; 28]
+    let _ = base64.encode(&digest, &mut accept).unwrap()
+    if p.bad_hash { accept[0] ^= 1 }
+    Ok(fmt.write(buf, "HTTP/1.1 {} Test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n{}\r\n", p.status, &accept, p.fields).unwrap())
+}
+
+fn close(p: Peer) {}
+
+fn client_response(fields: &[u8], success: bool = false, bad_hash: bool = false, status: u16 = 101, deflate: bool = false) {
+    var p = Peer { request: pipe.new(""), fields: fields, bad_hash: bad_hash, status: status, replied: false }
+    var buf: [u8; 512] = [0; 512]
+    match ws.connect(&mut p, &mut buf, "host:8080", "/chat?q", "chat", "Origin: https://host\r\n", deflate).block() {
+        Ok(s) => {
+            assert(success)
+            assert(str.contains(p.request.output(), "Sec-WebSocket-Extensions: permessage-deflate;") == deflate)
+            assert(ws.negotiated_deflate(&s) == str.contains(fields, "permessage-deflate"))
+        }
+        Err(ws.Error.Entropy) => assert(p.request.sent == 0),  // RP2040 has no hardware RNG.
+        Err(ws.Error.Handshake) => assert(!success && p.replied),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn verify_server_reply() {
+    client_response("Sec-WebSocket-Protocol: chat\r\n", success = true)
+    client_response("Sec-WebSocket-Protocol: chat\r\n", bad_hash = true)
+    client_response("Sec-WebSocket-Protocol: chat\r\n", status = 200)
+    client_response("Sec-WebSocket-Protocol: chat\r\nUpgrade: h2c\r\n")
+    client_response("")
+    client_response("Sec-WebSocket-Protocol: CHAT\r\n")
+    client_response("Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Protocol: chat\r\n")
+    client_response("Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Accept: other\r\n")
+    client_response("Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Extensions: permessage-deflate\r\n")
+}

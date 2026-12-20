@@ -1,0 +1,11 @@
+[project]
+name = "wss"
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 60000
+
+[comptime]
+allow = ["../../tls/certs"]

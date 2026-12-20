@@ -1,0 +1,229 @@
+use std.bytes
+use std.http
+use std.str.utf8
+use std.stream.Stream
+use exec.event
+
+// A message can span frames, and a frame can span many calls. Keep the
+// 63-bit wire length even when the device's address space is smaller.
+struct Incoming {
+    op: u8,
+    fin: bool,
+    compressed: bool,
+    left: u64,
+    key: [u8; 4],
+    offset: usize,
+    check: TextCheck,
+}
+
+struct TextCheck {
+    need: u8,
+    lo: u8,
+    hi: u8,
+}
+
+const EMPTY_CHECK: TextCheck = TextCheck { need: 0, lo: 0, hi: 0 }
+
+fn incoming() -> Incoming {
+    Incoming { op: CONT, fin: false, compressed: false, left: 0, key: [0; 4], offset: 0, check: EMPTY_CHECK }
+}
+
+// Check each prefix as it arrives, including the restricted second
+// byte of an overlong, surrogate or out-of-range scalar.
+fn valid_part(r: &mut TextCheck, data: &[u8]) -> bool {
+    for b in data {
+        if r.need != 0 {
+            if b < r.lo || b > r.hi { return false }
+            r.need -= 1
+            r.lo = 128
+            r.hi = 191
+        } else if b >= 128 {
+            let n = utf8.len_of(b)
+            if n == 0 { return false }
+            r.need = (n - 1) as u8
+            r.lo = if b == 224 { 160 } else if b == 240 { 144 } else { 128 }
+            r.hi = if b == 237 { 159 } else if b == 244 { 143 } else { 191 }
+        }
+    }
+    true
+}
+
+async fn raw<T: Stream>(conn: &mut T, s: &mut Session, out: &mut [u8]) -> Result<usize, Error> {
+    match await http.read_raw(conn, &mut s.reader, out) {
+        Ok(0) => Err(Error.Io),
+        Ok(n) => {
+            s.activity +%= 1
+            if s.monitor != 0 { event.wake_set(s.monitor) }
+            Ok(n)
+        }
+        Err(_) => Err(Error.Io),
+    }
+}
+
+async fn exact<T: Stream>(conn: &mut T, s: &mut Session, out: &mut [u8]) -> Result<(), Error> {
+    var at: usize = 0
+    while at < out.len() {
+        at += (await raw(conn, s, &mut out[at..out.len()]))?
+    }
+    Ok(())
+}
+
+struct Frame {
+    op: u8,
+    fin: bool,
+    compressed: bool,
+    len: u64,
+}
+
+async fn read_header<T: Stream>(conn: &mut T, s: &mut Session, allow_compressed: bool) -> Result<Frame, Error> {
+    var h: [u8; 8] = [0; 8]
+    (await exact(conn, s, &mut h[0..2]))?
+    let fin = h[0] & 128 != 0
+    let compressed = h[0] & 64 != 0
+    let op = h[0] & 15
+    let n = h[1] & 127
+    if h[0] & 48 != 0 || (h[1] & 128 != 0) == s.client { return Err(Error.Protocol) }
+    if compressed && (!s.deflate || !allow_compressed || (op != TEXT && op != BINARY)) { return Err(Error.Protocol) }
+    if op >= CLOSE {
+        if !fin || n > 125 || op > PONG || (op == CLOSE && n == 1) { return Err(Error.Protocol) }
+    } else if op > BINARY || (op == CONT) != (s.rx.op != CONT) {
+        return Err(Error.Protocol)
+    }
+    var len = n as u64
+    if n == 126 {
+        (await exact(conn, s, &mut h[0..2]))?
+        len = bytes.get_u16be(&h, 0) as u64
+        if len < 126 { return Err(Error.Protocol) }
+    } else if n == 127 {
+        (await exact(conn, s, &mut h))?
+        len = bytes.get_u64be(&h, 0)
+        if len < 65536 || h[0] >= 128 { return Err(Error.Protocol) }
+    }
+    Ok(Frame { op: op, fin: fin, len: len, compressed: compressed })
+}
+
+fn unmask(r: &mut Incoming, data: &mut [u8]) {
+    for i in 0..data.len() { data[i] ^= r.key[(r.offset +% i) & 3] }
+    r.offset = (r.offset +% data.len()) & 3
+}
+
+async fn peer_close<T: Stream>(conn: &mut T, s: &mut Session, data: &[u8], out: &mut [u8]) -> Result<Message, Error> {
+    var code: u16 = 0
+    var len: usize = 0
+    if data.len() > 0 {
+        code = bytes.get_u16be(data, 0)
+        if !valid_code(code) { return Err(Error.Protocol) }
+        if !utf8.valid(&data[2..data.len()]) { return Err(Error.Utf8) }
+        len = data.len() - 2
+    }
+    if !s.sent_close {
+        if code == 1010 {
+            (await close(conn, s))?
+        } else {
+            (await frame(conn, s, CLOSE, true, data))?
+        }
+    }
+    finish(s)
+    if len > out.len() { return Err(Error.TooLarge) }
+    for i in 0..len { out[i] = data[i + 2] }
+    Ok(Message { kind: Kind.Close, len: len, code: code, end: true, compressed: false })
+}
+
+async fn part<T: Stream>(conn: &mut T, s: &mut Session, out: &mut [u8], used: usize, stream: bool, allow_compressed: bool) -> Result<Message, Error> {
+    let room = out.len() - used
+    while s.rx.left == 0 {
+        let f = (await read_header(conn, s, allow_compressed))?
+        if f.op < CLOSE && !stream && f.len > room as u64 { return Err(Error.TooLarge) }
+        if !s.client {
+            (await exact(conn, s, &mut s.rx.key))?
+            s.rx.offset = 0
+        }
+        if f.op >= CLOSE {
+            var control: [u8; 125] = [0; 125]
+            let n = f.len as usize
+            (await exact(conn, s, &mut control[0..n]))?
+            if !s.client { unmask(&mut s.rx, &mut control[0..n]) }
+            if f.op == PING {
+                (await frame(conn, s, PONG, true, &control[0..n]))?
+                continue
+            }
+            if f.op == PONG {
+                if s.rx.op != CONT { continue }
+                if n > out.len() { return Err(Error.TooLarge) }
+                for i in 0..n { out[i] = control[i] }
+                return Ok(Message { kind: Kind.Pong, len: n, code: 0, end: true, compressed: false })
+            }
+            return await peer_close(conn, s, &control[0..n], out)
+        }
+        if f.op != CONT {
+            s.rx.op = f.op
+            s.rx.compressed = f.compressed
+        }
+        s.rx.left = f.len
+        s.rx.fin = f.fin
+        if f.fin || f.len > 0 { break }
+    }
+    var n: usize = 0
+    if s.rx.left != 0 {
+        let count = if s.rx.left < room as u64 { s.rx.left as usize } else { room }
+        n = (await raw(conn, s, &mut out[used..used + count]))?
+        if !s.client { unmask(&mut s.rx, &mut out[used..used + n]) }
+        s.rx.left -= n as u64
+    }
+    let end = s.rx.fin && s.rx.left == 0
+    let text = s.rx.op == TEXT
+    if text && !s.rx.compressed {
+        if !valid_part(&mut s.rx.check, &out[used..used + n]) || (end && s.rx.check.need != 0) { return Err(Error.Utf8) }
+    }
+    if end { s.rx.op = CONT }
+    Ok(Message { kind: if text { Kind.Text } else { Kind.Binary }, len: n, code: 0, end: end, compressed: s.rx.compressed })
+}
+
+// Receive failures are terminal. Report protocol, encoding and capacity
+// errors on the wire when possible.
+async fn fail<T: Stream>(conn: &mut T, s: &mut Session, e: Error) {
+    if !s.sent_close && !s.done && e != Error.Io {
+        let code: u16 = if e == Error.Utf8 { 1007 } else if e == Error.TooLarge { 1009 } else { 1002 }
+        let _ = await close(conn, s, code)
+    }
+    finish(s)
+}
+
+async fn collect<T: Stream>(conn: &mut T, s: &mut Session, out: &mut [u8], stream: bool, allow_compressed: bool) -> Result<Message, Error> {
+    if s.done { return Err(Error.Closed) }
+    if s.reading || (!stream && s.rx.op != CONT) { return Err(Error.Busy) }
+    s.reading = true
+    var used: usize = 0
+    loop {
+        match await part(conn, s, out, used, stream, allow_compressed) {
+            Ok(msg) => {
+                if msg.kind == Kind.Close { used = 0 }
+                used += msg.len
+                if stream || msg.end {
+                    s.reading = false
+                    return Ok(Message { kind: msg.kind, len: used, code: msg.code, end: msg.end, compressed: msg.compressed })
+                }
+            }
+            Err(e) => {
+                await fail(conn, s, e)
+                s.reading = false
+                return Err(e)
+            }
+        }
+    }
+}
+
+async fn receive_wire<T: Stream>(conn: &mut T, s: &mut Session, out: &mut [u8], allow_compressed: bool) -> Result<Message, Error> {
+    await collect(conn, s, out, false, allow_compressed)
+}
+
+pub async fn receive<T: Stream>(conn: &mut T, s: &mut Session, out: &mut [u8]) -> Result<Message, Error> {
+    await receive_wire(conn, s, out, false)
+}
+
+// Consume at most out.len() bytes at a time. Text is checked across
+// chunks. A final empty continuation can produce a zero-byte end.
+pub async fn receive_chunk<T: Stream>(conn: &mut T, s: &mut Session, out: &mut [u8]) -> Result<Message, Error> {
+    if out.len() == 0 { return Err(Error.BufferTooSmall) }
+    await collect(conn, s, out, true, false)
+}

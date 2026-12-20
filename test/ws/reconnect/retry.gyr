@@ -1,0 +1,83 @@
+// gyr: check --host macos-aarch64
+use exec.full.join
+use fmt
+use net
+use os.socket
+use std.http
+use std.str
+use std.ws
+use std.ws.reconnect
+
+struct Client { count: u32 }
+
+async fn opened(c: &mut Client, stream: &mut net.TcpStream, session: &mut ws.Session) -> Result<(), ws.Error> {
+    c.count += 1
+    let generation = fmt.text(n = 10, "{}", c.count)
+    (await ws.send_text(stream, session, generation.bytes()))?
+    var buf: [u8; 128] = [0; 128]
+    let m = (await ws.receive(stream, session, &mut buf))?
+    assert(m.kind == ws.Kind.Close && m.code == 1000)
+    Ok(())
+}
+
+async fn client(port: u16) {
+    var head: [u8; 512] = [0; 512]
+    let ep = reconnect.endpoint("127.0.0.1", port, "/events", "updates", "X-Key: abc\r\n")
+    var c = Client { count: 0 }
+    (await reconnect.run(&mut c, &ep, &mut head, reconnect.policy(2, 1, 4))).unwrap()
+    assert(c.count == 2)
+    assert((await reconnect.run(&mut c, &ep, &mut head, reconnect.policy(1, 1))) == Err(ws.Error.Io))
+    assert(c.count == 4)
+    assert((await reconnect.run(&mut c, &ep, &mut head, reconnect.policy())) == Err(ws.Error.Handshake))
+    assert(c.count == 4)
+    let short = reconnect.policy(0, handshake_ms = 25)
+    assert((await reconnect.run(&mut c, &ep, &mut head, short)) == Err(ws.Error.Timeout))
+    assert(c.count == 4)
+}
+
+async fn server(l: &mut socket.TcpListener, port: u16) {
+    let host = fmt.text(n = 32, "127.0.0.1:{}", port)
+    // A transport failure before upgrade, then one after a successful
+    // opening handshake. The second established connection closes cleanly.
+    let first = (await socket.accept(l)).unwrap()
+    first.close()
+    for i in 1..5 {
+        var stream = (await socket.accept(l)).unwrap()
+        var head: [u8; 512] = [0; 512]
+        var reader = http.reader()
+        let req = (await http.read_request_head(&mut stream, &mut reader, &mut head)).unwrap()
+        assert(str.eq(req.headers.get("host").unwrap(), host.bytes()))
+        assert(str.eq(req.path, "/events") && str.eq(req.headers.get("x-key").unwrap(), "abc"))
+        var s = (await ws.upgrade(&mut stream, reader, &req, "updates")).unwrap()
+        let msg = (await ws.receive(&mut stream, &mut s, &mut head)).unwrap()
+        assert(msg.kind == ws.Kind.Text && msg.len == 1 && head[0] == 48 + i as u8)
+        if i == 2 {
+            (await ws.close(&mut stream, &mut s)).unwrap()
+            let reply = (await ws.receive(&mut stream, &mut s, &mut head)).unwrap()
+            assert(reply.kind == ws.Kind.Close)
+        }
+        stream.close()
+    }
+    // A refused upgrade is terminal. Any retry would leave the peer waiting.
+    var last = (await socket.accept(l)).unwrap()
+    var buf: [u8; 512] = [0; 512]
+    var reader = http.reader()
+    let _ = (await http.read_request_head(&mut last, &mut reader, &mut buf)).unwrap()
+    await http.respond(&mut last, 403, "", "")
+    last.close()
+    // Leave the final handshake unanswered. The timeout must close
+    // this stream and end the run without calling opened again.
+    var stalled = (await socket.accept(l)).unwrap()
+    var r = http.reader()
+    let _ = (await http.read_request_head(&mut stalled, &mut r, &mut buf)).unwrap()
+    assert((await stalled.read(&mut buf)).unwrap() == 0)
+    stalled.close()
+}
+
+async fn main() {
+    var listener = socket.listen(socket.localhost(0)).unwrap()
+    let port = socket.local_addr(&listener).unwrap().port
+    let _ = await join(server(&mut listener, port), client(port))
+    socket.close(listener)
+    fmt.println("ws reconnect passed")
+}

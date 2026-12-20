@@ -20,98 +20,9 @@
 
 use std.crypto.aes128 as aes
 
-// ---- SHA-1 (FIPS 180-4 §6.1) -----------------------------------------------------
-
-// The compression function (FIPS 180-4 §6.1.2), its 80 rounds in the
-// four stages (Ch, Parity, Maj, Parity), the schedule kept as its last
-// sixteen words; rotations by constants, written out.
-#[checkfree]
-fn sha1_block(h: &mut [u32; 5], block: &[u8; 64]) {
-    var w: [u32; 16] = [0; 16]
-    for i in 0..16 {
-        w[i] = (block[i * 4] as u32) << 24 | (block[i * 4 + 1] as u32) << 16 | (block[i * 4 + 2] as u32) << 8 | block[i * 4 + 3] as u32
-    }
-    var a = h[0]
-    var b = h[1]
-    var c = h[2]
-    var d = h[3]
-    var e = h[4]
-    for i in 0..80 {
-        var x = w[i & 15]
-        if i >= 16 {
-            let y = w[(i + 13) & 15] ^ w[(i + 8) & 15] ^ w[(i + 2) & 15] ^ x
-            x = (y << 1) | (y >> 31)
-            w[i & 15] = x
-        }
-        var f: u32 = b ^ c ^ d
-        var k: u32 = 0xCA62_C1D6
-        if i < 20 {
-            f = (b & c) | (~b & d)
-            k = 0x5A82_7999
-        } else if i < 40 {
-            k = 0x6ED9_EBA1
-        } else if i < 60 {
-            f = (b & c) | (b & d) | (c & d)
-            k = 0x8F1B_BCDC
-        }
-        let t = ((a << 5) | (a >> 27)) +% f +% e +% k +% x
-        e = d
-        d = c
-        c = (b << 30) | (b >> 2)
-        b = a
-        a = t
-    }
-    h[0] = h[0] +% a
-    h[1] = h[1] +% b
-    h[2] = h[2] +% c
-    h[3] = h[3] +% d
-    h[4] = h[4] +% e
-}
-
-// A SHA-1 in progress: the hash value, a block not yet whole, the bytes
-// taken.
-pub struct Sha1 {
-    h: [u32; 5],
-    buf: [u8; 64],
-    fill: u8,
-    len: u32,
-}
-
-const SHA1_H0: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0]
-
-pub fn sha1() -> Sha1 { Sha1 { h: SHA1_H0, buf: [0; 64], fill: 0, len: 0 } }
-
-pub fn sha1_update(s: &mut Sha1, data: &[u8]) {
-    for b in data {
-        s.buf[s.fill & 63] = b
-        s.fill = (s.fill & 63) + 1
-        if s.fill == 64 {
-            sha1_block(&mut s.h, &s.buf)
-            s.fill = 0
-        }
-    }
-    s.len = s.len +% data.len() as u32
-}
-
-pub fn sha1_finish(s: &mut Sha1) -> [u8; 20] {
-    let len = s.len
-    let one: [u8; 1] = [0x80]
-    let zero: [u8; 1] = [0]
-    sha1_update(s, &one)
-    while s.fill != 56 {
-        sha1_update(s, &zero)
-    }
-    let tail: [u8; 8] = [0, 0, 0, (len >> 29) as u8, (len >> 21) as u8, (len >> 13) as u8, (len >> 5) as u8, (len << 3) as u8]
-    sha1_update(s, &tail)
-    var out: [u8; 20] = [0; 20]
-    for i in 0..5 {
-        out[i * 4] = (s.h[i] >> 24) as u8
-        out[i * 4 + 1] = (s.h[i] >> 16) as u8
-        out[i * 4 + 2] = (s.h[i] >> 8) as u8
-        out[i * 4 + 3] = s.h[i] as u8
-    }
-    out
-}
+// Preserve the original wpa.sha1 API.
+pub use std.crypto.sha1.{Sha1, new as sha1, update as sha1_update, finish as sha1_finish}
+use std.crypto.sha1.finish_block
 
 // ---- HMAC-SHA1 (RFC 2104) --------------------------------------------------------------
 
@@ -174,24 +85,9 @@ fn hmac20(key: &Hmac, m: &[u8; 20]) -> [u8; 20] {
     b[20] = 0x80
     b[62] = 0x02
     b[63] = 0xA0
-    var h = key.inner.h
-    sha1_block(&mut h, &b)
-    for i in 0..5 {
-        b[i * 4] = (h[i] >> 24) as u8
-        b[i * 4 + 1] = (h[i] >> 16) as u8
-        b[i * 4 + 2] = (h[i] >> 8) as u8
-        b[i * 4 + 3] = h[i] as u8
-    }
-    var g = key.outer.h
-    sha1_block(&mut g, &b)
-    var r: [u8; 20] = [0; 20]
-    for i in 0..5 {
-        r[i * 4] = (g[i] >> 24) as u8
-        r[i * 4 + 1] = (g[i] >> 16) as u8
-        r[i * 4 + 2] = (g[i] >> 8) as u8
-        r[i * 4 + 3] = g[i] as u8
-    }
-    r
+    let inner = finish_block(&key.inner, &b)
+    for i in 0..20 { b[i] = inner[i] }
+    finish_block(&key.outer, &b)
 }
 
 // ---- PBKDF2-HMAC-SHA1 (RFC 8018 §5.2) and the PMK (IEEE 802.11-2020 J.4.1) ----------------

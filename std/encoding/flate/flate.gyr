@@ -30,8 +30,8 @@ use encoding.flate.encode
 use math.crc32
 
 pub use encoding.flate.common.{Error, adler32, adler32_update}
-pub use encoding.flate.decode.{Span, inflate, inflate_span}
-pub use encoding.flate.encode.{Deflater, LEVEL_DEFAULT, LEVEL_MAX, LEVEL_MIN, deflate}
+pub use encoding.flate.decode.{Span, inflate, inflate_message, inflate_span}
+pub use encoding.flate.encode.{Deflater, LEVEL_DEFAULT, LEVEL_MAX, LEVEL_MIN, deflate, deflate_message}
 
 // gzip's header flags
 const FHCRC: u8 = 2

@@ -1,0 +1,100 @@
+// gyr: check --host macos-aarch64
+// One connection per case, in sequence. The largest messages in
+// Autobahn's groups 9.1 and 9.2 are 16 MiB.
+use fmt
+use os
+use os.env
+use os.socket
+use os.socket.tcp
+use std.encoding.flate
+use std.str
+use std.ws
+
+static var Z: flate.Deflater<32768> = flate.Deflater.new()
+
+async fn compressed(conn: &mut tcp.TcpStream, s: &mut ws.Session, buf: &mut [u8]) -> Result<(), ws.Error> {
+    loop {
+        var data: [u8; >..] = []
+        let msg = (await ws.receive_deflated(conn, s, buf, &mut data, 16777216))?
+        match msg.kind {
+            ws.Kind.Text | ws.Kind.Binary => (await ws.send_deflated(conn, s, msg.kind, &data[0..msg.len], &mut Z))?,
+            ws.Kind.Pong => {}
+            ws.Kind.Close => return Ok(()),
+        }
+    }
+}
+
+async fn echo(conn: &mut tcp.TcpStream, s: &mut ws.Session, buf: &mut [u8]) -> Result<(), ws.Error> {
+    if ws.negotiated_deflate(s) { return await compressed(conn, s, buf) }
+    loop {
+        let msg = (await ws.receive(conn, s, buf))?
+        let data = &buf[0..msg.len]
+        match msg.kind {
+            ws.Kind.Text => (await ws.send_text(conn, s, data))?,
+            ws.Kind.Binary => (await ws.send_binary(conn, s, data))?,
+            ws.Kind.Pong => {}
+            ws.Kind.Close => return Ok(()),
+        }
+    }
+}
+
+// A TCP close with unread data can reset the connection, losing the
+// last response. Send FIN first, then drain any trailing bytes to EOF.
+// The runner puts a deadline on both peers.
+async fn finish(c: &mut tcp.TcpStream, buf: &mut [u8]) {
+    if tcp.shutdown(c).is_err() { return }
+    while let Ok(n) = await c.read(buf) {
+        if n == 0 { return }
+    }
+}
+
+async fn server(count: u32, buf: &mut [u8]) {
+    var listener = socket.listen(socket.localhost(0)).unwrap()
+    fmt.println("port {}", socket.local_addr(&listener).unwrap().port)
+    for _ in 0..count {
+        var c = (await socket.accept(&mut listener)).unwrap()
+        var s = (await ws.accept(&mut c, &mut buf[0..4096], deflate = env.has("WS_DEFLATE"))).unwrap()
+        // Some cases require a protocol error. The suite judges the wire.
+        let _ = await echo(&mut c, &mut s, buf)
+        await finish(&mut c, &mut buf[0..4096])
+        c.close()
+    }
+    socket.close(listener)
+}
+
+async fn client(port: u16, count: u32, buf: &mut [u8]) {
+    let host = fmt.text(n = 32, "127.0.0.1:{}", port)
+    for i in 0..count {
+        let path = fmt.text(n = 64, "/runCase?case={}&agent=Gyr", i + 1)
+        var c = (await tcp.connect(socket.localhost(port))).unwrap()
+        var s = (await ws.connect(&mut c, &mut buf[0..4096], host.bytes(), path.bytes(), deflate = env.has("WS_DEFLATE"))).unwrap()
+        let _ = await echo(&mut c, &mut s, buf)
+        await finish(&mut c, &mut buf[0..4096])
+        c.close()
+    }
+    // Ask for reports only after the last case's connection has closed.
+    var c = (await tcp.connect(socket.localhost(port))).unwrap()
+    // Autobahn can stop its reactor before flushing the 101 here.
+    // The runner verifies the report includes every selected case.
+    let _ = await ws.connect(&mut c, &mut buf[0..4096], host.bytes(), "/updateReports?agent=Gyr&shutdownOnComplete=true")
+    c.close()
+}
+
+fn arg(n: usize) -> u32 {
+    var b: [u8; 16] = [0; 16]
+    let len = env.arg(n, &mut b).unwrap()
+    str.parse_u32(&b[0..len]).unwrap()
+}
+
+fn main() {
+    let count = arg(1)
+    if count == 0 { os.exit(2) }
+    var buf: [u8; >..] = []
+    var page: [u8; 4096] = [0; 4096]
+    for _ in 0..4096 { buf.extend(&page) }
+    if env.count() == 2 {
+        server(count, &mut buf[0..buf.len()]).block()
+    } else {
+        client(arg(2) as u16, count, &mut buf[0..buf.len()]).block()
+    }
+}

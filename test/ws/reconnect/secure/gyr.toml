@@ -1,0 +1,14 @@
+[project]
+name = "reconnect_tls"
+
+[target]
+host = "native"
+
+[std]
+features = { net = ["tls"] }
+
+[build]
+mono_budget = 60000
+
+[comptime]
+allow = ["../../../tls/certs"]

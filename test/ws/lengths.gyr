@@ -1,0 +1,76 @@
+// gyr: check --host macos-aarch64
+use std.http
+use std.stream
+use std.str
+use std.ws
+use std.test.pipe
+
+// Generate a frame as it is read. Only the message buffer is large.
+struct Wide {
+    header: &[u8],
+    at: usize,
+    sent: usize,
+}
+
+async fn read(p: &mut Wide, out: &mut [u8]) -> Result<usize, stream.Error> {
+    let n = if out.len() > 509 { 509 } else { out.len() }
+    for i in 0..n {
+        out[i] = if p.at < p.header.len() { p.header[p.at] } else { (p.at - p.header.len()) as u8 }
+        p.at += 1
+    }
+    Ok(n)
+}
+
+async fn write(p: &mut Wide, data: &[u8]) -> Result<(), stream.Error> {
+    if p.header.len() == 0 && p.sent > 0 { return Err(stream.Error.Reset) }
+    if p.sent == 0 { assert(str.starts_with(data, p.header)) }
+    p.sent += data.len()
+    Ok(())
+}
+
+fn close(p: Wide) {}
+
+static var BUF: [u8; 65536] = [0; 65536]
+
+fn check_size(header: &[u8], n: usize) {
+    var p = Wide { header: header, at: 0, sent: 0 }
+    var rx = ws.session(http.reader(), true)
+    let msg = ws.receive(&mut p, &mut rx, &mut BUF).block().unwrap()
+    assert(msg.kind == ws.Kind.Binary && msg.len == n && p.at == n + header.len())
+    assert(BUF[0] == 0 && BUF[n - 1] == (n - 1) as u8)
+    var tx = ws.session(http.reader(), false)
+    ws.send_binary(&mut p, &mut tx, &BUF[0..n]).block().unwrap()
+    assert(p.sent == p.at)
+}
+
+#[test]
+fn length_boundaries() {
+    check_size(b"\x82\x7d", 125)
+    check_size(b"\x82\x7e\0\x7e", 126)
+    check_size(b"\x82\x7e\xff\xff", 65535)
+    check_size(b"\x82\x7f\0\0\0\0\0\x01\0\0", 65536)
+}
+
+#[test]
+fn failed_payload_write_ends_session() {
+    var p = Wide { header: "", at: 0, sent: 0 }
+    var s = ws.session(http.reader(), false)
+    assert(ws.send_binary(&mut p, &mut s, &BUF).block() == Err(ws.Error.Io))
+    assert(p.sent == 10)
+    assert(ws.send_text(&mut p, &mut s, "again").block() == Err(ws.Error.Closed))
+    assert(p.sent == 10)
+}
+
+#[test]
+fn client_mask_across_chunks() {
+    var p: pipe.Pipe<600> = pipe.new("")
+    var s = ws.session(http.reader(), true)
+    var data: [u8; 513] = [0; 513]
+    for i in 0..data.len() { data[i] = i as u8 }
+    ws.send_binary(&mut p, &mut s, &data).block().unwrap()
+    let sent = p.output()
+    assert(sent.len() == 521 && str.starts_with(sent, b"\x82\xfe\x02\x01"))
+    for i in 0..data.len() {
+        assert(data[i] == i as u8 && (sent[i + 8] ^ sent[4 + (i & 3)]) == data[i])
+    }
+}

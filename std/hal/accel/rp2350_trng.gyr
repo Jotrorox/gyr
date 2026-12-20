@@ -121,3 +121,6 @@ pub async fn next() -> u32 {
     e.leak()
     x
 }
+
+#[accel]
+pub fn hardware() -> bool { true }

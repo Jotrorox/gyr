@@ -1,0 +1,22 @@
+use std.crypto.sha1
+use std.str
+
+#[test]
+fn vectors() {
+    assert(str.eq(&sha1.digest_of(""), b"\xda\x39\xa3\xee\x5e\x6b\x4b\x0d\x32\x55\xbf\xef\x95\x60\x18\x90\xaf\xd8\x07\x09"))
+    assert(str.eq(&sha1.digest_of("abc"), b"\xa9\x99\x3e\x36\x47\x06\x81\x6a\xba\x3e\x25\x71\x78\x50\xc2\x6c\x9c\xd0\xd8\x9d"))
+}
+
+// Padding on either side of the 56-byte cutoff, and a partial second
+// block. Full expected digests generated independently with hashlib.
+#[test]
+fn boundaries() {
+    let a: [u8; 65] = [97; 65]
+    assert(str.eq(&sha1.digest_of(&a[0..55]), b"\xc1\xc8\xbb\xdc\x22\x79\x6e\x28\xc0\xe1\x51\x63\xd2\x08\x99\xb6\x56\x21\xd6\x5a"))
+    assert(str.eq(&sha1.digest_of(&a[0..56]), b"\xc2\xdb\x33\x0f\x60\x83\x85\x4c\x99\xd4\xb5\xbf\xb6\xe8\xf2\x9f\x20\x1b\xe6\x99"))
+    var s = sha1.new()
+    s.update(&a[0..63])
+    s.update("")
+    s.update(&a[63..65])
+    assert(str.eq(&s.finish(), b"\x11\x65\x53\x26\xc7\x08\xd7\x03\x19\xbe\x26\x10\xe8\xa5\x7d\x9a\x5b\x95\x9d\x3b"))
+}

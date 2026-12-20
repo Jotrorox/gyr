@@ -19,6 +19,7 @@
 // Conn holds its stream and the number of its slot, and gives the slot
 // back when it is closed (it is affine: a cancelled task's glue closes
 // it).
+use exec.event
 use std.stream.Error as StreamError
 use std.stream.Stream
 use tls.mem
@@ -144,6 +145,8 @@ fn claim() -> Option<usize> {
             s.end = 0
             s.fill = 0
             s.wtype = 0
+            s.writing = false
+            s.writers = 0
             s.eof = false
             s.broken = false
             s.alert = 0
@@ -1198,16 +1201,13 @@ pub async fn read<T: Stream>(c: &mut Conn<T>, buf: &mut [u8]) -> Result<usize, S
                         set_keys(&mut st.rd, &next)
                         if req == 1 {
                             let ku: [u8; 5] = [HT_KEY_UPDATE, 0, 0, 1, 0]
-                            if (await put(&mut c.io, slot, CT_HS, &ku)).is_err() || (await flush(&mut c.io, slot, 3)).is_err() {
-                                mem.STATE[slot].broken = true
-                                return Err(StreamError.Reset)
-                            }
+                            (await transmit(c, CT_HS, &ku))?
                             let st = &mut mem.STATE[slot]
                             let wnext = next_secret(&st.wr.secret)
                             set_keys(&mut st.wr, &wnext)
                         }
                     } else if typ != HT_NEW_SESSION_TICKET {
-                        let _ = await fail(&mut c.io, slot, A_UNEXPECTED_MESSAGE, Error.Protocol)
+                        await read_alert(c, A_UNEXPECTED_MESSAGE)
                         return Err(StreamError.Reset)
                     }
                 }
@@ -1231,7 +1231,7 @@ pub async fn read<T: Stream>(c: &mut Conn<T>, buf: &mut [u8]) -> Result<usize, S
                     return Err(StreamError.Reset)
                 }
                 if ctype == CT_CCS {
-                    let _ = await fail(&mut c.io, slot, A_UNEXPECTED_MESSAGE, Error.Protocol)
+                    await read_alert(c, A_UNEXPECTED_MESSAGE)
                     return Err(StreamError.Reset)
                 }
                 st.ctype = ctype
@@ -1248,38 +1248,56 @@ pub async fn read<T: Stream>(c: &mut Conn<T>, buf: &mut [u8]) -> Result<usize, S
                 return Err(StreamError.Reset)
             }
             Err(_) => {
-                let _ = await fail(&mut c.io, slot, A_BAD_RECORD_MAC, Error.Protocol)
+                await read_alert(c, A_BAD_RECORD_MAC)
                 return Err(StreamError.Reset)
             }
         }
     }
 }
 
-// Writes all of data as application data, in records of TX_PLAIN bytes.
-pub async fn write<T: Stream>(c: &mut Conn<T>, data: &[u8]) -> Result<(), StreamError> {
+// A read can also send a KeyUpdate or an alert. An application write
+// may still be using TXBUF across an await on the underlying stream.
+// Keep the buffer and the write sequence together until it completes.
+async fn transmit<T: Stream>(c: &mut Conn<T>, typ: u8, data: &[u8]) -> Result<(), StreamError> {
     let slot = c.slot
-    if mem.STATE[slot].broken {
-        return Err(StreamError.Reset)
+    let st = &mut mem.STATE[slot]
+    while st.writing {
+        st.writers |= event.me()
+        await event.pending()
     }
-    if (await put(&mut c.io, slot, CT_APP, data)).is_err() || (await flush(&mut c.io, slot, 3)).is_err() {
-        mem.STATE[slot].broken = true
+    if st.broken { return Err(StreamError.Reset) }
+    st.writing = true
+    let ok = (await put(&mut c.io, slot, typ, data)).is_ok() && (await flush(&mut c.io, slot, 3)).is_ok()
+    st.writing = false
+    if st.writers != 0 {
+        event.wake_set(st.writers)
+        st.writers = 0
+    }
+    if !ok {
+        st.broken = true
         return Err(StreamError.Reset)
     }
     Ok(())
 }
 
+async fn read_alert<T: Stream>(c: &mut Conn<T>, desc: u8) {
+    let a: [u8; 2] = [2, desc]
+    let _ = await transmit(c, CT_ALERT, &a)
+    mem.STATE[c.slot].alert = desc
+    mem.STATE[c.slot].broken = true
+}
+
+// Writes all of data as application data, in records of TX_PLAIN bytes.
+pub async fn write<T: Stream>(c: &mut Conn<T>, data: &[u8]) -> Result<(), StreamError> {
+    await transmit(c, CT_APP, data)
+}
+
 // Sends close_notify (§6.1): the peer's reads end with Ok(0). The
 // connection is closed with close() after it.
 pub async fn shutdown<T: Stream>(c: &mut Conn<T>) {
-    let slot = c.slot
-    if mem.STATE[slot].broken {
-        return
-    }
     let a: [u8; 2] = [1, A_CLOSE_NOTIFY]
-    if (await put(&mut c.io, slot, CT_ALERT, &a)).is_ok() {
-        let _ = await flush(&mut c.io, slot, 3)
-    }
-    mem.STATE[slot].broken = true
+    let _ = await transmit(c, CT_ALERT, &a)
+    mem.STATE[c.slot].broken = true
 }
 
 // Closes the stream under it and gives the slot back.

@@ -1,0 +1,160 @@
+// gyr: check --host macos-aarch64
+// A blocked writer, a reader answering a ping and two independent
+// timers, all polled cooperatively by the full executor.
+use exec.full.join
+use hal.timer
+use os.socket
+use os.socket.tcp
+use std.http
+use std.stream
+use std.str
+use std.ws
+
+struct Slow {
+    input: &[u8],
+    at: usize,
+    sent: usize,
+    writing: bool,
+    delay: Duration,
+    output: [u8; 512],
+}
+
+fn slow(input: &[u8], delay: Duration) -> Slow {
+    Slow { input: input, at: 0, sent: 0, writing: false, delay: delay, output: [0; 512] }
+}
+
+async fn read(p: &mut Slow, buf: &mut [u8]) -> Result<usize, stream.Error> {
+    if p.at == p.input.len() { await timer.after(10.s()); return Ok(0) }
+    await timer.after(p.delay)
+    let n = if buf.len() < p.input.len() - p.at { buf.len() } else { p.input.len() - p.at }
+    for i in 0..n { buf[i] = p.input[p.at + i] }
+    p.at += n
+    Ok(n)
+}
+
+async fn write(p: &mut Slow, data: &[u8]) -> Result<(), stream.Error> {
+    assert(!p.writing)
+    p.writing = true
+    await timer.after(8.ms())
+    for b in data {
+        p.output[p.sent] = b
+        p.sent += 1
+    }
+    p.writing = false
+    Ok(())
+}
+
+fn close(p: Slow) {}
+
+async fn duplex() {
+    var p = slow(b"\x89\x81\0\0\0\0x\x81\x82\0\0\0\0ok", 1.ms())
+    var s = ws.session(http.reader(), false)
+    var buf: [u8; 128] = [0; 128]
+    var data: [u8; 300] = [42; 300]
+    let (a, b) = await join(ws.receive(&mut p, &mut s, &mut buf), ws.send_binary(&mut p, &mut s, &data))
+    let m = a.unwrap()
+    assert(m.kind == ws.Kind.Text && m.len == 2 && str.eq(&buf[0..2], "ok"))
+    assert(b.is_ok() && p.sent == 307)
+    assert(str.eq(&p.output[0..4], b"\x82\x7e\x01\x2c"))
+    assert(str.eq(&p.output[4..304], &data))
+    assert(str.eq(&p.output[304..307], b"\x8a\x01x"))
+}
+
+async fn busy() {
+    var p = slow(b"\x81\x82\0\0\0\0ok", 1.ms())
+    var s = ws.session(http.reader(), false)
+    var a: [u8; 128] = [0; 128]
+    var b: [u8; 128] = [0; 128]
+    let (first, second) = await join(ws.receive(&mut p, &mut s, &mut a), ws.receive(&mut p, &mut s, &mut b))
+    assert(first.unwrap().len == 2 && str.eq(&a[0..2], "ok"))
+    match second {
+        Err(e) => assert(e == ws.Error.Busy),
+        Ok(_) => assert(false),
+    }
+    let (sent, other) = await join(ws.send_text(&mut p, &mut s, "ok"), ws.send_binary(&mut p, &mut s, "no"))
+    assert(sent.is_ok() && other == Err(ws.Error.Busy))
+    assert(str.eq(&p.output[0..p.sent], b"\x81\x02ok"))
+}
+
+async fn disabled_timers() {
+    var p = slow(b"\x88\x80\0\0\0\0", 1.ms())
+    var s = ws.session(http.reader(), false)
+    let (_, stopped) = await join(consume(&mut p, &mut s), ws.heartbeat(&mut p, &mut s, 0.ms(), 0.ms()))
+    assert(stopped.is_ok() && str.eq(&p.output[0..p.sent], b"\x88\0"))
+    var silent = slow("", 0.ms())
+    var idle = ws.session(http.reader(), false)
+    let timed_out = await ws.heartbeat(&mut silent, &mut idle, 0.ms(), 10.ms())
+    assert(timed_out == Err(ws.Error.Timeout) && silent.sent == 0)
+}
+
+async fn monitor() {
+    // Two Pongs arrive over four reads spaced out by 50ms. Each read
+    // restarts the deadline. The third read of a header stalls.
+    var p = slow(b"\x8a\x80\0\0\0\0\x8a\x80\0\0\0\0", 50.ms())
+    var s = ws.session(http.reader(), false)
+    let timed_out: bool = select {
+        _ = consume(&mut p, &mut s) => false,
+        r = ws.heartbeat(&mut p, &mut s, 25.ms(), 160.ms()) => r == Err(ws.Error.Timeout),
+    }
+    assert(timed_out && p.at == p.input.len())
+    assert(p.sent >= 4 && str.eq(&p.output[0..4], b"\x89\0\x89\0"))
+    assert((await ws.send_text(&mut p, &mut s, "closed")) == Err(ws.Error.Closed))
+}
+
+async fn consume(p: &mut Slow, s: &mut ws.Session) {
+    var buf: [u8; 128] = [0; 128]
+    while let Ok(m) = await ws.receive(p, s, &mut buf) {
+        if m.kind == ws.Kind.Close { return }
+    }
+}
+
+// Read readiness stays armed when the same socket goes to sleep
+// waiting for write readiness. Exercise Linux epoll as well as kqueue.
+async fn source(l: &mut socket.TcpListener, data: &[u8]) {
+    var c = (await socket.accept(l)).unwrap()
+    var buf: [u8; 512] = [0; 512]
+    var s = (await ws.accept(&mut c, &mut buf)).unwrap()
+    let (a, b) = await join(ws.receive(&mut c, &mut s, &mut buf), ws.send_binary(&mut c, &mut s, data))
+    let msg = a.unwrap()
+    assert(b.is_ok() && msg.kind == ws.Kind.Text && str.eq(&buf[0..msg.len], "received"))
+    (await ws.close(&mut c, &mut s)).unwrap()
+    assert((await ws.receive(&mut c, &mut s, &mut buf)).unwrap().kind == ws.Kind.Close)
+    c.close()
+}
+
+async fn destination(port: u16, expected: usize) {
+    var c = (await tcp.connect(socket.localhost(port))).unwrap()
+    var buf: [u8; 1021] = [0; 1021]
+    var s = (await ws.connect(&mut c, &mut buf, "localhost", "/")).unwrap()
+    await timer.after(10.ms())
+    var n: usize = 0
+    loop {
+        let chunk = (await ws.receive_chunk(&mut c, &mut s, &mut buf)).unwrap()
+        assert(chunk.kind == ws.Kind.Binary)
+        for i in 0..chunk.len { assert(buf[i] == 42) }
+        n += chunk.len
+        if chunk.end { break }
+    }
+    assert(n == expected)
+    (await ws.send_text(&mut c, &mut s, "received")).unwrap()
+    assert((await ws.receive(&mut c, &mut s, &mut buf)).unwrap().kind == ws.Kind.Close)
+    c.close()
+}
+
+async fn transfer() {
+    var data: [u8; >..] = []
+    let page: [u8; 4096] = [42; 4096]
+    for _ in 0..2048 { data.extend(&page) }
+    var l = socket.listen(socket.localhost(0)).unwrap()
+    let port = socket.local_addr(&l).unwrap().port
+    let _ = await join(source(&mut l, &data), destination(port, data.len()))
+    socket.close(l)
+}
+
+async fn main() {
+    await transfer()
+    await duplex()
+    await busy()
+    await disabled_timers()
+    await monitor()
+}

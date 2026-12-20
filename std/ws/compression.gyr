@@ -1,0 +1,55 @@
+// Optional RFC 7692 message compression with a fresh dictionary per
+// message in each direction. These helpers alone need data stacks.
+use std.encoding.flate
+use std.stream.Stream
+use std.str.utf8
+
+pub fn negotiated_deflate(s: &Session) -> bool { s.deflate }
+
+// The sender supplies a reusable Deflater. Compress the whole message
+// before fragmenting it. Only the initial frame has RSV1 set.
+pub async fn send_deflated<T: Stream, W: usize>(conn: &mut T, s: &mut Session, kind: Kind, data: &[u8], z: &mut flate.Deflater<W>, fragment_size: usize = 0) -> Result<(), Error> {
+    if s.done || s.sent_close { return Err(Error.Closed) }
+    if s.sending || s.tx_op != CONT { return Err(Error.Busy) }
+    let op = match kind {
+        Kind.Text => TEXT,
+        Kind.Binary => BINARY,
+        _ => return Err(Error.Protocol),
+    }
+    if !s.deflate { return await send_frames(conn, s, op, data, fragment_size) }
+    if op == TEXT && !utf8.valid(data) { return Err(Error.Utf8) }
+    if s.send_window < 8 || s.send_window > 15 { return Err(Error.Protocol) }
+    var packed: [u8; >..] = []
+    let n = flate.deflate_message(z, data, &mut packed, flate.LEVEL_DEFAULT, s.send_window)
+    await send_frames(conn, s, op | 64, &packed[0..n], fragment_size)
+}
+
+fn unpack(m: Message, data: &[u8], out: &mut [u8; >..], limit: usize) -> Result<Message, Error> {
+    if !m.compressed {
+        if data.len() > limit { return Err(Error.TooLarge) }
+        out.extend(data)
+        return Ok(m)
+    }
+    let base = out.len()
+    let n = match flate.inflate_message(data, out, limit) {
+        Ok(n) => n,
+        Err(flate.Error.Limit) => return Err(Error.TooLarge),
+        Err(_) => return Err(Error.Protocol),
+    }
+    if m.kind == Kind.Text && !utf8.valid(&out[base..out.len()]) { return Err(Error.Utf8) }
+    Ok(Message { kind: m.kind, code: 0, len: n, end: true, compressed: true })
+}
+
+// Accept compressed and plain messages. The wire buffer limits the
+// encoded payload, limit bounds the number of decoded bytes appended
+// to out. On failure discard any bytes appended during the call.
+pub async fn receive_deflated<T: Stream>(conn: &mut T, s: &mut Session, wire: &mut [u8], out: &mut [u8; >..], limit: usize) -> Result<Message, Error> {
+    let m = (await receive_wire(conn, s, wire, s.deflate))?
+    match unpack(m, &wire[0..m.len], out, limit) {
+        Ok(msg) => Ok(msg),
+        Err(e) => {
+            await fail(conn, s, e)
+            Err(e)
+        }
+    }
+}

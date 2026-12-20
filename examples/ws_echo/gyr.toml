@@ -1,0 +1,5 @@
+[project]
+name = "ws_echo"
+
+[target]
+host = "native"

@@ -1,0 +1,48 @@
+// gyr: check
+// A browser on the local network can request the simulated ESP32-C3's
+// network clock at ws://10.0.0.2/time from http://10.0.0.1.
+use hal.netdev
+use net
+use std.fmt
+use std.http
+use std.str
+use std.ws
+
+async fn serve(conn: &mut net.TcpStream) -> Result<(), ws.Error> {
+    var buf: [u8; 1024] = [0; 1024]
+    var reader = http.reader()
+    let req = match await http.read_request_head(conn, &mut reader, &mut buf) {
+        Ok(h) => h,
+        Err(e) => {
+            await http.refuse(conn, e)
+            return Err(ws.Error.Handshake)
+        }
+    }
+    if !str.eq(req.path, "/time") || !str.eq(req.headers.get("host").unwrap_or(""), "10.0.0.2") ||
+        !str.eq(req.headers.get("origin").unwrap_or(""), "http://10.0.0.1") {
+        await http.respond(conn, 403, "", "")
+        return Err(ws.Error.Handshake)
+    }
+    var s = (await ws.upgrade(conn, reader, &req))?
+    loop {
+        let msg = (await ws.receive(conn, &mut s, &mut buf))?
+        if msg.kind == ws.Kind.Close { return Ok(()) }
+        if msg.kind == ws.Kind.Text && str.eq(&buf[0..msg.len], "time") {
+            let time = fmt.text(n = 10, "{}", net.now())
+            (await ws.send_text(conn, &mut s, time.bytes()))?
+        }
+    }
+}
+
+async fn main() {
+    let dev = netdev.open()
+    net.init(netdev.mac())
+    net.set_addr(net.ip(10, 0, 0, 2), net.ip(255, 255, 255, 0), 0)
+    let _ = spawn net.run(dev)
+    var listener = net.listen(80, 1).unwrap()
+    loop {
+        var conn = await listener.accept()
+        let _ = await serve(&mut conn)
+        conn.close()
+    }
+}

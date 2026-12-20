@@ -1,0 +1,195 @@
+use std.http
+use std.ws
+use std.test.pipe
+use std.str
+
+#[test]
+fn masked_hello() {
+    var p: pipe.Pipe<64> = pipe.new(b"\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58", chunk = 1)
+    var s = ws.session(http.reader(), false)
+    var buf: [u8; 5] = [0; 5]
+    let m = ws.receive(&mut p, &mut s, &mut buf).block().unwrap()
+    assert(m.kind == ws.Kind.Text && m.len == 5 && str.eq(&buf, "Hello"))
+    ws.send_text(&mut p, &mut s, &buf).block().unwrap()
+    assert(p.writes == 1 && str.eq(p.output(), b"\x81\x05Hello"))
+}
+
+#[test]
+fn fragments_and_controls() {
+    var p: pipe.Pipe<64> = pipe.new(b"\x01\x81\0\0\0\0\xe2\x89\x82\0\0\0\0hi\x8a\x81\0\0\0\0x\x80\x82\0\0\0\0\x82\xac\x8a\x82\0\0\0\0ok\x82\x80\0\0\0\0", chunk = 2)
+    var s = ws.session(http.reader(), false)
+    var buf: [u8; 3] = [0; 3]
+    let m = ws.receive(&mut p, &mut s, &mut buf).block().unwrap()
+    assert(m.kind == ws.Kind.Text && m.len == 3 && str.eq(&buf, "€"))
+    assert(str.eq(p.output(), b"\x8a\x02hi"))
+    let pong = ws.receive(&mut p, &mut s, &mut buf).block().unwrap()
+    assert(pong.kind == ws.Kind.Pong && pong.len == 2 && str.eq(&buf[0..2], "ok"))
+    let empty = ws.receive(&mut p, &mut s, &mut buf).block().unwrap()
+    assert(empty.kind == ws.Kind.Binary && empty.len == 0)
+}
+
+#[test]
+fn fragmented_writes() {
+    var p: pipe.Pipe<64> = pipe.new("")
+    var s = ws.session(http.reader(), false)
+    ws.send_text(&mut p, &mut s, "a€", 2).block().unwrap()
+    ws.send_binary(&mut p, &mut s, b"\xff\0\x01", 1).block().unwrap()
+    ws.send_text(&mut p, &mut s, "").block().unwrap()
+    ws.ping(&mut p, &mut s, "p").block().unwrap()
+    ws.pong(&mut p, &mut s).block().unwrap()
+    assert(str.eq(p.output(), b"\x01\x02a\xe2\x80\x02\x82\xac\x02\x01\xff\0\x01\0\x80\x01\x01\x81\0\x89\x01p\x8a\0"))
+}
+
+#[test]
+fn local_errors_leave_session_open() {
+    var p: pipe.Pipe<64> = pipe.new("")
+    var s = ws.session(http.reader(), false)
+    var buf: [u8; 126] = [0; 126]
+    assert(ws.send_text(&mut p, &mut s, b"\xfe").block() == Err(ws.Error.Utf8))
+    assert(ws.ping(&mut p, &mut s, &buf).block() == Err(ws.Error.TooLarge))
+    assert(ws.pong(&mut p, &mut s, &buf).block() == Err(ws.Error.TooLarge))
+    assert(ws.close(&mut p, &mut s, 1000, &buf).block() == Err(ws.Error.TooLarge))
+    assert(ws.close(&mut p, &mut s, 1000, b"\x80").block() == Err(ws.Error.Utf8))
+    assert(ws.close(&mut p, &mut s, 1005).block() == Err(ws.Error.Protocol))
+    assert(ws.close(&mut p, &mut s, 0, "why").block() == Err(ws.Error.Protocol))
+    assert(ws.close(&mut p, &mut s, 1010).block() == Err(ws.Error.Protocol))
+    assert(p.sent == 0)
+    ws.send_binary(&mut p, &mut s, &buf).block().unwrap()
+    assert(p.sent == 130 && str.eq(&p.output()[0..4], b"\x82\x7e\0\x7e"))
+}
+
+#[test]
+fn peer_close() {
+    var p: pipe.Pipe<64> = pipe.new(b"\x88\x85\0\0\0\0\x0f\xa0bye")
+    var s = ws.session(http.reader(), false)
+    var buf: [u8; 3] = [0; 3]
+    let m = ws.receive(&mut p, &mut s, &mut buf).block().unwrap()
+    assert(m.kind == ws.Kind.Close && m.code == 4000 && m.len == 3 && str.eq(&buf, "bye"))
+    assert(ws.receive(&mut p, &mut s, &mut buf).block().is_err())
+    assert(ws.send_text(&mut p, &mut s, "x").block() == Err(ws.Error.Closed))
+    assert(ws.close(&mut p, &mut s).block() == Err(ws.Error.Closed))
+    assert(str.eq(p.output(), b"\x88\x05\x0f\xa0bye"))
+}
+
+#[test]
+fn local_close() {
+    var p: pipe.Pipe<64> = pipe.new(b"\x88\x80\0\0\0\0")
+    var s = ws.session(http.reader(), false)
+    var buf: [u8; 3] = [0; 3]
+    ws.close(&mut p, &mut s, 1000, "ok").block().unwrap()
+    assert(ws.send_binary(&mut p, &mut s, "x").block() == Err(ws.Error.Closed))
+    assert(ws.close(&mut p, &mut s).block() == Err(ws.Error.Closed))
+    let m = ws.receive(&mut p, &mut s, &mut buf).block().unwrap()
+    assert(m.kind == ws.Kind.Close && m.code == 0 && m.len == 0)
+    assert(str.eq(p.output(), b"\x88\x04\x03\xe8ok"))
+}
+
+fn reject(raw: &flash [u8], expected: ws.Error = ws.Error.Protocol, client: bool = false) {
+    var p: pipe.Pipe<64> = pipe.new(raw, chunk = 1)
+    var s = ws.session(http.reader(), client)
+    var buf: [u8; 4] = [0; 4]
+    match ws.receive(&mut p, &mut s, &mut buf).block() {
+        Err(e) => assert(e == expected),
+        Ok(_) => assert(false),
+    }
+    assert(ws.send_text(&mut p, &mut s, "x").block() == Err(ws.Error.Closed))
+    if client { return }
+    match expected {
+        ws.Error.Protocol => assert(str.eq(p.output(), b"\x88\x02\x03\xea")),
+        ws.Error.Utf8 => assert(str.eq(p.output(), b"\x88\x02\x03\xef")),
+        ws.Error.TooLarge => assert(str.eq(p.output(), b"\x88\x02\x03\xf1")),
+        _ => assert(p.sent == 0),
+    }
+}
+
+#[test]
+fn invalid_frame_headers() {
+    reject(b"\x81\0")
+    reject(b"\x81\x80", ws.Error.Protocol, true)
+    reject(b"\xc1\x80")
+    reject(b"\x83\x80")
+    reject(b"\x8b\x80")
+    reject(b"\x80\x80")
+    reject(b"\x02\x80\0\0\0\0\x81\x80")
+    reject(b"\x09\x80")
+    reject(b"\x89\xfe")
+    reject(b"\x82\xfe\0\x7d")
+    reject(b"\x82\xfe\0\x7e", ws.Error.TooLarge)
+    reject(b"\x82\xff\0\0\0\0\0\0\xff\xff")
+    reject(b"\x82\xff\x80\0\0\0\0\0\0\0")
+}
+
+#[test]
+fn invalid_data() {
+    reject(b"\x88\x81")
+    reject(b"\x88\x82\0\0\0\0\x03\xee")
+    reject(b"\x88\x82\0\0\0\0\x07\xd0")
+    reject(b"\x88\x83\0\0\0\0\x03\xe8\xc0", ws.Error.Utf8)
+    reject(b"\x01\x81\0\0\0\0\xf0\x80\x81\0\0\0\0\x80", ws.Error.Utf8)
+    reject(b"\x81\x83\0\0\0\0\xed\xa0\x80", ws.Error.Utf8)
+    reject(b"\x02\x83\0\0\0\0abc\x80\x82\0\0\0\0de", ws.Error.TooLarge)
+    reject(b"\x82\xff\0\0\0\x01\0\0\0\x01\0\0\0\0", ws.Error.TooLarge)
+    reject(b"\x82\x82\0\0\0\0a", ws.Error.Io)
+    reject(b"\x81", ws.Error.Io)
+}
+
+#[test]
+fn stream_fragments() {
+    var p: pipe.Pipe<64> = pipe.new(b"\x01\x84\x01\x02\x03\x04\x60\xe0\x81\xa8\x89\x81\0\0\0\0x\x8a\x80\0\0\0\0\x80\x80\0\0\0\0")
+    var s = ws.session(http.reader(), false)
+    var buf: [u8; 2] = [0; 2]
+    match ws.receive_chunk(&mut p, &mut s, &mut buf[0..0]).block() {
+        Err(e) => assert(e == ws.Error.BufferTooSmall),
+        Ok(_) => assert(false),
+    }
+    let a = ws.receive_chunk(&mut p, &mut s, &mut buf).block().unwrap()
+    assert(!a.end && a.kind == ws.Kind.Text && a.len == 2 && str.eq(&buf, b"a\xe2"))
+    match ws.receive(&mut p, &mut s, &mut buf).block() {
+        Err(e) => assert(e == ws.Error.Busy),
+        Ok(_) => assert(false),
+    }
+    let b = ws.receive_chunk(&mut p, &mut s, &mut buf).block().unwrap()
+    assert(!b.end && b.kind == ws.Kind.Text && b.len == 2 && str.eq(&buf, b"\x82\xac"))
+    let c = ws.receive_chunk(&mut p, &mut s, &mut buf).block().unwrap()
+    assert(c.end && c.kind == ws.Kind.Text && c.len == 0)
+    assert(str.eq(p.output(), b"\x8a\x01x"))
+}
+
+#[test]
+fn stream_long_frame() {
+    // The low 32 bits of the payload length alone would end the message.
+    var p: pipe.Pipe<64> = pipe.new(b"\x82\xff\0\0\0\x01\0\0\0\x03\0\0\0\0abc")
+    var s = ws.session(http.reader(), false)
+    var buf: [u8; 3] = [0; 3]
+    let m = ws.receive_chunk(&mut p, &mut s, &mut buf).block().unwrap()
+    assert(m.kind == ws.Kind.Binary && !m.end && m.len == 3 && str.eq(&buf, "abc"))
+    match ws.receive_chunk(&mut p, &mut s, &mut buf).block() {
+        Err(e) => assert(e == ws.Error.Io),
+        Ok(_) => assert(false),
+    }
+}
+
+#[test]
+fn stream_writes() {
+    var p: pipe.Pipe<64> = pipe.new("")
+    var s = ws.session(http.reader(), false)
+    ws.send_chunk(&mut p, &mut s, ws.Kind.Text, b"\xe2", false).block().unwrap()
+    assert(ws.send_text(&mut p, &mut s, "x").block() == Err(ws.Error.Busy))
+    assert(ws.send_chunk(&mut p, &mut s, ws.Kind.Binary, "", true).block() == Err(ws.Error.Busy))
+    assert(ws.send_chunk(&mut p, &mut s, ws.Kind.Text, b"\x82", true).block() == Err(ws.Error.Utf8))
+    ws.ping(&mut p, &mut s).block().unwrap()
+    ws.send_chunk(&mut p, &mut s, ws.Kind.Text, b"\x82\xac", true).block().unwrap()
+    ws.send_chunk(&mut p, &mut s, ws.Kind.Binary, b"\xff", false).block().unwrap()
+    ws.send_chunk(&mut p, &mut s, ws.Kind.Binary, "", true).block().unwrap()
+    assert(str.eq(p.output(), b"\x01\x01\xe2\x89\0\x80\x02\x82\xac\x02\x01\xff\x80\0"))
+}
+
+#[test]
+fn interrupted_message() {
+    var p: pipe.Pipe<64> = pipe.new(b"\x02\x83\0\0\0\0abc\x88\x85\0\0\0\0\x03\xe8bye")
+    var s = ws.session(http.reader(), false)
+    var buf: [u8; 3] = [0; 3]
+    let m = ws.receive(&mut p, &mut s, &mut buf).block().unwrap()
+    assert(m.kind == ws.Kind.Close && m.len == 3 && str.eq(&buf, "bye"))
+    reject(b"\x81\x84\0\0\0\0\xf4\x90", ws.Error.Utf8)
+}

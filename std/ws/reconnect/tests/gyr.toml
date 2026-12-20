@@ -1,0 +1,11 @@
+[project]
+name = "reconnect_tests"
+
+[target]
+device = "rp2350"
+
+[std]
+exec = "full"
+
+[build]
+mono_budget = 4096

@@ -1,0 +1,8 @@
+[project]
+name = "reconnect"
+
+[target]
+host = "native"
+
+[build]
+mono_budget = 4096

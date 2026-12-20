@@ -1,0 +1,80 @@
+use std.http
+use std.ws
+use std.encoding.flate
+use std.str
+use std.test.pipe
+
+static var Z: flate.Deflater<256> = flate.Deflater.new()
+
+#[test]
+fn compression_negotiated() {
+    var p: pipe.Pipe<512> = pipe.new(b"GET / HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Extensions: xyz, permessage-deflate; client_max_window_bits\r\n\r\n\x41\x83\0\0\0\0\xf2\x48\xcd\x89\x81\0\0\0\0p\x80\x84\0\0\0\0\xc9\xc9\x07\0")
+    var buf: [u8; 512] = [0; 512]
+    var s = ws.accept(&mut p, &mut buf, deflate = true).block().unwrap()
+    assert(ws.negotiated_deflate(&s))
+    assert(str.contains(p.output(), "Sec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; client_no_context_takeover\r\n"))
+    p.clear()
+    var data: [u8; >..] = []
+    let m = ws.receive_deflated(&mut p, &mut s, &mut buf, &mut data, 5).block().unwrap()
+    assert(m.kind == ws.Kind.Text && m.compressed && m.len == 5 && str.eq(&data, "Hello"))
+    ws.send_deflated(&mut p, &mut s, ws.Kind.Text, &data, &mut Z, 3).block().unwrap()
+    assert(str.eq(p.output(), b"\x8a\x01p\x41\x03\xf2\x48\xcd\x00\x03\xc9\xc9\x07\x80\x01\0"))
+}
+
+#[test]
+fn compression_reply() {
+    client_response("Sec-WebSocket-Protocol: chat\r\n", success = true, deflate = true)
+    client_response("Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Extensions: permessage-deflate; client_no_context_takeover; server_no_context_takeover\r\n", success = true, deflate = true)
+    client_response("Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; server_max_window_bits=12\r\n", success = true, deflate = true)
+    client_response("Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; client_max_window_bits=9\r\n", success = true, deflate = true)
+    client_response("Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Extensions: permessage-deflate\r\n", deflate = true)
+    client_response("Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; server_no_context_takeover\r\n", deflate = true)
+    client_response("Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; client_max_window_bits=16\r\n", deflate = true)
+    client_response("Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover, xyz\r\n", deflate = true)
+}
+
+#[test]
+fn compression_declined() {
+    var p: pipe.Pipe<512> = pipe.new(b"GET / HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Extensions: permessage-deflate; client_max_window_bits=7, permessage-deflate; xyz, permessage-deflate; server_max_window_bits=07\r\n\r\n\x81\x82\0\0\0\0hi")
+    var buf: [u8; 512] = [0; 512]
+    var s = ws.accept(&mut p, &mut buf, deflate = true).block().unwrap()
+    assert(!ws.negotiated_deflate(&s) && !str.contains(p.output(), "Extensions"))
+    var data: [u8; >..] = []
+    let m = ws.receive_deflated(&mut p, &mut s, &mut buf, &mut data, 2).block().unwrap()
+    assert(!m.compressed && str.eq(&data, "hi"))
+    p.clear()
+    ws.send_deflated(&mut p, &mut s, ws.Kind.Text, &data, &mut Z).block().unwrap()
+    assert(str.eq(p.output(), b"\x81\x02hi"))
+}
+
+fn reject_compressed(raw: &flash [u8], expected: ws.Error, close: &[u8]) {
+    var p: pipe.Pipe<64> = pipe.new(raw)
+    var s = ws.session(http.reader(), false, true)
+    var buf: [u8; 32] = [0; 32]
+    var out: [u8; >..] = []
+    match ws.receive_deflated(&mut p, &mut s, &mut buf, &mut out, 16).block() {
+        Err(e) => assert(e == expected),
+        _ => assert(false),
+    }
+    assert(out.len() <= 16 && str.eq(p.output(), close))
+    assert(ws.send_text(&mut p, &mut s, "again").block() == Err(ws.Error.Closed))
+}
+
+#[test]
+fn invalid_compressed_messages() {
+    reject_compressed(b"\xc9\x80", ws.Error.Protocol, b"\x88\x02\x03\xea")
+    reject_compressed(b"\x42\x80\0\0\0\0\xc0\x80", ws.Error.Protocol, b"\x88\x02\x03\xea")
+    reject_compressed(b"\xc1\x81\0\0\0\0\x06", ws.Error.Protocol, b"\x88\x02\x03\xea")
+    // zlib Z_SYNC_FLUSH payloads for a stray UTF-8 continuation and 256 'x' bytes.
+    reject_compressed(b"\xc1\x83\0\0\0\0\x6a\0\0", ws.Error.Utf8, b"\x88\x02\x03\xef")
+    reject_compressed(b"\xc2\x86\0\0\0\0\xaa\xa8\x18\xd9\0\0", ws.Error.TooLarge, b"\x88\x02\x03\xf1")
+}
+
+#[test]
+fn compression_window_offer() {
+    var p: pipe.Pipe<512> = pipe.new("GET / HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Extensions: permessage-deflate; client_max_window_bits; server_max_window_bits=9\r\n\r\n")
+    var buf: [u8; 512] = [0; 512]
+    let s = ws.accept(&mut p, &mut buf, deflate = true).block().unwrap()
+    assert(ws.negotiated_deflate(&s))
+    assert(str.contains(p.output(), "; server_max_window_bits=9\r\n"))
+}

@@ -1,0 +1,8 @@
+[project]
+name = "ws_autobahn"
+
+[target]
+host = "native"
+
+[memory]
+data = "64 MiB"

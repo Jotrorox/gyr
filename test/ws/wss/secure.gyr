@@ -1,0 +1,50 @@
+// gyr: check --host macos-aarch64
+// Both WebSocket roles over a real TLS handshake on an in-memory wire.
+use exec.full.join
+use std.str
+use std.test.pipe.wire
+use std.ws
+use tls
+
+const KEY: [u8] = comptime io.read_bytes("../../tls/certs/p256.key.der")
+const CERT: [u8] = comptime io.read_bytes("../../tls/certs/p256.der")
+
+async fn server(w: wire.Wire) {
+    let cred = tls.credentials(&KEY, &CERT).unwrap()
+    var c = (await tls.accept(w, &cred, "http/1.1")).unwrap()
+    var buf: [u8; 512] = [0; 512]
+    var s = (await ws.accept(&mut c, &mut buf, "gyr.v1")).unwrap()
+    let (received, sent) = await join(ws.receive(&mut c, &mut s, &mut buf), ws.send_binary(&mut c, &mut s, "42"))
+    sent.unwrap()
+    let msg = received.unwrap()
+    assert(msg.kind == ws.Kind.Text && str.eq(&buf[0..msg.len], "sensor"))
+    let end = (await ws.receive(&mut c, &mut s, &mut buf)).unwrap()
+    assert(end.kind == ws.Kind.Close && end.code == 1000)
+    await c.shutdown()
+    c.close()
+}
+
+async fn client(w: wire.Wire) {
+    let cfg = tls.ClientConfig { host: "gyr.local", anchors: &CERT, verify: true }
+    var c = (await tls.connect(w, &cfg, "http/1.1")).unwrap()
+    var buf: [u8; 512] = [0; 512]
+    var s = (await ws.connect(&mut c, &mut buf, "gyr.local", "/sensor", "gyr.v1")).unwrap()
+    (await ws.send_text(&mut c, &mut s, "sensor", 2)).unwrap()
+    let msg = (await ws.receive(&mut c, &mut s, &mut buf)).unwrap()
+    assert(msg.kind == ws.Kind.Binary && str.eq(&buf[0..msg.len], "42"))
+    (await ws.close(&mut c, &mut s)).unwrap()
+    let end = (await ws.receive(&mut c, &mut s, &mut buf)).unwrap()
+    assert(end.kind == ws.Kind.Close && end.code == 1000)
+    await c.shutdown()
+    c.close()
+}
+
+async fn exchange() {
+    let (a, b) = wire.wire()
+    let _ = await join(server(a), client(b))
+}
+
+#[test]
+fn websocket_over_tls() {
+    exchange().block()
+}

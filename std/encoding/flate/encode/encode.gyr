@@ -696,7 +696,7 @@ fn run_lazy(head: &mut [u16], prev: &mut [u16], syms: &mut [u32], st: &mut Block
 
 // Not inlined: each Deflater<W>.deflate is a call to it, whatever W.
 #[noinline]
-fn compress(head: &mut [u16], prev: &mut [u16], syms: &mut [u32], src: &[u8], out: &mut [u8; >..], level: u8) -> usize {
+fn compress(head: &mut [u16], prev: &mut [u16], syms: &mut [u32], src: &[u8], out: &mut [u8; >..], level: u8, message: bool) -> usize {
     let w = head.len()
     assert(w >= 256 && w <= common.DIST_MAX && (w & (w - 1)) == 0)
     assert(level <= LEVEL_MAX)
@@ -716,7 +716,12 @@ fn compress(head: &mut [u16], prev: &mut [u16], syms: &mut [u32], src: &[u8], ou
             run_lazy(head, prev, syms, &mut st, src, &cfg, &mut bw, out)
         }
     }
-    flush(&mut st, syms, src, true, &mut bw, out)
+    if !message || src.len() > 0 {
+        flush(&mut st, syms, src, !message, &mut bw, out)
+    }
+    // SYNC_FLUSH starts an empty stored block. The peer restores its
+    // four LEN and NLEN bytes, omitted on a WebSocket (RFC 7692 §7.2.1).
+    if message { put(&mut bw, out, 0, 3) }
     align(&mut bw, out)
     out.len() - start
 }
@@ -724,7 +729,16 @@ fn compress(head: &mut [u16], prev: &mut [u16], syms: &mut [u32], src: &[u8], ou
 // Deflates src (raw RFC 1951, no header) at level 0-9, appending to out:
 // the bytes appended. 6 is zlib's default; 0 stores.
 pub fn deflate<W: usize>(z: &mut Deflater<W>, src: &[u8], out: &mut [u8; >..], level: u8) -> usize {
-    compress(&mut z.head, &mut z.prev, &mut z.syms, src, out, level)
+    compress(&mut z.head, &mut z.prev, &mut z.syms, src, out, level, false)
+}
+
+// A single independent permessage-deflate payload, without the trailing
+// 00 00 ff ff. The next call starts with an empty dictionary. The
+// negotiated window (8..15 bits) may further restrict the caller's W.
+pub fn deflate_message<W: usize>(z: &mut Deflater<W>, src: &[u8], out: &mut [u8; >..], level: u8, bits: u8 = 15) -> usize {
+    assert(bits >= 8 && bits <= 15)
+    let w = z.head.len().min(1 << (bits as u32))
+    compress(&mut z.head[0..w], &mut z.prev[0..w], &mut z.syms, src, out, level, true)
 }
 
 // log2 of the window: a zlib header's CINFO is this - 8.

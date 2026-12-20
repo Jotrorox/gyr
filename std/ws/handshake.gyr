@@ -1,0 +1,272 @@
+// RFC 6455 §4. Keep HTTP's reader through the switch to raw frames.
+// A nonempty protocol is one required, case-sensitive subprotocol.
+use std.encoding.base64
+use std.http
+use std.fmt
+use std.str
+use std.stream.Stream
+use std.crypto.sha1
+
+fn head_error(e: http.Error) -> Error {
+    match e {
+        http.Error.HeadTooLarge => Error.HeadTooLarge,
+        http.Error.Closed => Error.Io,
+        _ => Error.Handshake,
+    }
+}
+
+// Hash the encoded key exactly as received, including its padding.
+fn challenge(key: &[u8]) -> [u8; 28] {
+    var hash = sha1.new()
+    sha1.update(&mut hash, key)
+    sha1.update(&mut hash, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    let digest = sha1.finish(&mut hash)
+    var out: [u8; 28] = [0; 28]
+    let _ = base64.encode(&digest, &mut out).unwrap()
+    out
+}
+
+fn valid_host(host: &[u8]) -> bool {
+    for c in host {
+        if c <= 32 || c >= 127 || c == 47 || c == 35 || c == 63 || c == 64 { return false }
+    }
+    host.len() > 0
+}
+
+fn valid_path(path: &[u8]) -> bool {
+    for c in path {
+        if c <= 32 || c >= 127 || c == 35 { return false }
+    }
+    path.len() > 0 && path[0] == 47
+}
+
+// RFC 7692 §7.1. Window sizes are unpadded decimal integers, optionally
+// quoted as HTTP extension parameters. Zero denotes an absent bound.
+fn window_bits(value: &[u8]) -> u8 {
+    let n = value.len()
+    let v = if n >= 2 && value[0] == 34 && value[n - 1] == 34 { &value[1..n - 1] } else { value }
+    if v.len() == 1 && (v[0] == 56 || v[0] == 57) { return v[0] - 48 }
+    if v.len() == 2 && v[0] == 49 && v[1] >= 48 && v[1] <= 53 { return v[1] - 38 }
+    0
+}
+
+// Some(bits) selects a fresh dictionary for each message and gives
+// our outgoing window. An unsupported offer can be skipped.
+fn deflate_window(item: &[u8], response: bool) -> Option<u8> {
+    var parts = str.split(item, 59)
+    if !str.eq(str.trim(parts.next().unwrap_or("")), "permessage-deflate") { return None }
+    var server = false
+    var client = false
+    var server_bits: u8 = 0
+    var client_bits: u8 = 0
+    while let Some(part) = parts.next() {
+        let p = str.trim(part)
+        if str.eq(p, "server_no_context_takeover") {
+            if server { return None }
+            server = true
+        } else if str.eq(p, "client_no_context_takeover") {
+            if client { return None }
+            client = true
+        } else if !response && str.eq(p, "client_max_window_bits") {
+            if client_bits != 0 { return None }
+            client_bits = 15
+        } else {
+            let (name, value) = match str.split_once(p, 61) { Some(pair) => pair, None => return None }
+            let bits = window_bits(str.trim(value))
+            if bits == 0 { return None }
+            if str.eq(str.trim(name), "server_max_window_bits") && server_bits == 0 {
+                server_bits = bits
+            } else if str.eq(str.trim(name), "client_max_window_bits") && client_bits == 0 {
+                client_bits = bits
+            } else {
+                return None
+            }
+        }
+    }
+    // A client cannot decode server context takeover. Its own compressor
+    // can start afresh whether or not the peer requires this of it.
+    if response && !server { return None }
+    Some(if response { client_bits } else { server_bits })
+}
+
+fn negotiate_deflate(head: &http.MessageHead, response: bool) -> Result<(bool, u8), Error> {
+    var pos: usize = 0
+    var selected: Option<u8> = None
+    while let Some(field) = head.headers.at(pos) {
+        pos = field.next
+        if !str.eq_ignore_case(field.name, "Sec-WebSocket-Extensions") { continue }
+        if response {
+            if selected.is_some() { return Err(Error.Handshake) }
+            selected = deflate_window(field.value, true)
+            if selected.is_none() { return Err(Error.Handshake) }
+        } else {
+            var offers = str.split(field.value, 44)
+            while let Some(item) = offers.next() {
+                if let Some(bits) = deflate_window(item, false) { return Ok((true, bits)) }
+            }
+        }
+    }
+    Ok((selected.is_some(), selected.unwrap_or(0)))
+}
+
+// Connection and Upgrade can be lists spread over multiple fields.
+// Key, version and the server's selected protocol must be unambiguous.
+fn verify_head(head: &http.MessageHead, response: bool, protocol: &[u8], deflate: bool) -> Result<&[u8], Error> {
+    if head.minor != 1 || head.chunked || head.content_length.unwrap_or(0) != 0 { return Err(Error.Handshake) }
+    if response {
+        if head.status != 101 || head.content_length.is_some() { return Err(Error.Handshake) }
+    } else {
+        if head.method != http.Method.Get { return Err(Error.Handshake) }
+        let host = match head.headers.get("host") { Some(v) => v, None => return Err(Error.Handshake) }
+        if !valid_host(host) || !valid_path(head.path) || str.find(head.query, 35).is_some() { return Err(Error.Handshake) }
+    }
+
+    var pos: usize = 0
+    var connection = false
+    var upgrade = false
+    var version = response
+    var selected = protocol.len() == 0
+    var key: Option<&[u8]> = None
+    while let Some(field) = head.headers.at(pos) {
+        pos = field.next
+        let name = field.name
+        let value = field.value
+        if str.eq_ignore_case(name, "Connection") {
+            var list = str.split(value, 44)
+            while let Some(item) = list.next() {
+                let part = str.trim(item)
+                if str.eq_ignore_case(part, "close") { return Err(Error.Handshake) }
+                if str.eq_ignore_case(part, "upgrade") { connection = true }
+            }
+        } else if str.eq_ignore_case(name, "Upgrade") {
+            // The request can offer alternatives. Only one protocol may
+            // be active after the server switches.
+            if response && (upgrade || !str.eq_ignore_case(value, "websocket")) { return Err(Error.Handshake) }
+            var list = str.split(value, 44)
+            while let Some(item) = list.next() {
+                if str.eq_ignore_case(str.trim(item), "websocket") { upgrade = true }
+            }
+        } else if (response && str.eq_ignore_case(name, "Sec-WebSocket-Accept")) ||
+            (!response && str.eq_ignore_case(name, "Sec-WebSocket-Key")) {
+            if key.is_some() { return Err(Error.Handshake) }
+            key = Some(value)
+        } else if !response && str.eq_ignore_case(name, "Sec-WebSocket-Version") {
+            if version || !str.eq(value, "13") { return Err(Error.Handshake) }
+            version = true
+        } else if response && !deflate && str.eq_ignore_case(name, "Sec-WebSocket-Extensions") {
+            return Err(Error.Handshake)
+        } else if str.eq_ignore_case(name, "Sec-WebSocket-Protocol") {
+            if response {
+                if selected || !str.eq(value, protocol) { return Err(Error.Handshake) }
+                selected = true
+            } else {
+                var list = str.split(value, 44)
+                while let Some(item) = list.next() {
+                    let part = str.trim(item)
+                    if !http.is_token(part) { return Err(Error.Handshake) }
+                    if str.eq(part, protocol) {
+                        if selected { return Err(Error.Handshake) }
+                        selected = true
+                    }
+                }
+            }
+        }
+    }
+    if !connection || !upgrade || !version || !selected { return Err(Error.Handshake) }
+    match key { Some(k) => Ok(k), None => Err(Error.Handshake) }
+}
+
+// Extra request fields, for example Origin or Authorization, may not
+// override the upgrade, request framing or the negotiated options.
+fn extras(lines: &[u8]) -> bool {
+    let fields = match http.parse_fields(lines) { Ok(h) => h, Err(_) => return false }
+    var pos: usize = 0
+    while let Some(field) = fields.at(pos) {
+        pos = field.next
+        let name = field.name
+        if str.eq_ignore_case(name, "Connection") || str.eq_ignore_case(name, "Upgrade") ||
+            (name.len() >= 14 && str.eq_ignore_case(&name[0..14], "Sec-WebSocket-")) { return false }
+    }
+    true
+}
+
+async fn finish_head<T: Stream>(conn: &mut T, protocol: &[u8], lines: &[u8], deflate: bool, client: bool, bits: u8) -> Result<(), Error> {
+    if deflate && (await conn.write("\r\nSec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; client_no_context_takeover")).is_err() {
+        return Err(Error.Io)
+    }
+    if deflate && client {
+        if (await conn.write("; client_max_window_bits")).is_err() { return Err(Error.Io) }
+    } else if deflate && bits != 0 {
+        let param = fmt.text(n = 32, "; server_max_window_bits={}", bits)
+        if (await conn.write(param.bytes())).is_err() { return Err(Error.Io) }
+    }
+    if protocol.len() > 0 {
+        if (await conn.write("\r\nSec-WebSocket-Protocol: ")).is_err() || (await conn.write(protocol)).is_err() {
+            return Err(Error.Io)
+        }
+    }
+    if (await conn.write("\r\n")).is_err() || (lines.len() > 0 && (await conn.write(lines)).is_err()) ||
+        (await conn.write("\r\n")).is_err() { return Err(Error.Io) }
+    Ok(())
+}
+
+// Open over an already connected stream. The caller supplies the Host
+// field (including a non-default port) and an origin-form request target.
+pub async fn connect<T: Stream>(conn: &mut T, head: &mut [u8], host: &[u8], path: &[u8], protocol: &[u8] = "", lines: &[u8] = "", deflate: bool = false) -> Result<Session, Error> {
+    if !valid_host(host) || !valid_path(path) || (protocol.len() != 0 && !http.is_token(protocol)) || !extras(lines) {
+        return Err(Error.Handshake)
+    }
+    var nonce: [u8; 16] = [0; 16]
+    (await random(&mut nonce))?
+    var key: [u8; 24] = [0; 24]
+    let _ = base64.encode(&nonce, &mut key).unwrap()
+    if (await conn.write("GET ")).is_err() || (await conn.write(path)).is_err() ||
+        (await conn.write(" HTTP/1.1\r\nHost: ")).is_err() || (await conn.write(host)).is_err() ||
+        (await conn.write("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ")).is_err() ||
+        (await conn.write(&key)).is_err() { return Err(Error.Io) }
+    (await finish_head(conn, protocol, lines, deflate, true, 0))?
+    var reader = http.reader()
+    let response = match await http.read_response_head(conn, &mut reader, head) {
+        Ok(h) => h,
+        Err(e) => return Err(head_error(e)),
+    }
+    let accept = verify_head(&response, true, protocol, deflate)?
+    let (compressed, bits) = if deflate { negotiate_deflate(&response, true)? } else { (false, 0) }
+    let expected = challenge(&key)
+    if !str.eq(accept, &expected) { return Err(Error.Handshake) }
+    Ok(session(reader, true, compressed, if bits == 0 { 15 } else { bits }))
+}
+
+// Upgrade a request already read with http.read_request_head, after
+// application checks on the route, Origin, credentials and other headers.
+pub async fn upgrade<T: Stream>(conn: &mut T, reader: http.Reader, request: &http.MessageHead, protocol: &[u8] = "", deflate: bool = false) -> Result<Session, Error> {
+    let key = verify_head(request, false, protocol, deflate)?
+    let (compressed, bits) = if deflate { negotiate_deflate(request, false)? } else { (false, 0) }
+    var raw: [u8; 16] = [0; 16]
+    if key.len() != 24 || base64.decode(key, &mut raw).unwrap_or(0) != 16 { return Err(Error.Handshake) }
+    let reply = challenge(key)
+    if (await conn.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")).is_err() ||
+        (await conn.write(&reply)).is_err() { return Err(Error.Io) }
+    (await finish_head(conn, protocol, "", compressed, false, bits))?
+    Ok(session(reader, false, compressed, if bits == 0 { 15 } else { bits }))
+}
+
+// Accept on a dedicated stream. Send an HTTP error on rejection.
+// Use upgrade for routed services or application-specific rejections.
+pub async fn accept<T: Stream>(conn: &mut T, head: &mut [u8], protocol: &[u8] = "", deflate: bool = false) -> Result<Session, Error> {
+    var reader = http.reader()
+    let request = match await http.read_request_head(conn, &mut reader, head) {
+        Ok(h) => h,
+        Err(e) => {
+            await http.refuse(conn, e)
+            return Err(head_error(e))
+        }
+    }
+    match await upgrade(conn, reader, &request, protocol, deflate) {
+        Err(Error.Handshake) => {
+            await http.respond(conn, 400, "", "", "Connection: close\r\nSec-WebSocket-Version: 13\r\n")
+            Err(Error.Handshake)
+        }
+        other => other,
+    }
+}

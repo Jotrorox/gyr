@@ -1,5 +1,5 @@
 elf64 aarch64 executable
-unit at 0x0: version 5, address size 8, 3118 bytes
+unit at 0x0: version 5, address size 8, 3128 bytes
 <c> compile_unit
     producer: "gyr"
     language: 0xc
@@ -379,101 +379,105 @@ unit at 0x0: version 5, address size 8, 3118 bytes
         data_member_location: 88
 <389>   structure_type
       name: "Epoll"
-      byte_size: 4
+      byte_size: 8
 <38f>     member
         name: "ep"
         type: <110>
         data_member_location: 0
-<39a>   typedef
+<399>     member
+        name: "writes"
+        type: <110>
+        data_member_location: 4
+<3a4>   typedef
       name: "Atomic<bool>"
       type: <367>
-<3a3>   array_type
+<3ad>   array_type
       name: "[u8; 12288]"
       type: <a5>
-<3ac>     subrange_type
+<3b6>     subrange_type
         type: <1e6>
         count: 12288
-<3b4>   array_type
+<3be>   array_type
       name: "[i32; 12288]"
       type: <110>
-<3bd>     subrange_type
+<3c7>     subrange_type
         type: <1e6>
         count: 12288
-<3c5>   variable
+<3cf>   variable
       name: "pool"
       type: <2a3>
       location: addr 0x402070
-<3d8>   variable
+<3e2>   variable
       name: "ctrl"
       type: <2f5>
       location: addr 0x402000
-<3eb>   variable
+<3f5>   variable
       name: "shape"
       type: <68>
       location: addr 0x402082
-<3fe>   variable
+<408>   variable
       name: "name"
       type: <329>
       location: addr 0x402086
-<411>   variable
+<41b>   variable
       name: "temp"
       type: <344>
       location: addr 0x402004
-<424>   variable
+<42e>   variable
       name: "found"
       type: <34c>
       location: addr 0x402090
-<437>   variable
+<441>   variable
       name: "hal.host.HANDLED"
       type: <29c>
       location: addr 0x402098
-<44a>   variable
+<454>   variable
       name: "exec.event.CURRENT"
       type: <a5>
       location: addr 0x4020a0
-<45d>   variable
+<467>   variable
       name: "os.wake.SOURCE"
       type: <36e>
       location: addr 0x402008
-<470>   variable
+<47a>   variable
       name: "exec.event.ARMED"
       type: <367>
       location: addr 0x4020a1
-<483>   variable
+<48d>   variable
       name: "exec.event.ALARM_AT"
       type: <34>
       location: addr 0x4020a4
-<496>   variable
+<4a0>   variable
       name: "exec.event.FIRED"
-      type: <39a>
+      type: <3a4>
       location: addr 0x4020a8
-<4a9>   variable
+<4b3>   variable
       name: "exec.event.QUEUED"
       type: <a5>
       location: addr 0x4020a9
-<4bc>   variable
+<4c6>   variable
       name: "os.wake.FLYING"
       type: <34>
       location: addr 0x4020ac
-<4cf>   variable
+<4d9>   variable
       name: "os.wake.FD_READY"
       type: <367>
       location: addr 0x4020b0
-<4e2>   variable
+<4ec>   variable
       name: "os.wake.STATE"
-      type: <3a3>
+      type: <3ad>
       location: addr 0x403000
-<4f5>   variable
+<4ff>   variable
       name: "os.wake.RES"
-      type: <3b4>
+      type: <3be>
       location: addr 0x406000
-<508>   subprogram
+<512>   subprogram
       name: "_start"
       external: yes
       low_pc: 0x4000f0
       high_pc: +0x1c
       frame_base: reg29
-<51f>   subprogram
+<529>   subprogram
       name: "exec.full.run"
       decl_file: file 2
       decl_line: 28
@@ -482,289 +486,289 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       low_pc: 0x40010c
       high_pc: +0x970
       frame_base: breg29 +0
-<53a>     variable
+<544>     variable
         name: "m"
         type: <34>
         location: reg0
-<545>     inlined_subroutine
-        abstract_origin: <8d4>
+<54f>     inlined_subroutine
+        abstract_origin: <8de>
         low_pc: 0x400554
         high_pc: +0x128
         call_file: file 2
         call_line: 43
         call_column: 70
-<55d>       variable
+<567>       variable
           name: "a"
           type: <42>
           location: reg0
-<568>       variable
+<572>       variable
           name: "t"
           type: <34>
           location: reg2
-<573>       variable
+<57d>       variable
           name: "s"
           type: <c7>
           location: reg1
-<57f>     inlined_subroutine
-        abstract_origin: <8d4>
+<589>     inlined_subroutine
+        abstract_origin: <8de>
         low_pc: 0x400718
         high_pc: +0x6c
         call_file: file 1
         call_line: 47
         call_column: 12
-<597>       variable
+<5a1>       variable
           name: "a"
           type: <42>
           location: reg0
-<5a2>       variable
+<5ac>       variable
           name: "t"
           type: <34>
           location: reg2
-<5ad>       variable
+<5b7>       variable
           name: "s"
           type: <c7>
           location: reg1
-<5b8>       inlined_subroutine
-          abstract_origin: <8dd>
+<5c2>       inlined_subroutine
+          abstract_origin: <8e7>
           low_pc: 0x400758
           high_pc: +0x2c
           call_file: file 1
           call_line: 69
           call_column: 13
-<5d0>         variable
+<5da>         variable
             name: "total"
             type: <34>
             location: const8u 0x412008
-<5e3>         variable
+<5ed>         variable
             name: "i"
             type: <34>
             location: const8u 0x41200c
-<5f6>         variable
+<600>         variable
             name: "at"
             type: <34>
             location: const8u 0x412010
-<60b>     inlined_subroutine
-        abstract_origin: <8d4>
+<615>     inlined_subroutine
+        abstract_origin: <8de>
         low_pc: 0x40081c
         high_pc: +0x30
         call_file: file 6
         call_line: 164
         call_column: 9
-<624>       variable
+<62e>       variable
           name: "a"
           type: <42>
           location: reg0
-<62f>       variable
+<639>       variable
           name: "t"
           type: <34>
           location: reg2
-<63a>       variable
+<644>       variable
           name: "s"
           type: <c7>
           location: reg1
-<645>       inlined_subroutine
-          abstract_origin: <8dd>
+<64f>       inlined_subroutine
+          abstract_origin: <8e7>
           low_pc: 0x40081c
           high_pc: +0x30
           call_file: file 1
           call_line: 54
           call_column: 9
-<65d>         variable
+<667>         variable
             name: "total"
             type: <34>
             location: const8u 0x412008
-<670>         variable
+<67a>         variable
             name: "i"
             type: <34>
             location: const8u 0x41200c
-<683>         variable
+<68d>         variable
             name: "at"
             type: <34>
             location: const8u 0x412010
-<698>     inlined_subroutine
-        abstract_origin: <8d4>
+<6a2>     inlined_subroutine
+        abstract_origin: <8de>
         low_pc: 0x400858
         high_pc: +0x28
         call_file: file 9
         call_line: 20
         call_column: 13
-<6b0>       variable
+<6ba>       variable
           name: "a"
           type: <42>
           location: reg0
-<6bb>       variable
+<6c5>       variable
           name: "t"
           type: <34>
           location: reg2
-<6c6>       variable
+<6d0>       variable
           name: "s"
           type: <c7>
           location: reg1
-<6d1>       inlined_subroutine
-          abstract_origin: <8dd>
+<6db>       inlined_subroutine
+          abstract_origin: <8e7>
           low_pc: 0x400858
           high_pc: +0x18
           call_file: file 1
           call_line: 58
           call_column: 5
-<6e9>         variable
+<6f3>         variable
             name: "total"
             type: <34>
             location: const8u 0x412008
-<6fc>         variable
+<706>         variable
             name: "i"
             type: <34>
             location: const8u 0x41200c
-<70f>         variable
+<719>         variable
             name: "at"
             type: <34>
             location: const8u 0x412010
-<724>     inlined_subroutine
-        abstract_origin: <8d4>
+<72e>     inlined_subroutine
+        abstract_origin: <8de>
         low_pc: 0x4008cc
         high_pc: +0x4c
         call_file: file 1
         call_line: 34
         call_column: 32
-<73c>       variable
+<746>       variable
           name: "a"
           type: <42>
           location: reg0
-<747>       variable
+<751>       variable
           name: "t"
           type: <34>
           location: reg2
-<752>       variable
+<75c>       variable
           name: "s"
           type: <c7>
           location: reg1
-<75e>     inlined_subroutine
-        abstract_origin: <8d4>
+<768>     inlined_subroutine
+        abstract_origin: <8de>
         low_pc: 0x4009a0
         high_pc: +0x8
         call_file: file 10
         call_line: 17
         call_column: 20
-<776>       variable
+<780>       variable
           name: "a"
           type: <42>
           location: reg0
-<781>       variable
+<78b>       variable
           name: "t"
           type: <34>
           location: reg2
-<78c>       variable
+<796>       variable
           name: "s"
           type: <c7>
           location: reg1
-<798>     inlined_subroutine
-        abstract_origin: <8d4>
+<7a2>     inlined_subroutine
+        abstract_origin: <8de>
         low_pc: 0x4009d4
         high_pc: +0xc
         call_file: file 11
         call_line: 81
         call_column: 21
-<7b0>       variable
+<7ba>       variable
           name: "a"
           type: <42>
           location: reg0
-<7bb>       variable
+<7c5>       variable
           name: "t"
           type: <34>
           location: reg2
-<7c6>       variable
+<7d0>       variable
           name: "s"
           type: <c7>
           location: reg1
-<7d2>     inlined_subroutine
-        abstract_origin: <8d4>
+<7dc>     inlined_subroutine
+        abstract_origin: <8de>
         low_pc: 0x400a34
         high_pc: +0x10
         call_file: file 8
         call_line: 166
         call_column: 9
-<7eb>       variable
+<7f5>       variable
           name: "a"
           type: <42>
           location: reg0
-<7f6>       variable
+<800>       variable
           name: "t"
           type: <34>
           location: reg2
-<801>       variable
+<80b>       variable
           name: "s"
           type: <c7>
           location: reg1
-<80d>     inlined_subroutine
-        abstract_origin: <8d4>
+<817>     inlined_subroutine
+        abstract_origin: <8de>
         low_pc: 0x400a5c
         high_pc: +0x8
         call_file: file 1
         call_line: 45
         call_column: 13
-<825>       variable
+<82f>       variable
           name: "a"
           type: <42>
           location: reg0
-<830>       variable
+<83a>       variable
           name: "t"
           type: <34>
           location: reg2
-<83b>       variable
+<845>       variable
           name: "s"
           type: <c7>
           location: reg1
-<846>       inlined_subroutine
-          abstract_origin: <8dd>
+<850>       inlined_subroutine
+          abstract_origin: <8e7>
           low_pc: 0x400a5c
           high_pc: +0x8
           call_file: file 1
           call_line: 55
           call_column: 9
-<85e>         variable
+<868>         variable
             name: "total"
             type: <34>
             location: const8u 0x412008
-<871>         variable
+<87b>         variable
             name: "i"
             type: <34>
             location: const8u 0x41200c
-<884>         variable
+<88e>         variable
             name: "at"
             type: <34>
             location: const8u 0x412010
-<899>     inlined_subroutine
-        abstract_origin: <8d4>
+<8a3>     inlined_subroutine
+        abstract_origin: <8de>
         low_pc: 0x400a6c
         high_pc: +0x8
         call_file: file 1
         call_line: 33
         call_column: 28
-<8b1>       variable
+<8bb>       variable
           name: "a"
           type: <42>
           location: reg0
-<8bc>       variable
+<8c6>       variable
           name: "t"
           type: <34>
           location: reg2
-<8c7>       variable
+<8d1>       variable
           name: "s"
           type: <c7>
           location: reg1
-<8d4>   subprogram
+<8de>   subprogram
       name: "main"
       decl_file: file 1
       decl_line: 61
       decl_column: 10
       inline: 0x1
-<8dd>   subprogram
+<8e7>   subprogram
       name: "tick"
       decl_file: file 1
       decl_line: 50
       decl_column: 10
       inline: 0x1
-<8e6>   subprogram
+<8f0>   subprogram
       name: "exec.event.now"
       decl_file: file 5
       decl_line: 17
@@ -774,7 +778,7 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       low_pc: 0x400a7c
       high_pc: +0x8c
       frame_base: breg29 +0
-<905>   subprogram
+<90f>   subprogram
       name: "exec.event.alarm"
       decl_file: file 5
       decl_line: 20
@@ -783,11 +787,11 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       low_pc: 0x400b08
       high_pc: +0x64
       frame_base: breg29 +0
-<920>     formal_parameter
+<92a>     formal_parameter
         name: "at"
         type: <34>
         location: reg19
-<92c>   subprogram
+<936>   subprogram
       name: "os.uring.open"
       decl_file: file 8
       decl_line: 98
@@ -797,55 +801,55 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       low_pc: 0x400b6c
       high_pc: +0x42c
       frame_base: breg29 +0
-<94b>     formal_parameter
+<955>     formal_parameter
         name: "u"
         type: <1bf>
         location: reg21
-<956>     variable
+<960>     variable
         name: "raw"
         type: <110>
         location: reg25
-<961>     variable
+<96b>     variable
         name: "sq_n"
         type: <34>
         location: reg20
-<96c>     variable
+<976>     variable
         name: "cq_n"
         type: <34>
         location: reg26
-<977>     variable
+<981>     variable
         name: "sq_len"
         type: <196>
         location: reg27
-<982>     variable
+<98c>     variable
         name: "cq_len"
         type: <196>
         location: reg28
-<98d>     variable
+<997>     variable
         name: "sq"
         type: <196>
         location: reg23
-<998>     variable
+<9a2>     variable
         name: "cq"
         type: <196>
         location: reg24
-<9a3>     variable
+<9ad>     variable
         name: "arr"
         type: <196>
         location: reg0
-<9ae>     variable
+<9b8>     variable
         name: "a"
         type: <1c5>
         location: reg21; piece 8; reg23; piece 8
-<9be>     variable
+<9c8>     variable
         name: "i"
         type: <34>
         location: reg19
-<9c9>     variable
+<9d3>     variable
         name: "p"
         type: <1ed>
         location: fbreg +104
-<9d7>   subprogram
+<9e1>   subprogram
       name: "os.uring.put32"
       decl_file: file 8
       decl_line: 79
@@ -854,19 +858,19 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       low_pc: 0x400f98
       high_pc: +0x7c
       frame_base: breg29 +0
-<9f2>     formal_parameter
+<9fc>     formal_parameter
         name: "s"
         type: <1fd>
         location: reg0; piece 8; reg1; piece 8
-<a02>     formal_parameter
+<a0c>     formal_parameter
         name: "at"
         type: <196>
         location: reg2
-<a0d>     formal_parameter
+<a17>     formal_parameter
         name: "v"
         type: <34>
         location: reg3
-<a19>   subprogram
+<a23>   subprogram
       name: "os.uring.get32"
       decl_file: file 8
       decl_line: 75
@@ -876,15 +880,15 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       low_pc: 0x401014
       high_pc: +0x60
       frame_base: breg29 +0
-<a38>     formal_parameter
+<a42>     formal_parameter
         name: "p"
         type: <21e>
         location: reg0
-<a43>     formal_parameter
+<a4d>     formal_parameter
         name: "at"
         type: <196>
         location: reg1
-<a4f>   subprogram
+<a59>   subprogram
       name: "os.uring.map"
       decl_file: file 8
       decl_line: 91
@@ -894,19 +898,19 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       low_pc: 0x401074
       high_pc: +0x78
       frame_base: breg29 +0
-<a6e>     formal_parameter
+<a78>     formal_parameter
         name: "fd"
         type: <110>
         location: reg0
-<a79>     formal_parameter
+<a83>     formal_parameter
         name: "len"
         type: <196>
         location: reg1
-<a84>     formal_parameter
+<a8e>     formal_parameter
         name: "off"
         type: <1b8>
         location: reg2
-<a90>   subprogram
+<a9a>   subprogram
       name: "os.uring.put32[mapped]"
       decl_file: file 8
       decl_line: 79
@@ -915,19 +919,19 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       low_pc: 0x4010ec
       high_pc: +0x7c
       frame_base: breg29 +0
-<aab>     formal_parameter
+<ab5>     formal_parameter
         name: "s"
         type: <1c5>
         location: reg0; piece 8; reg1; piece 8
-<abb>     formal_parameter
+<ac5>     formal_parameter
         name: "at"
         type: <196>
         location: reg2
-<ac6>     formal_parameter
+<ad0>     formal_parameter
         name: "v"
         type: <34>
         location: reg3
-<ad2>   subprogram
+<adc>   subprogram
       name: "os.uring.enter"
       decl_file: file 8
       decl_line: 144
@@ -937,39 +941,39 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       low_pc: 0x401168
       high_pc: +0xd8
       frame_base: breg29 +0
-<af2>     formal_parameter
+<afc>     formal_parameter
         name: "u"
         type: <1bf>
         location: reg19
-<afd>     formal_parameter
+<b07>     formal_parameter
         name: "min"
         type: <34>
         location: reg20
-<b08>     formal_parameter
+<b12>     formal_parameter
         name: "flags"
         type: <34>
         location: reg21
-<b13>     formal_parameter
+<b1d>     formal_parameter
         name: "sig"
         type: <196>
         location: reg22
-<b1e>     variable
+<b28>     variable
         name: "n"
         type: <34>
         location: reg26
-<b29>     variable
+<b33>     variable
         name: "s"
         type: <1c5>
         location: reg0; piece 8; reg1; piece 8
-<b39>     variable
+<b43>     variable
         name: "q.raw"
         type: <110>
         location: reg0
-<b44>     variable
+<b4e>     variable
         name: "r"
         type: <260>
         location: fbreg +88
-<b52>   subprogram
+<b5c>   subprogram
       name: "os.uring.reap"
       decl_file: file 8
       decl_line: 180
@@ -978,35 +982,35 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       low_pc: 0x401240
       high_pc: +0x1d4
       frame_base: breg29 +0
-<b6e>     formal_parameter
+<b78>     formal_parameter
         name: "u"
         type: <1bf>
         location: reg0
-<b79>     variable
+<b83>     variable
         name: "tail"
         type: <34>
         location: reg2
-<b84>     variable
+<b8e>     variable
         name: "c"
         type: <196>
         location: reg1
-<b8f>     variable
+<b99>     variable
         name: "ud"
         type: <29c>
         location: reg4
-<b9a>     variable
+<ba4>     variable
         name: "res"
         type: <110>
         location: reg3
-<ba5>     variable
+<baf>     variable
         name: "h"
         type: <34>
         location: reg1
-<bb0>     variable
+<bba>     variable
         name: "s"
         type: <1c5>
         location: reg0; piece 8; reg2; piece 8
-<bc1>   subprogram
+<bcb>   subprogram
       name: "os.uring.put64[mapped]"
       decl_file: file 8
       decl_line: 86
@@ -1015,25 +1019,25 @@ unit at 0x0: version 5, address size 8, 3118 bytes
       low_pc: 0x401414
       high_pc: +0x70
       frame_base: breg29 +0
-<bdc>     formal_parameter
+<be6>     formal_parameter
         name: "s"
         type: <1c5>
         location: reg21; piece 8; reg22; piece 8
-<bec>     formal_parameter
+<bf6>     formal_parameter
         name: "at"
         type: <196>
         location: reg19
-<bf7>     formal_parameter
+<c01>     formal_parameter
         name: "v"
         type: <29c>
         location: reg20
-<c03>   subprogram
+<c0d>   subprogram
       name: "__gyr_trap"
       external: yes
       low_pc: 0x401484
       high_pc: +0xb8
       frame_base: reg29
-<c1a>   subprogram
+<c24>   subprogram
       name: "__gyr_exit"
       external: yes
       low_pc: 0x40153c
@@ -1508,5 +1512,5 @@ lines:
   0x40146c uring.gyr:86:43
   0x40147c uring.gyr:88:14
   0x401484 end
-check: ok, 242 entries, 453 rows
+check: ok, 243 entries, 453 rows
 --- exit 0

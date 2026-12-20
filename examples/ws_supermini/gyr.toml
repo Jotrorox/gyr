@@ -1,0 +1,20 @@
+[project]
+name = "ws_supermini"
+
+[target]
+device = "esp32c3"
+opt = "size"
+
+[flash]
+programmer = "esp"
+
+[esp]
+flash_mode = "dio"
+flash_freq = "80m"
+flash_size = "4MB"
+
+[c]
+blobs = ["../../vendor/esp32c3/bootloader.bin"]
+
+[build]
+mono_budget = 4096

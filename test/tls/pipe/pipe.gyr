@@ -161,3 +161,43 @@ async fn expired_pair(cred: &tls.Credentials, cfg: &tls.ClientConfig) -> bool {
     let (_, result) = await join(server(a, cred, &mut buf), expired(b, cfg))
     match result { Err(tls.Error.Certificate) => true, _ => false }
 }
+
+// Force a suspension in the middle of a record. A second sender (such
+// as a read replying to a KeyUpdate) must leave that record untouched.
+async fn blocked_sender(w: Wire) {
+    let cred = tls.credentials(&P256_KEY, &P256_CERT).unwrap()
+    var c = (await tls.accept(w, &cred)).unwrap()
+    var bytes: [u8; 35000] = [42; 35000]
+    let (first, last) = await join(c.write(&bytes), c.write("!"))
+    first.unwrap()
+    last.unwrap()
+    await c.shutdown()
+    c.close()
+}
+
+async fn drain_records(w: Wire) {
+    let cfg = tls.ClientConfig { host: "gyr.local", anchors: &P256_CERT, verify: true }
+    var c = (await tls.connect(w, &cfg)).unwrap()
+    var buf: [u8; 512] = [0; 512]
+    var count: usize = 0
+    loop {
+        let n = (await c.read(&mut buf)).unwrap()
+        if n == 0 { break }
+        for i in 0..n {
+            if count == 35000 { assert(buf[i] == 33) } else { assert(buf[i] == 42) }
+            count += 1
+        }
+    }
+    assert(count == 35001)
+    c.close()
+}
+
+async fn overlap() {
+    let (a, b) = wire.wire()
+    let _ = await join(blocked_sender(a), drain_records(b))
+}
+
+#[test]
+fn overlapping_record_writes() {
+    overlap().block()
+}

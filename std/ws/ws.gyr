@@ -1,0 +1,76 @@
+// WebSocket version 13 (RFC 6455) over an already connected Stream.
+// Keep one Session per connection. The caller owns the transport and
+// supplies the message buffer. See docs/networking.md.
+use std.http
+
+pub enum Error {
+    Handshake,
+    HeadTooLarge,
+    Entropy,
+    Io,
+    Protocol,
+    Utf8,
+    TooLarge,
+    Closed,
+    Timeout,
+    Busy,
+    BufferTooSmall,
+}
+
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.Handshake => "WebSocket upgrade refused or invalid",
+        Error.HeadTooLarge => "HTTP head exceeds buffer",
+        Error.Entropy => "no random source for WebSocket client",
+        Error.Io => "stream failed or ended without a close frame",
+        Error.Protocol => "invalid WebSocket frame",
+        Error.Utf8 => "invalid UTF-8",
+        Error.TooLarge => "WebSocket message or control payload too large",
+        Error.Timeout => "WebSocket peer inactive",
+        Error.Busy => "WebSocket operation already in progress",
+        Error.BufferTooSmall => "empty WebSocket chunk buffer",
+        Error.Closed => "WebSocket closing or closed",
+    }
+}
+
+pub fn display_error(e: Error) -> &flash [u8] { describe(e) }
+
+pub enum Kind { Text, Binary, Pong, Close }
+
+pub struct Message {
+    pub kind: Kind,
+    pub end: bool,          // last chunk of the message
+    pub compressed: bool,   // RSV1 on the initial data frame
+    pub len: usize,    // for Close, only the UTF-8 reason
+    pub code: u16,     // zero except on Close with a status
+}
+
+pub struct Session {
+    reader: http.Reader,
+    client: bool,
+    deflate: bool,
+    send_window: u8,
+    rx: Incoming,
+    tx_op: u8,
+    tx_check: TextCheck,
+    reading: bool,
+    sending: bool,
+    writing: bool,
+    writers: u32,
+    activity: u32,
+    monitor: u32,
+    sent_close: bool,
+    done: bool,
+}
+
+// For transports that have already negotiated a version 13 upgrade
+// with the supplied reader. Set deflate only after agreeing to no context
+// takeover in both directions.
+pub fn session(reader: http.Reader, client: bool, deflate: bool = false, send_window: u8 = 15) -> Session {
+    Session {
+        reader: reader, client: client, sent_close: false, done: false, deflate: deflate, send_window: send_window,
+        rx: incoming(), tx_op: CONT, tx_check: EMPTY_CHECK,
+        reading: false, sending: false, writing: false, writers: 0,
+        activity: 0, monitor: 0,
+    }
+}

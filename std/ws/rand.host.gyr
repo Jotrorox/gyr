@@ -1,0 +1,6 @@
+use os.sys
+
+async fn random(out: &mut [u8]) -> Result<(), Error> {
+    if sys.try_random(out).is_err() { return Err(Error.Entropy) }
+    Ok(())
+}

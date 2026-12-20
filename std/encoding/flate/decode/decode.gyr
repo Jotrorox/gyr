@@ -199,6 +199,17 @@ fn read_dynamic(br: &mut BitReader, src: &[u8], lit: &mut Huff, dist: &mut Huff)
 // its last block are left alone) and how many it appended. On an error,
 // out may hold part of the data.
 pub fn inflate_span(src: &[u8], out: &mut [u8; >..], max_out: usize) -> Result<Span, Error> {
+    inflate_blocks(src, out, max_out, false)
+}
+
+// Inflate an independent permessage-deflate payload (RFC 7692 §7.2.2).
+// The omitted LEN and NLEN belong to an empty non-final stored block.
+pub fn inflate_message(src: &[u8], out: &mut [u8; >..], max_out: usize) -> Result<usize, Error> {
+    let span = inflate_blocks(src, out, max_out, true)?
+    Ok(span.written)
+}
+
+fn inflate_blocks(src: &[u8], out: &mut [u8; >..], max_out: usize, message: bool) -> Result<Span, Error> {
     let base = out.len()
     var br = BitReader { pos: 0, bits: 0, nbits: 0 }
     var lit = Huff { counts: [0; 16], symbols: [0; 288] }
@@ -209,13 +220,14 @@ pub fn inflate_span(src: &[u8], out: &mut [u8; >..], max_out: usize) -> Result<S
         let btype = read_bits(&mut br, src, 2)?
         if btype == 0 {
             align_byte(&mut br)
+            if message && bfinal == 0 && br.pos == src.len() && br.nbits == 0 { break }
             let len = read_bits(&mut br, src, 16)?
             let nlen = read_bits(&mut br, src, 16)?
             if (len ^ nlen) != 0xFFFF {
                 return Err(Error.Corrupt)
             }
             let n = len as usize
-            if out.len() - base + n > max_out {
+            if n > max_out - (out.len() - base) {
                 return Err(Error.Limit)
             }
             for _ in 0..n {
@@ -249,7 +261,7 @@ pub fn inflate_span(src: &[u8], out: &mut [u8; >..], max_out: usize) -> Result<S
                     if distance > out.len() - base {
                         return Err(Error.Corrupt)
                     }
-                    if out.len() - base + length > max_out {
+                    if length > max_out - (out.len() - base) {
                         return Err(Error.Limit)
                     }
                     for _ in 0..length {
@@ -264,7 +276,10 @@ pub fn inflate_span(src: &[u8], out: &mut [u8; >..], max_out: usize) -> Result<S
             return Err(Error.Corrupt)
         }
         if bfinal != 0 {
-            break
+            if !message { break }
+            // A WebSocket message can have a BFINAL block followed
+            // by another block at the next byte boundary (§7.2.3.4).
+            align_byte(&mut br)
         }
     }
     // whole bytes loaded ahead of the stream's end are not its own

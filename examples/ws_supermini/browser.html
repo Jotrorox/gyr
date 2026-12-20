@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gyr · SuperMini WebSocket test</title>
+<style>
+  body { max-width: 38rem; margin: 12vh auto; padding: 1.5rem; background: #10191c; color: #e7f2ef; font: 16px/1.6 system-ui }
+  small { color: #8edacc; font: 14px monospace; letter-spacing: .1em }
+  h1 { line-height: 1.15; font-size: clamp(2rem,6vw,3rem) }
+  ol { padding: 1rem 2rem; background: #18262b; border-radius: .6rem }
+  li { padding: .3rem }
+  button { background: #84e2c3; color: #102620; padding: .8rem 1.2rem; font: 600 1rem system-ui; border: 0; border-radius: .45rem; cursor: pointer }
+  button:disabled { opacity: .5 }
+</style>
+<small>GYR / ESP32-C3</small>
+<h1>WebSocket loopback</h1>
+<p id="status" role="status">Connecting to the SuperMini…</p>
+<ol id="results"></ol>
+<button id="run" disabled>Run again</button>
+<script>
+const statusLine = document.querySelector('#status')
+const results = document.querySelector('#results')
+const button = document.querySelector('#run')
+function run() {
+  results.replaceChildren()
+  button.disabled = true
+  statusLine.textContent = 'Connecting to the SuperMini…'
+  const ws = new WebSocket('ws://' + location.host + '/echo')
+  ws.binaryType = 'arraybuffer'
+  const text = 'Hello, SuperMini 🌐 ' + crypto.randomUUID()
+  const binary = crypto.getRandomValues(new Uint8Array(1025))
+  let step = 0
+  function log(s) {
+    const item = document.createElement('li')
+    item.textContent = s
+    results.append(item)
+  }
+  const timer = setTimeout(() => ws.close(4000, 'timeout'), 12000)
+  ws.onopen = () => log('HTTP upgrade accepted')
+  ws.onmessage = ({ data }) => {
+    if (step === 0 && data === 'Gyr ESP32-C3 SuperMini') {
+      log(data + ' connected')
+      ws.send(text)
+    } else if (step === 1 && data === text) {
+      log('UTF-8 echo matched, including a fresh random ID')
+      ws.send(binary)
+    } else if (step === 2 && data instanceof ArrayBuffer && data.byteLength === binary.length &&
+               new Uint8Array(data).every((v, i) => v === binary[i])) {
+      log('All 1,025 random bytes matched')
+      ws.close(1000, 'done')
+    } else {
+      ws.close(4001, 'unexpected message')
+      return
+    }
+    step++
+  }
+  ws.onclose = e => {
+    clearTimeout(timer)
+    log('Closed with code ' + e.code + ' ' + e.reason)
+    statusLine.textContent = step === 3 && e.wasClean && e.code === 1000 && e.reason === 'done'
+      ? 'Passed. All checks completed on the board.' : 'Failed. Check the USB relay and reset the board.'
+    button.disabled = false
+  }
+}
+button.onclick = run
+run()
+</script>
+</html>

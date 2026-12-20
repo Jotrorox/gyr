@@ -1,0 +1,14 @@
+use std.crypto.rng
+use std.bytes
+
+// Both the opening nonce and every mask need fresh, unpredictable
+// bytes. Never fall back to xoshiro, even if it has been seeded.
+async fn random(out: &mut [u8]) -> Result<(), Error> {
+    if !rng.hardware() { return Err(Error.Entropy) }
+    var i: usize = 0
+    while i < out.len() {
+        bytes.set_u32le(out, i, await rng.next())
+        i += 4
+    }
+    Ok(())
+}

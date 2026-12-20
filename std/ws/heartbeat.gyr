@@ -1,0 +1,50 @@
+use exec.event
+use hal.timer
+use std.stream.Stream
+
+// Run alongside the application's reader and writer on one executor.
+// Neither the timer nor an outgoing message counts as inbound activity.
+// Zero disables the respective interval. A timeout ends the session.
+pub async fn heartbeat<T: Stream>(conn: &mut T, s: &mut Session, interval: Duration, timeout: Duration) -> Result<(), Error> {
+    if s.done { return Err(Error.Closed) }
+    if s.monitor != 0 { return Err(Error.Busy) }
+    s.monitor = event.me()
+    let result: Result<(), Error> = select {
+        r = idle(s, timeout) => r,
+        r = pulse(conn, s, interval) => r,
+    }
+    s.monitor = 0
+    s.done = true
+    result
+}
+
+async fn changed(s: &Session, seen: u32) {
+    while !s.done && s.activity == seen { await event.pending() }
+}
+
+async fn idle(s: &Session, timeout: Duration) -> Result<(), Error> {
+    while !s.done {
+        let seen = s.activity
+        if timeout == 0.ms() {
+            await changed(s, seen)
+        } else {
+            let expired: bool = select {
+                _ = changed(s, seen) => false,
+                _ = timer.after(timeout) => true,
+            }
+            if expired { return Err(Error.Timeout) }
+        }
+    }
+    Ok(())
+}
+
+async fn pulse<T: Stream>(conn: &mut T, s: &mut Session, interval: Duration) -> Result<(), Error> {
+    loop {
+        if interval == 0.ms() || s.sent_close {
+            await event.pending()
+            continue
+        }
+        await timer.after(interval)
+        if !s.done && !s.sent_close { (await ping(conn, s))? }
+    }
+}

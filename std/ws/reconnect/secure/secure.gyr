@@ -1,0 +1,77 @@
+// Managed wss:// sessions. Each attempt starts with a new TLS handshake.
+// The endpoint name is used both for SNI and for certificate verification.
+use exec.full.with_timeout
+use net
+use std.ws
+use std.ws.reconnect
+use tls
+
+pub trait Handler {
+    async fn opened(&mut self, stream: &mut tls.Conn<net.TcpStream>, session: &mut ws.Session) -> Result<(), ws.Error>
+}
+
+pub trait Clock {
+    fn unix_seconds(&self) -> Option<i64>
+}
+
+struct SystemClock {}
+
+fn unix_seconds(clock: &SystemClock) -> Option<i64> { None }
+
+async fn authenticate(raw: net.TcpStream, cfg: &tls.ClientConfig, now: Option<i64>) -> Result<tls.Conn<net.TcpStream>, ws.Error> {
+    let result = match now {
+        Some(seconds) => await tls.connect_at(raw, cfg, seconds, "http/1.1"),
+        None => await tls.connect(raw, cfg, "http/1.1"),
+    }
+    match result {
+        Ok(c) => Ok(c),
+        Err(tls.Error.Closed) | Err(tls.Error.Io) => Err(ws.Error.Io),
+        Err(_) => Err(ws.Error.Handshake),
+    }
+}
+
+async fn attempt<H: Handler, C: Clock>(handler: &mut H, ep: &reconnect.Endpoint, head: &mut [u8], p: reconnect.Policy,
+    cfg: &tls.ClientConfig, clock: &C) -> Result<(), ws.Error> {
+    let raw = (await reconnect.dial(ep))?
+    let now = clock.unix_seconds()
+    var c = if p.handshake_ms == 0 {
+        (await authenticate(raw, cfg, now))?
+    } else {
+        match await with_timeout(p.handshake_ms.ms(), authenticate(raw, cfg, now)) {
+            Ok(r) => r?,
+            Err(_) => return Err(ws.Error.Timeout),
+        }
+    }
+    let result = match await reconnect.upgrade(&mut c, ep, head, p, 443) {
+        Ok(s) => {
+            var session = s
+            await handler.opened(&mut c, &mut session)
+        }
+        Err(e) => Err(e),
+    }
+    if result.is_ok() { await c.shutdown() }
+    c.close()
+    result
+}
+
+// The default uses the host clock. A device must supply trusted Unix
+// seconds from its clock on each call.
+pub async fn run<H: Handler>(handler: &mut H, ep: &reconnect.Endpoint, head: &mut [u8], p: reconnect.Policy,
+    anchors: &[u8]) -> Result<(), ws.Error> {
+    let clock = SystemClock {}
+    await run_with_clock(handler, ep, head, p, anchors, &clock)
+}
+
+pub async fn run_with_clock<H: Handler, C: Clock>(handler: &mut H, ep: &reconnect.Endpoint, head: &mut [u8], p: reconnect.Policy,
+    anchors: &[u8], clock: &C) -> Result<(), ws.Error> {
+    if anchors.len() == 0 || ep.name.len() == 0 { return Err(ws.Error.Handshake) }
+    let cfg = tls.ClientConfig { host: ep.name, anchors: anchors, verify: true }
+    var retry = reconnect.backoff(p)
+    loop {
+        let result = await attempt(handler, ep, head, p, &cfg, clock)
+        match result {
+            Err(ws.Error.Io) | Err(ws.Error.Timeout) => if !(await retry.pause()) { return result },
+            _ => return result,
+        }
+    }
+}

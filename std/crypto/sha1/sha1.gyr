@@ -1,0 +1,112 @@
+// SHA-1 (FIPS 180-4) for protocols that require it, such as the
+// WebSocket opening handshake and WPA2. Use SHA-256 for new designs.
+// finish pads the state in place. Start each message with new().
+
+// The compression function (FIPS 180-4 §6.1.2), its 80 rounds in the
+// four stages (Ch, Parity, Maj, Parity), the schedule kept as its last
+// sixteen words; rotations by constants, written out.
+#[checkfree]
+fn compress(h: &mut [u32; 5], block: &[u8; 64]) {
+    var w: [u32; 16] = [0; 16]
+    for i in 0..16 {
+        w[i] = (block[i * 4] as u32) << 24 | (block[i * 4 + 1] as u32) << 16 | (block[i * 4 + 2] as u32) << 8 | block[i * 4 + 3] as u32
+    }
+    var a = h[0]
+    var b = h[1]
+    var c = h[2]
+    var d = h[3]
+    var e = h[4]
+    for i in 0..80 {
+        var x = w[i & 15]
+        if i >= 16 {
+            let y = w[(i + 13) & 15] ^ w[(i + 8) & 15] ^ w[(i + 2) & 15] ^ x
+            x = (y << 1) | (y >> 31)
+            w[i & 15] = x
+        }
+        var f: u32 = b ^ c ^ d
+        var k: u32 = 0xCA62_C1D6
+        if i < 20 {
+            f = (b & c) | (~b & d)
+            k = 0x5A82_7999
+        } else if i < 40 {
+            k = 0x6ED9_EBA1
+        } else if i < 60 {
+            f = (b & c) | (b & d) | (c & d)
+            k = 0x8F1B_BCDC
+        }
+        let t = ((a << 5) | (a >> 27)) +% f +% e +% k +% x
+        e = d
+        d = c
+        c = (b << 30) | (b >> 2)
+        b = a
+        a = t
+    }
+    h[0] = h[0] +% a
+    h[1] = h[1] +% b
+    h[2] = h[2] +% c
+    h[3] = h[3] +% d
+    h[4] = h[4] +% e
+}
+
+// A SHA-1 in progress: the hash value, a block not yet whole, the bytes
+// taken.
+pub struct Sha1 {
+    h: [u32; 5],
+    buf: [u8; 64],
+    fill: u8,
+    len: u64,
+}
+
+const H0: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0]
+
+pub fn new() -> Sha1 { Sha1 { h: H0, buf: [0; 64], fill: 0, len: 0 } }
+
+pub fn update(s: &mut Sha1, data: &[u8]) {
+    for b in data {
+        s.buf[s.fill & 63] = b
+        s.fill = (s.fill & 63) + 1
+        if s.fill == 64 {
+            compress(&mut s.h, &s.buf)
+            s.fill = 0
+        }
+    }
+    s.len = s.len +% data.len() as u64
+}
+
+pub fn finish(s: &mut Sha1) -> [u8; 20] {
+    let len = s.len
+    let one: [u8; 1] = [0x80]
+    let zero: [u8; 1] = [0]
+    update(s, &one)
+    while s.fill != 56 {
+        update(s, &zero)
+    }
+    let tail: [u8; 8] = [(len >> 53) as u8, (len >> 45) as u8, (len >> 37) as u8, (len >> 29) as u8, (len >> 21) as u8, (len >> 13) as u8, (len >> 5) as u8, (len << 3) as u8]
+    update(s, &tail)
+    bytes(&s.h)
+}
+
+fn bytes(h: &[u32; 5]) -> [u8; 20] {
+    var out: [u8; 20] = [0; 20]
+    for i in 0..5 {
+        out[i * 4] = (h[i] >> 24) as u8
+        out[i * 4 + 1] = (h[i] >> 16) as u8
+        out[i * 4 + 2] = (h[i] >> 8) as u8
+        out[i * 4 + 3] = h[i] as u8
+    }
+    out
+}
+
+pub fn digest_of(data: &[u8]) -> [u8; 20] {
+    var s = new()
+    update(&mut s, data)
+    finish(&mut s)
+}
+
+// WPA2's PBKDF2 repeatedly finishes the same keyed hash with a single
+// pre-padded block. Keep the saved state and its buffer untouched.
+pub fn finish_block(s: &Sha1, block: &[u8; 64]) -> [u8; 20] {
+    var h = s.h
+    compress(&mut h, block)
+    bytes(&h)
+}

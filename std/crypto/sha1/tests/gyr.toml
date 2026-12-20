@@ -1,0 +1,8 @@
+[project]
+name = "sha1_tests"
+
+[target]
+device = "atmega328p"
+
+[build]
+mono_budget = 512

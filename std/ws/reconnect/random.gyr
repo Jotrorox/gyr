@@ -1,0 +1,3 @@
+use std.crypto.rng
+
+async fn sample() -> u32 { await rng.next() }

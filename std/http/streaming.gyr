@@ -167,7 +167,7 @@ pub async fn collect_body<T: Stream>(conn: &mut T, r: &mut Reader, out: &mut [u8
 
 // Start an upload. None selects chunked framing, followed by chunk and end_chunked.
 pub async fn request_head<T: Stream>(conn: &mut T, method: Method, host: &[u8], path: &[u8], ctype: &[u8], lines: &[u8], size: Option<usize>) -> Result<(), Error> {
-    if !valid_lines(lines) { return Err(Error.Syntax) }
+    let _ = parse_fields(lines)?
     if (await conn.write(method_name(method))).is_err() || (await conn.write(" ")).is_err() ||
         (await conn.write(path)).is_err() || (await conn.write(" HTTP/1.1\r\nHost: ")).is_err() ||
         (await conn.write(host)).is_err() || (await conn.write("\r\n")).is_err() { return Err(Error.Closed) }
@@ -188,25 +188,26 @@ pub async fn request_head<T: Stream>(conn: &mut T, method: Method, host: &[u8], 
     Ok(())
 }
 
-// Caller fields must be complete header lines. Framing and Host belong
-// to the writer, so two sources cannot disagree about message boundaries.
-fn valid_lines(lines: &[u8]) -> bool {
+// Validate complete CRLF-terminated header lines and borrow them for
+// iteration or lookup. The writer owns framing and Host so two sources
+// cannot disagree about message boundaries.
+pub fn parse_fields(lines: &[u8]) -> Result<Headers, Error> {
     var pos: usize = 0
     var fields = no_head(Error.None)
     while pos < lines.len() {
         let end = find(lines, pos, 13)
-        if end + 1 >= lines.len() || lines[end + 1] != 10 { return false }
+        if end + 1 >= lines.len() || lines[end + 1] != 10 { return Err(Error.Syntax) }
         header_line(&lines[pos..end], &mut fields)
-        if !good(fields.error) || fields.has_length || fields.chunked || fields.hosts != 0 { return false }
+        if !good(fields.error) || fields.has_length || fields.chunked || fields.hosts != 0 { return Err(Error.Syntax) }
         pos = end + 2
     }
-    true
+    Ok(Headers { lines: lines })
 }
 
 // Streaming response writer. Custom fields are sent directly so their
 // aggregate size is independent of HEAD_MAX. None selects chunked coding.
 pub async fn response_head<T: Stream>(conn: &mut T, status: u16, ctype: &[u8], lines: &[u8], size: Option<usize>) -> Result<(), Error> {
-    if !valid_lines(lines) { return Err(Error.Syntax) }
+    let _ = parse_fields(lines)?
     var buf: [u8; HEAD_MAX] = [0; HEAD_MAX]
     let n = head(&mut buf, status, ctype, size.is_none(), "", size.unwrap_or(0))
     if n == 0 { return Err(Error.HeadTooLarge) }
@@ -214,4 +215,12 @@ pub async fn response_head<T: Stream>(conn: &mut T, status: u16, ctype: &[u8], l
     if lines.len() > 0 && (await conn.write(lines)).is_err() { return Err(Error.Closed) }
     if (await conn.write("\r\n")).is_err() { return Err(Error.Closed) }
     Ok(())
+}
+
+// A nonempty HTTP token, for example a field name or subprotocol.
+pub fn is_token(value: &[u8]) -> bool {
+    for c in value {
+        if !tchar(c) { return false }
+    }
+    value.len() > 0
 }

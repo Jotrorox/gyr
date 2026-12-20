@@ -1,0 +1,170 @@
+use std.bytes
+use exec.event
+use std.str.utf8
+use std.stream.Stream
+
+const CONT: u8 = 0
+const TEXT: u8 = 1
+const BINARY: u8 = 2
+const CLOSE: u8 = 8
+const PING: u8 = 9
+const PONG: u8 = 10
+
+// RFC 6455 section 5.2. The length does not include the mask key.
+fn header(h: &mut [u8], op: u8, fin: bool, len: usize, mask: bool) -> usize {
+    h[0] = if fin { op | 128 } else { op }
+    h[1] = if mask { 128 } else { 0 }
+    if len < 126 {
+        h[1] |= len as u8
+        return 2
+    }
+    if len <= 65535 {
+        h[1] |= 126
+        bytes.set_u16be(h, 2, len as u16)
+        return 4
+    }
+    h[1] |= 127
+    bytes.set_u64be(h, 2, len as u64)
+    10
+}
+
+async fn write_frame<T: Stream>(conn: &mut T, s: &mut Session, op: u8, fin: bool, data: &[u8]) -> Result<(), Error> {
+    // Send short frames in one write, including the header. Reuse the
+    // same space to mask longer client messages in 256-byte pieces.
+    var buf: [u8; 270] = [0; 270]
+    let n = header(&mut buf, op, fin, data.len(), s.client)
+    if !s.client && data.len() > 256 {
+        if (await conn.write(&buf[0..n])).is_err() || (await conn.write(data)).is_err() { return Err(Error.Io) }
+    } else {
+        if s.client { (await random(&mut buf[n..n + 4]))? }
+        let prefix = if s.client { n + 4 } else { n }
+        var at: usize = 0
+        loop {
+            let count = if data.len() - at > 256 { 256 } else { data.len() - at }
+            for i in 0..count {
+                let mask: u8 = if s.client { buf[n + (i & 3)] } else { 0 }
+                buf[prefix + i] = data[at + i] ^ mask
+            }
+            let start: usize = if at == 0 { 0 } else { prefix }
+            if (await conn.write(&buf[start..prefix + count])).is_err() { return Err(Error.Io) }
+            at += count
+            if at == data.len() { break }
+        }
+    }
+    Ok(())
+}
+
+// One cooperative writer owns the transport until the entire frame is
+// out. A concurrent reader can answer Ping or Close between frames.
+async fn frame<T: Stream>(conn: &mut T, s: &mut Session, op: u8, fin: bool, data: &[u8]) -> Result<(), Error> {
+    while s.writing {
+        s.writers |= event.me()
+        await event.pending()
+    }
+    if s.done || (s.sent_close && op != PONG) { return Err(Error.Closed) }
+    if op == CLOSE { s.sent_close = true }
+    s.writing = true
+    let r = await write_frame(conn, s, op, fin, data)
+    if r.is_err() { finish(s) }
+    s.writing = false
+    if s.writers != 0 {
+        event.wake_set(s.writers)
+        s.writers = 0
+    }
+    r
+}
+
+async fn send_frames<T: Stream>(conn: &mut T, s: &mut Session, op: u8, data: &[u8], fragment_size: usize) -> Result<(), Error> {
+    if s.done || s.sent_close { return Err(Error.Closed) }
+    if s.sending || s.tx_op != CONT { return Err(Error.Busy) }
+    s.sending = true
+    let r = await fragments(conn, s, op, data, fragment_size)
+    s.sending = false
+    r
+}
+
+async fn fragments<T: Stream>(conn: &mut T, s: &mut Session, op: u8, data: &[u8], fragment_size: usize) -> Result<(), Error> {
+    if s.done || s.sent_close { return Err(Error.Closed) }
+    if op == TEXT && !utf8.valid(data) { return Err(Error.Utf8) }
+    var at: usize = 0
+    var opcode = op
+    while fragment_size != 0 && data.len() - at > fragment_size {
+        (await frame(conn, s, opcode, false, &data[at..at + fragment_size]))?
+        at += fragment_size
+        opcode = CONT
+    }
+    await frame(conn, s, opcode, true, &data[at..data.len()])
+}
+
+pub async fn send_text<T: Stream>(conn: &mut T, s: &mut Session, data: &[u8], fragment_size: usize = 0) -> Result<(), Error> {
+    await send_frames(conn, s, TEXT, data, fragment_size)
+}
+
+pub async fn send_binary<T: Stream>(conn: &mut T, s: &mut Session, data: &[u8], fragment_size: usize = 0) -> Result<(), Error> {
+    await send_frames(conn, s, BINARY, data, fragment_size)
+}
+
+// One uncompressed frame per call. Keep the same kind until end.
+// Validate a copy so a rejected chunk can be corrected and retried.
+pub async fn send_chunk<T: Stream>(conn: &mut T, s: &mut Session, kind: Kind, data: &[u8], end: bool) -> Result<(), Error> {
+    if s.done || s.sent_close { return Err(Error.Closed) }
+    if s.sending { return Err(Error.Busy) }
+    let op = match kind {
+        Kind.Text => TEXT,
+        Kind.Binary => BINARY,
+        _ => return Err(Error.Protocol),
+    }
+    if s.tx_op != CONT && s.tx_op != op { return Err(Error.Busy) }
+    var check = s.tx_check
+    if op == TEXT && (!valid_part(&mut check, data) || (end && check.need != 0)) { return Err(Error.Utf8) }
+    s.sending = true
+    let wire_op = if s.tx_op == CONT { op } else { CONT }
+    let result = await frame(conn, s, wire_op, end, data)
+    s.sending = false
+    if result.is_ok() {
+        s.tx_op = if end { CONT } else { op }
+        s.tx_check = check
+    }
+    result
+}
+
+pub async fn ping<T: Stream>(conn: &mut T, s: &mut Session, data: &[u8] = "") -> Result<(), Error> {
+    if data.len() > 125 { return Err(Error.TooLarge) }
+    if s.done || s.sent_close { return Err(Error.Closed) }
+    await frame(conn, s, PING, true, data)
+}
+
+pub async fn pong<T: Stream>(conn: &mut T, s: &mut Session, data: &[u8] = "") -> Result<(), Error> {
+    if data.len() > 125 { return Err(Error.TooLarge) }
+    if s.done || s.sent_close { return Err(Error.Closed) }
+    await frame(conn, s, PONG, true, data)
+}
+
+fn valid_code(code: u16) -> bool {
+    (code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006) ||
+        (code >= 3000 && code <= 4999)
+}
+
+// Initiate a close. Continue receiving until the peer replies, then
+// close the underlying stream. Zero sends an empty Close frame.
+pub async fn close<T: Stream>(conn: &mut T, s: &mut Session, code: u16 = 1000, reason: &[u8] = "") -> Result<(), Error> {
+    if s.done || s.sent_close { return Err(Error.Closed) }
+    if reason.len() > 123 { return Err(Error.TooLarge) }
+    if !utf8.valid(reason) { return Err(Error.Utf8) }
+    if code == 0 {
+        if reason.len() != 0 { return Err(Error.Protocol) }
+        (await frame(conn, s, CLOSE, true, ""))?
+    } else {
+        if !valid_code(code) || (!s.client && code == 1010) { return Err(Error.Protocol) }
+        var buf: [u8; 125] = [0; 125]
+        bytes.set_u16be(&mut buf, 0, code)
+        for i in 0..reason.len() { buf[i + 2] = reason[i] }
+        (await frame(conn, s, CLOSE, true, &buf[0..reason.len() + 2]))?
+    }
+    Ok(())
+}
+
+fn finish(s: &mut Session) {
+    s.done = true
+    if s.monitor != 0 { event.wake_set(s.monitor) }
+}

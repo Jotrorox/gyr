@@ -130,7 +130,7 @@ loop {
 }
 ```
 
-Drain the body before reading the next head. The reader handles content lengths, chunked coding with trailers, and responses delimited by close. Each chunk size or trailer line is limited to 512 bytes. For a bounded collection on Tier 1+, `collect_body(&mut conn, &mut r, &mut data, limit)` appends to a `[u8; >..]` data stack. After a 101 upgrade use `read_raw` with the same reader to recover bytes already received. Applications handle WebSocket frames and SSE events.
+Drain the body before reading the next head. The reader handles content lengths, chunked coding with trailers, and responses delimited by close. Each chunk size or trailer line is limited to 512 bytes. For a bounded collection on Tier 1+, `collect_body(&mut conn, &mut r, &mut data, limit)` appends to a `[u8; >..]` data stack. After a 101 upgrade use `read_raw` with the same reader to recover bytes already received. For a WebSocket upgrade, pass the reader to `ws.upgrade` and let the session handle framing. Applications handle SSE events.
 
 The buffered `read_request` and `read_response` APIs still take a `[u8; ..N]`. Allow `http.trailer(N)` bytes for bookkeeping, four bytes up to 65,535 and eight above.
 
@@ -143,3 +143,113 @@ await http.end_chunked(&mut conn)
 ```
 
 With `None`, send one or more chunks and finish with `end_chunked`. With `Some(n)`, write exactly `n` bytes directly to the stream. The same choice applies to uploads through `request_head`.
+
+## WebSockets
+
+`use std.ws` brings in a [WebSocket version 13](https://www.rfc-editor.org/rfc/rfc6455) client and server. Both use the same async `Stream` as HTTP. A project can use them directly without a package or a feature flag. For `wss://`, establish TLS first with HTTP/1.1 as the application protocol. See [verifying a TLS server](#verifying-a-tls-server) and the [TLS round trip](../test/ws/wss/secure.gyr).
+
+### Try a local echo
+
+Build the [example](../examples/ws_echo/src/main.gyr) and start the server.
+
+```sh
+build/gyr build examples/ws_echo -o /tmp/ws_echo
+/tmp/ws_echo server 8080
+```
+
+In another terminal run `/tmp/ws_echo client 8080 "hello"`. The server binds to loopback, echoes text and binary messages up to 4096 bytes and exits after one connection. Restart it to try a browser client from a page that permits local WebSocket connections.
+
+```js
+const socket = new WebSocket("ws://127.0.0.1:8080/")
+socket.onopen = () => socket.send("hello from the browser")
+socket.onmessage = event => {
+  console.log(event.data)
+  socket.close(1000, "done")
+}
+```
+
+For a physical device, see the [ESP32-C3 SuperMini browser test](../examples/ws_supermini/README.md). A loopback relay forwards the browser's bytes to the board over USB. The board performs the upgrade, echoes messages and handles Close. The [Autobahn runner](../test/ws/autobahn/README.md) checks host clients and servers against the protocol suite.
+
+### Open a session
+
+Supply a connected stream and enough space for the HTTP head. The session retains the HTTP reader, including up to 512 bytes read ahead. Reuse the head buffer for messages as soon as the handshake returns.
+
+```gyr
+var buf: [u8; 4096] = [0; 4096]
+var s = (await ws.connect(&mut conn, &mut buf, "device.local:8080", "/readings"))?
+(await ws.send_text(&mut conn, &mut s, "subscribe"))?
+loop {
+    let msg = (await ws.receive(&mut conn, &mut s, &mut buf))?
+    match msg.kind {
+        ws.Kind.Text => fmt.println("{}", &buf[0..msg.len]),
+        ws.Kind.Binary => fmt.println("{} bytes", msg.len),
+        ws.Kind.Pong => {}
+        ws.Kind.Close => break,
+    }
+}
+```
+
+- **Client** — Pass a Host value, including any non-default port, and a path beginning with `/`, including any query. Optional arguments after the path are `protocol` and `lines`. The latter accepts complete CRLF-terminated fields such as `"Origin: https://dashboard.example\r\n"`. The library supplies Host, framing and WebSocket fields.
+- **Dedicated server** — Call `(await ws.accept(&mut conn, &mut buf))?` on an accepted connection. It accepts any route and sends an HTTP error on a bad request. Only use this shortcut when all clients are allowed.
+- **Routed server** — Use `http.read_request_head` first. Check the path, expected Host, browser Origin and any credentials before sending the upgrade. For a dashboard served from the same device, allow only its expected origin. After your checks, call `(await ws.upgrade(&mut conn, reader, &request))?` with that same HTTP reader. If validation returns `Error.Handshake`, the application can send its own HTTP rejection. Discard the old reader on success. The [ESP32-C3 simulator example](../test/ws/device/server.gyr) checks the request before answering clock queries.
+- **Subprotocols** — All three calls accept one optional `protocol`, for example `"game.v1"`. When supplied, both sides must agree on that exact token. With the default empty string the server selects none. By default the server declines extensions and the client rejects unsolicited selections.
+- **Compression** — Set `deflate = true` to offer or accept [permessage-deflate](ws-compression.md). Use `receive_deflated` for these sessions. Compression needs space for whole messages and starts each message with a fresh dictionary.
+- **Reconnection** — [`std.ws.reconnect`](ws-reconnect.md) opens a fresh TCP or verified TLS session on retryable failures with bounded backoff, jitter and handshake deadlines. Its handler decides which subscriptions to renew. Application writes are never replayed automatically.
+
+Host clients get fresh handshake and masking bytes from the OS. Device clients require a hardware RNG with an active entropy source. On ESP32-C3 ensure the radio or ADC entropy source is on. A missing engine or a software override gives `Error.Entropy` before the client writes a request. Servers need no randomness for WebSocket framing.
+
+### Exchange messages and close
+
+Keep one session per stream. `send_text` validates UTF-8. `send_binary` accepts arbitrary bytes. Both take an optional final `fragment_size` in bytes, defaulting to a single frame. Clients mask each frame with a new key and use 256 bytes of scratch space for payloads. Outgoing data stays unchanged.
+
+`receive` reassembles fragments into the supplied buffer and checks UTF-8 across frame boundaries. Read the first `msg.len` bytes before reusing the buffer. Allow at least 125 bytes to hold every control payload. Ping gets an automatic Pong even between fragments. Standalone Pong messages return `Kind.Pong`. Pongs within a fragmented message are consumed while assembling it. Use `ping` or `pong` with an optional payload up to 125 bytes.
+
+Call `(await ws.close(&mut conn, &mut s, 1000, "done"))?` to start closing. Continue receiving until `Kind.Close` or a deadline. An incoming Close is answered automatically. Its `msg.code` is zero when no status was sent and the buffer contains just the UTF-8 reason. An outgoing reason may use up to 123 bytes. Code zero with an empty reason sends an empty Close.
+
+The caller closes the underlying stream after the exchange, on error or on cancellation. Set application deadlines for the handshake, idle reads and closing. A cancelled operation may have consumed part of a frame. Discard that session. An invalid local message can be corrected before sending. Once reading starts, a receive failure ends the session. Local errors such as `Busy` and `BufferTooSmall` leave the stream untouched. When possible the library sends status 1002 for protocol errors, 1007 for invalid UTF-8 and 1009 for a message exceeding the buffer. EOF without a Close is `Error.Io`.
+
+To finish a TCP exchange when unread bytes may remain, shut down the write side and drain incoming bytes up to a deadline before closing. See the [conformance peer](../test/ws/autobahn/peer.gyr).
+
+### Stream messages larger than RAM
+
+`receive_chunk` returns the next piece of an uncompressed message in a nonempty buffer. Each call may return fewer bytes than fit. Check `end` even for an empty piece. It marks the final chunk of the message, including an empty final continuation. A text character can span chunks. Treat text as complete only after the final UTF-8 check. If Close interrupts the message, discard any unfinished work.
+
+To send incrementally, call `send_chunk` once per piece with the same `Kind.Text` or `Kind.Binary` until `end` is true. Each call writes one frame. This echo loop uses a fixed amount of memory for arbitrarily large uncompressed messages.
+
+```gyr
+var chunk: [u8; 512] = [0; 512]
+loop {
+    let m = (await ws.receive_chunk(&mut conn, &mut s, &mut chunk))?
+    match m.kind {
+        ws.Kind.Close => break,
+        ws.Kind.Pong => {}
+        _ => (await ws.send_chunk(&mut conn, &mut s, m.kind, &chunk[0..m.len], m.end))?,
+    }
+}
+```
+
+Finish a streamed message before switching to whole messages in that direction. An invalid outgoing text chunk can be corrected and retried. Set application limits on total bytes and elapsed time if needed.
+
+### Concurrent reads, writes and heartbeat
+
+On a stream that supports a simultaneous read and write, one reader and one application sender can share a session on the same cooperative executor. Give each direction its own buffer. A second reader or data sender gets `Error.Busy`. Control frames, including automatic replies, wait for the current outgoing frame to finish. Use smaller frames to reduce that wait. Keep the session on one thread.
+
+```gyr
+use exec.full.join
+
+let (received, sent) = await join(
+    ws.receive(&mut conn, &mut s, &mut buf),
+    ws.send_text(&mut conn, &mut s, "ready"),
+)
+```
+
+Run `heartbeat` alongside a loop that keeps reading. In this example `exchange` is the application's async function returning `Result<(), ws.Error>` for the whole connection.
+
+```gyr
+let result: Result<(), ws.Error> = select {
+    r = exchange(&mut conn, &mut s) => r,
+    r = ws.heartbeat(&mut conn, &mut s, 15.s(), 45.s()) => r,
+}
+```
+
+The first duration sets the Ping interval. The second limits inactivity. Each inbound read resets the deadline, including part of a frame or a Pong. Outgoing traffic alone cannot keep the session alive. Zero disables the corresponding timer. On `Error.Timeout` or cancellation, discard the session and close the transport. See the [duplex and timing tests](../test/ws/duplex.gyr).

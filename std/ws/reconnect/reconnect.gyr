@@ -1,0 +1,145 @@
+// Reconnect a plaintext WebSocket over std.net. Keep application state in
+// the handler. A failed write may have reached the peer, so nothing sent
+// by the handler is queued or replayed here.
+use exec.full.with_timeout
+use hal.timer
+use net
+use std.fmt
+use std.str
+use std.stream.Stream
+use std.ws
+
+pub struct Policy {
+    pub max_retries: u32,
+    pub initial_ms: u32,
+    pub ceiling_ms: u32,
+    pub jitter: bool,
+    pub handshake_ms: u32,
+}
+
+pub fn policy(max_retries: u32 = 6, initial_ms: u32 = 500, ceiling_ms: u32 = 30000,
+    jitter: bool = true, handshake_ms: u32 = 10000) -> Policy {
+    Policy { max_retries: max_retries, initial_ms: initial_ms, ceiling_ms: ceiling_ms,
+        jitter: jitter, handshake_ms: handshake_ms }
+}
+
+pub struct Backoff {
+    remaining: u32,
+    delay: u32,
+    ceiling: u32,
+    jitter: bool,
+}
+
+pub fn backoff(p: Policy) -> Backoff {
+    Backoff { remaining: p.max_retries, delay: if p.initial_ms > p.ceiling_ms { p.ceiling_ms } else { p.initial_ms },
+        ceiling: p.ceiling_ms, jitter: p.jitter }
+}
+
+// Each retry consumes one slot. Double before the next retry, saturating
+// before arithmetic can overflow. Jitter picks the upper half of the delay.
+pub fn next_delay(b: &mut Backoff, draw: u32) -> Option<u32> {
+    if b.remaining == 0 { return None }
+    b.remaining -= 1
+    let d = b.delay
+    b.delay = if d > b.ceiling / 2 { b.ceiling } else { d * 2 }
+    if b.jitter { Some(d - draw % (d / 2 + 1)) } else { Some(d) }
+}
+
+// Wait before opening the next connection. Also usable with a custom
+// dialer (for instance TLS) that manages its own attempts.
+pub async fn pause(b: &mut Backoff) -> bool {
+    if b.remaining == 0 { return false }
+    let draw = if b.jitter { await sample() } else { 0 }
+    let delay = next_delay(b, draw).unwrap()
+    if delay > 0 { await timer.after(delay.ms()) }
+    true
+}
+
+pub struct Endpoint {
+    pub name: &[u8],
+    pub port: u16,
+    pub path: &[u8],
+    pub protocol: &[u8],
+    pub lines: &[u8],
+    pub deflate: bool,
+    pub address: Option<net.IpAddr>,
+}
+
+pub fn endpoint(name: &[u8], port: u16, path: &[u8], protocol: &[u8] = "", lines: &[u8] = "", deflate: bool = false, address: Option<net.IpAddr> = None) -> Endpoint {
+    Endpoint { name: name, port: port, path: path, protocol: protocol, lines: lines, deflate: deflate, address: address }
+}
+
+pub trait Handler {
+    async fn opened(&mut self, stream: &mut net.TcpStream, session: &mut ws.Session) -> Result<(), ws.Error>
+}
+
+fn authority(ep: &Endpoint, out: &mut [u8], default_port: u16) -> Result<usize, ws.Error> {
+    if ep.name.len() == 0 || ep.port == 0 { return Err(ws.Error.Handshake) }
+    let v6 = str.find(ep.name, 58).is_some()
+    let n = if ep.port == default_port {
+        if v6 { fmt.write(out, "[{}]", ep.name) } else { fmt.write(out, "{}", ep.name) }
+    } else {
+        if v6 { fmt.write(out, "[{}]:{}", ep.name, ep.port) } else { fmt.write(out, "{}:{}", ep.name, ep.port) }
+    }
+    match n {
+        Ok(k) => Ok(k),
+        Err(_) => Err(ws.Error.HeadTooLarge),
+    }
+}
+
+// A fresh TCP connection for each attempt. A fixed address skips DNS
+// while preserving the name for HTTP Host and TLS verification.
+pub async fn dial(ep: &Endpoint) -> Result<net.TcpStream, ws.Error> {
+    if ep.name.len() == 0 || ep.port == 0 { return Err(ws.Error.Handshake) }
+    let raw = match ep.address {
+        Some(ip) => await net.connect_addr(net.SocketAddr { ip: ip, port: ep.port }),
+        None => await net.connect_host(ep.name, ep.port),
+    }
+    match raw {
+        Ok(c) => Ok(c),
+        Err(net.Error.Timeout) => Err(ws.Error.Timeout),
+        Err(_) => Err(ws.Error.Io),
+    }
+}
+
+// Start an HTTP upgrade after TCP or TLS has connected. The deadline
+// starts here. The underlying transport owns its DNS and connect limits.
+pub async fn upgrade<T: Stream>(c: &mut T, ep: &Endpoint, head: &mut [u8], p: Policy, default_port: u16 = 80) -> Result<ws.Session, ws.Error> {
+    var buf: [u8; 262] = [0; 262]
+    let n = authority(ep, &mut buf, default_port)?
+    let host = &buf[0..n]
+    if p.handshake_ms == 0 {
+        return await ws.connect(c, head, host, ep.path, ep.protocol, ep.lines, ep.deflate)
+    }
+    match await with_timeout(p.handshake_ms.ms(), ws.connect(c, head, host, ep.path, ep.protocol, ep.lines, ep.deflate)) {
+        Ok(r) => r,
+        Err(_) => Err(ws.Error.Timeout),
+    }
+}
+
+async fn attempt<H: Handler>(handler: &mut H, ep: &Endpoint, head: &mut [u8], p: Policy) -> Result<(), ws.Error> {
+    var stream = (await dial(ep))?
+    let handshake = await upgrade(&mut stream, ep, head, p)
+    let result = match handshake {
+        Ok(s) => {
+            var session = s
+            await handler.opened(&mut stream, &mut session)
+        }
+        Err(e) => Err(e),
+    }
+    stream.close()
+    result
+}
+
+// One immediate attempt and at most max_retries further attempts for
+// the entire run, including established connections lost to I/O errors.
+pub async fn run<H: Handler>(handler: &mut H, ep: &Endpoint, head: &mut [u8], p: Policy) -> Result<(), ws.Error> {
+    var retry = backoff(p)
+    loop {
+        let result = await attempt(handler, ep, head, p)
+        match result {
+            Err(ws.Error.Io) | Err(ws.Error.Timeout) => if !(await pause(&mut retry)) { return result },
+            _ => return result,
+        }
+    }
+}

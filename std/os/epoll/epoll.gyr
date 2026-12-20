@@ -2,12 +2,10 @@
 // fallback a program is built for where the kernel has no io_uring
 // ([target] wake = "epoll", --wake epoll). Each arm is a one-shot
 // registration whose data is the operation's user data, `(slot + 1) << 8
-// | (waker + 1)`; a wait is one epoll_pwait, with the timer queue's next
-// deadline as its timeout in milliseconds (rounded up, so a deadline is
-// never early), and every event it gives completes its operation. A
-// descriptor is one registration: arming it again replaces its data, and
-// arming it for reading and for writing at once leaves the later
-// interest. A cancelled operation's registration is deleted. The calls of
+// | (waker + 1)`. One epoll registration cannot hold two independent
+// waiters. Put write interests in their own epoll instance, watched for
+// readability by the main one, so arming or cancelling a write leaves
+// a pending read alone (and vice versa). The calls of
 // a completion source (submit) are not epoll's: std.os makes its calls
 // itself and waits for readiness (os.wake.ring() is false).
 //
@@ -37,9 +35,10 @@ const BATCH: usize = 128
 
 pub struct Epoll {
     ep: i32,
+    writes: i32,
 }
 
-pub const EMPTY: Epoll = Epoll { ep: -1 }
+pub const EMPTY: Epoll = Epoll { ep: -1, writes: -1 }
 
 pub fn open(e: &mut Epoll) -> Result<(), Errno> {
     if e.ep >= 0 {
@@ -50,9 +49,9 @@ pub fn open(e: &mut Epoll) -> Result<(), Errno> {
     Ok(())
 }
 
-fn ctl(e: &Epoll, op: i32, fd: i32, events: u32, data: u64) -> Result<(), Errno> {
+fn ctl(ep: i32, op: i32, fd: i32, events: u32, data: u64) -> Result<(), Errno> {
     let ev = epoll_event(events, data)
-    let q = fd_from_raw(e.ep)
+    let q = fd_from_raw(ep)
     var r = sys_epoll_ctl(&q, op, fd, &ev)
     match r {
         Err(x) => {
@@ -76,13 +75,27 @@ fn events_of(i: Interest) -> u32 {
 
 pub fn arm(e: &mut Epoll, fd: i32, interest: Interest, ud: u64) -> Result<(), Errno> {
     open(e)?
-    ctl(e, EPOLL_CTL_ADD, fd, events_of(interest), ud)
+    if interest == Interest.Write && e.writes < 0 {
+        let q = sys_epoll_create1(EPOLL_CLOEXEC)?
+        // Zero cannot be the user data of a wake operation. Watch the
+        // nested queue level-triggered, including after a full batch.
+        match ctl(e.ep, EPOLL_CTL_ADD, host.fd_raw(&q), EPOLLIN, 0) {
+            Ok(_) => { e.writes = fd_into_raw(q) }
+            Err(err) => {
+                let _ = sys_close(q)
+                return Err(err)
+            }
+        }
+    }
+    let ep = if interest == Interest.Write { e.writes } else { e.ep }
+    ctl(ep, EPOLL_CTL_ADD, fd, events_of(interest), ud)
 }
 
 pub fn submit(e: &mut Epoll, io: &Io, ud: u64) -> Result<(), Errno> { wake.no_ring() }
 
 pub fn cancel(e: &mut Epoll, fd: i32, interest: Interest, ud: u64) {
-    let _ = ctl(e, EPOLL_CTL_DEL, fd, 0, 0)
+    let ep = if interest == Interest.Write { e.writes } else { e.ep }
+    let _ = ctl(ep, EPOLL_CTL_DEL, fd, 0, 0)
 }
 
 pub fn wait(e: &mut Epoll, timeout_us: i64) {
@@ -92,26 +105,35 @@ pub fn wait(e: &mut Epoll, timeout_us: i64) {
     // milliseconds, rounded up; at most a day, after which the executor
     // goes round again
     let ms: i32 = if timeout_us < 0 || timeout_us >= 86_400_000_000 { 86_400_000 } else { ((timeout_us + 999) / 1000) as i32 }
+    if collect(e.ep, ms) && e.writes >= 0 {
+        let _ = collect(e.writes, 0)
+    }
+}
+
+fn collect(ep: i32, ms: i32) -> bool {
     var evs: [EpollEvent; 128] = [epoll_event(0, 0); 128]
     let none: u64 = 0
     let mask = if host.HANDLED != 0 { host.addr_of(&none) } else { 0 }
-    let q = fd_from_raw(e.ep)
+    let q = fd_from_raw(ep)
     let r = sys_epoll_pwait(&q, &mut evs, ms, mask, 8)
     let _ = fd_into_raw(q)
     let got = match r {
         Ok(n) => n as usize,
         Err(_) => 0,   // EINTR: the executor goes round again
     }
+    var writable = false
     var j: usize = 0
     while j < got && j < BATCH {
-        wake.complete(epoll_data(&evs[j]), 0)
+        let ud = epoll_data(&evs[j])
+        if ud == 0 { writable = true } else { wake.complete(ud, 0) }
         j += 1
     }
+    writable
 }
 
 pub fn wait_fd(e: &mut Epoll, fd: i32, interest: Interest) -> Result<(), Errno> {
     open(e)?
-    ctl(e, EPOLL_CTL_ADD, fd, events_of(interest), wake.WAIT_FD)?
+    ctl(e.ep, EPOLL_CTL_ADD, fd, events_of(interest), wake.WAIT_FD)?
     var evs: [EpollEvent; 1] = [epoll_event(0, 0)]
     loop {
         let q = fd_from_raw(e.ep)

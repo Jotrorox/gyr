@@ -1,0 +1,79 @@
+// gyr: check --host macos-aarch64
+use exec.full.join
+use fmt
+use net
+use os.socket
+use std.ws
+use std.ws.reconnect
+use std.ws.reconnect.secure
+use tls
+
+const KEY: [u8] = comptime io.read_bytes("../../../tls/certs/p256.key.der")
+const CERT: [u8] = comptime io.read_bytes("../../../tls/certs/p256.der")
+
+struct Client { count: u32 }
+
+async fn opened(c: &mut Client, stream: &mut tls.Conn<net.TcpStream>, session: &mut ws.Session) -> Result<(), ws.Error> {
+    c.count += 1
+    var buf: [u8; 128] = [0; 128]
+    let m = (await ws.receive(stream, session, &mut buf))?
+    assert(m.kind == ws.Kind.Close && m.code == 1000)
+    Ok(())
+}
+
+struct Clock { time: i64 }
+fn unix_seconds(clock: &Clock) -> Option<i64> { Some(clock.time) }
+
+async fn client(port: u16) {
+    var head: [u8; 512] = [0; 512]
+    let address = Some(net.IpAddr.V4([127, 0, 0, 1]))
+    let ep = reconnect.endpoint("gyr.local", port, "/events", address = address)
+    var c = Client { count: 0 }
+    let clock = Clock { time: 1800000000 }
+    let short = reconnect.policy(0, handshake_ms = 25)
+    assert((await secure.run(&mut c, &ep, &mut head, short, &CERT)) == Err(ws.Error.Timeout))
+    (await secure.run_with_clock(&mut c, &ep, &mut head, reconnect.policy(1, 1), &CERT, &clock)).unwrap()
+    assert(c.count == 2)
+    let wrong = reconnect.endpoint("wrong.example", port, "/events", address = address)
+    assert((await secure.run(&mut c, &wrong, &mut head, reconnect.policy(), &CERT)) == Err(ws.Error.Handshake))
+    assert(c.count == 2)
+}
+
+async fn server(l: &mut socket.TcpListener) {
+    let cred = tls.credentials(&KEY, &CERT).unwrap()
+    // Give no reply to the first client hello. Cancellation has to
+    // release the socket and the TLS slot before the next connection.
+    var stalled = (await socket.accept(l)).unwrap()
+    var hello: [u8; 512] = [0; 512]
+    while (await stalled.read(&mut hello)).unwrap() != 0 {}
+    stalled.close()
+    for i in 0..2 {
+        let raw = (await socket.accept(l)).unwrap()
+        var stream = (await tls.accept(raw, &cred, "http/1.1")).unwrap()
+        var buf: [u8; 512] = [0; 512]
+        var s = (await ws.accept(&mut stream, &mut buf)).unwrap()
+        if i == 1 {
+            (await ws.close(&mut stream, &mut s)).unwrap()
+            let reply = (await ws.receive(&mut stream, &mut s, &mut buf)).unwrap()
+            assert(reply.kind == ws.Kind.Close)
+        }
+        await stream.shutdown()
+        stream.close()
+    }
+    let raw = (await socket.accept(l)).unwrap()
+    match await tls.accept(raw, &cred, "http/1.1") {
+        Ok(c) => {
+            c.close()
+            assert(false)
+        }
+        Err(_) => {}
+    }
+}
+
+async fn main() {
+    var listener = socket.listen(socket.localhost(0)).unwrap()
+    let port = socket.local_addr(&listener).unwrap().port
+    let _ = await join(server(&mut listener), client(port))
+    socket.close(listener)
+    fmt.println("ws reconnect passed")
+}

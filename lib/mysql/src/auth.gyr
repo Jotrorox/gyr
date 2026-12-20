@@ -1,0 +1,236 @@
+use std.bytes
+use std.crypto.sha1
+use std.crypto.sha256
+use std.str
+use std.stream.Stream
+use std.tls
+
+const COMPRESS: u32 = 32
+const WITH_DB: u32 = 8
+const SSL: u32 = 0x800
+const MULTI: u32 = 0x30000 // MULTI_STATEMENTS | MULTI_RESULTS
+const PS_MULTI: u32 = 0x40000
+const PLUGIN_AUTH: u32 = 0x80000
+const REQUIRED: u32 = 0x8200 // PROTOCOL_41 | SECURE_CONNECTION
+
+struct Greeting {
+    flags: u32,
+    thread_id: u32,
+    bulk: bool,
+    nonce: [u8; 20],
+    sha2: bool,
+}
+
+fn select_plugin(name: &[u8]) -> Result<bool, Error> {
+    if str.eq(name, "mysql_native_password") { return Ok(false) }
+    if str.eq(name, "caching_sha2_password") { return Ok(true) }
+    Err(Error.UnsupportedAuth)
+}
+
+fn parse_greeting(data: &[u8], secure: bool, database: bool, multi: bool, compress: bool) -> Result<Greeting, Error> {
+    if data[0] == 0xFF { return Err(Error.Server(decode(server_error(data, false))?)) }
+    var r = bytes.reader(data)
+    if decode(r.read_u8())? != 10 { return Err(Error.Protocol) }
+    let _ = decode(r.read_until(0))?
+    var g = Greeting { flags: 0, thread_id: decode(r.read_u32le())?, bulk: false, nonce: [0; 20], sha2: false }
+    checked(r.read_into(&mut g.nonce[0..8]))?
+    if decode(r.read_u8())? != 0 { return Err(Error.Protocol) }
+    let low = decode(r.read_u16le())?
+    checked(r.skip(3))?
+    let caps = low as u32 | (decode(r.read_u16le())? as u32) << 16
+    if caps & REQUIRED != REQUIRED { return Err(Error.Protocol) }
+    // LONG_PASSWORD, LONG_FLAG, TRANSACTIONS and plugin negotiation.
+    g.flags = caps & (REQUIRED | 0x2005 | PLUGIN_AUTH)
+    if compress {
+        if caps & COMPRESS == 0 { return Err(Error.Unsupported) }
+        g.flags |= COMPRESS
+    }
+    if multi {
+        if caps & MULTI != MULTI { return Err(Error.UnsupportedBatch) }
+        g.flags |= MULTI | (caps & PS_MULTI)
+    }
+    if database {
+        if caps & WITH_DB == 0 { return Err(Error.Protocol) }
+        g.flags |= WITH_DB
+    }
+    if secure {
+        if caps & SSL == 0 { return Err(Error.TlsRequired) }
+        g.flags |= SSL
+    }
+    let len = decode(r.read_u8())?
+    if len != 0 && len != 20 && len != 21 { return Err(Error.UnsupportedAuth) }
+    checked(r.skip(6))?
+    let extended = decode(r.read_u32le())?
+    g.bulk = caps & 1 == 0 && extended & 4 != 0
+    checked(r.read_into(&mut g.nonce[8..20]))?
+    if decode(r.read_u8())? != 0 { return Err(Error.Protocol) }
+    if caps & PLUGIN_AUTH != 0 { g.sha2 = select_plugin(decode(r.read_until(0))?)? }
+    Ok(g)
+}
+
+fn token(g: &Greeting, password: &[u8]) -> [u8; ..32] {
+    var out: [u8; ..32] = []
+    if password.len() == 0 { return out }
+    if g.sha2 {
+        let first = sha256.digest_of(password)
+        let second = sha256.digest_of(&first)
+        var h = sha256.new()
+        h.update(&second)
+        h.update(&g.nonce)
+        let mask = h.finish()
+        for i in 0..32 { out.push(first[i] ^ mask[i]) }
+    } else {
+        let first = sha1.digest_of(password)
+        let second = sha1.digest_of(&first)
+        var h = sha1.new()
+        h.update(&g.nonce)
+        h.update(&second)
+        let mask = h.finish()
+        for i in 0..20 { out.push(first[i] ^ mask[i]) }
+    }
+    out
+}
+
+fn response(buf: &mut [u8], g: &Greeting, user: &[u8], database: &[u8], password: &[u8]) -> Result<usize, bytes.Error> {
+    var w = bytes.writer(buf)
+    let _ = w.reserve(4)?
+    w.write_u32le(g.flags)?
+    w.write_u32le(buf.len().min(0x40000000) as u32)?
+    w.write_u8(45)? // utf8mb4_general_ci
+    let _ = w.reserve(19)?
+    w.write_u32le(if g.bulk { 4 } else { 0 })?
+    // SSLRequest is just the fixed part of HandshakeResponse41.
+    if user.len() == 0 { return Ok(w.written().len()) }
+    w.write_bytes(user)?
+    w.write_u8(0)?
+    let auth = token(g, password)
+    w.write_u8(auth.len() as u8)?
+    w.write_bytes(&auth)?
+    if database.len() != 0 {
+        w.write_bytes(database)?
+        w.write_u8(0)?
+    }
+    if g.flags & PLUGIN_AUTH != 0 {
+        if g.sha2 { w.write_bytes("caching_sha2_password\0")? } else { w.write_bytes("mysql_native_password\0")? }
+    }
+    Ok(w.written().len())
+}
+
+fn switch_plugin(g: &mut Greeting, data: &[u8]) -> Result<(), Error> {
+    var r = bytes.reader(data)
+    checked(r.skip(1))?
+    g.sha2 = select_plugin(decode(r.read_until(0))?)?
+    checked(r.read_into(&mut g.nonce))?
+    if r.remaining() > 1 || r.peek().unwrap_or(0) != 0 { return Err(Error.Protocol) }
+    Ok(())
+}
+
+async fn login<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], greeting: Greeting, user: &[u8], database: &[u8], password: &[u8]) -> Result<(), Error> {
+    var g = greeting
+    let len = size(response(buf, &g, user, database, password))?
+    await send(c, s, &mut buf[0..len])?
+    var switched = false
+    var final_reply = false
+    loop {
+        let data = await receive(c, s, buf, false)?
+        if data[0] == 0xFF { return Err(Error.Server(decode(server_error(data, true))?)) }
+        if data[0] == 0 {
+            let _ = complete(c, decode(ok_packet(data))?)?
+            c.thread_id = g.thread_id
+            c.bulk = g.bulk
+            c.compressed = g.flags & COMPRESS != 0
+            c.multi = g.flags & MULTI != 0
+            c.ps_multi = g.flags & PS_MULTI != 0
+            return Ok(())
+        }
+        if final_reply { return Err(Error.Protocol) }
+        if data[0] == 0xFE && !switched && g.flags & PLUGIN_AUTH != 0 {
+            switched = true
+            var request = bytes.reader(&data[1..data.len()])
+            let plugin = decode(request.read_until(0))?
+            if str.eq(plugin, "client_ed25519") || str.eq(plugin, "parsec") {
+                let challenge = request.rest()
+                if challenge.len() != 32 && (challenge.len() != 33 || challenge[32] != 0) { return Err(Error.Protocol) }
+                var nonce: [u8; 32] = [0; 32]
+                for i in 0..32 { nonce[i] = challenge[i] }
+                await maria_auth(c, s, buf, password, &nonce, str.eq(plugin, "parsec"))?
+                final_reply = true
+                continue
+            }
+            switch_plugin(&mut g, data)?
+            let auth = token(&g, password)
+            var reply: [u8; 36] = [0; 36]
+            for i in 0..auth.len() { reply[4 + i] = auth[i] }
+            await send(c, s, &mut reply[0..4 + auth.len()])?
+            continue
+        }
+        if !g.sha2 || data.len() != 2 || data[0] != 1 { return Err(Error.Protocol) }
+        final_reply = true
+        if data[1] == 3 { continue } // fast authentication succeeded
+        if data[1] != 4 { return Err(Error.Protocol) }
+        if g.flags & SSL == 0 { return Err(Error.TlsRequired) }
+        // Full authentication is only reachable via connect_tls. Write
+        // directly to TLS so no password copy remains in the scratch buffer.
+        if password.len() >= 0xFFFFFE { return Err(Error.TooLarge) }
+        var header: [u8; 4] = [0; 4]
+        bytes.set_u32le(&mut header, 0, password.len() as u32 + 1)
+        header[3] = c.seq
+        c.seq = c.seq +% 1
+        io(await s.write(&header))?
+        io(await s.write(password))?
+        io(await s.write("\0"))?
+    }
+}
+
+fn validate(user: &[u8], database: &[u8], password: &[u8]) -> Result<(), Error> {
+    if user.len() == 0 || str.find(user, 0).is_some() || str.find(database, 0).is_some() || str.find(password, 0).is_some() {
+        return Err(Error.InvalidInput)
+    }
+    Ok(())
+}
+
+async fn begin<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], user: &[u8], database: &[u8], password: &[u8], secure: bool, multi: bool, compress: bool) -> Result<Greeting, Error> {
+    if let Phase.Fresh = c.phase {} else { return Err(Error.State) }
+    validate(user, database, password)?
+    c.phase = Phase.Failed
+    let data = await receive(c, s, buf, false)?
+    let g = parse_greeting(data, secure, database.len() != 0, multi, compress)?
+    if secure {
+        let len = size(response(buf, &g, "", "", ""))?
+        await send(c, s, &mut buf[0..len])?
+    }
+    Ok(g)
+}
+
+pub async fn connect<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], user: &[u8], database: &[u8], password: &[u8] = "", multi_statements: bool = false, compress: bool = false) -> Result<(), Error> {
+    let g = await begin(c, s, buf, user, database, password, false, multi_statements, compress)?
+    await login(c, s, buf, g, user, database, password)
+}
+
+// The server greets us before the TLS handshake. Keep its challenge
+// and packet sequence across the upgrade. Consume the stream on error.
+pub async fn connect_tls<T: Stream>(c: &mut Client, raw: T, buf: &mut [u8], cfg: &tls.ClientConfig, user: &[u8], database: &[u8], password: &[u8] = "", multi_statements: bool = false, compress: bool = false) -> Result<tls.Conn<T>, Error> {
+    var s = raw
+    if !cfg.verify || cfg.host.len() == 0 {
+        s.close()
+        return Err(Error.InvalidInput)
+    }
+    let g = match await begin(c, &mut s, buf, user, database, password, true, multi_statements, compress) {
+        Ok(v) => v,
+        Err(e) => {
+            s.close()
+            return Err(e)
+        }
+    }
+    var secure = match await tls.connect_p256(s, cfg) {
+        Ok(v) => v,
+        Err(e) => return Err(Error.Tls(e)),
+    }
+    match await login(c, &mut secure, buf, g, user, database, password) {
+        Ok(_) => Ok(secure),
+        Err(e) => {
+            secure.close()
+            Err(e)
+        }
+    }
+}

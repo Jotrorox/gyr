@@ -1,0 +1,325 @@
+// Classic protocol, one exchange at a time on a caller-owned Stream.
+use std.bytes
+use std.tls
+use std.stream
+use std.stream.Stream
+
+pub enum Error {
+    Io(stream.Error),
+    Protocol,
+    RowConflict,
+    CheckpointConflict,
+    PendingSchema,
+    TooLarge,
+    InvalidInput,
+    State,
+    Index,
+    Value,
+    Timeout,
+    Busy,
+    Unsupported,
+    Compression,
+    RandomSource,
+    UnsupportedAuth,
+    UnsupportedBatch,
+    TlsRequired,
+    Tls(tls.Error),
+    Server(ServerError),
+}
+
+enum Phase { Fresh, Ready, Response, Columns, EndColumns, Rows, Binlog, Failed }
+
+// COM_STMT_PREPARE reports a two-byte column count.
+pub const MAX_BINARY_COLUMNS: usize = 65535
+
+pub struct Client {
+    phase: Phase,
+    thread_id: u32,
+    lease: Option<Lease>,
+    bulk: bool,
+    compressed: bool,
+    zip_seq: u8,
+    packed: [u8; >..<],
+    plain: [u8; >..<],
+    consumed: usize,
+    fetch_size: u32,
+    cursor_id: u32,
+    pending: Option<usize>,
+    long_index: usize,
+    active: Option<usize>,
+    cache: [CacheEntry; >..<],
+    clock: u64,
+    seq: u8,
+    rx: [u8; 8192],
+    at: usize,
+    end: usize,
+    multi: bool,
+    ps_multi: bool,
+    status: u16,
+    session: u64,
+    default_slot: Option<usize>,
+    slots: [Slot; >..<],
+    free: Option<usize>,
+    binary: bool,
+    columns: usize,
+    fields: [Field; >..<],
+}
+
+pub fn new() -> Client {
+    Client {
+        phase: Phase.Fresh,
+        thread_id: 0,
+        lease: None,
+        bulk: false,
+        compressed: false,
+        zip_seq: 0,
+        packed: [],
+        plain: [],
+        consumed: 0,
+        fetch_size: 0,
+        cursor_id: 0,
+        pending: None,
+        long_index: 0,
+        active: None,
+        cache: [],
+        clock: 0,
+        seq: 0,
+        rx: [0; 8192],
+        at: 0,
+        end: 0,
+        multi: false,
+        ps_multi: false,
+        status: 0,
+        session: 0,
+        default_slot: None,
+        slots: [],
+        free: None,
+        binary: false,
+        columns: 0,
+        fields: [],
+    }
+}
+
+pub fn ready(c: &Client) -> bool {
+    if let Phase.Ready = c.phase { return true }
+    false
+}
+
+pub fn in_transaction(c: &Client) -> bool { c.status & 1 != 0 }
+
+pub enum Event {
+    Column(Column),
+    Row(Row),
+    Done(Summary),
+}
+
+fn io(r: Result<(), stream.Error>) -> Result<(), Error> {
+    match r { Ok(_) => Ok(()), Err(e) => Err(Error.Io(e)) }
+}
+
+fn decode<T>(r: Result<T, bytes.Error>) -> Result<T, Error> {
+    match r { Ok(v) => Ok(v), Err(_) => Err(Error.Protocol) }
+}
+
+fn checked(r: Result<(), bytes.Error>) -> Result<(), Error> {
+    match r { Ok(_) => Ok(()), Err(_) => Err(Error.Protocol) }
+}
+
+fn size(r: Result<usize, bytes.Error>) -> Result<usize, Error> {
+    match r { Ok(n) => Ok(n), Err(_) => Err(Error.TooLarge) }
+}
+
+// Sequence numbers span both directions, including authentication and
+// continuation packets. Every command starts a new exchange at zero.
+// Read ahead only during commands. Authentication may switch the raw
+// stream to TLS, so it must stop at the exact end of each packet.
+async fn receive<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], buffered: bool = true) -> Result<&[u8], Error> {
+    if c.compressed { return await zip_receive(c, s, buf) }
+    var total: usize = 0
+    loop {
+        if c.at == c.end && buffered {
+            c.at = 0
+            c.end = match await s.read(&mut c.rx) {
+                Ok(0) => return Err(Error.Io(stream.Error.Closed)),
+                Ok(n) => n,
+                Err(e) => return Err(Error.Io(e)),
+            }
+        }
+        var word: u32 = 0
+        if c.end - c.at >= 4 {
+            word = bytes.get_u32le(&c.rx, c.at)
+            c.at += 4
+        } else {
+            var header: [u8; 4] = [0; 4]
+            let have = c.end - c.at
+            for i in 0..have { header[i] = c.rx[c.at + i] }
+            c.at = c.end
+            io(await stream.read_exact(s, &mut header[have..4]))?
+            word = bytes.get_u32le(&header, 0)
+        }
+        if (word >> 24) as u8 != c.seq { return Err(Error.Protocol) }
+        c.seq = c.seq +% 1
+        let n = (word & 0xFFFFFF) as usize
+        if n > buf.len() - total { return Err(Error.TooLarge) }
+        if n == 0 && total == 0 { return Err(Error.Protocol) }
+        // A complete packet already in the read buffer needs no copy.
+        if total == 0 && n <= c.end - c.at {
+            c.at += n
+            return Ok(&c.rx[c.at - n..c.at])
+        }
+        let have = n.min(c.end - c.at)
+        for i in 0..have { buf[total + i] = c.rx[c.at + i] }
+        c.at += have
+        io(await stream.read_exact(s, &mut buf[total + have..total + n]))?
+        total += n
+        if n != 0xFFFFFF { return Ok(&buf[0..total]) }
+    }
+}
+
+// The encoder reserves four bytes so small requests take a single write.
+async fn send<T: Stream>(c: &mut Client, s: &mut T, packet: &mut [u8]) -> Result<(), Error> {
+    var at: usize = 0
+    if c.compressed && c.seq == 0 { c.zip_seq = 0 }
+    loop {
+        let n = (packet.len() - at - 4).min(0xFFFFFF)
+        bytes.set_u32le(packet, at, n as u32)
+        packet[at + 3] = c.seq
+        c.seq = c.seq +% 1
+        if c.compressed {
+            await zip_send(c, s, &packet[at..at + 4 + n])?
+        } else {
+            io(await s.write(&packet[at..at + 4 + n]))?
+        }
+        if n != 0xFFFFFF { break }
+        // Reuse the tail of the fragment just written for the next header.
+        at += n
+    }
+    Ok(())
+}
+
+fn command(buf: &mut [u8], code: u8, data: &[u8]) -> Result<usize, bytes.Error> {
+    var w = bytes.writer(buf)
+    let _ = w.reserve(4)?
+    w.write_u8(code)?
+    w.write_bytes(data)?
+    Ok(w.written().len())
+}
+
+async fn start<T: Stream>(c: &mut Client, s: &mut T, packet: &mut [u8], binary: bool) -> Result<(), Error> {
+    // A cancelled or failed operation may have transferred a partial packet.
+    c.phase = Phase.Failed
+    c.seq = 0
+    await send(c, s, packet)?
+    c.fetch_size = 0
+    c.active = None
+    c.binary = binary
+    c.phase = Phase.Response
+    Ok(())
+}
+
+pub async fn query<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], sql: &[u8]) -> Result<(), Error> {
+    if !ready(c) { return Err(Error.State) }
+    let n = size(command(buf, 3, sql))?
+    await start(c, s, &mut buf[0..n], false)
+}
+
+fn failed_command(c: &mut Client, data: &[u8]) -> Error {
+    if let Some(i) = c.active { c.slots[i].signature = 0 }
+    match server_error(data, true) {
+        Ok(e) => {
+            c.phase = Phase.Ready
+            Error.Server(e)
+        }
+        Err(_) => Error.Protocol,
+    }
+}
+
+fn complete(c: &mut Client, summary: Summary) -> Result<Event, Error> {
+    let allowed = if c.binary { c.ps_multi } else { c.multi }
+    if summary.more && !allowed { return Err(Error.Protocol) }
+    c.status = summary.status
+    c.phase = if summary.more { Phase.Response } else { Phase.Ready }
+    Ok(Event.Done(summary))
+}
+
+// Column names and row values borrow the receive buffer until the next call.
+pub async fn next<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8]) -> Result<Event, Error> {
+    var phase = c.phase
+    match phase {
+        Phase.Response | Phase.Columns | Phase.EndColumns | Phase.Rows => {}
+        _ => return Err(Error.State),
+    }
+    c.phase = Phase.Failed
+    loop {
+        let data = await receive(c, s, buf)?
+        if data[0] == 0xFF { return Err(failed_command(c, data)) }
+        match phase {
+            Phase.Response => {
+                if data[0] == 0 { return complete(c, decode(ok_packet(data))?) }
+                // Also rejects unsolicited LOCAL INFILE (0xfb).
+                c.columns = decode(column_count(data))?
+                c.fields.clear()
+                if !c.fields.try_reserve(c.columns) { return Err(Error.TooLarge) }
+                phase = Phase.Columns
+            }
+            Phase.Columns => {
+                let col = decode(column(data, c.fields.len()))?
+                c.fields.push(Field { kind: col.kind, unsigned: col.flags & 32 != 0, start: 0, end: 0 })
+                c.phase = if c.fields.len() == c.columns { Phase.EndColumns } else { Phase.Columns }
+                return Ok(Event.Column(col))
+            }
+            Phase.EndColumns => {
+                let end = decode(eof_packet(data))?
+                if end.status & 64 != 0 {
+                    if c.fetch_size == 0 { return Err(Error.Protocol) }
+                    await fetch(c, s)?
+                } else {
+                    c.fetch_size = 0
+                }
+                phase = Phase.Rows
+            }
+            Phase.Rows => {
+                if data[0] == 0xFE && data.len() < 9 {
+                    let end = decode(eof_packet(data))?
+                    if c.fetch_size != 0 && end.status & 128 == 0 && end.status & 64 != 0 {
+                        await fetch(c, s)?
+                        continue
+                    }
+                    c.fetch_size = 0
+                    return complete(c, end)
+                }
+                let row = decode(read_row(data, c.binary, &mut c.fields))?
+                c.phase = Phase.Rows
+                return Ok(Event.Row(row))
+            }
+            _ => return Err(Error.State),
+        }
+    }
+}
+
+// Consume all remaining result sets, propagating errors in later statements.
+pub async fn drain<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8]) -> Result<(), Error> {
+    while !ready(c) { let _ = await next(c, s, buf)? }
+    Ok(())
+}
+
+pub async fn ping<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8]) -> Result<(), Error> {
+    if !ready(c) { return Err(Error.State) }
+    let n = size(command(buf, 14, ""))?
+    await start(c, s, &mut buf[0..n], false)?
+    match await next(c, s, buf)? {
+        Event.Done(summary) if !summary.more => Ok(()),
+        _ => {
+            c.phase = Phase.Failed
+            Err(Error.Protocol)
+        }
+    }
+}
+
+pub async fn terminate<T: Stream>(c: &mut Client, s: &mut T) -> Result<(), Error> {
+    if !ready(c) { return Err(Error.State) }
+    c.phase = Phase.Failed
+    c.seq = 0
+    var packet: [u8; 5] = [0, 0, 0, 0, 1]
+    await send(c, s, &mut packet)
+}

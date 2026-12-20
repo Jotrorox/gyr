@@ -1,0 +1,99 @@
+// One row per replication channel in the destination's selected database.
+// The revision check prevents concurrent consumers from committing stale work.
+use std.stream.Stream
+use std.str
+
+const CREATE_CHECKPOINTS: [u8] = "CREATE TABLE IF NOT EXISTS gyr_mysql_checkpoints(channel VARBINARY(128) PRIMARY KEY, flavor TINYINT UNSIGNED NOT NULL, position_text LONGBLOB NOT NULL, revision BIGINT UNSIGNED NOT NULL, pending_ddl BOOLEAN NOT NULL,pending_sql LONGBLOB,pending_position LONGBLOB) ENGINE=InnoDB"
+
+pub fn checkpoint(a: &Applier) -> Result<&GtidSet, Error> {
+    if a.failed || a.channel.len() == 0 { return Err(Error.State) }
+    Ok(&a.position)
+}
+
+pub async fn open_checkpoint<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: &mut [u8], channel: &[u8], seed: &GtidSet) -> Result<(), Error> {
+    if a.failed || a.owner != 0 || !ready(c) || in_transaction(c) || c.status & 2 == 0 || c.pending.is_some() { return Err(Error.State) }
+    if channel.len() == 0 || channel.len() > 128 { return Err(Error.InvalidInput) }
+    a.failed = true
+    await run(c, s, buf, &CREATE_CHECKPOINTS)?
+    var initial: [u8; >..] = []
+    append_gtids(seed, &mut initial)
+    let flavor: u64 = match seed.flavor { Flavor.MySQL => 0, Flavor.MariaDB => 1 }
+    let create = await prepare_cached(c, s, buf, "INSERT INTO gyr_mysql_checkpoints(channel,flavor,position_text,revision,pending_ddl) VALUES(?,?,?,0,0) ON DUPLICATE KEY UPDATE channel=channel")?
+    let args = [Param.Blob(channel), Param.UInt(flavor), Param.Blob(&initial)]
+    await execute(c, s, buf, &args, Some(create))?
+    let _ = await affected(c, s, buf)?
+    let select_row = await prepare_cached(c, s, buf, "SELECT flavor,position_text,revision,pending_ddl FROM gyr_mysql_checkpoints WHERE channel=?")?
+    let key = [Param.Blob(channel)]
+    await execute(c, s, buf, &key, Some(select_row))?
+    var found = false
+    var pending = false
+    var mismatch = false
+    var saved: [u8; >..] = []
+    loop {
+        match await next(c, s, buf)? {
+            Event.Column(_) => {}
+            Event.Row(r) => {
+                if found || r.count != 4 { return Err(Error.Protocol) }
+                found = true
+                match value(&r, 0)? { Value.UInt(v) => { mismatch = v != flavor }, _ => return Err(Error.Protocol) }
+                if let Some(text) = get(&r, 1)? { saved.extend(text) } else { return Err(Error.Protocol) }
+                match value(&r, 2)? { Value.UInt(v) => { a.revision = v }, _ => return Err(Error.Protocol) }
+                match value(&r, 3)? { Value.Int(v) => { pending = v != 0 }, _ => return Err(Error.Protocol) }
+            }
+            Event.Done(_) => break,
+        }
+    }
+    if !found || mismatch { return Err(Error.InvalidInput) }
+    if pending { return Err(Error.PendingSchema) }
+    load_gtids(&mut a.position, &saved, Some(seed.flavor))?
+    for b in channel { a.channel.push(b) }
+    await init_destination(a, c, s, buf)?
+    a.failed = false
+    Ok(())
+}
+
+// DDL can commit implicitly. Persist a guard before sending it so a
+// lost acknowledgement can never cause a silent replay on restart.
+async fn guard_schema<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: &mut [u8], sql: &[u8]) -> Result<(), Error> {
+    if a.channel.len() == 0 { return Ok(()) }
+    if a.pending.is_none() { return Err(Error.Unsupported) }
+    record_gtid(&mut a.position, a.pending.unwrap())?
+    var next_position: [u8; >..] = []
+    append_gtids(&a.position, &mut next_position)
+    let stmt = await prepare_cached(c, s, buf, "UPDATE gyr_mysql_checkpoints SET pending_ddl=1,pending_position=?,pending_sql=?,revision=revision+1 WHERE channel=? AND revision=? AND pending_ddl=0")?
+    let args = [Param.Blob(&next_position), Param.Blob(sql), Param.Blob(&a.channel), Param.UInt(a.revision)]
+    await execute(c, s, buf, &args, Some(stmt))?
+    if await affected(c, s, buf)? != 1 { return Err(Error.CheckpointConflict) }
+    a.revision += 1
+    Ok(())
+}
+
+async fn save_position<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: &mut [u8], ddl: bool) -> Result<(), Error> {
+    if a.channel.len() == 0 { return Ok(()) }
+    let id = match a.pending { Some(v) => v, None => return Err(Error.Unsupported) }
+    // A failed applier cannot expose staged state. Re-open from the
+    // destination after any error, including an uncertain COMMIT result.
+    if !ddl { record_gtid(&mut a.position, id)? }
+    var text: [u8; >..] = []
+    append_gtids(&a.position, &mut text)
+    let stmt = await prepare_cached(c, s, buf, "UPDATE gyr_mysql_checkpoints SET position_text=?,revision=revision+1,pending_ddl=0,pending_sql=NULL,pending_position=NULL WHERE channel=? AND revision=? AND pending_ddl=?")?
+    let args = [Param.Blob(&text), Param.Blob(&a.channel), Param.UInt(a.revision), Param.UInt(if ddl { 1 } else { 0 })]
+    await execute(c, s, buf, &args, Some(stmt))?
+    if await affected(c, s, buf)? != 1 { return Err(Error.CheckpointConflict) }
+    a.revision += 1
+    Ok(())
+}
+
+// Use only after inspecting a pending schema change and its revision
+// with all workers for this channel stopped.
+pub enum SchemaOutcome { Applied, Retry }
+
+pub async fn resolve_schema<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], channel: &[u8], revision: u64, outcome: SchemaOutcome) -> Result<(), Error> {
+    if !ready(c) || in_transaction(c) || c.status & 2 == 0 { return Err(Error.State) }
+    let stmt = await prepare_cached(c, s, buf, "UPDATE gyr_mysql_checkpoints SET position_text=IF(?,pending_position,position_text),pending_ddl=0,pending_sql=NULL,pending_position=NULL,revision=revision+1 WHERE channel=? AND revision=? AND pending_ddl=1")?
+    let applied: u64 = match outcome { SchemaOutcome.Applied => 1, SchemaOutcome.Retry => 0 }
+    let args = [Param.UInt(applied), Param.Blob(channel), Param.UInt(revision)]
+    await execute(c, s, buf, &args, Some(stmt))?
+    if await affected(c, s, buf)? != 1 { return Err(Error.CheckpointConflict) }
+    Ok(())
+}

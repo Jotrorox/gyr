@@ -1,0 +1,176 @@
+use mysql
+use std.bytes
+use std.stream
+use std.str
+use std.test.pipe
+
+const PREP_A: [u8] = "\x0C\0\0\x01\0\x07\0\0\0\0\0\0\0\0\0\0"
+const PREP_B: [u8] = "\x0C\0\0\x01\0\x08\0\0\0\0\0\0\0\0\0\0"
+const OK: [u8] = "\x07\0\0\x01\0\0\0\x02\0\0\0"
+
+#[test]
+fn independent_handles_and_slot_reuse() {
+    var c = mysql.new()
+    var other = mysql.new()
+    var buf: [u8; 256] = [0; 256]
+    var s: pipe.Pipe<256> = pipe.new(&LOGIN)
+    var peer: pipe.Pipe<256> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    mysql.connect(&mut other, &mut peer, &mut buf, "user", "db").block().unwrap()
+    peer.feed(&PREP_A)
+    let foreign = mysql.prepare_statement(&mut other, &mut peer, &mut buf, "SET @a=9").block().unwrap()
+    s.feed(&PREP_A)
+    let a = mysql.prepare_statement(&mut c, &mut s, &mut buf, "SET @a=1").block().unwrap()
+    s.feed(&PREP_B)
+    let b = mysql.prepare_statement(&mut c, &mut s, &mut buf, "SET @b=2").block().unwrap()
+    s.clear()
+    assert(mysql.execute(&mut c, &mut s, &mut buf, statement = Some(foreign)).block().is_err())
+    assert(mysql.close_statement(&mut c, &mut s, Some(foreign)).block().is_err())
+    assert(s.sent == 0)
+    for i in 0..4 {
+        let handle = if i % 2 == 0 { a } else { b }
+        s.clear()
+        s.feed(&OK)
+        mysql.execute(&mut c, &mut s, &mut buf, statement = Some(handle)).block().unwrap()
+        assert(s.sent == 14 && bytes.get_u32le(s.output(), 5) as usize == 7 + i % 2)
+        assert(mysql.close_statement(&mut c, &mut s, Some(a)).block().is_err())
+        mysql.drain(&mut c, &mut s, &mut buf).block().unwrap()
+    }
+    s.clear()
+    mysql.close_statement(&mut c, &mut s, Some(a)).block().unwrap()
+    assert(str.eq(s.output(), "\x05\0\0\0\x19\x07\0\0\0"))
+    assert(mysql.close_statement(&mut c, &mut s, Some(a)).block().is_err())
+    // The server can recycle an ID, just as the client recycles its slot.
+    s.feed(&PREP_A)
+    let replacement = mysql.prepare_statement(&mut c, &mut s, &mut buf, "SET @a=3").block().unwrap()
+    s.clear()
+    assert(mysql.execute(&mut c, &mut s, &mut buf, statement = Some(a)).block().is_err())
+    assert(s.sent == 0)
+    mysql.close_statement(&mut c, &mut s, Some(b)).block().unwrap()
+    mysql.close_statement(&mut c, &mut s, Some(replacement)).block().unwrap()
+    mysql.close_statement(&mut other, &mut peer, Some(foreign)).block().unwrap()
+}
+
+#[test]
+fn batch_boundaries_and_errors() {
+    var c = mysql.new()
+    var buf: [u8; 256] = [0; 256]
+    var s: pipe.Pipe<256> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db", multi_statements = true).block().unwrap()
+    assert(bytes.get_u32le(s.output(), 4) & 0x70000 == 0x70000)
+    s.clear()
+    let reads = s.reads
+    mysql.query(&mut c, &mut s, &mut buf, "SET @s=';'; SELECT 1; SET @t=2").block().unwrap()
+    assert(str.eq(&s.output()[5..s.sent], "SET @s=';'; SELECT 1; SET @t=2"))
+    // OK, one text result set ending with MORE_RESULTS, then a final OK.
+    s.feed(b"\x07\0\0\x01\0\0\0\x0B\0\0\0\x01\0\0\x02\x01\x17\0\0\x03\x03def\0\0\0\x01n\0\x0C?\0\x0B\0\0\0\x03\0\0\0\0\0\x05\0\0\x04\xFE\0\0\x0B\0\x02\0\0\x05\x011\x05\0\0\x06\xFE\0\0\x0B\0\x07\0\0\x07\0\0\0\x02\0\0\0")
+    var results: usize = 0
+    var rows: usize = 0
+    while !mysql.ready(&c) {
+        match mysql.next(&mut c, &mut s, &mut buf).block().unwrap() {
+            mysql.Event.Column(col) => assert(results == 1 && col.index == 0),
+            mysql.Event.Row(row) => {
+                assert(results == 1 && str.eq(mysql.get(&row, 0).unwrap().unwrap(), "1"))
+                rows += 1
+            }
+            mysql.Event.Done(summary) => {
+                results += 1
+                assert(summary.more == (results < 3))
+                if summary.more {
+                    assert(mysql.in_transaction(&c))
+                    assert(mysql.query(&mut c, &mut s, &mut buf, "overlap").block().is_err())
+                }
+            }
+        }
+    }
+    assert(results == 3 && rows == 1 && s.reads == reads + 1)
+    assert(!mysql.in_transaction(&c))
+    s.feed(b"\x07\0\0\x01\0\0\0\x0A\0\0\0\x0D\0\0\x02\xFF\x28\x04#42000oops")
+    mysql.query(&mut c, &mut s, &mut buf, "SET @n=1; oops; SELECT 1").block().unwrap()
+    match mysql.drain(&mut c, &mut s, &mut buf).block() {
+        Err(mysql.Error.Server(e)) => assert(e.code == 1064 && mysql.ready(&c)),
+        _ => assert(false),
+    }
+    s.feed(&OK)
+    mysql.ping(&mut c, &mut s, &mut buf).block().unwrap()
+}
+
+#[test]
+fn batch_requires_negotiation() {
+    var c = mysql.new()
+    var buf: [u8; 256] = [0; 256]
+    var s: pipe.Pipe<256> = pipe.new(b"I\0\0\0\x0A8.4.0\0\x01\0\0\0abcdefgh\0\xFF\xFF-\x02\0\xFC\xFF\x15\0\0\0\0\0\0\0\0\0\0ijklmnopqrst\0mysql_native_password\0")
+    match mysql.connect(&mut c, &mut s, &mut buf, "user", "db", multi_statements = true).block() {
+        Err(mysql.Error.UnsupportedBatch) => assert(s.sent == 0),
+        _ => assert(false),
+    }
+}
+
+// Build the wide result in memory so the test needs no live server.
+struct Replay { input: bytes.Reader }
+
+async fn read(s: &mut Replay, out: &mut [u8]) -> Result<usize, stream.Error> {
+    await s.input.read(out)
+}
+
+async fn write(s: &mut Replay, data: &[u8]) -> Result<(), stream.Error> { Ok(()) }
+
+fn close(s: &mut Replay) {}
+
+fn packet(w: &mut bytes.Writer, seq: u8, data: &[u8]) {
+    w.write_u32le(data.len() as u32 | (seq as u32) << 24).unwrap()
+    w.write_bytes(data).unwrap()
+}
+
+fn definitions(w: &mut bytes.Writer) {
+    var seq: u8 = 2
+    for _ in 0..513 {
+        packet(w, seq, "\x03def\0\0\0\x01n\0\x0C?\0\x0B\0\0\0\x03\0\0\0\0\0")
+        seq = seq +% 1
+    }
+    packet(w, seq, b"\xFE\0\0\x02\0")
+}
+
+#[test]
+fn wide_binary_rows_and_following_result() {
+    var c = mysql.new()
+    var buf: [u8; 4096] = [0; 4096]
+    var s = Replay { input: bytes.reader(&LOGIN) }
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db", multi_statements = true).block().unwrap()
+    var data: [u8; 20000] = [0; 20000]
+    var w = bytes.writer(&mut data)
+    packet(&mut w, 1, "\0\x07\0\0\0\x01\x02\0\0\0\0\0")
+    definitions(&mut w)
+    s.input = bytes.reader(w.written())
+    let stmt = mysql.prepare_statement(&mut c, &mut s, &mut buf, "CALL wide()").block().unwrap()
+    w = bytes.writer(&mut data)
+    packet(&mut w, 1, b"\xFC\x01\x02")
+    definitions(&mut w)
+    var row: [u8; 2114] = [0; 2114]
+    // 65 bitmap bytes. Column 256 is NULL.
+    row[33] = 4
+    for i in 0..512 { bytes.set_u32le(&mut row, 66 + 4 * i, i as u32) }
+    packet(&mut w, 4, &row)
+    packet(&mut w, 5, b"\xFE\0\0\x0A\0")
+    packet(&mut w, 6, "\0\0\0\x02\0\0\0")
+    s.input = bytes.reader(w.written())
+    mysql.execute(&mut c, &mut s, &mut buf, statement = Some(stmt)).block().unwrap()
+    for i in 0..513 {
+        match mysql.next(&mut c, &mut s, &mut buf).block().unwrap() {
+            mysql.Event.Column(col) => assert(col.index == i),
+            _ => assert(false),
+        }
+    }
+    match mysql.next(&mut c, &mut s, &mut buf).block().unwrap() {
+        mysql.Event.Row(r) => {
+            assert(r.count == 513 && mysql.get(&r, 256).unwrap().is_none())
+            assert(bytes.get_u32le(mysql.get(&r, 512).unwrap().unwrap(), 0) == 511)
+            assert(bytes.get_u32le(mysql.get(&r, 255).unwrap().unwrap(), 0) == 255)
+            assert(bytes.get_u32le(mysql.get(&r, 257).unwrap().unwrap(), 0) == 256)
+        }
+        _ => assert(false),
+    }
+    mysql.drain(&mut c, &mut s, &mut buf).block().unwrap()
+    assert(s.input.is_done() && mysql.ready(&c))
+    mysql.close_statement(&mut c, &mut s, Some(stmt)).block().unwrap()
+}

@@ -1,0 +1,11 @@
+[project]
+name = "mysql_bench"
+
+[target]
+host = "native"
+
+[std]
+features = { net = ["tls"] }
+
+[deps]
+mysql = { path = "../../lib/mysql" }

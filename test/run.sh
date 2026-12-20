@@ -565,8 +565,10 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	run invoice:pdf "$OUT/gyr" check --locked "$root/examples/invoice"
 	run unicode:pdf "$OUT/gyr" check --locked "$root/examples/pdf_unicode"
 	run variations:pdf "$OUT/gyr" check --locked "$root/examples/pdf_variations"
-	# PostgreSQL protocol tests, plus a private cluster when the server
-	# tools are installed. QUIC uses loopback and bundled test identities.
+	# Database protocol fixtures and private servers when installed.
+	run gyr_test:mysql "$OUT/gyr" test --locked "$root/lib/mysql/tests"
+	run bench:mysql "$OUT/gyr" run --locked "$root/bench/mysql"
+	posix "uses mariadbd or mysqld" mysql sh "$root/test/mysql/run.sh" "$OUT/gyr" "$root"
 	run gyr_test:postgres "$OUT/gyr" test --locked "$root/lib/postgres/tests"
 	posix "uses initdb and pg_ctl" postgres sh "$root/test/postgres/run.sh" "$OUT/gyr" "$root"
 	run quic sh "$root/lib/quic/tests/run.sh" "$OUT/gyr"

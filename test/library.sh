@@ -12,6 +12,7 @@ export GYR_STD="$root/std" GYR_LIB="$root/lib"
 "$gyr" lib list >out
 grep -q '^mqtt ' out
 "$gyr" lib search DATABASE --json >out
+grep -q '"name":"mysql"' out
 grep -q '"name":"postgres"' out
 "$gyr" lib info postgres --json >out
 grep -Fq '"features":["net.tls"]' out

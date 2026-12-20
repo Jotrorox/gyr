@@ -1,0 +1,196 @@
+use std.stream.Stream
+use std.stream
+use std.str
+use hal.timer
+use os.socket.tcp
+use std.tls
+
+pub async fn run<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], sql: &[u8]) -> Result<(), Error> {
+    await query(c, s, buf, sql)?
+    await drain(c, s, buf)
+}
+
+// A timeout cancels local I/O. Its position on the wire is unknown.
+pub async fn run_timeout<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], sql: &[u8], limit: Duration) -> Result<(), Error> {
+    if !ready(c) { return Err(Error.State) }
+    let result: Result<(), Error> = select {
+        r = run(c, s, buf, sql) => r,
+        _ = timer.after(limit) => {
+            c.phase = Phase.Failed
+            Err(Error.Timeout)
+        }
+    }
+    result
+}
+
+pub async fn next_timeout<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], limit: Duration) -> Result<Event, Error> {
+    let result: Result<Event, Error> = select {
+        r = next(c, s, buf) => r,
+        _ = timer.after(limit) => {
+            c.phase = Phase.Failed
+            Err(Error.Timeout)
+        }
+    }
+    result
+}
+
+pub fn connection_id(c: &Client) -> u32 { c.thread_id }
+
+// Use a separate authenticated connection to the same server. Do not
+// submit another command on the target until both exchanges finish.
+pub async fn cancel<T: Stream>(control: &mut Client, s: &mut T, buf: &mut [u8], target: u32) -> Result<(), Error> {
+    if target == 0 || target == control.thread_id { return Err(Error.InvalidInput) }
+    var sql: [u8; >..] = []
+    sql.extend("KILL QUERY ")
+    str.push_u32(&mut sql, target)
+    await run(control, s, buf, &sql)
+}
+
+pub async fn transaction<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8]) -> Result<(), Error> {
+    if in_transaction(c) { return Err(Error.State) }
+    await run(c, s, buf, "START TRANSACTION")
+}
+
+pub async fn commit<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8]) -> Result<(), Error> {
+    await run(c, s, buf, "COMMIT")
+}
+
+pub async fn rollback<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8]) -> Result<(), Error> {
+    await run(c, s, buf, "ROLLBACK")
+}
+
+pub enum Savepoint { Create, Rollback, Release }
+
+pub async fn savepoint<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], action: Savepoint, name: &[u8]) -> Result<(), Error> {
+    if !in_transaction(c) { return Err(Error.State) }
+    if name.len() == 0 || name.len() > 64 { return Err(Error.InvalidInput) }
+    var sql: [u8; >..] = []
+    match action {
+        Savepoint.Create => sql.extend("SAVEPOINT "),
+        Savepoint.Rollback => sql.extend("ROLLBACK TO SAVEPOINT "),
+        Savepoint.Release => sql.extend("RELEASE SAVEPOINT "),
+    }
+    sql.push(96)
+    for b in name {
+        if b == 0 { return Err(Error.InvalidInput) }
+        if b == 96 { sql.push(96) }
+        sql.push(b)
+    }
+    sql.push(96)
+    await run(c, s, buf, &sql)
+}
+
+fn forget(c: &mut Client) {
+    c.slots.clear()
+    c.cache.clear()
+    c.fields.clear()
+    c.default_slot = None
+    c.active = None
+    c.pending = None
+    c.free = None
+    c.fetch_size = 0
+    c.clock = 0
+    c.session = 0
+}
+
+// COM_RESET_CONNECTION closes prepared statements and rolls back an
+// open transaction. Explicitly restore the requested default schema.
+pub async fn reset<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], database: &[u8] = "") -> Result<(), Error> {
+    if !ready(c) { return Err(Error.State) }
+    if str.find(database, 0).is_some() { return Err(Error.InvalidInput) }
+    let n = size(command(buf, 31, ""))?
+    await start(c, s, &mut buf[0..n], false)?
+    let _ = await affected(c, s, buf)?
+    forget(c)
+    if database.len() != 0 {
+        let len = size(command(buf, 2, database))?
+        await start(c, s, &mut buf[0..len], false)?
+        let _ = await affected(c, s, buf)?
+    }
+    Ok(())
+}
+
+pub struct Endpoint {
+    pub host: &[u8],
+    pub port: u16,
+    pub user: &[u8],
+    pub database: &[u8],
+    pub password: &[u8],
+}
+
+fn fresh(c: &mut Client) {
+    forget(c)
+    c.thread_id = 0
+    c.status = 0
+    c.lease = None
+    c.binary = false
+    c.bulk = false
+    c.compressed = false
+    c.multi = false
+    c.ps_multi = false
+    c.at = 0
+    c.end = 0
+    c.seq = 0
+    c.plain.clear()
+    c.consumed = 0
+    c.phase = Phase.Fresh
+}
+
+// Probe only at a session boundary. Never replay a command after writing
+// any part of it. The caller must expect loss of session-local state.
+async fn probe<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8]) -> Result<bool, Error> {
+    if !ready(c) || in_transaction(c) || c.status & 2 == 0 || c.pending.is_some() { return Err(Error.State) }
+    match await ping(c, s, buf) {
+        Ok(_) => Ok(true),
+        Err(Error.Io(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn ensure_tcp(c: &mut Client, raw: tcp.TcpStream, buf: &mut [u8], ep: &Endpoint) -> Result<tcp.TcpStream, Error> {
+    var s = raw
+    match await probe(c, &mut s, buf) {
+        Ok(true) => return Ok(s),
+        Err(e) => {
+            c.phase = Phase.Failed
+            s.close()
+            return Err(e)
+        }
+        Ok(false) => s.close(),
+    }
+    let multi = c.multi
+    let compress = c.compressed
+    fresh(c)
+    var replacement = match await tcp.connect_host(ep.host, ep.port) {
+        Ok(conn) => conn,
+        Err(_) => return Err(Error.Io(stream.Error.Closed)),
+    }
+    match await connect(c, &mut replacement, buf, ep.user, ep.database, ep.password, multi, compress) {
+        Ok(_) => Ok(replacement),
+        Err(e) => {
+            replacement.close()
+            Err(e)
+        }
+    }
+}
+
+pub async fn ensure_tls(c: &mut Client, raw: tls.Conn<tcp.TcpStream>, buf: &mut [u8], ep: &Endpoint, cfg: &tls.ClientConfig) -> Result<tls.Conn<tcp.TcpStream>, Error> {
+    var s = raw
+    match await probe(c, &mut s, buf) {
+        Ok(true) => return Ok(s),
+        Err(e) => {
+            c.phase = Phase.Failed
+            s.close()
+            return Err(e)
+        }
+        Ok(false) => s.close(),
+    }
+    let multi = c.multi
+    let compress = c.compressed
+    fresh(c)
+    let replacement = match await tcp.connect_host(ep.host, ep.port) {
+        Ok(conn) => conn,
+        Err(_) => return Err(Error.Io(stream.Error.Closed)),
+    }
+    await connect_tls(c, replacement, buf, cfg, ep.user, ep.database, ep.password, multi, compress)
+}

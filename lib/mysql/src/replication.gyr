@@ -1,0 +1,74 @@
+// File/position replication. Use a dedicated authenticated connection.
+// raw contains the complete v4 event, including any checksum trailer.
+use std.stream.Stream
+use std.bytes
+use std.math.crc32
+use std.str
+
+pub struct BinlogEvent {
+    pub timestamp: u32,
+    pub kind: u8,
+    pub server_id: u32,
+    pub next_position: u32,
+    pub flags: u16,
+    pub raw: &[u8],
+}
+
+pub fn checksum_ok(event: &BinlogEvent) -> bool {
+    let n = event.raw.len()
+    if n < 23 { return false }
+    let crc = crc32.update(0xFFFFFFFF, &event.raw[0..n - 4]) ^ 0xFFFFFFFF
+    crc == bytes.get_u32le(event.raw, n - 4)
+}
+
+pub async fn binlog<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], file: &[u8], position: u32, replica_id: u32, follow: bool = true) -> Result<(), Error> {
+    if !ready(c) || in_transaction(c) { return Err(Error.State) }
+    if replica_id == 0 || position < 4 || str.find(file, 0).is_some() { return Err(Error.InvalidInput) }
+    if buf.len() < 15 || file.len() > buf.len() - 15 { return Err(Error.TooLarge) }
+    await run(c, s, buf, "SET @master_binlog_checksum='CRC32'")?
+    buf[4] = 0x12
+    bytes.set_u32le(buf, 5, position)
+    bytes.set_u16le(buf, 9, if follow { 0 } else { 1 })
+    bytes.set_u32le(buf, 11, replica_id)
+    for i in 0..file.len() { buf[15 + i] = file[i] }
+    await start(c, s, &mut buf[0..15 + file.len()], false)?
+    c.phase = Phase.Binlog
+    Ok(())
+}
+
+pub async fn next_binlog<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8]) -> Result<Option<BinlogEvent>, Error> {
+    if let Phase.Binlog = c.phase {} else { return Err(Error.State) }
+    c.phase = Phase.Failed
+    let data = await receive(c, s, buf)?
+    if data[0] == 0xFF { return Err(Error.Server(decode(server_error(data, true))?)) }
+    if data[0] == 0xFE && data.len() < 9 { return Ok(None) }
+    if data[0] != 0 || data.len() < 20 { return Err(Error.Protocol) }
+    let raw = &data[1..data.len()]
+    if bytes.get_u32le(raw, 9) as usize != raw.len() { return Err(Error.Protocol) }
+    c.phase = Phase.Binlog
+    Ok(Some(BinlogEvent { timestamp: bytes.get_u32le(raw, 0), kind: raw[4], server_id: bytes.get_u32le(raw, 5), next_position: bytes.get_u32le(raw, 13), flags: bytes.get_u16le(raw, 17), raw: raw }))
+}
+
+// A ROTATE_EVENT carries its own position and the name of the next file.
+// The caller supplies the checksum mode from the format description.
+pub fn rotation(event: &BinlogEvent, crc32_enabled: bool) -> Result<(&[u8], u32), Error> {
+    if event.kind != 4 { return Err(Error.InvalidInput) }
+    var end = event.raw.len()
+    if crc32_enabled {
+        if !checksum_ok(event) { return Err(Error.Protocol) }
+        end -= 4
+    }
+    if end <= 27 { return Err(Error.Protocol) }
+    let position = bytes.get_u64le(event.raw, 19)
+    let name = &event.raw[27..end]
+    if position < 4 || position > 0xFFFFFFFF || str.find(name, 0).is_some() { return Err(Error.Protocol) }
+    Ok((name, position as u32))
+}
+
+fn event_body(event: &BinlogEvent, crc: bool) -> Result<&[u8], Error> {
+    let n = event.raw.len()
+    if n < 19 || event.kind != event.raw[4] || bytes.get_u32le(event.raw, 9) as usize != n { return Err(Error.Protocol) }
+    if !crc { return Ok(&event.raw[19..n]) }
+    if !checksum_ok(event) { return Err(Error.Protocol) }
+    Ok(&event.raw[19..n - 4])
+}

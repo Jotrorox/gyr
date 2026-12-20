@@ -1,0 +1,90 @@
+// Compressed frames form a byte stream. One may span several ordinary
+// packets or end partway through a four-byte header.
+use std.bytes
+use std.stream
+use std.stream.Stream
+use std.encoding.flate
+
+fn deflate_frame(src: &[u8], out: &mut [u8; >..<]) {
+    var z: flate.Deflater<1024> = flate.Deflater.new()
+    let _ = flate.zlib_compress(&mut z, src, out, 1)
+}
+
+async fn zip_send<T: Stream>(c: &mut Client, s: &mut T, packet: &[u8]) -> Result<(), Error> {
+    var at: usize = 0
+    while at < packet.len() {
+        let n = (packet.len() - at).min(0xFFFFFF)
+        let src = &packet[at..at + n]
+        c.packed.clear()
+        if !c.packed.try_reserve(n * 2 + 128) { return Err(Error.TooLarge) }
+        for _ in 0..7 { c.packed.push(0) }
+        if n >= 64 { deflate_frame(src, &mut c.packed) }
+        var original: usize = n
+        if n < 64 || c.packed.len() - 7 >= n {
+            original = 0
+            c.packed.clear()
+            for _ in 0..7 { c.packed.push(0) }
+            c.packed.extend(src)
+        }
+        let length = c.packed.len() - 7
+        bytes.set_u32le(&mut c.packed, 0, length as u32)
+        c.packed[3] = c.zip_seq
+        bytes.set_u16le(&mut c.packed, 4, (original & 65535) as u16)
+        c.packed[6] = (original >> 16) as u8
+        c.zip_seq = c.zip_seq +% 1
+        io(await s.write(&c.packed))?
+        at += n
+    }
+    Ok(())
+}
+
+async fn inflate_frame<T: Stream>(c: &mut Client, s: &mut T) -> Result<(), Error> {
+    var h: [u8; 7] = [0; 7]
+    io(await stream.read_exact(s, &mut h))?
+    if h[3] != c.zip_seq { return Err(Error.Protocol) }
+    c.zip_seq = c.zip_seq +% 1
+    let n = (bytes.get_u32le(&h, 0) & 0xFFFFFF) as usize
+    let want = (bytes.get_u32le(&h, 3) >> 8) as usize
+    if n == 0 { return Err(Error.Compression) }
+    c.consumed = 0
+    c.plain.clear()
+    c.packed.clear()
+    if !c.plain.try_reserve(n.max(want)) || !c.packed.try_reserve(n) { return Err(Error.TooLarge) }
+    if want == 0 {
+        for _ in 0..n { c.plain.push(0) }
+        return io(await stream.read_exact(s, &mut c.plain))
+    }
+    for _ in 0..n { c.packed.push(0) }
+    io(await stream.read_exact(s, &mut c.packed))?
+    match flate.zlib_decompress(&c.packed, &mut c.plain, want) {
+        Ok(actual) if actual == want => Ok(()),
+        _ => Err(Error.Compression),
+    }
+}
+
+async fn zip_exact<T: Stream>(c: &mut Client, s: &mut T, out: &mut [u8]) -> Result<(), Error> {
+    var at: usize = 0
+    while at < out.len() {
+        if c.consumed == c.plain.len() { await inflate_frame(c, s)? }
+        let n = (out.len() - at).min(c.plain.len() - c.consumed)
+        for i in 0..n { out[at + i] = c.plain[c.consumed + i] }
+        c.consumed += n
+        at += n
+    }
+    Ok(())
+}
+
+async fn zip_receive<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8]) -> Result<&[u8], Error> {
+    var total: usize = 0
+    loop {
+        var h: [u8; 4] = [0; 4]
+        await zip_exact(c, s, &mut h)?
+        // The compressed envelope supplies the sequence numbers.
+        let n = (bytes.get_u32le(&h, 0) & 0xFFFFFF) as usize
+        if n > buf.len() - total { return Err(Error.TooLarge) }
+        await zip_exact(c, s, &mut buf[total..total + n])?
+        total += n
+        if total == 0 { return Err(Error.Protocol) }
+        if n != 0xFFFFFF { return Ok(&buf[0..total]) }
+    }
+}

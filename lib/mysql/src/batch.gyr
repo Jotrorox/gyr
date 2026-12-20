@@ -1,0 +1,164 @@
+use std.bytes
+use std.str
+use std.stream.Stream
+
+struct CacheEntry {
+    sql: [u8; ..1024],
+    handle: Statement,
+    used: u64,
+}
+
+// Least recently used first on eviction. An explicitly closed handle
+// is a vacant entry. Only statements requested here can be evicted.
+pub async fn prepare_cached<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], sql: &[u8], capacity: usize = 16) -> Result<Statement, Error> {
+    if !ready(c) || c.pending.is_some() { return Err(Error.State) }
+    if capacity == 0 || sql.len() > 1024 { return Err(Error.InvalidInput) }
+    c.clock = c.clock +% 1
+    var oldest: usize = 0
+    var vacant = false
+    for i in 0..c.cache.len() {
+        let stmt = c.cache[i].handle
+        if lookup(c, Some(stmt)).is_err() {
+            oldest = i
+            vacant = true
+        } else if str.eq(&c.cache[i].sql, sql) {
+            c.cache[i].used = c.clock
+            return Ok(stmt)
+        } else if !vacant && c.cache[i].used < c.cache[oldest].used {
+            oldest = i
+        }
+    }
+    let replace = vacant || c.cache.len() >= capacity
+    if replace && !vacant { await close_statement(c, s, Some(c.cache[oldest].handle))? }
+    if !replace && !c.cache.try_reserve(1) { return Err(Error.TooLarge) }
+    let stmt = await prepare_statement(c, s, buf, sql)?
+    var entry = CacheEntry { sql: [], handle: stmt, used: c.clock }
+    for b in sql { entry.sql.push(b) }
+    if replace { c.cache[oldest] = entry } else { c.cache.push(entry) }
+    Ok(stmt)
+}
+
+async fn fetch<T: Stream>(c: &mut Client, s: &mut T) -> Result<(), Error> {
+    var p: [u8; 13] = [0; 13]
+    p[4] = 0x1C
+    bytes.set_u32le(&mut p, 5, c.cursor_id)
+    bytes.set_u32le(&mut p, 9, c.fetch_size)
+    c.seq = 0
+    await send(c, s, &mut p)
+}
+
+// COM_STMT_SEND_LONG_DATA has no response. Execute with LongBlob in
+// this position after the final chunk, or close the statement to abort.
+pub async fn blob_chunk<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], stmt: Statement, index: usize, data: &[u8]) -> Result<(), Error> {
+    let i = lookup(c, Some(stmt))?
+    if index >= c.slots[i].params { return Err(Error.Index) }
+    if let Some(owner) = c.pending {
+        if owner != i || c.long_index != index { return Err(Error.State) }
+    }
+    if buf.len() < 11 || data.len() > buf.len() - 11 { return Err(Error.TooLarge) }
+    buf[4] = 0x18
+    bytes.set_u32le(buf, 5, c.slots[i].id)
+    bytes.set_u16le(buf, 9, index as u16)
+    for k in 0..data.len() { buf[11 + k] = data[k] }
+    c.phase = Phase.Failed
+    c.seq = 0
+    await send(c, s, &mut buf[0..11 + data.len()])?
+    c.pending = Some(i)
+    c.long_index = index
+    c.phase = Phase.Ready
+    Ok(())
+}
+
+pub fn supports_bulk(c: &Client) -> bool { c.bulk }
+
+fn bulk_packet(buf: &mut [u8], id: u32, width: usize, args: &[Param]) -> Result<usize, bytes.Error> {
+    var w = bytes.writer(buf)
+    let _ = w.reserve(4)?
+    w.write_u8(0xFA)?
+    w.write_u32le(id)?
+    w.write_u16le(128)?
+    for i in 0..width {
+        var kind: u16 = 6
+        var j = i
+        while j < args.len() {
+            let k = param_kind(args[j])
+            if k != 6 {
+                if kind != 6 && kind != k { return Err(bytes.Error.Tag) }
+                kind = k
+            }
+            j += width
+        }
+        w.write_u16le(kind)?
+    }
+    for p in args {
+        if let Param.Null = p { w.write_u8(1)? } else {
+            w.write_u8(0)?
+            param_data(&mut w, p)?
+        }
+    }
+    Ok(w.written().len())
+}
+
+// Flat, row-major parameters. MariaDB can execute the entire batch in
+// one round trip. Other servers reuse the same prepared statement.
+pub async fn execute_many<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], stmt: Statement, args: &[Param]) -> Result<u64, Error> {
+    let i = lookup(c, Some(stmt))?
+    let width = c.slots[i].params
+    if width == 0 || args.len() % width != 0 || c.pending.is_some() { return Err(Error.InvalidInput) }
+    for p in args {
+        if let Param.LongBlob = p { return Err(Error.InvalidInput) }
+    }
+    if c.bulk && args.len() > width {
+        if let Ok(n) = bulk_packet(buf, c.slots[i].id, width, args) {
+            c.slots[i].signature = 0
+            await start(c, s, &mut buf[0..n], true)?
+            return await affected(c, s, buf)
+        }
+    }
+    var total: u64 = 0
+    var pos: usize = 0
+    while pos < args.len() {
+        await execute(c, s, buf, &args[pos..pos + width], Some(stmt))?
+        let count = await affected(c, s, buf)?
+        if count > 0xFFFFFFFFFFFFFFFF - total { return Err(Error.TooLarge) }
+        total += count
+        pos += width
+    }
+    Ok(total)
+}
+
+async fn affected<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8]) -> Result<u64, Error> {
+    match await next(c, s, buf)? {
+        Event.Done(summary) if !summary.more => Ok(summary.affected_rows),
+        _ => {
+            await drain(c, s, buf)?
+            Err(Error.Protocol)
+        }
+    }
+}
+
+// The prefix is trusted SQL ending in VALUES. Only placeholders are generated.
+pub async fn insert_many<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], prefix: &[u8], width: usize, args: &[Param]) -> Result<u64, Error> {
+    if !ready(c) || c.pending.is_some() { return Err(Error.State) }
+    if width == 0 || args.len() == 0 || args.len() > 65535 || args.len() % width != 0 { return Err(Error.InvalidInput) }
+    let suffix = 2 * args.len() + 2 * (args.len() / width) - 1
+    if buf.len() < suffix + 5 || prefix.len() > buf.len() - suffix - 5 { return Err(Error.TooLarge) }
+    for p in args {
+        if let Param.LongBlob = p { return Err(Error.InvalidInput) }
+    }
+    var sql: [u8; >..] = []
+    if !sql.try_reserve(prefix.len() + suffix) { return Err(Error.TooLarge) }
+    sql.extend(prefix)
+    for i in 0..args.len() {
+        if i % width == 0 {
+            if i != 0 { sql.push(b',') }
+            sql.push(b'(')
+        } else { sql.push(b',') }
+        sql.push(b'?')
+        if (i + 1) % width == 0 { sql.push(b')') }
+    }
+    let stmt = await prepare_statement(c, s, buf, &sql)?
+    let result = await execute_many(c, s, buf, stmt, args)
+    if ready(c) { await close_statement(c, s, Some(stmt))? }
+    result
+}

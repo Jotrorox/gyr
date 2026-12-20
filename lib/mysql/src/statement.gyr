@@ -1,0 +1,216 @@
+// Statement handles identify a live slot in a single session. Closing a
+// statement invalidates every copy of its handle before reusing the slot.
+use os.sys
+use std.bytes
+use std.encoding.num
+use std.stream.Stream
+
+pub struct Statement {
+    session: u64,
+    index: usize,
+    generation: u64,
+    pub params: usize,
+}
+
+struct Slot {
+    id: u32,
+    params: usize,
+    generation: u64,
+    next_free: Option<usize>,
+    signature: u64,
+}
+
+fn lookup(c: &Client, selected: Option<Statement>) -> Result<usize, Error> {
+    if !ready(c) { return Err(Error.State) }
+    let stmt = match selected {
+        Some(v) => v,
+        None => return match c.default_slot { Some(i) => Ok(i), None => Err(Error.State) },
+    }
+    if stmt.session != c.session || stmt.index >= c.slots.len() || c.slots[stmt.index].generation != stmt.generation {
+        return Err(Error.State)
+    }
+    Ok(stmt.index)
+}
+
+pub enum Param {
+    Null,
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+    Text(&[u8]),
+    Blob(&[u8]),
+    LongBlob,
+}
+
+fn put_string(w: &mut bytes.Writer, data: &[u8]) -> Result<(), bytes.Error> {
+    let n = data.len()
+    if n < 251 {
+        w.write_u8(n as u8)?
+    } else if n <= 65535 {
+        w.write_u8(0xFC)?
+        w.write_u16le(n as u16)?
+    } else if n <= 0xFFFFFF {
+        w.write_u8(0xFD)?
+        w.write_u16le((n & 65535) as u16)?
+        w.write_u8((n >> 16) as u8)?
+    } else {
+        w.write_u8(0xFE)?
+        w.write_u64le(n as u64)?
+    }
+    w.write_bytes(data)
+}
+
+fn param_kind(p: Param) -> u16 {
+    match p {
+        Param.Null => 6,
+        Param.Int(_) => 8,
+        Param.UInt(_) => 0x8008,
+        Param.Float(_) => 5,
+        Param.Text(_) => 253,
+        Param.Blob(_) | Param.LongBlob => 252,
+    }
+}
+
+fn param_data(w: &mut bytes.Writer, p: Param) -> Result<(), bytes.Error> {
+    match p {
+        Param.Null | Param.LongBlob => Ok(()),
+        Param.Int(v) => w.write_i64le(v),
+        Param.UInt(v) => w.write_u64le(v),
+        Param.Float(v) => w.write_u64le(num.to_bits(v)),
+        Param.Text(v) => put_string(w, v),
+        Param.Blob(v) => put_string(w, v),
+    }
+}
+
+// Three bits per type, exact rather than hashed. Larger parameter lists
+// always send their descriptors. Zero means no reusable types.
+fn signature(params: &[Param]) -> u64 {
+    if params.len() > 21 { return 0 }
+    var key: u64 = 0
+    for p in params {
+        let code: u64 = match p {
+            Param.Null => 1,
+            Param.Int(_) => 2,
+            Param.UInt(_) => 3,
+            Param.Float(_) => 4,
+            Param.Text(_) => 5,
+            Param.Blob(_) | Param.LongBlob => 6,
+        }
+        key = (key << 3) | code
+    }
+    key
+}
+
+fn bind(buf: &mut [u8], id: u32, params: &[Param], reuse: bool, cursor: bool) -> Result<usize, bytes.Error> {
+    if buf.len() < 14 { return Err(bytes.Error.Short) }
+    buf[4] = 0x17
+    bytes.set_u32le(buf, 5, id)
+    buf[9] = if cursor { 1 } else { 0 }
+    bytes.set_u32le(buf, 10, 1)
+    if params.len() == 0 { return Ok(14) }
+    var w = bytes.writer(&mut buf[14..buf.len()])
+    let bitmap = w.reserve((params.len() + 7) / 8)?
+    w.write_u8(if reuse { 0 } else { 1 })?
+    for i in 0..params.len() {
+        if let Param.Null = params[i] { w.written_mut()[bitmap + i / 8] |= 1 << (i % 8) }
+        if !reuse { w.write_u16le(param_kind(params[i]))? }
+    }
+    for p in params { param_data(&mut w, p)? }
+    Ok(14 + w.written().len())
+}
+
+async fn metadata<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], count: usize) -> Result<(), Error> {
+    if count == 0 { return Ok(()) }
+    for i in 0..count {
+        let data = await receive(c, s, buf)?
+        let _ = decode(column(data, i))?
+    }
+    let data = await receive(c, s, buf)?
+    let _ = decode(eof_packet(data))?
+    Ok(())
+}
+
+pub async fn prepare_statement<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], sql: &[u8]) -> Result<Statement, Error> {
+    if !ready(c) { return Err(Error.State) }
+    if c.free.is_none() && !c.slots.try_reserve(1) { return Err(Error.TooLarge) }
+    if c.slots.len() == 0 {
+        var tag: [u8; 8] = [0; 8]
+        if sys.try_random(&mut tag).is_err() { return Err(Error.RandomSource) }
+        c.session = bytes.get_u64le(&tag, 0)
+    }
+    let len = size(command(buf, 0x16, sql))?
+    c.phase = Phase.Failed
+    c.seq = 0
+    await send(c, s, &mut buf[0..len])?
+    let data = await receive(c, s, buf)?
+    if data[0] == 0xFF { return Err(failed_command(c, data)) }
+    if data.len() != 12 || data[0] != 0 || data[9] != 0 { return Err(Error.Protocol) }
+    let id = bytes.get_u32le(data, 1)
+    let cols = bytes.get_u16le(data, 5) as usize
+    let params = bytes.get_u16le(data, 7) as usize
+    await metadata(c, s, buf, params)?
+    await metadata(c, s, buf, cols)?
+    var index = c.slots.len()
+    var slot = Slot { id: id, params: params, generation: 1, next_free: None, signature: 0 }
+    if let Some(i) = c.free {
+        index = i
+        c.free = c.slots[i].next_free
+        slot.generation = c.slots[i].generation
+        c.slots[i] = slot
+    } else {
+        c.slots.push(slot)
+    }
+    c.phase = Phase.Ready
+    Ok(Statement { session: c.session, index: index, generation: slot.generation, params: params })
+}
+
+// The original API uses a default handle. Additional handles can coexist.
+pub async fn prepare<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], sql: &[u8]) -> Result<usize, Error> {
+    if c.default_slot.is_some() { return Err(Error.State) }
+    let stmt = await prepare_statement(c, s, buf, sql)?
+    c.default_slot = Some(stmt.index)
+    Ok(stmt.params)
+}
+
+pub async fn execute<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], params: &[Param] = &[], statement: Option<Statement> = None, fetch_size: u32 = 0) -> Result<(), Error> {
+    let i = lookup(c, statement)?
+    if params.len() != c.slots[i].params { return Err(Error.InvalidInput) }
+    var long: Option<usize> = None
+    for k in 0..params.len() {
+        if let Param.LongBlob = params[k] {
+            if long.is_some() { return Err(Error.InvalidInput) }
+            long = Some(k)
+        }
+    }
+    if let Some(owner) = c.pending {
+        if owner != i || long.unwrap_or(65536) != c.long_index { return Err(Error.State) }
+    } else if long.is_some() { return Err(Error.InvalidInput) }
+    let key = signature(params)
+    let n = size(bind(buf, c.slots[i].id, params, key != 0 && key == c.slots[i].signature, fetch_size != 0))?
+    await start(c, s, &mut buf[0..n], true)?
+    c.pending = None
+    c.active = Some(i)
+    c.slots[i].signature = key
+    c.fetch_size = fetch_size
+    c.cursor_id = c.slots[i].id
+    Ok(())
+}
+
+pub async fn close_statement<T: Stream>(c: &mut Client, s: &mut T, statement: Option<Statement> = None) -> Result<(), Error> {
+    let i = lookup(c, statement)?
+    var packet: [u8; 9] = [0; 9]
+    packet[4] = 0x19
+    bytes.set_u32le(&mut packet, 5, c.slots[i].id)
+    c.phase = Phase.Failed
+    c.seq = 0
+    await send(c, s, &mut packet)?
+    if let Some(owner) = c.pending {
+        if owner == i { c.pending = None }
+    }
+    c.slots[i].generation = c.slots[i].generation +% 1
+    c.slots[i].next_free = c.free
+    c.free = Some(i)
+    if statement.is_none() { c.default_slot = None }
+    c.phase = Phase.Ready
+    Ok(())
+}

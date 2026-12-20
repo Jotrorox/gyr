@@ -1,0 +1,11 @@
+[project]
+name = "mysql_integration"
+
+[target]
+host = "native"
+
+[std]
+features = { net = ["tls"] }
+
+[deps]
+mysql = { path = ".." }

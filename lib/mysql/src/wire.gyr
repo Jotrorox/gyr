@@ -1,0 +1,165 @@
+use std.bytes
+
+pub struct ServerError {
+    pub code: u16,
+    pub state: [u8; 5],
+    pub message: [u8; ..256],
+}
+
+fn server_error(data: &[u8], protocol41: bool) -> Result<ServerError, bytes.Error> {
+    var r = bytes.reader(data)
+    r.skip(1)?
+    var e = ServerError { code: r.read_u16le()?, state: [0; 5], message: [] }
+    if protocol41 {
+        if r.read_u8()? != b'#' { return Err(bytes.Error.Tag) }
+        r.read_into(&mut e.state)?
+    }
+    for b in r.rest() {
+        if e.message.len() == 256 { break }
+        e.message.push(b)
+    }
+    Ok(e)
+}
+
+// Length-encoded integers. 0xfb is SQL NULL only in text rows.
+fn integer(r: &mut bytes.Reader) -> Result<u64, bytes.Error> {
+    let tag = r.read_u8()?
+    match tag {
+        0xFB | 0xFF => Err(bytes.Error.Tag),
+        0xFC => Ok(r.read_u16le()? as u64),
+        0xFD => {
+            let lo = r.read_u16le()?
+            Ok(lo as u64 | (r.read_u8()? as u64) << 16)
+        }
+        0xFE => r.read_u64le(),
+        _ => Ok(tag as u64),
+    }
+}
+
+fn string(r: &mut bytes.Reader) -> Result<&[u8], bytes.Error> {
+    let n = integer(r)?
+    if n > r.remaining() as u64 { return Err(bytes.Error.Length) }
+    r.read_bytes(n as usize)
+}
+
+pub struct Summary {
+    pub affected_rows: u64,
+    pub last_insert_id: u64,
+    pub status: u16,
+    pub more: bool,
+    pub warnings: u16,
+}
+
+fn ok_packet(data: &[u8]) -> Result<Summary, bytes.Error> {
+    if data.len() >= 7 && data[1] < 251 && data[2] < 251 {
+        let status = bytes.get_u16le(data, 3)
+        return Ok(Summary { affected_rows: data[1] as u64, last_insert_id: data[2] as u64, status: status, more: status & 8 != 0, warnings: bytes.get_u16le(data, 5) })
+    }
+    var r = bytes.reader(data)
+    r.skip(1)?
+    let affected = integer(&mut r)?
+    let id = integer(&mut r)?
+    let status = r.read_u16le()?
+    Ok(Summary { affected_rows: affected, last_insert_id: id, status: status, more: status & 8 != 0, warnings: r.read_u16le()? })
+}
+
+fn eof_packet(data: &[u8]) -> Result<Summary, bytes.Error> {
+    if data.len() != 5 || data[0] != 0xFE { return Err(bytes.Error.Tag) }
+    let status = bytes.get_u16le(data, 3)
+    Ok(Summary { affected_rows: 0, last_insert_id: 0, status: status, more: status & 8 != 0, warnings: bytes.get_u16le(data, 1) })
+}
+
+fn column_count(data: &[u8]) -> Result<usize, bytes.Error> {
+    var r = bytes.reader(data)
+    let n = integer(&mut r)?
+    if n == 0 || n > MAX_BINARY_COLUMNS as u64 || !r.is_done() { return Err(bytes.Error.Length) }
+    Ok(n as usize)
+}
+
+pub struct Column {
+    pub index: usize,
+    pub name: &[u8],
+    pub kind: u8,
+    pub flags: u16,
+    pub charset: u16,
+    pub length: u32,
+    pub decimals: u8,
+}
+
+fn column(data: &[u8], index: usize) -> Result<Column, bytes.Error> {
+    var r = bytes.reader(data)
+    // Catalog, schema, table and original table.
+    for _ in 0..4 { let _ = string(&mut r)? }
+    let name = string(&mut r)?
+    let _ = string(&mut r)?
+    if integer(&mut r)? != 12 || r.remaining() != 12 { return Err(bytes.Error.Length) }
+    let charset = r.read_u16le()?
+    let length = r.read_u32le()?
+    let kind = r.read_u8()?
+    let flags = r.read_u16le()?
+    Ok(Column { index: index, name: name, kind: kind, flags: flags, charset: charset, length: length, decimals: r.read_u8()? })
+}
+
+// Reuse the column metadata as an index into the current row. A reversed
+// range denotes NULL, leaving an empty range for a zero-length value.
+struct Field {
+    unsigned: bool,
+    kind: u8,
+    start: usize,
+    end: usize,
+}
+
+pub struct Row {
+    binary: bool,
+    pub count: usize,
+    data: &[u8],
+    fields: &[Field],
+}
+
+// Binary rows reserve the first two bits of the NULL bitmap.
+fn binary_field(r: &mut bytes.Reader, kind: u8) -> Result<&[u8], bytes.Error> {
+    let n: usize = match kind {
+        1 => 1,
+        2 | 13 => 2,
+        3 | 4 | 9 => 4,
+        5 | 8 => 8,
+        7 | 10 | 11 | 12 => r.read_u8()? as usize,
+        _ => return string(r),
+    }
+    r.read_bytes(n)
+}
+
+fn read_row(data: &[u8], binary: bool, fields: &mut [Field]) -> Result<Row, bytes.Error> {
+    var r = bytes.reader(data)
+    var nulls: &[u8] = ""
+    if binary {
+        if r.read_u8()? != 0 { return Err(bytes.Error.Tag) }
+        nulls = r.read_bytes((fields.len() + 9) / 8)?
+    }
+    for i in 0..fields.len() {
+        let bit = i + 2
+        let absent = if binary {
+            fields[i].kind == 6 || nulls[bit / 8] & (1 << (bit % 8)) != 0
+        } else {
+            r.peek().unwrap_or(0) == 0xFB
+        }
+        if absent {
+            if !binary { r.skip(1)? }
+            fields[i].start = 1
+            fields[i].end = 0
+        } else {
+            let value = if binary { binary_field(&mut r, fields[i].kind)? } else { string(&mut r)? }
+            fields[i].end = r.position()
+            fields[i].start = r.position() - value.len()
+        }
+    }
+    if !r.is_done() { return Err(bytes.Error.Length) }
+    Ok(Row { binary: binary, count: fields.len(), data: data, fields: fields })
+}
+
+pub fn get(row: &Row, index: usize) -> Result<Option<&[u8]>, Error> {
+    if index >= row.fields.len() { return Err(Error.Index) }
+    let f = row.fields[index]
+    if f.start > f.end { return Ok(None) }
+    Ok(Some(&row.data[f.start..f.end]))
+}

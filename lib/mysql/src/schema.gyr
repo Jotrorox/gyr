@@ -1,0 +1,285 @@
+// Schema replay is opt-in. Translate the object name through the table
+// map and accept a single table-local operation from a trusted source.
+use std.bytes
+use std.str
+use std.stream.Stream
+
+struct DdlReader { sql: &[u8], pos: usize }
+
+fn space(r: &mut DdlReader) {
+    while r.pos < r.sql.len() && str.is_blank(r.sql[r.pos]) { r.pos += 1 }
+}
+
+fn word(r: &mut DdlReader) -> &[u8] {
+    space(r)
+    let start = r.pos
+    while r.pos < r.sql.len() {
+        let c = r.sql[r.pos]
+        if !str.is_alnum(c) && c != b'_' && c != b'$' && c < 128 { break }
+        r.pos += 1
+    }
+    &r.sql[start..r.pos]
+}
+
+fn keyword(r: &mut DdlReader, token: &[u8]) -> bool {
+    let saved = r.pos
+    if str.eq_ignore_case(word(r), token) { return true }
+    r.pos = saved
+    false
+}
+
+fn consume(r: &mut DdlReader, c: u8) -> bool {
+    space(r)
+    if r.pos == r.sql.len() || r.sql[r.pos] != c { return false }
+    r.pos += 1
+    true
+}
+
+fn ddl_name(r: &mut DdlReader) -> Result<[u8; ..256], Error> {
+    var name: [u8; ..256] = []
+    if consume(r, 96) {
+        loop {
+            if r.pos >= r.sql.len() { return Err(Error.Protocol) }
+            let c = r.sql[r.pos]
+            r.pos += 1
+            if c == 96 {
+                if r.pos == r.sql.len() || r.sql[r.pos] != 96 { break }
+                r.pos += 1
+            }
+            if c == 0 || name.len() == 256 { return Err(Error.InvalidInput) }
+            name.push(c)
+        }
+    } else {
+        let token = word(r)
+        if token.len() > 256 { return Err(Error.InvalidInput) }
+        for b in token { name.push(b) }
+    }
+    if name.len() == 0 { return Err(Error.Unsupported) }
+    Ok(name)
+}
+
+fn mapped_name(r: &mut DdlReader, db: &[u8], tables: &[ReplicaTable]) -> Result<Option<usize>, Error> {
+    let first = ddl_name(r)?
+    let qualified = consume(r, b'.')
+    let name = if qualified { ddl_name(r)? } else { first }
+    let database: &[u8] = if qualified { &first[0..first.len()] } else { db }
+    var match_index: Option<usize> = None
+    for i in 0..tables.len() {
+        if str.eq(database, tables[i].database) && str.eq(&name, tables[i].table) {
+            if match_index.is_some() { return Err(Error.InvalidInput) }
+            match_index = Some(i)
+        }
+    }
+    Ok(match_index)
+}
+
+fn target_name(out: &mut [u8; >..], table: &ReplicaTable) -> Result<(), Error> {
+    if str.eq_ignore_case(table.target_table, "gyr_mysql_checkpoints") { return Err(Error.InvalidInput) }
+    identifier(out, table.target_database)?
+    out.push(b'.')
+    identifier(out, table.target_table)
+}
+
+fn ddl_tail(r: &mut DdlReader, alter: bool) -> Result<(), Error> {
+    var depth: usize = 0
+    var clause = alter
+    loop {
+        space(r)
+        if r.pos == r.sql.len() { break }
+        if clause {
+            if !keyword(r, "ADD") && !keyword(r, "DROP") && !keyword(r, "CHANGE") && !keyword(r, "MODIFY") && !keyword(r, "ALTER") {
+                if !keyword(r, "RENAME") || (!keyword(r, "COLUMN") && !keyword(r, "INDEX") && !keyword(r, "KEY")) { return Err(Error.Unsupported) }
+            }
+            clause = false
+            continue
+        }
+        let c = r.sql[r.pos]
+        if c == 96 {
+            let _ = ddl_name(r)?
+            continue
+        }
+        if c == 39 {
+            r.pos += 1
+            loop {
+                if r.pos >= r.sql.len() { return Err(Error.Protocol) }
+                let b = r.sql[r.pos]
+                r.pos += 1
+                if b == 92 || b == 0 { return Err(Error.Unsupported) }
+                if b == 39 {
+                    if r.pos == r.sql.len() || r.sql[r.pos] != 39 { break }
+                    r.pos += 1
+                }
+            }
+            continue
+        }
+        let token = word(r)
+        if token.len() != 0 {
+            if str.eq_ignore_case(token, "SELECT") || str.eq_ignore_case(token, "REFERENCES") || str.eq_ignore_case(token, "LIKE") || str.eq_ignore_case(token, "UNION") || str.eq_ignore_case(token, "DIRECTORY") || str.eq_ignore_case(token, "TABLESPACE") || str.eq_ignore_case(token, "PARTITION") || str.eq_ignore_case(token, "EXCHANGE") || str.eq_ignore_case(token, "CONNECTION") || str.eq_ignore_case(token, "RENAME") { return Err(Error.Unsupported) }
+            if str.eq_ignore_case(token, "ENGINE") {
+                let _ = consume(r, b'=')
+                if !keyword(r, "InnoDB") { return Err(Error.Unsupported) }
+            }
+            continue
+        }
+        r.pos += 1
+        match c {
+            b'(' => { depth += 1 }
+            b')' => {
+                if depth == 0 { return Err(Error.Protocol) }
+                depth -= 1
+            }
+            b',' => {
+                if depth == 0 {
+                    if !alter { return Err(Error.Unsupported) }
+                    clause = true
+                }
+            }
+            b'-' | b'.' => {
+                if r.pos >= r.sql.len() || !str.is_digit(r.sql[r.pos]) { return Err(Error.Unsupported) }
+            }
+            b'=' | b'+' => {}
+            _ => return Err(Error.Unsupported),
+        }
+    }
+    if depth != 0 || clause { return Err(Error.Protocol) }
+    Ok(())
+}
+
+enum Ddl { Create, Alter, Drop, Truncate, Rename, CreateIndex, DropIndex }
+
+fn translate_ddl(sql: &[u8], db: &[u8], tables: &[ReplicaTable], out: &mut [u8; >..]) -> Result<bool, Error> {
+    let body = str.trim(str.strip_suffix(sql, ";").unwrap_or(sql))
+    let query = str.trim(str.strip_suffix(body, "/* generated by server */").unwrap_or(body))
+    var r = DdlReader { sql: query, pos: 0 }
+    var op = Ddl.Create
+    if keyword(&mut r, "CREATE") {
+        if keyword(&mut r, "TABLE") {
+            out.extend("CREATE TABLE ")
+            if keyword(&mut r, "IF") {
+                if !keyword(&mut r, "NOT") || !keyword(&mut r, "EXISTS") { return Err(Error.Protocol) }
+                out.extend("IF NOT EXISTS ")
+            }
+        } else {
+            op = Ddl.CreateIndex
+            out.extend("CREATE ")
+            if keyword(&mut r, "UNIQUE") { out.extend("UNIQUE ") }
+            if !keyword(&mut r, "INDEX") { return Err(Error.Unsupported) }
+            out.extend("INDEX ")
+        }
+    } else if keyword(&mut r, "ALTER") && keyword(&mut r, "TABLE") {
+        op = Ddl.Alter
+        out.extend("ALTER TABLE ")
+    } else if keyword(&mut r, "DROP") {
+        if keyword(&mut r, "TABLE") {
+            op = Ddl.Drop
+            out.extend("DROP TABLE ")
+            if keyword(&mut r, "IF") {
+                if !keyword(&mut r, "EXISTS") { return Err(Error.Protocol) }
+                out.extend("IF EXISTS ")
+            }
+        } else if keyword(&mut r, "INDEX") {
+            op = Ddl.DropIndex
+            out.extend("DROP INDEX ")
+        } else { return Err(Error.Unsupported) }
+    } else if keyword(&mut r, "TRUNCATE") {
+        let _ = keyword(&mut r, "TABLE")
+        op = Ddl.Truncate
+        out.extend("TRUNCATE TABLE ")
+    } else if keyword(&mut r, "RENAME") && keyword(&mut r, "TABLE") {
+        op = Ddl.Rename
+        out.extend("RENAME TABLE ")
+    } else { return Err(Error.Unsupported) }
+    match op {
+        Ddl.CreateIndex | Ddl.DropIndex => {
+            let index = ddl_name(&mut r)?
+            identifier(out, &index)?
+            if !keyword(&mut r, "ON") { return Err(Error.Unsupported) }
+            out.extend(" ON ")
+        }
+        _ => {}
+    }
+    let target = mapped_name(&mut r, db, tables)?
+    if let Some(i) = target { target_name(out, &tables[i])? }
+    space(&mut r)
+    let suffix = r.pos
+    match op {
+        Ddl.Rename => {
+            if !keyword(&mut r, "TO") { return Err(Error.Unsupported) }
+            let other = mapped_name(&mut r, db, tables)?
+            if target.is_some() != other.is_some() { return Err(Error.Unsupported) }
+            if let Some(i) = other {
+                out.extend(" TO ")
+                target_name(out, &tables[i])?
+            }
+            space(&mut r)
+        }
+        Ddl.Alter => {
+            ddl_tail(&mut r, true)?
+            out.push(b' ')
+            out.extend(&query[suffix..query.len()])
+        }
+        Ddl.Create | Ddl.CreateIndex => {
+            if suffix == query.len() || query[suffix] != b'(' { return Err(Error.Unsupported) }
+            ddl_tail(&mut r, false)?
+            out.push(b' ')
+            out.extend(&query[suffix..query.len()])
+        }
+        _ => {}
+    }
+    if r.pos != query.len() { return Err(Error.Unsupported) }
+    Ok(target.is_some())
+}
+
+async fn apply_schema<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: &mut [u8], body: &[u8], sql: &[u8]) -> Result<(), Error> {
+    if !a.schema || a.started || a.active || c.multi { return Err(Error.Unsupported) }
+    let start = 13 + bytes.get_u16le(body, 11) as usize
+    let db = &body[start..start + body[8] as usize]
+    var translated: [u8; >..] = []
+    if !translate_ddl(sql, db, a.tables, &mut translated)? {
+        return await save_position(a, c, s, buf, false)
+    }
+    if translated.len() + 5 > buf.len() { return Err(Error.TooLarge) }
+    await guard_schema(a, c, s, buf, &translated)?
+    await run(c, s, buf, &translated)?
+    a.discovered.clear()
+    await save_position(a, c, s, buf, true)
+}
+
+// Cache column order, key membership and signedness until the next DDL.
+struct Discovered {
+    target: usize,
+    name: [u8; ..256],
+    unsigned: bool,
+    key: bool,
+}
+
+async fn discover<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: &mut [u8], target: usize) -> Result<(), Error> {
+    for entry in &a.discovered {
+        if entry.target == target { return Ok(()) }
+    }
+    var sql: [u8; >..] = []
+    sql.extend("SHOW COLUMNS FROM ")
+    target_name(&mut sql, &a.tables[target])?
+    await query(c, s, buf, &sql)?
+    loop {
+        match await next(c, s, buf)? {
+            Event.Column(_) => {}
+            Event.Done(_) => break,
+            Event.Row(row) => {
+                let name = get(&row, 0)?.unwrap_or("")
+                let dtype = get(&row, 1)?.unwrap_or("")
+                let key = get(&row, 3)?.unwrap_or("")
+                let extra = get(&row, 5)?.unwrap_or("")
+                if name.len() == 0 || name.len() > 256 || str.find_str(extra, "VIRTUAL GENERATED").is_some() || str.find_str(extra, "STORED GENERATED").is_some() {
+                    await drain(c, s, buf)?
+                    return Err(Error.Unsupported)
+                }
+                var field = Discovered { target: target, name: [], unsigned: str.find_str(dtype, "unsigned").is_some(), key: str.eq(key, "PRI") }
+                for b in name { field.name.push(b) }
+                if !a.discovered.try_reserve(1) { return Err(Error.TooLarge) }
+                a.discovered.push(field)
+            }
+        }
+    }
+    Ok(())
+}

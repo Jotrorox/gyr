@@ -1,0 +1,165 @@
+// MySQL binary JSON offsets are relative to the container's count field.
+// Decode directly into the parameter arena, without constructing a tree.
+use std.bytes
+use std.encoding.num
+use std.str
+use std.str.utf8
+
+fn json_string(out: &mut [u8; >..], s: &[u8], limit: usize) -> Result<(), Error> {
+    if out.len() > limit || s.len() > limit - out.len() || !utf8.valid(s) { return Err(Error.Protocol) }
+    if !out.try_reserve(s.len() * 6 + 2) { return Err(Error.TooLarge) }
+    out.push(34)
+    for b in s {
+        if b < 32 {
+            out.extend("\\u00")
+            str.push_hex(out, b as u32, 2)
+        } else {
+            if b == 34 || b == 92 { out.push(92) }
+            out.push(b)
+        }
+    }
+    out.push(34)
+    Ok(())
+}
+
+fn opaque_json(kind: u8, data: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    if kind == 246 {
+        var r = bytes.reader(data)
+        let t = row_type(kind, &mut r)?
+        var digits: [u8; >..] = []
+        decimal_field(&mut r, t, &mut digits)?
+        if !r.is_done() { return Err(Error.Protocol) }
+        var i: usize = 0
+        if digits[0] == b'-' {
+            out.push(b'-')
+            i += 1
+        }
+        while i + 1 < digits.len() && digits[i] == b'0' && digits[i + 1] != b'.' { i += 1 }
+        out.extend(&digits[i..digits.len()])
+        return Ok(())
+    }
+    if kind != 10 && kind != 11 && kind != 12 && kind != 7 { return Err(Error.Unsupported) }
+    if data.len() != 8 { return Err(Error.Protocol) }
+    let bits = bytes.get_u64le(data, 0)
+    let negative = bits >> 63 != 0
+    if negative && kind != 11 { return Err(Error.Protocol) }
+    let n = if negative { 0 -% bits } else { bits }
+    let hms = n >> 24
+    let day = hms >> 17
+    let ym = day >> 5
+    out.push(34)
+    if negative { out.push(b'-') }
+    if kind != 11 {
+        padded(out, ym / 13, 4)?
+        out.push(b'-')
+        padded(out, ym % 13, 2)?
+        out.push(b'-')
+        padded(out, day & 31, 2)?
+        if kind != 10 { out.push(b' ') }
+    }
+    if kind != 10 {
+        let hour = (hms >> 12) & (if kind == 11 { 1023 } else { 31 })
+        padded(out, hour, if hour >= 100 { 3 } else { 2 })?
+        out.push(b':')
+        padded(out, (hms >> 6) & 63, 2)?
+        out.push(b':')
+        padded(out, hms & 63, 2)?
+        out.push(b'.')
+        padded(out, n & 0xFFFFFF, 6)?
+    }
+    out.push(34)
+    Ok(())
+}
+
+fn offset(data: &[u8], at: usize, width: usize) -> usize {
+    if width == 2 { bytes.get_u16le(data, at) as usize } else { bytes.get_u32le(data, at) as usize }
+}
+
+#[recursive(max_depth = 102)]
+fn json_node(kind: u8, data: &[u8], out: &mut [u8; >..], depth: usize, limit: usize) -> Result<usize, Error> {
+    if depth > 100 || out.len() >= limit { return Err(Error.Protocol) }
+    if !out.try_reserve(80) { return Err(Error.TooLarge) }
+    var r = bytes.reader(data)
+    match kind {
+        0 | 1 | 2 | 3 => {
+            let object = kind < 2
+            let width: usize = if kind & 1 == 0 { 2 } else { 4 }
+            if data.len() < 2 * width { return Err(Error.Protocol) }
+            let count = offset(data, 0, width)
+            let size = offset(data, width, width)
+            let keys = 2 * width
+            let values = keys + (if object { count * (width + 2) } else { 0 })
+            let header = values + count * (width + 1)
+            if header > size || size > data.len() { return Err(Error.Protocol) }
+            out.push(if object { b'{' } else { b'[' })
+            var floor = header
+            if object && count != 0 {
+                let last = values - width - 2
+                floor = offset(data, last, width) + bytes.get_u16le(data, last + width) as usize
+                if floor < header || floor > size { return Err(Error.Protocol) }
+            }
+            var key_end = header
+            for i in 0..count {
+                if i > 0 { out.push(b',') }
+                if object {
+                    let k = keys + i * (width + 2)
+                    let start = offset(data, k, width)
+                    let end = start + bytes.get_u16le(data, k + width) as usize
+                    if start < key_end || end > floor { return Err(Error.Protocol) }
+                    json_string(out, &data[start..end], limit)?
+                    out.push(b':')
+                    key_end = end
+                }
+                let at = values + i * (width + 1)
+                let tag = data[at]
+                let inline = (tag >= 4 && tag <= 6) || (width == 4 && (tag == 7 || tag == 8))
+                if inline {
+                    let _ = json_node(tag, &data[at + 1..at + 1 + width], out, depth + 1, limit)?
+                } else {
+                    let pos = offset(data, at + 1, width)
+                    if pos < floor || pos >= size { return Err(Error.Protocol) }
+                    let _ = json_node(tag, &data[pos..size], out, depth + 1, limit)?
+                }
+            }
+            out.push(if object { b'}' } else { b']' })
+            return Ok(size)
+        }
+        4 => {
+            match decode(r.read_u8())? {
+                0 => out.extend("null"),
+                1 => out.extend("true"),
+                2 => out.extend("false"),
+                _ => return Err(Error.Protocol),
+            }
+        }
+        5 => str.push_i64(out, decode(r.read_i16le())? as i64),
+        6 => str.push_u32(out, decode(r.read_u16le())? as u32),
+        7 => str.push_i32(out, decode(r.read_i32le())?),
+        8 => str.push_u32(out, decode(r.read_u32le())?),
+        9 => str.push_i64(out, decode(r.read_i64le())?),
+        10 => str.push_u64(out, decode(r.read_u64le())?),
+        11 => {
+            let bits = decode(r.read_u64le())?
+            if (bits >> 52) & 2047 == 2047 { return Err(Error.Protocol) }
+            var digits: [u8; 32] = [0; 32]
+            let n = num.format_f64_bits(bits, &mut digits)
+            out.extend(&digits[0..n])
+        }
+        12 | 15 => {
+            let field = if kind == 15 { decode(r.read_u8())? } else { 0 }
+            let n = decode(r.read_varint())? as usize
+            let bytes_in = decode(r.read_bytes(n))?
+            if kind == 12 { json_string(out, bytes_in, limit)? } else { opaque_json(field, bytes_in, out)? }
+        }
+        _ => return Err(Error.Protocol),
+    }
+    Ok(r.position())
+}
+
+// Bound nesting and expansion even when multiple entries alias one child.
+pub fn append_binary_json(data: &[u8], out: &mut [u8; >..]) -> Result<(), Error> {
+    if data.len() < 2 || data.len() > 0xFFFFFFFF { return Err(Error.Protocol) }
+    let n = json_node(data[0], &data[1..data.len()], out, 0, out.len() + 8 * data.len() + 80)?
+    if n != data.len() - 1 { return Err(Error.Protocol) }
+    Ok(())
+}

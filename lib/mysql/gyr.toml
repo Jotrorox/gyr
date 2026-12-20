@@ -1,0 +1,6 @@
+[package]
+description = "Asynchronous MariaDB and MySQL database client"
+features = ["net.tls"]
+name = "mysql"
+version = "0.1.0"
+tier = 3

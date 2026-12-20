@@ -1,0 +1,189 @@
+use mysql
+use std.stream
+use std.test.pipe
+use std.bytes
+use std.str
+
+#[test]
+fn deadlines_and_interrupted_reads() {
+    var c = mysql.new()
+    var buf: [u8; 256] = [0; 256]
+    var s: pipe.Pipe<256> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    s.ends(pipe.End.Stall)
+    match mysql.run_timeout(&mut c, &mut s, &mut buf, "SELECT 1", 2.ms()).block() {
+        Err(mysql.Error.Timeout) => assert(!mysql.ready(&c)),
+        _ => assert(false),
+    }
+    var reset = mysql.new()
+    s.feed(&LOGIN)
+    mysql.connect(&mut reset, &mut s, &mut buf, "user", "db").block().unwrap()
+    s.ends(pipe.End.Reset)
+    s.feed("\x07\0\0\x01\0\0")
+    mysql.query(&mut reset, &mut s, &mut buf, "SELECT 1").block().unwrap()
+    match mysql.next_timeout(&mut reset, &mut s, &mut buf, 1.s()).block() {
+        Err(mysql.Error.Io(stream.Error.Reset)) => assert(!mysql.ready(&reset)),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn cache_eviction_and_type_reuse() {
+    var c = mysql.new()
+    var buf: [u8; 512] = [0; 512]
+    var s: pipe.Pipe<512> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    s.feed(&PREPARE)
+    let stmt = mysql.prepare_cached(&mut c, &mut s, &mut buf, "SELECT ?,?,?", 1).block().unwrap()
+    s.clear()
+    let hit = mysql.prepare_cached(&mut c, &mut s, &mut buf, "SELECT ?,?,?", 1).block().unwrap()
+    assert(s.sent == 0)
+    let args = [mysql.Param.Int(1), mysql.Param.UInt(2), mysql.Param.Text("x")]
+    for i in 0..2 {
+        s.clear()
+        s.feed(&OK)
+        mysql.execute(&mut c, &mut s, &mut buf, &args, Some(hit)).block().unwrap()
+        assert(s.output()[15] == (1 - i) as u8 && s.sent == 40 - 6 * i)
+        mysql.drain(&mut c, &mut s, &mut buf).block().unwrap()
+    }
+    s.clear()
+    s.feed(&PREP_B)
+    let _ = mysql.prepare_cached(&mut c, &mut s, &mut buf, "SELECT 1", 1).block().unwrap()
+    assert(s.output()[4] == 0x19 && s.output()[13] == 0x16)
+    assert(mysql.execute(&mut c, &mut s, &mut buf, &args, Some(stmt)).block().is_err())
+}
+
+#[test]
+fn compression_rejects_invalid_envelopes() {
+    var c = mysql.new()
+    var buf: [u8; 256] = [0; 256]
+    var s: pipe.Pipe<256> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db", compress = true).block().unwrap()
+    assert(bytes.get_u32le(s.output(), 4) & 32 != 0)
+    s.clear()
+    // One ordinary packet split across two stored compression frames.
+    s.feed("\x02\0\0\x01\0\0\0\x07\0\x09\0\0\x02\0\0\0\0\x01\0\0\0\x02\0\0\0")
+    mysql.ping(&mut c, &mut s, &mut buf).block().unwrap()
+    assert(str.eq(s.output(), "\x05\0\0\0\0\0\0\x01\0\0\0\x0E"))
+    s.feed("\x03\0\0\x01\x07\0\0bad")
+    match mysql.ping(&mut c, &mut s, &mut buf).block() {
+        Err(mysql.Error.Compression) => assert(!mysql.ready(&c)),
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn maximum_prepared_columns() {
+    var c = mysql.new()
+    var s = Replay { input: bytes.reader(&LOGIN) }
+    var buf: [u8; 9000] = [0; 9000]
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    var data: [u8; >..] = []
+    data.extend(b"\x01\0\0\x01\x01")
+    var seq: u8 = 2
+    for _ in 0..65535 {
+        data.extend("\x17\0\0")
+        data.push(seq)
+        data.extend("\x03def\0\0\0\x01n\0\x0C?\0\x0B\0\0\0\x03\0\0\0\0\0")
+        seq = seq +% 1
+    }
+    data.extend("\x05\0\0")
+    data.push(seq)
+    data.extend(b"\xFE\0\0\x02\0")
+    let split = data.len()
+    var prepare: [u8; >..] = []
+    prepare.extend(b"\x0C\0\0\x01\0\x07\0\0\0\xFF\xFF\0\0\0\0\0")
+    prepare.extend(&data[5..split])
+    s.input = bytes.reader(&prepare)
+    let stmt = mysql.prepare_statement(&mut c, &mut s, &mut buf, "CALL wide()").block().unwrap()
+    var response: [u8; >..] = []
+    response.extend(b"\x03\0\0\x01\xFC\xFF\xFF")
+    response.extend(&data[5..split])
+    // 65535 + 2 reserved bits need 8193 bitmap bytes. All but the
+    // last field are NULL, the final field starts in a new bitmap byte.
+    response.extend("\x06\x20\0\x02\0")
+    response.push(252)
+    for _ in 1..8192 { response.push(255) }
+    response.extend(b"\0\x2A\0\0\0\x05\0\0\x03\xFE\0\0\x02\0")
+    s.input = bytes.reader(&response)
+    mysql.execute(&mut c, &mut s, &mut buf, statement = Some(stmt)).block().unwrap()
+    for _ in 0..65535 { let _ = mysql.next(&mut c, &mut s, &mut buf).block().unwrap() }
+    match mysql.next(&mut c, &mut s, &mut buf).block().unwrap() {
+        mysql.Event.Row(r) => {
+            assert(r.count == 65535 && mysql.get(&r, 65533).unwrap().is_none())
+            match mysql.value(&r, 65534).unwrap() {
+                mysql.Value.Int(n) => assert(n == 42),
+                _ => assert(false),
+            }
+        }
+        _ => assert(false),
+    }
+    mysql.drain(&mut c, &mut s, &mut buf).block().unwrap()
+}
+
+#[test]
+fn text_values_and_binlog_errors() {
+    var c = mysql.new()
+    var buf: [u8; 256] = [0; 256]
+    var s: pipe.Pipe<256> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    s.feed(&TEXT)
+    mysql.query(&mut c, &mut s, &mut buf, "SELECT 42,'',NULL").block().unwrap()
+    for _ in 0..3 { let _ = mysql.next(&mut c, &mut s, &mut buf).block().unwrap() }
+    match mysql.next(&mut c, &mut s, &mut buf).block().unwrap() {
+        mysql.Event.Row(row) => {
+            match mysql.value(&row, 0).unwrap() { mysql.Value.Int(n) => assert(n == 42), _ => assert(false) }
+            match mysql.value(&row, 2).unwrap() { mysql.Value.Null => {}, _ => assert(false) }
+        }
+        _ => assert(false),
+    }
+    mysql.drain(&mut c, &mut s, &mut buf).block().unwrap()
+    s.feed(&OK)
+    mysql.binlog(&mut c, &mut s, &mut buf, "changes.000001", 4, 17).block().unwrap()
+    s.feed("\x03\0\0\x01\0\0\0")
+    assert(mysql.next_binlog(&mut c, &mut s, &mut buf).block().is_err())
+    assert(!mysql.ready(&c))
+}
+
+#[test]
+fn leases_track_clients_even_with_identical_thread_ids() {
+    var a = mysql.new()
+    var b = mysql.new()
+    var buf: [u8; 256] = [0; 256]
+    var streams: [pipe.Pipe<256>; 2] = [pipe.new(&LOGIN); 2]
+    mysql.connect(&mut a, &mut streams[0], &mut buf, "user", "db").block().unwrap()
+    mysql.connect(&mut b, &mut streams[1], &mut buf, "user", "db").block().unwrap()
+    assert(mysql.connection_id(&a) == mysql.connection_id(&b))
+    for i in 0..2 {
+        streams[i].feed("\x07\0\0\x01\0\0\0\x02\0\0\0\x07\0\0\x01\0\0\0\x02\0\0\0")
+    }
+    var p = mysql.pool(&mut streams, "db").unwrap()
+    mysql.register(&mut p, 0, &mut a, &mut buf).block().unwrap()
+    mysql.register(&mut p, 1, &mut b, &mut buf).block().unwrap()
+    var left = mysql.new()
+    var right = mysql.new()
+    let (one, x) = mysql.acquire(&mut p, &mut left).unwrap()
+    let (two, _) = mysql.acquire(&mut p, &mut right).unwrap()
+    assert(mysql.release(&mut p, one, &mut right, &mut buf).block().is_err())
+    x.feed(&OK)
+    // The schema selection after RESET fails. The slot must stay retired.
+    assert(mysql.release(&mut p, one, &mut left, &mut buf).block().is_err())
+    assert(mysql.available(&p) == 0 && mysql.retire(&mut p, one).is_err())
+    mysql.retire(&mut p, two).unwrap()
+    mysql.close(p)
+}
+
+#[test]
+fn parsec_bounds_the_work_factor() {
+    var c = mysql.new()
+    var buf: [u8; 256] = [0; 256]
+    var data: [u8; >..] = []
+    data.extend(&LOGIN[0..77])
+    data.extend(b"\x28\0\0\x02\xFEparsec\0abcdefghijklmnopqrstuvwxyz012345")
+    data.extend(b"\x05\0\0\x04\x01P\xFFab")
+    var s = Replay { input: bytes.reader(&data) }
+    match mysql.connect(&mut c, &mut s, &mut buf, "user", "db", "test").block() {
+        Err(mysql.Error.UnsupportedAuth) => assert(!mysql.ready(&c)),
+        _ => assert(false),
+    }
+}

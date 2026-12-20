@@ -1,0 +1,247 @@
+use mysql
+use std.bytes
+use std.str
+use std.test.pipe
+
+#[test]
+fn mysql_gtid_intervals_and_dump_packet() {
+    var set = mysql.mysql_gtids()
+    mysql.load_gtids(&mut set, "00010203-0405-0607-0809-0A0B0C0D0E0F:8-9:1-4:6:2-5:12,\nffffffff-ffff-ffff-ffff-ffffffffffff:1").unwrap()
+    var sid: [u8; 16] = [0; 16]
+    for i in 0..16 { sid[i] = i as u8 }
+    mysql.record_gtid(&mut set, mysql.Gtid.MySQL(sid, 7)).unwrap()
+    assert(mysql.load_gtids(&mut set, "00010203-0405-0607-0809-0a0b0c0d0e0f:1-4:8-2").is_err())
+    assert(mysql.load_gtids(&mut set, "00010203-0405-0607-0809-0a0b0c0d0e0f:0").is_err())
+    assert(mysql.record_gtid(&mut set, mysql.Gtid.MariaDB(1, 1, 8)).is_err())
+    var text: [u8; >..] = []
+    mysql.append_gtids(&set, &mut text)
+    assert(str.eq(&text, "00010203-0405-0607-0809-0a0b0c0d0e0f:1-9:12,ffffffff-ffff-ffff-ffff-ffffffffffff:1"))
+    var c = mysql.new()
+    var buf: [u8; 512] = [0; 512]
+    var s: pipe.Pipe<512> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    s.clear()
+    s.feed(&OK)
+    mysql.binlog_gtid(&mut c, &mut s, &mut buf, &set, 123, follow = false).block().unwrap()
+    let data = s.output()
+    let at = 4 + (bytes.get_u32le(data, 0) as usize & 0xFFFFFF)
+    let packet = &data[at..data.len()]
+    assert(packet[4] == 30 && bytes.get_u16le(packet, 5) == 5 && bytes.get_u32le(packet, 7) == 123)
+    assert(bytes.get_u64le(packet, 15) == 4 && bytes.get_u32le(packet, 23) == 104)
+    assert(bytes.get_u64le(packet, 27) == 2 && str.eq(&packet[35..51], &sid))
+    assert(bytes.get_u64le(packet, 51) == 2)
+    assert(bytes.get_u64le(packet, 59) == 1 && bytes.get_u64le(packet, 67) == 10)
+    assert(bytes.get_u64le(packet, 75) == 12 && bytes.get_u64le(packet, 83) == 13)
+}
+
+#[test]
+fn mariadb_gtid_domains_and_registration() {
+    var set = mysql.mariadb_gtids()
+    mysql.load_gtids(&mut set, "0-1-2,7-22-9").unwrap()
+    mysql.record_gtid(&mut set, mysql.Gtid.MariaDB(0, 3, 5)).unwrap()
+    mysql.record_gtid(&mut set, mysql.Gtid.MariaDB(0, 1, 4)).unwrap()
+    assert(mysql.load_gtids(&mut set, "1-2-3'").is_err())
+    assert(mysql.load_gtids(&mut set, "0-1-18446744073709551616").is_err())
+    var c = mysql.new()
+    var buf: [u8; 512] = [0; 512]
+    var s: pipe.Pipe<512> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    s.clear()
+    s.feed("\x07\0\0\x01\0\0\0\x02\0\0\0\x07\0\0\x01\0\0\0\x02\0\0\0")
+    mysql.binlog_gtid(&mut c, &mut s, &mut buf, &set, 13).block().unwrap()
+    let packet = s.output()
+    assert(str.find_str(packet, "@slave_connect_state='0-3-5,7-22-9'").is_some())
+    assert(packet[s.sent - 11] == 0x12 && bytes.get_u32le(packet, s.sent - 4) == 13)
+}
+
+fn fixture(raw: &mut [u8], kind: u8, body: &[u8]) -> mysql.BinlogEvent {
+    let len = body.len() + 19
+    raw[4] = kind
+    bytes.set_u32le(raw, 5, 23)
+    bytes.set_u32le(raw, 9, len as u32)
+    for i in 0..body.len() { raw[19 + i] = body[i] }
+    mysql.BinlogEvent { timestamp: 0, server_id: 23, flags: 0, next_position: 0, kind: kind, raw: &raw[0..len] }
+}
+
+#[test]
+fn gtid_event_identity_and_checksum() {
+    var raw: [u8; 80] = [0; 80]
+    let m = fixture(&mut raw, 162, "\x12\0\0\0\0\0\0\0\x04\0\0\0\0")
+    assert(mysql.event_gtid(&m).is_err())
+    match mysql.event_gtid(&m, false).unwrap() {
+        mysql.Gtid.MariaDB(d, s, n) => assert(d == 4 && s == 23 && n == 18),
+        _ => assert(false),
+    }
+    let g = fixture(&mut raw, 33, "\0abcdefghijklmnop\x07\0\0\0\0\0\0\0")
+    match mysql.event_gtid(&g, false).unwrap() {
+        mysql.Gtid.MySQL(sid, n) => assert(str.eq(&sid, "abcdefghijklmnop") && n == 7),
+        _ => assert(false),
+    }
+    let bad = fixture(&mut raw, 33, "\0abcdefghijklmnop\x07\0\0")
+    assert(mysql.event_gtid(&bad, false).is_err())
+}
+
+#[test]
+fn missing_key_stops_replay_before_writing() {
+    var c = mysql.new()
+    var buf: [u8; 512] = [0; 512]
+    var s: pipe.Pipe<512> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    let cols = [mysql.ReplicaColumn { name: "id", key: true, unsigned: false }, mysql.ReplicaColumn { name: "x", key: false, unsigned: false }]
+    let tables = [mysql.ReplicaTable { database: "db", table: "t", target_database: "db", target_table: "copy", columns: &cols }]
+    var a = mysql.applier()
+    a.crc32 = false
+    a.tables = &tables
+    var raw: [u8; 128] = [0; 128]
+    let map = fixture(&mut raw, 19, "\x01\0\0\0\0\0\0\0\x02db\0\x01t\0\x02\x03\x03\0\0")
+    s.feed(&OK)
+    assert(mysql.apply_event(&mut a, &mut c, &mut s, &mut buf, &map).block().unwrap().is_none())
+    s.clear()
+    let delete = fixture(&mut raw, 25, "\x01\0\0\0\0\0\x01\0\x02\x02\0\x01\0\0\0")
+    match mysql.apply_event(&mut a, &mut c, &mut s, &mut buf, &delete).block() {
+        Err(mysql.Error.InvalidInput) => assert(s.sent == 0),
+        _ => assert(false),
+    }
+    assert(mysql.apply_event(&mut a, &mut c, &mut s, &mut buf, &delete).block().is_err())
+}
+
+fn binlog_packet(w: &mut bytes.Writer, seq: u8, kind: u8, body: &[u8]) {
+    var raw: [u8; 128] = [0; 128]
+    let event = fixture(&mut raw, kind, body)
+    w.write_u32le((event.raw.len() + 1) as u32 | (seq as u32) << 24).unwrap()
+    w.write_u8(0).unwrap()
+    w.write_bytes(event.raw).unwrap()
+}
+
+#[test]
+fn incomplete_source_and_row_conflict_roll_back() {
+    var data: [u8; 512] = [0; 512]
+    var w = bytes.writer(&mut data)
+    binlog_packet(&mut w, 1, 33, "\0abcdefghijklmnop\x07\0\0\0\0\0\0\0")
+    binlog_packet(&mut w, 2, 19, "\x01\0\0\0\0\0\0\0\x02db\0\x01t\0\x03\x03\x03\x03\0\0")
+    binlog_packet(&mut w, 3, 30, "\x01\0\0\0\0\0\x01\0\x02\0\x03\x07\0\x01\0\0\0\x02\0\0\0\x03\0\0\0")
+    // EOF before XID, after the destination has executed the insert.
+    packet(&mut w, 4, b"\xFE\0\0\x02\0")
+    let cols = [
+        mysql.ReplicaColumn { name: "id", key: true, unsigned: false },
+        mysql.ReplicaColumn { name: "x", key: false, unsigned: false },
+        mysql.ReplicaColumn { name: "y", key: false, unsigned: false },
+    ]
+    let tables = [mysql.ReplicaTable { database: "db", table: "t", target_database: "db", target_table: "co`py", columns: &cols }]
+    for i in 0..2 {
+        var source = mysql.new()
+        var dest = mysql.new()
+        var buf: [u8; 512] = [0; 512]
+        var raw: [u8; 512] = [0; 512]
+        var input = Replay { input: bytes.reader(&LOGIN) }
+        var output = Replay { input: bytes.reader(&LOGIN) }
+        mysql.connect(&mut source, &mut input, &mut raw, "usr", "db").block().unwrap()
+        mysql.connect(&mut dest, &mut output, &mut buf, "usr", "db").block().unwrap()
+        input.input = bytes.reader(&OK)
+        let set = mysql.mysql_gtids()
+        mysql.binlog_gtid(&mut source, &mut input, &mut raw, &set, 2).block().unwrap()
+        input.input = bytes.reader(w.written())
+        var responses: [u8; >..] = []
+        responses.extend(&OK)
+        responses.extend("\x07\0\0\x01\0\0\0\x03\0\0\0")
+        responses.extend(&PREPARE)
+        if i == 0 { responses.extend("\x07\0\0\x01\0\x01\0\x03\0\0\0") } else { responses.extend("\x07\0\0\x01\0\0\0\x03\0\0\0") }
+        responses.extend(&OK)
+        output.input = bytes.reader(&responses)
+        var a = mysql.applier()
+        a.tables = &tables
+        a.crc32 = false
+        match mysql.apply_transaction(&mut a, &mut source, &mut input, &mut raw, &mut dest, &mut output, &mut buf).block() {
+            Err(mysql.Error.Protocol) => assert(i == 0),
+            Err(mysql.Error.RowConflict) => assert(i == 1),
+            _ => assert(false),
+        }
+        assert(mysql.ready(&dest) && !mysql.in_transaction(&dest))
+    }
+}
+
+#[test]
+fn tagged_groups_and_mixed_dump() {
+    var set = mysql.mysql_gtids()
+    mysql.load_gtids(&mut set, "00000000-0000-0000-0000-000000000000:Z9:7:1-4:5:Alpha:1,00000000-0000-0000-0000-000000000000:2").unwrap()
+    assert(mysql.load_gtids(&mut set, "00000000-0000-0000-0000-000000000000:abc").is_err())
+    assert(mysql.load_gtids(&mut set, "00000000-0000-0000-0000-000000000000:a-b:12").is_err())
+    var text: [u8; >..] = []
+    mysql.append_gtids(&set, &mut text)
+    assert(str.eq(&text, "00000000-0000-0000-0000-000000000000:2:alpha:1:z9:1-5:7"))
+    var c = mysql.new()
+    var buf: [u8; 512] = [0; 512]
+    var s: pipe.Pipe<512> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    s.clear()
+    s.feed(&OK)
+    mysql.binlog_gtid(&mut c, &mut s, &mut buf, &set, 73).block().unwrap()
+    let data = s.output()
+    let at = 4 + (bytes.get_u32le(data, 0) as usize & 0xFFFFFF)
+    let packet = &data[at..data.len()]
+    assert(bytes.get_u64le(packet, 27) == 0x0100000000000301)
+    assert(packet[51] == 0 && packet[92] == 10 && str.eq(&packet[93..98], "alpha"))
+    assert(packet[138] == 4 && str.eq(&packet[139..141], "z9"))
+    assert(bytes.get_u64le(packet, 141) == 2)
+}
+
+#[test]
+fn tagged_event_varints() {
+    var raw: [u8; 120] = [0; 120]
+    // 8.4 serialization with variable-width UUID octets and GNO 1.
+    let e = fixture(&mut raw, 42, b"\x02\x7e\0\0\0\x02\x7a\xc9\x03\x09\x02\xc1\x03\xf1\x03\x2d\x03\x22\xc5\x03\x0d\x02\x95\x02\xf9\x02\x32\x86\x06\x8c\xae\x04\x04\x06\x10gyr_test\x08\x1c\x0a\x24\x0c\x7f\x57\xec\xc1\xea\x18\x63\x06\x10\x2d\x0b\x12\xeb\xd0\x09")
+    match mysql.event_gtid(&e, false).unwrap() {
+        mysql.Gtid.Tagged(sid, tag, n) => assert(sid[0] == 61 && sid[1] == 242 && n == 1 && str.eq(&tag, "gyr_test")),
+        _ => assert(false),
+    }
+    let truncated = fixture(&mut raw, 42, b"\x02\x08\0\xff")
+    assert(mysql.event_gtid(&truncated, false).is_err())
+}
+
+#[test]
+fn binary_json_offsets_escapes_and_numbers() {
+    var out: [u8; >..<] = []
+    mysql.append_binary_json(b"\0\x01\0\x0c\0\x0b\0\x01\0\x04\x01\0x", &mut out).unwrap()
+    assert(str.eq(&out, "{\"x\":true}"))
+    out.clear()
+    mysql.append_binary_json(b"\x03\x02\0\0\0\x12\0\0\0\x07\xfe\xff\xff\xff\x08\xff\xff\xff\xff", &mut out).unwrap()
+    assert(str.eq(&out, "[-2,4294967295]"))
+    out.clear()
+    mysql.append_binary_json(b"\x02\x01\0\x0b\0\x0c\x07\0\x03\"\\\0", &mut out).unwrap()
+    assert(str.eq(&out, "[\"\\\"\\\\\\u0000\"]"))
+    out.clear()
+    mysql.append_binary_json(b"\x0f\xf6\x05\x05\x02\x80\x01\x19", &mut out).unwrap()
+    assert(str.eq(&out, "1.25"))
+    out.clear()
+    assert(mysql.append_binary_json(b"\x02\x01\0\x07\0\x02\0\0", &mut out).is_err())
+    assert(mysql.append_binary_json(b"\x0c\x01\xff", &mut out).is_err())
+    assert(mysql.append_binary_json(b"\x0c\xff\xff\xff\xff\xff", &mut out).is_err())
+    assert(mysql.append_binary_json(b"\x0b\0\0\0\0\0\0\xf0\x7f", &mut out).is_err())
+}
+
+#[test]
+fn schema_routing_and_statement_boundaries() {
+    var c = mysql.new()
+    var buf: [u8; 512] = [0; 512]
+    var s: pipe.Pipe<512> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    let cols: [mysql.ReplicaColumn; 0] = []
+    let tables = [mysql.ReplicaTable { database: "db", table: "t", target_database: "copy", target_table: "destination", columns: &cols }]
+    var a = mysql.applier()
+    a.crc32 = false
+    a.schema = true
+    a.tables = &tables
+    var raw: [u8; 180] = [0; 180]
+    let other = fixture(&mut raw, 2, "\0\0\0\0\0\0\0\0\x02\0\0\0\0db\0DROP TABLE another")
+    s.feed(&OK)
+    assert(mysql.apply_event(&mut a, &mut c, &mut s, &mut buf, &other).block().unwrap().is_none())
+    s.clear()
+    s.feed(&OK)
+    let alter = fixture(&mut raw, 2, "\0\0\0\0\0\0\0\0\x02\0\0\0\0db\0ALTER TABLE t ADD COLUMN n BIGINT")
+    assert(mysql.apply_event(&mut a, &mut c, &mut s, &mut buf, &alter).block().unwrap().is_none())
+    assert(str.eq(&s.output()[5..s.sent], "ALTER TABLE `copy`.`destination` ADD COLUMN n BIGINT"))
+    s.clear()
+    let batch = fixture(&mut raw, 2, "\0\0\0\0\0\0\0\0\x02\0\0\0\0db\0ALTER TABLE t ADD COLUMN s TEXT; DROP TABLE other")
+    assert(mysql.apply_event(&mut a, &mut c, &mut s, &mut buf, &batch).block().is_err())
+    assert(s.sent == 0)
+}

@@ -1,0 +1,235 @@
+use os.env
+use os.socket
+use os.clock
+use os.socket.tcp
+use std.fmt
+use std.str
+use mysql
+
+async fn checkpoint(c: &mut mysql.Client, s: &mut tcp.TcpStream, buf: &mut [u8], set: &mut mysql.GtidSet, maria: bool) {
+    let sql = if maria { "SELECT @@global.gtid_binlog_pos" } else { "SELECT @@global.gtid_executed" }
+    (await mysql.query(c, s, buf, sql)).unwrap()
+    let _ = (await mysql.next(c, s, buf)).unwrap()
+    match (await mysql.next(c, s, buf)).unwrap() {
+        mysql.Event.Row(r) => mysql.load_gtids(set, mysql.get(&r, 0).unwrap().unwrap(), Some(if maria { mysql.Flavor.MariaDB } else { mysql.Flavor.MySQL })).unwrap(),
+        _ => assert(false),
+    }
+    (await mysql.drain(c, s, buf)).unwrap()
+}
+
+async fn replicate(port: u16, persistence: bool, tagged: bool) {
+    let columns = [
+        mysql.ReplicaColumn { name: "id", key: true, unsigned: true },
+        mysql.ReplicaColumn { name: "label", key: false, unsigned: false },
+        mysql.ReplicaColumn { name: "payload", key: false, unsigned: false },
+        mysql.ReplicaColumn { name: "score", key: false, unsigned: false },
+        mysql.ReplicaColumn { name: "price", key: false, unsigned: false },
+        mysql.ReplicaColumn { name: "stamp", key: false, unsigned: false },
+        mysql.ReplicaColumn { name: "elapsed", key: false, unsigned: false },
+        mysql.ReplicaColumn { name: "moment", key: false, unsigned: false },
+        mysql.ReplicaColumn { name: "ratio", key: false, unsigned: false },
+        mysql.ReplicaColumn { name: "bitmask", key: false, unsigned: false },
+        mysql.ReplicaColumn { name: "tiny", key: false, unsigned: false },
+        mysql.ReplicaColumn { name: "code", key: false, unsigned: false },
+        mysql.ReplicaColumn { name: "doc", key: false, unsigned: false },
+        mysql.ReplicaColumn { name: "shape", key: false, unsigned: false },
+    ]
+    let tables = [mysql.ReplicaTable { database: "sales", table: "origin", target_database: "sales", target_table: "mirror", columns: &columns }]
+
+    var c = mysql.new()
+    var buf: [u8; 16384] = [0; 16384]
+    var s = (await tcp.connect(socket.localhost(port))).unwrap()
+    (await mysql.connect(&mut c, &mut s, &mut buf, "reports", "sales", "gyr-test")).unwrap()
+    if persistence {
+        await durable(port, &mut c, &mut s, &mut buf, &tables)
+        s.close()
+        return
+    }
+    var state = mysql.mysql_gtids()
+    let set = &mut state
+    (await mysql.run(&mut c, &mut s, &mut buf, "INSERT INTO origin(id) VALUES (10)")).unwrap()
+    await checkpoint(&mut c, &mut s, &mut buf, set, mysql.supports_bulk(&c))
+    if tagged {
+        (await mysql.run(&mut c, &mut s, &mut buf, "SET SESSION gtid_next='AUTOMATIC:gyr_test'")).unwrap()
+    }
+    (await mysql.transaction(&mut c, &mut s, &mut buf)).unwrap()
+    (await mysql.run(&mut c, &mut s, &mut buf, "INSERT INTO origin VALUES (4000000000, 'alpha', X'610062', -4000000000, -1234.560, '2026-01-02 03:04:05.123456','-33:01:02.321','2026-03-01 11:22:33.123456',1.25,513,-8333333,'text',JSON_OBJECT('list',JSON_ARRAY(TRUE, NULL, 4000000000, -9, 1.125e0, 'abc'), 'nested', JSON_OBJECT('value',123.456)),ST_GeomFromText('POINT(1 2)',4326)),(2,'beta',NULL,0,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),(3,'gamma','',1,12.300,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)")).unwrap()
+    (await mysql.run(&mut c, &mut s, &mut buf, "UPDATE origin SET label='updated',score=-42 WHERE id=2")).unwrap()
+    (await mysql.run(&mut c, &mut s, &mut buf, "DELETE FROM origin WHERE id=3")).unwrap()
+    (await mysql.commit(&mut c, &mut s, &mut buf)).unwrap()
+    if tagged {
+        (await mysql.run(&mut c, &mut s, &mut buf, "SET SESSION gtid_next='AUTOMATIC'")).unwrap()
+    }
+    // Corrupt the commit event after all the writes have executed.
+    // The target must roll back, leaving the old checkpoint reusable.
+    await apply_groups(port, &mut c, &mut s, &mut buf, set, &tables, 0)
+    await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM mirror", "0")
+    await apply_groups(port, &mut c, &mut s, &mut buf, set, &tables, 1)
+    await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM mirror", "2")
+    await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM mirror m JOIN origin o ON m.id=o.id AND m.label=o.label AND (m.payload <=> o.payload) AND m.score=o.score AND m.price=o.price AND (m.stamp <=> o.stamp) AND (m.elapsed <=> o.elapsed) AND (m.moment <=> o.moment) AND (m.ratio <=> o.ratio) AND (m.bitmask <=> o.bitmask) AND (m.tiny <=> o.tiny) AND (m.code <=> o.code) AND (JSON_EXTRACT(m.doc,'$.list') <=> JSON_EXTRACT(o.doc,'$.list')) AND (JSON_EXTRACT(m.doc,'$.nested') <=> JSON_EXTRACT(o.doc,'$.nested')) AND (HEX(m.shape) <=> HEX(o.shape))", "2")
+    var sql: [u8; >..] = []
+    sql.extend("INSERT INTO origin(id,label) VALUES ")
+    for i in 0..512 {
+        if i != 0 { sql.push(b',') }
+        sql.push(b'(')
+        str.push_u32(&mut sql, (i + 1000) as u32)
+        sql.extend(",'bulk')")
+    }
+    (await mysql.run(&mut c, &mut s, &mut buf, &sql)).unwrap()
+    // Source and destination share a disposable server. On resume we
+    // see the previous mirror commit (filtered out), then the new rows.
+    await apply_groups(port, &mut c, &mut s, &mut buf, set, &tables, 2)
+    await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM mirror WHERE label='bulk'", "512")
+    fmt.println("GTID resume and transactional row application passed")
+    s.close()
+}
+
+async fn count(c: &mut mysql.Client, s: &mut tcp.TcpStream, buf: &mut [u8], sql: &[u8], want: &[u8]) {
+    (await mysql.query(c, s, buf, sql)).unwrap()
+    let _ = (await mysql.next(c, s, buf)).unwrap()
+    match (await mysql.next(c, s, buf)).unwrap() {
+        mysql.Event.Row(r) => assert(str.eq(mysql.get(&r, 0).unwrap().unwrap(), want)),
+        _ => assert(false),
+    }
+    (await mysql.drain(c, s, buf)).unwrap()
+}
+
+async fn apply_groups(port: u16, c: &mut mysql.Client, s: &mut tcp.TcpStream, buf: &mut [u8], set: &mut mysql.GtidSet, tables: &[mysql.ReplicaTable], groups: usize) {
+    var log = mysql.new()
+    var source = (await tcp.connect(socket.localhost(port))).unwrap()
+    var data: [u8; 32768] = [0; 32768]
+    (await mysql.connect(&mut log, &mut source, &mut data, "reports", "sales", "gyr-test")).unwrap()
+    (await mysql.binlog_gtid(&mut log, &mut source, &mut data, set, 20 + groups as u32, follow = false)).unwrap()
+    var a = mysql.applier()
+    a.tables = tables
+    if groups == 0 {
+        loop {
+            let e = (await mysql.next_binlog(&mut log, &mut source, &mut data)).unwrap().unwrap()
+            if e.kind == 16 {
+                assert(mysql.in_transaction(c))
+                var invalid = e
+                invalid.raw = &e.raw[0..e.raw.len() - 1]
+                assert((await mysql.apply_event(&mut a, c, s, buf, &invalid)).is_err())
+                assert(!mysql.in_transaction(c))
+                break
+            }
+            assert((await mysql.apply_event(&mut a, c, s, buf, &e)).unwrap().is_none())
+        }
+    }
+    for i in 0..groups {
+        let start = clock.monotonic_us()
+        let id = (await mysql.apply_transaction(&mut a, &mut log, &mut source, &mut data, c, s, buf)).unwrap().unwrap()
+        mysql.record_gtid(set, id).unwrap()
+        if i == 1 { fmt.println("512 replicated inserts in {} us", clock.monotonic_us() - start) }
+    }
+    source.close()
+}
+
+async fn durable(port: u16, c: &mut mysql.Client, s: &mut tcp.TcpStream, buf: &mut [u8], tables: &[mysql.ReplicaTable]) {
+    var seed = mysql.mysql_gtids()
+    await checkpoint(c, s, buf, &mut seed, mysql.supports_bulk(c))
+    (await mysql.run(c, s, buf, "UPDATE origin SET label='durable' WHERE id=2")).unwrap()
+    var expected = mysql.mysql_gtids()
+    await checkpoint(c, s, buf, &mut expected, mysql.supports_bulk(c))
+    var dest = mysql.applier()
+    dest.tables = tables
+    (await mysql.open_checkpoint(&mut dest, c, s, buf, "live", &seed)).unwrap()
+    var stale = mysql.applier()
+    stale.tables = tables
+    (await mysql.open_checkpoint(&mut stale, c, s, buf, "live", &seed)).unwrap()
+    var log = mysql.new()
+    var input = (await tcp.connect(socket.localhost(port))).unwrap()
+    var raw: [u8; 16384] = [0; 16384]
+    (await mysql.connect(&mut log, &mut input, &mut raw, "reports", "sales", "gyr-test")).unwrap()
+    (await mysql.binlog_gtid(&mut log, &mut input, &mut raw, mysql.checkpoint(&dest).unwrap(), 33, follow = false)).unwrap()
+    loop {
+        let event = (await mysql.next_binlog(&mut log, &mut input, &mut raw)).unwrap().unwrap()
+        if (await mysql.apply_event(&mut dest, c, s, buf, &event)).unwrap().is_some() {
+            match await mysql.apply_event(&mut stale, c, s, buf, &event) {
+                Err(mysql.Error.CheckpointConflict) => assert(mysql.checkpoint(&stale).is_err()),
+                _ => assert(false),
+            }
+            break
+        }
+        if event.kind == 33 || event.kind == 162 {
+            let _ = (await mysql.apply_event(&mut stale, c, s, buf, &event)).unwrap()
+        }
+    }
+    input.close()
+    var restarted = mysql.applier()
+    (await mysql.open_checkpoint(&mut restarted, c, s, buf, "live", &seed)).unwrap()
+    var got: [u8; >..] = []
+    var want: [u8; >..] = []
+    mysql.append_gtids(mysql.checkpoint(&restarted).unwrap(), &mut got)
+    mysql.append_gtids(&expected, &mut want)
+    assert(str.eq(&want, &got))
+    await count(c, s, buf, "SELECT COUNT(*) FROM mirror WHERE label='durable'", "1")
+}
+
+fn main() {
+    var arg: [u8; 8] = [0; 8]
+    let n = env.arg(1, &mut arg).unwrap()
+    let port = str.parse_u32(&arg[0..n]).unwrap() as u16
+    let _ = env.arg(2, &mut arg).unwrap()
+    replicate(port, false, arg[0] == b'1').block()
+    replicate(port, true, false).block()
+    auto_schema(port).block()
+}
+
+async fn auto_schema(port: u16) {
+    var c = mysql.new()
+    var buf: [u8; 16384] = [0; 16384]
+    var s = (await tcp.connect(socket.localhost(port))).unwrap()
+    (await mysql.connect(&mut c, &mut s, &mut buf, "reports", "sales", "gyr-test")).unwrap()
+    var seed = mysql.mysql_gtids()
+    await checkpoint(&mut c, &mut s, &mut buf, &mut seed, mysql.supports_bulk(&c))
+    (await mysql.run(&mut c, &mut s, &mut buf, "CREATE TABLE sales.changes_src (id INT UNSIGNED PRIMARY KEY, label VARCHAR(32)) ENGINE=InnoDB")).unwrap()
+    (await mysql.run(&mut c, &mut s, &mut buf, "INSERT INTO changes_src VALUES(4000000000,'created')")).unwrap()
+    (await mysql.run(&mut c, &mut s, &mut buf, "ALTER TABLE changes_src ADD COLUMN counter BIGINT NOT NULL DEFAULT 0")).unwrap()
+    (await mysql.run(&mut c, &mut s, &mut buf, "UPDATE changes_src SET counter=-12345678910 WHERE id=4000000000")).unwrap()
+    (await mysql.run(&mut c, &mut s, &mut buf, "CREATE INDEX changes_label ON changes_src(label)")).unwrap()
+    (await mysql.run(&mut c, &mut s, &mut buf, "DROP INDEX changes_label ON changes_src")).unwrap()
+    (await mysql.run(&mut c, &mut s, &mut buf, "TRUNCATE TABLE changes_src")).unwrap()
+    (await mysql.run(&mut c, &mut s, &mut buf, "DROP TABLE changes_src")).unwrap()
+    (await mysql.run(&mut c, &mut s, &mut buf, "CREATE TABLE changes_src (id INT PRIMARY KEY)")).unwrap()
+    let cols: [mysql.ReplicaColumn; 0] = []
+    let tables = [mysql.ReplicaTable { database: "sales", table: "changes_src", target_database: "sales", target_table: "changes_dst", columns: &cols }]
+    var a = mysql.applier()
+    a.schema = true
+    a.tables = &tables
+    (await mysql.open_checkpoint(&mut a, &mut c, &mut s, &mut buf, "schema", &seed)).unwrap()
+    var log = mysql.new()
+    var input = (await tcp.connect(socket.localhost(port))).unwrap()
+    var raw: [u8; 16384] = [0; 16384]
+    (await mysql.connect(&mut log, &mut input, &mut raw, "reports", "sales", "gyr-test")).unwrap()
+    (await mysql.binlog_gtid(&mut log, &mut input, &mut raw, mysql.checkpoint(&a).unwrap(), 37, follow = false)).unwrap()
+    for i in 0..8 {
+        let _ = (await mysql.apply_transaction(&mut a, &mut log, &mut input, &mut raw, &mut c, &mut s, &mut buf)).unwrap().unwrap()
+        if i == 3 {
+            await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM changes_dst WHERE id=4000000000 AND label='created' AND counter=-12345678910", "1")
+        }
+        if i == 4 {
+            await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='sales' AND table_name='changes_dst' AND index_name='changes_label'", "1")
+        }
+        if i == 6 { await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM changes_dst", "0") }
+    }
+    await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='sales' AND table_name='changes_dst'", "0")
+    (await mysql.run(&mut c, &mut s, &mut buf, "CREATE TABLE changes_dst (id INT PRIMARY KEY)")).unwrap()
+    match await mysql.apply_transaction(&mut a, &mut log, &mut input, &mut raw, &mut c, &mut s, &mut buf) {
+        Err(mysql.Error.Server(e)) => assert(e.code == 1050),
+        _ => assert(false),
+    }
+    var blocked = mysql.applier()
+    match await mysql.open_checkpoint(&mut blocked, &mut c, &mut s, &mut buf, "schema", &seed) {
+        Err(mysql.Error.PendingSchema) => {}
+        _ => assert(false),
+    }
+    // Six schema changes (two revisions each), two data transactions
+    // and the pending create. The existing destination definition matches.
+    assert((await mysql.resolve_schema(&mut c, &mut s, &mut buf, "schema", 14, mysql.SchemaOutcome.Applied)).is_err())
+    (await mysql.resolve_schema(&mut c, &mut s, &mut buf, "schema", 15, mysql.SchemaOutcome.Applied)).unwrap()
+    await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM gyr_mysql_checkpoints WHERE channel='schema' AND pending_ddl=0 AND revision=16", "1")
+    input.close()
+    s.close()
+    fmt.println("automatic schema replay and recovery passed")
+}

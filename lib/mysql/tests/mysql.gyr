@@ -1,0 +1,209 @@
+use mysql
+use std.test.pipe
+use std.str
+use std.bytes
+use std.tls
+
+// Protocol 10 greetings use the twenty-byte nonce "abcdefghijklmnopqrst".
+// SHA1 and SHA256 are independent known answers for password "secret".
+const LOGIN: [u8] = b"I\0\0\0\x0A8.4.0\0\x01\0\0\0abcdefgh\0\xFF\xFF-\x02\0\xFF\xFF\x15\0\0\0\0\0\0\0\0\0\0ijklmnopqrst\0mysql_native_password\0\x07\0\0\x02\0\0\0\x02\0\0\0"
+const FAST: [u8] = b"I\0\0\0\x0A8.4.0\0\x01\0\0\0abcdefgh\0\xFF\xFF-\x02\0\xFF\xFF\x15\0\0\0\0\0\0\0\0\0\0ijklmnopqrst\0caching_sha2_password\0\x02\0\0\x02\x01\x03\x07\0\0\x03\0\0\0\x02\0\0\0"
+const FULL: [u8] = b"I\0\0\0\x0A8.4.0\0\x01\0\0\0abcdefgh\0\xFF\xFF-\x02\0\xFF\xFF\x15\0\0\0\0\0\0\0\0\0\0ijklmnopqrst\0caching_sha2_password\0\x02\0\0\x02\x01\x04"
+const SWITCH: [u8] = b"I\0\0\0\x0A8.4.0\0\x01\0\0\0abcdefgh\0\xFF\xFF-\x02\0\xFF\xFF\x15\0\0\0\0\0\0\0\0\0\0ijklmnopqrst\0caching_sha2_password\0,\0\0\x02\xFEmysql_native_password\0abcdefghijklmnopqrst\0\x07\0\0\x04\0\0\0\x02\0\0\0"
+const NO_TLS: [u8] = b"I\0\0\0\x0A8.4.0\0\x01\0\0\0abcdefgh\0\xFF\xF7-\x02\0\xFF\xFF\x15\0\0\0\0\0\0\0\0\0\0ijklmnopqrst\0mysql_native_password\0"
+const UNKNOWN: [u8] = b"H\0\0\0\x0A8.4.0\0\x01\0\0\0abcdefgh\0\xFF\xFF-\x02\0\xFF\xFF\x15\0\0\0\0\0\0\0\0\0\0ijklmnopqrst\0mysql_clear_password\0"
+const SHA1: [u8] = b"\x88\x17\xC5\x0F\xA7y\xDA\xEF\x01\x0E\xE7Wx%\xB0\x84}\xF9\x84."
+const SHA256: [u8] = b"\xC7n(\x98a*L\xF0B\xC7\x7F\xA8\xC4p,Ld\xC0\xC2\xC5W\xC5<MuYZ\xAAj\xBA\xE8\x09"
+const TEXT: [u8] = b"\x01\0\0\x01\x03\x18\0\0\x02\x03def\0\0\0\x02id\0\x0C?\0\x0B\0\0\0\x03\0\0\0\0\0\x1A\0\0\x03\x03def\0\0\0\x04name\0\x0C?\0\x0B\0\0\0\xFD\0\0\0\0\0\x1B\0\0\x04\x03def\0\0\0\x05other\0\x0C?\0\x0B\0\0\0\xFD\0\0\0\0\0\x05\0\0\x05\xFE\0\0\x02\0\x05\0\0\x06\x0242\0\xFB\x0A\0\0\x07\x03123\x03x\0y\x01z\x05\0\0\x08\xFE\0\0\x02\0"
+const BINARY: [u8] = b"\x01\0\0\x01\x03\x18\0\0\x02\x03def\0\0\0\x02id\0\x0C?\0\x0B\0\0\0\x03\0\0\0\0\0\x1A\0\0\x03\x03def\0\0\0\x04name\0\x0C?\0\x0B\0\0\0\xFD\0\0\0\0\0\x1B\0\0\x04\x03def\0\0\0\x05other\0\x0C?\0\x0B\0\0\0\xFD\0\0\0\0\0\x05\0\0\x05\xFE\0\0\x02\0\x0A\0\0\x06\0\x10*\0\0\0\x03x\0y\x05\0\0\x07\xFE\0\0\x02\0"
+const PREPARE: [u8] = b"\x0C\0\0\x01\0\x07\0\0\0\x03\0\x03\0\0\0\0\x18\0\0\x02\x03def\0\0\0\x02id\0\x0C?\0\x0B\0\0\0\x03\0\0\0\0\0\x1A\0\0\x03\x03def\0\0\0\x04name\0\x0C?\0\x0B\0\0\0\xFD\0\0\0\0\0\x1B\0\0\x04\x03def\0\0\0\x05other\0\x0C?\0\x0B\0\0\0\xFD\0\0\0\0\0\x05\0\0\x05\xFE\0\0\x02\0\x18\0\0\x06\x03def\0\0\0\x02id\0\x0C?\0\x0B\0\0\0\x03\0\0\0\0\0\x1A\0\0\x07\x03def\0\0\0\x04name\0\x0C?\0\x0B\0\0\0\xFD\0\0\0\0\0\x1B\0\0\x08\x03def\0\0\0\x05other\0\x0C?\0\x0B\0\0\0\xFD\0\0\0\0\0\x05\0\0\x09\xFE\0\0\x02\0"
+const BAD_ROW: [u8] = b"\x01\0\0\x01\x01\x18\0\0\x02\x03def\0\0\0\x02id\0\x0C?\0\x0B\0\0\0\x03\0\0\0\0\0\x05\0\0\x03\xFE\0\0\x02\0\x09\0\0\x04\xFE\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF"
+
+#[test]
+fn native_and_rows() {
+    var c = mysql.new()
+    var buf: [u8; 512] = [0; 512]
+    var s: pipe.Pipe<512> = pipe.new(&LOGIN, chunk = 1)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db", "secret").block().unwrap()
+    assert(str.eq(&s.output()[42..62], &SHA1))
+    s.clear()
+    mysql.query(&mut c, &mut s, &mut buf, "SELECT 1").block().unwrap()
+    assert(str.eq(s.output(), "\x09\0\0\0\x03SELECT 1"))
+    assert(!mysql.ready(&c))
+    assert(mysql.query(&mut c, &mut s, &mut buf, "second").block().is_err())
+    s.feed(&TEXT)
+    for i in 0..3 {
+        match mysql.next(&mut c, &mut s, &mut buf).block().unwrap() {
+            mysql.Event.Column(col) => assert(col.index == i),
+            _ => assert(false),
+        }
+    }
+    match mysql.next(&mut c, &mut s, &mut buf).block().unwrap() {
+        mysql.Event.Row(row) => {
+            assert(str.eq(mysql.get(&row, 0).unwrap().unwrap(), "42"))
+            assert(mysql.get(&row, 1).unwrap().unwrap().len() == 0)
+            assert(mysql.get(&row, 2).unwrap().is_none())
+            assert(mysql.get(&row, 3).is_err())
+        }
+        _ => assert(false),
+    }
+    match mysql.next(&mut c, &mut s, &mut buf).block().unwrap() {
+        mysql.Event.Row(row) => assert(str.eq(mysql.get(&row, 1).unwrap().unwrap(), "x\0y")),
+        _ => assert(false),
+    }
+    match mysql.next(&mut c, &mut s, &mut buf).block().unwrap() {
+        mysql.Event.Done(summary) => assert(summary.status == 2),
+        _ => assert(false),
+    }
+    assert(mysql.ready(&c))
+    s.clear()
+    mysql.terminate(&mut c, &mut s).block().unwrap()
+    assert(!mysql.ready(&c) && str.eq(s.output(), "\x01\0\0\0\x01"))
+}
+
+#[test]
+fn prepared() {
+    var c = mysql.new()
+    var buf: [u8; 512] = [0; 512]
+    var s: pipe.Pipe<512> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "").block().unwrap()
+    s.feed(&PREPARE)
+    assert(mysql.prepare(&mut c, &mut s, &mut buf, "SELECT ?, ?, ?").block().unwrap() == 3)
+    s.clear()
+    assert(mysql.execute(&mut c, &mut s, &mut buf).block().is_err())
+    assert(mysql.prepare(&mut c, &mut s, &mut buf, "SELECT 2").block().is_err())
+    assert(s.sent == 0 && mysql.ready(&c))
+    let args = [mysql.Param.Int(42), mysql.Param.Blob("x\0y"), mysql.Param.Null]
+    mysql.execute(&mut c, &mut s, &mut buf, &args).block().unwrap()
+    assert(str.eq(s.output(), b"\x1E\0\0\0\x17\x07\0\0\0\0\x01\0\0\0\x04\x01\x08\0\xFC\0\x06\0\x2A\0\0\0\0\0\0\0\x03x\0y"))
+    s.feed(&BINARY)
+    for _ in 0..3 { let _ = mysql.next(&mut c, &mut s, &mut buf).block().unwrap() }
+    match mysql.next(&mut c, &mut s, &mut buf).block().unwrap() {
+        mysql.Event.Row(row) => {
+            assert(bytes.get_u32le(mysql.get(&row, 0).unwrap().unwrap(), 0) == 42)
+            assert(str.eq(mysql.get(&row, 1).unwrap().unwrap(), "x\0y"))
+            assert(mysql.get(&row, 2).unwrap().is_none())
+        }
+        _ => assert(false),
+    }
+    let _ = mysql.next(&mut c, &mut s, &mut buf).block().unwrap()
+    s.clear()
+    let large: [u8; 251] = [65; 251]
+    let changed = [mysql.Param.Float(1.5), mysql.Param.Text(&large), mysql.Param.UInt(5)]
+    mysql.execute(&mut c, &mut s, &mut buf, &changed).block().unwrap()
+    assert(str.eq(&s.output()[14..22], b"\0\x01\x05\0\xFD\0\x08\x80"))
+    assert(bytes.get_u64le(s.output(), 22) == 0x3FF8000000000000)
+    assert(str.eq(&s.output()[30..33], b"\xFC\xFB\0"))
+    assert(bytes.get_u64le(s.output(), 284) == 5)
+    s.feed("\x07\0\0\x01\0\0\0\x02\0\0\0")
+    let _ = mysql.next(&mut c, &mut s, &mut buf).block().unwrap()
+    s.clear()
+    mysql.close_statement(&mut c, &mut s).block().unwrap()
+    assert(str.eq(s.output(), "\x05\0\0\0\x19\x07\0\0\0"))
+}
+
+#[test]
+fn fast_login_and_plugin_switch() {
+    var c = mysql.new()
+    var buf: [u8; 256] = [0; 256]
+    var s: pipe.Pipe<256> = pipe.new(&FAST, chunk = 3)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "", "secret").block().unwrap()
+    assert(mysql.ready(&c) && str.eq(&s.output()[42..74], &SHA256))
+    assert(str.eq(&s.output()[74..s.sent], "caching_sha2_password\0"))
+    var switched = mysql.new()
+    s.clear()
+    s.feed(&SWITCH)
+    mysql.connect(&mut switched, &mut s, &mut buf, "user", "", "secret").block().unwrap()
+    assert(mysql.ready(&switched) && str.eq(&s.output()[96..100], "\x14\0\0\x03"))
+    assert(str.eq(&s.output()[100..s.sent], &SHA1))
+}
+
+#[test]
+fn refuse_unprotected_password() {
+    var c = mysql.new()
+    var buf: [u8; 256] = [0; 256]
+    var s: pipe.Pipe<256> = pipe.new(&FULL)
+    match mysql.connect(&mut c, &mut s, &mut buf, "user", "", "secret").block() {
+        Err(mysql.Error.TlsRequired) => assert(!mysql.ready(&c) && s.sent == 96),
+        _ => assert(false),
+    }
+    var unknown = mysql.new()
+    s.clear()
+    s.feed(&UNKNOWN)
+    match mysql.connect(&mut unknown, &mut s, &mut buf, "user", "", "secret").block() {
+        Err(mysql.Error.UnsupportedAuth) => assert(s.sent == 0),
+        _ => assert(false),
+    }
+    var refused = mysql.new()
+    s.feed(&NO_TLS)
+    let cfg = tls.ClientConfig { host: "localhost", verify: true, anchors: "" }
+    match mysql.connect_tls(&mut refused, s, &mut buf, &cfg, "user", "db", "secret").block() {
+        Err(mysql.Error.TlsRequired) => assert(!mysql.ready(&refused)),
+        Ok(conn) => {
+            conn.close()
+            assert(false)
+        }
+        Err(_) => assert(false),
+    }
+}
+
+#[test]
+fn recover_after_sql_error() {
+    var c = mysql.new()
+    var buf: [u8; 256] = [0; 256]
+    var s: pipe.Pipe<256> = pipe.new(&LOGIN)
+    assert(mysql.connect(&mut c, &mut s, &mut buf, "x\0", "db").block().is_err())
+    assert(s.sent == 0 && s.reads == 0)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    s.clear()
+    assert(mysql.query(&mut c, &mut s, &mut buf[0..6], "SELECT 1").block().is_err())
+    assert(s.sent == 0 && mysql.ready(&c))
+    mysql.query(&mut c, &mut s, &mut buf, "oops").block().unwrap()
+    s.feed(b"\x0D\0\0\x01\xFF\x28\x04#42000oops")
+    match mysql.next(&mut c, &mut s, &mut buf).block() {
+        Err(mysql.Error.Server(e)) => {
+            assert(e.code == 1064 && str.eq(&e.state, "42000") && str.eq(&e.message, "oops"))
+        }
+        _ => assert(false),
+    }
+    assert(mysql.ready(&c))
+    mysql.query(&mut c, &mut s, &mut buf, "INSERT").block().unwrap()
+    s.feed(b"\x12\0\0\x01\0\xFD\0\0\x01\xFE\x02\0\0\0\x01\0\0\0\x03\0\x01\0")
+    match mysql.next(&mut c, &mut s, &mut buf).block().unwrap() {
+        mysql.Event.Done(summary) => {
+            assert(summary.affected_rows == 65536 && summary.last_insert_id == 4294967298)
+            assert(summary.warnings == 1 && mysql.in_transaction(&c))
+        }
+        _ => assert(false),
+    }
+    s.clear()
+    s.feed("\x07\0\0\x01\0\0\0\x02\0\0\0")
+    mysql.ping(&mut c, &mut s, &mut buf).block().unwrap()
+    assert(str.eq(s.output(), "\x01\0\0\0\x0E") && !mysql.in_transaction(&c))
+}
+
+fn reject(input: &flash [u8], columns: usize) {
+    var c = mysql.new()
+    var buf: [u8; 256] = [0; 256]
+    var s: pipe.Pipe<256> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    mysql.query(&mut c, &mut s, &mut buf, "SELECT 1").block().unwrap()
+    s.clear()
+    s.feed(input)
+    for _ in 0..columns { let _ = mysql.next(&mut c, &mut s, &mut buf).block().unwrap() }
+    assert(mysql.next(&mut c, &mut s, &mut buf).block().is_err())
+    assert(!mysql.ready(&c) && mysql.ping(&mut c, &mut s, &mut buf).block().is_err())
+    assert(s.sent == 0)
+}
+
+#[test]
+fn incomplete_or_invalid_exchange() {
+    reject("\x01\0\0\x02\0", 0) // wrong sequence
+    reject("\x01\x01\0\x01", 0) // too large
+    reject("\0\0\0\x01", 0)
+    reject("\x07\0\0\x01\0", 0) // truncated
+    reject(b"\x02\0\0\x01\xFF\0", 0)
+    reject(b"\x05\0\0\x01\xFBfile", 0) // LOCAL INFILE
+    reject("\x07\0\0\x01\0\0\0\x08\0\0\0", 0) // unnegotiated extra results
+    reject(&BAD_ROW, 1)
+}

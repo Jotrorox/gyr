@@ -1,0 +1,110 @@
+use mysql
+use std.stream.Stream
+use std.str
+use std.fmt
+use std.stream
+
+async fn features<T: Stream>(c: &mut mysql.Client, s: &mut T, buf: &mut [u8]) {
+    (await mysql.transaction(c, s, buf)).unwrap()
+    (await mysql.savepoint(c, s, buf, mysql.Savepoint.Create, "test")).unwrap()
+    let sql = "INSERT INTO items(label,payload) VALUES (?,?)"
+    fmt.println("MariaDB bulk execution enabled {}", mysql.supports_bulk(c))
+    let ins = (await mysql.prepare_cached(c, s, buf, sql)).unwrap()
+    let batch = [mysql.Param.Text("a"), mysql.Param.Blob("abc"), mysql.Param.Text("b"), mysql.Param.Null]
+    assert((await mysql.execute_many(c, s, buf, ins, &batch)).unwrap() == 2)
+    assert((await mysql.insert_many(c, s, buf, "INSERT INTO items(label,payload) VALUES", 2, &batch)).unwrap() == 2)
+    let scan = (await mysql.prepare_statement(c, s, buf, "SELECT id FROM items ORDER BY id")).unwrap()
+    (await mysql.execute(c, s, buf, statement = Some(scan), fetch_size = 2)).unwrap()
+    var scanned: usize = 0
+    loop {
+        match (await mysql.next(c, s, buf)).unwrap() {
+            mysql.Event.Row(_) => { scanned += 1 }
+            mysql.Event.Done(_) => break,
+            _ => {}
+        }
+    }
+    assert(scanned == 4)
+    (await mysql.close_statement(c, s, Some(scan))).unwrap()
+    (await mysql.savepoint(c, s, buf, mysql.Savepoint.Rollback, "test")).unwrap()
+    (await mysql.savepoint(c, s, buf, mysql.Savepoint.Release, "test")).unwrap()
+    let hit = (await mysql.prepare_cached(c, s, buf, sql)).unwrap()
+    var chunk: [u8; 4096] = [b'z'; 4096]
+    for _ in 0..32 { (await mysql.blob_chunk(c, s, buf, hit, 1, &chunk)).unwrap() }
+    let params = [mysql.Param.Text("large"), mysql.Param.LongBlob]
+    (await mysql.execute(c, s, buf, &params, Some(hit))).unwrap()
+    (await mysql.drain(c, s, buf)).unwrap()
+    (await mysql.commit(c, s, buf)).unwrap()
+    let fetch = (await mysql.prepare_cached(c, s, buf, "SELECT LENGTH(payload),CAST(-23 AS SIGNED),CAST(1.50 AS DECIMAL(6,2)),CAST('2026-01-02 03:04:05.123456' AS DATETIME(6)),CAST('-33:14:01' AS TIME),1.25e0 FROM items")).unwrap()
+    for _ in 0..2 {
+        (await mysql.execute(c, s, buf, statement = Some(fetch), fetch_size = 1)).unwrap()
+        var rows: usize = 0
+        loop {
+            match (await mysql.next(c, s, buf)).unwrap() {
+                mysql.Event.Column(_) => {}
+                mysql.Event.Done(_) => break,
+                mysql.Event.Row(r) => {
+                    match mysql.value(&r, 0).unwrap() {
+                        mysql.Value.Int(n) => assert(n == 131072),
+                        mysql.Value.UInt(n) => assert(n == 131072),
+                        _ => assert(false),
+                    }
+                    match mysql.value(&r, 1).unwrap() {
+                        mysql.Value.Int(n) => assert(n == -23),
+                        _ => assert(false),
+                    }
+                    match mysql.value(&r, 2).unwrap() {
+                        mysql.Value.Decimal(v) => assert(str.eq(v, "1.50")),
+                        _ => assert(false),
+                    }
+                    match mysql.value(&r, 3).unwrap() {
+                        mysql.Value.DateTime(d) => assert(d.year == 2026 && d.micros == 123456),
+                        _ => assert(false),
+                    }
+                    match mysql.value(&r, 4).unwrap() {
+                        mysql.Value.Time(t) => assert(t.negative && t.hours == 33),
+                        _ => assert(false),
+                    }
+                    match mysql.value(&r, 5).unwrap() {
+                        mysql.Value.Float(f) => assert(f == 1.25),
+                        _ => assert(false),
+                    }
+                    rows += 1
+                }
+            }
+        }
+        assert(rows == 1)
+    }
+    await large_blob(c, s, buf)
+    (await mysql.reset(c, s, buf, "sales")).unwrap()
+    assert((await mysql.execute(c, s, buf, statement = Some(fetch))).is_err())
+    (await mysql.run_timeout(c, s, buf, "SELECT 1", 5.s())).unwrap()
+}
+
+struct Counter { count: usize }
+
+async fn write(out: &mut Counter, data: &[u8]) -> Result<(), stream.Error> {
+    for b in data { assert(b == b'z') }
+    out.count += data.len()
+    Ok(())
+}
+
+async fn large_blob<T: Stream>(c: &mut mysql.Client, s: &mut T, buf: &mut [u8]) {
+    let sql = "SELECT payload FROM items LIMIT 1"
+    let stmt = (await mysql.prepare_statement(c, s, buf, sql)).unwrap()
+    for i in 0..2 {
+        if i == 0 {
+            (await mysql.query(c, s, buf, sql)).unwrap()
+        } else {
+            (await mysql.execute(c, s, buf, statement = Some(stmt))).unwrap()
+        }
+        var out = Counter { count: 0 }
+        let n = (await mysql.copy_blob(c, s, &mut buf[0..512], &mut out)).unwrap().unwrap()
+        assert(n == 131072 && out.count == 131072)
+    }
+    (await mysql.close_statement(c, s, Some(stmt))).unwrap()
+    // A logical row extending across the 24-bit packet boundary.
+    (await mysql.query(c, s, buf, "SELECT REPEAT('z', 16777217)")).unwrap()
+    var out = Counter { count: 0 }
+    let n = (await mysql.copy_blob(c, s, &mut buf[0..512], &mut out)).unwrap().unwrap()
+    assert(n == 16777217 && out.count == 16777217)
+}

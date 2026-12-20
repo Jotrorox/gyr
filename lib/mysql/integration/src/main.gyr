@@ -1,0 +1,219 @@
+// Run only against the disposable server created by test/mysql/run.sh.
+use os.env
+use os.file
+use os.socket
+use os.socket.tcp
+use std.bytes
+use std.str
+use std.stream.Stream
+use std.tls
+use mysql
+
+async fn done<T: Stream>(c: &mut mysql.Client, s: &mut T, buf: &mut [u8]) -> mysql.Summary {
+    let result: Option<mysql.Summary> = match (await mysql.next(c, s, buf)).unwrap() {
+        mysql.Event.Done(summary) => Some(summary),
+        _ => None,
+    }
+    result.unwrap()
+}
+
+async fn exercise<T: Stream>(c: &mut mysql.Client, s: &mut T, buf: &mut [u8]) {
+    (await mysql.ping(c, s, buf)).unwrap()
+    (await mysql.query(c, s, buf, "SELECT * FROM missing_table")).unwrap()
+    match await mysql.next(c, s, buf) {
+        Err(mysql.Error.Server(e)) => assert(e.code == 1146 && str.eq(&e.state, "42S02")),
+        _ => assert(false),
+    }
+    (await mysql.query(c, s, buf, "CREATE TEMPORARY TABLE items(id INT AUTO_INCREMENT PRIMARY KEY, label VARCHAR(100), payload LONGBLOB)")).unwrap()
+    let _ = await done(c, s, buf)
+    (await mysql.query(c, s, buf, "START TRANSACTION")).unwrap()
+    let _ = await done(c, s, buf)
+    assert(mysql.in_transaction(c))
+    let label: &[u8] = "O'Brien"
+    let count = (await mysql.prepare(c, s, buf, "INSERT INTO items(label, payload) VALUES (?, ?)")).unwrap()
+    assert(count == 2)
+    let args = [mysql.Param.Text(label), mysql.Param.Blob("a\0b")]
+    (await mysql.execute(c, s, buf, &args)).unwrap()
+    let inserted = await done(c, s, buf)
+    assert(inserted.affected_rows == 1 && inserted.last_insert_id == 1)
+    let lookup = (await mysql.prepare_statement(c, s, buf, "SELECT id, label, payload FROM items WHERE id >= ? ORDER BY id")).unwrap()
+    assert(lookup.params == 1)
+    let empty = [mysql.Param.Text(""), mysql.Param.Null]
+    (await mysql.execute(c, s, buf, &empty)).unwrap()
+    let second = await done(c, s, buf)
+    assert(second.last_insert_id == 2)
+    let ids = [mysql.Param.UInt(1)]
+    (await mysql.execute(c, s, buf, &ids, Some(lookup))).unwrap()
+    var rows: usize = 0
+    loop {
+        match (await mysql.next(c, s, buf)).unwrap() {
+            mysql.Event.Column(col) => {
+                if col.index == 0 { assert(str.eq(col.name, "id") && col.kind == 3) }
+            }
+            mysql.Event.Row(row) => {
+                rows += 1
+                assert(bytes.get_u32le(mysql.get(&row, 0).unwrap().unwrap(), 0) as usize == rows)
+                let name = mysql.get(&row, 1).unwrap().unwrap()
+                let payload = mysql.get(&row, 2).unwrap()
+                if rows == 1 {
+                    assert(str.eq(name, label) && str.eq(payload.unwrap(), "a\0b"))
+                } else {
+                    assert(name.len() == 0 && payload.is_none())
+                }
+            }
+            mysql.Event.Done(_) => break,
+        }
+    }
+    assert(rows == 2)
+    (await mysql.close_statement(c, s, Some(lookup))).unwrap()
+    assert((await mysql.execute(c, s, buf, &ids, Some(lookup))).is_err())
+    (await mysql.execute(c, s, buf, &args)).unwrap()
+    let third = await done(c, s, buf)
+    assert(third.last_insert_id == 3)
+    (await mysql.close_statement(c, s)).unwrap()
+    (await mysql.query(c, s, buf, "ROLLBACK")).unwrap()
+    let _ = await done(c, s, buf)
+    assert(!mysql.in_transaction(c))
+    // Cross a sequence number wrap and the single-byte length boundary.
+    (await mysql.query(c, s, buf, "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<300) SELECT i, REPEAT('x', 300), (SELECT COUNT(*) FROM items) FROM seq")).unwrap()
+    rows = 0
+    loop {
+        match (await mysql.next(c, s, buf)).unwrap() {
+            mysql.Event.Column(_) => {}
+            mysql.Event.Row(row) => {
+                rows += 1
+                assert(str.parse_u32(mysql.get(&row, 0).unwrap().unwrap()).unwrap() as usize == rows)
+                assert(mysql.get(&row, 1).unwrap().unwrap().len() == 300)
+                assert(str.eq(mysql.get(&row, 2).unwrap().unwrap(), "0"))
+            }
+            mysql.Event.Done(_) => break,
+        }
+    }
+    assert(rows == 300 && mysql.ready(c))
+    await wide(c, s, buf)
+    await batches(c, s, buf)
+    await features(c, s, buf)
+    (await mysql.terminate(c, s)).unwrap()
+}
+
+// More than two full sequence number cycles of metadata, with NULLs
+// straddling bitmap boundaries and a final field larger than the read cache.
+async fn wide<T: Stream>(c: &mut mysql.Client, s: &mut T, buf: &mut [u8]) {
+    var sql: [u8; 4096] = [0; 4096]
+    var w = bytes.writer(&mut sql)
+    w.write_bytes("SELECT ").unwrap()
+    for _ in 0..300 { w.write_bytes("'x',NULL,").unwrap() }
+    w.write_bytes("REPEAT('z', 9000)").unwrap()
+    let stmt = (await mysql.prepare_statement(c, s, buf, w.written())).unwrap()
+    (await mysql.execute(c, s, buf, statement = Some(stmt))).unwrap()
+    var cols: usize = 0
+    var rows: usize = 0
+    loop {
+        match (await mysql.next(c, s, buf)).unwrap() {
+            mysql.Event.Column(col) => {
+                assert(col.index == cols)
+                cols += 1
+            }
+            mysql.Event.Row(row) => {
+                assert(row.count == 601 && cols == 601)
+                let last = mysql.get(&row, 600).unwrap().unwrap()
+                assert(last.len() == 9000 && last[8999] == b'z')
+                for i in 0..300 {
+                    assert(str.eq(mysql.get(&row, 2 * i).unwrap().unwrap(), "x"))
+                    assert(mysql.get(&row, 2 * i + 1).unwrap().is_none())
+                }
+                rows += 1
+            }
+            mysql.Event.Done(_) => break,
+        }
+    }
+    assert(rows == 1)
+    (await mysql.close_statement(c, s, Some(stmt))).unwrap()
+}
+
+async fn batches<T: Stream>(c: &mut mysql.Client, s: &mut T, buf: &mut [u8]) {
+    (await mysql.query(c, s, buf, "SELECT 'a;b'; SET @n=7; SELECT @n")).unwrap()
+    var results: usize = 0
+    var rows: usize = 0
+    loop {
+        match (await mysql.next(c, s, buf)).unwrap() {
+            mysql.Event.Column(_) => {}
+            mysql.Event.Row(row) => {
+                let v = mysql.get(&row, 0).unwrap().unwrap()
+                if results == 0 { assert(str.eq(v, "a;b")) } else { assert(results == 2 && str.eq(v, "7")) }
+                rows += 1
+            }
+            mysql.Event.Done(summary) => {
+                results += 1
+                if !summary.more { break }
+                assert(!mysql.ready(c))
+            }
+        }
+    }
+    assert(mysql.ready(c) && results == 3 && rows == 2)
+    (await mysql.query(c, s, buf, "SELECT 1; SELECT * FROM missing_table; SELECT 3")).unwrap()
+    match await mysql.drain(c, s, buf) {
+        Err(mysql.Error.Server(e)) => assert(e.code == 1146),
+        _ => assert(false),
+    }
+    (await mysql.ping(c, s, buf)).unwrap()
+}
+
+fn main() {
+    var arg: [u8; 8] = [0; 8]
+    let n = env.arg(1, &mut arg).unwrap()
+    if str.eq(&arg[0..n], "--pem") {
+        var path: [u8; 4096] = [0; 4096]
+        var key: [u8; >..] = []
+        let src = env.arg(2, &mut path).unwrap()
+        let _ = file.read_to(&path[0..src], &mut key).unwrap()
+        var pem: [u8; 1024] = [0; 1024]
+        let len = tls.pkcs8_pem(&key, &mut pem).unwrap()
+        let dst = env.arg(3, &mut path).unwrap()
+        file.write_all(&path[0..dst], &pem[0..len]).unwrap()
+        return
+    }
+    let port = str.parse_u32(&arg[0..n]).unwrap() as u16
+    var buf: [u8; 16384] = [0; 16384]
+    var c = mysql.new()
+    var s = tcp.connect(socket.localhost(port)).block().unwrap()
+    var path: [u8; 4096] = [0; 4096]
+    var name: [u8; 64] = [0; 64]
+    if let Some(nuser) = env.arg(3, &mut name) {
+        mysql.connect(&mut c, &mut s, &mut buf, &name[0..nuser], "", "gyr-test").block().unwrap()
+        mysql.ping(&mut c, &mut s, &mut buf).block().unwrap()
+        s.close()
+    } else if let Some(len) = env.arg(2, &mut path) {
+        var root: [u8; 2048] = [0; 2048]
+        let size = tls.load_pem(&path[0..len], &mut root).unwrap()
+        let cfg = tls.ClientConfig { host: "localhost", anchors: &root[0..size], verify: true }
+        let connected = mysql.connect_tls(&mut c, s, &mut buf, &cfg, "reports", "sales", "gyr-test", multi_statements = true, compress = true).block().unwrap()
+        let ep = endpoint(port)
+        let old = mysql.connection_id(&c)
+        drop_idle(&ep, old, &mut buf).block()
+        var secure = mysql.ensure_tls(&mut c, connected, &mut buf, &ep, &cfg).block().unwrap()
+        assert(mysql.connection_id(&c) != old)
+        exercise(&mut c, &mut secure, &mut buf).block()
+        secure.close()
+    } else {
+        mysql.connect(&mut c, &mut s, &mut buf, "reports", "sales", "gyr-test", multi_statements = true).block().unwrap()
+        exercise(&mut c, &mut s, &mut buf).block()
+        s.close()
+        var replica = tcp.connect(socket.localhost(port)).block().unwrap()
+        var log = mysql.new()
+        mysql.connect(&mut log, &mut replica, &mut buf, "reports", "sales", "gyr-test").block().unwrap()
+        mysql.binlog(&mut log, &mut replica, &mut buf, "changes.000001", 4, 17, follow = false).block().unwrap()
+        var events: usize = 0
+        while let Some(event) = mysql.next_binlog(&mut log, &mut replica, &mut buf).block().unwrap() {
+            if event.kind == 4 {
+                let (filename, pos) = mysql.rotation(&event, mysql.checksum_ok(&event)).unwrap()
+                assert(str.eq(filename, "changes.000001") && pos == 4)
+            }
+            if event.kind == 15 { assert(mysql.checksum_ok(&event)) }
+            events += 1
+        }
+        assert(events > 1)
+        replica.close()
+        reuse(port).block()
+    }
+}

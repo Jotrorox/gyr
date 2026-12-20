@@ -1,0 +1,152 @@
+// Decode on demand. DECIMAL keeps the server's exact digits and scale.
+use hal.host
+use std.bytes
+use std.str
+use std.encoding.num
+
+pub struct DateTime {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub micros: u32,
+}
+
+pub struct Time {
+    pub negative: bool,
+    pub hours: u32,
+    pub minute: u8,
+    pub second: u8,
+    pub micros: u32,
+}
+
+pub enum Value {
+    Null,
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+    Decimal(&[u8]),
+    DateTime(DateTime),
+    Time(Time),
+    Bytes(&[u8]),
+}
+
+fn digits(s: &[u8]) -> Result<u32, Error> {
+    match str.parse_u32(s) { Some(v) => Ok(v), None => Err(Error.Value) }
+}
+
+fn fraction(s: &[u8]) -> Result<u32, Error> {
+    if s.len() == 0 { return Ok(0) }
+    if s[0] != b'.' || s.len() < 2 || s.len() > 7 { return Err(Error.Value) }
+    var n = digits(&s[1..s.len()])?
+    for _ in s.len()..7 { n *= 10 }
+    Ok(n)
+}
+
+fn temporal(s: &[u8], binary: bool, time: bool) -> Result<Value, Error> {
+    var d = DateTime { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0, micros: 0 }
+    var negative = false
+    var hours: u32 = 0
+    var minute: u32 = 0
+    var second: u32 = 0
+    if binary {
+        if s.len() != 0 {
+            if time {
+                if (s.len() != 8 && s.len() != 12) || s[0] > 1 { return Err(Error.Value) }
+                negative = s[0] == 1
+                let days = bytes.get_u32le(s, 1)
+                if days > 34 || s[5] > 23 { return Err(Error.Value) }
+                hours = days * 24 + s[5] as u32
+                minute = s[6] as u32
+                second = s[7] as u32
+                if s.len() == 12 { d.micros = bytes.get_u32le(s, 8) }
+            } else {
+                if s.len() != 4 && s.len() != 7 && s.len() != 11 { return Err(Error.Value) }
+                d.year = bytes.get_u16le(s, 0)
+                d.month = s[2]
+                d.day = s[3]
+                if s.len() >= 7 {
+                    hours = s[4] as u32
+                    minute = s[5] as u32
+                    second = s[6] as u32
+                }
+                if s.len() == 11 { d.micros = bytes.get_u32le(s, 7) }
+            }
+        }
+    } else {
+        var at: usize = 0
+        if !time {
+            if s.len() < 10 || s[4] != b'-' || s[7] != b'-' { return Err(Error.Value) }
+            d.year = digits(&s[0..4])? as u16
+            d.month = digits(&s[5..7])? as u8
+            d.day = digits(&s[8..10])? as u8
+            if s.len() > 10 && s[10] != b' ' { return Err(Error.Value) }
+            at = 11
+        } else if s.len() > 0 && s[0] == b'-' {
+            negative = true
+            at = 1
+        }
+        if time || s.len() > 10 {
+            if s.len() < at + 8 { return Err(Error.Value) }
+            let colon = if time && s[at + 2] != b':' { at + 3 } else { at + 2 }
+            if s.len() < colon + 6 || s[colon] != b':' || s[colon + 3] != b':' { return Err(Error.Value) }
+            hours = digits(&s[at..colon])?
+            minute = digits(&s[colon + 1..colon + 3])?
+            second = digits(&s[colon + 4..colon + 6])?
+            d.micros = fraction(&s[colon + 6..s.len()])?
+        }
+    }
+    if minute > 59 || second > 59 || d.micros > 999999 || hours > 838 { return Err(Error.Value) }
+    if time { return Ok(Value.Time(Time { negative: negative, hours: hours, minute: minute as u8, second: second as u8, micros: d.micros })) }
+    if d.year > 9999 || d.month > 12 || d.day > 31 || hours > 23 { return Err(Error.Value) }
+    d.hour = hours as u8
+    d.minute = minute as u8
+    d.second = second as u8
+    Ok(Value.DateTime(d))
+}
+
+pub fn value(row: &Row, index: usize) -> Result<Value, Error> {
+    let s = match get(row, index)? { Some(v) => v, None => return Ok(Value.Null) }
+    let f = row.fields[index]
+    match f.kind {
+        1 | 2 | 3 | 8 | 9 | 13 => {
+            if !row.binary {
+                if f.unsigned {
+                    if let Some(n) = str.parse_u64(s) { return Ok(Value.UInt(n)) }
+                } else if let Some(n) = str.parse_i64(s) { return Ok(Value.Int(n)) }
+                return Err(Error.Value)
+            }
+            if f.unsigned {
+                let v: u64 = match s.len() {
+                    1 => s[0] as u64,
+                    2 => bytes.get_u16le(s, 0) as u64,
+                    4 => bytes.get_u32le(s, 0) as u64,
+                    8 => bytes.get_u64le(s, 0),
+                    _ => return Err(Error.Value),
+                }
+                return Ok(Value.UInt(v))
+            }
+            let v: i64 = match s.len() {
+                1 => s[0] as i8 as i64,
+                2 => bytes.get_i16le(s, 0) as i64,
+                4 => bytes.get_i32le(s, 0) as i64,
+                8 => bytes.get_i64le(s, 0),
+                _ => return Err(Error.Value),
+            }
+            Ok(Value.Int(v))
+        }
+        4 | 5 => {
+            if !row.binary {
+                return match str.parse_f64(s) { Some(v) => Ok(Value.Float(v)), None => Err(Error.Value) }
+            }
+            if f.kind == 5 { return Ok(Value.Float(num.from_bits(bytes.get_u64le(s, 0)))) }
+            let bits = bytes.get_u32le(s, 0)
+            Ok(Value.Float(host.view_as<f32, u32>(&bits, host.addr_of(&bits), 1)[0] as f64))
+        }
+        0 | 246 => Ok(Value.Decimal(s)),
+        7 | 10 | 11 | 12 => temporal(s, row.binary, f.kind == 11),
+        _ => Ok(Value.Bytes(s)),
+    }
+}

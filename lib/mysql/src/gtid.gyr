@@ -1,0 +1,335 @@
+// MySQL tracks disjoint intervals per SID. MariaDB tracks a high-water
+// mark and its originating server per replication domain.
+use std.bytes
+use std.collections.vec
+use std.str
+use std.stream.Stream
+
+pub enum Flavor { MySQL, MariaDB }
+
+pub enum Gtid {
+    MySQL([u8; 16], u64),
+    Tagged([u8; 16], [u8; ..32], u64),
+    MariaDB(u32, u32, u64),
+}
+
+struct Interval {
+    sid: [u8; 16],
+    tag: [u8; ..32],
+    first: u64,
+    last: u64,
+}
+
+pub struct GtidSet {
+    flavor: Flavor,
+    ranges: [Interval; >..<],
+}
+
+pub fn mysql_gtids() -> GtidSet {
+    GtidSet { flavor: Flavor.MySQL, ranges: [] }
+}
+
+pub fn mariadb_gtids() -> GtidSet {
+    GtidSet { flavor: Flavor.MariaDB, ranges: [] }
+}
+
+fn parse_tag(name: &[u8]) -> Result<[u8; ..32], Error> {
+    if name.len() == 0 || name.len() > 32 || str.is_digit(name[0]) { return Err(Error.InvalidInput) }
+    var tag: [u8; ..32] = []
+    for b in name {
+        if b != b'_' && !str.is_alnum(b) { return Err(Error.InvalidInput) }
+        tag.push(str.lower(b))
+    }
+    Ok(tag)
+}
+
+fn same_source(entry: &Interval, sid: &[u8], tag: &[u8]) -> bool {
+    str.eq(&entry.sid, sid) && str.eq(&entry.tag, tag)
+}
+
+fn mysql_range(set: &mut GtidSet, sid: [u8; 16], tag: [u8; ..32], first: u64, last: u64) -> Result<(), Error> {
+    if let Flavor.MariaDB = set.flavor { return Err(Error.InvalidInput) }
+    if first == 0 || last < first || last >= 0x7FFFFFFFFFFFFFFF { return Err(Error.InvalidInput) }
+    // Find the first interval that could overlap or extend the new one.
+    var i: usize = 0
+    var hi = set.ranges.len()
+    while i < hi {
+        let mid = i + (hi - i) / 2
+        let entry = &set.ranges[mid]
+        let order = if str.eq(&entry.sid, &sid) { str.cmp(&entry.tag, &tag) } else { str.cmp(&entry.sid, &sid) }
+        let earlier = match order {
+            str.Ordering.Less => true,
+            str.Ordering.Equal => entry.last + 1 < first,
+            str.Ordering.Greater => false,
+        }
+        if earlier { i = mid + 1 } else { hi = mid }
+    }
+    if i == set.ranges.len() || !same_source(&set.ranges[i], &sid, &tag) || last + 1 < set.ranges[i].first {
+        if !set.ranges.try_reserve(1) { return Err(Error.TooLarge) }
+        vec.insert(&mut set.ranges, i, Interval { sid: sid, tag: tag, first: first, last: last })
+        return Ok(())
+    }
+    set.ranges[i].first = first.min(set.ranges[i].first)
+    set.ranges[i].last = last.max(set.ranges[i].last)
+    var end = i + 1
+    while end < set.ranges.len() && same_source(&set.ranges[end], &sid, &tag) && set.ranges[end].first <= set.ranges[i].last + 1 {
+        set.ranges[i].last = set.ranges[end].last.max(set.ranges[i].last)
+        end += 1
+    }
+    if end > i + 1 {
+        let remaining = set.ranges.len() - end
+        for j in 0..remaining { set.ranges[i + 1 + j] = set.ranges[end + j] }
+        vec.truncate(&mut set.ranges, i + 1 + remaining)
+    }
+    Ok(())
+}
+
+pub fn record_gtid(set: &mut GtidSet, id: Gtid) -> Result<(), Error> {
+    match id {
+        Gtid.MySQL(sid, n) => mysql_range(set, sid, [], n, n),
+        Gtid.Tagged(sid, tag, n) => mysql_range(set, sid, parse_tag(&tag)?, n, n),
+        Gtid.MariaDB(domain, server, n) => {
+            if let Flavor.MySQL = set.flavor { return Err(Error.InvalidInput) }
+            if n == 0 { return Err(Error.InvalidInput) }
+            var key: [u8; 16] = [0; 16]
+            bytes.set_u32le(&mut key, 0, domain)
+            bytes.set_u32le(&mut key, 4, server)
+            let entry = Interval { sid: key, tag: [], first: 1, last: n }
+            for i in 0..set.ranges.len() {
+                if bytes.get_u32le(&set.ranges[i].sid, 0) == domain {
+                    if n > set.ranges[i].last { set.ranges[i] = entry }
+                    return Ok(())
+                }
+            }
+            if !set.ranges.try_reserve(1) { return Err(Error.TooLarge) }
+            set.ranges.push(entry)
+            Ok(())
+        }
+    }
+}
+
+fn uuid(text: &[u8]) -> Result<[u8; 16], Error> {
+    if text.len() != 36 { return Err(Error.InvalidInput) }
+    var sid: [u8; 16] = [0; 16]
+    var j: usize = 0
+    for i in 0..16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 {
+            if text[j] != b'-' { return Err(Error.InvalidInput) }
+            j += 1
+        }
+        let v = str.parse_hex(&text[j..j + 2])
+        if v.is_none() { return Err(Error.InvalidInput) }
+        sid[i] = v.unwrap() as u8
+        j += 2
+    }
+    Ok(sid)
+}
+
+fn parse_set(set: &mut GtidSet, text: &[u8]) -> Result<(), Error> {
+    if text.len() == 0 { return Ok(()) }
+    var groups = str.split(text, b',')
+    while let Some(group) = groups.next() {
+        let item = str.trim(group)
+        match set.flavor {
+            Flavor.MySQL => {
+                let pair = str.split_once(item, b':')
+                if pair.is_none() { return Err(Error.InvalidInput) }
+                let (name, ranges) = pair.unwrap()
+                let sid = uuid(name)?
+                var list = str.split(ranges, b':')
+                var tag: [u8; ..32] = []
+                var needs_number = false
+                while let Some(interval) = list.next() {
+                    if interval.len() == 0 { return Err(Error.InvalidInput) }
+                    if !str.is_digit(interval[0]) {
+                        if needs_number { return Err(Error.InvalidInput) }
+                        tag = parse_tag(interval)?
+                        needs_number = true
+                        continue
+                    }
+                    needs_number = false
+                    if let Some((a, b)) = str.split_once(interval, b'-') {
+                        mysql_range(set, sid, tag, str.parse_u64(a).unwrap_or(0), str.parse_u64(b).unwrap_or(0))?
+                    } else {
+                        let n = str.parse_u64(interval).unwrap_or(0)
+                        mysql_range(set, sid, tag, n, n)?
+                    }
+                }
+                if needs_number { return Err(Error.InvalidInput) }
+            }
+            Flavor.MariaDB => {
+                var parts = str.split(item, b'-')
+                let d = str.parse_u32(parts.next().unwrap_or(""))
+                let server = str.parse_u32(parts.next().unwrap_or(""))
+                let n = str.parse_u64(parts.next().unwrap_or(""))
+                if d.is_none() || server.is_none() || n.is_none() || parts.next().is_some() { return Err(Error.InvalidInput) }
+                record_gtid(set, Gtid.MariaDB(d.unwrap(), server.unwrap(), n.unwrap()))?
+            }
+        }
+    }
+    Ok(())
+}
+
+// Replace the checkpoint only after the entire string has been validated.
+pub fn load_gtids(set: &mut GtidSet, text: &[u8], flavor: Option<Flavor> = None) -> Result<(), Error> {
+    var parsed = mysql_gtids()
+    parsed.flavor = flavor.unwrap_or(set.flavor)
+    parse_set(&mut parsed, str.trim(text))?
+    if !set.ranges.try_reserve(parsed.ranges.len()) { return Err(Error.TooLarge) }
+    set.flavor = parsed.flavor
+    set.ranges.clear()
+    for entry in &parsed.ranges { set.ranges.push(entry) }
+    Ok(())
+}
+
+pub fn append_gtids(set: &GtidSet, out: &mut [u8; >..]) {
+    let hex = "0123456789abcdef"
+    for i in 0..set.ranges.len() {
+        let entry = set.ranges[i]
+        match set.flavor {
+            Flavor.MariaDB => {
+                if i != 0 { out.push(b',') }
+                str.push_u32(out, bytes.get_u32le(&entry.sid, 0))
+                out.push(b'-')
+                str.push_u32(out, bytes.get_u32le(&entry.sid, 4))
+                out.push(b'-')
+                str.push_u64(out, entry.last)
+            }
+            Flavor.MySQL => {
+                if i == 0 || !str.eq(&entry.sid, &set.ranges[i - 1].sid) {
+                    if i != 0 { out.push(b',') }
+                    for j in 0..16 {
+                        if j == 4 || j == 6 || j == 8 || j == 10 { out.push(b'-') }
+                        out.push(hex[(entry.sid[j] >> 4) as usize])
+                        out.push(hex[(entry.sid[j] & 15) as usize])
+                    }
+                }
+                if entry.tag.len() != 0 && (i == 0 || !same_source(&set.ranges[i - 1], &entry.sid, &entry.tag)) {
+                    out.push(b':')
+                    out.extend(&entry.tag)
+                }
+                out.push(b':')
+                str.push_u64(out, entry.first)
+                if entry.first != entry.last {
+                    out.push(b'-')
+                    str.push_u64(out, entry.last)
+                }
+            }
+        }
+    }
+}
+
+fn dump_gtid_packet(buf: &mut [u8], set: &GtidSet, replica: u32, follow: bool) -> Result<usize, bytes.Error> {
+    var w = bytes.writer(buf)
+    let _ = w.reserve(4)?
+    w.write_u8(0x1E)?
+    w.write_u16le(if follow { 4 } else { 5 })?
+    w.write_u32le(replica)?
+    w.write_u32le(0)?
+    w.write_u64le(4)?
+    let size_at = w.reserve(4)?
+    let count_at = w.reserve(8)?
+    var tagged = false
+    for entry in &set.ranges {
+        if entry.tag.len() != 0 { tagged = true
+            break }
+    }
+    var groups: u64 = 0
+    var i: usize = 0
+    while i < set.ranges.len() {
+        let start = i
+        let sid = set.ranges[i].sid
+        let tag = set.ranges[i].tag
+        w.write_bytes(&sid)?
+        if tagged {
+            w.write_u8((tag.len() * 2) as u8)?
+            w.write_bytes(&tag)?
+        }
+        let intervals = w.reserve(8)?
+        while i < set.ranges.len() && same_source(&set.ranges[i], &sid, &tag) {
+            w.write_u64le(set.ranges[i].first)?
+            w.write_u64le(set.ranges[i].last + 1)?
+            i += 1
+        }
+        bytes.set_u64le(w.written_mut(), intervals, (i - start) as u64)
+        groups += 1
+    }
+    let n = w.written().len()
+    if n - count_at > 0xFFFFFFFF { return Err(bytes.Error.Length) }
+    if tagged { groups = 0x0100000000000001 | (groups << 8) }
+    bytes.set_u64le(w.written_mut(), count_at, groups)
+    bytes.set_u32le(w.written_mut(), size_at, (n - count_at) as u32)
+    Ok(n)
+}
+
+pub async fn binlog_gtid<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], set: &GtidSet, replica_id: u32, follow: bool = true) -> Result<(), Error> {
+    if !ready(c) || in_transaction(c) || c.pending.is_some() { return Err(Error.State) }
+    if replica_id == 0 { return Err(Error.InvalidInput) }
+    if let Flavor.MariaDB = set.flavor {
+        var sql: [u8; >..] = []
+        sql.extend("SET @mariadb_slave_capability=4,@slave_connect_state='")
+        append_gtids(set, &mut sql)
+        sql.extend("',@slave_gtid_strict_mode=1")
+        await run(c, s, buf, &sql)?
+        return await binlog(c, s, buf, "", 4, replica_id, follow)
+    }
+    await run(c, s, buf, "SET @master_binlog_checksum='CRC32'")?
+    let n = size(dump_gtid_packet(buf, set, replica_id, follow))?
+    await start(c, s, &mut buf[0..n], false)?
+    c.phase = Phase.Binlog
+    Ok(())
+}
+
+fn read_gtid(event: &BinlogEvent, body: &[u8]) -> Result<Gtid, Error> {
+    if event.kind == 42 { return tagged_gtid(body) }
+    if event.kind == 162 {
+        if body.len() < 13 { return Err(Error.Protocol) }
+        let n = bytes.get_u64le(body, 0)
+        if n == 0 { return Err(Error.Protocol) }
+        return Ok(Gtid.MariaDB(bytes.get_u32le(body, 8), event.server_id, n))
+    }
+    if event.kind != 33 { return Err(Error.Unsupported) }
+    if body.len() < 25 { return Err(Error.Protocol) }
+    var sid: [u8; 16] = [0; 16]
+    for i in 0..16 { sid[i] = body[1 + i] }
+    let n = bytes.get_u64le(body, 17)
+    if n == 0 || n >= 0x7FFFFFFFFFFFFFFF { return Err(Error.Protocol) }
+    Ok(Gtid.MySQL(sid, n))
+}
+
+pub fn event_gtid(event: &BinlogEvent, crc32_enabled: bool = true) -> Result<Gtid, Error> {
+    read_gtid(event, event_body(event, crc32_enabled)?)
+}
+
+// MySQL serialization uses trailing one bits in the first byte to
+// encode the number of continuation bytes. Signed values use zigzag.
+fn serial_number(r: &mut bytes.Reader) -> Result<u64, Error> {
+    let first = decode(r.read_u8())?
+    if first == 255 { return decode(r.read_u64le()) }
+    var extra: usize = 0
+    while first & (1 << extra) != 0 { extra += 1 }
+    var value = first as u64
+    for i in 0..extra { value |= (decode(r.read_u8())? as u64) << (8 * (i + 1)) }
+    Ok(value >> (extra + 1))
+}
+
+fn tagged_gtid(body: &[u8]) -> Result<Gtid, Error> {
+    var r = bytes.reader(body)
+    if serial_number(&mut r)? != 1 { return Err(Error.Unsupported) }
+    if serial_number(&mut r)? != body.len() as u64 { return Err(Error.Protocol) }
+    if serial_number(&mut r)? > 12 { return Err(Error.Unsupported) }
+    if serial_number(&mut r)? != 0 || serial_number(&mut r)? > 255 || serial_number(&mut r)? != 1 { return Err(Error.Protocol) }
+    var sid: [u8; 16] = [0; 16]
+    for i in 0..16 {
+        let b = serial_number(&mut r)?
+        if b > 255 { return Err(Error.Protocol) }
+        sid[i] = b as u8
+    }
+    if serial_number(&mut r)? != 2 { return Err(Error.Protocol) }
+    let gno = serial_number(&mut r)?
+    if gno == 0 || gno & 1 != 0 || gno >> 1 >= 0x7FFFFFFFFFFFFFFF || serial_number(&mut r)? != 3 { return Err(Error.Protocol) }
+    let n = serial_number(&mut r)?
+    if n > 32 { return Err(Error.Protocol) }
+    let tag = parse_tag(decode(r.read_bytes(n as usize))?)?
+    Ok(Gtid.Tagged(sid, tag, gno >> 1))
+}

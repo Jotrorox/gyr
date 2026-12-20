@@ -1,0 +1,101 @@
+// Fixed in-memory replay. Time decoding and execution without a database,
+// network latency or SQL parsing. Include every get in the checksum.
+use mysql
+use os.clock
+use std.bytes
+use std.fmt
+use std.stream
+
+struct Replay {
+    input: &[u8],
+    at: usize,
+    reads: usize,
+    sent: usize,
+}
+
+async fn read(s: &mut Replay, out: &mut [u8]) -> Result<usize, stream.Error> {
+    let n = out.len().min(s.input.len() - s.at)
+    for i in 0..n { out[i] = s.input[s.at + i] }
+    s.at += n
+    s.reads += 1
+    Ok(n)
+}
+
+async fn write(s: &mut Replay, data: &[u8]) -> Result<(), stream.Error> {
+    s.sent += data.len()
+    Ok(())
+}
+
+fn close(s: &mut Replay) {}
+
+fn packet(w: &mut bytes.Writer, seq: u8, data: &[u8]) {
+    w.write_u32le(data.len() as u32 | (seq as u32) << 24).unwrap()
+    w.write_bytes(data).unwrap()
+}
+
+fn rows(buf: &mut [u8]) -> usize {
+    var w = bytes.writer(buf)
+    packet(&mut w, 1, b"\x80")
+    for i in 0..128 {
+        packet(&mut w, (i + 2) as u8, "\x03def\0\0\0\x01n\0\x0C?\0\x0B\0\0\0\x03\0\0\0\0\0")
+    }
+    packet(&mut w, 130, b"\xFE\0\0\x02\0")
+    var row: [u8; 530] = [0; 530]
+    var seq: u8 = 131
+    for i in 0..1000 {
+        for j in 0..128 { bytes.set_u32le(&mut row, 18 + j * 4, (i + j) as u32) }
+        packet(&mut w, seq, &row)
+        seq = seq +% 1
+    }
+    packet(&mut w, seq, b"\xFE\0\0\x02\0")
+    w.written().len()
+}
+
+const LOGIN: [u8] = b"I\0\0\0\x0A8.4.0\0\x01\0\0\0abcdefgh\0\xFF\xFF-\x02\0\xFF\xFF\x15\0\0\0\0\0\0\0\0\0\0ijklmnopqrst\0mysql_native_password\0\x07\0\0\x02\0\0\0\x02\0\0\0"
+
+fn main() {
+    var c = mysql.new()
+    var buf: [u8; 4096] = [0; 4096]
+    var s = Replay { input: &LOGIN, at: 0, reads: 0, sent: 0 }
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
+    s.input = b"\x0C\0\0\x01\0\x07\0\0\0\0\0\0\0\0\0\0"
+    s.at = 0
+    let _ = mysql.prepare(&mut c, &mut s, &mut buf, "CALL report()").block().unwrap()
+    var data: [u8; 540000] = [0; 540000]
+    let n = rows(&mut data)
+    s.input = &data[0..n]
+    for _ in 0..5 {
+        s.at = 0
+        s.reads = 0
+        var sum: u64 = 0
+        let start = clock.monotonic_ns()
+        mysql.execute(&mut c, &mut s, &mut buf).block().unwrap()
+        loop {
+            match mysql.next(&mut c, &mut s, &mut buf).block().unwrap() {
+                mysql.Event.Column(_) => {}
+                mysql.Event.Row(row) => {
+                    for i in 0..row.count {
+                        sum += bytes.get_u32le(mysql.get(&row, i).unwrap().unwrap(), 0) as u64
+                    }
+                }
+                mysql.Event.Done(_) => break,
+            }
+        }
+        let elapsed = clock.monotonic_ns() - start
+        assert(sum == 72064000 && s.at == n)
+        fmt.println("1000 rows x 128 columns, {} us, {} reads", elapsed / 1000, s.reads)
+    }
+    s.input = "\x07\0\0\x01\0\0\0\x02\0\0\0"
+    for _ in 0..5 {
+        s.reads = 0
+        let start = clock.monotonic_ns()
+        for _ in 0..10000 {
+            s.at = 0
+            mysql.execute(&mut c, &mut s, &mut buf).block().unwrap()
+            let _ = mysql.next(&mut c, &mut s, &mut buf).block().unwrap()
+        }
+        let elapsed = clock.monotonic_ns() - start
+        fmt.println("10000 execute/OK pairs, {} us, {} reads", elapsed / 1000, s.reads)
+    }
+    mysql.close_statement(&mut c, &mut s).block().unwrap()
+}

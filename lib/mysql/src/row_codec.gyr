@@ -1,0 +1,233 @@
+// Binlog row fields have a different layout from prepared result rows.
+// Strings and blobs borrow the event. Only decimals and temporal values
+// need an additional text representation for parameter binding.
+use hal.host
+use std.bytes
+use std.encoding.num
+use std.time
+
+struct RowType { kind: u8, size: usize, scale: usize }
+
+fn row_type(kind: u8, meta: &mut bytes.Reader) -> Result<RowType, Error> {
+    var t = RowType { kind: kind, size: 0, scale: 0 }
+    match kind {
+        1 | 2 | 3 | 7 | 8 | 9 | 10 | 11 | 12 | 13 => {}
+        4 | 5 => {
+            let width = decode(meta.read_u8())?
+            if width != (if kind == 4 { 4 } else { 8 }) { return Err(Error.Protocol) }
+        }
+        15 | 253 => { t.size = decode(meta.read_u16le())? as usize }
+        16 => {
+            let bits = decode(meta.read_u8())? as usize
+            t.size = decode(meta.read_u8())? as usize + (bits + 7) / 8
+            if bits > 7 || t.size == 0 || t.size > 8 { return Err(Error.Protocol) }
+        }
+        17 | 18 | 19 => {
+            t.scale = decode(meta.read_u8())? as usize
+            if t.scale > 6 { return Err(Error.Protocol) }
+        }
+        246 => {
+            t.size = decode(meta.read_u8())? as usize
+            t.scale = decode(meta.read_u8())? as usize
+            if t.size == 0 || t.size > 65 || t.scale > t.size { return Err(Error.Protocol) }
+        }
+        245 | 249 | 250 | 251 | 252 | 255 => {
+            t.size = decode(meta.read_u8())? as usize
+            if t.size == 0 || t.size > 4 { return Err(Error.Protocol) }
+        }
+        254 => {
+            let hi = decode(meta.read_u8())?
+            let lo = decode(meta.read_u8())?
+            if hi == 247 || hi == 248 {
+                t.kind = hi
+                t.size = lo as usize
+                if t.size == 0 || t.size > 8 { return Err(Error.Protocol) }
+            } else {
+                if hi | 0x30 != 254 { return Err(Error.Unsupported) }
+                t.size = lo as usize | (((hi ^ 0x30) as usize & 0x30) << 4)
+            }
+        }
+        _ => return Err(Error.Unsupported),
+    }
+    Ok(t)
+}
+
+fn packed(r: &mut bytes.Reader, n: usize, big: bool) -> Result<u64, Error> {
+    let v = decode(r.read_bytes(n))?
+    var x: u64 = 0
+    for i in 0..n { x = (x << 8) | v[if big { i } else { n - 1 - i }] as u64 }
+    Ok(x)
+}
+
+fn padded(out: &mut [u8; >..], value: u64, width: usize) -> Result<(), Error> {
+    var n = value
+    let at = out.len()
+    for _ in 0..width { out.push(0) }
+    for i in 0..width {
+        out[at + width - 1 - i] = b'0' + (n % 10) as u8
+        n /= 10
+    }
+    if n != 0 { return Err(Error.Protocol) }
+    Ok(())
+}
+
+// NEWDECIMAL packs nine digits per big-endian word. The first and
+// last groups can be shorter. Complement negative magnitudes.
+fn decimal_field(r: &mut bytes.Reader, t: RowType, out: &mut [u8; >..]) -> Result<(), Error> {
+    let sizes: [usize; 10] = [0, 1, 1, 2, 2, 3, 3, 4, 4, 4]
+    let negative = r.peek().unwrap_or(0) & 128 == 0
+    if negative { out.push(b'-') }
+    var flip: u8 = 128
+    for part in 0..2 {
+        var left = if part == 0 { t.size - t.scale } else { t.scale }
+        if part == 0 && left == 0 { out.push(b'0') }
+        if part == 1 && left > 0 { out.push(b'.') }
+        while left > 0 {
+            let digits = if part == 0 && left % 9 != 0 { left % 9 } else { left.min(9) }
+            var value: u64 = 0
+            for _ in 0..sizes[digits] {
+                let b = decode(r.read_u8())? ^ flip
+                flip = 0
+                value = (value << 8) | (if negative { b ^ 255 } else { b }) as u64
+            }
+            padded(out, value, digits)?
+            left -= digits
+        }
+    }
+    Ok(())
+}
+
+fn calendar_field(r: &mut bytes.Reader, t: RowType, out: &mut [u8; >..]) -> Result<(), Error> {
+    var year: u64 = 0
+    var month: u64 = 0
+    var day: u64 = 0
+    var hour: u64 = 0
+    var minute: u64 = 0
+    var second: u64 = 0
+    var fraction: u64 = 0
+    let extra = (t.scale + 1) / 2
+    match t.kind {
+        7 | 17 => {
+            let seconds = packed(r, 4, t.kind == 17)?
+            if seconds != 0 {
+                let d = time.from_unix(seconds as i64)
+                year = d.year as u64
+                month = d.month as u64
+                day = d.day as u64
+                hour = d.hour as u64
+                minute = d.minute as u64
+                second = d.second as u64
+            }
+        }
+        10 => {
+            let date = packed(r, 3, false)?
+            year = date >> 9
+            month = (date >> 5) & 15
+            day = date & 31
+        }
+        11 | 12 => {
+            var n = packed(r, if t.kind == 11 { 3 } else { 8 }, false)?
+            if t.kind == 11 && n & 0x800000 != 0 {
+                out.push(b'-')
+                n = 0x1000000 - n
+            }
+            second = n % 100
+            minute = n / 100 % 100
+            hour = n / 10000
+            if t.kind == 12 {
+                hour %= 100
+                day = n / 1000000 % 100
+                month = n / 100000000 % 100
+                year = n / 10000000000
+            }
+        }
+        18 => {
+            let v = packed(r, 5, true)?
+            if v & 0x8000000000 == 0 { return Err(Error.Protocol) }
+            let ym = (v & 0x7FFFFFFFFF) >> 22
+            year = ym / 13
+            month = ym % 13
+            day = (v >> 17) & 31
+            hour = (v >> 12) & 31
+            minute = (v >> 6) & 63
+            second = v & 63
+        }
+        19 => {
+            let v = packed(r, 3 + extra, true)?
+            let zero: u64 = 0x800000 << (8 * extra)
+            let magnitude = if v < zero { zero - v } else { v - zero }
+            if v < zero { out.push(b'-') }
+            let hms = magnitude >> (8 * extra)
+            fraction = magnitude - (hms << (8 * extra))
+            hour = hms >> 12
+            minute = (hms >> 6) & 63
+            second = hms & 63
+        }
+        _ => return Err(Error.Unsupported),
+    }
+    if t.kind != 11 && t.kind != 19 {
+        if year > 9999 || month > 12 || day > 31 || hour > 23 { return Err(Error.Protocol) }
+        padded(out, year, 4)?
+        out.push(b'-')
+        padded(out, month, 2)?
+        out.push(b'-')
+        padded(out, day, 2)?
+        if t.kind == 10 { return Ok(()) }
+        out.push(b' ')
+    }
+    if hour > 838 || minute > 59 || second > 59 { return Err(Error.Protocol) }
+    padded(out, hour, if hour >= 100 { 3 } else { 2 })?
+    out.push(b':')
+    padded(out, minute, 2)?
+    out.push(b':')
+    padded(out, second, 2)?
+    if extra != 0 {
+        if t.kind != 19 { fraction = packed(r, extra, true)? }
+        out.push(b'.')
+        padded(out, fraction, 2 * extra)?
+    }
+    Ok(())
+}
+
+fn row_param(r: &mut bytes.Reader, t: RowType, unsigned: bool, out: &mut [u8; >..]) -> Result<Param, Error> {
+    match t.kind {
+        1 | 2 | 3 | 8 | 9 => {
+            let width: usize = match t.kind { 1 => 1, 2 => 2, 3 => 4, 8 => 8, _ => 3 }
+            let bits = packed(r, width, false)?
+            if unsigned { return Ok(Param.UInt(bits)) }
+            let shift = 64 - width * 8
+            Ok(Param.Int(((bits << shift) as i64) >> shift))
+        }
+        4 => {
+            let bits = decode(r.read_u32le())?
+            Ok(Param.Float(host.view_as<f32, u32>(&bits, host.addr_of(&bits), 1)[0] as f64))
+        }
+        5 => Ok(Param.Float(num.from_bits(decode(r.read_u64le())?))),
+        13 => {
+            let n = decode(r.read_u8())? as u64
+            Ok(Param.UInt(if n == 0 { 0 } else { n + 1900 }))
+        }
+        16 => Ok(Param.UInt(packed(r, t.size, true)?)),
+        247 | 248 => Ok(Param.UInt(packed(r, t.size, false)?)),
+        15 | 253 | 254 | 245 | 249 | 250 | 251 | 252 | 255 => {
+            let blob = t.kind == 245 || (t.kind >= 249 && t.kind <= 252) || t.kind == 255
+            let width = if blob { t.size } else if t.size < 256 { 1 } else { 2 }
+            let n = packed(r, width, false)? as usize
+            if !blob && n > t.size { return Err(Error.Protocol) }
+            let value = decode(r.read_bytes(n))?
+            if t.kind == 245 {
+                let at = out.len()
+                append_binary_json(value, out)?
+                return Ok(Param.Text(&out[at..out.len()]))
+            }
+            if t.kind == 255 && (n < 9 || value[4] > 1) { return Err(Error.Protocol) }
+            Ok(Param.Blob(value))
+        }
+        _ => {
+            let at = out.len()
+            if !out.try_reserve(68) { return Err(Error.TooLarge) }
+            if t.kind == 246 { decimal_field(r, t, out)? } else { calendar_field(r, t, out)? }
+            Ok(Param.Text(&out[at..out.len()]))
+        }
+    }
+}

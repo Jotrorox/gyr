@@ -1,0 +1,91 @@
+use std.bytes
+use std.stream
+use std.stream.Stream
+use std.stream.Sink
+
+// Consume bytes already fetched by receive before reading from the socket.
+async fn exact<T: Stream>(c: &mut Client, s: &mut T, out: &mut [u8]) -> Result<(), Error> {
+    if c.compressed { return await zip_exact(c, s, out) }
+    let have = out.len().min(c.end - c.at)
+    for i in 0..have { out[i] = c.rx[c.at + i] }
+    c.at += have
+    io(await stream.read_exact(s, &mut out[have..out.len()]))
+}
+
+async fn header<T: Stream>(c: &mut Client, s: &mut T) -> Result<usize, Error> {
+    var h: [u8; 4] = [0; 4]
+    await exact(c, s, &mut h)?
+    if !c.compressed && h[3] != c.seq { return Err(Error.Protocol) }
+    c.seq = c.seq +% 1
+    Ok((bytes.get_u32le(&h, 0) & 0xFFFFFF) as usize)
+}
+
+// Call immediately after query/execute for a single BLOB column, LIMIT 1.
+// The packet body goes to the sink in scratch-buffer sized chunks.
+pub async fn copy_blob<T: Stream, W: Sink>(c: &mut Client, s: &mut T, buf: &mut [u8], sink: &mut W) -> Result<Option<u64>, Error> {
+    if let Phase.Response = c.phase {} else { return Err(Error.State) }
+    if c.fetch_size != 0 || buf.len() < 12 { return Err(Error.InvalidInput) }
+    match await next(c, s, buf)? {
+        Event.Column(col) if c.columns == 1 => {
+            if c.binary && col.kind > 0 && col.kind <= 13 && col.kind != 6 { return Err(Error.InvalidInput) }
+        }
+        _ => return Err(Error.InvalidInput),
+    }
+    c.phase = Phase.Failed
+    let meta = await receive(c, s, buf)?
+    let _ = decode(eof_packet(meta))?
+    var n = await header(c, s)?
+    if n == 0 { return Err(Error.Protocol) }
+    await exact(c, s, &mut buf[0..1])?
+    if buf[0] == 0xFF || (buf[0] == 0xFE && n < 9) {
+        if n > buf.len() { return Err(Error.TooLarge) }
+        await exact(c, s, &mut buf[1..n])?
+        if buf[0] == 0xFF { return Err(failed_command(c, &buf[0..n])) }
+        let _ = complete(c, decode(eof_packet(&buf[0..n]))?)?
+        return Ok(None)
+    }
+    var prefix: usize = 1
+    var absent = buf[0] == 0xFB
+    if c.binary {
+        if buf[0] != 0 || n < 2 { return Err(Error.Protocol) }
+        await exact(c, s, &mut buf[1..2])?
+        absent = buf[1] & 4 != 0
+        prefix = 2
+        if !absent {
+            if n < 3 { return Err(Error.Protocol) }
+            await exact(c, s, &mut buf[2..3])?
+            prefix = 3
+        }
+    }
+    var length: u64 = 0
+    if !absent {
+        let start = prefix - 1
+        let extra: usize = match buf[start] { 252 => 2, 253 => 3, 254 => 8, _ => 0 }
+        if n < prefix + extra { return Err(Error.Protocol) }
+        await exact(c, s, &mut buf[prefix..prefix + extra])?
+        prefix += extra
+        var r = bytes.reader(&buf[start..prefix])
+        length = decode(integer(&mut r))?
+    }
+    var remaining = length
+    loop {
+        let payload = n - prefix
+        if payload as u64 > remaining || (n < 0xFFFFFF && payload as u64 != remaining) { return Err(Error.Protocol) }
+        var left = payload
+        while left > 0 {
+            let k = left.min(buf.len())
+            await exact(c, s, &mut buf[0..k])?
+            io(await sink.write(&buf[0..k]))?
+            left -= k
+        }
+        remaining -= payload as u64
+        if n < 0xFFFFFF { break }
+        n = await header(c, s)?
+        prefix = 0
+    }
+    let end = await receive(c, s, buf)?
+    if end[0] == 0xFF { return Err(failed_command(c, end)) }
+    let _ = complete(c, decode(eof_packet(end))?)?
+    if absent { return Ok(None) }
+    Ok(Some(length))
+}

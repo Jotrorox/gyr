@@ -1,0 +1,58 @@
+use os.sys
+use std.stream.Stream
+use std.tls
+
+// PARSEC uses the first 32 bytes of PBKDF2-HMAC-SHA512 block one.
+fn parsec_key(password: &[u8], salt: &[u8], rounds: usize) -> [u8; 32] {
+    var key: [u8; 128] = [0; 128]
+    if password.len() > 128 {
+        let hash = tls.sha512_of(password)
+        for i in 0..64 { key[i] = hash[i] }
+    } else {
+        for i in 0..password.len() { key[i] = password[i] }
+    }
+    var inner: [u8; 192] = [0; 192]
+    var outer: [u8; 192] = [0; 192]
+    for i in 0..128 {
+        inner[i] = key[i] ^ 0x36
+        outer[i] = key[i] ^ 0x5C
+    }
+    for i in 0..salt.len() { inner[128 + i] = salt[i] }
+    inner[131 + salt.len()] = 1
+    var len = 132 + salt.len()
+    var seed: [u8; 32] = [0; 32]
+    for _ in 0..rounds {
+        let h = tls.sha512_of(&inner[0..len])
+        for i in 0..64 { outer[128 + i] = h[i] }
+        let u = tls.sha512_of(&outer)
+        for i in 0..32 { seed[i] ^= u[i] }
+        for i in 0..64 { inner[128 + i] = u[i] }
+        len = 192
+    }
+    seed
+}
+
+async fn maria_auth<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], password: &[u8], nonce: &[u8; 32], parsec: bool) -> Result<(), Error> {
+    var reply: [u8; 100] = [0; 100]
+    if !parsec {
+        let proof = tls.ed25519_sign_mariadb(password, nonce)
+        for i in 0..64 { reply[4 + i] = proof[i] }
+        return await send(c, s, &mut reply[0..68])
+    }
+    await send(c, s, &mut reply[0..4])?
+    let data = await receive(c, s, buf, false)?
+    let at: usize = if data[0] == 1 { 1 } else { 0 }
+    if data.len() < at + 3 || data.len() > at + 62 || data[at] != b'P' { return Err(Error.Protocol) }
+    // Bound server-selected work to 1,048,576 rounds.
+    if data[at + 1] > 10 { return Err(Error.UnsupportedAuth) }
+    let seed = parsec_key(password, &data[at + 2..data.len()], 1024 << data[at + 1])
+    var msg: [u8; 64] = [0; 64]
+    if sys.try_random(&mut msg[32..64]).is_err() { return Err(Error.RandomSource) }
+    for i in 0..32 {
+        msg[i] = nonce[i]
+        reply[4 + i] = msg[32 + i]
+    }
+    let proof = tls.ed25519_sign(&seed, &msg)
+    for i in 0..64 { reply[36 + i] = proof[i] }
+    await send(c, s, &mut reply)
+}

@@ -364,6 +364,16 @@ pub fn ed25519_public_key(seed: &[u8; 32]) -> [u8; 32] {
 
 // Signs `msg` with a 32-byte Ed25519 private seed (RFC 8032 §5.1.6).
 pub fn ed25519_sign(seed: &[u8; 32], msg: &[u8]) -> [u8; 64] {
+    sign_seed(seed, msg)
+}
+
+// MariaDB client_ed25519 feeds the variable-length password directly
+// to the seed expansion. Standard Ed25519 callers use ed25519_sign.
+pub fn ed25519_sign_mariadb(password: &[u8], challenge: &[u8; 32]) -> [u8; 64] {
+    sign_seed(password, challenge)
+}
+
+fn sign_seed(seed: &[u8], msg: &[u8]) -> [u8; 64] {
     var hs = s512_new()
     s512_update(&mut hs, seed)
     let az = s512_finish(&mut hs)

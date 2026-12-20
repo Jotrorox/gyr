@@ -1,0 +1,404 @@
+// Feed a dedicated destination session complete v4 events in order.
+// Writes require an explicit table mapping. Schema replay is opt-in.
+use std.bytes
+use std.collections.vec
+use std.str
+use std.stream.Stream
+
+pub struct ReplicaColumn {
+    pub name: &[u8],
+    pub key: bool,
+    pub unsigned: bool,
+}
+
+pub struct ReplicaTable {
+    pub database: &[u8],
+    pub table: &[u8],
+    pub target_database: &[u8],
+    pub target_table: &[u8],
+    pub columns: &[ReplicaColumn],
+}
+
+struct TableMap {
+    id: u64,
+    target: Option<usize>,
+    start: usize,
+}
+
+pub struct Applier {
+    pub tables: &[ReplicaTable],
+    pub crc32: bool,
+    pub schema: bool,
+    position: GtidSet,
+    revision: u64,
+    channel: [u8; ..128],
+    maps: [TableMap; >..<],
+    discovered: [Discovered; >..<],
+    types: [RowType; >..<],
+    pending: Option<Gtid>,
+    started: bool,
+    active: bool,
+    failed: bool,
+    owner: u32,
+}
+
+const NO_TABLES: [ReplicaTable] = []
+
+pub fn applier() -> Applier {
+    Applier { tables: &NO_TABLES, crc32: true, schema: false, position: GtidSet { flavor: Flavor.MySQL, ranges: [] }, revision: 0, channel: [], maps: [], discovered: [], types: [], pending: None, started: false, active: false, failed: false, owner: 0 }
+}
+
+fn table_name(r: &mut bytes.Reader) -> Result<&[u8], Error> {
+    let n = decode(r.read_u8())? as usize
+    let name = decode(r.read_bytes(n))?
+    if n == 0 || decode(r.read_u8())? != 0 { return Err(Error.Protocol) }
+    Ok(name)
+}
+
+fn map_table(a: &mut Applier, body: &[u8]) -> Result<(), Error> {
+    var r = bytes.reader(body)
+    let id = packed(&mut r, 6, false)?
+    checked(r.skip(2))?
+    let db = table_name(&mut r)?
+    let name = table_name(&mut r)?
+    let count = decode(integer(&mut r))?
+    if count == 0 || count > 65535 { return Err(Error.Protocol) }
+    let kinds = decode(r.read_bytes(count as usize))?
+    var meta = bytes.reader(decode(string(&mut r))?)
+    checked(r.skip((kinds.len() + 7) / 8))?
+    var m = TableMap { id: id, target: None, start: a.types.len() }
+    for i in 0..a.tables.len() {
+        let table = &a.tables[i]
+        if !str.eq(db, table.database) || !str.eq(name, table.table) { continue }
+        if (table.columns.len() != kinds.len() && !(a.schema && table.columns.len() == 0)) || m.target.is_some() { return Err(Error.InvalidInput) }
+        if a.channel.len() != 0 && str.eq_ignore_case(table.target_table, "gyr_mysql_checkpoints") { return Err(Error.InvalidInput) }
+        m.target = Some(i)
+        if !a.types.try_reserve(kinds.len()) { return Err(Error.TooLarge) }
+        for kind in kinds { a.types.push(row_type(kind, &mut meta)?) }
+        if !meta.is_done() { return Err(Error.Protocol) }
+    }
+    for i in 0..a.maps.len() {
+        if a.maps[i].id == id {
+            a.maps[i] = m
+            return Ok(())
+        }
+    }
+    if !a.maps.try_reserve(1) { return Err(Error.TooLarge) }
+    a.maps.push(m)
+    Ok(())
+}
+
+fn identifier(sql: &mut [u8; >..], name: &[u8]) -> Result<(), Error> {
+    if name.len() == 0 || name.len() > 256 { return Err(Error.InvalidInput) }
+    sql.push(96)
+    for b in name {
+        if b == 0 { return Err(Error.InvalidInput) }
+        if b == 96 { sql.push(96) }
+        sql.push(b)
+    }
+    sql.push(96)
+    Ok(())
+}
+
+fn included(mask: &[u8], i: usize) -> bool {
+    mask.len() != 0 && mask[i / 8] & (1 << (i % 8)) != 0
+}
+
+struct Images {
+    before: &[u8],
+    after: &[u8],
+    before_count: usize,
+    after_count: usize,
+    width: usize,
+}
+
+fn row_sql(sql: &mut [u8; >..], table: &ReplicaTable, images: &mut Images) -> Result<(), Error> {
+    let insert = images.before.len() == 0
+    let update = !insert && images.after.len() != 0
+    if insert { sql.extend("INSERT INTO ") } else if update { sql.extend("UPDATE ") } else { sql.extend("DELETE FROM ") }
+    identifier(sql, table.target_database)?
+    sql.push(b'.')
+    identifier(sql, table.target_table)?
+    if insert { sql.push(b'(') }
+    if update { sql.extend(" SET ") }
+    for i in 0..table.columns.len() {
+        if !included(images.after, i) { continue }
+        if images.after_count > 0 { sql.push(b',') }
+        identifier(sql, table.columns[i].name)?
+        if update { sql.extend("=?") }
+        images.after_count += 1
+    }
+    if images.after.len() != 0 && images.after_count == 0 { return Err(Error.Protocol) }
+    images.width = images.after_count
+    if insert {
+        sql.extend(") VALUES ")
+        return Ok(())
+    }
+    sql.extend(" WHERE ")
+    for i in 0..table.columns.len() {
+        let present = included(images.before, i)
+        if present { images.before_count += 1 }
+        if !table.columns[i].key { continue }
+        if !present { return Err(Error.InvalidInput) }
+        if images.width != images.after_count { sql.extend(" AND ") }
+        identifier(sql, table.columns[i].name)?
+        sql.extend("=?")
+        images.width += 1
+    }
+    if images.width == images.after_count || images.width > 65535 { return Err(Error.InvalidInput) }
+    Ok(())
+}
+
+fn image_params(r: &mut bytes.Reader, types: &[RowType], table: &ReplicaTable, mask: &[u8], count: usize, keys: bool, out: &mut [Param], text: &mut [u8; >..]) -> Result<(), Error> {
+    let nulls = decode(r.read_bytes((count + 7) / 8))?
+    var pos: usize = 0
+    var dest: usize = 0
+    for i in 0..types.len() {
+        if !included(mask, i) { continue }
+        let col = table.columns[i]
+        let absent = included(nulls, pos)
+        pos += 1
+        let v = if absent { Param.Null } else { row_param(r, types[i], col.unsigned, text)? }
+        if keys && !col.key { continue }
+        if absent && col.key { return Err(Error.InvalidInput) }
+        out[dest] = v
+        dest += 1
+    }
+    Ok(())
+}
+
+fn placeholders(sql: &mut [u8; >..], width: usize) {
+    sql.push(b'(')
+    for i in 0..width {
+        if i != 0 { sql.push(b',') }
+        sql.push(b'?')
+    }
+    sql.push(b')')
+}
+
+async fn write_rows<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8], sql: &mut [u8; >..<], args: &[Param], images: &Images) -> Result<(), Error> {
+    let rows = args.len() / images.width
+    if rows == 0 { return Err(Error.Protocol) }
+    let prefix = sql.len()
+    var group: usize = 1
+    if images.before.len() == 0 {
+        // Use native bulk execution when available. Otherwise pack small
+        // inserts together while retaining a per-row fallback for large ones.
+        if !c.bulk && rows > 1 && args.len() <= 65535 && sql.len() + 2 * (args.len() + rows) + 4 <= buf.len() {
+            if let Ok(_) = bind(buf, 0, args, false, false) { group = rows }
+        }
+        for i in 0..group {
+            if i != 0 { sql.push(b',') }
+            placeholders(sql, images.width)
+        }
+    }
+    let cached = sql.len() <= 1024
+    let stmt = if cached { await prepare_cached(c, s, buf, sql)? } else { await prepare_statement(c, s, buf, sql)? }
+    let result = await execute_many(c, s, buf, stmt, args)
+    if !cached && ready(c) { await close_statement(c, s, Some(stmt))? }
+    vec.truncate(sql, prefix)
+    if result? != rows as u64 { return Err(Error.RowConflict) }
+    Ok(())
+}
+
+async fn apply_rows<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: &mut [u8], kind: u8, body: &[u8]) -> Result<(), Error> {
+    var r = bytes.reader(body)
+    let id = packed(&mut r, 6, false)?
+    let flags = decode(r.read_u16le())?
+    if kind >= 30 {
+        let extra = decode(r.read_u16le())? as usize
+        if extra < 2 { return Err(Error.Protocol) }
+        checked(r.skip(extra - 2))?
+    }
+    var found: Option<TableMap> = None
+    for m in &a.maps {
+        if m.id == id { found = Some(m) }
+    }
+    if found.is_none() { return Err(Error.Protocol) }
+    let m = found.unwrap()
+    if let Some(target) = m.target {
+        if target >= a.tables.len() { return Err(Error.State) }
+        var mapped = a.tables[target]
+        var cols: [ReplicaColumn; >..] = []
+        if mapped.columns.len() == 0 {
+            await discover(a, c, s, buf, target)?
+            for i in 0..a.discovered.len() {
+                let col = &a.discovered[i]
+                if col.target == target { cols.push(ReplicaColumn { name: &col.name, key: col.key, unsigned: col.unsigned }) }
+            }
+            mapped.columns = &cols
+        }
+        let table = &mapped
+        let count = table.columns.len()
+        if decode(integer(&mut r))? != count as u64 || count > a.types.len() - m.start { return Err(Error.Protocol) }
+        let types = &a.types[m.start..m.start + count]
+        let n = (count + 7) / 8
+        var images = Images { before: "", after: "", before_count: 0, after_count: 0, width: 0 }
+        if kind != 23 && kind != 30 { images.before = decode(r.read_bytes(n))? }
+        if kind != 25 && kind != 32 { images.after = decode(r.read_bytes(n))? }
+        var sql: [u8; >..<] = []
+        row_sql(&mut sql, table, &mut images)?
+        if r.is_done() { return Err(Error.Protocol) }
+        if !a.active {
+            await transaction(c, s, buf)?
+            a.active = true
+        }
+        // Keep parameter storage bounded even for dense, mostly NULL rows.
+        // Match the common batch size to the prepared statement cache.
+        var limit = (65535 / images.width).min(128)
+        if images.before.len() == 0 && !c.bulk && sql.len() < 1024 {
+            let fit = (1025 - sql.len()) / (2 * images.width + 2)
+            limit = limit.min(fit.max(1))
+        }
+        while !r.is_done() {
+            var args: [Param; >..] = []
+            var text: [u8; >..] = []
+            for _ in 0..limit {
+                if r.is_done() { break }
+                if !args.try_reserve(images.width) { return Err(Error.TooLarge) }
+                let at = args.len()
+                for _ in 0..images.width { args.push(Param.Null) }
+                if images.before_count != 0 {
+                    image_params(&mut r, types, table, images.before, images.before_count, true, &mut args[at + images.after_count..args.len()], &mut text)?
+                }
+                if images.after_count != 0 {
+                    image_params(&mut r, types, table, images.after, images.after_count, false, &mut args[at..at + images.after_count], &mut text)?
+                }
+            }
+            await write_rows(c, s, buf, &mut sql, &args, &images)?
+        }
+    }
+    if flags & 1 != 0 {
+        a.maps.clear()
+        a.types.clear()
+    }
+    Ok(())
+}
+
+fn statement_text(body: &[u8]) -> Result<&[u8], Error> {
+    if body.len() < 13 { return Err(Error.Protocol) }
+    let skip = 13 + bytes.get_u16le(body, 11) as usize + body[8] as usize
+    if skip >= body.len() || body[skip] != 0 { return Err(Error.Protocol) }
+    Ok(str.trim(&body[skip + 1..body.len()]))
+}
+
+async fn apply_one<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: &mut [u8], event: &BinlogEvent) -> Result<Option<Gtid>, Error> {
+    let body = event_body(event, a.crc32)?
+    var abort = false
+    match event.kind {
+        34 => {
+            if a.started || a.pending.is_some() || body.len() < 25 { return Err(Error.Protocol) }
+            return Ok(None)
+        }
+        33 | 42 | 162 => {
+            if a.started || a.pending.is_some() { return Err(Error.Protocol) }
+            a.pending = Some(read_gtid(event, body)?)
+            return Ok(None)
+        }
+        2 => {
+            let sql = statement_text(body)?
+            if str.eq_ignore_case(sql, "BEGIN") {
+                if a.started { return Err(Error.Protocol) }
+                a.started = true
+                return Ok(None)
+            }
+            abort = str.eq_ignore_case(sql, "ROLLBACK")
+            if !abort && !str.eq_ignore_case(sql, "COMMIT") {
+                await apply_schema(a, c, s, buf, body, sql)?
+                let id = a.pending
+                a.pending = None
+                return Ok(id)
+            }
+        }
+        19 => {
+            a.started = true
+            map_table(a, body)?
+            return Ok(None)
+        }
+        23 | 24 | 25 | 30 | 31 | 32 => {
+            await apply_rows(a, c, s, buf, event.kind, body)?
+            return Ok(None)
+        }
+        16 => { if body.len() != 8 { return Err(Error.Protocol) } }
+        // Format, rotation, heartbeat, previous GTIDs and row annotations.
+        3 | 4 | 15 | 35 | 161 | 163 => {
+            if a.started || a.pending.is_some() { return Err(Error.Protocol) }
+            return Ok(None)
+        }
+        27 | 29 | 160 => return Ok(None),
+        _ => return Err(Error.Unsupported),
+    }
+    if !abort { await save_position(a, c, s, buf, false)? }
+    if a.active {
+        if abort { await rollback(c, s, buf)? } else { await commit(c, s, buf)? }
+    }
+    let id = a.pending
+    a.pending = None
+    a.started = false
+    a.active = false
+    a.maps.clear()
+    a.types.clear()
+    if abort { return Ok(None) }
+    Ok(id)
+}
+
+// After any error stop consuming events and restart from the last
+// committed checkpoint. Never expose a GTID before COMMIT succeeds.
+pub async fn apply_event<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: &mut [u8], event: &BinlogEvent) -> Result<Option<Gtid>, Error> {
+    if a.failed || !ready(c) || c.pending.is_some() || a.tables.len() == 0 { return Err(Error.State) }
+    await init_destination(a, c, s, buf)?
+    if c.thread_id != a.owner || a.active != in_transaction(c) { return Err(Error.State) }
+    a.failed = true
+    match await apply_one(a, c, s, buf, event) {
+        Ok(id) => {
+            a.failed = false
+            Ok(id)
+        }
+        Err(e) => {
+            if a.active && ready(c) { await rollback(c, s, buf)? }
+            Err(e)
+        }
+    }
+}
+
+// Call on source read errors or unexpected EOF. Never commit a prefix.
+pub async fn abort_apply<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: &mut [u8]) -> Result<(), Error> {
+    if (a.owner != 0 && a.owner != c.thread_id) || a.failed { return Err(Error.State) }
+    a.failed = true
+    if a.active { await rollback(c, s, buf)? }
+    Ok(())
+}
+
+// Consume one GTID group, rolling back a partial transaction if the
+// source disconnects. None denotes a clean end between groups.
+pub async fn apply_transaction<R: Stream, W: Stream>(a: &mut Applier, source: &mut Client, input: &mut R, event_buf: &mut [u8], dest: &mut Client, output: &mut W, command_buf: &mut [u8]) -> Result<Option<Gtid>, Error> {
+    if a.failed || a.started || a.pending.is_some() || a.tables.len() == 0 { return Err(Error.State) }
+    loop {
+        let event = match await next_binlog(source, input, event_buf) {
+            Ok(Some(e)) => e,
+            Ok(None) => {
+                if !a.started && a.pending.is_none() { return Ok(None) }
+                await abort_apply(a, dest, output, command_buf)?
+                return Err(Error.Protocol)
+            }
+            Err(e) => {
+                await abort_apply(a, dest, output, command_buf)?
+                return Err(e)
+            }
+        }
+        if event.kind == 34 || (event.kind == 19 && a.pending.is_none()) {
+            await abort_apply(a, dest, output, command_buf)?
+            return Err(Error.Unsupported)
+        }
+        if let Some(id) = await apply_event(a, dest, output, command_buf, &event)? { return Ok(Some(id)) }
+    }
+}
+
+async fn init_destination<T: Stream>(a: &mut Applier, c: &mut Client, s: &mut T, buf: &mut [u8]) -> Result<(), Error> {
+    if a.owner == 0 {
+        if in_transaction(c) || c.status & 2 == 0 { return Err(Error.State) }
+        await run(c, s, buf, "SET time_zone='+00:00',sql_mode=CONCAT_WS(',',NULLIF(@@sql_mode,''),'NO_AUTO_VALUE_ON_ZERO','STRICT_ALL_TABLES')")?
+        a.owner = c.thread_id
+    }
+    Ok(())
+}

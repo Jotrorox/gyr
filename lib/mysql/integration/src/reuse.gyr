@@ -1,0 +1,117 @@
+use os.socket
+use os.socket.tcp
+use os.env
+use os.clock
+use std.fmt
+use std.str
+use exec.full.join
+use hal.timer
+use mysql
+
+fn endpoint(port: u16) -> mysql.Endpoint {
+    mysql.Endpoint { host: "127.0.0.1", port: port, user: "reports", database: "sales", password: "gyr-test" }
+}
+
+async fn workload(c: &mut mysql.Client, s: &mut tcp.TcpStream, iterations: usize) {
+    var buf: [u8; 1024] = [0; 1024]
+    let stmt = (await mysql.prepare_cached(c, s, &mut buf, "SELECT ? + 1")).unwrap()
+    for i in 0..iterations {
+        let args = [mysql.Param.UInt(i as u64)]
+        (await mysql.execute(c, s, &mut buf, &args, Some(stmt))).unwrap()
+        var seen = false
+        loop {
+            match (await mysql.next(c, s, &mut buf)).unwrap() {
+                mysql.Event.Row(row) => {
+                    assert(!seen)
+                    seen = true
+                    match mysql.value(&row, 0).unwrap() {
+                        mysql.Value.Int(n) => assert(n as usize == i + 1),
+                        mysql.Value.UInt(n) => assert(n as usize == i + 1),
+                        mysql.Value.Float(n) => assert(n == (i + 1) as f64),
+                        _ => assert(false),
+                    }
+                }
+                mysql.Event.Done(_) => break,
+                _ => {}
+            }
+        }
+        assert(seen)
+    }
+}
+
+async fn reuse(port: u16) {
+    let ep = endpoint(port)
+    var a = mysql.new()
+    var b = mysql.new()
+    var buf: [u8; 1024] = [0; 1024]
+    var first = (await tcp.connect(socket.localhost(port))).unwrap()
+    var second = (await tcp.connect(socket.localhost(port))).unwrap()
+    (await mysql.connect(&mut a, &mut first, &mut buf, ep.user, ep.database, ep.password)).unwrap()
+    (await mysql.connect(&mut b, &mut second, &mut buf, ep.user, ep.database, ep.password)).unwrap()
+    let before = clock.monotonic_us()
+    (await mysql.query(&mut a, &mut first, &mut buf, "SELECT 1 WHERE SLEEP(5)=0")).unwrap()
+    await timer.after(100.ms())
+    (await mysql.cancel(&mut b, &mut second, &mut buf, mysql.connection_id(&a))).unwrap()
+    match await mysql.drain(&mut a, &mut first, &mut buf) {
+        Err(mysql.Error.Server(e)) => assert(e.code == 1317),
+        Ok(_) => assert(clock.monotonic_us() - before < 4000000),
+        _ => assert(false),
+    }
+    let old = mysql.connection_id(&a)
+    await disconnect(&mut b, &mut second, &mut buf, old)
+    let replacement = (await mysql.ensure_tcp(&mut a, first, &mut buf, &ep)).unwrap()
+    assert(mysql.connection_id(&a) != old)
+    var streams = [replacement, second]
+    var p = mysql.pool(&mut streams, "sales").unwrap()
+    (await mysql.register(&mut p, 0, &mut a, &mut buf)).unwrap()
+    (await mysql.register(&mut p, 1, &mut b, &mut buf)).unwrap()
+    var left = mysql.new()
+    var right = mysql.new()
+    let (one, x) = mysql.acquire(&mut p, &mut left).unwrap()
+    let (two, y) = mysql.acquire(&mut p, &mut right).unwrap()
+    assert(mysql.available(&p) == 0)
+    assert((await mysql.release(&mut p, one, &mut right, &mut buf)).is_err())
+    var count: usize = 100
+    var arg: [u8; 16] = [0; 16]
+    if let Some(len) = env.get("GYR_MYSQL_REUSE", &mut arg) {
+        count = str.parse_u32(&arg[0..len]).unwrap() as usize
+    }
+    let start = clock.monotonic_ns()
+    await join(workload(&mut left, x, count), workload(&mut right, y, count))
+    fmt.println("{} prepared queries across two connections in {} us", count * 2, (clock.monotonic_ns() - start) / 1000)
+    (await mysql.transaction(&mut left, x, &mut buf)).unwrap()
+    (await mysql.run(&mut left, x, &mut buf, "SET @dirty=1")).unwrap()
+    (await mysql.release(&mut p, one, &mut left, &mut buf)).unwrap()
+    (await mysql.release(&mut p, two, &mut right, &mut buf)).unwrap()
+    assert(mysql.available(&p) == 2 && mysql.retire(&mut p, one).is_err())
+    let (three, clean) = mysql.acquire(&mut p, &mut left).unwrap()
+    assert(!mysql.in_transaction(&left))
+    (await mysql.query(&mut left, clean, &mut buf, "SELECT @dirty")).unwrap()
+    let _ = (await mysql.next(&mut left, clean, &mut buf)).unwrap()
+    match (await mysql.next(&mut left, clean, &mut buf)).unwrap() {
+        mysql.Event.Row(row) => assert(mysql.get(&row, 0).unwrap().is_none()),
+        _ => assert(false),
+    }
+    (await mysql.drain(&mut left, clean, &mut buf)).unwrap()
+    (await mysql.release(&mut p, three, &mut left, &mut buf)).unwrap()
+    mysql.close(p)
+    let [u, v] = streams
+    u.close()
+    v.close()
+}
+
+async fn disconnect(control: &mut mysql.Client, stream: &mut tcp.TcpStream, buf: &mut [u8], id: u32) {
+    var sql: [u8; >..] = []
+    sql.extend("KILL CONNECTION ")
+    str.push_u32(&mut sql, id)
+    (await mysql.run(control, stream, buf, &sql)).unwrap()
+    await timer.after(50.ms())
+}
+
+async fn drop_idle(ep: &mysql.Endpoint, id: u32, buf: &mut [u8]) {
+    var c = mysql.new()
+    var s = (await tcp.connect(socket.localhost(ep.port))).unwrap()
+    (await mysql.connect(&mut c, &mut s, buf, ep.user, ep.database, ep.password)).unwrap()
+    await disconnect(&mut c, &mut s, buf, id)
+    s.close()
+}

@@ -2,7 +2,7 @@ use str
 
 // Lua reports a table or userdata's registered name in type errors.
 fn error_type(m: &VM, v: Value, buf: &mut [u8; >..]) {
-    if v.kind == TABLE || v.kind == FILE_HANDLE {
+    if has_metatable(v.kind) {
         let custom = hook_for(m, v, "__name")
         if custom.kind == STRING { render(m, custom, buf); return }
     }

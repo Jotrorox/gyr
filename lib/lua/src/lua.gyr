@@ -5,8 +5,8 @@ use encoding.num
 
 // What one chunk may use. Storage starts small and grows on demand up to
 // these caps; a request above MAX_LIMITS is clamped to it. Objects are
-// tables, functions and file handles. Entries are table slots, counting
-// both array and hash parts. Bindings are local variables and captured
+// tables, functions, host userdata and file handles. Entries count array
+// and hash slots. Bindings are local variables and captured
 // upvalues. Nodes are syntax retained by live chunks.
 // The longest string a chunk can build is also string_bytes.
 pub struct Limits {
@@ -98,8 +98,8 @@ struct Cell { key: Value, val: Value, prev: usize, flags: u8 }
 // Tables keep an array part of asize values at arr in the value arena and
 // a hash part of hsize entries at node in the entry arena (tables.gyr).
 // A function's head is its syntax node and its meta its upvalue chain.
-// Tables lend head to the GC ephemeron list. Dead objects use it to
-// link first the pending sweep and then the free list.
+// Host userdata stores its ID in head. Tables lend head to the GC
+// ephemeron list. Dead objects use it to link the sweep and free lists.
 struct Object {
     final_next: u32,
     head: usize,
@@ -143,8 +143,12 @@ pub struct VM {
     sweep_cell: usize,
     final_head: usize,
     resumes: [Resume; ..128],
+    boundaries: [Boundary; ..128],
     host_id: usize,
     host_base: usize,
+    host_end: usize,
+    host_floor: usize,
+    handles: [Root; >..<],
     warnings: bool,
     shutting_down: bool,
     host_pending: bool,
@@ -425,8 +429,12 @@ pub fn create() -> VM {
         sweep_cell: 0,
         final_head: 0,
         resumes: [],
+        boundaries: [],
         host_id: 0,
         host_base: 0,
+        host_end: 0,
+        host_floor: 0,
+        handles: [],
         warnings: false,
         shutting_down: false,
         host_pending: false,

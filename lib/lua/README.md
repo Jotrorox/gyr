@@ -89,19 +89,91 @@ fn main() {
   execution. `get_global` and `set_global` access the raw globals table.
 - `Scalar` copies nil, booleans, integers, floats and binary strings of up
   to 1,024 bytes. Use `lua.bytes(s)` for a checked string conversion.
-  An unsupported value or oversized string gives an error. Tables and
-  functions can stay in Lua globals and be manipulated by Lua functions.
-- `register` binds a name to a numeric ID. Gyr functions are scoped, so
-  supply a dispatcher to `exec_with` or `call_with` whenever Lua may call
-  the host. A callback takes up to 32 scalars and can reply up to 32 times
-  for multiple results. `raise` reports a catchable Lua error. Calls work
-  from nested coroutines. Synchronous library callbacks, debug hooks and
-  GC finalizers cannot call back into the host. Reentry into a busy VM
-  returns an error.
+  For larger strings, tables, functions and userdata, use the live values
+  API below.
+- `register` binds a name to a numeric ID. Supply a dispatcher to
+  `exec_with` or `call_with` whenever Lua may call the host. Arguments
+  can fill the available Lua stack. A scalar callback can reply up to 32
+  times. `raise` reports a catchable Lua error.
 - Steps and output limits reset per execution. Runtime errors preserve
   changes already made. A compilation failure runs no part of the chunk.
   `collect` runs a full collection while keeping the last results live.
   `close` runs finalizers once. The VM's storage leaves scope with its owner.
+
+### Live values and host objects
+
+`HostValue` carries nil, booleans, integers, floats, host function IDs
+(`Native`) and opaque VM handles (`Ref`). Handles preserve Lua identity
+and cycles. This example exposes a Gyr event as userdata, reads a nested
+table passed to its method and returns the same table with a new field.
+
+```gyr
+use lua
+
+fn main() {
+    var vm = lua.create()
+    var out: [u8; >..] = []
+    lua.init(&mut vm, &lua.DEFAULT_LIMITS).unwrap()
+    let mark = lua.value_mark(&vm)
+    let methods = lua.new_table(&mut vm).unwrap()
+    lua.set_field(&mut vm, methods, "__index", methods).unwrap()
+    lua.set_field(&mut vm, methods, "send", lua.HostValue.Native(7)).unwrap()
+    let event = lua.new_userdata(&mut vm, 42, methods).unwrap()
+    lua.set_global_value(&mut vm, "event", event).unwrap()
+    lua.release_values(&mut vm, mark).unwrap()
+
+    let src = "local t={opts={}}; assert(event:send(t)==t and t.opts.sent)"
+    var step = lua.exec_values(&mut vm, src, &mut out).unwrap()
+    loop {
+        match step {
+            lua.Step.Done(n) => { assert(n == 0); break }
+            lua.Step.Host(req) => {
+                assert(req.id == 7 && req.count == 2)
+                let receiver = lua.arg_value(&mut vm, 0).unwrap()
+                assert(lua.userdata_id(&vm, receiver).unwrap() == 42)
+                let t = lua.arg_value(&mut vm, 1).unwrap()
+                let opts = lua.get_field(&mut vm, t, "opts").unwrap()
+                lua.set_field(&mut vm, opts, "sent", lua.HostValue.Bool(true)).unwrap()
+                step = lua.resume_values(&mut vm, &[t], &mut out).unwrap()
+            }
+        }
+    }
+    lua.close(&mut vm, &mut out).unwrap()
+}
+```
+
+- `new_table`, `table_get` and `table_set` use raw Lua keys. `get_field`
+  and `set_field` take byte-string keys. Assign `HostValue.Nil` to delete.
+  Start `table_next` with `HostValue.Nil`, then pass the key from each
+  `Some((key, value))` back until it returns `None`. As with Lua's `next`,
+  avoid adding keys while traversing.
+- `new_string` accepts binary data up to the VM's remaining string budget.
+  `value_bytes` borrows the bytes. Copy them before running Lua or collecting
+  again because collection can compact string storage. `value_type` returns
+  the Lua type name and `same_value` uses raw equality.
+- `new_userdata` creates a distinct Lua object for each call. Pass a table
+  or `HostValue.Nil` for its metatable. The host manages the payload and
+  maps the `u32` from `userdata_id` to its own data. Check the ID and
+  argument types before using them. Lua can keep references indefinitely.
+- `global_value` and `set_global_value` read and write raw globals.
+  `call_value` takes a callable value and a slice of arguments. Like
+  `exec_values`, it returns `Step.Done(count)` or `Step.Host(request)`.
+  Read zero-based results with `result_value` and arguments with `arg_value`.
+  Reply with `resume_values` or report a catchable error with `raise_values`.
+  Invalid reply handles leave the request pending. Arguments and replies
+  use the available Lua stack space.
+- During a request, `call_value` can call back into Lua. Handle any inner
+  requests first. Completion or a Lua error restores the outer request.
+  Nested calls share step and output budgets. They cannot yield or close
+  the calling coroutine. Synchronous library callbacks, debug hooks and GC finalizers
+  cannot call the host. Finish outstanding requests before starting another
+  chunk or closing the VM.
+- Handles keep their values alive across calls and collections. Save a
+  `value_mark` before a batch and call `release_values` with that mark to
+  release all handles created since it. Each request automatically releases
+  its own handles after the reply or error. To keep a callback argument,
+  store it in a previously rooted table or global. Released, foreign and
+  closed-VM handles return errors. A VM can hold 4,194,304 handles.
 
 ## Loading Lua source
 

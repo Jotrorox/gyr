@@ -1,0 +1,114 @@
+// A host function suspends the interpreter with its arguments still on
+// the stack. The host can inspect them, construct replies or call Lua
+// again, without passing the VM's growing arenas through a function value.
+pub struct Request { pub id: u32, pub count: usize }
+pub enum Step { Done(usize), Host(Request) }
+
+struct Boundary {
+    stop: usize, resumes: usize, line: usize, flow: u8, jump: usize,
+    base: usize, end: usize, floor: usize,
+}
+
+pub fn arg_value(m: &mut VM, i: usize) -> Result<HostValue, Error> {
+    if !m.host_pending || i >= m.host_end - m.host_base { return Err(host_error("argument index out of range")) }
+    let v = m.stack[m.host_base + i]
+    pin(m, v)
+}
+
+// A suspended resume can switch threads. Only stop at the calling frame
+// once all resumes started by this invocation have returned.
+fn drive_host(m: &mut VM, out: &mut [u8; >..]) -> Result<Step, Error> {
+    var depth: usize = 0
+    var stop: usize = 0
+    if m.boundaries.len() != 0 {
+        let b = m.boundaries[m.boundaries.len() - 1]
+        depth = b.resumes
+        stop = b.stop
+    }
+    loop {
+        drive(m, if m.resumes.len() == depth { stop } else { 0 }, out)
+        if m.host_pending {
+            m.host_floor = value_mark(m)
+            m.host_end = m.top
+            return Ok(Step.Host(Request { id: m.host_id as u32, count: m.top - m.host_base }))
+        }
+        if m.resumes.len() == depth { break }
+        finish_resume(m)
+    }
+    if let Some(b) = m.boundaries.pop() {
+        m.barriers -= 1
+        m.depth -= 1
+        m.host_pending = true
+        m.host_base = b.base
+        m.host_end = b.end
+        m.host_floor = b.floor
+        m.line = b.line
+        m.flow = b.flow
+        m.jump = b.jump
+    } else {
+        m.busy = false
+        m.host_end = 0
+        m.host_floor = 0
+    }
+    if m.err != 0 { m.top = m.host_end }
+    check_vm(m)?
+    Ok(Step.Done(m.top - m.host_end))
+}
+
+fn run_values(m: &mut VM, f: Value, out: &mut [u8; >..]) -> Result<Step, Error> {
+    m.busy = true
+    if m.err == 0 { call_at(m, f, 0) }
+    drive_host(m, out)
+}
+
+pub fn exec_values(m: &mut VM, source: &[u8], out: &mut [u8; >..]) -> Result<Step, Error> {
+    let f = load_host(m, source, out)?
+    run_values(m, f, out)
+}
+
+// Validate the complete slice before overwriting live arguments or results.
+fn place_values(m: &mut VM, base: usize, values: &[HostValue]) -> Result<(), Error> {
+    if values.len() > MAX_STACK - base { return Err(host_error("value stack limit")) }
+    for i in 0..values.len() { let _ = resolve(m, values[i])? }
+    for i in 0..values.len() { m.stack[base + i] = resolve(m, values[i])? }
+    m.top = base + values.len()
+    Ok(())
+}
+
+// Re-entry shares the outer budgets. The current thread cannot yield
+// across this boundary, but Lua can resume and yield other coroutines.
+pub fn call_value(m: &mut VM, target: HostValue, args: &[HostValue], out: &mut [u8; >..]) -> Result<Step, Error> {
+    let f = resolve(m, target)?
+    if !m.host_pending {
+        prepare(m)?
+        place_values(m, 0, args)?
+        return run_values(m, f, out)
+    }
+    place_values(m, m.host_end, args)?
+    if !enter(m) { m.top = m.host_end; check_vm(m)? }
+    m.boundaries.push(Boundary { stop: m.fp, resumes: m.resumes.len(), line: m.line, flow: m.flow, jump: m.jump, base: m.host_base, end: m.host_end, floor: m.host_floor })
+    m.host_pending = false
+    m.flow = 0
+    m.barriers += 1
+    call_at(m, f, m.host_end)
+    drive_host(m, out)
+}
+
+fn finish_host(m: &mut VM, out: &mut [u8; >..]) -> Result<Step, Error> {
+    release_values(m, m.host_floor)?
+    m.host_pending = false
+    drive_host(m, out)
+}
+
+pub fn resume_values(m: &mut VM, replies: &[HostValue], out: &mut [u8; >..]) -> Result<Step, Error> {
+    if !m.host_pending { return Err(host_error("outside a host callback")) }
+    place_values(m, m.host_base, replies)?
+    finish_host(m, out)
+}
+
+pub fn raise_values(m: &mut VM, msg: &[u8], out: &mut [u8; >..]) -> Result<Step, Error> {
+    if !m.host_pending { return Err(host_error("outside a host callback")) }
+    m.top = m.host_base
+    fail(m, msg)
+    finish_host(m, out)
+}

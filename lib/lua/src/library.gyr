@@ -352,7 +352,7 @@ fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
     } else if id == B_GETMETATABLE {
         var v = hook_for(m, a, "__metatable")
         if v.kind == NIL {
-            if a.kind == FILE_HANDLE { v = m.file_meta } else if a.kind == STRING { v = m.string_meta } else if a.kind == TABLE {
+            if a.kind == FILE_HANDLE { v = m.file_meta } else if a.kind == STRING { v = m.string_meta } else if a.kind == TABLE || a.kind == HOST_OBJECT {
                 let meta = m.objects[a.bits as usize].meta
                 if meta != 0 { v = refval(TABLE, meta) }
             } else { v = m.type_meta[type_meta_index(a.kind)] }
@@ -408,7 +408,11 @@ fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
     } else if a.kind != TABLE {
         expected_arg(m, 1, a, "table")
     } else if id == B_NEXT {
-        next_pair(m, base, a, b)
+        let (key, val) = next_pair(m, a, b)
+        if m.err == 0 {
+            result(m, base, key)
+            if key.kind != NIL { push(m, val) }
+        }
     } else if id == B_RAWGET || id == B_RAWSET {
         if count < 2 || (count < 3 && id == B_RAWSET) { argument_error(m, count + 1, "value expected"); return }
         if id == B_RAWGET { let v = get(m, a, b); result(m, base, v) } else { set(m, a, b, c); result(m, base, a) }

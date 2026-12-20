@@ -21,7 +21,7 @@ struct Marks {
 
 fn new_marks() -> Marks { Marks { promote: false, bindings: 0, threads: [false; MAX_THREADS], scanned: 0, ephemerons: 0 } }
 
-fn collectable(k: u8) -> bool { k == FILE_HANDLE || k == LINE_ITER || k == TABLE || k == FUNC || k == MATCH_ITER }
+fn collectable(k: u8) -> bool { k == HOST_OBJECT || k == FILE_HANDLE || k == LINE_ITER || k == TABLE || k == FUNC || k == MATCH_ITER }
 
 fn alive(m: &VM, g: &Marks, v: Value) -> bool {
     if collectable(v.kind) { return m.objects[v.bits as usize].flags & MARKED != 0 }
@@ -97,6 +97,7 @@ fn weak_mode(m: &VM, meta: usize) -> u8 {
 fn trace_table(m: &mut VM, g: &mut Marks, id: usize) {
     let o = m.objects[id]
     if o.meta != 0 { mark(m, g, refval(TABLE, o.meta)) }
+    if o.kind == HOST_OBJECT { return }
     var stable = g.promote && o.meta == 0 && o.kind == TABLE
     let weak = weak_mode(m, o.meta)
     m.objects[id].flags = m.objects[id].flags | weak
@@ -349,6 +350,7 @@ fn roots(m: &mut VM, g: &mut Marks) {
     for i in 0..8 { mark(m, g, m.type_meta[i]) }
     if m.err != 0 { m.strings[m.err].mark = true }
     mark(m, g, m.thrown)
+    for i in 0..m.handles.len() { mark(m, g, m.handles[i].value) }
     for i in 0..m.top { mark(m, g, m.stack[i]) }
     for i in 0..m.threads.len() {
         if m.threads[i].state == RUNNING || m.threads[i].state == NORMAL { mark(m, g, refval(THREAD, i)) }
@@ -369,7 +371,7 @@ fn heap_size(m: &VM) -> usize {
 
 #[recursive(max_depth = 128)]
 fn finalize(m: &mut VM, id: usize, out: &mut [u8; >..]) {
-    let t = refval(TABLE, id)
+    let t = refval(m.objects[id].kind, id)
     let hook = hook_for(m, t, "__gc")
     if hook.kind == NIL { return }
     let base = m.top
@@ -449,7 +451,7 @@ fn gc_cycle(m: &mut VM, full: bool, budget: usize, out: &mut [u8; >..]) {
             if prev == 0 { m.final_head = next as usize } else { m.objects[prev].final_next = next }
             set_finalizable(m, i, false)
             m.pending.push(i)
-            mark(m, &mut g, refval(TABLE, i))
+            mark(m, &mut g, refval(m.objects[i].kind, i))
         } else { prev = i }
         i = next as usize
     }

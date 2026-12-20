@@ -71,8 +71,10 @@ fn find(m: &VM, head: usize, key: Value) -> usize {
 
 fn globals() -> Value { refval(TABLE, 1) }
 
+fn has_metatable(k: u8) -> bool { k == TABLE || k == FILE_HANDLE || k == HOST_OBJECT }
+
 fn typename(k: u8) -> &flash [u8] {
-    if k == FILE_HANDLE || k == LIGHTUD { return "userdata" }
+    if k == HOST_OBJECT || k == FILE_HANDLE || k == LIGHTUD { return "userdata" }
     if k == THREAD { return "thread" }
     if k == INT || k == FLOAT { return "number" }
     if k == STRING { return "string" }
@@ -100,7 +102,7 @@ fn render(m: &VM, v: Value, out: &mut [u8; >..]) {
         out.extend(&buf[0..n])
     } else {
         var custom_name = false
-        if (v.kind == TABLE || v.kind == FILE_HANDLE) && m.objects[v.bits as usize].meta != 0 {
+        if has_metatable(v.kind) && m.objects[v.bits as usize].meta != 0 {
             let name = get_text(m, refval(TABLE, m.objects[v.bits as usize].meta), "__name")
             if name.kind == STRING {
                 out.extend(text(m, name.bits as usize))
@@ -108,7 +110,7 @@ fn render(m: &VM, v: Value, out: &mut [u8; >..]) {
             }
         }
         if !custom_name { out.extend(typename(v.kind)) }
-        if v.kind == TABLE || v.kind == FUNC || v.kind == NATIVE || v.kind == THREAD || v.kind == FILE_HANDLE || v.kind == LIGHTUD || v.kind == WRAPPER || v.kind == MATCH_ITER || v.kind == LINE_ITER {
+        if has_metatable(v.kind) || v.kind == FUNC || v.kind == NATIVE || v.kind == THREAD || v.kind == LIGHTUD || v.kind == WRAPPER || v.kind == MATCH_ITER || v.kind == LINE_ITER {
             out.extend(": 0x")
             var digits: [u8; 24] = [0; 24]
             var w = fmt.writer(&mut digits)

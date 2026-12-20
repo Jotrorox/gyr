@@ -41,7 +41,7 @@ fn lookup(m: &mut VM, receiver: Value, key: Value, out: &mut [u8; >..]) -> Value
 
 fn hook_for(m: &VM, t: Value, key: &[u8]) -> Value {
     if t.kind == STRING { return get_text(m, m.string_meta, key) }
-    if t.kind == TABLE || t.kind == FILE_HANDLE {
+    if has_metatable(t.kind) {
         let meta = m.objects[t.bits as usize].meta
         if meta == 0 { return NONE }
         return get_text(m, refval(TABLE, meta), key)
@@ -185,7 +185,7 @@ fn operands(m: &mut VM, n: Node, a: Value, b: Value) {
     let bits = k == b'&' || k == b'|' || k == b'~' || k == SHL || k == SHR
     let numbers = numeric(a) && numeric(b) && (!bits || (norm_key(a).kind == INT && norm_key(b).kind == INT))
     let primitive = numbers || (ordering && a.kind == STRING && b.kind == STRING) || can_concat
-    if !primitive && (!equality || ((a.kind == TABLE || a.kind == FILE_HANDLE) && a.kind == b.kind && !equal(m, a, b))) {
+    if !primitive && (!equality || (has_metatable(a.kind) && a.kind == b.kind && !equal(m, a, b))) {
         let x = if k == b'>' || k == GE { b } else { a }
         let y = if k == b'>' || k == GE { a } else { b }
         let op_nm = operator_name(k)

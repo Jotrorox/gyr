@@ -1,0 +1,170 @@
+use thread
+
+// The host owns the payload. Lua owns a userdata with an ID and a
+// metatable. Keep it distinct from debug's light userdata and I/O streams.
+const HOST_OBJECT: u8 = 16
+
+// A handle owns a root, not an arena index. A new ticket on every push
+// rejects both stale copies after a pop and handles from another VM.
+const MAX_HANDLES: usize = 4194304
+struct Root { value: Value, ticket: u64 }
+pub struct Handle { slot: usize, ticket: u64 }
+pub enum HostValue {
+    Nil,
+    Bool(bool),
+    Integer(i64),
+    Number(f64),
+    Native(u32),
+    Ref(Handle),
+}
+
+fn open_vm(m: &VM) -> Result<(), Error> {
+    if !m.initialized || m.shutting_down { return Err(host_error("VM is not open")) }
+    Ok(())
+}
+
+pub fn value_mark(m: &VM) -> usize { m.handles.len() }
+
+pub fn release_values(m: &mut VM, mark: usize) -> Result<(), Error> {
+    open_vm(m)?
+    if mark < m.host_floor || mark > m.handles.len() { return Err(host_error("invalid handle mark")) }
+    while m.handles.len() > mark { let _ = m.handles.pop() }
+    Ok(())
+}
+
+fn pin(m: &mut VM, v: Value) -> Result<HostValue, Error> {
+    check_vm(m)?
+    if v.kind == NIL { return Ok(HostValue.Nil) }
+    if v.kind == BOOL { return Ok(HostValue.Bool(truth(v))) }
+    if v.kind == INT { return Ok(HostValue.Integer(v.bits)) }
+    if v.kind == FLOAT { return Ok(HostValue.Number(number(v))) }
+    if v.kind == NATIVE && v.bits >= HOST_BASE as i64 { return Ok(HostValue.Native((v.bits as usize - HOST_BASE) as u32)) }
+    let slot = m.handles.len()
+    if slot == MAX_HANDLES { return Err(host_error("host handle limit (4194304)")) }
+    let ticket = thread.next_identity()
+    if ticket == 0 { return Err(host_error("host handle identity limit")) }
+    m.handles.push(Root { value: v, ticket: ticket })
+    Ok(HostValue.Ref(Handle { slot: slot, ticket: ticket }))
+}
+
+fn resolve(m: &VM, v: HostValue) -> Result<Value, Error> {
+    open_vm(m)?
+    match v {
+        HostValue.Nil => Ok(NONE),
+        HostValue.Bool(b) => Ok(boolean(b)),
+        HostValue.Integer(i) => Ok(integer(i)),
+        HostValue.Number(n) => Ok(real(n)),
+        HostValue.Native(id) => Ok(refval(NATIVE, HOST_BASE + id as usize)),
+        HostValue.Ref(h) => {
+            if h.slot >= m.handles.len() || m.handles[h.slot].ticket != h.ticket { return Err(host_error("invalid Lua handle")) }
+            Ok(m.handles[h.slot].value)
+        }
+    }
+}
+
+pub fn value_type(m: &VM, v: HostValue) -> Result<&flash [u8], Error> {
+    let x = resolve(m, v)?
+    Ok(typename(x.kind))
+}
+
+pub fn same_value(m: &VM, a: HostValue, b: HostValue) -> Result<bool, Error> {
+    Ok(equal(m, resolve(m, a)?, resolve(m, b)?))
+}
+
+pub fn new_string(m: &mut VM, s: &[u8]) -> Result<HostValue, Error> {
+    open_vm(m)?
+    let v = string(m, s)
+    pin(m, v)
+}
+
+pub fn value_bytes(m: &VM, v: HostValue) -> Result<&[u8], Error> {
+    let x = resolve(m, v)?
+    if x.kind != STRING { return Err(host_error("expected a Lua string")) }
+    Ok(text(m, x.bits as usize))
+}
+
+pub fn new_table(m: &mut VM) -> Result<HostValue, Error> {
+    open_vm(m)?
+    let v = table(m)
+    pin(m, v)
+}
+
+fn resolve_table(m: &VM, t: HostValue) -> Result<Value, Error> {
+    let v = resolve(m, t)?
+    if v.kind != TABLE { return Err(host_error("expected a Lua table")) }
+    Ok(v)
+}
+
+pub fn table_get(m: &mut VM, t: HostValue, key: HostValue) -> Result<HostValue, Error> {
+    let v = get(m, resolve_table(m, t)?, resolve(m, key)?)
+    pin(m, v)
+}
+
+pub fn table_set(m: &mut VM, t: HostValue, key: HostValue, value: HostValue) -> Result<(), Error> {
+    let target = resolve_table(m, t)?
+    let k = resolve(m, key)?
+    let v = resolve(m, value)?
+    set(m, target, k, v)
+    check_vm(m)
+}
+
+pub fn get_field(m: &mut VM, t: HostValue, name: &[u8]) -> Result<HostValue, Error> {
+    let v = get_text(m, resolve_table(m, t)?, name)
+    pin(m, v)
+}
+
+pub fn set_field(m: &mut VM, t: HostValue, name: &[u8], value: HostValue) -> Result<(), Error> {
+    let target = resolve_table(m, t)?
+    let v = resolve(m, value)?
+    let key = string(m, name)
+    check_vm(m)?
+    set(m, target, key, v)
+    check_vm(m)
+}
+
+pub fn table_next(m: &mut VM, t: HostValue, key: HostValue) -> Result<Option<(HostValue, HostValue)>, Error> {
+    let target = resolve_table(m, t)?
+    let k = resolve(m, key)?
+    let (next, val) = next_pair(m, target, k)
+    check_vm(m)?
+    if next.kind == NIL { return Ok(None) }
+    let mark = value_mark(m)
+    let a = pin(m, next)?
+    match pin(m, val) {
+        Ok(b) => Ok(Some((a, b))),
+        Err(e) => { release_values(m, mark)?; Err(e) }
+    }
+}
+
+pub fn new_userdata(m: &mut VM, id: u32, metatable: HostValue) -> Result<HostValue, Error> {
+    let meta = resolve(m, metatable)?
+    if meta.kind != NIL && meta.kind != TABLE { return Err(host_error("expected nil or a Lua metatable")) }
+    let v = allocate(m, HOST_OBJECT, id as usize, meta.bits as usize)
+    check_vm(m)?
+    if hook_for(m, v, "__gc").kind != NIL { set_finalizable(m, v.bits as usize, true) }
+    pin(m, v)
+}
+
+pub fn userdata_id(m: &VM, v: HostValue) -> Result<u32, Error> {
+    let x = resolve(m, v)?
+    if x.kind != HOST_OBJECT { return Err(host_error("expected host userdata")) }
+    Ok(m.objects[x.bits as usize].head as u32)
+}
+
+pub fn global_value(m: &mut VM, name: &[u8]) -> Result<HostValue, Error> {
+    open_vm(m)?
+    let v = get_text(m, globals(), name)
+    pin(m, v)
+}
+
+pub fn set_global_value(m: &mut VM, name: &[u8], v: HostValue) -> Result<(), Error> {
+    let x = resolve(m, v)?
+    write_global(m, name, x)
+}
+
+pub fn result_value(m: &mut VM, i: usize) -> Result<HostValue, Error> {
+    open_vm(m)?
+    if i >= m.top - m.host_end { return Err(host_error("result index out of range")) }
+    let v = m.stack[m.host_end + i]
+    pin(m, v)
+}

@@ -400,7 +400,7 @@ fn length(m: &VM, v: Value) -> i64 {
 
 // The pair after key in traversal order: the array part, then the hash
 // part. Emptied entries keep their keys, so traversal may clear fields.
-fn next_pair(m: &mut VM, base: usize, t: Value, key: Value) {
+fn next_pair(m: &mut VM, t: Value, key: Value) -> (Value, Value) {
     let o = m.objects[t.bits as usize]
     var i: usize = 0
     if key.kind != NIL {
@@ -408,28 +408,20 @@ fn next_pair(m: &mut VM, base: usize, t: Value, key: Value) {
         let a = array_slot(o, k)
         if a != MISSING { i = a + 1 } else {
             let h = hash_find(m, o, k)
-            if h == MISSING { fail(m, "invalid key to next"); return }
+            if h == MISSING { fail(m, "invalid key to next"); return (NONE, NONE) }
             i = (o.asize as usize) + h + 1
         }
     }
     while i < (o.asize as usize) {
         let v = m.vals[o.arr as usize + i]
-        if v.kind != NIL {
-            result(m, base, integer((i + 1) as i64))
-            push(m, v)
-            return
-        }
+        if v.kind != NIL { return (integer((i + 1) as i64), v) }
         i += 1
     }
     var h = i - (o.asize as usize)
     while h < (o.hsize as usize) {
         let e = m.ents[o.node as usize + h]
-        if e.val.kind != NIL {
-            result(m, base, e.key)
-            push(m, e.val)
-            return
-        }
+        if e.val.kind != NIL { return (e.key, e.val) }
         h += 1
     }
-    result(m, base, NONE)
+    (NONE, NONE)
 }

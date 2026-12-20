@@ -1,7 +1,7 @@
 // IDs above the built-in range represent user registrations. Storing
 // the numeric ID keeps aliases valid if Lua reassigns the global name.
 const HOST_BASE: usize = 1024
-const MAX_HOST_VALUES: usize = 32
+const MAX_SCALAR_REPLIES: usize = 32
 pub const MAX_HOST_BYTES: usize = 1024
 
 fn invoke_host(m: &mut VM, id: usize, base: usize) {
@@ -58,7 +58,6 @@ fn check_vm(m: &mut VM) -> Result<(), Error> {
     var e = host_error(text(m, m.err))
     e.line = m.error_line
     clear_error(m)
-    m.top = 0
     return Err(e)
 }
 
@@ -78,7 +77,7 @@ pub fn init(m: &mut VM, limits: &Limits) -> Result<(), Error> {
 }
 
 fn ready(m: &VM) -> Result<(), Error> {
-    if !m.initialized || m.shutting_down { return Err(host_error("VM is not open")) }
+    open_vm(m)?
     if m.busy { return Err(host_error("VM is busy")) }
     Ok(())
 }
@@ -116,8 +115,8 @@ pub fn read_result(m: &VM, i: usize) -> Result<Scalar, Error> {
 pub struct Callback {
     pub id: u32,
     pub count: usize,
-    args: [Scalar; ..MAX_HOST_VALUES],
-    results: [Scalar; ..MAX_HOST_VALUES],
+    args: &[Scalar],
+    results: [Scalar; ..MAX_SCALAR_REPLIES],
     error: Option<Error>,
 }
 
@@ -127,7 +126,7 @@ pub fn arg(c: &Callback, i: usize) -> Result<Scalar, Error> {
 }
 
 pub fn reply(c: &mut Callback, v: Scalar) {
-    if c.results.len() == MAX_HOST_VALUES { raise(c, "host callback result limit (32)"); return }
+    if c.results.len() == MAX_SCALAR_REPLIES { raise(c, "host callback result limit (32)"); return }
     c.results.push(v)
 }
 
@@ -135,45 +134,40 @@ pub fn raise(c: &mut Callback, msg: &[u8]) { c.error = Some(host_error(msg)) }
 
 fn no_host(c: &mut Callback) { raise(c, "missing host callback") }
 
-// Gyr function arguments are scoped. Hand control back to the caller's
-// handler at the host call, leaving the native frame in place for hooks.
+// Adapt the copying API to the same dispatcher as live VM values.
+fn dispatch_scalars(m: &mut VM, req: Request, handler: fn(&mut Callback)) -> Result<(), Error> {
+    var args: [Scalar; >..] = []
+    for i in 0..req.count {
+        let v = export_value(m, m.stack[m.host_base + i])?
+        args.push(v)
+    }
+    var c = Callback { id: req.id, count: req.count, args: &args, results: [], error: None }
+    handler(&mut c)
+    if let Some(e) = c.error { return Err(e) }
+    m.top = m.host_base
+    for i in 0..c.results.len() {
+        let v = import_value(m, c.results[i])
+        push(m, v)
+        if m.err != 0 { break }
+    }
+    Ok(())
+}
+
 fn run_host(m: &mut VM, f: Value, out: &mut [u8; >..], handler: fn(&mut Callback)) -> Result<usize, Error> {
-    check_vm(m)?
-    m.busy = true
-    call_at(m, f, 0)
+    var step = run_values(m, f, out)?
     loop {
-        drive(m, 0, out)
-        if !m.host_pending {
-            if m.resumes.len() == 0 { break }
-            finish_resume(m)
-            continue
-        }
-        m.host_pending = false
-        let first = m.top
-        let base = m.host_base
-        var c = Callback { id: m.host_id as u32, count: first - base, args: [], results: [], error: None }
-        if c.count > MAX_HOST_VALUES { fail(m, "host callback argument limit (32)") } else {
-            for i in base..first {
-                match export_value(m, m.stack[i]) {
-                    Ok(v) => c.args.push(v),
-                    Err(e) => { fail(m, &e.message); break }
+        match step {
+            Step.Done(n) => { return Ok(n) }
+            Step.Host(req) => {
+                m.host_pending = false
+                if let Err(e) = dispatch_scalars(m, req, handler) {
+                    m.top = m.host_base
+                    fail(m, &e.message)
                 }
-            }
-        }
-        m.top = base
-        if m.err == 0 {
-            handler(&mut c)
-            if let Some(e) = c.error { fail(m, &e.message) } else {
-                for i in 0..c.results.len() {
-                    let v = import_value(m, c.results[i])
-                    push(m, v)
-                }
+                step = finish_host(m, out)?
             }
         }
     }
-    m.busy = false
-    check_vm(m)?
-    Ok(m.top)
 }
 
 fn prepare(m: &mut VM) -> Result<(), Error> {
@@ -185,11 +179,17 @@ fn prepare(m: &mut VM) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn exec_with(m: &mut VM, source: &[u8], out: &mut [u8; >..], handler: fn(&mut Callback)) -> Result<usize, Error> {
+fn load_host(m: &mut VM, source: &[u8], out: &mut [u8; >..]) -> Result<Value, Error> {
     prepare(m)?
     if m.gc_running && (near_limit(m) || m.debt >= m.threshold) { gc_cycle(m, true, 0, out) }
     let src = intern(m, "=(host)")
     let f = compile_text(m, source, src, NONE, globals())
+    check_vm(m)?
+    Ok(f)
+}
+
+pub fn exec_with(m: &mut VM, source: &[u8], out: &mut [u8; >..], handler: fn(&mut Callback)) -> Result<usize, Error> {
+    let f = load_host(m, source, out)?
     run_host(m, f, out, handler)
 }
 

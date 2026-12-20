@@ -103,6 +103,12 @@ fn coroutine_call(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
     } else if id == CO_CLOSE && (m.top == base || (a.kind == THREAD && a.bits == m.current as i64 && m.current != 0)) {
         if m.current == 0 { fail(m, "cannot close main thread"); return }
         if m.closing_thread == m.current + 1 { result(m, base, boolean(true)); return }
+        // Self-close may cross synchronous Lua library calls, but cannot
+        // discard an outstanding host request on this same coroutine.
+        if m.boundaries.len() != 0 && m.boundaries[m.boundaries.len() - 1].resumes == m.resumes.len() {
+            fail(m, "cannot close a coroutine with a pending host request")
+            return
+        }
         m.closing_thread = m.current + 1
         m.cancelling = true
         fail(m, "coroutine closed")

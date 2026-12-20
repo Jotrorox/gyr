@@ -1222,7 +1222,7 @@ fn debug_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value) 
         result(m, base, reg)
     } else if id == D_GETMETATABLE {
         var mt = NONE
-        if a.kind == TABLE || a.kind == FILE_HANDLE {
+        if has_metatable(a.kind) {
             let mid = m.objects[a.bits as usize].meta
             if mid != 0 { mt = refval(TABLE, mid) }
         } else if a.kind == STRING {
@@ -1233,9 +1233,9 @@ fn debug_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value) 
         result(m, base, mt)
     } else if id == D_SETMETATABLE {
         if b.kind != NIL && b.kind != TABLE { fail(m, "nil or table expected"); return }
-        if a.kind == TABLE || a.kind == FILE_HANDLE {
+        if has_metatable(a.kind) {
             m.objects[a.bits as usize].meta = if b.kind == TABLE { b.bits as usize } else { 0 }
-            if a.kind == TABLE && hook_for(m, a, "__gc").kind != NIL { set_finalizable(m, a.bits as usize, true) }
+            if a.kind != FILE_HANDLE && hook_for(m, a, "__gc").kind != NIL { set_finalizable(m, a.bits as usize, true) }
         } else if a.kind == STRING {
             m.string_meta = b
         } else {
@@ -1243,14 +1243,14 @@ fn debug_call(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value) 
         }
         result(m, base, a)
     } else if id == D_GETUSERVALUE {
-        if a.kind != FILE_HANDLE {
+        if a.kind != FILE_HANDLE && a.kind != HOST_OBJECT {
             result(m, base, NONE)
             return
         }
         result(m, base, NONE)
         push(m, boolean(false))
     } else if id == D_SETUSERVALUE {
-        if a.kind != FILE_HANDLE { expected_arg(m, 1, a, "userdata"); return }
+        if a.kind != FILE_HANDLE && a.kind != HOST_OBJECT { expected_arg(m, 1, a, "userdata"); return }
         result(m, base, NONE)
     } else if id == D_TRACEBACK {
         debug_traceback(m, base, end)

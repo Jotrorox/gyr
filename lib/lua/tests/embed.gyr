@@ -111,3 +111,217 @@ fn host_boundaries() {
     if let lua.Scalar.Bytes(s) = lua.read_result(&vm, 2).unwrap() { assert(str.eq(&s, "kept")) } else { assert(false) }
     lua.close(&mut vm, &mut out).unwrap()
 }
+
+fn expect_host(step: lua.Step, id: u32, count: usize) {
+    if let lua.Step.Host(req) = step { assert(req.id == id && req.count == count); return }
+    assert(false)
+}
+
+fn expect_done(step: lua.Step, count: usize) {
+    if let lua.Step.Done(n) = step { assert(n == count); return }
+    assert(false)
+}
+
+// Share the arena declarations across cases while giving each a fresh VM.
+enum LiveCase { Tables, Userdata, Reentry, Many, Foreign, Limits }
+
+fn live_case(which: LiveCase, foreign: lua.HostValue) -> lua.HostValue {
+    var m = lua.create()
+    var out: [u8; >..] = []
+    assert(lua.new_table(&mut m).is_err())
+    var limits = lua.DEFAULT_LIMITS
+    if let LiveCase.Limits = which {
+        limits.steps = 150
+        limits.string_bytes = 16384
+    }
+    lua.init(&mut m, &limits).unwrap()
+    match which {
+        LiveCase.Tables => live_tables_and_functions(&mut m),
+        LiveCase.Userdata => host_userdata(&mut m, foreign),
+        LiveCase.Reentry => reentrant_calls(&mut m),
+        LiveCase.Many => many_host_values(&mut m),
+        LiveCase.Limits => reentry_limits(&mut m),
+        LiveCase.Foreign => {}
+    }
+    let t = lua.new_table(&mut m).unwrap()
+    lua.close(&mut m, &mut out).unwrap()
+    assert(lua.value_type(&m, t).is_err())
+    t
+}
+
+#[test]
+fn live_tables() { let _ = live_case(LiveCase.Tables, lua.HostValue.Nil) }
+
+#[test]
+fn live_userdata() {
+    let foreign = live_case(LiveCase.Foreign, lua.HostValue.Nil)
+    let _ = live_case(LiveCase.Userdata, foreign)
+}
+
+#[test]
+fn live_reentry() { let _ = live_case(LiveCase.Reentry, lua.HostValue.Nil) }
+
+#[test]
+fn live_many_values() { let _ = live_case(LiveCase.Many, lua.HostValue.Nil) }
+
+fn live_tables_and_functions(m: &mut lua.VM) {
+    var out: [u8; >..] = []
+    let mark = lua.value_mark(m)
+    let config = lua.new_table(m).unwrap()
+    for i in 1..76 {
+        let t = lua.new_table(m).unwrap()
+        lua.table_set(m, config, lua.HostValue.Integer(i as i64), t).unwrap()
+        if i <= 57 { lua.set_field(m, t, "run", lua.HostValue.Native(i as u32)).unwrap() }
+    }
+    lua.set_field(m, config, "self", config).unwrap()
+    var data: [u8; 8192] = [97; 8192]
+    data[2] = 0
+    let s = lua.new_string(m, &data).unwrap()
+    lua.set_field(m, config, "data", s).unwrap()
+    assert(lua.table_set(m, config, lua.HostValue.Nil, s).is_err())
+    assert(lua.get_field(m, s, "x").is_err())
+    assert(lua.table_next(m, config, s).is_err())
+    lua.collect(m, &mut out).unwrap()
+    assert(str.eq(lua.value_bytes(m, s).unwrap(), &data))
+    assert(str.eq(lua.value_type(m, config).unwrap(), "table"))
+    var key = lua.HostValue.Nil
+    var count: usize = 0
+    loop {
+        if let Some(pair) = lua.table_next(m, config, key).unwrap() {
+            let (k, v) = pair
+            key = k
+            let field = lua.table_get(m, config, k).unwrap()
+            assert(lua.same_value(m, field, v).unwrap())
+            count += 1
+        } else { break }
+    }
+    assert(count == 77)
+    lua.set_global_value(m, "cfg", config).unwrap()
+    lua.exec(m, "assert(cfg.self==cfg and #cfg==75 and #cfg.data==8192); local n=55; cfg=nil; return function(t) return t[n+2].run(t.data,t) end", &mut out).unwrap()
+    let f = lua.result_value(m, 0).unwrap()
+    lua.exec(m, "collectgarbage()", &mut out).unwrap()
+    expect_host(lua.call_value(m, f, &[config], &mut out).unwrap(), 57, 2)
+    assert(lua.release_values(m, mark).is_err())
+    let a = lua.arg_value(m, 0).unwrap()
+    assert(str.eq(lua.value_bytes(m, a).unwrap(), &data))
+    let obj = lua.arg_value(m, 1).unwrap()
+    assert(lua.same_value(m, obj, config).unwrap())
+    lua.set_field(m, obj, "data", lua.HostValue.Nil).unwrap()
+    expect_done(lua.resume_values(m, &[obj, a], &mut out).unwrap(), 2)
+    assert(lua.value_bytes(m, a).is_err())
+    if let lua.HostValue.Nil = lua.get_field(m, config, "data").unwrap() {} else { assert(false) }
+    lua.release_values(m, mark).unwrap()
+    let again = lua.result_value(m, 0).unwrap()
+    assert(lua.same_value(m, config, again).is_err())
+    lua.collect(m, &mut out).unwrap()
+    let bytes = lua.result_value(m, 1).unwrap()
+    assert(str.eq(lua.value_bytes(m, bytes).unwrap(), &data))
+    lua.release_values(m, mark).unwrap()
+}
+
+fn host_userdata(m: &mut lua.VM, foreign: lua.HostValue) {
+    var out: [u8; >..] = []
+    let meta = lua.new_table(m).unwrap()
+    assert(lua.set_global_value(m, "bad", foreign).is_err())
+    assert(lua.new_userdata(m, 0, foreign).is_err())
+    lua.set_field(m, meta, "__index", meta).unwrap()
+    lua.set_field(m, meta, "emit", lua.HostValue.Native(7)).unwrap()
+    lua.exec(m, "return function(e) print(type(e),'released') end", &mut out).unwrap()
+    let gc = lua.result_value(m, 0).unwrap()
+    lua.set_field(m, meta, "__gc", gc).unwrap()
+    let event = lua.new_userdata(m, 9001, meta).unwrap()
+    let other_event = lua.new_userdata(m, 9001, lua.HostValue.Nil).unwrap()
+    assert(!lua.same_value(m, event, other_event).unwrap())
+    assert(lua.userdata_id(m, meta).is_err())
+    lua.set_global_value(m, "event", event).unwrap()
+    lua.release_values(m, 0).unwrap()
+    expect_host(lua.exec_values(m, "collectgarbage();assert(type(event)=='userdata' and getmetatable(event)==debug.getmetatable(event)); local e=event; event=nil; local t=e:emit({args={x=12}}); assert(t.args.x==13)", &mut out).unwrap(), 7, 2)
+    let receiver = lua.arg_value(m, 0).unwrap()
+    assert(lua.userdata_id(m, receiver).unwrap() == 9001)
+    let t = lua.arg_value(m, 1).unwrap()
+    let fields = lua.get_field(m, t, "args").unwrap()
+    lua.set_field(m, fields, "x", lua.HostValue.Integer(13)).unwrap()
+    expect_done(lua.resume_values(m, &[t], &mut out).unwrap(), 0)
+    lua.collect(m, &mut out).unwrap()
+    assert(str.eq(&out, "userdata\treleased\n"))
+}
+
+fn reentrant_calls(m: &mut lua.VM) {
+    var out: [u8; >..] = []
+    lua.register(m, "outer", 1).unwrap()
+    lua.register(m, "inner", 2).unwrap()
+    let src = "function forbidden() assert(not coroutine.isyieldable()); assert(not pcall(coroutine.yield)); assert(not pcall(coroutine.close)); return 1 end; function nested(t) collectgarbage(); local f=coroutine.wrap(function() return inner(t) end); return f(),t end; local co=coroutine.wrap(function() return outer({x=42}) end); print(co()); return pcall(inner)"
+    expect_host(lua.exec_values(m, src, &mut out).unwrap(), 1, 1)
+    assert(lua.exec(m, "", &mut out).is_err())
+    let t = lua.arg_value(m, 0).unwrap()
+    let forbidden = lua.global_value(m, "forbidden").unwrap()
+    expect_done(lua.call_value(m, forbidden, &[], &mut out).unwrap(), 1)
+    let fail = lua.global_value(m, "error").unwrap()
+    assert(lua.call_value(m, fail, &[t], &mut out).is_err())
+    let f = lua.global_value(m, "nested").unwrap()
+    expect_host(lua.call_value(m, f, &[t], &mut out).unwrap(), 2, 1)
+    let a = lua.arg_value(m, 0).unwrap()
+    assert(lua.same_value(m, t, a).unwrap())
+    let x = lua.get_field(m, a, "x").unwrap()
+    expect_done(lua.resume_values(m, &[x], &mut out).unwrap(), 2)
+    let again = lua.arg_value(m, 0).unwrap()
+    assert(lua.same_value(m, again, t).unwrap())
+    let r = lua.result_value(m, 1).unwrap()
+    assert(lua.same_value(m, t, r).unwrap())
+    assert(lua.resume_values(m, &[a], &mut out).is_err())
+    let reply = lua.result_value(m, 0).unwrap()
+    expect_host(lua.resume_values(m, &[reply], &mut out).unwrap(), 2, 0)
+    expect_done(lua.raise_values(m, "denied", &mut out).unwrap(), 2)
+    assert(str.eq(&out, "42\n"))
+    let msg = lua.result_value(m, 1).unwrap()
+    assert(str.eq(lua.value_bytes(m, msg).unwrap(), "denied"))
+    assert(lua.resume_values(m, &[], &mut out).is_err())
+}
+
+fn many_host_values(m: &mut lua.VM) {
+    var out: [u8; >..] = []
+    lua.register(m, "host", 1).unwrap()
+    let source = "local t={};for i=1,128 do t[i]=i end;return host(table.unpack(t))"
+    expect_host(lua.exec_values(m, source, &mut out).unwrap(), 1, 128)
+    var replies: [lua.HostValue; >..] = []
+    for i in 0..128 { replies.push(lua.arg_value(m, i).unwrap()) }
+    assert(lua.arg_value(m, 128).is_err())
+    expect_done(lua.resume_values(m, &replies, &mut out).unwrap(), 128)
+    expect_integer(lua.read_result(m, 127).unwrap(), 128)
+    fn copied(c: &mut lua.Callback) {
+        assert(c.count == 128)
+        lua.reply(c, lua.arg(c, 127).unwrap())
+    }
+    assert(lua.exec_with(m, source, &mut out, copied).unwrap() == 1)
+    expect_integer(lua.read_result(m, 0).unwrap(), 128)
+}
+
+#[test]
+fn live_limits() { let _ = live_case(LiveCase.Limits, lua.HostValue.Nil) }
+
+fn reentry_limits(m: &mut lua.VM) {
+    var out: [u8; >..] = []
+    lua.register(m, "host", 1).unwrap()
+    expect_host(lua.exec_values(m, "function work() local n=0; for i=1,10 do n=n+i end; return n end; return host('a')", &mut out).unwrap(), 1, 1)
+    let huge: [u8; 17000] = [120; 17000]
+    assert(lua.new_string(m, &huge).is_err())
+    let a = lua.arg_value(m, 0).unwrap()
+    assert(str.eq(lua.value_bytes(m, a).unwrap(), "a"))
+    let work = lua.global_value(m, "work").unwrap()
+    expect_done(lua.call_value(m, work, &[], &mut out).unwrap(), 1)
+    var exhausted = false
+    for _i in 0..20 {
+        if let Err(e) = lua.call_value(m, work, &[], &mut out) {
+            assert(str.eq(&e.message, "execution step limit"))
+            exhausted = true
+            break
+        }
+    }
+    assert(exhausted)
+    assert(lua.raise_values(m, "stop", &mut out).is_err())
+    expect_host(lua.exec_values(m, "return host()", &mut out).unwrap(), 1, 0)
+    for _i in 0..128 { expect_host(lua.call_value(m, lua.HostValue.Native(2), &[], &mut out).unwrap(), 2, 0) }
+    assert(lua.call_value(m, lua.HostValue.Native(2), &[], &mut out).is_err())
+    for _i in 0..129 { expect_done(lua.resume_values(m, &[], &mut out).unwrap(), 0) }
+    lua.exec(m, "assert(work()==55)", &mut out).unwrap()
+}

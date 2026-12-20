@@ -1,0 +1,53 @@
+use std.stream
+use std.test.fault
+use std.test.pipe
+use str
+
+#[test]
+fn short_reads_count_only_bytes_delivered() {
+    var p: pipe.Pipe<1> = pipe.new("abcdefgh", chunk = 2)
+    var src = fault.reader(&mut p, 5, stream.Error.Timeout)
+    var buf: [u8; 6] = [0; 6]
+    assert(stream.read_exact(&mut src, &mut buf).block() == Err(stream.Error.Timeout))
+    assert(str.eq(&buf[0..5], "abcde"))
+    assert(src.read(&mut buf).block() == Err(stream.Error.Timeout))
+    assert(p.reads == 3)
+}
+
+#[test]
+fn source_error_or_eof_can_come_first() {
+    var p: pipe.Pipe<1> = pipe.new("x")
+    var src = fault.reader(&mut p, 2, stream.Error.Timeout)
+    var buf: [u8; 2] = [0; 2]
+    assert(stream.read_exact(&mut src, &mut buf).block() == Err(stream.Error.Closed))
+    var broken: pipe.Pipe<1> = pipe.new("")
+    broken.ends(pipe.End.Reset)
+    var early = fault.reader(&mut broken, 2, stream.Error.Timeout)
+    assert(early.read(&mut buf).block() == Err(stream.Error.Reset))
+}
+
+#[test]
+fn copy_can_fail_after_a_partial_write() {
+    var input: pipe.Pipe<1> = pipe.new("abcdefgh")
+    var output: pipe.Pipe<8> = pipe.new("")
+    var dst = fault.writer(&mut output, 5, stream.Error.Reset)
+    var buf: [u8; 3] = [0; 3]
+    assert(stream.copy(&mut input, &mut dst, &mut buf).block() == Err(stream.Error.Reset))
+    assert(dst.write("").block().is_ok())
+    assert(dst.write("x").block() == Err(stream.Error.Reset))
+    assert(output.writes == 2 && str.eq(output.output(), "abcde"))
+}
+
+#[test]
+fn an_exact_write_succeeds_before_the_failure() {
+    var p: pipe.Pipe<2> = pipe.new("")
+    var dst = fault.writer(&mut p, 2, stream.Error.Timeout)
+    assert(dst.write("ok").block().is_ok())
+    assert(dst.write("!").block() == Err(stream.Error.Timeout))
+    assert(p.sent == 2)
+    var q: pipe.Pipe<2> = pipe.new("abc")
+    var src = fault.reader(&mut q, 0, stream.Error.Reset)
+    var buf: [u8; 1] = [0; 1]
+    assert(src.read(&mut buf).block() == Err(stream.Error.Reset))
+    assert(q.reads == 0)
+}

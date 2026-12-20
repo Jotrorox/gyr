@@ -6,6 +6,8 @@
 // ../../run.sh through `gyr test`.
 use os.clock
 use os.env
+use os.sys
+use time.tz
 use std.time
 
 #[test]
@@ -89,5 +91,33 @@ fn a_zone_s_name_in_tz() {
 #[test]
 fn utc_in_tz() {
     env.set("TZ", "UTC0").unwrap()
+    assert(clock.local_offset() == 0)
+}
+
+#[test]
+fn named_zone_is_independent_of_local_time() {
+    env.set("TZ", "UTC0").unwrap()
+    assert(clock.local_offset() == 0)
+    var buf: [u8; 16384] = [0; 16384]
+    assert(clock.load_zone("../localtime", &mut buf).is_err())
+    assert(clock.load_zone("/etc/localtime", &mut buf).is_err())
+    assert(clock.load_zone("Europe//Berlin", &mut buf).is_err())
+    assert(clock.load_zone("", &mut buf).is_err())
+    let name = "Australia/Sydney"
+    let n = match clock.load_zone(name, &mut buf) {
+        Ok(n) => n,
+        Err(e) => {
+            // A minimal host can lack the zoneinfo database.
+            assert(e.code == sys.ENOENT)
+            return
+        }
+    }
+    assert(tz.tzif_offset(&buf[0..n], 1_704_067_200) == Some(39600))
+    assert(tz.tzif_offset(&buf[0..n], 1_719_792_000) == Some(36000))
+    match clock.load_zone(name, &mut buf[0..n - 1]) {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.code == sys.ERANGE),
+    }
+    assert(clock.load_zone(name, &mut buf[0..n]).unwrap() == n)
     assert(clock.local_offset() == 0)
 }

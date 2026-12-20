@@ -1,0 +1,30 @@
+use collections.sparseset.SparseSet
+
+static var dirty: SparseSet<8> = SparseSet.new()
+
+#[test]
+fn swap_remove() {
+    var s: SparseSet<4> = SparseSet.new()
+    assert(s.is_empty() && s.capacity() == 4)
+    assert(s.insert(3) && s.insert(0) && s.insert(1) && s.insert(2))
+    assert(!s.insert(0) && s.len() == 4)
+    assert(s.remove(0) && !s.remove(0))
+    assert(s.entries()[1] == 2 && s.contains(2))
+    assert(s.remove(2) && s.insert(0))
+    assert(s.entries()[0] == 3 && s.entries()[1] == 1 && s.entries()[2] == 0)
+    assert(s.remove(0) && s.remove(1) && s.remove(3))
+    assert(s.is_empty() && s.entries().len() == 0)
+}
+
+#[test]
+fn clear_and_reuse() {
+    assert(dirty.insert(7) && dirty.insert(1))
+    dirty.clear()
+    assert(!dirty.contains(7) && !dirty.contains(1))
+    assert(dirty.insert(0) && dirty.insert(3))
+    // Both old positions are within the live prefix again.
+    assert(!dirty.remove(7) && !dirty.contains(1) && dirty.insert(7))
+    var sum: usize = 0
+    for i in dirty.entries() { sum += i }
+    assert(sum == 10 && dirty.len() == 3)
+}

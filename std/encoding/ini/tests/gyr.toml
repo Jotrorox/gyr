@@ -1,0 +1,8 @@
+[project]
+name = "ini_tests"
+
+[target]
+device = "rp2040"
+
+[build]
+mono_budget = 1024

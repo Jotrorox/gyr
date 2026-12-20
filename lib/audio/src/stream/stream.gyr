@@ -23,13 +23,10 @@ pub struct Track {
 }
 
 fn read_exact(f: &file.File, at: u64, buf: &mut [u8]) -> Result<(), Error> {
-    var i: usize = 0
-    while i < buf.len() {
-        let n = file.read_at(f, &mut buf[i..buf.len()], at + i as u64).unwrap_or(0)
-        if n == 0 { return Err(Error.Io) }
-        i += n
+    match file.read_exact_at(f, buf, at) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(Error.Io),
     }
-    Ok(())
 }
 
 pub fn wav(f: &file.File) -> Result<Track, Error> {

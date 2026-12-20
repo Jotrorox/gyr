@@ -70,14 +70,4 @@ time proportional to the product of query length and candidate text length.
 ## Maintenance
 
 Run `build/gyr test --locked lib/search/tests` from the repository root.
-The checked-in case folding table has no runtime dependencies. To regenerate
-it from Unicode's data, verify the input checksum, then run the generator.
-
-```sh
-cd lib/search
-curl -fsSLo CaseFolding.txt https://www.unicode.org/Public/17.0.0/ucd/CaseFolding.txt
-echo 'ff8d8fefbf123574205085d6714c36149eb946d717a0c585c27f0f4ef58c4183  CaseFolding.txt' | shasum -a 256 -c -
-LC_ALL=C awk -f tools/folding.awk CaseFolding.txt > src/folding.gyr
-```
-
-The generated data uses Unicode's [license](LICENSE-UNICODE.txt).
+The [case folding table and generator](../../std/str/casefold/README.md) live in `std.str.casefold`.

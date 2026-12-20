@@ -1,0 +1,62 @@
+use collections.btreeset
+
+fn desc(a: u32, b: u32) -> bool { a > b }
+
+#[test]
+fn descending() {
+    var s: [btreeset.Node<u32>; >..] = []
+    assert(btreeset.is_empty(&s) && btreeset.pop_first(&mut s).is_none())
+    var i: u32 = 0
+    while i < 50 {
+        assert(btreeset.insert(&mut s, (i * 13) % 50, desc))
+        i += 1
+    }
+    assert(!btreeset.insert(&mut s, 33, desc) && btreeset.len(&s) == 50)
+    assert(btreeset.first(&s) == Some(49) && btreeset.last(&s) == Some(0))
+    assert(btreeset.pop_first(&mut s) == Some(49) && btreeset.pop_last(&mut s) == Some(0))
+    assert(btreeset.remove(&mut s, 17, desc) && !btreeset.remove(&mut s, 17, desc))
+    assert(!btreeset.contains(&s, 17, desc) && btreeset.contains(&s, 18, desc))
+    var expected: u32 = 48
+    btreeset.each(&s) { k =>
+        assert(k == expected)
+        expected -= 1
+        if expected == 17 { expected -= 1 }
+    }
+    assert(expected == 0)
+    var cur = btreeset.lower_bound(&s, 18, desc)
+    assert(btreeset.next(&s, &mut cur) == Some(18))
+    assert(btreeset.next(&s, &mut cur) == Some(16))
+    cur = btreeset.upper_bound(&s, 18, desc)
+    assert(btreeset.next(&s, &mut cur) == Some(16))
+    var sum: u32 = 0
+    btreeset.range(&s, 19, 16, desc) { k => sum += k }
+    assert(sum == 37)
+    sum = 0
+    btreeset.range_inclusive(&s, 19, 16, desc) { k => sum += k }
+    assert(sum == 53)
+    btreeset.clear(&mut s)
+    cur = btreeset.iter(&s)
+    assert(btreeset.next(&s, &mut cur).is_none())
+}
+
+#[test]
+fn bounded_growth() {
+    var s: [btreeset.Node<u32>; >..] = [] max = 2
+    var i: u32 = 0
+    while i < 11 {
+        assert(btreeset.try_insert(&mut s, i, desc).unwrap())
+        i += 1
+    }
+    assert(btreeset.try_insert(&mut s, 11, desc).is_err())
+    assert(!btreeset.try_insert(&mut s, 10, desc).unwrap())
+    assert(btreeset.len(&s) == 11 && btreeset.first(&s) == Some(10))
+}
+
+#[test]
+fn equivalent_keys() {
+    var s: [btreeset.Node<u32>; >..] = []
+    let width: u32 = 10
+    let added = btreeset.insert(&mut s, 12) { a, b => a / width < b / width }
+    let duplicate = btreeset.insert(&mut s, 19) { a, b => a / width < b / width }
+    assert(added && !duplicate && btreeset.first(&s) == Some(12))
+}

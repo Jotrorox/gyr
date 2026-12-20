@@ -21,13 +21,14 @@
 //     await w.flush()?                                     // ...and sent
 //     let n = await stream.copy(&mut file, &mut conn, &mut chunk)?
 
-// Why a read or a write failed. After an error the stream is of no more
-// use: close it.
+// Why a read or a write failed. Close the transport after Reset, Timeout
+// or Closed. Buffer errors leave the stream usable.
 pub enum Error {
     Reset,      // the peer reset the connection, or the link under it is gone
     Timeout,    // the transport gave up waiting for the peer (a retransmission limit)
     Closed,     // the peer closed before the bytes asked for came (read_exact; never a read)
     TooLong,    // a line longer than a Reader's buffer (read_line, read_until)
+    NoSpace,    // empty copy buffer or a write past a fixed sink's end
 }
 
 // What went wrong, in a few words.
@@ -37,6 +38,7 @@ pub fn describe(e: Error) -> &flash [u8] {
         Error.Timeout => "timed out",
         Error.Closed => "closed early",
         Error.TooLong => "line too long for the buffer",
+        Error.NoSpace => "not enough buffer space",
     }
 }
 
@@ -83,8 +85,9 @@ pub async fn read_exact<T: Source>(src: &mut T, buf: &mut [u8]) -> Result<(), Er
     Ok(())
 }
 
-// Copies what src sends to dst until src closes, through buf: Ok(total).
+// Copies what src sends to dst until src closes, through a nonempty buf.
 pub async fn copy<A: Source, B: Sink>(src: &mut A, dst: &mut B, buf: &mut [u8]) -> Result<usize, Error> {
+    if buf.len() == 0 { return Err(Error.NoSpace) }
     var total: usize = 0
     loop {
         let n = await src.read(buf)?
@@ -92,6 +95,21 @@ pub async fn copy<A: Source, B: Sink>(src: &mut A, dst: &mut B, buf: &mut [u8]) 
         await dst.write(&buf[0..n])?
         total += n
     }
+}
+
+// Copies up to limit bytes. Stops at EOF or at the limit without asking
+// src for the next byte. A zero limit needs no buffer and does no I/O.
+pub async fn copy_limit<A: Source, B: Sink>(src: &mut A, dst: &mut B, buf: &mut [u8], limit: usize) -> Result<usize, Error> {
+    if buf.len() == 0 && limit > 0 { return Err(Error.NoSpace) }
+    var total: usize = 0
+    while total < limit {
+        let take = buf.len().min(limit - total)
+        let n = await src.read(&mut buf[0..take])?
+        if n == 0 { break }
+        await dst.write(&buf[0..n])?
+        total += n
+    }
+    Ok(total)
 }
 
 // ---- Reader: reads through a buffer --------------------------------------------

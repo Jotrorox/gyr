@@ -13,6 +13,7 @@
 // time zone and its daylight rules (SystemTimeToTzSpecificLocalTime).
 // Without a zone it is UTC.
 
+use hal.host.Errno
 use os.env
 use os.sys
 use time
@@ -134,58 +135,89 @@ fn load() {
                 return   // TZ= or TZ=: is UTC
             }
             if s[0] == 47 {
-                let _ = read_zone(s)
-                return
-            }
-            // a name in the zoneinfo database
-            var p: [u8; >..] = []
-            p.extend("/usr/share/zoneinfo/")
-            p.extend(s)
-            if !read_zone(&p) {
-                var q: [u8; >..] = []
-                q.extend("/var/db/timezone/zoneinfo/")
-                q.extend(s)
-                let _ = read_zone(&q)
+                cache_zone(read_zone(s, &mut ZONE))
+            } else {
+                cache_zone(named_zone(s, &mut ZONE))
             }
         }
-        None => {
-            let _ = read_zone("/etc/localtime")
-        }
+        None => cache_zone(read_zone("/etc/localtime", &mut ZONE)),
     }
 }
 
-// The TZif file at path into ZONE: true when it is one. (os.sys's calls,
-// not os.file's: hal.timer's host clock is this module.)
-fn read_zone(path: &[u8]) -> bool {
-    let p = match sys.cpath(path) {
-        Ok(p) => p,
-        Err(_) => return false,
+fn cache_zone(result: Result<usize, Errno>) {
+    if let Ok(n) = result {
+        ZONE_LEN = n
+        KIND = 3
     }
-    let fd = match sys.open(sys.first(&p), sys.O_RDONLY, 0) {
-        Ok(fd) => fd,
-        Err(_) => return false,
+}
+
+// Read the installed IANA zone's TZif bytes without changing TZ or the
+// local clock. Pass &buf[0..n] to time.tz.tzif_offset or tzif_next.
+// Names are relative, with slash-separated components, no path traversal.
+// EINVAL for a bad name or file, ERANGE for a short buffer.
+pub fn load_zone(name: &[u8], buf: &mut [u8]) -> Result<usize, Errno> {
+    var start = true
+    for b in name {
+        if b == b'/' {
+            if start { return Err(Errno { code: sys.EINVAL }) }
+            start = true
+        } else {
+            if !(b >= b'A' && b <= b'Z' || b >= b'a' && b <= b'z' || b >= b'0' && b <= b'9' ||
+                b == b'_' || b == b'-' || b == b'+') {
+                return Err(Errno { code: sys.EINVAL })
+            }
+            start = false
+        }
     }
+    if start { return Err(Errno { code: sys.EINVAL }) }
+    named_zone(name, buf)
+}
+
+fn named_zone(name: &[u8], buf: &mut [u8]) -> Result<usize, Errno> {
+    if name.len() >= sys.PATH_MAX - "/var/db/timezone/zoneinfo/".len() {
+        return Err(Errno { code: sys.EINVAL })
+    }
+    var path: [u8; ..1024] = []
+    path.extend("/usr/share/zoneinfo/")
+    path.extend(name)
+    match read_zone(&path, buf) {
+        Ok(n) => return Ok(n),
+        Err(e) => if e.code != sys.ENOENT { return Err(e) },
+    }
+    path.clear()
+    path.extend("/var/db/timezone/zoneinfo/")
+    path.extend(name)
+    read_zone(&path, buf)
+}
+
+// Use sys directly because os.file depends on this clock through hal.timer.
+fn read_zone(path: &[u8], buf: &mut [u8]) -> Result<usize, Errno> {
+    let p = sys.cpath(path)?
+    let fd = sys.open(sys.first(&p), sys.O_RDONLY, 0)?
     var k: usize = 0
-    while k < ZONE.len() {
-        match sys.read(&fd, &mut ZONE[k..ZONE.len()]) {
+    var extra: [u8; 1] = [0; 1]
+    loop {
+        // Check for EOF even if the file filled the buffer exactly.
+        let result = if k == buf.len() { sys.read(&fd, &mut extra) } else { sys.read(&fd, &mut buf[k..buf.len()]) }
+        match result {
             Ok(n) => {
-                if n == 0 {
-                    break
+                if n == 0 { break }
+                if k == buf.len() {
+                    let _ = sys.close(fd)
+                    return Err(Errno { code: sys.ERANGE })
                 }
                 k += n
             }
             Err(e) => {
-                if e.code != sys.EINTR {
-                    k = ZONE.len()
-                }
+                if e.code == sys.EINTR { continue }
+                let _ = sys.close(fd)
+                return Err(e)
             }
         }
     }
-    let _ = sys.close(fd)
-    if k == ZONE.len() || tz.tzif_offset(&ZONE[0..k], 0).is_none() {
-        return false
+    sys.close(fd)?
+    if tz.tzif_offset(&buf[0..k], 0).is_none() {
+        return Err(Errno { code: sys.EINVAL })
     }
-    ZONE_LEN = k
-    KIND = 3
-    true
+    Ok(k)
 }

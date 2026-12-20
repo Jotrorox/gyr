@@ -1,0 +1,50 @@
+use encoding.ini
+use bytes
+use str
+
+#[test]
+fn lookup_and_duplicates() {
+    let src = b"\xEF\xBB\xBF  color = blue\r\n # comment\n[ ui ]\ncolor = red\n[ui]\n; x\ncolor= #a;=b\nempty = "
+    assert(str.eq(ini.find(src, "", "color").unwrap().unwrap(), "blue"))
+    assert(str.eq(ini.find(src, "ui", "color").unwrap().unwrap(), "#a;=b"))
+    assert(ini.find(src, "UI", "color").unwrap().is_none())
+    assert(ini.find(src, "ui", "empty").unwrap().unwrap().len() == 0)
+    let bad = "k=v\n[bad"
+    assert(ini.find(bad, "", "k").is_err())
+}
+
+#[test]
+fn line_numbers_and_recovery() {
+    let text = "\n;comment\n[broken\n[]\n[a]b]\nk\n=x\nk=\0\nkey=value\n"
+    var r = ini.reader(text)
+    assert(r.next().is_err() && r.line == 3)
+    assert(r.next().is_err() && r.line == 4)
+    assert(r.next().is_err() && r.line == 5)
+    assert(r.next().is_err() && r.line == 6)
+    assert(r.next().is_err() && r.line == 7)
+    match r.next() {
+        Err(ini.Error.InvalidByte) => assert(r.line == 8),
+        _ => assert(false),
+    }
+    match r.next().unwrap().unwrap() {
+        ini.Item.Pair(k, v) => assert(str.eq(k, "key") && str.eq(v, "value") && r.line == 9),
+        _ => assert(false),
+    }
+    assert(r.next().unwrap().is_none())
+}
+
+#[test]
+fn write_into_a_fixed_buffer() {
+    var buf: [u8; 12] = [0; 12]
+    var w = bytes.writer(&mut buf)
+    ini.write_section(&mut w, "ui").unwrap()
+    assert(ini.write_pair(&mut w, "key", "123") == Err(ini.Error.Short))
+    assert(ini.write_section(&mut w, "large") == Err(ini.Error.Short))
+    assert(ini.write_pair(&mut w, ";k", "v").is_err())
+    assert(ini.write_pair(&mut w, "k", " v").is_err())
+    assert(ini.write_pair(&mut w, "k", "v\nx=y").is_err())
+    assert(ini.write_section(&mut w, "x]").is_err())
+    ini.write_pair(&mut w, "key", "==").unwrap()
+    assert(str.eq(w.written(), "[ui]\nkey===\n"))
+    assert(str.eq(ini.find(w.written(), "ui", "key").unwrap().unwrap(), "=="))
+}

@@ -1,0 +1,72 @@
+// std.collections.btreeset: a sorted set on a data stack, backed by
+// std.collections.btree. Use the same strict weak ordering for every
+// operation. Equivalent keys keep the first key inserted.
+//
+//     use std.collections.btreeset
+//     fn asc(a: u32, b: u32) -> bool { a < b }
+//     var ids: [btreeset.Node<u32>; >..] = []
+//     _ = btreeset.insert(&mut ids, 12, asc)
+//     btreeset.range(&ids, 10, 20, asc) { id => … }
+
+use collections
+use collections.btree
+
+pub type Node<K> = btree.Node<K, bool>
+pub type Cursor = btree.Cursor
+
+pub fn len<K>(s: &[Node<K>; >..]) -> usize { btree.len(s) }
+pub fn is_empty<K>(s: &[Node<K>; >..]) -> bool { btree.is_empty(s) }
+pub fn clear<K>(s: &mut [Node<K>; >..]) { btree.clear(s) }
+
+// True if the member was new.
+pub fn insert<K>(s: &mut [Node<K>; >..], k: K, before: fn(K, K) -> bool) -> bool {
+    btree.insert(s, k, true, before).is_none()
+}
+
+pub fn try_insert<K>(s: &mut [Node<K>; >..], k: K, before: fn(K, K) -> bool) -> Result<bool, collections.Error> {
+    let old = btree.try_insert(s, k, true, before)?
+    Ok(old.is_none())
+}
+
+pub fn contains<K>(s: &[Node<K>; >..], k: K, before: fn(K, K) -> bool) -> bool {
+    btree.contains(s, k, before)
+}
+
+pub fn remove<K>(s: &mut [Node<K>; >..], k: K, before: fn(K, K) -> bool) -> bool {
+    btree.remove(s, k, before).is_some()
+}
+
+fn key<K>(entry: Option<(K, bool)>) -> Option<K> {
+    if let Some((k, _v)) = entry { return Some(k) }
+    None
+}
+
+pub fn first<K>(s: &[Node<K>; >..]) -> Option<K> { key(btree.first(s)) }
+pub fn last<K>(s: &[Node<K>; >..]) -> Option<K> { key(btree.last(s)) }
+pub fn pop_first<K>(s: &mut [Node<K>; >..]) -> Option<K> { key(btree.pop_first(s)) }
+pub fn pop_last<K>(s: &mut [Node<K>; >..]) -> Option<K> { key(btree.pop_last(s)) }
+
+// Cursors borrow no storage. Keep the set unchanged while walking it.
+pub fn iter<K>(s: &[Node<K>; >..]) -> Cursor { btree.iter(s) }
+
+pub fn lower_bound<K>(s: &[Node<K>; >..], lo: K, before: fn(K, K) -> bool) -> Cursor {
+    btree.lower_bound(s, lo, before)
+}
+
+pub fn upper_bound<K>(s: &[Node<K>; >..], hi: K, before: fn(K, K) -> bool) -> Cursor {
+    btree.upper_bound(s, hi, before)
+}
+
+pub fn next<K>(s: &[Node<K>; >..], cur: &mut Cursor) -> Option<K> { key(btree.next(s, cur)) }
+
+pub fn each<K>(s: &[Node<K>; >..], f: fn(K)) {
+    btree.each(s) { k, _v => f(k) }
+}
+
+pub fn range<K>(s: &[Node<K>; >..], lo: K, hi: K, before: fn(K, K) -> bool, f: fn(K)) {
+    btree.range(s, lo, hi, before) { k, _v => f(k) }
+}
+
+pub fn range_inclusive<K>(s: &[Node<K>; >..], lo: K, hi: K, before: fn(K, K) -> bool, f: fn(K)) {
+    btree.range_inclusive(s, lo, hi, before) { k, _v => f(k) }
+}

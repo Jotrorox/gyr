@@ -1,0 +1,58 @@
+// A borrowed file cursor for stream.Source and stream.Sink. Each cursor
+// has its own offset. Reads and writes use os.file's positioned async I/O
+// (use a regular file opened without O_APPEND). The owner closes the file.
+use hal.host.Errno
+use os.file
+use os.sys
+use std.stream
+
+pub struct Cursor {
+    f: &file.File,
+    offset: u64,
+    err: Option<Errno>,
+}
+
+pub fn at(f: &file.File, offset: u64) -> Cursor {
+    Cursor { f: f, offset: offset, err: None }
+}
+
+pub fn position(c: &Cursor) -> u64 { c.offset }
+
+// After an I/O failure, the stream returns Reset and keeps the OS error
+// for the caller. A failed write may have written a prefix.
+pub fn error(c: &Cursor) -> Option<Errno> { c.err }
+
+fn failed(c: &mut Cursor, e: Errno) -> stream.Error {
+    c.err = Some(e)
+    stream.Error.Reset
+}
+
+fn check(c: &mut Cursor, len: usize) -> Result<(), stream.Error> {
+    if c.err.is_some() { return Err(stream.Error.Reset) }
+    if c.offset > file.OFFSET_MAX || len as u64 > file.OFFSET_MAX - c.offset {
+        return Err(failed(c, Errno { code: sys.EINVAL }))
+    }
+    Ok(())
+}
+
+pub async fn read(c: &mut Cursor, buf: &mut [u8]) -> Result<usize, stream.Error> {
+    check(c, buf.len())?
+    match await file.read_async(c.f, buf, c.offset) {
+        Ok(n) => {
+            c.offset += n as u64
+            Ok(n)
+        }
+        Err(e) => Err(failed(c, e)),
+    }
+}
+
+pub async fn write(c: &mut Cursor, data: &[u8]) -> Result<(), stream.Error> {
+    check(c, data.len())?
+    match await file.write_async(c.f, data, c.offset) {
+        Ok(_) => {
+            c.offset += data.len() as u64
+            Ok(())
+        }
+        Err(e) => Err(failed(c, e)),
+    }
+}

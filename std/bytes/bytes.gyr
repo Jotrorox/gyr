@@ -26,6 +26,7 @@
 // bytes, a [u8; size] (docs/bytes.md §2).
 
 use hal.traits.UartRx
+use std.stream
 
 // Why bytes are not a value (from_bytes), or a varint not one (get_varint).
 pub enum Error {
@@ -315,6 +316,14 @@ pub fn read_into(r: &mut Reader, out: &mut [u8]) -> Result<(), Error> {
     Ok(())
 }
 
+// A Reader is also a stream.Source. Unlike read_into, a final short
+// read succeeds, leaving the cursor at the end.
+pub async fn read(r: &mut Reader, out: &mut [u8]) -> Result<usize, stream.Error> {
+    let n = remaining(r).min(out.len())
+    read_into(r, &mut out[0..n]).unwrap()
+    Ok(n)
+}
+
 // The bytes up to the next byte equal to end, which is read and not part
 // of them (a NUL-ended name, a line); Err(Short), nothing read, when no
 // byte is.
@@ -411,6 +420,14 @@ pub fn write_bytes(w: &mut Writer, b: &[u8]) -> Result<(), Error> {
     let at = grab(w, b.len())?
     for i in 0..b.len() { w.buf[at + i] = b[i] }
     Ok(())
+}
+
+// A Writer is a stream.Sink. A write that does not fit changes nothing.
+pub async fn write(w: &mut Writer, data: &[u8]) -> Result<(), stream.Error> {
+    match write_bytes(w, data) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(stream.Error.NoSpace),
+    }
 }
 
 pub fn write_u8(w: &mut Writer, v: u8) -> Result<(), Error> {

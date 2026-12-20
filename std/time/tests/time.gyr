@@ -73,6 +73,48 @@ fn civil_and_unix_roundtrip() {
 }
 
 #[test]
+fn calendar_arithmetic() {
+    let jan = time.Date { year: 2024, month: 1, day: 31 }
+    let feb = time.add_months(jan, 1).unwrap()
+    assert(feb.year == 2024 && feb.month == 2 && feb.day == 29)
+    let mar = time.add_months(jan, 2).unwrap()
+    assert(mar.year == 2024 && mar.month == 3 && mar.day == 31)
+    assert(time.add_months(mar, -1).unwrap().day == 29)
+    let last = time.add_months(jan, -13).unwrap()
+    assert(last.year == 2022 && last.month == 12 && last.day == 31)
+    assert(time.add_years(feb, -24).unwrap().day == 29)
+    assert(time.add_years(feb, 76).unwrap().day == 28)
+    assert(time.add_days(jan, 29).unwrap().day == 29)
+    assert(time.add_days(mar, -30).unwrap().day == 1)
+
+    let zero = time.Date { year: 0, month: 1, day: 1 }
+    let yesterday = time.add_days(zero, -1).unwrap()
+    assert(yesterday.year == -1 && yesterday.month == 12 && yesterday.day == 31)
+    let prev = time.add_months(zero, -1).unwrap()
+    assert(prev.year == -1 && prev.month == 12 && prev.day == 1)
+}
+
+#[test]
+fn checked_calendar_bounds() {
+    let invalid = time.Date { year: 2023, month: 2, day: 29 }
+    assert(time.add_days(invalid, 0).is_none())
+    assert(time.add_months(invalid, 1).is_none())
+    assert(time.add_years(invalid, 1).is_none())
+    let first = time.Date { year: -2147483648, month: 1, day: 1 }
+    let last = time.Date { year: 2147483647, month: 12, day: 31 }
+    assert(time.add_days(first, -1).is_none() && time.add_days(last, 1).is_none())
+    assert(time.add_months(first, -1).is_none() && time.add_months(last, 1).is_none())
+    assert(time.add_years(first, -1).is_none() && time.add_years(last, 1).is_none())
+    assert(time.add_days(first, 0).unwrap().year == first.year)
+    assert(time.add_days(last, 0).unwrap().year == last.year)
+    assert(time.add_years(first, 4294967295).unwrap().year == last.year)
+    assert(time.add_months(last, -51539607551).unwrap().year == first.year)
+    assert(time.add_days(first, -9223372036854775808).is_none())
+    assert(time.add_months(last, 9223372036854775807).is_none())
+    assert(time.add_years(last, -9223372036854775808).is_none())
+}
+
+#[test]
 fn timestamps_and_offsets() {
     // Sub-second floor division before epoch: -1 ms -> secs = -1, nanos = 999_000_000
     let tm1 = time.from_unix_millis(-1)

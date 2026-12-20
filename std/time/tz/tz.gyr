@@ -262,35 +262,70 @@ fn floor_div(a: i64, b: i64) -> i64 {
     if (a % b != 0) && ((a < 0) != (b < 0)) { q - 1 } else { q }
 }
 
-// The offset (seconds east of UTC) r gives at unix (seconds since 1970).
-pub fn rule_offset(r: &Rule, unix: i64) -> i32 {
-    if !r.has_dst {
-        return r.std_offset
-    }
-    // the year by standard time, and its two changes as UTC instants; a
-    // change near a year's edge may fall in the year next to it, so the
-    // years either side are looked at too (the year before's always lie
-    // before unix)
-    let local = unix + r.std_offset as i64
-    let year = time.civil_from_days(floor_div(local, 86400)).year
-    var y = year - 1
-    var dst = false
-    var latest: i64 = -0x7FFF_FFFF_FFFF_FFFF
-    while y <= year + 1 {
-        // start: at standard time's local time; end: at daylight time's
-        let s = change_day(&r.start, y) * 86400 + r.start.secs as i64 - r.std_offset as i64
-        let e = change_day(&r.end, y) * 86400 + r.end.secs as i64 - r.dst_offset as i64
-        if s <= unix && s > latest {
-            latest = s
-            dst = true
+// A scheduled transition at a Unix second. Offsets are seconds east of UTC.
+// They can be equal, e.g. when only the zone abbreviation changes.
+pub struct Transition {
+    pub unix: i64,
+    pub before: i32,
+    pub after: i32,
+}
+
+// Offset now, seconds to the next change, and offset then. The Gregorian
+// cycle repeats every 400 years. Reducing the query first keeps the year
+// in i32 and the surrounding changes in i64 even at the limits of Unix time.
+fn rule_window(r: &Rule, unix: i64) -> (i32, i64, i32) {
+    let t = unix % (146097 * time.SECS_PER_DAY)
+    let date = time.civil_from_days(floor_div(t, time.SECS_PER_DAY))
+    // The change time (up to 167:59:59 either way) and UTC offset can
+    // move both changes into a neighbouring month. In January even last
+    // year's changes may still be ahead, and vice versa in December.
+    var y = date.year - 1
+    var last = date.year + 1
+    if date.month == 1 { y -= 1 }
+    if date.month == 12 { last += 1 }
+    var prev: i64 = -0x7FFF_FFFF_FFFF_FFFF
+    var next: i64 = 0x7FFF_FFFF_FFFF_FFFF
+    var before = r.std_offset
+    var after = r.std_offset
+    while y <= last {
+        // Start is written in standard time, end in daylight time.
+        let s = change_day(&r.start, y) * time.SECS_PER_DAY + r.start.secs as i64 - r.std_offset as i64
+        let e = change_day(&r.end, y) * time.SECS_PER_DAY + r.end.secs as i64 - r.dst_offset as i64
+        if s <= t && s > prev {
+            prev = s
+            before = r.dst_offset
         }
-        if e <= unix && e > latest {
-            latest = e
-            dst = false
+        if e <= t && e > prev {
+            prev = e
+            before = r.std_offset
+        }
+        if s > t && s < next {
+            next = s
+            after = r.dst_offset
+        }
+        if e > t && e < next {
+            next = e
+            after = r.std_offset
         }
         y += 1
     }
-    if dst { r.dst_offset } else { r.std_offset }
+    (before, next - t, after)
+}
+
+// The offset (seconds east of UTC) r gives at unix (seconds since 1970).
+pub fn rule_offset(r: &Rule, unix: i64) -> i32 {
+    if !r.has_dst { return r.std_offset }
+    let (offset, _, _) = rule_window(r, unix)
+    offset
+}
+
+// The first scheduled transition strictly after unix, or None for a
+// fixed zone or when the next instant would overflow i64.
+pub fn rule_next(r: &Rule, unix: i64) -> Option<Transition> {
+    if !r.has_dst { return None }
+    let (before, delta, after) = rule_window(r, unix)
+    if unix > 0x7FFF_FFFF_FFFF_FFFF - delta { return None }
+    Some(Transition { unix: unix + delta, before: before, after: after })
 }
 
 // ---- TZif (RFC 8536) -----------------------------------------------------------
@@ -326,23 +361,32 @@ fn head(b: &[u8], at: usize) -> Result<Head, ()> {
     if h.types == 0 || h.time > 0x10_0000 || h.types > 256 || h.chars > 0x10_0000 || h.leap > 0x10_0000 {
         return Err(())
     }
+    // The indicator arrays contain at most one byte per type. Bound
+    // them before adding their sizes to the block length on 32-bit parts.
+    if h.isut > h.types || h.isstd > h.types {
+        return Err(())
+    }
     Ok(h)
 }
 
 fn block_len(h: &Head, tw: usize) -> usize { h.time * tw + h.time + h.types * 6 + h.chars + h.leap * (tw + 4) + h.isstd + h.isut }
 
-// The offset (seconds east of UTC) the TZif file in data gives at unix,
-// or None when data is not one. A moment after its last transition takes
-// its footer's rule when it has one (version 2 and later), else the last
-// transition's type; a moment before the first takes type 0's.
-pub fn tzif_offset(data: &[u8], unix: i64) -> Option<i32> {
-    match tzif(data, unix) {
-        Ok(o) => Some(o),
-        Err(_) => None,
-    }
+// A query's insertion point and the sections it needs in the file.
+struct Lookup {
+    times: usize,
+    tw: usize,
+    count: usize,
+    types: usize,
+    foot: usize,
+    next: usize,
 }
 
-fn tzif(data: &[u8], unix: i64) -> Result<i32, ()> {
+fn instant(data: &[u8], times: usize, tw: usize, index: usize) -> i64 {
+    let at = times + index * tw
+    if tw == 8 { be64(data, at) } else { (be32(data, at) as i32) as i64 }
+}
+
+fn lookup(data: &[u8], unix: i64) -> Result<Lookup, ()> {
     let h1 = head(data, 0)?
     let v1_len = block_len(&h1, 4)
     if 44 + v1_len > data.len() {
@@ -360,45 +404,81 @@ fn tzif(data: &[u8], unix: i64) -> Result<i32, ()> {
             return Err(())
         }
     }
-    let times = at
-    let idx = times + h.time * tw
-    let types = idx + h.time
-    // the last transition at or before unix (type 0 before the first)
-    var ty: usize = 0
+    // First transition strictly after unix, or h.time at the end.
     var lo: usize = 0
     var hi = h.time
     while lo < hi {
         let mid = lo + (hi - lo) / 2
-        let t = if tw == 8 { be64(data, times + mid * 8) } else { (be32(data, times + mid * 4) as i32) as i64 }
-        if t <= unix {
+        if instant(data, at, tw, mid) <= unix {
             lo = mid + 1
         } else {
             hi = mid
         }
     }
-    if lo > 0 {
-        ty = data[idx + lo - 1] as usize
-    }
-    if lo == h.time && tw == 8 {
-        // past the last transition (or no transitions): the footer's
-        // rule, when there is one
-        let foot = at + block_len(&h, 8)
-        if foot + 2 <= data.len() && data[foot] == 10 {
-            var e = foot + 1
-            while e < data.len() && data[e] != 10 {
-                e += 1
-            }
-            if e < data.len() && e > foot + 1 {
-                match parse_rule(&data[foot + 1..e]) {
-                    Some(r) => return Ok(rule_offset(&r, unix)),
-                    None => {}
-                }
-            }
+    Ok(Lookup { times: at, tw: tw, count: h.time, types: h.types, foot: at + block_len(&h, tw), next: lo })
+}
+
+fn footer(data: &[u8], q: &Lookup) -> Option<Rule> {
+    let foot = q.foot
+    if q.tw == 8 && foot < data.len() && data[foot] == 10 {
+        var e = foot + 1
+        while e < data.len() && data[e] != 10 {
+            e += 1
+        }
+        if e < data.len() && e > foot + 1 {
+            return parse_rule(&data[foot + 1..e])
         }
     }
-    if ty >= h.types {
-        return Err(())
+    None
+}
+
+// Offset after n transitions, with type 0 before the first.
+fn table_offset(data: &[u8], q: &Lookup, n: usize) -> Option<i32> {
+    let idx = q.times + q.count * q.tw
+    var ty: usize = 0
+    if n > 0 { ty = data[idx + n - 1] as usize }
+    if ty >= q.types { return None }
+    Some(be32(data, idx + q.count + ty * 6) as i32)
+}
+
+// The offset (seconds east of UTC) the TZif file in data gives at unix,
+// or None when data is not one. From its last transition onwards use
+// its footer's rule when it has one (version 2 and later).
+pub fn tzif_offset(data: &[u8], unix: i64) -> Option<i32> {
+    let q = match lookup(data, unix) {
+        Ok(v) => v,
+        Err(_) => return None,
     }
-    let t = types + ty * 6
-    Ok(be32(data, t) as i32)
+    if q.next == q.count {
+        match footer(data, &q) {
+            Some(r) => return Some(rule_offset(&r, unix)),
+            None => {}
+        }
+    }
+    table_offset(data, &q, q.next)
+}
+
+// The first TZif transition strictly after unix. Follow the footer rule
+// beyond the table. None means no further transition or unreadable data.
+pub fn tzif_next(data: &[u8], unix: i64) -> Option<Transition> {
+    let q = match lookup(data, unix) {
+        Ok(v) => v,
+        Err(_) => return None,
+    }
+    if q.next == q.count {
+        match footer(data, &q) {
+            Some(r) => return rule_next(&r, unix),
+            None => return None,
+        }
+    }
+    let at = instant(data, q.times, q.tw, q.next)
+    let before = match table_offset(data, &q, q.next) {
+        Some(v) => v,
+        None => return None,
+    }
+    let after = match table_offset(data, &q, q.next + 1) {
+        Some(v) => v,
+        None => return None,
+    }
+    Some(Transition { unix: at, before: before, after: after })
 }

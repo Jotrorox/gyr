@@ -1,0 +1,51 @@
+// std.collections.sparseset: a set of indices in 0..N with O(1) updates,
+// lookup and clear. Walking entries visits only the live indices. This
+// trades two words per possible index for faster sparse walks than BitSet.
+//
+//     use std.collections.sparseset.SparseSet
+//     var dirty: SparseSet<64> = SparseSet.new()
+//     _ = dirty.insert(42)
+//     for i in dirty.entries() { … }
+//     dirty.clear()
+
+#[empty]
+pub struct SparseSet<N: usize> {
+    sparse: [usize; N],
+    dense: [usize; N],
+    len: usize,
+}
+
+pub fn len<N: usize>(s: &SparseSet<N>) -> usize { s.len }
+pub fn is_empty<N: usize>(s: &SparseSet<N>) -> bool { s.len == 0 }
+pub fn capacity<N: usize>(s: &SparseSet<N>) -> usize { N }
+
+// A sparse slot can be stale after remove or clear. Only a round trip
+// through the live prefix proves membership. As in BitSet, i >= N traps.
+pub fn contains<N: usize>(s: &SparseSet<N>, i: usize) -> bool {
+    let pos = s.sparse[i]
+    pos < s.len && s.dense[pos] == i
+}
+
+// True if i was new.
+pub fn insert<N: usize>(s: &mut SparseSet<N>, i: usize) -> bool {
+    if contains(s, i) { return false }
+    s.sparse[i] = s.len
+    s.dense[s.len] = i
+    s.len += 1
+    true
+}
+
+// True if i was present. The last member takes its place.
+pub fn remove<N: usize>(s: &mut SparseSet<N>, i: usize) -> bool {
+    if !contains(s, i) { return false }
+    let pos = s.sparse[i]
+    s.len -= 1
+    let last = s.dense[s.len]
+    s.dense[pos] = last
+    s.sparse[last] = pos
+    true
+}
+
+pub fn clear<N: usize>(s: &mut SparseSet<N>) { s.len = 0 }
+
+pub fn entries<N: usize>(s: &SparseSet<N>) -> &[usize] { &s.dense[0..s.len] }

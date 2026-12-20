@@ -74,18 +74,6 @@ pub fn close(log: Log) -> Result<(), Error> {
 // The byte offset just past the last successfully checked or written record.
 pub fn position(log: &Log) -> u64 { log.cursor }
 
-fn read_exact(f: &file.File, buf: &mut [u8], offset: u64) -> Result<(), Error> {
-    var i: usize = 0
-    while i < buf.len() {
-        let n = io(file.read_at(f, &mut buf[i..buf.len()], offset + i as u64))?
-        // The size was sampled under the lock. A premature EOF here
-        // is not permission to truncate a file changed under us.
-        if n == 0 { return Err(Error.Io(sys.EIO)) }
-        i += n
-    }
-    Ok(())
-}
-
 // Some(n) exposes buf[0..n], None is clean EOF. No error advances the
 // cursor. A short buffer can be retried, a torn tail explicitly discarded.
 pub fn next(log: &mut Log, buf: &mut [u8]) -> Result<Option<usize>, Error> {
@@ -97,7 +85,9 @@ pub fn next(log: &mut Log, buf: &mut [u8]) -> Result<Option<usize>, Error> {
         return Err(Error.TornTail)
     }
     var header: [u8; HEADER_SIZE] = [0; HEADER_SIZE]
-    read_exact(&log.f, &mut header, log.cursor)?
+    // The size was sampled under the lock. A premature EOF is an I/O
+    // error, not permission to truncate a file changed under us.
+    checked(file.read_exact_at(&log.f, &mut header, log.cursor))?
     if bytes.get_u32le(&header, 0) != MAGIC || bytes.get_u32le(&header, 12) != crc32c.of(&header[0..12]) {
         return Err(Error.Corrupt)
     }
@@ -107,7 +97,7 @@ pub fn next(log: &mut Log, buf: &mut [u8]) -> Result<Option<usize>, Error> {
         return Err(Error.TornTail)
     }
     if buf.len() < n { return Err(Error.ShortBuffer(n)) }
-    read_exact(&log.f, &mut buf[0..n], log.cursor + HEADER_SIZE as u64)?
+    checked(file.read_exact_at(&log.f, &mut buf[0..n], log.cursor + HEADER_SIZE as u64))?
     if bytes.get_u32le(&header, 8) != crc32c.of(&buf[0..n]) { return Err(Error.Corrupt) }
     log.cursor += HEADER_SIZE as u64 + n as u64
     Ok(Some(n))

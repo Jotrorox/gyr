@@ -1,6 +1,7 @@
 // std.stream under `gyr test`: read_exact and copy on a raw stream, a
 // Reader's lines, bytes and reads, a Writer's gathering, over
 // std.test.pipe's streams in memory.
+use std.bytes
 use std.stream
 use std.test.pipe
 use str
@@ -34,11 +35,53 @@ fn copy_until_closed() {
 }
 
 #[test]
+fn copy_stops_at_limit_and_resumes() {
+    let data: [u8; 7] = [97, 98, 99, 100, 101, 102, 103]
+    var src = bytes.reader(&data)
+    var out: [u8; 7] = [0; 7]
+    var dst = bytes.writer(&mut out)
+    var chunk: [u8; 4] = [0; 4]
+    assert(stream.copy_limit(&mut src, &mut dst, &mut chunk, 5).block() == Ok(5))
+    assert(eq(src.rest(), "fg") && eq(dst.written(), "abcde"))
+    assert(stream.copy_limit(&mut src, &mut dst, &mut chunk, 9).block() == Ok(2))
+    assert(src.is_done() && eq(dst.written(), "abcdefg"))
+    assert(stream.copy(&mut src, &mut dst, &mut chunk).block() == Ok(0))
+}
+
+#[test]
+fn copy_does_not_probe_past_the_limit() {
+    var src: pipe.Pipe<8> = pipe.new("abc", chunk = 1)
+    src.ends(pipe.End.Reset)
+    var out: [u8; 3] = [0; 3]
+    var dst = bytes.writer(&mut out)
+    var chunk: [u8; 4] = [0; 4]
+    assert(stream.copy_limit(&mut src, &mut dst, &mut chunk[0..0], 0).block() == Ok(0))
+    assert(stream.copy_limit(&mut src, &mut dst, &mut chunk[0..0], 1).block() == Err(stream.Error.NoSpace))
+    assert(stream.copy(&mut src, &mut dst, &mut chunk[0..0]).block() == Err(stream.Error.NoSpace))
+    assert(src.reads == 0)
+    assert(stream.copy_limit(&mut src, &mut dst, &mut chunk, 3).block() == Ok(3))
+    assert(eq(dst.written(), "abc") && src.reads == 3)
+    assert(stream.copy_limit(&mut src, &mut dst, &mut chunk, 1).block() == Err(stream.Error.Reset))
+}
+
+#[test]
+fn slice_sink_rejects_an_entire_oversize_write() {
+    var src = bytes.reader("abcde")
+    var out: [u8; 4] = [0; 4]
+    var dst = bytes.writer(&mut out)
+    var chunk: [u8; 3] = [0; 3]
+    assert(stream.copy_limit(&mut src, &mut dst, &mut chunk, 5).block() == Err(stream.Error.NoSpace))
+    assert(eq(dst.written(), "abc") && dst.room() == 1)
+    dst.write("!").block().unwrap()
+    assert(eq(dst.written(), "abc!"))
+}
+
+#[test]
 fn lines_in_any_ending() {
     var conn: pipe.Pipe<8> = pipe.new("one\r\ntwo\n\nlast", chunk = 3)
     var r: stream.Reader<pipe.Pipe<8>, 8> = stream.reader(&mut conn)
     var lines: usize = 0
-    var bytes: usize = 0
+    var total: usize = 0
     loop {
         match r.read_line().block() {
             Ok(Some(l)) => {
@@ -47,13 +90,13 @@ fn lines_in_any_ending() {
                 if lines == 2 { assert(l.len() == 0) }
                 if lines == 3 { assert(eq(l, "last")) }
                 lines += 1
-                bytes += l.len()
+                total += l.len()
             }
             Ok(None) => break,
             Err(_) => assert(false),
         }
     }
-    assert(lines == 4 && bytes == 10)
+    assert(lines == 4 && total == 10)
 }
 
 #[test]

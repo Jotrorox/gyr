@@ -1,0 +1,47 @@
+// Inject a persistent failure after a byte count, independent of how
+// the application splits its I/O. Inspect the underlying stream after
+// the test to see how much got through.
+use std.stream.{Source, Sink, Error}
+
+pub struct Reader<T> {
+    src: &mut T,
+    left: usize,
+    error: Error,
+}
+
+pub fn reader<T: Source>(src: &mut T, after: usize, error: Error) -> Reader<T> {
+    Reader { src: src, left: after, error: error }
+}
+
+// The last successful read may be short. EOF and errors before the
+// boundary pass through unchanged.
+pub async fn read<T: Source>(r: &mut Reader<T>, buf: &mut [u8]) -> Result<usize, Error> {
+    if buf.len() == 0 { return Ok(0) }
+    if r.left == 0 { return Err(r.error) }
+    let limit = if buf.len() < r.left { buf.len() } else { r.left }
+    let n = await r.src.read(&mut buf[0..limit])?
+    r.left -= n
+    Ok(n)
+}
+
+pub struct Writer<T> {
+    dst: &mut T,
+    left: usize,
+    error: Error,
+}
+
+pub fn writer<T: Sink>(dst: &mut T, after: usize, error: Error) -> Writer<T> {
+    Writer { dst: dst, left: after, error: error }
+}
+
+// A write crossing the boundary delivers its prefix and then fails.
+// This models a sink whose write-all operation failed partway through.
+pub async fn write<T: Sink>(w: &mut Writer<T>, data: &[u8]) -> Result<(), Error> {
+    if data.len() == 0 { return Ok(()) }
+    let n = if data.len() < w.left { data.len() } else { w.left }
+    if n > 0 {
+        await w.dst.write(&data[0..n])?
+        w.left -= n
+    }
+    if n == data.len() { Ok(()) } else { Err(w.error) }
+}

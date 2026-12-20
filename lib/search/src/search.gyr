@@ -4,6 +4,7 @@
 use std.collections.map
 use std.collections.set
 use std.collections.vec
+use std.str.casefold
 use std.str.utf8
 
 pub enum Error {
@@ -80,7 +81,7 @@ fn fold(text: &[u8], out: &mut [u32; >..<]) -> bool {
         } else {
             ascii = false
             let (cp, n) = utf8.decode(&text[i..text.len()]).unwrap()
-            let (a, b, d) = mapping(cp)
+            let (a, b, d) = casefold.mapping(cp)
             out.push(a)
             if b != 0 { out.push(b) }
             if d != 0 { out.push(d) }
@@ -314,7 +315,7 @@ fn highlight(id: u64, raw: &[u8], h: Span, ascii: bool) -> Hit {
     var pos: usize = 0
     while pos < h.end {
         if pos <= h.start { start = chars.offset() }
-        let (_, b, c) = mapping(chars.next().unwrap())
+        let (_, b, c) = casefold.mapping(chars.next().unwrap())
         pos += 1
         if b != 0 { pos += 1 }
         if c != 0 { pos += 1 }

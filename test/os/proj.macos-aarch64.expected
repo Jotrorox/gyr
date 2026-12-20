@@ -1,4 +1,4 @@
-test      ./tests (macos-aarch64, 57 tests, 151200 bytes of image)
+test      ./tests (macos-aarch64, 58 tests, 167744 bytes of image)
 ok        the_monotonic_clock_never_goes_back
 ok        a_sleep_takes_its_time
 ok        the_wall_clock_is_past_2024
@@ -8,6 +8,7 @@ ok        the_wall_clock_as_std_time_s
 ok        a_posix_rule_in_tz
 ok        a_zone_s_name_in_tz
 ok        utc_in_tz
+ok        named_zone_is_independent_of_local_time
 ok        made_read_and_removed
 ok        a_missing_directory_is_enoent
 ok        a_file_is_not_a_directory
@@ -56,5 +57,5 @@ ok        ipv6_tcp_by_name
 ok        a_datagram_each_way
 ok        a_datagram_cut_to_the_buffer
 ok        ipv6_loopback
-result    57 passed, 0 failed
+result    58 passed, 0 failed
 --- exit 0

@@ -1272,7 +1272,7 @@ lines:
   0x400aa4 sys.linux.gyr:841:5
   0x400ac0 sys.linux.gyr:841:37
   0x400ac4 sys.linux.gyr:841:5
-  0x400acc clock.gyr:25:32
+  0x400acc clock.gyr:26:32
   0x400ae8 clock.host.gyr:17:23
   0x400aec clock.host.gyr:17:21
   0x400af8 sys.linux.gyr:841:5

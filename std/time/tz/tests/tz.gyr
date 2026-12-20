@@ -94,6 +94,52 @@ fn a_tzif_file() {
 }
 
 #[test]
+fn next_rule_change() {
+    assert(tz.rule_next(&tz.UTC, 0).is_none())
+    let r = tz.parse_rule("EST5EDT").unwrap()
+    let spring = tz.rule_next(&r, 1_678_604_399).unwrap()
+    assert(spring.unix == 1_678_604_400 && spring.before == -18000 && spring.after == -14400)
+    let fall = tz.rule_next(&r, spring.unix).unwrap()
+    assert(fall.unix == 1_699_164_000 && fall.before == -14400 && fall.after == -18000)
+
+    let aus = tz.parse_rule("AEST-10AEDT,M10.1.0,M4.1.0/3").unwrap()
+    let april = tz.rule_next(&aus, 1_673_740_800).unwrap()
+    assert(april.unix == 1_680_364_800 && april.before == 39600 && april.after == 36000)
+    assert(tz.rule_next(&aus, april.unix).unwrap().unix == 1_696_089_600)
+
+    // A negative transition time can put January's change in December.
+    let early = tz.parse_rule("AAA0BBB,J1/-1,J180").unwrap()
+    assert(tz.rule_next(&early, 1_703_980_800).unwrap().unix == 1_704_063_600)
+    assert(tz.rule_next(&early, -3601).unwrap().unix == -3600)
+    // Both changes spill across New Year's. The following year's
+    // January entries are already past at midnight on December 31.
+    let both = tz.parse_rule("AAA0BBB,J1/-48,J1/-24").unwrap()
+    let spill = tz.rule_next(&both, -86400).unwrap()
+    assert(spill.unix == 363 * 86400 && spill.before == 0 && spill.after == 3600)
+    let late = tz.parse_rule("AAA0BBB,J365/72,J365/48").unwrap()
+    assert(tz.rule_offset(&late, 0) == 3600)
+    assert(tz.rule_next(&late, 0).unwrap().unix == 23 * 3600)
+    assert(tz.rule_next(&aus, 9223372036854775807).is_none())
+    let ancient = tz.rule_next(&r, -9223372036854775808).unwrap()
+    assert(tz.rule_offset(&r, ancient.unix - 1) == ancient.before)
+    assert(tz.rule_offset(&r, ancient.unix) == ancient.after)
+}
+
+#[test]
+fn next_tzif_change() {
+    let first = tz.tzif_next(&ZONE, 0).unwrap()
+    assert(first.unix == 1_585_443_600 && first.before == 3208 && first.after == 7200)
+    let second = tz.tzif_next(&ZONE, first.unix).unwrap()
+    assert(second.unix == 1_603_587_600 && second.before == 7200 && second.after == 3600)
+    let last = tz.tzif_next(&ZONE, 1_635_641_999).unwrap()
+    assert(last.unix == 1_635_642_000 && last.before == 7200 && last.after == 3600)
+    let foot = tz.tzif_next(&ZONE, last.unix).unwrap()
+    assert(foot.unix == 1_648_342_800 && foot.before == 3600 && foot.after == 7200)
+    assert(tz.tzif_next(&ZONE[0..120], 0).is_none())
+    assert(tz.tzif_next(&ZONE, 9223372036854775807).is_none())
+}
+
+#[test]
 fn a_tzif_file_of_version_1() {
     // the first header and block alone, marked version 1: no footer, so
     // the last transition's type holds after it
@@ -106,6 +152,25 @@ fn a_tzif_file_of_version_1() {
     v1[4] = 0
     assert(tz.tzif_offset(&v1, 1_593_561_600).unwrap() == 7200)
     assert(tz.tzif_offset(&v1, 1_909_094_400).unwrap() == 3600)
+    assert(tz.tzif_next(&v1, 1_635_642_000).is_none())
+    // A signed time before the epoch, then an invalid type index.
+    v1[44] = 0xff
+    v1[45] = 0xff
+    v1[46] = 0xff
+    v1[47] = 0xff
+    assert(tz.tzif_next(&v1, -2).unwrap().unix == -1)
+    v1[60] = 3
+    assert(tz.tzif_next(&v1, -2).is_none())
+    assert(tz.tzif_next(&v1, -1).is_none())
+
+    // Oversized indicator arrays cannot fit in a 32-bit block length.
+    v1[60] = 2
+    v1[20] = 0xff
+    v1[21] = 0xff
+    v1[22] = 0xff
+    v1[23] = 0xff
+    assert(tz.tzif_next(&v1, 0).is_none())
+    assert(tz.tzif_offset(&v1, 0).is_none())
 }
 
 #[test]

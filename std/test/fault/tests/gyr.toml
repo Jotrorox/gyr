@@ -1,0 +1,5 @@
+[project]
+name = "fault_tests"
+
+[target]
+device = "rp2040"

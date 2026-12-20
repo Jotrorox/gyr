@@ -1,0 +1,27 @@
+use str.casefold
+
+#[test]
+fn full_folding_compares_different_length_sequences() {
+    assert(casefold.eq("Straße", "STRASSE"))
+    assert(casefold.eq("Σς", "σσ"))
+    assert(casefold.eq("ﬃ", "FFi"))
+    assert(casefold.eq("İ", "i̇"))
+    assert(!casefold.eq("İ", "i"))
+    assert(!casefold.eq("é", "é"))
+    assert(!casefold.eq("ß", "s"))
+    assert(!casefold.eq("", "s"))
+    assert(casefold.eq("", ""))
+}
+
+#[test]
+fn expansions_and_nul_are_separate_scalars() {
+    var it = casefold.chars("ﬃ\0Z")
+    assert(it.next() == Some(102))
+    assert(it.next() == Some(102))
+    assert(it.next() == Some(105))
+    assert(it.next() == Some(0))
+    assert(it.next() == Some(122))
+    assert(it.next().is_none())
+    assert(it.next().is_none())
+    assert(casefold.eq(&[0xFF, 0xFE], "��"))
+}

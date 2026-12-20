@@ -202,6 +202,40 @@ pub fn civil_from_days(days: i64) -> Date {
     Date { year: year, month: m, day: d }
 }
 
+// Shift a civil date by a signed number of calendar days. Test the delta
+// before adding it, so even the extremes of i64 give None on overflow.
+pub fn add_days(d: Date, days: i64) -> Option<Date> {
+    if !is_valid_date(d.year, d.month, d.day) { return None }
+    let start = days_from_civil(d.year, d.month, d.day)
+    if days < days_from_civil(-2147483648, 1, 1) - start ||
+        days > days_from_civil(2147483647, 12, 31) - start {
+        return None
+    }
+    Some(civil_from_days(start + days))
+}
+
+// Keep the day of the month when possible, clamping only at the destination
+// (e.g. Jan 31 + two months is Mar 31). Invalid dates and year overflow fail.
+pub fn add_months(d: Date, months: i64) -> Option<Date> {
+    if !is_valid_date(d.year, d.month, d.day) { return None }
+    let start = d.year as i64 * 12 + d.month as i64 - 1
+    if months < -2147483648 * 12 - start || months > 2147483647 * 12 + 11 - start {
+        return None
+    }
+    let (year, m) = floor_div_mod(start + months, 12)
+    let month = (m + 1) as u8
+    let last = days_in_month(year as i32, month)
+    Some(Date { year: year as i32, month: month, day: if d.day > last { last } else { d.day } })
+}
+
+// Feb 29 becomes Feb 28 in a non-leap year.
+pub fn add_years(d: Date, years: i64) -> Option<Date> {
+    if years < -2147483648 - d.year as i64 || years > 2147483647 - d.year as i64 {
+        return None
+    }
+    add_months(d, years * 12)
+}
+
 // Day of the week for a civil date (1970-01-01 was Thursday).
 pub fn weekday(year: i32, month: u8, day: u8) -> Weekday {
     let (_, w) = floor_div_mod(days_from_civil(year, month, day) + 4, 7)

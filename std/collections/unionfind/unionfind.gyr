@@ -1,0 +1,66 @@
+// std.collections.unionfind: disjoint sets over indices 0..N, initially
+// N singletons. Union by size and path halving, one word per index.
+//
+//     use std.collections.unionfind.UnionFind
+//     var parts: UnionFind<32> = UnionFind.new()
+//     if parts.merge(a, b) { … joined two components … }
+//
+// As with BitSet, an index at or beyond N traps. Zero initialization
+// describes a singleton: roots store their size minus one (0..N), other
+// nodes store N plus their parent's index. The latter fits because each
+// element of the inline array occupies at least two bytes.
+
+#[empty]
+pub struct UnionFind<N: usize> {
+    nodes: [usize; N],
+    merges: usize,
+}
+
+// Component count, including singletons.
+pub fn count<N: usize>(u: &UnionFind<N>) -> usize { N - u.merges }
+
+// The representative can change after a merge.
+pub fn find<N: usize>(u: &mut UnionFind<N>, i: usize) -> usize {
+    var x = i
+    while u.nodes[x] >= N {
+        let parent = u.nodes[x] - N
+        if u.nodes[parent] < N { return parent }
+        u.nodes[x] = u.nodes[parent]
+        x = u.nodes[x] - N
+    }
+    x
+}
+
+pub fn connected<N: usize>(u: &mut UnionFind<N>, a: usize, b: usize) -> bool {
+    find(u, a) == find(u, b)
+}
+
+pub fn size<N: usize>(u: &mut UnionFind<N>, i: usize) -> usize {
+    let root = find(u, i)
+    u.nodes[root] + 1
+}
+
+// True when two formerly separate components became one.
+pub fn merge<N: usize>(u: &mut UnionFind<N>, a: usize, b: usize) -> bool {
+    var x = find(u, a)
+    var y = find(u, b)
+    if x == y { return false }
+    if u.nodes[x] < u.nodes[y] {
+        let tmp = x
+        x = y
+        y = tmp
+    }
+    u.nodes[x] += u.nodes[y] + 1
+    u.nodes[y] = N + x
+    u.merges += 1
+    true
+}
+
+pub fn reset<N: usize>(u: &mut UnionFind<N>) {
+    var i: usize = 0
+    while i < N {
+        u.nodes[i] = 0
+        i += 1
+    }
+    u.merges = 0
+}

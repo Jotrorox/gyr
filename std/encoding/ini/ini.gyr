@@ -1,0 +1,122 @@
+// A line-oriented INI dialect. Names are case-sensitive. Only whole
+// lines starting with # or ; after trimming are comments. Quotes,
+// backslashes, #, ; and additional = signs in values are literal.
+//
+//     var r = ini.reader(text)
+//     while let Some(item) = r.next()? {
+//         match item {
+//             ini.Item.Section(name) => { ... }
+//             ini.Item.Pair(key, value) => { ... }
+//         }
+//     }
+use str
+use bytes
+
+pub enum Error {
+    Section,
+    Pair,
+    InvalidByte,
+    Short,
+}
+
+pub fn describe(e: Error) -> &flash [u8] {
+    match e {
+        Error.Section => "invalid INI section",
+        Error.Pair => "invalid INI key or value",
+        Error.InvalidByte => "NUL or line break in INI field",
+        Error.Short => "output buffer too short",
+    }
+}
+
+pub fn display_error(e: Error) -> &flash [u8] { describe(e) }
+
+pub enum Item {
+    Section(&[u8]),
+    Pair(&[u8], &[u8]),
+}
+
+pub struct Reader {
+    lines: str.Split,
+    pub line: usize,    // one-based physical line of the last item or error
+}
+
+pub fn reader(src: &[u8]) -> Reader {
+    let start: usize = if str.starts_with(src, b"\xEF\xBB\xBF") { 3 } else { 0 }
+    Reader { lines: str.lines(&src[start..src.len()]), line: 0 }
+}
+
+fn valid(s: &[u8]) -> bool {
+    for c in s {
+        if c == 0 || c == 10 || c == 13 { return false }
+    }
+    true
+}
+
+fn section_name(name: &[u8]) -> bool {
+    name.len() > 0 && str.find(name, b'[').is_none() && str.find(name, b']').is_none()
+}
+
+// Each item borrows the input. Errors consume just the offending line.
+pub fn next(r: &mut Reader) -> Result<Option<Item>, Error> {
+    while let Some(raw) = r.lines.next() {
+        r.line += 1
+        if !valid(raw) { return Err(Error.InvalidByte) }
+        let line = str.trim(raw)
+        if line.len() == 0 || line[0] == b';' || line[0] == b'#' { continue }
+        if line[0] == b'[' {
+            if line[line.len() - 1] != b']' { return Err(Error.Section) }
+            let name = str.trim(&line[1..line.len() - 1])
+            if !section_name(name) { return Err(Error.Section) }
+            return Ok(Some(Item.Section(name)))
+        }
+        let (left, right) = str.split_once(line, b'=').ok_or(Error.Pair)?
+        let key = str.trim(left)
+        if key.len() == 0 { return Err(Error.Pair) }
+        return Ok(Some(Item.Pair(key, str.trim(right))))
+    }
+    Ok(None)
+}
+
+// Last matching value, or None. The empty section denotes the keys
+// before any header. Always check the entire input for syntax errors.
+pub fn find(src: &[u8], section: &[u8], key: &[u8]) -> Result<Option<&[u8]>, Error> {
+    var r = reader(src)
+    var active = section.len() == 0
+    var found: Option<&[u8]> = None
+    while let Some(item) = next(&mut r)? {
+        match item {
+            Item.Section(name) => { active = str.eq(name, section) }
+            Item.Pair(k, v) => if active && str.eq(k, key) { found = Some(v) },
+        }
+    }
+    Ok(found)
+}
+
+// Write one complete line or leave the output unchanged. Reject fields
+// the reader would reinterpret, including leading and trailing spaces.
+pub fn write_section(w: &mut bytes.Writer, name: &[u8]) -> Result<(), Error> {
+    if !valid(name) { return Err(Error.InvalidByte) }
+    if !section_name(name) || str.trim(name).len() != name.len() { return Err(Error.Section) }
+    if w.room() < 3 || name.len() > w.room() - 3 { return Err(Error.Short) }
+    w.write_u8(b'[').unwrap()
+    w.write_bytes(name).unwrap()
+    w.write_bytes("]\n").unwrap()
+    Ok(())
+}
+
+pub fn write_pair(w: &mut bytes.Writer, key: &[u8], value: &[u8]) -> Result<(), Error> {
+    if !valid(key) || !valid(value) { return Err(Error.InvalidByte) }
+    if key.len() == 0 || key[0] == b'[' || key[0] == b';' || key[0] == b'#' ||
+        str.find(key, b'=').is_some() || str.trim(key).len() != key.len() ||
+        str.trim(value).len() != value.len() || str.starts_with(key, b"\xEF\xBB\xBF") {
+        return Err(Error.Pair)
+    }
+    if w.room() < 2 || key.len() > w.room() - 2 || value.len() > w.room() - 2 - key.len() {
+        return Err(Error.Short)
+    }
+    w.write_bytes(key).unwrap()
+    w.write_u8(b'=').unwrap()
+    w.write_bytes(value).unwrap()
+    w.write_u8(10).unwrap()
+    Ok(())
+}

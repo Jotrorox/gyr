@@ -119,12 +119,12 @@ The `std/` tree currently holds roughly 95000 lines of Gyr across these packages
 ```text
 std/
 ├── bytes/         wire layout to_bytes/from_bytes, endian types, varint, COBS + CRC framing
-├── collections/   Ring, BitSet, Pool, Vec helpers, Heap, HashMap
+├── collections/   Ring, BitSet, Pool, vectors, heaps, maps, ordered and sparse sets, union-find
 ├── cpu/           comptime CPU feature checks and runtime dispatch helpers
 ├── crc16/         CRC-16 routines and comptime table builders
 ├── crypto/        Sha256, Aes128, Rng traits and software implementations
 ├── drivers/       aht20, ble, sht40, ws2812
-├── encoding/      JSON and TOML readers and writers, decimal to f64 conversion
+├── encoding/      JSON, TOML, INI, CBOR, CSV, Base64, URL, DEFLATE, decimal to f64 conversion
 ├── exec/          micro executor, full executor, events, timers, Watch
 ├── fmt/           deferred logger, buffer formatter, Ryu float formatting, Gyr log decoder
 ├── gpu/           device, queue, buffers, textures, Metal and Vulkan backends, CPU lanes runtime
@@ -137,11 +137,12 @@ std/
 ├── program/       comptime parser and AST for program blocks
 ├── shader/        comptime parser and typed lane AST for shader blocks
 ├── simd/          Simd(T, N), masks, shuffles, reductions
-├── str/           UTF-8 helpers over byte slices
-├── stream/        stream read and write traits
+├── str/           UTF-8 views, Unicode case folding, search, regular expressions
+├── stream/        async sources and sinks, buffered I/O, lines and bounded copies
 ├── sync/          Atomic, Critical, Queue, Spsc, Signal, Channel, Mutex, Watch
-├── test/          mock pipe, loopback, and network helpers for gyr test
+├── test/          mock pipes, fault injection, loopback and network helpers for gyr test
 ├── thread/        worker spawning, typed queues, spawn_contained, thread.blocking
+├── time/          civil dates, calendar arithmetic, timestamps, POSIX and TZif transitions
 ├── tls/           TLS 1.3 (ChaCha20-Poly1305, X25519, Ed25519, P-256, HKDF, SHA-512)
 ├── win/           native windows: Window as a gpu.Surface, polled or awaited input events, Key codes (AppKit on macOS)
 └── wpa/           WPA2-PSK handshake for Wi-Fi

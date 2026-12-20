@@ -31,6 +31,9 @@ pub const MODE: u32 = 0x1A4
 // The longest link readlink reads.
 pub const LINK_MAX: usize = 4096
 
+// Host file positions are signed 64-bit values.
+pub const OFFSET_MAX: u64 = 0x7FFF_FFFF_FFFF_FFFF
+
 pub affine struct File {
     fd: Fd,
 }
@@ -74,6 +77,22 @@ pub fn read_at(f: &File, buf: &mut [u8], offset: u64) -> Result<usize, Errno> {
             Err(e) => if e.code == sys.EINTR { continue } else { return Err(e) },
         }
     }
+}
+
+// Fills buf without moving the file position. An early EOF is EIO and
+// leaves the prefix already read in buf.
+pub fn read_exact_at(f: &File, buf: &mut [u8], offset: u64) -> Result<(), Errno> {
+    if buf.len() == 0 { return Ok(()) }
+    if offset > OFFSET_MAX || buf.len() as u64 > OFFSET_MAX - offset {
+        return Err(Errno { code: sys.EINVAL })
+    }
+    var at: usize = 0
+    while at < buf.len() {
+        let n = read_at(f, &mut buf[at..buf.len()], offset + at as u64)?
+        if n == 0 { return Err(Errno { code: sys.EIO }) }
+        at += n
+    }
+    Ok(())
 }
 
 // read_at as an await: on io_uring one submitted read at offset, the

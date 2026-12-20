@@ -3,7 +3,7 @@ use str
 
 // Keep all name spans relative to the original component. Import
 // descriptors are resolved before any guest initializer can run.
-struct Wire { module: Span, field: Span, target: Link, params: [u8; ..wasm.MAX_PARAMS], results: [u8; ..1] }
+struct Wire { module: Span, field: Span, target: Link, params: [u8; ..wasm.MAX_PARAMS], results: [u8; ..16] }
 struct Unit { id: usize, module: Span, start: usize, end: usize }
 struct Catalogue { units: [Unit; >..], wires: [Wire; >..], layouts: [Abi; >..] }
 struct Graph {
@@ -29,10 +29,10 @@ fn host_name(b: &[u8], t: Link) -> Result<[u8; ..256], wasm.Error> {
     Ok(name)
 }
 fn wire_sig(g: &Plan, layouts: &[Abi], b: &[u8], t: Link) -> Result<P2Sig, wasm.Error> {
+    if t.resource != 0 { return resource_signature(g.resources[t.resource_id], t) }
     if t.gc {
-        if t.op == 0 || t.op == 9 { return gc_signature(g, b, t) }
         let sig = async_sig(g, layouts, t)?
-        check_core_sig(b, t.core_sig, sig)?
+        if t.core_sig != NONE { check_core_sig(b, t.core_sig, sig)? }
         return Ok(sig)
     }
     if t.op != 0 || t.is_async { return async_sig(g, layouts, t) }
@@ -42,7 +42,6 @@ fn wire_sig(g: &Plan, layouts: &[Abi], b: &[u8], t: Link) -> Result<P2Sig, wasm.
         let iface = p2_iface(part(b, t.iface))?
         return match p2_signature(iface, &name) { Some(v) => Ok(v), None => Err(wasm.Error.MissingImport) }
     }
-    if t.resource != 0 { return Ok(P2Sig { params: [wasm.I32], result: if t.resource == 3 { wasm.VOID } else { wasm.I32 } }) }
     Err(wasm.Error.MissingImport)
 }
 fn read_imports(g: &Plan, cat: &mut Catalogue, i: usize, q: &mut Cursor, first: usize, bare: bool) -> Result<(), wasm.Error> {
@@ -66,28 +65,64 @@ fn read_imports(g: &Plan, cat: &mut Catalogue, i: usize, q: &mut Cursor, first: 
         if target.owner == NONE {
             if kind != 0 { return Err(wasm.Error.Signature) }
             let start = if target.wide { g.shapes.len() } else { 0 }
-            let sig = wire_sig(g, &cat.layouts[start..cat.layouts.len()], b, target)?
-            if target.gc && (target.op == 0 || target.op == 9) {
-                wire.target.resource_id = cat.wires.len()
-                // Explicit GC function types return values directly, including
-                // for a lower of an async component function.
-                wire.target.is_async = false
+            if target.gc && target.resource == 0 && target.op < 67 { wire.target.resource_id = cat.wires.len() }
+            if target.gc && target.resource == 0 && (target.op == 0 || target.op == 9) {
+                gc_wire_signature(g, b, target, &mut wire)?
+            } else if target.gc && (target.op == 32 || target.op == 33) {
+                wire.params.push(wasm.I32)
+                for _ in 0..3 { wire.results.push(wasm.I32) }
+            } else {
+                let sig = wire_sig(g, &cat.layouts[start..cat.layouts.len()], b, target)?
+                wire.params = sig.params
+                if sig.result != wasm.VOID { wire.results.push(sig.result) }
             }
-            wire.params = sig.params
-            if sig.result != wasm.VOID { wire.results.push(sig.result) }
         }
         cat.wires.push(wire)
     }
     if q.pos != q.end { return Err(wasm.Error.Invalid) }
     Ok(())
 }
-fn compile_graph(g: &Plan, b: &[u8], cat: &mut Catalogue, bare: bool) -> Result<(), wasm.Error> {
+#[recursive(max_depth = 40)]
+fn wide_borrow(g: &Plan, scope: usize, ty: usize, depth: usize, budget: &mut usize) -> Result<bool, wasm.Error> {
+    if depth >= 32 || budget == 0 { return Err(wasm.Error.Limit) }
+    budget -= 1
+    let s = g.shapes[ty]
+    if !s.borrowed { return Ok(false) }
+    if s.tag == 0x68 {
+        let def = g.resources[s.result]
+        if def.scope != scope { return Ok(false) }
+        if def.rep == (wasm.ANYREF | 128) { return Err(wasm.Error.Signature) }
+        return Ok(def.rep == wasm.I64)
+    }
+    var wide = false
+    for j in s.start..s.end {
+        if g.parts[j] != NONE && wide_borrow(g, scope, g.parts[j], depth + 1, budget)? { wide = true }
+    }
+    Ok(wide)
+}
+fn compile_layouts(g: &Plan, cat: &mut Catalogue, scope: usize) -> Result<(), wasm.Error> {
+    if cat.layouts.len() + 2 * g.shapes.len() > 1048576 { return Err(wasm.Error.Limit) }
     for width in 0..2 {
         let base = cat.layouts.len()
         for shape in g.shapes {
-            let layout = abi_layout(g, &cat.layouts[base..cat.layouts.len()], shape, width == 1)?
+            var layout = abi_layout(g, &cat.layouts[base..cat.layouts.len()], shape, width == 1, scope)?
+            layout.scope = scope
             cat.layouts.push(layout)
         }
+    }
+    Ok(())
+}
+fn compile_graph(g: &Plan, b: &[u8], cat: &mut Catalogue, bare: bool) -> Result<(), wasm.Error> {
+    compile_layouts(g, cat, NONE)?
+    // Only scopes that actually receive a wide borrow need another pair
+    // of layouts. Validate every nested borrow, including inactive cases.
+    var remaining = wasm.MAX_MODULE_BYTES
+    for t in g.lifts {
+        if t.gc || t.ty == NONE || t.owner == NONE || !g.shapes[t.ty].borrowed { continue }
+        if !wide_borrow(g, t.scope, t.ty, 0, &mut remaining)? { continue }
+        var at = 2 * g.shapes.len()
+        while at < cat.layouts.len() && cat.layouts[at].scope != t.scope { at += 2 * g.shapes.len() }
+        if at == cat.layouts.len() { compile_layouts(g, cat, t.scope)? }
     }
     var budget = 4 * wasm.MAX_MODULE_BYTES
     var count: usize = 0
@@ -135,11 +170,11 @@ fn instantiate_unit(vm: &mut wasm.VM, r: &mut Runtime, g: &Graph, u: Unit, limit
     let (id, start) = wasm.instantiate_deferred(vm, part(g.bytes, u.module), limits, &links, &imports)?
     for j in u.start..u.end {
         let target = g.wires[j].target
-        if target.gc && (target.op == 0 || target.op == 9) {
+        if target.gc || target.resource != 0 {
             var next: usize = 0
             while let Some(f) = wasm.gc_wire(vm, j, next) {
-                check_gc_func(vm, g, target, f)?
-                match_gc_wire(vm, g, target.core_map, f)?
+                if target.resource != 0 { check_resource_import(vm, g.resources[target.resource_id], target, f)? } else if target.op == 0 || target.op == 9 { check_gc_func(vm, g, target, f)? } else { check_gc_intrinsic(vm, g, target, f)? }
+                if target.core_sig != NONE { match_gc_wire(vm, g, target.core_map, f)? }
                 next = f + 1
             }
         }
@@ -152,6 +187,16 @@ fn instantiate_unit(vm: &mut wasm.VM, r: &mut Runtime, g: &Graph, u: Unit, limit
         }
     }
     if id != u.id { return Err(wasm.Error.State) }
+    // Validate before a module start or an export can create a handle.
+    for def in g.resources {
+        if def.dtor == NONE { continue }
+        let d = g.funcs[def.dtor]
+        if d.owner == NONE { return Err(wasm.Error.Signature) }
+        if store_id(g, d.owner)? != id { continue }
+        let f = select_func(vm, g, r, d.owner, d.name)?
+        let (params, results) = wasm.gc_arity(vm, f)?
+        if params != 1 || results != 0 || wasm.gc_param(vm, f, 0)? != def.rep { return Err(wasm.Error.Signature) }
+    }
     Ok(start)
 }
 fn bare_plan(g: &mut Plan, b: &[u8]) -> Result<(), wasm.Error> {

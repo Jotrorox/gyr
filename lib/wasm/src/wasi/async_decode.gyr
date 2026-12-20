@@ -4,12 +4,19 @@ fn canon_options(g: &Plan, scope: usize, r: &mut Cursor, initial: Link, lift: bo
     var t = initial
     let n = arity(r)?
     var seen: usize = 0
-    for _ in 0..n {
+    for i in 0..n {
         let opt = octet(r)?
         if opt > 9 { return Err(wasm.Error.Unsupported) }
         if (seen & (1 << opt)) != 0 || (opt < 3 && seen & 7 != 0) { return Err(wasm.Error.Invalid) }
         seen = seen | (1 << opt)
         if opt == 9 { t.gc = true } else if opt == 8 {
+            // The GC draft uses a bare 0x08. In the older encoding it
+            // carries a type index paired with 0x09 in the same vector.
+            if !t.gc && (lift || (t.op != 0 && t.op != 9) || !legacy_core_type(g, scope, r, n - i - 1)) {
+                t.gc = true
+                t.draft = true
+                continue
+            }
             let decl = g.maps[local_mapping(g, scope, CORE_TYPE, number(r)?)?]
             t.core_sig = decl.index
             t.core_map = decl.origin
@@ -24,7 +31,9 @@ fn canon_options(g: &Plan, scope: usize, r: &mut Cursor, initial: Link, lift: bo
             } else if opt == 5 { t.post = source.name; t.post_owner = source.owner } else { t.callback_id = index }
         }
     }
-    if (t.core_sig != NONE) != (t.gc && !lift) { return Err(wasm.Error.Invalid) }
+    if t.gc && (t.mem_owner != NONE || t.alloc_owner != NONE) { return Err(wasm.Error.Invalid) }
+    if t.draft && seen & (1 << 9) != 0 { return Err(wasm.Error.Invalid) }
+    if (t.core_sig != NONE) != (t.gc && !lift && !t.draft) { return Err(wasm.Error.Invalid) }
     if (t.callback_id != NONE && !t.is_async) || (t.post_owner != NONE && t.is_async) { return Err(wasm.Error.Invalid) }
     if t.is_async && t.op != 0 && t.op != 15 && t.op != 16 && t.op != 22 && t.op != 23 { return Err(wasm.Error.Invalid) }
     if t.op == 9 {
@@ -53,14 +62,37 @@ fn intrinsic(g: &mut Plan, scope: usize, r: &mut Cursor, op: u8) -> Result<(), w
         if op == 15 || op == 16 || op == 22 || op == 23 {
             t = canon_options(g, scope, r, t, false)?
             let s = g.shapes[t.ty]
-            if s.start < s.end && g.parts[s.start] != NONE {
+            if !t.gc && s.start < s.end && g.parts[s.start] != NONE {
                 if t.mem_owner == NONE { return Err(wasm.Error.Invalid) }
                 if (op == 15 || op == 22) && g.shapes[g.parts[s.start]].pointer && t.alloc_owner == NONE { return Err(wasm.Error.Invalid) }
             }
         } else if op == 17 || op == 18 || op == 24 || op == 25 { t.is_async = optional(r)? }
     } else if op == 28 || op == 29 {
         t = canon_options(g, scope, r, t, false)?
-        if t.mem_owner == NONE || (op == 29 && t.alloc_owner == NONE) { return Err(wasm.Error.Invalid) }
+        if !t.gc && (t.mem_owner == NONE || (op == 29 && t.alloc_owner == NONE)) { return Err(wasm.Error.Invalid) }
+    } else if op == 72 || op == 70 || op == 71 {
+        t.op = if op == 72 { 30 } else { op - 38 }
+        t.gc = true
+        t.draft = true
+    } else if op >= 67 && op <= 69 {
+        let dst = g.maps[local_mapping(g, scope, CORE_TYPE, number(r)?)?]
+        if r.data[dst.index] != 0x5e { return Err(wasm.Error.Signature) }
+        t.gc = true
+        t.draft = true
+        t.core_map = dst.origin
+        if op == 67 {
+            let src = g.maps[local_mapping(g, scope, CORE_TYPE, number(r)?)?]
+            if r.data[src.index] != 0x5e { return Err(wasm.Error.Signature) }
+            t.resource_id = src.origin
+        } else if op == 68 {
+            let m = g.memories[read_id(g, scope, r, 2)?]
+            t.mem = m.name
+            t.mem_owner = m.owner
+            t.wide = m.wide
+        } else {
+            t.resource_id = read_id(g, scope, r, 1)?
+            t.wide = g.tables[t.resource_id].wide
+        }
     } else if op == 32 || op == 33 {
         expect_byte(r, 0)?
         let m = g.memories[read_id(g, scope, r, 2)?]
@@ -69,15 +101,19 @@ fn intrinsic(g: &mut Plan, scope: usize, r: &mut Cursor, op: u8) -> Result<(), w
         t.wide = m.wide
     } else if op == 6 { t.is_async = optional(r)? } else if op == 12 || (op >= 41 && op <= 45) {
         expect_byte(r, 0)?
-    } else if op == 64 || op == 65 {
+    } else if op == 39 || op == 64 || op == 65 {
         let at = read_id(g, scope, r, CORE_TYPE)?
-        if r.data[at] != 0x65 { return Err(wasm.Error.Signature) }
-        check_core_sig(r.data, at + 1, P2Sig { params: [wasm.I32], result: wasm.VOID })?
-        if op == 65 { t.resource_id = read_id(g, scope, r, 1)? }
-    } else if op == 39 {
-        let at = read_id(g, scope, r, CORE_TYPE)?
-        check_core_sig(r.data, at, P2Sig { params: [wasm.I32], result: wasm.VOID })?
-        t.resource_id = read_id(g, scope, r, 1)?
+        var q = Cursor { data: r.data, pos: at, end: r.data.len() }
+        if op != 39 { expect_byte(&mut q, 0x65)? }
+        expect_byte(&mut q, 0x60)?
+        if arity(&mut q)? != 1 { return Err(wasm.Error.Signature) }
+        let param = octet(&mut q)?
+        if (param != wasm.I32 && param != wasm.I64) || arity(&mut q)? != 0 { return Err(wasm.Error.Signature) }
+        t.ty = param as usize
+        if op != 64 {
+            t.resource_id = read_id(g, scope, r, 1)?
+            t.wide = g.tables[t.resource_id].wide
+        }
     } else if op != 5 && op != 13 && op != 30 && op != 31 && (op < 34 || op > 40) && op != 66 { return Err(wasm.Error.Unsupported) }
     let i = g.funcs.len()
     g.funcs.push(t)
@@ -103,14 +139,15 @@ fn async_sig(g: &Plan, layouts: &[Abi], t: Link) -> Result<P2Sig, wasm.Error> {
         }
         return Ok(sig)
     }
-    if op == 64 { return Ok(P2Sig { params: [wasm.FUNCREF, wasm.I32], result: wasm.I32 }) }
-    if op == 65 { return Ok(P2Sig { params: [wasm.I32, wasm.I32], result: wasm.I32 }) }
+    if t.gc { return gc_intrinsic_sig(g, t) }
+    if op == 64 { return Ok(P2Sig { params: [wasm.FUNCREF, t.ty as u8], result: wasm.I32 }) }
+    if op == 39 || op == 65 { return Ok(P2Sig { params: [address_kind(t.wide), t.ty as u8], result: wasm.I32 }) }
     if op == 10 { sig.result = t.ty as u8; return Ok(sig) }
     if op == 11 { sig.params.push(t.ty as u8); return Ok(sig) }
     let n: usize = match op {
         5 | 12 | 14 | 21 | 31 | 36 | 37 | 38 | 41 | 66 => 0,
         15 | 16 => 3,
-        22 | 23 | 28 | 29 | 32 | 33 | 35 | 39 | 46 | 47 => 2,
+        22 | 23 | 28 | 29 | 32 | 33 | 35 | 46 | 47 => 2,
         _ => 1,
     }
     for _ in 0..n { sig.params.push(wasm.I32) }
@@ -132,8 +169,7 @@ fn async_sig(g: &Plan, layouts: &[Abi], t: Link) -> Result<P2Sig, wasm.Error> {
     Ok(sig)
 }
 
-// A thread entry type names an earlier core declaration in the component.
-// Compare the full signature before exposing a worker constructor.
+// Check the explicit core signature in the pre-draft encoding.
 fn check_core_sig(b: &[u8], at: usize, sig: P2Sig) -> Result<(), wasm.Error> {
     var r = Cursor { data: b, pos: at, end: b.len() }
     expect_byte(&mut r, 0x60)?
@@ -142,4 +178,48 @@ fn check_core_sig(b: &[u8], at: usize, sig: P2Sig) -> Result<(), wasm.Error> {
     if arity(&mut r)? != if sig.result == wasm.VOID { 0 } else { 1 } { return Err(wasm.Error.Signature) }
     if sig.result != wasm.VOID { expect_byte(&mut r, sig.result)? }
     Ok(())
+}
+
+// Version 1.263 allowed core-type to precede gc. Look ahead only in
+// this option vector, without consuming the next declaration.
+fn legacy_core_type(g: &Plan, scope: usize, r: &Cursor, remaining: usize) -> bool {
+    if remaining == 0 { return false }
+    var q = Cursor { data: r.data, pos: r.pos, end: r.end }
+    let at = match read_id(g, scope, &mut q, CORE_TYPE) { Ok(i) => i, Err(_) => return false }
+    if at >= r.data.len() || r.data[at] != 0x60 { return false }
+    for _ in 0..remaining {
+        let code = match octet(&mut q) { Ok(v) => v, Err(_) => return false }
+        if code == 9 { return true }
+        if code >= 8 { return false }
+        if ((code >= 3 && code <= 5) || code == 7) && number(&mut q).is_err() { return false }
+    }
+    false
+}
+fn gc_prefix(r: &mut Cursor) -> Result<u8, wasm.Error> {
+    if arity(r)? != 1 { return Err(wasm.Error.Invalid) }
+    expect_byte(r, 8)?
+    let op = octet(r)?
+    if op != 2 && op != 3 && op != 4 && op != 30 { return Err(wasm.Error.Invalid) }
+    Ok(op)
+}
+
+fn gc_intrinsic_sig(g: &Plan, t: Link) -> Result<P2Sig, wasm.Error> {
+    let a = wasm.I32
+    let arr = wasm.ARRAYREF
+    let ext = wasm.EXTERNREF
+    let op = t.op
+    if op == 67 { return Ok(P2Sig { params: [arr, a, a], result: arr }) }
+    if op == 68 || op == 69 { return Ok(P2Sig { params: [address_kind(t.wide), a], result: arr }) }
+    if op == 28 { return Ok(P2Sig { params: [arr], result: ext }) }
+    if op == 29 { return Ok(P2Sig { params: [ext], result: arr }) }
+    if op == 30 { return Ok(P2Sig { params: [ext], result: wasm.VOID }) }
+    if op == 32 || op == 33 { return Ok(P2Sig { params: [a], result: a }) }
+    let ty = g.parts[g.shapes[t.ty].start]
+    if op == 15 || op == 16 {
+        if ty == NONE { return Ok(P2Sig { params: [a, a], result: a }) }
+        return Ok(P2Sig { params: [a, arr, a, a], result: a })
+    }
+    if ty == NONE { return Ok(P2Sig { params: [a], result: a }) }
+    let arg = if op == 22 { wasm.STRUCTREF } else { gc_kind(g.shapes[ty].tag, false) }
+    Ok(P2Sig { params: [a, arg], result: a })
 }

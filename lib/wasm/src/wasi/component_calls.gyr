@@ -19,6 +19,7 @@ fn configure(p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &Runtime, t: Link)
 }
 fn from_guest(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, t: Link, result: bool, args: &[wasm.Value]) -> Result<(), wasm.Error> {
     configure(p, vm, g, r, t)?
+    x.sources.clear()
     x.lower = false
     x.scope = t.scope
     x.data.clear()
@@ -47,7 +48,7 @@ fn into_guest(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: 
     let ty = if result { g.shapes[t.ty].result } else { t.ty }
     if ty == NONE { return Ok(()) }
     if t.gc { return gc_convert(c, vm, g, r, x, t, result, &[]) }
-    let l = guest_layouts(g, t.wide)[ty]
+    let l = lower_layouts(g, t.wide, t.scope)[ty]
     var ptr = NONE
     if l.flat.len() > if result { if t.is_async { 0 } else { 1 } } else { 16 } {
         if result {
@@ -65,22 +66,28 @@ fn into_guest(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: 
 
 struct Guest { index: usize, result: u8, target: Link }
 fn guest(vm: &mut wasm.VM, g: &Graph, r: &Runtime, t: Link) -> Result<Guest, wasm.Error> {
-    let sig = abi_sig(g.shapes, guest_layouts(g, t.wide), t.ty, false, t.wide)?
+    let sig = abi_sig(g.shapes, lower_layouts(g, t.wide, t.scope), t.ty, false, t.wide)?
     let f = select_func(vm, g, r, t.owner, t.name)?
     var target = t
     if t.gc {
         let (_, results) = wasm.gc_arity(vm, f)?
-        if t.is_async && t.callback_id == NONE && results == 1 && g.shapes[t.ty].result != NONE { target.is_async = false }
+        if !t.draft && t.is_async && t.callback_id == NONE && results == 1 && g.shapes[t.ty].result != NONE { target.is_async = false }
         check_gc_func(vm, g, target, f)?
     }
-    let ret = if t.gc && !target.is_async && g.shapes[t.ty].result != NONE { wasm.gc_result(vm, f, 0)? } else { sig.result }
+    var ret = sig.result
+    if t.gc && !target.is_async {
+        let (_, n) = wasm.gc_arity(vm, f)?
+        ret = if n == 1 { wasm.gc_result(vm, f, 0)? } else { wasm.VOID }
+    }
     Ok(Guest { index: f, result: if target.is_async { if t.callback_id == NONE { wasm.VOID } else { wasm.I32 } } else { ret }, target: target })
 }
 fn raw_guest(f: usize, result: u8) -> Guest { Guest { index: f, result: result, target: UNBOUND_LINK } }
 
 fn launch(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, entry: Guest, x: &mut Image) -> Result<wasm.Value, wasm.Error> {
     wasm.canonical_open(vm)?
+    gc_buffers(vm, r, true)
     let value = drive(c, p, vm, g, r, entry, x)
+    gc_buffers(vm, r, false)
     wasm.canonical_close(vm)
     value
 }
@@ -88,20 +95,20 @@ fn boot(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut R
     boot_values(c, p, vm, g, r, limits, ignore_starts)
 }
 fn boot_values(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, limits: &wasm.Limits, visit: fn(StartImages) -> Result<(), wasm.Error>) -> Result<(), wasm.Error> {
-    var bank = StartBank { spans: [], bytes: [] }
+    var bank = StartBank { spans: [], bytes: [], refs: [] }
     var j: usize = 0
     for i in 0..g.units.len() + 1 {
         while j < g.starts.len() && g.starts[j].before == i {
             let target = g.starts[j].target
             var x = blank()
-            start_tuple(c, g, StartImages { spans: &bank.spans, bytes: &bank.bytes }, g.starts[j], &mut x)?
+            start_tuple(c, g, StartImages { spans: &bank.spans, bytes: &bank.bytes, refs: &bank.refs }, g.starts[j], &mut x)?
             if target.iface.end != 0 {
                 invoke_host_image(c, p, vm, g, r, &mut x, target, limits.pages.min(wasm.MAX_LIMITS.pages) * wasm.PAGE_SIZE)?
             } else {
                 let entry = guest(vm, g, r, target)?
                 _ = launch(c, p, vm, g, r, entry, &mut x)?
             }
-            store_result(&mut bank, &x.data)?
+            store_result(&mut bank, vm, &x)?
             j += 1
         }
         if i < g.units.len() {
@@ -118,5 +125,6 @@ fn boot_values(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r:
         let table = g.tables[target.resource_id]
         wasm.canonical_spawn_table(vm, store_id(g, table.owner)?, part(g.bytes, table.name))?
     }
-    visit(StartImages { spans: &bank.spans, bytes: &bank.bytes })
+    for s in bank.refs { wasm.gc_unpin(vm, wasm.Value { bits: s.bits, kind: s.kind, hi: 0 }) }
+    visit(StartImages { spans: &bank.spans, bytes: &bank.bytes, refs: &bank.refs })
 }

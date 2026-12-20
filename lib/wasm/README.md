@@ -203,9 +203,11 @@ provides typed structs, arrays and reference casts.
 [Preview 2](PREVIEW2.md) supports command and HTTP proxy components,
 [async canonical calls](ASYNC.md), [streams and futures](STREAMS.md) and
 [component starts with values](GRAPH.md#component-starts-and-values).
-Adapters can use [GC objects](GC.md) or either linear memory width.
-[Shared-everything workers](THREADS.md#component-workers) run on a
-preemptive single-lane scheduler. Exception handling remains outside
+Adapters can use the [canonical GC draft](GC.md) or either linear memory width.
+[Shared-everything workers](THREADS.md#component-workers) execute guest
+instructions in parallel on native threads. They share one store and fuel
+budget. The scheduler joins workers before a host call, collection or
+storage relocation. Exception handling remains outside
 the core profile. The loader rejects unsupported instructions
 even in unused functions. The tests cover the supported profile and
 selected malformed inputs. They do not constitute a formal conformance

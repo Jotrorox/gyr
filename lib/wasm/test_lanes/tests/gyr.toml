@@ -1,0 +1,12 @@
+[project]
+name = "wasm_lanes_tests"
+
+[target]
+host = "native"
+
+[deps]
+wasm = { path = "../.." }
+
+[threads]
+max = 2
+workers = 2

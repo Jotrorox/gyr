@@ -81,18 +81,18 @@ fn p2_iface(name: &[u8]) -> Result<&[u8], wasm.Error> {
 // Runtime indices always point into the flattened plan. A local index in
 // a binary must first be resolved in its lexical scope and sort.
 struct Link {
-    op: u8, is_async: bool, wide: bool, gc: bool, core_sig: usize, core_map: usize, callback_id: usize,
+    op: u8, is_async: bool, wide: bool, gc: bool, draft: bool, core_sig: usize, core_map: usize, callback_id: usize,
     name: Span, iface: Span, owner: usize, encoding: u8, alloc: Span, mem: Span, post: Span, drop: bool,
     lift: usize, ty: usize, mem_owner: usize, alloc_owner: usize, post_owner: usize,
     resource: u8, resource_id: usize, scope: usize,
 }
-const UNBOUND_LINK: Link = Link { op: 0, is_async: false, wide: false, gc: false, core_sig: NONE, core_map: NONE, callback_id: NONE, name: EMPTY, iface: EMPTY, owner: NONE, encoding: 0, alloc: EMPTY, mem: EMPTY, post: EMPTY, drop: false,
+const UNBOUND_LINK: Link = Link { op: 0, is_async: false, wide: false, gc: false, draft: false, core_sig: NONE, core_map: NONE, callback_id: NONE, name: EMPTY, iface: EMPTY, owner: NONE, encoding: 0, alloc: EMPTY, mem: EMPTY, post: EMPTY, drop: false,
     lift: NONE, ty: NONE, mem_owner: NONE, alloc_owner: NONE, post_owner: NONE, resource: 0, resource_id: NONE, scope: NONE }
 struct Instance { module: usize, start: usize, end: usize }
 struct Named { name: Span, index: usize, kind: u8 }
 struct Start { before: usize, target: Link, args: usize }
-struct ResourceDef { scope: usize, dtor: usize, iface: Span, name: Span }
-struct Shape { tag: u8, start: usize, end: usize, result: usize, borrowed: bool, pointer: bool }
+struct ResourceDef { rep: u8, scope: usize, dtor: usize, iface: Span, name: Span }
+struct Shape { tag: u8, start: usize, end: usize, result: usize, borrowed: bool, pointer: bool, has_text: bool, has_handles: bool }
 struct Definition { source: Span, parent: usize, contract: usize }
 struct Interface { head: usize, wasi: Span, count: usize }
 struct Member { item: Named, next: usize }
@@ -260,7 +260,7 @@ fn core_export(g: &Plan, b: &[u8], owner: usize, name: &[u8], kind: u8) -> Resul
             let index = number(&mut q)?
             if str.eq(name, part(b, field)) {
                 if sort != kind { return Err(wasm.Error.Signature) }
-                let wide = kind == 2 && memory_width(b, src, index)?
+                let wide = if kind == 1 { table_width(b, src, index)? } else { kind == 2 && memory_width(b, src, index)? }
                 return Ok(Link { owner: owner, name: field, wide: wide, ..UNBOUND_LINK })
             }
         }

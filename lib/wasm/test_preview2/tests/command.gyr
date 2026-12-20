@@ -7,19 +7,19 @@ use str
 // expects two arguments and checks the first byte of the second string.
 const ARGS: &[u8] = b"\0asm\x0d\0\x01\0\x07\x1d\x01B\x03\x01ps\x01@\0\0\0\x04\0\x0dget-arguments\x01\x01\x0a\x1f\x01\0\x1awasi:cli/environment@0.2.0\x05\0\x01\xd8\x01\0asm\x01\0\0\0\x01\x11\x03`\x01\x7f\0`\x04\x7f\x7f\x7f\x7f\x01\x7f`\0\x01\x7f\x02,\x01\x1awasi:cli/environment@0.2.0\x0dget-arguments\0\0\x03\x03\x02\x01\x02\x05\x04\x01\x01\x01\x04\x06\x06\x01\x7f\x01A\x10\x0b\x072\x03\x06memory\x02\0\x0ccabi_realloc\0\x01\x16wasi:cli/run@0.2.0#run\0\x02\x0a.\x02\x10\0A\x01@\0\x1a#\0#\0 \x03j$\0\x0b\x1b\0A\0\x10\0A\x04(\x02\0A\x02GA\x18(\x02\0-\0\0A\xc1\0Gr\x0b\0\x16\x04name\x01\x06\x01\0\x03get\x07\x07\x01\0\x04next\x01\x8b\x01\0asm\x01\0\0\0\x01\x05\x01`\x01\x7f\0\x03\x02\x01\0\x04\x05\x01p\x01\x01\x01\x07\x10\x02\x010\0\0\x08$imports\x01\0\x0a\x0b\x01\x09\0 \0A\0\x11\0\0\x0b\0P\x04name\0\x13\x12wit-component:shim\x014\x01\01indirect-wasi:cli/environment@0.2.0-get-arguments\x02\x04\x01\0\x01\0\x06\x07\x01\0\0\x01\0\x010\x023\x02\x01\x01\x0dget-arguments\0\0\0\0\x01\x1awasi:cli/environment@0.2.0\x12\x01\x06\x0c\x01\0\x02\x01\x02\x06memory\x01]\0asm\x01\0\0\0\x01\x05\x01`\x01\x7f\0\x02\x1f\x02\x06actual\x010\0\0\x04shim\x08$imports\x01p\x01\x01\x01\x09\x07\x01\0A\0\x0b\x01\0\0\x22\x04name\0\x15\x14wit-component:fixups\x01\x04\x01\0\x010\x06#\x02\x01\0\0\x0dget-arguments\0\0\x01\x02\x0ccabi_realloc\x08\x0a\x01\x01\0\0\x03\x03\0\x04\x01\0\x02\x1a\x02\x01\x01\x010\0\x02\0\x02\x02\x06actual\x12\x03\x04shim\x12\0\x07\x08\x02j\0\0@\0\0\x01\x06\x1c\x01\0\0\x01\x02\x16wasi:cli/run@0.2.0#run\x08\x06\x01\0\0\x03\0\x02\x04?\0asm\x0d\0\x01\0\x07\x08\x02j\0\0@\0\0\0\x0a\x14\x01\0\x0fimport-func-run\x01\x01\x07\x08\x02j\0\0@\0\0\x02\x0b\x0b\x01\0\x03run\x01\0\x01\x01\x03\x05\x16\x01\0\0\x01\x0fimport-func-run\x01\x01\x0b\x18\x01\0\x12wasi:cli/run@0.2.0\x05\x01\0"
 
-fn run_args(s: &[u8], limits: &wasm.Limits) -> Result<u32, wasm.Error> {
+fn run_args(binary: &[u8], cmd: &[u8], s: &[u8], limits: &wasm.Limits) -> Result<u32, wasm.Error> {
     var c = wasi.create()
-    wasi.arg(&mut c, "cmd").unwrap()
+    wasi.arg(&mut c, cmd).unwrap()
     wasi.arg(&mut c, s).unwrap()
-    wasi.run_preview2(&mut c, ARGS, limits)
+    wasi.run_preview2(&mut c, binary, limits)
 }
 #[test]
 fn command_arguments() {
-    assert(run_args("Apple", &wasm.DEFAULT_LIMITS) == Ok(0))
-    assert(run_args("pear", &wasm.DEFAULT_LIMITS) == Ok(1))
+    assert(run_args(ARGS, "cmd", "Apple", &wasm.DEFAULT_LIMITS) == Ok(0))
+    assert(run_args(ARGS, "cmd", "pear", &wasm.DEFAULT_LIMITS) == Ok(1))
     var limits = wasm.DEFAULT_LIMITS
     limits.fuel = 1000
-    assert(run_args("Apple", &limits) == Err(wasm.Error.Fuel))
+    assert(run_args(ARGS, "cmd", "Apple", &limits) == Err(wasm.Error.Fuel))
 }
 
 #[test]
@@ -80,11 +80,8 @@ fn command_encodings() {
     // The string option in the canonical lowering of get-arguments.
     assert(component[658] == 0)
     for encoding in 1..3 {
-        var c = wasi.create()
-        wasi.arg(&mut c, "tool").unwrap()
-        wasi.arg(&mut c, "A🍏").unwrap()
         component[658] = encoding as u8
-        assert(wasi.run_preview2(&mut c, &component, &wasm.DEFAULT_LIMITS) == Ok(0))
+        assert(run_args(&component, "tool", "A🍏", &wasm.DEFAULT_LIMITS) == Ok(0))
     }
 }
 
@@ -97,10 +94,7 @@ fn altered_adapter() {
     assert(component[343] == 0x20)
     component[343] = 0x41
     component[344] = 8
-    var c = wasi.create()
-    wasi.arg(&mut c, "tool").unwrap()
-    wasi.arg(&mut c, "Apple").unwrap()
-    assert(wasi.run_preview2(&mut c, &component, &wasm.DEFAULT_LIMITS) == Ok(1))
+    assert(run_args(&component, "tool", "Apple", &wasm.DEFAULT_LIMITS) == Ok(1))
 }
 
 // A wasm-tools command encoded with --encoding utf16. The guest passes

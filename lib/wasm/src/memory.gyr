@@ -204,7 +204,7 @@ fn remote_memory(m: &VM, i: usize) -> bool {
 fn linear_at(m: &mut VM, index: usize) -> &mut mapped [u8] {
     let i = m.layout.regions[index].slot
     var region = m.layout.regions[i]
-    var base = host.addr(&m.memory)
+    var base = if m.preempt.lane == 0 { host.addr(&m.memory) } else { lane_store(m).memory }
     if remote_memory(m, i) {
         let team = host.view_as<Team, usize>(&m.team, m.team, 1)
         region = team[0].layout.regions[i]

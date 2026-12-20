@@ -33,10 +33,10 @@ fn invalid_shared_entries() {
 fn validate_canonical_worker_type_and_table() {
     var bytes: [u8; >..] = []
     bytes.extend(&SPAWN)
-    // The core type must be a shared (i32) -> () entry.
+    // A shared i64 entry is valid, but disagrees with these i32 imports.
     assert(bytes[0x0e] == wasm.I32)
     bytes[0x0e] = wasm.I64
-    assert(match spawn_component(&bytes, 0) { Err(e) => e == wasm.Error.Invalid, _ => false })
+    assert(match spawn_component(&bytes, 0) { Err(e) => e == wasm.Error.Signature, _ => false })
     bytes[0x0e] = wasm.I32
     // A private table containing shared entries still fails spawn-indirect.
     // Change both declarations so that normal import matching succeeds.
@@ -134,4 +134,22 @@ const LINKED: [u8] = comptime io.read_bytes("linked.wasm")
 #[test]
 fn spawn_reference_from_linked_global() {
     spawn_component(&LINKED, 42).unwrap()
+}
+
+// wasm-tools 1.263 assembles these draft forms but still validates i32 only.
+const WIDE: [u8] = comptime io.read_bytes("wide.wasm")
+
+#[test]
+fn shared_wide_thread_arguments() {
+    spawn_component(&WIDE, 0).unwrap()
+    assert(spawn_component(&WIDE, 1) == Err(wasm.Error.IndirectCall))
+    assert(spawn_component(&WIDE, 2) == Err(wasm.Error.IndirectCall))
+}
+
+const COOPERATIVE: [u8] = comptime io.read_bytes("cooperative.wasm")
+
+#[test]
+fn suspended_wide_thread_arguments() {
+    spawn_component(&COOPERATIVE, 0).unwrap()
+    assert(spawn_component(&COOPERATIVE, 1) == Err(wasm.Error.IndirectCall))
 }

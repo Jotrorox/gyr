@@ -7,8 +7,20 @@ fn address_value(wide: bool, v: usize) -> wasm.Value {
     if wide { wasm.i64_value(v as i64) } else { wasm.i32_value(v as i32) }
 }
 fn guest_layouts(g: &Graph, wide: bool) -> &[Abi] {
-    if wide { return &g.layouts[g.shapes.len()..g.layouts.len()] }
+    if wide { return &g.layouts[g.shapes.len()..2 * g.shapes.len()] }
     &g.layouts[0..g.shapes.len()]
+}
+fn lower_layouts(g: &Graph, wide: bool, scope: usize) -> &[Abi] {
+    let n = g.shapes.len()
+    var i = 2 * n
+    while i < g.layouts.len() {
+        if g.layouts[i].scope == scope {
+            let at = if wide { i + n } else { i }
+            return &g.layouts[at..at + n]
+        }
+        i += 2 * n
+    }
+    guest_layouts(g, wide)
 }
 fn skip_limit(r: &mut Cursor, wide: bool) -> Result<(), wasm.Error> {
     if !wide { _ = number(r)?; return Ok(()) }
@@ -31,12 +43,18 @@ fn wide_limits(r: &mut Cursor) -> Result<bool, wasm.Error> {
 // Scan imports first. A re-export retains its type even when its memory
 // originated in another module, or two names alias the same memory.
 fn memory_width(b: &[u8], src: Span, index: usize) -> Result<bool, wasm.Error> {
+    address_width(b, src, index, 2)
+}
+fn table_width(b: &[u8], src: Span, index: usize) -> Result<bool, wasm.Error> {
+    address_width(b, src, index, 1)
+}
+fn address_width(b: &[u8], src: Span, index: usize, sort: u8) -> Result<bool, wasm.Error> {
     var r = Cursor { data: b, pos: src.start + 8, end: src.end }
     var n: usize = 0
     while r.pos < r.end {
         let section = octet(&mut r)?
         let payload = blob(&mut r)?
-        if section != 2 && section != 5 { continue }
+        if section != 2 && section != sort + 3 { continue }
         var q = Cursor { data: b, pos: payload.start, end: payload.end }
         let count = arity(&mut q)?
         for _ in 0..count {
@@ -44,7 +62,20 @@ fn memory_width(b: &[u8], src: Span, index: usize) -> Result<bool, wasm.Error> {
                 _ = symbol(&mut q)?
                 _ = symbol(&mut q)?
                 let kind = octet(&mut q)?
-                if kind != 2 { q.pos -= 1; core_description(&mut q)?; continue }
+                if kind != sort { q.pos -= 1; core_description(&mut q)?; continue }
+            }
+            if sort == 1 {
+                if section == 4 && q.pos < q.end && q.data[q.pos] == 0x40 {
+                    q.pos += 1
+                    expect_byte(&mut q, 0)?
+                    core_val(&mut q)?
+                    let wide = wide_limits(&mut q)?
+                    if n == index { return Ok(wide) }
+                    skip_table_initial_value(&mut q)?
+                    n += 1
+                    continue
+                }
+                core_val(&mut q)?
             }
             let wide = wide_limits(&mut q)?
             if n == index { return Ok(wide) }
@@ -52,4 +83,32 @@ fn memory_width(b: &[u8], src: Span, index: usize) -> Result<bool, wasm.Error> {
         }
     }
     Err(wasm.Error.Invalid)
+}
+
+fn skip_table_initial_value(q: &mut Cursor) -> Result<(), wasm.Error> {
+    // The core validator checks the expression. Here we only need the
+    // offset of the next table, including after a GC constructor.
+    loop {
+        let tag = octet(q)?
+        if tag == 0x0b { return Ok(()) }
+        if tag == 0xd0 {
+            if octet(q)? == 0x65 { shared_heap_tag(q)? } else { q.pos -= 1; _ = number(q)? }
+        } else if tag == 0xd2 || tag == 0x23 {
+            _ = number(q)?
+        } else if tag == 0x41 || tag == 0x42 {
+            while octet(q)? >= 128 {}
+        } else if tag == 0x43 || tag == 0x44 || tag == 0xfd {
+            if tag == 0xfd && number(q)? != 12 { return Err(wasm.Error.Invalid) }
+            let width: usize = if tag == 0xfd { 16 } else if tag == 0x44 { 8 } else { 4 }
+            for _ in 0..width { _ = octet(q)? }
+        } else if tag == 0xfb {
+            let sub = number(q)?
+            if sub <= 1 || (sub >= 6 && sub <= 8) {
+                _ = number(q)?
+                if sub == 8 { _ = number(q)? }
+            } else if sub < 26 || sub > 28 { return Err(wasm.Error.Invalid) }
+        } else if tag == 0xfe {
+            if number(q)? != 0x72 { return Err(wasm.Error.Invalid) }
+        } else if !(tag >= 0x6a && tag <= 0x6c) && !(tag >= 0x7c && tag <= 0x7e) { return Err(wasm.Error.Invalid) }
+    }
 }

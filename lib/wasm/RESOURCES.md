@@ -1,7 +1,8 @@
 # Component resources
 
 The component host supports guest-defined resources with
-an i32 representation and an optional destructor. The
+an `i32`, `i64` or non-null `(ref any)` representation. An optional
+destructor takes exactly that representation and returns no values. The
 [example component](test_resources/tests/handles.wat) defines a factory,
 two borrowers and a caller. The caller creates a resource, lends it to
 another component, inspects it through its factory, then transfers it back
@@ -39,7 +40,16 @@ runtime permits 65,536 guest handles and transfer records per graph,
 including indices that have been dropped. WASI resources use their own
 [Preview 2 host table](PREVIEW2.md).
 
-Run `build/gyr test --locked lib/wasm/test_resources/tests` to check the
+With the [canonical GC draft](GC.md), `resource.new`, `resource.rep`
+and `resource.drop` can use non-null `(ref extern)` handles. The runtime
+checks the issuing component and resource type on unboxing. Moving or
+dropping the handle invalidates its old box. Each owning handle roots its
+representation through collection, including between calls in one session.
+The destructor receives the representation after the handle is invalidated.
+A local borrow with an i64 representation keeps all 64 bits, including
+through a linear-memory adapter. Passing a raw `(ref any)` borrow requires GC.
+
+Run `build/gyr test --locked lib/wasm/test_resources/tests lib/wasm/test_gc_resource/tests` to check the
 example, invalid handles, duplicate use, unreturned borrows and resource
 type identity. To regenerate the fixture from the repository root, run
 

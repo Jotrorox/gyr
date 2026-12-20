@@ -26,12 +26,16 @@ fn wrong_component_argument() {
     assert(wasi.run_preview2(&mut c, &b, &wasm.DEFAULT_LIMITS) == Err(wasm.Error.MissingImport))
 }
 
-#[test]
-fn module_parameter() {
+fn call(binary: &[u8], iface: &[u8], name: &[u8], args: &[u8], out: &mut [u8; >..]) -> Result<(), wasm.Error> {
     var c = wasi.create()
     let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, binary, &wasm.DEFAULT_LIMITS, &deps, iface, name, args, out)
+}
+
+#[test]
+fn module_parameter() {
     var out: [u8; >..] = []
-    wasi.call_component(&mut c, &MODULE, &wasm.DEFAULT_LIMITS, &deps, "", "add", "\x0f\0\0\0", &mut out).unwrap()
+    call(&MODULE, "", "add", "\x0f\0\0\0", &mut out).unwrap()
     assert(str.eq(&out, "\x2a\0\0\0"))
 }
 
@@ -63,20 +67,16 @@ fn incompatible_component() {
 const START: [u8] = comptime io.read_bytes("start.wasm")
 #[test]
 fn start_on_imported_component() {
-    var c = wasi.create()
-    let deps: [wasi.Component; ..1] = []
     var out: [u8; >..] = []
-    wasi.call_component(&mut c, &START, &wasm.DEFAULT_LIMITS, &deps, "state", "read", "", &mut out).unwrap()
+    call(&START, "state", "read", "", &mut out).unwrap()
     assert(str.eq(&out, "\x09\0\0\0"))
 }
 
 const RESOURCE: [u8] = comptime io.read_bytes("resource.wasm")
 #[test]
 fn cross_component_destructor() {
-    var c = wasi.create()
-    let deps: [wasi.Component; ..1] = []
     var out: [u8; >..] = []
-    wasi.call_component(&mut c, &RESOURCE, &wasm.DEFAULT_LIMITS, &deps, "", "check", "", &mut out).unwrap()
+    call(&RESOURCE, "", "check", "", &mut out).unwrap()
     // The consumer dropped an owned handle. Only its destructor can
     // assign the original representation to the provider's global.
     assert(str.eq(&out, "\x2f\0\0\0"))
@@ -90,9 +90,7 @@ fn inconsistent_resource_binding() {
     b.extend(&RESOURCE)
     assert(b[0xe9] == 0x69 && b[0xea] == 1)
     b[0xea] = 3
-    var c = wasi.create()
-    let deps: [wasi.Component; ..1] = []
     var out: [u8; >..] = []
-    assert(wasi.call_component(&mut c, &b, &wasm.DEFAULT_LIMITS, &deps, "", "check", "", &mut out) == Err(wasm.Error.Signature))
+    assert(call(&b, "", "check", "", &mut out) == Err(wasm.Error.Signature))
     assert(out.len() == 0)
 }

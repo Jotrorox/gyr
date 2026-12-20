@@ -1,0 +1,148 @@
+use wasm
+
+fn gc_buffers(vm: &mut wasm.VM, r: &Runtime, opening: bool) {
+    if opening { wasm.gc_resume_buffers(vm); return }
+    for e in r.ends { if e.pending { wasm.gc_hold_buffer(vm, e.buffer) } }
+    for j in r.jobs {
+        if j.phase == FREE_JOB || j.phase == END_JOB { continue }
+        for v in j.args { wasm.gc_hold_buffer(vm, v) }
+        wasm.gc_hold_pause(vm, &r.pool, j.paused)
+    }
+}
+
+fn gc_check_cell(vm: &mut wasm.VM, g: &Graph, ty: usize, kind: u8, encoding: u8) -> Result<(), wasm.Error> {
+    let field = wasm.gc_buffer_field(vm, kind, false, true)?
+    var budget = LINK_LIMIT
+    gc_check(vm, g, ty, field, encoding, 1, &mut budget)
+}
+
+fn check_gc_intrinsic(vm: &mut wasm.VM, g: &Graph, t: Link, f: usize) -> Result<(), wasm.Error> {
+    if t.op >= 67 && t.op <= 69 { return check_gc_array(vm, g, t, f) }
+    if t.op == 32 || t.op == 33 { return Ok(()) }
+    if t.op >= 28 && t.op <= 30 {
+        let handle = if t.op == 28 { wasm.gc_result(vm, f, 0)? } else { wasm.gc_param(vm, f, 0)? }
+        if handle != wasm.EXTERNREF | 128 { return Err(wasm.Error.Signature) }
+        if t.op == 30 { return Ok(()) }
+        let text = if t.op == 28 { wasm.gc_param(vm, f, 0)? } else { wasm.gc_result(vm, f, 0)? }
+        if t.encoding == 2 {
+            if text != wasm.ARRAYREF | 128 { return Err(wasm.Error.Signature) }
+        } else {
+            let code = wasm.gc_buffer_field(vm, text, true, false)?
+            if code != if t.encoding == 1 { 0x77 } else { 0x78 } { return Err(wasm.Error.Signature) }
+        }
+        return Ok(())
+    }
+    let ty = g.parts[g.shapes[t.ty].start]
+    if ty == NONE { return Ok(()) }
+    let arg = wasm.gc_param(vm, f, 1)?
+    if t.op == 22 { return gc_check_cell(vm, g, ty, arg, t.encoding) }
+    var budget = LINK_LIMIT
+    if t.op == 23 {
+        let expected = gc_kind(g.shapes[ty].tag, false)
+        if (expected == wasm.EXTERNREF || expected == wasm.STRUCTREF || expected == wasm.ARRAYREF) && arg & 128 == 0 { return Err(wasm.Error.Signature) }
+        return gc_check(vm, g, ty, arg, t.encoding, 0, &mut budget)
+    }
+    let field = wasm.gc_buffer_field(vm, arg, true, t.op == 15)?
+    gc_check(vm, g, ty, field, t.encoding, 1, &mut budget)
+}
+
+// Async lowers and future.read use a one-field mutable struct. Populate
+// only after the entire result has been converted successfully.
+fn gc_write_cell(c: &mut Context, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, t: Link, cell: wasm.Value) -> Result<(), wasm.Error> {
+    let ty = g.shapes[t.ty].result
+    if ty == NONE { return Ok(()) }
+    let field = wasm.gc_buffer_field(vm, cell.kind, false, true)?
+    x.lower = true
+    x.draft = true
+    x.scope = t.scope
+    gc_buffer_value(c, vm, g, r, x, ty, 0, t.encoding, field, cell, 0, false)
+}
+
+// Keep the staging area outside the recursive conversion. Packed integer
+// fields are widened on the stack for future.write.
+fn gc_buffer_value(c: &mut Context, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, ty: usize, at: usize, encoding: u8, field: u8, buffer: wasm.Value, index: usize, direct: bool) -> Result<(), wasm.Error> {
+    let input = if x.lower { wasm.UNIT } else if direct { buffer } else { wasm.gc_get(vm, buffer, index)? }
+    var fields: [wasm.Value; >..<] = []
+    let value = gc_value(&mut fields, c, vm, g, r, x, ty, at, encoding, field, input, if direct { 0 } else { 1 })?
+    if x.lower { wasm.gc_store(vm, buffer, index, value)? }
+    Ok(())
+}
+
+fn gc_wait(r: &mut Runtime, t: Link, h: usize) -> Result<[wasm.Value; 3], wasm.Error> {
+    let event = wait_event(r, t.scope, h, false)?
+    if t.op == 32 && event.code == 0 { return Err(wasm.Error.Host) }
+    Ok([wasm.i32_value(event.code as i32), wasm.i32_value(event.p1 as i32), wasm.i32_value(event.p2 as i32)])
+}
+
+fn gc_context_op(c: &mut Context, vm: &mut wasm.VM, r: &mut Runtime, t: Link, arg: wasm.Value) -> Result<wasm.Value, wasm.Error> {
+    var x = blank()
+    x.draft = true
+    x.scope = t.scope
+    _ = reserve_image(&mut x, 8, 4)?
+    if t.op == 28 {
+        let f = wasm.gc_import(vm, t.resource_id as u32)?
+        let kind = wasm.gc_param(vm, f, 0)?
+        _ = gc_text(c, vm, &mut x, 0, t.encoding, kind, arg)?
+        let start = r.messages.len()
+        let n = get(&x.data, 4, 4)
+        if n > MESSAGE_LIMIT - start { return Err(wasm.Error.Limit) }
+        r.messages.extend(&x.data[8..8 + n])
+        let i = append_end(r, AsyncEnd { owner: t.scope, ptr: start, count: n, ..EMPTY_END })?
+        return gc_box(r, t.scope, NONE, END_BASE + i + 1)
+    }
+    let h = gc_unbox(r, t.scope, NONE, arg)?
+    let i = context_index(r, t.scope, h)?
+    if t.op == 30 {
+        r.ends[i].state = END_DONE
+        return Ok(wasm.UNIT)
+    }
+    let e = r.ends[i]
+    let f = wasm.gc_import(vm, t.resource_id as u32)?
+    let kind = wasm.gc_result(vm, f, 0)?
+    x.lower = true
+    put(&mut x.data, 0, 4, 8)
+    put(&mut x.data, 4, 4, e.count)
+    x.data.extend(&r.messages[e.ptr..e.ptr + e.count])
+    gc_text(c, vm, &mut x, 0, t.encoding, kind, wasm.UNIT)
+}
+
+fn match_gc_array(vm: &wasm.VM, g: &Graph, index: usize, kind: u8) -> Result<(), wasm.Error> {
+    if index >= g.maps.len() { return Err(wasm.Error.Signature) }
+    let n = g.maps[index].depth + 1
+    var groups: [usize; LINK_LIMIT] = [0; LINK_LIMIT]
+    var head = index + 1
+    while head != 0 {
+        let entry = g.maps[head - 1]
+        groups[entry.depth] = entry.group
+        head = entry.jumps[0]
+    }
+    wasm.gc_match_array(vm, kind, g.bytes, &groups[0..n])
+}
+
+fn check_gc_array(vm: &wasm.VM, g: &Graph, t: Link, f: usize) -> Result<(), wasm.Error> {
+    let dst = wasm.gc_result(vm, f, 0)?
+    match_gc_array(vm, g, t.core_map, dst)?
+    if t.op == 67 {
+        let src = wasm.gc_param(vm, f, 0)?
+        if src & 128 != 0 { return Err(wasm.Error.Signature) }
+        match_gc_array(vm, g, t.resource_id, src)?
+        return wasm.gc_check_source(vm, dst, wasm.gc_field(vm, src, 0)?)
+    }
+    if t.op == 68 { return wasm.gc_check_memory(vm, dst) }
+    let table = g.tables[t.resource_id]
+    wasm.gc_check_table(vm, dst, store_id(g, table.owner)?, part(g.bytes, table.name))
+}
+
+fn gc_array_op(vm: &mut wasm.VM, g: &Graph, t: Link, wire: usize, args: &[wasm.Value]) -> Result<wasm.Value, wasm.Error> {
+    let f = wasm.gc_import(vm, wire as u32)?
+    let dst = wasm.gc_result(vm, f, 0)?
+    let start = args[args.len() - 2].bits as usize
+    let n = args[args.len() - 1].bits as usize
+    if t.op == 67 { return wasm.gc_from_array(vm, dst, args[0], start, n) }
+    if t.op == 68 {
+        let mem = wasm.instance_memory(vm, store_id(g, t.mem_owner)?, part(g.bytes, t.mem))?
+        return wasm.gc_from_memory(vm, dst, mem, start, n)
+    }
+    let table = g.tables[t.resource_id]
+    wasm.gc_from_table(vm, dst, store_id(g, table.owner)?, part(g.bytes, table.name), start, n)
+}

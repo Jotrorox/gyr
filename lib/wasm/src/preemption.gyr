@@ -6,15 +6,17 @@ const TIMESLICE: usize = 0xffffffff
 const THREAD_LIMIT: usize = 64
 struct AtomicWait { key: usize, since: u64, timeout: u64 }
 const NO_WAIT: AtomicWait = AtomicWait { key: 0, since: 0, timeout: 0 }
-struct Preemption { owner: usize, remaining: [usize; THREAD_LIMIT], enabled: bool, waits: [AtomicWait; THREAD_LIMIT] }
-const NO_PREEMPTION: Preemption = Preemption { owner: 0, remaining: [0; THREAD_LIMIT], enabled: false, waits: [NO_WAIT; THREAD_LIMIT] }
+struct Preemption { lane: usize, cursor: usize, cache: usize, cache_size: usize, owner: usize, remaining: [usize; THREAD_LIMIT], enabled: bool, waits: [AtomicWait; THREAD_LIMIT] }
+const NO_PREEMPTION: Preemption = Preemption { lane: 0, cursor: 0, cache: 0, cache_size: 0, owner: 0, remaining: [0; THREAD_LIMIT], enabled: false, waits: [NO_WAIT; THREAD_LIMIT] }
 
-// A single interpreter lane executes bounded slices. Switching only between
-// instructions preserves sequential consistency for atomic RMW operations.
+// The scheduler owns calls and resizes, and parks runnable stacks for
+// parallel batches. The same wait registry covers all native lanes.
 pub fn canonical_quantum(m: &mut VM, job: usize, enabled: bool, fresh: bool) -> Result<(), Error> {
     if !m.suspend || job >= THREAD_LIMIT { return Err(Error.State) }
     m.preempt.owner = job
-    m.preempt.enabled = enabled
+    // A worker can retire before its parent reaches an atomic wait. Keep
+    // using the task wait registry until the entire canonical call closes.
+    m.preempt.enabled = enabled || m.preempt.enabled
     // Nested component calls and repeated host calls cannot refill the caller's slice.
     if fresh { m.preempt.remaining[job] = 256 }
     Ok(())

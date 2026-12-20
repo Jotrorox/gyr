@@ -8,6 +8,39 @@ can use different string encodings, layouts and allocators.
 [The transfer example](test_streams/tests/transfer.wat) passes a pending
 future of a string to another component which reads it as UTF-16.
 
+## GC buffers
+
+The [draft GC ABI](GC.md) also accepts guest objects as buffers. A reader
+using GC can receive values from a writer using linear memory and vice
+versa. In [the mixed example](test_gc_async/tests/mixed.wat) a producer
+writes an immutable UTF-8 array. One consumer reads into linear memory
+and another into a GC result cell, both in UTF-16.
+
+* GC stream reads and writes take the handle, a non-null array reference,
+  an element offset and an element count. A read needs mutable elements
+  and a write needs immutable elements. Reference elements are nullable
+  for reads and non-null for writes. For an empty payload, pass only the
+  handle and count.
+* A GC future write takes the handle and the unpacked value. A GC future
+  read takes the handle and a non-null reference to a one-field mutable
+  struct. A reference field must be nullable. Only a successful read
+  updates the cell. Empty futures require just the handle.
+* GC wait and poll return three i32 values in order, the event code,
+  handle and completion value. An empty poll returns three zeros.
+* GC error contexts use non-null external references. Creation takes an
+  encoded string array and the debug message operation returns a new
+  array in the requested encoding.
+
+Pending operations keep their buffers reachable across guest calls.
+The [buffer fixture](test_gc_async/tests/buffers.wat) demonstrates how to
+pass slices and consume events.
+
+The [array constructors](test_gc_async/tests/arrays.wat) copy slices of
+arrays, memory or tables into a fresh array of the declared core type.
+Memory offsets are byte addresses. Array and table offsets count
+elements. The offset uses the source memory or table address width,
+and the element count is always i32.
+
 ## Ownership and progress
 
 * `stream.new` and `future.new` return an i64 containing the readable
@@ -59,3 +92,8 @@ the following commands in the tests directory.
 wasm-tools parse streams.wat | wasm-tools strip -a -o streams.wasm
 wasm-tools validate --features all streams.wasm
 ```
+
+Run `build/gyr test --locked lib/wasm/test_gc_async/tests` for the GC
+fixtures. Regenerate them with `sh lib/wasm/test_gc_async/tests/generate.sh`.
+The script replaces placeholder instructions and the older GC option in
+the output of wasm-tools 1.263 with their draft encodings.

@@ -35,28 +35,30 @@ pub fn canonical_alloc(m: &mut VM, name: &[u8], memory: usize, align: usize, siz
     Ok(pos)
 }
 
-pub struct CanonicalStep { pub done: bool, pub id: u32, pub args: [Value; ..MAX_PARAMS], pub value: Value }
+pub struct CanonicalStep { pub done: bool, pub id: u32, pub args: [Value; ..MAX_PARAMS], pub value: Value, pub results: [Value; ..16] }
 
 // A lowered call may enter a second component. Park the parent's import
 // while the callee uses the same interpreter stacks and fuel.
-pub struct Boundary { depth: usize, base: usize, paused: usize, pc: usize, result: u8 }
-pub const BOUNDARY: Boundary = Boundary { depth: 0, base: 0, paused: 0, pc: 0, result: VOID }
+pub struct Boundary { depth: usize, base: usize, paused: usize, pc: usize, sig: usize }
+pub const BOUNDARY: Boundary = Boundary { depth: 0, base: 0, paused: 0, pc: 0, sig: 0 }
 
 fn step(m: &mut VM, pc: usize, call: &Boundary) -> Result<CanonicalStep, Error> {
     execute(m, pc, call.depth, deny)?
     if m.awaiting == 0 {
-        let n: usize = if call.result == VOID { 0 } else { 1 }
-        if m.values.len() != call.base + n { return Err(Error.Signature) }
-        let result = if call.result == VOID { UNIT } else { expose(m, pop_slot(m), call.result) }
+        let types = m.signatures[call.sig].results
+        if types.len() > 16 || m.values.len() != call.base + types.len() { return Err(Error.Signature) }
+        var values: [Value; ..16] = []
+        for i, t in types { values.push(expose(m, m.values[call.base + i], t)) }
+        trim(m, call.base, 0)
         m.awaiting = call.paused
         m.resume_pc = call.pc
-        return Ok(CanonicalStep { done: true, id: 0, args: [], value: result })
+        return Ok(CanonicalStep { done: true, id: 0, args: [], value: if values.len() == 0 { UNIT } else { values[0] }, results: values })
     }
-    if m.awaiting == TIMESLICE { return Ok(CanonicalStep { done: false, id: TIMESLICE as u32, args: [], value: UNIT }) }
+    if m.awaiting == TIMESLICE { return Ok(CanonicalStep { done: false, id: TIMESLICE as u32, args: [], value: UNIT, results: [] }) }
     let callee = m.funcs[m.awaiting - 1]
     let sig = m.signatures[callee.sig]
     let base = m.values.len() - sig.params.len()
-    var request = CanonicalStep { done: false, id: callee.id, args: [], value: UNIT }
+    var request = CanonicalStep { done: false, id: callee.id, args: [], value: UNIT, results: [] }
     for i, t in sig.params { request.args.push(expose(m, m.values[base + i], t)) }
     trim(m, base, 0)
     Ok(request)
@@ -75,6 +77,7 @@ pub fn canonical_open(m: &mut VM) -> Result<(), Error> {
     Ok(())
 }
 pub fn canonical_close(m: &mut VM) {
+    free_lanes(m)
     if m.suspend {
         for i in 0..m.heap.objects.len() { m.heap.objects[i].temporary = false }
         m.busy = false
@@ -87,7 +90,15 @@ pub fn canonical_enter(m: &mut VM, call: &mut Boundary, f: usize, args: &[Value]
     if !m.suspend || f >= m.funcs.len() { return Err(Error.State) }
     let sig = m.signatures[m.funcs[f].sig]
     if sig.params.len() != args.len() || sig.results.len() > 1 || (if sig.results.len() == 0 { VOID } else { sig.results[0] }) != result { return Err(Error.Signature) }
-    call = Boundary { depth: m.frames.len(), base: m.values.len(), paused: m.awaiting, pc: m.resume_pc, result: result }
+    canonical_enter_gc(m, call, f, args)
+}
+// GC flattening uses up to 16 core results. Retain the exact signature
+// across both nested imports and suspended continuations.
+pub fn canonical_enter_gc(m: &mut VM, call: &mut Boundary, f: usize, args: &[Value]) -> Result<CanonicalStep, Error> {
+    if !m.suspend || f >= m.funcs.len() { return Err(Error.State) }
+    let sig = m.signatures[m.funcs[f].sig]
+    if sig.params.len() != args.len() || sig.results.len() > 16 { return Err(Error.Signature) }
+    call = Boundary { depth: m.frames.len(), base: m.values.len(), paused: m.awaiting, pc: m.resume_pc, sig: m.funcs[f].sig }
     for i, v in args {
         if !value_fits(m, v, sig.params[i]) { return Err(Error.Signature) }
         push_slot(m, slot(v))?
@@ -105,13 +116,17 @@ pub fn canonical_reply(m: &mut VM, call: &Boundary, result: Value) -> Result<Can
         m.awaiting = 0
         return step(m, m.resume_pc, call)
     }
+    if result.kind == VOID { return canonical_reply_values(m, call, &[]) }
+    canonical_reply_values(m, call, &[result])
+}
+pub fn canonical_reply_values(m: &mut VM, call: &Boundary, results: &[Value]) -> Result<CanonicalStep, Error> {
+    if !m.suspend || m.awaiting == 0 || m.awaiting > m.funcs.len() { return Err(Error.State) }
     let ty = m.signatures[m.funcs[m.awaiting - 1].sig]
-    if ty.results.len() == 0 {
-        if result.kind != VOID { return Err(Error.Signature) }
-    } else {
-        if ty.results.len() != 1 || !value_fits(m, result, ty.results[0]) { return Err(Error.Signature) }
-        push_slot(m, slot(result))?
+    if ty.results.len() != results.len() { return Err(Error.Signature) }
+    for i, v in results {
+        if !value_fits(m, v, ty.results[i]) { return Err(Error.Signature) }
     }
+    for v in results { push_slot(m, slot(v))? }
     m.awaiting = 0
     step(m, m.resume_pc, call)
 }

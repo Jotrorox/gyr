@@ -1,0 +1,44 @@
+use wasm
+
+// A canonical image owns the provenance of each GC-backed subvalue.
+// Pointers into the VM do not enter the public canonical bytes.
+struct GcSource { offset: u32, ty: u16, kind: u8, encoding: u8, bits: u64 }
+fn gc_save_sources(r: &mut Runtime, x: &Image) -> Result<(), wasm.Error> {
+    let n = 16 * x.sources.len() + 4
+    if n > MAX_IO - r.saved.len() { return Err(wasm.Error.Limit) }
+    var at = r.saved.len()
+    for _ in 0..n { r.saved.push(0) }
+    for source in x.sources {
+        put(&mut r.saved, at, 4, source.offset as usize)
+        put(&mut r.saved, at + 4, 2, source.ty as usize)
+        r.saved[at + 6] = source.kind
+        r.saved[at + 7] = source.encoding
+        put(&mut r.saved, at + 8, 8, source.bits as usize)
+        at += 16
+    }
+    put(&mut r.saved, at, 4, x.sources.len())
+    Ok(())
+}
+fn gc_restore_sources(r: &Runtime, x: &mut Image, start: usize) -> usize {
+    x.sources.clear()
+    if start < 4 { return start }
+    let count = get(&r.saved, start - 4, 4)
+    let base = start - 4 - 16 * count
+    for i in 0..count {
+        let at = base + 16 * i
+        x.sources.push(GcSource { offset: get(&r.saved, at, 4) as u32, ty: get(&r.saved, at + 4, 2) as u16,
+            kind: r.saved[at + 6], encoding: r.saved[at + 7], bits: get(&r.saved, at + 8, 8) as u64 })
+    }
+    base
+}
+fn gc_source(vm: &wasm.VM, g: &Graph, x: &Image, at: usize, ty: usize, encoding: u8, kind: u8) -> Option<wasm.Value> {
+    let shape = g.shapes[ty]
+    for s in x.sources {
+        if s.offset as usize != at || (shape.has_text && s.encoding != encoding) { continue }
+        let v = wasm.Value { bits: s.bits, kind: s.kind, hi: 0 }
+        if !wasm.gc_is(vm, v, kind) { continue }
+        var budget = LINK_LIMIT
+        if same_end_type(g, ty, s.ty as usize, 0, &mut budget).is_ok() { return Some(v) }
+    }
+    None
+}

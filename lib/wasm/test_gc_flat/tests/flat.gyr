@@ -1,0 +1,104 @@
+use wasm
+use wasm.wasi
+use str
+
+const FLAT: [u8] = comptime io.read_bytes("flat.wasm")
+const BRIDGE: [u8] = comptime io.read_bytes("bridge.wasm")
+const SPILL: [u8] = comptime io.read_bytes("spill.wasm")
+const COMPACT: [u8] = comptime io.read_bytes("compact.wasm")
+
+fn invoke(bytes: &[u8], name: &[u8], input: &[u8], expected: &[u8]) -> Result<(), wasm.Error> {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, bytes, &wasm.DEFAULT_LIMITS, &deps, "", name, input, &mut out)?
+    assert(str.eq(&out, expected))
+    Ok(())
+}
+#[test]
+fn flat_products_and_post_return() {
+    let v = "\x01\0\0\0*\0\0\0\x18\0\0\0\x02\0\0\0\0\0\0\0\0\0\0\0hi"
+    invoke(&FLAT, "echo", v, v).unwrap()
+}
+#[test]
+fn packed_enum_and_flags() {
+    let v = "\x08\0\0\0\x01\0\0\0\x01\0\0\x01*\0\0\0"
+    invoke(&FLAT, "rows", v, v).unwrap()
+}
+#[test]
+fn fixed_list_length() {
+    invoke(&FLAT, "fixed", "Gyr!", "Gyr!").unwrap()
+    assert(invoke(&FLAT, "wrong", "", "") == Err(wasm.Error.Invalid))
+}
+#[test]
+fn preserve_array_identity() {
+    let arg = ")\0\0\0\x0c\0\0\0\x01\0\0\0x\0"
+    invoke(&BRIDGE, "run", arg, "*\0\0\0").unwrap()
+}
+#[test]
+fn spill_product_into_single_field_tuple() {
+    let v = "abcdefghijklmnopq"
+    invoke(&SPILL, "echo", v, v).unwrap()
+}
+#[test]
+fn synthesize_compact_arrays() {
+    let latin = "\x08\0\0\0\x02\0\0\0ü"
+    let wide = "\x08\0\0\0\x04\0\0\0🌍"
+    invoke(&COMPACT, "echo", latin, latin).unwrap()
+    invoke(&COMPACT, "echo", wide, wide).unwrap()
+}
+
+const BORROW: [u8] = comptime io.read_bytes("borrow.wasm")
+const INVALID: [u8] = comptime io.read_bytes("invalid.wasm")
+const VARIANT: [u8] = comptime io.read_bytes("variant.wasm")
+#[test]
+fn local_borrow_uses_representation() {
+    invoke(&BORROW, "run", "", "*\0\0\0\x01\0\0\0").unwrap()
+}
+#[test]
+fn immutable_storage_contract() {
+    assert(invoke(&INVALID, "badflags", "", "") == Err(wasm.Error.Invalid))
+    assert(invoke(&INVALID, "badbool", "", "") == Err(wasm.Error.Invalid))
+    assert(invoke(&INVALID, "badmut", "", "") == Err(wasm.Error.Signature))
+    assert(invoke(&INVALID, "badnull", "", "") == Err(wasm.Error.Signature))
+}
+#[test]
+fn typed_variant() {
+    let v = b"\x01\x00\xff\xff"
+    invoke(&VARIANT, "echo", v, v).unwrap()
+}
+const ASYNC: [u8] = comptime io.read_bytes("async.wasm")
+#[test]
+fn asynchronous_product_cell() {
+    let v = "\x08\0\0\0\x02\0\0\0ok"
+    invoke(&ASYNC, "test", v, "*\0\0\0").unwrap()
+}
+const STARTS: [u8] = comptime io.read_bytes("starts.wasm")
+fn answer(values: &wasi.ComponentValues) -> Result<(), wasm.Error> {
+    assert(str.eq(wasi.exported_value(values, "", "answer")?, "*\0\0\0"))
+    Ok(())
+}
+#[test]
+fn start_value_identity() {
+    var c = wasi.create()
+    let deps: [wasi.Component; ..1] = []
+    let args: [wasi.ComponentValue; ..1] = []
+    wasi.start_component(&mut c, &STARTS, &wasm.DEFAULT_LIMITS, &deps, &args, answer).unwrap()
+}
+
+#[test]
+fn linear_borrow_uses_representation() {
+    // Drop gc only on the provider's read lift. The client still uses
+    // a boxed handle while the provider receives the entire i64.
+    assert(str.eq(&BORROW[207..216], "\x08\x07\x01\0\0\x03\x01\x08\x04"))
+    var bytes: [u8; >..] = []
+    bytes.extend(&BORROW[0..207])
+    bytes.extend("\x08\x06\x01\0\0\x03\0\x04")
+    bytes.extend(&BORROW[216..BORROW.len()])
+    invoke(&bytes, "run", "", "*\0\0\0\x01\0\0\0").unwrap()
+}
+const BAD_BORROW: [u8] = comptime io.read_bytes("badborrow.wasm")
+#[test]
+fn borrow_cannot_escape() {
+    assert(invoke(&BAD_BORROW, "bad", "", "") == Err(wasm.Error.Invalid))
+}

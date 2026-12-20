@@ -30,9 +30,9 @@ fn core_composite(r: &mut Cursor) -> Result<usize, wasm.Error> {
     Ok(at)
 }
 fn gc_kind(tag: u8, field: bool) -> u8 {
-    if tag == 0x73 || tag == 0x70 { return wasm.ARRAYREF }
-    if tag == 0x72 || tag == 0x6f || variant(tag) { return wasm.STRUCTREF }
-    if tag == 0x68 || tag == 0x69 || (tag >= 0x64 && tag <= 0x66) { return wasm.EXTERNREF }
+    if tag == 0x73 || tag == 0x70 || tag == 0x67 { return wasm.ARRAYREF }
+    if tag == 0x40 || tag == 0x43 || tag == 0x72 || tag == 0x6f || variant(tag) { return wasm.STRUCTREF }
+    if tag == 0x68 || tag == 0x69 || tag == 0x64 { return wasm.EXTERNREF }
     if field && tag >= 0x7d { return 0x78 }
     if field && tag >= 0x7b { return 0x77 }
     if tag == 0x78 || tag == 0x77 { return wasm.I64 }
@@ -45,7 +45,7 @@ fn gc_declaration(g: &Plan, r: &mut Cursor, t: Link, ty: usize, depth: usize, bu
     if depth >= 32 || budget == 0 { return Err(wasm.Error.Limit) }
     budget -= 1
     let s = g.shapes[ty]
-    let expected = gc_kind(s.tag, depth > 0)
+    let expected = if s.tag == 0x65 || s.tag == 0x66 { wasm.EXTERNREF } else { gc_kind(s.tag, depth > 0) }
     let k = octet(r)?
     if k == expected && s.tag == 0x73 && t.encoding == 2 { return Ok(expected) }
     if k == expected && k != wasm.STRUCTREF && k != wasm.ARRAYREF { return Ok(expected) }
@@ -98,62 +98,51 @@ fn gc_signature(g: &Plan, b: &[u8], t: Link) -> Result<P2Sig, wasm.Error> {
 // Validate the guest type tree separately from the value traversal.
 // Empty arrays and inactive cases must satisfy the contract too.
 #[recursive(max_depth = 40)]
-fn gc_check(vm: &mut wasm.VM, g: &Graph, ty: usize, kind: u8, encoding: u8, depth: usize, budget: &mut usize) -> Result<(), wasm.Error> {
+fn gc_validate(vm: &mut wasm.VM, g: &Graph, ty: usize, kind: u8, encoding: u8, depth: usize, budget: &mut usize, draft: bool, local: usize) -> Result<(), wasm.Error> {
     if depth >= 32 || budget == 0 { return Err(wasm.Error.Limit) }
     budget -= 1
     let s = g.shapes[ty]
-    let k = gc_kind(s.tag, depth > 0)
+    var k = gc_kind(s.tag, depth > 0)
+    if !draft && (s.tag == 0x65 || s.tag == 0x66) { k = wasm.EXTERNREF }
+    if draft && s.tag == 0x68 && local != NONE && g.resources[s.result].scope == local { k = g.resources[s.result].rep }
+    if draft && depth != 0 && (s.tag == 0x6d || s.tag == 0x6e) { k = gc_packed(g.layouts[ty].size) }
+    if draft && (k == wasm.STRUCTREF || k == wasm.ARRAYREF || k == wasm.EXTERNREF) && kind & 128 == 0 { return Err(wasm.Error.Signature) }
+    if draft && (k == wasm.STRUCTREF || k == wasm.ARRAYREF) {
+        if !(s.tag == 0x73 && encoding == 2) {
+            wasm.gc_storage_type(vm, kind, if variant(s.tag) { s.end - s.start } else { 0 })?
+        }
+    }
     if k == wasm.ARRAYREF {
-        if s.tag == 0x73 && encoding == 2 && (kind & 127) == wasm.ARRAYREF { return Ok(()) }
+        if s.tag == 0x73 && encoding == 2 {
+            if kind & 127 == wasm.ARRAYREF { return Ok(()) }
+            if draft { return Err(wasm.Error.Signature) }
+        }
         let (form, _) = wasm.gc_shape(vm, kind)?
         if form != 0x5e { return Err(wasm.Error.Signature) }
         let field = wasm.gc_field(vm, kind, 0)?
         if s.tag == 0x73 {
             if field != if encoding == 1 { 0x77 } else { 0x78 } { return Err(wasm.Error.Signature) }
-        } else { gc_check(vm, g, g.parts[s.start], field, encoding, depth + 1, budget)? }
+        } else { gc_validate(vm, g, g.parts[s.start], field, encoding, depth + 1, budget, draft, local)? }
     } else if k == wasm.STRUCTREF {
         let (form, n) = wasm.gc_shape(vm, kind)?
         if form != 0x5f { return Err(wasm.Error.Signature) }
         if variant(s.tag) {
-            if n == 0 { return Ok(()) }
+            if n == 0 && !draft { return Ok(()) }
             let width = discriminant(s.end - s.start)
             if n != 1 || wasm.gc_field(vm, kind, 0)? != if width == 1 { 0x78 } else if width == 2 { 0x77 } else { wasm.I32 } { return Err(wasm.Error.Signature) }
             for i in s.start..s.end {
                 let child = wasm.gc_case(vm, kind, i - s.start)?
                 let (_, size) = wasm.gc_shape(vm, child)?
                 if size != if g.parts[i] == NONE { 1 } else { 2 } { return Err(wasm.Error.Signature) }
-                if size == 2 { gc_check(vm, g, g.parts[i], wasm.gc_field(vm, child, 1)?, encoding, depth + 1, budget)? }
+                if size == 2 { gc_validate(vm, g, g.parts[i], wasm.gc_field(vm, child, 1)?, encoding, depth + 1, budget, draft, local)? }
             }
         } else {
             if n != s.end - s.start { return Err(wasm.Error.Signature) }
-            for i in 0..n { gc_check(vm, g, g.parts[s.start + i], wasm.gc_field(vm, kind, i)?, encoding, depth + 1, budget)? }
+            for i in 0..n { gc_validate(vm, g, g.parts[s.start + i], wasm.gc_field(vm, kind, i)?, encoding, depth + 1, budget, draft, local)? }
         }
     } else if (if k == wasm.EXTERNREF { kind & 127 } else { kind }) != k { return Err(wasm.Error.Signature) }
     Ok(())
 }
-fn check_gc_func(vm: &mut wasm.VM, g: &Graph, t: Link, f: usize) -> Result<(), wasm.Error> {
-    var budget = LINK_LIMIT
-    let (params, results) = wasm.gc_arity(vm, f)?
-    if t.op == 9 {
-        if t.ty != NONE { gc_check(vm, g, t.ty, wasm.gc_param(vm, f, 0)?, t.encoding, 0, &mut budget)? }
-        return Ok(())
-    }
-    let s = g.shapes[t.ty]
-    if params != s.end - s.start { return Err(wasm.Error.Signature) }
-    for i in 0..params {
-        let param = wasm.gc_param(vm, f, i)?
-        gc_check(vm, g, g.parts[s.start + i], param, t.encoding, 0, &mut budget)?
-    }
-    if !t.is_async {
-        if results != if s.result == NONE { 0 } else { 1 } { return Err(wasm.Error.Signature) }
-        if results != 0 {
-            let result = wasm.gc_result(vm, f, 0)?
-            gc_check(vm, g, s.result, result, t.encoding, 0, &mut budget)?
-        }
-    }
-    Ok(())
-}
-
 fn match_gc_wire(vm: &wasm.VM, g: &Graph, index: usize, f: usize) -> Result<(), wasm.Error> {
     if index >= g.maps.len() { return Err(wasm.Error.Signature) }
     let n = g.maps[index].depth + 1
@@ -166,3 +155,12 @@ fn match_gc_wire(vm: &wasm.VM, g: &Graph, index: usize, f: usize) -> Result<(), 
     }
     wasm.gc_match(vm, f, g.bytes, &groups[0..n])
 }
+
+fn gc_check(vm: &mut wasm.VM, g: &Graph, ty: usize, kind: u8, encoding: u8, depth: usize, budget: &mut usize) -> Result<(), wasm.Error> {
+    // Buffer mutability and outer nullability are checked by the
+    // intrinsic. Nested references in storage are always non-null.
+    let k = gc_kind(g.shapes[ty].tag, false)
+    let storage = if k == wasm.STRUCTREF || k == wasm.ARRAYREF || k == wasm.EXTERNREF { kind | 128 } else { kind }
+    gc_validate(vm, g, ty, storage, encoding, depth, budget, true, NONE)
+}
+fn gc_packed(size: usize) -> u8 { if size == 1 { 0x78 } else if size == 2 { 0x77 } else { wasm.I32 } }

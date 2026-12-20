@@ -1,8 +1,8 @@
 // Memory layouts and flattened core signatures for the wasm32 and memory64
 // canonical ABI. Retain at most 17 slots: wider tuples go through memory.
 use wasm
-struct Abi { size: usize, align: usize, offset: usize, flat: [u8; ..17] }
-const ABI_EMPTY: Abi = Abi { size: 0, align: 1, offset: 0, flat: [] }
+struct Abi { scope: usize, size: usize, align: usize, offset: usize, flat: [u8; ..17] }
+const ABI_EMPTY: Abi = Abi { scope: NONE, size: 0, align: 1, offset: 0, flat: [] }
 fn aligned(n: usize, a: usize) -> usize { (n + a - 1) & (0 -% a) }
 fn variant(t: u8) -> bool { t == 0x71 || t == 0x6a || t == 0x6b }
 fn discriminant(n: usize) -> usize { if n <= 256 { 1 } else if n <= 65536 { 2 } else { 4 } }
@@ -11,12 +11,22 @@ fn join_flat(x: u8, y: u8) -> u8 {
     if (x == wasm.I32 || x == wasm.F32) && (y == wasm.I32 || y == wasm.F32) { return wasm.I32 }
     wasm.I64
 }
-fn abi_layout(g: &Plan, layouts: &[Abi], s: Shape, wide: bool) -> Result<Abi, wasm.Error> {
-    let tag = s.tag
+fn abi_layout(g: &Plan, layouts: &[Abi], s: Shape, wide: bool, scope: usize) -> Result<Abi, wasm.Error> {
+    // At a resource's implementation a lowered borrow carries the
+    // representation. The host image always carries a transfer index.
+    let tag: u8 = if scope != NONE && s.tag == 0x68 && g.resources[s.result].scope == scope && g.resources[s.result].rep == wasm.I64 { 0x77 } else { s.tag }
     var l = ABI_EMPTY
     if tag == 0x41 || tag == 0x42 || tag == 0x3f { return Ok(l) }
     let n = s.end - s.start
-    if tag == 0x73 || tag == 0x70 {
+    if tag == 0x67 {
+        let item = layouts[g.parts[s.start]]
+        if item.size == 0 || s.result > MAX_IO / item.size { return Err(wasm.Error.Limit) }
+        l.align = item.align
+        l.size = item.size * s.result
+        for _ in 0..s.result.min(17) {
+            for t in item.flat { if l.flat.len() == 17 { break }; l.flat.push(t) }
+        }
+    } else if tag == 0x73 || tag == 0x70 {
         l.align = if wide { 8 } else { 4 }
         l.size = 2 * l.align
         l.flat.push(address_kind(wide))
@@ -73,8 +83,8 @@ fn abi_sig(shapes: &[Shape], layouts: &[Abi], ty: usize, lower: bool, wide: bool
 
 // A canonical tuple or result with UTF-8 strings and image-relative offsets.
 // No guest pointer survives a transition into the next allocator.
-struct Image { data: [u8; >..<], flat: [wasm.Value; ..wasm.MAX_PARAMS], lower: bool, scope: usize }
-fn blank() -> Image { Image { data: [], flat: [], lower: false, scope: NONE } }
+struct Image { sources: [GcSource; ..4096], draft: bool, data: [u8; >..<], flat: [wasm.Value; ..wasm.MAX_PARAMS], lower: bool, scope: usize }
+fn blank() -> Image { Image { sources: [], draft: false, data: [], flat: [], lower: false, scope: NONE } }
 fn reserve_image(x: &mut Image, n: usize, align: usize) -> Result<usize, wasm.Error> {
     let pos = aligned(x.data.len(), align)
     if pos + n > MAX_IO { return Err(wasm.Error.Limit) }
@@ -140,7 +150,7 @@ fn convert(c: &mut Context, p: &Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Ru
     p2_spend(c, 1)?
     let s = g.shapes[ty]
     let l = g.layouts[ty]
-    let layouts = guest_layouts(g, p.wide)
+    let layouts = if x.lower && s.borrowed { lower_layouts(g, p.wide, x.scope) } else { guest_layouts(g, p.wide) }
     let native = layouts[ty]
     let t = s.tag
     p2_check(&x.data, host, l.size)?
@@ -171,6 +181,12 @@ fn convert(c: &mut Context, p: &Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Ru
         if key != NONE { convert(c, p, vm, g, r, x, key, host + l.offset, ptr_plus(guest, native.offset), slot + 1, depth + 1)? }
     } else if t == 0x73 {
         _ = abi_pair(c, p, vm, x, host, guest, slot, ABI_EMPTY, ABI_EMPTY, true)?
+    } else if t == 0x67 {
+        let key = g.parts[s.start]
+        let item = g.layouts[key]
+        for j in 0..s.result {
+            convert(c, p, vm, g, r, x, key, host + j * item.size, ptr_plus(guest, j * layouts[key].size), slot + j * item.flat.len(), depth + 1)?
+        }
     } else if t == 0x70 {
         let key = g.parts[s.start]
         let item = g.layouts[key]
@@ -186,7 +202,7 @@ fn convert(c: &mut Context, p: &Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Ru
         if x.lower {
             if t == 0x7e && v >= 128 { v |= 0xffffff00 }
             if t == 0x7c && v >= 32768 { v |= 0xffff0000 }
-            _ = abi_word(p, vm, x, guest, slot, l.size, v)?
+            _ = abi_word(p, vm, x, guest, slot, native.size, v)?
         } else { put(&mut x.data, host, l.size, v) }
     }
     Ok(())

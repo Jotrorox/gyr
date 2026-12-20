@@ -97,24 +97,58 @@ fn end_borrows(r: &mut Runtime) -> Result<(), wasm.Error> {
     Ok(())
 }
 
-fn resource_call(g: &Graph, r: &mut Runtime, target: Link, v: usize) -> Result<(wasm.Value, Option<usize>), wasm.Error> {
+fn resource_call(vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, target: Link, arg: wasm.Value) -> Result<(wasm.Value, Option<usize>), wasm.Error> {
     let id = target.resource_id
     if id >= g.resources.len() || target.scope == NONE { return Err(wasm.Error.Invalid) }
     let def = g.resources[id]
     if def.scope == NONE || (target.resource != 3 && def.scope != target.scope) { return Err(wasm.Error.Host) }
     if target.resource == 2 {
-        let n = guest_add(r, GuestHandle { kind: OWNED, scope: target.scope, id: id, rep: v, ..EMPTY_HANDLE })?
+        if def.rep == (wasm.ANYREF | 128) { wasm.gc_resource_root(vm, arg, true)? }
+        let n = guest_add(r, GuestHandle { kind: OWNED, scope: target.scope, id: id, rep: arg.bits as usize, ..EMPTY_HANDLE })?
+        if target.gc { return Ok((gc_box(r, target.scope, id, n)?, None)) }
         return Ok((wasm.i32_value(n as i32), None))
     }
+    let v = if target.gc { gc_unbox(r, target.scope, id, arg)? } else { arg.bits as usize }
     let i = guest_slot(r, v, id, target.scope)?
     let h = r.handles[i]
-    let rep = wasm.i32_value(h.rep as i32)
+    let rep = wasm.Value { kind: def.rep, bits: h.rep as u64, hi: 0 }
     if target.resource == 4 { return Ok((rep, None)) }
     if target.resource != 3 { return Err(wasm.Error.Invalid) }
     if h.lends != 0 { return Err(wasm.Error.Host) }
     // Invalidate before invoking guest code, including a destructor
     // which traps. Dropping a borrow never destroys its owner's object.
     r.handles[i].kind = 0
+    if h.kind == OWNED && def.rep == (wasm.ANYREF | 128) { wasm.gc_resource_root(vm, rep, false)? }
     if h.kind == OWNED && def.dtor != NONE { return Ok((rep, Some(def.dtor))) }
     Ok((wasm.UNIT, None))
+}
+
+fn resource_signature(def: ResourceDef, t: Link) -> Result<P2Sig, wasm.Error> {
+    let handle = if t.gc { wasm.EXTERNREF } else { wasm.I32 }
+    let rep = def.rep & 127
+    let param = if t.resource == 2 { rep } else { handle }
+    let result = if t.resource == 2 { handle } else if t.resource == 4 { rep } else { wasm.VOID }
+    Ok(P2Sig { params: [param], result: result })
+}
+
+fn check_resource_import(vm: &wasm.VM, def: ResourceDef, t: Link, f: usize) -> Result<(), wasm.Error> {
+    let handle = if t.gc { wasm.EXTERNREF | 128 } else { wasm.I32 }
+    let param = if t.resource == 2 { def.rep } else { handle }
+    if wasm.gc_param(vm, f, 0)? != param { return Err(wasm.Error.Signature) }
+    if t.resource != 3 && wasm.gc_result(vm, f, 0)? != if t.resource == 2 { handle } else { def.rep } { return Err(wasm.Error.Signature) }
+    Ok(())
+}
+
+// The component table never reuses a handle. The scope and type tags
+// keep unrelated resources, error contexts and raw externrefs disjoint.
+fn gc_box(r: &Runtime, scope: usize, id: usize, v: usize) -> Result<wasm.Value, wasm.Error> {
+    if scope >= LINK_LIMIT || (id != NONE && id >= LINK_LIMIT) || v == 0 || v >= 0x1000000 { return Err(wasm.Error.Host) }
+    if id == NONE { _ = context_index(r, scope, v)? } else if v > GUEST_BASE { _ = guest_slot(r, v, id, scope)? }
+    let key = if id == NONE { 65535 } else { id }
+    Ok(wasm.externref(0x3000000000000000 | ((scope as u64) << 40) | ((key as u64) << 24) | (v as u64)))
+}
+fn gc_unbox(r: &Runtime, scope: usize, id: usize, value: wasm.Value) -> Result<usize, wasm.Error> {
+    let v = (value.bits & 0xffffff) as usize
+    if (value.kind & 127) != wasm.EXTERNREF || value.hi != 0 || gc_box(r, scope, id, v)?.bits != value.bits { return Err(wasm.Error.Host) }
+    Ok(v)
 }

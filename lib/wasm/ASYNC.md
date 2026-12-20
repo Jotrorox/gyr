@@ -1,8 +1,8 @@
 # Asynchronous component calls
 
-The wasm32 component host drives asynchronous calls cooperatively. A Gyr
-call stays on the calling thread until its result is available or execution
-fails. Inside the graph, guests can yield, run other work, wait for an
+The component host schedules asynchronous tasks cooperatively. The calling
+thread waits for a result or an error. Explicit [shared-everything
+workers](THREADS.md#component-workers) can execute guest code in parallel. Inside the graph, guests can yield, run other work, wait for an
 event and resume. This uses the [Component Model canonical ABI](https://github.com/WebAssembly/component-model/blob/main/design/mvp/CanonicalABI.md).
 [Preview 1 native workers](THREADS.md) use a separate API.
 
@@ -81,15 +81,17 @@ retains issued waitable indices to reject stale handles. The
 [component graph](GRAPH.md#bounds-and-tests) and [stream](STREAMS.md)
 limits also apply. An adapter uses the address width of its selected
 memory. This applies to stream buffers, error contexts, waitable events
-and indirect results. [GC adapters](GC.md) can return a typed reference
-directly or through `task.return`.
+and indirect results. [GC adapters](GC.md) use typed result cells for
+async lowering, flattened values for `task.return` and three core results
+for waitable-set events. These paths need no linear memory.
 
 Run the regressions with the following command.
 
 ```sh
 build/gyr test --locked --until 60s lib/wasm/test_async/tests \
     lib/wasm/test_async_lower/tests lib/wasm/test_tasks/tests \
-    lib/wasm/test_streams/tests lib/wasm/test_values/tests lib/wasm/test_spawn/tests
+    lib/wasm/test_streams/tests lib/wasm/test_values/tests lib/wasm/test_spawn/tests \
+    lib/wasm/test_lanes/tests lib/wasm/test_gc_async/tests
 ```
 
 Each binary fixture has a WAT source beside it. From a fixture directory,

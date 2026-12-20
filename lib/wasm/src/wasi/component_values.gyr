@@ -20,21 +20,26 @@ fn take_argument(g: &mut Plan, scope: usize, r: &mut Cursor, k: u8) -> Result<us
     Ok(g.maps[i].index)
 }
 
-struct StartImages { spans: &[Span], bytes: &[u8] }
+struct StartValue { image: Span, refs: Span }
+struct StartImages { spans: &[StartValue], bytes: &[u8], refs: &[GcSource] }
 fn ignore_starts(images: StartImages) -> Result<(), wasm.Error> { Ok(()) }
-struct StartBank { spans: [Span; >..], bytes: [u8; >..] }
+struct StartBank { spans: [StartValue; >..], bytes: [u8; >..], refs: [GcSource; >..] }
 fn source_image(g: &Graph, bank: StartImages, id: usize) -> Result<&[u8], wasm.Error> {
     let src = g.values[id]
     if src.result == NONE { return Ok(part(g.bytes, src.host)) }
     if src.result >= bank.spans.len() { return Err(wasm.Error.Invalid) }
-    Ok(part(bank.bytes, bank.spans[src.result]))
+    Ok(part(bank.bytes, bank.spans[src.result].image))
 }
 
 // Build one aligned tuple from independently rooted result images. Strings
 // and lists contain offsets relative to their original image, including
 // those nested inside lists and variants. Rebase only the active payload.
-#[recursive(max_depth = 40)]
 fn copy_value(c: &mut Context, g: &Graph, x: &mut Image, src: &[u8], ty: usize, at: usize, dst: usize, depth: usize) -> Result<(), wasm.Error> {
+    var next: usize = 0
+    copy_subvalue(c, g, x, src, &[], &mut next, ty, at, dst, depth)
+}
+#[recursive(max_depth = 40)]
+fn copy_subvalue(c: &mut Context, g: &Graph, x: &mut Image, src: &[u8], refs: &[GcSource], next: &mut usize, ty: usize, at: usize, dst: usize, depth: usize) -> Result<(), wasm.Error> {
     if depth >= 32 { return Err(wasm.Error.Limit) }
     p2_spend(c, 1)?
     let shape = g.shapes[ty]
@@ -42,12 +47,19 @@ fn copy_value(c: &mut Context, g: &Graph, x: &mut Image, src: &[u8], ty: usize, 
     p2_check(src, at, l.size)?
     p2_check(&x.data, dst, l.size)?
     let t = shape.tag
+    // Rebase source references in the same depth-first order as the
+    // corresponding immutable objects in the captured result.
+    if next < refs.len() && refs[next].offset as usize == at && g.shapes[refs[next].ty as usize].tag == t {
+        if x.sources.len() == 4096 { return Err(wasm.Error.Limit) }
+        x.sources.push(GcSource { offset: dst as u32, ty: ty as u16, ..refs[next] })
+        next += 1
+    }
     if t == 0x72 || t == 0x6f {
         var offset: usize = 0
         for i in shape.start..shape.end {
             let item = g.parts[i]
             offset = aligned(offset, g.layouts[item].align)
-            copy_value(c, g, x, src, item, at + offset, dst + offset, depth + 1)?
+            copy_subvalue(c, g, x, src, refs, next, item, at + offset, dst + offset, depth + 1)?
             offset += g.layouts[item].size
         }
     } else if variant(t) {
@@ -57,7 +69,13 @@ fn copy_value(c: &mut Context, g: &Graph, x: &mut Image, src: &[u8], ty: usize, 
         if tag >= n { return Err(wasm.Error.Invalid) }
         put(&mut x.data, dst, width, tag)
         let item = g.parts[shape.start + tag]
-        if item != NONE { copy_value(c, g, x, src, item, at + l.offset, dst + l.offset, depth + 1)? }
+        if item != NONE { copy_subvalue(c, g, x, src, refs, next, item, at + l.offset, dst + l.offset, depth + 1)? }
+    } else if t == 0x67 {
+        let child = g.parts[shape.start]
+        for i in 0..shape.result {
+            let offset = i * g.layouts[child].size
+            copy_subvalue(c, g, x, src, refs, next, child, at + offset, dst + offset, depth + 1)?
+        }
     } else if t == 0x70 || t == 0x73 {
         let start = get(src, at, 4)
         let count = get(src, at + 4, 4)
@@ -78,7 +96,7 @@ fn copy_value(c: &mut Context, g: &Graph, x: &mut Image, src: &[u8], ty: usize, 
             pos = reserve_image(x, size, element.align)?
             for j in 0..count {
                 let offset = j * element.size
-                copy_value(c, g, x, src, item, start + offset, pos + offset, depth + 1)?
+                copy_subvalue(c, g, x, src, refs, next, item, start + offset, pos + offset, depth + 1)?
             }
         }
         put(&mut x.data, dst, 4, pos)
@@ -101,17 +119,27 @@ fn start_tuple(c: &mut Context, g: &Graph, bank: StartImages, s: Start, x: &mut 
         let arg = g.parts[sig.start + i]
         let l = g.layouts[arg]
         offset = aligned(offset, l.align)
-        let image = source_image(g, bank, g.operands[s.args + i])?
-        copy_value(c, g, x, image, arg, 0, offset, 0)?
+        let source = g.operands[s.args + i]
+        let image = source_image(g, bank, source)?
+        let id = g.values[source].result
+        let span = if id == NONE { EMPTY } else { bank.spans[id].refs }
+        var next: usize = 0
+        copy_subvalue(c, g, x, image, &bank.refs[span.start..span.end], &mut next, arg, 0, offset, 0)?
+        if next != span.end - span.start { return Err(wasm.Error.Invalid) }
         offset += l.size
     }
     Ok(())
 }
-fn store_result(bank: &mut StartBank, result: &[u8]) -> Result<(), wasm.Error> {
+fn store_result(bank: &mut StartBank, vm: &mut wasm.VM, x: &Image) -> Result<(), wasm.Error> {
     let start = bank.bytes.len()
-    if result.len() > MAX_IO - start { return Err(wasm.Error.Limit) }
-    bank.bytes.extend(result)
-    bank.spans.push(Span { start: start, end: bank.bytes.len() })
+    let refs = bank.refs.len()
+    if x.data.len() + start + 16 * (refs + x.sources.len()) > MAX_IO { return Err(wasm.Error.Limit) }
+    bank.bytes.extend(&x.data)
+    for s in x.sources {
+        wasm.gc_pin(vm, wasm.Value { bits: s.bits, kind: s.kind, hi: 0 })
+        bank.refs.push(s)
+    }
+    bank.spans.push(StartValue { image: Span { start: start, end: bank.bytes.len() }, refs: Span { start: refs, end: bank.refs.len() } })
     Ok(())
 }
 

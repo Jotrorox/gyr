@@ -37,7 +37,14 @@ pub fn gc_numeric(m: &VM, value: Value) -> Result<&[u8], Error> {
 // on recursive group identity, nullability, mutability and subtyping.
 // Reuse the core reader and the linker's cross-store type comparison.
 pub fn gc_match(m: &VM, f: usize, binary: &[u8], groups: &[usize]) -> Result<(), Error> {
-    if groups.len() == 0 || f >= m.funcs.len() { return Err(Error.Signature) }
+    if f >= m.funcs.len() { return Err(Error.Signature) }
+    match_declared(m, m.funcs[f].sig, binary, groups, true)
+}
+pub fn gc_match_array(m: &VM, kind: u8, binary: &[u8], groups: &[usize]) -> Result<(), Error> {
+    match_declared(m, gc_signature(m, kind)?, binary, groups, false)
+}
+fn match_declared(m: &VM, index: usize, binary: &[u8], groups: &[usize], subtypes: bool) -> Result<(), Error> {
+    if groups.len() == 0 || groups.len() > 65536 { return Err(Error.Signature) }
     var declarations = create()
     let last = groups.len() - 1
     while declarations.signatures.len() <= last {
@@ -56,7 +63,8 @@ pub fn gc_match(m: &VM, f: usize, binary: &[u8], groups: &[usize]) -> Result<(),
     }
     let imports = view(m)
     var actual = last
-    while !same_heap(&declarations, actual, &imports, m.funcs[f].sig) {
+    while !same_heap(&declarations, actual, &imports, index) {
+        if !subtypes { return Err(Error.Signature) }
         let parent = declarations.signatures[actual].parent
         if parent == 0 { return Err(Error.Signature) }
         actual = declarations.ref_types[heap_index(parent)]

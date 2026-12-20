@@ -1,0 +1,105 @@
+// Canonical operations may retain a guest object after the invoking
+// stack has unwound. At the next call move these roots into the normal
+// temporary root set. At close retain just the still-pending operations.
+pub fn gc_resume_buffers(m: &mut VM) {
+    for i, o in m.heap.objects {
+        if o.held {
+            m.heap.objects[i].temporary = true
+            m.heap.objects[i].held = false
+        }
+    }
+}
+pub fn gc_hold_buffer(m: &mut VM, v: Value) {
+    let i = object_index(m, v.bits)
+    if i != OBJECT_LIMIT { m.heap.objects[i].held = true }
+}
+pub fn gc_hold_pause(m: &mut VM, pool: &StackPool, pause: Pause) {
+    var head = pause.top
+    for _ in 0..pause.values {
+        if head == 0 || head > pool.cells.len() { return }
+        let cell = pool.cells[head - 1]
+        let i = object_index(m, cell.a as u64)
+        if i != OBJECT_LIMIT { m.heap.objects[i].held = true }
+        head = cell.next
+    }
+}
+
+// Buffers are final singleton types. A read writes a nullable field,
+// while a write reads an immutable, non-nullable field.
+pub fn gc_buffer_field(m: &VM, kind: u8, array: bool, writable: bool) -> Result<u8, Error> {
+    let s = m.signatures[gc_signature(m, kind)?]
+    if nullable(kind) || s.is_shared || !s.sealed || s.parent != 0 || s.group_size != 1 || s.params.len() != 1 { return Err(Error.Signature) }
+    if (s.form == ARRAY_TYPE) != array || (s.results[0] != 0) != writable { return Err(Error.Signature) }
+    let field = s.params[0]
+    if is_ref(field) && nullable(field) != writable { return Err(Error.Signature) }
+    Ok(field)
+}
+pub fn gc_store(m: &mut VM, v: Value, index: usize, field: Value) -> Result<(), Error> {
+    let obj = m.heap.objects[host_object(m, v)?]
+    if index >= obj.count { return Err(Error.Bounds) }
+    let sig = m.signatures[gc_signature(m, obj.kind)?]
+    let i = if sig.form == ARRAY_TYPE { 0 } else { index }
+    if sig.results[i] == 0 || !value_fits(m, field, unpacked(sig.params[i])) { return Err(Error.Signature) }
+    object_write(m, obj, index, slot(field))
+    Ok(())
+}
+
+// The array constructors copy from the live store into a fresh object.
+// Inputs are checked before allocation, including zero-length slices.
+pub fn gc_check_source(m: &VM, dst: u8, src: u8) -> Result<(), Error> {
+    let sig = m.signatures[gc_signature(m, dst)?]
+    if sig.form != ARRAY_TYPE || nullable(dst) || !subtype(&m.hierarchy, src, sig.params[0]) { return Err(Error.Signature) }
+    Ok(())
+}
+pub fn gc_check_memory(m: &VM, dst: u8) -> Result<(), Error> {
+    _ = numeric_width(m, dst)?
+    if nullable(dst) { return Err(Error.Signature) }
+    Ok(())
+}
+pub fn gc_check_table(m: &VM, dst: u8, instance: usize, name: &[u8]) -> Result<(), Error> {
+    let table = m.tables[instance_export(m, instance, name, 1)?]
+    gc_check_source(m, dst, table.kind)
+}
+pub fn gc_from_memory(m: &mut VM, dst: u8, memory: usize, offset: usize, n: usize) -> Result<Value, Error> {
+    if memory >= memory_count(m) { return Err(Error.Bounds) }
+    let width = numeric_width(m, dst)?
+    if n > HEAP_LIMIT / width { return Err(Error.Limit) }
+    let size = n * width
+    check_range(linear_size_at(m, memory), offset, size)?
+    charge(m, size as u64)?
+    let id = reserve_object(m, dst, n, true)?
+    let start = m.heap.objects[id].start
+    for i in 0..size {
+        let b = linear_at(m, memory)[offset + i]
+        m.data[start + i] = b
+    }
+    Ok(Value { kind: dst, bits: object_token(m, id), hi: 0 })
+}
+pub fn gc_from_array(m: &mut VM, dst: u8, src: Value, offset: usize, n: usize) -> Result<Value, Error> {
+    let obj = m.heap.objects[host_object(m, src)?]
+    let sig = m.signatures[gc_signature(m, obj.kind)?]
+    if sig.form != ARRAY_TYPE { return Err(Error.Signature) }
+    gc_check_source(m, dst, sig.params[0])?
+    check_range(obj.count, offset, n)?
+    charge(m, n as u64)?
+    let id = reserve_object(m, dst, n, true)?
+    let dest = m.heap.objects[id]
+    for i in 0..n {
+        let cell = object_read(m, obj, offset + i)
+        object_write(m, dest, i, cell)
+    }
+    Ok(Value { kind: dst, bits: object_token(m, id), hi: 0 })
+}
+pub fn gc_from_table(m: &mut VM, dst: u8, instance: usize, name: &[u8], offset: usize, n: usize) -> Result<Value, Error> {
+    let table = m.tables[instance_export(m, instance, name, 1)?]
+    gc_check_source(m, dst, table.kind)?
+    check_range(table.size, offset, n)?
+    charge(m, n as u64)?
+    let id = reserve_object(m, dst, n, true)?
+    let dest = m.heap.objects[id]
+    for i in 0..n {
+        let cell = Slot { bits: m.table[table.start + offset + i] as u64, hi: 0 }
+        object_write(m, dest, i, cell)
+    }
+    Ok(Value { kind: dst, bits: object_token(m, id), hi: 0 })
+}

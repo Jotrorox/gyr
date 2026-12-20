@@ -6,7 +6,7 @@ const HEAP_LIMIT: usize = 32 * 1024 * 1024
 const OBJ_TAG: u64 = 0x8000000000000000
 const SHARED_I31_TAG: u64 = 0x6000000000000000
 const I31_TAG: u64 = 0x4000000000000000
-struct Object { start: usize, capacity: usize, count: usize, kind: u8, pinned: bool, temporary: bool, marked: bool }
+struct Object { start: usize, capacity: usize, count: usize, kind: u8, resources: usize, pinned: bool, held: bool, temporary: bool, marked: bool }
 struct Heap { objects: [Object; ..OBJECT_LIMIT], bytes: usize, next_free: usize }
 fn object_token(m: &VM, i: usize) -> u64 { OBJ_TAG | (m.ref_owner << 16) | ((i + 1) as u64) }
 fn object_index(m: &VM, bits: u64) -> usize {
@@ -69,7 +69,7 @@ fn collect_heap(m: &mut VM) -> Result<(), Error> {
     var work: [usize; ..OBJECT_LIMIT] = []
     charge(m, (m.heap.objects.len() + m.values.len() + m.globals.len() + m.table.len() + m.elem_data.len()) as u64)?
     for i in 0..m.heap.objects.len() { m.heap.objects[i].marked = false }
-    for i, o in m.heap.objects { if o.pinned || o.temporary { mark_one(m, &mut work, object_token(m, i)) } }
+    for i, o in m.heap.objects { if o.resources != 0 || o.pinned || o.held || o.temporary { mark_one(m, &mut work, object_token(m, i)) } }
     for v in m.values { mark_one(m, &mut work, v.bits) }
     for i in 0..m.globals.len() { mark_one(m, &mut work, global_value(m, i).bits) }
     for v in m.table { mark_one(m, &mut work, v as u64) }
@@ -115,7 +115,7 @@ fn reserve_object(m: &mut VM, kind: u8, n: usize, pin: bool) -> Result<usize, Er
     }
     if i == OBJECT_LIMIT { return Err(Error.Limit) }
     m.heap.next_free = i + 1
-    var o = Object { start: m.data.len(), capacity: size, count: n, kind: kind & 127, pinned: pin && !m.suspend, temporary: pin && m.suspend, marked: false }
+    var o = Object { start: m.data.len(), capacity: size, count: n, kind: kind & 127, resources: 0, pinned: pin && !m.suspend, held: false, temporary: pin && m.suspend, marked: false }
     if i < m.heap.objects.len() && m.heap.objects[i].capacity >= size {
         o.start = m.heap.objects[i].start
         o.capacity = m.heap.objects[i].capacity
@@ -165,4 +165,22 @@ pub fn gc_pin(m: &mut VM, v: Value) {
 pub fn gc_unpin(m: &mut VM, v: Value) {
     let i = object_index(m, v.bits)
     if i != OBJECT_LIMIT { m.heap.objects[i].pinned = false }
+}
+
+// An owning component resource can outlive a canonical call. Several
+// distinct handles may intentionally refer to the same representation.
+pub fn gc_resource_root(m: &mut VM, rep: Value, add: bool) -> Result<(), Error> {
+    if !gc_fits(m, rep, ANYREF | NONNULL) { return Err(Error.Signature) }
+    if (rep.bits & 0xffffffff80000000) == I31_TAG { return Ok(()) }
+    let i = checked_object(m, rep.bits)?
+    if add {
+        m.heap.objects[i].resources += 1
+    } else {
+        if m.heap.objects[i].resources == 0 { return Err(Error.State) }
+        m.heap.objects[i].resources -= 1
+        // The destructor receives this representation after the handle
+        // is gone and may invoke another guest before it returns.
+        pin_object(m, rep.bits)
+    }
+    Ok(())
 }

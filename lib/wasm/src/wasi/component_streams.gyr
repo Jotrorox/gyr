@@ -12,11 +12,11 @@ const END_CANCEL: u8 = 2
 const END_DONE: u8 = 3
 struct AsyncEnd {
     code: usize, handle: usize, other: usize, owner: usize, state: u8,
-    ty: usize, wire: usize, ptr: usize, count: usize, progress: usize, pending: bool,
+    buffer: wasm.Value, field: u8, ty: usize, wire: usize, ptr: usize, count: usize, progress: usize, pending: bool,
 }
 const EMPTY_END: AsyncEnd = AsyncEnd {
     code: 0, handle: 0, other: NONE, owner: NONE, state: END_IDLE,
-    ty: NONE, wire: NONE, ptr: 0, count: 0, progress: 0, pending: false,
+    buffer: wasm.UNIT, field: 0, ty: NONE, wire: NONE, ptr: 0, count: 0, progress: 0, pending: false,
 }
 
 // A type index is local to the defining component. Compare payloads
@@ -195,16 +195,24 @@ fn transfer_batch(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph,
     p2_spend(c, bytes)?
     var x = blank()
     _ = reserve_image(&mut x, bytes, elem.align)?
-    configure(p, vm, g, r, g.wires[src.wire].target)?
-    x.scope = src.owner
-    for j in 0..n {
-        convert(c, p, vm, g, r, &mut x, a, j * elem.size, src.ptr + (src.progress + j) * guest_layouts(g, p.wide)[a].size, 0, 0)?
-    }
-    configure(p, vm, g, r, g.wires[dst.wire].target)?
-    x.scope = dst.owner
+    transfer_buffer(c, p, vm, g, r, &mut x, src, a, n)?
     x.lower = true
+    transfer_buffer(c, p, vm, g, r, &mut x, dst, b, n)
+}
+
+fn transfer_buffer(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, e: AsyncEnd, ty: usize, n: usize) -> Result<(), wasm.Error> {
+    let t = g.wires[e.wire].target
+    configure(p, vm, g, r, t)?
+    x.scope = e.owner
+    x.draft = t.draft
+    let size = g.layouts[ty].size
+    let stride = guest_layouts(g, p.wide)[ty].size
     for j in 0..n {
-        convert(c, p, vm, g, r, &mut x, b, j * elem.size, dst.ptr + (dst.progress + j) * guest_layouts(g, p.wide)[b].size, 0, 0)?
+        if t.gc {
+            gc_buffer_value(c, vm, g, r, x, ty, j * size, t.encoding, e.field, e.buffer, e.ptr + e.progress + j, t.op == 23)?
+        } else {
+            convert(c, p, vm, g, r, x, ty, j * size, e.ptr + (e.progress + j) * stride, 0, 0)?
+        }
     }
     Ok(())
 }
@@ -270,7 +278,10 @@ fn forward_ends(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r
 }
 fn stream_op(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, wire: usize, args: &[wasm.Value]) -> Result<wasm.Value, wasm.Error> {
     let t = g.wires[wire].target
-    if t.op >= 0x1c && t.op <= 0x1e { return error_context_op(c, p, vm, r, t, args) }
+    if t.op >= 0x1c && t.op <= 0x1e {
+        if t.gc { return gc_context_op(c, vm, r, t, args[0]) }
+        return error_context_op(c, p, vm, r, t, args)
+    }
     if t.op == 0x0e || t.op == 0x15 { return new_ends(r, t) }
     let h = args[0].bits as usize
     if t.op == 0x2e || t.op == 0x2f {
@@ -295,16 +306,29 @@ fn stream_op(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &
         end_notify(r, i)?
     } else {
         if e.state != END_IDLE { return Err(wasm.Error.Host) }
-        let count = if future { 1 } else { args[2].bits as usize }
-        let ptr = args[1].bits as usize
+        let count = if future { 1 } else { args[args.len() - 1].bits as usize }
         if count > 0xfffffff { return Err(wasm.Error.Limit) }
         let elem = g.parts[g.shapes[t.ty].start]
+        var ptr: usize = 0
+        var buffer = wasm.UNIT
+        var field: u8 = 0
         if elem != NONE {
-            let item = guest_layouts(g, t.wide)[elem]
-            if ptr % item.align != 0 { return Err(wasm.Error.Bounds) }
-            p2_check(p2_mem(p, vm), ptr, count * item.size)?
+            if t.gc {
+                buffer = args[1]
+                if t.op == 23 { field = wasm.gc_param(vm, wasm.gc_import(vm, wire as u32)?, 1)? } else {
+                    if !future { ptr = args[2].bits as usize }
+                    let length = wasm.gc_len(vm, buffer)?
+                    if ptr > length || count > length - ptr { return Err(wasm.Error.Bounds) }
+                    field = wasm.gc_buffer_field(vm, buffer.kind, !future, op == 1)?
+                }
+            } else {
+                ptr = args[1].bits as usize
+                let item = guest_layouts(g, t.wide)[elem]
+                if ptr % item.align != 0 { return Err(wasm.Error.Bounds) }
+                p2_check(p2_mem(p, vm), ptr, count * item.size)?
+            }
         }
-        r.ends[i] = AsyncEnd { state: END_COPY, pending: true, wire: wire, ptr: ptr, count: count, progress: 0, ..e }
+        r.ends[i] = AsyncEnd { state: END_COPY, pending: true, wire: wire, ptr: ptr, count: count, progress: 0, buffer: buffer, field: field, ..e }
         if e.other != NONE && r.ends[e.other].pending { rendezvous(c, p, vm, g, r, i, e.other)? }
     }
     stream_resume(r, t, h)

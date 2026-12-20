@@ -45,6 +45,7 @@ fn gc_text(c: &mut Context, vm: &mut wasm.VM, x: &mut Image, at: usize, encoding
             target = wasm.gc_array_type(vm, wide)?
         } else {
             target = wasm.gc_dynamic(vm, value)?
+            if x.draft { wasm.gc_storage_type(vm, target, 0)? }
             wide = wasm.gc_field(vm, target, 0)? == 0x77
         }
     }
@@ -86,7 +87,16 @@ fn gc_value(fields: &mut [wasm.Value; >..<], c: &mut Context, vm: &mut wasm.VM, 
     let s = g.shapes[ty]
     let l = g.layouts[ty]
     p2_check(&x.data, at, l.size)?
-    let expected = gc_kind(s.tag, depth > 0)
+    var expected = gc_kind(s.tag, depth > 0)
+    if x.draft && depth > 0 && (s.tag == 0x6d || s.tag == 0x6e) { expected = gc_packed(l.size) }
+    if x.draft && !s.has_handles && (expected == wasm.ARRAYREF || expected == wasm.STRUCTREF) && s.tag != 0x40 && s.tag != 0x43 {
+        if x.lower {
+            if let Some(v) = gc_source(vm, g, x, at, ty, encoding, kind) { return Ok(v) }
+        } else {
+            if x.sources.len() == 4096 { return Err(wasm.Error.Limit) }
+            x.sources.push(GcSource { offset: at as u32, ty: ty as u16, kind: value.kind, encoding: encoding, bits: value.bits })
+        }
+    }
     if s.tag == 0x73 { return gc_text(c, vm, x, at, encoding, kind, value) }
     if expected == wasm.ARRAYREF || expected == wasm.STRUCTREF {
         let (form, count) = wasm.gc_shape(vm, kind)?
@@ -112,18 +122,20 @@ fn gc_value(fields: &mut [wasm.Value; >..<], c: &mut Context, vm: &mut wasm.VM, 
                 let payload = gc_value(fields, c, vm, g, r, x, child, at + l.offset, encoding, field, v, depth + 1)?
                 if x.lower { fields.push(payload) }
             }
-        } else if s.tag == 0x70 {
+        } else if s.tag == 0x70 || s.tag == 0x67 {
             let child = g.parts[s.start]
             let item = g.layouts[child]
             let field = wasm.gc_field(vm, kind, 0)?
-            let n = if x.lower { get(&x.data, at + 4, 4) } else { wasm.gc_len(vm, value)? }
+            let fixed = s.tag == 0x67
+            let n = if !x.lower { wasm.gc_len(vm, value)? } else if fixed { s.result } else { get(&x.data, at + 4, 4) }
+            if fixed && n != s.result { return Err(wasm.Error.Invalid) }
             if n > MAX_IO { return Err(wasm.Error.Limit) }
-            let start = if x.lower { get(&x.data, at, 4) } else { reserve_image(x, item.size * n, item.align)? }
+            let start = if fixed { at } else if x.lower { get(&x.data, at, 4) } else { reserve_image(x, item.size * n, item.align)? }
             if start % item.align != 0 { return Err(wasm.Error.Bounds) }
             p2_check(&x.data, start, n * item.size)?
-            if !x.lower { put(&mut x.data, at, 4, start); put(&mut x.data, at + 4, 4, n) }
+            if !x.lower && !fixed { put(&mut x.data, at, 4, start); put(&mut x.data, at + 4, 4, n) }
             let tag = g.shapes[child].tag
-            if tag >= 0x75 && tag <= 0x7e {
+            if tag >= 0x77 && tag <= 0x7e {
                 p2_spend(c, item.size * n)?
                 if x.lower { return wasm.gc_new_numeric(vm, kind, &x.data[start..start + item.size * n]) }
                 let bytes = wasm.gc_numeric(vm, value)?
@@ -156,38 +168,52 @@ fn gc_value(fields: &mut [wasm.Value; >..<], c: &mut Context, vm: &mut wasm.VM, 
         }
         return Ok(value)
     }
-    if (kind & 127) != expected { return Err(wasm.Error.Signature) }
     var n = if x.lower { get(&x.data, at, l.size) } else { value.bits as usize }
-    if expected == wasm.EXTERNREF {
-        if !x.lower {
-            if n == 0 || n > 0x100000000 { return Err(wasm.Error.Invalid) }
-            n -= 1
+    if s.has_handles {
+        let local = s.tag == 0x68 && x.lower && g.resources[s.result].scope == x.scope && x.draft
+        let box = (kind & 127) == wasm.EXTERNREF
+        if box && !x.lower {
+            if x.draft { n = gc_unbox(r, x.scope, s.result, value)? } else {
+                if n == 0 || n > 0x100000000 { return Err(wasm.Error.Invalid) }
+                n -= 1
+            }
         }
         if s.tag == 0x68 || s.tag == 0x69 { n = transfer_resource(g, r, x.scope, s.result, n, s.tag == 0x68, x.lower)? } else { n = transfer_end(g, r, x.scope, ty, n, x.lower)? }
-        if x.lower { return Ok(wasm.externref((n + 1) as u64)) }
-    }
+        if x.lower {
+            if box && !x.draft { return Ok(wasm.externref((n + 1) as u64)) }
+            if box { return gc_box(r, x.scope, s.result, n) }
+            if !local && s.tag != 0x65 && s.tag != 0x66 { return Err(wasm.Error.Signature) }
+            return Ok(wasm.Value { kind: kind, bits: n as u64, hi: 0 })
+        }
+    } else if (kind & 127) != expected { return Err(wasm.Error.Signature) }
+    if x.draft && s.tag == 0x7f && depth == 0 && !x.lower && n != 0 { n = 1 }
+    if s.tag == 0x76 && (n & 0x7fffffff) > 0x7f800000 { n = 0x7fc00000 }
+    if s.tag == 0x75 && (n & 0x7fffffffffffffff) > 0x7ff0000000000000 { n = 0x7ff8000000000000 }
     if (s.tag == 0x7f && n > 1) || (s.tag == 0x6d && n >= s.end - s.start) || (s.tag == 0x74 && (n > 0x10ffff || (n >= 0xd800 && n < 0xe000))) { return Err(wasm.Error.Invalid) }
-    if s.tag == 0x6e && s.end - s.start < 32 { n &= (1 << (s.end - s.start)) - 1 }
+    if s.tag == 0x6e && s.end - s.start < 32 {
+        let limit: usize = 1 << (s.end - s.start)
+        if x.draft && !x.lower && depth > 0 && n >= limit { return Err(wasm.Error.Invalid) }
+        n &= limit - 1
+    }
     if !x.lower { put(&mut x.data, at, l.size, n); return Ok(value) }
     if s.tag == 0x7e && n >= 128 { n |= 0xffffff00 }
     if s.tag == 0x7c && n >= 32768 { n |= 0xffff0000 }
     Ok(wasm.Value { kind: gc_kind(s.tag, false), bits: n as u64, hi: 0 })
 }
 fn gc_convert(c: &mut Context, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, t: Link, result: bool, args: &[wasm.Value]) -> Result<(), wasm.Error> {
-    let f = if t.owner != NONE { select_func(vm, g, r, t.owner, t.name)? } else { wasm.gc_import(vm, t.resource_id as u32)? }
-    let s = g.shapes[t.ty]
-    let n = if result || t.op == 9 { 1 } else { s.end - s.start }
-    if n > wasm.MAX_PARAMS || (!x.lower && args.len() != n) { return Err(wasm.Error.Signature) }
+    x.draft = t.draft
+    let f = if t.owner != NONE { select_func(vm, g, r, t.owner, t.name)? } else if t.is_async {
+        match wasm.gc_wire(vm, t.resource_id, 0) { Some(index) => index, None => return Err(wasm.Error.Signature) }
+    } else { wasm.gc_import(vm, t.resource_id as u32)? }
+    let slots = gc_slots(g.shapes, g.parts, g.layouts, t, result)?
+    let cell = t.is_async && t.owner == NONE && t.op == 0 && g.shapes[t.ty].result != NONE
+    if !x.lower && args.len() != slots.items.len() + (if cell { 1 } else { 0 }) { return Err(wasm.Error.Signature) }
     var fields: [wasm.Value; >..<] = []
-    var pos: usize = 0
-    for i in 0..n {
-        let ty = if result { s.result } else if t.op == 9 { t.ty } else { g.parts[s.start + i] }
-        let kind = if result { wasm.gc_result(vm, f, 0)? } else { wasm.gc_param(vm, f, i)? }
+    for i, slot in slots.items {
+        let kind = if result { wasm.gc_result(vm, f, i)? } else { wasm.gc_param(vm, f, i)? }
         let arg = if x.lower { wasm.UNIT } else { args[i] }
-        pos = aligned(pos, g.layouts[ty].align)
-        let v = gc_value(&mut fields, c, vm, g, r, x, ty, pos, t.encoding, kind, arg, 0)?
+        let v = gc_value(&mut fields, c, vm, g, r, x, slot.ty, slot.offset, t.encoding, kind, arg, 0)?
         if x.lower { x.flat.push(v) }
-        pos += g.layouts[ty].size
     }
     Ok(())
 }

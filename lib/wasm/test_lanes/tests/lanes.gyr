@@ -1,0 +1,63 @@
+use thread
+use wasm
+use wasm.wasi
+
+const LANES: [u8] = comptime io.read_bytes("lanes.wasm")
+const CAPACITY: [u8] = comptime io.read_bytes("capacity.wasm")
+
+#[test]
+fn shared_capacity() {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, &CAPACITY, &wasm.DEFAULT_LIMITS, &deps, "", "run", "", &mut out).unwrap()
+    assert(out.len() == 4 && out[0] as usize == wasm.canonical_parallelism())
+    assert(wasm.canonical_parallelism() == 2)
+}
+
+// The scheduler's return value counts native threads that all reached
+// the same launch gate. The final counter must include each RMW once.
+fn run_batch(expected: usize) {
+    var vm = wasm.create()
+    wasm.init(&mut vm, &LANES, &wasm.DEFAULT_LIMITS).unwrap()
+    var pool = wasm.EMPTY_POOL
+    let ids: [usize; 2] = [0, 1]
+    var pauses = [wasm.NO_PAUSE; 2]
+    let f = wasm.canonical_index(&vm, "lane").unwrap()
+    wasm.canonical_open(&mut vm).unwrap()
+    for i in 0..2 {
+        var b = wasm.BOUNDARY
+        wasm.canonical_quantum(&mut vm, i, true, true).unwrap()
+        wasm.canonical_start_worker(&mut vm)
+        let step = wasm.canonical_enter(&mut vm, &mut b, f, &[wasm.i32_value(i as i32)], wasm.I32).unwrap()
+        assert(!step.done)
+        pauses[i] = wasm.canonical_park(&mut vm, &mut pool, &b).unwrap()
+    }
+    let count = wasm.canonical_parallel(&mut vm, &mut pool, &ids, &mut pauses).unwrap()
+    assert(count == expected)
+    if count == 1 { assert(wasm.canonical_parallel(&mut vm, &mut pool, &ids, &mut pauses).unwrap() == 1) }
+    for i in 0..2 {
+        wasm.canonical_quantum(&mut vm, i, true, true).unwrap()
+        let b = wasm.canonical_unpark(&mut vm, &mut pool, &mut pauses[i]).unwrap()
+        let step = wasm.canonical_reply(&mut vm, &b, wasm.UNIT).unwrap()
+        assert(step.done && step.value.bits == 240)
+    }
+    wasm.canonical_close(&mut vm)
+    let empty: [wasm.Value; ..1] = []
+    assert(wasm.call(&mut vm, "total", &empty).unwrap().bits == 400)
+}
+
+#[test]
+fn native_batch() { run_batch(2) }
+
+// A slot stays reserved until the owning thread joins it. The scheduler
+// can use the other slot and rotate to the next job in the second batch.
+#[thread]
+fn occupy_slot() {}
+#[test]
+fn partial_native_capacity() {
+    let h = thread.spawn(occupy_slot).unwrap()
+    run_batch(1)
+    thread.join(h)
+    run_batch(2)
+}

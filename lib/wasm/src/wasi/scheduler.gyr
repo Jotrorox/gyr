@@ -26,6 +26,7 @@ fn new_job(r: &mut Runtime, entry: Guest, sub: usize, lower: usize) -> Result<us
     Ok(r.jobs.len() - 1)
 }
 fn save_image(r: &mut Runtime, x: &Image) -> Result<Span, wasm.Error> {
+    gc_save_sources(r, x)?
     let base = r.saved.len()
     if base + x.data.len() > MAX_IO { return Err(wasm.Error.Limit) }
     r.saved.extend(&x.data)
@@ -34,7 +35,8 @@ fn save_image(r: &mut Runtime, x: &Image) -> Result<Span, wasm.Error> {
 fn restore_image(r: &mut Runtime, x: &mut Image, s: Span) {
     x.data.clear()
     x.data.extend(&r.saved[s.start..s.end])
-    if r.saved.len() == s.end { while r.saved.len() > s.start { _ = r.saved.pop() } }
+    let before = gc_restore_sources(r, x, s.start)
+    if r.saved.len() == s.end { while r.saved.len() > before { _ = r.saved.pop() } }
 }
 
 fn job_ready(vm: &wasm.VM, r: &Runtime, g: &Graph, i: usize) -> Result<bool, wasm.Error> {
@@ -55,6 +57,23 @@ fn job_ready(vm: &wasm.VM, r: &Runtime, g: &Graph, i: usize) -> Result<bool, was
     Ok(true)
 }
 fn choose_job(vm: &mut wasm.VM, r: &mut Runtime, g: &Graph) -> Result<usize, wasm.Error> {
+    if preemptive(r, NONE) {
+        // Park new workers at their entry boundaries before dispatching
+        // a batch. During the batch only the workers own the saved stacks.
+        var ids: [usize; ..64] = []
+        var pauses: [wasm.Pause; ..64] = []
+        for i, j in r.jobs {
+            if j.preemptive && j.phase == START_JOB { return Ok(i) }
+            if j.phase == PARK_JOB && j.wire == NONE && wasm.canonical_runnable(vm, i) {
+                ids.push(i)
+                pauses.push(j.paused)
+            }
+        }
+        if ids.len() != 0 {
+            _ = wasm.canonical_parallel(vm, &mut r.pool, &ids, &mut pauses)?
+            for n, id in ids { r.jobs[id].paused = pauses[n] }
+        }
+    }
     for _ in 0..r.jobs.len() {
         let i = r.cursor % r.jobs.len()
         r.cursor = i + 1
@@ -84,6 +103,10 @@ fn resume_job(p: &mut Preview, vm: &mut wasm.VM, r: &mut Runtime, g: &Graph, i: 
     var v = wasm.i32_value(0)
     if t.op == 32 {
         wait_pin(r, t.scope, j.a, false)?
+        if t.gc {
+            let triple = gc_wait(r, t, j.a)?
+            return wasm.canonical_reply_values(vm, boundary, &triple)
+        }
         configure(p, vm, g, r, t)?
         v = task_op(p, vm, r, t, &[wasm.i32_value(j.a as i32), address_value(t.wide, j.b)])?
     } else if t.op == 6 { v = wasm.i32_value(subtask_take(r, j.a)? as i32) } else if t.op >= 14 && t.op <= 27 {
@@ -94,7 +117,10 @@ fn resume_job(p: &mut Preview, vm: &mut wasm.VM, r: &mut Runtime, g: &Graph, i: 
 fn deliver(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, i: usize, x: &mut Image) -> Result<(), wasm.Error> {
     let j = r.jobs[i]
     if j.lower != NONE {
-        into_guest(c, p, vm, g, r, x, g.wires[j.lower].target, true, j.dest)?
+        let t = g.wires[j.lower].target
+        if t.gc {
+            if j.args.len() > 0 && g.shapes[t.ty].result != NONE { gc_write_cell(c, vm, g, r, x, t, j.args[j.args.len() - 1])? }
+        } else { into_guest(c, p, vm, g, r, x, t, true, j.dest)? }
     } else if j.entry.target.is_async {
         let image = save_image(r, x)?
         r.jobs[i].output = image
@@ -136,7 +162,7 @@ fn exit_task(r: &mut Runtime, i: usize) -> Result<(), wasm.Error> {
 fn return_result(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, i: usize, x: &mut Image, t: Link, args: &[wasm.Value]) -> Result<(), wasm.Error> {
     let entry = r.jobs[i].entry.target
     if !entry.is_async || entry.ty == NONE || t.scope != entry.scope || task_done(r) { return Err(wasm.Error.Host) }
-    if entry.encoding != t.encoding || (entry.mem_owner == NONE) != (t.mem_owner == NONE) { return Err(wasm.Error.Signature) }
+    if entry.gc != t.gc || entry.encoding != t.encoding || (entry.mem_owner == NONE) != (t.mem_owner == NONE) { return Err(wasm.Error.Signature) }
     if entry.mem_owner != NONE {
         let expected = wasm.instance_memory(vm, store_id(g, entry.mem_owner)?, part(g.bytes, entry.mem))?
         if p.memory != expected { return Err(wasm.Error.Signature) }
@@ -150,7 +176,7 @@ fn return_result(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, 
 
 fn thread_op(vm: &wasm.VM, g: &Graph, r: &mut Runtime, i: usize, t: Link, args: &[wasm.Value]) -> Result<wasm.Value, wasm.Error> {
     if t.op == 38 { return Ok(wasm.i32_value((i + 1) as i32)) }
-    if t.op == 66 { return Ok(wasm.i32_value(1)) }
+    if t.op == 66 { return Ok(wasm.i32_value(wasm.canonical_parallelism() as i32)) }
     let h = args[0].bits as usize
     if t.op == 39 || t.op == 64 || t.op == 65 {
         var index: usize = 0
@@ -160,6 +186,7 @@ fn thread_op(vm: &wasm.VM, g: &Graph, r: &mut Runtime, i: usize, t: Link, args: 
             let name = part(g.bytes, table.name)
             index = if t.op == 65 { wasm.canonical_spawn_indirect(vm, store, name, h)? } else { wasm.canonical_thread(vm, store, name, h)? }
         }
+        wasm.canonical_worker_arg(vm, index, t.ty as u8)?
         let id = new_job(r, raw_guest(index, wasm.VOID), NONE, NONE)?
         r.jobs[id].thread = true
         r.jobs[id].preemptive = t.op != 39
@@ -188,9 +215,11 @@ fn start_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r:
         r.jobs[i].task = id
         if j.lower != NONE { from_guest(c, p, vm, g, r, x, g.wires[j.lower].target, false, &j.args)? }
         if t.ty != NONE { into_guest(c, p, vm, g, r, x, t, false, NONE)? }
+        if t.gc { return wasm.canonical_enter_gc(vm, boundary, j.entry.index, &x.flat) }
         return wasm.canonical_enter(vm, boundary, j.entry.index, &x.flat, j.entry.result)
     }
     task_restore(r, j.task)?
+    if j.phase == START_JOB && j.preemptive { wasm.canonical_start_worker(vm) }
     if j.phase == START_JOB { return wasm.canonical_enter(vm, boundary, j.entry.index, &j.args, j.entry.result) }
     if j.phase == PARK_JOB { return resume_job(p, vm, r, g, i, boundary) }
     let event = callback_event(r, j)?
@@ -207,13 +236,16 @@ fn lower_async(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r:
     if t.iface.end != 0 {
         from_guest(c, p, vm, g, r, x, t, false, args)?
         invoke_host_image(c, p, vm, g, r, x, Link { is_async: false, ..t }, MAX_IO)?
-        into_guest(c, p, vm, g, r, x, t, true, dest)?
+        if t.gc {
+            if args.len() > 0 && g.shapes[t.ty].result != NONE { gc_write_cell(c, vm, g, r, x, t, args[args.len() - 1])? }
+        } else { into_guest(c, p, vm, g, r, x, t, true, dest)? }
         return Ok(wasm.i32_value(2))
     }
     let entry = guest(vm, g, r, g.lifts[t.lift])?
     let sub = subtask_new(r, t.scope)?
     let i = new_job(r, entry, sub, wire)?
     r.jobs[i].dest = dest
+    if args.len() > 17 { return Err(wasm.Error.Signature) }
     for v in args { r.jobs[i].args.push(v) }
     if !backpressured(r, entry.target.scope) {
         run_slice(c, p, vm, g, r, i, x)?
@@ -266,6 +298,12 @@ fn run_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &
             } else if op == 32 && !wait_has_event(r, target.scope, a)? {
                 wait_pin(r, target.scope, a, true)?
                 block = true
+            } else if (op == 32 || op == 33) && target.gc {
+                let triple = gc_wait(r, target, a)?
+                request = wasm.canonical_reply_values(vm, &boundary, &triple)?
+                continue
+            } else if op >= 67 && op <= 69 {
+                reply = gc_array_op(vm, g, target, id, &request.args)?
             } else if op == 12 || op == 41 { block = true } else if op >= 38 {
                 reply = thread_op(vm, g, r, i, target, &request.args)?
                 block = op >= 42 && op <= 45
@@ -279,6 +317,10 @@ fn run_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &
             }
         } else if target.is_async {
             reply = lower_async(c, p, vm, g, r, id, x, &request.args)?
+        } else if target.resource != 0 && target.iface.end != 0 && target.gc {
+            let h = gc_unbox(r, target.scope, target.resource_id, request.args[0])?
+            let name = host_name(g.bytes, target)?
+            reply = p2_call(c, p, vm, p2_iface(part(g.bytes, target.iface))?, &name, &[wasm.i32_value(h as i32)])?
         } else if target.iface.end != 0 && (target.wide || target.gc) {
             from_guest(c, p, vm, g, r, x, target, false, &request.args)?
             invoke_host_image(c, p, vm, g, r, x, target, MAX_IO)?
@@ -291,7 +333,7 @@ fn run_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &
             reply = p2_call(c, p, vm, p2_iface(part(g.bytes, target.iface))?, &name, &request.args)?
         } else if target.resource != 0 {
             if request.args.len() != 1 { return Err(wasm.Error.Signature) }
-            let (v, dtor) = resource_call(g, r, target, request.args[0].bits as usize)?
+            let (v, dtor) = resource_call(vm, g, r, target, request.args[0])?
             if let Some(idx) = dtor {
                 let d = g.funcs[idx]
                 let f = select_func(vm, g, r, d.owner, d.name)?
@@ -308,7 +350,10 @@ fn run_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &
             if x.flat.len() != 0 { reply = x.flat[0] }
         }
         if op == 0 || op == 64 || op == 65 { wasm.canonical_quantum(vm, i, preemptive(r, NONE), false)? }
-        request = wasm.canonical_reply(vm, &boundary, reply)?
+        if op == 64 || op == 65 { wasm.canonical_start_worker(vm) }
+        if target.gc && op == 0 && target.resource == 0 && !target.is_async {
+            request = wasm.canonical_reply_values(vm, &boundary, &x.flat)?
+        } else { request = wasm.canonical_reply(vm, &boundary, reply)? }
     }
     if request.done {
         let v = request.value
@@ -325,12 +370,12 @@ fn run_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &
             r.jobs[i].a = code
             r.jobs[i].b = set
         } else {
-            if !t.is_async && t.ty != NONE { from_guest(c, p, vm, g, r, x, t, true, &[v])? }
+            if !t.is_async && t.ty != NONE { from_guest(c, p, vm, g, r, x, t, true, &request.results)? }
             if t.post_owner != NONE {
                 let f = select_func(vm, g, r, t.post_owner, t.post)?
                 let saved = save_image(r, x)?
                 x.flat.clear()
-                if v.kind != wasm.VOID { x.flat.push(v) }
+                for result in request.results { x.flat.push(result) }
                 _ = drive(c, p, vm, g, r, raw_guest(f, wasm.VOID), x)?
                 restore_image(r, x, saved)
             }

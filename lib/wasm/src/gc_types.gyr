@@ -113,12 +113,30 @@ pub fn gc_case(m: &mut VM, kind: u8, index: usize) -> Result<u8, Error> {
 }
 pub fn gc_is(m: &VM, v: Value, kind: u8) -> bool { is_ref(kind) && gc_fits(m, v, kind) }
 pub fn gc_array_type(m: &mut VM, wide: bool) -> Result<u8, Error> {
+    let storage = if wide { PACK16 } else { PACK8 }
     for i, s in m.signatures {
-        if s.form == ARRAY_TYPE && !s.is_shared && s.params[0] == (if wide { PACK16 } else { PACK8 }) {
+        if s.form == ARRAY_TYPE && !s.is_shared && s.params[0] == storage && s.results[0] == 0 && s.group_size == 1 && s.sealed && s.parent == 0 {
             return Ok(ref_type(m, i)? | NONNULL)
         }
     }
-    Err(Error.Signature)
+    // A compact string may be the only reference to this concrete
+    // element type. Its public signature names the abstract array heap.
+    if m.signatures.len() >= 65536 { return Err(Error.Limit) }
+    let index = m.signatures.len()
+    m.signatures.push(Signature { form: ARRAY_TYPE, params: [storage], results: [0], ..FUNCTION_TYPE })
+    Ok(ref_type(m, index)? | NONNULL)
+}
+pub fn gc_storage_type(m: &VM, kind: u8, cases: usize) -> Result<(), Error> {
+    let i = gc_signature(m, kind)?
+    let base = i - m.signatures[i].group_offset
+    let s = m.signatures[base]
+    if s.group_size != 1 + cases || s.group_pos != 0 || s.parent != 0 || s.sealed != (cases == 0) || s.is_shared { return Err(Error.Signature) }
+    for j in base..base + s.group_size {
+        let child = m.signatures[j]
+        if j != base && (!child.sealed || child.parent != (kind & 127)) { return Err(Error.Signature) }
+        for flag in child.results { if flag != 0 { return Err(Error.Signature) } }
+    }
+    Ok(())
 }
 pub fn gc_dynamic(m: &VM, v: Value) -> Result<u8, Error> {
     Ok(m.heap.objects[host_object(m, v)?].kind | NONNULL)

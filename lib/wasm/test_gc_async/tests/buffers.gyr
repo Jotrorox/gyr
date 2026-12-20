@@ -1,0 +1,65 @@
+use wasm
+use wasm.wasi
+
+const BUFFERS: [u8] = comptime io.read_bytes("buffers.wasm")
+
+fn invoke(bytes: &[u8], name: &[u8], input: &[u8]) -> Result<(), wasm.Error> {
+    var c = wasi.create()
+    var out: [u8; >..] = []
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, bytes, &wasm.DEFAULT_LIMITS, &deps, "", name, input, &mut out)
+}
+
+#[test]
+fn gc_stream_slice_and_wait() {
+    invoke(&BUFFERS, "stream", "").unwrap()
+    assert(invoke(&BUFFERS, "bounds", "") == Err(wasm.Error.Bounds))
+}
+
+#[test]
+fn gc_future_cell() {
+    invoke(&BUFFERS, "future", "").unwrap()
+}
+
+#[test]
+fn gc_error_context() {
+    invoke(&BUFFERS, "text", "\0").unwrap()
+    assert(invoke(&BUFFERS, "text", "\x01") == Err(wasm.Error.Host))
+}
+
+const ARRAYS: [u8] = comptime io.read_bytes("arrays.wasm")
+
+#[test]
+fn gc_array_constructors() {
+    invoke(&ARRAYS, "run", "").unwrap()
+    assert(invoke(&ARRAYS, "memory", "") == Err(wasm.Error.Bounds))
+    assert(invoke(&ARRAYS, "table", "") == Err(wasm.Error.Bounds))
+}
+
+const MIXED: [u8] = comptime io.read_bytes("mixed.wasm")
+
+#[test]
+fn gc_cross_component_future() {
+    invoke(&MIXED, "linear", "").unwrap()
+    invoke(&MIXED, "gc", "").unwrap()
+}
+
+fn invalid_type(bytes: &[u8], offset: usize, before: u8, after: u8, name: &[u8]) {
+    var data: [u8; >..] = []
+    data.extend(bytes)
+    assert(data[offset] == before)
+    data[offset] = after
+    assert(invoke(&data, name, "") == Err(wasm.Error.Signature))
+}
+
+#[test]
+fn gc_buffer_contracts() {
+    // Make the destination array and result cell immutable, the source
+    // mutable, and the future.write parameter nullable, respectively.
+    invalid_type(&BUFFERS, 0x4e, 1, 0, "stream")
+    invalid_type(&BUFFERS, 0x52, 1, 0, "future")
+    invalid_type(&BUFFERS, 0x4b, 0, 1, "stream")
+    invalid_type(&MIXED, 0x3e, 0x64, 0x63, "gc")
+    // The declared immutable destination must match the import exactly.
+    invalid_type(&ARRAYS, 0x0d, 0, 1, "run")
+}

@@ -46,6 +46,7 @@ fn run_session(p: &mut Preview, command: Option<Link>, args: &[wasm.Value], c: &
         let target = session_target(s, call.iface, call.name)?
         input.clear()
         input.extend(call.args)
+        x.sources.clear()
         x.data.clear()
         x.data.extend(&input)
         let entry = guest(&mut vm, s.graph, &r, target)?

@@ -1,9 +1,97 @@
 # Canonical GC adapters
 
-A component function can pass strings, lists and records as typed
-[core GC objects](REFS.md#garbage-collected-objects). Add `gc` to the
-lift. A lower also needs a `core-type` that names the exact function
-signature expected by the importing module. This [example](test_cm_gc/tests/bridge.wat)
+The [GC ABI draft](https://github.com/WebAssembly/component-model/pull/773)
+uses [core GC objects](REFS.md#garbage-collected-objects) to pass strings,
+lists, records and variants between component functions. Use the `gc` option
+on a lift or lower. The runtime checks the actual core function signatures,
+including the element types of empty lists and the payload types of inactive
+cases. The draft uses binary option `0x08` and infers the signature of a lower
+from the component type. The [bridge fixture](test_gc_flat/tests/bridge.wat)
+wraps a core function with a two-value result.
+
+```wat
+(type $pair (tuple u32 (list u16)))
+(func $echo (param "v" $pair) (result $pair)
+  (canon lift (core func $a "echo") gc))
+(core func $go (canon lower (func $echo) gc))
+```
+
+Component hosts continue to supply and receive [canonical images](GRAPH.md#passing-values).
+The adapter converts images to and from GC values. Only canonical bytes are
+visible to the host. A [memory64 bridge](test_cm_gc/tests/mixed.wat) and
+[WASI environment import](test_cm_gc/tests/host.wat) demonstrate mixed calls.
+
+This implementation targets the [ABI](https://github.com/WebAssembly/component-model/blob/e2eac9d6c37d3bcf5b2fa597dd007ecbf3f0cb36/design/mvp/CanonicalABI.md)
+and [binary encoding](https://github.com/WebAssembly/component-model/blob/e2eac9d6c37d3bcf5b2fa597dd007ecbf3f0cb36/design/mvp/Binary.md)
+at revision `e2eac9d6`. The proposal is still evolving.
+
+## Calling convention
+
+The draft flattens records and tuples recursively in declaration order. A
+synchronous call uses up to 16 core parameters and 16 core results directly.
+[Wider calls](test_gc_flat/tests/spill.wat) take a single struct containing
+one storage field per component parameter. A result wider than 16 values
+uses its own storage type directly. A post-return function receives the
+same values the core function returned.
+
+An asynchronous lift uses the same parameter rules and either returns
+an i32 callback status or has no core results for a stackful call.
+`task.return` takes the flattened result as parameters, including the same
+overflow rule as a synchronous result. An [asynchronous lower](test_gc_flat/tests/async.wat)
+spills after four parameters. If there is a component result, the caller
+also passes a mutable single-field struct to receive it. The core return
+value is the packed i32 subtask status and index. See [streams and
+futures](STREAMS.md) for GC buffers, events and error contexts.
+
+## Storage
+
+| Component value | GC field or array element |
+| --- | --- |
+| Boolean, s8, u8 | i8 |
+| s16, u16 | i16 |
+| s32, u32, char | i32 |
+| s64, u64, f32, f64 | i64, f32, f64 as appropriate |
+| Enum, flags | Smallest sufficient i8, i16 or i32 |
+| UTF-8, UTF-16 | Reference to an array of i8 or i16 code units |
+| Latin-1 + UTF-16 | Abstract array reference to an i8 or i16 array |
+| List, fixed-length list | Reference to an array of the element storage type |
+| Tuple, record | Reference to a struct in declaration order |
+| Variant, option, result | Reference to the variant base struct |
+| Own, borrow, error context | Scoped external reference, with a special case for local borrows |
+| Future, stream | i32 waitable handle |
+
+Flat arguments and results use i32 for packed integers. A [borrow](test_gc_flat/tests/borrow.wat)
+passed back to the component defining its resource uses the resource's
+representation directly. Resources can use i32, i64 and `(ref any)`
+representations. GC resource intrinsics use prefix `0x48`.
+
+Storage references are non-null. Ordinary arrays and structs have immutable
+fields, a final type, no declared supertype and a singleton recursion group.
+A [typed variant](test_gc_flat/tests/variant.wat) has its own recursion group
+with an extensible base bearing an immutable discriminant and one final
+subtype per case. The selected subtype and discriminant must agree. Each
+case with a payload adds one immutable field.
+
+The adapter checks string encodings, scalar ranges, fixed list lengths,
+packed booleans and flag bits. For [compact strings](test_gc_flat/tests/compact.wat)
+it can create a concrete storage type even when the guest only declares
+`(ref array)`. A new string uses Latin-1 whenever all its characters fit.
+
+Immutable objects retain their identity across compatible GC calls,
+including [component starts](test_gc_flat/tests/starts.wat). Values
+whose types contain handles require fresh storage. Values containing text
+also require fresh storage when the encoding changes. Eligible children of
+a rebuilt object can still be reused. Temporary roots protect objects across
+conversion, suspension and return. Each image tracks up to 4,096 source
+references. The guest heap holds up to 4,096 objects in 32 MiB. Type checks
+use a depth limit of 32 and a budget of 16,384 nodes per signature.
+
+## Earlier cm-gc encoding
+
+The runtime also accepts the `wasm-tools` 1.263.0 option `0x09` with
+`core-type` (`0x08`) on lowers. This profile preserves direct signatures
+with one core argument per component parameter, up to 128, and one core
+result per component result. The [encoding bridge](test_cm_gc/tests/bridge.wat)
 uses UTF-8 in the caller and UTF-16 in the callee.
 
 ```wat
@@ -13,66 +101,20 @@ uses UTF-8 in the caller and UTF-16 in the callee.
 (core func $go (canon lower (func $echo) gc (core-type $ty)))
 ```
 
-The host still passes and receives [canonical images](GRAPH.md#passing-values).
-An adapter validates the concrete input and output types, including
-children of empty lists. Conversions construct objects in the receiving
-store. Neither an object token nor a guest pointer crosses through a
-host image. See the [memory64 bridge](test_cm_gc/tests/mixed.wat) and
-[WASI environment import](test_cm_gc/tests/host.wat).
+An opaque sum in this profile uses an empty struct. The runtime keeps a
+checked private image keyed by its object identity. A fresh empty struct
+has no known case and fails conversion. Each retained opaque sum uses one
+heap object and its payload counts toward the 64 MiB image budget.
 
-## Representation
+## Tests
 
-The primary profile follows the `cm-gc` binary options and direct function
-signatures in `wasm-tools` 1.263.0. Each component parameter occupies one
-core argument, up to 128. A component result occupies one core result.
+Run the draft and compatibility tests together.
 
-| Component value | Core representation |
-| --- | --- |
-| Boolean, small integers, char, enum, flags | i32 argument, with boolean and 8-bit or 16-bit integers packed in fields |
-| 64-bit integer, f32, f64 | i64, f32, f64 |
-| UTF-8, UTF-16 | Array of i8 or i16 code units |
-| List | Array of the element storage type |
-| Tuple, record | Struct in declaration order |
-| Variant, option, result | Reference to the sum's base struct |
-| Handle, future, stream, error context | External reference |
+```sh
+build/gyr test --locked --check-roots --until 60s lib/wasm/test_gc_flat/tests \
+    lib/wasm/test_gc_resource/tests lib/wasm/test_gc_async/tests lib/wasm/test_cm_gc/tests
+```
 
-A nullable declaration still requires a real object for a string, list
-or record. Invalid UTF-8, unpaired UTF-16 surrogates, invalid scalar
-values and mismatched field types fail the call. The adapter checks
-types to a depth of 32 and a budget of 16,384 nodes per signature.
-The guest heap holds up to 4,096 objects in 32 MiB. Temporary canonical
-roots cover conversion, suspension and return. The host can copy packed
-numeric arrays with `gc_new_numeric` and inspect their little-endian bytes
-with `gc_numeric`. Reference arrays always use checked field access.
-
-## Draft compatibility
-
-GC conventions are evolving. The empty struct accepted by version 1.263.0
-for a sum has no discriminant or payload fields. The runtime associates
-its object identity with a checked private image for the session. A guest
-can pass such a value through. A fresh empty struct has no known case and
-fails conversion. Each retained opaque sum uses one heap object and its
-payload counts toward the 64 MiB image budget.
-
-The runtime also supports the following forms from the
-[proposed GC ABI](https://github.com/WebAssembly/component-model/pull/773).
-
-* [Typed variants](test_cm_gc/tests/variants.wat) use an immutable
-  discriminant in the base and one successive subtype for each case.
-  The selected subtype and the discriminant must agree. A case with a
-  payload adds a second field.
-* [Compact strings](test_cm_gc/tests/compact.wat) use an abstract array
-  reference. The module declares packed i8 and i16 arrays. Latin-1 text
-  uses the first, other text uses UTF-16. A concrete i8 declaration
-  uses the byte-string encoding accepted by version 1.263.0.
-* A [stackful call](test_cm_gc/tests/async.wat) can yield and pass its
-  result to a GC `task.return` function. Explicit [direct signatures](test_cm_gc/tests/direct.wat)
-  also support async component functions.
-
-These three additional fixtures use forms the 1.263.0 validator rejects.
-They exercise selected draft conventions, without claiming conformance
-to every revision of the proposal. The [invalid element](test_cm_gc/tests/invalid.wat)
-and [incompatible recursive group](test_cm_gc/tests/groups.wat) fixtures
-are negative tests. Regenerate the binaries with `wasm-tools parse`
-followed by `wasm-tools strip -a`. Run the tests with
-`build/gyr test --locked lib/wasm/test_cm_gc/tests`.
+The [draft generator](test_gc_flat/tests/generate.sh) assembles the WAT
+with `wasm-tools` 1.263.0 and replaces the GC option bytes. For the earlier
+encoding, use `wasm-tools parse` followed by `wasm-tools strip -a`.

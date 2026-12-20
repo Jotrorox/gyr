@@ -1,0 +1,25 @@
+;; wasm-tools 1.263 writes gc as 09. Replace the canonical gc option
+;; byte with the draft's 08 in each of these lifts.
+(component
+  (core module $m
+    (type $bytes (array i8))
+    (type $packed (struct (field i8 i16 i32)))
+    (type $rows (array (ref $packed)))
+    (func (export "echo") (param i32 i32 (ref $bytes) f64) (result i32 i32 (ref $bytes) f64)
+      local.get 0 local.get 1 local.get 2 local.get 3)
+    (func (export "post") (param i32 i32 (ref $bytes) f64)
+      (if (i32.ne (array.len (local.get 2)) (i32.const 2)) (then unreachable)))
+    (func (export "rows") (param (ref $rows)) (result (ref $rows)) local.get 0)
+    (func (export "fixed") (param (ref $bytes)) (result (ref $bytes)) local.get 0)
+    (func (export "wrong") (result (ref $bytes)) (array.new_fixed $bytes 0)))
+  (core instance $i (instantiate $m))
+  (type $item (tuple u16 string))
+  (type $pair (tuple bool $item f64))
+  (type $row (tuple (enum "one" "two") (flags "a" "b" "c" "d" "e" "f" "g" "h" "i") char))
+  (type $rows (list $row))
+  (type $fixed (list u8 4))
+  (func (export "echo") (param "v" $pair) (result $pair)
+    (canon lift (core func $i "echo") gc (post-return (core func $i "post"))))
+  (func (export "rows") (param "v" $rows) (result $rows) (canon lift (core func $i "rows") gc))
+  (func (export "fixed") (param "v" $fixed) (result $fixed) (canon lift (core func $i "fixed") gc))
+  (func (export "wrong") (result $fixed) (canon lift (core func $i "wrong") gc)))

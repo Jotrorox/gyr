@@ -6,22 +6,26 @@ use wasm
 fn put_shape(g: &mut Plan, t: u8, start: usize, result: usize) -> Result<usize, wasm.Error> {
     if g.shapes.len() >= LINK_LIMIT { return Err(wasm.Error.Limit) }
     let i = g.shapes.len()
+    var has_text = t == 0x73
+    var has_handles = t == 0x68 || t == 0x69 || (t >= 0x64 && t <= 0x66)
     var borrowed = t == 0x68
     var pointer = t == 0x70 || t == 0x73
     if t != 0x65 && t != 0x66 {
         for j in start..g.parts.len() {
             let child = g.parts[j]
             if child == NONE { continue }
+            has_text = has_text || g.shapes[child].has_text
+            has_handles = has_handles || g.shapes[child].has_handles
             borrowed = borrowed || g.shapes[child].borrowed
             pointer = pointer || g.shapes[child].pointer
         }
     }
-    g.shapes.push(Shape { tag: t, start: start, end: g.parts.len(), result: result, borrowed: borrowed, pointer: pointer })
+    g.shapes.push(Shape { tag: t, start: start, end: g.parts.len(), result: result, borrowed: borrowed, pointer: pointer, has_text: has_text, has_handles: has_handles })
     Ok(i)
 }
 fn resource_type(g: &mut Plan, scope: usize, dtor: usize) -> Result<usize, wasm.Error> {
     let id = g.resources.len()
-    g.resources.push(ResourceDef { scope: scope, dtor: dtor, iface: EMPTY, name: EMPTY })
+    g.resources.push(ResourceDef { rep: wasm.I32, scope: scope, dtor: dtor, iface: EMPTY, name: EMPTY })
     let pos = g.parts.len()
     put_shape(g, 0x3f, pos, id)
 }
@@ -100,9 +104,11 @@ fn type_definition(g: &mut Plan, scope: usize, r: &mut Cursor, depth: usize) -> 
         start = g.parts.len()
         result = g.scopes[child].outputs
     } else if t == 0x3f {
-        expect_byte(r, wasm.I32)?
+        var rep = octet(r)?
+        if rep == 0x64 { expect_byte(r, wasm.ANYREF)?; rep = wasm.ANYREF | 128 } else if rep != wasm.I32 && rep != wasm.I64 { return Err(wasm.Error.Invalid) }
         let dtor = if optional(r)? { read_id(g, scope, r, 0)? } else { NONE }
         let id = resource_type(g, scope, dtor)?
+        g.resources[g.shapes[id].result].rep = rep
         return declare(g, scope, C_TYPE, id)
     } else if t == 0x43 || t == 0x40 || t == 0x72 || t == 0x71 || t == 0x6f || t == 0x6e || t == 0x6d {
         let count = arity(r)?
@@ -118,8 +124,17 @@ fn type_definition(g: &mut Plan, scope: usize, r: &mut Cursor, depth: usize) -> 
             type_part(g, name, child)?
         }
         if t == 0x43 || t == 0x40 {
-            if optional(r)? { expect_byte(r, 0)? } else { result = value_shape(g, scope, r)? }
+            if optional(r)? { expect_byte(r, 0)? } else {
+                result = value_shape(g, scope, r)?
+                if g.shapes[result].borrowed { return Err(wasm.Error.Invalid) }
+            }
         }
+    } else if t == 0x67 {
+        let ty = value_shape(g, scope, r)?
+        result = number(r)?
+        if result == 0 { return Err(wasm.Error.Invalid) }
+        if result > MAX_IO { return Err(wasm.Error.Limit) }
+        type_part(g, EMPTY, ty)?
     } else if t == 0x70 || t == 0x6b {
         if t == 0x6b { type_part(g, EMPTY, NONE)? }
         let ty = value_shape(g, scope, r)?
@@ -228,6 +243,7 @@ fn compare_shape(g: &Plan, b: &[u8], left: usize, right: usize, substitutions: &
         let a = g.shapes[pair.left]
         let d = g.shapes[pair.right]
         if a.tag != d.tag || a.end - a.start != d.end - d.start { return Err(wasm.Error.Signature) }
+        if a.tag == 0x67 && a.result != d.result { return Err(wasm.Error.Signature) }
         if a.tag == 0x3f || a.tag == 0x68 || a.tag == 0x69 {
             // An abstract resource in an imported interface binds once
             // for the entire interface, including nested function shapes.

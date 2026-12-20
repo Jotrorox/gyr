@@ -1,0 +1,336 @@
+// A native batch borrows stable ranges from one component store. The owner
+// cannot grow or collect them until it has joined every lane. Each thread
+// has its own operand, label and call stacks. Its only writes outside them
+// are to its result block and to the locked shared store.
+use hal.host
+use os.sys
+use thread
+use thread.Mutex
+use thread.Thread
+
+const LANE_QUANTUM: usize = 8192
+struct LaneFunction { pc: usize, end: usize, params: usize, results: usize, locals: usize }
+struct LaneObject { bytes: usize, count: usize, types: usize, width: usize }
+struct LaneGlobal { addr: usize, bound: bool }
+struct LaneTable { start: usize, size: usize }
+struct LaneStore {
+    gate: Mutex, lock: Mutex, ops: usize, length: usize, memory: usize,
+    branches: usize, branch_count: usize, layout: Layout, limits: Limits,
+    funcs: usize, func_count: usize, globals: usize, global_count: usize, table: usize, slots: usize,
+    prefix: u64, objects: usize, object_count: usize,
+    tables: [LaneTable; MAX_TABLES], cells: usize, count: usize,
+}
+struct LaneStart { store: usize, output: usize, paused: Pause, fuel: u64 }
+struct LaneOutput {
+    error: usize, used: u64, pc: usize, frames: usize, labels: usize, values: usize,
+    cells: [Cell; POOL_SIZE],
+}
+pub fn canonical_parallelism() -> usize {
+    (thread.workers() as usize).max(1).min(THREAD_LIMIT).min(thread.MAX)
+}
+pub fn canonical_start_worker(m: &mut VM) {
+    m.preempt.remaining[m.preempt.owner] = 0
+}
+
+// Functions and global aliases cannot change while the store is busy.
+// Cache their plain-data descriptions for the duration of a call.
+fn lane_cache(m: &mut VM) -> Result<(), Error> {
+    if m.preempt.cache != 0 { return Ok(()) }
+    let bytes = m.funcs.len() * host.size_of<LaneFunction>()
+    let size = bytes + m.globals.len() * host.size_of<LaneGlobal>()
+    let base = match sys.map_anon(size) { Ok(v) => v, Err(_) => return Err(Error.Limit) }
+    m.preempt.cache = base
+    m.preempt.cache_size = size
+    var owner = base
+    let calls = host.view_mut_as<LaneFunction, usize>(&mut owner, base, m.funcs.len())
+    for i, f in m.funcs {
+        let sig = m.signatures[f.sig]
+        calls[i] = LaneFunction { pc: f.pc, end: if is_host(m, i) { LINK_HOST } else { f.end }, params: sig.params.len(), results: sig.results.len(), locals: f.locals }
+    }
+    let pointers = host.view_mut_as<LaneGlobal, usize>(&mut owner, base + bytes, m.globals.len())
+    for i, g in m.globals {
+        let addr = if g.binding == 0 { host.addr_of(&m.globals[i].value) } else { host.addr_of(&m.global_entries[g.binding - 1].value) }
+        pointers[i] = LaneGlobal { addr: addr, bound: g.binding != 0 }
+    }
+    Ok(())
+}
+fn free_lanes(m: &mut VM) {
+    if m.preempt.cache != 0 {
+        let _ = sys.unmap_anon(m.preempt.cache, m.preempt.cache_size)
+        m.preempt.cache = 0
+        m.preempt.cache_size = 0
+    }
+}
+fn lane_store(m: &VM) -> &mapped LaneStore {
+    &host.view_as<LaneStore, usize>(&m.preempt.lane, m.preempt.lane, 1)[0]
+}
+fn instruction(m: &VM, pc: usize) -> Op {
+    if m.preempt.lane == 0 { return m.ops[pc] }
+    let store = lane_store(m)
+    host.view_as<Op, usize>(&m.preempt.lane, store.ops, store.length)[pc]
+}
+fn branch_depth(m: &VM, i: usize) -> usize {
+    if m.preempt.lane == 0 { return m.branches[i] }
+    let store = lane_store(m)
+    host.view_as<usize, usize>(&m.preempt.lane, store.branches, store.branch_count)[i]
+}
+fn lane_func(m: &VM, target: usize) -> LaneFunction {
+    let store = lane_store(m)
+    host.view_as<LaneFunction, usize>(&m.preempt.lane, store.funcs, store.func_count)[target]
+}
+// The owner executes imports, waits and operations that might move a backing
+// allocation or need the GC root set. A barrier precedes each such operation.
+fn lane_barrier(op: Op) -> bool {
+    let code = op.code
+    if code == 0xfb {
+        let sub = op.target
+        return sub < 2 || (sub > 5 && sub < 11) || (sub > 15 && sub < 28)
+    }
+    code == 17 || code == 19 || code == 20 || code == 21 || code == 0x40 || code == 0xe7 || code == 0xe8 ||
+        code == 0xfc || (code == 0xfe && op.target < 3)
+}
+fn lane_shared(op: Op) -> bool {
+    (op.code >= 35 && op.code <= 0x3f) || op.code == 0xfe || (op.code == 0xfb && op.target < 16) || (op.code == 0xfd && vec_memory(op.target))
+}
+// Only stable descriptors cross the barrier. A descriptor names the
+// original payload so all accesses, including RMW, see the same object.
+fn describe_objects(m: &VM, ptr: usize) {
+    var owner = ptr
+    let list = host.view_mut_as<LaneObject, usize>(&mut owner, ptr, m.heap.objects.len())
+    for i, o in m.heap.objects {
+        if o.kind == 0 || o.kind == ANYREF { continue }
+        let sig = m.ref_types[heap_index(o.kind)]
+        let width = if m.signatures[sig].form == ARRAY_TYPE { field_width(m.signatures[sig].params[0]) } else { 0 }
+        list[i] = LaneObject { bytes: host.addr(&m.data) + o.start, count: o.count, types: host.addr(&m.signatures[sig].params), width: width }
+    }
+}
+fn lane_object(m: &mut VM, op: Op) -> Result<(), Error> {
+    let sub = op.target
+    let atomic = op.code == 0xfe
+    let array = if atomic { sub >= 0x67 } else { sub >= 11 }
+    let action: usize = if atomic { atomic_action(sub) } else if sub == 5 || sub == 14 { 1 } else { 0 }
+    let length = !atomic && sub == 15
+    let signed = if atomic { (sub - 0x5c) % 11 == 1 } else { sub == 3 || sub == 12 }
+    let replacement: u64 = if action == 8 { pop(m) } else { 0 }
+    let operand = if action == 0 { Slot { bits: 0, hi: 0 } } else { pop_slot(m) }
+    let index = if array && !length { pop(m) as usize } else { op.hi as usize }
+    let token = pop(m)
+    let id = (token & 65535) as usize
+    let store = lane_store(m)
+    if token >> 16 != store.prefix || id == 0 || id > store.object_count { return Err(Error.IndirectCall) }
+    let o = host.view_as<LaneObject, usize>(&m.preempt.lane, store.objects, store.object_count)[id - 1]
+    if o.bytes == 0 || array != (o.width != 0) { return Err(Error.IndirectCall) }
+    if length { return push(m, o.count as u64) }
+    if index >= o.count { return Err(Error.Bounds) }
+    let stride: usize = if array { o.width } else { 16 }
+    let width = if array { o.width } else { field_width(host.view(&m.preempt.lane, o.types, o.count)[index]) }
+    var owner = m.preempt.lane
+    let data = host.view_mut(&mut owner, o.bytes + stride * index, width)
+    var old = heap_load(data, 0, width.min(8))
+    let hi: u64 = if width == 16 { heap_load(data, 8, 8) } else { 0 }
+    if action != 0 {
+        heap_store(data, 0, width.min(8), atomic_update(action, old, operand.bits, replacement))
+        if width == 16 { heap_store(data, 8, 8, operand.hi) }
+    }
+    if signed { old = (if width == 1 { old as i8 as i32 } else { old as i16 as i32 }) as u32 as u64 }
+    if action != 1 { push_slot(m, Slot { bits: old, hi: hi })? }
+    Ok(())
+}
+fn lane_access(m: &mut VM, op: Op) -> Result<(), Error> {
+    if op.code == 0xfd { return simd_exec(m, op) }
+    if op.code == 0xfe && op.target == 0x72 { return shared_atomic_exec(m, op) }
+    if op.code == 0xfb || (op.code == 0xfe && op.target >= 0x5c) { return lane_object(m, op) }
+    if op.code == 0xfe && op.target <= 0x4e { return atomic_inner(m, op) }
+    if op.code >= 0x28 && op.code <= 0x3f { return access(m, op) }
+    let atomic = op.code == 0xfe
+    let action: usize = if atomic { atomic_action(op.target) } else { if op.code == 35 || op.code == 37 { 0 } else { 1 } }
+    let replacement: u64 = if action == 8 { pop(m) } else { 0 }
+    let operand = if action == 0 { Slot { bits: 0, hi: 0 } } else { pop_slot(m) }
+    var owner = m.preempt.lane
+    if op.code == 35 || op.code == 36 || (atomic && op.target <= 0x57) {
+        let i = if atomic { op.arg as usize } else { op.target }
+        let store = lane_store(m)
+        let g = host.view_as<LaneGlobal, usize>(&m.preempt.lane, store.globals, store.global_count)[i]
+        let cell = host.view_mut_as<Value, usize>(&mut owner, g.addr, 1)
+        let old = cell[0]
+        if action != 0 {
+            var next = atomic_update(action, old.bits, operand.bits, replacement)
+            if old.kind == I32 { next &= 0xffffffff }
+            let value = Value { kind: old.kind, bits: next, hi: operand.hi }
+            if g.bound && !shareable(value) { return Err(Error.Unsupported) }
+            cell[0] = value
+        }
+        if action != 1 { push_slot(m, slot(old))? }
+    } else {
+        let index = pop(m) as usize
+        let store = lane_store(m)
+        let t = store.tables[op.arg as usize]
+        if index >= t.size { return Err(Error.Bounds) }
+        let slots = host.view_mut_as<usize, usize>(&mut owner, store.table, store.slots)
+        let old = slots[t.start + index] as u64
+        if action != 0 { slots[t.start + index] = atomic_update(action, old, operand.bits, replacement) as usize }
+        if action != 1 { push(m, old)? }
+    }
+    Ok(())
+}
+fn lane_locked(m: &mut VM, op: Op) -> Result<(), Error> {
+    let lock = lane_store(m).lock
+    thread.acquire(&lock)
+    let result = lane_access(m, op)
+    thread.relinquish(&lock)
+    result
+}
+fn lane_run(m: &mut VM, arg: &LaneStart) -> Result<(), Error> {
+    let store = host.view_as<LaneStore, usize>(&arg.store, arg.store, 1)
+    let p = arg.paused
+    m.preempt.lane = arg.store
+    m.preempt.enabled = true
+    m.preempt.remaining[0] = arg.fuel as usize
+    m.limits = store[0].limits
+    m.fuel = arg.fuel
+    m.suspend = true
+    m.layout = store[0].layout
+    let cells = host.view_as<Cell, usize>(&arg.store, store[0].cells, store[0].count)
+    var head = p.top
+    for _ in 0..p.values {
+        let v = cells[head - 1]
+        m.values.push(Slot { bits: v.a as u64, hi: v.b as u64 })
+        head = v.next
+    }
+    for _ in 0..p.labels {
+        let v = cells[head - 1]
+        m.labels.push(Label { base: v.a, dest: v.b, keep: v.c })
+        head = v.next
+    }
+    for _ in 0..p.frames {
+        let v = cells[head - 1]
+        m.frames.push(Frame { base: v.a, label: v.b, pc: v.c, results: v.d })
+        head = v.next
+    }
+    // All workers in the batch exist before any can execute guest code.
+    thread.acquire(&store[0].gate)
+    thread.relinquish(&store[0].gate)
+    execute(m, p.pc, 0, deny)?
+    if m.values.len() + m.frames.len() + m.labels.len() > POOL_SIZE { return Err(Error.Stack) }
+    var owner = arg.output
+    let out = host.view_mut_as<LaneOutput, usize>(&mut owner, arg.output, 1)
+    out[0].used = arg.fuel - m.fuel
+    out[0].pc = m.resume_pc
+    out[0].frames = m.frames.len()
+    out[0].labels = m.labels.len()
+    out[0].values = m.values.len()
+    var i: usize = 0
+    for v in m.values {
+        out[0].cells[i] = Cell { a: v.bits as usize, b: v.hi as usize, c: 0, d: 0, next: 0 }
+        i += 1
+    }
+    for v in m.labels {
+        out[0].cells[i] = Cell { a: v.base, b: v.dest, c: v.keep, d: 0, next: 0 }
+        i += 1
+    }
+    for v in m.frames {
+        out[0].cells[i] = Cell { a: v.base, b: v.label, c: v.pc, d: v.results, next: 0 }
+        i += 1
+    }
+    Ok(())
+}
+#[thread]
+fn lane_worker() {
+    let arg = thread.receive_start<LaneStart>()
+    var m = create()
+    if let Err(e) = lane_run(&mut m, &arg) {
+        var owner = arg.output
+        host.view_mut_as<LaneOutput, usize>(&mut owner, arg.output, 1)[0].error = failure_code(e)
+    }
+}
+fn run_lanes(store: &LaneStore, base: usize, pauses: &[Pause], indices: &[usize], fuel: u64) -> usize {
+    var handles: [Thread; ..THREAD_LIMIT] = []
+    fn start() -> Result<Thread, thread.Full> { thread.spawn(lane_worker) }
+    thread.acquire(&store.gate)
+    for i, index in indices {
+        let arg = LaneStart { store: host.addr_of(store), output: base + i * host.size_of<LaneOutput>(), paused: pauses[index], fuel: fuel }
+        if let Ok(h) = thread.handoff(start, arg) { handles.push(h) } else { break }
+    }
+    thread.relinquish(&store.gate)
+    for h in handles { thread.join(h) }
+    handles.len()
+}
+fn commit_lanes(m: &mut VM, pool: &mut StackPool, pauses: &mut [Pause], indices: &[usize], base: usize) -> Result<(), Error> {
+    let results = host.view_as<LaneOutput, usize>(&base, base, indices.len())
+    for i, j in indices {
+        if results[i].error != 0 { return Err(ERRORS[results[i].error - 1]) }
+        charge(m, results[i].used)?
+        while pauses[j].top != 0 { _ = load_cell(pool, &mut pauses[j])? }
+    }
+    for i, j in indices {
+        let out = &results[i]
+        pauses[j].pc = out.pc
+        pauses[j].frames = out.frames
+        pauses[j].labels = out.labels
+        pauses[j].values = out.values
+        for k in (0..out.frames + out.labels + out.values).rev() {
+            let v = out.cells[k]
+            if k < out.values { pin_object(m, v.a as u64) }
+            save_cell(pool, &mut pauses[j], v.a, v.b, v.c, v.d)?
+        }
+    }
+    Ok(())
+}
+pub fn canonical_parallel(m: &mut VM, pool: &mut StackPool, ids: &[usize], pauses: &mut [Pause]) -> Result<usize, Error> {
+    if !m.suspend || m.team != 0 || ids.len() != pauses.len() || ids.len() > THREAD_LIMIT { return Err(Error.State) }
+    var indices: [usize; ..THREAD_LIMIT] = []
+    let available = canonical_parallelism()
+    // Rotate across runnable jobs even when another caller is using
+    // some of the process-wide native thread slots.
+    for offset in 0..ids.len() {
+        let i = (m.preempt.cursor + offset) % ids.len()
+        let id = ids[i]
+        let p = pauses[i]
+        if id >= THREAD_LIMIT || p.owner != m.ref_owner || p.awaiting != TIMESLICE { return Err(Error.State) }
+        if p.frames == 0 || m.preempt.waits[id].key != 0 { continue }
+        let op = m.ops[p.pc]
+        if lane_barrier(op) || ((op.code == 16 || op.code == 18) && is_host(m, op.target)) { continue }
+        indices.push(i)
+        if indices.len() == available { break }
+    }
+    let n = indices.len()
+    if n == 0 { return Ok(0) }
+    // Reserve a disjoint fuel allowance and settle only what was used.
+    // Calls whose locals exceed a lane's remaining share cross the barrier.
+    let budget = (m.fuel / (n as u64)).min(LANE_QUANTUM as u64)
+    if budget == 0 { return Ok(0) }
+    lane_cache(m)?
+    let gate = match thread.mutex() { Some(v) => v, None => return Err(Error.Limit) }
+    let lock = match thread.mutex() {
+        Some(v) => v,
+        None => { thread.release_mutex(gate); return Err(Error.Limit) }
+    }
+    let size = n * host.size_of<LaneOutput>() + m.heap.objects.len() * host.size_of<LaneObject>()
+    let base = match sys.map_anon(size) {
+        Ok(v) => v,
+        Err(_) => { thread.release_mutex(gate); thread.release_mutex(lock); return Err(Error.Limit) }
+    }
+    let globals = m.preempt.cache + m.funcs.len() * host.size_of<LaneFunction>()
+    let objects = base + n * host.size_of<LaneOutput>()
+    describe_objects(m, objects)
+    var store = LaneStore {
+        prefix: (OBJ_TAG >> 16) | m.ref_owner, objects: objects, object_count: m.heap.objects.len(),
+        gate: gate, lock: lock, memory: host.addr(&m.memory), layout: m.layout, limits: m.limits,
+        cells: host.addr_of(&pool.cells[0]), count: pool.cells.len(),
+        ops: host.addr_of(&m.ops[0]), length: m.ops.len(),
+        branches: if m.branches.len() != 0 { host.addr_of(&m.branches[0]) } else { 0 }, branch_count: m.branches.len(),
+        funcs: m.preempt.cache, func_count: m.funcs.len(),
+        globals: globals, global_count: m.globals.len(), table: if m.table.len() == 0 { 0 } else { host.addr_of(&m.table[0]) }, slots: m.table.len(),
+        tables: [LaneTable { start: 0, size: 0 }; MAX_TABLES] }
+    for i, t in m.tables { store.tables[i] = LaneTable { start: t.start, size: t.size } }
+    let ran = run_lanes(&store, base, pauses, &indices, budget)
+    let result: Result<(), Error> = if ran == 0 { Err(Error.Limit) } else {
+        m.preempt.cursor = indices[ran - 1] + 1
+        commit_lanes(m, pool, pauses, &indices[0..ran], base)
+    }
+    thread.release_mutex(gate)
+    thread.release_mutex(lock)
+    let _ = sys.unmap_anon(base, size)
+    result?
+    Ok(ran)
+}

@@ -1,0 +1,99 @@
+use wasm
+
+// The component type graph is acyclic. Expand products in field order,
+// stopping as soon as the tuple needs to be passed as a single GC object.
+struct GcSlot { ty: usize, offset: usize }
+struct GcSlots { items: [GcSlot; ..wasm.MAX_PARAMS], max: usize, spill: bool }
+
+#[recursive(max_depth = 40)]
+fn gc_expand(shapes: &[Shape], parts: &[usize], layouts: &[Abi], ty: usize, at: usize, depth: usize, slots: &mut GcSlots) -> Result<(), wasm.Error> {
+    if depth >= 32 { return Err(wasm.Error.Limit) }
+    let s = shapes[ty]
+    if s.tag == 0x40 || s.tag == 0x43 || s.tag == 0x6f || s.tag == 0x72 {
+        var pos = at
+        for i in s.start..s.end {
+            let item = parts[i]
+            if layouts.len() != 0 { pos = aligned(pos, layouts[item].align) }
+            gc_expand(shapes, parts, layouts, item, pos, depth + 1, slots)?
+            if slots.spill { break }
+            if layouts.len() != 0 { pos += layouts[item].size }
+        }
+    } else if slots.items.len() == slots.max { slots.spill = true } else { slots.items.push(GcSlot { ty: ty, offset: at }) }
+    Ok(())
+}
+fn gc_slots(shapes: &[Shape], parts: &[usize], layouts: &[Abi], t: Link, result: bool) -> Result<GcSlots, wasm.Error> {
+    let max: usize = if t.is_async && t.owner == NONE && t.op == 0 && !result { 4 } else { 16 }
+    var slots = GcSlots { items: [], max: max, spill: false }
+    if t.ty == NONE { return Ok(slots) }
+    let s = shapes[t.ty]
+    let ty = if result { s.result } else { t.ty }
+    if ty == NONE { return Ok(slots) }
+    if t.draft {
+        gc_expand(shapes, parts, layouts, ty, 0, 0, &mut slots)?
+        if slots.spill {
+            slots.items.clear()
+            slots.items.push(GcSlot { ty: ty, offset: 0 })
+        }
+    } else if result || t.op == 9 { slots.items.push(GcSlot { ty: ty, offset: 0 }) } else {
+        if s.end - s.start > wasm.MAX_PARAMS { return Err(wasm.Error.Limit) }
+        var pos: usize = 0
+        for i in s.start..s.end {
+            let item = parts[i]
+            if layouts.len() != 0 { pos = aligned(pos, layouts[item].align) }
+            slots.items.push(GcSlot { ty: item, offset: pos })
+            if layouts.len() != 0 { pos += layouts[item].size }
+        }
+    }
+    Ok(slots)
+}
+fn gc_wire_signature(g: &Plan, b: &[u8], t: Link, wire: &mut Wire) -> Result<(), wasm.Error> {
+    if !t.draft {
+        let sig = gc_signature(g, b, t)?
+        wire.params = sig.params
+        if sig.result != wasm.VOID { wire.results.push(sig.result) }
+        wire.target.is_async = false
+        return Ok(())
+    }
+    let inputs = gc_slots(&g.shapes, &g.parts, &[], t, false)?
+    for slot in inputs.items { wire.params.push(gc_kind(g.shapes[slot.ty].tag, false)) }
+    if t.op == 9 { return Ok(()) }
+    let outputs = gc_slots(&g.shapes, &g.parts, &[], t, true)?
+    if t.is_async {
+        if outputs.items.len() != 0 { wire.params.push(wasm.STRUCTREF) }
+        wire.results.push(wasm.I32)
+    } else {
+        for slot in outputs.items { wire.results.push(gc_kind(g.shapes[slot.ty].tag, false)) }
+    }
+    Ok(())
+}
+
+fn check_gc_func(vm: &mut wasm.VM, g: &Graph, t: Link, f: usize) -> Result<(), wasm.Error> {
+    var budget = LINK_LIMIT
+    let (params, results) = wasm.gc_arity(vm, f)?
+    let inputs = gc_slots(g.shapes, g.parts, g.layouts, t, false)?
+    let n = inputs.items.len()
+    let cell = t.is_async && t.owner == NONE && t.op == 0 && g.shapes[t.ty].result != NONE
+    if params != n + (if cell { 1 } else { 0 }) { return Err(wasm.Error.Signature) }
+    for i, slot in inputs.items {
+        let param = wasm.gc_param(vm, f, i)?
+        gc_validate(vm, g, slot.ty, param, t.encoding, 0, &mut budget, t.draft, if t.owner != NONE { t.scope } else { NONE })?
+    }
+    if cell {
+        let param = wasm.gc_param(vm, f, n)?
+        gc_check_cell(vm, g, g.shapes[t.ty].result, param, t.encoding)?
+    }
+    if t.op == 9 {
+        if results != 0 { return Err(wasm.Error.Signature) }
+    } else if t.is_async {
+        let status = t.owner == NONE || t.callback_id != NONE
+        if results != (if status { 1 } else { 0 }) || (status && wasm.gc_result(vm, f, 0)? != wasm.I32) { return Err(wasm.Error.Signature) }
+    } else {
+        let outputs = gc_slots(g.shapes, g.parts, g.layouts, t, true)?
+        if results != outputs.items.len() { return Err(wasm.Error.Signature) }
+        for i, slot in outputs.items {
+            let result = wasm.gc_result(vm, f, i)?
+            gc_validate(vm, g, slot.ty, result, t.encoding, 0, &mut budget, t.draft, NONE)?
+        }
+    }
+    Ok(())
+}

@@ -59,7 +59,10 @@ fn alias_entry(g: &mut Plan, scope: usize, r: &mut Cursor, types: bool) -> Resul
 }
 
 fn canon(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
-    let form = octet(r)?
+    let opcode = octet(r)?
+    let gc = opcode == 72
+    let form = if gc { gc_prefix(r)? } else { opcode }
+    if gc && form == 30 { return intrinsic(g, scope, r, 72) }
     if form >= 2 && form <= 4 {
         let ty = read_id(g, scope, r, C_TYPE)?
         let shape = g.shapes[ty]
@@ -67,7 +70,7 @@ fn canon(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
         let def = g.resources[shape.result]
         if form != 3 && def.scope != scope { return Err(wasm.Error.Invalid) }
         let i = g.funcs.len()
-        g.funcs.push(Link { scope: scope, ty: ty, resource: form, resource_id: shape.result, name: def.name, iface: def.iface, drop: form == 3, ..UNBOUND_LINK })
+        g.funcs.push(Link { gc: gc, draft: gc, scope: scope, ty: ty, resource: form, resource_id: shape.result, name: def.name, iface: def.iface, drop: form == 3, ..UNBOUND_LINK })
         return declare(g, scope, 0, i)
     }
     if form > 1 { return intrinsic(g, scope, r, form) }
@@ -84,7 +87,7 @@ fn canon(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
     target.scope = scope
     target = canon_options(g, scope, r, target, form == 0)?
     if form == 0 { target.ty = read_id(g, scope, r, C_TYPE)? }
-    if target.gc && form == 1 { _ = gc_signature(g, r.data, target)? }
+    if target.gc && !target.draft && form == 1 { _ = gc_signature(g, r.data, target)? }
     if target.is_async && g.shapes[target.ty].tag != 0x43 { return Err(wasm.Error.Invalid) }
     if form == 0 {
         if g.shapes[target.ty].tag != 0x40 && g.shapes[target.ty].tag != 0x43 { return Err(wasm.Error.Invalid) }

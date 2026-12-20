@@ -5,8 +5,8 @@ const POOL_SIZE: usize = 8192
 struct Cell { a: usize, b: usize, c: usize, d: usize, next: usize }
 pub struct StackPool { cells: [Cell; ..POOL_SIZE], free: usize }
 pub const EMPTY_POOL: StackPool = StackPool { cells: [], free: 0 }
-pub struct Pause { top: usize, frames: usize, labels: usize, values: usize, awaiting: usize, pc: usize, result: u8, owner: u64 }
-pub const NO_PAUSE: Pause = Pause { top: 0, frames: 0, labels: 0, values: 0, awaiting: 0, pc: 0, result: VOID, owner: 0 }
+pub struct Pause { top: usize, frames: usize, labels: usize, values: usize, awaiting: usize, pc: usize, sig: usize, owner: u64 }
+pub const NO_PAUSE: Pause = Pause { top: 0, frames: 0, labels: 0, values: 0, awaiting: 0, pc: 0, sig: 0, owner: 0 }
 
 fn save_cell(pool: &mut StackPool, paused: &mut Pause, a: usize, b: usize, c: usize, d: usize) -> Result<(), Error> {
     let v = Cell { a: a, b: b, c: c, d: d, next: paused.top }
@@ -35,7 +35,7 @@ pub fn canonical_park(m: &mut VM, pool: &mut StackPool, call: &Boundary) -> Resu
     if !m.suspend || m.awaiting == 0 || m.frames.len() < call.depth || call.base > m.values.len() { return Err(Error.State) }
     let floor = if m.frames.len() == call.depth { m.labels.len() } else { m.frames[call.depth].label }
     var p = Pause { top: 0, frames: m.frames.len() - call.depth, labels: m.labels.len() - floor,
-        values: m.values.len() - call.base, awaiting: m.awaiting, pc: m.resume_pc, result: call.result, owner: m.ref_owner }
+        values: m.values.len() - call.base, awaiting: m.awaiting, pc: m.resume_pc, sig: call.sig, owner: m.ref_owner }
     charge(m, (p.frames + p.labels + p.values) as u64)?
     while m.frames.len() > call.depth {
         let v = m.frames.pop().unwrap()
@@ -57,7 +57,7 @@ pub fn canonical_park(m: &mut VM, pool: &mut StackPool, call: &Boundary) -> Resu
 pub fn canonical_unpark(m: &mut VM, pool: &mut StackPool, p: &mut Pause) -> Result<Boundary, Error> {
     if !m.suspend || p.owner != m.ref_owner || p.awaiting == 0 { return Err(Error.State) }
     let floor = m.labels.len()
-    let call = Boundary { depth: m.frames.len(), base: m.values.len(), paused: m.awaiting, pc: m.resume_pc, result: p.result }
+    let call = Boundary { depth: m.frames.len(), base: m.values.len(), paused: m.awaiting, pc: m.resume_pc, sig: p.sig }
     if call.depth + p.frames > m.limits.calls || floor + p.labels > m.limits.stack || call.base + p.values > m.limits.stack { return Err(Error.Stack) }
     for _ in 0..p.values {
         let v = load_cell(pool, p)?
@@ -84,12 +84,20 @@ pub fn canonical_thread(m: &VM, id: usize, name: &[u8], slot: usize) -> Result<u
     if !local_func(m, token) { return Err(Error.IndirectCall) }
     let f = (token & FUNC_MASK) as usize - 1
     let sig = m.signatures[m.funcs[f].sig]
-    if sig.is_shared || sig.params.len() != 1 || sig.params[0] != I32 || sig.results.len() != 0 { return Err(Error.IndirectCall) }
+    if !thread_signature(sig, false) { return Err(Error.IndirectCall) }
     Ok(f)
 }
 
-fn thread_signature(sig: Signature) -> bool {
-    sig.form == 0x60 && sig.is_shared && sig.params.len() == 1 && sig.params[0] == I32 && sig.results.len() == 0
+fn thread_signature(sig: Signature, is_shared: bool) -> bool {
+    sig.form == 0x60 && sig.is_shared == is_shared && sig.params.len() == 1 && (sig.params[0] == I32 || sig.params[0] == I64) && sig.results.len() == 0
+}
+// A table can contain workers of either width. Reject the wrong target
+// at the spawn site, before enqueueing a suspended or parallel worker.
+pub fn canonical_worker_arg(m: &VM, f: usize, kind: u8) -> Result<(), Error> {
+    if f >= m.funcs.len() { return Err(Error.IndirectCall) }
+    let sig = m.signatures[m.funcs[f].sig]
+    if sig.params.len() != 1 || sig.params[0] != kind { return Err(Error.IndirectCall) }
+    Ok(())
 }
 // Host imports expose a function token. Validate the original concrete
 // parameter too before flattening any value into a host callback.
@@ -102,20 +110,21 @@ pub fn canonical_spawn_import(m: &VM, wire: usize, op: u8) -> Result<(), Error> 
             if sig.params.len() != 2 { return Err(Error.Signature) }
             let t = sig.params[0]
             if !nullable(t) || !is_ref(t) || abstract_ref(t) { return Err(Error.Signature) }
-            if !thread_signature(m.signatures[m.ref_types[heap_index(t)]]) { return Err(Error.Signature) }
+            let entry = m.signatures[m.ref_types[heap_index(t)]]
+            if !thread_signature(entry, true) || entry.params[0] != sig.params[1] { return Err(Error.Signature) }
         }
     }
     Ok(())
 }
 pub fn canonical_spawn_table(m: &VM, id: usize, name: &[u8]) -> Result<(), Error> {
     let t = m.tables[instance_export(m, id, name, 1)?]
-    if !t.is_shared || t.kind != SHARED_FUNCREF || t.addr != I32 { return Err(Error.Signature) }
+    if !t.is_shared || t.kind != SHARED_FUNCREF { return Err(Error.Signature) }
     Ok(())
 }
 pub fn canonical_spawn_ref(m: &VM, v: Value) -> Result<usize, Error> {
     if v.kind != FUNCREF || v.hi != 0 || !local_func(m, v.bits) { return Err(Error.IndirectCall) }
     let f = (v.bits & FUNC_MASK) as usize - 1
-    if !thread_signature(m.signatures[m.funcs[f].sig]) { return Err(Error.IndirectCall) }
+    if !thread_signature(m.signatures[m.funcs[f].sig], true) { return Err(Error.IndirectCall) }
     Ok(f)
 }
 pub fn canonical_spawn_indirect(m: &VM, id: usize, name: &[u8], slot: usize) -> Result<usize, Error> {

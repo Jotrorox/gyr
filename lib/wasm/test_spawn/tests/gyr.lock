@@ -6,6 +6,11 @@ name = "wasm"
 path = "../.."
 
 [[read]]
+path = "cooperative.wasm"
+size = 269
+sha256 = "202ccd39a3ef44d3e35c8be4c6b4947e0fc2f035a36f54a99de579a09185328b"
+
+[[read]]
 path = "imports.wasm"
 size = 89
 sha256 = "8c44f0b1897af05e1ebdd6402e0ecbfd5fb033063bb69eb75993a65d9db3f0ba"
@@ -24,3 +29,8 @@ sha256 = "75c9a0c7fc73cb044edac4117d159e4dbbb7b0f495c43fc08246e63d2246dbd7"
 path = "spawn.wasm"
 size = 666
 sha256 = "153330c36f7b238524f5548f95ace18593b8d6c70cf61b2d62dd3d24d4450992"
+
+[[read]]
+path = "wide.wasm"
+size = 377
+sha256 = "f8a60c3f3b8ace1f1f63f10912eb999de9afa19459a8f261d178c41ab6abd4b0"

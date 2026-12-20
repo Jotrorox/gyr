@@ -109,8 +109,10 @@ Run the tests with `build/gyr test --locked lib/wasm/test_threads/tests`.
 
 The [component fixture](test_spawn/tests/spawn.wat) starts workers by
 reference and by table index. Both run in the calling component store
-and receive an i32 argument. This follows the shared-everything
-instructions encoded by `wasm-tools` 1.263.0.
+and receive the single i32 or i64 argument declared by the worker type.
+The [wide fixture](test_spawn/tests/wide.wat) checks i64 arguments and
+64-bit table indices. `wasm-tools` 1.263.0 can assemble that draft form
+but its validator requires the i32 form shown here.
 
 ```wat
 (core type $start (shared (func (param i32))))
@@ -121,24 +123,42 @@ instructions encoded by `wasm-tools` 1.263.0.
 
 The core module imports each intrinsic as a shared function. Direct
 spawning accepts a nullable reference of the declared worker type.
-Indirect spawning reads a live slot from a shared 32-bit table of
-`(ref null (shared func))`. The table may be exported by another
-instance. The [linked fixture](test_spawn/tests/linked.wat) obtains
-its worker from a typed global exported by a separate instance. A
-null reference, out-of-range slot or signature mismatch
-traps. Both forms return a positive worker ID and immediately make the
+Indirect spawning reads a live slot from a shared 32-bit or 64-bit
+table of `(ref null (shared func))`. The table index and worker argument
+have independent widths. Another instance can export the table. The
+[linked fixture](test_spawn/tests/linked.wat) obtains its worker from a
+typed global exported by a separate instance. A null reference, an
+out-of-range slot or a signature mismatch traps.
+Both forms return a positive worker ID and immediately make the
 new worker runnable. Workers can spawn other workers. Traps propagate
 to the enclosing component call.
 
-The scheduler executes one guest at a time on the host's calling
-thread, so `thread.available_parallelism` reports 1. While workers are
-live, the interpreter can switch jobs after 256 core instructions.
-Each worker has a separate operand stack, locals and control frames.
-Shared memories, tables, globals and GC objects retain their identities
-across a switch. Both sequentially consistent and acquire-release
-atomics complete in one interpreter instruction. The [object fixture](test_spawn/tests/objects.wat)
-exercises shared struct and array fields, table exchange, global
-compare-exchange and shared i31 values.
+The scheduler dispatches ready guests in parallel on native Gyr threads.
+`thread.available_parallelism` reports the configured worker count (by
+default the process CPU count), capped by the native thread slots and
+the 64-job limit. A launch gate holds each batch until every started
+thread has acknowledged its job. A batch can use fewer threads when
+other callers occupy slots. The scheduler rotates through ready jobs
+and returns `Error.Limit` if no worker can start.
+
+Each thread has private locals, operands and control frames. Scalar and
+SIMD computation, branches and direct guest calls can run concurrently.
+A store mutex serializes reads, writes and atomic updates to live linear
+memories, globals, tables, structs and arrays. Both sequentially consistent
+and acquire-release operations use this stronger ordering. The
+[object fixture](test_spawn/tests/objects.wat) exercises shared struct
+and array fields, table exchange, global compare-exchange and shared
+i31 values.
+
+Each thread gets up to 8,192 units of the remaining invocation fuel. The
+scheduler joins the batch before serving host calls, indirect calls,
+waits, notifications, growth, bulk operations or GC allocation. This keeps
+storage addresses stable while native threads borrow them. At a join the
+scheduler charges the fuel used, saves the private stacks and pins their
+GC roots. The calling thread can execute up to 256 instructions on a
+resumed job before it yields again. The [native batch fixture](test_lanes/tests/lanes.wat)
+checks concurrent updates to memory64, arrays and packed structs alongside
+SIMD, table access and tail calls.
 
 An atomic wait parks only the waiting guest. Notification uses the
 memory identity and byte address. If every guest is blocked, the
@@ -154,4 +174,4 @@ with shared external tokens. The [import fixture](test_spawn/tests/imports.wat)
 also imports a mutable global supplied by [`define_shared_global`](GLOBALS.md).
 
 Run the shared-everything tests with
-`build/gyr test --locked --until 60s lib/wasm/test_spawn/tests`.
+`build/gyr test --locked --until 60s lib/wasm/test_spawn/tests lib/wasm/test_lanes/tests`.

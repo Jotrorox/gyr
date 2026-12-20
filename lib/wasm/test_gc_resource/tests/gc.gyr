@@ -1,0 +1,71 @@
+use wasm
+use wasm.wasi
+use str
+
+const HANDLES: [u8] = comptime io.read_bytes("handles.wasm")
+
+// wasm-tools 1.263 parses both representation types but lacks the
+// draft's add-opts prefix. Rewrite only the resource canonical section.
+fn draft(out: &mut [u8; >..]) {
+    let section: usize = 109
+    assert(str.eq(&HANDLES[section..section + 3], "\x08\x0d\x06"))
+    out.extend(&HANDLES[0..section])
+    out.extend("\x08\x1f\x06")
+    for i in 0..6 {
+        let pos = section + 3 + i * 2
+        out.extend("\x48\x01\x08")
+        out.extend(&HANDLES[pos..pos + 2])
+    }
+    out.extend(&HANDLES[section + 15..HANDLES.len()])
+}
+
+fn invoke(name: &[u8], expected: &[u8]) -> Result<(), wasm.Error> {
+    var c = wasi.create()
+    var bytes: [u8; >..] = []
+    draft(&mut bytes)
+    var out: [u8; >..] = []
+    let deps: [wasi.Component; ..1] = []
+    wasi.call_component(&mut c, &bytes, &wasm.DEFAULT_LIMITS, &deps, "", name, "", &mut out)?
+    assert(str.eq(&out, expected))
+    Ok(())
+}
+
+#[test]
+fn boxed_representations() {
+    invoke("small", "*\0\0\0").unwrap()
+    invoke("wide", "*\0\0\0\x01\0\0\0").unwrap()
+}
+#[test]
+fn stale_and_wrong_type() {
+    assert(invoke("stale", "") == Err(wasm.Error.Host))
+    assert(invoke("wrong", "") == Err(wasm.Error.Host))
+}
+#[test]
+fn resource_retains_gc_root() {
+    var c = wasi.create()
+    var bytes: [u8; >..] = []
+    draft(&mut bytes)
+    let deps: [wasi.Component; ..1] = []
+    var step: usize = 0
+    fn next(data: &[u8]) -> Result<Option<wasi.ComponentCall>, wasm.Error> {
+        if step == 2 { assert(str.eq(data, "*\0\0\0")); return Ok(None) }
+        step += 1
+        return Ok(Some(wasi.ComponentCall { iface: "", name: if step == 1 { "save" } else { "load" }, args: "" }))
+    }
+    wasi.with_component(&mut c, &bytes, &wasm.DEFAULT_LIMITS, &deps, next).unwrap()
+    assert(step == 2)
+}
+
+#[test]
+fn destructor_representation() {
+    var c = wasi.create()
+    var bytes: [u8; >..] = []
+    draft(&mut bytes)
+    // The core function still type-checks with a nullable parameter,
+    // but that is not the resource's declared representation.
+    assert(bytes[23] == 0x64)
+    bytes[23] = 0x63
+    var out: [u8; >..] = []
+    let deps: [wasi.Component; ..1] = []
+    assert(wasi.call_component(&mut c, &bytes, &wasm.DEFAULT_LIMITS, &deps, "", "wide", "", &mut out) == Err(wasm.Error.Signature))
+}

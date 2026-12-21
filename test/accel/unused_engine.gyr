@@ -1,0 +1,16 @@
+// gyr: check --target rp2350
+// The CRC call selects the sniffer. Importing SHA alongside it must
+// leave the SHA engine available for an explicit claim.
+use hal.accel.rp2350_sha256 as engine
+use std.crypto.sha256
+use std.math.crc32
+
+const MSG: [u8; 3] = "abc"
+
+static var OUT: u32 = 0
+
+async fn main() {
+    var e = engine.claim(SHA256)
+    OUT = await crc32.of(&MSG)
+    e.leak()
+}

@@ -10,3 +10,7 @@ wasm = { path = "../.." }
 [threads]
 max = 2
 workers = 2
+
+# Windows commits each data stack for every worker at creation.
+[memory]
+data = "16 MB"

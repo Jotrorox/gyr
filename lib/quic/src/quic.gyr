@@ -230,6 +230,9 @@ fn pump(ep: usize) -> Result<(), Error> {
             Ok(n) => dispatch(ep, &sa, &mut d[0..n]),
             Err(e) => {
                 if e.code == sys.EAGAIN || e.code == sys.EINTR { break }
+                // Winsock reports ICMP port-unreachable for a previous
+                // datagram here. A departed peer cannot reset a listener.
+                if e.code == sys.ECONNRESET && config(ep).listening { continue }
                 return Err(Error.Io(e.code))
             }
         }

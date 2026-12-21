@@ -23,7 +23,8 @@ diff -u expected first
 
 # A symlink loop forces a lookup error even when the tests run as root.
 # Ignoring that error could replace a database with missing transactions.
-if ln -s state.db alias.db 2>/dev/null; then
+# Git for Windows can implement ln -s by copying the file.
+if ln -s state.db alias.db 2>/dev/null && [ -L alias.db ]; then
     cp state.db before.db
     for sidecar in state.db-wal state.db-shm state.db-journal; do
         ln -s "$sidecar" "$sidecar"
@@ -386,12 +387,18 @@ SQL
         compare_sql "SELECT json_group_array(n),json_group_object(label,n) FROM (SELECT * FROM item ORDER BY id)"
     fi
     if sqlite3 -batch :memory: "SELECT jsonb('[]')" >/dev/null 2>&1; then
+        # Some sqlite3 builds accept a digit after a JSON5 zero escape.
+        # Check both sides of that boundary against Gyr's contract directly.
+        "$driver" :memory: "SELECT 1" \
+            "SELECT json_valid('[\"\\0z\"]',2),json_valid('[\"\\01\"]',2)" >actual
+        printf '1|0\n' >expected
+        diff -u expected actual
         sh "$root/test/sqlite/json.sh" "$driver"
         while IFS= read -r report; do
             compare_sql "$report"
         done <<'SQL'
 SELECT json('{foo: 0x10, x: -Infinity, y: .5, z: 2., bar:NaN}'), json_valid('01',2),json_valid('1.',2)
-SELECT json('{π' || char(160) || '/*key*/: 7,//line' || char(8232) || '\u0041: "a\' || char(8233) || 'b", y' || char(12288) || ':2}'),json_valid('["\01"]',2),json_valid('[-NaN]',2)
+SELECT json('{π' || char(160) || '/*key*/: 7,//line' || char(8232) || '\u0041: "a\' || char(8233) || 'b", y' || char(12288) || ':2}'),json_valid('[-NaN]',2)
 SELECT json_valid(x'1531',8),json_valid(x'1631',8),json_valid(x'1431',8),json_valid(x'34307841',8),json_valid(x'35312e35',8),json_valid(x'26312e',8),json_valid(x'263165',8),json_valid(x'162e',8)
 SELECT json(x'4b39612262'),json(x'4b39610a62'),hex(jsonb(x'db00021331')),hex(jsonb(x'1bff'))
 SELECT json_valid(x'1BFF',4),json_valid(x'1BFF',8),json_valid(x'FF',8),json(x'DB00021331'),json_valid(x'2C1331',8)

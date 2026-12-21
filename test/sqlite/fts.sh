@@ -149,6 +149,12 @@ for owner in native gyr; do
     diff -u expected observed
 done
 
+# Newer sqlite3 shells protect shadow tables by default. Allow direct
+# writes only in the connection used to damage a disposable test fixture.
+damage_index() {
+    sqlite3 -batch -bail "$1" '.dbconfig defensive off' "$2" >/dev/null
+}
+
 # Do not republish partially decoded or unbounded indexes.
 for damage in \
     "UPDATE docs_data SET block=x'0000FFFF00' WHERE id>10" \
@@ -160,7 +166,7 @@ for damage in \
     "UPDATE docs_docsize SET sz=x'FFFFFFFFFFFFFFFFFF'"
 do
     cp cl-gyr.db damaged.db
-    sqlite3 -batch -bail damaged.db "$damage"
+    damage_index damaged.db "$damage"
     cp damaged.db before.db
     if "$driver" damaged.db "INSERT INTO docs(title) VALUES('test')" 'SELECT 1' >observed 2>diagnostic; then
         echo "accepted damaged FTS5 index: $damage" >&2
@@ -224,7 +230,7 @@ for detail in full column none; do
         INSERT INTO t(rowid,x,y) VALUES(1,'hello foo bar foo','world'),(4,'foo','bar'),(6,'',null);
         UPDATE t SET x='foo updated' WHERE rowid=1; DELETE FROM t WHERE rowid=4;"
     "$driver" "$db" "INSERT INTO t(t) VALUES('integrity-check')" 'SELECT 1' >/dev/null
-    sqlite3 -batch -bail "$db" "UPDATE t_content SET c0='foo changed' WHERE id=1"
+    damage_index "$db" "UPDATE t_content SET c0='foo changed' WHERE id=1"
     cp "$db" before.db
     if "$driver" "$db" "INSERT INTO t(t) VALUES('integrity-check')" 'SELECT 1' >observed 2>diagnostic; then
         echo "FTS5 integrity-check accepted changed content" >&2
@@ -333,7 +339,7 @@ if sqlite3 -batch -bail :memory: "CREATE VIRTUAL TABLE t USING fts5(x,content=''
     test "$(cat observed)" = 1802
     for damage in "x'04000000'" "zeroblob(length(block))" "x'04000000000000000000000000000000'"; do
         cp "$db" damaged-tombstones.db
-        sqlite3 -batch -bail damaged-tombstones.db "UPDATE t_data SET block=$damage WHERE id=(SELECT min(id) FROM t_data WHERE id>(1<<53))"
+        damage_index damaged-tombstones.db "UPDATE t_data SET block=$damage WHERE id=(SELECT min(id) FROM t_data WHERE id>(1<<53))"
         cp damaged-tombstones.db before.db
         if "$driver" damaged-tombstones.db "INSERT INTO t(x) VALUES('changed')" 'SELECT 1' >observed 2>diagnostic; then
             echo "accepted damaged FTS5 tombstones" >&2
@@ -361,7 +367,7 @@ for damage in \
     "UPDATE t_idx SET pgno=pgno-1 WHERE (pgno & 1)!=0"
 do
     cp "$db" damaged-seek.db
-    sqlite3 -batch -bail damaged-seek.db "$damage"
+    damage_index damaged-seek.db "$damage"
     cp damaged-seek.db before.db
     if "$driver" damaged-seek.db "INSERT INTO t(x) VALUES('changed')" 'SELECT 1' >observed 2>diagnostic; then
         echo "accepted damaged FTS5 doclist index" >&2

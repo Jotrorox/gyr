@@ -74,6 +74,21 @@ gen cases_arm rp2040 --abi arm include/cases.h
 gen cases_avr attiny85 --abi avr include/cases.h
 gen fixture rp2040 --abi arm include/fixture.h
 
+# The preprocessor sees leaf.h through root.h first. Naming it again
+# must export its function exactly once, even with #pragma once.
+n=$((n + 1))
+printf '#pragma once\nint leaf_fn(int x);\n' >"$tmp/leaf.h"
+printf '#include "leaf.h"\nint root_fn(int x);\n' >"$tmp/root.h"
+(cd "$tmp" && "$gyr" bindgen root.h --abi arm) >"$tmp/root.out" ||
+	bad "bindgen root.h"
+if grep -q 'pub fn leaf_fn(' "$tmp/root.out"; then
+	bad "an included function was exported without naming its header"
+fi
+(cd "$tmp" && "$gyr" bindgen root.h ./leaf.h --abi arm) >"$tmp/both.out" ||
+	bad "bindgen root.h ./leaf.h"
+[ "$(grep -c 'pub fn leaf_fn(' "$tmp/both.out")" = 1 ] ||
+	bad "a named header already included must export its function once"
+
 # ---- the committed form: the golden module as c/fixture/fixture.gyr -----------------------
 
 n=$((n + 1))

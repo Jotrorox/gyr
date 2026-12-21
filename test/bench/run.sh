@@ -24,6 +24,40 @@ here=$root/test/bench
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-bench.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
+# A failure inside a timed batch must stop the speed check, even if
+# warming the cache and every subsequent invocation would succeed.
+mkdir -p "$tmp/bench" "$tmp/std/hal/devices/sample" "$tmp/test/hw/attiny85/accept"
+cp "$root/bench/check.sh" "$tmp/bench/"
+cat >"$tmp/fake-gyr" <<'EOF'
+#!/bin/sh
+if [ "$1" = device ]; then echo "sample device"; exit 0; fi
+if [ "$2" = src/main.gyr ]; then
+	if [ -f warm ] && [ ! -f failed ]; then
+		touch failed
+		echo 'timed check failed' >&2
+		exit 1
+	fi
+	touch warm
+fi
+EOF
+# Git for Windows has no external time. This test needs only the
+# command's exit status and diagnostics, never a clock reading.
+cat >"$tmp/time" <<'EOF'
+#!/bin/sh
+[ "$1" = -p ] || exit 2
+shift
+exec "$@"
+EOF
+chmod +x "$tmp/fake-gyr" "$tmp/time"
+tools=$tmp
+case $tools in [A-Za-z]:/*) tools=$(cygpath -u "$tmp") ;; esac
+PATH="$tools:$PATH" GYR="$tools/fake-gyr" sh "$tmp/bench/check.sh" >"$tmp/log" 2>&1
+if [ "$?" -ne 2 ] || ! grep -q 'timed check failed' "$tmp/log"; then
+	echo "FAIL bench/check.sh missed a failed timed check"
+	cat "$tmp/log"
+	exit 1
+fi
+
 native=
 case "$(uname -s) $(uname -m)" in
 "Darwin arm64") native=macos-aarch64 ;;

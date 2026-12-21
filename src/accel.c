@@ -259,42 +259,45 @@ struct decl *accel_target(const struct program *p, const struct decl *fn)
 	return NULL;
 }
 
-/* Does x refer to an #[accel] fn of soft? */
-static int refers(const struct node *x, const struct module *soft, int depth)
+/* Find references for all selected engines in one walk. A reference
+ * from the engine itself does not make the program claim it. */
+static void find_calls(const struct program *p, const struct module *from,
+		       const struct node *x, int depth, uint8_t *called)
 {
 	if (!x || depth > 400)
-		return 0;
+		return;
 	if (x->kind == N_IDENT || x->kind == N_MEMBER) {
 		const struct decl *d = x->decl;
 		while (d && d->kind == DK_IMPORT)
 			d = d->target;
-		if (d && d->mod == soft && is_accel_fn(d))
-			return 1;
+		if (is_accel_fn(d))
+			for (uint32_t i = 0; i < p->naccel; i++) {
+				const struct accel_choice *a = &p->accel[i];
+				if (a->soft == d->mod && a->hard && a->hard != from)
+					called[i] = 1;
+			}
 	}
-	if (refers(x->a, soft, depth + 1) || refers(x->b, soft, depth + 1) ||
-	    refers(x->c, soft, depth + 1) || refers(x->d, soft, depth + 1))
-		return 1;
+	find_calls(p, from, x->a, depth + 1, called);
+	find_calls(p, from, x->b, depth + 1, called);
+	find_calls(p, from, x->c, depth + 1, called);
+	find_calls(p, from, x->d, depth + 1, called);
 	for (uint32_t i = 0; i < x->n; i++)
-		if (refers(x->list[i], soft, depth + 1))
-			return 1;
-	return 0;
+		find_calls(p, from, x->list[i], depth + 1, called);
 }
 
-int accel_called(const struct program *p, const struct module *engine)
+void accel_find_calls(const struct program *p, uint8_t called[ACCEL_MAX])
 {
-	for (uint32_t i = 0; i < p->naccel; i++) {
-		const struct accel_choice *a = &p->accel[i];
-		if (a->hard != engine)
-			continue;
-		for (uint32_t m = 0; m < p->nmods; m++) {
-			const struct module *mod = p->mods[m];
-			for (uint32_t f = 0; mod != engine && f < mod->nfiles; f++)
-				if (refers(mod->files[f].root, a->soft, 0))
-					return 1;
-		}
-		return 0;
+	memset(called, 0, ACCEL_MAX);
+	for (uint32_t m = 0; m < p->nmods; m++) {
+		uint32_t i = 0;
+		while (i < p->naccel && (!p->accel[i].hard || called[i]))
+			i++;
+		if (i == p->naccel)
+			break;
+		const struct module *mod = p->mods[m];
+		for (uint32_t f = 0; f < mod->nfiles; f++)
+			find_calls(p, mod, mod->files[f].root, 0, called);
 	}
-	return 0;
 }
 
 int accel_check(struct program *p)

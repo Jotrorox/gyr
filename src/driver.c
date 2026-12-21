@@ -6967,11 +6967,14 @@ static void test_run(const struct avr_image *img, const struct sim_device *dev,
 		st = sim_step(s);
 	}
 	uint32_t top = img->sram_end - 1;
-	r->stop = st;
-	r->reset = sim_resets(s) != 0;
-	r->verdict = data[img->test_verdict];
-	r->word = (uint16_t)(data[top - 1] | data[top] << 8);
-	r->cycles = sim_cycles(s);
+	/* AVR traps have no Thumb guard table or companion word. */
+	*r = (struct test_run){
+		.stop = st,
+		.reset = sim_resets(s) != 0,
+		.verdict = data[img->test_verdict],
+		.word = (uint16_t)(data[top - 1] | data[top] << 8),
+		.cycles = sim_cycles(s),
+	};
 	arena_free(&a);
 }
 

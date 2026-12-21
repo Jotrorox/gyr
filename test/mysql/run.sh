@@ -80,7 +80,9 @@ if [ -x "$bin/mariadbd" ]; then
 		fi
 	done
 fi
-cert=$root/test/tls/certs/p256.pem
+# The packaged mysqld may only read files in its own temporary directory.
+cert=$tmp/server.crt
+cp "$root/test/tls/certs/p256.pem" "$cert"
 bounded 15 "$tmp/client" --pem "$root/test/tls/certs/p256.key.der" "$tmp/server.key" || fail
 set -- "$@" --ssl-cert="$cert" --ssl-key="$tmp/server.key"
 "$server" "$@" --server-id=1 --binlog-format=ROW --binlog-row-image="${GYR_MYSQL_ROW_IMAGE:-MINIMAL}" --max-allowed-packet=64M --log-bin="$data/changes" --bind-address=127.0.0.1 --port="$port" --skip-name-resolve \

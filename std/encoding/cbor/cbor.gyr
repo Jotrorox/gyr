@@ -313,7 +313,7 @@ pub fn parse_prefix(data: &[u8], nodes: &mut [Node]) -> Result<(Value, usize), E
 
 pub fn parse_prefix_with(data: &[u8], nodes: &mut [Node], opt: Options) -> Result<(Value, usize), Error> {
     let n = data.len()
-    if n >= 0xFFFF_FFF0 { return fail_prefix(Fault.Size, 0) }
+    if (n as u64) >= 0xFFFF_FFF0 { return fail_prefix(Fault.Size, 0) }
     let cap = nodes.len()
     var stack: [Frame; 64] = [FRAME0; 64]
     var depth: usize = 0

@@ -261,9 +261,6 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# the codesign lines recorded in it (test/sign/fixture.sh made it)
 	run unit:sign "$OUT/test_sign" "$root/test/sign/adhoc.txt"
 	run unit:cache "$OUT/test_cache"
-	# the cache end to end (docs/cache.md §9): a sample cold, warm and
-	# without it, byte for byte; poisoning; stale keys; a root error
-	run cache sh "$root/test/cache/run.sh" "$OUT/gyr" "$root"
 	# meson install's share/gyr/std and share/gyr/lib (tools/install_tree.sh):
 	# no caches, and an installed gyr finds lib = "NAME" beside its std
 	run install sh "$root/test/install/run.sh" "$OUT/gyr" "$root"
@@ -695,6 +692,9 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# made again under --check-roots (the write hook's replacement, §13),
 	# which must end alike.
 	run host_corpus env CHECK_ROOTS=1 sh "$root/test/host_corpus.sh" "$OUT/gyr" "$root"
+	# the cache end to end (docs/cache.md §9): a sample cold, warm and
+	# without it, byte for byte; poisoning; stale keys; a root error
+	run cache sh "$root/test/cache/run.sh" "$OUT/gyr" "$root"
 fi
 
 # A name that selects no group is a path when there is one of that name
@@ -771,7 +771,14 @@ done >"$q/names"
 # machine misses, and those that take the machine's sockets for
 # themselves (uring's 10 000 connections at once, reset when the other
 # network groups share the listen queue and the ports).
-alone="hw:selftest uring"
+# The cache test compares the tree's .gyr directories before and after.
+# Wait for host tests to finish writing their .gyr/stacks measurements.
+alone="hw:selftest uring cache"
+# Windows charges committed memory for every data stack up front.
+# Avoid overlapping the Wasm workers and the large Lua arenas.
+if [ -n "$win" ]; then
+	alone="$alone gyr_test:wasm gyr_test:lua lua"
+fi
 for f in $alone; do
 	awk -v f="$f" '$2 == f { print $1 }' "$q/names"
 done >"$q/alone"

@@ -1,0 +1,6 @@
+// gyr: check --target atmega328p
+// The CBOR and TZif length limits must also type-check on a 16-bit usize.
+use std.encoding.cbor
+use std.time.tz
+
+fn main() -> never { loop {} }

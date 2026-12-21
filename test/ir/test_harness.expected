@@ -27,6 +27,19 @@ bb0:
   ret %0
 }
 
+fn harness_wide() {
+bb0:
+  %0: u32 = call @wide_selector()
+  %1: bool = eq %0, 256
+  cbr %1, bb1, bb2
+bb1:
+  call @check(3)
+  br bb2
+bb2:
+  call @std.test.pass()
+  ret
+}
+
 fn std.test.begin() -> u8 {
 bb0:
   intrinsic test_verdict(1)

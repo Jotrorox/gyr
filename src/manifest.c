@@ -3747,14 +3747,22 @@ static void check_claims(struct program *p, struct manifest *m)
 {
 	struct claims cl = {p, m, NULL, 0, 0, NULL, 0, 0, NULL};
 	int idx[CLAIM_MAX];
-	for (uint32_t i = 0; i < p->nmods; i++)
-		for (uint32_t f = 0; f < p->mods[i]->nfiles; f++) {
-			cl.engine = p->mods[i]->std && !strncmp(p->mods[i]->name, "hal.accel.", 10)
-				? p->mods[i]->name : NULL;
-			/* an engine nothing calls claims nothing (docs/accel.md §4) */
-			if (cl.engine && !accel_called(p, p->mods[i]))
-				break;
-			struct node *root = p->mods[i]->files[f].root;
+	uint8_t called[ACCEL_MAX];
+	accel_find_calls(p, called);
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		struct module *mod = p->mods[i];
+		cl.engine = NULL;
+		if (mod->std && !strncmp(mod->name, "hal.accel.", 10)) {
+			/* An engine nothing calls claims nothing (docs/accel.md §4). */
+			uint32_t j = 0;
+			while (j < p->naccel && p->accel[j].hard != mod)
+				j++;
+			if (j == p->naccel || !called[j])
+				continue;
+			cl.engine = mod->name;
+		}
+		for (uint32_t f = 0; f < mod->nfiles; f++) {
+			struct node *root = mod->files[f].root;
 			for (uint32_t k = 0; k < root->n; k++) {
 				struct node *fn = root->list[k];
 				if (fn->kind != N_FN)
@@ -3764,6 +3772,7 @@ static void check_claims(struct program *p, struct manifest *m)
 					claim_walk(&cl, fn->c, fn, NULL, 0);
 			}
 		}
+	}
 	for (uint32_t i = 0; cl.sn && i < p->nmods; i++)
 		for (uint32_t f = 0; f < p->mods[i]->nfiles; f++)
 			static_uses(&cl, p->mods[i]->files[f].root, 0);

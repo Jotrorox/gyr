@@ -40,8 +40,18 @@ if [ "$2" = src/main.gyr ]; then
 	touch warm
 fi
 EOF
-chmod +x "$tmp/fake-gyr"
-GYR="$tmp/fake-gyr" sh "$tmp/bench/check.sh" >"$tmp/log" 2>&1
+# Git for Windows has no external time. This test needs only the
+# command's exit status and diagnostics, never a clock reading.
+cat >"$tmp/time" <<'EOF'
+#!/bin/sh
+[ "$1" = -p ] || exit 2
+shift
+exec "$@"
+EOF
+chmod +x "$tmp/fake-gyr" "$tmp/time"
+tools=$tmp
+case $tools in [A-Za-z]:/*) tools=$(cygpath -u "$tmp") ;; esac
+PATH="$tools:$PATH" GYR="$tools/fake-gyr" sh "$tmp/bench/check.sh" >"$tmp/log" 2>&1
 if [ "$?" -ne 2 ] || ! grep -q 'timed check failed' "$tmp/log"; then
 	echo "FAIL bench/check.sh missed a failed timed check"
 	cat "$tmp/log"

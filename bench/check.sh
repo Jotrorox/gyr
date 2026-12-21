@@ -38,7 +38,8 @@ find std -name '*.gyr' -type f ! -path '*/tests/*' ! -path '*/examples/*' |
 all_std() {
 	part=$1
 	caps=$(grep "^$part " "$tmp/devices") || exit 2
-	f=$tmp/all_$part.gyr
+	mkdir "$tmp/$part" || exit 2
+	f=$tmp/$part/all_$part.gyr
 	echo "// std modules for the $part (bench/check.sh)" >"$f"
 	n=0
 	while read -r d; do
@@ -76,7 +77,7 @@ all_std() {
 	done <"$tmp/modules"
 	printf '\nfn main() -> never { loop {} }\n' >>"$f"
 
-	printf '[std]\nfeatures = { net = ["tls"] }\n' >"$tmp/gyr.toml"
+	printf '[std]\nfeatures = { net = ["tls"] }\n' >"$tmp/$part/gyr.toml"
 	if [ "$part" = esp32c3 ]; then
 		. "$root/test/cparse/vendor/config.sh"
 		{
@@ -91,34 +92,51 @@ all_std() {
 			done
 			echo "    \"$root/test/cparse/vendor/hand/esp-idf/newlib\","
 			echo ']'
-		} >>"$tmp/gyr.toml"
+		} >>"$tmp/$part/gyr.toml"
 	fi
 }
 
-# The median, in ms per run, of 5 batches of 10 runs of: gyr check ARGS
-# (in directory $1). Fails the script if the check reports anything.
-measure() {
-	dir=$1
-	shift
-	if ! (cd "$dir" && "$GYR" check "$@" >"$tmp/out" 2>&1); then
+# Round zero warms the cache and validates the input. Interleave timed
+# batches so a short slowdown on a shared runner affects just one sample
+# per target. Never count a failed check as a fast sample.
+batch() {
+	key=$1
+	dir=$2
+	shift 2
+	if [ "$round" = 0 ]; then
+		(cd "$dir" && "$GYR" check "$@") >"$tmp/out" 2>&1
+	else
+		(cd "$dir" && time -p sh -c '
+			for i in 1 2 3 4 5 6 7 8 9 10; do
+				"$0" check "$@" || exit 1
+			done' "$GYR" "$@") >"$tmp/out" 2>&1
+	fi || {
 		echo "check.sh: gyr check $* (in $dir) failed:" >&2
 		cat "$tmp/out" >&2
 		exit 2
+	}
+	if [ "$round" != 0 ]; then
+		awk '$1 == "real" { print $2 * 100 }' "$tmp/out" >>"$tmp/$key.times"
 	fi
-	: >"$tmp/times"
-	for b in 1 2 3 4 5; do
-		( cd "$dir" && time -p sh -c '
-			for i in 1 2 3 4 5 6 7 8 9 10; do "$0" check "$@" >/dev/null 2>&1; done' \
-			"$GYR" "$@" ) 2>&1 >/dev/null | awk '$1 == "real" { print $2 * 100 }' >>"$tmp/times"
-	done
-	sort -n "$tmp/times" | awk 'NR == 3 { printf "%d\n", $1 + 0.5 }'
 }
+
+for round in 0 1 2 3 4 5; do
+	batch accept test/hw/attiny85/accept src/main.gyr
+	for device in std/hal/devices/*; do
+		part=${device##*/}
+		if [ "$round" = 0 ]; then
+			all_std "$part"
+		fi
+		batch "$part" "$tmp/$part" --target "$part" "all_$part.gyr"
+	done
+done
 
 fail=0
 : >"$tmp/table"
 row() {
 	what=$1
-	ms=$2
+	ms=$(sort -n "$tmp/$2.times" | awk 'NR == 3 { median = $1 }
+		END { if (NR == 5) printf "%d\n", median + 0.5 }')
 	case $ms in
 		""|*[!0-9]*) echo "check.sh: no time for $what" >&2; fail=1; return ;;
 	esac
@@ -129,11 +147,10 @@ row() {
 	fi
 }
 
-row "test/hw/attiny85/accept" "$(measure test/hw/attiny85/accept src/main.gyr)"
+row "test/hw/attiny85/accept" accept
 for device in std/hal/devices/*; do
 	part=${device##*/}
-	all_std "$part"
-	row "std/ for the $part" "$(measure "$tmp" --target "$part" "all_$part.gyr")"
+	row "std/ for the $part" "$part"
 done
 cat "$tmp/table"
 if [ "${UPDATE:-0}" = 1 ]; then

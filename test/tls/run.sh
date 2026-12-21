@@ -216,14 +216,11 @@ else
 	fi
 	reap "$server" 10 || { bad "mutual TLS server"; cat "$tmp/mutual.log"; }
 	server=
-	k=0
 	for run in "p256 p256 - ok -tls1_2" "p256 ecdh - ok -tls1_2" "p256 p256 - ok" "p256 ecdh - ok" \
 		"ed25519 ed25519 - ok" "leaf ca ca.pem ok" "leaf p256 - refused" \
 		"rsa rsa - ok -tls1_2 mutual" "rsa rsa - ok -tls1_3 mutual" "rsa rsa - ok -tls1_2" \
 		"rsa rsa - ok" "rsa rsa other.pem refused" "rsa rsa other.pem refused -tls1_2" "p384 p384 - ok"; do
 		set -- $run
-		k=$((k + 1))
-		port=$((20000 + ($$ % 20000) + k))
 		chain=
 		[ "$3" = - ] || chain="-cert_chain $c/$3"
 		[ "$2" != ecdh ] || chain="-groups P-256"
@@ -244,11 +241,27 @@ else
 		else
 			ca_file=$tmp/ca.pem
 		fi
+		# Let the kernel reserve a free port, even during parallel runs.
+		# Without -quiet, s_server reports the bound address once ready.
+		: >"$tmp/ss"
 		# shellcheck disable=SC2086
-		"$openssl" s_server -CAfile "$ca_file" -accept "$port" -cert "$c/$1.der" -certform DER -key "$c/$1.key.der" -keyform DER \
-			$chain "${5:--tls1_3}" -www -naccept 1 -quiet >"$tmp/ss" 2>&1 &
+		"$openssl" s_server -CAfile "$ca_file" -accept 127.0.0.1:0 -cert "$c/$1.der" -certform DER -key "$c/$1.key.der" -keyform DER \
+			$chain "${5:--tls1_3}" -www -naccept 1 >"$tmp/ss" 2>&1 &
 		server=$!
-		sleep 0.5
+		n=0
+		while ! grep -q '^ACCEPT ' "$tmp/ss" && kill -0 "$server" 2>/dev/null && [ "$n" -lt 100 ]; do
+			sleep 0.1
+			n=$((n + 1))
+		done
+		port=$(sed -n 's/^ACCEPT 127[.]0[.]0[.]1:\([1-9][0-9]*\)$/\1/p' "$tmp/ss")
+		if [ -z "$port" ]; then
+			bad "s_server did not report a bound loopback port for $1"
+			head "$tmp/ss"
+			kill "$server" 2>/dev/null
+			reap "$server" 10 >/dev/null 2>&1
+			server=
+			continue
+		fi
 		bounded 60 "$tmp/client" "$port" "$2" "$root_file" "$client_key" "$client_cert" >"$tmp/cl" 2>&1
 		rc=$?
 		if [ "$4" = refused ] || [ "$rc" -ne 0 ]; then kill "$server" 2>/dev/null; fi

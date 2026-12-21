@@ -927,8 +927,11 @@ void program_bodies(struct ct_ev *ev, struct program *p, int dump, FILE *out)
 			if (t->v[i].eng && !seen)
 				assign_engine(&L, t->v[i].eng);
 		}
-	/* The handles' calls, each to its engine's check_call. */
-	if (diag_error_count() == 0)
+	/* Only placed images can have handle calls for an engine to check. */
+	int placed = 0;
+	for (uint32_t i = 0; i < t->n; i++)
+		placed |= t->v[i].block >= 0;
+	if (placed && diag_error_count() == 0)
 		for (uint32_t i = 0; i < p->nmods; i++)
 			for (uint32_t j = 0; j < p->mods[i]->nfiles; j++)
 				call_walk(&L, p->mods[i]->files[j].root, 0);

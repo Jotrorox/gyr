@@ -19,6 +19,7 @@
 #include "types.h"
 
 #include <assert.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -580,7 +581,6 @@ struct lctx {
 	struct cfg *g;
 	int cur, depth;
 	struct lloop *loop;
-	struct { struct decl *d; int depth, ent; } loc[ROOTS_MAX_LOCALS];
 	uint32_t nloc;
 	/* The local fn whose body is being expanded (docs/concept.md): a
 	 * return in it, or an Err of `?`, ends it with its value in res. */
@@ -588,6 +588,8 @@ struct lctx {
 		int res, exit, depth;
 	} *lam;
 	int nlam;
+	/* declare() initializes each entry before advancing nloc. */
+	struct { struct decl *d; int depth, ent; } loc[ROOTS_MAX_LOCALS];
 };
 
 static int lv(struct lctx *L, struct node *x);
@@ -2134,7 +2136,7 @@ static void lower_fn(struct rctx *R, struct rfn *F)
 	struct lctx *L = R->L;
 	F->g = g;
 	cur_fn = fn;
-	memset(L, 0, sizeof *L);
+	memset(L, 0, offsetof(struct lctx, loc));
 	L->R = R;
 	L->F = F;
 	L->g = g;
@@ -2172,16 +2174,28 @@ static void lower_fn(struct rctx *R, struct rfn *F)
 
 /* ---- 4. analysis --------------------------------------------------------- */
 
-struct st {
-	rset held[ROOTS_MAX];    /* roots of the references each location holds */
-	lset dpo;                /* locations holding a truncated interior reference */
-	lset cpo[ROOTS_MAX];     /* caller roots truncated while the location held
-				  * caller roots (maybe the same memory) */
-	int16_t troot[ROOTS_MAX];  /* for messages: which root was truncated, */
-	span tsp[ROOTS_MAX];       /* and where; -1 if none */
-	uint8_t tmv[ROOTS_MAX];    /* and whether by a move of an affine value (§5) */
-	uint8_t live;
+/* A block needs one record per location in this function. Copying all
+ * ROOTS_MAX slots on each edge dominated checks of large modules. */
+struct location {
+	rset held;      /* roots of the references this location holds */
+	lset cpo;       /* caller roots truncated while it held caller roots */
+	span tsp;       /* for messages: where the truncation happened */
+	int16_t troot;  /* which root was truncated, -1 if none */
+	uint8_t tmv;    /* whether by a move of an affine value (§5) */
 };
+
+struct st {
+	lset dpo;       /* locations holding a truncated interior reference */
+	uint8_t live;
+	struct location *loc;
+};
+
+static void st_copy(struct st *dst, const struct st *src, int n)
+{
+	dst->dpo = src->dpo;
+	dst->live = src->live;
+	memcpy(dst->loc, src->loc, (size_t)n * sizeof *dst->loc);
+}
 
 struct tev {
 	uint32_t pos;
@@ -2210,35 +2224,34 @@ struct an {
 static void st_init(struct an *A, struct st *s)
 {
 	struct cfg *g = A->g;
-	memset(s, 0, sizeof *s);
 	s->live = 1;
-	for (int i = 0; i < ROOTS_MAX; i++)
-		s->troot[i] = -1;
+	for (int i = 0; i < g->nent; i++)
+		s->loc[i].troot = -1;
 	for (int i = 0; i < g->nparams && i < ROOTS_MAX_PARAMS; i++) {
 		if (g->parg[i] < 0)
 			continue;
-		rs_put(&s->held[g->pent[i]], g->parg[i], 0);
-		rs_put(&s->held[g->parg[i]], g->pcont[i], 0);
-		rs_put(&s->held[g->pcont[i]], g->pcont[i], 0);
+		rs_put(&s->loc[g->pent[i]].held, g->parg[i], 0);
+		rs_put(&s->loc[g->parg[i]].held, g->pcont[i], 0);
+		rs_put(&s->loc[g->pcont[i]].held, g->pcont[i], 0);
 	}
 }
 
-static int st_join(struct st *into, const struct st *b)
+static int st_join(struct st *into, const struct st *b, int n)
 {
 	if (!b->live)
 		return 0;
 	if (!into->live) {
-		*into = *b;
+		st_copy(into, b, n);
 		return 1;
 	}
 	int ch = ls_or(&into->dpo, &b->dpo);
-	for (int i = 0; i < ROOTS_MAX; i++) {
-		ch |= rs_or(&into->held[i], &b->held[i]);
-		ch |= ls_or(&into->cpo[i], &b->cpo[i]);
-		if (into->troot[i] < 0 && b->troot[i] >= 0) {
-			into->troot[i] = b->troot[i];
-			into->tsp[i] = b->tsp[i];
-			into->tmv[i] = b->tmv[i];
+	for (int i = 0; i < n; i++) {
+		ch |= rs_or(&into->loc[i].held, &b->loc[i].held);
+		ch |= ls_or(&into->loc[i].cpo, &b->loc[i].cpo);
+		if (into->loc[i].troot < 0 && b->loc[i].troot >= 0) {
+			into->loc[i].troot = b->loc[i].troot;
+			into->loc[i].tsp = b->loc[i].tsp;
+			into->loc[i].tmv = b->loc[i].tmv;
 		}
 	}
 	return ch;
@@ -2247,8 +2260,8 @@ static int st_join(struct st *into, const struct st *b)
 static void clear_poison(struct st *s, int ent)
 {
 	s->dpo.w[ent >> 6] &= ~(1ull << (ent & 63));
-	memset(&s->cpo[ent], 0, sizeof s->cpo[ent]);
-	s->troot[ent] = -1;
+	memset(&s->loc[ent].cpo, 0, sizeof s->loc[ent].cpo);
+	s->loc[ent].troot = -1;
 }
 
 static rset content(struct an *A, int i)
@@ -2259,7 +2272,7 @@ static rset content(struct an *A, int i)
 		rs_put(&r, 0, 0);
 		return r;
 	}
-	return A->cur.held[i];
+	return A->cur.loc[i].held;
 }
 
 /* Everything reachable behind the locations in v (for p.*). */
@@ -2299,18 +2312,18 @@ static void check_read(struct an *A, int ent, span sp, int flag)
 {
 	struct cfg *g = A->g;
 	struct st *s = &A->cur;
-	if (flag == LD_LINK)
+	if (flag == LD_LINK || is_staticish(g->ent[ent].kind))
 		return;
 	if (ls_get(&s->dpo, ent)) {
 		if (A->report && !A->rep[ent]) {
 			A->rep[ent] = 1;
-			int r = s->troot[ent] >= 0 ? s->troot[ent] : 0;
+			int r = s->loc[ent].troot >= 0 ? s->loc[ent].troot : 0;
 			struct entry *e = &g->ent[ent];
-			uint32_t ln = line_of(s->tsp[ent]);
-			if (s->tmv[ent] && e->kind == E_LOCAL)
+			uint32_t ln = line_of(s->loc[ent].tsp);
+			if (s->loc[ent].tmv && e->kind == E_LOCAL)
 				error_at(sp, "'%s' is used after %s was moved on line %u, which ends "
 					 "the references into it", e->decl->name, desc(g, r), ln);
-			else if (s->tmv[ent])
+			else if (s->loc[ent].tmv)
 				error_at(sp, "a reference into %s is used after it was moved on line "
 					 "%u, which ends the references into it", desc(g, r), ln);
 			else if (flag == LD_ITER)
@@ -2325,9 +2338,9 @@ static void check_read(struct an *A, int ent, span sp, int flag)
 			else
 				error_at(sp, "a reference held by %s is used after %s was truncated on "
 					 "line %u", desc(g, ent), desc(g, r), ln);
-			note_at(s->tsp[ent], s->tmv[ent] ? "%s is moved here" : "%s is truncated here",
+			note_at(s->loc[ent].tsp, s->loc[ent].tmv ? "%s is moved here" : "%s is truncated here",
 				desc(g, r));
-			if (!s->tmv[ent] && e->kind == E_LOCAL && e->decl && g->ent[r].decl) {
+			if (!s->loc[ent].tmv && e->kind == E_LOCAL && e->decl && g->ent[r].decl) {
 				struct type *t = strip(g->ent[r].decl->ty);
 				if (t && t->kind == TY_ARRAY && t->sub == ARR_SHRINK)
 					note_at(e->decl->sp, "finish using '%s' before shrinking the array, "
@@ -2335,11 +2348,11 @@ static void check_read(struct an *A, int ent, span sp, int flag)
 			}
 		}
 	}
-	if (!A->final || ls_empty(&s->cpo[ent]))
+	if (!A->final || ls_empty(&s->loc[ent].cpo))
 		return;
-	const rset *h = &s->held[ent];
+	const rset *h = &s->loc[ent].held;
 	for (int t = 0; t < g->nent; t++) {
-		if (!ls_get(&s->cpo[ent], t))
+		if (!ls_get(&s->loc[ent].cpo, t))
 			continue;
 		for (int x = 0; x < g->nent; x++) {
 			int kx = g->ent[x].kind, kt = g->ent[t].kind;
@@ -2350,7 +2363,7 @@ static void check_read(struct an *A, int ent, span sp, int flag)
 			for (int in = 0; in < 2; in++) {
 				if (!rs_get(h, x, in) || (x == t && in))
 					continue;
-				struct sentry e = {sym_of(g, t, 0), sym_of(g, x, in), 0, sp, s->tsp[ent]};
+				struct sentry e = {sym_of(g, t, 0), sym_of(g, x, in), 0, sp, s->loc[ent].tsp};
 				add_entry(A->R, A->F, SL_AL, e, 1);
 			}
 		}
@@ -2365,7 +2378,7 @@ static rset read_temp(struct an *A, int t, span sp)
 	int s = g->tslot[t];
 	if (s >= 0) {
 		check_read(A, s, sp, LD_PLAIN);
-		return A->cur.held[s];
+		return A->cur.loc[s].held;
 	}
 	if (A->report && A->ntev && !A->op_reported && g->tblk[t] == A->blk) {
 		/* T3: a truncation between the definition and this use */
@@ -2394,7 +2407,7 @@ static void write_temp(struct an *A, int t, const rset *v)
 	A->tv[t] = *v;
 	int s = A->g->tslot[t];
 	if (s >= 0) {
-		A->cur.held[s] = *v;
+		A->cur.loc[s].held = *v;
 		clear_poison(&A->cur, s);
 	}
 }
@@ -2487,7 +2500,7 @@ static void s1(struct an *A, const rset *v, int d, span sp, const struct via *vi
 static void store_effect(struct an *A, int d, const rset *v)
 {
 	if (!is_staticish(A->g->ent[d].kind))
-		rs_or(&A->cur.held[d], v);
+		rs_or(&A->cur.loc[d].held, v);
 }
 
 /* A truncation point of the locations in T (§5); moved: a move of an
@@ -2520,7 +2533,7 @@ static void truncate_at(struct an *A, const lset *T, span sp, int moved)
 		int k = g->ent[l].kind;
 		if (is_staticish(k))
 			continue;
-		const rset *h = &s->held[l];
+		const rset *h = &s->loc[l].held;
 		int hit = -1, anyext = 0;
 		for (int t = 0; t < g->nent; t++) {
 			if (ls_get(T, t) && (moved ? rs_has(h, t) : rs_get(h, t, 1)) && hit < 0)
@@ -2530,16 +2543,16 @@ static void truncate_at(struct an *A, const lset *T, span sp, int moved)
 		}
 		if (hit >= 0) {
 			ls_put(&s->dpo, l);
-			s->troot[l] = (int16_t)hit;
-			s->tsp[l] = sp;
-			s->tmv[l] = (uint8_t)moved;
+			s->loc[l].troot = (int16_t)hit;
+			s->loc[l].tsp = sp;
+			s->loc[l].tmv = (uint8_t)moved;
 		}
 		if (anyext && !ls_empty(&ext)) {
-			ls_or(&s->cpo[l], &ext);
-			if (s->troot[l] < 0) {
-				s->troot[l] = (int16_t)first;
-				s->tsp[l] = sp;
-				s->tmv[l] = (uint8_t)moved;
+			ls_or(&s->loc[l].cpo, &ext);
+			if (s->loc[l].troot < 0) {
+				s->loc[l].troot = (int16_t)first;
+				s->loc[l].tsp = sp;
+				s->loc[l].tmv = (uint8_t)moved;
 			}
 		}
 	}
@@ -2820,7 +2833,7 @@ static void record_site(struct an *A, struct op *o)
 	struct cfg *g = A->g;
 	struct program *p = A->R->p;
 	int t = o->a, sl = t >= 0 ? g->tslot[t] : -1;
-	rset v = t < 0 ? rs_none : sl >= 0 ? A->cur.held[sl] : A->tv[t];
+	rset v = t < 0 ? rs_none : sl >= 0 ? A->cur.loc[sl].held : A->tv[t];
 	struct root_sites *S = p->root_sites;
 	if (!S) {
 		S = p->root_sites = arena_alloc(&p->a, sizeof *S);
@@ -2926,15 +2939,15 @@ static void exec(struct an *A, struct op *o)
 		write_temp(A, o->dst, &v);
 		return;
 	case O_DEF:
-		s->held[o->ent] = read_temp(A, o->a, o->sp);
+		s->loc[o->ent].held = read_temp(A, o->a, o->sp);
 		clear_poison(s, o->ent);
-		observe(A, o->ent, &s->held[o->ent]);
+		observe(A, o->ent, &s->loc[o->ent].held);
 		return;
 	case O_STORE:
 		v = read_temp(A, o->b, o->sp);
 		if (o->ent >= 0) {
 			s1(A, &v, o->ent, o->sp, NULL, o->flag);
-			s->held[o->ent] = v;
+			s->loc[o->ent].held = v;
 			observe(A, o->ent, &v);
 			clear_poison(s, o->ent);
 			return;
@@ -3064,6 +3077,13 @@ static void analyse(struct rctx *R, struct rfn *F)
 	A->F = F;
 	A->g = g;
 	A->in = arena_alloc(&R->scratch, g->nb * sizeof *A->in);
+	/* image() can append static roots during the walk. They never hold
+	 * per-block state (content, store_effect, check_read), so keep the
+	 * original stride even when g->nent grows. */
+	const int nloc = g->nent;
+	A->cur.loc = arena_alloc(&R->scratch, (g->nb + 1) * (size_t)nloc * sizeof *A->cur.loc);
+	for (uint32_t i = 0; i < g->nb; i++)
+		A->in[i].loc = A->cur.loc + (i + 1) * (size_t)nloc;
 	A->tv = arena_alloc(&R->scratch, (g->ntemps ? (size_t)g->ntemps : 1) * sizeof(rset));
 	int *q = arena_alloc(&R->scratch, (g->nb + 1) * sizeof(int));
 	uint8_t *inq = arena_alloc(&R->scratch, g->nb);
@@ -3077,12 +3097,12 @@ static void analyse(struct rctx *R, struct rfn *F)
 		qh = (qh + 1) % cap;
 		qn--;
 		inq[b] = 0;
-		A->cur = A->in[b];
+		st_copy(&A->cur, &A->in[b], nloc);
 		run_block(A, b);
 		struct blk *bk = &g->b[b];
 		for (uint32_t i = 0; i < bk->nsucc; i++) {
 			int s = bk->succ[i];
-			if (st_join(&A->in[s], &A->cur) && !inq[s]) {
+			if (st_join(&A->in[s], &A->cur, nloc) && !inq[s]) {
 				inq[s] = 1;
 				q[(qh + qn) % cap] = s;
 				qn++;
@@ -3094,7 +3114,7 @@ static void analyse(struct rctx *R, struct rfn *F)
 	for (uint32_t b = 0; b < g->nb; b++) {
 		if (!A->in[b].live)
 			continue;
-		A->cur = A->in[b];
+		st_copy(&A->cur, &A->in[b], nloc);
 		run_block(A, (int)b);
 	}
 }

@@ -1,0 +1,12 @@
+--- stderr
+err_branch_high_slot.gyr:10:5: error: 'last' is used after local 'xs' was truncated on line 8
+  10 |     last +% 0
+     |     ^~~~
+err_branch_high_slot.gyr:8:20: note: local 'xs' is truncated here
+   8 |     if a == 0 { xs.clear() }
+     |                    ^~~~~
+err_branch_high_slot.gyr:7:9: note: finish using 'last' before shrinking the array, or borrow again afterwards
+   7 |     let last = &xs[0]
+     |         ^~~~
+1 error generated.
+--- exit 1

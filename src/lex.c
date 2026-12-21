@@ -31,29 +31,24 @@ const char *tok_spelling(enum tok_kind k)
 	return (unsigned)k < TOK__COUNT ? tok_spellings[k] : "?";
 }
 
-/* One table for every word that is not an identifier. */
+/* Word and operator spellings have disjoint first bytes. Index zero
+ * terminates each first-byte chain. */
 static const struct {
-	const char *word;
+	const char *text;
 	uint32_t len;
 	enum tok_kind kind;
-} keywords[] = {
+} fixed[] = {
+	{NULL, 0, TOK_EOF},
 #define X(name, spelling) {spelling, sizeof(spelling) - 1, TOK_##name},
 	TOK_KEYWORDS(X)
+	TOK_OPERATORS(X)
 #undef X
 #define X(spelling) {spelling, sizeof(spelling) - 1, TOK_RESERVED},
 	TOK_RESERVED_WORDS(X)
 #undef X
 };
 
-static const struct {
-	const char *text;
-	uint32_t len;
-	enum tok_kind kind;
-} operators[] = {
-#define X(name, spelling) {spelling, sizeof(spelling) - 1, TOK_##name},
-	TOK_OPERATORS(X)
-#undef X
-};
+enum { NFIXED = sizeof fixed / sizeof fixed[0] };
 
 struct lexer {
 	arena *a;
@@ -62,6 +57,7 @@ struct lexer {
 	uint32_t n, i;
 	struct token *toks;
 	uint32_t ntoks, cap;
+	unsigned first[256], next[NFIXED];
 };
 
 /* Byte at offset i, or 0 past the end (the text is NUL-terminated, but an
@@ -98,6 +94,11 @@ static struct token *emit(struct lexer *l, enum tok_kind kind, uint32_t start, u
 		 * behind. Every token but EOF takes at least one byte, so the
 		 * count is bounded by the file's length. */
 		uint32_t cap = l->cap ? l->cap * 2 : 256;
+		/* Avoid repeated copies for typical source. Cap the estimate
+		 * for files dominated by comments or string literals. */
+		if (!l->cap)
+			while (cap < 65536 && cap < l->n / 3)
+				cap *= 2;
 		struct token *t = arena_alloc(l->a, cap * sizeof *t);
 		if (l->ntoks)
 			memcpy(t, l->toks, l->ntoks * sizeof *t);
@@ -367,13 +368,11 @@ static void lex_word(struct lexer *l)
 		l->i++;
 	uint32_t len = l->i - start;
 
-	for (size_t k = 0; k < sizeof keywords / sizeof keywords[0]; k++) {
-		/* the length and first byte before the bytes (docs/cache.md §8) */
-		if (keywords[k].len == len && keywords[k].word[0] == l->s[start] &&
-		    memcmp(keywords[k].word, l->s + start, len) == 0) {
-			struct token *t = emit(l, keywords[k].kind, start, l->i);
+	for (unsigned k = l->first[(unsigned char)l->s[start]]; k; k = l->next[k]) {
+		if (fixed[k].len == len && memcmp(fixed[k].text, l->s + start, len) == 0) {
+			struct token *t = emit(l, fixed[k].kind, start, l->i);
 			if (t->kind == TOK_RESERVED)
-				error_at(t->sp, "'%s' is a reserved keyword", keywords[k].word);
+				error_at(t->sp, "'%s' is a reserved keyword", fixed[k].text);
 			return;
 		}
 	}
@@ -383,11 +382,11 @@ static void lex_word(struct lexer *l)
 static int lex_operator(struct lexer *l)
 {
 	uint32_t rest = l->n - l->i;
-	for (size_t k = 0; k < sizeof operators / sizeof operators[0]; k++) {
-		if (operators[k].len <= rest && operators[k].text[0] == l->s[l->i] &&
-		    memcmp(operators[k].text, l->s + l->i, operators[k].len) == 0) {
-			emit(l, operators[k].kind, l->i, l->i + operators[k].len);
-			l->i += operators[k].len;
+	for (unsigned k = l->first[(unsigned char)l->s[l->i]]; k; k = l->next[k]) {
+		if (fixed[k].len <= rest &&
+		    memcmp(fixed[k].text, l->s + l->i, fixed[k].len) == 0) {
+			emit(l, fixed[k].kind, l->i, l->i + fixed[k].len);
+			l->i += fixed[k].len;
 			return 1;
 		}
 	}
@@ -431,6 +430,13 @@ struct token *lex(arena *a, uint32_t file, uint32_t *ntokens)
 {
 	const struct source_file *f = diag_file(file);
 	struct lexer l = {.a = a, .file = file, .s = f->text, .n = f->len};
+
+	/* Prepend in reverse order to keep longest operators first. */
+	for (unsigned k = NFIXED - 1; k; k--) {
+		unsigned char c = (unsigned char)fixed[k].text[0];
+		l.next[k] = l.first[c];
+		l.first[c] = k;
+	}
 
 	while (l.i < l.n) {
 		int c = at(&l, l.i);

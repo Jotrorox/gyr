@@ -1,0 +1,13 @@
+// gyr: check
+// Instantiating each callee's summary introduces a static root after
+// the caller's block states have been allocated.
+static var LEFT: u8 = 1
+static var RIGHT: u8 = 2
+
+fn left() -> &u8 { &LEFT }
+fn right() -> &u8 { &RIGHT }
+
+fn pick(c: bool) -> u8 {
+    let v = if c { left() } else { right() }
+    v +% 1
+}

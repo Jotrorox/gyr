@@ -50,6 +50,12 @@ static void test_shapes(void)
 	/* Longest match. */
 	test_kinds("x +%= >..< >.. +? ?&", (enum tok_kind[]){TOK_IDENT, TOK_PLUS_WRAP_EQ,
 			TOK_GROW_SHRINK, TOK_GROW, TOK_PLUS_TRY, TOK_QUESTION_AMP, TOK_EOF}, 7);
+	/* Words and operators sharing a first byte, including an exact
+	 * keyword prefix and the final one-byte operator at EOF. */
+	test_kinds("as asm assert async async2 >>= >> >= >..< >.. >",
+		   (enum tok_kind[]){TOK_KW_AS, TOK_KW_ASM, TOK_IDENT, TOK_KW_ASYNC, TOK_IDENT,
+				   TOK_SHR_EQ, TOK_SHR, TOK_GT_EQ, TOK_GROW_SHRINK, TOK_GROW,
+				   TOK_GT, TOK_EOF}, 12);
 	/* Blank and comment-only lines collapse; none before the first token. */
 	test_kinds("\n\n// c\na\n\n  // c\n\nb", (enum tok_kind[]){TOK_IDENT, TOK_NEWLINE,
 			TOK_IDENT, TOK_EOF}, 4);

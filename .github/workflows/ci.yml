@@ -40,7 +40,13 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/meson
       - run: CC=${{ matrix.cc }} meson setup build --buildtype=debug -Db_sanitize=address,undefined
+        env:
+          # Expose uninitialized stack fields in the AVR trap reporter.
+          CFLAGS: ${{ runner.os == 'macOS' && '-ftrivial-auto-var-init=pattern' || '' }}
       - run: meson compile -C build
+      - name: Check AVR trap diagnostics with pattern-filled locals
+        if: runner.os == 'macOS'
+        run: ./test/golden.sh --gyr build/gyr test/testing/pools.gyr
 
   # The DEBUG=1 suite (ASan, UBSan, the IR verifier) takes hours on one
   # runner, so SHARD=K/N balances groups by time and splits golden cases

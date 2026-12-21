@@ -32,6 +32,7 @@ pub struct Applier {
     pub schema: bool,
     pub programs: bool,
     pub dynamic_sql: bool,
+    pub caller_sql: bool,
     pub max_transaction_bytes: usize,
     position: GtidSet,
     revision: u64,
@@ -49,7 +50,7 @@ pub struct Applier {
 const NO_TABLES: [ReplicaTable] = []
 
 pub fn applier() -> Applier {
-    Applier { tables: &NO_TABLES, crc32: true, schema: false, programs: false, dynamic_sql: false, max_transaction_bytes: 64 * 1024 * 1024, position: GtidSet { flavor: Flavor.MySQL, ranges: [] }, revision: 0, channel: [], maps: [], discovered: [], types: [], pending: None, started: false, active: false, failed: false, owner: 0 }
+    Applier { tables: &NO_TABLES, crc32: true, schema: false, programs: false, dynamic_sql: false, caller_sql: false, max_transaction_bytes: 64 * 1024 * 1024, position: GtidSet { flavor: Flavor.MySQL, ranges: [] }, revision: 0, channel: [], maps: [], discovered: [], types: [], pending: None, started: false, active: false, failed: false, owner: 0 }
 }
 
 fn table_name(r: &mut bytes.Reader) -> Result<&[u8], Error> {

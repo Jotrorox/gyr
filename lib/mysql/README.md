@@ -469,19 +469,55 @@ the generated SQL looks up the exact source name in the current database
 and emits the quoted destination name. An unknown name makes preparation
 fail. Size the command buffer for the expanded mapping. Prefer `?` and
 `USING` for data. Simple decimal fragments in value positions are checked
-at runtime. Arbitrary SQL fragments from callers are unsupported.
+at runtime.
 
 Use a literal, a flat `CONCAT`, or `IF(flag, template1, template2)` with
 a parameter or session variable as the flag. Both alternatives are
-translated. A SQL source variable must have a preceding `SET @name = ...`
-in the same procedure. Each template must contain one mapped SELECT,
-INSERT INTO, UPDATE, DELETE FROM, CALL or supported table DDL statement.
-DDL requires fixed object names. Use doubled quotes inside literals.
+translated. Each mapped template must contain one SELECT, INSERT INTO,
+UPDATE, DELETE FROM, CALL or supported table DDL statement. DDL requires
+fixed object names. Use doubled quotes inside literals.
 
-Dynamic replay supports straight-line procedures. It rejects ambiguous
-control flow, inherited SQL text or handles, nested dynamic commands,
-backslash escapes and unmapped references. Leave schema replay off
-when schema changes are managed separately.
+Procedure bodies can use nested blocks, IF/ELSEIF/ELSE, CASE, WHILE,
+REPEAT, LOOP, labels, LEAVE, ITERATE, cursors and CONTINUE or EXIT
+handlers. The translator follows branches and loop edges at installation
+time to find which assignments supply SQL. Ordinary data assignments to
+the same variable stay unchanged. By default a source variable must have
+an assignment on every path to its use. A prepared handle must originate
+in the procedure and be active on every path to EXECUTE or DEALLOCATE.
+Use a separate SET statement for each SQL source. Treat handlers as
+optional paths and avoid relying on an exception to initialize a handle.
+The destination server evaluates conditions and runs the loops.
+
+#### Caller-supplied SQL
+
+For procedures that intentionally accept arbitrary SQL, additionally set
+`a.caller_sql = true`. The default is off. This enables procedure arguments
+and session variables as SQL sources and allows runtime SQL fragments in
+`CONCAT`. For example, map `run_report` and install this procedure on a
+compatible destination.
+
+```sql
+CREATE PROCEDURE run_report(sql_text TEXT, wanted INT)
+BEGIN
+    SET @report_sql = sql_text;
+    SET @wanted = wanted;
+    PREPARE report_stmt FROM @report_sql;
+    EXECUTE report_stmt USING @wanted;
+    DEALLOCATE PREPARE report_stmt;
+END
+```
+
+**Only enable this for trusted callers.** SQL supplied at invocation runs
+with the invoker's privileges and can access objects outside the replica
+mapping. Use destination names in that text. The client never sees those
+bytes during replication. Pass one statement that the destination can
+prepare. Bind data with `USING` and limit the invoking account's grants.
+Fixed templates still go through the mapping checks. The option never
+enables multi-statement batches on the replay connection.
+
+The template translator rejects nested dynamic commands, backslash
+escapes, and unmapped static references. Leave schema replay off when
+schema changes are managed separately.
 
 [MySQL DDL can commit implicitly](https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html).
 With a durable channel the client records the translated SQL and proposed

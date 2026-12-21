@@ -216,11 +216,12 @@ async fn auto_schema(port: u16) {
     (await mysql.run(&mut c, &mut s, &mut buf, "TRUNCATE TABLE changes_src")).unwrap()
     (await mysql.run(&mut c, &mut s, &mut buf, "DROP TABLE changes_src")).unwrap()
     (await mysql.run(&mut c, &mut s, &mut buf, "CREATE TABLE changes_src (id INT PRIMARY KEY)")).unwrap()
-    let tables = [mapping("changes_src", "changes_dst"), mapping("parents", "dst_parents"), mapping("children", "dst_children"), mapping("buckets", "dst_buckets"), mapping("cloned", "dst_cloned"), mapping("renamed_copy", "dst_copy"), mapping("renamed_buckets", "dst_renamed"), mapping("totals", "dst_totals"), mapping("list_totals", "dst_list")]
+    let tables = [mapping("changes_src", "changes_dst"), mapping("parents", "dst_parents"), mapping("children", "dst_children"), mapping("buckets", "dst_buckets"), mapping("cloned", "dst_cloned"), mapping("renamed_copy", "dst_copy"), mapping("renamed_buckets", "dst_renamed"), mapping("totals", "dst_totals"), mapping("list_totals", "dst_list"), mapping("run_flow", "dst_flow")]
     var a = mysql.applier()
     a.schema = true
     a.programs = true
     a.dynamic_sql = true
+    a.caller_sql = true
     a.tables = &tables
     (await mysql.open_checkpoint(&mut a, &mut c, &mut s, &mut buf, "schema", &seed)).unwrap()
     var log = mysql.new()
@@ -233,6 +234,14 @@ async fn auto_schema(port: u16) {
         if i == 2 { await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM dst_parents WHERE label='updated' AND twice=60 AND plus_one=31", "1") }
         if i == 4 { await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM information_schema.key_column_usage WHERE table_schema='sales' AND table_name='dst_children' AND referenced_table_name='dst_parents'", "1") }
         if i == 8 { await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM information_schema.partitions WHERE table_schema='sales' AND table_name='dst_renamed'", "4") }
+        if i == 14 {
+            await count(&mut c, &mut s, &mut buf, "CALL dst_flow('SELECT label FROM dst_parents WHERE id=?',1)", "dynamic")
+            await count(&mut c, &mut s, &mut buf, "CALL dst_flow('SELECT 100+?',1)", "107")
+            await count(&mut c, &mut s, &mut buf, "CALL dst_flow(NULL,2)", "60")
+            await count(&mut c, &mut s, &mut buf, "CALL dst_flow(NULL,3)", "31")
+            await count(&mut c, &mut s, &mut buf, "CALL dst_flow('WHERE id=?',4)", "dynamic")
+            await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema='sales' AND routine_name='dst_flow' AND security_type='INVOKER'", "1")
+        }
         if i == 10 {
             await count(&mut c, &mut s, &mut buf, "CALL dst_list('parents',7)", "60")
             await count(&mut c, &mut s, &mut buf, "CALL dst_list('parents',0)", "1")
@@ -270,7 +279,7 @@ async fn auto_schema(port: u16) {
     let pending = 2 * (MIGRATIONS.len() as u64 + 8 - 5) + 5 + 1
     assert((await mysql.resolve_schema(&mut c, &mut s, &mut buf, "schema", pending - 1, mysql.SchemaOutcome.Applied)).is_err())
     (await mysql.resolve_schema(&mut c, &mut s, &mut buf, "schema", pending, mysql.SchemaOutcome.Applied)).unwrap()
-    await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM gyr_mysql_checkpoints WHERE channel='schema' AND pending_ddl=0 AND revision=41", "1")
+    await count(&mut c, &mut s, &mut buf, "SELECT COUNT(*) FROM gyr_mysql_checkpoints WHERE channel='schema' AND pending_ddl=0 AND revision=45", "1")
     input.close()
     s.close()
     fmt.println("schema replay, generated columns, foreign keys, partitions, views, dynamic SQL and recovery passed")
@@ -297,6 +306,8 @@ const MIGRATIONS: [&[u8]] = [
     "DROP PROCEDURE list_totals",
     "DROP VIEW totals",
     "DROP TABLE renamed_copy, renamed_buckets",
+    "CREATE PROCEDURE run_flow(q TEXT, choice INT) BEGIN DECLARE k INT; DECLARE done INT DEFAULT 0; DECLARE n INT DEFAULT 0; DECLARE cur CURSOR FOR SELECT id FROM parents; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN cur; scan_rows: LOOP FETCH cur INTO k; IF done THEN LEAVE scan_rows; END IF; IF k<>7 THEN ITERATE scan_rows; END IF; SET @id=k; CASE choice WHEN 1 THEN SET @stmt=q; WHEN 2 THEN SET @stmt='SELECT twice FROM parents WHERE id=?'; WHEN 4 THEN SET @stmt=CONCAT('SELECT label FROM parents ',q); ELSE SET @stmt='SELECT plus_one FROM parents WHERE id=?'; END CASE; REPEAT SET n=n+1; UNTIL n>=2 END REPEAT; PREPARE dyn FROM @stmt; WHILE n>1 DO EXECUTE dyn USING @id; SET n=n-1; END WHILE; DEALLOCATE PREPARE dyn; END LOOP; CLOSE cur; END",
+    "DROP PROCEDURE run_flow",
 ]
 
 const MARIA_PROCEDURE: [u8] = "CREATE PROCEDURE list_totals(tab VARCHAR(64), k INT) BEGIN SET @k=k; SET @pick=IF(k,'SELECT twice FROM totals WHERE id=?','SELECT COUNT(*) FROM parents WHERE id>=?'); PREPARE sel FROM @pick; EXECUTE sel USING @k; DEALLOCATE PREPARE sel; EXECUTE IMMEDIATE CONCAT('UPDATE `',tab,'` SET label=''dynamic'' WHERE id=?') USING k; END"

@@ -186,3 +186,23 @@ fn wide_binary_rows_and_following_result() {
     assert(s.input.is_done() && mysql.ready(&c))
     mysql.close_statement(&mut c, &mut s, Some(stmt)).block().unwrap()
 }
+
+#[test]
+fn routine_cursor_returns_inline_rows() {
+    var c = mysql.new()
+    var buf: [u8; 256] = [0; 256]
+    var s: pipe.Pipe<256> = pipe.new(&LOGIN)
+    mysql.connect(&mut c, &mut s, &mut buf, "user", "db", multi_results = true).block().unwrap()
+    s.clear()
+    mysql.query(&mut c, &mut s, &mut buf, "CALL scan_rows()").block().unwrap()
+    let sent = s.sent
+    // MariaDB reports status 106 on the metadata EOF inside the loop.
+    s.feed(b"\x01\0\0\x01\x01\x17\0\0\x02\x03def\0\0\0\x01n\0\x0C?\0\x0B\0\0\0\x03\0\0\0\0\0\x05\0\0\x03\xFE\0\0\x6A\0\x02\0\0\x04\x017\x05\0\0\x05\xFE\0\0\x6A\0\x07\0\0\x06\0\0\0\x02\0\0\0")
+    let _ = mysql.next(&mut c, &mut s, &mut buf).block().unwrap()
+    match mysql.next(&mut c, &mut s, &mut buf).block().unwrap() {
+        mysql.Event.Row(r) => assert(str.eq(mysql.get(&r, 0).unwrap().unwrap(), "7")),
+        _ => assert(false),
+    }
+    mysql.drain(&mut c, &mut s, &mut buf).block().unwrap()
+    assert(s.sent == sent && mysql.ready(&c))
+}

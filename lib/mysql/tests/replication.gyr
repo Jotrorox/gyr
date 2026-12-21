@@ -346,10 +346,10 @@ fn partial_json_bitmap_and_bound_parameters() {
     }
 }
 
-fn schema_case(sql: &[u8], expected: &[u8], programs: bool = false, dynamic_sql: bool = false) {
+fn schema_case(sql: &[u8], expected: &[u8], programs: bool = false, dynamic_sql: bool = false, caller_sql: bool = false) {
     var c = mysql.new()
-    var buf: [u8; 1024] = [0; 1024]
-    var s: pipe.Pipe<1024> = pipe.new(&LOGIN)
+    var buf: [u8; 4096] = [0; 4096]
+    var s: pipe.Pipe<4096> = pipe.new(&LOGIN)
     mysql.connect(&mut c, &mut s, &mut buf, "user", "db").block().unwrap()
     let cols: [mysql.ReplicaColumn; 0] = []
     let tables = [
@@ -361,8 +361,9 @@ fn schema_case(sql: &[u8], expected: &[u8], programs: bool = false, dynamic_sql:
     a.schema = true
     a.programs = programs
     a.dynamic_sql = dynamic_sql
+    a.caller_sql = caller_sql
     a.tables = &tables
-    var raw: [u8; 512] = [0; 512]
+    var raw: [u8; 4096] = [0; 4096]
     let other = fixture(&mut raw, 2, "\0\0\0\0\0\0\0\0\x02\0\0\0\0db\0DROP TABLE another")
     s.feed(&OK)
     assert(mysql.apply_event(&mut a, &mut c, &mut s, &mut buf, &other).block().unwrap().is_none())
@@ -431,4 +432,64 @@ fn dynamic_statements_reject_unknown_sources_and_nested_commands() {
     schema_case("CREATE PROCEDURE u() EXECUTE IMMEDIATE 'PREPARE p FROM ''SELECT 1'''", "", true, true)
     schema_case("CREATE PROCEDURE u() BEGIN SET @sql='SELECT * FROM other'; PREPARE p FROM @sql; END", "", true, true)
     schema_case("CREATE PROCEDURE u() BEGIN SET @sql=CONCAT('SELECT * FROM t ',@tail); PREPARE p FROM @sql; END", "", true, true)
+}
+
+#[test]
+fn caller_sql_requires_explicit_invoker_opt_in() {
+    let source = "CREATE PROCEDURE u(q TEXT) BEGIN SET @stmt=q; PREPARE p FROM @stmt; EXECUTE p; DEALLOCATE PREPARE p; END"
+    schema_case(source, "", true, true)
+    schema_case(source, "", true, false, true)
+    schema_case(source, "CREATE PROCEDURE `copy`.`aux`(q TEXT) SQL SECURITY INVOKER BEGIN SET @stmt=q; PREPARE p FROM @stmt; EXECUTE p; DEALLOCATE PREPARE p; END", true, true, true)
+    schema_case("CREATE PROCEDURE u(q TEXT) EXECUTE IMMEDIATE q", "CREATE PROCEDURE `copy`.`aux`(q TEXT) SQL SECURITY INVOKER EXECUTE IMMEDIATE q", true, true, true)
+    schema_case("CREATE PROCEDURE u() PREPARE p FROM @caller", "CREATE PROCEDURE `copy`.`aux`() SQL SECURITY INVOKER PREPARE p FROM @caller", true, true, true)
+    schema_case("CREATE PROCEDURE u() PREPARE p FROM 'DELETE FROM other'", "", true, true, true)
+    schema_case("CREATE PROCEDURE u() EXECUTE missing", "", true, true, true)
+    schema_case("CREATE PROCEDURE u(tail TEXT) EXECUTE IMMEDIATE CONCAT('SELECT * FROM t ',tail)", "CREATE PROCEDURE `copy`.`aux`(tail TEXT) SQL SECURITY INVOKER EXECUTE IMMEDIATE CONCAT('SELECT * FROM `copy`.`dst` ',tail,'')", true, true, true)
+    schema_case("CREATE PROCEDURE u(q TEXT) BEGIN SET @stmt=IF(@flag,q,'SELECT id FROM t'); PREPARE p FROM @stmt; END", "CREATE PROCEDURE `copy`.`aux`(q TEXT) SQL SECURITY INVOKER BEGIN SET @stmt=IF(@flag,q,'SELECT id FROM `copy`.`dst`'); PREPARE p FROM @stmt; END", true, true, true)
+}
+
+#[test]
+fn dynamic_sources_across_branches_and_handlers() {
+    schema_case("CREATE PROCEDURE u(n INT) BEGIN IF n=1 THEN SET @q='SELECT id FROM t'; ELSEIF n=2 THEN SET @q='SELECT x FROM t'; ELSE SET @q='SELECT 0'; END IF; PREPARE p FROM @q; EXECUTE p; END", "CREATE PROCEDURE `copy`.`aux`(n INT) SQL SECURITY INVOKER BEGIN IF n=1 THEN SET @q='SELECT id FROM `copy`.`dst`'; ELSEIF n=2 THEN SET @q='SELECT x FROM `copy`.`dst`'; ELSE SET @q='SELECT 0'; END IF; PREPARE p FROM @q; EXECUTE p; END", true, true)
+    schema_case("CREATE PROCEDURE u(n INT) BEGIN CASE n WHEN 1 THEN PREPARE p FROM 'SELECT id FROM t'; ELSE PREPARE p FROM 'SELECT 0'; END CASE; EXECUTE p; END", "CREATE PROCEDURE `copy`.`aux`(n INT) SQL SECURITY INVOKER BEGIN CASE n WHEN 1 THEN PREPARE p FROM 'SELECT id FROM `copy`.`dst`'; ELSE PREPARE p FROM 'SELECT 0'; END CASE; EXECUTE p; END", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN SET @failed=1; END; PREPARE p FROM 'SELECT id FROM t'; EXECUTE p; END", "CREATE PROCEDURE `copy`.`aux`() SQL SECURITY INVOKER BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN SET @failed=1; END; PREPARE p FROM 'SELECT id FROM `copy`.`dst`'; EXECUTE p; END", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN SET @q='unrelated'; SET @q='SELECT id FROM t'; PREPARE p FROM @q; SET @q='finished'; END", "CREATE PROCEDURE `copy`.`aux`() SQL SECURITY INVOKER BEGIN SET @q='unrelated'; SET @q='SELECT id FROM `copy`.`dst`'; PREPARE p FROM @q; SET @q='finished'; END", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN DECLARE CONTINUE HANDLER FOR NOT FOUND SET @q='SELECT 1'; PREPARE p FROM @q; END", "", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN IF @flag THEN PREPARE p FROM 'SELECT 1'; END IF; EXECUTE p; END", "", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN IF @flag THEN SET @q='SELECT * FROM other'; ELSE SET @q='SELECT 1'; END IF; PREPARE p FROM @q; END", "", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN PREPARE p FROM 'SELECT 1'; IF @flag THEN DEALLOCATE PREPARE p; END IF; EXECUTE p; END", "", true, true)
+}
+
+#[test]
+fn dynamic_loops_follow_back_edges_and_early_exits() {
+    schema_case("CREATE PROCEDURE u() n: LOOP EXECUTE IMMEDIATE 'SELECT 1'; LEAVE n; END LOOP", "CREATE PROCEDURE `copy`.`aux`() SQL SECURITY INVOKER n: LOOP EXECUTE IMMEDIATE 'SELECT 1'; LEAVE n; END LOOP", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN DECLARE k INT; SELECT id INTO k FROM t; IF k=1 THEN EXECUTE IMMEDIATE 'SELECT id FROM t'; END IF; END", "CREATE PROCEDURE `copy`.`aux`() SQL SECURITY INVOKER BEGIN DECLARE k INT; SELECT id INTO k FROM `copy`.`dst`; IF k=1 THEN EXECUTE IMMEDIATE 'SELECT id FROM `copy`.`dst`'; END IF; END", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN outer_loop: LOOP IF @done THEN LEAVE outer_loop; END IF; PREPARE p FROM 'SELECT id FROM t'; EXECUTE p; DEALLOCATE PREPARE p; ITERATE outer_loop; END LOOP; END", "CREATE PROCEDURE `copy`.`aux`() SQL SECURITY INVOKER BEGIN outer_loop: LOOP IF @done THEN LEAVE outer_loop; END IF; PREPARE p FROM 'SELECT id FROM `copy`.`dst`'; EXECUTE p; DEALLOCATE PREPARE p; ITERATE outer_loop; END LOOP; END", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN REPEAT SET @q='SELECT x FROM t'; UNTIL @done END REPEAT; PREPARE p FROM @q; END", "CREATE PROCEDURE `copy`.`aux`() SQL SECURITY INVOKER BEGIN REPEAT SET @q='SELECT x FROM `copy`.`dst`'; UNTIL @done END REPEAT; PREPARE p FROM @q; END", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN WHILE @i DO SET @q='SELECT 1'; END WHILE; PREPARE p FROM @q; END", "", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN PREPARE p FROM 'SELECT 1'; WHILE @ok DO EXECUTE p; DEALLOCATE PREPARE p; END WHILE; END", "", true, true)
+    schema_case("CREATE PROCEDURE u() BEGIN l: LOOP IF @skip THEN LEAVE l; END IF; SET @q='SELECT 1'; LEAVE l; END LOOP; PREPARE p FROM @q; END", "", true, true)
+}
+
+#[test]
+fn dynamic_flow_tracks_multiple_words_of_names() {
+    var sql: [u8; >..] = []
+    var expected: [u8; >..] = []
+    sql.extend("CREATE PROCEDURE u() BEGIN ")
+    expected.extend("CREATE PROCEDURE `copy`.`aux`() SQL SECURITY INVOKER BEGIN ")
+    for i in 0..70 {
+        let start = sql.len()
+        sql.extend("SET @v")
+        str.push_u32(&mut sql, i as u32)
+        sql.extend("=0; ")
+        expected.extend(&sql[start..sql.len()])
+    }
+    let at = sql.len()
+    sql.extend("SET @q='SELECT id FROM t'; PREPARE p FROM @q; EXECUTE p; END")
+    expected.extend("SET @q='SELECT id FROM `copy`.`dst`'; PREPARE p FROM @q; EXECUTE p; END")
+    schema_case(&sql, &expected, true, true)
+    var invalid: [u8; >..] = []
+    invalid.extend(&sql[0..at])
+    invalid.extend("PREPARE p FROM @missing; END")
+    schema_case(&invalid, "", true, true)
 }

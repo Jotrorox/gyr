@@ -272,8 +272,9 @@ pub async fn next<T: Stream>(c: &mut Client, s: &mut T, buf: &mut [u8]) -> Resul
             }
             Phase.EndColumns => {
                 let end = decode(eof_packet(data))?
-                if end.status & 64 != 0 {
-                    if c.fetch_size == 0 { return Err(Error.Protocol) }
+                // MariaDB also sets CURSOR_EXISTS while a procedure has
+                // an internal cursor open. Its result rows arrive inline.
+                if c.fetch_size != 0 && end.status & 64 != 0 {
                     await fetch(c, s)?
                 } else {
                     c.fetch_size = 0

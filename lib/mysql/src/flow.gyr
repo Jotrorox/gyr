@@ -1,0 +1,248 @@
+// Control flow for SQL text and prepared statement lifetimes. Keep one
+// instruction per relevant operation, not per token. Branch destinations
+// are instruction indices. Zero is reserved for an unresolved edge.
+use std.str
+
+enum Effect { Pass, Branch, Jump, Define, Read, Release }
+struct Step {
+    effect: Effect,
+    symbol: usize,
+    target: usize,
+    used: bool,
+    needed: u64,
+}
+
+enum ScopeKind { Block, Choice, Cases, While, Loop, Repeat, Handler }
+struct Scope {
+    kind: ScopeKind,
+    label: &[u8],
+    head: usize,
+    test: usize,
+    exits: usize,
+    exit_handler: bool,
+}
+
+struct FlowName { name: &[u8], handle: bool }
+struct Flow {
+    steps: [Step; >..],
+    scopes: [Scope; >..<],
+    names: [FlowName; >..],
+    statement: bool,
+    label: &[u8],
+    expression_cases: usize,
+    exit_handler: bool,
+}
+
+fn emit_step(f: &mut Flow, effect: Effect, symbol: usize, target: usize) -> usize {
+    let i = f.steps.len()
+    f.steps.push(Step { effect: effect, symbol: symbol, target: target, used: false, needed: 0 })
+    i
+}
+
+fn flow_name(f: &mut Flow, name: &[u8], handle: bool, effect: Effect) -> usize {
+    var id = f.names.len()
+    for i in 0..id {
+        if f.names[i].handle == handle && str.eq_ignore_case(name, f.names[i].name) {
+            id = i
+            break
+        }
+    }
+    if id == f.names.len() { f.names.push(FlowName { name: name, handle: handle }) }
+    emit_step(f, effect, id, 0)
+}
+
+fn open_scope(f: &mut Flow, kind: ScopeKind, conditional: bool) {
+    let head = f.steps.len()
+    let test = if conditional { emit_step(f, Effect.Branch, 0, 0) } else { 0 }
+    f.scopes.push(Scope { kind: kind, label: f.label, head: head, test: test, exits: 0, exit_handler: f.exit_handler })
+    f.label = ""
+    f.exit_handler = false
+}
+
+// LEAVE and completed arms form a linked list until END supplies the
+// common destination. ITERATE already knows its backward destination.
+fn jump_out(f: &mut Flow, i: usize) {
+    let last = f.scopes[i].exits
+    let at = emit_step(f, Effect.Jump, 0, last)
+    f.scopes[i].exits = at
+}
+
+fn next_arm(f: &mut Flow, last: bool) -> Result<(), Error> {
+    if f.scopes.len() == 0 { return Err(Error.Protocol) }
+    let i = f.scopes.len() - 1
+    let scope = f.scopes[i]
+    match scope.kind {
+        ScopeKind.Choice => { if scope.test == 0 { return Err(Error.Protocol) } }
+        ScopeKind.Cases => {}
+        _ => return Err(Error.Protocol),
+    }
+    if scope.test != 0 {
+        jump_out(f, i)
+        f.steps[scope.test].target = f.steps.len()
+    }
+    let test = if last { 0 } else { emit_step(f, Effect.Branch, 0, 0) }
+    f.scopes[i].test = test
+    Ok(())
+}
+
+fn close_scope(f: &mut Flow) -> Result<(), Error> {
+    let scope = match f.scopes.pop() { Some(s) => s, None => return Err(Error.Protocol) }
+    match scope.kind {
+        ScopeKind.Loop | ScopeKind.While => { let _ = emit_step(f, Effect.Jump, 0, scope.head) }
+        ScopeKind.Repeat => { let _ = emit_step(f, Effect.Branch, 0, scope.head) }
+        ScopeKind.Handler => {
+            if scope.exit_handler {
+                if f.scopes.len() == 0 { return Err(Error.Protocol) }
+                let i = f.scopes.len() - 1
+                jump_out(f, i)
+            }
+        }
+        _ => {}
+    }
+    let end = f.steps.len()
+    if scope.test != 0 { f.steps[scope.test].target = end }
+    var edge = scope.exits
+    while edge != 0 {
+        let next = f.steps[edge].target
+        f.steps[edge].target = end
+        edge = next
+    }
+    Ok(())
+}
+
+fn flow_delimiter(f: &mut Flow) -> Result<(), Error> {
+    if f.scopes.len() > 0 {
+        if let ScopeKind.Handler = f.scopes[f.scopes.len() - 1].kind { close_scope(f)? }
+    }
+    f.statement = true
+    f.label = ""
+    f.exit_handler = false
+    Ok(())
+}
+
+fn flow_token(f: &mut Flow, r: &mut DdlReader, token: &[u8]) -> Result<(), Error> {
+    let first = f.statement
+    f.statement = false
+    if first && consume(r, b':') {
+        f.label = token
+        f.statement = true
+        return Ok(())
+    }
+    if str.eq_ignore_case(token, "CASE") && !first {
+        f.expression_cases += 1
+        return Ok(())
+    }
+    if f.expression_cases != 0 {
+        if str.eq_ignore_case(token, "END") { f.expression_cases -= 1 }
+        return Ok(())
+    }
+    if f.scopes.len() == 0 && str.eq_ignore_case(token, "INVOKER") {
+        // program_body emits this token immediately before the body,
+        // which may start with a labelled loop instead of BEGIN.
+        f.statement = true
+    } else if str.eq_ignore_case(token, "BEGIN") {
+        open_scope(f, ScopeKind.Block, false)
+        f.statement = true
+    } else if first && str.eq_ignore_case(token, "IF") {
+        open_scope(f, ScopeKind.Choice, true)
+    } else if first && str.eq_ignore_case(token, "CASE") {
+        open_scope(f, ScopeKind.Cases, false)
+    } else if str.eq_ignore_case(token, "WHEN") || (first && (str.eq_ignore_case(token, "ELSEIF") || str.eq_ignore_case(token, "ELSE"))) {
+        f.statement = str.eq_ignore_case(token, "ELSE")
+        let last = f.statement
+        next_arm(f, last)?
+    } else if str.eq_ignore_case(token, "THEN") || str.eq_ignore_case(token, "DO") {
+        f.statement = true
+    } else if first && str.eq_ignore_case(token, "WHILE") {
+        open_scope(f, ScopeKind.While, true)
+    } else if first && str.eq_ignore_case(token, "LOOP") {
+        open_scope(f, ScopeKind.Loop, false)
+        f.statement = true
+    } else if first && str.eq_ignore_case(token, "REPEAT") {
+        open_scope(f, ScopeKind.Repeat, false)
+        f.statement = true
+    } else if first && (str.eq_ignore_case(token, "LEAVE") || str.eq_ignore_case(token, "ITERATE")) {
+        let label = word(r)
+        if label.len() == 0 { return Err(Error.Protocol) }
+        for j in 0..f.scopes.len() {
+            let i = f.scopes.len() - j - 1
+            if !str.eq_ignore_case(label, f.scopes[i].label) { continue }
+            if str.eq_ignore_case(token, "LEAVE") { jump_out(f, i) } else {
+                let to = f.scopes[i].head
+                let _ = emit_step(f, Effect.Jump, 0, to)
+            }
+            return Ok(())
+        }
+        return Err(Error.Unsupported)
+    } else if str.eq_ignore_case(token, "EXIT") {
+        f.exit_handler = true
+    } else if str.eq_ignore_case(token, "HANDLER") && keyword(r, "FOR") {
+        // A handler may be skipped. Its definitions cannot establish a
+        // variable or handle for the normal path through the block.
+        open_scope(f, ScopeKind.Handler, true)
+    } else if str.eq_ignore_case(token, "END") {
+        if f.scopes.len() == 0 { return Err(Error.Protocol) }
+        let kind = f.scopes[f.scopes.len() - 1].kind
+        let suffix: &[u8] = match kind {
+            ScopeKind.Choice => "IF",
+            ScopeKind.Cases => "CASE",
+            ScopeKind.Loop => "LOOP",
+            ScopeKind.Repeat => "REPEAT",
+            ScopeKind.While => "WHILE",
+            _ => "",
+        }
+        if suffix.len() != 0 && !keyword(r, suffix) { return Err(Error.Protocol) }
+        close_scope(f)?
+    }
+    Ok(())
+}
+
+// Walk backwards from each use to the assignments that can reach it.
+// A branch needs the union of both successors. Only rewrite live SETs,
+// so a variable can also hold unrelated data before or after a query.
+// Process 64 symbols at once and reuse the same storage for every chunk.
+fn check_flow(f: &mut Flow, caller_sql: bool) -> Result<(), Error> {
+    if f.scopes.len() != 0 { return Err(Error.Protocol) }
+    var base: usize = 0
+    while base < f.names.len() {
+        for i in 0..f.steps.len() { f.steps[i].needed = 0 }
+        var changed = true
+        while changed {
+            changed = false
+            for j in 0..f.steps.len() {
+                let i = f.steps.len() - 1 - j
+                let step = f.steps[i]
+                var needed: u64 = 0
+                if i + 1 < f.steps.len() { needed = f.steps[i + 1].needed }
+                if let Effect.Jump = step.effect { needed = 0 }
+                if step.target != 0 && step.target < f.steps.len() { needed |= f.steps[step.target].needed }
+                if step.symbol >= base && step.symbol - base < 64 {
+                    let bit: u64 = 1 << (step.symbol - base)
+                    match step.effect {
+                        Effect.Define => {
+                            if needed & bit != 0 { f.steps[i].used = true }
+                            needed &= ~bit
+                        }
+                        Effect.Read => { needed |= bit }
+                        Effect.Release => {
+                            if needed & bit != 0 { return Err(Error.Unsupported) }
+                            needed |= bit
+                        }
+                        _ => {}
+                    }
+                }
+                if needed != step.needed {
+                    f.steps[i].needed = needed
+                    changed = true
+                }
+            }
+        }
+        // Unresolved text may come from the caller only by explicit
+        // request. Prepared handles must always originate in this routine.
+        for i in base..(base + 64).min(f.names.len()) {
+            if f.steps[0].needed & (1 << (i - base)) != 0 && (!caller_sql || f.names[i].handle) { return Err(Error.Unsupported) }
+        }
+        base += 64
+    }
+    Ok(())
+}

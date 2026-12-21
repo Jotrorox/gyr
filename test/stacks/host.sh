@@ -25,6 +25,17 @@ case $gyr in /* | [A-Za-z]:/*) ;; *) gyr=$PWD/$gyr ;; esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-stacks-host.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
+# The Linux GUI test image grew past 256 growing arrays. Keep a small
+# native reproducer whose final array needs a fifth word in the bit set.
+awk 'BEGIN {
+	for (i = 0; i < 257; i++)
+		print "fn f" i "() { var a: [u8; >..] = []; a.push(1); assert(a.len() == 1) }"
+	print "fn main() {"
+	for (i = 0; i < 257; i++) print "    f" i "()"
+	print "}"
+}' >"$tmp/many.gyr" || exit 1
+"$gyr" run --host native --until 20s "$tmp/many.gyr" || exit 1
+
 native=
 case "$(uname -s) $(uname -m)" in
 "Darwin arm64") native=macos-aarch64 ;;

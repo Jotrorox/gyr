@@ -23,7 +23,8 @@ diff -u expected first
 
 # A symlink loop forces a lookup error even when the tests run as root.
 # Ignoring that error could replace a database with missing transactions.
-if ln -s state.db alias.db 2>/dev/null; then
+# Git for Windows can implement ln -s by copying the file.
+if ln -s state.db alias.db 2>/dev/null && [ -L alias.db ]; then
     cp state.db before.db
     for sidecar in state.db-wal state.db-shm state.db-journal; do
         ln -s "$sidecar" "$sidecar"

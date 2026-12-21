@@ -9,6 +9,8 @@ use std.crypto.hkdf
 use hal.host
 use os.sys
 
+pub const REQUIRES: Str = "os"
+
 // GYR, version 1, 32 random salt bytes, ciphertext, 16-byte Poly1305 tag.
 const MAGIC: [u8; 4] = "GYR\x01"
 pub const HEADER: usize = 36

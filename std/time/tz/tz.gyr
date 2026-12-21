@@ -338,38 +338,31 @@ fn be64(b: &[u8], at: usize) -> i64 { ((be32(b, at) as u64) << 32 | be32(b, at +
 // typecnt, charcnt) at at, and the data block's size with times of tw
 // bytes.
 struct Head {
-    isut: usize,
-    isstd: usize,
-    leap: usize,
     time: usize,
     types: usize,
-    chars: usize,
+    length: usize,
 }
 
-fn head(b: &[u8], at: usize) -> Result<Head, ()> {
-    if at + 44 > b.len() || b[at] != 84 || b[at + 1] != 90 || b[at + 2] != 105 || b[at + 3] != 102 {
+fn head(b: &[u8], at: usize, tw: u32) -> Result<Head, ()> {
+    if at > b.len() || b.len() - at < 44 || b[at] != 84 || b[at + 1] != 90 || b[at + 2] != 105 || b[at + 3] != 102 {
         return Err(())   // "TZif"
     }
-    let h = Head {
-        isut: be32(b, at + 20) as usize,
-        isstd: be32(b, at + 24) as usize,
-        leap: be32(b, at + 28) as usize,
-        time: be32(b, at + 32) as usize,
-        types: be32(b, at + 36) as usize,
-        chars: be32(b, at + 40) as usize,
-    }
-    if h.types == 0 || h.time > 0x10_0000 || h.types > 256 || h.chars > 0x10_0000 || h.leap > 0x10_0000 {
+    // Validate the on-disk counts and block length before narrowing to
+    // usize, which is only 16 bits on AVR. The limits keep the sum in u32.
+    let isut = be32(b, at + 20)
+    let isstd = be32(b, at + 24)
+    let leap = be32(b, at + 28)
+    let times = be32(b, at + 32)
+    let types = be32(b, at + 36)
+    let chars = be32(b, at + 40)
+    if types == 0 || times > 0x10_0000 || types > 256 || chars > 0x10_0000 || leap > 0x10_0000 {
         return Err(())
     }
-    // The indicator arrays contain at most one byte per type. Bound
-    // them before adding their sizes to the block length on 32-bit parts.
-    if h.isut > h.types || h.isstd > h.types {
-        return Err(())
-    }
-    Ok(h)
+    if isut > types || isstd > types { return Err(()) }
+    let length = times * (tw + 1) + types * 6 + chars + leap * (tw + 4) + isstd + isut
+    if (length as u64) > ((b.len() - at - 44) as u64) { return Err(()) }
+    Ok(Head { time: times as usize, types: types as usize, length: length as usize })
 }
-
-fn block_len(h: &Head, tw: usize) -> usize { h.time * tw + h.time + h.types * 6 + h.chars + h.leap * (tw + 4) + h.isstd + h.isut }
 
 // A query's insertion point and the sections it needs in the file.
 struct Lookup {
@@ -387,22 +380,14 @@ fn instant(data: &[u8], times: usize, tw: usize, index: usize) -> i64 {
 }
 
 fn lookup(data: &[u8], unix: i64) -> Result<Lookup, ()> {
-    let h1 = head(data, 0)?
-    let v1_len = block_len(&h1, 4)
-    if 44 + v1_len > data.len() {
-        return Err(())
-    }
-    var h = h1
+    var h = head(data, 0, 4)?
     var at: usize = 44
     var tw: usize = 4
     if data[4] >= 50 {   // '2' and later: the 64-bit block follows
-        let h2 = head(data, 44 + v1_len)?
-        h = h2
-        at = 44 + v1_len + 44
+        at += h.length
+        h = head(data, at, 8)?
+        at += 44
         tw = 8
-        if at + block_len(&h, 8) > data.len() {
-            return Err(())
-        }
     }
     // First transition strictly after unix, or h.time at the end.
     var lo: usize = 0
@@ -415,7 +400,7 @@ fn lookup(data: &[u8], unix: i64) -> Result<Lookup, ()> {
             hi = mid
         }
     }
-    Ok(Lookup { times: at, tw: tw, count: h.time, types: h.types, foot: at + block_len(&h, tw), next: lo })
+    Ok(Lookup { times: at, tw: tw, count: h.time, types: h.types, foot: at + h.length, next: lo })
 }
 
 fn footer(data: &[u8], q: &Lookup) -> Option<Rule> {

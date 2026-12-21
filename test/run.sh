@@ -770,6 +770,11 @@ done >"$q/names"
 # themselves (uring's 10 000 connections at once, reset when the other
 # network groups share the listen queue and the ports).
 alone="hw:selftest uring"
+# Windows charges committed memory for every data stack up front.
+# Avoid overlapping the Wasm workers and the large Lua arenas.
+if [ -n "$win" ]; then
+	alone="$alone gyr_test:wasm gyr_test:lua lua"
+fi
 for f in $alone; do
 	awk -v f="$f" '$2 == f { print $1 }' "$q/names"
 done >"$q/alone"

@@ -1,0 +1,5 @@
+// gyr: check --target rv32noa
+// error@+1: std.crypto.storage cannot be used on the rv32noa: it needs os, and the rv32noa does not have os (its CAPS, docs/toolchain.md)
+use std.crypto.storage
+
+fn main() -> never { loop {} }

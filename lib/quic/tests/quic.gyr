@@ -645,6 +645,21 @@ fn rejects_missing_untrusted_and_wrong_purpose() {
 }
 
 #[test]
+fn listener_after_client_exit() {
+    var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem").unwrap()
+    var c = quic.connect(quic.local_addr(&l), "localhost", "ca.pem").unwrap()
+    let s = handshake(&mut l, &mut c)
+    // The server's close packet goes to a port that is no longer bound.
+    quic.close(c)
+    quic.close(s)
+    var next = quic.connect(quic.local_addr(&l), "localhost", "ca.pem").unwrap()
+    let peer = handshake(&mut l, &mut next)
+    quic.close(peer)
+    quic.close(next)
+    quic.close_listener(l)
+}
+
+#[test]
 fn shared_listener() {
     var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "ca.pem").unwrap()
     var a = quic.connect(quic.local_addr(&l), "localhost", "ca.pem", "cert.pem", "key.pem").unwrap()

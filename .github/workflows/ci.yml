@@ -1,16 +1,23 @@
 name: ci
 
-# Every job runs exactly one script from the tree (the build jobs: meson
-# itself), so a red job names the command to run locally; the composite
-# action .github/actions/meson installs meson and ninja first. The only
-# required status check on main is ci-finished: it depends on every other
-# job, so adding a job never means touching branch protection.
+# Keep the commands in the tree so a failed step can be rerun locally.
+# Branch protection requires only ci-finished. Add each new required job
+# to its needs list and leave manual benchmarks out.
 
 on: [push, pull_request, workflow_dispatch]
 
+permissions:
+  contents: read
+
+# Superseded commits can otherwise occupy the runners for over an hour.
+# Keep manual benchmarks independent of pushes to the same ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    strategy:
+    strategy: &compilers
       fail-fast: false
       matrix:
         include:
@@ -19,7 +26,7 @@ jobs:
           - { os: macos-latest, cc: clang }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0   # git describe for --version
       - uses: ./.github/actions/meson
@@ -27,23 +34,17 @@ jobs:
       - run: meson compile -C build
 
   build-debug:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, cc: gcc }
-          - { os: ubuntu-latest, cc: clang }
-          - { os: macos-latest, cc: clang }
+    strategy: *compilers
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/meson
       - run: CC=${{ matrix.cc }} meson setup build --buildtype=debug -Db_sanitize=address,undefined
       - run: meson compile -C build
 
   # The DEBUG=1 suite (ASan, UBSan, the IR verifier) takes hours on one
-  # runner, so it runs in four parts (test/run.sh's SHARD=K/N: every
-  # fourth group and golden case); the release suites, whole. The limits
+  # runner, so SHARD=K/N balances groups by time and splits golden cases
+  # round-robin. The release suites run in full. The limits
   # stop a hung part well before GitHub's six hours; the slowest groups
   # print at the end of each log, to rebalance by.
   test:
@@ -61,11 +62,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.debug == 1 && 120 || 45 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - uses: ./.github/actions/meson
-      - if: runner.os == 'Linux'
+      - &setup-sdl
+        if: runner.os == 'Linux'
         uses: libsdl-org/setup-sdl@afd98199e97f9c2aa739474be7e0886d149a5e47
         with:
           version: 3.2.28
@@ -73,25 +75,22 @@ jobs:
           add-to-environment: true
       - run: CC=${{ matrix.cc }} DEBUG=${{ matrix.debug }} SHARD=${{ matrix.shard }} ./test/run.sh
 
-  # Exercise repeated QUIC handshakes and a disposable PostgreSQL cluster.
-  # PostgreSQL tests use the openssl CLI. initdb requires a non-root account.
+  # Run as the checkout owner so gyr test can write .gyr/stacks and
+  # initdb has a non-root user. The QUIC peers need native io_uring.
   live-libraries:
     runs-on: ubuntu-latest
-    container: debian:trixie-slim
     timeout-minutes: 15
     steps:
-      - run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates git gcc libc6-dev meson ninja-build pkg-config \
-            openssl postgresql-17
-      - uses: actions/checkout@v4
-      - run: |
-          meson setup build
-          meson compile -C build gyr
-          chown postgres build
-          runuser -u postgres -- env GYR_BUILT=1 OUT=build PG_BINDIR=/usr/lib/postgresql/17/bin \
-            QUIC_GENERATIONS=1000 GYR_POSTGRES_REUSE=1000 ./test/run.sh search quic postgres
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/meson
+      - run: sudo apt-get update && sudo apt-get install -y postgresql libpq-dev openssl
+      - run: meson setup build && meson compile -C build gyr
+      - name: Exercise QUIC reconnects and PostgreSQL connection reuse
+        env:
+          QUIC_GENERATIONS: '1000'
+          GYR_POSTGRES_REUSE: '1000'
+        run: |
+          PG_BINDIR="$(pg_config --bindir)" GYR_BUILT=1 OUT=build ./test/run.sh search quic postgres
           grep '^ok .*reconnect_and_resync' build/quic.log
           grep '^ok .*postgres TLS upgrade and report' build/postgres.log
 
@@ -103,7 +102,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - uses: ./.github/actions/meson
@@ -126,7 +125,7 @@ jobs:
         shell: bash
     steps:
       - run: git config --global core.symlinks true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - uses: ./.github/actions/meson
@@ -153,30 +152,37 @@ jobs:
           - { cmd: link, args: "--isa rv32 --want crc32 --want fold --want rel_entry" }
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/meson
       - run: CC=clang CMD=${{ matrix.cmd }} ARGS="${{ matrix.args }}" ./test/fuzz_lex.sh 60
+      - if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: fuzz-${{ matrix.cmd }}-${{ strategy.job-index }}
+          path: build-asan/fuzz-failures/
+          if-no-files-found: ignore
 
   # from_bytes<Sample> and bytes.Framed on random bytes, inside the
   # simulator, for a fixed 60 seconds (docs/bytes.md §9).
   fuzz-bytes:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/meson
       - run: ./test/fuzz_bytes.sh 60
+      - if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: fuzz-bytes
+          path: build-fuzz-bytes/fuzz-failures/
+          if-no-files-found: ignore
 
   coverage:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/meson
-      - if: runner.os == 'Linux'
-        uses: libsdl-org/setup-sdl@afd98199e97f9c2aa739474be7e0886d149a5e47
-        with:
-          version: 3.2.28
-          install-linux-dependencies: true
-          add-to-environment: true
+      - *setup-sdl
       - run: CC=gcc ./test/coverage.sh
 
   # The size gate (docs/avr.md §13): blink at most 120 bytes, every bench
@@ -185,7 +191,7 @@ jobs:
   size:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/meson
       - run: ./bench/size.sh
 
@@ -194,7 +200,7 @@ jobs:
   fmt:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/meson
       - run: ./test/fmt.sh
 
@@ -203,7 +209,7 @@ jobs:
   check-speed:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/meson
       - run: ./bench/check.sh
 
@@ -212,7 +218,7 @@ jobs:
   lsp-speed:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/meson
       - run: ./bench/lsp.sh
 
@@ -222,7 +228,7 @@ jobs:
   debuggers:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/meson
       - run: sudo apt-get update && sudo apt-get install -y gdb-multiarch binutils-arm-none-eabi
       - run: ./test/debuggers.sh
@@ -234,7 +240,7 @@ jobs:
   net-tap:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/meson
       - run: meson setup build && meson compile -C build
       - run: GYR_TAP_REQUIRED=1 sh test/net/host/run.sh build/gyr . tap
@@ -246,7 +252,7 @@ jobs:
   hal-linux:
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/meson
       # the image's kernel may carry the modules already, and apt may not
       # (yet) have linux-modules-extra for a kernel the image just moved to
@@ -254,8 +260,8 @@ jobs:
           if modinfo gpio-sim >/dev/null 2>&1 && modinfo i2c-stub >/dev/null 2>&1; then
             echo "gpio-sim and i2c-stub are among $(uname -r)'s modules"
           else
-            sudo apt-get update && sudo apt-get install -y "linux-modules-extra-$(uname -r)" ||
-              { echo "no gpio-sim and i2c-stub for kernel $(uname -r), and apt has no linux-modules-extra-$(uname -r)"; exit 1; }
+            sudo apt-get update
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
           fi
       - run: meson setup build && meson compile -C build
       - run: GYR_HAL_REQUIRED=1 GYR_HAL_VM="sudo -n" sh test/hal_linux/run.sh build/gyr .
@@ -271,9 +277,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/meson
-      - run: sudo apt-get install -y ninja-build clang lld
+      - run: sudo apt-get update && sudo apt-get install -y clang lld
       - run: |
           git clone https://github.com/aardappel/goose "$RUNNER_TEMP/goose"
           git -C "$RUNNER_TEMP/goose" checkout 1838de45
@@ -294,7 +300,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ./.github/actions/meson
       - run: CC=clang meson setup build && meson compile -C build
       - run: sh bench/cache/run.sh build/gyr

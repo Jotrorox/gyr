@@ -1,0 +1,6 @@
+--- stderr
+err_storage_device.gyr:3:16: error: std.crypto.storage cannot be used on the rv32noa: it needs os, and the rv32noa does not have os (its CAPS, docs/toolchain.md)
+   3 | use std.crypto.storage
+     |                ^~~~~~~
+1 error generated.
+--- exit 1

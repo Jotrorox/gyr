@@ -15,3 +15,12 @@ pub fn harness() {
     }
     test.pass()
 }
+
+// Case 256 must survive the selector read in a larger suite.
+pub fn harness_wide() {
+    match test.begin_wide() {
+        256 => check(3),
+        _ => {}
+    }
+    test.pass()
+}

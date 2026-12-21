@@ -1,0 +1,111 @@
+use reticulum.identity
+use reticulum.management
+use reticulum.packet
+use reticulum.transport
+use std.str
+
+// Discard traffic addressed to a disconnected interface. Suspend paths
+// learned through a signed tunnel for up to ten minutes, for re-binding.
+pub fn detach<N: usize>(n: &mut Node<N>, id: usize, now: u64) {
+    if id >= INTERFACES || n.ports[id].is_none() { return }
+    n.ports[id] = None
+    transport.purge_reverse(&mut n.reverse, now, Some(id), None)
+    for i in 0..N {
+        if let Some(q) = n.queries[i] {
+            var next = q
+            next.waiters = q.waiters & ~bit(id)
+            if q.waiters != 0 && next.waiters == 0 { n.queries[i] = None } else { n.queries[i] = Some(next) }
+        }
+        var path = match n.routes[i] { Some(p) => p, None => continue }
+        if path.interface_id != id { continue }
+        cancel(n, &path.destination, true)
+        if n.tunnels[i].is_some() {
+            path.expires = path.expires.min(after(now, 600000))
+            n.routes[i] = Some(path)
+        } else { n.routes[i] = None }
+    }
+    var index: usize = 0
+    while index < n.queued {
+        var q = n.pending[index].unwrap()
+        q.mask = q.mask & ~bit(id)
+        q.retry_mask = q.retry_mask & ~bit(id)
+        if q.mask == 0 && q.retry_mask == 0 { remove(n, index) } else {
+            n.pending[index] = Some(q)
+            index += 1
+        }
+    }
+}
+
+fn bind<N: usize>(n: &mut Node<N>, id: usize, p: &packet.Packet, raw: &[u8], now: u64) -> Result<(), Error> {
+    var port = n.ports[id].unwrap()
+    if !port.config.tunnels || port.tunnel.is_some() { return Err(Error.Blocked) }
+    let tunnel = match transport.read_tunnel(p) { Ok(t) => t, Err(_) => return Err(Error.InvalidProof) }
+    let peer = identity.hash(&tunnel.public_key)
+    if blocked(n, &peer, now) || str.eq(&n.id, &peer) { return Err(Error.Blocked) }
+    for i in 0..INTERFACES {
+        if let Some(existing) = n.ports[i] {
+            if let Some(active) = existing.tunnel {
+                if str.eq(&active, &tunnel.id) { return Err(Error.Duplicate) }
+            }
+        }
+    }
+    if n.count == N { return Err(Error.Full) }
+    let nonce = packet.hash(p)
+    match transport.remember(&mut n.seen, &nonce, now, after(now, 28800000)) {
+        Err(transport.Error.Full) => return Err(Error.Full),
+        Err(_) => return Err(Error.Duplicate),
+        Ok(_) => {}
+    }
+    port.tunnel = Some(tunnel.id)
+    port.remote = Some(peer)
+    n.ports[id] = Some(port)
+    emit(n, Kind.Tunnel, id, &peer, raw)?
+    for i in 0..N {
+        let bound = match n.tunnels[i] { Some(key) => key, None => continue }
+        if !str.eq(&bound, &tunnel.id) { continue }
+        var path = match n.routes[i] { Some(p) => p, None => continue }
+        if path.expires <= now { continue }
+        path.interface_id = id
+        path.gravity = port.config.gravity
+        n.routes[i] = Some(path)
+        if n.count != N { emit(n, Kind.Restored, id, &path.destination, "")? }
+    }
+    Ok(())
+}
+
+// Snapshot authenticated management records, with no borrowed reason
+// strings. Expiry is converted once to the monotonic millisecond clock.
+pub fn set_blocks<N: usize>(n: &mut Node<N>, entries: &[management.Block], unix_seconds: f64, now: u64) -> Result<(), Error> {
+    var bans: [Option<Ban>; N] = [None; N]
+    var count: usize = 0
+    for b in entries {
+        if b.until != 0.0 && b.until <= unix_seconds { continue }
+        if count == N { return Err(Error.Full) }
+        var expires: u64 = 0xffffffffffffffff
+        let delta = (b.until - unix_seconds) * 1000.0
+        if b.until != 0.0 && delta > 0.0 && delta < 10000000000000000000.0 { expires = after(now, (delta as u64).max(1)) }
+        bans[count] = Some(Ban { hash: b.hash, until: expires })
+        count += 1
+    }
+    n.bans = bans
+    for i in 0..count {
+        let peer = bans[i].unwrap().hash
+        transport.purge_reverse(&mut n.reverse, now, None, Some(peer))
+    }
+    for i in 0..N {
+        if let Some(p) = n.routes[i] {
+            if blocked(n, &identity.hash(&p.public_key), now) || blocked(n, &p.next_hop, now) {
+                cancel(n, &p.destination, true)
+                n.routes[i] = None
+            }
+        }
+    }
+    for i in 0..INTERFACES {
+        if let Some(port) = n.ports[i] {
+            if let Some(peer) = port.remote {
+                if blocked(n, &peer, now) { detach(n, i, now) }
+            }
+        }
+    }
+    Ok(())
+}

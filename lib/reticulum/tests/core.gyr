@@ -1,0 +1,21 @@
+// Minimum interface. A relay or peripheral can use the packet and framing
+// modules without loading endpoint keys, an OS, or the TLS feature.
+use reticulum.packet
+use reticulum.framing
+
+#[test]
+fn framed_packet() {
+    var wire: [u8; 32] = [0; 32]
+    let payload: [u8; 3] = [0x7d, 0x7e, 0]
+    let p = packet.new(packet.DATA, packet.PLAIN, [7; 16], packet.NONE, &payload)
+    let n = packet.encode(&p, &mut wire).unwrap()
+    var serial: [u8; 64] = [0; 64]
+    let m = framing.encode_hdlc(&wire[..n], &mut serial).unwrap()
+    var d = framing.hdlc()
+    var received: [u8; 32] = [0; 32]
+    var length: usize = 0
+    for i in 0..m { length = framing.feed(&mut d, serial[i], &mut received).unwrap() }
+    let incoming = packet.decode(&received[..length]).unwrap()
+    assert(incoming.destination[0] == 7 && incoming.data.len() == 3)
+    assert(incoming.data[0] == 0x7d && incoming.data[1] == 0x7e)
+}

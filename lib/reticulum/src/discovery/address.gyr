@@ -1,0 +1,130 @@
+use std.str
+use std.encoding.hex
+use std.crypto.sha256
+
+fn ipv4(s: &[u8]) -> bool {
+    var parts = str.split(s, b'.')
+    for _ in 0..4 {
+        let v = match str.next(&mut parts) { Some(v) => v, None => return false }
+        if v.len() == 0 || v.len() > 3 || (v.len() > 1 && v[0] == b'0') || str.parse_u32(v).unwrap_or(256) > 255 { return false }
+    }
+    str.next(&mut parts).is_none()
+}
+
+fn words(s: &[u8], final: bool) -> usize {
+    if s.len() == 0 { return 0 }
+    var parts = str.split(s, b':')
+    var count: usize = 0
+    while true {
+        let v = match str.next(&mut parts) { Some(v) => v, None => break }
+        if final && str.contains(v, ".") && ipv4(v) && str.next(&mut parts).is_none() { return count + 2 }
+        if v.len() == 0 || v.len() > 4 { return 9 }
+        for b in v { if !str.is_hex(b) { return 9 } }
+        count += 1
+    }
+    count
+}
+
+fn valid_host(host: &[u8]) -> bool {
+    if host.len() == 0 || host.len() > 254 { return false }
+    if str.contains(host, ":") {
+        if let Some(at) = str.find_str(host, "::") {
+            return words(&host[..at], false) + words(&host[at + 2..], true) < 8
+        }
+        return words(host, true) == 8
+    }
+    if ipv4(host) { return true }
+    let h = str.strip_suffix(host, ".").unwrap_or(host)
+    if h.len() > 253 { return false }
+    var labels = str.split(h, b'.')
+    var numeric = true
+    while true {
+        let label = match str.next(&mut labels) { Some(v) => v, None => break }
+        if label.len() == 0 || label.len() > 63 || label[0] == b'-' || label[label.len() - 1] == b'-' { return false }
+        numeric = true
+        for b in label {
+            if !str.is_alnum(b) && b != b'-' { return false }
+            if !str.is_digit(b) { numeric = false }
+        }
+    }
+    !numeric
+}
+
+// RNS excludes Yggdrasil, onion, the unspecified IPv4 address and
+// localhost. Applications must still apply their own endpoint policy.
+fn eligible_host(host: &[u8]) -> bool {
+    if str.eq(host, "127.0.0.1") || str.eq(host, "0.0.0.0") { return false }
+    if host.len() >= 6 && str.eq_ignore_case(&host[host.len() - 6..], ".onion") { return false }
+    if let Some(at) = str.find_str(host, ":") {
+        let high = str.parse_hex(&host[..at]).unwrap_or(0)
+        if high >= 0x200 && high <= 0x3ff { return false }
+    }
+    true
+}
+
+pub fn endpoint_hash(info: &Info) -> [u8; 32] {
+    var h = sha256.new()
+    sha256.update(&mut h, info.host)
+    if info.port != 0 {
+        var port = info.port
+        var digits: [u8; 6] = [0; 6]
+        var start: usize = 6
+        while port != 0 {
+            start -= 1
+            digits[start] = b'0' + (port % 10) as u8
+            port /= 10
+        }
+        digits[start - 1] = b':'
+        sha256.update(&mut h, &digits[start - 1..])
+    }
+    sha256.finish(&mut h)
+}
+
+// Match InterfaceAnnounceHandler.sanitize_name, including its order of
+// repeated-space replacements. The raw name remains available on Info.
+pub fn display_name(info: &Info, out: &mut [u8]) -> Result<usize, Error> {
+    var n: usize = 0
+    for b in info.name {
+        if b >= 128 { continue }
+        if n == out.len() { return Err(Error.ShortBuffer) }
+        out[n] = b
+        n += 1
+    }
+    let sizes: [usize; 3] = [5, 3, 2]
+    for size in sizes {
+        var i: usize = 0
+        var k: usize = 0
+        while i < n {
+            out[k] = out[i]
+            var run: usize = 0
+            while run < size && i + run < n && out[i + run] == b' ' { run += 1 }
+            i += if run == size { size } else { 1 }
+            k += 1
+        }
+        n = k
+    }
+    var start: usize = 0
+    while start < n && !str.is_alnum(out[start]) { start += 1 }
+    while n > start && !str.is_alnum(out[n - 1]) && out[n - 1] != b')' { n -= 1 }
+    if n == start {
+        let prefix = "Discovered "
+        let kind = type_name(info.kind)
+        if out.len() < prefix.len() + kind.len() { return Err(Error.ShortBuffer) }
+        for i in 0..prefix.len() { out[i] = prefix[i] }
+        for i in 0..kind.len() { out[prefix.len() + i] = kind[i] }
+        return Ok(prefix.len() + kind.len())
+    }
+    for i in 0..n - start { out[i] = out[i + start] }
+    Ok(n - start)
+}
+
+fn discovery_hash(info: &Info) -> [u8; 32] {
+    var id: [u8; 32] = [0; 32]
+    hex.encode(&info.transport_id, &mut id).unwrap()
+    var name: [u8; 317] = [0; 317]
+    let n = display_name(info, &mut name).unwrap()
+    var h = sha256.new()
+    sha256.update(&mut h, &id)
+    sha256.update(&mut h, &name[..n])
+    sha256.finish(&mut h)
+}

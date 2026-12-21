@@ -1,0 +1,77 @@
+// Optional interface access code, applied to a complete wire packet.
+use std.crypto.hkdf
+use std.crypto.sha256
+use std.tls
+
+pub enum Error { Invalid, NoRoom, Authentication }
+
+const SALT: [u8; 32] = [
+    0xad, 0xf5, 0x4d, 0x88, 0x2c, 0x9a, 0x9b, 0x80, 0x77, 0x1e, 0xb4, 0x99, 0x5d, 0x70, 0x2d, 0x4a,
+    0x3e, 0x73, 0x33, 0x91, 0xb2, 0xa0, 0xf5, 0x3f, 0x41, 0x6d, 0x9f, 0x90, 0x7e, 0x55, 0xcf, 0xf8,
+]
+
+pub struct Access {
+    key: [u8; 64],
+    seed: [u8; 32],
+    size: usize,
+}
+
+pub fn new(network: &[u8], passphrase: &[u8], size: usize) -> Result<Access, Error> {
+    if size == 0 || size > 64 || (network.len() == 0 && passphrase.len() == 0) { return Err(Error.Invalid) }
+    var h = sha256.new()
+    if network.len() > 0 { sha256.update(&mut h, &sha256.digest_of(network)) }
+    if passphrase.len() > 0 { sha256.update(&mut h, &sha256.digest_of(passphrase)) }
+    let prk = hkdf.hkdf_extract(&SALT, &sha256.finish(&mut h))
+    var a = Access { key: [0; 64], seed: [0; 32], size: size }
+    hkdf.hkdf_expand(&prk, "", &mut a.key)
+    for i in 0..32 { a.seed[i] = a.key[i + 32] }
+    Ok(a)
+}
+
+// RNS expands the HKDF mask across the inserted tag, but leaves the
+// tag itself unmasked. The one-byte block counter wraps for jumbo links.
+fn mask(a: &Access, tag: &[u8], raw: &mut [u8]) {
+    let prk = hkdf.hkdf_extract(&a.key, tag)
+    var block: [u8; 32] = [0; 32]
+    var counter: [u8; 1] = [1]
+    var length: usize = 0
+    for i in 0..raw.len() + a.size {
+        if i % 32 == 0 {
+            block = hkdf.hmac_sha256_2(&prk, &block[0..length], &counter)
+            counter[0] = counter[0] +% 1
+            length = 32
+        }
+        if i < 2 { raw[i] = raw[i] ^ block[i] } else if i >= 2 + a.size { raw[i - a.size] = raw[i - a.size] ^ block[i % 32] }
+    }
+}
+
+pub fn wrap(a: &Access, raw: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if raw.len() < 3 || (raw[0] & 128) != 0 { return Err(Error.Invalid) }
+    if out.len() < a.size || out.len() - a.size < raw.len() { return Err(Error.NoRoom) }
+    let signature = tls.ed25519_sign(&a.seed, raw)
+    let tag = &signature[64 - a.size..64]
+    for i in 0..raw.len() { out[i] = raw[i] }
+    mask(a, tag, &mut out[0..raw.len()])
+    out[0] = out[0] | 128
+    for i in 0..raw.len() - 2 { out[raw.len() - 1 - i + a.size] = out[raw.len() - 1 - i] }
+    for i in 0..a.size { out[i + 2] = tag[i] }
+    Ok(raw.len() + a.size)
+}
+
+pub fn unwrap(a: &Access, frame: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if frame.len() < 3 + a.size || (frame[0] & 128) == 0 { return Err(Error.Invalid) }
+    let n = frame.len() - a.size
+    if out.len() < n { return Err(Error.NoRoom) }
+    let tag = &frame[2..2 + a.size]
+    out[0] = frame[0]
+    out[1] = frame[1]
+    for i in 2..n { out[i] = frame[i + a.size] }
+    mask(a, tag, &mut out[0..n])
+    out[0] = out[0] & 127
+    let signature = tls.ed25519_sign(&a.seed, &out[0..n])
+    if !hkdf.ct_eq(tag, &signature[64 - a.size..64]) {
+        for i in 0..n { out[i] = 0 }
+        return Err(Error.Authentication)
+    }
+    Ok(n)
+}

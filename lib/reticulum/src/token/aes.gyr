@@ -1,0 +1,32 @@
+use std.crypto.aes128
+
+enum Schedule {
+    Aes128(aes128.Soft),
+    Aes256(aes128.Soft256),
+}
+
+fn schedule(key: &[u8]) -> Schedule {
+    if key.len() == 16 {
+        var k: [u8; 16] = [0; 16]
+        for i in 0..16 { k[i] = key[i] }
+        Schedule.Aes128(aes128.new(&k))
+    } else {
+        var k: [u8; 32] = [0; 32]
+        for i in 0..32 { k[i] = key[i] }
+        Schedule.Aes256(aes128.new256(&k))
+    }
+}
+
+fn encrypt_block(s: &Schedule, block: &mut [u8; 16]) {
+    match s {
+        Schedule.Aes128(k) => aes128.encrypt_block(&k, block),
+        Schedule.Aes256(k) => aes128.encrypt_block256(&k, block),
+    }
+}
+
+fn decrypt_block(s: &Schedule, block: &mut [u8; 16]) {
+    match s {
+        Schedule.Aes128(k) => aes128.decrypt_block(&k, block),
+        Schedule.Aes256(k) => aes128.decrypt_block256(&k, block),
+    }
+}

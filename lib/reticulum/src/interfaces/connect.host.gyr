@@ -1,0 +1,82 @@
+use reticulum.discovery
+use std.str
+use net
+
+pub enum ConfigError { Disabled, Invalid, Unix }
+
+// Read only the shared data port from a Python RNS configuration. Keep
+// daemon-specific interface configuration with the owning RNS instance.
+pub fn shared_port(config: &[u8]) -> Result<u16, ConfigError> {
+    var lines = str.split(config, 10)
+    var section = false
+    var port = SHARED_PORT
+    var enabled = true
+    var tcp = false
+    while true {
+        let line = match str.next(&mut lines) { Some(v) => v, None => break }
+        let end = str.find(line, b'#').unwrap_or(line.len())
+        let field = str.trim(&line[..end])
+        if field.len() == 0 { continue }
+        if field[0] == b'[' {
+            section = str.eq_ignore_case(field, "[reticulum]")
+            continue
+        }
+        if !section { continue }
+        let (key, value) = match str.split_once(field, b'=') { Some(v) => v, None => continue }
+        let name = str.trim(key)
+        let v = str.trim(value)
+        if str.eq_ignore_case(name, "share_instance") {
+            enabled = str.eq_ignore_case(v, "yes") || str.eq_ignore_case(v, "true") ||
+                str.eq_ignore_case(v, "on") || str.eq(v, "1")
+        } else if str.eq_ignore_case(name, "shared_instance_type") {
+            tcp = str.eq_ignore_case(v, "tcp")
+        } else if str.eq_ignore_case(name, "shared_instance_port") {
+            let number = str.parse_u32(v).unwrap_or(0)
+            if number == 0 || number > 65535 { return Err(ConfigError.Invalid) }
+            port = number as u16
+        }
+    }
+    if !enabled { return Err(ConfigError.Disabled) }
+    // Unix is the implicit default on platforms with abstract sockets.
+    // Require explicit TCP mode so a client never contacts a different service.
+    if !tcp { return Err(ConfigError.Unix) }
+    Ok(port)
+}
+
+fn allowed(ip: net.IpAddr, port: u16, endpoints: &[net.SocketAddr]) -> bool {
+    for addr in endpoints {
+        if addr.port != port { continue }
+        match (ip, addr.ip) {
+            (net.IpAddr.V4(a), net.IpAddr.V4(b)) => { if str.eq(&a, &b) { return true } }
+            (net.IpAddr.V6(a), net.IpAddr.V6(b)) => { if str.eq(&a, &b) { return true } }
+            _ => {}
+        }
+    }
+    false
+}
+
+// Only dial an address selected by both the discovery policy and the
+// application's resolved endpoint allow-list. Connect to the checked
+// address directly so the host is resolved exactly once.
+pub async fn autoconnect(records: &[Option<discovery.Record>], policy: &discovery.Policy,
+    now: u64, connected: usize, existing: &[[u8; 32]], mode: discovery.Selection,
+    endpoints: &[net.SocketAddr]) -> Result<(usize, net.TcpStream), net.Error> {
+    if endpoints.len() == 0 { return Err(net.Error.NoRoute) }
+    let i = match discovery.choose(records, policy, now, connected, existing, mode) {
+        discovery.Event.Connect(i) => i, _ => return Err(net.Error.NoRoute),
+    }
+    let record = records[i].unwrap()
+    let info = discovery.info(&record)
+    var ips = [net.IpAddr.V4([0; 4]); 16]
+    let n = (await net.resolve(info.host, &mut ips))?
+    var last = net.Error.NoRoute
+    for j in 0..n {
+        if !allowed(ips[j], info.port, endpoints) { continue }
+        let addr = net.SocketAddr { ip: ips[j], port: info.port }
+        match await net.connect_addr(addr) {
+            Ok(tcp) => return Ok((i, tcp)),
+            Err(e) => { last = e }
+        }
+    }
+    Err(last)
+}

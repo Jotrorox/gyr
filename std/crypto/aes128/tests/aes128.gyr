@@ -133,3 +133,18 @@ fn cfb8_stream() {
     for i in 0..64 { assert(data[i] == PLAIN[i]) }
     assert(same16(&iv, &recv))
 }
+
+#[test]
+fn fips197_appendix_c3() {
+    // AES-256, plaintext 00112233…ff, key 000102…1f.
+    let expected: [u8; 16] = [0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60, 0x89]
+    var key: [u8; 32] = [0; 32]
+    var block: [u8; 16] = [0; 16]
+    for i in 0..32 { key[i] = i as u8 }
+    for i in 0..16 { block[i] = (i * 17) as u8 }
+    let schedule = aes128.new256(&key)
+    aes128.encrypt_block256(&schedule, &mut block)
+    assert(same16(&block, &expected))
+    aes128.decrypt_block256(&schedule, &mut block)
+    for i in 0..16 { assert(block[i] == (i * 17) as u8) }
+}

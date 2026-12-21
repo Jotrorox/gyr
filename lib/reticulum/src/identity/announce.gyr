@@ -1,0 +1,71 @@
+use std.crypto.hkdf
+use reticulum.packet
+
+// Reserve room for a transport ID even on directly emitted announces.
+pub const MAX_ANNOUNCE: usize = packet.MTU - packet.HEADER_2
+
+pub struct Announce {
+    pub public_key: [u8; 64],
+    pub name_hash: [u8; 10],
+    pub random_hash: [u8; 10],
+    pub has_ratchet: bool,
+    pub ratchet: [u8; 32],
+    pub app_offset: usize,
+}
+
+// random_hash is five fresh random bytes followed by a five-byte Unix
+// timestamp, big endian. ratchet is empty or a 32-byte public ratchet.
+// Include any optional extension in app_data before signing.
+pub fn announce(secret: &[u8; 64], name: &[u8], random_hash: &[u8; 10], ratchet: &[u8], app_data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if ratchet.len() != 0 && ratchet.len() != 32 { return Err(Error.InvalidKey) }
+    let off = 84 + ratchet.len()
+    if app_data.len() > MAX_ANNOUNCE - off - 64 { return Err(Error.InvalidAnnounce) }
+    let size = off + 64 + app_data.len()
+    if out.len() < size { return Err(Error.ShortBuffer) }
+
+    let pk = public_key(secret)
+    let nh = name_hash(name)
+    let dest = destination_hash(&nh, &hash(&pk))
+    put(out, 0, &pk)
+    put(out, 64, &nh)
+    put(out, 74, random_hash)
+    put(out, 84, ratchet)
+    var msg: [u8; MAX_ANNOUNCE] = [0; MAX_ANNOUNCE]
+    put(&mut msg, 0, &dest)
+    put(&mut msg, 16, &out[0..off])
+    put(&mut msg, 16 + off, app_data)
+    put(out, off, &sign(secret, &msg[0..16 + off + app_data.len()]))
+    put(out, off + 64, app_data)
+    Ok(size)
+}
+
+// Bind the signature to the destination in the packet header. Application
+// data (including any stamp extension) is data[app_offset..].
+pub fn verify_announce(dest: &[u8; 16], has_ratchet: bool, data: &[u8]) -> Result<Announce, Error> {
+    let off: usize = if has_ratchet { 116 } else { 84 }
+    if data.len() < off + 64 || data.len() > MAX_ANNOUNCE { return Err(Error.InvalidAnnounce) }
+    var a = Announce {
+        public_key: read64(data, 0),
+        name_hash: [0; 10],
+        random_hash: [0; 10],
+        has_ratchet: has_ratchet,
+        ratchet: [0; 32],
+        app_offset: off + 64,
+    }
+    for i in 0..10 {
+        a.name_hash[i] = data[64 + i]
+        a.random_hash[i] = data[74 + i]
+    }
+    if has_ratchet { a.ratchet = read32(data, 84) }
+    let expected = destination_hash(&a.name_hash, &hash(&a.public_key))
+    if !hkdf.ct_eq(&expected, dest) { return Err(Error.InvalidAnnounce) }
+
+    var msg: [u8; MAX_ANNOUNCE] = [0; MAX_ANNOUNCE]
+    put(&mut msg, 0, dest)
+    put(&mut msg, 16, &data[0..off])
+    put(&mut msg, 16 + off, &data[a.app_offset..])
+    if !verify(&a.public_key, &msg[0..data.len() - 48], &read64(data, off)) {
+        return Err(Error.InvalidAnnounce)
+    }
+    Ok(a)
+}

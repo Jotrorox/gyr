@@ -1,0 +1,146 @@
+// Reticulum endpoint helpers. One call consumes or produces one datagram.
+// All modules below this facade also work independently.
+use reticulum.identity
+use reticulum.packet
+use reticulum.stamp
+use reticulum.token
+use reticulum.transport
+use std.str
+
+pub use reticulum.packet.{Packet, MTU, MDU, ENCRYPTED_MDU, decode, encode}
+pub use reticulum.identity.{public_key, destination, plain_destination}
+pub use reticulum.transport.{Path, Transmission, application}
+pub use reticulum.link.{Link}
+
+pub enum Error { Invalid, Authentication, ShortBuffer, Route, Entropy, Stamp, Window, TimedOut }
+
+pub struct Receipt {
+    pub digest: [u8; 32],
+    pub expires: u64,
+    pub delivered: bool,
+    peer: [u8; 64],
+}
+
+pub struct Sent {
+    pub interface_id: usize,
+    pub length: usize,
+    pub receipt: Receipt,
+}
+
+// Verify a stamped announce before using its key or route. expires is an
+// absolute deadline in the same time units as send and acknowledge.
+pub fn discover(raw: &[u8], interface_id: usize, expires: u64) -> Result<Path, Error> {
+    let p = match packet.decode(raw) { Ok(p) => p, Err(_) => return Err(Error.Invalid) }
+    match transport.verify(&p, stamp.DESTINATION_COST, interface_id, expires) {
+        Ok(path) => Ok(path),
+        Err(transport.Error.Stamp) => Err(Error.Stamp),
+        Err(_) => Err(Error.Authentication),
+    }
+}
+
+// Use fresh, independent ephemeral and IV bytes per message.
+pub fn send_with(path: &Path, data: &[u8], ephemeral: &[u8; 32], iv: &[u8; 16], now: u64, expires: u64, out: &mut [u8]) -> Result<Sent, Error> {
+    let limit = if path.hops > 1 { packet.ENCRYPTED_MDU } else { packet.DIRECT_ENCRYPTED_MDU }
+    if data.len() > limit || expires <= now { return Err(Error.Invalid) }
+    if path.expires <= now { return Err(Error.Route) }
+    var encrypted: [u8; 480] = [0; 480]
+    let n = match identity.encrypt(&path.public_key, transport.encryption_ratchet(path, now), ephemeral, iv, data, &mut encrypted) {
+        Ok(n) => n, Err(_) => return Err(Error.Invalid),
+    }
+    let p = packet.new(packet.DATA, packet.SINGLE, path.destination, packet.NONE, &encrypted[..n])
+    let tx = match transport.route(path, &p, now, out) {
+        Ok(tx) => tx, Err(_) => return Err(Error.ShortBuffer),
+    }
+    let receipt = Receipt { digest: packet.hash(&p), expires: expires, delivered: false, peer: path.public_key }
+    Ok(Sent { interface_id: tx.interface_id, length: tx.length, receipt: receipt })
+}
+
+fn addressed(p: &Packet, kind: u8, address: &[u8; 16]) -> bool {
+    p.kind == packet.DATA && p.context == packet.NONE && p.destination_type == kind &&
+        p.via.is_none() && str.eq(&p.destination, address)
+}
+
+pub struct Received {
+    pub length: usize,
+    pub ratchet_id: Option<[u8; 10]>,
+    digest: [u8; 32],
+}
+
+// An empty ratchet selects the identity key. A SINGLE packet authenticates
+// the encrypted contents but does not identify its anonymous sender.
+pub fn receive(secret: &[u8; 64], name: &[u8], ratchet: &[u8], raw: &[u8], out: &mut [u8]) -> Result<Received, Error> {
+    if ratchet.len() == 0 { return receive_ratchets(secret, name, &[], false, raw, out) }
+    if ratchet.len() != 32 { return Err(Error.Invalid) }
+    var key: [u8; 32] = [0; 32]
+    for i in 0..32 { key[i] = ratchet[i] }
+    receive_ratchets(secret, name, &[key], true, raw, out)
+}
+
+// Try retained ratchets newest first. With enforce set, a packet encrypted
+// for the identity's permanent key is never accepted.
+pub fn receive_ratchets(secret: &[u8; 64], name: &[u8], ratchets: &[[u8; 32]], enforce: bool, raw: &[u8], out: &mut [u8]) -> Result<Received, Error> {
+    let p = match packet.decode(raw) { Ok(p) => p, Err(_) => return Err(Error.Invalid) }
+    let dst = identity.destination(name, &identity.public_key(secret))
+    if !addressed(&p, packet.SINGLE, &dst) { return Err(Error.Route) }
+    let result = match identity.decrypt_ratchets(secret, ratchets, enforce, p.data, out) {
+        Ok(v) => v,
+        Err(identity.Error.ShortBuffer) => return Err(Error.ShortBuffer),
+        Err(_) => return Err(Error.Authentication),
+    }
+    Ok(Received { length: result.length, ratchet_id: result.ratchet_id, digest: packet.hash(&p) })
+}
+
+pub fn packet_hash(message: &Received) -> [u8; 32] { message.digest }
+
+// Send only after accepting the application message. Return the proof on
+// the receiving interface. Routers use the truncated hash for the way back.
+pub fn prove(secret: &[u8; 64], message: &Received, out: &mut [u8]) -> Result<usize, Error> {
+    prove_with(secret, message, false, out)
+}
+
+pub fn prove_with(secret: &[u8; 64], message: &Received, implicit: bool, out: &mut [u8]) -> Result<usize, Error> {
+    var proof: [u8; 96] = [0; 96]
+    let n = identity.proof(secret, &message.digest, implicit, &mut proof).unwrap()
+    let p = packet.new(packet.PROOF, packet.SINGLE, packet.truncate(&message.digest), packet.NONE, &proof[..n])
+    match packet.encode(&p, out) { Ok(n) => Ok(n), Err(_) => Err(Error.ShortBuffer) }
+}
+
+pub fn acknowledge(receipt: &mut Receipt, raw: &[u8], now: u64) -> bool {
+    if receipt.delivered || now >= receipt.expires { return false }
+    let p = match packet.decode(raw) { Ok(p) => p, Err(_) => return false }
+    if p.kind != packet.PROOF || p.destination_type != packet.SINGLE || p.context != packet.NONE ||
+        p.via.is_some() || !str.eq(&p.destination, &receipt.digest[..16]) ||
+        !identity.verify_proof(&receipt.peer, &receipt.digest, p.data) { return false }
+    receipt.delivered = true
+    true
+}
+
+pub fn plain(name: &[u8], data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if data.len() == 0 || data.len() > packet.DIRECT_MDU { return Err(Error.Invalid) }
+    let p = packet.new(packet.DATA, packet.PLAIN, identity.plain_destination(name), packet.NONE, data)
+    match packet.encode(&p, out) { Ok(n) => Ok(n), Err(_) => Err(Error.ShortBuffer) }
+}
+
+pub fn receive_plain(name: &[u8], raw: &[u8]) -> Result<&[u8], Error> {
+    let p = match packet.decode(raw) { Ok(p) => p, Err(_) => return Err(Error.Invalid) }
+    if p.hops > 1 || !addressed(&p, packet.PLAIN, &identity.plain_destination(name)) { return Err(Error.Route) }
+    Ok(p.data)
+}
+
+// GROUP uses an identity-bound address and a separate shared token key.
+pub fn group_with(address: &[u8; 16], key: &[u8], iv: &[u8; 16], data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    var encrypted: [u8; 480] = [0; 480]
+    let n = match token.seal(key, iv, data, &mut encrypted) { Ok(n) => n, Err(_) => return Err(Error.Invalid) }
+    let p = packet.new(packet.DATA, packet.GROUP, address, packet.NONE, &encrypted[..n])
+    match packet.encode(&p, out) { Ok(n) => Ok(n), Err(_) => Err(Error.ShortBuffer) }
+}
+
+pub fn receive_group(address: &[u8; 16], key: &[u8], raw: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    let p = match packet.decode(raw) { Ok(p) => p, Err(_) => return Err(Error.Invalid) }
+    if p.hops > 1 || !addressed(&p, packet.GROUP, address) { return Err(Error.Route) }
+    match token.open(key, p.data, out) {
+        Ok(n) => Ok(n),
+        Err(token.Error.ShortBuffer) => Err(Error.ShortBuffer),
+        Err(_) => Err(Error.Authentication),
+    }
+}

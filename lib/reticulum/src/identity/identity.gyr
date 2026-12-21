@@ -1,0 +1,171 @@
+// The RNS identity format concatenates X25519 and Ed25519 keys, in that
+// order. Secret keys are 32 bytes of X25519 private material followed by
+// the 32-byte Ed25519 seed. Generate both from a cryptographic RNG.
+use std.tls
+use std.crypto.sha256
+use std.crypto.hkdf
+use reticulum.token
+
+pub enum Error {
+    InvalidKey,
+    InvalidToken,
+    InvalidAnnounce,
+    ShortBuffer,
+}
+
+fn read32(data: &[u8], off: usize) -> [u8; 32] {
+    var result: [u8; 32] = [0; 32]
+    for i in 0..32 { result[i] = data[off + i] }
+    result
+}
+
+fn read64(data: &[u8], off: usize) -> [u8; 64] {
+    var result: [u8; 64] = [0; 64]
+    for i in 0..64 { result[i] = data[off + i] }
+    result
+}
+
+fn put(out: &mut [u8], off: usize, data: &[u8]) {
+    for i in 0..data.len() { out[off + i] = data[i] }
+}
+
+pub fn public_key(secret: &[u8; 64]) -> [u8; 64] {
+    var result: [u8; 64] = [0; 64]
+    put(&mut result, 0, &tls.x25519_base(&read32(secret, 0)))
+    put(&mut result, 32, &tls.ed25519_public_key(&read32(secret, 32)))
+    result
+}
+
+pub fn sign(secret: &[u8; 64], msg: &[u8]) -> [u8; 64] {
+    tls.ed25519_sign(&read32(secret, 32), msg)
+}
+
+pub fn verify(pk: &[u8; 64], msg: &[u8], sig: &[u8; 64]) -> bool {
+    tls.ed25519_verify(&read32(pk, 32), msg, sig)
+}
+
+fn truncated(data: &[u8]) -> [u8; 16] {
+    let digest = sha256.digest_of(data)
+    var result: [u8; 16] = [0; 16]
+    for i in 0..16 { result[i] = digest[i] }
+    result
+}
+
+pub fn hash(pk: &[u8; 64]) -> [u8; 16] { truncated(pk) }
+
+// The expanded name includes the app and its dot-separated aspects,
+// excluding the identity hash.
+pub fn name_hash(name: &[u8]) -> [u8; 10] {
+    let digest = sha256.digest_of(name)
+    var result: [u8; 10] = [0; 10]
+    for i in 0..10 { result[i] = digest[i] }
+    result
+}
+
+pub fn destination_hash(name: &[u8; 10], id: &[u8; 16]) -> [u8; 16] {
+    var material: [u8; 26] = [0; 26]
+    put(&mut material, 0, name)
+    put(&mut material, 10, id)
+    truncated(&material)
+}
+
+pub fn destination(name: &[u8], pk: &[u8; 64]) -> [u8; 16] {
+    destination_hash(&name_hash(name), &hash(pk))
+}
+
+// Only PLAIN omits the identity hash.
+pub fn plain_destination(name: &[u8]) -> [u8; 16] { truncated(&name_hash(name)) }
+
+pub fn ratchet_public(secret: &[u8; 32]) -> [u8; 32] { tls.x25519_base(secret) }
+pub fn ratchet_id(pk: &[u8; 32]) -> [u8; 10] { name_hash(pk) }
+
+// Reticulum uses the identity hash or link ID as HKDF salt.
+pub fn derive(id: &[u8; 16], secret: &[u8; 32], peer: &[u8; 32]) -> Result<[u8; 64], Error> {
+    let dh = tls.x25519(secret, peer)
+    if tls.x25519_is_zero(&dh) { return Err(Error.InvalidKey) }
+    let prk = hkdf.hkdf_extract(id, &dh)
+    var key: [u8; 64] = [0; 64]
+    assert(hkdf.hkdf_expand(&prk, "", &mut key))
+    Ok(key)
+}
+
+fn token_error(err: token.Error) -> Error {
+    match err {
+        token.Error.ShortBuffer => Error.ShortBuffer,
+        token.Error.KeyLength => Error.InvalidKey,
+        token.Error.InvalidToken => Error.InvalidToken,
+    }
+}
+
+// SINGLE payload. Supply an independently generated ephemeral secret and
+// IV for each message. ratchet is the advertised public key, or "".
+pub fn encrypt(pk: &[u8; 64], ratchet: &[u8], ephemeral: &[u8; 32], iv: &[u8; 16], plain: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if ratchet.len() != 0 && ratchet.len() != 32 { return Err(Error.InvalidKey) }
+    if out.len() < 32 { return Err(Error.ShortBuffer) }
+    let peer = if ratchet.len() == 32 { read32(ratchet, 0) } else { read32(pk, 0) }
+    let key = derive(&hash(pk), ephemeral, &peer)?
+    let n = match token.seal(&key, iv, plain, &mut out[32..]) {
+        Ok(v) => v,
+        Err(e) => return Err(token_error(e)),
+    }
+    put(out, 0, &tls.x25519_base(ephemeral))
+    Ok(n + 32)
+}
+
+// Supply one private ratchet, or "" to explicitly use the identity key.
+// No implicit fallback. Call repeatedly for a caller-managed ratchet set.
+pub fn decrypt(secret: &[u8; 64], ratchet: &[u8], data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if ratchet.len() != 0 && ratchet.len() != 32 { return Err(Error.InvalidKey) }
+    if data.len() < 96 { return Err(Error.InvalidToken) }
+    let local = if ratchet.len() == 32 { read32(ratchet, 0) } else { read32(secret, 0) }
+    open_single(&hash(&public_key(secret)), &local, data, out)
+}
+
+fn open_single(id: &[u8; 16], local: &[u8; 32], data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    let key = derive(id, local, &read32(data, 0))?
+    match token.open(&key, &data[32..], out) {
+        Ok(n) => Ok(n),
+        Err(e) => Err(token_error(e)),
+    }
+}
+
+pub struct Decrypted {
+    pub length: usize,
+    pub ratchet_id: Option<[u8; 10]>,
+}
+
+// RNS tries retained private ratchets newest first. Only allow the
+// identity key as a last resort when enforcement is explicitly disabled.
+pub fn decrypt_ratchets(secret: &[u8; 64], ratchets: &[[u8; 32]], enforce: bool, data: &[u8], out: &mut [u8]) -> Result<Decrypted, Error> {
+    if data.len() < 96 || data.len() % 16 != 0 { return Err(Error.InvalidToken) }
+    let id = hash(&public_key(secret))
+    for i in 0..ratchets.len() {
+        match open_single(&id, &ratchets[i], data, out) {
+            Ok(n) => {
+                let rid = ratchet_id(&ratchet_public(&ratchets[i]))
+                return Ok(Decrypted { length: n, ratchet_id: Some(rid) })
+            }
+            Err(Error.InvalidToken) => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    if enforce { return Err(Error.InvalidToken) }
+    let n = open_single(&id, &read32(secret, 0), data, out)?
+    Ok(Decrypted { length: n, ratchet_id: None })
+}
+
+// A proof signs the complete 32-byte packet hash. An implicit proof
+// leaves the hash off the wire and needs the sender's pending receipt.
+pub fn proof(secret: &[u8; 64], packet_hash: &[u8; 32], implicit: bool, out: &mut [u8]) -> Result<usize, Error> {
+    let off: usize = if implicit { 0 } else { 32 }
+    if out.len() < off + 64 { return Err(Error.ShortBuffer) }
+    if !implicit { put(out, 0, packet_hash) }
+    put(out, off, &sign(secret, packet_hash))
+    Ok(off + 64)
+}
+
+pub fn verify_proof(pk: &[u8; 64], packet_hash: &[u8; 32], data: &[u8]) -> bool {
+    if data.len() != 64 && data.len() != 96 { return false }
+    if data.len() == 96 && !hkdf.ct_eq(packet_hash, &data[0..32]) { return false }
+    verify(pk, packet_hash, &read64(data, data.len() - 64))
+}

@@ -1,0 +1,57 @@
+use reticulum.token
+use std.crypto.hkdf
+use std.encoding.hex
+
+#[test]
+fn token_lengths() {
+    let key: [u8; 64] = [42; 64]
+    let iv: [u8; 16] = [1; 16]
+    let plain: [u8; 33] = [9; 33]
+    var data: [u8; 96] = [0; 96]
+    var out: [u8; 33] = [0; 33]
+    for i in 0..34 {
+        let n = token.seal(&key, &iv, &plain[0..i], &mut data).unwrap()
+        assert(n == token.sealed_len(i))
+        assert(token.open(&key, &data[0..n], &mut out[0..i]).unwrap() == i)
+        assert(hkdf.ct_eq(&plain[0..i], &out[0..i]))
+    }
+}
+
+// Python RNS 1.6.2 Token.encrypt, key and IV both counting up from 0.
+#[test]
+fn token_vectors() {
+    var key: [u8; 64] = [0; 64]
+    var iv: [u8; 16] = [0; 16]
+    for i in 0..64 { key[i] = i as u8 }
+    for i in 0..16 { iv[i] = i as u8 }
+    var data: [u8; 80] = [0; 80]
+    var expected: [u8; 80] = [0; 80]
+    assert(token.seal(&key[0..32], &iv, "hello reticulum!", &mut data).unwrap() == 80)
+    hex.decode("000102030405060708090a0b0c0d0e0f34d1e5f615cbdbca9a882f6259ccdd423d3aeb85e482c1a73f885cb33224ea794085fef9078b7ad99478515e25d9996549ceacb45b52b82d551a0f85d5f1f6cf", &mut expected).unwrap()
+    assert(hkdf.ct_eq(&data, &expected))
+    var out: [u8; 16] = [0; 16]
+    assert(token.open(&key[0..32], &data, &mut out).unwrap() == 16)
+    assert(hkdf.ct_eq(&out, "hello reticulum!"))
+    assert(token.seal(&key, &iv, "hello reticulum!", &mut data).unwrap() == 80)
+    hex.decode("000102030405060708090a0b0c0d0e0fe1620e9007affb3915098e6eec82d1d94ddb54253800f17f726afb9b3b8502b5dc56de7ffe6ec950d05758b52d9747e345cbd7079e3a522ae097b08076678f21", &mut expected).unwrap()
+    assert(hkdf.ct_eq(&data, &expected))
+}
+
+#[test]
+fn token_errors() {
+    let key: [u8; 64] = [42; 64]
+    let iv: [u8; 16] = [1; 16]
+    var data: [u8; 80] = [0; 80]
+    var out: [u8; 16] = [42; 16]
+    assert(token.seal(&key[0..48], &iv, "hello", &mut data).is_err())
+    assert(token.seal(&key, &iv, "hello", &mut data[0..63]).is_err())
+    token.seal(&key, &iv, "hello reticulum!", &mut data).unwrap()
+    assert(token.open(&key, &data, &mut out[0..15]).is_err())
+    assert(token.open(&key, &data[0..79], &mut out).is_err())
+    for i in 0..80 {
+        data[i] = data[i] ^ 1
+        assert(token.open(&key, &data, &mut out).is_err())
+        data[i] = data[i] ^ 1
+    }
+    for i in 0..16 { assert(out[i] == 42) }
+}

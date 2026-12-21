@@ -1,0 +1,128 @@
+// Retain the ciphertext and part table for as long as retries are possible.
+use os.sys
+use reticulum.bzip2
+use reticulum.link
+use reticulum.packet
+use reticulum.resource
+use reticulum.token
+use reticulum.transport
+use std.str
+
+pub struct Offer {
+    pub sender: resource.Sender,
+    pub length: usize,
+}
+
+// Send out[..length]. The sender's advertisement records the used lengths
+// of both ciphertext and parts. Only compress if it reduces the wire body.
+pub fn offer_resource(l: &mut link.Link, data: &[u8], now_ms: u64, ciphertext: &mut [u8], parts: &mut [resource.Part], out: &mut [u8]) -> Result<Offer, Error> {
+    if out.len() < l.mtu { return Err(Error.ShortBuffer) }
+    let sender = prepare_resource(l, data, true, now_ms, ciphertext, parts)?
+    let n = advertise_resource(l, &sender.ad, now_ms, out)?
+    Ok(Offer { sender: sender, length: n })
+}
+
+// Prepare separately to set metadata, split or RPC fields before advertising.
+// The unhashed random prefix is inside the encryption but outside bzip2.
+pub fn prepare_resource(l: &mut link.Link, data: &[u8], compress: bool, now_ms: u64, ciphertext: &mut [u8], parts: &mut [resource.Part]) -> Result<resource.Sender, Error> {
+    if data.len() > resource.MAX_SEGMENT { return Err(Error.Invalid) }
+    var prefix: [u8; 4] = [0; 4]
+    if sys.try_random(&mut prefix).is_err() { return Err(Error.Entropy) }
+    var body: [u8; >..] = []
+    if !body.try_reserve(data.len() + 4) { return Err(Error.ShortBuffer) }
+    body.extend(&prefix)
+    var compressed = false
+    if compress && data.len() > 0 {
+        if let Ok(n) = bzip2.compress(data, &mut ciphertext[..ciphertext.len().min(data.len() - 1)]) {
+            body.extend(&ciphertext[..n])
+            compressed = true
+        }
+    }
+    if !compressed { body.extend(data) }
+    let size = token.sealed_len(body.len())
+    let sdu = l.mtu - packet.HEADER_2 - 1
+    if ciphertext.len() < size || parts.len() < resource.part_count(size, sdu).unwrap() { return Err(Error.ShortBuffer) }
+    if link.seal_resource(l, &iv()?, &body, now_ms, ciphertext).is_err() { return Err(Error.Invalid) }
+    var salt: [u8; 4] = [0; 4]
+    for _ in 0..4 {
+        if sys.try_random(&mut salt).is_err() { return Err(Error.Entropy) }
+        var tx = match resource.prepare(data, &ciphertext[..size], &salt, sdu, parts) {
+            Ok(tx) => tx,
+            Err(resource.Error.Collision) => continue,
+            Err(_) => return Err(Error.Invalid),
+        }
+        if compressed { tx.ad.flags |= resource.COMPRESSED }
+        return Ok(tx)
+    }
+    Err(Error.Entropy)
+}
+
+pub fn advertise_resource(l: &mut link.Link, ad: &resource.Advertisement, now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    var control: [u8; 512] = [0; 512]
+    let n = match resource.encode(ad, &mut control[..link.mdu(l).min(512)]) {
+        Ok(n) => n, Err(_) => return Err(Error.Invalid),
+    }
+    send_link(l, packet.RESOURCE_ADV, &control[..n], now_ms, out)
+}
+
+pub struct Completed {
+    pub data: &[u8],
+    pub length: usize,
+}
+
+// Authenticate before decoding. Limit expansion to the declared segment
+// size and check its hash over the original bytes, including any metadata.
+pub fn finish_resource(l: &mut link.Link, ad: &resource.Advertisement, ciphertext: &[u8], now_ms: u64, scratch: &mut [u8], out: &mut [u8]) -> Result<Completed, Error> {
+    let size = match resource.segment_size(ad) { Ok(n) => n, Err(_) => return Err(Error.Invalid) }
+    if ciphertext.len() < ad.size || scratch.len() < size + 4 || out.len() < packet.HEADER_1 + 64 { return Err(Error.ShortBuffer) }
+    if ad.flags & resource.COMPRESSED != 0 {
+        var encoded: [u8; >..] = []
+        if !encoded.try_reserve(ad.size) { return Err(Error.ShortBuffer) }
+        encoded.extend(&ciphertext[..ad.size])
+        let n = match link.open_resource(l, &ciphertext[..ad.size], now_ms, &mut encoded) {
+            Ok(n) => n, Err(_) => return Err(Error.Authentication),
+        }
+        if n < 4 { return Err(Error.Authentication) }
+        let count = match bzip2.decompress(&encoded[4..n], &mut scratch[4..4 + size]) {
+            Ok(k) => k, Err(_) => return Err(Error.Invalid),
+        }
+        if count != size { return Err(Error.Invalid) }
+    } else {
+        if ad.size != token.sealed_len(size + 4) { return Err(Error.Invalid) }
+        let n = match link.open_resource(l, &ciphertext[..ad.size], now_ms, scratch) {
+            Ok(n) => n, Err(_) => return Err(Error.Authentication),
+        }
+        if n != size + 4 { return Err(Error.Authentication) }
+    }
+    let data = &scratch[4..4 + size]
+    let proof = match resource.proof(ad, data) {
+        Ok(proof) => proof, Err(_) => return Err(Error.Authentication),
+    }
+    let p = packet.new(packet.PROOF, packet.LINK, l.id, packet.RESOURCE_PRF, &proof)
+    let k = match packet.encode(&p, out) { Ok(k) => k, Err(_) => return Err(Error.Invalid) }
+    Ok(Completed { data: data, length: k })
+}
+
+// A receiver rejects an offer or stops a transfer with RESOURCE_RCL.
+// A sender withdrawing an advertised resource sends RESOURCE_ICL.
+pub fn cancel_resource(l: &mut link.Link, ad: &resource.Advertisement, sender: bool, now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    let context = if sender { packet.RESOURCE_ICL } else { packet.RESOURCE_RCL }
+    send_link(l, context, &ad.hash, now_ms, out)
+}
+
+pub fn cancelled_resource(l: &mut link.Link, ad: &resource.Advertisement, sender: bool, p: &packet.Packet, now_ms: u64) -> bool {
+    let context = if sender { packet.RESOURCE_RCL } else { packet.RESOURCE_ICL }
+    if p.context != context { return false }
+    var digest: [u8; 32] = [0; 32]
+    match receive_link(l, p, now_ms, &mut digest) {
+        Ok(32) => str.eq(&digest, &ad.hash), _ => false,
+    }
+}
+
+// Ask for a cached proof after all fragments have been sent. The query
+// is addressed to the link and carries the expected packet hash in clear.
+pub fn request_resource_proof(l: &link.Link, ad: &resource.Advertisement, plain: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    let payload = match resource.proof(ad, plain) { Ok(proof) => proof, Err(_) => return Err(Error.Invalid) }
+    let p = packet.new(packet.PROOF, packet.LINK, l.id, packet.RESOURCE_PRF, &payload)
+    match transport.cache_request(&p, out) { Ok(n) => Ok(n), Err(_) => Err(Error.ShortBuffer) }
+}

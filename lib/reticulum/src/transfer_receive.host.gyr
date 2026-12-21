@@ -1,0 +1,174 @@
+use reticulum.link
+use reticulum.packet
+use reticulum.resource
+use reticulum.transport
+use std.str
+
+pub struct Download {
+    pub state: resource.State,
+    pub due: u64,
+    pub window: resource.Window,
+    rx: resource.Receiver,
+    id: [u8; 16],
+    mtu: usize,
+    request_due: bool,
+    proof: [u8; 64],
+    replay: bool,
+}
+
+// Check policy and storage limits on the returned advertisement before
+// accepting. Reject unwanted offers with cancel_resource(..., false, ...).
+pub fn read_offer(l: &mut link.Link, p: &packet.Packet, now_ms: u64) -> Result<resource.Advertisement, Error> {
+    if p.context != packet.RESOURCE_ADV { return Err(Error.Route) }
+    var control: [u8; 512] = [0; 512]
+    let n = receive_link(l, p, now_ms, &mut control)?
+    match resource.decode(&control[..n]) { Ok(ad) => Ok(ad), Err(_) => Err(Error.Invalid) }
+}
+
+pub fn download(l: &link.Link, ad: &resource.Advertisement, parts: &mut [resource.Part]) -> Result<Download, Error> {
+    if !transfer_live(l) || !link.valid_mtu(l.mtu) { return Err(Error.Route) }
+    let rx = match resource.accept(ad, transfer_sdu(l), parts) {
+        Ok(rx) => rx, Err(resource.Error.Short) => return Err(Error.ShortBuffer),
+        Err(_) => return Err(Error.Invalid),
+    }
+    Ok(Download {
+        state: resource.State.Transferring, due: 0, window: resource.window(l.rtt_ms),
+        rx: rx, id: l.id, mtu: l.mtu, request_due: true, proof: [0; 64], replay: false,
+    })
+}
+
+pub fn download_offer(d: &Download) -> resource.Advertisement { resource.advertisement(&d.rx) }
+
+pub fn download_received(d: &Download) -> usize { resource.received(&d.rx) }
+
+// Reuse buffers and rate estimates only after checking segment continuity.
+// A finished Download can still answer cache requests for its own proof.
+pub fn next_segment(previous: &Download, l: &link.Link, ad: &resource.Advertisement, parts: &mut [resource.Part]) -> Result<Download, Error> {
+    if previous.state != resource.State.Complete || !str.eq(&previous.id, &l.id) ||
+        !resource.follows(&download_offer(previous), ad) { return Err(Error.Invalid) }
+    var d = download(l, ad, parts)?
+    d.window = resource.next_window(&previous.window)
+    Ok(d)
+}
+
+pub fn abort_download(d: &mut Download, l: &mut link.Link, now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if resource.ended(d.state) { return Ok(0) }
+    if !str.eq(&d.id, &l.id) { return Err(Error.Route) }
+    var n: usize = 0
+    if transfer_live(l) { n = cancel_resource(l, &download_offer(d), false, now_ms, out)? }
+    d.state = resource.State.Cancelled
+    Ok(n)
+}
+
+// Deliver only packets from the link's attached interface. A false result
+// means this transfer made no progress, including duplicates and late HMUs.
+pub fn download_input(d: &mut Download, l: &mut link.Link, parts: &mut [resource.Part], ciphertext: &mut [u8], p: &packet.Packet, now_ms: u64) -> Result<bool, Error> {
+    if !str.eq(&d.id, &l.id) || l.mtu != d.mtu || !transfer_live(l) { return Err(Error.Route) }
+    if !check_link(l, p, packet.DATA, p.context) { return Ok(false) }
+    if d.state == resource.State.Complete && p.context == packet.CACHE_REQUEST {
+        let reply = packet.new(packet.PROOF, packet.LINK, l.id, packet.RESOURCE_PRF, &d.proof)
+        if !transport.cache_match(p, &reply) { return Ok(false) }
+        d.replay = true
+        d.due = now_ms
+        return Ok(true)
+    }
+    if resource.ended(d.state) { return Ok(false) }
+    if p.context == packet.RESOURCE_ICL && cancelled_resource(l, &download_offer(d), false, p, now_ms) {
+        d.state = resource.State.Cancelled
+        return Ok(true)
+    }
+    if d.state != resource.State.Transferring { return Ok(false) }
+    if p.context == packet.RESOURCE_HMU && d.window.waiting_map {
+        var control: [u8; 337] = [0; 337]
+        let n = receive_link(l, p, now_ms, &mut control)?
+        match resource.receive_update(&mut d.rx, parts, &control[..n]) {
+            Ok(_) => {}
+            Err(resource.Error.Unexpected) => return Ok(false),
+            Err(resource.Error.Short) => return Err(Error.ShortBuffer),
+            Err(_) => return Err(Error.Invalid),
+        }
+        if !resource.map_arrived(&mut d.window, &d.rx) { return Ok(false) }
+    } else if p.context == packet.RESOURCE {
+        match resource.receive_part(&mut d.rx, parts, p.data, ciphertext) {
+            Ok(false) => return Ok(false),
+            Ok(true) => {}
+            Err(resource.Error.Short) => return Err(Error.ShortBuffer),
+            Err(_) => return Err(Error.Invalid),
+        }
+        resource.part_arrived(&mut d.window, &d.rx, parts, p.data.len(), now_ms)
+    } else { return Ok(false) }
+    if resource.complete(&d.rx) {
+        d.state = resource.State.Assembling
+        d.due = now_ms
+    } else if !d.window.waiting_map && d.window.outstanding == 0 {
+        d.request_due = true
+        d.due = now_ms
+    } else {
+        d.due = transfer_deadline(now_ms, resource.wait_ms(&d.window, transfer_sdu(l)))
+    }
+    Ok(true)
+}
+
+pub struct DownloadOutput {
+    pub length: usize,
+    // Set only on first successful assembly. Borrows the caller's scratch.
+    pub data: Option<&[u8]>,
+}
+
+fn download_output(n: usize) -> DownloadOutput { DownloadOutput { length: n, data: None } }
+
+// Drain after input and poll at d.due. Only a verified segment produces
+// application bytes. Cached proofs need neither scratch nor transfer storage.
+pub fn next_download(d: &mut Download, l: &mut link.Link, parts: &[resource.Part], ciphertext: &[u8], scratch: &mut [u8], now_ms: u64, out: &mut [u8]) -> Result<DownloadOutput, Error> {
+    if !str.eq(&d.id, &l.id) || l.mtu != d.mtu { return Err(Error.Route) }
+    if !transfer_live(l) {
+        if !resource.ended(d.state) { d.state = resource.State.Failed }
+        return Ok(download_output(0))
+    }
+    if d.replay {
+        let reply = packet.new(packet.PROOF, packet.LINK, l.id, packet.RESOURCE_PRF, &d.proof)
+        let n = match packet.encode(&reply, out) { Ok(k) => k, Err(_) => return Err(Error.ShortBuffer) }
+        d.replay = false
+        return Ok(download_output(n))
+    }
+    if resource.ended(d.state) || now_ms < d.due { return Ok(download_output(0)) }
+    if d.state == resource.State.Assembling {
+        let finished = match finish_resource(l, &download_offer(d), ciphertext, now_ms, scratch, out) {
+            Ok(result) => result,
+            Err(Error.ShortBuffer) => return Err(Error.ShortBuffer),
+            Err(_) => {
+                let n = abort_download(d, l, now_ms, out)?
+                d.state = resource.State.Corrupt
+                link.discard(l)
+                return Ok(download_output(n))
+            }
+        }
+        for i in 0..64 { d.proof[i] = out[packet.HEADER_1 + i] }
+        d.state = resource.State.Complete
+        return Ok(DownloadOutput { length: finished.length, data: Some(finished.data) })
+    }
+
+    // Stage the backoff. Short output space or an entropy failure must
+    // leave the retry budget and window unchanged.
+    var w = d.window
+    if !d.request_due {
+        if w.retries >= resource.PART_RETRIES {
+            let n = abort_download(d, l, now_ms, out)?
+            d.state = resource.State.TimedOut
+            return Ok(download_output(n))
+        }
+        resource.backoff(&mut w)
+    }
+    var control: [u8; 337] = [0; 337]
+    let width = w.size.min((link.mdu(l) - 37) / 4)
+    let batch = match resource.batch(&d.rx, parts, width, &mut control) {
+        Ok(batch) => batch, Err(resource.Error.Short) => return Err(Error.ShortBuffer),
+        Err(_) => return Err(Error.Invalid),
+    }
+    let n = send_link(l, packet.RESOURCE_REQ, &control[..batch.length], now_ms, out)?
+    resource.requested_batch(&mut w, &d.rx, width, &batch, n, now_ms)
+    d.window = w
+    d.request_due = false
+    d.due = transfer_deadline(now_ms, resource.wait_ms(&w, transfer_sdu(l)))
+    Ok(download_output(n))
+}

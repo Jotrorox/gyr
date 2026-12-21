@@ -1,0 +1,288 @@
+use reticulum
+use reticulum.transport
+use reticulum.stamp
+use reticulum.packet
+use reticulum.identity
+use std.encoding.hex
+use std.str
+
+fn sample(out: &mut [u8]) -> usize {
+    let secret = fixture_secret()
+    var proof: [u8; 14] = [0; 14]
+    hex.decode("0000000000000000000000459d19", &mut proof).unwrap()
+    let prefix: [u8; 5] = [0, 1, 2, 3, 4]
+    let random = transport.random_hash(&prefix, 0x0506070809).unwrap()
+    transport.announce(&secret, "sample.inbox", &random, "", "test", &proof, stamp.LINK_COST, out).unwrap()
+}
+
+#[test]
+fn signed_discovery() {
+    var wire: [u8; 500] = [0; 500]
+    let n = sample(&mut wire)
+    var expected: [u8; 189] = [0; 189]
+    hex.decode("0100cf78acccb925d69b35a31e3a46bfb8ba008f40c5adb68f25624ae5b214ea767a6ec94d829d3d7b5e1ad1ba6f3e2138285f29acbae141bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd7dbe81eff4d74d9fe5dbe000102030405060708096d2177ca10b76d9e08dfdf82e2ec75ed8975350aea47fb0e45dff8c23b1c88b3c175ff7283398c6933347da29f2444ffacac55a244f30de6c704bb43f89d280674657374c1000000000000000000000000459d19800c", &mut expected).unwrap()
+    assert(str.eq(&wire[..n], &expected))
+    let p = packet.decode(&wire[..n]).unwrap()
+    let direct = transport.verify(&p, stamp.DESTINATION_COST, 2, 500).unwrap()
+    assert(transport.verify(&p, 29 * 256, 2, 500).is_err())
+    assert(direct.hops == 1 && direct.emitted == 0x0506070809 && str.eq(transport.application(&direct), "test"))
+    var paths: [Option<transport.Path>; 2] = [None; 2]
+    let index = transport.learn(&mut paths, &direct, 2).unwrap()
+    assert(transport.lookup(&paths, &direct.destination, 4).unwrap() == index)
+    assert(transport.lookup(&paths, &direct.destination, 500).is_none())
+    assert(transport.learn(&mut paths, &direct, 3).is_err())
+    var cache: [Option<transport.Seen>; 1] = [None; 1]
+    let digest = packet.hash(&p)
+    assert(transport.remember(&mut cache, &digest, 0, 10).is_ok())
+    assert(transport.remember(&mut cache, &digest, 1, 11).is_err())
+    assert(transport.remember(&mut cache, &digest, 10, 20).is_ok())
+
+    var tag: [u8; 16] = [0; 16]
+    for i in 0..16 { tag[i] = i as u8 }
+    var proof: [u8; 14] = [0; 14]
+    hex.decode("000000000000000000000000913f", &mut proof).unwrap()
+    let local: [u8; 16] = [77; 16]
+    var request: [u8; 83] = [0; 83]
+    assert(transport.request(&direct.destination, &local, &tag, &proof, &mut request).unwrap() == 83)
+    let ask = packet.decode(&request).unwrap()
+    let r = transport.read_request(&ask, stamp.PATH_COST).unwrap()
+    assert(str.eq(&r.tag, &tag) && str.eq(&r.transport.unwrap(), &local))
+    assert(str.eq(&r.destination, &direct.destination))
+    var reply: [u8; 500] = [0; 500]
+    let m = transport.rebroadcast(&direct, &local, true, 3, &mut reply).unwrap()
+    let response = packet.decode(&reply[..m]).unwrap()
+    assert(response.context == packet.PATH_RESPONSE)
+    let indirect = transport.verify(&response, stamp.DESTINATION_COST, 1, 500).unwrap()
+    assert(indirect.hops == 2 && str.eq(&indirect.next_hop, &local))
+    assert(transport.learn(&mut paths, &indirect, 4).is_err())
+
+    // At an equal timebase, an unresponsive path can be replaced by
+    // a longer one, then an interface with higher gravity can take over.
+    var failed = direct
+    failed.unresponsive = true
+    paths[index] = Some(failed)
+    assert(transport.learn(&mut paths, &indirect, 5).is_ok())
+    assert(transport.learn(&mut paths, &direct, 6).is_err())
+    var preferred = direct
+    preferred.gravity = 10
+    assert(transport.learn(&mut paths, &preferred, 7).is_ok())
+    assert(paths[index].unwrap().interface_id == 2)
+
+    // RNS carries extension flags through a recursive request.
+    request[packet.HEADER_1 + 49] = 4
+    let node: [u8; 16] = [2; 16]
+    let query = packet.decode(&request).unwrap()
+    let len = transport.relay_request(&query, &node, stamp.PATH_COST, &mut reply).unwrap()
+    let forwarded = packet.decode(&reply[..len]).unwrap()
+    let req = transport.read_request(&forwarded, stamp.PATH_COST).unwrap()
+    assert(str.eq(&req.transport.unwrap(), &node) && str.eq(&req.tag, &tag))
+    assert(str.eq(&query.data[48..], &forwarded.data[48..]))
+    let legacy = packet.new(packet.DATA, packet.PLAIN, query.destination, packet.NONE, &query.data[..32])
+    assert(transport.relay_request(&legacy, &node, stamp.PATH_COST, &mut reply).is_err())
+    assert(transport.relay_request(&legacy, &node, 0, &mut reply).unwrap() == packet.HEADER_1 + 48)
+    request[82] = request[82] ^ 1
+    let bad = packet.decode(&request).unwrap()
+    assert(transport.relay_request(&bad, &node, stamp.PATH_COST, &mut reply).is_err())
+}
+
+#[test]
+fn encrypted_delivery_through_relay() {
+    var wire: [u8; 500] = [0; 500]
+    let n = sample(&mut wire)
+    let direct = reticulum.discover(&wire[..n], 2, 500).unwrap()
+    let router: [u8; 16] = [99; 16]
+    var radio: [u8; 500] = [0; 500]
+    let m = transport.rebroadcast(&direct, &router, false, 5, &mut radio).unwrap()
+    let route = reticulum.discover(&radio[..m], 3, 500).unwrap()
+    var sent = reticulum.send(&route, "hello", 10, 90, &mut wire).unwrap()
+    assert(sent.interface_id == 3)
+    let data = packet.decode(&wire[..sent.length]).unwrap()
+    assert(str.eq(&data.via.unwrap(), &router))
+    var reverse: [Option<transport.Reverse>; 1] = [None; 1]
+    let tx = transport.forward(&mut reverse, &router, &direct, &data, 1, 11, 100, &mut radio).unwrap()
+    assert(tx.interface_id == 2 && tx.length == sent.length - 16)
+    assert(transport.forward(&mut reverse, &router, &direct, &data, 1, 12, 100, &mut radio).is_err())
+    let secret = fixture_secret()
+    var plain: [u8; 16] = [0; 16]
+    assert(reticulum.receive(&secret, "another", "", "bad", &mut plain).is_err())
+    assert(reticulum.receive(&secret, "another", "", &radio[..tx.length], &mut plain).is_err())
+    let got = reticulum.receive(&secret, "sample.inbox", "", &radio[..tx.length], &mut plain).unwrap()
+    assert(str.eq(&plain[..got.length], "hello") && str.eq(&reticulum.packet_hash(&got), &sent.receipt.digest))
+    let k = reticulum.prove(&secret, &got, &mut wire).unwrap()
+    let proof = packet.decode(&wire[..k]).unwrap()
+    assert(transport.relay(&mut reverse, &proof, 1, 13, 100, 500, &mut radio).is_err())
+    // A verified proof can come back by a longer path on the same interface.
+    var changed = proof
+    changed.hops = 1
+    var alternate = reverse
+    assert(transport.relay(&mut alternate, &changed, 2, 13, 100, 500, &mut radio).is_ok())
+    assert(radio[1] == 2 && alternate[0].is_none())
+    let back = transport.relay(&mut reverse, &proof, 2, 13, 100, 500, &mut radio).unwrap()
+    assert(back.interface_id == 1 && reverse[0].is_none())
+    assert(!reticulum.acknowledge(&mut sent.receipt, &radio[..back.length], 91))
+    assert(reticulum.acknowledge(&mut sent.receipt, &radio[..back.length], 14))
+    assert(!reticulum.acknowledge(&mut sent.receipt, &radio[..back.length], 15))
+}
+
+#[test]
+fn endpoint_modes_and_ratchets() {
+    let key = reticulum.generate().unwrap()
+    var wire: [u8; 500] = [0; 500]
+    let n = reticulum.plain("example.beacon", "hello", &mut wire).unwrap()
+    let p = reticulum.decode(&wire[..n]).unwrap()
+    assert(p.destination_type == packet.PLAIN && str.eq(p.data, "hello"))
+    var out: [u8; 500] = [0; 500]
+    let addr = identity.destination("example.team", &identity.public_key(&fixture_secret()))
+    let m = reticulum.group(&addr, &key, "hello", &mut wire).unwrap()
+    assert(reticulum.receive_group(&addr, &key, &wire[..m], &mut out).unwrap() == 5)
+    assert(str.eq(&out[..5], "hello"))
+    wire[m - 1] = wire[m - 1] ^ 1
+    assert(reticulum.receive_group(&addr, &key, &wire[..m], &mut out).is_err())
+    let secret = fixture_secret()
+    let private: [u8; 32] = [41; 32]
+    let public = identity.ratchet_public(&private)
+    var proof: [u8; 14] = [0; 14]
+    hex.decode("0000000000000000000000459d19", &mut proof).unwrap()
+    let k = reticulum.announce(&secret, "sample.inbox", 120, &public, "new", &proof, stamp.LINK_COST, &mut wire).unwrap()
+    let path = reticulum.discover(&wire[..k], 0, 10).unwrap()
+    assert(str.eq(transport.ratchet(&path), &public))
+    let max: [u8; 400] = [65; 400]
+    assert(reticulum.send(&path, &max, 1, 2, &mut wire).is_err())
+    assert(reticulum.send(&path, "expired", 11, 12, &mut wire).is_err())
+    let sent = reticulum.send(&path, &max[..399], 1, 2, &mut wire).unwrap()
+    assert(reticulum.receive(&secret, "sample.inbox", "", &wire[..sent.length], &mut out).is_err())
+    let got = reticulum.receive(&secret, "sample.inbox", &private, &wire[..sent.length], &mut out).unwrap()
+    assert(got.length == 399 && str.eq(&out[..399], &max[..399]))
+}
+
+#[test]
+fn routed_link() {
+    // A private cost-zero link keeps this integration test deterministic.
+    // The destination still has a full-strength, reusable stamp.
+    let secret = fixture_secret()
+    var proof: [u8; 14] = [0; 14]
+    hex.decode("0000000000000000000000459d19", &mut proof).unwrap()
+    var wire: [u8; 500] = [0; 500]
+    let n = reticulum.announce(&secret, "sample.inbox", 120, "", "", &proof, 0, &mut wire).unwrap()
+    let direct = reticulum.discover(&wire[..n], 2, 500).unwrap()
+    let router: [u8; 16] = [33; 16]
+    var radio: [u8; 500] = [0; 500]
+    let m = transport.rebroadcast(&direct, &router, false, 5, &mut radio).unwrap()
+    let route = reticulum.discover(&radio[..m], 3, 500).unwrap()
+    assert(reticulum.connect(&route, 0, 9, &mut wire).unwrap().is_none())
+    var a = reticulum.connect(&route, 1, 10, &mut wire).unwrap().unwrap()
+    let req = packet.decode(&wire[..a.length]).unwrap()
+    var table: [Option<transport.Reverse>; 2] = [None; 2]
+    let tx = transport.forward(&mut table, &router, &direct, &req, 1, 11, 100, &mut radio).unwrap()
+    let request = packet.decode(&radio[..tx.length]).unwrap()
+    var b = reticulum.accept(&secret, "sample.inbox", &request, 0, 12, &mut wire).unwrap()
+    wire[20] = wire[20] ^ 1
+    let bad = packet.decode(&wire[..b.length]).unwrap()
+    assert(transport.relay(&mut table, &bad, 2, 13, 300, 500, &mut radio).is_err())
+    wire[20] = wire[20] ^ 1
+    let accepted = packet.decode(&wire[..b.length]).unwrap()
+    var changed = accepted
+    changed.hops = 1
+    var alternate = table
+    assert(transport.relay(&mut alternate, &changed, 1, 13, 300, 500, &mut radio).is_err())
+    assert(transport.relay(&mut alternate, &changed, 2, 13, 300, 500, &mut radio).is_ok())
+    let back = transport.relay(&mut table, &accepted, 2, 13, 300, 500, &mut radio).unwrap()
+    assert(back.interface_id == 1)
+    let lrproof = packet.decode(&radio[..back.length]).unwrap()
+    let k = reticulum.confirm(&mut a.session, &lrproof, 14, &mut wire).unwrap()
+    let rtt = packet.decode(&wire[..k]).unwrap()
+    let next = transport.relay(&mut table, &rtt, 1, 15, 300, 500, &mut radio).unwrap()
+    assert(next.interface_id == 2)
+    let ack = packet.decode(&radio[..next.length]).unwrap()
+    reticulum.establish(&mut b.session, &ack, 16).unwrap()
+    let size = reticulum.send_link(&mut b.session, packet.NONE, "hello", 17, &mut wire).unwrap()
+    let msg = packet.decode(&wire[..size]).unwrap()
+    assert(transport.relay(&mut alternate, &msg, 2, 18, 300, 500, &mut radio).is_err())
+    var new_route = msg
+    new_route.hops = 1
+    assert(transport.relay(&mut alternate, &new_route, 2, 18, 300, 500, &mut radio).is_ok())
+    let reply = transport.relay(&mut table, &msg, 2, 18, 300, 500, &mut radio).unwrap()
+    let incoming = packet.decode(&radio[..reply.length]).unwrap()
+    var out: [u8; 32] = [0; 32]
+    let len = reticulum.receive_link(&mut a.session, &incoming, 19, &mut out).unwrap()
+    assert(len == 5 && str.eq(&out[..len], "hello"))
+}
+
+#[test]
+fn signed_tunnel() {
+    var raw: [u8; 500] = [0; 500]
+    let nonce = reticulum.iv().unwrap()
+    let iface: [u8; 32] = [123; 32]
+    let n = transport.synthesize(&fixture_secret(), &iface, &nonce, true, stamp.DESTINATION_COST, stamp.PATH_COST, &mut raw).unwrap()
+    let p = packet.decode(&raw[..n]).unwrap()
+    let t = transport.read_tunnel(&p).unwrap()
+    assert(t.forwarding && t.path_cost == stamp.PATH_COST && t.destination_cost == stamp.DESTINATION_COST)
+    assert(str.eq(t.implementation, "Gyr") && str.eq(t.version, "0.1.0") && str.eq(&nonce, &t.nonce))
+    raw[n - 1] = raw[n - 1] ^ 1
+    let bad = packet.decode(&raw[..n]).unwrap()
+    assert(transport.read_tunnel(&bad).is_err())
+}
+
+#[test]
+fn cached_resource_proof() {
+    let proof: [u8; 64] = [2; 64]
+    let expected = packet.new(packet.PROOF, packet.LINK, [3; 16], packet.RESOURCE_PRF, &proof)
+    var wire: [u8; 51] = [0; 51]
+    assert(transport.cache_request(&expected, &mut wire).unwrap() == 51)
+    let request = packet.decode(&wire).unwrap()
+    assert(transport.cache_match(&request, &expected))
+    let other = packet.new(packet.PROOF, packet.LINK, [3; 16], packet.RESOURCE_PRF, "other")
+    assert(!transport.cache_match(&request, &other))
+}
+
+#[test]
+fn endpoint_wire_limits_and_proof_modes() {
+    var wire: [u8; 500] = [0; 500]
+    let n = reticulum.plain("example.status", "hello", &mut wire).unwrap()
+    assert(str.eq(reticulum.receive_plain("example.status", &wire[..n]).unwrap(), "hello"))
+    assert(reticulum.receive_plain("example.wrong", &wire[..n]).is_err())
+    let team = reticulum.destination("example.team", &reticulum.public_key(&fixture_secret()))
+    let data: [u8; 432] = [123; 432]
+    let key = reticulum.generate().unwrap()
+    let widths: [usize; 2] = [32, 64]
+    var plain: [u8; 431] = [0; 431]
+    for width in widths {
+        let k = reticulum.group(&team, &key[..width], &data[..431], &mut wire).unwrap()
+        assert(k == 499)
+        assert(reticulum.receive_group(&team, &key[..width], &wire[..k], &mut plain).unwrap() == 431)
+        assert(str.eq(&plain, &data[..431]))
+        assert(reticulum.group(&team, &key[..width], &data, &mut wire).is_err())
+    }
+    let secret = fixture_secret()
+    let k = sample(&mut wire)
+    let path = reticulum.discover(&wire[..k], 0, 100).unwrap()
+    var sent = reticulum.send(&path, "implicit", 0, 90, &mut wire).unwrap()
+    let keys: [[u8; 32]; 1] = [[3; 32]]
+    assert(reticulum.receive_ratchets(&secret, "sample.inbox", &keys, true, &wire[..sent.length], &mut plain).is_err())
+    let got = reticulum.receive_ratchets(&secret, "sample.inbox", &keys, false, &wire[..sent.length], &mut plain).unwrap()
+    assert(got.ratchet_id.is_none())
+    let m = reticulum.prove_with(&secret, &got, true, &mut wire).unwrap()
+    assert(m == 83 && reticulum.acknowledge(&mut sent.receipt, &wire[..m], 1))
+}
+
+#[test]
+fn direct_and_routed_limits() {
+    var wire: [u8; 500] = [0; 500]
+    let n = sample(&mut wire)
+    var path = reticulum.discover(&wire[..n], 5, 600).unwrap()
+    let data: [u8; 482] = [11; 482]
+    assert(reticulum.plain("app", &data[..481], &mut wire).unwrap() == 500)
+    assert(reticulum.plain("app", &data, &mut wire).is_err())
+    assert(reticulum.send(&path, &data[..399], 1, 2, &mut wire).unwrap().length == 499)
+    assert(reticulum.send(&path, &data[..400], 1, 2, &mut wire).is_err())
+    path.hops = 2
+    assert(reticulum.send(&path, &data[..383], 1, 2, &mut wire).unwrap().length == 499)
+    assert(reticulum.send(&path, &data[..384], 1, 2, &mut wire).is_err())
+}
+
+#[test]
+fn quantized_stamp_values() {
+    assert(stamp.value("example", "example") == 838)
+    assert(stamp.value("example", "") == 425)
+    assert(stamp.value("example", "hello") == 482)
+}

@@ -1,0 +1,129 @@
+// Destination private ratchets, newest first. Persistent keys are signed,
+// not encrypted. Store them in a private directory on the local host.
+use os.sys
+use std.os.file
+use std.bytes
+use std.str
+use reticulum.identity
+use reticulum.msgpack
+
+pub const COUNT: usize = 512
+pub const INTERVAL: u64 = 1800
+pub const FILE_SIZE: usize = COUNT * 34 + 100
+pub enum Error { Invalid, Storage, Entropy, Signature }
+
+pub struct Keys {
+    items: [[u8; 32]; COUNT],
+    count: usize,
+    retain: usize,
+    interval: u64,
+    last: Option<u64>,
+}
+
+pub fn new(retain: usize = COUNT, interval: u64 = INTERVAL) -> Result<Keys, Error> {
+    if retain == 0 || retain > COUNT || interval == 0 { return Err(Error.Invalid) }
+    Ok(Keys { items: [[0; 32]; COUNT], count: 0, retain: retain, interval: interval, last: None })
+}
+
+pub fn private_keys(k: &Keys) -> &[[u8; 32]] { &k.items[..k.count] }
+
+pub fn public_key(k: &Keys) -> Option<[u8; 32]> {
+    if k.count == 0 { return None }
+    Some(identity.ratchet_public(&k.items[0]))
+}
+
+// now is Unix seconds. A freshly loaded set rotates on the next announce,
+// since Python's signed file has no timestamp.
+pub fn rotate(k: &mut Keys, now: u64) -> Result<bool, Error> {
+    if let Some(last) = k.last {
+        if now <= last || now - last < k.interval { return Ok(false) }
+    }
+    var key: [u8; 32] = [0; 32]
+    if sys.try_random(&mut key).is_err() { return Err(Error.Entropy) }
+    k.count = (k.count + 1).min(k.retain)
+    var i = k.count - 1
+    while i > 0 {
+        k.items[i] = k.items[i - 1]
+        i -= 1
+    }
+    k.items[0] = key
+    k.last = Some(now)
+    Ok(true)
+}
+
+fn pack(k: &Keys, secret: &[u8; 64], out: &mut [u8]) -> Result<usize, bytes.Error> {
+    var data: [u8; FILE_SIZE] = [0; FILE_SIZE]
+    var payload = bytes.writer(&mut data)
+    msgpack.write_count(&mut payload, false, k.count)?
+    for item in private_keys(k) { msgpack.write_bin(&mut payload, &item)? }
+    let raw = payload.written()
+    var w = bytes.writer(out)
+    w.write_bytes(b"\x82\xa9signature")?
+    msgpack.write_bin(&mut w, &identity.sign(secret, raw))?
+    w.write_bytes(b"\xa8ratchets")?
+    msgpack.write_bin(&mut w, raw)?
+    Ok(w.written().len())
+}
+
+fn unpack(k: &mut Keys, pk: &[u8; 64], raw: &[u8]) -> Result<(), bytes.Error> {
+    var r = bytes.reader(raw)
+    if msgpack.read_count(&mut r, true)? != 2 { return Err(bytes.Error.Tag) }
+    var sig: [u8; 64] = [0; 64]
+    var payload: &[u8] = ""
+    var signed = false
+    for _ in 0..2 {
+        let name = msgpack.read_text(&mut r)?
+        let data = msgpack.read_bin(&mut r)?
+        if str.eq(name, "signature") && data.len() == 64 {
+            for i in 0..64 { sig[i] = data[i] }
+            signed = true
+        } else if str.eq(name, "ratchets") {
+            payload = data
+        } else { return Err(bytes.Error.Tag) }
+    }
+    if !r.is_done() || !signed || !identity.verify(pk, payload, &sig) { return Err(bytes.Error.Tag) }
+    var list = bytes.reader(payload)
+    let n = msgpack.read_count(&mut list, false)?
+    if n > COUNT { return Err(bytes.Error.Length) }
+    k.count = n.min(k.retain)
+    for i in 0..n {
+        let item = msgpack.read_bin(&mut list)?
+        if item.len() != 32 { return Err(bytes.Error.Length) }
+        if i < k.count {
+            for j in 0..32 { k.items[i][j] = item[j] }
+        }
+    }
+    if !list.is_done() { return Err(bytes.Error.Length) }
+    Ok(())
+}
+
+pub fn save(path: &[u8], k: &Keys, secret: &[u8; 64]) -> Result<(), Error> {
+    var data: [u8; FILE_SIZE] = [0; FILE_SIZE]
+    let n = match pack(k, secret, &mut data) { Ok(n) => n, Err(_) => return Err(Error.Invalid) }
+    if file.write_atomic_mode(path, &data[..n], 0x180).is_err() { return Err(Error.Storage) }
+    Ok(())
+}
+
+pub fn load(path: &[u8], pk: &[u8; 64], retain: usize = COUNT, interval: u64 = INTERVAL) -> Result<Keys, Error> {
+    var k = new(retain, interval)?
+    var data: [u8; FILE_SIZE] = [0; FILE_SIZE]
+    var f = match file.open(path) { Ok(f) => f, Err(_) => return Err(Error.Storage) }
+    let result = file.read_all(&mut f, &mut data)
+    if file.close(f).is_err() || result.is_err() { return Err(Error.Storage) }
+    if result.unwrap() == FILE_SIZE || unpack(&mut k, pk, &data[..result.unwrap()]).is_err() {
+        return Err(Error.Signature)
+    }
+    Ok(k)
+}
+
+// Never advertise a key whose persistence failed.
+pub fn refresh(path: &[u8], k: &mut Keys, secret: &[u8; 64], now: u64) -> Result<[u8; 32], Error> {
+    var next: Keys = k
+    if rotate(&mut next, now)? {
+        save(path, &next, secret)?
+        k.items = next.items
+        k.count = next.count
+        k.last = next.last
+    }
+    Ok(public_key(k).unwrap())
+}

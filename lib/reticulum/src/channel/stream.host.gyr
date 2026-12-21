@@ -1,0 +1,43 @@
+use reticulum.bzip2
+
+pub const MAX_CHUNK: usize = 16384
+
+pub struct Chunk {
+    pub consumed: usize,
+    pub length: usize,
+}
+
+// Like RawChannelWriter.write, fit a prefix into the available message
+// payload. The caller advances by consumed bytes only after a successful
+// send. Keep EOF for the last chunk even when an input spans many writes.
+pub fn write_stream(id: u16, eof: bool, data: &[u8], out: &mut [u8]) -> Result<Chunk, Error> {
+    if id > 0x3fff { return Err(Error.Invalid) }
+    if out.len() < 2 || (out.len() == 2 && data.len() > 0) { return Err(Error.NoRoom) }
+    let limit = (out.len() - 2).min(65533)
+    let size = data.len().min(MAX_CHUNK)
+    if size > 32 {
+        for divisor in 1..4 {
+            let count = size / divisor
+            if let Ok(n) = bzip2.compress(&data[..count], &mut out[2..2 + limit.min(count) - 1]) {
+                stream(id, eof && count == data.len(), true, "", &mut out[..2])?
+                return Ok(Chunk { consumed: count, length: n + 2 })
+            }
+        }
+    }
+    let count = size.min(limit)
+    let n = stream(id, eof && count == data.len(), false, &data[..count], out)?
+    Ok(Chunk { consumed: count, length: n })
+}
+
+// Always return uncompressed data, borrowing the envelope for raw chunks
+// or scratch for bzip2 chunks. The expansion limit applies to a single write.
+pub fn unpack_stream(e: &Envelope, scratch: &mut [u8]) -> Result<Stream, Error> {
+    let chunk = read_stream(e)?
+    if !chunk.compressed { return Ok(chunk) }
+    let n = match bzip2.decompress(chunk.data, &mut scratch[..scratch.len().min(MAX_CHUNK)]) {
+        Ok(n) => n,
+        Err(bzip2.Error.ShortBuffer) => return Err(Error.NoRoom),
+        Err(_) => return Err(Error.Invalid),
+    }
+    Ok(Stream { id: chunk.id, eof: chunk.eof, compressed: false, data: &scratch[..n] })
+}

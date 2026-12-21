@@ -1,0 +1,90 @@
+use reticulum
+use reticulum.packet
+use reticulum.management
+use reticulum.link
+use reticulum.identity
+use std.str
+
+#[test]
+fn management_access_and_filters() {
+    var pair = connected()
+    let secret: [u8; 64] = [31; 64]
+    let id = identity.hash(&identity.public_key(&secret))
+    var q = management.query(management.Operation.Table)
+    q.destination = Some(id)
+    q.max_hops = Some(2)
+    var wire: [u8; 512] = [0; 512]
+    let n = management.request(&q, 2.0, &mut wire).unwrap()
+    let req = link.parse_request(&wire[..n]).unwrap()
+    assert(management.authorize(&pair.server, &[id], &req).is_err())
+    var token: [u8; 192] = [0; 192]
+    let nonce: [u8; 16] = [11; 16]
+    let k = link.identify(&mut pair.client, &secret, &nonce, 300, &mut token).unwrap()
+    link.receive_identity(&mut pair.server, &token[..k], 320).unwrap()
+    assert(management.authorize(&pair.server, &[], &req).is_err())
+    let accepted = management.authorize(&pair.server, &[id], &req).unwrap()
+    let rows = [management.Row { hash: id, hops: 2, data: b"\x80" },
+        management.Row { hash: id, hops: 3, data: b"\x80" },
+        management.Row { hash: nonce, hops: 1, data: b"\x80" }]
+    var out: [u8; 100] = [0; 100]
+    let size = management.table(&accepted, &rows, &mut out).unwrap()
+    assert(str.eq(&out[..size], b"\x91\x80"))
+    q.op = management.Operation.Rates
+    let m = management.request(&q, 3.0, &mut wire).unwrap()
+    let rates = management.authorize(&pair.server, &[id], &link.parse_request(&wire[..m]).unwrap()).unwrap()
+    assert(management.table(&rates, &rows, &mut out).unwrap() == 3)
+    q.op = management.Operation.Status
+    q.links = true
+    q.profiling = true
+    let a = management.request(&q, 4.0, &mut wire).unwrap()
+    let status = management.authorize(&pair.server, &[id], &link.parse_request(&wire[..a]).unwrap()).unwrap()
+    let b = management.status(&status, b"\x80", 4, b"\xc0", &mut out).unwrap()
+    assert(str.eq(&out[..b], b"\x93\x80\x04\xc0"))
+    q.op = management.Operation.List
+    let c = management.request(&q, 5.0, &mut wire).unwrap()
+    assert(management.list_request(&link.parse_request(&wire[..c]).unwrap()))
+}
+
+#[test]
+fn blackhole_sources_and_expiry() {
+    let pair = connected()
+    let source = identity.hash(&pair.client.remote.unwrap())
+    let hash: [u8; 16] = [11; 16]
+    let item = management.Block { hash: hash, source: hash, until: 123.5, reason: "temporary" }
+    var raw: [u8; 256] = [0; 256]
+    let n = management.write_list(&[item], 123.0, &mut raw).unwrap()
+    var entries = [management.EMPTY; 2]
+    let response = link.Response { request_id: hash, value: &raw[..n] }
+    assert(management.import_list(&pair.client, &hash, &hash, &response, 123.0, &mut entries).is_err())
+    assert(management.import_list(&pair.client, &source, &source, &response, 123.0, &mut entries).is_err())
+    assert(management.import_list(&pair.client, &source, &hash, &response, 123.0, &mut entries).unwrap() == 1)
+    assert(str.eq(&entries[0].source, &source) && str.eq(entries[0].reason, "temporary"))
+    assert(management.blocked(&entries[..1], &hash, 123.0))
+    assert(!management.blocked(&entries[..1], &hash, 123.5))
+    assert(management.read_list(&raw[..n], &source, 124.0, &mut entries).unwrap() == 0)
+    assert(management.read_list(&raw[..n - 1], &source, 124.0, &mut entries).is_err())
+}
+
+#[test]
+fn periodic_blocklist_update() {
+    var pair = connected()
+    let publisher = identity.hash(&pair.client.remote.unwrap())
+    var sub = management.subscribe(publisher, 0)
+    assert(str.eq(&sub.destination, &management.address(&pair.client.remote.unwrap(), management.Operation.List)))
+    assert(management.poll(&mut sub, None, 19999) == management.Action.Wait)
+    assert(management.poll(&mut sub, None, 20000) == management.Action.Connect)
+    var wire: [u8; 500] = [0; 500]
+    let n = management.fetch(&mut sub, &mut pair.client, 30.0, 20500, &mut wire).unwrap()
+    let p = packet.decode(&wire[..n]).unwrap()
+    assert(p.context == packet.REQUEST)
+    var body: [u8; 431] = [0; 431]
+    let m = reticulum.receive_link(&mut pair.server, &p, 20510, &mut body).unwrap()
+    assert(management.list_request(&link.parse_request(&body[..m]).unwrap()))
+    let id = packet.truncate(&packet.hash(&p))
+    let response = link.Response { request_id: id, value: b"\x80" }
+    var out = [management.EMPTY; 3]
+    assert(management.apply_list(&mut sub, &pair.client, &response, 31.0, 20520, &mut out).unwrap() == 0)
+    assert(management.apply_list(&mut sub, &pair.client, &response, 31.0, 20521, &mut out).is_err())
+    assert(management.poll(&mut sub, Some(&pair.client), 3620519) == management.Action.Wait)
+    assert(management.poll(&mut sub, Some(&pair.client), 3620520) == management.Action.Request)
+}

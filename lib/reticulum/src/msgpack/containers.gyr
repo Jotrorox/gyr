@@ -1,0 +1,57 @@
+use std.bytes
+use std.str.utf8
+
+pub fn write_count(w: &mut bytes.Writer, map: bool, n: usize) -> Result<(), bytes.Error> {
+    let fixed: u8 = if map { 0x80 } else { 0x90 }
+    let wide: u8 = if map { 0xde } else { 0xdc }
+    if n < 16 { return w.write_u8(fixed | n as u8) }
+    if n <= 65535 {
+        w.write_u8(wide)?
+        return w.write_u16be(n as u16)
+    }
+    if n as u64 > 0xffffffff { return Err(bytes.Error.Length) }
+    w.write_u8(wide + 1)?
+    w.write_u32be(n as u32)
+}
+
+pub fn read_count(r: &mut bytes.Reader, map: bool) -> Result<usize, bytes.Error> {
+    let tag = r.read_u8()?
+    let fixed: u8 = if map { 0x80 } else { 0x90 }
+    let wide: u8 = if map { 0xde } else { 0xdc }
+    if tag & 0xf0 == fixed { return Ok((tag & 15) as usize) }
+    if tag == wide { return Ok(r.read_u16be()? as usize) }
+    if tag == wide + 1 { return Ok(r.read_u32be()? as usize) }
+    Err(bytes.Error.Tag)
+}
+
+pub fn write_text(w: &mut bytes.Writer, text: &[u8]) -> Result<(), bytes.Error> {
+    if !utf8.valid(text) { return Err(bytes.Error.Tag) }
+    let n = text.len()
+    if n < 32 {
+        w.write_u8(0xa0 | n as u8)?
+    } else if n < 256 {
+        w.write_u8(0xd9)?
+        w.write_u8(n as u8)?
+    } else if n <= 65535 {
+        w.write_u8(0xda)?
+        w.write_u16be(n as u16)?
+    } else {
+        if n as u64 > 0xffffffff { return Err(bytes.Error.Length) }
+        w.write_u8(0xdb)?
+        w.write_u32be(n as u32)?
+    }
+    w.write_bytes(text)
+}
+
+pub fn read_text(r: &mut bytes.Reader) -> Result<&[u8], bytes.Error> {
+    let tag = r.read_u8()?
+    let n = if tag & 0xe0 == 0xa0 { (tag & 31) as usize } else { match tag {
+        0xd9 => r.read_u8()? as usize,
+        0xda => r.read_u16be()? as usize,
+        0xdb => r.read_u32be()? as usize,
+        _ => return Err(bytes.Error.Tag),
+    } }
+    let data = r.read_bytes(n)?
+    if !utf8.valid(data) { return Err(bytes.Error.Tag) }
+    Ok(data)
+}

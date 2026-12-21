@@ -1,0 +1,196 @@
+// One encrypted Reticulum resource segment. The application owns the part
+// tables and the ciphertext, and can restart a request after packet loss.
+use std.bytes
+use std.crypto.sha256
+use std.crypto.hkdf
+use std.str
+
+pub const SDU: usize = 464
+pub const MAX_SEGMENT: usize = 1_048_575
+pub const MAX_TRANSFER: usize = MAX_SEGMENT * 3
+pub const MAX_WINDOW: usize = 75
+// RNS uses the default Link.MDU for all map pages, even on larger links.
+pub const PAGE: usize = 74
+const GUARD: usize = 2 * MAX_WINDOW + PAGE
+
+pub const ENCRYPTED: u8 = 1
+pub const COMPRESSED: u8 = 2
+pub const SPLIT: u8 = 4
+pub const REQUEST: u8 = 8
+pub const RESPONSE: u8 = 16
+pub const METADATA: u8 = 32
+pub const APP: u8 = 64
+
+pub enum Error { Malformed, Short, Collision, Unexpected, Integrity }
+
+pub struct Advertisement {
+    pub size: usize,
+    pub data_size: u64,
+    pub count: usize,
+    pub hash: [u8; 32],
+    pub salt: [u8; 4],
+    pub original: [u8; 32],
+    pub segment: u64,
+    pub segments: u64,
+    pub request_id: Option<[u8; 16]>,
+    pub flags: u8,
+    initial: [u8; ..296],
+}
+
+pub struct Part { hash: u32, received: bool }
+pub const EMPTY: Part = Part { hash: 0, received: false }
+
+pub struct Sender { pub ad: Advertisement, lower: usize }
+pub struct Receiver {
+    ad: Advertisement,
+    sdu: usize,
+    known: usize,
+    first: usize,
+    received: usize,
+}
+
+fn digest(a: &[u8], b: &[u8]) -> [u8; 32] {
+    var ctx = sha256.new()
+    sha256.update(&mut ctx, a)
+    sha256.update(&mut ctx, b)
+    sha256.finish(&mut ctx)
+}
+
+pub fn map_hash(data: &[u8], salt: &[u8; 4]) -> u32 {
+    bytes.get_u32be(&digest(data, salt), 0)
+}
+
+pub fn part_count(size: usize, sdu: usize) -> Result<usize, Error> {
+    if size == 0 || size > MAX_TRANSFER || sdu == 0 { return Err(Error.Malformed) }
+    Ok(1 + (size - 1) / sdu)
+}
+
+// Send this view directly in a RESOURCE packet without encrypting it again.
+pub fn part(ciphertext: &[u8], sdu: usize, index: usize) -> Result<&[u8], Error> {
+    let count = part_count(ciphertext.len(), sdu)?
+    if index >= count { return Err(Error.Unexpected) }
+    let at = index * sdu
+    Ok(&ciphertext[at..at + sdu.min(ciphertext.len() - at)])
+}
+
+fn insert(parts: &mut [Part], i: usize, hash: u32) -> Result<(), Error> {
+    for j in i - GUARD.min(i)..i {
+        if parts[j].hash == hash { return Err(Error.Collision) }
+    }
+    parts[i] = Part { hash: hash, received: false }
+    Ok(())
+}
+
+// plain includes the optional metadata and precedes compression. ciphertext
+// is the link token for a fresh four-byte prefix and the (possibly compressed)
+// payload. Choose a separate fresh salt and retry with a new one on Collision.
+pub fn prepare(plain: &[u8], ciphertext: &[u8], salt: &[u8; 4], sdu: usize, parts: &mut [Part]) -> Result<Sender, Error> {
+    let count = part_count(ciphertext.len(), sdu)?
+    if plain.len() > MAX_SEGMENT || ciphertext.len() < 64 || ciphertext.len() % 16 != 0 { return Err(Error.Malformed) }
+    if count > parts.len() { return Err(Error.Short) }
+    let hash = digest(plain, salt)
+    var ad = Advertisement {
+        size: ciphertext.len(), data_size: plain.len() as u64, count: count,
+        hash: hash, salt: salt, original: hash, segment: 1, segments: 1,
+        request_id: None, flags: ENCRYPTED, initial: [],
+    }
+    for i in 0..count {
+        let h = map_hash(part(ciphertext, sdu, i)?, salt)
+        insert(parts, i, h)?
+        if i < PAGE {
+            for j in 0..4 { ad.initial.push((h >> (24 - j * 8)) as u8) }
+        }
+    }
+    Ok(Sender { ad: ad, lower: 0 })
+}
+
+// Include the optional metadata header in the total. Segment numbers start at
+// one. Original is the hash of the first segment and is retained for all others.
+pub fn segment_count(total: u64) -> u64 {
+    if total == 0 { 1 } else { (total - 1) / MAX_SEGMENT as u64 + 1 }
+}
+
+pub fn split(ad: &mut Advertisement, total: u64, index: u64, original: &[u8; 32]) -> Result<(), Error> {
+    let count = segment_count(total)
+    if count < 2 || index == 0 || index > count { return Err(Error.Malformed) }
+    if index == 1 && !str.eq(original, &ad.hash) { return Err(Error.Unexpected) }
+    let remaining = total - (index - 1) * MAX_SEGMENT as u64
+    if ad.data_size != remaining.min(MAX_SEGMENT as u64) { return Err(Error.Malformed) }
+    ad.data_size = total
+    ad.segment = index
+    ad.segments = count
+    ad.original = original
+    ad.flags |= SPLIT
+    Ok(())
+}
+
+// Check before appending the next verified segment. Each segment may make its
+// own compression decision, but request, metadata and app flags must agree.
+pub fn follows(prev: &Advertisement, next: &Advertisement) -> bool {
+    if !valid(prev) || !valid(next) || prev.segment + 1 != next.segment { return false }
+    if prev.data_size != next.data_size || !str.eq(&prev.original, &next.original) { return false }
+    if (prev.flags | COMPRESSED) != (next.flags | COMPRESSED) { return false }
+    match prev.request_id {
+        Some(id) => match next.request_id { Some(other) => str.eq(&id, &other), None => false },
+        None => true,
+    }
+}
+
+fn valid(ad: &Advertisement) -> bool {
+    if ad.size < 64 || ad.size % 16 != 0 { return false }
+    if ad.count == 0 || ad.count > ad.size || ad.size > MAX_TRANSFER { return false }
+    if ad.segment == 0 || ad.segment > ad.segments { return false }
+    if (ad.segments > 1) != (ad.flags & SPLIT != 0) { return false }
+    if segment_count(ad.data_size) != ad.segments { return false }
+    if ad.segment == 1 && !str.eq(&ad.hash, &ad.original) { return false }
+    if ad.flags & ENCRYPTED == 0 || ad.flags & 0x80 != 0 { return false }
+    let kind = ad.flags & (REQUEST | RESPONSE)
+    if kind == (REQUEST | RESPONSE) || (kind != 0) != ad.request_id.is_some() { return false }
+    ad.initial.len() == 0 || ad.initial.len() == PAGE.min(ad.count) * 4
+}
+
+// The advertised data size covers the entire object, across all segments.
+pub fn segment_size(ad: &Advertisement) -> Result<usize, Error> {
+    if !valid(ad) { return Err(Error.Malformed) }
+    let offset = (ad.segment - 1) * MAX_SEGMENT as u64
+    Ok((ad.data_size - offset).min(MAX_SEGMENT as u64) as usize)
+}
+
+// Validate each segment before releasing plaintext or sending RESOURCE_PRF.
+// Both the salted resource hash and the proof cover the uncompressed bytes.
+pub fn proof(ad: &Advertisement, plain: &[u8]) -> Result<[u8; 64], Error> {
+    if plain.len() != segment_size(ad)? { return Err(Error.Integrity) }
+    if !hkdf.ct_eq(&digest(plain, &ad.salt), &ad.hash) { return Err(Error.Integrity) }
+    let sum = digest(plain, &ad.hash)
+    var out: [u8; 64] = [0; 64]
+    for i in 0..32 {
+        out[i] = ad.hash[i]
+        out[i + 32] = sum[i]
+    }
+    Ok(out)
+}
+
+pub fn verify_proof(ad: &Advertisement, plain: &[u8], data: &[u8]) -> bool {
+    match proof(ad, plain) {
+        Ok(expected) => hkdf.ct_eq(&expected, data),
+        Err(_) => false,
+    }
+}
+
+// Only the first segment carries the length-prefixed MessagePack metadata.
+pub fn with_metadata(packed: &[u8], data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if packed.len() == 0 || packed.len() > 0xff_ffff { return Err(Error.Malformed) }
+    let n = 3 + packed.len()
+    if out.len() < n || out.len() - n < data.len() { return Err(Error.Short) }
+    for i in 0..3 { out[i] = (packed.len() >> (16 - 8 * i)) as u8 }
+    for i in 0..packed.len() { out[i + 3] = packed[i] }
+    for i in 0..data.len() { out[i + n] = data[i] }
+    Ok(n + data.len())
+}
+
+pub fn metadata(plain: &[u8]) -> Result<(&[u8], &[u8]), Error> {
+    if plain.len() < 3 { return Err(Error.Malformed) }
+    let n = ((plain[0] as usize) << 16) | ((plain[1] as usize) << 8) | plain[2] as usize
+    if n == 0 || n + 3 > plain.len() { return Err(Error.Malformed) }
+    Ok((&plain[3..n + 3], &plain[n + 3..plain.len()]))
+}

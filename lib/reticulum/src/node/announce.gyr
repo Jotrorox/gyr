@@ -1,0 +1,151 @@
+use reticulum.packet
+use reticulum.transport
+use reticulum.stamp
+use reticulum.identity
+use std.str
+
+fn local_index<N: usize>(n: &Node<N>, dst: &[u8; 16]) -> Option<usize> {
+    for i in 0..N {
+        if let Some(item) = n.local[i] {
+            if str.eq(&item.destination, dst) { return Some(i) }
+        }
+    }
+    None
+}
+
+// Publish a locally signed announce. Request a fresh one with a Refresh
+// event after interval_ms, or set it to zero for manual rotation.
+pub fn publish<N: usize>(n: &mut Node<N>, raw: &[u8], now: u64, interval_ms: u64) -> Result<(), Error> {
+    let p = match packet.decode(raw) { Ok(p) => p, Err(_) => return Err(Error.Invalid) }
+    if p.hops != 0 || p.via.is_some() || p.context != packet.NONE { return Err(Error.Invalid) }
+    if transport.verify(&p, stamp.DESTINATION_COST, 0, after(now, 1)).is_err() { return Err(Error.InvalidProof) }
+    var index = N
+    for i in 0..N {
+        if let Some(item) = n.local[i] {
+            if str.eq(&item.destination, &p.destination) {
+                index = i
+                break
+            }
+        } else { index = i }
+    }
+    if index == N || !room(n) { return Err(Error.Full) }
+    var targets: u16 = 0
+    for i in 0..INTERFACES {
+        if let Some(port) = n.ports[i] {
+            if port.config.mode != Mode.AccessPoint { targets |= bit(i) }
+        }
+    }
+    cancel(n, &p.destination, true)
+    if let Some(i) = transport.lookup(&n.routes, &p.destination, now) { n.routes[i] = None }
+    let due = if interval_ms == 0 { 0 } else { after(now, interval_ms) }
+    n.local[index] = Some(Local { destination: p.destination, raw: owned(raw), refresh: due })
+    queue(n, targets, Traffic.Publish, raw, now, after(now, 60000))
+}
+
+pub fn withdraw<N: usize>(n: &mut Node<N>, dst: &[u8; 16]) {
+    if let Some(i) = local_index(n, dst) {
+        n.local[i] = None
+        cancel(n, dst, true)
+    }
+}
+
+fn relay_mask<N: usize>(n: &Node<N>, ingress: usize) -> u16 {
+    let source = n.ports[ingress].unwrap().config
+    var targets: u16 = 0
+    for i in 0..INTERFACES {
+        let port = match n.ports[i] { Some(p) => p, None => continue }
+        let to = port.config
+        if (i == ingress && !source.shared_medium) || to.announce_percent == 0 || to.mode == Mode.AccessPoint { continue }
+        if source.mode == Mode.Internal && !to.from_internal { continue }
+        if source.mode == Mode.Boundary && to.mode == Mode.Internal && !source.to_internal { continue }
+        if source.mode == Mode.Roaming && (to.mode == Mode.Roaming || to.mode == Mode.Boundary) { continue }
+        if source.mode == Mode.Boundary && to.mode == Mode.Roaming { continue }
+        targets |= bit(i)
+    }
+    targets
+}
+
+fn lifetime(mode: Mode) -> u64 {
+    match mode {
+        Mode.AccessPoint => 86400000,
+        Mode.Roaming => 21600000,
+        _ => 604800000,
+    }
+}
+
+fn announce<N: usize>(n: &mut Node<N>, id: usize, p: &packet.Packet, raw: &[u8], now: u64) -> Result<(), Error> {
+    if local_index(n, &p.destination).is_some() { return Err(Error.Duplicate) }
+    if let Some(via) = p.via {
+        if str.eq(&via, &n.id) { return Err(Error.Duplicate) }
+        if blocked(n, &via, now) { return Err(Error.Blocked) }
+    }
+    let port = n.ports[id].unwrap()
+    let cfg = port.config
+    var path = match transport.verify(p, cfg.destination_cost, id, after(now, lifetime(cfg.mode))) {
+        Ok(v) => v, Err(_) => return Err(Error.InvalidProof),
+    }
+    if blocked(n, &identity.hash(&path.public_key), now) { return Err(Error.Blocked) }
+    heard_rebroadcast(n, p, now)
+    path.gravity = cfg.gravity
+    let previous = transport.lookup(&n.routes, &p.destination, now)
+    var limit = false
+    var moved = false
+    if let Some(i) = previous {
+        limit = n.allowed_at[i] > now
+        let old = n.routes[i].unwrap()
+        moved = old.interface_id != id || !str.eq(&old.next_hop, &path.next_hop)
+    }
+    var waiters: u16 = 0
+    for i in 0..N {
+        if let Some(q) = n.queries[i] {
+            if q.expires > now && str.eq(&q.destination, &p.destination) { waiters |= q.waiters }
+        }
+    }
+    var targets: u16 = 0
+    if n.forwarding && path.hops < packet.MAX_HOPS {
+        targets = waiters & ~bit(id)
+        if p.context != packet.PATH_RESPONSE && !limit { targets |= relay_mask(n, id) }
+    }
+    if n.count == N || (targets != 0 && !room(n)) { return Err(Error.Full) }
+    let slot = match transport.learn(&mut n.routes, &path, now) {
+        Ok(i) => i, Err(transport.Error.Full) => return Err(Error.Full), Err(_) => return Err(Error.Duplicate),
+    }
+    transport.remember_ratchet(&mut n.ratchets, &path, now, 0)
+    n.tunnels[slot] = port.tunnel
+    if !limit { n.allowed_at[slot] = after(now, cfg.announce_interval_ms) }
+    cancel(n, &path.destination, moved)
+    for i in 0..N {
+        if let Some(q) = n.queries[i] {
+            if str.eq(&q.destination, &p.destination) { n.queries[i] = None }
+        }
+    }
+    emit(n, Kind.Learned, id, &path.destination, raw)?
+    if targets != 0 {
+        let response = p.context == packet.PATH_RESPONSE || limit
+        var wire: [u8; 500] = [0; 500]
+        let size = transport.rebroadcast(&path, &n.id, response, now, &mut wire).unwrap()
+        // Mix in the transport ID so adjacent relays do not all fire at once.
+        let delay = if response { 0 } else { ((p.data[74] ^ n.id[0]) as u64 * 500) / 255 }
+        let kind = if response { Traffic.Response } else { Traffic.Announce }
+        queue(n, targets, kind, &wire[..size], after(now, delay), path.expires.min(after(now, 60000)))?
+    }
+    Ok(())
+}
+
+// RNS increments packet.hops before comparing the observed hop count.
+// Here p still carries the wire value. Only a verified copy of the same
+// signed announce can suppress another attempt. Preserve unsent targets.
+fn heard_rebroadcast<N: usize>(n: &mut Node<N>, p: &packet.Packet, now: u64) {
+    if p.via.is_none() || p.context == packet.PATH_RESPONSE { return }
+    for i in 0..n.queued {
+        var q = n.pending[i].unwrap()
+        if q.traffic != Traffic.Announce { continue }
+        let sent = packet.decode(&q.raw).unwrap()
+        if !str.eq(&sent.destination, &p.destination) || !str.eq(sent.data, p.data) { continue }
+        if p.hops == sent.hops && q.heard < 2 { q.heard += 1 }
+        if p.hops == sent.hops + 1 && q.retry_due > now { q.heard = 2 }
+        if q.heard >= 2 { q.retry_mask = 0 }
+        if q.mask == 0 && q.retry_mask == 0 { remove(n, i) } else { n.pending[i] = Some(q) }
+        return
+    }
+}

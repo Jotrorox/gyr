@@ -1,0 +1,139 @@
+use reticulum.identity
+use std.encoding.hex
+use std.crypto.hkdf
+
+fn fixture_secret() -> [u8; 64] {
+    var secret: [u8; 64] = [0; 64]
+    for i in 0..64 { secret[i] = i as u8 }
+    secret
+}
+
+// Vectors generated using Python RNS 1.6.2 with identity bytes 00..3f,
+// test.demo, IV 00..0f, ephemeral secret 07 repeated, and ratchet 21 repeated.
+fn matches_hex(actual: &[u8], encoded: &[u8]) -> bool {
+    var expected: [u8; 112] = [0; 112]
+    let n = hex.decode(encoded, &mut expected).unwrap()
+    hkdf.ct_eq(actual, &expected[0..n])
+}
+
+#[test]
+fn identity_hashes() {
+    let sk = fixture_secret()
+    let pk = identity.public_key(&sk)
+    assert(matches_hex(&pk, "8f40c5adb68f25624ae5b214ea767a6ec94d829d3d7b5e1ad1ba6f3e2138285f29acbae141bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd7"))
+    assert(matches_hex(&identity.hash(&pk), "aca31af0441d81dbec71e82da0b4b5f5"))
+    assert(matches_hex(&identity.name_hash("test.demo"), "96e48ffdde08daecac81"))
+    assert(matches_hex(&identity.destination("test.demo", &pk), "4ba1c32b3f093b38c51b2fe5b6cf683e"))
+    assert(matches_hex(&identity.plain_destination("test.demo"), "c40bf73cf4cdb5385f1452f4f1144c79"))
+}
+
+#[test]
+fn packet_proofs() {
+    let secret = fixture_secret()
+    let pk = identity.public_key(&secret)
+    var digest: [u8; 32] = [0; 32]
+    for i in 0..32 { digest[i] = i as u8 }
+    var buf: [u8; 96] = [0; 96]
+    assert(identity.proof(&secret, &digest, true, &mut buf).unwrap() == 64)
+    assert(matches_hex(&buf[0..64], "ea92d24eda4c099ea3c1aaa10c86cd63e2a0430aaf865db6ed60f8129de7a363a61cdc5251b5c74f07755639b33ddad8699ef85be61cbe8d603e8e80aa7c1b09"))
+    assert(identity.verify_proof(&pk, &digest, &buf[0..64]))
+    assert(identity.proof(&secret, &digest, false, &mut buf).unwrap() == 96)
+    assert(identity.verify_proof(&pk, &digest, &buf))
+    buf[0] = 27
+    assert(!identity.verify_proof(&pk, &digest, &buf))
+    buf[0] = 0
+    buf[32] = 0
+    assert(!identity.verify_proof(&pk, &digest, &buf))
+    assert(!identity.verify_proof(&pk, &digest, &buf[0..95]))
+}
+
+#[test]
+fn signed_announce() {
+    let secret = fixture_secret()
+    let pk = identity.public_key(&secret)
+    let dest = identity.destination("test.demo", &pk)
+    let rand: [u8; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    var buf: [u8; 196] = [0; 196]
+    let n = identity.announce(&secret, "test.demo", &rand, "", "hello reticulum!", &mut buf).unwrap()
+    assert(n == 164)
+    assert(matches_hex(&buf[84..148], "3bdd7bbe12cacde48318b0079b3a66b783185974d1f89b136f2c8c454462ab1aa81cdb5c1060658f0f3f0542d9c55eba6c56d3f38573d37e689ffc2749fd3807"))
+    let a = identity.verify_announce(&dest, false, &buf[0..n]).unwrap()
+    assert(a.app_offset == 148 && !a.has_ratchet)
+    assert(hkdf.ct_eq(&a.public_key, &pk) && hkdf.ct_eq(&a.random_hash, &rand))
+    assert(identity.verify_announce(&dest, true, &buf[0..n]).is_err())
+
+    let r: [u8; 32] = [0x21; 32]
+    let rp = identity.ratchet_public(&r)
+    assert(identity.announce(&secret, "test.demo", &rand, &rp, "hello reticulum!", &mut buf).unwrap() == 196)
+    assert(matches_hex(&buf[116..180], "1bf68716541c3950d3b0a8607928a8ffde5acb16c1093a8f9133cf4d9fcf204f28e91b06bc2389002415fd0c947bb859bb2565299e78ceceb552bf60767e8c0f"))
+    let b = identity.verify_announce(&dest, true, &buf).unwrap()
+    assert(b.has_ratchet && hkdf.ct_eq(&b.ratchet, &rp))
+    assert(hkdf.ct_eq(&buf[b.app_offset..], "hello reticulum!"))
+    assert(identity.verify_announce(&identity.hash(&pk), true, &buf).is_err())
+    assert(identity.verify_announce(&dest, false, &buf).is_err())
+    buf[195] = 0
+    assert(identity.verify_announce(&dest, true, &buf).is_err())
+}
+
+#[test]
+fn single_encryption() {
+    let secret = fixture_secret()
+    let pk = identity.public_key(&secret)
+    let r: [u8; 32] = [0x21; 32]
+    let eph: [u8; 32] = [7; 32]
+    var iv: [u8; 16] = [0; 16]
+    for i in 0..16 { iv[i] = i as u8 }
+    var buf: [u8; 112] = [0; 112]
+    var out: [u8; 16] = [0; 16]
+    assert(identity.encrypt(&pk, "", &eph, &iv, "hello reticulum!", &mut buf).unwrap() == 112)
+    assert(matches_hex(&buf, "13be4feaeaf204c7fd3358fc9c00721881d174278128227ec674f37f7fe97b6d000102030405060708090a0b0c0d0e0f095cfc87ab2fac655aa5b3ccf30c8dc6ce8b0127bbe6aa221e9583a0bc61a675f7ec73953f9affd3512525c3aa186103e8c0da7d2bd9c7cee191fc8fbeff33db"))
+    assert(identity.decrypt(&secret, "", &buf, &mut out).unwrap() == 16)
+    assert(hkdf.ct_eq(&out, "hello reticulum!"))
+    assert(identity.decrypt(&secret, &r, &buf, &mut out).is_err())
+
+    let rp = identity.ratchet_public(&r)
+    assert(identity.encrypt(&pk, &rp, &eph, &iv, "hello reticulum!", &mut buf).unwrap() == 112)
+    assert(matches_hex(&buf, "13be4feaeaf204c7fd3358fc9c00721881d174278128227ec674f37f7fe97b6d000102030405060708090a0b0c0d0e0f26df5c33d76ab08838dda4d54416b0ba1bc8d3376b778c043085abad74562065b605f88e76303a42e62cd51f137588b91904e8a5fbf30baaae7543c44bc40f1e"))
+    assert(identity.decrypt(&secret, &r, &buf, &mut out).unwrap() == 16)
+    assert(hkdf.ct_eq(&out, "hello reticulum!"))
+    assert(identity.decrypt(&secret, "", &buf, &mut out).is_err())
+    let zero: [u8; 32] = [0; 32]
+    assert(identity.encrypt(&pk, &zero, &eph, &iv, "", &mut buf).is_err())
+    for i in 0..32 { buf[i] = 0 }
+    assert(identity.decrypt(&secret, &r, &buf, &mut out).is_err())
+}
+
+#[test]
+fn announce_transport_headroom() {
+    let secret = fixture_secret()
+    let dest = identity.destination("test.demo", &identity.public_key(&secret))
+    let rand: [u8; 10] = [3; 10]
+    let app: [u8; 318] = [1; 318]
+    var buf: [u8; 466] = [0; 466]
+    let n = identity.announce(&secret, "test.demo", &rand, "", &app[0..317], &mut buf).unwrap()
+    assert(n == 465 && identity.verify_announce(&dest, false, &buf[0..n]).is_ok())
+    assert(identity.announce(&secret, "test.demo", &rand, "", &app, &mut buf).is_err())
+    let ratchet: [u8; 32] = [4; 32]
+    let m = identity.announce(&secret, "test.demo", &rand, &ratchet, &app[0..285], &mut buf).unwrap()
+    assert(m == 465 && identity.verify_announce(&dest, true, &buf[0..m]).is_ok())
+    assert(identity.announce(&secret, "test.demo", &rand, &ratchet, &app[0..286], &mut buf).is_err())
+}
+
+#[test]
+fn retained_ratchets_and_enforcement() {
+    let secret = fixture_secret()
+    let pk = identity.public_key(&secret)
+    let keys: [[u8; 32]; 2] = [[31; 32], [19; 32]]
+    let previous = identity.ratchet_public(&keys[1])
+    var wire: [u8; 100] = [0; 100]
+    var plain: [u8; 8] = [0; 8]
+    let n = identity.encrypt(&pk, &previous, &[33; 32], &[1; 16], "old", &mut wire).unwrap()
+    assert(identity.decrypt_ratchets(&secret, &keys[..1], true, &wire[..n], &mut plain).is_err())
+    let got = identity.decrypt_ratchets(&secret, &keys, true, &wire[..n], &mut plain).unwrap()
+    assert(hkdf.ct_eq(&got.ratchet_id.unwrap(), &identity.ratchet_id(&previous)))
+    assert(hkdf.ct_eq(&plain[..got.length], "old"))
+    let m = identity.encrypt(&pk, "", &[34; 32], &[2; 16], "legacy", &mut wire).unwrap()
+    assert(identity.decrypt_ratchets(&secret, &keys, true, &wire[..m], &mut plain).is_err())
+    let fallback = identity.decrypt_ratchets(&secret, &keys, false, &wire[..m], &mut plain).unwrap()
+    assert(fallback.ratchet_id.is_none() && hkdf.ct_eq(&plain[..fallback.length], "legacy"))
+}

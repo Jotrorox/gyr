@@ -1,0 +1,164 @@
+use reticulum.packet
+use reticulum.transport
+use reticulum.stamp
+use std.str
+
+fn timeout<N: usize>(n: &Node<N>) -> u64 {
+    var delay: u64 = 15000
+    for i in 0..INTERFACES {
+        if let Some(port) = n.ports[i] { delay = delay.max(8000000 / port.config.bitrate as u64) }
+    }
+    delay
+}
+
+fn find_query<N: usize>(n: &Node<N>, dst: &[u8; 16]) -> Result<usize, Error> {
+    var slot = N
+    for i in 0..N {
+        if let Some(q) = n.queries[i] {
+            if str.eq(&q.destination, dst) { return Ok(i) }
+        } else { slot = i }
+    }
+    if slot == N { return Err(Error.Full) }
+    Ok(slot)
+}
+
+// Return an existing route or start one bounded path search. Supply a
+// fresh tag for each new search. Repeat calls join the outstanding one.
+pub fn resolve<N: usize>(n: &mut Node<N>, dst: &[u8; 16], tag: &[u8; 16], now: u64) -> Result<Option<transport.Path>, Error> {
+    if let Some(p) = lookup(n, dst, now) { return Ok(Some(p)) }
+    if local_index(n, dst).is_some() { return Err(Error.Invalid) }
+    if mask(n) == 0 { return Err(Error.Offline) }
+    let slot = find_query(n, dst)?
+    if n.queries[slot].is_none() {
+        var cost: u16 = 0
+        for i in 0..INTERFACES {
+            if let Some(port) = n.ports[i] { cost = cost.max(port.config.path_cost) }
+        }
+        let dest: [u8; 16] = dst
+        let nonce: [u8; 16] = tag
+        n.queries[slot] = Some(Query { destination: dest, tag: nonce, proof: [0; 14], cost: cost,
+            waiters: 0, started: false, expires: after(now, timeout(n)) })
+    }
+    Ok(None)
+}
+
+fn remember_tag<N: usize>(n: &mut Node<N>, dst: &[u8; 16], tag: &[u8; 16], now: u64) -> Result<(), Error> {
+    match transport.remember(&mut n.seen, &stamp.path_material(dst, tag), now, after(now, 45000)) {
+        Err(transport.Error.Full) => Err(Error.Full),
+        Err(_) => Err(Error.Duplicate),
+        Ok(_) => Ok(()),
+    }
+}
+
+fn request<N: usize>(n: &mut Node<N>, id: usize, p: &packet.Packet, now: u64) -> Result<(), Error> {
+    let cfg = n.ports[id].unwrap().config
+    let query = match transport.read_request(p, cfg.path_cost) {
+        Ok(q) => q, Err(_) => return Err(Error.InvalidProof),
+    }
+    if let Some(peer) = query.transport {
+        if str.eq(&n.id, &peer) || blocked(n, &peer, now) { return Err(Error.Blocked) }
+    }
+    let dst = query.destination
+    if !room(n) { return Err(Error.Full) }
+    var out: [u8; 500] = [0; 500]
+    if let Some(i) = local_index(n, &dst) {
+        let local = n.local[i].unwrap()
+        var ad = packet.decode(&local.raw).unwrap()
+        ad.context = packet.PATH_RESPONSE
+        let size = packet.encode(&ad, &mut out).unwrap()
+        remember_tag(n, &dst, &query.tag, now)?
+        return queue(n, bit(id), Traffic.Response, &out[..size], now, after(now, timeout(n)))
+    }
+    if !n.forwarding { return Err(Error.NoRoute) }
+    if let Some(path) = lookup(n, &dst, now) {
+        if let Some(peer) = query.transport {
+            if str.eq(&peer, &path.next_hop) { return Err(Error.NoRoute) }
+        }
+        if path.interface_id == id && cfg.mode == Mode.Roaming { return Err(Error.NoRoute) }
+        let size = match transport.rebroadcast(&path, &n.id, true, now, &mut out) {
+            Ok(k) => k, Err(_) => return Err(Error.NoRoute),
+        }
+        remember_tag(n, &dst, &query.tag, now)?
+        let delay: u64 = if cfg.mode == Mode.Roaming { 1900 } else { 400 }
+        return queue(n, bit(id), Traffic.Response, &out[..size], after(now, delay), path.expires.min(after(now, timeout(n))))
+    }
+    if !cfg.recursive { return Err(Error.NoRoute) }
+    let slot = find_query(n, &dst)?
+    if let Some(active) = n.queries[slot] {
+        remember_tag(n, &dst, &query.tag, now)?
+        var q = active
+        q.waiters |= bit(id)
+        n.queries[slot] = Some(q)
+        return Ok(())
+    }
+    var targets: u16 = 0
+    for i in 0..INTERFACES {
+        if i == id { continue }
+        let port = match n.ports[i] { Some(p) => p, None => continue }
+        let mode = port.config.mode
+        if cfg.mode == Mode.Boundary && mode != Mode.Boundary && mode != Mode.Gateway { continue }
+        if transport.read_request(p, port.config.path_cost).is_ok() { targets |= bit(i) }
+    }
+    if targets == 0 { return Err(Error.NoRoute) }
+    remember_tag(n, &dst, &query.tag, now)?
+    let size = transport.relay_request(p, &n.id, cfg.path_cost, &mut out).unwrap()
+    let expires = after(now, timeout(n))
+    n.queries[slot] = Some(Query { destination: dst, tag: query.tag, proof: [0; 14], cost: 0,
+        waiters: bit(id), started: true, expires: expires })
+    queue(n, targets, Traffic.Request, &out[..size], now, expires)
+}
+
+// Expire entries and give one outstanding local search a bounded batch
+// of work per tick. The cursor moves round-robin even on unsuccessful work.
+pub fn tick<N: usize>(n: &mut Node<N>, now: u64, budget: usize) -> Result<(), Error> {
+    transport.purge_reverse(&mut n.reverse, now, None, None)
+    var pos: usize = 0
+    while pos < n.queued {
+        if n.pending[pos].unwrap().expires <= now { remove(n, pos) } else { pos += 1 }
+    }
+    for i in 0..N {
+        if let Some(c) = n.cache[i] { if c.expires <= now { n.cache[i] = None } }
+        if let Some(p) = n.routes[i] {
+            if p.expires <= now {
+                emit(n, Kind.Expired, p.interface_id, &p.destination, "")?
+                n.routes[i] = None
+                cancel(n, &p.destination, true)
+            }
+        }
+        if let Some(q) = n.queries[i] {
+            if q.expires <= now {
+                emit(n, Kind.Timeout, INTERFACES, &q.destination, "")?
+                n.queries[i] = None
+            }
+        }
+        if let Some(item) = n.local[i] {
+            if item.refresh != 0 && item.refresh <= now {
+                emit(n, Kind.Refresh, INTERFACES, &item.destination, "")?
+                var updated = item
+                updated.refresh = 0
+                n.local[i] = Some(updated)
+            }
+        }
+    }
+    if budget == 0 || mask(n) == 0 { return Ok(()) }
+    for _ in 0..N {
+        let i = n.cursor
+        n.cursor += 1
+        if n.cursor == N { n.cursor = 0 }
+        var q = match n.queries[i] { Some(q) => q, None => continue }
+        if q.started { continue }
+        if !room(n) { return Err(Error.Full) }
+        let ok = stamp.advance(&stamp.path_material(&q.destination, &q.tag), q.cost, &mut q.proof, budget)
+        if ok {
+            var out: [u8; 83] = [0; 83]
+            transport.request(&q.destination, &n.id, &q.tag, &q.proof, &mut out).unwrap()
+            remember_tag(n, &q.destination, &q.tag, now)?
+            q.started = true
+            q.expires = after(now, timeout(n))
+            queue(n, mask(n), Traffic.Request, &out, now, q.expires)?
+        }
+        n.queries[i] = Some(q)
+        break
+    }
+    Ok(())
+}

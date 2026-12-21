@@ -1,0 +1,163 @@
+use reticulum.identity
+use reticulum.link
+use reticulum.packet
+use std.str
+
+pub struct Transmission {
+    pub interface_id: usize,
+    pub length: usize,
+}
+
+// Encode a locally originated SINGLE packet. One-hop paths need no
+// transport header. Forwarding nodes replace the transport ID at each hop.
+pub fn route(path: &Path, p: &packet.Packet, now: u64, out: &mut [u8]) -> Result<Transmission, Error> {
+    if path.expires <= now { return Err(Error.Expired) }
+    if !str.eq(&path.destination, &p.destination) || p.destination_type != packet.SINGLE ||
+        (p.kind != packet.DATA && p.kind != packet.LINKREQUEST) { return Err(Error.NoRoute) }
+    var q: packet.Packet = p
+    if path.hops > 1 { q.via = Some(path.next_hop) } else { q.via = None }
+    let n = pack(&q, out)?
+    Ok(Transmission { interface_id: path.interface_id, length: n })
+}
+
+pub struct Reverse {
+    id: [u8; 16],
+    public_key: [u8; 64],
+    hash: [u8; 32],
+    upstream: usize,
+    downstream: usize,
+    taken: u8,
+    remaining: u8,
+    expires: u64,
+    is_link: bool,
+    established: bool,
+}
+
+// DATA reserves a reverse path for its signed receipt. LINKREQUEST
+// reserves a bidirectional path, enabled only by a valid LRPROOF.
+pub fn forward(table: &mut [Option<Reverse>], local: &[u8; 16], path: &Path, p: &packet.Packet,
+    ingress: usize, now: u64, expires: u64, out: &mut [u8]) -> Result<Transmission, Error> {
+    if expires <= now { return Err(Error.Expired) }
+    if p.hops >= packet.MAX_HOPS - 1 || p.via.is_none() || !str.eq(&p.via.unwrap(), local) { return Err(Error.NoRoute) }
+    let digest = packet.hash(p)
+    var id = packet.truncate(&digest)
+    let request = p.kind == packet.LINKREQUEST
+    if request {
+        if p.context != packet.NONE || !link.check_stamp(&p.destination, p.data, path.link_cost) { return Err(Error.Stamp) }
+        id = match link.id_from_request(&p.destination, p.data) { Ok(v) => v, Err(_) => return Err(Error.Invalid) }
+    }
+    var index = table.len()
+    for i in 0..table.len() {
+        if let Some(entry) = table[i] {
+            if entry.expires <= now { index = i } else if str.eq(&entry.id, &id) { return Err(Error.Duplicate) }
+        } else { index = i }
+    }
+    if index == table.len() { return Err(Error.Full) }
+    var q: packet.Packet = p
+    q.hops += 1
+    let tx = route(path, &q, now, out)?
+    table[index] = Some(Reverse { id: id, public_key: path.public_key, hash: digest, upstream: ingress,
+        downstream: tx.interface_id, taken: q.hops, remaining: path.hops, expires: expires,
+        is_link: request, established: false })
+    Ok(tx)
+}
+
+// Validate proofs on the expected interface. The first signed LRPROOF
+// establishes the actual return distance, which can differ from the
+// announce. Enforce both direction and hop count on subsequent link data.
+pub fn relay(table: &mut [Option<Reverse>], p: &packet.Packet, ingress: usize, now: u64,
+    link_expires: u64, mtu: usize, out: &mut [u8]) -> Result<Transmission, Error> {
+    if p.hops >= packet.MAX_HOPS - 1 || p.via.is_some() { return Err(Error.Invalid) }
+    for i in 0..table.len() {
+        var entry = match table[i] { Some(e) => e, None => continue }
+        if entry.expires <= now || !str.eq(&entry.id, &p.destination) { continue }
+        let returning = ingress == entry.downstream && p.hops + 1 == entry.remaining
+        let outgoing = ingress == entry.upstream && p.hops + 1 == entry.taken
+        var send_to = entry.upstream
+        if entry.is_link {
+            if p.destination_type != packet.LINK || (p.kind != packet.DATA && p.kind != packet.PROOF) { return Err(Error.Invalid) }
+            if !entry.established {
+                if ingress != entry.downstream || p.kind != packet.PROOF || p.context != packet.LRPROOF { return Err(Error.NoRoute) }
+                if !link.verify_accept(&entry.id, &entry.public_key, p.data) { return Err(Error.Signature) }
+                entry.remaining = p.hops + 1
+                entry.established = true
+            } else {
+                if p.context == packet.LRPROOF { return Err(Error.Duplicate) }
+                if outgoing { send_to = entry.downstream } else if !returning { return Err(Error.NoRoute) }
+            }
+            if link_expires <= now { return Err(Error.Expired) }
+            entry.expires = link_expires
+        } else {
+            if ingress != entry.downstream || p.kind != packet.PROOF || p.destination_type != packet.SINGLE || p.context != packet.NONE { return Err(Error.NoRoute) }
+            if !identity.verify_proof(&entry.public_key, &entry.hash, p.data) { return Err(Error.Signature) }
+        }
+        var q: packet.Packet = p
+        q.hops += 1
+        let n = match packet.encode_mtu(&q, mtu, out) { Ok(v) => v, Err(_) => return Err(Error.Packet) }
+        if entry.is_link { table[i] = Some(entry) } else { table[i] = None }
+        return Ok(Transmission { interface_id: send_to, length: n })
+    }
+    Err(Error.NoRoute)
+}
+
+pub struct Seen {
+    hash: [u8; 32],
+    expires: u64,
+}
+
+// Call after authentication. For path requests use stamp.path_material
+// to deduplicate by destination and tag across requesting transports.
+pub fn remember(cache: &mut [Option<Seen>], digest: &[u8; 32], now: u64, expires: u64) -> Result<(), Error> {
+    if expires <= now { return Err(Error.Expired) }
+    var index = cache.len()
+    for i in 0..cache.len() {
+        if let Some(item) = cache[i] {
+            if item.expires <= now { index = i } else if str.eq(&item.hash, digest) { return Err(Error.Duplicate) }
+        } else { index = i }
+    }
+    if index == cache.len() { return Err(Error.Full) }
+    cache[index] = Some(Seen { hash: digest, expires: expires })
+    Ok(())
+}
+
+// Query a cached packet by its full hash, for example after a lost
+// RESOURCE_PRF. Storage and cache admission belong to the interface.
+pub fn cache_request(expected: &packet.Packet, out: &mut [u8]) -> Result<usize, Error> {
+    let digest = packet.hash(expected)
+    let p = packet.new(packet.DATA, expected.destination_type, expected.destination, packet.CACHE_REQUEST, &digest)
+    pack(&p, out)
+}
+
+pub fn cache_match(request: &packet.Packet, cached: &packet.Packet) -> bool {
+    request.kind == packet.DATA && request.context == packet.CACHE_REQUEST &&
+        request.destination_type == cached.destination_type && str.eq(&request.destination, &cached.destination) &&
+        str.eq(request.data, &packet.hash(cached))
+}
+
+// Expire reverse routes, including any associated with a disconnected
+// interface or a newly blocked destination identity. Either filter can
+// be omitted. This does not invalidate unrelated active links.
+pub fn purge_reverse(table: &mut [Option<Reverse>], now: u64, interface_id: Option<usize>, blocked_peer: Option<[u8; 16]>) {
+    for i in 0..table.len() {
+        let r = match table[i] { Some(r) => r, None => continue }
+        var remove = now >= r.expires
+        if let Some(id) = interface_id {
+            if id == r.upstream || id == r.downstream { remove = true }
+        }
+        if let Some(peer) = blocked_peer {
+            if str.eq(&identity.hash(&r.public_key), &peer) { remove = true }
+        }
+        if remove { table[i] = None }
+    }
+}
+
+// Distinguish an invalid packet for an active reverse route from a
+// packet that belongs to a local link or pending delivery receipt.
+pub fn has_reverse(table: &[Option<Reverse>], id: &[u8; 16], now: u64) -> bool {
+    for entry in table {
+        if let Some(r) = entry {
+            if r.expires > now && str.eq(&r.id, id) { return true }
+        }
+    }
+    false
+}

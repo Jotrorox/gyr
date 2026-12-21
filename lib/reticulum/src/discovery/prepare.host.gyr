@@ -1,0 +1,24 @@
+use os.sys
+use reticulum.stamp
+use reticulum.token
+
+// Prepare application bytes for a stamped destination announce. Keep
+// candidate across calls if the search needs more than one batch. Passing
+// a network public key enables encryption with fresh system randomness.
+pub fn prepare(info: &Info, network: Option<&[u8; 64]>, cost: u16, candidate: &mut [u8; 32],
+    budget: usize, out: &mut [u8]) -> Result<Option<usize>, Error> {
+    if cost > stamp.MAX_COST { return Err(Error.Invalid) }
+    // Reserve 18 bytes for the outer destination stamp and link cost.
+    var packed: [u8; MAX_INFO - 18] = [0; MAX_INFO - 18]
+    let n = pack(info, &mut packed)?
+    let size = if network.is_some() { 1 + 32 + token.sealed_len(n + 32) } else { n + 33 }
+    if size > MAX_APP - 18 || size > out.len() { return Err(Error.ShortBuffer) }
+    if !advance(&packed[..n], cost, candidate, budget) { return Ok(None) }
+    if let Some(key) = network {
+        var ephemeral: [u8; 32] = [0; 32]
+        var iv: [u8; 16] = [0; 16]
+        if sys.try_random(&mut ephemeral).is_err() || sys.try_random(&mut iv).is_err() { return Err(Error.Entropy) }
+        return Ok(Some(encrypt(&packed[..n], candidate, key, &ephemeral, &iv, out)?))
+    }
+    Ok(Some(encode(&packed[..n], candidate, out)?))
+}

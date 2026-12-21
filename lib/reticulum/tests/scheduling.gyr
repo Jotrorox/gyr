@@ -1,0 +1,279 @@
+use reticulum
+use reticulum.link
+use reticulum.packet
+use reticulum.resource
+use std.str
+
+#[test]
+fn scheduled_resource_loss_and_reordering() {
+    var pair = connected()
+    var plain: [u8; >..] = []
+    var encrypted: [u8; >..] = []
+    var received: [u8; >..] = []
+    var scratch: [u8; >..] = []
+    for i in 0..120000 { plain.push(i as u8) }
+    for _ in 0..120080 { encrypted.push(0) }
+    for _ in 0..120080 { received.push(0) }
+    for _ in 0..120004 { scratch.push(0) }
+    var tx = [resource.EMPTY; 260]
+    var rx = [resource.EMPTY; 260]
+    let sender = reticulum.prepare_resource(&mut pair.client, &plain, false, 300, &mut encrypted, &mut tx).unwrap()
+    var u = reticulum.upload(&pair.client, &sender, &plain).unwrap()
+    var request: [u8; 500] = [0; 500]
+    var reply: [u8; 500] = [0; 500]
+    var held: [u8; 500] = [0; 500]
+    assert(u.state == resource.State.Queued)
+    assert(reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &encrypted, 300, &mut reply).unwrap() > 0)
+    // Drop the first advertisement.
+    var now = u.due
+    assert(now == 2050)
+    assert(reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &encrypted, now - 1, &mut reply).unwrap() == 0)
+    let adv = reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &encrypted, now, &mut reply).unwrap()
+    let ad = reticulum.read_offer(&mut pair.server, &packet.decode(&reply[..adv]).unwrap(), now + 1).unwrap()
+    assert(ad.count == 259 && u.retries == 1)
+    var d = reticulum.download(&pair.server, &ad, &mut rx).unwrap()
+    assert(d.window.size == 4 && d.window.limit == 10)
+    var lost_part = false
+    var lost_map = false
+    var fast = false
+    var finished = false
+    for _ in 0..96 {
+        now += 1
+        let result = reticulum.next_download(&mut d, &mut pair.server, &rx, &received, &mut scratch, now, &mut request).unwrap()
+        if let Some(data) = result.data {
+            assert(str.eq(data, &plain))
+            // Discard the valid proof. A modified copy cannot finish the transfer.
+            request[result.length - 1] = request[result.length - 1] ^ 1
+            let bad = packet.decode(&request[..result.length]).unwrap()
+            assert(!reticulum.upload_input(&mut u, &mut pair.client, &tx, &bad, now + 1).unwrap())
+            finished = true
+            break
+        }
+        if result.length == 0 {
+            assert(d.due > now)
+            if !lost_map { assert(d.window.outstanding == 1) }
+            now = d.due
+            continue
+        }
+        if d.window.limit == 75 { fast = true }
+        let p = packet.decode(&request[..result.length]).unwrap()
+        assert(p.context == packet.RESOURCE_REQ)
+        now += 1
+        assert(reticulum.upload_input(&mut u, &mut pair.client, &tx, &p, now).unwrap())
+        assert(!reticulum.upload_input(&mut u, &mut pair.client, &tx, &p, now).unwrap())
+        var delayed: usize = 0
+        for _burst in 0..77 {
+            let n = reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &encrypted, now, &mut reply).unwrap()
+            if n == 0 { break }
+            let part = packet.decode(&reply[..n]).unwrap()
+            if part.context == packet.RESOURCE && !lost_part {
+                lost_part = true
+                continue
+            }
+            if part.context == packet.RESOURCE_HMU && !lost_map {
+                lost_map = true
+                continue
+            }
+            if part.context == packet.RESOURCE && delayed == 0 {
+                for j in 0..n { held[j] = reply[j] }
+                delayed = n
+                continue
+            }
+            now += 1
+            assert(reticulum.download_input(&mut d, &mut pair.server, &mut rx, &mut received, &part, now).unwrap())
+            let deadline = d.due
+            assert(!reticulum.download_input(&mut d, &mut pair.server, &mut rx, &mut received, &part, now + 1).unwrap())
+            assert(d.due == deadline)
+        }
+        if delayed != 0 {
+            now += 1
+            let part = packet.decode(&held[..delayed]).unwrap()
+            assert(reticulum.download_input(&mut d, &mut pair.server, &mut rx, &mut received, &part, now).unwrap())
+        }
+    }
+    assert(finished && lost_part && lost_map && fast)
+    assert(u.state == resource.State.AwaitingProof && u.sent == ad.count)
+    assert(d.state == resource.State.Complete && reticulum.download_received(&d) == ad.count)
+    // The completed receiver can answer a cache query after releasing
+    // its application buffers. Delivery is reported exactly once.
+    now = u.due
+    let query = reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &encrypted, now, &mut reply).unwrap()
+    let p = packet.decode(&reply[..query]).unwrap()
+    assert(p.context == packet.CACHE_REQUEST && u.retries == 1)
+    assert(reticulum.download_input(&mut d, &mut pair.server, &mut rx[..0], &mut received[..0], &p, now).unwrap())
+    let cached = reticulum.next_download(&mut d, &mut pair.server, &rx[..0], "", &mut scratch[..0], now, &mut request).unwrap()
+    assert(cached.data.is_none())
+    let proof = packet.decode(&request[..cached.length]).unwrap()
+    assert(reticulum.upload_input(&mut u, &mut pair.client, &tx, &proof, now + 1).unwrap())
+    assert(u.state == resource.State.Complete)
+    assert(!reticulum.upload_input(&mut u, &mut pair.client, &tx, &proof, now + 1).unwrap())
+    assert(reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &encrypted, now + 2, &mut reply).unwrap() == 0)
+}
+
+#[test]
+fn scheduled_resource_deadlines() {
+    var pair = connected()
+    var ciphertext: [u8; 128] = [0; 128]
+    var tx = [resource.EMPTY; 1]
+    var rx = [resource.EMPTY; 1]
+    var wire: [u8; 500] = [0; 500]
+    var scratch: [u8; 64] = [0; 64]
+    var u = reticulum.start_upload(&mut pair.client, "bytes", false, 300, &mut ciphertext, &mut tx).unwrap()
+    var d = reticulum.download(&pair.server, &reticulum.upload_offer(&u), &mut rx).unwrap()
+    var now: u64 = 300
+    for i in 0..resource.ADV_RETRIES + 1 {
+        let n = reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &ciphertext, now, &mut wire).unwrap()
+        assert(packet.decode(&wire[..n]).unwrap().context == packet.RESOURCE_ADV)
+        assert(u.retries == i)
+        now = u.due
+    }
+    let cancel = reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &ciphertext, now, &mut wire).unwrap()
+    assert(u.state == resource.State.TimedOut)
+    let stop = packet.decode(&wire[..cancel]).unwrap()
+    assert(stop.context == packet.RESOURCE_ICL)
+    assert(reticulum.download_input(&mut d, &mut pair.server, &mut rx, &mut scratch, &stop, now).unwrap())
+    assert(d.state == resource.State.Cancelled)
+    assert(reticulum.abort_upload(&mut u, &mut pair.client, now, &mut wire).unwrap() == 0)
+
+    // The other direction uses RCL. A failed write cannot consume a retry.
+    u = reticulum.start_upload(&mut pair.client, "more", true, now, &mut ciphertext, &mut tx).unwrap()
+    d = reticulum.download(&pair.server, &reticulum.upload_offer(&u), &mut rx).unwrap()
+    reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &ciphertext, now, &mut wire).unwrap()
+    for i in 0..resource.PART_RETRIES + 1 {
+        let old = d.window.retries
+        assert(reticulum.next_download(&mut d, &mut pair.server, &rx, &ciphertext, &mut scratch, now, &mut wire[..2]).is_err())
+        assert(old == d.window.retries)
+        let request = reticulum.next_download(&mut d, &mut pair.server, &rx, &ciphertext, &mut scratch, now, &mut wire).unwrap()
+        assert(packet.decode(&wire[..request.length]).unwrap().context == packet.RESOURCE_REQ)
+        assert(d.window.retries == i && d.due > now)
+        now = d.due
+    }
+    assert(d.window.size == 2)
+    let timeout = reticulum.next_download(&mut d, &mut pair.server, &rx, &ciphertext, &mut scratch, now, &mut wire).unwrap()
+    assert(d.state == resource.State.TimedOut && timeout.data.is_none())
+    let reject = packet.decode(&wire[..timeout.length]).unwrap()
+    assert(reject.context == packet.RESOURCE_RCL)
+    assert(reticulum.upload_input(&mut u, &mut pair.client, &tx, &reject, now).unwrap())
+    assert(u.state == resource.State.Rejected)
+}
+
+#[test]
+fn scheduled_resource_segments() {
+    var pair = connected()
+    var data: [u8; >..] = []
+    var scratch: [u8; >..] = []
+    for _ in 0..resource.MAX_SEGMENT { data.push(88) }
+    data.extend("last")
+    for _ in 0..resource.MAX_SEGMENT + 4 { scratch.push(0) }
+    var ciphertext: [u8; 2048] = [0; 2048]
+    var received: [u8; 2048] = [0; 2048]
+    var tx = [resource.EMPTY; 5]
+    var rx = [resource.EMPTY; 5]
+    var wire: [u8; 500] = [0; 500]
+    var u = reticulum.start_upload(&mut pair.client, &data, true, 300, &mut ciphertext, &mut tx).unwrap()
+    assert(reticulum.advance_upload(&mut u, &mut pair.client, &data, true, 300, &mut ciphertext, &mut tx).is_err())
+    var previous: Option<reticulum.Download> = None
+    var now: u64 = 300
+    for i in 1..3 {
+        let n = reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &ciphertext, now, &mut wire).unwrap()
+        let ad = reticulum.read_offer(&mut pair.server, &packet.decode(&wire[..n]).unwrap(), now + 1).unwrap()
+        assert(ad.segment == i as u64 && ad.segments == 2)
+        assert((ad.flags & resource.COMPRESSED != 0) == (i == 1))
+        var d = match previous {
+            None => reticulum.download(&pair.server, &ad, &mut rx).unwrap(),
+            Some(last) => reticulum.next_segment(&last, &pair.server, &ad, &mut rx).unwrap(),
+        }
+        let request = reticulum.next_download(&mut d, &mut pair.server, &rx, &received, &mut scratch, now + 2, &mut wire).unwrap()
+        let p = packet.decode(&wire[..request.length]).unwrap()
+        assert(reticulum.upload_input(&mut u, &mut pair.client, &tx, &p, now + 3).unwrap())
+        for part in 0..ad.count {
+            let k = reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &ciphertext, now + 4, &mut wire).unwrap()
+            let frame = packet.decode(&wire[..k]).unwrap()
+            assert(reticulum.download_input(&mut d, &mut pair.server, &mut rx, &mut received, &frame, now + 5 + part as u64).unwrap())
+        }
+        now += 20
+        assert(d.state == resource.State.Assembling)
+        let done = reticulum.next_download(&mut d, &mut pair.server, &rx, &received, &mut scratch, now, &mut wire).unwrap()
+        if i == 1 { assert(str.eq(done.data.unwrap(), &data[..resource.MAX_SEGMENT])) } else { assert(str.eq(done.data.unwrap(), "last")) }
+        let proof = packet.decode(&wire[..done.length]).unwrap()
+        assert(reticulum.upload_input(&mut u, &mut pair.client, &tx, &proof, now + 1).unwrap())
+        previous = Some(d)
+        now += 2
+        assert(reticulum.advance_upload(&mut u, &mut pair.client, &data, true, now, &mut ciphertext, &mut tx).unwrap() == (i == 1))
+    }
+    assert(u.state == resource.State.Complete)
+}
+
+#[test]
+fn scheduling_deferred_map_and_slow_link() {
+    var pair = connected()
+    let data: [u8; 5600] = [77; 5600]
+    var tx = [resource.EMPTY; 13]
+    var rx = [resource.EMPTY; 13]
+    var encrypted: [u8; 5700] = [0; 5700]
+    var received: [u8; 5700] = [0; 5700]
+    var scratch: [u8; 5604] = [0; 5604]
+    var wire: [u8; 500] = [0; 500]
+    var u = reticulum.start_upload(&mut pair.client, &data, false, 300, &mut encrypted, &mut tx).unwrap()
+    reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &encrypted, 300, &mut wire).unwrap()
+    // Simulate a peer with insufficient space in the advertisement for
+    // even the first page. The receiver requests that page separately.
+    var limited: [u8; 128] = [0; 128]
+    let n = resource.encode(&reticulum.upload_offer(&u), &mut limited).unwrap()
+    let ad = resource.decode(&limited[..n]).unwrap()
+    var d = reticulum.download(&pair.server, &ad, &mut rx).unwrap()
+    var now: u64 = 400
+    for turn in 0..4 {
+        let request = reticulum.next_download(&mut d, &mut pair.server, &rx, &received, &mut scratch, now, &mut wire).unwrap()
+        assert(d.window.waiting_map == (turn == 0))
+        let p = packet.decode(&wire[..request.length]).unwrap()
+        assert(reticulum.upload_input(&mut u, &mut pair.client, &tx, &p, now + 1).unwrap())
+        for _ in 0..8 {
+            let k = reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &encrypted, now + 2, &mut wire).unwrap()
+            if k == 0 { break }
+            let frame = packet.decode(&wire[..k]).unwrap()
+            now += 2500
+            assert(reticulum.download_input(&mut d, &mut pair.server, &mut rx, &mut received, &frame, now).unwrap())
+        }
+        if turn == 2 { assert(d.window.rate_bps < 2000 && d.window.limit == 4 && d.window.size == 4) }
+    }
+    assert(d.state == resource.State.Assembling)
+    // Corrupt local storage after part verification. No bytes are released.
+    received[0] = received[0] ^ 1
+    assert(reticulum.next_download(&mut d, &mut pair.server, &rx, &received, &mut scratch[..4], now, &mut wire).is_err())
+    assert(d.state == resource.State.Assembling)
+    let stop = reticulum.next_download(&mut d, &mut pair.server, &rx, &received, &mut scratch, now, &mut wire).unwrap()
+    assert(d.state == resource.State.Corrupt && stop.data.is_none() && pair.server.state == link.State.Closed)
+    assert(reticulum.upload_input(&mut u, &mut pair.client, &tx, &packet.decode(&wire[..stop.length]).unwrap(), now).unwrap())
+    assert(u.state == resource.State.Rejected)
+}
+
+#[test]
+fn scheduling_unanswered_proof_queries() {
+    var pair = connected()
+    var tx = [resource.EMPTY; 1]
+    var rx = [resource.EMPTY; 1]
+    var encrypted: [u8; 128] = [0; 128]
+    var scratch: [u8; 64] = [0; 64]
+    var wire: [u8; 500] = [0; 500]
+    var u = reticulum.start_upload(&mut pair.client, "test", true, 300, &mut encrypted, &mut tx).unwrap()
+    reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &encrypted, 300, &mut wire).unwrap()
+    var d = reticulum.download(&pair.server, &reticulum.upload_offer(&u), &mut rx).unwrap()
+    let req = reticulum.next_download(&mut d, &mut pair.server, &rx, &encrypted, &mut scratch, 350, &mut wire).unwrap()
+    let p = packet.decode(&wire[..req.length]).unwrap()
+    assert(reticulum.upload_input(&mut u, &mut pair.client, &tx, &p, 400).unwrap())
+    assert(reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &encrypted, 400, &mut wire[..15]).is_err())
+    assert(u.sent == 0)
+    reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &encrypted, 400, &mut wire).unwrap()
+    assert(u.state == resource.State.AwaitingProof && u.due == 10700)
+    for i in 0..resource.PROOF_RETRIES {
+        let due = u.due
+        assert(reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &encrypted, due - 1, &mut wire).unwrap() == 0)
+        let n = reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &encrypted, due, &mut wire).unwrap()
+        assert(packet.decode(&wire[..n]).unwrap().context == packet.CACHE_REQUEST && u.retries == i + 1)
+    }
+    let final = u.due
+    let cancel = reticulum.next_upload(&mut u, &mut pair.client, &mut tx, &encrypted, final, &mut wire).unwrap()
+    assert(packet.decode(&wire[..cancel]).unwrap().context == packet.RESOURCE_ICL)
+    assert(u.state == resource.State.TimedOut)
+}

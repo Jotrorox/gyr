@@ -1,0 +1,92 @@
+// Reticulum's byte-stream framing. The caller owns the receive buffer
+// and may consume a frame until the next byte is fed.
+pub enum Error { TooLong, Escape, Empty }
+pub struct Decoder {
+    kiss: bool,
+    active: bool,
+    command: bool,
+    escaped: bool,
+    count: usize,
+}
+
+pub fn hdlc() -> Decoder {
+    Decoder { kiss: false, active: false, command: false, escaped: false, count: 0 }
+}
+
+pub fn kiss() -> Decoder {
+    var d = hdlc()
+    d.kiss = true
+    d
+}
+
+// Returns 0 while collecting a frame. A bad frame is discarded through
+// the next delimiter. Only KISS port zero data commands reach Reticulum.
+pub fn feed(d: &mut Decoder, b: u8, out: &mut [u8]) -> Result<usize, Error> {
+    let flag: u8 = if d.kiss { 0xc0 } else { 0x7e }
+    if b == flag {
+        let n = d.count
+        let bad = d.escaped
+        d.active = true
+        d.escaped = false
+        d.command = d.kiss
+        d.count = 0
+        if bad { return Err(Error.Escape) }
+        if n > out.len() { return Err(Error.TooLong) }
+        return Ok(n)
+    }
+    if !d.active { return Ok(0) }
+    if d.command {
+        d.command = false
+        d.active = b == 0
+        return Ok(0)
+    }
+    let esc: u8 = if d.kiss { 0xdb } else { 0x7d }
+    var value = b
+    if d.escaped {
+        d.escaped = false
+        if d.kiss && b == 0xdc { value = flag } else if d.kiss && b == 0xdd { value = esc } else if !d.kiss && (b == 0x5d || b == 0x5e) { value = b ^ 0x20 } else {
+            d.active = false
+            d.count = 0
+            return Err(Error.Escape)
+        }
+    } else if b == esc {
+        d.escaped = true
+        return Ok(0)
+    }
+    if d.count >= out.len() {
+        d.active = false
+        d.count = 0
+        return Err(Error.TooLong)
+    }
+    out[d.count] = value
+    d.count += 1
+    Ok(0)
+}
+
+fn encode(data: &[u8], is_kiss: bool, out: &mut [u8]) -> Result<usize, Error> {
+    if data.len() == 0 { return Err(Error.Empty) }
+    let flag: u8 = if is_kiss { 0xc0 } else { 0x7e }
+    let esc: u8 = if is_kiss { 0xdb } else { 0x7d }
+    var n: usize = if is_kiss { 2 } else { 1 }
+    if out.len() <= n { return Err(Error.TooLong) }
+    out[0] = flag
+    if is_kiss { out[1] = 0 }
+    for b in data {
+        var value = b
+        if b == flag || b == esc {
+            if n >= out.len() { return Err(Error.TooLong) }
+            out[n] = esc
+            n += 1
+            if !is_kiss { value = b ^ 0x20 } else if b == flag { value = 0xdc } else { value = 0xdd }
+        }
+        if n >= out.len() { return Err(Error.TooLong) }
+        out[n] = value
+        n += 1
+    }
+    if n >= out.len() { return Err(Error.TooLong) }
+    out[n] = flag
+    Ok(n + 1)
+}
+
+pub fn encode_hdlc(data: &[u8], out: &mut [u8]) -> Result<usize, Error> { encode(data, false, out) }
+pub fn encode_kiss(data: &[u8], out: &mut [u8]) -> Result<usize, Error> { encode(data, true, out) }

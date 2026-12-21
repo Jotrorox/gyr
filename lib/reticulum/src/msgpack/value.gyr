@@ -1,0 +1,51 @@
+use std.bytes
+
+// Validate the boundary of one encoded value without allocating a tree or
+// recursing on network input. Each pending item needs at least one byte.
+pub fn complete(data: &[u8]) -> bool {
+    var pending_items: u64 = 1
+    var i: usize = 0
+    while pending_items != 0 {
+        if pending_items > (data.len() - i) as u64 { return false }
+        let tag = data[i]
+        i += 1
+        pending_items -= 1
+        if tag <= 0x7f || tag >= 0xe0 || tag == 0xc0 || tag == 0xc2 || tag == 0xc3 { continue }
+        if tag == 0xc1 { return false }
+        if tag <= 0x9f {
+            let count = (tag & 15) as u64
+            pending_items += if tag < 0x90 { 2 * count } else { count }
+            continue
+        }
+        var size: u64 = 0
+        if tag < 0xc0 {
+            size = (tag & 31) as u64
+        } else if tag == 0xca || tag == 0xcb {
+            size = if tag == 0xca { 4 } else { 8 }
+        } else if tag >= 0xcc && tag <= 0xd3 {
+            size = 1 << (tag & 3)
+        } else if tag >= 0xd4 && tag <= 0xd8 {
+            size = 1 + (1 << (tag - 0xd4))
+        } else {
+            // bin, ext, str, array and map carry 1/2/4-byte lengths.
+            let width: usize = match tag {
+                0xc4 | 0xc7 | 0xd9 => 1,
+                0xc5 | 0xc8 | 0xda | 0xdc | 0xde => 2,
+                _ => 4,
+            }
+            if width > data.len() - i { return false }
+            for _j in 0..width {
+                size = (size << 8) | data[i] as u64
+                i += 1
+            }
+            if tag >= 0xdc {
+                pending_items += if tag >= 0xde { size * 2 } else { size }
+                continue
+            }
+            if tag >= 0xc7 && tag <= 0xc9 { size += 1 }
+        }
+        if size > (data.len() - i) as u64 { return false }
+        i += size as usize
+    }
+    i == data.len()
+}

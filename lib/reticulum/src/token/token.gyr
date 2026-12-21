@@ -1,0 +1,79 @@
+// Reticulum's symmetric token is IV || CBC(PKCS#7(data)) || HMAC-SHA256.
+// The first half of the key signs the IV and ciphertext, the second encrypts.
+// Use a fresh, unpredictable IV for every call to seal. Never reuse an IV.
+use std.crypto.hkdf
+
+pub enum Error {
+    KeyLength,
+    ShortBuffer,
+    InvalidToken,
+}
+
+// Number of bytes to reserve, including a full block of padding for
+// block-aligned inputs.
+pub fn sealed_len(n: usize) -> usize { n - n % 16 + 64 }
+
+pub fn seal(key: &[u8], iv: &[u8; 16], plain: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if key.len() != 32 && key.len() != 64 { return Err(Error.KeyLength) }
+    if out.len() < 64 || plain.len() - plain.len() % 16 > out.len() - 64 {
+        return Err(Error.ShortBuffer)
+    }
+
+    let half = key.len() / 2
+    let cipher = schedule(&key[half..])
+    let end = sealed_len(plain.len()) - 32
+    let padding = (end - 16 - plain.len()) as u8
+    var block: [u8; 16] = iv
+    for i in 0..16 { out[i] = block[i] }
+    var off: usize = 0
+    while off < end - 16 {
+        for i in 0..16 {
+            let b = if off + i < plain.len() { plain[off + i] } else { padding }
+            block[i] = block[i] ^ b
+        }
+        encrypt_block(&cipher, &mut block)
+        off += 16
+        for i in 0..16 { out[off + i] = block[i] }
+    }
+    let mac = hkdf.hmac_sha256(&key[0..half], &out[0..end])
+    for i in 0..32 { out[end + i] = mac[i] }
+    Ok(end + 32)
+}
+
+fn decrypt_at(cipher: &Schedule, data: &[u8], offset: usize) -> [u8; 16] {
+    var block: [u8; 16] = [0; 16]
+    for i in 0..16 { block[i] = data[offset + 16 + i] }
+    decrypt_block(cipher, &mut block)
+    for i in 0..16 { block[i] = block[i] ^ data[offset + i] }
+    block
+}
+
+// Authenticate first and check the final block before writing anything.
+// The output needs space for the actual plaintext only.
+pub fn open(key: &[u8], data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if key.len() != 32 && key.len() != 64 { return Err(Error.KeyLength) }
+    if data.len() < 64 || data.len() % 16 != 0 { return Err(Error.InvalidToken) }
+    let half = key.len() / 2
+    let end = data.len() - 32
+    let mac = hkdf.hmac_sha256(&key[0..half], &data[0..end])
+    if !hkdf.ct_eq(&mac, &data[end..]) { return Err(Error.InvalidToken) }
+
+    let cipher = schedule(&key[half..])
+    let last = end - 32
+    let tail = decrypt_at(&cipher, data, last)
+    let padding = tail[15] as usize
+    if padding == 0 || padding > 16 { return Err(Error.InvalidToken) }
+    let count = 16 - padding
+    for i in count..16 {
+        if tail[i] != tail[15] { return Err(Error.InvalidToken) }
+    }
+    if out.len() < last + count { return Err(Error.ShortBuffer) }
+    var off: usize = 0
+    while off < last {
+        let block = decrypt_at(&cipher, data, off)
+        for i in 0..16 { out[off + i] = block[i] }
+        off += 16
+    }
+    for i in 0..count { out[last + i] = tail[i] }
+    Ok(last + count)
+}

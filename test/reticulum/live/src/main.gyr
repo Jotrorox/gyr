@@ -1,0 +1,257 @@
+// A test-only peer for an isolated Python RNS PipeInterface.
+use reticulum
+use reticulum.framing
+use reticulum.packet
+use reticulum.link
+use reticulum.channel
+use reticulum.resource
+use std.encoding.hex
+use std.os.clock
+use std.os.stdio
+use std.str
+
+fn now() -> u64 { clock.monotonic_us() / 1000 }
+
+fn send(raw: &[u8]) {
+    var frame: [u8; 2130] = [0; 2130]
+    let n = framing.encode_hdlc(raw, &mut frame).unwrap()
+    stdio.write_out(&frame[..n]).unwrap()
+}
+
+fn read(out: &mut [u8]) -> usize {
+    var decoder = framing.hdlc()
+    var b: [u8; 1] = [0; 1]
+    loop {
+        assert(stdio.read_in(&mut b).unwrap() == 1)
+        let n = framing.feed(&mut decoder, b[0], out).unwrap()
+        if n > 0 { return n }
+    }
+}
+
+fn next(buf: &mut [u8], l: &link.Link, context: u8) -> packet.Packet {
+    let n = read(buf)
+    let p = packet.decode_mtu(&buf[..n], l.mtu).unwrap()
+    assert(str.eq(&p.destination, &l.id) && p.destination_type == packet.LINK && p.context == context)
+    p
+}
+
+fn main() {
+    var secret: [u8; 64] = [0; 64]
+    for i in 0..64 { secret[i] = i as u8 }
+    var proof: [u8; 14] = [0; 14]
+    proof[11] = 0x45
+    proof[12] = 0x9d
+    proof[13] = 0x19
+    var raw: [u8; 500] = [0; 500]
+    var wire: [u8; 500] = [0; 500]
+    var plain: [u8; 431] = [0; 431]
+    let start = read(&mut raw)
+    let trigger = reticulum.receive_plain("gyr.start", &raw[..start]).unwrap()
+    assert(str.eq(trigger, "start"))
+    let cost: u16 = 2 * 256
+    let size = reticulum.announce(&secret, "sample.inbox", clock.realtime_ns() / 1000000000, "", "live", &proof, cost, &mut wire).unwrap()
+    send(&wire[..size])
+    let n = read(&mut raw)
+    let got = reticulum.receive(&secret, "sample.inbox", "", &raw[..n], &mut plain).unwrap()
+    assert(str.eq(&plain[..got.length], "single"))
+    let k = reticulum.prove_with(&secret, &got, true, &mut wire).unwrap()
+    send(&wire[..k])
+    let team = reticulum.destination("sample.team", &reticulum.public_key(&secret))
+    let group_key: [u8; 64] = [7; 64]
+    let widths: [usize; 2] = [32, 64]
+    for width in widths {
+        let group = read(&mut raw)
+        let count = reticulum.receive_group(&team, &group_key[..width], &raw[..group], &mut plain).unwrap()
+        assert(count == 431 && plain[0] == 42)
+        let reply = reticulum.group(&team, &group_key[..width], &plain[..count], &mut wire).unwrap()
+        send(&wire[..reply])
+    }
+    let m = read(&mut raw)
+    let req = reticulum.decode(&raw[..m]).unwrap()
+    var opening = reticulum.accept(&secret, "sample.inbox", &req, cost, now(), &mut wire).unwrap()
+    send(&wire[..opening.length])
+    let rtt = next(&mut raw, &opening.session, packet.LRRTT)
+    reticulum.establish(&mut opening.session, &rtt, now()).unwrap()
+    let identify = next(&mut raw, &opening.session, packet.LINKIDENTIFY)
+    link.receive_identity(&mut opening.session, identify.data, now()).unwrap()
+    assert(opening.session.remote.is_some())
+    let call = next(&mut raw, &opening.session, packet.REQUEST)
+    let len = reticulum.receive_link(&mut opening.session, &call, now(), &mut plain).unwrap()
+    let request = link.parse_request(&plain[..len]).unwrap()
+    assert(str.eq(&request.path_hash, &link.path_hash("/echo")))
+    let id = packet.truncate(&packet.hash(&call))
+    var reply: [u8; 431] = [0; 431]
+    let count = link.response(&id, request.value, &mut reply).unwrap()
+    let sent = reticulum.send_link(&mut opening.session, packet.RESPONSE, &reply[..count], now(), &mut wire).unwrap()
+    send(&wire[..sent])
+    stream_exchange(&mut opening.session)
+    large_rpc(&mut opening.session)
+    split_transfer(&mut opening.session)
+    let ad_packet = next(&mut raw, &opening.session, packet.RESOURCE_ADV)
+    let body = reticulum.receive_link(&mut opening.session, &ad_packet, now(), &mut plain).unwrap()
+    let refused = resource.decode(&plain[..body]).unwrap()
+    let reject = reticulum.cancel_resource(&mut opening.session, &refused, false, now(), &mut wire).unwrap()
+    send(&wire[..reject])
+    let end = next(&mut raw, &opening.session, packet.LINKCLOSE)
+    link.receive_close(&mut opening.session, end.data).unwrap()
+    reverse_link(&secret)
+}
+
+fn stream_exchange(l: &mut link.Link) {
+    var raw: [u8; 500] = [0; 500]
+    var wire: [u8; 500] = [0; 500]
+    var plain: [u8; 431] = [0; 431]
+    var messages = reticulum.messages<4>(l).unwrap()
+    let p = next(&mut raw, l, packet.CHANNEL)
+    // Drop the first proof. RNS should retry with fresh ciphertext.
+    reticulum.receive_message(&mut messages, l, &p, now(), &mut wire).unwrap()
+    let first = packet.hash(&p)
+    let retry = next(&mut raw, l, packet.CHANNEL)
+    assert(!str.eq(&first, &packet.hash(&retry)))
+    let ack = reticulum.receive_message(&mut messages, l, &retry, now(), &mut wire).unwrap()
+    send(&wire[..ack])
+    let envelope = reticulum.next_message(&mut messages, &mut plain).unwrap().unwrap()
+    assert(channel.read_stream(&envelope).unwrap().compressed)
+    var expanded: [u8; 16384] = [0; 16384]
+    let input = channel.unpack_stream(&envelope, &mut expanded).unwrap()
+    assert(input.id == 7 && input.data.len() == 8192)
+    var chunk: [u8; 425] = [0; 425]
+    let encoded = channel.write_stream(input.id, true, input.data, &mut chunk).unwrap()
+    assert(encoded.consumed == input.data.len())
+    assert(reticulum.next_message(&mut messages, &mut plain).unwrap().is_none())
+    let n = reticulum.send_message(&mut messages, l, channel.STREAM_DATA, &chunk[..encoded.length], now(), &mut wire).unwrap()
+    send(&wire[..n])
+    let proof = next(&mut raw, l, packet.NONE)
+    assert(reticulum.acknowledge_message(&mut messages, l, &proof, now()))
+}
+
+// An RPC exceeding a single packet uses two independent resources.
+// Exercise multiple map pages and compressed data in both directions.
+fn large_rpc(l: &mut link.Link) {
+    var raw: [u8; 500] = [0; 500]
+    var wire: [u8; 500] = [0; 500]
+    let offer = next(&mut raw, l, packet.RESOURCE_ADV)
+    let ad = reticulum.read_offer(l, &offer, now()).unwrap()
+    assert(ad.count > resource.PAGE && ad.flags == (resource.REQUEST | resource.ENCRYPTED | resource.COMPRESSED))
+    var parts = [resource.EMPTY; 200]
+    var rx = reticulum.download(l, &ad, &mut parts).unwrap()
+    var ciphertext: [u8; 85000] = [0; 85000]
+    var scratch: [u8; 85000] = [0; 85000]
+    var id: [u8; 16] = [0; 16]
+    var encoded: [u8; 85000] = [0; 85000]
+    var size: usize = 0
+    loop {
+        let step = reticulum.next_download(&mut rx, l, &parts, &ciphertext, &mut scratch, now(), &mut wire).unwrap()
+        if step.length > 0 { send(&wire[..step.length]) }
+        if let Some(data) = step.data {
+            id = link.resource_request_id(data)
+            assert(str.eq(&id, &ad.request_id.unwrap()))
+            let call = link.parse_request(data).unwrap()
+            assert(str.eq(&call.path_hash, &link.path_hash("/large")))
+            size = link.response(&id, call.value, &mut encoded).unwrap()
+            break
+        }
+        let count = read(&mut raw)
+        let p = reticulum.decode(&raw[..count]).unwrap()
+        assert(reticulum.download_input(&mut rx, l, &mut parts, &mut ciphertext, &p, now()).unwrap())
+    }
+    assert(rx.state == resource.State.Complete)
+    var tx = reticulum.prepare_resource(l, &encoded[..size], true, now(), &mut ciphertext, &mut parts).unwrap()
+    tx.ad.flags |= resource.RESPONSE
+    tx.ad.request_id = Some(id)
+    assert(tx.ad.flags & resource.COMPRESSED != 0 && tx.ad.count > resource.PAGE)
+    var upload = reticulum.upload(l, &tx, &encoded[..size]).unwrap()
+    var transmissions: usize = 0
+    while !resource.ended(upload.state) {
+        let n = reticulum.next_upload(&mut upload, l, &mut parts, &ciphertext, now(), &mut wire).unwrap()
+        if n > 0 {
+            if reticulum.decode(&wire[..n]).unwrap().context == packet.RESOURCE {
+                // Drop the first response part. Python will ask for it again.
+                transmissions += 1
+                if transmissions == 1 { continue }
+            }
+            send(&wire[..n])
+            continue
+        }
+        let len = read(&mut raw)
+        let p = reticulum.decode(&raw[..len]).unwrap()
+        assert(reticulum.upload_input(&mut upload, l, &parts, &p, now()).unwrap())
+    }
+    assert(upload.state == resource.State.Complete && transmissions > tx.ad.count)
+}
+
+// Reverse the roles. The stamped ephemeral key is a public test fixture.
+// Python clamps our 2048-byte proposal to the pipe's 1064-byte limit.
+fn reverse_link(secret: &[u8; 64]) {
+    var ephemeral: [u8; 64] = [0; 64]
+    for i in 32..64 { ephemeral[i] = (i + 64) as u8 }
+    hex.decode("9d737e344c488dffc5cb27dc9b7cf1b66b31cca859fc2f1e2d460c2993bcc0d6", &mut ephemeral[..32]).unwrap()
+    let pk = reticulum.public_key(secret)
+    let dst = reticulum.destination("gyr.tests", &pk)
+    var request: [u8; 67] = [0; 67]
+    var l = link.initiate(&dst, &pk, &ephemeral, 2048, now(), &mut request).unwrap()
+    var raw: [u8; 1064] = [0; 1064]
+    var wire: [u8; 1064] = [0; 1064]
+    let req = packet.new(packet.LINKREQUEST, packet.SINGLE, dst, packet.NONE, &request)
+    let n = reticulum.encode(&req, &mut wire).unwrap()
+    send(&wire[..n])
+    let proof = next(&mut raw, &l, packet.LRPROOF)
+    let k = reticulum.confirm(&mut l, &proof, now(), &mut wire).unwrap()
+    assert(l.mtu == 1064)
+    send(&wire[..k])
+    var msg: [u8; 980] = [0; 980]
+    let identify = link.identify(&mut l, secret, &reticulum.iv().unwrap(), now(), &mut msg).unwrap()
+    let who = packet.new(packet.DATA, packet.LINK, l.id, packet.LINKIDENTIFY, &msg[..identify])
+    let size = reticulum.encode(&who, &mut wire).unwrap()
+    send(&wire[..size])
+    let data: [u8; 900] = [42; 900]
+    let len = link.request_bytes("/wide", clock.realtime_ns() as f64 / 1000000000.0, &data, &mut msg).unwrap()
+    let m = reticulum.send_link(&mut l, packet.REQUEST, &msg[..len], now(), &mut wire).unwrap()
+    let id = packet.truncate(&packet.hash(&packet.decode_mtu(&wire[..m], l.mtu).unwrap()))
+    send(&wire[..m])
+    let response = next(&mut raw, &l, packet.RESPONSE)
+    let opened = reticulum.receive_link(&mut l, &response, now(), &mut msg).unwrap()
+    let result = link.parse_response(&msg[..opened]).unwrap()
+    assert(str.eq(&result.request_id, &id) && str.eq(link.binary_value(result.value).unwrap(), &data))
+    let close = link.close(&mut l, &reticulum.iv().unwrap(), &mut msg).unwrap()
+    let end = packet.new(packet.DATA, packet.LINK, l.id, packet.LINKCLOSE, &msg[..close])
+    let count = reticulum.encode(&end, &mut wire).unwrap()
+    send(&wire[..count])
+}
+
+// Python sends a file with metadata crossing the 1 MiB segment boundary.
+fn split_transfer(l: &mut link.Link) {
+    var raw: [u8; 500] = [0; 500]
+    var wire: [u8; 500] = [0; 500]
+    var control: [u8; 431] = [0; 431]
+    var previous: Option<resource.Advertisement> = None
+    var total: usize = 0
+    var scratch: [u8; >..] = []
+    assert(scratch.try_reserve(resource.MAX_SEGMENT + 4))
+    for _ in 0..resource.MAX_SEGMENT + 4 { scratch.push(0) }
+    for i in 0..2 {
+        let offer = next(&mut raw, l, packet.RESOURCE_ADV)
+        let n = reticulum.receive_link(l, &offer, now(), &mut control).unwrap()
+        let ad = resource.decode(&control[..n]).unwrap()
+        assert(ad.segments == 2 && ad.segment == (i + 1) as u64 && ad.count == 1)
+        assert(ad.flags & resource.METADATA != 0 && ad.flags & resource.APP != 0)
+        if let Some(first) = previous { assert(resource.follows(&first, &ad)) }
+        previous = Some(ad)
+        var parts = [resource.EMPTY; 1]
+        var rx = resource.accept(&ad, resource.SDU, &mut parts).unwrap()
+        let req = resource.request(&rx, &parts, 1, &mut control).unwrap()
+        let count = reticulum.send_link(l, packet.RESOURCE_REQ, &control[..req], now(), &mut wire).unwrap()
+        send(&wire[..count])
+        let p = next(&mut raw, l, packet.RESOURCE)
+        var ciphertext: [u8; 464] = [0; 464]
+        assert(resource.receive_part(&mut rx, &mut parts, p.data, &mut ciphertext).unwrap())
+        let done = reticulum.finish_resource(l, &ad, &ciphertext, now(), &mut scratch, &mut wire).unwrap()
+        if i == 0 {
+            let (meta, data) = resource.metadata(done.data).unwrap()
+            assert(str.eq(meta, b"\x81\xa1n\x01"))
+            total += data.len()
+        } else { total += done.data.len() }
+        send(&wire[..done.length])
+    }
+    assert(total == 1049000)
+}

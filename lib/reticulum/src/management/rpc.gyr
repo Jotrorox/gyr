@@ -1,0 +1,133 @@
+// RNS remote management RPCs. Send the resulting value via link.response
+// or a resource, according to the negotiated link MDU.
+use reticulum.identity
+use reticulum.link
+use reticulum.msgpack
+use std.bytes
+use std.str
+
+pub enum Operation { Status, Table, Rates, List }
+
+pub struct Query {
+    pub op: Operation,
+    pub links: bool,
+    pub profiling: bool,
+    pub destination: Option<[u8; 16]>,
+    pub max_hops: Option<u64>,
+}
+
+pub fn query(op: Operation) -> Query {
+    Query { op: op, links: false, profiling: false, destination: None, max_hops: None }
+}
+
+pub fn address(pk: &[u8; 64], op: Operation) -> [u8; 16] {
+    if op == Operation.List { return identity.destination("rnstransport.info.blackhole", pk) }
+    identity.destination("rnstransport.remote.management", pk)
+}
+
+pub fn request(q: &Query, unix_seconds: f64, out: &mut [u8]) -> Result<usize, bytes.Error> {
+    var data: [u8; 48] = [0; 48]
+    var w = bytes.writer(&mut data)
+    var path: &[u8] = "/path"
+    if q.op == Operation.List {
+        path = "/list"
+        w.write_u8(0xc0)?
+    } else if q.op == Operation.Status {
+        path = "/status"
+        w.write_u8(0x92)?
+        w.write_u8(if q.links { 0xc3 } else { 0xc2 })?
+        w.write_u8(if q.profiling { 0xc3 } else { 0xc2 })?
+    } else {
+        if q.op == Operation.Table { w.write_bytes(b"\x93\xa5table")? } else { w.write_bytes(b"\x92\xa5rates")? }
+        if let Some(dst) = q.destination { msgpack.write_bin(&mut w, &dst)? } else { w.write_u8(0xc0)? }
+        if q.op == Operation.Table {
+            if let Some(hops) = q.max_hops { msgpack.write_uint(&mut w, hops)? } else { w.write_u8(0xc0)? }
+        }
+    }
+    match link.request(path, unix_seconds, w.written(), out) {
+        Ok(n) => Ok(n), Err(_) => Err(bytes.Error.Length),
+    }
+}
+
+fn flag(r: &mut bytes.Reader) -> Result<bool, bytes.Error> {
+    match r.read_u8()? { 0xc2 => Ok(false), 0xc3 => Ok(true), _ => Err(bytes.Error.Tag) }
+}
+
+// Call on the management destination. Only identified allow-listed peers
+// may query either table.
+pub fn authorize(l: &link.Link, allowed: &[[u8; 16]], req: &link.Request) -> Result<Query, bytes.Error> {
+    if l.initiator || l.state != link.State.Active || l.remote.is_none() { return Err(bytes.Error.Tag) }
+    let id = identity.hash(&l.remote.unwrap())
+    var accepted = false
+    for a in allowed { if str.eq(&a, &id) { accepted = true } }
+    if !accepted { return Err(bytes.Error.Tag) }
+    var r = bytes.reader(req.value)
+    let n = msgpack.read_count(&mut r, false)?
+    if n == 0 || n > 3 { return Err(bytes.Error.Length) }
+    var q = query(Operation.Status)
+    if str.eq(&req.path_hash, &link.path_hash("/status")) {
+        q.links = flag(&mut r)?
+        if n == 2 { q.profiling = flag(&mut r)? }
+    } else if str.eq(&req.path_hash, &link.path_hash("/path")) {
+        let cmd = msgpack.read_text(&mut r)?
+        if str.eq(cmd, "table") { q.op = Operation.Table } else if str.eq(cmd, "rates") {
+            q.op = Operation.Rates
+        } else { return Err(bytes.Error.Tag) }
+        if n >= 2 {
+            if r.peek().unwrap_or(0) == 0xc0 { r.skip(1)? } else { q.destination = Some(read_id(&mut r)?) }
+        }
+        if n == 3 {
+            if r.peek().unwrap_or(0) == 0xc0 { r.skip(1)? } else { q.max_hops = Some(msgpack.read_uint(&mut r)?) }
+        }
+    } else { return Err(bytes.Error.Tag) }
+    if !r.is_done() { return Err(bytes.Error.Length) }
+    Ok(q)
+}
+
+// The public /list handler belongs on a separate, explicitly enabled destination.
+pub fn list_request(req: &link.Request) -> bool {
+    str.eq(&req.path_hash, &link.path_hash("/list")) && str.eq(req.value, b"\xc0")
+}
+
+// stats and profiling are single pre-encoded MessagePack values.
+pub fn status(q: &Query, stats: &[u8], links: usize, profiling: &[u8], out: &mut [u8]) -> Result<usize, bytes.Error> {
+    if q.op != Operation.Status || !msgpack.complete(stats) || (q.profiling && !msgpack.complete(profiling)) {
+        return Err(bytes.Error.Tag)
+    }
+    var w = bytes.writer(out)
+    var n: usize = 1
+    if q.links { n += 1 }
+    if q.profiling { n += 1 }
+    msgpack.write_count(&mut w, false, n)?
+    w.write_bytes(stats)?
+    if q.links { msgpack.write_uint(&mut w, links as u64)? }
+    if q.profiling { w.write_bytes(profiling)? }
+    Ok(w.written().len())
+}
+
+pub struct Row {
+    pub hash: [u8; 16],
+    pub hops: u8,
+    pub data: &[u8],
+}
+
+fn matches(q: &Query, row: &Row) -> bool {
+    if let Some(dst) = q.destination { if !str.eq(&dst, &row.hash) { return false } }
+    q.op == Operation.Rates || row.hops as u64 <= q.max_hops.unwrap_or(255)
+}
+
+// Supply the requested table as pre-encoded RNS path or rate dictionaries.
+pub fn table(q: &Query, rows: &[Row], out: &mut [u8]) -> Result<usize, bytes.Error> {
+    if q.op != Operation.Table && q.op != Operation.Rates { return Err(bytes.Error.Tag) }
+    var count: usize = 0
+    for row in rows { if matches(q, &row) { count += 1 } }
+    var w = bytes.writer(out)
+    msgpack.write_count(&mut w, false, count)?
+    for row in rows {
+        if matches(q, &row) {
+            if !msgpack.complete(row.data) { return Err(bytes.Error.Tag) }
+            w.write_bytes(row.data)?
+        }
+    }
+    Ok(w.written().len())
+}

@@ -1,0 +1,47 @@
+use reticulum.bzip2
+use std.str
+
+#[test]
+fn bzip_encode_small() {
+    var out: [u8; 128] = [0; 128]
+    let n = bzip2.compress("", &mut out).unwrap()
+    assert(str.eq(&out[..n], b"BZh1\x17\x72\x45\x38\x50\x90\x00\x00\x00\x00"))
+    assert(bzip2.compress("", &mut out[..13]).is_err())
+    let data: [u8; 4096] = [42; 4096]
+    let m = bzip2.compress(&data, &mut out).unwrap()
+    assert(m < 80)
+    assert(bzip2.compress(&data, &mut out[..m - 1]).is_err())
+    assert(bzip2.compress(&data, &mut out[..m]).unwrap() == m)
+}
+
+#[test]
+fn bzip_encode_full_alphabet() {
+    // Every run expands from four bytes to five in RLE1. Exercise a
+    // nearly full first block and a second block in the same bitstream.
+    var input: [u8; >..] = []
+    var decoded: [u8; >..] = []
+    for i in 0..80700 {
+        input.push((i / 4) as u8)
+        decoded.push(0)
+    }
+    var out: [u8; 4096] = [0; 4096]
+    let n = bzip2.compress(&input, &mut out).unwrap()
+    assert(bzip2.decompress(&out[..n], &mut decoded).unwrap() == input.len())
+    assert(str.eq(&input, &decoded))
+}
+
+#[test]
+fn bzip_encode_incompressible() {
+    var input: [u8; 1024] = [0; 1024]
+    var x: u32 = 19
+    for i in 0..input.len() {
+        x = x *% 1664525 +% 1013904223
+        input[i] = (x >> 24) as u8
+    }
+    var out: [u8; 2048] = [0; 2048]
+    assert(bzip2.compress(&input, &mut out[..1024]).is_err())
+    let n = bzip2.compress(&input, &mut out).unwrap()
+    var decoded: [u8; 1024] = [0; 1024]
+    assert(bzip2.decompress(&out[..n], &mut decoded).unwrap() == input.len())
+    assert(str.eq(&input, &decoded))
+}

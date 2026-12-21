@@ -1,0 +1,79 @@
+// The last element is exactly one application-defined MessagePack value.
+// Keeping it encoded lets the same helpers serve packet and resource RPCs.
+use reticulum.msgpack
+use std.bytes
+use std.encoding.num
+
+pub struct Request { pub timestamp: f64, pub path_hash: [u8; 16], pub value: &[u8] }
+pub struct Response { pub request_id: [u8; 16], pub value: &[u8] }
+
+pub fn path_hash(path: &[u8]) -> [u8; 16] { truncated(path) }
+
+// For a single-packet request use the truncated *packet* hash instead.
+pub fn resource_request_id(packed: &[u8]) -> [u8; 16] { truncated(packed) }
+
+fn envelope(id: &[u8; 16], time: Option<f64>, value: &[u8], binary: bool, out: &mut [u8]) -> Result<usize, Error> {
+    if !binary && !msgpack.complete(value) { return Err(Error.Invalid) }
+    var w = bytes.writer(out)
+    if let Some(t) = time {
+        if num.to_bits(t) >= 0x7ff0000000000000 { return Err(Error.Invalid) }
+        if w.write_u8(0x93).is_err() || w.write_u8(0xcb).is_err() || w.write_u64be(num.to_bits(t)).is_err() {
+            return Err(Error.ShortBuffer)
+        }
+    } else if w.write_u8(0x92).is_err() { return Err(Error.ShortBuffer) }
+    if msgpack.write_bin(&mut w, id).is_err() { return Err(Error.ShortBuffer) }
+    if binary {
+        if msgpack.write_bin(&mut w, value).is_err() { return Err(Error.ShortBuffer) }
+    } else if w.write_bytes(value).is_err() { return Err(Error.ShortBuffer) }
+    Ok(w.written().len())
+}
+
+// timestamp is wall-clock Unix time in seconds, independent of poll's clock.
+pub fn request(path: &[u8], timestamp: f64, value: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    envelope(&path_hash(path), Some(timestamp), value, false, out)
+}
+
+pub fn request_bytes(path: &[u8], timestamp: f64, data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    envelope(&path_hash(path), Some(timestamp), data, true, out)
+}
+
+pub fn response(request_id: &[u8; 16], value: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    envelope(request_id, None, value, false, out)
+}
+
+pub fn response_bytes(request_id: &[u8; 16], data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    envelope(request_id, None, data, true, out)
+}
+
+fn read_hash(r: &mut bytes.Reader) -> Result<[u8; 16], Error> {
+    let data = match msgpack.read_bin(r) { Ok(d) => d, Err(_) => return Err(Error.Invalid) }
+    if data.len() != 16 { return Err(Error.Invalid) }
+    var id: [u8; 16] = [0; 16]
+    copy(&mut id, 0, data)
+    Ok(id)
+}
+
+pub fn parse_request(data: &[u8]) -> Result<Request, Error> {
+    if data.len() < 10 || data[0] != 0x93 || data[1] != 0xcb { return Err(Error.Invalid) }
+    let timestamp = num.from_bits(bytes.get_u64be(data, 2))
+    if num.to_bits(timestamp) >= 0x7ff0000000000000 { return Err(Error.Invalid) }
+    var r = bytes.reader(&data[10..])
+    let path = read_hash(&mut r)?
+    if !msgpack.complete(r.rest()) { return Err(Error.Invalid) }
+    Ok(Request { timestamp: timestamp, path_hash: path, value: r.rest() })
+}
+
+pub fn parse_response(data: &[u8]) -> Result<Response, Error> {
+    if data.len() < 1 || data[0] != 0x92 { return Err(Error.Invalid) }
+    var r = bytes.reader(&data[1..])
+    let id = read_hash(&mut r)?
+    if !msgpack.complete(r.rest()) { return Err(Error.Invalid) }
+    Ok(Response { request_id: id, value: r.rest() })
+}
+
+pub fn binary_value(value: &[u8]) -> Result<&[u8], Error> {
+    var r = bytes.reader(value)
+    let data = match msgpack.read_bin(&mut r) { Ok(d) => d, Err(_) => return Err(Error.Invalid) }
+    if !r.is_done() { return Err(Error.Invalid) }
+    Ok(data)
+}

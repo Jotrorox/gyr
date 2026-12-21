@@ -1,0 +1,169 @@
+// A resource transfer over two in-memory link endpoints. In an application
+// replace the packet encode/decode loopback with your interface of choice.
+use reticulum
+use reticulum.identity
+use reticulum.link
+use reticulum.packet
+use reticulum.resource
+use reticulum.transport
+use os.sys
+use std.str
+
+fn fresh_iv() -> [u8; 16] {
+    var iv: [u8; 16] = [0; 16]
+    sys.random(&mut iv)
+    iv
+}
+
+// Advertisement, request, map update and cancel are ordinary encrypted DATA.
+fn exchange_control(sender: &mut link.Link, receiver: &mut link.Link, context: u8, data: &[u8], now: u64, out: &mut [u8]) -> usize {
+    var sealed: [u8; 480] = [0; 480]
+    let n = link.seal(sender, &fresh_iv(), data, now, &mut sealed).unwrap()
+    let p = packet.new(packet.DATA, packet.LINK, sender.id, context, &sealed[..n])
+    var wire: [u8; 500] = [0; 500]
+    let size = packet.encode(&p, &mut wire).unwrap()
+    let incoming = packet.decode(&wire[..size]).unwrap()
+    assert(incoming.context == context && str.eq(&incoming.destination, &receiver.id))
+    link.open(receiver, incoming.data, now + 1, out).unwrap()
+}
+
+#[test]
+fn encrypted_resource_over_link() {
+    // Stamp cost zero is for this private test. Use the network's policy
+    // and an authenticated destination public key for a real connection.
+    var secret: [u8; 64] = [0; 64]
+    var ephemeral: [u8; 64] = [0; 64]
+    var responder: [u8; 32] = [0; 32]
+    sys.random(&mut secret)
+    sys.random(&mut ephemeral)
+    sys.random(&mut responder)
+    let public = identity.public_key(&secret)
+    let dest = identity.destination("gyr.resource", &public)
+    var req: [u8; 67] = [0; 67]
+    var proof: [u8; 99] = [0; 99]
+    var rtt: [u8; 64] = [0; 64]
+    var a = link.initiate_at_cost(&dest, &public, &ephemeral, 500, 0, 0, &mut req).unwrap()
+    var b = link.accept_at_cost(&dest, &secret, &responder, &req, 500, 0, 1, &mut proof).unwrap()
+    let r = link.confirm(&mut a, &proof, &fresh_iv(), 2, &mut rtt).unwrap()
+    link.receive_rtt(&mut b, &rtt[..r], 3).unwrap()
+
+    // Seal the whole resource once. The leading four random bytes are
+    // independent of the salt used to hash the resource and its parts.
+    var plain: [u8; 1004] = [42; 1004]
+    sys.random(&mut plain[..4])
+    var encrypted: [u8; 1072] = [0; 1072]
+    let size = link.seal_resource(&mut a, &fresh_iv(), &plain, 4, &mut encrypted).unwrap()
+    let ciphertext = &encrypted[..size]
+    var parts: [resource.Part; 3] = [resource.EMPTY; 3]
+    var salt: [u8; 4] = [0; 4]
+    sys.random(&mut salt)
+    var prepared = resource.prepare(&plain[4..], ciphertext, &salt, resource.SDU, &mut parts)
+    for _ in 0..3 {
+        if let Err(resource.Error.Collision) = prepared {
+            sys.random(&mut salt)
+            prepared = resource.prepare(&plain[4..], ciphertext, &salt, resource.SDU, &mut parts)
+        } else { break }
+    }
+    var tx = prepared.unwrap()
+
+    var control: [u8; 431] = [0; 431]
+    var opened: [u8; 431] = [0; 431]
+    let n = resource.encode(&tx.ad, &mut control).unwrap()
+    let m = exchange_control(&mut a, &mut b, packet.RESOURCE_ADV, &control[..n], 5, &mut opened)
+    let ad = resource.decode(&opened[..m]).unwrap()
+    var incoming: [resource.Part; 3] = [resource.EMPTY; 3]
+    var rx = resource.accept(&ad, resource.SDU, &mut incoming).unwrap()
+    let k = resource.request(&rx, &incoming, 4, &mut control).unwrap()
+    let u = exchange_control(&mut b, &mut a, packet.RESOURCE_REQ, &control[..k], 7, &mut opened)
+    let wanted = resource.requested(&mut tx, &parts, &opened[..u]).unwrap()
+    assert(wanted.indices.len() == 3 && wanted.page.is_none())
+
+    // Each RESOURCE packet carries a slice of the existing ciphertext.
+    var assembled: [u8; 1072] = [0; 1072]
+    var wire: [u8; 500] = [0; 500]
+    for index in &wanted.indices {
+        let data = resource.part(ciphertext, resource.SDU, index).unwrap()
+        let p = packet.new(packet.DATA, packet.LINK, a.id, packet.RESOURCE, data)
+        let len = packet.encode(&p, &mut wire).unwrap()
+        let part = packet.decode(&wire[..len]).unwrap()
+        assert(resource.receive_part(&mut rx, &mut incoming, part.data, &mut assembled).unwrap())
+    }
+    assert(resource.complete(&rx))
+
+    // Authenticate before removing the prefix. The proof covers only the
+    // uncompressed resource bytes and is sent as a PROOF without resealing.
+    var result: [u8; 1004] = [0; 1004]
+    let end = link.open_resource(&mut b, &assembled[..ad.size], 10, &mut result).unwrap()
+    assert(end >= 4)
+    let receipt = resource.proof(&ad, &result[4..end]).unwrap()
+    assert(str.eq(&plain[4..], &result[4..end]))
+    let p = packet.new(packet.PROOF, packet.LINK, b.id, packet.RESOURCE_PRF, &receipt)
+    let len = packet.encode(&p, &mut wire).unwrap()
+    let ack = packet.decode(&wire[..len]).unwrap()
+    assert(resource.verify_proof(&tx.ad, &plain[4..], ack.data))
+}
+
+#[test]
+fn host_resource_transfer() {
+    var pair = connected()
+    var data: [u8; 800] = [42; 800]
+    sys.random(&mut data)
+    var wire: [u8; 500] = [0; 500]
+    var encrypted: [u8; 900] = [0; 900]
+    var tx = [resource.EMPTY; 2]
+    assert(reticulum.prepare_resource(&mut pair.client, &data, false, 300, &mut encrypted, &mut tx[..1]).is_err())
+    let sender = reticulum.prepare_resource(&mut pair.client, &data, false, 301, &mut encrypted, &mut tx).unwrap()
+    let length = reticulum.advertise_resource(&mut pair.client, &sender.ad, 301, &mut wire).unwrap()
+    let p = reticulum.decode(&wire[..length]).unwrap()
+    assert(p.context == packet.RESOURCE_ADV)
+    var control: [u8; 431] = [0; 431]
+    let n = reticulum.receive_link(&mut pair.server, &p, 302, &mut control).unwrap()
+    let ad = resource.decode(&control[..n]).unwrap()
+    var rx = [resource.EMPTY; 2]
+    var receiver = resource.accept(&ad, resource.SDU, &mut rx).unwrap()
+    var buffer: [u8; 900] = [0; 900]
+    for index in 0..2 {
+        let part = resource.part(&encrypted[..sender.ad.size], resource.SDU, 1 - index).unwrap()
+        assert(resource.receive_part(&mut receiver, &mut rx, part, &mut buffer).unwrap())
+    }
+    assert(resource.complete(&receiver))
+    var scratch: [u8; 804] = [0; 804]
+    buffer[5] = buffer[5] ^ 1
+    assert(reticulum.finish_resource(&mut pair.server, &ad, &buffer, 310, &mut scratch, &mut wire).is_err())
+    buffer[5] = buffer[5] ^ 1
+    let done = reticulum.finish_resource(&mut pair.server, &ad, &buffer, 311, &mut scratch, &mut wire).unwrap()
+    assert(str.eq(done.data, &data))
+    let proof = reticulum.decode(&wire[..done.length]).unwrap()
+    assert(proof.kind == packet.PROOF && proof.context == packet.RESOURCE_PRF)
+    assert(resource.verify_proof(&sender.ad, &data, proof.data))
+}
+
+#[test]
+fn compressed_resources_and_cancellation() {
+    var pair = connected()
+    let data: [u8; 4096] = [13; 4096]
+    var wire: [u8; 500] = [0; 500]
+    var encrypted: [u8; 464] = [0; 464]
+    var parts = [resource.EMPTY; 1]
+    let offer = reticulum.offer_resource(&mut pair.client, &data, 400, &mut encrypted, &mut parts, &mut wire).unwrap()
+    var ad = offer.sender.ad
+    assert(ad.flags == (resource.COMPRESSED | resource.ENCRYPTED) && ad.count == 1)
+    var scratch: [u8; 4100] = [0; 4100]
+    assert(reticulum.finish_resource(&mut pair.server, &ad, &encrypted, 401, &mut scratch[..4099], &mut wire).is_err())
+    ad.data_size -= 1
+    assert(reticulum.finish_resource(&mut pair.server, &ad, &encrypted, 402, &mut scratch, &mut wire).is_err())
+    ad.data_size += 1
+    let done = reticulum.finish_resource(&mut pair.server, &ad, &encrypted, 403, &mut scratch, &mut wire).unwrap()
+    assert(str.eq(done.data, &data))
+    let proof = reticulum.decode(&wire[..done.length]).unwrap()
+    var query: [u8; 51] = [0; 51]
+    let n = reticulum.request_resource_proof(&pair.client, &ad, &data, &mut query).unwrap()
+    assert(transport.cache_match(&reticulum.decode(&query[..n]).unwrap(), &proof))
+    let m = reticulum.cancel_resource(&mut pair.server, &ad, false, 405, &mut wire).unwrap()
+    let rejected = reticulum.decode(&wire[..m]).unwrap()
+    assert(!reticulum.cancelled_resource(&mut pair.client, &ad, false, &rejected, 406))
+    assert(reticulum.cancelled_resource(&mut pair.client, &ad, true, &rejected, 406))
+    let k = reticulum.cancel_resource(&mut pair.client, &ad, true, 407, &mut wire).unwrap()
+    let withdrawn = reticulum.decode(&wire[..k]).unwrap()
+    assert(reticulum.cancelled_resource(&mut pair.server, &ad, false, &withdrawn, 408))
+}

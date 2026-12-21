@@ -1,0 +1,208 @@
+// One poll yields at most one complete wire datagram. The link owner
+// supplies the monotonic clock, storage, interface checks and send queue.
+use reticulum.link
+use reticulum.packet
+use reticulum.resource
+use reticulum.transport
+use std.crypto.hkdf
+use std.str
+
+fn transfer_live(l: &link.Link) -> bool {
+    l.state == link.State.Active || l.state == link.State.Stale
+}
+
+fn transfer_sdu(l: &link.Link) -> usize { l.mtu - packet.HEADER_2 - 1 }
+
+fn transfer_deadline(now_ms: u64, delay: u64) -> u64 {
+    let end = now_ms +% delay
+    if end < now_ms { 0xffffffffffffffff } else { end }
+}
+
+// Requests are re-encrypted on retry. Drop recent identical packets
+// without keeping a growing log or counting the same part twice.
+pub struct Upload {
+    pub state: resource.State,
+    pub due: u64,
+    pub sent: usize,
+    pub retries: usize,
+    tx: resource.Sender,
+    id: [u8; 16],
+    mtu: usize,
+    expected: [u8; 64],
+    requests: [Option<[u8; 32]>; 16],
+    head: usize,
+    pending: resource.Request,
+    cursor: usize,
+    advertised: u64,
+    rtt: u64,
+}
+
+// Queue a prepared segment. Only the expected proof is retained from
+// plain. Keep the matching ciphertext and sender part table until done.
+pub fn upload(l: &link.Link, prepared: &resource.Sender, plain: &[u8]) -> Result<Upload, Error> {
+    if !transfer_live(l) || !link.valid_mtu(l.mtu) { return Err(Error.Route) }
+    let expected = match resource.proof(&prepared.ad, plain) {
+        Ok(v) => v, Err(_) => return Err(Error.Invalid),
+    }
+    if prepared.ad.count != resource.part_count(prepared.ad.size, transfer_sdu(l)).unwrap() { return Err(Error.Invalid) }
+    let tx: resource.Sender = prepared
+    Ok(Upload {
+        state: resource.State.Queued, due: 0, sent: 0, retries: 0, tx: tx,
+        id: l.id, mtu: l.mtu, expected: expected, requests: [None; 16], head: 0,
+        pending: resource.Request { indices: [], page: None }, cursor: 0, advertised: 0,
+        rtt: l.rtt_ms.min(86400000),
+    })
+}
+
+pub fn upload_offer(u: &Upload) -> resource.Advertisement { u.tx.ad }
+
+pub fn abort_upload(u: &mut Upload, l: &mut link.Link, now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if resource.ended(u.state) { return Ok(0) }
+    if !str.eq(&u.id, &l.id) { return Err(Error.Route) }
+    var n: usize = 0
+    if transfer_live(l) && u.state != resource.State.Queued {
+        n = cancel_resource(l, &u.tx.ad, true, now_ms, out)?
+    }
+    u.state = resource.State.Cancelled
+    Ok(n)
+}
+
+// Return false on duplicates or unrelated packets. A fresh request
+// supersedes any previously scheduled window, even while awaiting proof.
+pub fn upload_input(u: &mut Upload, l: &mut link.Link, parts: &[resource.Part], p: &packet.Packet, now_ms: u64) -> Result<bool, Error> {
+    if resource.ended(u.state) || u.state == resource.State.Queued { return Ok(false) }
+    if !str.eq(&u.id, &l.id) || l.mtu != u.mtu || !transfer_live(l) { return Err(Error.Route) }
+    if check_link(l, p, packet.PROOF, packet.RESOURCE_PRF) {
+        if u.sent != u.tx.ad.count || !hkdf.ct_eq(&u.expected, p.data) { return Ok(false) }
+        u.state = resource.State.Complete
+        return Ok(true)
+    }
+    if cancelled_resource(l, &u.tx.ad, true, p, now_ms) {
+        u.state = resource.State.Rejected
+        return Ok(true)
+    }
+    if !check_link(l, p, packet.DATA, packet.RESOURCE_REQ) { return Ok(false) }
+    if parts.len() < u.tx.ad.count { return Err(Error.ShortBuffer) }
+    let hash = packet.hash(p)
+    for entry in &u.requests {
+        if let Some(old) = entry { if str.eq(&hash, &old) { return Ok(false) } }
+    }
+    var control: [u8; 337] = [0; 337]
+    let n = receive_link(l, p, now_ms, &mut control)?
+    let req = match resource.requested(&mut u.tx, parts, &control[..n]) {
+        Ok(req) => req, Err(resource.Error.Unexpected) => return Ok(false),
+        Err(_) => return Err(Error.Invalid),
+    }
+    if u.state == resource.State.Advertised {
+        u.rtt = (now_ms.max(u.advertised) - u.advertised).min(86400000)
+    }
+    u.requests[u.head] = Some(hash)
+    u.head = (u.head + 1) % u.requests.len()
+    u.pending = req
+    u.cursor = 0
+    u.retries = 0
+    u.state = resource.State.Transferring
+    u.due = now_ms
+    Ok(true)
+}
+
+fn send_requested(u: &mut Upload, l: &mut link.Link, parts: &mut [resource.Part], ciphertext: &[u8], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if parts.len() < u.tx.ad.count || ciphertext.len() < u.tx.ad.size { return Err(Error.ShortBuffer) }
+    var n: usize = 0
+    if u.cursor < u.pending.indices.len() {
+        let index = u.pending.indices[u.cursor]
+        let payload = match resource.part(&ciphertext[..u.tx.ad.size], transfer_sdu(l), index) {
+            Ok(p) => p, Err(_) => return Err(Error.Invalid),
+        }
+        let p = packet.new(packet.DATA, packet.LINK, l.id, packet.RESOURCE, payload)
+        n = match packet.encode_mtu(&p, l.mtu, out) {
+            Ok(k) => k, Err(_) => return Err(Error.ShortBuffer),
+        }
+        if resource.mark_sent(parts, index) { u.sent += 1 }
+        u.cursor += 1
+    } else if let Some(page) = u.pending.page {
+        var control: [u8; 337] = [0; 337]
+        let length = match resource.update(&u.tx.ad, parts, page, &mut control) {
+            Ok(k) => k, Err(_) => return Err(Error.Invalid),
+        }
+        n = send_link(l, packet.RESOURCE_HMU, &control[..length], now_ms, out)?
+        u.pending.page = None
+    }
+    if u.cursor == u.pending.indices.len() && u.pending.page.is_none() {
+        if u.sent == u.tx.ad.count {
+            u.state = resource.State.AwaitingProof
+            u.due = transfer_deadline(now_ms, 3 * u.rtt + 10000)
+        } else {
+            // 16 receiver retries at six RTTs, 10 seconds of grace and
+            // the sum of increasing half-second retry delays (68 s).
+            u.due = transfer_deadline(now_ms, 96 * u.rtt + 78000)
+        }
+    }
+    Ok(n)
+}
+
+// Start or drain the current burst. A zero result means wait for input
+// or the next deadline. Call again after each nonempty output.
+pub fn next_upload(u: &mut Upload, l: &mut link.Link, parts: &mut [resource.Part], ciphertext: &[u8], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if resource.ended(u.state) { return Ok(0) }
+    if !str.eq(&u.id, &l.id) || l.mtu != u.mtu { return Err(Error.Route) }
+    if !transfer_live(l) {
+        u.state = resource.State.Failed
+        return Ok(0)
+    }
+    if now_ms < u.due { return Ok(0) }
+    if u.state == resource.State.Queued || (u.state == resource.State.Advertised && u.retries < resource.ADV_RETRIES) {
+        if parts.len() < u.tx.ad.count || ciphertext.len() < u.tx.ad.size { return Err(Error.ShortBuffer) }
+        let n = advertise_resource(l, &u.tx.ad, now_ms, out)?
+        if u.state == resource.State.Advertised { u.retries += 1 }
+        u.state = resource.State.Advertised
+        u.advertised = now_ms
+        u.due = transfer_deadline(now_ms, 6 * u.rtt + 1000)
+        return Ok(n)
+    }
+    if u.state == resource.State.Transferring && (u.cursor < u.pending.indices.len() || u.pending.page.is_some()) {
+        return send_requested(u, l, parts, ciphertext, now_ms, out)
+    }
+    if u.state == resource.State.AwaitingProof && u.retries < resource.PROOF_RETRIES {
+        let proof = packet.new(packet.PROOF, packet.LINK, l.id, packet.RESOURCE_PRF, &u.expected)
+        let n = match transport.cache_request(&proof, out) {
+            Ok(n) => n, Err(_) => return Err(Error.ShortBuffer),
+        }
+        u.retries += 1
+        u.due = transfer_deadline(now_ms, 3 * u.rtt + 10000)
+        return Ok(n)
+    }
+    let n = abort_upload(u, l, now_ms, out)?
+    u.state = resource.State.TimedOut
+    Ok(n)
+}
+
+// Prepare the first segment of an in-memory object. Supply the entire
+// original object again to advance_upload after each confirmed segment.
+pub fn start_upload(l: &mut link.Link, data: &[u8], compress: bool, now_ms: u64, ciphertext: &mut [u8], parts: &mut [resource.Part]) -> Result<Upload, Error> {
+    let first = &data[..data.len().min(resource.MAX_SEGMENT)]
+    var tx = prepare_resource(l, first, compress, now_ms, ciphertext, parts)?
+    if first.len() < data.len() {
+        let hash = tx.ad.hash
+        if resource.split(&mut tx.ad, data.len() as u64, 1, &hash).is_err() { return Err(Error.Invalid) }
+    }
+    upload(l, &tx, first)
+}
+
+// Return false at the end. The previous proof must verify before the
+// ciphertext and part buffers can be reused for a new segment.
+pub fn advance_upload(u: &mut Upload, l: &mut link.Link, data: &[u8], compress: bool, now_ms: u64, ciphertext: &mut [u8], parts: &mut [resource.Part]) -> Result<bool, Error> {
+    if !str.eq(&u.id, &l.id) || l.mtu != u.mtu { return Err(Error.Route) }
+    let prev = u.tx.ad
+    if u.state != resource.State.Complete || prev.data_size != data.len() as u64 { return Err(Error.Invalid) }
+    if prev.segment == prev.segments { return Ok(false) }
+    let start = prev.segment as usize * resource.MAX_SEGMENT
+    let chunk = &data[start..start + (data.len() - start).min(resource.MAX_SEGMENT)]
+    var tx = prepare_resource(l, chunk, compress, now_ms, ciphertext, parts)?
+    tx.ad.flags |= prev.flags & (resource.APP | resource.REQUEST | resource.RESPONSE | resource.METADATA)
+    tx.ad.request_id = prev.request_id
+    if resource.split(&mut tx.ad, prev.data_size, prev.segment + 1, &prev.original).is_err() { return Err(Error.Invalid) }
+    let next = upload(l, &tx, chunk)?
+    u = next
+    Ok(true)
+}

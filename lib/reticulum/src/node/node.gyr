@@ -1,0 +1,189 @@
+// A cooperative Reticulum transport. No handles, tasks, timers or hidden
+// shared state. Interface numbers index the caller's own adapter table.
+use reticulum.packet
+use reticulum.transport
+use reticulum.stamp
+use std.str
+
+pub const INTERFACES: usize = 16
+pub enum Mode { Full, PointToPoint, AccessPoint, Roaming, Boundary, Gateway, Internal }
+pub enum Error { Invalid, Offline, Full, ShortBuffer, InvalidProof, Duplicate, Blocked, NoRoute }
+pub enum Kind { Packet, Learned, Expired, Timeout, Tunnel, Restored, Refresh }
+
+pub struct Event {
+    pub kind: Kind,
+    pub interface_id: usize,
+    pub destination: [u8; 16],
+    pub raw: [u8; ..500],
+}
+
+pub struct Interface {
+    pub mode: Mode,
+    pub bitrate: u32,
+    pub gravity: i32,
+    pub announce_percent: u8,
+    pub announce_interval_ms: u64,
+    pub request_interval_ms: u64,
+    pub recursive: bool,
+    pub shared_medium: bool,
+    pub from_internal: bool,
+    pub to_internal: bool,
+    pub destination_cost: u16,
+    pub path_cost: u16,
+    pub tunnels: bool,
+}
+
+pub fn interface(mode: Mode, bitrate: u32) -> Interface {
+    Interface {
+        mode: mode, bitrate: bitrate, gravity: 0, announce_percent: 2,
+        announce_interval_ms: 0, request_interval_ms: 0,
+        recursive: mode == Mode.AccessPoint || mode == Mode.Roaming || mode == Mode.Boundary ||
+            mode == Mode.Gateway || mode == Mode.Internal,
+        shared_medium: false, from_internal: true, to_internal: false,
+        destination_cost: stamp.DESTINATION_COST, path_cost: stamp.PATH_COST, tunnels: false,
+    }
+}
+
+struct Port {
+    config: Interface,
+    next_announce: u64,
+    next_request: u64,
+    tunnel: Option<[u8; 32]>,
+    remote: Option<[u8; 16]>,
+}
+
+struct Local {
+    destination: [u8; 16],
+    raw: [u8; ..500],
+    refresh: u64,
+}
+
+struct Query {
+    destination: [u8; 16],
+    tag: [u8; 16],
+    proof: [u8; 14],
+    waiters: u16,
+    cost: u16,
+    started: bool,
+    expires: u64,
+}
+
+struct Cached {
+    raw: [u8; ..500],
+    expires: u64,
+}
+
+struct Ban { hash: [u8; 16], until: u64 }
+
+enum Traffic { Data, Request, Response, Announce, Publish }
+
+struct Pending {
+    mask: u16,
+    retry_mask: u16,
+    retry_due: u64,
+    heard: u8,
+    due: u64,
+    expires: u64,
+    traffic: Traffic,
+    raw: [u8; ..500],
+}
+
+pub struct Node<N: usize> {
+    id: [u8; 16],
+    forwarding: bool,
+    ports: [Option<Port>; INTERFACES],
+    routes: [Option<transport.Path>; N],
+    ratchets: [Option<transport.PeerRatchet>; N],
+    tunnels: [Option<[u8; 32]>; N],
+    allowed_at: [u64; N],
+    reverse: [Option<transport.Reverse>; N],
+    seen: [Option<transport.Seen>; N],
+    local: [Option<Local>; N],
+    queries: [Option<Query>; N],
+    cursor: usize,
+    cache: [Option<Cached>; N],
+    bans: [Option<Ban>; N],
+    events: [Option<Event>; N],
+    count: usize,
+    pending: [Option<Pending>; N],
+    queued: usize,
+}
+
+pub fn new<N: usize>(id: &[u8; 16], forwarding: bool) -> Node<N> {
+    let own: [u8; 16] = id
+    Node<N> {
+        id: own, forwarding: forwarding, ports: [None; INTERFACES],
+        routes: [None; N], ratchets: [None; N], tunnels: [None; N], allowed_at: [0; N],
+        reverse: [None; N], seen: [None; N], local: [None; N],
+        queries: [None; N], cursor: 0, cache: [None; N], bans: [None; N],
+        events: [None; N], count: 0, pending: [None; N], queued: 0,
+    }
+}
+
+fn after(now: u64, interval: u64) -> u64 {
+    let limit: u64 = 0xffffffffffffffff
+    now + interval.min(limit - now)
+}
+
+fn bit(index: usize) -> u16 { 1 << index }
+
+pub fn attach<N: usize>(n: &mut Node<N>, id: usize, config: &Interface) -> Result<(), Error> {
+    if id >= INTERFACES || config.bitrate == 0 || config.announce_percent > 100 ||
+        config.destination_cost > stamp.MAX_COST || config.path_cost > stamp.MAX_COST { return Err(Error.Invalid) }
+    if n.ports[id].is_some() { return Err(Error.Duplicate) }
+    let copy: Interface = config
+    n.ports[id] = Some(Port { config: copy, next_announce: 0, next_request: 0, tunnel: None, remote: None })
+    Ok(())
+}
+
+fn mask<N: usize>(n: &Node<N>) -> u16 {
+    var result: u16 = 0
+    for i in 0..INTERFACES { if n.ports[i].is_some() { result |= bit(i) } }
+    result
+}
+
+fn owned(data: &[u8]) -> [u8; ..500] {
+    var raw: [u8; ..500] = []
+    for b in data { raw.push(b) }
+    raw
+}
+
+fn emit<N: usize>(n: &mut Node<N>, kind: Kind, id: usize, dst: &[u8; 16], data: &[u8]) -> Result<(), Error> {
+    if n.count == N { return Err(Error.Full) }
+    let dest: [u8; 16] = dst
+    n.events[n.count] = Some(Event { kind: kind, interface_id: id, destination: dest, raw: owned(data) })
+    n.count += 1
+    Ok(())
+}
+
+pub fn next_event<N: usize>(n: &mut Node<N>) -> Option<Event> {
+    if n.count == 0 { return None }
+    let event = n.events[0]
+    n.count -= 1
+    for i in 0..n.count { n.events[i] = n.events[i + 1] }
+    n.events[n.count] = None
+    event
+}
+
+// Keep tunnel routes dormant when the binding is absent. A newly
+// attached interface reusing the same slot must authenticate first.
+pub fn lookup<N: usize>(n: &Node<N>, dst: &[u8; 16], now: u64) -> Option<transport.Path> {
+    let index = match transport.lookup(&n.routes, dst, now) { Some(i) => i, None => return None }
+    var path = n.routes[index].unwrap()
+    let port = match n.ports[path.interface_id] { Some(p) => p, None => return None }
+    if let Some(bound) = n.tunnels[index] {
+        let active = match port.tunnel { Some(v) => v, None => return None }
+        if !str.eq(&bound, &active) { return None }
+    }
+    transport.recall_ratchet(&n.ratchets, &mut path, now)
+    Some(path)
+}
+
+fn blocked<N: usize>(n: &Node<N>, hash: &[u8; 16], now: u64) -> bool {
+    for i in 0..N {
+        if let Some(b) = n.bans[i] {
+            if b.until > now && str.eq(&b.hash, hash) { return true }
+        }
+    }
+    false
+}

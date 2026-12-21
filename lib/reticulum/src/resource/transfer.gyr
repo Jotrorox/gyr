@@ -1,0 +1,158 @@
+use std.bytes
+use std.str
+use reticulum.msgpack
+
+const NORMAL: u8 = 0
+const EXHAUSTED: u8 = 0xff
+const DEFERRED: u8 = 0xfe
+
+pub struct Request { pub indices: [usize; ..75], pub page: Option<usize> }
+
+fn load_page(rx: &mut Receiver, parts: &mut [Part], page: usize, hashes: &[u8]) -> Result<(), Error> {
+    if parts.len() < rx.ad.count { return Err(Error.Short) }
+    if page > (rx.ad.count - 1) / PAGE { return Err(Error.Unexpected) }
+    let at = page * PAGE
+    let n = PAGE.min(rx.ad.count - at)
+    if at > rx.known || hashes.len() != n * 4 { return Err(Error.Malformed) }
+    // A repeated update must never erase the receive bitmap.
+    if at < rx.known {
+        for i in 0..n {
+            if bytes.get_u32be(hashes, i * 4) != parts[at + i].hash { return Err(Error.Unexpected) }
+        }
+        return Ok(())
+    }
+    for i in 0..n { insert(parts, at + i, bytes.get_u32be(hashes, i * 4))? }
+    rx.known += n
+    Ok(())
+}
+
+pub fn accept(ad: &Advertisement, sdu: usize, parts: &mut [Part]) -> Result<Receiver, Error> {
+    let count = part_count(ad.size, sdu)?
+    if !valid(ad) || count != ad.count { return Err(Error.Malformed) }
+    if count > parts.len() { return Err(Error.Short) }
+    var rx = Receiver { ad: ad, sdu: sdu, known: 0, first: 0, received: 0 }
+    if ad.initial.len() > 0 { load_page(&mut rx, parts, 0, &ad.initial)? }
+    Ok(rx)
+}
+
+pub fn received(rx: &Receiver) -> usize { rx.received }
+pub fn complete(rx: &Receiver) -> bool { rx.received == rx.ad.count }
+
+// Start at the first missing part. A repeated call after loss requests only
+// outstanding parts and can also recover a lost page of the map.
+pub fn request(rx: &Receiver, parts: &[Part], window: usize, out: &mut [u8]) -> Result<usize, Error> {
+    if window == 0 || window > MAX_WINDOW || complete(rx) { return Err(Error.Unexpected) }
+    if parts.len() < rx.ad.count || out.len() < 33 { return Err(Error.Short) }
+    let end = (rx.first + window).min(rx.ad.count)
+    var w = bytes.writer(out)
+    if rx.known == 0 {
+        w.write_u8(DEFERRED).unwrap()
+    } else if end > rx.known {
+        if out.len() < 37 { return Err(Error.Short) }
+        w.write_u8(EXHAUSTED).unwrap()
+        w.write_u32be(parts[rx.known - 1].hash).unwrap()
+    } else {
+        w.write_u8(NORMAL).unwrap()
+    }
+    w.write_bytes(&rx.ad.hash).unwrap()
+    for i in rx.first..end.min(rx.known) {
+        if !parts[i].received && w.write_u32be(parts[i].hash).is_err() { return Err(Error.Short) }
+    }
+    Ok(w.written().len())
+}
+
+fn locate(tx: &Sender, parts: &[Part], hash: u32) -> Result<usize, Error> {
+    for i in tx.lower..tx.ad.count.min(tx.lower + GUARD) {
+        if parts[i].hash == hash { return Ok(i) }
+    }
+    Err(Error.Unexpected)
+}
+
+// Validate the whole request before advancing the sender's search window.
+// Send the indicated RESOURCE parts and, when requested, one RESOURCE_HMU.
+pub fn requested(tx: &mut Sender, parts: &[Part], data: &[u8]) -> Result<Request, Error> {
+    if !valid(&tx.ad) || tx.ad.count > parts.len() || data.len() < 33 { return Err(Error.Malformed) }
+    let mode = data[0]
+    let at: usize = if mode == EXHAUSTED { 5 } else { 1 }
+    if data.len() < at + 32 || !str.eq(&data[at..at + 32], &tx.ad.hash) { return Err(Error.Unexpected) }
+    let n = data.len() - at - 32
+    if n % 4 != 0 || n / 4 > MAX_WINDOW { return Err(Error.Malformed) }
+    var req = Request { indices: [], page: None }
+    var lower = tx.lower
+    match mode {
+        DEFERRED => {
+            if n != 0 || tx.lower != 0 { return Err(Error.Unexpected) }
+            req.page = Some(0)
+        }
+        EXHAUSTED => {
+            let next = 1 + locate(tx, parts, bytes.get_u32be(data, 1))?
+            if next % PAGE != 0 || next >= tx.ad.count { return Err(Error.Unexpected) }
+            req.page = Some(next / PAGE)
+            lower = lower.max(next - next.min(MAX_WINDOW + 1))
+        }
+        NORMAL => { if n == 0 { return Err(Error.Malformed) } }
+        _ => return Err(Error.Malformed),
+    }
+    for j in 0..n / 4 {
+        let i = locate(tx, parts, bytes.get_u32be(data, at + 32 + j * 4))?
+        for previous in &req.indices { if previous == i { return Err(Error.Malformed) } }
+        req.indices.push(i)
+    }
+    tx.lower = lower
+    Ok(req)
+}
+
+pub fn update(ad: &Advertisement, parts: &[Part], page: usize, out: &mut [u8]) -> Result<usize, Error> {
+    if !valid(ad) || ad.count > parts.len() || page > (ad.count - 1) / PAGE { return Err(Error.Unexpected) }
+    let at = page * PAGE
+    let n = PAGE.min(ad.count - at)
+    var hashes: [u8; 296] = [0; 296]
+    for i in 0..n { bytes.set_u32be(&mut hashes, 4 * i, parts[at + i].hash) }
+    var w = bytes.writer(out)
+    if w.write_bytes(&ad.hash).is_err() || w.write_u8(0x92).is_err() ||
+        msgpack.write_uint(&mut w, page as u64).is_err() ||
+        msgpack.write_bin(&mut w, &hashes[0..4 * n]).is_err() { return Err(Error.Short) }
+    Ok(w.written().len())
+}
+
+pub fn receive_update(rx: &mut Receiver, parts: &mut [Part], data: &[u8]) -> Result<(), Error> {
+    if data.len() < 34 || data[32] != 0x92 || !str.eq(&data[0..32], &rx.ad.hash) { return Err(Error.Unexpected) }
+    var r = bytes.reader(&data[33..data.len()])
+    let page = match bounded(&mut r, MAX_TRANSFER as u64) { Ok(v) => v, Err(_) => return Err(Error.Malformed) }
+    let hashes = match msgpack.read_bin(&mut r) { Ok(v) => v, Err(_) => return Err(Error.Malformed) }
+    if !r.is_done() { return Err(Error.Malformed) }
+    load_page(rx, parts, page, hashes)
+}
+
+// Parts have no explicit resource ID. False means this packet did not advance
+// this transfer. Never deliver out before authenticating the complete token.
+pub fn receive_part(rx: &mut Receiver, parts: &mut [Part], data: &[u8], out: &mut [u8]) -> Result<bool, Error> {
+    if parts.len() < rx.ad.count || out.len() < rx.ad.size { return Err(Error.Short) }
+    if data.len() == 0 || data.len() > rx.sdu { return Err(Error.Malformed) }
+    let h = map_hash(data, &rx.ad.salt)
+    for i in rx.first..rx.known.min(rx.first + MAX_WINDOW) {
+        if parts[i].hash != h || parts[i].received { continue }
+        let at = i * rx.sdu
+        if data.len() != rx.sdu.min(rx.ad.size - at) { return Err(Error.Malformed) }
+        for j in 0..data.len() { out[at + j] = data[j] }
+        parts[i].received = true
+        rx.received += 1
+        while rx.first < rx.known && parts[rx.first].received { rx.first += 1 }
+        return Ok(true)
+    }
+    Ok(false)
+}
+
+// Useful for event loops that need to know how many RESOURCE packets and
+// whether a map update should arrive before requesting the next window.
+pub struct Batch {
+    pub length: usize,
+    pub count: usize,
+    pub needs_map: bool,
+}
+
+pub fn batch(rx: &Receiver, parts: &[Part], window: usize, out: &mut [u8]) -> Result<Batch, Error> {
+    let n = request(rx, parts, window, out)?
+    let offset: usize = if out[0] == EXHAUSTED { 37 } else { 33 }
+    Ok(Batch { length: n, count: (n - offset) / 4, needs_map: out[0] != NORMAL })
+}

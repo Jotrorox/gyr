@@ -1,0 +1,101 @@
+use reticulum
+use reticulum.link
+use reticulum.resource
+use reticulum.packet
+use reticulum.sessions
+use std.str
+
+#[test]
+fn concurrent_sessions() {
+    var a = sessions.new<2, 4>()
+    var b = sessions.new<2, 4>()
+    var wire: [u8; 500] = [0; 500]
+    var reply: [u8; 500] = [0; 500]
+    var replay: [u8; 86] = [0; 86]
+    let n = sample(&mut wire)
+    var path = reticulum.discover(&wire[..n], 2, 999999).unwrap()
+    path.link_cost = 0
+    let secret = fixture_secret()
+    for i in 0..2 {
+        let start = sessions.connect(&mut a, &path, 1000, 10000, 1, 0, &mut wire).unwrap().unwrap()
+        assert(start.index == i && start.length == 86)
+        if i == 0 { for j in 0..86 { replay[j] = wire[j] } }
+        let request = packet.decode(&wire[..start.length]).unwrap()
+        let proof = sessions.accept(&mut b, &secret, "sample.inbox", 4, &request, 500, 0, 5, &mut reply).unwrap()
+        let p = packet.decode(&reply[..proof.length]).unwrap()
+        assert(sessions.receive(&mut a, 3, &p, 10, &mut wire).is_err())
+        let rtt = sessions.receive(&mut a, 2, &p, 10, &mut wire).unwrap()
+        assert(rtt.index == i && rtt.kind == sessions.Kind.Established)
+        let ack = packet.decode(&wire[..rtt.length]).unwrap()
+        let active = sessions.receive(&mut b, 4, &ack, 15, &mut reply).unwrap()
+        assert(active.index == i && active.length == 0 && active.kind == sessions.Kind.Established)
+        assert(a.slots[i].connection.mtu == 500)
+    }
+    assert(sessions.connect(&mut a, &path, 500, 0, 1, 100, &mut wire).is_err())
+    parallel_transfers(&mut a, &mut b)
+    for i in 0..2 {
+        let ping = sessions.tick(&mut a, 5100, &mut wire).unwrap().unwrap()
+        assert(ping.index == i && ping.length == 20)
+        let p = packet.decode(&wire[..ping.length]).unwrap()
+        let pong = sessions.receive(&mut b, 4, &p, 5101, &mut reply).unwrap()
+        assert(pong.index == i && pong.length == 20)
+        let q = packet.decode(&reply[..pong.length]).unwrap()
+        assert(sessions.receive(&mut a, 2, &q, 5102, &mut wire).unwrap().length == 0)
+    }
+    assert(sessions.tick(&mut a, 5103, &mut wire).unwrap().is_none())
+    assert(sessions.close(&mut a, 0, &mut wire[..15]).is_err())
+    let close = sessions.close(&mut a, 0, &mut wire).unwrap()
+    let p = packet.decode(&wire[..close.length]).unwrap()
+    assert(sessions.receive(&mut b, 4, &p, 6100, &mut reply).unwrap().kind == sessions.Kind.Closed)
+    assert(sessions.accept(&mut b, &secret, "sample.inbox", 4, &packet.decode(&replay).unwrap(), 500, 0, 6200, &mut reply).is_err())
+    assert(sessions.tick(&mut a, 60000, &mut wire).unwrap().unwrap().kind == sessions.Kind.TimedOut)
+    assert(a.slots[1].connection.state == link.State.Closed)
+    let retry = sessions.connect(&mut a, &path, 500, 0, 1, 61000, &mut wire).unwrap().unwrap()
+    assert(retry.index == 0)
+    assert(sessions.tick(&mut a, 72999, &mut wire).unwrap().is_none())
+    assert(sessions.tick(&mut a, 73000, &mut wire).unwrap().unwrap().kind == sessions.Kind.TimedOut)
+}
+
+// Interleave two independent transfers. A packet received on one link
+// must never count towards the other receiver's progress.
+fn parallel_transfers(a: &mut sessions.Pool<2, 4>, b: &mut sessions.Pool<2, 4>) {
+    var tx = [[resource.EMPTY; 3]; 2]
+    var rx = [[resource.EMPTY; 3]; 2]
+    var encrypted: [[u8; 1024]; 2] = [[0; 1024]; 2]
+    var received: [[u8; 1024]; 2] = [[0; 1024]; 2]
+    var uploads: [reticulum.Upload; ..2] = []
+    var downloads: [reticulum.Download; ..2] = []
+    var wire: [u8; 500] = [0; 500]
+    var scratch: [u8; 940] = [0; 940]
+    for i in 0..2 {
+        let c = &mut a.slots[i].connection
+        let s = &mut b.slots[i].connection
+        let data = [i as u8; 930]
+        var u = reticulum.start_upload(c, &data, false, 50, &mut encrypted[i], &mut tx[i]).unwrap()
+        let n = reticulum.next_upload(&mut u, c, &mut tx[i], &encrypted[i], 50, &mut wire).unwrap()
+        let ad = reticulum.read_offer(s, &packet.decode(&wire[..n]).unwrap(), 60).unwrap()
+        var d = reticulum.download(s, &ad, &mut rx[i]).unwrap()
+        let q = reticulum.next_download(&mut d, s, &rx[i], &received[i], &mut scratch, 65, &mut wire).unwrap()
+        assert(reticulum.upload_input(&mut u, c, &tx[i], &packet.decode(&wire[..q.length]).unwrap(), 70).unwrap())
+        uploads.push(u)
+        downloads.push(d)
+    }
+    for j in 0..3 {
+        for i in 0..2 {
+            let time = 80 + j as u64
+            let n = reticulum.next_upload(&mut uploads[i], &mut a.slots[i].connection, &mut tx[i], &encrypted[i], time, &mut wire).unwrap()
+            let p = packet.decode(&wire[..n]).unwrap()
+            let other = 1 - i
+            assert(!reticulum.download_input(&mut downloads[other], &mut b.slots[other].connection, &mut rx[other], &mut received[other], &p, time).unwrap())
+            assert(reticulum.download_input(&mut downloads[i], &mut b.slots[i].connection, &mut rx[i], &mut received[i], &p, time).unwrap())
+        }
+    }
+    for i in 0..2 {
+        let result = reticulum.next_download(&mut downloads[i], &mut b.slots[i].connection, &rx[i], &received[i], &mut scratch, 90, &mut wire).unwrap()
+        let expected = [i as u8; 930]
+        assert(str.eq(result.data.unwrap(), &expected))
+        let proof = packet.decode(&wire[..result.length]).unwrap()
+        assert(reticulum.upload_input(&mut uploads[i], &mut a.slots[i].connection, &tx[i], &proof, 95).unwrap())
+        assert(uploads[i].state == resource.State.Complete)
+    }
+}

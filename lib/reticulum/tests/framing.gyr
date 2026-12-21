@@ -1,0 +1,22 @@
+use reticulum.framing
+use std.str
+
+#[test]
+fn stream_frames() {
+    let raw: [u8; 5] = [0, 0x7d, 0x7e, 0xc0, 0xdb]
+    let hdlc: [u8; 9] = [0x7e, 0, 0x7d, 0x5d, 0x7d, 0x5e, 0xc0, 0xdb, 0x7e]
+    let kiss: [u8; 10] = [0xc0, 0, 0, 0x7d, 0x7e, 0xdb, 0xdc, 0xdb, 0xdd, 0xc0]
+    var out: [u8; 10] = [0; 10]
+    assert(framing.encode_hdlc(&raw, &mut out).unwrap() == 9 && str.eq(&out[0..9], &hdlc))
+    assert(framing.encode_kiss(&raw, &mut out).unwrap() == 10 && str.eq(&out, &kiss))
+    var d = framing.kiss()
+    var data: [u8; 5] = [0; 5]
+    for i in 0..9 { assert(framing.feed(&mut d, kiss[i], &mut data).unwrap() == 0) }
+    assert(framing.feed(&mut d, 0xc0, &mut data).unwrap() == 5 && str.eq(&data, &raw))
+    var s = framing.hdlc()
+    let broken: [u8; 7] = [0x7e, 1, 2, 3, 4, 5, 6]
+    for i in 0..6 { framing.feed(&mut s, broken[i], &mut data).unwrap() }
+    assert(framing.feed(&mut s, 6, &mut data).is_err())
+    for i in 0..8 { assert(framing.feed(&mut s, hdlc[i], &mut data).unwrap() == 0) }
+    assert(framing.feed(&mut s, 0x7e, &mut data).unwrap() == 5 && str.eq(&data, &raw))
+}

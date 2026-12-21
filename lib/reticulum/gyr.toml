@@ -1,0 +1,6 @@
+[package]
+name = "reticulum"
+description = "Transport-independent Reticulum protocol"
+version = "0.1.0"
+tier = 1
+device_test = "core.gyr"

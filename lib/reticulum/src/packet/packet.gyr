@@ -1,0 +1,143 @@
+// A packet borrows its payload. The interface access code (IFAC), when
+// configured, is removed before decoding and applied after encoding.
+use std.crypto.sha256
+
+pub const MTU: usize = 500
+pub const MDU: usize = 464
+pub const ENCRYPTED_MDU: usize = 383
+pub const HEADER_1: usize = 19
+pub const HEADER_2: usize = 35
+// Only direct deliveries can use the space otherwise reserved for relay IDs.
+pub const DIRECT_MDU: usize = MTU - HEADER_1
+pub const DIRECT_ENCRYPTED_MDU: usize = ((DIRECT_MDU - 80) / 16) * 16 - 1
+pub const MAX_HOPS: u8 = 128
+
+pub const SINGLE: u8 = 0
+pub const GROUP: u8 = 1
+pub const PLAIN: u8 = 2
+pub const LINK: u8 = 3
+
+pub const DATA: u8 = 0
+pub const ANNOUNCE: u8 = 1
+pub const LINKREQUEST: u8 = 2
+pub const PROOF: u8 = 3
+
+pub const NONE: u8 = 0
+pub const RESOURCE: u8 = 1
+pub const RESOURCE_ADV: u8 = 2
+pub const RESOURCE_REQ: u8 = 3
+pub const RESOURCE_HMU: u8 = 4
+pub const RESOURCE_PRF: u8 = 5
+pub const RESOURCE_ICL: u8 = 6
+pub const RESOURCE_RCL: u8 = 7
+pub const CACHE_REQUEST: u8 = 8
+pub const REQUEST: u8 = 9
+pub const RESPONSE: u8 = 10
+pub const PATH_RESPONSE: u8 = 11
+pub const COMMAND: u8 = 12
+pub const COMMAND_STATUS: u8 = 13
+pub const CHANNEL: u8 = 14
+pub const KEEPALIVE: u8 = 0xfa
+pub const LINKIDENTIFY: u8 = 0xfb
+pub const LINKCLOSE: u8 = 0xfc
+pub const LINKPROOF: u8 = 0xfd
+pub const LRRTT: u8 = 0xfe
+pub const LRPROOF: u8 = 0xff
+
+pub enum Error { Invalid, TooLarge, NoRoom, AccessCode, HopLimit }
+
+pub struct Packet {
+    pub kind: u8,
+    pub destination_type: u8,
+    pub destination: [u8; 16],
+    pub context: u8,
+    pub context_flag: bool,
+    pub hops: u8,
+    pub via: Option<[u8; 16]>,
+    pub data: &[u8],
+}
+
+pub fn new(kind: u8, destination_type: u8, destination: [u8; 16], context: u8, data: &[u8]) -> Packet {
+    Packet { kind: kind, destination_type: destination_type, destination: destination,
+        context: context, context_flag: false, hops: 0, via: None, data: data }
+}
+
+fn check(p: &Packet, mtu: usize) -> Result<usize, Error> {
+    if p.kind > 3 || p.destination_type > 3 || p.data.len() == 0 { return Err(Error.Invalid) }
+    if p.hops >= MAX_HOPS { return Err(Error.HopLimit) }
+    let size: usize = if p.via.is_some() { HEADER_2 } else { HEADER_1 }
+    if mtu < size || p.data.len() > mtu - size { return Err(Error.TooLarge) }
+    if p.kind == ANNOUNCE {
+        if p.destination_type != SINGLE { return Err(Error.Invalid) }
+        if p.data.len() > MTU - HEADER_2 { return Err(Error.TooLarge) }
+    }
+    Ok(size)
+}
+
+pub fn decode(raw: &[u8]) -> Result<Packet, Error> { decode_mtu(raw, MTU) }
+
+pub fn decode_mtu(raw: &[u8], mtu: usize) -> Result<Packet, Error> {
+    if raw.len() < HEADER_1 { return Err(Error.Invalid) }
+    let flags = raw[0]
+    if (flags & 0x80) != 0 { return Err(Error.AccessCode) }
+    let routed = (flags & 0x40) != 0
+    if routed != ((flags & 0x10) != 0) { return Err(Error.Invalid) }
+    let size: usize = if routed { HEADER_2 } else { HEADER_1 }
+    if raw.len() <= size { return Err(Error.Invalid) }
+    var dst: [u8; 16] = [0; 16]
+    for i in 0..16 { dst[i] = raw[size - 17 + i] }
+    var p = new(flags & 3, (flags >> 2) & 3, dst, raw[size - 1], &raw[size..raw.len()])
+    p.hops = raw[1]
+    p.context_flag = (flags & 32) != 0
+    if routed {
+        var id: [u8; 16] = [0; 16]
+        for i in 0..16 { id[i] = raw[i + 2] }
+        p.via = Some(id)
+    }
+    check(&p, mtu)?
+    Ok(p)
+}
+
+pub fn encode(p: &Packet, out: &mut [u8]) -> Result<usize, Error> { encode_mtu(p, MTU, out) }
+
+pub fn encode_mtu(p: &Packet, mtu: usize, out: &mut [u8]) -> Result<usize, Error> {
+    let size = encode_header(p, mtu, out)?
+    if out.len() < size + p.data.len() { return Err(Error.NoRoom) }
+    for i in 0..p.data.len() { out[size + i] = p.data[i] }
+    Ok(size + p.data.len())
+}
+
+// For scatter/gather writes or payloads already sealed into the datagram.
+pub fn encode_header(p: &Packet, mtu: usize, out: &mut [u8]) -> Result<usize, Error> {
+    let size = check(p, mtu)?
+    if out.len() < size { return Err(Error.NoRoom) }
+    out[0] = (p.destination_type << 2) | p.kind
+    if p.context_flag { out[0] = out[0] | 32 }
+    out[1] = p.hops
+    if let Some(id) = p.via {
+        out[0] = out[0] | 0x50
+        for i in 0..16 { out[2 + i] = id[i] }
+    }
+    for i in 0..16 { out[size - 17 + i] = p.destination[i] }
+    out[size - 1] = p.context
+    Ok(size)
+}
+
+// Only the low four flag bits, destination, context and wire payload
+// identify a packet. Forwarding and interface framing leave this intact.
+pub fn hash(p: &Packet) -> [u8; 32] {
+    var h = sha256.new()
+    let flags: [u8; 1] = [(p.destination_type << 2) | p.kind]
+    let context: [u8; 1] = [p.context]
+    sha256.update(&mut h, &flags)
+    sha256.update(&mut h, &p.destination)
+    sha256.update(&mut h, &context)
+    sha256.update(&mut h, p.data)
+    sha256.finish(&mut h)
+}
+
+pub fn truncate(digest: &[u8; 32]) -> [u8; 16] {
+    var id: [u8; 16] = [0; 16]
+    for i in 0..16 { id[i] = digest[i] }
+    id
+}

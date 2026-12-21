@@ -1,0 +1,54 @@
+use reticulum.transport
+use reticulum.msgpack
+use std.bytes
+
+// Timestamps provided to the management protocol are Unix seconds.
+// Path.expires itself is in the caller's monotonic clock domain.
+pub fn path_row(path: &transport.Path, port: &[u8], port_hash: &[u8; 32],
+    learned: f64, expires: f64, used: Option<f64>, out: &mut [u8]) -> Result<Row, bytes.Error> {
+    var w = bytes.writer(out)
+    w.write_bytes(b"\x8b\xa4hash")?
+    msgpack.write_bin(&mut w, &path.destination)?
+    w.write_bytes(b"\xa9timestamp")?
+    timestamp(&mut w, learned)?
+    w.write_bytes(b"\xa3via")?
+    msgpack.write_bin(&mut w, &path.next_hop)?
+    w.write_bytes(b"\xa4hops")?
+    msgpack.write_uint(&mut w, path.hops as u64)?
+    w.write_bytes(b"\xa7expires")?
+    timestamp(&mut w, expires)?
+    w.write_bytes(b"\xa5value")?
+    if let Some(value) = transport.destination_value(path) {
+        timestamp(&mut w, value as f64 / 256.0)?
+    } else { w.write_u8(0xc0)? }
+    w.write_bytes(b"\xa4used")?
+    if let Some(t) = used { timestamp(&mut w, t)? } else { w.write_u8(0xc0)? }
+    w.write_bytes(b"\xa7lr_cost")?
+    timestamp(&mut w, path.link_cost as f64 / 256.0)?
+    w.write_bytes(b"\xa9interface")?
+    msgpack.write_text(&mut w, port)?
+    w.write_bytes(b"\xaeinterface_hash")?
+    msgpack.write_bin(&mut w, port_hash)?
+    w.write_bytes(b"\xa5state")?
+    w.write_u8(if path.unresponsive { 1 } else if used.is_some() { 2 } else { 0 })?
+    Ok(Row { hash: path.destination, hops: path.hops, data: w.written() })
+}
+
+pub fn rate_row(hash: &[u8; 16], heard: &[f64], violations: u64,
+    blocked_until: f64, out: &mut [u8]) -> Result<Row, bytes.Error> {
+    if heard.len() == 0 { return Err(bytes.Error.Length) }
+    var w = bytes.writer(out)
+    w.write_bytes(b"\x85\xa4hash")?
+    msgpack.write_bin(&mut w, hash)?
+    w.write_bytes(b"\xa4last")?
+    timestamp(&mut w, heard[heard.len() - 1])?
+    w.write_bytes(b"\xaatimestamps")?
+    msgpack.write_count(&mut w, false, heard.len())?
+    for t in heard { timestamp(&mut w, t)? }
+    w.write_bytes(b"\xafrate_violations")?
+    msgpack.write_uint(&mut w, violations)?
+    w.write_bytes(b"\xadblocked_until")?
+    timestamp(&mut w, blocked_until)?
+    let id: [u8; 16] = hash
+    Ok(Row { hash: id, hops: 0, data: w.written() })
+}

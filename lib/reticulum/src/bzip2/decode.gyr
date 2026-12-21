@@ -1,0 +1,245 @@
+// Reticulum's compressed payloads use Python bz2 (BZip2, BZh1 through
+// BZh9). The caller sets the decompression limit with its output buffer.
+pub enum Error { Invalid, ShortBuffer }
+
+// BZip2 uses the MSB-first CRC-32 polynomial with no reflection.
+fn crc_update(crc: u32, b: u8) -> u32 {
+    var value = crc ^ ((b as u32) << 24)
+    for _ in 0..8 {
+        if value & 0x80000000 != 0 { value = (value << 1) ^ 0x04c11db7 } else { value = value << 1 }
+    }
+    value
+}
+
+fn crc_combine(combined: u32, block: u32) -> u32 {
+    ((combined << 1) | (combined >> 31)) ^ block
+}
+
+struct BitInput {
+    src: &[u8],
+    pos: usize,
+    cache: u32,
+    left: u32,
+}
+
+// Bits are packed MSB first. Calls request at most 24 bits, so there is
+// always space for the last whole byte of lookahead.
+fn bits(r: &mut BitInput, n: u32) -> Result<u32, Error> {
+    while r.left < n {
+        if r.pos == r.src.len() { return Err(Error.Invalid) }
+        r.cache = (r.cache << 8) | r.src[r.pos] as u32
+        r.left += 8
+        r.pos += 1
+    }
+    r.left -= n
+    Ok((r.cache >> r.left) & ((1 << n) - 1))
+}
+
+fn read_crc(r: &mut BitInput) -> Result<u32, Error> {
+    let high = bits(r, 16)?
+    Ok((high << 16) | bits(r, 16)?)
+}
+
+fn move_front(list: &mut [u8], index: usize) -> u8 {
+    let value = list[index]
+    var i = index
+    while i != 0 {
+        list[i] = list[i - 1]
+        i -= 1
+    }
+    list[0] = value
+    value
+}
+
+// One canonical Huffman code per group. Codes of width w occupy the
+// interval [first[w], limit[w]) and map to consecutive symbol indices.
+struct Code {
+    first: [u32; 21],
+    limit: [u32; 21],
+    start: [u16; 21],
+    symbols: [u16; 258],
+    shortest: usize,
+}
+
+const NO_CODE: Code = Code { first: [0; 21], limit: [0; 21], start: [0; 21], symbols: [0; 258], shortest: 21 }
+
+fn read_code(r: &mut BitInput, code: &mut Code, size: usize) -> Result<(), Error> {
+    var widths: [u8; 258] = [0; 258]
+    var width = bits(r, 5)?
+    for i in 0..size {
+        if width == 0 || width > 20 { return Err(Error.Invalid) }
+        while bits(r, 1)? != 0 {
+            if bits(r, 1)? == 0 { width += 1 } else { width -= 1 }
+            if width == 0 || width > 20 { return Err(Error.Invalid) }
+        }
+        widths[i] = width as u8
+        code.shortest = code.shortest.min(width as usize)
+    }
+    var next: u32 = 0
+    var index: usize = 0
+    for w in 1..21 {
+        code.first[w] = next
+        code.start[w] = index as u16
+        for i in 0..size {
+            if widths[i] as usize != w { continue }
+            code.symbols[index] = i as u16
+            index += 1
+            next += 1
+        }
+        if next > (1 << w) { return Err(Error.Invalid) }
+        code.limit[w] = next
+        next <<= 1
+    }
+    Ok(())
+}
+
+fn read_symbol(r: &mut BitInput, code: &Code) -> Result<usize, Error> {
+    var value = bits(r, code.shortest as u32)?
+    for w in code.shortest..21 {
+        if value < code.limit[w] {
+            let at = code.start[w] as usize + (value - code.first[w]) as usize
+            return Ok(code.symbols[at] as usize)
+        }
+        if w < 20 { value = (value << 1) | bits(r, 1)? }
+    }
+    Err(Error.Invalid)
+}
+
+// Decode the sparse alphabet, selectors and code tables, then undo the
+// zero runs and move-to-front transform into the low byte of each word.
+fn read_column(r: &mut BitInput, maximum: usize, capacity: usize, column: &mut [u32; >..<]) -> Result<(), Error> {
+    var alphabet: [u8; 256] = [0; 256]
+    var used: usize = 0
+    let groups = bits(r, 16)?
+    for i in 0..16 {
+        if groups & (0x8000 >> i) == 0 { continue }
+        let mask = bits(r, 16)?
+        for j in 0..16 {
+            if mask & (0x8000 >> j) != 0 {
+                alphabet[used] = (16 * i + j) as u8
+                used += 1
+            }
+        }
+    }
+    if used == 0 { return Err(Error.Invalid) }
+    let count = bits(r, 3)? as usize
+    let n = bits(r, 15)? as usize
+    if count < 2 || count > 6 || n == 0 || n > 18002 { return Err(Error.Invalid) }
+    var order: [u8; 6] = [0, 1, 2, 3, 4, 5]
+    var selectors: [u8; >..] = []
+    if !selectors.try_reserve(n) { return Err(Error.ShortBuffer) }
+    for _ in 0..n {
+        var index: usize = 0
+        while bits(r, 1)? != 0 {
+            index += 1
+            if index >= count { return Err(Error.Invalid) }
+        }
+        selectors.push(move_front(&mut order, index))
+    }
+    var codes: [Code; 6] = [NO_CODE; 6]
+    for i in 0..count { read_code(r, &mut codes[i], used + 2)? }
+    column.clear()
+    if !column.try_reserve(capacity) { return Err(Error.ShortBuffer) }
+    var weight: usize = 1
+    for selector in &selectors {
+        for _ in 0..50 {
+            let sym = read_symbol(r, &codes[selector as usize])?
+            if sym == used + 1 { return Ok(()) }
+            var run: usize = 1
+            if sym < 2 {
+                // RUNA and RUNB are little-endian digits one and two.
+                run = (sym + 1) * weight
+                weight *= 2
+            } else {
+                weight = 1
+                move_front(&mut alphabet, sym - 1)
+            }
+            if run > maximum - column.len() { return Err(Error.Invalid) }
+            if run > capacity - column.len() { return Err(Error.ShortBuffer) }
+            for _ in 0..run { column.push(alphabet[0] as u32) }
+        }
+    }
+    Err(Error.Invalid)
+}
+
+// Invert the Burrows-Wheeler transform by stable counting sort. Each
+// entry's upper 24 bits hold the row to visit next. At most 900000 rows.
+fn unpack_column(column: &mut [u32], origin: usize, expected: u32, out: &mut [u8]) -> Result<usize, Error> {
+    if origin >= column.len() { return Err(Error.Invalid) }
+    var starts: [usize; 256] = [0; 256]
+    for value in column { starts[value as usize] += 1 }
+    var offset: usize = 0
+    for i in 0..256 {
+        let n = starts[i]
+        starts[i] = offset
+        offset += n
+    }
+    for i in 0..column.len() {
+        let byte = (column[i] & 255) as usize
+        column[starts[byte]] |= (i as u32) << 8
+        starts[byte] += 1
+    }
+    var row = origin
+    var written: usize = 0
+    var last: u8 = 0
+    var repeats: usize = 0
+    var crc: u32 = 0xffffffff
+    for _ in 0..column.len() {
+        row = (column[row] >> 8) as usize
+        let byte = column[row] as u8
+        var copies: usize = 1
+        // Four equal bytes are always followed by an extra count.
+        if repeats == 4 {
+            copies = byte as usize
+            repeats = 0
+        } else {
+            if byte != last { repeats = 0 }
+            last = byte
+            repeats += 1
+        }
+        if copies > out.len() - written { return Err(Error.ShortBuffer) }
+        for _ in 0..copies {
+            out[written] = last
+            written += 1
+            crc = crc_update(crc, last)
+        }
+    }
+    if repeats == 4 || (crc ^ 0xffffffff) != expected { return Err(Error.Invalid) }
+    Ok(written)
+}
+
+// Python's bz2.compress emits non-randomised blocks. Accept concatenated
+// streams and verify both block and combined CRCs before returning a size.
+// Discard the contents of out on error.
+pub fn decompress(data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if data.len() == 0 { return Err(Error.Invalid) }
+    var r = BitInput { src: data, pos: 0, cache: 0, left: 0 }
+    var column: [u32; >..<] = []
+    var written: usize = 0
+    while r.pos < data.len() {
+        if bits(&mut r, 24)? != 0x425a68 { return Err(Error.Invalid) }
+        let level = bits(&mut r, 8)? as usize
+        if level < 49 || level > 57 { return Err(Error.Invalid) }
+        let maximum = (level - 48) * 100000
+        var combined: u32 = 0
+        while true {
+            let high = bits(&mut r, 24)?
+            let low = bits(&mut r, 24)?
+            let crc = read_crc(&mut r)?
+            if high == 0x177245 && low == 0x385090 {
+                if combined != crc { return Err(Error.Invalid) }
+                let padding = r.left
+                if bits(&mut r, padding)? != 0 { return Err(Error.Invalid) }
+                break
+            }
+            if high != 0x314159 || low != 0x265359 || bits(&mut r, 1)? != 0 { return Err(Error.Invalid) }
+            let origin = bits(&mut r, 24)? as usize
+            // The first-stage run coding can expand four bytes into five.
+            let room = maximum.min(out.len() - written)
+            read_column(&mut r, maximum, maximum.min(room + room / 4), &mut column)?
+            written += unpack_column(&mut column, origin, crc, &mut out[written..])?
+            combined = crc_combine(combined, crc)
+        }
+    }
+    Ok(written)
+}

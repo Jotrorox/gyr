@@ -1,0 +1,148 @@
+use reticulum.identity
+use reticulum.stamp
+use reticulum.transport
+use std.crypto.hkdf
+use std.crypto.sha256
+use std.str
+
+pub const DEFAULT_COST: u16 = 4096
+pub const MAX_APP: usize = 317
+pub const MAX_INFO: usize = MAX_APP - 33
+pub const FLAG_ENCRYPTED: u8 = 2
+
+pub fn aspect() -> &[u8] { "rnstransport.discovery.interface" }
+
+// Interface proofs use a 32-byte stamp over SHA-256(MessagePack). This
+// is separate from the 14-byte destination stamp on the outer announce.
+pub fn advance(packed: &[u8], cost: u16, candidate: &mut [u8; 32], budget: usize) -> bool {
+    if cost > stamp.MAX_COST || packed.len() > MAX_INFO { return false }
+    let hash = sha256.digest_of(packed)
+    for _ in 0..budget {
+        if stamp.valid(&hash, candidate, cost) { return true }
+        for j in 0..32 {
+            candidate[31 - j] = candidate[31 - j] +% 1
+            if candidate[31 - j] != 0 { break }
+        }
+    }
+    false
+}
+
+fn legacy_value(hash: &[u8; 32], proof: &[u8], cost: u16) -> Result<u16, Error> {
+    // Older RNS versions expanded the hash in 20 HKDF rounds. The
+    // MessagePack representation of round numbers 0..19 is one byte.
+    var block: [u8; 5120] = [0; 5120]
+    var material: [u8; 33] = [0; 33]
+    for i in 0..32 { material[i] = hash[i] }
+    for i in 0..20 {
+        material[32] = i as u8
+        let key = hkdf.hkdf_extract(&sha256.digest_of(&material), hash)
+        assert(hkdf.hkdf_expand(&key, "", &mut block[i * 256..i * 256 + 256]))
+    }
+    if !stamp.valid(&block, proof, cost) { return Err(Error.Stamp) }
+    Ok(stamp.value(&block, proof))
+}
+
+pub fn verify(packed: &[u8], proof: &[u8], cost: u16) -> Result<u16, Error> {
+    if proof.len() != 32 || cost > stamp.MAX_COST || packed.len() > MAX_INFO { return Err(Error.Invalid) }
+    let hash = sha256.digest_of(packed)
+    if stamp.valid(&hash, proof, cost) { return Ok(stamp.value(&hash, proof)) }
+    legacy_value(&hash, proof, cost)
+}
+
+pub fn encode(packed: &[u8], proof: &[u8; 32], out: &mut [u8]) -> Result<usize, Error> {
+    if packed.len() > MAX_INFO || unpack(packed).is_err() { return Err(Error.Invalid) }
+    if out.len() < packed.len() + 33 { return Err(Error.ShortBuffer) }
+    out[0] = 0
+    for i in 0..packed.len() { out[i + 1] = packed[i] }
+    for i in 0..32 { out[i + 1 + packed.len()] = proof[i] }
+    Ok(packed.len() + 33)
+}
+
+// Use fresh ephemeral and IV bytes and sign the outer announce with
+// the network identity when publishing private discovery information.
+pub fn encrypt(packed: &[u8], proof: &[u8; 32], network: &[u8; 64], ephemeral: &[u8; 32], iv: &[u8; 16], out: &mut [u8]) -> Result<usize, Error> {
+    if out.len() == 0 { return Err(Error.ShortBuffer) }
+    var clear: [u8; MAX_APP] = [0; MAX_APP]
+    let n = encode(packed, proof, &mut clear)?
+    out[0] = FLAG_ENCRYPTED
+    match identity.encrypt(network, "", ephemeral, iv, &clear[1..n], &mut out[1..]) {
+        Ok(size) => if size >= MAX_APP { Err(Error.ShortBuffer) } else { Ok(size + 1) },
+        Err(identity.Error.ShortBuffer) => Err(Error.ShortBuffer),
+        Err(_) => Err(Error.Authentication),
+    }
+}
+
+pub struct Policy {
+    pub sources: &[[u8; 16]],
+    pub blocked: &[[u8; 16]],
+    pub required: u16,
+    pub destination_value: u16,
+    pub path_value: u16,
+    pub allow_unverified: bool,
+    pub max_connections: usize,
+}
+
+pub fn policy(sources: &[[u8; 16]], blocked: &[[u8; 16]]) -> Policy {
+    Policy { sources: sources, blocked: blocked, required: DEFAULT_COST,
+        destination_value: stamp.DESTINATION_VALUE, path_value: stamp.PATH_COST,
+        allow_unverified: false, max_connections: 0 }
+}
+
+fn contains_id(ids: &[[u8; 16]], id: &[u8; 16]) -> bool {
+    for value in ids { if str.eq(&value, id) { return true } }
+    false
+}
+
+fn authorized(policy: &Policy, id: &[u8; 16]) -> bool {
+    !contains_id(policy.blocked, id) && (policy.sources.len() == 0 || contains_id(policy.sources, id))
+}
+
+pub struct Record {
+    pub hash: [u8; 32],
+    pub network_id: [u8; 16],
+    pub transport_id: [u8; 16],
+    pub hops: u8,
+    pub encrypted: bool,
+    pub value: u16,
+    pub discovered: u64,
+    pub last_heard: u64,
+    pub heard_count: u64,
+    packed: [u8; ..284],
+    proof: [u8; 32],
+}
+
+pub fn info(record: &Record) -> Info { unpack(&record.packed).unwrap() }
+pub fn proof(record: &Record) -> [u8; 32] { record.proof }
+
+// The caller has verified the signed announce, including its destination
+// stamp. Passing a verified Path keeps all untrusted application fields
+// behind the signature and source checks. Time is in seconds.
+pub fn receive(path: &transport.Path, network_secret: Option<&[u8; 64]>, policy: &Policy, now: u64) -> Result<Record, Error> {
+    if !str.eq(&path.name_hash, &identity.name_hash(aspect())) || path.hops == 0 || path.hops >= 128 { return Err(Error.Invalid) }
+    let source = identity.hash(&path.public_key)
+    if !authorized(policy, &source) { return Err(Error.Denied) }
+    let app = transport.application(path)
+    if app.len() <= 33 || app.len() > MAX_APP || app[0] & 0xfc != 0 { return Err(Error.Invalid) }
+    let encrypted = app[0] & FLAG_ENCRYPTED != 0
+    var buffer: [u8; MAX_APP] = [0; MAX_APP]
+    var data = &app[1..]
+    if encrypted {
+        let secret = match network_secret { Some(s) => s, None => return Err(Error.Authentication) }
+        let size = match identity.decrypt(secret, "", data, &mut buffer) {
+            Ok(n) => n, Err(_) => return Err(Error.Authentication),
+        }
+        if size <= 32 { return Err(Error.Invalid) }
+        data = &buffer[..size]
+    }
+    let split = data.len() - 32
+    let packed = &data[..split]
+    let value = verify(packed, &data[split..], policy.required)?
+    let decoded = unpack(packed)?
+    if contains_id(policy.blocked, &decoded.transport_id) { return Err(Error.Denied) }
+    var record = Record { hash: discovery_hash(&decoded), network_id: source, transport_id: decoded.transport_id,
+        hops: path.hops, encrypted: encrypted, value: value, discovered: now, last_heard: now, heard_count: 0,
+        packed: [], proof: [0; 32] }
+    for b in packed { record.packed.push(b) }
+    for i in 0..32 { record.proof[i] = data[split + i] }
+    Ok(record)
+}

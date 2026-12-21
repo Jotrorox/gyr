@@ -1,0 +1,288 @@
+// The MessagePack map carried by rnstransport.discovery.interface.
+// Byte slices in Info borrow the packed input. A Record owns its input.
+use reticulum.msgpack
+use reticulum.stamp
+use std.bytes
+use std.encoding.num
+use std.str
+
+pub enum Error { Invalid, ShortBuffer, Stamp, Authentication, Denied, Full, Entropy }
+pub enum Kind { Backbone, TcpServer, I2p, RNode, Weave, Kiss }
+pub enum Modulation { Unspecified, Text(&[u8]), Number(u64) }
+
+pub struct Info {
+    pub kind: Kind,
+    pub name: &[u8],
+    pub transport: bool,
+    pub transport_id: [u8; 16],
+    pub implementation: &[u8],
+    pub version: &[u8],
+    pub destination_cost: u16,
+    pub path_cost: u16,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub height: Option<f64>,
+    pub operator_address: Option<[u8; 16]>,
+    pub host: &[u8],
+    pub port: u16,
+    pub ifac_network: &[u8],
+    pub ifac_key: &[u8],
+    pub frequency: Option<u64>,
+    pub bandwidth: Option<u64>,
+    pub spreading_factor: Option<u64>,
+    pub coding_rate: Option<u64>,
+    pub channel: Option<u64>,
+    pub modulation: Modulation,
+}
+
+// IFAC parameters are published only when supplied explicitly.
+pub fn new(kind: Kind, transport_id: [u8; 16], name: &[u8]) -> Info {
+    Info { kind: kind, name: name, transport: false, transport_id: transport_id,
+        implementation: "Gyr", version: "0.1.0", destination_cost: stamp.DESTINATION_COST,
+        path_cost: stamp.PATH_COST, latitude: None, longitude: None, height: None, operator_address: None,
+        host: "", port: 0, ifac_network: "", ifac_key: "", frequency: None, bandwidth: None,
+        spreading_factor: None, coding_rate: None, channel: None, modulation: Modulation.Unspecified }
+}
+
+pub fn type_name(kind: Kind) -> &[u8] {
+    match kind {
+        Kind.Backbone => "BackboneInterface",
+        Kind.TcpServer => "TCPServerInterface",
+        Kind.I2p => "I2PInterface",
+        Kind.RNode => "RNodeInterface",
+        Kind.Weave => "WeaveInterface",
+        Kind.Kiss => "KISSInterface",
+    }
+}
+
+fn parse_type(value: &[u8]) -> Result<Kind, bytes.Error> {
+    for k in [Kind.Backbone, Kind.TcpServer, Kind.I2p, Kind.RNode, Kind.Weave, Kind.Kiss] {
+        if str.eq(value, type_name(k)) { return Ok(k) }
+    }
+    Err(bytes.Error.Tag)
+}
+
+fn valid(info: &Info) -> bool {
+    if info.destination_cost > stamp.MAX_COST || info.path_cost > stamp.MAX_COST { return false }
+    match info.kind {
+        Kind.Backbone | Kind.TcpServer => info.port != 0 && valid_host(info.host),
+        Kind.I2p => valid_host(info.host),
+        _ => true,
+    }
+}
+
+fn put_text(w: &mut bytes.Writer, data: &[u8]) -> Result<(), bytes.Error> {
+    for b in data { if b < 32 || b == 127 { return Err(bytes.Error.Tag) } }
+    msgpack.write_text(w, data)
+}
+
+fn put_float(w: &mut bytes.Writer, value: Option<f64>) -> Result<(), bytes.Error> {
+    if let Some(v) = value {
+        let raw = num.to_bits(v)
+        if raw & 0x7ff0000000000000 == 0x7ff0000000000000 { return Err(bytes.Error.Tag) }
+        w.write_u8(0xcb)?
+        return w.write_u64be(raw)
+    }
+    w.write_u8(0xc0)
+}
+
+fn put_number(w: &mut bytes.Writer, key: u8, value: Option<u64>) -> Result<(), bytes.Error> {
+    w.write_u8(key)?
+    if let Some(v) = value { return msgpack.write_uint(w, v) }
+    w.write_u8(0xc0)
+}
+
+fn write_info(info: &Info, w: &mut bytes.Writer) -> Result<(), bytes.Error> {
+    var count: u8 = match info.kind {
+        Kind.Backbone | Kind.TcpServer => 13,
+        Kind.I2p => 12,
+        Kind.Kiss => 14,
+        _ => 15,
+    }
+    if info.ifac_network.len() != 0 { count += 1 }
+    if info.ifac_key.len() != 0 { count += 1 }
+    if info.operator_address.is_some() { count += 1 }
+    if count <= 15 { w.write_u8(0x80 | count)? } else {
+        w.write_u8(0xde)?
+        w.write_u16be(count as u16)?
+    }
+    w.write_u8(0)?
+    put_text(w, type_name(info.kind))?
+    w.write_u8(1)?
+    w.write_u8(if info.transport { 0xc3 } else { 0xc2 })?
+    msgpack.write_uint(w, 0xfe)?
+    msgpack.write_bin(w, &info.transport_id)?
+    msgpack.write_uint(w, 0xfd)?
+    put_text(w, info.implementation)?
+    msgpack.write_uint(w, 0xfc)?
+    put_text(w, info.version)?
+    msgpack.write_uint(w, 0xfb)?
+    put_float(w, Some((info.destination_cost as f64) / 256.0))?
+    msgpack.write_uint(w, 0xfa)?
+    put_float(w, Some((info.path_cost as f64) / 256.0))?
+    msgpack.write_uint(w, 0xff)?
+    if info.name.len() == 0 { w.write_u8(0xc0)? } else { put_text(w, info.name)? }
+    w.write_u8(3)?
+    put_float(w, info.latitude)?
+    w.write_u8(4)?
+    put_float(w, info.longitude)?
+    w.write_u8(5)?
+    put_float(w, info.height)?
+    if let Some(addr) = info.operator_address {
+        msgpack.write_uint(w, 0xf0)?
+        msgpack.write_bin(w, &addr)?
+    }
+    match info.kind {
+        Kind.Backbone | Kind.TcpServer | Kind.I2p => {
+            w.write_u8(2)?
+            put_text(w, info.host)?
+            if info.kind != Kind.I2p { put_number(w, 6, Some(info.port as u64))? }
+        }
+        _ => {
+            put_number(w, 9, info.frequency)?
+            put_number(w, 10, info.bandwidth)?
+            if info.kind == Kind.RNode {
+                put_number(w, 11, info.spreading_factor)?
+                put_number(w, 12, info.coding_rate)?
+            } else {
+                if info.kind == Kind.Weave { put_number(w, 14, info.channel)? }
+                w.write_u8(13)?
+                match info.modulation {
+                    Modulation.Unspecified => w.write_u8(0xc0)?,
+                    Modulation.Text(s) => put_text(w, s)?,
+                    Modulation.Number(n) => msgpack.write_uint(w, n)?,
+                }
+            }
+        }
+    }
+    if info.ifac_network.len() != 0 {
+        w.write_u8(7)?
+        put_text(w, info.ifac_network)?
+    }
+    if info.ifac_key.len() != 0 {
+        w.write_u8(8)?
+        put_text(w, info.ifac_key)?
+    }
+    Ok(())
+}
+
+pub fn pack(info: &Info, out: &mut [u8]) -> Result<usize, Error> {
+    if !valid(info) { return Err(Error.Invalid) }
+    var w = bytes.writer(out)
+    match write_info(info, &mut w) {
+        Ok(_) => Ok(w.written().len()),
+        Err(bytes.Error.Tag) => Err(Error.Invalid),
+        Err(_) => Err(Error.ShortBuffer),
+    }
+}
+
+fn text(r: &mut bytes.Reader) -> Result<&[u8], bytes.Error> {
+    let value = msgpack.read_text(r)?
+    for b in value { if b < 32 || b == 127 { return Err(bytes.Error.Tag) } }
+    Ok(value)
+}
+
+fn nil(r: &mut bytes.Reader) -> bool {
+    if r.peek().unwrap_or(0) != 0xc0 { return false }
+    r.skip(1).unwrap()
+    true
+}
+
+fn read_float(r: &mut bytes.Reader) -> Result<Option<f64>, bytes.Error> {
+    if nil(r) { return Ok(None) }
+    if r.read_u8()? != 0xcb { return Err(bytes.Error.Tag) }
+    let raw = r.read_u64be()?
+    if raw & 0x7ff0000000000000 == 0x7ff0000000000000 { return Err(bytes.Error.Tag) }
+    Ok(Some(num.from_bits(raw)))
+}
+
+fn cost(r: &mut bytes.Reader) -> Result<u16, bytes.Error> {
+    let value = match read_float(r)? { Some(v) => v, None => return Err(bytes.Error.Tag) }
+    if value < 0.0 || value > 100.0 { return Err(bytes.Error.Tag) }
+    Ok((value * 256.0 + 0.5) as u16)
+}
+
+fn number(r: &mut bytes.Reader) -> Result<Option<u64>, bytes.Error> {
+    if nil(r) { return Ok(None) }
+    Ok(Some(msgpack.read_uint(r)?))
+}
+
+fn id(r: &mut bytes.Reader) -> Result<[u8; 16], bytes.Error> {
+    let data = msgpack.read_bin(r)?
+    if data.len() != 16 { return Err(bytes.Error.Length) }
+    var result: [u8; 16] = [0; 16]
+    for i in 0..16 { result[i] = data[i] }
+    Ok(result)
+}
+
+fn read_info(data: &[u8]) -> Result<Info, bytes.Error> {
+    var r = bytes.reader(data)
+    let header = r.read_u8()?
+    let n = if header == 0xde { r.read_u16be()? as usize } else if header >= 0x80 && header <= 0x8f { (header & 15) as usize } else { return Err(bytes.Error.Tag) }
+    if n > 22 { return Err(bytes.Error.Length) }
+    var info = new(Kind.Backbone, [0; 16], "")
+    info.implementation = ""
+    info.version = ""
+    info.destination_cost = 0
+    info.path_cost = 0
+    var seen: [bool; 256] = [false; 256]
+    for _ in 0..n {
+        let key = msgpack.read_uint(&mut r)?
+        if key > 255 || seen[key as usize] { return Err(bytes.Error.Tag) }
+        seen[key as usize] = true
+        match key {
+            0 => { info.kind = parse_type(text(&mut r)?)? }
+            1 => {
+                let v = r.read_u8()?
+                if v != 0xc2 && v != 0xc3 { return Err(bytes.Error.Tag) }
+                info.transport = v == 0xc3
+            }
+            2 => { info.host = text(&mut r)? }
+            3 => { info.latitude = read_float(&mut r)? }
+            4 => { info.longitude = read_float(&mut r)? }
+            5 => { info.height = read_float(&mut r)? }
+            6 => {
+                let port = msgpack.read_uint(&mut r)?
+                if port == 0 || port > 65535 { return Err(bytes.Error.Tag) }
+                info.port = port as u16
+            }
+            7 => { info.ifac_network = text(&mut r)? }
+            8 => { info.ifac_key = text(&mut r)? }
+            9 => { info.frequency = number(&mut r)? }
+            10 => { info.bandwidth = number(&mut r)? }
+            11 => { info.spreading_factor = number(&mut r)? }
+            12 => { info.coding_rate = number(&mut r)? }
+            13 => {
+                if !nil(&mut r) {
+                    let tag = r.peek().unwrap_or(0)
+                    if (tag >= 0xa0 && tag <= 0xbf) || tag == 0xd9 || tag == 0xda { info.modulation = Modulation.Text(text(&mut r)?) } else { info.modulation = Modulation.Number(msgpack.read_uint(&mut r)?) }
+                }
+            }
+            14 => { info.channel = number(&mut r)? }
+            0xf0 => { if !nil(&mut r) { info.operator_address = Some(id(&mut r)?) } }
+            0xfa => { info.path_cost = cost(&mut r)? }
+            0xfb => { info.destination_cost = cost(&mut r)? }
+            0xfc => { info.version = text(&mut r)? }
+            0xfd => { info.implementation = text(&mut r)? }
+            0xfe => { info.transport_id = id(&mut r)? }
+            0xff => { if !nil(&mut r) { info.name = text(&mut r)? } }
+            _ => return Err(bytes.Error.Tag),
+        }
+    }
+    if !r.is_done() || !seen[0] || !seen[1] || !seen[3] || !seen[4] || !seen[5] || !seen[254] || !seen[255] { return Err(bytes.Error.Tag) }
+    match info.kind {
+        Kind.Kiss | Kind.Weave | Kind.RNode => {
+            if !seen[9] || !seen[10] { return Err(bytes.Error.Tag) }
+            if info.kind == Kind.RNode {
+                if !seen[11] || !seen[12] { return Err(bytes.Error.Tag) }
+            } else if !seen[13] || (info.kind == Kind.Weave && !seen[14]) { return Err(bytes.Error.Tag) }
+        }
+        _ => {}
+    }
+    if !valid(&info) { return Err(bytes.Error.Tag) }
+    Ok(info)
+}
+
+pub fn unpack(data: &[u8]) -> Result<Info, Error> {
+    match read_info(data) { Ok(v) => Ok(v), Err(_) => Err(Error.Invalid) }
+}

@@ -1,0 +1,148 @@
+// Scheduling for a single resource segment. Time is monotonic milliseconds.
+// Keep one instance per transfer and let the application drive its event loop.
+pub enum State {
+    Queued, Advertised, Transferring, AwaitingProof, Assembling,
+    Complete, Cancelled, Rejected, TimedOut, Corrupt, Failed,
+}
+
+pub const ADV_RETRIES: usize = 4
+pub const PART_RETRIES: usize = 16
+pub const PROOF_RETRIES: usize = 3
+
+pub fn ended(state: State) -> bool {
+    state == State.Complete || state == State.Cancelled || state == State.Rejected ||
+        state == State.TimedOut || state == State.Corrupt || state == State.Failed
+}
+
+// A sender has its own part table. Reuse its flags to count each transmitted
+// part once regardless of how often the peer requests it.
+pub fn mark_sent(parts: &mut [Part], index: usize) -> bool {
+    if index >= parts.len() || parts[index].received { return false }
+    parts[index].received = true
+    true
+}
+
+pub fn advertisement(rx: &Receiver) -> Advertisement { rx.ad }
+
+pub struct Window {
+    pub size: usize,
+    pub limit: usize,
+    pub floor: usize,
+    pub outstanding: usize,
+    pub waiting_map: bool,
+    pub retries: usize,
+    pub rate_bps: u64,
+    fast: usize,
+    slow: usize,
+    measured: bool,
+    start_ms: u64,
+    request_bytes: usize,
+    round_bytes: usize,
+    end: usize,
+    known: usize,
+}
+
+// Initially estimate the rate from the 86-byte link request and 118-byte
+// proof. Once a full request finishes, prefer the observed data rate.
+pub fn window(rtt_ms: u64) -> Window {
+    Window {
+        size: 4, limit: 10, floor: 2, outstanding: 0, waiting_map: false, retries: 0,
+        rate_bps: (204 * 8000 / rtt_ms.max(1)).max(1), fast: 0, slow: 0,
+        measured: false, start_ms: 0, request_bytes: 0, round_bytes: 0, end: 0, known: 0,
+    }
+}
+
+// Reuse the link's learned window and transfer rate without carrying over
+// any of the previous segment's outstanding requests or retry budget.
+pub fn next_window(previous: &Window) -> Window {
+    var w = window(1)
+    w.size = previous.size
+    w.limit = previous.limit
+    w.floor = previous.floor
+    w.rate_bps = previous.rate_bps
+    w
+}
+
+fn observe_rate(w: &mut Window, bps: u64, full: bool) {
+    if bps > 50000 && w.fast < 4 {
+        w.fast += 1
+        if w.fast == 4 { w.limit = MAX_WINDOW }
+    }
+    if full && w.fast == 0 && bps < 2000 && w.slow < 2 {
+        w.slow += 1
+        if w.slow == 2 {
+            w.limit = 4
+            w.size = w.size.min(w.limit)
+            w.floor = w.floor.min(w.size)
+        }
+    }
+}
+
+// The initial probe allows four times the estimated transmission time.
+// Later probes add a 3.5-part allowance for an outstanding hash map and
+// two part times per missing fragment. Each successive retry gets 500 ms.
+pub fn wait_ms(w: &Window, sdu: usize) -> u64 {
+    let factor = if !w.measured { 12000 } else {
+        let map: u64 = if w.waiting_map || w.outstanding == 0 { 28000 } else { 0 }
+        16000 * w.outstanding as u64 + map
+    }
+    let duration = factor * sdu as u64 / w.rate_bps.max(1)
+    duration + 250 + 500 * w.retries as u64
+}
+
+pub fn backoff(w: &mut Window) {
+    if w.size > w.floor {
+        w.size -= 1
+        if w.limit > w.floor {
+            w.limit -= 1
+            if w.limit > w.size + 3 { w.limit -= 1 }
+        }
+    }
+    w.retries += 1
+}
+
+pub fn requested_batch(w: &mut Window, rx: &Receiver, width: usize, batch: &Batch, wire_bytes: usize, now_ms: u64) {
+    w.start_ms = now_ms
+    w.request_bytes = wire_bytes
+    w.round_bytes = 0
+    w.end = (rx.first + width).min(rx.known)
+    w.known = rx.known
+    w.outstanding = batch.count
+    w.waiting_map = batch.needs_map
+}
+
+// An old map page can arrive after a retry. Only a new page counts as
+// progress, so a replay cannot keep a stalled transfer alive.
+pub fn map_arrived(w: &mut Window, rx: &Receiver) -> bool {
+    if !w.waiting_map || rx.known <= w.known { return false }
+    w.waiting_map = false
+    w.retries = 0
+    true
+}
+
+// Call only after receive_part returns true. Count missing parts inside
+// the original request bounds so reordered replies from a wider window
+// cannot prematurely complete a smaller retry.
+pub fn part_arrived(w: &mut Window, rx: &Receiver, parts: &[Part], bytes: usize, now_ms: u64) {
+    w.retries = 0
+    if w.outstanding == 0 || parts.len() < rx.ad.count { return }
+    var missing: usize = 0
+    for i in rx.first..w.end { if !parts[i].received { missing += 1 } }
+    if missing >= w.outstanding { return }
+    let elapsed = now_ms.max(w.start_ms) - w.start_ms
+    if w.round_bytes == 0 {
+        w.measured = true
+        if elapsed > 0 { observe_rate(w, (w.request_bytes + bytes + 19) as u64 * 8000 / elapsed, false) }
+    }
+    w.round_bytes += bytes
+    w.outstanding = missing
+    if missing != 0 || complete(rx) { return }
+    if w.size < w.limit {
+        w.size += 1
+        if w.size > w.floor + 3 { w.floor += 1 }
+    }
+    if elapsed > 0 {
+        w.rate_bps = (w.round_bytes as u64 * 8000 / elapsed).max(1)
+        observe_rate(w, w.rate_bps, true)
+    }
+}

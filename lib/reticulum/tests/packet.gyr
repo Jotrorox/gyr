@@ -1,0 +1,44 @@
+use reticulum.packet
+use std.encoding.hex
+use std.str
+
+#[test]
+fn reference_packet() {
+    var raw: [u8; 22] = [0; 22]
+    hex.decode("0800000102030405060708090a0b0c0d0e0f00616263", &mut raw).unwrap()
+    var digest: [u8; 32] = [0; 32]
+    hex.decode("9833fcce7a76a882aa6c558b9558ea593debea8ec0c67e9728d4387a031960a1", &mut digest).unwrap()
+    var p = packet.decode(&raw).unwrap()
+    assert(p.destination_type == packet.PLAIN && p.kind == packet.DATA && str.eq(p.data, "abc"))
+    assert(str.eq(&packet.hash(&p), &digest))
+    p.hops = 5
+    p.context_flag = true
+    p.via = Some([42; 16])
+    var out: [u8; 38] = [0; 38]
+    assert(packet.encode(&p, &mut out).unwrap() == 38)
+    assert(out[0] == 0x78 && out[1] == 5 && out[17] == 42)
+    let q = packet.decode(&out).unwrap()
+    assert(q.via.unwrap()[0] == 42 && str.eq(&packet.hash(&q), &digest))
+}
+
+#[test]
+fn packet_limits() {
+    var raw: [u8; 501] = [0; 501]
+    for i in 0..20 { assert(packet.decode(&raw[..i]).is_err()) }
+    assert(packet.decode(&raw).is_err())
+    assert(packet.decode_mtu(&raw, 501).is_ok())
+    raw[0] = 0x80
+    assert(packet.decode(&raw[..20]).is_err())
+    raw[0] = 0x50
+    for i in 19..36 { assert(packet.decode(&raw[..i]).is_err()) }
+    raw[1] = 128
+    assert(packet.decode(&raw[..36]).is_err())
+    raw[1] = 127
+    let p = packet.decode(&raw[..36]).unwrap()
+    var short: [u8; 35] = [0; 35]
+    assert(packet.encode(&p, &mut short).is_err())
+    for flags in 0..16 {
+        raw[0] = flags as u8
+        if flags % 4 == 1 && flags > 3 { assert(packet.decode(&raw[..20]).is_err()) } else { assert(packet.decode(&raw[..20]).is_ok()) }
+    }
+}

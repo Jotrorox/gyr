@@ -1,0 +1,202 @@
+use reticulum
+use reticulum.discovery
+use reticulum.stamp
+use reticulum.transport
+use std.encoding.hex
+use std.str
+
+// RNS 1.6.2 InterfaceAnnouncer.get_interface_announce_data. The network
+// and transport keys are distinct. These public test keys must not be used
+// outside this fixture.
+fn discovery_vector() -> [u8; 169] {
+    var data: [u8; 169] = [0; 169]
+    hex.decode("008d00b14261636b626f6e65496e7465726661636501c3ccfec410069092a03c194639207219dd05f9c840ccfda3524e53ccfca5312e362e32ccfbcb4037800000000000ccfacb402f9a0000000000ccffae2d2d427269646765202034322d2d03cb404540000000000004cbc02b80000000000005c002ad72656c61792e6578616d706c6506cd10920000000000000000000000000000000000000000000000000000000000008456", &mut data).unwrap()
+    data
+}
+
+fn discovery_secret() -> [u8; 64] {
+    var secret: [u8; 64] = [0; 64]
+    for i in 0..64 { secret[i] = i as u8 }
+    secret
+}
+
+fn discovery_path(app: &[u8], aspect: &[u8]) -> transport.Path {
+    var outer: [u8; 14] = [0; 14]
+    hex.decode("0000000000000000000000f5c4eb", &mut outer).unwrap()
+    var raw: [u8; 500] = [0; 500]
+    let n = transport.announce(&discovery_secret(), aspect, &[1; 10], "", app, &outer, stamp.LINK_COST, &mut raw).unwrap()
+    let p = reticulum.decode(&raw[..n]).unwrap()
+    let cost: u16 = if str.eq(aspect, discovery.aspect()) { stamp.DESTINATION_COST } else { 0 }
+    transport.verify(&p, cost, 7, 1000000).unwrap()
+}
+
+#[test]
+fn discovery_backbone() {
+    let vector = discovery_vector()
+    let packed = &vector[1..137]
+    let info = discovery.unpack(packed).unwrap()
+    assert(info.kind == discovery.Kind.Backbone && str.eq(info.host, "relay.example") && info.port == 4242)
+    assert(info.latitude.unwrap() == 42.5 && info.longitude.unwrap() == -13.75 && info.height.is_none())
+    assert(info.destination_cost == stamp.DESTINATION_COST && info.path_cost == stamp.PATH_COST)
+    var wire: [u8; 317] = [0; 317]
+    let n = discovery.pack(&info, &mut wire).unwrap()
+    assert(str.eq(&wire[..n], packed))
+    for i in 0..n { assert(discovery.unpack(&wire[..i]).is_err()) }
+    var candidate: [u8; 32] = [0; 32]
+    candidate[30] = 0x84
+    candidate[31] = 0x55
+    assert(!discovery.advance(packed, discovery.DEFAULT_COST, &mut candidate, 1))
+    assert(discovery.advance(packed, discovery.DEFAULT_COST, &mut candidate, 1))
+    assert(discovery.verify(packed, &candidate, discovery.DEFAULT_COST).unwrap() == 4299)
+    let k = discovery.encode(packed, &candidate, &mut wire).unwrap()
+    assert(str.eq(&wire[..k], &vector))
+    var legacy: [u8; 32] = [0; 32]
+    legacy[30] = 2
+    legacy[31] = 0x9a
+    assert(discovery.verify(packed, &legacy, 2048).unwrap() == 2062)
+    assert(discovery.verify(packed, &legacy, discovery.DEFAULT_COST).is_err())
+}
+
+#[test]
+fn discovery_private() {
+    let vector = discovery_vector()
+    let secret = discovery_secret()
+    var proof: [u8; 32] = [0; 32]
+    for i in 0..32 { proof[i] = vector[i + 137] }
+    var app: [u8; 299] = [0; 299]
+    let n = discovery.encrypt(&vector[1..137], &proof, &reticulum.public_key(&secret), &[7; 32], &[8; 16], &mut app).unwrap()
+    let path = discovery_path(&app[..n], discovery.aspect())
+    let ids: [[u8; 16]; 0] = []
+    let policy = discovery.policy(&ids, &ids)
+    assert(discovery.receive(&path, None, &policy, 0).is_err())
+    assert(discovery.receive(&path, Some(&[1; 64]), &policy, 0).is_err())
+    let item = discovery.receive(&path, Some(&secret), &policy, 0).unwrap()
+    assert(item.encrypted && item.hops == 1)
+    assert(str.eq(&discovery.proof(&item), &proof))
+    let unauthorized = discovery.policy(&[item.transport_id], &ids)
+    let blocked = discovery.policy(&ids, &[item.transport_id])
+    assert(discovery.receive(&path, Some(&secret), &unauthorized, 0).is_err())
+    assert(discovery.receive(&path, Some(&secret), &blocked, 0).is_err())
+    let wrong = discovery_path(&vector, "other.test")
+    assert(discovery.receive(&wrong, None, &policy, 0).is_err())
+}
+
+#[test]
+fn discovery_tracking() {
+    let path = discovery_path(&discovery_vector(), discovery.aspect())
+    let ids: [[u8; 16]; 0] = []
+    let endpoints: [[u8; 32]; 0] = []
+    var policy = discovery.policy(&ids, &ids)
+    let item = discovery.receive(&path, None, &policy, 5).unwrap()
+    var expected: [u8; 32] = [0; 32]
+    hex.decode("6a91377b15a39da11323c45e008efba421285e124d2edc02b554501d0e378a72", &mut expected).unwrap()
+    assert(str.eq(&item.hash, &expected))
+    let details = discovery.info(&item)
+    hex.decode("e4a724d4d1ed7085b3c042e0f23b2c512219951968582c8c4aa604853cb2d197", &mut expected).unwrap()
+    assert(str.eq(&discovery.endpoint_hash(&details), &expected))
+    var records: [Option<discovery.Record>; 1] = [None]
+    assert(discovery.learn(&mut records, &item).unwrap() == 0)
+    let next = discovery.receive(&path, None, &policy, 10).unwrap()
+    assert(discovery.learn(&mut records, &next).unwrap() == 0)
+    let saved = records[0].unwrap()
+    assert(saved.discovered == 5 && saved.last_heard == 10 && saved.heard_count == 1)
+    assert(discovery.status(&saved, 10 + 86400) == discovery.Status.Available)
+    assert(discovery.status(&saved, 11 + 86400) == discovery.Status.Unknown)
+    assert(discovery.status(&saved, 11 + 259200) == discovery.Status.Stale)
+    assert(discovery.status(&saved, 11 + 604800) == discovery.Status.Expired)
+    assert(discovery.qualified(&details, &policy))
+    policy.max_connections = 4
+    match discovery.choose(&records, &policy, 11, 0, &endpoints, discovery.Selection.Startup) {
+        discovery.Event.Connect(i) => assert(i == 0),
+        _ => assert(false),
+    }
+    match discovery.choose(&records, &policy, 11, 3, &endpoints, discovery.Selection.Periodic) {
+        discovery.Event.Idle => {}
+        _ => assert(false),
+    }
+    match discovery.choose(&records, &policy, 11, 1, &[expected], discovery.Selection.Fresh) {
+        discovery.Event.Idle => {}
+        _ => assert(false),
+    }
+    assert(discovery.prune(&mut records, &policy, 11 + 604800) == 1)
+    var watch = discovery.Watch { down_since: None }
+    let _ = discovery.monitor(&mut watch, false, 10)
+    let _ = discovery.monitor(&mut watch, true, 11)
+    assert(watch.down_since.is_none())
+    let _ = discovery.monitor(&mut watch, false, 12)
+    match discovery.monitor(&mut watch, false, 24) {
+        discovery.Event.Detach => {}
+        _ => assert(false),
+    }
+    match discovery.bootstrap(&policy, 4, true) {
+        discovery.Event.StopBootstrap => {}
+        _ => assert(false),
+    }
+}
+
+#[test]
+fn discovery_interfaces() {
+    var packed: [u8; 317] = [0; 317]
+    for kind in [discovery.Kind.RNode, discovery.Kind.Kiss, discovery.Kind.Weave, discovery.Kind.I2p, discovery.Kind.TcpServer] {
+        var info = discovery.new(kind, [5; 16], "radio")
+        info.host = "fdcc:1234::42"
+        info.port = 4242
+        info.frequency = Some(868000000)
+        info.bandwidth = Some(250000)
+        info.modulation = discovery.Modulation.Text("FSK")
+        info.spreading_factor = Some(9)
+        info.coding_rate = Some(5)
+        info.channel = Some(2)
+        info.ifac_network = "example"
+        info.ifac_key = "pass"
+        info.operator_address = Some([6; 16])
+        let n = discovery.pack(&info, &mut packed).unwrap()
+        let parsed = discovery.unpack(&packed[..n]).unwrap()
+        assert(parsed.kind == kind && str.eq(parsed.ifac_network, "example"))
+        assert(str.eq(parsed.ifac_key, "pass") && parsed.operator_address.unwrap()[0] == 6)
+        if kind == discovery.Kind.RNode { assert(parsed.coding_rate.unwrap() == 5) }
+        if kind == discovery.Kind.Weave { assert(parsed.channel.unwrap() == 2) }
+    }
+}
+
+#[test]
+fn discovery_policy() {
+    let ids: [[u8; 16]; 0] = []
+    var policy = discovery.policy(&ids, &ids)
+    var info = discovery.new(discovery.Kind.Backbone, [5; 16], "remote")
+    info.transport = true
+    info.port = 4242
+    info.host = "relay.example"
+    assert(!discovery.qualified(&info, &policy))
+    info.implementation = "RNS"
+    info.version = "1.6.0"
+    assert(!discovery.qualified(&info, &policy))
+    info.version = "1.6.1"
+    assert(discovery.qualified(&info, &policy))
+    info.destination_cost = stamp.DESTINATION_VALUE + 1
+    assert(!discovery.qualified(&info, &policy))
+    info.destination_cost = 0
+    policy.allow_unverified = true
+    for host in ["0.0.0.0", "127.0.0.1", "300::1", "not a host", "test.invalid.ONION", "999.10.0.1", "a::b::c"] {
+        info.host = host
+        assert(!discovery.qualified(&info, &policy))
+    }
+    for host in ["2001:db8::1", "192.0.2.1", "test.invalid.", "::ffff:192.0.2.1"] {
+        info.host = host
+        assert(discovery.qualified(&info, &policy))
+    }
+}
+
+#[test]
+fn discovery_preparation() {
+    let v = discovery_vector()
+    let info = discovery.unpack(&v[1..137]).unwrap()
+    var app: [u8; 299] = [0; 299]
+    var candidate: [u8; 32] = [0; 32]
+    candidate[30] = 0x84
+    candidate[31] = 0x55
+    assert(discovery.prepare(&info, None, discovery.DEFAULT_COST, &mut candidate, 1, &mut app[..12]).is_err())
+    assert(discovery.prepare(&info, None, discovery.DEFAULT_COST, &mut candidate, 1, &mut app).unwrap().is_none())
+    let n = discovery.prepare(&info, None, discovery.DEFAULT_COST, &mut candidate, 1, &mut app).unwrap().unwrap()
+    assert(str.eq(&app[..n], &v))
+}

@@ -574,6 +574,8 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	posix "uses mariadbd or mysqld" mysql sh "$root/test/mysql/run.sh" "$OUT/gyr" "$root"
 	run gyr_test:postgres "$OUT/gyr" test --locked "$root/lib/postgres/tests"
 	posix "uses initdb and pg_ctl" postgres sh "$root/test/postgres/run.sh" "$OUT/gyr" "$root"
+	run gyr_test:reticulum "$OUT/gyr" test --locked "$root/lib/reticulum/tests"
+	run reticulum sh "$root/test/reticulum/run.sh" "$OUT/gyr" "$root"
 	run quic sh "$root/lib/quic/tests/run.sh" "$OUT/gyr"
 	# lib/mqtt, pure Gyr MQTT 3.1/3.1.1/5.0 library outside std: its #[test]s
 	# natively (wire, properties, all 15 packets, wildcards/shared subs, QoS

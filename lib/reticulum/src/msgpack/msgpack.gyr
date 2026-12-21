@@ -1,0 +1,59 @@
+// The binary and unsigned integer fields used in Reticulum control messages.
+// Applications can also use these when packing a binary request or response.
+use std.bytes
+
+pub fn write_bin(w: &mut bytes.Writer, data: &[u8]) -> Result<(), bytes.Error> {
+    let n = data.len()
+    if n <= 0xff {
+        w.write_u8(0xc4)?
+        w.write_u8(n as u8)?
+    } else if n <= 0xffff {
+        w.write_u8(0xc5)?
+        w.write_u16be(n as u16)?
+    } else {
+        if n as u64 > 0xffff_ffff { return Err(bytes.Error.Length) }
+        w.write_u8(0xc6)?
+        w.write_u32be(n as u32)?
+    }
+    w.write_bytes(data)
+}
+
+pub fn read_bin(r: &mut bytes.Reader) -> Result<&[u8], bytes.Error> {
+    let n = match r.read_u8()? {
+        0xc4 => r.read_u8()? as usize,
+        0xc5 => r.read_u16be()? as usize,
+        0xc6 => r.read_u32be()? as usize,
+        _ => return Err(bytes.Error.Tag),
+    }
+    r.read_bytes(n)
+}
+
+pub fn write_uint(w: &mut bytes.Writer, v: u64) -> Result<(), bytes.Error> {
+    if v < 128 { return w.write_u8(v as u8) }
+    if v <= 0xff {
+        w.write_u8(0xcc)?
+        return w.write_u8(v as u8)
+    }
+    if v <= 0xffff {
+        w.write_u8(0xcd)?
+        return w.write_u16be(v as u16)
+    }
+    if v <= 0xffff_ffff {
+        w.write_u8(0xce)?
+        return w.write_u32be(v as u32)
+    }
+    w.write_u8(0xcf)?
+    w.write_u64be(v)
+}
+
+pub fn read_uint(r: &mut bytes.Reader) -> Result<u64, bytes.Error> {
+    let tag = r.read_u8()?
+    if tag < 128 { return Ok(tag as u64) }
+    match tag {
+        0xcc => Ok(r.read_u8()? as u64),
+        0xcd => Ok(r.read_u16be()? as u64),
+        0xce => Ok(r.read_u32be()? as u64),
+        0xcf => r.read_u64be(),
+        _ => Err(bytes.Error.Tag),
+    }
+}

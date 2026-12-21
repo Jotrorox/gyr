@@ -1,0 +1,71 @@
+// One updater per trusted publisher. The application opens the requested
+// link and feeds either a packet or a reassembled resource response back.
+use reticulum
+use reticulum.identity
+use reticulum.packet
+use reticulum.link
+use std.str
+
+pub enum Action { Wait, Connect, Request }
+
+pub struct Subscription {
+    pub destination: [u8; 16],
+    pub due: u64,
+    source: [u8; 16],
+    outstanding: Option<[u8; 16]>,
+    link_id: [u8; 16],
+}
+
+fn later(now: u64, interval: u64) -> u64 { now + interval.min(0xffffffffffffffff - now) }
+
+pub fn subscribe(source: [u8; 16], now_ms: u64) -> Subscription {
+    let dst = identity.destination_hash(&identity.name_hash("rnstransport.info.blackhole"), &source)
+    Subscription { destination: dst, due: later(now_ms, 20000), source: source,
+        outstanding: None, link_id: [0; 16] }
+}
+
+fn trusted(s: &Subscription, l: &link.Link) -> bool {
+    l.initiator && l.state == link.State.Active && l.remote.is_some() && str.eq(&s.source, &identity.hash(&l.remote.unwrap()))
+}
+
+// Poll with None when disconnected. Connect starts a 60-second retry
+// timer. Once connected, request immediately on that authenticated link.
+pub fn poll(s: &mut Subscription, session: Option<&link.Link>, now_ms: u64) -> Action {
+    if now_ms < s.due { return Action.Wait }
+    s.outstanding = None
+    if let Some(l) = session {
+        if trusted(s, l) { return Action.Request }
+    }
+    s.due = later(now_ms, 60000)
+    Action.Connect
+}
+
+pub fn fetch(s: &mut Subscription, l: &mut link.Link, unix_seconds: f64,
+    now_ms: u64, out: &mut [u8]) -> Result<usize, reticulum.Error> {
+    if !trusted(s, l) { return Err(reticulum.Error.Authentication) }
+    if s.outstanding.is_some() && now_ms < s.due { return Err(reticulum.Error.Window) }
+    var body: [u8; 64] = [0; 64]
+    let len = match request(&query(Operation.List), unix_seconds, &mut body) {
+        Ok(n) => n, Err(_) => return Err(reticulum.Error.Invalid),
+    }
+    let n = reticulum.send_link(l, packet.REQUEST, &body[..len], now_ms, out)?
+    let p = packet.decode_mtu(&out[..n], l.mtu).unwrap()
+    s.outstanding = Some(packet.truncate(&packet.hash(&p)))
+    s.link_id = l.id
+    s.due = later(now_ms, 25000)
+    Ok(n)
+}
+
+// Supply the authenticated, decrypted response. Requests are one-shot.
+pub fn apply_list(s: &mut Subscription, l: &link.Link, response: &link.Response, unix_seconds: f64,
+    now_ms: u64, out: &mut [Block], interval_ms: u64 = 3600000) -> Result<usize, reticulum.Error> {
+    if !str.eq(&l.id, &s.link_id) { return Err(reticulum.Error.Route) }
+    let id = s.outstanding.ok_or(reticulum.Error.Invalid)?
+    if now_ms >= s.due { return Err(reticulum.Error.TimedOut) }
+    let count = match import_list(l, &s.source, &id, response, unix_seconds, out) {
+        Ok(n) => n, Err(_) => return Err(reticulum.Error.Invalid),
+    }
+    s.outstanding = None
+    s.due = later(now_ms, interval_ms)
+    Ok(count)
+}

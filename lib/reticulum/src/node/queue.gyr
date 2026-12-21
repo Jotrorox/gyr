@@ -1,0 +1,115 @@
+use reticulum.packet
+use reticulum.transport
+use std.str
+
+fn remove<N: usize>(n: &mut Node<N>, index: usize) {
+    n.queued -= 1
+    for i in index..n.queued { n.pending[i] = n.pending[i + 1] }
+    n.pending[n.queued] = None
+}
+
+// A best-effort retransmission must never block a first delivery.
+// Delay eviction until the replacement has been fully validated.
+fn retry_slot<N: usize>(n: &Node<N>) -> Option<usize> {
+    for i in 0..n.queued {
+        if n.pending[i].unwrap().mask == 0 { return Some(i) }
+    }
+    None
+}
+
+fn room<N: usize>(n: &Node<N>) -> bool {
+    n.queued < N || retry_slot(n).is_some()
+}
+
+fn queue<N: usize>(n: &mut Node<N>, targets: u16, traffic: Traffic, raw: &[u8], due: u64, expires: u64) -> Result<(), Error> {
+    if targets == 0 { return Ok(()) }
+    if n.queued == N {
+        let i = retry_slot(n).ok_or(Error.Full)?
+        remove(n, i)
+    }
+    n.pending[n.queued] = Some(Pending { mask: targets, retry_mask: 0, retry_due: 0, heard: 0, due: due, expires: expires, traffic: traffic, raw: owned(raw) })
+    n.queued += 1
+    Ok(())
+}
+
+// Avoid sending traffic with an obsolete next hop after a path changes.
+fn cancel<N: usize>(n: &mut Node<N>, dest: &[u8; 16], discard_data: bool) {
+    var i: usize = 0
+    while i < n.queued {
+        let q = n.pending[i].unwrap()
+        let p = packet.decode(&q.raw).unwrap()
+        let dst = if q.traffic == Traffic.Request { &p.data[..16] } else { &p.destination[..16] }
+        if (q.traffic != Traffic.Data || (discard_data && p.destination_type == packet.SINGLE)) && str.eq(dst, dest) {
+            remove(n, i)
+            continue
+        }
+        i += 1
+    }
+}
+
+// Directly addressed local traffic, including link data, handshake
+// responses and proofs. For routed SINGLE traffic use send().
+pub fn transmit<N: usize>(n: &mut Node<N>, id: usize, raw: &[u8], now: u64) -> Result<(), Error> {
+    if id >= INTERFACES || n.ports[id].is_none() { return Err(Error.Offline) }
+    let p = match packet.decode(raw) { Ok(p) => p, Err(_) => return Err(Error.Invalid) }
+    let expires = after(now, 180000)
+    if p.kind == packet.PROOF && p.context == packet.RESOURCE_PRF {
+        if !room(n) { return Err(Error.Full) }
+        cache_proof(n, raw, expires)?
+    }
+    queue(n, bit(id), Traffic.Data, raw, now, expires)
+}
+
+pub fn send<N: usize>(n: &mut Node<N>, p: &packet.Packet, now: u64) -> Result<(), Error> {
+    let path = lookup(n, &p.destination, now).ok_or(Error.NoRoute)?
+    var out: [u8; 500] = [0; 500]
+    let tx = match transport.route(&path, p, now, &mut out) {
+        Ok(t) => t, Err(_) => return Err(Error.Invalid),
+    }
+    queue(n, bit(tx.interface_id), Traffic.Data, &out[..tx.length], now, path.expires)
+}
+
+// First due datagram in insertion order. A busy interface cannot hold
+// up broadcasts to other interfaces. Charge airtime when handed to I/O.
+pub fn next_transmission<N: usize>(n: &mut Node<N>, now: u64, out: &mut [u8]) -> Result<Option<transport.Transmission>, Error> {
+    var i: usize = 0
+    while i < n.queued {
+        var q = n.pending[i].unwrap()
+        if q.expires <= now || (q.mask == 0 && q.retry_mask == 0) {
+            remove(n, i)
+            continue
+        }
+        if q.due <= now {
+            for id in 0..INTERFACES {
+                let retry = q.retry_due <= now && q.retry_mask & bit(id) != 0
+                if !retry && q.mask & bit(id) == 0 { continue }
+                var port = match n.ports[id] { Some(p) => p, None => continue }
+                if q.traffic == Traffic.Announce {
+                    if port.next_announce > now || port.config.announce_percent == 0 { continue }
+                    let bps = port.config.bitrate as u64 * port.config.announce_percent as u64
+                    let hold = (q.raw.len() as u64 * 800000 + bps - 1) / bps
+                    port.next_announce = after(now, hold)
+                }
+                if q.traffic == Traffic.Request {
+                    if port.next_request > now { continue }
+                    port.next_request = after(now, port.config.request_interval_ms)
+                }
+                if out.len() < q.raw.len() { return Err(Error.ShortBuffer) }
+                for j in 0..q.raw.len() { out[j] = q.raw[j] }
+                n.ports[id] = Some(port)
+                q.mask = q.mask & ~bit(id)
+                if retry {
+                    q.retry_mask = q.retry_mask & ~bit(id)
+                } else if q.traffic == Traffic.Announce && q.heard < 2 {
+                    // RNS PATHFINDER_R = 1, PATHFINDER_G + PATHFINDER_RW = 5.5 s.
+                    if q.retry_due == 0 { q.retry_due = after(now, 5500) }
+                    q.retry_mask |= bit(id)
+                }
+                if q.mask == 0 && q.retry_mask == 0 { remove(n, i) } else { n.pending[i] = Some(q) }
+                return Ok(Some(transport.Transmission { interface_id: id, length: q.raw.len() }))
+            }
+        }
+        i += 1
+    }
+    Ok(None)
+}

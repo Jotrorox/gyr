@@ -1,0 +1,145 @@
+use std.str
+
+pub const UNKNOWN_AFTER: u64 = 86400
+pub const STALE_AFTER: u64 = 259200
+pub const REMOVE_AFTER: u64 = 604800
+pub const DETACH_AFTER: u64 = 12
+pub const MONITOR_INTERVAL: u64 = 5
+
+pub enum Status { Available, Unknown, Stale, Expired }
+
+pub fn status(record: &Record, now: u64) -> Status {
+    if now <= record.last_heard { return Status.Available }
+    let age = now - record.last_heard
+    if age > REMOVE_AFTER { return Status.Expired }
+    if age > STALE_AFTER { return Status.Stale }
+    if age > UNKNOWN_AFTER { return Status.Unknown }
+    Status.Available
+}
+
+fn allowed(record: &Record, policy: &Policy) -> bool {
+    authorized(policy, &record.network_id) && !contains_id(policy.blocked, &record.transport_id)
+}
+
+// Reapply trust policy after changing configured sources or blocked IDs.
+pub fn prune(records: &mut [Option<Record>], policy: &Policy, now: u64) -> usize {
+    var removed: usize = 0
+    for i in 0..records.len() {
+        if let Some(item) = records[i] {
+            if status(&item, now) == Status.Expired || !allowed(&item, policy) {
+                records[i] = None
+                removed += 1
+            }
+        }
+    }
+    removed
+}
+
+// Keyed by the SHA-256 digest of the lower-case transport ID and the
+// sanitized display name. RNS counts repeats after the initial sighting.
+pub fn learn(records: &mut [Option<Record>], record: &Record) -> Result<usize, Error> {
+    var slot = records.len()
+    var update: Record = record
+    for i in 0..records.len() {
+        if let Some(old) = records[i] {
+            if status(&old, record.last_heard) == Status.Expired {
+                slot = i
+            } else if str.eq(&old.hash, &record.hash) {
+                if old.last_heard > record.last_heard { return Err(Error.Invalid) }
+                update.discovered = old.discovered
+                update.heard_count = old.heard_count
+                if update.heard_count < 0xffffffffffffffff { update.heard_count += 1 }
+                slot = i
+                break
+            }
+        } else { slot = i }
+    }
+    if slot == records.len() { return Err(Error.Full) }
+    records[slot] = Some(update)
+    Ok(slot)
+}
+
+fn current_version(version: &[u8]) -> bool {
+    let minimum: [u8; 3] = [1, 6, 1]
+    var parts = str.split(str.trim(version), b'.')
+    for threshold in minimum {
+        let v = match str.next(&mut parts) { Some(p) => p, None => return false }
+        if v.len() == 0 || !str.is_digit(v[0]) { return false }
+        var component: u32 = 0
+        for b in v {
+            if !str.is_digit(b) { break }
+            component = component * 10 + (b - b'0') as u32
+            if component > threshold as u32 { return true }
+        }
+        if component < threshold as u32 { return false }
+    }
+    true
+}
+
+pub fn qualified(info: &Info, policy: &Policy) -> bool {
+    if !info.transport || info.kind != Kind.Backbone || !valid(info) || !eligible_host(info.host) { return false }
+    if info.destination_cost > policy.destination_value || info.path_cost > policy.path_value { return false }
+    policy.allow_unverified || (str.eq(info.implementation, "RNS") && current_version(info.version))
+}
+
+fn rank(record: &Record, now: u64) -> u8 {
+    match status(record, now) {
+        Status.Available => 3,
+        Status.Unknown => 2,
+        Status.Stale => 1,
+        Status.Expired => 0,
+    }
+}
+
+fn better(a: &Record, b: &Record, now: u64) -> bool {
+    let ra = rank(a, now)
+    let rb = rank(b, now)
+    if ra != rb { return ra > rb }
+    if a.value != b.value { return a.value > b.value }
+    a.last_heard > b.last_heard
+}
+
+// RNS tries known transports on startup. Periodic replacement chooses
+// available peers only, with one quarter of slots reserved for fresh ads.
+// The caller supplies existing endpoint hashes, including manual bindings.
+pub enum Selection { Startup, Periodic, Fresh }
+pub enum Event { Idle, Connect(usize), Detach, StartBootstrap, StopBootstrap }
+
+pub fn choose(records: &[Option<Record>], policy: &Policy, now: u64, connected: usize,
+    existing: &[[u8; 32]], mode: Selection) -> Event {
+    if connected >= policy.max_connections { return Event.Idle }
+    if mode == Selection.Periodic && policy.max_connections - connected <= policy.max_connections / 4 { return Event.Idle }
+    var selected = records.len()
+    for i in 0..records.len() {
+        let item = match records[i] { Some(v) => v, None => continue }
+        if !allowed(&item, policy) || status(&item, now) == Status.Expired { continue }
+        if mode != Selection.Startup && status(&item, now) != Status.Available { continue }
+        let details = info(&item)
+        if !qualified(&details, policy) { continue }
+        let hash = endpoint_hash(&details)
+        var duplicate = false
+        for other in existing { if str.eq(&other, &hash) { duplicate = true } }
+        if duplicate { continue }
+        if selected == records.len() || better(&item, &records[selected].unwrap(), now) { selected = i }
+    }
+    if selected == records.len() { Event.Idle } else { Event.Connect(selected) }
+}
+
+// Each connection has its own downtime timer. Reset it on reconnection.
+pub struct Watch { pub down_since: Option<u64> }
+
+pub fn monitor(watch: &mut Watch, online: bool, now: u64) -> Event {
+    if online {
+        watch.down_since = None
+    } else if let Some(started) = watch.down_since {
+        if now >= started && now - started >= DETACH_AFTER { return Event.Detach }
+    } else { watch.down_since = Some(now) }
+    Event.Idle
+}
+
+pub fn bootstrap(policy: &Policy, online: usize, active: bool) -> Event {
+    if policy.max_connections == 0 { return Event.Idle }
+    if online == 0 && !active { return Event.StartBootstrap }
+    if online >= policy.max_connections && active { return Event.StopBootstrap }
+    Event.Idle
+}

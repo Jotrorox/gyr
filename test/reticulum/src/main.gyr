@@ -1,0 +1,182 @@
+// Exercise the public endpoint API against a local Python RNS process.
+// Only this fixture uses a public test secret and its precomputed stamp.
+use reticulum
+use reticulum.channel
+use reticulum.ratchet
+use reticulum.storage
+use reticulum.identity
+use reticulum.management
+use reticulum.resource
+use reticulum.stamp
+use reticulum.link
+use reticulum.packet
+use std.encoding.hex
+use std.os.file
+use std.str
+
+fn main() {
+    var secret: [u8; 64] = [0; 64]
+    for i in 0..64 { secret[i] = i as u8 }
+    var proof: [u8; 14] = [0; 14]
+    proof[11] = 0x45
+    proof[12] = 0x9d
+    proof[13] = 0x19
+    var ad: [u8; 500] = [0; 500]
+    let n = reticulum.announce(&secret, "sample.inbox", 1700000000, "", "echo", &proof, stamp.LINK_COST, &mut ad).unwrap()
+    file.write_all("announce", &ad[..n]).unwrap()
+    let path = reticulum.discover(&ad[..n], 0, 100).unwrap()
+    var raw: [u8; >..] = []
+    file.read_to("request", &mut raw).unwrap()
+    var plain: [u8; 383] = [0; 383]
+    let got = reticulum.receive(&secret, "sample.inbox", "", &raw, &mut plain).unwrap()
+    assert(str.eq(&plain[..got.length], "from Python"))
+    var wire: [u8; 500] = [0; 500]
+    let k = reticulum.prove(&secret, &got, &mut wire).unwrap()
+    file.write_all("proof", &wire[..k]).unwrap()
+    let sent = reticulum.send(&path, "from Gyr", 1, 90, &mut wire).unwrap()
+    file.write_all("response", &wire[..sent.length]).unwrap()
+    let address = reticulum.destination("sample.team", &reticulum.public_key(&secret))
+    let group_key: [u8; 64] = [42; 64]
+    let m = reticulum.group(&address, &group_key, "group message", &mut wire).unwrap()
+    file.write_all("group", &wire[..m]).unwrap()
+    let max: [u8; 399] = [68; 399]
+    let full = reticulum.send(&path, &max, 2, 90, &mut wire).unwrap()
+    file.write_all("direct-max", &wire[..full.length]).unwrap()
+    let payload: [u8; 481] = [80; 481]
+    assert(reticulum.plain("sample.beacon", &payload, &mut wire).unwrap() == 500)
+    file.write_all("plain-max", &wire).unwrap()
+    administration(&secret, &path.destination)
+    var row: [u8; 500] = [0; 500]
+    let entry = management.path_row(&path, "Gyr", &[7; 32], 20.0, 120.0, None, &mut row).unwrap()
+    file.write_all("path-row", entry.data).unwrap()
+    let rate = management.rate_row(&path.destination, &[10.0, 20.0], 1, 21.0, &mut row).unwrap()
+    file.write_all("rate-row", rate.data).unwrap()
+    storage.save_identity("gyr-identity", &secret).unwrap()
+    assert(str.eq(&secret, &storage.load_identity("python-identity").unwrap()))
+    channel_rollover()
+    link_exchange(&secret)
+}
+
+// The initiator uses the stamped fixture from lib/reticulum/tests/link.gyr.
+// The Python responder creates fresh keys, proof and ciphertext each run.
+fn link_exchange(secret: &[u8; 64]) {
+    var ephemeral: [u8; 64] = [0; 64]
+    for i in 32..64 { ephemeral[i] = (i + 64) as u8 }
+    hex.decode("9d737e344c488dffc5cb27dc9b7cf1b66b31cca859fc2f1e2d460c2993bcc0d6", &mut ephemeral[..32]).unwrap()
+    let pk = reticulum.public_key(secret)
+    let dst = reticulum.destination("gyr.tests", &pk)
+    var request: [u8; 67] = [0; 67]
+    var client = link.initiate(&dst, &pk, &ephemeral, 500, 0, &mut request).unwrap()
+    let p = packet.new(packet.LINKREQUEST, packet.SINGLE, dst, packet.NONE, &request)
+    var wire: [u8; 500] = [0; 500]
+    let n = packet.encode(&p, &mut wire).unwrap()
+    file.write_all("link-request", &wire[..n]).unwrap()
+    var raw: [u8; >..] = []
+    file.read_to("link-proof", &mut raw).unwrap()
+    let proof = packet.decode(&raw).unwrap()
+    let k = reticulum.confirm(&mut client, &proof, 125, &mut wire).unwrap()
+    file.write_all("rtt", &wire[..k]).unwrap()
+    var inbound: [u8; >..] = []
+    file.read_to("link-data", &mut inbound).unwrap()
+    let data = packet.decode(&inbound).unwrap()
+    var plain: [u8; 431] = [0; 431]
+    let m = reticulum.receive_link(&mut client, &data, 140, &mut plain).unwrap()
+    assert(str.eq(&plain[..m], "link from Python"))
+    let len = reticulum.send_link(&mut client, packet.NONE, "link from Gyr", 150, &mut wire).unwrap()
+    file.write_all("link-reply", &wire[..len]).unwrap()
+    var messages = reticulum.messages<2>(&client).unwrap()
+    var frame: [u8; >..] = []
+    file.read_to("channel", &mut frame).unwrap()
+    let incoming = reticulum.decode(&frame).unwrap()
+    let ack = reticulum.receive_message(&mut messages, &mut client, &incoming, 160, &mut wire).unwrap()
+    file.write_all("channel-proof", &wire[..ack]).unwrap()
+    let envelope = reticulum.next_message(&mut messages, &mut plain).unwrap().unwrap()
+    let stream = channel.read_stream(&envelope).unwrap()
+    assert(stream.id == 42 && stream.eof && !stream.compressed && str.eq(stream.data, "ping"))
+    var chunk: [u8; 6] = [0; 6]
+    channel.stream(stream.id, true, false, "pong", &mut chunk).unwrap()
+    let sent = reticulum.send_message(&mut messages, &mut client, channel.STREAM_DATA, &chunk, 170, &mut wire).unwrap()
+    file.write_all("channel-reply", &wire[..sent]).unwrap()
+    resource_exchange(&mut client)
+}
+
+fn resource_exchange(client: &mut link.Link) {
+    var raw: [u8; >..] = []
+    file.read_to("resource", &mut raw).unwrap()
+    let p = reticulum.decode(&raw).unwrap()
+    var control: [u8; 431] = [0; 431]
+    let n = reticulum.receive_link(client, &p, 180, &mut control).unwrap()
+    let ad = resource.decode(&control[..n]).unwrap()
+    var parts = [resource.EMPTY; 2]
+    var rx = resource.accept(&ad, resource.SDU, &mut parts).unwrap()
+    var ciphertext: [u8; 900] = [0; 900]
+    for path in ["part1", "part0"] {
+        var frame: [u8; >..] = []
+        file.read_to(path, &mut frame).unwrap()
+        let part = reticulum.decode(&frame).unwrap()
+        assert(part.context == packet.RESOURCE && str.eq(&part.destination, &client.id))
+        assert(resource.receive_part(&mut rx, &mut parts, part.data, &mut ciphertext).unwrap())
+    }
+    assert(resource.complete(&rx))
+    var scratch: [u8; 804] = [0; 804]
+    var wire: [u8; 500] = [0; 500]
+    let done = reticulum.finish_resource(client, &ad, &ciphertext, 190, &mut scratch, &mut wire).unwrap()
+    file.write_all("resource-proof", &wire[..done.length]).unwrap()
+    let offer = reticulum.offer_resource(client, done.data, 200, &mut ciphertext, &mut parts, &mut wire).unwrap()
+    file.write_all("offer", &wire[..offer.length]).unwrap()
+    file.write_all("ciphertext", &ciphertext[..offer.sender.ad.size]).unwrap()
+}
+
+fn administration(secret: &[u8; 64], dst: &[u8; 16]) {
+    let pk = identity.public_key(secret)
+    var keys = ratchet.load("python-keys", &pk).unwrap()
+    assert(ratchet.private_keys(&keys).len() == 20)
+    let _ = ratchet.refresh("gyr-keys", &mut keys, secret, 1000).unwrap()
+    var raw: [u8; >..] = []
+    file.read_to("blocklist", &mut raw).unwrap()
+    var entries = [management.EMPTY; 2]
+    let source = identity.hash(&pk)
+    let count = management.read_list(&raw, &source, 100.0, &mut entries).unwrap()
+    assert(count == 1 && management.blocked(&entries[..count], &source, 1233.0))
+    var out: [u8; 512] = [0; 512]
+    let n = management.write_list(&entries[..count], 100.0, &mut out).unwrap()
+    file.write_all("blocks", &out[..n]).unwrap()
+    var q = management.query(management.Operation.Status)
+    q.links = true
+    let a = management.request(&q, 42.0, &mut out).unwrap()
+    file.write_all("status", &out[..a]).unwrap()
+    q.op = management.Operation.Table
+    q.destination = Some(dst)
+    q.max_hops = Some(3)
+    let b = management.request(&q, 42.0, &mut out).unwrap()
+    file.write_all("path", &out[..b]).unwrap()
+    q.op = management.Operation.List
+    let c = management.request(&q, 42.0, &mut out).unwrap()
+    file.write_all("list", &out[..c]).unwrap()
+}
+
+// Cross the 16-bit sequence boundary with a full channel in each direction.
+fn channel_rollover() {
+    var raw: [u8; >..] = []
+    file.read_to("python-window", &mut raw).unwrap()
+    assert(raw.len() == 65538 * 9)
+    var output: [u8; >..] = []
+    var channel_state = channel.new(50)
+    var rx = [channel.empty<9>(); 48]
+    var tx = [channel.empty<9>(); 48]
+    var envelope: [u8; 9] = [0; 9]
+    var data: [u8; 3] = [0; 3]
+    for i in 0..65538 {
+        let start = i * 9
+        assert(channel.receive(&channel_state, &mut rx, &raw[start..start + 9]).unwrap())
+        assert(channel.pop(&mut channel_state, &mut rx, &mut envelope).unwrap() == 9)
+        let item = channel.read_stream(&channel.decode(&envelope).unwrap()).unwrap()
+        assert(item.id == 12 && item.data[0] == i as u8 && item.eof == (i == 65537))
+        channel.stream(13, item.eof, false, item.data, &mut data).unwrap()
+        channel.send(&mut channel_state, &mut tx, channel.STREAM_DATA, &data, i as u64, &mut envelope).unwrap()
+        output.extend(&envelope)
+        assert(channel.delivered(&mut channel_state, &mut tx, i as u16, 50))
+    }
+    assert(channel_state.window == 48 && channel_state.next_tx == 2 && channel_state.next_rx == 2)
+    file.write_all("gyr-window", &output).unwrap()
+}

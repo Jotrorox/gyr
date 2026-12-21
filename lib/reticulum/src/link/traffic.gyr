@@ -1,0 +1,176 @@
+use reticulum.identity
+use reticulum.token
+use std.crypto.hkdf
+use std.tls
+
+// Reserve header, IFAC, IV, MAC and at least one padding byte.
+pub fn mdu(l: &Link) -> usize { ((l.mtu - 20 - 48) / 16) * 16 - 1 }
+
+fn live(l: &Link) -> bool { l.state == State.Active || l.state == State.Stale }
+
+fn inbound(l: &mut Link, now_ms: u64) {
+    l.last_in = now_ms
+    l.state = State.Active
+}
+
+// DATA, CHANNEL, REQUEST, RESPONSE and encrypted resource controls.
+pub fn seal(l: &mut Link, iv: &[u8; 16], plain: &[u8], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if plain.len() > mdu(l) { return Err(Error.Mtu) }
+    seal_resource(l, iv, plain, now_ms, out)
+}
+
+pub fn open(l: &mut Link, data: &[u8], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if data.len() > l.mtu - 20 { return Err(Error.Mtu) }
+    open_resource(l, data, now_ms, out)
+}
+
+// Encrypt a resource as one token before fragmentation, without applying
+// the single-packet MDU. The caller manages the resource's size limit.
+pub fn seal_resource(l: &mut Link, iv: &[u8; 16], plain: &[u8], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if !live(l) { return Err(Error.State) }
+    let n = match token.seal(&l.key, iv, plain, out) {
+        Ok(n) => n,
+        Err(_) => return Err(Error.ShortBuffer),
+    }
+    l.last_out = now_ms
+    Ok(n)
+}
+
+pub fn open_resource(l: &mut Link, data: &[u8], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if !live(l) { return Err(Error.State) }
+    let n = match token.open(&l.key, data, out) {
+        Ok(n) => n,
+        Err(token.Error.ShortBuffer) => return Err(Error.ShortBuffer),
+        Err(_) => return Err(Error.Authentication),
+    }
+    inbound(l, now_ms)
+    Ok(n)
+}
+
+// Link delivery proofs are explicit and use the link signing key, even
+// after the initiator has opted to disclose a different identity.
+pub fn proof(l: &mut Link, packet_hash: &[u8; 32], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if !live(l) { return Err(Error.State) }
+    if out.len() < 96 { return Err(Error.ShortBuffer) }
+    let signature = tls.ed25519_sign(&l.local_sign, packet_hash)
+    copy(out, 0, packet_hash)
+    copy(out, 32, &signature)
+    l.last_out = now_ms
+    Ok(96)
+}
+
+pub fn verify_proof(l: &mut Link, packet_hash: &[u8; 32], data: &[u8], now_ms: u64) -> bool {
+    if !live(l) || data.len() != 96 || !hkdf.ct_eq(packet_hash, &data[..32]) { return false }
+    var signature: [u8; 64] = [0; 64]
+    copy(&mut signature, 0, &data[32..])
+    if !tls.ed25519_verify(&l.peer_sign, packet_hash, &signature) { return false }
+    inbound(l, now_ms)
+    true
+}
+
+// DATA/LINKIDENTIFY discloses a permanent identity to this peer only.
+pub fn identify(l: &mut Link, secret: &[u8; 64], iv: &[u8; 16], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if !l.initiator || !live(l) { return Err(Error.State) }
+    var signed: [u8; 80] = [0; 80]
+    copy(&mut signed, 0, &l.id)
+    copy(&mut signed, 16, &identity.public_key(secret))
+    var body: [u8; 128] = [0; 128]
+    copy(&mut body, 0, &signed[16..])
+    copy(&mut body, 64, &identity.sign(secret, &signed))
+    seal(l, iv, &body, now_ms, out)
+}
+
+pub fn receive_identity(l: &mut Link, data: &[u8], now_ms: u64) -> Result<(), Error> {
+    if l.initiator || !live(l) || l.remote.is_some() { return Err(Error.State) }
+    if data.len() > l.mtu - 20 { return Err(Error.Mtu) }
+    var body: [u8; 128] = [0; 128]
+    if let Ok(128) = token.open(&l.key, data, &mut body) {
+        var peer: [u8; 64] = [0; 64]
+        var signature: [u8; 64] = [0; 64]
+        copy(&mut peer, 0, &body[..64])
+        copy(&mut signature, 0, &body[64..])
+        var signed: [u8; 80] = [0; 80]
+        copy(&mut signed, 0, &l.id)
+        copy(&mut signed, 16, &peer)
+        if identity.verify(&peer, &signed, &signature) {
+            l.remote = Some(peer)
+            inbound(l, now_ms)
+            return Ok(())
+        }
+    }
+    Err(Error.Authentication)
+}
+
+// The caller should discard any copies of this link's secrets, too.
+pub fn discard(l: &mut Link) {
+    l.local_sign = [0; 32]
+    l.ephemeral = [0; 32]
+    l.key = [0; 64]
+    l.state = State.Closed
+}
+
+// Send the resulting token in a DATA/LINKCLOSE packet.
+pub fn close(l: &mut Link, iv: &[u8; 16], out: &mut [u8]) -> Result<usize, Error> {
+    if !live(l) && l.state != State.Handshake { return Err(Error.State) }
+    let n = match token.seal(&l.key, iv, &l.id, out) {
+        Ok(n) => n,
+        Err(_) => return Err(Error.ShortBuffer),
+    }
+    discard(l)
+    Ok(n)
+}
+
+pub fn receive_close(l: &mut Link, data: &[u8]) -> Result<(), Error> {
+    if !live(l) && l.state != State.Handshake { return Err(Error.State) }
+    var id: [u8; 16] = [0; 16]
+    if let Ok(16) = token.open(&l.key, data, &mut id) {
+        if hkdf.ct_eq(&l.id, &id) {
+            discard(l)
+            return Ok(())
+        }
+    }
+    Err(Error.Authentication)
+}
+
+// Call periodically. For Action.Ping send the single unencrypted byte
+// 0xff as DATA/KEEPALIVE. establishment_ms is the caller's handshake
+// deadline relative to initiate/accept, including first-hop airtime.
+pub fn poll(l: &mut Link, now_ms: u64, establishment_ms: u64) -> Action {
+    if l.state == State.Closed { return Action.None }
+    if !live(l) {
+        if elapsed(now_ms, l.started) < establishment_ms { return Action.None }
+        discard(l)
+        return Action.TimedOut
+    }
+    let idle = elapsed(now_ms, l.last_in)
+    let interval = l.keepalive_ms
+    if idle >= 2 * interval {
+        let late = idle - 2 * interval
+        if late >= 5000 && (late - 5000) / 4 >= l.rtt_ms {
+            discard(l)
+            return Action.TimedOut
+        }
+        l.state = State.Stale
+    }
+    let due = idle >= interval || elapsed(now_ms, l.last_out) >= interval
+    if l.initiator && due && elapsed(now_ms, l.last_ping) >= interval {
+        l.last_ping = now_ms
+        l.last_out = now_ms
+        return Action.Ping
+    }
+    Action.None
+}
+
+// A returned byte is sent in a DATA/KEEPALIVE reply. These packets are
+// unauthenticated, so only accept them on the link's attached interface.
+pub fn receive_keepalive(l: &mut Link, data: &[u8], now_ms: u64) -> Result<Option<u8>, Error> {
+    if !live(l) { return Err(Error.State) }
+    let expected: u8 = if l.initiator { 0xfe } else { 0xff }
+    if data.len() != 1 || data[0] != expected { return Err(Error.Invalid) }
+    inbound(l, now_ms)
+    if !l.initiator && elapsed(now_ms, l.last_out) >= l.keepalive_ms {
+        l.last_out = now_ms
+        return Ok(Some(0xfe))
+    }
+    Ok(None)
+}

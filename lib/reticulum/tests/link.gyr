@@ -1,0 +1,199 @@
+use reticulum.link
+use reticulum.identity
+use reticulum.stamp
+use std.encoding.hex
+use std.crypto.hkdf
+use std.str
+
+fn expect_bytes(actual: &[u8], encoded: &[u8]) {
+    var expected: [u8; 128] = [0; 128]
+    let n = hex.decode(encoded, &mut expected).unwrap()
+    assert(hkdf.ct_eq(actual, &expected[..n]))
+}
+
+struct Pair { client: link.Link, server: link.Link }
+
+// Reference values from Python RNS 1.6.2, using Identity, Packet,
+// Link.link_id_from_lr_packet, Link.signalling_bytes and Token with
+// deterministic secrets and IVs. Never reuse these test keys in an app.
+fn connected() -> Pair {
+    var secret: [u8; 64] = [0; 64]
+    var ephemeral: [u8; 64] = [0; 64]
+    for i in 0..64 {
+        secret[i] = i as u8
+        ephemeral[i] = (i + 64) as u8
+    }
+    let _ = hex.decode("9d737e344c488dffc5cb27dc9b7cf1b66b31cca859fc2f1e2d460c2993bcc0d6", &mut ephemeral[..32]).unwrap()
+    let responder: [u8; 32] = [7; 32]
+    let iv: [u8; 16] = [9; 16]
+    let public = identity.public_key(&secret)
+    let dest = identity.destination("gyr.tests", &public)
+    expect_bytes(&dest, "506a3d8e71bb8cd0e4d2bf42237f43a3")
+    var req: [u8; 67] = [0; 67]
+    var proof: [u8; 99] = [0; 99]
+    var rtt: [u8; 64] = [0; 64]
+    var c = link.initiate(&dest, &public, &ephemeral, 1000, 100, &mut req).unwrap()
+    expect_bytes(&req, "8c43eb1bb4b601a8170e0b36753911ddeda65a5e29c25536eccd7f9951aaa638174553b456dddfc6908ecab1c101fe6ab21e2baa0617795b7d43a63482993fd52003e8")
+    expect_bytes(&c.id, "719cd55a0942bb76a4cdf6d119d08dd1")
+    assert(hkdf.ct_eq(&c.id, &link.id_from_request(&dest, &req[..64]).unwrap()))
+    assert(link.check_stamp(&dest, &req, stamp.LINK_COST))
+    var signing: [u8; 32] = [0; 32]
+    var candidate: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        signing[i] = req[32 + i]
+        candidate[i] = ephemeral[i]
+    }
+    assert(link.check_candidate(&dest, &signing, &candidate, stamp.LINK_COST))
+    assert(link.seal(&mut c, &iv, "test", 101, &mut rtt).is_err())
+    var s = link.accept(&dest, &secret, &responder, &req, 500, 164, &mut proof).unwrap()
+    expect_bytes(&proof, "f5284a997eec49c9f800834f584eb4e305fdfede4c34a5b95be244d70ff33113fc5652d798815a0a295ed3b180784f05d5e13db283747d473dc840060856060713be4feaeaf204c7fd3358fc9c00721881d174278128227ec674f37f7fe97b6d2001f4")
+    assert(link.verify_accept(&c.id, &public, &proof))
+    // A legacy 96-byte LRPROOF omits signalling from both the transcript
+    // and the wire. Simply truncating the modern proof must fail.
+    assert(!link.verify_accept(&c.id, &public, &proof[..96]))
+    var legacy = proof
+    let _ = hex.decode("1a70fe264457df0bfb11ee63632bcea0915ea11f18c9ce584a9657badeff7bfc7af8df34d3817805d6206b5b816a1e1f3888308edd9641fa4573e4bbd2554703", &mut legacy[..64]).unwrap()
+    assert(link.verify_accept(&c.id, &public, &legacy[..96]))
+    proof[98] = proof[98] ^ 1
+    assert(!link.verify_accept(&c.id, &public, &proof))
+    assert(link.confirm(&mut c, &proof, &iv, 222, &mut rtt).is_err())
+    proof[98] = proof[98] ^ 1
+    assert(c.state == link.State.Pending)
+    assert(link.confirm(&mut c, &proof, &iv, 223, &mut rtt[..63]).is_err())
+    assert(link.confirm(&mut c, &proof, &iv, 225, &mut rtt).unwrap() == 64)
+    assert(link.confirm(&mut c, &proof, &iv, 226, &mut rtt).is_err())
+    expect_bytes(&rtt, "090909090909090909090909090909093279435bff11f6771059fafd5b8be9488e7adf117c8488ab630e678f3197a331b9b38f887ccf9e746f7be502112f64db")
+    rtt[3] = 4
+    assert(link.receive_rtt(&mut s, &rtt, 270).is_err())
+    assert(s.state == link.State.Handshake)
+    rtt[3] = 9
+    link.receive_rtt(&mut s, &rtt, 271).unwrap()
+    assert(link.receive_rtt(&mut s, &rtt, 272).is_err())
+    assert(c.rtt_ms == 125 && s.rtt_ms == 125)
+    assert(c.mtu == 500 && s.mtu == 500 && link.mdu(&s) == 431)
+    assert(c.state == link.State.Active && s.state == link.State.Active)
+    Pair { client: c, server: s }
+}
+
+#[test]
+fn link_reference_data_proofs_identification_close() {
+    var pair = connected()
+    var wire: [u8; 600] = [0; 600]
+    var plain: [u8; 512] = [0; 512]
+    var iv: [u8; 16] = [8; 16]
+    let n = link.seal(&mut pair.client, &iv, "hello", 300, &mut wire).unwrap()
+    expect_bytes(&wire[..n], "0808080808080808080808080808080801bd16e549fdadec16183810622263ec3572c0a22a4ce1a0919347f97a1155dcc2c4ee32002aed277fe674606d512717")
+    wire[1] = 4
+    assert(link.open(&mut pair.server, &wire[..n], 320, &mut plain).is_err())
+    wire[1] = 8
+    let m = link.open(&mut pair.server, &wire[..n], 321, &mut plain).unwrap()
+    assert(str.eq(&plain[..m], "hello"))
+    iv[0] = 1
+    assert(link.seal(&mut pair.server, &iv, &plain[..432], 322, &mut wire).is_err())
+    let bulk = link.seal_resource(&mut pair.server, &iv, &plain, 323, &mut wire).unwrap()
+    assert(link.open(&mut pair.client, &wire[..bulk], 324, &mut plain).is_err())
+    assert(link.open_resource(&mut pair.client, &wire[..bulk], 325, &mut plain).unwrap() == 512)
+
+    let identity_key: [u8; 64] = [2; 64]
+    assert(pair.server.remote.is_none())
+    iv[0] = 2
+    let k = link.identify(&mut pair.client, &identity_key, &iv, 330, &mut wire).unwrap()
+    wire[0] = 5
+    assert(link.receive_identity(&mut pair.server, &wire[..k], 340).is_err())
+    assert(pair.server.remote.is_none())
+    wire[0] = 2
+    link.receive_identity(&mut pair.server, &wire[..k], 341).unwrap()
+    assert(hkdf.ct_eq(&identity.public_key(&identity_key), &pair.server.remote.unwrap()))
+    assert(link.receive_identity(&mut pair.server, &wire[..k], 342).is_err())
+
+    let digest: [u8; 32] = [44; 32]
+    let p = link.proof(&mut pair.client, &digest, 343, &mut wire).unwrap()
+    assert(link.verify_proof(&mut pair.server, &digest, &wire[..p], 350))
+    wire[32] = wire[32] ^ 1
+    assert(!link.verify_proof(&mut pair.server, &digest, &wire[..p], 351))
+    iv[0] = 3
+    let end = link.close(&mut pair.server, &iv, &mut wire).unwrap()
+    assert(pair.server.state == link.State.Closed)
+    assert(link.receive_close(&mut pair.client, &wire[..end - 1]).is_err())
+    link.receive_close(&mut pair.client, &wire[..end]).unwrap()
+    assert(pair.client.state == link.State.Closed)
+    assert(link.seal(&mut pair.client, &iv, "", 355, &mut wire).is_err())
+}
+
+#[test]
+fn link_watchdog() {
+    var pair = connected()
+    let interval = pair.client.keepalive_ms
+    let t = 300 + interval
+    assert(link.poll(&mut pair.client, t, 6000) == link.Action.Ping)
+    assert(link.poll(&mut pair.client, t, 6000) == link.Action.None)
+    let ping: [u8; 1] = [0xff]
+    let pong = link.receive_keepalive(&mut pair.server, &ping, t).unwrap().unwrap()
+    assert(pong == 0xfe)
+    assert(link.receive_keepalive(&mut pair.client, &ping, t).is_err())
+    assert(link.poll(&mut pair.client, t + interval, 6000) == link.Action.Ping)
+    assert(pair.client.state == link.State.Stale)
+    let reply: [u8; 1] = [pong]
+    assert(link.receive_keepalive(&mut pair.client, &reply, t + interval).unwrap().is_none())
+    assert(pair.client.state == link.State.Active)
+    assert(link.poll(&mut pair.client, t + 3 * interval + 5500, 6000) == link.Action.TimedOut)
+    assert(pair.client.state == link.State.Closed)
+}
+
+#[test]
+fn link_bad_requests_and_timeout() {
+    let dst: [u8; 16] = [1; 16]
+    let secret: [u8; 64] = [2; 64]
+    let peer = identity.public_key(&secret)
+    let x: [u8; 32] = [3; 32]
+    var req: [u8; 67] = [0; 67]
+    var proof: [u8; 99] = [0; 99]
+    assert(link.id_from_request(&dst, &req[..66]).is_err())
+    assert(link.initiate_at_cost(&dst, &peer, &secret, 0x200000, 0, 10, &mut req).is_err())
+    assert(link.accept_at_cost(&dst, &secret, &x, &req[..64], 500, 0, 10, &mut proof).is_err())
+    var l = link.initiate_at_cost(&dst, &peer, &secret, 500, 0, 10, &mut req).unwrap()
+    assert(link.accept(&dst, &secret, &x, &req, 500, 10, &mut proof).is_err())
+    req[64] = 0x40
+    assert(link.accept_at_cost(&dst, &secret, &x, &req, 500, 0, 10, &mut proof).is_err())
+    assert(link.poll(&mut l, 6009, 6000) == link.Action.None)
+    assert(link.poll(&mut l, 6010, 6000) == link.Action.TimedOut)
+}
+
+#[test]
+fn link_request_response() {
+    var wire: [u8; 64] = [0; 64]
+    let id: [u8; 16] = [0; 16]
+    let n = link.request_bytes("/hello", 12.75, "hi", &mut wire).unwrap()
+    expect_bytes(&wire[..n], "93cb4029800000000000c41013a7bc88b63d361f5752d7ef3f5c96cdc4026869")
+    let req = link.parse_request(&wire[..n]).unwrap()
+    assert(req.timestamp == 12.75 && hkdf.ct_eq(&req.path_hash, &link.path_hash("/hello")))
+    assert(str.eq(link.binary_value(req.value).unwrap(), "hi"))
+    for i in 0..n { assert(link.parse_request(&wire[..i]).is_err()) }
+    assert(link.parse_request(&wire[..n + 1]).is_err())
+    let m = link.response_bytes(&id, "hi", &mut wire).unwrap()
+    expect_bytes(&wire[..m], "92c41000000000000000000000000000000000c4026869")
+    let res = link.parse_response(&wire[..m]).unwrap()
+    assert(hkdf.ct_eq(&res.request_id, &id) && str.eq(link.binary_value(res.value).unwrap(), "hi"))
+    let nested: [u8; 7] = [0x81, 0xa1, 0x78, 0x92, 0xc0, 0xcc, 0xff]
+    let k = link.request("/hello", 0.0, &nested, &mut wire).unwrap()
+    assert(hkdf.ct_eq(link.parse_request(&wire[..k]).unwrap().value, &nested))
+    assert(link.response(&id, &nested[..6], &mut wire).is_err())
+    assert(link.response(&id, &nested, &mut wire[..2]).is_err())
+    let bad: [u8; 5] = [0xdf, 255, 255, 255, 255]
+    assert(link.response(&id, &bad, &mut wire).is_err())
+}
+
+#[test]
+fn link_mtu_clamp() {
+    var request: [u8; 67] = [0; 67]
+    request[64] = 0x20
+    request[65] = 4
+    let dest: [u8; 16] = [9; 16]
+    let id = link.id_from_request(&dest, &request).unwrap()
+    assert(link.clamp_mtu(&mut request, 500).is_ok())
+    assert(request[65] == 1 && request[66] == 244)
+    assert(link.clamp_mtu(&mut request, 900).is_ok() && request[65] == 1)
+    assert(str.eq(&id, &link.id_from_request(&dest, &request).unwrap()))
+    assert(link.clamp_mtu(&mut request[..66], 500).is_err())
+    assert(link.clamp_mtu(&mut request, 10).is_err())
+}

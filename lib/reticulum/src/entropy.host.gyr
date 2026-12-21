@@ -1,0 +1,49 @@
+// Host convenience functions use the operating system CSPRNG. No global
+// identity, storage, timer, network or background thread is created.
+use os.sys
+use reticulum.identity
+use reticulum.stamp
+use reticulum.transport
+
+pub fn generate() -> Result<[u8; 64], Error> {
+    var key: [u8; 64] = [0; 64]
+    if sys.try_random(&mut key).is_err() { return Err(Error.Entropy) }
+    Ok(key)
+}
+
+pub fn iv() -> Result<[u8; 16], Error> {
+    var value: [u8; 16] = [0; 16]
+    if sys.try_random(&mut value).is_err() { return Err(Error.Entropy) }
+    Ok(value)
+}
+
+pub fn send(path: &transport.Path, data: &[u8], now: u64, expires: u64, out: &mut [u8]) -> Result<Sent, Error> {
+    var ephemeral: [u8; 32] = [0; 32]
+    if sys.try_random(&mut ephemeral).is_err() { return Err(Error.Entropy) }
+    send_with(path, data, &ephemeral, &iv()?, now, expires, out)
+}
+
+pub fn group(address: &[u8; 16], key: &[u8], data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    group_with(address, key, &iv()?, data, out)
+}
+
+// Compute once, then call stamp.advance in bounded batches.
+pub fn announcement_material(name: &[u8], public_key: &[u8; 64]) -> [u8; 90] {
+    stamp.destination_material(&identity.destination(name, public_key), public_key, &identity.name_hash(name))
+}
+
+pub fn announce(secret: &[u8; 64], name: &[u8], unix_seconds: u64, ratchet: &[u8], app: &[u8],
+    proof: &[u8; 14], link_cost: u16, out: &mut [u8]) -> Result<usize, Error> {
+    let material = announcement_material(name, &identity.public_key(secret))
+    if !stamp.valid(&material, proof, stamp.DESTINATION_COST) { return Err(Error.Stamp) }
+    var prefix: [u8; 5] = [0; 5]
+    if sys.try_random(&mut prefix).is_err() { return Err(Error.Entropy) }
+    let random = match transport.random_hash(&prefix, unix_seconds) {
+        Ok(r) => r, Err(_) => return Err(Error.Invalid),
+    }
+    match transport.announce(secret, name, &random, ratchet, app, proof, link_cost, out) {
+        Ok(n) => Ok(n),
+        Err(transport.Error.Packet) => Err(Error.ShortBuffer),
+        Err(_) => Err(Error.Invalid),
+    }
+}

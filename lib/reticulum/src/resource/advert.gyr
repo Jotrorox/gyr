@@ -1,0 +1,110 @@
+// Fixed eleven-field MessagePack map. Parse in any order and reject duplicate
+// keys, unknown tags, oversized fields and trailing data before acceptance.
+use std.bytes
+use reticulum.msgpack
+
+fn pack(ad: &Advertisement, out: &mut [u8]) -> Result<usize, bytes.Error> {
+    var w = bytes.writer(out)
+    w.write_bytes(b"\x8b\xa1t")?
+    msgpack.write_uint(&mut w, ad.size as u64)?
+    w.write_bytes(b"\xa1d")?
+    msgpack.write_uint(&mut w, ad.data_size)?
+    w.write_bytes(b"\xa1n")?
+    msgpack.write_uint(&mut w, ad.count as u64)?
+    w.write_bytes(b"\xa1h")?
+    msgpack.write_bin(&mut w, &ad.hash)?
+    w.write_bytes(b"\xa1r")?
+    msgpack.write_bin(&mut w, &ad.salt)?
+    w.write_bytes(b"\xa1o")?
+    msgpack.write_bin(&mut w, &ad.original)?
+    w.write_bytes(b"\xa1i")?
+    msgpack.write_uint(&mut w, ad.segment)?
+    w.write_bytes(b"\xa1l")?
+    msgpack.write_uint(&mut w, ad.segments)?
+    w.write_bytes(b"\xa1q")?
+    match ad.request_id {
+        Some(id) => msgpack.write_bin(&mut w, &id)?,
+        None => w.write_u8(0xc0)?,
+    }
+    w.write_bytes(b"\xa1f")?
+    msgpack.write_uint(&mut w, ad.flags as u64)?
+    w.write_bytes(b"\xa1m")?
+    let n = ad.initial.len()
+    let prefix: usize = if n < 256 { 2 } else { 3 }
+    if n + prefix <= w.room() {
+        msgpack.write_bin(&mut w, &ad.initial)?
+    } else {
+        msgpack.write_bin(&mut w, "")?
+    }
+    Ok(w.written().len())
+}
+
+// Limit out to the link MDU. If the first page will not fit, the receiver
+// asks for it separately with a HASHMAP_IS_EMPTY request.
+pub fn encode(ad: &Advertisement, out: &mut [u8]) -> Result<usize, Error> {
+    if !valid(ad) { return Err(Error.Malformed) }
+    match pack(ad, out) { Ok(n) => Ok(n), Err(_) => Err(Error.Short) }
+}
+
+fn fixed(r: &mut bytes.Reader, dst: &mut [u8]) -> Result<(), bytes.Error> {
+    let v = msgpack.read_bin(r)?
+    if v.len() != dst.len() { return Err(bytes.Error.Length) }
+    for i in 0..v.len() { dst[i] = v[i] }
+    Ok(())
+}
+
+fn bounded(r: &mut bytes.Reader, limit: u64) -> Result<usize, bytes.Error> {
+    let v = msgpack.read_uint(r)?
+    if v > limit { return Err(bytes.Error.Length) }
+    Ok(v as usize)
+}
+
+fn unpack(data: &[u8]) -> Result<Advertisement, bytes.Error> {
+    var r = bytes.reader(data)
+    if r.read_u8()? != 0x8b { return Err(bytes.Error.Tag) }
+    var ad = Advertisement {
+        size: 0, data_size: 0, count: 0, hash: [0; 32], salt: [0; 4],
+        original: [0; 32], segment: 0, segments: 0, request_id: None, flags: 0, initial: [],
+    }
+    var seen: u32 = 0
+    for _ in 0..11 {
+        if r.read_u8()? != 0xa1 { return Err(bytes.Error.Tag) }
+        let key = r.read_u8()?
+        if key < b'a' || key > b'z' { return Err(bytes.Error.Tag) }
+        let bit: u32 = 1 << (key - b'a')
+        if seen & bit != 0 { return Err(bytes.Error.Tag) }
+        seen |= bit
+        match key {
+            b't' => { ad.size = bounded(&mut r, MAX_TRANSFER as u64)? }
+            b'd' => { ad.data_size = msgpack.read_uint(&mut r)? }
+            b'n' => { ad.count = bounded(&mut r, MAX_TRANSFER as u64)? }
+            b'h' => fixed(&mut r, &mut ad.hash)?,
+            b'r' => fixed(&mut r, &mut ad.salt)?,
+            b'o' => fixed(&mut r, &mut ad.original)?,
+            b'i' => { ad.segment = msgpack.read_uint(&mut r)? }
+            b'l' => { ad.segments = msgpack.read_uint(&mut r)? }
+            b'q' => {
+                if r.peek().unwrap_or(0) == 0xc0 {
+                    r.skip(1)?
+                } else {
+                    var id: [u8; 16] = [0; 16]
+                    fixed(&mut r, &mut id)?
+                    ad.request_id = Some(id)
+                }
+            }
+            b'f' => { ad.flags = bounded(&mut r, 127)? as u8 }
+            b'm' => {
+                let v = msgpack.read_bin(&mut r)?
+                if v.len() > PAGE * 4 { return Err(bytes.Error.Length) }
+                for b in v { ad.initial.push(b) }
+            }
+            _ => return Err(bytes.Error.Tag),
+        }
+    }
+    if !r.is_done() || !valid(&ad) { return Err(bytes.Error.Length) }
+    Ok(ad)
+}
+
+pub fn decode(data: &[u8]) -> Result<Advertisement, Error> {
+    match unpack(data) { Ok(ad) => Ok(ad), Err(_) => Err(Error.Malformed) }
+}

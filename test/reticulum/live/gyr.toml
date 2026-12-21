@@ -1,0 +1,11 @@
+[project]
+name = "reticulum_live"
+
+[target]
+host = "native"
+
+[deps]
+reticulum = { path = "../../../lib/reticulum" }
+
+[std]
+features = { net = ["tls"] }

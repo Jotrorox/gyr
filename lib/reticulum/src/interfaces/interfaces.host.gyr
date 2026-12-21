@@ -1,0 +1,57 @@
+// Stream state belongs to one TCP connection. Extra frames read from the
+// socket remain buffered for the next call. Use TCP mode on a shared RNS
+// instance, which uses the same HDLC framing as an ordinary TCPInterface.
+use net
+use reticulum.framing
+
+pub const SHARED_PORT: u16 = 37428
+
+pub struct Stream {
+    decoder: framing.Decoder,
+    kiss: bool,
+    input: [u8; 1024],
+    at: usize,
+    end: usize,
+}
+
+pub fn stream(kiss: bool = false) -> Stream {
+    Stream { decoder: if kiss { framing.kiss() } else { framing.hdlc() },
+        kiss: kiss, input: [0; 1024], at: 0, end: 0 }
+}
+
+pub async fn connect_shared(port: u16 = SHARED_PORT) -> Result<net.TcpStream, net.Error> {
+    await net.connect(net.ip(127, 0, 0, 1), port)
+}
+
+pub async fn receive(s: &mut Stream, tcp: &mut net.TcpStream, out: &mut [u8]) -> Result<usize, net.Error> {
+    loop {
+        if s.at == s.end {
+            let n = (await net.read(tcp, &mut s.input))?
+            if n == 0 { return Err(net.Error.Closed) }
+            s.end = n
+            s.at = 0
+        }
+        let b = s.input[s.at]
+        s.at += 1
+        match framing.feed(&mut s.decoder, b, out) {
+            Ok(n) => { if n > 0 { return Ok(n) } }
+            Err(framing.Error.TooLong) => return Err(net.Error.TooLong),
+            Err(_) => {}
+        }
+    }
+}
+
+pub async fn send(s: &Stream, tcp: &mut net.TcpStream, raw: &[u8], scratch: &mut [u8]) -> Result<(), net.Error> {
+    let count = if s.kiss { framing.encode_kiss(raw, scratch) } else { framing.encode_hdlc(raw, scratch) }
+    let n = match count { Ok(n) => n, Err(_) => return Err(net.Error.TooLong) }
+    await net.write_all(tcp, &scratch[..n])
+}
+
+// UDPInterface carries an unframed datagram. Supply one extra byte so
+// the OS cannot silently truncate an oversized datagram into a valid frame.
+pub async fn datagram(socket: &mut net.Udp, mtu: usize, out: &mut [u8]) -> Result<net.From, net.Error> {
+    if out.len() <= mtu { return Err(net.Error.TooLong) }
+    let sender = (await net.recv_from(socket, &mut out[..mtu + 1]))?
+    if sender.len > mtu { return Err(net.Error.TooLong) }
+    Ok(sender)
+}

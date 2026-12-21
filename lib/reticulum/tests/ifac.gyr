@@ -1,0 +1,20 @@
+use reticulum.ifac
+use std.encoding.hex
+use std.str
+
+#[test]
+fn interface_reference() {
+    let a = ifac.new("mesh", "secret", 16).unwrap()
+    var raw: [u8; 22] = [0; 22]
+    hex.decode("0800000102030405060708090a0b0c0d0e0f00616263", &mut raw).unwrap()
+    var expected: [u8; 38] = [0; 38]
+    hex.decode("cc892a3d30b0abef1e876b829842e1a3310c80845c8bafb6b8a7256c8b3ec9a69021116a9fad", &mut expected).unwrap()
+    var frame: [u8; 38] = [0; 38]
+    assert(ifac.wrap(&a, &raw, &mut frame).unwrap() == 38 && str.eq(&frame, &expected))
+    var out: [u8; 22] = [0; 22]
+    assert(ifac.unwrap(&a, &frame, &mut out).unwrap() == 22 && str.eq(&raw, &out))
+    frame[9] = frame[9] ^ 1
+    assert(ifac.unwrap(&a, &frame, &mut out).is_err())
+    assert(ifac.unwrap(&a, &raw, &mut out).is_err())
+    assert(ifac.new("", "", 1).is_err())
+}

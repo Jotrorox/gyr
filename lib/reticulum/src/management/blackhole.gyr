@@ -1,0 +1,119 @@
+// The source is always the authenticated publisher of the list. Never
+// delegate access to a source named inside a received entry.
+use std.str
+use std.bytes
+use std.encoding.num
+use reticulum.msgpack
+use reticulum.identity
+use reticulum.link
+
+pub struct Block {
+    pub hash: [u8; 16],
+    pub source: [u8; 16],
+    pub until: f64,
+    pub reason: &[u8],
+}
+
+pub fn blocked(entries: &[Block], hash: &[u8; 16], unix_seconds: f64) -> bool {
+    for entry in entries {
+        if (entry.until == 0.0 || entry.until > unix_seconds) && str.eq(&entry.hash, hash) { return true }
+    }
+    false
+}
+
+pub const EMPTY: Block = Block { hash: [0; 16], source: [0; 16], until: 0.0, reason: "" }
+
+fn read_id(r: &mut bytes.Reader) -> Result<[u8; 16], bytes.Error> {
+    let v = msgpack.read_bin(r)?
+    if v.len() != 16 { return Err(bytes.Error.Length) }
+    var id: [u8; 16] = [0; 16]
+    for i in 0..16 { id[i] = v[i] }
+    Ok(id)
+}
+
+fn timestamp(w: &mut bytes.Writer, t: f64) -> Result<(), bytes.Error> {
+    let bits = num.to_bits(t)
+    if bits >= 0x7ff0000000000000 { return Err(bytes.Error.Tag) }
+    w.write_u8(0xcb)?
+    w.write_u64be(bits)
+}
+
+fn until(r: &mut bytes.Reader) -> Result<f64, bytes.Error> {
+    match r.peek() {
+        Some(0xc0) => {
+            r.skip(1)?
+            Ok(0.0)
+        }
+        Some(0xcb) => {
+            r.skip(1)?
+            let bits = r.read_u64be()?
+            if bits >= 0x7ff0000000000000 { return Err(bytes.Error.Tag) }
+            Ok(num.from_bits(bits))
+        }
+        _ => Ok(msgpack.read_uint(r)? as f64),
+    }
+}
+
+// MessagePack /list result or the contents of the local RNS blackhole file.
+pub fn write_list(entries: &[Block], now: f64, out: &mut [u8]) -> Result<usize, bytes.Error> {
+    var count: usize = 0
+    for b in entries { if b.until == 0.0 || b.until > now { count += 1 } }
+    var w = bytes.writer(out)
+    msgpack.write_count(&mut w, true, count)?
+    for b in entries {
+        if b.until != 0.0 && !(b.until > now) { continue }
+        msgpack.write_bin(&mut w, &b.hash)?
+        w.write_bytes(b"\x83\xa6source")?
+        msgpack.write_bin(&mut w, &b.source)?
+        w.write_bytes(b"\xa5until")?
+        if b.until == 0.0 { w.write_u8(0xc0)? } else { timestamp(&mut w, b.until)? }
+        w.write_bytes(b"\xa6reason")?
+        if b.reason.len() == 0 { w.write_u8(0xc0)? } else { msgpack.write_text(&mut w, b.reason)? }
+    }
+    Ok(w.written().len())
+}
+
+// Reasons borrow raw. Decode into staging storage and only replace the
+// previous list after the entire input succeeds.
+pub fn read_list(raw: &[u8], source: &[u8; 16], now: f64, out: &mut [Block]) -> Result<usize, bytes.Error> {
+    var r = bytes.reader(raw)
+    let count = msgpack.read_count(&mut r, true)?
+    var used: usize = 0
+    for _ in 0..count {
+        var b = EMPTY
+        b.hash = read_id(&mut r)?
+        b.source = source
+        let fields = msgpack.read_count(&mut r, true)?
+        if fields > 3 { return Err(bytes.Error.Length) }
+        var seen: u8 = 0
+        for _j in 0..fields {
+            let name = msgpack.read_text(&mut r)?
+            if str.eq(name, "until") && seen & 1 == 0 {
+                b.until = until(&mut r)?
+                seen |= 1
+            } else if str.eq(name, "source") && seen & 2 == 0 {
+                let _ = read_id(&mut r)?
+                seen |= 2
+            } else if str.eq(name, "reason") && seen & 4 == 0 {
+                if r.peek().unwrap_or(0) == 0xc0 { r.skip(1)? } else { b.reason = msgpack.read_text(&mut r)? }
+                seen |= 4
+            } else { return Err(bytes.Error.Tag) }
+        }
+        if b.until != 0.0 && b.until <= now { continue }
+        if used == out.len() { return Err(bytes.Error.Length) }
+        out[used] = b
+        used += 1
+    }
+    if !r.is_done() { return Err(bytes.Error.Length) }
+    Ok(used)
+}
+
+// Bind the response to the active authenticated peer and outstanding RPC.
+pub fn import_list(session: &link.Link, trusted: &[u8; 16], request_id: &[u8; 16],
+    response: &link.Response, now: f64, out: &mut [Block]) -> Result<usize, bytes.Error> {
+    if session.state != link.State.Active || !session.initiator || session.remote.is_none() ||
+        !str.eq(request_id, &response.request_id) || !str.eq(trusted, &identity.hash(&session.remote.unwrap())) {
+        return Err(bytes.Error.Tag)
+    }
+    read_list(response.value, trusted, now, out)
+}

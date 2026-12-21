@@ -1,0 +1,234 @@
+// Path discovery and signed announcements. Interface numbers are opaque
+// to this library. The caller schedules transmissions and supplies expiry.
+use reticulum.identity
+use reticulum.packet
+use reticulum.stamp
+use std.bytes
+use std.str
+
+pub enum Error { Invalid, Stamp, Signature, Expired, Duplicate, Full, NoRoute, Packet }
+
+pub struct Request {
+    pub destination: [u8; 16],
+    pub transport: Option<[u8; 16]>,
+    pub tag: [u8; 16],
+}
+
+pub fn request_destination() -> [u8; 16] { identity.plain_destination("rnstransport.path.request") }
+
+fn write(out: &mut [u8], at: usize, data: &[u8]) {
+    for i in 0..data.len() { out[at + i] = data[i] }
+}
+
+fn read_id(data: &[u8], at: usize) -> [u8; 16] {
+    var id: [u8; 16] = [0; 16]
+    for i in 0..16 { id[i] = data[at + i] }
+    id
+}
+
+pub fn request(destination: &[u8; 16], transport_id: &[u8; 16], tag: &[u8; 16], proof: &[u8; 14], out: &mut [u8]) -> Result<usize, Error> {
+    var data: [u8; 64] = [0; 64]
+    write(&mut data, 0, destination)
+    write(&mut data, 16, transport_id)
+    write(&mut data, 32, tag)
+    data[48] = 0xc1
+    write(&mut data, 50, proof)
+    let p = packet.new(packet.DATA, packet.PLAIN, request_destination(), packet.NONE, &data)
+    pack(&p, out)
+}
+
+pub fn read_request(p: &packet.Packet, cost: u16) -> Result<Request, Error> {
+    if p.kind != packet.DATA || p.destination_type != packet.PLAIN || p.context != packet.NONE ||
+        p.hops > 1 || p.via.is_some() || !str.eq(&p.destination, &request_destination()) {
+        return Err(Error.Invalid)
+    }
+    let n = p.data.len()
+    if n != 32 && n != 48 && n != 64 { return Err(Error.Invalid) }
+    let dst = read_id(p.data, 0)
+    var tid: Option<[u8; 16]> = None
+    if n >= 48 { tid = Some(read_id(p.data, 16)) }
+    let tag = read_id(p.data, if n == 32 { 16 } else { 32 })
+    if n == 64 {
+        // The second extension byte is advisory. As in RNS, always
+        // validate the stamp regardless of the relay's flags.
+        if p.data[48] != 0xc1 || !stamp.valid(&stamp.path_material(&dst, &tag), &p.data[50..], cost) { return Err(Error.Stamp) }
+    } else if cost != 0 { return Err(Error.Stamp) }
+    Ok(Request { destination: dst, transport: tid, tag: tag })
+}
+
+// A recursive path request names the local transport while carrying the
+// original destination, tag and extension. Check for duplicate tags before
+// relaying. Legacy requests are accepted only at a cost of zero.
+pub fn relay_request(p: &packet.Packet, local: &[u8; 16], cost: u16, out: &mut [u8]) -> Result<usize, Error> {
+    let req = read_request(p, cost)?
+    var data: [u8; 64] = [0; 64]
+    write(&mut data, 0, &req.destination)
+    write(&mut data, 16, local)
+    write(&mut data, 32, &req.tag)
+    var n: usize = 48
+    if p.data.len() == 64 {
+        write(&mut data, 48, &p.data[48..])
+        n = 64
+    }
+    let relay = packet.new(packet.DATA, packet.PLAIN, request_destination(), packet.NONE, &data[..n])
+    pack(&relay, out)
+}
+
+pub fn random_hash(random: &[u8; 5], unix_seconds: u64) -> Result<[u8; 10], Error> {
+    if unix_seconds > 0xffffffffff { return Err(Error.Invalid) }
+    var data: [u8; 10] = [0; 10]
+    for i in 0..5 {
+        data[i] = random[i]
+        data[9 - i] = (unix_seconds >> (8 * i)) as u8
+    }
+    Ok(data)
+}
+
+// Sign the application data and stamp extension together. The same
+// destination stamp can be reused across announces and ratchet rotations.
+pub fn announce(secret: &[u8; 64], name: &[u8], random: &[u8; 10], ratchet: &[u8], app: &[u8],
+    proof: &[u8; 14], link_cost: u16, out: &mut [u8]) -> Result<usize, Error> {
+    var extended: [u8; 317] = [0; 317]
+    if app.len() > extended.len() - 18 || link_cost > stamp.MAX_COST { return Err(Error.Invalid) }
+    write(&mut extended, 0, app)
+    extended[app.len()] = 0xc1
+    write(&mut extended, app.len() + 2, proof)
+    bytes.set_u16le(&mut extended, app.len() + 16, link_cost)
+    var data: [u8; 465] = [0; 465]
+    let n = match identity.announce(secret, name, random, ratchet, &extended[..app.len() + 18], &mut data) {
+        Ok(n) => n,
+        Err(_) => return Err(Error.Invalid),
+    }
+    let dst = identity.destination(name, &identity.public_key(secret))
+    var p = packet.new(packet.ANNOUNCE, packet.SINGLE, dst, packet.NONE, &data[..n])
+    p.context_flag = ratchet.len() != 0
+    pack(&p, out)
+}
+
+pub struct Path {
+    pub destination: [u8; 16],
+    pub next_hop: [u8; 16],
+    pub interface_id: usize,
+    pub hops: u8,
+    // Caller-supplied interface preference and reachability state.
+    pub gravity: i32,
+    pub unresponsive: bool,
+    pub expires: u64,
+    pub emitted: u64,
+    pub public_key: [u8; 64],
+    pub name_hash: [u8; 10],
+    pub link_cost: u16,
+    cached: [u8; 32],
+    cached_until: u64,
+    has_ratchet: bool,
+    data: [u8; 465],
+    length: usize,
+    app_start: usize,
+    app_end: usize,
+}
+
+pub fn application(path: &Path) -> &[u8] { &path.data[path.app_start..path.app_end] }
+pub fn ratchet(path: &Path) -> &[u8] {
+    if path.has_ratchet { &path.data[84..116] } else { &path.data[..0] }
+}
+
+pub fn verify(p: &packet.Packet, cost: u16, interface_id: usize, expires: u64) -> Result<Path, Error> {
+    if p.kind != packet.ANNOUNCE || p.destination_type != packet.SINGLE || p.data.len() > 465 ||
+        (p.context != packet.NONE && p.context != packet.PATH_RESPONSE) ||
+        p.hops >= packet.MAX_HOPS || (p.hops != 0 && p.via.is_none()) { return Err(Error.Invalid) }
+    let a = match identity.verify_announce(&p.destination, p.context_flag, p.data) {
+        Ok(a) => a,
+        Err(_) => return Err(Error.Signature),
+    }
+    var end = p.data.len()
+    var link_cost = stamp.LINK_COST
+    if end - a.app_offset >= 18 && p.data[end - 18] == 0xc1 && bytes.get_u16le(p.data, end - 2) <= stamp.MAX_COST {
+        let material = stamp.destination_material(&p.destination, &a.public_key, &a.name_hash)
+        if !stamp.valid(&material, &p.data[end - 16..end - 2], cost) { return Err(Error.Stamp) }
+        link_cost = bytes.get_u16le(p.data, end - 2)
+        end -= 18
+    } else if cost != 0 { return Err(Error.Stamp) }
+    let next_hop = match p.via { Some(id) => id, None => p.destination }
+    let emitted = ((a.random_hash[5] as u64) << 32) | bytes.get_u32be(&a.random_hash, 6) as u64
+    var path = Path { destination: p.destination, next_hop: next_hop, interface_id: interface_id,
+        hops: p.hops + 1, gravity: 0, unresponsive: false,
+        expires: expires, emitted: emitted, public_key: a.public_key, name_hash: a.name_hash,
+        link_cost: link_cost, cached: [0; 32], cached_until: 0, has_ratchet: a.has_ratchet, data: [0; 465], length: p.data.len(),
+        app_start: a.app_offset, app_end: end }
+    write(&mut path.data, 0, p.data)
+    Ok(path)
+}
+
+pub fn lookup(paths: &[Option<Path>], destination: &[u8; 16], now: u64) -> Option<usize> {
+    for i in 0..paths.len() {
+        if let Some(path) = paths[i] {
+            if path.expires > now && str.eq(&path.destination, destination) { return Some(i) }
+        }
+    }
+    None
+}
+
+// Prefer newer signed announces. RNS also uses interface gravity to
+// break ties and can move away from a known unresponsive path.
+pub fn learn(paths: &mut [Option<Path>], path: &Path, now: u64) -> Result<usize, Error> {
+    if path.expires <= now { return Err(Error.Expired) }
+    var index = paths.len()
+    for i in 0..paths.len() {
+        if let Some(old) = paths[i] {
+            if str.eq(&old.destination, &path.destination) {
+                if !str.eq(&old.public_key, &path.public_key) { return Err(Error.Signature) }
+                if path.hops > old.hops && old.expires <= now {
+                    if str.eq(&old.data[74..84], &path.data[74..84]) { return Err(Error.Duplicate) }
+                } else {
+                    if old.emitted > path.emitted { return Err(Error.Duplicate) }
+                    if old.emitted == path.emitted {
+                        if path.hops <= old.hops {
+                            if path.gravity <= old.gravity { return Err(Error.Duplicate) }
+                        } else if !old.unresponsive { return Err(Error.Duplicate) }
+                    }
+                }
+                index = i
+                break
+            }
+            if old.expires <= now { index = i }
+        } else { index = i }
+    }
+    if index == paths.len() { return Err(Error.Full) }
+    let saved: Path = path
+    paths[index] = Some(saved)
+    Ok(index)
+}
+
+fn pack(p: &packet.Packet, out: &mut [u8]) -> Result<usize, Error> {
+    match packet.encode(p, out) { Ok(n) => Ok(n), Err(_) => Err(Error.Packet) }
+}
+
+// Re-emit the original signed payload, including any ratchet and stamp.
+pub fn rebroadcast(path: &Path, local: &[u8; 16], response: bool, now: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if path.expires <= now { return Err(Error.Expired) }
+    var p = packet.new(packet.ANNOUNCE, packet.SINGLE, path.destination, packet.NONE, &path.data[..path.length])
+    p.context_flag = path.has_ratchet
+    if response { p.context = packet.PATH_RESPONSE }
+    p.hops = path.hops
+    let id: [u8; 16] = local
+    p.via = Some(id)
+    pack(&p, out)
+}
+
+// Reconstruct the received announce for path persistence, normalizing a
+// PATH_RESPONSE to NONE. The signature covers neither routing nor context.
+pub fn received_announce(path: &Path, out: &mut [u8]) -> Result<usize, Error> {
+    if path.hops == 0 { return Err(Error.Invalid) }
+    var p = packet.new(packet.ANNOUNCE, packet.SINGLE, path.destination, packet.NONE, &path.data[..path.length])
+    p.context_flag = path.has_ratchet
+    p.hops = path.hops - 1
+    if p.hops != 0 || !str.eq(&path.next_hop, &path.destination) { p.via = Some(path.next_hop) }
+    pack(&p, out)
+}
+
+// Report the verified announce's Q8.8 stamp value for management tables.
+pub fn destination_value(path: &Path) -> Option<u16> {
+    if path.length - path.app_end != 18 { return None }
+    let material = stamp.destination_material(&path.destination, &path.public_key, &path.name_hash)
+    Some(stamp.value(&material, &path.data[path.app_end + 2..path.length - 2]))
+}

@@ -1,0 +1,166 @@
+// A cooperative pool of independent endpoint links. Use the slot index
+// only until Closed or TimedOut. Each link stays bound to its ingress.
+use reticulum
+use reticulum.link
+use reticulum.packet
+use reticulum.transport
+use std.crypto.sha256
+use std.str
+
+pub enum Kind { Opening, Established, Identified, Keepalive, Payload, Closed, TimedOut }
+
+pub struct Event {
+    pub kind: Kind,
+    pub index: usize,
+    pub interface_id: usize,
+    pub length: usize,
+}
+
+pub struct Session {
+    pub connection: link.Link,
+    pub interface_id: usize,
+    establishment_ms: u64,
+}
+
+pub struct Pool<N: usize, R: usize> {
+    pub slots: [Session; ..N],
+    replay: [Option<transport.Seen>; R],
+    cursor: usize,
+}
+
+// R is the maximum number of distinct inbound opens per replay interval.
+pub fn new<N: usize, R: usize>() -> Pool<N, R> {
+    Pool<N, R> { slots: [], replay: [None; R], cursor: 0 }
+}
+
+fn vacant<N: usize, R: usize>(pool: &Pool<N, R>) -> Result<usize, reticulum.Error> {
+    for i in 0..pool.slots.len() {
+        if pool.slots[i].connection.state == link.State.Closed { return Ok(i) }
+    }
+    if pool.slots.len() == N { return Err(reticulum.Error.Window) }
+    Ok(pool.slots.len())
+}
+
+fn install<N: usize, R: usize>(pool: &mut Pool<N, R>, index: usize, port: usize,
+    opened: &reticulum.Opening, timeout: u64) -> Event {
+    let item = Session { connection: opened.session, interface_id: port, establishment_ms: timeout }
+    if index == pool.slots.len() { pool.slots.push(item) } else { pool.slots[index] = item }
+    Event { kind: Kind.Opening, index: index, interface_id: port, length: opened.length }
+}
+
+// The first hop adds propagation time for one full frame at the port bitrate.
+pub fn connect<N: usize, R: usize>(pool: &mut Pool<N, R>, path: &transport.Path, mtu: usize,
+    bitrate: u32, budget: usize, now_ms: u64, out: &mut [u8]) -> Result<Option<Event>, reticulum.Error> {
+    let i = vacant(pool)?
+    let opening = match reticulum.connect_mtu(path, mtu, budget, now_ms, out)? {
+        Some(a) => a, None => return Ok(None),
+    }
+    var timeout = (1 + path.hops.max(1) as u64) * 6000
+    if bitrate != 0 { timeout += 4000000 / bitrate as u64 }
+    Ok(Some(install(pool, i, path.interface_id, &opening, timeout)))
+}
+
+pub fn accept<N: usize, R: usize>(pool: &mut Pool<N, R>, secret: &[u8; 64], name: &[u8],
+    port: usize, request: &packet.Packet, mtu: usize, cost: u16, now_ms: u64, out: &mut [u8]) -> Result<Event, reticulum.Error> {
+    let i = vacant(pool)?
+    let id = match link.id_from_request(&request.destination, request.data) {
+        Ok(v) => v, Err(_) => return Err(reticulum.Error.Invalid),
+    }
+    if find(pool, &id).is_some() { return Err(reticulum.Error.Invalid) }
+    let opened = reticulum.accept_mtu(secret, name, request, mtu, cost, now_ms, out)?
+    let timeout = 360000 + (1 + request.hops as u64) * 6000
+    if now_ms > 0xffffffffffffffff - timeout { return Err(reticulum.Error.Invalid) }
+    match transport.remember(&mut pool.replay, &sha256.digest_of(&id), now_ms, now_ms + timeout) {
+        Ok(_) => {}
+        Err(transport.Error.Full) => return Err(reticulum.Error.Window),
+        Err(_) => return Err(reticulum.Error.Invalid),
+    }
+    Ok(install(pool, i, port, &opened, timeout))
+}
+
+pub fn find<N: usize, R: usize>(pool: &Pool<N, R>, id: &[u8; 16]) -> Option<usize> {
+    for i in 0..pool.slots.len() {
+        let c = &pool.slots[i].connection
+        if c.state != link.State.Closed && str.eq(&c.id, id) { return Some(i) }
+    }
+    None
+}
+
+fn control(id: &[u8; 16], context: u8, data: &[u8], out: &mut [u8]) -> Result<usize, reticulum.Error> {
+    let p = packet.new(packet.DATA, packet.LINK, id, context, data)
+    match packet.encode(&p, out) {
+        Ok(n) => Ok(n), Err(_) => Err(reticulum.Error.ShortBuffer),
+    }
+}
+
+// Payload events still need the corresponding authenticated receive API.
+// The original input remains borrowed by the caller, including for large MTUs.
+pub fn receive<N: usize, R: usize>(pool: &mut Pool<N, R>, port: usize, p: &packet.Packet,
+    now_ms: u64, out: &mut [u8]) -> Result<Event, reticulum.Error> {
+    if p.via.is_some() || p.destination_type != packet.LINK { return Err(reticulum.Error.Route) }
+    let i = match find(pool, &p.destination) { Some(i) => i, None => return Err(reticulum.Error.Route) }
+    if pool.slots[i].interface_id != port { return Err(reticulum.Error.Route) }
+    let c = &mut pool.slots[i].connection
+    if p.data.len() > c.mtu - packet.HEADER_1 { return Err(reticulum.Error.Invalid) }
+    var event = Event { kind: Kind.Payload, index: i, interface_id: port, length: 0 }
+    if p.context == packet.LRPROOF {
+        event.length = reticulum.confirm(c, p, now_ms, out)?
+        event.kind = Kind.Established
+    } else if p.kind == packet.DATA && p.context == packet.LRRTT {
+        reticulum.establish(c, p, now_ms)?
+        event.kind = Kind.Established
+    } else if p.kind == packet.DATA && p.context == packet.LINKCLOSE {
+        if link.receive_close(c, p.data).is_err() { return Err(reticulum.Error.Authentication) }
+        event.kind = Kind.Closed
+    } else if c.state != link.State.Active && c.state != link.State.Stale {
+        return Err(reticulum.Error.Invalid)
+    } else if p.kind == packet.DATA && p.context == packet.KEEPALIVE {
+        if out.len() < 20 { return Err(reticulum.Error.ShortBuffer) }
+        match link.receive_keepalive(c, p.data, now_ms) {
+            Ok(Some(b)) => { event.length = control(&c.id, packet.KEEPALIVE, &[b], out)? }
+            Ok(None) => {}
+            Err(_) => return Err(reticulum.Error.Invalid),
+        }
+        event.kind = Kind.Keepalive
+    } else if p.kind == packet.DATA && p.context == packet.LINKIDENTIFY {
+        if link.receive_identity(c, p.data, now_ms).is_err() { return Err(reticulum.Error.Authentication) }
+        event.kind = Kind.Identified
+    } else if p.kind != packet.DATA && p.kind != packet.PROOF { return Err(reticulum.Error.Invalid) }
+    Ok(event)
+}
+
+// Poll until None. A round-robin cursor allows the caller to cap work
+// per iteration without starving the later slots.
+pub fn tick<N: usize, R: usize>(pool: &mut Pool<N, R>, now_ms: u64, out: &mut [u8]) -> Result<Option<Event>, reticulum.Error> {
+    if out.len() < 20 { return Err(reticulum.Error.ShortBuffer) }
+    for _ in 0..pool.slots.len() {
+        let i = pool.cursor
+        pool.cursor += 1
+        if pool.cursor == pool.slots.len() { pool.cursor = 0 }
+        let item = &mut pool.slots[i]
+        let timeout = item.establishment_ms
+        var event = Event { kind: Kind.TimedOut, index: i, interface_id: item.interface_id, length: 0 }
+        match link.poll(&mut item.connection, now_ms, timeout) {
+            link.Action.None => continue,
+            link.Action.TimedOut => return Ok(Some(event)),
+            link.Action.Ping => {
+                event.kind = Kind.Keepalive
+                event.length = control(&item.connection.id, packet.KEEPALIVE, b"\xff", out)?
+                return Ok(Some(event))
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub fn close<N: usize, R: usize>(pool: &mut Pool<N, R>, index: usize, out: &mut [u8]) -> Result<Event, reticulum.Error> {
+    if index >= pool.slots.len() { return Err(reticulum.Error.Invalid) }
+    if out.len() < 99 { return Err(reticulum.Error.ShortBuffer) }
+    let item = &mut pool.slots[index]
+    var payload: [u8; 80] = [0; 80]
+    let n = match link.close(&mut item.connection, &reticulum.iv()?, &mut payload) {
+        Ok(n) => n, Err(_) => return Err(reticulum.Error.Invalid),
+    }
+    let size = control(&item.connection.id, packet.LINKCLOSE, &payload[..n], out)?
+    Ok(Event { kind: Kind.Closed, index: index, interface_id: item.interface_id, length: size })
+}

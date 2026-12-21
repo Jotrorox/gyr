@@ -1,0 +1,129 @@
+// Tunnels rebind saved paths to a returning interface. Keep storage,
+// lifetime, trust policy and nonce tracking in the enclosing transport.
+use reticulum.identity
+use reticulum.packet
+use reticulum.stamp
+use reticulum.msgpack
+use std.bytes
+use std.crypto.sha256
+use std.encoding.num
+use std.str
+
+pub struct Tunnel {
+    pub id: [u8; 32],
+    pub public_key: [u8; 64],
+    pub nonce: [u8; 16],
+    pub implementation: &[u8],
+    pub version: &[u8],
+    pub forwarding: bool,
+    pub destination_cost: u16,
+    pub path_cost: u16,
+}
+
+pub fn tunnel_destination() -> [u8; 16] { identity.plain_destination("rnstransport.tunnel.synthesize") }
+
+fn write_cost(w: &mut bytes.Writer, cost: u16) {
+    w.write_u8(0xcb).unwrap()
+    w.write_u64be(num.to_bits((cost as f64) / 256.0)).unwrap()
+}
+
+// The signature covers all fields except the signature slot itself.
+fn tunnel_message(data: &[u8], out: &mut [u8]) {
+    write(out, 0, &data[..112])
+    write(out, 112, &data[176..])
+}
+
+pub fn synthesize(secret: &[u8; 64], interface_hash: &[u8; 32], nonce: &[u8; 16], forwarding: bool,
+    destination_cost: u16, path_cost: u16, out: &mut [u8]) -> Result<usize, Error> {
+    if destination_cost > stamp.MAX_COST || path_cost > stamp.MAX_COST { return Err(Error.Invalid) }
+    var data: [u8; packet.MDU] = [0; packet.MDU]
+    write(&mut data, 0, &identity.public_key(secret))
+    write(&mut data, 64, interface_hash)
+    write(&mut data, 96, nonce)
+    // Five fixed-size MessagePack fields, well within the 288-byte tail.
+    var w = bytes.writer(&mut data[176..])
+    w.write_bytes(b"\x85\xcc\xfd\xa3Gyr\xcc\xfc\xa50.1.0\x01").unwrap()
+    w.write_u8(if forwarding { 0xc3 } else { 0xc2 }).unwrap()
+    msgpack.write_uint(&mut w, 0xfb).unwrap()
+    write_cost(&mut w, destination_cost)
+    msgpack.write_uint(&mut w, 0xfa).unwrap()
+    write_cost(&mut w, path_cost)
+    let n = 176 + w.written().len()
+    var msg: [u8; 400] = [0; 400]
+    tunnel_message(&data[..n], &mut msg)
+    write(&mut data, 112, &identity.sign(secret, &msg[..n - 64]))
+    let p = packet.new(packet.DATA, packet.PLAIN, tunnel_destination(), packet.NONE, &data[..n])
+    pack(&p, out)
+}
+
+fn read_text(r: &mut bytes.Reader) -> Result<&[u8], bytes.Error> {
+    let tag = r.read_u8()?
+    var len: usize = 0
+    if tag >= 0xa0 && tag <= 0xbf { len = (tag & 31) as usize } else if tag == 0xd9 { len = r.read_u8()? as usize } else { return Err(bytes.Error.Tag) }
+    if len == 0 { return Err(bytes.Error.Length) }
+    let text = r.read_bytes(len)?
+    for b in text { if b < 32 || b > 126 { return Err(bytes.Error.Tag) } }
+    Ok(text)
+}
+
+fn read_cost(r: &mut bytes.Reader) -> Result<u16, bytes.Error> {
+    if r.read_u8()? != 0xcb { return Err(bytes.Error.Tag) }
+    let value = num.from_bits(r.read_u64be()?)
+    if !(value >= 0.0 && value <= 100.0) { return Err(bytes.Error.Length) }
+    Ok((value * 256.0 + 0.5) as u16)
+}
+
+fn tunnel_info(t: &mut Tunnel, data: &[u8]) -> Result<(), bytes.Error> {
+    var r = bytes.reader(data)
+    if r.read_u8()? != 0x85 { return Err(bytes.Error.Tag) }
+    var seen: u8 = 0
+    for _ in 0..5 {
+        match msgpack.read_uint(&mut r)? {
+            0xfd => {
+                t.implementation = read_text(&mut r)?
+                seen |= 1
+            }
+            0xfc => {
+                t.version = read_text(&mut r)?
+                if t.version[0] < b'0' || t.version[0] > b'9' { return Err(bytes.Error.Tag) }
+                seen |= 2
+            }
+            1 => {
+                let flag = r.read_u8()?
+                if flag != 0xc2 && flag != 0xc3 { return Err(bytes.Error.Tag) }
+                t.forwarding = flag == 0xc3
+                seen |= 4
+            }
+            0xfb => {
+                t.destination_cost = read_cost(&mut r)?
+                seen |= 8
+            }
+            0xfa => {
+                t.path_cost = read_cost(&mut r)?
+                seen |= 16
+            }
+            _ => return Err(bytes.Error.Tag),
+        }
+    }
+    if seen != 31 || !r.is_done() { return Err(bytes.Error.Tag) }
+    Ok(())
+}
+
+pub fn read_tunnel(p: &packet.Packet) -> Result<Tunnel, Error> {
+    let n = p.data.len()
+    if p.kind != packet.DATA || p.destination_type != packet.PLAIN || p.context != packet.NONE ||
+        p.via.is_some() || p.hops != 0 || !str.eq(&p.destination, &tunnel_destination()) ||
+        n < 176 || n > packet.MDU { return Err(Error.Invalid) }
+    var msg: [u8; 400] = [0; 400]
+    tunnel_message(p.data, &mut msg)
+    var pk: [u8; 64] = [0; 64]
+    var sig: [u8; 64] = [0; 64]
+    write(&mut pk, 0, &p.data[..64])
+    write(&mut sig, 0, &p.data[112..176])
+    if !identity.verify(&pk, &msg[..n - 64], &sig) { return Err(Error.Signature) }
+    var t = Tunnel { id: sha256.digest_of(&p.data[..96]), public_key: pk, nonce: read_id(p.data, 96),
+        implementation: &p.data[..0], version: &p.data[..0], forwarding: false,
+        destination_cost: stamp.DESTINATION_COST, path_cost: stamp.PATH_COST }
+    if n > 176 && tunnel_info(&mut t, &p.data[176..]).is_err() { return Err(Error.Invalid) }
+    Ok(t)
+}

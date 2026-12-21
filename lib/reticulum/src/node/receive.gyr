@@ -1,0 +1,94 @@
+use reticulum.packet
+use reticulum.transport
+use reticulum.link
+use std.str
+
+fn route_error(e: transport.Error) -> Error {
+    match e {
+        transport.Error.Signature => Error.InvalidProof,
+        transport.Error.Stamp => Error.InvalidProof,
+        transport.Error.Duplicate => Error.Duplicate,
+        transport.Error.NoRoute => Error.NoRoute,
+        transport.Error.Full => Error.Full,
+        _ => Error.Invalid,
+    }
+}
+
+// Store only trusted proofs. Unauthenticated incoming packets must not
+// populate the cache. Evict the entry closest to expiry if full.
+pub fn cache_proof<N: usize>(n: &mut Node<N>, raw: &[u8], expires: u64) -> Result<(), Error> {
+    let p = match packet.decode(raw) { Ok(p) => p, Err(_) => return Err(Error.Invalid) }
+    if p.kind != packet.PROOF || p.destination_type != packet.LINK || p.context != packet.RESOURCE_PRF ||
+        p.data.len() != 64 || p.via.is_some() { return Err(Error.Invalid) }
+    if N == 0 { return Err(Error.Full) }
+    var slot: usize = 0
+    var first: u64 = 0xffffffffffffffff
+    for i in 0..N {
+        if let Some(item) = n.cache[i] {
+            if item.expires < first {
+                first = item.expires
+                slot = i
+            }
+        } else {
+            slot = i
+            break
+        }
+    }
+    n.cache[slot] = Some(Cached { raw: owned(raw), expires: expires })
+    Ok(())
+}
+
+fn forward<N: usize>(n: &mut Node<N>, id: usize, p: &packet.Packet, now: u64) -> Result<(), Error> {
+    if !n.forwarding { return Err(Error.NoRoute) }
+    if !room(n) { return Err(Error.Full) }
+    let path = lookup(n, &p.destination, now).ok_or(Error.NoRoute)?
+    var msg: packet.Packet = p
+    var request: [u8; 67] = [0; 67]
+    // The node's queue carries standard MTU datagrams. Constrain a
+    // wider offered link before forwarding. Signalling is outside the ID.
+    if p.kind == packet.LINKREQUEST && p.data.len() == 67 {
+        for i in 0..67 { request[i] = p.data[i] }
+        if link.clamp_mtu(&mut request, packet.MTU).is_err() { return Err(Error.Invalid) }
+        msg.data = &request
+    }
+    var wire: [u8; 500] = [0; 500]
+    let expires = after(now, 180000)
+    let tx = match transport.forward(&mut n.reverse, &n.id, &path, &msg, id, now, expires, &mut wire) {
+        Ok(t) => t, Err(e) => return Err(route_error(e)),
+    }
+    queue(n, bit(tx.interface_id), Traffic.Data, &wire[..tx.length], now, expires.min(path.expires))
+}
+
+// Ingress is an unframed datagram after IFAC verification. Local packets
+// are delivered untouched. The application authenticates its own payloads.
+pub fn receive<N: usize>(n: &mut Node<N>, id: usize, raw: &[u8], now: u64) -> Result<(), Error> {
+    if id >= INTERFACES || n.ports[id].is_none() { return Err(Error.Offline) }
+    let p = match packet.decode(raw) { Ok(p) => p, Err(_) => return Err(Error.Invalid) }
+    if p.kind == packet.ANNOUNCE { return announce(n, id, &p, raw, now) }
+    if p.via.is_some() { return forward(n, id, &p, now) }
+    if p.destination_type == packet.PLAIN {
+        if p.hops > 1 { return Err(Error.Invalid) }
+        if str.eq(&p.destination, &transport.request_destination()) { return request(n, id, &p, now) }
+        if str.eq(&p.destination, &transport.tunnel_destination()) { return bind(n, id, &p, raw, now) }
+    }
+    if p.destination_type == packet.GROUP && p.hops > 1 { return Err(Error.Invalid) }
+    if p.kind == packet.DATA && p.context == packet.CACHE_REQUEST {
+        if p.data.len() != 32 { return Err(Error.Invalid) }
+        for i in 0..N {
+            if let Some(item) = n.cache[i] {
+                if item.expires > now && transport.cache_match(&p, &packet.decode(&item.raw).unwrap()) {
+                    return queue(n, bit(id), Traffic.Data, &item.raw, now, item.expires)
+                }
+            }
+        }
+    }
+    if n.forwarding && (p.destination_type == packet.LINK || p.kind == packet.PROOF) && transport.has_reverse(&n.reverse, &p.destination, now) {
+        if !room(n) { return Err(Error.Full) }
+        var wire: [u8; 500] = [0; 500]
+        match transport.relay(&mut n.reverse, &p, id, now, after(now, 900000), 500, &mut wire) {
+            Ok(tx) => return queue(n, bit(tx.interface_id), Traffic.Data, &wire[..tx.length], now, after(now, 180000)),
+            Err(e) => return Err(route_error(e)),
+        }
+    }
+    emit(n, Kind.Packet, id, &p.destination, raw)
+}

@@ -1,0 +1,61 @@
+use reticulum.bzip2
+use std.encoding.hex
+use std.str
+
+// Generated with Python bz2.compress(..., compresslevel=1).
+#[test]
+fn bzip_python_streams() {
+    var data: [u8; 128] = [0; 128]
+    let n = hex.decode("425a68313141592653590ba3d04c00000197006004004118000204a0003100302007a9a4eab3039378bb9229c284805d1e8260", &mut data).unwrap()
+    var out: [u8; 27] = [0; 27]
+    assert(bzip2.decompress(&data[..n], &mut out[..11]).unwrap() == 11)
+    assert(str.eq(&out[..11], "Hello, RNS!"))
+    assert(bzip2.decompress(&data[..n], &mut out[..10]).is_err())
+    let k = hex.decode("425a6831314159265359f2f48d2d000002c10060003e002000223010860132320e51a9f177245385090f2f48d2d0", &mut data[n..]).unwrap()
+    assert(bzip2.decompress(&data[..n + k], &mut out).unwrap() == 27)
+    assert(str.eq(&out, "Hello, RNS!aaaabbbbbcccddee"))
+    let m = hex.decode("425a683117724538509000000000", &mut data).unwrap()
+    assert(bzip2.decompress(&data[..m], &mut out[..0]).unwrap() == 0)
+}
+
+#[test]
+fn bzip_invalid() {
+    var data: [u8; 64] = [0; 64]
+    let n = hex.decode("425a68313141592653590ba3d04c00000197006004004118000204a0003100302007a9a4eab3039378bb9229c284805d1e8260", &mut data).unwrap()
+    var out: [u8; 16] = [0; 16]
+    for i in 0..n { assert(bzip2.decompress(&data[..i], &mut out).is_err()) }
+    // Header, level, block marker, CRC, sort pointer, alphabet, selectors,
+    // code lengths, encoded symbols and combined CRC.
+    let flips: [usize; 12] = [0, 3, 5, 10, 15, 18, 24, 28, 29, 32, 37, 49]
+    for i in flips {
+        data[i] = data[i] ^ 16
+        assert(bzip2.decompress(&data[..n], &mut out).is_err())
+        data[i] = data[i] ^ 16
+    }
+}
+
+#[test]
+fn bzip_expansion_limit() {
+    // Python bz2.compress(bytes(1600), compresslevel=9). The sorted
+    // column is tiny, so the final run expansion must enforce the limit.
+    var data: [u8; 64] = [0; 64]
+    let n = hex.decode("425a6839314159265359acbe88a30000034400c00010000008200030cc089a4340bc5dc914e14242b2fa228c", &mut data).unwrap()
+    var out: [u8; 1600] = [42; 1600]
+    match bzip2.decompress(&data[..n], &mut out[..1599]) {
+        Err(bzip2.Error.ShortBuffer) => {}
+        _ => assert(false),
+    }
+    assert(out[1599] == 42)
+    assert(bzip2.decompress(&data[..n], &mut out).unwrap() == 1600)
+    for byte in &out { assert(byte == 0) }
+}
+
+#[test]
+fn bzip_multiple_blocks() {
+    var data: [u8; 256] = [0; 256]
+    let n = hex.decode("425a6831314159265359f21a65e000270e1380200010000a26060020006a0a5408c0a540993e541518541519e2a0a8c2a0a8eaa0a8f150547550547ea82a3aa82a3c6282b24ca6b3e3741e46009c38270040002000144c0c004000c052a8cd4c8419311f2a0a8f1505462a0a8d2a0a8ce2a0a8e950547aa82a38a82a3aa82a3f314159265359e580bd580006e31380200010000a2606002000508326204d54469e93ea81a1072a07820ca81daa07b820ca81da81f8bb9229c2848674e9a4e0", &mut data).unwrap()
+    var out: [u8; >..] = []
+    for _ in 0..205000 { out.push(0) }
+    assert(bzip2.decompress(&data[..n], &mut out).unwrap() == out.len())
+    for i in 0..20500 { assert(str.eq(&out[10 * i..10 * i + 10], "Reticulum!")) }
+}

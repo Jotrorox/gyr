@@ -1,0 +1,253 @@
+// Reticulum links. Each operation consumes or produces a packet payload.
+// The caller owns packet routing, a monotonic millisecond clock and secure
+// randomness (fresh ephemeral secrets per link, fresh IVs per encryption).
+use reticulum.identity
+use reticulum.packet
+use reticulum.stamp
+use reticulum.token
+use std.bytes
+use std.crypto.sha256
+use std.encoding.num
+use std.tls
+
+pub const REQUEST_SIZE: usize = 67
+pub const PROOF_SIZE: usize = 99
+pub const DEFAULT_MTU: usize = packet.MTU
+
+pub enum Error { State, Invalid, Stamp, Mtu, ShortBuffer, Authentication }
+pub enum State { Pending, Handshake, Active, Stale, Closed }
+pub enum Action { None, Ping, TimedOut }
+
+pub struct Link {
+    pub id: [u8; 16],
+    pub initiator: bool,
+    pub state: State,
+    pub mtu: usize,
+    pub rtt_ms: u64,
+    pub keepalive_ms: u64,
+    // At the responder, remote stays None until a LINKIDENTIFY is verified.
+    pub remote: Option<[u8; 64]>,
+    local_sign: [u8; 32],
+    peer_sign: [u8; 32],
+    ephemeral: [u8; 32],
+    key: [u8; 64],
+    started: u64,
+    last_in: u64,
+    last_out: u64,
+    last_ping: u64,
+}
+
+fn copy(out: &mut [u8], at: usize, data: &[u8]) {
+    for i in 0..data.len() { out[at + i] = data[i] }
+}
+
+fn key32(data: &[u8], at: usize) -> [u8; 32] {
+    var key: [u8; 32] = [0; 32]
+    for i in 0..32 { key[i] = data[at + i] }
+    key
+}
+
+fn truncated(data: &[u8]) -> [u8; 16] {
+    packet.truncate(&sha256.digest_of(data))
+}
+
+// Hash a SINGLE LINKREQUEST with context NONE. Routers may rewrite the
+// optional signalling bytes, so they are excluded from the link ID.
+pub fn id_from_request(destination: &[u8; 16], request: &[u8]) -> Result<[u8; 16], Error> {
+    if request.len() != 64 && request.len() != REQUEST_SIZE { return Err(Error.Invalid) }
+    let p = packet.new(packet.LINKREQUEST, packet.SINGLE, destination, packet.NONE, &request[..64])
+    Ok(packet.truncate(&packet.hash(&p)))
+}
+
+pub fn check_stamp(destination: &[u8; 16], request: &[u8], cost: u16) -> bool {
+    if request.len() != 64 && request.len() != REQUEST_SIZE { return false }
+    var material: [u8; 48] = [0; 48]
+    copy(&mut material, 0, destination)
+    copy(&mut material, 16, &request[32..64])
+    stamp.valid(&material, &request[..32], cost)
+}
+
+// Try one fresh X25519 private key per call, reusing the same ephemeral
+// Ed25519 public key for the duration of a link request stamp search.
+pub fn check_candidate(destination: &[u8; 16], signing_public: &[u8; 32], candidate: &[u8; 32], cost: u16) -> bool {
+    var request: [u8; 64] = [0; 64]
+    copy(&mut request, 0, &tls.x25519_base(candidate))
+    copy(&mut request, 32, signing_public)
+    check_stamp(destination, &request, cost)
+}
+
+pub fn valid_mtu(mtu: usize) -> bool {
+    // At minimum the LRPROOF plus header and one IFAC byte must fit.
+    mtu >= PROOF_SIZE + 20 && mtu <= 0x1fffff
+}
+
+fn signal(mtu: usize, data: &mut [u8]) {
+    // Mode 1 (AES-256-CBC) in the high three bits, then a 21-bit MTU.
+    data[0] = 0x20 | (mtu >> 16) as u8
+    bytes.set_u16be(data, 1, mtu as u16)
+}
+
+fn parse_signal(data: &[u8]) -> Result<usize, Error> {
+    if data.len() == 0 { return Ok(DEFAULT_MTU) }
+    if data.len() != 3 || (data[0] & 0xe0) != 0x20 { return Err(Error.Invalid) }
+    let mtu = ((data[0] as usize & 31) << 16) | bytes.get_u16be(data, 1) as usize
+    if !valid_mtu(mtu) { return Err(Error.Mtu) }
+    Ok(mtu)
+}
+
+fn derive(secret: &[u8; 32], peer: &[u8; 32], id: &[u8; 16]) -> Result<[u8; 64], Error> {
+    match identity.derive(id, secret, peer) {
+        Ok(key) => Ok(key),
+        Err(_) => Err(Error.Authentication),
+    }
+}
+
+fn pending(id: &[u8; 16], secret: &[u8; 64], mtu: usize, now_ms: u64) -> Link {
+    Link {
+        id: id, initiator: true, state: State.Pending, mtu: mtu,
+        rtt_ms: 0, keepalive_ms: 360000, remote: None,
+        local_sign: key32(secret, 32), peer_sign: [0; 32], ephemeral: [0; 32],
+        key: [0; 64], started: now_ms, last_in: now_ms, last_out: now_ms, last_ping: now_ms,
+    }
+}
+
+// Send out[..REQUEST_SIZE] as LINKREQUEST. peer is the destination's
+// authenticated full public key. ephemeral is a new X25519 secret followed
+// by a new Ed25519 seed. On Error.Stamp supply a new X25519 candidate.
+pub fn initiate(destination: &[u8; 16], peer: &[u8; 64], ephemeral: &[u8; 64], mtu: usize,
+    now_ms: u64, out: &mut [u8]) -> Result<Link, Error> {
+    initiate_at_cost(destination, peer, ephemeral, mtu, stamp.LINK_COST, now_ms, out)
+}
+
+pub fn initiate_at_cost(destination: &[u8; 16], peer: &[u8; 64], ephemeral: &[u8; 64], mtu: usize,
+    cost: u16, now_ms: u64, out: &mut [u8]) -> Result<Link, Error> {
+    if !valid_mtu(mtu) { return Err(Error.Mtu) }
+    if out.len() < REQUEST_SIZE { return Err(Error.ShortBuffer) }
+    let keys = identity.public_key(ephemeral)
+    if !check_stamp(destination, &keys, cost) { return Err(Error.Stamp) }
+    copy(out, 0, &keys)
+    signal(mtu, &mut out[64..67])
+    let id = id_from_request(destination, &keys)?
+    var l = pending(&id, ephemeral, mtu, now_ms)
+    l.ephemeral = key32(ephemeral, 0)
+    l.peer_sign = key32(peer, 32)
+    let known: [u8; 64] = peer
+    l.remote = Some(known)
+    Ok(l)
+}
+
+fn transcript(id: &[u8; 16], exchange: &[u8; 32], signing: &[u8; 32], signalling: &[u8]) -> [u8; 83] {
+    var data: [u8; 83] = [0; 83]
+    copy(&mut data, 0, id)
+    copy(&mut data, 16, exchange)
+    copy(&mut data, 48, signing)
+    copy(&mut data, 80, signalling)
+    data
+}
+
+// Send out[..PROOF_SIZE] as PROOF/LRPROOF to the returned link ID.
+// secret is the destination's private identity, ephemeral is a fresh
+// X25519 secret. Check policy, interface and request replay before accepting.
+pub fn accept(destination: &[u8; 16], secret: &[u8; 64], ephemeral: &[u8; 32], request: &[u8],
+    mtu: usize, now_ms: u64, out: &mut [u8]) -> Result<Link, Error> {
+    accept_at_cost(destination, secret, ephemeral, request, mtu, stamp.LINK_COST, now_ms, out)
+}
+
+pub fn accept_at_cost(destination: &[u8; 16], secret: &[u8; 64], ephemeral: &[u8; 32], request: &[u8],
+    mtu: usize, cost: u16, now_ms: u64, out: &mut [u8]) -> Result<Link, Error> {
+    if out.len() < PROOF_SIZE { return Err(Error.ShortBuffer) }
+    if !valid_mtu(mtu) { return Err(Error.Mtu) }
+    let id = id_from_request(destination, request)?
+    let offered = parse_signal(&request[64..])?
+    if !check_stamp(destination, request, cost) { return Err(Error.Stamp) }
+    let chosen = if offered < mtu { offered } else { mtu }
+    var l = pending(&id, secret, chosen, now_ms)
+    l.initiator = false
+    l.state = State.Handshake
+    l.peer_sign = key32(request, 32)
+    l.key = derive(ephemeral, &key32(request, 0), &id)?
+    let exchange = tls.x25519_base(ephemeral)
+    let signing = tls.ed25519_public_key(&l.local_sign)
+    signal(chosen, &mut out[96..99])
+    let message = transcript(&id, &exchange, &signing, &out[96..99])
+    copy(out, 0, &tls.ed25519_sign(&l.local_sign, &message))
+    copy(out, 64, &exchange)
+    Ok(l)
+}
+
+fn elapsed(now: u64, then: u64) -> u64 { if now >= then { now - then } else { 0 } }
+
+fn activate(l: &mut Link, now_ms: u64, measured_ms: u64) {
+    l.rtt_ms = measured_ms
+    l.keepalive_ms = if measured_ms >= 1750 { 360000 } else { measured_ms * 360000 / 1750 }
+    if l.keepalive_ms < 5000 { l.keepalive_ms = 5000 }
+    l.last_in = now_ms
+    l.state = State.Active
+}
+
+// Routers can authenticate an LRPROOF without access to link secrets.
+pub fn verify_accept(id: &[u8; 16], peer: &[u8; 64], data: &[u8]) -> bool {
+    if data.len() != 96 && data.len() != PROOF_SIZE { return false }
+    if parse_signal(&data[96..]).is_err() { return false }
+    valid_signature(id, &key32(peer, 32), data)
+}
+
+fn valid_signature(id: &[u8; 16], signing: &[u8; 32], data: &[u8]) -> bool {
+    let signalling = &data[96..]
+    let message = transcript(id, &key32(data, 64), signing, signalling)
+    var sig: [u8; 64] = [0; 64]
+    copy(&mut sig, 0, &data[..64])
+    tls.ed25519_verify(signing, &message[..80 + signalling.len()], &sig)
+}
+
+// Verify the destination signature, then send the returned encrypted
+// MessagePack float64 as DATA/LRRTT. A bad proof leaves the request pending.
+pub fn confirm(l: &mut Link, data: &[u8], iv: &[u8; 16], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if l.state != State.Pending || !l.initiator { return Err(Error.State) }
+    if data.len() != 96 && data.len() != PROOF_SIZE { return Err(Error.Invalid) }
+    let mtu = parse_signal(&data[96..])?
+    if mtu > l.mtu { return Err(Error.Mtu) }
+    if !valid_signature(&l.id, &l.peer_sign, data) { return Err(Error.Authentication) }
+    let exchange = key32(data, 64)
+    let key = derive(&l.ephemeral, &exchange, &l.id)?
+    let ms = elapsed(now_ms, l.started)
+    var rtt: [u8; 9] = [0; 9]
+    rtt[0] = 0xcb
+    bytes.set_u64be(&mut rtt, 1, num.to_bits((ms as f64) / 1000.0))
+    let n = match token.seal(&key, iv, &rtt, out) {
+        Ok(n) => n,
+        Err(_) => return Err(Error.ShortBuffer),
+    }
+    l.key = key
+    l.mtu = mtu
+    l.ephemeral = [0; 32]
+    l.last_out = now_ms
+    activate(l, now_ms, ms)
+    Ok(n)
+}
+
+pub fn receive_rtt(l: &mut Link, data: &[u8], now_ms: u64) -> Result<(), Error> {
+    if l.state != State.Handshake || l.initiator { return Err(Error.State) }
+    var rtt: [u8; 9] = [0; 9]
+    let n = match token.open(&l.key, data, &mut rtt) {
+        Ok(n) => n,
+        Err(_) => return Err(Error.Authentication),
+    }
+    if n != 9 || rtt[0] != 0xcb { return Err(Error.Invalid) }
+    let seconds = num.from_bits(bytes.get_u64be(&rtt, 1))
+    // Reject NaN, infinity and implausible delays before integer conversion.
+    if !(seconds >= 0.0 && seconds <= 86400.0) { return Err(Error.Invalid) }
+    let observed = elapsed(now_ms, l.started)
+    let reported = (seconds * 1000.0 + 0.5) as u64
+    activate(l, now_ms, if observed > reported { observed } else { reported })
+    Ok(())
+}
+
+// Forwarders may lower the offered MTU to the smaller interface limit.
+// The link ID excludes the signalling bytes, so it remains stable.
+pub fn clamp_mtu(request: &mut [u8], maximum: usize) -> Result<(), Error> {
+    if request.len() != REQUEST_SIZE || !valid_mtu(maximum) { return Err(Error.Invalid) }
+    let offered = parse_signal(&request[64..])?
+    if offered > maximum { signal(maximum, &mut request[64..]) }
+    Ok(())
+}

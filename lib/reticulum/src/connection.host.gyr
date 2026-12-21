@@ -1,0 +1,116 @@
+// Packet-level link handshake with optional MTU signalling. The
+// lower-level link module accepts explicit entropy and negotiated MTUs.
+use os.sys
+use reticulum.link
+use reticulum.packet
+use reticulum.transport
+use reticulum.identity
+use reticulum.token
+use std.str
+use std.tls
+
+pub struct Opening {
+    pub session: link.Link,
+    pub length: usize,
+}
+
+// Limit work per call. None means try another batch. Callers decide the
+// total budget and deadline before committing to a peer's advertised cost.
+pub fn connect(path: &transport.Path, budget: usize, now_ms: u64, out: &mut [u8]) -> Result<Option<Opening>, Error> {
+    connect_mtu(path, packet.MTU, budget, now_ms, out)
+}
+
+pub fn connect_mtu(path: &transport.Path, mtu: usize, budget: usize, now_ms: u64, out: &mut [u8]) -> Result<Option<Opening>, Error> {
+    if !link.valid_mtu(mtu) { return Err(Error.Invalid) }
+    if path.expires <= now_ms { return Err(Error.Route) }
+    if path.link_cost > 40 * 256 { return Err(Error.Stamp) }
+    var ephemeral = generate()?
+    var seed: [u8; 32] = [0; 32]
+    for i in 0..32 { seed[i] = ephemeral[i + 32] }
+    let signing = tls.ed25519_public_key(&seed)
+    var candidate: [u8; 32] = [0; 32]
+    for _ in 0..budget {
+        if sys.try_random(&mut candidate).is_err() { return Err(Error.Entropy) }
+        if !link.check_candidate(&path.destination, &signing, &candidate, path.link_cost) { continue }
+        for i in 0..32 { ephemeral[i] = candidate[i] }
+        var request: [u8; 67] = [0; 67]
+        let session = match link.initiate_at_cost(&path.destination, &path.public_key, &ephemeral, mtu, path.link_cost, now_ms, &mut request) {
+            Ok(l) => l, Err(_) => return Err(Error.Invalid),
+        }
+        let p = packet.new(packet.LINKREQUEST, packet.SINGLE, path.destination, packet.NONE, &request)
+        let tx = match transport.route(path, &p, now_ms, out) {
+            Ok(tx) => tx, Err(_) => return Err(Error.ShortBuffer),
+        }
+        return Ok(Some(Opening { session: session, length: tx.length }))
+    }
+    Ok(None)
+}
+
+// Check the receiving interface and request replay policy before accepting.
+pub fn accept(secret: &[u8; 64], name: &[u8], request: &packet.Packet, cost: u16, now_ms: u64, out: &mut [u8]) -> Result<Opening, Error> {
+    accept_mtu(secret, name, request, packet.MTU, cost, now_ms, out)
+}
+
+pub fn accept_mtu(secret: &[u8; 64], name: &[u8], request: &packet.Packet, mtu: usize, cost: u16, now_ms: u64, out: &mut [u8]) -> Result<Opening, Error> {
+    if request.kind != packet.LINKREQUEST || request.destination_type != packet.SINGLE ||
+        request.via.is_some() || request.context != packet.NONE ||
+        !str.eq(&request.destination, &identity.destination(name, &identity.public_key(secret))) { return Err(Error.Route) }
+    var ephemeral: [u8; 32] = [0; 32]
+    if sys.try_random(&mut ephemeral).is_err() { return Err(Error.Entropy) }
+    var proof: [u8; 99] = [0; 99]
+    let session = match link.accept_at_cost(&request.destination, secret, &ephemeral, request.data, mtu, cost, now_ms, &mut proof) {
+        Ok(l) => l, Err(link.Error.Stamp) => return Err(Error.Stamp), Err(_) => return Err(Error.Invalid),
+    }
+    let p = packet.new(packet.PROOF, packet.LINK, session.id, packet.LRPROOF, &proof)
+    let n = match packet.encode(&p, out) { Ok(n) => n, Err(_) => return Err(Error.ShortBuffer) }
+    Ok(Opening { session: session, length: n })
+}
+
+fn check_link(l: &link.Link, p: &packet.Packet, kind: u8, context: u8) -> bool {
+    p.kind == kind && p.context == context && p.destination_type == packet.LINK &&
+        p.via.is_none() && str.eq(&p.destination, &l.id)
+}
+
+pub fn confirm(l: &mut link.Link, proof: &packet.Packet, now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if !check_link(l, proof, packet.PROOF, packet.LRPROOF) { return Err(Error.Route) }
+    if out.len() < packet.HEADER_1 + 64 { return Err(Error.ShortBuffer) }
+    var rtt: [u8; 64] = [0; 64]
+    if link.confirm(l, proof.data, &iv()?, now_ms, &mut rtt).is_err() { return Err(Error.Authentication) }
+    let p = packet.new(packet.DATA, packet.LINK, l.id, packet.LRRTT, &rtt)
+    match packet.encode(&p, out) { Ok(n) => Ok(n), Err(_) => Err(Error.ShortBuffer) }
+}
+
+pub fn establish(l: &mut link.Link, rtt: &packet.Packet, now_ms: u64) -> Result<(), Error> {
+    if !check_link(l, rtt, packet.DATA, packet.LRRTT) { return Err(Error.Route) }
+    match link.receive_rtt(l, rtt.data, now_ms) { Ok(_) => Ok(()), Err(_) => Err(Error.Authentication) }
+}
+
+fn encrypted_context(context: u8) -> bool {
+    context == packet.NONE || context == packet.CHANNEL || context == packet.REQUEST ||
+        context == packet.RESPONSE || context == packet.RESOURCE_ADV || context == packet.RESOURCE_REQ ||
+        context == packet.RESOURCE_HMU || context == packet.RESOURCE_ICL || context == packet.RESOURCE_RCL ||
+        context == packet.COMMAND || context == packet.COMMAND_STATUS
+}
+
+pub fn send_link(l: &mut link.Link, context: u8, data: &[u8], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    send_link_with(l, context, data, &iv()?, now_ms, out)
+}
+
+fn send_link_with(l: &mut link.Link, context: u8, data: &[u8], nonce: &[u8; 16], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if !encrypted_context(context) || data.len() > link.mdu(l) { return Err(Error.Invalid) }
+    if out.len() < packet.HEADER_1 + token.sealed_len(data.len()) { return Err(Error.ShortBuffer) }
+    let n = match link.seal(l, nonce, data, now_ms, &mut out[packet.HEADER_1..]) {
+        Ok(n) => n, Err(_) => return Err(Error.Invalid),
+    }
+    let p = packet.new(packet.DATA, packet.LINK, l.id, context, &out[packet.HEADER_1..packet.HEADER_1 + n])
+    match packet.encode_header(&p, l.mtu, &mut out[..packet.HEADER_1]) {
+        Ok(header) => Ok(header + n), Err(_) => Err(Error.Invalid),
+    }
+}
+
+pub fn receive_link(l: &mut link.Link, p: &packet.Packet, now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if !encrypted_context(p.context) || !check_link(l, p, packet.DATA, p.context) { return Err(Error.Route) }
+    match link.open(l, p.data, now_ms, out) {
+        Ok(n) => Ok(n), Err(link.Error.ShortBuffer) => Err(Error.ShortBuffer), Err(_) => Err(Error.Authentication),
+    }
+}

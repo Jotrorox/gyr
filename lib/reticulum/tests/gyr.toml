@@ -1,0 +1,11 @@
+[project]
+name = "reticulum_tests"
+
+[target]
+host = "native"
+
+[deps]
+reticulum = { path = ".." }
+
+[std]
+features = { net = ["tls"] }

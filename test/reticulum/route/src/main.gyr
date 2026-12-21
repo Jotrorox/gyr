@@ -1,0 +1,135 @@
+// Two adjacent transport nodes. Python runs a real RNS instance on
+// each external interface. The inter-router hop is an in-memory datagram.
+use reticulum
+use reticulum.ifac
+use reticulum.node
+use reticulum.packet
+use reticulum.transport
+use reticulum.stamp
+use reticulum.identity
+use os.stdio
+use std.bytes
+use std.str
+
+fn read_exact(out: &mut [u8]) {
+    var at: usize = 0
+    while at < out.len() {
+        let n = stdio.read_in(&mut out[at..]).unwrap()
+        assert(n != 0)
+        at += n
+    }
+}
+
+fn receive(a: &ifac.Access, out: &mut [u8]) -> usize {
+    var frame: [u8; 564] = [0; 564]
+    read_exact(&mut frame[..2])
+    let n = bytes.get_u16be(&frame, 0) as usize
+    read_exact(&mut frame[..n])
+    ifac.unwrap(a, &frame[..n], out).unwrap()
+}
+
+fn send(a: &ifac.Access, raw: &[u8]) {
+    var frame: [u8; 566] = [0; 566]
+    let n = ifac.wrap(a, raw, &mut frame[2..]).unwrap()
+    bytes.set_u16be(&mut frame, 0, n as u16)
+    stdio.write_out(&frame[..n + 2]).unwrap()
+}
+
+fn tunnel(router: &mut node.Node<8>, access: &ifac.Access) {
+    var wire: [u8; 500] = [0; 500]
+    let n = receive(access, &mut wire)
+    node.receive(router, 1, &wire[..n], 0).unwrap()
+    let event = node.next_event(router).unwrap()
+    assert(event.kind == node.Kind.Tunnel)
+    let p = packet.decode(&event.raw).unwrap()
+    let t = transport.read_tunnel(&p).unwrap()
+    assert(str.eq(t.implementation, "RNS") && str.eq(t.version, "1.6.2"))
+    assert(!t.forwarding && t.destination_cost == stamp.DESTINATION_COST && t.path_cost == stamp.PATH_COST)
+    let k = transport.synthesize(&reticulum.generate().unwrap(), &[1; 32], &reticulum.iv().unwrap(),
+        true, stamp.DESTINATION_COST, stamp.PATH_COST, &mut wire).unwrap()
+    send(access, &wire[..k])
+}
+
+// Move the same destination to the adjacent Gyr endpoint. The old
+// ratchet remains among the retained keys while a new one is active.
+fn handover(access: &ifac.Access, timebase: u64) {
+    var wire: [u8; 500] = [0; 500]
+    var secret: [u8; 64] = [0; 64]
+    for i in 0..64 { secret[i] = i as u8 }
+    let keys = reticulum.generate().unwrap()
+    var ratchets: [[u8; 32]; 2] = [[0; 32]; 2]
+    for i in 0..64 { ratchets[i / 32][i % 32] = keys[i] }
+    let public = identity.ratchet_public(&ratchets[1])
+    var stamp_bytes: [u8; 14] = [0; 14]
+    stamp_bytes[11] = 0x45
+    stamp_bytes[12] = 0x9d
+    stamp_bytes[13] = 0x19
+    let n = reticulum.announce(&secret, "sample.inbox", timebase, &public, "moved", &stamp_bytes, stamp.LINK_COST, &mut wire).unwrap()
+    send(access, &wire[..n])
+    let k = receive(access, &mut wire)
+    var plain: [u8; 32] = [0; 32]
+    let m = reticulum.receive_ratchets(&secret, "sample.inbox", &ratchets, true, &wire[..k], &mut plain).unwrap()
+    assert(str.eq(&plain[..m.length], "new route") && str.eq(&m.ratchet_id.unwrap(), &identity.ratchet_id(&public)))
+    let len = reticulum.prove(&secret, &m, &mut wire).unwrap()
+    send(access, &wire[..len])
+}
+
+fn main() {
+    let west = ifac.new("west", "sample", 8).unwrap()
+    let east = ifac.new("east", "sample", 16).unwrap()
+    var a = node.new<8>(&[1; 16], true)
+    var b = node.new<8>(&[2; 16], true)
+    var cfg = node.interface(node.Mode.Gateway, 500000)
+    cfg.tunnels = true
+    node.attach(&mut a, 1, &cfg).unwrap()
+    node.attach(&mut a, 2, &cfg).unwrap()
+    node.attach(&mut b, 2, &cfg).unwrap()
+    node.attach(&mut b, 3, &cfg).unwrap()
+    tunnel(&mut a, &west)
+
+    // Path request, announce, SINGLE, proof, link setup, DATA and close.
+    relay(&mut a, &mut b, &west, &east, 1, 3, packet.NONE)
+    relay(&mut b, &mut a, &east, &west, 3, 1, packet.PATH_RESPONSE)
+    let event = node.next_event(&mut b).unwrap()
+    assert(event.kind == node.Kind.Learned)
+    let direct = node.lookup(&b, &event.destination, 1).unwrap()
+    assert(direct.hops == 1 && node.lookup(&a, &event.destination, 1).unwrap().hops == 2)
+    assert(str.eq(transport.application(&direct), "online") && transport.ratchet(&direct).len() == 32)
+    relay(&mut a, &mut b, &west, &east, 1, 3, packet.NONE)
+    relay(&mut b, &mut a, &east, &west, 3, 1, packet.NONE)
+    relay(&mut a, &mut b, &west, &east, 1, 3, packet.NONE)
+    relay(&mut b, &mut a, &east, &west, 3, 1, packet.LRPROOF)
+    relay(&mut a, &mut b, &west, &east, 1, 3, packet.LRRTT)
+    relay(&mut a, &mut b, &west, &east, 1, 3, packet.NONE)
+    // Both the proof and the reply have context NONE.
+    relay(&mut b, &mut a, &east, &west, 3, 1, packet.NONE)
+    relay(&mut b, &mut a, &east, &west, 3, 1, packet.NONE)
+    relay(&mut a, &mut b, &west, &east, 1, 3, packet.LINKCLOSE)
+
+    var wire: [u8; 500] = [0; 500]
+    var local = reticulum.send(&direct, "from Gyr", 7, 1000, &mut wire).unwrap()
+    send(&east, &wire[..local.length])
+    let reply = receive(&east, &mut wire)
+    assert(reticulum.acknowledge(&mut local.receipt, &wire[..reply], 8))
+    handover(&west, direct.emitted + 1)
+}
+
+fn step(router: &mut node.Node<8>, id: usize, raw: &[u8], target: usize, out: &mut [u8]) -> usize {
+    node.receive(router, id, raw, 1).unwrap()
+    node.tick(router, 1, 16).unwrap()
+    let tx = node.next_transmission(router, 1, out).unwrap().unwrap()
+    assert(tx.interface_id == target)
+    tx.length
+}
+
+fn relay(first: &mut node.Node<8>, second: &mut node.Node<8>,
+    ingress: &ifac.Access, egress: &ifac.Access, src: usize, dst: usize, context: u8) {
+    var wire: [u8; 500] = [0; 500]
+    var middle: [u8; 500] = [0; 500]
+    let n = receive(ingress, &mut wire)
+    let p = packet.decode(&wire[..n]).unwrap()
+    assert(p.context == context)
+    let m = step(first, src, &wire[..n], 2, &mut middle)
+    let k = step(second, 2, &middle[..m], dst, &mut wire)
+    send(egress, &wire[..k])
+}

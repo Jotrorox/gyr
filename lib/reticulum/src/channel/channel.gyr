@@ -1,0 +1,226 @@
+// Plaintext CHANNEL envelopes. The link proves each accepted packet,
+// including a retransmission, but only delivers each sequence once.
+use std.bytes
+
+pub const STREAM_DATA: u16 = 0xff00
+pub const MAX_WINDOW: usize = 48
+pub const MAX_TRIES: u8 = 5
+pub const DEFAULT_MDU: usize = 431
+
+pub enum Error { Invalid, NoRoom, Window, TimedOut }
+
+pub struct Envelope {
+    pub kind: u16,
+    pub sequence: u16,
+    pub data: &[u8],
+}
+
+pub fn decode(raw: &[u8]) -> Result<Envelope, Error> {
+    if raw.len() < 6 || bytes.get_u16be(raw, 4) as usize != raw.len() - 6 { return Err(Error.Invalid) }
+    Ok(Envelope { kind: bytes.get_u16be(raw, 0), sequence: bytes.get_u16be(raw, 2), data: &raw[6..] })
+}
+
+pub fn encode(kind: u16, sequence: u16, data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if data.len() > 65535 { return Err(Error.Invalid) }
+    if out.len() < 6 || out.len() - 6 < data.len() { return Err(Error.NoRoom) }
+    bytes.set_u16be(out, 0, kind)
+    bytes.set_u16be(out, 2, sequence)
+    bytes.set_u16be(out, 4, data.len() as u16)
+    for i in 0..data.len() { out[i + 6] = data[i] }
+    Ok(data.len() + 6)
+}
+
+pub struct Stream {
+    pub id: u16,
+    pub eof: bool,
+    pub compressed: bool,
+    pub data: &[u8],
+}
+
+// Compression is per message. Supply bzip2 data when compressed is set.
+pub fn stream(id: u16, eof: bool, compressed: bool, data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if id > 0x3fff || data.len() > 65533 { return Err(Error.Invalid) }
+    if out.len() < 2 || out.len() - 2 < data.len() { return Err(Error.NoRoom) }
+    var flags = id
+    if eof { flags = flags | 0x8000 }
+    if compressed { flags = flags | 0x4000 }
+    bytes.set_u16be(out, 0, flags)
+    for i in 0..data.len() { out[i + 2] = data[i] }
+    Ok(data.len() + 2)
+}
+
+pub fn read_stream(e: &Envelope) -> Result<Stream, Error> {
+    if e.kind != STREAM_DATA || e.data.len() < 2 { return Err(Error.Invalid) }
+    let h = bytes.get_u16be(e.data, 0)
+    Ok(Stream { id: h & 0x3fff, eof: (h & 0x8000) != 0, compressed: (h & 0x4000) != 0, data: &e.data[2..] })
+}
+
+// Choose the number and size of slots separately for each direction.
+// A zero length is the free sentinel. Even an empty message has a header.
+pub struct Slot<N: usize> {
+    data: [u8; N],
+    len: usize,
+    sequence: u16,
+    sent: u64,
+    timeout_ms: u64,
+    tries: u8,
+}
+
+pub fn empty<N: usize>() -> Slot<N> {
+    Slot<N> { data: [0; N], len: 0, sequence: 0, sent: 0, timeout_ms: 0, tries: 0 }
+}
+
+pub struct Channel {
+    pub next_tx: u16,
+    pub next_rx: u16,
+    pub window: usize,
+    min_window: usize,
+    max_window: usize,
+    flexibility: usize,
+    fast: usize,
+    medium: usize,
+    rtt: u64,
+}
+
+pub fn new(rtt_ms: u64) -> Channel {
+    let slow = rtt_ms > 1450
+    let size: usize = if slow { 1 } else { 2 }
+    Channel { next_tx: 0, next_rx: 0, window: size, min_window: size,
+        max_window: if slow { 1 } else { 5 }, flexibility: if slow { 1 } else { 4 }, fast: 0, medium: 0, rtt: rtt_ms }
+}
+
+fn save<N: usize>(slot: &mut Slot<N>, sequence: u16, raw: &[u8]) {
+    slot.sequence = sequence
+    slot.len = raw.len()
+    for i in 0..raw.len() { slot.data[i] = raw[i] }
+}
+
+fn extract<N: usize>(slot: &Slot<N>, out: &mut [u8]) -> Result<usize, Error> {
+    if slot.len > out.len() { return Err(Error.NoRoom) }
+    for i in 0..slot.len { out[i] = slot.data[i] }
+    Ok(slot.len)
+}
+
+// False means already delivered or queued. Err means do not send a proof.
+pub fn receive<N: usize>(c: &Channel, rx: &mut [Slot<N>], raw: &[u8]) -> Result<bool, Error> {
+    let e = decode(raw)?
+    let gap = (e.sequence -% c.next_rx) as usize
+    if gap >= 32768 { return Ok(false) }
+    if gap >= rx.len() || gap >= MAX_WINDOW { return Err(Error.Window) }
+    if raw.len() > N { return Err(Error.NoRoom) }
+    var index = rx.len()
+    for i in 0..rx.len() {
+        if rx[i].len == 0 { index = i } else if rx[i].sequence == e.sequence { return Ok(false) }
+    }
+    if index == rx.len() { return Err(Error.Window) }
+    save(&mut rx[index], e.sequence, raw)
+    Ok(true)
+}
+
+// Drain until zero. The result is a complete envelope for decode().
+pub fn pop<N: usize>(c: &mut Channel, rx: &mut [Slot<N>], out: &mut [u8]) -> Result<usize, Error> {
+    for i in 0..rx.len() {
+        if rx[i].len > 0 && rx[i].sequence == c.next_rx {
+            let n = extract(&rx[i], out)?
+            rx[i].len = 0
+            c.next_rx = c.next_rx +% 1
+            return Ok(n)
+        }
+    }
+    Ok(0)
+}
+
+// RNS increases outstanding timeouts as the send queue grows. A proof
+// for another message must never shorten a running timer. Round up once
+// after applying the per-attempt factor of 1.5.
+fn update_timeouts<N: usize>(c: &Channel, tx: &mut [Slot<N>], count: usize) {
+    let rtt = c.rtt.max(10).min(86400000)
+    for i in 0..tx.len() {
+        if tx[i].len == 0 { continue }
+        var numerator = rtt * 5 * (2 * count as u64 + 3)
+        var denominator: u64 = 4
+        for _ in 1..tx[i].tries as usize {
+            numerator *= 3
+            denominator *= 2
+        }
+        let timeout = (numerator + denominator - 1) / denominator
+        tx[i].timeout_ms = tx[i].timeout_ms.max(timeout)
+    }
+}
+
+// Save the plaintext for retries. Seal each transmission with a fresh IV.
+// Associate the resulting packet receipt with its envelope sequence.
+pub fn send<N: usize>(c: &mut Channel, tx: &mut [Slot<N>], kind: u16, data: &[u8], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if kind >= 0xf000 && kind != STREAM_DATA { return Err(Error.Invalid) }
+    if kind == STREAM_DATA && data.len() < 2 { return Err(Error.Invalid) }
+    var used: usize = 0
+    var index = tx.len()
+    for i in 0..tx.len() {
+        if tx[i].len == 0 { index = i } else {
+            used += 1
+            if (c.next_tx -% tx[i].sequence) as usize >= MAX_WINDOW { return Err(Error.Window) }
+        }
+    }
+    if used >= c.window || used >= MAX_WINDOW || index == tx.len() { return Err(Error.Window) }
+    let n = encode(kind, c.next_tx, data, out)?
+    if n > N { return Err(Error.NoRoom) }
+    save(&mut tx[index], c.next_tx, &out[..n])
+    tx[index].sent = now_ms
+    tx[index].tries = 1
+    tx[index].timeout_ms = 0
+    update_timeouts(c, tx, used + 1)
+    c.next_tx = c.next_tx +% 1
+    Ok(n)
+}
+
+// Call only after authenticating the link proof of this transmission.
+pub fn delivered<N: usize>(c: &mut Channel, tx: &mut [Slot<N>], sequence: u16, rtt_ms: u64) -> bool {
+    for i in 0..tx.len() {
+        if tx[i].len == 0 || tx[i].sequence != sequence { continue }
+        tx[i].len = 0
+        if c.window < c.max_window { c.window += 1 }
+        c.rtt = rtt_ms
+        if rtt_ms == 0 { return true }
+        if rtt_ms <= 180 {
+            if c.fast < 11 { c.fast += 1 }
+            if c.fast == 10 {
+                c.max_window = MAX_WINDOW
+                c.min_window = 16
+            }
+        } else {
+            c.fast = 0
+            if rtt_ms > 750 { c.medium = 0 } else if c.medium < 10 {
+                c.medium += 1
+                if c.medium == 10 && c.max_window < 12 {
+                    c.max_window = 12
+                    c.min_window = 5
+                }
+            }
+        }
+        return true
+    }
+    false
+}
+
+// Returns zero when nothing is due. TimedOut is terminal for this link.
+pub fn retry<N: usize>(c: &mut Channel, tx: &mut [Slot<N>], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    var count: usize = 0
+    for i in 0..tx.len() { if tx[i].len != 0 { count += 1 } }
+    if count > MAX_WINDOW { return Err(Error.Invalid) }
+    for i in 0..tx.len() {
+        if tx[i].len == 0 || now_ms < tx[i].sent { continue }
+        if now_ms - tx[i].sent < tx[i].timeout_ms { continue }
+        if tx[i].tries >= MAX_TRIES { return Err(Error.TimedOut) }
+        let n = extract(&tx[i], out)?
+        tx[i].tries += 1
+        tx[i].sent = now_ms
+        tx[i].timeout_ms = 0
+        update_timeouts(c, tx, count)
+        if c.window > c.min_window {
+            c.window -= 1
+            if c.max_window > c.min_window + c.flexibility { c.max_window -= 1 }
+        }
+        return Ok(n)
+    }
+    Ok(0)
+}

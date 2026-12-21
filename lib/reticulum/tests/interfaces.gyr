@@ -1,0 +1,10 @@
+use reticulum.interfaces
+
+#[test]
+fn shared_configuration() {
+    assert(interfaces.shared_port("[reticulum]\nshared_instance_type = tcp\n").unwrap() == 37428)
+    assert(interfaces.shared_port("[reticulum]\nshare_instance = on\nshared_instance_type=tcp # test\nshared_instance_port = 1234\n[interfaces]\nshared_instance_port = 55").unwrap() == 1234)
+    assert(interfaces.shared_port("[reticulum]\nshared_instance_type=unix\n").is_err())
+    assert(interfaces.shared_port("[reticulum]\nshared_instance_type=tcp\nshare_instance=no").is_err())
+    assert(interfaces.shared_port("[reticulum]\nshared_instance_type=tcp\nshared_instance_port=65536").is_err())
+}

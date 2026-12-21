@@ -1,0 +1,64 @@
+use reticulum.discovery
+use reticulum.identity
+use std.encoding.hex
+use reticulum
+use reticulum.interfaces
+use net
+use std.os.file
+use std.bytes
+use std.str
+
+async fn main() {
+    var ports: [u8; >..] = []
+    file.read_to("ports", &mut ports).unwrap()
+    var config: [u8; >..] = []
+    file.read_to("shared-instance/config", &mut config).unwrap()
+    var tcp = (await interfaces.connect_shared(interfaces.shared_port(&config).unwrap())).unwrap()
+    var s = interfaces.stream()
+    var wire: [u8; 501] = [0; 501]
+    var scratch: [u8; 1003] = [0; 1003]
+    let n = reticulum.plain("gyr.shared", b"from Gyr\x7e\x7d", &mut wire).unwrap()
+    (await interfaces.send(&s, &mut tcp, &wire[..n], &mut scratch)).unwrap()
+    for i in 0..2 {
+        let k = (await interfaces.receive(&mut s, &mut tcp, &mut wire)).unwrap()
+        let msg = reticulum.receive_plain("gyr.shared", &wire[..k]).unwrap()
+        assert(msg.len() == 3 && msg[0] == 126 && msg[1] == 125 && msg[2] == i as u8)
+    }
+    tcp.close()
+    var udp = net.udp(0).unwrap()
+    let m = reticulum.plain("gyr.local", "udp", &mut wire).unwrap()
+    (await net.send_to(&mut udp, net.ip(127, 0, 0, 1), bytes.get_u16be(&ports, 2), &wire[..m])).unwrap()
+    let sender = (await interfaces.datagram(&mut udp, 500, &mut wire)).unwrap()
+    assert(str.eq(reticulum.receive_plain("gyr.local", &wire[..sender.len]).unwrap(), "reply"))
+    net.unbind(udp)
+    await reconnect(bytes.get_u16be(&ports, 0))
+}
+
+// A signed Backbone record that resolves to the local test listener.
+// The loopback allow-list is independent of the advertised host.
+async fn reconnect(port: u16) {
+    var secret: [u8; 64] = [0; 64]
+    for i in 0..64 { secret[i] = i as u8 }
+    let id = identity.hash(&identity.public_key(&secret))
+    var info = discovery.new(discovery.Kind.Backbone, id, "Test")
+    info.transport = true
+    info.host = "localhost"
+    info.port = port
+    var candidate: [u8; 32] = [0; 32]
+    var payload: [u8; 299] = [0; 299]
+    let k = discovery.prepare(&info, None, 0, &mut candidate, 1, &mut payload).unwrap().unwrap()
+    var stamp: [u8; 14] = [0; 14]
+    hex.decode("0000000000000000000000f5c4eb", &mut stamp).unwrap()
+    var raw: [u8; 500] = [0; 500]
+    let n = reticulum.announce(&secret, discovery.aspect(), 10, "", &payload[..k], &stamp, 0, &mut raw).unwrap()
+    let path = reticulum.discover(&raw[..n], 0, 1000).unwrap()
+    var policy = discovery.policy(&[id], &[])
+    policy.max_connections = 1
+    policy.allow_unverified = true
+    policy.required = 0
+    let records = [Some(discovery.receive(&path, None, &policy, 10).unwrap())]
+    let addr = net.SocketAddr { ip: net.IpAddr.V4([127, 0, 0, 1]), port: port }
+    let (index, tcp) = (await interfaces.autoconnect(&records, &policy, 11, 0, &[], discovery.Selection.Startup, &[addr])).unwrap()
+    assert(index == 0)
+    tcp.close()
+}

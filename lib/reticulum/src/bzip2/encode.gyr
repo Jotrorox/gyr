@@ -1,0 +1,261 @@
+// BZh1 encoder. RLE1 can turn four bytes into five, so a 79,980-byte
+// input chunk always fits the 100,000-byte block after run encoding.
+const ENC_INPUT: usize = 79980
+
+struct EncBits {
+    buf: &mut [u8],
+    used: usize,
+    bits: u64,
+    count: u32,
+}
+
+fn enc_put(s: &mut EncBits, v: u32, n: u32) -> Result<(), Error> {
+    s.bits = (s.bits << n) | v as u64
+    s.count += n
+    while s.count >= 8 {
+        if s.used >= s.buf.len() { return Err(Error.ShortBuffer) }
+        s.count -= 8
+        s.buf[s.used] = (s.bits >> s.count) as u8
+        s.used += 1
+    }
+    Ok(())
+}
+
+fn enc_rle(data: &[u8], block: &mut [u8; >..]) {
+    var i: usize = 0
+    while i < data.len() {
+        let start = i
+        let c = data[i]
+        while i < data.len() && data[i] == c && i - start < 255 { i += 1 }
+        let count = i - start
+        for _ in 0..count.min(4) { block.push(c) }
+        if count >= 4 { block.push((count - 4) as u8) }
+    }
+}
+
+// Stable counting sort by the current equivalence class.
+fn enc_sort(src: &[u32], order: &mut [u32], rank: &[u32], count: &mut [u32]) {
+    for i in 0..count.len() { count[i] = 0 }
+    for k in rank { count[k as usize] += 1 }
+    var start: u32 = 0
+    for i in 0..count.len() {
+        let n = count[i]
+        count[i] = start
+        start += n
+    }
+    for p in src {
+        let k = rank[p as usize] as usize
+        order[count[k] as usize] = p
+        count[k] += 1
+    }
+}
+
+// Sort cyclic rotations by doubling the compared prefix length each pass.
+// Rotating the sorted starts back by span orders the right halves. A stable
+// sort of the left halves then orders the full pairs in linear time.
+fn enc_rotations(block: &[u8], order: &mut [u32]) -> Result<(), Error> {
+    let n = block.len()
+    var rank: [u32; >..] = []
+    var tmp: [u32; >..] = []
+    var count: [u32; >..] = []
+    if !rank.try_reserve(n) || !tmp.try_reserve(n) || !count.try_reserve(n.max(256)) {
+        return Err(Error.ShortBuffer)
+    }
+    for c in block { rank.push(c as u32) }
+    for i in 0..n { tmp.push(i as u32) }
+    for _ in 0..n.max(256) { count.push(0) }
+    var classes: usize = 256
+    enc_sort(&tmp, order, &rank, &mut count[..classes])
+    var span: usize = 1
+    while span < n {
+        for i in 0..n {
+            let at = order[i] as usize
+            tmp[i] = (if at >= span { at - span } else { at + n - span }) as u32
+        }
+        enc_sort(&tmp, order, &rank, &mut count[..classes])
+        classes = 1
+        tmp[order[0] as usize] = 0
+        for i in 1..n {
+            let a = order[i - 1] as usize
+            let b = order[i] as usize
+            if rank[a] != rank[b] || rank[(a + span) % n] != rank[(b + span) % n] { classes += 1 }
+            tmp[b] = (classes - 1) as u32
+        }
+        if classes == n { break }
+        for i in 0..n { rank[i] = tmp[i] }
+        span *= 2
+    }
+    Ok(())
+}
+
+// Bijective binary, least significant digit first. RUNA and RUNB
+// contribute one and two copies of the front symbol respectively.
+fn enc_zeros(symbols: &mut [u16; >..], run: usize) {
+    var rest = run
+    while rest != 0 {
+        rest -= 1
+        symbols.push((rest & 1) as u16)
+        rest >>= 1
+    }
+}
+
+// Move-to-front code the last column of the sorted rotations. Record
+// the row of the original block for the inverse Burrows-Wheeler transform.
+fn enc_mtf(block: &[u8], order: &[u32], alphabet: &mut [u8], symbols: &mut [u16; >..]) -> u32 {
+    var primary: u32 = 0
+    var run: usize = 0
+    for row, at in order {
+        if at == 0 { primary = row as u32 }
+        let idx = if at == 0 { block.len() - 1 } else { at as usize - 1 }
+        let c = block[idx]
+        if c == alphabet[0] {
+            run += 1
+            continue
+        }
+        enc_zeros(symbols, run)
+        run = 0
+        var pos: usize = 1
+        while alphabet[pos] != c { pos += 1 }
+        symbols.push((pos + 1) as u16)
+        move_front(alphabet, pos)
+    }
+    enc_zeros(symbols, run)
+    symbols.push((alphabet.len() + 1) as u16)
+    primary
+}
+
+// Every symbol needs a code, including unused ones. Rebuild with flatter
+// weights if the deepest leaf would exceed the 17-bit encoder limit.
+fn enc_lengths(symbols: &[u16], lengths: &mut [u8]) {
+    let n = lengths.len()
+    var freq: [u32; 258] = [0; 258]
+    for sym in symbols { freq[sym as usize] += 1 }
+    var weight: [u32; 515] = [0; 515]
+    var parent: [u16; 515] = [0; 515]
+    let root = 2 * n - 2
+    loop {
+        for i in 0..n { weight[i] = freq[i].max(1) }
+        for node in n..root + 1 {
+            var sum: u32 = 0
+            for _ in 0..2 {
+                var min = node
+                for j in 0..node {
+                    if weight[j] != 0 && (min == node || weight[j] < weight[min]) { min = j }
+                }
+                parent[min] = node as u16
+                sum += weight[min]
+                weight[min] = 0
+            }
+            weight[node] = sum
+        }
+        // Reuse the weights as depths, starting from the root.
+        weight[root] = 0
+        var longest: u32 = 0
+        for i in (0..root).rev() {
+            weight[i] = weight[parent[i] as usize] + 1
+            if i < n {
+                longest = longest.max(weight[i])
+                lengths[i] = weight[i] as u8
+            }
+        }
+        if longest <= 17 { return }
+        for i in 0..n { freq[i] = (freq[i] + 1) / 2 }
+    }
+}
+
+// Two identical canonical tables allow a selector of zero for every
+// 50-symbol group. Each length is delta-coded from the preceding length.
+fn enc_codes(s: &mut EncBits, symbols: &[u16], size: usize) -> Result<(), Error> {
+    var lengths: [u8; 258] = [0; 258]
+    enc_lengths(symbols, &mut lengths[..size])
+    enc_put(s, 2, 3)?
+    let groups = (symbols.len() + 49) / 50
+    enc_put(s, groups as u32, 15)?
+    for _ in 0..groups { enc_put(s, 0, 1)? }
+    for _ in 0..2 {
+        var current = lengths[0]
+        enc_put(s, current as u32, 5)?
+        for i in 0..size {
+            while current < lengths[i] {
+                enc_put(s, 2, 2)?
+                current += 1
+            }
+            while current > lengths[i] {
+                enc_put(s, 3, 2)?
+                current -= 1
+            }
+            enc_put(s, 0, 1)?
+        }
+    }
+    var codes: [u32; 258] = [0; 258]
+    var next: u32 = 0
+    for width in 1..18 {
+        for i in 0..size {
+            if lengths[i] == width as u8 {
+                codes[i] = next
+                next += 1
+            }
+        }
+        next <<= 1
+    }
+    for sym in symbols { enc_put(s, codes[sym as usize], lengths[sym as usize] as u32)? }
+    Ok(())
+}
+
+fn enc_block(s: &mut EncBits, data: &[u8]) -> Result<u32, Error> {
+    var crc: u32 = 0xffffffff
+    for b in data { crc = crc_update(crc, b) }
+    crc = crc ^ 0xffffffff
+    enc_put(s, 0x314159, 24)?
+    enc_put(s, 0x265359, 24)?
+    enc_put(s, crc, 32)?
+    enc_put(s, 0, 1)?  // not randomized
+    var block: [u8; >..] = []
+    if !block.try_reserve(data.len() + data.len() / 4) { return Err(Error.ShortBuffer) }
+    enc_rle(data, &mut block)
+    var order: [u32; >..] = []
+    if !order.try_reserve(block.len()) { return Err(Error.ShortBuffer) }
+    var masks: [u32; 16] = [0; 16]
+    for b in &block {
+        masks[(b >> 4) as usize] |= 1 << (15 - (b & 15))
+        order.push(0)
+    }
+    enc_rotations(&block, &mut order)?
+    var alphabet: [u8; ..256] = []
+    var used: u32 = 0
+    for i in 0..16 {
+        if masks[i] == 0 { continue }
+        used |= 1 << (15 - i)
+        for j in 0..16 {
+            if masks[i] & (1 << (15 - j)) != 0 { alphabet.push((16 * i + j) as u8) }
+        }
+    }
+    var symbols: [u16; >..] = []
+    if !symbols.try_reserve(block.len() + 1) { return Err(Error.ShortBuffer) }
+    let primary = enc_mtf(&block, &order, &mut alphabet, &mut symbols)
+    enc_put(s, primary, 24)?
+    enc_put(s, used, 16)?
+    for mask in &masks { if mask != 0 { enc_put(s, mask, 16)? } }
+    enc_codes(s, &symbols, alphabet.len() + 2)?
+    Ok(crc)
+}
+
+// Write a complete bzip2 stream. The caller can limit out to the original
+// length and send uncompressed data on ShortBuffer or a tie.
+pub fn compress(data: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    var s = EncBits { buf: out, used: 0, bits: 0, count: 0 }
+    enc_put(&mut s, 0x425a6831, 32)?
+    var combined: u32 = 0
+    var at: usize = 0
+    while at < data.len() {
+        let end = at + (data.len() - at).min(ENC_INPUT)
+        let crc = enc_block(&mut s, &data[at..end])?
+        combined = crc_combine(combined, crc)
+        at = end
+    }
+    enc_put(&mut s, 0x177245, 24)?
+    enc_put(&mut s, 0x385090, 24)?
+    enc_put(&mut s, combined, 32)?
+    if s.count != 0 { enc_put(&mut s, 0, 8 - s.count)? }
+    Ok(s.used)
+}

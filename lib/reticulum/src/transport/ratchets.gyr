@@ -1,0 +1,57 @@
+use std.str
+
+// Remote keys outlive individual paths. Preserve the signed announce
+// verbatim even when a later one omits the public ratchet.
+pub const RATCHET_EXPIRY_MS: u64 = 2592000000
+
+pub struct PeerRatchet {
+    destination: [u8; 16],
+    public: [u8; 32],
+    expires: u64,
+}
+
+pub fn remember_ratchet(cache: &mut [Option<PeerRatchet>], path: &Path, now: u64, age: u64) {
+    if !path.has_ratchet || cache.len() == 0 || age >= RATCHET_EXPIRY_MS { return }
+    let key = ratchet(path)
+    var slot: usize = 0
+    var first: u64 = 0xffffffffffffffff
+    for i in 0..cache.len() {
+        if let Some(old) = cache[i] {
+            if str.eq(&old.destination, &path.destination) {
+                if old.expires > now && str.eq(&old.public, key) { return }
+                slot = i
+                break
+            }
+            if old.expires < first {
+                first = old.expires
+                slot = i
+            }
+        } else {
+            slot = i
+            first = 0
+        }
+    }
+    var public: [u8; 32] = [0; 32]
+    for i in 0..32 { public[i] = key[i] }
+    let ttl = (RATCHET_EXPIRY_MS - age).min(0xffffffffffffffff - now)
+    cache[slot] = Some(PeerRatchet { destination: path.destination, public: public, expires: now + ttl })
+}
+
+pub fn recall_ratchet(cache: &[Option<PeerRatchet>], path: &mut Path, now: u64) {
+    path.cached_until = 0
+    if path.has_ratchet { return }
+    for i in 0..cache.len() {
+        if let Some(entry) = cache[i] {
+            if entry.expires > now && str.eq(&entry.destination, &path.destination) {
+                path.cached = entry.public
+                path.cached_until = entry.expires
+                return
+            }
+        }
+    }
+}
+
+pub fn encryption_ratchet(path: &Path, now: u64) -> &[u8] {
+    if path.cached_until > now { return &path.cached }
+    ratchet(path)
+}

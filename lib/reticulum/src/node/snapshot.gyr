@@ -1,0 +1,69 @@
+// Private storage format, never broadcast. Protect the records and their
+// save time as trusted local state. RNS signatures do not cover the
+// transport header, interface, remaining lifetime or tunnel binding.
+use reticulum.transport
+use reticulum.packet
+use reticulum.identity
+use std.bytes
+use std.str
+
+pub const RECORD_MAX: usize = 543
+
+// Iterate indices 0..N. Zero means no unexpired record in this slot.
+pub fn snapshot<N: usize>(n: &Node<N>, index: usize, now: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if index >= N { return Err(Error.Invalid) }
+    let path = match n.routes[index] { Some(p) => p, None => return Ok(0) }
+    if path.expires <= now { return Ok(0) }
+    if out.len() < RECORD_MAX { return Err(Error.ShortBuffer) }
+    out[0] = 1
+    out[1] = path.interface_id as u8
+    bytes.set_u64be(out, 2, path.expires - now)
+    out[10] = 0
+    var offset: usize = 11
+    if let Some(key) = n.tunnels[index] {
+        out[10] = 1
+        for i in 0..32 { out[offset + i] = key[i] }
+        offset += 32
+    }
+    let size = match transport.received_announce(&path, &mut out[offset..]) {
+        Ok(k) => k, Err(_) => return Err(Error.Invalid),
+    }
+    Ok(offset + size)
+}
+
+// Restore only after configuring interfaces and applying blocklists.
+// Return false for expired records. A tunnel must reauthenticate before
+// any of its stored paths can be used.
+pub fn restore<N: usize>(n: &mut Node<N>, raw: &[u8], age_ms: u64, now: u64) -> Result<bool, Error> {
+    if raw.len() < 11 || raw.len() > RECORD_MAX || raw[0] != 1 || raw[10] > 1 { return Err(Error.Invalid) }
+    let id = raw[1] as usize
+    if id >= INTERFACES { return Err(Error.Invalid) }
+    let port = n.ports[id].ok_or(Error.Offline)?
+    let ttl = bytes.get_u64be(raw, 2).min(lifetime(port.config.mode))
+    if age_ms >= ttl { return Ok(false) }
+    var remaining = ttl - age_ms
+    var binding: Option<[u8; 32]> = None
+    var offset: usize = 11
+    if raw[10] == 1 {
+        if !port.config.tunnels || raw.len() < 43 { return Err(Error.Invalid) }
+        var key: [u8; 32] = [0; 32]
+        for i in 0..32 { key[i] = raw[offset + i] }
+        offset += 32
+        binding = Some(key)
+        remaining = remaining.min(600000)
+    }
+    let ad = match packet.decode(&raw[offset..]) { Ok(p) => p, Err(_) => return Err(Error.Invalid) }
+    var path = match transport.verify(&ad, port.config.destination_cost, id, after(now, remaining)) {
+        Ok(p) => p, Err(_) => return Err(Error.InvalidProof),
+    }
+    if str.eq(&path.next_hop, &n.id) || blocked(n, &path.next_hop, now) ||
+        blocked(n, &identity.hash(&path.public_key), now) || local_index(n, &path.destination).is_some() { return Err(Error.Blocked) }
+    path.gravity = port.config.gravity
+    let index = match transport.learn(&mut n.routes, &path, now) {
+        Ok(i) => i, Err(e) => return Err(route_error(e)),
+    }
+    transport.remember_ratchet(&mut n.ratchets, &path, now, age_ms)
+    n.tunnels[index] = binding
+    n.allowed_at[index] = now
+    Ok(true)
+}

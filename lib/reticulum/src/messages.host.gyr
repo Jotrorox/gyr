@@ -1,0 +1,133 @@
+// A channel bound to one link, including the association between each
+// outstanding sequence and its latest encrypted packet receipt.
+use reticulum.channel
+use reticulum.link
+use reticulum.packet
+use reticulum.token
+use std.str
+
+struct Pending {
+    sequence: u16,
+    digest: [u8; 32],
+}
+
+// W is the number of slots in each direction, N the maximum plaintext
+// envelope length including the six-byte channel header.
+pub struct SizedMessages<W: usize, N: usize> {
+    id: [u8; 16],
+    state: channel.Channel,
+    tx: [channel.Slot<N>; W],
+    rx: [channel.Slot<N>; W],
+    pending: [Option<Pending>; W],
+}
+
+pub type Messages<W: usize> = SizedMessages<W, channel.DEFAULT_MDU>
+
+pub fn messages<W: usize>(l: &link.Link) -> Result<Messages<W>, Error> {
+    messages_sized<W, channel.DEFAULT_MDU>(l)
+}
+
+// Size each slot for the largest expected envelope. The payload length
+// in the channel header is a u16. Its six header bytes are extra.
+pub fn messages_sized<W: usize, N: usize>(l: &link.Link) -> Result<SizedMessages<W, N>, Error> {
+    if W == 0 || W > channel.MAX_WINDOW || N < 6 || N > 65541 || l.state != link.State.Active { return Err(Error.Invalid) }
+    Ok(SizedMessages<W, N> { id: l.id, state: channel.new(l.rtt_ms), tx: [channel.empty<N>(); W],
+        rx: [channel.empty<N>(); W], pending: [None; W] })
+}
+
+fn ready<W: usize, N: usize>(m: &SizedMessages<W, N>, l: &link.Link) -> bool {
+    (l.state == link.State.Active || l.state == link.State.Stale) && str.eq(&m.id, &l.id)
+}
+
+fn transmit<W: usize, N: usize>(m: &mut SizedMessages<W, N>, l: &mut link.Link, envelope: &[u8], nonce: &[u8; 16], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    let n = send_link_with(l, packet.CHANNEL, envelope, nonce, now_ms, out)?
+    let p = packet.decode_mtu(&out[..n], l.mtu).unwrap()
+    let seq = channel.decode(envelope).unwrap().sequence
+    var index = W
+    for i in 0..W {
+        if let Some(item) = m.pending[i] {
+            if item.sequence == seq {
+                index = i
+                break
+            }
+        } else { index = i }
+    }
+    // send reserved a slot or retry reused one.
+    assert(index < W)
+    m.pending[index] = Some(Pending { sequence: seq, digest: packet.hash(&p) })
+    Ok(n)
+}
+
+// Check space before reserving a sequence or recording a retry. One MTU
+// always fits. A smaller channel can keep its smaller output buffer too.
+fn message_buffer(l: &link.Link, capacity: usize) -> usize {
+    packet.HEADER_1 + token.sealed_len(link.mdu(l).min(capacity))
+}
+
+pub fn send_message<W: usize, N: usize>(m: &mut SizedMessages<W, N>, l: &mut link.Link, kind: u16, data: &[u8], now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if !ready(m, l) || data.len() > link.mdu(l).min(N) - 6 { return Err(Error.Invalid) }
+    if out.len() < message_buffer(l, N) { return Err(Error.ShortBuffer) }
+    let nonce = iv()?
+    var envelope: [u8; N] = [0; N]
+    let n = match channel.send(&mut m.state, &mut m.tx, kind, data, now_ms, &mut envelope) {
+        Ok(n) => n,
+        Err(channel.Error.Window) => return Err(Error.Window),
+        Err(_) => return Err(Error.Invalid),
+    }
+    transmit(m, l, &envelope[..n], &nonce, now_ms, out)
+}
+
+// Return zero if nothing is due. Close the link on TimedOut.
+pub fn retry_message<W: usize, N: usize>(m: &mut SizedMessages<W, N>, l: &mut link.Link, now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if !ready(m, l) { return Err(Error.Invalid) }
+    if out.len() < message_buffer(l, N) { return Err(Error.ShortBuffer) }
+    let nonce = iv()?
+    var envelope: [u8; N] = [0; N]
+    let n = match channel.retry(&mut m.state, &mut m.tx, now_ms, &mut envelope) {
+        Ok(n) => n,
+        Err(channel.Error.TimedOut) => return Err(Error.TimedOut),
+        Err(_) => return Err(Error.Invalid),
+    }
+    if n == 0 { return Ok(0) }
+    transmit(m, l, &envelope[..n], &nonce, now_ms, out)
+}
+
+// Return the proof to send. A duplicate receives a new proof but does
+// not enter the application queue again.
+pub fn receive_message<W: usize, N: usize>(m: &mut SizedMessages<W, N>, l: &mut link.Link, p: &packet.Packet, now_ms: u64, out: &mut [u8]) -> Result<usize, Error> {
+    if !ready(m, l) || p.context != packet.CHANNEL { return Err(Error.Route) }
+    if out.len() < packet.HEADER_1 + 96 { return Err(Error.ShortBuffer) }
+    var envelope: [u8; N] = [0; N]
+    let n = receive_link(l, p, now_ms, &mut envelope)?
+    match channel.receive(&m.state, &mut m.rx, &envelope[..n]) {
+        Err(channel.Error.Window) => return Err(Error.Window),
+        Err(_) => return Err(Error.Invalid),
+        Ok(_) => {}
+    }
+    var proof: [u8; 96] = [0; 96]
+    if link.proof(l, &packet.hash(p), now_ms, &mut proof).is_err() { return Err(Error.Invalid) }
+    let reply = packet.new(packet.PROOF, packet.LINK, l.id, packet.NONE, &proof)
+    match packet.encode(&reply, out) { Ok(k) => Ok(k), Err(_) => Err(Error.ShortBuffer) }
+}
+
+pub fn next_message<W: usize, N: usize>(m: &mut SizedMessages<W, N>, out: &mut [u8]) -> Result<Option<channel.Envelope>, Error> {
+    let n = match channel.pop(&mut m.state, &mut m.rx, out) {
+        Ok(n) => n,
+        Err(_) => return Err(Error.ShortBuffer),
+    }
+    if n == 0 { return Ok(None) }
+    Ok(Some(channel.decode(&out[..n]).unwrap()))
+}
+
+pub fn acknowledge_message<W: usize, N: usize>(m: &mut SizedMessages<W, N>, l: &mut link.Link, p: &packet.Packet, now_ms: u64) -> bool {
+    if !ready(m, l) || !check_link(l, p, packet.PROOF, packet.NONE) || p.data.len() != 96 { return false }
+    for i in 0..W {
+        if let Some(item) = m.pending[i] {
+            if !str.eq(&item.digest, &p.data[..32]) { continue }
+            if !link.verify_proof(l, &item.digest, p.data, now_ms) { return false }
+            m.pending[i] = None
+            return channel.delivered(&mut m.state, &mut m.tx, item.sequence, l.rtt_ms)
+        }
+    }
+    false
+}

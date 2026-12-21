@@ -1,0 +1,16 @@
+use reticulum.stamp
+
+#[test]
+fn stamp_thresholds() {
+    // First valid candidates for this material from RNS.Stamps.stamp_valid.
+    var proof: [u8; 14] = [0; 14]
+    assert(!stamp.advance("abc", stamp.LINK_COST, &mut proof, 1225))
+    assert(proof[12] == 4 && proof[13] == 201)
+    assert(stamp.advance("abc", stamp.LINK_COST, &mut proof, 1))
+    assert(stamp.valid("abc", &proof, 3213))
+    assert(!stamp.valid("abc", &proof, 3214))
+    proof[12] = 123
+    proof[13] = 89
+    assert(stamp.valid("abc", &proof, stamp.PATH_COST))
+    assert(!stamp.valid("abc", &proof, 25601))
+}

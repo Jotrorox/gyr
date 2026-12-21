@@ -1,0 +1,107 @@
+// Host file adapters. The protocol modules work without a filesystem.
+use std.os.file
+use std.bytes
+use std.str
+use reticulum.node
+use reticulum.identity
+use reticulum.ratchet
+use reticulum
+
+pub enum Error { Storage, Invalid, ShortBuffer, Signature, Clock, Route }
+
+// Reject both partial and overlong files. The extra byte is for detecting
+// truncation when reading directly into bounded application storage.
+fn read(path: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    var f = match file.open(path) { Ok(f) => f, Err(_) => return Err(Error.Storage) }
+    let result = file.read_all(&mut f, out)
+    if file.close(f).is_err() || result.is_err() { return Err(Error.Storage) }
+    if result.unwrap() == out.len() { return Err(Error.ShortBuffer) }
+    Ok(result.unwrap())
+}
+
+fn save(path: &[u8], data: &[u8]) -> Result<(), Error> {
+    if file.write_atomic_mode(path, data, 0x180).is_err() { return Err(Error.Storage) }
+    Ok(())
+}
+
+// The raw 64 bytes used by RNS.Identity.to_file and from_file.
+pub fn save_identity(path: &[u8], secret: &[u8; 64]) -> Result<(), Error> { save(path, secret) }
+
+pub fn load_identity(path: &[u8]) -> Result<[u8; 64], Error> {
+    var data: [u8; 65] = [0; 65]
+    if read(path, &mut data)? != 64 { return Err(Error.Invalid) }
+    var key: [u8; 64] = [0; 64]
+    for i in 0..64 { key[i] = data[i] }
+    Ok(key)
+}
+
+// Call at startup and for the destination's Refresh event. The public
+// ratchet changes only after the new private key is durably stored.
+pub fn publish<N: usize>(n: &mut node.Node<N>, secret: &[u8; 64], name: &[u8], app: &[u8],
+    proof: &[u8; 14], cost: u16, path: &[u8], keys: &mut ratchet.Keys, unix_seconds: u64,
+    now_ms: u64, interval_ms: u64) -> Result<(), Error> {
+    let public = match ratchet.refresh(path, keys, secret, unix_seconds) {
+        Ok(v) => v, Err(_) => return Err(Error.Storage),
+    }
+    var raw: [u8; 500] = [0; 500]
+    let length = match reticulum.announce(secret, name, unix_seconds, &public, app, proof, cost, &mut raw) {
+        Ok(v) => v, Err(_) => return Err(Error.Invalid),
+    }
+    if node.publish(n, &raw[..length], now_ms, interval_ms).is_err() { return Err(Error.Route) }
+    Ok(())
+}
+
+// Gyr's local route format signs all metadata, including interface IDs,
+// tunnel bindings and the wall clock. It contains no private keys.
+pub fn save_routes<N: usize>(path: &[u8], n: &node.Node<N>, secret: &[u8; 64],
+    unix_ms: u64, now_ms: u64, buf: &mut [u8]) -> Result<(), Error> {
+    if buf.len() < 77 { return Err(Error.ShortBuffer) }
+    var rec: [u8; node.RECORD_MAX] = [0; node.RECORD_MAX]
+    for i in 0..4 { buf[i] = b"GYR1"[i] }
+    bytes.set_u64be(buf, 4, unix_ms)
+    var pos: usize = 12
+    for i in 0..N {
+        let k = match node.snapshot(n, i, now_ms, &mut rec) {
+            Ok(k) => k, Err(_) => return Err(Error.Route),
+        }
+        if k == 0 { continue }
+        if buf.len() - pos < k + 67 { return Err(Error.ShortBuffer) }
+        bytes.set_u16be(buf, pos, k as u16)
+        pos += 2
+        for j in 0..k { buf[pos + j] = rec[j] }
+        pos += k
+    }
+    let sig = identity.sign(secret, &buf[..pos])
+    for i in 0..64 { buf[pos + i] = sig[i] }
+    save(path, &buf[..pos + 64])
+}
+
+// Restore after attaching interfaces. Invalid signatures and clock rollback
+// leave the node untouched. Skip routes disallowed by current policy.
+pub fn load_routes<N: usize>(path: &[u8], n: &mut node.Node<N>, pk: &[u8; 64],
+    unix_ms: u64, now_ms: u64, buf: &mut [u8]) -> Result<usize, Error> {
+    let len = read(path, buf)?
+    if len < 76 || !str.eq(&buf[..4], "GYR1") { return Err(Error.Invalid) }
+    let end = len - 64
+    var sig: [u8; 64] = [0; 64]
+    for i in 0..64 { sig[i] = buf[end + i] }
+    if !identity.verify(pk, &buf[..end], &sig) { return Err(Error.Signature) }
+    let saved = bytes.get_u64be(buf, 4)
+    if saved > unix_ms { return Err(Error.Clock) }
+    var pos: usize = 12
+    var restored: usize = 0
+    while pos < end {
+        if end - pos < 2 { return Err(Error.Invalid) }
+        let k = bytes.get_u16be(buf, pos) as usize
+        pos += 2
+        if k > end - pos { return Err(Error.Invalid) }
+        match node.restore(n, &buf[pos..pos + k], unix_ms - saved, now_ms) {
+            Ok(true) => { restored += 1 }
+            Ok(false) => {}
+            Err(node.Error.Offline) | Err(node.Error.Blocked) | Err(node.Error.Duplicate) => {}
+            Err(_) => return Err(Error.Route),
+        }
+        pos += k
+    }
+    Ok(restored)
+}

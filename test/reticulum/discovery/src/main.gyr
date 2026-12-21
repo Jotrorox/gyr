@@ -1,0 +1,58 @@
+// Interoperate with Python RNS InterfaceAnnouncer and InterfaceAnnounceHandler.
+// The fixed test identity and destination stamp are public fixture values.
+use reticulum
+use reticulum.discovery
+use reticulum.stamp
+use std.encoding.hex
+use std.os.file
+use std.str
+
+fn main() {
+    // Every discovery variant emitted by Python, including TCP clients
+    // in KISS mode, must round-trip without changing its stamp material.
+    for kind in ["TCPServerInterface", "I2PInterface", "RNodeInterface", "WeaveInterface", "KISSInterface", "TCPClientInterface"] {
+        var packed: [u8; >..] = []
+        file.read_to(kind, &mut packed).unwrap()
+        let details = discovery.unpack(&packed).unwrap()
+        var encoded: [u8; 317] = [0; 317]
+        let size = discovery.pack(&details, &mut encoded).unwrap()
+        assert(str.eq(&encoded[..size], &packed))
+    }
+    var secret: [u8; 64] = [0; 64]
+    for i in 0..64 { secret[i] = i as u8 }
+    var outer: [u8; 14] = [0; 14]
+    hex.decode("0000000000000000000000f5c4eb", &mut outer).unwrap()
+    let ids: [[u8; 16]; 0] = []
+    let policy = discovery.policy(&ids, &ids)
+    var records: [Option<discovery.Record>; 2] = [None; 2]
+    for input in ["public", "private"] {
+        var raw: [u8; >..] = []
+        file.read_to(input, &mut raw).unwrap()
+        let path = reticulum.discover(&raw, 7, 10000).unwrap()
+        let item = discovery.receive(&path, Some(&secret), &policy, 10).unwrap()
+        let index = discovery.learn(&mut records, &item).unwrap()
+        let details = discovery.info(&item)
+        assert(str.eq(details.host, "relay.example") && details.port == 4242)
+        assert(discovery.qualified(&details, &policy))
+        if str.eq(input, "public") {
+            assert(!item.encrypted)
+            file.write_all("hash", &item.hash).unwrap()
+        } else {
+            assert(item.encrypted && records[index].unwrap().heard_count == 1)
+        }
+    }
+
+    var info = discovery.new(discovery.Kind.Backbone, [3; 16], "Bridge (Gyr)")
+    info.transport = true
+    info.host = "relay.example"
+    info.port = 4242
+    info.latitude = Some(52.5)
+    info.longitude = Some(-2.75)
+    let public = reticulum.public_key(&secret)
+    var proof: [u8; 32] = [0; 32]
+    var app: [u8; 299] = [0; 299]
+    let k = discovery.prepare(&info, Some(&public), discovery.DEFAULT_COST, &mut proof, 1000000, &mut app).unwrap().unwrap()
+    var out: [u8; 500] = [0; 500]
+    let len = reticulum.announce(&secret, discovery.aspect(), 1780000000, "", &app[..k], &outer, stamp.LINK_COST, &mut out).unwrap()
+    file.write_all("response", &out[..len]).unwrap()
+}

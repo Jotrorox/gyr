@@ -167,8 +167,6 @@ struct bg {
 	uint32_t hcap;
 	struct opaque *opq;
 	uint32_t nopq, capopq;
-	uint8_t *own_file;                 /* per diag file: one of the headers named */
-	uint32_t nown_file;
 	const char **dirs;                 /* the search path, to shorten file names */
 	int ndirs;
 	char why_buf[600];
@@ -248,7 +246,10 @@ static void where(const struct bg *g, span sp, char *buf, size_t cap)
 
 static int is_own(const struct bg *g, span sp)
 {
-	return sp.file < g->nown_file && g->own_file[sp.file];
+	for (int i = 0; i < g->t->nheaders; i++)
+		if (g->t->header_ids[i] == sp.file)
+			return 1;
+	return 0;
 }
 
 /* ---- C types as Gyr types ----------------------------------------------------------- */
@@ -1196,22 +1197,6 @@ int bindgen_run(arena *a, const struct bindgen_opts *o, struct bindgen_out *out)
 	g->hkey = arena_alloc(a, g->hcap * sizeof *g->hkey);
 	g->hval = arena_alloc(a, g->hcap * sizeof *g->hval);
 
-	/* the files of the headers named: theirs is the module */
-	char *real[BINDGEN_MAX_HEADERS] = {0};
-	for (int i = 0; i < o->nheaders && i < BINDGEN_MAX_HEADERS; i++)
-		real[i] = realpath(o->headers[i], NULL);
-	g->nown_file = diag_file_count();
-	g->own_file = arena_alloc(a, g->nown_file + 1);
-	for (uint32_t f = 0; f < g->nown_file; f++) {
-		char *r = realpath(diag_file(f)->name, NULL);
-		for (int i = 0; r && i < o->nheaders && i < BINDGEN_MAX_HEADERS; i++)
-			if (real[i] && !strcmp(r, real[i]))
-				g->own_file[f] = 1;
-		free(r);
-	}
-	for (int i = 0; i < o->nheaders && i < BINDGEN_MAX_HEADERS; i++)
-		free(real[i]);
-
 	plan_names(g);
 	for (uint32_t i = 0; i < t->ndecls; i++) {
 		const struct c_decl *d = &t->decls[i];
@@ -1251,18 +1236,10 @@ int bindgen_run(arena *a, const struct bindgen_opts *o, struct bindgen_out *out)
 	out->report = rep.s;
 	out->report_len = rep.n;
 	out->files = arena_alloc(a, ((size_t)t->nfiles + 1) * sizeof *out->files);
-	for (uint32_t f = 0; f < g->nown_file; f++) {
-		const char *name = diag_file(f)->name;
-		int read = 0;
-		for (uint32_t k = 0; k < t->nfiles && !read; k++)
-			read = !strcmp(t->files[k], name);
-		/* a file the diagnostics know twice (a program loaded again,
-		 * src/driver.c front_end) is one file read */
-		for (uint32_t k = 0; k < out->nfiles && read; k++)
-			read = strcmp(out->files[k], name) != 0;
-		if (read && name[0] != '<' && out->nfiles < t->nfiles)
-			out->files[out->nfiles++] = save(g, name);
-	}
+	/* The preprocessor already deduplicates files by canonical path. */
+	for (uint32_t i = 0; i < t->nfiles; i++)
+		if (t->files[i][0] != '<')
+			out->files[out->nfiles++] = save(g, t->files[i]);
 	cparse_free(t);
 	return 0;
 }
@@ -1413,14 +1390,13 @@ static int device_arch(const char *std, const char *device, char *arch, size_t c
 	return found ? 0 : -1;
 }
 
-/* path relative to the directory base (both made real), "../" where it
+/* path relative to the canonical project directory rb, "../" where it
  * is outside: the form gyr.lock records. */
-static void rel_path(const char *base, const char *path, char *out, size_t cap)
+static void rel_path(const char *rb, const char *path, char *out, size_t cap)
 {
-	char *rb = realpath(base[0] ? base : ".", NULL), *rp = realpath(path, NULL);
+	char *rp = realpath(path, NULL);
 	if (!rb || !rp) {
 		snprintf(out, cap, "%s", path);
-		free(rb);
 		free(rp);
 		return;
 	}
@@ -1436,7 +1412,6 @@ static void rel_path(const char *base, const char *path, char *out, size_t cap)
 		if (*s == '/' && n + 4 < cap)
 			n += (size_t)snprintf(out + n, cap - n, "../");
 	snprintf(out + n, cap - n, "%s", rp[common] == '/' ? rp + common + 1 : rp + common);
-	free(rb);
 	free(rp);
 }
 
@@ -1590,12 +1565,14 @@ static int bindgen_module_in(struct program *p, arena *a, const char *use, const
 	struct sbuf ent = {&p->a, NULL, 0, 0};
 	sb_printf(&ent, "%s", p->lock_deps ? p->lock_deps : "");
 	int refused = 0;
+	char project[PATH_MAX];
+	const char *base = realpath(p->proj[0] ? p->proj : ".", project);
 	for (uint32_t i = 0; i < out.nfiles; i++) {
 		char rp[1200], sha[65], had[65];
 		uint8_t dg[SHA256_LEN];
 		uint64_t had_size;
 		size_t n;
-		rel_path(p->proj, out.files[i], rp, sizeof rp);
+		rel_path(base, out.files[i], rp, sizeof rp);
 		const char *data = read_all(a, out.files[i], &n);
 		if (!data) {
 			error_plain("use %s: cannot read %s again to hash it", use, out.files[i]);

@@ -110,7 +110,7 @@ struct cpp {
 	uint32_t pack, pack_stack[CPP_MAX_PACK_DEPTH], npack_stack;
 	/* what is still to be read once the include stack is empty */
 	const char *const *headers;
-	int nheaders, next_header, nread;
+	int nheaders, next_header;
 	int prelude[2];                /* diag ids of the prelude and of -D, -1 when done */
 	const char *va_args, *va_opt, *kw_defined, *kw_has_include, *kw_has_include_next;
 };
@@ -1700,7 +1700,8 @@ static int open_pending(struct cpp *pp)
 		struct cpp_file *f = load_file(pp, h, -1, (span){0, 0, 0});
 		if (!f)
 			continue;
-		pp->nread++;
+		/* A named header may already have been read via #include. */
+		pp->t->header_ids[pp->t->nheaders++] = f->id;
 		if (f->once)
 			continue;   /* an earlier header included it */
 		return push_file(pp, f, f->id, (span){f->id, 0, 0});
@@ -2107,7 +2108,7 @@ static void prelude(struct cpp *pp, struct sbuf *b)
 }
 
 struct cpp *cpp_run(struct cparse *t, const struct cparse_opts *o, const char *const *headers, int n,
-		    const struct ctok **toks, uint32_t *ntoks, int *nread)
+		    const struct ctok **toks, uint32_t *ntoks)
 {
 	struct cpp *pp = arena_alloc(&t->mem, sizeof *pp);
 	pp->t = t;
@@ -2117,6 +2118,8 @@ struct cpp *cpp_run(struct cparse *t, const struct cparse_opts *o, const char *c
 	pp->work_limit = CPP_MAX_WORK;
 	pp->headers = headers;
 	pp->nheaders = n;
+	if (n > 0)
+		t->header_ids = arena_alloc(&t->mem, (size_t)n * sizeof *t->header_ids);
 	pp->va_args = intern_cstr(&t->names, "__VA_ARGS__");
 	pp->va_opt = intern_cstr(&t->names, "__VA_OPT__");
 	pp->kw_defined = intern_cstr(&t->names, "defined");
@@ -2179,7 +2182,6 @@ struct cpp *cpp_run(struct cparse *t, const struct cparse_opts *o, const char *c
 	tv_push(&t->mem, &pp->out, &end);
 	*toks = pp->out.v;
 	*ntoks = pp->out.n - 1;
-	*nread = pp->nread;
 	t->ntokens = pp->out.n - 1;
 	arena_reset(&pp->tmp);
 	return pp;

@@ -216,6 +216,8 @@ struct cparse {
 	uint32_t nskips, skips_cap;
 	const char **files;                /* every file read, in the order first read */
 	uint32_t nfiles, files_cap;
+	uint32_t *header_ids;              /* diagnostic file IDs of the named input headers */
+	int nheaders;
 	uint32_t ntokens;                  /* tokens the preprocessor handed to the parser */
 	uint32_t nrecords, nenums;         /* ids given to anonymous records and enums */
 };
@@ -308,7 +310,7 @@ struct cpp;
 
 /* Preprocesses the headers; the tokens end with a TK_EOF. */
 struct cpp *cpp_run(struct cparse *t, const struct cparse_opts *o, const char *const *headers,
-		    int n, const struct ctok **toks, uint32_t *ntoks, int *nread);
+		    int n, const struct ctok **toks, uint32_t *ntoks);
 /* The macros still defined at the end, in the order first defined. */
 uint32_t cpp_macros(struct cpp *pp, const struct cmacro_info **out);
 /* A macro's replacement list fully expanded with the final definitions.

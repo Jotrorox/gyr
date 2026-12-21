@@ -2272,12 +2272,11 @@ int cparse_run(struct cparse *t, const struct cparse_opts *o, const char *const 
 	t->abi = o->abi ? o->abi : cabi_default();
 	const struct ctok *toks;
 	uint32_t ntoks;
-	int nread;
-	struct cpp *pp = cpp_run(t, o, headers, n, &toks, &ntoks, &nread);
+	struct cpp *pp = cpp_run(t, o, headers, n, &toks, &ntoks);
 	if (o->pp_out) {
 		print_tokens(toks, ntoks, o->pp_out);
 		cpp_free(pp);
-		return nread ? 0 : -1;
+		return t->nheaders ? 0 : -1;
 	}
 	struct parser *p = arena_alloc(&t->mem, sizeof *p);
 	p->t = t;
@@ -2293,7 +2292,7 @@ int cparse_run(struct cparse *t, const struct cparse_opts *o, const char *const 
 	p->in_macro = 1;
 	macro_constants(p);
 	cpp_free(pp);
-	return nread ? 0 : -1;
+	return t->nheaders ? 0 : -1;
 }
 
 void cparse_free(struct cparse *t)

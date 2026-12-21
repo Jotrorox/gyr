@@ -1,0 +1,44 @@
+// Application-thread voice groups. Group gain changes retain per-voice
+// volume. The mixer rejects handles that were recycled by another sound.
+use audio
+use audio.mixer
+use math.vec2.Vec2
+
+struct Channel { voice: audio.Voice, gain: f32 }
+pub struct Bus { gain: f32, channels: [Channel; mixer.VOICES_MAX] }
+pub fn new() -> Bus {
+    Bus { gain: 1.0, channels: [Channel { voice: audio.NO_VOICE, gain: 0.0 }; mixer.VOICES_MAX] }
+}
+
+pub fn play(b: &mut Bus, a: &mut audio.Audio, sound: audio.Sound, volume: f32, pan: f32, looping: bool) -> audio.Voice {
+    let v = audio.play_sound_ex(a, sound, b.gain * volume.max(0.0), 1.0, pan, looping)
+    if (v.id as usize) < b.channels.len() {
+        b.channels[v.id as usize] = Channel { voice: v, gain: volume.max(0.0) }
+    }
+    v
+}
+
+pub fn set_gain(b: &mut Bus, a: &mut audio.Audio, gain: f32) {
+    b.gain = gain.max(0.0)
+    for c in &b.channels {
+        if c.voice.id != audio.NO_VOICE.id { audio.set_volume(a, c.voice, c.gain * b.gain) }
+    }
+}
+
+pub fn spatial(listener: Vec2, source: Vec2, radius: f32) -> (f32, f32) {
+    if !(radius > 0.0) { return (0.0, 0.0) }
+    let d = source.sub(listener)
+    let falloff = (1.0 - d.len() / radius).max(0.0)
+    (falloff * falloff, (d.x / radius).max(-1.0).min(1.0))
+}
+
+pub fn gains(progress: f32) -> (f32, f32) {
+    let t = progress.max(0.0).min(1.0)
+    ((1.0 - t).sqrt(), t.sqrt())
+}
+
+pub fn crossfade(a: &mut audio.Audio, outgoing: &mut Bus, incoming: &mut Bus, progress: f32) {
+    let (x, y) = gains(progress)
+    set_gain(outgoing, a, x)
+    set_gain(incoming, a, y)
+}

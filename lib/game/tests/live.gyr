@@ -1,0 +1,43 @@
+use game.assets
+use game.live
+use encoding.json
+use os.file
+use os.temp
+
+#[test]
+fn failed_reload_keeps_map() {
+    var path: [u8; >..] = []
+    var f = temp.create_file("gyr-layer-", &mut path).unwrap()
+    file.write(&mut f, "old").unwrap()
+    file.close(f).unwrap()
+    var c = assets.new()
+    let h = assets.load(&mut c, &path).unwrap()
+    var data: [u8; >..<] = []
+    var tape = [json.NODE; 64]
+    var ids: [u16; 1] = [8]
+    let layer = live.Layer.Ldtk(0)
+    file.write_atomic(&path, "broken").unwrap()
+    assert(live.tiles(&mut c, h, &mut data, &mut tape, layer, &mut ids).is_err())
+    assert(ids[0] == 8 && assets.revision(&c, h) == 1)
+    file.write_atomic(&path, "{\"layerInstances\":[{\"__type\":\"IntGrid\",\"__cWid\":1,\"__cHei\":1,\"__gridSize\":8,\"intGridCsv\":[3]}]}").unwrap()
+    assert(live.tiles(&mut c, h, &mut data, &mut tape, layer, &mut ids).unwrap().is_some())
+    assert(ids[0] == 3 && assets.revision(&c, h) == 2)
+    assert(live.tiles(&mut c, h, &mut data, &mut tape, layer, &mut ids).unwrap().is_none())
+    file.remove(&path).unwrap()
+}
+
+#[test]
+fn derived_assets_invalidate_on_replace_and_reuse() {
+    var c = assets.new()
+    var deps = assets.dependencies()
+    let a = assets.add(&mut c, "image", "before").unwrap()
+    assert(assets.track(&mut deps, &c, a))
+    assert(!assets.dirty(&deps, &c))
+    assets.replace(&mut c, a, "after").unwrap()
+    assert(assets.dirty(&deps, &c))
+    assert(assets.track(&mut deps, &c, a))
+    assert(!assets.dirty(&deps, &c))
+    assert(assets.release(&mut c, a))
+    let _ = assets.add(&mut c, "other", "after").unwrap()
+    assert(!assets.track(&mut deps, &c, a) && assets.dirty(&deps, &c))
+}

@@ -1,0 +1,261 @@
+// Rotating convex fixtures. Several fixtures may share a body. Positions
+// are centres of mass, vertices and joint anchors are local to the body.
+use math
+use math.vec2.Vec2
+use collections.vec
+
+pub const VERTICES_MAX: usize = 16
+pub struct Body {
+    pub pos: Vec2,
+    pub angle: f32,
+    pub velocity: Vec2,
+    pub spin: f32,
+    pub inv_mass: f32,
+    pub inv_inertia: f32,
+    pub bounce: f32,
+    pub friction: f32,
+    idle: f32,
+}
+pub struct Fixture {
+    pub owner: usize,
+    vertices: [Vec2; ..VERTICES_MAX],
+}
+pub struct Contact { pub normal: Vec2, pub depth: f32, pub point: Vec2 }
+pub enum Constraint {
+    Distance(f32),
+    Spring(f32, f32, f32),
+    Hinge,
+    Motor(f32, f32),
+}
+pub struct Joint {
+    pub a: usize,
+    pub b: usize,
+    pub anchor_a: Vec2,
+    pub anchor_b: Vec2,
+    pub kind: Constraint,
+}
+
+pub fn body(pos: Vec2, mass: f32, inertia: f32) -> Body {
+    Body { pos: pos, angle: 0.0, velocity: math.vec2(0.0, 0.0), spin: 0.0, inv_mass: if mass > 0.0 { 1.0 / mass } else { 0.0 }, inv_inertia: if mass > 0.0 && inertia > 0.0 { 1.0 / inertia } else { 0.0 }, bounce: 0.0, friction: 0.4, idle: 0.0 }
+}
+
+pub fn polygon(owner: usize, points: &[Vec2]) -> Option<Fixture> {
+    if points.len() < 3 || points.len() > VERTICES_MAX { return None }
+    var f = Fixture { owner: owner, vertices: [] }
+    let sign: f32 = if points[1].sub(points[0]).cross(points[2].sub(points[0])) > 0.0 { 1.0 } else { -1.0 }
+    for i in 0..points.len() {
+        let j = (i + 1) % points.len()
+        let edge = points[j].sub(points[i])
+        for k in 0..points.len() {
+            if k != i && k != j && !(sign * edge.cross(points[k].sub(points[i])) > 0.0) { return None }
+        }
+        let _ = f.vertices.push(points[i])
+    }
+    Some(f)
+}
+
+pub fn rectangle(owner: usize, half: Vec2) -> Option<Fixture> {
+    if !(half.x > 0.0 && half.y > 0.0) { return None }
+    let points = [half.neg(), math.vec2(half.x, -half.y), half, math.vec2(-half.x, half.y)]
+    polygon(owner, &points)
+}
+
+pub fn sleeping(b: &Body) -> bool { b.idle >= 0.5 }
+pub fn wake(b: &mut Body) { b.idle = 0.0 }
+
+pub fn impulse(b: &mut Body, point: Vec2, push: Vec2) {
+    b.velocity = b.velocity.add(push.scale(b.inv_mass))
+    b.spin += point.sub(b.pos).cross(push) * b.inv_inertia
+    if push.len_sq() > 0.0 { wake(b) }
+}
+
+fn world(b: &Body, f: &Fixture) -> Fixture {
+    var shape = Fixture { owner: f.owner, vertices: [] }
+    for v in &f.vertices { let _ = shape.vertices.push(b.pos.add(v.rotate(b.angle))) }
+    shape
+}
+
+fn span(f: &Fixture, axis: Vec2) -> (f32, f32) {
+    var lo = f.vertices[0].dot(axis)
+    var hi = lo
+    for v in &f.vertices {
+        let x = v.dot(axis)
+        lo = lo.min(x)
+        hi = hi.max(x)
+    }
+    (lo, hi)
+}
+
+fn axes(a: &Fixture, b: &Fixture, result: &mut Contact, sign: f32) -> bool {
+    for i in 0..a.vertices.len() {
+        let j = (i + 1) % a.vertices.len()
+        let n = a.vertices[i].sub(a.vertices[j]).perp().norm()
+        let (lo, hi) = span(a, n)
+        let (l, h) = span(b, n)
+        let depth = (hi - l).min(h - lo)
+        if depth <= 0.0 { return false }
+        if result.depth == 0.0 || depth < result.depth {
+            result.normal = n.scale(if hi - l <= h - lo { sign } else { -sign })
+            result.depth = depth
+        }
+    }
+    true
+}
+
+// Clip the two supporting features onto the tangent. The midpoint of
+// their overlapping interval keeps face-on impacts torque-free.
+fn feature(f: &Fixture, n: Vec2, plane: f32) -> (f32, f32) {
+    var lo: f32 = 0.0
+    var hi: f32 = 0.0
+    var found = false
+    for v in &f.vertices {
+        if (v.dot(n) - plane).abs() <= 0.0001 {
+            let t = v.dot(n.perp())
+            lo = if found { lo.min(t) } else { t }
+            hi = if found { hi.max(t) } else { t }
+            found = true
+        }
+    }
+    (lo, hi)
+}
+fn intersect(a: &Fixture, b: &Fixture) -> Option<Contact> {
+    let zero = math.vec2(0.0, 0.0)
+    var c = Contact { normal: zero, depth: 0.0, point: zero }
+    if !axes(a, b, &mut c, 1.0) || !axes(b, a, &mut c, -1.0) { return None }
+    let n = c.normal
+    let x = span(a, n).1
+    let y = span(b, n).0
+    let (l, h) = feature(a, n, x)
+    let (u, v) = feature(b, n, y)
+    c.point = n.scale((x + y) * 0.5).add(n.perp().scale((l.max(u) + h.min(v)) * 0.5))
+    Some(c)
+}
+pub fn contact(a: &Body, fa: &Fixture, b: &Body, fb: &Fixture) -> Option<Contact> {
+    let wa = world(a, fa)
+    let wb = world(b, fb)
+    intersect(&wa, &wb)
+}
+
+fn speed(b: &Body, r: Vec2) -> Vec2 { b.velocity.add(r.perp().scale(b.spin)) }
+fn inv(b: &Body, r: Vec2, n: Vec2) -> f32 {
+    let d = r.cross(n)
+    b.inv_mass + d * d * b.inv_inertia
+}
+fn pair(a: &mut Body, b: &mut Body, ra: Vec2, rb: Vec2, p: Vec2) {
+    a.velocity = a.velocity.sub(p.scale(a.inv_mass))
+    b.velocity = b.velocity.add(p.scale(b.inv_mass))
+    a.spin -= ra.cross(p) * a.inv_inertia
+    b.spin += rb.cross(p) * b.inv_inertia
+}
+fn resolve(a: &mut Body, b: &mut Body, c: Contact) {
+    let n = c.normal
+    let ra = c.point.sub(a.pos)
+    let rb = c.point.sub(b.pos)
+    let shift = n.scale(c.depth * 0.8 / (a.inv_mass + b.inv_mass))
+    a.pos = a.pos.sub(shift.scale(a.inv_mass))
+    b.pos = b.pos.add(shift.scale(b.inv_mass))
+    let dv = speed(b, rb).sub(speed(a, ra)).dot(n)
+    if dv >= 0.0 { return }
+    let j = -dv * (1.0 + a.bounce.min(b.bounce).max(0.0).min(1.0)) / (inv(a, ra, n) + inv(b, rb, n))
+    pair(a, b, ra, rb, n.scale(j))
+    let t = n.perp()
+    let limit = j * (a.friction.max(0.0) * b.friction.max(0.0)).sqrt()
+    let drag = -speed(b, rb).sub(speed(a, ra)).dot(t) / (inv(a, ra, t) + inv(b, rb, t))
+    pair(a, b, ra, rb, t.scale(drag.max(-limit).min(limit)))
+}
+
+fn constrain(a: &mut Body, b: &mut Body, j: Joint, dt: f32) {
+    let ra = j.anchor_a.rotate(a.angle)
+    let rb = j.anchor_b.rotate(b.angle)
+    let delta = b.pos.add(rb).sub(a.pos.add(ra))
+    let length = delta.len()
+    let n = if length > 0.0 { delta.scale(1.0 / length) } else { math.vec2(1.0, 0.0) }
+    let rel = speed(b, rb).sub(speed(a, ra))
+    let mass = inv(a, ra, n) + inv(b, rb, n)
+    if mass <= 0.0 { return }
+    match j.kind {
+        Constraint.Distance(rest) => pair(a, b, ra, rb, n.scale(-(rel.dot(n) + 0.2 * (length - rest) / dt) / mass)),
+        Constraint.Spring(rest, stiffness, damping) => {
+            let force = (length - rest) * stiffness + rel.dot(n) * damping
+            pair(a, b, ra, rb, n.scale(-force * dt))
+        }
+        Constraint.Hinge => {
+            let x = math.vec2(1.0, 0.0)
+            let y = math.vec2(0.0, 1.0)
+            let err = rel.add(delta.scale(0.2 / dt))
+            pair(a, b, ra, rb, math.vec2(-err.x / (inv(a, ra, x) + inv(b, rb, x)), -err.y / (inv(a, ra, y) + inv(b, rb, y))))
+        }
+        Constraint.Motor(rate, torque) => {
+            let k = a.inv_inertia + b.inv_inertia
+            if k > 0.0 {
+                let cap = torque.max(0.0) * dt
+                let t = ((rate + a.spin - b.spin) / k).max(-cap).min(cap)
+                a.spin -= t * a.inv_inertia
+                b.spin += t * b.inv_inertia
+            }
+        }
+    }
+}
+
+struct Bound { lo: f32, hi: f32, low: f32, high: f32, index: usize }
+fn before(a: Bound, b: Bound) -> bool { a.lo < b.lo || (a.lo == b.lo && a.index < b.index) }
+
+pub fn step(bodies: &mut [Body], fixtures: &[Fixture], joints: &[Joint], gravity: Vec2, dt: f32) -> bool {
+    if !(dt > 0.0) { return false }
+    for f in fixtures { if f.owner >= bodies.len() { return false } }
+    for j in joints { if j.a >= bodies.len() || j.b >= bodies.len() || j.a == j.b { return false } }
+    for i in 0..bodies.len() {
+        let b = &mut bodies[i]
+        if b.inv_mass > 0.0 && !sleeping(b) { b.velocity = b.velocity.add(gravity.scale(dt)) }
+    }
+    for j in joints {
+        var a = bodies[j.a]
+        var b = bodies[j.b]
+        constrain(&mut a, &mut b, j, dt)
+        bodies[j.a] = a
+        bodies[j.b] = b
+    }
+    for i in 0..bodies.len() {
+        let b = &mut bodies[i]
+        if b.inv_mass <= 0.0 { continue }
+        b.pos = b.pos.add(b.velocity.scale(dt))
+        b.angle += b.spin * dt
+    }
+    var order: [Bound; >..] = []
+    for i in 0..fixtures.len() {
+        let f = world(&bodies[fixtures[i].owner], &fixtures[i])
+        let (lo, hi) = span(&f, math.vec2(1.0, 0.0))
+        let (low, high) = span(&f, math.vec2(0.0, 1.0))
+        order.push(Bound { lo: lo, hi: hi, low: low, high: high, index: i })
+    }
+    vec.sort(&mut order, before)
+    for i in 0..order.len() {
+        let f = &fixtures[order[i].index]
+        for k in i + 1..order.len() {
+            if order[k].lo >= order[i].hi { break }
+            if order[k].low >= order[i].high || order[k].high <= order[i].low { continue }
+            let g = &fixtures[order[k].index]
+            if f.owner == g.owner { continue }
+            var a = bodies[f.owner]
+            var b = bodies[g.owner]
+            if (a.inv_mass == 0.0 || sleeping(&a)) && (b.inv_mass == 0.0 || sleeping(&b)) { continue }
+            if let Some(c) = contact(&a, f, &b, g) {
+                resolve(&mut a, &mut b, c)
+                bodies[f.owner] = a
+                bodies[g.owner] = b
+            }
+        }
+    }
+    for i in 0..bodies.len() {
+        let b = &mut bodies[i]
+        if b.inv_mass <= 0.0 { continue }
+        if b.velocity.len_sq() + b.spin * b.spin > 0.0001 { wake(b) } else {
+            b.idle += dt
+            if sleeping(b) {
+                b.velocity = math.vec2(0.0, 0.0)
+                b.spin = 0.0
+            }
+        }
+    }
+    true
+}

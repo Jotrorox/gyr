@@ -1,0 +1,23 @@
+// Read the JSON list emitted by the offline atlas builder. Validate the
+// complete list before publishing replacement coordinates.
+use encoding.json
+use gfx.sprites
+pub use gfx.sprites.Region
+
+pub fn regions(root: json.Value, width: u32, height: u32, out: &mut [Region; >..<]) -> bool {
+    if !root.is_array() || width > sprites.DIM_MAX || height > sprites.DIM_MAX { return false }
+    var next: [Region; >..] = []
+    var it = root.iter()
+    while let Some(row) = it.next() {
+        if !row.is_array() || row.len() != 4 { return false }
+        let x = row.at(0).as_u32().unwrap_or(width)
+        let y = row.at(1).as_u32().unwrap_or(height)
+        let w = row.at(2).as_u32().unwrap_or(0)
+        let h = row.at(3).as_u32().unwrap_or(0)
+        if x >= width || y >= height || w == 0 || h == 0 || w > width - x || h > height - y { return false }
+        next.push(Region { x: x, y: y, w: w, h: h })
+    }
+    out.clear()
+    for r in &next { out.push(r) }
+    true
+}

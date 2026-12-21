@@ -30,7 +30,7 @@ fail=0
 ran=0
 
 # the examples, type-checked on every machine
-for ex in bounce arena; do
+for ex in bounce arena relay; do
 	ran=$((ran + 1))
 	if (cd "$root/examples/$ex" && "$gyr" check) >"$tmp/$ex.check" 2>&1; then
 		echo "ok    game $ex: examples/$ex checks"
@@ -62,7 +62,28 @@ else
 	fail=$((fail + 1))
 fi
 
-# Verify both sprite batches without imposing a machine-specific time gate.
+# Run the three simulations without a display and exercise the offline
+# atlas writer with a tiny uncompressed 1x1 24-bit TGA.
+ran=$((ran + 1))
+if bounded 300 "$gyr" build --release --bundle "$root/examples/relay" -o "$tmp/relay" &&
+    bounded 60 "$tmp/relay/game" --headless; then
+    echo "ok    game relay: simulations"
+else
+    echo "FAIL  game relay: release build or simulations"
+    fail=$((fail + 1))
+fi
+ran=$((ran + 1))
+printf '\000\000\002\000\000\000\000\000\000\000\000\000\001\000\001\000\030\040\000\000\377' >"$tmp/tile.tga"
+if bounded 300 "$gyr" build "$root/lib/game/atlas" -o "$tmp/atlas" &&
+    bounded 60 "$tmp/atlas" "$tmp/sheet.png" "$tmp/regions.json" "$tmp/tile.tga" "$tmp/tile.tga" &&
+    [ -s "$tmp/sheet.png" ] && [ "$(cat "$tmp/regions.json")" = '[[1,1,1,1],[4,1,1,1]]' ]; then
+    echo "ok    game atlas: packed regions"
+else
+    echo "FAIL  game atlas"
+    fail=$((fail + 1))
+fi
+
+# Verify all sprite batches without imposing a machine-specific time gate.
 ran=$((ran + 1))
 if ! bounded 300 "$gyr" build --host macos-aarch64 "$root/lib/game/bench" -o "$tmp/bench" >"$tmp/bench.build" 2>&1; then
     cat "$tmp/bench.build"

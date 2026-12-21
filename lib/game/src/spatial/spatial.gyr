@@ -1,0 +1,55 @@
+// Fixed bucket count, unbounded linked lists. Hash collisions never
+// duplicate results because every entry carries its original coordinates.
+use math.vec2.Vec2
+struct Entry { x: i32, y: i32, pos: Vec2, id: usize, link: usize }
+pub struct Grid { size: f32, heads: [usize; >..<], entries: [Entry; >..<] }
+pub fn new() -> Grid { Grid { size: 1.0, heads: [], entries: [] } }
+pub fn configure(g: &mut Grid, size: f32, buckets: usize) -> bool {
+    if !(size > 0.0) || buckets == 0 { return false }
+    g.size = size
+    g.heads.clear()
+    g.entries.clear()
+    for _ in 0..buckets { g.heads.push(0) }
+    true
+}
+pub fn clear(g: &mut Grid) {
+    for k in 0..g.heads.len() { g.heads[k] = 0 }
+    g.entries.clear()
+}
+fn bucket(g: &Grid, x: i32, y: i32) -> usize {
+    (((x as u32 as u64) * 73856093) ^ ((y as u32 as u64) * 19349663)) as usize % g.heads.len()
+}
+pub fn insert(g: &mut Grid, id: usize, p: Vec2) {
+    if g.heads.len() == 0 { g.heads.push(0) }
+    let x = (p.x / g.size).floor() as i32
+    let y = (p.y / g.size).floor() as i32
+    let k = bucket(g, x, y)
+    g.entries.push(Entry { x: x, y: y, pos: p, id: id, link: g.heads[k] })
+    g.heads[k] = g.entries.len()
+}
+
+pub fn nearby(g: &Grid, p: Vec2, radius: f32, out: &mut [usize; >..<]) {
+    out.clear()
+    if !(radius >= 0.0) { return }
+    let reach = radius / g.size
+    if reach * reach >= g.entries.len() as f32 {
+        for e in &g.entries {
+            if e.pos.dist_sq(p) <= radius * radius { out.push(e.id) }
+        }
+        return
+    }
+    let x0 = ((p.x - radius) / g.size).floor() as i32
+    let y0 = ((p.y - radius) / g.size).floor() as i32
+    let x1 = ((p.x + radius) / g.size).floor() as i32
+    let y1 = ((p.y + radius) / g.size).floor() as i32
+    for y in (y0 as i64)..(y1 as i64) + 1 {
+        for x in (x0 as i64)..(x1 as i64) + 1 {
+            var link = g.heads[bucket(g, x as i32, y as i32)]
+            while link != 0 {
+                let e = g.entries[link - 1]
+                if e.x == x as i32 && e.y == y as i32 && e.pos.dist_sq(p) <= radius * radius { out.push(e.id) }
+                link = e.link
+            }
+        }
+    }
+}

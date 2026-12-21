@@ -1,0 +1,378 @@
+// gyr: check --host macos-aarch64
+use ascent
+use swarm
+use vale
+use game
+use game.{Key, GamepadButton, GamepadAxis}
+use game.actions
+use game.input
+use game.physics2d as physics
+use game.clock
+use game.debug as inspect
+use game.save
+use game.spatial
+use gfx
+use gfx.sysfont
+use math
+use os.env
+use os.clock as timer
+use gpu
+use collections.vec
+use str
+use win
+use fmt
+
+const ACTION: usize = 0
+const BACK: usize = 1
+const LEFT: usize = 2
+const RIGHT: usize = 3
+const UP: usize = 4
+const DOWN: usize = 5
+
+// IDs are stable in the save file. Leave directional and system keys
+// free so that remapping cannot make the settings menu unreachable.
+const KEYS: [Key; 28] = [Key.Space, Key.Return, Key.A, Key.B, Key.C, Key.D, Key.E, Key.F, Key.G, Key.H, Key.I, Key.J, Key.K, Key.L, Key.M, Key.N, Key.O, Key.P, Key.Q, Key.R, Key.S, Key.T, Key.U, Key.V, Key.W, Key.X, Key.Y, Key.Z]
+
+fn key_name(i: usize) -> &[u8] {
+    if i == 0 { return "Space" }
+    if i == 1 { return "Return" }
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    &letters[i - 2..i - 1]
+}
+
+fn controls(m: &mut actions.Map) {
+    let keys = [Key.Space, Key.Escape, Key.Left, Key.Right, Key.Up, Key.Down]
+    for i in 0..keys.len() { assert(actions.bind_key(m, i, keys[i])) }
+    let buttons = [GamepadButton.DpadLeft, GamepadButton.DpadRight, GamepadButton.DpadUp, GamepadButton.DpadDown]
+    for i in 0..4 { assert(actions.bind_gamepad(m, i + 2, 0, buttons[i])) }
+    assert(actions.bind_menu(m, 0, ACTION, BACK, actions.Profile.SouthConfirm))
+    assert(actions.bind_axis(m, LEFT, 0, GamepadAxis.LeftX, true, 0.2))
+    assert(actions.bind_axis(m, RIGHT, 0, GamepadAxis.LeftX, false, 0.2))
+    assert(actions.bind_axis(m, UP, 0, GamepadAxis.LeftY, false, 0.2))
+    assert(actions.bind_axis(m, DOWN, 0, GamepadAxis.LeftY, true, 0.2))
+}
+
+// A relay tower on a ridge, with two independently travelling wavefronts.
+fn beacon(g: &mut game.Game) {
+    let t = game.time(g)
+    let ridge = game.rgb(0x192644)
+    let shadow = game.rgb(0x111B36)
+    let white = game.rgb(0xC5D8F3)
+    let hot = game.rgb(0xFFAF79)
+    game.draw_circle(g, 723.0, 204.0, 108.0, game.rgb(0x3D527F))
+    for k in 0..15 {
+        let y = 110.0 + k as f32 * 14.0
+        let dx = (11664.0 - (y - 204.0) * (y - 204.0)).max(0.0).sqrt()
+        game.draw_line(g, 723.0 - dx, y, 723.0 + dx, y, 4.0, game.rgb(0x354971))
+    }
+    for k in 0..2 {
+        let phase = math.fract(t * 0.6 + (k as f32) * 0.5)
+        game.draw_circle_lines(g, 694.0, 173.0, 8.0 + phase * 101.0, 2.0, game.rgba(0xFCBC93, 1.0 - phase))
+    }
+    for k in 0..7 {
+        let x = 444.0 + (k as f32) * 90.0
+        let y = 238.0 + ((k * 113) % 93) as f32
+        game.draw_triangle(g, x - 122.0, 383.0, x, y, x + 156.0, 383.0, ridge)
+    }
+    game.draw_triangle(g, 477.0, 385.0, 703.0, 286.0, 944.0, 385.0, shadow)
+    game.draw_line(g, 694.0, 173.0, 694.0, 207.0, 3.0, white)
+    for k in 0..2 {
+        let sign: f32 = if k == 0 { -1.0 } else { 1.0 }
+        game.draw_line(g, 694.0, 191.0, 694.0 + sign * 22.0, 301.0, 3.0, white)
+    }
+    for k in 0..4 {
+        let side: f32 = if k % 2 == 0 { -1.0 } else { 1.0 }
+        let y = 209.0 + (k as f32) * 22.0
+        let w = (y - 191.0) * 0.2
+        game.draw_line(g, 694.0 + side * w, y, 694.0 - side * (w + 4.4), y + 22.0, 2.0, white)
+    }
+    game.draw_rect(g, 672.0, 210.0, 44.0, 6.0, hot)
+    game.draw_circle(g, 694.0, 173.0, 9.0, game.rgba(0xFF8449, 0.4))
+    game.draw_circle(g, 694.0, 173.0, 5.0, hot)
+}
+
+fn menu(g: &mut game.Game, index: usize, wins: u8, hints: bool, remap: bool, outcome: i32, action_key: usize) {
+    let names: [&[u8]; 4] = ["01   Ascent", "02   Swarm", "03   Vale", "     Settings"]
+    let details: [&[u8]; 4] = ["Leap between ledges. Recover three stars.", "Stay alive for 45s. Fire a pulse with Action.", "Help the keeper restore the valley signal.", "Left/Right: route hints. Action: change key."]
+    let ink = game.rgb(0xE9EDFF)
+    let mint = game.rgb(0x6CE8C7)
+    beacon(g)
+    game.draw_text(g, "NIGHT RELAY", 82.0, 60.0, 48.0, ink)
+    if outcome != 0 {
+        game.draw_text(g, if outcome > 0 { "Signal restored!" } else { "Signal lost. Retry?" }, 558.0, 50.0, 23.0, mint)
+    }
+    for i in 0..4 {
+        let y = 160.0 + (i as f32) * 58.0
+        if i == index { game.draw_rect(g, 78.0, y - 10.0, 376.0, 52.0, game.rgb(0x25385A)) }
+        game.draw_text(g, names[i], 100.0, y, 24.0, if i == index { mint } else { ink })
+        if wins & (1 << (i as u32)) != 0 { game.draw_text(g, "CLEAR", 363.0, y, 19.0, mint) }
+    }
+    game.draw_text(g, details[index], 92.0, 405.0, 19.0, ink)
+    var text: [u8; 100] = [0; 100]
+    let n = fmt.write(&mut text, "Arrows to move    {} / South to start    Esc / East to return", key_name(action_key)).unwrap()
+    if index == 3 {
+        let help = if remap { "Choose A-Z, Space or Return. Esc / East cancels." } else if hints { "Route hints ON" } else { "Route hints OFF" }
+        game.draw_text(g, help, 92.0, 466.0, 17.0, mint)
+    } else {
+        game.draw_text(g, &text[0..n], 92.0, 466.0, 17.0, mint)
+    }
+}
+
+fn cancel_remap(m: &actions.Map, remap: bool) -> bool {
+    remap && actions.pressed(m, BACK)
+}
+
+fn verify() {
+    var m = actions.new()
+    controls(&mut m)
+    var state = input.new(960, 540, 1.0)
+    input.set_gamepad(&mut state, 0, win.GamepadState { connected: true, buttons: win.gamepad_button_bit(GamepadButton.East), axes: [0.0; 6] })
+    actions.update(&mut m, &state)
+    assert(cancel_remap(&m, true) && !cancel_remap(&m, false))
+    vale.verify()
+    ascent.verify()
+    var a = ascent.new()
+    for _ in 0..30 { assert(ascent.step(&mut a, 0.0, false, false) == 0) }
+    assert(a.player.grounded)
+    let _ = ascent.step(&mut a, 0.0, true, false)
+    assert(a.player.velocity.y < 0.0)
+    var s = swarm.new()
+    var grid = spatial.new()
+    swarm.reset(&mut s, &mut grid)
+    var result: i32 = 0
+    for _ in 0..2700 {
+        result = swarm.step(&mut s, &mut grid, math.vec2(0.0, 0.0), false)
+        if result != 0 { break }
+    }
+    assert(result == -1)
+    swarm.reset(&mut s, &mut grid)
+    for i in 0..2700 {
+        let angle = i as f32 * 0.008
+        let axis = math.vec2(math.cos(angle), math.sin(angle))
+        result = swarm.step(&mut s, &mut grid, axis, i % 180 == 100)
+        assert(s.velocities.len() == s.drones.len())
+        if i == 2 { assert(s.velocity.x > 200.0 && s.velocities[0].len_sq() > 0.0) }
+        if result != 0 { break }
+    }
+    assert(result == 1)
+    fmt.println("relay simulation ok")
+}
+
+fn camera(g: &game.Game) -> game.Camera2D {
+    let (width, height) = game.size(g)
+    let zoom = ((width as f32) / 960.0).min((height as f32) / 540.0)
+    game.Camera2D { target: (480.0, 270.0), offset: (width as f32 * 0.5, height as f32 * 0.5), zoom: zoom, rotation: 0.0 }
+}
+
+fn draw(g: &mut game.Game, a: &ascent.Run, s: &swarm.Run, v: &vale.Run, playing: bool, index: usize, wins: u8, hints: bool, remap: bool, outcome: i32, action_key: usize) {
+    let cam = camera(g)
+    game.clear_background(g, game.rgb(0x131C35))
+    game.begin_mode_2d(g, &cam)
+    if !playing {
+        gfx.gradient(game.renderer(g), 0.0, 0.0, 960.0, 540.0, 0.0, 1.0, game.rgb(0x0C1731), game.rgb(0x26385D))
+    }
+    for i in 0..96 {
+        let x = ((i * 193) % 960) as f32
+        let y = ((i * 277) % 540) as f32
+        game.draw_circle(g, x, y, 1.0, game.rgb(0x586783))
+    }
+    if !playing { menu(g, index, wins, hints, remap, outcome, action_key) } else if index == 0 { ascent.draw(g, a) } else if index == 1 { swarm.draw(g, s) } else { vale.draw(g, v, hints) }
+    game.end_mode_2d(g)
+}
+
+fn earlier(a: u64, b: u64) -> bool { a < b }
+
+// Run twenty seconds of the same Swarm inputs as verify(). Render the
+// title and other games first so this doubles as a GPU smoke check.
+async fn benchmark() -> u8 {
+    var pixels: [u8; >..] = []
+    let font = sysfont.mono(&mut pixels)
+    var dev = match gpu.open_compute() {
+        Ok(d) => d,
+        Err(_) => { fmt.println("relay: no device"); return 2 }
+    }
+    let tex = gpu.texture(&dev, 1920, 1080, gpu.Format.U8x4).unwrap()
+    let renderer = gfx.offscreen_with_capacity(&mut dev, 8192).unwrap()
+    var g = game.headless(renderer, &tex)
+    game.set_font(&mut g, &font)
+    let a = ascent.new()
+    var s = swarm.new()
+    var grid = spatial.new()
+    let v = vale.new()
+    swarm.reset(&mut s, &mut grid)
+    var times: [u64; 1200] = [0; 1200]
+    for i in 0..1260 {
+        let start = timer.monotonic_ns()
+        let _ = game.begin(&mut g)
+        if i >= 60 {
+            let angle = (i - 60) as f32 * 0.008
+            let axis = math.vec2(math.cos(angle), math.sin(angle))
+            assert(swarm.step(&mut s, &mut grid, axis, (i - 60) % 180 == 100) == 0)
+        }
+        let index: usize = if i < 40 { 0 } else if i < 60 { 2 } else { 1 }
+        draw(&mut g, &a, &s, &v, i >= 20, index, 0, true, false, 0, 0)
+        await game.end(&mut g)
+        if i >= 60 { times[i - 60] = timer.monotonic_ns() - start }
+        let stats = gfx.stats(game.renderer(&mut g))
+        assert(stats.dropped == 0 && stats.draws > 0)
+    }
+    vec.sort(&mut times, earlier)
+    fmt.println("relay 1080p 1200 frames median {} us p99 {} us max {} us", times[599] / 1000, times[1187] / 1000, times[1199] / 1000)
+    game.close(g)
+    tex.release_texture()
+    dev.close()
+    0
+}
+
+async fn main() -> u8 {
+    var arg: [u8; 32] = [0; 32]
+    let n = env.arg(1, &mut arg).unwrap_or(0)
+    if str.eq(&arg[0..n], "--bench") { return await benchmark() }
+    if str.eq(&arg[0..n], "--headless") { verify(); return 0 }
+    var pixels: [u8; >..] = []
+    let font = sysfont.mono(&mut pixels)
+    var (w, dev) = (await gfx.open_window("Night Relay", 960, 540)).unwrap()
+    let renderer = gfx.with_capacity(&mut dev, 8192).unwrap()
+    var g = game.new(renderer, &mut w)
+    game.set_font(&mut g, &font)
+    game.set_fixed_timestep(&mut g, 1.0 / 60.0)
+    game.set_vsync(&g, true)
+    var m = actions.new()
+    controls(&mut m)
+    var a = ascent.new()
+    var s = swarm.new()
+    var grid = spatial.new()
+    var v = vale.new()
+    var playing = false
+    var index: usize = 0
+    var outcome: i32 = 0
+    var remap = false
+    var wins: u8 = 0
+    var hints = true
+    var profile: [u8; >..<] = []
+    var action_key: usize = 0
+    var path: [u8; >..] = []
+    if env.get_to("HOME", &mut path).is_none() {
+        let _ = env.get_to("USERPROFILE", &mut path)
+    }
+    if path.len() > 0 { path.extend("/") }
+    path.extend(".night-relay.sav")
+    if save.read(&path, 1, &mut profile).is_ok() && profile.len() == 3 {
+        wins = profile[0] & 7
+        hints = profile[1] != 0
+        if (profile[2] as usize) < KEYS.len() {
+            action_key = profile[2] as usize
+            let _ = actions.rebind_key(&mut m, ACTION, KEYS[action_key])
+        }
+    }
+    var monitor = inspect.monitor(&mut g)
+    var debug = false
+    var selected: Option<usize> = None
+    var rumble: f32 = 0.0
+    var bodies: [physics.Body; >..<] = []
+    while game.begin(&mut g) {
+        if rumble > 0.0 {
+            rumble -= game.dt(&g)
+            if rumble <= 0.0 { let _ = win.set_rumble(0, 0, 0) }
+        }
+        if game.is_key_pressed(&g, Key.F3) { debug = !debug }
+        inspect.controls(&mut g)
+        actions.update(&mut m, &g.input)
+        var dirty = false
+        if cancel_remap(&m, remap) {
+            remap = false
+            actions.discard_pending(&mut m)
+        } else if remap {
+            while let Some(e) = game.next_event(&mut g) {
+                if let win.Event.KeyDown { key, repeat, .. } = e {
+                    if !repeat {
+                        for i in 0..KEYS.len() {
+                            if input.key_bit(KEYS[i]) == input.key_bit(key) {
+                                action_key = i
+                                let _ = actions.rebind_key(&mut m, ACTION, key)
+                                remap = false
+                                dirty = true
+                                break
+                            }
+                        }
+                        break
+                    }
+                }
+            }
+        } else if actions.pressed(&m, BACK) {
+            if !playing { break }
+            playing = false
+            outcome = 0
+        } else if !playing {
+            if actions.pressed(&m, DOWN) { index = (index + 1) % 4 }
+            if actions.pressed(&m, UP) { index = (index + 3) % 4 }
+            if index == 3 && (actions.pressed(&m, LEFT) || actions.pressed(&m, RIGHT)) {
+                hints = !hints
+                dirty = true
+            }
+            if actions.pressed(&m, ACTION) {
+                if index == 3 { remap = true } else {
+                    a = ascent.new()
+                    swarm.reset(&mut s, &mut grid)
+                    v = vale.new()
+                    outcome = 0
+                    playing = true
+                    selected = None
+                    actions.discard_pending(&mut m)
+                    clock.pause(&mut g.clock, false)
+                }
+            }
+        }
+        for _ in 0..game.fixed_steps(&mut g) {
+            if !playing { continue }
+            let x = actions.value(&m, RIGHT) - actions.value(&m, LEFT)
+            let y = actions.value(&m, DOWN) - actions.value(&m, UP)
+            let d = math.vec2(x, y)
+            let hit = actions.consume(&mut m, ACTION)
+            outcome = if index == 0 { ascent.step(&mut a, x, hit, y > 0.5) } else if index == 1 { swarm.step(&mut s, &mut grid, if d.len_sq() > 1.0 { d.norm() } else { d }, hit) } else { vale.step(&mut v, d, hit) }
+            if outcome != 0 {
+                playing = false
+                if win.set_rumble(0, 18000, 8000) { rumble = 0.15 }
+                if outcome > 0 {
+                    wins |= 1 << (index as u32)
+                    dirty = true
+                }
+            }
+        }
+        if dirty {
+            let data = [wins, hints as u8, action_key as u8]
+            if save.write(&path, 1, &data).is_err() { fmt.println("Unable to save Night Relay progress") }
+        }
+        draw(&mut g, &a, &s, &v, playing, index, wins, hints, remap, outcome, action_key)
+        if debug {
+            inspect.overlay(&monitor, &mut g, 8.0, 8.0, 1.0)
+            bodies.clear()
+            if playing && index == 0 {
+                var player = physics.body(physics.Shape.Box(a.player.half), a.player.pos, 1.0)
+                player.velocity = a.player.velocity
+                bodies.push(player)
+            } else if playing && index == 1 {
+                var player = physics.body(physics.Shape.Circle(10.0), s.pos, 1.0)
+                player.velocity = s.velocity
+                bodies.push(player)
+                for i in 0..s.drones.len() {
+                    var drone = physics.body(physics.Shape.Circle(6.0), s.drones[i], 1.0)
+                    drone.velocity = s.velocities[i]
+                    bodies.push(drone)
+                }
+            }
+            let cam = camera(&g)
+            game.begin_mode_2d(&mut g, &cam)
+            inspect.bodies(&mut g, &bodies)
+            if game.is_mouse_button_pressed(&g, game.Button.Left) { selected = inspect.pick(&g, &bodies) }
+            game.end_mode_2d(&mut g)
+            inspect.inspector(&mut g, &bodies, selected, 8.0, 80.0)
+        }
+        await game.end(&mut g)
+        inspect.sample(&mut monitor, &mut g)
+    }
+    if rumble > 0.0 { let _ = win.set_rumble(0, 0, 0) }
+    game.close(g)
+    gfx.close_window(dev, w)
+    0
+}

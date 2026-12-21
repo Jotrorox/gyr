@@ -1,0 +1,120 @@
+// Survive for 45 seconds. Auto-target the closest drone in range.
+// A shockwave clears nearby drones and takes three seconds to recharge.
+use game
+use game.spatial
+use math
+use math.vec2.Vec2
+use fmt
+
+pub struct Run {
+    pub pos: Vec2,
+    pub velocity: Vec2,
+    pub drones: [Vec2; >..<],
+    pub velocities: [Vec2; >..<],
+    near: [usize; >..<],
+    tick: usize,
+    hp: i32,
+    grace: usize,
+    cooldown: usize,
+    flash: Vec2,
+    fired: bool,
+    score: usize,
+}
+pub fn new() -> Run {
+    Run { pos: math.vec2(480.0, 270.0), velocity: math.vec2(0.0, 0.0), drones: [], velocities: [], near: [], tick: 0, hp: 5, grace: 0, cooldown: 0, flash: math.vec2(0.0, 0.0), fired: false, score: 0 }
+}
+
+pub fn reset(r: &mut Run, grid: &mut spatial.Grid) {
+    r.drones.clear()
+    r.velocities.clear()
+    r.velocity = math.vec2(0.0, 0.0)
+    r.tick = 0
+    r.pos = math.vec2(480.0, 270.0)
+    r.hp = 5
+    r.grace = 0
+    r.score = 0
+    r.cooldown = 0
+    r.flash = r.pos
+    r.fired = false
+    let _ = spatial.configure(grid, 64.0, 1024)
+}
+
+pub fn step(r: &mut Run, grid: &mut spatial.Grid, dir: Vec2, pulse: bool) -> i32 {
+    r.tick += 1
+    if r.grace > 0 { r.grace -= 1 }
+    if r.cooldown > 0 { r.cooldown -= 1 }
+    if r.tick % 3 == 0 {
+        let a = (r.tick as f32) * 1.237
+        r.drones.push(math.vec2(480.0 + 550.0 * math.cos(a), 270.0 + 324.0 * math.sin(a)))
+    }
+    let old = r.pos
+    r.pos = r.pos.add(dir.scale(3.8)).clamp(math.vec2(15.0, 62.0), math.vec2(945.0, 524.0))
+    r.velocity = r.pos.sub(old).scale(60.0)
+    r.velocities.clear()
+    spatial.clear(grid)
+    for i in 0..r.drones.len() {
+        let p = r.drones[i]
+        let delta = r.pos.sub(p)
+        let offset = delta.norm().scale(0.7 + (i % 7) as f32 * 0.084)
+        r.drones[i] = p.add(offset)
+        r.velocities.push(offset.scale(60.0))
+        spatial.insert(grid, i, r.drones[i])
+    }
+    spatial.nearby(grid, r.pos, 180.0, &mut r.near)
+    var nearest = r.drones.len()
+    var best: f32 = 32401.0
+    for i in &r.near {
+        let d = r.pos.dist_sq(r.drones[i])
+        if d < best { nearest = i; best = d }
+    }
+    if best < 196.0 && r.grace == 0 {
+        r.hp -= 1
+        r.grace = 60
+    }
+    let burst = pulse && r.cooldown == 0
+    if burst { r.cooldown = 180 }
+    if r.tick % 4 == 0 {
+        r.fired = nearest < r.drones.len()
+        r.flash = if nearest < r.drones.len() { r.drones[nearest] } else { r.pos }
+    }
+    var n: usize = 0
+    for i in 0..r.drones.len() {
+        if (burst && r.pos.dist_sq(r.drones[i]) < 22500.0) || (i == nearest && r.tick % 4 == 0) {
+            r.score += 1
+        } else {
+            r.drones[n] = r.drones[i]
+            r.velocities[n] = r.velocities[i]
+            n += 1
+        }
+    }
+    while r.drones.len() > n { let _ = r.drones.pop(); let _ = r.velocities.pop() }
+    if r.hp <= 0 { return -1 }
+    if r.tick >= 2700 { return 1 }
+    0
+}
+pub fn draw(g: &mut game.Game, r: &Run) {
+    for k in 0..25 {
+        let x = k as f32 * 40.0
+        game.draw_line(g, x, 50.0, x, 540.0, 1.0, game.rgb(0x1B2C48))
+    }
+    for k in 2..14 {
+        let y = k as f32 * 40.0
+        game.draw_line(g, 0.0, y, 960.0, y, 1.0, game.rgb(0x1B2C48))
+    }
+    for p in &r.drones {
+        game.draw_poly(g, p.x, p.y, 3, 6.0, p.sub(r.pos).angle() + math.PI, game.rgb(0xF7797E))
+    }
+    let c = game.rgb(0x67F0D1)
+    if r.cooldown > 160 {
+        game.draw_circle_lines(g, r.pos.x, r.pos.y, (180 - r.cooldown) as f32 * 8.0, 3.0, c)
+    }
+    if r.fired && r.tick % 4 < 3 { game.draw_line(g, r.pos.x, r.pos.y, r.flash.x, r.flash.y, 2.0, c) }
+    game.draw_circle(g, r.pos.x, r.pos.y, 10.0, if r.grace > 0 { game.rgb(0xFFB05F) } else { c })
+    if r.cooldown == 0 { game.draw_circle_lines(g, r.pos.x, r.pos.y, 17.0, 2.0, c) }
+    game.draw_rect(g, 0.0, 0.0, 960.0, 51.0, game.rgb(0x131C35))
+    game.draw_rect(g, 0.0, 50.0, 960.0, 3.0, game.rgb(0x283C5D))
+    game.draw_rect(g, 0.0, 50.0, 960.0 * ((r.tick as f32) / 2700.0), 3.0, c)
+    var buf: [u8; 120] = [0; 120]
+    let n = fmt.write(&mut buf, "SWARM    {}s left   HP {}   {} hits   Pulse recharges in {}s", (2700 - r.tick + 59) / 60, r.hp, r.score, (r.cooldown + 59) / 60).unwrap()
+    game.draw_text(g, &buf[0..n], 28.0, 24.0, 18.0, game.rgb(0xDEEAFF))
+}

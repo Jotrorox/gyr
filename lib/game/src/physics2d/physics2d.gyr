@@ -105,9 +105,18 @@ fn before(a: Bound, b: Bound) -> bool { a.lo < b.lo || (a.lo == b.lo && a.index 
 // Sweep along x, then test y and the actual shapes. The output lists
 // contacts before correction, including sensors. Call on each fixed step.
 pub fn step(bodies: &mut [Body], gravity: Vec2, dt: f32, hits: &mut [Hit; >..<]) {
+    var work = workspace()
+    integrate(bodies, gravity, dt, hits, &mut work)
+}
+
+// Reuse the sweep buffer across ticks in high-frequency simulations.
+pub struct Workspace { order: [Bound; >..<] }
+pub fn workspace() -> Workspace { Workspace { order: [] } }
+pub fn integrate(bodies: &mut [Body], gravity: Vec2, dt: f32, hits: &mut [Hit; >..<], work: &mut Workspace) {
     hits.clear()
     if !(dt > 0.0) { return }
-    var order: [Bound; >..] = []
+    let order = &mut work.order
+    order.clear()
     for i in 0..bodies.len() {
         let b = &mut bodies[i]
         if b.inv_mass > 0.0 {
@@ -117,7 +126,7 @@ pub fn step(bodies: &mut [Body], gravity: Vec2, dt: f32, hits: &mut [Hit; >..<])
         let h = extent(b.shape)
         if h.x > 0.0 && h.y > 0.0 { order.push(Bound { lo: b.pos.x - h.x, hi: b.pos.x + h.x, index: i }) }
     }
-    vec.sort(&mut order, before)
+    vec.sort(order, before)
     for i in 0..order.len() {
         for j in i + 1..order.len() {
             if order[j].lo >= order[i].hi { break }
@@ -140,4 +149,135 @@ pub fn step(bodies: &mut [Body], gravity: Vec2, dt: f32, hits: &mut [Hit; >..<])
             bodies[h.b] = b
         }
     }
+}
+
+// Continuous queries use a displacement vector (not a unit direction).
+// The reported position is the moving shape's centre at first impact.
+pub struct Cast {
+    pub index: usize,
+    pub fraction: f32,
+    pub pos: Vec2,
+    pub normal: Vec2,
+}
+
+pub fn overlaps(items: &[Body], probe: &Body, out: &mut [usize; >..<]) {
+    out.clear()
+    for i in 0..items.len() {
+        let b = &items[i]
+        if (probe.mask & b.group) != 0 && (b.mask & probe.group) != 0 && contact(probe, b).is_some() { out.push(i) }
+    }
+}
+
+fn parts(shape: Shape) -> (Vec2, f32) {
+    match shape {
+        Shape.Circle(r) => (math.vec2(0.0, 0.0), r),
+        Shape.Box(h) => (h, 0.0),
+    }
+}
+
+// Minkowski sum of a pair of shapes is a rectangle with round corners.
+// Test the four finite faces and the entering arc of each corner.
+pub fn sweep(shape: Shape, pos: Vec2, delta: Vec2, target: &Body) -> Option<Cast> {
+    let (a, ar) = parts(shape)
+    let (b, br) = parts(target.shape)
+    let h = a.add(b)
+    let r = ar + br
+    let p = pos.sub(target.pos)
+    let d = p.sub(p.clamp(h.neg(), h))
+    if d.len_sq() < r * r || (p.x.abs() < h.x && p.y.abs() < h.y) {
+        let n = if d.len_sq() > 0.0 { d.norm() } else { boxes(p, h.add(math.vec2(r, r))).unwrap().normal }
+        return Some(Cast { index: 0, fraction: 0.0, pos: pos, normal: n })
+    }
+    let speed = delta.len_sq()
+    if !(speed > 0.0) { return None }
+    var best: f32 = 2.0
+    var normal = math.vec2(0.0, 0.0)
+    for k in 0..2 {
+        let sign: f32 = if k == 0 { -1.0 } else { 1.0 }
+        if sign * delta.x < 0.0 {
+            let t = (sign * (h.x + r) - p.x) / delta.x
+            if t >= 0.0 && t < best && (p.y + delta.y * t).abs() <= h.y {
+                best = t
+                normal = math.vec2(sign, 0.0)
+            }
+        }
+        if sign * delta.y < 0.0 {
+            let t = (sign * (h.y + r) - p.y) / delta.y
+            if t >= 0.0 && t < best && (p.x + delta.x * t).abs() <= h.x {
+                best = t
+                normal = math.vec2(0.0, sign)
+            }
+        }
+        if r <= 0.0 { continue }
+        for j in 0..2 {
+            let sy: f32 = if j == 0 { -1.0 } else { 1.0 }
+            let q = p.sub(math.vec2(sign * h.x, sy * h.y))
+            let proj = q.dot(delta)
+            let cross = q.cross(delta)
+            let disc = speed * r * r - cross * cross
+            if disc < 0.0 || proj >= 0.0 { continue }
+            let t = (-proj - disc.sqrt()) / speed
+            let v = q.add(delta.scale(t))
+            if t >= 0.0 && t < best && sign * v.x >= 0.0 && sy * v.y >= 0.0 {
+                best = t
+                normal = v.norm()
+            }
+        }
+    }
+    if best > 1.0 { return None }
+    Some(Cast { index: 0, fraction: best, pos: pos.add(delta.scale(best)), normal: normal })
+}
+
+pub fn cast(items: &[Body], probe: &Body, delta: Vec2, sensors: bool = false) -> Option<Cast> {
+    var result: Option<Cast> = None
+    var best: f32 = 2.0
+    for i in 0..items.len() {
+        let b = &items[i]
+        if (!sensors && b.sensor) || (probe.mask & b.group) == 0 || (b.mask & probe.group) == 0 { continue }
+        if let Some(hit) = sweep(probe.shape, probe.pos, delta, b) {
+            if hit.fraction < best {
+                best = hit.fraction
+                result = Some(Cast { index: i, fraction: best, pos: hit.pos, normal: hit.normal })
+            }
+        }
+    }
+    result
+}
+
+pub fn raycast(items: &[Body], origin: Vec2, delta: Vec2, mask: u32) -> Option<Cast> {
+    var probe = body(Shape.Circle(0.0), origin, 0.0)
+    probe.group = 0xFFFF_FFFF
+    probe.mask = mask
+    cast(items, &probe, delta, true)
+}
+
+// Advance a fast mover against a separate static world, including the
+// unspent part of each step. Stop conservatively after four impacts.
+pub fn advance(b: &mut Body, walls: &[Body], dt: f32) -> Option<Cast> {
+    if !(dt > 0.0) || b.inv_mass == 0.0 { return None }
+    if b.sensor {
+        let delta = b.velocity.scale(dt)
+        let hit = cast(walls, b, delta, true)
+        b.pos = b.pos.add(delta)
+        return hit
+    }
+    var left = dt
+    var first: Option<Cast> = None
+    for _ in 0..4 {
+        let delta = b.velocity.scale(left)
+        let hit = match cast(walls, b, delta) {
+            None => { b.pos = b.pos.add(delta); break }
+            Some(h) => h,
+        }
+        if first.is_none() { first = Some(hit) }
+        b.pos = hit.pos
+        var wall = walls[hit.index]
+        wall.inv_mass = 0.0
+        wall.velocity = math.vec2(0.0, 0.0)
+        let c = contact(&wall, b).unwrap_or(Contact { normal: hit.normal, depth: 0.0 })
+        resolve(&mut wall, b, c)
+        left *= 1.0 - hit.fraction
+        if left <= 0.0 { break }
+    }
+    first
 }

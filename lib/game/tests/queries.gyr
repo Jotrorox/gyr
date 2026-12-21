@@ -1,0 +1,60 @@
+use game.physics2d as physics
+use game.physics2d.Shape
+use game.platform
+use math
+
+#[test]
+fn continuous_motion_and_filters() {
+    let z = math.vec2(0.0, 0.0)
+    var wall = physics.body(Shape.Box(math.vec2(0.25, 4.0)), math.vec2(5.0, 0.0), 0.0)
+    wall.bounce = 1.0
+    var sensor = physics.body(Shape.Circle(1.0), math.vec2(2.0, 0.0), 0.0)
+    sensor.sensor = true
+    sensor.group = 2
+    let items = [wall, sensor]
+    let d = math.vec2(10.0, 0.0)
+    assert(physics.raycast(&items, z, d, 3).unwrap().index == 1)
+    assert(physics.raycast(&items, z, d, 1).unwrap().pos.x == 4.75)
+    var ball = physics.body(Shape.Circle(0.75), z, 1.0)
+    ball.bounce = 1.0
+    ball.velocity = d
+    assert(physics.advance(&mut ball, &items, 1.0).unwrap().fraction == 0.4)
+    assert(ball.pos.x == -2.0 && ball.velocity.x == -10.0)
+    var out: [usize; >..<] = []
+    ball.pos = sensor.pos
+    physics.overlaps(&items, &ball, &mut out)
+    assert(out.len() == 1 && out[0] == 1)
+}
+
+#[test]
+fn sweeps_use_rounded_corners() {
+    let b = physics.body(Shape.Box(math.vec2(1.0, 1.0)), math.vec2(0.0, 0.0), 0.0)
+    let p = math.vec2(-3.0, -1.8)
+    assert(physics.sweep(Shape.Circle(1.0), p, math.vec2(1.2, 0.0), &b).is_none())
+    let hit = physics.sweep(Shape.Circle(1.0), p, math.vec2(2.0, 0.0), &b).unwrap()
+    assert((hit.pos.x + 1.6).abs() < 0.001 && hit.normal.y < -0.79)
+}
+
+#[test]
+fn ride_a_moving_slope_and_drop() {
+    let floors = [platform.Floor { left: math.vec2(0.0, 5.0), right: math.vec2(10.0, 10.0), velocity: math.vec2(10.0, 0.0) }]
+    let solids: [physics.Body; 0] = []
+    var p = platform.new(math.vec2(5.0, 3.0), math.vec2(1.0, 1.0))
+    let tune = platform.defaults()
+    platform.step(&mut p, &tune, &solids, &floors, 0.0, false, false, 0.1)
+    assert(p.grounded && p.pos.y == 6.0)
+    platform.step(&mut p, &tune, &solids, &floors, 0.0, false, false, 0.1)
+    assert(p.grounded && p.pos.x == 6.0)
+    platform.step(&mut p, &tune, &solids, &floors, 0.0, false, true, 0.1)
+    assert(!p.grounded && p.pos.y > 10.0)
+}
+
+#[test]
+fn fast_sensor_reports_hit_without_stopping() {
+    var ball = physics.body(Shape.Circle(0.5), math.vec2(0.0, 0.0), 1.0)
+    ball.sensor = true
+    ball.velocity.x = 100.0
+    let walls = [physics.body(Shape.Box(math.vec2(0.1, 1.0)), math.vec2(2.0, 0.0), 0.0)]
+    assert(physics.advance(&mut ball, &walls, 0.1).is_some())
+    assert(ball.pos.x == 10.0 && ball.velocity.x == 100.0)
+}

@@ -27,11 +27,14 @@ pub struct Clock {
     counted: u32,        // frames in the window
     window: u64,         // when the window began
     fixed: f32,          // a fixed step's seconds; 0: none
+    rate: f32,
+    paused: bool,
+    single: bool,
     acc: f32,            // the time not stepped yet
 }
 
 pub fn new() -> Clock {
-    Clock { frame: 0, time: 0.0, dt: 0.0, start: 0, last: 0, fps: 0, counted: 0, window: 0, fixed: 0.0, acc: 0.0 }
+    Clock { frame: 0, time: 0.0, dt: 0.0, start: 0, last: 0, fps: 0, counted: 0, window: 0, fixed: 0.0, rate: 1.0, paused: false, single: false, acc: 0.0 }
 }
 
 // The frame's clock: now in nanoseconds of the monotonic clock (the first
@@ -60,8 +63,8 @@ pub fn tick(c: &mut Clock, now: u64) {
         c.counted = 0
         c.window = t
     }
-    if c.fixed > 0.0 {
-        c.acc = (c.acc + c.dt).min(c.fixed * STEPS_MAX as f32)
+    if c.fixed > 0.0 && !c.paused {
+        c.acc = (c.acc + c.dt * c.rate).min(c.fixed * STEPS_MAX as f32)
     }
 }
 
@@ -87,6 +90,11 @@ pub fn set_fixed(c: &mut Clock, dt: f32) {
 // clock: at most STEPS_MAX, and none when no fixed step is set. Call it
 // once a frame, after tick: a second call has nothing left to take.
 pub fn steps(c: &mut Clock) -> u32 {
+    if c.paused {
+        let take = c.single && c.fixed > 0.0
+        c.single = false
+        return if take { 1 } else { 0 }
+    }
     var n: u32 = 0
     while c.fixed > 0.0 && c.acc >= c.fixed && n < STEPS_MAX {
         c.acc -= c.fixed
@@ -104,3 +112,14 @@ pub fn alpha(c: &Clock) -> f32 {
         0.0
     }
 }
+
+// These controls affect only fixed simulation steps. Wall time and
+// rendering continue normally, including while inspecting a paused frame.
+pub fn pause(c: &mut Clock, paused: bool) {
+    c.paused = paused
+    c.single = false
+}
+pub fn paused(c: &Clock) -> bool { c.paused }
+pub fn single_step(c: &mut Clock) { c.single = c.paused && c.fixed > 0.0 }
+pub fn set_rate(c: &mut Clock, rate: f32) { c.rate = rate.max(0.0).min(16.0) }
+pub fn rate(c: &Clock) -> f32 { c.rate }

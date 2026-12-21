@@ -1,0 +1,43 @@
+use math
+
+pub enum Ease { Linear, QuadIn, QuadOut, Smooth, Sine, BackOut }
+pub struct Tween {
+    pub start: f32,
+    pub to: f32,
+    pub duration: f32,
+    pub ease: Ease,
+    elapsed: f32,
+}
+
+pub fn curve(e: Ease, t: f32) -> f32 {
+    let x = t.max(0.0).min(1.0)
+    if x == 0.0 || x == 1.0 { return x }
+    let y = x - 1.0
+    match e {
+        Ease.Linear => x,
+        Ease.QuadIn => x * x,
+        Ease.QuadOut => 1.0 - y * y,
+        Ease.Smooth => x * x * (3.0 - 2.0 * x),
+        Ease.Sine => 0.5 - 0.5 * math.cos(math.PI * x),
+        Ease.BackOut => 1.0 + y * y * (2.70158 * y + 1.70158),
+    }
+}
+
+pub fn new(start: f32, to: f32, duration: f32, ease: Ease) -> Tween {
+    Tween { start: start, to: to, duration: duration.max(0.0), ease: ease, elapsed: 0.0 }
+}
+pub fn done(t: &Tween) -> bool { t.elapsed >= t.duration }
+pub fn value(t: &Tween) -> f32 {
+    if done(t) { return t.to }
+    math.lerp(t.start, t.to, curve(t.ease, t.elapsed / t.duration))
+}
+pub fn step(t: &mut Tween, dt: f32) -> f32 {
+    t.elapsed = (t.elapsed + dt.max(0.0)).min(t.duration)
+    value(t)
+}
+pub fn retarget(t: &mut Tween, to: f32, duration: f32) {
+    t.start = value(t)
+    t.to = to
+    t.duration = duration.max(0.0)
+    t.elapsed = 0.0
+}

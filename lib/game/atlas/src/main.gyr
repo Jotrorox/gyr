@@ -1,0 +1,46 @@
+// Write one PNG plus a JSON array of regions in argument order.
+use os.env
+use os.file
+use gfx.sprites
+use img
+use fmt
+
+fn main() -> u8 {
+    if env.count() < 4 {
+        fmt.println("usage: atlas OUTPUT.png OUTPUT.json IMAGE ...")
+        return 2
+    }
+    var png: [u8; >..] = []
+    var json: [u8; >..] = []
+    let _ = env.arg_to(1, &mut png)
+    let _ = env.arg_to(2, &mut json)
+    var rgba: [u8; >..] = []
+    var page: [u8; 4096] = [0; 4096]
+    for _ in 0..4096 { rgba.extend(&page) }
+    var pack = sprites.new(2048, 2048).unwrap()
+    var regions: [u8; >..] = []
+    regions.extend("[")
+    for i in 3..env.count() {
+        var path: [u8; >..] = []
+        let _ = env.arg_to(i, &mut path)
+        var pixels: [u8; >..] = []
+        let im = match img.load(&path, &mut pixels) {
+            Ok(info) => img.orient(info, &mut pixels),
+            Err(e) => { fmt.println("{}: {}", &path, img.describe(e)); return 1 }
+        }
+        let r = match sprites.insert(&mut pack, &mut rgba, im.width, im.height, &pixels) {
+            Ok(v) => v,
+            Err(_) => { fmt.println("{} does not fit the 2048x2048 atlas", &path); return 1 }
+        }
+        if i > 3 { regions.extend(",") }
+        var buf: [u8; 96] = [0; 96]
+        let n = fmt.write(&mut buf, "[{},{},{},{}]", r.x, r.y, r.w, r.h).unwrap()
+        regions.extend(&buf[0..n])
+    }
+    regions.extend("]\n")
+    if img.save_png(&png, 2048, 2048, &rgba).is_err() || file.write_atomic(&json, &regions).is_err() {
+        fmt.println("cannot write atlas")
+        return 1
+    }
+    0
+}

@@ -55,6 +55,18 @@ work=$tmp/work
 mkdir "$work"
 cd "$work" || exit 1
 
+expect_ok "game" "$gyr" new orbit --template game2d
+expect_ok "game build" "$gyr" build --host windows-x86_64 orbit -o orbit.exe
+expect_ok "game format" "$gyr" fmt --check orbit/src/main.gyr
+expect_err "bad template" "unknown project template" "$gyr" new other --template bad
+expect_err "device game" "desktop host" "$gyr" new other --template game2d --target rp2040
+
+mkdir -p orbit/assets/levels
+echo room >orbit/assets/levels/one
+expect_ok "bundle" "$gyr" build --release --bundle --host windows-x86_64 orbit -o shipped
+[ -s shipped/game.exe ] && cmp orbit/assets/levels/one shipped/assets/levels/one || bad "missing bundle contents"
+expect_err "no clobber" "cannot create new directory" "$gyr" build --bundle --host windows-x86_64 orbit -o shipped
+
 # the default project: files, content, formatting, hello on the native host
 expect_ok "create" "$gyr" new hello-app
 for f in hello-app/gyr.toml hello-app/src/main.gyr; do

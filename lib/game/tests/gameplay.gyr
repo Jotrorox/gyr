@@ -1,0 +1,145 @@
+use game.actions
+use game.animation
+use game.clock
+use game.dialogue
+use game.entity
+use game.input
+use game.navigation
+use game.replay
+use game.spatial
+use game.sprite
+use game.tween
+use math
+use win
+
+#[test]
+fn scaled_fixed_steps_and_single_frame() {
+    var c = clock.new()
+    clock.set_fixed(&mut c, 0.125)
+    clock.set_rate(&mut c, 0.5)
+    clock.tick(&mut c, 0)
+    clock.tick(&mut c, 500000000)
+    assert(clock.steps(&mut c) == 2)
+    clock.pause(&mut c, true)
+    clock.tick(&mut c, 1000000000)
+    assert(clock.steps(&mut c) == 0 && c.dt == 0.5)
+    clock.single_step(&mut c)
+    assert(clock.steps(&mut c) == 1 && clock.steps(&mut c) == 0)
+    clock.pause(&mut c, false)
+    assert(clock.steps(&mut c) == 0)
+}
+
+#[test]
+fn clip_events_and_bone_blending() {
+    var p = animation.new(1, sprite.anim(0, 4, 4.0, true))
+    assert(animation.step(&mut p, 2.5).loops == 2)
+    animation.transition(&mut p, 2, sprite.anim(4, 2, 4.0, false), 0.5)
+    let s = animation.step(&mut p, 0.25)
+    assert(s.weight == 0.5 && s.frame == 5 && s.previous == 3)
+    assert(animation.step(&mut p, 0.25).finished)
+    assert(!animation.step(&mut p, 0.25).finished)
+    let a = animation.Pose { pos: math.vec2(1.0, 1.0), angle: math.HALF_PI }
+    let b = animation.Pose { pos: math.vec2(3.0, 0.0), angle: 0.0 }
+    var bones = [animation.Bone { parent: None, local: a }, animation.Bone { parent: Some(0), local: b }]
+    var world = [a; 2]
+    assert(animation.skeleton(&bones, &mut world))
+    assert((world[1].pos.y - 4.0).abs() < 0.001)
+    assert(animation.blend(a, b, 0.5).pos.x == 2.0)
+    bones[1].parent = Some(1)
+    assert(!animation.skeleton(&bones, &mut world))
+    var t = tween.new(2.0, 4.0, 1.0, tween.Ease.QuadIn)
+    assert(tween.step(&mut t, 0.5) == 2.5)
+    tween.retarget(&mut t, 9.0, 0.0)
+    assert(tween.value(&t) == 9.0)
+}
+
+#[test]
+fn stale_ids_and_hash_collisions() {
+    var p = entity.new()
+    let a = entity.spawn(&mut p)
+    let b = entity.spawn(&mut p)
+    assert(entity.remove(&mut p, a))
+    let c = entity.spawn(&mut p)
+    assert(c.slot == a.slot && !entity.alive(&p, a))
+    assert(entity.remove(&mut p, b) && entity.live(&p).len() == 1)
+    var g = spatial.new()
+    assert(spatial.configure(&mut g, 2.0, 1))
+    spatial.insert(&mut g, 4, math.vec2(-0.5, 0.0))
+    spatial.insert(&mut g, 7, math.vec2(0.9, 0.9))
+    var out: [usize; >..<] = []
+    spatial.nearby(&g, math.vec2(0.0, 0.0), 1.0, &mut out)
+    assert(out.len() == 1 && out[0] == 4)
+    spatial.clear(&mut g)
+    spatial.nearby(&g, math.vec2(0.0, 0.0), 100.0, &mut out)
+    assert(out.len() == 0)
+}
+
+#[test]
+fn astar_and_flow_take_a_detour() {
+    var grid: [u16; 6] = [0, 1, 0, 0, 0, 0]
+    var route: [usize; >..<] = []
+    var next: [usize; 6] = [0; 6]
+    assert(navigation.path(&grid, 3, 0, 2, &mut route))
+    assert(route.len() == 5 && route[0] == 0 && route[4] == 2)
+    assert(navigation.flow(&grid, 3, 2, &mut next))
+    for k in 0..4 { assert(next[route[k]] == route[k + 1]) }
+    grid[4] = 1
+    assert(!navigation.path(&grid, 3, 0, 2, &mut route) && route.len() == 0)
+    assert(!navigation.flow(&grid, 0, 2, &mut next))
+}
+
+#[test]
+fn replay_consumes_exactly_one_press() {
+    var m = actions.new()
+    var i = input.new(100, 100, 1.0)
+    assert(actions.bind_key(&mut m, 2, win.Key.Space))
+    input.feed(&mut i, win.Event.KeyDown { key: win.Key.Space, mods: win.NO_MODS, repeat: false })
+    actions.update(&mut m, &i)
+    var t = replay.new()
+    t.seed = 42
+    assert(replay.record(&mut t, replay.capture(&mut m), 2))
+    assert(replay.record(&mut t, replay.capture(&mut m), 2))
+    assert(!replay.record(&mut t, replay.capture(&mut m), 2))
+    assert(replay.next(&mut t).unwrap().pressed == 4)
+    assert(replay.next(&mut t).unwrap().pressed == 0)
+    assert(replay.next(&mut t).is_none())
+    replay.rewind(&mut t)
+    assert(replay.next(&mut t).unwrap().values[2] == 1.0)
+}
+
+#[test]
+fn branching_dialogue_checks_flags() {
+    let nodes = [dialogue.Node { text: 0, first: 0, count: 2 }]
+    let choices = [dialogue.Choice { text: 1, next: Some(0), requires: 0, grants: 1 }, dialogue.Choice { text: 2, next: None, requires: 1, grants: 0 }]
+    var s = dialogue.Conversation { node: Some(0), flags: 0 }
+    assert(dialogue.valid(&nodes, &choices, 3))
+    assert(!dialogue.choose(&mut s, &nodes, &choices, 1))
+    assert(dialogue.choose(&mut s, &nodes, &choices, 0))
+    assert(dialogue.choose(&mut s, &nodes, &choices, 1))
+    assert(s.node.is_none())
+}
+
+#[test]
+fn localization_fallback() {
+    let base: [&[u8]; 2] = ["Yes", "No"]
+    let de: [&[u8]; 1] = ["Ja"]
+    assert(dialogue.text(0, &de, &base).unwrap().len() == 2)
+    assert(dialogue.text(1, &de, &base).unwrap().len() == 2)
+    assert(dialogue.text(2, &de, &base).is_none())
+}
+
+#[test]
+fn animation_markers_cross_multiple_wraps_and_pose_tracks_clamp() {
+    var p = animation.new(0, sprite.anim(0, 4, 4.0, true))
+    let s = animation.step(&mut p, 2.5)
+    assert(animation.crossings(s, 0.25) == 3)
+    assert(animation.crossings(s, 0.0) == 2 && animation.crossings(s, 0.75) == 2)
+    assert(animation.crossings(animation.step(&mut p, 0.1), 0.5) == 0)
+    let a = animation.Pose { pos: math.vec2(1.0, 1.0), angle: 0.0 }
+    let b = animation.Pose { pos: math.vec2(5.0, 1.0), angle: 1.0 }
+    var keys = [animation.Keyframe { time: 0.0, pose: a, ease: tween.Ease.QuadIn }, animation.Keyframe { time: 1.0, pose: b, ease: tween.Ease.Linear }]
+    assert(animation.sample(&keys, 0.5).unwrap().pos.x == 2.0)
+    assert(animation.sample(&keys, 2.0).unwrap().pos.x == 5.0)
+    keys[1].time = 0.0
+    assert(animation.sample(&keys, 1.0).is_none())
+}

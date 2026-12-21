@@ -1,0 +1,75 @@
+// Four-neighbour grids, zero is open. A* for a single route, reverse BFS
+// for a whole crowd pursuing the same destination.
+use collections.heap
+
+pub const BLOCKED: usize = 0xFFFF_FFFF
+struct Visit { cell: usize, cost: usize, score: usize }
+fn before(a: Visit, b: Visit) -> bool {
+    a.score < b.score || (a.score == b.score && a.cost > b.cost)
+}
+fn neighbour(i: usize, d: usize, w: usize, n: usize) -> usize {
+    if d == 0 { return if i >= w { i - w } else { n } }
+    if d == 1 { return if i % w > 0 { i - 1 } else { n } }
+    if d == 2 { return if i % w + 1 < w { i + 1 } else { n } }
+    if i < n - w { i + w } else { n }
+}
+fn valid(grid: &[u16], w: usize, goal: usize) -> bool {
+    w > 0 && grid.len() < BLOCKED && grid.len() % w == 0 && goal < grid.len() && grid[goal] == 0
+}
+fn heuristic(a: usize, b: usize, w: usize) -> usize {
+    let x = a % w
+    let y = b % w
+    x.max(y) - x.min(y) + a.max(b) / w - a.min(b) / w
+}
+pub fn path(grid: &[u16], w: usize, start: usize, goal: usize, out: &mut [usize; >..<]) -> bool {
+    out.clear()
+    if !valid(grid, w, goal) || start >= grid.len() || grid[start] != 0 { return false }
+    var queue: [Visit; >..<] = []
+    var costs: [usize; >..] = []
+    var prev: [usize; >..] = []
+    for _ in 0..grid.len() { costs.push(BLOCKED); prev.push(BLOCKED) }
+    costs[start] = 0
+    heap.push(&mut queue, Visit { cell: start, cost: 0, score: 0 }, before)
+    while let Some(v) = heap.pop(&mut queue, before) {
+        if costs[v.cell] != v.cost { continue }
+        if v.cell == goal {
+            var k = goal
+            while k != BLOCKED { out.push(k); k = prev[k] }
+            for i in 0..out.len() / 2 {
+                let j = out.len() - 1 - i
+                let t = out[i]
+                out[i] = out[j]
+                out[j] = t
+            }
+            return true
+        }
+        for d in 0..4 {
+            let k = neighbour(v.cell, d, w, grid.len())
+            if k == grid.len() || grid[k] != 0 || costs[k] <= v.cost + 1 { continue }
+            costs[k] = v.cost + 1
+            prev[k] = v.cell
+            heap.push(&mut queue, Visit { cell: k, cost: costs[k], score: costs[k] + heuristic(k, goal, w) }, before)
+        }
+    }
+    false
+}
+
+pub fn flow(grid: &[u16], w: usize, goal: usize, next: &mut [usize]) -> bool {
+    if !valid(grid, w, goal) || next.len() < grid.len() { return false }
+    for i in 0..grid.len() { next[i] = BLOCKED }
+    next[goal] = goal
+    var queue: [usize; >..] = []
+    queue.push(goal)
+    var i: usize = 0
+    while i < queue.len() {
+        let v = queue[i]
+        i += 1
+        for d in 0..4 {
+            let k = neighbour(v, d, w, grid.len())
+            if k == grid.len() || grid[k] != 0 || next[k] != BLOCKED { continue }
+            next[k] = v
+            queue.push(k)
+        }
+    }
+    true
+}

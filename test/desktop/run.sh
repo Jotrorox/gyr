@@ -25,12 +25,13 @@ for change in 's/21 31/21 29/' 's/11 38/11 37/' 's/147 128/147 127/' '1d'; do
     fi
 done
 
-for app in widgets arena code charts studio view plasma workspace windows; do
+for app in widgets arena relay code charts studio view plasma workspace windows; do
     run_bounded 300 "$gyr" build --host windows-x86_64 "$root/examples/$app" -o "$tmp/$app.exe"
 done
 run_bounded 300 "$gyr" build "$root/test/hw/gpu/window_windows" -o "$tmp/window.exe"
 for arch in x86_64 aarch64; do
     run_bounded 300 "$gyr" build --host "linux-$arch" "$root/test/desktop/linux" -o "$tmp/linux-$arch"
+    run_bounded 300 "$gyr" build --host "linux-$arch" "$root/examples/relay" -o "$tmp/relay-$arch"
     run_bounded 300 "$gyr" build --host "linux-$arch" "$root/examples/workspace" -o "$tmp/workspace-$arch"
 done
 

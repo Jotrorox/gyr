@@ -118,6 +118,9 @@ options:
   --stacks        size: each data stack, proven or checked, and its arrays
   --unsafe        size: every extern "C" declaration, callback, pointer that
                   crosses and linked C object (docs/toolchain.md)
+  --release       build: select the desktop speed optimizations
+  --bundle        build: write a new directory with game and assets (-o DIR)
+  --template NAME new: game2d creates a desktop game with a fixed timestep
   --accel         size: what each accelerated trait resolved to, and its bytes
   --mpu           size: the guards' region table and the MPU's registers
   --driver NAME   size: build a driver's examples for each part of its [size]

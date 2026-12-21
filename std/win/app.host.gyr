@@ -451,3 +451,9 @@ pub fn pointer_in(w: &Window) -> Option<(f32, f32)> {
     let sz = pixels(w)
     if x < 0.0 || y < 0.0 || x * d >= sz.width as f32 || y * d >= sz.height as f32 { None } else { Some((x * d, y * d)) }
 }
+
+// Set motor strengths. Stop with two zeroes. Unsupported backends return false.
+pub fn set_rumble(index: usize, low: u16, high: u16) -> bool {
+    if index >= GAMEPADS_MAX || PADS[index] == 0 { return false }
+    sdl.SDL_RumbleGamepad(PADS[index], low, high, 60000)
+}

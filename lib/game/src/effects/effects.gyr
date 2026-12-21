@@ -1,0 +1,110 @@
+// Offscreen game effects. Bind a linear-clamp sampler and distinct
+// source/destination textures. Colours are linear, alpha premultiplied.
+use gpu
+use gfx.post
+use gpu.{Gpu, Texture, Sampler}
+pub struct Params gpu {
+    mode: f32,
+    amount: f32,
+    scale: simd<f32, 2>,
+    tint: simd<f32, 4>,
+}
+pub shader composite {
+    push p: Params
+    texture source: texture<f32x4>
+    texture aux: texture<f32x4>
+    sampler smp
+
+    vertex tri(id: u32, v: u32) -> Position {
+        var x: f32 = -1.0
+        var y: f32 = -1.0
+        if v == 1 { x = 3.0 }
+        if v == 2 { y = 3.0 }
+        Position { clip: simd(x,y,0.0,1.0), @uv: simd(x*0.5+0.5,0.5-y*0.5) }
+    }
+
+    fragment shade(pixel: simd<f32,4>, uv: simd<f32,2>) -> simd<f32,4> {
+        let c = sample(source, smp, uv)
+        let a = sample(aux, smp, uv)
+        if p.mode < 0.5 {
+            let grey = dot(c.xyz, simd(0.2126,0.7152,0.0722))
+            let col = (c.xyz - grey) * p.amount + grey
+            return simd(col.x,col.y,col.z,c.w) * p.tint
+        }
+        if p.mode < 1.5 { return c * (1.0 - p.amount) + a * p.amount }
+        if p.mode < 2.5 { return sample(source, smp, uv + (a.xy * 2.0 - 1.0) * p.scale) }
+        if p.mode < 3.5 { return c + a * p.amount }
+        if p.mode > 4.5 {
+            let peak = max(c.x,max(c.y,c.z))
+            return c * (max(peak - p.amount,0.0) / max(peak,0.00001))
+        }
+        let d = p.scale - uv
+        let l = simd(d.x * p.tint.x,d.y,p.tint.y)
+        let n = a.xyz * 2.0 - 1.0
+        let diffuse = max(dot(n,l) / max(length(l) * length(n), 0.00001), 0.0)
+        let falloff = max(1.0 - length(l.xy) / p.tint.z, 0.0)
+        var shadow: f32 = 0.0
+        for i in 1..16 {
+            shadow = max(shadow, sample(aux, smp, uv + d * (i as f32 * 0.0625)).w)
+        }
+        let brightness = p.tint.w + p.amount * diffuse * falloff * falloff * (1.0 - shadow)
+        simd(c.x * brightness,c.y * brightness,c.z * brightness,c.w)
+    }
+}
+
+pub enum Effect {
+    Grade(f32, f32, f32, f32),
+    Trail(f32),
+    Distort(f32, f32),
+    Glow(f32),
+    Highlights(f32),
+    Light(f32, f32, f32, f32, f32, f32),
+}
+pub fn apply(dev: &mut Gpu, var sh: Shader<composite, Loaded>, smp: &Sampler, src: &Texture, aux: &Texture, dst: &Texture, effect: Effect) -> bool {
+    let a = gpu.raw_texture(src)
+    let b = gpu.raw_texture(aux)
+    let c = gpu.raw_texture(dst)
+    if a.image == c.image || b.image == c.image || a.width != c.width || a.height != c.height { return false }
+    var mode: f32 = 0.0
+    var amount: f32 = 0.0
+    var scale: [f32; 2] = [0.0; 2]
+    var tint: [f32; 4] = [1.0; 4]
+    match effect {
+        Effect.Grade(r, g, b, saturation) => { tint = [r, g, b, 1.0]; amount = saturation }
+        Effect.Trail(decay) => { mode = 1.0; amount = decay.max(0.0).min(1.0) }
+        Effect.Distort(x, y) => { mode = 2.0; scale = [x, y] }
+        Effect.Glow(strength) => { mode = 3.0; amount = strength }
+        Effect.Highlights(threshold) => { mode = 5.0; amount = threshold.max(0.0) }
+        Effect.Light(x, y, height, radius, strength, ambient) => {
+            if !(radius > 0.0) { return false }
+            mode = 4.0
+            scale = [x, y]
+            tint = [(a.width as f32) / (a.height as f32), height, radius, ambient]
+            amount = strength
+        }
+    }
+    let colors: [&Texture; 1] = [dst]
+    let render = match gpu.begin_pass(dev, gpu.color_pass("game effects", &colors)) {
+        Ok(r) => r,
+        Err(_) => return false,
+    }
+    let params = Params { mode: mode, amount: amount, scale: simd<f32, 2>.from(scale), tint: simd<f32, 4>.from(tint) }
+    sh.bind(p = &params, source = src, aux = aux, smp = smp)
+    sh.draw(tri, shade, vertices = 3, topology = TriangleList)
+    gpu.end_pass(render)
+    true
+}
+
+// Extract highlights, run a separable blur and add them back. All four
+// images are distinct and the same size. Allocate them once per resize.
+pub fn bloom(dev: &mut Gpu, sh: Shader<composite, Loaded>, filter: Shader<post.filter, Loaded>, smp: &Sampler, src: &Texture, bright: &Texture, tmp: &Texture, dst: &Texture, threshold: f32, radius: f32, strength: f32) -> bool {
+    let a = gpu.raw_texture(src)
+    let b = gpu.raw_texture(bright)
+    let c = gpu.raw_texture(tmp)
+    let d = gpu.raw_texture(dst)
+    if a.image == b.image || a.image == c.image || a.image == d.image || b.image == c.image || b.image == d.image || c.image == d.image { return false }
+    if a.width != b.width || a.width != c.width || a.width != d.width || a.height != b.height || a.height != c.height || a.height != d.height || !(radius > 0.0) { return false }
+    if !apply(dev, sh, smp, src, src, bright, Effect.Highlights(threshold)) { return false }
+    if !post.blur(dev, filter, smp, bright, tmp, bright, radius) { return false }
+    apply(dev, sh, smp, src, bright, dst, Effect.Glow(strength))
+}

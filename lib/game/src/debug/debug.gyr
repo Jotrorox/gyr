@@ -1,6 +1,8 @@
 // Take one sample after game.end (all batches flushed). Draw the previous
 // history in screen space, after the camera and before game.end.
 use game
+use game.clock
+use math
 use game.physics2d
 use gfx
 use fmt
@@ -61,4 +63,40 @@ pub fn bodies(g: &mut game.Game, items: &[physics2d.Body]) {
         let tip = b.pos.add(b.velocity.scale(0.1))
         game.draw_line(g, b.pos.x, b.pos.y, tip.x, tip.y, 1.0, game.rgb(0xFFFFFF))
     }
+}
+
+// Call immediately after game.begin. Function keys are reserved only
+// when the application opts in to these controls.
+pub fn controls(g: &mut game.Game) {
+    if game.is_key_pressed(g, game.Key.F6) { clock.pause(&mut g.clock, !clock.paused(&g.clock)) }
+    if game.is_key_pressed(g, game.Key.F7) { clock.single_step(&mut g.clock) }
+    if game.is_key_pressed(g, game.Key.F8) {
+        let v = clock.rate(&g.clock)
+        clock.set_rate(&mut g.clock, if v >= 2.0 { 0.25 } else { v * 2.0 })
+    }
+}
+
+// Click a body to see its simulation state. Call inside the camera.
+pub fn pick(g: &game.Game, items: &[physics2d.Body]) -> Option<usize> {
+    let (x, y) = game.mouse_pos(g)
+    let (wx, wy) = game.to_world(g, x, y)
+    let probe = physics2d.body(physics2d.Shape.Circle(0.001), math.vec2(wx, wy), 0.0)
+    for i in 0..items.len() {
+        let k = items.len() - 1 - i
+        if physics2d.contact(&probe, &items[k]).is_some() { return Some(k) }
+    }
+    None
+}
+
+pub fn inspector(g: &mut game.Game, items: &[physics2d.Body], selected: Option<usize>, x: f32, y: f32) {
+    var buf: [u8; 200] = [0; 200]
+    let k = selected.unwrap_or(items.len())
+    let n = if k < items.len() {
+        let b = &items[k]
+        fmt.write(&mut buf, "#{}  x {:.1}  y {:.1}  vx {:.1}  vy {:.1}", k, b.pos.x, b.pos.y, b.velocity.x, b.velocity.y).unwrap_or(0)
+    } else {
+        fmt.write(&mut buf, "F6 pause  F7 step  F8 speed  {:.2}x", clock.rate(&g.clock)).unwrap_or(0)
+    }
+    game.draw_rect(g, x, y, 390.0, 26.0, game.rgba(0x05131E, 0.92))
+    game.draw_text(g, &buf[0..n], x + 8.0, y + 5.0, 13.0, game.rgb(0xE2FFE5))
 }

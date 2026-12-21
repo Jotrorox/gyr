@@ -1,0 +1,13 @@
+use audio.bus
+use math
+
+#[test]
+fn pan_attenuation_and_equal_power_fade() {
+    let p = math.vec2(2.0, 3.0)
+    let (volume, pan) = bus.spatial(p, math.vec2(1.0, 3.0), 2.0)
+    assert(volume == 0.25 && pan == -0.5)
+    assert(bus.spatial(p, p, 0.0).0 == 0.0)
+    let (a, b) = bus.gains(0.3)
+    assert((a * a + b * b - 1.0).abs() < 0.00001)
+    assert(bus.gains(1.5).0 == 0.0 && bus.gains(1.5).1 == 1.0)
+}

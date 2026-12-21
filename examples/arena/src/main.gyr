@@ -20,6 +20,8 @@ use game
 use game.{Anim, Blend, Button, Camera2D, Color, Game, GamepadAxis, GamepadButton, Key, Sheet, Tilemap}
 use game.sprite
 use game.actions
+use game.assets
+use game.live
 use game.debug as inspect
 use game.physics2d.Shape
 use gfx
@@ -1260,7 +1262,26 @@ async fn run_game(g: &mut Game, aud: &mut Option<&mut Audio>, sheet_tex: &gpu.Te
     let _ = actions.bind_mouse(&mut controls, dash, Button.Right)
     let _ = actions.bind_gamepad(&mut controls, dash, 0, GamepadButton.LeftShoulder)
 
+    // Optional live overrides. An invalid edit keeps the previous resource.
+    var cache = assets.new()
+    var scratch: [u8; >..<] = []
+    let shot = assets.add(&mut cache, "assets/shot.wav", "").unwrap()
+    let sheet = assets.add(&mut cache, "assets/sheet.png", "").unwrap()
     while game.begin(g) {
+        if game.frame(g) % 30 == 1 {
+            let _ = live.texture(game.device(g), sheet_tex, &mut cache, sheet, &mut scratch)
+            if let Some(a) = aud {
+                if assets.poll(&cache, shot, &mut scratch).unwrap_or(false) {
+                    if let Ok(sound) = audio.load_wav_bytes(a, &scratch) {
+                        if assets.replace(&mut cache, shot, &scratch).is_ok() {
+                            audio.unload(a, SFX.shoot)
+                            SFX.shoot = sound
+                        } else { audio.unload(a, sound) }
+                    }
+                }
+            }
+        }
+        inspect.controls(g)
         actions.update(&mut controls, &g.input)
         if game.is_key_pressed(g, Key.F3) { show_bounds = !show_bounds }
         if game.is_key_pressed(g, Key.Escape) {

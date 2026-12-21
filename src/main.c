@@ -201,6 +201,9 @@ static const char usage_opts2[] =
 
 /* More size options, then shaders, doc, clean and fuse. */
 static const char usage_opts3[] =
+	"  --release       build: select the desktop speed optimizations\n"
+	"  --bundle        build: write a new directory with game and assets (-o DIR)\n"
+	"  --template NAME new: game2d creates a desktop game with a fixed timestep\n"
 	"  --accel         size: what each accelerated trait resolved to, and its bytes\n"
 	"  --mpu           size: the guards' region table and the MPU's registers\n"
 	"  --driver NAME   size: build a driver's examples for each part of its [size]\n"
@@ -685,6 +688,16 @@ static int parse_args(int argc, char **argv, struct opts *o, arena *paths)
 				o->check_roots = 1;
 			} else if (strcmp(a, "--statics") == 0) {
 				o->statics = 1;
+			} else if (o->cmd == CMD_BUILD && strcmp(a, "--release") == 0) {
+				o->release = 1;
+			} else if (o->cmd == CMD_BUILD && strcmp(a, "--bundle") == 0) {
+				o->bundle = 1;
+			} else if (o->cmd == CMD_NEW && strcmp(a, "--template") == 0) {
+				if (++i == argc)
+					return bad_usage("missing argument for option", a);
+				if (strcmp(argv[i], "game2d"))
+					return bad_usage("unknown project template", argv[i]);
+				o->game_template = 1;
 			} else if (strcmp(a, "--watch") == 0) {
 				o->watch = 1;
 			} else if (strcmp(a, "--json") == 0) {

@@ -1,0 +1,32 @@
+// One command per fixed simulation tick. Record the initial RNG seed too.
+use game.actions
+
+pub struct Frame {
+    pub held: u64,
+    pub pressed: u64,
+    pub values: [f32; actions.ACTIONS_MAX],
+}
+pub struct Tape { pub seed: u64, frames: [Frame; >..<], cursor: usize }
+pub fn new() -> Tape { Tape { seed: 0, frames: [], cursor: 0 } }
+pub fn rewind(t: &mut Tape) { t.cursor = 0 }
+pub fn len(t: &Tape) -> usize { t.frames.len() }
+pub fn next(t: &mut Tape) -> Option<Frame> {
+    if t.cursor >= t.frames.len() { return None }
+    t.cursor += 1
+    Some(t.frames[t.cursor - 1])
+}
+pub fn capture(m: &mut actions.Map) -> Frame {
+    var f = Frame { held: 0, pressed: 0, values: [0.0; actions.ACTIONS_MAX] }
+    for i in 0..actions.ACTIONS_MAX {
+        let mask = (1 as u64) << (i as u32)
+        f.values[i] = actions.value(m, i)
+        if f.values[i] > 0.0 { f.held = f.held | mask }
+        if actions.consume(m, i) { f.pressed = f.pressed | mask }
+    }
+    f
+}
+pub fn record(t: &mut Tape, f: Frame, limit: usize) -> bool {
+    if t.frames.len() >= limit { return false }
+    t.frames.push(f)
+    true
+}

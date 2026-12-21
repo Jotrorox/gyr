@@ -1,0 +1,8 @@
+[package]
+name = "relay"
+
+[target]
+host = "native"
+
+[deps]
+game = { path = "../../lib/game" }

@@ -45,7 +45,7 @@
 //
 // Quads go into one of two buffers, the frames alternating: the frame the
 // GPU may still be drawing (std.gpu's present waits for the one before)
-// is never written. A frame holds at most QUADS_MAX quads; more are
+// is never written. By default a frame holds QUADS_MAX quads; more are
 // dropped and counted. A batch (the quads of one draw call) is drawn
 // on end, camera, blend or target-size changes, or when sprites need
 // different textures. Each quad carries its own clip rectangle.
@@ -115,7 +115,7 @@ pub fn describe(e: Error) -> &flash [u8] {
         Error.Font(f) => font.describe(f),
         Error.Raster(r) => raster.describe(r),
         Error.Atlas(a) => atlas.describe(a),
-        Error.Quads => "the frame has QUADS_MAX (65536) quads already",
+        Error.Quads => "the frame has exhausted its quad capacity",
         Error.Clips => "the clip stack has CLIPS_MAX (64) clips already",
     }
 }
@@ -464,24 +464,32 @@ pub fn close_all(r: Renderer, dev: gpu.Gpu, w: Window) {
 }
 
 // The renderer on dev, its window's images made sRGB.
-pub fn new(dev: &mut gpu.Gpu) -> Result<Renderer, Error> { make(dev, true) }
+pub fn new(dev: &mut gpu.Gpu) -> Result<Renderer, Error> { make(dev, true, QUADS_MAX) }
 
 // The renderer on a device with no window (gpu.open_compute's), whose
 // draws go into a target texture: there are no images to ask for sRGB, so
 // the texels a pass writes are linear light, as the fragment stage's
 // colours are. Such a device has no size of its own (begin's is 0, 0):
 // call target_size with the texture's after every begin.
-pub fn new_offscreen(dev: &mut gpu.Gpu) -> Result<Renderer, Error> { make(dev, false) }
+pub fn new_offscreen(dev: &mut gpu.Gpu) -> Result<Renderer, Error> { make(dev, false, QUADS_MAX) }
 
-fn make(dev: &mut gpu.Gpu, srgb: bool) -> Result<Renderer, Error> {
+// Choose the number of quads per frame up front. Both alternating
+// storage buffers have this capacity. The default stays at QUADS_MAX.
+pub const CAPACITY_MAX: usize = 1048576
+pub fn with_capacity(dev: &mut gpu.Gpu, quads: usize) -> Result<Renderer, Error> { make(dev, true, quads) }
+pub fn offscreen_with_capacity(dev: &mut gpu.Gpu, quads: usize) -> Result<Renderer, Error> { make(dev, false, quads) }
+pub fn capacity(r: &Renderer) -> usize { gpu.len(&r.qa) }
+
+fn make(dev: &mut gpu.Gpu, srgb: bool, quads: usize) -> Result<Renderer, Error> {
+    if quads == 0 || quads > CAPACITY_MAX { return Err(Error.Quads) }
     if srgb && gpu.srgb(dev).is_err() {
         return Err(Error.Gpu)
     }
-    let qa = match gpu.buffer<Quad>(dev, QUADS_MAX, Usage.Storage) {
+    let qa = match gpu.buffer<Quad>(dev, quads, Usage.Storage) {
         Ok(b) => b,
         Err(_) => return Err(Error.Gpu),
     }
-    let qb = match gpu.buffer<Quad>(dev, QUADS_MAX, Usage.Storage) {
+    let qb = match gpu.buffer<Quad>(dev, quads, Usage.Storage) {
         Ok(b) => b,
         Err(_) => {
             qa.release()
@@ -708,7 +716,7 @@ pub fn to_screen(r: &Renderer, x: f32, y: f32) -> (f32, f32) { apply(&r.xf, x, y
 // ---- batches -------------------------------------------------------------------------
 
 fn push(r: &mut Renderer, q: Quad) -> bool {
-    if r.n >= QUADS_MAX {
+    if r.n >= capacity(r) {
         r.dropped += 1
         r.error = Some(Error.Quads)
         return false

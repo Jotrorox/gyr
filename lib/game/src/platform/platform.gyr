@@ -1,0 +1,79 @@
+// Kinematic platformer. Positive y points down. Solid boxes support
+// sliding and ceilings. One-way spans can slope and move between steps.
+use game.physics2d as physics
+use math
+use math.vec2.Vec2
+
+pub struct Floor {
+    pub left: Vec2,
+    pub right: Vec2,
+    pub velocity: Vec2,
+}
+pub struct Player {
+    pub pos: Vec2,
+    pub half: Vec2,
+    pub velocity: Vec2,
+    pub grounded: bool,
+    pub riding: Option<usize>,
+    grace: f32,
+    buffer: f32,
+}
+pub struct Tuning {
+    pub speed: f32,
+    pub gravity: f32,
+    pub jump: f32,
+    pub grace: f32,
+    pub buffer: f32,
+}
+pub fn defaults() -> Tuning { Tuning { speed: 240.0, gravity: 1500.0, jump: 540.0, grace: 0.1, buffer: 0.12 } }
+pub fn new(pos: Vec2, half: Vec2) -> Player {
+    Player { pos: pos, half: half, velocity: math.vec2(0.0, 0.0), grounded: false, riding: None, grace: 0.0, buffer: 0.0 }
+}
+
+fn height(f: Floor, x: f32) -> f32 {
+    math.lerp(f.left.y, f.right.y, (x - f.left.x) / (f.right.x - f.left.x))
+}
+
+pub fn step(p: &mut Player, config: &Tuning, solids: &[physics.Body], floors: &[Floor], axis: f32, jump: bool, drop: bool, dt: f32) {
+    if !(dt > 0.0) { return }
+    let old = p.pos
+    let riding = p.riding
+    let carry = if let Some(i) = riding {
+        if i < floors.len() && !drop { floors[i].velocity } else { math.vec2(0.0, 0.0) }
+    } else { math.vec2(0.0, 0.0) }
+    p.buffer = if jump { config.buffer } else { (p.buffer - dt).max(0.0) }
+    p.grace = if p.grounded { config.grace } else { (p.grace - dt).max(0.0) }
+    p.velocity.x = axis.max(-1.0).min(1.0) * config.speed
+    p.velocity.y += dt * config.gravity
+    let jumping = (p.grounded || p.grace > 0.0) && (jump || p.buffer > 0.0) && !drop
+    if jumping {
+        p.velocity.y = -config.jump
+        p.grace = 0.0
+        p.buffer = 0.0
+    }
+    p.grounded = false
+    p.riding = None
+    var mover = physics.body(physics.Shape.Box(p.half), p.pos, 1.0)
+    mover.friction = 0.0
+    mover.velocity = p.velocity.add(carry)
+    let _ = physics.advance(&mut mover, solids, dt)
+    p.pos = mover.pos
+    p.grounded = p.velocity.y > 0.0 && mover.velocity.y == 0.0
+    p.velocity = mover.velocity.sub(carry)
+    if drop || jumping { return }
+    for i in 0..floors.len() {
+        let f = floors[i]
+        if f.right.x <= f.left.x { continue }
+        let rel = p.pos.sub(f.velocity.scale(dt))
+        if rel.x < f.left.x || rel.x > f.right.x { continue }
+        let prev = height(f, old.x) - p.half.y
+        let now = height(f, rel.x) + f.velocity.y * dt - p.half.y
+        let follow = riding.unwrap_or(floors.len()) == i && !p.grounded
+        if (old.y <= prev + 0.001 && p.pos.y >= now) || follow {
+            p.pos.y = now
+            p.velocity.y = 0.0
+            p.grounded = true
+            p.riding = Some(i)
+        }
+    }
+}

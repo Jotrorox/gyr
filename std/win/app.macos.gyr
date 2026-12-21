@@ -1739,3 +1739,9 @@ pub fn pointer_in(w: &Window) -> Option<(f32, f32)> {
     if p.x < 0.0 || p.x >= sl.pw || y < 0.0 || y >= sl.ph { return None }
     Some(((p.x * sl.scale) as f32, (y * sl.scale) as f32))
 }
+
+// Set motor strengths. Stop with two zeroes. Unsupported backends return false.
+pub fn set_rumble(index: usize, low: u16, high: u16) -> bool {
+    let _ = (index, low, high)
+    false
+}

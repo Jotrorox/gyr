@@ -1,0 +1,101 @@
+// Climb to the beacon. The striped platform travels horizontally.
+use game
+use game.platform
+use game.physics2d
+use math
+
+pub struct Run { pub player: platform.Player, pub tick: usize, pub collected: u32 }
+pub fn new() -> Run {
+    Run { player: platform.new(math.vec2(92.0, 420.0), math.vec2(11.0, 16.0)), tick: 0, collected: 0 }
+}
+fn ledge(x: f32, y: f32, w: f32) -> platform.Floor {
+    platform.Floor { left: math.vec2(x, y), right: math.vec2(x + w, y), velocity: math.vec2(0.0, 0.0) }
+}
+fn moving(t: usize) -> f32 { 398.0 + math.sin((t as f32) * 0.024) * 50.0 }
+fn floors(t: usize) -> [platform.Floor; 6] {
+    var lift = ledge(moving(t), 334.0, 120.0)
+    lift.velocity.x = (moving(t + 1) - moving(t)) * 60.0
+    var hill = ledge(197.0, 412.0, 135.0)
+    hill.right.y -= 20.0
+    [ledge(28.0, 474.0, 160.0), hill, lift, ledge(596.0, 268.0, 140.0), ledge(753.0, 198.0, 132.0), ledge(564.0, 128.0, 136.0)]
+}
+fn token(i: usize) -> math.Vec2 {
+    let v = [math.vec2(254.0, 375.0), math.vec2(654.0, 240.0), math.vec2(828.0, 170.0)]
+    v[i]
+}
+
+pub fn step(r: &mut Run, axis: f32, jump: bool, drop: bool) -> i32 {
+    let f = floors(r.tick)
+    let empty: [physics2d.Body; 0] = []
+    var cfg = platform.defaults()
+    cfg.speed = 290.0
+    cfg.jump = 580.0
+    platform.step(&mut r.player, &cfg, &empty, &f, axis, jump, drop, 1.0 / 60.0)
+    r.tick += 1
+    let p = r.player.pos
+    for i in 0..3 {
+        if p.dist_sq(token(i)) < 900.0 { r.collected |= 1 << (i as u32) }
+    }
+    if p.y > 580.0 { return -1 }
+    if r.collected == 7 && p.dist_sq(math.vec2(621.0, 105.0)) < 1200.0 { return 1 }
+    0
+}
+
+pub fn draw(g: &mut game.Game, r: &Run) {
+    game.draw_circle(g, 150.0, 157.0, 70.0, game.rgb(0x465882))
+    game.draw_circle(g, 173.0, 138.0, 61.0, game.rgb(0x131C35))
+    for i in 0..12 {
+        let x = i as f32 * 94.0
+        let peak = 284.0 + ((i * 73) % 147) as f32
+        game.draw_triangle(g, x - 155.0, 540.0, x, peak, x + 116.0, 540.0, game.rgb(0x24335A))
+    }
+    let f = floors(r.tick)
+    for i in 0..f.len() {
+        let a = f[i].left
+        let b = f[i].right
+        game.draw_line(g, a.x, a.y + 7.0, b.x, b.y + 7.0, 14.0, game.rgb(0x354A72))
+        let color = if i == 2 { game.rgb(0xFFBB65) } else { game.rgb(0x78E5BF) }
+        game.draw_line(g, a.x, a.y, b.x, b.y, 4.0, color)
+        if i == 2 {
+            for j in 0..8 {
+                let x = a.x + (j as f32) * 15.0
+                game.draw_line(g, x, a.y + 12.0, x + 7.0, a.y + 5.0, 2.0, color)
+            }
+        }
+    }
+    for i in 0..3 {
+        let p = token(i)
+        if r.collected & (1 << (i as u32)) == 0 {
+            game.draw_poly(g, p.x, p.y, 4, 10.0, 0.0, game.rgb(0xFFE593))
+        }
+    }
+    game.draw_line(g, 621.0, 128.0, 621.0, 78.0, 3.0, game.rgb(0xABBCD9))
+    game.draw_triangle(g, 621.0, 78.0, 649.0, 88.0, 621.0, 98.0, game.rgb(if r.collected == 7 { 0x7EF9A6 } else { 0xF57C82 }))
+    let p = r.player.pos
+    game.draw_rect(g, p.x - 11.0, p.y - 16.0, 22.0, 32.0, game.rgb(0xFFF1DC))
+    game.draw_rect(g, p.x - 8.0, p.y - 11.0, 16.0, 7.0, game.rgb(0x273953))
+    game.draw_text(g, "ASCENT    Take all 3 stars to the pennant    Jump / Down to drop", 28.0, 24.0, 18.0, game.rgb(0xDEEAFF))
+}
+
+// A complete traversal using the same fixed-step inputs as a player.
+pub fn verify() {
+    var r = new()
+    var stage: usize = 0
+    let takeoff: [f32; 5] = [155.0, 318.0, 480.0, 715.0, 800.0]
+    for _ in 0..600 {
+        let x = r.player.pos.x
+        var dir: f32 = if stage == 5 { -1.0 } else { 1.0 }
+        if stage == 1 && x > 255.0 && !r.player.grounded { dir = 0.0 }
+        if stage == 2 && x > 479.0 && !r.player.grounded { dir = 0.0 }
+        if stage == 4 && x > 827.0 { dir = -1.0 }
+        let jump = stage < 5 && r.player.riding.unwrap_or(6) == stage && x >= takeoff[stage]
+        if jump {
+            stage += 1
+            if stage == 5 { dir = -1.0 }
+        }
+        let result = step(&mut r, dir, jump, false)
+        if result == 1 { return }
+        assert(result == 0)
+    }
+    assert(false)
+}

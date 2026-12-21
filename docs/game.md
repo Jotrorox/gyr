@@ -1,5 +1,20 @@
 # 2D game development
 
+## First game
+
+```sh
+gyr new orbit --template game2d
+cd orbit
+gyr run --watch
+gyr build --release --bundle
+```
+
+Move the circle with Left and Right. Escape quits. Source edits restart the
+process under `--watch`. Use the live asset APIs below to keep a running world
+intact while editing content. For a full example run `gyr run examples/relay`
+from the repository root. See [Night Relay](../examples/relay/README.md) for
+controls and automated gameplay checks.
+
 Add `game = { lib = "game" }` under `[deps]`. Add `audio = { lib = "audio" }` for playback. The [game loop](stdlib.md#libgame) owns the current renderer, input and frame clock. The following modules keep their state in values owned by the application. This lets a simulation test run without a window or GPU.
 
 ## Input and fixed steps
@@ -28,6 +43,34 @@ for _ in 0..game.fixed_steps(&mut g) {
 
 Sample once per render frame. `pressed`, `down`, `released` and `value` describe that frame. Keyboard and mouse taps that begin and end in the same frame set both edge flags and leave `down` false. The underlying polling API keeps its original semantics. `consume` takes one stored press, even after frames with zero simulation steps. Multiple presses before a consume coalesce. Call `discard_pending` when switching input contexts. `unbind` clears one slot, its bindings and pending press. The [Arena example](../examples/arena/src/main.gyr) uses keyboard, mouse and controller bindings together.
 
+### Input profiles, replay and simulation time
+
+`actions.rebind_key` replaces the first keyboard binding of an action while
+preserving mouse and controller mappings. `actions.bind_menu` installs a
+confirm/cancel pair for a controller with the SouthConfirm or EastConfirm
+profile. Call `win.set_rumble(index, low, high)` with u16 motor strengths.
+Stop with two zeroes when feedback ends, on pause and before closing.
+SDL on Linux limits a request to 60 seconds. Windows uses XInput.
+macOS and embedded backends currently return false.
+
+Call `clock.pause`, `clock.set_rate` and `clock.single_step` on `&mut g.clock`.
+They affect fixed simulation ticks only. A paused single step is consumed
+once. The simulation rate is clamped to 0–16. Use pause for a true stop.
+FPS and wall time remain available. `game.debug.controls(&mut g)` handles
+F6 to pause, F7 to step and F8 to cycle speed. Call after begin. Use
+`debug.pick` inside the world camera and `debug.inspector` in screen space
+to inspect a selected collider. The selection is a slice index, so clear
+it when changing worlds or reordering bodies.
+
+Use one `game.replay.capture(&mut controls)` per simulation tick to take
+all 64 analog action values plus held and buffered press masks. This
+consumes the pending presses. Drive both live and recorded simulations
+with these frames. Create a tape with `replay.new()`, assign its initial
+RNG seed, then call `replay.record(&mut tape, frame, limit)`. A full tape
+returns false. Reset the world and RNG, call `rewind`, and read `next`
+until it returns None. This is in-memory action replay. Include external
+events and pointer coordinates separately if they affect the simulation.
+
 ## Scenes
 
 `game.scene.new(id)` starts with one active scene. Request a `Command.Push(id)` to pause it and open another scene, or `Pop` to resume it. `Replace(id)` changes just the top scene, and `Restart` resets its elapsed time. The stack holds 16 layers. Requests return false for overflow, a pop of the root or a second pending command. Each `scene.step(&mut stack, dt)` commits the pending command, advances only the new top's time and returns the command for application-specific setup and cleanup. Draw `scene.layers(&stack)` back to front.
@@ -45,12 +88,48 @@ let _ = assets.release(&mut cache, id)
 
 The cache holds up to 1024 entries and starts with a 64 MiB limit on key and data bytes. Set an application limit with `set_budget`. The final `release` compacts the byte store and invalidates the handle. Always reacquire slices with `get` after a mutation. Keep the texture until its draws have completed, then call `texture.release_texture()`. The same byte cache supports `audio.load_wav_bytes` and `codec.load_bytes`. Audio clip handles have their own `audio.unload` lifetime.
 
+### Live files and sprite packing
+
+Poll at a modest interval before drawing, with a reusable
+`[u8; >..<]` scratch array. `assets.poll(&cache, handle, &mut scratch)`
+reads the path used as the key and reports a byte change. Decode first,
+then call `assets.replace` on success. A changed size can move other
+slices, but handles remain valid. Missing files and budget failures
+leave the published version alone. To watch a file that has yet to
+appear, add the path with empty initial data. To track the inputs of a
+derived resource, call `assets.track` on a set from `assets.dependencies()`
+for each handle at build time. `assets.dirty` detects edits and release.
+Reset the set before rebuilding if its dependency list changed.
+
+- `game.live.texture` decodes and uploads a same-sized RGBA8 replacement.
+  Resize by creating a new texture and retiring the old one.
+- `game.live.tiles` reads Tiled or LDtk JSON into a caller-provided node
+  tape, validates the requested layer and replaces the tile IDs. Use
+  the returned map dimensions only on a successful change.
+- [Arena](../examples/arena/src/main.gyr) checks `assets/sheet.png`
+  (128 × 64) and `assets/shot.wav` every 30 frames. Its generated art
+  and audio remain usable when no overrides are installed.
+- [Shader reload](graphics.md) uses emitted shader files and
+  `sh.reload(path)`. The [plasma example](../examples/plasma/src/main.gyr)
+  shows the polling order. Use `tools/watch-shaders.sh PROJECT OUT`.
+
+Pack RGBA sprites with one duplicated texel around each region. Output
+is a 2048 × 2048 PNG and a JSON array of `[x,y,width,height]` entries in
+argument order. The command fails if the page fills. After parsing the
+JSON, call `game.atlas.regions(root, 2048, 2048, &mut regions)` and
+pass the resulting regions to `gfx.draw_region`. Invalid rectangles
+leave the previously loaded regions untouched.
+
+```sh
+gyr run lib/game/atlas -- sheet.png regions.json hero.png gem.png
+```
+
 ## Map files
 
 Parse JSON with `encoding.json.parse` into a caller-provided node tape. Both `game.maps` importers write row-major IDs into a supplied `&mut [u16]` and return a `game.sprite.Tilemap`. Give the result and the used prefix of the array to `game.draw_tilemap`. ID zero means empty and positive ID n means sheet frame n − 1. Invalid input leaves the tile array untouched.
 
-- `maps.tiled(root, layer_index, tileset_index, &mut tiles)` reads a finite orthogonal JSON tile layer with uncompressed integer data. Indices start at zero. The selected tileset's first global ID maps to one. The layer must use only this tileset. Flips, rotations, compressed data and infinite maps are unsupported.
-- `maps.ldtk(level, layer_index, &mut tiles)` accepts a level from `root.get("levels").at(i)` or an external level document. It reads Tiles, AutoLayer or IntGrid data. Tiles must be grid aligned, unique per cell and unflipped. IntGrid values are copied directly so a caller can use them for terrain logic.
+- `maps.tiled(root, layer_index, tileset_index, &mut tiles)` reads a finite orthogonal JSON tile layer with uncompressed integer data. Indices start at zero. The selected tileset's first global ID maps to one. The layer must use only this tileset. This entry point rejects infinite maps. Use `maps.tiled_chunk(root, layer, index, tileset, &mut tiles)` to load a single chunk of an infinite map. Its x and y are signed cell coordinates. Flips, rotations and compressed data are unsupported.
+- `maps.ldtk(level, layer_index, &mut tiles)` accepts a level from `root.get("levels").at(i)` or an external level document. It reads Tiles, AutoLayer or IntGrid data. Tiles must be grid aligned, unique per cell and unflipped. IntGrid values are copied directly so a caller can use them for terrain logic. Use `maps.ldtk_entities(level, layer, &mut spawns)` for the defUid and local pixel coordinates of entity instances.
 - Placement and tileset textures belong to the caller. Supply layer offsets to `draw_tilemap`.
 
 ## Simulation and particles
@@ -58,6 +137,79 @@ Parse JSON with `encoding.json.parse` into a caller-provided node tape. Both `ga
 Use a small fixed timestep with `game.physics2d.step(&mut bodies, gravity, dt, &mut hits)`. A body has a centre, linear velocity and either a circle radius or box half-extents in world units. Supply positive dimensions and positive mass for moving bodies. Zero mass creates a static collider. The step integrates velocity and position, sorts bounds along x, checks overlapping candidates, and resolves penetration and impulses with restitution (`bounce`) and friction. Each hit contains two indices and the contact before correction. Its normal points from the first body to the second. Group and mask bits must match in both directions. Set `sensor` for overlap events without response. This discrete, single-pass solver supports translation only. Fast bodies can cross thin walls in one step. Subdivide such steps and collect hits after each one.
 
 `game.particles.emitter(seed)` provides deterministic speed, lifetime, spread, radius and colour controls. Set `origin`, `gravity` and `rate` as needed. Angles are in radians and durations are in seconds. Use a growing `[particles.Particle; >..<]` array with `particles.emit(&mut e, &mut ps, dt, limit)` for continuous emission or `burst(&mut e, &mut ps, count, limit)` for an explosion. Each call returns how many fit under the shared limit. `particles.step(&mut ps, dt)` integrates motion and removes expired particles in order. `game.draw_particles(&mut g, &ps)` draws their interpolated circles with the current blend and camera.
+
+### Sweeps, platforms and angular dynamics
+
+Use `physics2d.overlaps` for current contacts. `raycast` and `cast` return
+the nearest impact along a displacement, with a fraction in 0–1, the
+moving centre at contact and the outward surface normal. Rays include
+sensors. Shape casts exclude them by default. Keep the mover out of the
+target slice. `advance` performs continuous translation against static
+circles and boxes with up to four impacts per tick. Apply gravity before
+calling it. For many discrete bodies, reuse a `physics2d.workspace()`
+and call `integrate` to avoid rebuilding scratch storage each step.
+
+`game.platform` uses positive y down, solid colliders and one-way floor
+segments. Give `step` horizontal input in −1…1, a jump press and a
+drop-through flag. The feet use a centre probe on sloped surfaces.
+Pass moving floors at their start-of-tick positions, keeping their indices
+stable. The controller applies their velocity and supports buffered jumps
+and a short grace period after leaving a ledge. See
+[Ascent](../examples/relay/src/ascent/ascent.gyr).
+
+`game.rigid` simulates rotating polygons. Supply mass, inertia and
+strictly convex local vertices in winding order, at most 16 per fixture.
+Attach multiple fixtures to the same body index for compound shapes.
+Zero mass fixes a body and zero inertia locks rotation. Apply impulses
+at world points. Use `Distance(rest)`, `Spring(rest, stiffness, damping)`,
+`Hinge` or `Motor(rate, torque)` joints with local anchors. The motor
+controls relative angular speed. Add a hinge separately to lock position.
+Bodies sleep after half a second below the velocity threshold. Use
+`wake` after external pose changes. This solver uses a discrete sweep
+and a single contact point per pair. Substep fast rotations and stiff
+springs. Tall stacks and long constraint chains may drift.
+
+## Gameplay libraries
+
+| Module | Usage |
+| --- | --- |
+| `game.entity` | Spawn generation-checked IDs, index parallel component arrays by slot, and iterate the dense live slice. Removal swaps in the last ID. |
+| `game.spatial` | Configure a positive cell size and bucket count, clear and insert point IDs each tick, then query an exact circular neighbourhood with `nearby`. |
+| `game.navigation` | Four-neighbour A* returns a path including both endpoints. Reverse BFS writes a flow field of next cell indices and BLOCKED for unreachable cells. Grids are row-major u16 with zero open. |
+| `game.tween` | Use `new`, `step` and `retarget` for scalar animation. Choose Linear, QuadIn, QuadOut, Smooth, Sine or BackOut. |
+| `game.animation` | Transition between sprite states. Each step reports the previous and current frame, blend weight, loop count and one-shot completion. Use `crossings` for repeated timing cues, `sample` for eased bone keyframes, and `skeleton` to transform a parent-first rig into world space. |
+| `game.dialogue` | Validate a graph of nodes and choices. Gate choices on flags and grant flags on selection. Look up localized strings by ID with fallback. |
+| `game.save` | Atomically write and read a versioned payload up to 16 MiB. Check the version, length and checksum before replacing user data. The game defines the payload format and migrations. |
+
+## Rendering and effects
+
+`gfx.new` and `gfx.new_offscreen` default to 65,536 quads. Use
+`gfx.with_capacity` or `gfx.offscreen_with_capacity` to choose 1–1,048,576
+quads depending on available device memory. Both alternating buffers
+use the requested size. Query `gfx.capacity` and monitor dropped draws.
+
+Load `game.effects.composite` once. `effects.apply` takes the device,
+loaded shader, linear clamp sampler, source, auxiliary texture, output
+and effect. Keep output separate and the same size as the source.
+Use linear, premultiplied images. Grade takes RGB multipliers and saturation.
+Trail blends with the previous frame. Distort takes UV scales and reads
+the red and green channels of a displacement map. Glow adds another
+image. `effects.bloom` uses two extra scratch textures and a loaded
+`gfx.post.filter` for highlight extraction, separable blur and addition.
+
+`game.lighting.point` builds an effect with UV position, light height
+and radius in screen heights, intensity and ambient level. The auxiliary
+texture encodes XYZ normals in RGB and occlusion in alpha. The shader
+takes 15 shadow samples along the light ray. Thin occluders may be missed.
+See the [offscreen tests](../test/game/check/src/main.gyr).
+
+## Audio groups
+
+`audio.bus.play` groups clip voices. Adjust group volume with `set_gain`
+and call `crossfade` with progress 0–1 on two groups for an equal-power
+fade. `spatial(listener, source, radius)` gives attenuation and stereo pan.
+Apply them when playing a clip or when updating a moving voice. These
+groups run on the game thread and do not route the streamed PCM queue.
 
 ## Streaming audio
 
@@ -153,4 +305,67 @@ The chain applies soft saturation (drive 0–32), a one-pole low-pass filter (cu
 
 Press F3 in Arena to toggle collision shapes and a frame-time graph. For your own game, create `game.debug.monitor` once. Call `debug.bodies` inside the world camera, `debug.overlay` in screen space with a font set, and `debug.sample` after `game.end`. The 120-frame graph shows the most recent intervals up to 40 ms with a 60 Hz guide. Draw counts include flushed batches and the previous frame's overlay.
 
-Run `gyr run lib/game/bench` on a GPU host for two offscreen workloads with 32,768 moving sprites each. The benchmark warms up ten frames, averages sixty and reports CPU recording and GPU submission/wait times separately. It checks one draw with a single sprite sheet and 128 draws with two alternating sheets, with zero dropped quads in either case. Timings are descriptive. Run `gyr test lib/game/tests` and `gyr test lib/audio/tests` for deterministic simulation, codec and streaming tests.
+Run `gyr run lib/game/bench` to time 10,000 moving entities with a
+spatial hash and 1,000 circles in 500 colliding pairs. The GPU cases
+draw 32,768 sprites with one or 128 draws and 100,000 sprites in one
+draw. They check counts and drops on every frame, warm up ten frames
+and report means over sixty. CPU recording and submission including
+the GPU wait are separate. Use `gyr run examples/relay -- --bench` for
+a scripted 1080p game workload. These measurements exclude real display
+presentation and audio. Timings are descriptive, with no machine-specific
+CI threshold. Run `gyr test lib/game/tests` and `gyr test lib/audio/tests`
+for deterministic checks.
+
+### Reference measurements
+
+On an Apple M5 running macOS with Metal, the release build of Night
+Relay measured **0.292 ms median, 0.675 ms p99 and 0.846 ms maximum**
+over 1,200 scripted Swarm frames after 60 warm-up frames. The peak
+memory footprint reported by `/usr/bin/time -l` was 73.6 MB during
+that run. The benchmark includes simulation and offscreen rendering.
+Window presentation, input latency, audio and idle memory need separate
+measurements on the intended hardware.
+
+On the same machine the sprite benchmark averaged 1.87 ms to record
+100,000 small sprites and 1.41 ms to submit and wait. They shared a
+texture and used one draw. Larger sprites, more overdraw, texture
+changes and post-processing change this cost.
+
+The starter built to 266,912 bytes on macOS. Seven warm builds after
+changing the starting position took a median of 370 ms with the test
+suite idle and 597 ms with tests running. This times the compiler
+invocation through writing the executable. Watch polling, startup
+and loading the first frame add to iteration time.
+
+Reproduce the measurements from the repository root with a release
+compiler on your path. Choose a fresh output directory for each run.
+
+```sh
+gyr run lib/game/bench
+gyr build --release --bundle examples/relay -o relay-bench
+/usr/bin/time -l ./relay-bench/game --bench
+gyr new orbit --template game2d
+gyr build orbit -o orbit/game
+# Change x in orbit/src/main.gyr before each timed rebuild.
+time gyr build orbit -o orbit/game
+```
+
+## Desktop releases
+
+`gyr build --release` selects the desktop speed optimizations. Add
+`--bundle` to write a new directory containing `game` (Windows uses
+`game.exe`) and a copy of the project's optional `assets/` tree.
+Use `-o DIR` to set the output directory. The default adds `.dist` to
+the executable name. Start the game with that directory as its working
+directory for relative asset paths. The copier supports regular files
+and directories up to 32 levels deep. It refuses existing outputs and
+symbolic links. A failed copy may leave a partial directory.
+
+```sh
+GYR=build-sh/gyr tools/game-release.sh examples/relay build-relay
+```
+
+This creates a directory and tar.gz for each supported desktop host.
+Pass explicit host names after the output directory for a subset.
+[Desktop prerequisites](desktop.md) still apply. For macOS application
+bundles see [the packaging guide](toolchain.md#shipping-a-macos-program-as-an-application-bundle).

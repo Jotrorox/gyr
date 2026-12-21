@@ -1,0 +1,58 @@
+// Versioned save envelope. Never replace a live file with a partial write.
+use bytes
+use math.crc32
+use os.file
+use str
+
+pub enum Error { Io, Corrupt, Version, Limit }
+pub const MAX_BYTES: usize = 16 * 1024 * 1024
+const HEADER: usize = 16
+
+pub fn encode(version: u32, data: &[u8], out: &mut [u8; >..<]) -> Result<(), Error> {
+    if data.len() > MAX_BYTES { return Err(Error.Limit) }
+    var head: [u8; 12] = [0; 12]
+    bytes.set_u32le(&mut head, 0, version)
+    bytes.set_u32le(&mut head, 4, data.len() as u32)
+    bytes.set_u32le(&mut head, 8, crc32.update(0, data))
+    out.clear()
+    out.extend("GYRS")
+    out.extend(&head)
+    out.extend(data)
+    Ok(())
+}
+
+pub fn decode(version: u32, data: &[u8]) -> Result<&[u8], Error> {
+    if data.len() < HEADER || !str.eq(&data[0..4], "GYRS") { return Err(Error.Corrupt) }
+    if data.len() - HEADER > MAX_BYTES { return Err(Error.Limit) }
+    let payload = &data[HEADER..data.len()]
+    if bytes.get_u32le(data, 8) as usize != payload.len() || bytes.get_u32le(data, 12) != crc32.update(0, payload) { return Err(Error.Corrupt) }
+    if bytes.get_u32le(data, 4) != version { return Err(Error.Version) }
+    Ok(payload)
+}
+
+pub fn write(path: &[u8], version: u32, data: &[u8]) -> Result<(), Error> {
+    var buf: [u8; >..<] = []
+    encode(version, data, &mut buf)?
+    if file.write_atomic(path, &buf).is_err() { return Err(Error.Io) }
+    Ok(())
+}
+
+pub fn read(path: &[u8], version: u32, out: &mut [u8; >..<]) -> Result<(), Error> {
+    var f = match file.open(path) { Ok(v) => v, Err(_) => return Err(Error.Io) }
+    var data: [u8; >..] = []
+    var page: [u8; 4096] = [0; 4096]
+    loop {
+        let n = match file.read(&mut f, &mut page) {
+            Ok(n) => n,
+            Err(_) => { let _ = file.close(f); return Err(Error.Io) }
+        }
+        if n == 0 { break }
+        if data.len() + n > HEADER + MAX_BYTES { let _ = file.close(f); return Err(Error.Limit) }
+        data.extend(&page[0..n])
+    }
+    let _ = file.close(f)
+    let payload = decode(version, &data)?
+    out.clear()
+    out.extend(payload)
+    Ok(())
+}

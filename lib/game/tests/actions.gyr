@@ -83,3 +83,19 @@ fn bounded_bindings_and_scene_stack() {
     let _ = scene.step(&mut s, 0.125)
     assert(scene.top(&s).id == 8 && scene.depth(&s) == scene.DEPTH_MAX)
 }
+
+#[test]
+fn rebind_preserves_controller_and_menu_profile() {
+    var m = actions.new()
+    var i = input.new(100, 100, 1.0)
+    assert(actions.bind_key(&mut m, 0, Key.Space))
+    assert(actions.bind_menu(&mut m, 0, 0, 1, actions.Profile.EastConfirm))
+    assert(actions.rebind_key(&mut m, 0, Key.Return))
+    input.feed(&mut i, Event.KeyDown { key: Key.Space, mods: win.NO_MODS, repeat: false })
+    actions.update(&mut m, &i)
+    assert(!actions.down(&m, 0))
+    input.set_gamepad(&mut i, 0, win.GamepadState { connected: true, buttons: win.gamepad_button_bit(win.GamepadButton.East), axes: [0.0; 6] })
+    actions.update(&mut m, &i)
+    assert(actions.down(&m, 0) && !actions.down(&m, 1))
+    assert(!win.set_rumble(win.GAMEPADS_MAX, 0, 0))
+}

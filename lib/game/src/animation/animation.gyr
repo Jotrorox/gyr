@@ -1,0 +1,101 @@
+// Blended sprite states and parent-first 2D bone poses.
+use game.sprite
+use game.tween
+use math
+use math.vec2.Vec2
+
+pub struct Player {
+    pub state: u32,
+    pub clip: sprite.Anim,
+    pub previous: sprite.Anim,
+    fade: tween.Tween,
+}
+pub struct Sample {
+    pub frame: u32,
+    pub previous: u32,
+    pub weight: f32,
+    pub finished: bool,
+    pub loops: u32,
+    start: f32,
+    end: f32,
+    duration: f32,
+}
+
+pub fn new(state: u32, clip: sprite.Anim) -> Player {
+    Player { state: state, clip: clip, previous: clip, fade: tween.new(1.0, 1.0, 0.0, tween.Ease.Smooth) }
+}
+
+pub fn transition(p: &mut Player, state: u32, clip: sprite.Anim, seconds: f32) {
+    if p.state == state { return }
+    p.state = state
+    p.previous = p.clip
+    p.clip = clip
+    sprite.reset(&mut p.clip)
+    p.fade = tween.new(0.0, 1.0, seconds, tween.Ease.Smooth)
+}
+
+pub fn step(p: &mut Player, dt: f32) -> Sample {
+    let start = p.clip.elapsed
+    let playing = p.clip.playing
+    let loops = if playing && p.clip.looping {
+        ((p.clip.elapsed + dt.max(0.0)) / (p.clip.count as f32 / p.clip.fps)).floor() as u32
+    } else { 0 }
+    sprite.tick(&mut p.clip, dt)
+    sprite.tick(&mut p.previous, dt)
+    Sample { start: start, end: p.clip.elapsed, duration: p.clip.count as f32 / p.clip.fps, frame: sprite.frame(&p.clip), previous: sprite.frame(&p.previous), weight: tween.step(&mut p.fade, dt), finished: playing && sprite.done(&p.clip), loops: loops }
+}
+
+pub struct Pose { pub pos: Vec2, pub angle: f32 }
+pub struct Bone { pub parent: Option<usize>, pub local: Pose }
+
+pub fn blend(a: Pose, b: Pose, weight: f32) -> Pose {
+    let t = weight.max(0.0).min(1.0)
+    let d = b.angle - a.angle
+    Pose { pos: a.pos.lerp(b.pos, t), angle: a.angle + math.atan2(math.sin(d), math.cos(d)) * t }
+}
+
+pub fn skeleton(bones: &[Bone], out: &mut [Pose]) -> bool {
+    if out.len() < bones.len() { return false }
+    for i in 0..bones.len() {
+        if let Some(parent) = bones[i].parent { if parent >= i { return false } }
+    }
+    for i in 0..bones.len() {
+        let local = bones[i].local
+        out[i] = if let Some(k) = bones[i].parent {
+            let p = out[k]
+            Pose { pos: p.pos.add(local.pos.rotate(p.angle)), angle: p.angle + local.angle }
+        } else { local }
+    }
+    true
+}
+
+// A local-space track for one bone. Require strictly increasing times.
+// Validate separately so a malformed final key never produces a partial pose.
+pub struct Keyframe { pub time: f32, pub pose: Pose, pub ease: tween.Ease }
+pub fn sample(keys: &[Keyframe], time: f32) -> Option<Pose> {
+    if keys.len() == 0 { return None }
+    for i in 1..keys.len() {
+        if !(keys[i].time > keys[i - 1].time) { return None }
+    }
+    if time <= keys[0].time { return Some(keys[0].pose) }
+    for i in 1..keys.len() {
+        let b = keys[i]
+        if time <= b.time {
+            let a = keys[i - 1]
+            let t = (time - a.time) / (b.time - a.time)
+            return Some(blend(a.pose, b.pose, tween.curve(a.ease, t)))
+        }
+    }
+    Some(keys[keys.len() - 1].pose)
+}
+
+// Count crossings in (old, new], including multiple wraps. This avoids
+// losing footsteps or other cues when a render skips a sprite frame.
+pub fn crossings(s: Sample, marker: f32) -> u32 {
+    if !(marker >= 0.0 && marker < s.duration) { return 0 }
+    if s.loops == 0 { return if marker > s.start && marker <= s.end { 1 } else { 0 } }
+    var n = s.loops - 1
+    if marker > s.start { n += 1 }
+    if marker <= s.end { n += 1 }
+    n
+}

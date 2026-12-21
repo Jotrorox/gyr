@@ -1,0 +1,133 @@
+// The keeper, a locked gate and two pieces of the signal lens.
+use game
+use game.dialogue
+use game.navigation
+use math
+use math.vec2.Vec2
+
+const W: usize = 17
+const H: usize = 9
+const KEEPER: usize = 37
+const GATE: usize = 32
+const RUBY: usize = 120
+const JADE: usize = 98
+const START: usize = 70
+const NODES: [dialogue.Node; 2] = [
+    dialogue.Node { text: 0, first: 0, count: 2 },
+    dialogue.Node { text: 3, first: 2, count: 1 },
+]
+const CHOICES: [dialogue.Choice; 3] = [
+    dialogue.Choice { text: 1, next: Some(1), requires: 0, grants: 1 },
+    dialogue.Choice { text: 2, next: None, requires: 0, grants: 0 },
+    dialogue.Choice { text: 4, next: None, requires: 0, grants: 0 },
+]
+pub struct Run {
+    pub grid: [u16; W * H],
+    pub cell: usize,
+    pub inventory: u32,
+    pub talk: dialogue.Conversation,
+    delay: usize,
+    selection: usize,
+}
+pub fn new() -> Run {
+    var r = Run { grid: [0; W * H], cell: START, inventory: 0, talk: dialogue.Conversation { node: None, flags: 0 }, delay: 0, selection: 0 }
+    for i in 0..W * H {
+        let x = i % W
+        let y = i / W
+        if x == 0 || y == 0 || x == W - 1 || y == H - 1 || (x == 5 && y < 6) || (x == 10 && y > 2) || (x == 13 && y < 5) { r.grid[i] = 1 }
+    }
+    r
+}
+fn destination(r: &Run) -> usize {
+    if r.talk.flags == 0 { return KEEPER }
+    if r.inventory & 1 == 0 { return RUBY }
+    if r.inventory & 2 == 0 { return JADE }
+    GATE
+}
+pub fn step(r: &mut Run, dir: Vec2, action: bool) -> i32 {
+    if r.delay > 0 { r.delay -= 1 }
+    if let Some(k) = r.talk.node {
+        if NODES[k].count > 1 && dir.x != 0.0 { r.selection = if dir.x < 0.0 { 0 } else { 1 } }
+        if action {
+            let _ = dialogue.choose(&mut r.talk, &NODES, &CHOICES, r.selection)
+            r.selection = 0
+            r.delay = 8
+        }
+        return 0
+    }
+    if r.delay == 0 && dir.len_sq() > 0.01 {
+        let next = if dir.x.abs() > dir.y.abs() {
+            if dir.x < 0.0 { r.cell - 1 } else { r.cell + 1 }
+        } else { if dir.y < 0.0 { r.cell - W } else { r.cell + W } }
+        if r.grid[next] == 0 { r.cell = next }
+        r.delay = 8
+    }
+    if r.cell == KEEPER && action { r.talk.node = Some(0) }
+    if r.talk.flags != 0 {
+        if r.cell == RUBY { r.inventory |= 1 }
+        if r.cell == JADE { r.inventory |= 2 }
+        if r.cell == GATE && r.inventory == 3 { return 1 }
+    }
+    0
+}
+fn centre(i: usize) -> Vec2 {
+    math.vec2(96.0 + ((i % W) as f32) * 48.0, 72.0 + ((i / W) as f32) * 48.0)
+}
+pub fn draw(g: &mut game.Game, r: &Run, hints: bool) {
+    for k in 0..W * H {
+        let p = centre(k)
+        let wall = r.grid[k] != 0
+        game.draw_rect(g, p.x - 23.0, p.y - 23.0, 46.0, 46.0, game.rgb(if wall { 0x233850 } else { 0x224849 }))
+        if wall {
+            game.draw_triangle(g, p.x - 15.0, p.y + 13.0, p.x, p.y - 16.0, p.x + 15.0, p.y + 13.0, game.rgb(0x39716A))
+        }
+    }
+    if hints {
+        var route: [usize; >..<] = []
+        let _ = navigation.path(&r.grid, W, r.cell, destination(r), &mut route)
+        for k in &route {
+            let p = centre(k)
+            game.draw_circle(g, p.x, p.y, 3.0, game.rgb(0xAADBBC))
+        }
+    }
+    let gate = centre(GATE)
+    game.draw_rect_lines(g, gate.x - 15.0, gate.y - 18.0, 30.0, 36.0, 4.0, game.rgb(if r.inventory == 3 { 0x76FFAA } else { 0xFDA866 }))
+    let elder = centre(KEEPER)
+    game.draw_poly(g, elder.x, elder.y, 6, 16.0, 0.0, game.rgb(0xFFF397))
+    if r.inventory & 1 == 0 { game.draw_poly(g, centre(RUBY).x, centre(RUBY).y, 4, 10.0, 0.0, game.rgb(0xFF6983)) }
+    if r.inventory & 2 == 0 { game.draw_poly(g, centre(JADE).x, centre(JADE).y, 4, 10.0, 0.0, game.rgb(0x5FF8C7)) }
+    let player = centre(r.cell)
+    game.draw_circle(g, player.x, player.y, 11.0, game.rgb(0xE2ECFF))
+    game.draw_circle(g, player.x + 3.0, player.y - 2.0, 4.0, game.rgb(0x172836))
+    let words: [&[u8]; 5] = ["Keeper: Will you mend the signal?", "Accept", "Later", "Bring the red and green shards to the eastern gate.", "Continue"]
+    if let Some(k) = r.talk.node {
+        let n = NODES[k]
+        game.draw_text(g, words[n.text], 72.0, 488.0, 17.0, game.rgb(0xFFF397))
+        for i in 0..n.count {
+            game.draw_text(g, words[CHOICES[n.first + i].text], 642.0 + (i as f32) * 120.0, 488.0, 18.0, game.rgb(if i == r.selection { 0x69FBCD } else { 0x788AA7 }))
+        }
+    } else {
+        let goal = if r.talk.flags == 0 { "Stand on the yellow keeper and press Action" } else if r.inventory == 3 { "Both shards found! Reach the gate." } else { "Collect both shards and reach the gate." }
+        game.draw_text(g, goal, 72.0, 488.0, 18.0, game.rgb(0xDEEAFF))
+    }
+    game.draw_text(g, "VALE     The broken signal", 72.0, 16.0, 18.0, game.rgb(0xDEEAFF))
+}
+
+pub fn verify() {
+    var r = new()
+    var path: [usize; >..<] = []
+    for j in 0..4 {
+        assert(navigation.path(&r.grid, W, r.cell, destination(&r), &mut path))
+        for i in 1..path.len() {
+            let d = centre(path[i]).sub(centre(r.cell))
+            r.delay = 0
+            let result = step(&mut r, d.norm(), false)
+            assert(r.cell == path[i])
+            if j == 3 && i + 1 == path.len() { assert(result == 1) }
+        }
+        if j == 0 {
+            for _ in 0..3 { let _ = step(&mut r, math.vec2(0.0, 0.0), true) }
+        }
+    }
+    assert(r.inventory == 3 && r.cell == GATE)
+}

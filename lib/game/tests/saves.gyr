@@ -1,0 +1,21 @@
+use game.save
+use os.temp
+use os.file
+use str
+
+#[test]
+fn saves_are_atomic_and_validate_before_replace() {
+    var path: [u8; >..] = []
+    let f = temp.create_file("gyr-save-", &mut path).unwrap()
+    file.close(f).unwrap()
+    save.write(&path, 3, "level").unwrap()
+    var out: [u8; >..<] = []
+    save.read(&path, 3, &mut out).unwrap()
+    assert(save.read(&path, 2, &mut out).is_err())
+    assert(str.eq(&out, "level"))
+    file.remove(&path).unwrap()
+    save.encode(4, "test", &mut out).unwrap()
+    out[16] = 0
+    assert(save.decode(4, &out).is_err())
+    assert(save.decode(4, "bad").is_err())
+}

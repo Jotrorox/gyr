@@ -1,0 +1,47 @@
+// Call between frames. The texture must have the original dimensions,
+// RGBA8 format and belong to this device. Upload is ordered on the GPU.
+use game.assets
+use game.maps
+use game.sprite
+use gpu
+use img
+use encoding.json
+
+pub enum Error { Source, Image, Size, Map }
+
+pub fn texture(dev: &mut gpu.Gpu, tex: &gpu.Texture, cache: &mut assets.Cache, id: assets.Handle, scratch: &mut [u8; >..<]) -> Result<bool, Error> {
+    match assets.poll(cache, id, scratch) {
+        Ok(false) => return Ok(false),
+        Err(_) => return Err(Error.Source),
+        Ok(true) => {}
+    }
+    var pixels: [u8; >..] = []
+    let info = match img.decode(scratch, &mut pixels) {
+        Ok(v) => img.orient(v, &mut pixels),
+        Err(_) => return Err(Error.Image),
+    }
+    let raw = gpu.raw_texture(tex)
+    // raw_texture reports MTLPixelFormatRGBA8Unorm on Metal, VK_FORMAT_R8G8B8A8_UNORM elsewhere.
+    let rgba: u32 = if gpu.engine() == gpu.ENGINE_MSL { 70 } else { 37 }
+    if raw.width != info.width || raw.height != info.height || raw.format != rgba { return Err(Error.Size) }
+    if assets.replace(cache, id, scratch).is_err() { return Err(Error.Source) }
+    gpu.upload_region(tex, dev, 0, 0, info.width, info.height, &pixels)
+    Ok(true)
+}
+
+pub enum Layer { Tiled(usize, usize), Ldtk(usize) }
+pub fn tiles(cache: &mut assets.Cache, id: assets.Handle, scratch: &mut [u8; >..<], tape: &mut [json.Node], layer: Layer, out: &mut [u16]) -> Result<Option<sprite.Tilemap>, Error> {
+    match assets.poll(cache, id, scratch) {
+        Ok(false) => return Ok(None),
+        Err(_) => return Err(Error.Source),
+        Ok(true) => {}
+    }
+    let root = match json.parse(scratch, tape) { Ok(v) => v, Err(_) => return Err(Error.Map) }
+    let parsed = match layer {
+        Layer.Tiled(k, set) => maps.tiled(root, k, set, out),
+        Layer.Ldtk(k) => maps.ldtk(root, k, out),
+    }
+    let m = match parsed { Ok(v) => v, Err(_) => return Err(Error.Map) }
+    if assets.replace(cache, id, scratch).is_err() { return Err(Error.Source) }
+    Ok(Some(m))
+}

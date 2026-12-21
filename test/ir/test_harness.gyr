@@ -15,3 +15,6 @@ pub fn harness() {
     }
     test.pass()
 }
+
+// A suite with more than 256 tests uses the full-width selector.
+pub fn wide_selector() -> u32 { test.begin_wide() }

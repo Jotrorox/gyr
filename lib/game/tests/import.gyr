@@ -1,3 +1,4 @@
+use game.atlas
 use game.assets
 use game.maps as tilemap
 use encoding.json
@@ -73,4 +74,55 @@ fn ldtk_int_grid_and_unsupported_tiles_are_atomic() {
     assert(out[0] == 3 && out[1] == 4)
     assert(tilemap.ldtk(level, 1, &mut out).is_err())
     assert(out[0] == 3 && out[1] == 4)
+}
+
+#[test]
+fn refresh_keeps_handles_and_relocates_neighbours() {
+    var path: [u8; >..] = []
+    var f = temp.create_file("gyr-live-", &mut path).unwrap()
+    file.write(&mut f, "old").unwrap()
+    file.close(f).unwrap()
+    var c = assets.new()
+    let h = assets.load(&mut c, &path).unwrap()
+    let b = assets.add(&mut c, "b", "keep").unwrap()
+    var data: [u8; >..<] = []
+    assert(!assets.poll(&c, h, &mut data).unwrap())
+    file.write_atomic(&path, "replacement").unwrap()
+    assert(assets.poll(&c, h, &mut data).unwrap())
+    assert(str.eq(assets.get(&c, h).unwrap(), "old"))
+    assets.replace(&mut c, h, &data).unwrap()
+    assert(str.eq(assets.get(&c, b).unwrap(), "keep"))
+    assert(!assets.poll(&c, h, &mut data).unwrap())
+    assets.replace(&mut c, h, "x").unwrap()
+    assert(assets.set_budget(&mut c, assets.used(&c)))
+    assert(assets.replace(&mut c, h, "overflow").is_err())
+    assert(assets.revision(&c, h) == 3 && str.eq(assets.get(&c, b).unwrap(), "keep"))
+    file.remove(&path).unwrap()
+    assert(assets.poll(&c, h, &mut data).is_err())
+    assert(assets.release(&mut c, h) && assets.revision(&c, h) == 0)
+}
+
+#[test]
+fn negative_chunks_and_entity_coordinates() {
+    var tape = [json.NODE; 72]
+    let t = json.parse("{\"orientation\":\"orthogonal\",\"infinite\":true,\"tilewidth\":8,\"tileheight\":8,\"tilesets\":[{\"firstgid\":4}],\"layers\":[{\"type\":\"tilelayer\",\"chunks\":[{\"width\":2,\"height\":1,\"x\":-2,\"y\":3,\"data\":[4,0]}]}]}", &mut tape).unwrap()
+    var ids: [u16; 2] = [9; 2]
+    let c = tilemap.tiled_chunk(t, 0, 0, 0, &mut ids).unwrap()
+    assert(c.x == -2 && c.y == 3 && ids[0] == 1 && ids[1] == 0)
+    assert(tilemap.tiled_chunk(t, 0, 1, 0, &mut ids).is_err())
+    let l = json.parse("{\"layerInstances\":[{\"__type\":\"Entities\",\"entityInstances\":[{\"defUid\":23,\"px\":[4,8]}]}]}", &mut tape).unwrap()
+    var spawns: [tilemap.Spawn; >..<] = []
+    tilemap.ldtk_entities(l, 0, &mut spawns).unwrap()
+    assert(spawns.len() == 1 && spawns[0].kind == 23 && spawns[0].pos.1 == 8)
+}
+
+#[test]
+fn atlas_rejects_out_of_bounds_without_replacing_regions() {
+    var tape = [json.NODE; 64]
+    let good = json.parse("[[1,1,1,1],[4,1,1,1]]", &mut tape).unwrap()
+    var rs: [atlas.Region; >..<] = []
+    assert(atlas.regions(good, 8, 8, &mut rs))
+    assert(rs.len() == 2 && rs[1].x == 4)
+    let bad = json.parse("[[0,0,2,2],[4,1,6,1]]", &mut tape).unwrap()
+    assert(!atlas.regions(bad, 8, 8, &mut rs) && rs.len() == 2 && rs[0].x == 1)
 }

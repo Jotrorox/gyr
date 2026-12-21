@@ -53,8 +53,8 @@ AT-SPI and Windows UI Automation adapters remain to be implemented.
 
 ## Tests
 
-`./test/run.sh desktop` cross-builds nine Windows applications, the
-Win32 smoke program and Linux window and workspace programs for x86-64 and
+`./test/run.sh desktop` cross-builds ten Windows applications, the
+Win32 smoke program and Linux window, Relay and workspace programs for x86-64 and
 AArch64. This requires no display. `gyr test std/win/tests --host native`
 checks shared input logic without opening a window. Linux runtime tests
 that call SDL, including the audio device test, require the SDL runtime.

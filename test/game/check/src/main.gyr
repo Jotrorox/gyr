@@ -15,12 +15,19 @@ use fmt
 use game
 use game.{Blend, Button, Camera2D, Color, Event, Key}
 use game.input
+use game.assets
+use game.live
+use os.file
+use os.temp
+use game.effects
+use game.lighting
 use game.sprite
 use game.particles
 use game.physics2d
 use game.debug as inspect
 use math
 use gfx
+use gfx.post
 use gfx.font
 use gfx.testfont
 use gpu
@@ -233,6 +240,42 @@ async fn main() -> u8 {
     fmt.println("game.check particle {} {} {} {} collider {} dropped {}", a, b, c, d, blue > 0, game.renderer(&mut g).dropped)
 
     game.close(g)
+    var path: [u8; >..] = []
+    var file_out = temp.create_file("gyr-texture-", &mut path).unwrap()
+    file.write(&mut file_out, &PNG_2X2).unwrap()
+    file.close(file_out).unwrap()
+    var cache = assets.new()
+    let sheet = assets.add(&mut cache, &path, "").unwrap()
+    var scratch: [u8; >..<] = []
+    assert(live.texture(&mut dev, &img_tex, &mut cache, sheet, &mut scratch).unwrap())
+    assert(!live.texture(&mut dev, &img_tex, &mut cache, sheet, &mut scratch).unwrap())
+    file.remove(&path).unwrap()
+    await gpu.submit(&mut dev)
+    let dst = gpu.texture(&dev, W, W, gpu.Format.U8x4).unwrap()
+    let smp = gpu.sampler(&dev, gpu.Filter.Linear, gpu.Wrap.Clamp).unwrap()
+    let fx = effects.composite.load(&mut dev)
+    let grade = effects.Effect.Grade(1.0, 1.0, 1.0, 1.0)
+    assert(!effects.apply(&mut dev, fx, &smp, &target, &target, &target, grade))
+    assert(effects.apply(&mut dev, fx, &smp, &target, &target, &dst, grade))
+    await gpu.submit(&mut dev)
+    gpu.read_texture(&dst, &mut dev, &mut bytes)
+    let (red, green, third, alpha) = px(&bytes, W, 16, 16)
+    assert(a == red && b == green && c == third && d == alpha)
+    let light = lighting.point(math.vec2(0.5, 0.5), 0.2, 1.0, 1.0, 0.0)
+    assert(effects.apply(&mut dev, fx, &smp, &target, &target, &dst, light))
+    await gpu.submit(&mut dev)
+    let blur = post.filter.load(&mut dev)
+    let bright = gpu.texture(&dev, W, W, gpu.Format.U8x4).unwrap()
+    let tmp = gpu.texture(&dev, W, W, gpu.Format.U8x4).unwrap()
+    assert(!effects.bloom(&mut dev, fx, blur, &smp, &target, &bright, &bright, &dst, 0.1, 1.0, 0.5))
+    assert(effects.bloom(&mut dev, fx, blur, &smp, &target, &bright, &tmp, &dst, 0.1, 1.0, 0.5))
+    await gpu.submit(&mut dev)
+    gpu.read_texture(&dst, &mut dev, &mut bytes)
+    assert(px(&bytes, W, 23, 16).0 > 0)
+    bright.release_texture()
+    tmp.release_texture()
+    dst.release_texture()
+    smp.release_sampler()
     img_tex.release_texture()
     half_tex.release_texture()
     target.release_texture()

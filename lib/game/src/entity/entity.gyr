@@ -1,0 +1,34 @@
+// Generation-checked IDs. Keep components in arrays indexed by id.slot.
+// The dense list visits only live slots. Removal swaps in the last ID.
+pub struct Id { pub slot: usize, generation: u64 }
+struct Slot { index: usize, generation: u64, live: bool }
+pub struct Pool {
+    slots: [Slot; >..],
+    dense: [Id; >..<],
+    free: [usize; >..<],
+}
+pub fn new() -> Pool { Pool { slots: [], dense: [], free: [] } }
+pub fn live(p: &Pool) -> &[Id] { &p.dense }
+pub fn spawn(p: &mut Pool) -> Id {
+    let i = p.free.pop().unwrap_or(p.slots.len())
+    if i == p.slots.len() { p.slots.push(Slot { index: 0, generation: 0, live: false }) }
+    let id = Id { slot: i, generation: p.slots[i].generation + 1 }
+    p.slots[i] = Slot { index: p.dense.len(), generation: id.generation, live: true }
+    p.dense.push(id)
+    id
+}
+pub fn alive(p: &Pool, id: Id) -> bool {
+    id.slot < p.slots.len() && p.slots[id.slot].live && p.slots[id.slot].generation == id.generation
+}
+pub fn remove(p: &mut Pool, id: Id) -> bool {
+    if !alive(p, id) { return false }
+    let i = p.slots[id.slot].index
+    let tail = p.dense.pop().unwrap()
+    if i < p.dense.len() {
+        p.dense[i] = tail
+        p.slots[tail.slot].index = i
+    }
+    p.slots[id.slot].live = false
+    p.free.push(id.slot)
+    true
+}

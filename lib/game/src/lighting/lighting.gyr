@@ -1,0 +1,7 @@
+// Normal RGB encodes a tangent-space normal in 0..1. Alpha encodes
+// occlusion. Light position uses UVs, radius/height use screen heights.
+use game.effects.Effect
+use math.vec2.Vec2
+pub fn point(uv: Vec2, height: f32, radius: f32, intensity: f32, ambient: f32) -> Effect {
+    Effect.Light(uv.x, uv.y, height, radius, intensity, ambient)
+}

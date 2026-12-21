@@ -114,3 +114,25 @@ pub fn consume(m: &mut Map, id: usize) -> bool {
 }
 
 pub fn discard_pending(m: &mut Map) { m.pending = 0 }
+
+// Change one keyboard binding without losing gamepad and mouse bindings.
+pub fn rebind_key(m: &mut Map, id: usize, k: Key) -> bool {
+    for i in 0..m.bindings.len() {
+        if m.bindings[i].id == id {
+            if let Source.Keyboard(_) = m.bindings[i].src {
+                m.bindings[i].src = Source.Keyboard(k)
+                m.pending = m.pending & ~bit(id)
+                return true
+            }
+        }
+    }
+    bind_key(m, id, k)
+}
+
+pub enum Profile { SouthConfirm, EastConfirm }
+pub fn bind_menu(m: &mut Map, pad: usize, confirm: usize, cancel: usize, profile: Profile) -> bool {
+    if pad >= win.GAMEPADS_MAX || confirm == cancel || confirm >= ACTIONS_MAX || cancel >= ACTIONS_MAX || m.bindings.len() + 2 > BINDINGS_MAX { return false }
+    let swap = match profile { Profile.SouthConfirm => false, Profile.EastConfirm => true }
+    bind_gamepad(m, confirm, pad, if swap { GamepadButton.East } else { GamepadButton.South }) &&
+        bind_gamepad(m, cancel, pad, if swap { GamepadButton.South } else { GamepadButton.East })
+}

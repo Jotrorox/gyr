@@ -1,0 +1,9 @@
+[package]
+name = "atlas"
+
+[target]
+host = "native"
+
+[deps]
+gfx = { path = "../../gfx" }
+img = { path = "../../img" }

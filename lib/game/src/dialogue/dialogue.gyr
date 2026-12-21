@@ -1,0 +1,38 @@
+// Text IDs index the chosen locale. Each node owns a range of choices.
+pub struct Node { pub text: usize, pub first: usize, pub count: usize }
+pub struct Choice { pub text: usize, pub next: Option<usize>, pub requires: u64, pub grants: u64 }
+pub struct Conversation { pub node: Option<usize>, pub flags: u64 }
+
+pub fn valid(nodes: &[Node], choices: &[Choice], strings: usize) -> bool {
+    for n in nodes {
+        if n.text >= strings || n.first > choices.len() || n.count > choices.len() - n.first { return false }
+    }
+    for c in choices {
+        if c.text >= strings { return false }
+        if let Some(i) = c.next { if i >= nodes.len() { return false } }
+    }
+    true
+}
+
+pub fn available(s: &Conversation, c: Choice) -> bool { (s.flags & c.requires) == c.requires }
+
+pub fn choose(s: &mut Conversation, nodes: &[Node], choices: &[Choice], index: usize) -> bool {
+    let i = s.node.unwrap_or(nodes.len())
+    if i >= nodes.len() { return false }
+    let n = nodes[i]
+    if index >= n.count || n.first >= choices.len() || index >= choices.len() - n.first { return false }
+    let c = choices[n.first + index]
+    if !available(s, c) { return false }
+    if let Some(j) = c.next { if j >= nodes.len() { return false } }
+    s.node = c.next
+    s.flags = s.flags | c.grants
+    true
+}
+
+// Locale tables share text IDs. A missing or empty translation falls
+// through to the base language, including partially translated projects.
+pub fn text(id: usize, locale: &[&[u8]], fallback: &[&[u8]]) -> Option<&[u8]> {
+    if id < locale.len() && locale[id].len() > 0 { return Some(locale[id]) }
+    if id < fallback.len() { return Some(fallback[id]) }
+    None
+}

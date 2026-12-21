@@ -55,6 +55,7 @@ extern "C" {
     pub fn SDL_GetWindowRelativeMouseMode(w: usize) -> bool
     pub fn SDL_OpenGamepad(id: u32) -> usize
     pub fn SDL_CloseGamepad(p: usize)
+    pub fn SDL_RumbleGamepad(p: usize, low: u16, high: u16, ms: u32) -> bool
     pub fn SDL_GetGamepadButton(p: usize, b: i32) -> bool
     pub fn SDL_GetGamepadAxis(p: usize, axis: i32) -> i16
 }

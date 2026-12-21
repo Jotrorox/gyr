@@ -5,12 +5,13 @@ use os.file
 use str
 use collections.vec
 
-pub enum Error { Io, TooMany, Budget, RefCount }
+pub enum Error { Io, Stale, TooMany, Budget, RefCount }
 pub const ASSETS_MAX: usize = 1024
 pub struct Handle { slot: usize, generation: u64 }
 struct Entry {
     generation: u64,
     refs: u32,
+    revision: u64,
     start: usize,
     data: usize,
     end: usize,
@@ -70,7 +71,7 @@ pub fn add(c: &mut Cache, key: &[u8], data: &[u8]) -> Result<Handle, Error> {
     c.bytes.extend(key)
     let off = used(c)
     c.bytes.extend(data)
-    let entry = Entry { generation: c.generation, refs: 1, start: start, data: off, end: used(c) }
+    let entry = Entry { generation: c.generation, refs: 1, revision: 1, start: start, data: off, end: used(c) }
     if slot == c.entries.len() { c.entries.push(entry) } else { c.entries[slot] = entry }
     Ok(Handle { slot: slot, generation: c.generation })
 }
@@ -80,8 +81,14 @@ pub fn load(c: &mut Cache, path: &[u8]) -> Result<Handle, Error> {
     if let Some(k) = find(c, path) { return retain(c, k) }
     let left = c.budget - used(c)
     if path.len() > left { return Err(Error.Budget) }
+    var buf: [u8; >..<] = []
+    read_file(path, left - path.len(), &mut buf)?
+    add(c, path, &buf)
+}
+
+fn read_file(path: &[u8], limit: usize, buf: &mut [u8; >..<]) -> Result<(), Error> {
+    buf.clear()
     var f = match file.open(path) { Ok(fd) => fd, Err(_) => return Err(Error.Io) }
-    var buf: [u8; >..] = []
     var page: [u8; 8192] = [0; 8192]
     loop {
         let n = match file.read(&mut f, &mut page) {
@@ -89,11 +96,52 @@ pub fn load(c: &mut Cache, path: &[u8]) -> Result<Handle, Error> {
             Err(_) => { let _ = file.close(f); return Err(Error.Io) }
         }
         if n == 0 { break }
-        if n > left - path.len() - buf.len() { let _ = file.close(f); return Err(Error.Budget) }
+        if n > limit - buf.len() { let _ = file.close(f); return Err(Error.Budget) }
         buf.extend(&page[0..n])
     }
     let _ = file.close(f)
-    add(c, path, &buf)
+    Ok(())
+}
+
+// Poll at a low rate between frames. Decode the candidate first, then
+// commit only on success. A stale or broken file never evicts live data.
+pub fn poll(c: &Cache, h: Handle, candidate: &mut [u8; >..<]) -> Result<bool, Error> {
+    if !valid(c, h) { return Err(Error.Stale) }
+    let e = c.entries[h.slot]
+    read_file(&c.bytes[e.start..e.data], c.budget - used(c) + (e.end - e.data), candidate)?
+    Ok(!str.eq(candidate, &c.bytes[e.data..e.end]))
+}
+
+pub fn revision(c: &Cache, h: Handle) -> u64 {
+    if valid(c, h) { c.entries[h.slot].revision } else { 0 }
+}
+
+pub fn replace(c: &mut Cache, h: Handle, data: &[u8]) -> Result<(), Error> {
+    if !valid(c, h) { return Err(Error.Stale) }
+    let e = c.entries[h.slot]
+    let old = e.end - e.data
+    if data.len() > c.budget - used(c) + old { return Err(Error.Budget) }
+    let tail = used(c) - e.end
+    let end = e.data + data.len()
+    if data.len() > old {
+        for _ in old..data.len() { c.bytes.push(0) }
+        for i in 0..tail { c.bytes[end + tail - i - 1] = c.bytes[e.end + tail - i - 1] }
+    } else {
+        for i in 0..tail { c.bytes[end + i] = c.bytes[e.end + i] }
+        vec.truncate(&mut c.bytes, end + tail)
+    }
+    for i in 0..data.len() { c.bytes[e.data + i] = data[i] }
+    for k in 0..c.entries.len() {
+        let other = &mut c.entries[k]
+        if k != h.slot && other.refs > 0 && other.start >= e.end {
+            other.start = other.start - old + data.len()
+            other.data = other.data - old + data.len()
+            other.end = other.end - old + data.len()
+        }
+    }
+    c.entries[h.slot].end = end
+    c.entries[h.slot].revision += 1
+    Ok(())
 }
 
 pub fn release(c: &mut Cache, h: Handle) -> bool {
@@ -114,4 +162,29 @@ pub fn release(c: &mut Cache, h: Handle) -> bool {
         }
     }
     true
+}
+
+// A derived resource (atlas, level, etc.) records the exact versions it
+// consumed. Check again before reuse. This does not acquire references.
+struct Dependency { handle: Handle, version: u64 }
+pub struct Dependencies { sources: [Dependency; >..<] }
+pub fn dependencies() -> Dependencies { Dependencies { sources: [] } }
+pub fn reset(d: &mut Dependencies) { d.sources.clear() }
+pub fn track(d: &mut Dependencies, c: &Cache, h: Handle) -> bool {
+    let v = revision(c, h)
+    if v == 0 { return false }
+    for i in 0..d.sources.len() {
+        if d.sources[i].handle.slot == h.slot {
+            d.sources[i] = Dependency { handle: h, version: v }
+            return true
+        }
+    }
+    d.sources.push(Dependency { handle: h, version: v })
+    true
+}
+pub fn dirty(d: &Dependencies, c: &Cache) -> bool {
+    for s in &d.sources {
+        if revision(c, s.handle) != s.version { return true }
+    }
+    false
 }

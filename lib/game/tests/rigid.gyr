@@ -1,0 +1,46 @@
+use game.rigid
+use math
+
+#[test]
+fn convex_shapes_sat_spin_and_sleep() {
+    let z = math.vec2(0.0, 0.0)
+    let h = math.vec2(1.0, 1.0)
+    let invalid = [z, h, h]
+    assert(rigid.polygon(0, &invalid).is_none())
+    var a = rigid.body(z, 1.0, 1.0)
+    let b = rigid.body(math.vec2(2.2, 0.0), 0.0, 0.0)
+    let f = rigid.rectangle(0, h).unwrap()
+    let g = rigid.rectangle(1, h).unwrap()
+    assert(rigid.contact(&a, &f, &b, &g).is_none())
+    a.angle = math.FRAC_PI_4
+    let c = rigid.contact(&a, &f, &b, &g).unwrap()
+    assert(c.normal.x > 0.99 && c.depth > 0.2)
+    a.velocity.x = 1.0
+    var bs = [a, b]
+    let fs = [f, g]
+    let js: [rigid.Joint; 0] = []
+    assert(rigid.step(&mut bs, &fs, &js, z, 0.01))
+    assert(bs[0].velocity.x.abs() < 0.001 && bs[1].pos.x == 2.2)
+    for _ in 0..60 { assert(rigid.step(&mut bs, &fs, &js, z, 0.01)) }
+    assert(rigid.sleeping(&bs[0]))
+    rigid.impulse(&mut bs[0], h, math.vec2(-2.0, 0.0))
+    assert(!rigid.sleeping(&bs[0]) && bs[0].spin > 1.0)
+}
+
+#[test]
+fn joints_move_dynamic_body_only() {
+    let z = math.vec2(0.0, 0.0)
+    var bodies = [rigid.body(z, 0.0, 0.0), rigid.body(math.vec2(2.0, 0.0), 1.0, 1.0)]
+    var joints = [rigid.Joint { a: 0, b: 1, anchor_a: z, anchor_b: z, kind: rigid.Constraint.Distance(1.0) }]
+    let fs: [rigid.Fixture; 0] = []
+    assert(rigid.step(&mut bodies, &fs, &joints, z, 0.1))
+    assert(bodies[1].pos.x < 2.0 && bodies[0].pos.x == 0.0)
+    joints[0].kind = rigid.Constraint.Motor(4.0, 10.0)
+    assert(rigid.step(&mut bodies, &fs, &joints, z, 0.1))
+    assert(bodies[1].spin == 1.0)
+    joints[0].kind = rigid.Constraint.Spring(1.0, 10.0, 1.0)
+    assert(rigid.step(&mut bodies, &fs, &joints, z, 0.1))
+    joints[0].kind = rigid.Constraint.Hinge
+    assert(rigid.step(&mut bodies, &fs, &joints, z, 0.1))
+    assert(bodies[1].velocity.x < 0.0)
+}

@@ -2228,6 +2228,111 @@ static const char *host_image_kind(const struct host_manifest *hm, const struct 
  * directory, or -o), the listing with --asm, a line for the file. */
 static int prof_config(const struct opts *o, struct program *p);
 
+/* Host bundles contain only regular files in the project's assets/
+ * tree. Never follow links, overwrite a directory or copy the output
+ * back into itself. Keep recursion and path growth explicitly bounded. */
+#define BUNDLE_DEPTH_MAX 32
+#define BUNDLE_PATH_MAX 4096
+
+static int bundle_copy(const char *src, const char *dst, const char *output, unsigned depth)
+{
+	struct stat st;
+	if (depth > BUNDLE_DEPTH_MAX) {
+		error_plain("bundle: BUNDLE_DEPTH_MAX = %d exceeded at '%s'", BUNDLE_DEPTH_MAX, src);
+		return -1;
+	}
+	if (lstat(src, &st) != 0) {
+		if (!depth && errno == ENOENT)
+			return 0;
+		goto fail;
+	}
+	if (S_ISDIR(st.st_mode)) {
+		char *resolved = realpath(src, NULL);
+		if (!resolved)
+			goto fail;
+		int inside = !strcmp(resolved, output);
+		free(resolved);
+		if (inside) {
+			error_plain("bundle: output directory inside assets");
+			return -1;
+		}
+		if (mkdir(dst, 0755) != 0)
+			goto fail;
+		DIR *dir = opendir(src);
+		if (!dir)
+			goto fail;
+		int bad = 0;
+		while (!bad) {
+			errno = 0;
+			struct dirent *e = readdir(dir);
+			if (!e) {
+				if (errno) {
+					error_plain("bundle: cannot read '%s': %s", src, strerror(errno));
+					bad = -1;
+				}
+				break;
+			}
+			if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+				continue;
+			char in[BUNDLE_PATH_MAX], out[BUNDLE_PATH_MAX];
+			if (snprintf(in, sizeof in, "%s/%s", src, e->d_name) >= BUNDLE_PATH_MAX ||
+			    snprintf(out, sizeof out, "%s/%s", dst, e->d_name) >= BUNDLE_PATH_MAX) {
+				error_plain("bundle: BUNDLE_PATH_MAX = %d exceeded", BUNDLE_PATH_MAX);
+				bad = -1;
+				break;
+			}
+			bad = bundle_copy(in, out, output, depth + 1);
+		}
+		closedir(dir);
+		return bad;
+	}
+	if (!S_ISREG(st.st_mode) || !depth) {
+		error_plain("bundle: expected an assets directory containing only regular files and directories: '%s'", src);
+		return -1;
+	}
+	FILE *in = fopen(src, "rb");
+	if (!in)
+		goto fail;
+	FILE *out = fopen(dst, "wbx");
+	if (!out) {
+		fclose(in);
+		goto fail;
+	}
+	unsigned char buf[8192];
+	size_t n;
+	while ((n = fread(buf, 1, sizeof buf, in)) && fwrite(buf, 1, n, out) == n)
+		;
+	int bad = n != 0 || ferror(in);
+	fclose(in);
+	if (!fclose(out) && !bad)
+		return 0;
+fail:
+	error_plain("bundle: cannot copy '%s' to '%s': %s", src, dst, strerror(errno));
+	return -1;
+}
+
+static int bundle_assets(const struct opts *o, const char *dir)
+{
+	char src[BUNDLE_PATH_MAX], dst[BUNDLE_PATH_MAX];
+	if (snprintf(src, sizeof src, "%s/assets", o->project) >= BUNDLE_PATH_MAX ||
+	    snprintf(dst, sizeof dst, "%s/assets", dir) >= BUNDLE_PATH_MAX) {
+		error_plain("bundle: BUNDLE_PATH_MAX = %d exceeded", BUNDLE_PATH_MAX);
+		return -1;
+	}
+	if (mkdir(dir, 0755)) {
+		error_plain("bundle: cannot create new directory '%s': %s", dir, strerror(errno));
+		return -1;
+	}
+	char *output = realpath(dir, NULL);
+	if (!output) {
+		error_plain("bundle: cannot resolve '%s': %s", dir, strerror(errno));
+		return -1;
+	}
+	int rc = bundle_copy(src, dst, output, 0);
+	free(output);
+	return rc;
+}
+
 static int build_host(const struct opts *o, struct program *p)
 {
 	struct host_build hb;
@@ -2237,6 +2342,15 @@ static int build_host(const struct opts *o, struct program *p)
 	image_path(o, path, sizeof path);
 	if (!o->output)   /* an executable has no suffix (Windows's: .exe) */
 		host_exe_suffix(p->host_mf, path);
+	char bundle[BUNDLE_PATH_MAX];
+	if (o->bundle) {
+		if (snprintf(bundle, sizeof bundle, "%s%s", o->output ? o->output : path,
+			     o->output ? "" : ".dist") >= BUNDLE_PATH_MAX) {
+			error_plain("bundle: BUNDLE_PATH_MAX = %d exceeded", BUNDLE_PATH_MAX);
+			return 1;
+		}
+		snprintf(path, sizeof path, "%s/game%s", bundle, p->host_mf->image == HOST_IMAGE_PE64 ? ".exe" : "");
+	}
 	if (o->prof_image && prof_config(o, p) != 0)   /* docs/prof.md §1.1 */
 		return 1;
 	if (host_backend_flags(o, p, &hb, o->prof_image ? HOST_OPT_PROF : 0, path) == 0) {
@@ -2248,7 +2362,10 @@ static int build_host(const struct opts *o, struct program *p)
 				x64_print_asm(hb.a64, stdout);
 		}
 		if (!o->asm_ || o->output) {
-			bad = host_write(&hb, hm, path) != 0;
+			if (o->bundle)
+				bad = bundle_assets(o, bundle) != 0;
+			if (!bad)
+				bad = host_write(&hb, hm, path) != 0;
 			if (!bad)
 				printf("%s: %s %s, %zu bytes\n", o->printers && strrchr(path, '/') ? strrchr(path, '/') + 1 : path,
 				       hm->name, host_image_kind(hm, &hb), hb.size);   /* gyr debug's: its name */
@@ -3367,6 +3484,10 @@ int cmd_build(const struct opts *o)
 		error_plain("build: no input files");
 		return EXIT_USAGE;
 	}
+	if (o->bundle && (!o->project || o->ninputs != 1 || o->asm_ || o->lib)) {
+		error_plain("build: --bundle needs one desktop project directory and an executable");
+		return EXIT_USAGE;
+	}
 	int esp_rc;
 	if (esp_cmd_build(o, &esp_rc))   /* an image description (docs/esp.md §3) */
 		return esp_rc;
@@ -3379,7 +3500,12 @@ int cmd_build(const struct opts *o)
 	struct program p;
 	int rc, bad_out = 0;
 	int fe = front_end(o, &p, &rc, 0);
-	if (fe && o->prof_image && (!p.host_mf || o->lib)) {
+	if (fe && o->release && p.host_mf)
+		p.opt = 2;   /* [target] opt = "speed" */
+	if (fe && (o->bundle || o->release) && !p.host_mf) {
+		error_plain("build: --release and --bundle require a desktop host");
+		bad_out = 1;
+	} else if (fe && o->prof_image && (!p.host_mf || o->lib)) {
 		error_plain("build: --prof makes a host program's profiling image (docs/toolchain.md); %s",
 			    o->lib ? "a library has no _start to start the sampler" : "a part's program is "
 			    "timed call by call by gyr sim --profile");
@@ -5692,6 +5818,10 @@ static int new_fail(void)
 
 int cmd_new(const struct opts *o)
 {
+	if (o->game_template && o->target) {
+		error_plain("new: game2d needs a desktop host");
+		return new_fail();
+	}
 	if (o->ninputs != 1) {
 		error_plain("new: give the project's name or directory "
 			    "(gyr new NAME [--host HOST | --target PART])");
@@ -5804,6 +5934,36 @@ int cmd_new(const struct opts *o)
 		 target_line[0] ? "\n" : "", target_line);
 	const char *main_text = is_device ? "fn main() -> never {\n    loop {}\n}\n"
 					  : "use fmt\n\nfn main() {\n    fmt.println(\"hello, world\")\n}\n";
+	if (o->game_template) {
+		size_t len = strlen(text);
+		snprintf(text + len, sizeof text - len, "\n[deps]\ngame = { lib = \"game\" }\n");
+		main_text =
+			"use game\n"
+			"use game.Key\n"
+			"use gfx\n"
+			"\n"
+			"async fn main() {\n"
+			"    var (w, dev) = (await gfx.open_window(\"Game\", 960, 540)).unwrap()\n"
+			"    let r = gfx.new(&mut dev).unwrap()\n"
+			"    var g = game.new(r, &mut w)\n"
+			"    game.set_fixed_timestep(&mut g, 1.0 / 60.0)\n"
+			"    var x: f32 = 120.0\n"
+			"    while game.begin(&mut g) {\n"
+			"        if game.is_key_pressed(&g, Key.Escape) { break }\n"
+			"        let (width, height) = game.size(&g)\n"
+			"        for _ in 0..game.fixed_steps(&mut g) {\n"
+			"            if game.is_key_down(&g, Key.Left) { x -= 5.0 }\n"
+			"            if game.is_key_down(&g, Key.Right) { x += 5.0 }\n"
+			"            x = x.min((width as f32) - 16.0).max(16.0)\n"
+			"        }\n"
+			"        game.clear_background(&mut g, game.rgb(0x122135))\n"
+			"        game.draw_circle(&mut g, x, (height as f32) * 0.5, 16.0, game.rgb(0x69E2B6))\n"
+			"        await game.end(&mut g)\n"
+			"    }\n"
+			"    game.close(g)\n"
+			"    gfx.close_window(dev, w)\n"
+			"}\n";
+	}
 	if (new_write(toml, text) != 0 || new_write(main_path, main_text) != 0)
 		return new_fail();
 	printf("created %s\ncreated %s\n", toml, main_path);

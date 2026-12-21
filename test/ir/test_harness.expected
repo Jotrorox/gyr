@@ -21,6 +21,12 @@ bb2:
   ret
 }
 
+fn wide_selector() -> u32 {
+bb0:
+  %0: u32 = call @std.test.begin_wide()
+  ret %0
+}
+
 fn std.test.begin() -> u8 {
 bb0:
   intrinsic test_verdict(1)
@@ -32,5 +38,12 @@ fn std.test.pass() {
 bb0:
   intrinsic test_verdict(2)
   ret
+}
+
+fn std.test.begin_wide() -> u32 {
+bb0:
+  intrinsic test_verdict(1)
+  %0: u32 = intrinsic test_case_wide()
+  ret %0
 }
 --- exit 0

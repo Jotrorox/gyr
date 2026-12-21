@@ -82,3 +82,43 @@ pub fn ldtk(level: json.Value, index: usize, tiles: &mut [u16]) -> Result<sprite
     }
     Ok(m)
 }
+
+// Load one chunk on demand from an infinite orthogonal Tiled layer.
+// Negative tile coordinates are common. x and y are in cells, not pixels.
+pub struct Chunk { pub x: i32, pub y: i32, pub map: sprite.Tilemap }
+pub fn tiled_chunk(root: json.Value, layer: usize, index: usize, tileset: usize, tiles: &mut [u16]) -> Result<Chunk, Error> {
+    if !root.get("orientation").eq("orthogonal") || !root.get("infinite").as_bool().unwrap_or(false) { return Err(Error.Unsupported) }
+    let l = root.get("layers").at(layer)
+    if !l.get("type").eq("tilelayer") { return Err(Error.Layer) }
+    let chunk = l.get("chunks").at(index)
+    let sets = root.get("tilesets")
+    let first = sets.at(tileset).get("firstgid").as_u32().unwrap_or(0)
+    if first == 0 || first >= 0x1000_0000 { return Err(Error.Tile) }
+    let last = sets.at(tileset + 1).get("firstgid").as_u32().unwrap_or(0x1000_0000).min(0x1000_0000)
+    let x = match chunk.get("x").as_i32() { Some(v) => v, None => return Err(Error.Layer) }
+    let y = match chunk.get("y").as_i32() { Some(v) => v, None => return Err(Error.Layer) }
+    let w = chunk.get("width").as_u32().unwrap_or(0)
+    let h = chunk.get("height").as_u32().unwrap_or(0)
+    let map = check(w, h, root.get("tilewidth").as_u32().unwrap_or(0), root.get("tileheight").as_u32().unwrap_or(0), tiles)?
+    dense(chunk.get("data"), first, last, (w as usize) * (h as usize), tiles)?
+    Ok(Chunk { x: x, y: y, map: map })
+}
+
+pub struct Spawn { pub pos: (i32, i32), pub kind: u32 }
+pub fn ldtk_entities(level: json.Value, layer: usize, out: &mut [Spawn; >..<]) -> Result<(), Error> {
+    let l = level.get("layerInstances").at(layer)
+    let data = l.get("entityInstances")
+    if !l.get("__type").eq("Entities") || !data.is_array() { return Err(Error.Layer) }
+    var work: [Spawn; >..] = []
+    var it = data.iter()
+    while let Some(e) = it.next() {
+        let px = e.get("px")
+        let x = match px.at(0).as_i32() { Some(v) => v, None => return Err(Error.Layer) }
+        let y = match px.at(1).as_i32() { Some(v) => v, None => return Err(Error.Layer) }
+        let kind = match e.get("defUid").as_u32() { Some(v) => v, None => return Err(Error.Layer) }
+        work.push(Spawn { pos: (x, y), kind: kind })
+    }
+    out.clear()
+    for item in &work { out.push(item) }
+    Ok(())
+}

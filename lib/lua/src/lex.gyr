@@ -34,7 +34,7 @@ const BREAK: u8 = 156
 const GLOBAL: u8 = 157
 const GOTO: u8 = 169
 const LABEL: u8 = 170
-struct Parser { token: usize, literals: [u32; 256], labels: usize, pending: usize, scope: usize, pos: usize, k: u8, v: Value, loops: usize, vararg: bool, last_line: usize }
+struct Parser { fun: usize, token: usize, literals: [u32; 256], labels: usize, pending: usize, scope: usize, pos: usize, k: u8, v: Value, loops: usize, vararg: bool, last_line: usize }
 
 fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
 
@@ -80,7 +80,7 @@ fn lex_string(m: &mut VM, p: &mut Parser, bytes: &[u8]) -> Value {
     let bucket = (h & 255) as usize
     var i = p.literals[bucket] as usize
     while i != 0 {
-        if m.strings[i].hash == h && str.eq(text(m, i), bytes) { return refval(STRING, i) }
+        if str.eq(text(m, i), bytes) { return refval(STRING, i) }
         i = m.strings[i].link as usize
     }
     let id = intern(m, bytes)
@@ -127,6 +127,24 @@ fn long_string(m: &mut VM, p: &mut Parser, s: &[u8], width: usize, comment: bool
         }
     }
     fail(m, "unfinished long string or comment near <eof>")
+}
+
+// Whether the token after the current one is a single '='. Constructor
+// fields need this lookahead before a name resolves to a variable.
+fn assign_follows(s: &[u8], start: usize) -> bool {
+    var i = start
+    loop {
+        let c = peek(s, i)
+        if c == 32 || (c >= 9 && c <= 13) { i += 1; continue }
+        if c != b'-' || peek(s, i + 1) != b'-' { return c == b'=' && peek(s, i + 1) != b'=' }
+        i += 2
+        let w = if peek(s, i) == b'[' { separator(s, i) } else { 0 }
+        if w != 0 {
+            i += w
+            while i < s.len() && !(s[i] == b']' && separator(s, i) == w) { i += 1 }
+            i += w
+        } else { while i < s.len() && !newline(s[i]) { i += 1 } }
+    }
 }
 
 fn hex(c: u8) -> usize {
@@ -251,6 +269,7 @@ fn numeral(m: &mut VM, p: &mut Parser, s: &[u8], start: usize) {
 }
 
 fn advance(m: &mut VM, p: &mut Parser, s: &[u8]) {
+    m.last_line = m.line
     p.k = 0
     p.v = NONE
     while p.pos < s.len() && m.err == 0 {

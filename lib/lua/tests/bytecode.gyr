@@ -1,0 +1,129 @@
+use lua
+use os.stdio
+use str
+
+// The bytecode compiler and its interpreter: register allocation, jumps,
+// scopes, fast paths against their slow twins, and what a step counts.
+fn verify(source: &[u8], expected: &[u8]) {
+    var out: [u8; >..] = []
+    lua.run(source, &mut out).unwrap()
+    if !str.eq(&out, expected) { stdio.err(&out) }
+    assert(str.eq(&out, expected))
+}
+
+#[test]
+fn long_operator_chains() {
+    // Left-deep trees of any length need neither host stack nor registers.
+    verify("local t={'return 0'} for i=1,3000 do t[#t+1]='+'..i end; print(assert(load(table.concat(t)))())", "4501500\n")
+    verify("local t={'local a={} a.a=a; function a:f() return self end; return a'} for i=1,2000 do t[#t+1]='.a:f()' end; print(type(assert(load(table.concat(t)))()))", "table\n")
+    verify("local t={'return false'} for i=1,2000 do t[#t+1]=' or false' end; t[#t+1]=' or 7'; print(assert(load(table.concat(t)))())", "7\n")
+    verify("local t={'return \"x\"'} for i=1,100 do t[#t+1]='..\"y\"' end; print(#assert(load(table.concat(t)))())", "101\n")
+}
+
+#[test]
+fn register_limits() {
+    verify("local t={} for i=1,200 do t[i]='local a'..i..'='..i end; t[201]='return a1+a200'; print(assert(load(table.concat(t,'\\n')))())", "201\n")
+    verify("local t={} for i=1,201 do t[i]='local a'..i..'='..i end; print(load(table.concat(t,'\\n'),'=x'))", "nil\tx:201: too many local variables (limit is 200)\n")
+    verify("local t={} for i=1,1000 do t[i]='k'..i..'='..i end; local v=assert(load('return {'..table.concat(t,',')..'}'))(); print(v.k1,v.k1000)", "1\t1000\n")
+    verify("local t={} for i=1,1000 do t[i]=i end; local v=assert(load('return {'..table.concat(t,',')..'}'))(); print(#v,v[1000])", "1000\t1000\n")
+}
+
+#[test]
+fn operand_order() {
+    // The operands of an assignment are read before any target changes.
+    verify("local a,b=1,2; a,b=b,a; print(a,b); local t={1,2}; local i=1; i,t[i]=i+1,20; print(i,t[1],t[2])", "2\t1\n2\t20\t2\n")
+    verify("local x; local y = x and x.z or 5; print(y, not x and 1 or 2, (x == nil) == true, 1 < 2 and 2 < 1)", "5\t1\ttrue\tfalse\n")
+}
+
+#[test]
+fn loop_scopes() {
+    verify("local f={} for i=1,3 do local j=i*2; f[i]=function() j=j+1; return i,j end end; print(f[1]()); print(f[1]()); print(f[3]())", "1\t3\n1\t4\n3\t7\n")
+    verify("local f={} local i=1; repeat local k=i; f[i]=function() return k end; i=i+1 until k==3; print(f[1](),f[2](),f[3]())", "1\t2\t3\n")
+    verify("local f={} do local n=0 ::top:: local x=n; f[n]=function() return x end; n=n+1; if n<3 then goto top end end; print(f[0](),f[1](),f[2]())", "0\t1\t2\n")
+    verify("for i=1,3 do for j=1,3 do if j==2 then goto next end; io=i*10+j; print(io) ::next:: end end", "11\n13\n21\n23\n31\n33\n")
+    verify("for i=math.maxinteger-1,math.maxinteger do print(i) end; for i=1,0 do print(i) end; for i=1.0,2,0.5 do print(i) end", "9223372036854775806\n9223372036854775807\n1.0\n1.5\n2.0\n")
+}
+
+#[test]
+fn closes_in_scope() {
+    // The variables of a block are still visible to its close handlers.
+    verify("local r={} local function f(a) repeat local x; local i <close> = setmetatable({},{__close=function() r[#r+1]=debug.getlocal(2,2); r[#r+1]=debug.getlocal(2,3); a=true end}) until a end; f(false); print(table.concat(r,' '))", "x i x i\n")
+    verify("local function c(n) return setmetatable({},{__close=function() print(n) end}) end; for i=1,2 do local a <close> = c('a'..i); if i==1 then goto next end; do local b <close> = c('b'); break end ::next:: end; print('end')", "a1\nb\na2\nend\n")
+    verify("local function f() local x <close> = setmetatable({},{__close=function() print('x') end}); return 1,2,3 end; print(f())", "x\n1\t2\t3\n")
+}
+
+#[test]
+fn inherited_fields() {
+    verify("local A={x=1}; A.__index=A; local B=setmetatable({y=2},A); B.__index=B; local o=setmetatable({},B); print(o.x,o.y,o.z); function A:m() return self==o end; print(o:m()); o.x=5; print(o.x,A.x)", "1\t2\tnil\ntrue\n5\t1\n")
+    verify("local o=setmetatable({},{__index=setmetatable({},{__index=function(t,k) return k..'!' end})}); print(o.a, o['b'], ('x'):rep(3), pcall(function() return ('x'):no() end))", "a!\tb!\txxx\tfalse\tstdin:1: attempt to call a nil value (method 'no')\n")
+    verify("local t={} setmetatable(t,{__index=t}); print(pcall(function() return t.x end))", "false\tnesting limit\n")
+}
+
+#[test]
+fn line_events() {
+    // Boxing a captured parameter is not a line of its own.
+    verify("local function f(a)\n  local g = function() return a end\n  return g()\nend\nlocal t={} for l in pairs(debug.getinfo(f,'L').activelines) do t[#t+1]=l end; table.sort(t); print(table.concat(t,' '))", "2 3 4\n")
+    verify("local t={} debug.sethook(function(_,l) t[#t+1]=l end,'l')\nlocal x = 1\nfor i=1,2 do\n  x = x + i\nend\ndebug.sethook()\nprint(table.concat(t,' '))", "2 3 4 3 4 3 6\n")
+}
+
+#[test]
+fn heap_sort() {
+    verify("local x=42; for n=0,70 do local t,s={},0; for i=1,n do x=(x*1103515245+12345)%2147483648; t[i]=x%50; s=s+t[i] end; table.sort(t,function(a,b) return a>b end); for i=2,n do assert(t[i-1]>=t[i]) end; for i=1,n do s=s-t[i] end; assert(s==0); table.sort(t); for i=2,n do assert(t[i-1]<=t[i]) end end; print('ok')", "ok\n")
+    verify("local n,t=0,{} for i=1,1000 do t[i]=(i*7919)%1000 end; table.sort(t,function(a,b) n=n+1; return a<b end); print(n<20000)", "true\n")
+}
+
+#[test]
+fn garbage_in_handlers() {
+    // A message handler may run for long, so it must be able to collect.
+    var l = lua.DEFAULT_LIMITS
+    l.string_bytes = 1048576
+    var out: [u8; >..] = []
+    lua.run_limited("print(xpcall(error,function() local n=0; for i=1,300 do n=n+#string.rep('x',20000+i) end; return n end))", "", "", false, false, &l, &mut out).unwrap()
+    assert(str.eq(&out, "false\t6045150\n"))
+}
+
+#[test]
+fn collection_in_coroutines() {
+    // A collection inside a resumed coroutine must not free the storage
+    // of its stack, which the next yield uses again.
+    verify("local function gen() local keep={'kept'}; for i=1,50 do collectgarbage(); local junk={{},{},{}}; assert(keep[1]=='kept'); coroutine.yield(i,keep[1]) end; return 'done',keep[1] end; local a,b=coroutine.wrap(gen),coroutine.wrap(gen); for i=1,50 do local x,k=a(); local fresh={9,9,9,9,9,9,9,9}; local y=b(); assert(x==i and y==i and k=='kept' and fresh[8]==9) end; print(a())", "done\tkept\n")
+}
+
+#[test]
+fn step_budget() {
+    var vm = lua.create()
+    var out: [u8; >..] = []
+    lua.init(&mut vm, &lua.DEFAULT_LIMITS).unwrap()
+    lua.exec(&mut vm, "function spin(n) for i=1,n do end return n end function forever() while true do end end", &mut out).unwrap()
+    let _ = lua.call(&mut vm, "spin", &[lua.Scalar.Integer(1000)], &mut out).unwrap()
+    let used = lua.steps_used(&vm)
+    // One instruction per round, and a few around the loop.
+    assert(used >= 1000 && used < 1010)
+    lua.set_step_limit(&mut vm, 1005)
+    let _ = lua.call(&mut vm, "spin", &[lua.Scalar.Integer(900)], &mut out).unwrap()
+    // The budget is per call, not cumulative.
+    let _ = lua.call(&mut vm, "spin", &[lua.Scalar.Integer(900)], &mut out).unwrap()
+    let failed = lua.call(&mut vm, "spin", &[lua.Scalar.Integer(2000)], &mut out)
+    if let Err(e) = failed { assert(str.eq(&e.message, "execution step limit")) } else { assert(false) }
+    assert(lua.steps_used(&vm) == 1005)
+    assert(lua.call(&mut vm, "forever", &[], &mut out).is_err())
+    lua.set_step_limit(&mut vm, 5000)
+    let _ = lua.call(&mut vm, "spin", &[lua.Scalar.Integer(2000)], &mut out).unwrap()
+    lua.close(&mut vm, &mut out).unwrap()
+}
+
+#[test]
+fn library_steps() {
+    // A library loop counts one step per element.
+    var vm = lua.create()
+    var out: [u8; >..] = []
+    lua.init(&mut vm, &lua.DEFAULT_LIMITS).unwrap()
+    lua.exec(&mut vm, "t={} for i=1,5000 do t[i]=i end", &mut out).unwrap()
+    lua.exec(&mut vm, "return #table.concat(t)", &mut out).unwrap()
+    assert(lua.steps_used(&vm) >= 5000)
+    lua.set_step_limit(&mut vm, 1000)
+    assert(lua.exec(&mut vm, "return #table.concat(t)", &mut out).is_err())
+    assert(lua.exec(&mut vm, "table.sort(t)", &mut out).is_err())
+    lua.exec(&mut vm, "return #t", &mut out).unwrap()
+    lua.close(&mut vm, &mut out).unwrap()
+}

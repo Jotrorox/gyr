@@ -27,7 +27,10 @@ fn norm_key(k: Value) -> Value {
 }
 
 fn key_hash(m: &VM, k: Value) -> u32 {
-    if k.kind == STRING { return m.strings[k.bits as usize].hash }
+    if k.kind == STRING {
+        let s = m.strings[k.bits as usize]
+        return if (s.end - s.start) as usize <= SHORT_STRING { s.hash } else { hash_text(text(m, k.bits as usize)) }
+    }
     let bits = (k.bits as u64) ^ ((k.kind as u64) << 59)
     let x = (bits ^ (bits >> 33)) *% 11400714819323198485
     (x >> 32) as u32

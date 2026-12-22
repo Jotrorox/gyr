@@ -1,8 +1,9 @@
 # Lua in Gyr
 
-A pure Gyr interpreter for a subset of Lua 5.5. It parses a complete text
-chunk before running it, then evaluates the syntax tree with an explicit stack of frames. The library uses the
-Gyr standard library and has no external runtime dependencies.
+A pure Gyr interpreter for a subset of Lua 5.5. It compiles a complete text
+chunk to register bytecode, drops the syntax tree and runs the code with an
+explicit stack of frames. The library uses the Gyr standard library and has
+no external runtime dependencies.
 
 ## Run
 
@@ -95,7 +96,11 @@ fn main() {
   `exec_with` or `call_with` whenever Lua may call the host. Arguments
   can fill the available Lua stack. A scalar callback can reply up to 32
   times. `raise` reports a catchable Lua error.
-- Steps and output limits reset per execution. Runtime errors preserve
+- Steps and output limits reset per execution. `set_step_limit(&mut vm, n)`
+  changes the step budget of later executions, so a host can give each call
+  its own. During a host callback it also replaces what is left of the
+  running budget. `steps_used(&vm)` tells what the last execution took. See
+  [Steps](#steps) for what counts as one. Runtime errors preserve
   changes already made. A compilation failure runs no part of the chunk.
   `collect` runs a full collection while keeping the last results live.
   `close` runs finalizers once. The VM's storage leaves scope with its owner.
@@ -311,21 +316,46 @@ includes file loading. Only the CLI enables shell commands and process exit.
 | `nodes` | 1,048,576 | 2,097,152 |
 | `prototypes` | 65,536 | 1,048,576 |
 | `upvalues` | 262,144 | 4,194,304 |
-| `steps` | 10,000,000 | 18,446,744,073,709,551,615 |
+| `steps` | 200,000,000 | 18,446,744,073,709,551,615 |
 
 Requests above a ceiling are clamped. Sentinels and built-ins consume
 slots. Very small limits can fail during initialization. `entries` counts
-allocated array and hash slots across all tables, including unused capacity.
-`bindings` covers locals, captured variables and saved coroutine values.
-`nodes`, `prototypes` and `upvalues` cover syntax, function descriptions
-and upvalue names respectively. A live function retains its source chunk.
-Once no function in the chunk is reachable, collection recycles its syntax
-and prototypes and compacts the remaining upvalue names. Failed parses
-release their code slots immediately.
+allocated array and hash slots across all tables, including unused capacity,
+the upvalue slots of functions and the saved stacks of coroutines.
+`bindings` covers local variables that an inner function captures, and
+variables waiting to be closed. Other locals live in registers and cost
+nothing. `nodes` bounds the syntax tree of one chunk while it compiles, and
+separately the bytecode instructions of all live chunks. `prototypes` and
+`upvalues` cover function descriptions and upvalue names respectively. A
+live function retains the code of its whole chunk. Once no function in the
+chunk is reachable, collection recycles its prototypes and compacts the
+remaining code. A failed compilation releases its code immediately.
+
+### Steps
+
+One step is one bytecode instruction. A library function that loops also
+counts one step per element: `table.sort` per comparison, `table.concat`,
+`table.move` and `table.unpack` per element, `table.insert` and
+`table.remove` per element shifted, `load` per piece from a reader. Lua
+functions called back by a library run their own instructions. A simple statement takes one to four instructions, a call three
+to five plus the body, and one round of an empty numeric `for` takes one.
+Compiling, collecting garbage, matching patterns and copying strings cost
+no steps, so the budget bounds instructions and not time. At the measured
+speeds below, 1,000,000 steps take roughly 5 to 10 ms.
+
+```gyr
+lua.set_step_limit(&mut vm, 1000000) // for each call from here on
+let count = lua.call(&mut vm, "on_event", &[], &mut output).unwrap()
+let cost = lua.steps_used(&vm)
+```
+
+A call that runs out fails with `execution step limit`. The VM, its globals
+and its handles stay usable. Lua code can catch the error with `pcall`, but
+the budget stays at zero, so the next instruction fails again.
 
 Execution frames and threads grow up to 8,192 and 1,024 respectively.
-The value stack holds 16,384 slots. Lexical analysis tracks up to 512
-names and 255 upvalues per function. Parsing and nested native calls have a nesting bound of 128.
+The value stack holds 16,384 slots. A function can have 200 local variables
+and 255 upvalues. Parsing and nested native calls have a nesting bound of 128.
 Printed output is checked against 1 MiB. These limits do not provide a
 security sandbox.
 
@@ -335,7 +365,8 @@ security sandbox.
 ./test/run.sh lua
 ```
 
-The runner executes Gyr regression tests and builds the CLI in a temporary
+The runner executes Gyr regression tests, builds and runs an async program
+that embeds a VM (`test/lua/async`), and builds the CLI in a temporary
 directory for the Lua scripts. The scripts come from the
 [official Lua 5.5.1 test suite](https://www.lua.org/tests/lua-5.5.1-tests.tar.gz)
 (SHA-256 `da07b543872dc0bb2ff12aabd0c248578d78df3eb6b67efdc537a46d455c7f31`).
@@ -363,6 +394,7 @@ See [Lua's license](../../test/lua/official/LICENSE).
 LUA_REFERENCE=/path/to/lua-5.5.1/src/lua ./test/run.sh lua
 build/gyr build examples/lua_cli -o build/lua
 build/lua bench/lua/runtime.lua 10000
+build/lua bench/lua/vm.lua
 ```
 
 For a separate check of 15 unmodified upstream scripts, unpack the
@@ -375,5 +407,21 @@ other failure, including a failure earlier in those files, fails the run.
 test/lua/compare.sh build/lua /path/to/lua-5.5.1/src/lua /path/to/lua-5.5.1-tests
 ```
 
-The benchmark verifies checksums and reports CPU seconds and retained KiB
+## Speed
+
+`vm.lua` times the interpreter: calls, loops, event handlers, methods,
+arrays, closures, strings and sorting. An Apple silicon Mac took this much
+CPU time, best of several runs, before and after the change from walking
+the syntax tree to bytecode:
+
+| Workload | Tree | Tree, `--release` | Bytecode | Bytecode, `--release` |
+| --- | ---: | ---: | ---: | ---: |
+| `fib(20)` | 62.5 ms | 35.9 ms | 0.9 ms | 0.7 ms |
+| `for i=1,300000 do s=s+i%7 end` | 579 ms | 369 ms | 4.6 ms | 3.7 ms |
+| 5,000 events (a table, two string calls) | 67.3 ms | 38.3 ms | 5.2 ms | 2.9 ms |
+| `fib(27)` | | | 24 ms | 21 ms |
+| 3,000,000 loop rounds | | | 50 ms | 38 ms |
+| 100,000 events | | | 80 ms | 61 ms |
+
+`runtime.lua` verifies checksums and reports CPU seconds and retained KiB
 for repeated compilation and cyclic table allocation in both GC modes.

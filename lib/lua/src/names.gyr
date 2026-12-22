@@ -1,0 +1,132 @@
+// Names for diagnostics and debug.getinfo. Nothing is recorded while a
+// program runs: a name follows from the instruction that uses a value and
+// the one that last set its register, as in Lua's own ldebug.c.
+
+fn frame_line(m: &VM, slot: usize) -> usize {
+    let f = &m.frames[slot]
+    let p = &m.protos[f.proto]
+    if p.ncode == 0 { return 1 }
+    let pc = if f.pc > 0 { f.pc - 1 } else { 0 }
+    m.lines[p.code + pc] as usize
+}
+
+// The local variable in a register at an instruction, or nil.
+fn local_name(m: &VM, pid: usize, pc: usize, reg: usize) -> Value {
+    let p = &m.protos[pid]
+    var i = p.nlocs
+    while i > 0 {
+        i -= 1
+        let l = &m.locs[p.locs + i]
+        if l.reg as usize == reg && l.start as usize <= pc && pc < l.end as usize { return refval(STRING, l.name as usize) }
+    }
+    NONE
+}
+
+fn sets_register(i: Ins, reg: usize) -> bool {
+    let a = i.a as usize
+    let op = i.op
+    if op == OP_CALL || op == OP_TAILCALL || op == OP_VARARG { return reg >= a }
+    if op == OP_TFORCALL { return reg >= a + 3 }
+    if op == OP_TFORPREP { return reg == a + 2 || reg == a + 3 }
+    if op == OP_FORPREP || op == OP_FORLOOP { return reg >= a && reg <= a + 2 }
+    if op == OP_LOADNIL { return reg >= a && reg <= a + i.b as usize }
+    if op == OP_SELF { return reg == a || reg == a + 1 }
+    if op == OP_JMP || (op >= OP_JEQ && op <= OP_SETBOX) || op == OP_JF || op == OP_JT || op == OP_SETFIELD || op == OP_SETINDEX || op == OP_SETINT { return false }
+    if op == OP_SETLIST || op == OP_RETURN || op == OP_RETURN0 || op == OP_RETURN1 || op == OP_TFORLOOP || op == OP_TBC || op == OP_CLOSE || op == OP_ERRNNIL { return false }
+    reg == a
+}
+
+fn jumps(op: u8) -> bool {
+    op == OP_JMP || op == OP_JF || op == OP_JT || (op >= OP_JEQ && op <= OP_JNGEK) || op == OP_LOADBOOL || op == OP_FORPREP || op == OP_TFORPREP
+}
+
+// The instruction before pc that set a register, or MISSING if a jump
+// may have skipped it.
+fn last_set(m: &VM, pid: usize, pc: usize, reg: usize) -> usize {
+    let code = m.protos[pid].code
+    var found = MISSING
+    var target: usize = 0
+    for i in 0..pc {
+        let ins = m.code[code + i]
+        if sets_register(ins, reg) { found = if i < target { MISSING } else { i } }
+        if jumps(ins.op) && ins.c > 0 {
+            let dest = i + 1 + ins.c as usize
+            if dest <= pc && dest > target { target = dest }
+        }
+    }
+    found
+}
+
+fn env_field(m: &VM, table_name: Value) -> u8 {
+    if table_name.kind == STRING && table_name.bits == m.env_key.bits { NW_GLOBAL } else { NW_FIELD }
+}
+
+// What the value in a register is called, as of the instruction pc.
+fn register_name(m: &VM, pid: usize, before: usize, wanted: usize) -> (Value, u8) {
+    var pc = before
+    var reg = wanted
+    let p = &m.protos[pid]
+    for _i in 0..256 {
+        let local = local_name(m, pid, pc, reg)
+        if local.kind != NIL { return (local, NW_LOCAL) }
+        let at_pc = last_set(m, pid, pc, reg)
+        if at_pc == MISSING { return (NONE, NW_NONE) }
+        let i = m.code[p.code + at_pc]
+        if i.op == OP_MOVE || i.op == OP_GETBOX {
+            if i.op == OP_MOVE && i.b >= i.a as u16 { return (NONE, NW_NONE) }
+            pc = at_pc
+            reg = i.b as usize
+            continue
+        }
+        if i.op == OP_GETUP { return (refval(STRING, m.updesc[p.upstart + i.b as usize].name as usize), NW_UPVALUE) }
+        if i.op == OP_GETENV { return (m.consts[p.k + i.c as usize], NW_GLOBAL) }
+        if i.op == OP_SELF { return (m.consts[p.k + i.c as usize], NW_METHOD) }
+        if i.op == OP_GETFIELD {
+            let (name, _what) = register_name_of_table(m, pid, at_pc, i.b as usize)
+            return (m.consts[p.k + i.c as usize], env_field(m, name))
+        }
+        if i.op == OP_GETINDEX || i.op == OP_VARGET {
+            // Only a constant key has a name worth telling.
+            let key_at = last_set(m, pid, at_pc, i.c as usize)
+            if key_at != MISSING && local_name(m, pid, at_pc, i.c as usize).kind == NIL {
+                let k = m.code[p.code + key_at]
+                if k.op == OP_LOADK && m.consts[p.k + k.c as usize].kind == STRING { return (m.consts[p.k + k.c as usize], NW_FIELD) }
+            }
+            return (NONE, NW_NONE)
+        }
+        if i.op == OP_LOADK && m.consts[p.k + i.c as usize].kind == STRING { return (m.consts[p.k + i.c as usize], NW_CONSTANT) }
+        return (NONE, NW_NONE)
+    }
+    (NONE, NW_NONE)
+}
+
+fn register_name_of_table(m: &VM, pid: usize, pc: usize, reg: usize) -> (Value, u8) {
+    let local = local_name(m, pid, pc, reg)
+    if local.kind != NIL { return (local, NW_LOCAL) }
+    let at_pc = last_set(m, pid, pc, reg)
+    if at_pc == MISSING { return (NONE, NW_NONE) }
+    let p = &m.protos[pid]
+    let i = m.code[p.code + at_pc]
+    if i.op == OP_GETUP { return (refval(STRING, m.updesc[p.upstart + i.b as usize].name as usize), NW_UPVALUE) }
+    if i.op == OP_GETBOX || i.op == OP_MOVE { return (local_name(m, pid, at_pc, i.b as usize), NW_LOCAL) }
+    (NONE, NW_NONE)
+}
+
+// The callee's name at the call instruction a Lua frame is executing.
+fn call_site(m: &VM, slot: usize) -> (Value, u8) {
+    let f = &m.frames[slot]
+    if slot == 0 || f.kind != LUA_FRAME || f.pc == 0 { return (NONE, NW_NONE) }
+    let i = m.code[m.protos[f.proto].code + f.pc - 1]
+    if i.op == OP_TFORCALL { return (m.iterator_name, NW_FOR) }
+    if i.op == OP_CALL || i.op == OP_TAILCALL { return register_name(m, f.proto, f.pc - 1, i.a as usize) }
+    (NONE, NW_NONE)
+}
+
+fn operand_name(m: &VM) -> (Value, u8) { call_site(m, m.fp) }
+
+fn call_name(m: &VM, slot: usize) -> (Value, u8) {
+    let f = &m.frames[slot]
+    if f.namewhat == NW_LAZY { return call_site(m, f.prev) }
+    if f.namewhat == NW_NONE { return (NONE, NW_NONE) }
+    (f.name, f.namewhat)
+}

@@ -5,7 +5,7 @@ pub struct Request { pub id: u32, pub count: usize }
 pub enum Step { Done(usize), Host(Request) }
 
 struct Boundary {
-    stop: usize, resumes: usize, line: usize, flow: u8, jump: usize,
+    stop: usize, resumes: usize,
     base: usize, end: usize, floor: usize,
 }
 
@@ -26,7 +26,7 @@ fn drive_host(m: &mut VM, out: &mut [u8; >..]) -> Result<Step, Error> {
         stop = b.stop
     }
     loop {
-        drive(m, if m.resumes.len() == depth { stop } else { 0 }, out)
+        execute(m, if m.resumes.len() == depth { stop } else { 0 }, out)
         if m.host_pending {
             m.host_floor = value_mark(m)
             m.host_end = m.top
@@ -42,9 +42,6 @@ fn drive_host(m: &mut VM, out: &mut [u8; >..]) -> Result<Step, Error> {
         m.host_base = b.base
         m.host_end = b.end
         m.host_floor = b.floor
-        m.line = b.line
-        m.flow = b.flow
-        m.jump = b.jump
     } else {
         m.busy = false
         m.host_end = 0
@@ -57,7 +54,7 @@ fn drive_host(m: &mut VM, out: &mut [u8; >..]) -> Result<Step, Error> {
 
 fn run_values(m: &mut VM, f: Value, out: &mut [u8; >..]) -> Result<Step, Error> {
     m.busy = true
-    if m.err == 0 { call_at(m, f, 0) }
+    if m.err == 0 { call_at(m, f, 0, out) }
     drive_host(m, out)
 }
 
@@ -72,6 +69,7 @@ fn place_values(m: &mut VM, base: usize, values: &[HostValue]) -> Result<(), Err
     for i in 0..values.len() { let _ = resolve(m, values[i])? }
     for i in 0..values.len() { m.stack[base + i] = resolve(m, values[i])? }
     m.top = base + values.len()
+    if m.top > m.high { m.high = m.top }
     Ok(())
 }
 
@@ -86,11 +84,10 @@ pub fn call_value(m: &mut VM, target: HostValue, args: &[HostValue], out: &mut [
     }
     place_values(m, m.host_end, args)?
     if !enter(m) { m.top = m.host_end; check_vm(m)? }
-    m.boundaries.push(Boundary { stop: m.fp, resumes: m.resumes.len(), line: m.line, flow: m.flow, jump: m.jump, base: m.host_base, end: m.host_end, floor: m.host_floor })
+    m.boundaries.push(Boundary { stop: m.fp, resumes: m.resumes.len(), base: m.host_base, end: m.host_end, floor: m.host_floor })
     m.host_pending = false
-    m.flow = 0
     m.barriers += 1
-    call_at(m, f, m.host_end)
+    call_at(m, f, m.host_end, out)
     drive_host(m, out)
 }
 

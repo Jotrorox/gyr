@@ -13,6 +13,14 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/gyr-lua.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 (cd "$root/examples/lua_cli" && "$gyr" check --locked)
 "$gyr" build "$root/examples/lua_cli" -o "$tmp/lua"
+. "$root/test/timeout.sh"
+export TMPDIR="$tmp"
+
+# The embedding API, from an async program.
+echo "lua: async embedding"
+"$gyr" build "$root/test/lua/async" -o "$tmp/async"
+bounded 20 "$tmp/async" >"$tmp/out" || exit $?
+test "$(cat "$tmp/out")" = ticked
 cd "$root/test/lua/official"
 
 for script in vararg bitwise closure tpack pm attrib calls coroutine db errors events gc gengc goto hooks_db literals locals math nextvar strings trace_db utf8; do
@@ -76,8 +84,6 @@ printf 'return 99' | ./lua -e 'assert(dofile()==99)'
 LUA_PATH='libs/?.lua;;' ./lua -e 'assert(require("names")[2]=="libs/names.lua"); assert(require("text")==10)'
 LUA_PATH='missing' LUA_PATH_5_5='libs/?.lua' ./lua -e 'assert(require("names")[1]=="names")'
 
-. "$root/test/timeout.sh"
-export TMPDIR="$tmp"
 # io.popen and os.execute start /bin/sh (lib/lua/src/shell.gyr), which
 # Windows has not: process.lua and os.execute only elsewhere
 shell=process

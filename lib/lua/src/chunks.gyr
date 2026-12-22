@@ -1,84 +1,155 @@
-// A parse links all of its nodes in allocation order, independently of
-// the AST. Slots keep stable indices even when older chunks die. Functions
-// in the same chunk share one lifetime, including their source strings.
-fn release_proto(m: &mut VM, id: usize) {
-    if id == 0 { return }
-    m.protos[id] = empty_proto()
-    m.protos[id].owner = m.free_proto
-    m.free_proto = id
-    m.proto_count -= 1
+// The functions of one source chunk share one lifetime, including their
+// source strings. The main prototype owns a list of all of them. Their
+// code, constants, local names and upvalue descriptors are consecutive
+// ranges of shared arenas, compacted when chunks die. Only the starts of
+// ranges move: frames and closures refer to prototypes.
+struct Proto {
+    owner: usize, first: usize, next: usize, parent: usize, marked: bool,
+    source: usize, linedefined: usize, lastlinedefined: usize, end_line: usize,
+    nparams: usize, isvararg: bool, is_main: bool, varargs: usize, maxstack: usize,
+    code: usize, ncode: usize, k: usize, nk: usize, locs: usize, nlocs: usize,
+    upstart: usize, upcount: usize,
+    // Only while the chunk compiles: nodes of the syntax tree.
+    up_first: usize, up_last: usize, params: usize, body: usize,
 }
 
-fn release_chunk(m: &mut VM, first: usize) {
+fn empty_proto() -> Proto {
+    Proto {
+        owner: 0, first: 0, next: 0, parent: 0, marked: false,
+        source: 0, linedefined: 0, lastlinedefined: 0, end_line: 0,
+        nparams: 0, isvararg: false, is_main: false, varargs: 0, maxstack: 0,
+        code: 0, ncode: 0, k: 0, nk: 0, locs: 0, nlocs: 0,
+        upstart: 0, upcount: 0,
+        up_first: 0, up_last: 0, params: 0, body: 0,
+    }
+}
+
+fn add_proto(m: &mut VM, p: Proto) -> usize {
+    if m.proto_count >= m.limits.prototypes { fail(m, "function prototype limit"); return 0 }
+    m.proto_count += 1
+    m.debt += 1
+    var id = m.free_proto
+    if id != 0 {
+        m.free_proto = m.protos[id].owner
+        m.protos[id] = p
+    } else {
+        id = m.protos.len()
+        m.protos.push(p)
+    }
+    if m.chunk_proto == 0 { m.chunk_proto = id } else { m.protos[m.chunk_last_proto].next = id }
+    m.chunk_last_proto = id
+    id
+}
+
+fn release_protos(m: &mut VM, first: usize) {
     var i = first
     while i != 0 {
-        let n = m.nodes[i]
-        if n.op == FUNCTION { release_proto(m, n.c) }
-        m.nodes[i].link = m.free_node
-        m.free_node = i
-        m.node_count -= 1
-        i = n.link
+        let next = m.protos[i].next
+        m.protos[i] = empty_proto()
+        m.protos[i].owner = m.free_proto
+        m.free_proto = i
+        m.proto_count -= 1
+        i = next
     }
 }
 
-// Failed loads publish no functions. Return their slots immediately, even
-// if automatic collection is stopped. Upvalue ranges are appended last.
-fn discard_parse(m: &mut VM, saved: usize) {
-    let first = m.chunk_first
-    release_chunk(m, first)
-    // An exhausted node budget directs parser stores to the sentinel.
-    // No failed parse may affect later compilation in the same VM.
-    m.nodes[0] = Node { op: 0, a: 0, b: 0, c: 0, next: 0, line: 1, v: NONE, link: 0 }
-    m.chunk_first = 0
-    m.chunk_last = 0
-    m.up_count = saved
-}
+// The tree is only needed until its code is complete.
+fn release_nodes(m: &mut VM) { m.node_count = 1 }
 
-fn finish_parse(m: &mut VM, owner: usize) {
-    m.protos[owner].first = m.chunk_first
-    var i = m.chunk_first
-    while i != 0 {
-        let n = m.nodes[i]
-        if n.op == FUNCTION { m.protos[n.c].owner = owner }
-        i = n.link
+// Compile a chunk into a function with one upvalue, its environment. A
+// failed chunk leaves nothing behind.
+fn compile_chunk_text(m: &mut VM, s: &[u8], source: usize, environment: Value) -> Value {
+    let line = m.line
+    let last_line = m.last_line
+    let prior = m.current_source
+    let code = m.code_top
+    let consts = m.consts_top
+    let locs = m.locs_top
+    let ups = m.up_count
+    m.line = 1
+    m.last_line = 1
+    m.current_source = source
+    m.parsing = true
+    m.chunk_proto = 0
+    m.chunk_last_proto = 0
+    let pid = add_proto(m, Proto { source: source, isvararg: true, is_main: true, ..empty_proto() })
+    // Running out of a chunk budget is no fault of any one line.
+    if m.err != 0 { m.error_line = 0 } else { parse(m, s, pid) }
+    if m.err == 0 { compile_chunk(m, pid) }
+    release_nodes(m)
+    m.parsing = false
+    m.line = line
+    m.last_line = last_line
+    m.current_source = prior
+    if m.err != 0 {
+        release_protos(m, m.chunk_proto)
+        m.chunk_proto = 0
+        m.code_top = code
+        m.consts_top = consts
+        m.locs_top = locs
+        m.up_count = ups
+        return NONE
     }
-    m.chunk_first = 0
-    m.chunk_last = 0
+    let f = allocate(m, FUNC, pid, 0)
+    let env = cell(m, environment)
+    if m.err != 0 { return NONE }
+    let arr = alloc_vals(m, 1)
+    if m.err != 0 { return NONE }
+    m.vals[arr] = refval(UPVAL, env)
+    m.vals_used += 1
+    m.objects[f.bits as usize].arr = arr as u32
+    m.objects[f.bits as usize].asize = 1
+    f
 }
 
-fn trace_chunk(m: &mut VM, g: &mut Marks, head: usize) {
-    let owner = m.protos[m.nodes[head].c].owner
+fn trace_chunk(m: &mut VM, g: &mut Marks, pid: usize) {
+    let owner = m.protos[pid].owner
     if owner == 0 || m.protos[owner].marked { return }
     m.protos[owner].marked = true
-    let src = m.protos[owner].source
-    m.strings[src].mark = true
-    var i = m.protos[owner].first
+    var i = owner
     while i != 0 {
-        let n = m.nodes[i]
-        mark(m, g, n.v)
-        // Each descriptor names a string in a NAME node or the rooted
-        // environment key. Neither needs a separate descriptor scan.
-        i = n.link
+        let p = m.protos[i]
+        m.strings[p.source].mark = true
+        for j in 0..p.nk { mark(m, g, m.consts[p.k + j]) }
+        for j in 0..p.nlocs { m.strings[m.locs[p.locs + j].name as usize].mark = true }
+        for j in 0..p.upcount { m.strings[m.updesc[p.upstart + j].name as usize].mark = true }
+        i = p.next
     }
 }
 
 fn sweep_chunks(m: &mut VM) {
     var freed = false
     for i in 1..m.protos.len() {
-        let p = m.protos[i]
-        if p.first == 0 { continue }
-        if p.marked { m.protos[i].marked = false } else { release_chunk(m, p.first); freed = true }
+        if m.protos[i].first == 0 { continue }
+        if m.protos[i].marked { m.protos[i].marked = false } else { release_protos(m, i); freed = true }
     }
-    if !freed { return }
-    // Prototypes refer to variable-length consecutive ranges. Only their
-    // starting indices move, never a syntax or closure reference.
-    var names: [usize; >..] = []
+    if freed { compact_code(m) }
+}
+
+fn compact_code(m: &mut VM) {
+    var code: [Ins; >..] = []
+    var lines: [u32; >..] = []
+    var consts: [Value; >..] = []
+    var locs: [Loc; >..] = []
+    var ups: [UpDesc; >..] = []
     for i in 1..m.protos.len() {
         let p = m.protos[i]
-        if p.upcount == 0 { continue }
-        m.protos[i].upstart = names.len()
-        for j in 0..p.upcount { names.push(m.upnames[p.upstart + j]) }
+        if p.source == 0 { continue }
+        m.protos[i].code = code.len()
+        m.protos[i].k = consts.len()
+        m.protos[i].locs = locs.len()
+        m.protos[i].upstart = ups.len()
+        for j in 0..p.ncode { code.push(m.code[p.code + j]); lines.push(m.lines[p.code + j]) }
+        for j in 0..p.nk { consts.push(m.consts[p.k + j]) }
+        for j in 0..p.nlocs { locs.push(m.locs[p.locs + j]) }
+        for j in 0..p.upcount { ups.push(m.updesc[p.upstart + j]) }
     }
-    for i in 0..names.len() { m.upnames[i] = names[i] }
-    m.up_count = names.len()
+    for i in 0..code.len() { m.code[i] = code[i]; m.lines[i] = lines[i] }
+    for i in 0..consts.len() { m.consts[i] = consts[i] }
+    for i in 0..locs.len() { m.locs[i] = locs[i] }
+    for i in 0..ups.len() { m.updesc[i] = ups[i] }
+    m.code_top = code.len()
+    m.consts_top = consts.len()
+    m.locs_top = locs.len()
+    m.up_count = ups.len()
 }

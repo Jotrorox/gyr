@@ -54,17 +54,9 @@ fn compile_text(m: &mut VM, s: &[u8], src_id: usize, mode: Value, environment: V
     if mode.kind == STRING && str.count(text(m, mode.bits as usize), 66) > 0 { fail(m, "invalid mode"); return NONE }
     if mode.kind != NIL && str.count(text(m, mode.bits as usize), 116) == 0 { fail(m, "attempt to load a text chunk in binary mode"); return NONE }
     if s.len() > 0 && s[0] == 27 { fail(m, "attempt to load a binary chunk (unsupported)"); return NONE }
-    let line = m.line
-    let saved = m.up_count
-    let prev_src = m.current_source
-    m.line = 1
-    m.current_source = src_id
-    let body = parse(m, s)
-    let chunk_end = m.line
-    m.line = line
-    m.current_source = prev_src
+    let v = compile_chunk_text(m, s, src_id, environment)
+    if m.err != 0 && m.error_line == 0 { return NONE }
     if m.err != 0 {
-        discard_parse(m, saved)
         var msg: [u8; >..] = []
         format_short_src(text(m, src_id), &mut msg)
         msg.push(58)
@@ -74,18 +66,7 @@ fn compile_text(m: &mut VM, s: &[u8], src_id: usize, mode: Value, environment: V
         m.err = intern(m, &msg)
         return NONE
     }
-    let pid = add_proto(m, Proto { source: src_id, linedefined: 0, lastlinedefined: 0, end_line: chunk_end, nparams: 0, isvararg: true, is_main: true, upstart: 0, upcount: 0, owner: 0, first: 0, marked: false })
-    let param = node(m, DOTS, 0, 0, 0)
-    let func = node(m, FUNCTION, param, body, pid)
-    let env_id = m.env_key.bits as usize
-    if m.err == 0 { collect_func_upvalues(m, func, &[], env_id) }
-    if m.err != 0 { discard_parse(m, saved); return NONE }
-    let key = m.env_key
-    let env_cell = cell(m, key, environment, 0)
-    if env_cell != 0 { capture_cell(m, env_cell) }
-    let up_cell = cell(m, key, refval(UPVAL, env_cell), 0)
-    if up_cell != 0 { capture_cell(m, up_cell) }
-    allocate(m, FUNC, func, up_cell)
+    v
 }
 
 fn load_result(m: &mut VM, base: usize, v: Value) {
@@ -206,14 +187,15 @@ fn search_path(m: &mut VM, name: Value, path: Value, sep: Value, dir: Value, err
     NONE
 }
 
-fn file_builtin(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value) {
+#[recursive(max_depth = 128)]
+fn file_builtin(m: &mut VM, id: usize, base: usize, a: Value, b: Value, c: Value, out: &mut [u8; >..]) {
     if id == B_LOADFILE || id == B_DOFILE {
         if a.kind != STRING && a.kind != NIL { fail(m, "filename expected"); return }
         let mode = if id == B_DOFILE { NONE } else { b }
         if mode.kind != NIL && mode.kind != STRING { fail(m, "mode must be a string"); return }
         let environment = if id == B_LOADFILE && m.top >= base + 3 { c } else { globals() }
         let v = read_chunk(m, a, mode, environment)
-        if id == B_LOADFILE { load_result(m, base, v) } else if m.err == 0 { m.top = base; call_at(m, v, base) }
+        if id == B_LOADFILE { load_result(m, base, v) } else if m.err == 0 { m.top = base; call_at(m, v, base, out) }
         return
     }
     if a.kind != STRING { fail(m, "module name expected"); return }

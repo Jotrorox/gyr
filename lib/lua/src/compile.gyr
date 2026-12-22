@@ -1,0 +1,1267 @@
+// Register bytecode. The parser has already resolved every name, so one
+// pass over a function's tree emits its code. A local lives in a register
+// of its activation. A local that an inner function captures lives in a
+// heap cell instead (a box), and its register holds the box.
+//
+// An instruction is eight bytes. R[x] is a register, K[x] a constant of
+// the function, U[x] an upvalue. RK[x] is R[x] below 256 and K[x - 256]
+// above. Jumps are relative to the next instruction.
+struct Ins { op: u8, a: u8, b: u16, c: i32 }
+struct Loc { name: u32, start: u32, end: u32, node: u32, reg: u8 }
+struct UpDesc { name: u32, local: bool, index: u8 }
+
+// Hot operations come first: the interpreter tests the opcode in tiers.
+const OP_MOVE: u8 = 0 // R[a] = R[b]
+const OP_GETFIELD: u8 = 1 // R[a] = R[b][K[c]], a short string
+const OP_GETENV: u8 = 2 // R[a] = U[b][K[c]]
+const OP_GETUP: u8 = 3 // R[a] = U[b]
+const OP_LOADK: u8 = 4 // R[a] = K[c]
+const OP_CALL: u8 = 5 // R[a].. = R[a](b - 1 arguments), c - 1 results
+const OP_JMP: u8 = 6
+const OP_FORLOOP: u8 = 7
+const OP_RETURN1: u8 = 8 // return R[a]
+const OP_RETURN0: u8 = 9
+const OP_GETBOX: u8 = 10 // R[a] = box R[b]
+const OP_GETINDEX: u8 = 11 // R[a] = R[b][R[c]]
+const OP_SELF: u8 = 12 // R[a + 1] = R[b]; R[a] = R[b][K[c]]
+const OP_SETFIELD: u8 = 13 // R[a][K[c]] = RK[b]
+const OP_JF: u8 = 14 // jump if R[a] is false
+const OP_JT: u8 = 15
+
+// Arithmetic: R[a] = R[b] op R[c], then the same with K[c].
+const OP_ADD: u8 = 16
+const OP_SUB: u8 = 17
+const OP_MUL: u8 = 18
+const OP_DIV: u8 = 19
+const OP_IDIV: u8 = 20
+const OP_MOD: u8 = 21
+const OP_POW: u8 = 22
+const OP_BAND: u8 = 23
+const OP_BOR: u8 = 24
+const OP_BXOR: u8 = 25
+const OP_SHL: u8 = 26
+const OP_SHR: u8 = 27
+const OP_ADDK: u8 = 28
+const OP_SUBK: u8 = 29
+const OP_MULK: u8 = 30
+const OP_DIVK: u8 = 31
+const OP_IDIVK: u8 = 32
+const OP_MODK: u8 = 33
+const OP_POWK: u8 = 34
+const OP_BANDK: u8 = 35
+const OP_BORK: u8 = 36
+const OP_BXORK: u8 = 37
+const OP_SHLK: u8 = 38
+const OP_SHRK: u8 = 39
+const ARITH_KINDS: u8 = 12
+
+// Compare and jump by c. An odd opcode jumps if the comparison is false.
+const OP_JEQ: u8 = 40 // R[a] == R[b]
+const OP_JNE: u8 = 41
+const OP_JLT: u8 = 42
+const OP_JNLT: u8 = 43
+const OP_JLE: u8 = 44
+const OP_JNLE: u8 = 45
+const OP_JEQK: u8 = 46 // R[a] == K[b]
+const OP_JNEK: u8 = 47
+const OP_JLTK: u8 = 48
+const OP_JNLTK: u8 = 49
+const OP_JLEK: u8 = 50
+const OP_JNLEK: u8 = 51
+const OP_JGTK: u8 = 52 // K[b] < R[a]
+const OP_JNGTK: u8 = 53
+const OP_JGEK: u8 = 54 // K[b] <= R[a]
+const OP_JNGEK: u8 = 55
+
+const OP_SETENV: u8 = 56 // U[a][K[c]] = RK[b]
+const OP_SETUP: u8 = 57 // U[a] = RK[b]
+const OP_SETBOX: u8 = 58 // box R[a] = RK[b]
+const OP_NEWBOX: u8 = 59 // R[a] = box(b == 0 ? R[a] : nil)
+const OP_SETINDEX: u8 = 60 // R[a][R[c]] = RK[b]
+const OP_GETINT: u8 = 61 // R[a] = R[b][c]
+const OP_SETINT: u8 = 62 // R[a][c] = RK[b]
+const OP_LOADNIL: u8 = 63 // R[a]..R[a + b] = nil
+const OP_LOADBOOL: u8 = 64 // R[a] = b; skip c
+const OP_NOT: u8 = 65
+const OP_UNM: u8 = 66
+const OP_LEN: u8 = 67
+const OP_BNOT: u8 = 68
+const OP_CONCAT: u8 = 69 // R[a] = R[a] .. ... .. R[a + b - 1]
+const OP_NEWTABLE: u8 = 70 // R[a] = {}, sized for b items and c fields
+const OP_SETLIST: u8 = 71 // R[a][c + i] = R[a + i], 1 <= i < b
+const OP_CLOSURE: u8 = 72 // R[a] = closure of prototype c
+const OP_TAILCALL: u8 = 73 // return R[a](b - 1 arguments)
+const OP_RETURN: u8 = 74 // return R[a].. (b - 1 values); close if c
+const OP_FORPREP: u8 = 75 // for the layout see loop_for
+const OP_TFORPREP: u8 = 76
+const OP_TFORCALL: u8 = 77
+const OP_TFORLOOP: u8 = 78
+const OP_VARARG: u8 = 79 // R[a].. = ..., b - 1 values, table R[c - 1]
+const OP_VARTAB: u8 = 80 // R[a] = table of the varargs
+const OP_VARGET: u8 = 81 // R[a] = view R[b] of the varargs[R[c]]
+const OP_TBC: u8 = 82 // mark R[a] to be closed
+const OP_CLOSE: u8 = 83 // close every marked register from R[a] up
+const OP_ERRNNIL: u8 = 84 // fail unless R[a] is nil: global K[c]
+
+const MAX_REGISTERS: usize = 250
+const MAX_LOCALS: usize = 200
+const ANY: usize = 1000
+const CONSTANT: usize = 256
+const LIST_BATCH: usize = 50
+const NO_JUMP: i32 = -1
+
+struct Gen {
+    pid: usize, start: usize, consts: usize, locs: usize,
+    free: usize, high: usize, count: usize, line: usize,
+    breaks: i32, break_marks: usize, open: bool, varargs: usize,
+    marked: [u8; ..MAX_LOCALS],
+    cache: [u32; 256],
+}
+
+fn put_ins(a: &mut [Ins; >..], i: usize, v: Ins) { if i < a.len() { a[i] = v } else { a.push(v) } }
+
+fn put_u32(a: &mut [u32; >..], i: usize, v: u32) { if i < a.len() { a[i] = v } else { a.push(v) } }
+
+fn put_loc(a: &mut [Loc; >..], i: usize, v: Loc) { if i < a.len() { a[i] = v } else { a.push(v) } }
+
+fn put_up(a: &mut [UpDesc; >..], i: usize, v: UpDesc) { if i < a.len() { a[i] = v } else { a.push(v) } }
+
+// Emit one instruction and return its position within the function.
+fn emit(m: &mut VM, g: &Gen, op: u8, a: usize, b: usize, c: i64) -> usize {
+    if m.code_top >= m.limits.nodes || c > 2147483647 || c < -2147483647 { fail(m, "syntax node limit"); return 0 }
+    let i = m.code_top
+    put_ins(&mut m.code, i, Ins { op: op, a: a as u8, b: b as u16, c: c as i32 })
+    put_u32(&mut m.lines, i, g.line as u32)
+    m.code_top = i + 1
+    m.debt += 1
+    i - g.start
+}
+
+fn here(m: &VM, g: &Gen) -> usize { m.code_top - g.start }
+
+// Pending jumps to one target form a list through their c fields.
+fn jump(m: &mut VM, g: &Gen, op: u8, a: usize, b: usize, list: &mut i32) {
+    let prior = list
+    let at_pc = emit(m, g, op, a, b, prior as i64)
+    if m.err == 0 { list = at_pc as i32 }
+}
+
+fn patch(m: &mut VM, g: &Gen, list: i32, target: usize) {
+    var i = list
+    while i != NO_JUMP && m.err == 0 {
+        let at_pc = g.start + i as usize
+        i = m.code[at_pc].c
+        m.code[at_pc].c = ((target as i64) - ((at_pc - g.start) as i64) - 1) as i32
+    }
+}
+
+fn patch_here(m: &mut VM, g: &Gen, list: i32) { let target = here(m, g); patch(m, g, list, target) }
+
+fn reserve(m: &mut VM, g: &mut Gen, n: usize) -> usize {
+    let r = g.free
+    if r + n > MAX_REGISTERS { fail(m, "function or expression needs too many registers"); return 0 }
+    g.free = r + n
+    if g.free > g.high { g.high = g.free }
+    r
+}
+
+fn target(m: &mut VM, g: &mut Gen, dst: usize) -> usize { if dst != ANY { dst } else { reserve(m, g, 1) } }
+
+fn constant(m: &mut VM, g: &mut Gen, v: Value) -> usize {
+    let bits = v.bits as u64
+    let slot = ((bits ^ (bits >> 8) ^ (bits >> 48) ^ (v.kind as u64)) & 255) as usize
+    let known = g.cache[slot] as usize
+    if known != 0 {
+        let k = m.consts[g.consts + known - 1]
+        if k.kind == v.kind && k.bits == v.bits { return known - 1 }
+    }
+    let i = m.consts_top
+    put_val(&mut m.consts, i, v)
+    m.consts_top = i + 1
+    g.cache[slot] = (i - g.consts + 1) as u32
+    i - g.consts
+}
+
+fn load_constant(m: &mut VM, g: &mut Gen, v: Value, dst: usize) -> usize {
+    let r = target(m, g, dst)
+    if v.kind == NIL { let _ = emit(m, g, OP_LOADNIL, r, 0, 0) } else if v.kind == BOOL { let _ = emit(m, g, OP_LOADBOOL, r, v.bits as usize, 0) } else {
+        let k = constant(m, g, v)
+        let _ = emit(m, g, OP_LOADK, r, 0, k as i64)
+    }
+    r
+}
+
+fn short_text(m: &VM, v: Value) -> bool { v.kind == STRING && text(m, v.bits as usize).len() <= SHORT_STRING }
+
+fn bitwise(k: u8) -> bool { k == b'&' || k == b'|' || k == b'~' || k == SHL || k == SHR }
+
+fn literal_number(m: &VM, id: usize) -> Value {
+    let n = &m.nodes[id]
+    if n.op == LIT && numeric(n.v) { return n.v }
+    if n.op == NEG && m.nodes[n.a].op == LIT && numeric(m.nodes[n.a].v) { return negate(m.nodes[n.a].v) }
+    NONE
+}
+
+// The value of a constant expression, or nil. Division by zero, NaN and
+// zero results are left to run time, as in Lua's own compiler.
+fn folded(m: &mut VM, id: usize) -> Value {
+    let k = m.nodes[id].op
+    if k == LIT || k == NEG { return literal_number(m, id) }
+    if prec(k) < 9 { return NONE }
+    let a = literal_number(m, m.nodes[id].a)
+    if a.kind == NIL { return NONE }
+    let b = literal_number(m, m.nodes[id].b)
+    if b.kind == NIL || ((k == b'/' || k == DIV || k == b'%') && number(b) == 0.0) { return NONE }
+    let v = arithmetic(k, a, b)
+    if v.kind == FLOAT && (number(v) == 0.0 || number(v) != number(v)) { return NONE }
+    v
+}
+
+// A constant operand, or MISSING if it needs a register.
+fn constant_operand(m: &mut VM, g: &mut Gen, id: usize, numbers: bool) -> usize {
+    var v = folded(m, id)
+    if v.kind == NIL {
+        if numbers || m.nodes[id].op != LIT { return MISSING }
+        v = m.nodes[id].v
+    }
+    let k = constant(m, g, v)
+    if k < 65000 { k } else { MISSING }
+}
+
+#[recursive(max_depth = 256)]
+fn operand(m: &mut VM, g: &mut Gen, id: usize) -> usize {
+    let k = constant_operand(m, g, id, false)
+    if k != MISSING { return CONSTANT + k }
+    value_code(m, g, id, ANY)
+}
+
+fn captured(m: &VM, decl: usize) -> bool { m.nodes[decl].flag & DECL_CAPTURED != 0 }
+
+// The register holding the _ENV a global name refers to, or ANY if it is
+// an upvalue.
+fn environment(m: &mut VM, g: &mut Gen, n: &Node) -> usize {
+    if n.flag != REF_LOCAL_ENV { return ANY }
+    let r = m.nodes[n.up].reg
+    if !captured(m, n.up) { return r }
+    let t = reserve(m, g, 1)
+    let _ = emit(m, g, OP_GETBOX, t, r, 0)
+    t
+}
+
+fn get_constant(m: &mut VM, g: &mut Gen, object: usize, key: Value, mark: usize, dst: usize) -> usize {
+    if short_text(m, key) {
+        g.free = mark
+        let r = target(m, g, dst)
+        let k = constant(m, g, key)
+        let _ = emit(m, g, OP_GETFIELD, r, object, k as i64)
+        return r
+    }
+    if key.kind == INT && key.bits > -2147483647 && key.bits < 2147483647 {
+        g.free = mark
+        let r = target(m, g, dst)
+        let _ = emit(m, g, OP_GETINT, r, object, key.bits)
+        return r
+    }
+    let k = load_constant(m, g, key, ANY)
+    g.free = mark
+    let r = target(m, g, dst)
+    let _ = emit(m, g, OP_GETINDEX, r, object, k as i64)
+    r
+}
+
+fn load_name(m: &mut VM, g: &mut Gen, id: usize, dst: usize) -> usize {
+    let n = m.nodes[id]
+    let mark = g.free
+    if n.flag == REF_LOCAL {
+        let r = m.nodes[n.up].reg
+        if captured(m, n.up) {
+            let t = target(m, g, dst)
+            let _ = emit(m, g, OP_GETBOX, t, r, 0)
+            return t
+        }
+        if dst == ANY || dst == r { return r }
+        let _ = emit(m, g, OP_MOVE, dst, r, 0)
+        return dst
+    }
+    if n.flag == REF_UP {
+        let t = target(m, g, dst)
+        let _ = emit(m, g, OP_GETUP, t, n.up, 0)
+        return t
+    }
+    var env = environment(m, g, &n)
+    if env == ANY {
+        if short_text(m, n.v) {
+            let t = target(m, g, dst)
+            let k = constant(m, g, n.v)
+            let _ = emit(m, g, OP_GETENV, t, n.up, k as i64)
+            return t
+        }
+        env = reserve(m, g, 1)
+        let _ = emit(m, g, OP_GETUP, env, n.up, 0)
+    }
+    get_constant(m, g, env, n.v, mark, dst)
+}
+
+fn set_constant(m: &mut VM, g: &mut Gen, object: usize, key: Value, value: usize) {
+    if short_text(m, key) {
+        let k = constant(m, g, key)
+        let _ = emit(m, g, OP_SETFIELD, object, value, k as i64)
+    } else if key.kind == INT && key.bits > -2147483647 && key.bits < 2147483647 {
+        let _ = emit(m, g, OP_SETINT, object, value, key.bits)
+    } else {
+        let mark = g.free
+        let k = load_constant(m, g, key, ANY)
+        let _ = emit(m, g, OP_SETINDEX, object, value, k as i64)
+        g.free = mark
+    }
+}
+
+// Store RK[value] in the variable a NAME refers to.
+fn store_name(m: &mut VM, g: &mut Gen, id: usize, value: usize) {
+    let n = m.nodes[id]
+    if n.flag == REF_LOCAL {
+        let r = m.nodes[n.up].reg
+        if captured(m, n.up) { let _ = emit(m, g, OP_SETBOX, r, value, 0) } else if value < CONSTANT { if value != r { let _ = emit(m, g, OP_MOVE, r, value, 0) } } else {
+            let v = m.consts[g.consts + value - CONSTANT]
+            let _ = load_constant(m, g, v, r)
+        }
+        return
+    }
+    if n.flag == REF_UP { let _ = emit(m, g, OP_SETUP, n.up, value, 0); return }
+    let mark = g.free
+    // A multiple assignment has already copied a local _ENV it changes.
+    var env = if n.reg != 0 { n.reg - 1 } else { environment(m, g, &n) }
+    if env == ANY {
+        if short_text(m, n.v) {
+            let k = constant(m, g, n.v)
+            let _ = emit(m, g, OP_SETENV, n.up, value, k as i64)
+            return
+        }
+        env = reserve(m, g, 1)
+        let _ = emit(m, g, OP_GETUP, env, n.up, 0)
+    }
+    set_constant(m, g, env, n.v, value)
+    g.free = mark
+}
+
+fn multiple(m: &VM, id: usize) -> bool { m.nodes[id].op == CALL || m.nodes[id].op == DOTS }
+
+// Evaluate a list into consecutive new registers. With a wanted count the
+// list is padded or cut to it. Without one a final call or ... keeps all
+// its values (g.open) and the count covers only the others.
+#[recursive(max_depth = 256)]
+fn expr_list(m: &mut VM, g: &mut Gen, first: usize, want: i32) -> usize {
+    var i = first
+    var count: usize = 0
+    let wanted = if want < 0 { MAX_REGISTERS + 1 } else { want as usize }
+    g.open = false
+    while i != 0 && m.err == 0 {
+        let next = m.nodes[i].next
+        if next == 0 && multiple(m, i) && (want < 0 || count < wanted) {
+            let rest = if want < 0 { -1 } else { (wanted - count) as i32 }
+            values(m, g, i, rest)
+            if want < 0 { g.open = true; return count }
+            return wanted
+        }
+        if count >= wanted {
+            // Surplus values are computed and dropped.
+            let mark = g.free
+            let _ = value_code(m, g, i, ANY)
+            g.free = mark
+        } else {
+            fresh(m, g, i)
+            count += 1
+        }
+        g.open = false
+        i = next
+    }
+    if want >= 0 && count < wanted {
+        let missing = wanted - count
+        let r = reserve(m, g, missing)
+        let _ = emit(m, g, OP_LOADNIL, r, missing - 1, 0)
+        count = wanted
+    }
+    count
+}
+
+// All or a fixed number of the values of a call or of ..., from g.free up.
+#[recursive(max_depth = 256)]
+fn values(m: &mut VM, g: &mut Gen, id: usize, want: i32) {
+    let r = g.free
+    if m.nodes[id].op == DOTS { varargs(m, g, id, r, want) } else { let _ = evaluate(m, g, id, ANY, want) }
+    g.free = r
+    if want > 0 { let _ = reserve(m, g, want as usize) }
+}
+
+fn varargs(m: &mut VM, g: &mut Gen, id: usize, dst: usize, want: i32) {
+    g.line = m.nodes[id].last
+    if dst + 1 > g.high { g.high = dst + 1 }
+    let _ = emit(m, g, OP_VARARG, dst, (want + 1) as usize, g.varargs as i64)
+}
+
+fn spine(k: u8) -> bool { k == INDEX || k == CALL || (prec(k) != 0 && k != CONCAT) }
+
+fn comparison(k: u8) -> bool { prec(k) == 3 }
+
+fn arith_op(k: u8) -> u8 {
+    if k == b'+' { return OP_ADD }
+    if k == b'-' { return OP_SUB }
+    if k == b'*' { return OP_MUL }
+    if k == b'/' { return OP_DIV }
+    if k == DIV { return OP_IDIV }
+    if k == b'%' { return OP_MOD }
+    if k == b'^' { return OP_POW }
+    if k == b'&' { return OP_BAND }
+    if k == b'|' { return OP_BOR }
+    if k == b'~' { return OP_BXOR }
+    if k == SHL { return OP_SHL }
+    OP_SHR
+}
+
+#[recursive(max_depth = 256)]
+fn value_code(m: &mut VM, g: &mut Gen, id: usize, dst: usize) -> usize { evaluate(m, g, id, dst, 1) }
+
+// Evaluate into the first free register and keep it.
+#[recursive(max_depth = 256)]
+fn fresh(m: &mut VM, g: &mut Gen, id: usize) {
+    let mark = g.free
+    let r = value_code(m, g, id, ANY)
+    g.free = mark
+    let _ = reserve(m, g, 1)
+    if r != mark { let _ = emit(m, g, OP_MOVE, mark, r, 0) }
+}
+
+// Evaluate one expression into dst, or into any register. The result of
+// ANY is a local's own register or the first free one. Left operands can
+// form chains far longer than the nesting limit, so walk down to the
+// first operand and come back up through the parent links.
+#[recursive(max_depth = 256)]
+fn evaluate(m: &mut VM, g: &mut Gen, id: usize, dst: usize, want: i32) -> usize {
+    if m.err != 0 { return 0 }
+    let mark = g.free
+    var x = id
+    var parent: usize = 0
+    while spine(m.nodes[x].op) && folded(m, x).kind == NIL {
+        m.nodes[x].up = parent
+        parent = x
+        x = m.nodes[x].a
+        if m.nodes[parent].op == INDEX && viewed(m, x) { break }
+    }
+    if parent == 0 { return operand_leaf(m, g, x, dst) }
+    var r: usize = 0
+    if m.nodes[parent].op == INDEX && viewed(m, x) { r = m.nodes[m.nodes[x].up].reg } else { r = operand_leaf(m, g, x, ANY) }
+    loop {
+        let last = parent == id
+        let n = m.nodes[parent]
+        let k = n.op
+        // Everything but the running result is free again.
+        g.free = if r == mark { mark + 1 } else { mark }
+        let goal = if last { dst } else { ANY }
+        if k == CALL { r = call_code(m, g, parent, r, mark, if last { want } else { 1 }) } else if k == INDEX { r = index(m, g, parent, r, mark, goal) } else if k == AND || k == OR {
+            if r != mark { let _ = reserve(m, g, 1); let _ = emit(m, g, OP_MOVE, mark, r, 0) }
+            var list = NO_JUMP
+            jump(m, g, if k == AND { OP_JF } else { OP_JT }, mark, 0, &mut list)
+            g.free = mark
+            fresh(m, g, n.b)
+            patch_here(m, g, list)
+            r = mark
+        } else if comparison(k) {
+            var list = NO_JUMP
+            compare_with(m, g, parent, r, true, &mut list)
+            g.free = mark
+            r = truth_value(m, g, list, goal)
+        } else {
+            let c = constant_operand(m, g, n.b, true)
+            var op = arith_op(k)
+            var y = c
+            if c == MISSING { y = value_code(m, g, n.b, ANY) } else { op += ARITH_KINDS }
+            g.free = mark
+            let t = target(m, g, goal)
+            g.line = n.line
+            let _ = emit(m, g, op, t, r, y as i64)
+            r = t
+        }
+        if last || m.err != 0 { break }
+        parent = n.up
+    }
+    if dst != ANY && r != dst { let _ = emit(m, g, OP_MOVE, dst, r, 0); g.free = mark; return dst }
+    r
+}
+
+fn truth_value(m: &mut VM, g: &mut Gen, list: i32, dst: usize) -> usize {
+    let t = target(m, g, dst)
+    let _ = emit(m, g, OP_LOADBOOL, t, 0, 1)
+    patch_here(m, g, list)
+    let _ = emit(m, g, OP_LOADBOOL, t, 1, 0)
+    t
+}
+
+// Whether an operand is a named vararg that never became a table.
+fn viewed(m: &VM, id: usize) -> bool {
+    let n = &m.nodes[id]
+    n.op == NAME && n.flag == REF_LOCAL && m.nodes[n.up].op == DOTS && m.nodes[n.up].flag & DECL_ESCAPES == 0
+}
+
+#[recursive(max_depth = 256)]
+fn index(m: &mut VM, g: &mut Gen, id: usize, object: usize, mark: usize, dst: usize) -> usize {
+    let n = m.nodes[id]
+    let key = m.nodes[n.b]
+    let view = viewed(m, n.a)
+    if key.op == LIT && !view {
+        g.line = n.last
+        return get_constant(m, g, object, key.v, mark, dst)
+    }
+    let k = value_code(m, g, n.b, ANY)
+    g.free = mark
+    let t = target(m, g, dst)
+    g.line = n.last
+    let _ = emit(m, g, if view { OP_VARGET } else { OP_GETINDEX }, t, object, k as i64)
+    t
+}
+
+// The function goes to the first free register and its arguments follow.
+#[recursive(max_depth = 256)]
+fn call_code(m: &mut VM, g: &mut Gen, id: usize, callee: usize, mark: usize, want: i32) -> usize {
+    let n = m.nodes[id]
+    g.free = mark
+    let f = reserve(m, g, 1)
+    var fixed: usize = 0
+    if n.c != 0 {
+        fixed = 1
+        let name = m.nodes[n.c].v
+        let _ = reserve(m, g, 1)
+        g.line = m.nodes[n.c].last
+        if short_text(m, name) {
+            let k = constant(m, g, name)
+            let _ = emit(m, g, OP_SELF, f, callee, k as i64)
+        } else {
+            let k = load_constant(m, g, name, ANY)
+            let _ = emit(m, g, OP_MOVE, f + 1, callee, 0)
+            let _ = emit(m, g, OP_GETINDEX, f, f + 1, k as i64)
+            g.free = f + 2
+        }
+    } else if callee != f { let _ = emit(m, g, OP_MOVE, f, callee, 0) }
+    let count = fixed + expr_list(m, g, n.b, -1)
+    let b = if g.open { 0 } else { count + 1 }
+    g.open = false
+    g.line = n.line
+    let _ = emit(m, g, OP_CALL, f, b, (want + 1) as i64)
+    g.free = f + 1
+    f
+}
+
+#[recursive(max_depth = 256)]
+fn operand_leaf(m: &mut VM, g: &mut Gen, id: usize, dst: usize) -> usize {
+    if m.err != 0 { return 0 }
+    let n = m.nodes[id]
+    let k = n.op
+    let mark = g.free
+    g.line = n.last
+    if k == NAME { return load_name(m, g, id, dst) }
+    let v = folded(m, id)
+    if v.kind != NIL { return load_constant(m, g, v, dst) }
+    if k == LIT { return load_constant(m, g, n.v, dst) }
+    if k == GROUP { return value_code(m, g, n.a, dst) }
+    if k == DOTS {
+        let t = target(m, g, dst)
+        varargs(m, g, id, t, 1)
+        return t
+    }
+    if k == FUNCTION {
+        let t = target(m, g, dst)
+        describe_upvalues(m, n.c)
+        let _ = emit(m, g, OP_CLOSURE, t, 0, n.c as i64)
+        return t
+    }
+    if k == CREATE {
+        let t = reserve(m, g, 1)
+        constructor_code(m, g, id, t)
+        if dst == ANY { return t }
+        if t != dst { let _ = emit(m, g, OP_MOVE, dst, t, 0) }
+        g.free = mark
+        return dst
+    }
+    if k == CONCAT {
+        let t = g.free
+        var i = id
+        var count: usize = 0
+        while m.nodes[i].op == CONCAT && m.err == 0 {
+            fresh(m, g, m.nodes[i].a)
+            count += 1
+            i = m.nodes[i].b
+        }
+        fresh(m, g, i)
+        g.line = n.line
+        let _ = emit(m, g, OP_CONCAT, t, count + 1, 0)
+        g.free = t + 1
+        if dst == ANY { return t }
+        if dst != t { let _ = emit(m, g, OP_MOVE, dst, t, 0) }
+        g.free = mark
+        return dst
+    }
+    // Unary operators.
+    let r = value_code(m, g, n.a, ANY)
+    g.free = mark
+    let t = target(m, g, dst)
+    g.line = n.line
+    let _ = emit(m, g, if k == NOT { OP_NOT } else if k == NEG { OP_UNM } else if k == INV { OP_BNOT } else { OP_LEN }, t, r, 0)
+    t
+}
+
+#[recursive(max_depth = 256)]
+fn constructor_code(m: &mut VM, g: &mut Gen, id: usize, t: usize) {
+    var items: usize = 0
+    var fields: usize = 0
+    var f = m.nodes[id].a
+    while f != 0 {
+        if m.nodes[f].a == 0 { items += 1 } else { fields += 1 }
+        let next = m.nodes[f].next
+        if next == 0 && m.nodes[f].a == 0 && multiple(m, m.nodes[f].b) { items -= 1 }
+        f = next
+    }
+    let _ = emit(m, g, OP_NEWTABLE, t, items.min(65535), fields as i64)
+    var stored: usize = 0
+    var pending: usize = 0
+    f = m.nodes[id].a
+    while f != 0 && m.err == 0 {
+        let n = m.nodes[f]
+        if n.a == 0 {
+            if n.next == 0 && multiple(m, n.b) {
+                values(m, g, n.b, -1)
+                let _ = emit(m, g, OP_SETLIST, t, 0, stored as i64)
+                pending = 0
+                g.free = t + 1
+                break
+            }
+            fresh(m, g, n.b)
+            pending += 1
+            if pending == LIST_BATCH {
+                let _ = emit(m, g, OP_SETLIST, t, pending + 1, stored as i64)
+                stored += pending
+                pending = 0
+                g.free = t + 1
+            }
+        } else {
+            let mark = g.free
+            let key = m.nodes[n.a]
+            if key.op == LIT && key.v.kind != NIL && !(key.v.kind == FLOAT && number(key.v) != number(key.v)) {
+                let v = operand(m, g, n.b)
+                g.line = n.last
+                set_constant(m, g, t, key.v, v)
+            } else {
+                let k = value_code(m, g, n.a, ANY)
+                let v = operand(m, g, n.b)
+                g.line = n.last
+                let _ = emit(m, g, OP_SETINDEX, t, v, k as i64)
+            }
+            g.free = mark
+        }
+        f = n.next
+    }
+    // Items are addressed from the table's own register, so none of the
+    // field stores above may leave a value between them.
+    if pending != 0 {
+        g.line = m.nodes[id].last
+        let _ = emit(m, g, OP_SETLIST, t, pending + 1, stored as i64)
+        g.free = t + 1
+    }
+}
+
+// Emit the comparison of a left operand in a register with the node's
+// right operand, jumping when it comes out as sense.
+#[recursive(max_depth = 256)]
+fn compare_with(m: &mut VM, g: &mut Gen, id: usize, left: usize, sense: bool, list: &mut i32) {
+    let n = m.nodes[id]
+    let k = n.op
+    let equality = k == EQ || k == NE
+    let off: u8 = if sense == (k != NE) { 0 } else { 1 }
+    let c = constant_operand(m, g, n.b, !equality)
+    if c != MISSING {
+        let op = if equality { OP_JEQK } else if k == b'<' { OP_JLTK } else if k == LE { OP_JLEK } else if k == b'>' { OP_JGTK } else { OP_JGEK }
+        g.line = n.line
+        jump(m, g, op + off, left, c, list)
+        return
+    }
+    let right = value_code(m, g, n.b, ANY)
+    g.line = n.line
+    if equality { jump(m, g, OP_JEQ + off, left, right, list); return }
+    let op = if k == b'<' || k == b'>' { OP_JLT } else { OP_JLE }
+    if k == b'<' || k == LE { jump(m, g, op + off, left, right, list) } else { jump(m, g, op + off, right, left, list) }
+}
+
+// Jump to list when the condition's truth equals sense, else fall through.
+#[recursive(max_depth = 256)]
+fn condition(m: &mut VM, g: &mut Gen, id: usize, wanted: bool, list: &mut i32) {
+    var x = id
+    var sense = wanted
+    while m.nodes[x].op == GROUP || m.nodes[x].op == NOT {
+        if m.nodes[x].op == NOT { sense = !sense }
+        x = m.nodes[x].a
+    }
+    if m.err != 0 { return }
+    let mark = g.free
+    let n = m.nodes[x]
+    let k = n.op
+    if k == LIT {
+        g.line = n.last
+        if truth(n.v) == sense { jump(m, g, OP_JMP, 0, 0, list) }
+        return
+    }
+    if k == AND || k == OR {
+        // Walk a chain of the same operator from its first operand.
+        var first = x
+        var parent: usize = 0
+        while m.nodes[first].op == k {
+            m.nodes[first].up = parent
+            parent = first
+            first = m.nodes[first].a
+        }
+        let direct = (k == OR) == sense
+        var skip = NO_JUMP
+        if direct { condition(m, g, first, sense, list) } else { condition(m, g, first, !sense, &mut skip) }
+        while parent != 0 && m.err == 0 {
+            let p = m.nodes[parent]
+            if direct || p.up == 0 { condition(m, g, p.b, sense, list) } else { condition(m, g, p.b, !sense, &mut skip) }
+            parent = p.up
+        }
+        patch_here(m, g, skip)
+        return
+    }
+    if comparison(k) {
+        // A constant on the left compares the other way around.
+        let flip = m.nodes[n.a].op == LIT && m.nodes[n.b].op != LIT && (k == EQ || k == NE || numeric(m.nodes[n.a].v))
+        if flip {
+            let c = constant_operand(m, g, n.a, false)
+            if c != MISSING {
+                let r = value_code(m, g, n.b, ANY)
+                let op = if k == EQ || k == NE { OP_JEQK } else if k == b'<' { OP_JGTK } else if k == LE { OP_JGEK } else if k == b'>' { OP_JLTK } else { OP_JLEK }
+                g.line = n.line
+                jump(m, g, op + (if sense == (k != NE) { 0 } else { 1 }), r, c, list)
+                g.free = mark
+                return
+            }
+        }
+        let r = value_code(m, g, n.a, ANY)
+        compare_with(m, g, x, r, sense, list)
+        g.free = mark
+        return
+    }
+    let r = value_code(m, g, x, ANY)
+    jump(m, g, if sense { OP_JT } else { OP_JF }, r, 0, list)
+    g.free = mark
+}
+
+// A closure's upvalue descriptors name registers of the function that
+// creates it, which are only assigned now.
+fn describe_upvalues(m: &mut VM, pid: usize) {
+    let count = m.protos[pid].upcount
+    if count > m.limits.upvalues - m.up_count { fail(m, "upvalue descriptor limit"); m.error_line = 0; return }
+    let start = m.up_count
+    m.protos[pid].upstart = start
+    var i = m.protos[pid].up_first
+    var k: usize = 0
+    while i != 0 {
+        let n = m.nodes[i]
+        let local = n.b != 0
+        let index = if local { m.nodes[n.c].reg } else { n.c }
+        put_up(&mut m.updesc, start + k, UpDesc { name: n.v.bits as u32, local: local, index: index as u8 })
+        k += 1
+        i = n.next
+    }
+    m.up_count = start + count
+}
+
+// Start the scope of a declaration whose value is in register r.
+fn activate_local(m: &mut VM, g: &mut Gen, decl: usize, name: Value, r: usize) {
+    if g.count >= MAX_LOCALS { fail(m, "too many local variables (limit is 200)"); return }
+    if decl != 0 {
+        m.nodes[decl].reg = r
+        m.nodes[decl].flag = m.nodes[decl].flag | DECL_ACTIVE
+    }
+    let start = here(m, g)
+    let top = m.locs_top
+    put_loc(&mut m.locs, top, Loc { name: name.bits as u32, start: start as u32, end: 0, node: decl as u32, reg: r as u8 })
+    m.locs_top = top + 1
+    g.count += 1
+    if decl != 0 && captured(m, decl) { let _ = emit(m, g, OP_NEWBOX, r, 0, 0) }
+}
+
+struct Scope { free: usize, count: usize, locs: usize, marked: usize }
+
+fn open_scope(m: &VM, g: &Gen) -> Scope { Scope { free: g.free, count: g.count, locs: m.locs_top, marked: g.marked.len() } }
+
+fn close_scope(m: &mut VM, g: &mut Gen, s: Scope) {
+    // The variables are still in scope while their handlers run.
+    if g.marked.len() > s.marked { let _ = emit(m, g, OP_CLOSE, g.marked[s.marked] as usize, 0, 0) }
+    let end = here(m, g)
+    for i in s.locs..m.locs_top {
+        if m.locs[i].end != 0 { continue }
+        m.locs[i].end = end as u32
+        let decl = m.locs[i].node as usize
+        m.nodes[decl].flag = m.nodes[decl].flag & (255 ^ DECL_ACTIVE)
+    }
+    while g.marked.len() > s.marked { let _ = g.marked.pop() }
+    g.count = s.count
+    g.free = s.free
+}
+
+fn mark_register(m: &mut VM, g: &mut Gen, r: usize) {
+    if g.marked.len() == MAX_LOCALS { fail(m, "too many local variables (limit is 200)"); return }
+    g.marked.push(r as u8)
+}
+
+#[recursive(max_depth = 256)]
+fn statements(m: &mut VM, g: &mut Gen, first: usize) {
+    var i = first
+    while i != 0 && m.err == 0 {
+        statement_code(m, g, i)
+        g.line = m.nodes[i].last
+        i = m.nodes[i].next
+    }
+}
+
+#[recursive(max_depth = 256)]
+fn block_code(m: &mut VM, g: &mut Gen, first: usize) {
+    let s = open_scope(m, g)
+    statements(m, g, first)
+    close_scope(m, g, s)
+}
+
+// Whether a multiple assignment also assigns the local decl, so that an
+// operand already read from its register needs a copy.
+fn reassigned(m: &VM, first: usize, decl: usize) -> bool {
+    var i = first
+    while i != 0 {
+        let n = &m.nodes[i]
+        if n.op == NAME && n.flag == REF_LOCAL && n.up == decl { return true }
+        i = n.next
+    }
+    false
+}
+
+#[recursive(max_depth = 256)]
+fn stable_operand(m: &mut VM, g: &mut Gen, id: usize, targets: usize) -> usize {
+    let n = m.nodes[id]
+    let r = value_code(m, g, id, ANY)
+    if targets == 0 || n.op != NAME || n.flag != REF_LOCAL || r >= g.free || !reassigned(m, targets, n.up) { return r }
+    if captured(m, n.up) { return r }
+    let t = reserve(m, g, 1)
+    let _ = emit(m, g, OP_MOVE, t, r, 0)
+    t
+}
+
+// Evaluate an indexed target's object and key. Its node remembers them:
+// a constant key stays in the tree.
+#[recursive(max_depth = 256)]
+fn prepare_target(m: &mut VM, g: &mut Gen, id: usize, targets: usize) {
+    let n = m.nodes[id]
+    if n.op == NAME {
+        if targets != 0 && n.flag == REF_LOCAL_ENV && reassigned(m, targets, n.up) {
+            let env = environment(m, g, &n)
+            let t = if captured(m, n.up) { env } else { reserve(m, g, 1) }
+            if t != env { let _ = emit(m, g, OP_MOVE, t, env, 0) }
+            m.nodes[id].reg = t + 1
+        } else if targets != 0 && n.flag == REF_UP_ENV && assigns_upvalue(m, targets, n.up) {
+            let t = reserve(m, g, 1)
+            let _ = emit(m, g, OP_GETUP, t, n.up, 0)
+            m.nodes[id].reg = t + 1
+        } else { m.nodes[id].reg = 0 }
+        return
+    }
+    let object = stable_operand(m, g, n.a, targets)
+    m.nodes[id].reg = object
+    if m.nodes[n.b].op != LIT { let k = stable_operand(m, g, n.b, targets); m.nodes[n.b].reg = k }
+}
+
+fn assigns_upvalue(m: &VM, first: usize, up: usize) -> bool {
+    var i = first
+    while i != 0 {
+        let n = &m.nodes[i]
+        if n.op == NAME && n.flag == REF_UP && n.up == up { return true }
+        i = n.next
+    }
+    false
+}
+
+fn store_target(m: &mut VM, g: &mut Gen, id: usize, value: usize) {
+    let n = m.nodes[id]
+    if n.op == NAME { store_name(m, g, id, value); return }
+    let key = m.nodes[n.b]
+    if key.op == LIT { set_constant(m, g, n.reg, key.v, value) } else { let _ = emit(m, g, OP_SETINDEX, n.reg, value, key.reg as i64) }
+}
+
+#[recursive(max_depth = 256)]
+fn assignment(m: &mut VM, g: &mut Gen, id: usize) {
+    let n = m.nodes[id]
+    let mark = g.free
+    let single = m.nodes[n.a].next == 0
+    // A function statement stores at the line of its first token.
+    let line = if n.flag != 0 { n.line } else { n.last }
+    if single {
+        let t = m.nodes[n.a]
+        if t.op == NAME && t.flag == REF_LOCAL && !captured(m, t.up) && m.nodes[n.b].next == 0 {
+            // The old value is intact until the last instruction.
+            let _ = value_code(m, g, n.b, m.nodes[t.up].reg)
+            g.free = mark
+            return
+        }
+        prepare_target(m, g, n.a, 0)
+        var v: usize = 0
+        if m.nodes[n.b].next == 0 { v = operand(m, g, n.b) } else { v = g.free; let _ = expr_list(m, g, n.b, 1) }
+        g.line = line
+        store_target(m, g, n.a, v)
+        g.free = mark
+        return
+    }
+    var i = n.a
+    var count: usize = 0
+    while i != 0 && m.err == 0 {
+        prepare_target(m, g, i, n.a)
+        count += 1
+        i = m.nodes[i].next
+    }
+    let base = g.free
+    let _ = expr_list(m, g, n.b, count as i32)
+    // Targets are stored from right to left through their backlinks.
+    i = n.c
+    g.line = line
+    while count > 0 && m.err == 0 {
+        count -= 1
+        store_target(m, g, i, base + count)
+        i = if m.nodes[i].op == INDEX { m.nodes[i].c } else { m.nodes[i].a }
+    }
+    g.free = mark
+}
+
+fn check_global(m: &mut VM, g: &mut Gen, id: usize) {
+    let mark = g.free
+    let t = reserve(m, g, 1)
+    let _ = load_name(m, g, id, t)
+    let k = constant(m, g, m.nodes[id].v)
+    let _ = emit(m, g, OP_ERRNNIL, t, 0, k as i64)
+    g.free = mark
+}
+
+#[recursive(max_depth = 256)]
+fn global_code(m: &mut VM, g: &mut Gen, id: usize) {
+    let n = m.nodes[id]
+    if n.b == 0 { return }
+    let mark = g.free
+    var count: usize = 0
+    var i = n.a
+    while i != 0 { m.nodes[i].reg = 0; count += 1; i = m.nodes[i].next }
+    let base = g.free
+    let _ = expr_list(m, g, n.b, count as i32)
+    g.line = if n.flag != 0 { n.line } else { n.last }
+    while count > 0 && m.err == 0 {
+        count -= 1
+        i = n.a
+        for _j in 0..count { i = m.nodes[i].next }
+        check_global(m, g, i)
+        store_name(m, g, i, base + count)
+    }
+    g.free = mark
+}
+
+#[recursive(max_depth = 256)]
+fn local_code(m: &mut VM, g: &mut Gen, id: usize) {
+    let n = m.nodes[id]
+    var count: usize = 0
+    var i = n.a
+    while i != 0 { count += 1; i = m.nodes[i].next }
+    let base = g.free
+    if n.b == 0 { g.line = n.last }
+    let _ = expr_list(m, g, n.b, count as i32)
+    g.line = n.last
+    i = n.a
+    var r = base
+    var closing: usize = 0
+    while i != 0 && m.err == 0 {
+        let decl = m.nodes[i]
+        activate_local(m, g, i, decl.v, r)
+        if decl.b == 2 { closing = r + 1 }
+        i = decl.next
+        r += 1
+    }
+    if closing != 0 {
+        mark_register(m, g, closing - 1)
+        let _ = emit(m, g, OP_TBC, closing - 1, 0, 0)
+    }
+}
+
+// How many registers are in use at a label: up to the last declaration
+// still in scope there. At the end of a block the declarations after the
+// jump are no longer in scope, which their inactive flag shows.
+fn label_level(m: &VM, g: &Gen, label: usize) -> usize {
+    var slot = m.nodes[label].a
+    while slot != 0 {
+        let n = &m.nodes[slot]
+        if n.op != GLOBAL && n.c != EXPLICIT_GLOBAL {
+            if n.fun != g.pid { return 0 }
+            if n.flag & DECL_ACTIVE != 0 { return n.reg + 1 }
+        }
+        slot = n.a
+    }
+    0
+}
+
+fn leave_marked(m: &mut VM, g: &Gen, level: usize) {
+    for i in 0..g.marked.len() {
+        if g.marked[i] as usize >= level { let _ = emit(m, g, OP_CLOSE, g.marked[i] as usize, 0, 0); return }
+    }
+}
+
+fn goto_code(m: &mut VM, g: &mut Gen, id: usize) {
+    let label = m.nodes[id].b
+    leave_marked(m, g, label_level(m, g, label))
+    if m.nodes[label].flag != 0 {
+        let target_pc = m.nodes[label].up
+        let at_pc = here(m, g)
+        let _ = emit(m, g, OP_JMP, 0, 0, target_pc as i64 - at_pc as i64 - 1)
+        return
+    }
+    // Forward jumps wait in a list on the label, offset by one.
+    var list = m.nodes[label].up as i32 - 1
+    jump(m, g, OP_JMP, 0, 0, &mut list)
+    m.nodes[label].up = (list + 1) as usize
+}
+
+fn label_code(m: &mut VM, g: &mut Gen, id: usize) {
+    let pending = m.nodes[id].up as i32 - 1
+    patch_here(m, g, pending)
+    m.nodes[id].flag = 1
+    m.nodes[id].up = here(m, g)
+}
+
+#[recursive(max_depth = 256)]
+fn return_code(m: &mut VM, g: &mut Gen, id: usize) {
+    let n = m.nodes[id]
+    let mark = g.free
+    let closing = g.marked.len() != 0
+    if n.a == 0 {
+        g.line = n.last
+        if closing { let _ = emit(m, g, OP_RETURN, 0, 1, 1) } else { let _ = emit(m, g, OP_RETURN0, 0, 0, 0) }
+        return
+    }
+    let single = m.nodes[n.a].next == 0
+    if single && !multiple(m, n.a) {
+        let r = value_code(m, g, n.a, ANY)
+        g.line = n.last
+        if closing { let _ = emit(m, g, OP_RETURN, r, 2, 1) } else { let _ = emit(m, g, OP_RETURN1, r, 0, 0) }
+    } else {
+        let base = g.free
+        let count = expr_list(m, g, n.a, -1)
+        if single && !closing && m.nodes[n.a].op == CALL && m.err == 0 {
+            // The call just emitted becomes a tail call.
+            let last = m.code_top - 1
+            m.code[last].op = OP_TAILCALL
+        } else {
+            g.line = n.last
+            let _ = emit(m, g, OP_RETURN, base, if g.open { 0 } else { count + 1 }, if closing { 1 } else { 0 })
+        }
+        g.open = false
+    }
+    g.free = mark
+}
+
+// while, repeat and for. Numeric loops keep the remaining count (or a
+// float limit), the step and the variable in three registers. Generic
+// loops keep the iterator, its state and the closing value before the
+// variables, the first of which is the control value.
+#[recursive(max_depth = 256)]
+fn loop_code(m: &mut VM, g: &mut Gen, id: usize) {
+    let n = m.nodes[id]
+    let outer = g.breaks
+    let outer_marks = g.break_marks
+    g.breaks = NO_JUMP
+    g.break_marks = g.marked.len()
+    let s = open_scope(m, g)
+    if n.op == WHILE {
+        var exit = NO_JUMP
+        let top = here(m, g)
+        condition(m, g, n.a, false, &mut exit)
+        block_code(m, g, n.b)
+        let at_pc = here(m, g)
+        let _ = emit(m, g, OP_JMP, 0, 0, top as i64 - at_pc as i64 - 1)
+        patch_here(m, g, exit)
+    } else if n.op == REPEAT {
+        let top = here(m, g)
+        statements(m, g, n.b)
+        var again = NO_JUMP
+        condition(m, g, n.a, false, &mut again)
+        if g.marked.len() > s.marked {
+            // Both ways out of the condition close this round's scope.
+            var done = NO_JUMP
+            jump(m, g, OP_JMP, 0, 0, &mut done)
+            patch_here(m, g, again)
+            let _ = emit(m, g, OP_CLOSE, g.marked[s.marked] as usize, 0, 0)
+            again = NO_JUMP
+            jump(m, g, OP_JMP, 0, 0, &mut again)
+            patch_here(m, g, done)
+        }
+        patch(m, g, again, top)
+    } else {
+        let state = string(m, "(for state)")
+        let base = g.free
+        let generic = n.op == IN
+        let single = !generic && m.nodes[m.nodes[n.a].next].next == 0
+        if generic { let _ = expr_list(m, g, n.a, 4) } else if single {
+            // Only an omitted step is 1, even if the limit is a call.
+            let _ = expr_list(m, g, n.a, 2)
+            let r = reserve(m, g, 1)
+            let _ = load_constant(m, g, integer(1), r)
+        } else { let _ = expr_list(m, g, n.a, 3) }
+        let vars = base + if generic { 3 } else { 2 }
+        g.line = n.line
+        for i in base..vars { activate_local(m, g, 0, state, i) }
+        if generic { mark_register(m, g, base + 2) }
+        var exit = NO_JUMP
+        jump(m, g, if generic { OP_TFORPREP } else { OP_FORPREP }, base, 0, &mut exit)
+        let start = here(m, g)
+        var count: usize = 1
+        var i = m.nodes[n.c].next
+        while i != 0 { count += 1; i = m.nodes[i].next }
+        g.free = vars
+        let _ = reserve(m, g, if generic && count < 3 { 3 } else { count })
+        g.free = vars + count
+        let inner = open_scope(m, g)
+        i = n.c
+        var r = vars
+        if captured(m, i) {
+            // Inner functions may keep this round's variable, so they get
+            // a box beside the loop's own control value.
+            activate_local(m, g, 0, state, vars)
+            let copy = reserve(m, g, 1)
+            let _ = emit(m, g, OP_MOVE, copy, vars, 0)
+            activate_local(m, g, i, m.nodes[i].v, copy)
+            i = m.nodes[i].next
+            r += 1
+        }
+        while i != 0 && m.err == 0 {
+            activate_local(m, g, i, m.nodes[i].v, r)
+            i = m.nodes[i].next
+            r += 1
+        }
+        block_code(m, g, n.b)
+        close_scope(m, g, inner)
+        g.line = n.line
+        if generic {
+            patch_here(m, g, exit)
+            let _ = emit(m, g, OP_TFORCALL, base, count, 0)
+        }
+        let at_pc = here(m, g)
+        let _ = emit(m, g, if generic { OP_TFORLOOP } else { OP_FORLOOP }, base, 0, start as i64 - at_pc as i64 - 1)
+        if !generic { patch_here(m, g, exit) }
+    }
+    close_scope(m, g, s)
+    patch_here(m, g, g.breaks)
+    g.breaks = outer
+    g.break_marks = outer_marks
+}
+
+#[recursive(max_depth = 256)]
+fn statement_code(m: &mut VM, g: &mut Gen, id: usize) {
+    let n = m.nodes[id]
+    let mark = g.free
+    let k = n.op
+    if k == CALL {
+        let _ = evaluate(m, g, id, ANY, 0)
+        g.free = mark
+    } else if k == LOCAL { local_code(m, g, id) } else if k == ASSIGN { assignment(m, g, id) } else if k == RETURN { return_code(m, g, id) } else if k == DO { block_code(m, g, n.b) } else if k == IF {
+        // An elseif is a nested IF. Its chain shares one exit list.
+        var done = NO_JUMP
+        var i = id
+        while i != 0 && m.err == 0 {
+            let branch = m.nodes[i]
+            if branch.op != IF { block_code(m, g, i); break }
+            var other = NO_JUMP
+            condition(m, g, branch.a, false, &mut other)
+            block_code(m, g, branch.b)
+            if branch.c != 0 { jump(m, g, OP_JMP, 0, 0, &mut done) }
+            patch_here(m, g, other)
+            // else { if } is a block whose first statement is an IF.
+            if branch.c != 0 && m.nodes[branch.c].op == IF && m.nodes[branch.c].next != 0 { block_code(m, g, branch.c); break }
+            i = branch.c
+        }
+        patch_here(m, g, done)
+    } else if k == RECUR {
+        let decl = n.a
+        let r = reserve(m, g, 1)
+        g.line = n.line
+        if captured(m, decl) {
+            let _ = emit(m, g, OP_LOADNIL, r, 0, 0)
+            activate_local(m, g, decl, m.nodes[decl].v, r)
+            let t = value_code(m, g, n.b, ANY)
+            let _ = emit(m, g, OP_SETBOX, r, t, 0)
+            g.free = r + 1
+        } else {
+            let _ = value_code(m, g, n.b, r)
+            activate_local(m, g, decl, m.nodes[decl].v, r)
+        }
+    } else if k == WHILE || k == REPEAT || k == FOR || k == IN { loop_code(m, g, id) } else if k == GLOBAL { global_code(m, g, id) } else if k == GOTO { g.line = n.line; goto_code(m, g, id) } else if k == LABEL { label_code(m, g, id) } else if k == BREAK {
+        g.line = n.line
+        if g.marked.len() > g.break_marks { let _ = emit(m, g, OP_CLOSE, g.marked[g.break_marks] as usize, 0, 0) }
+        var list = g.breaks
+        jump(m, g, OP_JMP, 0, 0, &mut list)
+        g.breaks = list
+    }
+}
+
+fn function_code(m: &mut VM, pid: usize) {
+    let p = m.protos[pid]
+    var g = Gen {
+        pid: pid, start: m.code_top, consts: m.consts_top, locs: m.locs_top, free: 0, high: 0, count: 0, line: p.linedefined,
+        breaks: NO_JUMP, break_marks: 0, open: false, varargs: 0, marked: [], cache: [0; 256],
+    }
+    let s = open_scope(m, &g)
+    var i = p.params
+    while i != 0 && m.err == 0 {
+        let n = m.nodes[i]
+        let r = reserve(m, &mut g, 1)
+        if n.op == DOTS {
+            let name = if n.v.kind == STRING { n.v } else { string(m, "(vararg table)") }
+            if n.v.kind == STRING {
+                g.varargs = r + 1
+                if n.flag & DECL_ESCAPES != 0 { let _ = emit(m, &g, OP_VARTAB, r, 0, 0) }
+            }
+            activate_local(m, &mut g, i, name, r)
+        } else { activate_local(m, &mut g, i, n.v, r) }
+        i = n.next
+    }
+    let body = m.code_top
+    statements(m, &mut g, p.body)
+    g.line = p.end_line
+    close_scope(m, &mut g, s)
+    let _ = emit(m, &g, OP_RETURN0, 0, 0, 0)
+    // Setting up parameters is part of the first statement, not a line of
+    // its own to a hook.
+    for i in g.start..body { m.lines[i] = m.lines[body] }
+    m.protos[pid].code = g.start
+    m.protos[pid].ncode = m.code_top - g.start
+    m.protos[pid].k = g.consts
+    m.protos[pid].nk = m.consts_top - g.consts
+    m.protos[pid].locs = g.locs
+    m.protos[pid].nlocs = m.locs_top - g.locs
+    m.protos[pid].maxstack = g.high + 2
+    m.protos[pid].varargs = g.varargs
+}
+
+// Compile every function of the chunk just parsed, then drop its tree.
+fn compile_chunk(m: &mut VM, main: usize) {
+    describe_upvalues(m, main)
+    var i = main
+    while i != 0 && m.err == 0 {
+        function_code(m, i)
+        i = m.protos[i].next
+    }
+    if m.err != 0 { return }
+    m.protos[main].first = main
+    i = main
+    while i != 0 {
+        m.protos[i].owner = main
+        i = m.protos[i].next
+    }
+    m.chunk_proto = 0
+    m.chunk_last_proto = 0
+    release_nodes(m)
+}

@@ -21,6 +21,14 @@ struct Marks {
 
 fn new_marks() -> Marks { Marks { promote: false, bindings: 0, threads: [false; MAX_THREADS], scanned: 0, ephemerons: 0 } }
 
+// The box of a captured variable. Boxes hold plain values, never boxes.
+fn mark_box(m: &mut VM, g: &mut Marks, id: usize) {
+    if id == 0 || m.cells[id].marked { return }
+    g.bindings += 1
+    m.cells[id].marked = true
+    mark_plain(m, g, m.cells[id].val)
+}
+
 fn collectable(k: u8) -> bool { k == HOST_OBJECT || k == FILE_HANDLE || k == LINE_ITER || k == TABLE || k == FUNC || k == MATCH_ITER }
 
 fn alive(m: &VM, g: &Marks, v: Value) -> bool {
@@ -37,6 +45,10 @@ fn kept(m: &VM, g: &Marks, v: Value) -> bool {
 }
 
 fn mark(m: &mut VM, g: &mut Marks, v: Value) {
+    if v.kind == UPVAL { mark_box(m, g, v.bits as usize) } else { mark_plain(m, g, v) }
+}
+
+fn mark_plain(m: &mut VM, g: &mut Marks, v: Value) {
     let id = v.bits as usize
     if v.kind == STRING { m.strings[id].mark = true; return }
     if alive(m, g, v) { return }
@@ -44,25 +56,12 @@ fn mark(m: &mut VM, g: &mut Marks, v: Value) {
     m.gray.push(v)
 }
 
-fn trace_cells(m: &mut VM, g: &mut Marks, head: usize) {
+fn trace_marked(m: &mut VM, g: &mut Marks, head: usize) {
     var i = head
-    while i != 0 && m.cells[i].flags & CELL_CHAIN == 0 {
-        if m.cells[i].flags & CELL_MARK == 0 { g.bindings += 1 }
-        m.cells[i].flags = m.cells[i].flags | CELL_CHAIN | CELL_MARK
-        let c = m.cells[i]
-        mark(m, g, c.key)
-        if c.val.kind == UPVAL {
-            let target = c.val.bits as usize
-            if target != 0 && m.cells[target].flags & CELL_MARK == 0 {
-                g.bindings += 1
-                m.cells[target].flags = m.cells[target].flags | CELL_MARK
-                mark(m, g, m.cells[target].key)
-                mark(m, g, m.cells[target].val)
-            }
-        } else {
-            mark(m, g, c.val)
-        }
-        i = c.prev
+    while i != 0 && !m.cells[i].marked {
+        g.bindings += 1
+        m.cells[i].marked = true
+        i = m.cells[i].prev
     }
 }
 
@@ -70,13 +69,11 @@ fn trace_frames(m: &mut VM, g: &mut Marks, head: usize) {
     var i = head
     while i != 0 {
         let f = m.frames[i]
-        trace_cells(m, g, f.env)
-        if f.op == FINISH { trace_cells(m, g, f.z) }
-        mark(m, g, f.v)
-        mark(m, g, f.w)
-        mark(m, g, f.u)
         mark(m, g, f.func)
-        mark(m, g, f.call_name)
+        // A frame pushed by run_code leaves its other fields as they were.
+        if f.namewhat != NW_LAZY { mark(m, g, f.name) }
+        if f.kind != LUA_FRAME { mark(m, g, f.value) }
+        if f.kind == UNWIND_FRAME && f.err != 0 { m.strings[f.err].mark = true }
         i = f.prev
     }
 }
@@ -134,21 +131,21 @@ fn propagate(m: &mut VM, g: &mut Marks) {
                 let t = m.threads[id]
                 mark(m, g, t.entry)
                 mark(m, g, t.error)
+                // A running thread needs the table again at its next yield.
+                if t.values != 0 { mark(m, g, refval(TABLE, t.values)) }
                 if id == m.current {
                     mark(m, g, m.hook)
-                    mark(m, g, m.var_table)
-                    trace_cells(m, g, m.env)
+                    trace_marked(m, g, m.tbc)
                     trace_frames(m, g, m.fp)
                 } else {
                     mark(m, g, t.hook)
-                    mark(m, g, t.var_table)
-                    trace_cells(m, g, t.env)
-                    trace_cells(m, g, t.values)
+                    trace_marked(m, g, t.tbc)
                     trace_frames(m, g, t.fp)
                 }
             } else if v.kind == FUNC {
                 trace_chunk(m, g, m.objects[id].head)
-                trace_cells(m, g, m.objects[id].meta)
+                let o = m.objects[id]
+                for i in 0..(o.asize as usize) { mark(m, g, m.vals[o.arr as usize + i]) }
             } else { trace_table(m, g, id) }
         }
         var j = g.ephemerons
@@ -227,7 +224,7 @@ fn sweep_strings(m: &mut VM) {
             let s = m.strings[j]
             if s.start == FREE_SPAN { continue }
             let n = (s.end - s.start) as usize
-            for b in 0..n { scratch.push(m.bytes[s.start as usize + b]) }
+            scratch.extend(&m.bytes[(s.start as usize)..(s.end as usize)])
             m.strings[j].start = top as u32
             m.strings[j].end = (top + n) as u32
             top += n
@@ -250,14 +247,18 @@ fn sweep_step(m: &mut VM, budget: usize) {
             m.objects[i] = new_object(0, m.free_object, 0)
             m.free_object = i
         } else {
-            let i = m.sweep_cell
-            m.sweep_cell -= 1
-            if m.cells[i].flags & CELL_MARK == 0 { release_cell(m, i) } else {
-                m.cells[i].flags = m.cells[i].flags & (CAPTURED | TO_CLOSE)
-            }
+            m.sweep_count += 1
+            sweep_one_cell(m)
         }
         n -= 1
     }
+}
+
+fn sweep_one_cell(m: &mut VM) {
+    let i = m.sweep_cell
+    m.sweep_cell -= 1
+    m.sweep_count -= 1
+    if m.cells[i].marked { m.cells[i].marked = false } else { release_cell(m, i) }
 }
 
 // The collection threshold for an empty heap, in debt units.
@@ -294,7 +295,7 @@ fn sweep(m: &mut VM, g: &mut Marks, minor: bool) {
     m.free = 0
     m.sweep_cell = m.cells.len() - 1
     m.sweep_count += m.sweep_cell
-    live += g.bindings + m.node_count + m.proto_count + m.up_count
+    live += g.bindings + m.code_top + m.proto_count + m.up_count
     for i in 1..m.threads.len() {
         if g.threads[i] || m.threads[i].state == FREE_THREAD { continue }
         m.thread_count -= 1
@@ -311,6 +312,9 @@ fn sweep(m: &mut VM, g: &mut Marks, minor: bool) {
     sweep_strings(m)
     tidy_parts(m)
     m.gray.clear()
+    // Nothing above the live stack was marked. Clear it, so that a later
+    // frame there starts without stale references.
+    for i in m.top..m.high { m.stack[i] = NONE }
 
     // Pace the next cycle by the surviving heap, as Lua's pause does: at
     // the default 200 the heap may double before the next collection.
@@ -318,12 +322,27 @@ fn sweep(m: &mut VM, g: &mut Marks, minor: bool) {
     let paced = live / 200 * m.pause
     m.threshold = if paced > gc_floor(m) { paced } else { gc_floor(m) }
     m.debt = 0
+    m.gc_next = 32
+}
+
+// Called between instructions once the debt reaches gc_next. Sweep a
+// little, or start a cycle when the heap has grown enough or a store is
+// close to its cap.
+#[recursive(max_depth = 128)]
+fn collect_some(m: &mut VM, out: &mut [u8; >..]) {
+    if m.gc_holds != 0 || !m.gc_running || m.gc_busy { m.gc_next = m.debt + 64; return }
+    if m.sweep_count != 0 { sweep_step(m, 256) }
+    if m.sweep_count == 0 && (m.debt >= m.threshold || near_limit(m)) {
+        m.top = live_top(m)
+        gc_cycle(m, false, 256, out)
+    }
+    m.gc_next = m.debt + 32
 }
 
 // Whether some store is close enough to its cap to collect early.
 fn near_limit(m: &VM) -> bool {
     let l = m.limits
-    m.node_count >= l.nodes - l.nodes / 8 || m.proto_count >= l.prototypes - l.prototypes / 8 ||
+    m.code_top >= l.nodes - l.nodes / 8 || m.proto_count >= l.prototypes - l.prototypes / 8 ||
         m.up_count >= l.upvalues - l.upvalues / 8 || m.bytes_top > l.string_bytes - l.string_bytes / 16 ||
         (m.free_object == 0 && m.objects.len() > l.objects - l.objects / 16) ||
         (m.free_string == 0 && m.strings.len() > l.strings - l.strings / 16) ||
@@ -348,6 +367,9 @@ fn roots(m: &mut VM, g: &mut Marks) {
     mark(m, g, m.hook_table)
     mark(m, g, m.hook)
     for i in 0..8 { mark(m, g, m.type_meta[i]) }
+    for i in 0..EVENTS { mark(m, g, m.events[i]); mark(m, g, m.event_names[i]) }
+    for i in 0..32 { mark(m, g, m.type_names[i]) }
+    mark(m, g, m.iterator_name)
     if m.err != 0 { m.strings[m.err].mark = true }
     mark(m, g, m.thrown)
     for i in 0..m.handles.len() { mark(m, g, m.handles[i].value) }
@@ -365,8 +387,8 @@ fn heap_size(m: &VM) -> usize {
     m.object_count * host.size_of<Object>() + m.thread_count * host.size_of<Thread>() +
         m.string_used + m.string_count * host.size_of<StringSpan>() +
         m.vals_used * host.size_of<Value>() + m.ents_used * host.size_of<Entry>() +
-        m.node_count * host.size_of<Node>() +
-        m.proto_count * host.size_of<Proto>() + m.up_count * host.size_of<usize>()
+        m.code_top * (host.size_of<Ins>() + 4) + m.consts_top * host.size_of<Value>() + m.locs_top * host.size_of<Loc>() +
+        m.proto_count * host.size_of<Proto>() + m.up_count * host.size_of<UpDesc>()
 }
 
 #[recursive(max_depth = 128)]
@@ -413,7 +435,7 @@ fn shutdown_finalizers(m: &mut VM, out: &mut [u8; >..]) {
 
 #[recursive(max_depth = 128)]
 fn gc_cycle(m: &mut VM, full: bool, budget: usize, out: &mut [u8; >..]) {
-    if m.native_depth != 0 || m.gc_busy { return }
+    if m.gc_holds != 0 || m.gc_busy { return }
     sweep_step(m, m.sweep_count)
     let minor = m.generational && !full && m.minor_cycles < 7 && !near_limit(m)
     if minor { m.minor_cycles += 1 } else { m.minor_cycles = 0 }

@@ -16,14 +16,15 @@ const DEAD: u8 = 4
 const MAX_THREADS: usize = 1024
 
 struct Thread {
-    state: u8, entry: Value, fp: usize, env: usize, values: usize,
-    args: usize, argc: usize, var_table: Value, line: usize, closing: usize,
+    state: u8, entry: Value, fp: usize, tbc: usize, origin: usize,
+    // A suspended thread's stack: saved values of the table object values.
+    values: usize, saved: usize,
     wrapped: bool, error: Value, barriers: usize,
-    hook: Value, hook_mask: u8, hook_count: usize, hook_countdown: usize, last_hook_line: usize,
+    hook: Value, hook_mask: u8, hook_count: usize, hook_countdown: usize, old_pc: usize,
 }
 
 fn new_thread(entry: Value) -> Thread {
-    Thread { state: NEW, entry: entry, fp: 0, env: 0, values: 0, args: 0, argc: 0, var_table: NONE, line: 1, closing: 0, wrapped: false, error: NONE, barriers: 0, hook: NONE, hook_mask: 0, hook_count: 0, hook_countdown: 0, last_hook_line: 0 }
+    Thread { state: NEW, entry: entry, fp: 0, tbc: 0, origin: 0, values: 0, saved: 0, wrapped: false, error: NONE, barriers: 0, hook: NONE, hook_mask: 0, hook_count: 0, hook_countdown: 0, old_pc: 0 }
 }
 
 fn coroutine_lib(m: &mut VM, g: Value, loaded: Value) {
@@ -47,18 +48,14 @@ fn save_context(m: &mut VM, state: u8) {
     let id = m.current
     m.threads[id].state = state
     m.threads[id].fp = m.fp
-    m.threads[id].env = m.env
-    m.threads[id].args = m.args
-    m.threads[id].argc = m.argc
-    m.threads[id].var_table = m.var_table
-    m.threads[id].line = m.line
-    m.threads[id].closing = m.closing
+    m.threads[id].tbc = m.tbc
+    m.threads[id].origin = m.origin
     m.threads[id].barriers = m.barriers
     m.threads[id].hook = m.hook
     m.threads[id].hook_mask = m.hook_mask
     m.threads[id].hook_count = m.hook_count
     m.threads[id].hook_countdown = m.hook_countdown
-    m.threads[id].last_hook_line = m.last_hook_line
+    m.threads[id].old_pc = m.old_pc
 }
 
 fn activate(m: &mut VM, id: usize, origin: usize) {
@@ -67,19 +64,13 @@ fn activate(m: &mut VM, id: usize, origin: usize) {
     m.origin = origin
     m.threads[id].state = RUNNING
     m.fp = t.fp
-    m.env = t.env
-    m.args = t.args
-    m.argc = t.argc
-    m.var_table = t.var_table
-    m.line = t.line
-    m.closing = t.closing
+    m.tbc = t.tbc
     m.barriers = t.barriers
     m.hook = t.hook
     m.hook_mask = t.hook_mask
     m.hook_count = t.hook_count
     m.hook_countdown = t.hook_countdown
-    m.last_hook_line = t.last_hook_line
-    m.flow = 0
+    m.old_pc = t.old_pc
     m.yielded = false
 }
 
@@ -133,18 +124,31 @@ fn coroutine_call(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
 
 const FREE_THREAD: u8 = 5
 
-// Save just the live prefix below yield's arguments. Storing it in cells
-// keeps suspended stack space proportional to actual use.
-fn suspend(m: &mut VM, id: usize) {
-    expose_stack_args(m)
-    var saved: usize = 0
-    var i = m.yield_base
-    while i > m.origin && m.err == 0 {
-        i -= 1
-        let v = m.stack[i]
-        saved = cell(m, NONE, v, saved)
+// Save the live prefix below yield's arguments, or a failed thread's whole
+// stack, in the array of a hidden table that is reused at the next yield.
+fn save_stack(m: &mut VM, id: usize, end: usize) {
+    let n = end - m.origin
+    if n == 0 { m.threads[id].saved = 0; return }
+    if m.threads[id].values == 0 {
+        let t = table(m)
+        if m.err != 0 { return }
+        m.threads[id].values = t.bits as usize
     }
-    m.threads[id].values = saved
+    let t = m.threads[id].values
+    if (m.objects[t].asize as usize) < n {
+        var size: usize = 8
+        while size < n { size = size * 2 }
+        resize(m, t, size, 0)
+        if m.err != 0 { return }
+    }
+    let arr = m.objects[t].arr as usize
+    for i in 0..n { m.vals[arr + i] = m.stack[m.origin + i] }
+    m.objects[t].flags = m.objects[t].flags & (255 ^ OLD_EDGES)
+    m.threads[id].saved = n
+}
+
+fn suspend(m: &mut VM, id: usize) {
+    save_stack(m, id, m.yield_base)
     save_context(m, SUSPENDED)
 }
 
@@ -174,33 +178,56 @@ fn resume(m: &mut VM, id: usize, base: usize, wrapped: bool, closing: bool, out:
         }
         return
     }
-    expose_stack_args(m)
-    if m.err != 0 || !enter(m) { return }
+    if !enter(m) { return }
     let parent = m.current
     let origin = m.origin
     let start = m.top
     let arg = if wrapped { base } else { base + 1 }
     save_context(m, NORMAL)
     activate(m, id, start)
-    var slot = t.values
-    while slot != 0 {
-        let c = m.cells[slot]
-        push(m, c.val)
-        release_cell(m, slot)
-        slot = c.prev
+    for i in 0..t.saved {
+        // Clear the copy, or it would keep the values alive.
+        let place = m.objects[t.values].arr as usize + i
+        push(m, m.vals[place])
+        m.vals[place] = NONE
     }
-    m.threads[id].values = 0
+    m.threads[id].saved = 0
     let prior_close = m.closing_thread
+    m.resumes.push(Resume { parent: parent, origin: origin, base: base, prior_close: prior_close, wrapped: wrapped, closing: closing })
     if closing {
         m.closing_thread = id + 1
-        if t.state == DEAD { message(m, t.error, "coroutine failed") } else { fail(m, "coroutine closed"); m.cancelling = true }
-    } else {
+        begin_close(m, t.error)
+    } else if m.err == 0 {
         for i in arg..start { let v = m.stack[i]; push(m, v) }
-        if t.state == NEW { call_at(m, t.entry, start) }
+        if t.state == NEW { call_at(m, t.entry, start, out) }
     }
-    m.resumes.push(Resume { parent: parent, origin: origin, base: base, prior_close: prior_close, wrapped: wrapped, closing: closing })
-    drive(m, 0, out)
+    execute(m, 0, out)
     if !m.host_pending { finish_resume(m) }
+}
+
+// Drop a thread's activations and close its variables. The error of a
+// failed thread goes to the handlers, and comes out unless they replace it.
+fn begin_close(m: &mut VM, reason: Value) {
+    pop_until(m, 0)
+    m.barriers += 1
+    var f = Frame { kind: UNWIND_FRAME, ..EMPTY_FRAME }
+    if reason.kind != NIL {
+        message(m, reason, "coroutine failed")
+        f.err = m.err
+        f.value = reason
+        f.line = m.error_line
+        clear_error(m)
+    }
+    let _ = push_frame(m, f)
+}
+
+// The end of the registers and of the variables still to be closed.
+fn failed_top(m: &VM) -> usize {
+    var top = live_top(m)
+    let f = &m.frames[m.fp]
+    if f.kind == LUA_FRAME { top = top.max(m.origin + f.base + m.protos[f.proto].maxstack) }
+    if m.tbc != 0 { top = top.max(m.origin + m.cells[m.tbc].val.bits as usize + 1) }
+    top
 }
 
 fn finish_resume(m: &mut VM) {
@@ -211,18 +238,21 @@ fn finish_resume(m: &mut VM) {
     let closing = r.closing
     let wrapped = r.wrapped
     m.closing_thread = r.prior_close
-    if m.cancelling { clear_error(m); m.cancelling = false; m.top = start }
     let first = if m.yielded { m.yield_base } else { start }
     if m.yielded { suspend(m, id) }
     let failed = m.err != 0
     let err = error_value(m)
-    let keep_frames = failed && m.fp != 0 && !wrapped && !closing && (m.closing != 0 || m.frames.len() < MAX_FRAMES - 256 || m.spare >= 256)
+    let keep_frames = failed && m.fp != 0 && !wrapped && !closing && (m.tbc != 0 || m.frames.len() < MAX_FRAMES - 256 || m.spare >= 256)
     if keep_frames {
-        // A failed coroutine keeps its open bindings until explicitly closed.
+        // A failed coroutine keeps its open variables until explicitly
+        // closed, and its frames for debug.traceback.
+        let end = failed_top(m)
+        clear_error(m)
+        save_stack(m, id, end)
         save_context(m, DEAD)
         m.threads[id].error = err
     } else if !m.yielded || failed {
-        while m.fp != 0 { let _ = pop_frame(m) }
+        pop_until(m, 0)
         let saved_hook = m.threads[id].hook
         let saved_mask = m.threads[id].hook_mask
         let saved_cnt = m.threads[id].hook_count

@@ -1,5 +1,5 @@
 use str
-use fmt
+use fmt.ryu
 use encoding.num
 use math
 
@@ -22,51 +22,19 @@ fn allocate(m: &mut VM, k: u8, head: usize, meta: usize) -> Value {
 
 fn table(m: &mut VM) -> Value { allocate(m, TABLE, 0, 0) }
 
-fn cell(m: &mut VM, key: Value, val: Value, prev: usize) -> usize {
+fn cell(m: &mut VM, val: Value) -> usize {
     m.debt += 1
-    if m.free == 0 && m.sweep_cell != 0 && m.cells.len() >= m.limits.bindings {
-        sweep_step(m, m.sweep_count)
-    }
+    while m.free == 0 && m.sweep_cell != 0 { sweep_one_cell(m) }
     if m.free != 0 {
         let id = m.free
         m.free = m.cells[id].prev
-        m.cells[id] = Cell { key: key, val: val, prev: prev, flags: if id <= m.sweep_cell { CELL_MARK } else { 0 } }
+        m.cells[id] = Cell { val: val, prev: 0, marked: id <= m.sweep_cell }
         return id
     }
     let id = m.cells.len()
     if id >= m.limits.bindings { fail(m, "binding limit"); return 0 }
-    m.cells.push(Cell { key: key, val: val, prev: prev, flags: 0 })
+    m.cells.push(Cell { val: val, prev: 0, marked: false })
     id
-}
-
-fn bind(m: &mut VM, key: Value, val: Value) {
-    let old = m.env
-    let id = cell(m, key, val, old)
-    if id != 0 { m.env = id }
-}
-// Captured locals are reclaimed by the tracing collector.
-// Other slots can be reused as soon as the lexical scope ends.
-fn capture(m: &mut VM) {
-    var i = m.env
-    while i != 0 && !captured(m, i) { capture_cell(m, i); i = m.cells[i].prev }
-}
-
-fn leave(m: &mut VM, env: usize) {
-    while m.env != env && m.env != 0 {
-        let i = m.env
-        m.env = m.cells[i].prev
-        if !captured(m, i) { release_cell(m, i) }
-    }
-}
-
-// Search a binding chain.
-fn find(m: &VM, head: usize, key: Value) -> usize {
-    var i = head
-    while i != 0 {
-        if equal(m, m.cells[i].key, key) { return i }
-        i = m.cells[i].prev
-    }
-    0
 }
 
 fn globals() -> Value { refval(TABLE, 1) }
@@ -84,22 +52,73 @@ fn typename(k: u8) -> &flash [u8] {
     "function"
 }
 
+// Numbers are written here and not with fmt.writer, which keeps a
+// reference to its buffer. Any function might render a value, so in an
+// async program the two-waiters check would follow every call.
+fn push_radix(out: &mut [u8; >..], v: u64, radix: u64, upper: bool) {
+    var digits: [u8; 64] = [0; 64]
+    var i = digits.len()
+    var n = v
+    loop {
+        i -= 1
+        let d = (n % radix) as u8
+        digits[i] = if d < 10 { d + 48 } else if upper { d + 55 } else { d + 87 }
+        n = n / radix
+        if n == 0 { break }
+    }
+    out.extend(&digits[i..])
+}
+
+fn push_int(out: &mut [u8; >..], v: i64) {
+    if v < 0 { out.push(b'-') }
+    push_radix(out, if v < 0 { 0 -% (v as u64) } else { v as u64 }, 10, false)
+}
+
+// The shortest text that reads back as the same float, as ryu.format64
+// writes it.
+fn push_float(out: &mut [u8; >..], bits: u64) {
+    match ryu.kind64(bits) {
+        ryu.Kind.NaN => { out.extend("nan"); return }
+        ryu.Kind.Inf => { out.extend(if bits >> 63 != 0 { "-inf" } else { "inf" }); return }
+        ryu.Kind.Zero => { out.extend(if bits >> 63 != 0 { "-0.0" } else { "0.0" }); return }
+        _ => {}
+    }
+    if bits >> 63 != 0 { out.push(b'-') }
+    let d = ryu.d2d(bits)
+    var ds: [u8; 20] = [0; 20]
+    var first = ds.len()
+    var x = d.digits
+    while x != 0 {
+        first -= 1
+        ds[first] = 48 + (x % 10) as u8
+        x = x / 10
+    }
+    let n = ds.len() - first
+    let sci = d.exp + (n as i32) - 1
+    if sci < -4 || sci >= 16 {
+        out.push(ds[first])
+        if n > 1 { out.push(b'.'); out.extend(&ds[first + 1..]) }
+        out.push(b'e')
+        push_int(out, sci as i64)
+    } else if d.exp >= 0 {
+        out.extend(&ds[first..])
+        for _i in 0..(d.exp as usize) { out.push(b'0') }
+        out.extend(".0")
+    } else if sci >= 0 {
+        let point = first + (sci as usize) + 1
+        out.extend(&ds[first..point])
+        out.push(b'.')
+        out.extend(&ds[point..])
+    } else {
+        out.extend("0.")
+        for _i in 1..((0 - sci) as usize) { out.push(b'0') }
+        out.extend(&ds[first..])
+    }
+}
+
 fn render(m: &VM, v: Value, out: &mut [u8; >..]) {
     if v.kind == STRING { out.extend(text(m, v.bits as usize)) } else if v.kind == BOOL { if truth(v) { out.extend("true") } else { out.extend("false") } } else if numeric(v) {
-        var buf: [u8; 64] = [0; 64]
-        var n: usize = 0
-        if v.kind == INT {
-            var w = fmt.writer(&mut buf)
-            fmt.add_i64(&mut w, v.bits)
-            n = fmt.written(&w)
-        } else {
-            n = num.format_f64_bits(v.bits as u64, &mut buf)
-            if n == 3 && buf[0] == b'N' && buf[1] == b'a' && buf[2] == b'N' {
-                out.extend("nan")
-                return
-            }
-        }
-        out.extend(&buf[0..n])
+        if v.kind == INT { push_int(out, v.bits) } else { push_float(out, v.bits as u64) }
     } else {
         var custom_name = false
         if has_metatable(v.kind) && m.objects[v.bits as usize].meta != 0 {
@@ -112,11 +131,7 @@ fn render(m: &VM, v: Value, out: &mut [u8; >..]) {
         if !custom_name { out.extend(typename(v.kind)) }
         if has_metatable(v.kind) || v.kind == FUNC || v.kind == NATIVE || v.kind == THREAD || v.kind == LIGHTUD || v.kind == WRAPPER || v.kind == MATCH_ITER || v.kind == LINE_ITER {
             out.extend(": 0x")
-            var digits: [u8; 24] = [0; 24]
-            var w = fmt.writer(&mut digits)
-            fmt.add_u64_fmt(&mut w, v.bits as u64, 16, false, 0, false)
-            let n = fmt.written(&w)
-            out.extend(&digits[0..n])
+            push_radix(out, v.bits as u64, 16, false)
         }
     }
 }
@@ -197,6 +212,16 @@ fn binary(m: &mut VM, k: u8, a: Value, b: Value) -> Value {
         if (k == SHL) != (y < 0) { return integer(((x as u64) << shift) as i64) }
         return integer(((x as u64) >> shift) as i64)
     }
+    if a.kind == INT && b.kind == INT && b.bits == 0 && (k == DIV || k == b'%') {
+        runtime_error(m, if k == DIV { "attempt to divide by zero" } else { "attempt to perform 'n%0'" }, 0)
+        return NONE
+    }
+    arithmetic(k, a, b)
+}
+
+// Arithmetic that cannot fail: on numbers, and not an integer division by
+// zero.
+fn arithmetic(k: u8, a: Value, b: Value) -> Value {
     if a.kind == INT && b.kind == INT {
         let x = a.bits
         let y = b.bits
@@ -204,7 +229,6 @@ fn binary(m: &mut VM, k: u8, a: Value, b: Value) -> Value {
         if k == b'-' { return integer(x -% y) }
         if k == b'*' { return integer(x *% y) }
         if k == DIV || k == b'%' {
-            if y == 0 { runtime_error(m, if k == DIV { "attempt to divide by zero" } else { "attempt to perform 'n%0'" }, 0); return NONE }
             if y == -1 { if k == b'%' { return integer(0) }; return integer(0 -% x) }
             let r = x % y
             let adjust = r != 0 && (x < 0) != (y < 0)
@@ -298,7 +322,8 @@ fn numeric_text(s: &[u8], base: usize) -> Value {
 }
 
 fn release_cell(m: &mut VM, i: usize) {
-    m.cells[i].flags = if i <= m.sweep_cell { CELL_MARK } else { 0 }
+    m.cells[i].marked = i <= m.sweep_cell
+    m.cells[i].val = NONE
     m.cells[i].prev = m.free
     m.free = i
 }

@@ -1,0 +1,1442 @@
+use str
+
+// The interpreter. An activation of a Lua function owns the registers
+// R[0] = stack[base] up to its prototype's maxstack. A call leaves its
+// arguments in place: they become the callee's first registers. All
+// positions in frames are relative to the thread's origin, so a
+// suspended thread can resume at another height of the stack.
+const MAX_FRAMES: usize = 8192
+// Calls stop short of the end of the stack, which leaves room for the
+// message handler and the __close handlers of a stack overflow.
+const STACK_MARGIN: usize = 1024
+
+// Frame kinds. UNWIND closes variables on behalf of a caught or leaving
+// error, which it holds meanwhile.
+const LUA_FRAME: u8 = 1
+const NATIVE_FRAME: u8 = 2
+const UNWIND_FRAME: u8 = 3
+
+// What happens to a frame's results. RET_LUA is a call instruction of the
+// frame below. RET_TEST decides a conditional jump and RET_CONCAT
+// continues a concatenation, both after a metamethod.
+const RET_LUA: u8 = 0
+const RET_VALUES: u8 = 1
+const RET_TEST: u8 = 2
+const RET_CONCAT: u8 = 3
+
+const TAIL: u8 = 1
+const GUARD: u8 = 2 // catches errors: pcall and xpcall
+const CLOSING: u8 = 4 // repeat the last instruction after a __close
+const IN_RETURN: u8 = 8
+
+struct Frame {
+    base: usize, first: usize, ret: usize, pc: usize, proto: usize, nvar: usize, after: usize, prev: usize,
+    func: Value, want: i32, kind: u8, cont: u8, flags: u8, namewhat: u8,
+    // Only native and unwinding frames, and calls with an explicit name,
+    // use the rest. The collector goes by kind and namewhat.
+    name: Value, value: Value, err: usize, line: usize, extra: u16, ftransfer: u16, ntransfer: u16,
+}
+
+const EMPTY_FRAME: Frame = Frame {
+    base: 0, first: 0, ret: 0, pc: 0, proto: 0, nvar: 0, after: 0, prev: 0,
+    func: NONE, want: 0, kind: 0, cont: 0, flags: 0, namewhat: 0,
+    name: NONE, value: NONE, err: 0, line: 0, extra: 0, ftransfer: 0, ntransfer: 0,
+}
+
+fn push(m: &mut VM, v: Value) {
+    if m.top >= m.high {
+        if m.top >= MAX_STACK { fail(m, "stack overflow"); return }
+        m.high = m.top + 1
+    }
+    m.stack[m.top] = v
+    m.top += 1
+}
+
+fn at(m: &VM, i: usize) -> Value { if i < m.top { m.stack[i] } else { NONE } }
+
+// One step per element or callback of a library loop, on top of the one
+// step per instruction that run_code counts.
+fn tick(m: &mut VM) -> bool {
+    if m.exiting { return false }
+    if m.fuel == 0 { fail(m, "execution step limit"); return false }
+    m.fuel -= 1
+    m.err == 0
+}
+
+fn function_value(v: Value) -> bool {
+    v.kind == FUNC || v.kind == NATIVE || v.kind == WRAPPER || v.kind == MATCH_ITER || v.kind == LINE_ITER
+}
+
+fn unbox(m: &VM, v: Value) -> Value { if v.kind == UPVAL { m.cells[v.bits as usize].val } else { v } }
+
+fn replace_range(m: &mut VM, base: usize, start: usize) {
+    let n = m.top - start
+    for i in 0..n { m.stack[base + i] = m.stack[start + i] }
+    m.top = base + n
+}
+
+fn error_value(m: &VM) -> Value {
+    if m.thrown.kind != NIL { return m.thrown }
+    if m.err == 0 { return NONE }
+    refval(STRING, m.err)
+}
+
+fn clear_error(m: &mut VM) { m.err = 0; m.thrown = NONE }
+
+fn pop_frame(m: &mut VM) {
+    let i = m.fp
+    m.fp = m.frames[i].prev
+    m.frames[i].prev = m.spare
+    m.spare = i
+}
+
+fn push_frame(m: &mut VM, f: Frame) -> bool {
+    var i = m.spare
+    if i == 0 {
+        i = m.frames.len()
+        if i >= MAX_FRAMES { fail(m, "stack overflow"); return false }
+        m.frames.push(f)
+    } else { m.spare = m.frames[i].prev; m.frames[i] = f }
+    m.frames[i].prev = m.fp
+    m.fp = i
+    true
+}
+
+// Whether an instruction reads the values up to m.top that the previous
+// one left. At any other instruction m.top means nothing.
+fn uses_top(i: Ins) -> bool {
+    i.b == 0 && (i.op == OP_CALL || i.op == OP_TAILCALL || i.op == OP_RETURN || i.op == OP_SETLIST)
+}
+
+// The end of the live stack below the next instruction.
+fn live_top(m: &VM) -> usize {
+    let f = &m.frames[m.fp]
+    if m.fp == 0 || f.kind != LUA_FRAME { return m.top }
+    let p = &m.protos[f.proto]
+    let end = m.origin + f.base + p.maxstack
+    if f.flags & CLOSING != 0 && f.after != 0 { return end.max(m.origin + f.after - 1) }
+    if f.pc < p.ncode && uses_top(m.code[p.code + f.pc]) { return m.top }
+    end
+}
+
+fn raise_high(m: &mut VM, end: usize) -> bool {
+    if end > MAX_STACK || (end > MAX_STACK - STACK_MARGIN && !m.handling) { fail(m, "stack overflow"); return false }
+    if end > m.high { m.high = end }
+    true
+}
+
+// Fetch a short string key by identity. Every short string is interned.
+fn get_short(m: &VM, id: usize, key: i64) -> Value {
+    let o = &m.objects[id]
+    if o.hsize == 0 { return NONE }
+    let node = o.node as usize
+    var i = (m.strings[key as usize].hash & (o.hsize - 1)) as usize
+    loop {
+        let e = &m.ents[node + i]
+        if e.key.bits == key && e.key.kind == STRING { return e.val }
+        if e.next == 0 { return NONE }
+        i = (e.next - 1) as usize
+    }
+}
+
+// No answer: an __index handler or an error decides.
+const UNDECIDED = Value { kind: UPVAL, bits: 0 }
+
+// Fetch a short string key, following __index through tables only.
+fn inherited(m: &VM, id: usize, key: i64) -> Value {
+    var t = id
+    for _i in 0..32 {
+        let v = get_short(m, t, key)
+        if v.kind != NIL { return v }
+        let meta = m.objects[t].meta
+        if meta == 0 { return NONE }
+        let next = get_short(m, meta, m.events[EV_INDEX].bits)
+        if next.kind == NIL { return NONE }
+        if next.kind != TABLE { return UNDECIDED }
+        t = next.bits as usize
+    }
+    UNDECIDED
+}
+
+// Overwrite the value of an existing field. False if there is none.
+fn update_short(m: &mut VM, id: usize, key: i64, v: Value) -> bool {
+    let size = m.objects[id].hsize
+    if size == 0 { return false }
+    let node = m.objects[id].node as usize
+    var i = (m.strings[key as usize].hash & (size - 1)) as usize
+    loop {
+        let e = &m.ents[node + i]
+        if e.key.bits == key && e.key.kind == STRING {
+            if e.val.kind == NIL { return false }
+            m.ents[node + i].val = v
+            if m.objects[id].flags & OLD_EDGES != 0 { m.objects[id].flags = m.objects[id].flags & (255 ^ OLD_EDGES) }
+            return true
+        }
+        if e.next == 0 { return false }
+        i = (e.next - 1) as usize
+    }
+}
+
+// Metamethods, in the order of m.events. The arithmetic ones follow the
+// order of the instructions.
+const EV_INDEX: usize = 0
+const EV_NEWINDEX: usize = 1
+const EV_CALL: usize = 2
+const EV_CLOSE: usize = 3
+const EV_EQ: usize = 4
+const EV_LT: usize = 5
+const EV_LE: usize = 6
+const EV_LEN: usize = 7
+const EV_UNM: usize = 8
+const EV_BNOT: usize = 9
+const EV_CONCAT: usize = 10
+const EV_GC: usize = 11
+const EV_ARITH: usize = 12
+const EVENTS: usize = 24
+const EVENT_NAMES = "__index,__newindex,__call,__close,__eq,__lt,__le,__len,__unm,__bnot,__concat,__gc,__add,__sub,__mul,__div,__idiv,__mod,__pow,__band,__bor,__bxor,__shl,__shr,"
+const ARITH_CHARS: [u8; 12] = [b'+', b'-', b'*', b'/', DIV, b'%', b'^', b'&', b'|', b'~', SHL, SHR]
+
+fn install_events(m: &mut VM) {
+    var start: usize = 0
+    var k: usize = 0
+    for i in 0..EVENT_NAMES.len() {
+        if EVENT_NAMES[i] != b',' { continue }
+        let full = string(m, &EVENT_NAMES[start..i])
+        let short = string(m, &EVENT_NAMES[start + 2..i])
+        m.events[k] = full
+        m.event_names[k] = short
+        k += 1
+        start = i + 1
+    }
+    for i in 0..32 { let v = string(m, typename(i as u8)); m.type_names[i] = v }
+    let v = string(m, "for iterator")
+    m.iterator_name = v
+}
+
+fn event(m: &VM, v: Value, ev: usize) -> Value {
+    var meta: usize = 0
+    if has_metatable(v.kind) { meta = m.objects[v.bits as usize].meta } else {
+        let t = if v.kind == STRING { m.string_meta } else { m.type_meta[type_meta_index(v.kind)] }
+        if t.kind == TABLE { meta = t.bits as usize }
+    }
+    if meta == 0 { return NONE }
+    get_short(m, meta, m.events[ev].bits)
+}
+
+// Calls. The arguments are stack[args..m.top]. The callee either becomes
+// the current frame or, if native, runs at once.
+fn push_lua(m: &mut VM, f: Value, args: usize, ret: usize, want: i32, cont: u8, namewhat: u8, name: Value, flags: u8, extra: usize) -> bool {
+    let pid = m.objects[f.bits as usize].head
+    let params = m.protos[pid].nparams
+    let count = m.top - args
+    var base = args
+    var nvar: usize = 0
+    if m.protos[pid].isvararg {
+        // The variable arguments stay just below the registers.
+        base = m.top
+        if count > params { nvar = count - params }
+    }
+    if !raise_high(m, base + params + m.protos[pid].maxstack) { return false }
+    if base != args || m.protos[pid].isvararg {
+        for i in 0..params {
+            if i < count { m.stack[base + i] = m.stack[args + i]; m.stack[args + i] = NONE } else { m.stack[base + i] = NONE }
+        }
+        // The register of the (perhaps unnamed) vararg table.
+        m.stack[base + params] = NONE
+    } else { for i in count..params { m.stack[base + i] = NONE } }
+    let f0 = m.origin
+    push_frame(m, Frame {
+        kind: LUA_FRAME, base: base - f0, first: args - f0, ret: ret - f0, proto: pid, nvar: nvar,
+        func: f, want: want, cont: cont, namewhat: namewhat, name: name, flags: flags, extra: extra as u16,
+        ftransfer: if params > 0 { 1 } else { 0 }, ntransfer: params as u16, ..EMPTY_FRAME,
+    })
+}
+
+#[recursive(max_depth = 128)]
+fn start_call(m: &mut VM, callee: Value, args: usize, ret: usize, want: i32, cont: u8, kind: u8, called: Value, flags: u8, out: &mut [u8; >..]) {
+    var f = callee
+    var name = called
+    var namewhat = kind
+    var extra: usize = 0
+    while !function_value(f) {
+        if extra == 15 { fail(m, "'__call' chain too long"); return }
+        let hook = event(m, f, EV_CALL)
+        if hook.kind == NIL {
+            if namewhat == NW_LAZY { let (n, w) = operand_name(m); name = n; namewhat = w }
+            value_error(m, "call", f, name, namewhat)
+            return
+        }
+        push(m, NONE)
+        if m.err != 0 { return }
+        var i = m.top - 1
+        while i > args { m.stack[i] = m.stack[i - 1]; i -= 1 }
+        m.stack[args] = f
+        extra += 1
+        name = m.event_names[EV_CALL]
+        namewhat = NW_METAMETHOD
+        f = hook
+    }
+    if f.kind == FUNC {
+        if push_lua(m, f, args, ret, want, cont, namewhat, name, flags, extra) && m.hook_mask != 0 { enter_hook(m, flags, out) }
+        return
+    }
+    let count = m.top - args
+    let origin = m.origin
+    if !push_frame(m, Frame {
+        kind: NATIVE_FRAME, base: args - origin, first: args - origin, ret: ret - origin, nvar: count,
+        func: f, want: want, cont: cont, namewhat: namewhat, name: name, flags: flags, extra: extra as u16,
+        ftransfer: if count > 0 { 1 } else { 0 }, ntransfer: count as u16, ..EMPTY_FRAME,
+    }) { return }
+    if m.hook_mask & HOOK_CALL != 0 && !m.in_hook {
+        run_hook(m, if flags & TAIL != 0 { "tail call" } else { "call" }, NONE, out)
+        if m.err != 0 { return }
+    }
+    native_body(m, f, args, out)
+}
+
+#[recursive(max_depth = 128)]
+fn enter_hook(m: &mut VM, flags: u8, out: &mut [u8; >..]) {
+    m.old_pc = 0
+    if m.hook_mask & HOOK_CALL == 0 || m.in_hook { return }
+    let fp = m.fp
+    m.top = m.origin + m.frames[fp].base + m.protos[m.frames[fp].proto].maxstack
+    m.frames[fp].pc = 1
+    run_hook(m, if flags & TAIL != 0 { "tail call" } else { "call" }, NONE, out)
+    m.frames[fp].pc = 0
+    m.old_pc = 0
+}
+
+// Run the native function of the current frame. Its results replace its
+// arguments. The frame is left for finish_frame, which also runs when
+// the function resumes after a yield, a host call or a Lua callee.
+#[recursive(max_depth = 128)]
+fn native_body(m: &mut VM, f: Value, base: usize, out: &mut [u8; >..]) {
+    if f.kind == LINE_ITER { line_next(m, f, base); return }
+    if f.kind == MATCH_ITER { match_next(m, f, base); return }
+    if f.kind == WRAPPER { resume(m, f.bits as usize, base, true, false, out); return }
+    let id = f.bits as usize
+    if id == B_PCALL || id == B_XPCALL {
+        if base == m.top && id == B_PCALL { argument_error(m, 1, "value expected"); return }
+        let callee = at(m, base)
+        let fp = m.fp
+        var args = base + 1
+        if id == B_XPCALL {
+            let h = at(m, base + 1)
+            if !function_value(h) { expected_arg(m, 2, h, "function"); return }
+            m.frames[fp].value = h
+            args = base + 2
+        }
+        m.frames[fp].flags = m.frames[fp].flags | GUARD
+        m.stack[base] = boolean(true)
+        start_call(m, callee, args, base + 1, -1, RET_VALUES, NW_NONE, NONE, 0, out)
+    } else if id >= CO_CREATE && id <= CO_CLOSE { coroutine_call(m, id, base, out) } else { builtin(m, id, base, out) }
+}
+
+// Call from a native function, on its behalf: the results go to base.
+#[recursive(max_depth = 128)]
+fn call_at(m: &mut VM, f: Value, base: usize, out: &mut [u8; >..]) {
+    start_call(m, f, base, base, -1, RET_VALUES, NW_NONE, NONE, 0, out)
+}
+
+// Hand n results at src to the frame below.
+#[recursive(max_depth = 128)]
+fn deliver(m: &mut VM, ret: usize, want: i32, cont: u8, src: usize, n: usize, out: &mut [u8; >..]) {
+    if cont == RET_LUA || cont == RET_VALUES {
+        let count = if want < 0 { n } else { n.min(want as usize) }
+        for i in 0..count { m.stack[ret + i] = m.stack[src + i] }
+        if want < 0 { m.top = ret + n } else { for i in count..(want as usize) { m.stack[ret + i] = NONE } }
+        return
+    }
+    let v = if n == 0 { NONE } else { m.stack[src] }
+    let fp = m.fp
+    let ins = m.code[m.protos[m.frames[fp].proto].code + m.frames[fp].pc - 1]
+    if cont == RET_TEST {
+        if truth(v) == (ins.op & 1 == 0) { m.frames[fp].pc = ((m.frames[fp].pc as i64) + (ins.c as i64)) as usize }
+        return
+    }
+    let first = m.origin + m.frames[fp].base + ins.a as usize
+    m.stack[ret] = v
+    let _ = concat(m, first, ret - first + 1, out)
+}
+
+// Complete the current frame with the n values at src.
+#[recursive(max_depth = 128)]
+fn finish_call(m: &mut VM, src: usize, n: usize, out: &mut [u8; >..]) {
+    let fp = m.fp
+    if m.hook_mask & HOOK_RET != 0 && !m.in_hook {
+        let base = m.origin + m.frames[fp].base
+        m.frames[fp].ftransfer = if n > 0 { (src - base + 1) as u16 } else { 0 }
+        m.frames[fp].ntransfer = n as u16
+        m.frames[fp].flags = m.frames[fp].flags | IN_RETURN
+        m.top = src + n
+        if m.frames[fp].kind == LUA_FRAME { m.top = m.top.max(base + m.protos[m.frames[fp].proto].maxstack) }
+        run_hook(m, "return", NONE, out)
+        if m.err != 0 || m.exiting { return }
+    }
+    let ret = m.origin + m.frames[fp].ret
+    let want = m.frames[fp].want
+    let cont = m.frames[fp].cont
+    pop_frame(m)
+    if m.hook_mask != 0 && m.fp != 0 && m.frames[m.fp].pc != 0 { m.old_pc = m.frames[m.fp].pc - 1 }
+    deliver(m, ret, want, cont, src, n, out)
+}
+
+// Synchronous library callbacks are non-yieldable. The ordinary call path
+// only pushes frames and never recurses on the host stack.
+#[recursive(max_depth = 128)]
+fn invoke_named(m: &mut VM, f: Value, base: usize, name: Value, namewhat: u8, out: &mut [u8; >..]) {
+    // The library function may hold values the collector cannot see.
+    m.gc_holds += 1
+    invoke_rooted(m, f, base, name, namewhat, out)
+    m.gc_holds -= 1
+}
+
+// For callers that keep every value they need on the Lua stack.
+#[recursive(max_depth = 128)]
+fn invoke_rooted(m: &mut VM, f: Value, base: usize, name: Value, namewhat: u8, out: &mut [u8; >..]) {
+    if m.err != 0 || !enter(m) { return }
+    let stop_frame = m.fp
+    m.native_depth += 1
+    m.barriers += 1
+    start_call(m, f, base, base, -1, RET_VALUES, namewhat, name, 0, out)
+    execute(m, stop_frame, out)
+    m.native_depth -= 1
+    m.barriers -= 1
+    m.depth -= 1
+}
+
+#[recursive(max_depth = 128)]
+fn invoke(m: &mut VM, f: Value, base: usize, out: &mut [u8; >..]) {
+    invoke_named(m, f, base, NONE, NW_NONE, out)
+}
+
+// Errors. Drop the frames above a guard (or all down to stop), then let
+// an UNWIND frame run the pending __close handlers one by one. Each sees
+// the error and may yield, fail in turn or call anything it likes.
+fn pop_until(m: &mut VM, slot: usize) { while m.fp != slot && m.fp != 0 { pop_frame(m) } }
+
+#[recursive(max_depth = 128)]
+fn run_handler(m: &mut VM, guard: usize, out: &mut [u8; >..]) {
+    let h = m.frames[guard].value
+    if h.kind == NIL { return }
+    let msg = error_value(m)
+    // A handler needs room of its own. After an overflow, run it at the
+    // guard instead of on top of the failed activation.
+    if m.frames.len() + 64 > MAX_FRAMES && m.spare == 0 || live_top(m) + 256 > MAX_STACK || m.depth > 120 { pop_until(m, guard) }
+    var top = m.top.max(live_top(m))
+    if m.frames[m.fp].kind == LUA_FRAME { top = top.max(scratch(m)) }
+    clear_error(m)
+    m.top = top
+    push(m, msg)
+    let outer = m.handling
+    m.handling = true
+    invoke_rooted(m, h, top, NONE, NW_NONE, out)
+    m.handling = outer
+    let transformed = at(m, top)
+    m.top = top
+    if m.exiting { return }
+    if m.err != 0 {
+        clear_error(m)
+        fail(m, "error in error handling")
+    } else { message(m, transformed, "<no error object>") }
+}
+
+fn has_marked(m: &VM, level: usize) -> bool { m.tbc != 0 && m.cells[m.tbc].val.bits >= level as i64 }
+
+// False if the error leaves this invocation, or kills a coroutine that
+// keeps its frames for inspection and an explicit close.
+#[recursive(max_depth = 128)]
+fn recover(m: &mut VM, stop_frame: usize, out: &mut [u8; >..]) -> bool {
+    let cancel = m.cancelling
+    var guard: usize = 0
+    var unwinding: usize = 0
+    var lowest = m.fp
+    var slot = m.fp
+    while slot != stop_frame && slot != 0 && !cancel {
+        let f = &m.frames[slot]
+        if f.kind == UNWIND_FRAME && unwinding == 0 { unwinding = slot }
+        if f.flags & GUARD != 0 { guard = slot; break }
+        lowest = slot
+        slot = f.prev
+    }
+    if cancel { while slot != stop_frame && slot != 0 { lowest = slot; slot = m.frames[slot].prev } }
+    if guard == 0 && unwinding == 0 && !cancel && m.current != 0 && m.barriers == 0 && !m.threads[m.current].wrapped { return false }
+    if guard != 0 {
+        run_handler(m, guard, out)
+        if m.exiting { return false }
+        if m.fp == guard { unwinding = 0 }
+    }
+    if unwinding != 0 && !cancel {
+        // A failing __close handler replaces the error being unwound.
+        pop_until(m, unwinding)
+        m.frames[unwinding].err = m.err
+        m.frames[unwinding].value = m.thrown
+        m.frames[unwinding].line = m.error_line
+        clear_error(m)
+        return true
+    }
+    let level = if guard != 0 { m.frames[guard].base } else if stop_frame == 0 { 0 } else { m.frames[lowest].ret }
+    let origin = m.origin
+    if cancel && stop_frame != 0 { pop_until(m, stop_frame); return false }
+    pop_until(m, if guard != 0 { guard } else { stop_frame })
+    if !has_marked(m, level) {
+        if guard == 0 {
+            if cancel { clear_error(m); m.cancelling = false; m.top = origin }
+            return false
+        }
+        catch_error(m)
+        return true
+    }
+    m.top = origin + m.cells[m.tbc].val.bits as usize + 1
+    var f = Frame { kind: UNWIND_FRAME, base: level, ret: level, err: m.err, value: m.thrown, line: m.error_line, ..EMPTY_FRAME }
+    if cancel { f.err = 0; f.value = NONE; m.cancelling = false; m.barriers += 1 }
+    clear_error(m)
+    if !push_frame(m, f) { return false }
+    true
+}
+
+// The guard is the current frame and the error becomes its result.
+fn catch_error(m: &mut VM) {
+    let base = m.origin + m.frames[m.fp].base
+    let msg = error_value(m)
+    clear_error(m)
+    m.frames[m.fp].flags = m.frames[m.fp].flags & (255 ^ GUARD)
+    m.top = base
+    push(m, boolean(false))
+    push(m, msg)
+}
+
+// Call the handler of the innermost marked variable, with its arguments
+// from top up.
+#[recursive(max_depth = 128)]
+fn close_one(m: &mut VM, top: usize, has_error: bool, reason: Value, out: &mut [u8; >..]) {
+    let id = m.tbc
+    let slot = m.origin + m.cells[id].val.bits as usize
+    m.tbc = m.cells[id].prev
+    release_cell(m, id)
+    let v = unbox(m, m.stack[slot])
+    let h = event(m, v, EV_CLOSE)
+    m.top = top
+    push(m, v)
+    if has_error { push(m, reason) }
+    start_call(m, h, top, top, 0, RET_VALUES, NW_METAMETHOD, m.event_names[EV_CLOSE], 0, out)
+}
+
+// Mark a register to be closed. False values need no handler.
+fn mark_close(m: &mut VM, slot: usize) {
+    let v = unbox(m, m.stack[slot])
+    if !truth(v) { return }
+    if event(m, v, EV_CLOSE).kind == NIL {
+        let f = m.frames[m.fp]
+        let name = local_name(m, f.proto, f.pc - 1, slot - m.origin - f.base)
+        var msg: [u8; >..] = []
+        msg.extend("variable '")
+        if name.kind == STRING { render(m, name, &mut msg) } else { msg.extend("(for state)") }
+        msg.extend("' got a non-closable value")
+        runtime_error(m, &msg, 0)
+        return
+    }
+    let id = cell(m, integer((slot - m.origin) as i64))
+    if id == 0 { return }
+    m.cells[id].prev = m.tbc
+    m.tbc = id
+}
+
+// Continue a frame that is not running bytecode.
+#[recursive(max_depth = 128)]
+fn finish_frame(m: &mut VM, out: &mut [u8; >..]) {
+    let fp = m.fp
+    let f = m.frames[fp]
+    if f.kind == NATIVE_FRAME {
+        let base = m.origin + f.base
+        if f.func.kind == NATIVE && f.func.bits == B_PAIRS as i64 {
+            while m.top < base + 4 && m.err == 0 { push(m, NONE) }
+            m.top = base + 4
+            if m.err != 0 { return }
+        }
+        let n = m.top - base
+        finish_call(m, base, n, out)
+        return
+    }
+    if has_marked(m, f.base) {
+        let msg = if f.value.kind != NIL { f.value } else { refval(STRING, f.err) }
+        let top = m.origin + m.cells[m.tbc].val.bits as usize + 1
+        close_one(m, top, f.err != 0, msg, out)
+        return
+    }
+    pop_frame(m)
+    m.err = f.err
+    m.thrown = f.value
+    m.error_line = f.line
+    if f.err == 0 { m.top = m.origin + f.base; return }
+    if m.fp != 0 && m.frames[m.fp].flags & GUARD != 0 && m.frames[m.fp].base == f.base { catch_error(m) }
+}
+
+#[recursive(max_depth = 128)]
+fn execute(m: &mut VM, stop_frame: usize, out: &mut [u8; >..]) {
+    while !m.yielded && !m.exiting && !m.host_pending {
+        if m.err != 0 {
+            if m.fp == stop_frame { return }
+            if !recover(m, stop_frame, out) { return }
+            continue
+        }
+        if m.fp == stop_frame { return }
+        if m.debt >= m.gc_next { collect_some(m, out) }
+        if m.frames[m.fp].kind != LUA_FRAME { finish_frame(m, out) } else { run_code(m, out) }
+    }
+}
+
+// Slow paths of the instructions. Each returns true if the instruction is
+// complete, false if a call is now in progress or an error is set.
+
+// The first register beyond the current activation, where a metamethod's
+// arguments go.
+fn scratch(m: &mut VM) -> usize {
+    let f = &m.frames[m.fp]
+    let top = m.origin + f.base + m.protos[f.proto].maxstack
+    m.top = top
+    top
+}
+
+#[recursive(max_depth = 128)]
+fn call_event(m: &mut VM, h: Value, a: Value, b: Value, ret: usize, cont: u8, ev: usize, out: &mut [u8; >..]) -> bool {
+    let top = scratch(m)
+    push(m, a)
+    push(m, b)
+    start_call(m, h, top, if cont == RET_TEST { top } else { ret }, 1, cont, NW_METAMETHOD, m.event_names[ev], 0, out)
+    false
+}
+
+#[recursive(max_depth = 128)]
+fn index_slow(m: &mut VM, receiver: Value, key: Value, dst: usize, out: &mut [u8; >..]) -> bool {
+    var t = receiver
+    for depth in 0..128 {
+        if t.kind == TABLE {
+            let v = get(m, t, key)
+            if v.kind != NIL { m.stack[dst] = v; return true }
+        }
+        let hook = event(m, t, EV_INDEX)
+        if hook.kind == NIL {
+            if t.kind == TABLE { m.stack[dst] = NONE; return true }
+            index_error(m, t, depth == 0)
+            return false
+        }
+        if function_value(hook) { return call_event(m, hook, t, key, dst, RET_VALUES, EV_INDEX, out) }
+        t = hook
+    }
+    fail(m, "nesting limit")
+    false
+}
+
+#[recursive(max_depth = 128)]
+fn store_slow(m: &mut VM, receiver: Value, key: Value, v: Value, out: &mut [u8; >..]) -> bool {
+    var t = receiver
+    for depth in 0..128 {
+        let hook = event(m, t, EV_NEWINDEX)
+        if hook.kind == NIL && t.kind != TABLE { index_error(m, t, depth == 0); return false }
+        if hook.kind == NIL || get(m, t, key).kind != NIL { set(m, t, key, v); return m.err == 0 }
+        if function_value(hook) {
+            let top = scratch(m)
+            push(m, t)
+            push(m, key)
+            push(m, v)
+            start_call(m, hook, top, top, 0, RET_VALUES, NW_METAMETHOD, m.event_names[EV_NEWINDEX], 0, out)
+            return false
+        }
+        t = hook
+    }
+    fail(m, "nesting limit")
+    false
+}
+
+#[recursive(max_depth = 128)]
+fn arith_slow(m: &mut VM, k: usize, a: Value, b: Value, dst: usize, out: &mut [u8; >..]) -> bool {
+    let op = ARITH_CHARS[k]
+    let bits = bitwise(op)
+    if numeric(a) && numeric(b) && (!bits || (norm_key(a).kind == INT && norm_key(b).kind == INT)) {
+        let v = binary(m, op, a, b)
+        m.stack[dst] = v
+        return m.err == 0
+    }
+    // Numbers always win. Strings come here too: their arithmetic lives
+    // in the string metatable.
+    var h = event(m, a, EV_ARITH + k)
+    if h.kind == NIL { h = event(m, b, EV_ARITH + k) }
+    if h.kind != NIL { return call_event(m, h, a, b, dst, RET_VALUES, EV_ARITH + k, out) }
+    let second = numeric(a)
+    if numeric(a) && numeric(b) { integer_error(m, norm_key(a).kind == INT) } else { operand_error(m, if bits { "perform bitwise operation on" } else { "perform arithmetic on" }, if second { b } else { a }, second) }
+    false
+}
+
+#[recursive(max_depth = 128)]
+fn unary_slow(m: &mut VM, op: u8, a: Value, dst: usize, out: &mut [u8; >..]) -> bool {
+    var v = NONE
+    if op == OP_UNM && numeric(a) { v = negate(a) } else if op == OP_BNOT && norm_key(a).kind == INT { v = integer(norm_key(a).bits ^ (-1)) } else if op == OP_LEN && a.kind == STRING { v = integer(length(m, a)) } else {
+        let ev = if op == OP_UNM { EV_UNM } else if op == OP_BNOT { EV_BNOT } else { EV_LEN }
+        let h = event(m, a, ev)
+        if h.kind != NIL { return call_event(m, h, a, a, dst, RET_VALUES, ev, out) }
+        if op == OP_LEN {
+            if a.kind != TABLE { operand_error(m, "get length of", a, false); return false }
+            v = integer(length(m, a))
+        } else if op == OP_BNOT && numeric(a) { integer_error(m, false); return false } else { operand_error(m, if op == OP_BNOT { "perform bitwise operation on" } else { "perform arithmetic on" }, a, false); return false }
+    }
+    m.stack[dst] = v
+    true
+}
+
+const PENDING: u8 = 2
+
+// Compare as ev (EV_EQ, EV_LT or EV_LE): 0, 1 or PENDING.
+#[recursive(max_depth = 128)]
+fn compare_slow(m: &mut VM, ev: usize, a: Value, b: Value, out: &mut [u8; >..]) -> u8 {
+    if ev == EV_EQ {
+        if equal(m, a, b) { return 1 }
+        if a.kind != b.kind || !has_metatable(a.kind) { return 0 }
+    } else if (numeric(a) && numeric(b)) || (a.kind == STRING && b.kind == STRING) {
+        let r = compare(m, a, b) || (ev == EV_LE && equal(m, a, b))
+        return if r { 1 } else { 0 }
+    }
+    var h = event(m, a, ev)
+    if h.kind == NIL { h = event(m, b, ev) }
+    if h.kind == NIL {
+        if ev == EV_EQ { return 0 }
+        comparison_error(m, a, b)
+        return PENDING
+    }
+    let _ = call_event(m, h, a, b, 0, RET_TEST, ev, out)
+    PENDING
+}
+
+fn concatenable(v: Value) -> bool { v.kind == STRING || v.kind == INT || v.kind == FLOAT }
+
+// Copy a value's text to the free end of the byte arena.
+fn append_text(m: &mut VM, top: usize, v: Value) -> usize {
+    if v.kind == STRING {
+        let s = m.strings[v.bits as usize]
+        let n = (s.end - s.start) as usize
+        if n > m.limits.string_bytes - top { fail(m, "string storage limit"); return top }
+        put_bytes(&mut m.bytes, top, &m.bytes[(s.start as usize)..(s.end as usize)])
+        return top + n
+    }
+    var digits: [u8; 24] = [0; 24]
+    var at_digit = digits.len()
+    if v.kind == INT {
+        var n = if v.bits < 0 { 0 -% (v.bits as u64) } else { v.bits as u64 }
+        loop {
+            at_digit -= 1
+            digits[at_digit] = (n % 10) as u8 + 48
+            n = n / 10
+            if n == 0 { break }
+        }
+        if v.bits < 0 { at_digit -= 1; digits[at_digit] = b'-' }
+        if m.limits.string_bytes - top < 24 { fail(m, "string storage limit"); return top }
+        put_bytes(&mut m.bytes, top, &digits[at_digit..])
+        return top + digits.len() - at_digit
+    }
+    var buf: [u8; >..] = []
+    render(m, v, &mut buf)
+    if buf.len() > m.limits.string_bytes - top { fail(m, "string storage limit"); return top }
+    put_bytes(&mut m.bytes, top, &buf)
+    top + buf.len()
+}
+
+// Concatenate stack[first..first + n] from the right into stack[first].
+#[recursive(max_depth = 128)]
+fn concat(m: &mut VM, first: usize, n: usize, out: &mut [u8; >..]) -> bool {
+    var count = n
+    while count > 1 {
+        let a = m.stack[first + count - 2]
+        let b = m.stack[first + count - 1]
+        if !concatenable(a) || !concatenable(b) {
+            var h = event(m, a, EV_CONCAT)
+            if h.kind == NIL { h = event(m, b, EV_CONCAT) }
+            if h.kind != NIL { return call_event(m, h, a, b, first + count - 2, RET_CONCAT, EV_CONCAT, out) }
+            let bad: usize = if concatenable(a) { 1 } else { 0 }
+            let reg = first + count - 2 + bad - m.origin - m.frames[m.fp].base
+            let (name, what) = register_name(m, m.frames[m.fp].proto, m.frames[m.fp].pc - 1, reg)
+            value_error(m, "concatenate", if bad == 0 { a } else { b }, name, what)
+            return false
+        }
+        var run: usize = 2
+        while run < count && concatenable(m.stack[first + count - run - 1]) { run += 1 }
+        let start = m.bytes_top
+        var top = start
+        for i in (count - run)..count { let v = m.stack[first + i]; top = append_text(m, top, v) }
+        if m.err != 0 { return false }
+        let v = refval(STRING, commit_string(m, start, top))
+        m.stack[first + count - run] = v
+        if m.err != 0 { return false }
+        count = count - run + 1
+    }
+    true
+}
+
+fn sized_table(m: &mut VM, items: usize, fields: usize) -> Value {
+    let t = table(m)
+    if m.err == 0 && (items != 0 || fields != 0) { resize(m, t.bits as usize, items, fields) }
+    t
+}
+
+fn new_closure(m: &mut VM, pid: usize, base: usize, owner: usize) -> Value {
+    let v = allocate(m, FUNC, pid, 0)
+    if m.err != 0 { return NONE }
+    let n = m.protos[pid].upcount
+    if n == 0 { return v }
+    if m.vals_used + m.ents_used + n > m.limits.entries { fail(m, "table entry limit"); return NONE }
+    let arr = alloc_vals(m, n)
+    if m.err != 0 { return NONE }
+    let start = m.protos[pid].upstart
+    let outer = m.objects[owner].arr as usize
+    for i in 0..n {
+        let d = m.updesc[start + i]
+        m.vals[arr + i] = if d.local { m.stack[base + d.index as usize] } else { m.vals[outer + d.index as usize] }
+    }
+    m.objects[v.bits as usize].arr = arr as u32
+    m.objects[v.bits as usize].asize = n as u32
+    m.vals_used += n
+    m.debt += n / 8
+    v
+}
+
+fn upvalue(m: &VM, closure: usize, i: usize) -> usize { m.vals[m.objects[closure].arr as usize + i].bits as usize }
+
+fn store_list(m: &mut VM, t: Value, src: usize, count: usize, start: usize) {
+    let id = t.bits as usize
+    let o = m.objects[id]
+    if start + count <= o.asize as usize && o.flags & OLD_EDGES == 0 {
+        for i in 0..count { m.vals[o.arr as usize + start + i] = m.stack[src + i] }
+        return
+    }
+    if count > 0 && o.hsize == 0 && start + count > o.asize as usize { resize(m, id, start + count, 0) }
+    for i in 0..count { let v = m.stack[src + i]; set(m, t, integer((start + i + 1) as i64), v) }
+}
+
+fn for_number(m: &mut VM, v: Value, part: &[u8]) -> Value {
+    let n = to_number_val(m, v)
+    if !numeric(n) {
+        var msg: [u8; >..] = []
+        msg.extend("bad 'for' ")
+        msg.extend(part)
+        msg.extend(" (number expected, got ")
+        error_type(m, v, &mut msg)
+        msg.push(b')')
+        runtime_error(m, &msg, 0)
+    }
+    n
+}
+
+// Turn R[r] = first value, limit, step into remaining count (or float
+// limit), step, variable. False if the loop does not run.
+fn prepare_loop(m: &mut VM, r: usize) -> bool {
+    let init = m.stack[r]
+    let limit = m.stack[r + 1]
+    let step = m.stack[r + 2]
+    if init.kind == INT && step.kind == INT {
+        if step.bits == 0 { runtime_error(m, "'for' step is zero", 0); return false }
+        var last = limit.bits
+        if limit.kind != INT {
+            let n = for_number(m, limit, "limit")
+            if m.err != 0 { return false }
+            if n.kind == INT { last = n.bits } else {
+                let f = number(n)
+                if f != f { return false }
+                let whole = if step.bits > 0 { f.floor() } else { -(-f).floor() }
+                if whole >= 9223372036854775808.0 {
+                    if step.bits < 0 { return false }
+                    last = 9223372036854775807
+                } else if whole < -9223372036854775808.0 {
+                    if step.bits > 0 { return false }
+                    last = -9223372036854775807 - 1
+                } else { last = whole as i64 }
+            }
+        }
+        if (step.bits > 0 && init.bits > last) || (step.bits < 0 && init.bits < last) { return false }
+        var count: u64 = 0
+        if step.bits > 0 { count = ((last as u64) -% (init.bits as u64)) / (step.bits as u64) } else {
+            count = ((init.bits as u64) -% (last as u64)) / (((-(step.bits + 1)) as u64) + 1)
+        }
+        m.stack[r] = integer(count as i64)
+        m.stack[r + 1] = step
+        m.stack[r + 2] = init
+        return true
+    }
+    let l = for_number(m, limit, "limit")
+    if m.err != 0 { return false }
+    let s = for_number(m, step, "step")
+    if m.err != 0 { return false }
+    let v = for_number(m, init, "initial value")
+    if m.err != 0 { return false }
+    if number(s) == 0.0 { runtime_error(m, "'for' step is zero", 0); return false }
+    if number(s) > 0.0 { if !(number(v) <= number(l)) { return false } } else if !(number(l) <= number(v)) { return false }
+    m.stack[r] = real(number(l))
+    m.stack[r + 1] = real(number(s))
+    m.stack[r + 2] = real(number(v))
+    true
+}
+
+// Varargs of the current frame. A named vararg is a view of them until
+// its value escapes, or a debug hook asks for it. Then it is a table.
+fn load_varargs(m: &mut VM, base: usize, i: Ins) -> bool {
+    let dst = base + i.a as usize
+    let nvar = m.frames[m.fp].nvar
+    var t = NONE
+    var count = nvar
+    if i.c != 0 { t = unbox(m, m.stack[base + i.c as usize - 1]) }
+    if t.kind == TABLE {
+        let key = string(m, "n")
+        let n = get(m, t, key)
+        if n.kind != INT || n.bits < 0 || n.bits > (MAX_STACK as i64) { runtime_error(m, "no proper 'n' in vararg table", 0); return false }
+        count = n.bits as usize
+    }
+    let want = if i.b == 0 { count } else { i.b as usize - 1 }
+    if !raise_high(m, dst + want) { return false }
+    for j in 0..want {
+        m.stack[dst + j] = if j >= count { NONE } else if t.kind == TABLE { get(m, t, integer((j + 1) as i64)) } else { m.stack[base - nvar + j] }
+    }
+    if i.b == 0 { m.top = dst + want }
+    true
+}
+
+fn argument_at(m: &VM, base: usize, nvar: usize, key: Value) -> Value {
+    let k = norm_key(key)
+    if k.kind == INT && k.bits > 0 && k.bits <= nvar as i64 { return m.stack[base - nvar + k.bits as usize - 1] }
+    if k.kind == STRING && str.eq(text(m, k.bits as usize), "n") { return integer(nvar as i64) }
+    NONE
+}
+
+// Return n values from a frame with variables to close. The handlers run
+// first, above the values.
+#[recursive(max_depth = 128)]
+fn return_closing(m: &mut VM, src: usize, count: usize, out: &mut [u8; >..]) {
+    let fp = m.fp
+    let origin = m.origin
+    if m.frames[fp].after == 0 { m.frames[fp].after = src + count - origin + 1 }
+    let end = origin + m.frames[fp].after - 1
+    if has_marked(m, m.frames[fp].base) {
+        m.frames[fp].flags = m.frames[fp].flags | CLOSING
+        let top = end.max(origin + m.frames[fp].base + m.protos[m.frames[fp].proto].maxstack)
+        close_one(m, top, false, NONE, out)
+        return
+    }
+    finish_call(m, src, end - src, out)
+}
+
+#[recursive(max_depth = 128)]
+fn tail_call(m: &mut VM, fa: usize, out: &mut [u8; >..]) {
+    let f = m.stack[fa]
+    let fr = m.frames[m.fp]
+    if !function_value(f) && event(m, f, EV_CALL).kind == NIL {
+        let (name, what) = operand_name(m)
+        value_error(m, "call", f, name, what)
+        return
+    }
+    let args = m.origin + fr.first
+    replace_range(m, args, fa + 1)
+    pop_frame(m)
+    start_call(m, f, args, m.origin + fr.ret, fr.want, fr.cont, NW_NONE, NONE, TAIL, out)
+}
+
+// A hook or the end of the budget asks for attention before the next
+// instruction. frame.pc is already past it. False sends the interpreter
+// back for a fresh look at the hooks.
+#[recursive(max_depth = 128)]
+fn attention(m: &mut VM, hooked: bool, out: &mut [u8; >..]) -> bool {
+    let fp = m.fp
+    let mask = m.hook_mask
+    if hooked && mask & (HOOK_LINE | HOOK_COUNT) == 0 { m.frames[fp].pc -= 1; return false }
+    if m.fuel == 0 { fail(m, "execution step limit"); return false }
+    m.fuel -= 1
+    let p = m.protos[m.frames[fp].proto]
+    let pc = m.frames[fp].pc - 1
+    if !uses_top(m.code[p.code + pc]) { m.top = m.origin + m.frames[fp].base + p.maxstack }
+    if mask & HOOK_COUNT != 0 && m.hook_count > 0 {
+        if m.hook_countdown <= 1 {
+            m.hook_countdown = m.hook_count
+            run_hook(m, "count", NONE, out)
+        } else { m.hook_countdown -= 1 }
+    }
+    if mask & HOOK_LINE != 0 && m.err == 0 {
+        let old = if m.old_pc < p.ncode { m.old_pc } else { 0 }
+        let line = m.lines[p.code + pc]
+        if pc <= old || line != m.lines[p.code + old] { run_hook(m, "line", integer(line as i64), out) }
+        m.old_pc = pc
+    }
+    m.err == 0 && !m.exiting
+}
+
+fn rk(m: &VM, base: usize, consts: usize, x: u16) -> Value {
+    if x < 256 { m.stack[base + x as usize] } else { m.consts[consts + x as usize - 256] }
+}
+
+// Run the current Lua frame, and the Lua functions it calls, until
+// something needs the outer loop: an error, a native or metamethod call in
+// progress, a collection, or a frame that returns to a native caller.
+#[recursive(max_depth = 128)]
+fn run_code(m: &mut VM, out: &mut [u8; >..]) {
+    var fp = m.fp
+    if m.frames[fp].flags & CLOSING != 0 {
+        m.frames[fp].flags = m.frames[fp].flags & (255 ^ CLOSING)
+        m.frames[fp].pc -= 1
+    }
+    var base = m.origin + m.frames[fp].base
+    var code = m.protos[m.frames[fp].proto].code
+    var consts = m.protos[m.frames[fp].proto].k
+    var closure = m.frames[fp].func.bits as usize
+    var pc = code + m.frames[fp].pc
+    // Hooks keep the local budget at zero, so that the one test below
+    // serves both them and the step limit.
+    let hooked = m.hook_mask & (HOOK_LINE | HOOK_COUNT) != 0 && !m.in_hook
+    var left: u64 = if hooked { 0 } else { m.fuel }
+
+    fn save() { m.frames[fp].pc = pc - code; if !hooked { m.fuel = left } }
+
+    fn hop(offset: i32) { pc = ((pc as i64) + (offset as i64)) as usize }
+
+    loop {
+        if left == 0 {
+            m.frames[fp].pc = pc - code + 1
+            if !hooked { m.fuel = 0 }
+            if !attention(m, hooked, out) { return }
+            left = 1
+        }
+        left -= 1
+        let i = m.code[pc]
+        let op = i.op
+        let ra = base + i.a as usize
+        pc += 1
+        if op < 16 {
+            match op {
+                OP_MOVE => { m.stack[ra] = m.stack[base + i.b as usize]; continue }
+                OP_GETFIELD => {
+                    let t = m.stack[base + i.b as usize]
+                    if t.kind == TABLE {
+                        let v = inherited(m, t.bits as usize, m.consts[consts + i.c as usize].bits)
+                        if v.kind != UPVAL { m.stack[ra] = v; continue }
+                    }
+                    save()
+                    if index_slow(m, t, m.consts[consts + i.c as usize], ra, out) { continue }
+                    return
+                }
+                OP_GETENV => {
+                    let t = m.cells[upvalue(m, closure, i.b as usize)].val
+                    if t.kind == TABLE {
+                        let v = inherited(m, t.bits as usize, m.consts[consts + i.c as usize].bits)
+                        if v.kind != UPVAL { m.stack[ra] = v; continue }
+                    }
+                    save()
+                    if index_slow(m, t, m.consts[consts + i.c as usize], ra, out) { continue }
+                    return
+                }
+                OP_GETUP => { m.stack[ra] = m.cells[upvalue(m, closure, i.b as usize)].val; continue }
+                OP_LOADK => { m.stack[ra] = m.consts[consts + i.c as usize]; continue }
+                OP_CALL => {
+                    let f = m.stack[ra]
+                    if i.b != 0 { m.top = ra + i.b as usize }
+                    let args = ra + 1
+                    if f.kind == FUNC {
+                        let pid = m.objects[f.bits as usize].head
+                        let p = &m.protos[pid]
+                        let slot = m.spare
+                        if !p.isvararg && slot != 0 && m.hook_mask == 0 && args + p.maxstack <= m.high {
+                            m.frames[fp].pc = pc - code
+                            for j in (m.top - args)..p.nparams { m.stack[args + j] = NONE }
+                            code = p.code
+                            consts = p.k
+                            let f0 = m.origin
+                            let fr = &mut m.frames[slot]
+                            m.spare = fr.prev
+                            fr.prev = fp
+                            fr.kind = LUA_FRAME
+                            fr.cont = RET_LUA
+                            fr.flags = 0
+                            fr.namewhat = NW_LAZY
+                            fr.base = args - f0
+                            fr.first = args - f0
+                            fr.ret = ra - f0
+                            fr.proto = pid
+                            fr.nvar = 0
+                            fr.after = 0
+                            fr.extra = 0
+                            fr.func = f
+                            fr.want = i.c - 1
+                            fp = slot
+                            m.fp = slot
+                            base = args
+                            closure = f.bits as usize
+                            pc = code
+                            continue
+                        }
+                    } else if f.kind == NATIVE && m.hook_mask == 0 {
+                        let n = fast_call(m, f.bits as usize, args, m.top - args)
+                        if n != NOT_FAST {
+                            if i.c == 0 { m.top = ra + n } else if i.c as usize != n + 1 {
+                                for j in n..(i.c as usize - 1) { m.stack[ra + j] = NONE }
+                            }
+                            if m.debt < m.gc_next { continue }
+                            save()
+                            return
+                        }
+                    }
+                    save()
+                    start_call(m, f, args, ra, i.c - 1, RET_LUA, NW_LAZY, NONE, 0, out)
+                    return
+                }
+                OP_JMP => { hop(i.c); continue }
+                OP_FORLOOP => {
+                    let step = m.stack[ra + 1]
+                    if step.kind == INT {
+                        let count = m.stack[ra].bits
+                        if count != 0 {
+                            m.stack[ra].bits = count -% 1
+                            m.stack[ra + 2] = integer(m.stack[ra + 2].bits +% step.bits)
+                            hop(i.c)
+                        }
+                        continue
+                    }
+                    let v = number(m.stack[ra + 2]) + number(step)
+                    let limit = number(m.stack[ra])
+                    if (number(step) > 0.0 && v <= limit) || (number(step) < 0.0 && limit <= v) {
+                        m.stack[ra + 2] = real(v)
+                        hop(i.c)
+                    }
+                    continue
+                }
+                OP_RETURN1 | OP_RETURN0 => {
+                    let fr = &m.frames[fp]
+                    if fr.cont == RET_LUA && m.hook_mask == 0 {
+                        let ret = m.origin + fr.ret
+                        let want = fr.want
+                        let n: usize = if op == OP_RETURN1 { 1 } else { 0 }
+                        if want == 1 { m.stack[ret] = if n == 1 { m.stack[ra] } else { NONE } } else if want != 0 {
+                            if n == 1 { m.stack[ret] = m.stack[ra] }
+                            if want < 0 { m.top = ret + n } else { for j in n..(want as usize) { m.stack[ret + j] = NONE } }
+                        }
+                        let slot = fp
+                        fp = fr.prev
+                        m.frames[slot].prev = m.spare
+                        m.spare = slot
+                        m.fp = fp
+                        let caller = &m.frames[fp]
+                        let p = &m.protos[caller.proto]
+                        base = m.origin + caller.base
+                        code = p.code
+                        consts = p.k
+                        closure = caller.func.bits as usize
+                        pc = code + caller.pc
+                        continue
+                    }
+                    save()
+                    finish_call(m, ra, if op == OP_RETURN1 { 1 } else { 0 }, out)
+                    return
+                }
+                OP_GETBOX => { m.stack[ra] = m.cells[m.stack[base + i.b as usize].bits as usize].val; continue }
+                OP_GETINDEX => {
+                    let t = m.stack[base + i.b as usize]
+                    let k = m.stack[base + i.c as usize]
+                    if t.kind == TABLE {
+                        let o = &m.objects[t.bits as usize]
+                        let slot = (k.bits as u64) -% 1
+                        if k.kind == INT && slot < o.asize as u64 {
+                            let v = m.vals[o.arr as usize + slot as usize]
+                            if v.kind != NIL || o.meta == 0 { m.stack[ra] = v; continue }
+                        } else {
+                            let v = get(m, t, k)
+                            if v.kind != NIL || o.meta == 0 { m.stack[ra] = v; continue }
+                        }
+                    }
+                    save()
+                    if index_slow(m, t, k, ra, out) { continue }
+                    return
+                }
+                OP_SELF => {
+                    let t = m.stack[base + i.b as usize]
+                    let key = m.consts[consts + i.c as usize]
+                    m.stack[ra + 1] = t
+                    var holder = t
+                    if t.kind == STRING && m.string_meta.kind == TABLE { holder = get_short(m, m.string_meta.bits as usize, m.events[EV_INDEX].bits) }
+                    if holder.kind == TABLE {
+                        let v = inherited(m, holder.bits as usize, key.bits)
+                        if v.kind != UPVAL { m.stack[ra] = v; continue }
+                    }
+                    save()
+                    if index_slow(m, t, key, ra, out) { continue }
+                    return
+                }
+                OP_SETFIELD => {
+                    let t = m.stack[ra]
+                    let key = m.consts[consts + i.c as usize]
+                    let v = rk(m, base, consts, i.b)
+                    if t.kind == TABLE {
+                        if update_short(m, t.bits as usize, key.bits, v) { continue }
+                        if m.objects[t.bits as usize].meta == 0 {
+                            save()
+                            set(m, t, key, v)
+                            if m.err == 0 { continue }
+                            return
+                        }
+                    }
+                    save()
+                    if store_slow(m, t, key, v, out) { continue }
+                    return
+                }
+                OP_JF => { let v = m.stack[ra]; if v.kind == NIL || (v.kind == BOOL && v.bits == 0) { hop(i.c) }; continue }
+                _ => { let v = m.stack[ra]; if v.kind != NIL && (v.kind != BOOL || v.bits != 0) { hop(i.c) }; continue }
+            }
+        }
+        if op < 40 {
+            let x = m.stack[base + i.b as usize]
+            var k = op - 16
+            var y = NONE
+            if k >= ARITH_KINDS { k -= ARITH_KINDS; y = m.consts[consts + i.c as usize] } else { y = m.stack[base + i.c as usize] }
+            if x.kind == INT && y.kind == INT {
+                if k == 0 { m.stack[ra] = integer(x.bits +% y.bits); continue }
+                if k == 1 { m.stack[ra] = integer(x.bits -% y.bits); continue }
+                if k == 2 { m.stack[ra] = integer(x.bits *% y.bits); continue }
+                if k == 5 && y.bits > 0 {
+                    let r = x.bits % y.bits
+                    m.stack[ra] = integer(if r < 0 { r + y.bits } else { r })
+                    continue
+                }
+                if k == 4 && y.bits > 0 && x.bits >= 0 { m.stack[ra] = integer(x.bits / y.bits); continue }
+                if k == 7 { m.stack[ra] = integer(x.bits & y.bits); continue }
+                if k == 8 { m.stack[ra] = integer(x.bits | y.bits); continue }
+                if k == 9 { m.stack[ra] = integer(x.bits ^ y.bits); continue }
+            }
+            if k < 4 && numeric(x) && numeric(y) {
+                let a = number(x)
+                let b = number(y)
+                m.stack[ra] = real(if k == 0 { a + b } else if k == 1 { a - b } else if k == 2 { a * b } else { a / b })
+                continue
+            }
+            save()
+            if arith_slow(m, k as usize, x, y, ra, out) { continue }
+            return
+        }
+        if op < 56 {
+            // The comparison, then the sense of the jump.
+            let x = m.stack[ra]
+            var y = NONE
+            var kind = (op - 40) / 2
+            if kind < 3 { y = m.stack[base + i.b as usize] } else { y = m.consts[consts + i.b as usize]; kind -= 3 }
+            let sense = op & 1 == 0
+            if kind == 0 {
+                if x.kind == y.kind && x.bits == y.bits && x.kind != FLOAT { if sense { hop(i.c) }; continue }
+                if x.kind != y.kind && !(numeric(x) && numeric(y)) { if !sense { hop(i.c) }; continue }
+                if x.kind == INT && y.kind == INT { if !sense { hop(i.c) }; continue }
+            } else if x.kind == INT && y.kind == INT {
+                let r = if kind == 1 { x.bits < y.bits } else if kind == 2 { x.bits <= y.bits } else if kind == 3 { y.bits < x.bits } else { y.bits <= x.bits }
+                if r == sense { hop(i.c) }
+                continue
+            } else if x.kind == FLOAT && y.kind == FLOAT {
+                let a = number(x)
+                let b = number(y)
+                let r = if kind == 1 { a < b } else if kind == 2 { a <= b } else if kind == 3 { b < a } else { b <= a }
+                if r == sense { hop(i.c) }
+                continue
+            }
+            save()
+            let r = if kind == 0 { compare_slow(m, EV_EQ, x, y, out) } else if kind < 3 { compare_slow(m, EV_LT + kind as usize - 1, x, y, out) } else { compare_slow(m, EV_LT + kind as usize - 3, y, x, out) }
+            if r == PENDING { return }
+            if (r == 1) == sense { hop(i.c) }
+            continue
+        }
+        if op < 68 {
+            match op {
+                OP_SETENV => {
+                    let t = m.cells[upvalue(m, closure, i.a as usize)].val
+                    let key = m.consts[consts + i.c as usize]
+                    let v = rk(m, base, consts, i.b)
+                    if t.kind == TABLE && update_short(m, t.bits as usize, key.bits, v) { continue }
+                    save()
+                    if store_slow(m, t, key, v, out) { continue }
+                    return
+                }
+                OP_SETUP => { let v = rk(m, base, consts, i.b); m.cells[upvalue(m, closure, i.a as usize)].val = v; continue }
+                OP_SETBOX => { let v = rk(m, base, consts, i.b); m.cells[m.stack[ra].bits as usize].val = v; continue }
+                OP_NEWBOX => {
+                    let v = m.stack[ra]
+                    save()
+                    let id = cell(m, v)
+                    m.stack[ra] = refval(UPVAL, id)
+                    if m.err == 0 && m.debt < m.gc_next { continue }
+                    return
+                }
+                OP_SETINDEX | OP_SETINT => {
+                    let t = m.stack[ra]
+                    let k = if op == OP_SETINT { integer(i.c as i64) } else { m.stack[base + i.c as usize] }
+                    let v = rk(m, base, consts, i.b)
+                    if t.kind == TABLE {
+                        let o = &m.objects[t.bits as usize]
+                        let slot = (k.bits as u64) -% 1
+                        if k.kind == INT && slot < o.asize as u64 {
+                            let place = o.arr as usize + slot as usize
+                            if o.flags & OLD_EDGES == 0 && (o.meta == 0 || m.vals[place].kind != NIL) { m.vals[place] = v; continue }
+                        }
+                        if o.meta == 0 {
+                            save()
+                            set(m, t, k, v)
+                            if m.err == 0 { continue }
+                            return
+                        }
+                    }
+                    save()
+                    if store_slow(m, t, k, v, out) { continue }
+                    return
+                }
+                OP_GETINT => {
+                    let t = m.stack[base + i.b as usize]
+                    let k = integer(i.c as i64)
+                    if t.kind == TABLE {
+                        let v = get(m, t, k)
+                        if v.kind != NIL || m.objects[t.bits as usize].meta == 0 { m.stack[ra] = v; continue }
+                    }
+                    save()
+                    if index_slow(m, t, k, ra, out) { continue }
+                    return
+                }
+                OP_LOADNIL => { for j in 0..(i.b as usize + 1) { m.stack[ra + j] = NONE }; continue }
+                OP_LOADBOOL => { m.stack[ra] = Value { kind: BOOL, bits: i.b as i64 }; hop(i.c); continue }
+                OP_NOT => { m.stack[ra] = boolean(!truth(m.stack[base + i.b as usize])); continue }
+                _ => {
+                    // Unary minus and length.
+                    let v = m.stack[base + i.b as usize]
+                    if op == OP_UNM && v.kind == INT { m.stack[ra] = integer(0 -% v.bits); continue }
+                    if op == OP_LEN && v.kind == TABLE && m.objects[v.bits as usize].meta == 0 {
+                        m.stack[ra] = integer(length(m, v))
+                        continue
+                    }
+                    save()
+                    if unary_slow(m, op, v, ra, out) { continue }
+                    return
+                }
+            }
+        }
+        match op {
+            OP_CONCAT => {
+                save()
+                if !concat(m, ra, i.b as usize, out) || m.debt >= m.gc_next { return }
+            }
+            OP_NEWTABLE => {
+                save()
+                let t = sized_table(m, i.b as usize, i.c as usize)
+                m.stack[ra] = t
+                if m.err != 0 || m.debt >= m.gc_next { return }
+            }
+            OP_SETLIST => {
+                let t = m.stack[ra]
+                let count = if i.b == 0 { m.top - ra - 1 } else { i.b as usize - 1 }
+                save()
+                store_list(m, t, ra + 1, count, i.c as usize)
+                if m.err != 0 { return }
+            }
+            OP_CLOSURE => {
+                save()
+                let f = new_closure(m, i.c as usize, base, closure)
+                m.stack[ra] = f
+                if m.err != 0 || m.debt >= m.gc_next { return }
+            }
+            OP_TAILCALL => {
+                if i.b != 0 { m.top = ra + i.b as usize }
+                save()
+                tail_call(m, ra, out)
+                return
+            }
+            OP_RETURN => {
+                let count = if m.frames[fp].after != 0 { 0 } else if i.b == 0 { m.top - ra } else { i.b as usize - 1 }
+                save()
+                if i.c != 0 { return_closing(m, ra, count, out) } else { finish_call(m, ra, count, out) }
+                return
+            }
+            OP_FORPREP => {
+                save()
+                if !prepare_loop(m, ra) { if m.err != 0 { return }; hop(i.c) }
+            }
+            OP_TFORPREP => {
+                let control = m.stack[ra + 2]
+                m.stack[ra + 2] = m.stack[ra + 3]
+                m.stack[ra + 3] = control
+                save()
+                mark_close(m, ra + 2)
+                if m.err != 0 { return }
+                hop(i.c)
+            }
+            OP_TFORCALL => {
+                let f = m.stack[ra]
+                let state = m.stack[ra + 1]
+                let control = m.stack[ra + 3]
+                let count = i.b as usize
+                if f.kind == NATIVE && state.kind == TABLE && m.hook_mask == 0 && (f.bits == B_NEXT as i64 || (f.bits == B_ITER as i64 && control.kind == INT)) {
+                    save()
+                    var k = NONE
+                    var v = NONE
+                    if f.bits == B_NEXT as i64 {
+                        let (next, val) = next_pair(m, state, control)
+                        if m.err != 0 { return }
+                        k = next
+                        v = val
+                    } else {
+                        k = integer(control.bits +% 1)
+                        v = get(m, state, k)
+                        if v.kind == NIL { k = NONE }
+                    }
+                    if v.kind != NIL || f.bits == B_NEXT as i64 || m.objects[state.bits as usize].meta == 0 {
+                        m.stack[ra + 3] = k
+                        if count > 1 { m.stack[ra + 4] = v }
+                        for j in 2..count { m.stack[ra + 3 + j] = NONE }
+                        continue
+                    }
+                }
+                m.stack[ra + 3] = f
+                m.stack[ra + 4] = state
+                m.stack[ra + 5] = control
+                m.top = ra + 6
+                save()
+                start_call(m, f, ra + 4, ra + 3, count as i32, RET_LUA, NW_LAZY, NONE, 0, out)
+                return
+            }
+            OP_TFORLOOP => { if m.stack[ra + 3].kind != NIL { hop(i.c) } }
+            OP_VARARG => { save(); if !load_varargs(m, base, i) { return } }
+            OP_VARTAB => {
+                save()
+                let nvar = m.frames[fp].nvar
+                let t = pack(m, base - nvar, base, true)
+                m.stack[ra] = t
+                if m.err != 0 || m.debt >= m.gc_next { return }
+            }
+            OP_VARGET => {
+                let view = unbox(m, m.stack[base + i.b as usize])
+                let k = m.stack[base + i.c as usize]
+                if view.kind == NIL { m.stack[ra] = argument_at(m, base, m.frames[fp].nvar, k) } else {
+                    save()
+                    if !index_slow(m, view, k, ra, out) { return }
+                }
+            }
+            OP_TBC => { save(); mark_close(m, ra); if m.err != 0 { return } }
+            OP_CLOSE => {
+                if has_marked(m, ra - m.origin) {
+                    save()
+                    m.frames[fp].flags = m.frames[fp].flags | CLOSING
+                    let top = scratch(m)
+                    close_one(m, top, false, NONE, out)
+                    return
+                }
+            }
+            OP_ERRNNIL => {
+                if m.stack[ra].kind != NIL {
+                    save()
+                    var msg: [u8; >..] = []
+                    msg.extend("global '")
+                    render(m, m.consts[consts + i.c as usize], &mut msg)
+                    msg.extend("' already defined")
+                    runtime_error(m, &msg, 0)
+                    return
+                }
+            }
+            _ => {
+                let v = m.stack[base + i.b as usize]
+                save()
+                if !unary_slow(m, op, v, ra, out) { return }
+            }
+        }
+    }
+}

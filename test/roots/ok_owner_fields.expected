@@ -1,0 +1,30 @@
+fn move_last(src, to)
+  truncates to.*
+  alias to.* ~ to
+  alias to.* ~ to.*
+  alias to.* ~ src.*[]
+  instance (src: Pa, to: Pb)
+fn siblings(o)
+  truncates o.b.*
+  alias o.b.* ~ o.b
+  alias o.b.* ~ o.b.*
+  instance (o: Pa|Pb|Pc)
+fn whole(o)
+  truncates o.*
+  truncates o.a.*
+  truncates o.b.*
+  alias o.* ~ o
+  alias o.a.* ~ o.a
+  alias o.b.* ~ o.b
+  alias o.* ~ o.*
+  alias o.a.* ~ o.a.*
+  alias o.b.* ~ o.b.*
+  instance (o: L0a)
+fn wipe(o)
+  truncates o.a.*
+  truncates o.b.*
+  alias o.a.* ~ o.a
+  instance (o: L0a)
+fn often()
+fn main()
+--- exit 0

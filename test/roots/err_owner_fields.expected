@@ -1,0 +1,27 @@
+--- stderr
+err_owner_fields.gyr:24:5: error: the call of 'move_last' truncates data behind 'o.a' while a reference into it is still in use
+  24 |     move_last(&mut o.a, &mut o.a)
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_owner_fields.gyr:11:15: note: truncated here
+  11 |     _ = to.xs.pop()
+     |               ^~~
+err_owner_fields.gyr:12:16: note: the reference is used here
+  12 |     to.xs.push(last + 0)
+     |                ^~~~
+err_owner_fields.gyr:31:5: error: 'r' is used after data behind 'o.a' was truncated on line 29
+  31 |     r + 0
+     |     ^
+err_owner_fields.gyr:29:5: note: data behind 'o.a' is truncated here
+  29 |     drop_a(o)
+     |     ^~~~~~~~~
+err_owner_fields.gyr:35:5: error: the call of 'move_last' truncates data behind parameter 'v' while a reference into it is still in use
+  35 |     move_last(&mut v.a, &mut v.b)
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_owner_fields.gyr:11:15: note: truncated here
+  11 |     _ = to.xs.pop()
+     |               ^~~
+err_owner_fields.gyr:12:16: note: the reference is used here
+  12 |     to.xs.push(last + 0)
+     |                ^~~~
+3 errors generated.
+--- exit 1

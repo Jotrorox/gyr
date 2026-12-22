@@ -89,6 +89,18 @@ elif grep -q '\[target\]' hello-app/gyr.toml; then
 	bad "default project names a target on a machine without a host manifest"
 fi
 expect_ok "fmt clean" "$gyr" fmt --check hello-app/src/main.gyr
+case $(uname -s) in
+MINGW* | MSYS* | CYGWIN*) ;;
+*)
+	# A bare argv[0] must locate std through the executable on PATH,
+	# even outside the checkout and with a non-executable namesake.
+	mkdir first bin
+	: >first/gyr-on-path
+	ln -s "$gyr" bin/gyr-on-path
+	expect_ok "standard library on PATH" env GYR_STD= PATH="first:bin:$PATH" \
+		gyr-on-path check --host linux-aarch64 hello-app
+	;;
+esac
 if [ -n "$native" ]; then
 	expect_ok "run hello" "$gyr" run hello-app
 	ran=$((ran + 1))

@@ -6,6 +6,36 @@
 
 #include <string.h>
 
+#ifndef _WIN32
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* Find a bare executable name as the shell does, including relative and
+ * empty PATH entries. The driver and cache must agree on which gyr ran. */
+static inline int path_executable(const char *name, char *out, size_t cap)
+{
+	size_t len = strlen(name);
+	for (const char *p = getenv("PATH"); p;) {
+		const char *end = strchr(p, ':');
+		size_t n = end ? (size_t)(end - p) : strlen(p);
+		size_t prefix = n ? n + 1 : 0;
+		if (prefix < cap && len < cap - prefix) {
+			if (n) {
+				memcpy(out, p, n);
+				out[n] = '/';
+			}
+			memcpy(out + prefix, name, len + 1);
+			struct stat st;
+			if (stat(out, &st) == 0 && S_ISREG(st.st_mode) && access(out, X_OK) == 0)
+				return 1;
+		}
+		p = end ? end + 1 : NULL;
+	}
+	return 0;
+}
+#endif
+
 /* The length of the path's root ("/" is 1, "C:/" is 3), or 0 when the path
  * is relative. */
 static inline size_t path_root_len(const char *p)

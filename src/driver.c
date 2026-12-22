@@ -41,6 +41,7 @@
 #include "manifest.h"
 #include "opt.h"
 #include "opt_speed.h"
+#include "path.h"
 #include "loaded.h"
 #include "power.h"
 #include "prof.h"
@@ -322,8 +323,14 @@ static const char *default_std(const char *argv0)
 		return NULL;
 	char *exe = realpath(self, NULL);
 #else
-	if (!argv0 || !strchr(argv0, '/'))
+	char self[4096];
+	if (!argv0 || !*argv0)
 		return NULL;
+	if (!strchr(argv0, '/')) {
+		if (!path_executable(argv0, self, sizeof self))
+			return NULL;
+		argv0 = self;
+	}
 	char *exe = realpath(argv0, NULL);
 #endif
 	if (!exe)

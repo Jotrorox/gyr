@@ -5,6 +5,7 @@
 #define _DARWIN_C_SOURCE
 
 #include "cache.h"
+#include "path.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -141,27 +142,15 @@ static int find_exe(const char *argv0, struct stat *st)
 		return 0;
 	if (gyr_exe_path(self, sizeof self) == 0)
 		return stat(self, st);
-#endif
+	return -1;
+#else
 	if (!argv0 || !*argv0)
 		return -1;
 	if (strchr(argv0, '/'))
 		return stat(argv0, st);
-	const char *path = getenv("PATH");
-	while (path && *path) {
-		const char *end = strchr(path, ':');
-		size_t n = end ? (size_t)(end - path) : strlen(path);
-		char probe[CACHE_PATH_MAX];
-		size_t an = strlen(argv0);
-		if (n && n + an + 2 <= sizeof probe) {
-			memcpy(probe, path, n);
-			probe[n] = '/';
-			memcpy(probe + n + 1, argv0, an + 1);
-			if (stat(probe, st) == 0 && S_ISREG(st->st_mode))
-				return 0;
-		}
-		path = end ? end + 1 : NULL;
-	}
-	return -1;
+	char probe[CACHE_PATH_MAX];
+	return path_executable(argv0, probe, sizeof probe) ? stat(probe, st) : -1;
+#endif
 }
 
 int cache_open(struct ir_cache *c, const char *dir, const char *argv0)

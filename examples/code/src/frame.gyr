@@ -237,7 +237,9 @@ fn declare_overlays(
     } else if app.bar == BAR_FILE_NAME {
         close = declare_file_name_overlay(ui, h, app)
     }
-    let popup_ov = if app.popup_menu == MENU_LANG {
+    let popup_ov = if app.popup_menu == MENU_CLANGD {
+        declare_clangd_menu(ui, h, app, popup_rows)
+    } else if app.popup_menu == MENU_LANG {
         declare_lang_menu(ui, h, app, popup_rows)
     } else if app.popup_menu == MENU_THEME {
         declare_theme_menu(ui, h, app, popup_rows)

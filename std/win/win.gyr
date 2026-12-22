@@ -44,6 +44,12 @@
 
 use str.utf8
 
+// Pick a single file using the native dialog's default folder and file types.
+// Returns the UTF-8 path length in out, or zero on cancellation.
+pub fn open_file_dialog(title: &[u8], out: &mut [u8]) -> usize {
+    open_file_dialog_in(title, "", "", out)
+}
+
 // The events a window holds before it drops new ones (and counts them):
 // a mouse move, a resize and a scroll replace one of their kind at the
 // back of the queue, so a burst of them takes one slot.

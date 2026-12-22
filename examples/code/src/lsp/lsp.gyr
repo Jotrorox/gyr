@@ -121,6 +121,7 @@ pub struct DiagFile {
     pub n: u32,
     pub errors: u32,
     pub warnings: u32,
+    pub missing_header: bool,
 }
 
 // A place the server named: a reference (its range), or an edit of a
@@ -205,6 +206,8 @@ pub struct Client {
     pub name: [u8; ..32],          // the server's name ("clangd")
     pub exe: [u8; ..1024],         // its program, once found
     looked: bool,                  // find ran
+    pub clangd_exe: [u8; ..1024],  // chosen for this session
+    pub compile_dir: [u8; ..1024], // empty leaves database discovery to clangd
     sdk: [u8; ..1024],             // the fallback flags' SDK
     root_arg: [u8; ..1024],        // the folder the program gave start
     pid: i32,
@@ -277,6 +280,8 @@ pub fn client() -> Client {
         name: [],
         exe: [],
         looked: false,
+        clangd_exe: [],
+        compile_dir: [],
         sdk: [],
         root_arg: [],
         pid: 0,
@@ -1023,8 +1028,9 @@ fn start(c: &mut Client, root: &[u8]) -> bool {
         }
     }
     // argv: the program, then its options, each with its NUL
-    var argv: [u8; 2048] = [0; 2048]
-    var starts: [usize; 4] = [0; 4]
+    // Two paths of at most PATH_MAX bytes plus the fixed options.
+    var argv: [u8; 2304] = [0; 2304]
+    var starts: [usize; 5] = [0; 5]
     var n: usize = 0
     var k: usize = 0
     let opts: [&[u8]; 4] = ["lsp", "--log=error", "--header-insertion=never", "--pch-storage=memory"]
@@ -1067,7 +1073,20 @@ fn start(c: &mut Client, root: &[u8]) -> bool {
         }
         n += 1
     }
-    var ptrs: [usize; 5] = [0; 5]
+    if !gyr && c.compile_dir.len() > 0 {
+        starts[n] = k
+        for ch in "--compile-commands-dir=" {
+            argv[k] = ch
+            k += 1
+        }
+        for ch in c.compile_dir {
+            argv[k] = ch
+            k += 1
+        }
+        k += 1
+        n += 1
+    }
+    var ptrs: [usize; 6] = [0; 6]
     for i in 0..n {
         ptrs[i] = host.addr(&argv[starts[i]..k])
     }
@@ -1343,7 +1362,9 @@ pub fn sync(c: &mut Client, path: &[u8], root: &[u8], text: &[u8], gen: u32) -> 
         if !c.looked || !eq(&c.name[0..c.name.len()], want) {
             c.looked = true
             copy_to(&mut c.name, want)
-            if !find(want, &mut c.exe) {
+            if eq(want, "clangd") && c.clangd_exe.len() > 0 {
+                c.exe = c.clangd_exe
+            } else if !find(want, &mut c.exe) {
                 c.exe.clear()
             }
         }
@@ -1936,13 +1957,16 @@ fn take_diagnostics(c: &mut Client, params: json.Value) -> u32 {
     }
     let path_at = c.dpaths.len()
     c.dpaths.extend(&path[0..path.len()])
-    var f = DiagFile { path: path_at as u32, path_len: path.len() as u32, first: c.diags.len() as u32, n: 0, errors: 0, warnings: 0 }
+    var f = DiagFile { path: path_at as u32, path_len: path.len() as u32, first: c.diags.len() as u32, n: 0, errors: 0, warnings: 0, missing_header: false }
     var it = list.iter()
     while let Some(d) = it.next() {
         let raw = d.get("severity").as_u8().unwrap_or(ERROR)
         let sev = if raw >= 1 && raw <= 4 { raw } else { ERROR }
         if sev == ERROR {
             f.errors += 1
+            if d.get("code").eq("pp_file_not_found") {
+                f.missing_header = true
+            }
         } else if sev == WARNING {
             f.warnings += 1
         }
@@ -2389,6 +2413,17 @@ fn json_strings_escaped() {
 fn feed(c: &mut Client, body: &[u8]) -> u32 {
     var nodes: [json.Node; >..<] = []
     handle(c, body, &mut nodes)
+}
+
+#[test]
+fn missing_header_is_scoped_to_the_published_file() {
+    var c = client()
+    let missing = "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///p/a.c\",\"diagnostics\":[{\"code\":\"pp_file_not_found\",\"severity\":1}]}}"
+    let other = "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///p/a.c\",\"diagnostics\":[{\"message\":\"file not found\",\"severity\":1}]}}"
+    assert(feed(&mut c, missing) == GOT_DIAGS)
+    assert(c.dfiles[0].missing_header && diag_file(&c, "/p/b.c").is_none())
+    assert(feed(&mut c, other) == GOT_DIAGS)
+    assert(!c.dfiles[0].missing_header)
 }
 
 #[test]

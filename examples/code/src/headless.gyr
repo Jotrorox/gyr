@@ -1,10 +1,12 @@
 use os.env
+use config
+use lsp
 use search
 use str
 use gui
 use gui.{editor}
 use commands.{M_NEW, M_SPLIT, M_BACK, M_FORWARD, M_EXPAND_SELECTION, M_SHRINK_SELECTION, M_OTHER_PANE, M_DIFF}
-use commands.{M_REVERT}
+use commands.{M_REVERT, M_LSP_RESTART}
 use files
 use files.Node
 use git
@@ -134,4 +136,83 @@ fn code_interactions(
         assert(docs.tabs.len == 4 && eq_bytes(text, "first"))
         assert(tabs.dirty_count(&docs.tabs) == 2)
     }
+    clangd_interactions(app)
+}
+
+fn clangd_interactions(app: &mut App) {
+    // Pretend discovery failed without starting a server.
+    copy_to(&mut app.lsp.name, "clangd")
+    copy_to(&mut app.path, "/project/note.txt")
+    assert(clangd_issue(app) == 0)
+    copy_to(&mut app.path, "/project/main.c")
+    assert(clangd_issue(app) == NO_CLANGD)
+    update_clangd_menu(app)
+    assert(app.popup_menu == MENU_CLANGD)
+    app.popup_menu = MENU_NONE
+    clangd_action(app, RETRY_CLANGD)
+    assert(app.pending_cmd == M_LSP_RESTART && app.popup_menu == MENU_NONE)
+    update_clangd_menu(app)
+    assert(app.popup_menu == MENU_NONE)
+    app.lsp.state = lsp.DEAD
+    assert(clangd_issue(app) == STOPPED_CLANGD)
+    update_clangd_menu(app)
+    assert(app.popup_menu == MENU_CLANGD)
+    app.lsp.state = lsp.READY
+    update_clangd_menu(app)
+    assert(app.popup_menu == MENU_NONE)
+    app.lsp.state = lsp.OFF
+    app.lsp.name.clear()
+
+    var root: [u8; >..<] = []
+    if env.get_to("GYR_CODE_CLANGD_SETUP", &mut root).is_none() { return }
+    var folder: [u8; ..1024] = []
+    join_path(&mut folder, &root, "single")
+    prepare_clangd(app, &folder[0..folder.len()])
+    assert(eq_bytes(base_name(&app.lsp.compile_dir[0..app.lsp.compile_dir.len()]), "build-debug"))
+    join_path(&mut folder, &root, "multiple")
+    prepare_clangd(app, &folder[0..folder.len()])
+    assert(app.clangd.multiple && app.lsp.compile_dir.len() == 0)
+    let (_, start, ext) = clangd_picker(app, PICK_DB)
+    assert(eq_bytes(start, &folder[0..folder.len()]) && eq_bytes(ext, "json"))
+    let (_, exe_start, exe_ext) = clangd_picker(app, PICK_CLANGD)
+    assert(exe_start.len() == 0 && exe_ext.len() == 0)
+    var choices = config.default_clangd()
+    join_path(&mut choices.compile_dir, &root, "multiple/out")
+    join_path(&mut choices.exe, &root, "multiple/clangd")
+    remember_clangd(app, choices)
+    assert(!app.clangd.save_failed)
+    prepare_clangd(app, &folder[0..folder.len()])
+    assert(!app.clangd.multiple && app.lsp.compile_dir.len() > 0 && app.lsp.clangd_exe.len() > 0)
+    join_path(&mut folder, &root, "configured")
+    prepare_clangd(app, &folder[0..folder.len()])
+    assert(!app.clangd.multiple && app.lsp.compile_dir.len() == 0 && app.clangd.command.len() == 0)
+    assert(app.lsp.clangd_exe.len() == 0)
+    // A missing choice should fall back without losing the saved path.
+    var stale = config.default_clangd()
+    join_path(&mut stale.exe, &root, "configured/missing-clangd")
+    join_path(&mut stale.compile_dir, &root, "configured/missing-build")
+    remember_clangd(app, stale)
+    prepare_clangd(app, &folder[0..folder.len()])
+    assert(app.lsp.clangd_exe.len() == 0 && app.lsp.compile_dir.len() == 0)
+    // Switching back reloads both paths from disk. Reset survives reopening.
+    join_path(&mut folder, &root, "multiple")
+    prepare_clangd(app, &folder[0..folder.len()])
+    assert(eq_bytes(&app.lsp.clangd_exe[0..app.lsp.clangd_exe.len()], &choices.exe[0..choices.exe.len()]))
+    assert(eq_bytes(&app.lsp.compile_dir[0..app.lsp.compile_dir.len()], &choices.compile_dir[0..choices.compile_dir.len()]))
+    clangd_action(app, RESET_CLANGD)
+    assert(!app.clangd.save_failed)
+    app.clangd = clangd_setup()
+    prepare_clangd(app, &folder[0..folder.len()])
+    assert(app.clangd.multiple && app.lsp.compile_dir.len() == 0 && app.lsp.clangd_exe.len() == 0)
+    join_path(&mut folder, &root, "configured")
+    prepare_clangd(app, &folder[0..folder.len()])
+    assert(app.clangd.choices.exe.len() > 0 && app.clangd.choices.compile_dir.len() > 0)
+    assert(app.lsp.clangd_exe.len() == 0 && app.lsp.compile_dir.len() == 0)
+    clangd_action(app, RESET_CLANGD)
+    join_path(&mut folder, &root, "meson")
+    prepare_clangd(app, &folder[0..folder.len()])
+    assert(eq_bytes(app.clangd.command, "meson setup build"))
+    join_path(&mut folder, &root, "cmake")
+    prepare_clangd(app, &folder[0..folder.len()])
+    assert(eq_bytes(app.clangd.command, "cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"))
 }

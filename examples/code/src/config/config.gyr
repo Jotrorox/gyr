@@ -5,10 +5,14 @@
 //   prefs.json   -- theme, line_numbers, tab_width, zoom, term_zoom,
 //                   auto_close, format_on_save, word_wrap, semantic_tokens, inlay_hints,
 //                   sticky_headers, recent_files
+//   clangd-<id>.json -- explicit executable and compilation directory per project
 //   session.json -- root folder, sidebar, split_view, active_tab, open tabs
 //                   with each tab's path, caret and vertical scroll offset.
 use encoding.json
 use encoding.json.write as jw
+use fmt
+use os.path as paths
+use str
 use os.dir
 use os.env
 use os.file
@@ -465,6 +469,87 @@ fn write_atomic(path: &[u8], data: &[u8]) -> bool {
     file.write_atomic_mode(path, data, 0x180).is_ok()
 }
 
+// Keep executable choices in the user's configuration, never in the
+// workspace. Separate files let different windows save unrelated projects.
+pub struct ClangdChoices {
+    pub exe: [u8; ..1024],
+    pub compile_dir: [u8; ..1024],
+}
+
+pub fn default_clangd() -> ClangdChoices { ClangdChoices { exe: [], compile_dir: [] } }
+
+fn clangd_path(root: &[u8], key: &mut [u8; >..], out: &mut [u8; ..1024]) -> bool {
+    if !paths.is_abs(root) { return false }
+    if paths.canonicalize(key, root).is_err() { paths.clean(key, root) }
+    var folder: [u8; ..1024] = []
+    if !config_dir(&mut folder) { return false }
+    var name: [u8; 48] = [0; 48]
+    let n = fmt.write(&mut name, "clangd-{}.json", str.hash(&key[0..key.len()])).unwrap_or(0)
+    if n == 0 || folder.len() + 1 + n > PATH_MAX { return false }
+    join_file(out, &folder[0..folder.len()], &name[0..n])
+    true
+}
+
+fn read_choice(v: json.Value, out: &mut [u8; ..1024]) {
+    var buf: [u8; 1024] = [0; 1024]
+    if let Some(s) = v.text(&mut buf) {
+        if s.len() > PATH_MAX || !paths.is_abs(s) { return }
+        for b in s { if b == 0 { return } }
+        append_bytes(out, s)
+    }
+}
+
+fn decode_clangd(data: &[u8], key: &[u8]) -> ClangdChoices {
+    var choices = default_clangd()
+    var nodes: [json.Node; 16] = [json.NODE; 16]
+    if let Ok(v) = json.parse(data, &mut nodes) {
+        // The filename is only an index. Verify the full root before
+        // accepting a program to run.
+        if v.get("root").eq(key) {
+            read_choice(v.get("executable"), &mut choices.exe)
+            read_choice(v.get("compile_dir"), &mut choices.compile_dir)
+        }
+    }
+    choices
+}
+
+pub fn load_clangd(root: &[u8]) -> ClangdChoices {
+    var key: [u8; >..] = []
+    var p: [u8; ..1024] = []
+    if !clangd_path(root, &mut key, &mut p) { return default_clangd() }
+    var f = match file.open(&p[0..p.len()]) {
+        Ok(f) => f,
+        Err(_) => return default_clangd(),
+    }
+    var buf: [u8; 40961] = [0; 40961]
+    let n = file.read_all(&mut f, &mut buf).unwrap_or(0)
+    let _ = file.close(f)
+    if n == buf.len() { return default_clangd() }
+    decode_clangd(&buf[0..n], &key[0..key.len()])
+}
+
+pub fn save_clangd(root: &[u8], choices: &ClangdChoices) -> bool {
+    var key: [u8; >..] = []
+    var p: [u8; ..1024] = []
+    if !clangd_path(root, &mut key, &mut p) { return false }
+    let dest = &p[0..p.len()]
+    if choices.exe.len() == 0 && choices.compile_dir.len() == 0 {
+        return !file.exists(dest) || file.remove(dest).is_ok()
+    }
+    // Room for a canonical root (4096) and two paths, even fully escaped.
+    var buf: [u8; 40960] = [0; 40960]
+    var w = json.pretty(&mut buf, 2)
+    let _ = jw.begin_object(&mut w)
+    let _ = jw.str(jw.key(&mut w, "root"), &key[0..key.len()])
+    let _ = jw.str(jw.key(&mut w, "executable"), &choices.exe[0..choices.exe.len()])
+    let _ = jw.str(jw.key(&mut w, "compile_dir"), &choices.compile_dir[0..choices.compile_dir.len()])
+    let _ = jw.end(&mut w)
+    match jw.finish(&mut w) {
+        Ok(n) => write_atomic(dest, &buf[0..n]),
+        Err(_) => false,
+    }
+}
+
 pub fn load_prefs_from(dir_path: &[u8], out: &mut Prefs) -> bool {
     var p: [u8; ..1024] = []
     join_file(&mut p, dir_path, "prefs.json")
@@ -546,6 +631,19 @@ pub fn save_session(s: &Session) -> bool {
 }
 
 // ---- tests ---------------------------------------------------------------------------
+
+#[test]
+fn clangd_choices_require_matching_root_and_absolute_paths() {
+    let data = "{\"root\":\"/one\",\"executable\":\"/tools/clangd\",\"compile_dir\":\"/build folder\"}"
+    let good = decode_clangd(data, "/one")
+    assert(eq_bytes(&good.exe[0..good.exe.len()], "/tools/clangd"))
+    assert(eq_bytes(&good.compile_dir[0..good.compile_dir.len()], "/build folder"))
+    let other = decode_clangd(data, "/two")
+    assert(other.exe.len() == 0 && other.compile_dir.len() == 0)
+    let bad = decode_clangd("{\"root\":\"/one\",\"executable\":\"./clangd\",\"compile_dir\":\"/tmp\\u0000bad\"}", "/one")
+    assert(bad.exe.len() == 0 && bad.compile_dir.len() == 0)
+    assert(decode_clangd("{", "/one").exe.len() == 0)
+}
 
 #[test]
 fn prefs_json_round_trip() {

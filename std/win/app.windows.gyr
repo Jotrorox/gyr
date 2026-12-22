@@ -1178,24 +1178,36 @@ fn path_out(units: &[u16], out: &mut [u8]) -> usize {
     n
 }
 
-fn file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8], save: bool) -> usize {
+fn file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8], save: bool, initial_dir: &[u8], extension: &[u8]) -> usize {
     var t: [u16; 256] = [0; 256]
     let _ = wide(title, &mut t)
     var file: [u16; 1024] = [0; 1024]
     let _ = wide(default_name, &mut file)
+    var folder: [u16; 1026] = [0; 1026]
+    let use_folder = initial_dir.len() > 0 && wide_path(initial_dir, &mut folder)
+    // OPENFILENAME expects pairs of NUL-terminated labels and patterns,
+    // followed by a second NUL. Use the same *.ext for both.
+    var filter: [u16; 520] = [0; 520]
+    if extension.len() > 0 {
+        if extension.len() > 255 { return 0 }
+        filter[0] = 42
+        filter[1] = 46
+        let n = 3 + wide(extension, &mut filter[2..260])
+        for i in 0..n { filter[n + i] = filter[i] }
+    }
     var ofn = OpenFileName {
         size: 152,
         owner: owner(),
         inst: 0,
-        filter: 0,
+        filter: if extension.len() > 0 { host.addr_of(&filter) } else { 0 },
         custom_filter: 0,
         max_custom: 0,
-        filter_index: 0,
+        filter_index: if extension.len() > 0 { 1 } else { 0 },
         file: host.addr_of(&file),
         max_file: 1024,
         file_title: 0,
         max_file_title: 0,
-        initial_dir: 0,
+        initial_dir: if use_folder { host.addr_of(&folder) } else { 0 },
         title: if title.len() > 0 { host.addr_of(&t) } else { 0 },
         flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | if save { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST },
         file_offset: 0,
@@ -1217,7 +1229,9 @@ fn file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8], save: bool) ->
 
 // The file the user picked (UTF-8, forward slashes) in out: its length, 0
 // when they cancelled.
-pub fn open_file_dialog(title: &[u8], out: &mut [u8]) -> usize { file_dialog(title, "", out, false) }
+pub fn open_file_dialog_in(title: &[u8], initial_dir: &[u8], extension: &[u8], out: &mut [u8]) -> usize {
+    file_dialog(title, "", out, false, initial_dir, extension)
+}
 
 pub fn open_dir_dialog(title: &[u8], out: &mut [u8]) -> usize {
     if !COM {
@@ -1242,7 +1256,7 @@ pub fn open_dir_dialog(title: &[u8], out: &mut [u8]) -> usize {
     path_out(&path, out)
 }
 
-pub fn save_file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8]) -> usize { file_dialog(title, default_name, out, true) }
+pub fn save_file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8]) -> usize { file_dialog(title, default_name, out, true, "", "") }
 
 // ---- the file manager ---------------------------------------------------------------
 

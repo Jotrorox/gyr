@@ -105,8 +105,8 @@ pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8
     false
 }
 
-pub fn open_file_dialog(title: &[u8], out: &mut [u8]) -> usize {
-    let _ = (title, out)
+pub fn open_file_dialog_in(title: &[u8], initial_dir: &[u8], extension: &[u8], out: &mut [u8]) -> usize {
+    let _ = (title, initial_dir, extension, out)
     0
 }
 

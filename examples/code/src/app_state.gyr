@@ -49,6 +49,7 @@ const MENU_NONE: u8 = 0
 const MENU_LANG: u8 = 1
 const MENU_THEME: u8 = 2
 const MENU_TAB: u8 = 3
+const MENU_CLANGD: u8 = 4
 
 // Deferred document/tab actions triggered by clicks inside `frame` and
 // executed immediately after `frame` returns in `main`.
@@ -163,6 +164,7 @@ struct App {
     focus_field: bool,       // give the bar's field the focus in the next frame
     focus_replace: bool,     // give the replace field the focus in the next frame
     select_field: bool,      // select all text in the bar's field when focusing it
+    clangd: ClangdSetup,
     popup_menu: u8,          // MENU_* above the status bar
     lang_x: f32,             // last frame's status bar button positions
     lang_y: f32,
@@ -327,6 +329,7 @@ fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results, gr: &mut
         focus_field: false,
         focus_replace: false,
         select_field: false,
+        clangd: clangd_setup(),
         popup_menu: MENU_NONE,
         lang_x: 0.0,
         lang_y: 0.0,

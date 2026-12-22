@@ -34,6 +34,22 @@ fn total(g: &Glyph) -> u32 {
 fn at(g: &Glyph, x: u32, y: u32) -> u32 { COV[(y * g.w + x) as usize] as u32 }
 
 #[test]
+fn oblique_stem_has_smooth_edges_across_the_baseline() {
+    var o = font.outline_new()
+    rect(&mut o, 0.0, -2.0, 1.0, 6.0, true)
+    font.slant(&mut o, 0.19)
+    let g = raster.glyph(&o, 1.0, 0.0, &mut COV).unwrap()
+    assert(g.x == -1 && g.w == 4 && g.y == -6 && g.h == 8)
+    // The top overhang and the descender both contribute partial pixels.
+    assert(at(&g, 3, 0) > 0 && at(&g, 0, 7) > 0)
+    for y in 0..8 {
+        let sum = at(&g, 0, y) + at(&g, 1, y) + at(&g, 2, y) + at(&g, 3, y)
+        assert(sum >= 254 && sum <= 256)
+        assert(at(&g, 1, y) < 255 && at(&g, 2, y) < 255)
+    }
+}
+
+#[test]
 fn a_whole_pixel_square_is_solid() {
     var o = font.outline_new()
     rect(&mut o, 0.0, 0.0, 4.0, 4.0, true)

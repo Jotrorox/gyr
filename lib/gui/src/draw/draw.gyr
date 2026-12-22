@@ -35,7 +35,6 @@
 use fmt
 use gfx
 use gfx.shape
-use gfx.xform
 use gpu
 use gfx.font.Font
 use gfx.mono.Mono
@@ -610,13 +609,7 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
             } else {
                 let y = centered(base, line_h, b.y + b.pad[1], b.h - b.pad[1] - b.pad[3])
                 if b.flags & layout.OBLIQUE != 0 {
-                    let before = gfx.camera_of(r)
-                    var slant = xform.identity()
-                    slant.c = -0.19
-                    slant.tx = y * 0.19
-                    gfx.camera(r, &xform.then(&before, &slant))
-                    let _ = gfx.text_fb(r, font, fb, size, b.x + b.pad[0], y, label, ink(&c))
-                    gfx.camera(r, &before)
+                    let _ = gfx.text_oblique_fb(r, font, fb, size, b.x + b.pad[0], y, label, ink(&c))
                 } else {
                     let _ = gfx.text_fb(r, font, fb, size, b.x + b.pad[0], y, label, ink(&c))
                 }
@@ -998,23 +991,32 @@ pub const PALETTE_MAX: usize = 15
 // one line to the next. A line longer than PAINT_MAX bytes is painted as
 // far as that, and a palette past PALETTE_MAX colours is cut.
 pub fn editor_painted(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(&[u8], &mut [u8]), palette: &[theme.Color]) {
-    editor_with(ui, r, id, text, st, no_annotations, paint, palette, true, "", false)
+    editor_painted_find(ui, r, id, text, st, paint, palette, "", false)
 }
 
 // editor_painted with visible search match highlighting (see editor_find).
 pub fn editor_painted_find(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(&[u8], &mut [u8]), palette: &[theme.Color], query: &[u8], match_case: bool) {
-    editor_with(ui, r, id, text, st, no_annotations, paint, palette, true, query, match_case)
+    editor_annotated(ui, r, id, text, st, paint, palette, query, match_case, no_annotations)
 }
 
 // Decorate a visible logical line after syntax painting. A suffix is
 // drawn after the last wrapped row and never participates in hit tests.
 pub fn editor_annotated(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(&[u8], &mut [u8]), palette: &[theme.Color], query: &[u8], match_case: bool, annotate: fn(u32, &[u8], &mut [u8], &mut [u8; ..512])) {
+    editor_with(ui, r, id, text, st, annotate, fn(_line: u32, bytes: &[u8], kinds: &mut [u8]) {
+        paint(&bytes[0..kinds.len()], kinds)
+    }, palette, true, query, match_case)
+}
+
+// Like editor_annotated, but give the painter the zero-based line number
+// and full logical line, even when only its first PAINT_MAX bytes fit in
+// kinds. A stateful painter can account for folds and long lines.
+pub fn editor_annotated_lines(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(u32, &[u8], &mut [u8]), palette: &[theme.Color], query: &[u8], match_case: bool, annotate: fn(u32, &[u8], &mut [u8], &mut [u8; ..512])) {
     editor_with(ui, r, id, text, st, annotate, paint, palette, true, query, match_case)
 }
 
 fn no_annotations(_line: u32, _s: &[u8], _k: &mut [u8], _suffix: &mut [u8; ..512]) {}
 
-fn no_paint(_line: &[u8], _kinds: &mut [u8]) {}
+fn no_paint(_line: u32, _bytes: &[u8], _kinds: &mut [u8]) {}
 
 // The rows of an editor whose gutter a frame draws at most (a taller
 // view leaves the rest of its gutter blank).
@@ -1033,7 +1035,7 @@ struct GutterRow {
     indent: u32,
 }
 
-fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, annotate: fn(u32, &[u8], &mut [u8], &mut [u8; ..512]), paint: fn(&[u8], &mut [u8]), palette: &[theme.Color], painted: bool, query: &[u8], match_case: bool) {
+fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, annotate: fn(u32, &[u8], &mut [u8], &mut [u8; ..512]), paint: fn(u32, &[u8], &mut [u8]), palette: &[theme.Color], painted: bool, query: &[u8], match_case: bool) {
     let i = ed.node_of(ui, id)
     if i >= ui.tree.nodes.len() {
         return
@@ -1105,7 +1107,7 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
                 for j in 0..pn {
                     kinds[j] = 0
                 }
-                paint(&text[row.ls..row.ls + pn], &mut kinds[0..pn])
+                paint(line, &text[row.ls..row.le], &mut kinds[0..pn])
                 suffix.clear()
                 if pn == row.le - row.ls {
                     annotate(line, &text[row.ls..row.le], &mut kinds[0..pn], &mut suffix)

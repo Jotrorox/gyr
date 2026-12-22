@@ -222,7 +222,7 @@ fn declare_editors(ui: &mut gui.Ui, app: &mut App, docs: &Docs, text: &[u8], st:
 
 // Parked tabs use their own language. Server overlays and Git markers
 // belong only to the live buffer.
-fn draw_buffer(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, ed_id: u32, text: &[u8], st: &editor.State, pal: &[Color], q: &[u8], lang: u8, live: bool) {
+fn draw_buffer(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, ed_id: u32, text: &[u8], st: &editor.State, pal: &[Color], q: &[u8], lang: u8, live: bool, comments: &mut syntax.Comments) {
     let ghost = live && app.comp_open && gui.focus(ui) == ed_id && !ui.inp.preedit_on
     let ghost_line = if ghost {
         let (line, _) = editor.line_of(text, st, st.caret)
@@ -230,8 +230,8 @@ fn draw_buffer(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, ed_id: u32, text: &
     } else {
         0
     }
-    draw.editor_annotated(ui, r, ed_id, text, st, fn(bytes: &[u8], kinds: &mut [u8]) {
-        syntax.paint_code(lang, bytes, kinds)
+    draw.editor_annotated_lines(ui, r, ed_id, text, st, fn(line: u32, bytes: &[u8], kinds: &mut [u8]) {
+        syntax.paint_document(comments, lang, text, line, bytes, kinds)
     }, pal, q, app.match_case, fn(line: u32, bytes: &[u8], kinds: &mut [u8], suffix: &mut [u8; ..512]) {
         if ghost && line == ghost_line { ghost_text(app, text, st, suffix) }
         if live && lang == syntax.GYR && lsp_ready(app) {

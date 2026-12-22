@@ -22,6 +22,8 @@ use workspace
 // Persistent preferences, open tabs metadata, and per-tab editor states.
 struct Docs {
     headless: bool,
+    comments: &mut syntax.Comments,
+    parked_comments: &mut syntax.Comments,
     jumps: navigation.History,
     selection: navigation.Selection,
     tabs: tabs.List,
@@ -30,9 +32,11 @@ struct Docs {
     prefs: config.Prefs,
 }
 
-fn new_docs() -> Docs {
+fn new_docs(comments: &mut syntax.Comments, parked_comments: &mut syntax.Comments) -> Docs {
     Docs {
         headless: false,
+        comments: comments,
+        parked_comments: parked_comments,
         jumps: navigation.history(),
         selection: navigation.selection(),
         tabs: tabs.list(),

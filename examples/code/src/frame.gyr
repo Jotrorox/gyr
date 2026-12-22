@@ -314,6 +314,8 @@ fn frame_interact_and_draw(
     let ed2 = ws.ed2
     term_mouse_and_resize(ui, app)
     term_keys(ui, app)
+    let before = st.gen
+    let before2 = st2.gen
     gui.editor_input(ui, ed, text, st)
     if separate {
         let parked = tabs.text_of(&docs.tabs, &tab_store[0..tab_store.len()], app.other_tab)
@@ -348,25 +350,42 @@ fn frame_interact_and_draw(
 
     let second = !separate && ed2 != 0 && app.active_pane == 1
     animate_caret(ui, app, if second { ed2 } else { ed }, text, if second { st2 } else { st }, input)
+    // A single edit has a known first affected line. For grouped changes
+    // and document switches, prepare will invalidate the whole cache.
+    let changed = gui.changed(ui, ed)
+    let changed2 = ed2 != 0 && gui.changed(ui, ed2)
+    if changed || changed2 {
+        app.text_gen += 1
+        let single = if changed { st.gen == before +% 1 } else { st2.gen == before2 +% 1 }
+        if app.lang == syntax.C && single && !(changed && changed2) {
+            let state = if changed { st } else { st2 }
+            let at = state.edit_lo.min(text.len())
+            let (line, _) = editor.line_of(text, state, at)
+            syntax.edited(docs.comments, app.text_gen, line, editor.line_start(text, at))
+        }
+    }
+    syntax.prepare(docs.comments, 0, app.text_gen)
     git.diff_active(app.git, text, app.text_gen)
     draw.render_main(ui, r)
     draw_tab_dots(ui, r, &ws.bar)
     draw_tab_drag(ui, r, app, docs, &ws.bar)
     let pal = palette(app.theme_id)
     let q = if app.bar == BAR_FIND { &app.query[0..app.query.len()] } else { &app.query[0..0] }
-    draw_buffer(ui, r, app, ed, text, st, &pal, q, app.lang, true)
+    draw_buffer(ui, r, app, ed, text, st, &pal, q, app.lang, true, docs.comments)
     if text.len() == 0 && app.path.len() == 0 { draw_shortcuts(ui, r, ed) }
     draw_gutter_marks(ui, r, app, ed, text, st)
     draw_diagnostics(ui, r, app, ed, text, st)
     if separate {
         let parked = tabs.text_of(&docs.tabs, &tab_store[0..tab_store.len()], app.other_tab)
-        draw_buffer(ui, r, app, ed2, parked, &docs.st[app.other_tab], &pal, "", docs.tabs.items[app.other_tab].lang, false)
+        let tab = &docs.tabs.items[app.other_tab]
+        syntax.prepare(docs.parked_comments, tab.untitled_id, tab.revision)
+        draw_buffer(ui, r, app, ed2, parked, &docs.st[app.other_tab], &pal, "", tab.lang, false, docs.parked_comments)
         if docs.tabs.items[app.other_tab].lang == syntax.GYR {
             // A click promotes the pane before drawing, so it is handled below.
             let _ = draw_tests(ui, r, ed2, parked, &docs.st[app.other_tab])
         }
     } else if ed2 != 0 {
-        draw_buffer(ui, r, app, ed2, text, st2, &pal, q, app.lang, true)
+        draw_buffer(ui, r, app, ed2, text, st2, &pal, q, app.lang, true, docs.comments)
         draw_gutter_marks(ui, r, app, ed2, text, st2)
         draw_diagnostics(ui, r, app, ed2, text, st2)
     }
@@ -531,7 +550,6 @@ fn frame_finish(
             docs.tabs.items[app.active_tab].preview = false
             docs.tabs.items[app.active_tab].welcome = false
         }
-        app.text_gen += 1
         clamp_state(st, text)
         clamp_state(st2, text)
     }

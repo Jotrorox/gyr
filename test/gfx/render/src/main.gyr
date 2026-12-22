@@ -305,6 +305,14 @@ async fn main() -> u8 {
     let _ = gfx.text(&mut r, &tt, 23.0, 2.0, 8.0, "HiAo", gfx.rgb(0xFFFFFF))
     let kept = r.atlas.len() - before
     gfx.pop_clip(&mut r)
+    // A preview label keeps its advance but uses its own antialiased mask.
+    let white = gfx.rgb(0xFFFFFF)
+    let upright = gfx.text(&mut r, &tt, 13.0, 2.25, 12.0, "H", white)
+    let regular = r.atlas.len()
+    let italic = gfx.text_oblique_fb(&mut r, &tt, &tt, 13.0, 2.25, 12.0, "H", white)
+    assert(italic == upright && r.atlas.len() == regular + 1)
+    let _ = gfx.text(&mut r, &tt, 13.0, 2.25, 12.0, "H", white)
+    assert(r.atlas.len() == regular + 1)
     for _ in 0..gfx.CLIPS_MAX + 1 {
         gfx.push_clip(&mut r, 0.0, 0.0, 10.0, 10.0)
     }

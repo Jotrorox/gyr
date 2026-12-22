@@ -407,6 +407,7 @@ pub affine struct Renderer {
     blend_mode: Blend,   // the batch's blend mode (default Blend.Alpha)
     clips: [[f32; 4]; ..CLIPS_MAX],   // the clip stack, innermost last
     over: usize,         // pushes past CLIPS_MAX, to be popped first
+    oblique: bool,       // slant outlines for text_oblique_fb
     pub contrast: f32,     // text contrast: coverage c drawn as c + k c (1 - c), 0 = as rasterised
     pub dropped: u32,      // quads past QUADS_MAX, glyphs that failed, clips past CLIPS_MAX: this frame
     pub error: Option<Error>,   // why the last of them was dropped
@@ -566,6 +567,7 @@ fn make(dev: &mut gpu.Gpu, srgb: bool, quads: usize) -> Result<Renderer, Error> 
         blend_mode: Blend.Alpha,
         clips: [],
         over: 0,
+        oblique: false,
         contrast: 0.0,
         dropped: 0,
         error: None,
@@ -1154,10 +1156,14 @@ pub fn sprite_linear(r: &mut Renderer, t: &Texture, x: f32, y: f32, w: f32, h: f
 
 // ---- text ----------------------------------------------------------------------------
 
+const OBLIQUE_SLOPE: f32 = 0.19
+
 // The glyph's cache entry: from the atlas, or rasterised, placed and
 // copied into the texture now.
 fn cached(r: &mut Renderer, f: &Font, size: f32, g: u32, sub: u32) -> Result<u32, Error> {
-    let key = Key { font: f.id, glyph: g, size: (size * 64.0 + 0.5) as u32, sub: sub }
+    // SUBPIXELS itself is reserved for vector icons.
+    let slot = if r.oblique { raster.SUBPIXELS + 1 + sub } else { sub }
+    let key = Key { font: f.id, glyph: g, size: (size * 64.0 + 0.5) as u32, sub: slot }
     if let Some(i) = atlas.find(&mut r.atlas, &key) {
         r.counters.cache_hits += 1
         return Ok(i)
@@ -1166,6 +1172,7 @@ fn cached(r: &mut Renderer, f: &Font, size: f32, g: u32, sub: u32) -> Result<u32
     if let Err(e) = font.outline(f, g, &mut OUTLINE) {
         return Err(Error.Font(e))
     }
+    if r.oblique { font.slant(&mut OUTLINE, OBLIQUE_SLOPE) }
     cache_outline(r, &key, &OUTLINE, font.scale(f, size), raster.offset(sub))
 }
 
@@ -1218,7 +1225,7 @@ pub fn glyph(r: &mut Renderer, f: &Font, size: f32, g: u32, x: f32, y: f32, c: C
 }
 
 // Rasterised vector icons share the glyph cache. A caller-supplied content
-// key and raster scale identify one mask. Glyph subpixel keys use only 0..3.
+// key and raster scale identify one mask. Its slot sits between upright and oblique glyphs.
 fn outline_mask(r: &mut Renderer, o: &font.Outline, id: u64, scale_bits: u32, scale: f32, x: f32, y: f32, c: Color) -> Result<(), Error> {
     if !(scale > 0.0) { return Err(Error.Raster(raster.Error.BadOutline)) }
     let key = Key { font: (id >> 32) as u32, glyph: (id & 0xFFFF_FFFF) as u32, size: scale_bits, sub: raster.SUBPIXELS }
@@ -1285,6 +1292,10 @@ fn outside_clip(r: &Renderer, f: &Font, size: f32, x: f32, y: f32) -> bool {
         y0 = -(bb[3] as f32) * k
         y1 = -(bb[1] as f32) * k
     }
+    if r.oblique {
+        x0 -= y1 * OBLIQUE_SLOPE
+        x1 -= y0 * OBLIQUE_SLOPE
+    }
     let (l, t, rr, b) = (x + x0 - 1.0, y + y0 - 1.0, x + x1 + 1.0, y + y1 + 1.0)
     let cl = clip_rect(r)
     let (ax, ay) = to_screen(r, l, t)
@@ -1303,6 +1314,15 @@ fn outside_clip(r: &Renderer, f: &Font, size: f32, x: f32, y: f32) -> bool {
 // after the last glyph. Bytes that are not UTF-8 draw as .notdef.
 pub fn text(r: &mut Renderer, f: &Font, size: f32, x: f32, y: f32, s: &[u8], c: Color) -> f32 {
     text_fb(r, f, f, size, x, y, s, c)
+}
+
+// Keep the advances of text_fb, but slant the outlines before computing
+// coverage. Shearing the finished bitmap would round each row separately.
+pub fn text_oblique_fb(r: &mut Renderer, a: &Font, b: &Font, size: f32, x: f32, y: f32, s: &[u8], c: Color) -> f32 {
+    r.oblique = true
+    let end = text_fb(r, a, b, size, x, y, s, c)
+    r.oblique = false
+    end
 }
 
 // text with a fallback font b: a code point a's cmap lacks is drawn with

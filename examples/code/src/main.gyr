@@ -132,7 +132,9 @@ fn title(w: &Window, app: &mut App) {
 }
 
 async fn main() -> u8 {
-    var docs = new_docs()
+    var comments = syntax.comments()
+    var parked_comments = syntax.comments()
+    var docs = new_docs(&mut comments, &mut parked_comments)
     // the language server's client, panel table, git repo and terminal, which own
     // growing tables (src/lsp, src/search, src/git, src/term): the app borrows them
     var lc = lsp.client()

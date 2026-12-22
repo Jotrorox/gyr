@@ -759,6 +759,17 @@ pub fn clear(o: &mut Outline) {
 // Whether the outline has nothing to fill (a space).
 pub fn empty(o: &Outline) -> bool { o.verbs.len() == 0 }
 
+// Slant a glyph about its baseline before rasterising it. Control points
+// transform with their curves. Font coordinates point up.
+pub fn slant(o: &mut Outline, slope: f32) {
+    for i in 0..o.xs.len() {
+        let x = o.xs[i] + slope * o.ys[i]
+        o.xs[i] = x
+        o.xmin = if i == 0 { x } else { o.xmin.min(x) }
+        o.xmax = if i == 0 { x } else { o.xmax.max(x) }
+    }
+}
+
 fn pt(o: &mut Outline, x: f32, y: f32) -> Result<(), Error> {
     if o.xs.len() == 0 {
         o.xmin = x

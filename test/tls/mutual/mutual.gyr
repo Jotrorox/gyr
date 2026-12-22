@@ -18,6 +18,8 @@ fn read(path: &[u8], buf: &mut [u8]) -> usize {
 }
 
 async fn main() {
+    // without run.sh's key beside it this stops here, before it writes
+    file.close(file.open("rsa.key").unwrap()).unwrap()
     let now = clock.timestamp().secs
     let ca = (await tls.generate_p256()).unwrap()
     let client = (await tls.generate_p256()).unwrap()

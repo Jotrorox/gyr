@@ -3,7 +3,8 @@
 // (docs/exec.md §14.2): wake_bits and take_ready on the ready mask, the
 // timer queue's tq_when, tq_set_when, tq_who and tq_set_who (in
 // exec.event.schedule), hal.cpu's mask and unmask, and Atomic's or and and
-// (docs/exec.md §12).
+// (docs/exec.md §12). A host's instance and poll_instance (docs/exec.md
+// §16) are the same on every target until then.
 use exec.event
 use hal.cpu
 
@@ -17,5 +18,6 @@ fn main() -> never {
     event.wake_bits(3)
     let m = event.take_ready()
     event.schedule(m)
+    event.poll_instance(0, event.instance())
     loop {}
 }

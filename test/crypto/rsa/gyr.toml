@@ -1,0 +1,8 @@
+[project]
+name = "rsa_tests"
+
+[target]
+host = "native"
+
+[build]
+mono_budget = 60000

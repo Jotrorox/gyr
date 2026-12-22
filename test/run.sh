@@ -644,6 +644,9 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# to a disposable keychain account require GYR_TEST_KEYCHAIN=1.
 	run os:keychain sh "$root/test/os/keychain.sh" "$OUT/gyr" "$root"
 	run gyr_test:storage "$OUT/gyr" test "$root/test/crypto/storage"
+	# RSA key generation and decryption, which exist on hosts only. OpenSSL
+	# interoperability is in test/tls/run.sh.
+	run gyr_test:rsa "$OUT/gyr" test --until 30s "$root/test/crypto/rsa"
 	run os:dx sh "$root/test/os/dx/run.sh" "$OUT/gyr" "$root"
 	# gyr new (docs/toolchain.md): a project made, run, refused over, built for devices.
 	run new sh "$root/test/new/run.sh" "$OUT/gyr" "$root"

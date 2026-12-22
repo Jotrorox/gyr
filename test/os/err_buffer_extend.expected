@@ -1,0 +1,12 @@
+--- stderr
+err_buffer_extend.gyr:9:5: error: the call of 'try_extend' truncates local 'b' while a reference into it is still in use
+   9 |     mem.try_extend(&mut b, old).unwrap()
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+../../std/mem/mem.gyr:93:5: note: truncated here
+  93 |     try_reserve(b, src.len())?
+     |     ^~~~~~~~~~~~~~~~~~~~~~~~~
+../../std/mem/mem.gyr:95:65: note: the reference is used here
+  95 |     let dst = host.view_mut_as<T, Buffer<T>>(b, s.addr, s.len + src.len())
+     |                                                                 ^~~
+1 error generated.
+--- exit 1

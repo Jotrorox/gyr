@@ -86,6 +86,32 @@ pub fn try_push<T>(b: &mut Buffer<T>, value: T) -> Result<(), Errno> {
     Ok(())
 }
 
+// Reserve once for the whole slice. As with try_push, growth can move
+// the mapping, so the source must not borrow this buffer.
+pub fn try_extend<T>(b: &mut Buffer<T>, src: &[T]) -> Result<(), Errno> {
+    if src.len() == 0 { return Ok(()) }
+    try_reserve(b, src.len())?
+    let s = b.data
+    let dst = host.view_mut_as<T, Buffer<T>>(b, s.addr, s.len + src.len())
+    for i in 0..src.len() { dst[s.len + i] = src[i] }
+    b.data.len += src.len()
+    Ok(())
+}
+
+// Make space for a read without touching new pages. map_anon returns
+// zero-filled memory and try_reserve copies only the live prefix. Reused
+// capacity, on the other hand, can contain bytes from before a clear/pop.
+pub fn try_extend_zeroed(b: &mut Buffer<u8>, additional: usize) -> Result<(), Errno> {
+    let old = b.data
+    try_reserve(b, additional)?
+    if b.data.cap == old.cap && additional != 0 {
+        let dst = host.view_mut_as<u8, Buffer<u8>>(b, old.addr, old.len + additional)
+        for i in old.len..old.len + additional { dst[i] = 0 }
+    }
+    b.data.len += additional
+    Ok(())
+}
+
 pub fn pop<T>(b: &mut Buffer<T>) -> Option<T> {
     if b.data.len == 0 { return None }
     host.invalidate(b)

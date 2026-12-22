@@ -28,6 +28,20 @@ fn reservations() {
 
 fn main() {
     reservations()
+    var bytes = mem.empty<u8>()
+    mem.try_extend_zeroed(&mut bytes, 0).unwrap()
+    mem.try_extend(&mut bytes, "abc").unwrap()
+    assert(mem.pop(&mut bytes).unwrap() == b'c')
+    mem.try_extend_zeroed(&mut bytes, 1).unwrap()
+    assert(mem.values(&bytes)[2] == 0)
+    mem.try_extend_zeroed(&mut bytes, 32768).unwrap()
+    assert(mem.values(&bytes)[1] == b'b' && mem.values(&bytes)[32770] == 0)
+    assert(mem.try_extend_zeroed(&mut bytes, 0xffff_ffff_ffff_ffff).is_err())
+    assert(mem.len(&bytes) == 32771)
+    mem.clear(&mut bytes)
+    mem.try_extend_zeroed(&mut bytes, 3).unwrap()
+    for byte in mem.values(&bytes) { assert(byte == 0) }
+    mem.release(bytes).unwrap()
     var zero = region.create(0).unwrap()
     assert(region.alloc<u32>(&mut zero, 0).unwrap().len() == 0)
     assert(region.alloc<u32>(&mut zero, 1).is_err())
@@ -49,7 +63,9 @@ fn main() {
     region.release(r).unwrap()
 
     var xs = mem.buffer<u64>(1).unwrap()
-    for i in 0..100 { mem.try_push(&mut xs, i as u64).unwrap() }
+    for i in 0..98 { mem.try_push(&mut xs, i as u64).unwrap() }
+    let tail: [u64; 2] = [98, 99]
+    mem.try_extend(&mut xs, &tail).unwrap()
     assert(mem.try_reserve(&mut xs, 0xffff_ffff_ffff_ffff).is_err())
     assert(mem.len(&xs) == 100 && mem.capacity(&xs) >= 100)
     assert(mem.pop(&mut xs).unwrap() == 99)

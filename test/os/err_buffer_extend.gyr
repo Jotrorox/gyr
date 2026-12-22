@@ -1,0 +1,11 @@
+// gyr: check --std ../../std --host linux-aarch64
+use std.mem
+
+fn main() {
+    var b = mem.empty<u8>()
+    mem.try_extend(&mut b, "abc").unwrap()
+    let old = mem.values(&b)
+    // error@+1: the call of 'try_extend' truncates local 'b' while a reference into it is still in use
+    mem.try_extend(&mut b, old).unwrap()
+    mem.release(b).unwrap()
+}

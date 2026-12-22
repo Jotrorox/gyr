@@ -640,6 +640,9 @@ pub fn flex(ui: &mut Ui) { widgets.flex(ui) }
 // A label: text, fit to it (supports explicit newlines automatically).
 pub fn label(ui: &mut Ui, text: &[u8]) { widgets.label(ui, text) }
 
+// A single line that takes the remaining width and clips any overflow.
+pub fn label_clipped(ui: &mut Ui, text: &[u8]) { widgets.label_clipped(ui, text) }
+
 // A wrapped multiline label that wraps at `max_w` pixels.
 pub fn label_wrapped(ui: &mut Ui, text: &[u8], max_w: f32) { widgets.label_wrapped(ui, text, max_w) }
 

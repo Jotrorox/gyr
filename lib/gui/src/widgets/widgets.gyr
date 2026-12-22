@@ -136,18 +136,28 @@ pub fn split(ui: &mut gui.Ui, style: &Style) -> u32 {
 
 // A label: text in the theme's colour, fit to it. Automatically measures
 // multiple lines when `text` contains `\n`.
-pub fn label(ui: &mut gui.Ui, text: &[u8]) {
+pub fn label(ui: &mut gui.Ui, text: &[u8]) { add_label(ui, text, false) }
+
+// A fixed-height row's text, confined to the width left by its siblings.
+pub fn label_clipped(ui: &mut gui.Ui, text: &[u8]) { add_label(ui, text, true) }
+
+fn add_label(ui: &mut gui.Ui, text: &[u8], clipped: bool) {
     var s = layout.style()
+    if clipped { s = s.grow_w().clipped() }
     s.fg = theme.text(&ui.theme)
     let i = layout.add(&mut ui.tree, Kind.Label, &s, text)
     if i == layout.NONE {
         return
     }
     var multiline = false
-    for c in text {
-        if c == b'\n' {
-            multiline = true
-            break
+    if clipped {
+        ui.tree.nodes[i as usize].flags |= layout.SINGLE_LINE
+    } else {
+        for c in text {
+            if c == b'\n' {
+                multiline = true
+                break
+            }
         }
     }
     let size = ui.tree.nodes[i as usize].font_size

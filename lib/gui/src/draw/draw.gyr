@@ -604,7 +604,7 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
                 }
             }
             let inner_w = (b.w - b.pad[0] - b.pad[2]).max(1.0)
-            if b.wrap || b.want_w > b.w + 1.0 {
+            if layout.label_wraps(b) {
                 let _ = gfx.paragraph_fb(r, font, fb, size, b.x + b.pad[0], b.y + b.pad[1] + base, inner_w, line_h, label, ink(&c))
             } else {
                 let y = centered(base, line_h, b.y + b.pad[1], b.h - b.pad[1] - b.pad[3])

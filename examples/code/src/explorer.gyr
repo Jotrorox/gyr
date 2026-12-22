@@ -387,7 +387,7 @@ fn declare_sidebar(
     hdr_s.pad = layout.pad_xy(pad * 2.0, 0.0)
     hdr_s.clip = true
     let hdr = gui.open(ui, &hdr_s)
-    gui.label(ui, base_name(&app.root[0..app.root.len()]))
+    gui.label_clipped(ui, base_name(&app.root[0..app.root.len()]))
     gui.with_font_size(ui, (13.0 * scale).round())
     gui.end_of(ui, hdr)
 
@@ -439,6 +439,7 @@ fn declare_sidebar(
             }
             let _ = tree_rows.push((ni, tn_id, true))
             gui.end_of(ui, rbox)
+            gui.tooltip(ui, tn_id, nm)
         } else {
             var rs = layout.row(0.0).grow_w().centered()
             rs.h = Size.Fixed(row_h)
@@ -450,14 +451,15 @@ fn declare_sidebar(
             }
             row_fill(ui, rbox, is_cur, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
             file_icon(ui, nm, syntax.lang_of(nm), app.theme_id)
-            gui.label(ui, nm)
+            // The name gets the space between the icon and the Git badge.
+            gui.label_clipped(ui, nm)
             gui.with_font_size(ui, side_font)
             if let Some(gc) = gcol {
                 gui.with_fg(ui, gc)
             }
             let bg_txt = git.badge(gst)
             if bg_txt.len() > 0 {
-                gui.flex(ui)
+                gui.spacer(ui, gap)
                 gui.label(ui, bg_txt)
                 gui.with_font_size(ui, (11.0 * scale).round())
                 if let Some(gc) = gcol {
@@ -466,6 +468,7 @@ fn declare_sidebar(
             }
             let _ = tree_rows.push((ni, rbox, false))
             gui.end_of(ui, rbox)
+            gui.tooltip(ui, rbox, nm)
         }
         gui.pop_id(ui)
         ni = files.next_shown(nodes, ni)

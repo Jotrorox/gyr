@@ -1,0 +1,26 @@
+// Fixed storage keeps child setup allocation-free between clone and exec.
+use hal.host.Errno
+
+pub const RULES_MAX: usize = 64
+pub struct PathRule { pub at: usize, pub execute: bool, pub write: bool }
+pub struct SpawnOptions {
+    pub group: u8,
+    pub death: u8,
+    pub procs: CPath,
+    pub rules: [PathRule; RULES_MAX],
+    pub names: [u8; 8192],
+    pub count: usize,
+    pub used: usize,
+}
+
+pub const DEFAULT_SPAWN: SpawnOptions = SpawnOptions {
+    group: 0, death: 0, procs: CPath { bytes: [0; 1024] },
+    rules: [PathRule { at: 0, execute: false, write: false }; RULES_MAX],
+    names: [0; 8192], count: 0, used: 0,
+}
+
+pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool) -> Result<i32, Errno> {
+    start_supervised(path, argv, envp, stdin, stdout, stderr, cwd, has_cwd, &DEFAULT_SPAWN)
+}
+
+fn linux_only(o: &SpawnOptions) -> bool { o.death != 0 || o.count != 0 || o.procs.bytes[0] != 0 }

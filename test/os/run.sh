@@ -78,7 +78,7 @@ else
 fi
 
 # the programs, each run on each host
-cases="idle ticks sleep echo peer files mmap memory pipe dir udp netudp wall sigint sigexec sigterm watch"
+cases="supervise idle ticks sleep echo peer files mmap memory pipe dir udp netudp wall sigint sigexec sigterm watch"
 for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 	# how h runs here: natively, in GYR_CONTAINER (Linux on AArch64) or in
 	# GYR_CONTAINER_AMD64 (Linux on x86-64, under QEMU: no io_uring there,

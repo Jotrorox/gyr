@@ -6,7 +6,7 @@ use hal.host.{Errno, Fd, Import, MapFlags, Prot, Timespec, Variadic}
 
 pub const LIBSYSTEM: Str = "/usr/lib/libSystem.B.dylib"
 
-pub const IMPORTS: [Import; 77] = [
+pub const IMPORTS: [Import; 81] = [
     Import { name: "read", lib: LIBSYSTEM, symbol: "_read", args: 3 },
     Import { name: "write", lib: LIBSYSTEM, symbol: "_write", args: 3 },
     Import { name: "open", lib: LIBSYSTEM, symbol: "_open", args: 3 },
@@ -35,6 +35,10 @@ pub const IMPORTS: [Import; 77] = [
     Import { name: "dup2", lib: LIBSYSTEM, symbol: "_dup2", args: 2 },
     Import { name: "fcntl", lib: LIBSYSTEM, symbol: "_fcntl", args: 3 },
     Import { name: "ioctl", lib: LIBSYSTEM, symbol: "_ioctl", args: 3 },
+    Import { name: "posix_spawnattr_init", lib: LIBSYSTEM, symbol: "_posix_spawnattr_init", args: 1 },
+    Import { name: "posix_spawnattr_destroy", lib: LIBSYSTEM, symbol: "_posix_spawnattr_destroy", args: 1 },
+    Import { name: "posix_spawnattr_setflags", lib: LIBSYSTEM, symbol: "_posix_spawnattr_setflags", args: 2 },
+    Import { name: "posix_spawnattr_setpgroup", lib: LIBSYSTEM, symbol: "_posix_spawnattr_setpgroup", args: 2 },
     Import { name: "posix_spawn", lib: LIBSYSTEM, symbol: "_posix_spawn", args: 6 },
     Import { name: "waitpid", lib: LIBSYSTEM, symbol: "_waitpid", args: 3 },
     Import { name: "pthread_create", lib: LIBSYSTEM, symbol: "_pthread_create", args: 4 },
@@ -181,6 +185,10 @@ pub struct Rusage c {
 // pid: where the child's id goes; path: the program's NUL-terminated
 // path; file_actions: as above; attr: 0; argv, envp: the addresses
 // of NULL-terminated arrays of string addresses. Gives 0 or an errno.
+#[intrinsic] pub fn sys_posix_spawnattr_init(attr: &mut usize) -> i32
+#[intrinsic] pub fn sys_posix_spawnattr_destroy(attr: &mut usize) -> i32
+#[intrinsic] pub fn sys_posix_spawnattr_setflags(attr: &mut usize, flags: i16) -> i32
+#[intrinsic] pub fn sys_posix_spawnattr_setpgroup(attr: &mut usize, group: i32) -> i32
 #[intrinsic] pub fn sys_posix_spawn(pid: &mut i32, path: &u8, fa: &usize, attr: usize, argv: usize, envp: usize) -> i32
 #[intrinsic] pub fn sys_waitpid(pid: i32, status: &mut i32, options: i32) -> Result<u32, Errno>
 

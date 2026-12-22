@@ -718,9 +718,10 @@ const SIGCHLD_FLAG: u64 = 17
 // in place, changes to cwd and calls execve; an execve that fails writes
 // its errno into a close-on-exec pipe the parent reads (nothing comes when
 // it succeeds, the pipe closing with the exec).
-pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool) -> Result<i32, Errno> {
+pub fn start_supervised(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool, options: &SpawnOptions) -> Result<i32, Errno> {
     var ep: [i32; 2] = [0; 2]
     pipe(&mut ep)?
+    let parent = sys_getpid()
     let pid = match sys_clone(SIGCHLD_FLAG, 0, 0, 0, 0) {
         Ok(p) => p,
         Err(e) => {
@@ -730,7 +731,7 @@ pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i3
         }
     }
     if pid == 0 {
-        child(path, argv, envp, stdin, stdout, stderr, cwd, has_cwd, ep[1])
+        child(path, argv, envp, stdin, stdout, stderr, cwd, has_cwd, ep[1], options, parent)
     }
     close_raw(ep[1])
     var b: [u8; 4] = [0; 4]
@@ -747,8 +748,7 @@ pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i3
     }
     let _ = sys_close(r)
     if n == 4 {
-        var st: i32 = 0
-        let _ = sys_wait4(pid, &mut st, 0, 0)
+        let _ = waitpid(pid)
         return Err(Errno { code: b[0] as i32 | (b[1] as i32) << 8 | (b[2] as i32) << 16 | (b[3] as i32) << 24 })
     }
     Ok(pid)
@@ -775,12 +775,15 @@ fn onto(fd: i32, to: i32) {
 }
 
 // The child's side of start_process: it never returns.
-fn child(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool, ep: i32) -> never {
+fn child(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool, ep: i32, options: &SpawnOptions, parent: i32) -> never {
     onto(stdin, 0)
     onto(stdout, 1)
     onto(stderr, 2)
-    var code: i32 = 0
-    if has_cwd {
+    var code = match prepare_child(options, parent) {
+        Ok(_) => 0,
+        Err(e) => e.code,
+    }
+    if code == 0 && has_cwd {
         match sys_chdir(cwd) {
             Ok(_) => {}
             Err(e) => { code = e.code }
@@ -968,5 +971,66 @@ pub fn resolver_init() -> Result<(), Errno> { Ok(()) }
 // Linux can omit metadata unrelated to retrieving the written bytes.
 pub fn fdatasync(fd: &Fd) -> Result<(), Errno> {
     sys_fdatasync(fd)?
+    Ok(())
+}
+
+pub fn signal_group(pid: i32, sig: u8) -> Result<(), Errno> {
+    if pid <= 1 { return Err(Errno { code: EINVAL }) }
+    kill(-pid, sig)
+}
+
+// Linux UAPI landlock.h. Query before creating a ruleset so a kernel
+// cannot silently omit a right that the caller expects us to handle.
+pub fn landlock_abi() -> Result<i32, Errno> { sys_landlock_create_ruleset(0, 0, 1) }
+
+fn grant_path(fd: i32, path: &Fd, rule: &PathRule, mask: u64) -> Result<(), Errno> {
+    let dir = fstat(path)?.fmt == S_IFDIR
+    var rights: u64 = 0x0C // READ_FILE and READ_DIR
+    if rule.execute { rights |= 1 }
+    // WRITE_FILE, REMOVE_*, MAKE_{DIR,REG,SOCK,FIFO,SYM}, REFER, TRUNCATE, IOCTL_DEV.
+    if rule.write { rights |= 0xF7B2 }
+    if !dir { rights &= 0xC007 }
+    // struct landlock_path_beneath_attr, packed: u64 rights, i32 fd.
+    let attr: [u64; 2] = [rights & mask, fd_raw(path) as u64]
+    sys_landlock_add_rule(fd, 1, host.addr_of(&attr), 0)?
+    Ok(())
+}
+
+fn confine(o: &SpawnOptions) -> Result<(), Errno> {
+    let abi = landlock_abi()?
+    if abi < 3 { return Err(Errno { code: ENOSYS }) }
+    let mask: u64 = if abi >= 5 { 0xFFFF } else { 0x7FFF }
+    // ABI 6 can additionally scope signals to this sandbox.
+    let attr: [u64; 3] = [mask, 0, if abi >= 6 { 2 } else { 0 }]
+    let fd = sys_landlock_create_ruleset(host.addr_of(&attr), if abi >= 6 { 24 } else { 8 }, 0)?
+    for i in 0..o.count {
+        let rule = &o.rules[i]
+        let path = open(&o.names[rule.at], O_PATH, 0)?
+        let result = grant_path(fd, &path, rule, mask)
+        close(path)?
+        result?
+    }
+    sys_prctl(38, 1, 0, 0, 0)? // PR_SET_NO_NEW_PRIVS
+    sys_landlock_restrict_self(fd, 0)?
+    close_raw(fd)
+    Ok(())
+}
+
+// Only the forked child calls this. An error is reported to the parent
+// through the exec pipe, and all open descriptors die with the child.
+fn prepare_child(o: &SpawnOptions, parent: i32) -> Result<(), Errno> {
+    if o.death != 0 {
+        sys_prctl(1, o.death as usize, 0, 0, 0)? // PR_SET_PDEATHSIG
+        if sys_getppid() != parent { return Err(Errno { code: ESRCH }) }
+    }
+    if o.group == 1 { sys_setpgid(0, 0)? }
+    if o.group == 2 { sys_setsid()? }
+    if o.procs.bytes[0] != 0 {
+        let file = open(first(&o.procs), O_WRONLY, 0)?
+        let r = write(&file, "0")
+        close(file)?
+        if r? != 1 { return Err(Errno { code: EIO }) }
+    }
+    if o.count != 0 { confine(o)? }
     Ok(())
 }

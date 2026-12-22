@@ -20,13 +20,15 @@ use os.env as environ
 use os.file
 use os.sys
 use os.wake
+use std.str
 
 // The most arguments, and the most bytes of all of them with their NULs.
-pub const ARGV_MAX: usize = 32
-pub const ARGV_BYTES: usize = 4096
+pub const ARGV_MAX: usize = 128
+pub const ARGV_BYTES: usize = 65536
 
 pub affine struct Child {
     pid: i32,
+    group: bool,
     reaped: bool,   // try_wait saw it end: its wait status is `status`
     status: i32,
 }
@@ -56,49 +58,51 @@ pub fn pipe() -> Result<Pipe, Errno> {
 pub fn id(c: &Child) -> i32 { c.pid }
 
 // The most changes to a child's environment, and their bytes.
-pub const ENV_MAX: usize = 64
-pub const ENV_BYTES: usize = 4096
+pub const ENV_MAX: usize = 128
+pub const ENV_BYTES: usize = 65536
 
 // What to start: a program's path, its arguments, the descriptors its
 // stdin, stdout and stderr are (-1: this program's), the directory it
 // starts in, and the changes to the environment it gets. The strings are
 // copied in, each with the NUL the OS wants after it.
 pub struct Command {
-    bytes: [u8; 4096],
+    bytes: [u8; ARGV_BYTES],
     len: usize,
-    starts: [u16; 32],
+    starts: [u16; ARGV_MAX],
     n: usize,
     stdin: i32,
     stdout: i32,
     stderr: i32,
     bad: i32,
-    envb: [u8; 4096],      // "NAME=VALUE" (set) or "NAME" (removed), each and a NUL
+    envb: [u8; ENV_BYTES],      // "NAME=VALUE" (set) or "NAME" (removed), each and a NUL
     env_len: usize,
-    env_starts: [u16; 64],
+    env_starts: [u16; ENV_MAX],
     env_n: usize,
     env_clear: bool,
     dir: [u8; 1024],
     has_dir: bool,
+    options: sys.SpawnOptions,
 }
 
 // The program at path, argument 0 its path.
 pub fn command(path: &[u8]) -> Command {
     var c = Command {
-        bytes: [0; 4096],
+        bytes: [0; ARGV_BYTES],
         len: 0,
-        starts: [0; 32],
+        starts: [0; ARGV_MAX],
         n: 0,
         stdin: -1,
         stdout: -1,
         stderr: -1,
         bad: 0,
-        envb: [0; 4096],
+        envb: [0; ENV_BYTES],
         env_len: 0,
-        env_starts: [0; 64],
+        env_starts: [0; ENV_MAX],
         env_n: 0,
         env_clear: false,
         dir: [0; 1024],
         has_dir: false,
+        options: sys.DEFAULT_SPAWN,
     }
     arg(&mut c, path)
     c
@@ -141,6 +145,59 @@ pub fn stdout(c: &mut Command, f: &file.File) { c.stdout = file.raw(f) }
 
 // The child's stderr is f (a pipe's write end, a file).
 pub fn stderr(c: &mut Command, f: &file.File) { c.stderr = file.raw(f) }
+
+// A new process group, or a new session with no controlling terminal.
+// The caller still owns the child and must reap it. Stdio is unchanged.
+pub fn new_group(c: &mut Command) { c.options.group = 1 }
+pub fn detached(c: &mut Command) { c.options.group = 2 }
+
+// Linux PR_SET_PDEATHSIG. Zero disables it. A nonzero request on another
+// host fails at start rather than launching a child without supervision.
+pub fn parent_death(c: &mut Command, signal: u8) {
+    if signal > 64 { c.bad = sys.EINVAL }
+    c.options.death = signal
+}
+
+// Linux cgroup v2. Pass the absolute path of a delegated cgroup.procs.
+pub fn cgroup(c: &mut Command, procs: &[u8]) {
+    if procs.len() == 0 || procs[0] != 47 || !str.ends_with(procs, "/cgroup.procs") {
+        c.bad = sys.EINVAL
+        return
+    }
+    match sys.cpath(procs) {
+        Ok(p) => { c.options.procs = p }
+        Err(e) => { c.bad = e.code }
+    }
+}
+
+pub enum Access { Read, ReadExecute, ReadWrite, All }
+
+// Each call adds one existing absolute path to the Linux filesystem
+// allowlist. Include the executable and its runtime dependencies.
+pub fn allow_path(c: &mut Command, path: &[u8], access: Access) {
+    if path.len() == 0 || path[0] != 47 {
+        c.bad = sys.EINVAL
+        return
+    }
+    let i = c.options.count
+    if i == sys.RULES_MAX || path.len() + 1 > c.options.names.len() - c.options.used {
+        c.bad = sys.E2BIG
+        return
+    }
+    let at = c.options.used
+    for j in 0..path.len() {
+        if path[j] == 0 {
+            c.bad = sys.EINVAL
+            return
+        }
+        c.options.names[at + j] = path[j]
+    }
+    c.options.rules[i] = sys.PathRule { at: at, execute: access == Access.ReadExecute || access == Access.All, write: access == Access.ReadWrite || access == Access.All }
+    c.options.used += path.len() + 1
+    c.options.count += 1
+}
+
+pub fn landlock_abi() -> Result<i32, Errno> { sys.landlock_abi() }
 
 // The child starts in the directory path (a relative path is relative to
 // this program's directory). A path too long, or holding a NUL, makes
@@ -373,7 +430,7 @@ pub fn start(c: &Command) -> Result<Child, Errno> {
     if c.bad != 0 {
         return Err(Errno { code: c.bad })
     }
-    var ptrs: [usize; 33] = [0; 33]
+    var ptrs: [usize; ARGV_MAX + 1] = [0; ARGV_MAX + 1]
     var k: usize = 0
     while k < c.n {
         let at = c.starts[k] as usize
@@ -397,14 +454,14 @@ pub fn start(c: &Command) -> Result<Child, Errno> {
         child_env(c, &mut envs)
         e = host.addr_of(&envs)
     }
-    let pid = sys.start_process(sys.first(&p), host.addr_of(&ptrs), e, c.stdin, c.stdout, c.stderr, &c.dir[0], c.has_dir)?
-    Ok(Child { pid: pid, reaped: false, status: 0 })
+    let pid = sys.start_supervised(sys.first(&p), host.addr_of(&ptrs), e, c.stdin, c.stdout, c.stderr, &c.dir[0], c.has_dir, &c.options)?
+    Ok(Child { pid: pid, group: c.options.group != 0, reaped: false, status: 0 })
 }
 
 // The length of the C string at b[at..].
-fn cstr_len(b: &[u8; 4096], at: usize) -> usize {
+fn cstr_len(b: &[u8], at: usize) -> usize {
     var n = at
-    while n < 4096 && b[n] != 0 {
+    while n < b.len() && b[n] != 0 {
         n += 1
     }
     n - at
@@ -420,7 +477,7 @@ fn status_of(st: i32) -> ExitStatus {
 
 // Waits for the child to end.
 pub fn wait(c: Child) -> Result<ExitStatus, Errno> {
-    let Child { pid, reaped, status } = c
+    let Child { pid, group: _, reaped, status } = c
     if reaped {
         return Ok(status_of(status))
     }
@@ -457,7 +514,7 @@ pub async fn wait_async(c: Child) -> Result<ExitStatus, Errno> {
             match r {
                 Ok(_) => {}
                 Err(e) => {
-                    let Child { pid: _, reaped: _, status: _ } = ch
+                    let Child { pid: _, group: _, reaped: _, status: _ } = ch
                     return Err(e)
                 }
             }
@@ -469,7 +526,7 @@ pub async fn wait_async(c: Child) -> Result<ExitStatus, Errno> {
             Ok(Some(_)) => return wait(ch),
             Ok(None) => {}
             Err(e) => {
-                let Child { pid: _, reaped: _, status: _ } = ch
+                let Child { pid: _, group: _, reaped: _, status: _ } = ch
                 return Err(e)
             }
         }
@@ -489,6 +546,12 @@ pub fn kill(c: &Child, sig: u8) -> Result<(), Errno> {
         return Ok(())
     }
     sys.kill(c.pid, sig)
+}
+
+// Signal the whole group only while the unreaped leader pins its id.
+pub fn kill_group(c: &Child, sig: u8) -> Result<(), Errno> {
+    if !c.group || c.pid <= 1 || c.reaped { return Err(Errno { code: sys.EINVAL }) }
+    sys.signal_group(c.pid, sig)
 }
 
 // Starts `c` and waits for it to exit.

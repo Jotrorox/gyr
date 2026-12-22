@@ -688,7 +688,8 @@ pub fn recv_from(fd: &Fd, buf: &mut [u8], peer: &mut [u8]) -> Result<usize, Errn
 // stdout and stderr are descriptors the child gets as its 0, 1 and 2 (-1:
 // the parent's); with has_cwd, in the directory cwd (NUL-terminated).
 // Gives the child's process id.
-pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool) -> Result<i32, Errno> {
+pub fn start_supervised(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool, options: &SpawnOptions) -> Result<i32, Errno> {
+    if linux_only(options) { return Err(Errno { code: ENOSYS }) }
     var fa: usize = 0
     let made = sys_posix_spawn_file_actions_init(&mut fa)
     if made != 0 {
@@ -705,7 +706,20 @@ pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i3
         }
     }
     var pid: i32 = 0
-    let r = sys_posix_spawn(&mut pid, path, &fa, 0, argv, envp)
+    var attr: usize = 0
+    var r: i32 = 0
+    if options.group == 0 {
+        r = sys_posix_spawn(&mut pid, path, &fa, 0, argv, envp)
+    } else {
+        r = sys_posix_spawnattr_init(&mut attr)
+        if r == 0 {
+            // POSIX_SPAWN_SETSID or POSIX_SPAWN_SETPGROUP with pgid 0.
+            r = sys_posix_spawnattr_setflags(&mut attr, if options.group == 2 { 0x400 } else { 2 })
+            if r == 0 && options.group == 1 { r = sys_posix_spawnattr_setpgroup(&mut attr, 0) }
+            if r == 0 { r = sys_posix_spawn(&mut pid, path, &fa, host.addr_of(&attr), argv, envp) }
+            let _ = sys_posix_spawnattr_destroy(&mut attr)
+        }
+    }
     let _ = sys_posix_spawn_file_actions_destroy(&mut fa)
     if r != 0 { Err(Errno { code: r }) } else { Ok(pid) }
 }
@@ -806,3 +820,10 @@ pub fn resolver_init() -> Result<(), Errno> { Ok(()) }
 
 // A full flush satisfies a data-only sync request too.
 pub fn fdatasync(fd: &Fd) -> Result<(), Errno> { fsync(fd) }
+
+pub fn landlock_abi() -> Result<i32, Errno> { Err(Errno { code: ENOSYS }) }
+
+pub fn signal_group(pid: i32, sig: u8) -> Result<(), Errno> {
+    if pid <= 1 { return Err(Errno { code: EINVAL }) }
+    kill(-pid, sig)
+}

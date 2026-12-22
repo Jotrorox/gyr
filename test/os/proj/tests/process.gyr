@@ -73,7 +73,7 @@ fn a_child_s_stderr_through_a_pipe() {
 fn too_many_arguments_is_e2big() {
     var cmd = process.command("/bin/true")
     var i: u32 = 0
-    while i < 40 {
+    while i < process.ARGV_MAX as u32 {
         process.arg(&mut cmd, "x")
         i += 1
     }

@@ -1,4 +1,4 @@
-test      ./tests (macos-aarch64, 58 tests, 167744 bytes of image)
+test      ./tests (macos-aarch64, 58 tests, 168016 bytes of image)
 ok        the_monotonic_clock_never_goes_back
 ok        a_sleep_takes_its_time
 ok        the_wall_clock_is_past_2024

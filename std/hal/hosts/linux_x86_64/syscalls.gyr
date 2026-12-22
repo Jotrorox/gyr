@@ -21,6 +21,12 @@ pub const SYS_pwrite64: u32 = 18
 pub const SYS_pipe: u32 = 22
 pub const SYS_dup2: u32 = 33
 pub const SYS_nanosleep: u32 = 35
+pub const SYS_getppid: u32 = 110
+pub const SYS_setpgid: u32 = 109
+pub const SYS_setsid: u32 = 112
+pub const SYS_landlock_create_ruleset: u32 = 444
+pub const SYS_landlock_add_rule: u32 = 445
+pub const SYS_landlock_restrict_self: u32 = 446
 pub const SYS_getpid: u32 = 39
 pub const SYS_socket: u32 = 41
 pub const SYS_connect: u32 = 42
@@ -84,7 +90,7 @@ pub const SYS_fchmodat: u32 = 268
 pub const SYS_ppoll: u32 = 271
 pub const SYS_pidfd_open: u32 = 434
 
-pub const SYSCALLS: [Syscall; 80] = [
+pub const SYSCALLS: [Syscall; 86] = [
     Syscall { name: "read", nr: SYS_read, args: 3 },
     Syscall { name: "write", nr: SYS_write, args: 3 },
     Syscall { name: "open", nr: SYS_open, args: 3 },
@@ -108,6 +114,12 @@ pub const SYSCALLS: [Syscall; 80] = [
     Syscall { name: "pipe", nr: SYS_pipe, args: 1 },
     Syscall { name: "dup2", nr: SYS_dup2, args: 2 },
     Syscall { name: "nanosleep", nr: SYS_nanosleep, args: 2 },
+    Syscall { name: "getppid", nr: SYS_getppid, args: 0 },
+    Syscall { name: "setpgid", nr: SYS_setpgid, args: 2 },
+    Syscall { name: "setsid", nr: SYS_setsid, args: 0 },
+    Syscall { name: "landlock_create_ruleset", nr: SYS_landlock_create_ruleset, args: 3 },
+    Syscall { name: "landlock_add_rule", nr: SYS_landlock_add_rule, args: 4 },
+    Syscall { name: "landlock_restrict_self", nr: SYS_landlock_restrict_self, args: 2 },
     Syscall { name: "getpid", nr: SYS_getpid, args: 0 },
     Syscall { name: "socket", nr: SYS_socket, args: 3 },
     Syscall { name: "connect", nr: SYS_connect, args: 3 },
@@ -189,6 +201,13 @@ pub const LINUX_STAT_MODE_OFF: usize = 24
 #[intrinsic] pub fn sys_socket(domain: i32, kind: i32, proto: i32) -> Result<Fd, Errno>
 #[intrinsic] pub fn sys_listen(fd: &Fd, backlog: i32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_shutdown(fd: &Fd, how: i32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_getppid() -> i32
+#[intrinsic] pub fn sys_setpgid(pid: i32, pgid: i32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_setsid() -> Result<i32, Errno>
+#[intrinsic] pub fn sys_prctl(op: i32, a: usize, b: usize, c: usize, d: usize) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_landlock_create_ruleset(attr: usize, size: usize, flags: u32) -> Result<i32, Errno>
+#[intrinsic] pub fn sys_landlock_add_rule(fd: i32, kind: u32, attr: usize, flags: u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_landlock_restrict_self(fd: i32, flags: u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_getpid() -> i32
 #[intrinsic] pub fn sys_gettid() -> i32
 #[intrinsic] pub fn sys_kill(pid: i32, sig: u8) -> Result<u32, Errno>

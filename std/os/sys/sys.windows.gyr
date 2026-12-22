@@ -1224,7 +1224,7 @@ pub fn recv_from(fd: &Fd, buf: &mut [u8], peer: &mut [u8]) -> Result<usize, Errn
 // quote, a quote escaped by a backslash and the backslashes before a quote
 // (or the closing one) doubled. Gives cmd's new length, or None when it
 // does not fit.
-fn quote_arg(cmd: &mut [u8; 8192], at: usize, p: usize) -> Option<usize> {
+fn quote_arg(cmd: &mut [u8; 98304], at: usize, p: usize) -> Option<usize> {
     var n: usize = 0
     var plain = true
     while host.mem_u8(p + n) != 0 {
@@ -1238,7 +1238,7 @@ fn quote_arg(cmd: &mut [u8; 8192], at: usize, p: usize) -> Option<usize> {
         plain = false
     }
     var o = at
-    if o + 2 * n + 4 >= 8192 {
+    if o + 2 * n + 4 >= 98304 {
         return None
     }
     if plain {
@@ -1307,7 +1307,8 @@ fn std_handle(fd: i32, which: i32) -> i64 {
 // (the directory of this program, the system's, then PATH, with .exe
 // added). Gives the child's process id; its process handle is kept for
 // waitpid.
-pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool) -> Result<i32, Errno> {
+pub fn start_supervised(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i32, stderr: i32, cwd: &u8, has_cwd: bool, options: &SpawnOptions) -> Result<i32, Errno> {
+    if linux_only(options) { return Err(Errno { code: ENOSYS }) }
     var slot: usize = 0
     while slot < CHILDREN_MAX && CHILDREN[slot].pid != 0 {
         slot += 1
@@ -1315,7 +1316,7 @@ pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i3
     if slot == CHILDREN_MAX {
         return Err(Errno { code: 11 })   // EAGAIN: too many children not waited for
     }
-    var cmd: [u8; 8192] = [0; 8192]
+    var cmd: [u8; 98304] = [0; 98304]
     var o: usize = 0
     var k: usize = 0
     loop {
@@ -1334,9 +1335,9 @@ pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i3
         k += 1
     }
     cmd[o] = 0
-    var wcmd: [u16; 8192] = [0; 8192]
-    if sys_MultiByteToWideChar(CP_UTF8, 0, host.addr_of(&cmd), -1, host.addr_of(&wcmd), 8192) <= 0 {
-        return Err(Errno { code: EINVAL })
+    var wcmd: [u16; 32767] = [0; 32767]
+    if sys_MultiByteToWideChar(CP_UTF8, 0, host.addr_of(&cmd), -1, host.addr_of(&wcmd), 32767) <= 0 {
+        return Err(Errno { code: E2BIG })
     }
     var wdir = WPath { w: [0; 1030] }
     if has_cwd {
@@ -1358,7 +1359,9 @@ pub fn start_process(path: &u8, argv: usize, envp: usize, stdin: i32, stdout: i3
     var pi = ProcessInfo { process: 0, thread: 0, pid: 0, tid: 0 }
     let env_at = if envp != 0 { host.addr_of(&block) } else { 0 }
     let dir_at = if has_cwd { host.addr_of(&wdir.w) } else { 0 }
-    let ok = sys_CreateProcessW(0, &mut wcmd[0], 0, 0, 1, CREATE_UNICODE_ENVIRONMENT, env_at, dir_at, &si, &mut pi)
+    // CREATE_NEW_PROCESS_GROUP and, for detached children, DETACHED_PROCESS.
+    let flags: u32 = if options.group == 2 { 0x208 } else if options.group == 1 { 0x200 } else { 0 }
+    let ok = sys_CreateProcessW(0, &mut wcmd[0], 0, 0, 1, CREATE_UNICODE_ENVIRONMENT | flags, env_at, dir_at, &si, &mut pi)
     let e = sys_GetLastError()
     // what this program opened stops being inherited again
     if stdin >= 3 { let _ = sys_SetHandleInformation(hin, HANDLE_FLAG_INHERIT, 0) }
@@ -1717,3 +1720,12 @@ pub fn resolver_init() -> Result<(), Errno> { wsa() }
 
 // A full flush satisfies a data-only sync request too.
 pub fn fdatasync(fd: &Fd) -> Result<(), Errno> { fsync(fd) }
+
+pub fn landlock_abi() -> Result<i32, Errno> { Err(Errno { code: ENOSYS }) }
+
+pub fn signal_group(pid: i32, sig: u8) -> Result<(), Errno> {
+    if pid <= 1 { return Err(Errno { code: EINVAL }) }
+    if sig != SIGBREAK { return Err(Errno { code: ENOSYS }) }
+    if sys_GenerateConsoleCtrlEvent(event_of(sig), pid as u32) == 0 { return Err(last_errno()) }
+    Ok(())
+}

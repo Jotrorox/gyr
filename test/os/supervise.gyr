@@ -1,0 +1,88 @@
+// gyr: check --host macos-aarch64
+use os.env
+use os.file
+use os.path
+use os.process
+use os.sys
+
+fn refused(cmd: &process.Command) -> i32 {
+    match process.start(cmd) {
+        Ok(child) => {
+            let _ = process.wait(child)
+            0
+        }
+        Err(e) => e.code,
+    }
+}
+
+// An orphan holding stdout open keeps output() waiting until it dies.
+// The outer 20 s test timeout catches a missing parent-death signal.
+fn leave_child() -> never {
+    var cmd = process.command("/bin/sleep")
+    process.arg(&mut cmd, "30")
+    process.parent_death(&mut cmd, 9)
+    let child = process.start(&cmd).unwrap()
+    assert(process.id(&child) > 1)
+    process.exit(0)
+}
+
+fn linux() {
+    var exe: [u8; >..] = []
+    path.exe_path(&mut exe).unwrap()
+    var parent = process.command(&exe)
+    process.arg(&mut parent, "parent")
+    var output: [u8; >..] = []
+    assert(process.success(&process.output(&mut parent, &mut output).unwrap()))
+    if process.landlock_abi().unwrap_or(0) >= 3 {
+        var jailed = process.command(&exe)
+        process.args(&mut jailed, &["child", "restricted"])
+        process.allow_path(&mut jailed, &exe, process.Access.ReadExecute)
+        assert(process.success(&process.run(&jailed).unwrap()))
+    }
+}
+
+fn main() {
+    if env.count() == 2 { leave_child() }
+    if env.count() == 3 {
+        var bytes: [u8; >..] = []
+        match file.read_to("/proc/self/status", &mut bytes) {
+            Ok(_) => assert(false),
+            Err(e) => assert(e.code == sys.EACCES),
+        }
+        return
+    }
+    for mode in 0..2 {
+        var cmd = process.command("/bin/sleep")
+        process.arg(&mut cmd, "5")
+        if mode == 0 { process.new_group(&mut cmd) } else { process.detached(&mut cmd) }
+        let child = process.start(&cmd).unwrap()
+        process.kill_group(&child, 9).unwrap()
+        assert(process.wait(child).unwrap().signal == 9)
+    }
+    var large = process.command("/bin/sh")
+    process.args(&mut large, &["-c", "test \"$#\" = 124 && test \"${#PAD}\" = 32768", "child"])
+    let pad: [u8; 32768] = [97; 32768]
+    process.env(&mut large, "PAD", &pad)
+    for _ in 0..124 { process.arg(&mut large, &pad[0..64]) }
+    assert(process.success(&process.run(&large).unwrap()))
+    process.arg(&mut large, "overflow")
+    assert(refused(&large) == sys.E2BIG)
+    var cmd = process.command("/bin/true")
+    process.cgroup(&mut cmd, "/dev/null/cgroup.procs")
+    assert(refused(&cmd) != 0)
+    var bad = process.command("/bin/true")
+    process.allow_path(&mut bad, "relative", process.Access.Read)
+    assert(refused(&bad) == sys.EINVAL)
+    var blocked = process.command("/bin/true")
+    process.allow_path(&mut blocked, "/", process.Access.Read)
+    assert(refused(&blocked) != 0)
+    var death = process.command("/bin/true")
+    process.parent_death(&mut death, 9)
+    match process.run(&death) {
+        Ok(st) => {
+            assert(process.success(&st))
+            linux()
+        }
+        Err(e) => assert(e.code == sys.ENOSYS),
+    }
+}

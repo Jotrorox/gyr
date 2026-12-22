@@ -1,0 +1,28 @@
+// gyr: check --host linux-aarch64
+// Optional runtime test. Pass a new leaf path inside a delegated cgroup
+// v2 subtree with the memory and pids controllers enabled.
+use os.cgroup
+use os.env
+use os.process
+use os.file
+use os.path
+use str
+
+fn main() {
+    var root: [u8; >..] = []
+    if env.arg_to(1, &mut root).is_none() { return }
+    cgroup.create(&root, 67108864, 8).unwrap()
+    var name: [u8; >..] = []
+    path.join(&mut name, &root, "memory.max")
+    var bytes: [u8; >..] = []
+    file.read_to(&name, &mut bytes).unwrap()
+    assert(str.eq(str.trim(&bytes), "67108864"))
+    var cmd = process.command("/bin/sleep")
+    process.arg(&mut cmd, "4")
+    process.detached(&mut cmd)
+    cgroup.attach(&mut cmd, &root)
+    let child = process.start(&cmd).unwrap()
+    cgroup.kill_all(&root).unwrap()
+    assert(process.wait(child).unwrap().signal == 9)
+    cgroup.remove(&root).unwrap()
+}

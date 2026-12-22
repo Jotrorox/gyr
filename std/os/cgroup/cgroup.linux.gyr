@@ -1,0 +1,58 @@
+// cgroup v2 service limits. The caller owns a delegated subtree, with
+// controllers enabled by its supervisor. Never change the parent's group.
+use hal.host.Errno
+use os.dir
+use os.file
+use os.path
+use os.process
+use os.sys
+use fmt
+
+fn control(root: &[u8], name: &[u8], data: &[u8]) -> Result<(), Errno> {
+    if root.len() == 0 || root[0] != 47 { return Err(Errno { code: sys.EINVAL }) }
+    var dest: [u8; >..] = []
+    path.join(&mut dest, root, name)
+    // Open existing kernel controls only, without creating or truncating.
+    var f = file.open_with(&dest, sys.O_WRONLY, 0)?
+    let result = file.write(&mut f, data)
+    let closed = file.close(f)
+    result?
+    closed
+}
+
+fn limit(root: &[u8], name: &[u8], value: u64) -> Result<(), Errno> {
+    if value == 0 { return Ok(()) }
+    var buf: [u8; 20] = [0; 20]
+    let n = fmt.write(&mut buf, "{}", value).unwrap()
+    control(root, name, &buf[0..n])
+}
+
+// Create a new leaf with the given byte and task limits. A zero leaves
+// that controller at its default. Remove the empty leaf on failure.
+pub fn create(root: &[u8], memory_bytes: u64, tasks: u64) -> Result<(), Errno> {
+    if root.len() == 0 || root[0] != 47 { return Err(Errno { code: sys.EINVAL }) }
+    dir.create(root)?
+    if let Err(e) = limit(root, "memory.max", memory_bytes) {
+        let _ = dir.remove(root)
+        return Err(e)
+    }
+    if let Err(e) = limit(root, "pids.max", tasks) {
+        let _ = dir.remove(root)
+        return Err(e)
+    }
+    Ok(())
+}
+
+pub fn attach(c: &mut process.Command, root: &[u8]) {
+    var procs: [u8; >..] = []
+    path.join(&mut procs, root, "cgroup.procs")
+    process.cgroup(c, &procs)
+}
+
+// Linux 5.14+. Includes descendants which started their own session.
+pub fn kill_all(root: &[u8]) -> Result<(), Errno> { control(root, "cgroup.kill", "1") }
+
+pub fn remove(root: &[u8]) -> Result<(), Errno> {
+    if root.len() == 0 || root[0] != 47 { return Err(Errno { code: sys.EINVAL }) }
+    dir.remove(root)
+}

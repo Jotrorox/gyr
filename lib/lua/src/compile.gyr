@@ -212,7 +212,7 @@ fn folded(m: &mut VM, id: usize) -> Value {
     if a.kind == NIL { return NONE }
     let b = literal_number(m, m.nodes[id].b)
     if b.kind == NIL || ((k == b'/' || k == DIV || k == b'%') && number(b) == 0.0) { return NONE }
-    let v = binary(m, k, a, b)
+    let v = arithmetic(k, a, b)
     if v.kind == FLOAT && (number(v) == 0.0 || number(v) != number(v)) { return NONE }
     v
 }

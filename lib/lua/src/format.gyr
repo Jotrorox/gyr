@@ -1,5 +1,4 @@
 use encoding.num
-use fmt
 use fmt.ryu
 use str
 
@@ -378,11 +377,7 @@ fn format_hex_float(bits: u64, has_prec: bool, prec: usize, upper: bool, hash: b
     }
     out.push(if upper { b'P' } else { b'p' })
     if e < 0 { out.push(b'-'); e = -e } else { out.push(b'+') }
-    var edig: [u8; 16] = [0; 16]
-    var w = fmt.writer(&mut edig)
-    fmt.add_u32(&mut w, e as u32)
-    let en = fmt.written(&w)
-    out.extend(&edig[0..en])
+    push_int(out, e as i64)
 }
 
 fn emit_aligned(buf: &mut [u8; >..], prefix: &[u8], body: &[u8], width: usize, left: bool, zero: bool) {
@@ -412,11 +407,7 @@ fn format_quoted(m: &mut VM, x: Value, buf: &mut [u8; >..]) {
         if x.bits == -9223372036854775807 - 1 {
             buf.extend("0x8000000000000000")
         } else {
-            var digits: [u8; 32] = [0; 32]
-            var w = fmt.writer(&mut digits)
-            fmt.add_i64(&mut w, x.bits)
-            let n = fmt.written(&w)
-            buf.extend(&digits[0..n])
+            push_int(buf, x.bits)
         }
     } else if x.kind == FLOAT {
         let f = number(x)
@@ -470,11 +461,7 @@ fn pointer_text(x: Value, body: &mut [u8; >..]) {
     }
     let tag = ((x.kind as u64) << 40) | ((x.bits as u64) & 0xFF_FFFF_FFFF)
     body.extend("0x")
-    var digits: [u8; 24] = [0; 24]
-    var w = fmt.writer(&mut digits)
-    fmt.add_u64_fmt(&mut w, tag, 16, false, 0, false)
-    let n = fmt.written(&w)
-    body.extend(&digits[0..n])
+    push_radix(body, tag, 16, false)
 }
 
 #[recursive(max_depth = 128)]
@@ -610,8 +597,7 @@ fn format_string(m: &mut VM, base: usize, a: Value, out: &mut [u8; >..]) {
             let value = int_arg(m, arg - base, x)
             if m.err != 0 { return }
             var prefix: [u8; >..] = []
-            var raw: [u8; 64] = [0; 64]
-            var raw_len: usize = 0
+            var raw: [u8; >..] = []
             if signed {
                 var mag: u64 = 0
                 if value < 0 {
@@ -622,19 +608,15 @@ fn format_string(m: &mut VM, base: usize, a: Value, out: &mut [u8; >..]) {
                     mag = value as u64
                 }
                 if !(has_prec && prec == 0 && mag == 0) {
-                    var w = fmt.writer(&mut raw)
-                    fmt.add_u64(&mut w, mag)
-                    raw_len = fmt.written(&w)
+                    push_radix(&mut raw, mag, 10, false)
                 }
             } else {
                 let u = value as u64
-                let radix: u8 = if k == b'u' { 10 } else if k == b'o' { 8 } else { 16 }
+                let radix: u64 = if k == b'u' { 10 } else if k == b'o' { 8 } else { 16 }
                 if !(has_prec && prec == 0 && u == 0) {
-                    var w = fmt.writer(&mut raw)
-                    fmt.add_u64_fmt(&mut w, u, radix, k == b'X', 0, false)
-                    raw_len = fmt.written(&w)
+                    push_radix(&mut raw, u, radix, k == b'X')
                 }
-                if flag_hash && k == b'o' && (raw_len == 0 || raw[0] != b'0') {
+                if flag_hash && k == b'o' && (raw.len() == 0 || raw[0] != b'0') {
                     prefix.push(b'0')
                 } else if flag_hash && (k == b'x' || k == b'X') && u != 0 {
                     prefix.push(b'0')
@@ -643,10 +625,10 @@ fn format_string(m: &mut VM, base: usize, a: Value, out: &mut [u8; >..]) {
             }
             var body: [u8; >..] = []
             if has_prec {
-                let zp = if prec > raw_len { prec - raw_len } else { 0 }
+                let zp = if prec > raw.len() { prec - raw.len() } else { 0 }
                 for _z in 0..zp { body.push(b'0') }
             }
-            body.extend(&raw[0..raw_len])
+            body.extend(&raw)
             let use_zero = flag_zero && !flag_minus && !has_prec
             emit_aligned(&mut buf, &prefix, &body, width, flag_minus, use_zero)
         } else if k == b'f' || k == b'e' || k == b'E' || k == b'g' || k == b'G' || k == b'a' || k == b'A' {

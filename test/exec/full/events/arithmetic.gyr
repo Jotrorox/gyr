@@ -1,0 +1,13 @@
+// gyr: check --host macos-aarch64
+// The two-waiters check follows known arguments into this function.
+// Float literals carry raw bits, and u64 arithmetic can cross bit 63.
+fn compute(x: f64, n: u64) -> u8 {
+    let a = n +% 1
+    let b = a -% 1
+    let c = b *% 2
+    if x + 12.0 > 20.0 { c as u8 } else { 0 }
+}
+
+async fn main() -> u8 {
+    compute(16.0, 0x7fff_ffff_ffff_ffff) ^ compute(1.0, 0)
+}

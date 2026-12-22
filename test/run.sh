@@ -511,6 +511,8 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# against a golden on msl and spirv (a Mac).
 	run gyr_test:canvas "$OUT/gyr" test "$root/lib/canvas/tests"
 	run canvas sh "$root/test/canvas/run.sh" "$OUT/gyr" "$root"
+	# The large example projects with gyr build --release (docs/toolchain.md).
+	run release sh "$root/test/release/run.sh" "$OUT/gyr" "$root"
 	# Sandboxed WebAssembly execution and validation, with no external engine.
 	run wasm sh "$root/test/wasm/run.sh" "$OUT/gyr" "$root"
 	run gyr_test:wasm "$OUT/gyr" test --locked --until 60s "$root/lib/wasm"
@@ -762,6 +764,8 @@ ir_corpus 600
 host_corpus 600
 sim_corpus 500
 hw 400
+release 250
+wasm 200
 fmt:decoder 100"
 i=1
 while [ "$i" -le "$njobs" ]; do

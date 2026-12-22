@@ -899,7 +899,7 @@ const FORMAT_B8G8R8A8_SRGB: u32 = 50
 // The swapchain's images store sRGB from here on (std.gpu's srgb): made
 // again with an SRGB format when the surface offers one.
 pub fn srgb(d: &mut Device) -> Result<(), Error> {
-    let _ = vk.vkDeviceWaitIdle(d.device)
+    if d.acquired { return Err(Error.Swapchain) }
     d.format = FORMAT_B8G8R8A8_SRGB
     let w = d.width
     let h = d.height
@@ -977,6 +977,9 @@ fn present_mode(d: &Device) -> u32 {
 // views, the render pass that clears and presents, and a framebuffer
 // per image.
 pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
+    // Recorded commands may still reference an acquired image. Otherwise
+    // wait for submitted frames before retiring the old views and semaphores.
+    if d.acquired { return Err(Error.Swapchain) }
     var caps: vk.VkSurfaceCapabilitiesKHR = undefined
     check(vk.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(d.phys, d.surface, host.addr_of(&caps)))
     var nf: u32 = 32
@@ -1017,6 +1020,7 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
         alpha = caps.supportedCompositeAlpha & (0 - caps.supportedCompositeAlpha)
     }
     let old = d.swapchain
+    if old != 0 { check(vk.vkDeviceWaitIdle(d.device)) }
     // a swapchain image that can be copied from, for capture
     var usage = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
     if caps.supportedUsageFlags & vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT != 0 {
@@ -1055,6 +1059,7 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
     // old readback before publishing new dimensions, after the idle wait.
     if d.width != w || d.height != h { drop_capture(d) }
     d.swapchain = sc
+    d.recreate = false
     d.width = w
     d.height = h
     d.format = format
@@ -2762,7 +2767,6 @@ pub fn present_begin(d: &mut Device) {
     if d.surface != 0 {
         let sync = surface_sync(d.surface)
         if d.recreate || sync != d.vsync {
-            let _ = vk.vkDeviceWaitIdle(d.device)
             d.vsync = sync
             let w = d.width
             let h = d.height

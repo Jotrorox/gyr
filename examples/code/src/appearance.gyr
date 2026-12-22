@@ -2,7 +2,7 @@ use fmt
 use os.env
 use win
 use gui
-use gui.{Color, Size, input, layout, theme}
+use gui.{Color, Size, draw, input, layout, state, theme}
 use files
 use git
 use themes
@@ -93,13 +93,13 @@ fn theme_of(tid: u8) -> theme.Theme {
         divider_hex: s.divider,
         scrollbar_hex: s.scrollbar,
         scrollbar_a: s.scrollbar_a,
-        radius: 4.0,
+        radius: 7.0,
         border_w: 1.0,
         pad: 8.0,
         gap: 6.0,
         row_h: 26.0,
         divider_w: 6.0,
-        scrollbar_w: 6.0,
+        scrollbar_w: 4.0,
         text_pad: 8.0,
         check: 16.0,
         grip_w: 6.0,
@@ -120,8 +120,8 @@ fn apply_theme(ui: &mut gui.Ui, app: &mut App, scale: f32) {
     app.theme_applied = true
 }
 
-// The active theme's palette of syntax's kinds (KIND - 1).
-fn palette(tid: u8) -> [Color; 8] {
+// The active theme's palette of syntax kinds, followed by the delimiters.
+fn palette(tid: u8) -> [Color; 11] {
     let s = themes.spec(tid)
     [
         theme.rgb(s.syntax[0]),
@@ -132,6 +132,9 @@ fn palette(tid: u8) -> [Color; 8] {
         theme.rgb(s.syntax[5]),
         theme.rgb(s.syntax[6]),
         theme.rgb(s.syntax[7]),
+        draw.blend(&theme.rgb(s.text), &theme.rgb(s.syntax[5]), 0.5),
+        draw.blend(&theme.rgb(s.text), &theme.rgb(s.accent), 0.5),
+        draw.blend(&theme.rgb(s.text), &theme.rgb(s.syntax[2]), 0.5),
     ]
 }
 
@@ -142,6 +145,21 @@ fn widget_border(tid: u8) -> Color { theme.rgb(themes.spec(tid).widget_border) }
 fn input_bg(tid: u8) -> Color { theme.rgb(themes.spec(tid).input_bg) }
 fn error_fg(tid: u8) -> Color { theme.rgb(themes.spec(tid).error_fg) }
 fn sidebar_bg(tid: u8) -> Color { theme.rgb(themes.spec(tid).sidebar_bg) }
+
+fn header_height(scale: f32) -> f32 { (40.0 * scale).round() }
+
+fn pane_header(ui: &mut gui.Ui) -> u32 {
+    var header = layout.row(ui.theme.gap).grow_w().centered()
+    header.pad = [ui.theme.pad * 1.75, ui.theme.pad, ui.theme.pad, 0.0]
+    header.clip = true
+    gui.open(ui, &header)
+}
+
+fn active_tab_bg(tid: u8) -> Color {
+    let s = themes.spec(tid)
+    theme.rgb(if s.dark { s.control_hover } else { s.bg })
+}
+
 fn tab_bar_bg(tid: u8) -> Color { theme.rgb(themes.spec(tid).tab_bar_bg) }
 fn tab_hover_bg(tid: u8) -> Color { theme.rgb(themes.spec(tid).tab_hover_bg) }
 fn row_sel_bg(tid: u8) -> Color {
@@ -311,4 +329,15 @@ fn status_button(ui: &mut gui.Ui, label: &[u8], font_size: f32, fg: Color, activ
         gui.with_size(ui, Size.Fixed(w), Size.Fixed(h))
     }
     id
+}
+
+// Keep custom rows in step with the toolkit's hover and selection easing.
+fn row_fill(ui: &mut gui.Ui, id: u32, selected: bool, hover: Color, on: Color) {
+    gui.set_checked(ui, id, selected)
+    if let Some(e) = state.get(&ui.st, id) {
+        var fill = hover
+        fill.a *= e.hover_a
+        let t: f32 = if ui.dt == 0.0 && selected { 1.0 } else { e.on_a }
+        gui.with_bg(ui, draw.blend(&fill, &on, t))
+    }
 }

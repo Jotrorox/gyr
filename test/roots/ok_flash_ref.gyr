@@ -1,0 +1,14 @@
+// gyr: check --target rp2040
+// A &flash reference is to a constant, so a value that holds one may leave
+// a function whose locals it was made beside.
+struct Fault { at: usize, field: &flash [u8] }
+
+fn find(text: &[u8], name: &flash [u8]) -> Result<u8, Fault> {
+    if text.len() == 0 { return Err(Fault { at: 0, field: name }) }
+    Ok(text[0])
+}
+
+fn local() -> Result<u8, Fault> {
+    let b: [u8; 2] = "hi"
+    find(&b, "name")
+}

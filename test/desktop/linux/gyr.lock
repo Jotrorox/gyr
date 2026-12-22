@@ -4,3 +4,7 @@ version = 1
 [[dep]]
 name = "audio"
 path = "../../../lib/audio"
+
+[[dep]]
+name = "gfx"
+path = "../../../lib/gfx"

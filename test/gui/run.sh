@@ -100,10 +100,16 @@ done
 
 # Drive the editor without opening a native window.
 ran=$((ran + 1))
+setup="$tmp/clangd setup"
 if mkdir "$tmp/previews" &&
+    mkdir -p "$setup/single/build-debug" "$setup/multiple/build-debug" "$setup/multiple/out" \
+        "$setup/configured/build-debug" "$setup/meson" "$setup/cmake" &&
+    touch "$setup/multiple/clangd" "$setup/single/build-debug/compile_commands.json" "$setup/multiple/build-debug/compile_commands.json" \
+        "$setup/multiple/out/compile_commands.json" "$setup/configured/build-debug/compile_commands.json" \
+        "$setup/configured/.clangd" "$setup/meson/meson.build" "$setup/cmake/CMakeLists.txt" &&
     printf first >"$tmp/previews/one.gyr" &&
     printf second >"$tmp/previews/two.gyr" &&
-    bounded 30 env GYR_CODE_CONFIG="$tmp/code-config" GYR_CODE_PREVIEWS="$tmp/previews" "$tmp/code" --headless; then
+    bounded 30 env GYR_CODE_CONFIG="$tmp/code-config" GYR_CODE_PREVIEWS="$tmp/previews" GYR_CODE_CLANGD_SETUP="$setup" "$tmp/code" --headless; then
     echo "ok    gui code interactions"
 else
     echo "FAIL  gui code interactions"

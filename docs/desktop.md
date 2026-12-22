@@ -30,11 +30,20 @@ the active audio driver is the dummy driver.
 
 Linux's asynchronous window wait currently checks SDL every 8 ms while
 the full executor is running. A synchronous wait can sleep in SDL.
-Fullscreen uses the desktop mode. On Linux, native file dialogs, menu bar
-integration, confirmation prompts, revealing items and moving them to
-the trash remain unavailable. Use the GUI menu and dialog widgets for
-in-window interactions. Cross-window pointer tracking depends on SDL
+Fullscreen uses the desktop mode. On Linux, `win.menu_add` registers
+printable ASCII shortcuts with Ctrl or Alt and optional Shift. Command
+maps to Ctrl. A matching key press delivers `Event.Menu(id)` to the active
+window. Native file dialogs, menu bar integration, confirmation prompts,
+revealing items and moving them to the trash remain unavailable.
+Use the GUI menu and dialog widgets for in-window interactions.
+Cross-window pointer tracking depends on SDL
 reporting mouse focus, which a compositor can restrict during a grab.
+
+On Linux, `gfx.begin` (including GUI frames) applies pending SDL pixel
+size changes before setting up the projection. An event-driven renderer
+using `std.gpu` directly can call `gpu.frame_size` before recording the
+next frame. This lets a single redraw fill the resized window even when
+Vulkan leaves the choice of image size to the application, as on Wayland.
 
 ## Accessibility
 
@@ -64,9 +73,11 @@ Run `gyr run examples/workspace -- --headless` for a three-frame check of select
 For native testing use a disposable, logged-in desktop with a working
 GPU. The macOS and Windows smoke programs open a window, post native
 events and temporarily change clipboard contents. Avoid using them with
-valued clipboard data. The Linux smoke opens a Vulkan window, reads back
-pixels before and after a resize, injects an SDL keyboard event and
-verifies that the audio callback drains the mixer queue. Linux and Windows also compare
+valued clipboard data. The Linux smoke opens a Vulkan window and checks
+the bottom-right pixel of the first frame after shrinking and growing it.
+It injects SDL keyboard events for a registered shortcut and an unbound
+key, and verifies that the audio callback drains the mixer queue.
+Linux and Windows also compare
 offscreen GUI and game frames against the same expected output as macOS.
 The Linux desktop comparison allows one step of rounding on the drag
 ghost's blue channel and the selection overlay's red channel. It checks

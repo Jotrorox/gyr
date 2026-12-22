@@ -1,0 +1,6 @@
+--- stderr
+err_flash_beside.gyr:10:5: error: cannot return a reference to local 'b' from 'local': it ends when 'local' returns
+  10 |     find(&b, "name")
+     |     ^~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

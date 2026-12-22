@@ -473,6 +473,7 @@ static int emit_elf(struct a64_ctx *C)
 	ei.rodata_size = img->rodata_size;
 	ei.data_size = img->data_size;
 	ei.bss_size = img->bss_size;
+	ei.tbss_size = C->linux_pthreads ? 8u : 0u;
 	/* the libraries only an image that imports needs (docs/host.md §19.1) */
 	ei.needed = C->nimports || mode == MODE_DYNAMIC ? C->needed : NULL;
 	ei.nneeded = C->nimports || mode == MODE_DYNAMIC ? C->nneeded : 0;

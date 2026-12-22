@@ -685,8 +685,6 @@ static uint32_t temp(struct lower *L, struct type *t, const char *name, span sp)
 
 /* ---- 4. functions -------------------------------------------------------- */
 
-static uint32_t unescape(struct node *x, uint8_t *out, uint32_t cap);
-
 static struct node *attr(struct node *fn, int kind)
 {
 	for (uint32_t i = 0; fn->attrs && i < fn->attrs->n; i++)
@@ -924,7 +922,7 @@ static struct ir_func *instance_k(struct lower *L, struct decl *fd, struct type 
 		if ((a = attr(fn, ATTR_LINK)) && a->n == 1 && a->list[0]->kind == N_STRING) {
 			uint32_t cap = a->list[0]->sp.end - a->list[0]->sp.start + 1;
 			char *lib = arena_alloc(&L->ir->a, cap + 1);
-			lib[unescape(a->list[0], (uint8_t *)lib, cap)] = '\0';
+			lib[lex_unescape(a->list[0]->sp, (uint8_t *)lib, cap)] = '\0';
 			g->c_lib = lib;
 		}
 	}
@@ -1049,78 +1047,13 @@ static struct cval *cv_agg(struct lower *L, int kind, struct type *t, uint32_t n
 	return v;
 }
 
-/* Decodes the text of a "..." or b"..." literal (the lexer checked it). */
-static uint32_t unescape(struct node *x, uint8_t *out, uint32_t cap)
-{
-	const struct source_file *f = diag_file(x->sp.file);
-	const char *s = f->text + x->sp.start, *e = f->text + x->sp.end;
-	while (s < e && *s != '"' && *s != '\'')
-		s++;
-	s++;
-	e--;
-	uint32_t n = 0;
-	while (s < e) {
-		uint32_t c = (uint8_t)*s++;
-		if (c == '\\' && s < e) {
-			char k = *s++;
-			switch (k) {
-			case 'n': c = '\n'; break;
-			case 'r': c = '\r'; break;
-			case 't': c = '\t'; break;
-			case '0': c = 0; break;
-			case 'x':
-				c = 0;
-				for (int i = 0; i < 2 && s < e; i++, s++)
-					c = c * 16 + (uint32_t)(*s <= '9' ? *s - '0' : (*s | 0x20) - 'a' + 10);
-				break;
-			case 'u': {
-				uint32_t cp = 0;
-				for (s++; s < e && *s != '}'; s++)
-					cp = cp * 16 + (uint32_t)(*s <= '9' ? *s - '0' : (*s | 0x20) - 'a' + 10);
-				s++;
-				uint8_t u[4];
-				uint32_t m;
-				if (cp < 0x80) {
-					u[0] = (uint8_t)cp;
-					m = 1;
-				} else if (cp < 0x800) {
-					u[0] = (uint8_t)(0xC0 | cp >> 6);
-					u[1] = (uint8_t)(0x80 | (cp & 0x3F));
-					m = 2;
-				} else if (cp < 0x10000) {
-					u[0] = (uint8_t)(0xE0 | cp >> 12);
-					u[1] = (uint8_t)(0x80 | (cp >> 6 & 0x3F));
-					u[2] = (uint8_t)(0x80 | (cp & 0x3F));
-					m = 3;
-				} else {
-					u[0] = (uint8_t)(0xF0 | cp >> 18);
-					u[1] = (uint8_t)(0x80 | (cp >> 12 & 0x3F));
-					u[2] = (uint8_t)(0x80 | (cp >> 6 & 0x3F));
-					u[3] = (uint8_t)(0x80 | (cp & 0x3F));
-					m = 4;
-				}
-				for (uint32_t i = 0; i < m; i++, n++)
-					if (n < cap)
-						out[n] = u[i];
-				continue;
-			}
-			default: c = (uint8_t)k; break;
-			}
-		}
-		if (n < cap)
-			out[n] = (uint8_t)c;
-		n++;
-	}
-	return n;
-}
-
 static struct cval *text_cval(struct lower *L, struct node *x, uint32_t *len)
 {
 	const struct source_file *f = diag_file(x->sp.file);
 	uint32_t cap = x->sp.end - x->sp.start + 1;
 	uint8_t *buf = arena_alloc(&L->ir->a, cap);
 	(void)f;
-	uint32_t n = unescape(x, buf, cap);
+	uint32_t n = lex_unescape(x->sp, buf, cap);
 	struct cval *v = cv_agg(L, CV_ARRAY, t_array(t_u8, ARR_FIXED, n, NULL), n);
 	v->flags = CVF_TEXT;
 	for (uint32_t i = 0; i < n; i++) {
@@ -1350,7 +1283,7 @@ static int literal_int(struct node *x, int64_t *v)
 	}
 	if (x->kind == N_BYTE) {
 		uint8_t b[4];
-		*v = unescape(x, b, 4) ? b[0] : 0;
+		*v = lex_unescape(x->sp, b, 4) ? b[0] : 0;
 		return 1;
 	}
 	if (x->kind == N_UNARY && x->op == TOK_MINUS && literal_int(x->a, v)) {
@@ -1391,6 +1324,8 @@ static struct cval *fold(struct lower *L, struct node *x, struct type *t)
 {
 	x = unparen(x);
 	int64_t iv;
+	if (x->val)   /* computed by the comptime pass (static_sites) */
+		return x->val;
 	switch (x->kind) {
 	case N_UNDEFINED:
 		return NULL;
@@ -1584,8 +1519,9 @@ static struct cval *fold(struct lower *L, struct node *x, struct type *t)
 	default:
 		break;
 	}
-	unsupported(L, x->sp, "this static initialiser (only constant expressions are; compute it "
-		    "with comptime)");
+	error_at(x->sp, "a static's first value is known at compile time, and this is not: a static "
+		 "cannot start as another static, or as a reference to one; set it at the start of main");
+	stop(L);
 	return NULL;
 }
 
@@ -3732,9 +3668,7 @@ static void ds_init(struct lower *L, uint32_t h, int k, uint32_t max, struct nod
 		return;
 	}
 	if (init->kind == N_ARRAY_REPEAT) {
-		struct type *et = rty(L, h)->a->a;
-		if (!ir_is_scalar(norm(et)))
-			unsupported(L, sp, "[v; N] of an aggregate as a growing array's initial value");
+		/* ds_push constructs aggregates directly in each new slot. */
 		struct val cnt = rv(L, init->b, t_usize);
 		uint32_t i = new_reg(L, t_usize, NULL);
 		copy_to(L, i, vimm(0, t_usize), sp);
@@ -7873,6 +7807,11 @@ static struct val call(struct lower *L, struct node *x, struct dest *d, int mode
 			return call_fn_value(L, x, b, d);
 		}
 	}
+	if (callee->kind == N_TRAILING && callee->op == TOK_KW_FN && mode == M_CALL) {
+		/* (fn(x: T) -> R { … })(v): a fn literal called where it is written */
+		struct binding b = {.kind = B_BLOCK, .tb = callee, .tbf = L->fr, .tbl = L->fr->loop};
+		return call_fn_value(L, x, &b, d);
+	}
 	unsupported(L, sp, "this call (only named functions and fn parameters bound at compile "
 		    "time can be called)");
 	return vnone();
@@ -7902,7 +7841,7 @@ static struct val ex1(struct lower *L, struct node *x, struct dest *d)
 			unsupported(L, x->sp, "this integer literal");
 		if (t->kind == TY_INT && (t->flags & INT_FIXED))
 			return deliver(L, vimm(fixed_raw(t, (int64_t)u), t), d, x->sp);
-		return deliver(L, vimm((int64_t)u, t), d, x->sp);
+		return deliver(L, vimm(be_swap(t, (int64_t)u), t), d, x->sp);
 	}
 	case N_BYTE:
 		literal_int(x, &v);
@@ -8175,10 +8114,9 @@ static void pat_string(struct lower *L, struct node *p, struct val v, struct typ
 		       uint32_t fail)
 {
 	span sp = p->sp;
-	uint8_t buf[256];
-	uint32_t n = unescape(p, buf, sizeof buf);
-	if (n > sizeof buf)
-		unsupported(L, sp, "a string pattern longer than 256 bytes");
+	uint32_t n = lex_unescape(p->sp, NULL, 0);
+	uint8_t *buf = arena_alloc(&L->ir->a, n + 1);
+	lex_unescape(p->sp, buf, n);
 	struct type *at;
 	uint32_t a = addr_of(L, v, &at, sp);
 	(void)t;
@@ -9166,6 +9104,8 @@ static void binding_stmt(struct lower *L, struct node *x)
 	if (tuple_parts(L, p, x->c, sp))
 		return;
 	struct node *init = unparen(x->c);
+	if (p->kind == N_IDENT && p->name == L->underscore && init && nty(L, init)->kind == TY_FN)
+		return;  /* let _ = f: nothing to compute */
 	if (is_binding_ident(p)) {
 		struct decl *d = real(p->decl);
 		if (growing(d->ty)) {  /* a growing array (docs/stacks.md §7) */
@@ -9208,7 +9148,7 @@ static void binding_stmt(struct lower *L, struct node *x)
 			uint32_t n = init->n;
 			if (init->kind != N_ARRAY) {
 				uint8_t buf[1];
-				n = unescape(init, buf, 0);
+				n = lex_unescape(init->sp, buf, 0);
 			}
 			t = t_array(t->a, ARR_FIXED, n, NULL);
 		}
@@ -9414,8 +9354,15 @@ static void assign(struct lower *L, struct node *x)
 		pl_write(L, &P, r, sp);
 		return;
 	}
-	/* r = v for r: &mut T stores through r when v is a T. */
-	if (is_ref(ta) && tb->kind != TY_REF && tb->kind != TY_NEVER) {
+	if (assigns_through(ta, tb) && tb->kind == TY_REF) {   /* a &U into a &mut &U */
+		struct val r = coerce(L, pl_read(L, &P, sp), P.ty ? P.ty : ta, sp);
+		struct type *tg = rty(L, r.reg)->a;
+		struct val v = rv(L, x->b, tg);
+		root_check(L, x, r.reg, tg, sp);
+		store(L, r.reg, v, sp);
+		return;
+	}
+	if (assigns_through(ta, tb)) {
 		struct type *tg;
 		uint32_t a = addr_of(L, pl_read(L, &P, sp), &tg, sp);
 		root_check(L, x, a, tg, sp);

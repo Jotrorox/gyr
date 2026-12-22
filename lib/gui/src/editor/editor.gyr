@@ -59,6 +59,7 @@ use gfx.grapheme
 use gui
 use gui.input as gin
 use gui.layout
+use gui.anim
 use gui.layout.Kind
 use gui.state
 use win
@@ -140,6 +141,7 @@ pub struct State {
     pub anchor: usize,
     pub scroll_x: f32,      // the view, in pixels
     pub scroll_y: f32,
+    wheel_left: [f32; 2],
     pub lines: u32,         // the text's lines, as counted when it was `counted` long
     pub counted: u32,
     pub top: u32,           // the byte offset of the first line in view
@@ -180,6 +182,7 @@ pub const EMPTY: State = State {
     anchor: 0,
     scroll_x: 0.0,
     scroll_y: 0.0,
+    wheel_left: [0.0, 0.0],
     lines: 1,
     counted: 0,
     top: 0,
@@ -236,6 +239,7 @@ pub fn reset(st: &mut State, text: &[u8]) {
     st.anchor = text.len()
     st.scroll_x = 0.0
     st.scroll_y = 0.0
+    st.wheel_left = [0.0, 0.0]
     st.top = 0
     st.top_line = 0
     st.top_row = 0
@@ -256,6 +260,7 @@ pub fn copy_state(dst: &mut State, src: &State) {
     dst.anchor = src.anchor
     dst.scroll_x = src.scroll_x
     dst.scroll_y = src.scroll_y
+    dst.wheel_left = [0.0, 0.0]
     dst.lines = src.lines
     dst.counted = src.counted
     dst.top = src.top
@@ -1999,7 +2004,7 @@ pub const FOLD_SCAN_MAX: usize = 64 * 1024
 
 // The indentation of the line [ls, le) in columns (a tab to the next
 // stop of `tab`), and whether the line is blank.
-fn indent_of(t: &[u8], ls: usize, le: usize, tab: u32) -> (u32, bool) {
+pub fn indent_of(t: &[u8], ls: usize, le: usize, tab: u32) -> (u32, bool) {
     var c: u32 = 0
     var i = ls
     while i < le && (t[i] == b' ' || t[i] == b'\t' || t[i] == b'\r') {
@@ -3497,12 +3502,30 @@ pub fn pointer_input(ui: &mut gui.Ui, id: u32, t: &[u8], st: &mut State) {
 }
 
 fn pointer_events(ui: &mut gui.Ui, i: usize, id: u32, t: &[u8], st: &mut State) {
-    // the mouse, and the wheel when no scroll area above took it
-    if inside(&ui.tree.nodes[i].clip, ui.inp.x, ui.inp.y) {
-        if !ui.inp.wheel_taken && (ui.inp.wheel_x != 0.0 || ui.inp.wheel_y != 0.0) {
+    // A trackpad delivers its own pixel deltas, including momentum. Ease
+    // discrete wheel steps by carrying only the distance still to travel.
+    if ui.inp.pressed || ui.inp.ops_len != 0 {
+        st.wheel_left = [0.0, 0.0]
+    }
+    if inside(&ui.tree.nodes[i].clip, ui.inp.x, ui.inp.y) && !ui.inp.wheel_taken && (ui.inp.wheel_x != 0.0 || ui.inp.wheel_y != 0.0) {
+        if ui.inp.precise_scroll || ui.tree.nodes[i].flags & layout.CODE == 0 {
+            st.wheel_left = [0.0, 0.0]
             wheel(ui, i, t, st, ui.inp.wheel_x, ui.inp.wheel_y)
-            ui.inp.wheel_taken = true
+        } else {
+            st.wheel_left[0] += ui.inp.wheel_x
+            st.wheel_left[1] += ui.inp.wheel_y
         }
+        ui.inp.wheel_taken = true
+    }
+    let dx = st.wheel_left[0]
+    let dy = st.wheel_left[1]
+    if dx != 0.0 || dy != 0.0 {
+        for axis in 0..2 {
+            let left = anim.step(st.wheel_left[axis], 0.0, 32.0, ui.dt.min(0.016))
+            st.wheel_left[axis] = if left.abs() < 0.25 { 0.0 } else { left }
+        }
+        ui.wheel_id = id
+        wheel(ui, i, t, st, dx - st.wheel_left[0], dy - st.wheel_left[1])
     }
     // the press that landed on the editor, or the drag that began on it
     if (ui.inp.pressed && ui.inp.pressed_id == id) || (ui.active == id && ui.inp.down) {

@@ -49,6 +49,7 @@ const MENU_NONE: u8 = 0
 const MENU_LANG: u8 = 1
 const MENU_THEME: u8 = 2
 const MENU_TAB: u8 = 3
+const MENU_CLANGD: u8 = 4
 
 // Deferred document/tab actions triggered by clicks inside `frame` and
 // executed immediately after `frame` returns in `main`.
@@ -122,6 +123,9 @@ struct App {
     disk_mtime: u64,         // (to see whether something else changed it on disk)
     disk_size: u64,
     active_tab: usize,       // index of active tab in tab_items
+    shown_tab: u32,
+    strip_width: f32,
+    shown_tab_width: f32,
     next_untitled: u32,      // counter for untitled tab labels
     auto_close: bool,        // auto-close (), [], {}, "", '' pairs
     line_numbers: bool,      // show line numbers in editor gutter (opts.gutter)
@@ -160,6 +164,7 @@ struct App {
     focus_field: bool,       // give the bar's field the focus in the next frame
     focus_replace: bool,     // give the replace field the focus in the next frame
     select_field: bool,      // select all text in the bar's field when focusing it
+    clangd: ClangdSetup,
     popup_menu: u8,          // MENU_* above the status bar
     lang_x: f32,             // last frame's status bar button positions
     lang_y: f32,
@@ -203,6 +208,8 @@ struct App {
     pending_action: u8,      // ACT_* clicked in the frame, run right after
     pending_idx: usize,      // target index for pending_action
     recent: [u32; ..8],      // folder entries opened last, the last first
+    motion: Motion,
+    crumbs: [(u32, Crumb); ..32],
     hover: u32,              // what the mouse was over in the last frame
     lsp: &mut lsp.Client,    // the language server of the file (src/lsp): main's
     sticky: bool,
@@ -281,6 +288,9 @@ fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results, gr: &mut
         disk_mtime: 0,
         disk_size: 0,
         active_tab: 0,
+        shown_tab: 0,
+        strip_width: 0.0,
+        shown_tab_width: 0.0,
         next_untitled: 2,
         auto_close: true,
         line_numbers: true,
@@ -319,6 +329,7 @@ fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results, gr: &mut
         focus_field: false,
         focus_replace: false,
         select_field: false,
+        clangd: clangd_setup(),
         popup_menu: MENU_NONE,
         lang_x: 0.0,
         lang_y: 0.0,
@@ -362,6 +373,8 @@ fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results, gr: &mut
         pending_action: ACT_NONE,
         pending_idx: 0,
         recent: [],
+        motion: STILL,
+        crumbs: [],
         hover: 0,
         lsp: lc,
         sticky: true,

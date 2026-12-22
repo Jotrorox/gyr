@@ -1,0 +1,64 @@
+use exec.event
+use hal.timer
+use os.clock
+use gui
+use gui.{anim, editor}
+
+struct Motion {
+    blink_at: u64,
+    dim: bool,
+    pane: u32,
+    tab: usize,
+    at: usize,
+    lift: f32,
+}
+
+const STILL: Motion = Motion { blink_at: 0, dim: false, pane: 0, tab: 0, at: 0, lift: 0.0 }
+
+// Keep the deadline across file watcher and language server wakeups.
+async fn blink_wakeup(at: u64) {
+    if at == 0 { loop { await event.pending() } }
+    let now = clock.monotonic_ns()
+    if now < at { await timer.after((at - now).ns()) }
+}
+
+fn blink_step(m: &mut Motion, now: u64, enabled: bool, reset: bool) {
+    if !enabled {
+        m.blink_at = 0
+        m.dim = false
+    } else if reset || m.blink_at == 0 {
+        m.dim = false
+        m.blink_at = now + 600_000_000
+    } else if now >= m.blink_at {
+        m.dim = !m.dim
+        m.blink_at = now + 560_000_000
+    }
+}
+
+fn animate_caret(ui: &mut gui.Ui, app: &mut App, id: u32, text: &[u8], st: &editor.State, input: bool) {
+    let (x, y, h) = offset_xy(ui, id, text, st, st.caret)
+    let dx = app.caret_x - x
+    let dy = app.caret_y - y
+    let m = &mut app.motion
+    let same = id == m.pane && app.active_tab == m.tab && app.caret_h == h
+    let single = ui.inp.focused && gui.focused(ui, id) && st.anchor == st.caret && st.extras == 0 && !ui.inp.down && !ui.inp.preedit_on
+    blink_step(m, ui.last_ns, single, !same || input || m.at != st.caret)
+    let dt = ui.dt.min(0.016)
+    // Scrolling and large jumps reposition the caret immediately.
+    let moved = dx != 0.0 || dy != 0.0
+    let small_step = st.caret != m.at && dx.abs() <= h * 2.0 && dy.abs() <= h
+    if !single || !same || (moved && !small_step) {
+        ui.caret_offset = [0.0, 0.0]
+    } else {
+        ui.caret_offset[0] = anim.step(ui.caret_offset[0] + dx, 0.0, 52.0, dt)
+        ui.caret_offset[1] = anim.step(ui.caret_offset[1] + dy, 0.0, 52.0, dt)
+    }
+    let alpha: f32 = if m.dim { 0.12 } else { 1.0 }
+    ui.caret_alpha = if input || !single { 1.0 } else { anim.step(ui.caret_alpha, alpha, 36.0, dt) }
+    if ui.caret_alpha != alpha || ui.caret_offset[0] != 0.0 || ui.caret_offset[1] != 0.0 {
+        ui.animating = true
+    }
+    m.pane = if single { id } else { 0 }
+    m.at = st.caret
+    m.tab = app.active_tab
+}

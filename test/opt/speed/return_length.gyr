@@ -1,0 +1,16 @@
+// gyr: ir --verify --after speed
+// Each call writes the length into the caller's return slot. Reading it
+// before the loop would use uninitialized storage for every iteration.
+#[noinline]
+fn make(n: u32) -> [u32; ..8] {
+    var xs: [u32; ..8] = []
+    for i in 0..n { let _ = xs.push(i) }
+    xs
+}
+
+fn main() {
+    for n in 0..5 {
+        let xs = make(n)
+        assert(xs.len() == n as usize)
+    }
+}

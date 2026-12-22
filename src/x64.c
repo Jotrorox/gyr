@@ -1983,6 +1983,8 @@ struct a64_image *x64_build(struct ir_program *ir, const struct host_manifest *h
 		}
 	}
 
+	/* All externs are known before any thread-local access is selected. */
+	C.pthreads = C.nthreads && C.nimports && !x64_win(&C);
 	place_statics(&C);
 	if (C.nthreads)
 		x64_thread_descs(&C);

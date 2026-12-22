@@ -1,7 +1,7 @@
 use os.clock
 use gfx
 use gui
-use gui.{draw, editor, layout}
+use gui.{draw, editor, layout, theme}
 use commands.{cmd_id, M_NEW, M_REVERT}
 use files.Node
 use git
@@ -13,8 +13,7 @@ fn frame_nav_answers(
     ui: &mut gui.Ui,
     app: &mut App,
     nodes: &mut [Node],
-    tab_rows: &[(usize, u32, u32); ..16],
-    btn_new_tab: u32,
+    bar: &TabBar,
     tree_rows: &[(usize, u32, bool); ..160],
     quick_rows: &[(usize, u32); ..12],
     recent_rows: &[(usize, u32); ..12],
@@ -22,9 +21,8 @@ fn frame_nav_answers(
 ) -> bool {
     var again = false
     var closed_a_tab = false
-    for row in tab_rows {
-        let (idx, _, cid) = row
-        if gui.clicked(ui, cid) {
+    for idx in 0..bar.rows.len() {
+        if gui.clicked(ui, bar.rows[idx].close) {
             app.pending_action = ACT_CLOSE_TAB
             app.pending_idx = idx
             closed_a_tab = true
@@ -32,15 +30,20 @@ fn frame_nav_answers(
             break
         }
     }
+    if gui.drop_accepted(ui) && gui.drop_target(ui) == bar.strip && gui.drop_payload(ui) > 0 {
+        let (slot, _) = tab_boundary(ui, bar, ui.inp.release_x)
+        app.dragged_tab = gui.drop_payload(ui) as usize - 1
+        app.pending_idx = tab_destination(app.dragged_tab, slot)
+        if app.pending_idx != app.dragged_tab {
+            app.pending_action = ACT_REORDER
+        } else {
+            app.pending_action = ACT_PIN
+        }
+        return true
+    }
     if !closed_a_tab {
-        for row in tab_rows {
-            let (idx, tid, _) = row
-            if gui.drop_accepted(ui) && gui.drop_target(ui) == tid && gui.drop_payload(ui) > 0 {
-                app.pending_action = ACT_REORDER
-                app.dragged_tab = gui.drop_payload(ui) as usize - 1
-                app.pending_idx = idx
-                return true
-            }
+        for idx in 0..bar.rows.len() {
+            let tid = bar.rows[idx].id
             if gui.clicked(ui, tid) {
                 app.pending_action = if ui.inp.clicks >= 2 { ACT_PIN } else { ACT_SWITCH_TAB }
                 app.pending_idx = idx
@@ -49,7 +52,7 @@ fn frame_nav_answers(
             }
         }
     }
-    if btn_new_tab != 0 && gui.clicked(ui, btn_new_tab) {
+    if bar.add != 0 && gui.clicked(ui, bar.add) {
         app.pending_cmd = M_NEW
         again = true
     }
@@ -105,7 +108,7 @@ struct WorkspaceIds {
     ed: u32,
     ed2: u32,
     side_sc: u32,
-    btn_new_tab: u32,
+    bar: TabBar,
     pbtns: PanelBtns,
 }
 
@@ -120,14 +123,13 @@ fn declare_center(
     st2: &mut editor.State,
     panel_rows: &mut [(usize, u32); ..64],
 ) -> (u32, u32, PanelBtns) {
-    if app.split_view && app.active_pane == 1 {
-        declare_breadcrumbs(ui, app, text, st2)
-    } else {
-        declare_breadcrumbs(ui, app, text, st)
+    let focused = if app.split_view && app.active_pane == 1 { st2 } else { st }
+    if !app.split_view || app.active_tab == app.other_tab {
+        declare_breadcrumbs(ui, &mut app.crumbs, app, &app.path, true, text, focused)
     }
     if app.panel == PANEL_NONE {
         app.term_id = 0
-        let (e1, e2) = declare_editors(ui, app, docs)
+        let (e1, e2) = declare_editors(ui, app, docs, text, focused)
         return (e1, e2, empty_panel_btns())
     }
     let sp = gui.split(ui, &layout.col(0.0).grow())
@@ -136,7 +138,7 @@ fn declare_center(
         app.panel_split_set = true
     }
     let top = gui.fill_col(ui, 0.0)
-    let (e1, e2) = declare_editors(ui, app, docs)
+    let (e1, e2) = declare_editors(ui, app, docs, text, focused)
     gui.end_of(ui, top)
     let bottom = gui.fill_col(ui, 0.0)
     gui.push_id(ui, 7)
@@ -158,42 +160,37 @@ fn declare_workspace(
     st: &mut editor.State,
     st2: &mut editor.State,
     tree_rows: &mut [(usize, u32, bool); ..160],
-    tab_rows: &mut [(usize, u32, u32); ..16],
     panel_rows: &mut [(usize, u32); ..64],
 ) -> WorkspaceIds {
     let scale = h.scale
-    var pbtns = empty_panel_btns()
-    var ed: u32 = 0
-    var ed2: u32 = 0
     var side_sc: u32 = 0
-    var btn_new_tab: u32 = 0
+    var sp: u32 = 0
     if app.sidebar && app.root.len() > 0 {
-        let sp = gui.split(ui, &layout.row(0.0).grow())
+        sp = gui.split(ui, &layout.row(0.0).grow())
         if !app.split_set {
             let share = (240.0 * scale / h.width.max(1.0)).max(0.14).min(0.40)
             gui.set_value(ui, sp, share)
             app.split_set = true
         }
         side_sc = declare_sidebar(ui, h, app, nodes, names, tree_rows)
-
-        let right = gui.fill_col(ui, 0.0)
-        btn_new_tab = declare_tab_bar(ui, h, app, docs, tab_rows)
-        let (e1, e2, pb) = declare_center(ui, docs, h, app, text, st, st2, panel_rows)
-        pbtns = pb
-        ed = e1
-        ed2 = e2
-        gui.end_of(ui, right)
-        gui.end_of(ui, sp)
-    } else {
-        let right = gui.fill_col(ui, 0.0)
-        btn_new_tab = declare_tab_bar(ui, h, app, docs, tab_rows)
-        let (e1, e2, pb) = declare_center(ui, docs, h, app, text, st, st2, panel_rows)
-        pbtns = pb
-        ed = e1
-        ed2 = e2
-        gui.end_of(ui, right)
     }
-    WorkspaceIds { ed: ed, ed2: ed2, side_sc: side_sc, btn_new_tab: btn_new_tab, pbtns: pbtns }
+
+    var right_s = layout.col(0.0).grow()
+    let inset = ui.theme.pad
+    right_s.pad = [if sp == 0 { inset } else { 0.0 }, 0.0, inset, 0.0]
+    right_s.clip = true
+    let right = gui.open(ui, &right_s)
+    let bar = declare_tab_bar(ui, h, app, docs)
+    var body_s = layout.col(0.0).grow()
+    body_s.bg = theme.bg(&ui.theme)
+    body_s.radius = inset
+    body_s.clip = true
+    let body = gui.open(ui, &body_s)
+    let (ed, ed2, pbtns) = declare_center(ui, docs, h, app, text, st, st2, panel_rows)
+    gui.end_of(ui, body)
+    gui.end_of(ui, right)
+    if sp != 0 { gui.end_of(ui, sp) }
+    WorkspaceIds { ed: ed, ed2: ed2, side_sc: side_sc, bar: bar, pbtns: pbtns }
 }
 
 struct OverlayIds {
@@ -240,7 +237,9 @@ fn declare_overlays(
     } else if app.bar == BAR_FILE_NAME {
         close = declare_file_name_overlay(ui, h, app)
     }
-    let popup_ov = if app.popup_menu == MENU_LANG {
+    let popup_ov = if app.popup_menu == MENU_CLANGD {
+        declare_clangd_menu(ui, h, app, popup_rows)
+    } else if app.popup_menu == MENU_LANG {
         declare_lang_menu(ui, h, app, popup_rows)
     } else if app.popup_menu == MENU_THEME {
         declare_theme_menu(ui, h, app, popup_rows)
@@ -285,6 +284,7 @@ fn frame_interact_and_draw(
     }
 
     gui.arrange(ui)
+    reveal_tab(ui, app, &ws.bar)
     // Consume terminal keyboard input (including Tab and Escape) before
     // gui.interact_begin so lib/gui's Tab focus traversal does not unfocus it.
     if !ui.inp.pressed {
@@ -316,6 +316,8 @@ fn frame_interact_and_draw(
     let ed2 = ws.ed2
     term_mouse_and_resize(ui, app)
     term_keys(ui, app)
+    let before = st.gen
+    let before2 = st2.gen
     gui.editor_input(ui, ed, text, st)
     if separate {
         let parked = tabs.text_of(&docs.tabs, &tab_store[0..tab_store.len()], app.other_tab)
@@ -328,6 +330,7 @@ fn frame_interact_and_draw(
     if app.panel == PANEL_GYR {
         gui.editor_input(ui, app.tool_ed, &mut app.tools.output, app.tool_state)
     }
+    let input = ui.inp.pressed || ui.inp.ops_len != 0
     gui.interact_end(ui)
 
     let foc = gui.focus(ui)
@@ -347,22 +350,44 @@ fn frame_interact_and_draw(
         app.focus_term = false
     }
 
+    let second = !separate && ed2 != 0 && app.active_pane == 1
+    animate_caret(ui, app, if second { ed2 } else { ed }, text, if second { st2 } else { st }, input)
+    // A single edit has a known first affected line. For grouped changes
+    // and document switches, prepare will invalidate the whole cache.
+    let changed = gui.changed(ui, ed)
+    let changed2 = ed2 != 0 && gui.changed(ui, ed2)
+    if changed || changed2 {
+        app.text_gen += 1
+        let single = if changed { st.gen == before +% 1 } else { st2.gen == before2 +% 1 }
+        if app.lang == syntax.C && single && !(changed && changed2) {
+            let state = if changed { st } else { st2 }
+            let at = state.edit_lo.min(text.len())
+            let (line, _) = editor.line_of(text, state, at)
+            syntax.edited(docs.comments, app.text_gen, line, editor.line_start(text, at))
+        }
+    }
+    syntax.prepare(docs.comments, 0, app.text_gen)
     git.diff_active(app.git, text, app.text_gen)
     draw.render_main(ui, r)
+    draw_tab_dots(ui, r, &ws.bar)
+    draw_tab_drag(ui, r, app, docs, &ws.bar)
     let pal = palette(app.theme_id)
     let q = if app.bar == BAR_FIND { &app.query[0..app.query.len()] } else { &app.query[0..0] }
-    draw_editor_pane(ui, r, app, ed, text, st, &pal, q)
+    draw_buffer(ui, r, app, ed, text, st, &pal, q, app.lang, true, docs.comments)
+    if text.len() == 0 && app.path.len() == 0 { draw_shortcuts(ui, r, ed) }
     draw_gutter_marks(ui, r, app, ed, text, st)
     draw_diagnostics(ui, r, app, ed, text, st)
     if separate {
         let parked = tabs.text_of(&docs.tabs, &tab_store[0..tab_store.len()], app.other_tab)
-        draw_parked(ui, r, ed2, docs.tabs.items[app.other_tab].lang, parked, &docs.st[app.other_tab], &pal)
+        let tab = &docs.tabs.items[app.other_tab]
+        syntax.prepare(docs.parked_comments, tab.untitled_id, tab.revision)
+        draw_buffer(ui, r, app, ed2, parked, &docs.st[app.other_tab], &pal, "", tab.lang, false, docs.parked_comments)
         if docs.tabs.items[app.other_tab].lang == syntax.GYR {
             // A click promotes the pane before drawing, so it is handled below.
             let _ = draw_tests(ui, r, ed2, parked, &docs.st[app.other_tab])
         }
     } else if ed2 != 0 {
-        draw_editor_pane(ui, r, app, ed2, text, st2, &pal, q)
+        draw_buffer(ui, r, app, ed2, text, st2, &pal, q, app.lang, true, docs.comments)
         draw_gutter_marks(ui, r, app, ed2, text, st2)
         draw_diagnostics(ui, r, app, ed2, text, st2)
     }
@@ -396,7 +421,6 @@ struct FrameOut {
     typed: u8,
     cmd_click: bool,
     tree_rows: [(usize, u32, bool); ..160],
-    tab_rows: [(usize, u32, u32); ..16],
     quick_rows: [(usize, u32); ..12],
     recent_rows: [(usize, u32); ..12],
     pal_rows: [(usize, u32); ..12],
@@ -424,11 +448,12 @@ fn frame_draw(
     apply_theme(ui, app, h.scale)
     draw.begin_fonts(ui, r, h, fonts)
     let page = gui.fill_col(ui, 0.0)
+    gui.with_bg(ui, tab_bar_bg(app.theme_id))
 
     var tree_rows: [(usize, u32, bool); ..160] = []
-    var tab_rows: [(usize, u32, u32); ..16] = []
     var panel_rows: [(usize, u32); ..64] = []
-    var ws = declare_workspace(ui, h, app, docs, nodes, names, text, st, st2, &mut tree_rows, &mut tab_rows, &mut panel_rows)
+    app.crumbs.clear()
+    var ws = declare_workspace(ui, h, app, docs, nodes, names, text, st, st2, &mut tree_rows, &mut panel_rows)
     let sbtns = declare_status_bar(ui, h, app, ws.ed, ws.ed2, text, st, st2)
     gui.end_of(ui, page)
 
@@ -456,7 +481,6 @@ fn frame_draw(
         typed: typed,
         cmd_click: cmd_click,
         tree_rows: tree_rows,
-        tab_rows: tab_rows,
         quick_rows: quick_rows,
         recent_rows: recent_rows,
         pal_rows: pal_rows,
@@ -506,7 +530,8 @@ fn frame_finish(
         app.tab_y = twy
     }
 
-    if frame_nav_answers(ui, app, nodes, &fr.tab_rows, fr.ws.btn_new_tab, &fr.tree_rows, &fr.quick_rows, &fr.recent_rows, &fr.pal_rows) {
+    if crumb_answers(ui, app, docs, text, st, st2) { again = true }
+    if frame_nav_answers(ui, app, nodes, &fr.ws.bar, &fr.tree_rows, &fr.quick_rows, &fr.recent_rows, &fr.pal_rows) {
         again = true
     }
     if status_menu_answers(ui, h, app, docs, &fr.sbtns, fr.ovs.popup_ov, &fr.popup_rows, fr.mouse_down) {
@@ -527,7 +552,6 @@ fn frame_finish(
             docs.tabs.items[app.active_tab].preview = false
             docs.tabs.items[app.active_tab].welcome = false
         }
-        app.text_gen += 1
         clamp_state(st, text)
         clamp_state(st2, text)
     }

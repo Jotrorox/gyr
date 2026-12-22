@@ -42,13 +42,14 @@ int opt_roots_may_alias(const struct opt_roots *R, uint32_t x, uint32_t y);
 
 /* May in change the length of the capacity array whose address register r
  * holds? (set_len through what may alias it; memcpy or fill into what may
- * alias it; a call or an intrinsic that is not pure, unless r's root is a
+ * alias it; a result written through an aliasing sret; otherwise a
+ * call or an intrinsic that is not pure, unless r's root is a
  * slot or fresh view that does not escape.) */
 int opt_len_kill(const struct opt_roots *R, const struct ir_insn *in, uint32_t r);
 
 /* Marks IRF_NOLENW on the functions whose calls change no length their
  * caller can see (opt = "speed" on a host, before opt_speed_run's passes);
- * a call of one is no length writer to opt_len_kill. */
+ * opt_len_kill still checks the call's result destination. */
 void opt_mark_nolenw(struct ir_program *ir);
 
 /* May in change some capacity array's length at all (the instructions

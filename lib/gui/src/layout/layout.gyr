@@ -103,17 +103,19 @@ pub const HIT: u16 = 1              // the mouse can be over it
 pub const FOCUS: u16 = 2            // Tab can bring the keyboard to it
 pub const DISABLED: u16 = 4         // drawn dimmed, and it answers nothing
 pub const READ_ONLY: u16 = 8        // an Editor: the caret moves, the text does not change
+pub const SINGLE_LINE: u16 = 8      // a Label: keep one line when given less than its text width
+pub const OBLIQUE: u16 = 16         // a Label: slant its text about the baseline
 pub const GUTTER: u16 = 16          // an Editor: line numbers
 pub const DRAG: u16 = 32            // a drag source: the mouse can carry it away
 pub const DROP: u16 = 64            // a drop target: a drag can end on it
 pub const SELECT: u16 = 128         // a Label: its text can be selected with the mouse and copied
 pub const AUTO_CLOSE: u16 = 256     // an Editor: auto-close brackets and quotes
-pub const BRANCH: u16 = 512         // a TreeRow: has children (shows disclosure chevron)
+pub const BRANCH: u16 = 512         // a TreeRow or Button: shows a disclosure chevron
 pub const CHECKED: u16 = 1024       // a MenuItem: shows a check mark
 pub const SUBMENU: u16 = 2048       // a MenuItem: opens a cascading submenu
 pub const EXPLICIT_OPEN: u16 = 4096 // a TreeRow: caller supplies its open state in `step`
 pub const WRAP: u16 = 8192          // an Editor: long lines wrap onto more rows
-pub const CODE: u16 = 32768         // an Editor: smart indentation and selected identifier occurrences
+pub const CODE: u16 = 32768         // an Editor: smart indentation, guides, smooth wheel and identifier occurrences
 pub const FOLDING: u16 = 16384      // an Editor: fold markers in the gutter
 
 // How a box is declared: its direction, its size on each axis, its padding
@@ -1081,6 +1083,9 @@ pub struct TextBox {
     pub dir: shape.Dir,
 }
 
+// Drawing and text selection must agree on line breaks.
+pub fn label_wraps(b: &Box) -> bool { b.wrap || (b.flags & SINGLE_LINE == 0 && b.want_w > b.w + 1.0) }
+
 // Box i's label as gui.draw lays it out: the TextBox, and its lines
 // appended to lines (the bytes of the label each holds, and its width).
 pub fn text_box(t: &Tree, i: u16, lines: &mut [text_layout.Line; >..]) -> TextBox {
@@ -1089,8 +1094,7 @@ pub fn text_box(t: &Tree, i: u16, lines: &mut [text_layout.Line; >..]) -> TextBo
     let size = b.font_size
     let lh = line_h(t, size)
     let inner_w = (b.w - b.pad[0] - b.pad[2]).max(1.0)
-    let wrapped = b.wrap || b.want_w > b.w + 1.0
-    if wrapped {
+    if label_wraps(b) {
         let _ = match (&t.font, &t.fallback) {
             (Some(f), Some(fb)) => text_layout.wrap_fb(f, fb, size, s, inner_w, lines),
             (Some(f), None) => text_layout.wrap(f, size, s, inner_w, lines),

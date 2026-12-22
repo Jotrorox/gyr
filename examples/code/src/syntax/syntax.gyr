@@ -1,14 +1,5 @@
-// syntax: the editor's highlighting, a line at a time. paint(lang, line,
-// kinds) sets kinds[i] for the code point that starts at line[i] to what
-// it is (a keyword, a string, a comment, ...), as gui.draw.editor_painted
-// asks of a painter: the draw calls it for the lines in view only, so a
-// frame costs what the view holds whatever the size of the file.
-//
-// A line is painted on its own, with no state carried from the line
-// before it. That is exact for Gyr, whose comments end with their line
-// and whose strings do not span lines; in C a block comment is painted
-// where it opens and closes on one line (a line inside a longer one is
-// painted as code).
+// Only visible lines need token colours. For C-family files, remember
+// which lines start inside a block comment, even across folds and scrolls.
 use fmt
 
 // What a byte is painted as: 0 is the editor's own text colour, the rest
@@ -22,7 +13,10 @@ pub const COMMENT: u8 = 5
 pub const CALL: u8 = 6       // a name followed by `(`
 pub const META: u8 = 7       // an attribute, a preprocessor line, a TOML table
 pub const CONSTANT: u8 = 8   // true, false, null, and NAMES_IN_CAPITALS
-pub const KINDS: usize = 8
+pub const PAREN: u8 = 9
+pub const SQUARE: u8 = 10
+pub const BRACE: u8 = 11
+pub const KINDS: usize = 11
 
 // The languages it knows, by the file's name (lang_of).
 pub const PLAIN_TEXT: u8 = 0
@@ -111,7 +105,7 @@ fn is_word_start(c: u8) -> bool { (c >= b'a' && c <= b'z') || is_upper(c) || c =
 fn is_word(c: u8) -> bool { is_word_start(c) || is_digit(c) }
 
 fn fill(k: &mut [u8], lo: usize, hi: usize, kind: u8) {
-    for i in lo..hi {
+    for i in lo..hi.min(k.len()) {
         k[i] = kind
     }
 }
@@ -256,47 +250,61 @@ fn number(s: &[u8], i: usize) -> usize {
 // Paints `s`, a line of `lang` without its newline, into `k` (as long as
 // s, all PLAIN).
 pub fn paint(lang: u8, s: &[u8], k: &mut [u8]) {
-    let n = s.len().min(k.len())
-    if lang == PLAIN_TEXT || n == 0 {
-        return
-    }
+    let _ = paint_line(lang, s, k, false)
+}
+
+// Return whether a block comment continues onto the next line. An empty
+// output slice scans only the constructs that affect that answer.
+fn paint_line(lang: u8, s: &[u8], k: &mut [u8], inside: bool) -> bool {
+    if lang == PLAIN_TEXT { return false }
+    let n = s.len()
+    var block = inside
     var i: usize = 0
-    // the line's first byte that is not a space
-    while i < n && (s[i] == b' ' || s[i] == b'\t') {
-        i += 1
-    }
-    if i < n && lang == C && s[i] == b'#' {
-        // a preprocessor line, up to a comment on it
-        var j = i
-        while j < n && !(s[j] == b'/' && j + 1 < n && (s[j + 1] == b'/' || s[j + 1] == b'*')) {
-            j += 1
-        }
-        fill(k, i, j, META)
-        i = j
-    } else if i < n && lang == HASH && s[i] == b'[' {
-        // a TOML table's header
-        var j = i
-        while j < n && s[j] != b'#' {
-            j += 1
-        }
-        fill(k, i, j, META)
-        i = j
-    }
+    var first = true
+    var directive = false
     while i < n {
         let c = s[i]
         let next = if i + 1 < n { s[i + 1] } else { 0 }
-        if (lang == HASH && c == b'#') || (lang != HASH && c == b'/' && next == b'/') {
-            fill(k, i, n, COMMENT)
-            return
-        }
-        if lang == C && c == b'/' && next == b'*' {
-            var j = i + 2
-            while j < n && !(s[j] == b'*' && j + 1 < n && s[j + 1] == b'/') {
+        if block || (lang == C && c == b'/' && next == b'*') {
+            var j = if block { i } else { i + 2 }
+            while j + 1 < n && !(s[j] == b'*' && s[j + 1] == b'/') {
                 j += 1
             }
-            let end = if j < n { j + 2 } else { n }
+            block = j + 1 >= n
+            let end = if block { n } else { j + 2 }
             fill(k, i, end, COMMENT)
             i = end
+            continue
+        }
+        if (lang == HASH && c == b'#') || (lang != HASH && c == b'/' && next == b'/') {
+            fill(k, i, n, COMMENT)
+            return false
+        }
+        if first && (c == b' ' || c == b'\t') {
+            i += 1
+            continue
+        }
+        if first && lang == HASH && c == b'[' {
+            // a TOML table's header
+            var j = i
+            while j < n && s[j] != b'#' {
+                j += 1
+            }
+            fill(k, i, j, META)
+            i = j
+            continue
+        }
+        if first && lang == C && c == b'#' { directive = true }
+        first = false
+        if c == b'"' || (c == b'\'' && lang != GYR) {
+            let end = quoted(s, i, c)
+            fill(k, i, end, if directive { META } else { STRING })
+            i = end
+            continue
+        }
+        if i >= k.len() || directive {
+            if i < k.len() { k[i] = META }
+            i += 1
             continue
         }
         if lang == GYR && c == b'#' && next == b'[' {
@@ -313,12 +321,6 @@ pub fn paint(lang: u8, s: &[u8], k: &mut [u8]) {
             }
             fill(k, i, j, META)
             i = j
-            continue
-        }
-        if c == b'"' || (c == b'\'' && lang != GYR) {
-            let end = quoted(s, i, c).min(n)
-            fill(k, i, end, STRING)
-            i = end
             continue
         }
         if lang == GYR && c == b'b' && (next == b'"' || next == b'\'') {
@@ -357,15 +359,95 @@ pub fn paint(lang: u8, s: &[u8], k: &mut [u8]) {
         }
         i += 1
     }
+    block
+}
+
+// Each entry is the state after one complete logical line. Extend only
+// as far as requested, including any skipped lines and unpainted tails.
+pub struct Comments {
+    id: u32,
+    revision: u32,
+    next: usize,
+    after: [bool; >..<],
+}
+
+pub fn comments() -> Comments {
+    Comments { id: 0, revision: 0, next: 0, after: [] }
+}
+
+pub fn prepare(c: &mut Comments, id: u32, revision: u32) {
+    if c.id != id || c.revision != revision {
+        c.id = id
+        c.revision = revision
+        c.next = 0
+        c.after.clear()
+    }
+}
+
+// A single edit leaves the lines above it intact. Only discard the
+// cached suffix, so typing near the end of a file stays local.
+pub fn edited(c: &mut Comments, revision: u32, line: u32, start: usize) {
+    if c.revision +% 1 != revision {
+        prepare(c, 0, revision)
+        return
+    }
+    c.revision = revision
+    if c.after.len() > line as usize {
+        while c.after.len() > line as usize { let _ = c.after.pop() }
+        c.next = start
+    }
+}
+
+pub fn paint_document(c: &mut Comments, lang: u8, text: &[u8], line: u32, s: &[u8], k: &mut [u8]) {
+    if lang != C {
+        paint_code(lang, &s[0..s.len().min(k.len())], k)
+        return
+    }
+    let target = line as usize
+    while c.after.len() < target && c.next < text.len() {
+        let start = c.next
+        while c.next < text.len() && text[c.next] != b'\n' { c.next += 1 }
+        let block = c.after.len() > 0 && c.after[c.after.len() - 1]
+        let after = paint_line(C, &text[start..c.next], &mut k[0..0], block)
+        c.after.push(after)
+        c.next += 1
+    }
+    let block = target > 0 && target <= c.after.len() && c.after[target - 1]
+    let after = paint_line(C, s, k, block)
+    if target == c.after.len() {
+        c.after.push(after)
+        c.next += s.len() + 1
+    }
+    brackets(s, k)
+}
+
+// Use the same ink for a delimiter and its mate across lines. The lexer
+// has already marked strings, comments and attributes.
+pub fn paint_code(lang: u8, s: &[u8], k: &mut [u8]) {
+    paint(lang, s, k)
+    if lang != PLAIN_TEXT { brackets(s, k) }
+}
+
+fn brackets(s: &[u8], k: &mut [u8]) {
+    for i in 0..s.len().min(k.len()) {
+        if k[i] == PLAIN {
+            k[i] = match s[i] {
+                b'(' | b')' => PAREN,
+                b'[' | b']' => SQUARE,
+                b'{' | b'}' => BRACE,
+                _ => PLAIN,
+            }
+        }
+    }
 }
 
 // The painters gui.draw.editor_painted takes, one for each language (a
 // painter is a plain function: it carries no language of its own).
-pub fn paint_gyr(s: &[u8], k: &mut [u8]) { paint(GYR, s, k) }
+pub fn paint_gyr(s: &[u8], k: &mut [u8]) { paint_code(GYR, s, k) }
 
-pub fn paint_c(s: &[u8], k: &mut [u8]) { paint(C, s, k) }
+pub fn paint_c(s: &[u8], k: &mut [u8]) { paint_code(C, s, k) }
 
-pub fn paint_hash(s: &[u8], k: &mut [u8]) { paint(HASH, s, k) }
+pub fn paint_hash(s: &[u8], k: &mut [u8]) { paint_code(HASH, s, k) }
 
 // ---- tests --------------------------------------------------------------------------
 
@@ -422,6 +504,61 @@ fn c_preprocessor() {
 }
 
 #[test]
+fn c_header_across_hidden_lines() {
+    var c = comments()
+    let text = "/* header */\n/**\n\n * this (2024)\n */ int f();\n#include \"main.h\""
+    // The first visible line is in the middle of the comment.
+    var body: [u8; 14] = [0; 14]
+    paint_document(&mut c, C, text, 3, " * this (2024)", &mut body)
+    for k in body { assert(k == COMMENT) }
+    var end: [u8; 12] = [0; 12]
+    paint_document(&mut c, C, text, 4, " */ int f();", &mut end)
+    assert(end[0] == COMMENT && end[2] == COMMENT && end[4] == TYPE)
+    assert(end[8] == CALL && end[9] == PAREN)
+    var inc: [u8; 17] = [0; 17]
+    paint_document(&mut c, C, text, 5, "#include \"main.h\"", &mut inc)
+    for k in inc { assert(k == META) }
+    // A second view can request earlier lines in the same revision.
+    var again: [u8; 14] = [0; 14]
+    paint_document(&mut c, C, text, 3, " * this (2024)", &mut again)
+    for k in again { assert(k == COMMENT) }
+}
+
+#[test]
+fn c_comment_delimiters_and_revisions() {
+    var c = comments()
+    var k: [u8; 3] = [0; 3]
+    prepare(&mut c, 1, 1)
+    let text = "#define OPEN \"/*\"\n\"\\\"/*\" // /*\nint"
+    paint_document(&mut c, C, text, 2, "int", &mut k)
+    assert(k[0] == TYPE)
+    prepare(&mut c, 1, 2)
+    // A delimiter past the painted prefix still affects following lines.
+    var prefix: [u8; 3] = [0; 3]
+    let edited = "int x; /*\n*/ /*\nint"
+    paint_document(&mut c, C, edited, 0, "int x; /*", &mut prefix)
+    assert(prefix[0] == TYPE)
+    paint_document(&mut c, C, edited, 2, "int", &mut k)
+    assert(k[0] == COMMENT)
+    prepare(&mut c, 2, 2)
+    paint_document(&mut c, C, "// /*\nint", 1, "int", &mut k)
+    assert(k[0] == TYPE)
+}
+
+#[test]
+fn c_edit_reuses_only_lines_before_the_change() {
+    var c = comments()
+    prepare(&mut c, 0, 1)
+    var k: [u8; 3] = [0; 3]
+    paint_document(&mut c, C, "/*\n*/\nint", 2, "int", &mut k)
+    assert(k[0] == TYPE)
+    edited(&mut c, 2, 1, 3)
+    assert(c.after.len() == 1 && c.next == 3)
+    paint_document(&mut c, C, "/*\n**\nint", 2, "int", &mut k)
+    assert(k[0] == COMMENT)
+}
+
+#[test]
 fn hash_lines() {
     expect(HASH, "[deps] # x", "7777777555")
     expect(HASH, "name = \"gui\" # y", "0000000333330555")
@@ -451,6 +588,11 @@ fn langs_by_name() {
 // prevents semantic analysis. Gyr's formatter places its closing brace
 // at column zero. Keep a bound on looking back in generated files.
 pub fn declaration(text: &[u8], at: usize) -> &[u8] {
+    let (a, b) = declaration_range(text, at)
+    &text[a..b]
+}
+
+pub fn declaration_range(text: &[u8], at: usize) -> (usize, usize) {
     var p = at.min(text.len())
     let bound = if p > 65536 { p - 65536 } else { 0 }
     loop {
@@ -480,7 +622,7 @@ pub fn declaration(text: &[u8], at: usize) -> &[u8] {
                     }
                     let word = &text[start..i]
                     if eq(word, "fn") || eq(word, "struct") || eq(word, "enum") || eq(word, "trait") || eq(word, "impl") {
-                        return &text[p..end]
+                        return (p, end)
                     }
                     if !eq(word, "pub") && !eq(word, "async") && !eq(word, "affine") && !eq(word, "extern") {
                         break
@@ -496,14 +638,24 @@ pub fn declaration(text: &[u8], at: usize) -> &[u8] {
         }
         p -= 1
     }
-    &text[0..0]
+    (0, 0)
 }
 
 #[test]
 fn sticky_declaration() {
     let source = "pub async fn add() {\n    sum()\n}\n\nfn next() {}"
+    let (a, b) = declaration_range(source, source.len())
+    assert(a == 34 && b == source.len())
     assert(eq(declaration(source, 25), "pub async fn add() {"))
     assert(eq(declaration(source, 33), ""))
     assert(eq(declaration(source, source.len()), "fn next() {}"))
     assert(eq(declaration("fn one() {}\n\n", 12), ""))
+}
+
+#[test]
+fn bracket_ink_respects_lexical_tokens() {
+    var kinds: [u8; 32] = [0; 32]
+    paint_gyr("([{}]) \"(\" // ]", &mut kinds)
+    assert(kinds[0] == 9 && kinds[5] == 9 && kinds[1] == 10 && kinds[4] == 10)
+    assert(kinds[2] == 11 && kinds[3] == 11 && kinds[8] == STRING && kinds[14] == COMMENT)
 }

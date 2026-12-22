@@ -1,0 +1,60 @@
+fn main() main {
+  slot $0 xs: [u32; ..8]
+bb0:
+  %0: usize = copy 0
+  %3: &mut ram [u32; ..8] = addr $0
+  br bb1
+bb1:
+  %1: bool = lt %0, 5
+  cbr %1, bb2, bb4
+bb2:
+  %4: u32 = cast %0
+  call @make(%4) -> [%3]
+  %5: usize = len %3
+  %6: bool = eq %5, %0
+  cbr %6, bb3, bb5
+bb3:
+  %0: usize = add %0, 1
+  %7: bool = lt %0, 5
+  cbr %7, bb2, bb4
+bb4:
+  ret
+bb5:
+  trap assert @14:9
+}
+
+fn make(%0 ret: &mut ram [u32; ..8] sret, %1 n: u32) -> [u32; ..8] {
+  var %5 i: u32
+  slot $0 xs: [u32; ..8]
+bb0:
+  %2: &mut ram [u32; ..8] = addr $0
+  set_len %2, 0
+  %3: u32 = copy 0
+  %11: usize = copy 0
+  %12: usize = len %2
+  %13: &mut ram [u32] = mkslice %2, 0, %12
+  br bb1
+bb1:
+  %4: bool = lt %3, %1
+  cbr %4, bb2, bb6
+bb2:
+  %8: bool = ge %11, 8
+  cbr %8, bb3, bb5
+bb3:
+  br bb4
+bb4:
+  %3: u32 = add %3, 1
+  %14: bool = lt %3, %1
+  cbr %14, bb2, bb6
+bb5:
+  %9: &mut ram u32 = elem %13, %11
+  store.ram %9, %3
+  %10: usize = add %11, 1
+  %11: usize = copy %10
+  br bb4
+bb6:
+  set_len %2, %11
+  memcpy.ram %0, %2 : [u32; ..8]
+  ret
+}
+--- exit 0

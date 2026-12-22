@@ -249,6 +249,11 @@ int is_or_else(const struct node *call);
 /* Is fn exported: pub extern "C" fn with a body (docs/export.md §1)? */
 int fn_is_c_export(const struct node *fn);
 
+/* r = v for a reference r of type t and a v of type v: 1 when it stores
+ * through r (v is the T of a &mut T, or the &U of a &mut &U), 0 when it
+ * rebinds r. */
+int assigns_through(const struct type *t, const struct type *v);
+
 /* Does t hold an affine value at any depth? */
 int type_is_affine(const struct type *t);
 

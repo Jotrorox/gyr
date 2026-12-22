@@ -1821,6 +1821,9 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
     var pressed_on: u32 = 0
     var press_node: usize = n
     if ui.inp.pressed {
+        // A fresh click can press and release in the very same frame.
+        // Only the release of the original drag should suppress a click.
+        ui.drag_moved = false
         let at = hit(ui, ui.inp.press_x, ui.inp.press_y)
         press_node = at
         if at < n {
@@ -1868,7 +1871,6 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
     ui.drop_payload = 0
     ui.drop_target = 0
     if ui.inp.pressed {
-        ui.drag_moved = false
         ui.drag_pending = 0
         if press_node < n {
             let b = &ui.tree.nodes[press_node]
@@ -2030,7 +2032,9 @@ fn interact_pre(ui: &mut gui.Ui) -> (usize, u32, bool) {
                         ui.st.entries[e].value -= delta
                         // the speed of the gesture: what the area coasts
                         // with once the wheel stops (interact_post)
-                        if ui.dt > 0.0 {
+                        if ui.inp.precise_scroll && ui.native_momentum {
+                            ui.st.entries[e].vel = 0.0
+                        } else if ui.dt > 0.0 {
                             ui.st.entries[e].vel = -delta / ui.dt
                         }
                         if ui.st.entries[e].run < 1000 {

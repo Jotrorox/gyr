@@ -26,6 +26,7 @@
 #include "ir.h"
 #include "lex.h"
 #include "calls.h"
+#include "values.h"
 #include "cores.h"
 #include "simd.h"
 #include "vectorize.h"
@@ -828,6 +829,43 @@ static int uses_part_hal(const struct program *p)
 	return 0;
 }
 
+/* An item only a part has: a register, a program block, an #[isr] of a vector
+ * rather than a host's signal. */
+static int names_part(const struct node *x)
+{
+	if (x->kind == N_REG || x->kind == N_PROGRAM)
+		return 1;
+	for (uint32_t i = 0; x->attrs && i < x->attrs->n; i++) {
+		const struct node *a = x->attrs->list[i];
+		if (a->name && !strcmp(a->name, "isr") &&
+		    !(a->n && a->list[0]->name && !strncmp(a->list[0]->name, "SIG", 3)))
+			return 1;
+	}
+	return 0;
+}
+
+/* Is this gyr check (or gyr lsp) of a program that gyr build FILE builds for
+ * the native host? Not when it prints a dump, whose layouts and manifests are
+ * those of no target, nor of a module without fn main or one that names a
+ * part's items, which wants a --target. */
+static int checks_program(const struct opts *o, const struct program *p)
+{
+	int entry = 0;
+	if (o->cmd != CMD_CHECK || o->layout || o->roots || o->comptime || o->pins || o->manifest ||
+	    o->logs || o->programs || o->shaders || o->cores || o->deps || !p->nmods)
+		return 0;
+	for (uint32_t f = 0; f < p->mods[0]->nfiles; f++) {
+		const struct node *root = p->mods[0]->files[f].root;
+		for (uint32_t k = 0; root && k < root->n; k++) {
+			const struct node *x = root->list[k];
+			if (names_part(x))
+				return 0;
+			entry |= x->kind == N_FN && x->name && x->c && !strcmp(x->name, "main");
+		}
+	}
+	return entry;
+}
+
 /* The front end, as gyr check runs it: loads the files named as the root
  * module plus every module they use (and with --target NAME the device
  * manifest hal.devices.NAME, or with --host NAME the host manifest
@@ -1159,12 +1197,13 @@ reload:;
 			target = toml_dev;
 		} else if (toml_host[0]) {
 			host = toml_host;
-		} else if (!o->fallback_target && ((o->cmd == CMD_BUILD && o->need_part) || o->emit_shaders) &&
+		} else if (!o->fallback_target && ((o->cmd == CMD_BUILD && o->need_part) || o->emit_shaders ||
+						   checks_program(o, p)) &&
 			   !has_device(p) && !has_host(p) && !uses_part_hal(p) &&
 			   host_native_name()) {
 			/* gyr build FILE that names no part or host and uses no part's
 			 * HAL: the machine gyr runs on, as gyr run FILE
-			 * (docs/toolchain.md) */
+			 * (docs/toolchain.md); gyr check FILE checks what that builds */
 			host = host_native_name();
 		} else {
 			target = o->fallback_target;
@@ -1393,6 +1432,7 @@ reload:;
 					ok = host_check(p, &ho) == 0 &&
 					     threads_check(p) == 0 &&   /* docs/threads.md §1 */
 					     simd_check(p) == 0 &&   /* docs/simd.md §8, §9 */
+					     values_check(p) == 0 &&
 					     calls_check(p) == 0 &&
 					     cabi_names(p) == 0 &&
 					     stacks_check(p) == 0;
@@ -1402,6 +1442,7 @@ reload:;
 					ok = manifest_check(p, &mo) == 0 && bench_on_part(p) == 0 &&
 					     simd_check(p) == 0 &&
 					     cores_check(p) == 0 &&
+					     values_check(p) == 0 &&
 					     calls_check(p) == 0 &&
 					     cabi_names(p) == 0 &&   /* docs/export.md §1 */
 					     cores_after(p, dump && o->cores, dout) == 0 &&
@@ -1472,8 +1513,8 @@ static void print_pins(const struct manifest *m)
 	}
 }
 
-/* gyr check: the front end, without generating code (--logs: and the log
- * table, docs/fmt.md §5). */
+/* gyr check: the front end and the lowering, without generating code
+ * (--logs: and the log table, docs/fmt.md §5). */
 int cmd_check(const struct opts *o)
 {
 	if (o->ninputs == 0) {
@@ -1483,6 +1524,7 @@ int cmd_check(const struct opts *o)
 	struct program p;
 	int rc;
 	if (front_end(o, &p, &rc, 1)) {
+		driver_check_lower(o, &p);
 		if (o->logs)
 			fmt_write(image_record(&p), stdout);
 		if (o->pins)
@@ -1531,7 +1573,7 @@ static struct ir_program *pipeline_one(const struct opts *o, struct program *p, 
 				       int verify, uint32_t core, uint32_t thread)
 {
 	struct ir_program *ir = ir_lower_start(p);
-	ir->log = o->verbose ? stderr : NULL;
+	ir->log = o->verbose && o->cmd != CMD_CHECK ? stderr : NULL;
 	ir->core = (uint8_t)core;
 	ir->thread = (uint8_t)thread;
 	/* Each program's executor (docs/cores.md §2): what the passes read of
@@ -1607,6 +1649,50 @@ static struct ir_program *pipeline(const struct opts *o, struct program *p, size
 			verify_stage(ir, "merge");
 	}
 	return ir;
+}
+
+static int want_verify(const struct opts *o);
+
+/* Does the program have an entry point the lowering starts from: fn main,
+ * or a library's exports? A module of tests or of functions alone has
+ * none: what reaches it is known only where it is used. */
+static int has_entry(const struct program *p)
+{
+	if (p->lib)
+		return 1;
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		if (strcmp(p->mods[i]->name, "main") != 0)
+			continue;
+		const struct decl *d = NULL;
+		for (uint32_t f = 0; !d && f < p->mods[i]->nfiles; f++) {
+			const struct node *root = p->mods[i]->files[f].root;
+			for (uint32_t k = 0; root && !d && k < root->n; k++)
+				if (root->list[k]->kind == N_FN && root->list[k]->name &&
+				    !strcmp(root->list[k]->name, "main"))
+					d = root->list[k]->decl;
+		}
+		return d != NULL;
+	}
+	return 0;
+}
+
+/* What only the lowering can refuse, for gyr check and gyr lsp: a generic
+ * function's instance, a reference's memory space on this part, two
+ * waiters of one event, the async states. The stages run on demand from
+ * the entry points, as in a build, and their IR is dropped. A program
+ * without a target or an entry point has the front end's rules only.
+ */
+void driver_check_lower(const struct opts *o, struct program *p)
+{
+	if (diag_error_count() || (!p->manifest && !p->host_mf) || !has_entry(p))
+		return;
+	/* Flatten changes the state machines and their limits. Use exactly
+	 * the build's pass order up to and including async. */
+	for (size_t i = 1; i < NSTAGES; i++)
+		if (ir_passes[i] == pass_async) {
+			ir_free(pipeline(o, p, i, want_verify(o)));
+			break;
+		}
 }
 
 static int want_verify(const struct opts *o)
@@ -2082,15 +2168,6 @@ static int host_backend_flags(const struct opts *o, struct program *p, struct ho
 			    "(Phase 4 task 69); --lib takes the AArch64 hosts (docs/toolchain.md)", hm->name);
 		return -1;
 	}
-	/* glibc's loader gives main's thread a TCB in tpidr_el0, where the
-	 * Linux thread runtime keeps a worker's block (docs/host.md §19.1) */
-	if (imp && p->nthreads && hm->os == HOST_OS_LINUX) {
-		error_at(p->threads[0]->nsp, "#[thread] on %s: the program imports %s, and the system "
-			 "loader that binds it owns the thread pointer the thread runtime keeps its blocks in "
-			 "(docs/targets.md)", hm->name,
-			 imp->decl && imp->decl->name ? imp->decl->name : imp->name);
-		return -1;
-	}
 	/* what only _start sets up has no place in a library (docs/export.md §11.3) */
 	if ((extra & HOST_OPT_LIB) && p->nthreads) {
 		error_at(p->threads[0]->nsp, "build --lib: a #[thread] fn's runtime is set up by an "
@@ -2340,11 +2417,157 @@ static int bundle_assets(const struct opts *o, const char *dir)
 	return rc;
 }
 
+/* ---- the image cache (docs/toolchain.md, "Incremental compilation cache") ---- */
+
+/* The key of the executable build_host() writes at path. The front end has
+ * run, so all it read is known, and what the passes and the backend make is
+ * a function of that and of the options: every file the source map holds
+ * (sources, headers, generated sources, each gyr.toml) by name and text,
+ * each module's name, the files read at compile time, the options that
+ * reach the image, and the name a Mach-O is signed with. The compiler's
+ * own identity is cache_key()'s. An option that comes to change an image
+ * belongs here (a GYR_DEBUG gyr checks each hit against a build). */
+static void image_key(const struct opts *o, struct program *p, const char *path, uint8_t key[SHA256_LEN])
+{
+	struct cache_buf w = {.a = &p->a};
+	struct sha256 s;
+	uint8_t text[SHA256_LEN];
+	sha256_init(&s);
+	uint32_t nfiles = diag_file_count();
+	cache_put_u(&w, nfiles);
+	for (uint32_t i = 0; i < nfiles; i++) {
+		const struct source_file *f = diag_file(i);
+		cache_put_str(&w, f->name);
+		cache_put_u(&w, f->len);
+		sha256_update(&s, f->text, f->len);
+	}
+	sha256_final(&s, text);
+	cache_put_bytes(&w, text, sizeof text);
+	cache_put_u(&w, p->nmods);
+	for (uint32_t i = 0; i < p->nmods; i++)
+		cache_put_str(&w, p->mods[i]->name);
+	cache_put_str(&w, p->lock_deps);
+	cache_put_bytes(&w, p->reads_sha, sizeof p->reads_sha);
+
+	const char *const names[] = {p->host_mf->name, p->family, p->gpu_backend, p->std, p->proj, p->root,
+				     o->target, o->host, o->wake, o->shader_engine,
+				     strrchr(path, '/') ? strrchr(path, '/') + 1 : path};
+	for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+		cache_put_str(&w, names[i]);
+	const int nums[] = {p->opt, p->exec_full, p->exec_levels, p->has_exec, p->check_roots, p->gpu_debug,
+			    o->exec, o->release, o->bundle, o->check_roots, o->no_root_check, o->gpu_debug,
+			    o->prof_gpu, o->statics, o->sim, o->strict_timing, o->strict_events, o->locked};
+	for (size_t i = 0; i < sizeof nums / sizeof *nums; i++)
+		cache_put_i(&w, nums[i]);
+	cache_key(p->cache, CACHE_KIND_IMAGE, w.b, w.n, key);
+}
+
+/* Why this build neither takes its image from the cache nor stores it, or
+ * NULL: it wants more of the backend than the image. */
+static const char *image_uncached(const struct opts *o, const struct program *p)
+{
+	if (o->asm_ || o->debug || o->printers || o->prof_image)
+		return "--asm, --debug or --prof";
+	if (o->verbose || o->verify)
+		return "the passes report what they do";
+	if (p->c && p->c->nfiles)
+		return "[c] links files";
+	return NULL;
+}
+
+/* An image under key: hb's bytes (in p's arena) and *kind, its line's
+ * words for it. CACHE_HIT, or what cache_lookup() said. */
+static enum cache_status image_load(struct program *p, const uint8_t key[SHA256_LEN],
+				    struct host_build *hb, const char **kind)
+{
+	const uint8_t *b;
+	size_t n;
+	enum cache_status st = cache_lookup(p->cache, &p->a, CACHE_KIND_IMAGE, key, &b, &n);
+	if (st != CACHE_HIT)
+		return st;
+	struct cache_rd r = {.b = b, .n = n};
+	*kind = cache_get_str(&r, &p->a);
+	if (r.bad || !*kind || r.i >= r.n) {
+		snprintf(p->cache->last_error, sizeof p->cache->last_error, "its payload holds no image");
+		return CACHE_POISONED;
+	}
+	hb->bytes = b + r.i;
+	hb->size = n - r.i;
+	return CACHE_HIT;
+}
+
+static int image_store(struct program *p, const uint8_t key[SHA256_LEN], const struct host_build *hb,
+		       const char *kind)
+{
+	struct cache_buf w = {.a = &p->a};
+	cache_put_str(&w, kind);
+	cache_put_bytes(&w, hb->bytes, hb->size);
+	return cache_store(p->cache, CACHE_KIND_IMAGE, key, w.b, w.n);
+}
+
+/* host_backend_flags() for the executable at path, or its image out of the
+ * cache: hb (its a64 and ir NULL on a hit) and *kind. */
+static int host_image(const struct opts *o, struct program *p, struct host_build *hb, const char *path,
+		      const char **kind)
+{
+	unsigned extra = o->prof_image ? HOST_OPT_PROF : 0;
+	const char *why = p->cache ? image_uncached(o, p) : "the cache is off";
+	uint8_t key[SHA256_LEN];
+	const char *verdict = "computed";
+	struct host_build old = {0};
+	if (!why) {
+		image_key(o, p, path, key);
+		enum cache_status st = image_load(p, key, &old, kind);
+		if (st == CACHE_HIT) {
+			verdict = "hit";
+#ifndef GYR_DEBUG
+			*hb = old;
+			if (o->cache)
+				printf("image: hit\n");
+			return 0;
+#endif
+		} else if (st == CACHE_POISONED) {
+			verdict = "poisoned";
+			fprintf(stderr, "gyr: warning: the cache's entry for the image failed its check (%s): "
+				"computed and written again\n", p->cache->last_error);
+		}
+	}
+	int warnings = diag_warning_count();
+	int rc = host_backend_flags(o, p, hb, extra, path);
+	if (rc == 0)
+		*kind = host_image_kind(p->host_mf, hb);
+	if (old.bytes) {   /* GYR_DEBUG: a hit is what the build makes, or image_key() leaves something out */
+		if (rc != 0 || diag_warning_count() != warnings || old.size != hb->size ||
+		    memcmp(old.bytes, hb->bytes, old.size) != 0) {
+			fflush(stdout);
+			fprintf(stderr, "gyr: internal error: the cached image of '%s' is not the one built\n", path);
+			abort();
+		}
+	} else if (rc == 0 && !why) {
+		if (diag_warning_count() != warnings)   /* a hit would not say it */
+			why = "the build warns";
+		else if (hb->size > CACHE_MAX_ENTRY - CACHE_HEADER_LEN)
+			why = "image exceeds CACHE_MAX_ENTRY";
+		else if (image_store(p, key, hb, *kind) != 0)
+			why = p->cache->last_error;
+		else
+			prune_after(p->cache, o->cache);
+	}
+	if (o->cache && rc == 0 && p->cache) {
+		if (why)
+			printf("image: not cached (%s)\n", why);
+		else
+			printf("image: %s\n", verdict);
+	}
+	return rc;
+}
+
 static int build_host(const struct opts *o, struct program *p)
 {
 	struct host_build hb;
 	memset(&hb, 0, sizeof hb);
 	int bad = 0;
+	const char *kind = NULL;
 	char path[4200];
 	image_path(o, path, sizeof path);
 	if (!o->output)   /* an executable has no suffix (Windows's: .exe) */
@@ -2360,7 +2583,7 @@ static int build_host(const struct opts *o, struct program *p)
 	}
 	if (o->prof_image && prof_config(o, p) != 0)   /* docs/prof.md §1.1 */
 		return 1;
-	if (host_backend_flags(o, p, &hb, o->prof_image ? HOST_OPT_PROF : 0, path) == 0) {
+	if (host_image(o, p, &hb, path, &kind) == 0) {
 		const struct host_manifest *hm = p->host_mf;
 		if (o->asm_) {
 			if (hm->arch == HOST_ARCH_AARCH64)
@@ -2375,7 +2598,7 @@ static int build_host(const struct opts *o, struct program *p)
 				bad = host_write(&hb, hm, path) != 0;
 			if (!bad)
 				printf("%s: %s %s, %zu bytes\n", o->printers && strrchr(path, '/') ? strrchr(path, '/') + 1 : path,
-				       hm->name, host_image_kind(hm, &hb), hb.size);   /* gyr debug's: its name */
+				       hm->name, kind, hb.size);   /* gyr debug's: its name */
 			/* --debug: a Mach-O's DWARF in PATH.dSYM beside it; gyr debug's
 			 * printers (docs/debug.md §14.3, §14.4) */
 			if (!bad && o->debug && hm->image == HOST_IMAGE_MACHO64)

@@ -7,7 +7,12 @@
  * __gyr_thread_trapped and __gyr_thread_reap, main's thread's block
  * (arch_prctl(ARCH_SET_FS)) and each program's stack in its descriptor.
  * A block's word at X64_TB_SELF is its own address: fs:[X64_TB_SELF] is
- * the TLS base, 0 in main's thread (x64_emit_tls_base). */
+ * the TLS base, 0 in main's thread (x64_emit_tls_base).
+ *
+ * With imports, pthreads own FS and the native stack. An ELF TLS word
+ * points to B, or is zero for main and foreign threads. A worker runs
+ * Gyr code on its own guarded stack and returns to the native stack
+ * even after a contained trap. */
 
 #include "x64_impl.h"
 #include "stacks.h"
@@ -24,6 +29,7 @@
 #define SLOT_MAP_LEN  40
 #define SLOT_DS       48
 #define SLOT_DS_LEN   56
+#define SLOT_HANDLE   64
 
 /* CLONE_VM | FS | FILES | SIGHAND | THREAD | SYSVSEM | SETTLS |
  * PARENT_SETTID | CHILD_CLEARTID */
@@ -119,6 +125,63 @@ static void setmask(struct x64_ctx *C, int32_t set, int32_t old)
 		x64_em_lea(C, X64_RDX, AT(X64_RSP, old));
 	x64_em_mov_ri(C, X64_SZ32, X64_R10, 8);
 	x64_em_syscall(C, X64_SYS_RT_SIGPROCMASK);
+}
+
+/* Static executables install the block directly as the thread pointer. */
+static void emit_clone(struct x64_ctx *C, uint32_t entry, uint64_t stack_off, uint32_t made)
+{
+	/* clone3: struct clone_args at [rsp + 16], 88 bytes */
+	for (int32_t o = 16; o < 16 + 88; o += 8)
+		store0(C, AT(X64_RSP, o));
+	x64_em_mov_ri(C, X64_SZ64, X64_RAX, LINUX_CLONE_THREAD_FLAGS);
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 16 + 0), X64_RAX);
+	x64_em_lea(C, X64_RAX, AT(X64_R12, SLOT_TID));
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 16 + 16), X64_RAX);   /* child_tid */
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 16 + 24), X64_RAX);   /* parent_tid */
+	x64_em_add_imm(C, X64_RAX, X64_R13, (int64_t)stack_off);
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 16 + 40), X64_RAX);   /* stack */
+	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RBX, 0));
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 16 + 48), X64_RAX);   /* stack_size */
+	x64_em_mov_rm(C, X64_SZ64, X64_R15, AT(X64_RSP, 104));        /* B, kept for the child */
+	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 16 + 56), X64_R15);   /* tls */
+	x64_em_lea(C, X64_RDI, AT(X64_RSP, 16));
+	x64_em_mov_ri(C, X64_SZ32, X64_RSI, 88);
+	x64_em_syscall(C, X64_SYS_CLONE3);
+	/* a kernel (or QEMU's user mode) without clone3: clone(flags, stack,
+	 * parent_tid, child_tid, tls), x86-64's order */
+	uint32_t have3 = x64_new_label(C);
+	x64_em_alu_ri(C, X64_ALU_CMP, X64_SZ64, X64_RAX, -38);   /* -ENOSYS */
+	x64_em_jcc(C, X64_CC_NE, have3);
+	x64_em_mov_ri(C, X64_SZ64, X64_RDI, LINUX_CLONE_THREAD_FLAGS);
+	x64_em_mov_rr(C, X64_SZ64, X64_RSI, X64_R15);
+	x64_em_lea(C, X64_RDX, AT(X64_R12, SLOT_TID));
+	x64_em_mov_rr(C, X64_SZ64, X64_R10, X64_RDX);
+	x64_em_mov_rr(C, X64_SZ64, X64_R8, X64_R15);
+	x64_em_syscall(C, X64_SYS_CLONE);
+	x64_place_label(C, have3);
+	x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
+	x64_em_jcc(C, X64_CC_NE, made);
+	/* the new thread on its stack (rsp = B): the outermost frame, its entry */
+	x64_em_mov_ri(C, X64_SZ32, X64_RBP, 0);
+	x64_em_mov_rr(C, X64_SZ64, X64_RDI, X64_R15);
+	x64_em_push(C, X64_RBP);   /* a return address of 0 */
+	x64_emit(C, XM_JMP_SYM)->target = entry;
+}
+
+/* The slot's tid acts as a completion futex. Set it before pthread_create,
+ * since the child can finish before the parent returns. */
+static void emit_pthread_create(struct x64_ctx *C, uint32_t entry)
+{
+	x64_em_mov_ri(C, X64_SZ32, X64_RAX, 1);
+	x64_em_mov_mr(C, X64_SZ32, AT(X64_R12, SLOT_TID), X64_RAX);
+	x64_em_lea(C, X64_RDI, AT(X64_R12, SLOT_HANDLE));
+	x64_em_mov_ri(C, X64_SZ32, X64_RSI, 0);
+	x64_em_lea_sym(C, X64_RDX, entry, 0);
+	x64_em_mov_rm(C, X64_SZ64, X64_RCX, AT(X64_RSP, 104));
+	x64_em_call_got(C, x64_add_import(C, "pthread_create", X64_PTHREAD_LIB));
+	/* pthread_create returns a positive int errno, clone a negative long. */
+	x64_em_mov_rr(C, X64_SZ32, X64_RAX, X64_RAX);
+	x64_em_unary(C, X64_UN_NEG, X64_SZ64, X64_RAX);
 }
 
 /* __gyr_thread_spawn (rdi the program's number, rsi the slot): rax = 0,
@@ -232,42 +295,10 @@ static void emit_spawn(struct x64_ctx *C)
 	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 0), X64_RAX);
 	store0(C, AT(X64_RSP, 8));
 	setmask(C, 0, 8);
-	/* clone3: struct clone_args at [rsp + 16], 88 bytes */
-	for (int32_t o = 16; o < 16 + 88; o += 8)
-		store0(C, AT(X64_RSP, o));
-	x64_em_mov_ri(C, X64_SZ64, X64_RAX, LINUX_CLONE_THREAD_FLAGS);
-	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 16 + 0), X64_RAX);
-	x64_em_lea(C, X64_RAX, AT(X64_R12, SLOT_TID));
-	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 16 + 16), X64_RAX);   /* child_tid */
-	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 16 + 24), X64_RAX);   /* parent_tid */
-	x64_em_add_imm(C, X64_RAX, X64_R13, (int64_t)(alt + guard));
-	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 16 + 40), X64_RAX);   /* stack */
-	x64_em_mov_rm(C, X64_SZ64, X64_RAX, AT(X64_RBX, 0));
-	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 16 + 48), X64_RAX);   /* stack_size */
-	x64_em_mov_rm(C, X64_SZ64, X64_R15, AT(X64_RSP, 104));        /* B, kept for the child */
-	x64_em_mov_mr(C, X64_SZ64, AT(X64_RSP, 16 + 56), X64_R15);   /* tls */
-	x64_em_lea(C, X64_RDI, AT(X64_RSP, 16));
-	x64_em_mov_ri(C, X64_SZ32, X64_RSI, 88);
-	x64_em_syscall(C, X64_SYS_CLONE3);
-	/* a kernel (or QEMU's user mode) without clone3: clone(flags, stack,
-	 * parent_tid, child_tid, tls), x86-64's order */
-	uint32_t have3 = x64_new_label(C);
-	x64_em_alu_ri(C, X64_ALU_CMP, X64_SZ64, X64_RAX, -38);   /* -ENOSYS */
-	x64_em_jcc(C, X64_CC_NE, have3);
-	x64_em_mov_ri(C, X64_SZ64, X64_RDI, LINUX_CLONE_THREAD_FLAGS);
-	x64_em_mov_rr(C, X64_SZ64, X64_RSI, X64_R15);
-	x64_em_lea(C, X64_RDX, AT(X64_R12, SLOT_TID));
-	x64_em_mov_rr(C, X64_SZ64, X64_R10, X64_RDX);
-	x64_em_mov_rr(C, X64_SZ64, X64_R8, X64_R15);
-	x64_em_syscall(C, X64_SYS_CLONE);
-	x64_place_label(C, have3);
-	x64_em_test_rr(C, X64_SZ64, X64_RAX, X64_RAX);
-	x64_em_jcc(C, X64_CC_NE, made);
-	/* the new thread on its stack (rsp = B): the outermost frame, its entry */
-	x64_em_mov_ri(C, X64_SZ32, X64_RBP, 0);
-	x64_em_mov_rr(C, X64_SZ64, X64_RDI, X64_R15);
-	x64_em_push(C, X64_RBP);   /* a return address of 0 */
-	x64_emit(C, XM_JMP_SYM)->target = entry;
+	if (C->pthreads)
+		emit_pthread_create(C, entry);
+	else
+		emit_clone(C, entry, alt + guard, made);
 	x64_place_label(C, made);
 	x64_em_mov_rr(C, X64_SZ64, X64_R15, X64_RAX);   /* tid, or -errno */
 	setmask(C, 8, -1);
@@ -304,6 +335,15 @@ static void emit_spawn(struct x64_ctx *C)
 	x64_emit(C, XM_RET);
 }
 
+static const uint8_t pthread_saved[] = {X64_RBP, X64_RBX, X64_R12, X64_R13, X64_R14, X64_R15};
+
+static void set_pthread_block(struct x64_ctx *C, uint8_t reg)
+{
+	uint8_t code[16] = {0x64};   /* mov fs:[X64_TLS_BLOCK], reg */
+	size_t n = x64_mov_mr(code + 1, X64_SZ64, AT(X64_NO_REG, X64_TLS_BLOCK), reg);
+	x64_em_raw(C, code, n + 1);
+}
+
 /* __gyr_thread_entry (rdi = B): its alternate signal stack, its entry,
  * and the thread's end with state 2 and the entry's result */
 static void emit_entry(struct x64_ctx *C)
@@ -312,6 +352,17 @@ static void emit_entry(struct x64_ctx *C)
 	struct x64_fn *fn = helper_fn(C, X64H_THREAD_ENTRY, "__gyr_thread_entry");
 	uint64_t alt = x64_align_up64(X64_ALTSTACK_SIZE, page_of(C));
 	fn->stack_frame = 8u + 40u;
+	if (C->pthreads) {
+		/* Preserve the pthread caller's frame outside the Gyr stack.
+		 * B is page aligned and immediately above that stack. */
+		for (size_t i = 0; i < sizeof pthread_saved; i++)
+			x64_em_push(C, pthread_saved[i]);
+		x64_em_mov_mr(C, X64_SZ64, AT(X64_RDI, X64_TB_PTHREAD_SP), X64_RSP);
+		set_pthread_block(C, X64_RDI);
+		x64_em_mov_rr(C, X64_SZ64, X64_RSP, X64_RDI);
+		x64_em_mov_ri(C, X64_SZ32, X64_RBP, 0);
+		x64_em_push(C, X64_RBP);
+	}
 	x64_em_alu_ri(C, X64_ALU_SUB, X64_SZ64, X64_RSP, 40);
 	x64_em_mov_rr(C, X64_SZ64, X64_RBX, X64_RDI);
 	/* stack_t: ss_sp, ss_flags, ss_size at [rsp] */
@@ -364,9 +415,29 @@ static void emit_exit(struct x64_ctx *C)
 	x64_em_mov_ri(C, X64_SZ32, X64_RDX, 1);
 	x64_em_syscall(C, X64_SYS_WRITE);
 	x64_place_label(C, quiet);
-	x64_em_mov_ri(C, X64_SZ32, X64_RDI, 0);
-	x64_em_syscall(C, X64_SYS_EXIT);
-	x64_emit(C, XM_UD2);
+	if (C->pthreads) {
+		/* Publish completion for std.thread.ended, which uses a shared
+		 * FUTEX_WAIT. Reap joins the pthread before freeing the mapping. */
+		x64_emit_tls_base(C, X64_RCX);
+		x64_em_mov_rm(C, X64_SZ64, X64_RDI, AT(X64_RCX, X64_TB_SLOT));
+		x64_em_add_imm(C, X64_RDI, X64_RDI, SLOT_TID);
+		x64_em_mov_ri(C, X64_SZ32, X64_RAX, 0);
+		x64_em_mov_mr(C, X64_SZ32, AT(X64_RDI, 0), X64_RAX);
+		x64_em_mov_ri(C, X64_SZ32, X64_RSI, 1);   /* FUTEX_WAKE */
+		x64_em_mov_ri(C, X64_SZ32, X64_RDX, 1);
+		x64_em_syscall(C, X64_SYS_FUTEX);
+		x64_emit_tls_base(C, X64_RCX);
+		x64_em_mov_rm(C, X64_SZ64, X64_RSP, AT(X64_RCX, X64_TB_PTHREAD_SP));
+		x64_em_mov_ri(C, X64_SZ32, X64_RAX, 0);
+		set_pthread_block(C, X64_RAX);
+		for (size_t i = sizeof pthread_saved; i-- > 0;)
+			x64_em_pop(C, pthread_saved[i]);
+		x64_emit(C, XM_RET);
+	} else {
+		x64_em_mov_ri(C, X64_SZ32, X64_RDI, 0);
+		x64_em_syscall(C, X64_SYS_EXIT);
+		x64_emit(C, XM_UD2);
+	}
 	x64_place_label(C, main_thread);   /* the process ends, as main's return does */
 	x64_em_mov_ri(C, X64_SZ32, X64_RDI, 0);
 	x64_em_syscall(C, X64_SYS_EXIT_GROUP);
@@ -404,6 +475,16 @@ static void emit_reap(struct x64_ctx *C)
 	fn->stack_frame = 8u + 16u;
 	x64_em_push(C, X64_RBX);
 	x64_em_mov_rr(C, X64_SZ64, X64_RBX, X64_RDI);
+	if (C->pthreads) {
+		uint32_t joined = x64_new_label(C);
+		x64_em_mov_rm(C, X64_SZ64, X64_RDI, AT(X64_RBX, SLOT_HANDLE));
+		x64_em_mov_ri(C, X64_SZ32, X64_RSI, 0);
+		x64_em_call_got(C, x64_add_import(C, "pthread_join", X64_PTHREAD_LIB));
+		x64_em_test_rr(C, X64_SZ32, X64_RAX, X64_RAX);
+		x64_em_jcc(C, X64_CC_E, joined);
+		x64_emit(C, XM_UD2);   /* never release a stack still in use */
+		x64_place_label(C, joined);
+	}
 	for (int k = 0; k < 2; k++) {
 		uint32_t skip = x64_new_label(C);
 		int32_t at = k ? SLOT_DS : SLOT_MAP, len = k ? SLOT_DS_LEN : SLOT_MAP_LEN;
@@ -435,6 +516,8 @@ void x64_emit_thread_helpers(struct x64_ctx *C, enum x64_helper h)
 /* _start: main's thread's block, its self word 0, as fs_base */
 void x64_emit_thread_start(struct x64_ctx *C)
 {
+	if (C->pthreads)
+		return;   /* PT_TLS is zero-initialized by the loader */
 	if (C->bss_main_tcb_sym == UINT32_MAX)
 		C->bss_main_tcb_sym = x64_add_bss(C, X64_THREAD_HEADER, 16u);
 	x64_em_mov_ri(C, X64_SZ32, X64_RDI, X64_ARCH_SET_FS);

@@ -1,0 +1,18 @@
+// gyr: check
+// Even without a recursive call, nested unrolling needs a limit.
+use std.reflect
+
+struct Row { a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8 }
+
+fn nested(row: Row) {
+    for _ in reflect.fields(row) {
+        for _ in reflect.fields(row) {
+            for _ in reflect.fields(row) {
+                for _ in reflect.fields(row) {
+                    // error@+1: expanding this loop exceeds REFLECT_MAX_BODIES (16384) field and variant loop bodies
+                    for _ in reflect.fields(row) {}
+                }
+            }
+        }
+    }
+}

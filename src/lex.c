@@ -472,3 +472,68 @@ struct token *lex(arena *a, uint32_t file, uint32_t *ntokens)
 	*ntokens = l.ntoks;
 	return l.toks;
 }
+
+/* Decodes the text of a "..." or b"..." literal (the lexer checked it). */
+uint32_t lex_unescape(span sp, uint8_t *out, uint32_t cap)
+{
+	const struct source_file *f = diag_file(sp.file);
+	const char *s = f->text + sp.start, *e = f->text + sp.end;
+	while (s < e && *s != '"' && *s != '\'')
+		s++;
+	s++;
+	e--;
+	uint32_t n = 0;
+	while (s < e) {
+		uint32_t c = (uint8_t)*s++;
+		if (c == '\\' && s < e) {
+			char k = *s++;
+			switch (k) {
+			case 'n': c = '\n'; break;
+			case 'r': c = '\r'; break;
+			case 't': c = '\t'; break;
+			case '0': c = 0; break;
+			case 'x':
+				c = 0;
+				for (int i = 0; i < 2 && s < e; i++, s++)
+					c = c * 16 + (uint32_t)(*s <= '9' ? *s - '0' : (*s | 0x20) - 'a' + 10);
+				break;
+			case 'u': {
+				uint32_t cp = 0;
+				for (s++; s < e && *s != '}'; s++)
+					cp = cp * 16 + (uint32_t)(*s <= '9' ? *s - '0' : (*s | 0x20) - 'a' + 10);
+				s++;
+				uint8_t u[4];
+				uint32_t m;
+				if (cp < 0x80) {
+					u[0] = (uint8_t)cp;
+					m = 1;
+				} else if (cp < 0x800) {
+					u[0] = (uint8_t)(0xC0 | cp >> 6);
+					u[1] = (uint8_t)(0x80 | (cp & 0x3F));
+					m = 2;
+				} else if (cp < 0x10000) {
+					u[0] = (uint8_t)(0xE0 | cp >> 12);
+					u[1] = (uint8_t)(0x80 | (cp >> 6 & 0x3F));
+					u[2] = (uint8_t)(0x80 | (cp & 0x3F));
+					m = 3;
+				} else {
+					u[0] = (uint8_t)(0xF0 | cp >> 18);
+					u[1] = (uint8_t)(0x80 | (cp >> 12 & 0x3F));
+					u[2] = (uint8_t)(0x80 | (cp >> 6 & 0x3F));
+					u[3] = (uint8_t)(0x80 | (cp & 0x3F));
+					m = 4;
+				}
+				for (uint32_t i = 0; i < m; i++, n++)
+					if (n < cap)
+						out[n] = u[i];
+				continue;
+			}
+			default: c = (uint8_t)k; break;
+			}
+		}
+		if (n < cap)
+			out[n] = (uint8_t)c;
+		n++;
+	}
+	return n;
+}

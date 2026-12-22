@@ -1,0 +1,6 @@
+--- stderr
+err_expansion.gyr:13:30: error: expanding this loop exceeds REFLECT_MAX_BODIES (16384) field and variant loop bodies
+  13 |                     for _ in reflect.fields(row) {}
+     |                              ^~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

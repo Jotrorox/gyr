@@ -57,7 +57,7 @@ fn ink(c: &theme.Color) -> gfx.Color {
 
 // Two theme colours blended by `t` (0 is all of `a`, 1 all of `b`), and a
 // colour with its alpha scaled: what an eased state is drawn with.
-fn blend(a: &theme.Color, b: &theme.Color, t: f32) -> theme.Color {
+pub fn blend(a: &theme.Color, b: &theme.Color, t: f32) -> theme.Color {
     theme.Color {
         r: a.r + (b.r - a.r) * t,
         g: a.g + (b.g - a.g) * t,
@@ -130,7 +130,7 @@ fn draw_box(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font) {
     }
     // While something is carried, every drop target shows that it takes one,
     // and the target under the mouse is the one it would land on.
-    if b.flags & layout.DROP != 0 && ui.drag_src != 0 {
+    if !ui.custom_drag && b.flags & layout.DROP != 0 && ui.drag_src != 0 {
         draw_drop_target(ui, r, i)
     }
 }
@@ -159,7 +159,7 @@ fn draw_container(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hove
                 _ => 1.0,
             }
             if let Kind.Overlay = b.kind {
-                gfx.shadow(r, b.x, b.y + 2.0 * ui.tree.scale, b.w, b.h, b.radius, 8.0 * ui.tree.scale, ink(&theme.rgba(0x000000, 0.35 * appear)))
+                gfx.shadow(r, b.x, b.y + 2.0 * ui.tree.scale, b.w, b.h, b.radius, 8.0 * ui.tree.scale, ink(&theme.rgba(0x000000, ui.popup_shadow * appear)))
             }
             if let Kind.Modal = b.kind {
                 gfx.shadow(r, b.x, b.y + 4.0 * ui.tree.scale, b.w, b.h, b.radius, 16.0 * ui.tree.scale, ink(&theme.rgba(0x000000, 0.45 * appear)))
@@ -199,6 +199,17 @@ fn draw_container(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hove
             let _ = gfx.text_fb(r, font, fb, size, b.x + b.pad[0], centered(base, line_h, b.y, b.h), label, ink(&b.fg))
         }
         _ => {}
+    }
+}
+
+// Draw the two strokes directly, without depending on a font's arrow glyphs.
+fn disclosure(r: &mut gfx.Renderer, cx: f32, cy: f32, d: f32, width: f32, c: gfx.Color, open: bool) {
+    if open {
+        gfx.line(r, cx - d, cy - d * 0.4, cx, cy + d * 0.6, width, c)
+        gfx.line(r, cx, cy + d * 0.6, cx + d, cy - d * 0.4, width, c)
+    } else {
+        gfx.line(r, cx - d * 0.4, cy - d, cx + d * 0.6, cy, width, c)
+        gfx.line(r, cx + d * 0.6, cy, cx - d * 0.4, cy + d, width, c)
     }
 }
 
@@ -269,9 +280,14 @@ fn draw_control(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_
             } else if b.border_w > 0.0 {
                 gfx.border(r, b.x, b.y, b.w, b.h, b.radius, b.border_w, ink(&b.border))
             }
-            let w = layout.text_w(&ui.tree, label, size)
             let c = if disabled { theme.dim(&ui.theme) } else { b.fg }
-            let _ = gfx.text_fb(r, font, fb, size, b.x + ((b.w - w) * 0.5).floor(), centered(base, line_h, b.y, b.h), label, ink(&c))
+            if b.flags & layout.BRANCH != 0 {
+                let d = (size * 0.28).max(3.0).min(b.w.min(b.h) * 0.4)
+                disclosure(r, b.x + b.w * 0.5, b.y + b.h * 0.5, d, ink_w, ink(&c), b.step > 0.5)
+            } else {
+                let w = layout.text_w(&ui.tree, label, size)
+                let _ = gfx.text_fb(r, font, fb, size, b.x + ((b.w - w) * 0.5).floor(), centered(base, line_h, b.y, b.h), label, ink(&c))
+            }
         }
         Kind.Checkbox => {
             let check = b.lo
@@ -379,15 +395,7 @@ fn draw_control(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_
             let cx = b.x + ui.theme.check * 0.5
             let cy = b.y + b.h * 0.5
             let d = (ui.theme.font_size * 0.28).max(3.0)
-            if open {
-                // downward disclosure chevron
-                gfx.line(r, cx - d, cy - d * 0.4, cx, cy + d * 0.6, ink_w, ic)
-                gfx.line(r, cx, cy + d * 0.6, cx + d, cy - d * 0.4, ink_w, ic)
-            } else {
-                // right-pointing disclosure chevron
-                gfx.line(r, cx - d * 0.4, cy - d, cx + d * 0.6, cy, ink_w, ic)
-                gfx.line(r, cx + d * 0.6, cy, cx - d * 0.4, cy + d, ink_w, ic)
-            }
+            disclosure(r, cx, cy, d, ink_w, ic, open)
             let _ = gfx.text_fb(r, font, fb, size, b.x + ui.theme.check + ui.theme.pad * 0.5, centered(base, line_h, b.y, b.h), label, ic)
         }
         Kind.DragFloat => {
@@ -495,13 +503,7 @@ fn draw_control(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_
                 let cx = x_base + b.hi * 0.5
                 let cy = b.y + b.h * 0.5
                 let d = (ui.theme.font_size * 0.26).max(3.0)
-                if open {
-                    gfx.line(r, cx - d, cy - d * 0.4, cx, cy + d * 0.6, ink_w, ic)
-                    gfx.line(r, cx, cy + d * 0.6, cx + d, cy - d * 0.4, ink_w, ic)
-                } else {
-                    gfx.line(r, cx - d * 0.4, cy - d, cx + d * 0.6, cy, ink_w, ic)
-                    gfx.line(r, cx + d * 0.6, cy, cx - d * 0.4, cy + d, ink_w, ic)
-                }
+                disclosure(r, cx, cy, d, ink_w, ic, open)
             }
             let _ = gfx.text_fb(r, font, fb, size, x_base + b.hi + ui.theme.pad * 0.4, centered(base, line_h, b.y, b.h), label, ic)
         }
@@ -604,10 +606,15 @@ fn draw_text(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_a: 
                 }
             }
             let inner_w = (b.w - b.pad[0] - b.pad[2]).max(1.0)
-            if b.wrap || b.want_w > b.w + 1.0 {
+            if layout.label_wraps(b) {
                 let _ = gfx.paragraph_fb(r, font, fb, size, b.x + b.pad[0], b.y + b.pad[1] + base, inner_w, line_h, label, ink(&c))
             } else {
-                let _ = gfx.text_fb(r, font, fb, size, b.x + b.pad[0], centered(base, line_h, b.y + b.pad[1], b.h - b.pad[1] - b.pad[3]), label, ink(&c))
+                let y = centered(base, line_h, b.y + b.pad[1], b.h - b.pad[1] - b.pad[3])
+                if b.flags & layout.OBLIQUE != 0 {
+                    let _ = gfx.text_oblique_fb(r, font, fb, size, b.x + b.pad[0], y, label, ink(&c))
+                } else {
+                    let _ = gfx.text_fb(r, font, fb, size, b.x + b.pad[0], y, label, ink(&c))
+                }
             }
         }
         Kind.TextInput => {
@@ -986,23 +993,32 @@ pub const PALETTE_MAX: usize = 15
 // one line to the next. A line longer than PAINT_MAX bytes is painted as
 // far as that, and a palette past PALETTE_MAX colours is cut.
 pub fn editor_painted(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(&[u8], &mut [u8]), palette: &[theme.Color]) {
-    editor_with(ui, r, id, text, st, no_annotations, paint, palette, true, "", false)
+    editor_painted_find(ui, r, id, text, st, paint, palette, "", false)
 }
 
 // editor_painted with visible search match highlighting (see editor_find).
 pub fn editor_painted_find(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(&[u8], &mut [u8]), palette: &[theme.Color], query: &[u8], match_case: bool) {
-    editor_with(ui, r, id, text, st, no_annotations, paint, palette, true, query, match_case)
+    editor_annotated(ui, r, id, text, st, paint, palette, query, match_case, no_annotations)
 }
 
 // Decorate a visible logical line after syntax painting. A suffix is
 // drawn after the last wrapped row and never participates in hit tests.
 pub fn editor_annotated(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(&[u8], &mut [u8]), palette: &[theme.Color], query: &[u8], match_case: bool, annotate: fn(u32, &[u8], &mut [u8], &mut [u8; ..512])) {
+    editor_with(ui, r, id, text, st, annotate, fn(_line: u32, bytes: &[u8], kinds: &mut [u8]) {
+        paint(&bytes[0..kinds.len()], kinds)
+    }, palette, true, query, match_case)
+}
+
+// Like editor_annotated, but give the painter the zero-based line number
+// and full logical line, even when only its first PAINT_MAX bytes fit in
+// kinds. A stateful painter can account for folds and long lines.
+pub fn editor_annotated_lines(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, paint: fn(u32, &[u8], &mut [u8]), palette: &[theme.Color], query: &[u8], match_case: bool, annotate: fn(u32, &[u8], &mut [u8], &mut [u8; ..512])) {
     editor_with(ui, r, id, text, st, annotate, paint, palette, true, query, match_case)
 }
 
 fn no_annotations(_line: u32, _s: &[u8], _k: &mut [u8], _suffix: &mut [u8; ..512]) {}
 
-fn no_paint(_line: &[u8], _kinds: &mut [u8]) {}
+fn no_paint(_line: u32, _bytes: &[u8], _kinds: &mut [u8]) {}
 
 // The rows of an editor whose gutter a frame draws at most (a taller
 // view leaves the rest of its gutter blank).
@@ -1018,9 +1034,10 @@ struct GutterRow {
     current: bool,
     folded: bool,
     foldable: bool,
+    indent: u32,
 }
 
-fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, annotate: fn(u32, &[u8], &mut [u8], &mut [u8; ..512]), paint: fn(&[u8], &mut [u8]), palette: &[theme.Color], painted: bool, query: &[u8], match_case: bool) {
+fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.State, annotate: fn(u32, &[u8], &mut [u8], &mut [u8; ..512]), paint: fn(u32, &[u8], &mut [u8]), palette: &[theme.Color], painted: bool, query: &[u8], match_case: bool) {
     let i = ed.node_of(ui, id)
     if i >= ui.tree.nodes.len() {
         return
@@ -1035,7 +1052,7 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
     let g = ed.geo(ui, i, n)
     let m = &g.m
     let disabled = b.flags & layout.DISABLED != 0
-    let focused = editor_focused(ui, id)
+    let focused = gui.focused(ui, id)
     let occurrence = b.flags & layout.CODE != 0 && query.len() == 0
     let matches = if occurrence { ed.selected_identifier(text, st) } else { query }
     // A bracket search can span many lines. Resolve it once for the view.
@@ -1056,7 +1073,7 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
         }
     }
     var kinds: [u8; PAINT_MAX] = [0; PAINT_MAX]
-    var gut: [GutterRow; GUTTER_ROWS_MAX] = [GutterRow { line: NO_LINE, current: false, folded: false, foldable: false }; GUTTER_ROWS_MAX]
+    var gut: [GutterRow; GUTTER_ROWS_MAX] = [GutterRow { line: NO_LINE, current: false, folded: false, foldable: false, indent: 0 }; GUTTER_ROWS_MAX]
     gfx.push_clip(r, b.clip[0], b.clip[1], b.clip[2] - b.clip[0], b.clip[3] - b.clip[1])
     let clip_x = st.scroll_x > 0.0 && g.gutter > 0.0
     if clip_x {
@@ -1092,7 +1109,7 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
                 for j in 0..pn {
                     kinds[j] = 0
                 }
-                paint(&text[row.ls..row.ls + pn], &mut kinds[0..pn])
+                paint(line, &text[row.ls..row.le], &mut kinds[0..pn])
                 suffix.clear()
                 if pn == row.le - row.ls {
                     annotate(line, &text[row.ls..row.le], &mut kinds[0..pn], &mut suffix)
@@ -1119,7 +1136,13 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
         }
         if drawn < GUTTER_ROWS_MAX {
             let first = row.s == row.ls
+            var indent: u32 = 0
+            if first && b.flags & layout.CODE != 0 {
+                let (cols, blank) = ed.indent_of(text, row.s, row.e, m.tab)
+                indent = if blank && row.e == row.le && !current { NO_LINE } else { cols / m.tab }
+            }
             gut[drawn] = GutterRow {
+                indent: indent,
                 line: if first { line } else { NO_LINE },
                 current: current,
                 folded: first && ed.folded(st, row.le),
@@ -1138,13 +1161,16 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
         }
         y += m.line
     }
+    if b.flags & layout.CODE != 0 {
+        indent_guides(ui, r, &g, &mut gut[0..drawn.min(GUTTER_ROWS_MAX)], y0, st.scroll_x, focused)
+    }
     if clip_x {
         gfx.pop_clip(r)
     }
     editor_gutter(ui, r, &g, b, &gut[0..drawn.min(GUTTER_ROWS_MAX)], y0, fa, fb)
     // the scroll bars: the view's share of what it holds, where it is
     let thick = ui.theme.scrollbar_w
-    let c = ink(&theme.scrollbar(&ui.theme))
+    let c = ink(&fade(&theme.scrollbar(&ui.theme), scrollbar_alpha(ui, b)))
     let content_h = ed.rows_shown(&g, text, st) as f32 * m.line
     if content_h > g.h && g.h > 0.0 {
         let bar = (g.h * g.h / content_h).max(thick * 3.0)
@@ -1159,10 +1185,42 @@ fn editor_with(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, text: &[u8], st: &ed.
     gfx.pop_clip(r)
 }
 
-fn editor_focused(ui: &gui.Ui, id: u32) -> bool {
-    match state.get(&ui.st, id) {
-        Some(e) => e.focused,
-        None => false,
+// Resolve blank lines and the contiguous scope of the caret using just
+// the visible rows. Horizontal scrolling also bounds the number of guides.
+fn indent_guides(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, rows: &mut [GutterRow], y: f32, scroll: f32, focused: bool) {
+    var current = rows.len()
+    var next: u32 = 0
+    var i = rows.len()
+    while i > 0 {
+        i -= 1
+        if rows[i].indent == NO_LINE { rows[i].indent = next }
+        next = rows[i].indent
+        if rows[i].current && rows[i].line != NO_LINE { current = i }
+    }
+    var start = current
+    var end = current
+    var depth: u32 = 0
+    if focused && current < rows.len() {
+        depth = rows[current].indent
+        if current + 1 < rows.len() && rows[current + 1].indent > depth { depth += 1 }
+        if depth > 0 {
+            while start > 0 && rows[start - 1].indent >= depth { start -= 1 }
+            while end < rows.len() && (end == current || rows[end].indent >= depth) { end += 1 }
+        }
+    }
+    let step = g.m.cell * g.m.tab as f32
+    if step <= 0.0 { return }
+    let faint = ink(&theme.rgba(ui.theme.text_hex, 0.075))
+    let lit = ink(&theme.rgba(ui.theme.accent_hex, 0.38))
+    let first = (scroll / step).ceil() as u32
+    let limit = ((scroll + g.w) / step).ceil() as u32
+    for j in 0..rows.len() {
+        var k = first
+        while k < rows[j].indent.min(limit) {
+            let hot = j >= start && j < end && k + 1 == depth
+            gfx.rect(r, (g.x - scroll + step * k as f32).round(), y + j as f32 * g.m.line, ui.tree.scale.max(1.0), g.m.line, if hot { lit } else { faint })
+            k += 1
+        }
     }
 }
 
@@ -1284,7 +1342,7 @@ fn editor_row_carets(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, text: &[u8],
     let m = &g.m
     let ink_w = ui.theme.border_w.max(1.0)
     let slice = &text[row.s..row.e]
-    let caret_c = ink(&theme.text(&ui.theme))
+    let caret_c = ink(&theme.rgba(ui.theme.text_hex, ui.caret_alpha))
     let caret = st.caret
     if on_row(row, caret) {
         let cx = x0 + ed.cols_before(m, slice, caret - row.s) as f32 * m.cell
@@ -1296,7 +1354,7 @@ fn editor_row_carets(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, text: &[u8],
             let pw = ed.cols_before(m, &p[0..p.len()], p.len()) as f32 * m.cell
             gfx.rect(r, cx, y + m.line - ink_w, pw, ink_w, accent)
         }
-        gfx.rect(r, cx, y, ink_w, m.line, caret_c)
+        gfx.rect(r, cx + ui.caret_offset[0], y + ui.caret_offset[1], ink_w, m.line, caret_c)
     }
     for k in 0..st.extras {
         let (_, c) = ed.extra_of(st, k)
@@ -1361,6 +1419,18 @@ fn editor_gutter(ui: &gui.Ui, r: &mut gfx.Renderer, g: &ed.Geo, b: &layout.Box, 
 
 // A scroll area's bar: the view's share of what it holds, where it is.
 // Highlights when hovered or actively dragged.
+// A child row may own the hover while the pointer is inside its scroll area.
+fn scrollbar_alpha(ui: &gui.Ui, b: &layout.Box) -> f32 {
+    if !ui.auto_hide_scrollbars || ui.active == b.id || ui.wheel_id == b.id { return 1.0 }
+    if let Some(e) = state.get(&ui.st, b.id) {
+        if e.vel != 0.0 { return 1.0 }
+    }
+    let x = ui.inp.x
+    let y = ui.inp.y
+    if x >= b.clip[0] && x < b.clip[2] && y >= b.clip[1] && y < b.clip[3] { return 1.0 }
+    0.0
+}
+
 fn draw_scrollbar(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize) {
     let b = &ui.tree.nodes[i]
     let horizontal = match b.dir {
@@ -1382,7 +1452,7 @@ fn draw_scrollbar(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize) {
     // the bar brightens as the mouse eases over it and takes the accent
     // while it is dragged
     let lit = theme.rgba(ui.theme.scrollbar_hex, (ui.theme.scrollbar_a * 2.2).min(0.65))
-    let c = blend(&blend(&theme.scrollbar(&ui.theme), &lit, hover_a), &theme.accent(&ui.theme), press_a)
+    let c = fade(&blend(&blend(&theme.scrollbar(&ui.theme), &lit, hover_a), &theme.accent(&ui.theme), press_a), scrollbar_alpha(ui, b))
     if horizontal {
         gfx.round_rect(r, b.x + b.pad[0] + at, b.y + b.h - thick - b.pad[3], bar, thick, thick * 0.5, ink(&c))
     } else {
@@ -1868,7 +1938,7 @@ pub fn render_overlays(ui: &gui.Ui, r: &mut gfx.Renderer) {
             render_range(ui, r, ov, ui.tree.nodes[ov].end as usize, layer)
         }
     }
-    render_drag(ui, r)
+    if !ui.custom_drag { render_drag(ui, r) }
     if ui.inspect {
         inspector(ui, r)
     }

@@ -1886,6 +1886,10 @@ struct a64_image *a64_build(struct ir_program *ir, const struct host_manifest *h
 		}
 	}
 
+	C.linux_pthreads = C.nthreads && !C.is_macos && C.is_dynamic;
+	if (C.linux_pthreads)   /* separate from libc before glibc 2.34 */
+		add_needed(&C, "libpthread.so.0");
+
 	/* Place statics into rodata/data/bss buckets. */
 	place_statics(&C);
 	if (C.nthreads)

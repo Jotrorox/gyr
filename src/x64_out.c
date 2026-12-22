@@ -541,6 +541,22 @@ int x64_link_and_emit(struct x64_ctx *C)
 	 * HOST.loader (§19) */
 	ei.needed = C->hm && C->hm->nneeded ? (const char **)C->hm->needed : C->needed;
 	ei.nneeded = C->hm && C->hm->nneeded ? C->hm->nneeded : C->nneeded;
+	if (C->pthreads) {
+		ei.tbss_size = -X64_TLS_BLOCK;
+		/* Before glibc 2.34 the pthread functions live in a separate DSO. */
+		const char *lib = X64_PTHREAD_LIB;
+		uint32_t i = 0;
+		while (i < ei.nneeded && strcmp(ei.needed[i], lib))
+			i++;
+		if (i == ei.nneeded) {
+			const char **needed = arena_alloc(C->a, (i + 1) * sizeof *needed);
+			if (i)
+				memcpy(needed, ei.needed, i * sizeof *needed);
+			needed[i] = lib;
+			ei.needed = needed;
+			ei.nneeded++;
+		}
+	}
 	ei.interp = C->hm && C->hm->loader && C->hm->loader[0] ? C->hm->loader : NULL;
 	ei.imports = imports;
 	ei.nimports = C->nimports;

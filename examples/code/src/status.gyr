@@ -1,3 +1,4 @@
+use build
 use fmt
 use gui
 use gui.{Color, Size, editor, layout, theme}
@@ -46,11 +47,7 @@ fn declare_lang_menu(ui: &mut gui.Ui, h: &gui.Host, app: &App, rows: &mut [(u8, 
             if ui.tree.last_node != layout.NONE {
                 ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
             }
-            if app.lang == l {
-                gui.with_bg(ui, row_sel_bg(app.theme_id))
-            } else if rid == app.hover {
-                gui.with_bg(ui, row_hover_bg(app.theme_id))
-            }
+            row_fill(ui, rid, app.lang == l, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
             gui.label(ui, labels[k])
             gui.with_font_size(ui, lfont)
             if app.lang == l {
@@ -100,11 +97,7 @@ fn declare_theme_menu(ui: &mut gui.Ui, h: &gui.Host, app: &App, rows: &mut [(u8,
             if ui.tree.last_node != layout.NONE {
                 ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
             }
-            if app.theme_id == tid {
-                gui.with_bg(ui, row_sel_bg(app.theme_id))
-            } else if rid == app.hover {
-                gui.with_bg(ui, row_hover_bg(app.theme_id))
-            }
+            row_fill(ui, rid, app.theme_id == tid, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
             gui.label(ui, themes.name(tid))
             gui.with_font_size(ui, lfont)
             if app.theme_id == tid {
@@ -156,11 +149,7 @@ fn declare_tab_menu(ui: &mut gui.Ui, h: &gui.Host, app: &App, rows: &mut [(u8, u
             if ui.tree.last_node != layout.NONE {
                 ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
             }
-            if app.tab_width == tw as u32 {
-                gui.with_bg(ui, row_sel_bg(app.theme_id))
-            } else if rid == app.hover {
-                gui.with_bg(ui, row_hover_bg(app.theme_id))
-            }
+            row_fill(ui, rid, app.tab_width == tw as u32, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
             gui.label(ui, labels[k])
             gui.with_font_size(ui, lfont)
             if app.tab_width == tw as u32 {
@@ -180,6 +169,7 @@ struct StatusBtns {
     btn_goto: u32,
     btn_tab: u32,
     btn_problems: u32,
+    btn_clangd: u32,
     btn_lang: u32,
     btn_theme: u32,
     lo: usize,
@@ -189,7 +179,7 @@ struct StatusBtns {
 fn declare_status_bar(
     ui: &mut gui.Ui,
     h: &gui.Host,
-    app: &App,
+    app: &mut App,
     ed: u32,
     ed2: u32,
     text: &[u8],
@@ -200,18 +190,17 @@ fn declare_status_bar(
     let gap = ui.theme.gap
     let pad = ui.theme.pad
     let muted = status_fg(app.theme_id)
-    gui.separator(ui)
-    var st_style = layout.row(gap * 1.5).grow_w().centered()
+    var st_style = layout.row(gap).grow_w().centered()
     st_style.pad = layout.pad_xy(pad * 1.25, (3.0 * scale).round())
     st_style.bg = status_bg(app.theme_id)
+    st_style.clip = true
     let status = gui.open(ui, &st_style)
     let st_size = (11.5 * scale).round()
-    var nb: [u8; ..1024] = []
-    copy_to(&mut nb, if app.path.len() > 0 { base_name(&app.path[0..app.path.len()]) } else { &app.path[0..0] })
-    if nb.len() == 0 {
-        copy_to(&mut nb, "untitled")
-    }
-    let name = &nb[0..nb.len()]
+    let wide = h.width >= 820.0 * scale
+    // A long branch or diagnostic must not displace the controls on the right.
+    var info_s = layout.row(gap).grow_w().centered()
+    info_s.clip = true
+    let info = gui.open(ui, &info_s)
     var btn_git: u32 = 0
     if app.git.is_repo && app.git.branch.len() > 0 {
         var gbuf: [u8; 144] = [0; 144]
@@ -219,11 +208,9 @@ fn declare_status_bar(
         btn_git = status_button(ui, &gbuf[0..gn], st_size, muted, false)
         gui.tooltip(ui, btn_git, "Refresh Git Status")
     }
-    gui.labelf(ui, "{}{}", name, if app.dirty { " •" } else { "" })
-    gui.with_font_size(ui, st_size)
     let use_pane2 = app.split_view && app.active_pane == 1 && ed2 != 0
     declare_note(ui, app, text, if use_pane2 { st2.caret } else { st.caret }, st_size, muted)
-    gui.flex(ui)
+    gui.end_of(ui, info)
     let (line, col) = if use_pane2 { gui.editor_caret(ui, ed2, text, st2) } else { gui.editor_caret(ui, ed, text, st) }
     let (lo, hi) = if use_pane2 { gui.editor_selection(st2) } else { gui.editor_selection(st) }
     if hi > lo {
@@ -239,19 +226,24 @@ fn declare_status_bar(
     let twn = fmt.write(&mut twbuf, "Tab: {}", app.tab_width).unwrap_or(0)
     let btn_tab = status_button(ui, &twbuf[0..twn], st_size, muted, app.popup_menu == MENU_TAB)
     gui.tooltip(ui, btn_tab, "Select Tab Width")
-    gui.labelf(ui, "{} lines", gui.editor_lines(ui, ed, text))
-    gui.with_font_size(ui, st_size)
-    gui.with_fg(ui, muted)
-    let btn_problems = declare_lsp_status(ui, app, st_size, muted)
+    if wide {
+        gui.labelf(ui, "{} lines", gui.editor_lines(ui, ed, text))
+        gui.with_font_size(ui, st_size)
+        gui.with_fg(ui, muted)
+    }
+    update_clangd_menu(app)
+    let (btn_problems, btn_clangd) = declare_lsp_status(ui, app, st_size, muted)
     let btn_lang = status_button(ui, syntax.lang_name(app.lang), st_size, muted, app.popup_menu == MENU_LANG)
     gui.tooltip(ui, btn_lang, "Select Language Mode")
     let btn_theme = status_button(ui, themes.name(app.theme_id), st_size, muted, app.popup_menu == MENU_THEME)
     tip(ui, btn_theme, "Select Color Theme (Cmd-T cycles)")
-    gui.labelf(ui, "{}.{} ms", app.frame_us / 1000, app.frame_us % 1000 / 100)
-    gui.with_font_size(ui, st_size)
-    gui.with_fg(ui, muted)
+    if build.DEBUG {
+        gui.labelf(ui, "{}.{} ms", app.frame_us / 1000, app.frame_us % 1000 / 100)
+        gui.with_font_size(ui, st_size)
+        gui.with_fg(ui, muted)
+    }
     gui.end_of(ui, status)
-    StatusBtns { btn_git: btn_git, btn_goto: btn_goto, btn_tab: btn_tab, btn_problems: btn_problems, btn_lang: btn_lang, btn_theme: btn_theme, lo: lo, hi: hi }
+    StatusBtns { btn_git: btn_git, btn_goto: btn_goto, btn_tab: btn_tab, btn_problems: btn_problems, btn_clangd: btn_clangd, btn_lang: btn_lang, btn_theme: btn_theme, lo: lo, hi: hi }
 }
 
 fn status_menu_answers(
@@ -278,7 +270,10 @@ fn status_menu_answers(
         open_bar(app, BAR_GOTO)
         again = true
     }
-    if gui.clicked(ui, sbtns.btn_theme) {
+    if sbtns.btn_clangd != 0 && gui.clicked(ui, sbtns.btn_clangd) {
+        app.popup_menu = if app.popup_menu == MENU_CLANGD { MENU_NONE } else { MENU_CLANGD }
+        again = true
+    } else if gui.clicked(ui, sbtns.btn_theme) {
         app.popup_menu = if app.popup_menu == MENU_THEME { MENU_NONE } else { MENU_THEME }
         again = true
     } else if gui.clicked(ui, sbtns.btn_tab) {
@@ -292,7 +287,9 @@ fn status_menu_answers(
         for row in popup_rows {
             let (val, wid) = row
             if gui.clicked(ui, wid) {
-                if app.popup_menu == MENU_LANG {
+                if app.popup_menu == MENU_CLANGD {
+                    clangd_action(app, val)
+                } else if app.popup_menu == MENU_LANG {
                     app.lang = val
                     if app.active_tab < docs.tabs.len {
                         docs.tabs.items[app.active_tab].lang = val

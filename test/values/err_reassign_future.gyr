@@ -1,0 +1,12 @@
+// gyr: check
+// Reusing the register used to make the first await run the second function.
+async fn one() -> u8 { 1 }
+async fn two() -> u8 { 2 }
+
+async fn main() {
+    var f = one()
+    assert(await f == 1)
+    // error@+1: this future may come from more than one call, so which async fn it runs is not known here: await each call where it is made (in each branch), or spawn it
+    f = two()
+    assert(await f == 2)
+}

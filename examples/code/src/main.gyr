@@ -12,10 +12,8 @@
 // floating VS Code-style find & replace widget, go to line, toggleable
 // line numbers, configurable tab width, format on save (gyr fmt /
 // clang-format), persistent preferences and recent files (src/config),
-// automatic session restore, zoom, and a status bar with the last
-// frame's time. Event-driven: the program waits in `await w.next()`
-// while nothing happens and draws a frame only when something changed,
-// so an idle editor costs nothing and a keystroke costs one frame.
+// automatic session restore and zoom. Debug builds show frame time.
+// The event loop sleeps between input, service events and caret fades.
 //
 // A folder (named on the command line, opened with Cmd-Alt-O, or
 // dropped on the window) makes it a project editor: a file tree in a
@@ -133,36 +131,10 @@ fn title(w: &Window, app: &mut App) {
     app.title_tab = app.active_tab
 }
 
-// What a new window shows when no file was named and no previous session exists.
-fn welcome(text: &mut [u8; >..<]) {
-    let lines: [&[u8]; 15] = [
-        "// code: a small, fast code editor written in Gyr.",
-        "//",
-        "// Open files into tabs with Cmd-O, Cmd-R (Recent), Cmd-Alt-O (Folder),",
-        "// or ./code [FOLDER] [FILE...]. Cmd-N opens a new tab, Cmd-W closes it,",
-        "// Cmd-B toggles the sidebar, Cmd-P opens Quick Open, Cmd-F finds,",
-        "// Cmd-Alt-F finds & replaces, Cmd-L goes to a line, Cmd-=/-- zoom,",
-        "// and Cmd-T cycles color themes. Preferences and sessions persist.",
-        "// Only the lines in view are painted.",
-        "use fmt",
-        "",
-        "fn main() {",
-        "    for i in 0..3 {",
-        "        fmt.println(\"hello {}\", i)   // a call, a string, a number",
-        "    }",
-        "}",
-    ]
-    for l in lines {
-        let k = keys(l)
-        for c in keys_of(&k) {
-            let _ = text.push(c)
-        }
-        let _ = text.push(b'\n')
-    }
-}
-
 async fn main() -> u8 {
-    var docs = new_docs()
+    var comments = syntax.comments()
+    var parked_comments = syntax.comments()
+    var docs = new_docs(&mut comments, &mut parked_comments)
     // the language server's client, panel table, git repo and terminal, which own
     // growing tables (src/lsp, src/search, src/git, src/term): the app borrows them
     var lc = lsp.client()
@@ -198,7 +170,10 @@ async fn main() -> u8 {
     var fm: [u8; >..] = []
     let a = sysfont.text(&mut fa)
     let b = sysfont.fallback(&mut fb)
-    let m = sysfont.mono(&mut fm)
+    var m = sysfont.mono(&mut fm)
+    // Keep at least 1.35 em between baselines, including at other zoom levels.
+    let line = (m.units_per_em as f32 * 1.35).round() as i32
+    m.line_gap = m.line_gap.max(line - (m.ascent - m.descent))
     let fonts = gui.Fonts { text: &a, text_fallback: Some(&b), mono: Some(&m), mono_fallback: Some(&b) }
 
     var (w, dev) = match await gfx.open_window("code", 1000, 720) {
@@ -229,6 +204,10 @@ async fn main() -> u8 {
     var h = gui.host(&w)
     let base_theme = theme_of(start_theme)
     var ui = gui.with_theme(theme.scaled(&base_theme, h.scale))
+    ui.auto_hide_scrollbars = true
+    ui.native_momentum = true
+    ui.custom_drag = true
+    ui.popup_shadow = 0.20
     app.theme_id = start_theme
     app.theme_applied_id = start_theme
     var directory: [u8; ..1024] = []
@@ -267,7 +246,6 @@ async fn main() -> u8 {
         opened = restore_session(&mut app, &mut docs, &mut nodes, &mut names, &mut tab_store, &mut text, &mut st, &mut st2) || opened
     }
     if !opened {
-        welcome(&mut text)
         gui.editor_reset(&mut st, &text)
         st.caret = 0
         st.anchor = 0
@@ -277,9 +255,6 @@ async fn main() -> u8 {
         docs.tabs.items[0].welcome = true
         copy_editor_state(&mut docs.st[0], &st)
         copy_editor_state(&mut docs.st2[0], &st2)
-        if app.status.len() == 0 {
-            say_keys(&mut app, "Cmd-O opens a file, Cmd-R recent, Cmd-Alt-O a folder")
-        }
     }
 
     var lsp_in: [u8; >..<] = []
@@ -314,74 +289,28 @@ async fn main() -> u8 {
         }
         let recover_pending = log.pending
         let busy = app.tools.running
-        var alive = true
-        var from_lsp = false
-        var from_disk = false
-        var from_term = false
+        let blink = if recover_pending || busy { 0 } else { app.motion.blink_at }
         let lsp_on = lsp.running(app.lsp)
-        let term_on = app.term.running && app.term_pty.rd >= 0
-        if lsp_on && term_on {
-            let fd = lsp.read_fd(app.lsp)
-            let wf = lsp.pending_fd(app.lsp)
-            let tfd = app.term_pty.rd
-            let k: u8 = select {
-                ok = gui.wait(&mut h, &mut ui, &mut w) => if ok { 1 } else { 0 },
-                _ = lsp.readable(fd, wf) => 2,
-                _ = watch.wait(&fw) => 3,
-                _ = workbench.wakeup(busy) => 8,
-                _ = recovery.wakeup(recover_pending) => 8,
-                _ = term.readable(tfd) => 4,
-            }
-            if k == 8 { continue }
-            alive = k != 0
-            from_lsp = k == 2
-            from_disk = k == 3
-            from_term = k == 4
-        } else if lsp_on {
-            let fd = lsp.read_fd(app.lsp)
-            let wf = lsp.pending_fd(app.lsp)
-            let k: u8 = select {
-                ok = gui.wait(&mut h, &mut ui, &mut w) => if ok { 1 } else { 0 },
-                _ = lsp.readable(fd, wf) => 2,
-                _ = watch.wait(&fw) => 3,
-                _ = workbench.wakeup(busy) => 8,
-                _ = recovery.wakeup(recover_pending) => 8,
-            }
-            if k == 8 { continue }
-            alive = k != 0
-            from_lsp = k == 2
-            from_disk = k == 3
-        } else if term_on {
-            let tfd = app.term_pty.rd
-            let k: u8 = select {
-                ok = gui.wait(&mut h, &mut ui, &mut w) => if ok { 1 } else { 0 },
-                _ = watch.wait(&fw) => 3,
-                _ = workbench.wakeup(busy) => 8,
-                _ = recovery.wakeup(recover_pending) => 8,
-                _ = term.readable(tfd) => 4,
-            }
-            if k == 8 { continue }
-            alive = k != 0
-            from_disk = k == 3
-            from_term = k == 4
-        } else {
-            let k: u8 = select {
-                ok = gui.wait(&mut h, &mut ui, &mut w) => if ok { 1 } else { 0 },
-                _ = watch.wait(&fw) => 3,
-                _ = workbench.wakeup(busy) => 8,
-                _ = recovery.wakeup(recover_pending) => 8,
-            }
-            if k == 8 { continue }
-            alive = k != 0
-            from_disk = k == 3
+        let fd = if lsp_on { lsp.read_fd(app.lsp) } else { -1 }
+        let wf = if lsp_on { lsp.pending_fd(app.lsp) } else { -1 }
+        let tfd = if app.term.running { app.term_pty.rd } else { -1 }
+        let k: u8 = select {
+            ok = gui.wait(&mut h, &mut ui, &mut w) => if ok { 1 } else { 0 },
+            _ = lsp.readable(fd, wf) => 2,
+            _ = watch.wait(&fw) => 3,
+            _ = term.readable(tfd) => 4,
+            _ = blink_wakeup(blink) => 5,
+            _ = workbench.wakeup(busy) => 8,
+            _ = recovery.wakeup(recover_pending) => 8,
         }
-        if from_term {
+        if k == 8 { continue }
+        if k == 4 {
             if term_pump_now(&mut app) {
                 gui.redraw(&mut h)
             }
             continue
         }
-        if from_disk {
+        if k == 3 {
             if on_disk(&mut fw, &mut app, &mut docs, &mut tab_store, &mut text, &mut st, &mut st2) {
                 lsp_sync(&mut app, &text)
                 lsp.sync_tabs(app.lsp, &docs.tabs, app.active_tab, &tab_store)
@@ -393,7 +322,7 @@ async fn main() -> u8 {
             }
             continue
         }
-        if from_lsp {
+        if k == 2 {
             let got = lsp.pump(app.lsp, &mut lsp_in, &mut lsp_nodes)
             if got != 0 {
                 on_lsp(&mut ui, &mut app, &mut docs, &mut nodes[0..nodes.len()], &names[0..names.len()], &mut tab_store, &mut text, &mut st, &mut st2, got)
@@ -401,11 +330,14 @@ async fn main() -> u8 {
             }
             continue
         }
-        if !alive {
+        if k == 0 {
             break
         }
         while let Some(e) = gui.event(&mut h) {
-            on_event(&w, &mut h, &mut ui, &mut app, &mut docs, &mut nodes, &mut names, &mut tab_store, &mut text, &mut st, &mut st2, e)
+            let command = on_event(&w, &mut h, &mut ui, &mut app, &mut docs, &mut nodes, &mut names, &mut tab_store, &mut text, &mut st, &mut st2, e)
+            if command != 0 {
+                run_command_id(&mut h, &mut ui, &mut app, &mut docs, &mut nodes, &mut names, &mut tab_store, &mut text, &mut st, &mut st2, command)
+            }
         }
         if h.quit {
             break

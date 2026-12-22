@@ -1,0 +1,22 @@
+// gyr: check
+// A #[reflect] function and what it names: the session reflect.lsp.
+use reflect
+
+struct Point { x: u8, y: u8 }
+
+fn weight(n: usize) -> usize { n * 2 }
+
+#[reflect]
+fn total<T>(v: &T) -> usize {
+    var sum: usize = 0
+    for f in reflect.fields(v) {
+        if reflect.is<f.Type, u8>() { sum += weight(f.value as usize) } else { sum += total(&f.value) }
+    }
+    sum
+}
+
+fn main() {
+    let p = Point { x: 1, y: 2 }
+    let q = (p, 3 as u8)
+    _ = total(&p) + total(&q)
+}

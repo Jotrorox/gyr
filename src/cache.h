@@ -45,6 +45,7 @@ enum cache_status {
 
 enum cache_kind {
 	CACHE_KIND_ROOTS = 1,   /* a unit of modules' root summaries (roots.c) */
+	CACHE_KIND_IMAGE = 2,   /* a host's finished executable (driver.c, image_key) */
 };
 
 /* What a line of the report says of a module (docs/cache.md §6). */

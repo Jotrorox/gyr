@@ -323,7 +323,10 @@ static int ref_bits(const struct type *t, int depth)
 		return RB_UNK;
 	switch (t->kind) {
 	case TY_REF:
-		return t->b ? RB_LINK : RB_REF;
+		if (t->b)
+			return RB_LINK;
+		/* what is in flash is a constant's: it outlives every caller */
+		return t->name && !strcmp(t->name, "flash") ? 0 : RB_REF;
 	case TY_ERROR: case TY_GENERIC:
 		return RB_UNK;
 	case TY_ARRAY: case TY_OPTION: case TY_FUTURE: case TY_HANDLE:
@@ -1992,12 +1995,7 @@ static void lassign(struct lctx *L, struct node *x)
 	}
 	int v = lv(L, x->b);
 	struct type *ta = a->ty, *tb = x->b->ty;
-	/* r = v for r: &mut T rebinds r when v is a reference, and stores
-	 * through it when v is a T (check.c, assign); for r: &mut &U a &U is
-	 * the T. */
-	int through = is_ref(ta) && tb && tb->kind != TY_ERROR &&
-		      (tb->kind != TY_REF || (is_ref(ta->a) && tb->a == ta->a->a));
-	if (through) {
+	if (assigns_through(ta, tb)) {
 		int locs = lv(L, a);
 		e_store(L, x->b->sp, locs, v, -1, store_kind(tb));
 		e_site(L, x, locs);

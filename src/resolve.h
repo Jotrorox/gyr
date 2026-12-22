@@ -83,6 +83,12 @@ struct decl {
 	 * the name expand its body (docs/concept.md, function values). */
 	struct node *lambda;
 	struct node *literal;  /* struct literal of a let or a local owner */
+	/* Set by the type checker (reflect.h): the loop variable of a loop over
+	 * a type's fields or variants, what it stands for; a copy of a
+	 * #[reflect] fn, that fn; a #[reflect] fn, its copies. */
+	struct reflected *refl;
+	struct decl *tmpl;
+	struct instance *insts;
 };
 
 /* Open-addressing map from interned name to decl. */
@@ -95,6 +101,7 @@ struct src_file {
 	struct node *root;
 	struct symtab imports;
 	int pub_scanned;
+	int copies;          /* #[reflect] functions, once per type (src/reflect.h) */
 };
 
 struct module {
@@ -301,6 +308,9 @@ struct program {
 	struct deps *deps;
 	int dep_errors;
 	const char *lock_deps;
+	/* Digest of compile-time reads in evaluation order, set by
+	 * comptime_run() for the host image cache (driver.c). */
+	uint8_t reads_sha[32];
 	/* use c.NAME (docs/bindgen.md §5): --target (deps_opts.target) and
 	 * --locked, set by program_load_deps(). */
 	const char *c_target;
@@ -462,6 +472,9 @@ struct node *program_add_root_text(struct program *p, const char *name, const ch
 struct node *program_add_text(struct program *p, struct module *m, const char *name,
 			      const char *text, size_t len);
 
+/* Append a parsed or generated file to the module. */
+struct src_file *module_add_file(struct module *m, struct node *root);
+
 void program_free(struct program *p);
 
 /* Known attributes; ATTR nodes get op = ATTR_x + 1 after resolution. */
@@ -469,7 +482,7 @@ void program_free(struct program *p);
 	X(ACCEL, "accel") X(BENCH, "bench") X(C_CALLBACK, "c_callback") X(C_LEAF, "c_leaf") X(CHECKFREE, "checkfree") X(CLAIM, "claim") \
 	X(COMPTIME, "comptime") X(DISPATCH, "dispatch") X(EMPTY, "empty") \
 	X(EXECUTOR, "executor") X(FORMAT, "format") X(INTRINSIC, "intrinsic") X(ISR, "isr") \
-	X(ISR_SAFE, "isr_safe") X(LINK, "link") X(LINK_NAME, "link_name") X(NOINLINE, "noinline") X(POOL, "pool") X(RAM, "ram") X(RECURSIVE, "recursive") \
+	X(ISR_SAFE, "isr_safe") X(LINK, "link") X(LINK_NAME, "link_name") X(NAME, "name") X(NOINLINE, "noinline") X(POOL, "pool") X(RAM, "ram") X(RECURSIVE, "recursive") X(REFLECT, "reflect") \
 	X(RESET, "reset") X(SECURE, "secure") X(SENSE, "sense") X(STACK_BOUND, "stack_bound") X(SYNC, "sync") X(TEST, "test") X(THREAD, "thread") \
 	X(TRAP, "trap") X(WAKE, "wake")
 

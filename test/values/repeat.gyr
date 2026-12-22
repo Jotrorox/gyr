@@ -1,0 +1,11 @@
+// gyr: test --target rp2040
+// Repeated aggregates can use the same push as an explicit list.
+struct Pair { a: u8, b: u8 }
+
+#[test]
+fn growing_records() {
+    var xs: [Pair; >..] = [Pair { a: 1, b: 2 }; 3]
+    xs.push(Pair { a: 3, b: 4 })
+    xs[0].a = 9
+    assert(xs.len == 4 && xs[0].a == 9 && xs[1].a == 1 && xs[2].b == 2 && xs[3].b == 4)
+}

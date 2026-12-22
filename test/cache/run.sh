@@ -14,7 +14,11 @@
 #   5. gyr clean empties a project's .gyr/cache (--prune: only what
 #      GYR_CACHE_MAX and GYR_CACHE_DAYS do not keep), and a build that writes
 #      entries prunes the directory, at most once a minute;
-#   6. nothing is written into the tree.
+#   6. a host's executable: built again unchanged it comes from the cache;
+#      an edit, a file read at compile time, another option or another name
+#      builds it again; a poisoned image is refused; what reports more than
+#      the image, or warns, is not cached;
+#   7. nothing is written into the tree.
 #
 #   sh test/cache/run.sh GYR ROOT
 
@@ -83,7 +87,8 @@ build3 synth "$tmp/synth"
 
 p=$tmp/synth
 c=$tmp/poison
-GYR_CACHE=$c "$gyr" build "$p" -o "$tmp/p0.elf" >/dev/null 2>&1 || bad "poison: the first build failed"
+"$gyr" build "$p" --no-cache -o "$tmp/p0.elf" >/dev/null 2>&1 || bad "poison: the first build failed"
+GYR_CACHE=$c "$gyr" check "$p" >/dev/null 2>&1 || bad "poison: the first check failed"   # no image yet
 entry=$(find "$c" -name '*.mcache' | sort | head -n 1)
 if [ -z "$entry" ]; then
 	bad "poison: no entry written"
@@ -279,10 +284,107 @@ GYR_CACHE=$c GYR_CACHE_MAX=1 "$gyr" check "$cl" --cache >"$tmp/ap.out" 2>&1
 GYR_CACHE=$c GYR_CACHE_MAX=bad "$gyr" check "$cl" --no-cache >"$tmp/ap.out" 2>&1
 ! grep -q 'GYR_CACHE_MAX' "$tmp/ap.out" || bad "prune: a build without the cache read GYR_CACHE_MAX"
 
-# ---- 6. nothing in the tree --------------------------------------------------------
+# ---- 6. a host's executable ----------------------------------------------------------
+
+i=$tmp/image
+c=$tmp/imagecache
+mkdir -p "$i/src" "$tmp/other"
+printf '[project]\nname = "image"\n\n[target]\nhost = "linux-aarch64"\n' >"$i/gyr.toml"
+printf 'A' >"$i/letter.txt"
+cat >"$i/src/main.gyr" <<'EOF'
+use os.process
+
+const LETTER = comptime io.read_bytes("letter.txt")
+
+fn sum(xs: &[u8]) -> u32 {
+    var t: u32 = 0
+    for x in xs { t += x as u32 }
+    t
+}
+
+fn main() {
+    process.exit(sum(&LETTER) as i32)
+}
+EOF
+# image WANT WHAT ARGS...: builds $i with the cache and without; the report's
+# image line starts with WANT, and both files are the same
+image() {
+	want=$1
+	what=$2
+	shift 2
+	out=$tmp/i.elf
+	[ "$what" = "another name" ] && out=$tmp/i2.elf
+	GYR_CACHE=$c "$gyr" build "$i" --cache "$@" -o "$out" >"$tmp/i.out" 2>"$tmp/i.err" ||
+		bad "image: $what: the build failed: $(cat "$tmp/i.err")"
+	grep -q "^image: $want" "$tmp/i.out" || bad "image: $what: want '$want': $(grep '^image' "$tmp/i.out")"
+	"$gyr" build "$i" --no-cache "$@" -o "$tmp/other/${out##*/}" >"$tmp/i0.out" 2>"$tmp/i0.err" ||
+		bad "image: $what: uncached build failed: $(cat "$tmp/i0.err")"
+	cmp -s "$out" "$tmp/other/${out##*/}" || bad "image: $what: not the image built without the cache"
+	case $(uname -s) in
+	MINGW*|MSYS*|CYGWIN*) ;;   # no POSIX execute bit
+	*) [ -x "$out" ] || bad "image: $what: not executable" ;;
+	esac
+}
+image computed "the first build"
+image hit "nothing changed"
+grep -q "linux-aarch64 ELF64, static, [0-9]* bytes" "$tmp/i.out" || bad "image: a hit's line: $(tail -n 1 "$tmp/i.out")"
+image computed "--release" --release
+image hit "--release again" --release
+image hit "without --release again"
+image computed "another host" --host macos-aarch64
+image hit "another host again" --host macos-aarch64
+image computed "--check-roots" --check-roots
+image computed "another name" --host macos-aarch64
+printf 'B' >"$i/letter.txt"
+image computed "a file read at compile time changed"
+printf 'A' >"$i/letter.txt"
+image hit "and changed back"
+sed 's/t += x as u32/t += x as u32 + 1/' "$i/src/main.gyr" >"$tmp/main.gyr" && cp "$tmp/main.gyr" "$i/src/main.gyr"
+image computed "a source changed"
+echo '# a comment' >>"$i/gyr.toml"
+image computed "gyr.toml changed"
+image "not cached (--asm, --debug or --prof)" "--debug" --debug
+image "not cached (the passes report what they do)" "-v" -v
+# Change the first character of each image description. Kind 2 at
+# offset 8 identifies images. The description follows the header and
+# a single byte for its length.
+find "$c" -name '*.mcache' | while IFS= read -r e; do
+	[ "$(dd if="$e" bs=1 skip=8 count=1 2>/dev/null | od -An -tu1 | tr -d ' ')" = 2 ] || continue
+	printf 'Z' |
+		dd of="$e" bs=1 seek=89 conv=notrunc 2>/dev/null
+done
+image poisoned "an entry edited"
+grep -q "the cache's entry for the image failed its check (.*SHA-256.*): computed and written again" "$tmp/i.err" ||
+	bad "image: poisoned, and no warning: $(cat "$tmp/i.err")"
+image hit "written again"
+
+# Two reads can exchange contents without changing the sorted list of
+# canonical files in gyr.lock. Only the first value goes into the image.
+printf 'B' >"$i/second.txt"
+if ln -s letter.txt "$i/first" && [ -L "$i/first" ] && ln -s second.txt "$i/last"; then
+	sed 's/"letter.txt"/"first"/' "$i/src/main.gyr" >"$tmp/links.gyr"
+	echo 'const _LAST = comptime io.read_bytes("last")' >>"$tmp/links.gyr"
+	cp "$tmp/links.gyr" "$i/src/main.gyr"
+	image computed "two symlinks"
+	cp "$i/gyr.lock" "$tmp/before.lock"
+	mv "$i/first" "$i/swap" && mv "$i/last" "$i/first" && mv "$i/swap" "$i/last"
+	image computed "symlinks exchanged"
+	cmp -s "$tmp/before.lock" "$i/gyr.lock" || bad "image: exchanging links changed gyr.lock"
+	image hit "symlinks unchanged"
+fi
+
+# A warning from an IR pass must be printed even on the second build.
+for attempt in 1 2; do
+	GYR_CACHE=$c "$gyr" build --cache --host linux-aarch64 "$root/test/exec/full/events/warn_unfollowed.gyr" \
+		-o "$tmp/warn" >"$tmp/warn.out" 2>"$tmp/warn.err" || bad "image: warning build $attempt failed"
+	grep -q '^image: not cached (the build warns)' "$tmp/warn.out" &&
+		grep -q 'warning: the two-waiters check' "$tmp/warn.err" || bad "image: warning build $attempt"
+done
+
+# ---- 7. nothing in the tree --------------------------------------------------------
 
 find "$root/test" "$root/std" "$root/bench" -name .gyr -type d 2>/dev/null | sort >"$tmp/dot.after"
 cmp -s "$tmp/dot.before" "$tmp/dot.after" || { bad "a .gyr directory appeared in the tree:"; diff "$tmp/dot.before" "$tmp/dot.after" >&2; }
 
-[ "$fail" = 0 ] && echo "cache: $n programs cold, warm and without the cache alike; poisoning, stale keys, a root error, clean and prune"
+[ "$fail" = 0 ] && echo "cache: $n programs cold, warm and without the cache alike; poisoning, stale keys, a root error, clean and prune, executables"
 exit "$fail"

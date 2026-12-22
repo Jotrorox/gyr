@@ -1,0 +1,67 @@
+// gyr: check
+// A function value is known at compile time and has no pointer: it is
+// called, passed for a fn parameter or bound with let (docs/concept.md,
+// function values). What gyr build would refuse, gyr check does.
+type Op = fn(u32) -> u32
+
+fn inc(x: u32) -> u32 { x + 1 }
+fn dbl(x: u32) -> u32 { x * 2 }
+fn apply(f: fn(u32) -> u32, x: u32) -> u32 { f(x) }
+fn id<T>(x: T) -> T { x }
+
+struct Box<T> {
+    v: T,
+}
+
+// error@+1: a function value is known at compile time, so a static does not hold one; call the function by its name
+static HANDLER: fn(u32) -> u32 = inc
+const OP: fn(u32) -> u32 = inc
+
+fn table() -> u32 {
+    let ops: [Op; 2] = [inc, dbl] // error@+0: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let // error@+0: 'dbl' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+    ops[0](1)
+}
+
+fn optional() {
+    let f: Option<fn(u32) -> u32> = Some(inc) // error@+0: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+    let _ = &f
+}
+
+fn boxed() {
+    let b = Box { v: inc } // error@+0: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+    let _ = &b
+}
+
+fn chosen(b: bool) -> u32 {
+    // error@+1: 'inc' is a function, which is a compile-time value: it can be called, passed for a fn parameter or bound with let
+    let f = if b { inc } else { dbl } // error@+0: 'dbl' is a function, which is a compile-time value: it can be called, passed for a fn parameter or bound with let
+    f(1)
+}
+
+fn later() -> u32 {
+    var f: fn(u32) -> u32 = undefined // error@+0: a function value is known at compile time, so it cannot be filled in later; bind the function itself with let
+    f = inc // error@+0: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+    f(1)
+}
+
+fn returned() -> fn(u32) -> u32 {
+    inc // error@+0: 'inc' is a function, which cannot be returned: a function value is known at compile time, and what a call returns is not
+}
+
+fn generic() -> u32 {
+    let f = id(inc) // error@+0: T of id cannot be fn(u32) -> u32 here: no value of that type exists at run time
+    f(1)
+}
+
+fn constant() -> u32 {
+    OP(1) // error@+0: the constant 'OP' holds a function, which only comptime code can use
+}
+
+// error@+1: a function cannot be stored in another value, so there is no value of type Option<fn(u32) -> u32> at run time
+fn taken(f: Option<fn(u32) -> u32>) -> bool { f.is_some() }
+
+fn fine() -> u32 {
+    let f = inc
+    let g = f
+    (inc)(1) + g(2) + apply(dbl, 3) + (fn(x: u32) -> u32 { x + 1 })(4)
+}

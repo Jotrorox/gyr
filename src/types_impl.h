@@ -16,6 +16,7 @@ struct loopctx {
 	struct type *brk;    /* type of break values so far, NULL if none */
 	int breaks;
 	int value_ok;        /* loop {} (a break may carry a value) */
+	int unrolled;        /* a loop over a type's fields (reflect.h): no loop at run time */
 };
 
 struct tc {
@@ -46,6 +47,14 @@ struct tc {
 	/* fn literals whose bodies are being checked (docs/concept.md) */
 	int in_lambda;
 	int discard_branches;  /* the next if or match is a statement: its value nobody takes */
+	/* The copies of #[reflect] fns (reflect.h): the one whose body is being
+	 * checked and the field its loop is at; all, in the order made. */
+	struct instance *inst;
+	const struct reflected *inst_via;
+	struct instance *insts, **inst_tail;
+	uint32_t ninst, nunrolled;
+	int inst_full;         /* a limit on them was reported */
+	int failed;            /* reflect.fail()s reported */
 };
 
 extern struct type *t_error, *t_unit, *t_never, *t_bool, *t_intlit, *t_usize, *t_u8, *t_type;
@@ -133,6 +142,9 @@ int owns_arrays(struct type *t);
 
 /* check.c */
 int type_has_generic(const struct type *t);
+/* Matches a parameter's type p against an argument's a: sets out[i], where
+ * it is NULL, to what gens->list[i] stands for. */
+void type_unify(const struct type *p, struct type *a, const struct node *gens, struct type **out);
 void check_fn_body(struct tc *c, struct node *fn);
 struct type *check_init(struct tc *c, struct node *init, struct type *want);
 int untyped_value(struct node *at, struct type *t, const char *kw, const char *name,

@@ -80,6 +80,9 @@ fn a_press_that_travels_carries_the_chip_and_a_zone_takes_it() {
     let _ = drag_frame(&mut ui, &f)
     gui.interact_with(&mut ui, clip_get, clip_set)
     assert(!gui.drop_accepted(&ui))
+    // The next short click can arrive as a single batch of events.
+    click(&mut ui, ix, iy)
+    assert(gui.clicked(&ui, item))
 }
 
 #[test]

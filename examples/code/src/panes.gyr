@@ -1,94 +1,167 @@
 use gfx
 use gui
 use gui.widgets
-use gui.{Color, Size, draw, editor, layout, theme}
+use gui.{Color, Size, anim, draw, editor, layout, theme}
+use themes
 use lsp
 use syntax
 use tabs
-use tabs.Tab
 
 // ---- the frame ----------------------------------------------------------------------
 
-fn declare_tab_bar(
-    ui: &mut gui.Ui,
-    h: &gui.Host,
-    app: &App,
-    docs: &Docs,
-    tab_rows: &mut [(usize, u32, u32); ..16],
-) -> u32 {
+struct TabRow {
+    id: u32,
+    close: u32,
+    dot: bool,
+}
+
+struct TabBar {
+    strip: u32,
+    add: u32,
+    rows: [TabRow; ..16],
+}
+
+fn file_icon(ui: &mut gui.Ui, name: &[u8], lang: u8, tid: u8) {
+    let s = themes.spec(tid)
+    let (mark, size, color): (&[u8], f32, u32) = if lang == syntax.GYR {
+        ("‹›", 18.0, s.accent)
+    } else if ends_with(name, ".ts") {
+        ("TS", 10.0, s.accent)
+    } else if ends_with(name, ".js") {
+        ("JS", 10.0, s.syntax[5])
+    } else if ends_with(name, ".py") {
+        ("Py", 10.0, s.accent)
+    } else if ends_with(name, ".rs") {
+        ("Rs", 10.0, s.syntax[2])
+    } else if ends_with(name, ".sh") {
+        ("$", 13.0, s.git_added)
+    } else if ends_with(name, ".toml") {
+        ("[]", 12.0, s.syntax[2])
+    } else if ends_with(name, ".json") {
+        ("{}", 12.0, s.syntax[5])
+    } else if ends_with(name, ".md") || ends_with(name, ".markdown") {
+        ("M↓", 10.0, s.accent)
+    } else if ends_with(name, ".c") || ends_with(name, ".h") {
+        ("C", 13.0, s.accent)
+    } else if lang == syntax.C {
+        ("{}", 12.0, s.accent)
+    } else if lang == syntax.HASH {
+        ("#", 13.0, s.syntax[2])
+    } else {
+        ("≡", 14.0, s.status_fg)
+    }
+    gui.label(ui, mark)
+    let sz = (size * ui.tree.scale).round()
+    gui.with_font_size(ui, sz)
+    gui.with_size(ui, Size.Fixed((18.0 * ui.tree.scale).round()), Size.Fit)
+    gui.with_fg(ui, theme.rgb(color))
+}
+
+fn declare_tab_bar(ui: &mut gui.Ui, h: &gui.Host, app: &App, docs: &Docs) -> TabBar {
     let scale = h.scale
-    let bar_h = (30.0 * scale).round()
-    let tab_font = (12.0 * scale).round()
-    let x_sz = (18.0 * scale).round()
+    let tab_font = (13.0 * scale).round()
+    let x_sz = (20.0 * scale).round()
     let muted = status_fg(app.theme_id)
-    var bar_s = layout.row(0.0).grow_w().centered()
-    bar_s.h = Size.Fixed(bar_h)
-    bar_s.bg = tab_bar_bg(app.theme_id)
-    bar_s.clip = true
-    let bar = gui.open(ui, &bar_s)
+    var bar_s = layout.row((3.0 * scale).round()).grow_w().centered()
+    bar_s.h = Size.Fixed(header_height(scale))
+    let bar = gui.scroll(ui, &bar_s)
+    gui.make_drop_target(ui, bar)
+    var rows: [TabRow; ..16] = []
     for i in 0..docs.tabs.len {
-        let is_act = i == app.active_tab
-        let is_dirty = if is_act { app.dirty } else { docs.tabs.items[i].dirty }
+        let active = i == app.active_tab
+        let tab = &docs.tabs.items[i]
+        let dirty = if active { app.dirty } else { tab.dirty }
         var lbuf: [u8; 128] = [0; 128]
-        let ln = tab_label(&docs.tabs.items[i], &app.path[0..app.path.len()], is_act, &mut lbuf)
+        let path = if active { &app.path[0..app.path.len()] } else { tabs.path_of(tab) }
+        let ln = tab_label(tab, path, &mut lbuf)
         gui.push_id(ui, 4000 + i as u32)
-        var ts = layout.row((6.0 * scale).round()).centered()
-        ts.h = Size.Fixed(bar_h)
-        ts.pad = layout.pad_xy((10.0 * scale).round(), 0.0)
+        var ts = layout.row(ui.theme.gap).centered()
+        ts.h = Size.Fixed((28.0 * scale).round())
+        ts.pad = [(11.0 * scale).round(), 0.0, (5.0 * scale).round(), 0.0]
+        ts.radius = ui.theme.radius
         ts.clip = true
         let tid = gui.open(ui, &ts)
         if ui.tree.last_node != layout.NONE {
             ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
         }
         gui.make_draggable(ui, tid, i as u32 + 1)
-        gui.make_drop_target(ui, tid)
-        if gui.drop_hovered(ui, tid) {
-            gui.with_bg(ui, row_sel_bg(app.theme_id))
-        } else if is_act {
-            gui.with_bg(ui, theme.bg(&ui.theme))
-        } else if tid == app.hover {
-            gui.with_bg(ui, tab_hover_bg(app.theme_id))
+        let close = layout.next_id(&ui.tree, layout.Kind.Button, "×")
+        let over = tid == app.hover || close == app.hover
+        row_fill(ui, tid, active, tab_hover_bg(app.theme_id), active_tab_bg(app.theme_id))
+        if active {
+            gui.with_border(ui, theme.rgba(ui.theme.text_hex, 0.08), ui.theme.border_w)
         }
+        file_icon(ui, path, if active { app.lang } else { tab.lang }, app.theme_id)
         gui.label(ui, &lbuf[0..ln])
         gui.with_font_size(ui, tab_font)
-        if is_act {
-            gui.with_fg(ui, theme.text(&ui.theme))
-        } else {
-            gui.with_fg(ui, muted)
+        gui.with_fg(ui, if active || over { theme.text(&ui.theme) } else { muted })
+        if tab.preview && !dirty && ui.tree.last_node != layout.NONE {
+            ui.tree.nodes[ui.tree.last_node as usize].flags = layout.OBLIQUE
         }
-        if docs.tabs.items[i].preview && !is_dirty {
-            gui.label(ui, "Preview")
-            gui.with_font_size(ui, tab_font * 0.8)
-            gui.with_fg(ui, muted)
-        }
-        if is_dirty {
-            gui.label(ui, "•")
-            gui.with_font_size(ui, tab_font)
-            gui.with_fg(ui, theme.accent(&ui.theme))
-        }
+        // Keep the same button and hit area when the unsaved dot gives way to ×.
         let cid = icon_button(ui, "×", x_sz, x_sz, false)
-        gui.with_font_size(ui, tab_font)
-        gui.with_fg(ui, muted)
+        gui.with_font_size(ui, (15.0 * scale).round())
+        let dot = dirty && cid != app.hover && cid != gui.focus(ui)
+        let show = !dot && (active || over || cid == gui.focus(ui))
+        gui.with_fg(ui, if show { theme.text(&ui.theme) } else { theme.rgba(0, 0.0) })
         tip(ui, cid, "Close Tab (Cmd-W)")
-        let tip = if is_act { &app.path[0..app.path.len()] } else { tabs.path_of(&docs.tabs.items[i]) }
-        if tip.len() > 0 {
-            gui.tooltip(ui, tid, tip)
+        if path.len() > 0 {
+            gui.tooltip(ui, tid, path)
         }
-        let _ = tab_rows.push((i, tid, cid))
+        let _ = rows.push(TabRow { id: tid, close: cid, dot: dot })
         gui.end_of(ui, tid)
-        gui.separator(ui)
         gui.pop_id(ui)
     }
-    let plus_w = (26.0 * scale).round()
-    let plus_h = (22.0 * scale).round()
-    gui.spacer(ui, (4.0 * scale).round())
-    let btn_new_tab = icon_button(ui, "+", plus_w, plus_h, false)
-    gui.with_font_size(ui, (13.0 * scale).round())
+    let plus = (24.0 * scale).round()
+    let add = icon_button(ui, "+", plus, plus, false)
+    gui.with_font_size(ui, (16.0 * scale).round())
     gui.with_fg(ui, muted)
-    tip(ui, btn_new_tab, "New Tab (Cmd-N)")
+    tip(ui, add, "New Tab (Cmd-N)")
     gui.end_of(ui, bar)
-    gui.separator(ui)
-    btn_new_tab
+    TabBar { strip: bar, add: add, rows: rows }
+}
+
+// x is relative to the visible strip. Prefer the start of an oversized tab.
+fn tab_scroll_delta(width: f32, x: f32, w: f32, tail: f32) -> f32 {
+    if x < 0.0 || w > width { return x }
+    let end = if w + tail <= width { x + w + tail } else { x + w }
+    (end - width).max(0.0)
+}
+
+// Reveal a newly selected tab or a resized strip, leaving manual scrolling alone.
+fn reveal_tab(ui: &mut gui.Ui, app: &mut App, bar: &TabBar) {
+    if app.active_tab >= bar.rows.len() { return }
+    let tid = bar.rows[app.active_tab].id
+    let (left, _, width, _) = gui.rect(ui, bar.strip)
+    let (x, _, w, _) = gui.rect(ui, tid)
+    if tid == app.shown_tab && width == app.strip_width && w == app.shown_tab_width { return }
+    app.shown_tab = tid
+    app.strip_width = width
+    app.shown_tab_width = w
+    var tail: f32 = 0.0
+    if app.active_tab + 1 == bar.rows.len() {
+        let (ax, _, aw, _) = gui.rect(ui, bar.add)
+        tail = ax + aw - (x + w)
+    }
+    let delta = tab_scroll_delta(width, x - left, w, tail)
+    if delta != 0.0 {
+        gui.set_scroll(ui, bar.strip, gui.scroll_offset(ui, bar.strip) + delta)
+        gui.arrange(ui)
+    }
+}
+
+fn draw_tab_dots(ui: &gui.Ui, r: &mut gfx.Renderer, bar: &TabBar) {
+    for row in bar.rows {
+        if !row.dot { continue }
+        let cid = row.close
+        let (x, y, w, h) = gui.rect(ui, cid)
+        let (cx, cy, cw, ch) = gui.clip_rect(ui, cid)
+        if cw > 0.0 && ch > 0.0 {
+            gfx.push_clip(r, cx, cy, cw, ch)
+            gfx.circle(r, x + w * 0.5, y + h * 0.5, 3.5 * ui.tree.scale, gfx.rgb(ui.theme.accent_hex))
+            gfx.pop_clip(r)
+        }
+    }
 }
 
 fn declare_editor_pane(ui: &mut gui.Ui, app: &App, path: &[u8]) -> u32 {
@@ -107,18 +180,16 @@ fn declare_editor_pane(ui: &mut gui.Ui, app: &App, path: &[u8]) -> u32 {
     }
     gui.with_bg(ui, theme.bg(&ui.theme))
     gui.with_border(ui, theme.rgba(0, 0.0), 0.0)
-    gui.with_radius(ui, 0.0)
+    gui.with_radius(ui, ui.theme.pad)
     ed
 }
 
-fn split_pane(ui: &mut gui.Ui, app: &App, docs: &Docs, side: u32, active: bool) -> u32 {
+fn split_pane(ui: &mut gui.Ui, app: &mut App, docs: &Docs, side: u32, active: bool, text: &[u8], st: &editor.State) -> u32 {
     gui.push_id(ui, side)
     let pane = gui.fill_col(ui, 0.0)
     let path = if active { &app.path[0..app.path.len()] } else { tabs.path_of(&docs.tabs.items[app.other_tab]) }
     if app.active_tab != app.other_tab {
-        gui.label(ui, if path.len() > 0 { base_name(path) } else { "Untitled" })
-        gui.with_fg(ui, if active { theme.accent(&ui.theme) } else { status_fg(app.theme_id) })
-        gui.with_font_size(ui, ui.theme.font_size * 0.9)
+        declare_breadcrumbs(ui, &mut app.crumbs, app, path, active, text, st)
     }
     let id = declare_editor_pane(ui, app, path)
     gui.end_of(ui, pane)
@@ -126,7 +197,7 @@ fn split_pane(ui: &mut gui.Ui, app: &App, docs: &Docs, side: u32, active: bool) 
     id
 }
 
-fn declare_editors(ui: &mut gui.Ui, app: &mut App, docs: &Docs) -> (u32, u32) {
+fn declare_editors(ui: &mut gui.Ui, app: &mut App, docs: &Docs, text: &[u8], st: &editor.State) -> (u32, u32) {
     if !app.split_view {
         gui.push_id(ui, 1)
         let ed = declare_editor_pane(ui, app, &app.path[0..app.path.len()])
@@ -141,8 +212,8 @@ fn declare_editors(ui: &mut gui.Ui, app: &mut App, docs: &Docs) -> (u32, u32) {
         app.ed_split_set = true
     }
     let flipped = app.right_active && app.active_tab != app.other_tab
-    let left = split_pane(ui, app, docs, 1, !flipped)
-    let right = split_pane(ui, app, docs, 2, flipped)
+    let left = split_pane(ui, app, docs, 1, !flipped, text, st)
+    let right = split_pane(ui, app, docs, 2, flipped, text, st)
     gui.end_of(ui, sp)
     app.ed = if flipped { right } else { left }
     app.ed2 = if flipped { left } else { right }
@@ -151,30 +222,90 @@ fn declare_editors(ui: &mut gui.Ui, app: &mut App, docs: &Docs) -> (u32, u32) {
 
 // Parked tabs use their own language. Server overlays and Git markers
 // belong only to the live buffer.
-fn draw_parked(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32, lang: u8, text: &[u8], st: &editor.State, pal: &[Color]) {
-    if lang == syntax.GYR {
-        draw.editor_painted_find(ui, r, id, text, st, syntax.paint_gyr, pal, "", false)
-    } else if lang == syntax.C {
-        draw.editor_painted_find(ui, r, id, text, st, syntax.paint_c, pal, "", false)
-    } else if lang == syntax.HASH {
-        draw.editor_painted_find(ui, r, id, text, st, syntax.paint_hash, pal, "", false)
+fn draw_buffer(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, ed_id: u32, text: &[u8], st: &editor.State, pal: &[Color], q: &[u8], lang: u8, live: bool, comments: &mut syntax.Comments) {
+    let ghost = live && app.comp_open && gui.focus(ui) == ed_id && !ui.inp.preedit_on
+    let ghost_line = if ghost {
+        let (line, _) = editor.line_of(text, st, st.caret)
+        line
     } else {
-        draw.editor(ui, r, id, text, st)
+        0
+    }
+    draw.editor_annotated_lines(ui, r, ed_id, text, st, fn(line: u32, bytes: &[u8], kinds: &mut [u8]) {
+        syntax.paint_document(comments, lang, text, line, bytes, kinds)
+    }, pal, q, app.match_case, fn(line: u32, bytes: &[u8], kinds: &mut [u8], suffix: &mut [u8; ..512]) {
+        if ghost && line == ghost_line { ghost_text(app, text, st, suffix) }
+        if live && lang == syntax.GYR && lsp_ready(app) {
+            lsp.annotate(app.lsp, line, bytes, kinds, suffix)
+        }
+    })
+}
+
+// The marker and the drop both use the nearest gap, including the space
+// between hit boxes. Removing the source shifts later gaps one slot left.
+fn tab_boundary(ui: &gui.Ui, bar: &TabBar, x: f32) -> (usize, f32) {
+    var edge: f32 = 0.0
+    for i in 0..bar.rows.len() {
+        let (left, _, w, _) = gui.rect(ui, bar.rows[i].id)
+        if x < left + w * 0.5 { return (i, left - ui.tree.scale) }
+        edge = left + w + ui.tree.scale
+    }
+    (bar.rows.len(), edge)
+}
+
+fn tab_destination(src: usize, slot: usize) -> usize {
+    if slot > src { slot - 1 } else { slot }
+}
+
+fn draw_tab_drag(ui: &mut gui.Ui, r: &mut gfx.Renderer, app: &mut App, docs: &Docs, bar: &TabBar) {
+    if !gui.dragging(ui) || ui.drag_payload == 0 || ui.drag_payload as usize > bar.rows.len() {
+        app.motion.lift = 0.0
+        return
+    }
+    let lift = anim.step(app.motion.lift, 1.0, 25.0, ui.dt.min(0.016))
+    app.motion.lift = lift
+    if lift != 1.0 { ui.animating = true }
+    let src = ui.drag_payload as usize - 1
+    let scale = ui.tree.scale
+    let (left, top, width, height) = gui.clip_rect(ui, bar.strip)
+    let (_, y, w, h) = gui.rect(ui, bar.rows[src].id)
+    let x = (ui.drag_x - w * 0.5).max(left).min((left + width - w).max(left))
+    let raised = y - 3.0 * scale * lift
+    let rad = ui.theme.radius
+    gfx.shadow(r, x, raised + 2.0 * scale, w, h, rad, 6.0 * scale, gfx.rgba(0, 0.22 * lift))
+    gfx.round_rect(r, x, raised, w, h, rad, gfx.rgba(ui.theme.control_hover_hex, 0.96))
+    if let Some(font) = &ui.tree.font {
+        let fb = match &ui.tree.fallback { Some(f) => f, None => font }
+        let tab = &docs.tabs.items[src]
+        let path = if src == app.active_tab { &app.path[0..app.path.len()] } else { tabs.path_of(tab) }
+        var buf: [u8; 128] = [0; 128]
+        let n = tab_label(tab, path, &mut buf)
+        let size = (13.0 * scale).round()
+        let tx = x + (w - layout.text_w(&ui.tree, &buf[0..n], size)) * 0.5
+        let ty = raised + (h - layout.line_h(&ui.tree, size)) * 0.5 + layout.baseline(&ui.tree, size)
+        let _ = gfx.text_fb(r, font, fb, size, tx.round(), ty.round(), &buf[0..n], gfx.rgb(ui.theme.text_hex))
+    }
+    if gui.drop_hovered(ui, bar.strip) {
+        let (_, edge) = tab_boundary(ui, bar, ui.drag_x)
+        let mark = edge.max(left + scale).min(left + width - scale)
+        gfx.round_rect(r, mark - scale, top + (height - h) * 0.5, 2.0 * scale, h, scale, gfx.rgb(ui.theme.accent_hex))
     }
 }
 
-fn draw_editor_pane(ui: &gui.Ui, r: &mut gfx.Renderer, app: &App, ed_id: u32, text: &[u8], st: &editor.State, pal: &[Color], q: &[u8]) {
-    if app.lang == syntax.GYR {
-        draw.editor_annotated(ui, r, ed_id, text, st, syntax.paint_gyr, pal, q, app.match_case, fn(line: u32, bytes: &[u8], kinds: &mut [u8], suffix: &mut [u8; ..512]) {
-            if lsp_ready(app) {
-                lsp.annotate(app.lsp, line, bytes, kinds, suffix)
-            }
-        })
-    } else if app.lang == syntax.C {
-        draw.editor_painted_find(ui, r, ed_id, text, st, syntax.paint_c, pal, q, app.match_case)
-    } else if app.lang == syntax.HASH {
-        draw.editor_painted_find(ui, r, ed_id, text, st, syntax.paint_hash, pal, q, app.match_case)
-    } else {
-        draw.editor_find(ui, r, ed_id, text, st, q, app.match_case)
+fn draw_shortcuts(ui: &gui.Ui, r: &mut gfx.Renderer, id: u32) {
+    let (x, y, w, h) = gui.clip_rect(ui, id)
+    let scale = ui.tree.scale
+    if w < 290.0 * scale || h < 170.0 * scale { return }
+    let font = match &ui.tree.font { Some(f) => f, None => return }
+    let fb = match &ui.tree.fallback { Some(f) => f, None => font }
+    let size = (13.0 * scale).round()
+    let labels: [&[u8]; 3] = ["Open File", "Open Folder", "Command Palette"]
+    let shortcuts: [&[u8]; 3] = ["Cmd-O", "Cmd-Alt-O", "Cmd-Shift-P"]
+    let mid = x + w * 0.5
+    for i in 0..3 {
+        let key = keys(shortcuts[i])
+        let base = (y + h * 0.5 + (i as f32 - 1.0) * 28.0 * scale).round()
+        let _ = gfx.text_fb(r, font, fb, size, (mid - 120.0 * scale).round(), base, labels[i], gfx.rgba(ui.theme.text_hex, 0.76))
+        let right = mid + 120.0 * scale - layout.text_w(&ui.tree, keys_of(&key), size)
+        let _ = gfx.text_fb(r, font, fb, size, right.round(), base, keys_of(&key), gfx.rgba(ui.theme.text_hex, 0.66))
     }
 }

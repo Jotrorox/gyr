@@ -1,0 +1,157 @@
+--- stderr
+err_use.gyr:18:9: warning: unused binding 'f'
+  18 |     for f in reflect.fields(x) {}
+     |         ^
+err_use.gyr:18:9: note: if this is intentional, name it '_f'
+  18 |     for f in reflect.fields(x) {}
+     |         ^
+err_use.gyr:25:9: warning: unused binding 'a'
+  25 |     let a = reflect.fields(p)
+     |         ^
+err_use.gyr:25:9: note: if this is intentional, name it '_a'
+  25 |     let a = reflect.fields(p)
+     |         ^
+err_use.gyr:27:9: warning: unused binding 'f'
+  27 |     for f in reflect.fields(s) {}
+     |         ^
+err_use.gyr:27:9: note: if this is intentional, name it '_f'
+  27 |     for f in reflect.fields(s) {}
+     |         ^
+err_use.gyr:29:9: warning: unused binding 'v'
+  29 |     for v in reflect.active(p) {}
+     |         ^
+err_use.gyr:29:9: note: if this is intentional, name it '_v'
+  29 |     for v in reflect.active(p) {}
+     |         ^
+err_use.gyr:31:9: warning: unused binding 'v'
+  31 |     for v in reflect.variants<Point>() {}
+     |         ^
+err_use.gyr:31:9: note: if this is intentional, name it '_v'
+  31 |     for v in reflect.variants<Point>() {}
+     |         ^
+err_use.gyr:33:9: warning: unused binding 'v'
+  33 |     for v in reflect.variants() {}
+     |         ^
+err_use.gyr:33:9: note: if this is intentional, name it '_v'
+  33 |     for v in reflect.variants() {}
+     |         ^
+err_use.gyr:35:9: warning: unused binding 'f'
+  35 |     for f in reflect.fields(Point { x: 1, y: 2 }) {}
+     |         ^
+err_use.gyr:35:9: note: if this is intentional, name it '_f'
+  35 |     for f in reflect.fields(Point { x: 1, y: 2 }) {}
+     |         ^
+err_use.gyr:37:9: warning: unused binding 'i'
+  37 |     for i, f in reflect.fields(p) {}
+     |         ^
+err_use.gyr:37:9: note: if this is intentional, name it '_i'
+  37 |     for i, f in reflect.fields(p) {}
+     |         ^
+err_use.gyr:37:12: warning: unused binding 'f'
+  37 |     for i, f in reflect.fields(p) {}
+     |            ^
+err_use.gyr:37:12: note: if this is intentional, name it '_f'
+  37 |     for i, f in reflect.fields(p) {}
+     |            ^
+err_use.gyr:39:9: warning: unused binding 'k'
+  39 |     let k = reflect.kind()
+     |         ^
+err_use.gyr:39:9: note: if this is intentional, name it '_k'
+  39 |     let k = reflect.kind()
+     |         ^
+err_use.gyr:53:13: warning: unused binding 's'
+  53 |         let s = f.size
+     |             ^
+err_use.gyr:53:13: note: if this is intentional, name it '_s'
+  53 |         let s = f.size
+     |             ^
+err_use.gyr:55:13: warning: unused binding 't'
+  55 |         let t = f.Type
+     |             ^
+err_use.gyr:55:13: note: if this is intentional, name it '_t'
+  55 |         let t = f.Type
+     |             ^
+err_use.gyr:59:13: warning: unused binding 'x'
+  59 |         let x = v.value
+     |             ^
+err_use.gyr:59:13: note: if this is intentional, name it '_x'
+  59 |         let x = v.value
+     |             ^
+err_use.gyr:61:13: warning: unused binding 'f'
+  61 |         for f in reflect.fields(v) {}
+     |             ^
+err_use.gyr:61:13: note: if this is intentional, name it '_f'
+  61 |         for f in reflect.fields(v) {}
+     |             ^
+err_use.gyr:63:13: warning: unused binding 'm'
+  63 |         let m = v.make
+     |             ^
+err_use.gyr:63:13: note: if this is intentional, name it '_m'
+  63 |         let m = v.make
+     |             ^
+err_use.gyr:65:13: warning: unused binding 'n'
+  65 |         let n = v.make { f => f.value }
+     |             ^
+err_use.gyr:65:13: note: if this is intentional, name it '_n'
+  65 |         let n = v.make { f => f.value }
+     |             ^
+err_use.gyr:18:29: error: reflect.fields needs a type that is known, and T is a type parameter here: mark fn plain #[reflect], so that it is compiled for each type it is called with
+  18 |     for f in reflect.fields(x) {}
+     |                             ^
+err_use.gyr:20:5: error: count is compiled for each type it is called with, and T is not known here: mark fn plain #[reflect] too
+  20 |     count(x)
+     |     ^~~~~~~~
+err_use.gyr:25:13: error: reflect.fields is what a for loop goes over: for f in reflect.fields(x) { … }
+  25 |     let a = reflect.fields(p)
+     |             ^~~~~~~~~~~~~~~~~
+err_use.gyr:27:14: error: Shape has no fields to go over: reflect.fields takes a struct, a tuple or a variant of reflect.active
+  27 |     for f in reflect.fields(s) {}
+     |              ^~~~~~~~~~~~~~~~~
+err_use.gyr:29:14: error: reflect.active takes an enum, not Point
+  29 |     for v in reflect.active(p) {}
+     |              ^~~~~~~~~~~~~~~~~
+err_use.gyr:31:14: error: reflect.variants takes an enum, not Point
+  31 |     for v in reflect.variants<Point>() {}
+     |              ^~~~~~~~~~~~~~~~~~~~~~~~~
+err_use.gyr:33:14: error: reflect.variants is written reflect.variants<E>()
+  33 |     for v in reflect.variants() {}
+     |              ^~~~~~~~~~~~~~~~~~
+err_use.gyr:35:29: error: reflect.fields goes over a value that has a name: put this one in a let first
+  35 |     for f in reflect.fields(Point { x: 1, y: 2 }) {}
+     |                             ^~~~~~~~~~~~~~~~~~~~
+err_use.gyr:37:9: error: a loop over reflect.fields has one variable; its index is f.index
+  37 |     for i, f in reflect.fields(p) {}
+     |         ^
+err_use.gyr:39:13: error: reflect.kind is written reflect.kind<T>()
+  39 |     let k = reflect.kind()
+     |             ^~~~~~~~~~~~~~
+err_use.gyr:41:8: error: reflect.is is written reflect.is<A, B>()
+  41 |     if reflect.is<Point>() {}
+     |        ^~~~~~~~~~~~~~~~~~~
+err_use.gyr:47:27: error: 'continue' cannot leave a loop over a type's fields or variants: its body is compiled once for each, not run in a loop; use an if
+  47 |         if f.index == 0 { continue }
+     |                           ^~~~~~~~
+err_use.gyr:49:27: error: 'break' cannot leave a loop over a type's fields or variants: its body is compiled once for each, not run in a loop
+  49 |         if f.index == 1 { break }
+     |                           ^~~~~
+err_use.gyr:53:19: error: 'f' is a field: it has name, index, value and Type, not 'size'
+  53 |         let s = f.size
+     |                   ^~~~
+err_use.gyr:55:19: error: f.Type is a type, not a value
+  55 |         let t = f.Type
+     |                   ^~~~
+err_use.gyr:59:19: error: 'v' is a variant: it has name, index, count, named and make, not 'value'
+  59 |         let x = v.value
+     |                   ^~~~~
+err_use.gyr:61:18: error: a variant of reflect.variants has no values: give them in v.make { f => … }, or go over reflect.active(x)
+  61 |         for f in reflect.fields(v) {}
+     |                  ^~~~~~~~~~~~~~~~~
+err_use.gyr:63:19: error: v.make takes a block that gives a field's value, as in v.make { f => read(f.name)? }
+  63 |         let m = v.make
+     |                   ^~~~
+err_use.gyr:65:33: error: f has no value yet: this block makes it
+  65 |         let n = v.make { f => f.value }
+     |                                 ^~~~~
+19 errors generated.
+16 warnings generated.
+--- exit 1

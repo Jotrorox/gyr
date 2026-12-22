@@ -1,0 +1,12 @@
+--- stderr
+tables.gyr:9:18: error: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+   9 |     let table = [inc, inc]
+     |                  ^~~
+tables.gyr:9:23: error: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+   9 |     let table = [inc, inc]
+     |                       ^~~
+tables.gyr:11:18: error: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+  11 |     let f = Some(inc)
+     |                  ^~~
+3 errors generated.
+--- exit 1

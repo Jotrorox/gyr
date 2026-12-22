@@ -1,0 +1,31 @@
+// gyr: test --target rp2040
+// The interpreter holds what a program cannot, so functions only comptime
+// code names keep a table of functions, a range or two arrays with ==.
+fn inc(x: u32) -> u32 { x + 1 }
+fn dbl(x: u32) -> u32 { x * 2 }
+
+fn through(x: u32) -> u32 {
+    let ops = [inc, dbl]
+    var v = x
+    for f in ops { v = f(v) }
+    v
+}
+
+fn same(a: [u8; 2], b: [u8; 2]) -> bool { a == b }
+
+fn count() -> u32 {
+    let r = 0..4
+    var n: u32 = 0
+    for _ in r { n += 1 }
+    n
+}
+
+const EIGHT: u32 = through(3)
+
+#[test]
+fn computed() {
+    assert(EIGHT == 8)
+    assert(comptime through(1) == 4)
+    assert(comptime same([1, 2], [1, 2]))
+    assert(comptime count() == 4)
+}

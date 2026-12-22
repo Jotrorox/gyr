@@ -1,4 +1,4 @@
-// gyr: check
+// gyr: check --host linux-aarch64 --shader-engine cpu_lanes
 // The type checker refuses a dispatch before every binding it uses is bound (docs/shader.md §3, §4).
 
 struct Item gpu { v: f32, n: u32 }

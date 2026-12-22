@@ -69,6 +69,9 @@
 #define X64_TB_ENTRY           48u
 #define X64_TB_PROG            56u
 #define X64_TB_SELF            64u
+#define X64_TB_PTHREAD_SP      X64_TB_SELF  /* in a pthread, the saved native stack replaces SELF */
+#define X64_TLS_BLOCK          (-8) /* one local-exec TLS word below the thread pointer */
+#define X64_PTHREAD_LIB        "libpthread.so.0"
 #define X64_THREAD_HEADER      72u
 #define X64_THREAD_RT_STACK    1088u
 #define X64_MAX_THREADS        16u
@@ -474,6 +477,7 @@ struct x64_ctx {
 	uint32_t bss_main_tcb_sym;    /* main's thread's block: its self word 0 (threads) */
 	uint32_t f32_neg_sym, f64_neg_sym;
 
+	int pthreads;                /* dynamically linked Linux threads */
 	uint32_t nthreads;
 	uint32_t *tls_off_of_id;
 	uint8_t *tls_prog_of_id;

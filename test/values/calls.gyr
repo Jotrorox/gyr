@@ -1,0 +1,26 @@
+// gyr: test --target rp2040
+// Function values called where they are written, and a comptime expression
+// in a generic function that does not depend on its parameters.
+fn inc(x: u32) -> u32 { x + 1 }
+
+fn scaled<T: Int>(x: T, by: T) -> T {
+    let k = comptime inc(1)
+    if k == 2 { x * by } else { x }
+}
+
+fn is_long(s: &[u8]) -> bool {
+    match s {
+        "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789" => true,
+        _ => false,
+    }
+}
+
+#[test]
+fn called() {
+    let _ = inc
+    assert((inc)(1) == 2)
+    let base: u32 = 10
+    assert((fn(x: u32) -> u32 { x + base })(5) == 15)
+    assert(scaled(3 as u16, 4) == 12)
+    assert(!is_long("0123"))
+}

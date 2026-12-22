@@ -3,6 +3,7 @@
 // and gaps, alignment, nesting, a panel's title, a scroll area's content
 // and a split's panes, and what happens at the caps.
 use gfx.font
+use gfx.layout as text_layout
 use gfx.testfont
 use gui
 use gui.layout
@@ -830,6 +831,30 @@ fn a_grid_of_too_many_columns_is_reported() {
     gui.arrange(&mut ui)
     // 32 columns of 1, two rows
     assert(rect_of(&ui, g) == (0.0, 0.0, 32.0, 2.0))
+}
+
+#[test]
+fn a_clipped_filename_stays_on_one_line_before_its_badge() {
+    var data: [u8; >..] = []
+    testfont.ttc(&mut data)
+    let f = font.parse(&data, 0).unwrap()
+    var ui = gui.new()
+    gui.frame(&mut ui, &f, 144.0, 100.0, 1.0)
+    let row = gui.open(&mut ui, &layout.row(0.0).grow_w().fixed_h(23.0).centered())
+    let _ = fixed(&mut ui, 18.0, 16.0)
+    let name = "MCU_VCU24 Debug.launch"
+    gui.label_clipped(&mut ui, name)
+    let i = ui.tree.last_node
+    gui.spacer(&mut ui, 4.0)
+    let badge = fixed(&mut ui, 12.0, 12.0)
+    gui.end_of(&mut ui, row)
+    gui.arrange(&mut ui)
+    let b = &ui.tree.nodes[i as usize]
+    let (x, _, _, _) = gui.rect(&ui, badge)
+    assert(b.want_w > b.w && b.clip[0] == 18.0 && b.clip[2] == x - 4.0)
+    var lines: [text_layout.Line; >..] = []
+    let tb = layout.text_box(&ui.tree, i, &mut lines)
+    assert(!tb.wrapped && lines.len() == 1 && lines[0].end == name.len())
 }
 
 #[test]

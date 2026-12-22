@@ -14,6 +14,35 @@ The first argument can be a folder, followed by files to open. With no
 arguments Code restores the previous session. Set `GYR` to an absolute path
 or put `gyr` on your `PATH`. C-family files use clangd.
 
+## Set up clangd
+
+Open a C-family file and click **clangd** in the bottom-right status bar.
+The setup menu opens once per issue in the current folder. Press Escape
+to dismiss it. Click **Set up clangd** to reopen it.
+
+- If clangd is missing or stops, choose **Locate clangd…** to select a
+  trusted executable, or install it and click **Retry**.
+- Code leaves discovery to clangd when the project root has a `.clangd`,
+  `compile_commands.json` or `compile_flags.txt`, or the flags or database
+  are in `build/`. Otherwise Code checks `build-debug`, `build-release`,
+  `cmake-build-debug`, `cmake-build-release`, `out`, `out/Debug` and
+  `out/Release`. It uses a single matching database automatically.
+- If several builds match or clangd reports a missing header, select
+  the intended `compile_commands.json`. The picker starts in the project
+  folder and only allows JSON files. For Meson and CMake projects
+  without a database, you can copy a setup command, review and run it
+  in the project folder, then click **Retry**.
+
+Code remembers your executable and database choices across restarts for
+each project folder. For a file outside the open project, Code uses the
+file’s containing folder. Choices live in Code’s user configuration
+directory. Opening the same folder through a symlink uses the same choices.
+
+If a saved path disappears, Code falls back to automatic discovery. Click
+**Retry** after restoring the file. **Reset** forgets both choices for the
+current project only. Code does not install software, run setup commands
+or write project configuration.
+
 ## Navigate and edit
 
 - **Cmd-P** opens a file by name. Start with `@` for a symbol in this file,
@@ -21,8 +50,13 @@ or put `gyr` on your `PATH`. C-family files use clangd.
   **Cmd-Shift-P** opens the command palette directly.
 - **Cmd-Alt-O** opens a folder. **Cmd-Shift-O** now lists document symbols.
   **Ctrl-minus** goes back and **Ctrl-Shift-minus** goes forward.
-- Click a file in the tree to preview it. Double-click, edit or drag its tab
-  to keep it. Drag tabs to reorder them.
+- Click a file in the tree to preview it in an italic tab. Double-click,
+  edit or drag its tab to keep it. The insertion line shows where it will land.
+- In the Gyr breadcrumb, click a folder to start Quick Open with its path,
+  the filename to list document symbols when connected, or a declaration to
+  jump to its source. **Ctrl-minus** returns to the previous position.
+- At a line end, the selected completion previews the remaining text when
+  it matches what you typed. Tab or Return accepts it. Escape dismisses it.
 - **Cmd-\\** splits the editor. Click a pane or use **Cmd-Alt-Right** to focus
   it, then choose its file in the tab bar.
 - **Alt-Shift-Right** expands the selection and **Alt-Shift-Left** shrinks it.

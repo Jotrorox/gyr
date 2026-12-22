@@ -177,6 +177,12 @@ pub struct Ui {
     pub time: f32,            // seconds since the first frame
     pub last_ns: u64,         // the monotonic clock when the previous frame began
     pub animating: bool,      // something was still easing or coasting when the last frame ended
+    pub auto_hide_scrollbars: bool,
+    pub native_momentum: bool, // precise scroll events already include momentum
+    pub custom_drag: bool,  // the caller draws its own insertion indicator and ghost
+    pub popup_shadow: f32,  // shadow opacity
+    pub caret_offset: [f32; 2], // draw-only offset of the focused editor's primary caret
+    pub caret_alpha: f32,
     pub wheel_id: u32,        // the scroll area the wheel fed this frame (0 for none)
     // drag and drop
     pub drag_pending: u32,    // a drag source the button went down on, not yet carried
@@ -223,6 +229,12 @@ pub const EMPTY: Ui = Ui {
     time: 0.0,
     last_ns: 0,
     animating: false,
+    auto_hide_scrollbars: false,
+    native_momentum: false,
+    custom_drag: false,
+    popup_shadow: 0.35,
+    caret_offset: [0.0; 2],
+    caret_alpha: 1.0,
     wheel_id: 0,
     drag_pending: 0,
     drag_src: 0,
@@ -627,6 +639,9 @@ pub fn flex(ui: &mut Ui) { widgets.flex(ui) }
 
 // A label: text, fit to it (supports explicit newlines automatically).
 pub fn label(ui: &mut Ui, text: &[u8]) { widgets.label(ui, text) }
+
+// A single line that takes the remaining width and clips any overflow.
+pub fn label_clipped(ui: &mut Ui, text: &[u8]) { widgets.label_clipped(ui, text) }
 
 // A wrapped multiline label that wraps at `max_w` pixels.
 pub fn label_wrapped(ui: &mut Ui, text: &[u8], max_w: f32) { widgets.label_wrapped(ui, text, max_w) }
@@ -1194,14 +1209,11 @@ fn check_answered(ui: &Ui, id: u32, which: u8) {
 }
 
 fn flag(ui: &Ui, id: u32, which: u8) -> bool {
-    if which != 2 {
-        check_answered(ui, id, which)
-    }
+    check_answered(ui, id, which)
     match state.get(&ui.st, id) {
         Some(e) => match which {
             0 => e.hovered,
             1 => e.active,
-            2 => e.focused,
             3 => e.clicked,
             _ => e.changed,
         },
@@ -1220,7 +1232,8 @@ pub fn hovered(ui: &Ui, id: u32) -> bool { flag(ui, id, 0) }
 pub fn active(ui: &Ui, id: u32) -> bool { flag(ui, id, 1) }
 
 // Does the widget have the keyboard focus?
-pub fn focused(ui: &Ui, id: u32) -> bool { flag(ui, id, 2) }
+// An editor can have focus before a pointer event creates a state entry.
+pub fn focused(ui: &Ui, id: u32) -> bool { id != 0 && id == ui.st.focus }
 
 // Did the widget's value change in the last frame?
 pub fn changed(ui: &Ui, id: u32) -> bool { flag(ui, id, 4) }
@@ -1513,6 +1526,17 @@ pub fn with_border(ui: &mut Ui, c: Color, w: f32) {
         b.border = c
         b.border_w = w
     }
+}
+
+// Draw the last button as a disclosure chevron, keeping its label for
+// accessibility. The caller owns the expanded state.
+pub fn with_disclosure(ui: &mut Ui, expanded: bool) {
+    if ui.tree.last_node == layout.NONE { return }
+    let b = &mut ui.tree.nodes[ui.tree.last_node as usize]
+    if b.kind != Kind.Button { return }
+    b.flags |= layout.BRANCH
+    b.step = if expanded { 1.0 } else { 0.0 }
+    b.want_w = b.want_h
 }
 
 pub fn with_radius(ui: &mut Ui, r: f32) {

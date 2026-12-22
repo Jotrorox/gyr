@@ -1,0 +1,34 @@
+// gyr: test --target rp2040
+// A static starts as any value known at compile time: the parts of its
+// initialiser that take computing run in the comptime interpreter.
+fn square(x: u32) -> u32 { x * x }
+
+struct Config {
+    size: u32,
+    flags: [u8; 2],
+}
+
+const BASE: Config = Config { size: 3, flags: [1, 2] }
+const FAST: bool = true
+
+static NINE: u32 = square(3)
+static PAUSE: Duration = 5.ms()
+static RATE: u32 = if FAST { 100 } else { 10 }
+static SIZE: u32 = BASE.size + 1
+static FLAG: u8 = BASE.flags[1]
+static CONFIG: Config = Config { size: square(2), flags: [BASE.flags[0], 7] }
+static MAYBE: Option<u32> = Some(square(5))
+static COUNT: Atomic<u32> = Atomic.new(square(4))
+static var LAST: u16be = 258
+
+#[test]
+fn initialised() {
+    assert(NINE == 9)
+    assert(PAUSE == 5.ms())
+    assert(RATE == 100)
+    assert(SIZE == 4 && FLAG == 2)
+    assert(CONFIG.size == 4 && CONFIG.flags[0] == 1 && CONFIG.flags[1] == 7)
+    assert(MAYBE == Some(25))
+    assert(COUNT.load() == 16)
+    assert(LAST as u16 == 258)
+}

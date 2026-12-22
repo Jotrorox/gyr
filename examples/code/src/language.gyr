@@ -44,7 +44,11 @@ fn lsp_note(app: &mut App) {
     if app.lsp.state == lsp.STARTING {
         say(app, "starting {}", n)
     } else if app.lsp.state == lsp.READY {
-        say(app, "{} ready", n)
+        if eq_bytes(n, "clangd") && app.clangd.save_failed {
+            say(app, "clangd ready, but could not save this project's settings")
+        } else {
+            say(app, "{} ready", n)
+        }
     } else if app.lsp.state == lsp.DEAD {
         var why: [u8; ..200] = []
         copy_to(&mut why, &app.lsp.message[0..app.lsp.message.len()])
@@ -224,6 +228,12 @@ fn lsp_sync(app: &mut App, text: &[u8]) {
     copy_to(&mut path, &app.path[0..app.path.len()])
     var root: [u8; ..1024] = []
     copy_to(&mut root, &app.root[0..app.root.len()])
+    if eq_bytes(lsp.server_for(&path[0..path.len()]), "clangd") {
+        if rel_of(&root[0..root.len()], &path[0..path.len()]).is_none() {
+            copy_to(&mut root, dir_name(&path[0..path.len()]))
+        }
+        prepare_clangd(app, &root[0..root.len()])
+    }
     let got = lsp.sync(app.lsp, &path[0..path.len()], &root[0..root.len()], text, app.text_gen)
     if got & lsp.GOT_STATE != 0 {
         lsp_note(app)
@@ -1067,7 +1077,7 @@ fn declare_note(ui: &mut gui.Ui, app: &App, text: &[u8], caret: usize, st_size: 
 }
 
 // The status bar's language server items: its problems and its state.
-fn declare_lsp_status(ui: &mut gui.Ui, app: &App, st_size: f32, muted: Color) -> u32 {
+fn declare_lsp_status(ui: &mut gui.Ui, app: &App, st_size: f32, muted: Color) -> (u32, u32) {
     var btn_problems: u32 = 0
     if app.lsp.state != lsp.OFF {
         let (ne, nw, _) = lsp.counts(app.lsp)
@@ -1076,12 +1086,26 @@ fn declare_lsp_status(ui: &mut gui.Ui, app: &App, st_size: f32, muted: Color) ->
         let pc = if ne > 0 { error_fg(app.theme_id) } else if nw > 0 { severity_color(app.theme_id, lsp.WARNING) } else { muted }
         btn_problems = status_button(ui, &pb[0..pn], st_size, pc, false)
         tip(ui, btn_problems, "Problems (Cmd-Shift-M); F8 goes to the next in this file")
+    }
+    if clangd_active(app) {
+        let issue = app.clangd.issue
+        let label = if issue != 0 { "Set up clangd" } else if app.lsp.state == lsp.STARTING { "clangd …" } else { "clangd" }
+        let fg = if issue != 0 { severity_color(app.theme_id, lsp.WARNING) } else { muted }
+        let btn = status_button(ui, label, st_size, fg, app.popup_menu == MENU_CLANGD)
+        if app.lsp.compile_dir.len() > 0 {
+            gui.tooltip(ui, btn, &app.lsp.compile_dir[0..app.lsp.compile_dir.len()])
+        } else {
+            gui.tooltip(ui, btn, "clangd setup")
+        }
+        return (btn_problems, btn)
+    }
+    if app.lsp.state != lsp.OFF {
         let mark = if app.lsp.state == lsp.READY { "" } else if app.lsp.state == lsp.STARTING { " …" } else { " (stopped)" }
         gui.labelf(ui, "{}{}", lsp.status(app.lsp), mark)
         gui.with_font_size(ui, st_size)
         gui.with_fg(ui, muted)
     }
-    btn_problems
+    (btn_problems, 0)
 }
 
 fn lsp_before_input(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, text: &[u8], ed: u32, ed2: u32, comp_rows: &mut [(usize, u32); ..10]) -> (i32, bool, u8, bool) {

@@ -1,0 +1,246 @@
+// Per-project clangd setup. Probe the filesystem on folder changes and
+// explicit retries, never on a redraw or a diagnostics notification.
+use os.file
+use os.path
+use win
+use gui
+use gui.{Size, layout, theme}
+use commands.M_LSP_RESTART
+use config
+use lsp
+
+const MESON_SETUP = "meson setup build"
+const CMAKE_SETUP = "cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+
+const NO_CLANGD: u8 = 1
+const STOPPED_CLANGD: u8 = 2
+const NEED_FLAGS: u8 = 4
+const MISSING_HEADER: u8 = 8
+
+struct ClangdSetup {
+    root: [u8; ..1024],
+    choices: config.ClangdChoices,
+    save_failed: bool,
+    scanned: bool,
+    multiple: bool,
+    command: &flash [u8],
+    shown: u8,
+    issue: u8,
+}
+
+fn clangd_setup() -> ClangdSetup {
+    ClangdSetup { root: [], choices: config.default_clangd(), save_failed: false, scanned: false, multiple: false, command: "", shown: 0, issue: 0 }
+}
+
+fn has_file(root: &[u8], name: &[u8]) -> bool {
+    var p: [u8; >..<] = []
+    path.join(&mut p, root, name)
+    file.is_file(&p)
+}
+
+fn prepare_clangd(app: &mut App, root: &[u8]) {
+    if !eq_bytes(&app.clangd.root[0..app.clangd.root.len()], root) {
+        app.clangd = clangd_setup()
+        copy_to(&mut app.clangd.root, root)
+        app.clangd.choices = config.load_clangd(root)
+        if eq_bytes(lsp.status(app.lsp), "clangd") { lsp.restart(app.lsp) }
+    }
+    if app.clangd.scanned { return }
+    app.clangd.scanned = true
+    app.clangd.multiple = false
+    app.clangd.command = ""
+    // Keep saved paths separate from what is usable now. A clean build
+    // can temporarily remove a database and Retry should find it again.
+    app.lsp.clangd_exe.clear()
+    app.lsp.compile_dir.clear()
+    let choices = &app.clangd.choices
+    if choices.exe.len() > 0 && file.is_file(&choices.exe[0..choices.exe.len()]) {
+        app.lsp.clangd_exe = choices.exe
+    }
+    if choices.compile_dir.len() > 0 && has_file(&choices.compile_dir[0..choices.compile_dir.len()], "compile_commands.json") {
+        app.lsp.compile_dir = choices.compile_dir
+        return
+    }
+    if root.len() == 0 { return }
+    // Leave explicit project settings and clangd's normal lookup alone.
+    for name in [".clangd", "compile_commands.json", "compile_flags.txt", "build/compile_commands.json", "build/compile_flags.txt"] {
+        if has_file(root, name) { return }
+    }
+    for dir in ["build-debug", "build-release", "cmake-build-debug", "cmake-build-release", "out", "out/Debug", "out/Release"] {
+        var candidate: [u8; >..<] = []
+        path.join(&mut candidate, root, dir)
+        if candidate.len() <= lsp.PATH_MAX && has_file(&candidate, "compile_commands.json") {
+            if app.lsp.compile_dir.len() > 0 {
+                app.lsp.compile_dir.clear()
+                app.clangd.multiple = true
+                return
+            }
+            copy_to(&mut app.lsp.compile_dir, &candidate)
+        }
+    }
+    if app.lsp.compile_dir.len() == 0 {
+        if has_file(root, "meson.build") {
+            app.clangd.command = MESON_SETUP
+        } else if has_file(root, "CMakeLists.txt") {
+            app.clangd.command = CMAKE_SETUP
+        }
+    }
+}
+
+fn clangd_active(app: &App) -> bool {
+    eq_bytes(lsp.status(app.lsp), "clangd") && eq_bytes(lsp.server_for(&app.path[0..app.path.len()]), "clangd")
+}
+
+fn clangd_issue(app: &App) -> u8 {
+    if !clangd_active(app) { return 0 }
+    if app.lsp.state == lsp.OFF { return NO_CLANGD }
+    if app.lsp.state == lsp.DEAD { return STOPPED_CLANGD }
+    if app.lsp.state == lsp.READY {
+        if app.clangd.multiple || app.clangd.command.len() > 0 { return NEED_FLAGS }
+        if let Some(i) = lsp.diag_file(app.lsp, &app.path[0..app.path.len()]) {
+            if app.lsp.dfiles[i].missing_header { return MISSING_HEADER }
+        }
+    }
+    0
+}
+
+fn update_clangd_menu(app: &mut App) {
+    let issue = clangd_issue(app)
+    if app.popup_menu == MENU_CLANGD && (!clangd_active(app) || (app.clangd.issue != 0 && issue == 0)) {
+        app.popup_menu = MENU_NONE
+    }
+    app.clangd.issue = issue
+    if issue != 0 && app.clangd.shown & issue == 0 && app.popup_menu == MENU_NONE && app.bar == BAR_NONE && !app.comp_open && !app.hover_open {
+        app.popup_menu = MENU_CLANGD
+    }
+    if app.popup_menu == MENU_CLANGD { app.clangd.shown |= issue }
+}
+
+const PICK_CLANGD: u8 = 1
+const PICK_DB: u8 = 2
+const RETRY_CLANGD: u8 = 3
+const COPY_SETUP: u8 = 4
+const RESET_CLANGD: u8 = 5
+
+fn declare_clangd_menu(ui: &mut gui.Ui, h: &gui.Host, app: &App, rows: &mut [(u8, u32); ..8]) -> u32 {
+    let issue = app.clangd.issue
+    let server = issue == NO_CLANGD || issue == STOPPED_CLANGD
+    let scale = h.scale
+    let margin = (10.0 * scale).round()
+    let width = (350.0 * scale).min(h.width - margin * 2.0)
+    var style = layout.col((7.0 * scale).round())
+    style.w = Size.Fixed(width)
+    style.pad = layout.pad_xy(margin, margin)
+    style.bg = widget_bg(app.theme_id)
+    style.border = widget_border(app.theme_id)
+    style.border_w = ui.theme.border_w
+    style.radius = ui.theme.radius
+    style.fg = theme.text(&ui.theme)
+    style.clip = true
+    let x = h.width - width - margin
+    let y = (h.height - (143.0 * scale).round()).max(margin)
+    let ov = layout.open_overlay(&mut ui.tree, layout.Kind.Overlay, &style, "", x, y, 1)
+    if ov == layout.NONE { return 0 }
+    ui.tree.nodes[ov as usize].flags = layout.HIT
+    let id = ui.tree.nodes[ov as usize].id
+    let row = layout.row(0.0).grow_w().centered()
+    let heading = gui.open(ui, &row)
+    gui.label(ui, match issue {
+        NO_CLANGD => "clangd not found",
+        STOPPED_CLANGD => "clangd stopped",
+        MISSING_HEADER => "clangd could not find a header",
+        NEED_FLAGS => if app.clangd.multiple { "Choose a clangd build" } else { "clangd needs project flags" },
+        _ => "clangd setup",
+    })
+    gui.flex(ui)
+    let _ = rows.push((0, icon_button(ui, "×", 20.0 * scale, 20.0 * scale, false)))
+    gui.end_of(ui, heading)
+    let copy = issue == NEED_FLAGS && app.clangd.command.len() > 0
+    if issue == STOPPED_CLANGD && app.lsp.message.len() > 0 {
+        gui.label(ui, &app.lsp.message[0..app.lsp.message.len()])
+    } else if server {
+        gui.label(ui, "Install clangd or locate a trusted copy.")
+    } else if copy {
+        gui.label(ui, "Run this in the project folder, then retry.")
+    } else if app.clangd.multiple {
+        gui.label(ui, "Multiple builds have a compile_commands.json.")
+    } else {
+        gui.label(ui, "Choose compile_commands.json for this folder.")
+    }
+    gui.with_font_size(ui, (12.0 * scale).round())
+    let actions = gui.row(ui, ui.theme.gap)
+    let size = (12.0 * scale).round()
+    let fg = theme.text(&ui.theme)
+    if copy {
+        let label = if eq_bytes(app.clangd.command, MESON_SETUP) { "Copy Meson command" } else { "Copy CMake command" }
+        let btn = status_button(ui, label, size, fg, true)
+        gui.tooltip(ui, btn, app.clangd.command)
+        let _ = rows.push((COPY_SETUP, btn))
+    }
+    if server {
+        let _ = rows.push((PICK_CLANGD, status_button(ui, "Locate clangd…", size, fg, true)))
+    } else {
+        let _ = rows.push((PICK_DB, status_button(ui, if copy { "Browse…" } else { "Choose database…" }, size, fg, !copy)))
+    }
+    let _ = rows.push((RETRY_CLANGD, status_button(ui, "Retry", size, fg, false)))
+    if app.clangd.choices.compile_dir.len() > 0 || app.clangd.choices.exe.len() > 0 {
+        let _ = rows.push((RESET_CLANGD, status_button(ui, "Reset", size, fg, false)))
+    }
+    gui.end_of(ui, actions)
+    gui.end(ui)
+    id
+}
+
+// Use the same project folder as discovery, including the parent folder
+// for a standalone source file. Executables keep the native defaults.
+fn clangd_picker(app: &App, action: u8) -> (&flash [u8], &[u8], &flash [u8]) {
+    if action == PICK_DB {
+        ("Choose compile_commands.json", &app.clangd.root[0..app.clangd.root.len()], "json")
+    } else {
+        ("Choose clangd to run", "", "")
+    }
+}
+
+fn clangd_action(app: &mut App, action: u8) {
+    if action == 0 { return }
+    if action == COPY_SETUP {
+        win.clipboard_set(app.clangd.command)
+        say(app, "Copied {}", app.clangd.command)
+        return
+    }
+    var choices = app.clangd.choices
+    if action == PICK_CLANGD || action == PICK_DB {
+        var buf: [u8; 1025] = [0; 1025]
+        let (title, folder, extension) = clangd_picker(app, action)
+        let n = win.open_file_dialog_in(title, folder, extension, &mut buf)
+        if n == 0 { return }
+        if n > lsp.PATH_MAX || !file.is_file(&buf[0..n]) {
+            say(app, "Cannot use this file")
+            return
+        }
+        let selected = &buf[0..n]
+        if action == PICK_CLANGD {
+            let name = path.basename(selected)
+            if !eq_bytes(name, "clangd") && !eq_bytes(name, "clangd.exe") && !win.confirm("Run this file as clangd?", selected, "Run", "Cancel") { return }
+            copy_to(&mut choices.exe, selected)
+        } else {
+            if !eq_bytes(path.basename(selected), "compile_commands.json") {
+                say(app, "Choose a file named compile_commands.json")
+                return
+            }
+            copy_to(&mut choices.compile_dir, path.dirname(selected))
+        }
+    } else if action == RESET_CLANGD {
+        choices = config.default_clangd()
+    }
+    if action != RETRY_CLANGD {
+        remember_clangd(app, choices)
+    }
+    app.pending_cmd = M_LSP_RESTART
+}
+
+fn remember_clangd(app: &mut App, choices: config.ClangdChoices) {
+    app.clangd.choices = choices
+    app.clangd.save_failed = !config.save_clangd(&app.clangd.root[0..app.clangd.root.len()], &choices)
+    app.clangd.scanned = false
+}

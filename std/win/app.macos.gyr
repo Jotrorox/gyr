@@ -826,8 +826,9 @@ pub fn confirm(title: &[u8], message: &[u8], ok_label: &[u8], cancel_label: &[u8
 }
 
 // Native file open dialog (NSOpenPanel). Copies the chosen UTF-8 path into
-// `out` and returns its byte length, or 0 if cancelled.
-pub fn open_file_dialog(title: &[u8], out: &mut [u8]) -> usize {
+// `out` and returns its byte length, or 0 if cancelled. The optional
+// extension is given without a dot. Empty options keep native defaults.
+pub fn open_file_dialog_in(title: &[u8], initial_dir: &[u8], extension: &[u8], out: &mut [u8]) -> usize {
     let a = app()
     if a == 0 {
         return 0
@@ -842,6 +843,24 @@ pub fn open_file_dialog(title: &[u8], out: &mut [u8]) -> usize {
         let _ = msg1(panel, sel("setCanChooseDirectories:\0"), 0)
         let _ = msg1(panel, sel("setAllowsMultipleSelection:\0"), 0)
         objc.release(t)
+        if initial_dir.len() > 0 {
+            let folder = make_nsstring(initial_dir)
+            let url = msg1(class("NSURL\0"), sel("fileURLWithPath:\0"), folder)
+            let _ = msg1(panel, sel("setDirectoryURL:\0"), url)
+            objc.release(folder)
+        }
+        if extension.len() > 0 {
+            let ext = make_nsstring(extension)
+            let kind = msg1(class("UTType\0"), sel("typeWithFilenameExtension:\0"), ext)
+            if kind != 0 {
+                let types = msg1(class("NSArray\0"), sel("arrayWithObject:\0"), kind)
+                let _ = msg1(panel, sel("setAllowedContentTypes:\0"), types)
+            } else {
+                let types = msg1(class("NSArray\0"), sel("arrayWithObject:\0"), ext)
+                let _ = msg1(panel, sel("setAllowedFileTypes:\0"), types)
+            }
+            objc.release(ext)
+        }
         if msg(panel, sel("runModal\0")) == 1 {
             let url = msg(panel, sel("URL\0"))
             if url != 0 {

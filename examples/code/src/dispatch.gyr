@@ -787,6 +787,7 @@ fn standard_command(
         app.focus_editor = true
     } else if id == M_LSP_RESTART {
         close_popups(app)
+        app.clangd.scanned = false
         lsp.restart(app.lsp)
         lsp_sync(app, text)
         if app.lsp.state == lsp.OFF {

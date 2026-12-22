@@ -169,6 +169,7 @@ struct StatusBtns {
     btn_goto: u32,
     btn_tab: u32,
     btn_problems: u32,
+    btn_clangd: u32,
     btn_lang: u32,
     btn_theme: u32,
     lo: usize,
@@ -178,7 +179,7 @@ struct StatusBtns {
 fn declare_status_bar(
     ui: &mut gui.Ui,
     h: &gui.Host,
-    app: &App,
+    app: &mut App,
     ed: u32,
     ed2: u32,
     text: &[u8],
@@ -230,7 +231,8 @@ fn declare_status_bar(
         gui.with_font_size(ui, st_size)
         gui.with_fg(ui, muted)
     }
-    let btn_problems = declare_lsp_status(ui, app, st_size, muted)
+    update_clangd_menu(app)
+    let (btn_problems, btn_clangd) = declare_lsp_status(ui, app, st_size, muted)
     let btn_lang = status_button(ui, syntax.lang_name(app.lang), st_size, muted, app.popup_menu == MENU_LANG)
     gui.tooltip(ui, btn_lang, "Select Language Mode")
     let btn_theme = status_button(ui, themes.name(app.theme_id), st_size, muted, app.popup_menu == MENU_THEME)
@@ -241,7 +243,7 @@ fn declare_status_bar(
         gui.with_fg(ui, muted)
     }
     gui.end_of(ui, status)
-    StatusBtns { btn_git: btn_git, btn_goto: btn_goto, btn_tab: btn_tab, btn_problems: btn_problems, btn_lang: btn_lang, btn_theme: btn_theme, lo: lo, hi: hi }
+    StatusBtns { btn_git: btn_git, btn_goto: btn_goto, btn_tab: btn_tab, btn_problems: btn_problems, btn_clangd: btn_clangd, btn_lang: btn_lang, btn_theme: btn_theme, lo: lo, hi: hi }
 }
 
 fn status_menu_answers(
@@ -268,7 +270,10 @@ fn status_menu_answers(
         open_bar(app, BAR_GOTO)
         again = true
     }
-    if gui.clicked(ui, sbtns.btn_theme) {
+    if sbtns.btn_clangd != 0 && gui.clicked(ui, sbtns.btn_clangd) {
+        app.popup_menu = if app.popup_menu == MENU_CLANGD { MENU_NONE } else { MENU_CLANGD }
+        again = true
+    } else if gui.clicked(ui, sbtns.btn_theme) {
         app.popup_menu = if app.popup_menu == MENU_THEME { MENU_NONE } else { MENU_THEME }
         again = true
     } else if gui.clicked(ui, sbtns.btn_tab) {
@@ -282,7 +287,9 @@ fn status_menu_answers(
         for row in popup_rows {
             let (val, wid) = row
             if gui.clicked(ui, wid) {
-                if app.popup_menu == MENU_LANG {
+                if app.popup_menu == MENU_CLANGD {
+                    clangd_action(app, val)
+                } else if app.popup_menu == MENU_LANG {
                     app.lang = val
                     if app.active_tab < docs.tabs.len {
                         docs.tabs.items[app.active_tab].lang = val

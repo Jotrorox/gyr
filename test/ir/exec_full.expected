@@ -18,6 +18,8 @@ bb0:
   %5: u32 = intrinsic take_ready()
   %4: u32 = copy %5
   call @exec.event.schedule(%4)
+  %6: usize = intrinsic instance()
+  intrinsic poll_instance(0, %6)
   br bb1
 bb1:
   br bb1

@@ -1059,10 +1059,10 @@ lines:
   file 12: "../../../std/os/sys/sys.linux.gyr"
   file 13: "../../../std/os/clock/clock.gyr"
   0x40010c full.gyr:28:8
-  0x400120 wake.gyr:124:24 prologue_end
-  0x400128 wake.gyr:124:11
+  0x400120 wake.gyr:137:24 prologue_end
+  0x400128 wake.gyr:137:11
   0x40012c linux.gyr:26:27
-  0x400134 wake.gyr:125:9
+  0x400134 wake.gyr:138:9
   0x400140 full.gyr:30:5
   0x40015c clock.host.gyr:32:8
   0x40016c clock.host.gyr:32:21
@@ -1072,7 +1072,7 @@ lines:
   0x40018c clock.host.gyr:33:9
   0x400198 waker.gyr:126:5
   0x4001a8 waker.gyr:132:31
-  0x4001c4 start.host.gyr:20:8
+  0x4001c4 start.host.gyr:21:8
   0x4001c8 waker.gyr:207:11
   0x4001e0 waker.gyr:207:29
   0x4001ec waker.gyr:138:32
@@ -1089,7 +1089,7 @@ lines:
   0x40026c full.gyr:38:17
   0x400284 full.gyr:39:12
   0x40028c waker.gyr:134:34
-  0x400298 start.host.gyr:26:8
+  0x400298 start.host.gyr:28:8
   0x40029c clock.host.gyr:41:9
   0x4002a8 clock.host.gyr:41:8
   0x4002b0 clock.host.gyr:42:9
@@ -1101,15 +1101,15 @@ lines:
   0x4002dc clock.host.gyr:45:20
   0x4002e0 clock.host.gyr:45:5
   0x4002e4 clock.host.gyr:45:31
-  0x4002e8 start.host.gyr:30:8
-  0x4002f0 start.host.gyr:33:8
-  0x4002fc wake.gyr:144:26
-  0x400310 start.host.gyr:33:17
-  0x400314 start.host.gyr:33:8
-  0x400318 start.host.gyr:33:34
-  0x40032c start.host.gyr:33:8
-  0x400330 start.host.gyr:39:13
-  0x400340 wake.gyr:148:45
+  0x4002e8 start.host.gyr:37:8
+  0x4002f0 start.host.gyr:40:8
+  0x4002fc wake.gyr:157:26
+  0x400310 start.host.gyr:40:17
+  0x400314 start.host.gyr:40:8
+  0x400318 start.host.gyr:40:34
+  0x40032c start.host.gyr:40:8
+  0x400330 start.host.gyr:46:13
+  0x400340 wake.gyr:161:45
   0x400348 linux.gyr:42:43
   0x40034c uring.gyr:233:8
   0x400368 uring.gyr:236:8
@@ -1253,10 +1253,10 @@ lines:
   0x4009a8 event.host.gyr:30:9
   0x4009c4 event.host.gyr:81:21
   0x4009d4 types.gyr:69:13
-  0x4009e0 wake.gyr:134:17
-  0x4009e4 wake.gyr:134:31
-  0x4009ec wake.gyr:134:17
-  0x4009f8 wake.gyr:139:5
+  0x4009e0 wake.gyr:147:17
+  0x4009e4 wake.gyr:147:31
+  0x4009ec wake.gyr:147:17
+  0x4009f8 wake.gyr:152:5
   0x400a1c waker.gyr:208:19
   0x400a24 uring.gyr:162:14
   0x400a2c uring.gyr:166:9
@@ -1270,16 +1270,16 @@ lines:
   0x400a6c types.gyr:70:8
   0x400a74 stdio.gyr:15:24
   0x400a7c clock.host.gyr:17:8
-  0x400a88 sys.linux.gyr:839:5 prologue_end
-  0x400a8c sys.linux.gyr:839:14
-  0x400a94 sys.linux.gyr:840:13
-  0x400aa4 sys.linux.gyr:841:5
-  0x400ac0 sys.linux.gyr:841:37
-  0x400ac4 sys.linux.gyr:841:5
+  0x400a88 sys.linux.gyr:856:5 prologue_end
+  0x400a8c sys.linux.gyr:856:14
+  0x400a94 sys.linux.gyr:857:13
+  0x400aa4 sys.linux.gyr:858:5
+  0x400ac0 sys.linux.gyr:858:37
+  0x400ac4 sys.linux.gyr:858:5
   0x400acc clock.gyr:26:32
   0x400ae8 clock.host.gyr:17:23
   0x400aec clock.host.gyr:17:21
-  0x400af8 sys.linux.gyr:841:5
+  0x400af8 sys.linux.gyr:858:5
   0x400b08 clock.host.gyr:20:8
   0x400b18 clock.host.gyr:21:5 prologue_end
   0x400b24 clock.host.gyr:22:5
@@ -1464,30 +1464,30 @@ lines:
   0x40128c uring.gyr:186:19
   0x401294 uring.gyr:187:18
   0x40129c uring.gyr:187:9
-  0x4012a0 wake.gyr:161:8
-  0x4012a8 wake.gyr:162:9
-  0x4012b8 wake.gyr:163:9
-  0x4012bc wake.gyr:165:14
-  0x4012c0 wake.gyr:166:8
-  0x4012cc wake.gyr:166:17
-  0x4012d4 wake.gyr:166:8
-  0x4012d8 wake.gyr:167:12
-  0x4012e0 wake.gyr:167:18
-  0x4012e8 wake.gyr:167:12
-  0x401300 wake.gyr:168:13
-  0x401308 wake.gyr:168:19
-  0x401310 wake.gyr:168:13
-  0x401324 wake.gyr:169:13
-  0x40132c wake.gyr:169:17
-  0x401334 wake.gyr:169:13
-  0x401344 wake.gyr:170:13
-  0x40135c wake.gyr:173:14
-  0x401360 wake.gyr:173:13
-  0x401364 wake.gyr:174:8
-  0x40136c wake.gyr:176:45
-  0x401370 wake.gyr:176:44
-  0x401374 wake.gyr:176:29
-  0x40137c wake.gyr:176:13
+  0x4012a0 wake.gyr:174:8
+  0x4012a8 wake.gyr:175:9
+  0x4012b8 wake.gyr:176:9
+  0x4012bc wake.gyr:178:14
+  0x4012c0 wake.gyr:179:8
+  0x4012cc wake.gyr:179:17
+  0x4012d4 wake.gyr:179:8
+  0x4012d8 wake.gyr:180:12
+  0x4012e0 wake.gyr:180:18
+  0x4012e8 wake.gyr:180:12
+  0x401300 wake.gyr:181:13
+  0x401308 wake.gyr:181:19
+  0x401310 wake.gyr:181:13
+  0x401324 wake.gyr:182:13
+  0x40132c wake.gyr:182:17
+  0x401334 wake.gyr:182:13
+  0x401344 wake.gyr:183:13
+  0x40135c wake.gyr:192:14
+  0x401360 wake.gyr:192:13
+  0x401364 wake.gyr:193:8
+  0x40136c wake.gyr:195:45
+  0x401370 wake.gyr:195:44
+  0x401374 wake.gyr:195:29
+  0x40137c wake.gyr:195:13
   0x40139c uring.gyr:190:5
   0x4013a0 uring.gyr:191:13
   0x4013a4 uring.gyr:192:30
@@ -1496,13 +1496,13 @@ lines:
   0x4013c4 uring.gyr:180:24
   0x4013cc uring.gyr:184:17
   0x4013d4 uring.gyr:186:32
-  0x4013dc wake.gyr:167:18
-  0x4013e4 wake.gyr:167:12
-  0x4013ec wake.gyr:168:19
-  0x4013f4 wake.gyr:168:13
-  0x4013fc wake.gyr:169:17
-  0x401404 wake.gyr:169:13
-  0x40140c wake.gyr:170:13
+  0x4013dc wake.gyr:180:18
+  0x4013e4 wake.gyr:180:12
+  0x4013ec wake.gyr:181:19
+  0x4013f4 wake.gyr:181:13
+  0x4013fc wake.gyr:182:17
+  0x401404 wake.gyr:182:13
+  0x40140c wake.gyr:183:13
   0x401414 uring.gyr:86:4
   0x401434 uring.gyr:87:18 prologue_end
   0x401438 uring.gyr:87:5

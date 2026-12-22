@@ -45,14 +45,27 @@ fn install(s: &mut Session, level: usize, client: &[u8; 32], server: &[u8; 32]) 
     s.spaces[level].active = true
 }
 
-fn initial_keys(s: &mut Session, id: &[u8]) {
+fn initial_secret(id: &[u8], label: &[u8]) -> [u8; 32] {
     let salt: [u8; 20] = [0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17, 0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a]
     let base = tls.hkdf_extract(&salt, id)
-    var a: [u8; 32] = [0; 32]
-    var b: [u8; 32] = [0; 32]
-    let _ = tls.hkdf_expand_label(&base, "client in", "", &mut a)
-    let _ = tls.hkdf_expand_label(&base, "server in", "", &mut b)
-    install(s, INITIAL, &a, &b)
+    var secret: [u8; 32] = [0; 32]
+    let _ = tls.hkdf_expand_label(&base, label, "", &mut secret)
+    secret
+}
+
+fn initial_keys(s: &mut Session, id: &[u8]) {
+    install(s, INITIAL, &initial_secret(id, "client in"), &initial_secret(id, "server in"))
+}
+
+fn send_datagram(ep: usize, d: &[u8], addr: &[u8]) -> Result<(), Error> {
+    let fd = host.fd_from_raw(config(ep).fd)
+    let result = sys.send_to(&fd, d, addr)
+    let _ = host.fd_into_raw(fd)
+    if let Err(e) = result {
+        if e.code == sys.EAGAIN || e.code == sys.EINTR { return Err(Error.Again) }
+        return Err(Error.Io(e.code))
+    }
+    Ok(())
 }
 
 fn protect(k: &Keys, d: &mut [u8], at: usize, level: usize, opening: bool) -> usize {
@@ -83,7 +96,7 @@ fn crypt(k: &Keys, level: usize, pn: usize, d: &mut [u8], n: usize, opening: boo
     for i in 0..8 { iv[11 - i] = iv[11 - i] ^ (pn >> (8 * i)) as u8 }
     var tag: [u8; 16] = [0; 16]
     let end = d.len() - 16
-    var header: [u8; 128] = [0; 128]
+    var header: [u8; 1200] = [0; 1200] // an Initial header carries a token
     if n > header.len() { return false }
     for i in 0..n { header[i] = d[i] }
     for i in 0..16 { tag[i] = d[end + i] }
@@ -114,7 +127,10 @@ fn transmit(s: &mut Session, level: usize, body: &[u8]) -> Result<usize, Error> 
     if level != APP {
         put(&mut d, &mut p, 8, 1)
         add(&mut d, &mut p, &s.local)
-        if level == INITIAL { p += 1 }
+        if level == INITIAL {
+            variable(&mut d, &mut p, s.token_len)
+            add(&mut d, &mut p, &s.token[0..s.token_len])
+        }
         let size = if level == INITIAL { 1200 - p - 2 } else { body.len() + 20 }
         put(&mut d, &mut p, 0x4000 | size, 2)
     }
@@ -127,13 +143,7 @@ fn transmit(s: &mut Session, level: usize, body: &[u8]) -> Result<usize, Error> 
     space.next_tx += 1
     let _ = crypt(&space.tx, level, pn, &mut d[0..len], at + 4, false)
     let _ = protect(&space.tx, &mut d[0..len], at, level, false)
-    let fd = host.fd_from_raw(config(s.endpoint).fd)
-    let result = sys.send_to(&fd, &d[0..len], &s.addr[0..s.addr_len])
-    let _ = host.fd_into_raw(fd)
-    if let Err(e) = result {
-        if e.code == sys.EAGAIN || e.code == sys.EINTR { return Err(Error.Again) }
-        return Err(Error.Io(e.code))
-    }
+    send_datagram(s.endpoint, &d[0..len], &s.addr[0..s.addr_len])?
     s.sent += len
     Ok(pn)
 }
@@ -150,11 +160,16 @@ fn header(s: &Session, d: &[u8]) -> Result<Header, Error> {
     let level = match d[0] & 48 { 0 => INITIAL, 32 => HANDSHAKE, _ => return Err(Error.Protocol) }
     if number(d, &mut p, 4)? != 1 { return Err(Error.Protocol) }
     let id = vector(d, &mut p, 1)?
-    if !str.eq(id, &s.local) && !(s.server && level == INITIAL && str.eq(id, &s.original[0..s.original_len])) { return Err(Error.Protocol) }
+    if !str.eq(id, &s.local) && !(s.server && level == INITIAL && str.eq(id, &s.dialed[0..s.dialed_len])) { return Err(Error.Protocol) }
     let src = vector(d, &mut p, 1)?
     let at = p - src.len()
     if src.len() > 20 || ((s.server || s.spaces[0].next_rx > 0) && !str.eq(src, &s.remote[0..s.remote_len])) { return Err(Error.Protocol) }
-    if level == INITIAL && get(d, &mut p)? != 0 { return Err(Error.Protocol) }
+    if level == INITIAL {
+        // dispatch has judged a client's token. A server never sends one.
+        let size = get(d, &mut p)?
+        let _ = take(d, &mut p, size)?
+        if size != 0 && !s.server { return Err(Error.Protocol) }
+    }
     let len = get(d, &mut p)?
     if len > d.len() - p { return Err(Error.Protocol) }
     Ok(Header { level: level, at: p, end: p + len, scid: at, size: src.len() })

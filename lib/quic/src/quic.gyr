@@ -25,6 +25,8 @@ struct Session {
     next: usize, prev: usize, channels: usize, tail: usize, slot: usize, endpoint: usize, server: bool, accepted: bool,
     addr: [u8; 28], addr_len: usize,
     local: [u8; 8], remote: [u8; 20], remote_len: usize, original: [u8; 20], original_len: usize,
+    // DCID behind the Initial keys: original, or the SCID of a Retry.
+    dialed: [u8; 20], dialed_len: usize, retried: bool, token: [u8; TOKEN], token_len: usize,
     phase: usize, mutual: bool, ready: bool, failed: bool, cause: Error, last: u64, started: u64, idle: u64, keepalive: u64, key_phase: bool,
     received: usize, sent: usize, validated: bool,
     secret: [u8; 32], transcript: Hash, exporter: [u8; 32],
@@ -55,6 +57,7 @@ fn endpoint(addr: SocketAddr, server: bool, name: &[u8], ca: &[u8], chain: &[u8]
     config(i).options = options
     config(i).fd = host.fd_into_raw(fd)
     config(i).listening = server
+    sys.random(&mut config(i).retry_key)
     config(i).refs = 1
     Ok(i)
 }
@@ -110,6 +113,7 @@ fn allocate(ep: usize, server: bool, peer: SocketAddr, dcid: &[u8], scid: &[u8])
     sys.random(&mut s.local)
     sys.random(&mut s.secret)
     add(&mut s.original, &mut s.original_len, dcid)
+    add(&mut s.dialed, &mut s.dialed_len, dcid)
     add(&mut s.remote, &mut s.remote_len, scid)
     s.transcript = tls.th_new()
     s.cwnd = 10
@@ -123,6 +127,7 @@ fn allocate(ep: usize, server: bool, peer: SocketAddr, dcid: &[u8], scid: &[u8])
     s.last = clock.monotonic_us()
     initial_keys(s, dcid)
     if server { config(ep).refs += 1
+        config(ep).handshakes += 1
         config(ep).pending += 1 }
     Ok(i)
 }
@@ -176,12 +181,15 @@ fn fail(s: &mut Session, err: Error) {
 // Route datagrams for every connection on the listener's shared socket.
 // Canonicalize sockaddr padding and require the original address and CID.
 fn dispatch(ep: usize, sa: &[u8; 28], d: &mut [u8]) {
-    if d.len() < 9 || d[0] & 64 == 0 { return }
+    if d.len() < 9 { return }
     let long = d[0] & 128 != 0
+    // Version negotiation leaves the other bits of the first byte open.
+    let versions = long && !config(ep).listening && str.eq(&d[1..5], "\0\0\0\0")
+    if d[0] & 64 == 0 && !versions { return }
     var start: usize = 1
     var size: usize = 8
     if long {
-        if !str.eq(&d[1..5], "\0\0\0\x01") { return }
+        if !versions && !str.eq(&d[1..5], "\0\0\0\x01") { return }
         start = 6
         size = d[5] as usize
         if size > 20 || start + size >= d.len() { return }
@@ -197,22 +205,27 @@ fn dispatch(ep: usize, sa: &[u8; 28], d: &mut [u8]) {
         cursor = s.next
         if !str.eq(&canon, &s.addr) { continue }
         let id = &d[start..start + size]
-        if str.eq(id, &s.local) || (s.server && long && str.eq(id, &s.original[0..s.original_len])) {
+        if str.eq(id, &s.local) || (s.server && long && str.eq(id, &s.dialed[0..s.dialed_len])) {
             slot = i
             break
         }
     }
     let fresh = slot == 0
     if fresh {
-        if !config(ep).listening || config(ep).pending >= config(ep).options.backlog || d.len() < 1200 || d[0] & 240 != 192 || size < 8 { return }
-        let n = d[start + size] as usize
-        if n > 20 { return }
-        slot = match allocate(ep, true, peer, &d[start..start + size], &d[start + size + 1..start + size + 1 + n]) {
-            Ok(i) => i, Err(_) => return,
-        }
+        if !config(ep).listening { return }
+        slot = welcome_initial(ep, peer, d).unwrap_or(0)
+        if slot == 0 { return }
     }
     let s = session(slot)
     if s.failed { return }
+    if versions {
+        let _ = negotiate(s, d)
+        return
+    }
+    if long && d[0] & 48 == 48 {
+        if let Err(e) = accept_retry(s, d) { if s.retried { fail(s, e) } }
+        return
+    }
     s.received += d.len()
     if let Err(e) = packets(s, d) { fail(s, e) }
     if fresh && (s.failed || s.spaces[0].next_rx == 0) { release_connection(slot) }
@@ -279,6 +292,7 @@ fn release_connection(i: usize) {
     if s.prev == 0 { config(s.endpoint).head = s.next } else { session(s.prev).next = s.next }
     if s.next != 0 { session(s.next).prev = s.prev }
     if !s.accepted { config(s.endpoint).pending -= 1 }
+    if s.server && !s.ready { config(s.endpoint).handshakes -= 1 }
     release_endpoint(s.endpoint)
     free_record<ConnectionState>(i)
 }

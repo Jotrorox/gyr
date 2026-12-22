@@ -92,6 +92,7 @@ async fn main() {
     let h = await spawn accept(l, 5)
     await dial(target.bytes(), &id, "server", ECHO)
     await h
+    await validated(&id)
     await protocol_checks(id)
     await rejections(id)
     await concurrent()
@@ -172,6 +173,22 @@ async fn reject(var l: quic.Listener) {
 
 // Protocol mismatches and invalid local metadata must fail before
 // consuming the first stream. A valid hello on that connection still works.
+// Every client proves its address before the listener keeps any state.
+async fn validated(id: &peers.Identity) {
+    var options = quic.CLUSTER_OPTIONS
+    options.retry = quic.Retry.Always
+    let l = peers.listen(socket.localhost(0), &keys(), &ALPN, options).unwrap()
+    let target = socket.display_socket_addr(&quic.local_addr(&l))
+    let h = await spawn accept(l, 1)
+    var r = peers.route("server", peers.Class.Control, &ALPN).unwrap()
+    let _ = (await peers.maintain(&mut r, id, target.bytes(), &keys())).unwrap().unwrap()
+    assert(quic.retried(peers.active(&r).unwrap()))
+    var data: [u8; 6] = [0; 6]
+    assert((await peers.call(&mut r, ECHO, "hello", &mut data, 5.s())).unwrap() == 6)
+    peers.close(r)
+    await h
+}
+
 async fn protocol_checks(id: peers.Identity) {
     let l = peers.listen(socket.localhost(0), &keys(), &ALPN).unwrap()
     let target = socket.display_socket_addr(&quic.local_addr(&l))
@@ -309,7 +326,9 @@ async fn concurrent_client(addr: socket.SocketAddr) {
 }
 
 async fn concurrent() {
-    var l = peers.listen(socket.localhost(0), &keys(), &ALPN).unwrap()
+    var options = quic.CLUSTER_OPTIONS
+    options.retry = quic.Retry.Above(4)
+    var l = peers.listen(socket.localhost(0), &keys(), &ALPN, options).unwrap()
     for _i in 0..CLIENTS { await spawn concurrent_client(quic.local_addr(&l)) }
     while STARTED.load() != CLIENTS as u8 { await timer.after(1.ms()) }
     for _i in 0..CLIENTS {

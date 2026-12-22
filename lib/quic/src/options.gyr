@@ -2,6 +2,12 @@ use os.socket
 use os.clock
 use std.time
 
+// When a listener asks a new client to prove its address with a Retry
+// packet, at the cost of one round trip. Above(n) starts once n accepted
+// addresses have an unfinished handshake. No state is kept for a client
+// until it returns with a valid token.
+pub enum Retry { Never, Always, Above(usize) }
+
 // Durations in milliseconds. Zero disables keepalive or idle expiry.
 // Unaccepted Initial packets have their own bounded admission queue.
 pub struct Options {
@@ -11,10 +17,11 @@ pub struct Options {
     pub handshake_ms: u32,
     pub idle_ms: u32,
     pub keepalive_ms: u32,
+    pub retry: Retry,
 }
 
-pub const DEFAULT_OPTIONS: Options = Options { streams: 1024, backlog: 128, max_message: MAX_MESSAGE, handshake_ms: 10000, idle_ms: 0, keepalive_ms: 0 }
-pub const CLUSTER_OPTIONS: Options = Options { streams: 1024, backlog: 128, max_message: MAX_MESSAGE, handshake_ms: 10000, idle_ms: 10000, keepalive_ms: 2000 }
+pub const DEFAULT_OPTIONS: Options = Options { streams: 1024, backlog: 128, max_message: MAX_MESSAGE, handshake_ms: 10000, idle_ms: 0, keepalive_ms: 0, retry: Retry.Never }
+pub const CLUSTER_OPTIONS: Options = Options { streams: 1024, backlog: 128, max_message: MAX_MESSAGE, handshake_ms: 10000, idle_ms: 10000, keepalive_ms: 2000, retry: Retry.Never }
 
 pub fn valid_options(o: Options) -> bool {
     o.streams > 0 && o.streams <= 65536 && o.backlog > 0 && o.max_message > 0 && o.handshake_ms > 0 &&

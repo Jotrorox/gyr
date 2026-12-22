@@ -1,0 +1,222 @@
+// Address validation with Retry (RFC 9000 sections 8.1 and 17.2.5, RFC
+// 9001 section 5.8) and the client's side of version negotiation. The
+// server keeps nothing about an address until it returns a valid token.
+use tls
+use os.sys
+use os.clock
+use os.socket
+use os.socket.SocketAddr
+use std.str
+use std.crypto.hkdf.hmac_sha256_2
+
+// The longest token a client carries. Every Initial packet repeats it, so
+// the ClientHello is cut to fit in what remains of 1,200 bytes.
+const TOKEN: usize = 1000
+
+// Mark, issue time, length and bytes of the original DCID. The MAC follows
+// and also covers the client's address and the Retry packet's SCID.
+const MARK: [u8; 4] = "GyR1"
+const BODY: usize = 33
+const SEALED: usize = 65
+
+// The Retry integrity tag for a packet without its last 16 bytes, given
+// the DCID of the Initial packet it answers. packet.len() <= 1,100.
+pub fn retry_tag(original: &[u8], packet: &[u8]) -> [u8; 16] {
+    let key: [u8; 16] = [0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a, 0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e]
+    let nonce: [u8; 12] = [0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2, 0x23, 0x98, 0x25, 0xbb]
+    var pseudo: [u8; 1121] = [0; 1121]
+    var p: usize = 0
+    put(&mut pseudo, &mut p, original.len(), 1)
+    add(&mut pseudo, &mut p, original)
+    add(&mut pseudo, &mut p, packet)
+    var none: [u8; 0] = []
+    var tag: [u8; 16] = [0; 16]
+    let _ = tls.aes128_gcm(&key, &nonce, &pseudo[0..p], &mut none, &mut tag, false)
+    tag
+}
+
+// True once the server has validated this connection's address by Retry.
+pub fn retried(c: &Connection) -> bool { c.slot != 0 && session(c.slot).retried }
+
+// Nothing from the server has been accepted for this attempt.
+fn untouched(s: &Session) -> bool {
+    !s.server && !s.failed && !s.retried && s.phase == INITIAL && s.spaces[INITIAL].next_rx == 0
+}
+
+// One Retry per attempt, before any other packet. Anything malformed or
+// unauthenticated leaves the attempt as it was. dispatch matched the DCID.
+fn accept_retry(s: &mut Session, d: &[u8]) -> Result<(), Error> {
+    if !untouched(s) { return Ok(()) }
+    var p: usize = 5
+    let _ = vector(d, &mut p, 1)?
+    let scid = vector(d, &mut p, 1)?
+    if d.len() - p <= 16 || d.len() - p - 16 > TOKEN || scid.len() > 20 { return Ok(()) }
+    let end = d.len() - 16
+    if str.eq(scid, &s.dialed[0..s.dialed_len]) { return Ok(()) }
+    if !tls.ct_eq(&d[end..d.len()], &retry_tag(&s.original[0..s.original_len], &d[0..end])) { return Ok(()) }
+    s.retried = true
+    s.dialed_len = 0
+    add(&mut s.dialed, &mut s.dialed_len, scid)
+    s.remote_len = 0
+    add(&mut s.remote, &mut s.remote_len, scid)
+    s.token_len = 0
+    add(&mut s.token, &mut s.token_len, &d[p..end])
+    initial_keys(s, scid)
+    resend_hello(s)
+}
+
+// The same CRYPTO bytes under the new keys. Packet numbers continue. Loss
+// recovery starts over (RFC 9002 section 6.3).
+fn resend_hello(s: &mut Session) -> Result<(), Error> {
+    var hello: [u8; 1024] = [0; 1024]
+    var size: usize = 0
+    for i in 0..QUEUE {
+        let q = &mut mapped_at<ConnectionState>(s.slot).pending[i]
+        if q.len == 0 || q.level != INITIAL { continue }
+        let frame = q.data
+        var p: usize = 1
+        var off = get(&frame, &mut p)?
+        let n = get(&frame, &mut p)?
+        add(&mut hello, &mut off, take(&frame, &mut p, n)?)
+        if off > size { size = off }
+        remove(s, q)
+    }
+    s.cwnd = 10
+    s.growth = 0
+    s.reduced = 0
+    send_crypto(s, INITIAL, &hello[0..size])
+}
+
+// Only version 1 is spoken. A list without it ends the attempt, a list
+// with it is bogus (RFC 9000 section 6.2). The packet is unauthenticated,
+// so it must echo both connection IDs and arrive before anything else.
+fn negotiate(s: &mut Session, d: &[u8]) -> Result<(), Error> {
+    if !untouched(s) { return Ok(()) }
+    var p: usize = 5
+    let _ = vector(d, &mut p, 1)?
+    if !str.eq(vector(d, &mut p, 1)?, &s.dialed[0..s.dialed_len]) || p == d.len() { return Ok(()) }
+    while p < d.len() {
+        if number(d, &mut p, 4)? == 1 { return Ok(()) }
+    }
+    s.failed = true
+    s.cause = Error.Protocol
+    Ok(())
+}
+
+fn token_mac(ep: usize, addr: &[u8; 28], id: &[u8], body: &[u8]) -> [u8; 32] {
+    var bound: [u8; 36] = [0; 36]
+    var p: usize = 0
+    add(&mut bound, &mut p, addr)
+    add(&mut bound, &mut p, id)
+    let key = config(ep).retry_key
+    hmac_sha256_2(&key, body, &bound)
+}
+
+enum Verdict { Admit, Redeemed, Retry, Refuse }
+
+// Decide about a client's first Initial packet from its token alone. A
+// token that is not one of ours can come from another server's NEW_TOKEN
+// frame and counts as absent. Ours is only issued in a Retry packet, so a
+// bad one cannot be replaced within the attempt.
+fn screen(ep: usize, addr: &[u8; 28], id: &[u8], token: &[u8], original: &mut [u8; 20], len: &mut usize) -> Verdict {
+    let options = config(ep).options
+    if let Retry.Never = options.retry { return Verdict.Admit }
+    if token.len() == SEALED && str.eq(&token[0..4], &MARK) {
+        if id.len() != 8 || !tls.ct_eq(&token[BODY..SEALED], &token_mac(ep, addr, id, &token[0..BODY])) { return Verdict.Refuse }
+        var issued: u64 = 0
+        for b in &token[4..12] { issued = (issued << 8) | b as u64 }
+        if clock.monotonic_us() - issued >= options.handshake_ms as u64 * 1000 { return Verdict.Refuse }
+        len = 0
+        add(original, len, &token[13..13 + token[12] as usize])
+        return Verdict.Redeemed
+    }
+    if let Retry.Above(limit) = options.retry {
+        if config(ep).handshakes < limit { return Verdict.Admit }
+    }
+    Verdict.Retry
+}
+
+// A lost Retry is replaced when the client repeats its Initial packet.
+fn send_retry(ep: usize, addr: &[u8; 28], addr_len: usize, id: &[u8], scid: &[u8]) {
+    var fresh: [u8; 8] = [0; 8]
+    sys.random(&mut fresh)
+    var d: [u8; 128] = [0; 128]
+    var p: usize = 0
+    put(&mut d, &mut p, 0xf0, 1)
+    put(&mut d, &mut p, 1, 4)
+    put(&mut d, &mut p, scid.len(), 1)
+    add(&mut d, &mut p, scid)
+    put(&mut d, &mut p, 8, 1)
+    add(&mut d, &mut p, &fresh)
+    let token = p
+    add(&mut d, &mut p, &MARK)
+    put(&mut d, &mut p, clock.monotonic_us() as usize, 8)
+    put(&mut d, &mut p, id.len(), 1)
+    add(&mut d, &mut p, id)
+    p = token + BODY
+    let mac = token_mac(ep, addr, &fresh, &d[token..p])
+    add(&mut d, &mut p, &mac)
+    let tag = retry_tag(id, &d[0..p])
+    add(&mut d, &mut p, &tag)
+    let _ = send_datagram(ep, &d[0..p], &addr[0..addr_len])
+}
+
+// CONNECTION_CLOSE with INVALID_TOKEN, sealed under the keys both sides
+// derive from the client's DCID. It is smaller than the Initial packet.
+fn refuse_token(ep: usize, addr: &[u8; 28], addr_len: usize, id: &[u8], scid: &[u8]) {
+    var d: [u8; 80] = [0; 80]
+    var p: usize = 0
+    put(&mut d, &mut p, 0xc3, 1)
+    put(&mut d, &mut p, 1, 4)
+    put(&mut d, &mut p, scid.len(), 1)
+    add(&mut d, &mut p, scid)
+    put(&mut d, &mut p, id.len(), 1)
+    add(&mut d, &mut p, id)
+    put(&mut d, &mut p, 0, 1)
+    put(&mut d, &mut p, 0x4000 | 24, 2)
+    let at = p
+    put(&mut d, &mut p, 0, 4)
+    put(&mut d, &mut p, 0x1c0b0000, 4)
+    let keys = derive(&initial_secret(id, "server in"), true)
+    let _ = crypt(&keys, INITIAL, 0, &mut d[0..p + 16], at + 4, false)
+    let _ = protect(&keys, &mut d[0..p + 16], at, INITIAL, false)
+    let _ = send_datagram(ep, &d[0..p + 16], &addr[0..addr_len])
+}
+
+// A first Initial packet on a listener. Allocates a connection only for an
+// admitted address and returns its slot, or zero.
+fn welcome_initial(ep: usize, peer: SocketAddr, d: &[u8]) -> Result<usize, Error> {
+    if d.len() < 1200 || d[0] & 240 != 192 { return Ok(0) }
+    var p: usize = 5
+    let id = vector(d, &mut p, 1)?
+    let scid = vector(d, &mut p, 1)?
+    let size = get(d, &mut p)?
+    let token = take(d, &mut p, size)?
+    if id.len() < 8 || id.len() > 20 || scid.len() > 20 { return Ok(0) }
+    var addr: [u8; 28] = [0; 28]
+    let addr_len = socket.encode(peer, &mut addr)
+    var original: [u8; 20] = [0; 20]
+    var len: usize = 0
+    let verdict = screen(ep, &addr, id, token, &mut original, &mut len)
+    match verdict {
+        Verdict.Retry => {
+            send_retry(ep, &addr, addr_len, id, scid)
+            return Ok(0)
+        }
+        Verdict.Refuse => {
+            refuse_token(ep, &addr, addr_len, id, scid)
+            return Ok(0)
+        }
+        _ => {}
+    }
+    if config(ep).pending >= config(ep).options.backlog { return Ok(0) }
+    let slot = allocate(ep, true, peer, id, scid)?
+    if let Verdict.Redeemed = verdict {
+        let s = session(slot)
+        s.retried = true
+        s.validated = true
+        s.original_len = 0
+        add(&mut s.original, &mut s.original_len, &original[0..len])
+    }
+    Ok(slot)
+}

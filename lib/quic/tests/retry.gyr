@@ -1,0 +1,603 @@
+// Address validation with Retry and version negotiation, Gyr to Gyr. The
+// relay sits between client and listener and can lose, damage, hold back
+// or forge the unauthenticated packets which start an attempt.
+use quic
+use os.socket
+use os.clock
+use os.sys
+use hal.host
+use str
+
+const V1: [u8; 4] = [0, 0, 0, 1]
+
+struct Middle {
+    server: socket.SocketAddr,
+    client: socket.SocketAddr,
+    // What to do. Counters run down to zero.
+    lose_initials: usize, lose_retries: usize, lose_tokens: usize,
+    damage_tag: bool, damage_token: bool, hold: bool, second_retry: bool,
+    // What was seen.
+    initials: usize, retries: usize, tokens: usize,
+    id: [u8; 8], source: [u8; 8],
+    kept: [u8; 1200],
+}
+
+fn middle(server: socket.SocketAddr) -> Middle {
+    Middle {
+        server: server, client: socket.localhost(0),
+        lose_initials: 0, lose_retries: 0, lose_tokens: 0,
+        damage_tag: false, damage_token: false, hold: false, second_retry: false,
+        initials: 0, retries: 0, tokens: 0, id: [0; 8], source: [0; 8], kept: [0; 1200],
+    }
+}
+
+fn send(fd: &host.Fd, d: &[u8], to: socket.SocketAddr) {
+    var sa: [u8; 28] = [0; 28]
+    let n = socket.encode(to, &mut sa)
+    assert(sys.send_to(fd, d, &sa[0..n]).unwrap() == d.len())
+}
+
+fn receive(fd: &host.Fd, d: &mut [u8], origin: &mut socket.SocketAddr) -> usize {
+    var sa: [u8; 28] = [0; 28]
+    match sys.recv_from(fd, d, &mut sa) {
+        Ok(n) => {
+            origin = socket.decode(&sa)
+            n
+        }
+        Err(e) => {
+            assert(e.code == sys.EAGAIN || e.code == sys.EINTR)
+            0
+        }
+    }
+}
+
+fn put(d: &mut [u8], p: &mut usize, v: &[u8]) {
+    for b in v {
+        d[p] = b
+        p += 1
+    }
+}
+
+// A Retry with a correct tag from someone who saw the first Initial.
+fn forge_retry(fd: &host.Fd, r: &Middle, dcid: &[u8], scid: &[u8], token: &[u8]) {
+    var d: [u8; 1200] = [0; 1200]
+    d[0] = 0xf5
+    var p: usize = 1
+    put(&mut d, &mut p, &V1)
+    put(&mut d, &mut p, &[dcid.len() as u8])
+    put(&mut d, &mut p, dcid)
+    put(&mut d, &mut p, &[scid.len() as u8])
+    put(&mut d, &mut p, scid)
+    put(&mut d, &mut p, token)
+    let tag = quic.retry_tag(&r.id, &d[0..p])
+    put(&mut d, &mut p, &tag)
+    send(fd, &d[0..p], r.client)
+}
+
+fn from_server(fd: &host.Fd, r: &mut Middle, d: &mut [u8]) {
+    if d[0] & 0xf0 == 0xf0 {
+        r.retries += 1
+        if r.lose_retries > 0 {
+            r.lose_retries -= 1
+            return
+        }
+        if r.damage_tag && r.retries == 1 { d[d.len() - 1] = d[d.len() - 1] ^ 1 }
+        send(fd, d, r.client)
+        if r.second_retry { forge_retry(fd, r, &r.source, "elsewhere", "another token") }
+        return
+    }
+    send(fd, d, r.client)
+}
+
+fn from_client(fd: &host.Fd, r: &mut Middle, d: &mut [u8]) {
+    if d[0] & 0xf0 == 0xc0 {
+        assert(d.len() == 1200 && d[5] == 8 && d[14] == 8)
+        if r.initials == 0 {
+            for i in 0..8 {
+                r.id[i] = d[6 + i]
+                r.source[i] = d[15 + i]
+            }
+        }
+        r.initials += 1
+        if d[23] != 0 {
+            r.tokens += 1
+            for i in 0..1200 { r.kept[i] = d[i] }
+            if r.lose_tokens > 0 {
+                r.lose_tokens -= 1
+                return
+            }
+            // The last byte of the 65-byte token, after a two-byte length.
+            if r.damage_token { d[89] = d[89] ^ 1 }
+            if r.hold { return }
+        } else if r.lose_initials > 0 {
+            r.lose_initials -= 1
+            return
+        }
+    }
+    send(fd, d, r.server)
+}
+
+fn carry(fd: &host.Fd, r: &mut Middle) {
+    var d: [u8; 2048] = [0; 2048]
+    var origin = r.client
+    loop {
+        let n = receive(fd, &mut d, &mut origin)
+        if n == 0 { return }
+        if origin.port == r.server.port {
+            from_server(fd, r, &mut d[0..n])
+        } else {
+            r.client = origin
+            from_client(fd, r, &mut d[0..n])
+        }
+    }
+}
+
+fn options(retry: quic.Retry) -> quic.Options {
+    var o = quic.DEFAULT_OPTIONS
+    o.retry = retry
+    o
+}
+
+fn listen(o: quic.Options) -> quic.Listener {
+    quic.listen(socket.localhost(0), "cert.pem", "key.pem", "ca.pem", "retry/1", o).unwrap()
+}
+
+fn dial(to: socket.SocketAddr) -> quic.Connection {
+    quic.connect(to, "localhost", "ca.pem", "client.pem", "client-key.pem", "retry/1").unwrap()
+}
+
+fn nobody(l: &mut quic.Listener) {
+    match quic.accept(l) {
+        Err(quic.Error.Again) => {}
+        Ok(c) => {
+            quic.close(c)
+            assert(false)
+        }
+        Err(_) => assert(false),
+    }
+}
+
+// Complete the handshake, then carry a byte each way.
+fn establish(l: &mut quic.Listener, c: &quic.Connection, fd: &host.Fd, r: &mut Middle) -> quic.Connection {
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 12.s())
+        let _ = quic.poll(c).unwrap()
+        carry(fd, r)
+        match quic.accept(l) {
+            Ok(s) => {
+                loop {
+                    assert(clock.elapsed(&start) < 12.s())
+                    let a = quic.poll(c).unwrap()
+                    carry(fd, r)
+                    let b = quic.poll(&s).unwrap()
+                    if a && b { break }
+                }
+                echo(c, &s, fd, r)
+                echo(&s, c, fd, r)
+                return s
+            }
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+}
+
+fn echo(a: &quic.Connection, b: &quic.Connection, fd: &host.Fd, r: &mut Middle) {
+    var tx = quic.open_stream(a).unwrap()
+    assert(quic.write(&mut tx, "x").unwrap() == 1)
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 10.s())
+        assert(quic.poll(a).unwrap() && quic.poll(b).unwrap())
+        carry(fd, r)
+        match quic.accept_stream(b) {
+            Ok(stream) => {
+                var rx = stream
+                var buf: [u8; 2] = [0; 2]
+                assert(quic.read(&mut rx, &mut buf).unwrap() == 1 && buf[0] == 120)
+                quic.close_stream(rx)
+                break
+            }
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+    quic.close_stream(tx)
+}
+
+fn finish(l: quic.Listener, c: quic.Connection, s: quic.Connection, fd: host.Fd) {
+    quic.close(c)
+    quic.close(s)
+    quic.close_listener(l)
+    sys.close(fd).unwrap()
+}
+
+// Poll until the attempt fails. No connection may reach the application.
+fn failure(l: &mut quic.Listener, c: &quic.Connection, fd: &host.Fd, r: &mut Middle) -> quic.Error {
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 5.s())
+        nobody(l)
+        carry(fd, r)
+        match quic.poll(c) {
+            Ok(ready) => assert(!ready),
+            Err(e) => return e,
+        }
+    }
+}
+
+// RFC 9001 appendix A.4.
+#[test]
+fn integrity_vector() {
+    let original: [u8; 8] = [0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]
+    let packet: [u8; 36] = [
+        0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x08, 0xf0, 0x67, 0xa5, 0x50, 0x2a, 0x42, 0x62, 0xb5, 0x74, 0x6f, 0x6b, 0x65, 0x6e,
+        0x04, 0xa2, 0x65, 0xba, 0x2e, 0xff, 0x4d, 0x82, 0x90, 0x58, 0xfb, 0x3f, 0x0f, 0x24, 0x96, 0xba,
+    ]
+    let tag = quic.retry_tag(&original, &packet[0..20])
+    assert(str.eq(&tag, &packet[20..36]))
+}
+
+#[test]
+fn always() {
+    var l = listen(options(quic.Retry.Always))
+    let fd = relay_socket()
+    var r = middle(quic.local_addr(&l))
+    let c = dial(address(&fd))
+    let s = establish(&mut l, &c, &fd, &mut r)
+    assert(r.retries == 1 && r.tokens > 0 && quic.retried(&c) && quic.retried(&s))
+    assert(quic.authenticated(&c, "retry/1", false) && quic.authenticated(&s, "retry/1", true))
+    finish(l, c, s, fd)
+}
+
+#[test]
+fn never_by_default() {
+    var l = listen(quic.CLUSTER_OPTIONS)
+    let fd = relay_socket()
+    var r = middle(quic.local_addr(&l))
+    let c = dial(address(&fd))
+    let s = establish(&mut l, &c, &fd, &mut r)
+    assert(r.retries == 0 && !quic.retried(&c) && !quic.retried(&s))
+    finish(l, c, s, fd)
+}
+
+#[test]
+fn above_a_limit() {
+    var l = listen(options(quic.Retry.Above(1)))
+    let to = quic.local_addr(&l)
+    let fd = relay_socket()
+    let fd2 = relay_socket()
+    var r = middle(to)
+    var r2 = middle(to)
+    // The first handshake stays open while its accepted handle is idle.
+    let a = dial(address(&fd))
+    let _ = quic.poll(&a).unwrap()
+    let start = clock.now()
+    loop {
+        assert(clock.elapsed(&start) < 5.s())
+        carry(&fd, &mut r)
+        match quic.accept(&mut l) {
+            Ok(x) => {
+                let b = dial(address(&fd2))
+                let y = establish(&mut l, &b, &fd2, &mut r2)
+                assert(quic.retried(&b) && quic.retried(&y))
+                loop {
+                    assert(clock.elapsed(&start) < 10.s())
+                    carry(&fd, &mut r)
+                    let one = quic.poll(&a).unwrap()
+                    if quic.poll(&x).unwrap() && one { break }
+                }
+                assert(!quic.retried(&a) && r.retries == 0)
+                quic.close(a)
+                quic.close(x)
+                quic.close(b)
+                quic.close(y)
+                break
+            }
+            Err(quic.Error.Again) => {}
+            Err(_) => assert(false),
+        }
+    }
+    // Finished and closed handshakes no longer count.
+    let c = dial(address(&fd))
+    let s = establish(&mut l, &c, &fd, &mut r)
+    assert(!quic.retried(&c) && r.retries == 0)
+    sys.close(fd2).unwrap()
+    finish(l, c, s, fd)
+}
+
+#[test]
+fn tampered_tag() {
+    var l = listen(options(quic.Retry.Always))
+    let fd = relay_socket()
+    var r = middle(quic.local_addr(&l))
+    r.damage_tag = true
+    let c = dial(address(&fd))
+    let s = establish(&mut l, &c, &fd, &mut r)
+    // Ignored. The repeated Initial draws a second, intact Retry.
+    assert(r.retries == 2 && quic.retried(&c))
+    finish(l, c, s, fd)
+}
+
+#[test]
+fn lossy_retry() {
+    var l = listen(options(quic.Retry.Always))
+    let fd = relay_socket()
+    var r = middle(quic.local_addr(&l))
+    r.lose_initials = 1
+    r.lose_retries = 1
+    r.lose_tokens = 1
+    let c = dial(address(&fd))
+    let s = establish(&mut l, &c, &fd, &mut r)
+    assert(r.retries == 2 && r.tokens >= 2 && quic.retried(&c))
+    finish(l, c, s, fd)
+}
+
+#[test]
+fn second_retry_is_ignored() {
+    var l = listen(options(quic.Retry.Always))
+    let fd = relay_socket()
+    var r = middle(quic.local_addr(&l))
+    r.second_retry = true
+    let c = dial(address(&fd))
+    let s = establish(&mut l, &c, &fd, &mut r)
+    assert(r.retries == 1 && quic.retried(&c))
+    finish(l, c, s, fd)
+}
+
+#[test]
+fn wrong_token() {
+    var l = listen(options(quic.Retry.Always))
+    let fd = relay_socket()
+    var r = middle(quic.local_addr(&l))
+    r.damage_token = true
+    let c = dial(address(&fd))
+    // INVALID_TOKEN ends the attempt without waiting for the timeout.
+    match failure(&mut l, &c, &fd, &mut r) { quic.Error.Closed => {}, _ => assert(false) }
+    assert(r.tokens == 1)
+    quic.close(c)
+    quic.close_listener(l)
+    sys.close(fd).unwrap()
+}
+
+#[test]
+fn expired_token() {
+    var o = options(quic.Retry.Always)
+    o.handshake_ms = 50
+    var l = listen(o)
+    let fd = relay_socket()
+    var r = middle(quic.local_addr(&l))
+    r.hold = true
+    let c = dial(address(&fd))
+    let start = clock.now()
+    while r.tokens == 0 {
+        assert(clock.elapsed(&start) < 5.s())
+        assert(!quic.poll(&c).unwrap())
+        nobody(&mut l)
+        carry(&fd, &mut r)
+    }
+    clock.sleep(60.ms())
+    send(&fd, &r.kept, r.server)
+    match failure(&mut l, &c, &fd, &mut r) { quic.Error.Closed => {}, _ => assert(false) }
+    quic.close(c)
+    quic.close_listener(l)
+    sys.close(fd).unwrap()
+}
+
+#[test]
+fn token_from_another_address() {
+    var l = listen(options(quic.Retry.Always))
+    let fd = relay_socket()
+    var r = middle(quic.local_addr(&l))
+    r.hold = true
+    let c = dial(address(&fd))
+    let start = clock.now()
+    while r.tokens == 0 {
+        assert(clock.elapsed(&start) < 5.s())
+        assert(!quic.poll(&c).unwrap())
+        nobody(&mut l)
+        carry(&fd, &mut r)
+    }
+    let thief = relay_socket()
+    send(&thief, &r.kept, r.server)
+    var d: [u8; 1200] = [0; 1200]
+    var origin = r.client
+    loop {
+        assert(clock.elapsed(&start) < 5.s())
+        nobody(&mut l)
+        let n = receive(&thief, &mut d, &mut origin)
+        if n == 0 { continue }
+        // A short Initial packet for the client's ID, not a Retry.
+        assert(n < 100 && d[0] & 0xf0 == 0xc0 && str.eq(&d[6..14], &r.source))
+        break
+    }
+    sys.close(thief).unwrap()
+    // The rightful owner is unaffected.
+    r.hold = false
+    let s = establish(&mut l, &c, &fd, &mut r)
+    assert(quic.retried(&s))
+    finish(l, c, s, fd)
+}
+
+// Unanswered Retry packets cost the listener nothing. With room for one
+// pending connection, a hundred first packets do not displace a client.
+#[test]
+fn stateless_until_validated() {
+    var o = options(quic.Retry.Always)
+    o.backlog = 1
+    var l = listen(o)
+    let to = quic.local_addr(&l)
+    let flood = relay_socket()
+    var d: [u8; 1200] = [0; 1200]
+    d[0] = 0xc0
+    d[4] = 1
+    d[5] = 8
+    d[14] = 8
+    d[24] = 0x44
+    var origin = to
+    var answers: usize = 0
+    for i in 0..100 {
+        d[6] = i as u8
+        send(&flood, &d, to)
+        nobody(&mut l)
+        var reply: [u8; 1200] = [0; 1200]
+        let n = receive(&flood, &mut reply, &mut origin)
+        if n == 0 { continue }
+        assert(n < 200 && reply[0] & 0xf0 == 0xf0)
+        answers += 1
+    }
+    assert(answers > 0)
+    let fd = relay_socket()
+    var r = middle(to)
+    let c = dial(address(&fd))
+    let s = establish(&mut l, &c, &fd, &mut r)
+    sys.close(flood).unwrap()
+    finish(l, c, s, fd)
+}
+
+fn first_initial(l: &mut quic.Listener, c: &quic.Connection, fd: &host.Fd, r: &mut Middle) {
+    r.lose_initials = 1
+    let start = clock.now()
+    while r.initials == 0 {
+        assert(clock.elapsed(&start) < 5.s())
+        assert(!quic.poll(c).unwrap())
+        nobody(l)
+        carry(fd, r)
+    }
+}
+
+// An attacker on the path can compute the tag. The connection IDs in the
+// server's authenticated transport parameters give the detour away. The
+// long token also cuts the ClientHello into several packets.
+#[test]
+fn forged_retry() {
+    let sizes: [usize; 2] = [5, 1000]
+    for size in sizes {
+        var l = quic.listen(socket.localhost(0), "cert.pem", "key.pem", "", "retry/1").unwrap()
+        let fd = relay_socket()
+        var r = middle(quic.local_addr(&l))
+        let c = dial(address(&fd))
+        first_initial(&mut l, &c, &fd, &mut r)
+        let token: [u8; 1000] = [7; 1000]
+        forge_retry(&fd, &r, &r.source, "detour-1", &token[0..size])
+        let start = clock.now()
+        var accepted = quic.vacant()
+        loop {
+            assert(clock.elapsed(&start) < 5.s())
+            carry(&fd, &mut r)
+            match quic.accept(&mut l) {
+                Ok(s) => quic.replace(&mut accepted, s),
+                Err(quic.Error.Again) => {}
+                Err(_) => assert(false),
+            }
+            if let Some(s) = quic.current(&accepted) { let _ = quic.poll(s) }
+            match quic.poll(&c) {
+                Ok(ready) => assert(!ready),
+                Err(quic.Error.Protocol) => break,
+                Err(_) => assert(false),
+            }
+        }
+        assert(quic.retried(&c) && quic.current(&accepted).is_some())
+        if size == 1000 { assert(r.tokens > 1) }
+        quic.close_slot(accepted)
+        quic.close(c)
+        quic.close_listener(l)
+        sys.close(fd).unwrap()
+    }
+}
+
+#[test]
+fn unusable_retries_are_ignored() {
+    var l = listen(quic.DEFAULT_OPTIONS)
+    let fd = relay_socket()
+    var r = middle(quic.local_addr(&l))
+    let c = dial(address(&fd))
+    first_initial(&mut l, &c, &fd, &mut r)
+    let long: [u8; 1001] = [7; 1001]
+    // Empty and oversized tokens, an unchanged ID, another client's ID and
+    // a truncated packet.
+    forge_retry(&fd, &r, &r.source, "detour-1", "")
+    forge_retry(&fd, &r, &r.source, "detour-1", &long)
+    forge_retry(&fd, &r, &r.source, &r.id, "token")
+    forge_retry(&fd, &r, "somebody", "detour-1", "token")
+    let short: [u8; 15] = [0xf0, 0, 0, 0, 1, 8, r.source[0], r.source[1], r.source[2], r.source[3], r.source[4], r.source[5], r.source[6], r.source[7], 9]
+    send(&fd, &short, r.client)
+    let s = establish(&mut l, &c, &fd, &mut r)
+    assert(!quic.retried(&c) && r.tokens == 0)
+    finish(l, c, s, fd)
+}
+
+// The fixed bit is arbitrary in these packets. Leave it clear.
+fn offer(fd: &host.Fd, r: &Middle, scid: &[u8], versions: &[u8]) {
+    var d: [u8; 64] = [0; 64]
+    d[0] = 0x80
+    var p: usize = 5
+    put(&mut d, &mut p, &[8])
+    put(&mut d, &mut p, &r.source)
+    put(&mut d, &mut p, &[scid.len() as u8])
+    put(&mut d, &mut p, scid)
+    put(&mut d, &mut p, versions)
+    send(fd, &d[0..p], r.client)
+}
+
+#[test]
+fn version_negotiation() {
+    var l = listen(quic.DEFAULT_OPTIONS)
+    let fd = relay_socket()
+    var r = middle(quic.local_addr(&l))
+    let c = dial(address(&fd))
+    first_initial(&mut l, &c, &fd, &mut r)
+    // Bogus: version 1 is on offer, the ID is wrong, the list is cut off.
+    offer(&fd, &r, &r.id, b"\x6b\x33\x43\xcf\0\0\0\x01")
+    offer(&fd, &r, "somebody", b"\x6b\x33\x43\xcf")
+    offer(&fd, &r, &r.id, b"\x6b\x33")
+    offer(&fd, &r, &r.id, "")
+    let s = establish(&mut l, &c, &fd, &mut r)
+    // Too late, whatever it says.
+    offer(&fd, &r, &r.id, b"\x6b\x33\x43\xcf")
+    echo(&c, &s, &fd, &mut r)
+    quic.close(c)
+    quic.close(s)
+    // A server without version 1 ends the attempt at once.
+    r.initials = 0
+    let old = dial(address(&fd))
+    first_initial(&mut l, &old, &fd, &mut r)
+    offer(&fd, &r, &r.id, b"\x6b\x33\x43\xcf\xff\0\0\x1d")
+    match failure(&mut l, &old, &fd, &mut r) { quic.Error.Protocol => {}, _ => assert(false) }
+    quic.close(old)
+    quic.close_listener(l)
+    sys.close(fd).unwrap()
+}
+
+// A redial is a new attempt with a new token.
+#[test]
+fn recovery_through_retry() {
+    var l = listen(options(quic.Retry.Always))
+    var policy = quic.DEFAULT_RETRY
+    policy.initial = 1.ms()
+    var c = quic.client(quic.local_addr(&l), "localhost", "ca.pem", policy, "client.pem", "client-key.pem", "retry/1").unwrap()
+    for want in 1..4 {
+        let start = clock.now()
+        var held = quic.vacant()
+        loop {
+            assert(clock.elapsed(&start) < 5.s())
+            match quic.accept(&mut l) {
+                Ok(s) => quic.replace(&mut held, s),
+                Err(quic.Error.Again) => {}
+                Err(_) => assert(false),
+            }
+            var ready = false
+            if let Some(s) = quic.current(&held) { ready = quic.poll(s).unwrap() && quic.retried(s) }
+            if let quic.State.Resync(n) = quic.drive(&mut c).unwrap() {
+                assert(n == want as u64)
+                if ready { break }
+            }
+        }
+        quic.synced(&mut c, want as u64).unwrap()
+        let _ = quic.reconnect(&mut c).unwrap()
+        quic.close_slot(held)
+    }
+    quic.close_client(c)
+    quic.close_listener(l)
+}

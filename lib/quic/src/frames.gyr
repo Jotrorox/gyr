@@ -72,7 +72,9 @@ fn frames(s: &mut Session, level: usize, d: &[u8]) -> Result<bool, Error> {
             discard(s, HANDSHAKE)
             s.ready = true
         } else if kind == 7 && !s.server {
+            // NEW_TOKEN is for a later connection. Tokens are not kept.
             let size = get(d, &mut p)?
+            if size == 0 { return Err(Error.Protocol) }
             let _ = take(d, &mut p, size)?
         } else { return Err(Error.Protocol) }
     }

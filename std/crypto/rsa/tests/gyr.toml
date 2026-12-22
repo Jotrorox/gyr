@@ -1,0 +1,10 @@
+# Key generation needs the host's random source, so device runs skip this.
+[project]
+name = "rsa_tests"
+requires = ["os"]
+
+[target]
+host = "native"
+
+[build]
+mono_budget = 60000

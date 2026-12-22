@@ -1,2 +1,7 @@
-// TLS exposes only the SHA-256 verifier with the 2048-bit minimum.
-pub use std.crypto.rsa.{verify_sha256 as rsa_verify}
+// TLS verifies with the 2048-bit minimum and takes the RSAPublicKey that
+// X.509 parsing has already extracted.
+use std.crypto.rsa.verify_sha256_digest
+
+pub fn rsa_verify(key: &[u8], msg: &[u8], sig: &[u8], pss: bool) -> bool {
+    verify_sha256_digest(key, &sha256_of(msg), sig, pss)
+}

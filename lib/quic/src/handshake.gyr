@@ -11,8 +11,10 @@ fn reset_crypto(s: &mut Session) {
 
 fn send_crypto(s: &Session, level: usize, d: &[u8]) -> Result<(), Error> {
     var off: usize = 0
+    // A returned token shares the Initial packets with the frame.
+    let room = if level == INITIAL { smaller(CHUNK, 1130 - s.token_len) } else { CHUNK }
     while off < d.len() {
-        let n = smaller(CHUNK, d.len() - off)
+        let n = smaller(room, d.len() - off)
         var frame: [u8; 1120] = [0; 1120]
         frame[0] = 6
         var p: usize = 1
@@ -168,6 +170,7 @@ fn authenticate(s: &mut Session, d: &[u8]) -> Result<(), Error> {
         discard(s, HANDSHAKE)
         queue(s, APP, "\x1e")?
         s.ready = true
+        config(s.endpoint).handshakes -= 1
     } else {
         application_keys(s)
         flight(s, sign)?

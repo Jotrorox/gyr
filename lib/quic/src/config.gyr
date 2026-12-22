@@ -10,6 +10,8 @@ struct Endpoint {
     head: usize,
     options: Options,
     pending: usize,
+    handshakes: usize, // accepted addresses without a finished handshake
+    retry_key: [u8; 32],
     refs: usize,
     fd: i32,
     listening: bool,

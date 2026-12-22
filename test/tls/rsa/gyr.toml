@@ -1,5 +1,5 @@
 [project]
-name = "legacy_rsa"
+name = "rsa_openssl"
 
 [build]
 mono_budget = 60000

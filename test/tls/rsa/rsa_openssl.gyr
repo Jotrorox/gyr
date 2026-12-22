@@ -1,0 +1,92 @@
+// gyr: check --host macos-aarch64
+// Run from the test's temporary directory. Only the public half crosses
+// the process boundary. OpenSSL encrypts both fields under the same key.
+use os.env
+use os.file
+use os.process
+use std.crypto.rsa
+use std.crypto.hkdf
+
+fn read(path: &[u8], buf: &mut [u8]) {
+    var f = file.open(path).unwrap()
+    assert(file.read_all(&mut f, buf).unwrap() == buf.len())
+    file.close(f).unwrap()
+}
+
+fn encrypted(openssl: &[u8], msg: &[u8], out: &mut [u8]) {
+    file.write_all("msg", msg).unwrap()
+    var cmd = process.command(openssl)
+    process.args(&mut cmd, &["pkeyutl", "-encrypt", "-pubin", "-inkey", "public.der", "-keyform", "DER", "-in", "msg", "-out", "encrypted"])
+    assert(process.run(&cmd).unwrap().code == 0)
+    read("encrypted", out)
+}
+
+// OpenSSL reads the SubjectPublicKeyInfo and pads with fresh randomness.
+fn decrypts<L: usize, H: usize>(openssl: &[u8], key: &rsa.PrivateKey<L, H>) {
+    let size = 4 * L
+    let max = size - 11
+    var der: [u8; 294] = [0; 294]
+    let len = rsa.public_der(key, &mut der).unwrap()
+    file.write_all("public.der", &der[0..len]).unwrap()
+    let msg = "0123456789abcdef"
+    var c: [u8; 256] = [0; 256]
+    encrypted(openssl, msg, &mut c[0..size])
+    var data: [u8; 16] = [0; 16]
+    assert(rsa.decrypt_v15(key, &c[0..size], &mut data))
+    assert(hkdf.ct_eq(&data, msg))
+    encrypted(openssl, "abcd", &mut c[0..size])
+    var verify: [u8; 4] = [0; 4]
+    assert(rsa.decrypt_v15(key, &c[0..size], &mut verify))
+    assert(hkdf.ct_eq(&verify, "abcd"))
+
+    // At the maximum length the separator follows eight padding
+    // bytes. For a 16-byte output the expected separator also reads
+    // zero, but there is an earlier zero and rejection must win.
+    let zeros: [u8; 245] = [0; 245]
+    encrypted(openssl, &zeros[0..max], &mut c[0..size])
+    var plain: [u8; 246] = [1; 246]
+    assert(rsa.decrypt_v15(key, &c[0..size], &mut plain[0..max]))
+    assert(hkdf.ct_eq(&plain[0..max], &zeros[0..max]))
+    assert(rsa.decrypt_v15(key, &c[0..size], &mut data))
+    assert(!hkdf.ct_eq(&data, &zeros[0..16]))
+    let rejected = data
+    assert(rsa.decrypt_v15(key, &c[0..size], &mut data))
+    assert(hkdf.ct_eq(&data, &rejected))
+    assert(!rsa.decrypt_v15(key, &c[0..size - 1], &mut verify))
+    assert(!rsa.decrypt_v15(key, &c[0..size], &mut plain[0..max + 1]))
+}
+
+fn main() -> u8 {
+    var path: [u8; 1024] = [0; 1024]
+    let len = env.arg(1, &mut path).unwrap()
+    let short = rsa.generate_1024().unwrap()
+    decrypts(&path[0..len], &short)
+    let key = rsa.generate_2048().unwrap()
+    decrypts(&path[0..len], &key)
+
+    // The SHA-256 verifier keeps its 2048-bit minimum.
+    var short_key: [u8; 140] = [0; 140]
+    var short_sig: [u8; 128] = [0; 128]
+    read("short.der", &mut short_key)
+    read("short.sig", &mut short_sig)
+    assert(!rsa.verify_sha256(&short_key, "document", &short_sig, false))
+
+    var pubkey: [u8; 294] = [0; 294]
+    var sig: [u8; 256] = [0; 256]
+    read("signer.der", &mut pubkey)
+    read("signature", &mut sig)
+    assert(rsa.verify_sha1(&pubkey, "document", &sig))
+    assert(rsa.verify_sha1(&pubkey[24..294], "document", &sig))
+    assert(!rsa.verify_sha1(&pubkey, "documents", &sig))
+    assert(!rsa.verify_sha256(&pubkey[24..294], "document", &sig, false))
+    read("sha256.sig", &mut sig)
+    assert(rsa.verify_sha256(&pubkey[24..294], "document", &sig, false))
+    assert(rsa.verify_sha256(&pubkey, "document", &sig, false))
+    assert(!rsa.verify_sha256(&pubkey, "documents", &sig, false))
+    read("signature", &mut sig)
+    pubkey[23] = 1
+    assert(!rsa.verify_sha1(&pubkey, "document", &sig))
+    read("sha256.sig", &mut sig)
+    assert(!rsa.verify_sha256(&pubkey, "document", &sig, false))
+    0
+}

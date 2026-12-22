@@ -25,6 +25,11 @@ fn extensions(s: &Session, b: &mut [u8], p: &mut usize) {
         variable(b, p, 0)
         variable(b, p, s.original_len)
         add(b, p, &s.original[0..s.original_len])
+        if s.retried {
+            variable(b, p, 16)
+            variable(b, p, s.dialed_len)
+            add(b, p, &s.dialed[0..s.dialed_len])
+        }
     }
     if s.idle > 0 { parameter(b, p, 1, (s.idle / 1000) as usize) }
     parameter(b, p, 4, s.streams * WINDOW)
@@ -52,7 +57,9 @@ fn parameters(s: &mut Session, d: &[u8]) -> Result<(), Error> {
             if s.server || !str.eq(data, &s.original[0..s.original_len]) { return Err(Error.Protocol) }
         } else if id == 15 {
             if !str.eq(data, &s.remote[0..s.remote_len]) { return Err(Error.Protocol) }
-        } else if id == 16 || (s.server && (id == 2 || id == 13)) { return Err(Error.Protocol) } else if id != 2 && id != 12 && id != 13 {
+        } else if id == 16 {
+            if s.server || !s.retried || !str.eq(data, &s.dialed[0..s.dialed_len]) { return Err(Error.Protocol) }
+        } else if s.server && (id == 2 || id == 13) { return Err(Error.Protocol) } else if id != 2 && id != 12 && id != 13 {
             var q: usize = 0
             let v = get(data, &mut q)?
             if q != data.len() || (id == 3 && v < 1200) || (id == 14 && v < 2) ||
@@ -71,7 +78,8 @@ fn parameters(s: &mut Session, d: &[u8]) -> Result<(), Error> {
             }
         }
     }
-    if seen & 32768 == 0 || (!s.server && seen & 1 == 0) { return Err(Error.Protocol) }
+    // A client behind a Retry must see the ID which the Retry supplied.
+    if seen & 32768 == 0 || (!s.server && (seen & 1 == 0 || s.retried != (seen & 65536 != 0))) { return Err(Error.Protocol) }
     Ok(())
 }
 

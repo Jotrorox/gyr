@@ -171,7 +171,10 @@ period retires them on the next tick.
 The transport settings apply to each outbound dial. Supply a
 `quic.Options` value as the final argument to `peers.listen` for accepted
 connections or `peers.connect` for direct dials. `handshake_ms` also
-sets the timeout for individual peer hello operations.
+sets the timeout for individual peer hello operations. To make clients
+prove their address first, set `retry` in the listener's options as shown
+under [address validation](#address-validation). `peers.connect` and
+routes answer a Retry packet without any setting.
 
 ## Async transport
 
@@ -189,6 +192,46 @@ address.
 `close`. `stop` consumes a listener and closes its inbound connections,
 while `close_listener` lets accepted connections continue.
 
+## Address validation
+
+A listener can answer the first packet of a new client with a
+[Retry packet](https://www.rfc-editor.org/rfc/rfc9000#section-8.1.2). It
+allocates a connection only when the client returns the token, so packets
+from forged addresses cannot fill the backlog. The check costs one round
+trip per connection.
+
+```gyr
+fn listen_public(addr: socket.SocketAddr) -> Result<quic.Listener, quic.Error> {
+    var options = quic.CLUSTER_OPTIONS
+    options.retry = quic.Retry.Above(32)
+    quic.listen(addr, "peer.pem", "peer-key.pem", "ca.pem", "counter/1", options)
+}
+```
+
+| `Options.retry` | Listener behavior |
+| --- | --- |
+| `Retry.Never` | Accept every first packet, up to `backlog`. The default. |
+| `Retry.Always` | Validate every client. |
+| `Retry.Above(n)` | Validate new clients while `n` or more handshakes are unfinished, including those already returned by `accept`. |
+
+Tokens are authenticated with a random key per listener and bound to the
+client's address and port and the connection IDs of the attempt. They
+expire after the listener's `handshake_ms`. A forged, expired or relocated
+token gets an `INVALID_TOKEN` close, which the client reports as
+`Error.Closed`. A `client` then redials. The listener does not remember
+used tokens, so someone who can observe a client's packets can repeat them
+from the same address until they expire. Tokens the listener did not
+issue, such as those from another server's `NEW_TOKEN` frame, count as
+absent.
+
+Clients need no setting. They follow at most one Retry per attempt, before
+any other packet, and check the connection IDs against the server's
+transport parameters. `quic.retried(&connection)` tells either side whether
+it happened. Tokens over 1,000 bytes are ignored. `NEW_TOKEN` frames are
+accepted and dropped. If the server's version negotiation packet does not
+list version 1, the attempt fails with `Error.Protocol`. The listener
+ignores packets of other versions.
+
 ## Scope and limits
 
 This is a bounded QUIC v1 implementation for a single event loop.
@@ -202,15 +245,15 @@ Sockets, sessions and stream buffers use anonymous mappings allocated
 on demand and released with their owners. Each stream has a 16 KiB
 sliding receive window. The optional final `Options` argument to
 `listen`, `connect` and `client` controls bidirectional stream credit,
-the pending handshake backlog, handshake timeout, idle timeout and
-keepalive interval. Defaults are 1,024 streams per connection, 128 pending
+the pending handshake backlog, address validation, handshake timeout, idle
+timeout and keepalive interval. Defaults are 1,024 streams per connection, 128 pending
 handshakes per listener and a 10 s handshake timeout. The default local
 idle and keepalive timers are disabled. `peers.listen` and `peers.connect`
 default to `CLUSTER_OPTIONS` with a 10 s idle timeout and 2 s keepalive.
 
 The sender uses a bounded packet window and RTT-based
 retransmission with backoff. It responds to peer key updates. There is
-no migration, QUIC Retry, 0-RTT, resumption, HTTP/3 or datagram extension.
+no migration, 0-RTT, resumption, HTTP/3 or datagram extension.
 Use application deadlines. This implementation has not undergone an
 independent security audit.
 
@@ -325,7 +368,9 @@ cover mutual TLS, exporter agreement, missing and untrusted
 identities, key usage, name and ALPN rejection, shared listeners, stream
 credit, malformed datagrams, idle partitions, canceled transfers,
 shutdown and a 1 MiB transfer through a relay that drops the
-first Initial and 12 encrypted data packets. The recovery test reuses
+first Initial and 12 encrypted data packets. The [Retry tests](tests/retry.gyr)
+lose, damage, delay, forge and replay the first packets of an attempt and
+check the integrity tag against RFC 9001. The recovery test reuses
 one listener and client for 16 connections. It checks a checkpoint round trip after every reconnect
 and rejects stale acknowledgments. For a longer run in one process, set
 `QUIC_GENERATIONS` to a positive integer up to 1,000,000. The soak test

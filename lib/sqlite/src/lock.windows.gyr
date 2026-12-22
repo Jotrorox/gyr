@@ -92,3 +92,18 @@ fn write_at(shm: &Fd, buf: &[u8], offset: usize) -> Result<(), Error> {
     if sys.unmap(addr, len).is_err() { return Err(io_failure()) }
     Ok(())
 }
+
+fn lock_drop(fd: &Fd, offset: u64, len: u64) { let _ = range_unlock(fd, offset, len) }
+
+fn range_busy(fd: &Fd, offset: u64, len: u64) -> Result<bool, Errno> {
+    if let Err(e) = range_lock(fd, offset, len, true) {
+        if e.code == sys.EAGAIN { return Ok(true) }
+        return Err(e)
+    }
+    range_unlock(fd, offset, len)?
+    Ok(false)
+}
+
+// The pager converts byte-range locks in place, which LockFileEx cannot
+// do. Windows keeps the whole-image engine and its documented limits.
+const PAGED: bool = false

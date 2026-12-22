@@ -1,0 +1,561 @@
+// The page cache under the paged engine. Pages are read on demand into a
+// bounded LRU cache. A write transaction changes pages in the cache only:
+// evicted dirty pages go to an unlinked spill file, and preimages for
+// statement and savepoint rollback go to an undo log. The database file
+// and the WAL are written by the commit alone (pager_commit.gyr).
+use hal.host
+use hal.host.Fd
+use std.bytes
+use std.str
+use os.file
+use os.sys
+use os.clock
+
+const MAX_PAGES: usize = 1 << 24
+const CACHE_BYTES: usize = 8 * 1024 * 1024
+const MIN_FRAMES: usize = 64
+const MAX_FRAMES: usize = 1 << 20
+const UNDO_KEEP: usize = 256
+const MAX_MARKS: usize = 40
+const PAGE_DIRTY: u8 = 1
+const NO_FD: i32 = -1
+
+struct Frame { page: u32, prev: u32, next: u32, dirty: bool }
+struct Undo { page: u32, saved: u32, dirty: bool, image: bool }
+struct Mark { undo: usize, epoch: u32, pages: usize }
+
+struct Pager {
+    main: i32, log: i32, shm: i32, spill: i32, undo_fd: i32,
+    path: [u8; PATH_BYTES], len: usize,
+    readonly: bool,
+    size: usize, usable: usize,
+    pages: usize, base_pages: usize,
+    // Cache: frames in LRU order, and the frame of each page plus one.
+    limit: usize, nframes: usize, used: usize, frames: usize, data: usize, slots: usize,
+    newest: u32, oldest: u32,
+    // The current write transaction.
+    flags: usize, spills: usize, nspill: usize, dirty: usize, ndirty: usize,
+    saved: usize, epoch: u32, undo: usize, nundo: usize, images: usize,
+    marks: [Mark; MAX_MARKS], nmark: usize,
+    // Locks and the snapshot.
+    reading: bool, writing: bool, reserved: bool, wal: bool,
+    fresh: bool, private_log: bool, log_size: u64,
+    read_slot: usize, use_log: bool,
+    logged: usize, mapped: usize,
+    head: WalHeader, salt: u64, valid: bool,
+    change: u32, file_size: u64, version: u64,
+    sync: u8, scratch: usize, sectors: usize,
+}
+
+fn pager_at(p: &mut usize) -> &mut mapped Pager {
+    let a: usize = p
+    &mut host.view_mut_as<Pager, usize>(p, a, 1)[0]
+}
+
+fn page_table(p: &mut Pager, a: usize) -> &mut mapped [u32] { host.view_mut_as<u32, Pager>(p, a, MAX_PAGES + 1) }
+fn page_flags(p: &mut Pager) -> &mut mapped [u8] { host.view_mut(p, p.flags, MAX_PAGES + 1) }
+fn frame_table(p: &mut Pager) -> &mut mapped [Frame] { host.view_mut_as<Frame, Pager>(p, p.frames, p.nframes) }
+fn frame_data(p: &mut Pager, f: usize) -> &mut mapped [u8] { host.view_mut(p, p.data + f * p.size, p.size) }
+
+// Eight bytes at a time. Pages, records and cells move through here.
+fn move_bytes(dst: &mut [u8], src: &[u8]) {
+    let n = src.len()
+    if n == 0 { return }
+    assert(dst.len() >= n)
+    var i: usize = 0
+    if n >= 16 {
+        var to = host.addr(dst)
+        let src_at = host.addr(src)
+        let w = n / 8
+        let a = host.view_mut_as<u64, usize>(&mut to, to, w)
+        let b = host.view_as<u64, usize>(&src_at, src_at, w)
+        for k in 0..w { a[k] = b[k] }
+        i = w * 8
+    }
+    while i < n { dst[i] = src[i]; i += 1 }
+}
+
+fn clear_bytes(dst: &mut [u8]) { for i in 0..dst.len() { dst[i] = 0 } }
+
+// ---- descriptors ---------------------------------------------------------
+
+fn raw_close(raw: &mut i32) {
+    if raw < 0 { return }
+    let _ = sys.close(host.fd_from_raw(raw))
+    raw = NO_FD
+}
+
+fn raw_read(raw: i32, out: &mut [u8], offset: u64) -> Result<usize, Error> {
+    let fd = host.fd_from_raw(raw)
+    var done: usize = 0
+    var failed = false
+    while done < out.len() {
+        match sys.pread(&fd, &mut out[done..out.len()], offset + done as u64) {
+            Ok(n) => {
+                if n == 0 { break }
+                done += n
+            }
+            Err(e) => { if e.code != sys.EINTR { failed = true; break } }
+        }
+    }
+    let _ = host.fd_into_raw(fd)
+    if failed { return Err(io_failure()) }
+    Ok(done)
+}
+
+fn raw_write(raw: i32, buf: &[u8], offset: u64) -> Result<(), Error> {
+    let fd = host.fd_from_raw(raw)
+    var done: usize = 0
+    var code: i32 = 0
+    while done < buf.len() {
+        match sys.pwrite(&fd, &buf[done..buf.len()], offset + done as u64) {
+            Ok(n) => {
+                if n == 0 { code = sys.EIO; break }
+                done += n
+            }
+            Err(e) => { if e.code != sys.EINTR { code = e.code; break } }
+        }
+    }
+    let _ = host.fd_into_raw(fd)
+    if code == sys.ENOSPC { return Err(sql_error(13, "database or disk is full")) }
+    if code != 0 { return Err(io_failure()) }
+    Ok(())
+}
+
+fn raw_sync(raw: i32) -> Result<(), Error> {
+    let fd = host.fd_from_raw(raw)
+    let result = sys.fsync(&fd)
+    let _ = host.fd_into_raw(fd)
+    if result.is_err() { return Err(io_failure()) }
+    Ok(())
+}
+
+fn raw_truncate(raw: i32, n: u64) -> Result<(), Error> {
+    let fd = host.fd_from_raw(raw)
+    let result = sys.ftruncate(&fd, n)
+    let _ = host.fd_into_raw(fd)
+    if result.is_err() { return Err(io_failure()) }
+    Ok(())
+}
+
+fn raw_size(raw: i32) -> Result<u64, Error> {
+    let fd = host.fd_from_raw(raw)
+    let result = sys.file_size(&fd)
+    let _ = host.fd_into_raw(fd)
+    match result { Ok(n) => Ok(n), Err(_) => Err(io_failure()) }
+}
+
+fn raw_lock(raw: i32, offset: u64, len: u64, write: bool, ms: i32) -> Result<(), Error> {
+    let fd = host.fd_from_raw(raw)
+    let result = wait_range(&fd, offset, len, write, ms)
+    let _ = host.fd_into_raw(fd)
+    result
+}
+
+fn raw_unlock(raw: i32, offset: u64, len: u64) {
+    let fd = host.fd_from_raw(raw)
+    lock_drop(&fd, offset, len)
+    let _ = host.fd_into_raw(fd)
+}
+
+fn raw_busy(raw: i32, offset: u64, len: u64) -> Result<bool, Error> {
+    let fd = host.fd_from_raw(raw)
+    let result = range_busy(&fd, offset, len)
+    let _ = host.fd_into_raw(fd)
+    match result { Ok(v) => Ok(v), Err(_) => Err(io_failure()) }
+}
+
+fn raw_open(path: &[u8], flags: i32, mode: u32) -> Result<i32, i32> {
+    let p = match sys.cpath(path) { Ok(v) => v, Err(_) => return Err(sys.EINVAL) }
+    match sys.open(sys.first(&p), flags | sys.O_CLOEXEC, mode) {
+        Ok(fd) => Ok(host.fd_into_raw(fd)),
+        Err(e) => Err(e.code),
+    }
+}
+
+fn side_name(p: &Pager, suffix: &[u8], out: &mut [u8; ..PATH_BYTES]) {
+    out.clear()
+    out.extend(&p.path[0..p.len])
+    out.extend(suffix)
+}
+
+// Spill and undo data live beside the database, unlinked at once. They
+// never outlive the process and need no recovery.
+fn temp_file(p: &Pager) -> Result<i32, Error> {
+    for _i in 0..16 {
+        var salt: [u8; 8] = [0; 8]
+        if sys.try_random(&mut salt).is_err() { return Err(io_failure()) }
+        var name: [u8; ..PATH_BYTES] = []
+        side_name(p, "-gyr-", &mut name)
+        var hex: [u8; >..] = []
+        str.push_hex(&mut hex, bytes.get_u32be(&salt, 0), 8)
+        str.push_hex(&mut hex, bytes.get_u32be(&salt, 4), 8)
+        name.extend(&hex)
+        match raw_open(&name, sys.O_RDWR | sys.O_CREAT | sys.O_EXCL, 0x180) {
+            Ok(fd) => { let _ = file.remove(&name); return Ok(fd) }
+            Err(e) => { if e != sys.EEXIST { return Err(sql_error(14, "unable to create a temporary file")) } }
+        }
+    }
+    Err(io_failure())
+}
+
+// ---- cache ---------------------------------------------------------------
+
+fn release_map(a: &mut usize, n: usize) {
+    if a != 0 { let _ = sys.unmap_anon(a, n) }
+    a = 0
+}
+
+fn reset_table(a: &mut usize) -> Result<(), Error> {
+    release_map(a, (MAX_PAGES + 1) * 4)
+    a = allocate((MAX_PAGES + 1) * 4)?
+    Ok(())
+}
+
+fn drop_cache(p: &mut Pager) {
+    for f in 0..p.used {
+        let page = frame_table(p)[f].page as usize
+        if page != 0 { page_table(p, p.slots)[page] = 0 }
+    }
+    p.used = 0
+    p.newest = 0xFFFF_FFFF
+    p.oldest = 0xFFFF_FFFF
+}
+
+fn cache_frames(p: &Pager, size: usize) -> usize {
+    (p.limit / size).max(MIN_FRAMES).min(MAX_FRAMES)
+}
+
+// Change the page size or the cache limit. The caller has no transaction.
+fn size_cache(p: &mut Pager, size: usize) -> Result<(), Error> {
+    let n = cache_frames(p, size)
+    if p.size == size && p.nframes == n { return Ok(()) }
+    drop_cache(p)
+    release_map(&mut p.frames, p.nframes * host.size_of<Frame>())
+    release_map(&mut p.data, p.nframes * p.size)
+    release_map(&mut p.images, UNDO_KEEP * p.size)
+    release_map(&mut p.scratch, SCRATCH_PAGES * p.size)
+    p.size = size
+    p.nframes = n
+    p.frames = allocate(n * host.size_of<Frame>())?
+    p.data = allocate(n * size)?
+    p.images = allocate(UNDO_KEEP * size)?
+    p.scratch = allocate(SCRATCH_PAGES * size)?
+    Ok(())
+}
+
+fn unlink_frame(p: &mut Pager, f: usize) {
+    let t = frame_table(p)
+    let e = t[f]
+    if e.prev == 0xFFFF_FFFF { p.newest = e.next } else { t[e.prev as usize].next = e.next }
+    if e.next == 0xFFFF_FFFF { p.oldest = e.prev } else { t[e.next as usize].prev = e.prev }
+}
+
+fn link_newest(p: &mut Pager, f: usize) {
+    let t = frame_table(p)
+    t[f].prev = 0xFFFF_FFFF
+    t[f].next = p.newest
+    if p.newest != 0xFFFF_FFFF { t[p.newest as usize].prev = f as u32 } else { p.oldest = f as u32 }
+    p.newest = f as u32
+}
+
+fn spill_page(p: &mut Pager, page: usize, f: usize) -> Result<(), Error> {
+    if p.spill < 0 { p.spill = temp_file(p)? }
+    let t = page_table(p, p.spills)
+    if t[page] == 0 {
+        p.nspill += 1
+        t[page] = p.nspill as u32
+    }
+    raw_write(p.spill, frame_data(p, f), (t[page] - 1) as u64 * p.size as u64)
+}
+
+fn take_frame(p: &mut Pager) -> Result<usize, Error> {
+    if p.used < p.nframes {
+        let f = p.used
+        p.used += 1
+        frame_table(p)[f] = Frame { page: 0, prev: 0xFFFF_FFFF, next: 0xFFFF_FFFF, dirty: false }
+        link_newest(p, f)
+        return Ok(f)
+    }
+    let f = p.oldest as usize
+    let e = frame_table(p)[f]
+    if e.page != 0 {
+        if e.dirty { spill_page(p, e.page as usize, f)? }
+        page_table(p, p.slots)[e.page as usize] = 0
+    }
+    frame_table(p)[f].page = 0
+    frame_table(p)[f].dirty = false
+    unlink_frame(p, f)
+    link_newest(p, f)
+    Ok(f)
+}
+
+// Discard a cached copy without writing it back.
+fn forget_page(p: &mut Pager, page: usize) {
+    let s = page_table(p, p.slots)[page] as usize
+    if s == 0 { return }
+    page_table(p, p.slots)[page] = 0
+    let t = frame_table(p)
+    t[s - 1].page = 0
+    t[s - 1].dirty = false
+}
+
+// The committed content of a page in this snapshot.
+fn read_committed_page(p: &mut Pager, page: usize, out: &mut [u8]) -> Result<(), Error> {
+    if p.use_log {
+        let frame = page_table(p, p.logged)[page] as u64
+        if frame != 0 {
+            let n = raw_read(p.log, out, 32 + (frame - 1) * (p.size as u64 + 24) + 24)?
+            if n != p.size { return Err(malformed()) }
+            return Ok(())
+        }
+    }
+    if raw_read(p.main, out, (page - 1) as u64 * p.size as u64)? != p.size { return Err(malformed()) }
+    Ok(())
+}
+
+fn page_frame(p: &mut Pager, page: usize) -> Result<usize, Error> {
+    if page == 0 || page > p.pages { return Err(malformed()) }
+    let hit = page_table(p, p.slots)[page] as usize
+    if hit != 0 {
+        if p.newest as usize != hit - 1 {
+            unlink_frame(p, hit - 1)
+            link_newest(p, hit - 1)
+        }
+        return Ok(hit - 1)
+    }
+    let f = take_frame(p)?
+    let slot = if p.writing { page_table(p, p.spills)[page] as u64 } else { 0 }
+    let out = frame_data(p, f)
+    if slot != 0 {
+        if raw_read(p.spill, out, (slot - 1) * p.size as u64)? != p.size { return Err(io_failure()) }
+    } else { read_committed_page(p, page, out)? }
+    frame_table(p)[f].page = page as u32
+    page_table(p, p.slots)[page] = (f + 1) as u32
+    Ok(f)
+}
+
+// The slice stays valid until MIN_FRAMES - 1 other pages were fetched.
+fn page_data(p: &mut Pager, page: usize) -> Result<&mut mapped [u8], Error> {
+    let f = page_frame(p, page)?
+    Ok(frame_data(p, f))
+}
+
+// ---- undo ----------------------------------------------------------------
+
+fn undo_table(p: &mut Pager) -> &mut mapped [Undo] { host.view_mut_as<Undo, Pager>(p, p.undo, MAX_PAGES) }
+
+fn undo_write(p: &mut Pager, i: usize, image: &[u8]) -> Result<(), Error> {
+    if i < UNDO_KEEP { move_bytes(host.view_mut(p, p.images + i * p.size, p.size), image); return Ok(()) }
+    if p.undo_fd < 0 { p.undo_fd = temp_file(p)? }
+    raw_write(p.undo_fd, image, (i - UNDO_KEEP) as u64 * p.size as u64)
+}
+
+fn undo_read(p: &mut Pager, i: usize, out: &mut [u8]) -> Result<(), Error> {
+    if i < UNDO_KEEP { move_bytes(out, host.view_mut(p, p.images + i * p.size, p.size)); return Ok(()) }
+    if raw_read(p.undo_fd, out, (i - UNDO_KEEP) as u64 * p.size as u64)? != p.size { return Err(io_failure()) }
+    Ok(())
+}
+
+fn capture(p: &mut Pager, page: usize, f: usize, image: bool) -> Result<(), Error> {
+    if p.nmark == 0 { return Ok(()) }
+    let saved = page_table(p, p.saved)
+    if saved[page] >= p.marks[p.nmark - 1].epoch { return Ok(()) }
+    if p.nundo == MAX_PAGES { return Err(Error.TooLarge) }
+    let dirty = page_flags(p)[page] & PAGE_DIRTY != 0
+    if dirty && image { undo_write(p, p.nundo, frame_data(p, f))? }
+    undo_table(p)[p.nundo] = Undo { page: page as u32, saved: saved[page], dirty: dirty, image: image }
+    p.nundo += 1
+    saved[page] = p.epoch
+    Ok(())
+}
+
+fn push_mark(p: &mut Pager) -> Result<(), Error> {
+    if p.nmark == MAX_MARKS { return Err(Error.TooLarge) }
+    if p.epoch >= 0xFFFF_FFF0 { return Err(Error.TooLarge) }
+    p.epoch += 1
+    p.marks[p.nmark] = Mark { undo: p.nundo, epoch: p.epoch, pages: p.pages }
+    p.nmark += 1
+    Ok(())
+}
+
+// Keep the changes since the newest mark. The enclosing mark needs only
+// the oldest preimage of each page.
+fn release_mark(p: &mut Pager) -> Result<(), Error> {
+    p.nmark -= 1
+    if p.nmark == 0 { p.nundo = 0; return Ok(()) }
+    let first = p.marks[p.nmark].undo
+    let outer = p.marks[p.nmark - 1].epoch
+    var n = first
+    for i in first..p.nundo {
+        let u = undo_table(p)[i]
+        if u.saved >= outer {
+            page_table(p, p.saved)[u.page as usize] = u.saved
+            continue
+        }
+        if n != i {
+            undo_table(p)[n] = u
+            if u.dirty && u.image {
+                let buf = host.view_mut(p, p.scratch, p.size)
+                undo_read(p, i, buf)?
+                undo_write(p, n, buf)?
+            }
+        }
+        n += 1
+    }
+    p.nundo = n
+    Ok(())
+}
+
+// Return every page to its state at mark k, and keep the mark.
+fn rollback_mark(p: &mut Pager, k: usize) -> Result<(), Error> {
+    while p.nundo > p.marks[k].undo {
+        p.nundo -= 1
+        let u = undo_table(p)[p.nundo]
+        let page = u.page as usize
+        page_table(p, p.saved)[page] = u.saved
+        if !u.dirty {
+            forget_page(p, page)
+            page_flags(p)[page] = 0
+            page_table(p, p.spills)[page] = 0
+            continue
+        }
+        let f = page_frame(p, page)?
+        undo_read(p, p.nundo, frame_data(p, f))?
+        frame_table(p)[f].dirty = true
+    }
+    p.pages = p.marks[k].pages
+    p.nmark = k + 1
+    Ok(())
+}
+
+// ---- changes -------------------------------------------------------------
+
+fn note_dirty(p: &mut Pager, page: usize, f: usize) {
+    frame_table(p)[f].dirty = true
+    let flags = page_flags(p)
+    if flags[page] & PAGE_DIRTY == 0 {
+        flags[page] = PAGE_DIRTY
+        // A page can be listed again after a partial rollback.
+        if p.ndirty == MAX_PAGES { compact_dirty(p) }
+        page_table(p, p.dirty)[p.ndirty] = page as u32
+        p.ndirty += 1
+    }
+}
+
+fn page_mut(p: &mut Pager, page: usize) -> Result<&mut mapped [u8], Error> {
+    assert(p.writing)
+    let f = page_frame(p, page)?
+    capture(p, page, f, true)?
+    note_dirty(p, page, f)
+    Ok(frame_data(p, f))
+}
+
+// A zeroed page whose old content does not matter.
+fn page_blank(p: &mut Pager, page: usize) -> Result<&mut mapped [u8], Error> {
+    let hit = page_table(p, p.slots)[page] as usize
+    var f: usize = 0
+    if hit != 0 || page_flags(p)[page] & PAGE_DIRTY != 0 {
+        f = page_frame(p, page)?
+        capture(p, page, f, true)?
+    } else {
+        f = take_frame(p)?
+        capture(p, page, f, false)?
+        frame_table(p)[f].page = page as u32
+        page_table(p, p.slots)[page] = (f + 1) as u32
+    }
+    note_dirty(p, page, f)
+    let d = frame_data(p, f)
+    clear_bytes(d)
+    Ok(d)
+}
+
+// Sort the dirty list, and drop duplicates and pages no longer dirty.
+fn compact_dirty(p: &mut Pager) {
+    let flags = page_flags(p)
+    let list = page_table(p, p.dirty)
+    sort_pages(&mut list[0..p.ndirty])
+    var n: usize = 0
+    for i in 0..p.ndirty {
+        let page = list[i]
+        if flags[page as usize] & PAGE_DIRTY == 0 || page as usize > p.pages || n > 0 && list[n - 1] == page { continue }
+        list[n] = page
+        n += 1
+    }
+    p.ndirty = n
+}
+
+// Forget the write transaction: discard dirty pages unless they were
+// committed, in which case the cached copies are the new content.
+fn settle_pages(p: &mut Pager, keep: bool) {
+    let list = page_table(p, p.dirty)
+    for i in 0..p.ndirty {
+        let page = list[i] as usize
+        if !keep { forget_page(p, page) } else {
+            let s = page_table(p, p.slots)[page] as usize
+            if s != 0 { frame_table(p)[s - 1].dirty = false }
+        }
+        page_flags(p)[page] = 0
+        page_table(p, p.spills)[page] = 0
+    }
+    p.ndirty = 0
+    p.nspill = 0
+    p.nundo = 0
+    p.nmark = 0
+    // Do not keep a large spill on disk after its transaction.
+    raw_close(&mut p.spill)
+    raw_close(&mut p.undo_fd)
+}
+
+fn lock_page(p: &Pager) -> usize { PENDING_BYTE as usize / p.size + 1 }
+
+// The freelist: a chain of trunks, each listing leaves. The last six
+// slots of a trunk stay unused for the sake of older SQLite versions.
+fn allocate_page(p: &mut Pager) -> Result<usize, Error> {
+    let first = page_mut(p, 1)?
+    let count = bytes.get_u32be(first, 36)
+    if count > 0 {
+        let trunk = bytes.get_u32be(first, 32) as usize
+        if trunk < 2 { return Err(malformed()) }
+        let t = page_mut(p, trunk)?
+        let n = bytes.get_u32be(t, 4) as usize
+        if n > p.usable / 4 - 2 { return Err(malformed()) }
+        bytes.set_u32be(first, 36, count - 1)
+        if n == 0 {
+            bytes.set_u32be(first, 32, bytes.get_u32be(t, 0))
+            return Ok(trunk)
+        }
+        let leaf = bytes.get_u32be(t, 8 + (n - 1) * 4) as usize
+        if leaf < 2 || leaf > p.pages || leaf == lock_page(p) { return Err(malformed()) }
+        bytes.set_u32be(t, 4, (n - 1) as u32)
+        return Ok(leaf)
+    }
+    var n = p.pages + 1
+    if n == lock_page(p) { n += 1 }
+    if n > MAX_PAGES { return Err(sql_error(13, "database or disk is full")) }
+    p.pages = n
+    bytes.set_u32be(first, 28, n as u32)
+    Ok(n)
+}
+
+fn release_page(p: &mut Pager, page: usize) -> Result<(), Error> {
+    if page < 2 || page > p.pages || page == lock_page(p) { return Err(malformed()) }
+    let first = page_mut(p, 1)?
+    let count = bytes.get_u32be(first, 36)
+    let trunk = bytes.get_u32be(first, 32) as usize
+    bytes.set_u32be(first, 36, count + 1)
+    if count > 0 {
+        let t = page_data(p, trunk)?
+        let n = bytes.get_u32be(t, 4) as usize
+        if n < p.usable / 4 - 8 {
+            let w = page_mut(p, trunk)?
+            bytes.set_u32be(w, 8 + n * 4, page as u32)
+            bytes.set_u32be(w, 4, (n + 1) as u32)
+            return Ok(())
+        }
+    }
+    let t = page_blank(p, page)?
+    bytes.set_u32be(t, 0, if count == 0 { 0 } else { trunk as u32 })
+    bytes.set_u32be(first, 32, page as u32)
+    Ok(())
+}

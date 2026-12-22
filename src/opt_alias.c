@@ -264,14 +264,21 @@ static int writes_no_length(const struct opt_roots *R, const struct ir_insn *in)
 	       no_length_in(in->ty, 0);
 }
 
-int opt_len_kill(const struct opt_roots *R, const struct ir_insn *in, uint32_t r)
+int opt_call_kill(const struct opt_roots *R, const struct ir_insn *in, uint32_t r, int length)
 {
-	if (!opt_len_writer(in))
-		return 0;
 	/* The result destination is an implicit write, even to a local
 	 * slot whose address never escapes through an ordinary argument. */
 	if (in->sret != IR_NONE && opt_roots_may_alias(R, in->sret, r))
 		return 1;
+	if (length && in->op == IR_CALL && in->callee && (in->callee->flags & IRF_NOLENW))
+		return 0;   /* the callee can still change a scalar or a tag */
+	return r >= R->nr || R->esc[r];
+}
+
+int opt_len_kill(const struct opt_roots *R, const struct ir_insn *in, uint32_t r)
+{
+	if (!opt_len_writer(in))
+		return 0;
 	if (in->op == IR_SET_LEN || in->op == IR_MEMCPY || in->op == IR_FILL) {
 		if (in->n < 1 || in->a[0].kind != IRO_REG)
 			return 1;
@@ -279,11 +286,7 @@ int opt_len_kill(const struct opt_roots *R, const struct ir_insn *in, uint32_t r
 			return 0;   /* round 4: a record's array field filled in a push */
 		return opt_roots_may_alias(R, in->a[0].reg, r);
 	}
-	if (in->op == IR_CALL && in->callee && (in->callee->flags & IRF_NOLENW))
-		return 0;   /* nothing it runs changes a length its caller holds (§5.1) */
-	if (r >= R->nr)
-		return 1;
-	return !((R->kind[r] == AR_SLOT || R->kind[r] == AR_FRESH) && !R->esc[r]);
+	return opt_call_kill(R, in, r, 1);
 }
 
 /* IRF_NOLENW on every function none of whose instructions may change a

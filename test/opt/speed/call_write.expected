@@ -1,0 +1,39 @@
+fn main() main {
+  slot $0 p: usize
+bb0:
+  %0: &mut ram usize = addr $0
+  store.ram %0, 1
+  call @parse(%0)
+  ret
+}
+
+fn parse(%0 p: &mut ram usize) {
+  var %1 before: usize
+bb0:
+  %1: usize = load.ram %0
+  %3: bool = eq %1, 0
+  cbr %3, bb3, bb1
+bb1:
+  call @advance(%0)
+  %4: usize = load.ram %0
+  check_add %1, 1 : usize @12:17
+  %5: usize = add %1, 1
+  %6: bool = eq %4, %5
+  cbr %6, bb2, bb4
+bb2:
+  ret
+bb3:
+  ret
+bb4:
+  trap assert @12:5
+}
+
+fn advance(%0 p: &mut ram usize) {
+bb0:
+  %1: usize = load.ram %0
+  check_add %1, 1 : usize @5:29
+  %2: usize = add %1, 1
+  store.ram %0, %2
+  ret
+}
+--- exit 0

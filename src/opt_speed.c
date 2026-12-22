@@ -4616,7 +4616,7 @@ static int avail_mem_killed(const struct ir_func *f, const struct opt_roots *R, 
 	case IR_FIELD_RMW: case IR_ISR_ENTER:
 		return 1;
 	default:
-		return opt_len_writer(in) ? opt_len_kill(R, in, p) : 0;
+		return opt_len_writer(in) && opt_call_kill(R, in, p, 0);
 	}
 }
 

@@ -1,0 +1,18 @@
+// gyr: ir --verify --after speed
+// A call that writes no array lengths can still move a parser cursor.
+// A second load must see the advance even across basic blocks.
+#[noinline]
+fn advance(p: &mut usize) { p += 1 }
+
+#[noinline]
+fn parse(p: &mut usize) {
+    let before: usize = p
+    if before == 0 { return }
+    advance(p)
+    assert(p == before + 1)
+}
+
+fn main() {
+    var p: usize = 1
+    parse(&mut p)
+}

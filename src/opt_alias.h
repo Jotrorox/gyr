@@ -40,6 +40,10 @@ void opt_roots_build(arena *a, const struct ir_program *ir, const struct ir_func
 /* May the arrays at registers x and y be the same memory? */
 int opt_roots_may_alias(const struct opt_roots *R, uint32_t x, uint32_t y);
 
+/* May a call or impure intrinsic write through r, including by its
+ * return slot? IRF_NOLENW applies only to a length read. */
+int opt_call_kill(const struct opt_roots *R, const struct ir_insn *in, uint32_t r, int length);
+
 /* May in change the length of the capacity array whose address register r
  * holds? (set_len through what may alias it; memcpy or fill into what may
  * alias it; a result written through an aliasing sret; otherwise a

@@ -6,7 +6,7 @@ use hal.host.{Errno, Fd, Import, MapFlags, Prot, Timespec, Variadic}
 
 pub const LIBSYSTEM: Str = "/usr/lib/libSystem.B.dylib"
 
-pub const IMPORTS: [Import; 76] = [
+pub const IMPORTS: [Import; 77] = [
     Import { name: "read", lib: LIBSYSTEM, symbol: "_read", args: 3 },
     Import { name: "write", lib: LIBSYSTEM, symbol: "_write", args: 3 },
     Import { name: "open", lib: LIBSYSTEM, symbol: "_open", args: 3 },
@@ -66,6 +66,7 @@ pub const IMPORTS: [Import; 76] = [
     Import { name: "setitimer", lib: LIBSYSTEM, symbol: "_setitimer", args: 3 },
     Import { name: "gettimeofday", lib: LIBSYSTEM, symbol: "_gettimeofday", args: 2 },
     Import { name: "getsockname", lib: LIBSYSTEM, symbol: "_getsockname", args: 3 },
+    Import { name: "getpeername", lib: LIBSYSTEM, symbol: "_getpeername", args: 3 },
     Import { name: "getsockopt", lib: LIBSYSTEM, symbol: "_getsockopt", args: 5 },
     Import { name: "getrusage", lib: LIBSYSTEM, symbol: "_getrusage", args: 2 },
     Import { name: "fsync", lib: LIBSYSTEM, symbol: "_fsync", args: 1 },
@@ -153,6 +154,7 @@ pub struct Rusage c {
 #[intrinsic] pub fn sys_connect(fd: &Fd, addr: &[u8]) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_accept(fd: &Fd, addr: usize, addrlen: usize) -> Result<Fd, Errno>
 #[intrinsic] pub fn sys_getsockname(fd: &Fd, addr: usize, addrlen: &mut u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_getpeername(fd: &Fd, addr: usize, addrlen: &mut u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_getsockopt(fd: &Fd, level: i32, name: i32, val: &mut i32, len: &mut u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_setsockopt(fd: &Fd, level: i32, name: i32, val: &i32, len: u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_clock_gettime(clock: i32, ts: &mut Timespec) -> Result<u32, Errno>

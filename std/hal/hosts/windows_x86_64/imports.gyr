@@ -20,7 +20,7 @@ pub const WS2_32: Str = "ws2_32.dll"
 pub const SYNCH: Str = "api-ms-win-core-synch-l1-2-0.dll"
 pub const BCRYPT: Str = "bcrypt.dll"
 
-pub const IMPORTS: [Import; 127] = [
+pub const IMPORTS: [Import; 128] = [
     // kernel32.dll: the process, files and the console
     Import { name: "ExitProcess", lib: KERNEL32, symbol: "ExitProcess", args: 1 },
     Import { name: "GetStdHandle", lib: KERNEL32, symbol: "GetStdHandle", args: 1 },
@@ -109,6 +109,7 @@ pub const IMPORTS: [Import; 127] = [
     Import { name: "setsockopt", lib: WS2_32, symbol: "setsockopt", args: 5 },
     Import { name: "getsockopt", lib: WS2_32, symbol: "getsockopt", args: 5 },
     Import { name: "getsockname", lib: WS2_32, symbol: "getsockname", args: 3 },
+    Import { name: "getpeername", lib: WS2_32, symbol: "getpeername", args: 3 },
     Import { name: "shutdown", lib: WS2_32, symbol: "shutdown", args: 2 },
     Import { name: "closesocket", lib: WS2_32, symbol: "closesocket", args: 1 },
     Import { name: "ioctlsocket", lib: WS2_32, symbol: "ioctlsocket", args: 3 },
@@ -280,6 +281,7 @@ pub const IMPORTS: [Import; 127] = [
 #[intrinsic] pub fn sys_setsockopt(s: &Fd, level: i32, name: i32, value: &i32, len: i32) -> i32
 #[intrinsic] pub fn sys_getsockopt(s: &Fd, level: i32, name: i32, value: &mut i32, len: &mut i32) -> i32
 #[intrinsic] pub fn sys_getsockname(s: &Fd, addr: usize, len: &mut i32) -> i32
+#[intrinsic] pub fn sys_getpeername(s: &Fd, addr: usize, len: &mut i32) -> i32
 #[intrinsic] pub fn sys_shutdown(s: &Fd, how: i32) -> i32
 #[intrinsic] pub fn sys_closesocket(s: i64) -> i32
 #[intrinsic] pub fn sys_ioctlsocket(s: &Fd, cmd: u32, arg: &mut u32) -> i32

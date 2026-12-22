@@ -91,6 +91,8 @@ const AF_INET: i32 = 2
 const SOCK_STREAM: i32 = 1
 const SOCK_DGRAM: i32 = 2
 const SOL_SOCKET: i32 = 0xFFFF
+const IPPROTO_TCP: i32 = 6
+const TCP_NODELAY: i32 = 1
 const SO_REUSEADDR: i32 = 0x0004
 const SO_NOSIGPIPE: i32 = 0x1022
 const SO_ERROR: i32 = 0x1007
@@ -596,6 +598,14 @@ pub fn reuse_addr(fd: &Fd) -> Result<(), Errno> {
     Ok(())
 }
 
+// Small writes go out at once instead of waiting for the ACK of the last
+// (Nagle's algorithm off): what a proxy or a request/reply protocol wants.
+pub fn set_nodelay(fd: &Fd, on: bool) -> Result<(), Errno> {
+    let v: i32 = if on { 1 } else { 0 }
+    sys_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &v, 4)?
+    Ok(())
+}
+
 pub fn bind(fd: &Fd, addr: &[u8]) -> Result<(), Errno> {
     sys_bind(fd, addr)?
     Ok(())
@@ -642,6 +652,13 @@ pub fn socket_error(fd: &Fd) -> i32 {
 pub fn local_addr(fd: &Fd, out: &mut [u8]) -> Result<(), Errno> {
     var len: u32 = out.len() as u32
     sys_getsockname(fd, host.addr(out), &mut len)?
+    Ok(())
+}
+
+// The address of the other end of a connected socket.
+pub fn peer_addr(fd: &Fd, out: &mut [u8]) -> Result<(), Errno> {
+    var len: u32 = out.len() as u32
+    sys_getpeername(fd, host.addr(out), &mut len)?
     Ok(())
 }
 

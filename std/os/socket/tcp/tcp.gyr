@@ -125,6 +125,17 @@ pub async fn write(s: &mut TcpStream, data: &[u8]) -> Result<(), stream.Error> {
     Ok(())
 }
 
+// Turns Nagle's algorithm off (on: true), so that a small write goes out at
+// once: for request/reply protocols and proxies. The OS starts with it on.
+pub fn set_nodelay(s: &TcpStream, on: bool) -> Result<(), Errno> { sys.set_nodelay(&s.fd, on) }
+
+// The address of the other end.
+pub fn peer_addr(s: &TcpStream) -> Result<socket.SocketAddr, Errno> {
+    var sa: [u8; 28] = [0; 28]
+    sys.peer_addr(&s.fd, &mut sa)?
+    Ok(socket.decode(&sa))
+}
+
 // No more writes: the peer reads its end (Ok(0)) once it has the rest.
 pub fn shutdown(s: &TcpStream) -> Result<(), Errno> { sys.shutdown_write(&s.fd) }
 

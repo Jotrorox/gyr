@@ -1,0 +1,24 @@
+// gyr: check --host macos-aarch64
+// Both ends of a loopback connection name each other (docs/os.md §5):
+// peer_addr of the accepted end is the connecting end's own address, and
+// the other way round, and TCP_NODELAY is set and cleared on each.
+use os.socket
+use os.socket.tcp
+use std.fmt
+use std.net
+
+async fn main() {
+    var l = socket.listen(socket.localhost(0)).unwrap()
+    let port = socket.local_addr(&l).unwrap().port
+    var a = (await net.connect_addr(socket.localhost(port))).unwrap()
+    let b = (await socket.accept(&mut l)).unwrap()
+    a.set_nagle(false)
+    a.set_nagle(true)
+    fmt.println("nodelay: {}", tcp.set_nodelay(&b, true).is_ok())
+    let seen = tcp.peer_addr(&b).unwrap()
+    fmt.println("the server's peer is the client: {}", seen.port == a.local_port())
+    fmt.println("the client's peer is the server: {}", net.peer_addr(&a).unwrap().port == port)
+    a.close()
+    tcp.close(b)
+    socket.close(l)
+}

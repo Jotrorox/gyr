@@ -126,6 +126,7 @@ const AF_INET: i32 = 2
 const SOCK_STREAM: i32 = 1
 const SOCK_DGRAM: i32 = 2
 const IPPROTO_TCP: i32 = 6
+const TCP_NODELAY: i32 = 1
 const IPPROTO_UDP: i32 = 17
 const WSA_FLAG_OVERLAPPED: u32 = 0x01
 const WSA_FLAG_NO_HANDLE_INHERIT: u32 = 0x80
@@ -1098,6 +1099,16 @@ pub fn udp_socket(v6: bool = false) -> Result<Fd, Errno> { socket_of(v6, SOCK_DG
 // wants.
 pub fn reuse_addr(fd: &Fd) -> Result<(), Errno> { Ok(()) }
 
+// Small writes go out at once instead of waiting for the ACK of the last
+// (Nagle's algorithm off).
+pub fn set_nodelay(fd: &Fd, on: bool) -> Result<(), Errno> {
+    let v: i32 = if on { 1 } else { 0 }
+    if sys_setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &v, 4) != 0 {
+        return Err(wsa_errno())
+    }
+    Ok(())
+}
+
 pub fn bind(fd: &Fd, addr: &[u8]) -> Result<(), Errno> {
     if sys_bind(fd, host.addr(addr), addr.len() as i32) != 0 {
         return Err(wsa_errno())
@@ -1151,6 +1162,15 @@ pub fn socket_error(fd: &Fd) -> i32 {
 pub fn local_addr(fd: &Fd, out: &mut [u8]) -> Result<(), Errno> {
     var len: i32 = out.len() as i32
     if sys_getsockname(fd, host.addr(out), &mut len) != 0 {
+        return Err(wsa_errno())
+    }
+    Ok(())
+}
+
+// The address of the other end of a connected socket.
+pub fn peer_addr(fd: &Fd, out: &mut [u8]) -> Result<(), Errno> {
+    var len: i32 = out.len() as i32
+    if sys_getpeername(fd, host.addr(out), &mut len) != 0 {
         return Err(wsa_errno())
     }
     Ok(())

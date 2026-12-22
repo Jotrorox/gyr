@@ -31,6 +31,7 @@ pub const SYS_shutdown: u32 = 48
 pub const SYS_bind: u32 = 49
 pub const SYS_listen: u32 = 50
 pub const SYS_getsockname: u32 = 51
+pub const SYS_getpeername: u32 = 52
 pub const SYS_setsockopt: u32 = 54
 pub const SYS_getsockopt: u32 = 55
 pub const SYS_clone: u32 = 56
@@ -83,7 +84,7 @@ pub const SYS_fchmodat: u32 = 268
 pub const SYS_ppoll: u32 = 271
 pub const SYS_pidfd_open: u32 = 434
 
-pub const SYSCALLS: [Syscall; 79] = [
+pub const SYSCALLS: [Syscall; 80] = [
     Syscall { name: "read", nr: SYS_read, args: 3 },
     Syscall { name: "write", nr: SYS_write, args: 3 },
     Syscall { name: "open", nr: SYS_open, args: 3 },
@@ -111,6 +112,7 @@ pub const SYSCALLS: [Syscall; 79] = [
     Syscall { name: "socket", nr: SYS_socket, args: 3 },
     Syscall { name: "connect", nr: SYS_connect, args: 3 },
     Syscall { name: "getsockname", nr: SYS_getsockname, args: 3 },
+    Syscall { name: "getpeername", nr: SYS_getpeername, args: 3 },
     Syscall { name: "accept", nr: SYS_accept, args: 3 },
     Syscall { name: "sendto", nr: SYS_sendto, args: 6 },
     Syscall { name: "recvfrom", nr: SYS_recvfrom, args: 6 },
@@ -261,6 +263,7 @@ pub fn epoll_data(e: &EpollEvent) -> u64 {
 #[intrinsic] pub fn sys_connect(fd: &Fd, addr: &[u8]) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_accept4(fd: &Fd, addr: usize, addrlen: usize, flags: i32) -> Result<Fd, Errno>
 #[intrinsic] pub fn sys_getsockname(fd: &Fd, addr: usize, addrlen: &mut u32) -> Result<u32, Errno>
+#[intrinsic] pub fn sys_getpeername(fd: &Fd, addr: usize, addrlen: &mut u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_getsockopt(fd: &Fd, level: i32, name: i32, val: &mut i32, len: &mut u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_setsockopt(fd: &Fd, level: i32, name: i32, val: &i32, len: u32) -> Result<u32, Errno>
 #[intrinsic] pub fn sys_sendto(fd: &Fd, buf: &[u8], flags: i32, addr: usize, addrlen: u32) -> Result<usize, Errno>

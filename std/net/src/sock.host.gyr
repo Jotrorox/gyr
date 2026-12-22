@@ -146,8 +146,17 @@ pub fn local_port(s: &TcpStream) -> u16 {
     }
 }
 
-// Nagle's algorithm: the OS's default stays.
-pub fn set_nagle(s: &mut TcpStream, on: bool) {}
+// The address of the other end; Err when the peer is gone already.
+pub fn peer_addr(s: &TcpStream) -> Result<SocketAddr, Error> {
+    var sa: [u8; 28] = [0; 28]
+    match sys.peer_addr(&s.fd, &mut sa) {
+        Ok(_) => Ok(socket.decode(&sa)),
+        Err(e) => Err(error_of(e.code)),
+    }
+}
+
+// Nagle's algorithm, which the OS starts with on (TCP_NODELAY off).
+pub fn set_nagle(s: &mut TcpStream, on: bool) { let _ = sys.set_nodelay(&s.fd, !on) }
 
 // Copies what has come into the caller's buffer and gives how much:
 // Err(Again) when nothing has, Ok(0) at the end of the peer's data.

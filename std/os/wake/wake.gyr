@@ -23,8 +23,11 @@
 //   its completion's result is the call's.
 //
 // A completion marks its slot done and sets the waker's ready bit; the
-// task, polled, finds its own slot done (or not: a pool's instances share
-// one waker) and goes on. An operation is an affine Op while it is in
+// task, polled, finds its own slot done and goes on. The instances of a
+// dynamic pool share one waker, so the slot also keeps which of them took
+// it: its completion queues the slot, and the executor polls that
+// instance alone (poll_ready). A thousand idle connections cost nothing
+// when one of them has data. An operation is an affine Op while it is in
 // flight: a task cancelled meanwhile closes it, and its closer cancels
 // the operation in the kernel and, for io_uring, waits until the kernel
 // is done with it, so a buffer the call writes is never written after
@@ -103,6 +106,16 @@ static var USED: u32 = 0
 static var FLYING: u32 = 0
 static var FD_READY: bool = false
 
+// Dynamic pools' (event.instances()): the instance that took each slot
+// (0: a task with a waker of its own) and the queue of slots completed
+// for one, linked by slot plus one (0 the end); LINKED: it is queued.
+static var OWNER: [usize; 12288] = [0; 12288]
+static var AFTER: [u16; 12288] = [0; 12288]
+static var LINKED: [bool; 12288] = [false; 12288]
+static var WAKER: [u8; 12288] = [0; 12288]
+static var FIRST: u32 = 0
+static var LAST: u32 = 0
+
 // An operation in flight: its user data, its descriptor, and what it
 // waits for (0 readable, 1 writable, 2 a submitted call, 3 posted).
 pub affine struct Op {
@@ -169,11 +182,54 @@ pub fn complete(ud: u64, res: i32) {
             RES[s - 1] = res
             FLYING -= 1
         }
+        if event.instances() {
+            if OWNER[s - 1] != 0 {
+                enqueue(s - 1)
+                return
+            }
+        }
     }
     let w = (ud & 0xFF) as u32
     if w != 0 {
         if event.executor() {
             event.wake_bits((1 as u32) << ((w - 1) & 31))
+        }
+    }
+}
+
+fn enqueue(s: usize) {
+    if LINKED[s] {
+        return
+    }
+    LINKED[s] = true
+    AFTER[s] = 0
+    if FIRST == 0 {
+        FIRST = s as u32 + 1
+    } else {
+        AFTER[LAST as usize - 1] = s as u16 + 1
+    }
+    LAST = s as u32 + 1
+}
+
+// Whether a pool's instance waits to be polled.
+pub fn any_ready() -> bool { FIRST != 0 }
+
+// Polls the instances whose operations have completed, in the order they
+// did; those completed meanwhile wait for the next round, after the other
+// tasks. A slot freed since, or taken by another instance, polls one that
+// finds its own operation pending still: harmless.
+pub fn poll_ready() {
+    var at = FIRST
+    FIRST = 0
+    while at != 0 {
+        let s = at as usize - 1
+        at = AFTER[s] as u32
+        LINKED[s] = false
+        let owner = OWNER[s]
+        let w = WAKER[s]
+        if owner != 0 {
+            event.set_current(w)
+            event.poll_instance(w, owner)
         }
     }
 }
@@ -207,6 +263,10 @@ fn take(fd: i32, kind: u8) -> Result<Op, Errno> {
     }
     STATE[s as usize] = FLIGHT
     FLYING += 1
+    if event.instances() {
+        OWNER[s as usize] = event.instance()
+        WAKER[s as usize] = event.current()
+    }
     let ud = ((s as u64 + 1) << 8) | (event.current() as u64 + 1)
     Ok(Op { ud: ud, fd: fd, kind: kind })
 }

@@ -105,6 +105,7 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 	GYR_OS_ARG="set by run.sh" golden "$an" "$here" "$gyr" run --host "$h" $wake args.gyr \
 		-- one "two words"
 	golden "http.$h.expected" "$here/http" "$gyr" run --host "$h" $wake --until 20s http.gyr
+	golden "pool.$h.expected" "$here/pool" "$gyr" run --host "$h" $wake --until 20s pool.gyr
 	# the measurement, for the log
 	(cd "$here" && bounded 120 "$gyr" run --host "$h" $wake --until 20s idle.gyr -- -v) </dev/null 2>&1 |
 		sed -n "s/^slept/os: $h: idle.gyr slept/p"
@@ -116,6 +117,7 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64; do
 			golden "$c.$h.expected" "$here" "$gyr" run --host "$h" --wake epoll --until 20s "$c.gyr"
 		done
 		golden "http.$h.expected" "$here/http" "$gyr" run --host "$h" --wake epoll --until 20s http.gyr
+		golden "pool.$h.expected" "$here/pool" "$gyr" run --host "$h" --wake epoll --until 20s pool.gyr
 	fi
 done
 # Windows (docs/windows.md §8): through the runner GYR_WINDOWS names
@@ -152,6 +154,7 @@ if [ -n "${GYR_WINDOWS:-}" ]; then
 	fi
 	golden "args.$h.expected" "$here" "$gyr" run --host "$h" args.gyr -- one "two words" 'q"uote' 'back\slash'
 	golden "http.$h.expected" "$here/http" "$gyr" run --host "$h" --until 20s http.gyr
+	golden "pool.$h.expected" "$here/pool" "$gyr" run --host "$h" --until 20s pool.gyr
 	golden "windows/proj.$h.expected" "$here/windows/proj" "$gyr" test --until 20s
 else
 	echo "os: windows-x86_64 skipped: GYR_WINDOWS names no Windows machine (docs/windows.md §6)"

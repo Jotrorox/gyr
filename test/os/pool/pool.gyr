@@ -1,0 +1,112 @@
+// gyr: check --host macos-aarch64
+// A completed read polls the one instance of a dynamic pool that waits for
+// it, not the whole pool: with a hundred idle connections, a hundred round
+// trips on one of them poll the tasks a few hundred times, not ten
+// thousand (docs/exec.md §16). The instances share one waker, so what has
+// no operation of its own (a timer) still reaches every one of them.
+use exec.event
+use exec.full.{Timeout, with_timeout}
+use os.socket
+use os.socket.tcp
+use std.fmt
+use std.hal.timer
+
+const IDLE: usize = 100
+
+static var POLLS: u32 = 0
+static var LIVE: u32 = 0
+static var LATE: u32 = 0
+static var ANSWERED: usize = 0
+static var GO: bool = false
+
+// Counts its polls, which are its task's.
+async fn spy() -> u8 {
+    loop {
+        POLLS += 1
+        await event.pending()
+    }
+}
+
+async fn echo(c: &mut tcp.TcpStream) -> u8 {
+    var b: [u8; 16] = [0; 16]
+    loop {
+        let n = (await c.read(&mut b)).unwrap_or(0)
+        if n == 0 { return 0 }
+        if (await c.write(&b[0..n])).is_err() { return 1 }
+    }
+}
+
+#[pool(dynamic, stack = conns)]
+async fn serve(var c: tcp.TcpStream) {
+    LIVE += 1
+    select {
+        _ = echo(&mut c) => {}
+        _ = spy() => {}
+    }
+    c.close()
+    LIVE -= 1
+}
+
+// Its deadline is the shared waker's: each instance has its own time.
+#[pool(dynamic, stack = late)]
+async fn late(var c: tcp.TcpStream, ms: u32) {
+    match await with_timeout(ms.ms(), echo(&mut c)) {
+        Ok(_) => {}
+        Err(_) => { LATE += 1 }
+    }
+    c.close()
+}
+
+// The other end: quiet until GO, then one round trip.
+#[pool(dynamic, stack = clients)]
+async fn client(port: u16) {
+    var c = (await tcp.connect(socket.localhost(port))).unwrap()
+    while !GO { await timer.after(1.ms()) }
+    await ping(&mut c)
+    ANSWERED += 1
+    c.close()
+}
+
+#[pool(dynamic, stack = silent)]
+async fn silent(port: u16) {
+    var c = (await tcp.connect(socket.localhost(port))).unwrap()
+    var b: [u8; 16] = [0; 16]
+    let _ = await c.read(&mut b)   // until the other end closes
+    c.close()
+}
+
+async fn ping(c: &mut tcp.TcpStream) {
+    var b: [u8; 16] = [0; 16]
+    (await c.write("ping")).unwrap()
+    assert((await c.read(&mut b)).unwrap() == 4)
+}
+
+async fn main() {
+    var l = socket.listen(socket.localhost(0)).unwrap()
+    let port = socket.local_addr(&l).unwrap().port
+    for _ in 0..IDLE {
+        let _ = spawn client(port).unwrap()
+        let _ = spawn serve((await socket.accept(&mut l)).unwrap()).unwrap()
+    }
+    var c = (await tcp.connect(socket.localhost(port))).unwrap()
+    let _ = spawn serve((await socket.accept(&mut l)).unwrap()).unwrap()
+    await ping(&mut c)
+    let before = POLLS
+    for _ in 0..100 { await ping(&mut c) }
+    let polls = POLLS - before
+    fmt.println("a round trip polls the instance it concerns: {}", polls >= 100 && polls < 1000)
+    GO = true
+    while ANSWERED < IDLE { await timer.after(1.ms()) }
+    fmt.println("every instance answers")
+    c.close()
+    while LIVE > 0 { await timer.after(1.ms()) }
+    fmt.println("every instance ends")
+    // deadlines that pass in another order than they were set in
+    for i in 0..20 {
+        let _ = spawn silent(port).unwrap()
+        let _ = spawn late((await socket.accept(&mut l)).unwrap(), (60 - i * 2) as u32).unwrap()
+    }
+    while LATE < 20 { await timer.after(1.ms()) }
+    fmt.println("every deadline passes")
+    socket.close(l)
+}

@@ -1,0 +1,7 @@
+# test/os/pool (docs/exec.md §16): the two ends of a hundred
+# connections, their tasks drawn from data stacks, and twenty with a deadline each.
+[project]
+name = "os_pool"
+
+[memory]
+stacks = { conns = "256 KB", clients = "256 KB", late = "64 KB", silent = "64 KB" }

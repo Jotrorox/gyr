@@ -427,7 +427,7 @@ Spawning a task with `spawn f(args)` reserves a static slot for a single spawn s
 
 On Tier 0 parts, `std.hal.traits` keeps the same `async` signatures as higher tiers. Code without an executor calls `.block()` on a future, which `gyr size --traps` and `gyr size --unsafe` report.
 
-The executor sleeps in hardware wait-for-interrupt (`wfi`) on microcontrollers or blocks in `io_uring`, `epoll`, `kqueue`, or IOCP on hosts whenever no task is ready. In the 10000-connection TCP echo benchmark (`test/uring/echo` and `test/windows/echo`), an idle server uses 0% CPU across Linux `io_uring`, Linux `epoll`, macOS `kqueue`, and Windows IOCP.
+The executor sleeps in hardware wait-for-interrupt (`wfi`) on microcontrollers or blocks in `io_uring`, `epoll`, `kqueue`, or IOCP on hosts whenever no task is ready. The instances of a dynamic pool share one waker, but on a host an operation that completes polls only the instance waiting for it, so idle connections cost no time. In the 10000-connection TCP echo benchmark (`test/uring/echo` and `test/windows/echo`), an idle server uses 0% CPU across Linux `io_uring`, Linux `epoll`, macOS `kqueue`, and Windows IOCP.
 
 ### Cores and threads
 

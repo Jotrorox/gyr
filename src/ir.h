@@ -147,6 +147,7 @@ enum ir_trap {
 	X(MASK, "mask") X(UNMASK, "unmask")                            \
 	X(RUN_CODE, "run_code")                                        \
 	X(TAKE_LEVEL, "take_level") X(POLL_LEVEL, "poll_level")        \
+	X(INSTANCE, "instance") X(POLL_INSTANCE, "poll_instance")      \
 	X(PEND_TOP, "pend_top") X(LEVELS_START, "levels_start")        \
 	X(TOP, "top") X(MASK_TO, "mask_to") X(UNMASK_TO, "unmask_to")      \
 	X(SEV, "sev") X(WFE, "wfe") X(FENCE, "fence")                  \

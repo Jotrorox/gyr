@@ -14,10 +14,12 @@ use os.wake
 fn clock_start() { wake.start() }
 
 // The timer queue, once a round: the armed deadline that has come raises
-// the alarm, which expires the queue.
+// the alarm, which expires the queue. Then the instances of dynamic pools
+// whose operations have completed are polled.
 fn timer_queue() {
     event.alarm_due()
     if event.take_fired() { event.expire() }
+    if event.instances() { wake.poll_ready() }
 }
 
 // Nothing ready: blocked in the wake source until a descriptor is ready
@@ -25,6 +27,11 @@ fn timer_queue() {
 fn idle() {
     if event.fired_pending() {
         return
+    }
+    if event.instances() {
+        // an instance polled this round may have completed another's
+        // operation (io_uring's cancel takes completions)
+        if wake.any_ready() { return }
     }
     let t = event.alarm_wait_us()
     if t == 0 {

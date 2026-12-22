@@ -5785,6 +5785,7 @@ static struct val intrinsic_call(struct lower *L, struct node *x, struct decl *f
 				    IRI_WAKE_BITS, IRI_TAKE_READY,
 				    IRI_TQ_WHEN, IRI_TQ_SET_WHEN, IRI_TQ_WHO, IRI_TQ_SET_WHO,
 				    IRI_MASK, IRI_UNMASK, IRI_RUN_CODE, IRI_TAKE_LEVEL, IRI_POLL_LEVEL,
+				    IRI_INSTANCE, IRI_POLL_INSTANCE,
 				    IRI_PEND_TOP, IRI_LEVELS_START, IRI_TOP, IRI_MASK_TO, IRI_UNMASK_TO,
 				    IRI_SEV, IRI_WFE, IRI_FENCE, IRI_ROM_U16, IRI_ROM_CALL};
 	struct type *ft = fd->ty;
@@ -8568,6 +8569,7 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	     strcmp(fd->name, "executor") && strcmp(fd->name, "word_sized") &&
 	     strcmp(fd->name, "wake_ring") && strcmp(fd->name, "prof_gpu") &&
 	     strcmp(fd->name, "gpu_debug") && strcmp(fd->name, "app_loop") &&
+	     strcmp(fd->name, "instances") &&
 	     strcmp(fd->name, "key_str") && strcmp(fd->name, "key_flat")) ||
 	    !attr(fd->node, ATTR_INTRINSIC))
 		return -1;
@@ -8610,6 +8612,15 @@ static int exec_full_cond(struct lower *L, const struct node *c)
 	if (!strcmp(fd->name, "word_sized"))
 		return targ && targ->kind == TY_INT && targ->bits && targ->bits <= 32 &&
 		       !(targ->flags & INT_ENDIAN);
+	/* exec.event.instances(): whether a completion can wake one instance of
+	 * a dynamic pool: a host's program that has such a pool */
+	if (!strcmp(fd->name, "instances")) {
+		const struct ds_info *ds = L->p->stacks;
+		for (uint32_t k = 0; L->p->host_mf && ds && k < ds->ns; k++)
+			if (ds->s[k].pool)
+				return 1;
+		return 0;
+	}
 	/* exec.event.prio(): whether the program has priority executors
 	 * (docs/exec.md §15), folded the same way */
 	if (!strcmp(fd->name, "prio"))

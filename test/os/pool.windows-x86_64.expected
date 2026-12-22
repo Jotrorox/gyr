@@ -1,0 +1,5 @@
+a round trip polls the instance it concerns: true
+every instance answers
+every instance ends
+every deadline passes
+--- exit 0

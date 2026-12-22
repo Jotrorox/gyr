@@ -182,6 +182,7 @@ struct ctx {
 		struct ir_static *rdy;
 	} inst[EXEC_MAX_LEVELS];
 	struct ir_func *setcur;    /* exec.event.set_current, for poll_level */
+	struct ir_static *curinst; /* a host's: the dynamic instance being polled + 1, 0 none */
 };
 
 static void vlog(const struct ir_program *ir, const char *fmt, ...) DIAG_PRINTF(2, 3);
@@ -1630,6 +1631,14 @@ static int full_statics(struct ctx *C)
 	struct type ok = {.kind = TY_ARRAY, .a = C->u8, .sub = ARR_FIXED, .len = w ? w : 1};
 	C->tqwho = ir_static_new(ir, names[2], type_intern(&ok), IRS_RAM);
 	C->tqwhen->var = C->tqwho->var = 1;
+	for (uint32_t t = 0; ir->p->host_mf && t < C->ntasks && !C->curinst; t++) {
+		if (!C->tasks[t]->dyn || C->tasks[t]->main)
+			continue;
+		if (name_taken(C, "exec.instance", (span){0, 0, 0}))
+			return -1;
+		C->curinst = ir_static_new(ir, "exec.instance", C->usize, IRS_RAM);
+		C->curinst->var = 1;
+	}
 	return 0;
 }
 
@@ -3296,6 +3305,23 @@ static void e_prof_task(struct em *E, struct ir_opnd v, span sp)
 	e_store(E, e_global(E, ir->prof_task, sp), v, sp);
 }
 
+/* The poll of the instance of dynamic pool T at off. On a host the
+ * instance is noted while it runs, off + 1, so that an operation it starts
+ * wakes it alone (std.os.wake). */
+static void e_poll_at(struct em *E, struct task *T, uint32_t off, span sp)
+{
+	struct ctx *C = E->C;
+	uint32_t st = e_dyn_at(E, T, R(off), sp);
+	if (C->curinst)
+		e_store(E, e_global(E, C->curinst, sp),
+			R(e_op(E, IR_ADD, C->usize, R(off), IMM(1), sp)), sp);
+	e_prof_task(E, R(st), sp);
+	e_call(E, T->m->st->poll, st, sp);
+	e_prof_task(E, IMM(0), sp);
+	if (C->curinst)
+		e_store(E, e_global(E, C->curinst, sp), IMM(0), sp);
+}
+
 /* The poll of every instance of a dynamic pool below its stack's top
  * (docs/stacks.md §11.1): its one waker stands for them all, and each
  * polled instance tests its own condition (a free one returns at once). */
@@ -3312,13 +3338,45 @@ static void e_poll_dyn(struct em *E, struct task *T, span sp)
 			      C->usize, sp);
 	e_cbr(E, e_op(E, IR_LT, C->tbool, R(off), R(top), sp), body, done, sp);
 	E->cur = body;
-	uint32_t st = e_dyn_at(E, T, R(off), sp);
-	e_prof_task(E, R(st), sp);
-	e_call(E, T->m->st->poll, st, sp);
-	e_prof_task(E, IMM(0), sp);
+	e_poll_at(E, T, off, sp);
 	e_copy(E, off, R(e_op(E, IR_ADD, C->usize, R(off), IMM(T->isize), sp)), sp);
 	e_br(E, head, sp);
 	E->cur = done;
+}
+
+/* exec.event's instance(): the dynamic instance being polled + 1, 0 when
+ * none is; and poll_instance(w, i): the poll of instance i of the pool
+ * whose waker is w, when it still lies below its stack's top. */
+static void e_instance_builtin(struct em *E, const struct ir_insn *in)
+{
+	struct ctx *C = E->C;
+	struct ir_program *ir = C->ir;
+	span sp = in->sp;
+	if (in->aux == IRI_INSTANCE) {
+		if (in->dst != IR_NONE)
+			e_copy(E, in->dst, C->curinst
+			       ? R(e_load(E, e_global(E, C->curinst, sp), C->usize, sp)) : IMM(0), sp);
+		return;
+	}
+	uint32_t out = nblock(E);
+	for (uint32_t t = 0; C->curinst && t < C->ntasks; t++) {
+		struct task *T = C->tasks[t];
+		if (!T->dyn || T->main)
+			continue;
+		uint32_t mine = nblock(E), live = nblock(E), next = nblock(E);
+		e_cbr(E, e_op(E, IR_EQ, C->tbool, in->a[0], IMM(T->first), sp), mine, next, sp);
+		E->cur = mine;
+		uint32_t off = e_op(E, IR_SUB, C->usize, in->a[1], IMM(1), sp);
+		struct ir_static *ts = ir->ds_top[T->dyn - 1];
+		uint32_t top = e_cast(E, R(e_load(E, e_global(E, ts, sp), ts->ty, sp)), C->usize, sp);
+		e_cbr(E, e_op(E, IR_LT, C->tbool, R(off), R(top), sp), live, out, sp);
+		E->cur = live;
+		e_poll_at(E, T, off, sp);
+		e_br(E, out, sp);
+		E->cur = next;
+	}
+	e_br(E, out, sp);
+	E->cur = out;
 }
 
 /* The call of the poll of slot j of the task table, into register d. */
@@ -3704,7 +3762,8 @@ static void exec_rewrite(struct ctx *C)
 					  in.aux == IRI_TQ_WHEN || in.aux == IRI_TQ_SET_WHEN ||
 					  in.aux == IRI_TQ_WHO || in.aux == IRI_TQ_SET_WHO ||
 					  in.aux == IRI_TAKE_LEVEL || in.aux == IRI_POLL_LEVEL ||
-					  in.aux == IRI_PEND_TOP || in.aux == IRI_LEVELS_START);
+					  in.aux == IRI_PEND_TOP || in.aux == IRI_LEVELS_START ||
+					  in.aux == IRI_INSTANCE || in.aux == IRI_POLL_INSTANCE);
 				if (!(in.op == IR_INTRINSIC && in.aux == IRI_POLL) && !store && !fx)
 					continue;
 				/* Split: the rest of the block goes on in cont. */
@@ -3714,7 +3773,9 @@ static void exec_rewrite(struct ctx *C)
 					ir_append(ir, f, cont, &bb->ins[k]);
 				bb->n = i;
 				E.cur = b;
-				if (fx) {
+				if (fx && (in.aux == IRI_INSTANCE || in.aux == IRI_POLL_INSTANCE)) {
+					e_instance_builtin(&E, &in);
+				} else if (fx) {
 					e_full_builtin(&E, &in);
 				} else if (store) {
 					ir_append(ir, f, b, &in);

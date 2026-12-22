@@ -1565,6 +1565,7 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 						in->aux == IRI_TQ_SET_WHEN || in->aux == IRI_TQ_WHO ||
 						in->aux == IRI_TQ_SET_WHO || in->aux == IRI_TAKE_LEVEL ||
 						in->aux == IRI_POLL_LEVEL || in->aux == IRI_PEND_TOP ||
+						in->aux == IRI_INSTANCE || in->aux == IRI_POLL_INSTANCE ||
 						in->aux == IRI_LEVELS_START || in->aux == IRI_TOP)))
 			return fail(v, "an async instruction after async lowering");
 		if (in->dst != IR_NONE && in->dst < f->nregs && is_async_val(f->regs[in->dst].ty))
@@ -2189,6 +2190,14 @@ static int check_insn(struct vctx *v, const struct ir_program *ir)
 							 t->bits != 32))
 				return v->bad ? -1 : fail(v, "poll_level takes a u32 mask");
 			return 0;
+		case IRI_INSTANCE:   /* a dynamic pool's instance on a host (docs/exec.md §16) */
+			if (in->n || !(d = dst_type(v)))
+				return v->bad ? -1 : fail(v, "instance takes nothing");
+			return d->kind == TY_INT && d->bits == TARGET_USIZE_BITS ? 0
+				: fail(v, "instance gives usize, not %s", ts(d));
+		case IRI_POLL_INSTANCE:
+			return in->n == 2 && in->dst == IR_NONE ? 0
+				: fail(v, "poll_instance takes a waker and an instance and gives nothing");
 		case IRI_PEND_TOP: case IRI_LEVELS_START:
 			return !in->n && in->dst == IR_NONE ? 0
 				: fail(v, "%s takes and gives nothing", ir_intrinsic_name(in->aux));

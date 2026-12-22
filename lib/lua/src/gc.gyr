@@ -131,6 +131,8 @@ fn propagate(m: &mut VM, g: &mut Marks) {
                 let t = m.threads[id]
                 mark(m, g, t.entry)
                 mark(m, g, t.error)
+                // A running thread needs the table again at its next yield.
+                if t.values != 0 { mark(m, g, refval(TABLE, t.values)) }
                 if id == m.current {
                     mark(m, g, m.hook)
                     trace_marked(m, g, m.tbc)
@@ -138,7 +140,6 @@ fn propagate(m: &mut VM, g: &mut Marks) {
                 } else {
                     mark(m, g, t.hook)
                     trace_marked(m, g, t.tbc)
-                    if t.values != 0 { mark(m, g, refval(TABLE, t.values)) }
                     trace_frames(m, g, t.fp)
                 }
             } else if v.kind == FUNC {
@@ -223,7 +224,7 @@ fn sweep_strings(m: &mut VM) {
             let s = m.strings[j]
             if s.start == FREE_SPAN { continue }
             let n = (s.end - s.start) as usize
-            for b in 0..n { scratch.push(m.bytes[s.start as usize + b]) }
+            scratch.extend(&m.bytes[(s.start as usize)..(s.end as usize)])
             m.strings[j].start = top as u32
             m.strings[j].end = (top + n) as u32
             top += n

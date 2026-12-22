@@ -139,6 +139,25 @@ fn get_short(m: &VM, id: usize, key: i64) -> Value {
     }
 }
 
+// No answer: an __index handler or an error decides.
+const UNDECIDED = Value { kind: UPVAL, bits: 0 }
+
+// Fetch a short string key, following __index through tables only.
+fn inherited(m: &VM, id: usize, key: i64) -> Value {
+    var t = id
+    for _i in 0..32 {
+        let v = get_short(m, t, key)
+        if v.kind != NIL { return v }
+        let meta = m.objects[t].meta
+        if meta == 0 { return NONE }
+        let next = get_short(m, meta, m.events[EV_INDEX].bits)
+        if next.kind == NIL { return NONE }
+        if next.kind != TABLE { return UNDECIDED }
+        t = next.bits as usize
+    }
+    UNDECIDED
+}
+
 // Overwrite the value of an existing field. False if there is none.
 fn update_short(m: &mut VM, id: usize, key: i64, v: Value) -> bool {
     let size = m.objects[id].hsize
@@ -696,9 +715,7 @@ fn append_text(m: &mut VM, top: usize, v: Value) -> usize {
         let s = m.strings[v.bits as usize]
         let n = (s.end - s.start) as usize
         if n > m.limits.string_bytes - top { fail(m, "string storage limit"); return top }
-        while m.bytes.len() < top + n { m.bytes.push(0) }
-        let start = s.start as usize
-        for i in 0..n { m.bytes[top + i] = m.bytes[start + i] }
+        put_bytes(&mut m.bytes, top, &m.bytes[(s.start as usize)..(s.end as usize)])
         return top + n
     }
     var digits: [u8; 24] = [0; 24]
@@ -713,14 +730,13 @@ fn append_text(m: &mut VM, top: usize, v: Value) -> usize {
         }
         if v.bits < 0 { at_digit -= 1; digits[at_digit] = b'-' }
         if m.limits.string_bytes - top < 24 { fail(m, "string storage limit"); return top }
-        let n_digits = digits.len() - at_digit
-        for i in 0..n_digits { put_byte(&mut m.bytes, top + i, digits[at_digit + i]) }
-        return top + n_digits
+        put_bytes(&mut m.bytes, top, &digits[at_digit..])
+        return top + digits.len() - at_digit
     }
     var buf: [u8; >..] = []
     render(m, v, &mut buf)
     if buf.len() > m.limits.string_bytes - top { fail(m, "string storage limit"); return top }
-    for i in 0..buf.len() { put_byte(&mut m.bytes, top + i, buf[i]) }
+    put_bytes(&mut m.bytes, top, &buf)
     top + buf.len()
 }
 
@@ -994,8 +1010,8 @@ fn run_code(m: &mut VM, out: &mut [u8; >..]) {
                 OP_GETFIELD => {
                     let t = m.stack[base + i.b as usize]
                     if t.kind == TABLE {
-                        let v = get_short(m, t.bits as usize, m.consts[consts + i.c as usize].bits)
-                        if v.kind != NIL || m.objects[t.bits as usize].meta == 0 { m.stack[ra] = v; continue }
+                        let v = inherited(m, t.bits as usize, m.consts[consts + i.c as usize].bits)
+                        if v.kind != UPVAL { m.stack[ra] = v; continue }
                     }
                     save()
                     if index_slow(m, t, m.consts[consts + i.c as usize], ra, out) { continue }
@@ -1004,8 +1020,8 @@ fn run_code(m: &mut VM, out: &mut [u8; >..]) {
                 OP_GETENV => {
                     let t = m.cells[upvalue(m, closure, i.b as usize)].val
                     if t.kind == TABLE {
-                        let v = get_short(m, t.bits as usize, m.consts[consts + i.c as usize].bits)
-                        if v.kind != NIL || m.objects[t.bits as usize].meta == 0 { m.stack[ra] = v; continue }
+                        let v = inherited(m, t.bits as usize, m.consts[consts + i.c as usize].bits)
+                        if v.kind != UPVAL { m.stack[ra] = v; continue }
                     }
                     save()
                     if index_slow(m, t, m.consts[consts + i.c as usize], ra, out) { continue }
@@ -1139,8 +1155,8 @@ fn run_code(m: &mut VM, out: &mut [u8; >..]) {
                     var holder = t
                     if t.kind == STRING && m.string_meta.kind == TABLE { holder = get_short(m, m.string_meta.bits as usize, m.events[EV_INDEX].bits) }
                     if holder.kind == TABLE {
-                        let v = get_short(m, holder.bits as usize, key.bits)
-                        if v.kind != NIL { m.stack[ra] = v; continue }
+                        let v = inherited(m, holder.bits as usize, key.bits)
+                        if v.kind != UPVAL { m.stack[ra] = v; continue }
                     }
                     save()
                     if index_slow(m, t, key, ra, out) { continue }

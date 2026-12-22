@@ -305,7 +305,16 @@ fn set_finalizable(m: &mut VM, id: usize, on: bool) {
 }
 
 // Write one element of a grow-only arena that is reused below its length.
-fn put_byte(a: &mut [u8; >..], i: usize, b: u8) { if i < a.len() { a[i] = b } else { a.push(b) } }
+// Write s at i, which is at most a.len(). s may be a view of a below i.
+fn put_bytes(a: &mut [u8; >..], i: usize, s: &[u8]) {
+    let n = s.len().min(a.len() - i)
+    for j in 0..n { a[i + j] = s[j] }
+    if n < s.len() { a.extend(&s[n..]) }
+}
+
+// Most long strings never become table keys, so their hash is left to
+// key_hash.
+fn string_hash(s: &[u8]) -> u32 { if s.len() <= SHORT_STRING { hash_text(s) } else { 0 } }
 
 fn index_string(m: &mut VM, id: usize) {
     let b = (m.strings[id].hash as usize) & (m.bucket_count - 1)
@@ -333,7 +342,7 @@ fn reindex_strings(m: &mut VM) {
 }
 
 fn intern(m: &mut VM, s: &[u8]) -> usize {
-    let h = hash_text(s)
+    let h = string_hash(s)
     let short = s.len() <= SHORT_STRING
     if short {
         var i = m.buckets[(h as usize) & (m.bucket_count - 1)] as usize
@@ -350,13 +359,13 @@ fn intern(m: &mut VM, s: &[u8]) -> usize {
     // s may be a view of live string data. New bytes go above bytes_top,
     // and a grow-only arena never moves, so the source stays intact.
     let start = m.bytes_top
-    for i in 0..s.len() { put_byte(&mut m.bytes, start + i, s[i]) }
+    put_bytes(&mut m.bytes, start, s)
     add_string(m, start, start + s.len(), h)
 }
 
 // Turn the bytes appended at bytes[start..end] into a string.
 fn commit_string(m: &mut VM, start: usize, end: usize) -> usize {
-    let h = hash_text(&m.bytes[start..end])
+    let h = string_hash(&m.bytes[start..end])
     if end - start <= SHORT_STRING {
         var i = m.buckets[(h as usize) & (m.bucket_count - 1)] as usize
         while i != 0 {

@@ -80,7 +80,7 @@ fn lex_string(m: &mut VM, p: &mut Parser, bytes: &[u8]) -> Value {
     let bucket = (h & 255) as usize
     var i = p.literals[bucket] as usize
     while i != 0 {
-        if m.strings[i].hash == h && str.eq(text(m, i), bytes) { return refval(STRING, i) }
+        if str.eq(text(m, i), bytes) { return refval(STRING, i) }
         i = m.strings[i].link as usize
     }
     let id = intern(m, bytes)

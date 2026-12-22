@@ -52,21 +52,36 @@ fn sort_less(m: &mut VM, cmp: Value, x: Value, y: Value, out: &mut [u8; >..]) ->
     true
 }
 
+// Put x where it belongs in the heap below root. Follow the larger child
+// down to a leaf, then climb back up to the first element that is not less
+// than x. Since x was a leaf, that is one comparison a level instead of
+// two.
 #[recursive(max_depth = 128)]
 fn sift(m: &mut VM, t: Value, cmp: Value, root: i64, last: i64, x: Value, out: &mut [u8; >..]) {
     var i = root
     while i <= last / 2 && m.err == 0 && !m.exiting {
-        var child = 2 * i
-        var larger = lookup(m, t, integer(child), out)
-        if child < last {
-            let right = lookup(m, t, integer(child + 1), out)
-            if sort_less(m, cmp, larger, right, out) { child += 1; larger = right }
+        i *= 2
+        if i < last {
+            let left = lookup(m, t, integer(i), out)
+            let right = lookup(m, t, integer(i + 1), out)
+            if sort_less(m, cmp, left, right, out) { i += 1 }
         }
-        if !sort_less(m, cmp, x, larger, out) { break }
-        store(m, t, integer(i), larger, out)
-        i = child
     }
-    if m.err == 0 && !m.exiting { store(m, t, integer(i), x, out) }
+    var held = x
+    while i > root && m.err == 0 && !m.exiting {
+        held = lookup(m, t, integer(i), out)
+        if !sort_less(m, cmp, held, x, out) { break }
+        i /= 2
+    }
+    if m.err != 0 || m.exiting { return }
+    // x goes to i, and everything above it moves up one level.
+    store(m, t, integer(i), x, out)
+    while i > root && m.err == 0 && !m.exiting {
+        i /= 2
+        let above = lookup(m, t, integer(i), out)
+        store(m, t, integer(i), held, out)
+        held = above
+    }
 }
 
 // In-place heapsort takes O(n log n) comparisons even on adversarial input

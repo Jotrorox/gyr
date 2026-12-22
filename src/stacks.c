@@ -118,7 +118,14 @@ struct return_expr {
 	struct return_expr *next;
 };
 
+/* A named callback, possibly renamed by one or more let bindings. */
+struct fn_alias {
+	struct decl *local, *target;
+	struct fn_alias *next;
+};
+
 struct sfn {
+	struct fn_alias *aliases;
 	struct return_expr *returns;
 	struct node *fn;
 	struct module *mod;
@@ -735,12 +742,40 @@ static int growing_init(struct sctx *S, struct node *x, int *call)
 	return 0;
 }
 
+/* The named function passed to a fn parameter (see bind_fn_arg in
+ * ir_lower.c). For a forwarded parameter the original call site already
+ * includes its callback; a local fn is handled by lambda_of instead. */
+static struct decl *named_fn(struct sfn *F, struct node *x)
+{
+	if (x && x->kind == N_NAMED_ARG)
+		x = x->a;
+	x = unparen(x);
+	if (x && x->kind == N_INST)
+		x = unparen(x->a);
+	struct decl *d = x && (x->kind == N_IDENT || x->kind == N_MEMBER) ? real(x->decl) : NULL;
+	if (d && d->kind == DK_FN && d->node)
+		return d;
+	if (d && d->kind == DK_LOCAL && d->ty && d->ty->kind == TY_FN)
+		for (struct fn_alias *a = F->aliases; a; a = a->next)
+			if (a->local == d)
+				return a->target;
+	return NULL;
+}
+
 static void binding(struct sctx *S, struct node *x, int depth)
 {
 	struct sfn *F = S->cur;
 	struct node *p = x->a;
 	struct decl *d = p && p->kind == N_IDENT ? real(p->decl) : NULL;
 	struct type *t = d ? d->ty : NULL;
+	if (t && t->kind == TY_FN && x->op == TOK_KW_LET) {
+		struct decl *target = named_fn(F, x->c);
+		if (target) {
+			struct fn_alias *a = arena_alloc(&S->a, sizeof *a);
+			*a = (struct fn_alias){d, target, F->aliases};
+			F->aliases = a;
+		}
+	}
 	if (d && growing(t)) {
 		int call = 0;
 		struct type *e = t->a;
@@ -2374,7 +2409,7 @@ static void pw_call(struct sctx *S, struct sfn *F, struct node *x, uint32_t *occ
 		base = unparen(base->a);
 	struct decl *d = base && (base->kind == N_IDENT || base->kind == N_MEMBER)
 		? real(base->decl) : NULL;
-	struct decl *fd = d && d->kind == DK_FN && d->node ? d : NULL;
+	struct decl *fd = named_fn(F, base);
 	if (d && d->kind == DK_LOCAL && d->lambda) {   /* a local fn: its body, here */
 		for (uint32_t i = 0; i < x->n; i++)
 			pw(S, F, x->list[i], occ, depth + 1);
@@ -2390,26 +2425,28 @@ static void pw_call(struct sctx *S, struct sfn *F, struct node *x, uint32_t *occ
 		pw(S, F, x->list[i], occ, depth + 1);
 	uint32_t c = fd ? index_of(S, fd->node) : UINT32_MAX;
 	struct sfn *C = c != UINT32_MAX && S->f[c].reached ? &S->f[c] : NULL;
-	if (x->b) {  /* the block runs on top of its callee */
-		uint32_t o[DS_MAX_STACKS];
-		for (uint32_t k = 0; k < DS_MAX_STACKS; k++)
-			o[k] = sat_add(occ[k], C ? C->peak[k] : 0);
+	/* Named callbacks have their own frames. They run above the helper's
+	 * arrays, even when it forwards them to another helper. Reserve all
+	 * callbacks passed together, since the helper can nest their calls. */
+	uint32_t o[DS_MAX_STACKS];
+	for (uint32_t k = 0; k < DS_MAX_STACKS; k++)
+		o[k] = sat_add(occ[k], C && !spawn ? C->peak[k] : 0);
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct decl *cb = named_fn(F, x->list[i]);
+		if (!cb || threads_index(S->p, cb->node))
+			continue;  /* a thread has its own stacks */
+		uint32_t j = index_of(S, cb->node);
+		if (j != UINT32_MAX && S->f[j].reached)
+			for (uint32_t k = 0; k < DS_MAX_STACKS; k++)
+				o[k] = sat_add(o[k], S->f[j].peak[k]);
+	}
+	pw_note(F, o);
+	if (x->b)
 		pw(S, F, x->b, o, depth + 1);
-	}
-	for (uint32_t i = 0; i < x->n; i++) {   /* so does a local fn handed over */
+	for (uint32_t i = 0; i < x->n; i++) {
 		struct node *lam = lambda_of(x->list[i]);
-		if (!lam)
-			continue;
-		uint32_t o[DS_MAX_STACKS];
-		for (uint32_t k = 0; k < DS_MAX_STACKS; k++)
-			o[k] = sat_add(occ[k], C ? C->peak[k] : 0);
-		pw(S, F, lam->a, o, depth + 1);
-	}
-	if (C && !spawn) {
-		uint32_t o[DS_MAX_STACKS];
-		for (uint32_t k = 0; k < DS_MAX_STACKS; k++)
-			o[k] = sat_add(occ[k], C->peak[k]);
-		pw_note(F, o);
+		if (lam)
+			pw(S, F, lam->a, o, depth + 1);
 	}
 }
 

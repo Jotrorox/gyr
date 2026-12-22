@@ -1,0 +1,8 @@
+data     12 of 1024 bytes ([memory] data), 2 stacks: 2 proven (12 bytes), 0 checked (0 bytes)
+proven   stack 0  at +0     9 bytes, the high-water mark
+  a            collect        [u8; >..]      elem 1   1 (counted)           callback.gyr:5:9
+  inner        invoke         [u8; >..]      elem 1   1 (counted)           callback.gyr:13:9
+  outer        main           [u8; >..]      elem 1   1 (counted)           callback.gyr:21:9
+proven   stack 1  at +9     3 bytes, the high-water mark
+  b            collect        [u8; >..]      elem 1   1 (counted)           callback.gyr:6:9
+--- exit 0

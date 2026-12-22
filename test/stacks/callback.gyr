@@ -1,0 +1,27 @@
+// gyr: size --stacks
+// The named callback runs above both the caller's and the helper's
+// growing arrays, even when passed by a let alias through another helper.
+fn collect(v: u8) {
+    var a: [u8; >..] = []
+    var b: [u8; >..] = []
+    a.push(v)
+    b.push(5)
+    assert(a[0] == 3 && b[0] == 5)
+}
+
+fn invoke(f: fn(u8)) {
+    var inner: [u8; >..] = [3]
+    f(inner[0])
+    assert(inner[0] == 3)
+}
+
+fn pass(f: fn(u8)) { invoke(f) }
+
+fn main() {
+    var outer: [u8; >..] = [9]
+    let cb = collect
+    let alias = cb
+    pass(f = alias)
+    alias(3)
+    assert(outer[0] == 9)
+}

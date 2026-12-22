@@ -89,10 +89,14 @@ p=$tmp/synth
 c=$tmp/poison
 "$gyr" build "$p" --no-cache -o "$tmp/p0.elf" >/dev/null 2>&1 || bad "poison: the first build failed"
 GYR_CACHE=$c "$gyr" check "$p" >/dev/null 2>&1 || bad "poison: the first check failed"   # no image yet
-entry=$(find "$c" -name '*.mcache' | sort | head -n 1)
-if [ -z "$entry" ]; then
-	bad "poison: no entry written"
+# Pick both modules now. The build adds an image that can sort ahead
+# of the first module, moving that same module into second place.
+set -- "$c"/*/*.mcache
+if [ "$#" -lt 2 ]; then
+	bad "poison: need two module entries"
 else
+	entry=$1
+	other=$2
 	# one byte of the payload changed in place, as an editor would
 	printf 'Z' | dd of="$entry" bs=1 seek=100 conv=notrunc 2>/dev/null
 	GYR_CACHE=$c "$gyr" build "$p" -o "$tmp/p1.elf" --cache >"$tmp/p1.out" 2>"$tmp/p1.err" ||
@@ -107,8 +111,7 @@ else
 	grep -q '^cache: [1-9][0-9]* hit, 0 computed, 0 poisoned' "$tmp/p2.out" ||
 		bad "poison: written again, not a hit: $(tail -n 1 "$tmp/p2.out")"
 	# an entry cut short, and another key's entry under its name
-	other=$(find "$c" -name '*.mcache' | sort | sed -n 2p)
-	cp "$other" "$entry"
+	cp "$other" "$entry" || bad "poison: could not swap module entries"
 	GYR_CACHE=$c "$gyr" check "$p" --cache >"$tmp/p3.out" 2>"$tmp/p3.err"
 	grep -q 'its key is not its name' "$tmp/p3.err" || bad "poison: a swapped entry: $(cat "$tmp/p3.err")"
 	head -c 50 "$other" >"$entry"

@@ -64,6 +64,7 @@ pub struct Input {
     pub clicks: u8,             // the last press's click count
     pub wheel_x: f32,           // the wheel this frame, in pixels
     pub wheel_y: f32,
+    pub precise_scroll: bool,   // includes native trackpad momentum
     pub wheel_taken: bool,      // a scroll area under the mouse took it this frame
     pub hover_node: usize,      // the box under the mouse once the frame is hit-tested (the box count for none)
     pub pressed_id: u32,        // the widget the button went down on this frame (0 for none)
@@ -104,6 +105,7 @@ pub const EMPTY: Input = Input {
     clicks: 0,
     wheel_x: 0.0,
     wheel_y: 0.0,
+    precise_scroll: false,
     wheel_taken: false,
     hover_node: 0,
     pressed_id: 0,
@@ -146,6 +148,7 @@ pub fn clear(i: &mut Input) {
     i.right_pressed = false
     i.wheel_x = 0.0
     i.wheel_y = 0.0
+    i.precise_scroll = false
     i.wheel_taken = false
     i.hover_node = 0
     i.pressed_id = 0
@@ -330,6 +333,7 @@ pub fn feed(i: &mut Input, e: Event) {
             if !precise {
                 k = wheel_line()
             }
+            i.precise_scroll = precise
             i.wheel_x += dx * k
             i.wheel_y += dy * k
         }

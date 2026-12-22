@@ -22,7 +22,10 @@ pub const COMMENT: u8 = 5
 pub const CALL: u8 = 6       // a name followed by `(`
 pub const META: u8 = 7       // an attribute, a preprocessor line, a TOML table
 pub const CONSTANT: u8 = 8   // true, false, null, and NAMES_IN_CAPITALS
-pub const KINDS: usize = 8
+pub const PAREN: u8 = 9
+pub const SQUARE: u8 = 10
+pub const BRACE: u8 = 11
+pub const KINDS: usize = 11
 
 // The languages it knows, by the file's name (lang_of).
 pub const PLAIN_TEXT: u8 = 0
@@ -359,13 +362,30 @@ pub fn paint(lang: u8, s: &[u8], k: &mut [u8]) {
     }
 }
 
+// Use the same ink for a delimiter and its mate across lines. The lexer
+// has already marked strings, comments and attributes.
+pub fn paint_code(lang: u8, s: &[u8], k: &mut [u8]) {
+    paint(lang, s, k)
+    if lang == PLAIN_TEXT { return }
+    for i in 0..s.len().min(k.len()) {
+        if k[i] == PLAIN {
+            k[i] = match s[i] {
+                b'(' | b')' => PAREN,
+                b'[' | b']' => SQUARE,
+                b'{' | b'}' => BRACE,
+                _ => PLAIN,
+            }
+        }
+    }
+}
+
 // The painters gui.draw.editor_painted takes, one for each language (a
 // painter is a plain function: it carries no language of its own).
-pub fn paint_gyr(s: &[u8], k: &mut [u8]) { paint(GYR, s, k) }
+pub fn paint_gyr(s: &[u8], k: &mut [u8]) { paint_code(GYR, s, k) }
 
-pub fn paint_c(s: &[u8], k: &mut [u8]) { paint(C, s, k) }
+pub fn paint_c(s: &[u8], k: &mut [u8]) { paint_code(C, s, k) }
 
-pub fn paint_hash(s: &[u8], k: &mut [u8]) { paint(HASH, s, k) }
+pub fn paint_hash(s: &[u8], k: &mut [u8]) { paint_code(HASH, s, k) }
 
 // ---- tests --------------------------------------------------------------------------
 
@@ -451,6 +471,11 @@ fn langs_by_name() {
 // prevents semantic analysis. Gyr's formatter places its closing brace
 // at column zero. Keep a bound on looking back in generated files.
 pub fn declaration(text: &[u8], at: usize) -> &[u8] {
+    let (a, b) = declaration_range(text, at)
+    &text[a..b]
+}
+
+pub fn declaration_range(text: &[u8], at: usize) -> (usize, usize) {
     var p = at.min(text.len())
     let bound = if p > 65536 { p - 65536 } else { 0 }
     loop {
@@ -480,7 +505,7 @@ pub fn declaration(text: &[u8], at: usize) -> &[u8] {
                     }
                     let word = &text[start..i]
                     if eq(word, "fn") || eq(word, "struct") || eq(word, "enum") || eq(word, "trait") || eq(word, "impl") {
-                        return &text[p..end]
+                        return (p, end)
                     }
                     if !eq(word, "pub") && !eq(word, "async") && !eq(word, "affine") && !eq(word, "extern") {
                         break
@@ -496,14 +521,24 @@ pub fn declaration(text: &[u8], at: usize) -> &[u8] {
         }
         p -= 1
     }
-    &text[0..0]
+    (0, 0)
 }
 
 #[test]
 fn sticky_declaration() {
     let source = "pub async fn add() {\n    sum()\n}\n\nfn next() {}"
+    let (a, b) = declaration_range(source, source.len())
+    assert(a == 34 && b == source.len())
     assert(eq(declaration(source, 25), "pub async fn add() {"))
     assert(eq(declaration(source, 33), ""))
     assert(eq(declaration(source, source.len()), "fn next() {}"))
     assert(eq(declaration("fn one() {}\n\n", 12), ""))
+}
+
+#[test]
+fn bracket_ink_respects_lexical_tokens() {
+    var kinds: [u8; 32] = [0; 32]
+    paint_gyr("([{}]) \"(\" // ]", &mut kinds)
+    assert(kinds[0] == 9 && kinds[5] == 9 && kinds[1] == 10 && kinds[4] == 10)
+    assert(kinds[2] == 11 && kinds[3] == 11 && kinds[8] == STRING && kinds[14] == COMMENT)
 }

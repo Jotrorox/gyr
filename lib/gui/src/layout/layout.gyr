@@ -103,6 +103,7 @@ pub const HIT: u16 = 1              // the mouse can be over it
 pub const FOCUS: u16 = 2            // Tab can bring the keyboard to it
 pub const DISABLED: u16 = 4         // drawn dimmed, and it answers nothing
 pub const READ_ONLY: u16 = 8        // an Editor: the caret moves, the text does not change
+pub const OBLIQUE: u16 = 16         // a Label: slant its text about the baseline
 pub const GUTTER: u16 = 16          // an Editor: line numbers
 pub const DRAG: u16 = 32            // a drag source: the mouse can carry it away
 pub const DROP: u16 = 64            // a drop target: a drag can end on it
@@ -113,7 +114,7 @@ pub const CHECKED: u16 = 1024       // a MenuItem: shows a check mark
 pub const SUBMENU: u16 = 2048       // a MenuItem: opens a cascading submenu
 pub const EXPLICIT_OPEN: u16 = 4096 // a TreeRow: caller supplies its open state in `step`
 pub const WRAP: u16 = 8192          // an Editor: long lines wrap onto more rows
-pub const CODE: u16 = 32768         // an Editor: smart indentation and selected identifier occurrences
+pub const CODE: u16 = 32768         // an Editor: smart indentation, guides, smooth wheel and identifier occurrences
 pub const FOLDING: u16 = 16384      // an Editor: fold markers in the gutter
 
 // How a box is declared: its direction, its size on each axis, its padding

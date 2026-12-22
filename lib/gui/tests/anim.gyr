@@ -407,3 +407,22 @@ fn holding_the_scrollbar_stops_a_coast() {
     assert(gui.scroll_offset(&ui, sc) == held)
     assert(!gui.animating(&ui))
 }
+
+#[test]
+fn native_scroll_momentum_does_not_coast_twice() {
+    var fb: [u8; >..] = []
+    testfont.ttc(&mut fb)
+    let f = font.parse(&fb, 0).unwrap()
+    var ui = gui.new()
+    ui.native_momentum = true
+    let sc = anim_scroll_frame(&mut ui, &f, 0.0, 2000.0)
+    move_to(&mut ui, 50.0, 50.0)
+    for _ in 0..4 {
+        anim_wheel(&mut ui, -10.0)
+        let _ = anim_scroll_frame(&mut ui, &f, DT, 2000.0)
+        gui.interact_with(&mut ui, clip_get, clip_set)
+    }
+    let _ = anim_scroll_frame(&mut ui, &f, DT, 2000.0)
+    gui.interact_with(&mut ui, clip_get, clip_set)
+    assert(gui.scroll_offset(&ui, sc) == 40.0)
+}

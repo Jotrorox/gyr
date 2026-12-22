@@ -1,4 +1,5 @@
 use fmt
+use str.utf8
 use os.clock
 use os.env
 use os.file
@@ -398,16 +399,17 @@ fn close_tab(
     }
 }
 
-// Formats a tab's label into `out` and returns its byte length.
-fn tab_label(t: &Tab, active_path: &[u8], is_active: bool, out: &mut [u8]) -> usize {
-    let p = if is_active { active_path } else { tabs.path_of(t) }
-    if p.len() > 0 {
-        let nm = base_name(p)
-        let k = nm.len().min(out.len())
-        for i in 0..k {
-            out[i] = nm[i]
+// Keep the extension in view on long names. The tooltip carries the full path.
+fn tab_label(t: &Tab, path: &[u8], out: &mut [u8]) -> usize {
+    if path.len() > 0 {
+        let nm = base_name(path)
+        let count = utf8.count(nm).unwrap_or(nm.len())
+        if count > 21 {
+            let start = utf8.index(nm, 13).unwrap_or(13)
+            let end = utf8.index(nm, count - 6).unwrap_or(nm.len() - 6)
+            return fmt.write(out, "{}…{}", &nm[0..start], &nm[end..nm.len()]).unwrap_or(0)
         }
-        return k
+        return fmt.write(out, "{}", nm).unwrap_or(0)
     }
     if t.untitled_id <= 1 {
         fmt.write(out, "untitled").unwrap_or(0)

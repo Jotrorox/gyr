@@ -1,4 +1,4 @@
-gui.check boxes 11 quads 35 draws 1 dropped 0 0
+gui.check boxes 11 quads 37 draws 1 dropped 0 0
 gui.check panel 0.0 0.0 100.0 80.0
 gui.check button 8.0 24.0 40.8 28.0
 gui.check checkbox 8.0 60.0 55.6 28.0
@@ -40,8 +40,8 @@ gui.check slider_fill at 45 110: 0 255 0 255
 gui.check scrolled_in_view at 4 112: 0 255 0 255
 gui.check scrolled_cut_off at 4 132: 12 15 21 255
 gui.check editor_gutter at 10 144: 8 10 14 255
-gui.check editor_fill at 188 144: 56 58 63 255
-gui.check editor_selection at 37 144: 16 34 61 255
+gui.check editor_fill at 188 144: 57 60 66 255
+gui.check editor_selection at 37 144: 20 49 93 255
 gui.check table boxes 26 quads 52 dropped 0 dragging 1 over 1
 gui.check table header0 0.0 0.0 60.0 28.0 header1 60.0 0.0 60.0 28.0
 gui.check table body 0.0 28.0 200.0 68.0 width0 60.0 sort 4294967295 1

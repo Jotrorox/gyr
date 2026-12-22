@@ -14,11 +14,11 @@
 # native open/folder/save panels, dropped files and folders, context
 # menus (the editor's clipboard and language server commands; the
 # sidebar's new file and folder, rename, trash and reveal), and a
-# status bar with the last frame's time. The program draws only when an
-# event changed something, so an idle editor costs nothing.
+# status bar that shows frame time in debug builds. The event loop
+# sleeps between input, service events and caret fades.
 # A click in the sidebar opens a Preview tab. Double-click the file or
 # tab to keep it. Editing or dragging a tab also keeps it. Drag a tab
-# onto another to reorder. Cmd-\ splits the editor. Click a pane or
+# to the insertion marker to reorder. Cmd-\ splits the editor. Click a pane or
 # press Cmd-Alt-Right to focus it, then choose its file in the tab bar.
 # Ctrl-minus and Ctrl-Shift-minus jump back and forward after navigating.
 # Alt-Shift-Right expands a selection through names, arguments, calls,

@@ -30,6 +30,7 @@
 use encoding.json
 use fmt
 use hal.host
+use exec.event
 use hal.timer
 use os.clock
 use os.env
@@ -1530,6 +1531,8 @@ fn release(l: Lent) {
 // for sockets only) it waits a frame's time instead, and pump, whose reads
 // do not wait (set_nonblocking), finds whether anything came.
 pub async fn readable(raw: i32, wr: i32) {
+    // A disconnected service stays dormant in the editor's select.
+    if raw < 0 { loop { await event.pending() } }
     if wr >= 0 {
         let w = Lent { fd: host.fd_from_raw(wr) }
         let l = Lent { fd: host.fd_from_raw(raw) }
@@ -2718,7 +2721,8 @@ pub fn annotate(c: &Client, line: u32, text: &[u8], kinds: &mut [u8], suffix: &m
             a += 1
         }
     }
-    if !c.show_hints {
+    // A completion preview takes precedence over end-of-line hints.
+    if suffix.len() != 0 || !c.show_hints {
         return
     }
     for h in c.hints {

@@ -122,6 +122,9 @@ struct App {
     disk_mtime: u64,         // (to see whether something else changed it on disk)
     disk_size: u64,
     active_tab: usize,       // index of active tab in tab_items
+    shown_tab: u32,
+    strip_width: f32,
+    shown_tab_width: f32,
     next_untitled: u32,      // counter for untitled tab labels
     auto_close: bool,        // auto-close (), [], {}, "", '' pairs
     line_numbers: bool,      // show line numbers in editor gutter (opts.gutter)
@@ -203,6 +206,8 @@ struct App {
     pending_action: u8,      // ACT_* clicked in the frame, run right after
     pending_idx: usize,      // target index for pending_action
     recent: [u32; ..8],      // folder entries opened last, the last first
+    motion: Motion,
+    crumbs: [(u32, Crumb); ..32],
     hover: u32,              // what the mouse was over in the last frame
     lsp: &mut lsp.Client,    // the language server of the file (src/lsp): main's
     sticky: bool,
@@ -281,6 +286,9 @@ fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results, gr: &mut
         disk_mtime: 0,
         disk_size: 0,
         active_tab: 0,
+        shown_tab: 0,
+        strip_width: 0.0,
+        shown_tab_width: 0.0,
         next_untitled: 2,
         auto_close: true,
         line_numbers: true,
@@ -362,6 +370,8 @@ fn new_app(theme_id: u8, lc: &mut lsp.Client, res: &mut search.Results, gr: &mut
         pending_action: ACT_NONE,
         pending_idx: 0,
         recent: [],
+        motion: STILL,
+        crumbs: [],
         hover: 0,
         lsp: lc,
         sticky: true,

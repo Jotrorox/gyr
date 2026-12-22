@@ -29,7 +29,8 @@ fn digit_tab_index(key: Key) -> Option<usize> {
     }
 }
 
-// What one event does beside the GUI (gui.wait fed it that already).
+// Handle one event and return the command to run before the next event.
+// gui.wait has already fed the event to the GUI.
 fn on_event(
     w: &Window,
     h: &mut gui.Host,
@@ -43,14 +44,13 @@ fn on_event(
     st: &mut editor.State,
     st2: &mut editor.State,
     e: Event,
-) {
+) -> u32 {
     let in_term = app.panel == PANEL_TERMINAL && app.term_id != 0 && gui.focus(ui) == app.term_id && app.bar == BAR_NONE && app.popup_menu == MENU_NONE
     if !in_term {
         if let Event.KeyDown { key, mods, .. } = e {
             let code = commands.special(&app.bindings, key, mods)
             if code != 0 && (code == 161 || app.bar == BAR_NONE) {
-                run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, code)
-                return
+                return code
             }
         }
     }
@@ -62,43 +62,43 @@ fn on_event(
         }
         Event.KeyDown { key: Key.Grave, mods, .. } => {
             if mods.ctrl && !mods.cmd && !mods.alt && !commands.custom(&app.bindings, M_TERMINAL) {
-                run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_TERMINAL)
+                return M_TERMINAL
             }
         }
         Event.KeyDown { key: Key.Slash, mods, .. } => {
             if input.is_shortcut(mods) && !commands.custom(&app.bindings, M_COMMENT) {
                 let foc = gui.focus(ui)
                 if (app.ed != 0 && foc == app.ed) || (app.ed2 != 0 && foc == app.ed2) {
-                    run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_COMMENT)
+                    return M_COMMENT
                 }
             }
         }
         Event.KeyDown { key: Key.Tab, mods, .. } => {
             if !in_term && mods.ctrl && !mods.cmd && !mods.alt {
                 let cid = if mods.shift { M_PREV_TAB } else { M_NEXT_TAB }
-                if !commands.custom(&app.bindings, cid) { run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cid) }
+                if !commands.custom(&app.bindings, cid) { return cid }
             }
         }
         Event.KeyDown { key: Key.F12, mods, .. } => {
             if !in_term {
                 let cid = if mods.shift { M_REFERENCES } else { M_DEFINITION }
-                if !commands.custom(&app.bindings, cid) { run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cid) }
+                if !commands.custom(&app.bindings, cid) { return cid }
             }
         }
         Event.KeyDown { key: Key.F2, .. } => {
             if !in_term && !commands.custom(&app.bindings, M_RENAME) {
-                run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_RENAME)
+                return M_RENAME
             }
         }
         Event.KeyDown { key: Key.F4, mods, .. } => {
             if !in_term {
                 let cid = if mods.shift { M_PREV_RESULT } else { M_NEXT_RESULT }
-                if !commands.custom(&app.bindings, cid) { run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cid) }
+                if !commands.custom(&app.bindings, cid) { return cid }
             }
         }
         Event.KeyDown { key: Key.F8, .. } => {
             if !in_term && !commands.custom(&app.bindings, M_NEXT_PROBLEM) {
-                run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, M_NEXT_PROBLEM)
+                return M_NEXT_PROBLEM
             }
         }
         Event.KeyDown { key: Key.Escape, .. } => {
@@ -117,7 +117,7 @@ fn on_event(
         }
         Event.KeyDown { key: Key.Down, .. } => {
             if in_term {
-                return
+                return 0
             }
             let foc = gui.focus(ui)
             if app.panel != PANEL_NONE && foc != 0 && foc == app.ps_field && app.res.hits.len() > 0 {
@@ -133,7 +133,7 @@ fn on_event(
         }
         Event.KeyDown { key: Key.Up, .. } => {
             if in_term {
-                return
+                return 0
             }
             let foc = gui.focus(ui)
             if app.panel != PANEL_NONE && foc != 0 && foc == app.ps_field && app.res.hits.len() > 0 {
@@ -149,12 +149,12 @@ fn on_event(
         }
         Event.KeyDown { key: Key.Return, mods, .. } => {
             if in_term {
-                return
+                return 0
             }
             let foc = gui.focus(ui)
             if app.panel == PANEL_GYR && foc != 0 && foc == app.tools.query {
                 app.tools.find_next = true
-                return
+                return 0
             }
             // what was typed since the frame was declared
             if app.ps_field != 0 {
@@ -205,7 +205,7 @@ fn on_event(
                 if app.pal_results.len() > 0 && app.pal_sel < app.pal_results.len() {
                     let idx = app.pal_results[app.pal_sel] as usize
                     app.bar = BAR_NONE
-                    run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, cmd_id(idx))
+                    return cmd_id(idx)
                 }
             } else if app.bar == BAR_RECENT {
                 sync_field_text(ui, app)
@@ -299,7 +299,7 @@ fn on_event(
             }
         }
         Event.Menu(id) => {
-            run_command_id(h, ui, app, docs, nodes, names, tab_store, text, st, st2, id)
+            return id
         }
         Event.Focus(true) => {
             // back from another program, which may have changed the file or git state
@@ -322,4 +322,5 @@ fn on_event(
         }
         _ => {}
     }
+    0
 }

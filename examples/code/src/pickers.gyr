@@ -213,16 +213,12 @@ fn declare_palette_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, pal_row
                 var rs = layout.row(gap).grow_w().centered()
                 rs.h = Size.Fixed(qrow_h)
                 rs.pad = layout.pad_xy(pad, 0.0)
-                rs.radius = ui.theme.radius * 0.6
+                rs.radius = ui.theme.radius * 0.7
                 let rid = gui.open(ui, &rs)
                 if ui.tree.last_node != layout.NONE {
                     ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
                 }
-                if r == app.pal_sel {
-                    gui.with_bg(ui, row_sel_bg(app.theme_id))
-                } else if rid == app.hover {
-                    gui.with_bg(ui, row_hover_bg(app.theme_id))
-                }
+                row_fill(ui, rid, r == app.pal_sel, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
                 if symbols {
                     gui.label(ui, lsp.loc_text(app.lsp, &app.lsp.locs[idx]))
                 } else {
@@ -320,17 +316,13 @@ fn declare_recent_overlay(ui: &mut gui.Ui, h: &gui.Host, app: &mut App, prefs: &
                     var rs = layout.row(gap).grow_w().centered()
                     rs.h = Size.Fixed(qrow_h)
                     rs.pad = layout.pad_xy(pad, 0.0)
-                    rs.radius = ui.theme.radius * 0.6
+                    rs.radius = ui.theme.radius * 0.7
                     rs.clip = true
                     let rid = gui.open(ui, &rs)
                     if ui.tree.last_node != layout.NONE {
                         ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
                     }
-                    if r == app.recent_sel {
-                        gui.with_bg(ui, row_sel_bg(app.theme_id))
-                    } else if rid == app.hover {
-                        gui.with_bg(ui, row_hover_bg(app.theme_id))
-                    }
+                    row_fill(ui, rid, r == app.recent_sel, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
                     gui.label(ui, nm)
                     gui.with_font_size(ui, qfont)
                     if r == app.recent_sel {
@@ -420,16 +412,12 @@ fn declare_quick_overlay(
                     var rs = layout.row(gap).grow_w().centered()
                     rs.h = Size.Fixed(qrow_h)
                     rs.pad = layout.pad_xy(pad, 0.0)
-                    rs.radius = ui.theme.radius * 0.6
+                    rs.radius = ui.theme.radius * 0.7
                     let rid = gui.open(ui, &rs)
                     if ui.tree.last_node != layout.NONE {
                         ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
                     }
-                    if r == app.sel {
-                        gui.with_bg(ui, row_sel_bg(app.theme_id))
-                    } else if rid == app.hover {
-                        gui.with_bg(ui, row_hover_bg(app.theme_id))
-                    }
+                    row_fill(ui, rid, r == app.sel, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
                     gui.label(ui, nm)
                     gui.with_font_size(ui, qfont)
                     if r == app.sel {

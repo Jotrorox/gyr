@@ -19,6 +19,38 @@ fn code_interactions(
 ) {
     var ui = gui.new()
     var h = gui.host_of(960.0, 660.0, 1.0)
+    // A long tab keeps both ends of a UTF-8 name. Reveal the whole tab and
+    // include the new-tab button only when there is room for both.
+    var label: [u8; 128] = [0; 128]
+    let n = tab_label(&docs.tabs.items[0], "/project/123456789012é_long_filename_文.gyr", &mut label)
+    assert(eq_bytes(&label[0..n], "123456789012é…_文.gyr"))
+    assert(tab_scroll_delta(320.0, 40.0, 100.0, 0.0) == 0.0)
+    assert(tab_scroll_delta(320.0, -50.0, 100.0, 0.0) == -50.0)
+    assert(tab_scroll_delta(320.0, 310.0, 100.0, 27.0) == 117.0)
+    assert(tab_scroll_delta(120.0, 310.0, 100.0, 27.0) == 290.0)
+    assert(tab_scroll_delta(80.0, 310.0, 100.0, 0.0) == 310.0)
+
+    // Background redraws leave the deadline alone. Typing restarts it.
+    var caret = STILL
+    blink_step(&mut caret, 100, true, true)
+    let deadline = caret.blink_at
+    blink_step(&mut caret, deadline - 1, true, false)
+    assert(!caret.dim && caret.blink_at == deadline)
+    blink_step(&mut caret, deadline, true, false)
+    assert(caret.dim)
+    blink_step(&mut caret, deadline + 1, true, true)
+    assert(!caret.dim && caret.blink_at > deadline)
+    blink_step(&mut caret, deadline + 2, false, false)
+    assert(caret.blink_at == 0)
+
+    assert(tab_destination(0, 3) == 2 && tab_destination(2, 0) == 0)
+    assert(tab_destination(1, 1) == 1 && tab_destination(1, 2) == 1)
+    assert(eq_bytes(completion_tail("pri", "println"), "ntln"))
+    assert(eq_bytes(completion_tail("é", "étoile"), "toile"))
+    assert(completion_tail("pl", "println").len() == 0)
+    assert(completion_tail("a", "a\nb").len() == 0)
+    assert(completion_tail("ready", "ready").len() == 0)
+
     docs.tabs.items[0].preview = true
     app.pending_action = ACT_PIN
     app.pending_idx = 0

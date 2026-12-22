@@ -6,6 +6,7 @@
 // `readable(rd)` alongside window events and calls `pump` whenever bytes arrive.
 use fmt
 use hal.host
+use exec.event
 use hal.timer
 use os.sys
 use os.wake
@@ -349,6 +350,8 @@ fn release(l: Lent) {
 }
 
 pub async fn readable(raw: i32) {
+    // A disconnected service stays dormant in the editor's select.
+    if raw < 0 { loop { await event.pending() } }
     let l = Lent { fd: host.fd_from_raw(raw) }
     let r = await wake.ready(&l.fd, wake.Interest.Read)
     release(l)

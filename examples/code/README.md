@@ -21,8 +21,13 @@ or put `gyr` on your `PATH`. C-family files use clangd.
   **Cmd-Shift-P** opens the command palette directly.
 - **Cmd-Alt-O** opens a folder. **Cmd-Shift-O** now lists document symbols.
   **Ctrl-minus** goes back and **Ctrl-Shift-minus** goes forward.
-- Click a file in the tree to preview it. Double-click, edit or drag its tab
-  to keep it. Drag tabs to reorder them.
+- Click a file in the tree to preview it in an italic tab. Double-click,
+  edit or drag its tab to keep it. The insertion line shows where it will land.
+- In the Gyr breadcrumb, click a folder to start Quick Open with its path,
+  the filename to list document symbols when connected, or a declaration to
+  jump to its source. **Ctrl-minus** returns to the previous position.
+- At a line end, the selected completion previews the remaining text when
+  it matches what you typed. Tab or Return accepts it. Escape dismisses it.
 - **Cmd-\\** splits the editor. Click a pane or use **Cmd-Alt-Right** to focus
   it, then choose its file in the tab bar.
 - **Alt-Shift-Right** expands the selection and **Alt-Shift-Left** shrinks it.

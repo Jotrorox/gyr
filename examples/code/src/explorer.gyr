@@ -3,11 +3,12 @@ use os.clock
 use os.dir
 use os.file
 use gui
-use gui.{Size, editor, layout, theme}
+use gui.{Size, editor, layout}
 use files
 use files.Node
 use git
 use tabs
+use syntax
 
 // ---- the folder & quick open --------------------------------------------------------
 
@@ -376,26 +377,25 @@ fn declare_sidebar(
     let scale = h.scale
     let gap = ui.theme.gap
     let pad = ui.theme.pad
-    let muted = status_fg(app.theme_id)
     var side_s = layout.col(0.0).grow()
     side_s.bg = sidebar_bg(app.theme_id)
     side_s.clip = true
     let side = gui.open(ui, &side_s)
 
     var hdr_s = layout.row(gap).grow_w().centered()
-    hdr_s.pad = layout.pad_xy(pad * 1.25, (6.0 * scale).round())
+    hdr_s.h = Size.Fixed(header_height(scale))
+    hdr_s.pad = layout.pad_xy(pad * 2.0, 0.0)
+    hdr_s.clip = true
     let hdr = gui.open(ui, &hdr_s)
     gui.label(ui, base_name(&app.root[0..app.root.len()]))
-    gui.with_font_size(ui, (11.5 * scale).round())
-    gui.with_fg(ui, muted)
+    gui.with_font_size(ui, (13.0 * scale).round())
     gui.end_of(ui, hdr)
-    gui.separator(ui)
 
     var sc_s = layout.col(0.0).grow()
-    sc_s.pad = layout.pad_xy(0.0, (4.0 * scale).round())
+    sc_s.pad = [pad, 0.0, pad * 0.5, 0.0]
     let side_sc = gui.scroll(ui, &sc_s)
-    let row_h = (22.0 * scale).round()
-    let side_font = (12.5 * scale).round()
+    let row_h = (23.0 * scale).round()
+    let side_font = (13.0 * scale).round()
     let indent = (12.0 * scale).round()
     let view_h = if app.side_view_h > 0.0 { app.side_view_h } else { h.height }
     if app.reveal && app.cur != NO_NODE && (app.cur as usize) < nodes.len() {
@@ -426,12 +426,13 @@ fn declare_sidebar(
         if is_dir {
             var rs = layout.row(0.0).grow_w().centered()
             rs.h = Size.Fixed(row_h)
-            rs.pad = [pad + depth * indent, 0.0, pad * 0.5, 0.0]
+            rs.pad = [pad * 0.5 + depth * indent, 0.0, pad * 0.5, 0.0]
             let rbox = gui.open(ui, &rs)
             let tid = layout.next_id(&ui.tree, layout.Kind.TreeNode, nm)
             gui.set_open(ui, tid, nodes[ni].open)
             let (tn_id, _) = gui.tree_node(ui, nm)
             gui.with_size(ui, Size.Grow(1.0), Size.Fixed(row_h))
+            gui.with_radius(ui, ui.theme.radius)
             gui.with_font_size(ui, side_font)
             if let Some(gc) = gcol {
                 gui.with_fg(ui, gc)
@@ -441,23 +442,18 @@ fn declare_sidebar(
         } else {
             var rs = layout.row(0.0).grow_w().centered()
             rs.h = Size.Fixed(row_h)
-            rs.pad = [pad + depth * indent + ui.theme.check + ui.theme.pad * 0.5, 0.0, pad * 0.75, 0.0]
-            rs.radius = ui.theme.radius * 0.6
+            rs.pad = [pad * 0.75 + depth * indent, 0.0, pad * 0.75, 0.0]
+            rs.radius = ui.theme.radius
             let rbox = gui.open(ui, &rs)
             if ui.tree.last_node != layout.NONE {
                 ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
             }
-            if is_cur {
-                gui.with_bg(ui, row_sel_bg(app.theme_id))
-            } else if rbox == app.hover {
-                gui.with_bg(ui, row_hover_bg(app.theme_id))
-            }
+            row_fill(ui, rbox, is_cur, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
+            file_icon(ui, nm, syntax.lang_of(nm), app.theme_id)
             gui.label(ui, nm)
             gui.with_font_size(ui, side_font)
             if let Some(gc) = gcol {
                 gui.with_fg(ui, gc)
-            } else if is_cur {
-                gui.with_fg(ui, theme.accent(&ui.theme))
             }
             let bg_txt = git.badge(gst)
             if bg_txt.len() > 0 {

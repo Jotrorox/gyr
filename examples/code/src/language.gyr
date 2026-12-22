@@ -118,31 +118,103 @@ fn declare_signature(ui: &mut gui.Ui, h: &gui.Host, app: &App) {
     }
 }
 
-fn declare_breadcrumbs(ui: &mut gui.Ui, app: &App, text: &[u8], st: &editor.State) {
-    if !app.sticky || app.lang != syntax.GYR || app.path.len() == 0 {
-        return
+enum Crumb {
+    Folder(usize),
+    File,
+    Parked,
+    Symbol(usize),
+}
+
+fn crumb(ui: &mut gui.Ui, items: &mut [(u32, Crumb); ..32], label: &[u8], fg: Color, hover: u32, action: Crumb) {
+    gui.label(ui, label)
+    gui.with_font_size(ui, (12.0 * ui.tree.scale).round())
+    let id = gui.last(ui)
+    if id != 0 && items.len() < 32 {
+        ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
+        let _ = items.push((id, action))
     }
-    let path = &app.path[0..app.path.len()]
-    let display_path = rel_of(&app.root[0..app.root.len()], path).unwrap_or(base_name(path))
-    let outer = syntax.declaration(text, st.top as usize)
-    let current = syntax.declaration(text, st.caret)
-    let header = if current.len() > 0 { current } else { outer }
-    let row = gui.open(ui, &layout.row(ui.theme.gap).grow_w().centered())
-    gui.with_bg(ui, tab_bar_bg(app.theme_id))
-    gui.label(ui, display_path)
-    gui.with_font_size(ui, ui.theme.font_size * 0.87)
-    gui.with_fg(ui, theme.dim(&ui.theme))
-    if header.len() > 0 {
+    gui.with_fg(ui, if id == hover { theme.accent(&ui.theme) } else { fg })
+}
+
+fn declare_breadcrumbs(ui: &mut gui.Ui, items: &mut [(u32, Crumb); ..32], app: &App, path: &[u8], active: bool, text: &[u8], st: &editor.State) {
+    let separate = app.split_view && app.active_tab != app.other_tab
+    let sticky = active && app.sticky && app.lang == syntax.GYR && path.len() > 0
+    if !sticky && !separate { return }
+    let display = if sticky {
+        rel_of(&app.root[0..app.root.len()], path).unwrap_or(base_name(path))
+    } else if path.len() > 0 {
+        base_name(path)
+    } else {
+        "Untitled"
+    }
+    let (oa, ob) = if sticky { syntax.declaration_range(text, st.top as usize) } else { (0, 0) }
+    let (ca, cb) = if sticky { syntax.declaration_range(text, st.caret) } else { (0, 0) }
+    let (a, b) = if cb > ca { (ca, cb) } else { (oa, ob) }
+    let muted = status_fg(app.theme_id)
+    let row = pane_header(ui)
+    var start: usize = 0
+    for i in 0..display.len() {
+        if display[i] == b'/' && items.len() < 27 {
+            crumb(ui, items, &display[start..i], muted, app.hover, Crumb.Folder(i + 1))
+            gui.label(ui, "›")
+            gui.with_fg(ui, muted)
+            start = i + 1
+        }
+    }
+    let fg = if separate && active { theme.text(&ui.theme) } else { muted }
+    crumb(ui, items, &display[start..display.len()], fg, app.hover, if active { Crumb.File } else { Crumb.Parked })
+    if b > a {
         gui.label(ui, "›")
-        gui.label(ui, header)
-        gui.with_font_size(ui, ui.theme.font_size * 0.87)
+        gui.with_fg(ui, muted)
+        crumb(ui, items, &text[a..b], theme.text(&ui.theme), app.hover, Crumb.Symbol(a))
     }
     gui.end_of(ui, row)
-    if outer.len() > 0 && !eq_bytes(outer, header) && st.top > 0 {
-        gui.label(ui, outer)
-        gui.with_font_size(ui, ui.theme.font_size * 0.87)
-        gui.with_fg(ui, theme.dim(&ui.theme))
+    if ob > oa && oa != a && st.top > 0 {
+        let pinned = pane_header(ui)
+        crumb(ui, items, &text[oa..ob], muted, app.hover, Crumb.Symbol(oa))
+        gui.end_of(ui, pinned)
     }
+}
+
+fn crumb_answers(ui: &mut gui.Ui, app: &mut App, docs: &mut Docs, text: &[u8], st: &mut editor.State, st2: &mut editor.State) -> bool {
+    for i in 0..app.crumbs.len() {
+        let (id, action) = app.crumbs[i]
+        if ui.hovered == id { ui.cursor = gui.Cursor.Pointer }
+        if !gui.clicked(ui, id) { continue }
+        close_popups(app)
+        match action {
+            Crumb.Folder(end) => {
+                if let Some(rel) = rel_of(&app.root, &app.path) {
+                    copy_to(&mut app.quick, &rel[0..end.min(rel.len())])
+                    app.quick_gen += 1
+                    app.sel = 0
+                    app.quick_top = 0
+                    open_bar(app, BAR_QUICK)
+                    app.select_field = false
+                }
+            }
+            Crumb.File => { app.pending_cmd = if lsp_ready(app) { 110 } else { commands.M_RECENT } }
+            Crumb.Parked => {
+                app.pending_action = ACT_SWITCH_TAB
+                app.pending_idx = app.other_tab
+            }
+            Crumb.Symbol(at) => {
+                let here = current_place(app, docs, st, st2)
+                navigation.record(&mut docs.jumps, here)
+                let second = app.split_view && app.active_pane == 1
+                let s = if second { st2 } else { st }
+                gui.editor_single(s)
+                s.caret = boundary(text, at)
+                s.anchor = s.caret
+                s.col = 0
+                s.run = editor.RUN_NONE
+                gui.editor_reveal(ui, if second { app.ed2 } else { app.ed }, text, s)
+                app.focus_editor = true
+            }
+        }
+        return true
+    }
+    false
 }
 
 // The server kept in step with the file (lsp.sync): what the program does
@@ -254,7 +326,39 @@ fn after_typing(app: &mut App, text: &[u8], caret: usize, typed: u8) {
     lsp.cancel_completion(app.lsp)
 }
 
-// The chosen completion put in place of the word it completes.
+// Preview and acceptance use the same edit range, including server edits.
+fn completion_start(app: &App, it: &lsp.Item, text: &[u8], caret: usize) -> usize {
+    var start = app.comp_start.min(caret)
+    if it.has_start {
+        let s = lsp.offset_in(text, it.start, app.lsp.utf8)
+        if s <= caret {
+            start = s
+        }
+    }
+    start
+}
+
+// Preview only a literal continuation. Replacements, fuzzy matches and
+// multiline edits still work through the list without covering real text.
+fn completion_tail(typed: &[u8], insert: &[u8]) -> &[u8] {
+    if insert.len() <= typed.len() || insert.len() > 512 || !eq_bytes(typed, &insert[0..typed.len()]) { return "" }
+    let tail = &insert[typed.len()..insert.len()]
+    for c in tail {
+        if c < 32 { return "" }
+    }
+    tail
+}
+
+fn ghost_text(app: &App, text: &[u8], st: &editor.State, suffix: &mut [u8; ..512]) {
+    if app.comp_sel >= app.comp_shown.len() || st.extras != 0 || st.anchor != st.caret { return }
+    let caret = st.caret.min(text.len())
+    if caret < text.len() && text[caret] != b'\n' { return }
+    let it = &app.lsp.items[app.comp_shown[app.comp_sel] as usize]
+    let start = completion_start(app, it, text, caret)
+    let tail = completion_tail(&text[start..caret], lsp.item_insert(app.lsp, it))
+    for c in tail { let _ = suffix.push(c) }
+}
+
 fn accept_completion(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &mut [u8; >..<], st: &mut editor.State) -> bool {
     if !app.comp_open || app.comp_sel >= app.comp_shown.len() {
         return false
@@ -263,13 +367,7 @@ fn accept_completion(ui: &mut gui.Ui, app: &mut App, ed_id: u32, text: &mut [u8;
     var ins: [u8; ..512] = []
     copy_to(&mut ins, lsp.item_insert(app.lsp, &it))
     let caret = st.caret.min(text.len())
-    var start = app.comp_start.min(caret)
-    if it.has_start {
-        let s = lsp.offset_in(text, it.start, app.lsp.utf8)
-        if s <= caret {
-            start = s
-        }
-    }
+    let start = completion_start(app, &it, text, caret)
     let _ = editor.replace(text, st, start, caret, &ins[0..ins.len()], editor.RUN_NONE)
     gui.editor_reveal(ui, ed_id, text, st)
     close_popups(app)
@@ -587,16 +685,16 @@ fn comp_move(app: &mut App, delta: i32) {
 // `rows` (item row, widget id).
 fn declare_completion(ui: &mut gui.Ui, h: &gui.Host, app: &App, rows: &mut [(usize, u32); ..10]) {
     let scale = h.scale
-    let row_h = (22.0 * scale).round()
+    let row_h = (24.0 * scale).round()
     let font = (12.5 * scale).round()
     let small = (11.5 * scale).round()
     let w = (420.0 * scale).round().min(h.width - 16.0 * scale)
     let shown = (app.comp_shown.len() - app.comp_top).min(COMP_ROWS)
     let list_h = row_h * shown as f32 + (8.0 * scale).round()
     let x = app.comp_x.min(h.width - w - 8.0 * scale).max(4.0 * scale)
-    var y = app.caret_y + app.caret_h
+    var y = app.caret_y + app.caret_h + 3.0 * scale
     if y + list_h > h.height - 24.0 * scale {
-        y = (app.caret_y - list_h).max(4.0 * scale)
+        y = (app.caret_y - list_h - 3.0 * scale).max(4.0 * scale)
     }
     var s = layout.col(0.0)
     s.w = Size.Fixed(w)
@@ -618,17 +716,13 @@ fn declare_completion(ui: &mut gui.Ui, h: &gui.Host, app: &App, rows: &mut [(usi
         var rs = layout.row((8.0 * scale).round()).grow_w().centered()
         rs.h = Size.Fixed(row_h)
         rs.pad = layout.pad_xy((6.0 * scale).round(), 0.0)
-        rs.radius = ui.theme.radius * 0.6
+        rs.radius = ui.theme.radius * 0.7
         rs.clip = true
         let rid = gui.open(ui, &rs)
         if ui.tree.last_node != layout.NONE {
             ui.tree.nodes[ui.tree.last_node as usize].flags = layout.HIT
         }
-        if r == app.comp_sel {
-            gui.with_bg(ui, row_sel_bg(app.theme_id))
-        } else if rid == app.hover {
-            gui.with_bg(ui, row_hover_bg(app.theme_id))
-        }
+        row_fill(ui, rid, r == app.comp_sel, row_hover_bg(app.theme_id), row_sel_bg(app.theme_id))
         gui.label(ui, lsp.item_label(app.lsp, it))
         gui.with_font_size(ui, font)
         if r == app.comp_sel {

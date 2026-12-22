@@ -1425,3 +1425,29 @@ fn check_code_indentation(f: &Font, text: &mut [u8; >..<]) {
     st.caret -= 1
     assert(editor.selected_identifier(text, &st).len() == 0)
 }
+
+#[test]
+fn code_wheel_eases_one_notch_and_preserves_precise_deltas() {
+    var b: [u8; >..] = []
+    testfont.ttc(&mut b)
+    let f = font.parse(&b, 0).unwrap()
+    var ui = gui.new()
+    var text: [u8; >..<] = []
+    for _ in 0..100 { text.extend("line\n") }
+    var st = gui.editor_state()
+    let id = ei_frame(&mut ui, &f, &mut text, &mut st)
+    // Programmatic focus draws the caret even before the first hover.
+    assert(gui.focused(&ui, id) && !gui.focused(&ui, 0))
+    let i = editor.node_of(&ui, id)
+    ui.tree.nodes[i].flags = ui.tree.nodes[i].flags | layout.CODE
+    ui.dt = 0.016
+    gui.feed(&mut ui, Event.MouseMove { x: 50.0, y: 50.0 })
+    gui.feed(&mut ui, Event.Scroll { dx: 0.0, dy: -1.0, precise: false })
+    ei_answer(&mut ui, id, &mut text, &mut st)
+    assert(st.scroll_y > 0.0 && st.scroll_y < 40.0)
+    for _ in 0..18 { ei_answer(&mut ui, id, &mut text, &mut st) }
+    assert((st.scroll_y - 40.0).abs() < 0.001)
+    ei_wheel(&mut ui, id, &mut text, &mut st, 50.0, 50.0, 0.0, -7.5)
+    ei_answer(&mut ui, id, &mut text, &mut st)
+    assert((st.scroll_y - 47.5).abs() < 0.001)
+}

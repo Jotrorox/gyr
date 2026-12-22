@@ -168,6 +168,12 @@ else
 	"$openssl" x509 -req -in "$tmp/leaf.csr" -CA "$tmp/ca.pem" -CAkey "$tmp/ca.key" -set_serial 2 -days 1 -sha256 \
 		-extfile "$tmp/ext" -outform DER -out "$tmp/rsa.der" 2>>"$tmp/keylog" &&
 	"$openssl" pkey -in "$tmp/rsa.key" -outform DER -out "$tmp/rsa.key.der" || bad "creating temporary RSA chain"
+	# The same leaf signed with SHA-384 and SHA-512.
+	for bits in 384 512; do
+		"$openssl" x509 -req -in "$tmp/leaf.csr" -CA "$tmp/ca.pem" -CAkey "$tmp/ca.key" -set_serial 3 -days 1 "-sha$bits" \
+			-extfile "$tmp/ext" -outform DER -out "$tmp/rsa$bits.der" 2>>"$tmp/keylog" &&
+		cp "$tmp/rsa.key.der" "$tmp/rsa$bits.key.der" || bad "creating temporary RSA/SHA-$bits chain"
+	done
 	# RSA private operations without the TLS feature. OpenSSL reads the SPKI and
 	# encrypts messages with fresh PKCS#1 v1.5 padding.
 	(cd "$here/rsa" && bounded 300 "$gyr" build --host "$native" rsa_openssl.gyr -o "$tmp/rsa_openssl") >"$tmp/rsa_openssl.log" 2>&1 &&
@@ -219,18 +225,21 @@ else
 	for run in "p256 p256 - ok -tls1_2" "p256 ecdh - ok -tls1_2" "p256 p256 - ok" "p256 ecdh - ok" \
 		"ed25519 ed25519 - ok" "leaf ca ca.pem ok" "leaf p256 - refused" \
 		"rsa rsa - ok -tls1_2 mutual" "rsa rsa - ok -tls1_3 mutual" "rsa rsa - ok -tls1_2" \
-		"rsa rsa - ok" "rsa rsa other.pem refused" "rsa rsa other.pem refused -tls1_2" "p384 p384 - ok"; do
+		"rsa rsa - ok" "rsa rsa other.pem refused" "rsa rsa other.pem refused -tls1_2" "p384 p384 - ok" \
+		"rsa384 rsa - ok" "rsa512 rsa - ok" "rsa384 rsa other.pem refused" "rsa512 rsa other.pem refused"; do
 		set -- $run
 		chain=
 		[ "$3" = - ] || chain="-cert_chain $c/$3"
 		[ "$2" != ecdh ] || chain="-groups P-256"
 		root_file=$tmp/ca.pem
-		if [ "$1" = rsa ] || [ "$1" = p384 ]; then
+		case $1 in
+		rsa* | p384)
 			[ "$1" = p384 ] && root_file=$tmp/p384.pem
 			[ "$3" = other.pem ] && root_file=$tmp/other.pem
 			c=$tmp
 			chain="-ciphersuites TLS_AES_128_GCM_SHA256 -alpn http/1.1"
-		fi
+			;;
+		esac
 		client_key=
 		client_cert=
 		if [ "${6:-}" = mutual ]; then

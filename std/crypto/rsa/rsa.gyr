@@ -151,6 +151,21 @@ fn rsa_digest_info(em: &[u8], prefix: &[u8], digest: &[u8]) -> bool {
     ct_eq(&em[sep + 1..at], prefix) && ct_eq(&em[at..em.len()], digest)
 }
 
+const SHA384_INFO: [u8; 19] = [0x30, 65, 0x30, 13, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 2, 5, 0, 4, 48]
+const SHA512_INFO: [u8; 19] = [0x30, 81, 0x30, 13, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 3, 5, 0, 4, 64]
+
+// PKCS#1 v1.5 over a finished SHA-256, SHA-384 or SHA-512 digest, told
+// apart by its length. The key is a bare RSAPublicKey.
+pub fn verify_pkcs1_digest(key: &[u8], digest: &[u8], sig: &[u8]) -> bool {
+    var em: [u8; 512] = [0; 512]
+    if !rsa_encoded(key, sig, 256, &mut em) { return false }
+    let em = &em[0..sig.len()]
+    if digest.len() == 32 { return rsa_digest_info(em, &SHA256_INFO, digest) }
+    if digest.len() == 48 { return rsa_digest_info(em, &SHA384_INFO, digest) }
+    if digest.len() == 64 { return rsa_digest_info(em, &SHA512_INFO, digest) }
+    false
+}
+
 const SHA1_INFO: [u8; 15] = [0x30, 33, 0x30, 9, 6, 5, 0x2b, 14, 3, 2, 26, 5, 0, 4, 20]
 
 // Legacy SHA1withRSA. The key is a DER RSAPublicKey or

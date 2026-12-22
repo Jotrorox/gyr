@@ -112,7 +112,7 @@ The optional `alpn` argument to `connect`, `connect_at`, `connect_p256` and `acc
 
 `tls.connect` and `tls.connect_at` offer X25519 for key exchange. For a server requiring secp256r1, such as a [PostgreSQL](../lib/postgres/README.md) server configured with `ssl_ecdh_curve = 'prime256v1'`, use `tls.connect_p256(stream, &cfg)`. It offers P-256 and applies the same certificate checks.
 
-The default is [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446) with SHA-256 and either ChaCha20-Poly1305 or AES-128-GCM. Both ends can sign with Ed25519, P-256 or RSA-PSS/SHA-256. Verification also supports P-384/SHA-384 and RSA PKCS#1 v1.5/SHA-256 certificate signatures. RSA verification supports exponent 65537 and full-width 2048–4096-bit moduli in 32-bit increments.
+The default is [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446) with SHA-256 and either ChaCha20-Poly1305 or AES-128-GCM. Both ends can sign with Ed25519, P-256 or RSA-PSS/SHA-256. Verification also supports P-384/SHA-384 and RSA PKCS#1 v1.5 certificate signatures with SHA-256, SHA-384 or SHA-512. RSA verification supports exponent 65537 and full-width 2048–4096-bit moduli in 32-bit increments.
 
 ### Connecting to a TLS 1.2 database
 

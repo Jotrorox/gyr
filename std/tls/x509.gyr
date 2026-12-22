@@ -4,17 +4,22 @@
 // algorithms, issuer and subject as their DER, the validity's two times
 // as written, the public key, basicConstraints' cA and subjectAltName's
 // names. Verification supports ECDSA P-256/SHA-256 and P-384/SHA-384,
-// Ed25519 and RSA/SHA-256. Unsupported algorithms map to ALG_OTHER.
+// Ed25519 and RSA PKCS#1 v1.5 with SHA-256, SHA-384 or SHA-512.
+// Unsupported algorithms map to ALG_OTHER.
 
 use std.time
 use std.encoding.der.same
-use std.crypto.rsa.{RSA_KEY, rsa_params}
+use std.crypto.rsa.{RSA_KEY, rsa_params, verify_pkcs1_digest}
 
 pub const ALG_P384: u8 = 4
 const OID_P384: [u8; 5] = [0x2b, 0x81, 0x04, 0, 0x22]
 const OID_ECDSA_SHA384: [u8; 8] = [0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 3]
 pub const ALG_RSA: u8 = 3
 const RSA_SHA256: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 11]
+pub const ALG_RSA_SHA384: u8 = 5  // as signature; the key that made it is ALG_RSA
+pub const ALG_RSA_SHA512: u8 = 6
+const RSA_SHA384: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 12]
+const RSA_SHA512: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 13]
 
 pub const ALG_OTHER: u8 = 0
 pub const ALG_P256: u8 = 1        // id-ecPublicKey on prime256v1; ecdsa-with-SHA256
@@ -75,6 +80,10 @@ fn sig_algorithm(d: &[u8], at: usize, end: usize) -> Option<(u8, usize)> {
         alg = ALG_ED25519
     } else if same(d, &oid, &RSA_SHA256) && rsa_params(d, oid.end, a.end) {
         alg = ALG_RSA
+    } else if same(d, &oid, &RSA_SHA384) && rsa_params(d, oid.end, a.end) {
+        alg = ALG_RSA_SHA384
+    } else if same(d, &oid, &RSA_SHA512) && rsa_params(d, oid.end, a.end) {
+        alg = ALG_RSA_SHA512
     }
     Some((alg, a.end))
 }
@@ -297,6 +306,12 @@ pub fn x509_parse(der: &[u8]) -> Option<Cert> {
 
 // Whether cert's signature verifies under an issuer's key of kind alg.
 pub fn x509_signed_by(cert: &Cert, alg: u8, key: &[u8]) -> bool {
+    if alg == ALG_RSA && cert.sig_alg == ALG_RSA_SHA384 {
+        return verify_pkcs1_digest(key, &sha384_of(cert.tbs), cert.sig)
+    }
+    if alg == ALG_RSA && cert.sig_alg == ALG_RSA_SHA512 {
+        return verify_pkcs1_digest(key, &sha512_of(cert.tbs), cert.sig)
+    }
     if cert.sig_alg != alg {
         return false
     }

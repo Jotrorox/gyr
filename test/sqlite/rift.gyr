@@ -1,0 +1,127 @@
+// gyr: check --host windows-x86_64
+// The harness runs in a temporary directory, then verifies both databases
+// against the SQLite CLI if installed.
+use sqlite
+use sqlite.{Value, Kind}
+use encoding.hex
+use fmt
+use os.stdio
+use std.str
+use std.os.file
+
+fn number(db: &mut sqlite.Database, query: &[u8]) -> i64 {
+    var q = sqlite.query(db, query).unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    let n = sqlite.integer(&q, 0).unwrap()
+    sqlite.finalize(q).unwrap()
+    n
+}
+
+fn verify(db: &mut sqlite.Database) {
+    var q = sqlite.query(db, "PRAGMA integrity_check").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(str.eq(sqlite.text(&q, 0).unwrap(), "ok"))
+    assert(!sqlite.step(&mut q).unwrap())
+    sqlite.finalize(q).unwrap()
+    assert(number(db, "SELECT count(*) FROM sqlite_schema WHERE type='table'") == 39)
+    assert(number(db, "SELECT generation FROM login_generations WHERE name='lobby'") == 2)
+    assert(number(db, "SELECT last_seen FROM players WHERE name_key='alex' ORDER BY last_seen DESC LIMIT 1") == 5)
+    assert(number(db, "SELECT count(*) FROM perm_subject s JOIN perm_node n ON n.subject_id=s.id WHERE s.kind=0 AND s.last_name='ALEX' COLLATE NOCASE") == 1)
+    assert(number(db, "SELECT count(*) FROM extension_entries WHERE namespace='lobby' AND value=X'11FF'") == 1)
+    assert(number(db, "SELECT count(*) FROM bus_stream_acks WHERE stream='events' AND name='reader'") == 1)
+    assert(number(db, "SELECT sequence FROM bus_stream_records WHERE stream='events' AND sequence>=1 ORDER BY sequence LIMIT 1") == 1)
+    assert(number(db, "SELECT sum(length(entry)) FROM raft_log WHERE idx>1") == 20 * 1048576)
+    assert(number(db, "SELECT time_ms FROM cluster_applied WHERE id=1") == 2)
+}
+
+// Render the fixture's result types in SQLite CLI quote mode.
+fn report(row: &sqlite.Statement) -> Result<(), sqlite.Error> {
+    for i in 0..sqlite.column_count(row) {
+        if i > 0 { stdio.out(",") }
+        match sqlite.kind(row, i)? {
+            Kind.Null => stdio.out("NULL"),
+            Kind.Integer => fmt.print("{}", sqlite.integer(row, i)?),
+            Kind.Text => {
+                stdio.out("'")
+                for b in sqlite.text(row, i)? {
+                    if b == 39 { stdio.out("'") }
+                    stdio.out(&[b])
+                }
+                stdio.out("'")
+            }
+            Kind.Blob => {
+                var out: [u8; 128] = [0; 128]
+                let n = hex.encode(sqlite.blob(row, i)?, &mut out).unwrap()
+                fmt.print("x'{}'", &out[0..n])
+            }
+            Kind.Real => return Err(sqlite.Error.TypeMismatch),
+        }
+    }
+    stdio.out("\n")
+    Ok(())
+}
+
+fn replay(db: &mut sqlite.Database) {
+    var sql: [u8; >..] = []
+    let _ = file.read_to("rift-queries.sql", &mut sql).unwrap()
+    var lines = str.lines(&sql)
+    while let Some(line) = lines.next() {
+        if line.len() == 0 || str.starts_with(line, "--") { continue }
+        // The fixture uses semicolons only as statement delimiters.
+        var parts = str.split(line, b';')
+        while let Some(part) = parts.next() {
+            if str.trim(part).len() != 0 { sqlite.each(db, part, &[], report).unwrap() }
+        }
+    }
+}
+
+fn main() {
+    var schema: [u8; >..] = []
+    let _ = file.read_to("rift.sql", &mut schema).unwrap()
+    var db = sqlite.open("rift.db").unwrap()
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; BEGIN EXCLUSIVE").unwrap()
+    sqlite.exec(&mut db, &schema).unwrap()
+    replay(&mut db)
+    sqlite.commit(&mut db).unwrap()
+
+    // A reader must survive a busy promotion from RESERVED to EXCLUSIVE.
+    var peer = sqlite.open("rift.db").unwrap()
+    sqlite.begin(&mut peer).unwrap()
+    assert(number(&mut peer, "SELECT count(*) FROM raft_log") == 1)
+    sqlite.exec(&mut db, "BEGIN IMMEDIATE; INSERT INTO raft_log VALUES(2,X'00')").unwrap()
+    assert(sqlite.commit(&mut db).is_err())
+    assert(number(&mut peer, "SELECT count(*) FROM raft_log") == 1)
+    sqlite.commit(&mut peer).unwrap()
+    sqlite.commit(&mut db).unwrap()
+    sqlite.exec(&mut db, "DELETE FROM raft_log WHERE idx=2; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0; PRAGMA cache_size=64; BEGIN IMMEDIATE").unwrap()
+
+    // More than the Windows materialization budget in one transaction.
+    for i in 2..22 {
+        sqlite.execute(&mut db, "INSERT INTO raft_log(idx,entry) VALUES (?1,?2)", &[Value.Integer(i as i64), Value.ZeroBlob(1048576)]).unwrap()
+    }
+    sqlite.exec(&mut db, "SAVEPOINT purge; DELETE FROM raft_log WHERE idx<=4; ROLLBACK TO purge; RELEASE purge; COMMIT").unwrap()
+    var dst = sqlite.open("rift-copy.db").unwrap()
+    sqlite.exec(&mut dst, "CREATE TABLE old(n); INSERT INTO old VALUES(1)").unwrap()
+    var job = sqlite.backup_init(&mut db, &mut dst).unwrap()
+    assert(!sqlite.backup_step(&mut job, 96).unwrap())
+    // Change a page already staged, without changing the database size.
+    sqlite.exec(&mut peer, "UPDATE cluster_applied SET time_ms=2 WHERE id=1").unwrap()
+    assert(!sqlite.backup_step(&mut job, 1).unwrap())
+    assert(sqlite.backup_remaining(&job) + 1 == sqlite.backup_pagecount(&job))
+    while !sqlite.backup_step(&mut job, 512).unwrap() {}
+    sqlite.backup_finish(job)
+    // Mode changes require exclusive access. An idle peer still owns
+    // SHARED and must be able to append after the failed conversion.
+    assert(sqlite.exec(&mut db, "PRAGMA journal_mode=DELETE").is_err())
+    sqlite.exec(&mut peer, "UPDATE cluster_applied SET time_ms=3 WHERE id=1").unwrap()
+    assert(number(&mut db, "SELECT time_ms FROM cluster_applied WHERE id=1") == 3)
+    sqlite.exec(&mut peer, "UPDATE cluster_applied SET time_ms=2 WHERE id=1").unwrap()
+    sqlite.close(peer).unwrap()
+    verify(&mut dst)
+    sqlite.close(dst).unwrap()
+    sqlite.exec(&mut db, "PRAGMA journal_mode=DELETE").unwrap()
+    sqlite.close(db).unwrap()
+    var reopened = sqlite.open("rift.db").unwrap()
+    verify(&mut reopened)
+    sqlite.close(reopened).unwrap()
+}

@@ -55,6 +55,10 @@ fn shared_windows_db(name: &[u8], shm: &[u8], log: &[u8]) {
     sqlite.close(db).unwrap()
     empty_index(shm)
     file.write_all(log, "").unwrap()
+    // A native client retains a shared lock on the main file while
+    // using the WAL. One byte suffices to prevent an exclusive lock.
+    let main_file = file.open_with(name, sys.O_RDWR, 0).unwrap()
+    peer_slot(&main_file, 0x40000002, false, true)
     let peer = file.open_with(shm, sys.O_RDWR, 0).unwrap()
     peer_slot(&peer, 128, false, true)
     let view = sys.map(file.fd(&peer), 32768, false).unwrap()
@@ -88,6 +92,8 @@ fn shared_windows_db(name: &[u8], shm: &[u8], log: &[u8]) {
     sqlite.close(writer).unwrap()
     sys.unmap(view, 32768).unwrap()
     file.close(peer).unwrap()
+    peer_slot(&main_file, 0x40000002, false, false)
+    file.close(main_file).unwrap()
     // Stale mapping after the final DMS owner exited.
     var reopened = sqlite.open(name).unwrap()
     assert(position(&mut reopened) == 3)

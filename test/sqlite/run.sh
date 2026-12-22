@@ -171,17 +171,40 @@ SQL
     cmp original.db external.db
 fi
 
-# A fresh WAL created by Gyr has all the changes since the empty main
-# database. A stock SQLite reader must be able to recover it independently.
 driver=$tmp/interop
+workload=$tmp/rift
 case $(uname -s) in
     MINGW*|MSYS*|CYGWIN*)
         driver=$driver.exe
+        workload=$workload.exe
         "$gyr" build --host windows-x86_64 --locked "$root/test/sqlite/winwal.gyr" -o "$tmp/winwal.exe"
         "$tmp/winwal.exe"
         ;;
 esac
 "$gyr" build --host native --locked "$root/test/sqlite/interop.gyr" -o "$driver"
+echo "checking the Rift schemas, a 20 MiB transaction and an online backup"
+"$gyr" build --host native --locked "$root/test/sqlite/rift.gyr" -o "$workload"
+cp "$root/test/sqlite/rift.sql" "$root/test/sqlite/rift-queries.sql" .
+"$workload" >results
+# IS DISTINCT FROM in the permissions queries needs SQLite 3.39+.
+if command -v sqlite3 >/dev/null 2>&1 && sqlite3 :memory: "SELECT 1 IS DISTINCT FROM 2" >/dev/null 2>&1; then
+    {
+        echo 'PRAGMA foreign_keys=ON; BEGIN EXCLUSIVE;'
+        cat rift.sql rift-queries.sql
+        echo 'COMMIT;'
+    } | sqlite3 -batch -bail -quote :memory: >reference
+    tr -d '\r' <reference >normalized
+    diff -u normalized results
+    for database in rift.db rift-copy.db; do
+        sqlite3 -batch -bail "$database" "PRAGMA integrity_check; PRAGMA foreign_key_check;
+            SELECT count(*) FROM sqlite_schema WHERE type='table';
+            SELECT count(*),sum(length(entry)) FROM raft_log;
+            SELECT time_ms FROM cluster_applied WHERE id=1;" >observed
+        printf '%s\n' ok 39 '21|20971522' 2 >expected
+        tr -d '\r' <observed >normalized
+        diff -u expected normalized
+    done
+fi
 echo "checking that unknown PRAGMAs leave the database unchanged"
 "$driver" ignored.db "PRAGMA application_id=4321; CREATE TABLE t(k)" "SELECT 1" >/dev/null
 cp ignored.db saved.db

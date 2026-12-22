@@ -7,8 +7,8 @@ use os.sys
 use std.bytes
 
 const SYNC_DIRECTORY: bool = false
-// Long-lived rollback leases require POSIX in-place lock conversion.
-// Windows rollback writers instead lock the whole lock-byte page at commit.
+// The image engine locks the entire lock-byte page at commit. The
+// pager converts locks explicitly under PENDING on this platform.
 const RANGE_LEASES: bool = false
 
 fn lock_position(offset: u64) -> Overlapped {
@@ -104,8 +104,8 @@ fn range_busy(fd: &Fd, offset: u64, len: u64) -> Result<bool, Errno> {
     Ok(false)
 }
 
-// The pager converts byte-range locks in place, which LockFileEx cannot
-// do. Windows keeps the whole-image engine and its documented limits.
-const PAGED: bool = false
+// VirtualAlloc commits anonymous mappings. Keep the pager's five page
+// maps, flag bytes and undo records to about 33 MiB per open file.
+const MAX_PAGES: usize = 1 << 20
 const ROW_CAPACITY: usize = 32768
 const PAYLOAD_CAPACITY: usize = 16 * 1024 * 1024

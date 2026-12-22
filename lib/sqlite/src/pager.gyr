@@ -11,7 +11,6 @@ use os.file
 use os.sys
 use os.clock
 
-const MAX_PAGES: usize = 1 << 24
 const CACHE_BYTES: usize = 8 * 1024 * 1024
 const MIN_FRAMES: usize = 64
 const MAX_FRAMES: usize = 1 << 20
@@ -38,7 +37,7 @@ struct Pager {
     saved: usize, epoch: u32, undo: usize, nundo: usize, images: usize,
     marks: [Mark; MAX_MARKS], nmark: usize,
     // Locks and the snapshot.
-    reading: bool, writing: bool, reserved: bool, wal: bool,
+    reading: bool, writing: bool, reserved: bool, exclusive: bool, wal: bool,
     fresh: bool, private_log: bool, log_size: u64,
     read_slot: usize, use_log: bool,
     logged: usize, mapped: usize,

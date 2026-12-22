@@ -27,7 +27,7 @@ thread. For slow operations, use a worker with its own connection.
 | Area | Implemented | Selected gaps |
 |---|---|---|
 | Schema | Rowid and `WITHOUT ROWID` tables, `STRICT`, `AUTOINCREMENT`, composite primary and unique keys, virtual and stored generated columns, partial and expression indexes, views, `CREATE TABLE AS`, `ALTER TABLE` add, drop and rename | Some schema migrations |
-| Databases | Paged storage on Linux and macOS, `ATTACH`, `DETACH`, temporary tables, views and triggers, cross-schema joins and writes, multi-file rollback journals, file URIs, shared cache, snapshots and incremental backups | Custom VFS, paged storage on Windows |
+| Databases | Paged storage on Linux, macOS and Windows, `ATTACH`, `DETACH`, temporary tables, views and triggers, cross-schema joins and writes, multi-file rollback journals, file URIs, shared cache, snapshots and incremental backups | Custom VFS |
 | Virtual tables | Spatial indexes, FTS5 with Unicode61, ASCII, Porter and trigram tokenizers, application-defined scans, writable snapshots and transaction callbacks | Custom query planning, advanced FTS5 configurations and geometry callbacks |
 | Writes | `INSERT` from values or a query, `UPDATE` with optional `FROM`, tuple assignments, `DELETE`, `RETURNING`, conflict actions, multi-clause UPSERT, recursive `BEFORE` and `AFTER` row triggers, `INSTEAD OF` triggers on views | Some combinations of correlated subqueries, triggers and conflict actions |
 | Constraints | Defaults, multiple `CHECK` constraints, `NOT NULL`, uniqueness, schema conflict policies, deferred and composite foreign keys with update and delete actions | Some combinations of triggers and conflict policies, enforcement on databases with existing violations |
@@ -357,7 +357,7 @@ full filter, ordering and limit. See the [scan examples](virtual/tests/module_pl
 
 ## Resource limits
 
-On Linux and macOS, ordinary files use a [page cache](src/pager.gyr).
+On Linux, macOS and Windows, ordinary files use a [page cache](src/pager.gyr).
 Reads fetch B-tree pages on demand. A write updates the affected pages
 of a table and its indexes. Dirty pages evicted from the cache and large
 savepoint logs spill to temporary files beside the database. Batch related
@@ -371,14 +371,16 @@ index may need every matching row before applying the limit. Joins, some
 subqueries, and writes with triggers or `UPDATE FROM` can materialize whole
 tables. These operations can return `Error.TooLarge` even on a paged file.
 
-Windows, in-memory databases, immutable files, shared caches, auto-vacuum
+In-memory databases, immutable files, shared caches, auto-vacuum
 files and databases with virtual tables use the image engine. Attaching
 databases, creating temporary or virtual tables and registering modules
 can also switch a connection to this engine. Switching requires the
 database to fit in memory and can fail in an active transaction. Image
 writes clone the current store and rebuild its trees. Connections and
 statements reserve separate memory mappings. On Linux and macOS these
-reservations consume physical memory as pages are touched.
+reservations consume physical memory as pages are touched. Windows commits
+the mappings up front, so the Windows pager limits the number of pages
+to keep its page maps and undo records near 33 MiB per database.
 
 | Resource | Current limit |
 |---|---|
@@ -389,7 +391,7 @@ reservations consume physical memory as pages are touched.
 | Explicit indexes and sources per join | 64 each |
 | Materialized rows, result rows and intermediate join pairs | 131,072 each on Linux and macOS, 32,768 each on Windows |
 | Payload storage per store and per statement, including temporary values | 128 MiB on Linux and macOS, 16 MiB on Windows |
-| Paged file | 16,777,216 pages (64 GiB at 4 KiB per page), subject to free space |
+| Paged file | 16,777,216 pages on Linux and macOS, 1,048,576 on Windows (64 GiB and 4 GiB respectively at 4 KiB per page) |
 | Image file and serialized snapshot | 128 MiB, subject to the in-memory limits |
 | SQL tokens and parameter slots | 65,536 tokens and 32,766 slots per statement |
 | Grouping, partitioning and sorting | 16 terms each |
@@ -584,7 +586,7 @@ use `begin`, `commit`, `rollback` and `autocommit`. Both `transaction` and
 Deferred transactions pin a snapshot on first access and acquire the writer
 lock on first write. A WAL reader can report a stale snapshot if it tries to
 write after another connection commits. Immediate and exclusive transactions
-acquire the writer lock at begin. In rollback mode on macOS and Linux,
+acquire the writer lock at begin. On paged rollback databases,
 exclusive mode also locks out readers. A busy commit leaves the transaction
 open for retry or rollback.
 Use `SAVEPOINT`, `ROLLBACK TO` and `RELEASE` for nested work. Set
@@ -641,6 +643,15 @@ The [live WAL tests](../../test/sqlite/live.sh) cover overlapping readers
 and writers, multi-block indexes, checkpoint contention, truncation and
 restart on Linux, macOS and Windows. A [Windows peer test](../../test/sqlite/winwal.gyr)
 also runs without the CLI.
+
+The [Rift workload](../../test/sqlite/rift.gyr) combines 39 application,
+cluster, extension and Raft tables in a temporary database. It replays
+[192 SQL requests](../../test/sqlite/rift-queries.sql) with sample values
+and compares their rows against the SQLite CLI when version 3.39 or later
+is installed. The test retries a busy commit, writes 20 MiB in a single
+WAL transaction and changes the source from a second connection during
+an incremental backup. It verifies the copy and the reopened source.
+The fixtures run independently of the Rust application.
 
 The [interchange tests](../../test/sqlite/run.sh) also edit and reopen a
 150,000-row indexed stream with over 128 MiB of payloads on Linux and

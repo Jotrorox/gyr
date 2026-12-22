@@ -32,13 +32,21 @@ fn begin_write(p: &mut Pager, ms: i32, fresh: bool) -> Result<(), Error> {
 }
 
 fn lock_writer(p: &mut Pager, ms: i32, fresh: bool) -> Result<(), Error> {
-    if !p.wal { return raw_lock(p.main, RESERVED_BYTE, 1, true, ms) }
+    // Locking mode EXCLUSIVE retains the previous write lock. In
+    // particular, LockFileEx does not allow acquiring it a second time.
+    if p.reserved { return Ok(()) }
+    if !p.wal {
+        raw_lock(p.main, RESERVED_BYTE, 1, true, ms)?
+        p.reserved = true
+        return Ok(())
+    }
     if p.private_log { return Err(read_only_error()) }
     raw_lock(p.shm, SHM_WRITE, 1, true, ms)?
     if let Err(e) = writer_snapshot(p, ms, fresh) {
         raw_unlock(p.shm, SHM_WRITE, 1)
         return Err(e)
     }
+    p.reserved = true
     Ok(())
 }
 
@@ -94,9 +102,10 @@ fn publish_header(p: &Pager, h: &mut WalHeader) -> Result<(), Error> {
 
 fn unlock_writer(p: &mut Pager) {
     if p.hold { p.writing = false; return }
-    if p.wal { raw_unlock(p.shm, SHM_WRITE, 1) } else {
-        let _ = raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, false, 0)
-        raw_unlock(p.main, PENDING_BYTE, 2)
+    if p.exclusive { release_exclusive(p, true) }
+    if p.reserved {
+        if p.wal { raw_unlock(p.shm, SHM_WRITE, 1) } else { raw_unlock(p.main, RESERVED_BYTE, 1) }
+        p.reserved = false
     }
     p.writing = false
 }
@@ -134,13 +143,38 @@ fn commit_write(p: &mut Pager, ms: i32) -> Result<(), Error> {
 
 // ---- rollback journal ----------------------------------------------------
 
-fn lock_exclusive(p: &mut Pager, ms: i32) -> Result<(), Error> {
-    raw_lock(p.main, PENDING_BYTE, 1, true, ms)?
+// PENDING prevents new readers during a lock conversion. On Windows
+// LockFileEx needs an explicit unlock of the exact old range first.
+// Retain PENDING until SHARED is restored, even on a busy commit.
+fn promote_shared(p: &Pager, ms: i32) -> Result<(), Error> {
+    if !RANGE_LEASES { raw_unlock(p.main, SHARED_FIRST, SHARED_SIZE) }
     if let Err(e) = raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, true, ms) {
-        raw_unlock(p.main, PENDING_BYTE, 1)
+        if !RANGE_LEASES { raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, false, 0)? }
         return Err(e)
     }
     Ok(())
+}
+
+fn demote_exclusive(p: &Pager) {
+    if !RANGE_LEASES { raw_unlock(p.main, SHARED_FIRST, SHARED_SIZE) }
+    let _ = raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, false, 0)
+}
+
+fn lock_exclusive(p: &mut Pager, ms: i32) -> Result<(), Error> {
+    if p.exclusive { return Ok(()) }
+    raw_lock(p.main, PENDING_BYTE, 1, true, ms)?
+    if let Err(e) = promote_shared(p, ms) {
+        raw_unlock(p.main, PENDING_BYTE, 1)
+        return Err(e)
+    }
+    p.exclusive = true
+    Ok(())
+}
+
+fn release_exclusive(p: &mut Pager, keep_read: bool) {
+    if keep_read { demote_exclusive(p) } else { raw_unlock(p.main, SHARED_FIRST, SHARED_SIZE) }
+    raw_unlock(p.main, PENDING_BYTE, 1)
+    p.exclusive = false
 }
 
 // Complete and sync the journal under a temporary name. A journal that
@@ -330,7 +364,7 @@ fn checkpoint_log(p: &mut Pager, mode: u8, ms: i32) -> Result<CheckResult, Error
     raw_unlock(p.shm, SHM_CHECKPOINT, 1)
     var r = result?
     if mode != CHECK_PASSIVE && !writer { r.busy = true }
-    if r.done == r.frames && !r.busy { drop_log(p) }
+    if r.done == r.frames && !r.busy && !p.exclusive { drop_log(p) }
     Ok(r)
 }
 
@@ -408,7 +442,7 @@ fn backfill(p: &mut Pager, h: &WalHeader, safe: usize) -> Result<(), Error> {
 // Remove a log that is copied completely, unless another connection has
 // the database open.
 fn drop_log(p: &mut Pager) {
-    if p.hold || raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, true, 0).is_err() { return }
+    if p.hold || lock_exclusive(p, 0).is_err() { return }
     let h = match shm_header(p) { Ok(v) => v, Err(_) => EMPTY_WAL_HEADER }
     var name: [u8; ..PATH_BYTES] = []
     side_name(p, "-wal", &mut name)
@@ -422,24 +456,31 @@ fn drop_log(p: &mut Pager) {
         p.valid = false
         p.checked = 0
         if let Ok(st) = file.stamp(&p.path[0..p.len]) { p.left = st.mtime }
-        raw_unlock(p.main, SHARED_FIRST, SHARED_SIZE)
+        release_exclusive(p, false)
         return
     }
-    let _ = raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, false, 0)
+    release_exclusive(p, true)
 }
 
 // Leave WAL mode. Requires that no other connection has the database open.
 fn retire_log(p: &mut Pager, ms: i32) -> Result<(), Error> {
+    // Keep EXCLUSIVE across the checkpoint and mode change. Releasing it
+    // in between lets another writer append frames we would then discard.
+    if !p.wal { begin_read(p, ms)?; end_read(p) }
+    if !p.wal { return Ok(()) }
+    lock_exclusive(p, ms)?
+    let result = finish_log(p, ms)
+    if result.is_err() && p.exclusive { release_exclusive(p, true) }
+    result
+}
+
+fn finish_log(p: &mut Pager, ms: i32) -> Result<(), Error> {
     let r = checkpoint_log(p, CHECK_TRUNCATE, ms)?
     if r.busy { return Err(locked_error()) }
-    if !p.wal { begin_read(p, ms)?; end_read(p) }
-    raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, true, ms)?
+    let size = raw_size(p.main)?
     var name: [u8; ..PATH_BYTES] = []
     side_name(p, "-wal", &mut name)
-    if file.remove(&name).is_err() {
-        let _ = raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, false, 0)
-        return Err(io_failure())
-    }
+    if file.remove(&name).is_err() { return Err(io_failure()) }
     side_name(p, "-shm", &mut name)
     let _ = file.remove(&name)
     raw_close(&mut p.shm)
@@ -447,11 +488,16 @@ fn retire_log(p: &mut Pager, ms: i32) -> Result<(), Error> {
     p.wal = false
     p.use_log = false
     drop_cache(p)
-    p.file_size = raw_size(p.main)?
-    p.pages = (p.file_size / p.size as u64) as usize
+    p.file_size = size
+    p.pages = (size / p.size as u64) as usize
     p.valid = true
     p.reading = true
-    if let Err(e) = begin_write(p, ms, false) { end_read(p); p.valid = false; return Err(e) }
+    if let Err(e) = begin_write(p, ms, false) {
+        release_exclusive(p, false)
+        p.reading = false
+        p.valid = false
+        return Err(e)
+    }
     let result = write_mode(p, 1, ms)
     end_read(p)
     result

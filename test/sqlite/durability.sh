@@ -95,7 +95,7 @@ fn fail_sync() -> bool {
 GYR
 # Select the implementation whose writes are instrumented. The ordinary
 # interop binary always uses the default engine for independent recovery.
-sed 's/if !PAGED ||/if !page_faults() || !PAGED ||/' "$root/lib/sqlite/src/page_open.gyr" >faults/src/page_open.gyr
+awk '{print} /^fn open_paged\(/ {print "    if !page_faults() { return Ok(false) }"}' "$root/lib/sqlite/src/page_open.gyr" >faults/src/page_open.gyr
 awk '
 /save_originals\(p, &name\)\?/ { print; print "    interrupt_at(\"pages-journal\")"; next }
 /raw_write\(p.main, d,/ { print; print "        interrupt_at(\"pages-first\")"; next }

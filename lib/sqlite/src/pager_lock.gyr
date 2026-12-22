@@ -201,13 +201,13 @@ fn hot_journal(p: &mut Pager, ms: i32) -> Result<(), Error> {
     if !is_hot(p, &name)? { return Ok(()) }
     if p.readonly { return Err(locked_error()) }
     raw_lock(p.main, PENDING_BYTE, 2, true, ms)?
-    var result = raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, true, ms)
+    var result = promote_shared(p, ms)
     if result.is_ok() {
         // Another connection may have finished the recovery meanwhile.
         if let Ok(Some(st)) = sidecar(&name) { if st.size > 0 { result = replay_journal(p, &name) } }
         p.valid = false
         drop_cache(p)
-        let _ = raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, false, 0)
+        demote_exclusive(p)
     }
     raw_unlock(p.main, PENDING_BYTE, 2)
     result
@@ -382,6 +382,9 @@ fn attach_log(p: &mut Pager, ms: i32) -> Result<(), Error> {
         if !raw_busy(p.shm, SHM_DMS, 1)? && raw_lock(p.shm, SHM_DMS, 1, true, 0).is_ok() {
             raw_truncate(p.shm, 0)?
             raw_truncate(p.shm, SHM_BLOCK as u64)?
+            // POSIX converts DMS in place. On Windows a shared lock on
+            // top of our exclusive lock would keep other clients out.
+            if !RANGE_LEASES { raw_unlock(p.shm, SHM_DMS, 1) }
         }
         match raw_lock(p.shm, SHM_DMS, 1, false, 0) {
             Ok(_) => return Ok(()),
@@ -399,14 +402,15 @@ fn close_log(p: &mut Pager) {
     p.valid = false
     // The last client removes the index. The log itself stays: a later
     // connection recovers from it, and it may hold unsynced checkpoints.
-    if !p.readonly && p.shm >= 0 && raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, true, 0).is_ok() {
+    let last = !p.readonly && p.shm >= 0 && lock_exclusive(p, 0).is_ok()
+    if last {
         var name: [u8; ..PATH_BYTES] = []
         side_name(p, "-shm", &mut name)
         let _ = file.remove(&name)
     }
     raw_close(&mut p.shm)
     raw_close(&mut p.log)
-    raw_unlock(p.main, SHARED_FIRST, SHARED_SIZE)
+    if last { release_exclusive(p, false) } else { raw_unlock(p.main, SHARED_FIRST, SHARED_SIZE) }
 }
 
 fn reset_log_map(p: &mut Pager) -> Result<(), Error> {
@@ -641,10 +645,14 @@ fn begin_private_read(p: &mut Pager) -> Result<(), Error> {
         var list: [u32; >..<] = []
         let h = scan_log(p, &mut list)?
         reset_log_map(p)?
-        for i in 0..list.len() { page_table(p, p.logged)[list[i] as usize] = (i + 1) as u32 }
+        for i in 0..list.len() {
+            if list[i] as usize > MAX_PAGES { return Err(Error.TooLarge) }
+            page_table(p, p.logged)[list[i] as usize] = (i + 1) as u32
+        }
         p.head = h
         p.log_size = size
         p.pages = if h.pages != 0 { h.pages } else { (raw_size(p.main)? / p.size as u64) as usize }
+        if p.pages > MAX_PAGES { return Err(Error.TooLarge) }
     }
     p.use_log = p.head.frames != 0
     p.read_slot = NO_SLOT
@@ -681,7 +689,9 @@ fn index_frames(p: &Pager, first: usize, pages: &[u32]) -> Result<(), Error> {
             for i in (skip + prior) * 4..16384 { block[i] = 0 }
             whole = true
         }
-        if n > 64 { whole = true }
+        // The Windows mapped writer publishes aligned 32-bit words.
+        // Include both halves of each 16-bit hash bucket pair.
+        if n > 64 || !RANGE_LEASES { whole = true }
         for i in 0..n {
             let page = pages[done + i]
             bytes.set_u32le(&mut block, (skip + prior + i) * 4, page)

@@ -71,6 +71,31 @@ static void test_large_alloc(void)
 	arena_free(&a);
 }
 
+/* Memory is zero whether it is fresh, was written before a reset, or
+ * straddles the two. */
+static void test_zero_after_reset(void)
+{
+	arena a = {0};
+	arena_init(&a, 1024);
+
+	memset(arena_alloc(&a, 96), 0xaa, 96);
+	arena_reset(&a);
+	static const size_t sizes[] = {32, 200, 300};   /* written, both, fresh */
+	for (int round = 0; round < 3; round++) {
+		for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) {
+			unsigned char *p = arena_alloc(&a, sizes[i]);
+			size_t set = 0;
+			for (size_t k = 0; k < sizes[i]; k++)
+				set += p[k] != 0;
+			CHECK(set == 0);
+			memset(p, 0xaa, sizes[i]);
+		}
+		CHECK(arena_chunks(&a) == 1);
+		arena_reset(&a);
+	}
+	arena_free(&a);
+}
+
 /* reset keeps the chunks and reuses them without allocating new ones. */
 static void test_reset_reuse(void)
 {
@@ -108,6 +133,7 @@ int main(void)
 	test_growth_across_chunks();
 	test_chunk_boundary();
 	test_large_alloc();
+	test_zero_after_reset();
 	test_reset_reuse();
 	test_default_and_strndup();
 	return CHECK_DONE();

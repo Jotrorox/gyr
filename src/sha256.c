@@ -26,36 +26,56 @@ static uint32_t rotr(uint32_t x, int n)
 	return (x >> n) | (x << (32 - n));
 }
 
-/* One block (§6.2.2): the message schedule, then 64 rounds. */
+static uint32_t be32(const uint8_t *p)
+{
+	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+/* One round (§6.2.2, step 3). The caller renames a..h instead of moving
+ * them. Ch and Maj are the standard's, with an operation fewer each. */
+#define ROUND(a, b, c, d, e, f, g, h, t, wt)                                         \
+	do {                                                                         \
+		uint32_t t1 = (h) + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) +       \
+			      ((g) ^ ((e) & ((f) ^ (g)))) + K[t] + (wt);             \
+		(d) += t1;                                                           \
+		(h) = t1 + (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) +                \
+		      (((a) & (b)) | ((c) & ((a) | (b))));                           \
+	} while (0)
+
+#define ROUNDS8(t, W)                                          \
+	do {                                                   \
+		ROUND(a, b, c, d, e, f, g, hh, (t) + 0, W((t) + 0)); \
+		ROUND(hh, a, b, c, d, e, f, g, (t) + 1, W((t) + 1)); \
+		ROUND(g, hh, a, b, c, d, e, f, (t) + 2, W((t) + 2)); \
+		ROUND(f, g, hh, a, b, c, d, e, (t) + 3, W((t) + 3)); \
+		ROUND(e, f, g, hh, a, b, c, d, (t) + 4, W((t) + 4)); \
+		ROUND(d, e, f, g, hh, a, b, c, (t) + 5, W((t) + 5)); \
+		ROUND(c, d, e, f, g, hh, a, b, (t) + 6, W((t) + 6)); \
+		ROUND(b, c, d, e, f, g, hh, a, (t) + 7, W((t) + 7)); \
+	} while (0)
+
+/* The message schedule (step 1) in its last 16 words. */
+static inline uint32_t sched(uint32_t w[16], int t)
+{
+	uint32_t w15 = w[(t + 1) & 15], w2 = w[(t + 14) & 15];
+	return w[t & 15] += (rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >> 10)) + w[(t + 9) & 15] +
+			    (rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >> 3));
+}
+
+/* One block (§6.2.2): the message schedule and 64 rounds. */
 void sha256_compress(uint32_t h[8], const uint8_t *p)
 {
-	uint32_t w[64];
-	for (int t = 0; t < 16; t++)
-		w[t] = (uint32_t)p[4 * t] << 24 | (uint32_t)p[4 * t + 1] << 16 |
-		       (uint32_t)p[4 * t + 2] << 8 | p[4 * t + 3];
-	for (int t = 16; t < 64; t++) {
-		uint32_t s0 = rotr(w[t - 15], 7) ^ rotr(w[t - 15], 18) ^ (w[t - 15] >> 3);
-		uint32_t s1 = rotr(w[t - 2], 17) ^ rotr(w[t - 2], 19) ^ (w[t - 2] >> 10);
-		w[t] = s1 + w[t - 7] + s0 + w[t - 16];
-	}
+	uint32_t w[16];
 	uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
 	uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
-	for (int t = 0; t < 64; t++) {
-		uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-		uint32_t ch = (e & f) ^ (~e & g);
-		uint32_t t1 = hh + S1 + ch + K[t] + w[t];
-		uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-		uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-		uint32_t t2 = S0 + maj;
-		hh = g;
-		g = f;
-		f = e;
-		e = d + t1;
-		d = c;
-		c = b;
-		b = a;
-		a = t1 + t2;
-	}
+#define LOADED(t) (w[t] = be32(p + 4 * (t)))
+#define SCHED(t) sched(w, t)
+	ROUNDS8(0, LOADED);
+	ROUNDS8(8, LOADED);
+	for (int t = 16; t < 64; t += 8)
+		ROUNDS8(t, SCHED);
+#undef LOADED
+#undef SCHED
 	h[0] += a;
 	h[1] += b;
 	h[2] += c;

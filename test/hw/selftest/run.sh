@@ -16,7 +16,7 @@
 #     tests.txt says; a table that expects hang and fail to pass: each
 #     read as what it did (back after: stopped after check 2, check 3
 #     failed); a test that does not come back, and the one after it named
-#     as not run; a tolerance no time meets (FAIL: took), a test that
+#     as not run; incorrect expected times (FAIL: took), a test that
 #     stops on purpose without -f, an unknown test, no drive.
 #
 # usage: test/hw/selftest/run.sh GYR ROOT
@@ -130,11 +130,13 @@ grep -q "^hang      FAIL: no reboot within " "$tmp/out" &&
 	grep -q "^selftest: 0 passed, 1 failed, stopped at a test that did not come back$" "$tmp/out" ||
 	{ no "the test not reached is not named:"; cat "$tmp/out"; }
 
-# 3. A tolerance no time meets: a FAIL line, the run goes on, exit 1.
-if GYR=$gyr sh "$st" --dry-run -t 0.0001 pio lang >"$tmp/out" 2>&1; then
-	no "a tolerance of 0.1 ms passed"
+# 3. Expect 3 s instead of 2. Both durations must come from the simulated
+# reboot, to the millisecond, even if the host starts polling late.
+sed 's/^pio  *2 /pio         3 /; s/^lang  *2 /lang        3 /' "$dir/tests.txt" >"$tmp/table3"
+if GYR=$gyr GYR_SELFTEST_TABLE=$tmp/table3 sh "$st" --dry-run -t 0.0001 pio lang >"$tmp/out" 2>&1; then
+	no "incorrect reboot times passed"
 fi
-[ "$(grep -c "^[a-z]* *FAIL: took [0-9.]* s, expected 0.4 ± 2e-05 s$" "$tmp/out")" -eq 2 ] &&
+[ "$(grep -c "^[a-z]* *FAIL: took 0[.]400 s, expected 0[.]6 ± 2e-05 s$" "$tmp/out")" -eq 2 ] &&
 	grep -q "^selftest: 0 passed, 2 failed$" "$tmp/out" || { no "no FAIL: took for pio and lang:"; cat "$tmp/out"; }
 
 # 4. The refusals.

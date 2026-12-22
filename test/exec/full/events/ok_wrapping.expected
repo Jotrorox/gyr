@@ -1,0 +1,7 @@
+task main: 1 instance
+task waiter: 1 instance, spawned at ok_wrapping.gyr:15:11
+  @SLOTS[1], waited for at ok_wrapping.gyr:10:5
+task waiter#2: 1 instance, spawned at ok_wrapping.gyr:16:11
+  @SLOTS[0], waited for at ok_wrapping.gyr:10:5
+3 tasks, 2 waits on events
+--- exit 0

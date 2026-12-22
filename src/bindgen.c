@@ -1573,6 +1573,11 @@ static int bindgen_module_in(struct program *p, arena *a, const char *use, const
 		uint64_t had_size;
 		size_t n;
 		rel_path(base, out.files[i], rp, sizeof rp);
+		/* a header another module of this program read is checked already */
+		char entry[1400];
+		snprintf(entry, sizeof entry, "\n[[header]]\npath = \"%s\"\n", rp);
+		if (strstr(ent.s, entry))
+			continue;
 		const char *data = read_all(a, out.files[i], &n);
 		if (!data) {
 			error_plain("use %s: cannot read %s again to hash it", use, out.files[i]);
@@ -1593,10 +1598,7 @@ static int bindgen_module_in(struct program *p, arena *a, const char *use, const
 				    had_size);
 			refused++;
 		}
-		char entry[1400];
-		snprintf(entry, sizeof entry, "\n[[header]]\npath = \"%s\"\n", rp);
-		if (!strstr(ent.s, entry))
-			sb_printf(&ent, "%ssize = %zu\nsha256 = \"%s\"\n", entry, n, sha);
+		sb_printf(&ent, "%ssize = %zu\nsha256 = \"%s\"\n", entry, n, sha);
 	}
 	if (refused)
 		return -1;

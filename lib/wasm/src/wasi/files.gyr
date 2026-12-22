@@ -102,7 +102,7 @@ fn existing(loc: &Location) -> Result<usize, i32> {
     if loc.ino == NONE { return Err(NOENT) }
     Ok(loc.ino)
 }
-fn link(c: &mut Context, loc: &Location, ino: usize) -> Result<(), i32> {
+fn link_entry(c: &mut Context, loc: &Location, ino: usize) -> Result<(), i32> {
     if loc.ino != NONE { return Err(EXIST) }
     if c.nodes[loc.parent].links == 0 { return Err(NOENT) }
     if c.entries.len() >= MAX_NODES { return Err(NOSPC) }
@@ -122,7 +122,7 @@ fn make(c: &mut Context, loc: &Location, kind: u8, data: &[u8]) -> Result<usize,
     c.nodes.push(node(kind, c.now))
     c.nodes[i].links = 0
     append(c, i, data)?
-    link(c, loc, i)?
+    link_entry(c, loc, i)?
     Ok(i)
 }
 fn unlink(c: &mut Context, loc: &Location) {
@@ -212,7 +212,7 @@ fn two_paths(c: &mut Context, id: u32, a: &[usize; 9], m: &[u8]) -> Result<(), i
     let dir = c.nodes[i].kind == DIR
     if !rename {
         if dir { return Err(DENIED) }
-        return link(c, &dst, i)
+        return link_entry(c, &dst, i)
     }
     if src.entry == NONE || dst.name.len() == 0 { return Err(INVAL) }
     if i == dst.ino { return Ok(()) }

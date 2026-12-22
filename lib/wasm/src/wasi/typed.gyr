@@ -1,0 +1,325 @@
+// Typed access to canonical values. A Value reads an image of a finished
+// call or of an import's arguments. A Writer builds the next image. Both
+// follow the component's types, so no offset is ever the caller's to work
+// out, and every mismatch is an error rather than a trap.
+use wasm
+use str
+use str.utf8
+
+pub struct Value { app: &App, data: &[u8], ty: usize, at: usize }
+// A place in the value a Writer builds. It starts as zero, false, "", an
+// empty list, or the first case.
+pub struct Slot { ty: usize, at: usize }
+pub struct Writer { data: &mut [u8; >..<], app: &App, target: Link, call: bool }
+
+pub enum Kind { Bool, Unsigned, Signed, Float, Char, Text, List, Record, Tuple, Variant, Enum, Option, Result, Flags, None }
+fn shape_kind(g: &Graph, ty: usize) -> Kind {
+    if ty == NONE { return Kind.None }
+    match g.shapes[ty].tag {
+        0x7f => Kind.Bool,
+        0x7d | 0x7b | 0x79 | 0x77 => Kind.Unsigned,
+        0x7e | 0x7c | 0x7a | 0x78 => Kind.Signed,
+        0x76 | 0x75 => Kind.Float,
+        0x74 => Kind.Char,
+        0x73 => Kind.Text,
+        0x70 | 0x67 => Kind.List,
+        0x72 => Kind.Record,
+        0x6f | 0x40 | 0x43 => Kind.Tuple,
+        0x71 => Kind.Variant,
+        0x6d => Kind.Enum,
+        0x6b => Kind.Option,
+        0x6a => Kind.Result,
+        0x6e => Kind.Flags,
+        _ => Kind.None,
+    }
+}
+pub fn kind(v: &Value) -> Kind { shape_kind(&v.app.graph, v.ty) }
+
+// ---- Navigation shared by both directions ----
+
+fn shape_at(g: &Graph, s: Slot) -> Result<Shape, wasm.Error> {
+    if s.ty >= g.shapes.len() { return Err(wasm.Error.Signature) }
+    Ok(g.shapes[s.ty])
+}
+fn fixed(g: &Graph, s: Slot, k: usize) -> Result<Slot, wasm.Error> {
+    let shape = shape_at(g, s)?
+    if shape.tag == 0x67 {
+        let item = g.parts[shape.start]
+        if k >= shape.result { return Err(wasm.Error.Bounds) }
+        return Ok(Slot { ty: item, at: s.at + k * g.layouts[item].size })
+    }
+    if shape.tag != 0x72 && shape.tag != 0x6f && shape.tag != 0x40 && shape.tag != 0x43 { return Err(wasm.Error.Signature) }
+    if k >= shape.end - shape.start { return Err(wasm.Error.Bounds) }
+    var at = s.at
+    for j in shape.start..shape.start + k + 1 {
+        let l = g.layouts[g.parts[j]]
+        at = aligned(at, l.align)
+        if j < shape.start + k { at += l.size }
+    }
+    Ok(Slot { ty: g.parts[shape.start + k], at: at })
+}
+fn element(g: &Graph, data: &[u8], s: Slot, k: usize) -> Result<Slot, wasm.Error> {
+    let shape = shape_at(g, s)?
+    if shape.tag != 0x70 { return fixed(g, s, k) }
+    p2_check(data, s.at, 8)?
+    if k >= get(data, s.at + 4, 4) { return Err(wasm.Error.Bounds) }
+    let item = g.parts[shape.start]
+    Ok(Slot { ty: item, at: get(data, s.at, 4) + k * g.layouts[item].size })
+}
+fn labelled(g: &Graph, s: Shape, name: &[u8]) -> Result<usize, wasm.Error> {
+    if s.tag == 0x6b || s.tag == 0x6a {
+        let names = if s.tag == 0x6b { ["none", "some"] } else { ["ok", "err"] }
+        for i, n in names { if str.eq(n, name) { return Ok(i) } }
+        return Err(wasm.Error.Signature)
+    }
+    for i, label in &g.labels[s.start..s.end] { if str.eq(part(g.bytes, label), name) { return Ok(i) } }
+    Err(wasm.Error.Signature)
+}
+fn member_of(g: &Graph, s: Slot, name: &[u8]) -> Result<Slot, wasm.Error> {
+    let shape = shape_at(g, s)?
+    if shape.tag != 0x72 && shape.tag != 0x40 && shape.tag != 0x43 { return Err(wasm.Error.Signature) }
+    fixed(g, s, labelled(g, shape, name)?)
+}
+fn choice(tag: u8) -> bool { variant(tag) || tag == 0x6d }
+fn active(g: &Graph, data: &[u8], s: Slot) -> Result<usize, wasm.Error> {
+    let shape = shape_at(g, s)?
+    if !choice(shape.tag) { return Err(wasm.Error.Signature) }
+    let width = discriminant(shape.end - shape.start)
+    p2_check(data, s.at, width)?
+    let k = get(data, s.at, width)
+    if k >= shape.end - shape.start { return Err(wasm.Error.Invalid) }
+    Ok(k)
+}
+fn length(g: &Graph, data: &[u8], s: Slot) -> Result<usize, wasm.Error> {
+    let shape = shape_at(g, s)?
+    match shape.tag {
+        0x70 | 0x73 => { p2_check(data, s.at, 8)?; Ok(get(data, s.at + 4, 4)) }
+        0x67 => Ok(shape.result),
+        0x72 | 0x6f | 0x40 | 0x43 => Ok(shape.end - shape.start),
+        _ => Err(wasm.Error.Signature),
+    }
+}
+
+// ---- Reading ----
+
+fn value(a: &App, data: &[u8], ty: usize) -> Value { Value { app: a, data: data, ty: ty, at: 0 } }
+fn slot_of(v: Value) -> Slot { Slot { ty: v.ty, at: v.at } }
+// The arguments of the import the last step stopped at. Take one with
+// item(args, 0) or field(args, "name").
+pub fn args(i: &Instance, a: &App) -> Result<Value, wasm.Error> {
+    if i.run.host == NONE { return Err(wasm.Error.State) }
+    Ok(value(a, &i.image.data, waiting(&i.run, &a.graph).ty))
+}
+// The result of the last finished call.
+pub fn returned(i: &Instance, a: &App) -> Result<Value, wasm.Error> {
+    if i.state != READY || i.target.ty >= a.graph.shapes.len() { return Err(wasm.Error.State) }
+    let ty = a.graph.shapes[i.target.ty].result
+    if ty == NONE { return Err(wasm.Error.Signature) }
+    Ok(value(a, &i.image.data, ty))
+}
+pub fn field(v: Value, name: &[u8]) -> Result<Value, wasm.Error> {
+    let s = member_of(&v.app.graph, slot_of(v), name)?
+    Ok(Value { ty: s.ty, at: s.at, ..v })
+}
+// Element k of a list, a tuple or the arguments, or field k of a record.
+pub fn item(v: Value, k: usize) -> Result<Value, wasm.Error> {
+    let s = element(&v.app.graph, v.data, slot_of(v), k)?
+    Ok(Value { ty: s.ty, at: s.at, ..v })
+}
+// The name of field k of a record, of an argument or of a flag.
+pub fn label(v: Value, k: usize) -> Result<&[u8], wasm.Error> {
+    let g = &v.app.graph
+    let s = shape_at(g, slot_of(v))?
+    if s.tag != 0x72 && s.tag != 0x40 && s.tag != 0x43 && s.tag != 0x6e { return Err(wasm.Error.Signature) }
+    if k >= s.end - s.start { return Err(wasm.Error.Bounds) }
+    Ok(part(g.bytes, g.labels[s.start + k]))
+}
+pub fn count(v: Value) -> Result<usize, wasm.Error> { length(&v.app.graph, v.data, slot_of(v)) }
+// The case of a variant, an enum, an option ("none", "some") or a result
+// ("ok", "err").
+pub fn case(v: Value) -> Result<&[u8], wasm.Error> {
+    let g = &v.app.graph
+    let k = active(g, v.data, slot_of(v))?
+    let s = g.shapes[v.ty]
+    if s.tag == 0x6b { return Ok(if k == 0 { "none" } else { "some" }) }
+    if s.tag == 0x6a { return Ok(if k == 0 { "ok" } else { "err" }) }
+    Ok(part(g.bytes, g.labels[s.start + k]))
+}
+// What the case carries, or nothing.
+pub fn payload(v: Value) -> Result<Option<Value>, wasm.Error> {
+    let g = &v.app.graph
+    let k = active(g, v.data, slot_of(v))?
+    let s = g.shapes[v.ty]
+    if s.tag == 0x6d || g.parts[s.start + k] == NONE { return Ok(None) }
+    Ok(Some(Value { ty: g.parts[s.start + k], at: v.at + g.layouts[v.ty].offset, ..v }))
+}
+fn scalar(g: &Graph, data: &[u8], s: Slot, first: u8, last: u8) -> Result<usize, wasm.Error> {
+    let tag = shape_at(g, s)?.tag
+    if tag < first || tag > last { return Err(wasm.Error.Signature) }
+    let size = g.layouts[s.ty].size
+    p2_check(data, s.at, size)?
+    Ok(get(data, s.at, size))
+}
+pub fn boolean(v: Value) -> Result<bool, wasm.Error> { Ok(scalar(&v.app.graph, v.data, slot_of(v), 0x7f, 0x7f)? != 0) }
+pub fn character(v: Value) -> Result<u32, wasm.Error> { Ok(scalar(&v.app.graph, v.data, slot_of(v), 0x74, 0x74)? as u32) }
+pub fn unsigned(v: Value) -> Result<u64, wasm.Error> {
+    let n = scalar(&v.app.graph, v.data, slot_of(v), 0x77, 0x7d)?
+    if v.app.graph.shapes[v.ty].tag & 1 == 0 { return Err(wasm.Error.Signature) }
+    Ok(n as u64)
+}
+pub fn signed(v: Value) -> Result<i64, wasm.Error> {
+    let n = scalar(&v.app.graph, v.data, slot_of(v), 0x78, 0x7e)? as u64
+    if v.app.graph.shapes[v.ty].tag & 1 != 0 { return Err(wasm.Error.Signature) }
+    let unused = (64 - 8 * v.app.graph.layouts[v.ty].size) as u32
+    Ok(((n << unused) as i64) >> unused)
+}
+pub fn float(v: Value) -> Result<f64, wasm.Error> {
+    let n = scalar(&v.app.graph, v.data, slot_of(v), 0x75, 0x76)?
+    if v.app.graph.shapes[v.ty].tag == 0x76 { return Ok(wasm.as_f32(wasm.Value { kind: wasm.F32, bits: n as u64, hi: 0 }) as f64) }
+    Ok(wasm.as_f64(wasm.Value { kind: wasm.F64, bits: n as u64, hi: 0 }))
+}
+pub fn text(v: Value) -> Result<&[u8], wasm.Error> {
+    if shape_at(&v.app.graph, slot_of(v))?.tag != 0x73 { return Err(wasm.Error.Signature) }
+    span_of(v)
+}
+// A list<u8> as a whole.
+pub fn blob_bytes(v: Value) -> Result<&[u8], wasm.Error> {
+    if !byte_list(&v.app.graph, slot_of(v))? { return Err(wasm.Error.Signature) }
+    span_of(v)
+}
+fn byte_list(g: &Graph, s: Slot) -> Result<bool, wasm.Error> {
+    let shape = shape_at(g, s)?
+    Ok(shape.tag == 0x70 && g.shapes[g.parts[shape.start]].tag == 0x7d)
+}
+fn span_of(v: Value) -> Result<&[u8], wasm.Error> {
+    p2_check(v.data, v.at, 8)?
+    let at = get(v.data, v.at, 4)
+    let n = get(v.data, v.at + 4, 4)
+    p2_check(v.data, at, n)?
+    Ok(&v.data[at..at + n])
+}
+pub fn flag(v: Value, name: &[u8]) -> Result<bool, wasm.Error> {
+    let g = &v.app.graph
+    let bits = scalar(g, v.data, slot_of(v), 0x6e, 0x6e)?
+    Ok(bits >> labelled(g, g.shapes[v.ty], name)? & 1 != 0)
+}
+
+// ---- Writing ----
+
+// Keep the buffer for the writer's whole life and use one writer for all
+// calls and replies.
+pub fn writer(buffer: &mut [u8; >..<], a: &App) -> Writer { Writer { data: buffer, app: a, target: UNBOUND_LINK, call: false } }
+fn begin(w: &mut Writer, ty: usize) -> Result<Slot, wasm.Error> {
+    w.data.clear()
+    if ty != NONE {
+        let l = w.app.graph.layouts[ty]
+        _ = grow(w, l.size, l.align)?
+    }
+    Ok(Slot { ty: ty, at: 0 })
+}
+fn grow(w: &mut Writer, n: usize, align: usize) -> Result<usize, wasm.Error> {
+    let at = aligned(w.data.len(), align)
+    if n > MAX_IO || at + n > MAX_IO { return Err(wasm.Error.Limit) }
+    for _ in w.data.len()..at + n { w.data.push(0) }
+    Ok(at)
+}
+// Choose an export. The slot is the tuple of its arguments: fill in
+// at_item(w, slot, 0) or at_field(w, slot, "name"), then call.
+pub fn begin_call(w: &mut Writer, iface: &[u8], name: &[u8]) -> Result<Slot, wasm.Error> {
+    let t = session_target(w.app, iface, name)?
+    if t.owner == NONE || t.ty == NONE { return Err(wasm.Error.Unsupported) }
+    w.target = t
+    w.call = true
+    begin(w, t.ty)
+}
+// The slot is the result of the import the last step stopped at. It has no
+// parts when the import returns nothing: resume right away.
+pub fn begin_reply(w: &mut Writer, i: &Instance) -> Result<Slot, wasm.Error> {
+    if i.run.host == NONE { return Err(wasm.Error.State) }
+    w.target = waiting(&i.run, &w.app.graph)
+    w.call = false
+    begin(w, w.app.graph.shapes[w.target.ty].result)
+}
+pub fn at_field(w: &Writer, s: Slot, name: &[u8]) -> Result<Slot, wasm.Error> { member_of(&w.app.graph, s, name) }
+pub fn at_item(w: &Writer, s: Slot, k: usize) -> Result<Slot, wasm.Error> { element(&w.app.graph, w.data, s, k) }
+fn store(w: &mut Writer, s: Slot, first: u8, last: u8, v: usize) -> Result<(), wasm.Error> {
+    let size = {
+        _ = scalar(&w.app.graph, w.data, s, first, last)?
+        w.app.graph.layouts[s.ty].size
+    }
+    put(w.data, s.at, size, v)
+    Ok(())
+}
+pub fn set_bool(w: &mut Writer, s: Slot, v: bool) -> Result<(), wasm.Error> { store(w, s, 0x7f, 0x7f, v as usize) }
+pub fn set_char(w: &mut Writer, s: Slot, v: u32) -> Result<(), wasm.Error> {
+    if v > 0x10ffff || (v >= 0xd800 && v < 0xe000) { return Err(wasm.Error.Invalid) }
+    store(w, s, 0x74, 0x74, v as usize)
+}
+// Any integer type that can hold the number.
+pub fn set_unsigned(w: &mut Writer, s: Slot, v: u64) -> Result<(), wasm.Error> {
+    let shape = shape_at(&w.app.graph, s)?
+    let bits = 8 * w.app.graph.layouts[s.ty].size - (1 - (shape.tag & 1) as usize)
+    if bits < 64 && v >> bits as u32 != 0 { return Err(wasm.Error.Bounds) }
+    store(w, s, 0x77, 0x7e, v as usize)
+}
+pub fn set_signed(w: &mut Writer, s: Slot, v: i64) -> Result<(), wasm.Error> {
+    if v >= 0 { return set_unsigned(w, s, v as u64) }
+    let shape = shape_at(&w.app.graph, s)?
+    if shape.tag & 1 != 0 { return Err(wasm.Error.Bounds) }
+    let size = w.app.graph.layouts[s.ty].size
+    let unused = (64 - 8 * size) as u32
+    let bits = (v as u64) << unused
+    if (bits as i64) >> unused != v { return Err(wasm.Error.Bounds) }
+    store(w, s, 0x78, 0x7e, (bits >> unused) as usize)
+}
+pub fn set_float(w: &mut Writer, s: Slot, v: f64) -> Result<(), wasm.Error> {
+    let wide = shape_at(&w.app.graph, s)?.tag == 0x75
+    store(w, s, 0x75, 0x76, (if wide { wasm.f64_value(v) } else { wasm.f32_value(v as f32) }).bits as usize)
+}
+pub fn set_text(w: &mut Writer, s: Slot, v: &[u8]) -> Result<(), wasm.Error> {
+    if shape_at(&w.app.graph, s)?.tag != 0x73 { return Err(wasm.Error.Signature) }
+    if !utf8.valid(v) { return Err(wasm.Error.Invalid) }
+    put_bytes(w, s, v)
+}
+pub fn set_bytes(w: &mut Writer, s: Slot, v: &[u8]) -> Result<(), wasm.Error> {
+    if !byte_list(&w.app.graph, s)? { return Err(wasm.Error.Signature) }
+    put_bytes(w, s, v)
+}
+fn put_bytes(w: &mut Writer, s: Slot, v: &[u8]) -> Result<(), wasm.Error> {
+    p2_check(w.data, s.at, 8)?
+    let at = w.data.len()
+    if v.len() > MAX_IO || at + v.len() > MAX_IO { return Err(wasm.Error.Limit) }
+    w.data.extend(v)
+    put(w.data, s.at, 4, at)
+    put(w.data, s.at + 4, 4, v.len())
+    Ok(())
+}
+// Make a list of n empty elements. Fill them through at_item.
+pub fn set_list(w: &mut Writer, s: Slot, n: usize) -> Result<(), wasm.Error> {
+    let shape = shape_at(&w.app.graph, s)?
+    if shape.tag != 0x70 { return Err(wasm.Error.Signature) }
+    p2_check(w.data, s.at, 8)?
+    let l = w.app.graph.layouts[w.app.graph.parts[shape.start]]
+    if n > MAX_IO { return Err(wasm.Error.Limit) }
+    let at = grow(w, n * l.size, l.align)?
+    put(w.data, s.at, 4, at)
+    put(w.data, s.at + 4, 4, n)
+    Ok(())
+}
+// Choose a case by name and get the place of what it carries, if anything.
+pub fn set_case(w: &mut Writer, s: Slot, name: &[u8]) -> Result<Slot, wasm.Error> {
+    let shape = shape_at(&w.app.graph, s)?
+    if !choice(shape.tag) { return Err(wasm.Error.Signature) }
+    let k = labelled(&w.app.graph, shape, name)?
+    let l = w.app.graph.layouts[s.ty]
+    p2_check(w.data, s.at, l.size)?
+    for i in 0..l.size { w.data[s.at + i] = 0 }
+    put(w.data, s.at, discriminant(shape.end - shape.start), k)
+    Ok(Slot { ty: if shape.tag == 0x6d { NONE } else { w.app.graph.parts[shape.start + k] }, at: s.at + l.offset })
+}
+pub fn set_flag(w: &mut Writer, s: Slot, name: &[u8], on: bool) -> Result<(), wasm.Error> {
+    let shape = shape_at(&w.app.graph, s)?
+    let bits = scalar(&w.app.graph, w.data, s, 0x6e, 0x6e)?
+    let bit: usize = 1 << labelled(&w.app.graph, shape, name)?
+    store(w, s, 0x6e, 0x6e, if on { bits | bit } else { bits & ~bit })
+}

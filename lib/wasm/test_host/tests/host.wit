@@ -1,0 +1,28 @@
+// What the embedder in host.gyr implements. The guest was built against
+// 0.3.2 of the same line.
+package demo:host@0.3.0;
+
+/// Keys, values and a log.
+interface store {
+  enum color { red, green, blue }
+  flags access { read, write, share }
+  record thing { name: string, count: u32, color: color }
+  variant value {
+    nothing,
+    number(s64),
+    text(string),
+    things(list<thing>),
+  }
+  use types.{point as spot};
+
+  note: func(text: string);
+  get: func(key: string) -> option<value>;
+  exchange: func(value: value) -> result<value, string>;
+  mix: func(a: bool, b: char, c: f32, d: f64, e: access, f: tuple<s8, u16>) -> list<u8>;
+  far: func(at: spot) -> spot;
+  ready: func();
+}
+
+interface types {
+  record point { x: s32, y: s32 }
+}

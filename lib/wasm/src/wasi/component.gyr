@@ -85,10 +85,12 @@ struct Link {
     name: Span, iface: Span, owner: usize, encoding: u8, alloc: Span, mem: Span, post: Span, drop: bool,
     lift: usize, ty: usize, mem_owner: usize, alloc_owner: usize, post_owner: usize,
     resource: u8, resource_id: usize, scope: usize,
+    // The number the embedder gave this function, or NONE.
+    host: usize,
 }
 const UNBOUND_LINK: Link = Link { op: 0, is_async: false, wide: false, gc: false, draft: false, core_sig: NONE, core_map: NONE, callback_id: NONE, name: EMPTY, iface: EMPTY, owner: NONE, encoding: 0, alloc: EMPTY, mem: EMPTY, post: EMPTY, drop: false,
-    lift: NONE, ty: NONE, mem_owner: NONE, alloc_owner: NONE, post_owner: NONE, resource: 0, resource_id: NONE, scope: NONE }
-struct Instance { module: usize, start: usize, end: usize }
+    lift: NONE, ty: NONE, mem_owner: NONE, alloc_owner: NONE, post_owner: NONE, resource: 0, resource_id: NONE, scope: NONE, host: NONE }
+struct CoreInstance { module: usize, start: usize, end: usize }
 struct Named { name: Span, index: usize, kind: u8 }
 struct Start { before: usize, target: Link, args: usize }
 struct ResourceDef { rep: u8, scope: usize, dtor: usize, iface: Span, name: Span }
@@ -99,17 +101,19 @@ struct Member { item: Named, next: usize }
 struct Scope { parent: usize, heads: [usize; 19], inputs: usize, outputs: usize, imported: usize, started: bool, imports: usize }
 struct Mapping { group: usize, origin: usize, depth: usize, jumps: [usize; 15], index: usize, consumed: bool }
 struct Plan {
-    modules: [Span; >..], instances: [Instance; >..], fields: [Named; >..],
+    modules: [Span; >..], instances: [CoreInstance; >..], fields: [Named; >..],
     funcs: [Link; >..], memories: [Link; >..], tables: [Link; >..], globals: [Link; >..],
     lifts: [Link; >..], run: Link, proxy: bool,
     scopes: [Scope; >..], maps: [Mapping; >..], definitions: [Definition; >..], interfaces: [Interface; >..], members: [Member; >..],
     resources: [ResourceDef; >..], starts: [Start; >..], shapes: [Shape; >..], parts: [usize; >..], labels: [Span; >..],
     values: [ValueSource; >..], operands: [usize; >..],
     provisions: [Named; >..], budget: usize, bytes_left: usize,
+    // Why the last import did not link, for the embedder to print.
+    problem: [u8; ..512],
 }
 fn plan() -> Plan {
     Plan { modules: [], instances: [], fields: [], funcs: [], memories: [], tables: [], globals: [], lifts: [], run: UNBOUND_LINK, proxy: false,
-        scopes: [], maps: [], definitions: [], interfaces: [], members: [], resources: [], starts: [], shapes: [], parts: [], labels: [], values: [], operands: [], provisions: [], budget: LINK_LIMIT, bytes_left: 4 * wasm.MAX_MODULE_BYTES }
+        scopes: [], maps: [], definitions: [], interfaces: [], members: [], resources: [], starts: [], shapes: [], parts: [], labels: [], values: [], operands: [], provisions: [], budget: LINK_LIMIT, bytes_left: 4 * wasm.MAX_MODULE_BYTES, problem: [] }
 }
 const C_FUNC: u8 = 5
 const C_VALUE: u8 = 6
@@ -126,6 +130,14 @@ fn sort_kind(r: &mut Cursor) -> Result<u8, wasm.Error> {
         if k <= 3 || (k >= 16 && k <= 18) { return Ok(k) }
     } else if s >= 1 && s <= 5 { return Ok(s + 4) }
     Err(wasm.Error.Unsupported)
+}
+// Keep the first problem: later ones follow from it.
+fn blame(g: &mut Plan, a: &[u8], b: &[u8], c: &[u8], d: &[u8]) {
+    if g.problem.len() != 0 { return }
+    for s in [a, b, c, d] {
+        let room = 512 - g.problem.len()
+        g.problem.extend(&s[0..s.len().min(room)])
+    }
 }
 fn spend_graph(g: &mut Plan, n: usize) -> Result<(), wasm.Error> {
     if n > g.budget { return Err(wasm.Error.Limit) }
@@ -285,6 +297,6 @@ fn core_instance(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.
         g.fields.push(Named { name: name, index: i, kind: kind })
     }
     let id = g.instances.len()
-    g.instances.push(Instance { module: module, start: start, end: g.fields.len() })
+    g.instances.push(CoreInstance { module: module, start: start, end: g.fields.len() })
     declare(g, scope, CORE_INSTANCE, id)
 }

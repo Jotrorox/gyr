@@ -1,0 +1,135 @@
+;; A guest of the embedder's own interface next to a WASI one. Its exports
+;; mostly hand their arguments to an import and hand the answer back.
+(component
+  (type $types (instance
+    (type $p (record (field "x" s32) (field "y" s32)))
+    (export "point" (type (eq $p)))))
+  (import "demo:host/types@0.3.2" (instance $types (type $types)))
+  (alias export $types "point" (type $point))
+  (import "demo:host/store@0.3.2" (instance $store
+    (type $c (enum "red" "green" "blue"))
+    (export "color" (type $color (eq $c)))
+    (type $a (flags "read" "write" "share"))
+    (export "access" (type $access (eq $a)))
+    (type $t (record (field "name" string) (field "count" u32) (field "color" $color)))
+    (export "thing" (type $thing (eq $t)))
+    (type $v (variant (case "nothing") (case "number" s64) (case "text" string) (case "things" (list $thing))))
+    (export "value" (type $value (eq $v)))
+    (alias outer 1 $point (type $q))
+    (export "spot" (type $spot (eq $q)))
+    (export "note" (func (param "text" string)))
+    (export "get" (func (param "key" string) (result (option $value))))
+    (export "exchange" (func (param "value" $value) (result (result $value (error string)))))
+    (export "mix" (func (param "a" bool) (param "b" char) (param "c" f32) (param "d" f64) (param "e" $access) (param "f" (tuple s8 u16)) (result (list u8))))
+    (export "far" (func (param "at" $spot) (result $spot)))))
+  (import "wasi:clocks/monotonic-clock@0.2.0" (instance $clock
+    (export "now" (func (result u64)))))
+  (alias export $store "value" (type $value))
+  (alias export $store "access" (type $access))
+
+  ;; Memory and a bump allocator, there before anything calls out.
+  (core module $heap
+    (memory (export "memory") 2 4)
+    (global $top (mut i32) (i32.const 1024))
+    (global $bad (mut i32) (i32.const 0))
+    (func (export "spoil") (param i32) (global.set $bad (local.get 0)))
+    (func (export "reset") (global.set $top (i32.const 1024)))
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+      (local $at i32)
+      (if (global.get $bad) (then (return (i32.const -8))))
+      (local.set $at (i32.and (i32.add (global.get $top) (i32.const 7)) (i32.const -8)))
+      (global.set $top (i32.add (local.get $at) (local.get 3)))
+      (if (i32.gt_u (global.get $top) (i32.const 131072)) (then unreachable))
+      (local.get $at)))
+  (core instance $heap (instantiate $heap))
+  (alias core export $heap "memory" (core memory $memory))
+  (alias core export $heap "realloc" (core func $realloc))
+  (core func $note (canon lower (func $store "note") (memory $memory) (realloc $realloc)))
+  (core func $get (canon lower (func $store "get") (memory $memory) (realloc $realloc)))
+  (core func $exchange (canon lower (func $store "exchange") (memory $memory) (realloc $realloc)))
+  (core func $mix (canon lower (func $store "mix") (memory $memory) (realloc $realloc)))
+  (core func $far (canon lower (func $store "far") (memory $memory) (realloc $realloc)))
+  (core func $now (canon lower (func $clock "now")))
+
+  (core module $guest
+    (import "heap" "memory" (memory 2))
+    (import "heap" "spoil" (func $spoil (param i32)))
+    (import "heap" "reset" (func $reset))
+    (import "host" "note" (func $note (param i32 i32)))
+    (import "host" "get" (func $get (param i32 i32 i32)))
+    (import "host" "exchange" (func $exchange (param i32 i64 i32 i32)))
+    (import "host" "mix" (func $mix (param i32 i32 f32 f64 i32 i32 i32 i32)))
+    (import "host" "far" (func $far (param i32 i32 i32)))
+    (import "host" "now" (func $now (result i64)))
+    (global $calls (mut i32) (i32.const 0))
+    (data (i32.const 16) "boot")
+    (data (i32.const 24) "\ff\fe")
+    (func $boot (call $note (i32.const 16) (i32.const 4)))
+    (start $boot)
+    (func (export "done") (param i32) (call $reset))
+    ;; How often a counted export ran: state lasts between calls.
+    (func (export "calls") (result i32)
+      (global.set $calls (i32.add (global.get $calls) (i32.const 1)))
+      (global.get $calls))
+    (func (export "look") (param i32 i32) (result i32)
+      (call $get (local.get 0) (local.get 1) (i32.const 64)) (i32.const 64))
+    (func (export "swap") (param i32 i64 i32) (result i32)
+      (call $exchange (local.get 0) (local.get 1) (local.get 2) (i32.const 64)) (i32.const 64))
+    (func (export "blend") (param i32 i32 f32 f64 i32 i32 i32) (result i32)
+      (call $mix (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (local.get 5) (local.get 6) (i32.const 64)) (i32.const 64))
+    (func (export "move") (param i32 i32) (result i32)
+      (call $far (local.get 0) (local.get 1) (i32.const 64)) (i32.const 64))
+    (func (export "time") (result i64) (call $now))
+    ;; Call note n times.
+    (func (export "chat") (param i32)
+      (block $out (loop $next
+        (br_if $out (i32.eqz (local.get 0)))
+        (call $note (i32.const 16) (i32.const 4))
+        (local.set 0 (i32.sub (local.get 0) (i32.const 1)))
+        (br $next))))
+    (func (export "spin") (loop $on (br $on)))
+    ;; What a hostile guest may try.
+    (func (export "attack") (param i32)
+      (block $b5 (block $b4 (block $b3 (block $b2 (block $b1 (block $b0
+        (br_table $b0 $b1 $b2 $b3 $b4 $b5 (local.get 0)))
+        ;; 0: a string past the end of memory
+        (call $note (i32.const -16) (i32.const 64)) (return))
+        ;; 1: a string that is not UTF-8
+        (call $note (i32.const 24) (i32.const 2)) (return))
+        ;; 2: a case that does not exist
+        (call $exchange (i32.const 9) (i64.const 0) (i32.const 0) (i32.const 64)) (return))
+        ;; 3: a list with 2^32-1 elements
+        (call $exchange (i32.const 3) (i64.const 64) (i32.const -1) (i32.const 64)) (return))
+        ;; 4: a result area past the end of memory
+        (call $get (i32.const 16) (i32.const 4) (i32.const -8)) (return))
+      ;; 5: an allocator that lies about the answer's place
+      (call $spoil (i32.const 1))
+      (call $get (i32.const 16) (i32.const 4) (i32.const 64))))
+  (core instance $guest (instantiate $guest
+    (with "heap" (instance $heap))
+    (with "host" (instance
+      (export "note" (func $note)) (export "get" (func $get)) (export "exchange" (func $exchange))
+      (export "mix" (func $mix)) (export "far" (func $far)) (export "now" (func $now))))))
+  (alias core export $guest "done" (core func $done))
+
+  (func $calls (result u32) (canon lift (core func $guest "calls")))
+  (func $look (param "key" string) (result (option $value))
+    (canon lift (core func $guest "look") (memory $memory) (realloc $realloc) (post-return $done)))
+  (func $swap (param "value" $value) (result (result $value (error string)))
+    (canon lift (core func $guest "swap") (memory $memory) (realloc $realloc) (post-return $done)))
+  (func $blend (param "a" bool) (param "b" char) (param "c" f32) (param "d" f64) (param "e" $access) (param "f" (tuple s8 u16)) (result (list u8))
+    (canon lift (core func $guest "blend") (memory $memory) (realloc $realloc) (post-return $done)))
+  (func $move (param "at" $point) (result $point)
+    (canon lift (core func $guest "move") (memory $memory) (realloc $realloc) (post-return $done)))
+  (func $time (result u64) (canon lift (core func $guest "time")))
+  (func $chat (param "times" u32) (canon lift (core func $guest "chat")))
+  (func $spin (canon lift (core func $guest "spin")))
+  (func $attack (param "how" u32) (canon lift (core func $guest "attack")))
+  (instance $api
+    (export "point" (type $point))
+    (export "value" (type $value))
+    (export "access" (type $access))
+    (export "calls" (func $calls)) (export "look" (func $look)) (export "swap" (func $swap))
+    (export "blend" (func $blend)) (export "move" (func $move)) (export "time" (func $time))
+    (export "chat" (func $chat)) (export "spin" (func $spin)) (export "attack" (func $attack)))
+  (export "demo:app/hooks@0.3.0" (instance $api)))

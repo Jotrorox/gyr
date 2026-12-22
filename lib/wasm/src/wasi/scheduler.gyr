@@ -229,26 +229,99 @@ fn start_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r:
     wasm.canonical_enter(vm, boundary, f, &args, wasm.I32)
 }
 
-#[recursive(max_depth = 40)]
-fn lower_async(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, wire: usize, x: &mut Image, args: &[wasm.Value]) -> Result<wasm.Value, wasm.Error> {
-    let t = g.wires[wire].target
-    let dest = if args.len() == 0 { NONE } else { args[args.len() - 1].bits as usize }
-    if t.iface.end != 0 {
-        from_guest(c, p, vm, g, r, x, t, false, args)?
-        invoke_host_image(c, p, vm, g, r, x, Link { is_async: false, ..t }, MAX_IO)?
-        if t.gc {
-            if args.len() > 0 && g.shapes[t.ty].result != NONE { gc_write_cell(c, vm, g, r, x, t, args[args.len() - 1])? }
-        } else { into_guest(c, p, vm, g, r, x, t, true, dest)? }
-        return Ok(wasm.i32_value(2))
+// Nested guest work lives on an explicit stack of activations, never on
+// the native stack: an import of the embedder can suspend the whole graph
+// at any depth, and the same loop continues it with the answer.
+const DRIVE: u8 = 0
+const BEGIN: u8 = 1
+const CALLED: u8 = 2
+const LOWERED: u8 = 3
+const DROPPED: u8 = 4
+const CLEANED: u8 = 5
+const HOSTED: u8 = 6
+struct Activation {
+    stage: u8, job: usize, old: usize, depth: usize, boundary: wasm.Boundary,
+    wire: usize, saved: Span,
+    // The import's last argument, its subtask, or the job's own result.
+    value: wasm.Value,
+}
+fn enter_slice(r: &mut Runtime, i: usize) -> Result<(), wasm.Error> {
+    if r.nesting >= 32 || r.acts.len() == 72 { return Err(wasm.Error.Stack) }
+    r.nesting += 1
+    r.acts.push(Activation { stage: BEGIN, job: i, old: NONE, depth: 0, boundary: wasm.BOUNDARY, wire: NONE, saved: EMPTY, value: wasm.UNIT })
+    Ok(())
+}
+fn leave_slice(r: &mut Runtime, a: Activation) -> Result<(), wasm.Error> {
+    _ = r.acts.pop()
+    r.nesting -= 1
+    r.depth = a.depth
+    task_restore(r, a.old)
+}
+// Start a guest function. pump runs it, with everything it calls.
+fn drive(r: &mut Runtime, entry: Guest) -> Result<(), wasm.Error> {
+    let i = new_job(r, entry, NONE, NONE)?
+    if r.acts.len() == 72 { return Err(wasm.Error.Stack) }
+    r.acts.push(Activation { stage: DRIVE, job: i, old: NONE, depth: 0, boundary: wasm.BOUNDARY, wire: NONE, saved: EMPTY, value: wasm.UNIT })
+    enter_slice(r, i)
+}
+fn finish_drive(vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, i: usize, x: &mut Image) -> Result<(), wasm.Error> {
+    if r.jobs[i].phase != END_JOB {
+        let task = r.jobs[i].task
+        if task == NONE || r.tasks[task].state != TASK_RETURN || preemptive(r, task) {
+            let next = choose_job(vm, r, g)?
+            return enter_slice(r, next)
+        }
+        r.jobs[i].detached = true
     }
-    let entry = guest(vm, g, r, g.lifts[t.lift])?
-    let sub = subtask_new(r, t.scope)?
-    let i = new_job(r, entry, sub, wire)?
-    r.jobs[i].dest = dest
-    if args.len() > 17 { return Err(wasm.Error.Signature) }
-    for v in args { r.jobs[i].args.push(v) }
-    if !backpressured(r, entry.target.scope) {
-        run_slice(c, p, vm, g, r, i, x)?
+    let j = r.jobs[i]
+    if !j.detached { r.jobs[i].phase = FREE_JOB }
+    if j.entry.target.is_async { restore_image(r, x, j.output) }
+    r.value = j.value
+    _ = r.acts.pop()
+    Ok(())
+}
+// Run until every activation is done, or until the embedder has to answer
+// an import (true): r.host names its wire and x holds the arguments.
+fn pump(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image) -> Result<bool, wasm.Error> {
+    while r.acts.len() != 0 {
+        if r.host != NONE { return Ok(true) }
+        let a = r.acts[r.acts.len() - 1]
+        if a.stage == DRIVE { finish_drive(vm, g, r, a.job, x)? } else { run_slice(c, p, vm, g, r, x)? }
+    }
+    Ok(false)
+}
+
+fn return_area(v: wasm.Value) -> usize { if v.kind == wasm.VOID { NONE } else { v.bits as usize } }
+// The result of a lowered call, from the image, as core values.
+fn lower_result(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, t: Link, ptr: usize) -> Result<wasm.Value, wasm.Error> {
+    into_guest(c, p, vm, g, r, x, t, true, ptr)?
+    Ok(if x.flat.len() != 0 { x.flat[0] } else { wasm.UNIT })
+}
+fn lower_ready(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, t: Link, dest: wasm.Value) -> Result<wasm.Value, wasm.Error> {
+    if t.gc {
+        if dest.kind != wasm.VOID && g.shapes[t.ty].result != NONE { gc_write_cell(c, vm, g, r, x, t, dest)? }
+    } else { into_guest(c, p, vm, g, r, x, t, true, return_area(dest))? }
+    Ok(wasm.i32_value(2))
+}
+fn suspend(r: &mut Runtime, boundary: &wasm.Boundary, stage: u8, wire: usize, value: wasm.Value) {
+    let at = r.acts.len() - 1
+    r.acts[at].boundary = boundary
+    r.acts[at].stage = stage
+    r.acts[at].wire = wire
+    r.acts[at].value = value
+}
+fn answer(vm: &mut wasm.VM, r: &Runtime, x: &Image, i: usize, t: Link, boundary: &wasm.Boundary, reply: wasm.Value) -> Result<wasm.CanonicalStep, wasm.Error> {
+    if t.op == 0 || t.op == 64 || t.op == 65 { wasm.canonical_quantum(vm, i, preemptive(r, NONE), false)? }
+    if t.op == 64 || t.op == 65 { wasm.canonical_start_worker(vm) }
+    if t.gc && t.op == 0 && t.resource == 0 && !t.is_async { return wasm.canonical_reply_values(vm, boundary, &x.flat) }
+    wasm.canonical_reply(vm, boundary, reply)
+}
+// What the nested work of a stage leaves for the import that started it.
+fn nested_reply(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, a: Activation) -> Result<wasm.Value, wasm.Error> {
+    let t = g.wires[a.wire].target
+    if a.stage == DROPPED { return Ok(wasm.UNIT) }
+    if a.stage == LOWERED {
+        let sub = a.value.bits as usize
         let status = subtask_take(r, sub)?
         if status == 2 {
             wait_remove(r, t.scope, sub)?
@@ -256,38 +329,57 @@ fn lower_async(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r:
         }
         return Ok(wasm.i32_value(((sub << 4) | status) as i32))
     }
-    Ok(wasm.i32_value((sub << 4) as i32))
+    if t.is_async { return lower_ready(c, p, vm, g, r, x, t, a.value) }
+    lower_result(c, p, vm, g, r, x, t, return_area(a.value))
 }
 
-#[recursive(max_depth = 40)]
-fn run_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, i: usize, x: &mut Image) -> Result<(), wasm.Error> {
-    if r.nesting >= 32 { return Err(wasm.Error.Stack) }
-    let j = r.jobs[i]
-    if j.phase == START_JOB && j.sub != NONE && (!wait_valid(r, j.sub) || subtask_status(r, j.sub)? == 3) {
-        r.jobs[i].phase = FREE_JOB
-        return Ok(())
+// Run the topmost slice until its job ends or parks, or until it needs
+// nested work. That is left on top of the stack, with r.acts telling this
+// slice where to go on.
+fn run_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image) -> Result<(), wasm.Error> {
+    let at = r.acts.len() - 1
+    var a = r.acts[at]
+    let i = a.job
+    let t = r.jobs[i].entry.target
+    if a.stage == CLEANED {
+        restore_image(r, x, a.saved)
+        return end_slice(c, p, vm, g, r, x, a)
     }
-    let old = r.current
-    let depth = r.depth
-    r.depth = i + 1
-    r.nesting += 1
-    let t = j.entry.target
-    var boundary = wasm.BOUNDARY
-    wasm.canonical_quantum(vm, i, preemptive(r, NONE), true)?
-    var request = start_slice(c, p, vm, g, r, i, x, &mut boundary)?
+    var boundary = a.boundary
+    var request = wasm.CanonicalStep { done: false, id: 0, args: [], value: wasm.UNIT, results: [] }
+    if a.stage == BEGIN {
+        let j = r.jobs[i]
+        if j.phase == START_JOB && j.sub != NONE && (!wait_valid(r, j.sub) || subtask_status(r, j.sub)? == 3) {
+            r.jobs[i].phase = FREE_JOB
+            _ = r.acts.pop()
+            r.nesting -= 1
+            return Ok(())
+        }
+        a.old = r.current
+        a.depth = r.depth
+        r.acts[at].old = a.old
+        r.acts[at].depth = a.depth
+        r.depth = i + 1
+        wasm.canonical_quantum(vm, i, preemptive(r, NONE), true)?
+        request = start_slice(c, p, vm, g, r, i, x, &mut boundary)?
+    } else {
+        let reply = nested_reply(c, p, vm, g, r, x, a)?
+        request = answer(vm, r, x, i, g.wires[a.wire].target, &boundary, reply)?
+    }
     while !request.done {
         let id = request.id as usize
         if id == NONE {
             park_job(r, vm, i, &request, &boundary, false)?
-            break
+            return leave_slice(r, a)
         }
         if id >= g.wires.len() { return Err(wasm.Error.MissingImport) }
         let target = g.wires[id].target
         let op = target.op
+        let last = if request.args.len() == 0 { wasm.UNIT } else { request.args[request.args.len() - 1] }
         var reply = wasm.UNIT
         if op != 0 {
             configure(p, vm, g, r, target)?
-            let a = if request.args.len() > 0 { request.args[0].bits as usize } else { 0 }
+            let first = if request.args.len() > 0 { request.args[0].bits as usize } else { 0 }
             var block = false
             if op == 9 {
                 let owner = owner_job(r)?
@@ -295,11 +387,11 @@ fn run_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &
             } else if (op >= 14 && op <= 30) || op == 46 || op == 47 {
                 reply = stream_op(c, p, vm, g, r, id, &request.args)?
                 block = !target.is_async && (op == 15 || op == 16 || op == 22 || op == 23) && (reply.bits == 0xffffffff || reply.bits == 0xffffffffffffffff)
-            } else if op == 32 && !wait_has_event(r, target.scope, a)? {
-                wait_pin(r, target.scope, a, true)?
+            } else if op == 32 && !wait_has_event(r, target.scope, first)? {
+                wait_pin(r, target.scope, first, true)?
                 block = true
             } else if (op == 32 || op == 33) && target.gc {
-                let triple = gc_wait(r, target, a)?
+                let triple = gc_wait(r, target, first)?
                 request = wasm.canonical_reply_values(vm, &boundary, &triple)?
                 continue
             } else if op >= 67 && op <= 69 {
@@ -313,10 +405,30 @@ fn run_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &
             }
             if block {
                 park_job(r, vm, i, &request, &boundary, op == 41 || op == 42 || op == 44)?
-                break
+                return leave_slice(r, a)
             }
+        } else if target.host != NONE {
+            // The embedder answers. Its arguments leave guest memory first.
+            from_guest(c, p, vm, g, r, x, target, false, &request.args)?
+            suspend(r, &boundary, HOSTED, id, last)
+            r.host = id
+            return Ok(())
+        } else if target.is_async && target.iface.end != 0 {
+            from_guest(c, p, vm, g, r, x, target, false, &request.args)?
+            invoke_host_image(c, p, vm, g, r, x, Link { is_async: false, ..target }, MAX_IO)?
+            reply = lower_ready(c, p, vm, g, r, x, target, last)?
         } else if target.is_async {
-            reply = lower_async(c, p, vm, g, r, id, x, &request.args)?
+            let entry = guest(vm, g, r, g.lifts[target.lift])?
+            let sub = subtask_new(r, target.scope)?
+            let next = new_job(r, entry, sub, id)?
+            r.jobs[next].dest = return_area(last)
+            if request.args.len() > 17 { return Err(wasm.Error.Signature) }
+            for v in request.args { r.jobs[next].args.push(v) }
+            if !backpressured(r, entry.target.scope) {
+                suspend(r, &boundary, LOWERED, id, wasm.i32_value(sub as i32))
+                return enter_slice(r, next)
+            }
+            reply = wasm.i32_value((sub << 4) as i32)
         } else if target.resource != 0 && target.iface.end != 0 && target.gc {
             let h = gc_unbox(r, target.scope, target.resource_id, request.args[0])?
             let name = host_name(g.bytes, target)?
@@ -324,9 +436,7 @@ fn run_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &
         } else if target.iface.end != 0 && (target.wide || target.gc) {
             from_guest(c, p, vm, g, r, x, target, false, &request.args)?
             invoke_host_image(c, p, vm, g, r, x, target, MAX_IO)?
-            let ptr = if request.args.len() == 0 { NONE } else { request.args[request.args.len() - 1].bits as usize }
-            into_guest(c, p, vm, g, r, x, target, true, ptr)?
-            if x.flat.len() != 0 { reply = x.flat[0] }
+            reply = lower_result(c, p, vm, g, r, x, target, return_area(last))?
         } else if target.iface.end != 0 {
             configure(p, vm, g, r, target)?
             let name = host_name(g.bytes, target)?
@@ -339,72 +449,57 @@ fn run_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &
                 let f = select_func(vm, g, r, d.owner, d.name)?
                 x.flat.clear()
                 x.flat.push(v)
-                _ = drive(c, p, vm, g, r, raw_guest(f, wasm.VOID), x)?
-            } else { reply = v }
+                suspend(r, &boundary, DROPPED, id, wasm.UNIT)
+                return drive(r, raw_guest(f, wasm.VOID))
+            }
+            reply = v
         } else {
             let next = guest(vm, g, r, g.lifts[target.lift])?
             from_guest(c, p, vm, g, r, x, target, false, &request.args)?
-            _ = drive(c, p, vm, g, r, next, x)?
-            let ptr = if request.args.len() == 0 { NONE } else { request.args[request.args.len() - 1].bits as usize }
-            into_guest(c, p, vm, g, r, x, target, true, ptr)?
-            if x.flat.len() != 0 { reply = x.flat[0] }
+            suspend(r, &boundary, CALLED, id, last)
+            return drive(r, next)
         }
-        if op == 0 || op == 64 || op == 65 { wasm.canonical_quantum(vm, i, preemptive(r, NONE), false)? }
-        if op == 64 || op == 65 { wasm.canonical_start_worker(vm) }
-        if target.gc && op == 0 && target.resource == 0 && !target.is_async {
-            request = wasm.canonical_reply_values(vm, &boundary, &x.flat)?
-        } else { request = wasm.canonical_reply(vm, &boundary, reply)? }
-    }
-    if request.done {
-        let v = request.value
-        if j.thread {
-            let owner = owner_job(r)?
-            r.jobs[i].phase = FREE_JOB
-            if r.jobs[owner].phase == EXITED_JOB { exit_task(r, owner)? }
-        } else if t.callback_id != NONE && v.bits & 15 != 0 {
-            let code = (v.bits & 15) as usize
-            if code > 2 { return Err(wasm.Error.Host) }
-            let set = (v.bits >> 4) as usize
-            if code == 2 { wait_pin(r, t.scope, set, true)? }
-            r.jobs[i].phase = CALLBACK_JOB
-            r.jobs[i].a = code
-            r.jobs[i].b = set
-        } else {
-            if !t.is_async && t.ty != NONE { from_guest(c, p, vm, g, r, x, t, true, &request.results)? }
-            if t.post_owner != NONE {
-                let f = select_func(vm, g, r, t.post_owner, t.post)?
-                let saved = save_image(r, x)?
-                x.flat.clear()
-                for result in request.results { x.flat.push(result) }
-                _ = drive(c, p, vm, g, r, raw_guest(f, wasm.VOID), x)?
-                restore_image(r, x, saved)
-            }
-            if !t.is_async && j.lower != NONE { deliver(c, p, vm, g, r, i, x)? }
-            r.jobs[i].value = v
-            if !t.is_async && has_worker(r) { task_returned(r)? }
-            exit_task(r, i)?
-        }
-    }
-    r.nesting -= 1
-    r.depth = depth
-    task_restore(r, old)
-}
-
-#[recursive(max_depth = 40)]
-fn drive(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, entry: Guest, x: &mut Image) -> Result<wasm.Value, wasm.Error> {
-    let i = new_job(r, entry, NONE, NONE)?
-    run_slice(c, p, vm, g, r, i, x)?
-    while r.jobs[i].phase != END_JOB {
-        let task = r.jobs[i].task
-        if task != NONE && r.tasks[task].state == TASK_RETURN && !preemptive(r, task) {
-            r.jobs[i].detached = true
-            break
-        }
-        let next = choose_job(vm, r, g)?
-        run_slice(c, p, vm, g, r, next, x)?
+        request = answer(vm, r, x, i, target, &boundary, reply)?
     }
     let j = r.jobs[i]
-    if !j.detached { r.jobs[i].phase = FREE_JOB }
-    if entry.target.is_async { restore_image(r, x, j.output) }
-    Ok(j.value)
+    let v = request.value
+    if j.thread {
+        let owner = owner_job(r)?
+        r.jobs[i].phase = FREE_JOB
+        if r.jobs[owner].phase == EXITED_JOB { exit_task(r, owner)? }
+        return leave_slice(r, a)
+    }
+    if t.callback_id != NONE && v.bits & 15 != 0 {
+        let code = (v.bits & 15) as usize
+        if code > 2 { return Err(wasm.Error.Host) }
+        let set = (v.bits >> 4) as usize
+        if code == 2 { wait_pin(r, t.scope, set, true)? }
+        r.jobs[i].phase = CALLBACK_JOB
+        r.jobs[i].a = code
+        r.jobs[i].b = set
+        return leave_slice(r, a)
+    }
+    if !t.is_async && t.ty != NONE { from_guest(c, p, vm, g, r, x, t, true, &request.results)? }
+    r.acts[at].value = v
+    a.value = v
+    if t.post_owner != NONE {
+        let f = select_func(vm, g, r, t.post_owner, t.post)?
+        r.acts[at].saved = save_image(r, x)?
+        r.acts[at].stage = CLEANED
+        x.flat.clear()
+        for result in request.results { x.flat.push(result) }
+        return drive(r, raw_guest(f, wasm.VOID))
+    }
+    end_slice(c, p, vm, g, r, x, a)
+}
+// The job's function has returned, and its post-return function too.
+fn end_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, a: Activation) -> Result<(), wasm.Error> {
+    let i = a.job
+    let j = r.jobs[i]
+    let t = j.entry.target
+    if !t.is_async && j.lower != NONE { deliver(c, p, vm, g, r, i, x)? }
+    r.jobs[i].value = a.value
+    if !t.is_async && has_worker(r) { task_returned(r)? }
+    exit_task(r, i)?
+    leave_slice(r, a)
 }

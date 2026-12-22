@@ -14,7 +14,7 @@ const P2_DESCRIPTOR: u8 = 5
 const P2_DIRECTORY: u8 = 6
 struct P2Handle { kind: u8, fd: usize, pos: u64, flags: usize, extra: usize }
 struct Preview {
-    handles: [P2Handle; >..],
+    handles: [P2Handle; >..<],
     allocator: [u8; ..256],
     seed: [u8; 16],
     seeded: bool,

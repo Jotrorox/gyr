@@ -1,0 +1,42 @@
+--- stderr
+err_functions.gyr:17:17: error: a function value is known at compile time, so a static does not hold one; call the function by its name
+  17 | static HANDLER: fn(u32) -> u32 = inc
+     |                 ^~~~~~~~~~~~~~
+err_functions.gyr:21:25: error: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+  21 |     let ops: [Op; 2] = [inc, dbl] // error@+0: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let // error@+0: 'dbl' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+     |                         ^~~
+err_functions.gyr:21:30: error: 'dbl' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+  21 |     let ops: [Op; 2] = [inc, dbl] // error@+0: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let // error@+0: 'dbl' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+     |                              ^~~
+err_functions.gyr:26:42: error: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+  26 |     let f: Option<fn(u32) -> u32> = Some(inc) // error@+0: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+     |                                          ^~~
+err_functions.gyr:31:22: error: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+  31 |     let b = Box { v: inc } // error@+0: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+     |                      ^~~
+err_functions.gyr:37:20: error: 'inc' is a function, which is a compile-time value: it can be called, passed for a fn parameter or bound with let
+  37 |     let f = if b { inc } else { dbl } // error@+0: 'dbl' is a function, which is a compile-time value: it can be called, passed for a fn parameter or bound with let
+     |                    ^~~
+err_functions.gyr:37:33: error: 'dbl' is a function, which is a compile-time value: it can be called, passed for a fn parameter or bound with let
+  37 |     let f = if b { inc } else { dbl } // error@+0: 'dbl' is a function, which is a compile-time value: it can be called, passed for a fn parameter or bound with let
+     |                                 ^~~
+err_functions.gyr:42:29: error: a function value is known at compile time, so it cannot be filled in later; bind the function itself with let
+  42 |     var f: fn(u32) -> u32 = undefined // error@+0: a function value is known at compile time, so it cannot be filled in later; bind the function itself with let
+     |                             ^~~~~~~~~
+err_functions.gyr:43:9: error: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+  43 |     f = inc // error@+0: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+     |         ^~~
+err_functions.gyr:48:5: error: 'inc' is a function, which cannot be returned: a function value is known at compile time, and what a call returns is not
+  48 |     inc // error@+0: 'inc' is a function, which cannot be returned: a function value is known at compile time, and what a call returns is not
+     |     ^~~
+err_functions.gyr:52:13: error: T of id cannot be fn(u32) -> u32 here: no value of that type exists at run time
+  52 |     let f = id(inc) // error@+0: T of id cannot be fn(u32) -> u32 here: no value of that type exists at run time
+     |             ^~~~~~~
+err_functions.gyr:57:5: error: the constant 'OP' holds a function, which only comptime code can use
+  57 |     OP(1) // error@+0: the constant 'OP' holds a function, which only comptime code can use
+     |     ^~
+err_functions.gyr:61:13: error: a function cannot be stored in another value, so there is no value of type Option<fn(u32) -> u32> at run time
+  61 | fn taken(f: Option<fn(u32) -> u32>) -> bool { f.is_some() }
+     |             ^~~~~~~~~~~~~~~~~~~~~~
+13 errors generated.
+--- exit 1

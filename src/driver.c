@@ -26,6 +26,7 @@
 #include "ir.h"
 #include "lex.h"
 #include "calls.h"
+#include "values.h"
 #include "cores.h"
 #include "simd.h"
 #include "vectorize.h"
@@ -821,6 +822,43 @@ static int uses_part_hal(const struct program *p)
 	return 0;
 }
 
+/* An item only a part has: a register, a program block, an #[isr] of a vector
+ * rather than a host's signal. */
+static int names_part(const struct node *x)
+{
+	if (x->kind == N_REG || x->kind == N_PROGRAM)
+		return 1;
+	for (uint32_t i = 0; x->attrs && i < x->attrs->n; i++) {
+		const struct node *a = x->attrs->list[i];
+		if (a->name && !strcmp(a->name, "isr") &&
+		    !(a->n && a->list[0]->name && !strncmp(a->list[0]->name, "SIG", 3)))
+			return 1;
+	}
+	return 0;
+}
+
+/* Is this gyr check (or gyr lsp) of a program that gyr build FILE builds for
+ * the native host? Not when it prints a dump, whose layouts and manifests are
+ * those of no target, nor of a module without fn main or one that names a
+ * part's items, which wants a --target. */
+static int checks_program(const struct opts *o, const struct program *p)
+{
+	int entry = 0;
+	if (o->cmd != CMD_CHECK || o->layout || o->roots || o->comptime || o->pins || o->manifest ||
+	    o->logs || o->programs || o->shaders || o->cores || o->deps || !p->nmods)
+		return 0;
+	for (uint32_t f = 0; f < p->mods[0]->nfiles; f++) {
+		const struct node *root = p->mods[0]->files[f].root;
+		for (uint32_t k = 0; root && k < root->n; k++) {
+			const struct node *x = root->list[k];
+			if (names_part(x))
+				return 0;
+			entry |= x->kind == N_FN && x->name && x->c && !strcmp(x->name, "main");
+		}
+	}
+	return entry;
+}
+
 /* The front end, as gyr check runs it: loads the files named as the root
  * module plus every module they use (and with --target NAME the device
  * manifest hal.devices.NAME, or with --host NAME the host manifest
@@ -1152,12 +1190,13 @@ reload:;
 			target = toml_dev;
 		} else if (toml_host[0]) {
 			host = toml_host;
-		} else if (!o->fallback_target && ((o->cmd == CMD_BUILD && o->need_part) || o->emit_shaders) &&
+		} else if (!o->fallback_target && ((o->cmd == CMD_BUILD && o->need_part) || o->emit_shaders ||
+						   checks_program(o, p)) &&
 			   !has_device(p) && !has_host(p) && !uses_part_hal(p) &&
 			   host_native_name()) {
 			/* gyr build FILE that names no part or host and uses no part's
 			 * HAL: the machine gyr runs on, as gyr run FILE
-			 * (docs/toolchain.md) */
+			 * (docs/toolchain.md); gyr check FILE checks what that builds */
 			host = host_native_name();
 		} else {
 			target = o->fallback_target;
@@ -1386,6 +1425,7 @@ reload:;
 					ok = host_check(p, &ho) == 0 &&
 					     threads_check(p) == 0 &&   /* docs/threads.md §1 */
 					     simd_check(p) == 0 &&   /* docs/simd.md §8, §9 */
+					     values_check(p) == 0 &&
 					     calls_check(p) == 0 &&
 					     cabi_names(p) == 0 &&
 					     stacks_check(p) == 0;
@@ -1395,6 +1435,7 @@ reload:;
 					ok = manifest_check(p, &mo) == 0 && bench_on_part(p) == 0 &&
 					     simd_check(p) == 0 &&
 					     cores_check(p) == 0 &&
+					     values_check(p) == 0 &&
 					     calls_check(p) == 0 &&
 					     cabi_names(p) == 0 &&   /* docs/export.md §1 */
 					     cores_after(p, dump && o->cores, dout) == 0 &&
@@ -1465,8 +1506,8 @@ static void print_pins(const struct manifest *m)
 	}
 }
 
-/* gyr check: the front end, without generating code (--logs: and the log
- * table, docs/fmt.md §5). */
+/* gyr check: the front end and the lowering, without generating code
+ * (--logs: and the log table, docs/fmt.md §5). */
 int cmd_check(const struct opts *o)
 {
 	if (o->ninputs == 0) {
@@ -1476,6 +1517,7 @@ int cmd_check(const struct opts *o)
 	struct program p;
 	int rc;
 	if (front_end(o, &p, &rc, 1)) {
+		driver_check_lower(o, &p);
 		if (o->logs)
 			fmt_write(image_record(&p), stdout);
 		if (o->pins)
@@ -1524,7 +1566,7 @@ static struct ir_program *pipeline_one(const struct opts *o, struct program *p, 
 				       int verify, uint32_t core, uint32_t thread)
 {
 	struct ir_program *ir = ir_lower_start(p);
-	ir->log = o->verbose ? stderr : NULL;
+	ir->log = o->verbose && o->cmd != CMD_CHECK ? stderr : NULL;
 	ir->core = (uint8_t)core;
 	ir->thread = (uint8_t)thread;
 	/* Each program's executor (docs/cores.md §2): what the passes read of
@@ -1600,6 +1642,50 @@ static struct ir_program *pipeline(const struct opts *o, struct program *p, size
 			verify_stage(ir, "merge");
 	}
 	return ir;
+}
+
+static int want_verify(const struct opts *o);
+
+/* Does the program have an entry point the lowering starts from: fn main,
+ * or a library's exports? A module of tests or of functions alone has
+ * none: what reaches it is known only where it is used. */
+static int has_entry(const struct program *p)
+{
+	if (p->lib)
+		return 1;
+	for (uint32_t i = 0; i < p->nmods; i++) {
+		if (strcmp(p->mods[i]->name, "main") != 0)
+			continue;
+		const struct decl *d = NULL;
+		for (uint32_t f = 0; !d && f < p->mods[i]->nfiles; f++) {
+			const struct node *root = p->mods[i]->files[f].root;
+			for (uint32_t k = 0; root && !d && k < root->n; k++)
+				if (root->list[k]->kind == N_FN && root->list[k]->name &&
+				    !strcmp(root->list[k]->name, "main"))
+					d = root->list[k]->decl;
+		}
+		return d != NULL;
+	}
+	return 0;
+}
+
+/* What only the lowering can refuse, for gyr check and gyr lsp: a generic
+ * function's instance, a reference's memory space on this part, two
+ * waiters of one event, the async states. The stages run on demand from
+ * the entry points, as in a build, and their IR is dropped. A program
+ * without a target or an entry point has the front end's rules only.
+ */
+void driver_check_lower(const struct opts *o, struct program *p)
+{
+	if (diag_error_count() || (!p->manifest && !p->host_mf) || !has_entry(p))
+		return;
+	/* Flatten changes the state machines and their limits. Use exactly
+	 * the build's pass order up to and including async. */
+	for (size_t i = 1; i < NSTAGES; i++)
+		if (ir_passes[i] == pass_async) {
+			ir_free(pipeline(o, p, i, want_verify(o)));
+			break;
+		}
 }
 
 static int want_verify(const struct opts *o)

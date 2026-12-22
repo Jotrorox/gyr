@@ -1,0 +1,60 @@
+// gyr: check
+// What only the comptime interpreter can do, in functions that run.
+struct Point {
+    x: u8,
+    y: u8,
+}
+
+enum Shape { Dot, Box(u8) }
+
+const ORIGIN: Point = Point { x: 0, y: 0 }
+const DOT: Shape = Shape.Dot
+const UNIT: Shape = Shape.Box(1)
+const LAST: i32 = -1
+
+fn equal(a: [u8; 2], b: [u8; 2]) -> bool { a == b } // error@+0: '==' does not compare [u8; 2] at run time; compare the elements, or bytes with std.str.eq
+fn equal_text(a: &[u8], b: &[u8]) -> bool { Some(a) != Some(b) } // error@+0: '!=' does not compare &[u8], which is part of Option<&[u8]> at run time; compare the elements, or bytes with std.str.eq
+
+fn index(xs: [u8; 3]) -> u8 { xs[LAST] } // error@+0: an index counts from 0, so it is never negative; count from the end with xs.len - 1
+
+fn flipped() {
+    let _x = ~5 // error@+0: '~' flips the bits of a width, and this literal has none; give it one, as in ~(5 as u8)
+}
+
+fn types() {
+    let _t = Point // error@+0: 'Point' is a type, not a value
+    let _u = u8 // error@+0: 'u8' is a type, not a value
+}
+
+fn ranges(n: u8) -> u32 {
+    var sum: u32 = 0
+    let r = 0..n // error@+0: a range is not a value at run time: it is written in a 'for', an index or a match pattern; keep its two bounds instead
+    for i in r { sum += i as u32 }
+    for i in 0.. { sum += i } // error@+0: a 'for' counts from one bound to another: write both, as in a..b
+    let hi: u16be = 3
+    let lo: u16be = 0
+    for _ in lo..hi { sum += 1 } // error@+0: a 'for' counts in plain integers, not u16be; convert the bounds with 'as'
+    let top: q<8, 8> = 2.0
+    let low: q<8, 8> = 0.5
+    for _ in (low..top).rev() { sum += 1 } // error@+0: a 'for' counts in plain integers, not q<8,8>; convert the bounds with 'as'
+    sum
+}
+
+fn stored(x: u16be) -> bool {
+    match x {
+        0..5 => true, // error@+0: a range orders its values, and u16be has a storage order; convert the matched value with 'as'
+        _ => false,
+    }
+}
+
+fn patterns(p: Point, s: Shape) -> bool {
+    let a = match p {
+        ORIGIN => true, // error@+0: the constant 'ORIGIN' is a Point, which a pattern does not compare; write the value out as a pattern
+        _ => false,
+    }
+    a && match s {
+        DOT => true,
+        UNIT => true, // error@+0: the constant 'UNIT' is a Shape, which a pattern does not compare; write the value out as a pattern
+        _ => false,
+    }
+}

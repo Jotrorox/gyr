@@ -1,0 +1,212 @@
+// gyr: test --target rp2040
+// std.reflect in functions compiled for each type they are called with
+// (docs/stdlib.md, std.reflect): the loops, the branches and the names.
+use std.reflect
+use std.str
+
+struct Point { x: i32, #[name("type")] kind: u8 }
+enum Shape { Dot, Circle(u16), Rect { w: u16, h: u16 }, #[name("a line")] Line(i8, i8) }
+struct Config { port: u16, on: bool, at: Point, shape: Shape, pair: (u8, u16), xs: [u8; 3] }
+
+#[reflect]
+fn total<T>(x: &T) -> i32 {
+    var n: i32 = 0
+    match reflect.kind<T>() {
+        reflect.Kind.Int => { n = x as i32 }
+        reflect.Kind.Bool => { n = if x { 1 } else { 0 } }
+        reflect.Kind.Struct | reflect.Kind.Tuple => {
+            for f in reflect.fields(x) { n += total(&f.value) }
+        }
+        reflect.Kind.Array => { for i in 0..x.len { n += total(&x[i]) } }
+        reflect.Kind.Enum => {
+            for v in reflect.active(x) {
+                for p in reflect.fields(v) { n += total(&p.value) }
+            }
+        }
+        _ => reflect.fail<T>("cannot be added up"),
+    }
+    n
+}
+
+fn config() -> Config {
+    Config {
+        port: 80,
+        on: true,
+        at: Point { x: -5, kind: 2 },
+        shape: Shape.Rect { w: 3, h: 4 },
+        pair: (1, 2),
+        xs: [1, 2, 3],
+    }
+}
+
+#[test]
+fn every_kind_is_reached() {
+    var c = config()
+    assert(total(&c) == 94)
+    c.shape = Shape.Dot
+    assert(total<Config>(&c) == 87)
+    c.shape = Shape.Line(-1, -2)
+    assert(total(&c) == 84)
+}
+
+// Called as a method.
+struct Sum { n: i32 }
+
+#[reflect]
+fn add<T>(s: &mut Sum, x: &T) -> &mut Sum {
+    s.n += total(x)
+    s
+}
+
+#[test]
+fn methods() {
+    let c = config()
+    var s = Sum { n: 0 }
+    s.add(&c.port).add(&c.at)
+    s.add(&c.xs)
+    assert(s.n == 83)
+}
+
+// Writing through a field, and a field's own type.
+#[reflect]
+fn reset<T>(x: &mut T) {
+    for f in reflect.fields(x) {
+        match reflect.kind<f.Type>() {
+            reflect.Kind.Int => { f.value = 7 }
+            reflect.Kind.Struct => reset(&mut f.value),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn fields_are_places() {
+    var c = config()
+    reset(&mut c)
+    assert(c.port == 7 && c.at.x == 7 && c.at.kind == 7 && c.on)
+    assert(c.pair.1 == 2)
+}
+
+// Indices, names and #[name], in an unmarked fn: Config is known here.
+#[test]
+fn names_and_indices() {
+    let c = config()
+    var seen: usize = 0
+    for f in reflect.fields(c) {
+        assert(f.index == seen)
+        seen += 1
+        if reflect.is<f.Type, Point>() {
+            for g in reflect.fields(f.value) {
+                assert(str.eq(g.name, if g.index == 0 { "x" } else { "type" }))
+            }
+        }
+        if reflect.is<f.Type, bool>() || reflect.is<f.Type, u16>() {
+            assert(str.eq(f.name, if f.index == 0 { "port" } else { "on" }))
+        }
+        if !reflect.is<f.Type, (u8, u16)>() { assert(!str.eq(f.name, "pair")) }
+    }
+    assert(seen == 6)
+    for f in reflect.fields(c.pair) { assert(f.name[0] == 48 + f.index as u8) }
+    assert(str.eq(reflect.name<Config>(), "Config"))
+    assert(str.eq(reflect.name<[u8; ..4]>(), "[u8; ..4]"))
+}
+
+#[reflect]
+fn named<E>(name: &[u8], first: u16) -> Option<E> {
+    for v in reflect.variants<E>() {
+        if str.eq(name, v.name) {
+            return Some(v.make { f =>
+                let n = first + f.index as u16
+                n as f.Type
+            })
+        }
+    }
+    None
+}
+
+#[test]
+fn variants_are_made() {
+    assert(total(&named<Shape>("Dot", 5).unwrap()) == 0)
+    assert(total(&named<Shape>("Circle", 5).unwrap()) == 5)
+    assert(total(&named<Shape>("Rect", 5).unwrap()) == 11)
+    match named<Shape>("a line", 5) {
+        Some(Shape.Line(a, b)) => assert(a == 5 && b == 6),
+        _ => assert(false),
+    }
+    assert(named<Shape>("Line", 5).is_none())
+}
+
+#[test]
+fn what_a_variant_is() {
+    var counts: usize = 0
+    for v in reflect.variants<Shape>() {
+        counts += v.count
+        assert(v.named == (v.index == 2))
+    }
+    assert(counts == 5)
+    let s = Shape.Circle(9)
+    var hits: u32 = 0
+    for v in reflect.active(s) {
+        hits += 1
+        assert(str.eq(v.name, "Circle") && v.index == 1)
+    }
+    assert(hits == 1)
+}
+
+// One copy for each set of arguments: T of a struct of its own, a value
+// generic, a type that holds itself through a reference.
+struct Tree { v: i32, next: Option<&Tree> }
+
+#[reflect]
+#[recursive(max_depth = 3)]
+fn sum<T>(x: &T) -> i32 {
+    var n: i32 = 0
+    for f in reflect.fields(x) {
+        if reflect.is<f.Type, i32>() {
+            n += f.value
+        } else {
+            match f.value {
+                Some(t) => { n += sum(t) }
+                None => {}
+            }
+        }
+    }
+    n
+}
+
+#[reflect]
+fn len_of<T, N: usize>(x: &[T; N]) -> usize { N * (if reflect.is<T, u8>() { 1 } else { 100 }) }
+
+#[test]
+fn copies_are_shared_and_recursive() {
+    let a = Tree { v: 3, next: None }
+    let b = Tree { v: 4, next: Some(&a) }
+    assert(sum(&Tree { v: 5, next: Some(&b) }) == 12)
+    assert(len_of(&[1 as u8, 2]) == 2)
+    assert(len_of(&[1 as u16, 2, 3]) == 300)
+}
+
+// At compile time too.
+const AT_COMPILE_TIME: i32 = total(&config())
+
+#[test]
+fn in_a_constant() { assert(AT_COMPILE_TIME == 94) }
+
+// A value stored through a &mut to a reference (was: the parameter rebound).
+fn point_at(x: &mut &[u8], s: &[u8]) { x = s }
+
+fn pointed() -> usize {
+    let a: [u8; 2] = "hi"
+    let b: [u8; 5] = "hello"
+    var r: &[u8] = &a
+    point_at(&mut r, &b)
+    r.len()
+}
+
+const POINTED: usize = pointed()
+
+#[test]
+fn a_reference_is_stored_through_one() {
+    assert(pointed() == 5)
+    assert(POINTED == 5)
+}

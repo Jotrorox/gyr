@@ -143,12 +143,22 @@ EOF
 cat >"$p/main.gyr" <<EOF
 use c.fixture
 
-fn main() {
+fn main() -> never {
     let s: [u8; 2] = [1, 2]
     let _crc = fixture.crc32(&s[0], 2)
+    loop {}
 }
 EOF
 cd "$p" || exit 2
+# An imported header declares crc32. Both commands must diagnose the
+# missing definition when main calls it on this target.
+step "(no archive) gyr check main.gyr" "$gyr" check main.gyr
+step "(no archive) gyr build main.gyr" "$gyr" build main.gyr
+
+# Start the lock tests with a complete program and a fresh lock.
+rm -f gyr.lock
+cp "$root/test/link/fixtures/thumb-m0plus/libcrc.a" .
+printf 'archives = ["libcrc.a"]\n' >>gyr.toml
 step "gyr check main.gyr" "$gyr" check main.gyr
 sed -n '/\[\[header\]\]/,/^sha256/p' gyr.lock >>"$log"
 want=$("$gyr" crypto sha256 include/fixture.h | cut -d' ' -f1)

@@ -9,9 +9,6 @@ fn grow() -> usize {
 
 fn one() -> u8 { 1 }
 
-// error@+1: a function value outside a call is not supported by the IR yet
-fn handler() -> fn() -> u8 { one }
-
 fn local_fn() -> u8 {
     let g = one
     g()

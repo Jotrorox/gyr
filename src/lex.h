@@ -95,6 +95,10 @@ struct token {
  * TOK_EOF and lives as long as the arena. */
 struct token *lex(arena *a, uint32_t file, uint32_t *ntokens);
 
+/* Decode a checked string or byte literal, returning its full byte length
+ * and writing at most cap bytes. Pass NULL and 0 to measure only. */
+uint32_t lex_unescape(span sp, uint8_t *out, uint32_t cap);
+
 /* "KW_FN", "PLUS_WRAP", ... */
 const char *tok_name(enum tok_kind k);
 /* "fn", "+%", "identifier", ... */

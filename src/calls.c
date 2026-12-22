@@ -172,13 +172,12 @@ static void add_fn_site(struct cg *g, struct cfn *F, int kind, struct decl *d, s
 	add_site(g, F, s);
 }
 
-/* The function x.name() calls, as the checker found it (find_method). */
-static struct decl *method_decl(struct cfn *F, struct type *t, const char *name)
+struct decl *calls_method(struct module *from, struct type *t, const char *name)
 {
 	t = strip(t);
 	if (!t || (t->kind != TY_STRUCT && t->kind != TY_ENUM) || !t->decl)
 		return NULL;
-	struct module *mods[2] = {t->decl->mod, F->mod};
+	struct module *mods[2] = {t->decl->mod, from};
 	for (int i = 0; i < 2; i++) {
 		struct decl *m = mods[i] ? symtab_get(&mods[i]->items, name) : NULL;
 		if (!m || m->kind != DK_FN || !m->node || m->node->n == 0)
@@ -312,7 +311,7 @@ static void walk_call(struct cg *g, struct cfn *F, struct node *x, int depth)
 		/* recv.m(...): a method of the receiver's type, a method through
 		 * a trait bound, or a built-in method (none of the graph's). */
 		struct type *t = strip(base->a ? base->a->ty : NULL);
-		struct decl *md = t ? method_decl(F, t, base->name) : NULL;
+		struct decl *md = t ? calls_method(F->mod, t, base->name) : NULL;
 		struct node *recv = unparen(base->a);
 		struct decl *rd = recv && (recv->kind == N_IDENT || recv->kind == N_MEMBER)
 			? real(recv->decl) : NULL;

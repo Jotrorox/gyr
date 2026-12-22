@@ -1,0 +1,6 @@
+// gyr: check
+// A static's first value is known at compile time; another static's is not.
+static FIRST: u8 = 1
+static SECOND: u8 = FIRST // error@+0: a static's first value is known at compile time, and this is not: a static cannot start as another static, or as a reference to one; set it at the start of main
+
+fn main() { assert(SECOND == 1) }

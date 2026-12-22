@@ -1,0 +1,12 @@
+// gyr: parse
+// Attributes before a struct's fields and an enum's variants.
+struct Msg {
+    #[name("type")]
+    pub kind: u8,
+    #[name("from")] sender: u16,
+}
+
+enum Event {
+    #[name("key-down")] KeyDown,
+    #[name("move")] Move { #[name("dx")] x: i16, y: i16 },
+}

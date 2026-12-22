@@ -482,6 +482,12 @@ static int mem_check(struct ctx *C, struct ir_func *f, struct hmem *H)
 	return 0;
 }
 
+static void two_sources(struct ctx *C, span sp)
+{
+	err(C, sp, "this future may come from more than one call, so which async fn it runs is not "
+	    "known here: await each call where it is made (in each branch), or spawn it");
+}
+
 /* The futures and handles of f, traced from the instruction that makes
  * each through `copy` (and, for handles, through the function's own
  * memory, scan_mem). Reports a future or handle that comes from anywhere
@@ -518,8 +524,15 @@ static int scan_fn(struct ctx *C, struct ir_func *f, struct fscan *S)
 							in->aux == IRI_PENDING)))
 				S->busy = 1;
 			if (in->op == IR_FUTURE && in->dst < nr) {
-				int32_t k = new_fsrc(C, S, in, FS_NESTED);
+				int32_t k = new_fsrc(C, S, in, FS_NESTED), was = S->fut[in->dst];
 				S->futs[k].g = mach_of(C, in->callee);
+				/* a register two calls write (a copy made plain): its
+				 * state is one field, so both are of one function */
+				if (was >= 0 && (S->futs[was].kind != FS_NESTED ||
+						 S->futs[was].g != S->futs[k].g)) {
+					two_sources(C, in->sp);
+					return -1;
+				}
 				S->fut[in->dst] = k;
 			} else if (in->op == IR_INTRINSIC && in->aux == IRI_WAIT && in->dst < nr) {
 				int32_t k = new_fsrc(C, S, in, FS_WAIT);
@@ -551,8 +564,7 @@ static int scan_fn(struct ctx *C, struct ir_func *f, struct fscan *S)
 				uint32_t d = in->dst, s = in->a[0].reg;
 				if (is_fut(f->regs[d].ty) && S->fut[s] >= 0 && S->fut[d] != S->fut[s]) {
 					if (S->fut[d] >= 0) {
-						err(C, in->sp, "a future that may come from more than one "
-						    "call %s", unsupported);
+						two_sources(C, in->sp);
 						bad = 1;
 					}
 					S->fut[d] = S->fut[s];

@@ -1,0 +1,103 @@
+// std.reflect: what a function can ask about a type when it is compiled,
+// for code that treats every struct alike: std.encoding.json's decode and
+// encode are written with it (docs/stdlib.md, std.reflect).
+//
+// A generic function is checked once, for every type it may be called
+// with, so it cannot ask. Marked #[reflect] it is compiled for each type
+// it is called with, and then its body may:
+//
+//     use std.reflect
+//
+//     #[reflect]
+//     fn total<T>(x: &T) -> u32 {
+//         var n: u32 = 0
+//         for f in reflect.fields(x) {      // once for each field, in order
+//             match reflect.kind<f.Type>() {   // the one arm is compiled
+//                 reflect.Kind.Int => { n += f.value as u32 }
+//                 reflect.Kind.Struct => { n += total(&f.value) }
+//                 _ => reflect.fail<f.Type>("cannot be added up")
+//             }
+//         }
+//         n
+//     }
+//
+// Nothing of it is left at run time: a loop over fields is the statements
+// it stands for, and a type that fits no arm is an error where total() is
+// called. A function without a type parameter asks about the types it
+// names as it is, without the attribute.
+
+// What a type is. Array is [T; N], List [T; ..N], Slice a reference to a
+// [T], Ref any other reference. Other: units, bits, atomics, growing
+// arrays, fixed point, functions.
+pub enum Kind {
+    Bool,
+    Int,
+    Float,
+    Struct,
+    Enum,
+    Tuple,
+    Array,
+    List,
+    Slice,
+    Ref,
+    Option,
+    Other,
+}
+
+// What the variable of a loop over fields() has. It also has `value`, the
+// field itself, to read, write or borrow, and `Type`, its type.
+pub struct Field {
+    // The field's name, or what #[name("…")] before it says; "0", "1", …
+    // in a tuple.
+    pub name: &flash [u8],
+    pub index: usize,
+}
+
+// What the variable of a loop over variants() or active() has. That of
+// variants() also has `make`, which takes a block that gives each field's
+// value and is the variant: v.make { f => read(f.name)? }.
+pub struct Variant {
+    // The variant's name, or what #[name("…")] before it says.
+    pub name: &flash [u8],
+    pub index: usize,
+    // How many values it carries, and whether they have names.
+    pub count: usize,
+    pub named: bool,
+}
+
+// The kind of T. In `match reflect.kind<T>() { … }` only T's arm is
+// compiled, so the others may do what T cannot.
+#[intrinsic]
+pub fn kind<T>() -> Kind
+
+// Whether A and B are one type. `if reflect.is<A, B>() { … }` compiles
+// only the branch it takes (also with !, && and || of them).
+#[intrinsic]
+pub fn is<A, B>() -> bool
+
+// T as Gyr writes it: "Config", "[u8; ..32]".
+#[intrinsic]
+pub fn name<T>() -> &flash [u8]
+
+// An error at the call that led here: "json.decode: why: Config.at is
+// Duration". Only code that is compiled for T fails.
+#[intrinsic]
+pub fn fail<T>(why: &flash [u8]) -> never
+
+// `for f in reflect.fields(x) { … }`: the body once for each field of the
+// struct or tuple x, in the order they are declared, private ones
+// included. x is a name or a place reached from one. break and continue
+// cannot leave the body, which is no loop. In a loop over active(),
+// fields(v) are the values v carries.
+#[intrinsic]
+pub fn fields<T>(x: &T) -> &[Field]
+
+// `for v in reflect.variants<E>() { … }`: the body once for each variant
+// of the enum E.
+#[intrinsic]
+pub fn variants<E>() -> &[Variant]
+
+// `for v in reflect.active(x) { … }`: the body once, for the variant the
+// enum x is; it is compiled for each.
+#[intrinsic]
+pub fn active<E>(x: &E) -> &[Variant]

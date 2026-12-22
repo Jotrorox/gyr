@@ -336,10 +336,12 @@ static struct av step(struct ev *E, struct ir_func *f, const struct ir_insn *in,
 		return a;
 	case IR_AND: case IR_OR: case IR_XOR: case IR_ADD: case IR_SUB: case IR_MUL:
 	case IR_SHL: case IR_SHR: {
+		/* Float immediates carry their bit patterns, not integer values. */
+		if (f->regs[in->dst].ty->kind == TY_FLOAT)
+			return v;
 		struct av b = opnd(r, &in->a[1]);
 		if (a.kind == AV_INT && b.kind == AV_INT && a.known && b.known) {
-			/* Track the bits of wrapping operations, including intermediates
-			 * outside the signed range of av.k. */
+			/* Compute on unsigned bits so wrapping arithmetic is defined. */
 			uint64_t x = (uint64_t)a.k, y = (uint64_t)b.k;
 			uint64_t z = in->op == IR_AND ? (x & y) : in->op == IR_OR ? (x | y)
 				: in->op == IR_XOR ? (x ^ y) : in->op == IR_ADD ? x + y

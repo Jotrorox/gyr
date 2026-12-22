@@ -2900,7 +2900,9 @@ static struct node *parse_fn(struct parser *p, struct node *x, int in_trait)
 
 static struct node *parse_struct_field(struct parser *p)
 {
+	struct node *attrs = parse_attrs(p);
 	struct node *f = mk(p, N_FIELD, cur_span(p));
+	f->attrs = attrs;
 	if (accept(p, TOK_KW_PUB))
 		f->flags |= NF_PUB;
 	struct node *n = parse_name(p, "a field name");
@@ -2944,7 +2946,9 @@ static struct node *parse_struct(struct parser *p, struct node *x)
 
 static struct node *parse_variant(struct parser *p)
 {
+	struct node *attrs = parse_attrs(p);
 	struct node *x = mk(p, N_VARIANT, cur_span(p));
+	x->attrs = attrs;
 	struct vec v = {0};
 	struct node *n = parse_name(p, "a variant name");
 	x->name = n->name;

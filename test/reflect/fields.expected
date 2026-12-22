@@ -1,0 +1,12 @@
+test      fields.gyr (rp2040, 9 tests, 2482 bytes of flash)
+ok        every_kind_is_reached              10887 cycles
+ok        methods                            9277 cycles
+ok        fields_are_places                  8949 cycles
+ok        names_and_indices                  12936 cycles
+ok        variants_are_made                  13205 cycles
+ok        what_a_variant_is                  9818 cycles
+ok        copies_are_shared_and_recursive    9131 cycles
+ok        in_a_constant                      8599 cycles
+ok        a_reference_is_stored_through_one  9222 cycles
+result    9 passed, 0 failed
+--- exit 0

@@ -290,6 +290,23 @@ static void vbreak(struct out *o, uint32_t a, uint32_t b, int at_open, int at_cl
 
 static void pr_attrs(struct out *o, const struct node *attrs, uint32_t next);
 
+/* The attributes of a field or variant, on its own line: `#[name("type")] `.
+ * In fmt mode fl_item() has printed them. */
+static void pr_inline_attrs(struct out *o, const struct node *x)
+{
+	for (uint32_t i = 0; !o->src && x->attrs && i < x->attrs->n; i++) {
+		const struct node *a = x->attrs->list[i];
+		put(o, "#[");
+		put(o, a->name);
+		if (a->n) {
+			put(o, "(");
+			pr_list(o, a->list, a->n, ", ");
+			put(o, ")");
+		}
+		put(o, "] ");
+	}
+}
+
 /* x with its attributes, if it has any (an item). */
 static void fl_item(struct out *o, const struct node *x)
 {
@@ -957,6 +974,7 @@ static void pr(struct out *o, const struct node *x)
 			pr_lines(o, x->list, x->n);
 		break;
 	case N_FIELD:
+		pr_inline_attrs(o, x);
 		if (x->flags & NF_PUB)
 			put(o, "pub ");
 		put(o, x->name);
@@ -977,6 +995,7 @@ static void pr(struct out *o, const struct node *x)
 			pr_lines(o, x->list, x->n);
 		break;
 	case N_VARIANT:
+		pr_inline_attrs(o, x);
 		put(o, x->name);
 		if ((x->flags & (NF_RECORD | NF_TUPLE)) && o->src) {
 			int rec = (x->flags & NF_RECORD) != 0;

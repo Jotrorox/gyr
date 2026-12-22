@@ -8,6 +8,7 @@
 #include "calls.h"
 #include "fmt.h"
 #include "program.h"
+#include "reflect.h"
 #include "shader.h"
 
 #include <stdio.h>
@@ -3847,6 +3848,26 @@ static struct type *method(struct tc *c, struct node *x, struct type *want)
 			if (!format_call(c, x, fd, 1))
 				return t_error;
 		}
+		if (fd && reflect_template(fd)) {   /* f(&x, …): its copy is no method to find */
+			struct type *p0 = decl_type(c, fd)->list[0];
+			if (p0->kind == TY_REF && rt->kind != TY_REF) {
+				struct node *b = synth(c, N_UNARY, recv->sp);
+				b->op = TOK_AMP;
+				b->flags = p0->sub & REF_MUT ? NF_MUT : 0;
+				b->a = recv;
+				recv = b;
+			}
+			struct node **l = arena_alloc(&c->p->a, (x->n + 1) * sizeof *l);
+			l[0] = recv;
+			if (x->n)
+				memcpy(l + 1, x->list, x->n * sizeof *l);
+			x->list = l;
+			x->n++;
+			callee->kind = N_IDENT;
+			callee->a = NULL;
+			callee->decl = fd;
+			return apply(c, x, fd, decl_type(c, fd), NULL, want);
+		}
 		if (fd) {
 			struct type *ft = decl_type(c, fd);
 			if (rt->kind != TY_REF && ft->kind == TY_FN && ft->n && ft->list[0]->kind == TY_REF &&
@@ -3972,7 +3993,7 @@ static void unify_len(const struct type *p, const struct type *a, const struct n
 			out[i] = v;
 }
 
-static void unify(const struct type *p, struct type *a, const struct node *gens, struct type **out)
+void type_unify(const struct type *p, struct type *a, const struct node *gens, struct type **out)
 {
 	if (!p || !a || a->kind == TY_ERROR)
 		return;
@@ -3986,20 +4007,20 @@ static void unify(const struct type *p, struct type *a, const struct node *gens,
 		return;
 	}
 	if (p->kind == TY_REF && a->kind != TY_REF) {  /* transparent */
-		unify(p->a, a, gens, out);
+		type_unify(p->a, a, gens, out);
 		return;
 	}
 	if (p->kind == TY_ARRAY && a->kind == TY_ARRAY) {
 		unify_len(p, a, gens, out);
-		unify(p->a, a->a, gens, out);
+		type_unify(p->a, a->a, gens, out);
 		return;
 	}
 	if (p->kind != a->kind)
 		return;
-	unify(p->a, a->a, gens, out);
-	unify(p->b, a->b, gens, out);
+	type_unify(p->a, a->a, gens, out);
+	type_unify(p->b, a->b, gens, out);
 	for (uint32_t i = 0; i < p->n && i < a->n; i++)
-		unify(p->list[i], a->list[i], gens, out);
+		type_unify(p->list[i], a->list[i], gens, out);
 }
 
 /* The implicit `it` of a block whose function passes n != 1 values: the
@@ -4198,6 +4219,21 @@ static void bound_met(struct tc *c, struct node *x, struct node *g, struct type 
 	}
 }
 
+/* The name x of a #[reflect] fn becomes that of its copy fd. */
+static struct type *to_instance(struct node *x, struct decl *fd)
+{
+	/* Keep the spelling and span of the source name for editor queries. */
+	struct node *base = x->kind == N_INST ? x->a : x;
+	x->name = base->name;
+	x->sp = base->nsp.end > base->nsp.start ? base->nsp : base->sp;
+	x->kind = N_IDENT;
+	x->decl = fd;
+	x->a = NULL;
+	x->list = NULL;
+	x->n = 0;
+	return x->ty = fd->ty;
+}
+
 /* Checks a call of a function of type ft (fd: its decl, for parameter
  * names and generics; recv: the receiver of a method call, passed as
  * the first argument). */
@@ -4209,7 +4245,7 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 	struct node *slot[MAX_ARGS] = {0};
 	struct type *done[MAX_ARGS] = {0};
 	uint32_t np = ft->n < MAX_ARGS ? ft->n : MAX_ARGS, pos = 0, given = 0;
-	int bad = 0;
+	int bad = 0, before = diag_error_count();
 	struct node *gnamed[16] = {0};  /* value generics given by name: max = 32 */
 
 	if (recv) {
@@ -4346,10 +4382,10 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 				continue;
 			if (!done[j])
 				done[j] = expr(c, slot[j], NULL);
-			unify(ps[j], done[j], gens, ga);
+			type_unify(ps[j], done[j], gens, ga);
 		}
 		if (want && type_has_generic(ret))
-			unify(ret, want, gens, ga);
+			type_unify(ret, want, gens, ga);
 		/* An integer literal argument settles nothing; it takes the type
 		 * the other arguments give. */
 		for (uint32_t i = 0; i < ng; i++)
@@ -4362,6 +4398,26 @@ static struct type *apply(struct tc *c, struct node *x, struct decl *fd, struct 
 				ga[i] = t_error;
 			}
 			bound_met(c, x, gens->list[i], ga[i]);
+		}
+		if (reflect_template(fd)) {
+			for (uint32_t i = 0; i < ng && diag_error_count() == before; i++)
+				if (ga[i]->kind == TY_ERROR)
+					error_at(x->sp, "cannot tell which %s this call of %s is for: write %s<…>(…)",
+						 gens->list[i]->name, what, what);
+			struct decl *cp = reflect_instance(c, fd, ga, ng, x->sp);
+			if (cp) {
+				to_instance(x->a, cp);
+				fd = cp;
+				uint32_t m = 0;   /* its value generics are known: `max = 32` is no argument */
+				for (uint32_t i = 0; i < x->n; i++) {
+					int gen = 0;
+					for (uint32_t j = 0; j < ng; j++)
+						gen |= gnamed[j] == x->list[i];
+					if (!gen)
+						x->list[m++] = x->list[i];
+				}
+				x->n = m;
+			}
 		}
 		for (uint32_t j = 0; j < np; j++)
 			ps[j] = subst(ps[j], gens, ga, ng);
@@ -4582,7 +4638,15 @@ static struct type *wait_fn(struct tc *c, struct node *x, struct decl *sd)
 static struct type *call(struct tc *c, struct node *x, struct type *want)
 {
 	struct node *callee = x->a;
+	while (callee->kind == N_PAREN && callee->a)
+		callee = callee->a;
+	if ((callee->kind == N_IDENT || callee->kind == N_MEMBER) && !callee->decl)
+		callee = x->a;   /* (v.f)(x) calls no method */
+	x->a = callee;
 	struct decl *cd = (callee->kind == N_IDENT || callee->kind == N_MEMBER) ? callee->decl : NULL;
+	struct type *rt;
+	if (reflect_call(c, x, want, &rt))
+		return rt;
 
 	if (cd && cd->kind == DK_BUILTIN &&
 	    (!strcmp(cd->name, "Some") || !strcmp(cd->name, "Ok") || !strcmp(cd->name, "Err")))
@@ -4762,6 +4826,8 @@ static struct type *call(struct tc *c, struct node *x, struct type *want)
 			error_at(callee->sp, "from_bytes cannot verify %s: %s", tys(tt), why);
 		return r;
 	}
+	if (callee->kind == N_IDENT && callee->decl && callee->decl->tmpl)
+		cd = callee->decl;   /* f<T>, a #[reflect] fn: its copy for T */
 	if (ft->kind == TY_FN)
 		return apply(c, x, cd && cd->kind == DK_FN ? cd : NULL, ft, NULL, want);
 	if (ft->kind != TY_ERROR && ft->kind != TY_TYPE)
@@ -5152,6 +5218,13 @@ static struct type *cast(struct tc *c, struct node *x)
 			 tys(to), to->bits);
 		return to;
 	}
+	const struct type *odd = to->kind == TY_FLOAT ? from : from->kind == TY_FLOAT ? to : NULL;
+	if (odd && odd->kind == TY_INT && (odd->flags & (INT_FIXED | INT_ENDIAN | INT_VAR))) {
+		error_at(x->sp, "'as' converts between %s and a plain integer only; %s", tys(to->kind == TY_FLOAT ? to : from),
+			 odd->flags & INT_FIXED ? "scale the value and convert its raw bits"
+			 : "convert to one first");
+		return to;
+	}
 	if (to->kind == TY_INT &&
 	    (from->kind == TY_INT || from->kind == TY_INTLIT || from->kind == TY_BOOL ||
 	     from->kind == TY_BITS))
@@ -5335,7 +5408,7 @@ static struct type *struct_lit_infer(struct tc *c, struct node *x, struct decl *
 		else if (fi->decl && fi->decl->ty)
 			done[i] = fi->decl->ty;
 		if (done[i])
-			unify(f->ty, done[i], gens, ga);
+			type_unify(f->ty, done[i], gens, ga);
 	}
 	char miss[128] = "";
 	size_t used = 0;
@@ -5637,6 +5710,9 @@ static void dropped_untyped(struct node *s, struct type *t)
 
 static struct type *member(struct tc *c, struct node *x, struct type *want)
 {
+	struct type *rt;
+	if (reflect_member(c, x, want, &rt))   /* f.name, f.value */
+		return rt;
 	if (x->decl)  /* an item of a module */
 		return ident(c, x, want);
 	struct type *et = NULL;
@@ -5662,7 +5738,7 @@ static struct type *member(struct tc *c, struct node *x, struct type *want)
 		struct node *f = find_field(t->decl->node, x->name);
 		if (!f)
 			break;
-		if (t->decl->mod != c->mod && !(f->flags & NF_PUB))
+		if (t->decl->mod != c->mod && !((f->flags | x->flags) & NF_PUB))
 			error_at(x->nsp, "field '%s' of %s is private to module '%s'", x->name, tys(t),
 				 t->decl->mod->name);
 		/* A relative link reads and writes as the reference it stores
@@ -5802,6 +5878,9 @@ static void cond(struct tc *c, struct node *x)
 
 static struct type *if_expr(struct tc *c, struct node *x, struct type *want)
 {
+	struct type *rt;
+	if (reflect_if(c, x, want, &rt))
+		return rt;
 	int discard = c->discard_branches;
 	c->discard_branches = 0;
 	cond(c, x->a);
@@ -6705,6 +6784,9 @@ static void exhaustive(struct tc *c, struct node *m, struct type *t)
 
 static struct type *match_expr(struct tc *c, struct node *x, struct type *want)
 {
+	struct type *rt;
+	if (reflect_match(c, x, want, &rt))
+		return rt;
 	int discard = c->discard_branches;
 	c->discard_branches = 0;
 	struct type *st = expr(c, x->a, NULL);
@@ -7130,6 +7212,15 @@ static void return_from(struct tc *c, struct node *x)
 			 "it outlives every frame it leaves", d->name, tys(carried));
 }
 
+/* Is x a call of a generic fn by its name, without type arguments? */
+static int generic_call(const struct node *x)
+{
+	const struct decl *d = x->a->kind == N_IDENT || x->a->kind == N_MEMBER ? x->a->decl : NULL;
+	while (d && d->kind == DK_IMPORT)
+		d = d->target;
+	return d && d->kind == DK_FN && d->node && d->node->a && d->node->a->n;
+}
+
 static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 {
 	struct loopctx lc;
@@ -7224,8 +7315,11 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 		return t_wrap(TY_RANGE, e ? e : t_error);
 	}
 	case N_TRY: {
-		t = expr(c, x->a, NULL);
 		struct type *ret = c->ret;
+		/* `let c: Config = json.decode(v)?`: what is wanted of the value
+		 * tells a generic call its type */
+		t = expr(c, x->a, want && x->a->kind == N_CALL && generic_call(x->a) && ret &&
+			 ret->kind == TY_RESULT ? t_result(want, ret->b) : NULL);
 		if (t->kind == TY_ERROR)
 			return t_error;
 		if (t->kind == TY_OPTION) {
@@ -7258,6 +7352,8 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 	case N_INST: {  /* f<T> as a value: explicit generic arguments */
 		t = expr(c, x->a, NULL);
 		struct decl *d = x->a->decl;
+		while (d && d->kind == DK_IMPORT && d->target)
+			d = d->target;
 		if (t->kind == TY_FN && d && d->kind == DK_FN && d->node->a) {
 			struct type *ga[16];
 			uint32_t n = x->n < 16 ? x->n : 16;
@@ -7267,6 +7363,10 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 				error_at(x->sp, "'%s' takes %u type argument%s, found %u", d->name,
 					 d->node->a->n, d->node->a->n == 1 ? "" : "s", n);
 				return t_error;
+			}
+			if (reflect_template(d)) {
+				struct decl *fd = reflect_instance(c, d, ga, n, x->sp);
+				return fd ? to_instance(x, fd) : t_error;
 			}
 			return subst(t, d->node->a, ga, n);
 		}
@@ -7302,6 +7402,11 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 		}
 		return t_never;
 	case N_BREAK:
+		if (c->loop && c->loop->unrolled) {
+			error_at(x->sp, "'break' cannot leave a loop over a type's fields or variants: its "
+				 "body is compiled once for each, not run in a loop");
+			return t_never;
+		}
 		if (!c->loop) {
 			error_at(x->sp, "'break' outside a loop");
 			return t_never;
@@ -7320,6 +7425,9 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 		}
 		return t_never;
 	case N_CONTINUE:
+		if (c->loop && c->loop->unrolled)
+			error_at(x->sp, "'continue' cannot leave a loop over a type's fields or variants: "
+				 "its body is compiled once for each, not run in a loop; use an if");
 		if (!c->loop)
 			error_at(x->sp, "'continue' outside a loop");
 		return t_never;
@@ -7330,6 +7438,8 @@ static struct type *expr1(struct tc *c, struct node *x, struct type *want)
 		loop_body(c, x->b, 0, &lc);
 		return t_unit;
 	case N_FOR: {
+		if (reflect_for(c, x, &t))
+			return t;
 		struct type *it = expr(c, x->b, NULL);
 		char then[96];
 		snprintf(then, sizeof then, "for %s in xs", x->a->kind == N_IDENT ? x->a->name : "x");
@@ -7413,6 +7523,16 @@ static struct type *expr(struct tc *c, struct node *x, struct type *want)
 		t = t_error;
 	x->ty = t;
 	return t;
+}
+
+struct type *check_expr(struct tc *c, struct node *x, struct type *want)
+{
+	return expr(c, x, want);
+}
+
+struct type *check_dropped(struct tc *c, struct node *x)
+{
+	return discarded_block(c, x);
 }
 
 /* ---- entry points -------------------------------------------------------- */

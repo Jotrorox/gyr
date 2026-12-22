@@ -1,0 +1,18 @@
+--- stderr
+err_arguments.gyr:9:9: error: reflect.kind is written reflect.kind<T>()
+   9 |     _ = reflect.kind<u8>(x)
+     |         ^~~~~~~~~~~~~~~~~~~
+err_arguments.gyr:11:8: error: reflect.is is written reflect.is<A, B>()
+  11 |     if reflect.is<u8, u8>(x) {}
+     |        ^~~~~~~~~~~~~~~~~~~~~
+err_arguments.gyr:13:9: error: reflect.name is written reflect.name<T>()
+  13 |     _ = reflect.name<u8>(x)
+     |         ^~~~~~~~~~~~~~~~~~~
+err_arguments.gyr:15:14: error: reflect.variants is written reflect.variants<E>()
+  15 |     for _ in reflect.variants<Switch>(x) {}
+     |              ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+err_arguments.gyr:17:14: error: reflect.fields is written reflect.fields(x)
+  17 |     for _ in reflect.fields<Switch>(x) {}
+     |              ^~~~~~~~~~~~~~~~~~~~~~~~~
+5 errors generated.
+--- exit 1

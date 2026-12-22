@@ -1,4 +1,4 @@
-// gyr: check
+// gyr: check --host linux-aarch64 --shader-engine cpu_lanes
 // A buffer bound in a block cannot outlive it: root inference refuses the
 // bind (docs/shader.md §4, docs/roots.md S1).
 

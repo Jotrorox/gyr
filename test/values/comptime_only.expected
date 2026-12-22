@@ -1,0 +1,4 @@
+test      comptime_only.gyr (rp2040, 1 test, 204 bytes of flash)
+ok        computed  7892 cycles
+result    1 passed, 0 failed
+--- exit 0

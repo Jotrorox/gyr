@@ -168,12 +168,13 @@ static struct module *new_module(struct program *p, const char *name, char *dir)
 	return m;
 }
 
-static void add_file(struct module *m, struct node *root)
+struct src_file *module_add_file(struct module *m, struct node *root)
 {
 	m->files = realloc(m->files, (m->nfiles + 1) * sizeof *m->files);
 	if (!m->files)
 		abort();
-	m->files[m->nfiles++] = (struct src_file){root, {0}, 0};
+	m->files[m->nfiles] = (struct src_file){.root = root};
+	return &m->files[m->nfiles++];
 }
 
 static void declare_items(struct program *p, struct module *m, struct node *file);
@@ -224,7 +225,7 @@ static struct module *load_dir(struct program *p, const char *path, char *dir, c
 			int unreadable;
 			struct node *root = load_file(p, fp, &unreadable);
 			if (root) {
-				add_file(m, root);
+				module_add_file(m, root);
 				declare_items(p, m, root);
 			}
 		}
@@ -352,7 +353,7 @@ static struct module *c_module(struct program *p, const char *const *segs, uint3
 	struct node *root = parse_file(&p->a, &p->names, file, toks, n);
 	if (diag_error_count() != before)
 		p->parse_errors++;
-	add_file(m, root);
+	module_add_file(m, root);
 	declare_items(p, m, root);
 	return m;
 }
@@ -541,7 +542,7 @@ static struct module *find_module_found(struct program *p, const char *const *na
 			if (root) {
 				found = new_module(p, intern_cstr(&p->names, dotted), real);
 				found->std = 1;
-				add_file(found, root);
+				module_add_file(found, root);
 				declare_items(p, found, root);
 			} else {
 				free(real);
@@ -1024,7 +1025,7 @@ static int load_siblings(struct program *p, struct module *root, const char *con
 		if (!rc && unreadable)
 			rc = -1;
 		if (file) {
-			add_file(root, file);
+			module_add_file(root, file);
 			declare_items(p, root, file);
 		}
 		free(sib[i]);
@@ -1077,7 +1078,7 @@ int program_load_deps(struct program *p, const char *const *files, int nfiles, c
 			return -1;
 		if (!file)
 			continue;
-		add_file(root, file);
+		module_add_file(root, file);
 		declare_items(p, root, file);
 	}
 	if (load_siblings(p, root, files, nfiles) != 0)
@@ -1106,7 +1107,7 @@ struct node *program_add_text(struct program *p, struct module *m, const char *n
 	struct node *root = parse_file(&p->a, &p->names, file, toks, n);
 	if (diag_error_count() != before)
 		p->parse_errors++;
-	add_file(m, root);
+	module_add_file(m, root);
 	declare_items(p, m, root);
 	uint32_t first = p->nmods;
 	struct src_file *f = &m->files[m->nfiles - 1];

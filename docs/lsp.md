@@ -47,9 +47,16 @@ as `gyr fmt`. A clean file or one with a syntax error gets no edits.
 For files under a project's `src/`, the server checks `src/main.gyr` when
 present. Standalone files are roots until a check of another open file
 loads them. Every open buffer overrides the file on disk. A change runs the
-frontend for the open roots and publishes changed diagnostics by URI,
+same checks as `gyr check` for the open roots, including lowering when the
+target and entry point are known. It publishes changed diagnostics by URI,
 including errors in callers of an edited module. The server keeps up to
 64 documents open. Synchronization is incremental, compilation is per root.
+
+For a [reflective function](concept.md#compile-time-reflection), diagnostics
+can point to both a statement in the generic body and a call that selects
+its types. References and rename use source locations, so an unrolled field
+loop contributes each use once. Hover can show a local's concrete type when
+the checked copies agree.
 
 ### 4.2. Quick fixes
 

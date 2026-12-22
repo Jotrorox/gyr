@@ -236,6 +236,10 @@ int driver_run(const struct opts *o);
  * while the one before reported nothing; 1 when all ran clean. The
  * caller frees p (program_free, types_reset). */
 int driver_front_end(const struct opts *o, struct program *p, int *loaded);
+
+/* After a front end that reported nothing: the errors only the lowering
+ * can give, reported against the source (gyr check, gyr lsp). */
+void driver_check_lower(const struct opts *o, struct program *p);
 /* The standard library's directory: --std, $GYR_STD or beside the binary;
  * NULL when none is found. */
 const char *driver_std_dir(const struct opts *o);

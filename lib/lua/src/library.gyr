@@ -98,7 +98,7 @@ fn install(m: &mut VM) {
     put(m, g, "load", refval(NATIVE, B_LOAD))
     let env_key = string(m, "_ENV")
     m.env_key = env_key
-    bind(m, env_key, g)
+    install_events(m)
     put(m, g, "warn", refval(NATIVE, B_WARN))
     put(m, g, "print", refval(NATIVE, B_PRINT))
     put(m, g, "assert", refval(NATIVE, B_ASSERT))
@@ -205,7 +205,7 @@ fn result(m: &mut VM, base: usize, v: Value) {
 fn message(m: &mut VM, v: Value, default_msg: &[u8]) {
     if v.kind == STRING {
         m.err = v.bits as usize
-        m.error_line = m.line
+        m.error_line = active_line(m)
     } else { m.thrown = v; fail(m, default_msg) }
 }
 
@@ -262,7 +262,7 @@ fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
     } else if id == B_REQUIRE {
         require_module(m, base, a, out)
     } else if id >= B_LOADFILE && id <= B_FILE_SEARCH {
-        file_builtin(m, id, base, a, b, c)
+        file_builtin(m, id, base, a, b, c, out)
     } else if id == B_FORMAT || id == B_PACKSIZE || id == B_PACK || id == B_UNPACK {
         let fmt_v = string_arg(m, 1, a)
         if m.err != 0 { return }
@@ -386,9 +386,9 @@ fn builtin(m: &mut VM, id: usize, base: usize, out: &mut [u8; >..]) {
         if id == B_PAIRS {
             let h = hook_for(m, a, "__pairs")
             if h.kind != NIL {
-                // NATIVE_FRAME pads/truncates the four results on resume.
+                // finish_frame pads or cuts the results to four.
                 result(m, base, a)
-                call_at(m, h, base)
+                call_at(m, h, base, out)
                 return
             }
         }

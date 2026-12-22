@@ -1,6 +1,6 @@
 use str
-// Expression and statement lists share the next link. Children are indices,
-// so closures can retain a function body without borrowing the input.
+// Expression and statement lists share the next link. The tree lives only
+// until compile.gyr has turned it into bytecode.
 const INDEX: u8 = 160
 const CALL: u8 = 161
 const CREATE: u8 = 162
@@ -13,23 +13,13 @@ const RECUR: u8 = 168
 
 fn node(m: &mut VM, op: u8, a: usize, b: usize, c: usize) -> usize {
     if m.node_count >= m.limits.nodes {
-        if op == FUNCTION { release_proto(m, c) }
         fail(m, "syntax node limit")
         return 0
     }
-    var id = m.free_node
-    let n = Node { op: op, a: a, b: b, c: c, next: 0, line: m.line, v: NONE, link: 0 }
-    if id != 0 {
-        m.free_node = m.nodes[id].link
-        m.nodes[id] = n
-    } else {
-        id = m.nodes.len()
-        m.nodes.push(n)
-    }
-    m.node_count += 1
-    m.debt += 1
-    if m.chunk_first == 0 { m.chunk_first = id } else { m.nodes[m.chunk_last].link = id }
-    m.chunk_last = id
+    let id = m.node_count
+    let n = Node { op: op, a: a, b: b, c: c, next: 0, line: m.line, last: m.last_line, up: 0, fun: 0, flag: 0, reg: 0, v: NONE }
+    if id < m.nodes.len() { m.nodes[id] = n } else { m.nodes.push(n) }
+    m.node_count = id + 1
     id
 }
 
@@ -99,6 +89,7 @@ fn declare(m: &mut VM, p: &mut Parser, first: usize, readonly: bool) {
     var i = first
     while i != 0 && m.err == 0 {
         m.nodes[i].a = p.scope
+        m.nodes[i].fun = p.fun
         if (readonly && m.nodes[i].b == 0) || m.nodes[i].op == DOTS { m.nodes[i].b = 1 }
         p.scope = i
         i = m.nodes[i].next
@@ -121,6 +112,78 @@ fn has_global_env(m: &VM, p: &Parser) -> bool {
     false
 }
 
+// How a NAME reaches its variable. For a local, up is the declaring node.
+// For an upvalue it is the index. A global needs the same for its _ENV.
+const REF_LOCAL: u8 = 1
+const REF_UP: u8 = 2
+const REF_LOCAL_ENV: u8 = 3
+const REF_UP_ENV: u8 = 4
+// Facts about a declaration. Captured variables live in heap cells. A
+// named vararg needs a table only if its value escapes from v[k] reads.
+const DECL_CAPTURED: u8 = 1
+const DECL_ESCAPES: u8 = 2
+const DECL_ACTIVE: u8 = 4
+const UPREF: u8 = 171
+
+#[recursive(max_depth = 128)]
+fn upvalue_index(m: &mut VM, fun: usize, key: Value, decl: usize) -> usize {
+    var i = m.protos[fun].up_first
+    var k: usize = 0
+    while i != 0 {
+        if m.nodes[i].a == decl && m.nodes[i].v.bits == key.bits { return k }
+        i = m.nodes[i].next
+        k += 1
+    }
+    if k == 255 { fail(m, "upvalue descriptor limit") }
+    let parent = m.protos[fun].parent
+    if m.err != 0 || parent == 0 { return 0 }
+    let direct = decl != 0 && m.nodes[decl].fun == parent
+    var index = decl
+    if direct { m.nodes[decl].flag = m.nodes[decl].flag | DECL_CAPTURED | DECL_ESCAPES } else { index = upvalue_index(m, parent, key, decl) }
+    add_upvalue(m, fun, key, decl, direct, index)
+    k
+}
+
+fn add_upvalue(m: &mut VM, fun: usize, key: Value, decl: usize, direct: bool, index: usize) {
+    let id = node(m, UPREF, decl, if direct { 1 } else { 0 }, index)
+    if id == 0 { return }
+    m.nodes[id].v = key
+    let last = m.protos[fun].up_last
+    if last == 0 { m.protos[fun].up_first = id } else { m.nodes[last].next = id }
+    m.protos[fun].up_last = id
+    m.protos[fun].upcount += 1
+}
+
+fn refer(m: &mut VM, p: &Parser, id: usize, key: Value, decl: usize, env: bool) {
+    if decl != 0 && m.nodes[decl].fun == p.fun {
+        if env { m.nodes[decl].flag = m.nodes[decl].flag | DECL_ESCAPES }
+        m.nodes[id].flag = if env { REF_LOCAL_ENV } else { REF_LOCAL }
+        m.nodes[id].up = decl
+        return
+    }
+    let index = upvalue_index(m, p.fun, key, decl)
+    m.nodes[id].flag = if env { REF_UP_ENV } else { REF_UP }
+    m.nodes[id].up = index
+}
+
+// A free name is a field of the _ENV variable visible at this point.
+fn refer_env(m: &mut VM, p: &Parser, id: usize) {
+    if m.err != 0 { return }
+    let key = m.env_key
+    var slot = p.scope
+    while slot != 0 {
+        let n = m.nodes[slot]
+        if n.v.kind == STRING && n.v.bits == key.bits && n.c != EXPLICIT_GLOBAL { break }
+        slot = n.a
+    }
+    refer(m, p, id, key, slot, true)
+}
+
+fn escape_varargs(m: &mut VM, id: usize) {
+    let n = m.nodes[id]
+    if n.op == NAME && n.flag == REF_LOCAL && m.nodes[n.up].op == DOTS { m.nodes[n.up].flag = m.nodes[n.up].flag | DECL_ESCAPES }
+}
+
 fn resolve_name(m: &mut VM, p: &Parser, id: usize) {
     if m.err != 0 { return }
     let key = m.nodes[id].v
@@ -134,11 +197,13 @@ fn resolve_name(m: &mut VM, p: &Parser, id: usize) {
         if n.c == EXPLICIT_GLOBAL { strict = true }
         if equal(m, n.v, key) {
             m.nodes[id].c = if n.c == EXPLICIT_GLOBAL && has_global_env(m, p) { GLOBAL_ENV } else { n.c }
+            if n.c == EXPLICIT_GLOBAL { refer_env(m, p, id) } else { refer(m, p, id, key, slot, false) }
             return
         }
         slot = n.a
     }
-    if !is_env {
+    if is_env { refer(m, p, id, key, 0, false) } else {
+        refer_env(m, p, id)
         if strict && !wildcard { m.nodes[id].c = UNDECLARED } else if has_global_env(m, p) { m.nodes[id].c = GLOBAL_ENV }
     }
 }
@@ -146,9 +211,11 @@ fn resolve_name(m: &mut VM, p: &Parser, id: usize) {
 fn global_keyword(m: &mut VM, p: &Parser, s: &[u8]) -> bool {
     if p.k != NAME || !str.eq(text(m, p.v.bits as usize), "global") { return false }
     let line = m.line
-    var next = Parser { token: 0, literals: [0; 256], labels: p.labels, pending: p.pending, scope: p.scope, pos: p.pos, k: p.k, v: p.v, loops: p.loops, vararg: p.vararg, last_line: p.last_line }
+    let last = m.last_line
+    var next = Parser { fun: p.fun, token: 0, literals: [0; 256], labels: p.labels, pending: p.pending, scope: p.scope, pos: p.pos, k: p.k, v: p.v, loops: p.loops, vararg: p.vararg, last_line: p.last_line }
     advance(m, &mut next, s)
     m.line = line
+    m.last_line = last
     next.k == NAME || next.k == FUNCTION || next.k == b'<' || next.k == b'*'
 }
 
@@ -212,8 +279,12 @@ fn names(m: &mut VM, p: &mut Parser, s: &[u8], params: bool) -> usize {
 fn function_body(m: &mut VM, p: &mut Parser, s: &[u8], method: bool, def_line: usize) -> usize {
     let outer = p.vararg
     let loops = p.loops
+    let fun = p.fun
     p.vararg = false
     p.loops = 0
+    let pid = add_proto(m, Proto { source: m.current_source, linedefined: def_line, parent: fun, ..empty_proto() })
+    if m.err != 0 { return 0 }
+    p.fun = pid
     expect(m, p, s, b'(')
     var params: usize = 0
     if p.k != b')' { params = names(m, p, s, true) }
@@ -246,10 +317,14 @@ fn function_body(m: &mut VM, p: &mut Parser, s: &[u8], method: bool, def_line: u
     expect(m, p, s, END)
     p.vararg = outer
     p.loops = loops
-    let pid = add_proto(m, Proto { source: m.current_source, linedefined: def_line, lastlinedefined: end_line, end_line: end_line, nparams: nparams, isvararg: isvararg, is_main: false, upstart: 0, upcount: 0, owner: 0, first: 0, marked: false })
-    let fid = node(m, FUNCTION, params, body, pid)
-    m.nodes[fid].line = end_line
-    fid
+    p.fun = fun
+    m.protos[pid].lastlinedefined = end_line
+    m.protos[pid].end_line = end_line
+    m.protos[pid].nparams = nparams
+    m.protos[pid].isvararg = isvararg
+    m.protos[pid].params = params
+    m.protos[pid].body = body
+    node(m, FUNCTION, params, body, pid)
 }
 
 #[recursive(max_depth = 128)]
@@ -265,12 +340,11 @@ fn constructor(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
             expect(m, p, s, b'=')
             x = expr(m, p, s, 1)
         } else {
-            x = expr(m, p, s, 1)
-            if m.nodes[x].op == NAME && take(m, p, s, b'=') {
-                key = x
-                m.nodes[key].op = LIT
-                x = expr(m, p, s, 1)
+            if p.k == NAME && assign_follows(s, p.pos) {
+                key = name(m, p, s, LIT)
+                advance(m, p, s)
             }
+            x = expr(m, p, s, 1)
         }
         let f = node(m, FIELD, key, x, 0)
         if first == 0 { first = f } else { m.nodes[last].next = f }
@@ -289,6 +363,7 @@ fn prefix(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
         expect(m, p, s, b')')
         x = node(m, GROUP, inside, 0, 0)
     } else { x = name(m, p, s, NAME); resolve_name(m, p, x) }
+    let first = x
     while m.err == 0 {
         if take(m, p, s, b'.') {
             let key = name(m, p, s, LIT)
@@ -300,13 +375,15 @@ fn prefix(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
         } else {
             var method: usize = 0
             if take(m, p, s, b':') { method = name(m, p, s, LIT) }
+            let line = m.line
             var args: usize = 0
             if take(m, p, s, b'(') {
                 if p.k != b')' { args = exprs(m, p, s) }
                 expect(m, p, s, b')')
             } else if p.k == LIT && p.v.kind == STRING {
-                args = leaf(m, LIT, p.v)
+                let v = p.v
                 advance(m, p, s)
+                args = leaf(m, LIT, v)
             } else if p.k == b'{' {
                 if !enter(m) { return 0 }
                 advance(m, p, s)
@@ -316,9 +393,12 @@ fn prefix(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
                 if method != 0 { fail(m, "function arguments expected") }
                 break
             }
+            if x == first { escape_varargs(m, x) }
             x = node(m, CALL, x, args, method)
+            m.nodes[x].line = line
         }
     }
+    if x == first { escape_varargs(m, x) }
     x
 }
 
@@ -332,18 +412,21 @@ fn expr(m: &mut VM, p: &mut Parser, s: &[u8], min: u8) -> usize {
         advance(m, p, s)
         let a = expr(m, p, s, 11)
         x = node(m, if op == b'-' { NEG } else if op == b'~' { INV } else { op }, a, 0, 0)
+        m.nodes[x].line = line
     } else if op == LIT || op == DOTS {
         if op == DOTS && !p.vararg { fail(m, "unexpected ...") }
-        x = leaf(m, op, p.v)
+        let v = p.v
         advance(m, p, s)
+        x = leaf(m, op, v)
     } else if take(m, p, s, FUNCTION) { x = function_body(m, p, s, false, line) } else if take(m, p, s, b'{') { x = constructor(m, p, s) } else { x = prefix(m, p, s) }
     while prec(p.k) >= min && m.err == 0 {
         let k = p.k
+        let op_line = m.line
         advance(m, p, s)
         let rhs = expr(m, p, s, if k == b'^' || k == CONCAT { prec(k) } else { prec(k) + 1 })
         x = node(m, k, x, rhs, 0)
+        m.nodes[x].line = op_line
     }
-    if m.nodes[x].op != FUNCTION { m.nodes[x].line = line }
     m.depth -= 1
     x
 }
@@ -450,10 +533,12 @@ fn statement(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
         if global_decl {
             m.nodes[target].c = EXPLICIT_GLOBAL
             declare(m, p, target, false)
+            refer_env(m, p, target)
             if has_global_env(m, p) { jump_error(m, target, "_ENV is global when accessing variable '") }
         } else if !local_decl { resolve_name(m, p, target) }
         var method = false
         if !local_decl && !global_decl {
+            if p.k == b'.' || p.k == b':' { escape_varargs(m, target) }
             while p.k == b'.' || p.k == b':' {
                 method = p.k == b':'
                 advance(m, p, s)
@@ -464,7 +549,9 @@ fn statement(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
         }
         if local_decl { declare(m, p, target, false) } else { writable(m, p, target) }
         let f = function_body(m, p, s, method, def_line)
-        return node(m, if local_decl { RECUR } else if global_decl { GLOBAL } else { ASSIGN }, target, f, 0)
+        let id = node(m, if local_decl { RECUR } else if global_decl { GLOBAL } else { ASSIGN }, target, f, 0)
+        m.nodes[id].flag = 1
+        return id
     }
     if local_decl || global_decl {
         let attr = attribute(m, p, s)
@@ -495,6 +582,10 @@ fn statement(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
             values = exprs(m, p, s)
         }
         declare(m, p, vars, readonly)
+        if global_decl {
+            var i = vars
+            while i != 0 && m.err == 0 { refer_env(m, p, i); i = m.nodes[i].next }
+        }
         let last = if global_decl && values != 0 && p.scope != vars { p.scope } else { 0 }
         return node(m, if global_decl { GLOBAL } else { LOCAL }, vars, values, last)
     }
@@ -503,6 +594,7 @@ fn statement(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
     var last = target
     while m.err == 0 {
         writable(m, p, last)
+        if m.nodes[last].op == INDEX { escape_varargs(m, m.nodes[last].a) }
         if m.nodes[last].op != NAME && m.nodes[last].op != INDEX { fail(m, "invalid assignment target"); break }
         if !take(m, p, s, b',') { break }
         let x = prefix(m, p, s)
@@ -530,11 +622,7 @@ fn block(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
         if take(m, p, s, b';') { continue }
         let line = m.line
         let x = statement(m, p, s)
-        if m.nodes[x].op == RECUR {
-            m.nodes[x].line = m.nodes[m.nodes[x].b].line
-        } else {
-            if m.nodes[x].op != FUNCTION { m.nodes[x].line = line }
-        }
+        if m.nodes[x].op != CALL { m.nodes[x].line = line }
         if first == 0 { first = x } else { m.nodes[last].next = x }
         last = x
     }
@@ -545,20 +633,21 @@ fn block(m: &mut VM, p: &mut Parser, s: &[u8]) -> usize {
     first
 }
 
-fn parse(m: &mut VM, s: &[u8]) -> usize {
-    var p = Parser { token: 0, literals: [0; 256], labels: 0, pending: 0, scope: 0, pos: 0, k: 0, v: NONE, loops: 0, vararg: true, last_line: 1 }
+// Parse a chunk into the body of the main function whose prototype is pid.
+fn parse(m: &mut VM, s: &[u8], pid: usize) {
+    let env_key = m.env_key
+    add_upvalue(m, pid, env_key, 0, false, 0)
+    var p = Parser { fun: pid, token: 0, literals: [0; 256], labels: 0, pending: 0, scope: 0, pos: 0, k: 0, v: NONE, loops: 0, vararg: true, last_line: 1 }
     advance(m, &mut p, s)
     let root = block(m, &mut p, s)
     check_jumps(m, &p)
     if p.k != 0 { fail(m, "unexpected end of block") }
-    var i = m.chunk_first
-    while i != 0 {
+    for i in 1..m.node_count {
         if m.nodes[i].op == NAME && m.nodes[i].c == GLOBAL_ENV { jump_error(m, i, "_ENV is global when accessing variable '"); break }
         if m.nodes[i].op == NAME && m.nodes[i].c == UNDECLARED { jump_error(m, i, "undeclared variable '"); break }
-        i = m.nodes[i].link
     }
-    m.line = p.last_line
-    root
+    m.protos[pid].body = root
+    m.protos[pid].end_line = m.last_line
 }
 
 fn jump_error(m: &mut VM, id: usize, prefix_text: &[u8]) {

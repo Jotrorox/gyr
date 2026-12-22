@@ -1,0 +1,186 @@
+use str
+
+// Library functions simple enough to run without an activation of their
+// own. The results go to stack[args - 1] on, over the function. Anything
+// unusual, every error among them, takes the ordinary path instead, so
+// nothing here may change state before it is sure to finish.
+const NOT_FAST: usize = 1000000
+
+fn plain_integer(m: &VM, i: usize, n: usize, args: usize, missing: i64) -> Option<i64> {
+    if i >= n { return Some(missing) }
+    let v = m.stack[args + i]
+    if v.kind == INT { return Some(v.bits) }
+    if v.kind == NIL { return Some(missing) }
+    None
+}
+
+fn fast_call(m: &mut VM, id: usize, args: usize, n: usize) -> usize {
+    if n == 0 || id > B_STRING_FIND { return NOT_FAST }
+    let a = m.stack[args]
+    let dst = args - 1
+    if id >= B_STRING_LEN {
+        if a.kind != STRING { return NOT_FAST }
+        let span = m.strings[a.bits as usize]
+        let len = (span.end - span.start) as i64
+        if id == B_STRING_LEN { m.stack[dst] = integer(len); return 1 }
+        if id == B_STRING_SUB || id == B_STRING_BYTE {
+            if n < 2 && id == B_STRING_SUB { return NOT_FAST }
+            var first: i64 = 1
+            match plain_integer(m, 1, n, args, 1) { Some(x) => { first = relative(x, len) }, None => { return NOT_FAST } }
+            var last = if id == B_STRING_BYTE { first } else { len }
+            match plain_integer(m, 2, n, args, if id == B_STRING_BYTE { first } else { -1 }) { Some(x) => { last = relative(x, len) }, None => { return NOT_FAST } }
+            if n > 1 && id == B_STRING_SUB && m.stack[args + 1].kind == NIL { return NOT_FAST }
+            if id == B_STRING_BYTE {
+                if first != last || first < 1 || first > len { return NOT_FAST }
+                m.stack[dst] = integer(m.bytes[span.start as usize + first as usize - 1] as i64)
+                return 1
+            }
+            if first < 1 { first = 1 }
+            if last > len { last = len }
+            if first == 1 && last == len { m.stack[dst] = a; return 1 }
+            if m.limits.string_bytes - m.bytes_top < len as usize { return NOT_FAST }
+            let start_at = span.start as usize + first as usize - 1
+            let count = if last < first { 0 } else { (last - first + 1) as usize }
+            let v = refval(STRING, intern(m, &m.bytes[start_at..start_at + count]))
+            if m.err != 0 { return NOT_FAST }
+            m.stack[dst] = v
+            return 1
+        }
+        if id == B_STRING_FIND && (n == 2 || n == 4) {
+            let b = m.stack[args + 1]
+            if b.kind != STRING { return NOT_FAST }
+            var start_at: i64 = 1
+            if n == 4 {
+                if m.stack[args + 2].kind != INT || !truth(m.stack[args + 3]) { return NOT_FAST }
+                start_at = relative(m.stack[args + 2].bits, len).max(1)
+                if start_at > len + 1 { return NOT_FAST }
+            }
+            let pattern = text(m, b.bits as usize)
+            if n == 2 { for i in 0..pattern.len() { if special(pattern[i]) { return NOT_FAST } } }
+            let source = text(m, a.bits as usize)
+            let found = find_bytes(source, pattern, start_at as usize - 1)
+            if found == MISSING { m.stack[dst] = NONE; return 1 }
+            let size = pattern.len()
+            m.stack[dst] = integer(found as i64 + 1)
+            m.stack[dst + 1] = integer((found + size) as i64)
+            return 2
+        }
+        return NOT_FAST
+    }
+    if id == B_TYPE { m.stack[dst] = m.type_names[a.kind as usize]; return 1 }
+    if id == B_TOSTRING {
+        if a.kind == STRING { m.stack[dst] = a; return 1 }
+        if a.kind != INT || m.type_meta[2].kind != NIL || m.limits.string_bytes - m.bytes_top < 64 { return NOT_FAST }
+        let start = m.bytes_top
+        let end = append_text(m, start, a)
+        let v = refval(STRING, commit_string(m, start, end))
+        if m.err != 0 { return NOT_FAST }
+        m.stack[dst] = v
+        return 1
+    }
+    if id == B_TONUMBER {
+        if n != 1 || !numeric(a) { return NOT_FAST }
+        m.stack[dst] = a
+        return 1
+    }
+    if id == B_ASSERT {
+        if !truth(a) { return NOT_FAST }
+        for i in 0..n { m.stack[dst + i] = m.stack[args + i] }
+        return n
+    }
+    if id == B_SELECT {
+        if a.kind == INT && a.bits > 0 && a.bits < n as i64 {
+            let k = a.bits as usize
+            for i in k..n { m.stack[dst + i - k] = m.stack[args + i] }
+            return n - k
+        }
+        if a.kind != STRING || !str.eq(text(m, a.bits as usize), "#") { return NOT_FAST }
+        m.stack[dst] = integer((n - 1) as i64)
+        return 1
+    }
+    if id == B_MATH_FLOOR || id == B_MATH_ABS {
+        if a.kind == INT { m.stack[dst] = if id == B_MATH_ABS && a.bits < 0 { integer(0 -% a.bits) } else { a }; return 1 }
+        if a.kind != FLOAT || id == B_MATH_ABS { return NOT_FAST }
+        let f = number(a).floor()
+        if !(f >= -9223372036854775808.0 && f < 9223372036854775808.0) { return NOT_FAST }
+        m.stack[dst] = integer(f as i64)
+        return 1
+    }
+    if id == B_MATH_MAX || id == B_MATH_MIN {
+        if n != 2 { return NOT_FAST }
+        let b = m.stack[args + 1]
+        if !(a.kind == INT && b.kind == INT) { return NOT_FAST }
+        m.stack[dst] = integer(if id == B_MATH_MAX { a.bits.max(b.bits) } else { a.bits.min(b.bits) })
+        return 1
+    }
+    if id == B_RAWEQUAL {
+        if n < 2 { return NOT_FAST }
+        m.stack[dst] = boolean(equal(m, a, m.stack[args + 1]))
+        return 1
+    }
+    if a.kind != TABLE { return NOT_FAST }
+    let meta = m.objects[a.bits as usize].meta
+    if id == B_NEXT {
+        let (k, v) = next_pair(m, a, if n > 1 { m.stack[args + 1] } else { NONE })
+        if m.err != 0 { clear_error(m); return NOT_FAST }
+        m.stack[dst] = k
+        if k.kind == NIL { return 1 }
+        m.stack[dst + 1] = v
+        return 2
+    }
+    if id == B_RAWGET && n >= 2 { let v = get(m, a, m.stack[args + 1]); m.stack[dst] = v; return 1 }
+    if id == B_RAWLEN { m.stack[dst] = integer(length(m, a)); return 1 }
+    if id == B_GETMETATABLE {
+        if meta != 0 && get_text(m, refval(TABLE, meta), "__metatable").kind != NIL { return NOT_FAST }
+        m.stack[dst] = if meta == 0 { NONE } else { refval(TABLE, meta) }
+        return 1
+    }
+    if id == B_SETMETATABLE {
+        if n < 2 || meta != 0 { return NOT_FAST }
+        let b = m.stack[args + 1]
+        if b.kind != TABLE || get_short(m, b.bits as usize, m.events[EV_GC].bits).kind != NIL { return NOT_FAST }
+        m.objects[a.bits as usize].meta = b.bits as usize
+        m.objects[a.bits as usize].flags = m.objects[a.bits as usize].flags & (255 ^ OLD_EDGES)
+        m.stack[dst] = a
+        return 1
+    }
+    if meta != 0 { return NOT_FAST }
+    if id == B_TABLE_INSERT {
+        if n != 2 { return NOT_FAST }
+        let v = m.stack[args + 1]
+        set(m, a, integer(length(m, a) + 1), v)
+        if m.err != 0 { clear_error(m); return NOT_FAST }
+        return 0
+    }
+    if (id == B_PAIRS || id == B_IPAIRS) && dst + 4 <= m.high {
+        m.stack[dst] = refval(NATIVE, if id == B_PAIRS { B_NEXT } else { B_ITER })
+        m.stack[dst + 1] = a
+        m.stack[dst + 2] = if id == B_PAIRS { NONE } else { integer(0) }
+        if id == B_IPAIRS { return 3 }
+        m.stack[dst + 3] = NONE
+        return 4
+    }
+    NOT_FAST
+}
+
+fn special(c: u8) -> bool {
+    c == b'^' || c == b'$' || c == b'*' || c == b'+' || c == b'?' || c == b'.' || c == b'(' || c == b')' || c == b'[' || c == b']' || c == b'%' || c == b'-'
+}
+
+// The position of pattern in s at or after start_at, or MISSING.
+fn find_bytes(s: &[u8], pattern: &[u8], start_at: usize) -> usize {
+    let n = pattern.len()
+    if n == 0 { return start_at }
+    if s.len() < n { return MISSING }
+    let first = pattern[0]
+    var i = start_at
+    while i + n <= s.len() {
+        if s[i] == first {
+            var j: usize = 1
+            while j < n && s[i + j] == pattern[j] { j += 1 }
+            if j == n { return i }
+        }
+        i += 1
+    }
+    MISSING
+}

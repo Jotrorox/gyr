@@ -1,13 +1,16 @@
-// One VM owns its syntax, interned byte strings and captured bindings.
-// Object, string, binding and syntax IDs reserve zero as a sentinel.
+// One VM owns its bytecode, interned byte strings and captured bindings.
+// Object, string, binding and prototype IDs reserve zero as a sentinel.
 use str
 use encoding.num
 
 // What one chunk may use. Storage starts small and grows on demand up to
 // these caps; a request above MAX_LIMITS is clamped to it. Objects are
 // tables, functions, host userdata and file handles. Entries count array
-// and hash slots. Bindings are local variables and captured
-// upvalues. Nodes are syntax retained by live chunks.
+// and hash slots, and the upvalue slots of functions. Bindings are the
+// captured local variables. Nodes bound the syntax tree of one chunk while
+// it compiles, and separately the instructions of all live chunks. Steps
+// are what one exec or call may execute: one per bytecode instruction and
+// one per element or callback of a library loop (sort, concat, unpack...).
 // The longest string a chunk can build is also string_bytes.
 pub struct Limits {
     pub objects: usize,
@@ -30,7 +33,7 @@ pub const DEFAULT_LIMITS: Limits = Limits {
     prototypes: 65536,
     upvalues: 262144,
     nodes: 1048576,
-    steps: 10000000,
+    steps: 200000000,
 }
 
 // Hard ceilings. Each arena lives on its own data stack (256 MiB on a
@@ -80,7 +83,10 @@ fn number(v: Value) -> f64 { if v.kind == FLOAT { num.from_bits(v.bits as u64) }
 
 fn equal(m: &VM, a: Value, b: Value) -> bool {
     if a.kind == STRING && b.kind == STRING {
-        return a.bits == b.bits || str.eq(text(m, a.bits as usize), text(m, b.bits as usize))
+        if a.bits == b.bits { return true }
+        let x = m.strings[a.bits as usize]
+        let y = m.strings[b.bits as usize]
+        return x.hash == y.hash && str.eq(text(m, a.bits as usize), text(m, b.bits as usize))
     }
     if a.kind == FLOAT && b.kind == FLOAT { return number(a) == number(b) }
     if numeric(a) && numeric(b) && a.kind != b.kind {
@@ -93,11 +99,17 @@ fn equal(m: &VM, a: Value, b: Value) -> bool {
 // A live string's link chains its intern bucket; a free one's links the
 // free list. Only short strings are in the index.
 struct StringSpan { start: u32, end: u32, hash: u32, link: u32, mark: bool }
-struct Node { link: usize, op: u8, a: usize, b: usize, c: usize, next: usize, line: usize, v: Value }
-struct Cell { key: Value, val: Value, prev: usize, flags: u8 }
+struct Node {
+    op: u8, flag: u8, a: usize, b: usize, c: usize, next: usize, up: usize, fun: usize, reg: usize,
+    line: usize, last: usize, v: Value,
+}
+// A cell is the box of a captured local, or a link of a thread's list of
+// registers to close (vm.gyr).
+struct Cell { val: Value, prev: usize, marked: bool }
 // Tables keep an array part of asize values at arr in the value arena and
 // a hash part of hsize entries at node in the entry arena (tables.gyr).
-// A function's head is its syntax node and its meta its upvalue chain.
+// A function's head is its prototype and its array part the boxes of its
+// upvalues.
 // Host userdata stores its ID in head. Tables lend head to the GC
 // ephemeron list. Dead objects use it to link the sweep and free lists.
 struct Object {
@@ -118,11 +130,6 @@ const FINALIZABLE: u8 = 1
 const MARKED: u8 = 2
 const WEAK_KEYS: u8 = 4
 const WEAK_VALUES: u8 = 8
-// Cell flags.
-const CAPTURED: u8 = 1
-const TO_CLOSE: u8 = 2
-const CELL_MARK: u8 = 4
-const CELL_CHAIN: u8 = 8
 
 fn new_object(k: u8, head: usize, meta: usize) -> Object {
     Object { final_next: 0, head: head, meta: meta, arr: 0, asize: 0, node: 0, hsize: 0, free: 0, kind: k, age: 0, flags: 0 }
@@ -130,7 +137,6 @@ fn new_object(k: u8, head: usize, meta: usize) -> Object {
 
 pub struct VM {
     free_proto: usize,
-    free_node: usize,
     object_count: usize,
     thread_count: usize,
     string_count: usize,
@@ -138,8 +144,16 @@ pub struct VM {
     node_count: usize,
     proto_count: usize,
     up_count: usize,
-    chunk_first: usize,
-    chunk_last: usize,
+    chunk_proto: usize,
+    chunk_last_proto: usize,
+    code: [Ins; >..],
+    lines: [u32; >..],
+    code_top: usize,
+    consts: [Value; >..],
+    consts_top: usize,
+    locs: [Loc; >..],
+    locs_top: usize,
+    updesc: [UpDesc; >..],
     sweep_cell: usize,
     final_head: usize,
     resumes: [Resume; ..128],
@@ -173,15 +187,17 @@ pub struct VM {
     yielded: bool,
     cancelling: bool,
     gc_running: bool,
-    flow: u8,
+    tbc: usize,
+    high: usize,
+    handling: bool,
     fp: usize,
     spare: usize,
     origin: usize,
     current: usize,
     yield_base: usize,
-    closing: usize,
     barriers: usize,
     debt: usize,
+    gc_next: usize,
     threshold: usize,
     free_object: usize,
     concat_bytes: [u8; >..<],
@@ -204,8 +220,11 @@ pub struct VM {
     pending: [usize; >..<],
     stack: [Value; MAX_STACK],
     top: usize,
-    env: usize,
     env_key: Value,
+    events: [Value; EVENTS],
+    event_names: [Value; EVENTS],
+    type_names: [Value; 32],
+    iterator_name: Value,
     strings_lib: Value,
     string_meta: Value,
     cli: bool, exiting: bool, close_on_exit: bool, status: u8, printed: usize,
@@ -217,19 +236,16 @@ pub struct VM {
     preload: Value,
     loaded: Value,
     free: usize,
-    var_table: Value,
-    args: usize,
-    argc: usize,
-    jump: usize,
     line: usize,
+    last_line: usize,
+    parsing: bool,
     depth: usize,
-    steps: u64,
+    fuel: u64,
     err: usize,
     thrown: Value,
     error_line: usize,
     rng: [u64; 4],
     protos: [Proto; >..],
-    upnames: [usize; >..],
     current_source: usize,
     registry: Value,
     hook_table: Value,
@@ -238,17 +254,28 @@ pub struct VM {
     hook_mask: u8,
     hook_count: usize,
     hook_countdown: usize,
-    last_hook_line: usize,
+    old_pc: usize,
     in_hook: bool,
 }
 pub struct Error { pub line: usize, pub message: [u8; ..256] }
 
 fn fail(m: &mut VM, msg: &[u8]) {
     if m.err == 0 {
-        m.error_line = m.line
+        m.error_line = active_line(m)
         m.err = 1
         m.err = intern(m, msg)
     }
+}
+
+// The line being parsed, or the one the innermost Lua function is at.
+fn active_line(m: &VM) -> usize {
+    if m.parsing { return m.line }
+    var i = m.fp
+    while i != 0 {
+        if m.frames[i].kind == LUA_FRAME { return frame_line(m, i) }
+        i = m.frames[i].prev
+    }
+    1
 }
 
 fn text(m: &VM, id: usize) -> &[u8] {
@@ -262,16 +289,6 @@ fn hash_text(s: &[u8]) -> u32 {
     var h: u32 = 2166136261
     for i in 0..s.len() { h = (h ^ (s[i] as u32)) *% 16777619 }
     h
-}
-
-fn captured(m: &VM, i: usize) -> bool { m.cells[i].flags & CAPTURED != 0 }
-
-fn capture_cell(m: &mut VM, i: usize) { m.cells[i].flags = m.cells[i].flags | CAPTURED }
-
-fn to_close(m: &VM, i: usize) -> bool { m.cells[i].flags & TO_CLOSE != 0 }
-
-fn set_to_close(m: &mut VM, i: usize, on: bool) {
-    if on { m.cells[i].flags = m.cells[i].flags | TO_CLOSE } else { m.cells[i].flags = m.cells[i].flags & (255 ^ TO_CLOSE) }
 }
 
 fn finalizable(m: &VM, id: usize) -> bool { m.objects[id].flags & FINALIZABLE != 0 }
@@ -326,18 +343,41 @@ fn intern(m: &mut VM, s: &[u8]) -> usize {
         }
     }
     if (m.free_string == 0 && m.strings.len() >= m.limits.strings) || s.len() > m.limits.string_bytes - m.bytes_top {
-        if m.err == 0 { m.err = 1; m.error_line = m.line }
+        if m.err == 0 { m.err = 1; m.error_line = active_line(m) }
         return 1
     }
     // s may be a view of live string data. New bytes go above bytes_top,
     // and a grow-only arena never moves, so the source stays intact.
     let start = m.bytes_top
     for i in 0..s.len() { put_byte(&mut m.bytes, start + i, s[i]) }
-    m.bytes_top = start + s.len()
-    m.string_used += s.len()
+    add_string(m, start, start + s.len(), h)
+}
+
+// Turn the bytes appended at bytes[start..end] into a string.
+fn commit_string(m: &mut VM, start: usize, end: usize) -> usize {
+    let h = hash_text(&m.bytes[start..end])
+    if end - start <= SHORT_STRING {
+        var i = m.buckets[(h as usize) & (m.bucket_count - 1)] as usize
+        while i != 0 {
+            let span = m.strings[i]
+            if span.hash == h && str.eq(text(m, i), &m.bytes[start..end]) { return i }
+            i = span.link as usize
+        }
+    }
+    if m.free_string == 0 && m.strings.len() >= m.limits.strings {
+        if m.err == 0 { m.err = 1; m.error_line = active_line(m) }
+        return 1
+    }
+    add_string(m, start, end, h)
+}
+
+fn add_string(m: &mut VM, start: usize, end: usize, h: u32) -> usize {
+    let size = end - start
+    m.bytes_top = end
+    m.string_used += size
     m.string_count += 1
-    m.debt += 1 + s.len() / 64
-    let span = StringSpan { start: start as u32, end: (start + s.len()) as u32, hash: h, link: 0, mark: false }
+    m.debt += 1 + size / 64
+    let span = StringSpan { start: start as u32, end: end as u32, hash: h, link: 0, mark: false }
     var id = m.strings.len()
     if m.free_string != 0 {
         id = m.free_string
@@ -346,7 +386,7 @@ fn intern(m: &mut VM, s: &[u8]) -> usize {
     } else {
         m.strings.push(span)
     }
-    if short {
+    if size <= SHORT_STRING {
         m.short_strings += 1
         if m.short_strings > m.bucket_count { reindex_strings(m) } else { index_string(m, id) }
     }
@@ -416,7 +456,6 @@ pub fn run_cli(source: &[u8], script: &[u8], argv: &[u8]) -> Result<u8, Error> {
 pub fn create() -> VM {
     VM {
         free_proto: 0,
-        free_node: 0,
         object_count: 0,
         thread_count: 0,
         string_count: 0,
@@ -424,8 +463,16 @@ pub fn create() -> VM {
         node_count: 0,
         proto_count: 0,
         up_count: 0,
-        chunk_first: 0,
-        chunk_last: 0,
+        chunk_proto: 0,
+        chunk_last_proto: 0,
+        code: [],
+        lines: [],
+        code_top: 0,
+        consts: [],
+        consts_top: 0,
+        locs: [],
+        locs_top: 0,
+        updesc: [],
         sweep_cell: 0,
         final_head: 0,
         resumes: [],
@@ -459,15 +506,17 @@ pub fn create() -> VM {
         yielded: false,
         cancelling: false,
         gc_running: true,
-        flow: 0,
+        tbc: 0,
+        high: 0,
+        handling: false,
         fp: 0,
         spare: 0,
         origin: 0,
         current: 0,
         yield_base: 0,
-        closing: 0,
         barriers: 0,
         debt: 0,
+        gc_next: 0,
         threshold: 0,
         free_object: 0,
         concat_bytes: [],
@@ -490,8 +539,11 @@ pub fn create() -> VM {
         pending: [],
         stack: [NONE; MAX_STACK],
         top: 0,
-        env: 0,
         env_key: NONE,
+        events: [NONE; EVENTS],
+        event_names: [NONE; EVENTS],
+        type_names: [NONE; 32],
+        iterator_name: NONE,
         strings_lib: NONE,
         string_meta: NONE,
         cli: false, exiting: false, close_on_exit: false, status: 0, printed: 0,
@@ -503,19 +555,16 @@ pub fn create() -> VM {
         preload: NONE,
         loaded: NONE,
         free: 0,
-        var_table: NONE,
-        args: 0,
-        argc: 0,
-        jump: 0,
         line: 1,
+        last_line: 1,
+        parsing: false,
         depth: 0,
-        steps: 0,
+        fuel: 0,
         err: 0,
         thrown: NONE,
         error_line: 0,
         rng: [0; 4],
         protos: [],
-        upnames: [],
         current_source: 0,
         registry: NONE,
         hook_table: NONE,
@@ -524,7 +573,7 @@ pub fn create() -> VM {
         hook_mask: 0,
         hook_count: 0,
         hook_countdown: 0,
-        last_hook_line: 0,
+        old_pc: 0,
         in_hook: false,
     }
 }
@@ -541,11 +590,14 @@ fn init_storage(m: &mut VM, requested: &Limits) -> Result<(), Error> {
         return Err(e)
     }
     let _ = intern(m, fallback)
-    m.cells.push(Cell { key: NONE, val: NONE, prev: 0, flags: 0 })
+    m.cells.push(Cell { val: NONE, prev: 0, marked: false })
     m.objects.push(new_object(0, 0, 0))
     m.protos.push(empty_proto())
     m.proto_count = 1
+    m.frames.push(EMPTY_FRAME)
+    m.fuel = m.limits.steps
     m.threshold = gc_floor(m)
+    m.gc_next = 32
     let _ = node(m, 0, 0, 0, 0)
     Ok(())
 }
@@ -569,23 +621,11 @@ fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], access: u8, requested: &
         src_buf.extend(script)
     }
     let main_src = intern(&mut m, &src_buf)
-    m.current_source = main_src
     let skip = if files && !str.eq(script, "-e") { file_start(source) } else { 0 }
-    let root = parse(&mut m, &source[skip..])
+    m.mode_key = string(&mut m, "__mode")
+    install(&mut m)
+    let main_fn = compile_chunk_text(&mut m, &source[skip..], main_src, globals())
     if m.err == 0 {
-        m.mode_key = string(&mut m, "__mode")
-        install(&mut m)
-        let main_proto = add_proto(&mut m, Proto { owner: 0, marked: false, first: 0, source: main_src, linedefined: 0, lastlinedefined: 0, end_line: m.line, nparams: 0, isvararg: true, is_main: true, upstart: 0, upcount: 0 })
-        let main_dots = node(&mut m, DOTS, 0, 0, 0)
-        let main_node = node(&mut m, FUNCTION, main_dots, root, main_proto)
-        let env_id = m.env_key.bits as usize
-        collect_func_upvalues(&mut m, main_node, &[], env_id)
-        let env_cell = m.env
-        capture_cell(&mut m, env_cell)
-        let main_up = cell(&mut m, m.env_key, refval(UPVAL, env_cell), 0)
-        if main_up != 0 { capture_cell(&mut m, main_up) }
-        let main_fn = allocate(&mut m, FUNC, main_node, main_up)
-        m.env = main_up
         let args = table(&mut m)
         put(&mut m, globals(), "arg", args)
         let filename = string(&mut m, script)
@@ -600,24 +640,15 @@ fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], access: u8, requested: &
             set(&mut m, args, index, value)
             start = end + 1
         }
-        m.argc = m.top
-        let sentinel = frame(&m, 0, 0)
-        m.frames.push(sentinel)
-        var main_frame = frame(&m, FINISH, m.top)
-        main_frame.func = main_fn
-        main_frame.z = main_up
-        main_frame.call_line = 1
-        main_frame.env = 0
-        schedule(&mut m, main_frame)
-        begin_block(&mut m, root, false)
-        drive(&mut m, 0, output)
+        if m.err == 0 { call_at(&mut m, main_fn, 0, output) }
+        execute(&mut m, 0, output)
         let finish = !m.exiting || m.close_on_exit
         if m.exiting {
             m.exiting = false
             m.fp = 0
             m.top = 0
             m.origin = 0
-            m.env = 0
+            m.tbc = 0
             clear_error(&mut m)
         }
         if finish { shutdown_finalizers(&mut m, output) }

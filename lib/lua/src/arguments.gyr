@@ -12,8 +12,8 @@ fn find_native(m: &VM, lib: Value, f: Value) -> Value {
     NONE
 }
 
-fn argument_name(m: &VM, f: Frame, buf: &mut [u8; >..]) {
-    if f.call_name.kind == STRING { render(m, f.call_name, buf); return }
+fn argument_name(m: &VM, f: Frame, called: Value, buf: &mut [u8; >..]) {
+    if called.kind == STRING { render(m, called, buf); return }
     let global_name = find_native(m, globals(), f.func)
     if global_name.kind == STRING { render(m, global_name, buf); return }
     let libs = "math,string,table,utf8,coroutine,debug,io,os,package,"
@@ -39,7 +39,8 @@ fn argument_error(m: &mut VM, pos: usize, reason: &[u8]) {
     if m.err != 0 { return }
     let f = m.frames[m.fp]
     var msg: [u8; >..] = []
-    let method = f.namewhat == NW_METHOD
+    let (called, kind) = call_name(m, m.fp)
+    let method = kind == NW_METHOD
     if method && pos == 1 {
         msg.extend("calling '")
     } else {
@@ -47,7 +48,7 @@ fn argument_error(m: &mut VM, pos: usize, reason: &[u8]) {
         str.push_u32(&mut msg, (if method { pos - 1 } else { pos }) as u32)
         msg.extend(" to '")
     }
-    argument_name(m, f, &mut msg)
+    argument_name(m, f, called, &mut msg)
     if method && pos == 1 { msg.extend("' on bad self (") } else { msg.extend("' (") }
     msg.extend(reason)
     msg.push(b')')
@@ -59,7 +60,7 @@ fn expected_arg(m: &mut VM, pos: usize, v: Value, expected: &[u8]) {
     var reason: [u8; >..] = []
     reason.extend(expected)
     reason.extend(" expected, got ")
-    if pos > m.frames[m.fp].id {
+    if pos > m.frames[m.fp].nvar {
         reason.extend("no value")
     } else {
         if v.kind == LIGHTUD { reason.extend("light userdata") } else { error_type(m, v, &mut reason) }

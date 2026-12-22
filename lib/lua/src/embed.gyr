@@ -69,9 +69,6 @@ pub fn init(m: &mut VM, limits: &Limits) -> Result<(), Error> {
     m.mode_key = string(m, "__mode")
     install(m)
     check_vm(m)?
-    let sentinel = frame(m, 0, 0)
-    m.frames.push(sentinel)
-    m.env = 0
     m.initialized = true
     Ok(())
 }
@@ -173,15 +170,14 @@ fn run_host(m: &mut VM, f: Value, out: &mut [u8; >..], handler: fn(&mut Callback
 fn prepare(m: &mut VM) -> Result<(), Error> {
     ready(m)?
     m.top = 0
-    m.line = 1
-    m.steps = 0
+    m.fuel = m.limits.steps
     m.printed = 0
     Ok(())
 }
 
 fn load_host(m: &mut VM, source: &[u8], out: &mut [u8; >..]) -> Result<Value, Error> {
     prepare(m)?
-    if m.gc_running && (near_limit(m) || m.debt >= m.threshold) { gc_cycle(m, true, 0, out) }
+    if m.gc_running && (near_limit(m) || m.debt >= m.threshold) { gc_cycle(m, true, 0, out); m.gc_next = m.threshold.min(32) }
     let src = intern(m, "=(host)")
     let f = compile_text(m, source, src, NONE, globals())
     check_vm(m)?
@@ -212,11 +208,22 @@ pub fn call(m: &mut VM, name: &[u8], args: &[Scalar], out: &mut [u8; >..]) -> Re
     call_with(m, name, args, out, no_host)
 }
 
+// Change the step budget of every later exec and call. During a host
+// callback it also replaces what is left of the running one.
+pub fn set_step_limit(m: &mut VM, steps: u64) {
+    m.limits.steps = steps
+    m.fuel = steps
+}
+
+// Steps executed by the last or the running exec or call, counted from
+// the last set_step_limit if that was during the call.
+pub fn steps_used(m: &VM) -> u64 { m.limits.steps - m.fuel }
+
 // Reclaim unreachable chunks even when there is too little space to
 // compile another script. Results of the previous call remain rooted.
 pub fn collect(m: &mut VM, out: &mut [u8; >..]) -> Result<(), Error> {
     ready(m)?
-    m.steps = 0
+    m.fuel = m.limits.steps
     m.printed = 0
     gc_cycle(m, true, 0, out)
     check_vm(m)

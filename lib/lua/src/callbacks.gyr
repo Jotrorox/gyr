@@ -1,0 +1,79 @@
+// Library callbacks are synchronous. They follow the same delegation
+// rules as the interpreter's index_slow and store_slow, including proxies
+// with per-type metatables.
+#[recursive(max_depth = 128)]
+fn lookup(m: &mut VM, receiver: Value, key: Value, out: &mut [u8; >..]) -> Value {
+    var t = receiver
+    for _i in 0..128 {
+        let v = get(m, t, key)
+        if v.kind != NIL { return v }
+        let hook = event(m, t, EV_INDEX)
+        if hook.kind == NIL {
+            if t.kind != TABLE { fail(m, "attempt to index a non-table") }
+            return NONE
+        }
+        if function_value(hook) { return hook_result(m, hook, t, key, 2, out) }
+        t = hook
+    }
+    fail(m, "nesting limit")
+    NONE
+}
+
+fn hook_for(m: &VM, t: Value, key: &[u8]) -> Value {
+    if t.kind == STRING { return get_text(m, m.string_meta, key) }
+    if has_metatable(t.kind) {
+        let meta = m.objects[t.bits as usize].meta
+        if meta == 0 { return NONE }
+        return get_text(m, refval(TABLE, meta), key)
+    }
+    get_text(m, m.type_meta[type_meta_index(t.kind)], key)
+}
+
+#[recursive(max_depth = 128)]
+fn store(m: &mut VM, receiver: Value, key: Value, v: Value, out: &mut [u8; >..]) {
+    var t = receiver
+    for _i in 0..128 {
+        if m.err != 0 { return }
+        let hook = event(m, t, EV_NEWINDEX)
+        if hook.kind == NIL || get(m, t, key).kind != NIL { set(m, t, key, v); return }
+        if function_value(hook) {
+            let base = m.top
+            push(m, t)
+            push(m, key)
+            push(m, v)
+            invoke(m, hook, base, out)
+            m.top = base
+            return
+        }
+        t = hook
+    }
+    fail(m, "nesting limit")
+}
+
+#[recursive(max_depth = 128)]
+fn hook_result(m: &mut VM, hook: Value, a: Value, b: Value, arity: usize, out: &mut [u8; >..]) -> Value {
+    let base = m.top
+    push(m, a)
+    if arity == 2 { push(m, b) }
+    invoke(m, hook, base, out)
+    let v = at(m, base)
+    m.top = base
+    v
+}
+
+fn negate(v: Value) -> Value {
+    if v.kind == FLOAT { return Value { kind: FLOAT, bits: ((v.bits as u64) ^ 0x8000_0000_0000_0000) as i64 } }
+    integer(0 -% v.bits)
+}
+
+// The metamethods the string library defines (STR_OPS).
+fn operator_name(k: u8) -> &flash [u8] {
+    if k == NEG { return "__unm" }
+    if k == b'+' { return "__add" }
+    if k == b'-' { return "__sub" }
+    if k == b'*' { return "__mul" }
+    if k == b'/' { return "__div" }
+    if k == DIV { return "__idiv" }
+    if k == b'%' { return "__mod" }
+    "__pow"
+}

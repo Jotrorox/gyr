@@ -29,18 +29,50 @@ fn value_error(m: &mut VM, action: &[u8], v: Value, name: Value, kind: u8) {
     runtime_error(m, &msg, 0)
 }
 
-fn operand_error(m: &mut VM, action: &[u8], v: Value, node_id: usize) {
-    let (name, kind) = expression_name(m, node_id)
+// The variable an operand of the current instruction came from. The code
+// tells: find the instruction that last set its register.
+fn operand_error(m: &mut VM, action: &[u8], v: Value, second: bool) {
+    let (name, kind) = arith_name(m, second)
     value_error(m, action, v, name, kind)
 }
 
-fn integer_error(m: &mut VM, node_id: usize) {
-    let (name, kind) = expression_name(m, node_id)
+fn arith_name(m: &VM, second: bool) -> (Value, u8) {
+    let f = &m.frames[m.fp]
+    let i = m.code[m.protos[f.proto].code + f.pc - 1]
+    if second && i.op >= OP_ADDK && i.op <= OP_SHRK { return (NONE, NW_NONE) }
+    register_name(m, f.proto, f.pc - 1, if second { i.c as usize } else { i.b as usize })
+}
+
+fn integer_error(m: &mut VM, second: bool) {
+    let (name, kind) = arith_name(m, second)
     var msg: [u8; >..] = []
     msg.extend("number")
     name_suffix(m, name, kind, &mut msg)
     msg.extend(" has no integer representation")
     runtime_error(m, &msg, 0)
+}
+
+// Indexing failed on t. Only the object the instruction itself names has
+// a variable, not a later one reached through __index.
+fn index_error(m: &mut VM, t: Value, direct: bool) {
+    var name = NONE
+    var kind = NW_NONE
+    if direct {
+        let f = &m.frames[m.fp]
+        let p = &m.protos[f.proto]
+        let i = m.code[p.code + f.pc - 1]
+        if i.op == OP_GETENV || i.op == OP_SETENV {
+            let up = if i.op == OP_GETENV { i.b as usize } else { i.a as usize }
+            name = refval(STRING, m.updesc[p.upstart + up].name as usize)
+            kind = NW_UPVALUE
+        } else {
+            let stores = i.op == OP_SETFIELD || i.op == OP_SETINDEX || i.op == OP_SETINT
+            let (n, k) = register_name(m, f.proto, f.pc - 1, if stores { i.a as usize } else { i.b as usize })
+            name = n
+            kind = k
+        }
+    }
+    value_error(m, "index", t, name, kind)
 }
 
 fn comparison_error(m: &mut VM, a: Value, b: Value) {

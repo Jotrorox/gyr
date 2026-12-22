@@ -88,17 +88,6 @@ pub fn unlock(s: u8) {
     }
 }
 
-// A host's dynamic pools (docs/exec.md §16). instances(): whether the
-// program has one, a constant that folds an `if`, so a program without
-// one keeps none of this. Every instance of a pool shares its waker, and
-// waking it polls them all; an operation's completion concerns one alone.
-// instance() names the instance being polled (0: none is), and
-// poll_instance(w, i) polls instance i of the pool whose waker is w (the
-// waker being polled set first), nothing when it is gone.
-#[intrinsic] pub fn instances() -> bool
-#[intrinsic] pub fn instance() -> usize
-#[intrinsic] pub fn poll_instance(w: u8, i: usize)
-
 // The task being polled, as a set of one waker (for the sync primitives
 // whose waiters are a set: Mutex, Watch, PubSub).
 pub fn me() -> u32 { (1 as u32) << CURRENT }
@@ -244,3 +233,14 @@ pub fn wake_set(m: u32) {
 // one): a constant, folded like exec_full. A core block's program runs
 // none (docs/cores.md §5).
 #[intrinsic] #[isr_safe] pub fn executor() -> bool
+
+// A host's dynamic pools (docs/exec.md §16). instances(): whether the
+// program has one, a constant that folds an `if`, so a program without
+// one keeps none of this. Every instance of a pool shares its waker, and
+// waking it polls them all; an operation's completion concerns one alone.
+// instance() names the instance being polled (0: none is), and
+// poll_instance(w, i) polls instance i of the pool whose waker is w (the
+// waker being polled set first), nothing when it is gone.
+#[intrinsic] pub fn instances() -> bool
+#[intrinsic] pub fn instance() -> usize
+#[intrinsic] pub fn poll_instance(w: u8, i: usize)

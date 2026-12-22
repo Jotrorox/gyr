@@ -1,0 +1,37 @@
+// WebAssembly interpreter throughput, measured in guest fuel per second.
+//
+//     build/gyr build --release bench/wasm -o build/wasm-bench
+//     build/wasm-bench
+//
+// One unit per guest instruction, initialized local and byte of memory.fill.
+// Time the fastest of forty calls after the guest is ready.
+use fmt
+use os.sys
+use wasm
+
+const GUEST: [u8] = comptime io.read_bytes("src/guest.wasm")
+struct Load { name: &[u8], rounds: i32, result: i32 }
+// The results are those of V8.
+const LOADS: [Load; 4] = [
+    Load { name: "loop", rounds: 300000, result: -20234180 },
+    Load { name: "sieve", rounds: 20, result: 1028 },
+    Load { name: "fib", rounds: 24, result: 46368 },
+    Load { name: "float", rounds: 300000, result: 934662 },
+]
+
+fn main() {
+    var vm = wasm.create()
+    let limits = wasm.Limits { fuel: 1000000000, ..wasm.DEFAULT_LIMITS }
+    wasm.init(&mut vm, &GUEST, &limits).unwrap()
+    for w in &LOADS {
+        var best: u64 = 0xffffffffffffffff
+        for _ in 0..40 {
+            let start = sys.clock_ns(sys.CLOCK_MONOTONIC)
+            let v = wasm.call(&mut vm, w.name, &[wasm.i32_value(w.rounds)]).unwrap()
+            best = best.min(sys.clock_ns(sys.CLOCK_MONOTONIC) - start)
+            assert(v.bits as i32 == w.result)
+        }
+        let ops = limits.fuel - wasm.remaining_fuel(&vm)
+        fmt.println("{:<6} {:>8} fuel units {:>5} million/s", w.name, ops, ops * 1000 / best.max(1))
+    }
+}

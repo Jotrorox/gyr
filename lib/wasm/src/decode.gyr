@@ -80,7 +80,7 @@ fn link(m: &mut VM, r: &mut Reader, imports: &Bindings) -> Result<(), Error> {
     if m.linking {
         if let Some(grant) = find_grant(m, module, field) {
             if grant.kind != 0 { return Err(Error.Signature) }
-            m.funcs.push(Function { declared: false, sig: sig, pc: grant.index, end: LINK_IMPORT, locals: 0, id: 0 })
+            m.funcs.push(Function { declared: false, sig: sig, pc: grant.index, end: LINK_IMPORT, params: 0, locals: 0, size: 0, memory: MAX_MEMORIES, id: 0 })
             m.imports += 1
             return Ok(())
         }
@@ -90,7 +90,7 @@ fn link(m: &mut VM, r: &mut Reader, imports: &Bindings) -> Result<(), Error> {
         if str.eq(entry.module, module) && str.eq(entry.name, field) {
             let result = if ty.results.len() == 0 { VOID } else { ty.results[0] }
             if !host_types(m, entry.params, &ty.params) || ty.results.len() > 1 || entry.result != ref_category(m, result) { return Err(Error.Signature) }
-            m.funcs.push(Function { declared: false, sig: sig, pc: 0, end: 0, locals: 0, id: entry.id })
+            m.funcs.push(Function { declared: false, sig: sig, pc: 0, end: 0, params: 0, locals: 0, size: 0, memory: MAX_MEMORIES, id: entry.id })
             m.imports += 1
             return Ok(())
         }
@@ -98,7 +98,7 @@ fn link(m: &mut VM, r: &mut Reader, imports: &Bindings) -> Result<(), Error> {
     for entry in imports.multi {
         if str.eq(entry.module, module) && str.eq(entry.name, field) {
             if !host_types(m, entry.params, &ty.params) || !host_types(m, entry.results, &ty.results) { return Err(Error.Signature) }
-            m.funcs.push(Function { declared: false, sig: sig, pc: 0, end: 0, locals: 0, id: entry.id })
+            m.funcs.push(Function { declared: false, sig: sig, pc: 0, end: 0, params: 0, locals: 0, size: 0, memory: MAX_MEMORIES, id: entry.id })
             m.imports += 1
             return Ok(())
         }
@@ -140,7 +140,7 @@ fn section(m: &mut VM, id: u8, r: &mut Reader, imports: &Bindings) -> Result<(),
         match id {
             1 => type_group(m, r)?,
             2 => link(m, r, imports)?,
-            3 => m.funcs.push(Function { declared: false, sig: function_type(m, r)?, pc: 0, end: 0, locals: 0, id: 0 }),
+            3 => m.funcs.push(Function { declared: false, sig: function_type(m, r)?, pc: 0, end: 0, params: 0, locals: 0, size: 0, memory: MAX_MEMORIES, id: 0 }),
             4 => table_decl(m, r)?, 5 => memory_decl(m, r, false, "", "")?,
             6 => {
                 let t = value_type(m, r)?

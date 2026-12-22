@@ -63,6 +63,26 @@ bits of the guest exit status. Use the library for the full status.
 Run `./test/run.sh wasm` to exercise the CLI and all library suites.
 The test fixtures are self-contained.
 
+## Interpreter
+
+Validation translates each function to register instructions. A local
+or operand has a fixed slot in the frame. The interpreter can read a
+local or a small constant directly from an arithmetic instruction,
+and jump to a resolved target without looking up a label. Operations
+such as SIMD and bulk memory still use the slots as an operand stack.
+Fuel is counted in guest instructions, including those combined during
+translation. The interpreter settles the count at branches, calls and
+returns, and before an operation can trap or modify the store.
+
+The [benchmark](../../bench/wasm/src/main.gyr) checks the results of
+integer and floating-point loops, a byte sieve and recursive calls.
+It reports the best throughput of 40 calls per export, excluding loading.
+
+```sh
+build/gyr build --release bench/wasm -o build/wasm-bench
+build/wasm-bench
+```
+
 ## Embed a guest
 
 Add `wasm = { lib = "wasm" }` under `[deps]` in the host project's
@@ -174,17 +194,19 @@ separate worker process.
 | `pages` | 256 | 1,024 | 64 KiB pages summed over all distinct memories |
 | `fuel` | 1,000,000 | u64 maximum | Budget per start or exported call |
 | `calls` | 256 | 65,536 | Active call depth |
-| `stack` | 65,536 | 1,048,576 | Slots each for operands including locals, and labels |
+| `stack` | 65,536 | 1,048,576 | Slots for parameters, locals and operands across frames |
 
-Execution uses explicit frames, so guest recursion never recurses on the
-native stack. Each instruction, initialized local and host dispatch costs
+Entering a function reserves space for its largest operand stack, even
+when the call takes a shorter path. Guest recursion uses explicit frames
+on this stack. Each instruction, initialized local and host dispatch costs
 one fuel unit. Memory growth and bulk operations charge one extra unit
 per byte. `remaining_fuel(&vm)` reports the last invocation's balance.
 Exhaustion returns `Error.Fuel` or `Error.Stack`. A growth request over
 the page limit returns the Wasm failure value `0xffffffff`.
 
 Decoding is bounded separately. Modules can use up to 16 MiB of input,
-1,048,576 decoded instructions, 1,048,576 branch-table entries, 1,048,576
+1,048,576 decoded instructions, 4,194,304 register instructions,
+1,048,576 branch-table entries, 1,048,576
 expanded locals in total, 65,536 locals including arguments per function,
 128 parameters and 128 results per signature, 65,536 nested control frames
 including the function, 1,048,576 validation stack entries, 1,048,576

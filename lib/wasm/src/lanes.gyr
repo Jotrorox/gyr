@@ -1,6 +1,6 @@
 // A native batch borrows stable ranges from one component store. The owner
 // cannot grow or collect them until it has joined every lane. Each thread
-// has its own operand, label and call stacks. Its only writes outside them
+// has its own slots and call stack. Its only writes outside them
 // are to its result block and to the locked shared store.
 use hal.host
 use os.sys
@@ -9,12 +9,12 @@ use thread.Mutex
 use thread.Thread
 
 const LANE_QUANTUM: usize = 8192
-struct LaneFunction { pc: usize, end: usize, params: usize, results: usize, locals: usize }
+struct LaneFunction { pc: usize, end: usize, params: usize, locals: usize, size: usize, memory: usize }
 struct LaneObject { bytes: usize, count: usize, types: usize, width: usize }
 struct LaneGlobal { addr: usize, bound: bool }
 struct LaneTable { start: usize, size: usize }
 struct LaneStore {
-    gate: Mutex, lock: Mutex, ops: usize, length: usize, memory: usize,
+    gate: Mutex, lock: Mutex, code: usize, code_size: usize, ops: usize, length: usize, memory: usize,
     branches: usize, branch_count: usize, layout: Layout, limits: Limits,
     funcs: usize, func_count: usize, globals: usize, global_count: usize, table: usize, slots: usize,
     prefix: u64, objects: usize, object_count: usize,
@@ -22,7 +22,7 @@ struct LaneStore {
 }
 struct LaneStart { store: usize, output: usize, paused: Pause, fuel: u64 }
 struct LaneOutput {
-    error: usize, used: u64, pc: usize, frames: usize, labels: usize, values: usize,
+    error: usize, used: u64, pc: usize, frames: usize, values: usize,
     cells: [Cell; POOL_SIZE],
 }
 pub fn canonical_parallelism() -> usize {
@@ -43,9 +43,8 @@ fn lane_cache(m: &mut VM) -> Result<(), Error> {
     m.preempt.cache_size = size
     var owner = base
     let calls = host.view_mut_as<LaneFunction, usize>(&mut owner, base, m.funcs.len())
-    for i, f in m.funcs {
-        let sig = m.signatures[f.sig]
-        calls[i] = LaneFunction { pc: f.pc, end: if is_host(m, i) { LINK_HOST } else { f.end }, params: sig.params.len(), results: sig.results.len(), locals: f.locals }
+    for i in 0..m.funcs.len() {
+        calls[i] = callee(m, i)
     }
     let pointers = host.view_mut_as<LaneGlobal, usize>(&mut owner, base + bytes, m.globals.len())
     for i, g in m.globals {
@@ -69,7 +68,7 @@ fn instruction(m: &VM, pc: usize) -> Op {
     let store = lane_store(m)
     host.view_as<Op, usize>(&m.preempt.lane, store.ops, store.length)[pc]
 }
-fn branch_depth(m: &VM, i: usize) -> usize {
+fn branch_target(m: &VM, i: usize) -> usize {
     if m.preempt.lane == 0 { return m.branches[i] }
     let store = lane_store(m)
     host.view_as<usize, usize>(&m.preempt.lane, store.branches, store.branch_count)[i]
@@ -77,6 +76,19 @@ fn branch_depth(m: &VM, i: usize) -> usize {
 fn lane_func(m: &VM, target: usize) -> LaneFunction {
     let store = lane_store(m)
     host.view_as<LaneFunction, usize>(&m.preempt.lane, store.funcs, store.func_count)[target]
+}
+fn code_barrier(m: &VM, o: Code) -> bool {
+    if o.op == K_STACK { return lane_barrier(instruction(m, o.b as usize)) }
+    if o.op != K_CALL && o.op != K_CALL_TO { return false }
+    var target = o.c as usize
+    if o.op == K_CALL_TO {
+        // Tables and references are the owner's to look through.
+        let op = instruction(m, o.b as usize)
+        if op.code != 18 { return true }
+        target = op.target
+    }
+    let f = callee(m, target)
+    f.end == LINK_HOST || f.locals as u64 +% o.cost as u64 >= m.fuel
 }
 // The owner executes imports, waits and operations that might move a backing
 // allocation or need the GC root set. A barrier precedes each such operation.
@@ -86,7 +98,7 @@ fn lane_barrier(op: Op) -> bool {
         let sub = op.target
         return sub < 2 || (sub > 5 && sub < 11) || (sub > 15 && sub < 28)
     }
-    code == 17 || code == 19 || code == 20 || code == 21 || code == 0x40 || code == 0xe7 || code == 0xe8 ||
+    code == 0x40 || code == 0xe7 || code == 0xe8 ||
         code == 0xfc || (code == 0xfe && op.target < 3)
 }
 fn lane_shared(op: Op) -> bool {
@@ -156,7 +168,7 @@ fn lane_access(m: &mut VM, op: Op) -> Result<(), Error> {
         if action != 0 {
             var next = atomic_update(action, old.bits, operand.bits, replacement)
             if old.kind == I32 { next &= 0xffffffff }
-            let value = Value { kind: old.kind, bits: next, hi: operand.hi }
+            let value = Value { kind: old.kind, bits: next, hi: if old.kind == V128 { operand.hi } else { 0 } }
             if g.bound && !shareable(value) { return Err(Error.Unsupported) }
             cell[0] = value
         }
@@ -197,39 +209,31 @@ fn lane_run(m: &mut VM, arg: &LaneStart) -> Result<(), Error> {
         m.values.push(Slot { bits: v.a as u64, hi: v.b as u64 })
         head = v.next
     }
-    for _ in 0..p.labels {
-        let v = cells[head - 1]
-        m.labels.push(Label { base: v.a, dest: v.b, keep: v.c })
-        head = v.next
-    }
     for _ in 0..p.frames {
         let v = cells[head - 1]
-        m.frames.push(Frame { base: v.a, label: v.b, pc: v.c, results: v.d })
+        m.frames.push(Frame { base: v.a, pc: v.b, size: v.c, memory: v.d })
         head = v.next
     }
+    m.sp = p.values
+    reserve_frames(m, 0)?
     // All workers in the batch exist before any can execute guest code.
     thread.acquire(&store[0].gate)
     thread.relinquish(&store[0].gate)
     execute(m, p.pc, 0, deny)?
-    if m.values.len() + m.frames.len() + m.labels.len() > POOL_SIZE { return Err(Error.Stack) }
+    if m.sp + m.frames.len() > POOL_SIZE { return Err(Error.Stack) }
     var owner = arg.output
     let out = host.view_mut_as<LaneOutput, usize>(&mut owner, arg.output, 1)
     out[0].used = arg.fuel - m.fuel
     out[0].pc = m.resume_pc
     out[0].frames = m.frames.len()
-    out[0].labels = m.labels.len()
-    out[0].values = m.values.len()
+    out[0].values = m.sp
     var i: usize = 0
-    for v in m.values {
+    for v in m.values[0..m.sp] {
         out[0].cells[i] = Cell { a: v.bits as usize, b: v.hi as usize, c: 0, d: 0, next: 0 }
         i += 1
     }
-    for v in m.labels {
-        out[0].cells[i] = Cell { a: v.base, b: v.dest, c: v.keep, d: 0, next: 0 }
-        i += 1
-    }
     for v in m.frames {
-        out[0].cells[i] = Cell { a: v.base, b: v.label, c: v.pc, d: v.results, next: 0 }
+        out[0].cells[i] = Cell { a: v.base, b: v.pc, c: v.size, d: v.memory, next: 0 }
         i += 1
     }
     Ok(())
@@ -266,9 +270,8 @@ fn commit_lanes(m: &mut VM, pool: &mut StackPool, pauses: &mut [Pause], indices:
         let out = &results[i]
         pauses[j].pc = out.pc
         pauses[j].frames = out.frames
-        pauses[j].labels = out.labels
         pauses[j].values = out.values
-        for k in (0..out.frames + out.labels + out.values).rev() {
+        for k in (0..out.frames + out.values).rev() {
             let v = out.cells[k]
             if k < out.values { pin_object(m, v.a as u64) }
             save_cell(pool, &mut pauses[j], v.a, v.b, v.c, v.d)?
@@ -288,8 +291,7 @@ pub fn canonical_parallel(m: &mut VM, pool: &mut StackPool, ids: &[usize], pause
         let p = pauses[i]
         if id >= THREAD_LIMIT || p.owner != m.ref_owner || p.awaiting != TIMESLICE { return Err(Error.State) }
         if p.frames == 0 || m.preempt.waits[id].key != 0 { continue }
-        let op = m.ops[p.pc]
-        if lane_barrier(op) || ((op.code == 16 || op.code == 18) && is_host(m, op.target)) { continue }
+        if code_barrier(m, m.code[p.pc]) { continue }
         indices.push(i)
         if indices.len() == available { break }
     }
@@ -297,8 +299,9 @@ pub fn canonical_parallel(m: &mut VM, pool: &mut StackPool, ids: &[usize], pause
     if n == 0 { return Ok(0) }
     // Reserve a disjoint fuel allowance and settle only what was used.
     // Calls whose locals exceed a lane's remaining share cross the barrier.
+    // A share too small for one jump would never get anywhere.
     let budget = (m.fuel / (n as u64)).min(LANE_QUANTUM as u64)
-    if budget == 0 { return Ok(0) }
+    if budget < 256 { return Ok(0) }
     lane_cache(m)?
     let gate = match thread.mutex() { Some(v) => v, None => return Err(Error.Limit) }
     let lock = match thread.mutex() {
@@ -317,7 +320,8 @@ pub fn canonical_parallel(m: &mut VM, pool: &mut StackPool, ids: &[usize], pause
         prefix: (OBJ_TAG >> 16) | m.ref_owner, objects: objects, object_count: m.heap.objects.len(),
         gate: gate, lock: lock, memory: host.addr(&m.memory), layout: m.layout, limits: m.limits,
         cells: host.addr_of(&pool.cells[0]), count: pool.cells.len(),
-        ops: host.addr_of(&m.ops[0]), length: m.ops.len(),
+        code: host.addr_of(&m.code[0]), code_size: m.code.len(),
+        ops: if m.ops.len() != 0 { host.addr_of(&m.ops[0]) } else { 0 }, length: m.ops.len(),
         branches: if m.branches.len() != 0 { host.addr_of(&m.branches[0]) } else { 0 }, branch_count: m.branches.len(),
         funcs: m.preempt.cache, func_count: m.funcs.len(),
         globals: globals, global_count: m.globals.len(), table: if m.table.len() == 0 { 0 } else { host.addr_of(&m.table[0]) }, slots: m.table.len(),

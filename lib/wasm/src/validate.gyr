@@ -3,8 +3,11 @@
 const UNKNOWN: u8 = 0
 const MAX_OPS: usize = 1048576
 const MAX_CONTROLS: usize = 65536
-struct Control { initialized: usize, op: u8, pc: usize, height: usize, sig: Signature, dead: bool }
-struct Check { hierarchy: &Hierarchy, assigned: [bool; >..], changes: [usize; >..<], locals: [u8; >..], types: [u8; >..<], controls: [Control; >..<] }
+// `pc` is where a loop starts. `fix` links the jumps to a label ahead and
+// `skip` the one around the first arm of an if. `live` is whether code
+// that can run reaches the block.
+struct Control { initialized: usize, op: u8, pc: usize, fix: usize, skip: usize, live: bool, height: usize, sig: Signature, dead: bool }
+struct Check { hierarchy: &Hierarchy, assigned: [bool; >..], changes: [usize; >..<], locals: [u8; >..], types: [u8; >..<], controls: [Control; >..<], emit: Emit }
 
 fn require(c: &mut Check, t: u8) -> Result<u8, Error> {
     let block = c.controls[c.controls.len() - 1]
@@ -51,15 +54,22 @@ fn block_type(m: &mut VM, r: &mut Reader) -> Result<Signature, Error> {
 }
 fn control_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), Error> {
     let code = op.code
-    if code == 0 { dead(c) } else if code >= 2 && code <= 4 {
+    let h = c.types.len()
+    if code <= 1 {
+        if c.emit.live { tick(m, c)? }
+        if code == 1 { return Ok(()) }
+        if c.emit.live { put(m, c, K_TRAP, 0, 0, 0)? }
+        stop(c)
+        dead(c)
+    } else if code >= 2 && code <= 4 {
         if c.controls.len() >= MAX_CONTROLS { return Err(Error.Limit) }
         let sig = block_type(m, r)?
         if code == 4 { consume(c, I32)? }
         consume_all(c, &sig.params)?
-        c.controls.push(Control { initialized: c.changes.len(), op: code, pc: m.ops.len(), height: c.types.len(), sig: sig, dead: false })
+        let live = c.emit.live
+        let at = put_open(m, c, code, h)?
+        c.controls.push(Control { initialized: c.changes.len(), op: code, pc: at, fix: 0, skip: if code == 4 { at } else { 0 }, live: live, height: c.types.len(), sig: sig, dead: false })
         c.types.extend(&sig.params)
-        op.arg = sig.params.len() as u64
-        op.hi = sig.results.len() as u64
     } else if code == 5 || code == 11 {
         let top = c.controls.len() - 1
         let b = c.controls[top]
@@ -68,27 +78,26 @@ fn control_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<
         if c.types.len() != b.height { return Err(Error.Invalid) }
         if code == 5 {
             if b.op != 4 { return Err(Error.Invalid) }
-            m.ops[b.pc].target = m.ops.len()
+            put_else(m, c, top)?
             c.controls[top].op = 5
             c.controls[top].dead = false
             c.types.extend(&b.sig.params)
         } else {
             // An omitted else is an identity function on the input tuple.
             if b.op == 4 && !tuple_fits(c.hierarchy, &b.sig.params, &b.sig.results) { return Err(Error.Invalid) }
-            if b.op != 0 {
-                if b.op == 5 { m.ops[m.ops[b.pc].target].target = m.ops.len() } else { m.ops[b.pc].target = m.ops.len() }
-            }
+            put_end(m, c, b, h)?
             let _ = c.controls.pop()
             c.types.extend(&b.sig.results)
         }
     } else if code >= 12 && code <= 15 {
         if code == 13 || code == 14 { consume(c, I32)? }
         var depth = c.controls.len() - 1
+        var start: usize = 0
+        var n: usize = 0
         if code == 14 {
-            let n = count(r, MAX_OPS)?
+            n = count(r, MAX_OPS)?
             if m.branches.len() + n + 1 > MAX_OPS { return Err(Error.Limit) }
-            op.target = m.branches.len()
-            op.arg = n as u64
+            start = m.branches.len()
             for j in 0..(n + 1) {
                 let d = checked_index(r, c.controls.len())?
                 if (j != 0 && branch_types(c, depth).len() != branch_types(c, d).len()) || !branch_ok(c, d) { return Err(Error.Invalid) }
@@ -97,15 +106,22 @@ fn control_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<
             }
         } else if code != 15 {
             depth = checked_index(r, c.controls.len())?
-            op.target = depth
         }
-        let dest = c.controls[c.controls.len() - 1 - depth]
+        let label = c.controls.len() - 1 - depth
+        let dest = c.controls[label]
         let kept = if dest.op == 3 { dest.sig.params } else { dest.sig.results }
         consume_all(c, &kept)?
-        if code == 13 { c.types.extend(&kept) } else { dead(c) }
+        if c.emit.live {
+            tick(m, c)?
+            if code == 13 {
+                let test = condition(m, c, h)?
+                put_branch(m, c, test, label, h - 1)?
+            } else if code == 14 { put_table(m, c, start, n, h)? } else { put_jump(m, c, label, h)? }
+        }
+        if code == 13 { c.types.extend(&kept) } else { stop(c); dead(c) }
     } else if code >= 16 && code <= 21 {
-        call_op(m, c, r, op)?
-    } else if code != 1 { return Err(Error.Unsupported) }
+        call_op(m, c, r, op, h)?
+    } else { return Err(Error.Unsupported) }
     Ok(())
 }
 
@@ -190,7 +206,7 @@ fn numeric_op(c: &mut Check, code: u8) -> Result<(), Error> {
 fn compile(m: &mut VM, r: &mut Reader, f: usize) -> Result<(), Error> {
     let sig = m.signatures[m.funcs[f].sig]
     if sig.form != 0x60 { return Err(Error.Invalid) }
-    var c = Check { hierarchy: &m.hierarchy, assigned: [], changes: [], locals: [], types: [], controls: [] }
+    var c = Check { hierarchy: &m.hierarchy, assigned: [], changes: [], locals: [], types: [], controls: [], emit: NO_EMIT }
     c.locals.extend(&sig.params)
     let groups = count(r, 65536)?
     for _i in 0..groups {
@@ -202,18 +218,25 @@ fn compile(m: &mut VM, r: &mut Reader, f: usize) -> Result<(), Error> {
     }
     for i, t in c.locals { c.assigned.push(i < sig.params.len() || !is_ref(t) || nullable(t)) }
     m.funcs[f].locals = c.locals.len() - sig.params.len()
-    m.funcs[f].pc = m.ops.len()
-    c.controls.push(Control { initialized: 0, op: 0, pc: 0, height: 0, sig: sig, dead: false })
+    m.funcs[f].params = sig.params.len()
+    m.funcs[f].pc = m.code.len()
+    m.funcs[f].memory = if m.layout.count == 0 { MAX_MEMORIES } else { 0 }
+    c.emit.base = c.locals.len()
+    c.controls.push(Control { initialized: 0, op: 0, pc: 0, fix: 0, skip: 0, live: true, height: 0, sig: sig, dead: false })
     while c.controls.len() > 0 {
-        if m.ops.len() >= MAX_OPS { return Err(Error.Limit) }
+        if m.decoded >= MAX_OPS { return Err(Error.Limit) }
+        m.decoded += 1
+        let h = c.types.len()
         let code = byte(r)?
         var op = Op { code: code, mem: 0, arg: 0, hi: 0, target: 0 }
+        var kind: u8 = VOID
         if code <= 21 { control_op(m, &mut c, r, &mut op)? } else if code == 26 { consume(&mut c, UNKNOWN)? } else if code == 27 {
             consume(&mut c, I32)?
             let a = require(&mut c, UNKNOWN)?
             let b = require(&mut c, a)?
             if is_ref(a) || is_ref(b) { return Err(Error.Invalid) }
-            produce(&mut c, if a == UNKNOWN { b } else { a })
+            kind = if a == UNKNOWN { b } else { a }
+            produce(&mut c, kind)
         } else if code == 28 {
             if index(r)? != 1 { return Err(Error.Invalid) }
             let t = value_type(m, r)?
@@ -221,6 +244,7 @@ fn compile(m: &mut VM, r: &mut Reader, f: usize) -> Result<(), Error> {
             consume(&mut c, t)?
             consume(&mut c, t)?
             produce(&mut c, t)
+            kind = t
             op.code = 27
         } else if code >= 32 && code <= 34 {
             op.target = checked_index(r, c.locals.len())?
@@ -235,6 +259,7 @@ fn compile(m: &mut VM, r: &mut Reader, f: usize) -> Result<(), Error> {
         } else if code == 35 || code == 36 {
             op.target = checked_index(r, m.globals.len())?
             let g = m.globals[op.target]
+            kind = g.value.kind
             if code == 35 { produce(&mut c, g.value.kind) } else {
                 if !g.writable { return Err(Error.Invalid) }
                 consume(&mut c, g.value.kind)?
@@ -244,9 +269,9 @@ fn compile(m: &mut VM, r: &mut Reader, f: usize) -> Result<(), Error> {
         } else if code >= 0xd0 && code <= 0xd6 {
             ref_op(m, &mut c, r, &mut op)?
         } else if (code >= 0x28 && code <= 0x40) || code == 0xfc { memory_op(m, &mut c, r, &mut op)? } else if code >= 0x41 && code <= 0x44 {
-            let kind = I32 - (code - 0x41)
-            op.arg = immediate(r, kind)?
-            produce(&mut c, kind)
+            let t = I32 - (code - 0x41)
+            op.arg = immediate(r, t)?
+            produce(&mut c, t)
         } else if code == 0xfb {
             gc_op(m, &mut c, r, &mut op)?
         } else if code == 0xfd {
@@ -258,9 +283,11 @@ fn compile(m: &mut VM, r: &mut Reader, f: usize) -> Result<(), Error> {
         } else { return Err(Error.Unsupported) }
         if c.types.len() > MAX_LIMITS.stack { return Err(Error.Limit) }
         if sig.is_shared { check_shared(m, op)? }
-        m.ops.push(op)
+        if op.code >= 0xe5 && op.code <= 0xe8 { put_ref_branch(m, &mut c, op, h)? } else if op.code > 21 { put_plain(m, &mut c, op, h, kind)? }
+        c.emit.size = c.emit.size.max(c.emit.base + h.max(c.types.len()))
     }
     if r.pos != r.data.len() { return Err(Error.Invalid) }
-    m.funcs[f].end = m.ops.len() - 1
+    m.funcs[f].size = c.emit.size
+    m.funcs[f].end = m.code.len()
     Ok(())
 }

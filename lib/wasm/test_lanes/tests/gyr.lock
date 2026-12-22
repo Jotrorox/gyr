@@ -11,6 +11,11 @@ size = 125
 sha256 = "8bbad51c8e4900884563ba2acaf33f4abf76136ada67fcbcfcd9e88a360ef5c7"
 
 [[read]]
+path = "frames.wasm"
+size = 101
+sha256 = "f2b6fc9dfdccd22d5db69f0e82ad4d0b40f408c2c4e8c8332c4a385ab4bcb5a8"
+
+[[read]]
 path = "lanes.wasm"
 size = 356
 sha256 = "8863f6f63aeb1cb30a189a2933e0e68348c7e375e2c87b21191339be9daaa9a3"

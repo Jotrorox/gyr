@@ -153,10 +153,17 @@ fn map_definitions(dst: &LinkView, src: &mut VM, map: &mut Relocation) -> Result
     }
     Ok(())
 }
-struct Bases { ops: usize, branches: usize, signatures: usize, segments: usize }
+struct Bases { code: usize, ops: usize, branches: usize, signatures: usize, segments: usize }
+fn relocate_code(dst: &Bases, o: &mut Code, map: &Relocation) {
+    if o.op == K_JUMP || (o.op >= K_IF && o.op < K_PAID) { o.c += dst.code as u32 }
+    if o.op == K_TABLE { o.b += dst.branches as u32 }
+    if o.op == K_STACK || o.op == K_CALL_TO { o.b += dst.ops as u32 }
+    if o.op == K_CALL { o.c = map.funcs[o.c as usize] as u32 }
+    if o.op == K_GET || o.op == K_SET { o.c = map.globals[o.c as usize] as u32 }
+}
 fn relocate_op(dst: &Bases, op: &mut Op, map: &Relocation) {
     let code = op.code
-    if code >= 2 && code <= 5 { op.target += dst.ops } else if code == 14 { op.target += dst.branches } else if code == 16 || code == 18 { op.target = map.funcs[op.target] } else if code >= 17 && code <= 21 {
+    if code == 18 { op.target = map.funcs[op.target] } else if code >= 17 && code <= 21 {
         op.target += dst.signatures
         if code == 17 || code == 19 { op.arg = map.tables[op.arg as usize] as u64 }
     } else if code == 35 || code == 36 { op.target = map.globals[op.target] } else if code == 37 || code == 38 || (code == 0xfc && op.target >= 12) { relocate_table_op(op, map) } else if code == 0xfc {
@@ -188,12 +195,18 @@ fn append_code(dst: &mut VM, src: &LinkView, map: &Relocation) {
             item.pc = if map.memories.len() == 0 || (map.joining && f.pc == MAX_MEMORIES) { MAX_MEMORIES } else { map.memories[0] }
         } else if f.end == LINK_HOST {
             if f.pc != MAX_MEMORIES { item.pc = map.memories[f.pc] }
-        } else { item.pc += dst.ops.len(); item.end += dst.ops.len() }
+        } else {
+            item.pc += dst.code.len()
+            item.end += dst.code.len()
+            if f.memory != MAX_MEMORIES { item.memory = map.memories[f.memory] }
+        }
         dst.funcs.push(item)
     }
-    let bases = Bases { ops: dst.ops.len(), branches: dst.branches.len(), signatures: dst.signatures.len(), segments: dst.segments.len() }
+    let bases = Bases { code: dst.code.len(), ops: dst.ops.len(), branches: dst.branches.len(), signatures: dst.signatures.len(), segments: dst.segments.len() }
     for op in src.ops { var item = op; relocate_op(&bases, &mut item, map); dst.ops.push(item) }
-    dst.branches.extend(src.branches)
+    for o in src.code { var item = o; relocate_code(&bases, &mut item, map); dst.code.push(item) }
+    for b in src.branches { dst.branches.push(b + bases.code) }
+    dst.decoded += src.decoded
     dst.expanded_locals += src.expanded_locals
     for s in src.signatures { dst.signatures.push(s) }
     dst.ref_types.extend(&map.added)
@@ -216,7 +229,7 @@ fn append_code(dst: &mut VM, src: &LinkView, map: &Relocation) {
     }
 }
 fn plan_relocation(dst: &LinkView, src: &mut VM, map: &mut Relocation) -> Result<(), Error> {
-    if dst.ops.len() + src.ops.len() > MAX_OPS || dst.branches.len() + src.branches.len() > MAX_OPS ||
+    if dst.decoded + src.decoded > MAX_OPS || dst.code.len() + src.code.len() > MAX_CODE || dst.branches.len() + src.branches.len() > MAX_OPS ||
         dst.expanded_locals + src.expanded_locals > MAX_OPS || dst.signatures.len() + src.signatures.len() > 65536 ||
         dst.elems.len() + src.elems.len() > 65536 || dst.segments.len() + src.segments.len() > 65536 ||
         dst.exports.len() + src.exports.len() > 65536 { return Err(Error.Limit) }

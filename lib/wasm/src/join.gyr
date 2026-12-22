@@ -50,6 +50,8 @@ fn stage_peer(s: &mut VM, p: &LinkView) {
     for item in p.globals { s.globals.push(item) }
     for item in p.exports { s.exports.push(item) }
     for item in p.ops { s.ops.push(item) }
+    for item in p.code { s.code.push(item) }
+    s.decoded = p.decoded
     s.branches.extend(p.branches)
     for item in p.segments { s.segments.push(item) }
     for item in p.elems { s.elems.push(item) }

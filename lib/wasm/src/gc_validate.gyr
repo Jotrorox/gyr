@@ -108,8 +108,8 @@ fn gc_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), E
 // Constant expressions use the same validation and operand order as the
 // instruction stream. Only constructor instructions are constant.
 fn const_gc(m: &mut VM, r: &mut Reader, stack: &mut [Value; ..256]) -> Result<(), Error> {
-    var c = Check { hierarchy: &m.hierarchy, assigned: [], changes: [], locals: [], types: [], controls: [] }
-    c.controls.push(Control { initialized: 0, op: 0, pc: 0, height: 0, sig: FUNCTION_TYPE, dead: false })
+    var c = Check { hierarchy: &m.hierarchy, assigned: [], changes: [], locals: [], types: [], controls: [], emit: NO_EMIT }
+    c.controls.push(Control { initialized: 0, op: 0, pc: 0, fix: 0, skip: 0, live: false, height: 0, sig: FUNCTION_TYPE, dead: false })
     for v in stack { produce(&mut c, v.kind) }
     var op = Op { code: 0xfb, mem: 0, target: 0, arg: 0, hi: 0 }
     gc_op(m, &mut c, r, &mut op)?

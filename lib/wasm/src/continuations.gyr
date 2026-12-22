@@ -5,8 +5,8 @@ const POOL_SIZE: usize = 8192
 struct Cell { a: usize, b: usize, c: usize, d: usize, next: usize }
 pub struct StackPool { cells: [Cell; ..POOL_SIZE], free: usize }
 pub const EMPTY_POOL: StackPool = StackPool { cells: [], free: 0 }
-pub struct Pause { top: usize, frames: usize, labels: usize, values: usize, awaiting: usize, pc: usize, sig: usize, owner: u64 }
-pub const NO_PAUSE: Pause = Pause { top: 0, frames: 0, labels: 0, values: 0, awaiting: 0, pc: 0, sig: 0, owner: 0 }
+pub struct Pause { top: usize, frames: usize, values: usize, awaiting: usize, pc: usize, sig: usize, owner: u64 }
+pub const NO_PAUSE: Pause = Pause { top: 0, frames: 0, values: 0, awaiting: 0, pc: 0, sig: 0, owner: 0 }
 
 fn save_cell(pool: &mut StackPool, paused: &mut Pause, a: usize, b: usize, c: usize, d: usize) -> Result<(), Error> {
     let v = Cell { a: a, b: b, c: c, d: d, next: paused.top }
@@ -32,20 +32,15 @@ fn load_cell(pool: &mut StackPool, paused: &mut Pause) -> Result<Cell, Error> {
     Ok(v)
 }
 pub fn canonical_park(m: &mut VM, pool: &mut StackPool, call: &Boundary) -> Result<Pause, Error> {
-    if !m.suspend || m.awaiting == 0 || m.frames.len() < call.depth || call.base > m.values.len() { return Err(Error.State) }
-    let floor = if m.frames.len() == call.depth { m.labels.len() } else { m.frames[call.depth].label }
-    var p = Pause { top: 0, frames: m.frames.len() - call.depth, labels: m.labels.len() - floor,
-        values: m.values.len() - call.base, awaiting: m.awaiting, pc: m.resume_pc, sig: call.sig, owner: m.ref_owner }
-    charge(m, (p.frames + p.labels + p.values) as u64)?
+    if !m.suspend || m.awaiting == 0 || m.frames.len() < call.depth || call.base > m.sp { return Err(Error.State) }
+    var p = Pause { top: 0, frames: m.frames.len() - call.depth,
+        values: m.sp - call.base, awaiting: m.awaiting, pc: m.resume_pc, sig: call.sig, owner: m.ref_owner }
+    charge(m, (p.frames + p.values) as u64)?
     while m.frames.len() > call.depth {
         let v = m.frames.pop().unwrap()
-        save_cell(pool, &mut p, v.base - call.base, v.label - floor, v.pc, v.results)?
+        save_cell(pool, &mut p, v.base - call.base, v.pc, v.size, v.memory)?
     }
-    while m.labels.len() > floor {
-        let v = m.labels.pop().unwrap()
-        save_cell(pool, &mut p, v.base - call.base, v.dest, v.keep, 0)?
-    }
-    while m.values.len() > call.base {
+    while m.sp > call.base {
         let v = pop_slot(m)
         pin_object(m, v.bits)
         save_cell(pool, &mut p, v.bits as usize, v.hi as usize, 0, 0)?
@@ -54,23 +49,26 @@ pub fn canonical_park(m: &mut VM, pool: &mut StackPool, call: &Boundary) -> Resu
     m.resume_pc = call.pc
     Ok(p)
 }
+// A caller can need more slots after a return than the whole suspended
+// stack occupies now. Restore that capacity, including on a fresh lane.
+fn reserve_frames(m: &mut VM, depth: usize) -> Result<(), Error> {
+    var end = m.sp
+    for f in m.frames[depth..m.frames.len()] { end = end.max(f.base + f.size) }
+    reserve(m, end)
+}
 pub fn canonical_unpark(m: &mut VM, pool: &mut StackPool, p: &mut Pause) -> Result<Boundary, Error> {
     if !m.suspend || p.owner != m.ref_owner || p.awaiting == 0 { return Err(Error.State) }
-    let floor = m.labels.len()
-    let call = Boundary { depth: m.frames.len(), base: m.values.len(), paused: m.awaiting, pc: m.resume_pc, sig: p.sig }
-    if call.depth + p.frames > m.limits.calls || floor + p.labels > m.limits.stack || call.base + p.values > m.limits.stack { return Err(Error.Stack) }
+    let call = Boundary { depth: m.frames.len(), base: m.sp, paused: m.awaiting, pc: m.resume_pc, sig: p.sig }
+    if call.depth + p.frames > m.limits.calls || call.base + p.values > m.limits.stack { return Err(Error.Stack) }
     for _ in 0..p.values {
         let v = load_cell(pool, p)?
         push_slot(m, Slot { bits: v.a as u64, hi: v.b as u64 })?
     }
-    for _ in 0..p.labels {
-        let v = load_cell(pool, p)?
-        m.labels.push(Label { base: call.base + v.a, dest: v.b, keep: v.c })
-    }
     for _ in 0..p.frames {
         let v = load_cell(pool, p)?
-        m.frames.push(Frame { base: call.base + v.a, label: floor + v.b, pc: v.c, results: v.d })
+        m.frames.push(Frame { base: call.base + v.a, pc: v.b, size: v.c, memory: v.d })
     }
+    reserve_frames(m, call.depth)?
     m.awaiting = p.awaiting
     m.resume_pc = p.pc
     p = NO_PAUSE

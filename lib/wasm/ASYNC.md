@@ -36,7 +36,7 @@ The start runs before later initializers consume its return value.
 ## Guest execution
 
 * A stackful lift returns through `task.return`. A suspended import saves
-  the guest frames, labels, locals and operands above its call boundary.
+  the guest frames, locals and operands above its call boundary.
   The scheduler restores them relative to the new caller's stack. The
   [worker example](test_async/tests/worker.wat) returns from an explicit
   thread after its implicit thread has already exited.

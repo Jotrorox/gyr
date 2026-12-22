@@ -16,7 +16,7 @@ pub const MAX_IMPORTS: usize = 256
 pub const MAX_PARAMS: usize = 128
 pub const MAX_RESULTS: usize = 128
 
-// Fuel resets per invocation. Stack bounds both value and label counts.
+// Fuel resets per invocation. Stack bounds the slots of all frames.
 pub struct Limits { pub pages: usize, pub fuel: u64, pub calls: usize, pub stack: usize }
 pub const DEFAULT_LIMITS: Limits = Limits { pages: 256, fuel: 1000000, calls: 256, stack: 65536 }
 pub const MAX_LIMITS: Limits = Limits { pages: 1024, fuel: 18446744073709551615, calls: 65536, stack: 1048576 }
@@ -66,14 +66,17 @@ struct Signature {
 const FUNCTION_TYPE: Signature = Signature { group_offset: 0, group_pos: 0, group_size: 1, form: 0x60, parent: 0, sealed: true, is_shared: false, params: [], results: [] }
 // Validation fixes each slot's type. Vector lanes occupy the low bits first.
 struct Slot { bits: u64, hi: u64 }
-fn typed(m: &VM, v: Slot, t: u8) -> Value { Value { kind: exposed_type(m, t), bits: v.bits, hi: v.hi } }
+// Scalar instructions write only the low half of a reused slot.
+fn typed(m: &VM, v: Slot, t: u8) -> Value { Value { kind: exposed_type(m, t), bits: v.bits, hi: if t == V128 { v.hi } else { 0 } } }
 fn slot(v: Value) -> Slot { Slot { bits: v.bits, hi: v.hi } }
-struct Function { declared: bool, sig: usize, pc: usize, end: usize, locals: usize, id: u32 }
+// A frame of `size` slots holds the parameters, the other locals and the
+// operands. `memory` is what the function's memory zero is in the store.
+struct Function { declared: bool, sig: usize, pc: usize, end: usize, params: usize, locals: usize, size: usize, memory: usize, id: u32 }
 struct Global { is_shared: bool, value: Value, writable: bool, binding: usize }
 struct Export { name: [u8; ..256], kind: u8, index: usize }
 struct Op { code: u8, mem: usize, arg: u64, hi: u64, target: usize }
-struct Frame { base: usize, label: usize, pc: usize, results: usize }
-struct Label { base: usize, dest: usize, keep: usize }
+// `pc` is where the caller goes on.
+struct Frame { base: usize, pc: usize, size: usize, memory: usize }
 struct Segment { start: usize, size: usize }
 // During staged linking only, active segments retain their destination
 // until every memory declaration and initializer has been checked.
@@ -98,9 +101,11 @@ pub struct VM {
     tables: [Table; ..MAX_TABLES], table: [usize; >..],
     elems: [Elem; >..], elem_data: [usize; >..], table_imports: [TableGrant; ..MAX_TABLES],
     data_count: usize, data: [u8; >..], segments: [DataSegment; >..],
-    ops: [Op; >..], branches: [usize; >..],
+    code: [Code; >..<], ops: [Op; >..], branches: [usize; >..], decoded: usize,
     fuel: u64,
-    frames: [Frame; >..<], labels: [Label; >..<], values: [Slot; >..<],
+    // The slots of all frames. `sp` ends the operands of an instruction
+    // that works on a stack, and of a call the host answers.
+    frames: [Frame; >..<], values: [Slot; >..], sp: usize,
 }
 
 // An empty instance. Allocate a fresh VM for every independent guest.
@@ -112,7 +117,7 @@ pub fn create() -> VM {
         preempt: NO_PREEMPTION, shared_memory: false, team: 0, allow_shared_import: false,
         layout: EMPTY_LAYOUT, memory: [], memory_bindings: [], team_main: false, env_slot: MAX_MEMORIES, heap: Heap { objects: [], bytes: 0, next_free: 0 }, hierarchy: EMPTY_HIERARCHY, pending_types: 0, ref_owner: 0, ref_types: [], tables: [], table: [], elems: [], elem_data: [], table_imports: [],
         data_count: 0, data: [], segments: [],
-        ops: [], branches: [], fuel: 0, frames: [], labels: [], values: [] }
+        code: [], ops: [], branches: [], decoded: 0, fuel: 0, frames: [], values: [], sp: 0 }
 }
 
 fn deny(c: &mut Callback) -> Result<Value, Error> { Err(Error.Host) }

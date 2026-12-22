@@ -155,7 +155,7 @@ scheduler joins the batch before serving host calls, indirect calls,
 waits, notifications, growth, bulk operations or GC allocation. This keeps
 storage addresses stable while native threads borrow them. At a join the
 scheduler charges the fuel used, saves the private stacks and pins their
-GC roots. The calling thread can execute up to 256 instructions on a
+GC roots. The calling thread can execute up to 256 register instructions on a
 resumed job before it yields again. The [native batch fixture](test_lanes/tests/lanes.wat)
 checks concurrent updates to memory64, arrays and packed structs alongside
 SIMD, table access and tail calls.

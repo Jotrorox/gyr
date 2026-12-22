@@ -181,3 +181,36 @@ fn expanded_locals_limit() {
     var vm = wasm.create()
     assert(wasm.init(&mut vm, &bytes, &wasm.DEFAULT_LIMITS) == Err(wasm.Error.Limit))
 }
+
+#[test]
+fn reuse_slots() {
+    // The local still on the stack keeps its old value across local.tee.
+    let old = b"\x20\0\x20\0\x41\x01\x6a\x22\0\x6a"
+    assert(eval("\x7f", wasm.I32, old, &[wasm.i32_value(5)]).unwrap().bits == 11)
+    // Drop a vector, then return a scalar in its slot. Only vectors have high bits.
+    let scalar = b"\xfd\x0c\0\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\x1a\x41\x2a"
+    let v = eval("", wasm.I32, scalar, &[]).unwrap()
+    assert(v.bits == 42 && v.hi == 0)
+    let limits = wasm.Limits { stack: 1, ..wasm.DEFAULT_LIMITS }
+    assert(limited("\x41\x2a", &limits).unwrap().bits == 42)
+}
+
+#[test]
+fn budget_before_effects() {
+    // i32.store8(0, 42), then return 1. Two fuel units pay for the
+    // constants only. Three allow the store, even though the call traps.
+    let module = b"\0asm\x01\0\0\0\x01\x05\x01\x60\0\x01\x7f\x03\x02\x01\0\x05\x03\x01\0\x01\x07\x05\x01\x01f\0\0\x0a\x0d\x01\x0b\0\x41\0\x41\x2a\x3a\0\0\x41\x01\x0b"
+    for fuel in 2..6 {
+        let limits = wasm.Limits { fuel: fuel as u64, ..wasm.DEFAULT_LIMITS }
+        var vm = wasm.create()
+        wasm.init(&mut vm, module, &limits).unwrap()
+        let result = wasm.call(&mut vm, "f", &[])
+        if fuel < 5 { assert(result == Err(wasm.Error.Fuel)) } else { assert(result.unwrap().bits == 1) }
+        assert(wasm.remaining_fuel(&vm) == 0)
+        var v: [u8; 1] = [0]
+        wasm.read(&vm, 0, &mut v).unwrap()
+        assert(v[0] == (if fuel == 2 { 0 } else { 42 }))
+    }
+    let limits = wasm.Limits { fuel: 2, ..wasm.DEFAULT_LIMITS }
+    assert(limited("\x41\x01\x41\0\x6d", &limits) == Err(wasm.Error.Fuel))
+}

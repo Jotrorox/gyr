@@ -61,3 +61,24 @@ fn partial_native_capacity() {
     thread.join(h)
     run_batch(2)
 }
+
+const FRAMES: [u8] = comptime io.read_bytes("frames.wasm")
+
+#[test]
+fn resume_smaller_frame() {
+    var vm = wasm.create()
+    wasm.init(&mut vm, &FRAMES, &wasm.DEFAULT_LIMITS).unwrap()
+    var pool = wasm.EMPTY_POOL
+    let f = wasm.canonical_index(&vm, "resume").unwrap()
+    wasm.canonical_open(&mut vm).unwrap()
+    var b = wasm.BOUNDARY
+    wasm.canonical_quantum(&mut vm, 0, true, true).unwrap()
+    let step = wasm.canonical_enter(&mut vm, &mut b, f, &[wasm.i32_value(300)], wasm.I32).unwrap()
+    assert(!step.done)
+    var pauses = [wasm.canonical_park(&mut vm, &mut pool, &b).unwrap()]
+    assert(wasm.canonical_parallel(&mut vm, &mut pool, &[0], &mut pauses).unwrap() == 1)
+    let next = wasm.canonical_unpark(&mut vm, &mut pool, &mut pauses[0]).unwrap()
+    let result = wasm.canonical_reply(&mut vm, &next, wasm.UNIT).unwrap()
+    assert(result.done && result.value.bits == 42)
+    wasm.canonical_close(&mut vm)
+}

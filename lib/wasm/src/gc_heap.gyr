@@ -67,10 +67,10 @@ fn collect_heap(m: &mut VM) -> Result<(), Error> {
         m.fuel = m.limits.fuel
     }
     var work: [usize; ..OBJECT_LIMIT] = []
-    charge(m, (m.heap.objects.len() + m.values.len() + m.globals.len() + m.table.len() + m.elem_data.len()) as u64)?
+    charge(m, (m.heap.objects.len() + m.sp + m.globals.len() + m.table.len() + m.elem_data.len()) as u64)?
     for i in 0..m.heap.objects.len() { m.heap.objects[i].marked = false }
     for i, o in m.heap.objects { if o.resources != 0 || o.pinned || o.held || o.temporary { mark_one(m, &mut work, object_token(m, i)) } }
-    for v in m.values { mark_one(m, &mut work, v.bits) }
+    for v in m.values[0..m.sp] { mark_one(m, &mut work, v.bits) }
     for i in 0..m.globals.len() { mark_one(m, &mut work, global_value(m, i).bits) }
     for v in m.table { mark_one(m, &mut work, v as u64) }
     for v in m.elem_data { mark_one(m, &mut work, v as u64) }

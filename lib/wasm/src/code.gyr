@@ -1,0 +1,565 @@
+// The form in which functions run. Validation translates each function
+// from a stack machine to one with registers: every local and every
+// operand height has a fixed slot in the function's frame, and an
+// instruction names the slots it reads and writes. Reading a local or a
+// constant is no instruction of its own, jumps know where they go, and
+// fuel is paid in batches at jumps and before traps or side effects.
+struct Code { op: u16, cost: u16, a: u32, b: u32, c: u32 }
+
+// Control. These pay `cost`.
+const K_JUMP: u16 = 0      // go to c
+const K_CHARGE: u16 = 1    // only pay
+const K_CALL: u16 = 2      // function c, arguments and results at a
+const K_CALL_TO: u16 = 3   // instruction b of m.ops, operands end at a
+const K_RETURN: u16 = 4    // b results at a
+const K_TABLE: u16 = 5     // go to entry a of the c + 1 in m.branches at b
+const K_TRAP: u16 = 6
+const K_IF: u16 = 8        // go to c if a is not zero
+const K_IF_ZERO: u16 = 9
+// Compare a with b and go to c. In groups of six relations: 32-bit slots,
+// 32-bit constant b, 64-bit slots, 64-bit constant. An odd relation
+// negates the one before.
+const K_BRANCH: u16 = 12
+const K_PAID: u16 = 36     // the end of what pays
+
+// Write whether b and c compare, in the same groups, to a.
+const K_COMPARE: u16 = 36
+// Write b and c combined to a. In groups of nine: 32-bit slots, 32-bit
+// constant c, 64-bit slots, 64-bit constant.
+const K_INTEGER: u16 = 60
+const K_COPY: u16 = 96     // b to a
+const K_COPY_WIDE: u16 = 97
+const K_COPIES: u16 = 98   // c wide slots from b to a, lowest first
+const K_CONST: u16 = 99    // b and c, the high half, to a
+const K_SELECT: u16 = 100  // slot `cost` picks b or c
+const K_GET: u16 = 101     // global c to a
+const K_SET: u16 = 102     // b to global c
+const K_LOW: u16 = 103     // low half of b to a
+const K_SIGNED: u16 = 104  // sign-extended low half of b to a
+const K_UNARY: u16 = 105   // numeric instruction c of b to a
+const K_BINARY: u16 = 106  // numeric instruction `cost` of b and c to a
+const K_STACK: u16 = 107   // instruction b of m.ops, operands end at a
+const K_LOAD: u16 = 108    // 0x28 to 0x35: a from address b plus c
+const K_STORE: u16 = 122   // 0x36 to 0x3e: b to address a plus c
+const K_F64: u16 = 132     // add, sub, mul, div
+const K_F32: u16 = 136
+const K_F64_COMPARE: u16 = 140  // eq, ne, lt, gt, le, ge
+const K_F32_COMPARE: u16 = 146
+
+const R_EQ: u16 = 0
+const I_ADD: u16 = 0
+const I_SUB: u16 = 1
+const MAX_CODE: usize = 4 * MAX_OPS
+// Bound each batch, leaving room for the implicit end on return.
+const MAX_COST: u32 = 240
+
+// An operand that has not been written to its slot: a local or a constant.
+struct Lazy { at: usize, constant: bool, v: u64 }
+// What the operand at one height is. `slot` is NOWHERE for a constant.
+struct Operand { slot: usize, v: u64, lazy: bool }
+const NOWHERE: usize = 0xffffffff
+struct Emit {
+    live: bool, cost: u32, last: usize, base: usize, size: usize, lazy: [Lazy; ..16],
+}
+const NO_EMIT: Emit = Emit { live: true, cost: 0, last: 0, base: 0, size: 0, lazy: [] }
+
+fn put(m: &mut VM, c: &mut Check, op: u16, x: usize, y: usize, z: usize) -> Result<(), Error> {
+    if m.code.len() >= MAX_CODE { return Err(Error.Limit) }
+    var cost: u32 = 0
+    if op < K_PAID { cost = c.emit.cost; c.emit.cost = 0 }
+    m.code.push(Code { op: op, cost: cost as u16, a: x as u32, b: y as u32, c: z as u32 })
+    c.emit.last = 0
+    Ok(())
+}
+// The same, for an instruction that reads its operands and then writes a.
+// Its result can still go elsewhere, or be compared by the next one.
+fn write_to(m: &mut VM, c: &mut Check, op: u16, x: usize, y: usize, z: usize) -> Result<(), Error> {
+    put(m, c, op, x, y, z)?
+    c.emit.last = m.code.len()
+    Ok(())
+}
+fn settle(m: &mut VM, c: &mut Check) -> Result<(), Error> {
+    if c.emit.cost == 0 { return Ok(()) }
+    put(m, c, K_CHARGE, 0, 0, 0)
+}
+// Count one instruction of the guest.
+fn tick(m: &mut VM, c: &mut Check) -> Result<(), Error> {
+    if c.emit.cost >= MAX_COST {
+        let last = c.emit.last
+        settle(m, c)?
+        // A charge touches no slot.
+        c.emit.last = last
+    }
+    c.emit.cost += 1
+    Ok(())
+}
+fn put_constant(m: &mut VM, c: &mut Check, dst: usize, v: u64) -> Result<(), Error> {
+    write_to(m, c, K_CONST, dst, (v & 0xffffffff) as usize, (v >> 32) as usize)
+}
+fn put_copy(m: &mut VM, c: &mut Check, dst: usize, src: usize, wide: bool) -> Result<(), Error> {
+    if dst == src { return Ok(()) }
+    write_to(m, c, if wide { K_COPY_WIDE } else { K_COPY }, dst, src, 0)
+}
+// A complex instruction keeps the operand stack: see stack_op.
+fn put_stack(m: &mut VM, c: &mut Check, op: Op, h: usize) -> Result<(), Error> {
+    settle(m, c)?
+    flush(m, c, 0)?
+    let i = m.ops.len()
+    m.ops.push(op)
+    put(m, c, K_STACK, c.emit.base + h, i, 0)
+}
+
+// ---- Operands that wait ----
+
+fn put_later(m: &mut VM, c: &mut Check, at: usize, constant: bool, v: u64) -> Result<(), Error> {
+    if c.emit.lazy.len() == 16 { flush(m, c, 0)? }
+    c.emit.lazy.push(Lazy { at: at, constant: constant, v: v })
+    Ok(())
+}
+fn peek(c: &Check, at: usize) -> Operand {
+    for l in c.emit.lazy {
+        if l.at == at { return Operand { slot: if l.constant { NOWHERE } else { l.v as usize }, v: l.v, lazy: true } }
+    }
+    Operand { slot: c.emit.base + at, v: 0, lazy: false }
+}
+fn forget(c: &mut Check, from_height: usize) {
+    while c.emit.lazy.len() != 0 && c.emit.lazy[c.emit.lazy.len() - 1].at >= from_height { _ = c.emit.lazy.pop() }
+}
+// The operand on top, which its user consumes. Take them top first.
+fn take_operand(c: &mut Check, at: usize) -> Operand {
+    let v = peek(c, at)
+    forget(c, at)
+    v
+}
+fn slot_of(m: &mut VM, c: &mut Check, v: Operand, at: usize) -> Result<usize, Error> {
+    if v.slot != NOWHERE { return Ok(v.slot) }
+    put_constant(m, c, c.emit.base + at, v.v)?
+    Ok(c.emit.base + at)
+}
+fn write_lazy(m: &mut VM, c: &mut Check, l: Lazy) -> Result<(), Error> {
+    let dst = c.emit.base + l.at
+    if l.constant { return put_constant(m, c, dst, l.v) }
+    put_copy(m, c, dst, l.v as usize, c.locals[l.v as usize] == V128)
+}
+fn flush(m: &mut VM, c: &mut Check, from_height: usize) -> Result<(), Error> {
+    for i in 0..c.emit.lazy.len() {
+        let l = c.emit.lazy[i]
+        if l.at >= from_height { write_lazy(m, c, l)? }
+    }
+    forget(c, from_height)
+    Ok(())
+}
+
+// ---- Straight-line instructions ----
+
+fn relation(code: u8) -> u16 {
+    // eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u
+    let ids: [u16; 10] = [0, 1, 2, 4, 6, 8, 7, 9, 3, 5]
+    ids[code as usize]
+}
+fn small(v: u64, wide: bool) -> bool { !wide || (((v as i32) as i64) as u64) == v }
+// Relations 6 to 9 are gt_s, le_s, gt_u and le_u. With slots they swap
+// their operands. With a constant they compare with the next number.
+fn compare_op(m: &mut VM, c: &mut Check, code: u8, wide: bool, h: usize) -> Result<(), Error> {
+    var y = take_operand(c, h - 1)
+    var x = take_operand(c, h - 2)
+    var r = relation(code)
+    var ya = h - 1
+    var xa = h - 2
+    if x.slot == NOWHERE && y.slot != NOWHERE {
+        let t = x
+        x = y
+        y = t
+        xa = h - 1
+        ya = h - 2
+        // a < b is b > a, and a >= b is b <= a.
+        r = match r { 2 => 6, 3 => 7, 4 => 8, 5 => 9, 6 => 2, 7 => 3, 8 => 4, 9 => 5, _ => r }
+    }
+    let group: u16 = if wide { 12 } else { 0 }
+    let dst = c.emit.base + h - 2
+    if y.slot == NOWHERE {
+        var k = y.v
+        var good = true
+        if r >= 6 {
+            let top: u64 = if r <= 7 { if wide { 0x7fffffffffffffff } else { 0x7fffffff } } else if wide { 0xffffffffffffffff } else { 0xffffffff }
+            good = k != top
+            k = k +% 1
+            if !wide { k &= 0xffffffff }
+        }
+        if good && small(k, wide) {
+            let s = slot_of(m, c, x, xa)?
+            // gt is ge of the next number, le is lt.
+            if r >= 6 { r = match r { 6 => 3, 7 => 2, 8 => 5, _ => 4 } }
+            return write_to(m, c, K_COMPARE + group + 6 + r, dst, s, (k & 0xffffffff) as usize)
+        }
+    }
+    let p = slot_of(m, c, x, xa)?
+    let q = slot_of(m, c, y, ya)?
+    if r < 6 { return write_to(m, c, K_COMPARE + group + r, dst, p, q) }
+    write_to(m, c, K_COMPARE + group + (match r { 6 => 2, 7 => 3, 8 => 4, _ => 5 }), dst, q, p)
+}
+// add sub mul and or xor shl shr_s shr_u, or 9 for the others.
+fn integer_id(code: u8) -> u16 {
+    if code >= 3 && code <= 5 { return (code - 3) as u16 }
+    if code >= 10 && code <= 15 { return (code - 10) as u16 + 3 }
+    9
+}
+fn integer_op(m: &mut VM, c: &mut Check, id: u16, wide: bool, h: usize) -> Result<(), Error> {
+    var y = take_operand(c, h - 1)
+    var x = take_operand(c, h - 2)
+    var ya = h - 1
+    var xa = h - 2
+    if x.slot == NOWHERE && y.slot != NOWHERE && id != I_SUB && id < 6 {
+        let t = x
+        x = y
+        y = t
+        xa = h - 1
+        ya = h - 2
+    }
+    let group: u16 = if wide { 18 } else { 0 }
+    let dst = c.emit.base + h - 2
+    if y.slot == NOWHERE {
+        let k = if id == I_SUB { 0 -% y.v } else { y.v }
+        if small(k, wide) {
+            let s = slot_of(m, c, x, xa)?
+            return write_to(m, c, K_INTEGER + group + 9 + (if id == I_SUB { I_ADD } else { id }), dst, s, (k & 0xffffffff) as usize)
+        }
+    }
+    let p = slot_of(m, c, x, xa)?
+    let q = slot_of(m, c, y, ya)?
+    write_to(m, c, K_INTEGER + group + id, dst, p, q)
+}
+fn is_compare(op: u16) -> bool { op >= K_COMPARE && op < K_INTEGER }
+// The last instruction, if it compares into this slot and nothing has
+// happened since.
+fn compared(m: &VM, c: &Check, slot: usize) -> bool {
+    if c.emit.last == 0 || c.emit.last != m.code.len() { return false }
+    let o = m.code[c.emit.last - 1]
+    is_compare(o.op) && o.a as usize == slot
+}
+fn put_numeric(m: &mut VM, c: &mut Check, code: u8, h: usize) -> Result<(), Error> {
+    // Integer division, remainder and float-to-integer conversions can trap.
+    if (code >= 0x6d && code <= 0x70) || (code >= 0x7f && code <= 0x82) ||
+        (code >= 0xa8 && code <= 0xab) || (code >= 0xae && code <= 0xb1) { settle(m, c)? }
+    if code == 0x45 || code == 0x50 {
+        let x = take_operand(c, h - 1)
+        if !x.lazy && compared(m, c, x.slot) {
+            m.code[m.code.len() - 1].op ^= 1
+            return Ok(())
+        }
+        let s = slot_of(m, c, x, h - 1)?
+        return write_to(m, c, K_COMPARE + 6 + (if code == 0x50 { 12 } else { 0 }) + R_EQ, c.emit.base + h - 1, s, 0)
+    }
+    if code >= 0x46 && code <= 0x4f { return compare_op(m, c, code - 0x46, false, h) }
+    if code >= 0x51 && code <= 0x5a { return compare_op(m, c, code - 0x51, true, h) }
+    if code >= 0x67 && code <= 0x8a {
+        let wide = code >= 0x79
+        let id = integer_id(code - (if wide { 0x79 } else { 0x67 }))
+        if id != 9 { return integer_op(m, c, id, wide, h) }
+    }
+    // The same bits, wherever they are.
+    if code == 0xad || (code >= 0xbc && code <= 0xbf) { return Ok(()) }
+    if binary(code) {
+        let y = take_operand(c, h - 1)
+        let x = take_operand(c, h - 2)
+        let p = slot_of(m, c, x, h - 2)?
+        let q = slot_of(m, c, y, h - 1)?
+        let dst = c.emit.base + h - 2
+        if code >= 0xa0 && code <= 0xa3 { return write_to(m, c, K_F64 + (code - 0xa0) as u16, dst, p, q) }
+        if code >= 0x92 && code <= 0x95 { return write_to(m, c, K_F32 + (code - 0x92) as u16, dst, p, q) }
+        if code >= 0x61 && code <= 0x66 { return write_to(m, c, K_F64_COMPARE + (code - 0x61) as u16, dst, p, q) }
+        if code >= 0x5b && code <= 0x60 { return write_to(m, c, K_F32_COMPARE + (code - 0x5b) as u16, dst, p, q) }
+        write_to(m, c, K_BINARY, dst, p, q)?
+        m.code[m.code.len() - 1].cost = code as u16
+        return Ok(())
+    }
+    let x = take_operand(c, h - 1)
+    let s = slot_of(m, c, x, h - 1)?
+    let dst = c.emit.base + h - 1
+    if code == 0xa7 { return write_to(m, c, K_LOW, dst, s, 0) }
+    if code == 0xac || code == 0xc4 { return write_to(m, c, K_SIGNED, dst, s, 0) }
+    write_to(m, c, K_UNARY, dst, s, code as usize)
+}
+fn put_local(m: &mut VM, c: &mut Check, code: u8, i: usize, h: usize) -> Result<(), Error> {
+    if code == 32 { return put_later(m, c, h, false, i as u64) }
+    let v = take_operand(c, h - 1)
+    // Operands that still mean the old value get it now.
+    var used = false
+    for k in 0..c.emit.lazy.len() {
+        let l = c.emit.lazy[k]
+        if l.constant || l.v as usize != i { continue }
+        write_lazy(m, c, l)?
+        used = true
+    }
+    if used {
+        var kept: [Lazy; ..16] = []
+        for l in c.emit.lazy { if l.constant || l.v as usize != i { kept.push(l) } }
+        c.emit.lazy = kept
+    }
+    if v.slot == NOWHERE { put_constant(m, c, i, v.v)? } else if !v.lazy && !used && c.emit.last != 0 && m.code[c.emit.last - 1].a as usize == v.slot {
+        m.code[c.emit.last - 1].a = i as u32
+        c.emit.last = 0
+    } else { put_copy(m, c, i, v.slot, c.locals[i] == V128)? }
+    c.emit.last = 0
+    if code == 34 { return put_later(m, c, h - 1, false, i as u64) }
+    Ok(())
+}
+fn put_memory(m: &mut VM, c: &mut Check, op: Op, h: usize) -> Result<(), Error> {
+    settle(m, c)?
+    if op.code < 0x28 || op.code > 0x3e || op.mem != 0 || op.arg > 0xffffffff || m.layout.regions[0].addr != I32 { return put_stack(m, c, op, h) }
+    if op.code < 0x36 {
+        let at = take_operand(c, h - 1)
+        let s = slot_of(m, c, at, h - 1)?
+        return write_to(m, c, K_LOAD + (op.code - 0x28) as u16, c.emit.base + h - 1, s, op.arg as usize)
+    }
+    let v = take_operand(c, h - 1)
+    let at = take_operand(c, h - 2)
+    let s = slot_of(m, c, at, h - 2)?
+    let t = slot_of(m, c, v, h - 1)?
+    put(m, c, K_STORE + (op.code - 0x36) as u16, s, t, op.arg as usize)
+}
+fn put_select(m: &mut VM, c: &mut Check, op: Op, h: usize, wide: bool) -> Result<(), Error> {
+    if wide || c.emit.base + h > 65535 { return put_stack(m, c, op, h) }
+    let test = take_operand(c, h - 1)
+    let y = take_operand(c, h - 2)
+    let x = take_operand(c, h - 3)
+    let p = slot_of(m, c, x, h - 3)?
+    let q = slot_of(m, c, y, h - 2)?
+    let t = slot_of(m, c, test, h - 1)?
+    write_to(m, c, K_SELECT, c.emit.base + h - 3, p, q)?
+    m.code[m.code.len() - 1].cost = t as u16
+    Ok(())
+}
+// Everything that is neither control flow nor a call. h is the height
+// before the instruction, t the type of a local, global or select.
+fn put_plain(m: &mut VM, c: &mut Check, op: Op, h: usize, t: u8) -> Result<(), Error> {
+    if !c.emit.live { return Ok(()) }
+    tick(m, c)?
+    let code = op.code
+    if code == 26 { forget(c, h - 1); return Ok(()) }
+    if code == 27 { return put_select(m, c, op, h, t == V128) }
+    if code >= 32 && code <= 34 { return put_local(m, c, code, op.target, h) }
+    if t != V128 && code == 35 { return write_to(m, c, K_GET, c.emit.base + h, 0, op.target) }
+    if t != V128 && code == 36 {
+        settle(m, c)?
+        let v = take_operand(c, h - 1)
+        let s = slot_of(m, c, v, h - 1)?
+        return put(m, c, K_SET, 0, s, op.target)
+    }
+    if code >= 0x28 && code <= 0x3e { return put_memory(m, c, op, h) }
+    if (code >= 0x41 && code <= 0x44) || code == 0xe0 { return put_later(m, c, h, true, op.arg) }
+    if code == 0xe1 { return put_numeric(m, c, 0x50, h) }
+    if code == 0xe3 { return put_numeric(m, c, 0x51, h) }
+    if (code >= 0x45 && code <= 0xc4) || (code >= 0xd0 && code <= 0xd7) { return put_numeric(m, c, code, h) }
+    put_stack(m, c, op, h)
+}
+
+// ---- Control ----
+
+// A chain links the jumps to a label that is still ahead through their
+// targets. An even link is an instruction, an odd one a table entry.
+fn chain_code(m: &mut VM, chain: &mut usize) {
+    let i = m.code.len() - 1
+    m.code[i].c = chain as u32
+    chain = 2 * i + 2
+}
+fn bind_labels(m: &mut VM, c: &mut Check, chain: usize) {
+    let here = m.code.len()
+    var next = chain
+    while next != 0 {
+        let i = (next >> 1) - 1
+        if next & 1 == 0 {
+            next = m.code[i].c as usize
+            m.code[i].c = here as u32
+        } else {
+            next = m.branches[i]
+            m.branches[i] = here
+        }
+    }
+    c.emit.last = 0
+}
+// Take the operand on top as a branch that is taken if it is not zero.
+fn condition(m: &mut VM, c: &mut Check, h: usize) -> Result<Code, Error> {
+    let v = take_operand(c, h - 1)
+    if !v.lazy && compared(m, c, v.slot) {
+        let o = m.code.pop().unwrap()
+        c.emit.last = 0
+        return Ok(Code { op: o.op - K_COMPARE + K_BRANCH, cost: 0, a: o.b, b: o.c, c: 0 })
+    }
+    let s = slot_of(m, c, v, h - 1)?
+    Ok(Code { op: K_IF, cost: 0, a: s as u32, b: 0, c: 0 })
+}
+fn arity_of(c: &Check, i: usize) -> usize {
+    if c.controls[i].op == 3 { c.controls[i].sig.params.len() } else { c.controls[i].sig.results.len() }
+}
+fn put_return(m: &mut VM, c: &mut Check, h: usize) -> Result<(), Error> {
+    let n = c.controls[0].sig.results.len()
+    c.emit.cost += 1
+    if n == 1 {
+        let v = peek(c, h - 1)
+        let s = slot_of(m, c, v, h - 1)?
+        return put(m, c, K_RETURN, s, 1, 0)
+    }
+    flush(m, c, h - n)?
+    put(m, c, K_RETURN, c.emit.base + h - n, n, 0)
+}
+// Whether the operands a branch keeps are where its label wants them.
+fn in_place(c: &Check, i: usize, h: usize) -> bool {
+    let n = arity_of(c, i)
+    n == 0 || (h - n == c.controls[i].height && (n > 1 || !peek(c, h - 1).lazy))
+}
+fn wide_label(c: &Check, i: usize) -> bool {
+    let sig = &c.controls[i].sig
+    let types = if c.controls[i].op == 3 { &sig.params[0..sig.params.len()] } else { &sig.results[0..sig.results.len()] }
+    types.len() != 0 && types[types.len() - 1] == V128
+}
+fn put_moves(m: &mut VM, c: &mut Check, i: usize, h: usize) -> Result<(), Error> {
+    if in_place(c, i, h) { return Ok(()) }
+    let n = arity_of(c, i)
+    let dst = c.emit.base + c.controls[i].height
+    if n == 1 {
+        let v = peek(c, h - 1)
+        if v.slot == NOWHERE { return put_constant(m, c, dst, v.v) }
+        return put_copy(m, c, dst, v.slot, wide_label(c, i))
+    }
+    put(m, c, K_COPIES, dst, c.emit.base + h - n, n)
+}
+fn link_jump(m: &mut VM, c: &mut Check, i: usize) {
+    if c.controls[i].op == 3 { m.code[m.code.len() - 1].c = c.controls[i].pc as u32 } else { chain_code(m, &mut c.controls[i].fix) }
+}
+// Leave for the control i with h operands on the stack.
+fn put_jump(m: &mut VM, c: &mut Check, i: usize, h: usize) -> Result<(), Error> {
+    if c.controls[i].op == 0 { return put_return(m, c, h) }
+    if arity_of(c, i) > 1 { flush(m, c, h - arity_of(c, i))? }
+    put_moves(m, c, i, h)?
+    put(m, c, K_JUMP, 0, 0, 0)?
+    link_jump(m, c, i)
+    Ok(())
+}
+fn put_branch(m: &mut VM, c: &mut Check, test: Code, i: usize, h: usize) -> Result<(), Error> {
+    let n = arity_of(c, i)
+    if n > 1 { flush(m, c, h - n)? }
+    if c.controls[i].op != 0 && in_place(c, i, h) {
+        put(m, c, test.op, test.a as usize, test.b as usize, 0)?
+        link_jump(m, c, i)
+        return Ok(())
+    }
+    var around: usize = 0
+    put(m, c, test.op ^ 1, test.a as usize, test.b as usize, 0)?
+    chain_code(m, &mut around)
+    put_jump(m, c, i, h)?
+    bind_labels(m, c, around)
+    Ok(())
+}
+// The branches that test a reference. All but br_on_null keep it for the
+// label, and all but br_on_non_null keep it for what follows.
+fn put_ref_branch(m: &mut VM, c: &mut Check, op: Op, h: usize) -> Result<(), Error> {
+    if !c.emit.live { return Ok(()) }
+    tick(m, c)?
+    let i = c.controls.len() - 1 - op.target
+    let s = c.emit.base + h - 1
+    if op.code >= 0xe7 {
+        // The test leaves its result above the reference.
+        c.emit.size = c.emit.size.max(s + 2)
+        put_stack(m, c, op, h)?
+        return put_branch(m, c, Code { op: if op.code == 0xe7 { K_IF } else { K_IF_ZERO }, cost: 0, a: s as u32 + 1, b: 0, c: 0 }, i, h)
+    }
+    flush(m, c, h - 1)?
+    let r = if op.code == 0xe5 { R_EQ } else { R_EQ + 1 }
+    put_branch(m, c, Code { op: K_BRANCH + 18 + r, cost: 0, a: s as u32, b: 0, c: 0 }, i, if op.code == 0xe5 { h - 1 } else { h })
+}
+// A call of a function with n parameters.
+fn put_call(m: &mut VM, c: &mut Check, op: Op, h: usize, n: usize) -> Result<(), Error> {
+    if !c.emit.live { return Ok(()) }
+    tick(m, c)?
+    if op.code == 16 {
+        flush(m, c, h - n)?
+        return put(m, c, K_CALL, c.emit.base + h - n, 0, op.target)
+    }
+    flush(m, c, 0)?
+    m.ops.push(op)
+    put(m, c, K_CALL_TO, c.emit.base + h, m.ops.len() - 1, 0)
+}
+struct Stub { depth: usize, at: usize }
+fn put_table(m: &mut VM, c: &mut Check, start: usize, n: usize, h: usize) -> Result<(), Error> {
+    let v = take_operand(c, h - 1)
+    let s = slot_of(m, c, v, h - 1)?
+    flush(m, c, 0)?
+    put(m, c, K_TABLE, s, start, n)?
+    // Entries that move operands or return go through a stub of their own.
+    var stubs: [Stub; ..16] = []
+    for j in start..start + n + 1 {
+        let depth = m.branches[j]
+        let i = c.controls.len() - 1 - depth
+        if c.controls[i].op != 0 && in_place(c, i, h - 1) {
+            if c.controls[i].op == 3 { m.branches[j] = c.controls[i].pc } else {
+                m.branches[j] = c.controls[i].fix
+                c.controls[i].fix = 2 * j + 3
+            }
+            continue
+        }
+        var at = NOWHERE
+        for x in stubs { if x.depth == depth { at = x.at; break } }
+        if at == NOWHERE {
+            at = m.code.len()
+            put_jump(m, c, i, h - 1)?
+            if stubs.len() == 16 { _ = stubs.pop() }
+            stubs.push(Stub { depth: depth, at: at })
+        }
+        m.branches[j] = at
+    }
+    Ok(())
+}
+fn stop(c: &mut Check) {
+    c.emit.live = false
+    c.emit.cost = 0
+    c.emit.last = 0
+    c.emit.lazy.clear()
+}
+// Before block, loop or if. For an if, `test` holds the condition.
+fn put_open(m: &mut VM, c: &mut Check, code: u8, h: usize) -> Result<usize, Error> {
+    if !c.emit.live { return Ok(0) }
+    tick(m, c)?
+    if code == 4 {
+        let test = condition(m, c, h)?
+        flush(m, c, 0)?
+        put(m, c, test.op ^ 1, test.a as usize, test.b as usize, 0)?
+        var skip: usize = 0
+        chain_code(m, &mut skip)
+        return Ok(skip)
+    }
+    flush(m, c, 0)?
+    if code == 3 { settle(m, c)?; c.emit.last = 0; return Ok(m.code.len()) }
+    Ok(0)
+}
+fn put_else(m: &mut VM, c: &mut Check, i: usize) -> Result<(), Error> {
+    if c.emit.live {
+        tick(m, c)?
+        flush(m, c, 0)?
+        put(m, c, K_JUMP, 0, 0, 0)?
+        chain_code(m, &mut c.controls[i].fix)
+    }
+    bind_labels(m, c, c.controls[i].skip)
+    c.controls[i].skip = 0
+    stop(c)
+    c.emit.live = c.controls[i].live
+    Ok(())
+}
+// h is the height with the results on top.
+fn put_end(m: &mut VM, c: &mut Check, b: Control, h: usize) -> Result<(), Error> {
+    if b.op == 0 {
+        if c.emit.live { put_return(m, c, h)? }
+        return Ok(())
+    }
+    if b.fix != 0 || b.skip != 0 {
+        if c.emit.live {
+            flush(m, c, 0)?
+            settle(m, c)?
+        }
+        bind_labels(m, c, b.fix)
+        bind_labels(m, c, b.skip)
+        c.emit.live = true
+    }
+    if c.emit.live { tick(m, c)? }
+    Ok(())
+}

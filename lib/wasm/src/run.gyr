@@ -1,0 +1,347 @@
+// The interpreter's loop, over the instructions of code.gyr.
+use encoding.num
+use hal.host
+use thread
+
+fn code_view(m: &VM) -> &mapped [Code] {
+    if m.preempt.lane != 0 {
+        let store = lane_store(m)
+        return host.view_as<Code, usize>(&m.preempt.lane, store.code, store.code_size)
+    }
+    host.view_as<Code, usize>(&m.preempt.lane, host.addr_of(&m.code[0]), m.code.len())
+}
+fn low(x: u64) -> u32 { x as u32 }
+fn wide_constant(c: u32) -> u64 { ((c as i32) as i64) as u64 }
+fn relates(r: u16, x: u64, y: u64) -> bool {
+    match r {
+        0 => x == y,
+        1 => x != y,
+        2 => (x as i64) < (y as i64),
+        3 => (x as i64) >= (y as i64),
+        4 => x < y,
+        _ => x >= y,
+    }
+}
+fn relates32(r: u16, x: u32, y: u32) -> bool {
+    match r {
+        0 => x == y,
+        1 => x != y,
+        2 => (x as i32) < (y as i32),
+        3 => (x as i32) >= (y as i32),
+        4 => x < y,
+        _ => x >= y,
+    }
+}
+fn combine(k: u16, x: u64, y: u64) -> u64 {
+    match k {
+        0 => x +% y,
+        1 => x -% y,
+        2 => x *% y,
+        3 => x & y,
+        4 => x | y,
+        5 => x ^ y,
+        6 => x << (y as u32 & 63),
+        7 => ((x as i64) >> (y as u32 & 63)) as u64,
+        _ => x >> (y as u32 & 63),
+    }
+}
+fn combine32(k: u16, x: u32, y: u32) -> u64 {
+    (match k {
+        0 => x +% y,
+        1 => x -% y,
+        2 => x *% y,
+        3 => x & y,
+        4 => x | y,
+        5 => x ^ y,
+        6 => x << (y & 31),
+        7 => ((x as i32) >> (y & 31)) as u32,
+        _ => x >> (y & 31),
+    }) as u64
+}
+
+// Whether this instruction may touch what other threads use.
+fn shares(op: u16) -> bool { op == K_GET || op == K_SET || (op >= K_LOAD && op < K_F64) }
+// With threads or time slices each instruction first asks here whether it
+// may run. False: the owner of the store goes on at pc.
+fn may_run(m: &mut VM, o: Code, pc: usize) -> Result<bool, Error> {
+    let lane = m.preempt.lane != 0
+    var ok = !(lane && code_barrier(m, o))
+    if ok && m.suspend && m.preempt.enabled {
+        let job = m.preempt.owner
+        if m.preempt.remaining[job] == 0 || (lane && o.op < K_PAID && o.cost as u64 > m.fuel) { ok = false } else { m.preempt.remaining[job] -= 1 }
+    }
+    if !ok {
+        let f = m.frames[m.frames.len() - 1]
+        m.sp = f.base + f.size
+        m.awaiting = TIMESLICE
+        m.resume_pc = pc
+        return Ok(false)
+    }
+    if m.team != 0 { thread_check(m)? }
+    Ok(true)
+}
+fn shared_access(m: &mut VM, o: Code, base: usize, memory: usize) -> Result<(), Error> {
+    let lane = m.preempt.lane != 0
+    let a = base + o.a as usize
+    let b = base + o.b as usize
+    if o.op == K_GET || o.op == K_SET {
+        let get = o.op == K_GET
+        let op = Op { code: if get { 35 } else { 36 }, mem: 0, arg: 0, hi: 0, target: o.c as usize }
+        m.sp = if get { a } else { b + 1 }
+        return stack_op(m, op)
+    }
+    if lane {
+        let lock = lane_store(m).lock
+        thread.acquire(&lock)
+        let result = plain_access(m, o, a, b, memory)
+        thread.relinquish(&lock)
+        return result
+    }
+    lock_memory(m)
+    let result = plain_access(m, o, a, b, memory)
+    unlock_memory(m)
+    result
+}
+fn plain_access(m: &mut VM, o: Code, a: usize, b: usize, memory: usize) -> Result<(), Error> {
+    let mem = linear_at(m, memory)
+    if o.op < K_STORE {
+        m.values[a].bits = load(mem, o.op - K_LOAD, m.values[b].bits, o.c)?
+        return Ok(())
+    }
+    store(mem, o.op - K_STORE, m.values[a].bits, o.c, m.values[b].bits)
+}
+// A call through a table or a reference, or one that replaces its caller.
+fn call_through(m: &mut VM, op: Op, back: usize) -> Result<usize, Error> {
+    let f = call_target(m, op)?
+    let n = callee(m, f).params
+    let from_slot = m.sp - n
+    if op.code != 18 && op.code != 19 && op.code != 21 { return enter(m, f, from_slot, back) }
+    let frame = m.frames.pop().unwrap()
+    for i in 0..n { m.values[frame.base + i] = m.values[from_slot + i] }
+    enter(m, f, frame.base, frame.pc)
+}
+
+// Runs until `depth` frames are left, the host has to answer a call or
+// the time slice ends.
+fn run(m: &mut VM, start: usize, depth: usize) -> Result<(), Error> {
+    let code = code_view(m)
+    let careful = m.preempt.lane != 0 || m.team != 0 || (m.suspend && m.preempt.enabled)
+    var v = &mut m.values[0..m.values.len()]
+    let first = m.frames[m.frames.len() - 1]
+    var base = first.base
+    var memory = first.memory
+    var mem = home(m, memory)
+    var pc = start
+    loop {
+        let o = code[pc]
+        if careful {
+            if !may_run(m, o, pc)? { return Ok(()) }
+            if shares(o.op) {
+                shared_access(m, o, base, memory)?
+                pc += 1
+                continue
+            }
+        }
+        pc += 1
+        let a = base +% o.a as usize
+        let b = base +% o.b as usize
+        let c = base +% o.c as usize
+        // Spell out the groups from code.gyr so the dispatch also selects
+        // the width, operation and addressing mode. Inlining can then
+        // fold each helper's match on its constant argument.
+        match o.op {
+            K_JUMP => { charge(m, o.cost as u64)?; pc = o.c as usize }
+            K_CHARGE => charge(m, o.cost as u64)?,
+            K_CALL | K_CALL_TO => {
+                charge(m, o.cost as u64)?
+                if o.op == K_CALL { pc = enter(m, o.c as usize, a, pc)? } else {
+                    m.sp = a
+                    pc = call_through(m, instruction(m, o.b as usize), pc)?
+                }
+                if m.awaiting != 0 { return Ok(()) }
+                let f = m.frames[m.frames.len() - 1]
+                base = f.base
+                v = &mut m.values[0..m.values.len()]
+                if f.memory != memory { memory = f.memory; mem = home(m, memory) }
+            }
+            K_RETURN => {
+                charge(m, o.cost as u64)?
+                let n = o.b as usize
+                for i in 0..n { v[base + i] = v[a + i] }
+                let done = m.frames.pop().unwrap()
+                pc = done.pc
+                if m.frames.len() <= depth {
+                    m.sp = base + n
+                    m.resume_pc = pc
+                    return Ok(())
+                }
+                let f = m.frames[m.frames.len() - 1]
+                base = f.base
+                if f.memory != memory { memory = f.memory; mem = home(m, memory) }
+            }
+            K_TABLE => {
+                charge(m, o.cost as u64)?
+                pc = branch_target(m, o.b as usize + v[a].bits.min(o.c as u64) as usize)
+            }
+            K_TRAP => { charge(m, o.cost as u64)?; return Err(Error.Unreachable) }
+            K_IF => { charge(m, o.cost as u64)?; if low(v[a].bits) != 0 { pc = o.c as usize } }
+            K_IF_ZERO => { charge(m, o.cost as u64)?; if low(v[a].bits) == 0 { pc = o.c as usize } }
+            12 => { charge(m, o.cost as u64)?; if relates32(0, low(v[a].bits), low(v[b].bits)) { pc = o.c as usize } }
+            13 => { charge(m, o.cost as u64)?; if relates32(1, low(v[a].bits), low(v[b].bits)) { pc = o.c as usize } }
+            14 => { charge(m, o.cost as u64)?; if relates32(2, low(v[a].bits), low(v[b].bits)) { pc = o.c as usize } }
+            15 => { charge(m, o.cost as u64)?; if relates32(3, low(v[a].bits), low(v[b].bits)) { pc = o.c as usize } }
+            16 => { charge(m, o.cost as u64)?; if relates32(4, low(v[a].bits), low(v[b].bits)) { pc = o.c as usize } }
+            17 => { charge(m, o.cost as u64)?; if relates32(5, low(v[a].bits), low(v[b].bits)) { pc = o.c as usize } }
+            18 => { charge(m, o.cost as u64)?; if relates32(0, low(v[a].bits), o.b) { pc = o.c as usize } }
+            19 => { charge(m, o.cost as u64)?; if relates32(1, low(v[a].bits), o.b) { pc = o.c as usize } }
+            20 => { charge(m, o.cost as u64)?; if relates32(2, low(v[a].bits), o.b) { pc = o.c as usize } }
+            21 => { charge(m, o.cost as u64)?; if relates32(3, low(v[a].bits), o.b) { pc = o.c as usize } }
+            22 => { charge(m, o.cost as u64)?; if relates32(4, low(v[a].bits), o.b) { pc = o.c as usize } }
+            23 => { charge(m, o.cost as u64)?; if relates32(5, low(v[a].bits), o.b) { pc = o.c as usize } }
+            24 => { charge(m, o.cost as u64)?; if relates(0, v[a].bits, v[b].bits) { pc = o.c as usize } }
+            25 => { charge(m, o.cost as u64)?; if relates(1, v[a].bits, v[b].bits) { pc = o.c as usize } }
+            26 => { charge(m, o.cost as u64)?; if relates(2, v[a].bits, v[b].bits) { pc = o.c as usize } }
+            27 => { charge(m, o.cost as u64)?; if relates(3, v[a].bits, v[b].bits) { pc = o.c as usize } }
+            28 => { charge(m, o.cost as u64)?; if relates(4, v[a].bits, v[b].bits) { pc = o.c as usize } }
+            29 => { charge(m, o.cost as u64)?; if relates(5, v[a].bits, v[b].bits) { pc = o.c as usize } }
+            30 => { charge(m, o.cost as u64)?; if relates(0, v[a].bits, wide_constant(o.b)) { pc = o.c as usize } }
+            31 => { charge(m, o.cost as u64)?; if relates(1, v[a].bits, wide_constant(o.b)) { pc = o.c as usize } }
+            32 => { charge(m, o.cost as u64)?; if relates(2, v[a].bits, wide_constant(o.b)) { pc = o.c as usize } }
+            33 => { charge(m, o.cost as u64)?; if relates(3, v[a].bits, wide_constant(o.b)) { pc = o.c as usize } }
+            34 => { charge(m, o.cost as u64)?; if relates(4, v[a].bits, wide_constant(o.b)) { pc = o.c as usize } }
+            35 => { charge(m, o.cost as u64)?; if relates(5, v[a].bits, wide_constant(o.b)) { pc = o.c as usize } }
+            36 => { v[a].bits = bit(relates32(0, low(v[b].bits), low(v[c].bits))) }
+            37 => { v[a].bits = bit(relates32(1, low(v[b].bits), low(v[c].bits))) }
+            38 => { v[a].bits = bit(relates32(2, low(v[b].bits), low(v[c].bits))) }
+            39 => { v[a].bits = bit(relates32(3, low(v[b].bits), low(v[c].bits))) }
+            40 => { v[a].bits = bit(relates32(4, low(v[b].bits), low(v[c].bits))) }
+            41 => { v[a].bits = bit(relates32(5, low(v[b].bits), low(v[c].bits))) }
+            42 => { v[a].bits = bit(relates32(0, low(v[b].bits), o.c)) }
+            43 => { v[a].bits = bit(relates32(1, low(v[b].bits), o.c)) }
+            44 => { v[a].bits = bit(relates32(2, low(v[b].bits), o.c)) }
+            45 => { v[a].bits = bit(relates32(3, low(v[b].bits), o.c)) }
+            46 => { v[a].bits = bit(relates32(4, low(v[b].bits), o.c)) }
+            47 => { v[a].bits = bit(relates32(5, low(v[b].bits), o.c)) }
+            48 => { v[a].bits = bit(relates(0, v[b].bits, v[c].bits)) }
+            49 => { v[a].bits = bit(relates(1, v[b].bits, v[c].bits)) }
+            50 => { v[a].bits = bit(relates(2, v[b].bits, v[c].bits)) }
+            51 => { v[a].bits = bit(relates(3, v[b].bits, v[c].bits)) }
+            52 => { v[a].bits = bit(relates(4, v[b].bits, v[c].bits)) }
+            53 => { v[a].bits = bit(relates(5, v[b].bits, v[c].bits)) }
+            54 => { v[a].bits = bit(relates(0, v[b].bits, wide_constant(o.c))) }
+            55 => { v[a].bits = bit(relates(1, v[b].bits, wide_constant(o.c))) }
+            56 => { v[a].bits = bit(relates(2, v[b].bits, wide_constant(o.c))) }
+            57 => { v[a].bits = bit(relates(3, v[b].bits, wide_constant(o.c))) }
+            58 => { v[a].bits = bit(relates(4, v[b].bits, wide_constant(o.c))) }
+            59 => { v[a].bits = bit(relates(5, v[b].bits, wide_constant(o.c))) }
+            60 => { v[a].bits = combine32(0, low(v[b].bits), low(v[c].bits)) }
+            61 => { v[a].bits = combine32(1, low(v[b].bits), low(v[c].bits)) }
+            62 => { v[a].bits = combine32(2, low(v[b].bits), low(v[c].bits)) }
+            63 => { v[a].bits = combine32(3, low(v[b].bits), low(v[c].bits)) }
+            64 => { v[a].bits = combine32(4, low(v[b].bits), low(v[c].bits)) }
+            65 => { v[a].bits = combine32(5, low(v[b].bits), low(v[c].bits)) }
+            66 => { v[a].bits = combine32(6, low(v[b].bits), low(v[c].bits)) }
+            67 => { v[a].bits = combine32(7, low(v[b].bits), low(v[c].bits)) }
+            68 => { v[a].bits = combine32(8, low(v[b].bits), low(v[c].bits)) }
+            69 => { v[a].bits = combine32(0, low(v[b].bits), o.c) }
+            71 => { v[a].bits = combine32(2, low(v[b].bits), o.c) }
+            72 => { v[a].bits = combine32(3, low(v[b].bits), o.c) }
+            73 => { v[a].bits = combine32(4, low(v[b].bits), o.c) }
+            74 => { v[a].bits = combine32(5, low(v[b].bits), o.c) }
+            75 => { v[a].bits = combine32(6, low(v[b].bits), o.c) }
+            76 => { v[a].bits = combine32(7, low(v[b].bits), o.c) }
+            77 => { v[a].bits = combine32(8, low(v[b].bits), o.c) }
+            78 => { v[a].bits = combine(0, v[b].bits, v[c].bits) }
+            79 => { v[a].bits = combine(1, v[b].bits, v[c].bits) }
+            80 => { v[a].bits = combine(2, v[b].bits, v[c].bits) }
+            81 => { v[a].bits = combine(3, v[b].bits, v[c].bits) }
+            82 => { v[a].bits = combine(4, v[b].bits, v[c].bits) }
+            83 => { v[a].bits = combine(5, v[b].bits, v[c].bits) }
+            84 => { v[a].bits = combine(6, v[b].bits, v[c].bits) }
+            85 => { v[a].bits = combine(7, v[b].bits, v[c].bits) }
+            86 => { v[a].bits = combine(8, v[b].bits, v[c].bits) }
+            87 => { v[a].bits = combine(0, v[b].bits, wide_constant(o.c)) }
+            89 => { v[a].bits = combine(2, v[b].bits, wide_constant(o.c)) }
+            90 => { v[a].bits = combine(3, v[b].bits, wide_constant(o.c)) }
+            91 => { v[a].bits = combine(4, v[b].bits, wide_constant(o.c)) }
+            92 => { v[a].bits = combine(5, v[b].bits, wide_constant(o.c)) }
+            93 => { v[a].bits = combine(6, v[b].bits, wide_constant(o.c)) }
+            94 => { v[a].bits = combine(7, v[b].bits, wide_constant(o.c)) }
+            95 => { v[a].bits = combine(8, v[b].bits, wide_constant(o.c)) }
+            K_COPY => { v[a].bits = v[b].bits }
+            K_COPY_WIDE => { v[a] = v[b] }
+            K_COPIES => { for i in 0..o.c as usize { v[a + i] = v[b + i] } }
+            K_CONST => { v[a].bits = o.b as u64 | ((o.c as u64) << 32) }
+            K_SELECT => { v[a].bits = if low(v[base +% o.cost as usize].bits) != 0 { v[b].bits } else { v[c].bits } }
+            K_GET => {
+                let g = &m.globals[o.c as usize]
+                v[a].bits = if g.binding == 0 { g.value.bits } else { global_value(m, o.c as usize).bits }
+            }
+            K_SET => {
+                let i = o.c as usize
+                if m.globals[i].binding == 0 { m.globals[i].value.bits = v[b].bits } else {
+                    put_global(m, i, Value { kind: m.globals[i].value.kind, bits: v[b].bits, hi: 0 })?
+                }
+            }
+            K_LOW => { v[a].bits = low(v[b].bits) as u64 }
+            K_SIGNED => { v[a].bits = wide_constant(low(v[b].bits)) }
+            K_UNARY => { v[a].bits = calculate(o.c as u8, v[b].bits, 0)? }
+            K_BINARY => { v[a].bits = calculate(o.cost as u8, v[b].bits, v[c].bits)? }
+            K_STACK => {
+                m.sp = a
+                stack_op(m, instruction(m, o.b as usize))?
+                v = &mut m.values[0..m.values.len()]
+                mem = home(m, memory)
+            }
+            108 => { v[a].bits = load(mem, 0, v[b].bits, o.c)? }
+            109 => { v[a].bits = load(mem, 1, v[b].bits, o.c)? }
+            110 => { v[a].bits = load(mem, 2, v[b].bits, o.c)? }
+            111 => { v[a].bits = load(mem, 3, v[b].bits, o.c)? }
+            112 => { v[a].bits = load(mem, 4, v[b].bits, o.c)? }
+            113 => { v[a].bits = load(mem, 5, v[b].bits, o.c)? }
+            114 => { v[a].bits = load(mem, 6, v[b].bits, o.c)? }
+            115 => { v[a].bits = load(mem, 7, v[b].bits, o.c)? }
+            116 => { v[a].bits = load(mem, 8, v[b].bits, o.c)? }
+            117 => { v[a].bits = load(mem, 9, v[b].bits, o.c)? }
+            118 => { v[a].bits = load(mem, 10, v[b].bits, o.c)? }
+            119 => { v[a].bits = load(mem, 11, v[b].bits, o.c)? }
+            120 => { v[a].bits = load(mem, 12, v[b].bits, o.c)? }
+            121 => { v[a].bits = load(mem, 13, v[b].bits, o.c)? }
+            122 => store(mem, 0, v[a].bits, o.c, v[b].bits)?,
+            123 => store(mem, 1, v[a].bits, o.c, v[b].bits)?,
+            124 => store(mem, 2, v[a].bits, o.c, v[b].bits)?,
+            125 => store(mem, 3, v[a].bits, o.c, v[b].bits)?,
+            126 => store(mem, 4, v[a].bits, o.c, v[b].bits)?,
+            127 => store(mem, 5, v[a].bits, o.c, v[b].bits)?,
+            128 => store(mem, 6, v[a].bits, o.c, v[b].bits)?,
+            129 => store(mem, 7, v[a].bits, o.c, v[b].bits)?,
+            130 => store(mem, 8, v[a].bits, o.c, v[b].bits)?,
+            132 => { v[a].bits = num.to_bits(num.from_bits(v[b].bits) + num.from_bits(v[c].bits)) }
+            133 => { v[a].bits = num.to_bits(num.from_bits(v[b].bits) - num.from_bits(v[c].bits)) }
+            134 => { v[a].bits = num.to_bits(num.from_bits(v[b].bits) * num.from_bits(v[c].bits)) }
+            135 => { v[a].bits = num.to_bits(num.from_bits(v[b].bits) / num.from_bits(v[c].bits)) }
+            136 => { v[a].bits = single(0, v[b].bits, v[c].bits) }
+            137 => { v[a].bits = single(1, v[b].bits, v[c].bits) }
+            138 => { v[a].bits = single(2, v[b].bits, v[c].bits) }
+            139 => { v[a].bits = single(3, v[b].bits, v[c].bits) }
+            140 => { v[a].bits = bit(float_compare(0, num.from_bits(v[b].bits), num.from_bits(v[c].bits))) }
+            141 => { v[a].bits = bit(float_compare(1, num.from_bits(v[b].bits), num.from_bits(v[c].bits))) }
+            142 => { v[a].bits = bit(float_compare(2, num.from_bits(v[b].bits), num.from_bits(v[c].bits))) }
+            143 => { v[a].bits = bit(float_compare(3, num.from_bits(v[b].bits), num.from_bits(v[c].bits))) }
+            144 => { v[a].bits = bit(float_compare(4, num.from_bits(v[b].bits), num.from_bits(v[c].bits))) }
+            145 => { v[a].bits = bit(float_compare(5, num.from_bits(v[b].bits), num.from_bits(v[c].bits))) }
+            146 => { v[a].bits = bit(float_compare(0, unpack(v[b].bits, true), unpack(v[c].bits, true))) }
+            147 => { v[a].bits = bit(float_compare(1, unpack(v[b].bits, true), unpack(v[c].bits, true))) }
+            148 => { v[a].bits = bit(float_compare(2, unpack(v[b].bits, true), unpack(v[c].bits, true))) }
+            149 => { v[a].bits = bit(float_compare(3, unpack(v[b].bits, true), unpack(v[c].bits, true))) }
+            150 => { v[a].bits = bit(float_compare(4, unpack(v[b].bits, true), unpack(v[c].bits, true))) }
+            151 => { v[a].bits = bit(float_compare(5, unpack(v[b].bits, true), unpack(v[c].bits, true))) }
+            _ => return Err(Error.Unsupported),
+        }
+    }
+}
+fn single(k: u16, a: u64, b: u64) -> u64 {
+    let x = as_f32(Value { kind: F32, bits: a, hi: 0 })
+    let y = as_f32(Value { kind: F32, bits: b, hi: 0 })
+    f32_value(match k { 0 => x + y, 1 => x - y, 2 => x * y, _ => x / y }).bits
+}

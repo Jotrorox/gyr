@@ -1,11 +1,11 @@
 use os.sys
 
 // A component has one store and up to 64 scheduled jobs. A wait belongs
-// to the job whose operand stack contains the pending wait result.
+// to the job whose top frame has the pending wait result in `slot`.
 const TIMESLICE: usize = 0xffffffff
 const THREAD_LIMIT: usize = 64
-struct AtomicWait { key: usize, since: u64, timeout: u64 }
-const NO_WAIT: AtomicWait = AtomicWait { key: 0, since: 0, timeout: 0 }
+struct AtomicWait { key: usize, slot: usize, since: u64, timeout: u64 }
+const NO_WAIT: AtomicWait = AtomicWait { key: 0, slot: 0, since: 0, timeout: 0 }
 struct Preemption { lane: usize, cursor: usize, cache: usize, cache_size: usize, owner: usize, remaining: [usize; THREAD_LIMIT], enabled: bool, waits: [AtomicWait; THREAD_LIMIT] }
 const NO_PREEMPTION: Preemption = Preemption { lane: 0, cursor: 0, cache: 0, cache_size: 0, owner: 0, remaining: [0; THREAD_LIMIT], enabled: false, waits: [NO_WAIT; THREAD_LIMIT] }
 
@@ -22,7 +22,7 @@ pub fn canonical_quantum(m: &mut VM, job: usize, enabled: bool, fresh: bool) -> 
     Ok(())
 }
 fn park_atomic(m: &mut VM, pos: usize, timeout: u64) {
-    m.preempt.waits[m.preempt.owner] = AtomicWait { key: pos + 1, since: sys.clock_ns(sys.CLOCK_MONOTONIC), timeout: timeout }
+    m.preempt.waits[m.preempt.owner] = AtomicWait { key: pos + 1, slot: m.sp - m.frames[m.frames.len() - 1].base, since: sys.clock_ns(sys.CLOCK_MONOTONIC), timeout: timeout }
     m.preempt.remaining[m.preempt.owner] = 0
 }
 fn notify_atomic(m: &mut VM, pos: usize, count: u64) -> u64 {
@@ -68,8 +68,7 @@ fn resume_atomic(m: &mut VM) -> Result<(), Error> {
         m.preempt.waits[m.preempt.owner] = NO_WAIT
         if w.key != WOKEN {
             if w.timeout > WAIT_NS { return Err(Error.WaitLimit) }
-            _ = pop(m)
-            push(m, 2)?
+            m.values[m.frames[m.frames.len() - 1].base + w.slot].bits = 2
         }
     }
     Ok(())

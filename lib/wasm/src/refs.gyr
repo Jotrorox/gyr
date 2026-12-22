@@ -280,7 +280,7 @@ fn ref_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), 
     }
     Ok(())
 }
-fn call_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(), Error> {
+fn call_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op, h: usize) -> Result<(), Error> {
     let code = op.code
     var sig: usize = 0
     if code == 16 || code == 18 {
@@ -301,8 +301,10 @@ fn call_op(m: &mut VM, c: &mut Check, r: &mut Reader, op: &mut Op) -> Result<(),
     let ty = m.signatures[sig]
     if ty.form != 0x60 { return Err(Error.Invalid) }
     consume_all(c, &ty.params)?
+    put_call(m, c, op, h, ty.params.len())?
     if code == 18 || code == 19 || code == 21 {
         if !tuple_fits(&m.hierarchy, &ty.results, &c.controls[0].sig.results) { return Err(Error.Invalid) }
+        stop(c)
         dead(c)
     } else { c.types.extend(&ty.results) }
     Ok(())

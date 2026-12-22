@@ -71,7 +71,7 @@ fn link_worker(m: &mut VM, sig: usize) -> Result<(), Error> {
     let team = host.view_as<Team, usize>(&m.team, m.team, 1)
     if m.imports >= team[0].linked { return Err(Error.MissingImport) }
     let id = team[0].ids[m.imports]
-    m.funcs.push(Function { declared: false, sig: sig, pc: 0, end: 0, locals: 0, id: id })
+    m.funcs.push(Function { declared: false, sig: sig, pc: 0, end: 0, params: 0, locals: 0, size: 0, memory: MAX_MEMORIES, id: id })
     m.imports += 1
     Ok(())
 }

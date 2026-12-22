@@ -11,6 +11,7 @@ for target in linux-aarch64 linux-x86_64 macos-aarch64 windows-x86_64; do
     "$gyr" build --locked --host "$target" "$root/examples/wasm_cli" -o "$tmp/$target"
 done
 "$gyr" build --locked "$root/examples/wasm_cli" -o "$tmp/run"
+"$gyr" build --locked "$root/examples/wasm_plugin" -o "$tmp/plugin"
 # The interpreter's loop is past OPT_RANGE_MAX_CELLS: it must still build.
 "$gyr" build --release --locked "$root/examples/wasm_cli" -o "$tmp/release"
 # (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add)
@@ -60,3 +61,8 @@ bounded 10 "$tmp/run" --wasi "$tmp/command.wasm" || exit $?
 bounded 10 "$tmp/run" --wasi2 "$tmp/command.wasm" || exit $?
 if bounded 10 "$tmp/run" "$tmp/command.wasm" run-main 2>"$tmp/err"; then exit 1; fi
 grep -q 'malformed module' "$tmp/err"
+
+# The plugin host says which import it cannot serve.
+fixture="$root/lib/wasm/test_host/tests"
+if bounded 10 "$tmp/plugin" "$fixture/plugin.wasm" "$fixture/host.wit" 2>"$tmp/err"; then exit 1; fi
+grep -q "rift:plugin/players@0.3.0: the host's WIT does not declare this interface" "$tmp/err"

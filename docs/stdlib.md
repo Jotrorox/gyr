@@ -235,7 +235,7 @@ Projects name packages in `[deps]` with `search = { lib = "search" }` or a path 
 
 [Linked instances](../lib/wasm/LINKING.md) can share live tables, globals, memories and function references. The [component linker](../lib/wasm/GRAPH.md) resolves nested and separately supplied components. Use `wasi.with_component` to retain state across a sequence of typed calls. [Async component calls](../lib/wasm/ASYNC.md) can yield or wait for subtasks, streams and futures. Use [`wasi.start_component`](../lib/wasm/GRAPH.md#component-starts-and-values) to pass typed inputs and read exported start values.
 
-The default host disables imports. Embedders can explicitly grant [WASI Preview 1](../lib/wasm/WASI.md), [Preview 2 command and HTTP resources](../lib/wasm/PREVIEW2.md), [shared memory and native workers](../lib/wasm/THREADS.md) or their own functions. The [command-line example](../examples/wasm_cli/src/main.gyr) calls a named export and prints each result, or runs a WASI command with `--wasi`, `--wasi2`, `--wasi-stdin` or `--wasi-threads`.
+The default host disables imports. Embedders can explicitly grant [WASI Preview 1](../lib/wasm/WASI.md), [Preview 2 command and HTTP resources](../lib/wasm/PREVIEW2.md), [shared memory and native workers](../lib/wasm/THREADS.md) or their own functions. A [plugin host](../lib/wasm/HOST.md) describes its interfaces in WIT, keeps component instances alive and answers their calls with typed values, as the [plugin example](../examples/wasm_plugin/src/main.gyr) does. The [command-line example](../examples/wasm_cli/src/main.gyr) calls a named export and prints each result, or runs a WASI command with `--wasi`, `--wasi2`, `--wasi-stdin` or `--wasi-threads`.
 
 ```sh
 build/gyr build examples/wasm_cli -o build/wasm_cli

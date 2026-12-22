@@ -21,6 +21,10 @@ or `wasi.with_component` for multiple calls on the same component graph.
 [Guest resources](RESOURCES.md) support ownership transfer, scoped borrows
 and destructors.
 
+[Implement a component's imports](HOST.md) to host plugins: describe your
+interfaces in WIT, keep an instance for as long as you like, and answer
+its calls with typed values.
+
 ## Run a module
 
 From the repository root, build the [command-line host](../../examples/wasm_cli/src/main.gyr)

@@ -42,7 +42,9 @@ fn command(binary: &[u8]) -> Result<u32, wasm.Error> {
 
 Use a new context for each isolated job. `wasi.run` selects Preview 2
 for components and [Preview 1](WASI.md) for core modules. To deliver a
-request to an HTTP proxy use [`wasi.handle_preview2`](HTTP.md).
+request to an HTTP proxy use [`wasi.handle_preview2`](HTTP.md). A
+component that also imports [interfaces of your own](HOST.md) gets WASI
+from the same context.
 
 ## Resources
 

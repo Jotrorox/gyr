@@ -1,6 +1,12 @@
-data     1024 of 1024 bytes ([memory] data), 2 stacks: 1 proven (20 bytes), 1 checked (1004 bytes)
-proven   stack 1  at +1004  20 bytes, the high-water mark
+data     1024 of 1024 bytes ([memory] data), 3 stacks: 2 proven (37 bytes), 1 checked (987 bytes)
+proven   stack 0  at +0     34 bytes, the high-water mark
+  p.left.names main           [u8; >..<]     elem 1   0 (counted)           table.gyr:13:13
+  p.left.ends  main           [u32; >..<]    elem 4   0 (counted)           table.gyr:13:24
+  p.right.ends main           [u32; >..<]    elem 4   1 (counted)           table.gyr:13:24
   t.ends       main           [u32; >..<]    elem 4   4 (counted)           table.gyr:13:24
-checked  stack 0  at +0     1004 bytes, each push compares with the limit
+proven   stack 2  at +1021  3 bytes, the high-water mark
+  p.log        main           [u8; >..]      elem 1   1 (counted)           main.gyr:27:71
+checked  stack 1  at +34    987 bytes, each push compares with the limit
+  p.right.names main           [u8; >..<]     elem 1   unbounded             table.gyr:13:13
   t.names      main           [u8; >..<]     elem 1   unbounded             table.gyr:13:13
 --- exit 0

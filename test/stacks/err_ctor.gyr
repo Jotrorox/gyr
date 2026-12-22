@@ -1,7 +1,7 @@
 // gyr: check
 // What is not an owner's constructor (docs/concept.md, "Growing fields"):
 // one that takes parameters, or whose body is more than the literal; and
-// a constructor's call anywhere but a named local's initializer.
+// a constructor's call anywhere but a named local's or a field's initializer.
 struct Doc { text: [u8; >..], n: u32 }
 
 fn empty() -> Doc { Doc { text: [], n: 0 } }

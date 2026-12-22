@@ -7690,10 +7690,15 @@ static const char *owned_path(struct tc *c, const char *base, const char *field,
 	return iname(c, name);
 }
 
+static struct node *ctor_literal(struct tc *c, const struct node *init, struct type *t);
+
 static void owned_init(struct tc *c, struct node_list *out, const char *path, struct type *t,
 		       struct node *init)
 {
 	struct node *x = owned_unparen(init);
+	struct node *lit = ctor_literal(c, x, t);   /* an owner inside another's literal */
+	if (lit)
+		*x = *lit;
 	if (t->kind == TY_ARRAY && t->sub != ARR_FIXED) {
 		error_at(init->sp, "a collection of %s owners needs a fixed length and a literal "
 			 "for each element", tys(t->a));
@@ -7777,7 +7782,7 @@ enum owned_use { OWN_VALUE, OWN_PLACE, OWN_INIT };
  * whose body is the owner's literal, `pub fn table() -> Table { Table {
  * hits: [], total: 0 } }`. An owner is never returned by value: `var t =
  * m.table()` takes the literal in place, so a module can give out owners
- * whose fields are private. */
+ * whose fields are private. A field of another owner's literal does too. */
 static struct node *owner_ctor(const struct node *fn)
 {
 	if (!fn || fn->kind != N_FN || fn->n || (fn->a && fn->a->n) || !fn->c ||
@@ -7818,20 +7823,20 @@ static struct node *copy_literal(struct tc *c, const struct node *x)
 	return y;
 }
 
-/* s's initializer, a constructor's call, replaced by the constructor's
- * literal, checked as its module sees it (its private fields). */
-static void take_ctor_literal(struct tc *c, struct node *s)
+/* The literal of the constructor init calls, checked as its module sees
+ * it (its private fields); NULL when init is no constructor's call. */
+static struct node *ctor_literal(struct tc *c, const struct node *init, struct type *t)
 {
-	struct node *fn = owner_ctor_call(s->c);
+	struct node *fn = owner_ctor_call(init);
 	if (!fn)
-		return;
+		return NULL;
 	struct node *lit = copy_literal(c, owner_ctor(fn));
 	struct module *mod = c->mod;
 	if (fn->decl && fn->decl->mod)
 		c->mod = fn->decl->mod;
-	expr(c, lit, s->a->ty);
+	expr(c, lit, t);
 	c->mod = mod;
-	s->c = lit;
+	return lit;
 }
 
 static void lower_owned(struct tc *c, struct node *x, enum owned_use use)
@@ -7852,7 +7857,6 @@ static void lower_owned(struct tc *c, struct node *x, enum owned_use use)
 					for (uint32_t j = 0; j < i; j++)
 						node_push(c, &out, x->list[j]);
 				int before = diag_error_count();
-				take_ctor_literal(c, s);
 				owned_init(c, &out, s->a->name, s->a->ty, s->c);
 				if (diag_error_count() == before) {
 					s->a->decl->literal = s->c;

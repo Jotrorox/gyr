@@ -268,6 +268,10 @@ int opt_len_kill(const struct opt_roots *R, const struct ir_insn *in, uint32_t r
 {
 	if (!opt_len_writer(in))
 		return 0;
+	/* The result destination is an implicit write, even to a local
+	 * slot whose address never escapes through an ordinary argument. */
+	if (in->sret != IR_NONE && opt_roots_may_alias(R, in->sret, r))
+		return 1;
 	if (in->op == IR_SET_LEN || in->op == IR_MEMCPY || in->op == IR_FILL) {
 		if (in->n < 1 || in->a[0].kind != IRO_REG)
 			return 1;

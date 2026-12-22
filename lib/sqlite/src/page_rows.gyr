@@ -243,9 +243,13 @@ fn entry_locator(db: &mut Store, t: usize, layout: &DiskLayout, page: usize, c: 
     if db.tables[t].without_rowid { for k in 0..db.tables[t].count { if db.tables[t].cols[k].pk { mask = mask | (1 << k) } } }
     var a = db.pager
     let p = pager_at(&mut a)
+    if c.overflow == 0 { return locator_fields(db, t, layout, &page_data(p, page)?[c.body..c.body + c.local], mask) }
     var full: [u8; >..] = []
-    var s: &[u8] = &page_data(p, page)?[c.body..c.body + c.local]
-    if c.overflow != 0 { tree_payload(p, page, c, c.payload, &mut full)?; s = &full }
+    tree_payload(p, page, c, c.payload, &mut full)?
+    locator_fields(db, t, layout, &full, mask)
+}
+
+fn locator_fields(db: &mut Store, t: usize, layout: &DiskLayout, s: &[u8], mask: u64) -> Result<Row, Error> {
     var row = Row { table: t, ..EMPTY_ROW }
     var at: usize = 0
     let h = disk_read_varint(s, &mut at)? as usize
@@ -384,7 +388,7 @@ fn same_place(db: &Store, layout: &DiskLayout, a: &Row, b: &Row) -> bool {
 }
 
 // Remove what the new state of a stored row (or its deletion) obsoletes.
-fn retire_row(db: &mut Store, old: &Row, fresh: Option<&Row>) -> Result<(), Error> {
+fn retire_row(db: &mut Store, old: &Row, fresh: usize) -> Result<(), Error> {
     let t = old.table
     var i = next_index(db, t, 0)
     while i != NO {
@@ -392,17 +396,17 @@ fn retire_row(db: &mut Store, old: &Row, fresh: Option<&Row>) -> Result<(), Erro
         if index_member(old, key) {
             let layout = key_layout(db, t, key)
             var stays = false
-            if let Some(row) = fresh { stays = index_member(row, key) && same_fields(&layout, old, row) }
+            if fresh != NO { stays = index_member(&db.rows[fresh], key) && same_fields(&layout, old, &db.rows[fresh]) }
             if !stays { cut_entry(db, index_root(db, t, i), &layout, layout.count, old)? }
         }
         i = next_index(db, t, i)
     }
     let layout = key_layout(db, t, &EMPTY_KEY)
-    if let Some(row) = fresh { if same_place(db, &layout, old, row) { return Ok(()) } }
+    if fresh != NO && same_place(db, &layout, old, &db.rows[fresh]) { return Ok(()) }
     cut_table(db, &layout, old)
 }
 
-fn enter_row(db: &mut Store, old: Option<&Row>, row: &Row) -> Result<(), Error> {
+fn enter_row(db: &mut Store, old: Option<&mapped Row>, row: &Row) -> Result<(), Error> {
     let t = row.table
     let layout = key_layout(db, t, &EMPTY_KEY)
     put_table(db, &layout, row)?
@@ -466,9 +470,9 @@ fn settle(db: &mut Store) -> Result<(), Error> {
         if at != NO { origin[at] = i as u32 }
     }
     for i in 0..db.nbase {
-        if to[i] == NO as u32 { retire_row(db, &base[i], None)? } else {
+        if to[i] == NO as u32 { retire_row(db, &base[i], NO)? } else {
             let at = to[i] as usize
-            if row_changed(db, &base[i], &db.rows[at]) { retire_row(db, &base[i], Some(&db.rows[at]))? }
+            if row_changed(db, &base[i], &db.rows[at]) { retire_row(db, &base[i], at)? }
         }
     }
     for at in 0..db.nr {

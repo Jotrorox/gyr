@@ -288,6 +288,8 @@ fn run_definition(c: &mut Connection, db: &mut Store, q: &mut Context) -> Result
     let result = change_definition(db, q)
     q.foreign_keys = keys
     result?
+    // The text of new objects follows the rows loaded for the change.
+    db.schema_pool = db.pool.used
     let analyzed = is(q, 0, "analyze")
     if is(q, 0, "alter") || analyzed || db.nt != counts[0] || db.nix != counts[1] || db.nview != counts[2] || db.ntr != counts[3] {
         if is(q, 0, "alter") && is(q, 3, "add") { live_reset(db) }
@@ -309,17 +311,18 @@ fn change_definition(db: &mut Store, q: &mut Context) -> Result<(), Error> {
 
 fn rebuild_indexes(db: &mut Store, q: &Context) -> Result<(), Error> {
     reindex_target(db, q)?
-    let name: &[u8] = if q.ntok == 1 { "" } else { word(q, q.ntok - 1) }
-    let all = q.ntok == 1 || collation_id(name).is_ok()
+    var name: [u8; >..] = []
+    if q.ntok != 1 { name.extend(word(q, q.ntok - 1)) }
+    let all = q.ntok == 1 || collation_id(&name).is_ok()
     var a = db.pager
     let p = pager_at(&mut a)
     for t in 0..db.nt {
-        let whole = all || str.eq_ignore_case(data(db.tables[t].name), name)
+        let whole = all || str.eq_ignore_case(data(db.tables[t].name), &name)
         var i = next_index(db, t, 0)
         while i != NO {
             var label: [u8; >..] = []
             if i < EXPLICIT_KEY { disk_index_name(db.tables[t].name, i, &mut label) } else { label.extend(data(db.indexes[i - EXPLICIT_KEY].name)) }
-            if whole || str.eq_ignore_case(&label, name) {
+            if whole || str.eq_ignore_case(&label, &name) {
                 let _ = clear_tree(p, index_root(db, t, i))?
                 build_index(db, t, i)?
             }

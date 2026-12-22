@@ -59,7 +59,7 @@ fn local_joined_ref(db: &Store, scope: &SqlScope, prefix: &[u8], name: &[u8]) ->
 
 fn joined_cell(db: &Store, scope: &SqlScope, row: usize, side: usize, col: usize) -> Cell {
     if row == NO || scope.join.tuples == 0 { return NIL }
-    let ids = host.view_as<u16, SqlScope>(scope, scope.join.tuples, side * MAX_ROWS + row + 1)
+    let ids = host.view_as<u32, SqlScope>(scope, scope.join.tuples, side * MAX_ROWS + row + 1)
     let id = ids[side * MAX_ROWS + row]
     if id == 0 { return NIL }
     let source = &join_sources(scope)[side]
@@ -267,10 +267,10 @@ fn join_candidate(db: &Store, q: &mut Context, scope: &SqlScope, source: &JoinSo
     Ok(true)
 }
 
-fn append_join(dest: &mut [u16], prior: &[u16], side: usize, row: usize, right: usize, count: &mut usize) -> Result<(), Error> {
+fn append_join(dest: &mut [u32], prior: &[u32], side: usize, row: usize, right: usize, count: &mut usize) -> Result<(), Error> {
     if count == MAX_ROWS { return Err(Error.TooLarge) }
     for i in 0..side { dest[i * MAX_ROWS + count] = if row == NO { 0 } else { prior[i * MAX_ROWS + row] } }
-    dest[side * MAX_ROWS + count] = if right == NO { 0 } else { (right + 1) as u16 }
+    dest[side * MAX_ROWS + count] = if right == NO { 0 } else { (right + 1) as u32 }
     count += 1
     Ok(())
 }
@@ -290,34 +290,35 @@ fn collect_join(db: &Store, q: &mut Context, p: &mut SelectPlan) -> Result<usize
         count = result?
     }
     let size = if n == 1 && sources[0].walk.hi != 0 { count } else { n * MAX_ROWS }
-    let _ = reserve_bytes(&mut q.pool, q.pool.used % 2)?
-    let a = reserve_bytes(&mut q.pool, size * 2)?
-    let b = if n == 1 { a } else { reserve_bytes(&mut q.pool, size * 2)? }
+    let _ = reserve_bytes(&mut q.pool, (4 - q.pool.used % 4) % 4)?
+    let a = reserve_bytes(&mut q.pool, size * 4)?
+    let b = if n == 1 { a } else { reserve_bytes(&mut q.pool, size * 4)? }
     for side in 1..n {
         if sources[side].walk.hi != 0 {
             let _ = reserve_bytes(&mut q.pool, (8 - q.pool.used % 8) % 8)?
             sources[side].offsets = reserve_bytes(&mut q.pool, MAX_ROWS * host.size_of<usize>())?
         }
     }
-    let seed = host.view_mut_as<u16, Context>(q, a, size)
+    let seed = host.view_mut_as<u32, Context>(q, a, size)
     if sources[0].walk.hi != 0 {
-        for r in 0..count { seed[r] = (r + 1) as u16 }
+        for r in 0..count { seed[r] = (r + 1) as u32 }
     } else {
         count = scan_slots(db, &sources[0], seed, 1)?
     }
     var prior = a
     var next = b
     // Recursive subqueries need independent candidate storage per join.
-    // The high bit records a matched row. Row indices fit in 15 bits.
-    let scratch = reserve_bytes(&mut q.pool, db.nr * 2)?
-    let candidates = host.view_mut_as<u16, Context>(q, scratch, db.nr)
+    // The high bit records a matched row. Row indices fit in 31 bits.
+    let _ = reserve_bytes(&mut q.pool, (4 - q.pool.used % 4) % 4)?
+    let scratch = reserve_bytes(&mut q.pool, db.nr * 4)?
+    let candidates = host.view_mut_as<u32, Context>(q, scratch, db.nr)
     var scope = p.scope
     for side in 1..n {
         scope.join.width = side + 1
         scope.join.tuples = prior
         let source = &sources[side]
-        let input = host.view_mut_as<u16, Context>(q, prior, size)
-        let output = host.view_mut_as<u16, Context>(q, next, size)
+        let input = host.view_mut_as<u32, Context>(q, prior, size)
+        let output = host.view_mut_as<u32, Context>(q, next, size)
         if source.walk.hi != 0 {
             var filter = p.filter
             for later in side + 1..n {
@@ -334,21 +335,21 @@ fn collect_join(db: &Store, q: &mut Context, p: &mut SelectPlan) -> Result<usize
         for row in 0..count {
             var matched = false
             for j in 0..total {
-                let r = (candidates[j] & 0x7fff) as usize
-                input[side * MAX_ROWS + row] = (r + 1) as u16
+                let r = (candidates[j] & 0x7FFF_FFFF) as usize
+                input[side * MAX_ROWS + row] = (r + 1) as u32
                 let save = q.pool.used
                 let ok = join_candidate(db, q, &scope, source, row, r)?
                 q.pool.used = save
                 if !ok { continue }
                 matched = true
-                candidates[j] = candidates[j] | 0x8000
+                candidates[j] = candidates[j] | 0x8000_0000
                 append_join(output, input, side, row, r, &mut written)?
             }
             if !matched && source.preserve[0] { append_join(output, input, side, row, NO, &mut written)? }
         }
         if source.preserve[1] {
             for j in 0..total {
-                if candidates[j] & 0x8000 == 0 { append_join(output, input, side, NO, candidates[j] as usize, &mut written)? }
+                if candidates[j] & 0x8000_0000 == 0 { append_join(output, input, side, NO, candidates[j] as usize, &mut written)? }
             }
         }
         count = written

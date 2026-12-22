@@ -330,6 +330,7 @@ fn checkpoint_log(p: &mut Pager, mode: u8, ms: i32) -> Result<CheckResult, Error
     raw_unlock(p.shm, SHM_CHECKPOINT, 1)
     var r = result?
     if mode != CHECK_PASSIVE && !writer { r.busy = true }
+    if r.done == r.frames && !r.busy { drop_log(p) }
     Ok(r)
 }
 
@@ -404,10 +405,34 @@ fn backfill(p: &mut Pager, h: &WalHeader, safe: usize) -> Result<(), Error> {
     shm_write(p, &word, 96)
 }
 
+// Remove a log that is copied completely, unless another connection has
+// the database open.
+fn drop_log(p: &mut Pager) {
+    if p.hold || raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, true, 0).is_err() { return }
+    let h = match shm_header(p) { Ok(v) => v, Err(_) => EMPTY_WAL_HEADER }
+    var name: [u8; ..PATH_BYTES] = []
+    side_name(p, "-wal", &mut name)
+    if h.raw[12] != 0 && h.backfilled == h.frames && file.remove(&name).is_ok() {
+        side_name(p, "-shm", &mut name)
+        let _ = file.remove(&name)
+        raw_close(&mut p.shm)
+        raw_close(&mut p.log)
+        p.wal = false
+        p.use_log = false
+        p.valid = false
+        p.checked = 0
+        if let Ok(st) = file.stamp(&p.path[0..p.len]) { p.left = st.mtime }
+        raw_unlock(p.main, SHARED_FIRST, SHARED_SIZE)
+        return
+    }
+    let _ = raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, false, 0)
+}
+
 // Leave WAL mode. Requires that no other connection has the database open.
 fn retire_log(p: &mut Pager, ms: i32) -> Result<(), Error> {
     let r = checkpoint_log(p, CHECK_TRUNCATE, ms)?
     if r.busy { return Err(locked_error()) }
+    if !p.wal { begin_read(p, ms)?; end_read(p) }
     raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, true, ms)?
     var name: [u8; ..PATH_BYTES] = []
     side_name(p, "-wal", &mut name)

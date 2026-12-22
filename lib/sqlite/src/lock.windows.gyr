@@ -107,3 +107,5 @@ fn range_busy(fd: &Fd, offset: u64, len: u64) -> Result<bool, Errno> {
 // The pager converts byte-range locks in place, which LockFileEx cannot
 // do. Windows keeps the whole-image engine and its documented limits.
 const PAGED: bool = false
+const ROW_CAPACITY: usize = 32768
+const PAYLOAD_CAPACITY: usize = 16 * 1024 * 1024

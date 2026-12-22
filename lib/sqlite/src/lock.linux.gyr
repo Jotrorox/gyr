@@ -56,3 +56,5 @@ fn range_busy(fd: &Fd, offset: u64, len: u64) -> Result<bool, Errno> {
 
 // Databases are read and written page by page (pager.gyr).
 const PAGED: bool = true
+const ROW_CAPACITY: usize = 131072
+const PAYLOAD_CAPACITY: usize = 128 * 1024 * 1024

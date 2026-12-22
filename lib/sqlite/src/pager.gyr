@@ -46,6 +46,8 @@ struct Pager {
     change: u32, file_size: u64, version: u64,
     // Locking mode EXCLUSIVE: keep every lock once it is acquired.
     hold: bool,
+    // When this connection removed the log, the time of the file.
+    left: u64,
     // Counts the changes of uncommitted content.
     stamp: u64,
     sync: u8, checked: usize, scratch: usize, lists: usize, list_size: usize,

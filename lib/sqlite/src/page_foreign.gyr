@@ -201,7 +201,7 @@ fn orphaned(db: &mut Store, t: usize, fk: &ForeignKey, values: &Row, child_known
     child_rows(db, t, fk, &key, values, false)
 }
 
-fn suspect_child(c: &mut Connection, db: &mut Store, row: &Row, old: Option<&Row>) -> Result<(), Error> {
+fn suspect_child(c: &mut Connection, db: &mut Store, row: &Row, old: Option<&mapped Row>) -> Result<(), Error> {
     let t = row.table
     for j in 0..db.tables[t].references.len() {
         let fk = db.tables[t].references[j]
@@ -220,14 +220,14 @@ fn suspect_child(c: &mut Connection, db: &mut Store, row: &Row, old: Option<&Row
     Ok(())
 }
 
-fn suspect_parent(c: &mut Connection, db: &mut Store, old: &Row, fresh: Option<&Row>) -> Result<(), Error> {
+fn suspect_parent(c: &mut Connection, db: &mut Store, old: &Row, fresh: usize) -> Result<(), Error> {
     let name = data(db.tables[old.table].name)
     for t in 0..db.nt {
         for j in 0..db.tables[t].references.len() {
             let fk = db.tables[t].references[j]
             if !str.eq_ignore_case(data(fk.parent), name) { continue }
             let key = parent_key(db, &db.tables[old.table], &db.tables[t], &fk)?
-            if let Some(row) = fresh { if compare_parents(&key, old, row) == 0 { continue } }
+            if fresh != NO && compare_parents(&key, old, &db.rows[fresh]) == 0 { continue }
             let values = parent_values(&key, old)
             var partial = false
             for i in 0..key.count { if values.cells[i].kind == Kind.Null { partial = true } }
@@ -245,7 +245,7 @@ fn note_suspects(c: &mut Connection, db: &mut Store) -> Result<(), Error> {
     let bases = db.nbase
     for i in 0..bases {
         let at = locate_row(db, base[i].table, base[i].id)
-        suspect_parent(c, db, &base[i], if at == NO { None } else { Some(&db.rows[at]) })?
+        suspect_parent(c, db, &base[i], at)?
     }
     for r in 0..rows {
         let i = base_row(db, db.rows[r].table, db.rows[r].id)
@@ -275,13 +275,13 @@ fn check_suspects(c: &mut Connection) -> Result<(), Error> {
     if !c.foreign_keys { return Ok(()) }
     if c.suspects.count == 0 && !c.suspects.all { return Ok(()) }
     sync_schema(c)?
-    if c.suspects.all { return check_all_references(store(&mut c.current), NO, None) }
+    if c.suspects.all { return check_all_references(store(&mut c.current), NO, 0) }
     check_statement_suspects(c, 0, true)
 }
 
 // Visit every child row, for PRAGMA foreign_key_check and for a list of
 // suspects that overflowed.
-fn check_all_references(db: &mut Store, only: usize, report: Option<&mut Context>) -> Result<(), Error> {
+fn check_all_references(db: &mut Store, only: usize, report: usize) -> Result<(), Error> {
     var a = db.pager
     let p = pager_at(&mut a)
     for t in (0..db.nt).rev() {
@@ -305,7 +305,9 @@ fn check_all_references(db: &mut Store, only: usize, report: Option<&mut Context
                     missing = orphaned(db, t, &fk, &values, true)?
                 }
                 if !missing { continue }
-                if let Some(q) = report {
+                if report != 0 {
+                    var ptr = report
+                    let q = context(&mut ptr)
                     if q.nrow == MAX_ROWS { return Err(Error.TooLarge) }
                     let out = &mut q.rows[q.nrow]
                     out.cells[0] = db.tables[t].name

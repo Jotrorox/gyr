@@ -109,23 +109,23 @@ fn stream_join(db: &Store, q: &mut Context, p: &mut SelectPlan, pairs: &mut [Sql
     let n = p.scope.join.width
     var terms: [JoinTerm; >..] = []
     let complete = join_terms(db, q, p, &mut terms)?
-    let _ = reserve_bytes(&mut q.pool, q.pool.used % 2)?
-    let addr = reserve_bytes(&mut q.pool, n * MAX_ROWS * 2)?
-    let scratch = reserve_bytes(&mut q.pool, n * MAX_ROWS * 2)?
-    let out = host.view_mut_as<u16, Context>(q, addr, n * MAX_ROWS)
-    let row = host.view_mut_as<u16, Context>(q, scratch, n * MAX_ROWS)
+    let _ = reserve_bytes(&mut q.pool, (4 - q.pool.used % 4) % 4)?
+    let addr = reserve_bytes(&mut q.pool, n * MAX_ROWS * 4)?
+    let scratch = reserve_bytes(&mut q.pool, n * MAX_ROWS * 4)?
+    let out = host.view_mut_as<u32, Context>(q, addr, n * MAX_ROWS)
+    let row = host.view_mut_as<u32, Context>(q, scratch, n * MAX_ROWS)
     var scope = p.scope
     scope.join.tuples = scratch
     p.scope.join.tuples = addr
-    var ids: [u16; >..] = []
+    var ids: [u32; >..] = []
     var ranges: [SqlRange; MAX_JOIN_SOURCES] = [NO_RANGE; MAX_JOIN_SOURCES]
     var scan: [usize; >..<] = []
     for side in 0..n {
         scan_rows(db, &join_sources(&scope)[side], &mut scan)?
         let start = ids.len()
         for r in scan {
-            row[side * MAX_ROWS] = (r + 1) as u16
-            if matches_terms(db, q, &scope, &terms, side, 1 << side)? { ids.push((r + 1) as u16) }
+            row[side * MAX_ROWS] = (r + 1) as u32
+            if matches_terms(db, q, &scope, &terms, side, 1 << side)? { ids.push((r + 1) as u32) }
         }
         if ids.len() == start { return Ok(()) }
         ranges[side] = SqlRange { lo: start, hi: ids.len() }

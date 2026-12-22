@@ -143,6 +143,12 @@ fn load_snapshot(p: &mut Pager, ms: i32) -> Result<(), Error> {
     if head[18] == 2 {
         size_cache(p, page)?
         p.usable = page - head[20] as usize
+        if p.left != 0 {
+            // Tell changes by others from the own checkpoint.
+            if let Ok(st) = file.stamp(&p.path[0..p.len]) { if st.mtime != p.left { p.version += 1 } }
+            if let Some(st) = sidecar(&name)? { if st.size != 0 { p.version += 1 } }
+            p.left = 0
+        }
         open_log(p, ms)?
         if let Err(e) = begin_log_read(p, ms) { close_log(p); return Err(e) }
         return Ok(())

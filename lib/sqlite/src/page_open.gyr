@@ -4,6 +4,7 @@
 use hal.host
 use std.bytes
 use std.str
+use os.file
 use os.sys
 
 fn connection_pager(c: &mut Connection) -> &mut mapped Pager { pager_at(&mut c.pager) }
@@ -25,7 +26,24 @@ fn open_paged(c: &mut Connection) -> Result<bool, Error> {
         return Ok(false)
     }
     result?
+    validate_small(c)?
     Ok(true)
+}
+
+// Check a small file completely, as the image engine does, so that damage
+// shows at once. In a larger file it shows when a page is used.
+const VALIDATED: usize = 1024 * 1024
+
+fn validate_small(c: &mut Connection) -> Result<(), Error> {
+    let db = store(&mut c.current)
+    if db.page_count == 0 || db.page_count * db.page_size > VALIDATED { return Ok(()) }
+    var image: [u8; >..] = []
+    export_pages(c, &mut image)?
+    var ptr = new_store()?
+    let result = decode_file(store(&mut ptr), &image)
+    free_store(ptr)
+    if let Err(e) = result { if let Error.TooLarge = e { return Ok(()) }; return Err(e) }
+    Ok(())
 }
 
 // Replace the store by an empty one that keeps the name of the schema.
@@ -59,7 +77,12 @@ fn leave_paged(c: &mut Connection) -> Result<(), Error> {
     c.mtime = 0
     c.wal_time = 0
     c.wal_salt = 0
+    let empty = store(&mut c.current).page_count == 0
     blank_store(c)?
+    if empty {
+        // Keep the settings for a database that does not exist yet.
+        if let Ok(st) = file.stamp(&c.path[0..c.len]) { if st.size == 0 { c.mtime = st.mtime } }
+    }
     if let Err(e) = refresh_image(c) {
         c.pager = open_pager(&c.path[0..c.len], c.readonly)?
         c.stale = true
@@ -74,6 +97,8 @@ fn read_header(db: &mut Store, p: &mut Pager) -> Result<(), Error> {
     let head = page_data(p, 1)?
     if head[21] != 64 || head[22] != 32 || head[23] != 32 { return Err(malformed()) }
     if (head[18] != 1 && head[18] != 2) || head[18] != head[19] || bytes.get_u32be(head, 44) > 4 || bytes.get_u32be(head, 56) > 3 { return Err(unsupported_file()) }
+    // Never discard the data of an extension in the reserved bytes.
+    for i in p.usable..p.size { if head[i] != 0 { return Err(unsupported_file()) } }
     db.change = bytes.get_u32be(head, 24)
     db.page_size = p.size
     db.reserved_bytes = head[20]

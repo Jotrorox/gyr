@@ -141,7 +141,7 @@ fn run_paged_pragma(c: &mut Connection, q: &mut Context) -> Result<(), Error> {
     enter_read(c)?
     let db = store(&mut c.current)
     db.owner = host.addr_of<Connection>(c)
-    var result = Ok(())
+    var result: Result<(), Error> = Ok(())
     if is(q, 1, "foreign_key_check") { result = report_references(db, q) } else if is(q, 1, "integrity_check") || is(q, 1, "quick_check") { result = check_paged(db, q) } else if !is(q, 1, "incremental_vacuum") { result = pragma_read(c, db, q) }
     if result.is_ok() { result = own_results(q) }
     leave_read(c)
@@ -151,7 +151,7 @@ fn run_paged_pragma(c: &mut Connection, q: &mut Context) -> Result<(), Error> {
 fn report_references(db: &mut Store, q: &mut Context) -> Result<(), Error> {
     let target = find_table(db, word(q, 3))
     if q.ntok != 2 && target == NO { return Err(sql_error(1, "no such table")) }
-    check_all_references(db, if q.ntok == 2 { NO } else { target }, Some(q))
+    check_all_references(db, if q.ntok == 2 { NO } else { target }, host.addr_of<Context>(q))
 }
 
 fn checkpoint_setting(c: &mut Connection, q: &mut Context) -> Result<(), Error> {

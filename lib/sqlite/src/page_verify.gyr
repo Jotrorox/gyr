@@ -111,7 +111,7 @@ fn check_order(db: &mut Store, q: &mut Context, t: usize, i: usize, limit: usize
     var a = db.pager
     let p = pager_at(&mut a)
     let root = if i == 0 { db.roots[t][0] } else { index_root(db, t, i) }
-    let layout = key_layout(db, t, if i == 0 { &EMPTY_KEY } else { index_key(db, t, i) })
+    let layout = if i == 0 { key_layout(db, t, &EMPTY_KEY) } else { key_layout(db, t, index_key(db, t, i)) }
     let unique = i != 0 && unique_index(db, i)
     let fields = if i == 0 { layout.keyed } else { layout.count }
     let key = if i == 0 { layout.keyed } else { index_key(db, t, i).count }

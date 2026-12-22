@@ -1,6 +1,6 @@
 # SQLite for Gyr
 
-`lib/sqlite` is an experimental, pure Gyr database engine for small local
+`lib/sqlite` is an experimental, pure Gyr database engine for local
 datasets. The SQL parser, evaluator, B-trees, record codec, transactions
 and write-ahead log are implemented in Gyr. Applications use Gyr's host
 OS services and need no SQLite library, server or command-line program.
@@ -27,7 +27,7 @@ thread. For slow operations, use a worker with its own connection.
 | Area | Implemented | Selected gaps |
 |---|---|---|
 | Schema | Rowid and `WITHOUT ROWID` tables, `STRICT`, `AUTOINCREMENT`, composite primary and unique keys, virtual and stored generated columns, partial and expression indexes, views, `CREATE TABLE AS`, `ALTER TABLE` add, drop and rename | Some schema migrations |
-| Databases | `ATTACH`, `DETACH`, temporary tables, views and triggers, cross-schema joins and writes, multi-file rollback journals, file URIs, shared cache, snapshots and incremental backups | Custom VFS, fine-grained locking and streaming storage |
+| Databases | Paged storage on Linux and macOS, `ATTACH`, `DETACH`, temporary tables, views and triggers, cross-schema joins and writes, multi-file rollback journals, file URIs, shared cache, snapshots and incremental backups | Custom VFS, paged storage on Windows |
 | Virtual tables | Spatial indexes, FTS5 with Unicode61, ASCII, Porter and trigram tokenizers, application-defined scans, writable snapshots and transaction callbacks | Custom query planning, advanced FTS5 configurations and geometry callbacks |
 | Writes | `INSERT` from values or a query, `UPDATE` with optional `FROM`, tuple assignments, `DELETE`, `RETURNING`, conflict actions, multi-clause UPSERT, recursive `BEFORE` and `AFTER` row triggers, `INSTEAD OF` triggers on views | Some combinations of correlated subqueries, triggers and conflict actions |
 | Constraints | Defaults, multiple `CHECK` constraints, `NOT NULL`, uniqueness, schema conflict policies, deferred and composite foreign keys with update and delete actions | Some combinations of triggers and conflict policies, enforcement on databases with existing violations |
@@ -107,13 +107,16 @@ during preparation or execution.
   and can include the `SQLITE_` prefix or an exact value. The optional
   `unknown()` function returns NULL. `sqlite_log()` returns NULL with
   no output because the engine has no application error logger.
-- The integrity PRAGMAs check the decoded snapshot. Corrupt pages, index
-  entries or overflow chains can fail the open or refresh itself.
-- `PRAGMA cache_size` stores a suggestion for each schema. Connections
-  using the same shared cache see the same setting.
+- The integrity PRAGMAs check the current snapshot. The paged engine
+  validates files up to 1 MiB at open and checks larger files as it reads
+  them. Use `PRAGMA integrity_check` to check the whole database.
+- On paged files, `PRAGMA cache_size` sets the target size in pages
+  (positive) or KiB (negative), clamped to 64 through 1,048,576 pages.
+  Zero restores the 8 MiB target. The image engine treats it as a
+  suggestion. Connections using the same shared cache see the same setting.
   `PRAGMA default_cache_size` also updates the persistent suggestion in
   the file header. A rollback restores the header while the local setting
-  persists. Both are advisory. Materialized tables still use the limits below.
+  persists. Materialized tables still use the limits below.
 
 ## Filenames and snapshots
 
@@ -155,7 +158,7 @@ sqlite.close(snapshot)?
 
 `serialize` replaces the buffer with a standalone image, including changes
 visible inside the current transaction. An unused database yields an empty
-buffer. Gyr rebuilds pages and folds the visible WAL into the image.
+buffer. Gyr folds the visible WAL into the image.
 `deserialize` copies the data into a private in-memory database. Supply a
 complete image because the decoder has no sidecar files to consult.
 
@@ -165,8 +168,10 @@ idle, with no prepared statements or transaction. Finish any writes on the
 source first. A WAL destination must have the same page size as the source.
 Both schema arguments default to `"main"`. Pass `source_schema` and
 `destination_schema` to copy an attachment, or `schema` to serialize one.
-The temporary schema and connection-local modules are excluded. The whole
-copy must fit in memory. See the [backup tests](attach/tests/backup.gyr).
+The temporary schema and connection-local modules are excluded. Between
+two paged databases, Gyr stages pages in a temporary file beside the
+destination. Other combinations require a complete image in memory.
+See the [backup tests](attach/tests/backup.gyr).
 
 For a cancellable backup, call `backup_init` with the same arguments.
 Pass the returned owner to `backup_step(&mut job, pages)`. A positive
@@ -175,8 +180,7 @@ count copies the remainder. `Ok(true)` means the replacement has committed.
 Use `backup_pagecount(&job)` and `backup_remaining(&job)` to check progress.
 Between steps, a changed source image restarts the transfer. Always consume
 the owner with `backup_finish(job)`, including after errors. Finishing
-early discards the partial copy. The first step encodes the whole source
-and the final step validates and publishes the whole destination.
+early discards the partial copy. The final step publishes the destination.
 
 ## Attached databases
 
@@ -330,8 +334,8 @@ infallible finish callback receives `ModuleOutcome.Commit` or
 `ModuleOutcome.Rollback` after the database outcome is known. Stage any
 external writes until this notification. A crash can still separate the
 database commit from the external action. The scope owns transaction
-control, permits nested savepoints and journals up to 32,768 events and
-16 MiB of payloads. See the [transaction tests](virtual/tests/module_transaction.gyr).
+control and permits nested savepoints. The event journal uses the row
+and payload limits below. See the [transaction tests](virtual/tests/module_transaction.gyr).
 
 For live data, use `declare_module` and supply the scan callback to
 `step_with_modules` when consuming the prepared statement. Read the
@@ -353,11 +357,28 @@ full filter, ordering and limit. See the [scan examples](virtual/tests/module_pl
 
 ## Resource limits
 
-The engine materializes tables, intermediate results and result rows.
-It scans tables and rebuilds indexes on write. Each database image and
-each prepared statement reserves a separate memory mapping. Writes clone
-the current image, and savepoints can keep previous images alive. Batch
-related writes in a transaction to avoid rewriting the file for every row.
+On Linux and macOS, ordinary files use a [page cache](src/pager.gyr).
+Reads fetch B-tree pages on demand. A write updates the affected pages
+of a table and its indexes. Dirty pages evicted from the cache and large
+savepoint logs spill to temporary files beside the database. Batch related
+writes in a transaction to amortize the cost of syncing the journal.
+
+Single-table scans can use a rowid, primary key or secondary index.
+Simple aggregates can process more rows than fit in a result. For a large
+message stream, index `(stream, id)` and read successive batches with
+`WHERE stream=? AND id>? ORDER BY id LIMIT 100`. A sort without a matching
+index may need every matching row before applying the limit. Joins, some
+subqueries, and writes with triggers or `UPDATE FROM` can materialize whole
+tables. These operations can return `Error.TooLarge` even on a paged file.
+
+Windows, in-memory databases, immutable files, shared caches, auto-vacuum
+files and databases with virtual tables use the image engine. Attaching
+databases, creating temporary or virtual tables and registering modules
+can also switch a connection to this engine. Switching requires the
+database to fit in memory and can fail in an active transaction. Image
+writes clone the current store and rebuild its trees. Connections and
+statements reserve separate memory mappings. On Linux and macOS these
+reservations consume physical memory as pages are touched.
 
 | Resource | Current limit |
 |---|---|
@@ -366,10 +387,10 @@ related writes in a transaction to avoid rewriting the file for every row.
 | Declared columns plus computed index terms per table | 64 combined |
 | Foreign-key fields per table, checks per table, UPSERT clauses per statement | 64 each |
 | Explicit indexes and sources per join | 64 each |
-| Stored rows across tables, including temporary CTE rows | 32,768 |
-| Result rows and intermediate join pairs | 32,768 each |
-| Payload storage | 16 MiB per database image and per statement, including temporary values |
-| Main database file | 128 MiB, subject to the in-memory limits |
+| Materialized rows, result rows and intermediate join pairs | 131,072 each on Linux and macOS, 32,768 each on Windows |
+| Payload storage per store and per statement, including temporary values | 128 MiB on Linux and macOS, 16 MiB on Windows |
+| Paged file | 16,777,216 pages (64 GiB at 4 KiB per page), subject to free space |
+| Image file and serialized snapshot | 128 MiB, subject to the in-memory limits |
 | SQL tokens and parameter slots | 65,536 tokens and 32,766 slots per statement |
 | Grouping, partitioning and sorting | 16 terms each |
 | Compound query terms | 500 |
@@ -393,7 +414,7 @@ to a power of two from 512 to 65,536 before the first write or before
 reserved page trailers. Nonzero trailer data and unsupported schemas can
 prevent opening a file.
 
-- Gyr serializes writers with an advisory lock on `PATH-gyr-lock`.
+- The image engine serializes writers with an advisory lock on `PATH-gyr-lock`.
   Use one canonical filename on a local filesystem. Avoid hard links.
   Linux, macOS and Windows use SQLite's rollback-mode lock bytes. Windows
   locks the shared range for reads and the full lock range at publication.
@@ -403,26 +424,28 @@ prevent opening a file.
   and removes the journal to commit. A writable open can restore validated
   single-database journal segments, including cache spills. A read-only
   open refuses recovery. Existing files retain their inode when switching
-  journal modes. Initial creation uses an atomic replacement.
-- In `wal` mode without a live shared index, Gyr publishes a complete
+  journal modes. The image engine creates files by atomic replacement.
+- In `wal` mode the paged engine appends changed pages to the log.
+  Without a live shared index, the image engine publishes a complete
   checksummed `-wal` generation under an exclusive database lock. Readers
   apply the last valid commit and ignore incomplete trailing frames.
   Checkpointing syncs the main file before removing the WAL.
 - Linux, macOS and Windows can join a native connection's little-endian
   [SQLite WAL-index](https://sqlite.org/walformat.html) (version 3007000).
-  Gyr takes read locks while copying the committed prefix. A writer holds
-  the WAL write lock, appends the image, syncs the log and updates both
+  Gyr takes read locks on the committed snapshot. A writer holds
+  the WAL write lock, appends frames and updates both
   index headers. A writable connection can retire an abandoned index
   under the exclusive dead-man switch lock. Read-only opens refuse stale
   mappings. Windows uses byte-range locks and shared file mappings.
-- Shared checkpoints require all reader slots and can report busy.
+- A paged checkpoint can backfill up to the oldest active snapshot.
+  A shared image checkpoint requires all reader slots and can report busy.
   `PASSIVE`, `FULL` and `RESTART` backfill the main file and leave the
   shared log in place. `TRUNCATE` resets it. `NOOP` reports the number of
   committed and backfilled frames without requesting a checkpoint.
 - `PRAGMA wal_autocheckpoint` defaults to 1,000 frames per connection and
   applies to attached files as well. Set it to zero to disable automatic
   checkpointing. At or above the threshold, Gyr tries a nonblocking
-  checkpoint after a WAL commit. Private WAL generations contain the whole
+  checkpoint after a WAL commit. Private image WAL generations contain the whole
   image, so they reach this threshold based on the image size. Shared
   generations accumulate frames. A busy reader can defer the checkpoint.
 - Before moving or copying a WAL database, stop other users, call
@@ -432,8 +455,7 @@ prevent opening a file.
   manually.
 - To export a compact snapshot, run `VACUUM INTO ?` with a bound path to a
   new or empty regular file. Check for success before using the output.
-  The source stays unchanged. Ordinary writes rebuild the trees and reuse
-  free space. In `NONE` and `INCREMENTAL` modes the writer keeps unused
+  The source stays unchanged. In `NONE` and `INCREMENTAL` modes the writer keeps unused
   pages on a freelist. Page placement and counts can differ from SQLite.
 - In `INCREMENTAL` mode, `PRAGMA incremental_vacuum(N)` removes up to
   `N` free pages plus any pointer-map pages they no longer need. Omit
@@ -620,8 +642,12 @@ and writers, multi-block indexes, checkpoint contention, truncation and
 restart on Linux, macOS and Windows. A [Windows peer test](../../test/sqlite/winwal.gyr)
 also runs without the CLI.
 
-All 281 package tests passed on macOS ARM64 with the release and debug
-compilers and on Windows 11 ARM64 running the x86-64 build.
+The [interchange tests](../../test/sqlite/run.sh) also edit and reopen a
+150,000-row indexed stream with over 128 MiB of payloads on Linux and
+macOS. Run `sh bench/sqlite/run.sh build/gyr 1000 100000` there to compare
+the release build against the system SQLite library. The benchmark
+requires a C compiler and SQLite headers and runs in a temporary directory.
+
 A separate interoperability test with the system SQLite 3.53.4 library held a
 native read snapshot while Gyr committed a 2.2 MB blob, checked that the
 reader kept its snapshot, then backfilled 4,336 frames and verified the
@@ -638,7 +664,9 @@ with the local SQLite CLI using each record's sorting rules. It executes
 SQL from those files, so only use trusted copies.
 
 On Linux and macOS, the [durability tests](../../test/sqlite/durability.sh)
-instrument a temporary copy of the package. They exit processes at commit
+instrument a temporary copy of the package. They interrupt the paged
+engine during journal publication, page writes, WAL commit and checkpoint
+backfill. For the image engine, they exit processes at commit
 and checkpoint boundaries, interrupt partial writes and inject write errors.
 Gyr and, when installed, SQLite independently recover interrupted
 transactions. Cases include failures between updates to attached databases
@@ -657,8 +685,6 @@ all eight page sizes with
 SQLITE_POWER_TRIALS=512 SQLITE_EXTENDED=1 ./test/run.sh sqlite
 ```
 
-With the SQLite CLI enabled on macOS, all 11,120 interrupted write and
-recovery cases passed across four runs split by page size. These simulations
-cannot establish physical power-loss behavior or full conformance.
+These simulations cannot establish physical power-loss behavior or full conformance.
 They cover a subset of
 the scenarios described in [SQLite’s test suite](https://sqlite.org/testing.html).

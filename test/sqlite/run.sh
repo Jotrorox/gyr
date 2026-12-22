@@ -35,6 +35,15 @@ if ln -s state.db alias.db 2>/dev/null && [ -L alias.db ]; then
         cmp before.db state.db
         rm "$sidecar"
     done
+    # A new empty file also needs the sidecar check before its first write.
+    : >empty.db
+    ln -s empty.db-shm empty.db-shm
+    if "$app" empty.db unintended 99 >/dev/null 2>&1; then
+        echo "ignored inaccessible empty.db-shm" >&2
+        exit 1
+    fi
+    test ! -s empty.db
+    rm empty.db-shm
     "$app" alias.db "jo's.gyr" 24 >/dev/null
     test -L alias.db
 fi
@@ -183,8 +192,8 @@ case $(uname -s) in
     Darwin|Linux)
         sh "$root/test/sqlite/durability.sh" "$gyr" "$root"
         if command -v sqlite3 >/dev/null 2>&1; then
-            # Fill the materialized row array, let native SQLite index
-            # the file, and check both the final slot and overflow rejection.
+            # Fill a table to the former row limit, let SQLite index it,
+            # and cross the limit with a Gyr insert.
             echo "checking 32768-row indexed database interchange"
             setup="CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT);
                 WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<8192)
@@ -200,13 +209,43 @@ case $(uname -s) in
             diff -u expected observed
             "$driver" batch.db "INSERT INTO t(v) VALUES(NULL)" "PRAGMA integrity_check" >observed
             test "$(cat observed)" = ok
-            cp batch.db before-batch.db
-            if "$driver" batch.db "INSERT INTO t(v) VALUES('full')" 'SELECT 1' >/dev/null 2>&1; then
-                echo "accepted more than the supported row count" >&2
-                exit 1
-            fi
-            cmp before-batch.db batch.db
+            "$driver" batch.db "INSERT INTO t(v) VALUES('full')" "$report" >observed
+            printf '32769|536920065|full\n' >expected
+            diff -u expected observed
             sqlite3 -batch -bail batch.db "PRAGMA integrity_check; $report" >observed
+            printf 'ok\n32769|536920065|full\n' >expected
+            diff -u expected observed
+
+            # A stream larger than both the page cache and the payload
+            # pool. Reopen after edits and verify the index in both engines.
+            echo "checking 150000 messages with over 128 MiB of payloads"
+            sqlite3 -batch -bail messages.db <<'SQL'
+PRAGMA auto_vacuum=NONE;
+CREATE TABLE messages(id INTEGER PRIMARY KEY, stream TEXT NOT NULL, payload BLOB);
+CREATE INDEX by_stream ON messages(stream,id);
+WITH RECURSIVE seq(k) AS (VALUES(1) UNION ALL SELECT k+1 FROM seq WHERE k<150000)
+INSERT INTO messages SELECT k, CASE WHEN k%2=0 THEN 'a' ELSE 'b' END, zeroblob(920) FROM seq;
+SQL
+            # Dirty more pages than the cache can retain, then make the
+            # savepoint undo log spill too. Only the first update survives.
+            "$driver" messages.db "PRAGMA cache_size=64; BEGIN;
+                UPDATE messages SET payload=zeroblob(921) WHERE id<=4096;
+                SAVEPOINT early;
+                UPDATE messages SET payload=zeroblob(950) WHERE id<=4096;
+                ROLLBACK TO early; RELEASE early;
+                INSERT INTO messages VALUES(150001,'a',X'BABE');
+                UPDATE messages SET payload=X'ABCD' WHERE id=65536;
+                DELETE FROM messages WHERE id=150000;
+                COMMIT" "SELECT count(*) FROM messages" >observed
+            test "$(cat observed)" = 150000
+            report="SELECT id,length(payload) FROM messages WHERE stream='a' ORDER BY id DESC LIMIT 2"
+            "$driver" messages.db "SELECT 1" "$report" >observed
+            printf '150001|2\n149998|920\n' >expected
+            diff -u expected observed
+            sqlite3 -batch -bail messages.db "PRAGMA integrity_check; $report;
+                SELECT count(*) FROM messages WHERE id<=4096 AND length(payload)=921;
+                SELECT id,hex(payload) FROM messages WHERE id IN (65536,150000,150001) ORDER BY id" >observed
+            printf 'ok\n150001|2\n149998|920\n4096\n65536|ABCD\n150001|BABE\n' >expected
             diff -u expected observed
             sh "$root/test/sqlite/fts.sh" "$driver"
             sh "$root/test/sqlite/functions.sh" "$driver"

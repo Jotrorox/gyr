@@ -23,6 +23,11 @@ use os.env
 use os.sys
 use std.str
 
+fn page_faults() -> bool {
+    var name: [u8; 64] = [0; 64]
+    return env.get("PAGE_FAULTS", &mut name).is_some()
+}
+
 fn interrupt_at(point: &[u8]) {
     var name: [u8; 64] = [0; 64]
     if let Some(n) = env.get("INTERRUPT_AT", &mut name) {
@@ -88,6 +93,18 @@ fn fail_sync() -> bool {
     env.get("FAIL_SYNC", &mut value).is_some()
 }
 GYR
+# Select the implementation whose writes are instrumented. The ordinary
+# interop binary always uses the default engine for independent recovery.
+sed 's/if !PAGED ||/if !page_faults() || !PAGED ||/' "$root/lib/sqlite/src/page_open.gyr" >faults/src/page_open.gyr
+awk '
+/save_originals\(p, &name\)\?/ { print; print "    interrupt_at(\"pages-journal\")"; next }
+/raw_write\(p.main, d,/ { print; print "        interrupt_at(\"pages-first\")"; next }
+/Unlink is the commit point/ { print "    interrupt_at(\"pages-synced\")" }
+/p.file_size = p.pages/ { print "    interrupt_at(\"pages-committed\")" }
+/if let Err\(e\) = write_frames/ { print "    interrupt_at(\"pages-before-wal\")" }
+/if let Err\(e\) = publish_header/ { print "    interrupt_at(\"pages-wal-synced\")" }
+/raw_write\(p.main, page,/ { print; print "        interrupt_at(\"pages-backfill\")"; next }
+{print}' "$root/lib/sqlite/src/pager_commit.gyr" >faults/src/pager_commit.gyr
 awk '
 /^fn write_main\(/ { print; print "    interrupt_write(fd, image)?"; next }
 /if sys.ftruncate\(fd,/ {
@@ -241,6 +258,15 @@ for size in $sizes; do
     report=$saved_report
     cp log.base checkpoint.base
     ./interop checkpoint.base "$edit" "$report" >/dev/null
+    export PAGE_FAULTS=1
+    for point in pages-journal pages-first pages-synced; do
+        crash_case rollback "$point" 0 "$old"
+    done
+    crash_case rollback pages-committed 0 "$new"
+    crash_case log pages-before-wal 0 "$old"
+    crash_case log pages-wal-synced 0 "$new"
+    crash_case checkpoint pages-backfill 0 "$new"
+    unset PAGE_FAULTS
     cp rollback.base backup.base
     for point in journal-published journal-synced main-written main-synced; do
         crash_case rollback "$point" 0 "$old"

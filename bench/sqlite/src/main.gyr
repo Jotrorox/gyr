@@ -1,0 +1,122 @@
+// The cost of one statement at a given table size, as wall and CPU
+// nanoseconds. ref.c runs the same statements with the system's SQLite;
+// run.sh compares the two.
+//   sqlite_bench DB ROWS OPS [PHASE]
+use os.clock
+use os.env
+use os.sys
+use sqlite
+use sqlite.{Database, Statement, Value}
+use std.fmt
+use std.str
+
+fn next(seed: &mut u64, n: u64) -> i64 {
+    seed = seed *% 6364136223846793005 +% 1442695040888963407
+    ((seed >> 33) % n) as i64
+}
+
+fn label(id: i64, out: &mut [u8; >..<]) {
+    out.clear()
+    out.extend("name-")
+    str.push_u64(out, id as u64 *% 2654435761 % 4294967296)
+    out.push(b'-')
+    str.push_u64(out, id as u64)
+}
+
+fn run(s: &mut Statement) -> usize {
+    var n: usize = 0
+    while sqlite.step(s).unwrap() { n += 1 }
+    sqlite.reset(s).unwrap()
+    n
+}
+
+fn load(db: &mut Database, rows: i64) {
+    var have: i64 = 0
+    var q = sqlite.query(db, "SELECT count(*) FROM entries").unwrap()
+    if sqlite.step(&mut q).unwrap() { have = sqlite.integer(&q, 0).unwrap() }
+    sqlite.finalize(q).unwrap()
+    var s = sqlite.prepare(db, "INSERT INTO entries VALUES(?,?,?)").unwrap()
+    var name: [u8; >..<] = []
+    let start = begin()
+    var id = have
+    while id < rows {
+        sqlite.exec(db, "BEGIN IMMEDIATE").unwrap()
+        for _i in 0..1000 {
+            if id == rows { break }
+            id += 1
+            label(id, &mut name)
+            sqlite.bind_all(&mut s, &[Value.Integer(id), Value.Text(&name), Value.ZeroBlob(100)]).unwrap()
+            let _ = run(&mut s)
+        }
+        sqlite.exec(db, "COMMIT").unwrap()
+    }
+    sqlite.finalize(s).unwrap()
+    if rows > have { report("load", start, (rows - have) as usize) }
+}
+
+struct Start { wall: u64, cpu: u64 }
+
+fn begin() -> Start { Start { wall: clock.monotonic_ns(), cpu: sys.cpu_time_us() } }
+
+fn report(what: &[u8], start: Start, ops: usize) {
+    let wall = clock.monotonic_ns() - start.wall
+    let cpu = (sys.cpu_time_us() - start.cpu) * 1000
+    fmt.println("{} {} {}", what, wall / ops as u64, cpu / ops as u64)
+}
+
+fn measure(db: &mut Database, what: &[u8], sql: &[u8], rows: i64, ops: usize, mode: u8, only: &[u8]) {
+    if only.len() > 0 && !str.eq(only, what) { return }
+    var s = sqlite.prepare(db, sql).unwrap()
+    var seed: u64 = 42
+    var name: [u8; >..<] = []
+    let start = begin()
+    for i in 0..ops {
+        let id = next(&mut seed, rows as u64) + 1
+        match mode {
+            0 => sqlite.bind_all(&mut s, &[Value.Integer(id)]).unwrap(),
+            1 => {
+                label(id, &mut name)
+                sqlite.bind_all(&mut s, &[Value.Text(&name)]).unwrap()
+            }
+            _ => {
+                let fresh = rows + i as i64 + 1
+                label(fresh, &mut name)
+                sqlite.bind_all(&mut s, &[Value.Integer(fresh), Value.Text(&name), Value.ZeroBlob(100)]).unwrap()
+            }
+        }
+        let _ = run(&mut s)
+    }
+    report(what, start, ops)
+    sqlite.finalize(s).unwrap()
+}
+
+fn bench(path: &[u8], rows: i64, ops: usize, only: &[u8]) {
+    var db = sqlite.open(path).unwrap()
+    sqlite.exec(&mut db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, value BLOB NOT NULL) STRICT").unwrap()
+    load(&mut db, rows)
+    measure(&mut db, "select_rowid", "SELECT value FROM entries WHERE id=?", rows, ops, 0, only)
+    measure(&mut db, "select_unique", "SELECT id FROM entries WHERE name=?", rows, ops, 1, only)
+    measure(&mut db, "range_50", "SELECT id, value FROM entries WHERE id>=? ORDER BY id LIMIT 50", rows, ops, 0, only)
+    measure(&mut db, "update", "UPDATE entries SET value=zeroblob(101) WHERE id=?", rows, ops, 0, only)
+    measure(&mut db, "insert", "INSERT INTO entries VALUES(?,?,?)", rows, ops, 2, only)
+    measure(&mut db, "upsert", "INSERT INTO entries VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value", rows, ops, 2, only)
+    measure(&mut db, "delete", "DELETE FROM entries WHERE id=? AND name=? AND length(value)=length(?)", rows, ops, 2, only)
+    sqlite.exec(&mut db, "PRAGMA synchronous=FULL").unwrap()
+    measure(&mut db, "insert_full", "INSERT INTO entries VALUES(?,?,?)", rows, ops / 4 + 1, 2, only)
+    measure(&mut db, "delete_full", "DELETE FROM entries WHERE id=? AND name=? AND length(value)=length(?)", rows, ops / 4 + 1, 2, only)
+    sqlite.close(db).unwrap()
+}
+
+fn main() -> u8 {
+    var args: [[u8; ..1024]; 4] = [[]; 4]
+    for i in 0..4 {
+        var buf: [u8; >..] = []
+        if env.arg_to(i + 1, &mut buf).is_none() { if i < 3 { return 2 } else { break } }
+        args[i].extend(&buf)
+    }
+    let rows = str.parse_u32(&args[1]).unwrap_or(0)
+    let ops = str.parse_u32(&args[2]).unwrap_or(0)
+    if rows == 0 || ops == 0 { return 2 }
+    bench(&args[0], rows as i64, ops as usize, &args[3])
+    0
+}

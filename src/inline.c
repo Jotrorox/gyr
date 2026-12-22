@@ -792,6 +792,17 @@ static void renumber_points(struct ir_func *f)
 				f->blocks[b].ins[i].k = k++;
 }
 
+/* Would f, of start instructions before it took any, be past a limit with
+ * g's body in it? A microcontroller's register allocator refuses a function
+ * past its *_MAX_LIVE_BITS, so there a call stays one well before that. */
+static int too_large(const struct ir_func *f, const struct ir_func *g, uint32_t start)
+{
+	uint64_t nr = (uint64_t)f->nregs + g->nregs, nb = (uint64_t)f->nblocks + g->nblocks + 1;
+	return nr > IR_MAX_REGS || nb > IR_MAX_BLOCKS ||
+	       insn_count(f) + insn_count(g) > start + OPT_INLINE_MAX_INSNS ||
+	       (TARGET_USIZE_BITS < 64 && nr * nb > OPT_INLINE_MAX_LIVE_BITS);
+}
+
 /* Inlines every call in f whose callee qualifies, until none is left. */
 static void inline_into(struct inl *S, struct ir_func *f)
 {
@@ -805,9 +816,7 @@ static void inline_into(struct inl *S, struct ir_func *f)
 				    !exact_types(S, f, in))
 					continue;
 				const struct ir_func *g = in->callee;
-				if ((uint64_t)f->nregs + g->nregs > IR_MAX_REGS ||
-				    (uint64_t)f->nblocks + g->nblocks + 1 > IR_MAX_BLOCKS ||
-				    insn_count(f) + insn_count(g) > start + OPT_INLINE_MAX_INSNS)
+				if (too_large(f, g, start))
 					continue;
 				inline_call(S, f, b, i);
 				found = 1;
@@ -822,9 +831,7 @@ static void inline_into(struct inl *S, struct ir_func *f)
 				    !awaited_call(f, b, i, &take))
 					continue;
 				const struct ir_func *g = in->callee;
-				if ((uint64_t)f->nregs + g->nregs > IR_MAX_REGS ||
-				    (uint64_t)f->nblocks + g->nblocks > IR_MAX_BLOCKS ||
-				    insn_count(f) + insn_count(g) > start + OPT_INLINE_MAX_INSNS)
+				if (too_large(f, g, start))
 					continue;
 				flatten_call(S, f, b, i, (int)take);
 				found = 1;

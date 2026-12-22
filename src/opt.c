@@ -2515,8 +2515,13 @@ struct rf {
 				* kept (a host): opt_len_kill ends them */
 	struct opt_roots roots;
 	uint32_t *lidx;        /* slice register -> the tracked index of its length, or IR_NONE */
-	uint32_t nt;
-	struct iv *in;         /* nblocks * nt */
+	uint32_t nt;           /* tracked indices in all */
+	uint32_t ng;           /* the first ng of them have a state at each block's entry: the
+				* rest are read only in the block that writes them, or are past
+				* OPT_RANGE_MAX_CELLS, and are unknown when a block begins */
+	uint32_t *men, nmen;   /* the current block's tracked indices from ng on */
+	uint32_t *stamp, turn; /* tracked index -> the turn it was put in men */
+	struct iv *in;         /* nblocks * ng */
 	uint8_t *reached, *head, *pending;
 	uint32_t *pre, *post;  /* a depth-first walk's order: an edge to an ancestor is a back edge */
 	uint32_t *hidx;        /* loop head -> its forward state's index */
@@ -2610,7 +2615,8 @@ static void set_reg(const struct rf *R, struct iv *S, uint32_t r, struct iv v)
 		S[t] = v;
 	}
 	if (R->slice[r]) {
-		for (uint32_t k = 0; k < R->nt; k++) {
+		for (uint32_t j = 0; j < R->ng + R->nmen; j++) {
+			uint32_t k = j < R->ng ? j : R->men[j - R->ng];
 			if (S[k].lenof == r)
 				S[k].lenof = IR_NONE;
 			if (S[k].ltlen == r)
@@ -2847,7 +2853,8 @@ static int after_check(const struct rf *R, struct iv *S, const struct ir_insn *i
  * the lengths of those that may be what it changes end. */
 static void len_kill(const struct rf *R, struct iv *S, const struct ir_insn *in)
 {
-	for (uint32_t k = 0; k < R->nt; k++) {
+	for (uint32_t q = 0; q < R->ng + R->nmen; q++) {
+		uint32_t k = q < R->ng ? q : R->men[q - R->ng];
 		if (S[k].lenof != IR_NONE && R->cap[S[k].lenof] && opt_len_kill(&R->roots, in, S[k].lenof))
 			S[k].lenof = IR_NONE;
 		if (S[k].ltlen != IR_NONE && R->cap[S[k].ltlen] && opt_len_kill(&R->roots, in, S[k].ltlen))
@@ -2944,6 +2951,47 @@ static int step(const struct rf *R, struct iv *S, const struct ir_block *bb, uin
 	return 1;
 }
 
+/* Puts tracked index t in the current block's list, unknown in S. */
+static void mention(struct rf *R, struct iv *S, uint32_t t)
+{
+	if (t == IR_NONE || t < R->ng || R->stamp[t] == R->turn)
+		return;
+	R->stamp[t] = R->turn;
+	R->men[R->nmen++] = t;
+	S[t] = iv_full(R->ty[t]);
+}
+
+/* S at the entry of block b: what its predecessors left in the first ng
+ * indices, and nothing known of the others b names. No other entry of S
+ * is read while b is the current block. */
+static void enter_block(struct rf *R, struct iv *S, uint32_t b)
+{
+	const struct ir_block *bb = &R->f->blocks[b];
+	memcpy(S, R->in + (size_t)b * R->ng, R->ng * sizeof *S);
+	R->nmen = 0;
+	R->turn++;
+	if (R->ng == R->nt)
+		return;
+	for (uint32_t i = 0; i < bb->n; i++) {
+		const struct ir_insn *in = &bb->ins[i];
+		for (uint32_t k = 0; k <= in->n; k++) {
+			uint32_t r = k == in->n ? in->dst : in->a[k].kind == IRO_REG ? in->a[k].reg : IR_NONE;
+			if (r < R->f->nregs) {
+				mention(R, S, R->idx[r]);
+				mention(R, S, R->lidx[r]);
+			}
+		}
+	}
+}
+
+/* Copies the entries of S that may be read in the current block to E. */
+static void copy_state(const struct rf *R, struct iv *E, const struct iv *S)
+{
+	memcpy(E, S, R->ng * sizeof *E);
+	for (uint32_t k = 0; k < R->nmen; k++)
+		E[R->men[k]] = S[R->men[k]];
+}
+
 static int negate(int op)
 {
 	switch (op) {
@@ -3022,27 +3070,27 @@ static int refine(const struct rf *R, struct iv *S, int op, const struct ir_insn
  * inner loop. 1 if the state moved. */
 static int join(struct rf *R, uint32_t b, uint32_t s, const struct iv *S)
 {
-	struct iv *D = R->in + (size_t)s * R->nt;
+	struct iv *D = R->in + (size_t)s * R->ng;
 	int back = R->head[s] && R->pre[s] <= R->pre[b] && R->post[s] >= R->post[b];
-	struct iv *F = R->head[s] ? R->fwd + (size_t)R->hidx[s] * R->nt : NULL;
+	struct iv *F = R->head[s] ? R->fwd + (size_t)R->hidx[s] * R->ng : NULL;
 	if (F && !back) {   /* the forward edges' join, never widened */
 		if (!R->freached[s]) {
-			memcpy(F, S, R->nt * sizeof *F);
+			memcpy(F, S, R->ng * sizeof *F);
 			R->freached[s] = 1;
 		} else {
-			for (uint32_t t = 0; t < R->nt; t++) {
+			for (uint32_t t = 0; t < R->ng; t++) {
 				F[t].lo = min64(F[t].lo, S[t].lo);
 				F[t].hi = max64(F[t].hi, S[t].hi);
 			}
 		}
 	}
 	if (!R->reached[s]) {
-		memcpy(D, S, R->nt * sizeof *D);
+		memcpy(D, S, R->ng * sizeof *D);
 		R->reached[s] = 1;
 		return 1;
 	}
 	int moved = 0;
-	for (uint32_t t = 0; t < R->nt; t++) {
+	for (uint32_t t = 0; t < R->ng; t++) {
 		struct iv o = D[t], v = S[t], nv = o;
 		nv.lo = min64(o.lo, v.lo);
 		nv.hi = max64(o.hi, v.hi);
@@ -3271,7 +3319,7 @@ static int exact_value(const struct rf *R, const struct iv *S, const struct ir_b
  * the block, c >= 0 (c >= 1), a not written since, and that add exact in
  * the state before it (it cannot wrap): b = a + c, so the check passes
  * (`&s[i..i + 8]`'s start against its end). */
-static int sum_proven(const struct rf *R, uint32_t b, const struct ir_block *bb, uint32_t i)
+static int sum_proven(struct rf *R, uint32_t b, const struct ir_block *bb, uint32_t i)
 {
 	const struct ir_insn *in = &bb->ins[i];
 	if (TARGET_USIZE_BITS < 64 || (in->op != IR_CHECK_LE && in->op != IR_CHECK_LT) || in->n != 2 ||
@@ -3294,7 +3342,7 @@ static int sum_proven(const struct rf *R, uint32_t b, const struct ir_block *bb,
 	uint32_t nt = R->nt ? R->nt : 1;
 	arena a = {0};
 	struct iv *S = arena_alloc(&a, nt * sizeof *S);
-	memcpy(S, R->in + (size_t)b * nt, R->nt * sizeof *S);
+	enter_block(R, S, b);   /* the same block: men stays what it is */
 	int live = 1;
 	for (uint32_t q = 0; q < j && live; q++)
 		live = step(R, S, bb, q);
@@ -3303,8 +3351,34 @@ static int sum_proven(const struct rf *R, uint32_t b, const struct ir_block *bb,
 	return ok;
 }
 
-static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struct rf *R, int *errors,
-		       int quiet)
+/* The registers only one block names, which writes them before it reads
+ * them: what they hold never crosses into a block. */
+static uint8_t *one_block(arena *a, const struct ir_func *f)
+{
+	uint8_t *local = arena_alloc(a, f->nregs ? f->nregs : 1);
+	uint32_t *at = arena_alloc(a, (f->nregs ? f->nregs : 1) * sizeof *at);
+	for (uint32_t r = 0; r < f->nregs; r++) {
+		local[r] = r >= f->nparams;
+		at[r] = IR_NONE;
+	}
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			for (uint32_t k = 0; k <= in->n; k++) {
+				uint32_t r = k == in->n ? in->sret : in->a[k].kind == IRO_REG ? in->a[k].reg : IR_NONE;
+				if (r < f->nregs && at[r] != b)
+					local[r] = 0;
+			}
+			if (in->dst < f->nregs) {
+				if (at[in->dst] != IR_NONE && at[in->dst] != b)
+					local[in->dst] = 0;
+				at[in->dst] = b;
+			}
+		}
+	return local;
+}
+
+static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struct rf *R, int quiet)
 {
 	uint32_t nb = f->nblocks;
 	int analyse = quiet == 2;
@@ -3326,12 +3400,12 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 	R->total = nchk;
 	if (!nchk && !R->analyse)
 		return;
+	uint8_t *local = one_block(a, f);
 	for (uint32_t r = 0; r < f->nregs; r++) {
 		const struct type *t = f->regs[r].ty;
-		struct ity it = tracked_ity(t);
 		R->idx[r] = IR_NONE;
-		if (it.ok) {
-			R->ty[R->nt] = it;
+		if (!local[r] && tracked_ity(t).ok) {
+			R->ty[R->nt] = tracked_ity(t);
 			R->idx[r] = R->nt++;
 		}
 		R->slice[r] = t && t->kind == TY_REF && t->a && t->a->kind == TY_ARRAY &&
@@ -3353,27 +3427,37 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 		}
 	}
 	/* On a host, each slice's length is tracked too (what a check on one
-	 * len of it found holds for the next len of it, §5), when the states
-	 * stay within OPT_RANGE_MAX_CELLS. */
-	uint32_t ns = 0;
-	for (uint32_t r = 0; r < f->nregs; r++)
-		ns += R->slice[r];
-	if (TARGET_USIZE_BITS >= 64 && ns && (uint64_t)nb * (R->nt + ns) <= OPT_RANGE_MAX_CELLS)
-		for (uint32_t r = 0; r < f->nregs; r++)
-			if (R->slice[r]) {
+	 * len of it found holds for the next len of it, §5). The registers one
+	 * block alone reads and writes come last: no state at a block's entry
+	 * holds them. What is past OPT_RANGE_MAX_CELLS goes without one too,
+	 * so a large function keeps more checks and still builds. */
+	for (int inner = 0; inner < 2; inner++) {
+		for (uint32_t r = 0; r < f->nregs; r++) {
+			struct ity it = tracked_ity(f->regs[r].ty);
+			if (inner && local[r] && it.ok) {
+				R->ty[R->nt] = it;
+				R->idx[r] = R->nt++;
+			}
+			if (TARGET_USIZE_BITS >= 64 && R->slice[r] && local[r] == inner) {
 				R->ty[R->nt].ok = 1;
 				R->ty[R->nt].bits = 64;
 				R->ty[R->nt].sgn = 0;
 				R->lidx[r] = R->nt++;
 			}
-	if ((uint64_t)nb * (R->nt ? R->nt : 1) > OPT_RANGE_MAX_CELLS) {
-		error_at(f->sp, "fn %s needs more than OPT_RANGE_MAX_CELLS (%u) register states for "
-			 "check elimination", f->name, OPT_RANGE_MAX_CELLS);
-		(*errors)++;
-		return;
+		}
+		if (!inner)
+			R->ng = R->nt;
 	}
+	if ((uint64_t)nb * R->ng > OPT_RANGE_MAX_CELLS)
+		R->ng = OPT_RANGE_MAX_CELLS / nb;
+	if (analyse && (uint64_t)nb * R->nt > OPT_RANGE_MAX_CELLS)
+		return;   /* end holds every index of every block */
 	uint32_t nt = R->nt ? R->nt : 1;
-	R->in = arena_alloc(a, (size_t)nb * nt * sizeof *R->in);
+	uint32_t ng = R->ng;
+	R->men = arena_alloc(a, nt * sizeof *R->men);
+	R->stamp = arena_alloc(a, nt * sizeof *R->stamp);
+	memset(R->stamp, 0, nt * sizeof *R->stamp);
+	R->in = arena_alloc(a, ((size_t)nb * ng + 1) * sizeof *R->in);
 	R->reached = arena_alloc(a, nb);
 	R->head = arena_alloc(a, nb);
 	R->pending = arena_alloc(a, nb);
@@ -3387,8 +3471,8 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 	for (uint32_t b = 0; b < nb; b++)
 		if (R->head[b])
 			R->hidx[b] = nh++;
-	R->fwd = arena_alloc(a, (size_t)(nh ? nh : 1) * nt * sizeof *R->fwd);
-	for (uint32_t t = 0; t < R->nt; t++)
+	R->fwd = arena_alloc(a, ((size_t)nh * ng + 1) * sizeof *R->fwd);
+	for (uint32_t t = 0; t < ng; t++)
 		R->in[t] = iv_full(R->ty[t]);
 	R->reached[0] = 1;
 	R->pending[0] = 1;
@@ -3400,7 +3484,7 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 			break;
 		R->pending[b] = 0;
 		const struct ir_block *bb = &f->blocks[b];
-		memcpy(S, R->in + (size_t)b * nt, R->nt * sizeof *S);
+		enter_block(R, S, b);
 		int live = 1;
 		for (uint32_t i = 0; i + 1 < bb->n && live; i++)
 			live = step(R, S, bb, i);
@@ -3409,7 +3493,7 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 		const struct ir_insn *t = &bb->ins[bb->n - 1];
 		const struct ir_insn *cmp = branch_cmp(bb);
 		for (uint32_t k = 0; k < t->nsucc; k++) {
-			memcpy(E, S, R->nt * sizeof *E);
+			copy_state(R, E, S);
 			if (cmp && !refine(R, E, k == 0 ? cmp->op : negate(cmp->op), cmp))
 				continue;
 			if (cmp)
@@ -3429,7 +3513,7 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 		struct ir_block *bb = &f->blocks[b];
 		int live = R->reached[b];
 		if (live)
-			memcpy(S, R->in + (size_t)b * nt, R->nt * sizeof *S);
+			enter_block(R, S, b);
 		if (analyse) {
 			R->exact[b] = arena_alloc(a, ((bb->n + 63) / 64 + 1) * sizeof **R->exact);
 			for (uint32_t i = 0; i + 1 < bb->n && live; i++) {
@@ -3438,7 +3522,10 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 				live = step(R, S, bb, i);
 			}
 			if (live) {
-				memcpy(R->end + (size_t)b * nt, S, R->nt * sizeof *S);
+				struct iv *D = R->end + (size_t)b * nt;
+				for (uint32_t t = ng; t < R->nt; t++)
+					D[t] = iv_full(R->ty[t]);
+				copy_state(R, D, S);
 				R->ended[b] = 1;
 			}
 			continue;
@@ -3485,8 +3572,7 @@ struct opt_ranges {
 struct opt_ranges *opt_ranges_build(struct ir_program *ir, struct ir_func *f, arena *a)
 {
 	struct opt_ranges *g = arena_alloc(a, sizeof *g);
-	int errors = 0;
-	check_func(ir, f, a, &g->R, &errors, 2);
+	check_func(ir, f, a, &g->R, 2);
 	return g->R.exact ? g : NULL;   /* NULL: over OPT_RANGE_MAX_CELLS */
 }
 
@@ -3506,10 +3592,17 @@ int opt_ranges_at(const struct opt_ranges *g, uint32_t b, uint32_t i, uint32_t r
 	uint32_t nt = g->R.nt ? g->R.nt : 1;
 	arena a = {0};
 	struct iv *S = arena_alloc(&a, nt * sizeof *S);
-	memcpy(S, g->R.in + (size_t)b * nt, g->R.nt * sizeof *S);
+	struct rf R = g->R;   /* with a list of its own */
+	R.men = arena_alloc(&a, nt * sizeof *R.men);
+	R.stamp = arena_alloc(&a, nt * sizeof *R.stamp);
+	memset(R.stamp, 0, nt * sizeof *R.stamp);
+	R.turn = 0;
+	for (uint32_t t = R.ng; t < R.nt; t++)
+		S[t] = iv_full(R.ty[t]);
+	enter_block(&R, S, b);
 	int live = 1;
 	for (uint32_t k = 0; k < i && live; k++)
-		live = step(&g->R, S, &g->R.f->blocks[b], k);
+		live = step(&R, S, &R.f->blocks[b], k);
 	struct iv v = bounded(S[g->R.idx[r]]);
 	arena_free(&a);
 	if (!live || !v.ok)
@@ -3534,7 +3627,6 @@ int opt_ranges_end(const struct opt_ranges *g, uint32_t b, uint32_t r, int64_t *
 
 int pass_checks(struct ir_program *ir)
 {
-	int errors = 0;
 	uint32_t total = 0, removed = 0;
 	ir->nchecks = 0;
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
@@ -3543,7 +3635,7 @@ int pass_checks(struct ir_program *ir)
 			continue;
 		arena a = {0};
 		struct rf R;
-		check_func(ir, f, &a, &R, &errors, 0);
+		check_func(ir, f, &a, &R, 0);
 		total += R.total;
 		removed += R.removed;
 		arena_free(&a);
@@ -3551,23 +3643,21 @@ int pass_checks(struct ir_program *ir)
 	uint32_t left = total - removed;
 	vlog(ir, "checks: removed %u of %u %s; %u %s\n", removed, total,
 	     plural(total, "check", "checks"), left, plural(left, "remains", "remain"));
-	return errors;
+	return 0;
 }
 
 /* §5's analysis again on one function, after opt = "speed"'s clean-up in
  * a backend (src/opt_speed.c: one value computed once in a block, so the
  * facts a check gives reach the copies that recomputed its operands):
  * deletes what it proves now, records nothing (ir->checks stays what
- * pass_checks left, which gyr size --checks prints). A function over
- * OPT_RANGE_MAX_CELLS is left as it is (pass_checks reported it). */
+ * pass_checks left, which gyr size --checks prints). */
 void opt_checks_again(struct ir_program *ir, struct ir_func *f)
 {
 	if (!(f->flags & IRF_LOWERED))
 		return;
 	arena a = {0};
 	struct rf R;
-	int errors = 0;
-	check_func(ir, f, &a, &R, &errors, 1);
+	check_func(ir, f, &a, &R, 1);
 	arena_free(&a);
 }
 

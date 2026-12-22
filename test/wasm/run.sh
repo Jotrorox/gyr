@@ -11,9 +11,13 @@ for target in linux-aarch64 linux-x86_64 macos-aarch64 windows-x86_64; do
     "$gyr" build --locked --host "$target" "$root/examples/wasm_cli" -o "$tmp/$target"
 done
 "$gyr" build --locked "$root/examples/wasm_cli" -o "$tmp/run"
+# The interpreter's loop is past OPT_RANGE_MAX_CELLS: it must still build.
+"$gyr" build --release --locked "$root/examples/wasm_cli" -o "$tmp/release"
 # (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add)
 printf '\000asm\001\000\000\000\001\007\001\140\002\177\177\001\177\003\002\001\000\007\007\001\003add\000\000\012\011\001\007\000\040\000\040\001\152\013' >"$tmp/add.wasm"
 bounded 10 "$tmp/run" "$tmp/add.wasm" add 17 25 >"$tmp/out" || exit $?
+grep -qx '42' "$tmp/out"
+bounded 10 "$tmp/release" "$tmp/add.wasm" add 17 25 >"$tmp/out" || exit $?
 grep -qx '42' "$tmp/out"
 bounded 10 "$tmp/run" "$tmp/add.wasm" add 2147483647 1 >"$tmp/out" || exit $?
 grep -qx -- '-2147483648' "$tmp/out"

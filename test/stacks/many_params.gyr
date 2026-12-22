@@ -1,0 +1,31 @@
+// gyr: test --target rp2350
+// One parameter may reach more growing arrays than a 32-bit mask holds,
+// and a second parameter's pushes still land on their own stack.
+struct Many {
+    a0: [u32; >..], a1: [u32; >..], a2: [u32; >..], a3: [u32; >..], a4: [u32; >..], a5: [u32; >..], a6: [u32; >..], a7: [u32; >..], a8: [u32; >..], a9: [u32; >..],
+    a10: [u32; >..], a11: [u32; >..], a12: [u32; >..], a13: [u32; >..], a14: [u32; >..], a15: [u32; >..], a16: [u32; >..], a17: [u32; >..], a18: [u32; >..], a19: [u32; >..],
+    a20: [u32; >..], a21: [u32; >..], a22: [u32; >..], a23: [u32; >..], a24: [u32; >..], a25: [u32; >..], a26: [u32; >..], a27: [u32; >..], a28: [u32; >..], a29: [u32; >..],
+    a30: [u32; >..], a31: [u32; >..], a32: [u32; >..], a33: [u32; >..], a34: [u32; >..], a35: [u32; >..], a36: [u32; >..], a37: [u32; >..], a38: [u32; >..], a39: [u32; >..],
+}
+fn ends(m: &mut Many, tail: &mut [u32; >..], v: u32) {
+    m.a0.push(v)
+    m.a39.push(v + 1)
+    tail.push(m.a0[0] + m.a39[0])
+}
+fn outer(m: &mut Many, tail: &mut [u32; >..]) {
+    for i in 0..3 { ends(m, tail, i * 10) }
+    m.a31.push(7)
+}
+#[test]
+fn many() {
+    var m = Many {
+        a0: [], a1: [], a2: [], a3: [], a4: [], a5: [], a6: [], a7: [], a8: [], a9: [],
+        a10: [], a11: [], a12: [], a13: [], a14: [], a15: [], a16: [], a17: [], a18: [], a19: [],
+        a20: [], a21: [], a22: [], a23: [], a24: [], a25: [], a26: [], a27: [], a28: [], a29: [],
+        a30: [], a31: [], a32: [], a33: [], a34: [], a35: [], a36: [], a37: [], a38: [], a39: [],
+    }
+    var tail: [u32; >..] = []
+    outer(&mut m, &mut tail)
+    assert(m.a0.len() == 3 && m.a39.len() == 3 && m.a31.len() == 1 && m.a30.len() == 0)
+    assert(tail.len() == 3 && tail[2] == 1 && m.a39[2] == 21 && m.a31[0] == 7)
+}

@@ -29,7 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define DS_MAX_PARAMS 31       /* parameters a push can reach through (bit DS_RET is the result) */
+#define DS_MAX_PARAMS 63       /* parameters a push can reach through (bit DS_RET is the result) */
 #define DS_MAX_REFS 64         /* local references per function */
 #define DS_MAX_CONTEXTS 64     /* main, the trap hook, the ISRs */
 #define DS_MAX_ROOTS 64        /* task roots (§3.4) */
@@ -59,7 +59,7 @@ static int vs_or(vset *a, const vset *b)
  * result (DS_RET), or something the pass cannot follow. */
 struct sym {
 	uint64_t vals;
-	uint32_t params;       /* bit DS_RET: the returned local */
+	uint64_t params;       /* bit DS_RET: the returned local */
 	uint8_t bad;
 	span badsp;
 };
@@ -139,8 +139,8 @@ struct sfn {
 	uint64_t roots;        /* task roots that reach it through awaits (§3.4) */
 	uint32_t index, low, comp;
 	/* summaries */
-	uint32_t pushed;       /* bits: parameters, DS_RET */
-	uint32_t queried;      /* subset whose remaining capacity is observed */
+	uint64_t pushed;       /* bits: parameters, DS_RET */
+	uint64_t queried;      /* subset whose remaining capacity is observed */
 	uint64_t queried_locals;
 	uint8_t generic_store; /* may overwrite a destination hidden inside T */
 	vset above[DS_RET + 1];
@@ -1349,7 +1349,7 @@ static struct sym res_slot(struct sctx *S, struct sfn *F, struct node *x, uint32
 			return s;
 		}
 		if (d == F->ret && slot == 0) {
-			s.params = 1u << DS_RET;
+			s.params = 1ull << DS_RET;
 			return s;
 		}
 		k = param_of(F, d);
@@ -1366,7 +1366,7 @@ static struct sym res_slot(struct sctx *S, struct sfn *F, struct node *x, uint32
 		if (k >= 0 && slot < ds_gref_count(d->ty)) {
 			uint32_t bit = param_slot_base(F->fn, (uint32_t)k) + slot;
 			if (bit < DS_MAX_PARAMS) {
-				s.params = 1u << bit;
+				s.params = 1ull << bit;
 				return s;
 			}
 		}
@@ -1665,7 +1665,7 @@ static struct sym arg_sym(struct sfn *F, const struct ev *e, uint32_t b)
  * max for capacity queries, including through a helper's parameter. */
 static int query_of(struct sfn *F, struct sym s)
 {
-	uint32_t old = F->queried;
+	uint64_t old = F->queried;
 	F->queried |= s.params;
 	F->queried_locals |= s.vals;
 	return F->queried != old;
@@ -1685,7 +1685,7 @@ static int summarise(struct sctx *S, struct sfn *F)
 			for (uint32_t b = 0; b <= DS_RET; b++)
 				if (e->s.params >> b & 1) {
 					ch |= !(F->pushed >> b & 1);
-					F->pushed |= 1u << b;
+					F->pushed |= 1ull << b;
 					ch |= vs_or(&F->above[b], &up);
 				}
 			continue;
@@ -1708,7 +1708,7 @@ static int summarise(struct sctx *S, struct sfn *F)
 			for (uint32_t pb = 0; pb <= DS_RET; pb++)
 				if (a.params >> pb & 1) {
 					ch |= !(F->pushed >> pb & 1);
-					F->pushed |= 1u << pb;
+					F->pushed |= 1ull << pb;
 					ch |= vs_or(&F->above[pb], &w);
 				}
 		}
@@ -2776,7 +2776,7 @@ static void result(struct sctx *S)
 		if (F->pushed) {
 			if (ds->npfn % 16 == 0) {
 				struct node **pf = arena_alloc(&S->p->a, (ds->npfn + 16) * sizeof *pf);
-				uint32_t *pm = arena_alloc(&S->p->a, (ds->npfn + 16) * sizeof *pm);
+				uint64_t *pm = arena_alloc(&S->p->a, (ds->npfn + 16) * sizeof *pm);
 				if (ds->npfn) {
 					memcpy(pf, ds->pfn, ds->npfn * sizeof *pf);
 					memcpy(pm, ds->pmask, ds->npfn * sizeof *pm);
@@ -3133,7 +3133,7 @@ const struct ds_value *ds_value_of(const struct program *p, const struct decl *d
 	return NULL;
 }
 
-uint32_t ds_pushed(const struct program *p, const struct node *fn)
+uint64_t ds_pushed(const struct program *p, const struct node *fn)
 {
 	const struct ds_info *ds = p->stacks;
 	for (uint32_t i = 0; ds && i < ds->npfn; i++)

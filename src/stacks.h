@@ -25,7 +25,7 @@ int stacks_check(struct program *p);
 #define DS_MAX_VALUES 512     /* growing arrays per program */
 #define DS_MAX_FN_VALUES 64   /* growing arrays per function */
 #define DS_INF UINT32_MAX     /* an unbounded count or size */
-#define DS_RET 31             /* bit of a function's result in ds_pushed() */
+#define DS_RET 63             /* bit of a function's result in ds_pushed() */
 
 enum { DSV_VALUE, DSV_RET };
 
@@ -88,7 +88,7 @@ struct ds_info {
 	/* Per function with a body that pushes through a parameter or its
 	 * result: the bits of ds_pushed(). */
 	struct node **pfn;
-	uint32_t *pmask;
+	uint64_t *pmask;
 	uint32_t npfn;
 };
 
@@ -100,7 +100,7 @@ const struct ds_value *ds_value_of(const struct program *p, const struct decl *d
 /* The parameters of fn a push may reach through (bit i: flattened
  * growing-array slot i; bit DS_RET: the array fn returns). The
  * lowering makes one instance of fn per stack (and max) of each. */
-uint32_t ds_pushed(const struct program *p, const struct node *fn);
+uint64_t ds_pushed(const struct program *p, const struct node *fn);
 
 /* Growing-array reference slots inside a type (&[T; >..], or a struct/tuple
  * containing them, directly or through references). */

@@ -145,6 +145,7 @@ struct ct_project {
 	int opt;                      /* [target] opt: 0 if not set, 1 size, 2 speed, 3 debug */
 	struct project_cfg cfg;       /* [target] device and clock, [flash] */
 	const char *lock_deps;        /* the [[dep]] entries of gyr.lock (docs/deps.md §5), or NULL */
+	struct sha256 *read_hash;      /* image cache: contents of every read, in evaluation order */
 	struct ct_read reads[CT_MAX_READS];
 	int nreads;
 };

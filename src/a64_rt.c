@@ -1240,10 +1240,16 @@ static void emit_statics_helper(struct a64_ctx *C)
 #define LINUX_CLONE_THREAD_FLAGS 0x3D0F00u
 #define LINUX_ENOMEM         12u
 
+/* AArch64 local-exec TLS starts after the two-word TCB. The executable's
+ * sole, 8-aligned PT_TLS word is zero on main and on non-Gyr threads. */
+#define LINUX_TLS_BLOCK 16u
+
 void a64_emit_tls_base(struct a64_ctx *C, struct a64_fn *fn, int rd, int tmp)
 {
 	if (!C->is_macos) {
 		emit(C, fn, a64_mrs(rd, A64_SYS_TPIDR_EL0));
+		if (C->linux_pthreads)
+			emit(C, fn, a64_ldr_uimm(1, rd, rd, LINUX_TLS_BLOCK));
 		return;
 	}
 	if (C->bss_tkey_sym == UINT32_MAX)
@@ -1260,7 +1266,7 @@ void a64_emit_tls_base(struct a64_ctx *C, struct a64_fn *fn, int rd, int tmp)
 static void emit_worker_base(struct a64_ctx *C, struct a64_fn *fn, int rd, int tmp)
 {
 	if (!C->is_macos) {
-		emit(C, fn, a64_mrs(rd, A64_SYS_TPIDR_EL0));
+		a64_emit_tls_base(C, fn, rd, tmp);
 		return;
 	}
 	uint32_t none = a64_label_new(C, fn), done = a64_label_new(C, fn);
@@ -1444,7 +1450,7 @@ static void emit_thread_spawn_helper(struct a64_ctx *C)
 	emit(C, fn, a64_str_uimm(1, A64_X9, A64_SP, 80));
 	emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, 88));
 	emit_setmask(C, fn, 80, 88);
-	if (!C->is_macos) {
+	if (!C->is_macos && !C->linux_pthreads) {
 		/* clone3: struct clone_args at [sp, #96], 88 bytes */
 		for (uint32_t o = 96; o < 96 + 88; o += 8)
 			emit(C, fn, a64_str_uimm(1, A64_XZR, A64_SP, o));
@@ -1472,27 +1478,37 @@ static void emit_thread_spawn_helper(struct a64_ctx *C)
 		a64_label_place(fn, made);
 		emit(C, fn, a64_mov_reg(1, A64_X26, A64_X0));          /* tid, or -errno */
 	} else {
-		/* pthread_create(&slot.handle, attr whose stack is ours, entry, B) */
-		emit(C, fn, a64_add_imm(1, A64_X0, A64_SP, 96, 0));
-		a64_emit_call_import(C, fn, "pthread_attr_init", NULL);
-		emit(C, fn, a64_add_imm(1, A64_X0, A64_SP, 96, 0));
-		a64_emit_add_imm(C, fn, A64_X1, A64_X21, (int64_t)(alt + guard), A64_X11);
-		emit(C, fn, a64_ldr_uimm(1, A64_X2, A64_X19, 0));
-		a64_emit_call_import(C, fn, "pthread_attr_setstack", NULL);
+		if (C->linux_pthreads) {
+			/* Publish the completion futex before a fast worker can clear it. */
+			emit(C, fn, a64_movz(0, A64_X9, 1, 0));
+			emit(C, fn, a64_str_uimm(0, A64_X9, A64_X20, A64_SLOT_TID));
+		} else {
+			emit(C, fn, a64_add_imm(1, A64_X0, A64_SP, 96, 0));
+			a64_emit_call_import(C, fn, "pthread_attr_init", NULL);
+			emit(C, fn, a64_add_imm(1, A64_X0, A64_SP, 96, 0));
+			a64_emit_add_imm(C, fn, A64_X1, A64_X21, (int64_t)(alt + guard), A64_X11);
+			emit(C, fn, a64_ldr_uimm(1, A64_X2, A64_X19, 0));
+			a64_emit_call_import(C, fn, "pthread_attr_setstack", NULL);
+		}
 		emit(C, fn, a64_add_imm(1, A64_X0, A64_X20, A64_SLOT_HANDLE, 0));
-		emit(C, fn, a64_add_imm(1, A64_X1, A64_SP, 96, 0));
+		if (C->linux_pthreads)
+			emit(C, fn, a64_movz(1, A64_X1, 0, 0));   /* native pthread stack */
+		else
+			emit(C, fn, a64_add_imm(1, A64_X1, A64_SP, 96, 0));
 		a64_emit_adrp_add(C, fn, A64_X2, entry, 0);
 		emit(C, fn, a64_mov_reg(1, A64_X3, A64_X23));
 		a64_emit_call_import(C, fn, "pthread_create", NULL);
 		emit(C, fn, a64_neg_reg(0, A64_X26, A64_X0, A64_LSL, 0));
 		emit(C, fn, a64_sxtw(A64_X26, A64_X26));             /* -errno, or 0 */
-		uint32_t failed = a64_label_new(C, fn);
-		a64_emit_cbnz_lbl(C, fn, 1, A64_X26, failed);
-		emit(C, fn, a64_movz(0, A64_X9, 1, 0));
-		emit(C, fn, a64_str_uimm(0, A64_X9, A64_X20, A64_SLOT_TID));   /* joinable */
-		a64_label_place(fn, failed);
-		emit(C, fn, a64_add_imm(1, A64_X0, A64_SP, 96, 0));
-		a64_emit_call_import(C, fn, "pthread_attr_destroy", NULL);
+		if (C->is_macos) {
+			uint32_t failed = a64_label_new(C, fn);
+			a64_emit_cbnz_lbl(C, fn, 1, A64_X26, failed);
+			emit(C, fn, a64_movz(0, A64_X9, 1, 0));
+			emit(C, fn, a64_str_uimm(0, A64_X9, A64_X20, A64_SLOT_TID));   /* joinable */
+			a64_label_place(fn, failed);
+			emit(C, fn, a64_add_imm(1, A64_X0, A64_SP, 96, 0));
+			a64_emit_call_import(C, fn, "pthread_attr_destroy", NULL);
+		}
 	}
 	/* the mask as it was */
 	emit_setmask(C, fn, 88, UINT32_MAX);
@@ -1528,15 +1544,56 @@ static void emit_thread_spawn_helper(struct a64_ctx *C)
 	emit(C, fn, a64_ret(A64_LR));
 }
 
-/* __gyr_thread_entry (x0 = B): where a new thread starts, on its own
- * stack: macOS's key set to B, its alternate signal stack (the mapping's
- * first 64 KB) installed, its entry called, and what that gives stored as
- * the thread ends with state 2. */
+/* A contained trap can bypass every worker frame, even from the alternate
+ * signal stack. Keep the AAPCS64 nonvolatile registers on the pthread stack
+ * and its saved sp in the last word of the 64-byte entry frame (B - 8). */
+static void emit_pthread_enter(struct a64_ctx *C, struct a64_fn *fn)
+{
+	emit(C, fn, a64_sub_imm(1, A64_SP, A64_SP, 160, 0));
+	for (int r = A64_X19; r <= A64_FP; r += 2)
+		emit(C, fn, a64_stp(1, r, r + 1, A64_SP, 8 * (r - A64_X19)));
+	for (int r = 8; r < 16; r += 2)
+		emit(C, fn, a64_stp_fp(A64_FP_D, r, r + 1, A64_SP, 96 + 8 * (r - 8)));
+	emit(C, fn, a64_mov_sp(1, A64_X9, A64_SP));
+	emit(C, fn, a64_stur(1, A64_X9, A64_X0, -8));
+	emit(C, fn, a64_mrs(A64_X9, A64_SYS_TPIDR_EL0));
+	emit(C, fn, a64_str_uimm(1, A64_X0, A64_X9, LINUX_TLS_BLOCK));
+	emit(C, fn, a64_mov_sp(1, A64_SP, A64_X0));
+	emit(C, fn, a64_movz(1, A64_FP, 0, 0));
+	emit(C, fn, a64_movz(1, A64_LR, 0, 0));
+}
+
+/* x21 = B, x22 = slot. Mirror CLONE_CHILD_CLEARTID for std.thread.ended,
+ * then return directly to the pthread caller, including on a trap. */
+static void emit_pthread_return(struct a64_ctx *C, struct a64_fn *fn)
+{
+	emit(C, fn, a64_add_imm(1, A64_X0, A64_X22, A64_SLOT_TID, 0));
+	emit(C, fn, a64_stlr(0, A64_XZR, A64_X0));
+	emit(C, fn, a64_movz(1, A64_X1, 1, 0));   /* FUTEX_WAKE */
+	emit(C, fn, a64_movz(1, A64_X2, 1, 0));
+	emit_os_call(C, fn, A64_LINUX_SYS_FUTEX, NULL);
+	emit(C, fn, a64_ldur(1, A64_X9, A64_X21, -8));
+	emit(C, fn, a64_mov_sp(1, A64_SP, A64_X9));
+	emit(C, fn, a64_mrs(A64_X9, A64_SYS_TPIDR_EL0));
+	emit(C, fn, a64_str_uimm(1, A64_XZR, A64_X9, LINUX_TLS_BLOCK));
+	for (int r = 8; r < 16; r += 2)
+		emit(C, fn, a64_ldp_fp(A64_FP_D, r, r + 1, A64_SP, 96 + 8 * (r - 8)));
+	for (int r = A64_X19; r <= A64_FP; r += 2)
+		emit(C, fn, a64_ldp(1, r, r + 1, A64_SP, 8 * (r - A64_X19)));
+	emit(C, fn, a64_add_imm(1, A64_SP, A64_SP, 160, 0));
+	emit(C, fn, a64_movz(1, A64_X0, 0, 0));
+	emit(C, fn, a64_ret(A64_LR));
+}
+
+/* __gyr_thread_entry (x0 = B): establish the worker's stack and block,
+ * install its alternate signal stack, then run its entry to state 2. */
 static void emit_thread_entry_helper(struct a64_ctx *C)
 {
 	uint32_t ex = a64_need_helper(C, A64H_THREAD_EXIT);
 	struct a64_fn *fn = helper_fn(C, A64H_THREAD_ENTRY, "__gyr_thread_entry");
 	uint64_t alt = a64_align_up64(A64_ALTSTACK_SIZE, page_of(C));
+	if (C->linux_pthreads)
+		emit_pthread_enter(C, fn);
 	fn->stack_frame = 64u;
 	emit(C, fn, a64_stp_pre(1, A64_FP, A64_LR, A64_SP, -64));
 	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
@@ -1577,8 +1634,7 @@ static void emit_thread_entry_helper(struct a64_ctx *C)
 
 /* __gyr_thread_exit (x0 the state, x1 the result): the thread ends. The
  * result and the state into its slot (the state last, with release), one
- * byte to the slot's notify descriptor, then exit (Linux: the thread alone;
- * the kernel clears tid when it is gone) or pthread_exit. Never returns. */
+ * byte to the slot's notify descriptor, then end the native thread. */
 static void emit_thread_exit_helper(struct a64_ctx *C)
 {
 	struct a64_fn *fn = helper_fn(C, A64H_THREAD_EXIT, "__gyr_thread_exit");
@@ -1599,12 +1655,16 @@ static void emit_thread_exit_helper(struct a64_ctx *C)
 	emit(C, fn, a64_movz(1, A64_X2, 1, 0));
 	emit_os_call(C, fn, A64_LINUX_SYS_WRITE, "write");
 	a64_label_place(fn, quiet);
-	emit(C, fn, a64_movz(1, A64_X0, 0, 0));
-	if (C->is_macos)
-		a64_emit_call_import(C, fn, "pthread_exit", NULL);
-	else
-		emit_os_call(C, fn, A64_LINUX_SYS_EXIT, NULL);
-	emit(C, fn, a64_brk(1));
+	if (C->linux_pthreads) {
+		emit_pthread_return(C, fn);
+	} else {
+		emit(C, fn, a64_movz(1, A64_X0, 0, 0));
+		if (C->is_macos)
+			a64_emit_call_import(C, fn, "pthread_exit", NULL);
+		else
+			emit_os_call(C, fn, A64_LINUX_SYS_EXIT, NULL);
+		emit(C, fn, a64_brk(1));
+	}
 	/* on main's thread: the process ends, as main's return does */
 	a64_label_place(fn, main_thread);
 	emit(C, fn, a64_movz(1, A64_X0, 0, 0));
@@ -1643,6 +1703,16 @@ static void emit_thread_reap_helper(struct a64_ctx *C)
 	emit(C, fn, a64_mov_sp(1, A64_FP, A64_SP));
 	emit(C, fn, a64_str_uimm(1, A64_X19, A64_SP, 16));
 	emit(C, fn, a64_mov_reg(1, A64_X19, A64_X0));
+	if (C->linux_pthreads) {
+		/* The wake precedes the pthread's return. Join before unmapping. */
+		uint32_t joined = a64_label_new(C, fn);
+		emit(C, fn, a64_ldr_uimm(1, A64_X0, A64_X19, A64_SLOT_HANDLE));
+		emit(C, fn, a64_movz(1, A64_X1, 0, 0));
+		a64_emit_call_import(C, fn, "pthread_join", NULL);
+		a64_emit_cbz_lbl(C, fn, 0, A64_X0, joined);
+		emit(C, fn, a64_brk(1));
+		a64_label_place(fn, joined);
+	}
 	for (int m = 0; m < 2; m++) {
 		uint32_t skip = a64_label_new(C, fn);
 		uint32_t at = m ? A64_SLOT_DS : A64_SLOT_MAP, len = m ? A64_SLOT_DS_LEN : A64_SLOT_MAP_LEN;
@@ -1892,14 +1962,16 @@ static void emit_main_stack(struct a64_ctx *C, struct a64_fn *fn)
 static uint64_t import_bound(struct a64_ctx *C, const struct a64_fn *caller, uint32_t sym,
 			     uint64_t callbacks)
 {
-	const struct a64_sym *s = &C->syms[sym];
+	/* Linux helpers only import pthread_create and pthread_join. They
+	 * need the full C call allowance even if only workers call user C. */
+	if (C->linux_pthreads && caller->is_helper)
+		return CABI_STACK_HOST;
 	for (uint32_t i = 0; i < C->ir->nfuncs; i++) {
 		struct ir_func *f = C->ir->funcs[i];
 		if ((f->flags & IRF_EXTERN) && C->fn_sym[i] == sym)
 			return (uint64_t)cabi_stack_bound(C->ir->p, f) +
 			       ((f->flags & IRF_CLEAF) ? 0 : callbacks);
 	}
-	(void)s;
 	if (caller->is_helper || caller->is_start)
 		return A64_RT_IMPORT_STACK;
 	return CABI_STACK_HOST;

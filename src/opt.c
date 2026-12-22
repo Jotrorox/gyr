@@ -3221,7 +3221,7 @@ static const char *reason(struct ir_program *ir, const struct ir_insn *in, const
 }
 
 static void record(struct ir_program *ir, struct ir_func *f, const struct ir_insn *in,
-		   const struct iv *x, const struct iv *y, int start)
+		   const char *why)
 {
 	ir->checks = grow(&ir->a, ir->checks, ir->nchecks, &ir->capchecks, sizeof *ir->checks);
 	struct ir_check *c = &ir->checks[ir->nchecks++];
@@ -3229,7 +3229,7 @@ static void record(struct ir_program *ir, struct ir_func *f, const struct ir_ins
 	c->op = in->op;
 	c->reason = in->aux;
 	c->sp = in->sp;
-	c->why = reason(ir, in, x, y, start);
+	c->why = why;
 }
 
 /* Does instruction i of bb, in state S before it, compute the exact
@@ -3303,8 +3303,27 @@ static int sum_proven(const struct rf *R, uint32_t b, const struct ir_block *bb,
 	return ok;
 }
 
-static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struct rf *R, int *errors,
-		       int quiet)
+/* A function over OPT_RANGE_MAX_CELLS keeps every check: the analysis
+ * only ever deletes checks, so leaving it out is safe, and inlining can
+ * grow a function past the limit whose source is of an ordinary size.
+ * Each check is recorded with that reason, so that #[checkfree] still
+ * refuses the function and gyr size --checks says why; gyr -v names it. */
+static void keep_checks(struct ir_program *ir, struct ir_func *f, uint64_t cells, uint32_t nchk)
+{
+	char why[160];
+	snprintf(why, sizeof why, "not analysed: the function needs %llu register states, more than "
+		 "OPT_RANGE_MAX_CELLS (%u)", (unsigned long long)cells, OPT_RANGE_MAX_CELLS);
+	const char *w = arena_strndup(&ir->a, why, strlen(why));
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; i < f->blocks[b].n; i++)
+			if (ir_op_flags(f->blocks[b].ins[i].op) & IR_CHECK)
+				record(ir, f, &f->blocks[b].ins[i], w);
+	vlog(ir, "checks: fn %s keeps its %u %s: it needs %llu register states, more than "
+	     "OPT_RANGE_MAX_CELLS (%u)\n", f->name, nchk, plural(nchk, "check", "checks"),
+	     (unsigned long long)cells, OPT_RANGE_MAX_CELLS);
+}
+
+static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struct rf *R, int quiet)
 {
 	uint32_t nb = f->nblocks;
 	int analyse = quiet == 2;
@@ -3366,10 +3385,10 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 				R->ty[R->nt].sgn = 0;
 				R->lidx[r] = R->nt++;
 			}
-	if ((uint64_t)nb * (R->nt ? R->nt : 1) > OPT_RANGE_MAX_CELLS) {
-		error_at(f->sp, "fn %s needs more than OPT_RANGE_MAX_CELLS (%u) register states for "
-			 "check elimination", f->name, OPT_RANGE_MAX_CELLS);
-		(*errors)++;
+	uint64_t cells = (uint64_t)nb * (R->nt ? R->nt : 1);
+	if (cells > OPT_RANGE_MAX_CELLS) {
+		if (!R->quiet)
+			keep_checks(ir, f, cells, nchk);
 		return;
 	}
 	uint32_t nt = R->nt ? R->nt : 1;
@@ -3459,7 +3478,7 @@ static void check_func(struct ir_program *ir, struct ir_func *f, arena *a, struc
 						    nx->a[0].kind == in->a[1].kind && nx->a[0].reg == in->a[1].reg &&
 						    nx->a[0].imm == in->a[1].imm;
 					if (!R->quiet)
-						record(ir, f, in, &x, &y, start);
+						record(ir, f, in, reason(ir, in, &x, &y, start));
 					live = step(R, S, bb, i);
 					continue;
 				}
@@ -3485,8 +3504,7 @@ struct opt_ranges {
 struct opt_ranges *opt_ranges_build(struct ir_program *ir, struct ir_func *f, arena *a)
 {
 	struct opt_ranges *g = arena_alloc(a, sizeof *g);
-	int errors = 0;
-	check_func(ir, f, a, &g->R, &errors, 2);
+	check_func(ir, f, a, &g->R, 2);
 	return g->R.exact ? g : NULL;   /* NULL: over OPT_RANGE_MAX_CELLS */
 }
 
@@ -3534,7 +3552,6 @@ int opt_ranges_end(const struct opt_ranges *g, uint32_t b, uint32_t r, int64_t *
 
 int pass_checks(struct ir_program *ir)
 {
-	int errors = 0;
 	uint32_t total = 0, removed = 0;
 	ir->nchecks = 0;
 	for (uint32_t i = 0; i < ir->nfuncs; i++) {
@@ -3543,7 +3560,7 @@ int pass_checks(struct ir_program *ir)
 			continue;
 		arena a = {0};
 		struct rf R;
-		check_func(ir, f, &a, &R, &errors, 0);
+		check_func(ir, f, &a, &R, 0);
 		total += R.total;
 		removed += R.removed;
 		arena_free(&a);
@@ -3551,7 +3568,7 @@ int pass_checks(struct ir_program *ir)
 	uint32_t left = total - removed;
 	vlog(ir, "checks: removed %u of %u %s; %u %s\n", removed, total,
 	     plural(total, "check", "checks"), left, plural(left, "remains", "remain"));
-	return errors;
+	return 0;
 }
 
 /* §5's analysis again on one function, after opt = "speed"'s clean-up in
@@ -3559,15 +3576,14 @@ int pass_checks(struct ir_program *ir)
  * facts a check gives reach the copies that recomputed its operands):
  * deletes what it proves now, records nothing (ir->checks stays what
  * pass_checks left, which gyr size --checks prints). A function over
- * OPT_RANGE_MAX_CELLS is left as it is (pass_checks reported it). */
+ * OPT_RANGE_MAX_CELLS is left as it is. */
 void opt_checks_again(struct ir_program *ir, struct ir_func *f)
 {
 	if (!(f->flags & IRF_LOWERED))
 		return;
 	arena a = {0};
 	struct rf R;
-	int errors = 0;
-	check_func(ir, f, &a, &R, &errors, 1);
+	check_func(ir, f, &a, &R, 1);
 	arena_free(&a);
 }
 

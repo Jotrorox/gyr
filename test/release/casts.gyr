@@ -1,0 +1,12 @@
+// gyr: check --host linux-x86_64
+// A known integer still needs a numeric conversion to a float. Losing
+// its type here turned gfx.rgb(0x00FF00) into black in release builds.
+static var GREEN: u32 = 255
+
+fn main() {
+    let channel = GREEN
+    if channel == 255 {
+        assert(channel as f32 / 255.0 == 1.0)
+        assert(channel as f64 == 255.0)
+    }
+}

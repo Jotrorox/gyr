@@ -8,6 +8,7 @@
 #include "cores.h"
 #include "host.h"
 #include "path.h"
+#include "sha256.h"
 #include "stacks.h"
 
 #include <errno.h>
@@ -2221,6 +2222,13 @@ uint8_t *ct_read_file(struct ct_project *pr, arena *a, const char *path, size_t 
 	fclose(f);
 	*len = n;
 
+	/* gyr.lock sorts and deduplicates canonical paths. The executable
+	 * depends on which bytes each call saw, even when two symlinks
+	 * exchange targets or a file is read more than once. */
+	uint8_t digest[SHA256_LEN];
+	ct_sha256(buf, n, digest);
+	if (pr->read_hash)
+		sha256_update(pr->read_hash, digest, sizeof digest);
 	for (int i = 0; i < pr->nreads; i++)
 		if (!strcmp(pr->reads[i].real, real)) {
 			free(real);
@@ -2234,7 +2242,7 @@ uint8_t *ct_read_file(struct ct_project *pr, arena *a, const char *path, size_t 
 	struct ct_read *r = &pr->reads[pr->nreads++];
 	r->real = real;
 	r->size = n;
-	ct_sha256(buf, n, r->sha256);
+	memcpy(r->sha256, digest, sizeof digest);
 	char rel[PATH_MAX + CT_MAX_PATH];
 	relative(pr->dir, real, rel, sizeof rel);
 	r->path = xstrdup(rel);

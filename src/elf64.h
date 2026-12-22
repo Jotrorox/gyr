@@ -42,6 +42,7 @@
 #define ELF64_PT_LOAD 1u
 #define ELF64_PT_DYNAMIC 2u
 #define ELF64_PT_INTERP 3u
+#define ELF64_PT_TLS 7u
 #define ELF64_PT_GNU_STACK 0x6474e551u
 #define ELF64_PF_X 1u
 #define ELF64_PF_W 2u
@@ -143,6 +144,7 @@ struct elf64_image {
 	const uint8_t *data;
 	uint64_t data_size;
 	uint64_t bss_size;
+	uint64_t tbss_size;      /* zero-initialized TLS, dynamic executables only, 8-byte alignment */
 
 	/* Dynamic linking and shared library metadata. */
 	const char *interp;      /* NULL -> default per machine (dynamic only) */

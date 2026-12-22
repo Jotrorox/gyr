@@ -5,9 +5,10 @@ use gpu
 use hal.host
 use hal.timer
 use exec.event
+use str
 use win.sdl
 
-pub const WINDOWS_MAX: usize = 8
+pub const WINDOWS_MAX: usize = gpu.SURFACES_MAX
 pub const CTRL_SHORTCUTS: bool = true
 const VIDEO: u32 = 0x20
 const GAMEPAD: u32 = 0x2000
@@ -72,6 +73,7 @@ pub fn open(title: &[u8], width: u32, height: u32) -> Result<Window, Error> {
 pub fn close(w: Window) {
     let Window { slot, ptr } = w
     if !SLOTS[slot].vsync { gpu.set_surface_sync(SLOTS[slot].surface, true) }
+    gpu.set_surface_size(slot, 0, 0, 0)
     SLOTS[slot] = FREE
     sdl.SDL_DestroyWindow(ptr)
     COUNT -= 1
@@ -259,8 +261,30 @@ pub fn save_file_dialog(title: &[u8], default_name: &[u8], out: &mut [u8]) -> us
     0
 }
 
+// SDL has no native menu bar. Keep its shortcuts for the active window,
+// indexed by the ASCII key and three modifier bits. As on Windows, a
+// Command binding uses Ctrl and the first item with that binding wins.
+static var MENU_KEYS: [Option<u32>; 1024] = [None; 1024]
+
+fn menu_index(key: u8, ctrl: bool, alt: bool, shift: bool) -> usize {
+    var i = str.lower(key) as usize
+    if ctrl { i += 128 }
+    if alt { i += 256 }
+    if shift { i += 512 }
+    i
+}
+
 pub fn menu_add(menu_title: &[u8], item_title: &[u8], key: &[u8], mods: Mods, id: u32) {
-    let _ = (menu_title, item_title, key, mods, id)
+    let _ = (menu_title, item_title)
+    if key.len() != 1 || key[0] < 32 || key[0] >= 127 { return }
+    let shift = mods.shift || (key[0] >= b'A' && key[0] <= b'Z')
+    let i = menu_index(key[0], mods.cmd || mods.ctrl, mods.alt, shift)
+    if MENU_KEYS[i].is_none() { MENU_KEYS[i] = Some(id) }
+}
+
+fn menu_key(key: u32, m: Mods) -> Option<u32> {
+    if key < 32 || key >= 127 || m.cmd || !(m.ctrl || m.alt) { return None }
+    MENU_KEYS[menu_index(key as u8, m.ctrl, m.alt, m.shift)]
 }
 
 pub fn menu_add_separator(menu_title: &[u8]) {
@@ -337,7 +361,7 @@ fn text_input(i: usize, p: usize, editing: bool, pos: i32) {
 
 // Read the SDL_Event union through its aligned words. Common header
 // bytes 0..15, window or gamepad id at 16, key scancode at 24,
-// keymod at 32 and repeat at 37. Mouse x and y begin at 28.
+// layout keycode at 28, keymod at 32 and repeat at 37. Mouse x and y begin at 28.
 fn dispatch(e: &sdl.Raw) {
     let u = host.view_as<u32, sdl.Raw>(e, host.addr_of(e), 32)
     let f = host.view_as<f32, sdl.Raw>(e, host.addr_of(e), 32)
@@ -358,6 +382,7 @@ fn dispatch(e: &sdl.Raw) {
             apply_cursor(i)
         } else if t == 516 || t == 518 || t == 519 || t == 523 || t == 532 {
             let sz = pixel_size(p)
+            gpu.set_surface_size(i, SLOTS[i].surface, sz.width, sz.height)
             let sc = display_scale(p)
             if t == 532 { push(&mut SLOTS[i].q, Event.ScaleChanged(sc)) }
             push(&mut SLOTS[i].q, Event.Resize { width: sz.width, height: sz.height, scale: sc })
@@ -365,7 +390,11 @@ fn dispatch(e: &sdl.Raw) {
             let k = usb_key((u[6] & 0xFFFF) as u16)
             let m = sdl_mods((u[8] & 0xFFFF) as u16)
             if t == 768 {
-                push(&mut SLOTS[i].q, Event.KeyDown { key: k, mods: m, repeat: u[9] & 0xFF00 != 0 })
+                if let Some(item) = menu_key(u[7], m) {
+                    push(&mut SLOTS[i].q, Event.Menu(item))
+                } else {
+                    push(&mut SLOTS[i].q, Event.KeyDown { key: k, mods: m, repeat: u[9] & 0xFF00 != 0 })
+                }
             } else {
                 push(&mut SLOTS[i].q, Event.KeyUp { key: k, mods: m })
             }

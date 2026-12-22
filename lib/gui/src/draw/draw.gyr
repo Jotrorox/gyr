@@ -202,6 +202,17 @@ fn draw_container(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hove
     }
 }
 
+// Draw the two strokes directly, without depending on a font's arrow glyphs.
+fn disclosure(r: &mut gfx.Renderer, cx: f32, cy: f32, d: f32, width: f32, c: gfx.Color, open: bool) {
+    if open {
+        gfx.line(r, cx - d, cy - d * 0.4, cx, cy + d * 0.6, width, c)
+        gfx.line(r, cx, cy + d * 0.6, cx + d, cy - d * 0.4, width, c)
+    } else {
+        gfx.line(r, cx - d * 0.4, cy - d, cx + d * 0.6, cy, width, c)
+        gfx.line(r, cx + d * 0.6, cy, cx - d * 0.4, cy + d, width, c)
+    }
+}
+
 // A control: a button, a checkbox, a toggle, a slider, a progress bar, a
 // tree node, a drag float, a tab, a radio, a dropdown and a dropdown's item.
 // Their fills blend by what the mouse's hover and a held press have eased
@@ -269,9 +280,14 @@ fn draw_control(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_
             } else if b.border_w > 0.0 {
                 gfx.border(r, b.x, b.y, b.w, b.h, b.radius, b.border_w, ink(&b.border))
             }
-            let w = layout.text_w(&ui.tree, label, size)
             let c = if disabled { theme.dim(&ui.theme) } else { b.fg }
-            let _ = gfx.text_fb(r, font, fb, size, b.x + ((b.w - w) * 0.5).floor(), centered(base, line_h, b.y, b.h), label, ink(&c))
+            if b.flags & layout.BRANCH != 0 {
+                let d = (size * 0.28).max(3.0).min(b.w.min(b.h) * 0.4)
+                disclosure(r, b.x + b.w * 0.5, b.y + b.h * 0.5, d, ink_w, ink(&c), b.step > 0.5)
+            } else {
+                let w = layout.text_w(&ui.tree, label, size)
+                let _ = gfx.text_fb(r, font, fb, size, b.x + ((b.w - w) * 0.5).floor(), centered(base, line_h, b.y, b.h), label, ink(&c))
+            }
         }
         Kind.Checkbox => {
             let check = b.lo
@@ -379,15 +395,7 @@ fn draw_control(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_
             let cx = b.x + ui.theme.check * 0.5
             let cy = b.y + b.h * 0.5
             let d = (ui.theme.font_size * 0.28).max(3.0)
-            if open {
-                // downward disclosure chevron
-                gfx.line(r, cx - d, cy - d * 0.4, cx, cy + d * 0.6, ink_w, ic)
-                gfx.line(r, cx, cy + d * 0.6, cx + d, cy - d * 0.4, ink_w, ic)
-            } else {
-                // right-pointing disclosure chevron
-                gfx.line(r, cx - d * 0.4, cy - d, cx + d * 0.6, cy, ink_w, ic)
-                gfx.line(r, cx + d * 0.6, cy, cx - d * 0.4, cy + d, ink_w, ic)
-            }
+            disclosure(r, cx, cy, d, ink_w, ic, open)
             let _ = gfx.text_fb(r, font, fb, size, b.x + ui.theme.check + ui.theme.pad * 0.5, centered(base, line_h, b.y, b.h), label, ic)
         }
         Kind.DragFloat => {
@@ -495,13 +503,7 @@ fn draw_control(ui: &gui.Ui, r: &mut gfx.Renderer, i: usize, font: &Font, hover_
                 let cx = x_base + b.hi * 0.5
                 let cy = b.y + b.h * 0.5
                 let d = (ui.theme.font_size * 0.26).max(3.0)
-                if open {
-                    gfx.line(r, cx - d, cy - d * 0.4, cx, cy + d * 0.6, ink_w, ic)
-                    gfx.line(r, cx, cy + d * 0.6, cx + d, cy - d * 0.4, ink_w, ic)
-                } else {
-                    gfx.line(r, cx - d * 0.4, cy - d, cx + d * 0.6, cy, ink_w, ic)
-                    gfx.line(r, cx + d * 0.6, cy, cx - d * 0.4, cy + d, ink_w, ic)
-                }
+                disclosure(r, cx, cy, d, ink_w, ic, open)
             }
             let _ = gfx.text_fb(r, font, fb, size, x_base + b.hi + ui.theme.pad * 0.4, centered(base, line_h, b.y, b.h), label, ic)
         }

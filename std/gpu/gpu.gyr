@@ -67,6 +67,7 @@ pub struct Size {
 
 pub affine struct Gpu {
     d: backend.Device,
+    surface: u64,
     w: Waiter,
     pass_active: bool,
 }
@@ -153,7 +154,7 @@ pub async fn open<S: Surface>(win: &S) -> Result<Gpu, Error> {
         backend.close(d)
         return Err(e)
     }
-    Ok(Gpu { d: d, w: waiter(), pass_active: false })
+    Ok(Gpu { d: d, surface: surface, w: waiter(), pass_active: false })
 }
 
 // Whether a window's surface (the one its vk_surface made) presents in
@@ -167,11 +168,12 @@ pub fn open_compute() -> Result<Gpu, Error> {
     let wsi = Wsi { ext_addr: 0, ext_count: 0 }
     let inst = backend.create_instance(&wsi)?
     let d = backend.open(inst, 0, profiling())?
-    Ok(Gpu { d: d, w: waiter(), pass_active: false })
+    Ok(Gpu { d: d, surface: 0, w: waiter(), pass_active: false })
 }
 
 pub fn close(g: Gpu) {
-    let Gpu { d, w, pass_active } = g
+    let Gpu { d, surface, w, pass_active } = g
+    let _ = surface
     assert(!pass_active)
     stop(w)
     backend.close(d)
@@ -182,6 +184,40 @@ pub fn close(g: Gpu) {
 pub fn size(g: &Gpu) -> Size {
     let (w, h) = backend.size(&g.d)
     Size { width: w, height: h }
+}
+
+// SDL publishes pixel sizes by window slot. On Wayland Vulkan leaves the
+// extent up to the application, so acquire/present may never flag a resize.
+// Keep just the latest event for each live window, keyed by its VkSurfaceKHR.
+pub const SURFACES_MAX: usize = 8
+struct Resize {
+    surface: u64,
+    width: u32,
+    height: u32,
+}
+const EMPTY_RESIZE: Resize = Resize { surface: 0, width: 0, height: 0 }
+static var RESIZES: [Resize; SURFACES_MAX] = [EMPTY_RESIZE; SURFACES_MAX]
+
+pub fn set_surface_size(slot: usize, surface: u64, width: u32, height: u32) {
+    RESIZES[slot] = Resize { surface: surface, width: width, height: height }
+}
+
+// Apply pending resizes before computing the projection. An event-driven
+// application may draw only once before going back to sleep.
+pub fn frame_size(g: &mut Gpu) -> Size {
+    if backend.ENGINE == ENGINE_SPIRV && g.surface != 0 && !g.pass_active {
+        for i in 0..SURFACES_MAX {
+            let r = RESIZES[i]
+            if r.surface != g.surface { continue }
+            let (w, h) = backend.size(&g.d)
+            if r.width != 0 && r.height != 0 && (w != r.width || h != r.height) {
+                if backend.swapchain(&mut g.d, r.width, r.height).is_err() { break }
+            }
+            RESIZES[i] = EMPTY_RESIZE
+            break
+        }
+    }
+    size(g)
 }
 
 // The colour the current target (the window's image, or the texture of
@@ -615,6 +651,8 @@ pub fn retire_sampler(g: &mut Gpu, s: Sampler) {
 pub async fn present(g: &mut Gpu) {
     assert(pass_closed(g))
     backend.present_begin(&mut g.d)
+    // Raw GPU clients may have recorded the frame without calling frame_size.
+    let _ = frame_size(g)
     await settle(g)
 }
 

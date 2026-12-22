@@ -80,6 +80,22 @@ grep -q "= $small // BENCH_N" "$tmp/mandel.gyr" || { echo "FAIL mandel.gyr has n
 	"$gyr" build --host linux-x86_64 --check-roots "$here/stacks.gyr" -o "$tmp/stacks" ||
 	{ echo "FAIL stacks.gyr cross-build for linux-x86_64"; exit 1; }
 
+# Dynamic Linux uses pthreads and a PT_TLS word for Gyr's block.
+# Cross-build everywhere and exercise libc TLS on a native runner.
+for h in linux-x86_64 linux-aarch64; do
+	for mode in normal release; do
+		flags=
+		[ "$mode" = release ] && flags="--release --check-roots"
+		# shellcheck disable=SC2086
+		"$gyr" build --host "$h" $flags "$here/dynamic_linux.gyr" -o "$tmp/$h-$mode" ||
+			{ echo "FAIL dynamic_linux.gyr $h $mode build"; exit 1; }
+		if [ "$native" = "$h" ]; then
+			bounded 30 "$tmp/$h-$mode" || { echo "FAIL dynamic_linux.gyr $h $mode run"; exit 1; }
+			ran=$((ran + 1))
+		fi
+	done
+done
+
 cases="spawn supervisor blocking async stacks proj contend transfer affinity take_or_init"
 for h in macos-aarch64 linux-aarch64 linux-x86_64 windows-x86_64; do
 	if [ "$h" = "$native" ]; then

@@ -301,6 +301,9 @@ struct program {
 	struct deps *deps;
 	int dep_errors;
 	const char *lock_deps;
+	/* Digest of compile-time reads in evaluation order, set by
+	 * comptime_run() for the host image cache (driver.c). */
+	uint8_t reads_sha[32];
 	/* use c.NAME (docs/bindgen.md §5): --target (deps_opts.target) and
 	 * --locked, set by program_load_deps(). */
 	const char *c_target;

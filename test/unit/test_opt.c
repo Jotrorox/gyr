@@ -9,8 +9,9 @@
  *     (docs/ir.md §6), and ir_same_rep says which types share a
  *     representation;
  *   - opt_why prints a chain, says "not kept", or returns -1;
- *   - a function too large for the range analysis is an error that names
- *     OPT_RANGE_MAX_CELLS.
+ *   - a function too large for the range analysis keeps its checks without
+ *     an error, each recorded with a reason that names OPT_RANGE_MAX_CELLS,
+ *     so that #[checkfree] still refuses it.
  *
  * usage: test_opt TESTDIR   (test/opt) */
 
@@ -206,9 +207,28 @@ static void test_range_limit(void)
 		}
 		CHECK(verifies(l.ir));
 		int before = diag_error_count();
-		CHECK(pass_checks(l.ir) == 1);
+		CHECK(pass_checks(l.ir) == 0);
+		CHECK(diag_error_count() == before);
+		CHECK(f->blocks[NBLOCKS - 1].n == 2 && f->blocks[NBLOCKS - 1].ins[0].op == IR_CHECK_ADD);
+		uint32_t kept = 0;
+		for (uint32_t i = 0; i < l.ir->nchecks; i++)
+			if (l.ir->checks[i].f == f) {
+				kept++;
+				CHECK(strstr(l.ir->checks[i].why, "OPT_RANGE_MAX_CELLS (4194304)") != NULL);
+			}
+		CHECK(kept == 1);
+		/* the quiet analyses leave it alone too */
+		uint32_t recorded = l.ir->nchecks;
+		opt_checks_again(l.ir, f);
+		CHECK(f->blocks[NBLOCKS - 1].n == 2 && l.ir->nchecks == recorded);
+		arena a = {0};
+		CHECK(opt_ranges_build(l.ir, f, &a) == NULL);
+		arena_free(&a);
+		CHECK(diag_error_count() == before);
+		CHECK(verifies(l.ir));
+		f->flags |= IRF_CHECKFREE;
+		CHECK(pass_checkfree(l.ir) == 1);
 		CHECK(diag_error_count() == before + 1);
-		CHECK(l.ir->nchecks == 0);
 	}
 	unload(&l);
 }

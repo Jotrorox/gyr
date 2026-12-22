@@ -117,7 +117,9 @@ struct ev {
 	int over;          /* a limit was hit (reported once) */
 	int errors;
 	uint32_t cur;      /* the context being walked */
-	uint8_t *mat;      /* per function of ir->funcs: 0 not known, 1 being looked at, 2 no, 3 yes */
+	uint8_t *mat;      /* per function of ir->funcs: does a call of it matter (find_matters) */
+	uint32_t *ftab;    /* function pointer -> its index in ir->funcs + 1 */
+	uint32_t fmask;
 	struct ememo *memo;
 	struct ir_func *path[EV_MAX_DEPTH + 2];   /* the functions being walked, outermost first */
 };
@@ -282,45 +284,86 @@ static struct av opnd(const struct av *r, const struct ir_opnd *o)
 static struct av walk(struct ev *E, struct ir_func *f, const struct av *env, uint32_t nenv,
 		      uint32_t depth, int record, span origin);
 
-/* Whether a call of g can matter to the recording walk: g, or what it
- * calls, registers a waker, spawns, makes a future, or stores a reference
- * (docs/exec.md §14.6). A function that does none of these gives the walk
- * nothing but its result, so a call of it whose result is no reference
- * or integer is not walked: the plain arithmetic under a task (std.tls's
- * field multiplications) costs the check nothing. Recursion and a call
- * chain deeper than EV_MAX_DEPTH count as mattering. */
-static int matters(struct ev *E, struct ir_func *g, uint32_t depth)
+/* Where g is, or would be, in the table from function pointers to their
+ * index in ir->funcs (open addressing, at most half full). */
+static uint32_t func_slot(const struct ev *E, const struct ir_func *g)
 {
-	if (!g || !(g->flags & IRF_LOWERED) || !g->nblocks)
-		return 0;
-	uint32_t k = 0;
-	while (k < E->ir->nfuncs && E->ir->funcs[k] != g)
-		k++;
-	if (k == E->ir->nfuncs || depth > EV_MAX_DEPTH)
+	uint32_t h = (uint32_t)(((uintptr_t)g >> 4) * 2654435761u) & E->fmask;
+	while (E->ftab[h] && E->ir->funcs[E->ftab[h] - 1] != g)
+		h = (h + 1) & E->fmask;
+	return h;
+}
+
+/* What f does itself that the recording walk must see. */
+static int does_matter(const struct ir_func *f, const struct ir_insn *in)
+{
+	if (is_register_call(in) || in->op == IR_SPAWN || in->op == IR_FUTURE)
 		return 1;
-	if (!E->mat) {
-		E->mat = arena_alloc(E->a, E->ir->nfuncs ? E->ir->nfuncs : 1);
-		memset(E->mat, 0, E->ir->nfuncs ? E->ir->nfuncs : 1);
+	if (in->op == IR_STORE)
+		return in->n >= 2 && in->a[1].kind == IRO_REG &&
+		       f->regs[in->a[1].reg].ty->kind == TY_REF;
+	return in->op == IR_MEMCPY && in->n >= 2 && has_ref(in->ty, 0);
+}
+
+/* Finds the functions a call of which can matter to the recording walk:
+ * those that register a waker, spawn, make a future, or store a reference
+ * (docs/exec.md §14.6), and those that call one that does. The others give
+ * the walk nothing but their result, so a call of one whose result is no
+ * reference or integer is not walked: the plain arithmetic under a task
+ * (std.tls's field multiplications) costs the check nothing. The calls are
+ * gathered once and followed backwards until nothing changes, so functions
+ * that call each other count only when one of them does something. */
+static void find_matters(struct ev *E)
+{
+	struct ir_program *ir = E->ir;
+	uint32_t cap = 16, ncall = 0, n = 0;
+	while (cap < ir->nfuncs * 2)
+		cap *= 2;
+	E->fmask = cap - 1;
+	E->ftab = arena_alloc(E->a, cap * sizeof *E->ftab);
+	memset(E->ftab, 0, cap * sizeof *E->ftab);
+	E->mat = arena_alloc(E->a, ir->nfuncs + 1);
+	memset(E->mat, 0, ir->nfuncs + 1);
+	for (uint32_t k = 0; k < ir->nfuncs; k++) {
+		struct ir_func *f = ir->funcs[k];
+		E->ftab[func_slot(E, f)] = k + 1;
+		if (!(f->flags & IRF_LOWERED))
+			continue;
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				ncall += in->op == IR_CALL;
+				E->mat[k] |= (uint8_t)does_matter(f, in);
+			}
 	}
-	if (E->mat[k])
-		return E->mat[k] != 2;
-	E->mat[k] = 1;
-	int yes = 0;
-	for (uint32_t b = 0; b < g->nblocks && !yes; b++)
-		for (uint32_t i = 0; i < g->blocks[b].n && !yes; i++) {
-			const struct ir_insn *in = &g->blocks[b].ins[i];
-			if (is_register_call(in) || in->op == IR_SPAWN || in->op == IR_FUTURE)
-				yes = 1;
-			else if (in->op == IR_STORE && in->n >= 2 && in->a[1].kind == IRO_REG &&
-				 g->regs[in->a[1].reg].ty->kind == TY_REF)
-				yes = 1;
-			else if (in->op == IR_MEMCPY && in->n >= 2 && has_ref(in->ty, 0))
-				yes = 1;
-			else if (in->op == IR_CALL && matters(E, in->callee, depth + 1))
-				yes = 1;
-		}
-	E->mat[k] = yes ? 3 : 2;
-	return yes;
+	uint32_t (*call)[2] = arena_alloc(E->a, (ncall + 1) * sizeof *call);
+	for (uint32_t k = 0; k < ir->nfuncs; k++) {
+		struct ir_func *f = ir->funcs[k];
+		if (!(f->flags & IRF_LOWERED) || E->mat[k])
+			continue;
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			for (uint32_t i = 0; i < f->blocks[b].n; i++) {
+				const struct ir_insn *in = &f->blocks[b].ins[i];
+				uint32_t g = in->op == IR_CALL && in->callee
+					? E->ftab[func_slot(E, in->callee)] : 0;
+				if (g) {
+					call[n][0] = k;
+					call[n++][1] = g - 1;
+				}
+			}
+	}
+	for (int more = 1; more;) {
+		more = 0;
+		for (uint32_t i = 0; i < n; i++)
+			if (E->mat[call[i][1]] && !E->mat[call[i][0]])
+				E->mat[call[i][0]] = 1, more = 1;
+	}
+}
+
+static int matters(const struct ev *E, const struct ir_func *g)
+{
+	uint32_t k = E->ftab[func_slot(E, g)];
+	return !k || E->mat[k - 1];
 }
 
 /* The value of one instruction's result; with record, also what it
@@ -448,7 +491,7 @@ static struct av step(struct ev *E, struct ir_func *f, const struct ir_insn *in,
 		}
 		if (!g || !(g->flags & IRF_LOWERED) || !g->nblocks)
 			return v;
-		int mat = matters(E, g, depth);
+		int mat = matters(E, g);
 		if ((!record || !mat) &&
 		    (in->dst == IR_NONE || (f->regs[in->dst].ty->kind != TY_REF &&
 					    f->regs[in->dst].ty->kind != TY_INT)))
@@ -609,6 +652,8 @@ static struct av walk(struct ev *E, struct ir_func *f, const struct av *env, uin
 		      uint32_t depth, int record, span origin)
 {
 	if (depth > EV_MAX_DEPTH) {
+		if (!record)   /* only its value: unknown */
+			return av_any();
 		over(E, f->sp, "EV_MAX_DEPTH nested calls", EV_MAX_DEPTH);
 		return av_any();
 	}
@@ -651,7 +696,13 @@ static struct av walk(struct ev *E, struct ir_func *f, const struct av *env, uin
 					r[in->dst] = r[in->dst].kind == AV_NONE ? v : join(&r[in->dst], &v);
 			}
 	struct av out = ret.kind == AV_NONE ? av_any() : ret;
-	if (depth > 0 && !E->over && E->mem_gen == gen0 && E->hit_rec == rec0 &&
+	/* A walk that stopped on a recursive call depends on the path it was
+	 * made from. For the value alone that is no matter: the recursive call
+	 * gave "unknown", which stands for whatever it gives on another path,
+	 * and the recording walk makes its own calls, so nothing stored or
+	 * registered is lost. Without this a recursive-descent parser is walked
+	 * once per path through its cycle, which is exponential. */
+	if (depth > 0 && !E->over && E->mem_gen == gen0 && (!record || E->hit_rec == rec0) &&
 	    E->nw == nw0 && E->nctx == nctx0)
 		memo_put(E, f, record, env, narg, out);
 	return out;
@@ -671,6 +722,7 @@ static int alias(const struct av *a, const struct av *b)
 static void analyse(struct ev *E)
 {
 	struct ir_program *ir = E->ir;
+	find_matters(E);
 	for (int round = 0; round < EV_MAX_ROUNDS; round++) {
 		E->nctx = 0;
 		E->nw = 0;

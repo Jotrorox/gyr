@@ -1,0 +1,201 @@
+// gyr: size --events
+// A recursive-descent parser in an async program: ten functions that all
+// call each other. The two-waiters check used to walk the cycle once per
+// path through it, and gave up at EV_MAX_WORK (lib/lua's parser did that
+// to every async program that ran a script).
+use hal.timer
+
+#[recursive(max_depth = 10)]
+fn group(s: &[u8], at: usize, depth: usize) -> usize {
+    if depth == 0 || at >= s.len {
+        return at
+    }
+    match s[at] {
+        b'b' => return unary(s, at + 1, depth - 1),
+        b'c' => return call(s, at + 1, depth - 1),
+        b'd' => return index(s, at + 1, depth - 1),
+        b'e' => return list(s, at + 1, depth - 1),
+        b'f' => return table(s, at + 1, depth - 1),
+        b'g' => return lambda_(s, at + 1, depth - 1),
+        b'h' => return binary(s, at + 1, depth - 1),
+        b'i' => return ternary(s, at + 1, depth - 1),
+        b'j' => return chain(s, at + 1, depth - 1),
+        _ => return at + 1,
+    }
+}
+
+#[recursive(max_depth = 10)]
+fn unary(s: &[u8], at: usize, depth: usize) -> usize {
+    if depth == 0 || at >= s.len {
+        return at
+    }
+    match s[at] {
+        b'a' => return group(s, at + 1, depth - 1),
+        b'c' => return call(s, at + 1, depth - 1),
+        b'd' => return index(s, at + 1, depth - 1),
+        b'e' => return list(s, at + 1, depth - 1),
+        b'f' => return table(s, at + 1, depth - 1),
+        b'g' => return lambda_(s, at + 1, depth - 1),
+        b'h' => return binary(s, at + 1, depth - 1),
+        b'i' => return ternary(s, at + 1, depth - 1),
+        b'j' => return chain(s, at + 1, depth - 1),
+        _ => return at + 1,
+    }
+}
+
+#[recursive(max_depth = 10)]
+fn call(s: &[u8], at: usize, depth: usize) -> usize {
+    if depth == 0 || at >= s.len {
+        return at
+    }
+    match s[at] {
+        b'a' => return group(s, at + 1, depth - 1),
+        b'b' => return unary(s, at + 1, depth - 1),
+        b'd' => return index(s, at + 1, depth - 1),
+        b'e' => return list(s, at + 1, depth - 1),
+        b'f' => return table(s, at + 1, depth - 1),
+        b'g' => return lambda_(s, at + 1, depth - 1),
+        b'h' => return binary(s, at + 1, depth - 1),
+        b'i' => return ternary(s, at + 1, depth - 1),
+        b'j' => return chain(s, at + 1, depth - 1),
+        _ => return at + 1,
+    }
+}
+
+#[recursive(max_depth = 10)]
+fn index(s: &[u8], at: usize, depth: usize) -> usize {
+    if depth == 0 || at >= s.len {
+        return at
+    }
+    match s[at] {
+        b'a' => return group(s, at + 1, depth - 1),
+        b'b' => return unary(s, at + 1, depth - 1),
+        b'c' => return call(s, at + 1, depth - 1),
+        b'e' => return list(s, at + 1, depth - 1),
+        b'f' => return table(s, at + 1, depth - 1),
+        b'g' => return lambda_(s, at + 1, depth - 1),
+        b'h' => return binary(s, at + 1, depth - 1),
+        b'i' => return ternary(s, at + 1, depth - 1),
+        b'j' => return chain(s, at + 1, depth - 1),
+        _ => return at + 1,
+    }
+}
+
+#[recursive(max_depth = 10)]
+fn list(s: &[u8], at: usize, depth: usize) -> usize {
+    if depth == 0 || at >= s.len {
+        return at
+    }
+    match s[at] {
+        b'a' => return group(s, at + 1, depth - 1),
+        b'b' => return unary(s, at + 1, depth - 1),
+        b'c' => return call(s, at + 1, depth - 1),
+        b'd' => return index(s, at + 1, depth - 1),
+        b'f' => return table(s, at + 1, depth - 1),
+        b'g' => return lambda_(s, at + 1, depth - 1),
+        b'h' => return binary(s, at + 1, depth - 1),
+        b'i' => return ternary(s, at + 1, depth - 1),
+        b'j' => return chain(s, at + 1, depth - 1),
+        _ => return at + 1,
+    }
+}
+
+#[recursive(max_depth = 10)]
+fn table(s: &[u8], at: usize, depth: usize) -> usize {
+    if depth == 0 || at >= s.len {
+        return at
+    }
+    match s[at] {
+        b'a' => return group(s, at + 1, depth - 1),
+        b'b' => return unary(s, at + 1, depth - 1),
+        b'c' => return call(s, at + 1, depth - 1),
+        b'd' => return index(s, at + 1, depth - 1),
+        b'e' => return list(s, at + 1, depth - 1),
+        b'g' => return lambda_(s, at + 1, depth - 1),
+        b'h' => return binary(s, at + 1, depth - 1),
+        b'i' => return ternary(s, at + 1, depth - 1),
+        b'j' => return chain(s, at + 1, depth - 1),
+        _ => return at + 1,
+    }
+}
+
+#[recursive(max_depth = 10)]
+fn lambda_(s: &[u8], at: usize, depth: usize) -> usize {
+    if depth == 0 || at >= s.len {
+        return at
+    }
+    match s[at] {
+        b'a' => return group(s, at + 1, depth - 1),
+        b'b' => return unary(s, at + 1, depth - 1),
+        b'c' => return call(s, at + 1, depth - 1),
+        b'd' => return index(s, at + 1, depth - 1),
+        b'e' => return list(s, at + 1, depth - 1),
+        b'f' => return table(s, at + 1, depth - 1),
+        b'h' => return binary(s, at + 1, depth - 1),
+        b'i' => return ternary(s, at + 1, depth - 1),
+        b'j' => return chain(s, at + 1, depth - 1),
+        _ => return at + 1,
+    }
+}
+
+#[recursive(max_depth = 10)]
+fn binary(s: &[u8], at: usize, depth: usize) -> usize {
+    if depth == 0 || at >= s.len {
+        return at
+    }
+    match s[at] {
+        b'a' => return group(s, at + 1, depth - 1),
+        b'b' => return unary(s, at + 1, depth - 1),
+        b'c' => return call(s, at + 1, depth - 1),
+        b'd' => return index(s, at + 1, depth - 1),
+        b'e' => return list(s, at + 1, depth - 1),
+        b'f' => return table(s, at + 1, depth - 1),
+        b'g' => return lambda_(s, at + 1, depth - 1),
+        b'i' => return ternary(s, at + 1, depth - 1),
+        b'j' => return chain(s, at + 1, depth - 1),
+        _ => return at + 1,
+    }
+}
+
+#[recursive(max_depth = 10)]
+fn ternary(s: &[u8], at: usize, depth: usize) -> usize {
+    if depth == 0 || at >= s.len {
+        return at
+    }
+    match s[at] {
+        b'a' => return group(s, at + 1, depth - 1),
+        b'b' => return unary(s, at + 1, depth - 1),
+        b'c' => return call(s, at + 1, depth - 1),
+        b'd' => return index(s, at + 1, depth - 1),
+        b'e' => return list(s, at + 1, depth - 1),
+        b'f' => return table(s, at + 1, depth - 1),
+        b'g' => return lambda_(s, at + 1, depth - 1),
+        b'h' => return binary(s, at + 1, depth - 1),
+        b'j' => return chain(s, at + 1, depth - 1),
+        _ => return at + 1,
+    }
+}
+
+#[recursive(max_depth = 10)]
+fn chain(s: &[u8], at: usize, depth: usize) -> usize {
+    if depth == 0 || at >= s.len {
+        return at
+    }
+    match s[at] {
+        b'a' => return group(s, at + 1, depth - 1),
+        b'b' => return unary(s, at + 1, depth - 1),
+        b'c' => return call(s, at + 1, depth - 1),
+        b'd' => return index(s, at + 1, depth - 1),
+        b'e' => return list(s, at + 1, depth - 1),
+        b'f' => return table(s, at + 1, depth - 1),
+        b'g' => return lambda_(s, at + 1, depth - 1),
+        b'h' => return binary(s, at + 1, depth - 1),
+        b'i' => return ternary(s, at + 1, depth - 1),
+        _ => return at + 1,
+    }
+}
+
+async fn main() {
+    let end = group("bcdefghij", 0, 9)
+    await timer.after((end as u32).ms())
+}

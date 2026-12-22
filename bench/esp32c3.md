@@ -146,7 +146,7 @@ hardware gate.
 
 | Program | Flash before → after | Static RAM before → after | Stack before → after | Net RAM before → after |
 |---|---:|---:|---:|---:|
-| TCP connect and close | 19,394 → 13,758 | 5,660 → 3,388 | 496 → 400 | 5,549 → 3,287 |
+| TCP connect and close | 19,394 → 13,502 | 5,660 → 3,388 | 496 → 400 | 5,549 → 3,287 |
 | Static TCP echo | 20,930 → 15,550 | 5,772 → 4,576 | 544 → 496 | 5,549 → 4,391 |
 | DHCP TCP echo | 20,930 → 18,622 | 5,772 → 4,628 | 544 → 512 | 5,549 → 4,443 |
 | UDP echo | 20,420 → 10,346 | 5,840 → 4,504 | 656 → 512 | 5,549 → 4,273 |

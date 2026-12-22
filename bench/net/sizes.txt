@@ -1,5 +1,5 @@
 # program flash static_ram stack net_ram
-tcp 13758 3388 400 3287
+tcp 13502 3388 400 3287
 static_tcp 15550 4576 496 4391
 tcp_dhcp 18622 4628 512 4443
 udp 10346 4504 512 4273

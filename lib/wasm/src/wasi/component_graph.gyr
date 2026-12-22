@@ -82,7 +82,7 @@ fn canon(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
     } else {
         let i = read_id(g, scope, r, C_FUNC)?
         let guest = g.lifts[i]
-        target = Link { iface: guest.iface, name: guest.name, ty: guest.ty, lift: if guest.iface.end == 0 { i } else { NONE }, ..UNBOUND_LINK }
+        target = Link { iface: guest.iface, name: guest.name, ty: guest.ty, host: guest.host, lift: if guest.iface.end == 0 { i } else { NONE }, ..UNBOUND_LINK }
     }
     target.scope = scope
     target = canon_options(g, scope, r, target, form == 0)?
@@ -100,7 +100,7 @@ fn canon(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
     declare(g, scope, 0, id)
 }
 
-fn component_import(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wasm.Error> {
+fn component_import(g: &mut Plan, scope: usize, r: &mut Cursor, h: &mut HostWorld) -> Result<(), wasm.Error> {
     let field = external(r)?
     let name = part(r.data, field)
     let bound = type_bound(g, scope, r)?
@@ -130,14 +130,27 @@ fn component_import(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), wa
             }
         }
         if id == NONE {
-            if bound.kind != C_INSTANCE { return Err(wasm.Error.MissingImport) }
-            _ = p2_iface(name)?
+            if bound.kind != C_INSTANCE {
+                blame(g, name, ": nothing provides this import", "", "")
+                return Err(wasm.Error.MissingImport)
+            }
             let desc = g.interfaces[g.shapes[bound.index].result]
+            if let Some(iface) = host_find(g, r.data, h, name)? {
+                id = host_interface(g, r.data, h, iface, field, desc)?
+                return declare(g, scope, C_INSTANCE, id)
+            }
+            if p2_iface(name).is_err() && !only_types(g, desc) {
+                blame(g, name, ": nothing provides this import", "", "")
+                return Err(wasm.Error.MissingImport)
+            }
             id = g.interfaces.len()
-            g.interfaces.push(Interface { wasi: field, ..desc })
+            g.interfaces.push(Interface { wasi: if p2_iface(name).is_ok() { field } else { EMPTY }, ..desc })
         }
     }
-    check_bound(g, r.data, bound, id)?
+    if let Err(e) = check_bound(g, r.data, bound, id) {
+        blame(g, name, ": what provides this import has other functions or types", "", "")
+        return Err(e)
+    }
     if bound.kind == C_COMPONENT {
         // Keep a parameter's ascribed exports local to this import.
         // Another instantiation may use the same definition with a
@@ -209,7 +222,7 @@ fn component_start(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), was
 // core instances and resource identities. Only the lexical environment and
 // explicitly supplied arguments cross a component boundary.
 #[recursive(max_depth = 40)]
-fn instantiate(g: &mut Plan, b: &[u8], def: Definition, inputs: usize, depth: usize) -> Result<usize, wasm.Error> {
+fn instantiate(g: &mut Plan, b: &[u8], def: Definition, inputs: usize, h: &mut HostWorld, depth: usize) -> Result<usize, wasm.Error> {
     let src = def.source
     if depth >= 32 || src.end - src.start > g.bytes_left { return Err(wasm.Error.Limit) }
     g.bytes_left -= src.end - src.start
@@ -249,10 +262,10 @@ fn instantiate(g: &mut Plan, b: &[u8], def: Definition, inputs: usize, depth: us
                 var iface = args
                 if !inline {
                     let nested = g.definitions[i]
-                    iface = instantiate(g, b, nested, args, depth + 1)?
+                    iface = instantiate(g, b, nested, args, h, depth + 1)?
                 }
                 declare(g, scope, C_INSTANCE, iface)?
-            } else if id == 6 { alias_entry(g, scope, &mut q, false)? } else if id == 7 { type_definition(g, scope, &mut q, 0)? } else if id == 8 { canon(g, scope, &mut q)? } else if id == 9 { component_start(g, scope, &mut q)? } else if id == 10 { component_import(g, scope, &mut q)? } else if id == 11 { component_export(g, scope, &mut q)? } else { return Err(wasm.Error.Unsupported) }
+            } else if id == 6 { alias_entry(g, scope, &mut q, false)? } else if id == 7 { type_definition(g, scope, &mut q, 0)? } else if id == 8 { canon(g, scope, &mut q)? } else if id == 9 { component_start(g, scope, &mut q)? } else if id == 10 { component_import(g, scope, &mut q, h)? } else if id == 11 { component_export(g, scope, &mut q)? } else { return Err(wasm.Error.Unsupported) }
         }
         if q.pos != q.end { return Err(wasm.Error.Invalid) }
     }
@@ -268,15 +281,16 @@ fn instantiate(g: &mut Plan, b: &[u8], def: Definition, inputs: usize, depth: us
     }
     Ok(outputs)
 }
-fn graph_plan(g: &mut Plan, b: &[u8], source: Span) -> Result<usize, wasm.Error> {
+fn graph_plan(g: &mut Plan, b: &[u8], source: Span, h: &mut HostWorld) -> Result<usize, wasm.Error> {
     if source.start > source.end || source.end > b.len() { return Err(wasm.Error.Invalid) }
     for grant in g.provisions {
         if grant.name.start > grant.name.end || grant.name.end > b.len() { return Err(wasm.Error.Invalid) }
     }
-    instantiate(g, b, Definition { source: source, parent: NONE, contract: NONE }, NONE, 0)
+    instantiate(g, b, Definition { source: source, parent: NONE, contract: NONE }, NONE, h, 0)
 }
 fn component_plan(g: &mut Plan, b: &[u8]) -> Result<(), wasm.Error> {
-    let exports = graph_plan(g, b, Span { start: 0, end: b.len() })?
+    var h = no_host()
+    let exports = graph_plan(g, b, Span { start: 0, end: b.len() }, &mut h)?
     var field = g.interfaces[exports].head
     var found = false
     while field != NONE {

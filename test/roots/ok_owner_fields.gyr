@@ -1,0 +1,68 @@
+// gyr: check --roots
+// A parameter's fields that are owners themselves have roots of their own:
+// a call may shrink one while it uses another (err_owner_fields.gyr has
+// what stays an error).
+struct Bytes { xs: [u8; >..<] }
+struct Both { a: Bytes, b: Bytes, n: usize }
+
+fn move_last(src: &mut Bytes, to: &mut Bytes) {
+    let last = &src.xs[src.xs.len() - 1]
+    _ = to.xs.pop()
+    to.xs.push(last + 0)
+}
+fn siblings(o: &mut Both) {
+    move_last(&mut o.a, &mut o.b)
+    let r = &o.a.xs[0]
+    o.b.xs.clear()
+    o.n += r as usize
+}
+fn whole(o: &mut Both) { siblings(o) }
+
+fn wipe(o: &mut Both) {
+    o.a.xs.clear()
+    o.b.xs.clear()
+}
+// The call shrinks one variable at one point, however many of its fields:
+// a block has room for 64 such points.
+fn often() {
+    var o = Both { a: Bytes { xs: [] }, b: Bytes { xs: [] }, n: 0 }
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+    wipe(&mut o)
+}
+
+fn main() {
+    often()
+    var o = Both { a: Bytes { xs: [1, 2] }, b: Bytes { xs: [3] }, n: 0 }
+    whole(&mut o)
+}

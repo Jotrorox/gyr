@@ -16,7 +16,7 @@
 
 #include "roots.h"
 #include "cache.h"
-#include "types.h"
+#include "types_impl.h"
 
 #include <assert.h>
 #include <stddef.h>
@@ -146,6 +146,8 @@ struct entry {
 	uint8_t kind;
 	uint16_t depth;       /* E_LOCAL, E_HIDDEN */
 	uint16_t param;       /* E_PARG, E_PCONT */
+	uint16_t field;       /* … of a split parameter (split_param): the field, from 1; 0 the rest */
+	uint16_t cls;         /* E_PARG of a split parameter: the first with its type, from 1 */
 	struct decl *decl;    /* E_STATIC, E_LOCAL; E_PARG/E_PCONT: the parameter */
 	const char *what;     /* E_HIDDEN: how messages call it */
 };
@@ -155,7 +157,7 @@ enum sym_kind { SY_PARG, SY_PCONT, SY_STATIC, SY_ANY };
 /* A root in a summary, in terms the caller can translate. */
 struct sym {
 	uint8_t kind, in;
-	uint16_t param;
+	uint16_t param, field;
 	struct decl *decl;    /* SY_STATIC */
 };
 
@@ -181,6 +183,7 @@ struct summary {
 enum op_kind {
 	O_SET,       /* dst = c | a | b | args */
 	O_INTERIOR,  /* dst = interior(a) */
+	O_FIELD,     /* dst = a, of a split parameter only the part ent names (split_param) */
 	O_LOAD,      /* dst = contents of the locations in a (checks T1) */
 	O_DEF,       /* ent = a: a binding (strong, no S1: it is in scope) */
 	O_STORE,     /* locations a (or local ent, strongly) = b (S1) */
@@ -227,6 +230,7 @@ struct cfg {
 	int nent, capent;
 	arena *a;
 	int full;             /* a limit was hit (reported) */
+	int split;            /* it has a split parameter (split_param) */
 	int ntemps;
 	uint32_t captemps;
 	int *tblk, *top, *tslot;  /* temp: defining block, op index, state slot */
@@ -426,6 +430,8 @@ static int new_ent(struct cfg *g, int kind, int depth, int param, struct decl *d
 		   const char *what)
 {
 	if (g->nent == ROOTS_MAX) {
+		if (g->split)   /* lower_fn does without */
+			return 0;
 		limit_hit(g, cur_fn, "roots", ROOTS_MAX);
 		return 0;
 	}
@@ -443,6 +449,7 @@ static int new_ent(struct cfg *g, int kind, int depth, int param, struct decl *d
 	e->kind = (uint8_t)kind;
 	e->depth = (uint16_t)depth;
 	e->param = (uint16_t)param;
+	e->field = e->cls = 0;
 	e->decl = d;
 	e->what = what;
 	return g->nent++;
@@ -464,6 +471,11 @@ static const char *desc(struct cfg *g, int i)
 	char *b = buf[k = (k + 1) % 6];
 	struct entry *e = &g->ent[i];
 	const char *nm = e->decl && e->decl->name ? e->decl->name : "?";
+	if (e->field) {
+		snprintf(b, sizeof buf[0], e->kind == E_PCONT ? "data behind '%s.%s'" : "'%s.%s'", nm,
+			 e->what);
+		return b;
+	}
 	switch (e->kind) {
 	case E_ANY: return "a static";
 	case E_STATIC:
@@ -484,10 +496,10 @@ static const char *desc(struct cfg *g, int i)
 static struct sym sym_of(struct cfg *g, int i, int in)
 {
 	struct entry *e = &g->ent[i];
-	struct sym s = {0, (uint8_t)in, 0, NULL};
+	struct sym s = {0, (uint8_t)in, 0, 0, NULL};
 	switch (e->kind) {
-	case E_PARG: s.kind = SY_PARG; s.param = e->param; break;
-	case E_PCONT: s.kind = SY_PCONT; s.param = e->param; break;
+	case E_PARG: s.kind = SY_PARG; s.param = e->param; s.field = e->field; break;
+	case E_PCONT: s.kind = SY_PCONT; s.param = e->param; s.field = e->field; break;
 	case E_STATIC: s.kind = SY_STATIC; s.decl = e->decl; break;
 	default: s.kind = SY_ANY; break;
 	}
@@ -496,7 +508,8 @@ static struct sym sym_of(struct cfg *g, int i, int in)
 
 static int sym_eq(const struct sym *a, const struct sym *b)
 {
-	return a->kind == b->kind && a->in == b->in && a->param == b->param && a->decl == b->decl;
+	return a->kind == b->kind && a->in == b->in && a->param == b->param &&
+	       a->field == b->field && a->decl == b->decl;
 }
 
 static void summary_full(struct rfn *F)
@@ -537,8 +550,17 @@ static void add_ret(struct rctx *R, struct rfn *F, struct sym s)
 
 enum { SL_ST, SL_TR, SL_AL };   /* add_entry's lists: stores, truncations, aliases */
 
+static int of_param(const struct sym *s)
+{
+	return s->kind == SY_PARG || s->kind == SY_PCONT;
+}
+
 static void add_entry(struct rctx *R, struct rfn *F, int which, struct sentry e, int with_b)
 {
+	/* Two fields of one split parameter share no memory in any call. */
+	if (which == SL_AL && of_param(&e.a) && of_param(&e.b) && e.a.param == e.b.param &&
+	    e.a.field != e.b.field)
+		return;
 	struct summary *S = F->s;
 	const struct sentry *list = which == SL_ST ? S->st : which == SL_TR ? S->tr : S->al;
 	uint32_t n = which == SL_ST ? S->nst : which == SL_TR ? S->ntr : S->nal;
@@ -904,6 +926,85 @@ static int hidden(struct lctx *L, const char *what)
 	return new_ent(L->g, E_HIDDEN, L->depth > 0 ? L->depth : 1, 0, NULL, what);
 }
 
+/* ---- split parameters ---------------------------------------------------- */
+
+/* An owner whose references are all its own growing arrays: nothing in it
+ * can refer to another part of it. */
+static int pure_owner(struct type *t, int depth)
+{
+	struct node *s = t && t->kind == TY_STRUCT && !t->n ? struct_node(t) : NULL;
+	if (!s || depth > 8 || !owns_arrays(t))
+		return 0;
+	for (uint32_t i = 0; i < s->n; i++) {
+		struct node *f = s->list[i];
+		if (f->kind != N_FIELD)
+			continue;
+		struct type *ft = field_type(t, f);
+		if (owned_field(f) ? !is_ref(ft) || has_refs(ft->a->a)
+		    : has_refs(ft) && !pure_owner(ft, depth + 1))
+			return 0;
+	}
+	return 1;
+}
+
+/* The fields of parameter p's owner that are owners themselves get roots
+ * of their own, so a call may shrink one while it uses another: they are
+ * disjoint whatever the argument is. The parameter's plain roots stand for
+ * the rest of the owner. */
+static void split_param(struct lctx *L, struct node *fn, int p)
+{
+	struct cfg *g = L->g;
+	struct decl *d = fn->list[p]->decl;
+	struct type *t = is_ref(d->ty) && !d->ty->b ? d->ty->a : NULL;
+	if (!pure_owner(t, 0))
+		return;
+	struct node *s = struct_node(t);
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < s->n; i++)
+		n += s->list[i]->kind == N_FIELD && pure_owner(field_type(t, s->list[i]), 0);
+	if (n < 2 || g->nent + 2 * (int)n > ROOTS_MAX / 2)
+		return;
+	int cls = p + 1;
+	for (int q = 0; q < p; q++)
+		if (g->parg[q] >= 0 && g->ent[g->parg[q]].cls && fn->list[q]->decl->ty->a == t) {
+			cls = g->ent[g->parg[q]].cls;
+			break;
+		}
+	g->ent[g->parg[p]].cls = (uint16_t)cls;
+	g->split = 1;
+	for (uint32_t i = 0; i < s->n; i++) {
+		if (s->list[i]->kind != N_FIELD || !pure_owner(field_type(t, s->list[i]), 0))
+			continue;
+		for (int k = 0; k < 2; k++) {
+			int e = new_ent(g, k ? E_PCONT : E_PARG, 0, p, d, s->list[i]->name);
+			g->ent[e].field = (uint16_t)(i + 1);
+			g->ent[e].cls = (uint16_t)cls;
+		}
+	}
+}
+
+/* The locations locs of an owner of type t, narrowed to field name. */
+static int e_field(struct lctx *L, struct node *x, int locs, struct type *t)
+{
+	struct cfg *g = L->g;
+	if (locs < 0 || !t || t->kind != TY_STRUCT)
+		return locs;
+	for (int p = 0; p < g->nparams && p < ROOTS_MAX_PARAMS; p++) {
+		if (g->parg[p] < 0 || !g->ent[g->parg[p]].cls || L->F->fn->list[p]->decl->ty->a != t)
+			continue;
+		int cls = g->ent[g->parg[p]].cls, field = 0;
+		for (int i = 0; i < g->nent; i++)
+			if (g->ent[i].kind == E_PARG && g->ent[i].cls == cls && g->ent[i].field &&
+			    !strcmp(g->ent[i].what, x->name))
+				field = g->ent[i].field;
+		int v = e_unary(L, O_FIELD, x->sp, locs, 0);
+		struct blk *b = &g->b[L->cur];
+		b->ops[b->n - 1].ent = cls << 16 | field;
+		return v;
+	}
+	return locs;
+}
+
 /* ---- places and values --------------------------------------------------- */
 
 /* A name bound to a payload field of a variable-mode value (check.c,
@@ -958,9 +1059,10 @@ static int lv_or_loc(struct lctx *L, struct node *x, int *isplace)
 			return -1;  /* Enum.Variant, Type.item */
 		if (is_ref(base->ty)) {
 			*isplace = 1;
-			return lv(L, base);
+			return e_field(L, x, lv(L, base), strip(base->ty));
 		}
-		return lv_or_loc(L, base, isplace);
+		int t = lv_or_loc(L, base, isplace);
+		return *isplace ? e_field(L, x, t, base->ty) : t;
 	}
 	case N_INDEX: {
 		struct node *base = x->a;
@@ -2129,7 +2231,7 @@ static int lv(struct lctx *L, struct node *x)
 	}
 }
 
-static void lower_fn(struct rctx *R, struct rfn *F)
+static void lower_with(struct rctx *R, struct rfn *F, int split)
 {
 	struct node *fn = F->fn;
 	struct cfg *g = arena_alloc(&R->a, sizeof *g);
@@ -2161,6 +2263,9 @@ static void lower_fn(struct rctx *R, struct rfn *F)
 			g->pcont[i] = new_ent(g, E_PCONT, 0, (int)i, d, NULL);
 		}
 	}
+	for (uint32_t i = 0; split && i < fn->n; i++)
+		if (g->parg[i] >= 0)
+			split_param(L, fn, (int)i);
 	L->depth = 0;
 	struct node *body = fn->c;
 	int v = body->kind == N_BLOCK ? lblock(L, body, 0) : lv(L, body);
@@ -2170,6 +2275,17 @@ static void lower_fn(struct rctx *R, struct rfn *F)
 		struct node *tail = body->kind == N_BLOCK && body->n ? body->list[body->n - 1] : body;
 		e_ret(L, tail->sp, v);
 	}
+}
+
+/* The analysis can add a few statics. A function whose locals leave no
+ * room for them beside split parameters goes without the split. */
+#define ROOTS_SPLIT_ROOM 16
+
+static void lower_fn(struct rctx *R, struct rfn *F)
+{
+	lower_with(R, F, 1);
+	if (F->g->split && F->g->nent > ROOTS_MAX - ROOTS_SPLIT_ROOM)
+		lower_with(R, F, 0);
 }
 
 /* ---- 4. analysis --------------------------------------------------------- */
@@ -2234,6 +2350,12 @@ static void st_init(struct an *A, struct st *s)
 		rs_put(&s->loc[g->parg[i]].held, g->pcont[i], 0);
 		rs_put(&s->loc[g->pcont[i]].held, g->pcont[i], 0);
 	}
+	for (int i = 0; i + 1 < g->nent; i++)
+		if (g->ent[i].kind == E_PARG && g->ent[i].field) {   /* its contents come next */
+			rs_put(&s->loc[g->pent[g->ent[i].param]].held, i, 0);
+			rs_put(&s->loc[i].held, i + 1, 0);
+			rs_put(&s->loc[i + 1].held, i + 1, 0);
+		}
 }
 
 static int st_join(struct st *into, const struct st *b, int n)
@@ -2520,7 +2642,7 @@ static void truncate_at(struct an *A, const lset *T, span sp, int moved)
 		if (is_extish(k))
 			ls_put(&ext, t);
 		if (A->final && is_extish(k)) {
-			struct sentry e = {sym_of(g, t, 0), {0, 0, 0, NULL}, 0, sp, sp};
+			struct sentry e = {sym_of(g, t, 0), {0, 0, 0, 0, NULL}, 0, sp, sp};
 			add_entry(A->R, A->F, SL_TR, e, 0);
 		}
 		if (A->report && is_staticish(k))
@@ -2556,9 +2678,16 @@ static void truncate_at(struct an *A, const lset *T, span sp, int moved)
 			}
 		}
 	}
-	if (A->final && A->ntev == ROOTS_MAX_TEV)
+	if (!A->final)
+		return;
+	/* A callee that truncates several fields of one handle truncates the
+	 * same location again and again, at one point. */
+	for (int i = A->ntev - 1; i >= 0 && A->tev[i].pos == A->pos; i--)
+		if (A->tev[i].moved == moved && !memcmp(&A->tev[i].t, T, sizeof *T))
+			return;
+	if (A->ntev == ROOTS_MAX_TEV)
 		limit_hit(g, A->F->fn, "truncations in one block", ROOTS_MAX_TEV);
-	if (A->final && A->ntev < ROOTS_MAX_TEV) {
+	if (A->ntev < ROOTS_MAX_TEV) {
 		A->tev[A->ntev].pos = A->pos;
 		A->tev[A->ntev].moved = moved;
 		A->tev[A->ntev].t = *T;
@@ -2921,6 +3050,14 @@ static void exec(struct an *A, struct op *o)
 		v = rs_interior(v);
 		write_temp(A, o->dst, &v);
 		return;
+	case O_FIELD:
+		v = read_temp(A, o->a, o->sp);
+		for (int i = 0; i < g->nent; i++)
+			if (g->ent[i].kind == E_PARG && g->ent[i].cls == o->ent >> 16 &&
+			    g->ent[i].field != (o->ent & 0xFFFF))
+				v.w[2 * i >> 6] &= ~(3ull << (2 * i & 63));
+		write_temp(A, o->dst, &v);
+		return;
 	case O_LOAD:
 		w = read_temp(A, o->a, o->sp);
 		v = rs_none;
@@ -3041,7 +3178,7 @@ static void exec(struct an *A, struct op *o)
 				} else if (k != E_ANY && A->final) {
 					for (int in = 0; in < 2; in++)
 						if (rs_get(&v, i, in)) {
-							struct sentry e = {sym_of(g, i, in), {SY_ANY, 0, 0, NULL},
+							struct sentry e = {sym_of(g, i, in), {SY_ANY, 0, 0, 0, NULL},
 									   SE_SPAWN, o->sp, o->sp};
 							add_entry(A->R, A->F, SL_ST, e, 1);
 						}
@@ -3160,8 +3297,14 @@ static uint32_t collect(struct rctx *R)
 static void print_sym(FILE *out, struct rfn *F, const struct sym *s)
 {
 	switch (s->kind) {
-	case SY_PARG: fprintf(out, "%s", F->fn->list[s->param]->name); break;
-	case SY_PCONT: fprintf(out, "%s.*", F->fn->list[s->param]->name); break;
+	case SY_PARG: case SY_PCONT:
+		fprintf(out, "%s", F->fn->list[s->param]->name);
+		if (s->field)
+			fprintf(out, ".%s", struct_node(strip(F->fn->list[s->param]->decl->ty))
+						->list[s->field - 1]->name);
+		if (s->kind == SY_PCONT)
+			fprintf(out, ".*");
+		break;
 	case SY_STATIC: fprintf(out, "%s", s->decl->name); break;
 	default: fprintf(out, "static"); break;
 	}
@@ -3551,6 +3694,7 @@ static void enc_sym(struct renc *e, const struct sym *s)
 	cache_put_u(&e->w, s->kind);
 	cache_put_u(&e->w, s->in);
 	cache_put_u(&e->w, s->param);
+	cache_put_u(&e->w, s->field);
 	if (s->kind == SY_STATIC)
 		enc_static(e, s->decl);
 }
@@ -3610,6 +3754,8 @@ static void enc_fn(struct renc *e, struct rfn *F)
 		cache_put_u(&e->w, en->kind);
 		cache_put_u(&e->w, en->depth);
 		cache_put_u(&e->w, en->param);
+		cache_put_u(&e->w, en->field);
+		cache_put_u(&e->w, en->cls);
 		if (en->kind == E_STATIC) {
 			enc_static(e, en->decl);
 		} else {
@@ -3911,13 +4057,15 @@ static uint32_t dec_fnref(struct rdec *d)
 
 static struct sym dec_sym(struct rdec *d)
 {
-	struct sym s = {0, 0, 0, NULL};
+	struct sym s = {0, 0, 0, 0, NULL};
 	uint64_t kind = cache_get_u(&d->r), in = cache_get_u(&d->r), param = cache_get_u(&d->r);
-	if (kind > SY_ANY || in > 1 || param >= ROOTS_MAX_PARAMS)
+	uint64_t field = cache_get_u(&d->r);
+	if (kind > SY_ANY || in > 1 || param >= ROOTS_MAX_PARAMS || field > UINT16_MAX)
 		d->r.bad = 1;
 	s.kind = (uint8_t)kind;
 	s.in = (uint8_t)in;
 	s.param = (uint16_t)param;
+	s.field = (uint16_t)field;
 	if (kind == SY_STATIC)
 		s.decl = dec_static(d);
 	return s;

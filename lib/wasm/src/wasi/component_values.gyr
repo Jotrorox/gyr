@@ -22,7 +22,6 @@ fn take_argument(g: &mut Plan, scope: usize, r: &mut Cursor, k: u8) -> Result<us
 
 struct StartValue { image: Span, refs: Span }
 struct StartImages { spans: &[StartValue], bytes: &[u8], refs: &[GcSource] }
-fn ignore_starts(images: StartImages) -> Result<(), wasm.Error> { Ok(()) }
 struct StartBank { spans: [StartValue; >..], bytes: [u8; >..], refs: [GcSource; >..] }
 fn source_image(g: &Graph, bank: StartImages, id: usize) -> Result<&[u8], wasm.Error> {
     let src = g.values[id]
@@ -146,7 +145,7 @@ fn store_result(bank: &mut StartBank, vm: &mut wasm.VM, x: &Image) -> Result<(),
 // Host-supplied values are independent canonical images. Their types come
 // from the component import declarations, not from caller-provided tags.
 pub struct ComponentValue { pub name: &[u8], pub data: &[u8] }
-pub struct ComponentValues { session: &ComponentSession, images: StartImages }
+pub struct ComponentValues { session: &App, images: StartImages }
 fn add_values(g: &mut Plan, b: &mut [u8; >..], inputs: &[ComponentValue]) -> Result<(), wasm.Error> {
     if inputs.len() > LINK_LIMIT { return Err(wasm.Error.Limit) }
     for input in inputs {
@@ -179,7 +178,7 @@ pub fn exported_value(values: &ComponentValues, iface: &[u8], name: &[u8]) -> Re
     let s = values.session
     let i = if iface.len() == 0 { s.root } else { session_member(s, s.root, iface, C_INSTANCE)? }
     let id = session_member(s, i, name, C_VALUE)?
-    source_image(s.graph, values.images, id)
+    source_image(&s.graph, values.images, id)
 }
 fn ignore_values(values: &ComponentValues) -> Result<(), wasm.Error> { Ok(()) }
 fn done_start(last: &[u8]) -> Result<Option<ComponentCall>, wasm.Error> { Ok(None) }

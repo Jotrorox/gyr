@@ -76,6 +76,8 @@ pub fn canonical_open(m: &mut VM) -> Result<(), Error> {
     m.fuel = m.limits.fuel
     Ok(())
 }
+pub fn canonical_fuel(m: &mut VM, fuel: u64) { m.limits.fuel = fuel }
+pub fn canonical_fuel_left(m: &VM) -> u64 { m.fuel }
 pub fn canonical_close(m: &mut VM) {
     free_lanes(m)
     if m.suspend {

@@ -18,7 +18,19 @@ fn fill(app: &mut App) {
     app.rounds += 1
 }
 
+// An owner inside another: its literal, and its constructor's call too.
+struct Pair {
+    left: table.Table,
+    right: table.Table,
+    log: [u8; >..],
+}
+fn pair() -> Pair { Pair { left: table.empty(), right: table.empty(), log: [] } }
+
 fn main() {
+    var p = pair()
+    table.add(&mut p.right, "gamma")
+    p.log.push(1)
+    assert(p.right.count == 1 && p.left.count == 0)
     var t = table.empty()
     var app = App { t: &mut t, rounds: 0 }
     fill(&mut app)

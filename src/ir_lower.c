@@ -6308,7 +6308,8 @@ static struct val direct_call(struct lower *L, struct node *x, struct decl *fd, 
 	}
 	/* One instance per data stack (and max) of each array its pushes
 	 * reach (docs/stacks.md §7). */
-	uint32_t pushed = ds_pushed(L->p, fnode), nk = 0;
+	uint64_t pushed = ds_pushed(L->p, fnode);
+	uint32_t nk = 0;
 	uint64_t dskey[DS_RET + 1];
 	uint32_t pbase = 0;
 	for (uint32_t i = 0; i < np && i < fnode->n; i++) {
@@ -9636,7 +9637,8 @@ static void lower_func(struct lower *L, struct ir_func *g)
 		}
 	}
 	/* the stacks of the arrays its pushes reach, from the instance */
-	uint32_t pushed = ds_pushed(L->p, fn), ki = 0, pbase = 0;
+	uint64_t pushed = ds_pushed(L->p, fn);
+	uint32_t ki = 0, pbase = 0;
 	for (uint32_t i = 0; i < fn->n; i++) {
 		struct decl *pd = fn->list[i]->decl;
 		uint32_t cnt = pd ? ds_gref_count(pd->ty) : 0;

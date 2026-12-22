@@ -168,7 +168,7 @@ pub fn stdin(c: &mut Context, data: &[u8]) -> Result<(), i32> { ensure(c); appen
 pub fn stdout(c: &Context) -> &[u8] { bytes(c, 1) }
 pub fn stderr(c: &Context) -> &[u8] { bytes(c, 2) }
 
-fn text(out: &mut [u8; >..], s: &[u8]) -> Result<(), i32> {
+fn put_string(out: &mut [u8; >..], s: &[u8]) -> Result<(), i32> {
     if str.find(s, 0).is_some() { return Err(INVAL) }
     if s.len() >= 1048576 - out.len() { return Err(NOSPC) }
     out.extend(s)
@@ -176,13 +176,13 @@ fn text(out: &mut [u8; >..], s: &[u8]) -> Result<(), i32> {
     Ok(())
 }
 pub fn arg(c: &mut Context, s: &[u8]) -> Result<(), i32> {
-    text(&mut c.args, s)?
+    put_string(&mut c.args, s)?
     c.argc += 1
     Ok(())
 }
 pub fn envir(c: &mut Context, s: &[u8]) -> Result<(), i32> {
     if s.len() == 0 || s[0] == 61 || str.find(s, 61).is_none() { return Err(INVAL) }
-    text(&mut c.env, s)?
+    put_string(&mut c.env, s)?
     c.envc += 1
     Ok(())
 }

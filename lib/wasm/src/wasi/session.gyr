@@ -3,7 +3,7 @@
 use wasm
 use str
 
-fn dependencies(g: &mut Plan, b: &mut [u8; >..], binary: &[u8], deps: &[Component]) -> Result<usize, wasm.Error> {
+fn dependencies(g: &mut Plan, b: &mut [u8; >..], binary: &[u8], deps: &[Component], h: &mut HostWorld) -> Result<usize, wasm.Error> {
     if binary.len() > wasm.MAX_MODULE_BYTES || deps.len() > wasm.MAX_INSTANCES { return Err(wasm.Error.Limit) }
     for dep in deps {
         if dep.name.len() > 256 || dep.binary.len() > wasm.MAX_MODULE_BYTES || b.len() + dep.name.len() + dep.binary.len() > MAX_IO { return Err(wasm.Error.Limit) }
@@ -12,31 +12,33 @@ fn dependencies(g: &mut Plan, b: &mut [u8; >..], binary: &[u8], deps: &[Componen
         b.extend(dep.name)
         let at = b.len()
         b.extend(dep.binary)
-        let exports = graph_plan(g, b, Span { start: at, end: b.len() })?
+        let exports = graph_plan(g, b, Span { start: at, end: b.len() }, h)?
         provision(g, Span { start: start, end: at }, exports)?
     }
     let at = b.len()
     b.extend(binary)
-    graph_plan(g, b, Span { start: at, end: b.len() })
+    graph_plan(g, b, Span { start: at, end: b.len() }, h)
 }
-struct ComponentSession { graph: &Graph, interfaces: &[Interface], members: &[Member], root: usize }
+// A linked component, borrowed. Instances and typed values refer to it.
+pub struct App { graph: Graph, interfaces: &[Interface], members: &[Member], root: usize }
 pub struct ComponentCall { pub iface: &[u8], pub name: &[u8], pub args: &[u8] }
-fn run_session(p: &mut Preview, command: Option<Link>, args: &[wasm.Value], c: &mut Context, s: &ComponentSession, once: Option<ComponentCall>, out: &mut [u8; >..], limits: &wasm.Limits, ready: fn(&ComponentValues) -> Result<(), wasm.Error>, next: fn(&[u8]) -> Result<Option<ComponentCall>, wasm.Error>) -> Result<(), wasm.Error> {
+fn run_session(p: &mut Preview, command: Option<Link>, args: &[wasm.Value], c: &mut Context, s: &App, once: Option<ComponentCall>, out: &mut [u8; >..], limits: &wasm.Limits, ready: fn(&ComponentValues) -> Result<(), wasm.Error>, next: fn(&[u8]) -> Result<Option<ComponentCall>, wasm.Error>) -> Result<(), wasm.Error> {
     var vm = wasm.create()
-    if let Some(entry) = command { return execute_world(&mut vm, c, p, s.graph, entry, args, limits) }
+    let g = &s.graph
+    if let Some(entry) = command { return execute_world(&mut vm, c, p, g, entry, args, limits) }
     var r = runtime()
-    fn visit(images: StartImages) -> Result<(), wasm.Error> {
-        ready(&ComponentValues { session: s, images: images })
-    }
+    var x = blank()
     var initial = UNBOUND_LINK
     if let Some(call) = once { initial = session_target(s, call.iface, call.name)? }
-    check_inputs(c, s.graph)?
-    boot_values(c, p, &mut vm, s.graph, &mut r, limits, visit)?
-    var x = blank()
+    check_inputs(c, g)?
+    boot(c, p, &mut vm, g, &mut r, &mut x, limits)?
+    ready(&ComponentValues { session: s, images: StartImages { spans: &r.bank.spans, bytes: &r.bank.bytes, refs: &r.bank.refs } })?
+    x.sources.clear()
+    x.data.clear()
     if let Some(call) = once {
         x.data.extend(call.args)
-        let entry = guest(&mut vm, s.graph, &r, initial)?
-        _ = launch(c, p, &mut vm, s.graph, &mut r, entry, &mut x)?
+        let entry = guest(&mut vm, g, &r, initial)?
+        _ = launch(c, p, &mut vm, g, &mut r, entry, &mut x)?
         out.extend(&x.data)
         return Ok(())
     }
@@ -49,8 +51,8 @@ fn run_session(p: &mut Preview, command: Option<Link>, args: &[wasm.Value], c: &
         x.sources.clear()
         x.data.clear()
         x.data.extend(&input)
-        let entry = guest(&mut vm, s.graph, &r, target)?
-        _ = launch(c, p, &mut vm, s.graph, &mut r, entry, &mut x)?
+        let entry = guest(&mut vm, g, &r, target)?
+        _ = launch(c, p, &mut vm, g, &mut r, entry, &mut x)?
     }
     Ok(())
 }
@@ -69,28 +71,34 @@ fn component_session(c: &mut Context, binary: &[u8], limits: &wasm.Limits, deps:
     var g = plan()
     var b: [u8; >..] = []
     add_values(&mut g, &mut b, inputs)?
-    let root = dependencies(&mut g, &mut b, binary, deps)?
-    var cat = Catalogue { units: [], wires: [], layouts: [] }
+    var h = no_host()
+    let root = dependencies(&mut g, &mut b, binary, deps, &mut h)?
+    var cat = catalogue()
     compile_graph(&g, &b, &mut cat, false)?
     let view = graph(&g, &b, &cat)
-    let session = ComponentSession { graph: &view, interfaces: &g.interfaces, members: &g.members, root: root }
+    let session = App { graph: view, interfaces: &g.interfaces, members: &g.members, root: root }
     var p = preview()
     run_session(&mut p, None, &[], c, &session, once, out, limits, ready, next)
 }
-fn session_member(s: &ComponentSession, i: usize, name: &[u8], kind: u8) -> Result<usize, wasm.Error> {
+// The exact name first, then a compatible version of an interface.
+fn session_member(s: &App, i: usize, name: &[u8], kind: u8) -> Result<usize, wasm.Error> {
     if i >= s.interfaces.len() { return Err(wasm.Error.State) }
+    var close = NONE
     var head = s.interfaces[i].head
     while head != NONE {
         let m = s.members[head]
-        if str.eq(part(s.graph.bytes, m.item.name), name) {
+        let own = part(s.graph.bytes, m.item.name)
+        if str.eq(own, name) {
             if m.item.kind != kind { return Err(wasm.Error.Signature) }
             return Ok(m.item.index)
         }
+        if kind == C_INSTANCE && m.item.kind == kind && same_interface(name, own) { close = m.item.index }
         head = m.next
     }
+    if close != NONE { return Ok(close) }
     Err(wasm.Error.MissingExport)
 }
-fn session_target(s: &ComponentSession, iface: &[u8], name: &[u8]) -> Result<Link, wasm.Error> {
+fn session_target(s: &App, iface: &[u8], name: &[u8]) -> Result<Link, wasm.Error> {
     let i = if iface.len() == 0 { s.root } else { session_member(s, s.root, iface, C_INSTANCE)? }
     Ok(s.graph.lifts[session_member(s, i, name, C_FUNC)?])
 }

@@ -1,0 +1,278 @@
+// An event loop that owns a plugin: a component that implements Rift's
+// `rift:plugin/handler` and calls back into the host for everything it does.
+//
+//     wasm_plugin PLUGIN.wasm PLUGIN.wit [CONFIG-JSON]
+//
+// The WIT file is the plugin contract. The host implements a few of its
+// interfaces below. The rest of a plugin's imports come from WASI.
+use fmt
+use os.env
+use os.file
+use os.stdio
+use str
+use wasm
+use wasm.wasi
+
+const MESSAGE: u32 = 0
+const MENU: u32 = 1
+const TRANSFER: u32 = 2
+const INCREMENT: u32 = 3
+const PUBLISH: u32 = 4
+const SUBSCRIBE: u32 = 5
+const EVERY: u32 = 6
+const LOG: u32 = 7
+const HOST: [wasi.HostFunc; 8] = [
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "message", id: MESSAGE },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "menu", id: MENU },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "transfer", id: TRANSFER },
+    wasi.HostFunc { iface: "rift:plugin/store@0.3.0", name: "increment", id: INCREMENT },
+    wasi.HostFunc { iface: "rift:plugin/bus@0.3.0", name: "publish", id: PUBLISH },
+    wasi.HostFunc { iface: "rift:plugin/bus@0.3.0", name: "subscribe", id: SUBSCRIBE },
+    wasi.HostFunc { iface: "rift:plugin/timers@0.3.0", name: "every", id: EVERY },
+    wasi.HostFunc { iface: "rift:plugin/log@0.3.0", name: "log", id: LOG },
+]
+const HANDLER: [u8] = "rift:plugin/handler@0.3.0"
+// Instructions one hook may run.
+const FUEL: u64 = 5000000
+
+struct Counter { key: [u8; ..64], n: i64 }
+struct Timer { every: u64, due: u64 }
+struct World { now: u64, handles: u64, counters: [Counter; ..32], timers: [Timer; ..16] }
+
+// Print any value of a component, whatever its type.
+#[recursive(max_depth = 16)]
+fn show(v: wasi.Value) -> Result<(), wasm.Error> {
+    match wasi.kind(&v) {
+        wasi.Kind.Bool => fmt.print("{}", wasi.boolean(v)?),
+        wasi.Kind.Unsigned => fmt.print("{}", wasi.unsigned(v)?),
+        wasi.Kind.Signed => fmt.print("{}", wasi.signed(v)?),
+        wasi.Kind.Float => fmt.print("{}", wasi.float(v)?),
+        wasi.Kind.Char => fmt.print("U+{:04X}", wasi.character(v)?),
+        wasi.Kind.Text => fmt.print("\"{}\"", wasi.text(v)?),
+        wasi.Kind.Record => {
+            fmt.print("{{ ")
+            for k in 0..wasi.count(v)? {
+                fmt.print("{}{}: ", if k == 0 { "" } else { ", " }, wasi.label(v, k)?)
+                show(wasi.item(v, k)?)?
+            }
+            fmt.print(" }}")
+        }
+        wasi.Kind.List | wasi.Kind.Tuple => {
+            fmt.print("[")
+            for k in 0..wasi.count(v)? {
+                if k != 0 { fmt.print(", ") }
+                show(wasi.item(v, k)?)?
+            }
+            fmt.print("]")
+        }
+        wasi.Kind.Variant | wasi.Kind.Enum | wasi.Kind.Option | wasi.Kind.Result => {
+            fmt.print("{}", wasi.case(v)?)
+            if let Some(inner) = wasi.payload(v)? {
+                fmt.print("(")
+                show(inner)?
+                fmt.print(")")
+            }
+        }
+        _ => fmt.print("?"),
+    }
+    Ok(())
+}
+
+// Do what the plugin asks for and write the answer.
+fn serve(id: u32, p: &wasi.Instance, app: &wasi.App, w: &mut wasi.Writer, host: &mut World) -> Result<(), wasm.Error> {
+    let args = wasi.args(p, app)?
+    fmt.print("    <- {} ", match id {
+        MESSAGE => "players.message",
+        MENU => "players.menu",
+        TRANSFER => "players.transfer",
+        INCREMENT => "store.increment",
+        PUBLISH => "bus.publish",
+        SUBSCRIBE => "bus.subscribe",
+        EVERY => "timers.every",
+        _ => "log.log",
+    })
+    show(args)?
+    fmt.println("")
+    let reply = wasi.begin_reply(w, p)?
+    match id {
+        MESSAGE | MENU | TRANSFER => {
+            let ok = wasi.set_case(w, reply, "ok")?
+            wasi.set_bool(w, ok, true)
+        }
+        INCREMENT => {
+            var key: [u8; ..64] = []
+            let space = wasi.text(wasi.field(args, "namespace")?)?
+            let name = wasi.text(wasi.field(args, "key")?)?
+            var at = host.counters.len()
+            if space.len() + name.len() < 64 {
+                key.extend(space)
+                key.push(47)
+                key.extend(name)
+                for i, c in host.counters { if str.eq(&c.key, &key) { at = i } }
+                if at == host.counters.len() && at < 32 { host.counters.push(Counter { key: key, n: 0 }) }
+            }
+            if at == host.counters.len() {
+                let err = wasi.set_case(w, reply, "err")?
+                return wasi.set_text(w, err, "the store is full")
+            }
+            host.counters[at].n +%= wasi.signed(wasi.field(args, "delta")?)?
+            let ok = wasi.set_case(w, reply, "ok")?
+            wasi.set_signed(w, ok, host.counters[at].n)
+        }
+        PUBLISH => {
+            let ok = wasi.set_case(w, reply, "ok")?
+            wasi.set_unsigned(w, ok, 1)
+        }
+        SUBSCRIBE => {
+            host.handles += 1
+            let ok = wasi.set_case(w, reply, "ok")?
+            wasi.set_unsigned(w, ok, host.handles)
+        }
+        EVERY => {
+            let ms = wasi.unsigned(wasi.field(args, "ms")?)?.max(1)
+            if host.timers.len() < 16 { host.timers.push(Timer { every: ms, due: host.now + ms }) }
+            wasi.set_unsigned(w, reply, host.timers.len() as u64)
+        }
+        _ => Ok(()),
+    }
+}
+// Answer imports until the call is done, then print what it returned.
+fn finish(first: wasi.Step, p: &mut wasi.Instance, app: &wasi.App, w: &mut wasi.Writer, host: &mut World) -> Result<(), wasm.Error> {
+    var step = first
+    while let wasi.Step.Host(id) = step {
+        serve(id, p, app, w, host)?
+        step = wasi.resume(p, w)?
+    }
+    Ok(())
+}
+fn run(p: &mut wasi.Instance, app: &wasi.App, w: &mut wasi.Writer, host: &mut World) -> Result<(), wasm.Error> {
+    wasi.set_clock(&mut p.ctx, host.now * 1000000)
+    let first = wasi.call(p, w)?
+    finish(first, p, app, w, host)?
+    if let Ok(v) = wasi.returned(p, app) {
+        fmt.print("    = ")
+        show(v)?
+        fmt.println("")
+    }
+    fmt.println("    ({} instructions)", FUEL - wasi.fuel_left(p))
+    Ok(())
+}
+
+// The arguments of a hook about a player.
+fn begin_hook(w: &mut wasi.Writer, hook: &[u8], player: &[u8], command: &[u8]) -> Result<(), wasm.Error> {
+    let s = wasi.begin_call(w, &HANDLER, hook)?
+    let ctx = wasi.at_field(w, s, "ctx")?
+    wasi.set_unsigned(w, wasi.at_field(w, ctx, "connection-id")?, 7)?
+    wasi.set_text(w, wasi.at_field(w, ctx, "uuid")?, "069a79f444e94726a5befca90e38aaf5")?
+    wasi.set_text(w, wasi.at_field(w, ctx, "name")?, player)?
+    wasi.set_text(w, wasi.at_field(w, ctx, "peer-ip")?, "203.0.113.9")?
+    wasi.set_signed(w, wasi.at_field(w, ctx, "protocol")?, 774)?
+    if command.len() != 0 {
+        let some = wasi.set_case(w, wasi.at_field(w, ctx, "command")?, "some")?
+        wasi.set_text(w, some, command)?
+    }
+    fmt.println("-> {}({}{}{})", hook, player, if command.len() == 0 { "" } else { ", /" }, command)
+    Ok(())
+}
+fn ping(w: &mut wasi.Writer) -> Result<(), wasm.Error> {
+    let s = wasi.begin_call(w, &HANDLER, "message")?
+    let m = wasi.at_item(w, s, 0)?
+    wasi.set_unsigned(w, wasi.at_field(w, m, "handle")?, 1)?
+    wasi.set_text(w, wasi.at_field(w, m, "subject")?, "hello.ping")?
+    wasi.set_bytes(w, wasi.at_field(w, m, "payload")?, "are you there?")?
+    let reply = wasi.set_case(w, wasi.at_field(w, m, "reply")?, "some")?
+    wasi.set_text(w, reply, "_INBOX.1")?
+    fmt.println("-> message(hello.ping)")
+    Ok(())
+}
+
+// What happens to the server, and when. Timers fall between these.
+struct Event { at: u64, hook: &[u8], player: &[u8], command: &[u8] }
+const EVENTS: [Event; 8] = [
+    Event { at: 100, hook: "login", player: "Griefer", command: "" },
+    Event { at: 200, hook: "login", player: "Steve", command: "" },
+    Event { at: 300, hook: "join", player: "Steve", command: "" },
+    Event { at: 1200, hook: "command", player: "Steve", command: "hello" },
+    Event { at: 1300, hook: "command", player: "Steve", command: "servers" },
+    Event { at: 1400, hook: "message", player: "", command: "" },
+    Event { at: 2100, hook: "login", player: "Alex", command: "" },
+    Event { at: 2200, hook: "join", player: "Alex", command: "" },
+]
+fn play(code: &wasi.Linked, config: &[u8]) -> Result<(), wasm.Error> {
+    let app = wasi.app(code)
+    var p = wasi.instance()
+    var buffer: [u8; >..<] = []
+    var w = wasi.writer(&mut buffer, &app)
+    var host = World { now: 0, handles: 0, counters: [], timers: [] }
+    let first = wasi.start(&mut p, &app, &wasm.Limits { fuel: FUEL, ..wasm.DEFAULT_LIMITS })?
+    finish(first, &mut p, &app, &mut w, &mut host)?
+    fmt.println("-> init({})", config)
+    let s = wasi.begin_call(&mut w, &HANDLER, "init")?
+    wasi.set_text(&mut w, wasi.at_field(&w, s, "config-json")?, config)?
+    run(&mut p, &app, &mut w, &mut host)?
+    let ready = wasi.returned(&p, &app)?
+    if str.eq(wasi.case(ready)?, "err") { return Ok(()) }
+
+    for e in &EVENTS {
+        // Timers that are due before the event.
+        loop {
+            var next: usize = 16
+            for i, t in host.timers { if t.due <= e.at && (next == 16 || t.due < host.timers[next].due) { next = i } }
+            if next == 16 { break }
+            host.now = host.timers[next].due
+            host.timers[next].due += host.timers[next].every
+            fmt.println("-> timer({}) at {} ms", next + 1, host.now)
+            let t = wasi.begin_call(&mut w, &HANDLER, "timer")?
+            wasi.set_unsigned(&mut w, wasi.at_item(&w, t, 0)?, next as u64 + 1)?
+            run(&mut p, &app, &mut w, &mut host)?
+        }
+        host.now = e.at
+        if str.eq(e.hook, "message") { ping(&mut w)? } else { begin_hook(&mut w, e.hook, e.player, e.command)? }
+        run(&mut p, &app, &mut w, &mut host)?
+    }
+    let printed = wasi.stderr(&p.ctx)
+    if printed.len() != 0 { fmt.println("the plugin's stderr: {}", printed) }
+    Ok(())
+}
+
+fn load(arg: usize, out: &mut [u8; >..]) -> bool {
+    var path: [u8; >..] = []
+    if env.arg_to(arg, &mut path).is_none() { return false }
+    var f = match file.open(&path) {
+        Ok(v) => v,
+        Err(_) => return false,
+    }
+    var chunk: [u8; 8192] = [0; 8192]
+    var good = false
+    while let Ok(n) = file.read(&mut f, &mut chunk) {
+        if n == 0 { good = true; break }
+        if out.len() + n > wasm.MAX_MODULE_BYTES { break }
+        out.extend(&chunk[0..n])
+    }
+    file.close(f).is_ok() && good
+}
+fn main() -> u8 {
+    if env.count() < 3 {
+        fmt.eprintln("usage: wasm_plugin PLUGIN.wasm PLUGIN.wit [CONFIG-JSON]")
+        return 2
+    }
+    var plugin: [u8; >..] = []
+    var wit: [u8; >..] = []
+    if !load(1, &mut plugin) || !load(2, &mut wit) {
+        fmt.eprintln("wasm_plugin: cannot read the plugin or its WIT")
+        return 1
+    }
+    var config: [u8; >..] = []
+    if env.arg_to(3, &mut config).is_none() { config.extend("{\"deny\":\"Griefer\"}") }
+    var code = wasi.linked()
+    let deps: [wasi.Component; ..1] = []
+    if let Err(e) = wasi.link(&mut code, &plugin, &deps, &wit, &HOST) {
+        fmt.eprintln("wasm_plugin: cannot link the plugin ({:?}): {}", e, wasi.problem(&code))
+        return 1
+    }
+    if let Err(e) = play(&code, &config) {
+        fmt.eprintln("wasm_plugin: the plugin failed: {:?}", e)
+        return 1
+    }
+    0
+}

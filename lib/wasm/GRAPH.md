@@ -62,6 +62,9 @@ The caller receives its own copy.
 
 ## Reusing an instance
 
+To decide over time when to call, or to implement imports yourself, step
+an [instance of your own](HOST.md). For a fixed series, use a callback.
+
 `with_component` creates one graph for a series of calls. Its callback
 receives an empty slice initially and the previous result on each later
 call. Return `Some(ComponentCall { ... })` for another invocation or

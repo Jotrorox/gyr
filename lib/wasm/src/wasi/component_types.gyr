@@ -232,6 +232,11 @@ fn core_definition(g: &mut Plan, scope: usize, r: &mut Cursor) -> Result<(), was
 
 struct ShapePair { left: usize, right: usize }
 fn compare_shape(g: &Plan, b: &[u8], left: usize, right: usize, substitutions: &mut [ShapePair; >..]) -> Result<(), wasm.Error> {
+    compare_named(g, b, left, right, substitutions, true)
+}
+// Without names, the parameters of a function may be called anything: a
+// compatible release of an interface can rename them.
+fn compare_named(g: &Plan, b: &[u8], left: usize, right: usize, substitutions: &mut [ShapePair; >..], names: bool) -> Result<(), wasm.Error> {
     var queue: [ShapePair; >..] = []
     queue.push(ShapePair { left: left, right: right })
     var next: usize = 0
@@ -268,7 +273,7 @@ fn compare_shape(g: &Plan, b: &[u8], left: usize, right: usize, substitutions: &
         for i in 0..a.end - a.start {
             let first = a.start + i
             let second = d.start + i
-            if !str.eq(part(b, g.labels[first]), part(b, g.labels[second])) { return Err(wasm.Error.Signature) }
+            if (names || (a.tag != 0x40 && a.tag != 0x43)) && !str.eq(part(b, g.labels[first]), part(b, g.labels[second])) { return Err(wasm.Error.Signature) }
             queue.push(ShapePair { left: g.parts[first], right: g.parts[second] })
         }
     }

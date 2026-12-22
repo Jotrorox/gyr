@@ -9,8 +9,9 @@
  *     (docs/ir.md §6), and ir_same_rep says which types share a
  *     representation;
  *   - opt_why prints a chain, says "not kept", or returns -1;
- *   - a function too large for the range analysis is an error that names
- *     OPT_RANGE_MAX_CELLS.
+ *   - a function whose registers and blocks pass OPT_RANGE_MAX_CELLS still
+ *     builds: the range analysis keeps the checks it cannot see through and
+ *     deletes the ones a block's own facts prove.
  *
  * usage: test_opt TESTDIR   (test/opt) */
 
@@ -162,7 +163,27 @@ static void test_merge(void)
 	unload(&l);
 }
 
-/* A function whose blocks times registers pass the limit. */
+static void put(struct loaded *l, struct ir_func *f, uint32_t b, int op, uint32_t dst,
+		struct ir_opnd x, struct ir_opnd y)
+{
+	struct ir_opnd o[2] = {x, y};
+	struct ir_insn in;
+	memset(&in, 0, sizeof in);
+	in.op = op;
+	in.dst = dst;
+	in.sret = IR_NONE;
+	in.ty = t_u8;
+	in.a = o;
+	in.n = 2;
+	in.sp = f->sp;
+	if (dst == IR_NONE)
+		in.aux = IRT_OVERFLOW;
+	ir_append(l->ir, f, b, &in);
+}
+
+/* A function whose blocks times registers pass the limit: the last block
+ * adds the two last parameters (not provable), then masks one and adds a
+ * constant to it (provable in the block alone). */
 static void test_range_limit(void)
 {
 	struct loaded l;
@@ -176,6 +197,7 @@ static void test_range_limit(void)
 		for (uint32_t i = 0; i < NREGS; i++)
 			ir_reg_new(l.ir, f, t_u8, NULL);
 		f->nparams = NREGS;
+		uint32_t masked = ir_reg_new(l.ir, f, t_u8, NULL), sum = ir_reg_new(l.ir, f, t_u8, NULL);
 		for (uint32_t b = 0; b < NBLOCKS; b++) {
 			uint32_t nb = ir_block_new(l.ir, f);
 			struct ir_insn in;
@@ -189,26 +211,25 @@ static void test_range_limit(void)
 				in.nsucc = 1;
 				ir_append(l.ir, f, nb, &in);
 			} else {
-				struct ir_opnd o[2] = {{IRO_REG, 0, 0}, {IRO_REG, 1, 0}};
-				in.op = IR_CHECK_ADD;
-				in.aux = IRT_OVERFLOW;
-				in.ty = t_u8;
-				in.a = o;
-				in.n = 2;
-				in.sp = f->sp;
-				ir_append(l.ir, f, nb, &in);
-				memset(&in, 0, sizeof in);
+				struct ir_opnd p = {IRO_REG, NREGS - 2, 0}, q = {IRO_REG, NREGS - 1, 0};
+				struct ir_opnd m = {IRO_REG, masked, 0}, k = {IRO_IMM, 0, 15};
+				put(&l, f, nb, IR_CHECK_ADD, IR_NONE, p, q);
+				put(&l, f, nb, IR_AND, masked, p, k);
+				put(&l, f, nb, IR_CHECK_ADD, IR_NONE, m, k);
+				put(&l, f, nb, IR_ADD, sum, m, k);
 				in.op = IR_RET;
-				in.dst = IR_NONE;
-				in.sret = IR_NONE;
 				ir_append(l.ir, f, nb, &in);
 			}
 		}
 		CHECK(verifies(l.ir));
 		int before = diag_error_count();
-		CHECK(pass_checks(l.ir) == 1);
-		CHECK(diag_error_count() == before + 1);
-		CHECK(l.ir->nchecks == 0);
+		CHECK(pass_checks(l.ir) == 0);
+		CHECK(diag_error_count() == before);
+		uint32_t left = 0;
+		for (uint32_t i = 0; i < l.ir->nchecks; i++)
+			left += l.ir->checks[i].f == f;
+		CHECK(left == 1);
+		CHECK(verifies(l.ir));
 	}
 	unload(&l);
 }

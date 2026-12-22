@@ -83,40 +83,72 @@ fn guest(vm: &mut wasm.VM, g: &Graph, r: &Runtime, t: Link) -> Result<Guest, was
 }
 fn raw_guest(f: usize, result: u8) -> Guest { Guest { index: f, result: result, target: UNBOUND_LINK } }
 
-fn launch(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, entry: Guest, x: &mut Image) -> Result<wasm.Value, wasm.Error> {
+// Open the interpreter for one call from outside. finish_launch closes it.
+fn open_launch(vm: &mut wasm.VM, r: &mut Runtime, entry: Guest) -> Result<(), wasm.Error> {
     wasm.canonical_open(vm)?
     gc_buffers(vm, r, true)
-    let value = drive(c, p, vm, g, r, entry, x)
+    r.acts.clear()
+    r.nesting = 0
+    r.host = NONE
+    drive(r, entry)
+}
+fn finish_launch(vm: &mut wasm.VM, r: &Runtime) {
     gc_buffers(vm, r, false)
     wasm.canonical_close(vm)
-    value
 }
-fn boot(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, limits: &wasm.Limits) -> Result<(), wasm.Error> {
-    boot_values(c, p, vm, g, r, limits, ignore_starts)
+// A graph without imports of the embedder never waits for one.
+fn launch(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, entry: Guest, x: &mut Image) -> Result<wasm.Value, wasm.Error> {
+    open_launch(vm, r, entry)?
+    let waits = pump(c, p, vm, g, r, x)
+    finish_launch(vm, r)
+    if waits? { return Err(wasm.Error.MissingImport) }
+    Ok(r.value)
 }
-fn boot_values(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, limits: &wasm.Limits, visit: fn(StartImages) -> Result<(), wasm.Error>) -> Result<(), wasm.Error> {
-    var bank = StartBank { spans: [], bytes: [], refs: [] }
-    var j: usize = 0
-    for i in 0..g.units.len() + 1 {
-        while j < g.starts.len() && g.starts[j].before == i {
-            let target = g.starts[j].target
-            var x = blank()
-            start_tuple(c, g, StartImages { spans: &bank.spans, bytes: &bank.bytes, refs: &bank.refs }, g.starts[j], &mut x)?
+
+// Instantiate every unit in order, with the component starts between them.
+// Returns true when the embedder has to answer an import first: call again
+// with the answer in x.
+const BOOT_NEXT: u8 = 0
+const BOOT_START: u8 = 1
+const BOOT_MODULE: u8 = 2
+const HOST_START: usize = 65536
+fn boot_step(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, limits: &wasm.Limits) -> Result<bool, wasm.Error> {
+    loop {
+        if r.booting != BOOT_NEXT {
+            if r.acts.len() != 0 {
+                let waits = pump(c, p, vm, g, r, x)
+                if let Ok(true) = waits { return Ok(true) }
+                finish_launch(vm, r)
+                _ = waits?
+            }
+            if r.booting == BOOT_START { store_result(&mut r.bank, vm, x)?; r.start += 1 }
+            r.booting = BOOT_NEXT
+        }
+        x.sources.clear()
+        x.data.clear()
+        x.flat.clear()
+        x.draft = false
+        if r.start < g.starts.len() && g.starts[r.start].before == r.unit {
+            let target = g.starts[r.start].target
+            start_tuple(c, g, StartImages { spans: &r.bank.spans, bytes: &r.bank.bytes, refs: &r.bank.refs }, g.starts[r.start], x)?
+            r.booting = BOOT_START
+            if target.host != NONE {
+                r.host = HOST_START + r.start
+                return Ok(true)
+            }
             if target.iface.end != 0 {
-                invoke_host_image(c, p, vm, g, r, &mut x, target, limits.pages.min(wasm.MAX_LIMITS.pages) * wasm.PAGE_SIZE)?
+                invoke_host_image(c, p, vm, g, r, x, target, limits.pages.min(wasm.MAX_LIMITS.pages) * wasm.PAGE_SIZE)?
             } else {
                 let entry = guest(vm, g, r, target)?
-                _ = launch(c, p, vm, g, r, entry, &mut x)?
+                open_launch(vm, r, entry)?
             }
-            store_result(&mut bank, vm, &x)?
-            j += 1
-        }
-        if i < g.units.len() {
-            if let Some(f) = instantiate_unit(vm, r, g, g.units[i], limits)? {
-                var x = blank()
-                _ = launch(c, p, vm, g, r, raw_guest(f, wasm.VOID), &mut x)?
+        } else if r.unit < g.units.len() {
+            r.unit += 1
+            if let Some(f) = instantiate_unit(vm, r, g, g.units[r.unit - 1], limits)? {
+                r.booting = BOOT_MODULE
+                open_launch(vm, r, raw_guest(f, wasm.VOID))?
             }
-        }
+        } else { break }
     }
     // A declared indirect spawner also needs a valid table when no
     // module imports that spawner. Wired imports are checked before start.
@@ -125,6 +157,10 @@ fn boot_values(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r:
         let table = g.tables[target.resource_id]
         wasm.canonical_spawn_table(vm, store_id(g, table.owner)?, part(g.bytes, table.name))?
     }
-    for s in bank.refs { wasm.gc_unpin(vm, wasm.Value { bits: s.bits, kind: s.kind, hi: 0 }) }
-    visit(StartImages { spans: &bank.spans, bytes: &bank.bytes, refs: &bank.refs })
+    for s in r.bank.refs { wasm.gc_unpin(vm, wasm.Value { bits: s.bits, kind: s.kind, hi: 0 }) }
+    Ok(false)
+}
+fn boot(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, limits: &wasm.Limits) -> Result<(), wasm.Error> {
+    if boot_step(c, p, vm, g, r, x, limits)? { return Err(wasm.Error.MissingImport) }
+    Ok(())
 }

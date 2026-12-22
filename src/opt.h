@@ -24,7 +24,8 @@
  * With ir->log set (gyr -v), each pass reports what it did there. */
 
 #define OPT_MONO_BUDGET 256              /* default [build] mono_budget */
-#define OPT_RANGE_MAX_CELLS (1u << 22)   /* register states of one function */
+#define OPT_RANGE_MAX_CELLS (1u << 22)   /* register states of one function: a register past them
+					  * is unknown where a block begins (§5) */
 #define OPT_INLINE_SMALL 5               /* cost of a function inlined at every call */
 #define OPT_INLINE_FLAT 24               /* the same, before async lowering (§9.1) */
 #define OPT_INLINE_SPEED 64              /* the same with [target] opt = "speed" (§9) */
@@ -38,6 +39,8 @@
 #define OPT_INLINE_FRAME 16384          /* slot bytes above which two large frames are not summed
 					 * by inlining a callee into a caller */
 #define OPT_INLINE_MAX_INSNS 65536       /* instructions a function may grow to by inlining */
+#define OPT_INLINE_MAX_LIVE_BITS (1u << 26) /* blocks x registers inlining may make on a
+					 * microcontroller: half of *_MAX_LIVE_BITS */
 #define OPT_SROA_MAX_LEAVES 32           /* scalars of one slot replaced by registers */
 
 int pass_reach(struct ir_program *ir);

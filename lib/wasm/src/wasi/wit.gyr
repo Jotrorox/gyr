@@ -1,0 +1,482 @@
+// The embedder's side of an import: interfaces written as WIT text. Only
+// the functions a component imports are read, together with the types they
+// name, into the same shapes as the component's own declarations.
+use str
+use wasm
+
+// A function of the embedder. `iface` is the interface's full name with or
+// without a version, such as "rift:plugin/store". Calls carry `id`.
+pub struct HostFunc { pub iface: &[u8], pub name: &[u8], pub id: u32 }
+
+struct WitInterface { pack: Span, version: Span, name: Span, body: usize }
+struct WitType { iface: usize, name: Span, shape: usize }
+struct WitPart { label: Span, ty: usize }
+struct HostWorld {
+    text: Span, funcs: &[HostFunc], pos: usize,
+    ifaces: [WitInterface; ..128], known: [WitType; ..1024], open: [WitPart; ..1024],
+}
+const NO_FUNCS: [HostFunc; 0] = []
+fn no_host() -> HostWorld { host_world(EMPTY, &NO_FUNCS) }
+fn host_world(text: Span, funcs: &[HostFunc]) -> HostWorld {
+    HostWorld { text: text, funcs: funcs, pos: text.start, ifaces: [], known: [], open: [] }
+}
+
+// ---- Versions ----
+
+// Interfaces match when their names agree and one release could replace
+// the other: the same major version, or below 1.0 the same minor version.
+// Below 0.1, and for a pre-release, only the same version will do.
+fn release(v: &[u8]) -> Option<[usize; 3]> {
+    var n: [usize; 3] = [0; 3]
+    var k: usize = 0
+    var digits: usize = 0
+    for b in v {
+        if b >= 48 && b <= 57 && digits < 9 { n[k] = n[k] * 10 + (b - 48) as usize; digits += 1 } else if b == 46 && k < 2 && digits != 0 { k += 1; digits = 0 } else { return None }
+    }
+    if k != 2 || digits == 0 { return None }
+    Some(n)
+}
+fn same_line(a: &[u8], b: &[u8]) -> bool {
+    if str.eq(a, b) { return true }
+    let x = match release(a) { Some(v) => v, None => return false }
+    let y = match release(b) { Some(v) => v, None => return false }
+    if x[0] != y[0] { return false }
+    x[0] != 0 || (x[1] == y[1] && x[1] != 0)
+}
+fn split_version(name: &[u8]) -> (&[u8], &[u8]) {
+    match str.find(name, 64) {
+        Some(i) => (&name[0..i], &name[i + 1..name.len()]),
+        None => (name, &name[0..0]),
+    }
+}
+// A name without a version, as an embedder may write it, takes any.
+fn same_interface(wanted: &[u8], name: &[u8]) -> bool {
+    let (a, v) = split_version(wanted)
+    let (b, w) = split_version(name)
+    str.eq(a, b) && (v.len() == 0 || same_line(v, w))
+}
+
+// ---- Tokens ----
+
+const WIT_END: u8 = 0
+const WIT_WORD: u8 = 97
+const WIT_ARROW: u8 = 190
+struct WitToken { kind: u8, text: Span }
+fn word_byte(b: u8) -> bool { (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) }
+fn wit_space(b: &[u8], h: &mut HostWorld) -> Result<(), wasm.Error> {
+    let end = h.text.end
+    while h.pos < end {
+        let t = b[h.pos]
+        if t == 32 || t == 9 || t == 10 || t == 13 { h.pos += 1; continue }
+        if t != 47 || h.pos + 1 >= end { break }
+        if b[h.pos + 1] == 47 {
+            while h.pos < end && b[h.pos] != 10 { h.pos += 1 }
+        } else if b[h.pos + 1] == 42 {
+            var depth: usize = 0
+            loop {
+                if h.pos + 1 >= end { return Err(wasm.Error.Invalid) }
+                if b[h.pos] == 47 && b[h.pos + 1] == 42 { depth += 1; h.pos += 2 } else if b[h.pos] == 42 && b[h.pos + 1] == 47 { depth -= 1; h.pos += 2 } else { h.pos += 1 }
+                if depth == 0 { break }
+            }
+        } else { break }
+    }
+    Ok(())
+}
+fn wit_next(b: &[u8], h: &mut HostWorld) -> Result<WitToken, wasm.Error> {
+    wit_space(b, h)?
+    let end = h.text.end
+    if h.pos >= end { return Ok(WitToken { kind: WIT_END, text: EMPTY }) }
+    let first = b[h.pos]
+    // A percent sign lets a keyword be a name. It is not part of it.
+    if first == 37 { h.pos += 1 }
+    let start = h.pos
+    while h.pos < end && (word_byte(b[h.pos]) || (b[h.pos] == 45 && h.pos > start && h.pos + 1 < end && word_byte(b[h.pos + 1]))) { h.pos += 1 }
+    if h.pos > start { return Ok(WitToken { kind: WIT_WORD, text: Span { start: start, end: h.pos } }) }
+    if first == 37 { return Err(wasm.Error.Invalid) }
+    if first == 45 && h.pos + 1 < end && b[h.pos + 1] == 62 {
+        h.pos += 2
+        return Ok(WitToken { kind: WIT_ARROW, text: Span { start: start, end: h.pos } })
+    }
+    h.pos += 1
+    Ok(WitToken { kind: first, text: Span { start: start, end: h.pos } })
+}
+fn wit_accept(b: &[u8], h: &mut HostWorld, kind: u8) -> Result<bool, wasm.Error> {
+    let at = h.pos
+    if wit_next(b, h)?.kind == kind { return Ok(true) }
+    h.pos = at
+    Ok(false)
+}
+fn wit_expect(b: &[u8], h: &mut HostWorld, kind: u8) -> Result<(), wasm.Error> {
+    if !wit_accept(b, h, kind)? { return Err(wasm.Error.Invalid) }
+    Ok(())
+}
+fn wit_word(b: &[u8], h: &mut HostWorld) -> Result<Span, wasm.Error> {
+    let t = wit_next(b, h)?
+    if t.kind != WIT_WORD { return Err(wasm.Error.Invalid) }
+    Ok(t.text)
+}
+// A version ends before the dot of `use a:b/c@1.2.3.{name}`.
+fn wit_version(b: &[u8], h: &mut HostWorld) -> Result<Span, wasm.Error> {
+    if !wit_accept(b, h, 64)? { return Ok(EMPTY) }
+    let start = h.pos
+    while h.pos < h.text.end && (word_byte(b[h.pos]) || b[h.pos] == 46 || b[h.pos] == 45 || b[h.pos] == 43) { h.pos += 1 }
+    while h.pos > start && b[h.pos - 1] == 46 { h.pos -= 1 }
+    if h.pos == start { return Err(wasm.Error.Invalid) }
+    Ok(Span { start: start, end: h.pos })
+}
+// The rest of a declaration: to its semicolon or its closing brace.
+fn wit_skip(b: &[u8], h: &mut HostWorld) -> Result<(), wasm.Error> {
+    var depth: usize = 0
+    loop {
+        let t = wit_next(b, h)?.kind
+        if t == WIT_END { return Err(wasm.Error.Invalid) }
+        if t == 123 { depth += 1 }
+        if t == 125 {
+            if depth == 0 { return Err(wasm.Error.Invalid) }
+            depth -= 1
+            if depth == 0 { return Ok(()) }
+        }
+        if t == 59 && depth == 0 { return Ok(()) }
+    }
+}
+// Skip `@since(version = 0.2.0)` and the like after its at sign.
+fn wit_attribute(b: &[u8], h: &mut HostWorld) -> Result<(), wasm.Error> {
+    _ = wit_word(b, h)?
+    if !wit_accept(b, h, 40)? { return Ok(()) }
+    loop {
+        let t = wit_next(b, h)?.kind
+        if t == 41 { return Ok(()) }
+        if t == WIT_END { return Err(wasm.Error.Invalid) }
+    }
+}
+fn wit_package(b: &[u8], h: &mut HostWorld) -> Result<Span, wasm.Error> {
+    let first = wit_word(b, h)?
+    wit_expect(b, h, 58)?
+    let last = wit_word(b, h)?
+    Ok(Span { start: first.start, end: last.end })
+}
+fn wit_scan(b: &[u8], h: &mut HostWorld) -> Result<(), wasm.Error> {
+    var pack = EMPTY
+    var version = EMPTY
+    var outer = EMPTY
+    var outer_version = EMPTY
+    var nested = false
+    loop {
+        let t = wit_next(b, h)?
+        if t.kind == WIT_END {
+            if nested { return Err(wasm.Error.Invalid) }
+            return Ok(())
+        }
+        if t.kind == 64 { wit_attribute(b, h)?; continue }
+        if t.kind == 125 && nested {
+            nested = false
+            pack = outer
+            version = outer_version
+            continue
+        }
+        if t.kind != WIT_WORD { return Err(wasm.Error.Invalid) }
+        let word = part(b, t.text)
+        if str.eq(word, "package") {
+            if nested { return Err(wasm.Error.Invalid) }
+            outer = pack
+            outer_version = version
+            pack = wit_package(b, h)?
+            version = wit_version(b, h)?
+            if wit_accept(b, h, 123)? { nested = true } else { wit_expect(b, h, 59)? }
+        } else if str.eq(word, "interface") {
+            let name = wit_word(b, h)?
+            let at = h.pos
+            wit_expect(b, h, 123)?
+            let body = h.pos
+            h.pos = at
+            if h.ifaces.len() == 128 { return Err(wasm.Error.Limit) }
+            h.ifaces.push(WitInterface { pack: pack, version: version, name: name, body: body })
+            wit_skip(b, h)?
+        } else if str.eq(word, "world") || str.eq(word, "use") { wit_skip(b, h)? } else { return Err(wasm.Error.Invalid) }
+    }
+}
+
+// ---- Types ----
+
+fn primitive(name: &[u8]) -> u8 {
+    let names = ["bool", "s8", "u8", "s16", "u16", "s32", "u32", "s64", "u64", "f32", "f64", "char", "string"]
+    for i, n in names { if str.eq(n, name) { return 0x7f - i as u8 } }
+    0
+}
+fn wit_open(h: &mut HostWorld, label: Span, ty: usize) -> Result<(), wasm.Error> {
+    if h.open.len() == 1024 { return Err(wasm.Error.Limit) }
+    h.open.push(WitPart { label: label, ty: ty })
+    Ok(())
+}
+// The parts opened since base become a shape's, next to each other.
+fn wit_close(g: &mut Plan, h: &mut HostWorld, base: usize, tag: u8, result: usize) -> Result<usize, wasm.Error> {
+    let start = g.parts.len()
+    for i in base..h.open.len() { type_part(g, h.open[i].label, h.open[i].ty)? }
+    while h.open.len() > base { _ = h.open.pop() }
+    put_shape(g, tag, start, result)
+}
+#[recursive(max_depth = 40)]
+fn wit_type(g: &mut Plan, b: &[u8], h: &mut HostWorld, iface: usize, depth: usize) -> Result<usize, wasm.Error> {
+    if depth >= 32 { return Err(wasm.Error.Limit) }
+    let name = wit_word(b, h)?
+    let word = part(b, name)
+    let base = h.open.len()
+    let simple = primitive(word)
+    if simple != 0 { return wit_close(g, h, base, simple, NONE) }
+    if str.eq(word, "list") {
+        wit_expect(b, h, 60)?
+        let item = wit_type(g, b, h, iface, depth + 1)?
+        wit_open(h, EMPTY, item)?
+        var count = NONE
+        if wit_accept(b, h, 44)? {
+            count = 0
+            for d in part(b, wit_word(b, h)?) {
+                if d < 48 || d > 57 || count > MAX_IO { return Err(wasm.Error.Invalid) }
+                count = count * 10 + (d - 48) as usize
+            }
+            if count == 0 { return Err(wasm.Error.Invalid) }
+        }
+        wit_expect(b, h, 62)?
+        return wit_close(g, h, base, if count == NONE { 0x70 } else { 0x67 }, count)
+    }
+    if str.eq(word, "option") {
+        wit_expect(b, h, 60)?
+        let item = wit_type(g, b, h, iface, depth + 1)?
+        wit_expect(b, h, 62)?
+        wit_open(h, EMPTY, NONE)?
+        wit_open(h, EMPTY, item)?
+        return wit_close(g, h, base, 0x6b, NONE)
+    }
+    if str.eq(word, "result") {
+        var ok = NONE
+        var fail = NONE
+        if wit_accept(b, h, 60)? {
+            if !wit_blank(b, h)? { ok = wit_type(g, b, h, iface, depth + 1)? }
+            if wit_accept(b, h, 44)? { fail = wit_type(g, b, h, iface, depth + 1)? }
+            wit_expect(b, h, 62)?
+        }
+        wit_open(h, EMPTY, ok)?
+        wit_open(h, EMPTY, fail)?
+        return wit_close(g, h, base, 0x6a, NONE)
+    }
+    if str.eq(word, "tuple") {
+        wit_expect(b, h, 60)?
+        while !wit_accept(b, h, 62)? {
+            let item = wit_type(g, b, h, iface, depth + 1)?
+            wit_open(h, EMPTY, item)?
+            if !wit_accept(b, h, 44)? { wit_expect(b, h, 62)?; break }
+        }
+        if h.open.len() == base { return Err(wasm.Error.Invalid) }
+        return wit_close(g, h, base, 0x6f, NONE)
+    }
+    for t in ["own", "borrow", "stream", "future", "error-context"] { if str.eq(t, word) { return Err(wasm.Error.Unsupported) } }
+    wit_named(g, b, h, iface, name, depth + 1)
+}
+// The underscore of `result<_, string>`.
+fn wit_blank(b: &[u8], h: &mut HostWorld) -> Result<bool, wasm.Error> { wit_accept(b, h, 95) }
+
+// Resolve a type by name wherever the interface declares it, so the order
+// of declarations does not matter. A cycle runs into the depth limit.
+#[recursive(max_depth = 40)]
+fn wit_named(g: &mut Plan, b: &[u8], h: &mut HostWorld, iface: usize, name: Span, depth: usize) -> Result<usize, wasm.Error> {
+    if depth >= 32 { return Err(wasm.Error.Limit) }
+    for k in h.known { if k.iface == iface && str.eq(part(b, k.name), part(b, name)) { return Ok(k.shape) } }
+    let back = h.pos
+    h.pos = h.ifaces[iface].body
+    var shape = NONE
+    while shape == NONE {
+        spend_graph(g, 1)?
+        let t = wit_next(b, h)?
+        if t.kind == 125 || t.kind == WIT_END { return Err(wasm.Error.MissingImport) }
+        if t.kind == 64 { wit_attribute(b, h)?; continue }
+        if t.kind == 59 { continue }
+        if t.kind != WIT_WORD { return Err(wasm.Error.Invalid) }
+        let word = part(b, t.text)
+        let at = h.pos
+        if str.eq(word, "use") {
+            shape = wit_use(g, b, h, iface, name, depth)?
+            continue
+        }
+        let next = wit_next(b, h)?
+        if next.kind != WIT_WORD || !str.eq(part(b, next.text), part(b, name)) {
+            h.pos = at
+            wit_skip(b, h)?
+            continue
+        }
+        shape = wit_declared(g, b, h, iface, word, depth)?
+    }
+    if h.known.len() == 1024 { return Err(wasm.Error.Limit) }
+    h.known.push(WitType { iface: iface, name: name, shape: shape })
+    h.pos = back
+    Ok(shape)
+}
+#[recursive(max_depth = 40)]
+fn wit_declared(g: &mut Plan, b: &[u8], h: &mut HostWorld, iface: usize, word: &[u8], depth: usize) -> Result<usize, wasm.Error> {
+    if str.eq(word, "type") {
+        wit_expect(b, h, 61)?
+        return wit_type(g, b, h, iface, depth + 1)
+    }
+    let tag: u8 = if str.eq(word, "record") { 0x72 } else if str.eq(word, "variant") { 0x71 } else if str.eq(word, "enum") { 0x6d } else if str.eq(word, "flags") { 0x6e } else { return Err(wasm.Error.Unsupported) }
+    let base = h.open.len()
+    wit_expect(b, h, 123)?
+    while !wit_accept(b, h, 125)? {
+        while wit_accept(b, h, 64)? { wit_attribute(b, h)? }
+        let label = wit_word(b, h)?
+        var ty = NONE
+        if tag == 0x72 {
+            wit_expect(b, h, 58)?
+            ty = wit_type(g, b, h, iface, depth + 1)?
+        } else if tag == 0x71 && wit_accept(b, h, 40)? {
+            ty = wit_type(g, b, h, iface, depth + 1)?
+            wit_expect(b, h, 41)?
+        }
+        wit_open(h, label, ty)?
+        if !wit_accept(b, h, 44)? { wit_expect(b, h, 125)?; break }
+    }
+    if h.open.len() == base { return Err(wasm.Error.Invalid) }
+    if tag == 0x6e && h.open.len() - base > 32 { return Err(wasm.Error.Limit) }
+    wit_close(g, h, base, tag, NONE)
+}
+#[recursive(max_depth = 40)]
+fn wit_use(g: &mut Plan, b: &[u8], h: &mut HostWorld, iface: usize, name: Span, depth: usize) -> Result<usize, wasm.Error> {
+    var pack = h.ifaces[iface].pack
+    var version = h.ifaces[iface].version
+    var source = wit_word(b, h)?
+    if wit_accept(b, h, 58)? {
+        pack = Span { start: source.start, end: wit_word(b, h)?.end }
+        wit_expect(b, h, 47)?
+        source = wit_word(b, h)?
+        version = wit_version(b, h)?
+    }
+    wit_expect(b, h, 46)?
+    wit_expect(b, h, 123)?
+    var found = NONE
+    while !wit_accept(b, h, 125)? {
+        let original = wit_word(b, h)?
+        var local = original
+        let at = h.pos
+        let t = wit_next(b, h)?
+        if t.kind == WIT_WORD && str.eq(part(b, t.text), "as") { local = wit_word(b, h)? } else { h.pos = at }
+        if str.eq(part(b, local), part(b, name)) {
+            for i, other in h.ifaces {
+                if str.eq(part(b, other.pack), part(b, pack)) && str.eq(part(b, other.name), part(b, source)) && (str.eq(part(b, other.version), part(b, version)) || same_line(part(b, other.version), part(b, version))) {
+                    found = wit_named(g, b, h, i, original, depth + 1)?
+                    break
+                }
+            }
+            if found == NONE { return Err(wasm.Error.MissingImport) }
+        }
+        if !wit_accept(b, h, 44)? { wit_expect(b, h, 125)?; break }
+    }
+    Ok(found)
+}
+// The shape of a function's type, or NONE when the interface has no such
+// function.
+fn wit_func(g: &mut Plan, b: &[u8], h: &mut HostWorld, iface: usize, name: &[u8]) -> Result<usize, wasm.Error> {
+    h.pos = h.ifaces[iface].body
+    loop {
+        spend_graph(g, 1)?
+        let t = wit_next(b, h)?
+        if t.kind == 125 || t.kind == WIT_END { return Ok(NONE) }
+        if t.kind == 64 { wit_attribute(b, h)?; continue }
+        if t.kind == 59 { continue }
+        if t.kind != WIT_WORD { return Err(wasm.Error.Invalid) }
+        if !str.eq(part(b, t.text), name) || !wit_accept(b, h, 58)? { wit_skip(b, h)?; continue }
+        if !str.eq(part(b, wit_word(b, h)?), "func") { return Err(wasm.Error.Unsupported) }
+        let base = h.open.len()
+        wit_expect(b, h, 40)?
+        while !wit_accept(b, h, 41)? {
+            let label = wit_word(b, h)?
+            wit_expect(b, h, 58)?
+            let ty = wit_type(g, b, h, iface, 0)?
+            wit_open(h, label, ty)?
+            if !wit_accept(b, h, 44)? { wit_expect(b, h, 41)?; break }
+        }
+        var result = NONE
+        if wit_accept(b, h, WIT_ARROW)? { result = wit_type(g, b, h, iface, 0)? }
+        wit_expect(b, h, 59)?
+        return wit_close(g, h, base, 0x40, result)
+    }
+}
+
+// ---- Imports ----
+
+// The WIT interface that stands behind an import, if the embedder grants
+// any function of it.
+fn host_find(g: &mut Plan, b: &[u8], h: &HostWorld, name: &[u8]) -> Result<Option<usize>, wasm.Error> {
+    var granted = false
+    for f in h.funcs { if same_interface(f.iface, name) { granted = true; break } }
+    if !granted { return Ok(None) }
+    let (base, version) = split_version(name)
+    for i, w in h.ifaces {
+        let pack = part(b, w.pack)
+        let iface = part(b, w.name)
+        if base.len() != pack.len() + iface.len() + 1 || !str.starts_with(base, pack) || base[pack.len()] != 47 || !str.ends_with(base, iface) { continue }
+        if same_line(part(b, w.version), version) { return Ok(Some(i)) }
+        blame(g, name, ": the host has version ", part(b, w.version), " of this interface")
+        return Err(wasm.Error.MissingImport)
+    }
+    blame(g, name, ": the host's WIT does not declare this interface", "", "")
+    Err(wasm.Error.MissingImport)
+}
+fn only_types(g: &Plan, desc: Interface) -> bool {
+    var i = desc.head
+    while i != NONE {
+        let item = g.members[i].item
+        if item.kind != C_TYPE || g.shapes[item.index].tag == 0x3f { return false }
+        i = g.members[i].next
+    }
+    true
+}
+// Link what the component declares of an interface, one item at a time, so
+// a problem can name the function.
+fn host_interface(g: &mut Plan, b: &[u8], h: &mut HostWorld, iface: usize, field: Span, desc: Interface) -> Result<usize, wasm.Error> {
+    let id = new_interface(g, EMPTY)
+    let name = part(b, field)
+    var i = desc.head
+    while i != NONE {
+        let item = g.members[i].item
+        i = g.members[i].next
+        let own = part(b, item.name)
+        var index = item.index
+        if item.kind == C_FUNC {
+            var number = NONE
+            for f in h.funcs { if str.eq(f.name, own) && same_interface(f.iface, name) { number = f.id as usize; break } }
+            if number == NONE {
+                blame(g, name, ": the host does not implement ", own, "")
+                return Err(wasm.Error.MissingImport)
+            }
+            let ty = g.lifts[item.index].ty
+            let expected = match wit_func(g, b, h, iface, own) {
+                Ok(v) => v,
+                Err(e) => { blame(g, name, ": the host's WIT cannot be read at ", own, ""); return Err(e) }
+            }
+            if expected == NONE {
+                blame(g, name, ": the host's WIT does not declare ", own, "")
+                return Err(wasm.Error.MissingImport)
+            }
+            host_match(g, b, ty, expected, false, name, own)?
+            index = g.lifts.len()
+            g.lifts.push(Link { name: item.name, iface: field, ty: ty, host: number, ..UNBOUND_LINK })
+        } else if item.kind == C_TYPE {
+            let expected = match wit_named(g, b, h, iface, item.name, 0) {
+                Ok(v) => v,
+                Err(e) => { blame(g, name, ": the host's WIT has no usable type ", own, ""); return Err(e) }
+            }
+            host_match(g, b, item.index, expected, true, name, own)?
+        } else {
+            blame(g, name, ": the host can only provide functions and types, not ", own, "")
+            return Err(wasm.Error.Unsupported)
+        }
+        add_member(g, b, id, Named { index: index, ..item })?
+    }
+    Ok(id)
+}
+fn host_match(g: &mut Plan, b: &[u8], ty: usize, expected: usize, names: bool, iface: &[u8], own: &[u8]) -> Result<(), wasm.Error> {
+    var bindings: [ShapePair; >..] = []
+    if let Err(e) = compare_named(g, b, ty, expected, &mut bindings, names) {
+        blame(g, iface, ": the component's type of ", own, " differs from the host's WIT")
+        return Err(e)
+    }
+    Ok(())
+}

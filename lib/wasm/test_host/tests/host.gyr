@@ -1,0 +1,367 @@
+use wasm
+use wasm.wasi
+use str
+
+// Regenerate a fixture in this directory with
+// wasm-tools parse NAME.wat | wasm-tools strip -a -o NAME.wasm.
+const PLUGIN: [u8] = comptime io.read_bytes("plugin.wasm")
+const READY: [u8] = comptime io.read_bytes("ready.wasm")
+const WIT: [u8] = comptime io.read_bytes("host.wit")
+const HOOKS: [u8] = "demo:app/hooks@0.3.0"
+const NOTE: u32 = 1
+const GET: u32 = 2
+const EXCHANGE: u32 = 3
+const MIX: u32 = 4
+const FAR: u32 = 5
+const BEGUN: u32 = 6
+const STORE: [wasi.HostFunc; 6] = [
+    wasi.HostFunc { iface: "demo:host/store@0.3.0", name: "note", id: NOTE },
+    wasi.HostFunc { iface: "demo:host/store@0.3.0", name: "get", id: GET },
+    wasi.HostFunc { iface: "demo:host/store@0.3.0", name: "exchange", id: EXCHANGE },
+    wasi.HostFunc { iface: "demo:host/store@0.3.0", name: "mix", id: MIX },
+    wasi.HostFunc { iface: "demo:host/store@0.3.0", name: "far", id: FAR },
+    wasi.HostFunc { iface: "demo:host/store", name: "ready", id: BEGUN },
+]
+
+fn limits(fuel: u64) -> wasm.Limits { wasm.Limits { fuel: fuel, ..wasm.DEFAULT_LIMITS } }
+
+#[test]
+fn calls_and_state() {
+    var code = wasi.linked()
+    let deps: [wasi.Component; ..1] = []
+    wasi.link(&mut code, &PLUGIN, &deps, &WIT, &STORE).unwrap()
+    assert(wasi.problem(&code).len() == 0)
+    state(&code).unwrap()
+}
+fn state(code: &wasi.Linked) -> Result<(), wasm.Error> {
+    let app = wasi.app(code)
+    var p = wasi.instance()
+    var buffer: [u8; >..<] = []
+    var w = wasi.writer(&mut buffer, &app)
+    // The module's start function calls out before any export runs.
+    assert(wasi.start(&mut p, &app, &limits(100000))? == wasi.Step.Host(NOTE))
+    let said = wasi.args(&p, &app)?
+    assert(str.eq(wasi.text(wasi.field(said, "text")?)?, "boot"))
+    // Not before the import has its answer.
+    _ = wasi.begin_call(&mut w, &HOOKS, "calls")?
+    assert(wasi.call(&mut p, &w) == Err(wasm.Error.State))
+    _ = wasi.begin_reply(&mut w, &p)?
+    assert(wasi.resume(&mut p, &w)? == wasi.Step.Done)
+    // Any time later, the same instance.
+    for k in 1..200 {
+        _ = wasi.begin_call(&mut w, &HOOKS, "calls")?
+        assert(wasi.call(&mut p, &w)? == wasi.Step.Done)
+        assert(wasi.unsigned(wasi.returned(&p, &app)?)? == k)
+    }
+    // Clocks are WASI's, next to the embedder's interface.
+    wasi.set_clock(&mut p.ctx, 123456789)
+    _ = wasi.begin_call(&mut w, &HOOKS, "time")?
+    assert(wasi.call(&mut p, &w)? == wasi.Step.Done)
+    assert(wasi.unsigned(wasi.returned(&p, &app)?)? >= 123456789)
+    // Many host calls in one guest call.
+    let s = wasi.begin_call(&mut w, &HOOKS, "chat")?
+    wasi.set_unsigned(&mut w, wasi.at_field(&w, s, "times")?, 500)?
+    var step = wasi.call(&mut p, &w)?
+    var notes: usize = 0
+    while let wasi.Step.Host(id) = step {
+        assert(id == NOTE)
+        notes += 1
+        _ = wasi.begin_reply(&mut w, &p)?
+        step = wasi.resume(&mut p, &w)?
+    }
+    assert(notes == 500)
+    assert(wasi.alive(&p))
+    Ok(())
+}
+
+#[test]
+fn every_kind_of_value() {
+    var code = wasi.linked()
+    let deps: [wasi.Component; ..1] = []
+    wasi.link(&mut code, &PLUGIN, &deps, &WIT, &STORE).unwrap()
+    values(&code).unwrap()
+}
+fn values(code: &wasi.Linked) -> Result<(), wasm.Error> {
+    let app = wasi.app(code)
+    var p = wasi.instance()
+    var buffer: [u8; >..<] = []
+    var w = wasi.writer(&mut buffer, &app)
+    _ = wasi.start(&mut p, &app, &limits(100000))?
+    _ = wasi.begin_reply(&mut w, &p)?
+    _ = wasi.resume(&mut p, &w)?
+
+    // A list of records inside a variant, both ways through the guest.
+    var s = wasi.begin_call(&mut w, &HOOKS, "swap")?
+    var list = wasi.set_case(&mut w, wasi.at_field(&w, s, "value")?, "things")?
+    wasi.set_list(&mut w, list, 2)?
+    for k in 0..2 {
+        let thing = wasi.at_item(&w, list, k)?
+        wasi.set_text(&mut w, wasi.at_field(&w, thing, "name")?, if k == 0 { "first" } else { "zweites \u{e4}" })?
+        wasi.set_unsigned(&mut w, wasi.at_field(&w, thing, "count")?, 7 + k as u64)?
+        _ = wasi.set_case(&mut w, wasi.at_field(&w, thing, "color")?, if k == 0 { "blue" } else { "green" })?
+    }
+    assert(wasi.call(&mut p, &w)? == wasi.Step.Host(EXCHANGE))
+    let sent = wasi.field(wasi.args(&p, &app)?, "value")?
+    assert(str.eq(wasi.case(sent)?, "things"))
+    let things = wasi.payload(sent)?.unwrap()
+    assert(wasi.count(things)? == 2)
+    let second = wasi.item(things, 1)?
+    assert(str.eq(wasi.text(wasi.field(second, "name")?)?, "zweites \u{e4}"))
+    assert(wasi.unsigned(wasi.field(second, "count")?)? == 8)
+    assert(str.eq(wasi.case(wasi.field(second, "color")?)?, "green"))
+    assert(str.eq(wasi.case(wasi.field(wasi.item(things, 0)?, "color")?)?, "blue"))
+    assert(wasi.item(things, 2).is_err())
+    assert(wasi.field(second, "size").is_err())
+    assert(wasi.text(things).is_err())
+    s = wasi.begin_reply(&mut w, &p)?
+    let good = wasi.set_case(&mut w, s, "ok")?
+    let number = wasi.set_case(&mut w, good, "number")?
+    wasi.set_signed(&mut w, number, -5000000000)?
+    assert(wasi.resume(&mut p, &w)? == wasi.Step.Done)
+    var back = wasi.returned(&p, &app)?
+    assert(str.eq(wasi.case(back)?, "ok"))
+    assert(wasi.signed(wasi.payload(wasi.payload(back)?.unwrap())?.unwrap())? == -5000000000)
+
+    // The error side of a result.
+    s = wasi.begin_call(&mut w, &HOOKS, "swap")?
+    assert(wasi.call(&mut p, &w)? == wasi.Step.Host(EXCHANGE))
+    assert(str.eq(wasi.case(wasi.item(wasi.args(&p, &app)?, 0)?)?, "nothing"))
+    s = wasi.begin_reply(&mut w, &p)?
+    wasi.set_text(&mut w, wasi.set_case(&mut w, s, "err")?, "no room")?
+    assert(wasi.resume(&mut p, &w)? == wasi.Step.Done)
+    back = wasi.returned(&p, &app)?
+    assert(str.eq(wasi.case(back)?, "err"))
+    assert(str.eq(wasi.text(wasi.payload(back)?.unwrap())?, "no room"))
+
+    // An option, empty and full.
+    for full in 0..2 {
+        s = wasi.begin_call(&mut w, &HOOKS, "look")?
+        wasi.set_text(&mut w, wasi.at_item(&w, s, 0)?, "answer")?
+        assert(wasi.call(&mut p, &w)? == wasi.Step.Host(GET))
+        assert(str.eq(wasi.text(wasi.field(wasi.args(&p, &app)?, "key")?)?, "answer"))
+        s = wasi.begin_reply(&mut w, &p)?
+        if full == 1 {
+            let some = wasi.set_case(&mut w, s, "some")?
+            wasi.set_text(&mut w, wasi.set_case(&mut w, some, "text")?, "42")?
+        }
+        assert(wasi.resume(&mut p, &w)? == wasi.Step.Done)
+        back = wasi.returned(&p, &app)?
+        let inside = wasi.payload(back)?
+        assert(inside.is_some() == (full == 1))
+        if let Some(v) = inside { assert(str.eq(wasi.text(wasi.payload(v)?.unwrap())?, "42")) }
+    }
+
+    // Scalars, flags, a tuple and bytes.
+    s = wasi.begin_call(&mut w, &HOOKS, "blend")?
+    wasi.set_bool(&mut w, wasi.at_field(&w, s, "a")?, true)?
+    wasi.set_char(&mut w, wasi.at_field(&w, s, "b")?, 0x1f600)?
+    wasi.set_float(&mut w, wasi.at_field(&w, s, "c")?, 1.5)?
+    wasi.set_float(&mut w, wasi.at_field(&w, s, "d")?, -0.1)?
+    wasi.set_flag(&mut w, wasi.at_field(&w, s, "e")?, "share", true)?
+    wasi.set_flag(&mut w, wasi.at_field(&w, s, "e")?, "read", true)?
+    let pair = wasi.at_field(&w, s, "f")?
+    wasi.set_signed(&mut w, wasi.at_item(&w, pair, 0)?, -128)?
+    wasi.set_unsigned(&mut w, wasi.at_item(&w, pair, 1)?, 65535)?
+    assert(wasi.set_unsigned(&mut w, wasi.at_item(&w, pair, 1)?, 65536) == Err(wasm.Error.Bounds))
+    assert(wasi.set_signed(&mut w, wasi.at_item(&w, pair, 0)?, -129) == Err(wasm.Error.Bounds))
+    assert(wasi.set_unsigned(&mut w, wasi.at_item(&w, pair, 0)?, 128) == Err(wasm.Error.Bounds))
+    assert(wasi.set_char(&mut w, wasi.at_field(&w, s, "b")?, 0xd800) == Err(wasm.Error.Invalid))
+    assert(wasi.set_text(&mut w, wasi.at_field(&w, s, "a")?, "x") == Err(wasm.Error.Signature))
+    assert(wasi.call(&mut p, &w)? == wasi.Step.Host(MIX))
+    let mixed = wasi.args(&p, &app)?
+    assert(wasi.count(mixed)? == 6)
+    assert(wasi.boolean(wasi.field(mixed, "a")?)?)
+    assert(wasi.character(wasi.field(mixed, "b")?)? == 0x1f600)
+    assert(wasi.float(wasi.field(mixed, "c")?)? == 1.5)
+    assert(wasi.float(wasi.field(mixed, "d")?)? == -0.1)
+    let access = wasi.field(mixed, "e")?
+    assert(wasi.flag(access, "read")? && !wasi.flag(access, "write")? && wasi.flag(access, "share")?)
+    let tuple = wasi.field(mixed, "f")?
+    assert(wasi.signed(wasi.item(tuple, 0)?)? == -128 && wasi.unsigned(wasi.item(tuple, 1)?)? == 65535)
+    assert(wasi.unsigned(wasi.item(tuple, 0)?).is_err())
+    wasi.set_bytes(&mut w, wasi.begin_reply(&mut w, &p)?, b"\0\xff\x01")?
+    assert(wasi.resume(&mut p, &w)? == wasi.Step.Done)
+    assert(str.eq(wasi.blob_bytes(wasi.returned(&p, &app)?)?, b"\0\xff\x01"))
+
+    // A record from another interface, named through `use`.
+    s = wasi.begin_call(&mut w, &HOOKS, "move")?
+    let at = wasi.at_item(&w, s, 0)?
+    wasi.set_signed(&mut w, wasi.at_field(&w, at, "x")?, -3)?
+    wasi.set_signed(&mut w, wasi.at_field(&w, at, "y")?, 4)?
+    assert(wasi.call(&mut p, &w)? == wasi.Step.Host(FAR))
+    let was = wasi.item(wasi.args(&p, &app)?, 0)?
+    let x = wasi.signed(wasi.field(was, "x")?)?
+    let y = wasi.signed(wasi.field(was, "y")?)?
+    s = wasi.begin_reply(&mut w, &p)?
+    wasi.set_signed(&mut w, wasi.at_field(&w, s, "x")?, x * 100)?
+    wasi.set_signed(&mut w, wasi.at_field(&w, s, "y")?, y * 100)?
+    assert(wasi.resume(&mut p, &w)? == wasi.Step.Done)
+    back = wasi.returned(&p, &app)?
+    assert(wasi.signed(wasi.field(back, "x")?)? == -300 && wasi.signed(wasi.item(back, 1)?)? == 400)
+    Ok(())
+}
+
+#[test]
+fn hostile_guest() {
+    var code = wasi.linked()
+    let deps: [wasi.Component; ..1] = []
+    wasi.link(&mut code, &PLUGIN, &deps, &WIT, &STORE).unwrap()
+    for how in 0..6 { attack(&code, how).unwrap() }
+}
+// Every attempt is an error for the embedder, and the instance is dead.
+fn attack(code: &wasi.Linked, how: u64) -> Result<(), wasm.Error> {
+    let app = wasi.app(code)
+    var p = wasi.instance()
+    var buffer: [u8; >..<] = []
+    var w = wasi.writer(&mut buffer, &app)
+    _ = wasi.start(&mut p, &app, &limits(100000))?
+    _ = wasi.begin_reply(&mut w, &p)?
+    _ = wasi.resume(&mut p, &w)?
+    let s = wasi.begin_call(&mut w, &HOOKS, "attack")?
+    wasi.set_unsigned(&mut w, wasi.at_item(&w, s, 0)?, how)?
+    var step = wasi.call(&mut p, &w)
+    if let Ok(wasi.Step.Host(GET)) = step {
+        // Only the answer can show that its place is no good.
+        assert(how >= 4)
+        let r = wasi.begin_reply(&mut w, &p)?
+        let some = wasi.set_case(&mut w, r, "some")?
+        wasi.set_text(&mut w, wasi.set_case(&mut w, some, "text")?, "42")?
+        step = wasi.resume(&mut p, &w)
+    }
+    assert(step.is_err())
+    assert(!wasi.alive(&p))
+    _ = wasi.begin_call(&mut w, &HOOKS, "calls")?
+    assert(wasi.call(&mut p, &w) == Err(wasm.Error.State))
+    assert(wasi.args(&p, &app).is_err() && wasi.returned(&p, &app).is_err())
+    Ok(())
+}
+
+#[test]
+fn fuel_for_each_call() {
+    var code = wasi.linked()
+    let deps: [wasi.Component; ..1] = []
+    wasi.link(&mut code, &PLUGIN, &deps, &WIT, &STORE).unwrap()
+    fuel(&code).unwrap()
+}
+fn fuel(code: &wasi.Linked) -> Result<(), wasm.Error> {
+    let app = wasi.app(code)
+    var p = wasi.instance()
+    var buffer: [u8; >..<] = []
+    var w = wasi.writer(&mut buffer, &app)
+    _ = wasi.start(&mut p, &app, &limits(1000))?
+    _ = wasi.begin_reply(&mut w, &p)?
+    _ = wasi.resume(&mut p, &w)?
+    // Far more than one budget in all, but each call has its own.
+    for _ in 0..1000 {
+        _ = wasi.begin_call(&mut w, &HOOKS, "calls")?
+        _ = wasi.call(&mut p, &w)?
+        assert(wasi.fuel_left(&p) < 1000 && wasi.fuel_left(&p) > 900)
+    }
+    wasi.set_fuel(&mut p, 50000)
+    _ = wasi.begin_call(&mut w, &HOOKS, "calls")?
+    _ = wasi.call(&mut p, &w)?
+    assert(wasi.fuel_left(&p) > 49000)
+    _ = wasi.begin_call(&mut w, &HOOKS, "spin")?
+    assert(wasi.call(&mut p, &w) == Err(wasm.Error.Fuel))
+    assert(!wasi.alive(&p))
+    Ok(())
+}
+
+#[test]
+fn mistakes_of_the_embedder() {
+    var code = wasi.linked()
+    let deps: [wasi.Component; ..1] = []
+    wasi.link(&mut code, &PLUGIN, &deps, &WIT, &STORE).unwrap()
+    mistakes(&code).unwrap()
+}
+fn mistakes(code: &wasi.Linked) -> Result<(), wasm.Error> {
+    let app = wasi.app(code)
+    var p = wasi.instance()
+    var buffer: [u8; >..<] = []
+    var w = wasi.writer(&mut buffer, &app)
+    assert(wasi.begin_reply(&mut w, &p).is_err())
+    _ = wasi.begin_call(&mut w, &HOOKS, "calls")?
+    assert(wasi.call(&mut p, &w) == Err(wasm.Error.State))
+    _ = wasi.start(&mut p, &app, &limits(100000))?
+    // The arguments of a call are no answer.
+    assert(wasi.resume(&mut p, &w) == Err(wasm.Error.Signature))
+    _ = wasi.begin_reply(&mut w, &p)?
+    _ = wasi.resume(&mut p, &w)?
+    assert(wasi.start(&mut p, &app, &limits(1)) == Err(wasm.Error.State))
+    assert(wasi.begin_call(&mut w, &HOOKS, "absent") == Err(wasm.Error.MissingExport))
+    assert(wasi.begin_call(&mut w, "demo:app/other", "calls") == Err(wasm.Error.MissingExport))
+    // A compatible version, or none, finds the same interface.
+    _ = wasi.begin_call(&mut w, "demo:app/hooks@0.3.7", "calls")?
+    _ = wasi.begin_call(&mut w, "demo:app/hooks", "calls")?
+    assert(wasi.begin_call(&mut w, "demo:app/hooks@0.4.0", "calls") == Err(wasm.Error.MissingExport))
+    // None of this harmed the guest.
+    _ = wasi.begin_call(&mut w, &HOOKS, "calls")?
+    assert(wasi.call(&mut p, &w)? == wasi.Step.Done)
+    assert(wasi.resume(&mut p, &w) == Err(wasm.Error.State))
+    Ok(())
+}
+
+#[test]
+fn start_function_of_the_embedder() {
+    var code = wasi.linked()
+    let deps: [wasi.Component; ..1] = []
+    wasi.link(&mut code, &READY, &deps, &WIT, &STORE).unwrap()
+    begun(&code).unwrap()
+}
+fn begun(code: &wasi.Linked) -> Result<(), wasm.Error> {
+    let app = wasi.app(code)
+    var p = wasi.instance()
+    var buffer: [u8; >..<] = []
+    var w = wasi.writer(&mut buffer, &app)
+    assert(wasi.start(&mut p, &app, &limits(1000))? == wasi.Step.Host(BEGUN))
+    _ = wasi.begin_reply(&mut w, &p)?
+    assert(wasi.resume(&mut p, &w)? == wasi.Step.Done)
+    _ = wasi.begin_call(&mut w, "", "one")?
+    assert(wasi.call(&mut p, &w)? == wasi.Step.Done)
+    assert(wasi.unsigned(wasi.returned(&p, &app)?)? == 1)
+    Ok(())
+}
+
+// Link and give the error's text.
+fn refused(wit: &[u8], funcs: &[wasi.HostFunc], why: wasm.Error, words: &[u8]) {
+    var code = wasi.linked()
+    let deps: [wasi.Component; ..1] = []
+    let r = wasi.link(&mut code, &PLUGIN, &deps, wit, funcs)
+    assert(r == Err(why))
+    assert(str.eq(wasi.problem(&code), words))
+}
+// The host's WIT with one part replaced.
+fn changed(out: &mut [u8; >..], old: &[u8], new: &[u8]) {
+    let at = str.find_str(&WIT, old).unwrap()
+    out.extend(&WIT[0..at])
+    out.extend(new)
+    out.extend(&WIT[at + old.len()..WIT.len()])
+}
+
+#[test]
+fn unregistered_import() {
+    refused(&WIT, &STORE[1..6], wasm.Error.MissingImport, "demo:host/store@0.3.2: the host does not implement note")
+}
+#[test]
+fn other_version() {
+    var wit: [u8; >..] = []
+    changed(&mut wit, "@0.3.0;", "@0.4.0;")
+    refused(&wit, &STORE, wasm.Error.MissingImport, "demo:host/store@0.3.2: the host has version 0.4.0 of this interface")
+}
+#[test]
+fn other_type() {
+    var wit: [u8; >..] = []
+    changed(&mut wit, "count: u32", "count: u64")
+    refused(&wit, &STORE, wasm.Error.Signature, "demo:host/store@0.3.2: the component's type of exchange differs from the host's WIT")
+}
+#[test]
+fn broken_wit() {
+    var wit: [u8; >..] = []
+    changed(&mut wit, "enum color {", "enum color (")
+    refused(&wit, &STORE, wasm.Error.Invalid, "the host's WIT cannot be read at line 8")
+}
+#[test]
+fn undeclared_function() {
+    let funcs = [wasi.HostFunc { iface: "demo:host/shop", name: "buy", id: 9 }]
+    refused(&WIT, &funcs, wasm.Error.MissingImport, "demo:host/shop: the host's WIT does not declare this interface")
+}

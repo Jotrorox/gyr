@@ -11,9 +11,14 @@ for target in linux-aarch64 linux-x86_64 macos-aarch64 windows-x86_64; do
     "$gyr" build --locked --host "$target" "$root/examples/wasm_cli" -o "$tmp/$target"
 done
 "$gyr" build --locked "$root/examples/wasm_cli" -o "$tmp/run"
+"$gyr" build --locked "$root/examples/wasm_plugin" -o "$tmp/plugin"
+# The interpreter's loop is past OPT_RANGE_MAX_CELLS: it must still build.
+"$gyr" build --release --locked "$root/examples/wasm_cli" -o "$tmp/release"
 # (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add)
 printf '\000asm\001\000\000\000\001\007\001\140\002\177\177\001\177\003\002\001\000\007\007\001\003add\000\000\012\011\001\007\000\040\000\040\001\152\013' >"$tmp/add.wasm"
 bounded 10 "$tmp/run" "$tmp/add.wasm" add 17 25 >"$tmp/out" || exit $?
+grep -qx '42' "$tmp/out"
+bounded 10 "$tmp/release" "$tmp/add.wasm" add 17 25 >"$tmp/out" || exit $?
 grep -qx '42' "$tmp/out"
 bounded 10 "$tmp/run" "$tmp/add.wasm" add 2147483647 1 >"$tmp/out" || exit $?
 grep -qx -- '-2147483648' "$tmp/out"
@@ -56,3 +61,8 @@ bounded 10 "$tmp/run" --wasi "$tmp/command.wasm" || exit $?
 bounded 10 "$tmp/run" --wasi2 "$tmp/command.wasm" || exit $?
 if bounded 10 "$tmp/run" "$tmp/command.wasm" run-main 2>"$tmp/err"; then exit 1; fi
 grep -q 'malformed module' "$tmp/err"
+
+# The plugin host says which import it cannot serve.
+fixture="$root/lib/wasm/test_host/tests"
+if bounded 10 "$tmp/plugin" "$fixture/plugin.wasm" "$fixture/host.wit" 2>"$tmp/err"; then exit 1; fi
+grep -q "rift:plugin/players@0.3.0: the host's WIT does not declare this interface" "$tmp/err"

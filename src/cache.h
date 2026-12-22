@@ -23,7 +23,7 @@
 #include <stdint.h>
 
 #define CACHE_MAGIC "MCAC"
-#define CACHE_VERSION 2u                     /* the entry format and the root pass's coding */
+#define CACHE_VERSION 3u                     /* the entry format and the root pass's coding */
 #define CACHE_HEADER_LEN 88u
 #define CACHE_PATH_MAX 4096u                 /* bytes of a path, its NUL included */
 #define CACHE_ERR_MAX 512u                   /* bytes of the last error */

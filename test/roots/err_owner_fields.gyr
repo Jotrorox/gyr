@@ -1,0 +1,45 @@
+// gyr: check
+// A parameter's fields that are owners themselves have roots of their own:
+// a call may shrink one while it uses another. Within one field, and once
+// an owner holds a reference it does not own, the parameter is one place.
+struct Bytes { xs: [u8; >..<] }
+struct Both { a: Bytes, b: Bytes, n: usize }
+struct View { a: Bytes, b: Bytes, seen: &[u8] }
+
+fn move_last(src: &mut Bytes, to: &mut Bytes) {
+    let last = &src.xs[src.xs.len() - 1]
+    _ = to.xs.pop()
+    to.xs.push(last + 0)
+}
+fn siblings(o: &mut Both) {
+    move_last(&mut o.a, &mut o.b)
+    let r = &o.a.xs[0]
+    o.b.xs.clear()
+    o.n += r as usize
+}
+fn whole(o: &mut Both) { siblings(o) }
+
+fn same(o: &mut Both) {
+    // error@+1: the call of 'move_last' truncates data behind 'o.a' while a reference into it is still in use
+    move_last(&mut o.a, &mut o.a)
+}
+fn drop_a(o: &mut Both) { o.a.xs.clear() }
+fn through_call(o: &mut Both) -> u8 {
+    let r = &o.a.xs[0]
+    drop_a(o)
+    // error@+1: 'r' is used after data behind 'o.a' was truncated on line 29
+    r + 0
+}
+fn borrowed(v: &mut View) {
+    // error@+1: the call of 'move_last' truncates data behind parameter 'v' while a reference into it is still in use
+    move_last(&mut v.a, &mut v.b)
+}
+
+fn main() {
+    var o = Both { a: Bytes { xs: [1, 2] }, b: Bytes { xs: [3] }, n: 0 }
+    whole(&mut o)
+    same(&mut o)
+    _ = through_call(&mut o)
+    var v = View { a: Bytes { xs: [1] }, b: Bytes { xs: [2] }, seen: "x" }
+    borrowed(&mut v)
+}

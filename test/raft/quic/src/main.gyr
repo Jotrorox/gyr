@@ -1,0 +1,207 @@
+// A learner receives a log, disconnects halfway through a snapshot,
+// restarts, then catches up with the tail in a single append batch.
+use raft
+use raft.disk
+use raft_quic
+use quic
+use quic.peers
+use std.os.file
+use std.os.temp
+use std.os.path
+use std.os.dir
+use std.os.socket
+use std.str
+
+const ALPN: [u8] = "raft-test/1"
+const EMPTY: [peers.Secret; 0] = []
+const MAX: usize = raft_quic.CHUNK_HEADER + raft_quic.CHUNK_MAX
+const TOTAL: u64 = 1081344
+static var IN: [u8; MAX + 2] = [0; MAX + 2]
+static var OUT: [u8; MAX] = [0; MAX]
+
+fn keys() -> peers.Credentials {
+    peers.Credentials { chain: "cert.pem", key: "key.pem", ca: "ca.pem" }
+}
+
+fn identity(name: &[u8]) -> peers.Identity {
+    peers.Identity { alpn: &ALPN, name: name, metadata: "", token: "0123456789abcdef", secrets: &EMPTY }
+}
+
+async fn server(var listener: quic.Listener) {
+    var root: [u8; >..] = []
+    temp.create_dir("raft-replica-", &mut root).unwrap()
+    for round in 0..6 {
+        var b = raft.new()
+        var store = disk.open(&root, 52, 2, 2).unwrap()
+        if round == 0 { disk.start_group(&mut store, &mut b, 5, 1).unwrap() } else { disk.start(&mut store, &mut b, 6, false).unwrap() }
+        let c = (await quic.incoming(&mut listener)).unwrap()
+        let id = identity("learner")
+        let peer = (await peers.welcome(&c, &id)).unwrap()
+        assert(str.eq(&peer.name[0..peer.name.len()], "leader"))
+        var st = (await quic.next(&c, 10.s())).unwrap()
+        let buf = &mut IN
+        let msg = (await peers.read(&mut st, buf, 30.s())).unwrap().unwrap()
+        assert(msg.reply)
+        let body = &buf[2..msg.end]
+        assert(raft_quic.receive(&mut b, 2, peer.class, msg.kind, body, &root, TOTAL).is_err())
+        if round == 2 {
+            assert(raft_quic.receive(&mut b, 1, peer.class, msg.kind, body, &root, TOTAL - 1).is_err())
+            assert(raft_quic.receive(&mut b, 1, peers.Class.Control, raft_quic.CONTROL.code, body, &root, TOTAL).is_err())
+        }
+        let ack = raft_quic.receive(&mut b, 1, peer.class, msg.kind, body, &root, TOTAL).unwrap()
+        var reply: [u8; raft_quic.REPLY_MAX] = [0; raft_quic.REPLY_MAX]
+        if raft.dirty(&b) { assert(raft_quic.response(&b, ack, &mut reply).is_err()) }
+        disk.flush(&mut store, &mut b).unwrap()
+        let len = raft_quic.response(&b, ack, &mut reply).unwrap()
+        if round == 0 { assert(raft.committed(&b) == 0 && len == raft_quic.REPLY_MAX) }
+        if round > 0 && round < 4 { assert(raft.committed(&b) == 3 && raft.snapshot(&b).is_none()) }
+        if round == 4 { assert(raft.committed(&b) == 5) }
+        if round == 5 {
+            assert(raft.committed(&b) == 105)
+            let snap = raft.snapshot(&b).unwrap()
+            assert(snap.index == 5 && raft_quic.size(snap.data).unwrap() == TOTAL)
+            raft_quic.verify(&root, snap.data).unwrap()
+            assert(str.eq(raft.entry(&b, 105).unwrap().data, "tail"))
+        }
+        (await raft_quic.respond(&mut st, &reply[0..len], 10.s())).unwrap()
+        quic.close_stream(st)
+        let _ = await quic.closed(&c)
+        quic.close(c)
+        disk.close(store).unwrap()
+    }
+    quic.close_listener(listener)
+    dir.remove_all(&root).unwrap()
+}
+
+async fn send(address: &[u8], kind: peers.Kind, frame: &[u8]) -> raft_quic.Ack {
+    var route = peers.route("learner", kind.class, &ALPN).unwrap()
+    let id = identity("leader")
+    _ = (await peers.maintain(&mut route, &id, address, &keys())).unwrap().unwrap()
+    let ack = (await raft_quic.call(&mut route, 2, kind, frame, 30.s())).unwrap()
+    (await quic.shutdown(peers.active(&route).unwrap(), "done", 10.s())).unwrap()
+    peers.close(route)
+    ack
+}
+
+async fn replicate(address: &[u8], a: &mut raft.Node) {
+    let r = raft.poll(a).unwrap()
+    var buf: [u8; 8192] = [0; 8192]
+    let end = raft_quic.batch(a, &r, &mut buf).unwrap()
+    let ack = await send(address, raft_quic.CONTROL, &buf[0..end])
+    assert(raft_quic.apply(a, ack).unwrap().is_none())
+}
+
+fn publish(a: &mut raft.Node, root: &[u8]) {
+    var name: [u8; >..] = []
+    path.join(&mut name, root, "snapshot.tmp")
+    var f = file.create(&name).unwrap()
+    var buf: [u8; 32768] = [0; 32768]
+    for i in 0..33 {
+        for j in 0..buf.len() { buf[j] = (i + j) as u8 }
+        file.write(&mut f, &buf).unwrap()
+    }
+    file.close(f).unwrap()
+    raft_quic.compact(a, 5, root, &name).unwrap()
+}
+
+async fn transfer(address: &[u8], a: &mut raft.Node, root: &[u8]) {
+    let r = raft.poll(a).unwrap()
+    let buf = &mut OUT
+    var offset: u64 = 0
+    for i in 0..3 {
+        let cap = if i == 1 { raft_quic.CHUNK_HEADER } else { MAX }
+        let end = raft_quic.chunk(root, &r, offset, &mut buf[0..cap]).unwrap()
+        match await send(address, raft_quic.BULK, &buf[0..end]) {
+            raft_quic.Ack.Resume(off) => {
+                assert(i < 2 && off == 1048576)
+                if i == 1 { offset = off }
+            }
+            raft_quic.Ack.Retry(_) => assert(false),
+            raft_quic.Ack.Reply(reply) => {
+                assert(i == 2 && reply.success && reply.index == 5)
+                raft.respond(a, reply).unwrap()
+            }
+        }
+    }
+}
+
+fn previous_term(root: &[u8]) {
+    var a = raft.new()
+    var store = disk.open(root, 52, 1, 2).unwrap()
+    disk.start_group(&mut store, &mut a, 3, 1).unwrap()
+    raft.campaign(&mut a).unwrap()
+    _ = raft.propose(&mut a, "before").unwrap()
+    disk.flush(&mut store, &mut a).unwrap()
+    disk.close(store).unwrap()
+}
+
+async fn main() {
+    interrupted()
+    var root: [u8; >..] = []
+    temp.create_dir("raft-leader-", &mut root).unwrap()
+    let l = peers.listen(socket.localhost(0), &keys(), &ALPN).unwrap()
+    let target = socket.display_socket_addr(&quic.local_addr(&l))
+    let h = await spawn server(l)
+    previous_term(&root)
+    var a = raft.new()
+    var store = disk.open(&root, 52, 1, 2).unwrap()
+    disk.start(&mut store, &mut a, 4, false).unwrap()
+    raft.campaign(&mut a).unwrap()
+    disk.flush(&mut store, &mut a).unwrap()
+    // The restarted leader probes past the end of the learner's log.
+    // The rejection hint takes the next batch directly to index 1.
+    await replicate(target.bytes(), &mut a)
+    assert(raft.matched(&a, 2) == 0)
+    await replicate(target.bytes(), &mut a)
+    assert(raft.matched(&a, 2) == 3)
+    for _ in 0..2 { _ = raft.propose(&mut a, "state").unwrap() }
+    publish(&mut a, &root)
+    for _ in 0..100 { _ = raft.propose(&mut a, "tail").unwrap() }
+    disk.flush(&mut store, &mut a).unwrap()
+    await transfer(target.bytes(), &mut a, &root)
+    await replicate(target.bytes(), &mut a)
+    assert(raft.matched(&a, 2) == 105)
+    await h
+    disk.close(store).unwrap()
+    dir.remove_all(&root).unwrap()
+}
+
+// A corrupt image never reaches the state machine. Completion delayed
+// across an election must report the new term without installing it.
+fn interrupted() {
+    var origin: [u8; >..] = []
+    var dest: [u8; >..] = []
+    temp.create_dir("raft-origin-", &mut origin).unwrap()
+    temp.create_dir("raft-dest-", &mut dest).unwrap()
+    var name: [u8; >..] = []
+    path.join(&mut name, &origin, "local")
+    file.write_all(&name, "image").unwrap()
+    var a = raft.new()
+    var b = raft.new()
+    raft.init_group(&mut a, 1, 2, 1, 1).unwrap()
+    raft.init_group(&mut b, 2, 2, 1, 1).unwrap()
+    raft.campaign(&mut a).unwrap()
+    raft_quic.compact(&mut a, 1, &origin, &name).unwrap()
+    raft.persisted(&mut a)
+    let r = raft.poll(&mut a).unwrap()
+    var buf: [u8; raft_quic.CHUNK_HEADER + 5] = [0; raft_quic.CHUNK_HEADER + 5]
+    assert(raft_quic.chunk(&origin, &r, 0, &mut buf).unwrap() == buf.len())
+    assert(raft_quic.observe(&mut b, 1, &buf, 5).unwrap().is_none())
+    buf[raft_quic.CHUNK_HEADER] ^= 1
+    match raft_quic.write_chunk(&dest, &buf, 5) { Err(raft_quic.Error.Integrity) => {}, _ => assert(false) }
+    assert(raft.snapshot(&b).is_none() && raft.committed(&b) == 0)
+    buf[raft_quic.CHUNK_HEADER] ^= 1
+    let staged = raft_quic.write_chunk(&dest, &buf, 5).unwrap()
+    let vote = raft.Request {
+        kind: raft.Kind.Vote, sender: 1, target: 2, term: 2, index: 1, log_term: 1, entry_term: 0,
+        commit: 1, voters: 0, outgoing: 0, data: "",
+    }
+    _ = raft.receive(&mut b, &vote).unwrap()
+    match raft_quic.complete(&mut b, 1, &staged).unwrap() {
+        raft_quic.Ack.Reply(reply) => assert(!reply.success && reply.term == 2),
+        _ => assert(false),
+    }
+    assert(raft.snapshot(&b).is_none() && raft.committed(&b) == 0)
+    dir.remove_all(&origin).unwrap()
+    dir.remove_all(&dest).unwrap()
+}

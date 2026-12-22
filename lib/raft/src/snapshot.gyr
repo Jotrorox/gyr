@@ -18,6 +18,7 @@ fn install(n: &mut Node, index: u64, term: u64, c: Config, data: &[u8]) -> Resul
         vec.truncate(&mut n.log, n.log.len() - drop)
         vec.truncate(&mut n.data, n.data.len() - offset)
     } else {
+        n.stable = 0
         n.log.clear()
         n.data.clear()
     }

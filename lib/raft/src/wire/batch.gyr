@@ -1,0 +1,74 @@
+use raft
+use raft.{Kind, Reply, Request}
+use std.bytes
+
+fn append(k: Kind) -> bool { k == Kind.Command || k == Kind.Noop || k == Kind.Config }
+
+// Pack the request returned by poll plus as many subsequent entries as
+// fit. No speculative advance of nextIndex: a lost batch is retried by
+// the normal heartbeat. Votes, heartbeats and snapshots travel alone.
+pub fn encode_batch(n: &raft.Node, first: &Request, out: &mut [u8], limit: usize = 256) -> Result<usize, Error> {
+    if limit == 0 || first.sender != raft.id(n) || first.term != raft.term(n) { return Err(Error.Malformed) }
+    var end = encode_request(first, out)?
+    if !append(first.kind) { return Ok(end) }
+    if first.index >= raft.last_index(n) || first.index < raft.hard_state(n).base { return Err(Error.Malformed) }
+    var index = first.index + 1
+    var prev = first.entry_term
+    for _ in 1..limit {
+        if index >= raft.last_index(n) || out.len() - end < REQUEST_HEADER { break }
+        let e = raft.entry(n, index + 1).unwrap()
+        if e.data.len() > out.len() - end - REQUEST_HEADER { break }
+        var kind = if e.noop { Kind.Noop } else { Kind.Command }
+        if e.config.voters != 0 { kind = Kind.Config }
+        let r = Request {
+            kind: kind, sender: first.sender, target: first.target, term: first.term, index: index,
+            log_term: prev, commit: raft.committed(n).min(e.index), entry_term: e.term,
+            voters: e.config.voters, outgoing: e.config.outgoing, data: e.data,
+        }
+        end += encode_request(&r, &mut out[end..out.len()])?
+        index = e.index
+        prev = e.term
+    }
+    Ok(end)
+}
+
+fn next(frame: &[u8], at: usize) -> Result<Request, raft.Error> {
+    if frame.len() - at < REQUEST_HEADER { return Err(raft.Error.InvalidMessage) }
+    let size = bytes.get_u32be(frame, at + 48) as u64
+    let start = at + REQUEST_HEADER
+    if size > (frame.len() - start) as u64 { return Err(raft.Error.InvalidMessage) }
+    match decode_request(&frame[at..start + size as usize]) {
+        Ok(v) => Ok(v), Err(_) => Err(raft.Error.InvalidMessage),
+    }
+}
+
+// Verify sender, target and framing for the complete batch before
+// changing the node. Persist once before returning the cumulative reply
+// to the sender. As with receive, persist dirty state even on error.
+pub fn receive_batch(n: &mut raft.Node, peer: usize, frame: &[u8]) -> Result<Reply, raft.Error> {
+    let first = next(frame, 0)?
+    if first.sender != peer || first.target != raft.id(n) { return Err(raft.Error.InvalidMessage) }
+    var at = REQUEST_HEADER + first.data.len()
+    var index = first.index
+    var prev = first.entry_term
+    while at < frame.len() {
+        let r = next(frame, at)?
+        if !append(first.kind) || !append(r.kind) || r.sender != peer || r.target != first.target ||
+            r.term != first.term || r.log_term != prev || index == 0xFFFFFFFFFFFFFFFF || r.index != index + 1 {
+            return Err(raft.Error.InvalidMessage)
+        }
+        index = r.index
+        prev = r.entry_term
+        at += REQUEST_HEADER + r.data.len()
+    }
+    var reply = raft.receive(n, &first)?
+    at = REQUEST_HEADER + first.data.len()
+    while reply.success && at < frame.len() {
+        let r = next(frame, at)?
+        let ack = raft.receive(n, &r)?
+        if !ack.success { break }
+        reply = ack
+        at += REQUEST_HEADER + r.data.len()
+    }
+    Ok(reply)
+}

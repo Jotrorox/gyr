@@ -1,0 +1,10 @@
+[package]
+name = "raft_quic"
+description = "Raft RPCs and resumable file snapshots over authenticated QUIC peer routes"
+version = "0.1.0"
+tier = 3
+features = ["net.tls"]
+
+[deps]
+raft = { path = ".." }
+quic = { path = "../../quic" }

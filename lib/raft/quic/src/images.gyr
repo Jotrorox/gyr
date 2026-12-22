@@ -1,0 +1,159 @@
+// The Raft log stores a fixed-size immutable reference. Only a bounded
+// window of a snapshot ever enters memory. Staging and final paths are in
+// one private directory, named by content, never by a remote filename.
+use std.os.file
+use std.os.path
+use std.os.sys
+use std.bytes
+use std.crypto.sha256
+use std.encoding.hex
+use std.str
+use hal.host
+use raft
+use raft.disk
+
+pub const DESCRIPTOR: usize = 44
+pub const CHUNK_MAX: usize = 1048576
+const MAGIC: u32 = 0x47524931 // GRI1, big endian file length, SHA-256
+
+fn io<T>(r: Result<T, host.Errno>) -> Result<T, Error> {
+    match r { Ok(v) => Ok(v), Err(e) => Err(Error.Io(e.code)) }
+}
+
+fn check(r: Result<(), host.Errno>) -> Result<(), Error> {
+    match r { Ok(_) => Ok(()), Err(e) => Err(Error.Io(e.code)) }
+}
+
+fn sync_dir(root: &[u8]) -> Result<(), Error> {
+    let dir = match file.open_with(root, sys.O_RDONLY | sys.O_DIRECTORY, 0) {
+        Ok(f) => f, Err(e) => return Err(Error.Io(e.code)),
+    }
+    let synced = file.sync(&dir)
+    let closed = file.close(dir)
+    check(synced)?
+    check(closed)
+}
+
+pub fn size(desc: &[u8]) -> Result<u64, Error> {
+    if desc.len() != DESCRIPTOR || bytes.get_u32be(desc, 0) != MAGIC { return Err(Error.Invalid) }
+    let len = bytes.get_u64be(desc, 4)
+    if len > file.OFFSET_MAX { return Err(Error.Invalid) }
+    Ok(len)
+}
+
+pub fn image_path(root: &[u8], desc: &[u8], out: &mut [u8; >..<]) -> Result<(), Error> {
+    _ = size(desc)?
+    if root.len() == 0 || root.len() > sys.PATH_MAX - 80 { return Err(Error.Invalid) }
+    var digest: [u8; 64] = [0; 64]
+    _ = hex.encode(&desc[12..DESCRIPTOR], &mut digest).unwrap()
+    out.clear()
+    path.join(out, root, &digest)
+    out.extend(".img")
+    Ok(())
+}
+
+fn describe(f: &file.File) -> Result<[u8; DESCRIPTOR], Error> {
+    let len = io(file.size(f))?
+    if len > file.OFFSET_MAX { return Err(Error.Invalid) }
+    var hash = sha256.new()
+    var off: u64 = 0
+    var buffer: [u8; 32768] = [0; 32768]
+    while off < len {
+        let n = (len - off).min(buffer.len() as u64) as usize
+        check(file.read_exact_at(f, &mut buffer[0..n], off))?
+        sha256.update(&mut hash, &buffer[0..n])
+        off += n as u64
+    }
+    let digest = sha256.finish(&mut hash)
+    var desc: [u8; DESCRIPTOR] = [0; DESCRIPTOR]
+    bytes.set_u32be(&mut desc, 0, MAGIC)
+    bytes.set_u64be(&mut desc, 4, len)
+    for i, b in digest { desc[12 + i] = b }
+    Ok(desc)
+}
+
+fn inspect(name: &[u8], sync: bool) -> Result<[u8; DESCRIPTOR], Error> {
+    let f = match file.open(name) { Ok(v) => v, Err(e) => return Err(Error.Io(e.code)) }
+    let desc = describe(&f)
+    let synced = if sync { check(file.sync(&f)) } else { Ok(()) }
+    let closed = file.close(f)
+    synced?
+    check(closed)?
+    desc
+}
+
+// Validate the file named by a restored snapshot before serving.
+pub fn verify(root: &[u8], desc: &[u8]) -> Result<(), Error> {
+    var name: [u8; >..<] = []
+    image_path(root, desc, &mut name)?
+    let actual = inspect(&name, false)?
+    if !str.eq(&actual, desc) { return Err(Error.Integrity) }
+    Ok(())
+}
+
+// The caller owns a closed, immutable temporary file inside root. First
+// publish the file durably, then compact. On error an unreferenced
+// file may remain. Keep old images until no checkpoint or sender uses them.
+pub fn compact(n: &mut raft.Node, index: u64, root: &[u8], temporary: &[u8]) -> Result<(), Error> {
+    if !disk.SUPPORTED { return Err(Error.Unsupported) }
+    if index <= raft.hard_state(n).base || index > raft.committed(n) { return Err(Error.Invalid) }
+    let desc = inspect(temporary, true)?
+    var name: [u8; >..<] = []
+    image_path(root, &desc, &mut name)?
+    check(file.rename(temporary, &name))?
+    sync_dir(root)?
+    if let Err(e) = raft.compact(n, index, &desc) { return Err(Error.Consensus(e)) }
+    Ok(())
+}
+
+fn append_at(f: &mut file.File, total: u64, offset: u64, chunk: &[u8]) -> Result<u64, Error> {
+    let pos = io(file.seek(f, file.Seek.End(0)))?
+    if pos > total { return Err(Error.Integrity) }
+    if offset != pos || chunk.len() == 0 { return Ok(pos) }
+    check(file.write(f, chunk))?
+    Ok(pos + chunk.len() as u64)
+}
+
+// A progress reply is only a hint. After a crash the receiver's current
+// staged size always wins, and final verification covers the entire image.
+fn stage(root: &[u8], desc: &[u8], offset: u64, chunk: &[u8]) -> Result<u64, Error> {
+    if !disk.SUPPORTED { return Err(Error.Unsupported) }
+    let total = size(desc)?
+    var name: [u8; >..<] = []
+    image_path(root, desc, &mut name)?
+    if file.exists(&name) {
+        verify(root, desc)?
+        sync_dir(root)?
+        return Ok(total)
+    }
+    var part: [u8; >..] = []
+    part.extend(&name)
+    part.extend(".part")
+    var f = match file.open_with(&part, sys.O_CREAT | sys.O_RDWR, 0x180) {
+        Ok(v) => v, Err(e) => return Err(Error.Io(e.code)),
+    }
+    let written = append_at(&mut f, total, offset, chunk)
+    let closed = file.close(f)
+    check(closed)?
+    let next = written?
+    if next == total {
+        let actual = inspect(&part, true)?
+        if !str.eq(&actual, desc) {
+            check(file.remove(&part))?
+            return Err(Error.Integrity)
+        }
+        check(file.rename(&part, &name))?
+        sync_dir(root)?
+    }
+    Ok(next)
+}
+
+fn read_chunk(root: &[u8], desc: &[u8], offset: u64, out: &mut [u8]) -> Result<(), Error> {
+    var name: [u8; >..<] = []
+    image_path(root, desc, &mut name)?
+    let f = match file.open(&name) { Ok(v) => v, Err(e) => return Err(Error.Io(e.code)) }
+    let read = file.read_exact_at(&f, out, offset)
+    let closed = file.close(f)
+    check(read)?
+    check(closed)
+}

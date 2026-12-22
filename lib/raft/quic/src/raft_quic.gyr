@@ -1,0 +1,195 @@
+// One authenticated route per peer and class. Encoding and dispatch
+// are synchronous so the network task need never hold a node over await.
+use raft
+use raft.wire
+use quic
+use quic.peers
+use std.bytes
+
+pub enum Error { Io(i32), Invalid, Unsupported, Integrity, Unsynced, Consensus(raft.Error), Network(peers.Error) }
+pub struct Rejection { pub reply: raft.Reply, pub next: u64 }
+pub enum Ack { Resume(u64), Reply(raft.Reply), Retry(Rejection) }
+pub const REPLY_MAX: usize = wire.REPLY_SIZE + 8
+
+pub const CONTROL: peers.Kind = peers.Kind { code: 10, class: peers.Class.Control }
+pub const BULK: peers.Kind = peers.Kind { code: 11, class: peers.Class.Bulk }
+const REQUEST: usize = wire.REQUEST_HEADER + DESCRIPTOR
+pub const CHUNK_HEADER: usize = REQUEST + 8
+const RESUME: usize = 8
+
+// The caller passes a frame to call on the control route. External
+// snapshot requests must go through chunk instead.
+pub fn batch(n: &raft.Node, r: &raft.Request, out: &mut [u8], limit: usize = 256) -> Result<usize, Error> {
+    if raft.dirty(n) { return Err(Error.Unsynced) }
+    if r.kind == raft.Kind.Snapshot { return Err(Error.Invalid) }
+    match wire.encode_batch(n, r, out, limit) {
+        Ok(v) => Ok(v), Err(_) => Err(Error.Invalid),
+    }
+}
+
+// Use an empty chunk (out.len() == CHUNK_HEADER) to query the resume
+// point after a disconnect. Otherwise use up to 1 MiB per round trip.
+pub fn chunk(root: &[u8], r: &raft.Request, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
+    let len = size(r.data)?
+    if r.kind != raft.Kind.Snapshot || out.len() < CHUNK_HEADER || offset > len { return Err(Error.Invalid) }
+    if wire.encode_request(r, out).is_err() { return Err(Error.Invalid) }
+    bytes.set_u64be(out, REQUEST, offset)
+    let cap = (out.len() - CHUNK_HEADER).min(CHUNK_MAX)
+    let count = (len - offset).min(cap as u64) as usize
+    if count > 0 { read_chunk(root, r.data, offset, &mut out[CHUNK_HEADER..CHUNK_HEADER + count])? }
+    Ok(CHUNK_HEADER + count)
+}
+
+fn snapshot_request(frame: &[u8]) -> Result<raft.Request, Error> {
+    if frame.len() < CHUNK_HEADER { return Err(Error.Invalid) }
+    match wire.decode_request(&frame[0..REQUEST]) {
+        Ok(r) => if r.kind == raft.Kind.Snapshot { Ok(r) } else { Err(Error.Invalid) },
+        Err(_) => Err(Error.Invalid),
+    }
+}
+
+// peer is the local slot mapping of the *authenticated* remote name.
+// Frame excludes the two-byte peers.read prefix. On error still flush a
+// dirty node before any other traffic. Never apply Resume as a Raft reply.
+pub fn receive(n: &mut raft.Node, peer: usize, class: peers.Class, kind: u8, frame: &[u8], root: &[u8], max_bytes: u64) -> Result<Ack, Error> {
+    if let peers.Class.Control = class {
+        if kind != CONTROL.code || frame.len() < wire.REQUEST_HEADER { return Err(Error.Invalid) }
+        let len = bytes.get_u32be(frame, 48) as u64
+        if len > (frame.len() - wire.REQUEST_HEADER) as u64 { return Err(Error.Invalid) }
+        match wire.decode_request(&frame[0..wire.REQUEST_HEADER + len as usize]) {
+            Ok(r) => if r.kind == raft.Kind.Snapshot { return Err(Error.Invalid) },
+            Err(_) => return Err(Error.Invalid),
+        }
+        return match wire.receive_batch(n, peer, frame) {
+            Ok(reply) => {
+                if !reply.success && reply.index > raft.last_index(n) && reply.kind != raft.Kind.Vote {
+                    return Ok(Ack.Retry(Rejection { reply: reply, next: raft.last_index(n) + 1 }))
+                }
+                Ok(Ack.Reply(reply))
+            }
+            Err(e) => Err(Error.Consensus(e)),
+        }
+    }
+    if kind != BULK.code { return Err(Error.Invalid) }
+    if let Some(ack) = observe(n, peer, frame, max_bytes)? { return Ok(ack) }
+    complete(n, peer, &write_chunk(root, frame, max_bytes)?)
+}
+
+// Split bulk processing for a disk worker. The worker returns only an
+// owned header and a byte count. No borrowed frame or Node crosses threads.
+pub struct Staged { header: [u8; REQUEST], next: u64 }
+
+fn checked_chunk(frame: &[u8], max_bytes: u64) -> Result<raft.Request, Error> {
+    let r = snapshot_request(frame)?
+    let total = size(r.data)?
+    let offset = bytes.get_u64be(frame, REQUEST)
+    let count = frame.len() - CHUNK_HEADER
+    if total > max_bytes || offset > total || count as u64 > total - offset || count > CHUNK_MAX { return Err(Error.Invalid) }
+    Ok(r)
+}
+
+// On the node owner, check the authenticated sender and reset election
+// timeout. Only None means enqueue this exact bulk frame for disk I/O.
+pub fn observe(n: &mut raft.Node, peer: usize, frame: &[u8], max_bytes: u64) -> Result<Option<Ack>, Error> {
+    let r = checked_chunk(frame, max_bytes)?
+    if r.sender != peer { return Err(Error.Invalid) }
+    match raft.observe_snapshot(n, &r) {
+        Ok(Some(reply)) => Ok(Some(Ack.Reply(reply))),
+        Ok(None) => Ok(None),
+        Err(e) => Err(Error.Consensus(e)),
+    }
+}
+
+// Use a single writer per snapshot directory.
+pub fn write_chunk(root: &[u8], frame: &[u8], max_bytes: u64) -> Result<Staged, Error> {
+    let r = checked_chunk(frame, max_bytes)?
+    let offset = bytes.get_u64be(frame, REQUEST)
+    let next = stage(root, r.data, offset, &frame[CHUNK_HEADER..frame.len()])?
+    var header: [u8; REQUEST] = [0; REQUEST]
+    for i in 0..REQUEST { header[i] = frame[i] }
+    Ok(Staged { header: header, next: next })
+}
+
+// The term or committed prefix may have advanced during file I/O.
+// Recheck both before installing a completed snapshot.
+pub fn complete(n: &mut raft.Node, peer: usize, staged: &Staged) -> Result<Ack, Error> {
+    let r = match wire.decode_request(&staged.header) { Ok(v) => v, Err(_) => return Err(Error.Invalid) }
+    if r.sender != peer { return Err(Error.Invalid) }
+    if staged.next < size(r.data)? {
+        match raft.observe_snapshot(n, &r) {
+            Ok(Some(reply)) => return Ok(Ack.Reply(reply)),
+            Ok(None) => return Ok(Ack.Resume(staged.next)),
+            Err(e) => return Err(Error.Consensus(e)),
+        }
+    }
+    match raft.receive(n, &r) {
+        Ok(reply) => Ok(Ack.Reply(reply)), Err(e) => Err(Error.Consensus(e)),
+    }
+}
+
+// Separate the persistence boundary from async network I/O. Call only
+// after committing all state from receive and notifying the core.
+pub fn response(n: &raft.Node, ack: Ack, out: &mut [u8]) -> Result<usize, Error> {
+    if raft.dirty(n) { return Err(Error.Unsynced) }
+    match ack {
+        Ack.Resume(offset) => {
+            if out.len() < RESUME { return Err(Error.Invalid) }
+            bytes.set_u64be(out, 0, offset)
+            Ok(RESUME)
+        }
+        Ack.Retry(rejection) => {
+            if rejection.reply.sender != raft.id(n) || rejection.reply.success || out.len() < REPLY_MAX {
+                return Err(Error.Invalid)
+            }
+            if wire.encode_reply(&rejection.reply, out).is_err() { return Err(Error.Invalid) }
+            bytes.set_u64be(out, wire.REPLY_SIZE, rejection.next)
+            Ok(REPLY_MAX)
+        }
+        Ack.Reply(reply) => {
+            if reply.sender != raft.id(n) { return Err(Error.Invalid) }
+            match wire.encode_reply(&reply, out) { Ok(v) => Ok(v), Err(_) => Err(Error.Invalid) }
+        }
+    }
+}
+
+pub async fn respond(st: &mut quic.Stream, body: &[u8], timeout: Duration) -> Result<(), Error> {
+    match await peers.respond(st, peers.OK, body, timeout) {
+        Ok(_) => Ok(()), Err(e) => Err(Error.Network(e)),
+    }
+}
+
+// The route's expected name must be bound to the target slot by the
+// application. The same kind can be retried on a reconnected route.
+pub async fn call(route: &mut peers.Route, peer: usize, kind: peers.Kind, frame: &[u8], timeout: Duration) -> Result<Ack, Error> {
+    if frame.len() < wire.REQUEST_HEADER || frame[7] as usize != peer { return Err(Error.Invalid) }
+    var buf: [u8; REPLY_MAX + 1] = [0; REPLY_MAX + 1]
+    let end = match await peers.call(route, kind, frame, &mut buf, timeout) {
+        Ok(v) => v, Err(e) => return Err(Error.Network(e)),
+    }
+    if kind.code == BULK.code && end == 1 + RESUME {
+        let r = snapshot_request(frame)?
+        let offset = bytes.get_u64be(&buf, 1)
+        if offset >= size(r.data)? { return Err(Error.Invalid) }
+        return Ok(Ack.Resume(offset))
+    }
+    if end != 1 + wire.REPLY_SIZE && end != 1 + REPLY_MAX { return Err(Error.Invalid) }
+    let reply = match wire.decode_reply(&buf[1..1 + wire.REPLY_SIZE]) { Ok(v) => v, Err(_) => return Err(Error.Invalid) }
+    if reply.sender != peer || reply.target != frame[6] as usize { return Err(Error.Invalid) }
+    if end == 1 + REPLY_MAX {
+        if reply.success || kind.code != CONTROL.code { return Err(Error.Invalid) }
+        let next = bytes.get_u64be(&buf, 1 + wire.REPLY_SIZE)
+        return Ok(Ack.Retry(Rejection { reply: reply, next: next }))
+    }
+    Ok(Ack.Reply(reply))
+}
+
+// Final consensus replies drive the node. Progress during a transfer
+// is only a byte offset for the next chunk.
+pub fn apply(n: &mut raft.Node, ack: Ack) -> Result<Option<u64>, Error> {
+    let result = match ack {
+        Ack.Resume(offset) => return Ok(Some(offset)),
+        Ack.Retry(rejection) => raft.respond_hint(n, rejection.reply, rejection.next),
+        Ack.Reply(reply) => raft.respond(n, reply),
+    }
+    match result { Ok(_) => Ok(None), Err(e) => Err(Error.Consensus(e)) }
+}

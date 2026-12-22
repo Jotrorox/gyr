@@ -132,6 +132,7 @@ pub fn restore(n: &mut Node, id: usize, members: usize, seed: u64, buf: &[u8]) -
     n.image.extend(&buf[image..data])
     n.data.extend(&buf[data..end])
     for i in 0..count as usize { n.log.push(record(buf, i)) }
+    n.stable = last_index(n)
     refresh(n)
     Ok(())
 }

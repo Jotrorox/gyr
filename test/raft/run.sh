@@ -112,3 +112,9 @@ for id in 1 2 3; do
     rm "$tmp/$id/pid"
 done
 echo "raft: UDP replication, leader crash, failover, 60 KiB catch-up, voter changes and full snapshot restart passed"
+
+# Exercise the release optimizer as well as the separate authenticated
+# control and bulk paths. Read only the test identities in the fixture dir.
+bounded 180 "$gyr" build --release --locked "$root/test/raft/quic" -o "$tmp/quic" || exit 1
+(cd "$root/lib/quic/tests/fixtures" && bounded 120 "$tmp/quic") || fail "QUIC replication failed"
+echo "raft: QUIC missing-prefix retry, resumed snapshot after restart and batched catch-up passed"

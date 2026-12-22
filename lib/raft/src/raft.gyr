@@ -99,6 +99,7 @@ pub struct Node {
     log: [Record; >..<],
     data: [u8; >..<],
     dirty: bool,
+    stable: u64,   // last unchanged index of the durable prefix
     storage: u64,
 
     role: Role,
@@ -112,7 +113,7 @@ pub struct Node {
 pub fn new() -> Node {
     Node {
         id: 0, members: 0, term: 0, vote: 0, commit: 0,
-        base: 0, base_term: 0, base_config: NONE, active: NONE, config_index: 0, image: [], log: [], data: [], dirty: false, storage: 0,
+        base: 0, base_term: 0, base_config: NONE, active: NONE, config_index: 0, image: [], log: [], data: [], dirty: false, stable: 0, storage: 0,
         role: Role.Follower, leader: 0, peers: [EMPTY; SLOTS], random: 0, remaining: 0, cursor: 0,
     }
 }
@@ -126,7 +127,10 @@ pub fn committed(n: &Node) -> u64 { n.commit }
 pub fn last_index(n: &Node) -> u64 { n.base + n.log.len() as u64 }
 pub fn dirty(n: &Node) -> bool { n.dirty }
 pub fn persisted(n: &mut Node) {
-    if n.storage == 0 { n.dirty = false }
+    if n.storage == 0 {
+        n.stable = last_index(n)
+        n.dirty = false
+    }
 }
 
 // Optional, process-local pairing for storage adapters. Hold the
@@ -140,7 +144,10 @@ pub fn attach(n: &mut Node, handle: u64) -> bool {
 pub fn attached(n: &Node, handle: u64) -> bool { handle != 0 && n.storage == handle }
 
 pub fn synced(n: &mut Node, handle: u64) {
-    if attached(n, handle) { n.dirty = false }
+    if attached(n, handle) {
+        n.stable = last_index(n)
+        n.dirty = false
+    }
 }
 
 fn term_at(n: &Node, index: u64) -> u64 {
@@ -233,6 +240,7 @@ fn append_after(n: &mut Node, prev: u64, term: u64, noop: bool, c: Config, data:
         n.active = if c.voters == 0 { before } else { c }
         n.config_index = if c.voters == 0 { index } else { prev + 1 }
     }
+    n.stable = n.stable.min(prev)
     vec.truncate(&mut n.data, end)
     vec.truncate(&mut n.log, keep)
     n.data.extend(data)

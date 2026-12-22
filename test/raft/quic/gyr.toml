@@ -1,0 +1,13 @@
+[project]
+name = "raft_quic_test"
+
+[target]
+host = "native"
+
+[std]
+features = { net = ["tls"] }
+
+[deps]
+raft_quic = { path = "../../../lib/raft/quic" }
+raft = { path = "../../../lib/raft" }
+quic = { path = "../../../lib/quic" }

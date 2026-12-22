@@ -138,6 +138,13 @@ pub fn receive(n: &mut Node, r: &Request) -> Result<Reply, Error> {
 }
 
 pub fn respond(n: &mut Node, r: Reply) -> Result<(), Error> {
+    respond_hint(n, r, 0)
+}
+
+// An authenticated follower may include its next available index when
+// rejecting a missing predecessor. Never trust a hint to advance or to
+// undo a match. Zero selects the one-index fallback used by GRF2.
+pub fn respond_hint(n: &mut Node, r: Reply, hint: u64) -> Result<(), Error> {
     if !addressed(n, r.sender, r.target) || r.term == 0 || r.index > MAX_INDEX { return Err(Error.InvalidMessage) }
     if r.term > n.term { follow(n, r.term) }
     if r.term != n.term { return Ok(()) }
@@ -158,10 +165,24 @@ pub fn respond(n: &mut Node, r: Reply) -> Result<(), Error> {
         if r.index < last_index(n) { n.peers[id].pending = true }
         advance(n)?
     } else if r.index == n.peers[id].next - 1 && r.index > n.peers[id].matched {
-        // Only backtrack the probe that failed. Old failures cannot
-        // undo a more recent success or skip over an untried prefix.
-        n.peers[id].next = r.index
+        // Only backtrack the probe that failed.
+        let retry = if hint == 0 { r.index } else { hint.min(r.index) }
+        n.peers[id].next = retry.max(n.peers[id].matched + 1)
         n.peers[id].pending = true
     }
     Ok(())
+}
+
+// An external snapshot may take many election timeouts to transfer.
+// Treat each chunk as contact from the leader, never as proof that any
+// prefix has been installed. Some is a final reply (stale term or an
+// already committed snapshot). On None, stage the bytes and pass the
+// original request to receive only after durable publication.
+pub fn observe_snapshot(n: &mut Node, r: &Request) -> Result<Option<Reply>, Error> {
+    if r.kind != Kind.Snapshot || !valid(n, r) { return Err(Error.InvalidMessage) }
+    if r.term < n.term || r.index <= n.commit { return Ok(Some(receive(n, r)?)) }
+    if r.term > n.term || n.role != Role.Follower { follow(n, r.term) }
+    n.leader = r.sender
+    reset_timeout(n)
+    Ok(None)
 }

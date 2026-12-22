@@ -1,0 +1,72 @@
+// Store hard state, the snapshot (or its descriptor) and an indexed log
+// in one application transaction. The store supplies integrity, identity
+// of the cluster, atomic commit and durability.
+pub struct HardState {
+    pub id: usize,
+    pub members: usize,
+    pub term: u64,
+    pub vote: usize,
+    pub commit: u64,
+    pub base: u64,
+    pub base_term: u64,
+    pub config: Config,
+    pub last: u64,
+}
+
+pub fn hard_state(n: &Node) -> HardState {
+    HardState {
+        id: n.id, members: n.members, term: n.term, vote: n.vote, commit: n.commit,
+        base: n.base, base_term: n.base_term, config: n.base_config, last: last_index(n),
+    }
+}
+
+// Delete rows <= base and >= replace_from and upsert the suffix from
+// replace_from through last. The suffix is empty for a vote or commit
+// advance alone. Take the snapshot again when base changes.
+pub fn replace_from(n: &Node) -> u64 { n.stable.max(n.base) + 1 }
+
+// Validate the complete sorted set of rows before publishing the node.
+// The image holds either the application bytes or a file descriptor.
+pub fn restore_entries(n: &mut Node, id: usize, members: usize, seed: u64, h: HardState, image: &[u8], rows: &[Entry]) -> Result<(), Error> {
+    if n.id != 0 || h.id != id || h.members != members { return Err(Error.InvalidConfig) }
+    if h.vote > members || (h.term == 0 && h.vote != 0) || h.base_term > h.term ||
+        (h.base == 0) != (h.base_term == 0) || !valid_config(h.config, members) ||
+        (h.base == 0 && (image.len() != 0 || h.config.outgoing != 0)) ||
+        h.base > h.commit || h.commit > h.last || h.last > MAX_INDEX || h.last - h.base != rows.len() as u64 {
+        return Err(Error.Corrupt)
+    }
+    var prior = h.config
+    var prev = h.base_term
+    var len: usize = 0
+    for i, e in rows {
+        if e.index != h.base + 1 + i as u64 || e.term == 0 || e.term < prev || e.term > h.term ||
+            (e.noop && e.data.len() != 0) { return Err(Error.Corrupt) }
+        if e.config.voters != 0 || e.config.outgoing != 0 {
+            if e.noop || e.data.len() != 0 || !valid_config(e.config, members) || !follows(prior, e.config) {
+                return Err(Error.Corrupt)
+            }
+            prior = e.config
+        }
+        if len +% e.data.len() < len { return Err(Error.NoSpace) }
+        len += e.data.len()
+        prev = e.term
+    }
+    if !n.log.try_reserve(rows.len()) || !n.image.try_reserve(image.len()) || !n.data.try_reserve(len) {
+        return Err(Error.NoSpace)
+    }
+    init(n, id, members, seed)?
+    n.term = h.term
+    n.vote = h.vote
+    n.commit = h.commit
+    n.base = h.base
+    n.base_term = h.base_term
+    n.base_config = h.config
+    n.image.extend(image)
+    for e in rows {
+        n.data.extend(e.data)
+        n.log.push(Record { term: e.term, noop: e.noop, config: e.config, end: n.data.len() })
+    }
+    n.stable = h.last
+    refresh(n)
+    Ok(())
+}

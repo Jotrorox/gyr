@@ -1,0 +1,105 @@
+use raft
+use raft.wire
+use std.str
+
+#[test]
+fn application_transaction_recovery() {
+    var a = raft.new()
+    raft.init(&mut a, 1, 1, 9).unwrap()
+    raft.campaign(&mut a).unwrap()
+    _ = raft.propose(&mut a, "a").unwrap()
+    assert(raft.replace_from(&a) == 1)
+    raft.persisted(&mut a)
+    _ = raft.propose(&mut a, "b").unwrap()
+    _ = raft.propose(&mut a, "c").unwrap()
+    raft.compact(&mut a, 2, "state").unwrap()
+    assert(raft.replace_from(&a) == 3)
+    let h = raft.hard_state(&a)
+    let rows = [raft.entry(&a, 3).unwrap(), raft.entry(&a, 4).unwrap()]
+    var b = raft.new()
+    assert(raft.restore_entries(&mut b, 1, 1, 89, h, "state", &rows[0..1]).is_err())
+    let wrong = [rows[1], rows[0]]
+    assert(raft.restore_entries(&mut b, 1, 1, 89, h, "state", &wrong).is_err())
+    raft.restore_entries(&mut b, 1, 1, 89, h, "state", &rows).unwrap()
+    assert(raft.replace_from(&b) == 5 && raft.committed(&b) == 4 && !raft.dirty(&b))
+    assert(str.eq(raft.entry(&b, 3).unwrap().data, "b"))
+    assert(str.eq(raft.snapshot(&b).unwrap().data, "state"))
+}
+
+#[test]
+fn batched_replication_and_retry() {
+    var a = raft.new()
+    var b = raft.new()
+    raft.init_group(&mut a, 1, 2, 1, 1).unwrap()
+    raft.init_group(&mut b, 2, 2, 2, 1).unwrap()
+    raft.campaign(&mut a).unwrap()
+    for _ in 0..300 { _ = raft.propose(&mut a, "abc").unwrap() }
+    var buf: [u8; 1024] = [0; 1024]
+    var trips: usize = 0
+    while raft.matched(&a, 2) != 301 {
+        let r = raft.poll(&mut a).unwrap()
+        let end = wire.encode_batch(&a, &r, &mut buf, 15).unwrap()
+        assert(wire.receive_batch(&mut b, 2, &buf[0..end]).is_err())
+        assert(wire.receive_batch(&mut b, 1, &buf[0..end - 1]).is_err())
+        assert(!raft.dirty(&b))
+        let ack = wire.receive_batch(&mut b, 1, &buf[0..end]).unwrap()
+        raft.persisted(&mut b)
+        let retry = wire.receive_batch(&mut b, 1, &buf[0..end]).unwrap()
+        assert(!raft.dirty(&b) && retry.index == ack.index && ack.success)
+        raft.respond(&mut a, ack).unwrap()
+        trips += 1
+    }
+    assert(trips == 21 && raft.committed(&b) == 301 && raft.replace_from(&b) == 302)
+}
+
+#[test]
+fn replace_conflicting_durable_suffix() {
+    var n = raft.new()
+    raft.init(&mut n, 1, 3, 42).unwrap()
+    var r = raft.Request {
+        kind: raft.Kind.Command, sender: 2, target: 1, term: 1, index: 0,
+        log_term: 0, commit: 1, entry_term: 1, voters: 0, outgoing: 0, data: "old",
+    }
+    for i in 0..6 {
+        r.index = i as u64
+        assert(raft.receive(&mut n, &r).unwrap().success)
+        r.log_term = 1
+    }
+    raft.persisted(&mut n)
+    assert(raft.replace_from(&n) == 7)
+    r.index = 2
+    r.term = 2
+    r.entry_term = 2
+    r.data = "new"
+    assert(raft.receive(&mut n, &r).unwrap().success)
+    assert(raft.replace_from(&n) == 3 && raft.last_index(&n) == 3)
+    r.index = 3
+    r.log_term = 2
+    assert(raft.receive(&mut n, &r).unwrap().success)
+    assert(raft.replace_from(&n) == 3 && raft.last_index(&n) == 4)
+    raft.persisted(&mut n)
+    r.commit = 4
+    assert(raft.receive(&mut n, &r).unwrap().success)
+    assert(raft.dirty(&n) && raft.replace_from(&n) == 5)
+}
+
+#[test]
+fn snapshot_contact_does_not_commit() {
+    var n = raft.new()
+    raft.init(&mut n, 1, 3, 1).unwrap()
+    var r = raft.Request {
+        kind: raft.Kind.Snapshot, sender: 2, target: 1, term: 2, index: 8,
+        log_term: 1, commit: 8, entry_term: 0, voters: 7, outgoing: 0, data: "ref",
+    }
+    for _ in 0..10 {
+        assert(raft.observe_snapshot(&mut n, &r).unwrap().is_none())
+        for _ in 0..9 { raft.tick(&mut n).unwrap() }
+    }
+    assert(raft.term(&n) == 2 && raft.leader(&n) == 2 && raft.committed(&n) == 0 && raft.snapshot(&n).is_none())
+    raft.campaign(&mut n).unwrap()
+    assert(!raft.observe_snapshot(&mut n, &r).unwrap().unwrap().success)
+    assert(raft.role(&n) == raft.Role.Candidate && raft.committed(&n) == 0)
+    r.term = 4
+    assert(raft.receive(&mut n, &r).unwrap().success)
+    assert(raft.observe_snapshot(&mut n, &r).unwrap().unwrap().success && raft.committed(&n) == 8)
+}

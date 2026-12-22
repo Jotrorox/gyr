@@ -4,7 +4,9 @@ The pure Gyr consensus core implements leader elections, log replication,
 joint consensus and snapshots. An application supplies ticks and a
 deterministic state machine. On Linux and macOS, `raft.disk` and
 [`raft.transport`](src/transport/README.md) provide durable checkpoints
-and authenticated UDP. The core also works with caller-provided I/O.
+and authenticated UDP. The optional [QUIC adapter](quic/README.md) adds
+batched replication and resumable file snapshots. The core also works
+with caller-provided I/O.
 
 Use `raft = { lib = "raft" }` under `[deps]`, or point `path` at this directory.
 Each server owns a `Node`. Plan a pool of 1 through `MEMBERS_MAX`
@@ -172,6 +174,34 @@ receives the snapshot automatically when it needs a compacted entry.
 `snapshot`, `entry`, `last_index`, `committed`, `term` and `role` expose
 local state for inspection. `entry` can include uncommitted data.
 
+### Application-managed indexed log
+
+For a database or journal, the application can store only changed rows.
+The storage layer supplies atomic transactions, data integrity, cluster
+identity and exclusive ownership. Initialize the store with a transaction
+even if a newly initialized node reports clean. After each event with
+dirty state, use these steps while holding the node exclusively.
+
+1. Begin a transaction. Store every field of `hard_state(&node)`, including
+   the vote and configuration at the snapshot boundary. If the base changed,
+   store `snapshot(&node).unwrap().data` with it. An external file named by
+   this field must already be durable.
+2. Let `first = replace_from(&node)`. Delete log rows with indexes at or
+   below `base` or at or above `first`. Write `entry(&node, i).unwrap()` for
+   each index from `first` through `last`, inclusive. Preserve the term,
+   no-op bit, both configuration masks and exact command bytes. Vote and
+   commit changes alone produce an empty suffix.
+3. Commit and sync. Call `persisted(&mut node)` only on success. A paired
+   adapter uses `synced` with its handle. On failure stop and recover.
+
+On restart check the database's integrity and cluster identity, then call
+`restore_entries(&mut node, id, members, seed, hard, image, &rows)` with a
+fresh node, the snapshot data (empty for base zero) and the remaining log
+ordered by index. The function checks identity, bounds, contiguous indexes,
+terms, entry kinds and configuration transitions before installing a
+follower. It copies the retained log into memory, so compact regularly.
+See [transaction recovery and conflict tests](tests/journal.gyr).
+
 ## Transport and limits
 
 `use raft.wire` for the optional versioned binary codec. Pass a request or
@@ -183,12 +213,22 @@ replies need `REPLY_SIZE` (24) bytes. Payload length is a big-endian u32
 at offset 48. Enforce a receive limit before allocating.
 
 The protocol assumes non-Byzantine peers. The transport must isolate
-clusters, verify sender identities and protect message integrity. Each
-append carries one entry and each snapshot travels in one frame. Budget
-space for a full checkpoint, and choose command and snapshot sizes that
-fit every member and its transport. `NoSpace` reports insufficient data
+clusters, verify sender identities and protect message integrity. The
+single-request codec sends one entry or snapshot per frame. Use
+`wire.encode_batch(&node, &request, &mut buf, limit)` immediately after
+`poll` to append up to `limit` consecutive entries in one message. The
+default is 256. At the receiver, `wire.receive_batch(&mut node, peer, frame)`
+returns one cumulative reply. Pass the authenticated sender's slot as
+`peer` and flush once before sending the reply. A failed transfer can be
+retried from the last acknowledged index. The optional QUIC adapter also
+returns the next available index when a follower is missing a prefix.
+
+Budget space for a full checkpoint when using `save` or `disk`. Choose
+command and snapshot sizes that fit every member and its transport. `NoSpace` reports insufficient data
 stack space. `Exhausted` guards against term or index wraparound. The
-hosted adapter accepts commands and snapshots up to 60 KiB each.
+hosted UDP adapter accepts commands and snapshots up to 60 KiB each.
+The QUIC adapter stores a 44-byte descriptor in the core and transfers
+the image file separately in chunks of up to 1 MiB.
 There are no leader leases. The current wire and core checkpoint formats
 are `GRF2` and `GRS2`. Earlier experimental version 1 frames and checkpoints
 are rejected. Use a consistent version across the cluster.

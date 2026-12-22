@@ -1,10 +1,9 @@
 // gyr: check
-// A link is not invalidated by free: a stale link reads a valid value of
-// the right type, never freed memory.
+// A generational link can still be passed to free after its slot is freed.
+// A stale link in HEAD reads as None.
 struct Node { key: i16, next: ?&<u8 in pool> Node }
 
-fn Pool(T: type, N: usize) -> type { [T; ..N] }  // until std.collections exists
-static var pool: Pool(Node, 8) = Pool.new()
+static pool: Pool(Node, 8, gen) = Pool.new()
 static var HEAD: ?&<u8 in pool> Node = None
 
 fn main() {

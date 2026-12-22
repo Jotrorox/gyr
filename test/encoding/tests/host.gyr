@@ -121,3 +121,27 @@ fn csv_and_cbor_floats() {
     assert(arr.at(1).as_f64().unwrap() == 100000.0)
     assert(arr.at(2).as_f64().unwrap() == 1.1)
 }
+
+struct Gains { low: f32, high: f64, curve: [f32; ..4], bias: Option<f64> }
+
+#[test]
+fn json_typed_floats() {
+    var b: [u8; 128] = [0; 128]
+    let t = put_in(&mut b, "{\"low\":0.1,\"high\":0.1,\"curve\":[1.0,2.5e10,-3.0],\"bias\":12}")
+    var nodes: [json.Node; 16] = [json.NODE; 16]
+    let g = json.from_text<Gains>(t, &mut nodes).unwrap()
+    let low: f32 = 0.1
+    assert(g.low == low && g.high == 0.1 && g.curve[2] == -3.0 && g.bias.unwrap() == 12.0)
+    var out: [u8; 128] = [0; 128]
+    let n = json.to_text(&g, &mut out).unwrap()
+    assert(str.eq(&out[0..n], "{\"low\":0.1,\"high\":0.1,\"curve\":[1.0,25000000000.0,-3.0],\"bias\":12.0}"))
+}
+
+#[test]
+fn json_typed_nonfinite() {
+    let zero: f32 = 0.0
+    let p = (zero / zero, 1.0 as f64 / 0.0)
+    var out: [u8; 32] = [0; 32]
+    let n = json.to_text(&p, &mut out).unwrap()
+    assert(str.eq(&out[0..n], "[null,null]"))
+}

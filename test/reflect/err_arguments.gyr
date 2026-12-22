@@ -1,0 +1,18 @@
+// gyr: check
+// Reflection must never silently discard arguments.
+use std.reflect
+
+enum Switch { Off, On }
+
+fn bad(x: u8) {
+    // error@+1: reflect.kind is written reflect.kind<T>()
+    _ = reflect.kind<u8>(x)
+    // error@+1: reflect.is is written reflect.is<A, B>()
+    if reflect.is<u8, u8>(x) {}
+    // error@+1: reflect.name is written reflect.name<T>()
+    _ = reflect.name<u8>(x)
+    // error@+1: reflect.variants is written reflect.variants<E>()
+    for _ in reflect.variants<Switch>(x) {}
+    // error@+1: reflect.fields is written reflect.fields(x)
+    for _ in reflect.fields<Switch>(x) {}
+}

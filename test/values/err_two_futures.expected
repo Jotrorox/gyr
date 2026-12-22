@@ -1,0 +1,6 @@
+--- stderr
+err_two_futures.gyr:15:35: error: this future may come from more than one call, so which async fn it runs is not known here: await each call where it is made (in each branch), or spawn it
+  15 |     let f = if b { one() } else { two() } // error@+0: this future may come from more than one call, so which async fn it runs is not known here: await each call where it is made (in each branch), or spawn it
+     |                                   ^~~~~
+1 error generated.
+--- exit 1

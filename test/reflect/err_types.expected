@@ -1,0 +1,31 @@
+--- stderr
+err_types.gyr:14:9: warning: unused binding 'o'
+  14 |     let o = json.decode<Outer>(v)?
+     |         ^
+err_types.gyr:14:9: note: if this is intentional, name it '_o'
+  14 |     let o = json.decode<Outer>(v)?
+     |         ^
+err_types.gyr:16:9: warning: unused binding 'x'
+  16 |     let x = json.decode(v)?
+     |         ^
+err_types.gyr:16:9: note: if this is intentional, name it '_x'
+  16 |     let x = json.decode(v)?
+     |         ^
+err_types.gyr:16:13: error: cannot tell which T this call of decode is for: write decode<…>(…)
+  16 |     let x = json.decode(v)?
+     |             ^~~~~~~~~~~~~~
+err_types.gyr:24:38: error: expected u8, found u16; Gyr never converts integers implicitly, write 'as u8'
+  24 |     for f in reflect.fields(x) { n = f.value }
+     |                                      ^~~~~~~
+err_types.gyr:43:5: note: in first, compiled for this call (first<(u8, u16)>)
+  43 |     first(&p) + d
+     |     ^~~~~~~~~
+err_types.gyr:14:13: error: json.decode: JSON has no form for this type: Outer.inner.wait is Duration
+  14 |     let o = json.decode<Outer>(v)?
+     |             ^~~~~~~~~~~~~~~~~~
+err_types.gyr:42:13: error: wrap is called with another type each time it calls itself: REFLECT_MAX_DEPTH (64) copies call one another
+  42 |     let d = deeper(&p, 1)
+     |             ^~~~~~~~~~~~~
+4 errors generated.
+2 warnings generated.
+--- exit 1

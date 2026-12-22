@@ -1,0 +1,44 @@
+// gyr: check --target rp2040
+// A type that a #[reflect] fn does not take is an error at the call in the
+// program, with the path to it, and so is a mistake in its body.
+use std.reflect
+use encoding.json
+
+struct Inner { ok: u8, wait: Duration }
+struct Outer { name: [u8; ..8], inner: Inner }
+struct Good { a: u8 }
+
+fn decodes(v: json.Value) -> Result<u8, json.Error> {
+    let g = json.decode<Good>(v)?
+    // error@+1: json.decode: JSON has no form for this type: Outer.inner.wait is Duration
+    let o = json.decode<Outer>(v)?
+    // error@+1: cannot tell which T this call of decode is for: write decode<…>(…)
+    let x = json.decode(v)?
+    Ok(g.a)
+}
+
+#[reflect]
+fn first<T>(x: &T) -> u8 {
+    var n: u8 = 0
+    // error@+1: expected u8, found u16; Gyr never converts integers implicitly, write 'as u8'
+    for f in reflect.fields(x) { n = f.value }
+    n
+}
+
+// A copy that wants a new type each time never ends.
+#[reflect]
+fn deeper<T>(x: &T, n: u8) -> u8 {
+    let y = Some(n)
+    if n == 0 { 0 } else { deeper(&(y, n), n - 1) + wrap<T>(n) }
+}
+
+#[reflect]
+fn wrap<T>(n: u8) -> u8 {
+    wrap<Option<T>>(n)
+}
+
+fn calls(p: (u8, u16)) -> u8 {
+    // error@+1: wrap is called with another type each time it calls itself: REFLECT_MAX_DEPTH (64) copies call one another
+    let d = deeper(&p, 1)
+    first(&p) + d
+}

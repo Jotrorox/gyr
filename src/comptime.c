@@ -1126,60 +1126,6 @@ static struct cval *zero(struct ev *ev, struct type *t, span at)
 
 /* ---- text ---------------------------------------------------------------- */
 
-static int hexval(int c)
-{
-	return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
-		: c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
-}
-
-/* Decodes the body of a "..." or b'...' literal (the lexer has checked
- * it) into out; returns the length. */
-static uint32_t unescape(const char *s, const char *e, uint8_t *out)
-{
-	uint32_t n = 0;
-	while (s < e) {
-		if (*s != '\\') {
-			out[n++] = (uint8_t)*s++;
-			continue;
-		}
-		s++;
-		switch (*s) {
-		case 'n': out[n++] = '\n'; s++; break;
-		case 'r': out[n++] = '\r'; s++; break;
-		case 't': out[n++] = '\t'; s++; break;
-		case '0': out[n++] = 0; s++; break;
-		case 'x':
-			out[n++] = (uint8_t)(hexval(s[1]) * 16 + hexval(s[2]));
-			s += 3;
-			break;
-		case 'u': {
-			uint32_t cp = 0;
-			for (s += 2; *s != '}'; s++)
-				cp = cp * 16 + (uint32_t)hexval(*s);
-			s++;
-			if (cp < 0x80) {
-				out[n++] = (uint8_t)cp;
-			} else if (cp < 0x800) {
-				out[n++] = (uint8_t)(0xc0 | cp >> 6);
-				out[n++] = (uint8_t)(0x80 | (cp & 0x3f));
-			} else if (cp < 0x10000) {
-				out[n++] = (uint8_t)(0xe0 | cp >> 12);
-				out[n++] = (uint8_t)(0x80 | (cp >> 6 & 0x3f));
-				out[n++] = (uint8_t)(0x80 | (cp & 0x3f));
-			} else {
-				out[n++] = (uint8_t)(0xf0 | cp >> 18);
-				out[n++] = (uint8_t)(0x80 | (cp >> 12 & 0x3f));
-				out[n++] = (uint8_t)(0x80 | (cp >> 6 & 0x3f));
-				out[n++] = (uint8_t)(0x80 | (cp & 0x3f));
-			}
-			break;
-		}
-		default: out[n++] = (uint8_t)*s++; break;
-		}
-	}
-	return n;
-}
-
 static struct cval *bytes_val(struct ev *ev, const uint8_t *b, size_t n, struct type *ty,
 			      int text, span at)
 {
@@ -1199,14 +1145,9 @@ static struct cval *bytes_val(struct ev *ev, const uint8_t *b, size_t n, struct 
 
 static struct cval *string_lit(struct ev *ev, struct node *x)
 {
-	const struct source_file *f = diag_file(x->sp.file);
-	const char *s = f->text + x->sp.start, *e = f->text + x->sp.end;
-	while (s < e && *s != '"' && *s != '\'')
-		s++;
-	s++;
-	e--;
-	uint8_t *buf = scratch(ev, (size_t)(e - s) + 1);
-	uint32_t n = unescape(s, e, buf);
+	uint32_t cap = x->sp.end - x->sp.start;
+	uint8_t *buf = scratch(ev, cap);
+	uint32_t n = lex_unescape(x->sp, buf, cap);
 	struct cval *v;
 	if (x->kind == N_BYTE) {
 		v = cv_int(ev, n ? buf[0] : 0, t_u8, x->sp);
@@ -1594,7 +1535,8 @@ static struct cval *place(struct ev *ev, struct node *x)
 	}
 }
 
-static int assign_to(struct ev *ev, struct node *target, struct cval *v)
+/* target = v, v of type vt (NULL: not known). */
+static int assign_to(struct ev *ev, struct node *target, struct cval *v, const struct type *vt)
 {
 	struct cval *cell = place(ev, target);
 	if (ev->flow)
@@ -1603,12 +1545,11 @@ static int assign_to(struct ev *ev, struct node *target, struct cval *v)
 		ct_error(ev, target->sp, "cannot assign to this at compile time");
 		return -1;
 	}
-	/* r = v for a reference r: rebinds when v is a reference, else
-	 * stores through it. */
-	if (cell->kind == CV_REF && v->kind != CV_REF)
-		cell = deref(cell);
 	struct type *t = target->ty;
-	if (t && t->kind == TY_REF && v->kind != CV_REF)
+	int through = v->kind != CV_REF || assigns_through(t, vt);
+	if (cell->kind == CV_REF && through)
+		cell = v->kind == CV_REF ? cell->u.ref : deref(cell);
+	if (t && t->kind == TY_REF && through)
 		t = t->a;
 	return store_into(ev, target->sp, cell, v, t);
 }
@@ -3019,7 +2960,7 @@ static struct cval *eval1(struct ev *ev, struct node *x)
 			if (!(v = binop(ev, &fake, op, old, v)))
 				return NULL;
 		}
-		if (assign_to(ev, x->a, v) != 0)
+		if (assign_to(ev, x->a, v, x->op == TOK_EQ ? x->b->ty : NULL) != 0)
 			return NULL;
 		return unit(ev);
 	}
@@ -3143,11 +3084,11 @@ static void ev_start(struct ev *ev, span origin, const char *what, const char *n
 	ev->what_name = name;
 }
 
-/* Functions whose comptime expressions depend on comptime parameters are
- * evaluated per call, not on their own. */
-static int fn_is_generic(struct node *fn)
+/* A function of types runs in the interpreter only, its comptime
+ * expressions as part of each call. */
+static int takes_types(struct node *fn)
 {
-	if (is_type_fn(fn) || (fn->a && fn->a->n))
+	if (is_type_fn(fn))
 		return 1;
 	for (uint32_t i = 0; i < fn->n; i++) {
 		struct node *t = fn->list[i]->a;
@@ -3168,24 +3109,116 @@ struct sites {
 	uint32_t n, cap;
 };
 
+/* Does x depend on a parameter of the generic function around it: name one,
+ * or have a type that does? */
+static int uses_generic(const struct node *x)
+{
+	if (!x)
+		return 0;
+	if ((x->ty && type_has_generic(x->ty)) || (x->decl && x->decl->kind == DK_GENERIC))
+		return 1;
+	if (uses_generic(x->a) || uses_generic(x->b) || uses_generic(x->c) || uses_generic(x->d))
+		return 1;
+	for (uint32_t i = 0; i < x->n; i++)
+		if (uses_generic(x->list[i]))
+			return 1;
+	return 0;
+}
+
+static void add_site(struct sites *out, struct node *x, struct node *fn)
+{
+	if (out->n == out->cap) {
+		uint32_t cap = out->cap ? out->cap * 2 : 16;
+		struct site *s = arena_alloc(out->a, cap * sizeof *s);
+		if (out->n)
+			memcpy(s, out->s, out->n * sizeof *s);
+		out->s = s;
+		out->cap = cap;
+	}
+	out->s[out->n++] = (struct site){x, fn};
+}
+
+/* The parts of a static's first value that take computing: a call, an if, a
+ * float's arithmetic. What the lowering writes out itself (literals and
+ * constants, aggregates of them, references to them, an Atomic) is walked
+ * to reach them. */
+static void static_sites(struct node *x, struct node *fn, struct sites *out)
+{
+	int64_t v;
+	if (!x || x->val)
+		return;
+	switch (x->kind) {
+	case N_PAREN:
+		static_sites(x->a, fn, out);
+		return;
+	case N_ARRAY: case N_TUPLE: case N_STRUCT_LIT:
+		for (uint32_t i = 0; i < x->n; i++)
+			static_sites(x->list[i], fn, out);
+		return;
+	case N_ARRAY_REPEAT: case N_FIELD_INIT:
+		static_sites(x->a, fn, out);
+		return;
+	case N_CALL: {
+		const struct node *f = x->a;
+		if (x->ty && x->ty->kind == TY_ERROR)   /* not modelled: the lowering's to refuse */
+			return;
+		if ((f->kind == N_IDENT && f->decl && f->decl->kind == DK_BUILTIN) ||   /* Some(v) */
+		    (f->kind == N_MEMBER && !f->decl && f->a && f->a->ty == t_type)) {   /* E.V(v), Atomic.new(v) */
+			for (uint32_t i = 0; i < x->n; i++)
+				static_sites(x->list[i], fn, out);
+			return;
+		}
+		add_site(out, x, fn);
+		return;
+	}
+	case N_UNARY:
+		if (x->op == TOK_AMP) {
+			static_sites(x->a, fn, out);
+			return;
+		}
+		if (x->op == TOK_KW_COMPTIME) {
+			add_site(out, x, fn);
+			return;
+		}
+		if (x->a->kind == N_DECIMAL || const_int(NULL, x, &v, NULL) == 0)
+			return;
+		add_site(out, x, fn);
+		return;
+	case N_BINARY:
+		if (const_int(NULL, x, &v, NULL) != 0)
+			add_site(out, x, fn);
+		return;
+	case N_CAST:
+		if (const_int(NULL, x->a, &v, NULL) != 0)
+			add_site(out, x, fn);
+		return;
+	case N_MEMBER:   /* a constant's field */
+		if (!x->decl && x->a && x->a->ty != t_type)
+			add_site(out, x, fn);
+		return;
+	case N_IF: case N_MATCH: case N_INDEX: case N_BLOCK:
+		add_site(out, x, fn);
+		return;
+	default:
+		return;
+	}
+}
+
 static void find_comptime(struct node *x, struct node *fn, struct sites *out)
 {
 	if (!x)
 		return;
 	if (x->kind == N_UNARY && x->op == TOK_KW_COMPTIME) {
-		if (out->n == out->cap) {
-			uint32_t cap = out->cap ? out->cap * 2 : 16;
-			struct site *s = arena_alloc(out->a, cap * sizeof *s);
-			if (out->n)
-				memcpy(s, out->s, out->n * sizeof *s);
-			out->s = s;
-			out->cap = cap;
-		}
-		out->s[out->n++] = (struct site){x, fn};
+		if (!(fn && fn->a && fn->a->n && uses_generic(x)))
+			add_site(out, x, fn);
 		return;  /* nested comptime runs as part of this one */
 	}
 	if (x->kind == N_FN && x != fn)
 		return;
+	if (x->kind == N_BINDING && x->op == TOK_KW_STATIC) {
+		static_sites(x->c, fn, out);
+		return;
+	}
 	find_comptime(x->a, fn, out);
 	find_comptime(x->b, fn, out);
 	find_comptime(x->c, fn, out);
@@ -3235,7 +3268,9 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 					ev_start(&ev, x->decl->sp, "constant", x->decl->name);
 					ev.tc.mod = m;
 					const_value(&ev, x->decl, x->nsp);
-				} else if (x->kind == N_FN && x->c && !fn_is_generic(x)) {
+				} else if (x->kind == N_BINDING && x->op == TOK_KW_STATIC && x->c) {
+					static_sites(x->c, x, &sites);
+				} else if (x->kind == N_FN && x->c && !takes_types(x)) {
 					find_comptime(x->c, x, &sites);
 				} else if (x->kind == N_REG && x->decl && x->a) {
 					/* The address, for the manifest pass. */
@@ -3252,9 +3287,13 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 	}
 	for (uint32_t i = 0; i < sites.n; i++) {
 		struct node *x = sites.s[i].x, *fn = sites.s[i].fn;
-		ev_start(&ev, x->sp, "this comptime expression", NULL);
+		if (fn->kind == N_BINDING)
+			ev_start(&ev, x->sp, "the static", fn->decl ? fn->decl->name : NULL);
+		else
+			ev_start(&ev, x->sp, "this comptime expression", NULL);
 		ev.tc.mod = fn->decl ? fn->decl->mod : p->mods[0];
-		struct cval *v = eval(&ev, x->a);
+		int ct = x->kind == N_UNARY && x->op == TOK_KW_COMPTIME;   /* else a static's (static_sites) */
+		struct cval *v = eval(&ev, ct ? x->a : x);
 		if (!ev.flow && v && (v = coerce(&ev, x->sp, v, x->ty)))
 			x->val = copy(&ev, v, LV_KEEP, x->sp);
 		if (ev.flow == F_UNWIND)
@@ -3295,8 +3334,9 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 			if (!x->val)
 				continue;
 			diag_line_col(x->sp.file, x->sp.start, &line, &col);
-			snprintf(where, sizeof where, "comptime @%u:%u in fn %s", line, col,
-				 fn->name ? fn->name : "?");
+			snprintf(where, sizeof where, "comptime @%u:%u in %s %s", line, col,
+				 fn->kind == N_BINDING ? "static" : "fn",
+				 fn->kind == N_BINDING && fn->decl ? fn->decl->name : fn->name ? fn->name : "?");
 			dump_value(out, where, x->ty ? strip_refs(x->ty) : NULL, x->val);
 		}
 	}

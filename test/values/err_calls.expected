@@ -1,0 +1,30 @@
+--- stderr
+err_calls.gyr:7:12: error: a parameter of type () carries nothing; leave 'x' out
+   7 | fn unit(x: ()) -> u8 { 1 } // error@+0: a parameter of type () carries nothing; leave 'x' out
+     |            ^~
+err_calls.gyr:10:5: error: comptime runs once for a generic function, not for each instance, so this cannot use the function's parameters; pass the value in, or compute it in the caller
+  10 |     comptime N / 2 // error@+0: comptime runs once for a generic function, not for each instance, so this cannot use the function's parameters; pass the value in, or compute it in the caller
+     |     ^~~~~~~~~~
+err_calls.gyr:15:14: error: cannot tell T of make from this call; write it, as in make<…>(…)
+  15 |     let _a = make() // error@+0: cannot tell T of make from this call; write it, as in make<…>(…)
+     |              ^~~~~~
+err_calls.gyr:16:14: error: cannot tell T of same from this call: an integer literal has no width of its own; write it, as in same<u32>(…)
+  16 |     let _b = same(1) // error@+0: cannot tell T of same from this call: an integer literal has no width of its own; write it, as in same<u32>(…)
+     |              ^~~~~~~
+err_calls.gyr:17:14: error: T of same cannot be () here: a parameter of type () carries nothing
+  17 |     let _c = same(nothing()) // error@+0: T of same cannot be () here: a parameter of type () carries nothing
+     |              ^~~~~~~~~~~~~~~
+err_calls.gyr:18:14: error: cannot tell the error type of this Result; give the binding a type: 'Result<u8, …>'
+  18 |     let _d = Ok(1 as u8) // error@+0: cannot tell the error type of this Result; give the binding a type: 'Result<u8, …>'
+     |              ^~~~~~~~~~~
+err_calls.gyr:19:14: error: there is nothing to borrow: this is ()
+  19 |     let _e = &nothing() // error@+0: there is nothing to borrow: this is ()
+     |              ^~~~~~~~~~
+err_calls.gyr:20:19: error: 'u8' is a type, not a value
+  20 |     let _f = pick(u8, 1) // error@+0: 'u8' is a type, not a value
+     |                   ^~
+err_calls.gyr:21:14: error: Atomic.new makes a static's first value; a local is one function's own and needs no Atomic
+  21 |     let _g = Atomic.new(1 as u8) // error@+0: Atomic.new makes a static's first value; a local is one function's own and needs no Atomic
+     |              ^~~~~~~~~~~~~~~~~~~
+9 errors generated.
+--- exit 1

@@ -21,6 +21,11 @@
  * the chains for the IR's lowering (docs/ir.md §2, "return … from"). */
 int calls_check(struct program *p);
 
+/* The function x.name() calls for an x of type t in module from, as the
+ * checker found it (find_method), or NULL. */
+struct type;
+struct decl *calls_method(struct module *from, struct type *t, const char *name);
+
 /* Whether static d is declared shared (`static S: shared T`, `static
  * shared S: T`; docs/cores.md §3). */
 int calls_shared_decl(const struct decl *d);

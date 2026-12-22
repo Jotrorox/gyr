@@ -4,6 +4,7 @@
 
 #include "types_impl.h"
 #include "cparse.h"
+#include "reflect.h"
 #include "lex.h"
 
 #include <assert.h>
@@ -1035,6 +1036,13 @@ int ty_match(const struct type *w, const struct type *g)
 	return 1;
 }
 
+int assigns_through(const struct type *t, const struct type *v)
+{
+	if (!t || t->kind != TY_REF || t->b || !v || v->kind == TY_ERROR || v->kind == TY_NEVER)
+		return 0;
+	return v->kind != TY_REF || (t->a->kind == TY_REF && !ty_match(t->a, v->a));
+}
+
 struct type *strip_refs(struct type *t)
 {
 	while (t && t->kind == TY_REF)
@@ -1388,6 +1396,8 @@ static struct type *type_name(struct tc *c, struct node *x, struct type **args, 
 		return t_named(d->kind == DK_STRUCT ? TY_STRUCT : TY_ENUM, d, args, n);
 	}
 	case DK_TYPE: {
+		if (!d->node)   /* what a type parameter stands for (reflect.c) */
+			return d->ty;
 		struct type *t = alias_type(c, d, x, args, n);
 		if (!c->c_ok && names_raw_ptr(t)) {
 			error_at(x->sp, "a raw pointer (%s, the type alias '%s') is C's: it is written in an "
@@ -1631,7 +1641,9 @@ struct type *ty_expr(struct tc *c, struct node *x)
 		return t_unit;
 	switch (x->kind) {
 	case N_IDENT: case N_MEMBER:
-		t = type_name(c, x, NULL, 0);
+		t = reflect_type(x);   /* f.Type */
+		if (!t)
+			t = type_name(c, x, NULL, 0);
 		break;
 	case N_INST: {
 		struct type *args[16];
@@ -3572,6 +3584,8 @@ int types_check(struct program *p, int dump, FILE *out)
 	int before = diag_error_count();
 	init_types(p);
 	nvarenums = 0;
+	c.inst_tail = &c.insts;
+	reflect_begin(p);
 	each_item(&c, decl_field_types);
 	each_item(&c, stage_decls);
 	varmode_checks();
@@ -3580,6 +3594,7 @@ int types_check(struct program *p, int dump, FILE *out)
 		varmode_checks();
 		if (diag_error_count() == before) {
 			each_item(&c, stage_bodies);
+			reflect_finish(&c);
 			varmode_checks();
 		}
 	}

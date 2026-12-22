@@ -251,6 +251,34 @@ A field such as `text: &mut [u8; >..<]` borrows an existing array and allocates 
 
 **Traps and escape hatches.** Integer overflow, out-of-bounds indexing, data-stack overflow, reading `undefined`, and failed assertions jump to a shared trap handler. On microcontrollers, the trap handler records a reason code and faulting address in reserved RAM, calls an optional `#[trap] fn on_trap(t: Trap)`, and resets through the watchdog or halts under `gyr debug`. On hosts, a trap aborts the process or the contained worker thread started with `thread.spawn_contained`; its stderr line carries the trap's offset into the image, which `gyr run` and `gyr test` turn into `file:line:col` without any table in the binary. Gyr has no `unsafe` keyword. Instead, `gyr size --unsafe` lists every escape hatch in a program, including inline `asm {}`, `extern "C"` declarations and callbacks, `.leak()`, `undefined`, `.block()`, and raw register addresses outside a manifest.
 
+### Values at runtime
+
+A function can be called directly, bound with `let` or passed to a `fn`
+parameter. The compiler must know which function is called. A runtime array,
+tuple, `Option` or struct cannot hold one. For a runtime choice, store an
+enum and `match` it to make direct calls. A table of functions used entirely
+in a compile-time calculation is valid.
+
+An async call creates a future whose state belongs to the enclosing async
+function. Await it directly or bind it with `let` and await it later.
+To choose between different async functions, await each within its own
+branch. To keep several tasks running, spawn them and store the handles.
+
+### Compile-time reflection
+
+Ordinary generic functions are checked once against their bounds.
+`#[reflect]` on a generic function asks the compiler to check its body for
+each distinct set of concrete arguments. The compiler expands field and
+variant loops and selects type-dependent branches before checking the
+selected code. A caller that passes on an unknown type parameter needs
+`#[reflect]` too. A function working with a concrete type can use
+[`std.reflect`](stdlib.md#stdreflect) directly.
+
+The compiler shares repeated instances. It limits a chain of new instances
+to 64. One program can have up to 4096 instances and 16384 expanded
+field or variant loop bodies. Diagnostics for unsupported types
+can identify the call and the field that led to it.
+
 ### Compile-time evaluation
 
 Any function whose arguments are known at compile time runs inside the compiler's `comptime` interpreter. Constant initializers, register addresses, lookup tables, type functions, `program` blocks, and `shader` blocks all execute in `comptime`.

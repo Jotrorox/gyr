@@ -1,0 +1,11 @@
+// gyr: check --target rp2040
+// One that also holds a reference to a local still may not.
+struct Fault { text: &[u8], field: &flash [u8] }
+
+fn find(text: &[u8], name: &flash [u8]) -> Fault { Fault { text: text, field: name } }
+
+fn local() -> Fault {
+    let b: [u8; 2] = "hi"
+    // error@+1: cannot return a reference to local 'b' from 'local': it ends when 'local' returns
+    find(&b, "name")
+}

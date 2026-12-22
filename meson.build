@@ -144,6 +144,8 @@ core_src = files(
   'src/cabi.c',
   'src/cache.c',
   'src/calls.c',
+  'src/values.c',
+  'src/reflect.c',
   'src/check.c',
   'src/comptime.c',
   'src/comptime_io.c',

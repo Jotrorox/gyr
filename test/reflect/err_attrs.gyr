@@ -1,0 +1,52 @@
+// gyr: check
+// Where #[reflect] and #[name] go, and what they take.
+struct Named {
+    #[name("type")] kind: u8,
+    // error@+1: #[name] takes the name as a string: #[name("type")]
+    #[name(kind)] a: u8,
+    // error@+1: #[name] takes the name as a string: #[name("type")]
+    #[name] b: u8,
+    // error@+1: 'c' is given two names
+    #[name("x")] #[name("y")] c: u8,
+    // error@+1: #[ram] does not belong on a field; it takes #[name("…")]
+    #[ram] d: u8,
+    // error@+1: two fields are named "type"
+    #[name("type")] e: u8,
+    // `kind` is written "type", so its own name is free
+    #[name("kind")] f: u8,
+}
+
+enum Kinds {
+    #[name("off")] Off,
+    // error@+1: two variants are named "off"
+    #[name("off")] Dark,
+    Tuned { #[name("hz")] freq: u32, vol: u8 },
+}
+
+struct Swapped { #[name("b")] a: u8, #[name("a")] b: u8 }
+
+// error@+1: #[name] belongs on a field or a variant
+#[name("y")]
+fn named() {}
+
+// error@+1: #[name] belongs on a field or a variant
+#[name("z")]
+struct Other { a: u8 }
+
+// error@+1: #[reflect] belongs on a fn
+#[reflect]
+struct Third { a: u8 }
+
+// error@+1: #[reflect] is for a fn with a type parameter: fn plain has none, so it may use std.reflect as it is
+#[reflect]
+fn plain() {}
+
+// error@+1: #[reflect] takes no arguments
+#[reflect(T)]
+fn args<T>(x: &T) {}
+
+struct Escaped {
+    a: u8,
+    // error@+1: two fields are named "a"
+    #[name("\x61")] b: u8,
+}

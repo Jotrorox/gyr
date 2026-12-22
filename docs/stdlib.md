@@ -88,6 +88,47 @@ The error is `collections.Error.OutOfMemory`. Replacing a value or interning an 
 - Host printing (Tier 3, `std/fmt/print.host.gyr`) exposes `fmt.print`, `fmt.println`, `fmt.eprint`, `fmt.eprintln`, `fmt.try_print`, and `fmt.try_println` directly over standard output and standard error, with empty `fmt.println()` for blank lines.
 - Log decoding (`std/fmt/decode`) reads `.fmt` tables and binary log streams. On AArch64 hosts, Meson compiles `std/fmt/decode` with stage 0 `gyr` and links it directly into `gyr` for `gyr flash --monitor` and `gyr sim --log`.
 
+### `std.reflect`
+
+Use [compile-time reflection](concept.md#compile-time-reflection) to write
+a function that handles a different set of fields for each input type.
+For example, this function counts just the Boolean fields of a record.
+
+```gyr
+use std.reflect
+
+#[reflect]
+fn flags<T>(x: &T) -> usize {
+    var count: usize = 0
+    for f in reflect.fields(x) {
+        if reflect.is<f.Type, bool>() { count += 1 }
+    }
+    count
+}
+```
+
+- `reflect.fields(x)` visits struct or tuple fields in declaration order,
+  including private fields. Use a named value or a place such as `p.inner`.
+  Each iteration supplies `f.name`, zero-based `f.index`, `f.Type` and
+  `f.value`. You can borrow the value or assign it if the field is mutable.
+  Tuple names are `"0"`, `"1"` and so on.
+- `reflect.variants<E>()` visits every variant of an enum. Each `v` has a
+  name, index, payload count (`v.count`) and a flag for named fields
+  (`v.named`). Construct one with `v.make { f => … }`, giving a value of
+  `f.Type` for each field. To inspect an existing enum, use
+  `for v in reflect.active(x)` and then `for f in reflect.fields(v)`.
+- These forms expand inside `for`. A `break` or `continue` cannot target
+  the expanded loop. A normal loop nested inside it works as usual.
+- `match reflect.kind<T>()` selects a `reflect.Kind` arm at compile time.
+  The kinds are `Bool`, `Int`, `Float`, `Struct`, `Enum`, `Tuple`, `Array`,
+  `List` (bounded array), `Slice`, `Ref`, `Option` and `Other`.
+  `if reflect.is<A, B>()` selects a branch by type equality. Conditions
+  can combine these tests with `!`, `&&` and `||`.
+- `reflect.name<T>()` gives the type's spelling. Use
+  `reflect.fail<T>("reason")` to report an unsupported type at the call.
+  `#[name("…")]` on a field or variant changes its reflected name for all
+  consumers. Names must be unique within the enclosing record or enum.
+
 ### `std.encoding`
 
 `std.encoding` implements JSON scanning and writing (`std/encoding/json`), TOML reading and writing (`std/encoding/toml`), decimal-to-`f64` parsing (`std/encoding/num`) using compile-time power-of-five tables, RFC 4648 hexadecimal (`std/encoding/hex`) and standard/URL-safe Base64 (`std/encoding/base64`, with strict canonical padding checks and in-place decoding), an RFC 4180 streaming CSV reader and writer (`std/encoding/csv`, supporting multi-line quoted fields, `""` escapes, custom delimiters/TSV, comments, and BOM stripping), an RFC 8949 CBOR tape parser and encoder (`std/encoding/cbor`, supporting definite and indefinite lengths, semantic tags, integer/byte/text map keys, binary16/32/64 floats, CBOR sequences via `parse_prefix`, and core deterministic validation), and URL handling (`std/encoding/url`): RFC 3986 percent-encoding and decoding (`encode` for a component, `encode_path`, `encode_form` with `+` for a space, in-place decoding), `application/x-www-form-urlencoded` query strings read as zero-copy `Pair` views (`query`/`next`, `find`, `key_is`, `value_into`) and written with `query_writer`, and URI references split into their components (`parse`: scheme, userinfo, host with IP literals, port, path, query, fragment), written back (`write`) and resolved against a base with dot segments removed (`resolve`, RFC 3986 §5.2). All run without a heap on embedded and host targets alike.
@@ -108,6 +149,60 @@ The error is `collections.Error.OutOfMemory`. Replacing a value or interning an 
 - The deflater's hash chains are a `flate.Deflater<W>` the caller owns (made by `flate.Deflater.new()`, a static or a local): `W`, the window, is a power of two from 256 to 32768, and the state takes about `6 * W` bytes (192 KiB for zlib's 32 KiB window, 6 KiB for 1 KiB on a microcontroller); a zlib header names the window. The same input, level and `W` give the same bytes whatever the `Deflater` compressed before.
 - `flate.adler32` and `flate.adler32_update` are RFC 1950's checksum; the CRC-32 is `std.math.crc32`'s.
 - A call's instance depends on the memory space of its data: on a microcontroller, deflating both a flash constant and a RAM buffer compiles the deflater twice, so copy the constant to RAM first. `test/encoding/flate` pins the deflater's output for a text and a binary file next to zlib's streams for the same files, and `test/encoding/run.sh` checks the pinned streams with zlib itself when `python3` is available.
+
+#### Typed JSON
+
+`std.encoding.json` maps JSON to ordinary Gyr types using
+[`std.reflect`](#stdreflect). The caller supplies the parser's node array
+and the writer's output buffer. This example reads a record, checks it
+and writes compact JSON.
+
+```gyr
+use std.encoding.json
+
+struct Server {
+    #[name("host")] address: [u8; ..64],
+    port: u16,
+    tls: Option<bool>,
+}
+
+fn main() {
+    var nodes: [json.Node; 8] = [json.NODE; 8]
+    let text: &[u8] = "{\"host\":\"localhost\",\"port\":8080}"
+    let s = json.from_text<Server>(text, &mut nodes).unwrap()
+    assert(s.port == 8080 && s.tls.is_none())
+    var out: [u8; 128] = [0; 128]
+    let n = json.to_text(&s, &mut out).unwrap()
+    assert(n > 0)
+}
+```
+
+For a parsed document or subtree, call `json.decode<Server>(v)`.
+`json.update(v, &mut s)` changes an existing value in place. Omitted
+struct fields keep their values, including in nested structs. Arrays,
+options and enum payloads are replaced as a whole. An error can leave
+earlier writes in place. To embed the result in a larger document or use
+indentation, call `json.encode(&mut writer, &s)` and finish the writer.
+When the buffer is too small, `to_text` returns `Err` with the required
+byte count in `needed`.
+
+| Gyr type | JSON mapping |
+|---|---|
+| Struct | Object keyed by reflected field names. Unknown members are ignored. The first occurrence of a repeated key wins. |
+| `Option<T>` | `null` or the representation of `T`. Missing optional fields decode as `None`, which encodes as `null`. |
+| `bool`, integers, floats | Booleans or numbers. Integers must fit and have no fraction or exponent. Float decoding uses `as_f64` on hosts. Non-finite floats encode as `null`. |
+| `[u8; ..N]` | String copied and unescaped into at most `N` bytes. |
+| `&[u8]` | String borrowed from the input. Escapes require a copying destination. |
+| Tuple, `[T; N]` | Array of exactly the declared length, including for fixed byte arrays. |
+| Other `[T; ..N]` | Array of at most `N` elements. Other slices support encoding only. |
+| Enum | A unit variant is a string such as `"Off"`. Payload variants are single-key objects such as `{"Fixed":7}`, `{"Pair":[1,true]}` or `{"Range":{"lo":1,"hi":5}}`. |
+| `json.Value` | A view of the subtree that borrows both input and nodes. Encoding preserves its raw JSON. |
+
+Keep borrowed storage alive while using the decoded value. Decoding returns
+`json.Error` with a `fault`, byte offset `at` and innermost `field` name
+(empty when unavailable). A missing required field points to its enclosing
+object. Use `json.describe(e.fault)` and `json.line_col(text, e.at)` for a
+message and position. Unsupported Gyr types produce a compile-time error.
 
 ### `std.time`
 

@@ -1,4 +1,4 @@
-// gyr: check
+// gyr: check --host linux-aarch64 --shader-engine cpu_lanes
 // The handle on every engine (docs/shader.md §4): load, bind by name with
 // the bindings' types, dispatch a compute stage, readback, submit; a
 // handle kept in a struct, written as Shader<S, Loaded>; bound on every

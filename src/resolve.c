@@ -683,9 +683,73 @@ static void unique_names(struct node **list, uint32_t n)
 			}
 }
 
+static const struct node *given_name(const struct node *x)
+{
+	for (uint32_t i = 0; x->attrs && i < x->attrs->n; i++)
+		if (x->attrs->list[i]->op == ATTR_NAME + 1 && x->attrs->list[i]->n == 1 &&
+		    x->attrs->list[i]->list[0]->kind == N_STRING)
+			return x->attrs->list[i]->list[0];
+	return NULL;
+}
+
+/* The attributes of a struct's fields or an enum's variants: #[name("…")],
+ * what std.reflect calls it (docs/stdlib.md, std.reflect). No two may end up
+ * with one name. */
+static void member_attrs(struct resolver *r, struct node *x, const char *what)
+{
+	int any = 0;
+	for (uint32_t i = 0; i < x->n; i++) {
+		struct node *m = x->list[i];
+		if (!m->attrs || (m->kind != N_FIELD && m->kind != N_VARIANT))
+			continue;
+		attrs(r, m->attrs);
+		int names = 0;
+		for (uint32_t k = 0; k < m->attrs->n; k++) {
+			struct node *a = m->attrs->list[k];
+			if (a->op == ATTR__COUNT + 1)
+				continue;
+			if (a->op != ATTR_NAME + 1)
+				error_at(a->nsp, "#[%s] does not belong on a %s; it takes #[name(\"…\")]",
+					 a->name, what);
+			else if (names++)
+				error_at(a->nsp, "'%s' is given two names", m->name);
+			else if (a->n != 1 || a->list[0]->kind != N_STRING)
+				error_at(a->nsp, "#[name] takes the name as a string: #[name(\"type\")]");
+		}
+		any |= names;
+	}
+	if (!any)
+		return;
+	/* Compare the decoded bytes. A spelling such as "\x61" also names a. */
+	struct member_name { const char *s; uint32_t len; int renamed; };
+	struct member_name *names = arena_alloc(&r->p->a, x->n * sizeof *names);
+	for (uint32_t i = 0; i < x->n; i++) {
+		const struct node *m = x->list[i], *attr = given_name(m);
+		if (attr) {
+			uint32_t cap = attr->sp.end - attr->sp.start;
+			uint8_t *s = arena_alloc(&r->p->a, cap);
+			names[i] = (struct member_name){(const char *)s, lex_unescape(attr->sp, s, cap), 1};
+		} else if (m->name) {
+			names[i] = (struct member_name){m->name, (uint32_t)strlen(m->name), 0};
+		} else {
+			continue;
+		}
+		for (uint32_t j = 0; j < i; j++) {
+			if (!names[j].s || !(names[i].renamed || names[j].renamed))
+				continue;
+			if (names[i].len == names[j].len && !memcmp(names[i].s, names[j].s, names[i].len)) {
+				error_at(attr ? attr->sp : m->nsp, "two %ss are named \"%.*s\"", what,
+					 (int)names[i].len, names[i].s);
+				break;
+			}
+		}
+	}
+}
+
 static void fields(struct resolver *r, struct node *x)
 {
 	unique_names(x->list, x->n);
+	member_attrs(r, x, "field");
 	for (uint32_t i = 0; i < x->n; i++)
 		expr(r, x->list[i]->a);
 }
@@ -718,6 +782,26 @@ static void ram_attr(const struct node *x)
 			 "(an impl's method)");
 }
 
+/* #[reflect] (docs/stdlib.md, std.reflect): the fn is compiled once for each
+ * type it is called with, so it has a type parameter and a body. */
+static void reflect_attr(const struct node *x)
+{
+	for (uint32_t i = 0; x->attrs && i < x->attrs->n; i++) {
+		const struct node *a = x->attrs->list[i];
+		if (a->op == ATTR_NAME + 1)
+			error_at(a->nsp, "#[name] belongs on a field or a variant");
+		if (a->op != ATTR_REFLECT + 1)
+			continue;
+		if (a->n)
+			error_at(a->nsp, "#[reflect] takes no arguments");
+		else if (!x->a || !x->a->n)
+			error_at(a->nsp, "#[reflect] is for a fn with a type parameter: fn %s has none, so "
+				 "it may use std.reflect as it is", x->name);
+		else if (!x->c || (x->flags & NF_EXTERN))
+			error_at(a->nsp, "#[reflect] is for a fn with a body");
+	}
+}
+
 /* Parameters see the generics and the parameters before them (so a
  * comptime N can size a later array); the result and body see all. */
 static void fn(struct resolver *r, struct node *x)
@@ -725,6 +809,7 @@ static void fn(struct resolver *r, struct node *x)
 	uint32_t base = r->n;
 	attrs(r, x->attrs);
 	ram_attr(x);
+	reflect_attr(x);
 	generics(r, x->a, base);
 	for (uint32_t i = 0; i < x->n; i++) {
 		struct node *prm = x->list[i];
@@ -758,6 +843,7 @@ static void item(struct resolver *r, struct node *x)
 	case N_ENUM:
 		generics(r, x->a, base);
 		unique_names(x->list, x->n);
+		member_attrs(r, x, "variant");
 		for (uint32_t i = 0; i < x->n; i++) {
 			struct node *v = x->list[i];
 			if (v->flags & NF_RECORD)
@@ -818,6 +904,10 @@ static void item(struct resolver *r, struct node *x)
 				 "in SRAM (a static is in SRAM unless it is in flash)");
 		else if (x->attrs->list[i]->op == ATTR_NOINLINE + 1 && x->kind != N_FN)
 			error_at(x->attrs->list[i]->nsp, "#[noinline] belongs on a fn");
+		else if (x->attrs->list[i]->op == ATTR_REFLECT + 1 && x->kind != N_FN)
+			error_at(x->attrs->list[i]->nsp, "#[reflect] belongs on a fn");
+		else if (x->attrs->list[i]->op == ATTR_NAME + 1)
+			error_at(x->attrs->list[i]->nsp, "#[name] belongs on a field or a variant");
 	r->n = base;
 	unused_locals(r);
 }

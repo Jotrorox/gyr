@@ -42,10 +42,10 @@ unused.gyr:57:9: note: if this is intentional, name it '_i'
   57 |     for i in 0..3 {}
      |         ^
 unused.gyr:59:9: warning: unused binding 'total'
-  59 |     let total = generic(1) + generic(true) + pick(Some(k)) + code + size + r + y + px
+  59 |     let total = generic(1 as i32) + generic(true) + pick(Some(k)) + code + size + r + y + px
      |         ^~~~~
 unused.gyr:59:9: note: if this is intentional, name it '_total'
-  59 |     let total = generic(1) + generic(true) + pick(Some(k)) + code + size + r + y + px
+  59 |     let total = generic(1 as i32) + generic(true) + pick(Some(k)) + code + size + r + y + px
      |         ^~~~~
 8 warnings generated.
 --- exit 0

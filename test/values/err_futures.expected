@@ -1,0 +1,18 @@
+--- stderr
+err_futures.gyr:10:15: error: a future cannot be stored: its state is part of the async fn that awaits it; await it, bind it with let, or spawn it and keep the handle
+  10 |     let _a = [one(), one()] // error@+0: a future cannot be stored: its state is part of the async fn that awaits it; await it, bind it with let, or spawn it and keep the handle // error@+0: a future cannot be stored: its state is part of the async fn that awaits it; await it, bind it with let, or spawn it and keep the handle
+     |               ^~~~~
+err_futures.gyr:10:22: error: a future cannot be stored: its state is part of the async fn that awaits it; await it, bind it with let, or spawn it and keep the handle
+  10 |     let _a = [one(), one()] // error@+0: a future cannot be stored: its state is part of the async fn that awaits it; await it, bind it with let, or spawn it and keep the handle // error@+0: a future cannot be stored: its state is part of the async fn that awaits it; await it, bind it with let, or spawn it and keep the handle
+     |                      ^~~~~
+err_futures.gyr:11:19: error: a future cannot be stored: its state is part of the async fn that awaits it; await it, bind it with let, or spawn it and keep the handle
+  11 |     let _b = Some(one()) // error@+0: a future cannot be stored: its state is part of the async fn that awaits it; await it, bind it with let, or spawn it and keep the handle
+     |                   ^~~~~
+err_futures.gyr:12:19: error: T of id cannot be Future<u8> here: no value of that type exists at run time
+  12 |     let c = await id(one()) // error@+0: T of id cannot be Future<u8> here: no value of that type exists at run time
+     |                   ^~~~~~~~~
+err_futures.gyr:13:19: error: 'with' is async and takes the function 'f', which is expanded where it is called: such a call cannot be awaited or spawned
+  13 |     let d = await with(inc) // error@+0: 'with' is async and takes the function 'f', which is expanded where it is called: such a call cannot be awaited or spawned
+     |                   ^~~~~~~~~
+5 errors generated.
+--- exit 1

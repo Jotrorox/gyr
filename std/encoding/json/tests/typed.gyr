@@ -1,0 +1,156 @@
+// encoding.json by type (typed.gyr): decode, update and encode of every
+// kind of field, and what they say of a text that does not fit.
+use encoding.json
+use str
+
+struct Tls { cert: [u8; ..8], verify: bool }
+
+enum Mode { Off, Fixed(u16), #[name("range")] Range { lo: i8, #[name("high")] hi: i8 }, Pair(u8, bool) }
+
+struct Server {
+    host: &[u8],
+    #[name("type")] kind: u8,
+    tls: Option<Tls>,
+    modes: [Mode; ..4],
+    pos: (i32, i64),
+    pins: [u8; 3],
+    any: json.Value,
+}
+
+const FULL: &[u8] = "{\"host\":\"a.b\",\"type\":3,\"tls\":{\"cert\":\"x\\ny\",\"verify\":true},\"modes\":[\"Off\",{\"Fixed\":500},{\"range\":{\"lo\":-3,\"high\":4}},{\"Pair\":[1,true]}],\"pos\":[-1,-9223372036854775808],\"pins\":[1,2,3],\"any\":{\"k\":[1]}}"
+
+#[test]
+fn round_trip() {
+    var b: [u8; 256] = [0; 256]
+    let t = load(&mut b, FULL)
+    var nodes: [json.Node; 48] = [json.NODE; 48]
+    let s = json.decode<Server>(json.parse(t, &mut nodes).unwrap()).unwrap()
+    assert(str.eq(s.host, "a.b") && s.kind == 3)
+    match s.tls {
+        Some(x) => assert(x.verify && x.cert.len() == 3 && x.cert[1] == 10),
+        None => assert(false),
+    }
+    assert(s.modes.len() == 4)
+    match s.modes[2] {
+        Mode.Range { lo, hi } => assert(lo == -3 && hi == 4),
+        _ => assert(false),
+    }
+    assert(s.pos.0 == -1 && s.pos.1 < 0 && s.pins[2] == 3)
+    assert(s.any.get("k").at(0).as_u8().unwrap() == 1)
+    var out: [u8; 256] = [0; 256]
+    let n = json.to_text(&s, &mut out).unwrap()
+    assert(str.eq(&out[0..n], t))
+}
+
+struct Small { a: u8, b: Option<i16>, c: [u8; ..2] }
+
+// What decode says of text: the fault, the byte and the field.
+fn denies(text: &[u8], fault: json.Fault, at: usize, field: &[u8]) -> bool {
+    var b: [u8; 64] = [0; 64]
+    let t = load(&mut b, text)
+    var nodes: [json.Node; 16] = [json.NODE; 16]
+    match json.from_text<Small>(t, &mut nodes) {
+        Ok(_) => false,
+        Err(e) => str.eq(json.describe(e.fault), json.describe(fault)) && e.at == at && str.eq(e.field, field),
+    }
+}
+
+#[test]
+fn faults() {
+    assert(denies("[1]", json.Fault.Type, 0, ""))
+    assert(denies("{\"a\": 1", json.Fault.End, 7, ""))
+    assert(denies("{\"c\": \"\"}", json.Fault.Missing, 0, "a"))
+    assert(denies("{\"a\": 1}", json.Fault.Missing, 0, "c"))
+    assert(denies("{\"a\": 256, \"c\": \"\"}", json.Fault.Range, 6, "a"))
+    assert(denies("{\"a\": -1, \"c\": \"\"}", json.Fault.Range, 6, "a"))
+    assert(denies("{\"a\": 99999999999999999999}", json.Fault.Range, 6, "a"))
+    assert(denies("{\"a\": 1.5}", json.Fault.Type, 6, "a"))
+    assert(denies("{\"a\": null}", json.Fault.Type, 6, "a"))
+    assert(denies("{\"a\": 1, \"b\": 32768}", json.Fault.Range, 14, "b"))
+    assert(denies("{\"a\": 1, \"b\": \"x\"}", json.Fault.Type, 15, "b"))
+    assert(denies("{\"a\": 1, \"c\": \"xyz\"}", json.Fault.Length, 15, "c"))
+    assert(denies("{\"a\": 1, \"c\": \"x\\ny\"}", json.Fault.Length, 15, "c"))
+}
+
+// The variants, one text each.
+fn mode(text: &[u8]) -> Result<Mode, json.Error> {
+    var b: [u8; 48] = [0; 48]
+    let t = load(&mut b, text)
+    var nodes: [json.Node; 8] = [json.NODE; 8]
+    json.from_text<Mode>(t, &mut nodes)
+}
+
+fn mode_fault(text: &[u8], fault: json.Fault, field: &[u8]) -> bool {
+    match mode(text) {
+        Ok(_) => false,
+        Err(e) => str.eq(json.describe(e.fault), json.describe(fault)) && str.eq(e.field, field),
+    }
+}
+
+#[test]
+fn variants() {
+    assert(mode("\"Off\"").is_ok())
+    assert(mode("{\"Off\": null}").is_ok())
+    assert(mode_fault("{\"Off\": 1}", json.Fault.Type, ""))
+    assert(mode_fault("\"Fixed\"", json.Fault.Type, ""))
+    assert(mode_fault("\"off\"", json.Fault.Variant, ""))
+    assert(mode_fault("\"Range\"", json.Fault.Variant, ""))
+    assert(mode_fault("{\"Fixed\": 65536}", json.Fault.Range, ""))
+    assert(mode_fault("{\"Pair\": [1]}", json.Fault.Length, ""))
+    assert(mode_fault("{\"Pair\": 1}", json.Fault.Type, ""))
+    assert(mode_fault("{\"Pair\": {\"a\":1,\"b\":true}}", json.Fault.Type, ""))
+    assert(mode_fault("{\"range\": []}", json.Fault.Type, ""))
+    assert(mode_fault("{\"range\": {\"lo\": 1}}", json.Fault.Missing, "high"))
+    assert(mode_fault("{\"range\": {\"lo\": 1, \"high\": 128}}", json.Fault.Range, "high"))
+    assert(mode_fault("{\"Off\": null, \"Fixed\": 1}", json.Fault.Type, ""))
+    assert(mode_fault("3", json.Fault.Type, ""))
+}
+
+struct Limits { low: i16, high: i16 }
+struct Settings { rate: u32, limits: Limits, name: [u8; ..8] }
+
+#[test]
+fn update_keeps_what_is_left_out() {
+    var b: [u8; 64] = [0; 64]
+    let t = load(&mut b, "{\"limits\": {\"high\": 9}, \"unknown\": [1, 2]}")
+    var nodes: [json.Node; 16] = [json.NODE; 16]
+    let v = json.parse(t, &mut nodes).unwrap()
+    var s = Settings { rate: 50, limits: Limits { low: -5, high: 5 }, name: "abc" }
+    json.update(v, &mut s).unwrap()
+    assert(s.rate == 50 && s.limits.low == -5 && s.limits.high == 9 && s.name.len() == 3)
+    assert(json.decode<Settings>(v).is_err())
+}
+
+// A string with escapes goes into an array; a &[u8] views the text.
+struct Views { s: &[u8] }
+
+#[test]
+fn a_view_has_no_escapes() {
+    var b: [u8; 32] = [0; 32]
+    let t = load(&mut b, "{\"s\": \"a\\tb\"}")
+    var nodes: [json.Node; 4] = [json.NODE; 4]
+    match json.from_text<Views>(t, &mut nodes) {
+        Ok(_) => assert(false),
+        Err(e) => assert(str.eq(json.describe(e.fault), json.describe(json.Fault.Escaped)) && e.at == 7),
+    }
+}
+
+// Among other writes, indented, and into too little room.
+#[test]
+fn encode_in_a_writer() {
+    var out: [u8; 64] = [0; 64]
+    var w = json.pretty(&mut out, 1)
+    w.begin_object().key("m")
+    json.encode(&mut w, &Mode.Fixed(7))
+    w.key("n")
+    let none: Option<u8> = None
+    json.encode(&mut w, &none)
+    w.end()
+    let n = w.finish().unwrap()
+    assert(str.eq(&out[0..n], "{\n \"m\": {\n  \"Fixed\": 7\n },\n \"n\": null\n}"))
+    var tiny: [u8; 4] = [0; 4]
+    match json.to_text(&Limits { low: 1, high: 2 }, &mut tiny) {
+        Ok(_) => assert(false),
+        Err(f) => assert(f.needed == 18),
+    }
+}

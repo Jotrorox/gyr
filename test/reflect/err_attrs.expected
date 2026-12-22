@@ -1,0 +1,39 @@
+--- stderr
+err_attrs.gyr:6:7: error: #[name] takes the name as a string: #[name("type")]
+   6 |     #[name(kind)] a: u8,
+     |       ^~~~
+err_attrs.gyr:8:7: error: #[name] takes the name as a string: #[name("type")]
+   8 |     #[name] b: u8,
+     |       ^~~~
+err_attrs.gyr:10:20: error: 'c' is given two names
+  10 |     #[name("x")] #[name("y")] c: u8,
+     |                    ^~~~
+err_attrs.gyr:12:7: error: #[ram] does not belong on a field; it takes #[name("…")]
+  12 |     #[ram] d: u8,
+     |       ^~~
+err_attrs.gyr:14:12: error: two fields are named "type"
+  14 |     #[name("type")] e: u8,
+     |            ^~~~~~
+err_attrs.gyr:22:12: error: two variants are named "off"
+  22 |     #[name("off")] Dark,
+     |            ^~~~~
+err_attrs.gyr:29:3: error: #[name] belongs on a field or a variant
+  29 | #[name("y")]
+     |   ^~~~
+err_attrs.gyr:33:3: error: #[name] belongs on a field or a variant
+  33 | #[name("z")]
+     |   ^~~~
+err_attrs.gyr:37:3: error: #[reflect] belongs on a fn
+  37 | #[reflect]
+     |   ^~~~~~~
+err_attrs.gyr:41:3: error: #[reflect] is for a fn with a type parameter: fn plain has none, so it may use std.reflect as it is
+  41 | #[reflect]
+     |   ^~~~~~~
+err_attrs.gyr:45:3: error: #[reflect] takes no arguments
+  45 | #[reflect(T)]
+     |   ^~~~~~~
+err_attrs.gyr:51:12: error: two fields are named "a"
+  51 |     #[name("\x61")] b: u8,
+     |            ^~~~~~
+12 errors generated.
+--- exit 1

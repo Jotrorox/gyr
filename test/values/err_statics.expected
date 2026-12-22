@@ -1,0 +1,6 @@
+--- stderr
+err_statics.gyr:4:21: error: a static's first value is known at compile time, and this is not: a static cannot start as another static, or as a reference to one; set it at the start of main
+   4 | static SECOND: u8 = FIRST // error@+0: a static's first value is known at compile time, and this is not: a static cannot start as another static, or as a reference to one; set it at the start of main
+     |                     ^~~~~
+1 error generated.
+--- exit 1

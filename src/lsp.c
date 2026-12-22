@@ -599,7 +599,8 @@ static void check(struct server *s, const char *root)
 	diag_set_reader(overlay, s);
 	roots_observe(observe_root, s);
 	int loaded;
-	driver_front_end(&o, &s->prog, &loaded);
+	if (driver_front_end(&o, &s->prog, &loaded))
+		driver_check_lower(&o, &s->prog);
 	s->live = 1;
 	/* Every file it loaded, for the cover of other documents and for
 	 * hover's routing. */
@@ -898,7 +899,7 @@ static struct decl *real_decl(struct decl *d)
 {
 	for (int k = 0; d && d->kind == DK_IMPORT && k < 16; k++)
 		d = d->target;
-	return d;
+	return d && d->tmpl ? d->tmpl : d;  /* a #[reflect] function, not its copy */
 }
 
 /* A text being built, cut at its size. */
@@ -1224,6 +1225,31 @@ static int64_t live_file(struct server *s, struct doc *d)
 	return last;
 }
 
+/* The body of a #[reflect] function has its types in its copies, one per
+ * type it is called for. What they agree on is the answer there. */
+static void find_in_copies(struct server *s, uint32_t file, uint32_t off, struct hit *h)
+{
+	struct hit best = *h;
+	const struct type *ty = NULL;
+	for (uint32_t i = 0; i < s->prog.nmods; i++)
+		for (uint32_t j = 0; j < s->prog.mods[i]->nfiles; j++) {
+			struct src_file *src = &s->prog.mods[i]->files[j];
+			for (uint32_t k = 0; src->copies && k < src->root->n; k++) {
+				struct hit c = {0};
+				find_at(src->root->list[k]->c, file, off, &c);
+				const struct type *t = c.d ? c.d->ty : c.n ? c.n->ty : NULL;
+				if (!t || (h->n && (c.width > h->width ||
+						    (c.width == h->width && h->d && h->d->ty))))
+					continue;
+				if (ty && ty != t)
+					return;
+				ty = t;
+				best = c;
+			}
+		}
+	*h = best;
+}
+
 /* What is at the position params name: 0 found, -1 bad params, 1 nothing. */
 static int lookup(struct server *s, const struct json *params, struct hit *h)
 {
@@ -1243,9 +1269,11 @@ static int lookup(struct server *s, const struct json *params, struct hit *h)
 	for (uint32_t i = 0; i < s->prog.nmods; i++)
 		for (uint32_t j = 0; j < s->prog.mods[i]->nfiles; j++) {
 			struct node *root = s->prog.mods[i]->files[j].root;
-			if (root && root->n && root->list[0]->sp.file == (uint32_t)f)
+			if (root && root->n && root->list[0]->sp.file == (uint32_t)f &&
+			    !s->prog.mods[i]->files[j].copies)
 				find_at(root, (uint32_t)f, off, h);
 		}
+	find_in_copies(s, (uint32_t)f, off, h);
 	return h->n ? 0 : 1;
 }
 
@@ -1319,6 +1347,7 @@ struct site {
 	span sp, scope;
 	struct node *x, *parent, *field;
 	struct decl *d;
+	int copy;              /* seen in a copy of a #[reflect] function */
 };
 
 struct query {
@@ -1330,6 +1359,7 @@ struct query {
 	struct src_file *src;
 	struct site *sites;
 	uint32_t n, cap;
+	int copies;            /* indexing copies of #[reflect] functions */
 	struct token *tokens;
 	uint32_t ntokens;
 };
@@ -1398,8 +1428,13 @@ static void index_tree(struct query *q, struct node *x, struct node *parent, spa
 			}
 			if (!d && parent && parent->kind == N_FILE && q->mod)
 				d = real_decl(symtab_get(&q->mod->items, x->name));
-			q->sites = grow(q->a, q->sites, q->n, &q->cap, sizeof *q->sites);
-			q->sites[q->n++] = (struct site){sp, scope, x, parent, field_of(x, parent), d};
+			struct node *field = field_of(x, parent);
+			/* A copy leaves out the arms its type does not take, so its
+			 * locals are not all of the function's. */
+			if (!q->copies || (d ? d->kind != DK_LOCAL && d->kind != DK_PARAM : field != NULL)) {
+				q->sites = grow(q->a, q->sites, q->n, &q->cap, sizeof *q->sites);
+				q->sites[q->n++] = (struct site){sp, scope, x, parent, field, d, q->copies};
+			}
 		}
 	}
 	switch (x->kind) {
@@ -1424,6 +1459,8 @@ static int site_order(const void *a, const void *b)
 	const struct site *x = a, *y = b;
 	if (x->sp.start != y->sp.start)
 		return x->sp.start < y->sp.start ? -1 : 1;
+	if (x->copy != y->copy)
+		return x->copy - y->copy;
 	return (y->d != NULL) - (x->d != NULL);
 }
 
@@ -1436,8 +1473,25 @@ static void index_file(struct query *q, struct module *m, struct src_file *src)
 	if (root && root->n) {
 		q->file = root->list[0]->sp.file;
 		index_tree(q, root, NULL, root->sp);
+		/* What a #[reflect] function of this file names is known in its
+		 * copies only. */
+		q->copies = 1;
+		for (uint32_t i = 0; i < m->nfiles; i++)
+			if (m->files[i].copies)
+				index_tree(q, m->files[i].root, NULL, root->sp);
+		q->copies = 0;
 		if (q->n)
 			qsort(q->sites, q->n, sizeof *q->sites, site_order);
+		uint32_t n = 0;
+		for (uint32_t i = 0; i < q->n; i++) {
+			struct site *v = &q->sites[i];
+			int known = 0;
+			for (uint32_t j = n; v->copy && !known && j-- > 0 && same_span(q->sites[j].sp, v->sp);)
+				known = q->sites[j].d == v->d && q->sites[j].field == v->field;
+			if (!known)
+				q->sites[n++] = *v;
+		}
+		q->n = n;
 	}
 }
 
@@ -1747,6 +1801,8 @@ static const char *references(struct query *q, const struct json *params, const 
 			    target.d->kind != DK_PARAM)
 				continue;
 			for (uint32_t j = 0; j < m->nfiles; j++) {
+				if (m->files[j].copies)
+					continue;
 				index_file(q, m, &m->files[j]);
 				if (name) {
 					const char *err = rename_conflict(q, &target, name);

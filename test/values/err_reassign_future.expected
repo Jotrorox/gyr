@@ -1,0 +1,6 @@
+--- stderr
+err_reassign_future.gyr:10:9: error: this future may come from more than one call, so which async fn it runs is not known here: await each call where it is made (in each branch), or spawn it
+  10 |     f = two()
+     |         ^~~~~
+1 error generated.
+--- exit 1

@@ -1,0 +1,14 @@
+// gyr: check
+// Functions as stored values, which the session values.lsp reports as gyr
+// check does.
+fn inc(x: u8) -> u8 { x + 1 }
+
+fn main() {
+    // error@+2: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+    // error@+1: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+    let table = [inc, inc]
+    // error@+1: 'inc' is a function, which cannot be stored; it can be called, passed for a fn parameter or bound with let
+    let f = Some(inc)
+    _ = table
+    _ = f
+}

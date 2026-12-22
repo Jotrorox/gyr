@@ -1,0 +1,23 @@
+// gyr: check
+// Which async fn a bound future runs is known where it is awaited: two
+// calls of one function may meet there, of two functions may not.
+static var FLAG: bool = true
+
+async fn one() -> u8 { 1 }
+async fn two() -> u8 { 2 }
+
+async fn same(b: bool) -> u8 {
+    let f = if b { one() } else { one() }
+    await f
+}
+
+async fn other(b: bool) -> u8 {
+    let f = if b { one() } else { two() } // error@+0: this future may come from more than one call, so which async fn it runs is not known here: await each call where it is made (in each branch), or spawn it
+    await f
+}
+
+async fn main() {
+    FLAG = !FLAG
+    let b = FLAG
+    assert(await same(b) + await other(b) == 2)
+}

@@ -13,6 +13,10 @@ static struct source_file *files;
 static uint32_t nfiles, files_cap;
 
 static int nerrors;
+static int nrepeated;        /* of them, those that repeat a printed one */
+/* The errors printed, by where they are and what they say. */
+static struct { span sp; uint64_t text; } printed[DIAG_MAX_ERRORS];
+static int nprinted;
 static int nwarnings;
 static int last_suppressed;  /* notes follow the fate of their error */
 static diag_sink_fn sink;    /* gyr lsp: diagnostics go here, not to stderr */
@@ -214,22 +218,54 @@ static void emit(const char *level, span sp, const char *fmt, va_list ap)
 static int admit_error(void)
 {
 	nerrors++;
-	if (nerrors <= DIAG_MAX_ERRORS) {
+	if (nerrors - nrepeated <= DIAG_MAX_ERRORS) {
 		last_suppressed = 0;
 		return 1;
 	}
-	if (nerrors == DIAG_MAX_ERRORS + 1 && !sink && !held)
+	if (nerrors - nrepeated == DIAG_MAX_ERRORS + 1 && !sink && !held)
 		fprintf(stderr, "gyr: too many errors (limit %d), further errors suppressed\n",
 			DIAG_MAX_ERRORS);
 	last_suppressed = 1;
 	return 0;
 }
 
+/* Was this error printed before, at the same place? A loop over a type's
+ * fields and a #[reflect] fn are checked once for each field and type
+ * (reflect.h), and a mistake in them is one mistake. It counts, so that the
+ * pass that finds it stops, but is not printed again. */
+DIAG_PRINTF(2, 0)
+static int repeats(span sp, const char *fmt, va_list ap)
+{
+	char msg[1024];
+	uint64_t h = 14695981039346656037u;
+	if (held)
+		return 0;
+	vsnprintf(msg, sizeof msg, fmt, ap);
+	for (const char *s = msg; *s; s++)
+		h = (h ^ (unsigned char)*s) * 1099511628211u;
+	for (int i = 0; i < nprinted; i++)
+		if (printed[i].text == h && printed[i].sp.file == sp.file &&
+		    printed[i].sp.start == sp.start && printed[i].sp.end == sp.end) {
+			nerrors++;
+			nrepeated++;
+			last_suppressed = 1;
+			return 1;
+		}
+	if (nprinted < DIAG_MAX_ERRORS) {
+		printed[nprinted].sp = sp;
+		printed[nprinted++].text = h;
+	}
+	return 0;
+}
+
 void error_at(span sp, const char *fmt, ...)
 {
-	if (!admit_error())
-		return;
 	va_list ap;
+	va_start(ap, fmt);
+	int again = repeats(sp, fmt, ap);
+	va_end(ap);
+	if (again || !admit_error())
+		return;
 	va_start(ap, fmt);
 	emit("error", sp, fmt, ap);
 	va_end(ap);
@@ -352,8 +388,9 @@ int diag_warning_count(void)
 
 void diag_summary(void)
 {
-	if (nerrors)
-		fprintf(stderr, "%d error%s generated.\n", nerrors, nerrors == 1 ? "" : "s");
+	int n = nerrors - nrepeated;
+	if (n)
+		fprintf(stderr, "%d error%s generated.\n", n, n == 1 ? "" : "s");
 	if (nwarnings)
 		fprintf(stderr, "%d warning%s generated.\n", nwarnings, nwarnings == 1 ? "" : "s");
 }
@@ -365,6 +402,7 @@ void diag_reset(void)
 	nfiles = files_cap = 0;
 	arena_free(&diag_arena);
 	nerrors = 0;
+	nrepeated = nprinted = 0;
 	nwarnings = 0;
 	last_suppressed = 0;
 }

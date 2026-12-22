@@ -32,6 +32,9 @@
  * in a block, is a BINDING with op TOK_KW_FN whose pattern is the name
  * and whose value is that literal.
  *
+ * A #[reflect] fn's body moves from c to d when the program is checked: only
+ * its copies, one for each type it is called with, have code (reflect.h).
+ *
  * Types reuse IDENT, MEMBER, INST and CALL for names, generic arguments and
  * type functions (Pool(Node, 64)); patterns reuse the expression kinds. */
 #define NODE_KINDS(X)                                                        \
@@ -41,7 +44,7 @@
 	X(USE, "use", "tree", NULL, NULL, NULL)                               \
 	X(USE_TREE, "use_tree", "group", NULL, NULL, NULL)                    \
 	X(USE_GROUP, "use_group", NULL, NULL, NULL, NULL)                     \
-	X(FN, "fn", "generics", "ret", "body", NULL)                          \
+	X(FN, "fn", "generics", "ret", "body", "template")                    \
 	X(PARAM, "param", "type", "default", NULL, NULL)                           \
 	X(GENERICS, "generics", NULL, NULL, NULL, NULL)                       \
 	X(GENERIC, "generic", "bound", NULL, NULL, NULL)                      \
@@ -177,7 +180,7 @@ struct node {
 				    * lines too, a SHADER's bindings and stages) */
 	uint32_t ntoks;
 	struct node *a, *b, *c, *d;
-	struct node *attrs; /* items: list of ATTR, or NULL */
+	struct node *attrs; /* items, FIELD, VARIANT: list of ATTR, or NULL */
 	struct node **list;
 	uint32_t n;
 	/* Set by the resolver (resolve.h) on IDENT nodes that name something

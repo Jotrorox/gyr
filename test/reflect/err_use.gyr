@@ -1,0 +1,67 @@
+// gyr: check
+// What std.reflect refuses, each at the line it is written on.
+use std.reflect
+
+struct Point { x: i32, y: i32 }
+enum Shape { Dot, Circle(u16) }
+
+#[reflect]
+fn count<T>(x: &T) -> usize {
+    var n: usize = 0
+    for _ in reflect.fields(x) { n += 1 }
+    n
+}
+
+// A type parameter is not known in a fn that is checked once.
+fn plain<T>(x: &T) -> usize {
+    // error@+1: reflect.fields needs a type that is known, and T is a type parameter here: mark fn plain #[reflect], so that it is compiled for each type it is called with
+    for f in reflect.fields(x) {}
+    // error@+1: count is compiled for each type it is called with, and T is not known here: mark fn plain #[reflect] too
+    count(x)
+}
+
+fn uses(p: Point, s: Shape) {
+    // error@+1: reflect.fields is what a for loop goes over: for f in reflect.fields(x) { … }
+    let a = reflect.fields(p)
+    // error@+1: Shape has no fields to go over: reflect.fields takes a struct, a tuple or a variant of reflect.active
+    for f in reflect.fields(s) {}
+    // error@+1: reflect.active takes an enum, not Point
+    for v in reflect.active(p) {}
+    // error@+1: reflect.variants takes an enum, not Point
+    for v in reflect.variants<Point>() {}
+    // error@+1: reflect.variants is written reflect.variants<E>()
+    for v in reflect.variants() {}
+    // error@+1: reflect.fields goes over a value that has a name: put this one in a let first
+    for f in reflect.fields(Point { x: 1, y: 2 }) {}
+    // error@+1: a loop over reflect.fields has one variable; its index is f.index
+    for i, f in reflect.fields(p) {}
+    // error@+1: reflect.kind is written reflect.kind<T>()
+    let k = reflect.kind()
+    // error@+1: reflect.is is written reflect.is<A, B>()
+    if reflect.is<Point>() {}
+}
+
+fn loops(p: Point) {
+    for f in reflect.fields(p) {
+        // error@+1: 'continue' cannot leave a loop over a type's fields or variants: its body is compiled once for each, not run in a loop; use an if
+        if f.index == 0 { continue }
+        // error@+1: 'break' cannot leave a loop over a type's fields or variants: its body is compiled once for each, not run in a loop
+        if f.index == 1 { break }
+        // a loop of its own is a loop
+        for i in 0..3 { if i == 1 { break } }
+        // error@+1: 'f' is a field: it has name, index, value and Type, not 'size'
+        let s = f.size
+        // error@+1: f.Type is a type, not a value
+        let t = f.Type
+    }
+    for v in reflect.variants<Shape>() {
+        // error@+1: 'v' is a variant: it has name, index, count, named and make, not 'value'
+        let x = v.value
+        // error@+1: a variant of reflect.variants has no values: give them in v.make { f => … }, or go over reflect.active(x)
+        for f in reflect.fields(v) {}
+        // error@+1: v.make takes a block that gives a field's value, as in v.make { f => read(f.name)? }
+        let m = v.make
+        // error@+1: f has no value yet: this block makes it
+        let n = v.make { f => f.value }
+    }
+}

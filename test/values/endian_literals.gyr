@@ -1,0 +1,32 @@
+// gyr: test --target rp2040
+// An integer literal typed as a big-endian integer is stored in its byte
+// order: as an argument, a field, an element, a result, a pattern.
+struct Head wire {
+    kind: u16be,
+    size: u32be,
+}
+
+fn low(x: u16be) -> u16 { x as u16 }
+fn three() -> u16be { 3 }
+fn is_one(x: u16be) -> bool {
+    match x {
+        1 => true,
+        _ => false,
+    }
+}
+
+#[test]
+fn stored() {
+    let h = Head { kind: 0x0102, size: 7 }
+    let b = h.to_bytes()
+    assert(b[0] == 1 && b[1] == 2)
+    assert(b[2] == 0 && b[5] == 7)
+    assert(h.size as u32 == 7)
+    let xs: [u16be; 2] = [1, 0x0203]
+    assert(xs[0] as u16 == 1 && xs[1] as u16 == 0x0203)
+    let n: i16be = -2
+    assert(n as i16 == -2)
+    assert(low(5) == 5)
+    assert(three() as u16 == 3)
+    assert(is_one(1 as u16be) && !is_one(256 as u16be))
+}

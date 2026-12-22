@@ -87,12 +87,21 @@ pub enum Fault {
     Full,         // more values than the tape has nodes
     Trailing,     // bytes after the value
     Size,         // a text of 4 GB or more
+    // decode's (typed.gyr): the text is JSON, but not the type's
+    Type,         // another kind of value than the type is written as
+    Missing,      // a field that the object does not have
+    Range,        // a number the type cannot hold
+    Length,       // more or fewer elements than the type has
+    Variant,      // a name that is none of the enum's variants
+    Escaped,      // a string with escapes for a &[u8], which can only view the text
 }
 
-// The fault and the index of the byte it is at.
+// The fault and the index of the byte it is at. `field` is the innermost
+// field that decode was reading, "" for none.
 pub struct Error {
     pub fault: Fault,
     pub at: usize,
+    pub field: &flash [u8],
 }
 
 // The parser's extensions, off in parse(): comments (`// …` to the end of
@@ -137,6 +146,12 @@ pub fn describe(f: Fault) -> &flash [u8] {
         Fault.Full => "more values than nodes",
         Fault.Trailing => "bytes after the value",
         Fault.Size => "text too large",
+        Fault.Type => "another kind of value than expected",
+        Fault.Missing => "missing field",
+        Fault.Range => "number out of range",
+        Fault.Length => "wrong number of elements",
+        Fault.Variant => "unknown variant",
+        Fault.Escaped => "escapes in a string that is not copied",
     }
 }
 
@@ -162,7 +177,7 @@ pub fn line_col(text: &[u8], at: usize) -> (usize, usize) {
 
 // ---- the parser ----------------------------------------------------------------------
 
-fn fail(f: Fault, at: usize) -> Result<Value, Error> { Err(Error { fault: f, at: at }) }
+fn fail(f: Fault, at: usize) -> Result<Value, Error> { Err(Error { fault: f, at: at, field: "" }) }
 
 fn blank(c: u8) -> bool { c == 32 || c == 10 || c == 13 || c == 9 }
 

@@ -1,0 +1,328 @@
+// encoding.json, by type: decode makes a value of a Gyr type from a parsed
+// document, encode writes one (docs/stdlib.md, std.encoding.json).
+//
+//     struct Server { host: [u8; ..64], port: u16, tls: Option<Tls> }
+//
+//     let v = json.parse(text, &mut nodes)?
+//     let s: Server = json.decode(v)?
+//     json.encode(&mut w, &s)
+//
+// Both are compiled for each type they are called with (std.reflect), into
+// the lookups and calls one would write by hand: no table of fields, no
+// heap. How a type is written:
+//
+//     bool, integers, floats      true, 12, 0.5
+//     [u8; ..N], &[u8]            "text"
+//     [T; N], [T; ..N], tuples    [1, 2, 3]
+//     Option<T>                   null or T; a field may be left out
+//     struct                      {"field": value, …}; other members are
+//                                 ignored, and #[name("type")] before a
+//                                 field gives the name it has in the text
+//     enum                        "Variant", {"Variant": value},
+//                                 {"Variant": [a, b]} or
+//                                 {"Variant": {"field": value}}
+//     json.Value                  whatever is there
+//
+// A type with anything else in it is an error where decode or encode is
+// called.
+
+use encoding.json.write
+use fmt.float
+use fmt.ryu
+use std.reflect
+
+// The value of type T that v is. An error says what does not fit and where:
+// `at` is the index of the value in the text, `field` the field it is for.
+#[reflect]
+pub fn decode<T>(v: Value) -> Result<T, Error> {
+    var x: T = undefined
+    read(v, &mut x, false)?
+    Ok(x)
+}
+
+// Reads v into x: a struct's fields that v leaves out keep their values, at
+// any depth, so x is what the defaults are.
+#[reflect]
+pub fn update<T>(v: Value, x: &mut T) -> Result<(), Error> { read(v, x, true) }
+
+// parse and decode at once.
+#[reflect]
+pub fn from_text<T>(text: &[u8], nodes: &mut [Node]) -> Result<T, Error> {
+    let v = parse(text, nodes)?
+    decode<T>(v)
+}
+
+// Writes x as the value of what is open in w: a document, an element or,
+// after w.key(k), a member.
+#[reflect]
+pub fn encode<T>(w: &mut write.Writer, x: &T) -> &mut write.Writer {
+    if reflect.is<T, Value>() {
+        if exists(x) { w.raw(raw(x)) } else { w.null() }
+    } else {
+        match reflect.kind<T>() {
+            reflect.Kind.Bool => w.boolean(x),
+            reflect.Kind.Int => if x < 0 { w.int(x as i64) } else { w.uint(x as u64) },
+            reflect.Kind.Float => put_float(w, x),
+            reflect.Kind.Option => put_option(w, x),
+            reflect.Kind.Slice => put_items(w, &x[0..x.len()]),
+            reflect.Kind.List => put_list(w, x),
+            reflect.Kind.Array => put_array(w, x),
+            reflect.Kind.Struct => {
+                w.begin_object()
+                for f in reflect.fields(x) {
+                    w.key(f.name)
+                    encode(w, &f.value)
+                }
+                w.end()
+            }
+            reflect.Kind.Tuple => {
+                w.begin_array()
+                for f in reflect.fields(x) { encode(w, &f.value) }
+                w.end()
+            }
+            reflect.Kind.Enum => {
+                for v in reflect.active(x) {
+                    if v.count == 0 {
+                        w.str(v.name)
+                    } else {
+                        w.begin_object()
+                        w.key(v.name)
+                        if v.named { w.begin_object() } else if v.count > 1 { w.begin_array() }
+                        for f in reflect.fields(v) {
+                            if v.named { w.key(f.name) }
+                            encode(w, &f.value)
+                        }
+                        if v.named || v.count > 1 { w.end() }
+                        w.end()
+                    }
+                }
+                w
+            }
+            _ => reflect.fail<T>("JSON has no form for this type"),
+        }
+    }
+}
+
+// encode into buf, compact: the length of the text, or how much it needs.
+#[reflect]
+pub fn to_text<T>(x: &T, buf: &mut [u8]) -> Result<usize, write.Full> {
+    var w = writer(buf)
+    encode(&mut w, x)
+    w.finish()
+}
+
+// ---- reading --------------------------------------------------------------------------
+
+fn wrong(f: Fault, v: Value) -> Error {
+    let at = if exists(v) { v.nodes[v.i as usize].start as usize } else { 0 }
+    Error { fault: if exists(v) { f } else { Fault.Missing }, at: at, field: "" }
+}
+
+// The error e of the field `name` of v: named by the innermost field. A
+// missing one is at the object that lacks it.
+fn of_field(e: Error, name: &flash [u8], v: Value) -> Error {
+    if e.field.len() > 0 { return e }
+    match e.fault {
+        Fault.Missing => Error { fault: e.fault, at: wrong(e.fault, v).at, field: name },
+        _ => Error { fault: e.fault, at: e.at, field: name },
+    }
+}
+
+#[reflect]
+fn read<T>(v: Value, x: &mut T, keep: bool) -> Result<(), Error> {
+    if reflect.is<T, Value>() {
+        x = v
+    } else if reflect.is<T, &[u8]>() {
+        if !is_string(v) { return Err(wrong(Fault.Type, v)) }
+        match as_str(v) {
+            Some(s) => { x = s }
+            None => return Err(wrong(Fault.Escaped, v)),
+        }
+    } else {
+        match reflect.kind<T>() {
+            reflect.Kind.Bool => {
+                match as_bool(v) {
+                    Some(b) => { x = b }
+                    None => return Err(wrong(Fault.Type, v)),
+                }
+            }
+            reflect.Kind.Int => return read_int(v, x),
+            reflect.Kind.Float => {
+                match as_f64(v) {
+                    Some(f) => { x = f as T }
+                    None => return Err(wrong(Fault.Type, v)),
+                }
+            }
+            reflect.Kind.Option => return read_option(v, x),
+            reflect.Kind.List => return read_list(v, x),
+            reflect.Kind.Array => return read_array(v, x),
+            reflect.Kind.Struct => {
+                if !is_object(v) { return Err(wrong(Fault.Type, v)) }
+                for f in reflect.fields(x) {
+                    let m = get(v, f.name)
+                    if exists(m) || !keep {
+                        match read(m, &mut f.value, keep) {
+                            Ok(_) => {}
+                            Err(e) => return Err(of_field(e, f.name, v)),
+                        }
+                    }
+                }
+            }
+            reflect.Kind.Tuple => {
+                if !is_array(v) { return Err(wrong(Fault.Type, v)) }
+                var n: usize = 0
+                for f in reflect.fields(x) {
+                    let m = at(v, f.index)
+                    if !exists(m) { return Err(wrong(Fault.Length, v)) }
+                    read(m, &mut f.value, false)?
+                    n += 1
+                }
+                if len(v) != n { return Err(wrong(Fault.Length, v)) }
+            }
+            reflect.Kind.Enum => {
+                // "Variant", or an object whose one member is the variant's
+                var name = v
+                var body = missing(v)
+                if is_object(v) && len(v) == 1 {
+                    var it = iter(v)
+                    body = next(&mut it).unwrap_or(body)
+                    name = key(body)
+                } else if !is_string(v) {
+                    return Err(wrong(Fault.Type, v))
+                }
+                for e in reflect.variants<T>() {
+                    if eq(name, e.name) {
+                        if e.count == 0 && exists(body) && !is_null(body) || e.count > 0 && !exists(body) {
+                            return Err(wrong(Fault.Type, v))
+                        }
+                        if e.named && e.count > 0 && !is_object(body) { return Err(wrong(Fault.Type, body)) }
+                        if e.count > 1 && !e.named {
+                            if !is_array(body) { return Err(wrong(Fault.Type, body)) }
+                            if len(body) != e.count { return Err(wrong(Fault.Length, body)) }
+                        }
+                        x = e.make { f =>
+                            let m = if e.named { get(body, f.name) } else if e.count > 1 { at(body, f.index) } else { body }
+                            match decode<f.Type>(m) {
+                                Ok(y) => y,
+                                Err(r) => return Err(if e.named { of_field(r, f.name, body) } else { r }),
+                            }
+                        }
+                        return Ok(())
+                    }
+                }
+                return Err(wrong(Fault.Variant, name))
+            }
+            _ => reflect.fail<T>("JSON has no form for this type"),
+        }
+    }
+    Ok(())
+}
+
+#[reflect]
+fn read_int<T>(v: Value, x: &mut T) -> Result<(), Error> {
+    match as_u64(v) {
+        Some(u) => {
+            let t = u as T
+            if t < 0 || t as u64 != u { return Err(wrong(Fault.Range, v)) }
+            x = t
+            return Ok(())
+        }
+        None => {}
+    }
+    match as_i64(v) {
+        Some(i) => {
+            let t = i as T
+            if t >= 0 || t as i64 != i { return Err(wrong(Fault.Range, v)) }
+            x = t
+            Ok(())
+        }
+        None => Err(wrong(if int_text(v).is_some() { Fault.Range } else { Fault.Type }, v)),
+    }
+}
+
+#[reflect]
+fn read_option<T>(v: Value, x: &mut Option<T>) -> Result<(), Error> {
+    let y: Option<T> = if !exists(v) || is_null(v) { None } else { Some(decode<T>(v)?) }
+    x = y
+    Ok(())
+}
+
+#[reflect]
+fn read_array<T, N: usize>(v: Value, x: &mut [T; N]) -> Result<(), Error> {
+    if !is_array(v) { return Err(wrong(Fault.Type, v)) }
+    if len(v) != N { return Err(wrong(Fault.Length, v)) }
+    var it = iter(v)
+    var i: usize = 0
+    while let Some(m) = next(&mut it) {
+        read(m, &mut x[i], false)?
+        i += 1
+    }
+    Ok(())
+}
+
+#[reflect]
+fn read_list<T, N: usize>(v: Value, x: &mut [T; ..N]) -> Result<(), Error> {
+    x.clear()
+    if reflect.is<T, u8>() {
+        if !is_string(v) { return Err(wrong(Fault.Type, v)) }
+        var b: [u8; N] = undefined
+        match text(v, &mut b) {
+            Some(s) => {
+                if s.len() > N { return Err(wrong(Fault.Length, v)) }
+                x.extend(s)
+            }
+            None => return Err(wrong(Fault.Length, v)),
+        }
+    } else {
+        if !is_array(v) { return Err(wrong(Fault.Type, v)) }
+        if len(v) > N { return Err(wrong(Fault.Length, v)) }
+        var it = iter(v)
+        while let Some(m) = next(&mut it) { x.push(decode<T>(m)?) }
+    }
+    Ok(())
+}
+
+// ---- writing --------------------------------------------------------------------------
+
+// The shortest text that reads back as x, in its own precision.
+#[reflect]
+fn put_float<T>(w: &mut write.Writer, x: &T) -> &mut write.Writer {
+    if reflect.is<T, f32>() {
+        let b = float.f32_bits(x)
+        if ((b >> 23) & 0xFF) == 0xFF { return w.null() }
+        var t: [u8; 32] = [0; 32]
+        let n = ryu.format32(b, &mut t)
+        w.raw(&t[0..n])
+    } else {
+        w.float(x)
+    }
+}
+
+#[reflect]
+fn put_option<T>(w: &mut write.Writer, x: &Option<T>) -> &mut write.Writer {
+    match x {
+        Some(y) => encode(w, &y),
+        None => w.null(),
+    }
+}
+
+#[reflect]
+fn put_items<T>(w: &mut write.Writer, x: &[T]) -> &mut write.Writer {
+    if reflect.is<T, u8>() {
+        w.str(x)
+    } else {
+        w.begin_array()
+        for i in 0..x.len() { encode(w, &x[i]) }
+        w.end()
+    }
+}
+
+#[reflect]
+fn put_list<T, N: usize>(w: &mut write.Writer, x: &[T; ..N]) -> &mut write.Writer { put_items(w, x) }
+
+#[reflect]
+fn put_array<T, N: usize>(w: &mut write.Writer, x: &[T; N]) -> &mut write.Writer {
+    w.begin_array()
+    for i in 0..N { encode(w, &x[i]) }
+    w.end()
+}

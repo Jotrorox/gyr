@@ -1,0 +1,6 @@
+// gyr: check
+// A float converts to and from the integers of the CPU: the raw bits of a
+// fixed-point number and a storage order are not its value.
+fn fixed(y: q<8, 8>) -> f32 { y as f32 } // error@+0: 'as' converts between f32 and a plain integer only; scale the value and convert its raw bits
+fn stored(x: f32) -> u16be { x as u16be } // error@+0: 'as' converts between f32 and a plain integer only; convert to one first
+fn both(x: f32) -> u16be { (x as u16) as u16be }

@@ -1,0 +1,10 @@
+struct Msg {
+    #[name("type")] pub kind: u8,
+    #[name("from")] sender: u16,
+}
+
+enum Event {
+    #[name("key-down")] KeyDown,
+    #[name("move")] Move { #[name("dx")] x: i16, y: i16 },
+}
+--- exit 0

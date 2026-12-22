@@ -1,3 +1,13 @@
+$ (no archive) gyr check main.gyr
+gyr: error: 1 undefined symbol in the C objects linked:
+  crc32: wanted by the Gyr program (bindgen:include/fixture.h:28)
+1 error generated.
+--- exit 1
+$ (no archive) gyr build main.gyr
+gyr: error: 1 undefined symbol in the C objects linked:
+  crc32: wanted by the Gyr program (bindgen:include/fixture.h:28)
+1 error generated.
+--- exit 1
 $ gyr check main.gyr
 --- exit 0
 [[header]]
@@ -14,7 +24,8 @@ $ gyr check main.gyr
 --- exit 0
 $ (no gyr.lock) gyr check --locked main.gyr
 gyr: error: --locked: header 'include/fixture.h' (read for use c.fixture) is not in gyr.lock; run once without --locked to record it
-1 error generated.
+gyr: error: --locked: blob 'libcrc.a' is not in gyr.lock; run once without --locked to record it
+2 errors generated.
 --- exit 1
 $ gyr check nosuch.gyr
 gyr: error: use c.nosuch: no nosuch.h in the 1 directory of [c] headers (include)

@@ -42,7 +42,7 @@ fn main() {
     var r: i32 = 0
     r += 1
     let base = 10
-    let k = twice(1) { it + base }
+    let k = twice(1 as i32) { it + base }
     let size = comptime {
         let a = 2
         a * 3
@@ -56,5 +56,5 @@ fn main() {
     while let Some(q) = cur { cur = None }
     for i in 0..3 {}
     for _j in 0..3 {}
-    let total = generic(1) + generic(true) + pick(Some(k)) + code + size + r + y + px
+    let total = generic(1 as i32) + generic(true) + pick(Some(k)) + code + size + r + y + px
 }

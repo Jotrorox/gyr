@@ -1,0 +1,42 @@
+--- stderr
+err_ops.gyr:15:44: error: '==' does not compare [u8; 2] at run time; compare the elements, or bytes with std.str.eq
+  15 | fn equal(a: [u8; 2], b: [u8; 2]) -> bool { a == b } // error@+0: '==' does not compare [u8; 2] at run time; compare the elements, or bytes with std.str.eq
+     |                                            ^~~~~~
+err_ops.gyr:16:45: error: '!=' does not compare &[u8], which is part of Option<&[u8]> at run time; compare the elements, or bytes with std.str.eq
+  16 | fn equal_text(a: &[u8], b: &[u8]) -> bool { Some(a) != Some(b) } // error@+0: '!=' does not compare &[u8], which is part of Option<&[u8]> at run time; compare the elements, or bytes with std.str.eq
+     |                                             ^~~~~~~~~~~~~~~~~~
+err_ops.gyr:18:34: error: an index counts from 0, so it is never negative; count from the end with xs.len - 1
+  18 | fn index(xs: [u8; 3]) -> u8 { xs[LAST] } // error@+0: an index counts from 0, so it is never negative; count from the end with xs.len - 1
+     |                                  ^~~~
+err_ops.gyr:21:14: error: '~' flips the bits of a width, and this literal has none; give it one, as in ~(5 as u8)
+  21 |     let _x = ~5 // error@+0: '~' flips the bits of a width, and this literal has none; give it one, as in ~(5 as u8)
+     |              ^~
+err_ops.gyr:25:14: error: 'Point' is a type, not a value
+  25 |     let _t = Point // error@+0: 'Point' is a type, not a value
+     |              ^~~~~
+err_ops.gyr:26:14: error: 'u8' is a type, not a value
+  26 |     let _u = u8 // error@+0: 'u8' is a type, not a value
+     |              ^~
+err_ops.gyr:31:13: error: a range is not a value at run time: it is written in a 'for', an index or a match pattern; keep its two bounds instead
+  31 |     let r = 0..n // error@+0: a range is not a value at run time: it is written in a 'for', an index or a match pattern; keep its two bounds instead
+     |             ^~~~
+err_ops.gyr:33:14: error: a 'for' counts from one bound to another: write both, as in a..b
+  33 |     for i in 0.. { sum += i } // error@+0: a 'for' counts from one bound to another: write both, as in a..b
+     |              ^~~
+err_ops.gyr:36:14: error: a 'for' counts in plain integers, not u16be; convert the bounds with 'as'
+  36 |     for _ in lo..hi { sum += 1 } // error@+0: a 'for' counts in plain integers, not u16be; convert the bounds with 'as'
+     |              ^~~~~~
+err_ops.gyr:39:15: error: a 'for' counts in plain integers, not q<8,8>; convert the bounds with 'as'
+  39 |     for _ in (low..top).rev() { sum += 1 } // error@+0: a 'for' counts in plain integers, not q<8,8>; convert the bounds with 'as'
+     |               ^~~~~~~~
+err_ops.gyr:45:9: error: a range orders its values, and u16be has a storage order; convert the matched value with 'as'
+  45 |         0..5 => true, // error@+0: a range orders its values, and u16be has a storage order; convert the matched value with 'as'
+     |         ^~~~
+err_ops.gyr:52:9: error: the constant 'ORIGIN' is a Point, which a pattern does not compare; write the value out as a pattern
+  52 |         ORIGIN => true, // error@+0: the constant 'ORIGIN' is a Point, which a pattern does not compare; write the value out as a pattern
+     |         ^~~~~~
+err_ops.gyr:57:9: error: the constant 'UNIT' is a Shape, which a pattern does not compare; write the value out as a pattern
+  57 |         UNIT => true, // error@+0: the constant 'UNIT' is a Shape, which a pattern does not compare; write the value out as a pattern
+     |         ^~~~
+13 errors generated.
+--- exit 1

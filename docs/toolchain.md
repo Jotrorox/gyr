@@ -169,7 +169,7 @@ for multi-file modules are included in their module totals. See the
 | `gyr build --release --bundle [PROJECT] [-o DIR]` | Selects speed optimizations and copies a desktop game and its assets into a new release directory. Both options can be used independently. If a function exceeds the range analysis budget, Gyr keeps its runtime checks. Use `-v` to see which functions exceeded the budget. See [desktop releases](game.md#desktop-releases). |
 | `gyr build --asm FILE` | Prints the generated disassembly listing instead of writing an image. |
 | `gyr build --lib FILE -o LIB` | Builds a C-ABI static library (`.a`), shared library (`.so`, `.dylib`, `.dll`), and generated C header for `pub extern "C"` functions. |
-| `gyr check [FILE]` | Type-checks the program without emitting machine code. Supports `--layout`, `--roots`, `--comptime`, `--manifest`, `--pins`, `--logs`, `--programs`, `--shaders`, `--cores`, and `--deps`. |
+| `gyr check [FILE] [--target PART \| --host HOST]` | [Checks the program](#what-gyr-check-covers) without emitting machine code. Supports `--layout`, `--roots`, `--comptime`, `--manifest`, `--pins`, `--logs`, `--programs`, `--shaders`, `--cores`, and `--deps`. |
 | `gyr run [--host HOST] [FILE] [-- ARGS...]` | Builds and executes a host program, by default for the native host unless `gyr.toml` names a target. Supports `--watch` to rebuild on file save, `--until TIME` for a timeout, `--statics` to print static byte contents on exit, and `--check-roots` for runtime root verification on AArch64 hosts. A trap names its source location (`gyr: trap: overflow at x.gyr:4:23`), see [Trap locations](#trap-locations). |
 | `gyr test [PATH] [--filter NAME] [--target PART \| --host HOST]` | Runs `#[test]` functions in the simulator for bare-metal targets or natively as isolated processes for hosts. The target is `--target`/`--host`, else `[target]` of `gyr.toml`, else the native host for a `[project]`, else the ATtiny85 simulator (a `[package]`'s tests, or files outside any project). A suite whose `gyr.toml` has `[project] requires` that the part lacks (`requires = ["fpu32"]` under `--target rp2040`) prints `skip` with the reason and counts neither as passed nor failed. |
 | `gyr clean [DIR] [--prune]` | Empties the build cache of the project at or above `DIR` (default: the current directory), its `.gyr/cache`, or the directory `$GYR_CACHE` names, and prints what it removed. `--prune` removes only the entries the limits below do not keep. Only the cache's own files go: `.gyr/bench` and `.gyr/stacks` stay. |
@@ -178,6 +178,25 @@ for multi-file modules are included in their module totals. See the
 | `gyr lsp` | Starts the built-in [language server](lsp.md) over standard input and output. |
 
 `gyr build`, `gyr check` and `gyr run` without a path use the project in the working directory (`.` when it holds `gyr.toml` and `src/main.gyr`); `gyr test` without a path looks under `.`. `--host native`, or a bare `--host` (last, or followed by an option or by an argument with `.` or `/`, such as `gyr test --host .`), names the machine gyr runs on.
+
+#### What `gyr check` covers
+
+Use the same `--target` or `--host` as the build. A standalone host program
+with `fn main` defaults to the native host. The language server uses the same
+checks on open buffers.
+
+| Where a restriction applies | Examples |
+|---|---|
+| Runtime code, including functions checked without a main program | Storing functions or futures in aggregates, returning a function, using a range as a value, comparing arrays with `==`, borrowing `()`, negative constant indices and generic calls with no concrete argument type. |
+| Compile-time evaluation | Static initializers must be computable. A helper used only at compile time can keep a table of functions or compare arrays. |
+| Code reachable from an entry point on a known target | Specializing generic calls, checking memory spaces and target capabilities, expanding function arguments, checking event waiters and constructing async state machines. |
+
+When an entry point and target are available, `check` runs the build passes
+through async lowering and discards the resulting IR. This can take longer
+for programs with many async tasks. A standalone module can still be checked
+without an entry point. Its target-dependent uses will be checked in the
+calling program. Machine code generation, linking and final image size checks
+still require a build.
 
 #### Test selection and hardware inspection
 

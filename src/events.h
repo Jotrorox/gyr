@@ -16,7 +16,7 @@
 #define EV_MAX_TASKS 64        /* task contexts: a task per spawn site */
 #define EV_MAX_WAITS 512       /* registrations in the whole program */
 #define EV_MAX_DEPTH 32        /* calls and futures followed into */
-#define EV_MAX_WORK 4000000    /* instructions visited, each round */
+#define EV_MAX_WORK 16000000   /* instructions visited, each round */
 #define EV_MAX_MEM 1024        /* places a reference is stored into */
 #define EV_MAX_ROUNDS 4        /* walks of every task while a stored reference changes */
 

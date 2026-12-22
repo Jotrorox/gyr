@@ -161,3 +161,10 @@ pub async fn connect_host(name: &[u8], port: u16) -> Result<TcpStream, Errno> {
     }
     Err(last)
 }
+
+// Release the descriptor from an idle stream for transfer to another owner.
+pub fn into_fd(s: TcpStream) -> Fd {
+    let TcpStream { fd } = s
+    wake.disarm(&fd)
+    fd
+}

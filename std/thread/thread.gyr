@@ -94,6 +94,8 @@ static SLOTS: shared Slots = Slots.new()
 // is full; the oldest T, waiting while there is none; one if there is.
 #[intrinsic] pub fn qput<T>(v: T)
 #[intrinsic] pub fn qget<T>() -> T
+// Try to enqueue a flat copy. False means full and leaves the queue alone.
+#[intrinsic] pub fn qoffer<T>(v: T) -> bool
 #[intrinsic] pub fn qpoll<T>(out: &mut T) -> bool
 
 // Starts a thread of f's program; Err when no slot is free or the OS
@@ -250,6 +252,16 @@ pub fn put_begin(q: &QHead) -> u32 {
         park(&q.get_seq, s)
         lock(&q.lock)
         q.putters = q.putters - 1
+    }
+    let at = q.head + q.n
+    if at >= QUEUE { at - QUEUE } else { at }
+}
+
+pub fn offer_begin(q: &QHead) -> u32 {
+    lock(&q.lock)
+    if q.n == QUEUE {
+        unlock(&q.lock)
+        return QUEUE
     }
     let at = q.head + q.n
     if at >= QUEUE { at - QUEUE } else { at }

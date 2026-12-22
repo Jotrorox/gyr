@@ -96,7 +96,7 @@ for h in linux-x86_64 linux-aarch64; do
 	done
 done
 
-cases="spawn supervisor blocking async stacks proj contend transfer affinity take_or_init"
+cases="pool spawn supervisor blocking async stacks proj contend transfer affinity take_or_init"
 for h in macos-aarch64 linux-aarch64 linux-x86_64 windows-x86_64; do
 	if [ "$h" = "$native" ]; then
 		:
@@ -138,5 +138,13 @@ for h in macos-aarch64 linux-aarch64 linux-x86_64 windows-x86_64; do
 		fi
 	done
 done
+# Separate TCP executors, authentication, Lua VMs and a SQLite writer.
+if [ -n "$native" ]; then
+    "$gyr" build --locked --host "$native" "$root/examples/service_workers" -o "$tmp/service" &&
+        bounded 30 "$tmp/service" >"$tmp/results" &&
+        grep -qx '95 stored, 1 rejected' "$tmp/results" ||
+        { echo "FAIL service_workers"; exit 1; }
+    ran=$((ran + 1))
+fi
 echo "threads: $ran runs, $fail differ"
 [ "$fail" -eq 0 ]

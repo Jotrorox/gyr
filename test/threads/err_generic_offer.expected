@@ -1,0 +1,6 @@
+--- stderr
+err_generic_offer.gyr:7:5: error: qoffer cannot transfer Buffer<u8>: an affine value (a resource of one program)
+   7 |     thread.qoffer(value)
+     |     ^~~~~~~~~~~~~~~~~~~~
+1 error generated.
+--- exit 1

@@ -14,6 +14,9 @@ err_flat.gyr:20:13: error: qpoll's T crosses threads, and what crosses must be f
 err_flat.gyr:26:5: error: qput's T crosses threads, and what crosses must be flat, with no reference at any depth: Job.name is a reference (a string) (docs/stdlib.md)
   26 |     thread.qput(Job { name: "x" })
      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-3 errors generated.
+err_flat.gyr:28:13: error: qoffer's T crosses threads, and what crosses must be flat, with no reference at any depth: Job.name is a reference (a string) (docs/stdlib.md)
+  28 |     let _ = thread.qoffer(Job { name: "x" })
+     |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+4 errors generated.
 1 warning generated.
 --- exit 1

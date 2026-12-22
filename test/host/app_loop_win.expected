@@ -37,7 +37,7 @@ bb3:
   %29: &mut ram u32 = field %21, getters
   %30: &mut ram u32 = field %21, getters
   %31: u32 = load.ram %30
-  check_add %31, 1 : u32 @272:21
+  check_add %31, 1 : u32 @284:21
   %32: u32 = add %31, 1
   store.ram %29, %32
   %33: &mut ram Atomic<u32> = field %21, lock
@@ -54,7 +54,7 @@ bb3:
   %36: &mut ram u32 = field %21, getters
   %37: &mut ram u32 = field %21, getters
   %38: u32 = load.ram %37
-  check_sub %38, 1 : u32 @276:21
+  check_sub %38, 1 : u32 @288:21
   %39: u32 = sub %38, 1
   store.ram %36, %39
   br bb2
@@ -72,7 +72,7 @@ bb4:
   %50: &mut ram u32 = field %49, head
   %52: &mut ram u32 = field %49, head
   %53: u32 = load.ram %52
-  check_add %53, 1 : u32 @293:17
+  check_add %53, 1 : u32 @305:17
   %54: u32 = add %53, 1
   %55: bool = eq %54, 256
   cbr %55, bb5, bb6
@@ -82,7 +82,7 @@ bb5:
 bb6:
   %56: &mut ram u32 = field %49, head
   %57: u32 = load.ram %56
-  check_add %57, 1 : u32 @293:50
+  check_add %57, 1 : u32 @305:50
   %51: u32 = add %57, 1
   br bb7
 bb7:
@@ -90,7 +90,7 @@ bb7:
   %59: &mut ram u32 = field %49, n
   %60: &mut ram u32 = field %49, n
   %61: u32 = load.ram %60
-  check_sub %61, 1 : u32 @294:11
+  check_sub %61, 1 : u32 @306:11
   %62: u32 = sub %61, 1
   store.ram %59, %62
   %63: &mut ram Atomic<u32> = field %49, get_seq

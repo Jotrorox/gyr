@@ -10,6 +10,7 @@
 // AArch64 hosts, plain and with --check-roots.
 use fmt.sink
 use os.stdio
+use other
 use thread
 
 const JOBS: u32 = 40000
@@ -34,6 +35,10 @@ struct Done {
 }
 
 fn main() -> u8 {
+    other.enqueue()
+    assert(thread.qoffer(Job { k: 11 }))
+    assert(thread.qget<Job>().k == 11)
+    assert(other.take() == 7)
     var out = stdio.stdout()
     var ids: [thread.Thread; ..8] = []
     for _ in 0..WORKERS {

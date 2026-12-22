@@ -1,0 +1,14 @@
+// gyr: ir --host linux-aarch64
+use std.mem
+use std.thread
+
+fn offer<T>(value: T) -> bool {
+    // error@+1: qoffer cannot transfer Buffer<u8>: an affine value (a resource of one program)
+    thread.qoffer(value)
+}
+
+#[thread] fn worker() {
+    let _ = offer(mem.empty<u8>())
+}
+
+fn main() { thread.join(thread.spawn(worker).unwrap()) }

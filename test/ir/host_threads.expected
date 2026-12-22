@@ -27,7 +27,7 @@ bb1:
   %2: usize = copy %9
   %11: &mut ram Slots = global @thread.SLOTS
   %12: &mut ram [Slot; 64] = field %11, s
-  check_lt %2, 64 @103:36
+  check_lt %2, 64 @105:36
   %13: &mut ram Slot = elem %12, %2
   %14: usize = cast %13
   %15: i64 = intrinsic thread_start.worker(%14)
@@ -85,7 +85,7 @@ bb1:
 bb2:
   %7: &mut ram Slots = global @thread.SLOTS
   %8: &mut ram [Slot; 64] = field %7, s
-  check_lt %5, 64 @129:12
+  check_lt %5, 64 @131:12
   %9: &mut ram Slot = elem %8, %5
   %10: &mut ram Atomic<u32> = field %9, state
   %11: u32 = intrinsic atomic_load(%10)
@@ -94,42 +94,42 @@ bb2:
 bb3:
   %13: &mut ram Slots = global @thread.SLOTS
   %14: &mut ram [Slot; 64] = field %13, s
-  check_lt %5, 64 @130:13
+  check_lt %5, 64 @132:13
   %15: &mut ram Slot = elem %14, %5
   %16: &mut ram Atomic<u32> = field %15, state
   intrinsic atomic_store(%16, 1)
   %17: &mut ram Slots = global @thread.SLOTS
   %18: &mut ram [Slot; 64] = field %17, s
-  check_lt %5, 64 @131:13
+  check_lt %5, 64 @133:13
   %19: &mut ram Slot = elem %18, %5
   %20: &mut ram u32 = field %19, flags
   store.ram %20, %1
   %21: &mut ram Slots = global @thread.SLOTS
   %22: &mut ram [Slot; 64] = field %21, s
-  check_lt %5, 64 @132:13
+  check_lt %5, 64 @134:13
   %23: &mut ram Slot = elem %22, %5
   %24: &mut ram u32 = field %23, notify
   store.ram %24, %2
   %25: &mut ram Slots = global @thread.SLOTS
   %26: &mut ram [Slot; 64] = field %25, s
-  check_lt %5, 64 @133:13
+  check_lt %5, 64 @135:13
   %27: &mut ram Slot = elem %26, %5
   %28: &mut ram u32 = field %27, reason
   store.ram %28, 0
   %29: &mut ram Slots = global @thread.SLOTS
   %30: &mut ram [Slot; 64] = field %29, s
-  check_lt %5, 64 @134:13
+  check_lt %5, 64 @136:13
   %31: &mut ram Slot = elem %30, %5
   %32: &mut ram u64 = field %31, result
   store.ram %32, 0
   %33: &mut ram Slots = global @thread.SLOTS
   %34: &mut ram [Slot; 64] = field %33, s
-  check_lt %5, 64 @135:13
+  check_lt %5, 64 @137:13
   %35: &mut ram Slot = elem %34, %5
   %36: &mut ram u32 = field %35, gen
   %37: &mut ram Slots = global @thread.SLOTS
   %38: &mut ram [Slot; 64] = field %37, s
-  check_lt %5, 64 @135:30
+  check_lt %5, 64 @137:30
   %39: &mut ram Slot = elem %38, %5
   %40: &mut ram u32 = field %39, gen
   %41: u32 = load.ram %40
@@ -143,7 +143,7 @@ bb3:
   store.ram %45, %5
   ret
 bb4:
-  check_add %5, 1 : usize @139:9
+  check_add %5, 1 : usize @141:9
   %46: usize = add %5, 1
   %5: usize = copy %46
   br bb1
@@ -165,14 +165,14 @@ bb0:
 bb1:
   %4: &mut ram Slots = global @thread.SLOTS
   %5: &mut ram [Slot; 64] = field %4, s
-  check_lt %1, 64 @147:9
+  check_lt %1, 64 @149:9
   %6: &mut ram Slot = elem %5, %1
   %7: &mut ram Atomic<u32> = field %6, state
   intrinsic atomic_store(%7, 0)
   set_tag %0, 1
   %8: &mut ram Full = payload %0, Err.0
   %9: &mut ram i32 = field %8, errno
-  check_sub 0, %2 : i64 @148:35
+  check_sub 0, %2 : i64 @150:35
   %10: i64 = sub 0, %2
   %11: i32 = cast %10
   store.ram %9, %11
@@ -186,7 +186,7 @@ bb2:
   %15: &mut ram u32 = field %12, gen
   %16: &mut ram Slots = global @thread.SLOTS
   %17: &mut ram [Slot; 64] = field %16, s
-  check_lt %1, 64 @150:38
+  check_lt %1, 64 @152:38
   %18: &mut ram Slot = elem %17, %1
   %19: &mut ram u32 = field %18, gen
   %20: u32 = load.ram %19
@@ -213,7 +213,7 @@ bb2:
   %8: &mut ram u32 = field %0, putters
   %9: &mut ram u32 = field %0, putters
   %10: u32 = load.ram %9
-  check_add %10, 1 : u32 @248:21
+  check_add %10, 1 : u32 @250:21
   %11: u32 = add %10, 1
   store.ram %8, %11
   %12: &mut ram Atomic<u32> = field %0, lock
@@ -225,7 +225,7 @@ bb2:
   %15: &mut ram u32 = field %0, putters
   %16: &mut ram u32 = field %0, putters
   %17: u32 = load.ram %16
-  check_sub %17, 1 : u32 @252:21
+  check_sub %17, 1 : u32 @254:21
   %18: u32 = sub %17, 1
   store.ram %15, %18
   br bb1
@@ -234,13 +234,13 @@ bb3:
   %21: u32 = load.ram %20
   %22: &mut ram u32 = field %0, n
   %23: u32 = load.ram %22
-  check_add %21, %23 : u32 @254:14
+  check_add %21, %23 : u32 @256:14
   %24: u32 = add %21, %23
   %19: u32 = copy %24
   %26: bool = ge %19, 256
   cbr %26, bb4, bb5
 bb4:
-  check_sub %19, 256 : u32 @255:22
+  check_sub %19, 256 : u32 @257:22
   %27: u32 = sub %19, 256
   %25: u32 = copy %27
   br bb6
@@ -257,7 +257,7 @@ bb0:
   %1: &mut ram u32 = field %0, n
   %2: &mut ram u32 = field %0, n
   %3: u32 = load.ram %2
-  check_add %3, 1 : u32 @259:11
+  check_add %3, 1 : u32 @271:11
   %4: u32 = add %3, 1
   store.ram %1, %4
   %5: &mut ram Atomic<u32> = field %0, put_seq
@@ -295,7 +295,7 @@ bb2:
   %8: &mut ram u32 = field %0, getters
   %9: &mut ram u32 = field %0, getters
   %10: u32 = load.ram %9
-  check_add %10, 1 : u32 @272:21
+  check_add %10, 1 : u32 @284:21
   %11: u32 = add %10, 1
   store.ram %8, %11
   %12: &mut ram Atomic<u32> = field %0, lock
@@ -307,7 +307,7 @@ bb2:
   %15: &mut ram u32 = field %0, getters
   %16: &mut ram u32 = field %0, getters
   %17: u32 = load.ram %16
-  check_sub %17, 1 : u32 @276:21
+  check_sub %17, 1 : u32 @288:21
   %18: u32 = sub %17, 1
   store.ram %15, %18
   br bb1
@@ -323,7 +323,7 @@ bb0:
   %1: &mut ram u32 = field %0, head
   %3: &mut ram u32 = field %0, head
   %4: u32 = load.ram %3
-  check_add %4, 1 : u32 @293:17
+  check_add %4, 1 : u32 @305:17
   %5: u32 = add %4, 1
   %6: bool = eq %5, 256
   cbr %6, bb1, bb2
@@ -333,7 +333,7 @@ bb1:
 bb2:
   %7: &mut ram u32 = field %0, head
   %8: u32 = load.ram %7
-  check_add %8, 1 : u32 @293:50
+  check_add %8, 1 : u32 @305:50
   %9: u32 = add %8, 1
   %2: u32 = copy %9
   br bb3
@@ -342,7 +342,7 @@ bb3:
   %10: &mut ram u32 = field %0, n
   %11: &mut ram u32 = field %0, n
   %12: u32 = load.ram %11
-  check_sub %12, 1 : u32 @294:11
+  check_sub %12, 1 : u32 @306:11
   %13: u32 = sub %12, 1
   store.ram %10, %13
   %14: &mut ram Atomic<u32> = field %0, get_seq
@@ -478,7 +478,7 @@ bb0:
 bb1:
   %9: &mut ram Slots = global @thread.SLOTS
   %10: &mut ram [Slot; 64] = field %9, s
-  check_lt %2, 64 @164:20
+  check_lt %2, 64 @166:20
   %11: &mut ram Slot = elem %10, %2
   %12: &mut ram u32 = field %11, gen
   %13: u32 = load.ram %12
@@ -493,7 +493,7 @@ bb2:
 bb3:
   %17: &mut ram Slots = global @thread.SLOTS
   %18: &mut ram [Slot; 64] = field %17, s
-  check_lt %2, 64 @164:47
+  check_lt %2, 64 @166:47
   %19: &mut ram Slot = elem %18, %2
   %20: &mut ram Atomic<u32> = field %19, state
   %21: u32 = intrinsic atomic_load(%20)
@@ -508,12 +508,12 @@ bb5:
 bb6:
   %23: &mut ram Slots = global @thread.SLOTS
   %24: &mut ram [Slot; 64] = field %23, s
-  check_lt %2, 64 @167:12
+  check_lt %2, 64 @169:12
   %25: &mut ram Slot = elem %24, %2
   call @thread.ended(%25)
   %27: &mut ram Slots = global @thread.SLOTS
   %28: &mut ram [Slot; 64] = field %27, s
-  check_lt %2, 64 @168:13
+  check_lt %2, 64 @170:13
   %29: &mut ram Slot = elem %28, %2
   %30: &mut ram Atomic<u32> = field %29, state
   %31: u32 = intrinsic atomic_load(%30)
@@ -524,7 +524,7 @@ bb6:
   %34: &mut ram u8 = field %1, reason
   %35: &mut ram Slots = global @thread.SLOTS
   %36: &mut ram [Slot; 64] = field %35, s
-  check_lt %2, 64 @170:18
+  check_lt %2, 64 @172:18
   %37: &mut ram Slot = elem %36, %2
   %38: &mut ram u32 = field %37, reason
   %39: u32 = load.ram %38
@@ -532,13 +532,13 @@ bb6:
   store.ram %34, %40
   %41: &mut ram Slots = global @thread.SLOTS
   %42: &mut ram [Slot; 64] = field %41, s
-  check_lt %2, 64 @171:24
+  check_lt %2, 64 @173:24
   %43: &mut ram Slot = elem %42, %2
   %44: usize = cast %43
   intrinsic thread_reap(%44)
   %45: &mut ram Slots = global @thread.SLOTS
   %46: &mut ram [Slot; 64] = field %45, s
-  check_lt %2, 64 @172:5
+  check_lt %2, 64 @174:5
   %47: &mut ram Slot = elem %46, %2
   %48: &mut ram Atomic<u32> = field %47, state
   intrinsic atomic_store(%48, 0)
@@ -560,7 +560,7 @@ bb1:
   %1: &ram u8 = copy %5
   ret
 bb2:
-  trap unwrap @178:13
+  trap unwrap @180:13
 }
 
 fn thread.ended(%0 s: &ram Slot) {
@@ -655,7 +655,7 @@ bb2:
   %8: &mut ram u32 = field %0, getters
   %9: &mut ram u32 = field %0, getters
   %10: u32 = load.ram %9
-  check_add %10, 1 : u32 @272:21
+  check_add %10, 1 : u32 @284:21
   %11: u32 = add %10, 1
   store.ram %8, %11
   %12: &mut ram Atomic<u32> = field %0, lock
@@ -667,7 +667,7 @@ bb2:
   %15: &mut ram u32 = field %0, getters
   %16: &mut ram u32 = field %0, getters
   %17: u32 = load.ram %16
-  check_sub %17, 1 : u32 @276:21
+  check_sub %17, 1 : u32 @288:21
   %18: u32 = sub %17, 1
   store.ram %15, %18
   br bb1
@@ -683,7 +683,7 @@ bb0:
   %1: &mut ram u32 = field %0, head
   %3: &mut ram u32 = field %0, head
   %4: u32 = load.ram %3
-  check_add %4, 1 : u32 @293:17
+  check_add %4, 1 : u32 @305:17
   %5: u32 = add %4, 1
   %6: bool = eq %5, 256
   cbr %6, bb1, bb2
@@ -693,7 +693,7 @@ bb1:
 bb2:
   %7: &mut ram u32 = field %0, head
   %8: u32 = load.ram %7
-  check_add %8, 1 : u32 @293:50
+  check_add %8, 1 : u32 @305:50
   %9: u32 = add %8, 1
   %2: u32 = copy %9
   br bb3
@@ -702,7 +702,7 @@ bb3:
   %10: &mut ram u32 = field %0, n
   %11: &mut ram u32 = field %0, n
   %12: u32 = load.ram %11
-  check_sub %12, 1 : u32 @294:11
+  check_sub %12, 1 : u32 @306:11
   %13: u32 = sub %12, 1
   store.ram %10, %13
   %14: &mut ram Atomic<u32> = field %0, get_seq
@@ -741,7 +741,7 @@ bb2:
   %8: &mut ram u32 = field %0, putters
   %9: &mut ram u32 = field %0, putters
   %10: u32 = load.ram %9
-  check_add %10, 1 : u32 @248:21
+  check_add %10, 1 : u32 @250:21
   %11: u32 = add %10, 1
   store.ram %8, %11
   %12: &mut ram Atomic<u32> = field %0, lock
@@ -753,7 +753,7 @@ bb2:
   %15: &mut ram u32 = field %0, putters
   %16: &mut ram u32 = field %0, putters
   %17: u32 = load.ram %16
-  check_sub %17, 1 : u32 @252:21
+  check_sub %17, 1 : u32 @254:21
   %18: u32 = sub %17, 1
   store.ram %15, %18
   br bb1
@@ -762,13 +762,13 @@ bb3:
   %21: u32 = load.ram %20
   %22: &mut ram u32 = field %0, n
   %23: u32 = load.ram %22
-  check_add %21, %23 : u32 @254:14
+  check_add %21, %23 : u32 @256:14
   %24: u32 = add %21, %23
   %19: u32 = copy %24
   %26: bool = ge %19, 256
   cbr %26, bb4, bb5
 bb4:
-  check_sub %19, 256 : u32 @255:22
+  check_sub %19, 256 : u32 @257:22
   %27: u32 = sub %19, 256
   %25: u32 = copy %27
   br bb6
@@ -785,7 +785,7 @@ bb0:
   %1: &mut ram u32 = field %0, n
   %2: &mut ram u32 = field %0, n
   %3: u32 = load.ram %2
-  check_add %3, 1 : u32 @259:11
+  check_add %3, 1 : u32 @271:11
   %4: u32 = add %3, 1
   store.ram %1, %4
   %5: &mut ram Atomic<u32> = field %0, put_seq

@@ -24,5 +24,7 @@ fn main() -> u8 {
     thread.join(thread.spawn(worker).unwrap())
     // error@+1: qput's T crosses threads, and what crosses must be flat, with no reference at any depth: Job.name is a reference (a string) (docs/stdlib.md)
     thread.qput(Job { name: "x" })
+    // error@+1: qoffer's T crosses threads, and what crosses must be flat, with no reference at any depth: Job.name is a reference (a string) (docs/stdlib.md)
+    let _ = thread.qoffer(Job { name: "x" })
     0
 }

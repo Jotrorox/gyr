@@ -1,0 +1,16 @@
+[project]
+name = "service_workers"
+
+[target]
+host = "native"
+
+[threads]
+max = 8
+queue = 128
+
+[memory]
+stacks = { clients = "512 KB", sessions = "512 KB" }
+
+[deps]
+lua = { path = "../../lib/lua" }
+sqlite = { path = "../../lib/sqlite" }

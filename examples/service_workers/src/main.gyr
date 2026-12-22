@@ -1,0 +1,147 @@
+// A bounded, one-way event service. Local clients send signed event numbers.
+// Two socket executors fan out to dedicated authentication, script and SQL
+// pools. Job ids correlate out-of-order results through all three stages.
+use crypto.hkdf
+use fmt
+use hal.timer
+use lua
+use os.socket
+use os.socket.handoff
+use os.socket.tcp
+use sqlite
+use thread
+use thread.pool
+
+const COUNT: usize = 96
+const KEY: &[u8] = "loopback test fixture"
+struct Ticket { id: u64 }
+struct Frame { id: u64, bytes: [u8; 33] }
+struct Script { number: u8 }
+struct Write { value: i64 }
+static var LIVE: usize = 0
+
+#[pool(dynamic, stack = sessions)]
+async fn read_frame(var s: tcp.TcpStream, id: u64) {
+    var b: [u8; 33] = [0; 33]
+    var n: usize = 0
+    while n < b.len() {
+        let got = (await s.read(&mut b[n..b.len()])).unwrap()
+        assert(got > 0)
+        n += got
+    }
+    tcp.close(s)
+    assert(thread.qoffer(Frame { id: id, bytes: b }))
+    LIVE -= 1
+}
+
+#[thread] async fn connections() {
+    loop {
+        var next = if LIVE == 0 { Some(handoff.receive<Ticket>()) } else { handoff.poll<Ticket>() }
+        match next {
+            None => { await timer.after(1.ms()) }
+            Some(None) => break,
+            Some(Some(client)) => {
+                let handoff.Client { stream, tag } = client
+                LIVE += 1
+                let _ = spawn read_frame(stream, tag.id).unwrap()
+            }
+        }
+    }
+    while LIVE > 0 { await timer.after(1.ms()) }
+}
+
+#[thread] fn authenticate() {
+    while let Some(job) = pool.receive<Frame, u8>() {
+        let data = &job.value.bytes
+        let expected = hkdf.hmac_sha256(KEY, &data[0..1])
+        var diff: u8 = 0
+        for i in 0..32 { diff |= data[i + 1] ^ expected[i] }
+        pool.reply(&job, if diff == 0 { data[0] } else { 0 })
+    }
+}
+
+#[thread] fn script() {
+    var vm = lua.create()
+    var output: [u8; >..] = []
+    lua.init(&mut vm, &lua.DEFAULT_LIMITS).unwrap()
+    lua.exec(&mut vm, "function event(n) return n * 2 end", &mut output).unwrap()
+    while let Some(job) = pool.receive<Script, i64>() {
+        let args = [lua.Scalar.Integer(job.value.number as i64)]
+        lua.call(&mut vm, "event", &args, &mut output).unwrap()
+        if let lua.Scalar.Integer(result) = lua.read_result(&vm, 0).unwrap() {
+            pool.reply(&job, result)
+        } else { pool.reply(&job, -1) }
+    }
+    lua.close(&mut vm, &mut output).unwrap()
+}
+
+#[thread] fn database() {
+    var db = sqlite.memory().unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE events(id INTEGER PRIMARY KEY, value INTEGER)").unwrap()
+    while let Some(job) = pool.receive<Write, bool>() {
+        let ok = sqlite.execute(&mut db, "INSERT INTO events VALUES(?, ?)", &[sqlite.Value.Integer(job.id as i64), sqlite.Value.Integer(job.value.value)]).is_ok()
+        pool.reply(&job, ok)
+    }
+    var q = sqlite.prepare(&mut db, "SELECT sum(value) FROM events").unwrap()
+    assert(sqlite.step(&mut q).unwrap())
+    assert(sqlite.integer(&q, 0).unwrap() == (COUNT * (COUNT - 1)) as i64)
+    sqlite.finalize(q).unwrap()
+    sqlite.close(db).unwrap()
+}
+
+fn auth_thread() -> Result<thread.Thread, thread.Full> { thread.spawn(authenticate) }
+fn script_thread() -> Result<thread.Thread, thread.Full> { thread.spawn(script) }
+fn db_thread() -> Result<thread.Thread, thread.Full> { thread.spawn(database) }
+
+#[pool(dynamic, stack = clients)]
+async fn send(port: u16, number: u8) {
+    var s = (await tcp.connect(socket.localhost(port))).unwrap()
+    let data: [u8; 1] = [number]
+    var mac = hkdf.hmac_sha256(KEY, &data)
+    if number == COUNT as u8 { mac[0] ^= 1 }
+    (await s.write(&data)).unwrap()
+    (await s.write(&mac)).unwrap()
+    tcp.close(s)
+}
+
+async fn main() {
+    var auth = pool.start<Frame, u8>(2, COUNT as u32, auth_thread).unwrap()
+    var scripts = pool.start<Script, i64>(2, COUNT as u32, script_thread).unwrap()
+    var db = pool.start<Write, bool>(1, COUNT as u32, db_thread).unwrap()
+    let a = thread.spawn_async(connections).unwrap()
+    let b = thread.spawn_async(connections).unwrap()
+    var listener = socket.listen(socket.localhost(0)).unwrap()
+    let port = socket.local_addr(&listener).unwrap().port
+    for i in 0..COUNT {
+        let _ = spawn send(port, (i + 1) as u8).unwrap()
+        let stream = (await socket.accept(&mut listener)).unwrap()
+        assert(handoff.offer(stream, Ticket { id: i as u64 }))
+    }
+    socket.close(listener)
+    handoff.stop<Ticket>()
+    handoff.stop<Ticket>()
+    var written: usize = 0
+    var rejected: usize = 0
+    while written + rejected < COUNT {
+        var f = Frame { id: 0, bytes: [0; 33] }
+        while thread.qpoll(&mut f) { assert(pool.submit(&mut auth, f.id, f)) }
+        while let Some(r) = pool.poll(&mut auth) {
+            if r.value == 0 { rejected += 1 } else { assert(pool.submit(&mut scripts, r.id, Script { number: r.value })) }
+        }
+        while let Some(r) = pool.poll(&mut scripts) {
+            assert(pool.submit(&mut db, r.id, Write { value: r.value }))
+        }
+        while let Some(r) = pool.poll(&mut db) {
+            assert(r.value)
+            written += 1
+        }
+        await timer.after(1.ms())
+    }
+    thread.join(a)
+    thread.join(b)
+    pool.shutdown(auth)
+    pool.shutdown(scripts)
+    pool.shutdown(db)
+    assert(rejected == 1)
+    fmt.println("{} stored, {} rejected", written, rejected)
+}

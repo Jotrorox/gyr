@@ -5547,37 +5547,44 @@ static uint32_t thread_rt_call(struct lower *L, const char *name, uint32_t q, in
 	return c.dst;
 }
 
-/* Display names can truncate or collide across modules. Give each
- * interned owner type a distinct queue, shared across worker programs. */
-struct owner_queue {
+/* The linker merges shared statics by name. Keep the readable spelling
+ * when unique, but disambiguate equal (or truncated) display names from
+ * distinct modules and generic specializations. */
+struct queue_name {
 	struct type *ty;
+	char name[96];
 	uint32_t id;
-	struct owner_queue *next;
+	struct queue_name *next;
 };
 
-static uint32_t owner_queue_id(struct program *p, struct type *t)
+static const char *thread_queue_name(struct program *p, struct type *t)
 {
-	for (struct owner_queue *q = p->owner_queues; q; q = q->next)
+	char display[96];
+	type_str(t, display, sizeof display);
+	int collision = 0;
+	for (struct queue_name *q = p->queue_names; q; q = q->next) {
 		if (q->ty == t)
-			return q->id;
-	struct owner_queue *q = arena_alloc(&p->a, sizeof *q);
+			return q->name;
+		if (!strcmp(q->name, display))
+			collision = 1;
+	}
+	struct queue_name *q = arena_alloc(&p->a, sizeof *q);
 	q->ty = t;
-	q->next = p->owner_queues;
+	q->next = p->queue_names;
 	q->id = q->next ? q->next->id + 1 : 0;
-	p->owner_queues = q;
-	return q->id;
+	if (threads_owner(t) || collision)
+		snprintf(q->name, sizeof q->name, "typed.%u", q->id);
+	else
+		strcpy(q->name, display);
+	p->queue_names = q;
+	return q->name;
 }
 
-/* The queue of t (§6): its head, a QHead, or its buffer, [T; QUEUE]; shared
- * statics without a declaration, which ir_link merges by name. */
+/* The queue of t (§6): its head, a QHead, or its buffer, [T; QUEUE]. */
 static struct ir_static *thread_queue(struct lower *L, struct type *t, int buf, span sp)
 {
-	char tn[96], name[160];
-	if (threads_owner(t))
-		snprintf(tn, sizeof tn, "owned.%u", owner_queue_id(L->p, t));
-	else
-		type_str(t, tn, sizeof tn);
-	snprintf(name, sizeof name, buf ? "thread.q.%s.buf" : "thread.q.%s", tn);
+	char name[160];
+	snprintf(name, sizeof name, buf ? "thread.q.%s.buf" : "thread.q.%s", thread_queue_name(L->p, t));
 	for (uint32_t i = 0; i < L->ir->nstatics; i++)
 		if (!L->ir->statics[i]->decl && !strcmp(L->ir->statics[i]->name, name))
 			return L->ir->statics[i];
@@ -5646,7 +5653,8 @@ static struct val thread_intrinsic(struct lower *L, struct node *x, struct decl 
 		return vnone();
 	}
 	int put = !strcmp(m, "qput"), get = !strcmp(m, "qget"), poll = !strcmp(m, "qpoll");
-	if (!put && !get && !poll) {
+	int offer = !strcmp(m, "qoffer");
+	if (!put && !get && !poll && !offer) {
 		error_at(sp, "'%s' is declared #[intrinsic] in std.thread, and the lowering has no "
 			 "built-in of that name", m);
 		stop(L);
@@ -5656,7 +5664,7 @@ static struct val thread_intrinsic(struct lower *L, struct node *x, struct decl 
 		t = t->a;
 	t = norm(t);
 	/* Generic wrappers may only reveal the payload at specialization. */
-	if (poll || !threads_owner(t)) {
+	if (poll || offer || !threads_owner(t)) {
 		char path[192];
 		type_str(t, path, sizeof path);
 		const char *why = cores_not_flat(t, path, sizeof path);
@@ -5686,21 +5694,27 @@ static struct val thread_intrinsic(struct lower *L, struct node *x, struct decl 
 		thread_rt_call(L, "get_end", h, 0, sp);
 		return dest_val(&dd);
 	}
-	/* qpoll(&mut out): poll_begin gives QUEUE when there is none, the lock
-	 * not held */
-	struct val out = rv(L, slot[0], nty(L, slot[0]));
+	/* Neither nonblocking operation holds the lock on failure. Evaluate
+	 * the argument before taking it, including any nested queue calls. */
+	struct val arg = rv(L, slot[0], nty(L, slot[0]));
 	struct decl *qd = thread_decl(L, "QUEUE");
 	int64_t qn = qd && qd->val && qd->val->kind == CV_INT ? qd->val->u.i : 0;
 	uint32_t r = new_reg(L, t_bool, NULL);
-	uint32_t i = thread_rt_call(L, "poll_begin", h, 1, sp);
+	uint32_t i = thread_rt_call(L, offer ? "offer_begin" : "poll_begin", h, 1, sp);
 	uint32_t some = new_block(L), none = new_block(L), join = new_block(L);
 	cbr(L, vreg(op2(L, IR_EQ, t_bool, vreg(i, u32), vimm(qn, u32), sp), t_bool), none, some, sp);
 	set_cur(L, some);
 	uint32_t b = global(L, thread_queue(L, t, 1, sp), sp);
 	uint32_t at = elem_addr(L, b, vreg(op1(L, IR_CAST, t_usize, vreg(i, u32), sp), t_usize), sp);
-	struct dest od = {D_MEM, out.reg, t};
-	deliver(L, ir_is_scalar(t) ? vreg(load(L, at, sp), t) : vmem(at, t), &od, sp);
-	thread_rt_call(L, "get_end", h, 0, sp);
+	if (offer) {
+		struct dest ed = {D_MEM, at, t};
+		deliver(L, arg, &ed, sp);
+		thread_rt_call(L, "put_end", h, 0, sp);
+	} else {
+		struct dest od = {D_MEM, arg.reg, t};
+		deliver(L, ir_is_scalar(t) ? vreg(load(L, at, sp), t) : vmem(at, t), &od, sp);
+		thread_rt_call(L, "get_end", h, 0, sp);
+	}
 	copy_to(L, r, vimm(1, t_bool), sp);
 	br(L, join, sp);
 	set_cur(L, none);

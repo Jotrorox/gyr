@@ -1,0 +1,92 @@
+// Fixed worker pools with one dispatcher per (job, result) pair. A request
+// consumes a credit until its reply is collected. Even if the dispatcher
+// stops polling, every outstanding reply fits into the completion queue.
+use thread
+
+// A second dispatcher for the same queues could consume the first one's
+// results or stop its workers. Keep the claim until all queues drain.
+struct Lease<J, R> { active: bool }
+
+fn lease<J, R>(active: bool) -> bool {
+    let old = thread.take_or_init(Lease<J, R> { active: false })
+    thread.qput(Lease<J, R> { active: active })
+    old.active
+}
+
+pub affine struct Pool<J, R> {
+    ids: [thread.Thread; ..thread.MAX],
+    limit: u32,
+    pending: u32,
+}
+
+pub struct Job<J, R> {
+    pub id: u64,
+    pub value: J,
+}
+
+pub struct Reply<J, R> {
+    pub id: u64,
+    pub value: R,
+}
+
+// The launch function starts one worker with thread.spawn. A worker
+// calls receive until None and replies exactly once for each job.
+pub fn start<J, R>(count: usize, limit: u32, launch: fn() -> Result<thread.Thread, thread.Full>) -> Result<Pool<J, R>, thread.Full> {
+    if count == 0 || count > thread.MAX || limit == 0 || limit > thread.QUEUE {
+        return Err(thread.Full { errno: 22 })
+    }
+    if lease<J, R>(true) { return Err(thread.Full { errno: 16 }) }
+    var p = Pool<J, R> { ids: [], limit: limit, pending: 0 }
+    for _ in 0..count {
+        match launch() {
+            Ok(t) => p.ids.push(t),
+            Err(e) => {
+                shutdown(p)
+                return Err(e)
+            }
+        }
+    }
+    Ok(p)
+}
+
+pub fn pending<J, R>(p: &Pool<J, R>) -> u32 { p.pending }
+
+// Never waits for a worker or a credit. The dispatcher can throttle
+// acceptance or reject a request immediately when this returns false.
+pub fn submit<J, R>(p: &mut Pool<J, R>, id: u64, value: J) -> bool {
+    if p.pending == p.limit { return false }
+    let item: Option<Job<J, R>> = Some(Job<J, R> { id: id, value: value })
+    if !thread.qoffer(item) { return false }
+    p.pending += 1
+    true
+}
+
+pub fn receive<J, R>() -> Option<Job<J, R>> { thread.qget<Option<Job<J, R>>>() }
+
+pub fn reply<J, R>(job: &Job<J, R>, value: R) {
+    let item: Option<Reply<J, R>> = Some(Reply<J, R> { id: job.id, value: value })
+    thread.qput(item)
+}
+
+pub fn poll<J, R>(p: &mut Pool<J, R>) -> Option<Reply<J, R>> {
+    var item: Option<Reply<J, R>> = None
+    if p.pending > 0 && thread.qpoll(&mut item) { p.pending -= 1 }
+    item
+}
+
+pub fn take<J, R>(p: &mut Pool<J, R>) -> Option<Reply<J, R>> {
+    if p.pending == 0 { return None }
+    let item = thread.qget<Option<Reply<J, R>>>()
+    p.pending -= 1
+    item
+}
+
+// Drain accepted jobs, discard uncollected replies, and join all workers.
+// Call take first when results are needed during shutdown.
+pub fn shutdown<J, R>(p: Pool<J, R>) {
+    let Pool { ids, limit: _, pending } = p
+    for _ in 0..ids.len() { thread.qput<Option<Job<J, R>>>(None) }
+    for t in ids { thread.join(t) }
+    for _ in 0..pending { let _ = thread.qget<Option<Reply<J, R>>>() }
+    let _ = lease<J, R>(false)
+}

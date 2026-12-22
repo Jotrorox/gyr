@@ -1470,7 +1470,7 @@ static void check_thread_progs(struct cg *g)
 {
 	struct program *p = g->p;
 	static const char *const starts[] = {"spawn", "spawn_contained", "spawn_async", "start"};
-	static const char *const queues[] = {"qput", "qget", "qpoll"};
+	static const char *const queues[] = {"qput", "qget", "qpoll", "qoffer"};
 	/* a thread fn is named as thread.spawn's argument and nowhere else (§1);
 	 * a queue copies a flat value or moves a host mapping (§6) */
 	for (uint32_t i = 0; i < g->n; i++) {
@@ -1487,7 +1487,7 @@ static void check_thread_progs(struct cg *g)
 					 nm, nm, nm);
 				g->errors++;
 			}
-			if (s->kind != S_CALL || !thread_call(s->call, queues, 3) || (F->mod && F->mod->std))
+			if (s->kind != S_CALL || !thread_call(s->call, queues, 4) || (F->mod && F->mod->std))
 				continue;
 			const char *q = s->d->name;
 			int poll = !strcmp(q, "qpoll");
@@ -1496,7 +1496,7 @@ static void check_thread_progs(struct cg *g)
 			/* qpoll takes &mut T. Remove just this outer borrow. */
 			if (poll && t && t->kind == TY_REF)
 				t = t->a;
-			else if (!poll && threads_owner(t))
+			else if (!poll && strcmp(q, "qoffer") && threads_owner(t))
 				continue;
 			char path[192];
 			type_str(t, path, sizeof path);

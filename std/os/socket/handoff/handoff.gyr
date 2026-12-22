@@ -1,0 +1,39 @@
+// Move an accepted, idle TCP stream to one of several executors. The
+// private queue is per tag type. The sender gives up its descriptor even
+// on overload, when the stream is closed immediately.
+use hal.host
+use os.socket.tcp
+use os.sys
+use thread
+
+struct Message<T> { fd: i32, tag: T }
+pub affine struct Client<T> { pub stream: tcp.TcpStream, pub tag: T }
+
+pub fn offer<T>(s: tcp.TcpStream, tag: T) -> bool {
+    let fd = tcp.into_fd(s)
+    let msg: Option<Message<T>> = Some(Message<T> { fd: host.fd_into_raw(fd), tag: tag })
+    if thread.qoffer(msg) { return true }
+    let _ = sys.close(host.fd_from_raw(msg.unwrap().fd))
+    false
+}
+
+// Send one stop marker per worker, after the last offer.
+pub fn stop<T>() { thread.qput<Option<Message<T>>>(None) }
+
+fn decode<T>(msg: Option<Message<T>>) -> Option<Client<T>> {
+    match msg {
+        Some(m) => Some(Client<T> { stream: tcp.of_fd(host.fd_from_raw(m.fd)), tag: m.tag }),
+        None => None,
+    }
+}
+
+// A worker with no other tasks can wait for work. None ends the worker.
+pub fn receive<T>() -> Option<Client<T>> { decode(thread.qget<Option<Message<T>>>()) }
+
+// With live sessions, never block the executor. The outer None means
+// idle, Some(None) requests shutdown after draining active sessions.
+pub fn poll<T>() -> Option<Option<Client<T>>> {
+    var msg: Option<Message<T>> = None
+    if !thread.qpoll(&mut msg) { return None }
+    Some(decode(msg))
+}

@@ -1,0 +1,6 @@
+// gyr: check
+// Different module, same printed type name as main.Job.
+use thread
+struct Job { k: u32 }
+pub fn enqueue() { assert(thread.qoffer(Job { k: 7 })) }
+pub fn take() -> u32 { thread.qget<Job>().k }

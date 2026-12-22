@@ -1,0 +1,61 @@
+// gyr: check --host macos-aarch64
+use thread
+use thread.pool
+
+struct Task { x: u32 }
+
+#[thread] fn worker() {
+    while let Some(job) = pool.receive<Task, u32>() {
+        pool.reply(&job, job.value.x * 2)
+    }
+}
+
+fn launch() -> Result<thread.Thread, thread.Full> { thread.spawn(worker) }
+
+static var FIRST: bool = true
+fn partial() -> Result<thread.Thread, thread.Full> {
+    if FIRST {
+        FIRST = false
+        return launch()
+    }
+    Err(thread.Full { errno: 11 })
+}
+
+fn main() {
+    match pool.start<Task, u32>(2, 1, partial) {
+        Ok(p) => {
+            pool.shutdown(p)
+            assert(false)
+        }
+        Err(e) => assert(e.errno == 11),
+    }
+    for repeat in 0..2 {
+        var p = pool.start<Task, u32>(3, 4, launch).unwrap()
+        match pool.start<Task, u32>(1, 1, launch) {
+            Ok(other) => {
+                pool.shutdown(other)
+                assert(false)
+            }
+            Err(e) => assert(e.errno == 16),
+        }
+        assert(pool.take(&mut p).is_none())
+        for i in 0..4 { assert(pool.submit(&mut p, i as u64, Task { x: i as u32 })) }
+        assert(!pool.submit(&mut p, 4, Task { x: 4 }))
+        if repeat == 1 {
+            var count: u32 = 0
+            while pool.pending(&p) > 0 {
+                if let Some(done) = pool.poll(&mut p) {
+                    assert(done.value == done.id as u32 * 2)
+                    count += 1
+                }
+            }
+            assert(count == 4)
+        }
+        pool.shutdown(p)
+    }
+    for _ in 0..2 {
+        for i in 0..thread.QUEUE { assert(thread.qoffer(i as u32)) }
+        assert(!thread.qoffer(0 as u32))
+        for i in 0..thread.QUEUE { assert(thread.qget<u32>() == i as u32) }
+    }
+}

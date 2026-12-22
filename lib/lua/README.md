@@ -365,7 +365,8 @@ security sandbox.
 ./test/run.sh lua
 ```
 
-The runner executes Gyr regression tests and builds the CLI in a temporary
+The runner executes Gyr regression tests, builds and runs an async program
+that embeds a VM (`test/lua/async`), and builds the CLI in a temporary
 directory for the Lua scripts. The scripts come from the
 [official Lua 5.5.1 test suite](https://www.lua.org/tests/lua-5.5.1-tests.tar.gz)
 (SHA-256 `da07b543872dc0bb2ff12aabd0c248578d78df3eb6b67efdc537a46d455c7f31`).

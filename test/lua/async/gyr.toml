@@ -1,0 +1,10 @@
+# lib/lua inside an async program: the two-waiters check must be able to
+# follow the interpreter's recursion (test/lua/run.sh builds and runs it).
+[project]
+name = "lua_async"
+
+[target]
+host = "native"
+
+[deps]
+lua = { path = "../../../lib/lua" }

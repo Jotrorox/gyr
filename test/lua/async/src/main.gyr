@@ -1,0 +1,54 @@
+use hal.timer
+use lua
+use os.stdio
+
+async fn ticker(n: u32) {
+    for _i in 0..n { await timer.after(1.ms()) }
+    stdio.out("ticked\n")
+}
+
+// One event for the script: a table with a field to read and one to set.
+fn send(vm: &mut lua.VM, handler: lua.HostValue, n: i64, out: &mut [u8; >..]) -> i64 {
+    let mark = lua.value_mark(vm)
+    let event = lua.new_table(vm).unwrap()
+    lua.set_field(vm, event, "n", lua.HostValue.Integer(n)).unwrap()
+    var total: i64 = 0
+    var step = lua.call_value(vm, handler, &[event], out).unwrap()
+    loop {
+        match step {
+            lua.Step.Done(count) => { assert(count == 1); break }
+            lua.Step.Host(req) => {
+                assert(req.id == 7)
+                let t = lua.arg_value(vm, 0).unwrap()
+                if let lua.HostValue.Integer(i) = lua.get_field(vm, t, "n").unwrap() { total += i }
+                step = lua.resume_values(vm, &[lua.HostValue.Bool(true)], out).unwrap()
+            }
+        }
+    }
+    var next = lua.table_next(vm, event, lua.HostValue.Nil).unwrap()
+    while let Some((key, _value)) = next {
+        total += 1000
+        next = lua.table_next(vm, event, key).unwrap()
+    }
+    lua.release_values(vm, mark).unwrap()
+    total
+}
+
+async fn main() {
+    var vm = lua.create()
+    var out: [u8; >..] = []
+    lua.init(&mut vm, &lua.DEFAULT_LIMITS).unwrap()
+    lua.register(&mut vm, "log", 7).unwrap()
+    lua.set_step_limit(&mut vm, 1000)
+    lua.exec(&mut vm, "function on_event(e) e.seen = log(e); return e.n end", &mut out).unwrap()
+    let handler = lua.global_value(&mut vm, "on_event").unwrap()
+    var total: i64 = 0
+    for i in 0..100 {
+        total += send(&mut vm, handler, i as i64, &mut out)
+        if i % 25 == 0 { await timer.after(1.ms()) }
+    }
+    // 0 + 1 + ... + 99, and two fields in each event afterwards.
+    assert(total == 4950 + 200000)
+    await ticker(3)
+    lua.close(&mut vm, &mut out).unwrap()
+}

@@ -1,7 +1,9 @@
 // gyr: check --host macos-aarch64
 // Both ends of a loopback connection name each other (docs/os.md §5):
 // peer_addr of the accepted end is the connecting end's own address, and
-// the other way round, and TCP_NODELAY is set and cleared on each.
+// the other way round, and TCP_NODELAY is set and cleared on each. A
+// connect can be given a time limit, which closes it when it runs out.
+use exec.full.with_timeout
 use os.socket
 use os.socket.tcp
 use std.fmt
@@ -18,6 +20,14 @@ async fn main() {
     let seen = tcp.peer_addr(&b).unwrap()
     fmt.println("the server's peer is the client: {}", seen.port == a.local_port())
     fmt.println("the client's peer is the server: {}", net.peer_addr(&a).unwrap().port == port)
+    match await with_timeout(5.s(), tcp.connect(socket.localhost(port))) {
+        Ok(Ok(c)) => {
+            fmt.println("connected in time")
+            c.close()
+        }
+        Ok(Err(e)) => fmt.println("connect failed: {}", e.code),
+        Err(_) => fmt.println("connect timed out"),
+    }
     a.close()
     tcp.close(b)
     socket.close(l)

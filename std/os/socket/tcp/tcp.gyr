@@ -25,44 +25,46 @@ pub affine struct TcpStream {
 // A connection of a descriptor the program owns (accept's).
 pub fn of_fd(fd: Fd) -> TcpStream { TcpStream { fd: fd } }
 
-// A connection to addr, waiting until it is made or refused.
+// A connection to addr, waiting until it is made or refused. The stream
+// owns the descriptor from the start, so that a connect given up on (a
+// with_timeout, another arm of a select) closes it.
 pub async fn connect(addr: socket.SocketAddr) -> Result<TcpStream, Errno> {
     var sa: [u8; 28] = [0; 28]
     let len = socket.encode(addr, &mut sa)
-    let fd = sys.tcp_socket(len == 28)?
+    let s = TcpStream { fd: sys.tcp_socket(len == 28)? }
     if host.wake_ring() {
         if event.executor() {
-            return match await wake.connect(&fd, &sa[0..len]) {
-                Ok(_) => Ok(TcpStream { fd: fd }),
+            return match await wake.connect(&s.fd, &sa[0..len]) {
+                Ok(_) => Ok(s),
                 Err(e) => {
-                    let _ = sys.close(fd)
+                    close(s)
                     Err(e)
                 }
             }
         }
     }
-    match sys.connect(&fd, &sa[0..len]) {
+    match sys.connect(&s.fd, &sa[0..len]) {
         Err(e) => {
             if e.code != sys.EINPROGRESS && e.code != sys.EINTR {
-                let _ = sys.close(fd)
+                close(s)
                 return Err(e)
             }
         }
-        Ok(_) => return Ok(TcpStream { fd: fd }),
+        Ok(_) => return Ok(s),
     }
-    match await wake.ready(&fd, wake.Interest.Write) {
+    match await wake.ready(&s.fd, wake.Interest.Write) {
         Ok(_) => {}
         Err(e) => {
-            let _ = sys.close(fd)
+            close(s)
             return Err(e)
         }
     }
     // writable: made, or refused (SO_ERROR says which)
-    let err = sys.socket_error(&fd)
+    let err = sys.socket_error(&s.fd)
     if err == 0 {
-        Ok(TcpStream { fd: fd })
+        Ok(s)
     } else {
-        let _ = sys.close(fd)
+        close(s)
         Err(Errno { code: err })
     }
 }

@@ -106,31 +106,33 @@ pub async fn connect(addr: u32, port: u16) -> Result<TcpStream, Error> {
     await connect_addr(SocketAddr { ip: IpAddr.V4(ip_bytes(addr)), port: port })
 }
 
+// The stream owns the descriptor from the start, so that a connect given up
+// on (a with_timeout, another arm of a select) closes it.
 pub async fn connect_addr(addr: SocketAddr) -> Result<TcpStream, Error> {
     var sa: [u8; 28] = [0; 28]
     let len = socket.encode(addr, &mut sa)
-    let fd = match sys.tcp_socket(len == 28) {
-        Ok(f) => f,
+    let s = match sys.tcp_socket(len == 28) {
+        Ok(f) => TcpStream { fd: f },
         Err(e) => return Err(error_of(e.code)),
     }
-    match sys.connect(&fd, &sa[0..len]) {
+    match sys.connect(&s.fd, &sa[0..len]) {
         Err(e) => {
             if e.code != sys.EINPROGRESS && e.code != sys.EINTR {
-                let _ = sys.close(fd)
+                close(s)
                 return Err(error_of(e.code))
             }
         }
-        Ok(_) => return Ok(TcpStream { fd: fd }),
+        Ok(_) => return Ok(s),
     }
-    if (await wake.ready(&fd, wake.Interest.Write)).is_err() {
-        let _ = sys.close(fd)
+    if (await wake.ready(&s.fd, wake.Interest.Write)).is_err() {
+        close(s)
         return Err(Error.NoSlots)
     }
-    let err = sys.socket_error(&fd)
+    let err = sys.socket_error(&s.fd)
     if err == 0 {
-        Ok(TcpStream { fd: fd })
+        Ok(s)
     } else {
-        let _ = sys.close(fd)
+        close(s)
         Err(error_of(err))
     }
 }

@@ -118,3 +118,7 @@ echo "raft: UDP replication, leader crash, failover, 60 KiB catch-up, voter chan
 bounded 180 "$gyr" build --release --locked "$root/test/raft/quic" -o "$tmp/quic" || exit 1
 (cd "$root/lib/quic/tests/fixtures" && bounded 120 "$tmp/quic") || fail "QUIC replication failed"
 echo "raft: QUIC missing-prefix retry, resumed snapshot after restart and batched catch-up passed"
+
+bounded 180 "$gyr" build --release --locked "$root/examples/raft_sqlite" -o "$tmp/raft-sqlite" || exit 1
+bounded 60 "$tmp/raft-sqlite" || fail "application journal recovery failed"
+echo "raft: SQLite suffix persistence, compaction, atomic rollback and restart passed"

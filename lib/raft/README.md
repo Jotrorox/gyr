@@ -200,7 +200,12 @@ fresh node, the snapshot data (empty for base zero) and the remaining log
 ordered by index. The function checks identity, bounds, contiguous indexes,
 terms, entry kinds and configuration transitions before installing a
 follower. It copies the retained log into memory, so compact regularly.
-See [transaction recovery and conflict tests](tests/journal.gyr).
+The [single-node SQLite example](../../examples/raft_sqlite/src/main.gyr)
+stores the changed suffix and a counter in one transaction. Each flush
+applies every committed entry, so the commit index doubles as the applied
+cursor. The example reopens after compaction and again after a rejected
+update to check that the counter and journal roll back together.
+See also the [transaction recovery and conflict tests](tests/journal.gyr).
 
 ## Transport and limits
 

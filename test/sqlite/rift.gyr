@@ -75,13 +75,160 @@ fn replay(db: &mut sqlite.Database) {
     }
 }
 
+// Table names followed by their primary key columns, from stock SQLite.
+const PRIMARY_KEYS: [&[u8]; 39] = [
+    "bus_addresses peer", "bus_node_sessions node", "bus_settings key",
+    "bus_stream_acks stream name sequence", "bus_stream_consumers stream name", "bus_stream_records stream sequence",
+    "bus_streams stream", "cluster_applied id", "cluster_checksums idx",
+    "cluster_claims key", "cluster_features id", "cluster_leases owner name",
+    "cluster_meta key", "cluster_peers name", "cluster_proposals peer incarnation serial",
+    "config_audit id", "config_deployments id", "config_peers peer",
+    "entries namespace key", "extension_entries namespace key", "group_states name",
+    "instances name", "login_generations name", "moved_servers name",
+    "node_schedules name", "perm_change revision", "perm_meta key",
+    "perm_node id", "perm_registered node", "perm_subject id",
+    "perm_track name", "players uuid", "raft_log idx",
+    "raft_meta key", "rift_schema component", "sequences group_name",
+    "server_states name", "template_files folder path", "template_folders folder",
+]
+
+// Rift enumerates the application tables in name order, checks all
+// primary keys and walks each table in key order for replication.
+fn inspect_table(db: &mut sqlite.Database, name: &[u8], expected: &[u8]) {
+    var keys: [u8; >..] = []
+    var sql: [u8; >..] = []
+    sql.extend("SELECT * FROM \"")
+    sql.extend(name)
+    sql.extend("\" ORDER BY ")
+    var pk = sqlite.query(db, "SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk", &[Value.Text(name)]).unwrap()
+    var count: usize = 0
+    keys.extend(name)
+    while sqlite.step(&mut pk).unwrap() {
+        let column = sqlite.text(&pk, 0).unwrap()
+        keys.extend(" ")
+        keys.extend(column)
+        if count > 0 { sql.extend(",") }
+        sql.extend("\"")
+        sql.extend(column)
+        sql.extend("\"")
+        count += 1
+    }
+    assert(count > 0)
+    sqlite.finalize(pk).unwrap()
+    assert(str.eq(&keys, expected))
+
+    // Compare the copy path's column descriptions with SELECT *.
+    var rows = sqlite.query(db, &sql).unwrap()
+    var columns = sqlite.query(db, "SELECT name, type FROM pragma_table_info(?1)", &[Value.Text(name)]).unwrap()
+    var n: usize = 0
+    while sqlite.step(&mut columns).unwrap() {
+        var label: [u8; >..] = []
+        sqlite.column_name(&rows, n, &mut label).unwrap()
+        assert(str.eq(&label, sqlite.text(&columns, 0).unwrap()))
+        assert(sqlite.text(&columns, 1).unwrap().len() > 0)
+        n += 1
+    }
+    assert(n == sqlite.column_count(&rows))
+    sqlite.finalize(columns).unwrap()
+    var seen: i64 = 0
+    while sqlite.step(&mut rows).unwrap() {
+        seen += 1
+        if str.eq(name, "bus_stream_records") { assert(sqlite.integer(&rows, 1).unwrap() == seen) }
+    }
+    assert(seen == if str.eq(name, "bus_stream_records") { 3 } else { 1 })
+    sqlite.finalize(rows).unwrap()
+
+    var refs = sqlite.query(db, "SELECT DISTINCT \"table\" FROM pragma_foreign_key_list(?1)", &[Value.Text(name)]).unwrap()
+    if str.eq(name, "perm_node") {
+        assert(sqlite.step(&mut refs).unwrap())
+        assert(str.eq(sqlite.text(&refs, 0).unwrap(), "perm_subject"))
+    }
+    assert(!sqlite.step(&mut refs).unwrap())
+    sqlite.finalize(refs).unwrap()
+}
+
+fn catalog(db: &mut sqlite.Database) {
+    sqlite.exec(db, "SAVEPOINT catalog; INSERT INTO bus_stream_records VALUES('events',3,1,'chat',NULL,x'00',1),('events',2,1,'chat',NULL,x'00',1)").unwrap()
+    var tables = sqlite.query(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name").unwrap()
+    for expected in &PRIMARY_KEYS {
+        assert(sqlite.step(&mut tables).unwrap())
+        var name: [u8; >..] = []
+        name.extend(sqlite.text(&tables, 0).unwrap())
+        inspect_table(db, &name, expected)
+    }
+    assert(!sqlite.step(&mut tables).unwrap())
+    sqlite.finalize(tables).unwrap()
+    var versions = sqlite.query(db, "SELECT component, version FROM rift_schema").unwrap()
+    assert(sqlite.step(&mut versions).unwrap())
+    assert(str.eq(sqlite.text(&versions, 0).unwrap(), "instances") && sqlite.integer(&versions, 1).unwrap() == 2)
+    assert(!sqlite.step(&mut versions).unwrap())
+    sqlite.finalize(versions).unwrap()
+    sqlite.exec(db, "ROLLBACK TO catalog; RELEASE catalog").unwrap()
+}
+
+fn migrate_instances() {
+    var old = sqlite.open("instances.db").unwrap()
+    sqlite.exec(&mut old, "CREATE TABLE instances (name TEXT PRIMARY KEY NOT NULL, port INTEGER UNIQUE NOT NULL CHECK(port BETWEEN 1 AND 65535), phase TEXT NOT NULL CHECK(phase IN ('creating','ready','removing','deleting')), explicitly_stopped INTEGER NOT NULL DEFAULT 0 CHECK(explicitly_stopped IN (0,1)), definition TEXT NOT NULL) STRICT; CREATE TABLE sequences (group_name TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) STRICT; INSERT INTO sequences VALUES ('games','4'); INSERT INTO instances VALUES ('lobby',25566,'ready',1,'{}'),('hub',25567,'creating',0,'new'); PRAGMA user_version=1").unwrap()
+    sqlite.close(old).unwrap()
+    var db = sqlite.open("instances.db").unwrap()
+    let legacy = number(&mut db, "PRAGMA user_version")
+    assert(legacy == 1)
+    sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS rift_schema(component TEXT PRIMARY KEY NOT NULL,version INTEGER NOT NULL) STRICT").unwrap()
+    sqlite.execute(&mut db, "INSERT OR IGNORE INTO rift_schema(component,version) VALUES(?1,?2)", &[Value.Text("instances"), Value.Integer(legacy)]).unwrap()
+    sqlite.exec(&mut db, "BEGIN IMMEDIATE; ALTER TABLE instances RENAME TO instances_v1; CREATE TABLE instances (name TEXT PRIMARY KEY NOT NULL, node TEXT NOT NULL DEFAULT '', port INTEGER NOT NULL CHECK(port BETWEEN 1 AND 65535), phase TEXT NOT NULL CHECK(phase IN ('creating','ready','removing','deleting')), explicitly_stopped INTEGER NOT NULL DEFAULT 0 CHECK(explicitly_stopped IN (0,1)), definition TEXT NOT NULL, UNIQUE(node,port)) STRICT; INSERT INTO instances (name,node,port,phase,explicitly_stopped,definition) SELECT name,'',port,phase,explicitly_stopped,definition FROM instances_v1; DROP TABLE instances_v1; PRAGMA user_version=2").unwrap()
+    sqlite.execute(&mut db, "INSERT INTO rift_schema(component,version) VALUES(?1,?2) ON CONFLICT(component) DO UPDATE SET version=excluded.version", &[Value.Text("instances"), Value.Integer(2)]).unwrap()
+    sqlite.commit(&mut db).unwrap()
+    sqlite.close(db).unwrap()
+    var check = sqlite.open("instances.db").unwrap()
+    assert(number(&mut check, "PRAGMA user_version") == 2)
+    assert(number(&mut check, "SELECT version FROM rift_schema WHERE component='instances'") == 2)
+    assert(number(&mut check, "SELECT count(*) FROM instances WHERE name='lobby' AND node='' AND port=25566 AND phase='ready' AND explicitly_stopped=1 AND definition='{}'") == 1)
+    assert(number(&mut check, "SELECT count(*) FROM instances WHERE name='hub' AND node='' AND port=25567 AND phase='creating' AND explicitly_stopped=0 AND definition='new'") == 1)
+    assert(number(&mut check, "SELECT count(*) FROM sequences WHERE group_name='games' AND value='4'") == 1)
+    sqlite.exec(&mut check, "INSERT INTO instances VALUES('games','n2',25566,'ready',0,'{}')").unwrap()
+    assert(sqlite.exec(&mut check, "INSERT INTO instances VALUES('other','n2',25566,'ready',0,'{}')").is_err())
+    sqlite.close(check).unwrap()
+}
+
+fn extension_store() {
+    var db = sqlite.open("extensions.db").unwrap()
+    sqlite.exec(&mut db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN; CREATE TABLE entries(namespace TEXT NOT NULL,key TEXT NOT NULL,value BLOB NOT NULL,PRIMARY KEY(namespace,key)) STRICT, WITHOUT ROWID; PRAGMA application_id=1380533844; PRAGMA user_version=1; INSERT INTO entries VALUES('lobby','key',X'00FF'); COMMIT").unwrap()
+    sqlite.close(db).unwrap()
+    var reader = sqlite.open("extensions.db").unwrap()
+    sqlite.exec(&mut reader, "PRAGMA locking_mode=EXCLUSIVE").unwrap()
+    var mode = sqlite.query(&mut reader, "PRAGMA locking_mode").unwrap()
+    assert(sqlite.step(&mut mode).unwrap())
+    assert(str.eq(sqlite.text(&mode, 0).unwrap(), "exclusive"))
+    sqlite.finalize(mode).unwrap()
+    assert(number(&mut reader, "PRAGMA application_id") == 0x52494654)
+    assert(number(&mut reader, "PRAGMA user_version") == 1)
+    sqlite.exec(&mut reader, "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN EXCLUSIVE; COMMIT").unwrap()
+    var quick = sqlite.query(&mut reader, "PRAGMA quick_check").unwrap()
+    assert(sqlite.step(&mut quick).unwrap())
+    assert(str.eq(sqlite.text(&quick, 0).unwrap(), "ok"))
+    sqlite.finalize(quick).unwrap()
+    // The exclusive store retains its writer lock across commits.
+    var other = sqlite.open("extensions.db").unwrap()
+    assert(sqlite.exec(&mut other, "BEGIN EXCLUSIVE").is_err())
+    sqlite.exec(&mut reader, "PRAGMA query_only=ON").unwrap()
+    assert(number(&mut reader, "PRAGMA query_only") == 1)
+    assert(sqlite.exec(&mut reader, "DELETE FROM entries").is_err())
+    assert(number(&mut reader, "SELECT count(*) FROM entries WHERE value=X'00FF'") == 1)
+    sqlite.close(reader).unwrap()
+    sqlite.exec(&mut other, "BEGIN EXCLUSIVE; COMMIT").unwrap()
+    sqlite.close(other).unwrap()
+}
+
 fn main() {
+    migrate_instances()
+    extension_store()
     var schema: [u8; >..] = []
     let _ = file.read_to("rift.sql", &mut schema).unwrap()
     var db = sqlite.open("rift.db").unwrap()
     sqlite.exec(&mut db, "PRAGMA foreign_keys=ON; BEGIN EXCLUSIVE").unwrap()
     sqlite.exec(&mut db, &schema).unwrap()
     replay(&mut db)
+    catalog(&mut db)
     sqlite.commit(&mut db).unwrap()
 
     // A reader must survive a busy promotion from RESERVED to EXCLUSIVE.

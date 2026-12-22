@@ -1,0 +1,9 @@
+[project]
+name = "raft_sqlite"
+
+[target]
+host = "native"
+
+[deps]
+raft = { path = "../../lib/raft" }
+sqlite = { path = "../../lib/sqlite" }

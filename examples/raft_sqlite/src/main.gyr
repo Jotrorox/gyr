@@ -1,0 +1,163 @@
+// A single-node application transaction. The database belongs to this
+// node alone. The counter and its cursor advance in the same
+// transaction as the committed log. Only the changed suffix is written.
+use os.path
+use os.temp
+use raft
+use sqlite
+use sqlite.{Value, Error}
+use str
+
+fn number(db: &mut sqlite.Database, sql: &[u8]) -> Result<i64, Error> {
+    var value: i64 = 0
+    var found = false
+    sqlite.each(db, sql, &[], fn(s: &sqlite.Statement) -> Result<(), Error> {
+        if found { return Err(Error.State) }
+        value = sqlite.integer(s, 0)?
+        found = true
+        Ok(())
+    })?
+    if !found { return Err(Error.State) }
+    Ok(value)
+}
+
+fn stage(db: &mut sqlite.Database, n: &raft.Node, applied: u64) -> Result<(), Error> {
+    let h = raft.hard_state(n)
+    if h.last > 0x7FFFFFFFFFFFFFFE || h.id != 1 || h.members != 1 { return Err(Error.InvalidInput) }
+    // This single-node application applies every committed entry at
+    // flush, so the durable commit index doubles as the applied cursor.
+    if applied > h.commit || number(db, "SELECT coalesce(max(committed),0) FROM meta")? != applied as i64 {
+        return Err(Error.State)
+    }
+    let first = raft.replace_from(n)
+    let image = if let Some(s) = raft.snapshot(n) { s.data } else { "" }
+    sqlite.execute(db, "INSERT OR REPLACE INTO meta VALUES (1,?,?,?,?,?,?,?,?,?,?)",
+        &[Value.Integer(h.members as i64), Value.Integer(h.term as i64), Value.Integer(h.vote as i64),
+            Value.Integer(h.commit as i64), Value.Integer(h.base as i64), Value.Integer(h.base_term as i64),
+            Value.Integer(h.config.voters as i64), Value.Integer(h.config.outgoing as i64), Value.Integer(h.last as i64),
+            Value.Blob(image)])?
+    sqlite.execute(db, "DELETE FROM journal WHERE idx <= ?", &[Value.Integer(h.base as i64)])?
+    sqlite.execute(db, "DELETE FROM journal WHERE idx >= ?", &[Value.Integer(first as i64)])?
+    for i in first..h.last + 1 {
+        let e = raft.entry(n, i).unwrap()
+        sqlite.execute(db, "INSERT INTO journal VALUES (?,?,?,?,?,?)",
+            &[Value.Integer(i as i64), Value.Integer(e.term as i64), Value.Integer(if e.noop { 1 } else { 0 }),
+                Value.Integer(e.config.voters as i64), Value.Integer(e.config.outgoing as i64), Value.Blob(e.data)])?
+    }
+    // A counter command is a compare-and-set pair, derived in a rolled
+    // back proposal transaction. A mismatch aborts the entire write.
+    var cursor = applied
+    while let Some(update) = raft.next_committed(n, cursor) {
+        match update {
+            raft.Update.Command(e) => {
+                if e.data.len() != 2 { return Err(Error.InvalidInput) }
+                sqlite.execute(db, "UPDATE counters SET value=? WHERE id=1 AND value=?",
+                    &[Value.Integer(e.data[1] as i64), Value.Integer(e.data[0] as i64)])?
+                if sqlite.changes(db) != 1 { return Err(Error.State) }
+                cursor = e.index
+            }
+            raft.Update.Noop(i) => { cursor = i }
+            _ => return Err(Error.InvalidInput),
+        }
+    }
+    Ok(())
+}
+
+fn flush(db: &mut sqlite.Database, n: &mut raft.Node, applied: u64) -> Result<(), Error> {
+    sqlite.transaction(db, fn(tx: &mut sqlite.Database) -> Result<(), Error> {
+        stage(tx, n, applied)
+    }, sqlite.Transaction.Immediate)?
+    raft.persisted(n)
+    Ok(())
+}
+
+fn recover(db: &mut sqlite.Database, n: &mut raft.Node) -> Result<(), Error> {
+    var h = raft.hard_state(n)
+    var image: [u8; >..] = []
+    sqlite.each(db, "SELECT * FROM meta", &[], fn(s: &sqlite.Statement) -> Result<(), Error> {
+        h.id = sqlite.integer(s, 0)? as usize
+        h.members = sqlite.integer(s, 1)? as usize
+        h.term = sqlite.integer(s, 2)? as u64
+        h.vote = sqlite.integer(s, 3)? as usize
+        h.commit = sqlite.integer(s, 4)? as u64
+        h.base = sqlite.integer(s, 5)? as u64
+        h.base_term = sqlite.integer(s, 6)? as u64
+        h.config.voters = sqlite.integer(s, 7)? as u32
+        h.config.outgoing = sqlite.integer(s, 8)? as u32
+        h.last = sqlite.integer(s, 9)? as u64
+        image.extend(sqlite.blob(s, 10)?)
+        Ok(())
+    })?
+    var rows: [raft.Entry; >..] = []
+    var data: [u8; >..] = []
+    var ends: [usize; >..] = []
+    sqlite.each(db, "SELECT * FROM journal ORDER BY idx", &[], fn(s: &sqlite.Statement) -> Result<(), Error> {
+        data.extend(sqlite.blob(s, 5)?)
+        ends.push(data.len())
+        rows.push(raft.Entry { index: sqlite.integer(s, 0)? as u64, term: sqlite.integer(s, 1)? as u64,
+            noop: sqlite.integer(s, 2)? == 1, config: raft.Config { voters: sqlite.integer(s, 3)? as u32,
+                outgoing: sqlite.integer(s, 4)? as u32 }, data: "" })
+        Ok(())
+    })?
+    var start: usize = 0
+    for i in 0..rows.len() {
+        rows[i].data = &data[start..ends[i]]
+        start = ends[i]
+    }
+    if raft.restore_entries(n, 1, 1, 19, h, &image, &rows).is_err() { return Err(Error.State) }
+    Ok(())
+}
+
+fn run(name: &[u8]) {
+    var db = sqlite.open(name).unwrap()
+    sqlite.exec(&mut db, "PRAGMA synchronous=FULL").unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE meta (id INTEGER PRIMARY KEY CHECK(id=1), members INTEGER, term INTEGER, vote INTEGER, committed INTEGER, base INTEGER, base_term INTEGER, voters INTEGER, outgoing INTEGER, last_idx INTEGER, image BLOB)").unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE journal (idx INTEGER PRIMARY KEY, term INTEGER, noop INTEGER, voters INTEGER, outgoing INTEGER, command BLOB)").unwrap()
+    sqlite.exec(&mut db, "CREATE TABLE counters (id INTEGER PRIMARY KEY, value INTEGER)").unwrap()
+    sqlite.exec(&mut db, "INSERT INTO counters VALUES(1,0)").unwrap()
+    var n = raft.new()
+    raft.init(&mut n, 1, 1, 7).unwrap()
+    raft.campaign(&mut n).unwrap()
+    sqlite.begin(&mut db).unwrap()
+    let old = number(&mut db, "SELECT value FROM counters").unwrap()
+    sqlite.exec(&mut db, "UPDATE counters SET value=value+1").unwrap()
+    let next = number(&mut db, "SELECT value FROM counters").unwrap()
+    sqlite.rollback(&mut db).unwrap()
+    let idx = raft.propose(&mut n, &[old as u8, next as u8]).unwrap()
+    flush(&mut db, &mut n, 0).unwrap()
+    raft.compact(&mut n, idx, "counter=1").unwrap()
+    _ = raft.propose(&mut n, &[1, 2]).unwrap()
+    flush(&mut db, &mut n, idx).unwrap()
+    assert(number(&mut db, "SELECT count(*) FROM journal").unwrap() == 1)
+    sqlite.close(db).unwrap()
+
+    var reopened = sqlite.open(name).unwrap()
+    var restored = raft.new()
+    recover(&mut reopened, &mut restored).unwrap()
+    assert(raft.committed(&restored) == idx + 1)
+    assert(str.eq(raft.snapshot(&restored).unwrap().data, "counter=1"))
+    assert(number(&mut reopened, "SELECT value FROM counters").unwrap() == 2)
+    raft.campaign(&mut restored).unwrap()
+    _ = raft.propose(&mut restored, &[1, 9]).unwrap()
+    assert(flush(&mut reopened, &mut restored, idx + 1).is_err())
+    assert(raft.dirty(&restored))
+    assert(number(&mut reopened, "SELECT committed FROM meta").unwrap() == (idx + 1) as i64)
+    assert(number(&mut reopened, "SELECT count(*) FROM journal").unwrap() == 1)
+    assert(number(&mut reopened, "SELECT value FROM counters").unwrap() == 2)
+    sqlite.close(reopened).unwrap()
+
+    var after_abort = sqlite.open(name).unwrap()
+    var recovered = raft.new()
+    recover(&mut after_abort, &mut recovered).unwrap()
+    assert(raft.committed(&recovered) == idx + 1 && raft.last_index(&recovered) == idx + 1)
+    assert(number(&mut after_abort, "SELECT value FROM counters").unwrap() == 2)
+    sqlite.close(after_abort).unwrap()
+}
+
+fn main() {
+    var name: [u8; >..] = []
+    temp.with_dir("raft-journal-", fn(root: &[u8]) {
+        path.join(&mut name, root, "node.db")
+        run(&name)
+    }).unwrap()
+}

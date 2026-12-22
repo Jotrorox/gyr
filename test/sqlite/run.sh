@@ -195,6 +195,17 @@ if command -v sqlite3 >/dev/null 2>&1 && sqlite3 :memory: "SELECT 1 IS DISTINCT 
     } | sqlite3 -batch -bail -quote :memory: >reference
     tr -d '\r' <reference >normalized
     diff -u normalized results
+    sqlite3 -batch -bail instances.db "PRAGMA integrity_check; PRAGMA user_version;
+        SELECT name,node,port,phase,explicitly_stopped,definition FROM instances ORDER BY name;
+        SELECT * FROM sequences; SELECT component,version FROM rift_schema;" >observed
+    printf '%s\n' ok 2 'games|n2|25566|ready|0|{}' 'hub||25567|creating|0|new' 'lobby||25566|ready|1|{}' 'games|4' 'instances|2' >expected
+    tr -d '\r' <observed >normalized
+    diff -u expected normalized
+    sqlite3 -batch -bail extensions.db "PRAGMA integrity_check; PRAGMA application_id; PRAGMA user_version;
+        SELECT namespace,key,hex(value) FROM entries;" >observed
+    printf '%s\n' ok 1380533844 1 'lobby|key|00FF' >expected
+    tr -d '\r' <observed >normalized
+    diff -u expected normalized
     for database in rift.db rift-copy.db; do
         sqlite3 -batch -bail "$database" "PRAGMA integrity_check; PRAGMA foreign_key_check;
             SELECT count(*) FROM sqlite_schema WHERE type='table';

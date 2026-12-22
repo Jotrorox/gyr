@@ -755,7 +755,7 @@ fn condition(m: &mut VM, g: &mut Gen, id: usize, wanted: bool, list: &mut i32) {
 // creates it, which are only assigned now.
 fn describe_upvalues(m: &mut VM, pid: usize) {
     let count = m.protos[pid].upcount
-    if count > m.limits.upvalues - m.up_count { fail(m, "upvalue descriptor limit"); return }
+    if count > m.limits.upvalues - m.up_count { fail(m, "upvalue descriptor limit"); m.error_line = 0; return }
     let start = m.up_count
     m.protos[pid].upstart = start
     var i = m.protos[pid].up_first
@@ -791,6 +791,8 @@ struct Scope { free: usize, count: usize, locs: usize, marked: usize }
 fn open_scope(m: &VM, g: &Gen) -> Scope { Scope { free: g.free, count: g.count, locs: m.locs_top, marked: g.marked.len() } }
 
 fn close_scope(m: &mut VM, g: &mut Gen, s: Scope) {
+    // The variables are still in scope while their handlers run.
+    if g.marked.len() > s.marked { let _ = emit(m, g, OP_CLOSE, g.marked[s.marked] as usize, 0, 0) }
     let end = here(m, g)
     for i in s.locs..m.locs_top {
         if m.locs[i].end != 0 { continue }
@@ -798,7 +800,6 @@ fn close_scope(m: &mut VM, g: &mut Gen, s: Scope) {
         let decl = m.locs[i].node as usize
         m.nodes[decl].flag = m.nodes[decl].flag & (255 ^ DECL_ACTIVE)
     }
-    if g.marked.len() > s.marked { let _ = emit(m, g, OP_CLOSE, g.marked[s.marked] as usize, 0, 0) }
     while g.marked.len() > s.marked { let _ = g.marked.pop() }
     g.count = s.count
     g.free = s.free
@@ -1227,10 +1228,14 @@ fn function_code(m: &mut VM, pid: usize) {
         } else { activate_local(m, &mut g, i, n.v, r) }
         i = n.next
     }
+    let body = m.code_top
     statements(m, &mut g, p.body)
     g.line = p.end_line
     close_scope(m, &mut g, s)
     let _ = emit(m, &g, OP_RETURN0, 0, 0, 0)
+    // Setting up parameters is part of the first statement, not a line of
+    // its own to a hook.
+    for i in g.start..body { m.lines[i] = m.lines[body] }
     m.protos[pid].code = g.start
     m.protos[pid].ncode = m.code_top - g.start
     m.protos[pid].k = g.consts

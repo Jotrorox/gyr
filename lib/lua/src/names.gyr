@@ -85,7 +85,7 @@ fn register_name(m: &VM, pid: usize, before: usize, wanted: usize) -> (Value, u8
             let (name, _what) = register_name_of_table(m, pid, at_pc, i.b as usize)
             return (m.consts[p.k + i.c as usize], env_field(m, name))
         }
-        if i.op == OP_GETINDEX {
+        if i.op == OP_GETINDEX || i.op == OP_VARGET {
             // Only a constant key has a name worth telling.
             let key_at = last_set(m, pid, at_pc, i.c as usize)
             if key_at != MISSING && local_name(m, pid, at_pc, i.c as usize).kind == NIL {

@@ -178,6 +178,7 @@ pub struct VM {
     stepmul: usize,
     stepsize: usize,
     native_depth: usize,
+    gc_holds: usize,
     mode_key: Value,
     closing_thread: usize,
     gc_busy: bool,
@@ -497,6 +498,7 @@ pub fn create() -> VM {
         stepmul: 100,
         stepsize: 64,
         native_depth: 0,
+        gc_holds: 0,
         mode_key: NONE,
         closing_thread: 0,
         gc_busy: false,
@@ -656,7 +658,7 @@ fn run_chunk(source: &[u8], script: &[u8], argv: &[u8], access: u8, requested: &
     if cli { flush_cli(&mut m, output) }
     for i in 1..m.objects.len() { if m.objects[i].kind == FILE_HANDLE { release_stream(&mut m, i) } }
     if m.err != 0 {
-        var e = Error { line: m.error_line, message: [] }
+        var e = Error { line: m.error_line.max(1), message: [] }
         let msg = text(&m, m.err)
         for i in 0..msg.len() { if i < 256 { e.message.push(msg[i]) } }
         return Err(e)

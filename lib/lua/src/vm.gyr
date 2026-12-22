@@ -366,6 +366,15 @@ fn finish_call(m: &mut VM, src: usize, n: usize, out: &mut [u8; >..]) {
 // only pushes frames and never recurses on the host stack.
 #[recursive(max_depth = 128)]
 fn invoke_named(m: &mut VM, f: Value, base: usize, name: Value, namewhat: u8, out: &mut [u8; >..]) {
+    // The library function may hold values the collector cannot see.
+    m.gc_holds += 1
+    invoke_rooted(m, f, base, name, namewhat, out)
+    m.gc_holds -= 1
+}
+
+// For callers that keep every value they need on the Lua stack.
+#[recursive(max_depth = 128)]
+fn invoke_rooted(m: &mut VM, f: Value, base: usize, name: Value, namewhat: u8, out: &mut [u8; >..]) {
     if m.err != 0 || !enter(m) { return }
     let stop_frame = m.fp
     m.native_depth += 1
@@ -402,7 +411,7 @@ fn run_handler(m: &mut VM, guard: usize, out: &mut [u8; >..]) {
     push(m, msg)
     let outer = m.handling
     m.handling = true
-    invoke(m, h, top, out)
+    invoke_rooted(m, h, top, NONE, NW_NONE, out)
     m.handling = outer
     let transformed = at(m, top)
     m.top = top

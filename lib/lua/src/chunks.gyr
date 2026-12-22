@@ -73,7 +73,8 @@ fn compile_chunk_text(m: &mut VM, s: &[u8], source: usize, environment: Value) -
     m.chunk_proto = 0
     m.chunk_last_proto = 0
     let pid = add_proto(m, Proto { source: source, isvararg: true, is_main: true, ..empty_proto() })
-    if m.err == 0 { parse(m, s, pid) }
+    // Running out of a chunk budget is no fault of any one line.
+    if m.err != 0 { m.error_line = 0 } else { parse(m, s, pid) }
     if m.err == 0 { compile_chunk(m, pid) }
     release_nodes(m)
     m.parsing = false

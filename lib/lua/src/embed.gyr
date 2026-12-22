@@ -56,7 +56,7 @@ fn import_value(m: &mut VM, v: Scalar) -> Value {
 fn check_vm(m: &mut VM) -> Result<(), Error> {
     if m.err == 0 { return Ok(()) }
     var e = host_error(text(m, m.err))
-    e.line = m.error_line
+    e.line = m.error_line.max(1)
     clear_error(m)
     return Err(e)
 }

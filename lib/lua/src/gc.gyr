@@ -329,7 +329,7 @@ fn sweep(m: &mut VM, g: &mut Marks, minor: bool) {
 // close to its cap.
 #[recursive(max_depth = 128)]
 fn collect_some(m: &mut VM, out: &mut [u8; >..]) {
-    if m.native_depth != 0 || !m.gc_running || m.gc_busy { m.gc_next = m.debt + 64; return }
+    if m.gc_holds != 0 || !m.gc_running || m.gc_busy { m.gc_next = m.debt + 64; return }
     if m.sweep_count != 0 { sweep_step(m, 256) }
     if m.sweep_count == 0 && (m.debt >= m.threshold || near_limit(m)) {
         m.top = live_top(m)
@@ -434,7 +434,7 @@ fn shutdown_finalizers(m: &mut VM, out: &mut [u8; >..]) {
 
 #[recursive(max_depth = 128)]
 fn gc_cycle(m: &mut VM, full: bool, budget: usize, out: &mut [u8; >..]) {
-    if m.native_depth != 0 || m.gc_busy { return }
+    if m.gc_holds != 0 || m.gc_busy { return }
     sweep_step(m, m.sweep_count)
     let minor = m.generational && !full && m.minor_cycles < 7 && !near_limit(m)
     if minor { m.minor_cycles += 1 } else { m.minor_cycles = 0 }

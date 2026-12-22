@@ -55,6 +55,7 @@ fn compile_text(m: &mut VM, s: &[u8], src_id: usize, mode: Value, environment: V
     if mode.kind != NIL && str.count(text(m, mode.bits as usize), 116) == 0 { fail(m, "attempt to load a text chunk in binary mode"); return NONE }
     if s.len() > 0 && s[0] == 27 { fail(m, "attempt to load a binary chunk (unsupported)"); return NONE }
     let v = compile_chunk_text(m, s, src_id, environment)
+    if m.err != 0 && m.error_line == 0 { return NONE }
     if m.err != 0 {
         var msg: [u8; >..] = []
         format_short_src(text(m, src_id), &mut msg)

@@ -96,6 +96,7 @@ fn close_pager(a: usize) {
     release_map(&mut p.data, p.nframes * p.size)
     release_map(&mut p.images, UNDO_KEEP * p.size)
     release_map(&mut p.scratch, SCRATCH_PAGES * p.size)
+    release_map(&mut p.lists, list_total(p.list_size))
     let _ = sys.unmap_anon(a, host.size_of<Pager>())
 }
 

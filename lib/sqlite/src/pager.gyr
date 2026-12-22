@@ -44,7 +44,7 @@ struct Pager {
     logged: usize, mapped: usize,
     head: WalHeader, salt: u64, valid: bool,
     change: u32, file_size: u64, version: u64,
-    sync: u8, scratch: usize, sectors: usize,
+    sync: u8, scratch: usize, lists: usize, list_size: usize,
 }
 
 fn pager_at(p: &mut usize) -> &mut mapped Pager {

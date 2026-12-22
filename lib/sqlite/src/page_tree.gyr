@@ -1,0 +1,428 @@
+// B-trees on cached pages (https://sqlite.org/fileformat2.html, 1.6).
+// Every changed page is kept defragmented: one gap between the cell
+// pointers and the cells, no freeblocks and no fragments.
+use hal.host
+use std.bytes
+use std.str
+use std.str.utf8
+use std.encoding.num
+
+const TREE_DEPTH: usize = 24
+const TABLE_LEAF: u8 = 13
+const TABLE_NODE: u8 = 5
+const INDEX_LEAF: u8 = 10
+const INDEX_NODE: u8 = 2
+
+struct TreeLevel { page: usize, at: usize }
+// A position: the path from the root. On an interior level, at is the
+// child taken, or the entry itself when the path ends there.
+struct TreePath { root: usize, depth: usize, eof: bool, levels: [TreeLevel; TREE_DEPTH] }
+const EMPTY_PATH: TreePath = TreePath { root: 0, depth: 0, eof: true, levels: [TreeLevel { page: 0, at: 0 }; TREE_DEPTH] }
+
+struct TreeCell { child: usize, id: i64, payload: usize, body: usize, local: usize, size: usize, overflow: usize }
+
+// Values to compare with index records, text in the file's encoding.
+struct Probe { n: usize, encoding: u32, cells: [Cell; DISK_FIELDS], desc: [bool; DISK_FIELDS], collations: [u8; DISK_FIELDS] }
+const EMPTY_PROBE: Probe = Probe { n: 0, encoding: 1, cells: [NIL; DISK_FIELDS], desc: [false; DISK_FIELDS], collations: [COLL_BINARY; DISK_FIELDS] }
+
+fn tree_start(page: usize) -> usize { if page == 1 { 100 } else { 0 } }
+fn tree_leaf(typ: u8) -> bool { typ >= 8 }
+fn tree_index(typ: u8) -> bool { typ == INDEX_LEAF || typ == INDEX_NODE }
+fn tree_header(typ: u8) -> usize { if tree_leaf(typ) { 8 } else { 12 } }
+
+fn tree_page(p: &mut Pager, page: usize) -> Result<&mut mapped [u8], Error> {
+    let d = page_data(p, page)?
+    let h = tree_start(page)
+    let typ = d[h]
+    if typ != TABLE_LEAF && typ != TABLE_NODE && typ != INDEX_LEAF && typ != INDEX_NODE { return Err(malformed()) }
+    if h + tree_header(typ) + bytes.get_u16be(d, h + 3) as usize * 2 > p.usable { return Err(malformed()) }
+    Ok(d)
+}
+
+fn tree_count(d: &[u8], page: usize) -> usize { bytes.get_u16be(d, tree_start(page) + 3) as usize }
+
+fn tree_offset(d: &[u8], page: usize, i: usize) -> usize {
+    let h = tree_start(page)
+    bytes.get_u16be(d, h + tree_header(d[h]) + i * 2) as usize
+}
+
+fn tree_child(p: &Pager, d: &[u8], page: usize, i: usize) -> Result<usize, Error> {
+    if i == tree_count(d, page) { return Ok(bytes.get_u32be(d, tree_start(page) + 8) as usize) }
+    let off = tree_offset(d, page, i)
+    if off + 4 > p.usable { return Err(malformed()) }
+    Ok(bytes.get_u32be(d, off) as usize)
+}
+
+fn parse_tree_cell(d: &[u8], off: usize, usable: usize, typ: u8) -> Result<TreeCell, Error> {
+    var c = TreeCell { child: 0, id: 0, payload: 0, body: 0, local: 0, size: 0, overflow: 0 }
+    if off < 8 || off + 4 > usable { return Err(malformed()) }
+    let page = &d[0..usable]
+    var at = off
+    if !tree_leaf(typ) { c.child = bytes.get_u32be(page, at) as usize; at += 4 }
+    if typ != TABLE_NODE { c.payload = disk_read_varint(page, &mut at)? as usize }
+    if !tree_index(typ) { c.id = disk_read_varint(page, &mut at)? as i64 }
+    c.body = at
+    if typ != TABLE_NODE {
+        if c.payload > 0x7FFF_FFFF { return Err(malformed()) }
+        c.local = disk_local(c.payload, usable, tree_index(typ))
+        at += c.local
+        if c.local < c.payload {
+            if at + 4 > usable { return Err(malformed()) }
+            c.overflow = bytes.get_u32be(page, at) as usize
+            at += 4
+        }
+    }
+    if at > usable { return Err(malformed()) }
+    c.size = at - off
+    Ok(c)
+}
+
+fn tree_cell(p: &Pager, d: &[u8], page: usize, i: usize) -> Result<TreeCell, Error> {
+    parse_tree_cell(d, tree_offset(d, page, i), p.usable, d[tree_start(page)])
+}
+
+// ---- payloads ------------------------------------------------------------
+
+// Append at least want bytes of the payload, or all of it if shorter.
+fn tree_payload(p: &mut Pager, page: usize, c: TreeCell, want: usize, out: &mut [u8; >..]) -> Result<(), Error> {
+    if c.payload > POOL_BYTES * 2 + 1024 { return Err(Error.TooLarge) }
+    let start = out.len()
+    out.extend(&page_data(p, page)?[c.body..c.body + c.local])
+    var next = c.overflow
+    while out.len() - start < want.min(c.payload) {
+        let d = page_data(p, next)?
+        let n = (c.payload - (out.len() - start)).min(p.usable - 4)
+        out.extend(&d[4..4 + n])
+        next = bytes.get_u32be(d, 0) as usize
+    }
+    Ok(())
+}
+
+fn free_overflow(p: &mut Pager, c: TreeCell) -> Result<(), Error> {
+    if c.overflow == 0 { return Ok(()) }
+    let step = p.usable - 4
+    var n = (c.payload - c.local + step - 1) / step
+    var page = c.overflow
+    while n > 0 {
+        let next = bytes.get_u32be(page_data(p, page)?, 0) as usize
+        release_page(p, page)?
+        page = next
+        n -= 1
+    }
+    Ok(())
+}
+
+// The cell of a leaf, without the child pointer of an interior page.
+fn build_cell(p: &mut Pager, id: i64, payload: &[u8], index: bool, out: &mut [u8; >..]) -> Result<(), Error> {
+    if payload.len() > 0x7FFF_0000 { return Err(Error.TooLarge) }
+    let local = disk_local(payload.len(), p.usable, index)
+    disk_varint(out, payload.len() as u64)
+    if !index { disk_varint(out, id as u64) }
+    out.extend(&payload[0..local])
+    if local == payload.len() { return Ok(()) }
+    var at = local
+    var page = allocate_page(p)?
+    for k in 0..4 { out.push((page >> (24 - k * 8)) as u8) }
+    loop {
+        let n = (payload.len() - at).min(p.usable - 4)
+        move_bytes(&mut page_blank(p, page)?[4..4 + n], &payload[at..at + n])
+        at += n
+        if at == payload.len() { return Ok(()) }
+        let next = allocate_page(p)?
+        bytes.set_u32be(page_mut(p, page)?, 0, next as u32)
+        page = next
+    }
+}
+
+// ---- comparison ----------------------------------------------------------
+
+fn record_field(s: &[u8], off: usize, t: usize) -> Cell {
+    if t >= 12 {
+        var c = literal(&s[off..off + (t - 12) / 2])
+        if t % 2 == 0 { c.kind = Kind.Blob }
+        return c
+    }
+    if t == 0 { return NIL }
+    if t >= 8 { return int_cell((t - 8) as i64) }
+    let n = serial_size(t)
+    var bits: u64 = if s[off] >= 128 { 0xffffffffffffffff } else { 0 }
+    for k in 0..n { bits = (bits << 8) | s[off + k] as u64 }
+    if t == 7 { return real_cell(num.from_bits(bits)) }
+    int_cell(bits as i64)
+}
+
+fn probe_field(probe: &Probe, k: usize, v: Cell) -> i32 {
+    let c = probe.cells[k]
+    let coll = probe.collations[k]
+    var r: i32 = 0
+    if probe.encoding >= 2 && coll != COLL_BINARY && v.kind == Kind.Text && c.kind == Kind.Text {
+        var a: [u8; >..] = []
+        var b: [u8; >..] = []
+        utf16_to_utf8(data(v), probe.encoding, &mut a)
+        utf16_to_utf8(data(c), probe.encoding, &mut b)
+        r = collate_compare(literal(&a), literal(&b), coll)
+    } else { r = collate_compare(v, c, coll) }
+    if probe.desc[k] { -r } else { r }
+}
+
+fn utf16_to_utf8(s: &[u8], encoding: u32, out: &mut [u8; >..]) {
+    var i: usize = 0
+    while i + 2 <= s.len() {
+        var cp = disk_utf16_unit(s, i, encoding)
+        i += 2
+        if cp >= 0xD800 && cp <= 0xDBFF && i + 2 <= s.len() {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + ((disk_utf16_unit(s, i, encoding) -% 0xDC00) & 1023)
+            i += 2
+        }
+        let _ = utf8.push(out, cp)
+    }
+}
+
+// Order of an index entry relative to the probe's leading fields.
+fn compare_record(s: &[u8], total: usize, probe: &Probe, partial: &mut bool) -> Result<i32, Error> {
+    var at: usize = 0
+    partial = false
+    if s.len() < total && s.len() < 9 { partial = true; return Ok(0) }
+    let h = disk_read_varint(s, &mut at)? as usize
+    if h > total { return Err(malformed()) }
+    if h > s.len() { partial = true; return Ok(0) }
+    var off = h
+    for k in 0..probe.n {
+        if at >= h { return Err(malformed()) }
+        let t = disk_read_varint(&s[0..h], &mut at)? as usize
+        let n = serial_size(t)
+        if off + n > total || t == 10 || t == 11 { return Err(malformed()) }
+        if off + n > s.len() { partial = true; return Ok(0) }
+        let r = probe_field(probe, k, record_field(s, off, t))
+        if r != 0 { return Ok(r) }
+        off += n
+    }
+    Ok(0)
+}
+
+fn compare_entry(p: &mut Pager, page: usize, c: TreeCell, probe: &Probe) -> Result<i32, Error> {
+    var partial = false
+    let r = compare_record(&page_data(p, page)?[c.body..c.body + c.local], c.payload, probe, &mut partial)?
+    if !partial { return Ok(r) }
+    var full: [u8; >..] = []
+    tree_payload(p, page, c, c.payload, &mut full)?
+    compare_record(&full, c.payload, probe, &mut partial)
+}
+
+// ---- search --------------------------------------------------------------
+
+fn path_push(path: &mut TreePath, page: usize, at: usize) -> Result<(), Error> {
+    if path.depth == TREE_DEPTH { return Err(malformed()) }
+    path.levels[path.depth] = TreeLevel { page: page, at: at }
+    path.depth += 1
+    Ok(())
+}
+
+// Descend to the leaf where the rowid is or would be inserted.
+fn find_row(p: &mut Pager, root: usize, id: i64, path: &mut TreePath) -> Result<bool, Error> {
+    path.root = root
+    path.depth = 0
+    path.eof = false
+    var page = root
+    loop {
+        let d = tree_page(p, page)?
+        let typ = d[tree_start(page)]
+        if tree_index(typ) { return Err(malformed()) }
+        var lo: usize = 0
+        var hi = tree_count(d, page)
+        let n = hi
+        var found = false
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let key = tree_cell(p, d, page, mid)?.id
+            if key < id { lo = mid + 1 } else { hi = mid; if key == id { found = true } }
+        }
+        path_push(path, page, lo)?
+        if tree_leaf(typ) { return Ok(found && lo < n) }
+        page = tree_child(p, d, page, lo)?
+    }
+}
+
+// Position before the first entry not less than the probe, or with after
+// set, greater than it. With exact set, stop at an equal interior entry.
+fn find_key(p: &mut Pager, root: usize, probe: &Probe, after: bool, exact: bool, path: &mut TreePath) -> Result<bool, Error> {
+    path.root = root
+    path.depth = 0
+    path.eof = false
+    var page = root
+    var found = false
+    loop {
+        let d = tree_page(p, page)?
+        let typ = d[tree_start(page)]
+        if !tree_index(typ) { return Err(malformed()) }
+        var lo: usize = 0
+        var hi = tree_count(d, page)
+        var here = false
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let c = tree_cell(p, page_data(p, page)?, page, mid)?
+            let r = compare_entry(p, page, c, probe)?
+            if r < 0 || after && r == 0 { lo = mid + 1 } else { hi = mid; if r == 0 { here = true } }
+        }
+        path_push(path, page, lo)?
+        if here { found = true }
+        if tree_leaf(typ) || here && exact { return Ok(found) }
+        page = tree_child(p, page_data(p, page)?, page, lo)?
+    }
+}
+
+fn descend_first(p: &mut Pager, start: usize, path: &mut TreePath) -> Result<(), Error> {
+    var page = start
+    loop {
+        path_push(path, page, 0)?
+        let d = tree_page(p, page)?
+        if tree_leaf(d[tree_start(page)]) {
+            if tree_count(d, page) == 0 { path.eof = true }
+            return Ok(())
+        }
+        page = tree_child(p, d, page, 0)?
+    }
+}
+
+fn descend_last(p: &mut Pager, start: usize, path: &mut TreePath) -> Result<(), Error> {
+    var page = start
+    loop {
+        let d = tree_page(p, page)?
+        let n = tree_count(d, page)
+        if tree_leaf(d[tree_start(page)]) {
+            if n == 0 { path.eof = true }
+            return path_push(path, page, if n == 0 { 0 } else { n - 1 })
+        }
+        path_push(path, page, n)?
+        page = tree_child(p, d, page, n)?
+    }
+}
+
+fn tree_first(p: &mut Pager, root: usize, path: &mut TreePath) -> Result<(), Error> {
+    path.root = root
+    path.depth = 0
+    path.eof = false
+    descend_first(p, root, path)
+}
+
+fn tree_last(p: &mut Pager, root: usize, path: &mut TreePath) -> Result<(), Error> {
+    path.root = root
+    path.depth = 0
+    path.eof = false
+    descend_last(p, root, path)
+}
+
+// A search may end behind the last cell of a leaf. Move on to the entry.
+fn tree_settle(p: &mut Pager, path: &mut TreePath) -> Result<(), Error> {
+    let end = path.levels[path.depth - 1]
+    let d = tree_page(p, end.page)?
+    if end.at < tree_count(d, end.page) { return Ok(()) }
+    let index = tree_index(d[tree_start(end.page)])
+    while path.depth > 1 {
+        path.depth -= 1
+        let up = path.levels[path.depth - 1]
+        let u = tree_page(p, up.page)?
+        if up.at == tree_count(u, up.page) { continue }
+        if index { return Ok(()) }
+        path.levels[path.depth - 1].at += 1
+        return descend_first(p, tree_child(p, u, up.page, up.at + 1)?, path)
+    }
+    path.eof = true
+    Ok(())
+}
+
+fn tree_next(p: &mut Pager, path: &mut TreePath) -> Result<(), Error> {
+    let k = path.depth - 1
+    path.levels[k].at += 1
+    let end = path.levels[k]
+    let d = tree_page(p, end.page)?
+    if tree_leaf(d[tree_start(end.page)]) {
+        if end.at < tree_count(d, end.page) { return Ok(()) }
+        return tree_settle(p, path)
+    }
+    descend_first(p, tree_child(p, d, end.page, end.at)?, path)
+}
+
+fn tree_prev(p: &mut Pager, path: &mut TreePath) -> Result<(), Error> {
+    let end = path.levels[path.depth - 1]
+    let d = tree_page(p, end.page)?
+    let typ = d[tree_start(end.page)]
+    if !tree_leaf(typ) { return descend_last(p, tree_child(p, d, end.page, end.at)?, path) }
+    if end.at > 0 { path.levels[path.depth - 1].at -= 1; return Ok(()) }
+    while path.depth > 1 {
+        path.depth -= 1
+        let k = path.depth - 1
+        if path.levels[k].at == 0 { continue }
+        path.levels[k].at -= 1
+        if tree_index(typ) { return Ok(()) }
+        let up = path.levels[k]
+        return descend_last(p, tree_child(p, tree_page(p, up.page)?, up.page, up.at)?, path)
+    }
+    path.eof = true
+    Ok(())
+}
+
+fn path_cell(p: &mut Pager, path: &TreePath) -> Result<TreeCell, Error> {
+    let end = path.levels[path.depth - 1]
+    tree_cell(p, tree_page(p, end.page)?, end.page, end.at)
+}
+
+fn path_page(path: &TreePath) -> usize { path.levels[path.depth - 1].page }
+
+#[recursive(max_depth = 24)]
+fn count_tree(p: &mut Pager, page: usize, depth: usize) -> Result<u64, Error> {
+    if depth >= 23 { return Err(malformed()) }
+    let d = tree_page(p, page)?
+    let typ = d[tree_start(page)]
+    let n = tree_count(d, page)
+    if tree_leaf(typ) { return Ok(n as u64) }
+    var total: u64 = if tree_index(typ) { n as u64 } else { 0 }
+    for i in 0..n + 1 { total += count_tree(p, tree_child(p, page_data(p, page)?, page, i)?, depth + 1)? }
+    Ok(total)
+}
+
+// Free every page below the root, and count the entries on the way.
+#[recursive(max_depth = 24)]
+fn free_tree(p: &mut Pager, page: usize, depth: usize) -> Result<u64, Error> {
+    if depth >= 23 { return Err(malformed()) }
+    let d = tree_page(p, page)?
+    let typ = d[tree_start(page)]
+    let n = tree_count(d, page)
+    var total: u64 = if typ == TABLE_NODE { 0 } else { n as u64 }
+    for i in 0..n {
+        let c = tree_cell(p, page_data(p, page)?, page, i)?
+        if !tree_leaf(typ) { total += free_tree(p, c.child, depth + 1)? }
+        free_overflow(p, c)?
+    }
+    if !tree_leaf(typ) { total += free_tree(p, tree_child(p, page_data(p, page)?, page, n)?, depth + 1)? }
+    if depth > 0 { release_page(p, page)? }
+    Ok(total)
+}
+
+fn empty_leaf(p: &mut Pager, page: usize, index: bool) -> Result<(), Error> {
+    let h = tree_start(page)
+    if h == 0 { let _ = page_blank(p, page)? }
+    let d = page_mut(p, page)?
+    clear_bytes(&mut d[h..p.usable])
+    d[h] = if index { INDEX_LEAF } else { TABLE_LEAF }
+    bytes.set_u16be(d, h + 5, p.usable as u16)
+    Ok(())
+}
+
+fn clear_tree(p: &mut Pager, root: usize) -> Result<u64, Error> {
+    let index = tree_index(tree_page(p, root)?[tree_start(root)])
+    let n = free_tree(p, root, 0)?
+    empty_leaf(p, root, index)?
+    Ok(n)
+}
+
+fn create_tree(p: &mut Pager, index: bool) -> Result<usize, Error> {
+    let page = allocate_page(p)?
+    empty_leaf(p, page, index)?
+    Ok(page)
+}
+
+fn drop_tree(p: &mut Pager, root: usize) -> Result<(), Error> {
+    let _ = free_tree(p, root, 0)?
+    release_page(p, root)
+}

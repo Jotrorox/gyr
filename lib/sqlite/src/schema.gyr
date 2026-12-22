@@ -387,7 +387,11 @@ fn remove_table(db: &mut Store, t: usize) {
         if str.eq_ignore_case(data(db.indexes[k].table), name) { remove_index(db, k) }
     }
     db.nt -= 1
-    for j in t..db.nt { db.tables[j] = db.tables[j + 1] }
+    for j in t..db.nt {
+        db.tables[j] = db.tables[j + 1]
+        db.roots[j] = db.roots[j + 1]
+    }
+    db.roots[db.nt] = [0; MAX_COLUMNS + 1]
 }
 
 fn named_index(db: &Store, name: &[u8]) -> usize {
@@ -443,8 +447,10 @@ fn remove_index(db: &mut Store, n: usize) {
     // slot when DROP INDEX or DROP TABLE compacts this list.
     for i in n..db.nix {
         db.indexes[i] = db.indexes[i + 1]
+        db.index_roots[i] = db.index_roots[i + 1]
         db.indexes[i].key.partial_mask = db.indexes[i].key.partial_mask >> 1
     }
+    db.index_roots[db.nix] = 0
     let low: u64 = (1 << n) - 1
     for i in 0..db.nr {
         let bits = db.rows[i].partial_members

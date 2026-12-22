@@ -115,7 +115,7 @@ fn quantile(inputs: &[AggregateInput], median: bool, percent: bool, discrete: bo
 }
 
 #[recursive(max_depth = 72)]
-fn sql_aggregate(db: &Store, q: &mut Context, scope: &SqlScope, group: &[SqlPair], lo: usize, limit: usize, depth: usize, state: &mut AggregateState, window: bool = false) -> Result<Cell, Error> {
+fn sql_aggregate(db: &Store, q: &mut Context, scope: &SqlScope, inputs: &[SqlPair], lo: usize, limit: usize, depth: usize, state: &mut AggregateState, window: bool = false) -> Result<Cell, Error> {
     if !scope.aggregates { return Err(sql_error(1, "misuse of aggregate function")) }
     let count = is(q, lo, "count")
     let percentile = percentile_name(q, lo)
@@ -145,6 +145,10 @@ fn sql_aggregate(db: &Store, q: &mut Context, scope: &SqlScope, group: &[SqlPair
         if filtered { let _ = sql_expr(db, q, &inner, [NO, NO], &[], hi + 3, limit - 1, depth + 1)? }
         for term in sort.terms { let _ = sql_expr(db, q, &inner, [NO, NO], &[], term.lo, term.hi, depth + 1)? }
         return Ok(NIL)
+    }
+    var group = inputs
+    for call in q.streamed {
+        if call.at == lo && !window { state = call.state; group = &inputs[0..0] }
     }
     if all && !filtered {
         state.n += group.len()

@@ -79,19 +79,19 @@ fn check_scan(db: &Store, q: &Context, source: &JoinSource, filter: SqlRange) ->
 
 // Do not keep a growing sort buffer across a recursive join. Store only
 // the compact row identifiers in the statement's tuple arena.
-fn scan_slots(db: &Store, source: &JoinSource, slots: &mut [u16], offset: usize) -> Result<usize, Error> {
+fn scan_slots(db: &Store, source: &JoinSource, slots: &mut [u32], offset: usize) -> Result<usize, Error> {
     var count: usize = 0
     if source.scan == NO {
         for r in 0..db.nr {
             if db.rows[r].table != source.table { continue }
-            slots[count] = (r + offset) as u16
+            slots[count] = (r + offset) as u32
             count += 1
         }
     } else {
         var ids: [usize; >..<] = []
         scan_rows(db, source, &mut ids)?
         for r in ids {
-            slots[count] = (r + offset) as u16
+            slots[count] = (r + offset) as u32
             count += 1
         }
     }

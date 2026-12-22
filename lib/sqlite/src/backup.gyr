@@ -13,6 +13,7 @@ fn image_handle(db: &mut Database, schema: &[u8]) -> Result<usize, Error> {
 }
 
 fn export_image(c: &mut Connection, out: &mut [u8; >..]) -> Result<(), Error> {
+    if c.pager != 0 { return export_pages(c, out) }
     if c.in_tx { pin_snapshot(c, false, false)? } else { refresh(c)? }
     let db = store(&mut c.current)
     if db.page_count == 0 && db.nt == 0 && db.nview == 0 { return Ok(()) }
@@ -85,6 +86,9 @@ pub affine struct Backup {
     copied: usize,
     held: bool,
     done: bool,
+    // A paged destination receives the pages from an unlinked file.
+    stage: i32,
+    key: u64,
 }
 
 pub fn backup_init(source: &mut Database, destination: &mut Database, source_schema: &[u8] = "main", destination_schema: &[u8] = "main") -> Result<Backup, Error> {
@@ -99,13 +103,14 @@ pub fn backup_init(source: &mut Database, destination: &mut Database, source_sch
         return Err(sql_error(1, "source and destination must be distinct"))
     }
     dst.timeout = owner.timeout
+    let stage = if dst.pager != 0 { temp_file(connection_pager(dst))? } else { NO_FD }
     owner.backup_target = true
     owner.refs += 1
     conn(&mut source.handle).refs += 1
     src.backup_sources += 1
     Ok(Backup {
         source: source.handle, destination: destination.handle, from_ptr: from_ptr, to_ptr: to_ptr,
-        snapshot: 0, buffers: 0, bytes: 0, size: 0, copied: 0, held: false, done: false,
+        snapshot: 0, buffers: 0, bytes: 0, size: 0, copied: 0, held: false, done: false, stage: stage, key: 0,
     })
 }
 
@@ -121,8 +126,16 @@ fn discard_backup(image: usize, buffers: usize, n: usize) {
 // uncommitted output, touched only a page range at a time.
 fn backup_snapshot(job: &mut Backup, src: &mut Connection) -> Result<(), Error> {
     if src.original != 0 { return Err(locked_error()) }
-    if src.in_tx { pin_snapshot(src, false, false)? } else { refresh(src)? }
-    if src.current == job.snapshot { return Ok(()) }
+    if src.pager != 0 {
+        enter_read(src)?
+        let key = snapshot_key(connection_pager(src))
+        leave_read(src)
+        if key == job.key { return Ok(()) }
+        job.key = key
+    } else {
+        if src.in_tx { pin_snapshot(src, false, false)? } else { refresh(src)? }
+        if src.current == job.snapshot { return Ok(()) }
+    }
     var buf: [u8; >..] = []
     export_image(src, &mut buf)?
     let n = buf.len()
@@ -133,9 +146,12 @@ fn backup_snapshot(job: &mut Backup, src: &mut Connection) -> Result<(), Error> 
     }
     discard_backup(job.snapshot, job.buffers, job.bytes)
     job.copied = 0
-    job.snapshot = src.current
+    job.snapshot = 0
     let db = store(&mut src.current)
-    db.refs += 1
+    if src.pager == 0 {
+        job.snapshot = src.current
+        db.refs += 1
+    }
     job.size = store_page_size(db)
     job.buffers = addr
     job.bytes = n
@@ -166,12 +182,30 @@ pub fn backup_step(job: &mut Backup, pages: i32) -> Result<bool, Error> {
     var to_ptr = job.to_ptr
     var parent = job.source
     if conn(&mut parent).scanning { return Err(Error.State) }
-    backup_snapshot(job, conn(&mut from_ptr))?
+    let src = conn(&mut from_ptr)
     let dst = conn(&mut to_ptr)
+    if src.pager == 0 || dst.pager == 0 { backup_snapshot(job, src)? }
     if !job.held {
-        acquire(dst)?
+        if dst.pager != 0 { hold_paged(dst)? } else { acquire(dst)? }
         job.held = true
     }
+    if src.pager != 0 && dst.pager != 0 { stage_pages(job, src, pages)? } else { copy_range(job, pages)? }
+    if backup_remaining(job) > 0 { return Ok(false) }
+    if dst.pager != 0 {
+        if let Err(e) = install_pages(job, dst) {
+            if !connection_pager(dst).writing { job.held = false }
+            return Err(e)
+        }
+    } else {
+        install_backup(job, dst)?
+        unlock(dst)
+    }
+    job.held = false
+    job.done = true
+    Ok(true)
+}
+
+fn copy_range(job: &mut Backup, pages: i32) -> Result<(), Error> {
     let count = if pages < 0 { backup_remaining(job) } else { backup_remaining(job).min(pages as usize) }
     let len = count * job.size
     if len != 0 {
@@ -180,22 +214,20 @@ pub fn backup_step(job: &mut Backup, pages: i32) -> Result<bool, Error> {
         let output = host.view_mut(job, end, len)
         let input = host.view(&INTERNAL, start, len)
         for i in 0..len { output[i] = input[i] }
+        if job.stage >= 0 { raw_write(job.stage, input, (job.copied * job.size) as u64)? }
         job.copied += count
     }
-    if backup_remaining(job) > 0 { return Ok(false) }
-    install_backup(job, dst)?
-    unlock(dst)
-    job.held = false
-    job.done = true
-    Ok(true)
+    Ok(())
 }
 
 // Finishing an incomplete backup discards every staged page. The previous
 // destination remains visible until a successful final step.
 pub fn backup_finish(job: Backup) {
-    let Backup { source, destination, from_ptr, to_ptr, snapshot, buffers, bytes, size: _, copied: _, held, done: _ } = job
+    let Backup { source, destination, from_ptr, to_ptr, snapshot, buffers, bytes, size: _, copied: _, held, done: _, stage, key: _ } = job
     var p = to_ptr
-    if held { unlock(conn(&mut p)) }
+    if held { if stage >= 0 { drop_paged(conn(&mut p)) } else { unlock(conn(&mut p)) } }
+    var fd = stage
+    raw_close(&mut fd)
     discard_backup(snapshot, buffers, bytes)
     p = from_ptr
     conn(&mut p).backup_sources -= 1

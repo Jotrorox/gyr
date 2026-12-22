@@ -1902,10 +1902,13 @@ static struct mdesc mem_desc_at(const struct memfn *M, uint32_t r, int exact)
 			if (in->a[1].kind == IRO_IMM) {
 				lo += pre + in->a[1].imm * (int64_t)es;
 				hi += pre + in->a[1].imm * (int64_t)es;
-			} else if (pt->len) {
+			} else if (pt->len > 1) {
 				lo += pre;
 				hi += pre + (int64_t)(pt->len - 1) * es;
 			} else {
+				/* one element: also how the lowering types the memory
+				 * under a host view, which has as many as its checks
+				 * say, so the place is unknown */
 				break;
 			}
 			r = in->a[0].reg;

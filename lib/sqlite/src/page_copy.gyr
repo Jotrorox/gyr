@@ -1,0 +1,348 @@
+// Whole-database copies of paged connections: VACUUM, VACUUM INTO, online
+// backup and serialize. Each one builds the new content in a separate
+// file and then replaces the old content in a single transaction.
+use hal.host
+use std.bytes
+use std.str
+use os.file
+use os.sys
+
+// ---- replacing the content -----------------------------------------------
+
+// Replace the database by the pages of a file. The caller holds the write
+// lock and has changed nothing yet.
+fn replace_content(p: &mut Pager, source: i32, pages: usize, size: usize, cookie: u32, ms: i32) -> Result<(), Error> {
+    if p.wal || p.pages == 0 && p.size == size { return replace_pages(p, source, pages, size, cookie, ms) }
+    lock_exclusive(p, ms)?
+    let list = page_table(p, p.dirty)
+    var n: usize = 0
+    for page in 1..p.base_pages + 1 {
+        if page == lock_page(p) { continue }
+        list[n] = page as u32
+        n += 1
+    }
+    p.ndirty = n
+    var name: [u8; ..PATH_BYTES] = []
+    side_name(p, "-journal", &mut name)
+    let saved = save_originals(p, &name)
+    p.ndirty = 0
+    saved?
+    var result = overwrite_file(p, source, pages, size, cookie)
+    if result.is_ok() && file.remove(&name).is_err() { result = Err(io_failure()) }
+    if result.is_err() { let _ = replay_journal(p, &name) } else if p.sync != SYNC_OFF { let _ = sync_parent(&p.path[0..p.len]) }
+    drop_cache(p)
+    p.valid = false
+    p.version += 1
+    unlock_writer(p)
+    result
+}
+
+fn overwrite_file(p: &mut Pager, source: i32, pages: usize, size: usize, cookie: u32) -> Result<(), Error> {
+    var a = allocate(size)?
+    let buf = host.view_mut(&mut a, a, size)
+    var result: Result<(), Error> = Ok(())
+    for i in 0..pages {
+        result = read_source_page(source, buf, i)
+        if result.is_err() { break }
+        if i == 0 { stamp_header(buf, p.change +% 1, cookie, pages, 1) }
+        result = raw_write(p.main, buf, i as u64 * size as u64)
+        if result.is_err() { break }
+    }
+    let _ = sys.unmap_anon(a, size)
+    result?
+    raw_truncate(p.main, pages as u64 * size as u64)?
+    if p.sync != SYNC_OFF { raw_sync(p.main)? }
+    Ok(())
+}
+
+fn read_source_page(source: i32, buf: &mut [u8], i: usize) -> Result<(), Error> {
+    if raw_read(source, buf, i as u64 * buf.len() as u64)? != buf.len() { return Err(io_failure()) }
+    Ok(())
+}
+
+fn stamp_header(head: &mut [u8], change: u32, cookie: u32, pages: usize, mode: u8) {
+    head[18] = mode
+    head[19] = mode
+    bytes.set_u32be(head, 24, change)
+    bytes.set_u32be(head, 28, pages as u32)
+    bytes.set_u32be(head, 40, cookie)
+    bytes.set_u32be(head, 92, change)
+    bytes.set_u32be(head, 96, 0)
+}
+
+fn replace_pages(p: &mut Pager, source: i32, pages: usize, size: usize, cookie: u32, ms: i32) -> Result<(), Error> {
+    if p.size != size { return Err(sql_error(8, "cannot change page size in WAL mode")) }
+    let lock = lock_page(p)
+    for page in pages + 1..p.pages + 1 { forget_page(p, page) }
+    p.pages = pages
+    for i in 0..pages {
+        if i + 1 == lock { continue }
+        let d = page_blank(p, i + 1)?
+        read_source_page(source, d, i)?
+        if i == 0 {
+            let change = p.change
+            p.usable = size - d[20] as usize
+            stamp_header(d, change, cookie, pages, if p.wal { 2 } else { 1 })
+        }
+    }
+    commit_write(p, ms)
+}
+
+// ---- VACUUM --------------------------------------------------------------
+
+fn append_cell(p: &mut Pager, root: usize, cell: &[u8]) -> Result<(), Error> {
+    var path = EMPTY_PATH
+    tree_last(p, root, &mut path)?
+    if !path.eof { path.levels[path.depth - 1].at += 1 }
+    path.eof = false
+    insert_cell(p, &mut path, cell)
+}
+
+fn copy_tree(p: &mut Pager, origin: usize, out: &mut Pager, to: usize) -> Result<(), Error> {
+    let index = tree_index(tree_page(p, origin)?[tree_start(origin)])
+    var path = EMPTY_PATH
+    tree_first(p, origin, &mut path)?
+    while !path.eof {
+        let c = path_cell(p, &path)?
+        var payload: [u8; >..] = []
+        tree_payload(p, path_page(&path), c, c.payload, &mut payload)?
+        var cell: [u8; >..] = []
+        build_cell(out, c.id, &payload, index, &mut cell)?
+        append_cell(out, to, &cell)?
+        tree_next(p, &mut path)?
+    }
+    Ok(())
+}
+
+// Write a compact copy of the snapshot into an empty file.
+fn copy_database(db: &mut Store, out: &mut Pager, size: usize, ms: i32) -> Result<(), Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    begin_write(out, ms, true)?
+    if out.pages != 0 { return Err(sql_error(1, "output file already exists")) }
+    size_cache(out, size)?
+    out.usable = size - db.reserved_bytes as usize
+    let _ = page_table(out, out.slots)
+    out.pages = 1
+    let head = page_blank(out, 1)?
+    move_bytes(&mut head[0..100], &page_data(p, 1)?[0..100])
+    bytes.set_u16be(head, 16, if size == 65536 { 1 } else { size as u16 })
+    head[18] = 1
+    head[19] = 1
+    bytes.set_u32be(head, 32, 0)
+    bytes.set_u32be(head, 36, 0)
+    bytes.set_u32be(head, 40, bytes.get_u32be(head, 40) +% 1)
+    empty_leaf(out, 1, false)?
+    var path = EMPTY_PATH
+    tree_first(p, 1, &mut path)?
+    var id: i64 = 0
+    while !path.eof {
+        live_reset(db)
+        let c = path_cell(p, &path)?
+        var payload: [u8; >..] = []
+        tree_payload(p, path_page(&path), c, c.payload, &mut payload)?
+        var cells: [Cell; 5] = [NIL; 5]
+        if unpack_record(&mut db.pool, db.encoding, &payload, &mut cells, false)? != 5 { return Err(malformed()) }
+        if cells[3].i != 0 {
+            let origin = cells[3].i as usize
+            let root = create_tree(out, tree_index(tree_page(p, origin)?[tree_start(origin)]))?
+            copy_tree(p, origin, out, root)?
+            cells[3] = int_cell(root as i64)
+        }
+        var record: [u8; >..] = []
+        pack_record(&cells, NO, db.encoding, &mut record)?
+        id += 1
+        put_record(out, 1, id, &record)?
+        tree_next(p, &mut path)?
+    }
+    live_reset(db)
+    commit_write(out, ms)
+}
+
+fn random_name(c: &Connection, infix: &[u8], name: &mut [u8; ..PATH_BYTES]) -> Result<(), Error> {
+    var salt: [u8; 8] = [0; 8]
+    if sys.try_random(&mut salt).is_err() { return Err(io_failure()) }
+    var hex: [u8; >..] = []
+    str.push_hex(&mut hex, bytes.get_u32be(&salt, 0), 8)
+    str.push_hex(&mut hex, bytes.get_u32be(&salt, 4), 8)
+    if c.len + infix.len() + 16 + 10 > PATH_BYTES { return Err(Error.TooLarge) }
+    name.extend(&c.path[0..c.len])
+    name.extend(infix)
+    name.extend(&hex)
+    Ok(())
+}
+
+fn vacuum_file(c: &mut Connection, path: &[u8], size: usize, sync: u8) -> Result<usize, Error> {
+    var a = open_pager(path, false)?
+    let out = pager_at(&mut a)
+    out.sync = sync
+    let db = store(&mut c.current)
+    if let Err(e) = copy_database(db, out, size, c.timeout) { close_pager(a); return Err(e) }
+    end_read(out)
+    Ok(a)
+}
+
+fn vacuum_main(c: &mut Connection) -> Result<(), Error> {
+    if c.query_only { return Err(read_only_error()) }
+    enter_write(c)?
+    let p = connection_pager(c)
+    var result: Result<(), Error> = Ok(())
+    if p.pages != 0 {
+        let size = if c.next_page != 0 && !p.wal { c.next_page } else { p.size }
+        result = vacuum_replace(c, size)
+        c.stale = true
+    }
+    if p.writing { cancel_write(p) }
+    if p.hold && !p.valid { if load_snapshot(p, c.timeout).is_err() { p.hold = false } }
+    end_read(p)
+    if result.is_ok() { check_paged_log(c) }
+    result
+}
+
+fn vacuum_replace(c: &mut Connection, size: usize) -> Result<(), Error> {
+    var name: [u8; ..PATH_BYTES] = []
+    random_name(c, "-gyr-vacuum-", &mut name)?
+    match raw_open(&name, sys.O_RDWR | sys.O_CREAT | sys.O_EXCL, 0x180) {
+        Ok(fd) => { var raw = fd; raw_close(&mut raw) }
+        Err(_) => return Err(sql_error(14, "unable to create a temporary file")),
+    }
+    let made = vacuum_file(c, &name, size, SYNC_OFF)
+    // The open descriptor is enough from here on.
+    let _ = file.remove(&name)
+    var a = made?
+    let out = pager_at(&mut a)
+    let p = connection_pager(c)
+    let result = replace_content(p, out.main, out.pages, size, store(&mut c.current).schema_version +% 1, c.timeout)
+    close_pager(a)
+    result
+}
+
+fn vacuum_into(c: &mut Connection, filename: &[u8]) -> Result<(), Error> {
+    let req = parse_filename(filename, Mode.Create, c.uri)?
+    let path = &req.path
+    if req.mode == Mode.ReadOnly { return Err(read_only_error()) }
+    if req.memory || path.len() == 0 || str.eq(path, ":memory:") { return Ok(()) }
+    if path.len() + 30 > PATH_BYTES { return Err(Error.TooLarge) }
+    var flags = sys.O_RDWR
+    match file.stat(path) {
+        Ok(m) => { if m.kind != file.Kind.File || m.size != 0 { return Err(sql_error(1, "output file already exists")) } }
+        Err(e) => {
+            if e.code != sys.ENOENT { return Err(io_failure()) }
+            if req.mode == Mode.ReadWrite || file.lstat(path).is_ok() { return Err(sql_error(14, "unable to open output database")) }
+            flags = flags | sys.O_CREAT | sys.O_EXCL
+        }
+    }
+    match raw_open(path, flags, req.permissions) {
+        Ok(fd) => { var raw = fd; raw_close(&mut raw) }
+        Err(_) => return Err(sql_error(14, "unable to open output database")),
+    }
+    let db = store(&mut c.current)
+    if db.page_count == 0 { return Ok(()) }
+    let size = if c.next_page != 0 && !db.wal { c.next_page } else { store_page_size(db) }
+    let a = vacuum_file(c, path, size, SYNC_FULL)?
+    close_pager(a)
+    Ok(())
+}
+
+fn vacuum_paged(c: &mut Connection, q: &mut Context) -> Result<(), Error> {
+    if c.in_tx { return Err(sql_error(1, "cannot VACUUM from within a transaction")) }
+    let pos: usize = if is(q, 1, "main") { 2 } else { 1 }
+    if pos == q.ntok {
+        if c.next_vacuum > 1 { leave_paged(c)?; return run_sql_image(c, q) }
+        return vacuum_main(c)
+    }
+    if !is(q, pos, "into") || pos + 1 >= q.ntok { return Err(syntax()) }
+    enter_read(c)?
+    let db = store(&mut c.current)
+    db.owner = host.addr_of<Connection>(c)
+    var result: Result<(), Error> = Ok(())
+    match eval(db, q, pos + 1, q.ntok, NO, NO) {
+        Ok(name) => { result = if name.kind != Kind.Text { Err(sql_error(1, "non-text filename")) } else { vacuum_into(c, data(name)) } }
+        Err(e) => { result = Err(e) }
+    }
+    leave_read(c)
+    result
+}
+
+// ---- backup and serialize ------------------------------------------------
+
+// Changes whenever the content seen by this connection may have changed.
+fn snapshot_key(p: &Pager) -> u64 {
+    let base = if p.wal { p.salt ^ (p.head.frames as u64) << 20 } else { p.change as u64 ^ p.file_size << 16 }
+    base ^ p.stamp << 40 ^ 1
+}
+
+fn export_pages(c: &mut Connection, out: &mut [u8; >..]) -> Result<(), Error> {
+    enter_read(c)?
+    let p = connection_pager(c)
+    var result: Result<(), Error> = Ok(())
+    if p.pages > DISK_MAX / p.size { result = Err(Error.TooLarge) } else {
+        for page in 1..p.pages + 1 {
+            match page_data(p, page) {
+                Ok(d) => { out.extend(&d[0..p.size]) }
+                Err(e) => {
+                    if page != lock_page(p) { result = Err(e); break }
+                    for _i in 0..p.size { out.push(0) }
+                }
+            }
+        }
+    }
+    if result.is_ok() && out.len() != 0 { stamp_header(out, bytes.get_u32be(out, 24), bytes.get_u32be(out, 40), p.pages, 1) }
+    leave_read(c)
+    result
+}
+
+// Copy the next pages of the snapshot to the staging file. A source that
+// has changed since the last step makes the copy start over.
+fn stage_pages(job: &mut Backup, src: &mut Connection, pages: i32) -> Result<(), Error> {
+    enter_read(src)?
+    let p = connection_pager(src)
+    let key = snapshot_key(p)
+    if key != job.key || job.size != p.size || job.bytes != p.pages * p.size {
+        job.key = key
+        job.size = p.size
+        job.bytes = p.pages * p.size
+        job.copied = 0
+    }
+    let count = if pages < 0 { backup_remaining(job) } else { backup_remaining(job).min(pages as usize) }
+    var result: Result<(), Error> = Ok(())
+    for _i in 0..count {
+        if job.copied + 1 != lock_page(p) {
+            match page_data(p, job.copied + 1) {
+                Ok(d) => { result = raw_write(job.stage, d, job.copied as u64 * p.size as u64) }
+                Err(e) => { result = Err(e) }
+            }
+            if result.is_err() { break }
+        }
+        job.copied += 1
+    }
+    leave_read(src)
+    result
+}
+
+fn hold_paged(dst: &mut Connection) -> Result<(), Error> { enter_write(dst) }
+
+fn drop_paged(dst: &mut Connection) {
+    let p = connection_pager(dst)
+    cancel_write(p)
+    end_read(p)
+}
+
+// Publish the staged database. The destination holds the write lock.
+fn install_pages(job: &Backup, dst: &mut Connection) -> Result<(), Error> {
+    let p = connection_pager(dst)
+    if job.bytes == 0 {
+        if p.pages == 0 { drop_paged(dst); return Ok(()) }
+        return Err(sql_error(1, "cannot replace a database by an empty one"))
+    }
+    if p.pages == 0 && p.size != job.size { size_cache(p, job.size)? }
+    let pages = job.bytes / job.size
+    raw_truncate(job.stage, job.bytes as u64)?
+    let cookie = store(&mut dst.current).schema_version +% 1
+    let result = replace_content(p, job.stage, pages, job.size, cookie, dst.timeout)
+    dst.stale = true
+    if result.is_err() { return result }
+    if p.hold && !p.valid { load_snapshot(p, dst.timeout)? }
+    end_read(p)
+    refresh_paged(dst)
+}

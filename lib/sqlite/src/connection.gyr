@@ -10,6 +10,14 @@ use hal.host
 // statement can outlive close(db), including while a transaction is open.
 const PATH_BYTES: usize = 4096
 struct Connection {
+    // The paged engine (page_open.gyr), or zero.
+    pager: usize,
+    version: u64,
+    stale: bool,
+    leave: bool,
+    image_only: bool,
+    synchronous: u8,
+    suspects: SuspectList,
     uri: bool,
     backup_target: bool,
     backup_sources: usize,
@@ -100,12 +108,14 @@ fn free_store(a: usize) {
     var ptr = a
     let db = store(&mut ptr)
     db.refs -= 1
+    if db.refs == 0 && db.live_base != 0 { let _ = sys.unmap_anon(db.live_base, MAX_ROWS * host.size_of<Row>()) }
     if db.refs == 0 { let _ = sys.unmap_anon(a, host.size_of<Store>() + POOL_BYTES) }
 }
 
 // Each write is evaluated on a private candidate image, so a failed
 // statement can never publish a partial update. Copy live payloads only.
 fn clone_into(dst: &mut Store, src: &Store, omit_rows: usize = NO) -> Result<(), Error> {
+    if src.streaming { return Err(unfit(src)) }
     dst.schema_alias = src.schema_alias
     dst.schema_id = src.schema_id
     dst.roots = src.roots
@@ -294,6 +304,14 @@ fn same_image(c: &mut Connection, log: &[u8], has_log: bool) -> Result<bool, Err
 }
 
 fn refresh(c: &mut Connection) -> Result<(), Error> {
+    if c.pager != 0 {
+        let result = refresh_paged(c)
+        return follow_leave(c, result)
+    }
+    refresh_image(c)
+}
+
+fn refresh_image(c: &mut Connection) -> Result<(), Error> {
     if c.cache != 0 && cache_refresh(c)? { return Ok(()) }
     if c.immutable || c.len == 0 { return Ok(()) }
     if c.wal_lease { return Ok(()) }
@@ -420,6 +438,8 @@ fn dispose_database(ptr: usize) {
     unlock(c)
     leave_cache(c)
     discard_points(c, 0)
+    close_pager(c.pager)
+    free_suspects(c)
     free_store(c.current)
     free_store(c.original)
     free_store(c.modules)
@@ -467,15 +487,20 @@ fn connect_file(c: &mut Connection, filename: &[u8], access: Mode) -> Result<(),
     c.len = resolved.len()
     if c.immutable { return immutable_snapshot(c) }
     if req.share { join_cache(c, &resolved, false)? }
+    if open_paged(c)? { return Ok(()) }
     refresh(c)
 }
 
-pub fn open(path: &[u8], mode: Mode = Mode.Create, uri: bool = true) -> Result<Database, Error> {
+pub fn open(path: &[u8], mode: Mode = Mode.Create, uri: bool = true) -> Result<Database, Error> { open_connection(path, mode, uri, false) }
+
+fn open_connection(path: &[u8], mode: Mode, uri: bool, image_only: bool) -> Result<Database, Error> {
     var p = allocate(host.size_of<Connection>())?
     let c = conn(&mut p)
     c.refs = 1
     c.auto_checkpoint = 1000
     c.uri = uri
+    c.image_only = image_only
+    c.synchronous = SYNC_FULL
     if let Err(e) = connect_file(c, path, mode) {
         release_connection(p)
         return Err(e)

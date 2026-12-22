@@ -157,7 +157,7 @@ fn largest_id(db: &Store, table: usize, omit: usize) -> i64 {
 }
 
 fn next_id(db: &Store, table: usize, omit: usize = NO) -> Result<i64, Error> {
-    var id = largest_id(db, table, omit)
+    var id = if db.live { live_highest(db, table, omit)? } else { largest_id(db, table, omit) }
     if db.tables[table].auto_inc {
         let i = sequence_row(db, table)
         if i != NO { id = id.max(sql_integer(db.rows[i].cells[1])) }
@@ -316,6 +316,7 @@ fn foreign_actions(db: &mut Store, q: &mut Context, old: &Row, fresh: &Row, chai
             if action == FK_NO_ACTION || !str.eq_ignore_case(data(fk.parent), data(parent.name)) { continue }
             let key = parent_key(db, parent, child, &fk)?
             if !deleting && compare_parents(&key, old, fresh) == 0 { continue }
+            if db.live { load_children(db, old, t, &fk, &key)? }
             if db.nr == 0 { continue }
             let size = db.nr * host.size_of<i64>()
             let addr = allocate(size)?
@@ -474,9 +475,10 @@ fn put_row(db: &mut Store, q: &mut Context, plan: &WritePlan, at: usize, candida
         if mode == Conflict.Ignore { return Ok(()) }
         return Err(violation(q, mode, sql_error(19, "RTree constraint failed")))
     }
-    var remaining = db.nr
+    var remaining = if db.live { NO } else { db.nr }
     if !check_candidate(db, q, candidate, mode)? { return Ok(()) }
     candidate_membership(db, candidate)?
+    if db.live { load_conflicts(db, candidate, dst)? }
     var selected = NO_COLLISION
     var update_set = NO
     var update_end = NO
@@ -534,6 +536,7 @@ fn put_row(db: &mut Store, q: &mut Context, plan: &WritePlan, at: usize, candida
         if dst == NO { return Ok(()) }
         if !check_candidate(db, q, candidate, mode)? { return Ok(()) }
         candidate_membership(db, candidate)?
+        if db.live { load_conflicts(db, candidate, dst)? }
     }
     var old = EMPTY_ROW
     let inserting = dst == NO
@@ -544,7 +547,7 @@ fn put_row(db: &mut Store, q: &mut Context, plan: &WritePlan, at: usize, candida
     } else { old = db.rows[dst] }
     own_fields(db, candidate)?
     db.rows[dst] = candidate
-    if t.without_rowid { dst = place_primary(db, dst, &t.keys[primary_key(t)]) }
+    if t.without_rowid && !db.live { dst = place_primary(db, dst, &t.keys[primary_key(t)]) }
     if chain.depth == 0 && t.module == 0 { returning(db, q, plan.table, dst)? }
     let act = if inserting { WriteKind.Insert } else { WriteKind.Update }
     after_change(db, q, act, plan.table, &old, candidate, current)
@@ -638,14 +641,16 @@ struct InsertBatch { plain: bool, highest: i64 }
 
 fn insert_batch(db: &Store, q: &Context, plan: &WritePlan, chain: Chain) -> InsertBatch {
     let t = &db.tables[plan.table]
-    let plain = chain.depth == 0 && chain.instead == NO && !has_triggers(db, q) && !q.foreign_keys && plan.arms.len() == 0 && !t.auto_inc && !t.without_rowid && t.module == 0 && !t.shadow && t.nkey == 0 && db.nix == 0
+    let plain = !db.live && chain.depth == 0 && chain.instead == NO && !has_triggers(db, q) && !q.foreign_keys && plan.arms.len() == 0 && !t.auto_inc && !t.without_rowid && t.module == 0 && !t.shadow && t.nkey == 0 && db.nix == 0
     InsertBatch { plain: plain, highest: if plain { largest_id(db, plan.table, NO) } else { 0 } }
 }
 
 #[recursive(max_depth = 64)]
 fn insert_candidate(db: &mut Store, q: &mut Context, plan: &WritePlan, chain: Chain, candidate: &mut Row, generate: bool, batch: &mut InsertBatch) -> Result<(), Error> {
     if !batch.plain || batch.highest == 9223372036854775807 {
-        return put_row(db, q, plan, NO, candidate, chain, generate = generate)
+        put_row(db, q, plan, NO, candidate, chain, generate = generate)?
+        if db.live { return settle_batch(db, q) }
+        return Ok(())
     }
     if generate { set_field(db, q, candidate, NO, int_cell(batch.highest + 1))? }
     let count = db.nr
@@ -666,7 +671,7 @@ fn insert_select(db: &mut Store, q: &mut Context, plan: &WritePlan, chain: Chain
     for i in 0..q.nparam { source.params[i] = q.params[i] }
     source.case_sensitive_like = q.case_sensitive_like
     source.now_ms = q.now_ms
-    select_rows(db, source)?
+    if db.live { query_paged(db, source)? } else { select_rows(db, source)? }
     q.now_ms = source.now_ms
     if source.ncol != targets.n { return Err(sql_error(1, "column count mismatch")) }
     var batch = insert_batch(db, q, plan, chain)
@@ -688,7 +693,9 @@ fn insert_rows(db: &mut Store, q: &mut Context, plan: &WritePlan, chain: Chain) 
     let targets = insert_targets(&db.tables[plan.table], q, &mut i, plan.end)?
     if is(q, i, "default") && is(q, i + 1, "values") && i + 2 == plan.end {
         var candidate = initial_row(db, q, plan.table, &[])?
-        return put_row(db, q, plan, NO, &mut candidate, chain, generate = true)
+        put_row(db, q, plan, NO, &mut candidate, chain, generate = true)?
+        if db.live { return settle_batch(db, q) }
+        return Ok(())
     }
     if i < plan.end && is(q, i, "select") {
         var ptr = new_context()?
@@ -768,6 +775,7 @@ fn apply_write(db: &mut Store, q: &mut Context, plan: &WritePlan, chain: Chain) 
     if plan.action == WriteKind.Insert {
         insert_rows(db, q, plan, chain)?
         if chain.depth == 0 { finish_sequences(db)? }
+        if db.live { return settle_batch(db, q) }
         return Ok(())
     }
     let source_at = update_from_position(q, plan)
@@ -776,12 +784,13 @@ fn apply_write(db: &mut Store, q: &mut Context, plan: &WritePlan, chain: Chain) 
     let predicate = sql_find(q, plan.first, plan.end, "where")
     if deleting {
         if predicate != plan.first { return Err(syntax()) }
-        if q.module_log == 0 && !has_triggers(db, q) && !q.foreign_keys && q.write_subs.len() == 0 { return delete_bulk(db, q, plan, predicate) }
+        if !db.live && q.module_log == 0 && !has_triggers(db, q) && !q.foreign_keys && q.write_subs.len() == 0 { return delete_bulk(db, q, plan, predicate) }
     } else if !is(q, plan.first, "set") || plan.first + 1 >= predicate {
         return Err(syntax())
     }
     var current = chain
     if !deleting { current.columns = update_mask(&db.tables[plan.table], q, plan.first + 1, predicate)? }
+    if db.live { return change_live(db, q, plan, predicate, chain, current) }
     // Select targets before the first change. REPLACE, cascades or
     // triggers can shift later rows or remove an original target.
     var n: usize = 0
@@ -795,27 +804,27 @@ fn apply_write(db: &mut Store, q: &mut Context, plan: &WritePlan, chain: Chain) 
     }
     for j in 0..n {
         let i = locate_row(db, plan.table, q.rows[j].id)
-        if i == NO { continue }
-        if deleting {
-            let old = db.rows[i]
-            if chain.instead == plan.table {
-                instead_row(db, q, plan, &old, &EMPTY_ROW, chain)?
-                continue
-            }
-            let at = before_existing(db, q, i, WriteKind.Delete, &EMPTY_ROW, chain)?
-            if at == NO { continue }
-            returning(db, q, plan.table, at)?
-            erase_row(db, at)
-            after_change(db, q, WriteKind.Delete, plan.table, &old, &EMPTY_ROW, chain)?
-        } else {
-            var candidate = db.rows[i]
-            bind_write_range(db, q, plan.table, i, plan.first + 1, predicate)?
-            let _ = assign_row(db, q, plan.first + 1, predicate, i, NO, &mut candidate)?
-            put_row(db, q, plan, i, &mut candidate, current)?
-        }
+        if i != NO { change_target(db, q, plan, i, predicate, chain, current)? }
     }
     if chain.depth == 0 { finish_sequences(db)? }
     Ok(())
+}
+
+#[recursive(max_depth = 64)]
+fn change_target(db: &mut Store, q: &mut Context, plan: &WritePlan, i: usize, predicate: usize, chain: Chain, current: Chain) -> Result<(), Error> {
+    if plan.action == WriteKind.Delete {
+        let old = db.rows[i]
+        if chain.instead == plan.table { return instead_row(db, q, plan, &old, &EMPTY_ROW, chain) }
+        let at = before_existing(db, q, i, WriteKind.Delete, &EMPTY_ROW, chain)?
+        if at == NO { return Ok(()) }
+        returning(db, q, plan.table, at)?
+        erase_row(db, at)
+        return after_change(db, q, WriteKind.Delete, plan.table, &old, &EMPTY_ROW, chain)
+    }
+    var candidate = db.rows[i]
+    bind_write_range(db, q, plan.table, i, plan.first + 1, predicate)?
+    let _ = assign_row(db, q, plan.first + 1, predicate, i, NO, &mut candidate)?
+    put_row(db, q, plan, i, &mut candidate, current)
 }
 
 // DROP of a referenced table performs an implicit DELETE with the

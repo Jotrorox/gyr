@@ -24,7 +24,7 @@ fn automatic_checkpoint_threshold_and_noop() {
         assert(number(&mut db, "PRAGMA wal_autocheckpoint") == 1000)
         checkpoint_progress(&mut db, "PRAGMA wal_checkpoint(NOOP)", -1, -1)
         sqlite.exec(&mut db, "PRAGMA journal_mode=wal; CREATE TABLE t(x); INSERT INTO t VALUES(41)").unwrap()
-        checkpoint_progress(&mut db, "PRAGMA wal_checkpoint(NOOP)", 2, 0)
+        checkpoint_progress(&mut db, "PRAGMA wal_checkpoint(NOOP)", 3, 0)
         assert(file.stat(&wal).is_ok())
         assert(number(&mut db, "PRAGMA wal_autocheckpoint=2") == 2)
         sqlite.exec(&mut db, "BEGIN IMMEDIATE; INSERT INTO t VALUES(42); COMMIT").unwrap()

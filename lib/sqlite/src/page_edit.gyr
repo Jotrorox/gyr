@@ -1,0 +1,474 @@
+// Insert and delete cells. A page that overflows, or that is more than
+// two thirds empty, is laid out again together with its siblings.
+use hal.host
+use std.bytes
+use os.sys
+
+// Cells collected outside of their pages.
+struct CellList { base: usize, n: usize, used: usize }
+const EMPTY_LIST: CellList = CellList { base: 0, n: 0, used: 0 }
+const MAX_SPLIT: usize = 16
+
+fn list_slots(p: &Pager) -> usize { p.size + 64 }
+fn list_bytes(p: &Pager) -> usize { list_slots(p) * 8 + p.size * 6 }
+
+fn list_reset(p: &mut Pager, l: &mut CellList, k: usize) -> Result<(), Error> {
+    if p.lists != 0 && p.list_size != p.size { release_map(&mut p.lists, list_total(p.list_size)) }
+    if p.lists == 0 {
+        p.lists = allocate(list_total(p.size))?
+        p.list_size = p.size
+    }
+    l.base = p.lists + k * list_bytes(p)
+    l.n = 0
+    l.used = 0
+    Ok(())
+}
+
+fn list_total(size: usize) -> usize { ((size + 64) * 8 + size * 6) * 3 }
+
+fn list_table(p: &mut Pager, l: &CellList) -> &mut mapped [u32] { host.view_mut_as<u32, Pager>(p, l.base, list_slots(p) * 2) }
+
+fn list_cell(p: &mut Pager, l: &CellList, i: usize) -> &mut mapped [u8] {
+    let t = list_table(p, l)
+    host.view_mut(p, l.base + list_slots(p) * 8 + t[i * 2] as usize, t[i * 2 + 1] as usize)
+}
+
+// Append a cell made of two parts, padded to four bytes.
+fn list_push(p: &mut Pager, l: &mut CellList, a: &[u8], b: &[u8]) -> Result<(), Error> {
+    let n = (a.len() + b.len()).max(4)
+    if l.n == list_slots(p) || l.used + n > p.size * 6 { return Err(malformed()) }
+    let t = list_table(p, l)
+    t[l.n * 2] = l.used as u32
+    t[l.n * 2 + 1] = n as u32
+    let d = list_cell(p, l, l.n)
+    for i in a.len() + b.len()..n { d[i] = 0 }
+    move_bytes(d, a)
+    move_bytes(&mut d[a.len()..n], b)
+    l.n += 1
+    l.used += n
+    Ok(())
+}
+
+fn list_page(p: &mut Pager, l: &mut CellList, page: usize, lo: usize, hi: usize) -> Result<(), Error> {
+    let d = tree_page(p, page)?
+    for i in lo..hi {
+        let off = tree_offset(d, page, i)
+        let c = tree_cell(p, d, page, i)?
+        list_push(p, l, &d[off..off + c.size], &[])?
+    }
+    Ok(())
+}
+
+fn list_width(p: &mut Pager, l: &CellList, i: usize) -> usize { list_table(p, l)[i * 2 + 1] as usize + 2 }
+
+fn write_node_page(p: &mut Pager, page: usize, typ: u8, l: &CellList, lo: usize, hi: usize, right: usize) -> Result<(), Error> {
+    let h = tree_start(page)
+    // The header of page one shares the page with its tree.
+    let d = if h == 0 { page_blank(p, page)? } else { page_mut(p, page)? }
+    if h != 0 { clear_bytes(&mut d[h..p.usable]) }
+    d[h] = typ
+    var end = p.usable
+    let first = h + tree_header(typ)
+    for i in lo..hi {
+        let cell = list_cell(p, l, i)
+        end -= cell.len()
+        move_bytes(&mut d[end..end + cell.len()], cell)
+        bytes.set_u16be(d, first + (i - lo) * 2, end as u16)
+    }
+    assert(end >= first + (hi - lo) * 2)
+    bytes.set_u16be(d, h + 3, (hi - lo) as u16)
+    bytes.set_u16be(d, h + 5, end as u16)
+    if !tree_leaf(typ) { bytes.set_u32be(d, h + 8, right as u32) }
+    Ok(())
+}
+
+struct Split { n: usize, stops: [usize; MAX_SPLIT] }
+
+// Divide the cells over as few pages as possible, then even out from the
+// right. Appending in key order keeps the left pages full instead.
+fn split_cells(p: &mut Pager, l: &CellList, typ: u8, bulk: bool) -> Result<Split, Error> {
+    let cap = p.usable - tree_header(typ)
+    let promote: usize = if typ == TABLE_LEAF { 0 } else { 1 }
+    var s = Split { n: 0, stops: [0; MAX_SPLIT] }
+    var sizes: [usize; MAX_SPLIT] = [0; MAX_SPLIT]
+    var at: usize = 0
+    loop {
+        if s.n == MAX_SPLIT { return Err(malformed()) }
+        var size: usize = 0
+        while at < l.n && size + list_width(p, l, at) <= cap { size += list_width(p, l, at); at += 1 }
+        s.stops[s.n] = at
+        sizes[s.n] = size
+        s.n += 1
+        if at >= l.n { break }
+        at += promote
+        if at >= l.n {
+            // Only a separator remains. Keep a cell for the last page.
+            let k = s.n - 1
+            s.stops[k] -= 1
+            sizes[k] -= list_width(p, l, s.stops[k])
+            s.stops[s.n] = l.n
+            sizes[s.n] = list_width(p, l, l.n - 1)
+            s.n += 1
+            break
+        }
+    }
+    if bulk { return Ok(s) }
+    for i in (1..s.n).rev() {
+        let start: usize = if i == 1 { 0 } else { s.stops[i - 2] + promote }
+        while s.stops[i - 1] > start + 1 {
+            // r leaves the left page. d enters the right one.
+            let r = s.stops[i - 1] - 1
+            let d = r + promote
+            let gain = sizes[i] + list_width(p, l, d)
+            let loss = sizes[i - 1] - list_width(p, l, r)
+            if gain > loss || gain > cap { break }
+            sizes[i] = gain
+            sizes[i - 1] = loss
+            s.stops[i - 1] = r
+        }
+    }
+    Ok(s)
+}
+
+fn child_prefix(page: usize) -> [u8; 4] {
+    var b: [u8; 4] = [0; 4]
+    bytes.set_u32be(&mut b, 0, page as u32)
+    b
+}
+
+// Store the cells of the node at this level of the path, and restore the
+// balance of the tree up to the root.
+fn store_node(p: &mut Pager, path: &mut TreePath, start: usize, cells: CellList, right_child: usize, append: bool) -> Result<(), Error> {
+    var level = start
+    var node = cells
+    var right = right_child
+    var bulk = append
+    var spare = (node.base - p.lists) / list_bytes(p)
+    var typ = tree_page(p, path.levels[level].page)?[tree_start(path.levels[level].page)]
+    loop {
+        let page = path.levels[level].page
+        let cap = p.usable - tree_start(page) - tree_header(typ)
+        var total: usize = 0
+        for i in 0..node.n { total += list_width(p, &node, i) }
+        if total <= cap {
+            if level == 0 {
+                write_node_page(p, page, typ, &node, 0, node.n, right)?
+                if node.n == 0 && !tree_leaf(typ) { return shrink_root(p, page) }
+                return Ok(())
+            }
+            let up = path.levels[level - 1].page
+            if (cap - total) * 3 <= p.usable * 2 || tree_count(tree_page(p, up)?, up) == 0 {
+                return write_node_page(p, page, typ, &node, 0, node.n, right)
+            }
+        } else if level == 0 {
+            // The root keeps its number. Its content moves down.
+            let child = allocate_page(p)?
+            let blank = page_blank(p, child)?
+            blank[0] = typ
+            var none = EMPTY_LIST
+            list_reset(p, &mut none, (spare + 1) % 3)?
+            write_node_page(p, page, if tree_index(typ) { INDEX_NODE } else { TABLE_NODE }, &none, 0, 0, child)?
+            if path.depth == TREE_DEPTH { return Err(malformed()) }
+            for i in (0..path.depth).rev() { path.levels[i + 1] = path.levels[i] }
+            path.levels[1].page = child
+            path.levels[0].at = 0
+            path.depth += 1
+            level = 1
+        }
+        // Collect up to three siblings and the cells between them.
+        let parent = path.levels[level - 1].page
+        let k = path.levels[level - 1].at
+        let n = tree_count(tree_page(p, parent)?, parent)
+        let parent_type = tree_page(p, parent)?[tree_start(parent)]
+        let first: usize = if n < 2 || k == 0 { 0 } else { (k - 1).min(n - 2) }
+        let count = (n + 1).min(3)
+        var all = EMPTY_LIST
+        list_reset(p, &mut all, (spare + 1) % 3)?
+        var pages: [u32; MAX_SPLIT] = [0; MAX_SPLIT]
+        var last: usize = 0
+        for s in 0..count {
+            let u = tree_page(p, parent)?
+            let child = tree_child(p, u, parent, first + s)?
+            pages[s] = child as u32
+            if s > 0 && typ != TABLE_LEAF {
+                let off = tree_offset(u, parent, first + s - 1)
+                let c = tree_cell(p, u, parent, first + s - 1)?
+                let body = &u[off + 4..off + c.size]
+                if tree_leaf(typ) { list_push(p, &mut all, body, &[])? } else { list_push(p, &mut all, &child_prefix(last), body)? }
+            }
+            if first + s == k {
+                for i in 0..node.n { list_push(p, &mut all, list_cell(p, &node, i), &[])? }
+                last = right
+            } else {
+                let d = tree_page(p, child)?
+                if d[tree_start(child)] != typ { return Err(malformed()) }
+                list_page(p, &mut all, child, 0, tree_count(d, child))?
+                if !tree_leaf(typ) { last = tree_child(p, tree_page(p, child)?, child, tree_count(d, child))? }
+            }
+        }
+        let split = split_cells(p, &all, typ, bulk && k == n)?
+        for i in count..split.n { pages[i] = allocate_page(p)? as u32 }
+        for i in split.n..count { release_page(p, pages[i] as usize)? }
+        sort_pages(&mut pages[0..split.n])
+        // Replace the separators in the parent.
+        var upper = EMPTY_LIST
+        list_reset(p, &mut upper, (spare + 2) % 3)?
+        list_page(p, &mut upper, parent, 0, first)?
+        var lo: usize = 0
+        for i in 0..split.n {
+            let hi = split.stops[i]
+            let target = pages[i] as usize
+            var inner = last
+            if i + 1 < split.n {
+                let prefix = child_prefix(target)
+                if typ == TABLE_LEAF {
+                    var key: [u8; >..] = []
+                    let c = list_cell(p, &all, hi - 1)
+                    var at: usize = 0
+                    let _ = disk_read_varint(c, &mut at)?
+                    disk_varint(&mut key, disk_read_varint(c, &mut at)?)
+                    list_push(p, &mut upper, &prefix, &key)?
+                } else {
+                    let c = list_cell(p, &all, hi)
+                    if tree_leaf(typ) {
+                        list_push(p, &mut upper, &prefix, &c[0..leaf_size(p, c)?])?
+                    } else {
+                        inner = bytes.get_u32be(c, 0) as usize
+                        list_push(p, &mut upper, &prefix, &c[4..c.len()])?
+                    }
+                }
+            }
+            write_node_page(p, target, typ, &all, lo, hi, inner)?
+            lo = hi + (if typ == TABLE_LEAF { 0 } else { 1 })
+        }
+        let final_page = pages[split.n - 1] as usize
+        let rest = first + count - 1
+        let u = tree_page(p, parent)?
+        right = tree_child(p, u, parent, n)?
+        if rest == n { right = final_page } else {
+            let at = upper.n
+            list_page(p, &mut upper, parent, rest, n)?
+            bytes.set_u32be(list_cell(p, &upper, at), 0, final_page as u32)
+        }
+        spare = (spare + 2) % 3
+        node = upper
+        typ = parent_type
+        bulk = bulk && k == n
+        level -= 1
+    }
+}
+
+// The length of an index leaf cell without its padding.
+fn leaf_size(p: &Pager, c: &[u8]) -> Result<usize, Error> {
+    var at: usize = 0
+    let n = disk_read_varint(c, &mut at)? as usize
+    let local = disk_local(n, p.usable, true)
+    Ok(at + local + (if local < n { 4 } else { 0 }))
+}
+
+// A root without separators takes over the content of its only child.
+fn shrink_root(p: &mut Pager, root: usize) -> Result<(), Error> {
+    loop {
+        let d = tree_page(p, root)?
+        if tree_leaf(d[tree_start(root)]) || tree_count(d, root) != 0 { return Ok(()) }
+        let child = tree_child(p, d, root, 0)?
+        let c = tree_page(p, child)?
+        let typ = c[tree_start(child)]
+        let n = tree_count(c, child)
+        var l = EMPTY_LIST
+        list_reset(p, &mut l, 0)?
+        list_page(p, &mut l, child, 0, n)?
+        var total: usize = 0
+        for i in 0..n { total += list_width(p, &l, i) }
+        if total > p.usable - tree_start(root) - tree_header(typ) { return Ok(()) }
+        let right: usize = if tree_leaf(typ) { 0 } else { tree_child(p, tree_page(p, child)?, child, n)? }
+        write_node_page(p, root, typ, &l, 0, n, right)?
+        release_page(p, child)?
+    }
+}
+
+fn page_gap(d: &[u8], page: usize) -> usize {
+    let h = tree_start(page)
+    var start = bytes.get_u16be(d, h + 5) as usize
+    if start == 0 { start = 65536 }
+    let end = h + tree_header(d[h]) + tree_count(d, page) * 2
+    if start < end { 0 } else { start - end }
+}
+
+// Collect freeblocks and fragments left by other writers.
+fn tidy_page(p: &mut Pager, page: usize) -> Result<&mut mapped [u8], Error> {
+    let d = page_mut(p, page)?
+    let h = tree_start(page)
+    if bytes.get_u16be(d, h + 1) == 0 && d[h + 7] == 0 { return Ok(d) }
+    var l = EMPTY_LIST
+    list_reset(p, &mut l, 0)?
+    let n = tree_count(d, page)
+    list_page(p, &mut l, page, 0, n)?
+    let right: usize = if tree_leaf(d[h]) { 0 } else { bytes.get_u32be(d, h + 8) as usize }
+    write_node_page(p, page, d[h], &l, 0, n, right)?
+    page_mut(p, page)
+}
+
+// Insert one cell in front of position at. The slice must fit the gap.
+fn place_cell(d: &mut [u8], page: usize, at: usize, cell: &[u8]) {
+    let h = tree_start(page)
+    let n = tree_count(d, page)
+    var start = bytes.get_u16be(d, h + 5) as usize
+    if start == 0 { start = 65536 }
+    let len = cell.len().max(4)
+    start -= len
+    for i in cell.len()..len { d[start + i] = 0 }
+    move_bytes(&mut d[start..start + len], cell)
+    let first = h + tree_header(d[h])
+    var i = first + n * 2
+    while i > first + at * 2 { d[i + 1] = d[i - 1]; d[i] = d[i - 2]; i -= 2 }
+    bytes.set_u16be(d, first + at * 2, start as u16)
+    bytes.set_u16be(d, h + 3, (n + 1) as u16)
+    bytes.set_u16be(d, h + 5, start as u16)
+}
+
+// Remove one cell and close the gap it leaves.
+fn cut_cell(d: &mut [u8], page: usize, at: usize, size: usize, usable: usize) {
+    let h = tree_start(page)
+    let n = tree_count(d, page)
+    let first = h + tree_header(d[h])
+    let off = tree_offset(d, page, at)
+    var start = bytes.get_u16be(d, h + 5) as usize
+    if start == 0 { start = 65536 }
+    let len = if tree_leaf(d[h]) { size.max(4) } else { size }
+    var i = off
+    while i > start { i -= 1; d[i + len] = d[i] }
+    for k in at..n - 1 {
+        d[first + k * 2] = d[first + k * 2 + 2]
+        d[first + k * 2 + 1] = d[first + k * 2 + 3]
+    }
+    for k in 0..n - 1 {
+        let v = bytes.get_u16be(d, first + k * 2) as usize
+        if v < off { bytes.set_u16be(d, first + k * 2, (v + len) as u16) }
+    }
+    let now = if n == 1 { usable } else { start + len }
+    bytes.set_u16be(d, h + 3, (n - 1) as u16)
+    bytes.set_u16be(d, h + 5, now as u16)
+}
+
+fn insert_cell(p: &mut Pager, path: &mut TreePath, cell: &[u8]) -> Result<(), Error> {
+    let k = path.depth - 1
+    let end = path.levels[k]
+    let d = tidy_page(p, end.page)?
+    if page_gap(d, end.page) >= cell.len().max(4) + 2 {
+        place_cell(d, end.page, end.at, cell)
+        return Ok(())
+    }
+    let n = tree_count(d, end.page)
+    var l = EMPTY_LIST
+    list_reset(p, &mut l, 0)?
+    list_page(p, &mut l, end.page, 0, end.at)?
+    list_push(p, &mut l, cell, &[])?
+    list_page(p, &mut l, end.page, end.at, n)?
+    store_node(p, path, k, l, 0, end.at == n)
+}
+
+// Remove the entry at the end of the path, which is on a leaf.
+fn remove_leaf(p: &mut Pager, path: &mut TreePath) -> Result<(), Error> {
+    let k = path.depth - 1
+    let end = path.levels[k]
+    let d = tidy_page(p, end.page)?
+    let c = tree_cell(p, d, end.page, end.at)?
+    cut_cell(d, end.page, end.at, c.size, p.usable)
+    if k == 0 || page_gap(d, end.page) * 3 <= p.usable * 2 { return Ok(()) }
+    var l = EMPTY_LIST
+    list_reset(p, &mut l, 0)?
+    list_page(p, &mut l, end.page, 0, tree_count(d, end.page))?
+    store_node(p, path, k, l, 0, false)
+}
+
+// Exchange an interior entry for the leaf cell given, keeping its child.
+fn replace_node(p: &mut Pager, path: &mut TreePath, cell: &[u8]) -> Result<(), Error> {
+    let k = path.depth - 1
+    let end = path.levels[k]
+    let d = tree_page(p, end.page)?
+    let c = tree_cell(p, d, end.page, end.at)?
+    let n = tree_count(d, end.page)
+    let right = tree_child(p, d, end.page, n)?
+    var l = EMPTY_LIST
+    list_reset(p, &mut l, 0)?
+    list_page(p, &mut l, end.page, 0, end.at)?
+    list_push(p, &mut l, &child_prefix(c.child), cell)?
+    list_page(p, &mut l, end.page, end.at + 1, n)?
+    store_node(p, path, k, l, right, false)
+}
+
+fn on_leaf(p: &mut Pager, path: &TreePath) -> Result<bool, Error> {
+    let page = path_page(path)
+    Ok(tree_leaf(tree_page(p, page)?[tree_start(page)]))
+}
+
+// Delete the index entry equal to the probe, which names all key fields.
+fn delete_key(p: &mut Pager, root: usize, probe: &Probe) -> Result<bool, Error> {
+    var path = EMPTY_PATH
+    if !find_key(p, root, probe, false, true, &mut path)? { return Ok(false) }
+    let c = path_cell(p, &path)?
+    if on_leaf(p, &path)? {
+        free_overflow(p, c)?
+        remove_leaf(p, &mut path)?
+        return Ok(true)
+    }
+    // Move the greatest entry of the left subtree up. Its overflow pages
+    // move with it. Rebalancing may shift the entry being replaced.
+    descend_last(p, c.child, &mut path)?
+    if path.eof { return Err(malformed()) }
+    let page = path_page(&path)
+    let last = path_cell(p, &path)?
+    var cell: [u8; >..] = []
+    let off = tree_offset(tree_page(p, page)?, page, path.levels[path.depth - 1].at)
+    cell.extend(&tree_page(p, page)?[off..off + last.size])
+    remove_leaf(p, &mut path)?
+    if !find_key(p, root, probe, false, true, &mut path)? { return Err(malformed()) }
+    free_overflow(p, path_cell(p, &path)?)?
+    if on_leaf(p, &path)? {
+        let end = path.levels[path.depth - 1]
+        let d = tidy_page(p, end.page)?
+        cut_cell(d, end.page, end.at, tree_cell(p, d, end.page, end.at)?.size, p.usable)
+        return match insert_cell(p, &mut path, &cell) { Ok(_) => Ok(true), Err(e) => Err(e) }
+    }
+    replace_node(p, &mut path, &cell)?
+    Ok(true)
+}
+
+// Insert an index record, or replace the one with an equal key.
+fn put_key(p: &mut Pager, root: usize, probe: &Probe, payload: &[u8]) -> Result<(), Error> {
+    var path = EMPTY_PATH
+    let found = find_key(p, root, probe, false, true, &mut path)?
+    var cell: [u8; >..] = []
+    build_cell(p, 0, payload, true, &mut cell)?
+    if !found { return insert_cell(p, &mut path, &cell) }
+    let old = path_cell(p, &path)?
+    free_overflow(p, old)?
+    if !on_leaf(p, &path)? { return replace_node(p, &mut path, &cell) }
+    let end = path.levels[path.depth - 1]
+    let d = tidy_page(p, end.page)?
+    cut_cell(d, end.page, end.at, tree_cell(p, d, end.page, end.at)?.size, p.usable)
+    insert_cell(p, &mut path, &cell)
+}
+
+fn put_record(p: &mut Pager, root: usize, id: i64, payload: &[u8]) -> Result<(), Error> {
+    var path = EMPTY_PATH
+    let found = find_row(p, root, id, &mut path)?
+    var cell: [u8; >..] = []
+    build_cell(p, id, payload, false, &mut cell)?
+    if found {
+        free_overflow(p, path_cell(p, &path)?)?
+        let end = path.levels[path.depth - 1]
+        let d = tidy_page(p, end.page)?
+        cut_cell(d, end.page, end.at, tree_cell(p, d, end.page, end.at)?.size, p.usable)
+    }
+    insert_cell(p, &mut path, &cell)
+}
+
+fn delete_record(p: &mut Pager, root: usize, id: i64) -> Result<bool, Error> {
+    var path = EMPTY_PATH
+    if !find_row(p, root, id, &mut path)? { return Ok(false) }
+    free_overflow(p, path_cell(p, &path)?)?
+    remove_leaf(p, &mut path)?
+    Ok(true)
+}

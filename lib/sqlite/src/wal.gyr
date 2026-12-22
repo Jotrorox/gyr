@@ -227,6 +227,14 @@ pub fn checkpoint(db: &mut Database) -> Result<usize, Error> {
 fn checkpoint_connection(c: &mut Connection, truncate: bool = false) -> Result<usize, Error> {
     if c.scanning || c.backup_target { return Err(Error.State) }
     if c.in_tx { return Err(locked_error()) }
+    if c.pager != 0 {
+        refresh_paged(c)?
+        let p = connection_pager(c)
+        if !p.wal { return Ok(0) }
+        let r = checkpoint_log(p, if truncate { CHECK_TRUNCATE } else { CHECK_FULL }, c.timeout)?
+        if r.busy { return Err(locked_error()) }
+        return Ok(r.frames)
+    }
     acquire(c)?
     if let Err(e) = refresh(c) {
         unlock(c)

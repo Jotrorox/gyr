@@ -1,0 +1,694 @@
+// Snapshots of a paged database. A rollback-journal reader holds SQLite's
+// SHARED range. A WAL reader holds a read mark in the wal-index, and maps
+// each page to its newest frame at or below that mark.
+use hal.host
+use std.bytes
+use std.collections.vec
+use std.str
+use os.file
+use os.sys
+use os.clock
+
+const RESERVED_BYTE: u64 = PENDING_BYTE + 1
+const SHARED_FIRST: u64 = PENDING_BYTE + 2
+const SHARED_SIZE: u64 = 510
+const SHM_RECOVER: u64 = 122
+const SHM_READ: u64 = 123
+const READ_MARKS: usize = 5
+const NO_SLOT: usize = 99
+const MARK_UNUSED: u32 = 0xFFFF_FFFF
+const SYNC_OFF: u8 = 0
+const SYNC_NORMAL: u8 = 1
+const SYNC_FULL: u8 = 2
+const SCRATCH_PAGES: usize = 64
+
+fn sort_pages(list: &mut [u32]) {
+    var sorted = true
+    for i in 1..list.len() { if list[i - 1] > list[i] { sorted = false; break } }
+    if !sorted { vec.sort(list, fn(a: u32, b: u32) -> bool { a < b }) }
+}
+
+fn file_mode(p: &Pager) -> u32 {
+    match file.stat(&p.path[0..p.len]) { Ok(m) => m.mode & 0x1FF, Err(_) => 0x1A4 }
+}
+
+fn open_pager(path: &[u8], readonly: bool) -> Result<usize, Error> {
+    var a = allocate(host.size_of<Pager>())?
+    let p = pager_at(&mut a)
+    p.main = NO_FD
+    p.log = NO_FD
+    p.shm = NO_FD
+    p.spill = NO_FD
+    p.undo_fd = NO_FD
+    for i in 0..path.len() { p.path[i] = path[i] }
+    p.len = path.len()
+    p.readonly = readonly
+    p.limit = CACHE_BYTES
+    p.read_slot = NO_SLOT
+    p.sync = SYNC_FULL
+    p.newest = 0xFFFF_FFFF
+    p.oldest = 0xFFFF_FFFF
+    if let Err(e) = pager_memory(p) { close_pager(a); return Err(e) }
+    Ok(a)
+}
+
+fn pager_memory(p: &mut Pager) -> Result<(), Error> {
+    let words = (MAX_PAGES + 1) * 4
+    p.slots = allocate(words)?
+    p.spills = allocate(words)?
+    p.dirty = allocate(words)?
+    p.saved = allocate(words)?
+    p.logged = allocate(words)?
+    p.flags = allocate(MAX_PAGES + 1)?
+    p.undo = allocate(MAX_PAGES * host.size_of<Undo>())?
+    open_database(p)?
+    size_cache(p, DEFAULT_PAGE)
+}
+
+fn open_database(p: &mut Pager) -> Result<(), Error> {
+    raw_close(&mut p.main)
+    p.main = match raw_open(&p.path[0..p.len], if p.readonly { sys.O_RDONLY } else { sys.O_RDWR }, 0) {
+        Ok(fd) => fd,
+        Err(_) => return Err(sql_error(14, "unable to open database file")),
+    }
+    Ok(())
+}
+
+fn close_pager(a: usize) {
+    if a == 0 { return }
+    var owner = a
+    let p = pager_at(&mut owner)
+    if p.writing { cancel_write(p) }
+    p.hold = false
+    end_read(p)
+    close_log(p)
+    raw_close(&mut p.main)
+    raw_close(&mut p.spill)
+    raw_close(&mut p.undo_fd)
+    let words = (MAX_PAGES + 1) * 4
+    release_map(&mut p.slots, words)
+    release_map(&mut p.spills, words)
+    release_map(&mut p.dirty, words)
+    release_map(&mut p.saved, words)
+    release_map(&mut p.logged, words)
+    release_map(&mut p.flags, MAX_PAGES + 1)
+    release_map(&mut p.undo, MAX_PAGES * host.size_of<Undo>())
+    release_map(&mut p.frames, p.nframes * host.size_of<Frame>())
+    release_map(&mut p.data, p.nframes * p.size)
+    release_map(&mut p.images, UNDO_KEEP * p.size)
+    release_map(&mut p.scratch, SCRATCH_PAGES * p.size)
+    release_map(&mut p.lists, list_total(p.list_size))
+    let _ = sys.unmap_anon(a, host.size_of<Pager>())
+}
+
+// ---- rollback-journal snapshots ------------------------------------------
+
+fn lock_shared(p: &mut Pager, ms: i32) -> Result<(), Error> {
+    // A waiting writer holds PENDING, so that readers cannot starve it.
+    raw_lock(p.main, PENDING_BYTE, 1, false, ms)?
+    let result = raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, false, ms)
+    raw_unlock(p.main, PENDING_BYTE, 1)
+    result
+}
+
+fn begin_read(p: &mut Pager, ms: i32) -> Result<(), Error> {
+    if p.reading { return Ok(()) }
+    if p.wal { return begin_log_read(p, ms) }
+    // An empty file may have been replaced by its first writer.
+    if p.valid && p.file_size == 0 { open_database(p)?; p.valid = false }
+    lock_shared(p, ms)?
+    let result = load_snapshot(p, ms)
+    if result.is_err() || !p.wal { p.reading = result.is_ok() }
+    if result.is_err() { raw_unlock(p.main, SHARED_FIRST, SHARED_SIZE) }
+    result
+}
+
+fn load_snapshot(p: &mut Pager, ms: i32) -> Result<(), Error> {
+    hot_journal(p, ms)?
+    let size = raw_size(p.main)?
+    if size == 0 {
+        if p.file_size != 0 { drop_cache(p); p.version += 1 }
+        p.file_size = 0
+        p.pages = 0
+        p.change = 0
+        p.valid = true
+        return Ok(())
+    }
+    var head: [u8; 100] = [0; 100]
+    if raw_read(p.main, &mut head, 0)? != 100 || !str.eq(&head[0..16], "SQLite format 3\0") { return Err(sql_error(26, "file is not a database")) }
+    let page = disk_page_size(&head)
+    if !valid_page_size(page) || page - (head[20] as usize) < 480 { return Err(malformed()) }
+    var name: [u8; ..PATH_BYTES] = []
+    side_name(p, "-wal", &mut name)
+    if head[18] == 2 {
+        size_cache(p, page)?
+        p.usable = page - head[20] as usize
+        if p.left != 0 {
+            // Tell changes by others from the own checkpoint.
+            if let Ok(st) = file.stamp(&p.path[0..p.len]) { if st.mtime != p.left { p.version += 1 } }
+            if let Some(st) = sidecar(&name)? { if st.size != 0 { p.version += 1 } }
+            p.left = 0
+        }
+        open_log(p, ms)?
+        if let Err(e) = begin_log_read(p, ms) { close_log(p); return Err(e) }
+        return Ok(())
+    }
+    if let Some(st) = sidecar(&name)? { if st.size != 0 { return Err(malformed()) } }
+    if size % page as u64 != 0 { return Err(malformed()) }
+    let change = bytes.get_u32be(&head, 24)
+    if !p.valid || change != p.change || size != p.file_size || page != p.size {
+        drop_cache(p)
+        size_cache(p, page)?
+        if p.valid { p.version += 1 }
+    }
+    p.usable = page - head[20] as usize
+    p.change = change
+    p.file_size = size
+    if size / page as u64 > MAX_PAGES as u64 { return Err(Error.TooLarge) }
+    p.pages = (size / page as u64) as usize
+    p.valid = true
+    Ok(())
+}
+
+fn end_read(p: &mut Pager) {
+    if !p.reading || p.hold { return }
+    p.reading = false
+    if p.wal {
+        if p.read_slot != NO_SLOT && p.shm >= 0 { raw_unlock(p.shm, SHM_READ + p.read_slot as u64, 1) }
+        p.read_slot = NO_SLOT
+    } else { raw_unlock(p.main, SHARED_FIRST, SHARED_SIZE) }
+}
+
+// A nonempty journal without a RESERVED writer belongs to a crashed
+// commit. Restore the original pages under the EXCLUSIVE lock.
+fn hot_journal(p: &mut Pager, ms: i32) -> Result<(), Error> {
+    var name: [u8; ..PATH_BYTES] = []
+    side_name(p, "-journal", &mut name)
+    if !is_hot(p, &name)? { return Ok(()) }
+    if p.readonly { return Err(locked_error()) }
+    raw_lock(p.main, PENDING_BYTE, 2, true, ms)?
+    var result = raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, true, ms)
+    if result.is_ok() {
+        // Another connection may have finished the recovery meanwhile.
+        if let Ok(Some(st)) = sidecar(&name) { if st.size > 0 { result = replay_journal(p, &name) } }
+        p.valid = false
+        drop_cache(p)
+        let _ = raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, false, 0)
+    }
+    raw_unlock(p.main, PENDING_BYTE, 2)
+    result
+}
+
+fn is_hot(p: &mut Pager, name: &[u8]) -> Result<bool, Error> {
+    match sidecar(name)? { Some(st) => { if st.size == 0 { return Ok(false) } }, None => return Ok(false) }
+    if raw_busy(p.main, RESERVED_BYTE, 1)? { return Ok(false) }
+    // A persistent journal keeps its file with a zeroed header.
+    let fd = match raw_open(name, sys.O_RDONLY, 0) {
+        Ok(v) => v,
+        Err(e) => { if e == sys.ENOENT { return Ok(false) }; return Err(io_failure()) }
+    }
+    var first: [u8; 1] = [0]
+    let n = raw_read(fd, &mut first, 0)
+    var raw = fd
+    raw_close(&mut raw)
+    Ok(n? == 1 && first[0] != 0)
+}
+
+struct Segment { records: usize, nonce: u32, start: u64, next: u64 }
+
+fn journal_segment(fd: i32, at: u64, end: u64, sector: usize, size: usize) -> Result<Option<Segment>, Error> {
+    if at + 28 > end { return Ok(None) }
+    var h: [u8; 28] = [0; 28]
+    if raw_read(fd, &mut h, at)? != 28 { return Ok(None) }
+    if bytes.get_u64be(&h, 0) != JOURNAL_MAGIC {
+        if at == 0 { return Err(locked_error()) }
+        return Ok(None)
+    }
+    let start = at + sector as u64
+    let width = size as u64 + 8
+    if start > end { return Err(malformed()) }
+    var n = bytes.get_u32be(&h, 8) as u64
+    // The count is written after the records were synced. A zero count
+    // means that no page of this segment can have reached the database.
+    if n == 0 { return Ok(None) }
+    if n == 0xffffffff { n = (end - start) / width }
+    if n > (end - start) / width { return Err(malformed()) }
+    let stop = start + n * width
+    Ok(Some(Segment { records: n as usize, nonce: bytes.get_u32be(&h, 12), start: start, next: (stop + sector as u64 - 1) / sector as u64 * sector as u64 }))
+}
+
+// Validate every synced record before the first page is written back.
+fn replay_records(p: &mut Pager, fd: i32, end: u64, sector: usize, size: usize, pages: usize, apply: bool) -> Result<(), Error> {
+    var buf: [u8; >..] = []
+    for _i in 0..size + 8 { buf.push(0) }
+    var at: u64 = 0
+    while at < end {
+        let seg = match journal_segment(fd, at, end, sector, size)? { Some(s) => s, None => return Ok(()) }
+        for i in 0..seg.records {
+            if raw_read(fd, &mut buf, seg.start + i as u64 * (size as u64 + 8))? != size + 8 { return Err(malformed()) }
+            let page = bytes.get_u32be(&buf, 0) as usize
+            if page == 0 || bytes.get_u32be(&buf, 4 + size) != journal_sum(seg.nonce, &buf[4..4 + size]) { return Err(malformed()) }
+            if apply && page <= pages { raw_write(p.main, &buf[4..4 + size], (page - 1) as u64 * size as u64)? }
+        }
+        at = seg.next
+    }
+    Ok(())
+}
+
+fn journal_master(fd: i32, size: u64, master: &mut [u8; >..]) -> Result<u64, Error> {
+    if size < 48 { return Ok(size) }
+    var tail: [u8; 16] = [0; 16]
+    if raw_read(fd, &mut tail, size - 16)? != 16 { return Err(io_failure()) }
+    if bytes.get_u64be(&tail, 8) != JOURNAL_MAGIC { return Ok(size) }
+    // Rebuild the shape super_reference checks: header, then trailer.
+    let n = (bytes.get_u32be(&tail, 0) as u64 + 20).min(size - 28)
+    if n > 8192 { return Err(malformed()) }
+    var part: [u8; >..] = []
+    for _i in 0..28 + n as usize { part.push(0) }
+    if raw_read(fd, &mut part[0..28], 0)? != 28 || raw_read(fd, &mut part[28..28 + n as usize], size - n)? != n as usize { return Err(io_failure()) }
+    let end = super_reference(&part, master)?
+    Ok(size - n + (end as u64 - 28))
+}
+
+fn replay_journal(p: &mut Pager, name: &[u8]) -> Result<(), Error> {
+    var other: [u8; ..PATH_BYTES] = []
+    side_name(p, "-wal", &mut other)
+    if let Some(st) = sidecar(&other)? { if st.size > 0 { return Err(locked_error()) } }
+    var fd = match raw_open(name, sys.O_RDONLY, 0) { Ok(v) => v, Err(_) => return Err(io_failure()) }
+    var master: [u8; >..] = []
+    let result = replay_open(p, fd, &mut master)
+    raw_close(&mut fd)
+    result?
+    if file.remove(name).is_err() { return Err(io_failure()) }
+    sync_parent(&p.path[0..p.len])?
+    if master.len() != 0 { retire_super(&master, name) }
+    Ok(())
+}
+
+fn replay_open(p: &mut Pager, fd: i32, master: &mut [u8; >..]) -> Result<(), Error> {
+    let total = raw_size(fd)?
+    let end = journal_master(fd, total, master)?
+    // The group commit completed before this journal was cleaned up.
+    if master.len() != 0 && sidecar(master)?.is_none() { return Ok(()) }
+    var h: [u8; 28] = [0; 28]
+    if raw_read(fd, &mut h, 0)? != 28 || bytes.get_u64be(&h, 0) != JOURNAL_MAGIC { return Err(locked_error()) }
+    let pages = bytes.get_u32be(&h, 16) as usize
+    let sector = bytes.get_u32be(&h, 20) as usize
+    let size = bytes.get_u32be(&h, 24) as usize
+    if !valid_page_size(size) || sector < 512 || sector > 65536 || sector & (sector - 1) != 0 { return Err(malformed()) }
+    // An unsynced header protects nothing: the database is untouched.
+    if bytes.get_u32be(&h, 8) == 0 && pages != 0 { return Ok(()) }
+    replay_records(p, fd, end, sector, size, pages, false)?
+    replay_records(p, fd, end, sector, size, pages, true)?
+    raw_truncate(p.main, pages as u64 * size as u64)?
+    raw_sync(p.main)
+}
+
+// ---- WAL snapshots -------------------------------------------------------
+
+fn shm_read(p: &Pager, out: &mut [u8], at: usize) -> Result<(), Error> {
+    let fd = host.fd_from_raw(p.shm)
+    let result = read_index_at(&fd, out, at)
+    let _ = host.fd_into_raw(fd)
+    result
+}
+
+fn shm_write(p: &Pager, buf: &[u8], at: usize) -> Result<(), Error> {
+    let fd = host.fd_from_raw(p.shm)
+    let result = write_at(&fd, buf, at)
+    let _ = host.fd_into_raw(fd)
+    result
+}
+
+fn shm_header(p: &Pager) -> Result<WalHeader, Error> {
+    let fd = host.fd_from_raw(p.shm)
+    let result = read_wal_header(&fd)
+    let _ = host.fd_into_raw(fd)
+    result
+}
+
+// The caller holds SHARED on the database, which keeps the last closing
+// connection from unlinking these files underneath us.
+fn open_log(p: &mut Pager, ms: i32) -> Result<(), Error> {
+    if let Err(e) = attach_log(p, ms) {
+        raw_close(&mut p.log)
+        raw_close(&mut p.shm)
+        return Err(e)
+    }
+    p.wal = true
+    p.valid = false
+    reset_log_map(p)
+}
+
+fn attach_log(p: &mut Pager, ms: i32) -> Result<(), Error> {
+    var name: [u8; ..PATH_BYTES] = []
+    side_name(p, "-shm", &mut name)
+    p.private_log = false
+    p.shm = match raw_open(&name, sys.O_RDWR | sys.O_CREAT, file_mode(p)) {
+        Ok(fd) => fd,
+        Err(_) => {
+            if !p.readonly { return Err(sql_error(14, "unable to open the wal-index")) }
+            // Read-only media: rebuild a private index from the log.
+            p.private_log = true
+            NO_FD
+        }
+    }
+    side_name(p, "-wal", &mut name)
+    let flags = if p.private_log { sys.O_RDONLY } else { sys.O_RDWR | sys.O_CREAT }
+    p.log = match raw_open(&name, flags, file_mode(p)) {
+        Ok(fd) => fd,
+        Err(e) => {
+            if p.private_log && e == sys.ENOENT { return Ok(()) }
+            return Err(sql_error(14, "unable to open the write-ahead log"))
+        }
+    }
+    if p.private_log { return Ok(()) }
+    // The dead-man switch. Without any other client the index may stem
+    // from before a power failure, so the first client discards it.
+    let start = clock.monotonic_ns()
+    loop {
+        if !raw_busy(p.shm, SHM_DMS, 1)? && raw_lock(p.shm, SHM_DMS, 1, true, 0).is_ok() {
+            raw_truncate(p.shm, 0)?
+            raw_truncate(p.shm, SHM_BLOCK as u64)?
+        }
+        match raw_lock(p.shm, SHM_DMS, 1, false, 0) {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                if clock.monotonic_ns() - start >= ms.max(100) as u64 * 1000000 { return Err(e) }
+                clock.sleep(1.ms())
+            }
+        }
+    }
+}
+
+fn close_log(p: &mut Pager) {
+    if !p.wal { return }
+    p.wal = false
+    p.valid = false
+    // The last client removes the index. The log itself stays: a later
+    // connection recovers from it, and it may hold unsynced checkpoints.
+    if !p.readonly && p.shm >= 0 && raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, true, 0).is_ok() {
+        var name: [u8; ..PATH_BYTES] = []
+        side_name(p, "-shm", &mut name)
+        let _ = file.remove(&name)
+    }
+    raw_close(&mut p.shm)
+    raw_close(&mut p.log)
+    raw_unlock(p.main, SHARED_FIRST, SHARED_SIZE)
+}
+
+fn reset_log_map(p: &mut Pager) -> Result<(), Error> {
+    drop_cache(p)
+    reset_table(&mut p.logged)?
+    p.mapped = 0
+    Ok(())
+}
+
+// Record frames mapped+1..frames, and drop the cached copies they replace.
+fn extend_log_map(p: &mut Pager, frames: usize) -> Result<(), Error> {
+    var buf: [u8; 4096] = [0; 4096]
+    while p.mapped < frames {
+        // Entry frame + 34 of the array of 4096-entry blocks.
+        let entry = p.mapped + 34
+        let slot = entry % 4096
+        let n = (4096 - slot).min(frames - p.mapped).min(1024)
+        shm_read(p, &mut buf[0..n * 4], entry / 4096 * SHM_BLOCK + slot * 4)?
+        for i in 0..n {
+            let page = bytes.get_u32le(&buf, i * 4) as usize
+            if page == 0 || page > MAX_PAGES { return Err(malformed()) }
+            p.mapped += 1
+            page_table(p, p.logged)[page] = p.mapped as u32
+            forget_page(p, page)
+        }
+    }
+    Ok(())
+}
+
+fn read_marks(p: &Pager) -> Result<[u32; READ_MARKS], Error> {
+    var raw: [u8; 24] = [0; 24]
+    shm_read(p, &mut raw, 96)?
+    var marks: [u32; READ_MARKS] = [0; READ_MARKS]
+    for i in 0..READ_MARKS { marks[i] = bytes.get_u32le(&raw, 4 + i * 4) }
+    Ok(marks)
+}
+
+fn write_mark(p: &Pager, i: usize, v: u32) -> Result<(), Error> {
+    var raw: [u8; 4] = [0; 4]
+    bytes.set_u32le(&mut raw, 0, v)
+    shm_write(p, &raw, 100 + i * 4)
+}
+
+fn begin_log_read(p: &mut Pager, ms: i32) -> Result<(), Error> {
+    if p.private_log { return begin_private_read(p) }
+    let start = clock.monotonic_ns()
+    var tries: usize = 0
+    loop {
+        match try_log_read(p) {
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(e) => return Err(e),
+        }
+        tries += 1
+        if tries > 20 && clock.monotonic_ns() - start >= ms.max(50) as u64 * 1000000 { return Err(locked_error()) }
+        if tries > 5 { clock.sleep(1.ms()) }
+    }
+    if let Err(e) = adopt_header(p) {
+        p.reading = true
+        end_read(p)
+        return Err(e)
+    }
+    p.reading = true
+    Ok(())
+}
+
+fn try_log_read(p: &mut Pager) -> Result<bool, Error> {
+    var h = match shm_header(p) {
+        Ok(v) => v,
+        Err(_) => {
+            // A torn header, or none. Either a writer is publishing it
+            // now, or the index needs recovery under the WRITE lock.
+            if raw_lock(p.shm, SHM_WRITE, 1, true, 0).is_err() { return Ok(false) }
+            let result: Result<(), Error> = if shm_header(p).is_err() { recover_index(p) } else { Ok(()) }
+            raw_unlock(p.shm, SHM_WRITE, 1)
+            result?
+            shm_header(p)?
+        }
+    }
+    if h.backfilled == h.frames {
+        // Everything is in the database file. Mark 0 ignores the log.
+        if raw_lock(p.shm, SHM_READ, 1, false, 0).is_ok() {
+            let again = shm_header(p)
+            if let Ok(v) = again {
+                if str.eq(&v.raw, &h.raw) {
+                    p.read_slot = 0
+                    p.use_log = false
+                    p.head = v
+                    return Ok(true)
+                }
+            }
+            raw_unlock(p.shm, SHM_READ, 1)
+            return Ok(false)
+        }
+    }
+    let marks = read_marks(p)?
+    var best: usize = 0
+    var mark: u32 = 0
+    for i in 1..READ_MARKS {
+        if marks[i] <= h.frames as u32 && marks[i] >= mark && marks[i] != MARK_UNUSED { mark = marks[i]; best = i }
+    }
+    if best == 0 || (mark as usize) < h.frames {
+        for i in 1..READ_MARKS {
+            if raw_lock(p.shm, SHM_READ + i as u64, 1, true, 0).is_err() { continue }
+            let result = write_mark(p, i, h.frames as u32)
+            raw_unlock(p.shm, SHM_READ + i as u64, 1)
+            result?
+            best = i
+            mark = h.frames as u32
+            break
+        }
+        if best == 0 { return Ok(false) }
+    }
+    if raw_lock(p.shm, SHM_READ + best as u64, 1, false, 0).is_err() { return Ok(false) }
+    let now = read_marks(p)?
+    let again = shm_header(p)
+    if now[best] == mark && again.is_ok() {
+        let v = again?
+        if str.eq(&v.raw, &h.raw) {
+            // An older mark protects the log from a restart but would
+            // allow a checkpoint past this snapshot. It never can: the
+            // checkpointer stops at the lowest mark in use.
+            p.read_slot = best
+            p.use_log = true
+            p.head = v
+            return Ok(true)
+        }
+    }
+    raw_unlock(p.shm, SHM_READ + best as u64, 1)
+    Ok(false)
+}
+
+// Bring the page map and the cache up to the header just read.
+fn adopt_header(p: &mut Pager) -> Result<(), Error> {
+    let salt = bytes.get_u64be(&p.head.raw, 32)
+    let same = p.valid && salt == p.salt && p.head.frames >= p.mapped
+    if !same { reset_log_map(p)?; if p.valid { p.version += 1 } } else if p.head.frames > p.mapped { p.version += 1 }
+    p.salt = salt
+    extend_log_map(p, p.head.frames)?
+    if p.head.frames > 0 && bytes.get_u16le(&p.head.raw, 14) != (if p.size == 65536 { 1 } else { p.size }) as u16 { return Err(malformed()) }
+    let pages = bytes.get_u32le(&p.head.raw, 20) as usize
+    p.pages = if pages != 0 { pages } else { (raw_size(p.main)? / p.size as u64) as usize }
+    if p.pages > MAX_PAGES { return Err(Error.TooLarge) }
+    p.valid = true
+    Ok(())
+}
+
+// Visit the frames of the log's valid prefix, and return the header of
+// the last commit in it. Pages of an incomplete commit are not listed.
+fn scan_log(p: &mut Pager, list: &mut [u32; >..<]) -> Result<WalHeader, Error> {
+    var h = EMPTY_WAL_HEADER
+    if p.log < 0 { return Ok(h) }
+    var head: [u8; 32] = [0; 32]
+    let total = raw_size(p.log)?
+    if total < 32 || raw_read(p.log, &mut head, 0)? != 32 { return Ok(h) }
+    let magic = bytes.get_u32be(&head, 0)
+    var sum = WalSum { a: 0, b: 0, le: magic == 0x377F0682 }
+    wal_sum(&mut sum, &head[0..24])
+    if (magic & 0xFFFFFFFE) != 0x377F0682 || bytes.get_u32be(&head, 4) != 3007000 || sum.a != bytes.get_u32be(&head, 24) || sum.b != bytes.get_u32be(&head, 28) { return Ok(h) }
+    if bytes.get_u32be(&head, 8) as usize != p.size { return Err(malformed()) }
+    let width = p.size + 24
+    let count = ((total - 32) / width as u64) as usize
+    let batch = SCRATCH_PAGES / 2
+    var done: usize = 0
+    var stop = false
+    while done < count && !stop {
+        let n = batch.min(count - done)
+        let buf = host.view_mut(p, p.scratch, n * width)
+        if raw_read(p.log, buf, 32 + done as u64 * width as u64)? != n * width { break }
+        for i in 0..n {
+            let f = &buf[i * width..(i + 1) * width]
+            if bytes.get_u64be(f, 8) != bytes.get_u64be(&head, 16) { stop = true; break }
+            wal_sum(&mut sum, &f[0..8])
+            wal_sum(&mut sum, &f[24..width])
+            if sum.a != bytes.get_u32be(f, 16) || sum.b != bytes.get_u32be(f, 20) || bytes.get_u32be(f, 0) == 0 { stop = true; break }
+            list.push(bytes.get_u32be(f, 0))
+            let pages = bytes.get_u32be(f, 4)
+            if pages != 0 {
+                h.frames = list.len()
+                bytes.set_u32le(&mut h.raw, 16, h.frames as u32)
+                bytes.set_u32le(&mut h.raw, 20, pages)
+                bytes.set_u32le(&mut h.raw, 24, sum.a)
+                bytes.set_u32le(&mut h.raw, 28, sum.b)
+            }
+        }
+        done += n
+    }
+    while list.len() > h.frames { let _ = list.pop() }
+    bytes.set_u32le(&mut h.raw, 0, 3007000)
+    h.raw[12] = 1
+    h.raw[13] = (magic & 1) as u8
+    bytes.set_u16le(&mut h.raw, 14, if p.size == 65536 { 1 } else { p.size as u16 })
+    for i in 0..8 { h.raw[32 + i] = head[16 + i] }
+    h.pages = bytes.get_u32le(&h.raw, 20) as usize
+    Ok(h)
+}
+
+// Rebuild the wal-index from the checksummed log. The caller holds WRITE.
+fn recover_index(p: &mut Pager) -> Result<(), Error> {
+    raw_lock(p.shm, SHM_CHECKPOINT, 2, true, 1000)?
+    let result = rebuild_index(p)
+    raw_unlock(p.shm, SHM_CHECKPOINT, 2)
+    result
+}
+
+fn rebuild_index(p: &mut Pager) -> Result<(), Error> {
+    var list: [u32; >..<] = []
+    var h = scan_log(p, &mut list)?
+    if h.raw[12] == 0 {
+        bytes.set_u32le(&mut h.raw, 0, 3007000)
+        h.raw[12] = 1
+        bytes.set_u16le(&mut h.raw, 14, if p.size == 65536 { 1 } else { p.size as u16 })
+        if sys.try_random(&mut h.raw[32..40]).is_err() { return Err(io_failure()) }
+    }
+    index_frames(p, 0, &list)?
+    var marks: [u8; 24] = [0; 24]
+    for i in 8..24 { marks[i] = 255 }
+    bytes.set_u32le(&mut marks, 8, if h.frames > 0 { h.frames as u32 } else { MARK_UNUSED })
+    shm_write(p, &marks, 96)?
+    var tried: [u8; 4] = [0; 4]
+    bytes.set_u32le(&mut tried, 0, h.frames as u32)
+    shm_write(p, &tried, 128)?
+    let fd = host.fd_from_raw(p.shm)
+    let result = publish_wal_header(&fd, &mut h)
+    let _ = host.fd_into_raw(fd)
+    result
+}
+
+fn begin_private_read(p: &mut Pager) -> Result<(), Error> {
+    let size: u64 = if p.log < 0 { 0 } else { raw_size(p.log)? }
+    if !p.valid || size != p.log_size {
+        var list: [u32; >..<] = []
+        let h = scan_log(p, &mut list)?
+        reset_log_map(p)?
+        for i in 0..list.len() { page_table(p, p.logged)[list[i] as usize] = (i + 1) as u32 }
+        p.head = h
+        p.log_size = size
+        p.pages = if h.pages != 0 { h.pages } else { (raw_size(p.main)? / p.size as u64) as usize }
+    }
+    p.use_log = p.head.frames != 0
+    p.read_slot = NO_SLOT
+    p.valid = true
+    p.reading = true
+    Ok(())
+}
+
+// Enter frames first+1.. into the page arrays and hash tables. They stay
+// invisible to every reader until the header names them.
+fn index_frames(p: &Pager, first: usize, pages: &[u32]) -> Result<(), Error> {
+    var done: usize = 0
+    var block: [u8; SHM_BLOCK] = [0; SHM_BLOCK]
+    let size = raw_size(p.shm)?
+    while done < pages.len() {
+        let frame = first + done
+        let base = (frame + 34) / 4096 * SHM_BLOCK
+        let skip: usize = if base == 0 { 34 } else { 0 }
+        let prior = (frame + 34) % 4096 - skip
+        let n = (4096 - skip - prior).min(pages.len() - done)
+        if (base + SHM_BLOCK) as u64 > size { raw_write(p.shm, &[0], (base + SHM_BLOCK - 1) as u64)? }
+        shm_read(p, &mut block, base)?
+        // Slots left by a writer that never published, or by the log
+        // before a restart, must not survive above the committed limit.
+        var whole = false
+        if prior == 0 {
+            for i in skip * 4..SHM_BLOCK { block[i] = 0 }
+            whole = true
+        } else if bytes.get_u32le(&block, (skip + prior) * 4) != 0 {
+            for i in 0..8192 {
+                let at = 16384 + i * 2
+                if bytes.get_u16le(&block, at) as usize > prior { bytes.set_u16le(&mut block, at, 0) }
+            }
+            for i in (skip + prior) * 4..16384 { block[i] = 0 }
+            whole = true
+        }
+        if n > 64 { whole = true }
+        for i in 0..n {
+            let page = pages[done + i]
+            bytes.set_u32le(&mut block, (skip + prior + i) * 4, page)
+            var slot = (page as usize * 383) & 8191
+            var probes: usize = 0
+            while bytes.get_u16le(&block, 16384 + slot * 2) != 0 {
+                if probes >= 8192 { return Err(malformed()) }
+                slot = (slot + 1) & 8191
+                probes += 1
+            }
+            let at = 16384 + slot * 2
+            bytes.set_u16le(&mut block, at, (prior + i + 1) as u16)
+            if !whole { shm_write(p, &block[at..at + 2], base + at)? }
+        }
+        let at = (skip + prior) * 4
+        if whole {
+            shm_write(p, &block[skip * 4..SHM_BLOCK], base + skip * 4)?
+        } else { shm_write(p, &block[at..at + n * 4], base + at)? }
+        done += n
+    }
+    Ok(())
+}

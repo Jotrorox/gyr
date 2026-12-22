@@ -1,0 +1,263 @@
+// PRAGMA integrity_check and quick_check on the pages of a snapshot:
+// every page has one owner, the trees are balanced and in order, each
+// table row is valid, and every index has exactly the entries it should.
+use hal.host
+use std.bytes
+use std.str
+use os.sys
+
+struct PageCheck { owners: usize, size: usize, limit: usize, leaf: usize, entries: u64 }
+
+fn page_issue(q: &mut Context, what: &[u8], page: usize) -> Result<(), Error> {
+    var buf: [u8; >..] = []
+    buf.extend(what)
+    str.push_u64(&mut buf, page as u64)
+    verify_issue(q, &buf, NIL, NIL)
+}
+
+// Whether the page is valid and was not seen before.
+fn claim_page(p: &Pager, q: &mut Context, k: &mut PageCheck, page: usize) -> Result<bool, Error> {
+    if page == 0 || page > p.pages || page == lock_page(p) { page_issue(q, "invalid page number ", page)?; return Ok(false) }
+    let owners = host.view_mut(k, k.owners, k.size)
+    if owners[page] != 0 { page_issue(q, "2nd reference to page ", page)?; return Ok(false) }
+    owners[page] = 1
+    Ok(true)
+}
+
+fn check_freelist(p: &mut Pager, q: &mut Context, k: &mut PageCheck) -> Result<(), Error> {
+    let first = page_data(p, 1)?
+    let want = bytes.get_u32be(first, 36) as usize
+    var trunk = bytes.get_u32be(first, 32) as usize
+    var have: usize = 0
+    while trunk != 0 {
+        if q.nrow >= k.limit || !claim_page(p, q, k, trunk)? { return Ok(()) }
+        let d = page_data(p, trunk)?
+        let n = bytes.get_u32be(d, 4) as usize
+        if n > p.usable / 4 - 2 { return page_issue(q, "freelist leaf count too big on page ", trunk) }
+        for i in 0..n { if !claim_page(p, q, k, bytes.get_u32be(d, 8 + i * 4) as usize)? { return Ok(()) } }
+        have += n + 1
+        trunk = bytes.get_u32be(d, 0) as usize
+    }
+    if have != want { page_issue(q, "size of the freelist differs from ", want)? }
+    Ok(())
+}
+
+fn check_overflow(p: &mut Pager, q: &mut Context, k: &mut PageCheck, c: TreeCell) -> Result<(), Error> {
+    var left = c.payload - c.local
+    var page = c.overflow
+    while left > 0 {
+        if !claim_page(p, q, k, page)? { return Ok(()) }
+        left -= left.min(p.usable - 4)
+        page = bytes.get_u32be(page_data(p, page)?, 0) as usize
+    }
+    if page != 0 { page_issue(q, "overflow list is too long before page ", page)? }
+    Ok(())
+}
+
+// The structure of one tree. Rowids lie between the given bounds.
+#[recursive(max_depth = 24)]
+fn check_tree(p: &mut Pager, q: &mut Context, k: &mut PageCheck, page: usize, depth: usize, index: bool, low: i64, high: i64, open: bool) -> Result<(), Error> {
+    if q.nrow >= k.limit || !claim_page(p, q, k, page)? { return Ok(()) }
+    if depth >= 23 { return page_issue(q, "tree is too deep at page ", page) }
+    var typ: u8 = 0
+    var n: usize = 0
+    match tree_page(p, page) {
+        Ok(d) => { typ = d[tree_start(page)]; n = tree_count(d, page) }
+        Err(_) => return page_issue(q, "invalid tree page ", page),
+    }
+    if tree_index(typ) != index { return page_issue(q, "wrong type of tree page ", page) }
+    if tree_leaf(typ) {
+        if k.leaf == 0 { k.leaf = depth } else if k.leaf != depth { page_issue(q, "child page depth differs at page ", page)? }
+    }
+    var used: usize = tree_start(page) + tree_header(typ) + n * 2
+    var last = low
+    var first = open
+    for i in 0..n {
+        let c = match tree_cell(p, page_data(p, page)?, page, i) { Ok(v) => v, Err(_) => return page_issue(q, "invalid cell on page ", page) }
+        used += c.size.max(4)
+        if !index {
+            if (!first && c.id <= last) || c.id > high { return page_issue(q, "rowid out of order on page ", page) }
+        }
+        if c.overflow != 0 { check_overflow(p, q, k, c)? }
+        if !tree_leaf(typ) { check_tree(p, q, k, c.child, depth + 1, index, last, c.id, first)? }
+        last = c.id
+        first = false
+    }
+    if used > p.usable { page_issue(q, "cells overlap on page ", page)? }
+    if tree_leaf(typ) || index { k.entries += n as u64 }
+    if !tree_leaf(typ) { check_tree(p, q, k, tree_child(p, page_data(p, page)?, page, n)?, depth + 1, index, last, high, first)? }
+    Ok(())
+}
+
+fn check_root(p: &mut Pager, q: &mut Context, k: &mut PageCheck, root: usize, index: bool) -> Result<u64, Error> {
+    k.leaf = 0
+    k.entries = 0
+    check_tree(p, q, k, root, 1, index, -9223372036854775808, 9223372036854775807, true)?
+    Ok(k.entries)
+}
+
+fn index_label(db: &Store, t: usize, i: usize, out: &mut [u8; >..]) {
+    if i >= EXPLICIT_KEY { out.extend(data(db.indexes[i - EXPLICIT_KEY].name)) } else { disk_index_name(db.tables[t].name, i, out) }
+}
+
+fn index_issue(db: &Store, q: &mut Context, t: usize, i: usize, what: &[u8]) -> Result<(), Error> {
+    var name: [u8; >..] = []
+    index_label(db, t, i, &mut name)
+    verify_issue(q, what, literal(&name), NIL)
+}
+
+// Entries strictly ascend, and unique ones differ in their key fields.
+fn check_order(db: &mut Store, q: &mut Context, t: usize, i: usize, limit: usize) -> Result<(), Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    let root = if i == 0 { db.roots[t][0] } else { index_root(db, t, i) }
+    let layout = if i == 0 { key_layout(db, t, &EMPTY_KEY) } else { key_layout(db, t, index_key(db, t, i)) }
+    let unique = i != 0 && unique_index(db, i)
+    let fields = if i == 0 { layout.keyed } else { layout.count }
+    let key = if i == 0 { layout.keyed } else { index_key(db, t, i).count }
+    var path = EMPTY_PATH
+    var probe = EMPTY_PROBE
+    probe.encoding = db.encoding
+    probe.desc = layout.desc
+    probe.collations = layout.collations
+    var any = false
+    tree_first(p, root, &mut path)?
+    while !path.eof {
+        let c = path_cell(p, &path)?
+        if any {
+            probe.n = fields
+            var bad = compare_entry(p, path_page(&path), c, &probe)? <= 0
+            if bad { index_issue(db, q, t, i, "entries out of order in index ")? } else if unique {
+                var null = false
+                for f in 0..key { if probe.cells[f].kind == Kind.Null { null = true } }
+                probe.n = key
+                bad = !null && compare_entry(p, path_page(&path), c, &probe)? <= 0
+                if bad { index_issue(db, q, t, i, "non-unique entry in index ")? }
+            }
+            if bad || q.nrow >= limit { return Ok(()) }
+        }
+        live_reset(db)
+        var full: [u8; >..] = []
+        tree_payload(p, path_page(&path), c, c.payload, &mut full)?
+        var cells: [Cell; DISK_FIELDS] = [NIL; DISK_FIELDS]
+        if unpack_record(&mut db.pool, 1, &full, &mut cells, false)? < fields { return index_issue(db, q, t, i, "short entry in index ") }
+        for f in 0..fields { probe.cells[f] = cells[f] }
+        any = true
+        tree_next(p, &mut path)?
+    }
+    Ok(())
+}
+
+fn check_rows(db: &mut Store, q: &mut Context, scratch: &mut Context, t: usize, quick: bool, limit: usize) -> Result<[u64; EXPLICIT_KEY + MAX_INDEXES], Error> {
+    var counts: [u64; EXPLICIT_KEY + MAX_INDEXES] = [0; EXPLICIT_KEY + MAX_INDEXES]
+    var a = db.pager
+    let p = pager_at(&mut a)
+    let layout = key_layout(db, t, &EMPTY_KEY)
+    var path = EMPTY_PATH
+    var found = EMPTY_PATH
+    tree_first(p, db.roots[t][0], &mut path)?
+    while !path.eof && q.nrow < limit {
+        live_reset(db)
+        let c = path_cell(p, &path)?
+        if decode_entry(db, t, &layout, path_page(&path), c, c.id, all_columns()).is_err() {
+            verify_issue(q, "invalid record in ", db.tables[t].name, NIL)?
+            tree_next(p, &mut path)?
+            continue
+        }
+        complete_row(db, db.nr)?
+        db.nr = 1
+        verify_table(db, q, scratch, t, limit, true)?
+        var i = if quick { NO } else { next_index(db, t, 0) }
+        while i != NO {
+            let key = index_key(db, t, i)
+            if index_member(&db.rows[0], key) {
+                counts[i] += 1
+                let entry = key_layout(db, t, key)
+                var probe = EMPTY_PROBE
+                layout_probe(db, &entry, &db.rows[0], entry.count, &mut probe)?
+                if !find_key(p, index_root(db, t, i), &probe, false, true, &mut found)? {
+                    index_issue(db, q, t, i, "row missing from index ")?
+                    if q.nrow >= limit { break }
+                }
+            }
+            i = next_index(db, t, i)
+        }
+        tree_next(p, &mut path)?
+    }
+    live_reset(db)
+    Ok(counts)
+}
+
+fn check_all(db: &mut Store, q: &mut Context, scratch: &mut Context, k: &mut PageCheck, target: usize) -> Result<(), Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    let quick = is(q, 1, "quick_check")
+    if p.pages == 0 { return Ok(()) }
+    if target == NO {
+        check_freelist(p, q, k)?
+        let _ = check_root(p, q, k, 1, false)?
+    }
+    for t in 0..db.nt {
+        if target != NO && t != target { continue }
+        var entries: [u64; EXPLICIT_KEY + MAX_INDEXES] = [0; EXPLICIT_KEY + MAX_INDEXES]
+        let before = q.nrow
+        let _ = check_root(p, q, k, db.roots[t][0], db.tables[t].without_rowid)?
+        var i = next_index(db, t, 0)
+        while i != NO {
+            entries[i] = check_root(p, q, k, index_root(db, t, i), true)?
+            i = next_index(db, t, i)
+        }
+        // Do not follow the pointers of a tree that is damaged.
+        if q.nrow != before { continue }
+        if db.tables[t].without_rowid { check_order(db, q, t, 0, k.limit)? }
+        i = if quick { NO } else { next_index(db, t, 0) }
+        while i != NO && q.nrow < k.limit {
+            check_order(db, q, t, i, k.limit)?
+            i = next_index(db, t, i)
+        }
+        if q.nrow != before { continue }
+        let counts = check_rows(db, q, scratch, t, quick, k.limit)?
+        i = if quick { NO } else { next_index(db, t, 0) }
+        while i != NO && q.nrow < k.limit {
+            if counts[i] != entries[i] { index_issue(db, q, t, i, "wrong # of entries in index ")? }
+            i = next_index(db, t, i)
+        }
+    }
+    if target != NO { return Ok(()) }
+    let owners = host.view(k, k.owners, k.size)
+    for page in 1..p.pages + 1 {
+        if q.nrow >= k.limit { break }
+        if owners[page] == 0 && page != lock_page(p) { page_issue(q, "never used: page ", page)? }
+    }
+    Ok(())
+}
+
+fn check_paged(db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    var target = NO
+    var limit: usize = 100
+    if q.ntok > 2 {
+        let arg = tok(q, if is(q, 3, "-") || is(q, 3, "+") { 4 } else { 3 }).value
+        if arg.kind == Kind.Text {
+            target = if catalog_name(data(arg)) { db.nt } else { find_table(db, data(arg)) }
+            if target == NO { return Err(sql_error(1, "no such table")) }
+        } else if arg.i > 0 && !is(q, 3, "-") { limit = arg.i as usize }
+    }
+    var a = db.pager
+    let size = pager_at(&mut a).pages + 1
+    var k = PageCheck { owners: allocate(size)?, size: size, limit: limit, leaf: 0, entries: 0 }
+    var result: Result<(), Error> = Ok(())
+    match new_context() {
+        Ok(v) => {
+            var ptr = v
+            let scratch = context(&mut ptr)
+            scratch.case_sensitive_like = q.case_sensitive_like
+            result = check_all(db, q, scratch, &mut k, target)
+            free_context(ptr)
+        }
+        Err(e) => { result = Err(e) }
+    }
+    let _ = sys.unmap_anon(k.owners, size)
+    result?
+    if q.nrow == 0 { q.rows[0].cells[0] = literal("ok"); q.nrow = 1 }
+    Ok(())
+}

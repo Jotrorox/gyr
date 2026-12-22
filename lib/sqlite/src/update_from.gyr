@@ -104,10 +104,10 @@ fn collect_update_from(db: &Store, q: &mut Context, plan: &WritePlan, batch: &mu
     joined_pairs(db, q, &mut p, &mut pairs)?
     if pairs.len() == 0 { return Ok(()) }
     let count = p.scope.join.width * MAX_ROWS
-    let _ = reserve_bytes(&mut q.pool, q.pool.used % 2)?
-    scope.join.tuples = reserve_bytes(&mut q.pool, (count + MAX_ROWS) * 2)?
-    let slots = host.view_mut_as<u16, Context>(q, scope.join.tuples, count + MAX_ROWS)
-    let source = host.view_as<u16, Context>(q, p.scope.join.tuples, count)
+    let _ = reserve_bytes(&mut q.pool, (4 - q.pool.used % 4) % 4)?
+    scope.join.tuples = reserve_bytes(&mut q.pool, (count + MAX_ROWS) * 4)?
+    let slots = host.view_mut_as<u32, Context>(q, scope.join.tuples, count + MAX_ROWS)
+    let source = host.view_as<u32, Context>(q, p.scope.join.tuples, count)
     for i in 0..count { slots[i] = source[i] }
     for target in 0..db.nr {
         if db.rows[target].table != plan.table { continue }
@@ -115,7 +115,7 @@ fn collect_update_from(db: &Store, q: &mut Context, plan: &WritePlan, batch: &mu
         // SQLite permits any one match. Keep the final source tuple.
         for pair in pairs {
             let r = pair.rows[0]
-            slots[count + r] = (target + 1) as u16
+            slots[count + r] = (target + 1) as u32
             let save = q.pool.used
             if pred.lo != pred.hi { bind_correlations(db, q, &scope, [r, NO], pred)? }
             let found = pred.lo == pred.hi || truth(sql_expr(db, q, &scope, [r, NO], &[], pred.lo + 1, pred.hi, 0)?)

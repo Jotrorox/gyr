@@ -134,16 +134,16 @@ fn check_recovery(name: &[u8], log: &[u8]) {
     sqlite.exec(&mut recovered, "UPDATE editor SET position=14").unwrap()
     sqlite.close(recovered).unwrap()
 
-    // A damaged committed generation cannot be mistaken for an empty WAL.
+    // Frames count up to the first damaged one, as in SQLite. What was
+    // checkpointed before stays intact.
     var bytes: [u8; >..] = []
     let _ = file.read_to(log, &mut bytes).unwrap()
     bytes[70] ^= 1
     file.write_all(log, &bytes).unwrap()
-    match sqlite.open(name) {
-        Ok(bad) => { sqlite.close(bad).unwrap(); assert(false) }
-        Err(e) => expect_code(e, 11),
-    }
-    assert(file.exists(log))
+    var last = sqlite.open(name).unwrap()
+    assert(saved_position(&mut last) == 13)
+    verify_text(&mut last, "PRAGMA integrity_check", "ok", 1)
+    sqlite.close(last).unwrap()
 }
 
 #[test]

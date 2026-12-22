@@ -1,0 +1,307 @@
+// INSERT, UPDATE and DELETE on paged tables. A statement on one table
+// loads only the rows it changes and those in conflict with them. The
+// evaluator in dml.gyr works on these rows and settles them in batches.
+// Statements with triggers, correlated subqueries, UPDATE FROM or WITH
+// run on complete copies of the tables they can reach instead.
+use hal.host
+use os.sys
+use std.str
+
+const WRITE_BATCH: usize = 64
+
+fn owner_of(db: &Store, address: &mut usize) -> &mut mapped Connection {
+    address = db.owner
+    conn(address)
+}
+
+// ---- hooks of the evaluator ----------------------------------------------
+
+// The rowid before the next one that is generated, or the next handle of
+// a table without rowids.
+fn live_highest(db: &Store, t: usize, omit: usize) -> Result<i64, Error> {
+    var a: usize = 0
+    let work = store_of(db, &mut a)
+    if db.tables[t].without_rowid { work.next_handle += 1; return Ok(work.next_handle - 1) }
+    if db.tables[t].auto_inc { load_sequences(work)? }
+    var pager = db.pager
+    let p = pager_at(&mut pager)
+    var path = EMPTY_PATH
+    tree_last(p, db.roots[t][0], &mut path)?
+    let loaded = largest_id(db, t, omit)
+    if path.eof { return Ok(loaded) }
+    let last = path_cell(p, &path)?.id
+    var any = false
+    for i in 0..db.nr { if i != omit && db.rows[i].table == t { any = true } }
+    Ok(if any { last.max(loaded) } else { last })
+}
+
+fn load_sequences(db: &mut Store) -> Result<(), Error> {
+    let seq = find_table(db, "sqlite_sequence")
+    if seq == NO { return Ok(()) }
+    for i in 0..db.nr { if db.rows[i].table == seq { return Ok(()) } }
+    load_table(db, seq, true)
+}
+
+fn occupied_rowid(db: &Store, t: usize, id: i64) -> Result<bool, Error> {
+    if locate_row(db, t, id) != NO { return Ok(true) }
+    if !db.live { return Ok(false) }
+    var pager = db.pager
+    var path = EMPTY_PATH
+    find_row(pager_at(&mut pager), db.roots[t][0], id, &mut path)
+}
+
+// Write the changed rows and forget all of them.
+fn settle_batch(db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    var a: usize = 0
+    let c = owner_of(db, &mut a)
+    settle(db)?
+    if q.foreign_keys { note_suspects(c, db)? }
+    own_rows(q, q.owned)?
+    q.owned = q.nrow
+    live_reset(db)
+    Ok(())
+}
+
+// ---- targets of UPDATE and DELETE ----------------------------------------
+
+// All targets are known before the first change. For each one, the map
+// has its rowid or the offset of its primary key, packed like a record.
+struct Targets { base: usize, size: usize, count: usize }
+
+fn primary_mask(db: &Store, t: usize) -> u64 {
+    var mask: u64 = 0
+    for k in 0..db.tables[t].count { if db.tables[t].cols[k].pk { mask = mask | (1 << k) } }
+    mask
+}
+
+fn find_targets(db: &mut Store, q: &mut Context, plan: &WritePlan, predicate: usize) -> Result<Targets, Error> {
+    let t = plan.table
+    var ids: [i64; >..] = []
+    var keys: [u8; >..] = []
+    var p = EMPTY_PLAN
+    p.scope = mutation_scope(db, q, t, false)
+    if predicate != plan.end { p.filter = SqlRange { lo: predicate + 1, hi: plan.end } }
+    let terms = scan_terms(db, q, &p)?
+    let mask = column_mask(db, q, t) | primary_mask(db, t)
+    let key = key_layout(db, t, &EMPTY_KEY)
+    var s = choose_scan(db, q, &p, t, &terms, mask, false)?
+    while scan_next(db, q, &mut s)? {
+        let used = q.pool.used
+        let base = db.pool.used
+        scan_decode(db, &s, &key)?
+        let hit = predicate == plan.end || truth(eval(db, q, predicate + 1, plan.end, db.nr, NO)?)
+        q.pool.used = used
+        if hit {
+            if has_rowid(db, t) { ids.push(db.rows[db.nr].id) } else {
+                var cells: [Cell; DISK_FIELDS] = [NIL; DISK_FIELDS]
+                for k in 0..key.keyed { cells[k] = db.rows[db.nr].cells[key.cols[k]] }
+                ids.push(keys.len() as i64)
+                pack_record(&cells[0..key.keyed], NO, 1, &mut keys)?
+            }
+        }
+        db.pool.used = base
+    }
+    var list = Targets { base: 0, size: ids.len() * 8 + keys.len(), count: ids.len() }
+    if ids.len() == 0 { return Ok(list) }
+    list.base = allocate(list.size)?
+    var owner = list.base
+    let out = host.view_mut_as<i64, usize>(&mut owner, list.base, ids.len())
+    for i in 0..ids.len() { out[i] = ids[i] }
+    if keys.len() != 0 { move_bytes(host.view_mut(&mut owner, list.base + ids.len() * 8, keys.len()), &keys) }
+    Ok(list)
+}
+
+fn load_target(db: &mut Store, t: usize, list: Targets, i: usize) -> Result<usize, Error> {
+    var owner = list.base
+    let ids = host.view_as<i64, usize>(&owner, list.base, list.count)
+    if has_rowid(db, t) { return load_rowid(db, t, ids[i]) }
+    let bytes = list.size - list.count * 8
+    let end = if i + 1 < list.count { ids[i + 1] as usize } else { bytes }
+    var cells: [Cell; DISK_FIELDS] = [NIL; DISK_FIELDS]
+    let n = unpack_record(&mut db.pool, 1, &host.view(&owner, list.base + list.count * 8, bytes)[(ids[i] as usize)..end], &mut cells, true)?
+    let key = key_layout(db, t, &EMPTY_KEY)
+    var row = Row { table: t, ..EMPTY_ROW }
+    for k in 0..n { row.cells[key.cols[k]] = cells[k] }
+    load_primary(db, t, &row)
+}
+
+#[recursive(max_depth = 64)]
+fn change_targets(db: &mut Store, q: &mut Context, plan: &WritePlan, predicate: usize, chain: Chain, current: Chain, list: Targets) -> Result<(), Error> {
+    for j in 0..list.count {
+        let i = load_target(db, plan.table, list, j)?
+        if i != NO { change_target(db, q, plan, i, predicate, chain, current)? }
+        if (j + 1) % WRITE_BATCH == 0 || db.nr >= WRITE_BATCH * 4 || db.pool.used - db.schema_pool > POOL_BYTES / 4 { settle_batch(db, q)? }
+    }
+    settle_batch(db, q)
+}
+
+#[recursive(max_depth = 64)]
+fn change_live(db: &mut Store, q: &mut Context, plan: &WritePlan, predicate: usize, chain: Chain, current: Chain) -> Result<(), Error> {
+    if plan.action == WriteKind.Delete && predicate == plan.end && q.ncol == 0 && !is_referenced(db, q, plan.table) { return empty_table(db, q, plan.table) }
+    let list = find_targets(db, q, plan, predicate)?
+    let result = change_targets(db, q, plan, predicate, chain, current, list)
+    if list.base != 0 { let _ = sys.unmap_anon(list.base, list.size) }
+    result
+}
+
+fn is_referenced(db: &Store, q: &Context, t: usize) -> bool {
+    if !q.foreign_keys { return false }
+    for i in 0..db.nt { for fk in db.tables[i].references { if str.eq_ignore_case(data(fk.parent), data(db.tables[t].name)) { return true } } }
+    false
+}
+
+// DELETE without WHERE frees the trees page by page.
+fn empty_table(db: &mut Store, q: &mut Context, t: usize) -> Result<(), Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    let n = clear_tree(p, db.roots[t][0])?
+    var i = next_index(db, t, 0)
+    while i != NO {
+        let _ = clear_tree(p, index_root(db, t, i))?
+        i = next_index(db, t, i)
+    }
+    q.changes = n as i32
+    q.total = q.total +% q.changes
+    Ok(())
+}
+
+// ---- statements ----------------------------------------------------------
+
+fn triggered(db: &Store, t: usize) -> bool {
+    for i in 0..db.ntr { if str.eq_ignore_case(data(db.triggers[i].table), data(db.tables[t].name)) { return true } }
+    false
+}
+
+// Whether the statement can run on the rows it touches: neither the
+// target nor a table changed by its foreign key actions has a trigger.
+fn suits_live(db: &Store, q: &Context) -> Result<bool, Error> {
+    if q.with_write || q.imports.len() != 0 { return Ok(false) }
+    let (action, _, at) = write_head(q)?
+    let t = find_table(db, word(q, at))
+    if t == NO || db.tables[t].module != 0 { return Ok(false) }
+    if action == WriteKind.Update {
+        let plan = write_plan(db, q)?
+        if update_from_position(q, &plan) < plan.end { return Ok(false) }
+    }
+    var changed: u64 = 1 << t
+    var before: u64 = 0
+    while changed != before {
+        before = changed
+        for i in 0..db.nt {
+            if (changed & (1 << i)) != 0 && triggered(db, i) { return Ok(false) }
+            if !q.foreign_keys { continue }
+            for fk in db.tables[i].references {
+                let parent = find_table(db, data(fk.parent))
+                if parent != NO && (changed & (1 << parent)) != 0 && (fk.on_delete != FK_NO_ACTION || fk.on_update != FK_NO_ACTION) { changed = changed | (1 << i) }
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn run_live(db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    db.streaming = true
+    let captured = capture_write_subqueries(db, q)
+    db.streaming = false
+    captured?
+    for s in q.write_subs { if s.cache != 0 || s.side == DEFERRED_JOIN_SUBQUERY { return Err(unfit(db)) } }
+    if q.ncol != 0 { describe_mutation(db, q)? }
+    q.owned = q.nrow
+    db.live = true
+    var result = execute_mutation(db, q, DIRECT)
+    // OR FAIL keeps the rows that were complete before the failure.
+    if let Err(e) = result {
+        if q.fail_error && db.nr != 0 { result = settle_batch(db, q); if result.is_ok() { result = Err(e) } }
+    }
+    db.live = false
+    result
+}
+
+// Evaluate on complete tables, then apply the difference.
+fn run_loaded(c: &mut Connection, db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    load_reachable(db, q, true)?
+    let first = db.nt
+    add_imports(db, q, true)?
+    if q.with_write { with_context(db, q, true)? } else {
+        capture_write_subqueries(db, q)?
+        if q.ncol != 0 { describe_mutation(db, q)? }
+        if let Err(e) = execute_mutation(db, q, DIRECT) {
+            if !q.fail_error { return Err(e) }
+            q.pending = e
+        }
+    }
+    remove_imports(db, first, q.imports.len())
+    if c.foreign_keys {
+        if !c.defer_keys || !c.in_tx { foreign_check(db, !c.in_tx)? }
+        if c.in_tx && foreign_check(db, true).is_err() { c.suspects.all = true }
+    }
+    own_results(q)?
+    settle(db)
+}
+
+fn change_rows(c: &mut Connection, db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    let used = q.pool.used
+    let first = c.suspects.count
+    if suits_live(db, q)? {
+        db.unfit = false
+        let result = run_live(db, q)
+        if !db.unfit {
+            if let Err(e) = result {
+                if !q.fail_error { return Err(e) }
+                q.pending = e
+            }
+            if c.foreign_keys && (!c.defer_keys || !c.in_tx) { return check_statement_suspects(c, first, !c.in_tx) }
+            return Ok(())
+        }
+        db.unfit = false
+        live_reset(db)
+        q.pool.used = used
+        q.nrow = 0
+        c.suspects.count = first
+    }
+    run_loaded(c, db, q)
+}
+
+// Run a statement body in the write transaction, on its own if there is
+// none, and undo exactly this statement if it fails.
+fn paged_change(c: &mut Connection, q: &mut Context, body: fn(&mut Connection, &mut Store, &mut Context) -> Result<(), Error>) -> Result<(), Error> {
+    if c.query_only { return Err(read_only_error()) }
+    enter_write(c)?
+    let p = connection_pager(c)
+    let suspects = c.suspects.count
+    if c.in_tx {
+        if let Err(e) = push_mark(p) { return Err(e) }
+    }
+    let db = store(&mut c.current)
+    db.owner = host.addr_of<Connection>(c)
+    var result = body(c, db, q)
+    db.live = false
+    db.streaming = false
+    live_reset(db)
+    for i in 0..db.nt { db.tables[i].pending_id = -1 }
+    if c.in_tx {
+        if result.is_err() {
+            c.stale = true
+            c.suspects.count = suspects
+            rollback_mark(p, p.nmark - 1)?
+        }
+        release_mark(p)?
+    } else {
+        if result.is_ok() { result = commit_paged(c) }
+        if result.is_err() { c.stale = true; cancel_write(p) }
+        forget_suspects(c)
+        c.defer_keys = false
+        end_read(p)
+        if result.is_ok() { check_paged_log(c) }
+    }
+    if let Err(e) = result {
+        q.fail_error = false
+        if q.rollback_error && c.in_tx { end_paged_tx(c, true)? }
+        return Err(e)
+    }
+    c.changes = q.changes
+    c.total = q.total
+    c.last_id = q.last_id
+    if q.fail_error { return Err(q.pending) }
+    Ok(())
+}

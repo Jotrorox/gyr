@@ -16,8 +16,9 @@ const MAX_RESULT_COLUMNS: usize = 64
 const MAX_COLUMNS: usize = MAX_RESULT_COLUMNS
 const MAX_PARAMETERS: usize = 32766
 const MAX_TOKENS: usize = 65536
-const MAX_ROWS: usize = 32768
-const POOL_BYTES: usize = 16 * 1024 * 1024
+// These arenas are reserved, not committed, except on Windows.
+const MAX_ROWS: usize = ROW_CAPACITY
+const POOL_BYTES: usize = PAYLOAD_CAPACITY
 
 struct Pool { base: usize, used: usize }
 const FK_NO_ACTION: u8 = 0
@@ -39,6 +40,19 @@ const EMPTY_TABLE: Table = Table { fts_delete: false, fts_detail: FtsDetail.Full
 const EMPTY_TRIGGER: Trigger = Trigger { binding: 0, instead: false, name: NIL, table: NIL, sql: NIL }
 
 struct Store {
+    // A paged store holds the schema and the rows of one statement. The
+    // rows as stored are at live_base (page_rows.gyr).
+    pager: usize,
+    live: bool,
+    // Selects load their rows themselves, or set unfit and fail.
+    streaming: bool,
+    unfit: bool,
+    owner: usize,
+    live_base: usize,
+    nbase: usize,
+    next_handle: i64,
+    schema_pool: usize,
+    format: u32,
     schema_alias: [u8; ..256],
     schema_id: usize,
     refs: usize,
@@ -73,6 +87,10 @@ enum Tag { Word, Quoted, Number, String, Blob, Param, Symbol, End }
 struct Token { tag: Tag, value: Cell, raw: Cell, index: usize }
 const END_TOKEN: Token = Token { tag: Tag.End, value: NIL, raw: NIL, index: 0 }
 struct Context {
+    // Finished aggregates of the running arm (page_read.gyr).
+    streamed: [StreamCall; ..MAX_CALLS],
+    // Results before this one own their payloads (page_write.gyr).
+    owned: usize,
     enclosing: ParentSource,
     trigger_binding: usize,
     in_view: bool,

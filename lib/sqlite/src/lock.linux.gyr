@@ -35,3 +35,26 @@ fn read_index_at(shm: &Fd, out: &mut [u8], offset: usize) -> Result<(), Error> {
 fn write_at(shm: &Fd, buf: &[u8], offset: usize) -> Result<(), Error> {
     write_fd_at(shm, buf, offset)
 }
+
+fn lock_drop(fd: &Fd, offset: u64, len: u64) {
+    var record: [u8; 32] = [0; 32]
+    bytes.set_u64le(&mut record, 8, offset)
+    bytes.set_u64le(&mut record, 16, len)
+    bytes.set_u16le(&mut record, 0, 2)
+    let _ = sys_fcntl(fd, 37, host.addr_of(&record) as i64)
+}
+
+// Whether another open file description holds a lock in this range.
+fn range_busy(fd: &Fd, offset: u64, len: u64) -> Result<bool, Errno> {
+    var record: [u8; 32] = [0; 32]
+    bytes.set_u64le(&mut record, 8, offset)
+    bytes.set_u64le(&mut record, 16, len)
+    bytes.set_u16le(&mut record, 0, 1)
+    let _ = sys_fcntl(fd, 36, host.addr_of(&record) as i64)?
+    Ok(bytes.get_u16le(&record, 0) != 2)
+}
+
+// Databases are read and written page by page (pager.gyr).
+const PAGED: bool = true
+const ROW_CAPACITY: usize = 131072
+const PAYLOAD_CAPACITY: usize = 128 * 1024 * 1024

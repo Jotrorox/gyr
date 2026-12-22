@@ -1,4 +1,4 @@
-test      ./tests (macos-aarch64, 75 tests, 82992 bytes of image)
+test      ./tests (macos-aarch64, 76 tests, 83024 bytes of image)
 ok        copies_every_size
 ok        extends_every_length
 ok        base_case_at_calls
@@ -69,12 +69,13 @@ FAIL      copied_check_traps        trap bounds at ./tests/unroll.gyr:90:26
 ok        recursion_once_more
 FAIL      recursion_traps           trap overflow at ./tests/unroll.gyr:104:29
 ok        division_once
+ok        view_elements
 ok        shrink_wrap
 ok        biased_copies
 ok        loop_constants
 ok        paired_accesses
 FAIL      frameless_check_traps     trap bounds at ./tests/wrap.gyr:42:39
-result    65 passed, 10 failed
+result    66 passed, 10 failed
 --- stderr
 ./tests/joins.gyr:33:13: error: trap bounds in test base_case_traps
   33 |     let l = pool[n].l

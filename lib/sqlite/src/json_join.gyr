@@ -89,7 +89,7 @@ fn json_join_guards(db: &Store, q: &mut Context, prior: &SqlScope, filter: SqlRa
 }
 
 #[recursive(max_depth = 16)]
-fn json_join_rows(db: &Store, q: &mut Context, scratch: &mut Context, scope: &SqlScope, source: &JoinSource, input: &mut [u16], output: &mut [u16], count: usize, filter: SqlRange) -> Result<usize, Error> {
+fn json_join_rows(db: &Store, q: &mut Context, scratch: &mut Context, scope: &SqlScope, source: &JoinSource, input: &mut [u32], output: &mut [u32], count: usize, filter: SqlRange) -> Result<usize, Error> {
     let side = scope.join.width - 1
     let offsets = host.view_mut_as<usize, Context>(q, source.offsets, MAX_ROWS)
     var prior: SqlScope = scope
@@ -120,7 +120,7 @@ fn json_join_rows(db: &Store, q: &mut Context, scratch: &mut Context, scope: &Sq
             if written == MAX_ROWS { return Err(Error.TooLarge) }
             let mark = q.pool.used
             offsets[written] = save_json_item(q, scratch, k, json_input, path)?
-            input[side * MAX_ROWS + row] = (written + 1) as u16
+            input[side * MAX_ROWS + row] = (written + 1) as u32
             let end = q.pool.used
             if !join_candidate(db, q, scope, source, row, written)? { q.pool.used = mark; continue }
             q.pool.used = end
@@ -134,7 +134,7 @@ fn json_join_rows(db: &Store, q: &mut Context, scratch: &mut Context, scope: &Sq
 }
 
 #[recursive(max_depth = 16)]
-fn json_join(db: &Store, q: &mut Context, scope: &SqlScope, source: &JoinSource, input: &mut [u16], output: &mut [u16], count: usize, filter: SqlRange) -> Result<usize, Error> {
+fn json_join(db: &Store, q: &mut Context, scope: &SqlScope, source: &JoinSource, input: &mut [u32], output: &mut [u32], count: usize, filter: SqlRange) -> Result<usize, Error> {
     var ptr = new_context()?
     let result = json_join_rows(db, q, context(&mut ptr), scope, source, input, output, count, filter)
     free_context(ptr)

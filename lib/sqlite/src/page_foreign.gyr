@@ -1,0 +1,325 @@
+// Foreign keys on paged tables. A settled change that may have broken a
+// constraint leaves a suspect: a child key without a parent. The end of
+// the statement checks its immediate suspects again and the COMMIT all
+// that remain, so the cost follows the changes and not the tables.
+use hal.host
+use os.sys
+use std.str
+
+const MAX_SUSPECTS: usize = 1024
+// The rows hold the child table, the ordinal of its constraint as the id
+// and the parent key. With all set, a commit checks complete tables.
+struct SuspectList { base: usize, count: usize, pool: Pool, all: bool }
+
+fn suspect_bytes() -> usize { MAX_SUSPECTS * host.size_of<Row>() }
+
+fn forget_suspects(c: &mut Connection) {
+    c.suspects.count = 0
+    c.suspects.pool.used = 0
+    c.suspects.all = false
+}
+
+fn free_suspects(c: &mut Connection) {
+    if c.suspects.base != 0 { let _ = sys.unmap_anon(c.suspects.base, suspect_bytes() + POOL_BYTES) }
+    c.suspects.base = 0
+}
+
+fn suspect_rows(c: &mut Connection) -> &mut mapped [Row] { host.view_mut_as<Row, Connection>(c, c.suspects.base, MAX_SUSPECTS) }
+
+fn add_suspect(c: &mut Connection, t: usize, ordinal: usize, values: &Row, n: usize) -> Result<(), Error> {
+    if c.suspects.all { return Ok(()) }
+    if c.suspects.base == 0 {
+        c.suspects.base = allocate(suspect_bytes() + POOL_BYTES)?
+        c.suspects.pool = Pool { base: c.suspects.base + suspect_bytes(), used: 0 }
+    }
+    if c.suspects.count == MAX_SUSPECTS { c.suspects.all = true; return Ok(()) }
+    var row = Row { table: t, id: ordinal as i64, ..EMPTY_ROW }
+    for i in 0..n {
+        if values.cells[i].len > POOL_BYTES - c.suspects.pool.used { c.suspects.all = true; return Ok(()) }
+        row.cells[i] = copy_cell(&mut c.suspects.pool, values.cells[i])?
+    }
+    suspect_rows(c)[c.suspects.count] = row
+    c.suspects.count += 1
+    Ok(())
+}
+
+// ---- lookups -------------------------------------------------------------
+
+// Order the values like the first fields of an index over the same set of
+// columns, in any order. The collations must agree as well.
+fn key_probe(db: &mut Store, layout: &DiskLayout, key: &KeySpec, values: &Row, probe: &mut Probe) -> Result<bool, Error> {
+    if layout.count < key.count { return Ok(false) }
+    var used: u64 = 0
+    for k in 0..key.count {
+        var at = NO
+        for j in 0..key.count { if (used & (1 << j)) == 0 && key.cols[j] == layout.cols[k] && key.collations[j] == layout.collations[k] { at = j; break } }
+        if at == NO { return Ok(false) }
+        used = used | (1 << at)
+        probe.cells[k] = file_cell(db, values.cells[at])?
+        probe.desc[k] = layout.desc[k]
+        probe.collations[k] = layout.collations[k]
+    }
+    probe.n = key.count
+    probe.encoding = db.encoding
+    Ok(true)
+}
+
+fn matching_values(key: &KeySpec, row: &Row, values: &Row) -> bool {
+    for i in 0..key.count {
+        if row.cells[key.cols[i]].kind == Kind.Null || collate_compare(row.cells[key.cols[i]], values.cells[i], key.collations[i]) != 0 { return false }
+    }
+    true
+}
+
+// Find the rows of a table with these values in the columns of the key.
+// Load them all, or only tell whether there is one.
+fn matching_rows(db: &mut Store, t: usize, key: &KeySpec, values: &Row, load: bool) -> Result<bool, Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    var path = EMPTY_PATH
+    if key.count == 1 && key.cols[0] == db.tables[t].ipk {
+        if values.cells[0].kind != Kind.Integer || !find_row(p, db.roots[t][0], values.cells[0].i, &mut path)? { return Ok(false) }
+        if load { let _ = load_rowid(db, t, values.cells[0].i)? }
+        return Ok(true)
+    }
+    var probe = EMPTY_PROBE
+    let table_layout = key_layout(db, t, &EMPTY_KEY)
+    var layout = table_layout
+    var root: usize = 0
+    if !has_rowid(db, t) && table_layout.keyed >= key.count && key_probe(db, &table_layout, key, values, &mut probe)? { root = db.roots[t][0] }
+    var i = next_index(db, t, 0)
+    while i != NO && root == 0 {
+        if index_key(db, t, i).partial_mask == 0 {
+            layout = key_layout(db, t, index_key(db, t, i))
+            if key_probe(db, &layout, key, values, &mut probe)? { root = index_root(db, t, i) }
+        }
+        i = next_index(db, t, i)
+    }
+    if root != 0 {
+        if !find_key(p, root, &probe, false, false, &mut path)? { return Ok(false) }
+        if !load { return Ok(true) }
+        tree_settle(p, &mut path)?
+        while !path.eof {
+            let c = path_cell(p, &path)?
+            if compare_entry(p, path_page(&path), c, &probe)? != 0 { break }
+            let found = entry_locator(db, t, &layout, path_page(&path), c)?
+            let _ = load_located(db, t, &found)?
+            tree_next(p, &mut path)?
+        }
+        return Ok(true)
+    }
+    var mask: u64 = 0
+    for k in 0..key.count { mask = mask | (1 << key.cols[k]) }
+    if db.tables[t].generation_order.len() != 0 { mask = all_columns() }
+    tree_first(p, db.roots[t][0], &mut path)?
+    while !path.eof {
+        let c = path_cell(p, &path)?
+        let used = db.pool.used
+        decode_entry(db, t, &table_layout, path_page(&path), c, c.id, mask)?
+        let hit = matching_values(key, &db.rows[db.nr], values)
+        db.pool.used = used
+        if hit {
+            if !load { return Ok(true) }
+            let found = if has_rowid(db, t) { Row { table: t, id: c.id, ..EMPTY_ROW } } else { entry_locator(db, t, &table_layout, path_page(&path), c)? }
+            let _ = load_located(db, t, &found)?
+        }
+        tree_next(p, &mut path)?
+    }
+    Ok(false)
+}
+
+// The child columns of a constraint as a key, if they compare to the
+// parent key without a conversion.
+fn child_key(db: &Store, parent: &Table, t: usize, fk: &ForeignKey, key: &KeySpec, out: &mut KeySpec) -> bool {
+    let child = &db.tables[t]
+    out.count = fk.count
+    var exact = true
+    for i in 0..fk.count {
+        out.cols[i] = child.parts[fk.start + i].col
+        out.collations[i] = key.collations[i]
+        if column_affinity(child, out.cols[i]) != column_affinity(parent, key.cols[i]) { exact = false }
+    }
+    exact
+}
+
+// The rows of a child table that refer to this parent key.
+fn child_rows(db: &mut Store, t: usize, fk: &ForeignKey, key: &KeySpec, values: &Row, load: bool) -> Result<bool, Error> {
+    let parent = &db.tables[find_table(db, data(fk.parent))]
+    var own = EMPTY_KEY
+    if child_key(db, parent, t, fk, key, &mut own) { return matching_rows(db, t, &own, values, load) }
+    var a = db.pager
+    let p = pager_at(&mut a)
+    let layout = key_layout(db, t, &EMPTY_KEY)
+    var path = EMPTY_PATH
+    var any = false
+    tree_first(p, db.roots[t][0], &mut path)?
+    while !path.eof {
+        let c = path_cell(p, &path)?
+        let used = db.pool.used
+        decode_entry(db, t, &layout, path_page(&path), c, c.id, all_columns())?
+        var hit = false
+        if !nullable_reference(&db.tables[t], fk, &db.rows[db.nr]) {
+            let row = db.rows[db.nr]
+            let have = reference_values(&mut db.pool, parent, &db.tables[t], fk, key, &row)?
+            hit = true
+            for i in 0..fk.count { if collate_compare(values.cells[i], have.cells[i], key.collations[i]) != 0 { hit = false } }
+        }
+        db.pool.used = used
+        if hit {
+            any = true
+            if !load { return Ok(true) }
+            let found = if has_rowid(db, t) { Row { table: t, id: c.id, ..EMPTY_ROW } } else { entry_locator(db, t, &layout, path_page(&path), c)? }
+            let _ = load_located(db, t, &found)?
+        }
+        tree_next(p, &mut path)?
+    }
+    Ok(any)
+}
+
+fn parent_values(key: &KeySpec, row: &Row) -> Row {
+    var values = EMPTY_ROW
+    for i in 0..key.count { values.cells[i] = row.cells[key.cols[i]] }
+    values
+}
+
+// Bring in the children that an action on this parent row can change.
+fn load_children(db: &mut Store, old: &Row, t: usize, fk: &ForeignKey, key: &KeySpec) -> Result<(), Error> {
+    let values = parent_values(key, old)
+    for i in 0..key.count { if values.cells[i].kind == Kind.Null { return Ok(()) } }
+    let _ = child_rows(db, t, fk, key, &values, true)?
+    Ok(())
+}
+
+// ---- suspects ------------------------------------------------------------
+
+fn orphaned(db: &mut Store, t: usize, fk: &ForeignKey, values: &Row, child_known: bool) -> Result<bool, Error> {
+    let p = find_table(db, data(fk.parent))
+    if p == NO { return Ok(true) }
+    let key = parent_key(db, &db.tables[p], &db.tables[t], fk)?
+    if matching_rows(db, p, &key, values, false)? { return Ok(false) }
+    if child_known { return Ok(true) }
+    child_rows(db, t, fk, &key, values, false)
+}
+
+fn suspect_child(c: &mut Connection, db: &mut Store, row: &Row, old: Option<&mapped Row>) -> Result<(), Error> {
+    let t = row.table
+    for j in 0..db.tables[t].references.len() {
+        let fk = db.tables[t].references[j]
+        if nullable_reference(&db.tables[t], &fk, row) { continue }
+        if let Some(before) = old {
+            var same = true
+            for k in fk.start..fk.start + fk.count { if !same_cell(before.cells[db.tables[t].parts[k].col], row.cells[db.tables[t].parts[k].col]) { same = false } }
+            if same { continue }
+        }
+        let p = find_table(db, data(fk.parent))
+        if p == NO { return Err(sql_error(1, "no such parent table")) }
+        let key = parent_key(db, &db.tables[p], &db.tables[t], &fk)?
+        let values = reference_values(&mut db.pool, &db.tables[p], &db.tables[t], &fk, &key, row)?
+        if orphaned(db, t, &fk, &values, true)? { add_suspect(c, t, j, &values, fk.count)? }
+    }
+    Ok(())
+}
+
+fn suspect_parent(c: &mut Connection, db: &mut Store, old: &Row, fresh: usize) -> Result<(), Error> {
+    let name = data(db.tables[old.table].name)
+    for t in 0..db.nt {
+        for j in 0..db.tables[t].references.len() {
+            let fk = db.tables[t].references[j]
+            if !str.eq_ignore_case(data(fk.parent), name) { continue }
+            let key = parent_key(db, &db.tables[old.table], &db.tables[t], &fk)?
+            if fresh != NO && compare_parents(&key, old, &db.rows[fresh]) == 0 { continue }
+            let values = parent_values(&key, old)
+            var partial = false
+            for i in 0..key.count { if values.cells[i].kind == Kind.Null { partial = true } }
+            if !partial && orphaned(db, t, &fk, &values, false)? { add_suspect(c, t, j, &values, fk.count)? }
+        }
+    }
+    Ok(())
+}
+
+// Compare the settled rows with their state before.
+fn note_suspects(c: &mut Connection, db: &mut Store) -> Result<(), Error> {
+    var b = db.live_base
+    let base = base_rows(&mut b)
+    let rows = db.nr
+    let bases = db.nbase
+    for i in 0..bases {
+        let at = locate_row(db, base[i].table, base[i].id)
+        suspect_parent(c, db, &base[i], at)?
+    }
+    for r in 0..rows {
+        let i = base_row(db, db.rows[r].table, db.rows[r].id)
+        suspect_child(c, db, &db.rows[r], if i == NO { None } else { Some(&base[i]) })?
+    }
+    Ok(())
+}
+
+fn foreign_failure() -> Error { sql_error(787, "FOREIGN KEY constraint failed") }
+
+// Check the suspects from the given one on. Deferred constraints stay on
+// the list for the COMMIT.
+fn check_statement_suspects(c: &mut Connection, first: usize, deferred: bool) -> Result<(), Error> {
+    let db = store(&mut c.current)
+    var n = first
+    for i in first..c.suspects.count {
+        let s = suspect_rows(c)[i]
+        let fk = db.tables[s.table].references[s.id as usize]
+        if fk.deferred && !deferred { suspect_rows(c)[n] = s; n += 1; continue }
+        if orphaned(db, s.table, &fk, &s, false)? { return Err(foreign_failure()) }
+    }
+    c.suspects.count = n
+    Ok(())
+}
+
+fn check_suspects(c: &mut Connection) -> Result<(), Error> {
+    if !c.foreign_keys { return Ok(()) }
+    if c.suspects.count == 0 && !c.suspects.all { return Ok(()) }
+    sync_schema(c)?
+    if c.suspects.all { return check_all_references(store(&mut c.current), NO, 0) }
+    check_statement_suspects(c, 0, true)
+}
+
+// Visit every child row, for PRAGMA foreign_key_check and for a list of
+// suspects that overflowed.
+fn check_all_references(db: &mut Store, only: usize, report: usize) -> Result<(), Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    for t in (0..db.nt).rev() {
+        if only != NO && only != t || db.tables[t].references.len() == 0 { continue }
+        let layout = key_layout(db, t, &EMPTY_KEY)
+        var path = EMPTY_PATH
+        tree_first(p, db.roots[t][0], &mut path)?
+        while !path.eof {
+            let c = path_cell(p, &path)?
+            let used = db.pool.used
+            decode_entry(db, t, &layout, path_page(&path), c, c.id, all_columns())?
+            let row = db.rows[db.nr]
+            for j in (0..db.tables[t].references.len()).rev() {
+                let fk = db.tables[t].references[j]
+                if nullable_reference(&db.tables[t], &fk, &row) { continue }
+                let parent = find_table(db, data(fk.parent))
+                var missing = parent == NO
+                if parent != NO {
+                    let key = parent_key(db, &db.tables[parent], &db.tables[t], &fk)?
+                    let values = reference_values(&mut db.pool, &db.tables[parent], &db.tables[t], &fk, &key, &row)?
+                    missing = orphaned(db, t, &fk, &values, true)?
+                }
+                if !missing { continue }
+                if report != 0 {
+                    var ptr = report
+                    let q = context(&mut ptr)
+                    if q.nrow == MAX_ROWS { return Err(Error.TooLarge) }
+                    let out = &mut q.rows[q.nrow]
+                    out.cells[0] = db.tables[t].name
+                    out.cells[1] = if has_rowid(db, t) { int_cell(row.id) } else { NIL }
+                    out.cells[2] = fk.parent
+                    out.cells[3] = int_cell((db.tables[t].references.len() - 1 - j) as i64)
+                    q.nrow += 1
+                } else { return Err(foreign_failure()) }
+            }
+            db.pool.used = used
+            tree_next(p, &mut path)?
+        }
+    }
+    Ok(())
+}

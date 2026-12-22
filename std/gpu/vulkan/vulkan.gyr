@@ -1006,6 +1006,9 @@ pub fn swapchain(d: &mut Device, width: u32, height: u32) -> Result<(), Error> {
     if caps.currentExtent.width != 0xFFFF_FFFF {
         w = caps.currentExtent.width
         h = caps.currentExtent.height
+    } else if w != 0 && h != 0 {
+        w = w.max(caps.minImageExtent.width).min(caps.maxImageExtent.width)
+        h = h.max(caps.minImageExtent.height).min(caps.maxImageExtent.height)
     }
     if w == 0 || h == 0 { return Err(Error.Swapchain) }
     var count = caps.minImageCount + 1

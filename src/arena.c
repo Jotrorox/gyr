@@ -33,6 +33,7 @@ struct arena_chunk {
 	struct arena_chunk *next;
 	size_t cap;
 	size_t used;
+	size_t dirty;   /* data[dirty..cap) is still zero, as calloc gave it */
 	alignas(max_align_t) unsigned char data[];
 };
 
@@ -47,14 +48,14 @@ static struct arena_chunk *chunk_new(size_t cap)
 		fputs("gyr: out of memory\n", stderr);
 		abort();
 	}
-	struct arena_chunk *c = malloc(sizeof *c + cap);
+	struct arena_chunk *c = calloc(1, sizeof *c + cap);
 	if (!c) {
 		fputs("gyr: out of memory\n", stderr);
 		abort();
 	}
 	c->next = NULL;
 	c->cap = cap;
-	c->used = 0;
+	c->used = c->dirty = 0;
 	ASAN_POISON_MEMORY_REGION(c->data, cap);
 	return c;
 }
@@ -96,10 +97,15 @@ void *arena_alloc(arena *a, size_t size)
 		a->first = a->cur = c;
 	}
 
-	void *p = c->data + c->used;
+	size_t at = c->used;
+	void *p = c->data + at;
 	c->used += size;
 	ASAN_UNPOISON_MEMORY_REGION(p, req);
-	memset(p, 0, req);
+	/* Only what an allocation before arena_reset wrote needs clearing. */
+	if (at < c->dirty)
+		memset(p, 0, req < c->dirty - at ? req : c->dirty - at);
+	if (c->used > c->dirty)
+		c->dirty = c->used;
 	return p;
 }
 

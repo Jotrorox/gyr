@@ -1,0 +1,16 @@
+// gyr: size --events
+// The event index wraps through both ends of i64. The analysis must
+// preserve the result bits without overflowing the compiler's signed types.
+use exec.full.{Signal}
+
+static SIGNALS: [Signal<u8>; 2] = [Signal.new(); 2]
+
+async fn waiter(x: u64) {
+    let n = ((x +% 1) -% 1) *% 2
+    let _ = await SIGNALS[(n >> 63) as usize].wait()
+}
+
+async fn main() {
+    spawn waiter(0x7FFF_FFFF_FFFF_FFFF)
+    spawn waiter(2)
+}

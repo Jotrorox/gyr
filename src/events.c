@@ -338,13 +338,15 @@ static struct av step(struct ev *E, struct ir_func *f, const struct ir_insn *in,
 	case IR_SHL: case IR_SHR: {
 		struct av b = opnd(r, &in->a[1]);
 		if (a.kind == AV_INT && b.kind == AV_INT && a.known && b.known) {
-			int64_t x = a.k, y = b.k;
-			int64_t z = in->op == IR_AND ? (x & y) : in->op == IR_OR ? (x | y)
+			/* Track the bits of wrapping operations, including intermediates
+			 * outside the signed range of av.k. */
+			uint64_t x = (uint64_t)a.k, y = (uint64_t)b.k;
+			uint64_t z = in->op == IR_AND ? (x & y) : in->op == IR_OR ? (x | y)
 				: in->op == IR_XOR ? (x ^ y) : in->op == IR_ADD ? x + y
 				: in->op == IR_SUB ? x - y : in->op == IR_MUL ? x * y
-				: in->op == IR_SHL ? (y >= 0 && y < 63 ? (int64_t)((uint64_t)x << y) : 0)
-				: (y >= 0 && y < 63 ? (int64_t)((uint64_t)x >> y) : 0);
-			return av_int(z);
+				: in->op == IR_SHL ? (y < 64 ? x << y : 0)
+				: (y < 64 ? x >> y : 0);
+			return av_int((int64_t)z);
 		}
 		/* A mask keeps what a value is (`bit & 31` is the pin's bit). */
 		if (in->op == IR_AND && a.kind == AV_INT && b.kind == AV_INT && b.known)

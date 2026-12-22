@@ -1,0 +1,46 @@
+// gyr: check
+// opt = "speed": a view of mapped memory (host.view_as) has as many
+// elements as it was asked for, so two of its elements at register
+// indices are two places: a value loaded from one is not the other's.
+use hal.host
+use os.sys
+
+struct Pages { list: usize, n: usize }
+
+fn table(p: &mut Pages) -> &mut mapped [u32] {
+    host.view_mut_as<u32, Pages>(p, p.list, 1025)
+}
+
+// drops repeated neighbours: list[n - 1] is read while list[i] is known
+#[noinline]
+fn compact(p: &mut Pages) {
+    let list = table(p)
+    var n: usize = 0
+    for i in 0..p.n {
+        let page = list[i]
+        if n > 0 && list[n - 1] == page { continue }
+        list[n] = page
+        n += 1
+    }
+    p.n = n
+}
+
+// a store to one element leaves what another holds
+#[noinline]
+fn rotate(p: &mut Pages, i: usize, j: usize) -> u32 {
+    let list = table(p)
+    let first = list[i]
+    list[j] = 99
+    list[i] = first + 1
+    list[j] - list[i]
+}
+
+#[test]
+fn view_elements() {
+    var p = Pages { list: sys.map_anon(8192).unwrap(), n: 6 }
+    for i in 0..6 { table(&mut p)[i] = (i + 1 - i / 4) as u32 }
+    compact(&mut p)
+    assert(p.n == 5)
+    for i in 0..5 { assert(table(&mut p)[i] == (i + 1) as u32) }
+    assert(rotate(&mut p, 0, 3) == 97)
+}

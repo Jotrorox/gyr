@@ -1,13 +1,14 @@
 // gyr: size --events
 // The event index wraps through both ends of i64. The analysis must
 // preserve the result bits without overflowing the compiler's signed types.
-use exec.full.{Signal}
+use exec.event
 
-static SIGNALS: [Signal<u8>; 2] = [Signal.new(); 2]
+static SLOTS: [Atomic<u8>; 2] = [Atomic.new(0); 2]
 
 async fn waiter(x: u64) {
     let n = ((x +% 1) -% 1) *% 2
-    let _ = await SIGNALS[(n >> 63) as usize].wait()
+    event.register(&SLOTS[(n >> 63) as usize])
+    await event.pending()
 }
 
 async fn main() {

@@ -1,0 +1,481 @@
+// Rows of paged tables. A statement loads the rows it touches into the
+// store, evaluates against them as if they were the whole table, and
+// then settles: the difference to the stored rows is applied to the
+// table and to each of its indexes.
+use hal.host
+use os.sys
+use std.str
+use std.encoding.num
+use std.collections.vec
+
+fn all_columns() -> u64 { 0xFFFF_FFFF_FFFF_FFFF }
+
+fn base_rows(owner: &mut usize) -> &mut mapped [Row] {
+    let a: usize = owner
+    host.view_mut_as<Row, usize>(owner, a, MAX_ROWS)
+}
+
+// Forget the working rows. Their payloads follow the schema's.
+fn live_reset(db: &mut Store) {
+    db.nr = 0
+    db.nbase = 0
+    db.pool.used = db.schema_pool
+}
+
+// A schema format below 4 ignores DESC in index definitions.
+fn key_layout(db: &Store, t: usize, key: &KeySpec) -> DiskLayout {
+    var layout = disk_record_layout(&db.tables[t], key)
+    if db.format < 4 { layout.desc = [false; DISK_FIELDS] }
+    layout
+}
+
+fn has_rowid(db: &Store, t: usize) -> bool { !db.tables[t].without_rowid }
+
+// The indexes of one table: first the implicit ones, numbered from one,
+// then the explicit ones from EXPLICIT_KEY.
+fn next_index(db: &Store, t: usize, after: usize) -> usize {
+    let table = &db.tables[t]
+    var i = after + 1
+    while i <= table.nkey {
+        if !(table.without_rowid && table.keys[i - 1].primary) { return i }
+        i += 1
+    }
+    i = i.max(EXPLICIT_KEY)
+    while i < EXPLICIT_KEY + db.nix {
+        if str.eq_ignore_case(data(db.indexes[i - EXPLICIT_KEY].table), data(table.name)) { return i }
+        i += 1
+    }
+    NO
+}
+
+fn index_key(db: &Store, t: usize, index: usize) -> &KeySpec {
+    if index < EXPLICIT_KEY { return &db.tables[t].keys[index - 1] }
+    &db.indexes[index - EXPLICIT_KEY].key
+}
+
+fn index_root(db: &Store, t: usize, index: usize) -> usize {
+    if index < EXPLICIT_KEY { return db.roots[t][index] }
+    db.index_roots[index - EXPLICIT_KEY] as usize
+}
+
+fn unique_index(db: &Store, index: usize) -> bool { index < EXPLICIT_KEY || db.indexes[index - EXPLICIT_KEY].unique }
+
+// ---- decoding ------------------------------------------------------------
+
+fn stored_cell(db: &mut Store, s: &[u8], off: usize, t: usize) -> Result<Cell, Error> {
+    let v = record_field(s, off, t)
+    if t < 12 { return Ok(v) }
+    if v.kind == Kind.Text && db.encoding >= 2 { return disk_utf16_read(&mut db.pool, data(v), db.encoding) }
+    copy_cell(&mut db.pool, v)
+}
+
+// Decode into the spare slot behind the working rows. Only the columns in
+// the mask are present; the payload may end after the last one of them.
+fn decode_row(db: &mut Store, t: usize, layout: &DiskLayout, s: &[u8], total: usize, id: i64, mask: u64) -> Result<(), Error> {
+    let table = &db.tables[t]
+    let row = &mut db.rows[db.nr]
+    row.table = t
+    row.id = id
+    row.partial_members = 0
+    for k in 0..table.count { row.cells[k] = NIL }
+    var at: usize = 0
+    let h = disk_read_varint(s, &mut at)? as usize
+    if h < at || h > s.len() { return Err(malformed()) }
+    var off = h
+    var k: usize = 0
+    var present: u64 = 0
+    while at < h {
+        if k == layout.count { return Err(malformed()) }
+        let typ = disk_read_varint(&s[0..h], &mut at)? as usize
+        let n = serial_size(typ)
+        if off + n > total || typ == 10 || typ == 11 { return Err(malformed()) }
+        let col = layout.cols[k]
+        let bit: u64 = if col == NO { 0 } else { 1 << col }
+        if (mask & bit & ~present) != 0 {
+            if off + n > s.len() { return Err(malformed()) }
+            var v = stored_cell(db, s, off, typ)?
+            if v.kind == Kind.Integer && column_affinity(table, col) == Affinity.Real { v = real_cell(v.i as f64) }
+            if v.kind == Kind.Null && table.cols[col].required && col != table.ipk { return Err(malformed()) }
+            if table.strict { strict_check(table, col, v)? }
+            row.cells[col] = v
+        }
+        present = present | bit
+        off += n
+        k += 1
+    }
+    if table.ipk != NO { row.cells[table.ipk] = int_cell(id) }
+    // Records written before ALTER TABLE ADD COLUMN.
+    for j in k..layout.count {
+        let col = layout.cols[j]
+        if col == NO || (present & (1 << col)) != 0 || (mask & (1 << col)) == 0 { continue }
+        row.cells[col] = coerce(&mut db.pool, column_affinity(table, col), table.cols[col].default_value)?
+    }
+    if table.generation_order.len() != 0 && mask == all_columns() { generate_fields(db, db.nr, true)? }
+    Ok(())
+}
+
+// How much of the payload holds the header and the columns in the mask.
+fn needed_payload(s: &[u8], layout: &DiskLayout, mask: u64, total: usize) -> Result<usize, Error> {
+    var at: usize = 0
+    let h = disk_read_varint(s, &mut at)? as usize
+    if h > s.len() { return Ok(total) }
+    var off = h
+    var end = h
+    var k: usize = 0
+    while at < h && k < layout.count {
+        off += serial_size(disk_read_varint(&s[0..h], &mut at)? as usize)
+        let col = layout.cols[k]
+        if col == NO || (mask & (1 << col)) != 0 { end = off }
+        k += 1
+    }
+    Ok(end.min(total))
+}
+
+fn decode_entry(db: &mut Store, t: usize, layout: &DiskLayout, page: usize, c: TreeCell, id: i64, mask: u64) -> Result<(), Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    let local = &page_data(p, page)?[c.body..c.body + c.local]
+    if c.overflow == 0 { return decode_row(db, t, layout, local, c.payload, id, mask) }
+    let want = needed_payload(local, layout, mask, c.payload)?
+    if want <= c.local { return decode_row(db, t, layout, local, c.payload, id, mask) }
+    var full: [u8; >..] = []
+    tree_payload(p, page, c, want, &mut full)?
+    decode_row(db, t, layout, &full, c.payload, id, mask)
+}
+
+fn complete_row(db: &mut Store, at: usize) -> Result<(), Error> {
+    for i in 0..db.nix {
+        let ix = &db.indexes[i]
+        if (ix.computed || ix.key.partial_mask != 0) && str.eq_ignore_case(data(ix.table), data(db.tables[db.rows[at].table].name)) {
+            // The spare slot serves as scratch memory for the evaluation.
+            var row = db.rows[at]
+            db.nr += 1
+            let result = candidate_membership(db, &mut row)
+            db.nr -= 1
+            result?
+            db.rows[at] = row
+            return Ok(())
+        }
+    }
+    Ok(())
+}
+
+// Keep the row decoded into the spare slot as a working row, and its
+// stored state for settling.
+fn adopt_row(db: &mut Store) -> Result<usize, Error> {
+    if db.nr + 1 >= MAX_ROWS || db.nbase >= MAX_ROWS { return Err(Error.TooLarge) }
+    complete_row(db, db.nr)?
+    var b = db.live_base
+    let base = base_rows(&mut b)
+    base[db.nbase] = db.rows[db.nr]
+    db.nbase += 1
+    db.nr += 1
+    Ok(db.nr - 1)
+}
+
+// ---- lookups -------------------------------------------------------------
+
+fn file_cell(db: &mut Store, v: Cell) -> Result<Cell, Error> {
+    if v.kind != Kind.Text || db.encoding < 2 { return Ok(v) }
+    var out: [u8; >..] = []
+    disk_utf16_write(data(v), db.encoding, &mut out)
+    store_text(&mut db.pool, &out)
+}
+
+fn layout_probe(db: &mut Store, layout: &DiskLayout, row: &Row, n: usize, probe: &mut Probe) -> Result<(), Error> {
+    probe.n = n
+    probe.encoding = db.encoding
+    for k in 0..n {
+        let col = layout.cols[k]
+        probe.cells[k] = if col == NO { int_cell(row.id) } else { file_cell(db, row.cells[col])? }
+        probe.desc[k] = layout.desc[k]
+        probe.collations[k] = layout.collations[k]
+    }
+    Ok(())
+}
+
+fn base_row(db: &Store, t: usize, id: i64) -> usize {
+    var b = db.live_base
+    let base = base_rows(&mut b)
+    for i in 0..db.nbase { if base[i].table == t && base[i].id == id { return i } }
+    NO
+}
+
+// Load a row by its rowid. A row loaded before keeps its current state,
+// which may be that it was deleted or moved.
+fn load_rowid(db: &mut Store, t: usize, id: i64) -> Result<usize, Error> {
+    let known = locate_row(db, t, id)
+    if known != NO || base_row(db, t, id) != NO { return Ok(known) }
+    var a = db.pager
+    let p = pager_at(&mut a)
+    var path = EMPTY_PATH
+    if !find_row(p, db.roots[t][0], id, &mut path)? { return Ok(NO) }
+    let c = path_cell(p, &path)?
+    let layout = key_layout(db, t, &EMPTY_KEY)
+    decode_entry(db, t, &layout, path_page(&path), c, id, all_columns())?
+    adopt_row(db)
+}
+
+// Load the row of a WITHOUT ROWID table whose key fields are in row.
+fn load_primary(db: &mut Store, t: usize, row: &Row) -> Result<usize, Error> {
+    let key = &db.tables[t].keys[primary_key(&db.tables[t])]
+    for i in 0..db.nr { if db.rows[i].table == t && matching_key(row, &db.rows[i], key) { return Ok(i) } }
+    var b = db.live_base
+    let base = base_rows(&mut b)
+    for i in 0..db.nbase { if base[i].table == t && matching_key(row, &base[i], key) { return Ok(NO) } }
+    let layout = key_layout(db, t, &EMPTY_KEY)
+    var probe = EMPTY_PROBE
+    layout_probe(db, &layout, row, layout.keyed, &mut probe)?
+    var a = db.pager
+    let p = pager_at(&mut a)
+    var path = EMPTY_PATH
+    if !find_key(p, db.roots[t][0], &probe, false, true, &mut path)? { return Ok(NO) }
+    let c = path_cell(p, &path)?
+    db.next_handle += 1
+    decode_entry(db, t, &layout, path_page(&path), c, db.next_handle, all_columns())?
+    adopt_row(db)
+}
+
+// The locator at the end of an index record: the rowid, or the primary
+// key columns, decoded into a partial row in the spare slot.
+fn entry_locator(db: &mut Store, t: usize, layout: &DiskLayout, page: usize, c: TreeCell) -> Result<Row, Error> {
+    var mask: u64 = 0
+    if db.tables[t].without_rowid { for k in 0..db.tables[t].count { if db.tables[t].cols[k].pk { mask = mask | (1 << k) } } }
+    var a = db.pager
+    let p = pager_at(&mut a)
+    var full: [u8; >..] = []
+    var s: &[u8] = &page_data(p, page)?[c.body..c.body + c.local]
+    if c.overflow != 0 { tree_payload(p, page, c, c.payload, &mut full)?; s = &full }
+    var row = Row { table: t, ..EMPTY_ROW }
+    var at: usize = 0
+    let h = disk_read_varint(s, &mut at)? as usize
+    if h > s.len() { return Err(malformed()) }
+    var off = h
+    for k in 0..layout.count {
+        if at >= h { return Err(malformed()) }
+        let typ = disk_read_varint(&s[0..h], &mut at)? as usize
+        let n = serial_size(typ)
+        if off + n > s.len() || typ == 10 || typ == 11 { return Err(malformed()) }
+        let col = layout.cols[k]
+        if col == NO {
+            let v = record_field(s, off, typ)
+            if v.kind != Kind.Integer { return Err(malformed()) }
+            row.id = v.i
+        } else if (mask & (1 << col)) != 0 {
+            var v = stored_cell(db, s, off, typ)?
+            if v.kind == Kind.Integer && column_affinity(&db.tables[t], col) == Affinity.Real { v = real_cell(v.i as f64) }
+            row.cells[col] = v
+        }
+        off += n
+    }
+    Ok(row)
+}
+
+fn load_located(db: &mut Store, t: usize, row: &Row) -> Result<usize, Error> {
+    if has_rowid(db, t) { load_rowid(db, t, row.id) } else { load_primary(db, t, row) }
+}
+
+// Load the row with the same unique key, if the row has a complete one.
+fn load_unique(db: &mut Store, t: usize, index: usize, row: &Row, at: usize) -> Result<(), Error> {
+    let key = index_key(db, t, index)
+    if !index_member(row, key) { return Ok(()) }
+    if at != NO && index_member(&db.rows[at], key) {
+        var same = true
+        for k in 0..key.count { if !same_cell(row.cells[key.cols[k]], db.rows[at].cells[key.cols[k]]) { same = false } }
+        if same { return Ok(()) }
+    }
+    for k in 0..key.count { if row.cells[key.cols[k]].kind == Kind.Null { return Ok(()) } }
+    let layout = key_layout(db, t, key)
+    var probe = EMPTY_PROBE
+    layout_probe(db, &layout, row, key.count, &mut probe)?
+    var a = db.pager
+    let p = pager_at(&mut a)
+    var path = EMPTY_PATH
+    if !find_key(p, index_root(db, t, index), &probe, false, true, &mut path)? { return Ok(()) }
+    let c = path_cell(p, &path)?
+    let found = entry_locator(db, t, &layout, path_page(&path), c)?
+    let _ = load_located(db, t, &found)?
+    Ok(())
+}
+
+// Bring in every stored row that could violate a constraint. An update
+// gives the slot of the present row, whose own keys cannot conflict.
+fn load_conflicts(db: &mut Store, row: &Row, at: usize) -> Result<(), Error> {
+    let t = row.table
+    if has_rowid(db, t) { let _ = load_rowid(db, t, row.id)? } else { let _ = load_primary(db, t, row)? }
+    var i = next_index(db, t, 0)
+    while i != NO {
+        if unique_index(db, i) { load_unique(db, t, i, row, at)? }
+        i = next_index(db, t, i)
+    }
+    Ok(())
+}
+
+// ---- settling ------------------------------------------------------------
+
+fn same_cell(a: Cell, b: Cell) -> bool {
+    if a.kind != b.kind { return false }
+    match a.kind {
+        Kind.Null => true,
+        Kind.Integer => a.i == b.i,
+        Kind.Real => num.to_bits(a.r) == num.to_bits(b.r),
+        _ => a.len == b.len && (a.addr == b.addr || str.eq(data(a), data(b))),
+    }
+}
+
+fn same_fields(layout: &DiskLayout, a: &Row, b: &Row) -> bool {
+    for k in 0..layout.count {
+        let col = layout.cols[k]
+        if col == NO { if a.id != b.id { return false } } else if !same_cell(a.cells[col], b.cells[col]) { return false }
+    }
+    true
+}
+
+fn put_entry(db: &mut Store, root: usize, layout: &DiskLayout, keyed: usize, row: &Row) -> Result<(), Error> {
+    var fields: [Cell; DISK_FIELDS] = [NIL; DISK_FIELDS]
+    for k in 0..layout.count {
+        let col = layout.cols[k]
+        fields[k] = if col == NO { int_cell(row.id) } else { row.cells[col] }
+    }
+    var record: [u8; >..] = []
+    pack_record(&fields[0..layout.count], NO, db.encoding, &mut record)?
+    var probe = EMPTY_PROBE
+    layout_probe(db, layout, row, keyed, &mut probe)?
+    var a = db.pager
+    put_key(pager_at(&mut a), root, &probe, &record)
+}
+
+fn cut_entry(db: &mut Store, root: usize, layout: &DiskLayout, keyed: usize, row: &Row) -> Result<(), Error> {
+    var probe = EMPTY_PROBE
+    layout_probe(db, layout, row, keyed, &mut probe)?
+    var a = db.pager
+    if !delete_key(pager_at(&mut a), root, &probe)? { return Err(malformed()) }
+    Ok(())
+}
+
+fn put_table(db: &mut Store, layout: &DiskLayout, row: &Row) -> Result<(), Error> {
+    let t = row.table
+    let root = db.roots[t][0]
+    if !has_rowid(db, t) { return put_entry(db, root, layout, layout.keyed, row) }
+    var fields: [Cell; MAX_COLUMNS] = [NIL; MAX_COLUMNS]
+    for k in 0..layout.count {
+        let col = layout.cols[k]
+        if col != db.tables[t].ipk { fields[k] = row.cells[col] }
+    }
+    var record: [u8; >..] = []
+    pack_record(&fields[0..layout.count], NO, db.encoding, &mut record)?
+    var a = db.pager
+    put_record(pager_at(&mut a), root, row.id, &record)
+}
+
+fn cut_table(db: &mut Store, layout: &DiskLayout, row: &Row) -> Result<(), Error> {
+    let root = db.roots[row.table][0]
+    if !has_rowid(db, row.table) { return cut_entry(db, root, layout, layout.keyed, row) }
+    var a = db.pager
+    if !delete_record(pager_at(&mut a), root, row.id)? { return Err(malformed()) }
+    Ok(())
+}
+
+// Whether both rows have the same place in the table's own tree.
+fn same_place(db: &Store, layout: &DiskLayout, a: &Row, b: &Row) -> bool {
+    if has_rowid(db, a.table) { return a.id == b.id }
+    for k in 0..layout.keyed { if !same_cell(a.cells[layout.cols[k]], b.cells[layout.cols[k]]) { return false } }
+    true
+}
+
+// Remove what the new state of a stored row (or its deletion) obsoletes.
+fn retire_row(db: &mut Store, old: &Row, fresh: Option<&Row>) -> Result<(), Error> {
+    let t = old.table
+    var i = next_index(db, t, 0)
+    while i != NO {
+        let key = index_key(db, t, i)
+        if index_member(old, key) {
+            let layout = key_layout(db, t, key)
+            var stays = false
+            if let Some(row) = fresh { stays = index_member(row, key) && same_fields(&layout, old, row) }
+            if !stays { cut_entry(db, index_root(db, t, i), &layout, layout.count, old)? }
+        }
+        i = next_index(db, t, i)
+    }
+    let layout = key_layout(db, t, &EMPTY_KEY)
+    if let Some(row) = fresh { if same_place(db, &layout, old, row) { return Ok(()) } }
+    cut_table(db, &layout, old)
+}
+
+fn enter_row(db: &mut Store, old: Option<&Row>, row: &Row) -> Result<(), Error> {
+    let t = row.table
+    let layout = key_layout(db, t, &EMPTY_KEY)
+    put_table(db, &layout, row)?
+    var i = next_index(db, t, 0)
+    while i != NO {
+        let key = index_key(db, t, i)
+        if index_member(row, key) {
+            let entry = key_layout(db, t, key)
+            var stays = false
+            if let Some(before) = old { stays = index_member(before, key) && same_fields(&entry, before, row) }
+            if !stays { put_entry(db, index_root(db, t, i), &entry, entry.count, row)? }
+        }
+        i = next_index(db, t, i)
+    }
+    Ok(())
+}
+
+fn row_changed(db: &Store, a: &Row, b: &Row) -> bool {
+    if a.partial_members != b.partial_members { return true }
+    for k in 0..db.tables[a.table].count { if !same_cell(a.cells[k], b.cells[k]) { return true } }
+    let slots = index_slots(db, a.table)
+    if slots != 0 { for k in 0..MAX_COLUMNS { if (slots & (1 << k)) != 0 && !same_cell(a.cells[k], b.cells[k]) { return true } } }
+    false
+}
+
+fn sorted_row(db: &Store, order: &[u32], row: &Row) -> usize {
+    var lo: usize = 0
+    var hi = order.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let r = &db.rows[order[mid] as usize]
+        if r.table < row.table || r.table == row.table && r.id < row.id { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == order.len() { return NO }
+    let at = order[lo] as usize
+    if db.rows[at].table == row.table && db.rows[at].id == row.id { at } else { NO }
+}
+
+// Apply the working rows to the trees. All removals come first, so that
+// rows can exchange their unique keys. The rows stay for the checks of
+// foreign keys; live_reset forgets them.
+fn settle(db: &mut Store) -> Result<(), Error> {
+    if db.nr == 0 && db.nbase == 0 { return Ok(()) }
+    var b = db.live_base
+    let base = base_rows(&mut b)
+    var to: [u32; >..] = []
+    var origin: [u32; >..<] = []
+    for _i in 0..db.nr { origin.push(NO as u32) }
+    var order: [u32; >..] = []
+    if db.nr > WRITE_BATCH {
+        for i in 0..db.nr { order.push(i as u32) }
+        vec.sort(&mut order, fn(x: u32, y: u32) -> bool {
+            let a = &db.rows[x as usize]
+            let b = &db.rows[y as usize]
+            a.table < b.table || a.table == b.table && a.id < b.id
+        })
+    }
+    for i in 0..db.nbase {
+        let at = if order.len() == 0 { locate_row(db, base[i].table, base[i].id) } else { sorted_row(db, &order, &base[i]) }
+        to.push(at as u32)
+        if at != NO { origin[at] = i as u32 }
+    }
+    for i in 0..db.nbase {
+        if to[i] == NO as u32 { retire_row(db, &base[i], None)? } else {
+            let at = to[i] as usize
+            if row_changed(db, &base[i], &db.rows[at]) { retire_row(db, &base[i], Some(&db.rows[at]))? }
+        }
+    }
+    for at in 0..db.nr {
+        if origin[at] == NO as u32 { enter_row(db, None, &db.rows[at])? } else {
+            let i = origin[at] as usize
+            if row_changed(db, &base[i], &db.rows[at]) { enter_row(db, Some(&base[i]), &db.rows[at])? }
+        }
+    }
+    Ok(())
+}

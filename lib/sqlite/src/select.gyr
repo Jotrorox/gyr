@@ -595,7 +595,10 @@ fn sql_arm(db: &Store, q: &mut Context, lo: usize, hi: usize, execute_rows: bool
     for k in 0..plan.fields.len() {
         if tail.collations[k] == COLL_UNSPECIFIED { tail.collations[k] = plan.collations[k] }
     }
-    if execute_rows {
+    if execute_rows && db.streaming {
+        var a: usize = 0
+        run_streamed(store_of(db, &mut a), q, &mut plan)?
+    } else if execute_rows {
         var prejoined = NO
         if plan.scope.join.width != 0 && !needs_stream(db, q, &plan) { prejoined = collect_join(db, q, &mut plan)? }
         for sub in plan.scope.subs {
@@ -812,6 +815,7 @@ fn query_catalog(db: &Store, catalog: &mut Store, q: &mut Context, name: Cell, e
     table.cols[4].name = literal("sql")
     for i in 0..5 { table.cols[i].declared = if i == 3 { literal("INT") } else { literal("TEXT") } }
     if !execute_rows { return sql_select(catalog, q, false) }
+    if db.streaming { return Err(unfit(db)) }
     catalog.nr = db.nr
     for i in 0..db.nr { catalog.rows[i] = db.rows[i] }
     for i in 0..db.nt {

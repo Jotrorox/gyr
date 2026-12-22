@@ -1,0 +1,330 @@
+// CREATE, ALTER, DROP, REINDEX and ANALYZE on paged tables. The schema
+// code edits the store as it does for an image. Afterwards the trees
+// follow: a root that is gone is freed, and a missing one is built.
+use hal.host
+use std.bytes
+use std.collections.vec
+use std.str
+
+const BUILD_ROWS: usize = 16384
+
+fn all_roots(db: &Store, out: &mut [usize; >..]) {
+    for t in 0..db.nt { for k in 0..db.tables[t].nkey + 1 { if db.roots[t][k] != 0 { out.push(db.roots[t][k]) } } }
+    for i in 0..db.nix { if db.index_roots[i] != 0 { out.push(db.index_roots[i] as usize) } }
+}
+
+// ---- index construction --------------------------------------------------
+
+// Load a run of table rows, sort it by the key and insert it in order.
+fn build_index(db: &mut Store, t: usize, index: usize) -> Result<(), Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    let table_layout = key_layout(db, t, &EMPTY_KEY)
+    var path = EMPTY_PATH
+    var mask: u64 = primary_mask(db, t)
+    let key = index_key(db, t, index)
+    for k in 0..key.count { mask = mask | (1 << key.cols[k]) }
+    if index >= EXPLICIT_KEY && (db.indexes[index - EXPLICIT_KEY].computed || key.partial_mask != 0) || db.tables[t].generation_order.len() != 0 { mask = all_columns() }
+    tree_first(p, db.roots[t][0], &mut path)?
+    while !path.eof {
+        live_reset(db)
+        while !path.eof && db.nr < BUILD_ROWS && db.pool.used - db.schema_pool < POOL_BYTES / 4 {
+            let c = path_cell(p, &path)?
+            db.next_handle += 1
+            decode_entry(db, t, &table_layout, path_page(&path), c, if has_rowid(db, t) { c.id } else { db.next_handle }, mask)?
+            if mask == all_columns() { complete_row(db, db.nr)? }
+            db.nr += 1
+            tree_next(p, &mut path)?
+        }
+        build_run(db, t, index)?
+    }
+    live_reset(db)
+    Ok(())
+}
+
+fn build_run(db: &mut Store, t: usize, index: usize) -> Result<(), Error> {
+    let key = index_key(db, t, index)
+    let layout = key_layout(db, t, key)
+    var order: [u32; >..] = []
+    for i in 0..db.nr { if index_member(&db.rows[i], key) { order.push(i as u32) } }
+    vec.sort(&mut order, fn(x: u32, y: u32) -> bool {
+        let a = &db.rows[x as usize]
+        let b = &db.rows[y as usize]
+        for k in 0..layout.count {
+            let col = layout.cols[k]
+            if col == NO { return a.id < b.id }
+            let c = disk_collated_compare(db.encoding, a.cells[col], b.cells[col], layout.collations[k])
+            if c != 0 { return if layout.desc[k] { c > 0 } else { c < 0 } }
+        }
+        false
+    })
+    let unique = unique_index(db, index)
+    let root = index_root(db, t, index)
+    var a = db.pager
+    let p = pager_at(&mut a)
+    let used = db.pool.used
+    for at in order {
+        let row = &db.rows[at as usize]
+        var null = false
+        for k in 0..key.count { if row.cells[key.cols[k]].kind == Kind.Null { null = true } }
+        if unique && !null {
+            var probe = EMPTY_PROBE
+            layout_probe(db, &layout, row, key.count, &mut probe)?
+            var path = EMPTY_PATH
+            if find_key(p, root, &probe, false, true, &mut path)? { return Err(sql_error(2067, "UNIQUE constraint failed")) }
+        }
+        put_entry(db, root, &layout, layout.count, row)?
+        db.pool.used = used
+    }
+    Ok(())
+}
+
+// ---- the schema table ----------------------------------------------------
+
+fn put_schema_row(db: &mut Store, id: &mut i64, kind: &[u8], name: Cell, table: Cell, root: usize, sql: Cell) -> Result<(), Error> {
+    let fields: [Cell; 5] = [literal(kind), name, table, int_cell(root as i64), sql]
+    var record: [u8; >..] = []
+    pack_record(&fields, NO, db.encoding, &mut record)?
+    id += 1
+    var a = db.pager
+    put_record(pager_at(&mut a), 1, id, &record)
+}
+
+fn write_schema(db: &mut Store) -> Result<(), Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    let _ = clear_tree(p, 1)?
+    var id: i64 = 0
+    for i in 0..db.nt {
+        let t = &db.tables[i]
+        put_schema_row(db, &mut id, "table", t.name, t.name, db.roots[i][0], t.sql)?
+        for k in 0..t.nkey {
+            if t.without_rowid && t.keys[k].primary { continue }
+            var name: [u8; >..] = []
+            disk_index_name(t.name, k + 1, &mut name)
+            put_schema_row(db, &mut id, "index", literal(&name), t.name, db.roots[i][k + 1], NIL)?
+        }
+    }
+    for i in 0..db.nix {
+        let ix = &db.indexes[i]
+        put_schema_row(db, &mut id, "index", ix.name, db.tables[find_table(db, data(ix.table))].name, db.index_roots[i] as usize, ix.sql)?
+    }
+    for i in 0..db.nview { put_schema_row(db, &mut id, "view", db.views[i].name, db.views[i].name, 0, db.views[i].sql)? }
+    for i in 0..db.ntr { put_schema_row(db, &mut id, "trigger", db.triggers[i].name, db.triggers[i].table, 0, db.triggers[i].sql)? }
+    let first = page_mut(p, 1)?
+    bytes.set_u32be(first, 40, bytes.get_u32be(first, 40) +% 1)
+    Ok(())
+}
+
+// Give every object its trees. A table can still have its new rows in the
+// store: they are settled once all roots exist.
+fn follow_schema(db: &mut Store, before: &[usize]) -> Result<(), Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    var after: [usize; >..] = []
+    all_roots(db, &mut after)
+    for root in before {
+        var kept = false
+        for r in after { if r == root { kept = true } }
+        if !kept { drop_tree(p, root)? }
+    }
+    var fresh: [usize; >..] = []
+    for t in 0..db.nt {
+        for k in 0..db.tables[t].nkey + 1 {
+            if db.roots[t][k] != 0 || k != 0 && db.tables[t].without_rowid && db.tables[t].keys[k - 1].primary { continue }
+            db.roots[t][k] = create_tree(p, k != 0 || db.tables[t].without_rowid)?
+        }
+    }
+    for i in 0..db.nix {
+        if db.index_roots[i] != 0 { continue }
+        db.index_roots[i] = create_tree(p, true)? as u32
+        fresh.push(i)
+    }
+    if db.nr != 0 || db.nbase != 0 { settle(db)?; live_reset(db) }
+    for i in fresh { build_index(db, find_table(db, data(db.indexes[i].table)), EXPLICIT_KEY + i)? }
+    write_schema(db)
+}
+
+// ---- statements ----------------------------------------------------------
+
+fn create_kind(q: &Context, kind: &[u8]) -> bool { is(q, 0, "create") && is(q, 1, kind) }
+
+fn dropped_table(db: &Store, q: &Context) -> usize {
+    if !is(q, 0, "drop") || !is(q, 1, "table") { return NO }
+    find_table(db, word(q, if is(q, 2, "if") { 4 } else { 2 }))
+}
+
+// Remove the rows that system tables have about an object.
+fn forget_object(db: &mut Store, name: Cell, index: bool, sequence: bool) -> Result<(), Error> {
+    let first = find_table(db, "sqlite_stat1")
+    let last = find_table(db, "sqlite_stat4")
+    let seq = if sequence { find_table(db, "sqlite_sequence") } else { NO }
+    if first == NO && last == NO && seq == NO { return Ok(()) }
+    for t in [first, last, seq] { if t != NO { load_table(db, t, true)? } }
+    var n: usize = 0
+    for i in 0..db.nr {
+        let own = db.rows[i].cells[if db.rows[i].table != seq && index { 1 } else { 0 }]
+        if own.kind == Kind.Text && str.eq_ignore_case(data(own), data(name)) { continue }
+        if n != i { db.rows[n] = db.rows[i] }
+        n += 1
+    }
+    db.nr = n
+    settle(db)?
+    live_reset(db)
+    Ok(())
+}
+
+// Before the schema changes: rows that the change removes or needs.
+fn prepare_definition(c: &mut Connection, db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    let t = dropped_table(db, q)
+    if t != NO {
+        if q.foreign_keys && is_referenced(db, q, t) {
+            load_reachable(db, q, true)?
+            drop_referenced(db, q)?
+            foreign_check(db, false)?
+            if foreign_check(db, true).is_err() {
+                if !c.in_tx { return Err(foreign_failure()) }
+                c.suspects.all = true
+            }
+            settle(db)?
+            live_reset(db)
+        }
+        return forget_object(db, db.tables[t].name, false, db.tables[t].auto_inc)
+    }
+    if is(q, 0, "drop") && is(q, 1, "index") {
+        let n = named_index(db, word(q, if is(q, 2, "if") { 4 } else { 2 }))
+        if n != NO { return forget_object(db, db.indexes[n].name, true, false) }
+        return Ok(())
+    }
+    if is(q, 0, "analyze") {
+        for i in 0..db.nt { load_table(db, i, true)? }
+        return Ok(())
+    }
+    if create_kind(q, "table") && sql_find(q, 2, q.ntok, "as") < q.ntok { return load_reachable(db, q, true) }
+    if !is(q, 0, "alter") || !identifier(q, 2) { return Ok(()) }
+    let altered = find_table(db, word(q, 2))
+    if altered == NO { return Ok(()) }
+    if is(q, 3, "rename") && is(q, 4, "to") && db.tables[altered].auto_inc { return load_sequences(db) }
+    if is(q, 3, "add") {
+        // A constant default needs one row to tell that there are any.
+        for i in 4..q.ntok { if is(q, i, "check") || is(q, i, "as") || is(q, i, "generated") { return load_table(db, altered, false) } }
+        return load_first(db, altered)
+    }
+    Ok(())
+}
+
+fn load_first(db: &mut Store, t: usize) -> Result<(), Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    var path = EMPTY_PATH
+    tree_first(p, db.roots[t][0], &mut path)?
+    if path.eof { return Ok(()) }
+    let c = path_cell(p, &path)?
+    let layout = key_layout(db, t, &EMPTY_KEY)
+    decode_entry(db, t, &layout, path_page(&path), c, c.id, all_columns())?
+    db.nr += 1
+    Ok(())
+}
+
+// Write every record again without the column. The old definition of the
+// table stays in the slot behind the last one.
+fn rewrite_without(db: &mut Store, t: usize, removed: usize) -> Result<(), Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    let old = MAX_TABLES
+    let before = key_layout(db, old, &EMPTY_KEY)
+    let after = key_layout(db, t, &EMPTY_KEY)
+    let root = db.roots[t][0]
+    var path = EMPTY_PATH
+    tree_first(p, root, &mut path)?
+    while !path.eof {
+        live_reset(db)
+        let c = path_cell(p, &path)?
+        let full = tree_next_after(db, old, &before, &path, c)?
+        var row = db.rows[db.nr]
+        let id = row.id
+        row.table = t
+        for k in removed..db.tables[t].count { row.cells[k] = row.cells[k + 1] }
+        put_table(db, &after, &row)?
+        if full {
+            if id == 9223372036854775807 { break }
+            let _ = find_row(p, root, id + 1, &mut path)?
+        } else {
+            var probe = EMPTY_PROBE
+            layout_probe(db, &after, &row, after.keyed, &mut probe)?
+            let _ = find_key(p, root, &probe, true, false, &mut path)?
+        }
+        tree_settle(p, &mut path)?
+    }
+    live_reset(db)
+    Ok(())
+}
+
+fn tree_next_after(db: &mut Store, old: usize, layout: &DiskLayout, path: &TreePath, c: TreeCell) -> Result<bool, Error> {
+    decode_entry(db, old, layout, path_page(path), c, c.id, all_columns())?
+    Ok(has_rowid(db, old))
+}
+
+fn run_definition(c: &mut Connection, db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    var a = db.pager
+    begin_file(db, pager_at(&mut a))?
+    if is(q, 0, "reindex") { return rebuild_indexes(db, q) }
+    let counts: [usize; 4] = [db.nt, db.nix, db.nview, db.ntr]
+    var before: [usize; >..] = []
+    all_roots(db, &mut before)
+    let dropping = is(q, 0, "alter") && is(q, 3, "drop") && identifier(q, 2)
+    var target = NO
+    var column = NO
+    if dropping {
+        target = find_table(db, word(q, 2))
+        if target != NO {
+            db.tables[MAX_TABLES] = db.tables[target]
+            column = find_column(&db.tables[target], word(q, if is(q, 4, "column") { 5 } else { 4 }))
+        }
+    }
+    prepare_definition(c, db, q)?
+    let keys = q.foreign_keys
+    q.foreign_keys = false
+    let result = change_definition(db, q)
+    q.foreign_keys = keys
+    result?
+    let analyzed = is(q, 0, "analyze")
+    if is(q, 0, "alter") || analyzed || db.nt != counts[0] || db.nix != counts[1] || db.nview != counts[2] || db.ntr != counts[3] {
+        if is(q, 0, "alter") && is(q, 3, "add") { live_reset(db) }
+        // The table was not loaded, and the copy keeps its first columns.
+        if dropping { rewrite_without(db, target, column)? }
+        follow_schema(db, &before)?
+        c.stale = true
+    }
+    Ok(())
+}
+
+fn change_definition(db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    if is(q, 0, "analyze") { return analyze(db, q) }
+    if create_kind(q, "table") && sql_find(q, 2, q.ntok, "as") < q.ntok { return create_as(db, q) }
+    if create_kind(q, "view") { return create_view(db, q) }
+    if is(q, 0, "drop") && is(q, 1, "view") { return drop_view(db, q) }
+    mutate(db, q)
+}
+
+fn rebuild_indexes(db: &mut Store, q: &Context) -> Result<(), Error> {
+    reindex_target(db, q)?
+    let name: &[u8] = if q.ntok == 1 { "" } else { word(q, q.ntok - 1) }
+    let all = q.ntok == 1 || collation_id(name).is_ok()
+    var a = db.pager
+    let p = pager_at(&mut a)
+    for t in 0..db.nt {
+        let whole = all || str.eq_ignore_case(data(db.tables[t].name), name)
+        var i = next_index(db, t, 0)
+        while i != NO {
+            var label: [u8; >..] = []
+            if i < EXPLICIT_KEY { disk_index_name(db.tables[t].name, i, &mut label) } else { label.extend(data(db.indexes[i - EXPLICIT_KEY].name)) }
+            if whole || str.eq_ignore_case(&label, name) {
+                let _ = clear_tree(p, index_root(db, t, i))?
+                build_index(db, t, i)?
+            }
+            i = next_index(db, t, i)
+        }
+    }
+    Ok(())
+}

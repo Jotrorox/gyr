@@ -1,0 +1,207 @@
+// Statements of a paged connection, other than the control of its
+// transactions (page_open.gyr, savepoint.gyr).
+use hal.host
+use std.bytes
+use std.str
+
+fn run_paged(c: &mut Connection, q: &mut Context) -> Result<(), Error> {
+    if is(q, 0, "pragma") { return run_paged_pragma(c, q) }
+    if is(q, 0, "vacuum") { return vacuum_paged(c, q) }
+    if read_query(q) {
+        enter_read(c)?
+        let db = store(&mut c.current)
+        db.owner = host.addr_of<Connection>(c)
+        let result = if q.imports.len() == 0 { query_paged(db, q) } else { query_imports(db, q) }
+        leave_read(c)
+        return result
+    }
+    if q.with_write || is(q, 0, "insert") || is(q, 0, "replace") || is(q, 0, "update") || is(q, 0, "delete") { return paged_change(c, q, change_rows) }
+    if is(q, 0, "create") && is(q, 1, "virtual") {
+        leave_paged(c)?
+        return run_sql_image(c, q)
+    }
+    paged_change(c, q, run_definition)
+}
+
+fn one_row(q: &mut Context, v: Cell) -> Result<(), Error> {
+    if q.ncol == 0 { return Ok(()) }
+    q.nrow = 1
+    q.rows[0].cells[0] = v
+    own_results(q)
+}
+
+fn paged_flag(c: &mut Connection, q: &mut Context) -> Result<bool, Error> {
+    if is(q, 1, "synchronous") {
+        if q.ntok == 4 {
+            let v = tok(q, 3)
+            let level: u8 = if is(q, 3, "off") { 0 } else if is(q, 3, "normal") { 1 } else if is(q, 3, "full") { 2 } else if is(q, 3, "extra") { 3 } else { (pragma_integer(v) & 7).min(3) as u8 }
+            if !c.in_tx { c.synchronous = level }
+            if c.pager != 0 { connection_pager(c).sync = c.synchronous.min(SYNC_FULL) }
+        }
+        one_row(q, int_cell(c.synchronous as i64))?
+        return Ok(true)
+    }
+    if is(q, 1, "locking_mode") {
+        if q.ntok == 4 && c.pager != 0 {
+            let p = connection_pager(c)
+            if is(q, 3, "exclusive") { p.hold = true } else if is(q, 3, "normal") && p.hold {
+                p.hold = false
+                if !c.in_tx { p.writing = true; unlock_writer(p); end_read(p) }
+            }
+        }
+        one_row(q, if c.pager != 0 && connection_pager(c).hold { literal("exclusive") } else { literal("normal") })?
+        return Ok(true)
+    }
+    Ok(false)
+}
+
+// PRAGMAs that change the header page.
+fn write_paged_header(c: &mut Connection, db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    begin_file(db, p)?
+    pragma_write(c, db, q)?
+    let head = page_mut(p, 1)?
+    if schema_version_write(q) { bytes.set_u32be(head, 40, db.schema_version); c.stale = true }
+    bytes.set_u32be(head, 48, db.default_cache)
+    bytes.set_u32be(head, 60, db.user_version)
+    bytes.set_u32be(head, 68, db.app_id)
+    Ok(())
+}
+
+fn just_begin(c: &mut Connection, db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    let _ = c
+    let _ = q
+    var a = db.pager
+    begin_file(db, pager_at(&mut a))
+}
+
+fn change_journal(c: &mut Connection, q: &mut Context, wal: bool) -> Result<(), Error> {
+    if c.in_tx { return Err(sql_error(1, "cannot change journal mode within a transaction")) }
+    if c.query_only || c.readonly { return Err(read_only_error()) }
+    let p = connection_pager(c)
+    if p.pages == 0 { paged_change(c, q, just_begin)? }
+    if wal {
+        begin_write(p, c.timeout, true)?
+        let result = write_mode(p, 2, c.timeout)
+        end_read(p)
+        result?
+    } else { retire_log(p, c.timeout)? }
+    c.stale = true
+    refresh_paged(c)
+}
+
+fn run_paged_pragma(c: &mut Connection, q: &mut Context) -> Result<(), Error> {
+    if q.ntok == 2 && q.ncol == 0 && !is(q, 1, "incremental_vacuum") { return Ok(()) }
+    if is(q, 1, "wal_autocheckpoint") || is(q, 1, "busy_timeout") || boolean_pragma(q) {
+        if is(q, 1, "wal_autocheckpoint") { return checkpoint_setting(c, q) }
+        return pragma_read(c, store(&mut c.current), q)
+    }
+    if is(q, 1, "wal_checkpoint") { return checkpoint_paged(c, q) }
+    let setting = q.ntok == 4
+    if setting && is(q, 1, "auto_vacuum") && vacuum_mode(q) != 0 {
+        leave_paged(c)?
+        return run_sql_image(c, q)
+    }
+    if setting && is(q, 1, "cache_size") {
+        c.cache_size = cache_number(q)
+        c.cache_set = true
+        set_cache_limit(c)
+        return Ok(())
+    }
+    if setting && is(q, 1, "journal_mode") {
+        refresh_paged(c)?
+        let name = word(q, 3)
+        let wal = str.eq_ignore_case(name, "wal")
+        let delete = str.eq_ignore_case(name, "delete")
+        let db = store(&mut c.current)
+        if (wal || delete) && db.wal != wal { change_journal(c, q, wal)? }
+        q.nrow = 1
+        q.rows[0].cells[0] = if store(&mut c.current).wal { literal("wal") } else { literal("delete") }
+        return Ok(())
+    }
+    if page_size_write(q) || setting && (is(q, 1, "encoding") || is(q, 1, "auto_vacuum")) {
+        refresh_paged(c)?
+        let db = store(&mut c.current)
+        if page_size_write(q) { set_page_size(c, db, q); return Ok(()) }
+        if is(q, 1, "encoding") {
+            if db.page_count == 0 { return pragma_write(c, db, q) }
+            var probe = EMPTY_ROW
+            probe.id = db.encoding as i64
+            let result = pragma_write(c, db, q)
+            db.encoding = probe.id as u32
+            return result
+        }
+        return Ok(())
+    }
+    if setting && (is(q, 1, "user_version") || is(q, 1, "application_id") || is(q, 1, "default_cache_size")) || schema_version_write(q) {
+        if is(q, 1, "default_cache_size") { c.cache_size = cache_number(q); c.cache_set = true }
+        return paged_change(c, q, write_paged_header)
+    }
+    enter_read(c)?
+    let db = store(&mut c.current)
+    db.owner = host.addr_of<Connection>(c)
+    var result = Ok(())
+    if is(q, 1, "foreign_key_check") { result = report_references(db, q) } else if is(q, 1, "integrity_check") || is(q, 1, "quick_check") { result = check_paged(db, q) } else if !is(q, 1, "incremental_vacuum") { result = pragma_read(c, db, q) }
+    if result.is_ok() { result = own_results(q) }
+    leave_read(c)
+    result
+}
+
+fn report_references(db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    let target = find_table(db, word(q, 3))
+    if q.ntok != 2 && target == NO { return Err(sql_error(1, "no such table")) }
+    check_all_references(db, if q.ntok == 2 { NO } else { target }, Some(q))
+}
+
+fn checkpoint_setting(c: &mut Connection, q: &mut Context) -> Result<(), Error> {
+    if q.ntok == 4 {
+        let n = pragma_integer(tok(q, 3))
+        c.auto_checkpoint = if n > 0 && n <= 2147483647 { n as usize } else { 0 }
+    }
+    q.nrow = 1
+    q.rows[0].cells[0] = int_cell(c.auto_checkpoint as i64)
+    Ok(())
+}
+
+// A negative cache size counts KiB, a positive one pages.
+fn set_cache_limit(c: &mut Connection) {
+    let p = connection_pager(c)
+    let size = if p.size == 0 { 4096 } else { p.size }
+    let n = c.cache_size
+    if n < 0 { p.limit = ((-n) as usize).min(1 << 22) * 1024 } else if n > 0 { p.limit = (n as usize).min(1 << 20) * size } else { p.limit = CACHE_BYTES }
+    if !p.reading && !p.writing && p.size != 0 && size_cache(p, p.size).is_err() { p.limit = CACHE_BYTES }
+}
+
+fn checkpoint_paged(c: &mut Connection, q: &mut Context) -> Result<(), Error> {
+    if c.in_tx { return Err(locked_error()) }
+    refresh_paged(c)?
+    let p = connection_pager(c)
+    var r = CheckResult { busy: false, frames: 0, done: 0 }
+    if p.wal && is(q, 3, "noop") {
+        r.frames = p.head.frames
+        r.done = p.head.backfilled
+    } else if p.wal {
+        let mode = if is(q, 3, "full") { CHECK_FULL } else if is(q, 3, "restart") { CHECK_RESTART } else if is(q, 3, "truncate") { CHECK_TRUNCATE } else { CHECK_PASSIVE }
+        match checkpoint_log(p, mode, c.timeout) {
+            Ok(v) => { r = v }
+            Err(e) => {
+                if let Error.Sqlite(info) = e {
+                    if info.code == 5 {
+                        q.nrow = 1
+                        q.rows[0].cells[0] = int_cell(1)
+                        q.rows[0].cells[1] = int_cell(-1)
+                        q.rows[0].cells[2] = int_cell(-1)
+                        return Ok(())
+                    }
+                }
+                return Err(e)
+            }
+        }
+    }
+    q.nrow = 1
+    q.rows[0].cells[0] = int_cell(if r.busy { 1 } else { 0 })
+    q.rows[0].cells[1] = int_cell(if p.wal { r.frames as i64 } else { -1 })
+    q.rows[0].cells[2] = int_cell(if p.wal { r.done as i64 } else { -1 })
+    Ok(())
+}

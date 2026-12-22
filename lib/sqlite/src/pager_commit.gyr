@@ -93,6 +93,7 @@ fn publish_header(p: &Pager, h: &mut WalHeader) -> Result<(), Error> {
 }
 
 fn unlock_writer(p: &mut Pager) {
+    if p.hold { p.writing = false; return }
     if p.wal { raw_unlock(p.shm, SHM_WRITE, 1) } else {
         let _ = raw_lock(p.main, SHARED_FIRST, SHARED_SIZE, false, 0)
         raw_unlock(p.main, PENDING_BYTE, 2)
@@ -102,6 +103,7 @@ fn unlock_writer(p: &mut Pager) {
 
 fn cancel_write(p: &mut Pager) {
     if !p.writing { return }
+    p.stamp += 1
     settle_pages(p, false)
     p.pages = p.base_pages
     unlock_writer(p)

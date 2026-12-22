@@ -118,8 +118,9 @@ fn attach_statement(c: &mut Connection, q: &mut Context, run: bool) -> Result<()
     if n != NO || str.eq_ignore_case(name, "temp") { return Err(sql_error(1, "database name already in use")) }
     if c.nattached == MAX_ATTACHED + (if c.has_temp { 1 } else { 0 }) { return Err(sql_error(1, "too many attached databases (maximum 10)")) }
     let path = attachment_value(c, q, lo, at - 1)?
+    leave_paged(c)?
     let mode = if c.readonly || c.query_only { Mode.ReadOnly } else { Mode.Create }
-    let Database { handle } = open(data(path), mode = mode, uri = c.uri)?
+    let Database { handle } = open_connection(data(path), mode, c.uri, true)?
     let result = register_schema(c, handle, name)
     if result.is_err() { dispose_database(handle) }
     result
@@ -159,6 +160,7 @@ fn finish_transaction(c: &mut Connection, cancel: bool) {
 
 fn end_tx(c: &mut Connection, cancel: bool) -> Result<(), Error> {
     if !c.in_tx { return Err(sql_error(1, "no transaction is active")) }
+    if c.pager != 0 { return end_paged_tx(c, cancel) }
     if !cancel {
         validate_commit(c)?
         var files: [usize; ..MAX_ATTACHED + 1] = []
@@ -244,6 +246,7 @@ fn dispatch_with_modules(c: &mut Connection, q: &mut Context, run: bool, live: b
     q.owner = host.addr_of<Connection>(c)
     if !c.has_temp && (is(q, 0, "create") && (is(q, 1, "temp") || is(q, 1, "temporary") || creates_temp(q)) ||
         is(q, 0, "pragma") && is(q, 1, "temp") && is(q, 2, ".")) {
+        leave_paged(c)?
         let Database { handle } = memory()?
         let result = register_schema(c, handle, "temp")
         if result.is_err() { dispose_database(handle) }

@@ -79,6 +79,7 @@ fn close_pager(a: usize) {
     var owner = a
     let p = pager_at(&mut owner)
     if p.writing { cancel_write(p) }
+    p.hold = false
     end_read(p)
     close_log(p)
     raw_close(&mut p.main)
@@ -164,7 +165,7 @@ fn load_snapshot(p: &mut Pager, ms: i32) -> Result<(), Error> {
 }
 
 fn end_read(p: &mut Pager) {
-    if !p.reading { return }
+    if !p.reading || p.hold { return }
     p.reading = false
     if p.wal {
         if p.read_slot != NO_SLOT && p.shm >= 0 { raw_unlock(p.shm, SHM_READ + p.read_slot as u64, 1) }

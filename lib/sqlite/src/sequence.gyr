@@ -44,6 +44,7 @@ fn note_insert(t: &mut Table, id: i64) {
 // Record the high-water mark only after the outer statement finishes.
 // SQL executed by the row triggers sees the previous sequence values.
 fn finish_sequences(db: &mut Store) -> Result<(), Error> {
+    if db.live { for t in 0..db.nt { if db.tables[t].pending_id >= 0 { load_sequences(db)?; break } } }
     for t in 0..db.nt {
         let id = db.tables[t].pending_id
         if id >= 0 {
@@ -77,7 +78,7 @@ fn random_rowid(db: &Store, table: usize) -> Result<i64, Error> {
     for _i in 0..100 {
         if sys.try_random(&mut buf).is_err() { return Err(sql_error(10, "randomness unavailable")) }
         let id = (bytes.get_u64be(&buf, 0) as i64 & 0x3FFF_FFFF_FFFF_FFFF) + 1
-        if locate_row(db, table, id) == NO { return Ok(id) }
+        if !occupied_rowid(db, table, id)? { return Ok(id) }
     }
     Err(sql_error(13, "database or disk is full"))
 }

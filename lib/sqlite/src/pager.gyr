@@ -44,7 +44,11 @@ struct Pager {
     logged: usize, mapped: usize,
     head: WalHeader, salt: u64, valid: bool,
     change: u32, file_size: u64, version: u64,
-    sync: u8, scratch: usize, lists: usize, list_size: usize,
+    // Locking mode EXCLUSIVE: keep every lock once it is acquired.
+    hold: bool,
+    // Counts the changes of uncommitted content.
+    stamp: u64,
+    sync: u8, checked: usize, scratch: usize, lists: usize, list_size: usize,
 }
 
 fn pager_at(p: &mut usize) -> &mut mapped Pager {
@@ -409,6 +413,7 @@ fn release_mark(p: &mut Pager) -> Result<(), Error> {
 
 // Return every page to its state at mark k, and keep the mark.
 fn rollback_mark(p: &mut Pager, k: usize) -> Result<(), Error> {
+    p.stamp += 1
     while p.nundo > p.marks[k].undo {
         p.nundo -= 1
         let u = undo_table(p)[p.nundo]
@@ -432,6 +437,7 @@ fn rollback_mark(p: &mut Pager, k: usize) -> Result<(), Error> {
 // ---- changes -------------------------------------------------------------
 
 fn note_dirty(p: &mut Pager, page: usize, f: usize) {
+    p.stamp += 1
     frame_table(p)[f].dirty = true
     let flags = page_flags(p)
     if flags[page] & PAGE_DIRTY == 0 {

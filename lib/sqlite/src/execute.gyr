@@ -96,11 +96,11 @@ fn pragma_columns(db: &Store, q: &mut Context) -> Result<(), Error> {
         if q.ntok == 2 { q.ncol = 1; q.names[0] = tok(q, 1).value } else if q.ntok != 4 || !is(q, 2, "=") { return Err(syntax()) }
         return Ok(())
     }
-    if !boolean_pragma(q) && !is(q, 1, "journal_mode") && !is(q, 1, "busy_timeout") &&
+    if !boolean_pragma(q) && !is(q, 1, "journal_mode") && !is(q, 1, "busy_timeout") && !is(q, 1, "synchronous") && !is(q, 1, "locking_mode") &&
         !is(q, 1, "user_version") && !is(q, 1, "application_id") { return Err(syntax()) }
     if q.ntok != 2 && !(q.ntok == 4 && is(q, 2, "=")) { return Err(syntax()) }
     if is(q, 1, "case_sensitive_like") { return Ok(()) }
-    if q.ntok == 2 || is(q, 1, "journal_mode") || is(q, 1, "busy_timeout") {
+    if q.ntok == 2 || is(q, 1, "journal_mode") || is(q, 1, "locking_mode") || is(q, 1, "busy_timeout") {
         q.ncol = 1
         q.names[0] = if is(q, 1, "busy_timeout") { literal("timeout") } else { tok(q, 1).value }
     }
@@ -272,6 +272,7 @@ fn tx_control(c: &mut Connection, q: &Context) -> Result<(), Error> {
     if i != q.ntok { return Err(syntax()) }
     if starting {
         if c.in_tx { return Err(sql_error(1, "cannot start a transaction within a transaction")) }
+        if c.pager != 0 { return begin_paged_tx(c, immediate, is(q, 1, "exclusive")) }
         if immediate {
             acquire(c)?
             if is(q, 1, "exclusive") {
@@ -307,6 +308,15 @@ fn start_statement(c: &Connection, q: &mut Context) {
 
 fn run_sql(c: &mut Connection, q: &mut Context) -> Result<(), Error> {
     start_statement(c, q)
+    if is(q, 0, "pragma") && paged_flag(c, q)? { return Ok(()) }
+    if is(q, 0, "savepoint") { return save_point(c, q) }
+    if is(q, 0, "release") { return restore_point(c, q, 1, false) }
+    if is(q, 0, "begin") || is(q, 0, "commit") || is(q, 0, "end") || is(q, 0, "rollback") { return tx_control(c, q) }
+    if c.pager != 0 { return run_paged(c, q) }
+    run_sql_image(c, q)
+}
+
+fn run_sql_image(c: &mut Connection, q: &mut Context) -> Result<(), Error> {
     if is(q, 0, "pragma") && is(q, 1, "wal_autocheckpoint") {
         if q.ntok == 4 {
             let n = pragma_integer(tok(q, 3))
@@ -325,11 +335,6 @@ fn run_sql(c: &mut Connection, q: &mut Context) -> Result<(), Error> {
     }
     if is(q, 0, "pragma") && q.ntok == 2 && q.ncol == 0 { return Ok(()) }
     if is(q, 0, "vacuum") { return vacuum(c, q) }
-    if is(q, 0, "savepoint") { return save_point(c, q) }
-    if is(q, 0, "release") { return restore_point(c, q, 1, false) }
-    if is(q, 0, "begin") || is(q, 0, "commit") || is(q, 0, "end") || is(q, 0, "rollback") {
-        return tx_control(c, q)
-    }
     if is(q, 0, "pragma") && cache_pragma(q) && q.ntok == 4 {
         if is(q, 1, "default_cache_size") { write_statement(c, q)? }
         c.cache_size = cache_number(q)

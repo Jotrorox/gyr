@@ -95,6 +95,7 @@ fn define_module(image: &mut mapped Store, writable: bool, name: &[u8], columns:
 pub fn register_module(db: &mut Database, name: &[u8], columns: &[VirtualColumn], scan: fn(&mut VirtualTable) -> Result<(), Error>, writable: bool = false) -> Result<(), Error> {
     let c = conn(&mut db.handle)
     if c.scanning || c.backup_target || c.module_journal != 0 { return Err(Error.State) }
+    leave_paged(c)?
     var ptr = new_store()?
     let image = store(&mut ptr)
     var result: Result<(), Error> = Ok(())

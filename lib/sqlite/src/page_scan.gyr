@@ -1,0 +1,374 @@
+// Access paths. The constraints of WHERE pick a tree and a range of its
+// keys. A scan can return more rows than match, never fewer: the caller
+// applies the complete WHERE clause to each of them.
+use hal.host
+use std.collections.vec
+use std.str
+
+const MAX_LIST: usize = 1024
+const SCAN_ROWID: u8 = 0
+const SCAN_PRIMARY: u8 = 1
+const SCAN_INDEX: u8 = 2
+
+struct Scan {
+    table: usize, kind: u8, index: usize, root: usize,
+    mask: u64, covering: bool, reverse: bool, ordered: bool, empty: bool,
+    layout: DiskLayout,
+    // Equal leading fields, shared by both bounds.
+    equal: usize,
+    // Bounds in the order of the tree. An open bound has equal fields only.
+    low: Probe, low_skip: bool, high: Probe, high_skip: bool,
+    low_id: i64, high_id: i64,
+    // The values of an IN list replace the last field of both bounds.
+    list_base: usize, list_len: usize, list_at: usize,
+    path: TreePath, started: bool,
+}
+
+struct TermList { column: i32, collation: u8, base: usize, len: usize }
+struct Terms { plan: ModulePlan, list: TermList }
+
+// Find one "column IN (constants)" among the ANDed terms.
+fn list_term(db: &Store, q: &mut Context, p: &SelectPlan, e: SqlRange, at: usize, out: &mut TermList) -> Result<(), Error> {
+    if out.len != 0 || !is(q, at, "in") || at == e.lo || is(q, at - 1, "not") || !is(q, at + 1, "(") || end_group(q, at + 1, e.hi)? != e.hi - 1 { return Ok(()) }
+    let left = SqlRange { lo: e.lo, hi: at }
+    let col = match module_column(db, q, p, left) { Some(c) => c, None => return Ok(()) }
+    let own = if col < 0 { Affinity.Integer } else { column_affinity(&db.tables[p.scope.tables[0]], col as usize) }
+    var values: [Cell; >..] = []
+    var i = at + 2
+    while i < e.hi - 1 {
+        let next = sql_find(q, i, e.hi - 1, ",")
+        let v = match module_constant(q, SqlRange { lo: i, hi: next }) { Some(c) => c, None => return Ok(()) }
+        if values.len() == MAX_LIST { return Ok(()) }
+        if v.kind != Kind.Null { values.push(comparison_operand(&mut q.pool, v, Affinity.None, own)?) }
+        i = next + 1
+    }
+    out.column = col
+    out.collation = declared_collation(db, q, &p.scope, left.lo, left.hi)
+    if out.collation == COLL_UNSPECIFIED { out.collation = COLL_BINARY }
+    let coll = out.collation
+    let encoding = db.encoding
+    vec.sort(&mut values, fn(a: Cell, b: Cell) -> bool { disk_collated_compare(encoding, a, b, coll) < 0 })
+    var n: usize = 0
+    for k in 0..values.len() {
+        if n > 0 && disk_collated_compare(encoding, values[n - 1], values[k], coll) == 0 { continue }
+        values[n] = values[k]
+        n += 1
+    }
+    // An empty list matches nothing. Leave that to the filter.
+    if n == 0 { return Ok(()) }
+    let _ = reserve_bytes(&mut q.pool, (8 - q.pool.used % 8) % 8)?
+    out.base = reserve_bytes(&mut q.pool, n * host.size_of<Cell>())?
+    let cells = list_cells(q, out.base, n)
+    for k in 0..n { cells[k] = values[k] }
+    out.len = n
+    Ok(())
+}
+
+fn list_cells(q: &mut Context, base: usize, n: usize) -> &mut mapped [Cell] { host.view_mut_as<Cell, Context>(q, base, n) }
+
+fn list_terms(db: &Store, q: &mut Context, p: &SelectPlan, out: &mut TermList) -> Result<(), Error> {
+    var pending: [SqlRange; ..MAX_COLUMNS] = []
+    pending.push(p.filter)
+    while pending.len() > 0 {
+        var e = pending[pending.len() - 1]
+        let _ = pending.pop()
+        while e.lo + 1 < e.hi && is(q, e.lo, "(") && end_group(q, e.lo, e.hi)? == e.hi - 1 { e.lo += 1; e.hi -= 1 }
+        let at = sql_split(q, e.lo, e.hi)?
+        if at >= e.hi { continue }
+        if is(q, at, "and") {
+            if pending.len() + 2 > MAX_COLUMNS { return Ok(()) }
+            pending.push(SqlRange { lo: e.lo, hi: at })
+            pending.push(SqlRange { lo: at + 1, hi: e.hi })
+        } else { list_term(db, q, p, e, at, out)? }
+    }
+    Ok(())
+}
+
+fn scan_terms(db: &Store, q: &mut Context, p: &SelectPlan) -> Result<Terms, Error> {
+    var terms = Terms { plan: EMPTY_MODULE_PLAN, list: TermList { column: -1, collation: COLL_BINARY, base: 0, len: 0 } }
+    terms.plan.encoding = db.encoding
+    if p.filter.hi == 0 { return Ok(terms) }
+    let _ = module_predicates(db, q, p, &mut terms.plan)?
+    for i in p.filter.lo..p.filter.hi { if is(q, i, "in") { list_terms(db, q, p, &mut terms.list)?; break } }
+    Ok(terms)
+}
+
+fn equal_filter(terms: &Terms, column: i32, coll: u8) -> usize {
+    for i in 0..terms.plan.filters.len() {
+        let f = &terms.plan.filters[i]
+        if f.info.column == column && (f.info.operator == ModuleOperator.Equal || f.info.operator == ModuleOperator.Is) && module_collation_id(f.info.collation) == coll { return i }
+    }
+    NO
+}
+
+fn bound_filter(terms: &Terms, column: i32, coll: u8, lower: bool) -> usize {
+    for i in 0..terms.plan.filters.len() {
+        let f = &terms.plan.filters[i]
+        if f.info.column != column || module_collation_id(f.info.collation) != coll { continue }
+        let op = f.info.operator
+        if lower && (op == ModuleOperator.Greater || op == ModuleOperator.GreaterEqual) || !lower && (op == ModuleOperator.Less || op == ModuleOperator.LessEqual) { return i }
+    }
+    NO
+}
+
+fn layout_column(db: &Store, t: usize, col: usize) -> i32 {
+    if col == NO { return -1 }
+    if col == db.tables[t].ipk { return -1 }
+    if col >= db.tables[t].count { -2 } else { col as i32 }
+}
+
+// The rowid and its alias are one column here.
+fn plain_column(db: &Store, t: usize, col: i32) -> i32 {
+    if col >= 0 && col as usize == db.tables[t].ipk { -1 } else { col }
+}
+
+struct Path { equal: usize, low: usize, high: usize, list: bool, ordered: bool, reverse: bool, covering: bool, score: usize }
+
+// Compare the ORDER BY terms with the fields after the equal prefix.
+fn path_order(db: &Store, t: usize, layout: &DiskLayout, fields: usize, terms: &Terms, equal: usize, reverse: &mut bool) -> bool {
+    var k = equal
+    var known = false
+    for term in terms.plan.order {
+        let col = plain_column(db, t, term.column)
+        var fixed = false
+        for j in 0..equal { if layout_column(db, t, layout.cols[j]) == col && layout.collations[j] == module_collation_id(term.collation) { fixed = true } }
+        if fixed { continue }
+        // The rowid is unique, so later terms cannot matter.
+        if k > equal && layout_column(db, t, layout.cols[k - 1]) == -1 { return true }
+        if k == fields || layout_column(db, t, layout.cols[k]) != col || col != -1 && layout.collations[k] != module_collation_id(term.collation) { return false }
+        if term.nulls_last != term.descending && !(col == -1 || db.tables[t].cols[col as usize].required) { return false }
+        let backward = term.descending != layout.desc[k]
+        if known && backward != reverse { return false }
+        reverse = backward
+        known = true
+        k += 1
+    }
+    true
+}
+
+fn rate_path(db: &Store, t: usize, layout: &DiskLayout, fields: usize, unique: usize, terms: &Terms, mask: u64, limited: bool) -> Path {
+    var r = Path { equal: 0, low: NO, high: NO, list: false, ordered: false, reverse: false, covering: true, score: 0 }
+    while r.equal < fields {
+        let col = layout_column(db, t, layout.cols[r.equal])
+        if col == -2 || equal_filter(terms, col, layout.collations[r.equal]) == NO { break }
+        r.equal += 1
+    }
+    r.score = r.equal * 100
+    if unique != 0 && r.equal >= unique { r.score += 1000 }
+    if r.equal < fields {
+        let col = layout_column(db, t, layout.cols[r.equal])
+        let coll = layout.collations[r.equal]
+        if col != -2 {
+            if terms.list.len != 0 && terms.list.column == col && terms.list.collation == coll { r.list = true; r.score += 60 } else {
+                r.low = bound_filter(terms, col, coll, true)
+                r.high = bound_filter(terms, col, coll, false)
+                if r.low != NO { r.score += 25 }
+                if r.high != NO { r.score += 25 }
+            }
+        }
+    }
+    if !r.list { r.ordered = terms.plan.order.len() != 0 && path_order(db, t, layout, fields, terms, r.equal, &mut r.reverse) }
+    if r.ordered { r.score += if limited { 40 } else { 10 } }
+    var have: u64 = 0
+    for k in 0..layout.count { if layout.cols[k] != NO { have = have | (1 << layout.cols[k]) } }
+    if db.tables[t].ipk != NO { have = have | (1 << db.tables[t].ipk) }
+    r.covering = (mask & ~have) == 0
+    if r.score != 0 && r.covering { r.score += 5 }
+    r
+}
+
+// A rowid table is a tree over a single unique integer field.
+fn rowid_layout() -> DiskLayout { DiskLayout { count: 1, keyed: 1, ..EMPTY_LAYOUT } }
+
+fn choose_scan(db: &Store, q: &mut Context, p: &SelectPlan, t: usize, given: &Terms, mask: u64, limited: bool) -> Result<Scan, Error> {
+    var terms = Terms { ..given }
+    for i in 0..terms.plan.filters.len() { terms.plan.filters[i].info.column = plain_column(db, t, terms.plan.filters[i].info.column) }
+    if terms.list.len != 0 { terms.list.column = plain_column(db, t, terms.list.column) }
+    let table = &db.tables[t]
+    var s = Scan {
+        table: t, kind: SCAN_ROWID, index: 0, root: db.roots[t][0], mask: mask, covering: true, reverse: false, ordered: false, empty: false,
+        layout: rowid_layout(), equal: 0, low: EMPTY_PROBE, low_skip: false, high: EMPTY_PROBE, high_skip: false,
+        low_id: -9223372036854775808, high_id: 9223372036854775807, list_base: 0, list_len: 0, list_at: 0, path: EMPTY_PATH, started: false,
+    }
+    // Comparisons with NULL are never true.
+    for f in terms.plan.filters {
+        let op = f.info.operator
+        if f.rhs.kind == Kind.Null && op != ModuleOperator.Is && op != ModuleOperator.IsNot { s.empty = true; return Ok(s) }
+    }
+    if table.without_rowid { s.kind = SCAN_PRIMARY; s.layout = key_layout(db, t, &EMPTY_KEY) }
+    var best = rate_path(db, t, &s.layout, s.layout.keyed, s.layout.keyed, &terms, 0, limited)
+    if best.score != 0 { best.score += 6 }
+    var i = next_index(db, t, 0)
+    while i != NO {
+        let key = index_key(db, t, i)
+        let layout = key_layout(db, t, key)
+        let r = rate_path(db, t, &layout, layout.count, if unique_index(db, i) { key.count } else { 0 }, &terms, mask, limited)
+        var usable = r.score > best.score && (r.score >= 25 || limited || r.covering)
+        if usable && key.partial_mask != 0 {
+            usable = false
+            if p.filter.hi != 0 {
+                let source = JoinSource { table: t, alias: p.scope.aliases[0], ..NO_JOIN_SOURCE }
+                var ptr = new_context()?
+                let implied = scan_implies(q, &source, p.filter, &db.indexes[i - EXPLICIT_KEY], context(&mut ptr))
+                free_context(ptr)
+                usable = implied?
+            }
+        }
+        if usable {
+            best = r
+            s.kind = SCAN_INDEX
+            s.index = i
+            s.root = index_root(db, t, i)
+            s.layout = layout
+        }
+        i = next_index(db, t, i)
+    }
+    s.ordered = best.ordered || terms.plan.order.len() == 0
+    s.reverse = best.reverse
+    s.covering = s.kind != SCAN_INDEX || best.covering
+    if s.kind == SCAN_ROWID { set_rowid_bounds(&mut s, &terms, best); return Ok(s) }
+    s.equal = best.equal
+    s.low.encoding = db.encoding
+    for k in 0..s.layout.count { s.low.desc[k] = s.layout.desc[k]; s.low.collations[k] = s.layout.collations[k] }
+    for k in 0..best.equal {
+        s.low.cells[k] = scan_value(db, q, terms.plan.filters[equal_filter(&terms, layout_column(db, t, s.layout.cols[k]), s.layout.collations[k])].rhs)?
+    }
+    s.low.n = best.equal
+    s.high = s.low
+    if best.list {
+        s.list_base = terms.list.base
+        s.list_len = terms.list.len
+        return Ok(s)
+    }
+    // A descending field exchanges the roles of the bounds.
+    let down = best.equal < s.layout.count && s.layout.desc[best.equal]
+    if best.low != NO { set_bound(db, q, &mut s, &terms.plan.filters[best.low], !down)? }
+    if best.high != NO { set_bound(db, q, &mut s, &terms.plan.filters[best.high], down)? }
+    Ok(s)
+}
+
+fn scan_value(db: &Store, q: &mut Context, v: Cell) -> Result<Cell, Error> {
+    if v.kind != Kind.Text || db.encoding < 2 { return Ok(v) }
+    var out: [u8; >..] = []
+    disk_utf16_write(data(v), db.encoding, &mut out)
+    store_text(&mut q.pool, &out)
+}
+
+fn set_bound(db: &Store, q: &mut Context, s: &mut Scan, f: &ModuleFilter, low: bool) -> Result<(), Error> {
+    let probe = if low { &mut s.low } else { &mut s.high }
+    let strict = f.info.operator == ModuleOperator.Less || f.info.operator == ModuleOperator.Greater
+    probe.cells[s.equal] = scan_value(db, q, f.rhs)?
+    probe.n = s.equal + 1
+    if low { s.low_skip = strict } else { s.high_skip = strict }
+    Ok(())
+}
+
+fn set_rowid_bounds(s: &mut Scan, terms: &Terms, r: Path) {
+    if r.list { s.list_base = terms.list.base; s.list_len = terms.list.len; return }
+    for f in terms.plan.filters {
+        if f.info.column != -1 || f.rhs.kind != Kind.Integer { continue }
+        let v = f.rhs.i
+        match f.info.operator {
+            ModuleOperator.Equal | ModuleOperator.Is => { s.low_id = s.low_id.max(v); s.high_id = s.high_id.min(v) }
+            ModuleOperator.GreaterEqual => { s.low_id = s.low_id.max(v) }
+            ModuleOperator.Greater => { if v == 9223372036854775807 { s.empty = true } else { s.low_id = s.low_id.max(v + 1) } }
+            ModuleOperator.LessEqual => { s.high_id = s.high_id.min(v) }
+            ModuleOperator.Less => { if v == -9223372036854775808 { s.empty = true } else { s.high_id = s.high_id.min(v - 1) } }
+            _ => {}
+        }
+    }
+    if s.low_id > s.high_id { s.empty = true }
+}
+
+// ---- movement ------------------------------------------------------------
+
+fn seek_rowid(p: &mut Pager, s: &mut Scan) -> Result<(), Error> {
+    let id = if s.reverse { s.high_id } else { s.low_id }
+    if id == -9223372036854775808 { return tree_first(p, s.root, &mut s.path) }
+    if s.reverse && id == 9223372036854775807 { return tree_last(p, s.root, &mut s.path) }
+    let found = find_row(p, s.root, id, &mut s.path)?
+    if s.reverse && !found { return tree_prev(p, &mut s.path) }
+    tree_settle(p, &mut s.path)
+}
+
+fn seek_bound(p: &mut Pager, s: &mut Scan) -> Result<(), Error> {
+    if !s.reverse {
+        if s.low.n == 0 { return tree_first(p, s.root, &mut s.path) }
+        let _ = find_key(p, s.root, &s.low, s.low_skip, false, &mut s.path)?
+        return tree_settle(p, &mut s.path)
+    }
+    if s.high.n == 0 { return tree_last(p, s.root, &mut s.path) }
+    let _ = find_key(p, s.root, &s.high, !s.high_skip, false, &mut s.path)?
+    tree_prev(p, &mut s.path)
+}
+
+fn within_bound(p: &mut Pager, s: &Scan) -> Result<bool, Error> {
+    let c = path_cell(p, &s.path)?
+    if s.kind == SCAN_ROWID { return Ok(if s.reverse { c.id >= s.low_id } else { c.id <= s.high_id }) }
+    let probe = if s.reverse { &s.low } else { &s.high }
+    if probe.n == 0 { return Ok(true) }
+    let r = compare_entry(p, path_page(&s.path), c, probe)?
+    if s.reverse { return Ok(r > 0 || r == 0 && !s.low_skip) }
+    Ok(r < 0 || r == 0 && !s.high_skip)
+}
+
+// Set both bounds to the next value of the IN list.
+fn next_list_value(db: &Store, q: &mut Context, s: &mut Scan) -> Result<bool, Error> {
+    if s.list_at == s.list_len { return Ok(false) }
+    let v = list_cells(q, s.list_base, s.list_len)[s.list_at]
+    s.list_at += 1
+    if s.kind == SCAN_ROWID {
+        s.empty = v.kind != Kind.Integer
+        s.low_id = v.i
+        s.high_id = v.i
+        return Ok(true)
+    }
+    s.low.cells[s.equal] = scan_value(db, q, v)?
+    s.low.n = s.equal + 1
+    s.high = s.low
+    Ok(true)
+}
+
+fn scan_next(db: &Store, q: &mut Context, s: &mut Scan) -> Result<bool, Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    if s.empty && s.list_len == 0 { return Ok(false) }
+    loop {
+        if !s.started {
+            if s.list_len != 0 && !next_list_value(db, q, s)? { return Ok(false) }
+            s.started = true
+            if s.empty { s.started = false; continue }
+            if s.kind == SCAN_ROWID { seek_rowid(p, s)? } else { seek_bound(p, s)? }
+        } else if s.reverse { tree_prev(p, &mut s.path)? } else { tree_next(p, &mut s.path)? }
+        if !s.path.eof && within_bound(p, s)? { return Ok(true) }
+        if s.list_len == 0 { s.empty = true; return Ok(false) }
+        s.started = false
+    }
+}
+
+// Decode the current row into the spare slot.
+fn scan_decode(db: &mut Store, s: &Scan, table: &DiskLayout) -> Result<(), Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    let page = path_page(&s.path)
+    let c = path_cell(p, &s.path)?
+    if s.kind == SCAN_ROWID { return decode_entry(db, s.table, table, page, c, c.id, s.mask) }
+    if s.kind == SCAN_PRIMARY { db.next_handle += 1; return decode_entry(db, s.table, table, page, c, db.next_handle, s.mask) }
+    let found = entry_locator(db, s.table, &s.layout, page, c)?
+    if s.covering {
+        db.next_handle += 1
+        return decode_entry(db, s.table, &s.layout, page, c, if has_rowid(db, s.table) { found.id } else { db.next_handle }, s.mask)
+    }
+    var path = EMPTY_PATH
+    if has_rowid(db, s.table) {
+        if !find_row(p, db.roots[s.table][0], found.id, &mut path)? { return Err(malformed()) }
+        let row = path_cell(p, &path)?
+        return decode_entry(db, s.table, table, path_page(&path), row, found.id, s.mask)
+    }
+    var probe = EMPTY_PROBE
+    layout_probe(db, table, &found, table.keyed, &mut probe)?
+    if !find_key(p, db.roots[s.table][0], &probe, false, true, &mut path)? { return Err(malformed()) }
+    db.next_handle += 1
+    let row = path_cell(p, &path)?
+    decode_entry(db, s.table, table, path_page(&path), row, db.next_handle, s.mask)
+}

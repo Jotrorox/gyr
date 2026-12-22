@@ -1,0 +1,313 @@
+// SELECT on paged tables. An arm that reads a single table streams it:
+// the scan keeps only the rows that match, and simple aggregates keep no
+// rows at all. Every other query runs on complete copies of the tables it
+// can reach, as long as they fit into the store.
+use hal.host
+use std.str
+
+const MAX_CALLS: usize = 16
+struct StreamCall { at: usize, end: usize, state: AggregateState }
+
+// Evaluation holds only a shared reference to the store it reads. The
+// statement owns the store, and no view of its rows is live here.
+fn store_of(db: &Store, owner: &mut usize) -> &mut mapped Store {
+    owner = host.addr_of<Store>(db)
+    store(owner)
+}
+
+// The statement needs complete tables. Start over with those.
+fn unfit(db: &Store) -> Error {
+    var a: usize = 0
+    store_of(db, &mut a).unfit = true
+    Error.State
+}
+
+// ---- complete tables -----------------------------------------------------
+
+fn mark_name(db: &Store, name: &[u8], tables: &mut u64, views: &mut u64) {
+    for i in 0..db.nt { if str.eq_ignore_case(data(db.tables[i].name), name) { tables = tables | (1 << i) } }
+    for i in 0..db.nview { if str.eq_ignore_case(data(db.views[i].name), name) { views = views | (1 << i) } }
+}
+
+fn mark_tokens(db: &Store, q: &Context, tables: &mut u64, views: &mut u64) {
+    for i in 0..q.ntok { if identifier(q, i) { mark_name(db, word(q, i), tables, views) } }
+}
+
+fn mark_sql(db: &Store, sql: Cell, scratch: &mut Context, tables: &mut u64, views: &mut u64) -> Result<(), Error> {
+    scratch.pool.used = 0
+    tokenize(scratch, data(sql))?
+    mark_tokens(db, scratch, tables, views)
+    Ok(())
+}
+
+// Every table that the statement can read, by name. A write can also
+// reach the tables of its triggers and foreign keys.
+fn reachable_tables(db: &Store, q: &Context, writing: bool, scratch: &mut Context) -> Result<u64, Error> {
+    var tables: u64 = 0
+    var views: u64 = 0
+    mark_tokens(db, q, &mut tables, &mut views)
+    for src in q.imports { mark_name(db, data(src.name), &mut tables, &mut views) }
+    var seen_tables: u64 = 0
+    var seen_views: u64 = 0
+    while tables != seen_tables || views != seen_views {
+        let new_tables = tables & ~seen_tables
+        let new_views = views & ~seen_views
+        seen_tables = tables
+        seen_views = views
+        for i in 0..db.nview { if (new_views & (1 << i)) != 0 { mark_sql(db, db.views[i].sql, scratch, &mut tables, &mut views)? } }
+        if !writing { continue }
+        for i in 0..db.ntr {
+            let name = data(db.triggers[i].table)
+            var on_table: u64 = 0
+            var on_view: u64 = 0
+            mark_name(db, name, &mut on_table, &mut on_view)
+            if (on_table & new_tables) != 0 || (on_view & new_views) != 0 { mark_sql(db, db.triggers[i].sql, scratch, &mut tables, &mut views)? }
+        }
+        for t in 0..db.nt {
+            let fresh = (new_tables & (1 << t)) != 0
+            if fresh && db.tables[t].auto_inc { mark_name(db, "sqlite_sequence", &mut tables, &mut views) }
+            if !q.foreign_keys { continue }
+            for fk in db.tables[t].references {
+                let parent = find_table(db, data(fk.parent))
+                if fresh && parent != NO { tables = tables | (1 << parent) }
+                if parent != NO && (new_tables & (1 << parent)) != 0 { tables = tables | (1 << t) }
+            }
+        }
+    }
+    Ok(tables)
+}
+
+fn load_table(db: &mut Store, t: usize, changing: bool) -> Result<(), Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    let layout = key_layout(db, t, &EMPTY_KEY)
+    var path = EMPTY_PATH
+    tree_first(p, db.roots[t][0], &mut path)?
+    while !path.eof {
+        let c = path_cell(p, &path)?
+        if db.nr + 1 >= MAX_ROWS { return Err(Error.TooLarge) }
+        db.next_handle += 1
+        decode_entry(db, t, &layout, path_page(&path), c, if has_rowid(db, t) { c.id } else { db.next_handle }, all_columns())?
+        if changing { let _ = adopt_row(db)? } else { complete_row(db, db.nr)?; db.nr += 1 }
+        tree_next(p, &mut path)?
+    }
+    Ok(())
+}
+
+fn load_reachable(db: &mut Store, q: &Context, changing: bool) -> Result<(), Error> {
+    var ptr = new_context()?
+    let found = reachable_tables(db, q, changing, context(&mut ptr))
+    free_context(ptr)
+    let mask = found?
+    for t in 0..db.nt { if (mask & (1 << t)) != 0 { load_table(db, t, changing)? } }
+    Ok(())
+}
+
+// ---- streaming -----------------------------------------------------------
+
+// Columns that the statement can mention, by name.
+fn column_mask(db: &Store, q: &Context, t: usize) -> u64 {
+    let table = &db.tables[t]
+    if table.generation_order.len() != 0 { return all_columns() }
+    var mask: u64 = 0
+    for i in 0..q.ntok {
+        if is(q, i, "*") && i > 0 && (is(q, i - 1, "select") || is(q, i - 1, ",") || is(q, i - 1, ".") || is(q, i - 1, "distinct") || is(q, i - 1, "all") || is(q, i - 1, "returning")) { return all_columns() }
+        if !sql_ref(q, i) { continue }
+        let k = find_column(table, word(q, i))
+        if k != NO { mask = mask | (1 << k) }
+    }
+    mask
+}
+
+// The aggregate calls of a query with a single group. An empty list means
+// that one of them needs all of its input at once.
+fn stream_calls(q: &Context, e: SqlRange, calls: &mut [StreamCall; ..MAX_CALLS]) -> Result<bool, Error> {
+    var i = e.lo
+    while i < e.hi {
+        if is(q, i, "(") && subquery_start(q, i + 1) { i = end_group(q, i, e.hi)? + 1; continue }
+        if !(sql_aggregate_name(q, i) && is(q, i + 1, "(")) { i += 1; continue }
+        if rebuild_aggregate(q, i) || is(q, i + 2, "distinct") || calls.len() == MAX_CALLS { return Ok(false) }
+        var end = end_group(q, i + 1, e.hi)? + 1
+        if end < e.hi && is(q, end, "filter") { end = end_group(q, end + 1, e.hi)? + 1 }
+        if end < e.hi && is(q, end, "over") { return Ok(false) }
+        calls.push(StreamCall { at: i, end: end, state: EMPTY_AGGREGATE })
+        i = end
+    }
+    Ok(true)
+}
+
+fn aggregate_calls(q: &Context, p: &SelectPlan, calls: &mut [StreamCall; ..MAX_CALLS]) -> Result<bool, Error> {
+    if !p.aggregate || p.groups.len() != 0 || p.scope.outputs.len() != 0 { return Ok(false) }
+    for f in p.fields { if f.side == NO && !stream_calls(q, f.expr, calls)? { return Ok(false) } }
+    if p.having.hi != 0 && !stream_calls(q, p.having, calls)? { return Ok(false) }
+    for e in p.order { if !stream_calls(q, e, calls)? { return Ok(false) } }
+    Ok(calls.len() != 0)
+}
+
+fn step_calls(db: &Store, q: &mut Context, p: &SelectPlan, calls: &mut [StreamCall]) -> Result<(), Error> {
+    let group: [SqlPair; 1] = [SqlPair { rows: [db.nr, NO], ..EMPTY_PAIR }]
+    for i in 0..calls.len() {
+        let used = q.pool.used
+        let prior = calls[i].state.best
+        let _ = sql_aggregate(db, q, &p.scope, &group, calls[i].at, calls[i].end, 0, &mut calls[i].state)?
+        q.pool.used = used
+        let best = calls[i].state.best
+        if best.len != 0 && (best.addr != prior.addr || best.len != prior.len) { calls[i].state.best = copy_cell(&mut q.pool, best)? }
+    }
+    Ok(())
+}
+
+// COUNT(*) of a whole table visits the pages of its narrowest tree.
+fn count_rows(db: &Store, t: usize) -> Result<i64, Error> {
+    var a = db.pager
+    let p = pager_at(&mut a)
+    var root = db.roots[t][0]
+    var width = NO
+    var i = next_index(db, t, 0)
+    while i != NO {
+        let key = index_key(db, t, i)
+        if key.partial_mask == 0 && key.count < width { width = key.count; root = index_root(db, t, i) }
+        i = next_index(db, t, i)
+    }
+    Ok(count_tree(p, root, 0)? as i64)
+}
+
+fn count_only(q: &Context, p: &SelectPlan, calls: &[StreamCall]) -> bool {
+    if p.filter.hi != 0 { return false }
+    for call in calls {
+        if !is(q, call.at, "count") || call.end != call.at + 4 || !is(q, call.at + 2, "*") { return false }
+    }
+    true
+}
+
+// MIN and MAX of the first key column are at an end of the range.
+fn extreme_order(db: &Store, q: &mut Context, p: &SelectPlan, calls: &[StreamCall], plan: &mut ModulePlan) -> Result<bool, Error> {
+    if calls.len() != 1 || !(is(q, calls[0].at, "min") || is(q, calls[0].at, "max")) { return Ok(false) }
+    let e = SqlRange { lo: calls[0].at + 2, hi: end_group(q, calls[0].at + 1, calls[0].end)? }
+    if e.hi + 1 != calls[0].end { return Ok(false) }
+    let col = match module_column(db, q, p, e) { Some(c) => c, None => return Ok(false) }
+    let coll = expr_collation(db, q, &p.scope, e.lo, e.hi)?
+    let last = is(q, calls[0].at, "max")
+    plan.order = []
+    plan.order.push(ModuleOrder { column: col, descending: last, nulls_last: last, collation: module_collation(coll) })
+    Ok(true)
+}
+
+fn wanted_rows(db: &Store, q: &mut Context, p: &SelectPlan) -> Result<usize, Error> {
+    if p.limit.hi == 0 || p.aggregate || p.distinct || p.groups.len() != 0 || p.scope.outputs.len() != 0 { return Ok(NO) }
+    let n = sql_limit(db, q, p, p.limit)?
+    let k = if p.skip.hi == 0 { 0 } else { sql_limit(db, q, p, p.skip)?.max(0) }
+    if n < 0 || n >= NO as i64 || k >= NO as i64 { return Ok(NO) }
+    Ok((n + k) as usize)
+}
+
+// Load what the arm needs of its table into an empty store.
+fn stream_arm(db: &mut Store, q: &mut Context, p: &mut SelectPlan) -> Result<(), Error> {
+    let t = p.scope.tables[0]
+    if p.scope.join.width != 0 || p.scope.tables[1] != NO || p.fts_call.hi != 0 { return Err(unfit(db)) }
+    for sub in p.scope.subs { if sub.cache != 0 { return Err(unfit(db)) } }
+    if t == NO { return Ok(()) }
+    if db.nr != 0 || db.tables[t].module != 0 { return Err(unfit(db)) }
+    var calls: [StreamCall; ..MAX_CALLS] = []
+    let summing = aggregate_calls(q, p, &mut calls)?
+    let mask = column_mask(db, q, t)
+    if summing && count_only(q, p, &calls) && mask == 0 {
+        let n = count_rows(db, t)?
+        for i in 0..calls.len() { calls[i].state.n = n as usize }
+        q.streamed = calls
+        return Ok(())
+    }
+    let wanted = wanted_rows(db, q, p)?
+    var terms = scan_terms(db, q, p)?
+    var ordered = false
+    var extreme = false
+    if summing { extreme = extreme_order(db, q, p, &calls, &mut terms.plan)? } else if !p.aggregate && p.groups.len() == 0 && p.scope.outputs.len() == 0 {
+        ordered = module_sort(db, q, p, &mut terms.plan)?
+        if !ordered { terms.plan.order = [] }
+    }
+    var s = choose_scan(db, q, p, t, &terms, mask, wanted != NO || extreme)?
+    ordered = ordered && s.ordered
+    extreme = extreme && s.ordered
+    let layout = key_layout(db, t, &EMPTY_KEY)
+    while wanted != 0 && scan_next(db, q, &mut s)? {
+        let used = q.pool.used
+        let base = db.pool.used
+        if db.nr >= MAX_ROWS { return Err(Error.TooLarge) }
+        scan_decode(db, &s, &layout)?
+        let keep = p.filter.hi == 0 || truth(sql_expr(db, q, &p.scope, [db.nr, NO], &[], p.filter.lo, p.filter.hi, 0)?)
+        q.pool.used = used
+        if !keep { db.pool.used = base; continue }
+        if summing {
+            step_calls(db, q, p, &mut calls)?
+            // The first row supplies the columns outside of aggregates.
+            if db.nr == 0 { db.nr = 1 } else { db.pool.used = base }
+            if extreme && calls[0].state.n != 0 { break }
+            if extreme { db.nr = 0; db.pool.used = base }
+            continue
+        }
+        db.nr += 1
+        if ordered && db.nr == wanted { break }
+    }
+    p.filter = NO_RANGE
+    if summing { q.streamed = calls }
+    Ok(())
+}
+
+// Rows from the first one on that refer to the store's payloads.
+fn own_rows(q: &mut Context, first: usize) -> Result<(), Error> {
+    for i in first..q.nrow {
+        for j in 0..q.ncol {
+            let v = q.rows[i].cells[j]
+            if v.len > 0 && (v.addr < q.pool.base || v.addr >= q.pool.base + q.pool.used) { q.rows[i].cells[j] = copy_cell(&mut q.pool, v)? }
+        }
+    }
+    Ok(())
+}
+
+fn run_streamed(db: &mut Store, q: &mut Context, p: &mut SelectPlan) -> Result<(), Error> {
+    let first = q.nrow
+    q.streamed = []
+    var result = stream_arm(db, q, p)
+    if result.is_ok() { result = sql_run_plan(db, q, p, NO) }
+    if result.is_ok() { result = own_rows(q, first) }
+    q.streamed = []
+    live_reset(db)
+    result
+}
+
+#[recursive(max_depth = 16)]
+fn read_source(db: &Store, q: &mut Context) -> Result<(), Error> {
+    if is(q, 0, "values") { return values_query(db, q, true) }
+    if is(q, 0, "with") { return nested_with(db, q, true) }
+    select_rows(db, q)
+}
+
+// Run a query on the current snapshot. The result owns its payloads.
+#[recursive(max_depth = 16)]
+fn query_paged(db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    let used = q.pool.used
+    db.unfit = false
+    db.streaming = true
+    var result = read_source(db, q)
+    db.streaming = false
+    if result.is_ok() { result = own_results(q) }
+    live_reset(db)
+    if !db.unfit { return result }
+    db.unfit = false
+    q.pool.used = used
+    q.nrow = 0
+    result = load_reachable(db, q, false)
+    if result.is_ok() { result = read_source(db, q) }
+    if result.is_ok() { result = own_results(q) }
+    live_reset(db)
+    result
+}
+
+// A CTE can hide a table that is also read by its qualified name.
+fn query_imports(db: &mut Store, q: &mut Context) -> Result<(), Error> {
+    var result = load_reachable(db, q, false)
+    if result.is_ok() { result = read_imports(db, q, true) }
+    if result.is_ok() { result = own_results(q) }
+    live_reset(db)
+    result
+}

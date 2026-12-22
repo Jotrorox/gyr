@@ -1,0 +1,286 @@
+// Connections on the paged engine. The store of such a connection holds
+// the schema for as long as the schema cookie stays the same, and the
+// rows of the running statement only.
+use hal.host
+use std.bytes
+use std.str
+use os.sys
+
+fn connection_pager(c: &mut Connection) -> &mut mapped Pager { pager_at(&mut c.pager) }
+
+// ---- choosing the engine -------------------------------------------------
+
+// Open the file with the paged engine, unless it has a feature that only
+// the image engine supports.
+fn open_paged(c: &mut Connection) -> Result<bool, Error> {
+    if !PAGED || c.len == 0 || c.immutable || c.cache != 0 || c.image_only { return Ok(false) }
+    c.pager = open_pager(&c.path[0..c.len], c.readonly)?
+    c.stale = true
+    let result = refresh_paged(c)
+    if c.leave {
+        c.leave = false
+        close_pager(c.pager)
+        c.pager = 0
+        blank_store(c)?
+        return Ok(false)
+    }
+    result?
+    Ok(true)
+}
+
+// Replace the store by an empty one that keeps the name of the schema.
+fn blank_store(c: &mut Connection) -> Result<(), Error> {
+    var fresh = new_store()?
+    let next = store(&mut fresh)
+    let prior = store(&mut c.current)
+    next.schema_alias = prior.schema_alias
+    next.schema_id = prior.schema_id
+    if prior.page_count == 0 {
+        next.encoding = prior.encoding
+        next.page_size = prior.page_size
+        next.default_cache = prior.default_cache
+    }
+    next.live_base = prior.live_base
+    prior.live_base = 0
+    free_store(c.current)
+    c.current = fresh
+    Ok(())
+}
+
+// Continue with the whole file in memory, for a feature that the paged
+// engine lacks. The statement fails when the file is too large for that.
+fn leave_paged(c: &mut Connection) -> Result<(), Error> {
+    if c.pager == 0 { return Ok(()) }
+    let p = connection_pager(c)
+    if c.in_tx && (p.reading || p.writing) { return Err(sql_error(1, "this statement cannot run in a transaction that has used the database")) }
+    close_pager(c.pager)
+    c.pager = 0
+    c.size = 0
+    c.mtime = 0
+    c.wal_time = 0
+    c.wal_salt = 0
+    blank_store(c)?
+    if let Err(e) = refresh_image(c) {
+        c.pager = open_pager(&c.path[0..c.len], c.readonly)?
+        c.stale = true
+        return Err(e)
+    }
+    Ok(())
+}
+
+// ---- schema --------------------------------------------------------------
+
+fn read_header(db: &mut Store, p: &mut Pager) -> Result<(), Error> {
+    let head = page_data(p, 1)?
+    if head[21] != 64 || head[22] != 32 || head[23] != 32 { return Err(malformed()) }
+    if (head[18] != 1 && head[18] != 2) || head[18] != head[19] || bytes.get_u32be(head, 44) > 4 || bytes.get_u32be(head, 56) > 3 { return Err(unsupported_file()) }
+    db.change = bytes.get_u32be(head, 24)
+    db.page_size = p.size
+    db.reserved_bytes = head[20]
+    db.page_count = p.pages
+    db.freelist_count = bytes.get_u32be(head, 36) as usize
+    db.schema_version = bytes.get_u32be(head, 40)
+    db.format = bytes.get_u32be(head, 44)
+    db.default_cache = bytes.get_u32be(head, 48)
+    db.encoding = bytes.get_u32be(head, 56)
+    db.user_version = bytes.get_u32be(head, 60)
+    db.app_id = bytes.get_u32be(head, 68)
+    db.wal = p.wal
+    Ok(())
+}
+
+// Bring the store up to date with the snapshot of the pager. A schema
+// from before is still valid if the cookie is the same.
+fn sync_schema(c: &mut Connection) -> Result<(), Error> {
+    let p = connection_pager(c)
+    if c.version != p.version { c.version = p.version; c.data_version +%= 1 }
+    if p.pages == 0 {
+        if store(&mut c.current).page_count != 0 || c.stale {
+            store(&mut c.current).page_count = 0
+            blank_store(c)?
+        }
+        let db = store(&mut c.current)
+        db.pager = c.pager
+        db.format = 4
+        c.stale = false
+        return Ok(())
+    }
+    let cookie = bytes.get_u32be(page_data(p, 1)?, 40)
+    if !c.stale && store(&mut c.current).page_count != 0 && store(&mut c.current).schema_version == cookie {
+        return read_header(store(&mut c.current), p)
+    }
+    c.stale = true
+    if bytes.get_u32be(page_data(p, 1)?, 52) != 0 { c.leave = true; return Err(unsupported_file()) }
+    blank_store(c)?
+    let db = store(&mut c.current)
+    db.pager = c.pager
+    read_header(db, p)?
+    load_schema(c, db, p)?
+    c.stale = false
+    Ok(())
+}
+
+fn load_schema(c: &mut Connection, db: &mut Store, p: &mut Pager) -> Result<(), Error> {
+    var indexes: [usize; MAX_TABLES] = [0; MAX_TABLES]
+    var path = EMPTY_PATH
+    tree_first(p, 1, &mut path)?
+    while !path.eof {
+        let cell = path_cell(p, &path)?
+        if cell.payload > POOL_BYTES { return Err(Error.TooLarge) }
+        var payload: [u8; >..] = []
+        tree_payload(p, path_page(&path), cell, cell.payload, &mut payload)?
+        var row = EMPTY_ROW
+        if unpack_record(&mut db.pool, db.encoding, &payload, &mut row.cells, false)? != 5 { return Err(malformed()) }
+        disk_schema(db, &mut indexes, &row, p.pages)?
+        tree_next(p, &mut path)?
+    }
+    for i in 0..db.nt {
+        if db.tables[i].module != 0 { c.leave = true; return Err(unsupported_file()) }
+        if indexes[i] != disk_secondary_count(&db.tables[i]) { return Err(unsupported_file()) }
+        if db.tables[i].without_rowid && primary_key(&db.tables[i]) == NO { return Err(malformed()) }
+    }
+    for i in 0..db.ntr { if !valid_trigger_target(db, &db.triggers[i]) { return Err(malformed()) } }
+    if db.live_base == 0 { db.live_base = allocate(MAX_ROWS * host.size_of<Row>())? }
+    db.schema_pool = db.pool.used
+    Ok(())
+}
+
+// Another process can give the file a feature of the image engine.
+fn follow_leave(c: &mut Connection, result: Result<(), Error>) -> Result<(), Error> {
+    if !c.leave { return result }
+    c.leave = false
+    if c.in_tx { return result }
+    end_read(connection_pager(c))
+    leave_paged(c)
+}
+
+// Look at the current schema without keeping a snapshot.
+fn refresh_paged(c: &mut Connection) -> Result<(), Error> {
+    let p = connection_pager(c)
+    let held = p.reading
+    begin_read(p, c.timeout)?
+    let result = sync_schema(c)
+    if !held { end_read(connection_pager(c)) }
+    result
+}
+
+// ---- transactions --------------------------------------------------------
+
+fn enter_read(c: &mut Connection) -> Result<(), Error> {
+    begin_read(connection_pager(c), c.timeout)?
+    if let Err(e) = sync_schema(c) {
+        if !c.in_tx { end_read(connection_pager(c)) }
+        return Err(e)
+    }
+    Ok(())
+}
+
+fn enter_write(c: &mut Connection) -> Result<(), Error> {
+    if c.readonly { return Err(read_only_error()) }
+    let p = connection_pager(c)
+    if !p.writing {
+        begin_write(p, c.timeout, !p.reading || p.hold)?
+        // Savepoints from before the first write restore this snapshot.
+        for i in 0..p.nmark { p.marks[i].pages = p.pages }
+    }
+    if let Err(e) = sync_schema(c) {
+        if !c.in_tx { cancel_write(p); end_read(connection_pager(c)) }
+        return Err(e)
+    }
+    Ok(())
+}
+
+fn leave_read(c: &mut Connection) {
+    live_reset(store(&mut c.current))
+    if !c.in_tx { end_read(connection_pager(c)) }
+}
+
+// Give a new database its header page.
+fn begin_file(db: &mut Store, p: &mut Pager) -> Result<(), Error> {
+    if p.pages != 0 { return Ok(()) }
+    let size = store_page_size(db)
+    size_cache(p, size)?
+    p.usable = size - db.reserved_bytes as usize
+    let _ = page_table(p, p.slots)
+    var image: [u8; >..] = []
+    db.page_count = 1
+    db.freelist_count = 0
+    let wal = db.wal
+    db.wal = false
+    let result = encode_file(db, &mut image)
+    db.wal = wal
+    result?
+    p.pages = 1
+    let first = page_blank(p, 1)?
+    move_bytes(first, &image[0..size])
+    db.format = 4
+    db.encoding = bytes.get_u32be(first, 56)
+    Ok(())
+}
+
+fn commit_paged(c: &mut Connection) -> Result<(), Error> {
+    let p = connection_pager(c)
+    commit_write(p, c.timeout)?
+    // The own commit is not a change by another connection.
+    c.version = p.version
+    Ok(())
+}
+
+// A checkpoint failure does not concern the commit before it.
+fn check_paged_log(c: &mut Connection) {
+    let p = connection_pager(c)
+    if !p.wal || c.auto_checkpoint == 0 || p.head.frames < c.auto_checkpoint || p.head.frames == p.checked { return }
+    p.checked = p.head.frames
+    let _ = checkpoint_log(p, CHECK_PASSIVE, 0)
+}
+
+fn begin_paged_tx(c: &mut Connection, write: bool, exclusive: bool) -> Result<(), Error> {
+    if write {
+        enter_write(c)?
+        let p = connection_pager(c)
+        if exclusive && !p.wal {
+            if let Err(e) = lock_exclusive(p, c.timeout) {
+                cancel_write(p)
+                end_read(connection_pager(c))
+                return Err(e)
+            }
+        }
+    }
+    c.in_tx = true
+    Ok(())
+}
+
+fn end_paged_tx(c: &mut Connection, cancel: bool) -> Result<(), Error> {
+    let p = connection_pager(c)
+    let wrote = p.writing
+    if cancel {
+        if p.writing { cancel_write(p); c.stale = true }
+    } else {
+        if p.writing { check_suspects(c)?; commit_paged(c)? }
+    }
+    p.nmark = 0
+    p.nundo = 0
+    forget_suspects(c)
+    c.in_tx = false
+    c.defer_keys = false
+    discard_points(c, 0)
+    end_read(connection_pager(c))
+    if wrote && !cancel { check_paged_log(c) }
+    Ok(())
+}
+
+// ---- savepoints ----------------------------------------------------------
+
+fn save_paged_point(c: &mut Connection) -> Result<(), Error> { push_mark(connection_pager(c)) }
+
+fn restore_paged_point(c: &mut Connection, at: usize) -> Result<(), Error> {
+    let p = connection_pager(c)
+    if p.writing { rollback_mark(p, at)?; c.stale = true } else { p.nmark = at + 1 }
+    Ok(())
+}
+
+fn release_paged_point(c: &mut Connection, at: usize) -> Result<(), Error> {
+    let p = connection_pager(c)
+    while p.nmark > at { release_mark(p)? }
+    Ok(())
+}

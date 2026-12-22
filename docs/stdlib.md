@@ -256,7 +256,7 @@ build/wasm_cli arithmetic.wasm add 17 25
 | [`lib/raft`](../lib/raft/README.md) | Replicate a log, change voters by joint consensus and recover from snapshots. | Gyr data stacks. Optional durable store and authenticated UDP adapter for Linux and macOS. Enable `features = { net = ["tls"] }` for UDP. |
 | [`lib/reticulum`](../lib/reticulum/README.md) | Reticulum packets, transport nodes, discovery, encrypted links, channels, scheduled transfers and shared Python RNS connections. | Packet and framing modules work on devices. Host endpoints use `net.tls` for cryptographic primitives. |
 | [`lib/quic`](../lib/quic/README.md) | Pure Gyr QUIC v1 streams, mutual TLS, reconnect checkpoints and [authenticated peer links](../lib/quic/README.md#peer-links) via `quic.peers`. | Linux, macOS or Windows with the `net.tls` feature |
-| [`lib/sqlite`](../lib/sqlite/README.md) | Store editor state and query small local datasets with prepared statements. Experimental subset of SQLite SQL and file formats. | Pure Gyr on Linux, macOS or Windows |
+| [`lib/sqlite`](../lib/sqlite/README.md) | Query local datasets with prepared statements. Experimental SQLite subset with paged file storage on Linux and macOS. | Pure Gyr on Linux, macOS or Windows |
 | [`lib/mysql`](../lib/mysql/README.md) | Pool MariaDB and MySQL connections, batch prepared writes, stream typed rows and BLOBs, and replicate row changes by GTID. | Pure Gyr with `features = { net = ["tls"] }` under `[std]` |
 | [`lib/postgres`](../lib/postgres/README.md) | Reuse connections, bind parameters, stream rows and cancel running queries. | Enable `features = { net = ["tls"] }` under `[std]` for SCRAM-SHA-256 and TLS |
 

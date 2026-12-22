@@ -84,10 +84,10 @@ const CLOSED: Fd = Fd { ino: NONE, pos: 0, rights: 0, child: 0, flags: 0, preope
 
 pub struct Context {
     sockets: [P2Socket; >..], packets: [P2Packet; >..],
-    http_messages: [HttpMessage; >..], http_fields: [HttpEntry; >..], http_groups: usize,
+    http_messages: [HttpMessage; >..], http_fields: [HttpEntry; >..], http_groups: usize, http_pending: usize, http_request: usize,
     args: [u8; >..], env: [u8; >..], argc: usize, envc: usize,
     fds: [Fd; 128], nodes: [Node; >..], entries: [Entry; >..], data: [u8; >..],
-    io: usize, now: u64, exited: bool, code: u32, pub signal: u32,
+    storage: usize, io_limit: usize, io: usize, now: u64, exited: bool, code: u32, pub signal: u32,
 }
 
 fn node(kind: u8, now: u64) -> Node {
@@ -97,8 +97,8 @@ fn node(kind: u8, now: u64) -> Node {
 fn handle(ino: usize, rights: u64) -> Fd { Fd { ino: ino, rights: rights, ..CLOSED } }
 
 pub fn create() -> Context {
-    Context { sockets: [], packets: [], http_messages: [], http_fields: [], http_groups: 0, args: [], env: [], argc: 0, envc: 0, fds: [CLOSED; 128], nodes: [], entries: [], data: [],
-        io: MAX_IO, now: 1, exited: false, code: 0, signal: 0 }
+    Context { sockets: [], packets: [], http_messages: [], http_fields: [], http_groups: 0, http_pending: NONE, http_request: NONE, args: [], env: [], argc: 0, envc: 0, fds: [CLOSED; 128], nodes: [], entries: [], data: [],
+        storage: MAX_STORAGE, io_limit: MAX_IO, io: MAX_IO, now: 1, exited: false, code: 0, signal: 0 }
 }
 fn ensure(c: &mut Context) {
     if c.nodes.len() != 0 { return }
@@ -137,12 +137,12 @@ fn bytes(c: &Context, i: usize) -> &[u8] {
 // Each allocation doubles until it fits. The cumulative limit includes all
 // superseded extents. A truncated file always reads back zeroes on re-growth.
 fn resize(c: &mut Context, i: usize, size: usize) -> Result<(), i32> {
-    if size > MAX_STORAGE { return Err(FBIG) }
+    if size > c.storage { return Err(FBIG) }
     let n = c.nodes[i]
     if size > n.capacity {
-        let cap = size.max((n.capacity * 2).max(64)).min(MAX_STORAGE)
+        let cap = size.max((n.capacity * 2).max(64)).min(c.storage)
         let base = c.data.len()
-        if cap > MAX_STORAGE - base { return Err(NOSPC) }
+        if cap > c.storage - base { return Err(NOSPC) }
         for j in 0..n.len { let b = c.data[n.base + j]; c.data.push(b) }
         for _ in n.len..cap { c.data.push(0) }
         c.nodes[i].base = base
@@ -157,7 +157,7 @@ fn resize(c: &mut Context, i: usize, size: usize) -> Result<(), i32> {
 }
 fn append(c: &mut Context, i: usize, data: &[u8]) -> Result<(), i32> {
     let start = c.nodes[i].len
-    if data.len() > MAX_STORAGE - start { return Err(NOSPC) }
+    if data.len() > c.storage - start { return Err(NOSPC) }
     resize(c, i, start + data.len())?
     let base = c.nodes[i].base + start
     for j, b in data { c.data[base + j] = b }
@@ -210,4 +210,24 @@ pub fn restrict(c: &mut Context, fd: usize, rights: u64, child: u64) -> Result<(
     c.fds[fd].rights = rights
     c.fds[fd].child = child
     Ok(())
+}
+
+// A host can lower its storage and per-call WASI I/O ceilings. A new cap
+// cannot discard data already in use or replenish the current I/O budget.
+pub fn quota(c: &mut Context, storage: usize, io: usize) -> Result<(), i32> {
+    if storage > c.storage || storage < c.data.len() || io > c.io_limit { return Err(INVAL) }
+    c.storage = storage
+    c.io_limit = io
+    c.io = c.io.min(io)
+    Ok(())
+}
+pub fn storage_used(c: &Context) -> usize { c.data.len() }
+
+// Seed before freezing, and before giving the directory to a guest. Both
+// the preopen and every descriptor subsequently opened below it are read-only.
+pub fn freeze(c: &mut Context, fd: usize) -> Result<(), i32> {
+    if !valid(c, fd) || !c.fds[fd].preopen { return Err(BADF) }
+    let dir = RIGHT_PATH_OPEN | RIGHT_FD_READDIR | RIGHT_PATH_FILESTAT_GET | RIGHT_PATH_READLINK | RIGHT_FD_FILESTAT_GET
+    let file = RIGHT_FD_READ | RIGHT_FD_SEEK | RIGHT_FD_TELL | RIGHT_FD_ADVISE | RIGHT_POLL_FD_READWRITE
+    restrict(c, fd, dir, dir | file)
 }

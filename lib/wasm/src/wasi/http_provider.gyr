@@ -1,0 +1,79 @@
+// One outgoing WASI HTTP request. The provider sees only guest data.
+// A grant is consumed by handle, but deferred until the first future.get
+// so a guest can finish writing its request body after calling handle.
+use wasm
+
+pub struct HttpExchange {
+    pub method: &[u8], pub scheme: &[u8], pub authority: &[u8], pub path: &[u8], pub body: &[u8],
+    data: &[u8], entries: &[HttpEntry], headers: usize, trailers: usize,
+}
+
+pub fn request_field(r: &HttpExchange, trailers: bool, index: usize) -> Option<HttpField> {
+    let owner = if trailers { r.trailers } else { r.headers }
+    if owner == 0 { return None }
+    var n: usize = 0
+    for e in r.entries {
+        if e.owner != owner { continue }
+        if n == index { return Some(HttpField { name: part(r.data, e.key), value: part(r.data, e.value) }) }
+        n += 1
+    }
+    None
+}
+
+// Match exactly one request. The provider ID is opaque to the guest.
+pub fn http_grant(i: &mut Instance, method: &[u8], scheme: &[u8], authority: &[u8], path: &[u8],
+    provider: u32) -> Result<(), wasm.Error> {
+    let empty: [HttpField; ..1] = []
+    http_response(&mut i.ctx, &HttpResponse { method: method, scheme: scheme, authority: authority, path: path,
+        headers: &empty, trailers: &empty, status: 200, body: "" })?
+    i.ctx.http_messages[i.ctx.http_messages.len() - 1].provider = Some(provider)
+    Ok(())
+}
+
+pub fn http_exchange(i: &Instance) -> Result<HttpExchange, wasm.Error> {
+    let c = &i.ctx
+    if c.http_pending == NONE || !alive(i) { return Err(wasm.Error.State) }
+    let msg = c.http_messages[c.http_request]
+    let grant = c.http_messages[c.http_pending]
+    Ok(HttpExchange {
+        method: part(&c.data, grant.custom), scheme: part(&c.data, grant.other),
+        authority: part(&c.data, grant.authority), path: part(&c.data, grant.path),
+        body: bytes(c, msg.ino), data: &c.data, entries: &c.http_fields, headers: msg.headers, trailers: msg.trailers,
+    })
+}
+
+// Validate the full reply before adding fields or consuming space so a
+// rejected host response can be replaced without affecting other calls.
+fn check_fields(entries: &[HttpField], left: usize) -> Result<usize, wasm.Error> {
+    var room = left
+    for e in entries {
+        if e.name.len() > room || e.value.len() > room - e.name.len() { return Err(wasm.Error.Limit) }
+        if !http_token(e.name) || !http_value(e.value) { return Err(wasm.Error.Signature) }
+        room -= e.name.len() + e.value.len()
+    }
+    Ok(room)
+}
+pub fn http_resume(i: &mut Instance, a: &App, status: u16, headers: &[HttpField],
+    trailers: &[HttpField], body: &[u8]) -> Result<Step, wasm.Error> {
+    let id = i.ctx.http_pending
+    if id == NONE || !alive(i) { return Err(wasm.Error.State) }
+    if status < 100 || status > 599 { return Err(wasm.Error.Signature) }
+    let slots = MAX_HTTP_FIELDS - i.ctx.http_fields.len()
+    if headers.len() > slots || trailers.len() > slots - headers.len() { return Err(wasm.Error.Limit) }
+    let left = check_fields(headers, i.ctx.storage - i.ctx.data.len())?
+    if body.len() > check_fields(trailers, left)? { return Err(wasm.Error.Limit) }
+    let fields = http_headers(&mut i.ctx, headers)?
+    var tail: usize = 0
+    if trailers.len() != 0 { tail = http_headers(&mut i.ctx, trailers)? }
+    let span = http_store(&mut i.ctx, body)?
+    let ino = i.ctx.http_messages[id].ino
+    i.ctx.nodes[ino].base = span.start
+    i.ctx.nodes[ino].len = body.len()
+    i.ctx.nodes[ino].capacity = body.len()
+    i.ctx.http_messages[id].status = status as usize
+    i.ctx.http_messages[id].headers = fields
+    i.ctx.http_messages[id].trailers = tail
+    i.ctx.http_pending = NONE
+    i.ctx.http_request = NONE
+    step_on(i, a)
+}

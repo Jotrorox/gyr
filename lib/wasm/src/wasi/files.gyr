@@ -117,7 +117,7 @@ fn make(c: &mut Context, loc: &Location, kind: u8, data: &[u8]) -> Result<usize,
     if loc.ino != NONE { return Err(EXIST) }
     if loc.trailing && kind != DIR { return Err(NOENT) }
     let i = c.nodes.len()
-    if i >= MAX_NODES || c.entries.len() >= MAX_NODES || data.len().max(64) > MAX_STORAGE - c.data.len() { return Err(NOSPC) }
+    if i >= MAX_NODES || c.entries.len() >= MAX_NODES || data.len().max(64) > c.storage - c.data.len() { return Err(NOSPC) }
     if c.nodes[loc.parent].links == 0 { return Err(NOENT) }
     c.nodes.push(node(kind, c.now))
     c.nodes[i].links = 0

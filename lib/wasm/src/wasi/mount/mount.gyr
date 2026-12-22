@@ -1,0 +1,35 @@
+// The embedder names each host file. Guest paths are resolved only inside
+// the private context. No guest string participates in host path resolution.
+use os.file
+use hal.host.{Errno}
+use wasm.wasi
+
+pub enum Error { Host(Errno), Guest(i32), Limit }
+
+// Snapshot a host file into a preopen. A short read is not EOF.
+pub fn load(c: &mut wasi.Context, fd: usize, guest: &[u8], source: &[u8], limit: usize) -> Result<(), Error> {
+    var f = match file.open(source) { Ok(v) => v, Err(e) => return Err(Error.Host(e)) }
+    var buf: [u8; >..] = []
+    var chunk: [u8; 8192] = [0; 8192]
+    let max = limit.min(wasi.MAX_STORAGE)
+    loop {
+        let n = match file.read(&mut f, &mut chunk) {
+            Ok(v) => v,
+            Err(e) => { _ = file.close(f); return Err(Error.Host(e)) }
+        }
+        if n == 0 { break }
+        if n > max - buf.len() { _ = file.close(f); return Err(Error.Limit) }
+        buf.extend(&chunk[0..n])
+    }
+    if let Err(e) = file.close(f) { return Err(Error.Host(e)) }
+    if let Err(e) = wasi.seed_file(c, fd, guest, &buf) { return Err(Error.Guest(e)) }
+    Ok(())
+}
+
+// Publish only the selected virtual file after a successful operation.
+pub fn save(c: &wasi.Context, root: &[u8], guest: &[u8], destination: &[u8], limit: usize) -> Result<(), Error> {
+    let data = match wasi.output_file(c, root, guest) { Ok(bytes) => bytes, Err(e) => return Err(Error.Guest(e)) }
+    if data.len() > limit { return Err(Error.Limit) }
+    if let Err(e) = file.write_atomic_mode(destination, data, 0x180) { return Err(Error.Host(e)) }
+    Ok(())
+}

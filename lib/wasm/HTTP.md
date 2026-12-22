@@ -81,3 +81,33 @@ wasm-tools component new build/proxy-core.wasm -o build/proxy-component.wasm
 wasm-tools strip -a build/proxy-component.wasm -o lib/wasm/test_http/tests/proxy.wasm
 build/gyr test lib/wasm/test_http/tests
 ```
+
+## Answer a live request
+
+An instance can suspend on a guest request while the host performs I/O.
+Grant a single exact route with an opaque host ID before calling the guest.
+
+```gyr
+wasi.http_grant(&mut p, "GET", "https", "example.test", "/api", 27)?
+```
+
+The grant matches and is consumed just like a provisioned response. When
+the guest first reads its future, the running call yields
+`wasi.Step.Http(27)`. Read the request with `wasi.http_exchange(&p)?`.
+The method, authority, scheme and path are the host's granted values.
+The body and `wasi.request_field(&request, trailers, index)` expose guest
+bytes. Copy what asynchronous work needs. Choose the upstream from the
+host ID and apply your own header, timeout, size and redirect policy.
+
+Resume with `wasi.http_resume(&mut p, &app, status, headers, trailers, body)?`
+and keep handling steps until `Step.Done`. Use `rift.http_resume` on a
+`rift.Plugin`. An ungranted request gets the ordinary WASI denial without
+a host step. The runtime opens no connections on its own.
+
+The [dynamic grant test](test_http/tests/http.gyr) uses
+[client.wat](test_http/tests/client.wat). Its world imports
+`wasi:http/types@0.2.12` and `wasi:http/outgoing-handler@0.2.12` and
+exports `request: func() -> u32;`. To rebuild, put those three declarations
+inside `package demo:http; world client { ... }` with the WASI 0.2.12
+packages in `deps`, then follow the component commands above using
+`client` for the world and file names.

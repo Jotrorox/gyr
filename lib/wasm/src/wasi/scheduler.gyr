@@ -239,6 +239,7 @@ const LOWERED: u8 = 3
 const DROPPED: u8 = 4
 const CLEANED: u8 = 5
 const HOSTED: u8 = 6
+const HTTP_WAIT: u8 = 7
 struct Activation {
     stage: u8, job: usize, old: usize, depth: usize, boundary: wasm.Boundary,
     wire: usize, saved: Span,
@@ -284,7 +285,7 @@ fn finish_drive(vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, i: usize, x: &mut 
 // an import (true): r.host names its wire and x holds the arguments.
 fn pump(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image) -> Result<bool, wasm.Error> {
     while r.acts.len() != 0 {
-        if r.host != NONE { return Ok(true) }
+        if r.host != NONE || c.http_pending != NONE { return Ok(true) }
         let a = r.acts[r.acts.len() - 1]
         if a.stage == DRIVE { finish_drive(vm, g, r, a.job, x)? } else { run_slice(c, p, vm, g, r, x)? }
     }
@@ -319,6 +320,7 @@ fn answer(vm: &mut wasm.VM, r: &Runtime, x: &Image, i: usize, t: Link, boundary:
 // What the nested work of a stage leaves for the import that started it.
 fn nested_reply(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &mut Runtime, x: &mut Image, a: Activation) -> Result<wasm.Value, wasm.Error> {
     let t = g.wires[a.wire].target
+    if a.stage == HTTP_WAIT { return Ok(a.value) }
     if a.stage == DROPPED { return Ok(wasm.UNIT) }
     if a.stage == LOWERED {
         let sub = a.value.bits as usize
@@ -458,6 +460,12 @@ fn run_slice(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &
             from_guest(c, p, vm, g, r, x, target, false, &request.args)?
             suspend(r, &boundary, CALLED, id, last)
             return drive(r, next)
+        }
+        // The future has reserved a guest response handle. Deliver the
+        // host's bytes before letting any guest instruction use it.
+        if c.http_pending != NONE {
+            suspend(r, &boundary, HTTP_WAIT, id, reply)
+            return Ok(())
         }
         request = answer(vm, r, x, i, target, &boundary, reply)?
     }

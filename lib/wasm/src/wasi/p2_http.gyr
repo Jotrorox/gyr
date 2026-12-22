@@ -26,11 +26,13 @@ pub struct HttpResponse {
 }
 struct HttpEntry { owner: usize, key: Span, value: Span }
 struct HttpMessage {
+    provider: Option<u32>,
     method: usize, custom: Span, scheme: usize, other: Span, authority: Span, path: Span,
     headers: usize, trailers: usize, ino: usize, status: usize, available: bool, aborted: bool,
     timeouts: [u64; 3], present: [bool; 3], error_code: Option<u8>, error_number: Option<u64>, error_text: Span,
 }
 const HTTP_EMPTY: HttpMessage = HttpMessage {
+    provider: None,
     method: 0, custom: ABSENT, scheme: NONE, other: ABSENT, authority: ABSENT, path: ABSENT,
     error_code: None, error_number: None, error_text: ABSENT,
     headers: 0, trailers: 0, ino: NONE, status: 200, available: false, aborted: false, timeouts: [0; 3], present: [false; 3],
@@ -151,7 +153,7 @@ fn http_uri(s: &[u8], authority: bool) -> bool {
 }
 fn http_store(c: &mut Context, s: &[u8]) -> Result<Span, wasm.Error> {
     let pos = c.data.len()
-    if s.len() > MAX_STORAGE - pos { return Err(wasm.Error.Limit) }
+    if s.len() > c.storage - pos { return Err(wasm.Error.Limit) }
     c.data.extend(s)
     Ok(Span { start: pos, end: c.data.len() })
 }
@@ -489,7 +491,7 @@ fn http_handle(c: &mut Context, p: &mut Preview, m: &mut [u8], a: &[usize; 16]) 
     }
     Ok(wasm.UNIT)
 }
-fn http_future(c: &Context, p: &mut Preview, m: &mut [u8], slot: usize, op: &[u8], out: usize) -> Result<wasm.Value, wasm.Error> {
+fn http_future(c: &mut Context, p: &mut Preview, m: &mut [u8], slot: usize, op: &[u8], out: usize) -> Result<wasm.Value, wasm.Error> {
     if str.eq(op, "subscribe") { return p2_resource(p, P2_POLL, slot + 1, 0) }
     let h = p.handles[slot]
     p2_check(m, out, 56)?
@@ -500,6 +502,10 @@ fn http_future(c: &Context, p: &mut Preview, m: &mut [u8], slot: usize, op: &[u8
     p.handles[slot].flags = 1
     if h.kind == HTTP_FUTURE {
         if c.http_messages[h.pos as usize].aborted { m[out + 16] = 1; m[out + 24] = 35; return Ok(wasm.UNIT) }
+        if c.http_messages[h.fd].provider.is_some() {
+            c.http_pending = h.fd
+            c.http_request = h.pos as usize
+        }
         let response = p2_resource(p, HTTP_RESPONSE, h.fd, 0)?
         put(m, out + 24, 4, response.bits as usize)
     } else {

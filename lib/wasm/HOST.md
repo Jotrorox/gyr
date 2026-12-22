@@ -34,7 +34,12 @@ if let Err(e) = wasi.link(&mut code, binary, &deps, wit, &FUNCS) {
 }
 ```
 
-`link` checks every import before any guest code runs. The types the
+`link` checks every import before any guest code runs. To check the other
+direction too, use `link_world` with two extra arguments, the guest interface
+name and a slice of required export names. It checks each export against
+the same WIT and reports a missing function as `Error.MissingExport`.
+
+The types the
 component declares must equal those of your WIT text: a record needs the
 same fields in the same order, a variant the same cases. Parameter names
 of functions may differ. An import that nothing provides is
@@ -91,7 +96,9 @@ fn play(code: &wasi.Linked) -> Result<(), wasm.Error> {
 `start` and `call` run until the guest is done or needs you.
 `Step.Host(id)` is an import with the id you gave it. Read its arguments,
 write the answer and `resume`. You can take your time in between: nothing
-runs, and other work can go on. A function without a result still needs
+runs, and other work can go on. If you grant
+[dynamic HTTP](HTTP.md#answer-a-live-request), handle `Step.Http(id)`
+as well. A function without a result still needs
 `begin_reply` and `resume`. One instance runs one call at a time.
 
 Link in one function and step the instance in another that borrows the
@@ -142,8 +149,79 @@ the call that does so, before you see any of it. Text and bytes borrow
 the instance, so copy what you keep past the next `resume` or `call`. One
 call moves at most 64 MiB.
 
+## Rift plugins
+
+`use wasm.rift` for the [Rift 0.3.0 bindings](src/rift/rift.gyr).
+Supply a trusted copy of the server's WIT. The host chooses each permitted
+operation before linking. For example, a logging-only component gets
+`rift.grant(rift.LOG_LOG)`. Combine grants with bitwise OR. A plugin that
+imports any other operation is rejected, even if it never calls it.
+
+```gyr
+var code = wasi.linked()
+let grants = rift.grant(rift.LOG_LOG) | rift.grant(rift.META_NAME)
+rift.link(&mut code, binary, wit, grants)?
+```
+
+All 62 host functions have named IDs. `rift.HOST[id as usize]` gives the
+interface and function name. The host must implement the services it
+grants through `Step.Host(id)`, using `wasi.args`, `wasi.begin_reply` and
+the typed value API. No external player registry, permission database or
+other service is opened by linking. The example grants eight operations
+to the hello plugin. `rift.ALL` is suitable for the conformance test or a
+host that provides all services. Linking also validates all 24 exports.
+
+1. In a function borrowing the linked code, make `let app = wasi.app(code)`,
+   `var p = rift.create()` and a writer for that app. Give each instance its
+   own [file grants](PREVIEW2_FILES.md#host-file-snapshots) on
+   `p.instance.ctx` and [HTTP grants](HTTP.md#answer-a-live-request) on
+   `p.instance`.
+2. Run `rift.start(&mut p, &app, &rift.DEFAULT)?`. Handle imports until
+   `Step.Done`. Always resume through `rift.resume(&mut p, &app, &w)` or
+   `rift.http_resume` so the lifecycle and budgets advance. Read values
+   with the underlying `&p.instance`.
+3. Prepare the configuration using `rift.begin(&mut p, &mut w, "init")?`
+   and set the first argument to a JSON string. Run
+   `rift.call(&mut p, &app, &w)?` and handle imports again. The returned
+   registration is available through `wasi.returned` until the next call.
+   A rejected initialization enters `Phase.Failed`.
+4. Check `rift.enabled(&p, hook)` before delivering events. An empty
+   registration subscribes to ordinary events. Chat and kick require
+   explicit registration. Dialog, menu and job completion notifications
+   go to their owner. A successful `reload` increments `rift.generation`.
+   An error result leaves the previous generation active. The plugin
+   owns any rollback of its internal state.
+5. Deliver `shutdown` with a reason before dropping the plugin. To discard
+   pending work without calling the guest, use `rift.stop`. A trap or
+   exhausted budget marks this instance failed. Restart with a fresh
+   instance of the linked code.
+
+For each worker, create a separate instance and pass `worker = true` to
+`rift.start`. It accepts `work-init` once and then `work` jobs. The host
+schedules jobs and delivers results to the main instance via `job-done`.
+
+Override `rift.DEFAULT` with a `rift.Policy` to bound guest fuel, memory
+pages, call depth, stack slots, cumulative WASI storage, per-call I/O and
+callbacks. The optional `timeout_ns` uses the monotonic clock at each
+suspension, resumption and return, including the time spent waiting for
+a host reply. Zero disables it. Guest code between these boundaries is
+bounded by fuel. The host must cancel its own overdue I/O.
+
 ## Test fixtures
 
 `test_host/tests` has a [guest](test_host/tests/plugin.wat) that uses each
 kind of value and tries to misuse the host, with its
 [WIT](test_host/tests/host.wit).
+
+The [Rift fixture](test_rift/tests/rift.wat) calls all 62 imports at
+initialization. Its [WIT](test_rift/tests/rift.wit) contains the core
+world from Rift 0.3.0. To rebuild with wasm-tools from the repository root
+
+```sh
+cd lib/wasm/test_rift/tests
+tmp=$(mktemp -d)
+wasm-tools component embed rift.wit rift.wat -w core -o "$tmp/core.wasm"
+wasm-tools component new "$tmp/core.wasm" | wasm-tools strip -a -o rift.wasm
+rm -rf "$tmp"
+../../../../build/gyr test .
+```

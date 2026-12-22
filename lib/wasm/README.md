@@ -23,7 +23,10 @@ and destructors.
 
 [Implement a component's imports](HOST.md) to host plugins: describe your
 interfaces in WIT, keep an instance for as long as you like, and answer
-its calls with typed values.
+its calls with typed values. The [Rift bindings](HOST.md#rift-plugins)
+cover the 0.3.0 contract, registration, reload and background workers.
+[File snapshots](PREVIEW2_FILES.md#host-file-snapshots) and
+[outgoing HTTP](HTTP.md#answer-a-live-request) require an explicit grant.
 
 ## Run a module
 

@@ -1,0 +1,8 @@
+[project]
+name = "wasm_rift_tests"
+
+[target]
+host = "native"
+
+[deps]
+wasm = { path = "../.." }

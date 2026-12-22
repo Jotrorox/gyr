@@ -73,3 +73,40 @@ fn http_component_echo() {
     let r = incoming(&mut c, &PROXY).unwrap()
     assert(r.status == 202 && str.eq(wasi.http_response_body(&c, &r), "echo this"))
 }
+
+const CLIENT: [u8] = comptime io.read_bytes("client.wasm")
+
+#[test]
+fn dynamic_grant() {
+    var code = wasi.linked()
+    let deps: [wasi.Component; ..1] = []
+    let funcs: [wasi.HostFunc; ..1] = []
+    wasi.link(&mut code, &CLIENT, &deps, "", &funcs).unwrap()
+    exchange(&code).unwrap()
+}
+fn exchange(code: &wasi.Linked) -> Result<(), wasm.Error> {
+    let a = wasi.app(code)
+    var i = wasi.instance()
+    var buf: [u8; >..<] = []
+    var w = wasi.writer(&mut buf, &a)
+    let fields: [wasi.HttpField; ..1] = []
+    wasi.http_grant(&mut i, "GET", "https", "example.test", "/", 27)?
+    assert(wasi.start(&mut i, &a, &wasm.DEFAULT_LIMITS)? == wasi.Step.Done)
+    assert(wasi.http_exchange(&i).is_err())
+    _ = wasi.begin_call(&mut w, "", "request")?
+    assert(wasi.call(&mut i, &w)? == wasi.Step.Http(27))
+    let r = wasi.http_exchange(&i)?
+    assert(str.eq(r.method, "GET") && str.eq(r.authority, "example.test"))
+    assert(str.eq(r.path, "/") && r.body.len() == 0 && wasi.request_field(&r, false, 0).is_none())
+    let bad = [wasi.HttpField { name: "x", value: "ok" }, wasi.HttpField { name: "y", value: "\n" }]
+    let used = wasi.storage_used(&i.ctx)
+    assert(wasi.http_resume(&mut i, &a, 200, &bad, &fields, "") == Err(wasm.Error.Signature))
+    assert(wasi.storage_used(&i.ctx) == used)
+    assert(wasi.http_resume(&mut i, &a, 600, &fields, &fields, "") == Err(wasm.Error.Signature))
+    assert(wasi.http_resume(&mut i, &a, 207, &fields, &fields, "hello")? == wasi.Step.Done)
+    assert(wasi.unsigned(wasi.returned(&i, &a)?)? == 207)
+    assert(wasi.http_resume(&mut i, &a, 200, &fields, &fields, "") == Err(wasm.Error.State))
+    assert(wasi.call(&mut i, &w)? == wasi.Step.Done)
+    assert(wasi.unsigned(wasi.returned(&i, &a)?)? == 0)
+    Ok(())
+}

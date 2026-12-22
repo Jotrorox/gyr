@@ -11,8 +11,16 @@ pub fn linked() -> Linked { Linked { plan: plan(), wires: catalogue(), bytes: []
 // embedder and `funcs` says which of their functions it implements. The
 // components in `deps` go first and WASI comes last.
 pub fn link(l: &mut Linked, binary: &[u8], deps: &[Component], wit: &[u8], funcs: &[HostFunc]) -> Result<(), wasm.Error> {
+    let empty: [&[u8]; ..1] = []
+    link_world(l, binary, deps, wit, funcs, "", &empty)
+}
+
+// Additionally require the named exports and check their types against
+// the host's WIT before guest code can run, including start functions.
+pub fn link_world(l: &mut Linked, binary: &[u8], deps: &[Component], wit: &[u8], funcs: &[HostFunc],
+    iface: &[u8], exports: &[&[u8]]) -> Result<(), wasm.Error> {
     if l.bytes.len() != 0 || l.root != NONE { return Err(wasm.Error.State) }
-    if wit.len() > 1048576 || funcs.len() > 4096 { return Err(wasm.Error.Limit) }
+    if wit.len() > 1048576 || funcs.len() > 4096 || exports.len() > 4096 { return Err(wasm.Error.Limit) }
     l.bytes.extend(wit)
     var h = host_world(Span { start: 0, end: wit.len() }, funcs)
     if let Err(e) = wit_scan(&l.bytes, &mut h) {
@@ -38,6 +46,12 @@ pub fn link(l: &mut Linked, binary: &[u8], deps: &[Component], wit: &[u8], funcs
         }
     }
     l.root = dependencies(&mut l.plan, &mut l.bytes, binary, deps, &mut h)?
+    if exports.len() != 0 {
+        if let Err(e) = require_exports(l, &mut h, iface, exports) {
+            l.root = NONE
+            return Err(e)
+        }
+    }
     if let Err(e) = compile_graph(&l.plan, &l.bytes, &mut l.wires, false) {
         l.root = NONE
         let iface = l.wires.missing[0]
@@ -46,6 +60,23 @@ pub fn link(l: &mut Linked, binary: &[u8], deps: &[Component], wit: &[u8], funcs
             blame(&mut l.plan, part(&l.bytes, iface), ": the host does not implement ", part(&l.bytes, name), "")
         }
         return Err(e)
+    }
+    Ok(())
+}
+fn require_exports(l: &mut Linked, h: &mut HostWorld, iface: &[u8], exports: &[&[u8]]) -> Result<(), wasm.Error> {
+    let contract = wit_interface(&mut l.plan, &l.bytes, h, iface)?
+    for name in exports {
+        let t = match session_target(&app(l), iface, name) {
+            Ok(f) => f,
+            Err(e) => { blame(&mut l.plan, iface, ": the component does not export ", name, ""); return Err(e) }
+        }
+        let expected = wit_func(&mut l.plan, &l.bytes, h, contract, name)?
+        if expected == NONE {
+            blame(&mut l.plan, iface, ": the host's WIT does not declare ", name, "")
+            return Err(wasm.Error.MissingExport)
+        }
+        if t.owner == NONE || t.ty == NONE { return Err(wasm.Error.Unsupported) }
+        host_match(&mut l.plan, &l.bytes, t.ty, expected, false, iface, name)?
     }
     Ok(())
 }
@@ -61,7 +92,7 @@ pub fn app(l: &Linked) -> App {
     App { graph: graph(&l.plan, &l.bytes, &l.wires), interfaces: &l.plan.interfaces, members: &l.plan.members, root: l.root }
 }
 
-pub enum Step { Done, Host(u32) }
+pub enum Step { Done, Host(u32), Http(u32) }
 const FRESH: u8 = 0
 const BOOTING: u8 = 1
 const READY: u8 = 2
@@ -83,7 +114,12 @@ fn step_on(i: &mut Instance, a: &App) -> Result<Step, wasm.Error> {
     let g = &a.graph
     let waits = if i.state == BOOTING { boot_step(&mut i.ctx, &mut i.preview, &mut i.vm, g, &mut i.run, &mut i.image, &i.limits) } else { pump(&mut i.ctx, &mut i.preview, &mut i.vm, g, &mut i.run, &mut i.image) }
     match waits {
-        Ok(true) => Ok(Step.Host(waiting(&i.run, g).host as u32)),
+        Ok(true) => {
+            if i.ctx.http_pending != NONE {
+                return Ok(Step.Http(i.ctx.http_messages[i.ctx.http_pending].provider.unwrap()))
+            }
+            Ok(Step.Host(waiting(&i.run, g).host as u32))
+        }
         Ok(false) => {
             if i.state == RUNNING { finish_launch(&mut i.vm, &i.run) }
             i.state = READY
@@ -104,7 +140,7 @@ fn waiting(r: &Runtime, g: &Graph) -> Link {
 // Each call may move 64 MiB between guest, host and WASI. Handles the
 // guest dropped at the end of the tables are free again.
 fn refresh(i: &mut Instance) {
-    i.ctx.io = MAX_IO
+    i.ctx.io = i.ctx.io_limit
     while i.preview.handles.len() != 0 && i.preview.handles[i.preview.handles.len() - 1].kind == 0 { _ = i.preview.handles.pop() }
     while i.run.handles.len() > 1 && i.run.handles[i.run.handles.len() - 1].kind == 0 { _ = i.run.handles.pop() }
 }

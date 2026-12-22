@@ -121,7 +121,7 @@ fn p2_stream(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, name: &[u8], a:
     if dest >= c.nodes.len() { return stream_failure(p, mem, out, wide, true) }
     let size = c.nodes[dest].len
     let off = if h.flags == 1 { h.pos as usize } else { size }
-    let room = MAX_STORAGE - off.min(MAX_STORAGE)
+    let room = c.storage - off.min(c.storage)
     if check_write {
         if room == 0 { return stream_failure(p, mem, out, true, false) }
         let permit = room.min(65536)

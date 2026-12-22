@@ -1,0 +1,172 @@
+// Host bindings for rift:plugin@0.3.0. IDs are local to the host.
+// At link time both directions are checked against the supplied WIT.
+use wasm
+use wasm.wasi
+use str
+
+pub const HANDLER: [u8] = "rift:plugin/handler@0.3.0"
+pub const ALL: u64 = (1 << 62) - 1
+
+pub const PLAYERS_LIST: u32 = 0
+pub const PLAYERS_GET: u32 = 1
+pub const PLAYERS_NAMES: u32 = 2
+pub const PLAYERS_MESSAGE: u32 = 3
+pub const PLAYERS_ACTION_BAR: u32 = 4
+pub const PLAYERS_TITLE: u32 = 5
+pub const PLAYERS_TAB_LIST: u32 = 6
+pub const PLAYERS_BOSS_BAR: u32 = 7
+pub const PLAYERS_KICK: u32 = 8
+pub const PLAYERS_DIALOG: u32 = 9
+pub const PLAYERS_CLEAR_DIALOG: u32 = 10
+pub const PLAYERS_MENU: u32 = 11
+pub const PLAYERS_UPDATE_MENU: u32 = 12
+pub const PLAYERS_CLOSE_MENU: u32 = 13
+pub const PLAYERS_TRANSFER: u32 = 14
+pub const PLAYERS_BROADCAST: u32 = 15
+pub const PLAYERS_LOOKUP: u32 = 16
+pub const PLAYERS_SEARCH: u32 = 17
+pub const PLAYERS_SET_LANGUAGE: u32 = 18
+pub const STORE_GET: u32 = 19
+pub const STORE_SET: u32 = 20
+pub const STORE_DELETE: u32 = 21
+pub const STORE_INCREMENT: u32 = 22
+pub const STORE_LIST: u32 = 23
+pub const PERMISSIONS_HAS: u32 = 24
+pub const PERMISSIONS_SET: u32 = 25
+pub const PERMISSIONS_ADD_GROUP: u32 = 26
+pub const PERMISSIONS_REMOVE_GROUP: u32 = 27
+pub const PERMISSIONS_GROUPS: u32 = 28
+pub const PERMISSIONS_LIST_GROUPS: u32 = 29
+pub const PERMISSIONS_META: u32 = 30
+pub const PERMISSIONS_SET_META: u32 = 31
+pub const BUS_PUBLISH: u32 = 32
+pub const BUS_REQUEST: u32 = 33
+pub const BUS_SUBSCRIBE: u32 = 34
+pub const BUS_UNSUBSCRIBE: u32 = 35
+pub const BUS_STREAM_PUBLISH: u32 = 36
+pub const SERVERS_CREATE: u32 = 37
+pub const SERVERS_REMOVE: u32 = 38
+pub const SERVERS_START: u32 = 39
+pub const SERVERS_STOP: u32 = 40
+pub const SERVERS_DOWNLOAD: u32 = 41
+pub const SERVERS_CONTROL: u32 = 42
+pub const TIMERS_EVERY: u32 = 43
+pub const TIMERS_AFTER: u32 = 44
+pub const TIMERS_CANCEL: u32 = 45
+pub const BACKGROUND_DEFER: u32 = 46
+pub const BACKGROUND_RESOLVE: u32 = 47
+pub const BACKGROUND_RUN: u32 = 48
+pub const BACKGROUND_IS_WORKER: u32 = 49
+pub const LOG_LOG: u32 = 50
+pub const META_NAME: u32 = 51
+pub const META_VERSION: u32 = 52
+pub const META_DATA_DIR: u32 = 53
+pub const META_CONFIG_DIR: u32 = 54
+pub const META_CLOCK: u32 = 55
+pub const META_TIME: u32 = 56
+pub const META_API: u32 = 57
+pub const TEXT_RENDER: u32 = 58
+pub const TEXT_PLAIN: u32 = 59
+pub const TEXT_TO_LEGACY: u32 = 60
+pub const TEXT_TO_MINI: u32 = 61
+
+pub const HOST: [wasi.HostFunc; 62] = [
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "list", id: PLAYERS_LIST },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "get", id: PLAYERS_GET },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "names", id: PLAYERS_NAMES },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "message", id: PLAYERS_MESSAGE },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "action-bar", id: PLAYERS_ACTION_BAR },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "title", id: PLAYERS_TITLE },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "tab-list", id: PLAYERS_TAB_LIST },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "boss-bar", id: PLAYERS_BOSS_BAR },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "kick", id: PLAYERS_KICK },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "dialog", id: PLAYERS_DIALOG },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "clear-dialog", id: PLAYERS_CLEAR_DIALOG },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "menu", id: PLAYERS_MENU },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "update-menu", id: PLAYERS_UPDATE_MENU },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "close-menu", id: PLAYERS_CLOSE_MENU },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "transfer", id: PLAYERS_TRANSFER },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "broadcast", id: PLAYERS_BROADCAST },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "lookup", id: PLAYERS_LOOKUP },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "search", id: PLAYERS_SEARCH },
+    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "set-language", id: PLAYERS_SET_LANGUAGE },
+    wasi.HostFunc { iface: "rift:plugin/store@0.3.0", name: "get", id: STORE_GET },
+    wasi.HostFunc { iface: "rift:plugin/store@0.3.0", name: "set", id: STORE_SET },
+    wasi.HostFunc { iface: "rift:plugin/store@0.3.0", name: "delete", id: STORE_DELETE },
+    wasi.HostFunc { iface: "rift:plugin/store@0.3.0", name: "increment", id: STORE_INCREMENT },
+    wasi.HostFunc { iface: "rift:plugin/store@0.3.0", name: "list", id: STORE_LIST },
+    wasi.HostFunc { iface: "rift:plugin/permissions@0.3.0", name: "has", id: PERMISSIONS_HAS },
+    wasi.HostFunc { iface: "rift:plugin/permissions@0.3.0", name: "set", id: PERMISSIONS_SET },
+    wasi.HostFunc { iface: "rift:plugin/permissions@0.3.0", name: "add-group", id: PERMISSIONS_ADD_GROUP },
+    wasi.HostFunc { iface: "rift:plugin/permissions@0.3.0", name: "remove-group", id: PERMISSIONS_REMOVE_GROUP },
+    wasi.HostFunc { iface: "rift:plugin/permissions@0.3.0", name: "groups", id: PERMISSIONS_GROUPS },
+    wasi.HostFunc { iface: "rift:plugin/permissions@0.3.0", name: "list-groups", id: PERMISSIONS_LIST_GROUPS },
+    wasi.HostFunc { iface: "rift:plugin/permissions@0.3.0", name: "meta", id: PERMISSIONS_META },
+    wasi.HostFunc { iface: "rift:plugin/permissions@0.3.0", name: "set-meta", id: PERMISSIONS_SET_META },
+    wasi.HostFunc { iface: "rift:plugin/bus@0.3.0", name: "publish", id: BUS_PUBLISH },
+    wasi.HostFunc { iface: "rift:plugin/bus@0.3.0", name: "request", id: BUS_REQUEST },
+    wasi.HostFunc { iface: "rift:plugin/bus@0.3.0", name: "subscribe", id: BUS_SUBSCRIBE },
+    wasi.HostFunc { iface: "rift:plugin/bus@0.3.0", name: "unsubscribe", id: BUS_UNSUBSCRIBE },
+    wasi.HostFunc { iface: "rift:plugin/bus@0.3.0", name: "stream-publish", id: BUS_STREAM_PUBLISH },
+    wasi.HostFunc { iface: "rift:plugin/servers@0.3.0", name: "create", id: SERVERS_CREATE },
+    wasi.HostFunc { iface: "rift:plugin/servers@0.3.0", name: "remove", id: SERVERS_REMOVE },
+    wasi.HostFunc { iface: "rift:plugin/servers@0.3.0", name: "start", id: SERVERS_START },
+    wasi.HostFunc { iface: "rift:plugin/servers@0.3.0", name: "stop", id: SERVERS_STOP },
+    wasi.HostFunc { iface: "rift:plugin/servers@0.3.0", name: "download", id: SERVERS_DOWNLOAD },
+    wasi.HostFunc { iface: "rift:plugin/servers@0.3.0", name: "control", id: SERVERS_CONTROL },
+    wasi.HostFunc { iface: "rift:plugin/timers@0.3.0", name: "every", id: TIMERS_EVERY },
+    wasi.HostFunc { iface: "rift:plugin/timers@0.3.0", name: "after", id: TIMERS_AFTER },
+    wasi.HostFunc { iface: "rift:plugin/timers@0.3.0", name: "cancel", id: TIMERS_CANCEL },
+    wasi.HostFunc { iface: "rift:plugin/background@0.3.0", name: "defer", id: BACKGROUND_DEFER },
+    wasi.HostFunc { iface: "rift:plugin/background@0.3.0", name: "resolve", id: BACKGROUND_RESOLVE },
+    wasi.HostFunc { iface: "rift:plugin/background@0.3.0", name: "run", id: BACKGROUND_RUN },
+    wasi.HostFunc { iface: "rift:plugin/background@0.3.0", name: "is-worker", id: BACKGROUND_IS_WORKER },
+    wasi.HostFunc { iface: "rift:plugin/log@0.3.0", name: "log", id: LOG_LOG },
+    wasi.HostFunc { iface: "rift:plugin/meta@0.3.0", name: "name", id: META_NAME },
+    wasi.HostFunc { iface: "rift:plugin/meta@0.3.0", name: "version", id: META_VERSION },
+    wasi.HostFunc { iface: "rift:plugin/meta@0.3.0", name: "data-dir", id: META_DATA_DIR },
+    wasi.HostFunc { iface: "rift:plugin/meta@0.3.0", name: "config-dir", id: META_CONFIG_DIR },
+    wasi.HostFunc { iface: "rift:plugin/meta@0.3.0", name: "clock", id: META_CLOCK },
+    wasi.HostFunc { iface: "rift:plugin/meta@0.3.0", name: "time", id: META_TIME },
+    wasi.HostFunc { iface: "rift:plugin/meta@0.3.0", name: "api", id: META_API },
+    wasi.HostFunc { iface: "rift:plugin/text@0.3.0", name: "render", id: TEXT_RENDER },
+    wasi.HostFunc { iface: "rift:plugin/text@0.3.0", name: "plain", id: TEXT_PLAIN },
+    wasi.HostFunc { iface: "rift:plugin/text@0.3.0", name: "to-legacy", id: TEXT_TO_LEGACY },
+    wasi.HostFunc { iface: "rift:plugin/text@0.3.0", name: "to-mini", id: TEXT_TO_MINI },
+]
+pub const HOOKS: [&[u8]; 24] = [
+    "init",
+    "reload",
+    "shutdown",
+    "route",
+    "login",
+    "initial-server",
+    "before-transfer",
+    "command",
+    "suggest",
+    "status",
+    "http",
+    "chat",
+    "kick",
+    "join",
+    "after-transfer",
+    "disconnect",
+    "message",
+    "timer",
+    "event",
+    "dialog",
+    "menu",
+    "job-done",
+    "work-init",
+    "work",
+]
+
+// One bit per import. A component requesting an unavailable operation
+// fails to link. WASI has separate per-instance capabilities.
+pub fn grant(id: u32) -> u64 { if id < 62 { (1 as u64) << id } else { 0 } }
+pub fn link(code: &mut wasi.Linked, binary: &[u8], wit: &[u8], grants: u64) -> Result<(), wasm.Error> {
+    let deps: [wasi.Component; ..1] = []
+    var imports: [wasi.HostFunc; ..62] = []
+    for f in &HOST { if grants & grant(f.id) != 0 { imports.push(f) } }
+    wasi.link_world(code, binary, &deps, wit, &imports, &HANDLER, &HOOKS)
+}

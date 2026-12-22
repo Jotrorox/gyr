@@ -6,6 +6,11 @@ name = "wasm"
 path = "../.."
 
 [[read]]
+path = "client.wasm"
+size = 3339
+sha256 = "796b36834324c61d95abbd956d89171586fcd23473682141e6ea575bab4ca94d"
+
+[[read]]
 path = "proxy.wasm"
 size = 5981
 sha256 = "983e41ba880949c3ed18bb2bc6c1fec22bccaa55cb268a83d40f28ae8c1e7cf8"

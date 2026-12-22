@@ -3,8 +3,8 @@
 //
 //     wasm_plugin PLUGIN.wasm PLUGIN.wit [CONFIG-JSON]
 //
-// The WIT file is the plugin contract. The host implements a few of its
-// interfaces below. The rest of a plugin's imports come from WASI.
+// Supply the server's trusted WIT. wasm.rift binds every operation. This
+// host grants just the eight example services implemented below.
 use fmt
 use os.env
 use os.file
@@ -12,28 +12,8 @@ use os.stdio
 use str
 use wasm
 use wasm.wasi
-
-const MESSAGE: u32 = 0
-const MENU: u32 = 1
-const TRANSFER: u32 = 2
-const INCREMENT: u32 = 3
-const PUBLISH: u32 = 4
-const SUBSCRIBE: u32 = 5
-const EVERY: u32 = 6
-const LOG: u32 = 7
-const HOST: [wasi.HostFunc; 8] = [
-    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "message", id: MESSAGE },
-    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "menu", id: MENU },
-    wasi.HostFunc { iface: "rift:plugin/players@0.3.0", name: "transfer", id: TRANSFER },
-    wasi.HostFunc { iface: "rift:plugin/store@0.3.0", name: "increment", id: INCREMENT },
-    wasi.HostFunc { iface: "rift:plugin/bus@0.3.0", name: "publish", id: PUBLISH },
-    wasi.HostFunc { iface: "rift:plugin/bus@0.3.0", name: "subscribe", id: SUBSCRIBE },
-    wasi.HostFunc { iface: "rift:plugin/timers@0.3.0", name: "every", id: EVERY },
-    wasi.HostFunc { iface: "rift:plugin/log@0.3.0", name: "log", id: LOG },
-]
-const HANDLER: [u8] = "rift:plugin/handler@0.3.0"
-// Instructions one hook may run.
-const FUEL: u64 = 5000000
+use wasm.rift
+use wasm.rift.{PLAYERS_MESSAGE, PLAYERS_MENU, PLAYERS_TRANSFER, STORE_INCREMENT, BUS_PUBLISH, BUS_SUBSCRIBE, TIMERS_EVERY, LOG_LOG}
 
 struct Counter { key: [u8; ..64], n: i64 }
 struct Timer { every: u64, due: u64 }
@@ -82,24 +62,25 @@ fn show(v: wasi.Value) -> Result<(), wasm.Error> {
 fn serve(id: u32, p: &wasi.Instance, app: &wasi.App, w: &mut wasi.Writer, host: &mut World) -> Result<(), wasm.Error> {
     let args = wasi.args(p, app)?
     fmt.print("    <- {} ", match id {
-        MESSAGE => "players.message",
-        MENU => "players.menu",
-        TRANSFER => "players.transfer",
-        INCREMENT => "store.increment",
-        PUBLISH => "bus.publish",
-        SUBSCRIBE => "bus.subscribe",
-        EVERY => "timers.every",
-        _ => "log.log",
+        PLAYERS_MESSAGE => "players.message",
+        PLAYERS_MENU => "players.menu",
+        PLAYERS_TRANSFER => "players.transfer",
+        STORE_INCREMENT => "store.increment",
+        BUS_PUBLISH => "bus.publish",
+        BUS_SUBSCRIBE => "bus.subscribe",
+        TIMERS_EVERY => "timers.every",
+        LOG_LOG => "log.log",
+        _ => return Err(wasm.Error.MissingImport),
     })
     show(args)?
     fmt.println("")
     let reply = wasi.begin_reply(w, p)?
     match id {
-        MESSAGE | MENU | TRANSFER => {
+        PLAYERS_MESSAGE | PLAYERS_MENU | PLAYERS_TRANSFER => {
             let ok = wasi.set_case(w, reply, "ok")?
             wasi.set_bool(w, ok, true)
         }
-        INCREMENT => {
+        STORE_INCREMENT => {
             var key: [u8; ..64] = []
             let space = wasi.text(wasi.field(args, "namespace")?)?
             let name = wasi.text(wasi.field(args, "key")?)?
@@ -119,48 +100,50 @@ fn serve(id: u32, p: &wasi.Instance, app: &wasi.App, w: &mut wasi.Writer, host: 
             let ok = wasi.set_case(w, reply, "ok")?
             wasi.set_signed(w, ok, host.counters[at].n)
         }
-        PUBLISH => {
+        BUS_PUBLISH => {
             let ok = wasi.set_case(w, reply, "ok")?
             wasi.set_unsigned(w, ok, 1)
         }
-        SUBSCRIBE => {
+        BUS_SUBSCRIBE => {
             host.handles += 1
             let ok = wasi.set_case(w, reply, "ok")?
             wasi.set_unsigned(w, ok, host.handles)
         }
-        EVERY => {
-            let ms = wasi.unsigned(wasi.field(args, "ms")?)?.max(1)
-            if host.timers.len() < 16 { host.timers.push(Timer { every: ms, due: host.now + ms }) }
+        TIMERS_EVERY => {
+            let ms = wasi.unsigned(wasi.field(args, "ms")?)?.max(10)
+            if host.timers.len() >= 16 { return Err(wasm.Error.Limit) }
+            host.timers.push(Timer { every: ms, due: host.now + ms })
             wasi.set_unsigned(w, reply, host.timers.len() as u64)
         }
         _ => Ok(()),
     }
 }
 // Answer imports until the call is done, then print what it returned.
-fn finish(first: wasi.Step, p: &mut wasi.Instance, app: &wasi.App, w: &mut wasi.Writer, host: &mut World) -> Result<(), wasm.Error> {
+fn finish(first: wasi.Step, p: &mut rift.Plugin, app: &wasi.App, w: &mut wasi.Writer, host: &mut World) -> Result<(), wasm.Error> {
     var step = first
     while let wasi.Step.Host(id) = step {
-        serve(id, p, app, w, host)?
-        step = wasi.resume(p, w)?
+        serve(id, &p.instance, app, w, host)?
+        step = rift.resume(p, app, w)?
     }
+    if step != wasi.Step.Done { return Err(wasm.Error.State) }
     Ok(())
 }
-fn run(p: &mut wasi.Instance, app: &wasi.App, w: &mut wasi.Writer, host: &mut World) -> Result<(), wasm.Error> {
-    wasi.set_clock(&mut p.ctx, host.now * 1000000)
-    let first = wasi.call(p, w)?
+fn run(p: &mut rift.Plugin, app: &wasi.App, w: &mut wasi.Writer, host: &mut World) -> Result<(), wasm.Error> {
+    wasi.set_clock(&mut p.instance.ctx, host.now * 1000000)
+    let first = rift.call(p, app, w)?
     finish(first, p, app, w, host)?
-    if let Ok(v) = wasi.returned(p, app) {
+    if let Ok(v) = wasi.returned(&p.instance, app) {
         fmt.print("    = ")
         show(v)?
         fmt.println("")
     }
-    fmt.println("    ({} instructions)", FUEL - wasi.fuel_left(p))
+    fmt.println("    ({} instructions)", rift.DEFAULT.limits.fuel - wasi.fuel_left(&p.instance))
     Ok(())
 }
 
 // The arguments of a hook about a player.
-fn begin_hook(w: &mut wasi.Writer, hook: &[u8], player: &[u8], command: &[u8]) -> Result<(), wasm.Error> {
-    let s = wasi.begin_call(w, &HANDLER, hook)?
+fn begin_hook(p: &mut rift.Plugin, w: &mut wasi.Writer, hook: &[u8], player: &[u8], command: &[u8]) -> Result<(), wasm.Error> {
+    let s = rift.begin(p, w, hook)?
     let ctx = wasi.at_field(w, s, "ctx")?
     wasi.set_unsigned(w, wasi.at_field(w, ctx, "connection-id")?, 7)?
     wasi.set_text(w, wasi.at_field(w, ctx, "uuid")?, "069a79f444e94726a5befca90e38aaf5")?
@@ -174,8 +157,8 @@ fn begin_hook(w: &mut wasi.Writer, hook: &[u8], player: &[u8], command: &[u8]) -
     fmt.println("-> {}({}{}{})", hook, player, if command.len() == 0 { "" } else { ", /" }, command)
     Ok(())
 }
-fn ping(w: &mut wasi.Writer) -> Result<(), wasm.Error> {
-    let s = wasi.begin_call(w, &HANDLER, "message")?
+fn ping(p: &mut rift.Plugin, w: &mut wasi.Writer) -> Result<(), wasm.Error> {
+    let s = rift.begin(p, w, "message")?
     let m = wasi.at_item(w, s, 0)?
     wasi.set_unsigned(w, wasi.at_field(w, m, "handle")?, 1)?
     wasi.set_text(w, wasi.at_field(w, m, "subject")?, "hello.ping")?
@@ -200,18 +183,18 @@ const EVENTS: [Event; 8] = [
 ]
 fn play(code: &wasi.Linked, config: &[u8]) -> Result<(), wasm.Error> {
     let app = wasi.app(code)
-    var p = wasi.instance()
+    var p = rift.create()
     var buffer: [u8; >..<] = []
     var w = wasi.writer(&mut buffer, &app)
     var host = World { now: 0, handles: 0, counters: [], timers: [] }
-    let first = wasi.start(&mut p, &app, &wasm.Limits { fuel: FUEL, ..wasm.DEFAULT_LIMITS })?
+    if wasi.preopen(&mut p.instance.ctx, "/data").is_err() { return Err(wasm.Error.Limit) }
+    let first = rift.start(&mut p, &app, &rift.DEFAULT)?
     finish(first, &mut p, &app, &mut w, &mut host)?
     fmt.println("-> init({})", config)
-    let s = wasi.begin_call(&mut w, &HANDLER, "init")?
+    let s = rift.begin(&mut p, &mut w, "init")?
     wasi.set_text(&mut w, wasi.at_field(&w, s, "config-json")?, config)?
     run(&mut p, &app, &mut w, &mut host)?
-    let ready = wasi.returned(&p, &app)?
-    if str.eq(wasi.case(ready)?, "err") { return Ok(()) }
+    if rift.phase(&p) != rift.Phase.Ready { return Err(wasm.Error.Host) }
 
     for e in &EVENTS {
         // Timers that are due before the event.
@@ -221,16 +204,22 @@ fn play(code: &wasi.Linked, config: &[u8]) -> Result<(), wasm.Error> {
             if next == 16 { break }
             host.now = host.timers[next].due
             host.timers[next].due += host.timers[next].every
+            if !rift.enabled(&p, "timer") { continue }
             fmt.println("-> timer({}) at {} ms", next + 1, host.now)
-            let t = wasi.begin_call(&mut w, &HANDLER, "timer")?
+            let t = rift.begin(&mut p, &mut w, "timer")?
             wasi.set_unsigned(&mut w, wasi.at_item(&w, t, 0)?, next as u64 + 1)?
             run(&mut p, &app, &mut w, &mut host)?
         }
+        if !rift.enabled(&p, e.hook) { continue }
         host.now = e.at
-        if str.eq(e.hook, "message") { ping(&mut w)? } else { begin_hook(&mut w, e.hook, e.player, e.command)? }
+        if str.eq(e.hook, "message") { ping(&mut p, &mut w)? } else { begin_hook(&mut p, &mut w, e.hook, e.player, e.command)? }
         run(&mut p, &app, &mut w, &mut host)?
     }
-    let printed = wasi.stderr(&p.ctx)
+    fmt.println("-> shutdown")
+    let end = rift.begin(&mut p, &mut w, "shutdown")?
+    wasi.set_text(&mut w, wasi.at_item(&w, end, 0)?, "server stopped")?
+    run(&mut p, &app, &mut w, &mut host)?
+    let printed = wasi.stderr(&p.instance.ctx)
     if printed.len() != 0 { fmt.println("the plugin's stderr: {}", printed) }
     Ok(())
 }
@@ -265,8 +254,10 @@ fn main() -> u8 {
     var config: [u8; >..] = []
     if env.arg_to(3, &mut config).is_none() { config.extend("{\"deny\":\"Griefer\"}") }
     var code = wasi.linked()
-    let deps: [wasi.Component; ..1] = []
-    if let Err(e) = wasi.link(&mut code, &plugin, &deps, &wit, &HOST) {
+    let grants = rift.grant(PLAYERS_MESSAGE) | rift.grant(PLAYERS_MENU) | rift.grant(PLAYERS_TRANSFER) |
+        rift.grant(STORE_INCREMENT) | rift.grant(BUS_PUBLISH) | rift.grant(BUS_SUBSCRIBE) |
+        rift.grant(TIMERS_EVERY) | rift.grant(LOG_LOG)
+    if let Err(e) = rift.link(&mut code, &plugin, &wit, grants) {
         fmt.eprintln("wasm_plugin: cannot link the plugin ({:?}): {}", e, wasi.problem(&code))
         return 1
     }

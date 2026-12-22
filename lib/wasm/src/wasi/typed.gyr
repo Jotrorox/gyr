@@ -323,3 +323,13 @@ pub fn set_flag(w: &mut Writer, s: Slot, name: &[u8], on: bool) -> Result<(), wa
     let bit: usize = 1 << labelled(&w.app.graph, shape, name)?
     store(w, s, 0x6e, 0x6e, if on { bits | bit } else { bits & ~bit })
 }
+
+// A wrapper managing the lifecycle of a guest can verify the writer still
+// targets its chosen hook before advancing the state machine.
+pub fn prepared_for(w: &Writer, iface: &[u8], name: &[u8]) -> bool {
+    if !w.call { return false }
+    match session_target(w.app, iface, name) {
+        Ok(t) => t.owner == w.target.owner && t.ty == w.target.ty && t.name.start == w.target.name.start && t.name.end == w.target.name.end,
+        Err(_) => false,
+    }
+}

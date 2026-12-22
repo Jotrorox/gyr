@@ -95,7 +95,7 @@ fn descriptor(c: &mut Context, id: u32, a: &[usize; 9], m: &mut [u8]) -> Result<
     }
     if id == FD_ALLOCATE || id == FD_FILESTAT_SET_SIZE {
         _ = need(c, fd, if id == FD_ALLOCATE { RIGHT_FD_ALLOCATE } else { RIGHT_FD_FILESTAT_SET_SIZE })?
-        if p > MAX_STORAGE || a[2] > MAX_STORAGE - p { return Err(FBIG) }
+        if p > c.storage || a[2] > c.storage - p { return Err(FBIG) }
         let size = p + a[2]
         if size > n.len { spend(c, size - n.len)? }
         if id == FD_ALLOCATE && size < n.len { return Ok(()) }
@@ -163,7 +163,7 @@ fn transfer(c: &mut Context, id: u32, a: &[usize; 9], m: &mut [u8]) -> Result<()
         let size = c.nodes[dest].len
         if n.kind != FILE || (!at && d.flags & 1 != 0) { off = size }
         if count > 0 {
-            if off > MAX_STORAGE || count > MAX_STORAGE - off { return Err(FBIG) }
+            if off > c.storage || count > c.storage - off { return Err(FBIG) }
             spend(c, count + off - off.min(size))?
             if off + count > size { resize(c, dest, off + count)? }
             c.nodes[dest].modified = c.now

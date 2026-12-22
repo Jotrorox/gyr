@@ -1,0 +1,123 @@
+use wasm
+use wasm.rift
+use wasm.wasi
+use str
+
+const GUEST: [u8] = comptime io.read_bytes("rift.wasm")
+const CONTRACT: [u8] = comptime io.read_bytes("rift.wit")
+
+#[test]
+fn rift_imports_and_lifecycle() {
+    var code = wasi.linked()
+    rift.link(&mut code, &GUEST, &CONTRACT, rift.ALL).unwrap()
+    lifecycle(&code, false).unwrap()
+    lifecycle(&code, true).unwrap()
+    limited(&code).unwrap()
+    worker(&code).unwrap()
+}
+
+fn lifecycle(code: &wasi.Linked, explicit: bool) -> Result<(), wasm.Error> {
+    let a = wasi.app(code)
+    var p = rift.create()
+    var buf: [u8; >..<] = []
+    var w = wasi.writer(&mut buf, &a)
+    assert(rift.start(&mut p, &a, &rift.DEFAULT)? == wasi.Step.Done)
+    assert(!rift.enabled(&p, "login"))
+    let args = rift.begin(&mut p, &mut w, "init")?
+    if explicit { wasi.set_text(&mut w, wasi.at_item(&w, args, 0)?, "{}")? }
+    var step = rift.call(&mut p, &a, &w)?
+    for k, f in &rift.HOST {
+        assert(step == wasi.Step.Host(k as u32) && f.id == k as u32)
+        assert(!rift.enabled(&p, "shutdown"))
+        let v = wasi.args(&p.instance, &a)?
+        assert(wasi.count(v)? <= 5)
+        _ = wasi.begin_reply(&mut w, &p.instance)?
+        step = rift.resume(&mut p, &a, &w)?
+    }
+    assert(step == wasi.Step.Done)
+    assert(rift.generation(&p) == 1 && rift.phase(&p) == rift.Phase.Ready)
+    assert(!rift.enabled(&p, "init") && !rift.enabled(&p, "work"))
+    assert(rift.enabled(&p, "login") && rift.enabled(&p, "join") != explicit)
+    assert(!rift.enabled(&p, "kick") && !rift.enabled(&p, "chat"))
+    _ = rift.begin(&mut p, &mut w, "login")?
+    _ = wasi.begin_call(&mut w, &rift.HANDLER, "work")?
+    assert(rift.call(&mut p, &a, &w) == Err(wasm.Error.State))
+    let bad = rift.begin(&mut p, &mut w, "reload")?
+    wasi.set_text(&mut w, wasi.at_item(&w, bad, 0)?, "bad")?
+    assert(rift.call(&mut p, &a, &w)? == wasi.Step.Done)
+    assert(str.eq(wasi.case(wasi.returned(&p.instance, &a)?)?, "err"))
+    assert(rift.generation(&p) == 1 && rift.phase(&p) == rift.Phase.Ready)
+    _ = rift.begin(&mut p, &mut w, "reload")?
+    assert(rift.call(&mut p, &a, &w)? == wasi.Step.Done)
+    assert(rift.generation(&p) == 2)
+    if explicit {
+        _ = rift.begin(&mut p, &mut w, "menu")?
+        assert(rift.call(&mut p, &a, &w) == Err(wasm.Error.Unreachable))
+        assert(rift.phase(&p) == rift.Phase.Failed)
+    } else {
+        _ = rift.begin(&mut p, &mut w, "shutdown")?
+        assert(rift.call(&mut p, &a, &w)? == wasi.Step.Done)
+        assert(rift.phase(&p) == rift.Phase.Stopped)
+    }
+    assert(!rift.enabled(&p, "login") && !rift.enabled(&p, "shutdown"))
+    Ok(())
+}
+
+fn limited(code: &wasi.Linked) -> Result<(), wasm.Error> {
+    let a = wasi.app(code)
+    var p = rift.create()
+    var buf: [u8; >..<] = []
+    var w = wasi.writer(&mut buf, &a)
+    let policy = rift.Policy { callbacks: 0, ..rift.DEFAULT }
+    _ = rift.start(&mut p, &a, &policy)?
+    _ = rift.begin(&mut p, &mut w, "init")?
+    assert(rift.call(&mut p, &a, &w) == Err(wasm.Error.Limit))
+    assert(rift.phase(&p) == rift.Phase.Failed)
+    assert(rift.resume(&mut p, &a, &w) == Err(wasm.Error.State))
+    Ok(())
+}
+
+fn worker(code: &wasi.Linked) -> Result<(), wasm.Error> {
+    let a = wasi.app(code)
+    var p = rift.create()
+    var buf: [u8; >..<] = []
+    var w = wasi.writer(&mut buf, &a)
+    _ = rift.start(&mut p, &a, &rift.DEFAULT, worker = true)?
+    assert(!rift.enabled(&p, "init") && !rift.enabled(&p, "work"))
+    _ = rift.begin(&mut p, &mut w, "work-init")?
+    assert(rift.call(&mut p, &a, &w)? == wasi.Step.Done)
+    assert(!rift.enabled(&p, "login") && !rift.enabled(&p, "work-init"))
+    _ = rift.begin(&mut p, &mut w, "work")?
+    assert(rift.call(&mut p, &a, &w)? == wasi.Step.Done)
+    rift.stop(&mut p)
+    assert(!rift.enabled(&p, "work"))
+    Ok(())
+}
+
+#[test]
+fn rift_missing_grant() {
+    var code = wasi.linked()
+    let grants = rift.ALL ^ rift.grant(rift.SERVERS_CONTROL)
+    assert(rift.link(&mut code, &GUEST, &CONTRACT, grants) == Err(wasm.Error.MissingImport))
+    assert(str.ends_with(wasi.problem(&code), "implement control"))
+}
+
+#[test]
+fn required_export_missing() {
+    var code = wasi.linked()
+    let deps: [wasi.Component; ..1] = []
+    assert(wasi.link_world(&mut code, &GUEST, &deps, &CONTRACT, &rift.HOST, &rift.HANDLER, &["nope"]) == Err(wasm.Error.MissingExport))
+    assert(str.ends_with(wasi.problem(&code), "does not export nope"))
+}
+
+#[test]
+fn required_export_type() {
+    var code = wasi.linked()
+    let at = str.find_str(&CONTRACT, "shutdown: func(reason: string)").unwrap()
+    var wrong: [u8; >..] = []
+    wrong.extend(&CONTRACT[0..at])
+    wrong.extend("shutdown: func(reason: u32)")
+    wrong.extend(&CONTRACT[at + 30..CONTRACT.len()])
+    assert(rift.link(&mut code, &GUEST, &wrong, rift.ALL) == Err(wasm.Error.Signature))
+    assert(str.find_str(wasi.problem(&code), "type of shutdown").is_some())
+}

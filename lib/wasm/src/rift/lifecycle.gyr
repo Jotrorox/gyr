@@ -1,0 +1,141 @@
+// One instance per plugin or background worker. Application imports and
+// granted HTTP requests are explicit suspension points, just as in wasi.
+use wasm
+use wasm.wasi
+use str
+use os.sys
+
+pub struct Policy {
+    pub limits: wasm.Limits, pub storage: usize, pub io: usize,
+    pub callbacks: usize, pub timeout_ns: u64,
+}
+pub const DEFAULT: Policy = Policy {
+    limits: wasm.Limits { fuel: 5000000, ..wasm.DEFAULT_LIMITS },
+    storage: wasi.MAX_STORAGE, io: wasi.MAX_IO, callbacks: 1024, timeout_ns: 0,
+}
+pub enum Phase { Fresh, Booting, Loaded, Ready, Calling, Stopped, Failed }
+pub struct Plugin {
+    pub instance: wasi.Instance,
+    phase: Phase, worker: bool, policy: Policy, registered: u32,
+    pending: usize, left: usize, since: u64, generation: u64,
+}
+
+pub fn create() -> Plugin {
+    Plugin { instance: wasi.instance(), worker: false, phase: Phase.Fresh, policy: DEFAULT,
+        registered: 0, pending: HOOKS.len(), left: 0, since: 0, generation: 0 }
+}
+pub fn phase(p: &Plugin) -> Phase { p.phase }
+pub fn generation(p: &Plugin) -> u64 { p.generation }
+pub fn stop(p: &mut Plugin) { p.phase = Phase.Stopped }
+
+fn index(name: &[u8]) -> usize {
+    for k, s in &HOOKS { if str.eq(name, s) { return k } }
+    HOOKS.len()
+}
+fn bit(k: usize) -> u32 { (1 as u32) << (k as u32) }
+
+// Lifecycle and owner notifications are independent of registration.
+// Without an explicit list, chat and kick still require an opt-in.
+pub fn enabled(p: &Plugin, hook: &[u8]) -> bool {
+    if p.phase == Phase.Loaded { return str.eq(hook, if p.worker { "work-init" } else { "init" }) }
+    if p.phase != Phase.Ready { return false }
+    if p.worker { return str.eq(hook, "work") }
+    if str.eq(hook, "reload") || str.eq(hook, "shutdown") || str.eq(hook, "dialog") ||
+        str.eq(hook, "menu") || str.eq(hook, "job-done") { return true }
+    let k = index(hook)
+    if k == HOOKS.len() || str.eq(hook, "init") || str.eq(hook, "work") || str.eq(hook, "work-init") { return false }
+    if p.registered == 0 { return !str.eq(hook, "chat") && !str.eq(hook, "kick") }
+    p.registered & bit(k) != 0
+}
+
+fn complete(p: &mut Plugin, app: &wasi.App) -> Result<(), wasm.Error> {
+    if p.phase == Phase.Booting { p.phase = Phase.Loaded; return Ok(()) }
+    let hook = HOOKS[p.pending]
+    p.phase = Phase.Ready
+    if str.eq(hook, "shutdown") { stop(p); return Ok(()) }
+    let reload = str.eq(hook, "reload")
+    if !reload && !str.eq(hook, "init") && !str.eq(hook, "work-init") { return Ok(()) }
+    let result = wasi.returned(&p.instance, app)?
+    if str.eq(wasi.case(result)?, "err") {
+        if !reload { p.phase = Phase.Failed }
+        return Ok(())
+    }
+    if str.eq(hook, "init") {
+        let registration = match wasi.payload(result)? { Some(v) => v, None => return Err(wasm.Error.Signature) }
+        let hooks = wasi.field(registration, "hooks")?
+        let n = wasi.count(hooks)?
+        if n > 1024 { return Err(wasm.Error.Limit) }
+        for k in 0..n {
+            let at = index(wasi.case(wasi.item(hooks, k)?)?)
+            if at == HOOKS.len() { return Err(wasm.Error.Signature) }
+            p.registered |= bit(at)
+        }
+    }
+    p.generation += 1
+    Ok(())
+}
+
+fn budget(p: &mut Plugin) {
+    p.left = p.policy.callbacks
+    if p.policy.timeout_ns != 0 { p.since = sys.clock_ns(sys.CLOCK_MONOTONIC) }
+}
+fn check_time(p: &mut Plugin) -> Result<(), wasm.Error> {
+    if p.policy.timeout_ns != 0 && sys.clock_ns(sys.CLOCK_MONOTONIC) -% p.since >= p.policy.timeout_ns {
+        p.phase = Phase.Failed
+        return Err(wasm.Error.WaitLimit)
+    }
+    Ok(())
+}
+fn advance(p: &mut Plugin, app: &wasi.App, result: Result<wasi.Step, wasm.Error>) -> Result<wasi.Step, wasm.Error> {
+    let step = match result {
+        Err(e) => { p.phase = Phase.Failed; return Err(e) }
+        Ok(s) => s,
+    }
+    check_time(p)?
+    if step == wasi.Step.Done {
+        if let Err(e) = complete(p, app) { p.phase = Phase.Failed; return Err(e) }
+    } else {
+        if p.left == 0 { p.phase = Phase.Failed; return Err(wasm.Error.Limit) }
+        p.left -= 1
+    }
+    Ok(step)
+}
+
+pub fn start(p: &mut Plugin, app: &wasi.App, policy: &Policy, worker: bool = false) -> Result<wasi.Step, wasm.Error> {
+    if p.phase != Phase.Fresh { return Err(wasm.Error.State) }
+    if wasi.quota(&mut p.instance.ctx, policy.storage, policy.io).is_err() { return Err(wasm.Error.Limit) }
+    p.worker = worker
+    p.policy = policy
+    p.phase = Phase.Booting
+    budget(p)
+    let step = wasi.start(&mut p.instance, app, &policy.limits)
+    advance(p, app, step)
+}
+pub fn begin(p: &mut Plugin, w: &mut wasi.Writer, hook: &[u8]) -> Result<wasi.Slot, wasm.Error> {
+    if !enabled(p, hook) { return Err(wasm.Error.State) }
+    let slot = wasi.begin_call(w, &HANDLER, hook)?
+    p.pending = index(hook)
+    Ok(slot)
+}
+pub fn call(p: &mut Plugin, app: &wasi.App, w: &wasi.Writer) -> Result<wasi.Step, wasm.Error> {
+    if p.pending >= HOOKS.len() || !enabled(p, HOOKS[p.pending]) || !wasi.prepared_for(w, &HANDLER, HOOKS[p.pending]) { return Err(wasm.Error.State) }
+    p.phase = Phase.Calling
+    budget(p)
+    let step = wasi.call(&mut p.instance, w)
+    advance(p, app, step)
+}
+fn waiting(p: &mut Plugin) -> Result<(), wasm.Error> {
+    if p.phase != Phase.Booting && p.phase != Phase.Calling { return Err(wasm.Error.State) }
+    check_time(p)
+}
+pub fn resume(p: &mut Plugin, app: &wasi.App, w: &wasi.Writer) -> Result<wasi.Step, wasm.Error> {
+    waiting(p)?
+    let step = wasi.resume(&mut p.instance, w)
+    advance(p, app, step)
+}
+pub fn http_resume(p: &mut Plugin, app: &wasi.App, status: u16, headers: &[wasi.HttpField],
+    trailers: &[wasi.HttpField], body: &[u8]) -> Result<wasi.Step, wasm.Error> {
+    waiting(p)?
+    let step = wasi.http_resume(&mut p.instance, app, status, headers, trailers, body)
+    advance(p, app, step)
+}

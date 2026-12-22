@@ -1,0 +1,411 @@
+// The core contract of Rift 0.3.0, with documentation removed.
+// BSD 2-Clause License
+//
+// Copyright (c) 2026 Rift contributors
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice, this
+//    list of conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright notice,
+//    this list of conditions and the following disclaimer in the documentation
+//    and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+package rift:plugin@0.3.0;
+
+interface types {
+    enum level {
+        trace,
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    variant text {
+        plain(string),
+        json(string),
+    }
+
+    record profile-property {
+        name: string,
+        value: string,
+        signature: option<string>,
+    }
+
+    record player-info {
+        connection-id: u64,
+        uuid: string,
+        name: string,
+        server: string,
+        protocol: s32,
+        ip: string,
+        properties: list<profile-property>,
+        visible-to: option<string>,
+        locale: option<string>,
+        language: option<string>,
+    }
+
+    record player-record {
+        uuid: string,
+        name: string,
+        first-seen: u64,
+        last-seen: u64,
+        last-ip: string,
+        last-server: string,
+        online: bool,
+        language: option<string>,
+    }
+
+    record context {
+        connection-id: u64,
+        uuid: string,
+        name: string,
+        listener: string,
+        hostname: string,
+        peer-ip: string,
+        protocol: s32,
+        server: option<string>,
+        default-server: option<string>,
+        target: option<string>,
+        reason: option<string>,
+        success: option<bool>,
+        command: option<string>,
+        args: string,
+        word: string,
+        position: u32,
+        language: option<string>,
+        console: bool,
+    }
+
+    record connection {
+        listener: string,
+        peer-addr: string,
+        peer-ip: string,
+        peer-port: u16,
+        local-addr: string,
+        local-ip: string,
+        local-port: u16,
+        default-backend: option<string>,
+    }
+
+    variant route-decision {
+        default,
+        backend(string),
+        reject(option<string>),
+    }
+
+    variant decision {
+        continue,
+        deny(text),
+        server(string),
+        message(text),
+        queue(string),
+        leave-queue,
+    }
+
+    record suggestion {
+        text: string,
+        tooltip: option<text>,
+    }
+
+    record ping {
+        listener: string,
+        hostname: string,
+        protocol: s32,
+        peer-ip: string,
+        backend: option<string>,
+        maintenance: bool,
+        online: u64,
+        max-players: u64,
+    }
+
+    record status-override {
+        motd: option<text>,
+        version: option<text>,
+        protocol: option<s32>,
+        online: option<u32>,
+        max-players: option<u32>,
+        sample: option<list<text>>,
+        favicon: option<string>,
+    }
+
+    record http-request {
+        method: string,
+        path: string,
+        query: string,
+        body: string,
+        headers: list<tuple<string, string>>,
+        context-json: string,
+    }
+
+    record http-response {
+        status: u16,
+        content-type: string,
+        body: string,
+    }
+
+    record bus-message {
+        handle: u64,
+        subject: string,
+        payload: list<u8>,
+        reply: option<string>,
+    }
+
+    record rift-event {
+        subject: string,
+        payload-json: string,
+    }
+
+    variant suggest-kind {
+        none,
+        fixed(list<string>),
+        players,
+        servers,
+        dynamic,
+    }
+
+    record command-spec {
+        name: string,
+        aliases: list<string>,
+        permission: string,
+        suggest: suggest-kind,
+        console: bool,
+    }
+
+    enum hook {
+        route,
+        login,
+        initial-server,
+        before-transfer,
+        command,
+        suggest,
+        status,
+        http,
+        join,
+        after-transfer,
+        disconnect,
+        message,
+        timer,
+        event,
+        chat,
+        kick,
+    }
+
+    record registration {
+        commands: list<command-spec>,
+        hooks: list<hook>,
+    }
+
+    record boss-bar-spec {
+        text: text,
+        progress: f32,
+        color: string,
+        style: string,
+        darken-sky: bool,
+        play-music: bool,
+        create-fog: bool,
+    }
+
+    record title-spec {
+        title: option<text>,
+        subtitle: option<text>,
+        fade-in: s32,
+        stay: s32,
+        fade-out: s32,
+    }
+
+    enum chat-kind {
+        message,
+        command,
+    }
+
+    record chat-attempt {
+        ctx: context,
+        kind: chat-kind,
+        text: string,
+    }
+
+    record dialog-response {
+        ctx: context,
+        action: string,
+        values-json: string,
+        payload-json: option<string>,
+    }
+
+    record menu-event {
+        ctx: context,
+        menu: string,
+        kind: string,
+        action: option<string>,
+        slot: option<u32>,
+        click: option<string>,
+        key: option<u32>,
+        text: option<string>,
+        reason: option<string>,
+        payload-json: option<string>,
+        state-json: option<string>,
+    }
+}
+
+interface players {
+    use types.{player-info, player-record, title-spec, boss-bar-spec, text};
+
+    %list: func(server: option<string>) -> result<list<player-info>, string>;
+    get: func(target: string) -> result<option<player-info>, string>;
+    names: func(prefix: option<string>) -> list<string>;
+    message: func(target: string, text: text) -> result<bool, string>;
+    action-bar: func(target: string, text: text) -> result<bool, string>;
+    title: func(target: string, title: title-spec) -> result<bool, string>;
+    tab-list: func(target: string, header: option<text>, footer: option<text>) -> result<bool, string>;
+    boss-bar: func(target: string, name: string, bar: option<boss-bar-spec>) -> result<bool, string>;
+    kick: func(target: string, reason: text) -> result<bool, string>;
+    dialog: func(target: string, dialog-json: string) -> result<bool, string>;
+    clear-dialog: func(target: string) -> result<bool, string>;
+    menu: func(target: string, menu-json: string) -> result<bool, string>;
+    update-menu: func(target: string, menu: string, patch-json: string) -> result<bool, string>;
+    close-menu: func(target: string, menu: option<string>) -> result<bool, string>;
+    transfer: func(target: string, server: string) -> result<bool, string>;
+    broadcast: func(text: text) -> result<u32, string>;
+    lookup: func(target: string) -> result<option<player-record>, string>;
+    search: func(prefix: string, limit: u32) -> result<list<player-record>, string>;
+    set-language: func(target: string, language: option<string>) -> result<bool, string>;
+}
+
+interface store {
+    get: func(namespace: string, key: string) -> result<option<list<u8>>, string>;
+    set: func(namespace: string, key: string, value: list<u8>) -> result<_, string>;
+    delete: func(namespace: string, key: string) -> result<bool, string>;
+    increment: func(namespace: string, key: string, delta: s64) -> result<s64, string>;
+    %list: func(namespace: string, prefix: string) -> result<list<tuple<string, list<u8>>>, string>;
+}
+
+interface permissions {
+    has: func(uuid: string, node: string) -> bool;
+    set: func(uuid: string, node: string, value: option<bool>) -> result<_, string>;
+    add-group: func(uuid: string, group: string, expires-at: option<u64>) -> result<bool, string>;
+    remove-group: func(uuid: string, group: string) -> result<bool, string>;
+    groups: func(uuid: string) -> list<string>;
+    list-groups: func() -> string;
+    meta: func(uuid: string, key: string) -> option<string>;
+    set-meta: func(uuid: string, key: string, value: option<string>, contexts-json: option<string>, expires-at: option<u64>) -> result<bool, string>;
+}
+
+interface bus {
+    publish: func(subject: string, payload: list<u8>, reply: option<string>) -> result<u32, string>;
+    request: func(subject: string, payload: list<u8>, timeout-ms: u32) -> result<list<u8>, string>;
+    subscribe: func(subject: string, queue-group: option<string>) -> result<u64, string>;
+    unsubscribe: func(handle: u64) -> bool;
+    stream-publish: func(subject: string, payload: list<u8>) -> result<u64, string>;
+}
+
+interface servers {
+    create: func(group: string) -> result<string, string>;
+    remove: func(name: string) -> result<string, string>;
+    start: func(name: string) -> result<string, string>;
+    stop: func(name: string) -> result<string, string>;
+    download: func(template: string) -> result<string, string>;
+    control: func(operation: string, payload-json: string) -> result<string, string>;
+}
+
+interface timers {
+    every: func(ms: u32) -> u64;
+    after: func(ms: u32) -> u64;
+    cancel: func(handle: u64) -> bool;
+}
+
+interface background {
+    use types.{decision};
+
+    defer: func() -> result<u64, string>;
+    resolve: func(ticket: u64, decision: decision) -> result<bool, string>;
+    run: func(payload: list<u8>) -> result<u64, string>;
+    is-worker: func() -> bool;
+}
+
+interface log {
+    use types.{level};
+    log: func(level: level, message: string);
+}
+
+interface meta {
+    name: func() -> string;
+    version: func() -> string;
+    data-dir: func() -> string;
+    config-dir: func() -> option<string>;
+    clock: func() -> f64;
+    time: func() -> s64;
+    api: func() -> string;
+}
+
+interface text {
+    use types.{text};
+
+    render: func(text: text, language: option<string>) -> result<string, string>;
+    plain: func(text: text, language: option<string>) -> result<string, string>;
+    to-legacy: func(text: text, language: option<string>) -> result<string, string>;
+    to-mini: func(text: text, language: option<string>) -> result<string, string>;
+}
+
+interface handler {
+    use types.{
+        context, connection, route-decision, decision, suggestion, ping,
+        status-override, http-request, http-response, bus-message, rift-event,
+        registration, dialog-response, chat-attempt, menu-event,
+    };
+
+    init: func(config-json: string) -> result<registration, string>;
+    reload: func(config-json: string) -> result<_, string>;
+    shutdown: func(reason: string);
+
+    route: func(connection: connection) -> route-decision;
+    login: func(ctx: context) -> decision;
+    initial-server: func(ctx: context) -> decision;
+    before-transfer: func(ctx: context) -> decision;
+    command: func(ctx: context) -> decision;
+    suggest: func(ctx: context) -> list<suggestion>;
+    status: func(ping: ping) -> option<status-override>;
+    http: func(request: http-request) -> option<http-response>;
+    chat: func(attempt: chat-attempt) -> decision;
+    kick: func(ctx: context) -> decision;
+
+    join: func(ctx: context);
+    after-transfer: func(ctx: context);
+    disconnect: func(ctx: context);
+    message: func(message: bus-message);
+    timer: func(handle: u64);
+    event: func(event: rift-event);
+    dialog: func(response: dialog-response);
+    menu: func(event: menu-event);
+    job-done: func(handle: u64, outcome: result<list<u8>, string>);
+
+    work-init: func(config-json: string) -> result<_, string>;
+    work: func(payload: list<u8>) -> result<list<u8>, string>;
+}
+
+world core {
+    import players;
+    import store;
+    import permissions;
+    import bus;
+    import servers;
+    import timers;
+    import background;
+    import log;
+    import meta;
+    import text;
+    export handler;
+}

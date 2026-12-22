@@ -71,3 +71,7 @@ check_guests "$tmp/release"
 fixture="$root/lib/wasm/test_host/tests"
 if bounded 10 "$tmp/plugin" "$fixture/plugin.wasm" "$fixture/host.wit" 2>"$tmp/err"; then exit 1; fi
 grep -q "rift:plugin/players@0.3.0: the host's WIT does not declare this interface" "$tmp/err"
+# The full conformance component asks for services the example never grants.
+fixture="$root/lib/wasm/test_rift/tests"
+if bounded 10 "$tmp/plugin" "$fixture/rift.wasm" "$fixture/rift.wit" 2>"$tmp/err"; then exit 1; fi
+grep -q 'MissingImport.*the host does not implement' "$tmp/err"

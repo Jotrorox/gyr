@@ -60,3 +60,30 @@ against the context budget.
 Run `build/gyr test --locked lib/wasm/test_preview_files/tests` to check
 file offsets, read-only grants, UDP address restrictions and TCP stream
 exchange.
+
+## Host file snapshots
+
+Use `wasm.wasi.mount` for individual files chosen by the host. A snapshot
+copies at most the specified number of bytes into an existing preopen.
+Freeze a configuration directory after seeding it, before guest startup.
+
+```gyr
+let fd = wasi.preopen(&mut p.ctx, "/host").unwrap()
+mount.load(&mut p.ctx, fd, "config.json", trusted_input, 65536).unwrap()
+wasi.freeze(&mut p.ctx, fd).unwrap()
+_ = wasi.preopen(&mut p.ctx, "/data").unwrap()
+// Run the plugin and check that the call succeeded.
+mount.save(&p.ctx, "/data", "state.bin", trusted_output, 1048576).unwrap()
+```
+
+The example uses a `wasi.Instance`. Pass `p.instance.ctx` for a Rift
+plugin. Host paths must come from the embedder. Guest paths are resolved
+only in the virtual filesystem. Saving atomically replaces the selected
+host file and uses mode 0600 on POSIX. Changes stay private until saved.
+Handle errors when processing guest input.
+
+`wasi.quota(&mut c, storage, io)` lowers the context's storage and
+per-call I/O ceilings. Storage includes the byte arena for files, sockets,
+captured output and HTTP, including superseded extents. Read its current
+size with `wasi.storage_used(&c)`. Lowering the ceiling below this value
+or raising either limit fails. The other fixed resource limits still apply.

@@ -355,7 +355,7 @@ fn udp_transfer(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, i: usize, op
             if port == 0 { return p2_fail(m, a[3], 8, 3) }
             let target = local_port(c, P2_UDP, s.family, port)
             if target != NONE && (c.sockets[target].remote == 0 || c.sockets[target].remote == s.port) {
-                if n > MAX_STORAGE - c.data.len() || c.packets.len() >= 4096 { if sent > 0 { break }; return p2_fail(m, a[3], 8, 4) }
+                if n > c.storage - c.data.len() || c.packets.len() >= 4096 { if sent > 0 { break }; return p2_fail(m, a[3], 8, 4) }
                 p2_spend(c, n)?
                 c.packets.push(P2Packet { socket: target, source: s.port, base: c.data.len(), len: n })
                 c.data.extend(&m[src..src + n])

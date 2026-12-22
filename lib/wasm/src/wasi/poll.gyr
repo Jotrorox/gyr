@@ -4,7 +4,7 @@ pub struct Endpoint { pub fd: usize, response: usize }
 pub fn stream(c: &mut Context, request: &[u8]) -> Result<Endpoint, i32> {
     ensure(c)
     let fd = free_fd(c)?
-    if c.nodes.len() > MAX_NODES - 2 || request.len().max(64) > MAX_STORAGE - c.data.len() { return Err(NOSPC) }
+    if c.nodes.len() > MAX_NODES - 2 || request.len().max(64) > c.storage - c.data.len() { return Err(NOSPC) }
     let i = c.nodes.len()
     c.nodes.push(node(SOCKET, c.now))
     c.nodes.push(node(SOCKET, c.now))
@@ -72,7 +72,7 @@ fn subscription(c: &Context, m: &[u8], p: usize) -> Result<Event, i32> {
                 if n.shutdown & 1 == 0 { e.n = n.len - n.len.min(d.pos as usize) }
                 if n.kind == SOCKET && e.n == 0 { e.flags = 1 }
             }
-        } else if n.shutdown & 2 != 0 { e.flags = 1; e.err = PIPE } else { e.n = MAX_STORAGE - c.data.len() }
+        } else if n.shutdown & 2 != 0 { e.flags = 1; e.err = PIPE } else { e.n = c.storage - c.data.len() }
     } else { return Err(INVAL) }
     Ok(e)
 }

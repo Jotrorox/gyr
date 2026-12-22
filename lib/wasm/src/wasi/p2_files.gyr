@@ -198,7 +198,7 @@ fn fs_write(c: &mut Context, m: &mut [u8], fd: usize, a: &[usize; 16]) -> Result
     if need(c, fd, RIGHT_FD_WRITE).is_err() { return fs_err(m, dst, 8, BADF) }
     let off = a[3]
     let len = a[2]
-    if off > MAX_STORAGE || len > MAX_STORAGE - off { return fs_err(m, dst, 8, FBIG) }
+    if off > c.storage || len > c.storage - off { return fs_err(m, dst, 8, FBIG) }
     if len != 0 {
         let size = c.nodes[i].len
         p2_spend(c, len + off - off.min(size))?

@@ -138,6 +138,7 @@ fn boot_step(c: &mut Context, p: &mut Preview, vm: &mut wasm.VM, g: &Graph, r: &
             }
             if target.iface.end != 0 {
                 invoke_host_image(c, p, vm, g, r, x, target, limits.pages.min(wasm.MAX_LIMITS.pages) * wasm.PAGE_SIZE)?
+                if c.http_pending != NONE { return Ok(true) }
             } else {
                 let entry = guest(vm, g, r, target)?
                 open_launch(vm, r, entry)?

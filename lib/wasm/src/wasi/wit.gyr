@@ -407,12 +407,15 @@ fn host_find(g: &mut Plan, b: &[u8], h: &HostWorld, name: &[u8]) -> Result<Optio
     var granted = false
     for f in h.funcs { if same_interface(f.iface, name) { granted = true; break } }
     if !granted { return Ok(None) }
+    Ok(Some(wit_interface(g, b, h, name)?))
+}
+fn wit_interface(g: &mut Plan, b: &[u8], h: &HostWorld, name: &[u8]) -> Result<usize, wasm.Error> {
     let (base, version) = split_version(name)
     for i, w in h.ifaces {
         let pack = part(b, w.pack)
         let iface = part(b, w.name)
         if base.len() != pack.len() + iface.len() + 1 || !str.starts_with(base, pack) || base[pack.len()] != 47 || !str.ends_with(base, iface) { continue }
-        if same_line(part(b, w.version), version) { return Ok(Some(i)) }
+        if same_line(part(b, w.version), version) { return Ok(i) }
         blame(g, name, ": the host has version ", part(b, w.version), " of this interface")
         return Err(wasm.Error.MissingImport)
     }

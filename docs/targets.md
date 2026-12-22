@@ -61,6 +61,8 @@ Run `gyr host list` to print all installed host manifests.
 
 Both Linux hosts use SDL 3.2+ for desktop windows and audio. Install `libSDL3.so.0` for these applications and a Vulkan loader and driver for GPU rendering. See [desktop backends](desktop.md) for Wayland and X11 setup.
 
+On both Linux targets, dynamically linked executables start and join `#[thread]` workers with `pthread_create` and `pthread_join`. The loader manages the thread pointer and reserves a thread-local word for Gyr. Workers keep their guarded Gyr stacks and can call libraries that use their own thread-local storage. Static executables use Linux `clone3` or `clone` directly.
+
 A host manifest's `MODULE_LIBS` names the libraries an image loads only when it keeps code of a module: on macOS, `std.win` brings in `objc`, Foundation, CoreFoundation, QuartzCore, and AppKit, and `os.runloop` the same without QuartzCore, as std.gpu's engine brings in its own. `hal.host.app_loop()` is a build-time constant that is true on macOS and Windows when the program uses `std.win`; under it the executor's idle wait is AppKit's run loop on macOS and the thread's message queue on Windows (`os.msgloop`: `MsgWaitForMultipleObjectsEx` on the IOCP handle, which is signalled while the port holds a packet), and an idle program with windows does not end. On Windows a std module's `extern` functions bind to the DLL its `#[link]` names (through `LIBS`), and std.gpu's to its engine's library.
 
 ### Cross-host execution and containers

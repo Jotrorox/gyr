@@ -4,6 +4,7 @@
 use audio
 use audio.record
 use fmt
+use gfx
 use gpu
 use hal.host
 use win
@@ -68,6 +69,62 @@ fn key_test(w: &mut win.Window) {
         }
     }
     assert(seen)
+
+    // Code registers Find as Cmd-F. SDL's layout key is at byte 28.
+    // A matched press delivers only Menu. Unbound Ctrl-Shift-F stays a key.
+    var cmd = win.NO_MODS
+    cmd.cmd = true
+    win.menu_add("Find", "Find...", "f", cmd, 5)
+    e.words[3] = 9 | (b'f' as u64) << 32
+    e.words[4] = 0x0001_0000_0040
+    assert(sdl.SDL_PushEvent(&mut e))
+    e.words[4] = 0x0001_0000_0041
+    assert(sdl.SDL_PushEvent(&mut e))
+    var menus: u32 = 0
+    var keys: u32 = 0
+    while let Some(ev) = win.poll(w) {
+        if let win.Event.Menu(id) = ev {
+            assert(id == 5)
+            menus += 1
+        }
+        if let win.Event.KeyDown { key: win.Key.F, mods, .. } = ev {
+            assert(mods.ctrl && mods.shift)
+            keys += 1
+        }
+    }
+    assert(menus == 1 && keys == 1)
+}
+
+// Unlike the continuous present loop below, an idle GUI may draw just
+// once after a resize. Its first projection must already fit the window.
+async fn resize_test(w: &mut win.Window, dev: &mut gpu.Gpu) {
+    var r = gfx.new(dev).unwrap()
+    let widths: [u32; 2] = [360, 560]
+    for width in widths {
+        let old = win.pixels(w).width
+        win.set_size(w, width, 300)
+        var px = win.pixels(w)
+        for _ in 0..100 {
+            while let Some(e) = win.poll(w) { let _ = e }
+            px = win.pixels(w)
+            if px.width != old { break }
+            clock.sleep(10.ms())
+        }
+        assert(px.width != old)
+        gfx.begin(&mut r)
+        let (rw, rh) = gfx.size(&r)
+        assert(rw == px.width as f32 && rh == px.height as f32)
+        assert(gpu.capture(gfx.device(&mut r)))
+        gfx.rect(&mut r, rw - 8.0, rh - 8.0, 8.0, 8.0, gfx.rgb(0x00FF00))
+        gfx.end(&mut r)
+        await gpu.present(gfx.device(&mut r))
+        // Retire the captured first frame without drawing the marker again.
+        await gpu.present(gfx.device(&mut r))
+        let image = gpu.captured(gfx.device(&mut r)).unwrap()
+        assert(image.len() == 4 * px.width as usize * px.height as usize)
+        assert(image[image.len() - 3] == 255)
+    }
+    gfx.close(r)
 }
 
 async fn main() {
@@ -99,6 +156,7 @@ async fn main() {
     let pixels = gpu.captured(&dev).unwrap()
     assert(pixels.len() == 4 * large.width as usize * large.height as usize)
     assert(pixels[pixels.len() - 1] == 255)
+    await resize_test(&mut w, &mut dev)
     key_test(&mut w)
     win.set_cursor(&w, win.Cursor.IBeam)
     win.set_ime_rect(&w, 10.0, 10.0, 2.0, 16.0)

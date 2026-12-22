@@ -485,6 +485,7 @@ async fn main() -> u8 {
     await selection_frame(&mut r, &target, &mut bytes, &f)
     await workspace_frame(&mut r, &target, &mut bytes, &f)
     await gutter_frame(&mut r, &target, &mut bytes, &f)
+    await disclosure_frame(&mut r, &target, &mut bytes, &f)
 
     gfx.close(r)
     target.release_texture()
@@ -576,4 +577,39 @@ async fn gutter_frame(r: &mut gfx.Renderer, target: &gpu.Texture, bytes: &mut [u
         assert(gui.dropped(&ui) == 0 && r.dropped == 0)
     }
     assert(peaks[0] == peaks[1] && peaks[1] > peaks[2] && peaks[2] == peaks[3])
+}
+
+// The test font has no disclosure triangles. A collapsed button draws
+// a tall right-pointing chevron and an expanded one draws a wide V.
+async fn disclosure_frame(r: &mut gfx.Renderer, target: &gpu.Texture, bytes: &mut [u8; 128000], f: &Font) {
+    let _ = gpu.target(gfx.device(r), target)
+    gfx.begin(r)
+    gfx.target_size(r, W as f32, H as f32)
+    var ui = gui.new()
+    gui.frame_dt(&mut ui, f, W as f32, H as f32, 1.0, 0.0)
+    var ids: [u32; 2] = [0; 2]
+    for i in 0..2 {
+        ids[i] = gui.button(&mut ui, "Toggle Replace")
+        gui.with_disclosure(&mut ui, i == 1)
+        gui.with_size(&mut ui, Size.Fixed(24.0), Size.Fixed(24.0))
+        gui.with_font_size(&mut ui, 20.0)
+        gui.with_bg(&mut ui, theme.rgba(0, 1.0))
+        gui.with_fg(&mut ui, theme.rgba(0xFFFFFF, 1.0))
+    }
+    gui.arrange(&mut ui)
+    draw.render(&ui, r)
+    gfx.end(r)
+    await gpu.submit(gfx.device(r))
+    gpu.read_texture(target, gfx.device(r), bytes)
+    for i in 0..2 {
+        let (x, y, w, h) = gui.rect(&ui, ids[i])
+        let cx = x + w * 0.5
+        let cy = y + h * 0.5
+        // Look for the upper arm of > and the left arm of V, allowing
+        // for partial pixel coverage along the diagonals.
+        let top = px(bytes, W, H, cx - 1.0, cy - 5.0)
+        let left = px(bytes, W, H, cx - 5.0, cy - 1.0)
+        assert((top.0 > 32) == (i == 0))
+        assert((left.0 > 32) == (i == 1))
+    }
 }

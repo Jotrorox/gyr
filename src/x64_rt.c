@@ -662,11 +662,13 @@ void x64_emit_tls_base(struct x64_ctx *C, uint8_t rd)
 		x64_win_tls_base(C, rd);
 		return;
 	}
-	/* mov rd, fs:[X64_TB_SELF] */
+	/* A static executable owns FS. In a dynamic executable the loader
+	 * owns FS and allocates our PT_TLS word immediately below it. */
 	uint8_t b[16];
 	size_t n = 0;
 	b[n++] = 0x64;
-	n += x64_mov_rm(b + n, X64_SZ64, rd, x64_mem_disp(X64_NO_REG, X64_TB_SELF));
+	int32_t off = C->pthreads ? X64_TLS_BLOCK : (int32_t)X64_TB_SELF;
+	n += x64_mov_rm(b + n, X64_SZ64, rd, x64_mem_disp(X64_NO_REG, off));
 	x64_em_raw(C, b, n);
 }
 

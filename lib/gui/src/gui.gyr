@@ -1515,6 +1515,17 @@ pub fn with_border(ui: &mut Ui, c: Color, w: f32) {
     }
 }
 
+// Draw the last button as a disclosure chevron, keeping its label for
+// accessibility. The caller owns the expanded state.
+pub fn with_disclosure(ui: &mut Ui, expanded: bool) {
+    if ui.tree.last_node == layout.NONE { return }
+    let b = &mut ui.tree.nodes[ui.tree.last_node as usize]
+    if b.kind != Kind.Button { return }
+    b.flags |= layout.BRANCH
+    b.step = if expanded { 1.0 } else { 0.0 }
+    b.want_w = b.want_h
+}
+
 pub fn with_radius(ui: &mut Ui, r: f32) {
     if ui.tree.last_node != layout.NONE {
         ui.tree.nodes[ui.tree.last_node as usize].radius = r

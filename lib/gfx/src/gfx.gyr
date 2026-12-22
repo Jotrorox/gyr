@@ -593,8 +593,7 @@ pub fn close(r: Renderer) {
 pub fn size(r: &Renderer) -> (f32, f32) { (r.width, r.height) }
 
 // The target's size in pixels from here on: what a target texture of
-// another size, or a window that has just been resized (a Resize event's
-// size, which the swapchain takes only at its next present), is drawn
+// another size, or a window resized after begin, is drawn
 // into. A batch drawn at the old size is drawn first, so the quads
 // already queued keep the size they were meant for.
 pub fn target_size(r: &mut Renderer, width: f32, height: f32) {
@@ -612,7 +611,7 @@ pub fn device(r: &mut Renderer) -> &mut gpu.Gpu { r.dev }
 // A new frame: no quads yet, the other buffer, no clip, and the camera
 // back to pixels. Count texture changes relative to the preceding frame.
 pub fn begin(r: &mut Renderer) {
-    let s = gpu.size(r.dev)
+    let s = gpu.frame_size(r.dev)
     r.width = s.width as f32
     r.height = s.height as f32
     r.which = 1 - r.which

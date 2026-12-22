@@ -347,22 +347,19 @@ static int plain_int(const struct type *t)
 
 /* ---- Pass 1: Simple LICM ------------------------------------------------- */
 
-/* Is r read only as the address of loads and stores (where an address a
- * constant away folds into the access)? An element at a register index of
- * it reads it as a base it cannot fold. */
-static int only_accessed(const struct ir_func *f, uint32_t r)
+/* Adds (add = 1) or takes back (add = 0) in nread what in reads other
+ * than as the address of a load or a store. With all of a function's
+ * instructions counted, a register with nread 0 is read only as such an
+ * address (where an address a constant away folds into the access); an
+ * element at a register index of it reads it as a base it cannot fold. */
+static void count_reads(uint32_t *nread, uint32_t nr, const struct ir_insn *in, int add)
 {
-	for (uint32_t b = 0; b < f->nblocks; b++)
-		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
-			const struct ir_insn *in = &f->blocks[b].ins[i];
-			for (uint32_t k = 0; k < in->n; k++)
-				if (in->a[k].kind == IRO_REG && in->a[k].reg == r &&
-				    !(k == 0 && (in->op == IR_LOAD || in->op == IR_STORE)))
-					return 0;
-			if (in->sret == r)
-				return 0;
-		}
-	return 1;
+	for (uint32_t k = 0; k < in->n; k++)
+		if (in->a[k].kind == IRO_REG && in->a[k].reg < nr &&
+		    !(k == 0 && (in->op == IR_LOAD || in->op == IR_STORE)))
+			nread[in->a[k].reg] += add ? 1u : UINT32_MAX;
+	if (in->sret != IR_NONE && in->sret < nr)
+		nread[in->sret] += add ? 1u : UINT32_MAX;
 }
 
 /* An address a constant away from another (a field, an element at an
@@ -544,13 +541,28 @@ static struct ir_insn insn_own(struct ir_program *ir, const struct ir_insn *in)
 	return c;
 }
 
+static int writes_memory(const struct ir_insn *in);
+
+/* The instructions of the loop body that write memory or a length, all
+ * that licm_len() and licm_load() ask about, into out (room for each of
+ * f's instructions); returns how many. */
+static uint32_t loop_writers(const struct ir_func *f, const uint64_t *body, const struct ir_insn **out)
+{
+	uint32_t n = 0;
+	for (uint32_t b = 0; b < f->nblocks; b++)
+		for (uint32_t i = 0; bs_get(body, b) && i < f->blocks[b].n; i++)
+			if (writes_memory(&f->blocks[b].ins[i]) || opt_len_writer(&f->blocks[b].ins[i]))
+				out[n++] = &f->blocks[b].ins[i];
+	return n;
+}
+
 /* `len p` of a slice, or of a capacity array whose length nothing in the
  * loop may change (docs/passes.md §5.1): the same value on every
  * iteration, and p, a reference, is valid wherever it is defined, so
  * reading it before the loop is safe even when the loop runs no
  * iteration. */
-static int licm_len(const struct ir_func *f, const struct opt_roots *R, const uint64_t *body,
-		    const struct ir_insn *in)
+static int licm_len(const struct ir_func *f, const struct opt_roots *R,
+		    const struct ir_insn *const *writers, uint32_t nwriters, const struct ir_insn *in)
 {
 	if (in->op != IR_LEN || in->n != 1 || in->a[0].kind != IRO_REG || in->a[0].reg >= f->nregs)
 		return 0;
@@ -562,13 +574,9 @@ static int licm_len(const struct ir_func *f, const struct opt_roots *R, const ui
 		return 1;
 	if (t->a->sub != ARR_CAP || !opt_roots_stable(R, p))
 		return 0;
-	for (uint32_t b = 0; b < f->nblocks; b++) {
-		if (!bs_get(body, b))
-			continue;
-		for (uint32_t i = 0; i < f->blocks[b].n; i++)
-			if (opt_len_kill(R, &f->blocks[b].ins[i], p))
-				return 0;
-	}
+	for (uint32_t i = 0; i < nwriters; i++)
+		if (opt_len_kill(R, writers[i], p))
+			return 0;
 	return 1;
 }
 
@@ -650,7 +658,8 @@ static int addr_always_valid(const struct ir_func *f, const uint32_t *ndef,
  * or copy into an array of another root, docs/passes.md §5.1): the same
  * value on every iteration, safe to read before it. */
 static int licm_load(const struct ir_func *f, const struct opt_roots *R, const uint32_t *ndef,
-		     const struct ir_insn *const *def, const uint64_t *body, const struct ir_insn *in)
+		     const struct ir_insn *const *def, const struct ir_insn *const *writers,
+		     uint32_t nwriters, const struct ir_insn *in)
 {
 	if (in->op != IR_LOAD || (in->space != IRS_RAM && in->space != IRS_FLASH) || in->n != 1 ||
 	    in->a[0].kind != IRO_REG || !addr_always_valid(f, ndef, def, in->a[0].reg) ||
@@ -658,22 +667,61 @@ static int licm_load(const struct ir_func *f, const struct opt_roots *R, const u
 		return 0;
 	if (in->space == IRS_FLASH)
 		return 1;
-	for (uint32_t b = 0; b < f->nblocks; b++) {
-		if (!bs_get(body, b))
+	for (uint32_t i = 0; i < nwriters; i++) {
+		const struct ir_insn *w = writers[i];
+		if (!writes_memory(w))
 			continue;
-		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
-			const struct ir_insn *w = &f->blocks[b].ins[i];
-			if (!writes_memory(w))
-				continue;
-			if ((w->op == IR_STORE || w->op == IR_MEMCPY || w->op == IR_FILL || w->op == IR_SET_LEN ||
-			     w->op == IR_SET_TAG) &&
-			    w->n && w->a[0].kind == IRO_REG && w->space != IRS_IO &&
-			    !opt_roots_may_alias(R, w->a[0].reg, in->a[0].reg))
-				continue;
-			return 0;
-		}
+		if ((w->op == IR_STORE || w->op == IR_MEMCPY || w->op == IR_FILL || w->op == IR_SET_LEN ||
+		     w->op == IR_SET_TAG) &&
+		    w->n && w->a[0].kind == IRO_REG && w->space != IRS_IO &&
+		    !opt_roots_may_alias(R, w->a[0].reg, in->a[0].reg))
+			continue;
+		return 0;
 	}
 	return 1;
+}
+
+/* An instruction that passed LICM's fixed checks. Each register
+ * operand still defined inside the loop contributes one to wait. */
+struct licm_cand {
+	uint32_t b, i;         /* where it was when the loop's walk began */
+	uint32_t wait;
+	uint32_t hoisted;
+};
+
+/* A candidate waiting for a register, and the next one that does. */
+struct licm_user {
+	uint32_t cand, next;
+};
+
+/* A min-heap of candidate numbers: the candidates are numbered in the
+ * order of the loop's instructions. */
+static void heap_push(uint32_t *h, uint32_t *n, uint32_t v)
+{
+	uint32_t i = (*n)++;
+	while (i && h[(i - 1) / 2] > v) {
+		h[i] = h[(i - 1) / 2];
+		i = (i - 1) / 2;
+	}
+	h[i] = v;
+}
+
+static uint32_t heap_pop(uint32_t *h, uint32_t *n)
+{
+	uint32_t top = h[0], v = h[--*n], i = 0;
+	for (;;) {
+		uint32_t c = 2 * i + 1;
+		if (c >= *n)
+			break;
+		if (c + 1 < *n && h[c + 1] < h[c])
+			c++;
+		if (h[c] >= v)
+			break;
+		h[i] = h[c];
+		i = c;
+	}
+	h[i] = v;
+	return top;
 }
 
 static void pass_licm(struct ir_program *ir, struct ir_func *f)
@@ -699,14 +747,30 @@ static void pass_licm(struct ir_program *ir, struct ir_func *f)
 	opt_roots_build(&tmp, ir, f, &R);
 	uint32_t *ndef_f = arena_alloc(&tmp, nr * sizeof *ndef_f);
 	const struct ir_insn **def_f = arena_alloc(&tmp, nr * sizeof *def_f);
+	uint32_t *nread = arena_alloc(&tmp, nr * sizeof *nread);  /* count_reads(): moving code changes none */
+	uint32_t nins = 0, nops = 0;
 	for (uint32_t b = 0; b < f->nblocks; b++)
 		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
-			uint32_t d = f->blocks[b].ins[i].dst;
+			const struct ir_insn *in = &f->blocks[b].ins[i];
+			uint32_t d = in->dst;
 			if (d != IR_NONE && d < nr) {
 				ndef_f[d]++;
-				def_f[d] = &f->blocks[b].ins[i];
+				def_f[d] = in;
 			}
+			count_reads(nread, nr, in, 1);
+			nins++;
+			nops += in->n;
 		}
+	/* one loop's: its blocks, its instructions that write memory, those
+	 * that may move, which of them wait for a register, which are ready */
+	uint32_t *lblk = arena_alloc(&tmp, f->nblocks * sizeof *lblk);
+	const struct ir_insn **writers = arena_alloc(&tmp, (nins + 1) * sizeof *writers);
+	struct licm_cand *cand = arena_alloc(&tmp, (nins + 1) * sizeof *cand);
+	struct licm_user *users = arena_alloc(&tmp, (nops + 1) * sizeof *users);
+	uint32_t *first_user = arena_alloc(&tmp, nr * sizeof *first_user);  /* 1 + index in users, or 0 */
+	uint32_t *ready = arena_alloc(&tmp, (nins + 1) * sizeof *ready);
+	uint32_t *read_at = arena_alloc(&tmp, nr * sizeof *read_at);  /* the walk of a block that read it last */
+	uint32_t walk = 0;
 
 	for (uint32_t li = 0; li < c.nloops; li++) {
 		uint32_t h = c.loop_hdrs[li];
@@ -735,11 +799,14 @@ static void pass_licm(struct ir_program *ir, struct ir_func *f)
 			continue;
 
 		/* Count definitions of each register inside the loop. */
+		uint32_t nlblk = 0, nwriters = loop_writers(f, body, writers);
+		for (uint32_t b = 0; b < f->nblocks; b++)
+			if (bs_get(body, b))
+				lblk[nlblk++] = b;
 		memset(defs_in_loop, 0, nr * sizeof *defs_in_loop);
-		for (uint32_t b = 0; b < f->nblocks; b++) {
-			if (!bs_get(body, b))
-				continue;
-			const struct ir_block *bb = &f->blocks[b];
+		memset(first_user, 0, nr * sizeof *first_user);
+		for (uint32_t x = 0; x < nlblk; x++) {
+			const struct ir_block *bb = &f->blocks[lblk[x]];
 			for (uint32_t i = 0; i < bb->n; i++) {
 				uint32_t d = bb->ins[i].dst;
 				if (d != IR_NONE && d < nr)
@@ -747,82 +814,106 @@ static void pass_licm(struct ir_program *ir, struct ir_func *f)
 			}
 		}
 
-		/* Iterate to hoist chains of invariant instructions out of the
-		 * loop's blocks. From the header `h`: since `h` dominates every
+		/* Hoist chains of invariant instructions out of the loop's
+		 * blocks. From the header `h`: since `h` dominates every
 		 * block and exit in the loop, hoisting from `h` into `pre` is
 		 * guaranteed safe whenever dst is not live-in at `h`, defined
 		 * once in L, and not read in `h` before its def. From any other
 		 * block of L the same holds for an instruction that cannot trap
 		 * (insn_is_pure): run in `pre` it computes what it computes in
 		 * the loop, and when dst is not live-in at `h` no read of dst in
-		 * or after the loop can see a value from before the loop. */
+		 * or after the loop can see a value from before the loop.
+		 *
+		 * The heap preserves the old scan order, including when a move
+		 * makes an earlier instruction ready. Hoisting never writes
+		 * memory, so only users of the destination can become ready.
+		 * Leave instructions in place until the heap drains to keep
+		 * definition and writer pointers valid throughout the walk. */
 		uint64_t *pre_defs = def_out + (size_t)pre * rw;
 		const uint64_t *hdr_live = live_in + (size_t)h * rw;
-
-		for (int changed = 1; changed;) {
-			changed = 0;
-			for (uint32_t hb = 0; hb < f->nblocks && !changed; hb++) {
-			if (!bs_get(body, hb))
-				continue;
-			struct ir_block *hbb = &f->blocks[hb];
+		uint32_t ncand = 0, nusers = 0, nready = 0, moved = 0;
+		for (uint32_t x = 0; x < nlblk; x++) {
+			uint32_t hb = lblk[x];
+			const struct ir_block *hbb = &f->blocks[hb];
+			walk++;
 			for (uint32_t i = 0; i + 1 < hbb->n; i++) {
-				struct ir_insn *in = &hbb->ins[i];
-				if (!(insn_is_pure(in) || licm_len(f, &R, body, in) ||
-				      licm_load(f, &R, ndef_f, def_f, body, in)) || in->dst == IR_NONE ||
-				    in->dst >= nr ||
-				    (folds_into_access(in) && only_accessed(f, in->dst)))
-					continue;
+				const struct ir_insn *in = &hbb->ins[i];
 				uint32_t d = in->dst;
-				if (defs_in_loop[d] != 1)
-					continue;
-				if (bs_get(hdr_live, d))
-					continue;
-				/* Verify d is not used earlier in hbb. */
-				int used_before = 0;
-				for (uint32_t prev = 0; prev < i && !used_before; prev++) {
-					const struct ir_insn *pi = &hbb->ins[prev];
-					for (uint32_t k = 0; k < pi->n; k++) {
-						if (pi->a[k].kind == IRO_REG && pi->a[k].reg == d)
-							used_before = 1;
-					}
-					if (pi->sret == d)
-						used_before = 1;
-				}
-				if (used_before)
-					continue;
-				/* Verify all register operands are loop-invariant and
-				 * definitely defined at the end of `pre`. */
-				int inv = 1;
-				for (uint32_t k = 0; k < in->n && inv; k++) {
+				int may = d != IR_NONE && d < nr && defs_in_loop[d] == 1 && !bs_get(hdr_live, d) &&
+					  read_at[d] != walk &&   /* not used earlier in hbb */
+					  (insn_is_pure(in) || in->op == IR_LEN || in->op == IR_LOAD) &&
+					  !(folds_into_access(in) && !nread[d]);
+				/* All register operands must be loop-invariant and
+				 * definitely defined at the end of `pre`, now or once
+				 * the loop's one write of them has moved there. */
+				uint32_t wait = 0;
+				for (uint32_t k = 0; k < in->n && may; k++) {
 					if (in->a[k].kind != IRO_REG)
 						continue;
 					uint32_t r = in->a[k].reg;
-					if (r >= nr || defs_in_loop[r] != 0 || !bs_get(pre_defs, r))
-						inv = 0;
+					if (r >= nr || defs_in_loop[r] > 1 || (!defs_in_loop[r] && !bs_get(pre_defs, r)))
+						may = 0;
+					else
+						wait += defs_in_loop[r];
 				}
-				if (!inv)
-					continue;
-
-				/* Hoist `in` into `pre` before its BR terminator. */
-				struct ir_insn hoisted = *in;
-				block_insert_before_term(ir, pre_bb, &hoisted);
-				/* Remove from `hbb`. */
-				memmove(&hbb->ins[i], &hbb->ins[i + 1], (hbb->n - 1 - i) * sizeof *hbb->ins);
-				hbb->n--;
-				defs_in_loop[d] = 0;
-				bs_set(pre_defs, d);
-				changed = 1;
-				/* the instructions moved: where each register is written */
-				for (uint32_t b2 = 0; b2 < f->nblocks; b2++)
-					for (uint32_t i2 = 0; i2 < f->blocks[b2].n; i2++) {
-						uint32_t d2 = f->blocks[b2].ins[i2].dst;
-						if (d2 != IR_NONE && d2 < nr)
-							def_f[d2] = &f->blocks[b2].ins[i2];
-					}
-				break;
-			}
+				if (may) {
+					cand[ncand] = (struct licm_cand){hb, i, wait, 0};
+					for (uint32_t k = 0; k < in->n && wait; k++)
+						if (in->a[k].kind == IRO_REG && defs_in_loop[in->a[k].reg]) {
+							users[nusers] = (struct licm_user){ncand, first_user[in->a[k].reg]};
+							first_user[in->a[k].reg] = ++nusers;
+						}
+					if (!wait)
+						ready[nready++] = ncand;   /* ascending: a heap */
+					ncand++;
+				}
+				for (uint32_t k = 0; k < in->n; k++)
+					if (in->a[k].kind == IRO_REG && in->a[k].reg < nr)
+						read_at[in->a[k].reg] = walk;
+				if (in->sret != IR_NONE && in->sret < nr)
+					read_at[in->sret] = walk;
 			}
 		}
+		while (nready) {
+			struct licm_cand *cd = &cand[heap_pop(ready, &nready)];
+			const struct ir_insn *in = &f->blocks[cd->b].ins[cd->i];
+			if (!insn_is_pure(in) && !licm_len(f, &R, writers, nwriters, in) &&
+			    !licm_load(f, &R, ndef_f, def_f, writers, nwriters, in))
+				continue;
+			/* Hoist `in` into `pre` before its BR terminator. */
+			block_insert_before_term(ir, pre_bb, in);
+			cd->hoisted = 1;
+			moved++;
+			bs_set(pre_defs, in->dst);
+			for (uint32_t u = first_user[in->dst]; u; u = users[u - 1].next)
+				if (--cand[users[u - 1].cand].wait == 0)
+					heap_push(ready, &nready, users[u - 1].cand);
+		}
+		if (!moved)
+			continue;
+
+		/* Remove what moved from the loop's blocks, and note where each
+		 * register is written now. */
+		uint32_t next = 0;
+		for (uint32_t x = 0; x < nlblk; x++) {
+			struct ir_block *bb = &f->blocks[lblk[x]];
+			uint32_t n = 0;
+			for (uint32_t i = 0; i < bb->n; i++) {
+				if (next < ncand && cand[next].b == lblk[x] && cand[next].i == i) {
+					if (cand[next++].hoisted)
+						continue;
+				}
+				if (n != i)
+					bb->ins[n] = bb->ins[i];
+				if (bb->ins[n].dst != IR_NONE && bb->ins[n].dst < nr)
+					def_f[bb->ins[n].dst] = &bb->ins[n];
+				n++;
+			}
+			bb->n = n;
+		}
+		for (uint32_t i = 0; i < pre_bb->n; i++)
+			if (pre_bb->ins[i].dst != IR_NONE && pre_bb->ins[i].dst < nr)
+				def_f[pre_bb->ins[i].dst] = &pre_bb->ins[i];
 	}
 
 	arena_free(&tmp);
@@ -2956,12 +3047,15 @@ static uint32_t pass_slicebase(struct ir_program *ir, struct ir_func *f)
 	struct opt_roots R;
 	opt_roots_build(&tmp, ir, f, &R);
 	uint32_t *ndef = arena_alloc(&tmp, nr * sizeof *ndef);
+	uint32_t nins = 0;
 	for (uint32_t b = 0; b < nb; b++)
 		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
 			uint32_t d = f->blocks[b].ins[i].dst;
 			if (d != IR_NONE && d < nr)
 				ndef[d]++;
+			nins++;
 		}
+	const struct ir_insn **writers = arena_alloc(&tmp, (nins + 1) * sizeof *writers);
 	/* loops by size, the largest (outermost) first */
 	uint32_t *order = arena_alloc(&tmp, c.nloops * sizeof *order);
 	uint32_t *size = arena_alloc(&tmp, c.nloops * sizeof *size);
@@ -3012,6 +3106,7 @@ static uint32_t pass_slicebase(struct ir_program *ir, struct ir_func *f)
 		int var1 = hc->a[1].kind == IRO_REG && hc->a[1].reg < nr && dil[hc->a[1].reg];
 		if (var0 == var1)
 			continue;
+		uint32_t nwriters = loop_writers(f, body, writers);
 		/* each array an element of which the loop takes at a register index */
 		for (uint32_t b = 0; b < nb; b++) {
 			if (!bs_get(body, b))
@@ -3027,8 +3122,9 @@ static uint32_t pass_slicebase(struct ir_program *ir, struct ir_func *f)
 				    pt->a->sub != ARR_CAP || dil[p] || !opt_roots_stable(&R, p) ||
 				    !((p < f->nparams && !ndef[p]) || (p >= f->nparams && ndef[p] == 1)))
 					continue;
-				if (!licm_len(f, &R, body, &(struct ir_insn){.op = IR_LEN, .n = 1,
-									   .a = (struct ir_opnd[]){{IRO_REG, p, 0}}}))
+				if (!licm_len(f, &R, writers, nwriters,
+					      &(struct ir_insn){.op = IR_LEN, .n = 1,
+								.a = (struct ir_opnd[]){{IRO_REG, p, 0}}}))
 					continue;
 				if (f->nregs + 2 >= IR_MAX_REGS)
 					continue;
@@ -3980,11 +4076,7 @@ static uint32_t pass_version(struct ir_program *ir, struct ir_func *f)
 		arena_free(&tmp);
 		return 0;
 	}
-	struct opt_ranges *rg = opt_ranges_build(ir, f, &tmp);
-	if (!rg) {
-		arena_free(&tmp);
-		return 0;
-	}
+	struct opt_ranges *rg = NULL;   /* made for the first loop of the right shape: f is unchanged until then */
 	uint32_t *ndef = arena_alloc(&tmp, nr * sizeof *ndef);
 	uint32_t *defb = arena_alloc(&tmp, nr * sizeof *defb);
 	uint32_t *defi = arena_alloc(&tmp, nr * sizeof *defi);
@@ -4100,6 +4192,8 @@ static uint32_t pass_version(struct ir_program *ir, struct ir_func *f)
 		      (inc->a[1].kind == IRO_REG && inc->a[1].reg == iv && inc->a[0].kind == IRO_IMM &&
 		       inc->a[0].imm == 1)))
 			continue;
+		if (!rg && !(rg = opt_ranges_build(ir, f, &tmp)))
+			break;   /* over OPT_RANGE_MAX_CELLS */
 		struct vloop V = {&c, body, dil, ndef, defb, defi, rg, pre, iv, nr};
 		int64_t blo, bhi;
 		if (!v_bounded(&V, &bo, &blo, &bhi))
@@ -5540,6 +5634,7 @@ static void pass_cse(struct ir_func *f)
 	uint32_t *ndef = arena_alloc(&tmp, nr * sizeof *ndef);
 	uint32_t *nuse = arena_alloc(&tmp, nr * sizeof *nuse);
 	uint32_t *buse = arena_alloc(&tmp, nr * sizeof *buse);
+	uint32_t *nread = arena_alloc(&tmp, nr * sizeof *nread);  /* count_reads(), kept as the code changes */
 	uint32_t *rep = arena_alloc(&tmp, nr * sizeof *rep), nrep = 0;
 	memset(ndef, 0, nr * sizeof *ndef);
 	memset(nuse, 0, nr * sizeof *nuse);
@@ -5548,6 +5643,7 @@ static void pass_cse(struct ir_func *f)
 	for (uint32_t b = 0; b < f->nblocks; b++)
 		for (uint32_t i = 0; i < f->blocks[b].n; i++) {
 			const struct ir_insn *in = &f->blocks[b].ins[i];
+			count_reads(nread, nr, in, 1);
 			for (uint32_t k = 0; k < in->n; k++)
 				if (in->a[k].kind == IRO_REG && in->a[k].reg < nr)
 					nuse[in->a[k].reg]++;
@@ -5580,7 +5676,7 @@ static void pass_cse(struct ir_func *f)
 			int caplen = in->op == IR_LEN && !len_of_slice(f, in) && in->n == 1 &&
 				     in->a[0].kind == IRO_REG && in->a[0].reg < nr;
 			if (!(insn_is_cse(in) || len_of_slice(f, in) || caplen ||
-			      (folds_into_access(in) && in->op != IR_COPY && !only_accessed(f, d)) ||
+			      (folds_into_access(in) && in->op != IR_COPY && nread[d]) ||
 			      (wide && cse_wide(in))))
 				continue;
 			uint32_t j = i;
@@ -5588,7 +5684,7 @@ static void pass_cse(struct ir_func *f)
 				const struct ir_insn *e = &bb->ins[j];
 				if (e->dst != IR_NONE && e->dst < nr && e->dst >= f->nparams &&
 				    ndef[e->dst] == 1 && same_value(f, e, in) &&
-				    (insn_is_cse(e) || len_of_slice(f, e) || caplen || !only_accessed(f, e->dst) || wide))
+				    (insn_is_cse(e) || len_of_slice(f, e) || caplen || nread[e->dst] || wide))
 					break;
 				/* an operand written here: what is before computed another value */
 				int w = caplen && opt_len_writer(e);
@@ -5620,16 +5716,19 @@ static void pass_cse(struct ir_func *f)
 			}
 			for (uint32_t q = i + 1; q < bb->n; q++) {
 				struct ir_insn *u = &bb->ins[q];
+				count_reads(nread, nr, u, 0);
 				for (uint32_t k = 0; k < u->n; k++)
 					if (u->a[k].kind == IRO_REG && u->a[k].reg == d)
 						u->a[k].reg = keep;
 				if (u->sret == d)
 					u->sret = keep;
+				count_reads(nread, nr, u, 1);
 			}
 			nuse[keep] += nuse[d];
 			buse[keep] += buse[d];
 			nuse[d] = buse[d] = 0;
 			ndef[d] = 0;
+			count_reads(nread, nr, in, 0);
 			memmove(&bb->ins[i], &bb->ins[i + 1], (bb->n - 1 - i) * sizeof *bb->ins);
 			bb->n--;
 			i--;
@@ -5666,6 +5765,7 @@ static void pass_cse(struct ir_func *f)
 			}
 			if (j == UINT32_MAX)
 				continue;
+			count_reads(nread, nr, in, 0);
 			memmove(&bb->ins[i], &bb->ins[i + 1], (bb->n - 1 - i) * sizeof *bb->ins);
 			bb->n--;
 			i--;
@@ -7172,6 +7272,11 @@ static uint32_t pass_eqknown(struct ir_program *ir, struct ir_func *f)
 			for (uint32_t o = 0; subst && o < in->n; o++)
 				if (in->a[o].kind == IRO_REG &&
 				    (eqk_get(R, V, nk, in->a[o].reg, &v) || eqk_get(GR, GV, ng, in->a[o].reg, &v))) {
+					/* An immediate loses the source type. Keep the register
+					 * unless the cast can become a copy below (in particular,
+					 * integer to float still needs a numeric conversion). */
+					if (in->op == IR_CAST && (in->dst >= nr || !eqk_fits(f->regs[in->dst].ty, v)))
+						continue;
 					in->a[o] = (struct ir_opnd){IRO_IMM, 0, v};
 					made++;
 				}
@@ -7313,9 +7418,17 @@ static uint32_t pass_niche_params(struct ir_program *ir)
 	uint32_t made = 0;
 	for (uint32_t fi = 0; fi < ir->nfuncs && fi < NPARAM_MAX; fi++) {
 		struct ir_func *f = ir->funcs[fi];
-		if (!f || !f->byval || !nparam_direct(ir, f))
+		if (!f || !f->byval)
 			continue;
 		uint32_t base = f->sret ? 1u : 0u;
+		/* a parameter of such a type at all, before nparam_direct reads
+		 * the whole program */
+		int any = 0;
+		for (uint32_t p = base; p < f->nparams && p < f->nregs && !any; p++)
+			any = f->byval[p] && f->regs[p].ty && f->regs[p].ty->kind == TY_REF && f->regs[p].ty->a &&
+			      niche_slot_ty(f->regs[p].ty->a);
+		if (!any || !nparam_direct(ir, f))
+			continue;
 		for (uint32_t p = base; p < f->nparams; p++) {
 			if (!f->byval[p] || p >= f->nregs)
 				continue;

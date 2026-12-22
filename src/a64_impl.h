@@ -32,6 +32,7 @@
 #define A64_LINUX_SYS_WRITE        64u
 #define A64_LINUX_SYS_EXIT         93u
 #define A64_LINUX_SYS_EXIT_GROUP   94u
+#define A64_LINUX_SYS_FUTEX        98u
 #define A64_LINUX_SYS_SIGALTSTACK  132u
 #define A64_LINUX_SYS_RT_SIGACTION 134u
 #define A64_LINUX_SYS_RT_SIGPROCMASK 135u
@@ -398,6 +399,7 @@ struct a64_ctx {
 	 * statics; its descriptor (rodata, patched by a64_finish_stack); the
 	 * pthread key on macOS. */
 	uint32_t nthreads;
+	int linux_pthreads;   /* dynamic ELF: libc owns the thread pointer */
 	uint32_t *tls_off_of_id;
 	uint8_t *tls_prog_of_id;
 	uint32_t tls_size[1 + A64_MAX_THREADS];
@@ -614,7 +616,7 @@ uint64_t a64_stack_bound(struct a64_ctx *C);
  * ("FILE:LINE:COL") and of roots (0: none), then both texts. */
 uint32_t a64_root_desc(struct a64_ctx *C, span sp, const char *roots);
 /* rd = this thread's block (docs/threads.md §4), 0 on main's thread: Linux's
- * tpidr_el0; macOS's TSD slot of the key, read through tmp. */
+ * tpidr_el0 (static) or ELF TLS word (dynamic); macOS's TSD slot via tmp. */
 void a64_emit_tls_base(struct a64_ctx *C, struct a64_fn *fn, int rd, int tmp);
 /* The descriptors of the thread programs (rodata), made before the code. */
 void a64_thread_descs(struct a64_ctx *C);

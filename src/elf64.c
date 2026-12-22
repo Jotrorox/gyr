@@ -195,6 +195,8 @@ static int validate_image(const struct elf64_image *img, enum elf64_mode mode, i
 		return -1;
 	if (img->machine != EM_AARCH64 && img->machine != EM_X86_64)
 		return -1;
+	if (img->tbss_size && mode != MODE_DYNAMIC)
+		return -1;
 	if (need_bytes) {
 		if (img->text_size > 0 && !img->text)
 			return -1;
@@ -302,7 +304,7 @@ static int plan_build(const struct elf64_image *img, enum elf64_mode mode, int n
 	/* MODE_DYNAMIC or MODE_SHARED */
 	p->e_type = (mode == MODE_SHARED) ? ELF64_ET_DYN : ELF64_ET_EXEC;
 	p->L.has_rw = 1;
-	p->L.phnum = (mode == MODE_DYNAMIC) ? 5 : 4;
+	p->L.phnum = (mode == MODE_DYNAMIC) ? 5 + (img->tbss_size != 0) : 4;
 	p->has_soname = (mode == MODE_SHARED && img->soname && img->soname[0] != '\0');
 
 	uint64_t off = EHDR_SIZE + (uint64_t)p->L.phnum * PHDR_SIZE;
@@ -404,7 +406,7 @@ static int plan_build(const struct elf64_image *img, enum elf64_mode mode, int n
 	p->L.rw_filesz = off - p->L.rw_off;
 
 	/* .bss */
-	if (img->bss_size > 0)
+	if (img->bss_size > 0 || img->tbss_size)
 		p->bss_off = align_up(off, 16);
 	else
 		p->bss_off = off;
@@ -629,6 +631,11 @@ static int emit_elf64(arena *a, const struct elf64_image *img, enum elf64_mode m
 		emit_phdr(&buf, ELF64_PT_DYNAMIC, ELF64_PF_R | ELF64_PF_W, p.dynamic_off,
 			  p.L.dynamic_vaddr, p.dynamic_size, p.dynamic_size, 8);
 	}
+	/* .tbss has no file contents. Its template can share the aligned
+	 * start of .bss, since the loader allocates it per thread. */
+	if (img->tbss_size)
+		emit_phdr(&buf, ELF64_PT_TLS, ELF64_PF_R, p.bss_off, p.L.bss_vaddr,
+			  0, img->tbss_size, 8);
 	emit_phdr(&buf, ELF64_PT_GNU_STACK, ELF64_PF_R | ELF64_PF_W, 0, 0, 0, 0, 16);
 	assert(buf.n == EHDR_SIZE + (size_t)p.L.phnum * PHDR_SIZE);
 

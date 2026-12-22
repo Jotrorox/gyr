@@ -548,6 +548,20 @@ static void test_dynamic_exec(uint16_t machine, const char *dump_name)
 		      1 + i);
 
 	maybe_dump(dump_name, &out);
+
+	/* Dynamic Gyr threads use one zero-initialized local-exec TLS word. */
+	img.tbss_size = 8;
+	CHECK(elf64_static_layout(&img, &lay) == -1);
+	CHECK(elf64_dynamic_layout(&img, &lay) == 0);
+	CHECK(lay.phnum == 6);
+	img.entry = lay.text_vaddr;
+	CHECK(elf64_write_dynamic(&a, &img, &out) == 0);
+	CHECK(rd16(out.bytes + 56) == 6);
+	const uint8_t *tls = out.bytes + 64 + 4 * 56;
+	CHECK(rd32(tls) == ELF64_PT_TLS && rd32(tls + 4) == ELF64_PF_R);
+	CHECK(rd64(tls + 16) == lay.bss_vaddr && !(lay.bss_vaddr & 7));
+	CHECK(rd64(tls + 32) == 0 && rd64(tls + 40) == 8 && rd64(tls + 48) == 8);
+	CHECK(rd32(tls + 56) == ELF64_PT_GNU_STACK);
 	arena_free(&a);
 }
 

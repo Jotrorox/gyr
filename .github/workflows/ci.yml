@@ -270,6 +270,8 @@ jobs:
             sudo apt-get install -y "linux-modules-extra-$(uname -r)"
           fi
       - run: meson setup build && meson compile -C build
+      # Exercise both clone3 and dynamically linked pthread workers on native ARM64.
+      - run: GYR_BUILT=1 OUT=build ./test/run.sh threads
       - run: GYR_HAL_REQUIRED=1 GYR_HAL_VM="sudo -n" sh test/hal_linux/run.sh build/gyr .
 
   # The speed half of Phase 4 task 69 (bench/goose/results.md, bench/simd/

@@ -1,0 +1,44 @@
+// gyr: check --host linux-x86_64
+// The loader and pthreads own the thread pointer. Each live worker
+// needs its own libc errno and its own copy of the initialized Gyr static.
+use thread
+
+extern "C" {
+    fn __errno_location() -> usize
+    fn malloc(n: usize) -> usize
+    fn free(ptr: usize)
+}
+
+static var COUNT: u32 = 41
+
+#[thread] fn worker() {
+    COUNT += 1
+    let ptr = malloc(256)
+    assert(ptr != 0)
+    free(ptr)
+    thread.qput(__errno_location())
+    let stop = thread.qget<bool>()
+    assert(COUNT == 42)
+    assert(!stop)
+}
+
+fn main() {
+    let own = __errno_location()
+    for _ in 0..3 {
+        let a = thread.spawn(worker).unwrap()
+        let b = thread.spawn(worker).unwrap()
+        let first = thread.qget<usize>()
+        let second = thread.qget<usize>()
+        assert(first != own && second != own && first != second)
+        thread.qput(false)
+        thread.qput(false)
+        thread.join(a)
+        thread.join(b)
+        let t = thread.spawn_contained(worker).unwrap()
+        let _ = thread.qget<usize>()
+        thread.qput(true)
+        var why = thread.Why { trapped: false, reason: 0 }
+        assert(!thread.wait(t, &mut why) && why.trapped)
+        assert(__errno_location() == own)
+    }
+}

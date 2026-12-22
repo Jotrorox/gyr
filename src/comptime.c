@@ -5,6 +5,7 @@
 #include "accel.h"
 #include "program.h"
 #include "shader.h"
+#include "sha256.h"
 #include "types_impl.h"
 
 #include <inttypes.h>
@@ -3215,6 +3216,11 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 	FILE *out = o->out ? o->out : stdout;
 	if (ct_project_load(pr, p) != 0)
 		goto done;
+	struct sha256 reads;
+	if (p->cache) {
+		sha256_init(&reads);
+		pr->read_hash = &reads;
+	}
 	p->mono_budget = pr->mono_budget;
 	p->opt = pr->opt;
 	p->cfg = pr->cfg;
@@ -3300,6 +3306,8 @@ int comptime_run(struct program *p, const struct comptime_opts *o)
 			dump_value(out, where, x->ty ? strip_refs(x->ty) : NULL, x->val);
 		}
 	}
+	if (pr->read_hash)
+		sha256_final(pr->read_hash, p->reads_sha);
 	if (!o->no_lock && diag_error_count() == before)
 		ct_write_lock(pr);
 	for (int i = 0; i < CT_LEVELS; i++)

@@ -131,6 +131,11 @@ gyr flash test/hw/rp2350/blink --programmer cmsis-dap
 # Copy UF2 to a XIAO nRF52840's bootloader drive (press reset twice: XIAO-SENSE)
 gyr flash test/hw/nrf52840/blink
 
+# XIAO nRF52840 with a 128×64 SSD1306-compatible OLED at 0x3C.
+# Connect SDA to D4 and SCL to D5. Double-tap RESET to mount the drive.
+# A border around GYR checks all four edges, then the timer counts from 00:00:00.
+gyr flash std/drivers/ssd1306/examples/xiao.gyr
+
 # Leave D0 and D1 unconnected and double-tap reset. Both XIAO nRF52840
 # variants can mount as XIAO-SENSE. Pick the command for your hardware.
 # Both check pin interrupts and an I2C address NACK followed by STOP.

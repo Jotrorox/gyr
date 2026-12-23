@@ -1,0 +1,77 @@
+// Capture all eight 129-byte page writes (each under 256 bytes for
+// EasyDMA staging) and verify the assembled 1024-byte GDDRAM contents.
+use ssd1306
+use hal.traits.I2cError
+
+struct Panel {
+    writes: usize,
+    fail_at: usize,
+    pixels: [u8; 1024],
+}
+
+async fn write(p: &mut Panel, addr: u8, data: &[u8]) -> Result<(), I2cError> {
+    assert(addr == 0x3D)
+    p.writes += 1
+    if p.writes == p.fail_at { return Err(I2cError.Nack) }
+    if p.writes == 1 {
+        assert(data.len() == 26 && data[0] == 0 && data[1] == 0xAE)
+        assert(data[4] == 0xA8 && data[5] == 63)
+        assert(data[11] == 0x20 && data[12] == 0)
+    } else if p.writes == 2 || p.writes == 12 {
+        assert(data.len() == 7 && data[0] == 0)
+        assert(data[1] == 0x21 && data[2] == 0 && data[3] == 127)
+        assert(data[4] == 0x22 && data[5] == 0 && data[6] == 7)
+    } else if p.writes >= 3 && p.writes <= 10 {
+        assert(data.len() == 129 && data[0] == 0x40)
+        let page = p.writes - 3
+        for i in 0..128 { p.pixels[page * 128 + i] = data[1 + i] }
+    } else if p.writes == 11 {
+        assert(data.len() == 2 && data[0] == 0 && data[1] == 0xAF)
+    } else if p.writes >= 13 && p.writes <= 20 {
+        assert(data.len() == 129 && data[0] == 0x40)
+        let page = p.writes - 13
+        for i in 0..128 { p.pixels[page * 128 + i] = data[1 + i] }
+    } else {
+        assert(false)
+    }
+    Ok(())
+}
+
+async fn read(p: &mut Panel, addr: u8, buf: &mut [u8]) -> Result<(), I2cError> {
+    Err(I2cError.Nack)
+}
+
+async fn write_read(p: &mut Panel, addr: u8, data: &[u8], buf: &mut [u8]) -> Result<(), I2cError> {
+    Err(I2cError.Nack)
+}
+
+#[test]
+fn frame_on_wire() {
+    var p = Panel { writes: 0, fail_at: 0, pixels: [0; 1024] }
+    var f = ssd1306.frame()
+    f.pixel(0, 0, true)
+    f.pixel(0, 7, true)
+    f.pixel(0, 8, true)
+    f.pixel(127, 63, true)
+    f.pixel(0, 1, true)
+    f.pixel(0, 1, false)
+    f.pixel(128, 1, true)
+    f.pixel(0, 64, true)
+    assert(ssd1306.init(&mut p, 0x3D, &f).block().is_ok())
+    assert(p.writes == 11)
+    assert(p.pixels[0] == 0x81 && p.pixels[128] == 1 && p.pixels[1023] == 0x80)
+    f.clear()
+    assert(ssd1306.flush(&mut p, 0x3D, &f).block().is_ok())
+    assert(p.writes == 20)
+    for i in 0..1024 { assert(p.pixels[i] == 0) }
+}
+
+#[test]
+fn nack_stops_init() {
+    let f = ssd1306.frame()
+    for i in 1..12 {
+        var p = Panel { writes: 0, fail_at: i, pixels: [0; 1024] }
+        assert(ssd1306.init(&mut p, 0x3D, &f).block().is_err())
+        assert(p.writes == i)
+    }
+}

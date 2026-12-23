@@ -369,15 +369,17 @@ if [ -s "$q/select" ] || [ ! -s "$q/paths" ]; then
 	# (its GPIO and UART are test/nrf52840's golden cases)
 	run gyr_test:std_nrf52840 "$OUT/gyr" test "$root/std/bytes" "$root/std/collections" \
 		"$root/std/crc16" "$root/std/crypto" "$root/std/drivers/aht20" "$root/std/drivers/bmp280" \
+		"$root/std/drivers/ssd1306" \
 		"$root/std/encoding" "$root/std/exec/full" "$root/std/fmt" "$root/std/hal/timer" \
 		"$root/std/math" "$root/std/str" "$root/std/test" "$root/std/time" --target nrf52840
 	# the accelerated traits' tests on the ESP32-C3, whose SHA, AES and RNG
 	# engines they then run on (docs/accel.md §9)
 	run gyr_test:accel_esp32c3 "$OUT/gyr" test "$root/std/crypto" "$root/std/math/crc32" --target esp32c3
-	# The AHT20, BMP280 and ws2812 drivers' bytes in their examples against their [size] budgets
+	# The AHT20, BMP280, SSD1306 and ws2812 drivers' bytes in their examples against their [size] budgets
 	# (docs/drivers.md §4): exit 1 over budget.
 	run size_driver:aht20 "$OUT/gyr" size --driver aht20 --std "$root/std"
 	run size_driver:bmp280 "$OUT/gyr" size --driver bmp280 --std "$root/std"
+	run size_driver:ssd1306 "$OUT/gyr" size --driver ssd1306 --std "$root/std"
 	run size_driver:ws2812 "$OUT/gyr" size --driver ws2812 --std "$root/std"
 	# The ws2812 driver and the Phase 2 gate in the simulators (docs/drivers.md
 	# §9, docs/hw.md §14): the cpu engine's and PIO's timelines compared, the

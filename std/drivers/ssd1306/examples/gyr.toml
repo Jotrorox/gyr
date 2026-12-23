@@ -1,0 +1,5 @@
+[project]
+name = "oled"
+
+[target]
+device = "nrf52840"

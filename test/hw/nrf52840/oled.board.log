@@ -1,0 +1,9 @@
+# Seeed XIAO nRF52840 (regular), 0.96" OLED on D4 SDA and D5 SCL
+# Hardware probes, 2026-12-23. Results read back through CURRENT.UF2.
+TWI0 100 kHz, 7-bit addresses 0x08..0x77: 0x3C ACK, 111 address NACKs, 0 other errors
+status via write_read(0x3C, [0]): off 0x45, on 0x05, off 0x45, on 0x05
+observed: GYR and the complete border, horizontal addressing, columns 0..127, pages 0..7
+# Instrumented std/drivers/ssd1306/examples/xiao.gyr counting from boot (including the splash)
+status after init: 0x05
+uptime seconds: 2, 3, 4, 5
+elapsed microseconds from each second boundary through successful flush: 0x5AA6B, 0x1ACE5, 0x1ACE9, 0x1AD19

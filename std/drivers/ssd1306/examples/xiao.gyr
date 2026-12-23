@@ -1,0 +1,98 @@
+// Seeed XIAO nRF52840, 0.96" 128 x 64 OLED at 0x3C. SDA on D4, SCL on D5.
+// Double-tap RESET, then gyr flash std/drivers/ssd1306/examples/xiao.gyr.
+// Check the four edges at startup, then count from 00:00:00 in HH:MM:SS.
+use hal.{i2c, timer}
+use ssd1306
+use ssd1306.Frame
+
+// Five columns per digit, least significant bit at the top.
+const DIGITS: [u8; 50] = [
+    62, 65, 65, 65, 62, 0, 66, 127, 64, 0,
+    98, 81, 73, 73, 70, 34, 65, 73, 73, 54,
+    24, 20, 18, 127, 16, 39, 69, 69, 69, 57,
+    62, 73, 73, 73, 50, 1, 1, 113, 9, 7,
+    54, 73, 73, 73, 54, 38, 73, 73, 73, 62,
+]
+const GYR: [u8; 17] = [62, 65, 73, 73, 58, 0, 3, 4, 120, 4, 3, 0, 127, 9, 25, 41, 70]
+
+fn bitmap(f: &mut Frame, x: usize, y: usize, scale: usize, cols: &[u8]) {
+    var i: usize = 0
+    while i < cols.len() * scale {
+        var j: usize = 0
+        while j < 7 * scale {
+            if (cols[i / scale] >> (j / scale)) & 1 != 0 {
+                f.pixel(x + i, y + j, true)
+            }
+            j += 1
+        }
+        i += 1
+    }
+}
+
+fn splash(f: &mut Frame) {
+    for x in 0..128 {
+        f.pixel(x, 0, true)
+        f.pixel(x, 63, true)
+    }
+    for y in 0..64 {
+        f.pixel(0, y, true)
+        f.pixel(127, y, true)
+    }
+    bitmap(f, 30, 18, 4, &GYR)
+}
+
+fn pair(f: &mut Frame, x: usize, value: usize) {
+    let a = value / 10 * 5
+    let b = value % 10 * 5
+    bitmap(f, x, 24, 3, &DIGITS[a..a + 5])
+    bitmap(f, x + 18, 24, 3, &DIGITS[b..b + 5])
+}
+
+fn uptime(f: &mut Frame, seconds: usize) {
+    f.clear()
+    bitmap(f, 3, 1, 2, &GYR)
+    // I2C 0x3C
+    bitmap(f, 80, 5, 1, &[0, 65, 127, 65, 0, 0, 98, 81, 73, 73, 70, 0, 62, 65, 65, 65, 34, 0, 0, 0,
+        62, 65, 65, 65, 62, 0, 68, 40, 16, 40, 68, 0, 34, 65, 73, 73, 54, 0, 62, 65, 65, 65, 34])
+    pair(f, 3, seconds / 3600 % 100)
+    pair(f, 47, seconds / 60 % 60)
+    pair(f, 91, seconds % 60)
+    bitmap(f, 40, 24, 3, &[34])
+    bitmap(f, 84, 24, 3, &[34])
+    // A tick per second, with taller marks every five seconds.
+    for i in 0..60 {
+        let height: usize = if i % 5 == 0 { 7 } else { 4 }
+        for y in 0..height {
+            if y == 0 || i <= seconds % 60 { f.pixel(5 + i * 2, 60 - y, true) }
+        }
+    }
+}
+
+async fn main() -> never {
+    var bus = i2c.i2c(P0_04, P0_05)
+    var f = ssd1306.frame()
+    splash(&mut f)
+    await timer.after(150.ms())
+    while (await ssd1306.init(&mut bus, ssd1306.ADDR, &f)).is_err() {
+        await timer.after(250.ms())
+    }
+    await timer.after(2.s())
+    // TIMER1 wraps every 71 minutes. Advance the reference by whole
+    // seconds so time spent transmitting frames never accumulates.
+    var base = tick_us()
+    var seconds: usize = 0
+    var retry = false
+    loop {
+        uptime(&mut f, seconds)
+        if retry {
+            retry = (await ssd1306.init(&mut bus, ssd1306.ADDR, &f)).is_err()
+        } else {
+            retry = (await ssd1306.flush(&mut bus, ssd1306.ADDR, &f)).is_err()
+        }
+        let elapsed = tick_us() -% base
+        if elapsed < 1000000 { await timer.after((1000000 - elapsed).us()) }
+        let whole = (tick_us() -% base) / 1000000
+        base +%= whole * 1000000
+        seconds +%= whole as usize
+    }
+}

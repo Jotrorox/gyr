@@ -30,3 +30,24 @@ after     timer.after(100 ms): 100017 us
 atomic    9999 SysTick interrupts during 20000 adds
 fpu       1.5 * 1.5 + 0.25 = 2500 / 1000
 cpuid     0x410fc241
+# 2026-12-23T09:44Z, Board-ID: Seeed_XIAO_nRF52840_Sense
+selftest  checks 0x7ff of 0x7ff
+  hfxo   pass HFCLK from the 32 MHz crystal
+  spin   pass 10.ms().spin() within 5 %
+  clock  pass core at 64 MHz within 1 % of the crystal
+  fpu    pass f32 on the FPU
+  div    pass signed divide and remainder
+  atomic pass LDREX/STREX under interrupts
+  after  pass timer.after(100 ms) in 100..101 ms
+  vtor   pass VTOR 0x27000, interrupts taken
+  edge   pass four edges of D0 through GPIOTE
+  level  pass the low level of D1 through PORT
+  nack   pass I2C: nothing at 0x13
+  imu    skip regular XIAO without an IMU (-n)
+spin      10 ms counted delay: 10000 us of TIMER1
+clock     639984 core cycles in 10000 us (63.99 MHz)
+after     timer.after(100 ms): 100017 us
+atomic    10322 SysTick interrupts during 20000 adds
+fpu       1.5 * 1.5 + 0.25 = 2500 / 1000
+cpuid     0x410fc241
+pins      4 edges, 1 low levels

@@ -131,9 +131,15 @@ gyr flash test/hw/rp2350/blink --programmer cmsis-dap
 # Copy UF2 to a XIAO nRF52840's bootloader drive (press reset twice: XIAO-SENSE)
 gyr flash test/hw/nrf52840/blink
 
-# Double-tap reset on a XIAO nRF52840 Sense with D0 and D1 unconnected.
-# The self-test checks pin interrupts and reads the onboard IMU over I2C.
-# It reboots into the bootloader so the script can read the record from CURRENT.UF2.
+# Leave D0 and D1 unconnected and double-tap reset. Both XIAO nRF52840
+# variants can mount as XIAO-SENSE. Pick the command for your hardware.
+# Both check pin interrupts and an I2C address NACK followed by STOP.
+# The board reboots so the script can read the record from CURRENT.UF2.
+
+# Regular XIAO nRF52840 without an onboard IMU
+test/hw/nrf52840/selftest.sh -n
+
+# XIAO nRF52840 Sense also requires a successful read of the IMU's ID
 test/hw/nrf52840/selftest.sh
 
 # Flash an ATtiny85 or ATmega328P and open the deferred log monitor

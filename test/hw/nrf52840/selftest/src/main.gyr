@@ -6,7 +6,8 @@
 // reboots into the UF2 bootloader (hal.power.bootsel: GPREGRET 0x57).
 //
 //   word 0  0x4E524631 ("NRF1"), the record's mark
-//   word 1  the checks passed, one bit each (FLAG_*); all of them 0xFFF
+//   word 1  the checks passed, one bit each (FLAG_*); 0xFFF on the Sense,
+//           0x7FF on the regular XIAO without the IMU
 //   word 2  a 10 ms counted delay (10.ms().spin()) in µs of TIMER1
 //   word 3  the core's cycles (SysTick) in 10 000 µs of TIMER1
 //   word 4  timer.after(100.ms()) in µs of TIMER1
@@ -20,8 +21,8 @@
 // The pin checks need no wire: an open pad (the XIAO's D0 and D1) follows
 // its own pull, which the program turns over. I2C is the XIAO nRF52840
 // Sense's own bus to its LSM6DS3TR-C (SDA P0.07, SCL P0.27, 0x6A), which
-// P1.08 powers with its pull-ups (Seeed's variant.cpp); a XIAO without the
-// IMU fails that check alone.
+// P1.08 powers with its pull-ups (Seeed's variant.cpp). On the regular
+// XIAO, selftest.sh -n still requires a genuine address NACK and STOP.
 use hal.{cpu, gpio, i2c, pcint, power, timer, traits}
 
 const MARK: u32 = 0x4E524631
@@ -186,7 +187,11 @@ async fn main() -> never {
     var bus = i2c.i2c(P0_07, P0_27)
     match await bus.write(0x13, &[0]) {
         Ok(_) => {}
-        Err(traits.I2cError.Nack) => { flags |= FLAG_NACK }
+        // Require the hardware to report an address NACK (ANACK, bit 1)
+        // and a completed stop.
+        Err(traits.I2cError.Nack) => {
+            if (TWIM0_ERRORSRC & 2) != 0 && TWIM0_EVENTS_STOPPED == 1 { flags |= FLAG_NACK }
+        }
         Err(_) => {}
     }
     var three: [u8; 3] = [0; 3]

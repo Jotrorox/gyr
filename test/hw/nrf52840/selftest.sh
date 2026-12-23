@@ -15,16 +15,20 @@
 # reset twice): XIAO-SENSE under /Volumes, /media or /run/media, or named
 # with GYR_DRIVE. Not part of the suite.
 #
-# usage: test/hw/nrf52840/selftest.sh [-l LOG]   (GYR: the gyr binary, default build/gyr)
+# usage: test/hw/nrf52840/selftest.sh [-n] [-l LOG]   (GYR: the gyr binary, default build/gyr)
+#   -n: regular XIAO without an IMU. It can report the same Board-ID as
+#       the Sense. The firmware probes the bus on both variants.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 gyr=${GYR:-$root/build/gyr}
 log=$here/selftest.board.log
-while getopts l: o; do
+want=4095
+while getopts nl: o; do
 	case $o in
+	n) want=2047 ;;
 	l) log=$OPTARG ;;
-	*) echo "usage: $0 [-l LOG]" >&2; exit 2 ;;
+	*) echo "usage: $0 [-n] [-l LOG]" >&2; exit 2 ;;
 	esac
 done
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/nrf52840-selftest.XXXXXX") || exit 2
@@ -93,9 +97,6 @@ if [ "$#" -ne 10 ]; then
 	exit 1
 fi
 mark=$1 flags=$2 spin=$3 cycles=$4 after=$5 isrs=$6 fval=$7 cpuid=$8 pins=$9 imu=${10}
-# The manifest targets the Sense. A missing Board-ID after reboot must
-# never turn a failed IMU check into a pass.
-want=4095
 if [ "$mark" != $((0x4E524631)) ]; then
 	printf 'selftest.sh: no record at 0x000E9000 (word 0 is 0x%08x): the program did not write it\n' "$mark" >&2
 	exit 1
@@ -109,6 +110,10 @@ fi
 		8:edge:'four edges of D0 through GPIOTE' 9:level:'the low level of D1 through PORT' \
 		10:nack:'I2C: nothing at 0x13' 11:imu:'I2C: the LSM6DS3TR-C is WHO_AM_I 0x6a'; do
 		bit=${b%%:*} rest=${b#*:} name=${rest%%:*} what=${rest#*:}
+		if [ $(((want >> bit) & 1)) -eq 0 ]; then
+			printf '  %-6s skip regular XIAO without an IMU (-n)\n' "$name"
+			continue
+		fi
 		if [ $(((flags >> bit) & 1)) -eq 1 ]; then r=pass; else r=FAIL; fi
 		printf '  %-6s %-4s %s\n' "$name" "$r" "$what"
 	done
@@ -119,8 +124,10 @@ fi
 	printf 'fpu       1.5 * 1.5 + 0.25 = %s / 1000\n' "$fval"
 	printf 'cpuid     0x%08x\n' "$cpuid"
 	printf 'pins      %s edges, %s low levels\n' $((pins & 255)) $((pins >> 8))
-	printf 'imu       registers 0x0d..0x0f: 0x%02x 0x%02x 0x%02x, 0x0f alone: 0x%02x\n' \
-		$((imu & 255)) $(((imu >> 8) & 255)) $(((imu >> 16) & 255)) $((imu >> 24))
+	if [ "$want" -eq 4095 ]; then
+		printf 'imu       registers 0x0d..0x0f: 0x%02x 0x%02x 0x%02x, 0x0f alone: 0x%02x\n' \
+			$((imu & 255)) $(((imu >> 8) & 255)) $(((imu >> 16) & 255)) $((imu >> 24))
+	fi
 } >"$tmp/report"
 cat "$tmp/report"
 if [ $((flags & want)) -ne "$want" ]; then
@@ -131,4 +138,4 @@ fi
 	echo "# $(date -u +%Y-%m-%dT%H:%MZ), $(cat "$drive/INFO_UF2.TXT" | grep Board-ID | tr -d '\r')"
 	cat "$tmp/report"
 } >>"$log"
-echo "selftest.sh: every check passed; appended to $log"
+echo "selftest.sh: all required checks passed; appended to $log"

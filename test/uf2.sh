@@ -241,12 +241,24 @@ if ! GYR=true GYR_DRIVE=$tmp/d8 sh "$selftest" -l "$tmp/sense.log" >"$tmp/out" 2
 	no "the Sense's self-test record was not decoded:"
 	cat "$tmp/out"
 fi
+# The regular XIAO can have the Sense's Board-ID. Only -n skips the IMU.
+printf '\007' | dd of="$current" bs=1 seek=37 conv=notrunc 2>/dev/null
+if ! GYR=true GYR_DRIVE=$tmp/d8 sh "$selftest" -n -l "$tmp/regular.log" >"$tmp/out" 2>&1 ||
+	! grep -q '^  imu .*skip' "$tmp/regular.log" || ! grep -q '^  nack .*pass' "$tmp/regular.log"; then
+	no "the regular XIAO's self-test record was not decoded:"
+	cat "$tmp/out"
+fi
 # A missing INFO_UF2.TXT after reboot must not excuse a missing IMU.
 rm -f "$tmp/d8/INFO_UF2.TXT"
-printf '\007' | dd of="$current" bs=1 seek=37 conv=notrunc 2>/dev/null
 if GYR=true GYR_DRIVE=$tmp/d8 sh "$selftest" -l "$tmp/failed.log" >"$tmp/out" 2>&1 ||
 	[ -f "$tmp/failed.log" ] || ! grep -q '^  imu .*FAIL' "$tmp/out"; then
 	no "the Sense's missing IMU was not reported:"
+	cat "$tmp/out"
+fi
+printf '\003' | dd of="$current" bs=1 seek=37 conv=notrunc 2>/dev/null
+if GYR=true GYR_DRIVE=$tmp/d8 sh "$selftest" -n -l "$tmp/failed.log" >"$tmp/out" 2>&1 ||
+	[ -f "$tmp/failed.log" ] || ! grep -q '^  nack .*FAIL' "$tmp/out"; then
+	no "the regular XIAO's missing I2C NACK was not reported:"
 	cat "$tmp/out"
 fi
 

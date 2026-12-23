@@ -40,13 +40,21 @@ if [ "$2" = src/main.gyr ]; then
 	touch warm
 fi
 EOF
-# Git for Windows has no external time. This test needs only the
-# command's exit status and diagnostics, never a clock reading.
+# A deterministic clock for each target. Git for Windows also lacks time.
 cat >"$tmp/time" <<'EOF'
 #!/bin/sh
 [ "$1" = -p ] || exit 2
 shift
-exec "$@"
+"$@" || exit $?
+echo x >>batches
+case $(wc -l <batches | tr -d ' ') in
+1|3|5|7) seconds=1.20 ;;
+2) seconds=1.08 ;;
+4) seconds=1.02 ;;
+6) seconds=0.90 ;;
+*) seconds=0.96 ;;
+esac
+echo "real $seconds" >&2
 EOF
 chmod +x "$tmp/fake-gyr" "$tmp/time"
 tools=$tmp
@@ -57,6 +65,21 @@ if [ "$?" -ne 2 ] || ! grep -q 'timed check failed' "$tmp/log"; then
 	cat "$tmp/log"
 	exit 1
 fi
+
+# Each batch checks three times. The fastest costs 300 ms per check and
+# the two middle samples cost 340 and 360 ms. Check both sides of the gate.
+expect=0
+for limit in 300 299; do
+	: >"$tmp/test/hw/attiny85/accept/batches"
+	PATH="$tools:$PATH" GYR="$tools/fake-gyr" LIMIT_MS=$limit sh "$tmp/bench/check.sh" >"$tmp/log" 2>&1
+	if [ "$?" -ne "$expect" ] ||
+	   [ "$(grep -c ' 300 ms  (median 350 ms)$' "$tmp/log")" -ne 2 ]; then
+		echo "FAIL bench/check.sh with a $limit ms limit"
+		cat "$tmp/log"
+		exit 1
+	fi
+	expect=1
+done
 
 native=
 case "$(uname -s) $(uname -m)" in

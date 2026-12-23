@@ -12,12 +12,13 @@ trap 'rm -rf "$tmp"' EXIT
 
 run_bounded() { bounded "$@" || exit 1; }
 
-# Only the two translucent UI samples may round one channel differently.
+# Only these translucent UI samples may round one channel differently.
 blend=$root/test/desktop/blend.awk
-printf '%s\n' 'gui.check ghost at 147 128: 17 21 31 255' 'gui.check selection_wash at 20 49: 11 38 77 255' >"$tmp/ref"
-sed 's/21 31/21 30/;s/11 38/10 38/' "$tmp/ref" >"$tmp/rounded"
+printf '%s\n' 'gui.check ghost at 147 128: 17 21 31 255' 'gui.check selection_wash at 20 49: 11 38 77 255' \
+    'gui.check editor_selection at 37 144: 20 49 93 255' >"$tmp/ref"
+sed 's/21 31/21 30/;s/11 38/10 38/;s/20 49 93/19 49 93/' "$tmp/ref" >"$tmp/rounded"
 awk -f "$blend" "$tmp/ref" "$tmp/rounded" || exit 1
-for change in 's/21 31/21 29/' 's/11 38/11 37/' 's/147 128/147 127/' '1d'; do
+for change in 's/21 31/21 29/' 's/11 38/11 37/' 's/20 49 93/18 49 93/' 's/20 49 93/20 48 93/' 's/147 128/147 127/' '1d'; do
     sed "$change" "$tmp/ref" >"$tmp/wrong"
     if awk -f "$blend" "$tmp/ref" "$tmp/wrong"; then
         echo "FAIL  desktop accepted an unrelated pixel or layout change" >&2

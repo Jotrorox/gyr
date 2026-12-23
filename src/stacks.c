@@ -1614,7 +1614,6 @@ static void resolve_events(struct sctx *S, struct sfn *F)
 		uint32_t nslots = fn_slot_count(fn);
 		e->nargs = nslots < DS_MAX_PARAMS ? nslots : DS_MAX_PARAMS;
 		e->args = arena_alloc(&S->a, (e->nargs + 1) * sizeof *e->args);
-		memset(e->args, 0, (e->nargs + 1) * sizeof *e->args);
 		uint32_t pbase = 0;
 		for (uint32_t i = 0; i < fn->n; i++) {
 			struct decl *pd = fn->list[i]->decl;
@@ -2143,7 +2142,6 @@ static uint32_t *vec_new(struct sctx *S, struct sfn *F)
 {
 	uint32_t n = F->nv + DS_RET + 1;
 	uint32_t *v = arena_alloc(&S->a, n * sizeof *v);
-	memset(v, 0, n * sizeof *v);
 	return v;
 }
 
@@ -2778,7 +2776,6 @@ static void result(struct sctx *S)
 	struct ds_info *ds = S->ds;
 	ds->use_mask = S->mask;
 	ds->uses = arena_alloc(&S->p->a, (ds->use_mask + 1) * sizeof *ds->uses);
-	memset(ds->uses, 0, (ds->use_mask + 1) * sizeof *ds->uses);
 	for (uint32_t i = 0; i < S->n; i++) {
 		struct sfn *F = &S->f[i];
 		if (!F->reached)
@@ -2932,15 +2929,12 @@ int stacks_check(struct program *p)
 	while (cap < 2 * S->n + 2)
 		cap *= 2;
 	S->f = arena_alloc(&S->a, (S->n + 1) * sizeof *S->f);
-	memset(S->f, 0, (S->n + 1) * sizeof *S->f);
 	S->keys = arena_alloc(&S->a, cap * sizeof *S->keys);
-	memset(S->keys, 0, cap * sizeof *S->keys);
 	S->vals = arena_alloc(&S->a, cap * sizeof *S->vals);
 	S->mask = cap - 1;
 	S->n = 0;
 	collect(S);  /* fill */
 	S->ds = arena_alloc(&p->a, sizeof *S->ds);
-	memset(S->ds, 0, sizeof *S->ds);
 	p->stacks = S->ds;
 	check_statics(S);
 	for (uint32_t i = 0; i < S->n; i++)

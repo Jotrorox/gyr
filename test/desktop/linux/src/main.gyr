@@ -150,12 +150,26 @@ async fn main() {
         clock.sleep(10.ms())
     }
     let large = gpu.size(&dev)
-    assert(large.width > sz.width && gpu.captured(&dev).is_none())
+    let drawable = win.pixels(&w)
+    assert(large.width > sz.width && large.height > sz.height)
+    assert(large.width == drawable.width && large.height == drawable.height)
+    assert(gpu.captured(&dev).is_none())
     assert(gpu.capture(&mut dev))
     for _i in 0..3 { await dev.present() }
     let pixels = gpu.captured(&dev).unwrap()
     assert(pixels.len() == 4 * large.width as usize * large.height as usize)
     assert(pixels[pixels.len() - 1] == 255)
+    // A height-only shrink must also invalidate the previous capture.
+    win.set_size(&w, 480, 240)
+    for _i in 0..20 {
+        while let Some(ev) = win.poll(&mut w) { let _ = ev }
+        await dev.present()
+        if gpu.size(&dev).height < large.height { break }
+        clock.sleep(10.ms())
+    }
+    let short = gpu.size(&dev)
+    assert(short.width == large.width && short.height < large.height)
+    assert(short.height == win.pixels(&w).height && gpu.captured(&dev).is_none())
     await resize_test(&mut w, &mut dev)
     key_test(&mut w)
     win.set_cursor(&w, win.Cursor.IBeam)

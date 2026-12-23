@@ -11,7 +11,7 @@
 #
 # GYR defaults to a gyr built by meson into build-bench/ (CC: the
 # compiler the table names). Builds are the median of 3 runs, gyr check
-# of 5 batches of 10, as bench/check.sh does (the clock: date's
+# of 5 batches of 10 (the clock: date's
 # nanoseconds where it has them, else time -p).
 
 set -u

@@ -81,6 +81,15 @@ struct pack_event {
 	uint32_t pack;
 };
 
+/* What the file system said of a path asked for while finding a header:
+ * the search tries every directory of the path for every #include, and
+ * most of them were asked about before. */
+struct probe {
+	const char *path;              /* interned; NULL: a free slot */
+	const char *real;              /* realpath's answer, interned, once asked for */
+	int file;                      /* a regular file */
+};
+
 struct cpp {
 	struct cparse *t;
 	const struct cparse_opts *o;
@@ -97,6 +106,8 @@ struct cpp {
 	struct macro *all_first, *all_last;
 	struct cpp_file *files;
 	uint32_t nfiles;
+	struct probe *probes;          /* open addressing, a power of two */
+	uint32_t nprobes, probes_cap;
 	uint8_t *file_builtin;         /* by diag's file id */
 	uint32_t file_builtin_cap;
 	uint32_t nincludes;
@@ -1553,6 +1564,36 @@ static int is_file(const char *path)
 	return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
+static struct probe *probe_slot(struct probe *t, uint32_t cap, const char *path)
+{
+	uint32_t at = (uint32_t)(((uintptr_t)path >> 3) * 2654435761u) & (cap - 1);
+	while (t[at].path && t[at].path != path)
+		at = (at + 1) & (cap - 1);
+	return &t[at];
+}
+
+/* What path is, asked of the file system once per preprocessor run. */
+static struct probe *probe_path(struct cpp *pp, const char *path)
+{
+	if (2 * (pp->nprobes + 1) > pp->probes_cap) {
+		uint32_t cap = pp->probes_cap ? 2 * pp->probes_cap : 256;
+		struct probe *t = arena_alloc(&pp->t->mem, cap * sizeof *t);
+		for (uint32_t i = 0; i < pp->probes_cap; i++)
+			if (pp->probes[i].path)
+				*probe_slot(t, cap, pp->probes[i].path) = pp->probes[i];
+		pp->probes = t;
+		pp->probes_cap = cap;
+	}
+	const char *key = intern_cstr(&pp->t->names, path);
+	struct probe *b = probe_slot(pp->probes, pp->probes_cap, key);
+	if (!b->path) {
+		b->path = key;
+		b->file = is_file(path);
+		pp->nprobes++;
+	}
+	return b;
+}
+
 /* Where <name> or "name" is: the path into `path` (returned), or for a
  * bundled header its name; *dir_index as struct cpp_file's. NULL when
  * nowhere. next: #include_next, the search goes on after the directory
@@ -1563,7 +1604,7 @@ static const char *find_header(struct cpp *pp, const char *name, int quoted, con
 	int ndirs = pp->o->ndirs, start = 0;
 	if (path_is_abs(name)) {
 		*dir_index = -1;
-		if (strlen(name) < cap && is_file(name)) {
+		if (strlen(name) < cap && probe_path(pp, name)->file) {
 			snprintf(path, cap, "%s", name);
 			return path;
 		}
@@ -1575,7 +1616,7 @@ static const char *find_header(struct cpp *pp, const char *name, int quoted, con
 		const char *slash = strrchr(from->path, '/');
 		int n = snprintf(path, cap, "%.*s%s", slash ? (int)(slash - from->path + 1) : 0, from->path, name);
 		*dir_index = -1;
-		if (n > 0 && (size_t)n < cap && is_file(path))
+		if (n > 0 && (size_t)n < cap && probe_path(pp, path)->file)
 			return path;
 	}
 	for (int i = start; i < ndirs; i++) {
@@ -1583,7 +1624,7 @@ static const char *find_header(struct cpp *pp, const char *name, int quoted, con
 		size_t dl = strlen(d);
 		int n = snprintf(path, cap, "%s%s%s", d, dl && d[dl - 1] == '/' ? "" : "/", name);
 		*dir_index = i;
-		if (n > 0 && (size_t)n < cap && is_file(path))
+		if (n > 0 && (size_t)n < cap && probe_path(pp, path)->file)
 			return path;
 	}
 	if (start <= ndirs && cparse_builtin_header(name)) {
@@ -1624,7 +1665,10 @@ static struct cpp_file *load_file(struct cpp *pp, const char *path, int dir_inde
 		snprintf(real, sizeof real, "<%s>", path);
 		key = intern_cstr(&pp->t->names, real);
 	} else {
-		key = intern_cstr(&pp->t->names, realpath(path, real) ? real : path);
+		struct probe *b = probe_path(pp, path);
+		if (!b->real)
+			b->real = intern_cstr(&pp->t->names, realpath(path, real) ? real : path);
+		key = b->real;
 	}
 	for (uint32_t i = 0; i < pp->nfiles; i++)
 		if (pp->files[i].key == key)

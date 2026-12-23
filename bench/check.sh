@@ -4,9 +4,9 @@
 # two largest things the tree type-checks: the hardware acceptance
 # program (test/hw/attiny85/accept) and, for each part with a manifest,
 # a program importing the standard library modules for that device. Each time is
-# the median of 5 batches of 10 runs (`time -p`, whose resolution of 10 ms
-# is 1 ms per run), so a slow or busy CI runner does not fail it by one
-# outlier.
+# the fastest of 10 interleaved batches of 3 runs. Contention on a shared
+# runner can slow several batches in a row. Use the best batch for the
+# limit and also report the median so that variability stays visible.
 #
 #   bench/check.sh            measure; fail (exit 1) above the limit
 #   UPDATE=1 bench/check.sh   also rewrite bench/check.txt with the numbers
@@ -15,6 +15,7 @@
 # built into build-bench/ by meson); LIMIT_MS (default 300).
 
 set -u
+export LC_ALL=C
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root" || exit 2
 limit=${LIMIT_MS:-300}
@@ -106,8 +107,8 @@ batch() {
 	if [ "$round" = 0 ]; then
 		(cd "$dir" && "$GYR" check "$@") >"$tmp/out" 2>&1
 	else
-		(cd "$dir" && time -p sh -c '
-			for i in 1 2 3 4 5 6 7 8 9 10; do
+		(cd "$dir" && command time -p sh -c '
+			for i in 1 2 3; do
 				"$0" check "$@" || exit 1
 			done' "$GYR" "$@") >"$tmp/out" 2>&1
 	fi || {
@@ -116,11 +117,12 @@ batch() {
 		exit 2
 	}
 	if [ "$round" != 0 ]; then
-		awk '$1 == "real" { print $2 * 100 }' "$tmp/out" >>"$tmp/$key.times"
+		awk '$1 == "real" && $2 ~ /^[0-9]+([.][0-9]+)?$/ { print $2 * 1000 / 3 }' \
+			"$tmp/out" >>"$tmp/$key.times"
 	fi
 }
 
-for round in 0 1 2 3 4 5; do
+for round in 0 1 2 3 4 5 6 7 8 9 10; do
 	batch accept test/hw/attiny85/accept src/main.gyr
 	for device in std/hal/devices/*; do
 		part=${device##*/}
@@ -135,12 +137,15 @@ fail=0
 : >"$tmp/table"
 row() {
 	what=$1
-	ms=$(sort -n "$tmp/$2.times" | awk 'NR == 3 { median = $1 }
-		END { if (NR == 5) printf "%d\n", median + 0.5 }')
+	# For ten batches, average the middle two samples for the median.
+	times=$(sort -n "$tmp/$2.times" | awk 'NR == 1 { best = $1 }
+		NR == 5 || NR == 6 { median += $1 / 2 }
+		END { if (NR == 10) printf "%d %d\n", best + 0.5, median + 0.5 }')
+	ms=${times% *}
 	case $ms in
 		""|*[!0-9]*) echo "check.sh: no time for $what" >&2; fail=1; return ;;
 	esac
-	printf '%-44s %4s ms\n' "$what" "$ms" >>"$tmp/table"
+	printf '%-44s %4s ms  (median %s ms)\n' "$what" "$ms" "${times#* }" >>"$tmp/table"
 	if [ "$ms" -gt "$limit" ]; then
 		echo "check.sh: gyr check of $what takes $ms ms, more than $limit ms" >&2
 		fail=1
@@ -155,7 +160,7 @@ done
 cat "$tmp/table"
 if [ "${UPDATE:-0}" = 1 ]; then
 	{
-		echo "# gyr check, median ms per run (bench/check.sh); the limit is $limit ms"
+		echo "# gyr check, ms per run, fastest batch (bench/check.sh); the limit is $limit ms"
 		cat "$tmp/table"
 	} >"$table"
 	echo "check.sh: wrote $table"

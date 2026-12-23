@@ -3026,7 +3026,11 @@ void x64_gen_insn(struct x64_cg *g, uint32_t b, uint32_t i)
 		 * kept, the branch on its flags (setcc, movzx and a store keep
 		 * them; a float's == and != end in an and or or, whose ZF is the
 		 * value's too) */
-		if (nx && nx->op == IR_CBR && nx->a[0].kind == IRO_REG && nx->a[0].reg == in->dst) {
+		/* A value with a lifetime hole needs the driver's hole_store
+		 * before either successor runs. Leave the branch separate so
+		 * the taken edge can't skip that store. */
+		if (nx && nx->op == IR_CBR && nx->a[0].kind == IRO_REG && nx->a[0].reg == in->dst &&
+		    (!g->ra.ev || g->ra.ev[in->dst] == UINT32_MAX)) {
 			enum x64_cc cc = fl ? (in->op == IR_EQ || in->op == IR_NE ? X64_CC_NE
 						: emit_fcmp_cc(in->op)) : int_cc(in->op, x64_is_signed(t));
 			emit_cbranch(g, b, cc, nx->succ[0], nx->succ[1]);

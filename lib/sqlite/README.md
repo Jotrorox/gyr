@@ -648,10 +648,14 @@ The [Rift workload](../../test/sqlite/rift.gyr) combines 39 application,
 cluster, extension and Raft tables in a temporary database. It replays
 [192 SQL requests](../../test/sqlite/rift-queries.sql) with sample values
 and compares their rows against the SQLite CLI when version 3.39 or later
-is installed. The test retries a busy commit, writes 20 MiB in a single
-WAL transaction and changes the source from a second connection during
-an incremental backup. It verifies the copy and the reopened source.
-The fixtures run independently of the Rust application.
+is installed. Both ordinary and release builds migrate a v1 instance
+database, inspect each table's keys and columns, and test exclusive
+extension-store access. The test retries a busy commit, writes 20 MiB
+in a single WAL transaction and changes the source from a second
+connection during an incremental backup. It verifies the copy and the
+reopened source. These fixtures run independently of the Rust application.
+They cover SQL operations. SQLite's native session extension and its
+binary changeset format are outside this package.
 
 The [interchange tests](../../test/sqlite/run.sh) also edit and reopen a
 150,000-row indexed stream with over 128 MiB of payloads on Linux and

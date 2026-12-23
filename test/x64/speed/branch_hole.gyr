@@ -1,0 +1,21 @@
+// gyr: build --asm
+// The length comparison is reused after the loop. Its spill must
+// precede both paths into the loop, including the taken branch.
+use str
+use hal.host.{exit}
+
+#[noinline]
+fn compare(a: &[u8], b: &[u8]) -> i32 {
+    match str.cmp(a, b) {
+        str.Ordering.Less => -1,
+        str.Ordering.Equal => 0,
+        str.Ordering.Greater => 1,
+    }
+}
+
+fn main() {
+    assert(compare("ready", "ready!") < 0)
+    assert(compare("ready", "ready") == 0)
+    assert(compare("ready!", "ready") > 0)
+    exit(0)
+}

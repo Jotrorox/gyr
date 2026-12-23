@@ -186,6 +186,13 @@ echo "checking the Rift schemas, a 20 MiB transaction and an online backup"
 "$gyr" build --host native --locked "$root/test/sqlite/rift.gyr" -o "$workload"
 cp "$root/test/sqlite/rift.sql" "$root/test/sqlite/rift-queries.sql" .
 "$workload" >results
+# Reused string comparisons in the migration's CHECK constraints exercise
+# the optimizing backend. Give each run its own empty databases.
+mkdir optimized
+cp rift.sql rift-queries.sql optimized/
+"$gyr" build --release --host native --locked "$root/test/sqlite/rift.gyr" -o "$workload"
+(cd optimized && "$workload" >results)
+diff -u results optimized/results
 # IS DISTINCT FROM in the permissions queries needs SQLite 3.39+.
 if command -v sqlite3 >/dev/null 2>&1 && sqlite3 :memory: "SELECT 1 IS DISTINCT FROM 2" >/dev/null 2>&1; then
     {
